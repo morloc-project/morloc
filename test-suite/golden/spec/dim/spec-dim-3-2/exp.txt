@@ -3,7 +3,7 @@
 exit: 0
 Error: dimension mismatch in 'same': n is 2 from the length of argument #0, but the length of argument #1 is 1
 exit: 1
---- shared length, msgpack and voidstar files ---
+--- shared length, json and voidstar files ---
 Error: dimension mismatch in 'dot': n is 3 from the length of argument #0, but the length of argument #1 is 2
 exit: 1
 3

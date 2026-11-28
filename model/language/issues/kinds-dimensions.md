@@ -2,14 +2,14 @@
 
 - **Some dimensions are not checked.** [read, 2026-10-30] Violates DIM-3.
   Input decoders check a schema's fixed array lengths (the JSON reader,
-  the msgpack decoder, voidstar landing and in-place checks), but a value a
+  voidstar landing and in-place checks), but a value a
   sourced function returns is never checked (each binding writes it with
   no length check, and a by-reference packet is not walked). A header
   (DIM-9) and a Table's row count are checked only by the command-entry
   check, not by the decoders (no schema carries them).
 - [read, 2026-10-31] Gap in DIM-3 (code level): a debug build checks a
   value one pool hands another only where it is decoded into shared memory
-  (a file the program wrote, a msgpack packet). Every pool reads an inline
+  (a file the program wrote). Every pool reads an inline
   voidstar packet in place, with no fixed-length check: C++
   (lang/cpp/cppmorloc.hpp mlc_read_inline_packet), Python (pymorloc.c
   from_voidstar on the payload), R (rmorloc.c) and Rust (rustmorloc

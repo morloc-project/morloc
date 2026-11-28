@@ -28,7 +28,6 @@ define run_lang
 	./$(1) -f jsonl   streamInts --sorted >> obs.txt 2>> obs.err
 	MORLOC_TMPDIR=$(TMP) ./$(1) -f voidstar streamInts --sorted 2>> obs.err | morloc-nexus view -f json - >> obs.txt 2>> obs.err
 	MORLOC_TMPDIR=$(TMP) ./$(1) -f packet -z 9 streamInts --sorted 2>> obs.err | morloc-nexus view -f json - >> obs.txt 2>> obs.err
-	printf -- 'mpk bytes: ' >> obs.txt ; MORLOC_TMPDIR=$(TMP) ./$(1) -f mpk streamInts --sorted 2>> obs.err | wc -c | tr -d ' ' >> obs.txt
 	printf -- '=== $(2): whole-form with (IFile, @flen) ===\n' >> obs.txt
 	./$(1) -f json streamInts --summary >> obs.txt 2>> obs.err
 	printf -- '=== $(2): with.buffer (per-batch) json/jsonl ===\n' >> obs.txt

@@ -13,7 +13,7 @@ use morloc_runtime_types::packet::{
     StreamDiag, SubpacketEntry, FOOTER_STATUS_CLOSED, FOOTER_STATUS_FAILED,
     METADATA_HEADER_MAGIC, METADATA_TYPE_SCHEMA_STRING, PACKET_COMPRESSION_NONE,
     PACKET_COMPRESSION_ZSTD, PACKET_ENTRYPOINT_LOCAL, PACKET_ENTRYPOINT_REMOTE_SFS,
-    PACKET_FORMAT_JSON, PACKET_FORMAT_MSGPACK, PACKET_FORMAT_VOIDSTAR,
+    PACKET_FORMAT_JSON, PACKET_FORMAT_VOIDSTAR,
     PACKET_SOURCE_FILE, PACKET_SOURCE_MESG, PACKET_SOURCE_RPTR, PACKET_TYPE_STREAM,
 };
 
@@ -138,10 +138,10 @@ fn classify(bytes: &[u8]) -> Classification {
 }
 
 #[test]
-fn data_packet_mesg_msgpack_no_compression() {
+fn data_packet_mesg_voidstar_no_compression() {
     let packet = build_data_packet(
         PACKET_SOURCE_MESG,
-        PACKET_FORMAT_MSGPACK,
+        PACKET_FORMAT_VOIDSTAR,
         PACKET_COMPRESSION_NONE,
         Some("as"),
         128,
@@ -149,7 +149,7 @@ fn data_packet_mesg_msgpack_no_compression() {
     match classify(&packet) {
         Classification::MorlocDataPacket { arg } => {
             assert_eq!(arg.source, PACKET_SOURCE_MESG);
-            assert_eq!(arg.format, PACKET_FORMAT_MSGPACK);
+            assert_eq!(arg.format, PACKET_FORMAT_VOIDSTAR);
             assert_eq!(arg.compression, PACKET_COMPRESSION_NONE);
             assert_eq!(arg.schema.as_deref(), Some("as"));
             assert_eq!(arg.payload_bytes, 128);
@@ -183,7 +183,7 @@ fn data_packet_rptr_voidstar_with_zstd() {
 fn data_packet_file_source() {
     let packet = build_data_packet(
         PACKET_SOURCE_FILE,
-        PACKET_FORMAT_MSGPACK,
+        PACKET_FORMAT_VOIDSTAR,
         PACKET_COMPRESSION_NONE,
         Some("u4"),
         16,
@@ -200,7 +200,7 @@ fn data_packet_file_source() {
 fn truncated_packet_is_error() {
     let mut packet = build_data_packet(
         PACKET_SOURCE_MESG,
-        PACKET_FORMAT_MSGPACK,
+        PACKET_FORMAT_VOIDSTAR,
         PACKET_COMPRESSION_NONE,
         Some("u4"),
         128,
@@ -231,7 +231,7 @@ fn truncated_packet_is_error() {
 fn oversize_packet_is_error() {
     let mut packet = build_data_packet(
         PACKET_SOURCE_MESG,
-        PACKET_FORMAT_MSGPACK,
+        PACKET_FORMAT_VOIDSTAR,
         PACKET_COMPRESSION_NONE,
         Some("u4"),
         8,
@@ -270,7 +270,7 @@ fn call_packet_zero_args() {
 #[test]
 fn call_packet_one_arg() {
     let arg = build_data_packet(
-        PACKET_SOURCE_MESG, PACKET_FORMAT_MSGPACK, PACKET_COMPRESSION_NONE,
+        PACKET_SOURCE_MESG, PACKET_FORMAT_VOIDSTAR, PACKET_COMPRESSION_NONE,
         Some("i4"), 4,
     );
     let packet = build_call_packet(42, PACKET_ENTRYPOINT_LOCAL, &[arg.clone()]);
@@ -284,7 +284,7 @@ fn call_packet_one_arg() {
             assert_eq!(args.len(), 1);
             match &args[0] {
                 ArgEntry::Data(d) => {
-                    assert_eq!(d.format, PACKET_FORMAT_MSGPACK);
+                    assert_eq!(d.format, PACKET_FORMAT_VOIDSTAR);
                     assert_eq!(d.schema.as_deref(), Some("i4"));
                     assert_eq!(d.payload_bytes, 4);
                 }
@@ -298,11 +298,11 @@ fn call_packet_one_arg() {
 #[test]
 fn call_packet_three_args_remote() {
     let a = build_data_packet(
-        PACKET_SOURCE_MESG, PACKET_FORMAT_MSGPACK, PACKET_COMPRESSION_NONE,
+        PACKET_SOURCE_MESG, PACKET_FORMAT_VOIDSTAR, PACKET_COMPRESSION_NONE,
         Some("i4"), 4,
     );
     let b = build_data_packet(
-        PACKET_SOURCE_MESG, PACKET_FORMAT_MSGPACK, PACKET_COMPRESSION_NONE,
+        PACKET_SOURCE_MESG, PACKET_FORMAT_VOIDSTAR, PACKET_COMPRESSION_NONE,
         Some("as"), 16,
     );
     let c = build_data_packet(
@@ -337,7 +337,7 @@ fn call_packet_malformed_arg_overrun() {
     // payload region. Build a normal arg, then corrupt its `length`
     // field to point past the end.
     let mut arg = build_data_packet(
-        PACKET_SOURCE_MESG, PACKET_FORMAT_MSGPACK, PACKET_COMPRESSION_NONE,
+        PACKET_SOURCE_MESG, PACKET_FORMAT_VOIDSTAR, PACKET_COMPRESSION_NONE,
         Some("i4"), 4,
     );
     // length lives at bytes 24..32 of the arg's header.
@@ -375,7 +375,7 @@ fn call_walker_does_not_read_arg_payloads() {
     // `seek` and never `read` inside it.
     let make = |schema: &str, payload_size: usize| {
         build_data_packet(
-            PACKET_SOURCE_MESG, PACKET_FORMAT_MSGPACK, PACKET_COMPRESSION_NONE,
+            PACKET_SOURCE_MESG, PACKET_FORMAT_VOIDSTAR, PACKET_COMPRESSION_NONE,
             Some(schema), payload_size,
         )
     };
@@ -543,42 +543,6 @@ fn single_column_text_is_not_csv() {
 }
 
 #[test]
-fn msgpack_single_byte_fixint() {
-    // A 1-byte file containing 0x00 parses as a complete msgpack root
-    // value (positive fixint 0) with no trailing data. Degenerate case
-    // -- 1-byte ASCII files are inherently ambiguous with msgpack
-    // fixints. → MessagePack.
-    assert!(matches!(classify(&[0x00]), Classification::MessagePack));
-}
-
-#[test]
-fn msgpack_array_full_consume() {
-    // 0x91 = fixarray of 1; 0xa1 = fixstr of 1; 0x41 = 'A'. Walker
-    // consumes all 3 bytes → MessagePack.
-    assert!(matches!(
-        classify(&[0x91, 0xa1, 0x41]),
-        Classification::MessagePack
-    ));
-}
-
-#[test]
-fn msgpack_deeply_nested_probe() {
-    // A probe window of nested fixarrays, one level per byte, far past any
-    // stack depth: still MessagePack (EOF inside a value), and closed
-    // nesting of the same depth is a complete value.
-    let deep = vec![0x91u8; 200_000];
-    assert!(matches!(classify(&deep), Classification::MessagePack));
-    let mut closed = vec![0x91u8; 200_000];
-    closed.push(0x00);
-    assert!(matches!(classify(&closed), Classification::MessagePack));
-    // A map owing two values per entry, nested inside an array.
-    assert!(matches!(
-        classify(&[0x92, 0x81, 0xa1, 0x6b, 0x01, 0x02]),
-        Classification::MessagePack
-    ));
-}
-
-#[test]
 fn json_deeply_nested_probe() {
     let mut deep = vec![b'['; 100_000];
     deep.extend(std::iter::repeat(b']').take(100_000));
@@ -586,22 +550,7 @@ fn json_deeply_nested_probe() {
 }
 
 #[test]
-fn msgpack_truncated_array_mid_value() {
-    // 0x93 = fixarray of 3; 0xa1 0x61 = "a"; then EOF before the
-    // remaining 2 elements. The walker reports Eof, which we accept
-    // as plausible MessagePack (probe boundary cut a real value).
-    assert!(matches!(
-        classify(&[0x93, 0xa1, 0x61]),
-        Classification::MessagePack
-    ));
-}
-
-#[test]
-fn msgpack_complete_followed_by_garbage_rejected() {
-    // 0x41 = 'A' = positive fixint 65 (a complete 1-byte msgpack
-    // value) AND a valid ASCII byte. The probe has more bytes after
-    // it -- msgpack's trailing-data rule rejects, and the whole thing
-    // then classifies cleanly as ASCII text.
+fn a_letter_then_text_is_text() {
     let bytes = b"Ahello world";
     match classify(bytes) {
         Classification::Text { ascii_only: true } => {}
@@ -611,8 +560,7 @@ fn msgpack_complete_followed_by_garbage_rejected() {
 
 #[test]
 fn reserved_marker_rejected() {
-    // 0xc1 is the reserved marker. msgpack rejects, text rejects (0xc1
-    // is invalid as UTF-8 leading byte), → Unknown.
+    // 0xc1 is invalid as a UTF-8 leading byte.
     assert!(matches!(
         classify(&[0xc1, 0xc1, 0xc1]),
         Classification::Unknown
@@ -626,10 +574,6 @@ fn empty_file_is_empty() {
 
 #[test]
 fn text_readme_is_ascii_text() {
-    // The bug we set out to fix: ASCII text files were being
-    // misclassified as MessagePack because every leading byte is a
-    // valid fixint. With the full-consume rule, readme-like text
-    // falls through to the text classifier.
     let bytes = b"README\n\nThis is a project. It does things. Use it at your own risk.\n";
     match classify(bytes) {
         Classification::Text { ascii_only } => assert!(ascii_only),
@@ -668,10 +612,8 @@ fn utf8_text_marks_non_ascii() {
 
 #[test]
 fn binary_with_embedded_nul_is_unknown() {
-    // A file with a NUL byte is not text. 0xff = FixNeg(-1), a
-    // one-byte complete msgpack value; the trailing bytes make
-    // msgpack reject too. 0xff is also invalid UTF-8, and the input
-    // has no comma/tab to fool the CSV inferrer. → Unknown.
+    // A file with a NUL byte is not text. 0xff is also invalid UTF-8,
+    // and the input has no comma/tab to fool the CSV inferrer.
     let bytes = &[0xff, 0xff, 0x00, 0xff, 0xff, 0xff, 0xff][..];
     assert!(matches!(classify(bytes), Classification::Unknown));
 }
@@ -691,7 +633,7 @@ fn plain_format_data_packet() {
     let cls = Classification::MorlocDataPacket {
         arg: DataArg {
             source: PACKET_SOURCE_MESG,
-            format: PACKET_FORMAT_MSGPACK,
+            format: PACKET_FORMAT_VOIDSTAR,
             compression: PACKET_COMPRESSION_NONE,
             schema: Some("as".to_string()),
             payload_bytes: 1024,
@@ -701,7 +643,7 @@ fn plain_format_data_packet() {
     let s = format_plain(&cls, "foo.packet", &DEFAULT_OPTS, None);
     assert!(s.starts_with("foo.packet: data-packet "));
     assert!(s.contains("source=mesg"));
-    assert!(s.contains("format=msgpack"));
+    assert!(s.contains("format=voidstar"));
     assert!(!s.contains("compression=")); // none suppressed
     assert!(s.contains("schema=\"as\""));
     assert!(s.contains("payload_full_size=1024"));
@@ -750,7 +692,7 @@ fn default_call_packet_is_one_line() {
         args: vec![
             ArgEntry::Data(DataArg {
                 source: PACKET_SOURCE_MESG,
-                format: PACKET_FORMAT_MSGPACK,
+                format: PACKET_FORMAT_VOIDSTAR,
                 compression: PACKET_COMPRESSION_NONE,
                 schema: Some("i4".to_string()),
                 payload_bytes: 4,
@@ -783,7 +725,7 @@ fn verbose_call_packet_emits_arg_lines() {
         args: vec![
             ArgEntry::Data(DataArg {
                 source: PACKET_SOURCE_MESG,
-                format: PACKET_FORMAT_MSGPACK,
+                format: PACKET_FORMAT_VOIDSTAR,
                 compression: PACKET_COMPRESSION_NONE,
                 schema: Some("i4".to_string()),
                 payload_bytes: 4,
@@ -815,7 +757,7 @@ fn json_format_data_packet() {
     let cls = Classification::MorlocDataPacket {
         arg: DataArg {
             source: PACKET_SOURCE_MESG,
-            format: PACKET_FORMAT_MSGPACK,
+            format: PACKET_FORMAT_VOIDSTAR,
             compression: PACKET_COMPRESSION_NONE,
             schema: Some("as".to_string()),
             payload_bytes: 1024,
@@ -828,7 +770,7 @@ fn json_format_data_packet() {
     assert_eq!(v["kind"], "morloc-packet");
     assert_eq!(v["subkind"], "data");
     assert_eq!(v["source"], "mesg");
-    assert_eq!(v["format"], "msgpack");
+    assert_eq!(v["format"], "voidstar");
     assert_eq!(v["compression"], "none");
     assert_eq!(v["schema"], "as");
     assert_eq!(v["payload_full_size"], 1024);
@@ -987,14 +929,14 @@ fn build_stream_header(schema: &str) -> Vec<u8> {
     out
 }
 
-/// A single DATA sub-packet with a msgpack payload of `payload_size`
+/// A single DATA sub-packet with a JSON-format payload of `payload_size`
 /// zero bytes and no metadata block. Sufficient shape for the
 /// stream-classification tests; the classifier never inspects a stream
 /// body.
 fn build_stream_subpacket(payload_size: usize) -> Vec<u8> {
     build_data_packet(
         PACKET_SOURCE_MESG,
-        PACKET_FORMAT_MSGPACK,
+        PACKET_FORMAT_JSON,
         PACKET_COMPRESSION_NONE,
         None,
         payload_size,
@@ -1022,7 +964,7 @@ fn stream_packet_no_footer_walks_sub_packets() {
     // stream header + a couple of subpackets + no footer + no tail.
     // The classifier state stays `missing` (file is unchanged on disk);
     // a diagnostic walk populates `walk` with the sub-packet count.
-    // The msgpack sub-packet shape here is not voidstar so element_count
+    // The JSON sub-packet shape here is not voidstar so element_count
     // stays 0 and the walker records them under compressed_uncounted.
     let mut file = build_stream_header("u4");
     file.extend_from_slice(&build_stream_subpacket(64));

@@ -5,8 +5,7 @@
 //!   1. Magic-byte checks for unambiguous formats: morloc packet
 //!      (DATA / CALL / PING), Arrow IPC, Parquet.
 //!   2. Content-parse checks against a probe window (up to 1024 B):
-//!      MessagePack via a recursive marker walker, JSON via
-//!      `serde_json`'s streaming parser, CSV via libmorloc's
+//!      JSON via `serde_json`'s streaming parser, CSV via libmorloc's
 //!      `morloc_csv_infer` FFI (arrow-csv type inference, for display
 //!      only: a table argument reads undeclared columns as text, CLI-14),
 //!      and UTF-8 text via `str::from_utf8`.
@@ -24,7 +23,7 @@
 
 use std::ffi::{c_char, OsStr};
 use std::fs::File;
-use std::io::{Cursor, Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::ptr;
 
@@ -38,7 +37,6 @@ use morloc_runtime_types::packet::{
     PACKET_MAGIC, PACKET_TYPE_CALL, PACKET_TYPE_DATA, PACKET_TYPE_PING, PACKET_TYPE_STREAM,
     STREAM_TAIL_SIZE,
 };
-use rmp::Marker;
 
 use crate::cli::FileArgs;
 use crate::loader;
@@ -155,7 +153,6 @@ pub enum Classification {
     },
     MorlocPingPacket,
     Json,
-    MessagePack,
     Csv {
         /// `,` or `\t` (the delimiter `morloc_csv_infer` accepted).
         delimiter: char,
@@ -466,13 +463,7 @@ pub fn classify_reader<R: Read + Seek>(
     let cap = probe_bytes.min(file_size as usize);
     let probe = read_probe_window(f, &head[..head_n], cap);
 
-    // 3. Content-parse checks. Order: msgpack -> json -> csv -> text.
-    //    MessagePack is checked first because almost every byte is a
-    //    valid msgpack leading marker, but a STRICT walker rejects
-    //    the ASCII-as-fixint false positives.
-    if looks_like_msgpack(&probe) {
-        return Classification::MessagePack;
-    }
+    // 3. Content-parse checks. Order: json -> csv -> text.
     if looks_like_json(&probe) {
         return Classification::Json;
     }
@@ -501,145 +492,6 @@ fn read_probe_window<R: Read + Seek>(f: &mut R, head: &[u8], target: usize) -> V
         buf.extend_from_slice(&more[..n]);
     }
     buf
-}
-
-/// True iff `bytes` either parses fully as a single msgpack root
-/// value with no trailing data, OR runs out of input mid-value
-/// (i.e., the probe window cut a real msgpack value in half).
-/// Trailing-data-after-complete-value is rejected because it's the
-/// signature of an ASCII text file whose first byte parsed as a
-/// 1-byte fixint.
-fn looks_like_msgpack(bytes: &[u8]) -> bool {
-    if bytes.is_empty() {
-        return false;
-    }
-    let mut cursor = Cursor::new(bytes);
-    match skip_msgpack_value(&mut cursor) {
-        Ok(()) => cursor.position() as usize == bytes.len(),
-        Err(MsgpackProbeError::Eof) => true,
-        Err(MsgpackProbeError::Invalid) => false,
-    }
-}
-
-#[derive(Debug)]
-enum MsgpackProbeError {
-    Eof,
-    Invalid,
-}
-
-/// Skip one msgpack value from `cur`. Translates EOF (probe-window
-/// boundary) into a distinct error so the caller can accept it as a
-/// positive signal.
-///
-/// A container is skipped by counting the values it still owes on a stack
-/// rather than by recursion: the probe window is caller-sized, and a
-/// window of nested arrays is one nesting level per byte.
-fn skip_msgpack_value(cur: &mut Cursor<&[u8]>) -> Result<(), MsgpackProbeError> {
-    // Values still owed by each open container, innermost last.
-    let mut owed: Vec<u64> = Vec::new();
-    loop {
-        let marker = rmp::decode::read_marker(cur).map_err(|e| io_to_probe(e.0))?;
-        let mut opened: Option<u64> = None;
-        match marker {
-            Marker::FixPos(_) | Marker::FixNeg(_)
-            | Marker::Null | Marker::True | Marker::False => {}
-            Marker::U8 | Marker::I8 => skip_bytes(cur, 1)?,
-            Marker::U16 | Marker::I16 => skip_bytes(cur, 2)?,
-            Marker::U32 | Marker::I32 | Marker::F32 => skip_bytes(cur, 4)?,
-            Marker::U64 | Marker::I64 | Marker::F64 => skip_bytes(cur, 8)?,
-            Marker::FixStr(n) => skip_bytes(cur, n as usize)?,
-            Marker::Str8 | Marker::Bin8 => {
-                let n = read_be_uint(cur, 1)?;
-                skip_bytes(cur, n as usize)?
-            }
-            Marker::Str16 | Marker::Bin16 => {
-                let n = read_be_uint(cur, 2)?;
-                skip_bytes(cur, n as usize)?
-            }
-            Marker::Str32 | Marker::Bin32 => {
-                let n = read_be_uint(cur, 4)?;
-                skip_bytes(cur, n as usize)?
-            }
-            Marker::FixArray(n) => opened = Some(n as u64),
-            Marker::Array16 => opened = Some(read_be_uint(cur, 2)?),
-            Marker::Array32 => opened = Some(read_be_uint(cur, 4)?),
-            Marker::FixMap(n) => opened = Some(2 * n as u64),
-            Marker::Map16 => opened = Some(2 * read_be_uint(cur, 2)?),
-            Marker::Map32 => opened = Some(2 * read_be_uint(cur, 4)?),
-            Marker::FixExt1 => skip_bytes(cur, 1 + 1)?,
-            Marker::FixExt2 => skip_bytes(cur, 1 + 2)?,
-            Marker::FixExt4 => skip_bytes(cur, 1 + 4)?,
-            Marker::FixExt8 => skip_bytes(cur, 1 + 8)?,
-            Marker::FixExt16 => skip_bytes(cur, 1 + 16)?,
-            Marker::Ext8 => {
-                let n = read_be_uint(cur, 1)?;
-                skip_bytes(cur, 1 + n as usize)?
-            }
-            Marker::Ext16 => {
-                let n = read_be_uint(cur, 2)?;
-                skip_bytes(cur, 1 + n as usize)?
-            }
-            Marker::Ext32 => {
-                let n = read_be_uint(cur, 4)?;
-                skip_bytes(cur, 1 + n as usize)?
-            }
-            Marker::Reserved => return Err(MsgpackProbeError::Invalid),
-        }
-        // This value is complete: the innermost container owes one fewer.
-        // A container that owes nothing is complete too, and so on up.
-        if let Some(n) = opened {
-            if n > 0 {
-                owed.push(n);
-                continue;
-            }
-        }
-        loop {
-            match owed.last_mut() {
-                None => return Ok(()),
-                Some(n) => {
-                    *n -= 1;
-                    if *n == 0 {
-                        owed.pop();
-                    } else {
-                        break;
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn skip_bytes(cur: &mut Cursor<&[u8]>, n: usize) -> Result<(), MsgpackProbeError> {
-    let pos = cur.position() as usize;
-    let end = pos.checked_add(n).ok_or(MsgpackProbeError::Invalid)?;
-    if end > cur.get_ref().len() {
-        return Err(MsgpackProbeError::Eof);
-    }
-    cur.set_position(end as u64);
-    Ok(())
-}
-
-fn read_be_uint(cur: &mut Cursor<&[u8]>, width: usize) -> Result<u64, MsgpackProbeError> {
-    let pos = cur.position() as usize;
-    let end = pos + width;
-    let bytes = cur.get_ref();
-    if end > bytes.len() {
-        return Err(MsgpackProbeError::Eof);
-    }
-    let mut n: u64 = 0;
-    for &b in &bytes[pos..end] {
-        n = (n << 8) | b as u64;
-    }
-    cur.set_position(end as u64);
-    Ok(n)
-}
-
-fn io_to_probe(e: std::io::Error) -> MsgpackProbeError {
-    if e.kind() == std::io::ErrorKind::UnexpectedEof {
-        MsgpackProbeError::Eof
-    } else {
-        MsgpackProbeError::Invalid
-    }
 }
 
 /// True iff `bytes` either parses fully as one JSON value (with or
@@ -1281,7 +1133,6 @@ fn type_token(cls: &Classification) -> &'static str {
         Classification::MorlocStreamPacket { .. } => "stream-packet",
         Classification::MorlocPingPacket => "ping-packet",
         Classification::Json => "json",
-        Classification::MessagePack => "msgpack",
         Classification::Csv { .. } => "csv",
         Classification::Arrow => "arrow-ipc",
         Classification::Parquet => "parquet",
@@ -1597,9 +1448,6 @@ pub fn format_json(
         }
         Classification::Json => {
             v.insert("kind".into(), "json".into());
-        }
-        Classification::MessagePack => {
-            v.insert("kind".into(), "messagepack".into());
         }
         Classification::Csv { delimiter, columns } => {
             v.insert("kind".into(), "csv".into());

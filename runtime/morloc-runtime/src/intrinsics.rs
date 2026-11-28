@@ -2662,7 +2662,7 @@ mod tests {
             format!("[{}]", v.join(","))
         };
         for (n, level, ext) in [(3usize, 0i64, "bin"), (3, 3, "bin"), (300_000, 0, "bin"),
-                                (300_000, 3, "bin"), (3, 0, "json"), (3, 3, "mpk")] {
+                                (300_000, 3, "bin"), (3, 0, "json"), (3, 3, "pkt")] {
             let cjson = CString::new(noise(n)).unwrap();
             let mut err: *mut c_char = ptr::null_mut();
             let value = unsafe { mlc_read(cjson.as_ptr(), ints, &mut err) };

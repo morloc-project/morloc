@@ -17,13 +17,6 @@ the runtime's rule. What remains:
   A Str that reaches Python unchecked (only with the opt-out) fails with
   "'utf-8' codec can't decode byte 0xff in position 2" from pymorloc.c:2016,
   naming the position but not the language that made it.
-- **MessagePack checks text whatever its origin.** [read, 2026-11-22]
-  `unpack_from` (mpack.rs, the `SerialType::String` arm of the unpack
-  walk) runs `first_invalid` on every msgpack Str, ignoring the origin and
-  the opt-out. So under `MORLOC_SKIP_UTF8_CHECK=1` a Str the program built
-  that crosses as a FILE+MSGPACK argument (the form used when shared
-  memory is off) fails, even locally, while FMT-10 says the opt-out turns
-  off the check of the bodies the program builds.
 - **Perf: the header fast path resolves each Str separately.**
   [read, 2026-11-08] `RebaseWalk::headers` (voidstar.rs) now resolves and
   validates every `Str` body on its own: a `rel2abs` lookup in SHM mode

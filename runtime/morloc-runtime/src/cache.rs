@@ -1104,10 +1104,10 @@ mod hash_pointer_tests {
             let valid = cache_entry_is_valid(indir_c.as_ptr(), bytes.as_ptr(), bytes.len());
             (valid, indir.exists())
         };
-        use morloc_runtime_types::packet::{PACKET_FORMAT_DATA, PACKET_FORMAT_MSGPACK, PACKET_FORMAT_TEXT};
+        use morloc_runtime_types::packet::{PACKET_FORMAT_DATA, PACKET_FORMAT_TEXT, PACKET_FORMAT_VOIDSTAR};
         assert_eq!(check(PACKET_FORMAT_DATA, "data.ind"), (true, true));
         assert_eq!(check(PACKET_FORMAT_TEXT, "text.ind"), (false, false));
-        assert_eq!(check(PACKET_FORMAT_MSGPACK, "mpk.ind"), (false, false));
+        assert_eq!(check(PACKET_FORMAT_VOIDSTAR, "voidstar.ind"), (false, false));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

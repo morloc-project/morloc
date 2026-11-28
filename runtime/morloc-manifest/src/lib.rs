@@ -115,7 +115,7 @@ pub struct Manifest {
     /// disabled. None = libmorloc's default (`$TMPDIR` or `/tmp`).
     /// Set via `morloc make --tmpdir`. Forwarded to libmorloc via
     /// the `MORLOC_TMPDIR` env var; the file-packet writer uses it
-    /// as the parent directory for `morloc-pkt-<pid>-<seq>.mpk`.
+    /// as the parent directory for `morloc-pkt-<pid>-<seq>.bin`.
     ///
     /// **Persistence:** when Some, file packets are NOT
     /// auto-cleaned at end-of-eval (intended for test/debug
@@ -711,7 +711,7 @@ pub enum SourceAtom {
 /// How the resolved bytes are interpreted to produce the voidstar value.
 ///
 /// `Auto` is the runtime sentinel for "use the structured-format
-/// classifier" (JSON / MsgPack / packet / Arrow / Parquet). `List`
+/// classifier" (JSON / packet / Arrow / Parquet). `List`
 /// UTF-8-validates the bytes, splits on newlines, and runs each line
 /// through the per-element pipeline. `Bytes` sniffs packet magic and
 /// falls back to packed raw bytes; `BytesOnly` is raw bytes

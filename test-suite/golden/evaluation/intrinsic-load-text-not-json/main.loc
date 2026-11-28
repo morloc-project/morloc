@@ -1,4 +1,4 @@
--- A file that is neither JSON nor MessagePack of the requested type is
+-- A file that is neither JSON nor a morloc packet of the requested type is
 -- refused by @load, not read from its first byte: "1.5" is not the Int 49.
 
 module main (loadInt)

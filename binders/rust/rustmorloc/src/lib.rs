@@ -3620,7 +3620,7 @@ pub unsafe fn get_value<T: FromVoidstar>(packet: *const u8, schema: &Schema) -> 
         return <T as FromVoidstar>::read(schema, payload, MorlocSpace::payload(payload, length));
     }
 
-    // SHM path (RPTR, or MESG+MSGPACK): resolve via the C ABI, base = null.
+    // SHM path (RPTR, or an inline or file packet): resolve via the C ABI, base = null.
     let cs = cschema_of(schema);
     let mut err: *mut c_char = std::ptr::null_mut();
     let voidstar = get_morloc_data_packet_value(packet, cs, &mut err);

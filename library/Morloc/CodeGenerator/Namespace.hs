@@ -770,7 +770,7 @@ data SerialExpr
   | CacheBodyS TypeF SerialAST Text Int [(Arg TypeM, SerialAST)] SerialExpr
     -- ^ Cache wrap around a labeled manifold's body in serial form.
     -- Fields: result type, result SerialAST (used so cache_store can
-    -- materialize SHM/file-backed result packets to inline-msgpack
+    -- materialize SHM/file-backed result packets to inline voidstar
     -- before writing to disk -- without this, the stored bytes
     -- contain a relptr or path into per-process state that won't
     -- exist when the cache is read back), label group, manifold midx,
@@ -850,7 +850,7 @@ data NativeExpr
   | CoerceN Coercion TypeF NativeExpr
   | IfN TypeF NativeExpr NativeExpr NativeExpr
   | IntrinsicN TypeF Intrinsic (Maybe Text) [NativeExpr]
-  -- ^ The Maybe Text is the precomputed msgpack schema string for the data arg
+  -- ^ The Maybe Text is the precomputed schema string for the data arg
   -- (Nothing for compile-time intrinsics that are resolved by Reduce)
   | MapOptionalN TypeF TypeF Source NativeExpr
   -- ^ Lift a source function through an Optional. First TypeF is the

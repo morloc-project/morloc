@@ -10,10 +10,6 @@
   (REC-2 covers literals only): R writes a missing `?T` field as null, so
   that `x$f <- NULL` keeps working; Python raises a KeyError for any
   missing key. Which a foreign record value may do needs a ruling; deferred to the record work (user, 2026-11-12).
-- [read] morloc-runtime/src/mpack.rs:404-405: Int limbs copied to an
-  unaligned cursor.
-- [read] mpack.rs:397-405: an 8-byte `bin` Int stores size 1 and a relptr,
-  which readers take as the inline value.
 - [read] voidstar.rs `headers` (:479): a shared-memory rebase sets an empty
   array's data to the window's low end instead of keeping null; empty
   arrays have no canonical form.
@@ -127,12 +123,10 @@
   reproduced: a CSV-read (Arrow) Table round-trips through `-f packet`;
   a voidstar Table returned by reference is the untested case.
 - **Decoders size their own writes instead of using the slot's width.**
-  [read, 2026-11-13] The JSON and msgpack decoders wrote one byte for a
+  [read, 2026-11-13] The JSON decoder wrote one byte for a
   unit, whose slot is 0 bytes (FMT-6), past the end of a record ending in
   one (fixed). The class remains: each decoder passes its own size to its
-  writer rather than the schema width, and mpack.rs states in a SAFETY
-  comment that "each write respects the slot's width" with nothing
-  checking it. A writer bounded by the slot's width would make an overrun
+  writer rather than the schema width, with nothing checking it. A writer bounded by the slot's width would make an overrun
   fail. Arrow, table and CLI-shape decoders were covered only by a
   suite-wide audit (no stray frees), not by reading.
 - **A Rust value at an Int schema is taken to be inline.** [read,

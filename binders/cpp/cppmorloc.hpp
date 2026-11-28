@@ -434,8 +434,6 @@ static inline void* resolve_array_cpp(relptr_t relptr, size_t n, size_t width, m
 bool shfree_cpp(absptr_t ptr);
 Schema* parse_schema_cpp(const char* schema_ptr);
 void* shmalloc_cpp(size_t size);
-int pack_with_schema_cpp(const void* mlc, const Schema* schema, char** mpk, size_t* mpk_size);
-int unpack_with_schema_cpp(const char* mgk, size_t mgk_size, const Schema* schema, void** mlcptr);
 
 
 // ============================================================
@@ -487,16 +485,6 @@ inline const Schema* resolve_recur(const Schema* schema) {
     }
     return target;
 }
-
-// ============================================================
-// mpk_pack / mpk_unpack declarations
-// ============================================================
-
-template<typename T>
-std::vector<char> mpk_pack(const T& data, const std::string& schema_str);
-
-template<typename T>
-T mpk_unpack(const std::vector<char>& packed_data, const std::string& schema_str);
 
 // True iff a std::vector<T> with this element schema is byte-identical to the
 // voidstar element layout, so the whole data region can be bulk-copied. Both
@@ -1950,64 +1938,5 @@ struct MlcNode {
         }
     }
 };
-
-// ============================================================
-// mpk_pack / mpk_unpack
-// ============================================================
-
-template<typename T>
-std::vector<char> mpk_pack(const T& data, const std::string& schema_str) {
-    const char* schema_ptr = schema_str.c_str();
-    Schema* schema = parse_schema_cpp(schema_ptr);
-
-    void* voidstar = nullptr;
-    char* msgpack_data = NULL;
-    size_t msg_size = 0;
-
-    try {
-        voidstar = to_voidstar(schema, data);
-        pack_with_schema_cpp(voidstar, schema, &msgpack_data, &msg_size);
-    } catch (...) {
-        if (voidstar) shfree_cpp(voidstar);
-        free(msgpack_data);
-        free_schema(schema);
-        throw;
-    }
-
-    shfree_cpp(voidstar);
-
-    std::vector<char> result(msgpack_data, msgpack_data + msg_size);
-    free(msgpack_data);
-    free_schema(schema);
-
-    return result;
-}
-
-template<typename T>
-T mpk_unpack(const std::vector<char>& packed_data, const std::string& schema_str) {
-    const char* schema_ptr = schema_str.c_str();
-    Schema* schema = parse_schema_cpp(schema_ptr);
-
-    void* voidstar = nullptr;
-    int unpack_result = unpack_with_schema_cpp(packed_data.data(), packed_data.size(), schema, &voidstar);
-    if (unpack_result != 0) {
-        free_schema(schema);
-        throw std::runtime_error("Unpacking failed");
-    }
-
-    T x;
-    try {
-        x = from_voidstar(schema, voidstar, static_cast<T*>(nullptr));
-    } catch (...) {
-        free_schema(schema);
-        shfree_cpp(voidstar);
-        throw;
-    }
-
-    free_schema(schema);
-    shfree_cpp(voidstar);
-
-    return x;
-}
 
 #endif

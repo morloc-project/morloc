@@ -145,7 +145,7 @@ import Morloc.CodeGenerator.Grammars.Common
   )
 import Morloc.CodeGenerator.LogTemplate (RenderedTemplate (..))
 import Morloc.CodeGenerator.Namespace
-import Morloc.CodeGenerator.Serial (isSerializable, serialAstHasString, serialAstToMsgpackSchema, serialAstToNativeType)
+import Morloc.CodeGenerator.Serial (isSerializable, serialAstHasString, serialAstToSchema, serialAstToNativeType)
 import Morloc.Data.Doc
 import Morloc.Monad (IndexState)
 
@@ -904,7 +904,7 @@ data LowerConfig m = LowerConfig
   , lcDivertNestedClosure :: SerialAST -> Bool
   -- ^ Whether this backend routes THIS aggregate node through 'construct' so a
   -- closure inside it is reified/reflected in place, rather than the whole-value
-  -- msgpack short-circuit. C++/Python/R return True for any
+  -- opaque-leaf short-circuit. C++/Python/R return True for any
   -- list/tuple/record/optional holding a closure; Rust returns False everywhere
   -- (nested-closure support is a documented follow-on -- a bare crossing closure
   -- still works). Lets the shared engine opt in per backend AND per aggregate
@@ -956,29 +956,29 @@ data LowerConfig m = LowerConfig
 -- @isSerializable@ even when it holds a closure field (a closure reports
 -- serializable so a bare crossing closure hits the top-level reify/reflect
 -- clause), so the recursion helpers must additionally refuse to treat such an
--- aggregate as a msgpack leaf -- otherwise the nested closure field is never
+-- aggregate as an opaque leaf -- otherwise the nested closure field is never
 -- routed through 'lcReifyClosure'/'lcReflectClosure'.
 containsClosure :: SerialAST -> Bool
 containsClosure = not . null . serialClosuresOf
 
--- | A node that serializes as an opaque msgpack leaf: serializable AND not
+-- | A node that serializes as an opaque leaf: serializable AND not
 -- diverted for in-place nested-closure handling by this backend.
-isMsgpackLeaf :: LowerConfig m -> SerialAST -> Bool
-isMsgpackLeaf cfg s = isSerializable s && not (lcDivertNestedClosure cfg s)
+isOpaqueLeaf :: LowerConfig m -> SerialAST -> Bool
+isOpaqueLeaf cfg s = isSerializable s && not (lcDivertNestedClosure cfg s)
 
 {- | Expand serialization into IR statements.
 Returns (final expression representing the serialized value, prior statements).
 -}
 expandSerialize :: (Monad m) => LowerConfig m -> MDoc -> SerialAST -> m (IExpr, [IStmt])
--- A closure has no msgpack leaf form: reify it into its wire tuple first, then
+-- A closure has no opaque leaf form: reify it into its wire tuple first, then
 -- let the generic tuple codec serialize that tuple.
 expandSerialize cfg v0 s0@(SerialClosure _ _) = do
   reified <- lcReifyClosure cfg v0 s0
-  schemaId <- lcRegisterSchema cfg (render $ serialAstToMsgpackSchema s0)
+  schemaId <- lcRegisterSchema cfg (render $ serialAstToSchema s0)
   return (ISerCall schemaId (IRawExpr (render reified)), [])
 expandSerialize cfg v0 s0 = do
   (stmts, vExpr) <- nativeToWire cfg v0 s0
-  schemaId <- lcRegisterSchema cfg (render $ serialAstToMsgpackSchema s0)
+  schemaId <- lcRegisterSchema cfg (render $ serialAstToSchema s0)
   return (ISerCall schemaId vExpr, stmts)
 
 -- | A native value as its wire form: closures reified, packers unpacked.
@@ -986,7 +986,7 @@ nativeToWire :: (Monad m) => LowerConfig m -> MDoc -> SerialAST -> m ([IStmt], I
 nativeToWire cfg = go
   where
     go v s
-      | isMsgpackLeaf cfg s = return ([], IRawExpr (render v))
+      | isOpaqueLeaf cfg s = return ([], IRawExpr (render v))
       | otherwise = construct v s
 
     -- A closure field inside an aggregate: reify it in place into its wire
@@ -998,7 +998,7 @@ nativeToWire cfg = go
     -- An unpacked value that is not a leaf is read once per part, so it is
     -- bound to a local first, and the unpacker runs once.
     construct v (SerialPack _ (p, s))
-      | isMsgpackLeaf cfg s = go call s
+      | isOpaqueLeaf cfg s = go call s
       | otherwise = do
           idx <- lcNewIndex cfg
           let h = render ((helperVar cfg) idx)
@@ -1083,8 +1083,8 @@ expandDeserialize cfg v0 s0@(SerialClosure _ _) = do
   reflected <- lcReflectClosure cfg v0 s0
   return (IRawExpr (render reflected), [])
 expandDeserialize cfg v0 s0
-  | isMsgpackLeaf cfg s0 = do
-      schemaId <- lcRegisterSchema cfg (render $ serialAstToMsgpackSchema s0)
+  | isOpaqueLeaf cfg s0 = do
+      schemaId <- lcRegisterSchema cfg (render $ serialAstToSchema s0)
       desType <- lcDeserialAstType cfg s0
       let call = IDesCall schemaId desType (serialAstHasString s0) (IRawExpr (render v0))
       return (tableImport cfg s0 call, [])
@@ -1092,7 +1092,7 @@ expandDeserialize cfg v0 s0
       idx <- lcNewIndex cfg
       rawType <- lcRawDeserialAstType cfg s0
       let rawvar = render $ (helperVar cfg) idx
-      schemaId <- lcRegisterSchema cfg (render $ serialAstToMsgpackSchema s0)
+      schemaId <- lcRegisterSchema cfg (render $ serialAstToSchema s0)
       (x, befores) <- wireToNative cfg ((helperVar cfg) idx) s0
       return (x, IAssign rawvar rawType (IDesCall schemaId rawType (serialAstHasString s0) (IRawExpr (render v0))) : befores)
 
@@ -1102,7 +1102,7 @@ wireToNative :: (Monad m) => LowerConfig m -> MDoc -> SerialAST -> m (IExpr, [IS
 wireToNative cfg = check
   where
     check v s
-      | isMsgpackLeaf cfg s = return (IRawExpr (render v), [])
+      | isOpaqueLeaf cfg s = return (IRawExpr (render v), [])
       | otherwise = construct v s
 
     -- A closure field: the enclosing get_value has already parsed its wire
@@ -1180,7 +1180,7 @@ byVariantArm cfg resultType ty v arms rebuild = chain (indexed arms)
   where
     pass = return ([], IRawExpr (render v))
     arm (i, (n, ss))
-      | all (isMsgpackLeaf cfg) ss = pass
+      | all (isOpaqueLeaf cfg) ss = pass
       | otherwise = rebuild n i ss
     chain [] = pass
     chain [a@(i, (n, _))]
@@ -1281,8 +1281,8 @@ lowerSerialExprRaw cfg _ (SerializeS_ s (Low origE e)) = do
   return $ e' {poolExpr = poolExpr se, poolPriorLines = poolPriorLines e' <> poolPriorLines se}
   where
     readsInPlace s'@(SerialPack _ (p, _)) =
-      isMsgpackLeaf cfg s' || lcBorrowPackArg cfg (typePackerPacked p)
-    readsInPlace s' = isMsgpackLeaf cfg s'
+      isOpaqueLeaf cfg s' || lcBorrowPackArg cfg (typePackerPacked p)
+    readsInPlace s' = isOpaqueLeaf cfg s'
 
 -- | True when a native expression lowers to a reference into a live variable:
 -- a bracket-free, single-path field/index projection (@.field@ / @.N@ chains)
@@ -3711,7 +3711,7 @@ lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrStderr (Just schema) []) = do
 -- Args: [pathDocs, handleDocs, runtimeArg0, runtimeArg1, ...].
 -- Express.hs assembles the path string and runtime args according to
 -- the walk-step chain; we forward them to the per-language wrapper.
--- The schema slot from Serialize.hs carries the result type's msgpack
+-- The schema slot from Serialize.hs carries the result type's
 -- schema so the wrapper can convert the returned voidstar via
 -- from_voidstar<T>.
 lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ IntrIFileWalk (Just schema) (Low _ pathDocs : Low _ handleDocs : runtimeLows)) = do

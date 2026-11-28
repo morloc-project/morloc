@@ -9,7 +9,7 @@
 -- twin returns, split across two sub-packets (with a @flush between)
 -- to prove sub-packet boundaries do not leak into the rendered output.
 --
--- The msgpack / table formats can't be produced chunk-by-chunk and are
+-- The table formats cannot be produced chunk-by-chunk and are
 -- rejected at the stdout boundary with an actionable error.
 --
 -- (Byte equivalence is asserted only for the rendered text formats.

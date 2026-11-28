@@ -17,7 +17,7 @@ calls are qualified (`__morloc_src_<name>.f`).
 - [reproduced, d352b5d4] C++: user headers are included after the precompiled header,
   which brings the libmorloc C API into the global namespace (`typedef
   struct Schema`, about 180 functions), and before cppmorloc.hpp, whose
-  helpers are partly global (`to_vector`, `wrap_field`, `mpk_pack`, ...).
+  helpers are partly global (`to_vector`, `wrap_field`, ...).
   pool.cpp adds globals (`g_tmpdir`, `foreign_call`, `MorlocException`,
   `m<N>`). A user `struct Schema` is a redefinition, a user `std::string
   g_tmpdir` a conflicting declaration, and a user `foreign_call` an

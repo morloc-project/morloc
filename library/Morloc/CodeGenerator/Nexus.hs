@@ -272,7 +272,7 @@ data NexusExpr
                                    -- lowering generates this; there is no
                                    -- user-facing @map syntax.
   -- ── IFile/IStream/OStream handle intrinsics ─────────────────────────
-  -- The schema in each variant is the result type's msgpack schema. For
+  -- The schema in each variant is the result type's schema. For
   -- handle-returning intrinsics the schema is the IFile a type (which
   -- newtypes to UInt64 = "u8" at the wire level). For bracket/struct
   -- access the schema is the materialised result type.
@@ -384,8 +384,8 @@ getFData (t, i, lang, doc, sockets) = do
   -- Serial.makeSerialAST as an unlocalized raw-TypeF dump.
   checkExportedHigherOrder i name' t
   (argAsts, returnAst) <- makeSerialASTs i lang t
-  let argSchemas    = map (render . Serial.serialAstToMsgpackSchema) argAsts
-      returnSchema  = render (Serial.serialAstToMsgpackSchema returnAst)
+  let argSchemas    = map (render . Serial.serialAstToSchema) argAsts
+      returnSchema  = render (Serial.serialAstToSchema returnAst)
       returnGeneral = render (Serial.serialAstToGeneralSchema returnAst)
   -- Validate wire-shape constraints and default values now that the
   -- SerialASTs are in hand. The rendered schema texts are reused
@@ -417,7 +417,7 @@ getFData (t, i, lang, doc, sockets) = do
 -- ======================================================================
 
 -- | Build SerialASTs for a function's argument list (or a single
--- non-function type). The rendered msgpack schema text is derived from
+-- non-function type). The rendered schema text is derived from
 -- the same AST at the call sites, so 'validateArgSpecs' (operating on
 -- the AST) and the manifest emitter (operating on the rendered text)
 -- never go out of sync.
@@ -538,9 +538,9 @@ annotateGasts (x0@(AnnoS (Idx i gtype) _ _), docs) = do
   checkExportedHigherOrder i gname gtype
 
   (retAst, argAsts) <- makeGastSerialASTs i gtype
-  let returnSchema  = render (Serial.serialAstToMsgpackSchema retAst)
+  let returnSchema  = render (Serial.serialAstToSchema retAst)
       returnGeneral = render (Serial.serialAstToGeneralSchema retAst)
-      argSchemas    = map (render . Serial.serialAstToMsgpackSchema) argAsts
+      argSchemas    = map (render . Serial.serialAstToSchema) argAsts
   validateArgSpecs i (cmdDocArgs docs) argAsts argSchemas
   validateReturnMime i (cmdDocRetMime docs) retAst
   dims <- dimConstraints i
@@ -597,7 +597,7 @@ annotateGasts (x0@(AnnoS (Idx i gtype) _ _), docs) = do
       MM.throwSourcedError ri $ what <+> pretty rt <+> "needs its instance, which no language here can call"
 
     type2schema :: Type -> MorlocMonad Text
-    type2schema t = (render . Serial.serialAstToMsgpackSchema) <$> generalTypeToSerialAST i t
+    type2schema t = (render . Serial.serialAstToSchema) <$> generalTypeToSerialAST i t
 
     -- Construct an IFileWalkX node for a unified IFile pattern walk.
     -- Used by every IFile-routing case in toNexusExpr (BracketSlice,
@@ -939,7 +939,7 @@ annotateGasts (x0@(AnnoS (Idx i gtype) _ _), docs) = do
     -- nexus has no pool dispatch here.
     toNexusExpr (AnnoS (Idx _ t) _ (IntrinsicS IntrLang _)) =
       StrX <$> type2schema t <*> pure "morloc"
-    -- @schema arg: emit the hint-free msgpack schema of the argument's
+    -- @schema arg: emit the hint-free schema of the argument's
     -- general type. type2schema already produces the same string the
     -- @save* / @load paths use, so the value is well-defined here.
     toNexusExpr (AnnoS (Idx _ t) _ (IntrinsicS IntrSchema [AnnoS (Idx _ argT) _ _])) = do
@@ -1624,7 +1624,7 @@ altVariantArms _ = Nothing
 altArmFieldSchemas :: SerialAST -> [(Text, [Text])]
 altArmFieldSchemas ast0 = case peelPack ast0 of
     v@(SerialVariant _ _ _ as) ->
-      [ (n, [render (Serial.serialAstToMsgpackSchema (Serial.rerootUnder v f)) | f <- fs])
+      [ (n, [render (Serial.serialAstToSchema (Serial.rerootUnder v f)) | f <- fs])
       | (n, fs) <- as ]
     SerialEnum _ _ ns -> [(n, []) | n <- ns]
     _ -> []
@@ -1645,7 +1645,7 @@ validateGroup loc r ast = case peelGroupAst ast of
           entryLoc <> ": no schema field for unrolled record entry"
         Just subAst -> case entry of
           Right opt -> do
-            let subSchema = render (Serial.serialAstToMsgpackSchema subAst)
+            let subSchema = render (Serial.serialAstToSchema subAst)
             checkManyWire entryLoc (argOptDocMany opt) subAst subSchema
             checkDefault entryLoc subAst (argOptDocDefault opt)
             when (argOptDocForm opt == Just FormTable) $ MM.throwRejected $

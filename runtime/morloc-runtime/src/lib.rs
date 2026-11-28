@@ -42,7 +42,6 @@ pub use morloc_runtime_types::daemon_socket;
 pub use morloc_runtime_types::compression;
 pub mod ipc;
 pub mod json;
-pub mod mpack;
 // FFI modules export #[no_mangle] extern "C" symbols that constitute
 // libmorloc.so's public surface. The nexus reaches these via DT_NEEDED;
 // it does not link this crate as an rlib (see Cargo.toml's crate-type

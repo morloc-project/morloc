@@ -897,8 +897,8 @@ pub fn decompress_packet(packet: &[u8]) -> Result<Vec<u8>, MorlocError> {
                 )));
             }
 
-            // Drop the frame-index entry and pad to 32 bytes, as
-            // `make_mesg_data_packet` pads, so a round trip is byte-exact.
+            // Drop the frame-index entry and pad to 32 bytes, so a round
+            // trip of a padded packet is byte-exact.
             let mut new_meta = Vec::new();
             for (kind, data) in iter_packet_metadata(packet)? {
                 if kind == METADATA_TYPE_FRAME_INDEX {
@@ -972,8 +972,10 @@ pub fn decompress_packet_if_needed(bytes: &[u8]) -> Result<Cow<'_, [u8]>, Morloc
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::packet::make_mesg_data_packet;
-    use crate::schema::parse_schema;
+    use crate::packet::{
+        meta_len_u32, PacketHeader, METADATA_TYPE_SCHEMA_STRING, PACKET_FORMAT_VOIDSTAR,
+    };
+    use crate::schema::{parse_schema, schema_to_string};
 
     #[test]
     fn level_is_checked_at_full_int_width() {
@@ -990,7 +992,15 @@ mod tests {
     fn synthetic_packet(payload_len: usize) -> Vec<u8> {
         let payload: Vec<u8> = (0..payload_len).map(|i| (i & 0x07) as u8).collect();
         let schema = parse_schema("au1").unwrap();
-        make_mesg_data_packet(&payload, &schema)
+        let mut body = schema_to_string(&schema).into_bytes();
+        body.push(0);
+        let meta = crate::packet::append_metadata_entry(&[], METADATA_TYPE_SCHEMA_STRING, &body);
+        let mut header = PacketHeader::data_mesg(PACKET_FORMAT_VOIDSTAR, payload.len() as u64);
+        header.offset = meta_len_u32(meta.len());
+        let mut packet = header.to_bytes().to_vec();
+        packet.extend_from_slice(&meta);
+        packet.extend_from_slice(&payload);
+        packet
     }
 
     #[test]

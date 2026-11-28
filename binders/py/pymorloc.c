@@ -3571,7 +3571,7 @@ static PyObject* pybinding__get_value(PyObject* self, PyObject* args){ MAYFAIL
         // Not a stream file -- fall through to legacy FILE+DATA handling.
     }
 
-    // SHM paths (RPTR or MESG+MSGPACK)
+    // SHM paths (RPTR, or an inline or file packet)
     bool is_rptr = (source == PACKET_SOURCE_RPTR);
 
     // PANIC-13, PANIC-14
@@ -6078,7 +6078,7 @@ static PyMethodDef Methods[] = {
 static struct PyModuleDef pymorloc = {
     PyModuleDef_HEAD_INIT,
     "pymorloc",
-    "Python interface to Morloc binary and MessagePack data",
+    "Python interface to Morloc binary data",
     -1,
     Methods
 };

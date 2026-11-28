@@ -32,7 +32,7 @@ hinted :: T.Text -> T.Text -> FVar
 hinted g c = FV (TV g) (CV c)
 
 concrete :: SerialAST -> T.Text
-concrete = render . serialAstToMsgpackSchema
+concrete = render . serialAstToSchema
 
 general :: SerialAST -> T.Text
 general = render . serialAstToGeneralSchema

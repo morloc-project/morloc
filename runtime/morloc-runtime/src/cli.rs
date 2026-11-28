@@ -17,7 +17,7 @@ use crate::shm;
 /// Extensions that mark an argument as path-shaped for the
 /// "looks-like-a-path" early-failure check, in addition to `/`.
 pub const DATA_FILE_EXTENSIONS: &[&str] = &[
-    ".json", ".mpk", ".msgpack", ".csv", ".tsv", ".arrow", ".parquet",
+    ".json", ".csv", ".tsv", ".arrow", ".parquet",
 ];
 
 /// True if `arg` has a recognized data-file extension or contains a
@@ -2115,7 +2115,6 @@ unsafe fn load_morloc_data_file_from(
     clear_errmsg(errmsg);
 
     use crate::json_ffi::read_json_with_schema;
-    use crate::ffi::unpack_with_schema;
 
     if data_size == 0 {
         set_errmsg(errmsg, &MorlocError::Other("Cannot parse 0-length data".into()));
@@ -2384,23 +2383,18 @@ unsafe fn load_morloc_data_file_from(
         return result as *mut c_void;
     }
 
-    if !is_packet && (path_str.ends_with(".mpk") || path_str.ends_with(".msgpack")) {
-        let mut result: *mut c_void = ptr::null_mut();
-        unpack_with_schema(data as *const c_char, data_size, schema, &mut result, &mut err);
-        libc::free(data as *mut c_void);
-        if !err.is_null() {
-            *errmsg = err;
-            return ptr::null_mut();
-        }
-        return result;
-    }
-
     // 2. Check for morloc packet header
     if data_size >= 32 {
         let magic = *(data as *const u32);
         if magic == packet::PACKET_MAGIC {
             let header_bytes: &[u8; 32] = &*(data as *const [u8; 32]);
-            if let Ok(header) = packet::PacketHeader::from_bytes(header_bytes) {
+            let header = packet::PacketHeader::from_bytes(header_bytes);
+            if let Err(e) = &header {
+                libc::free(data as *mut c_void);
+                set_errmsg(errmsg, &MorlocError::Other(format!("'{}': {}", path_str, e)));
+                return ptr::null_mut();
+            }
+            if let Ok(header) = header {
                 if !header.is_data() {
                     libc::free(data as *mut c_void);
                     set_errmsg(errmsg, &MorlocError::Other(format!("Expected data packet in '{}'", path_str)));
@@ -2450,12 +2444,6 @@ unsafe fn load_morloc_data_file_from(
                     libc::free(data as *mut c_void);
                     if !err.is_null() { *errmsg = err; return ptr::null_mut(); }
                     return result;
-                } else if format == packet::PACKET_FORMAT_MSGPACK {
-                    let mut result: *mut c_void = ptr::null_mut();
-                    unpack_with_schema(payload as *const c_char, length, schema, &mut result, &mut err);
-                    libc::free(data as *mut c_void);
-                    if !err.is_null() { *errmsg = err; return ptr::null_mut(); }
-                    return result;
                 } else if format == packet::PACKET_FORMAT_ARROW && arrow_target {
                     // A table written out as a self-contained packet
                     // carries Arrow IPC bytes.
@@ -2497,6 +2485,7 @@ unsafe fn load_morloc_data_file_from(
     }
 
     // 3. Try JSON
+    let named = if path_str.is_empty() { "the data".to_string() } else { format!("'{}'", path_str) };
     let first_byte = *data;
     let may_be_json = matches!(first_byte,
         b'\'' | b'"' | b'[' | b'{' | b't' | b'f' | b'n' |
@@ -2509,40 +2498,31 @@ unsafe fn load_morloc_data_file_from(
             return arrow_load_json(data, data_size, schema, errmsg);
         }
         let json_buf = libc::realloc(data as *mut c_void, data_size + 1) as *mut u8;
-        if !json_buf.is_null() {
-            *json_buf.add(data_size) = 0;
-            let result = read_json_with_schema(ptr::null_mut(), json_buf as *mut c_char, schema, &mut err);
-            if err.is_null() && !result.is_null() {
-                libc::free(json_buf as *mut c_void);
-                return result as *mut c_void;
-            }
-            let json_reason = if err.is_null() {
-                "not a value of the requested type".to_string()
-            } else {
-                take_reason(err).to_string()
-            };
-            err = ptr::null_mut();
-            // realloc may have moved the bytes; json_buf holds them now.
-            let mut result: *mut c_void = ptr::null_mut();
-            unpack_with_schema(json_buf as *const c_char, data_size, schema, &mut result, &mut err);
-            libc::free(json_buf as *mut c_void);
-            if !err.is_null() {
-                let msgpack_reason = take_reason(err);
-                set_errmsg(errmsg, &MorlocError::Other(format!(
-                    "the data is neither JSON ({json_reason}) nor MessagePack ({msgpack_reason})"
-                )));
-                return ptr::null_mut();
-            }
-            return result;
+        if json_buf.is_null() {
+            libc::free(data as *mut c_void);
+            set_errmsg(errmsg, &MorlocError::Other("realloc failed".into()));
+            return ptr::null_mut();
         }
+        *json_buf.add(data_size) = 0;
+        let result = read_json_with_schema(ptr::null_mut(), json_buf as *mut c_char, schema, &mut err);
+        libc::free(json_buf as *mut c_void);
+        if err.is_null() && !result.is_null() {
+            return result as *mut c_void;
+        }
+        let json_reason = if err.is_null() {
+            "not a value of the requested type".to_string()
+        } else {
+            take_reason(err).to_string()
+        };
+        set_errmsg(errmsg, &MorlocError::Other(format!(
+            "{named} is neither a morloc packet nor JSON ({json_reason})"
+        )));
+        return ptr::null_mut();
     }
 
-    // 4. Try msgpack
-    let mut result: *mut c_void = ptr::null_mut();
-    unpack_with_schema(data as *const c_char, data_size, schema, &mut result, &mut err);
     libc::free(data as *mut c_void);
-    if !err.is_null() { *errmsg = err; return ptr::null_mut(); }
-    result
+    set_errmsg(errmsg, &MorlocError::Other(format!("{named} is neither a morloc packet nor JSON")));
+    ptr::null_mut()
 }
 
 // ── parse_cli_data_argument_singular ─────────────────────────────────────────
@@ -2708,7 +2688,7 @@ unsafe fn parse_cli_data_argument_classified(
 /// Format detection:
 ///   - Inline / file content whose first non-whitespace byte is `{`
 ///     uses the partial JSON path. Missing keys yield `None`.
-///   - Anything else (JSON arrays, mpack, voidstar binary packets,
+///   - Anything else (JSON arrays, voidstar binary packets,
 ///     morloc binary, arrow, etc.) is treated as a complete record:
 ///     it is loaded in full and every slot is reported `Some`.
 unsafe fn load_bundle_partial(
@@ -3588,7 +3568,7 @@ impl FieldShape {
 ///   - 2 (File): the argv string is a path; open it directly
 ///
 /// `form_code` selects how the resolved bytes are interpreted:
-///   - 0 (Auto): structured-format classifier (JSON / MsgPack / packet
+///   - 0 (Auto): structured-format classifier (JSON / packet
 ///     / Arrow / Parquet)
 ///   - 1 (Packet): strict packet only
 ///   - 2 (Bytes): sniff packet magic, fall back to packed raw bytes
@@ -4207,7 +4187,6 @@ mod tests {
     fn path_predicate_extensions() {
         assert!(arg_looks_like_file_path("a.json"));
         assert!(arg_looks_like_file_path("a.JSON"));
-        assert!(arg_looks_like_file_path("data.mpk"));
         assert!(arg_looks_like_file_path("table.parquet"));
         assert!(arg_looks_like_file_path("table.arrow"));
     }

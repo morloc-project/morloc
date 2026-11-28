@@ -512,7 +512,7 @@ T _get_value(const uint8_t* packet, Schema* schema){
             return mlc_read_inline_packet<T>(packet, schema);
         }
 
-        // SHM paths (RPTR or MESG+MSGPACK): existing logic
+        // SHM paths (RPTR, or an inline or file packet)
         bool is_rptr = (source == PACKET_SOURCE_RPTR);
 
         char* errmsg = NULL;

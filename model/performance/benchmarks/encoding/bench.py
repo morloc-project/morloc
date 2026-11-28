@@ -2,7 +2,7 @@ import os
 import tempfile
 
 KINDS = ["Ints", "U64s", "Reals", "Bools", "Strs"]
-FORMS = ["json", "mpk", "voidstar", "packet"]
+FORMS = ["json", "voidstar", "packet"]
 SIZES = [0, 1000000, 2000000, 4000000]
 
 

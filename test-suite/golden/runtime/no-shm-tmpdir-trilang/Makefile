@@ -24,7 +24,7 @@ all:
 	# found. Dump what's actually on disk so we can see where/how macOS serializes.
 	@echo "=== DIAG: tmp_zero listing ===" >> obs.err; ls -la tmp_zero >> obs.err 2>&1 || true
 	@echo "=== DIAG: all files under tmp_zero + tmp_thresh ===" >> obs.err; find tmp_zero tmp_thresh -type f 2>/dev/null >> obs.err || true
-	@echo "=== DIAG: od -c of first tmp_zero packet ===" >> obs.err; f=$$(ls tmp_zero/morloc-pkt-*.mpk 2>/dev/null | head -1); if [ -n "$$f" ]; then od -c "$$f" | head -40 >> obs.err; else echo "(no morloc-pkt-*.mpk in tmp_zero)" >> obs.err; fi
+	@echo "=== DIAG: od -c of first tmp_zero packet ===" >> obs.err; f=$$(ls tmp_zero/morloc-pkt-*.bin 2>/dev/null | head -1); if [ -n "$$f" ]; then od -c "$$f" | head -40 >> obs.err; else echo "(no morloc-pkt-*.bin in tmp_zero)" >> obs.err; fi
 	@echo "=== DIAG: HELLO_MARKER anywhere under tmp_zero? ===" >> obs.err; grep -rlF HELLO_MARKER tmp_zero >> obs.err 2>&1 || echo "(HELLO_MARKER not found in tmp_zero)" >> obs.err
 
 clean:

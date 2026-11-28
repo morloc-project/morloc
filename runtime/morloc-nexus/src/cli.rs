@@ -421,8 +421,8 @@ pub struct FileArgs {
     #[arg(short, long)]
     pub verbose: bool,
 
-    /// Maximum bytes to read for content-based detection (msgpack /
-    /// JSON / CSV / text probes). Accepts a K/M/G suffix (1024-based).
+    /// Maximum bytes to read for content-based detection (JSON / CSV /
+    /// text probes). Accepts a K/M/G suffix (1024-based).
     /// Larger windows give CSV/text classifiers more rows to chew on
     /// at the cost of I/O. Default: 1k.
     #[arg(short = 'n', long = "bytes", value_name = "SIZE",
@@ -437,7 +437,7 @@ pub struct FileArgs {
     pub validate: bool,
 
     /// Morloc schema string used by `--validate` for inputs that
-    /// don't embed one (raw .json/.mpk/.csv/.arrow/.parquet).
+    /// don't embed one (raw .json/.csv/.arrow/.parquet).
     /// Ignored without `--validate`.
     #[arg(long, value_name = "STRING")]
     pub schema: Option<String>,
@@ -462,7 +462,7 @@ pub struct FileArgs {
         .required(false)
 ))]
 pub struct ViewArgs {
-    /// Input data file (morloc packet, .json, .mpk, .arrow, .parquet,
+    /// Input data file (morloc packet, .json, .arrow, .parquet,
     /// or .csv). Pass `-` to read from stdin.
     pub target: String,
 
@@ -529,7 +529,7 @@ pub struct ViewArgs {
 
 /// Output format choices exposed via `-f / --output-form`. The
 /// mapping to the internal [`OutputFormat`] keeps the existing string
-/// surface (`mpk`, `ipc`/`arrow`, ...) so help text and tests stay
+/// surface (`ipc`/`arrow`, ...) so help text and tests stay
 /// aligned.
 #[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputForm {
@@ -538,7 +538,6 @@ pub enum OutputForm {
     /// list-shaped inputs (or the list result of `--pattern`); on
     /// scalar values a single line is emitted.
     Jsonl,
-    Mpk,
     Voidstar,
     Packet,
     Arrow,
@@ -555,7 +554,6 @@ impl OutputForm {
         match self {
             OutputForm::Json => OutputFormat::Json,
             OutputForm::Jsonl => OutputFormat::Jsonl,
-            OutputForm::Mpk => OutputFormat::MessagePack,
             OutputForm::Voidstar => OutputFormat::VoidStar,
             OutputForm::Packet => OutputFormat::Packet,
             OutputForm::Arrow => OutputFormat::Arrow,
@@ -677,7 +675,7 @@ pub const CAPABILITY_FLAGS: &[CapabilityFlagSpec] = &[
         long: "debug-cache-max",
         short: None,
         value_name: "BYTES",
-        help: "Per-arg msgpack byte cap (k/m/g suffix accepted)",
+        help: "Per-arg byte cap on recorded values (k/m/g suffix accepted)",
         requires_msg: "morloc make --debug",
         kind: FlagKind::Str,
     },
@@ -2576,7 +2574,7 @@ mod tests {
             "morloc-nexus",
             "run",
             "--output-form",
-            "mpk",
+            "voidstar",
             "main.manifest",
         ])
         .unwrap();
@@ -2584,7 +2582,7 @@ mod tests {
             Mode::Run(r) => {
                 let (cfg, target) = run_args_to_config(&r);
                 assert_eq!(target, "main.manifest");
-                assert_eq!(cfg.output_format, OutputFormat::MessagePack);
+                assert_eq!(cfg.output_format, OutputFormat::VoidStar);
             }
             _ => panic!("expected Run mode"),
         }

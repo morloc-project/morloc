@@ -104,7 +104,7 @@ import qualified Data.Set as Set
 import qualified Data.Sequence as Seq
 import Data.List.NonEmpty (NonEmpty)
 import Morloc.CodeGenerator.Namespace
-import Morloc.CodeGenerator.Serial (Unpacked, containsFunF, generatedObject, isSerializable, serialAstToNativeType, serialAstToType, makeSerialAST, makeWireSerialAST, serialAstToMsgpackSchema, unpackedAsTypeF)
+import Morloc.CodeGenerator.Serial (Unpacked, containsFunF, generatedObject, isSerializable, serialAstToNativeType, serialAstToType, makeSerialAST, makeWireSerialAST, serialAstToSchema, unpackedAsTypeF)
 import Morloc.Data.Doc
 import Morloc.Data.Text (Text)
 import qualified Morloc.Data.Text as MT
@@ -1628,7 +1628,7 @@ computeClosureSchemas lang sms =
 closureSchemaTexts :: ([SerialAST], [SerialAST], SerialAST) -> ([Text], [Text], Text)
 closureSchemaTexts (caps, bnds, res) = (map schemaText caps, map schemaText bnds, schemaText res)
   where
-    schemaText = render . serialAstToMsgpackSchema
+    schemaText = render . serialAstToSchema
 
 -- | The native ('R'/'LR') type carried by a context arg, or 'Nothing' for a
 -- serial-only ('L') arg. Used by the closure passes to pull the captured

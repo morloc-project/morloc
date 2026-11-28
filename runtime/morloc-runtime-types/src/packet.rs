@@ -60,11 +60,19 @@ pub const PACKET_SOURCE_RPTR: u8 = 0x02;
 // ── Data format ────────────────────────────────────────────────────────────
 
 pub const PACKET_FORMAT_JSON: u8 = 0x00;
+/// Reserved: a data packet in this format is refused (`retired_format`).
 pub const PACKET_FORMAT_MSGPACK: u8 = 0x01;
 pub const PACKET_FORMAT_TEXT: u8 = 0x02;
 pub const PACKET_FORMAT_DATA: u8 = 0x03;
 pub const PACKET_FORMAT_VOIDSTAR: u8 = 0x04;
 pub const PACKET_FORMAT_ARROW: u8 = 0x05;
+
+/// The refusal of a data packet in a format no reader accepts any more.
+pub fn retired_format(format: u8) -> Option<MorlocError> {
+    (format == PACKET_FORMAT_MSGPACK).then(|| MorlocError::Packet(
+        "MessagePack packets are no longer supported".into()
+    ))
+}
 
 // ── Compression / encryption ───────────────────────────────────────────────
 
@@ -687,6 +695,11 @@ impl PacketHeader {
                 "invalid magic: 0x{magic:08x}\n{NOT_A_PACKET}"
             )));
         }
+        if header.is_data() {
+            if let Some(e) = retired_format(unsafe { header.command.data.format }) {
+                return Err(e);
+            }
+        }
         Ok(header)
     }
 
@@ -753,41 +766,6 @@ pub fn validate_packet(bytes: &[u8]) -> Result<PacketHeader, MorlocError> {
 }
 
 // ── Full packet construction (header + metadata + payload) ─────────────────
-
-/// Build an inline MESG+MSGPACK data packet with schema metadata.
-pub fn make_mesg_data_packet(mpk_data: &[u8], schema: &Schema) -> Vec<u8> {
-    let schema_str = crate::schema::schema_to_string(schema);
-    let schema_bytes = schema_str.as_bytes();
-    let schema_len = schema_bytes.len() + 1; // +1 for null terminator
-
-    let meta_header_size = std::mem::size_of::<MetadataHeader>();
-    let raw_meta_len = meta_header_size + schema_len;
-    let padded_meta_len = ((raw_meta_len + 31) / 32) * 32;
-
-    let total = 32 + padded_meta_len + mpk_data.len();
-    let mut packet = vec![0u8; total];
-
-    let mut header = PacketHeader::data_mesg(PACKET_FORMAT_MSGPACK, mpk_data.len() as u64);
-    header.offset = meta_len_u32(padded_meta_len);
-    let hdr_bytes = header.to_bytes();
-    packet[..32].copy_from_slice(&hdr_bytes);
-
-    let meta_start = 32;
-    packet[meta_start] = b'm';
-    packet[meta_start + 1] = b'm';
-    packet[meta_start + 2] = b'h';
-    packet[meta_start + 3] = METADATA_TYPE_SCHEMA_STRING;
-    let meta_size_bytes = meta_len_u32(schema_len).to_le_bytes();
-    packet[meta_start + 4..meta_start + 8].copy_from_slice(&meta_size_bytes);
-
-    let schema_data_start = meta_start + meta_header_size;
-    packet[schema_data_start..schema_data_start + schema_bytes.len()].copy_from_slice(schema_bytes);
-
-    let payload_start = 32 + padded_meta_len;
-    packet[payload_start..payload_start + mpk_data.len()].copy_from_slice(mpk_data);
-
-    packet
-}
 
 /// Build a call packet from argument data packets.
 pub fn make_local_call_packet(midx: u32, arg_packets: &[Vec<u8>]) -> Vec<u8> {
@@ -1671,7 +1649,7 @@ mod tests {
                 data: CommandData {
                     cmd_type: PACKET_TYPE_DATA,
                     source,
-                    format: PACKET_FORMAT_MSGPACK,
+                    format: PACKET_FORMAT_VOIDSTAR,
                     compression: PACKET_COMPRESSION_NONE,
                     encryption: PACKET_ENCRYPTION_NONE,
                     status: PACKET_STATUS_PASS,
@@ -1777,11 +1755,11 @@ mod tests {
 
     #[test]
     fn test_data_mesg() {
-        let data = PacketHeader::data_mesg(PACKET_FORMAT_MSGPACK, 256);
+        let data = PacketHeader::data_mesg(PACKET_FORMAT_VOIDSTAR, 256);
         assert!(data.is_data());
         assert!(!data.is_fail());
         let fmt = unsafe { data.command.data.format };
-        assert_eq!(fmt, PACKET_FORMAT_MSGPACK);
+        assert_eq!(fmt, PACKET_FORMAT_VOIDSTAR);
         let len = { data.length };
         assert_eq!(len, 256);
     }
@@ -2156,9 +2134,16 @@ mod tests {
     }
 
     #[test]
+    fn a_msgpack_packet_is_refused_by_name() {
+        let data = PacketHeader::data_mesg(PACKET_FORMAT_MSGPACK, 0);
+        let e = PacketHeader::from_bytes(&data.to_bytes()).unwrap_err().to_string();
+        assert!(e.contains("MessagePack packets are no longer supported"), "{e}");
+    }
+
+    #[test]
     fn stream_type_distinguishable_from_data() {
         let stream = PacketHeader::stream();
-        let data = PacketHeader::data_mesg(PACKET_FORMAT_MSGPACK, 0);
+        let data = PacketHeader::data_mesg(PACKET_FORMAT_VOIDSTAR, 0);
         assert_ne!(stream.command_type(), data.command_type());
     }
 

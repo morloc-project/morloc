@@ -1,4 +1,4 @@
-# Per-arg size cap: a non-trivial list's msgpack encoding clearly
+# Per-arg size cap: a non-trivial list's encoding clearly
 # exceeds 10 bytes, so --debug-cache-max=10 must skip the disk write
 # and surface the "size exceeded" marker in the rendered frame.
 

@@ -1,5 +1,5 @@
 -- Higher-order functions cannot be exported through the CLI nexus,
--- because their function-typed arguments have no msgpack schema.
+-- because their function-typed arguments have no schema.
 -- Compilation must reject this with a clear diagnostic.
 module main (apply5)
 

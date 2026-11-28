@@ -2671,8 +2671,8 @@ SEXP morloc_mlc_tell(void) { MAYFAIL
     return result;
 }
 
-// Shared scaffold for the @save family. The three formats (voidstar,
-// msgpack, JSON) share the same R-side shape: pack value -> SHM voidstar,
+// Shared scaffold for the @save family. The formats (voidstar, JSON)
+// share the same R-side shape: pack value -> SHM voidstar,
 // hand off to the corresponding libmorloc save function, free the SHM
 // block. Each wrapper passes the libmorloc function pointer for the
 // format-specific write.
@@ -3960,8 +3960,8 @@ SEXP morloc_get_value(SEXP packet_r, SEXP schema_str_r, SEXP check_nul_r) { MAYF
         // Not a stream file -- fall through to legacy FILE+DATA handling.
     }
 
-    // SHM paths (RPTR source from upstream pool/daemon, or our own
-    // unpack_with_schema for MESG msgpack args).
+    // SHM paths (RPTR source from upstream pool/daemon, or a value
+    // decoded from an inline or file packet).
     bool is_rptr = (source == PACKET_SOURCE_RPTR);
     // PANIC-13, PANIC-14
     uint8_t* voidstar = NULL;
@@ -4010,8 +4010,7 @@ SEXP morloc_get_value(SEXP packet_r, SEXP schema_str_r, SEXP check_nul_r) { MAYF
     if (is_rptr) {
         shm_tracker_release_one((absptr_t)voidstar);
     } else {
-        // We allocated this voidstar (via unpack_with_schema for MESG
-        // msgpack args). from_voidstar deep-copied into R-managed memory,
+        // We allocated this voidstar when decoding the packet. from_voidstar deep-copied into R-managed memory,
         // so the SHM block is no longer needed.
         char* free_err = NULL;
         shfree((absptr_t)voidstar, &free_err);

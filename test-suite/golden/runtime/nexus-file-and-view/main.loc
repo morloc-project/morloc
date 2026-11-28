@@ -5,8 +5,8 @@
 -- whose metadata embeds the schema "as".
 --
 -- The test also runs `morloc-nexus file` and `morloc-nexus view`
--- directly against the produced packet (and against handwritten .json
--- and .mpk files) to exercise the new utility subcommands without
+-- directly against the produced packet (and against a handwritten .json
+-- file) to exercise the new utility subcommands without
 -- needing a manifest.
 
 module main (payload)

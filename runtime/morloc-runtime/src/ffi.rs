@@ -229,85 +229,6 @@ pub(crate) unsafe fn morloc_f32_from_f64(v: f64, out: *mut f32) -> i32 {
 
 // Hash: morloc_xxh64 is provided by utility.c (via xxhash.h inline)
 
-// ── Serialization ──────────────────────────────────────────────────────────
-
-pub(crate) unsafe fn pack_with_schema(
-    mlc: *const c_void,
-    schema: *const CSchema,
-    mpkptr: *mut *mut c_char,
-    mpk_size: *mut usize,
-    errmsg: *mut *mut c_char,
-) -> i32 {
-    clear_errmsg(errmsg);
-    *mpkptr = ptr::null_mut();
-    *mpk_size = 0;
-
-    let rs = crate::packet_ffi::rust_schema(schema);
-    match crate::mpack::pack_with_schema(mlc as AbsPtr, &rs) {
-        Ok(data) => {
-            *mpk_size = data.len();
-            let buf = libc::malloc(data.len()) as *mut u8;
-            if buf.is_null() {
-                set_errmsg(errmsg, &MorlocError::Shm("malloc failed".into()));
-                return 1;
-            }
-            std::ptr::copy_nonoverlapping(data.as_ptr(), buf, data.len());
-            *mpkptr = buf as *mut c_char;
-            0
-        }
-        Err(e) => {
-            set_errmsg(errmsg, &e);
-            1
-        }
-    }
-}
-
-pub(crate) unsafe fn pack(
-    mlc: *const c_void,
-    schema_str: *const c_char,
-    mpkptr: *mut *mut c_char,
-    mpk_size: *mut usize,
-    errmsg: *mut *mut c_char,
-) -> i32 {
-    clear_errmsg(errmsg);
-    let s = CStr::from_ptr(schema_str).to_string_lossy();
-    let schema = match schema::parse_schema(&s) {
-        Ok(s) => s,
-        Err(e) => {
-            set_errmsg(errmsg, &e);
-            return 1;
-        }
-    };
-    let cs = CSchema::from_rust(&schema);
-    let result = pack_with_schema(mlc, cs, mpkptr, mpk_size, errmsg);
-    free_schema(cs);
-    result
-}
-
-pub(crate) unsafe fn unpack_with_schema(
-    mpk: *const c_char,
-    mpk_size: usize,
-    schema: *const CSchema,
-    mlcptr: *mut *mut c_void,
-    errmsg: *mut *mut c_char,
-) -> i32 {
-    clear_errmsg(errmsg);
-    *mlcptr = ptr::null_mut();
-
-    let data = std::slice::from_raw_parts(mpk as *const u8, mpk_size);
-    let rs = crate::packet_ffi::rust_schema(schema);
-    match crate::mpack::unpack_with_schema(data, &rs) {
-        Ok(ptr) => {
-            *mlcptr = ptr as *mut c_void;
-            0
-        }
-        Err(e) => {
-            set_errmsg(errmsg, &e);
-            1
-        }
-    }
-}
-
 // quoted, print_voidstar, pretty_print_voidstar, read_json_with_schema
 // are provided by json.c
 
@@ -771,20 +692,6 @@ mod c_abi {
         super::morloc_f32_from_f64(v, out)
     }
 
-    #[no_mangle]
-    pub unsafe extern "C" fn pack_with_schema(mlc: *const c_void, schema: *const CSchema, mpkptr: *mut *mut c_char, mpk_size: *mut usize, errmsg: *mut *mut c_char) -> i32 {
-        super::pack_with_schema(mlc, schema, mpkptr, mpk_size, errmsg)
-    }
-
-    #[no_mangle]
-    pub unsafe extern "C" fn pack(mlc: *const c_void, schema_str: *const c_char, mpkptr: *mut *mut c_char, mpk_size: *mut usize, errmsg: *mut *mut c_char) -> i32 {
-        super::pack(mlc, schema_str, mpkptr, mpk_size, errmsg)
-    }
-
-    #[no_mangle]
-    pub unsafe extern "C" fn unpack_with_schema(mpk: *const c_char, mpk_size: usize, schema: *const CSchema, mlcptr: *mut *mut c_void, errmsg: *mut *mut c_char) -> i32 {
-        super::unpack_with_schema(mpk, mpk_size, schema, mlcptr, errmsg)
-    }
 
 }
 

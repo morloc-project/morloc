@@ -10,7 +10,7 @@ import root
 -- @hash    : runtime, dispatched via HashX in the nexus
 -- @lang    : compile-time constant "morloc" in pure morloc
 -- @typeof  : compile-time constant from the argument's general type
--- @schema  : compile-time constant, hint-free msgpack schema of the arg type
+-- @schema  : compile-time constant, hint-free schema of the arg type
 
 test = do
   let y = ( @hash "hello"

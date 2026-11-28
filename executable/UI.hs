@@ -794,7 +794,7 @@ optTmpdir =
         <> metavar "PATH"
         <> help
             ( "Directory for data files emitted by --no-shm "
-                ++ "(format `morloc-pkt-<pid>-<seq>.mpk`). When this "
+                ++ "(named `morloc-pkt-<pid>-<seq>.bin`). When this "
                 ++ "flag is set, files are NOT auto-deleted at end of "
                 ++ "eval (useful for testing/inspection). Default "
                 ++ "(unset): files go to $TMPDIR or /tmp and are "

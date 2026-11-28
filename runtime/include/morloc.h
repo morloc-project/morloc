@@ -301,7 +301,6 @@ typedef struct __attribute__((packed)) packet_command_call_s {
 #define PACKET_SOURCE_RPTR  0x02
 
 #define PACKET_FORMAT_JSON     0x00
-#define PACKET_FORMAT_MSGPACK  0x01
 #define PACKET_FORMAT_TEXT     0x02
 #define PACKET_FORMAT_DATA     0x03
 #define PACKET_FORMAT_VOIDSTAR 0x04
@@ -1389,14 +1388,6 @@ int morloc_f32_from_f64(double v, float* out);
 #define ALIGN_UP(x, align) (((x) + (align) - 1) & ~((size_t)(align) - 1))
 
 // ========================================================================
-// Section 13: Function declarations -- Serialisation (pack/unpack)
-// ========================================================================
-
-int pack(const void* mlc, const char* schema_str, char** mpkptr, size_t* mpk_size, ERRMSG);
-int pack_with_schema(const void* mlc, const Schema* schema, char** mpkptr, size_t* mpk_size, ERRMSG);
-int unpack_with_schema(const char* mpk, size_t mpk_size, const Schema* schema, void** mlcptr, ERRMSG);
-
-// ========================================================================
 // Section 14: Function declarations -- Packets
 // ========================================================================
 
@@ -1422,7 +1413,7 @@ absptr_t mlc_packet_block(const uint8_t* packet, ERRMSG);
 // SHM-13: the block a pool's tracker may release for a packet it has
 // finished with; NULL for a packet that names none or may not be read.
 absptr_t mlc_tracked_block(const uint8_t* packet);
-uint8_t* make_data_packet_from_mpk(const char* mpk, size_t mpk_size, const Schema* schema);
+uint8_t* make_data_packet_from_flat(const uint8_t* flat, size_t flat_size, const Schema* schema);
 // Returns 1 iff `path` names a file whose first 32 bytes parse as a
 // morloc packet header with `cmd_type = STREAM`. 0 otherwise. Used by
 // per-language pool `_get_value` implementations to detect stream
@@ -1659,8 +1650,7 @@ uint64_t morloc_cache_key_compute(
 uint8_t* morloc_cache_lookup(uint64_t key, const char* label, size_t* size_out, ERRMSG);
 
 // Store the value carried by a packet under <label>/<key>.packet,
-// materializing the packet to a self-contained inline-msgpack form
-// before writing so SHM-backed (PACKET_SOURCE_RPTR) and file-backed
+// materializing the packet to a self-contained form before writing so SHM-backed (PACKET_SOURCE_RPTR) and file-backed
 // (PACKET_SOURCE_FILE) payloads survive across processes. `schema_str`
 // must describe the packet payload; on schema-parse or
 // materialization failure the store fails and *errmsg is set. Atomic
@@ -1688,7 +1678,7 @@ uint8_t* parse_cli_data_argument(uint8_t* dest, const argument_t* arg, const Sch
 // wrapping a morloc list whose element schema is the list schema's
 // inner type. Each element goes through the same source classifier
 // (inline JSON / file / stdin) as parse_cli_data_argument, so binary
-// payloads (mpack, morloc voidstar, arrow IPC) are accepted per
+// payloads (morloc voidstar, arrow IPC) are accepted per
 // element without JSON conversion.
 uint8_t* parse_cli_data_argument_list(
     uint8_t* dest, const argument_t* const* args, size_t n,

@@ -1,6 +1,6 @@
 //! `morloc-nexus view` subcommand.
 //!
-//! Reads a data file (morloc packet, .json, .mpk, .arrow, .parquet,
+//! Reads a data file (morloc packet, .json, .arrow, .parquet,
 //! or .csv) and re-emits it in a chosen output format. The
 //! implementation reuses the same FFI chain `run` uses for argument
 //! ingress (`initialize_positional` -> `parse_cli_data_argument` ->
@@ -174,8 +174,7 @@ pub fn resolve_output_selection(args: &ViewArgs) -> Result<OutputSelection, Stri
 fn output_form_is_binary(f: OutputForm) -> bool {
     matches!(
         f,
-        OutputForm::Mpk
-            | OutputForm::Voidstar
+        OutputForm::Voidstar
             | OutputForm::Packet
             | OutputForm::Arrow
             | OutputForm::Parquet
@@ -188,12 +187,11 @@ fn stdout_is_tty() -> bool {
 }
 
 /// Short human-readable name for an `OutputForm`, matching the
-/// clap ValueEnum surface (`json`, `mpk`, `packet`, ...).
+/// clap ValueEnum surface (`json`, `packet`, ...).
 fn output_form_name(f: OutputForm) -> &'static str {
     match f {
         OutputForm::Json => "json",
         OutputForm::Jsonl => "jsonl",
-        OutputForm::Mpk => "mpk",
         OutputForm::Voidstar => "voidstar",
         OutputForm::Packet => "packet",
         OutputForm::Arrow => "arrow",
@@ -727,8 +725,8 @@ pub fn run(args: &ViewArgs) -> ! {
         process::clean_exit(1);
     }
 
-    // Binary-to-tty guardrail. Applies to the buffered path (`-f mpk`,
-    // `-f voidstar`, `-f arrow`, `-f parquet`) when `-o FILE` is unset
+    // Binary-to-tty guardrail. Applies to the buffered path
+    // (`-f voidstar`, `-f arrow`, `-f parquet`) when `-o FILE` is unset
     // and stdout is an interactive terminal. Packet outputs already
     // require `-o FILE` via `dispatch_packet_conversion`, so this
     // check only fires on the buffered arms. `--force` overrides.
@@ -1310,7 +1308,6 @@ fn classification_kind_name(cls: &Classification) -> &'static str {
         Classification::MorlocStreamPacket { .. } => "morloc stream-packet",
         Classification::MorlocPingPacket => "morloc ping-packet",
         Classification::Json => "json",
-        Classification::MessagePack => "msgpack",
         Classification::Csv { .. } => "csv",
         Classification::Arrow => "arrow",
         Classification::Parquet => "parquet",

@@ -35,6 +35,12 @@ pub(crate) unsafe fn read_morloc_packet_header(
         set_errmsg(errmsg, &MorlocError::Packet("Malformed morloc packet".into()));
         return ptr::null_mut();
     }
+    if header.is_data() {
+        if let Some(e) = morloc_runtime_types::packet::retired_format(header.command.data.format) {
+            set_errmsg(errmsg, &e);
+            return ptr::null_mut();
+        }
+    }
     let length = header.length;
     if length > (isize::MAX as u64) - 32 - u64::from(u32::MAX) {
         set_errmsg(errmsg, &MorlocError::Packet(format!(
@@ -471,8 +477,6 @@ unsafe fn checked_rptr_block(packet: *const u8, payload: *const u8) -> Result<Ab
     rptr_check(packet, payload).map_err(RptrRefusal::into_error)
 }
 
-// ── Msgpack packets ──────────────────────────────────────────────────────────
-
 /// FILE-source indirection whose referenced file is itself a morloc
 /// data packet (`PACKET_FORMAT_DATA`). The outer packet's `compression`
 /// byte refers to the filename bytes (always NONE); the referenced
@@ -548,17 +552,18 @@ pub(crate) unsafe fn make_table_file_packet(
     )
 }
 
-pub(crate) unsafe fn make_data_packet_from_mpk(
-    mpk: *const c_char,
-    mpk_size: usize,
+/// A packet carrying `flat`, the flat voidstar form of a value of `schema`.
+pub(crate) unsafe fn make_data_packet_from_flat(
+    flat: *const u8,
+    flat_size: usize,
     schema: *const CSchema,
 ) -> *mut u8 {
     make_data_packet_with_schema(
-        mpk as *const u8,
-        mpk_size,
+        flat,
+        flat_size,
         schema,
         PACKET_SOURCE_MESG,
-        PACKET_FORMAT_MSGPACK,
+        PACKET_FORMAT_VOIDSTAR,
         PACKET_COMPRESSION_NONE,
         PACKET_ENCRYPTION_NONE,
         PACKET_STATUS_PASS,
@@ -749,13 +754,7 @@ pub(crate) unsafe fn get_morloc_data_packet_value_from(
 
     match source {
         PACKET_SOURCE_MESG => {
-            if format == PACKET_FORMAT_MSGPACK {
-                let payload = std::slice::from_raw_parts(data.add(payload_start), payload_len);
-                match crate::mpack::unpack_from(payload, &rs, origin.unwrap_or(Origin::Program)) {
-                    Ok(abs) => abs,
-                    Err(e) => { set_errmsg(errmsg, &e); ptr::null_mut() }
-                }
-            } else if format == PACKET_FORMAT_VOIDSTAR {
+            if format == PACKET_FORMAT_VOIDSTAR {
                 let payload = std::slice::from_raw_parts(data.add(payload_start), payload_len);
                 let packet = std::slice::from_raw_parts(data, payload_start + payload_len);
                 let hint = morloc_runtime_types::packet::read_vol_index_from_meta(packet).ok().flatten().unwrap_or(0);
@@ -788,10 +787,10 @@ pub(crate) unsafe fn get_morloc_data_packet_value_from(
                     return ptr::null_mut();
                 }
             };
-            if format == PACKET_FORMAT_MSGPACK {
+            if format == PACKET_FORMAT_VOIDSTAR {
                 match std::fs::read(filename) {
                     Ok(file_data) => {
-                        match crate::mpack::unpack_from(&file_data, &rs, origin) {
+                        match crate::voidstar::read_binary_with_hint(&file_data, &rs, 0, origin) {
                             Ok(abs) => abs,
                             Err(e) => { set_errmsg(errmsg, &e); ptr::null_mut() }
                         }
@@ -1449,7 +1448,7 @@ unsafe fn read_file_payload(
     format: u8,
     errmsg: *mut *mut c_char,
 ) -> Option<Vec<u8>> {
-    if format != PACKET_FORMAT_MSGPACK {
+    if format != PACKET_FORMAT_VOIDSTAR {
         set_errmsg(errmsg, &MorlocError::Packet(format!(
             "FILE source with unsupported format 0x{:02x}", format
         )));
@@ -1606,7 +1605,7 @@ unsafe fn buffered_packet_to_fd(
     n
 }
 
-/// Write `bytes` to a new file `morloc-pkt-<pid>-<seq>.mpk` in `dir`,
+/// Write `bytes` to a new file `morloc-pkt-<pid>-<seq>.bin` in `dir`,
 /// created exclusively and never through a symlink, so a name another user
 /// planted in a shared directory is skipped rather than written through.
 fn create_packet_file(
@@ -1618,7 +1617,7 @@ fn create_packet_file(
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     for _ in 0..64 {
-        let path = dir.join(format!("morloc-pkt-{}-{}.mpk", pid, next_seq()));
+        let path = dir.join(format!("morloc-pkt-{}-{}.bin", pid, next_seq()));
         let opened = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -2081,9 +2080,9 @@ unsafe fn stream_file_payload(
     lvl: Option<crate::compression::CompressionLevel>,
     errmsg: *mut *mut c_char,
 ) -> Result<Vec<crate::packet::FrameEntry>, ()> {
-    if format != PACKET_FORMAT_MSGPACK {
+    if format != PACKET_FORMAT_VOIDSTAR {
         set_errmsg(errmsg, &MorlocError::Packet(format!(
-            "stream_file_payload: expected MSGPACK, got 0x{:02x}", format
+            "stream_file_payload: expected VOIDSTAR, got 0x{:02x}", format
         )));
         return Err(());
     }
@@ -2142,8 +2141,8 @@ unsafe fn alloc_out(
 
 // ── make_file_data_packet_voidstar ───────────────────────────────────────────
 //
-// A FILE+MSGPACK packet for a value when shared memory is disabled: the
-// value is written as msgpack to a new file the packet names.
+// A FILE+VOIDSTAR packet for a value when shared memory is disabled: the
+// value's flat form is written to a new file the packet names.
 unsafe fn make_file_data_packet_voidstar(
     voidstar: *mut c_void,
     schema: *const CSchema,
@@ -2153,7 +2152,7 @@ unsafe fn make_file_data_packet_voidstar(
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
 
-    let mpk = match crate::mpack::pack_with_schema(voidstar as AbsPtr, rs) {
+    let flat = match crate::voidstar::flatten_to_buffer(voidstar as AbsPtr, rs) {
         Ok(b) => b,
         Err(e) => { set_errmsg(errmsg, &e); return ptr::null_mut(); }
     };
@@ -2170,7 +2169,7 @@ unsafe fn make_file_data_packet_voidstar(
         return ptr::null_mut();
     }
     let pid = std::process::id();
-    let path = match create_packet_file(&dir, pid, || SEQ.fetch_add(1, Ordering::Relaxed), &mpk) {
+    let path = match create_packet_file(&dir, pid, || SEQ.fetch_add(1, Ordering::Relaxed), &flat) {
         Ok(p) => p,
         Err(e) => {
             set_errmsg(errmsg, &MorlocError::Io(e));
@@ -2195,7 +2194,7 @@ unsafe fn make_file_data_packet_voidstar(
         }
     };
 
-    let packet = make_program_file_packet(path_cstr.as_ptr(), schema, PACKET_FORMAT_MSGPACK);
+    let packet = make_program_file_packet(path_cstr.as_ptr(), schema, PACKET_FORMAT_VOIDSTAR);
     if packet.is_null() {
         set_errmsg(errmsg, &MorlocError::Other("Failed to create FILE data packet".into()));
         let _ = std::fs::remove_file(&path);
@@ -2710,8 +2709,8 @@ mod c_abi {
     }
 
     #[no_mangle]
-    pub unsafe extern "C" fn make_data_packet_from_mpk(mpk: *const c_char, mpk_size: usize, schema: *const CSchema) -> *mut u8 {
-        super::make_data_packet_from_mpk(mpk, mpk_size, schema)
+    pub unsafe extern "C" fn make_data_packet_from_flat(flat: *const u8, flat_size: usize, schema: *const CSchema) -> *mut u8 {
+        super::make_data_packet_from_flat(flat, flat_size, schema)
     }
 
     #[no_mangle]
@@ -2804,10 +2803,10 @@ mod packet_file_tests {
         std::fs::create_dir_all(&dir).unwrap();
         let victim = dir.join("victim");
         std::fs::write(&victim, b"untouched").unwrap();
-        std::os::unix::fs::symlink(&victim, dir.join("morloc-pkt-7-0.mpk")).unwrap();
+        std::os::unix::fs::symlink(&victim, dir.join("morloc-pkt-7-0.bin")).unwrap();
         let mut seq = 0;
         let path = super::create_packet_file(&dir, 7, || { seq += 1; seq - 1 }, b"packet").unwrap();
-        assert_eq!(path, dir.join("morloc-pkt-7-1.mpk"));
+        assert_eq!(path, dir.join("morloc-pkt-7-1.bin"));
         assert_eq!(std::fs::read(&victim).unwrap(), b"untouched");
         assert_eq!(std::fs::read(&path).unwrap(), b"packet");
         let _ = std::fs::remove_dir_all(&dir);
@@ -2815,13 +2814,13 @@ mod packet_file_tests {
 
     #[test]
     fn a_file_packet_path_is_read_whole_or_refused() {
-        let ok = b"/tmp/x.mpk\0\0".to_vec();
-        assert_eq!(unsafe { super::file_path(ok.as_ptr(), ok.len()) }.ok(), Some("/tmp/x.mpk"));
+        let ok = b"/tmp/x.bin\0\0".to_vec();
+        assert_eq!(unsafe { super::file_path(ok.as_ptr(), ok.len()) }.ok(), Some("/tmp/x.bin"));
         let long = vec![b'a'; 4097];
         assert!(unsafe { super::file_path(long.as_ptr(), long.len()) }.is_err());
         let full = vec![b'a'; 4096];
         assert_eq!(unsafe { super::file_path(full.as_ptr(), full.len()) }.map(str::len).ok(), Some(4096));
-        let latin1 = b"/tmp/\xe9.mpk".to_vec();
+        let latin1 = b"/tmp/\xe9.bin".to_vec();
         assert!(unsafe { super::file_path(latin1.as_ptr(), latin1.len()) }.is_err());
     }
 }

@@ -277,6 +277,17 @@ pub struct Array {
     pub data: RelPtr,
 }
 
+/// `bytes` as the flat voidstar form of a `[U8]` value: its `Array`, then
+/// the bytes it points to.
+pub fn flat_byte_array(bytes: &[u8]) -> Vec<u8> {
+    let head = std::mem::size_of::<Array>();
+    let mut out = Vec::with_capacity(head + bytes.len());
+    out.extend_from_slice(&bytes.len().to_le_bytes());
+    out.extend_from_slice(&(head as RelPtr).to_le_bytes());
+    out.extend_from_slice(bytes);
+    out
+}
+
 #[cfg(test)]
 mod encoding_tests {
     use super::*;

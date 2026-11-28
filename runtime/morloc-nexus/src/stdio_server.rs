@@ -167,7 +167,6 @@ pub(crate) fn format_name(f: OutputFormat) -> &'static str {
     match f {
         OutputFormat::Json => "json",
         OutputFormat::Jsonl => "jsonl",
-        OutputFormat::MessagePack => "mpk",
         OutputFormat::VoidStar => "voidstar",
         OutputFormat::Packet => "packet",
         OutputFormat::Arrow => "arrow",
@@ -578,9 +577,12 @@ fn do_next(slot_id: i64) -> Resp {
         }
         let header = match PacketHeader::from_bytes(&hdr) {
             Ok(h) => h,
+            Err(e) if hdr[..4] == morloc_runtime_types::packet::PACKET_MAGIC.to_le_bytes() => {
+                return Resp::Err(format!("stdin: {e}"))
+            }
             Err(_) => return Resp::Err(
                 "stdin is not a morloc packet; expected a morloc data or \
-                 stream packet. Foreign formats (JSON, MessagePack, CSV, ...) \
+                 stream packet. Foreign formats (JSON, CSV, ...) \
                  are not supported on stdin. A morloc program writes packets \
                  only when asked: add `-f packet` to the command on the \
                  writing end of this pipe.".into(),
@@ -676,7 +678,7 @@ fn check_incoming_schema(meta: &[u8], expected_schema: &str, what: &str) -> Resu
 /// is a self-contained voidstar `MORLOC_DATA_PACKET` sub-packet (or the
 /// stream footer). Depending on the output format it is emitted
 /// immediately (jsonl / json array / packet / voidstar -- constant
-/// memory) or, for the table/msgpack formats which cannot be produced
+/// memory) or, for the table formats which cannot be produced
 /// chunk-by-chunk, rejected with an actionable error.
 fn do_write(slot_id: i64, frame: crate::stdio_bridge::Frame<'_>) -> Resp {
     use crate::stdio_bridge as br;
@@ -819,8 +821,7 @@ fn do_write(slot_id: i64, frame: crate::stdio_bridge::Frame<'_>) -> Resp {
                     Ok(())
                 }
             }
-            OutputFormat::MessagePack
-            | OutputFormat::Arrow
+            OutputFormat::Arrow
             | OutputFormat::Parquet
             | OutputFormat::Csv
             | OutputFormat::Tsv => Err(br::WriteError::Other(format!(

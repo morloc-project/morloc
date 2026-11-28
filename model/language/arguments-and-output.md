@@ -9,8 +9,9 @@ Intent: proposed
 Code: deviates (../runtime/issues/nexus-cli.md)
 
 A number, a `Bool` or a `Str` is its argv token, verbatim. Any other type is
-inline JSON or a path to a file whose format (JSON, MessagePack, a morloc
-packet) is detected from its bytes, not its name. A file at an optional text
+inline JSON or a path to a file whose format (JSON or a morloc packet) is
+detected from its bytes, not its name; a file that is neither is an error
+naming the file. A file at an optional text
 type whose content is the token `null` is `Null`. The shape follows the wire
 form, not the type's name: a type that packs to `[(a, b)]` reads as one.
 

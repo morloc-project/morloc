@@ -100,7 +100,7 @@ import Morloc.Build.CargoLock (mergeCargoLocks)
 import qualified Morloc.Build.Params as BP
 import qualified Morloc.Data.PoolHash as PH
 import qualified Morloc.CodeGenerator.Pools.CAbi.Members.RustPrinter as RP
-import Morloc.CodeGenerator.Serial (containsFunF, generatedObject, isSerializable, serialAstToMsgpackSchema, serialAstToNativeType, serialAstToType, serialSubtrees, shallowType, unpackedAsTypeF, wireSerialAstToType)
+import Morloc.CodeGenerator.Serial (containsFunF, generatedObject, isSerializable, serialAstToSchema, serialAstToNativeType, serialAstToType, serialSubtrees, shallowType, unpackedAsTypeF, wireSerialAstToType)
 import qualified Morloc.Frontend.Instances as FI
 import Morloc.Typecheck.Internal (unqualify)
 import Morloc.CodeGenerator.EffectBoundary (declaredFun, expandT)
@@ -885,7 +885,7 @@ rustCacheBody resSa lbl midx args bodyPool = do
       resultVar = "__morloc_cr_" <> suffix
       bodyVar = "__morloc_cb_" <> suffix
       labelLit = dquotes (pretty lbl)
-      resSchema = render (serialAstToMsgpackSchema resSa)
+      resSchema = render (serialAstToSchema resSa)
   preparedArgs <- mapM (prepareRustCacheArg wrapIdx) (indexed args)
   let argRefs = [r | (r, _, _) <- preparedArgs]
       argSchemas = [s | (_, s, _) <- preparedArgs]
@@ -921,10 +921,10 @@ rustCacheBody resSa lbl midx args bodyPool = do
 
 -- | Prepare one cache argument: a native arg is serialized to a packet via
 -- @put_value@; an already-serial arg passes through by name. Returns the
--- packet-pointer expression, the arg's msgpack schema, and any setup lines.
+-- packet-pointer expression, the arg's schema, and any setup lines.
 prepareRustCacheArg :: Int -> (Int, (Arg TypeM, SerialAST)) -> RustM (MDoc, Text, [MDoc])
 prepareRustCacheArg wrapIdx (j, (a@(Arg i tm), sa)) = do
-  let schemaStr = render (serialAstToMsgpackSchema sa)
+  let schemaStr = render (serialAstToSchema sa)
   case tm of
     Native tf -> do
       sid <- rustRegisterSchema schemaStr
@@ -1584,7 +1584,7 @@ reifyInPlace = traverse renderReify . wirePath
 -- matter which position it arrived in.
 rustReflectClosure :: MDoc -> SerialAST -> RustM MDoc
 rustReflectClosure pkt ast@(SerialClosure _ _) = do
-  tupSid <- rustRegisterSchema (render (serialAstToMsgpackSchema ast))
+  tupSid <- rustRegisterSchema (render (serialAstToSchema ast))
   assemble <- rustReflectClosureAssembler ast
   return $ assemble ("::rustmorloc::get_value(" <> pkt <> ", " <> RP.schemaRef tupSid <> ")")
 rustReflectClosure _ _ = error "rustReflectClosure: expected SerialClosure"
@@ -1604,9 +1604,9 @@ rustReflectClosureAssembler (SerialClosure ins out) = do
     [] -> return Nothing
     (a0 : rest) -> do
       a0T <- rustTypeOf (serialAstToNativeType a0)
-      a0Sid <- rustRegisterSchema (render (serialAstToMsgpackSchema a0))
+      a0Sid <- rustRegisterSchema (render (serialAstToSchema a0))
       toWire <- reifyInPlace a0
-      restSid <- rustRegisterSchema (render (serialAstToMsgpackSchema (SerialClosure rest out)))
+      restSid <- rustRegisterSchema (render (serialAstToSchema (SerialClosure rest out)))
       restArgTs <- mapM (rustTypeOf . serialAstToNativeType) rest
       restResT <- rustTypeOf (serialAstToNativeType out)
       restAssemble <- rustReflectClosureAssembler (SerialClosure rest out)
@@ -1634,8 +1634,8 @@ rustReflectClosureAssembler (SerialClosure ins out) = do
           ]
   argTs <- mapM (rustTypeOf . serialAstToNativeType) ins
   resT <- rustTypeOf (serialAstToNativeType out)
-  insSids <- mapM (\ast -> (,) ast <$> rustRegisterSchema (render (serialAstToMsgpackSchema ast))) ins
-  resSid <- rustRegisterSchema (render (serialAstToMsgpackSchema out))
+  insSids <- mapM (\ast -> (,) ast <$> rustRegisterSchema (render (serialAstToSchema ast))) ins
+  resSid <- rustRegisterSchema (render (serialAstToSchema out))
   resultDoc <- closureResultRead out "::rustmorloc::Packet::new(::rustmorloc::foreign_call(__morloc_sock, __morloc_c.1.1 as u32, &__morloc_pkts)).as_ptr()" resSid
   pushes <- sequence [closureArgPush i ast sid | (i, (ast, sid)) <- indexed insSids]
   let n = length ins

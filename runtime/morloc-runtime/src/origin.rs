@@ -193,13 +193,13 @@ mod tests {
 
     const CHILD_ENV: &str = "MORLOC_ORIGIN_TEST_CHILD";
 
-    // `[1, 2]` as a flat voidstar blob and as msgpack.
-    fn two_ints() -> (Vec<u8>, Vec<u8>) {
+    // `[1, 2]` as a flat voidstar blob.
+    fn two_ints() -> Vec<u8> {
         let list = parse_schema("ai4").unwrap();
         let abs = crate::json::read_json_with_schema("[1, 2]", &list).unwrap();
         let mut flat = Vec::new();
         crate::voidstar::write_flat_to_writer(&mut flat, abs, &list).unwrap();
-        (flat, crate::mpack::pack_with_schema(abs, &list).unwrap())
+        flat
     }
 
     fn status_of_child(name: &str) -> i32 {
@@ -218,13 +218,11 @@ mod tests {
     fn only_outside_data_is_checked_in_a_release_build() {
         let _g = crate::init_test_shm();
         let three = parse_schema("a:3i4").unwrap();
-        let (flat, mpk) = two_ints();
+        let flat = two_ints();
         assert!(crate::voidstar::read_binary_with_hint(&flat, &three, 0, Origin::Outside).is_err());
         assert!(crate::voidstar::read_binary_with_hint(&flat, &three, 0, Origin::Program).is_ok());
         assert!(crate::voidstar::check_in_place(&flat, &three, 0, Origin::Outside).is_err());
         assert!(crate::voidstar::check_in_place(&flat, &three, 0, Origin::Program).is_ok());
-        assert!(crate::mpack::unpack_from(&mpk, &three, Origin::Outside).is_err());
-        assert!(crate::mpack::unpack_from(&mpk, &three, Origin::Program).is_ok());
     }
 
     #[test]
@@ -242,7 +240,7 @@ mod tests {
         let _g = crate::init_test_shm();
         let socket = std::ffi::CString::new("/nonexistent/origin-test.sock").unwrap();
         unsafe { crate::ipc_ffi::mlc_set_self_socket(socket.as_ptr()) };
-        let (flat, _) = two_ints();
+        let flat = two_ints();
         let _ = crate::voidstar::read_binary_with_hint(&flat, &parse_schema("a:3i4").unwrap(), 0, Origin::Program);
         unsafe { libc::_exit(0) };
     }
@@ -259,8 +257,8 @@ mod tests {
             return;
         }
         let _g = crate::init_test_shm();
-        let (_, mpk) = two_ints();
-        let e = crate::mpack::unpack_from(&mpk, &parse_schema("a:3i4").unwrap(), Origin::Program).unwrap_err();
+        let flat = two_ints();
+        let e = crate::voidstar::read_binary_with_hint(&flat, &parse_schema("a:3i4").unwrap(), 0, Origin::Program).unwrap_err();
         unsafe { libc::_exit(if e.to_string().starts_with("internal error") { 0 } else { 1 }) };
     }
 
@@ -441,11 +439,11 @@ mod tests {
             };
             // A file argument marked as the program's, of the wrong length.
             let three = cschema("a:3i4");
-            let file = root.join("arg.mpk");
-            std::fs::write(&file, two_ints().1).unwrap();
+            let file = root.join("arg.bin");
+            std::fs::write(&file, two_ints()).unwrap();
             let path = std::ffi::CString::new(file.to_str().unwrap()).unwrap();
             let marked = packet_at(crate::packet_ffi::make_program_file_packet(
-                path.as_ptr(), three, morloc_runtime_types::packet::PACKET_FORMAT_MSGPACK,
+                path.as_ptr(), three, morloc_runtime_types::packet::PACKET_FORMAT_VOIDSTAR,
             ));
             // An inline argument holding a Str that is not text.
             let strs = cschema("as");
@@ -483,11 +481,11 @@ mod tests {
     fn a_file_packet_the_program_wrote_is_marked_as_its_own() {
         let _g = crate::init_test_shm();
         let schema = std::ffi::CString::new("ai4").unwrap();
-        let path = std::ffi::CString::new("/tmp/x.mpk").unwrap();
+        let path = std::ffi::CString::new("/tmp/x.bin").unwrap();
         unsafe {
             let cs = crate::ffi::parse_schema(schema.as_ptr(), &mut std::ptr::null_mut());
             for (packet, own) in [
-                (crate::packet_ffi::make_program_file_packet(path.as_ptr(), cs, morloc_runtime_types::packet::PACKET_FORMAT_MSGPACK), true),
+                (crate::packet_ffi::make_program_file_packet(path.as_ptr(), cs, morloc_runtime_types::packet::PACKET_FORMAT_VOIDSTAR), true),
                 (crate::packet_ffi::make_data_indirection_packet(path.as_ptr(), cs), false),
             ] {
                 let offset = (*(packet as *const morloc_runtime_types::packet::PacketHeader)).offset as usize;

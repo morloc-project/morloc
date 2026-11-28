@@ -775,7 +775,7 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
     -- lists of compound values (an R list), which spec-native-9-2 checks.
     builtLiteral :: SerialAST -> TypeF -> NativeExpr -> NativeExpr
     builtLiteral ast tf lit =
-      IntrinsicN tf IntrConform (Just (render (Serial.serialAstToMsgpackSchema ast))) [lit]
+      IntrinsicN tf IntrConform (Just (render (Serial.serialAstToSchema ast))) [lit]
 
     scalarElement :: SerialAST -> Bool
     scalarElement e = case e of
@@ -929,7 +929,7 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
         then Just <$> Serial.schemaOfHeld m lang ast
         else return Nothing
 
-    -- Compute the msgpack schema string for runtime intrinsics
+    -- Compute the schema string for runtime intrinsics
     intrinsicSchema :: Int -> Intrinsic -> TypeF -> [NativeExpr] -> MorlocMonad (Maybe Text)
     -- @save's data is the third positional arg (after the level and path).
     intrinsicSchema m IntrSave _ (_levelArg : _pathArg : dataArg : _) = do

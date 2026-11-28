@@ -1,6 +1,6 @@
 -- Input is length-checked in every format (DIM-3): a vector of the wrong
 -- length, at the top or nested under a list, tuple, record or optional,
--- written as msgpack or voidstar (small, or large enough for the mapped
+-- written as a JSON file or voidstar (small, or large enough for the mapped
 -- fast path), is rejected where a fixed length is expected, as JSON is.
 module main (mk3, mk2, mkList, mkRows, mkPair, mkRec, mkOpt, bigRows, len2, rows2, pair2, rec2, opt2)
 

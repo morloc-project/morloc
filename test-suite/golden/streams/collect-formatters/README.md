@@ -18,7 +18,7 @@ Polyglot coverage for the `@collect` output formatters (`with` / `with.buffer`
 ## Coverage
 
 - `with` (list, via `@load`) under the full `-f` matrix: json, jsonl, and the
-  binary formats voidstar / mpk / packet (`-z 9`), round-tripped through
+  binary formats voidstar / packet (`-z 9`), round-tripped through
   `nexus view -f json`.
 - `with` (IFile `[a]`, via `@flen`) — constant-memory random access.
 - `with.buffer` ± offset, `render.buffer` ± offset.

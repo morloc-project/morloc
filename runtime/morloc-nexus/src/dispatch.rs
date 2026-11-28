@@ -16,7 +16,6 @@ pub enum OutputFormat {
     /// JSON-lines: one line per list element (per row of a table); a
     /// scalar is one line.
     Jsonl,
-    MessagePack,
     VoidStar,
     Packet,
     /// Apache Arrow IPC file. Table results only.
@@ -176,17 +175,6 @@ fn collapse_duplicate_lines(msg: &str) -> String {
 }
 
 const STDOUT_BUF_CAPACITY: usize = 64 * 1024;
-
-fn write_hex_dump(bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut w = std::io::BufWriter::with_capacity(STDOUT_BUF_CAPACITY, std::io::stdout().lock());
-    for (i, b) in bytes.iter().enumerate() {
-        if i > 0 && i % 16 == 0 { w.write_all(b"\n")?; }
-        write!(w, "{:02x} ", b)?;
-    }
-    if !bytes.is_empty() { w.write_all(b"\n")?; }
-    w.flush()
-}
 
 fn write_hex_dump_grouped(bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
@@ -1025,9 +1013,9 @@ fn build_arg_packet(
         fn initialize_positional(value: *mut std::ffi::c_char) -> *mut std::ffi::c_void;
         fn free_argument_t(arg: *mut std::ffi::c_void);
         fn morloc_packet_size(packet: *const u8, errmsg: *mut *mut std::ffi::c_char) -> usize;
-        fn make_data_packet_from_mpk(
-            mpk: *const std::ffi::c_char,
-            mpk_size: usize,
+        fn make_data_packet_from_flat(
+            flat: *const u8,
+            flat_size: usize,
             schema: *const morloc_runtime_types::cschema::CSchema,
         ) -> *mut u8;
     }
@@ -1084,9 +1072,9 @@ fn build_arg_packet(
                 if let Some(msg) = process::take_c_errmsg(size_err) {
                     crate::runlog::die_with_error(&format!("failed to parse argument #{}: {}", i, msg));
                 }
-                let mpk = msgpack_u8_array(unsafe { std::slice::from_raw_parts(inner, size) });
+                let flat = morloc_runtime_types::shm_types::flat_byte_array(unsafe { std::slice::from_raw_parts(inner, size) });
                 unsafe { libc::free(inner as *mut std::ffi::c_void) };
-                unsafe { make_data_packet_from_mpk(mpk.as_ptr() as *const std::ffi::c_char, mpk.len(), c_schema) }
+                unsafe { make_data_packet_from_flat(flat.as_ptr(), flat.len(), c_schema) }
             }
             ArgValue::AsParent { .. } => unreachable!("handled before any schema work"),
             ArgValue::Parsed { .. } => {
@@ -1235,28 +1223,6 @@ fn build_arg_packet(
     c_pkt
 }
 
-/// `bytes` as a msgpack array of unsigned integers, the `[U8]` wire value.
-fn msgpack_u8_array(bytes: &[u8]) -> Vec<u8> {
-    let n = bytes.len();
-    let mut out = Vec::with_capacity(5 + 2 * n);
-    if n < 16 {
-        out.push(0x90 | n as u8);
-    } else if n <= u16::MAX as usize {
-        out.push(0xdc);
-        out.extend_from_slice(&(n as u16).to_be_bytes());
-    } else {
-        out.push(0xdd);
-        out.extend_from_slice(&(n as u32).to_be_bytes());
-    }
-    for &b in bytes {
-        if b >= 0x80 {
-            out.push(0xcc);
-        }
-        out.push(b);
-    }
-    out
-}
-
 /// A packet for JSON text read with no shape, check, quoting or source
 /// classification.
 unsafe fn json_arg_packet(
@@ -1335,13 +1301,6 @@ pub(crate) fn print_result_c(
             data: *const std::ffi::c_void,
             errmsg: *mut *mut std::ffi::c_char,
         ) -> i32;
-        fn pack_with_schema(
-            mlc: *const std::ffi::c_void,
-            schema: *const morloc_runtime_types::cschema::CSchema,
-            mpkptr: *mut *mut std::ffi::c_char,
-            mpk_size: *mut usize,
-            errmsg: *mut *mut std::ffi::c_char,
-        ) -> i32;
     }
 
     use morloc_runtime_types::{PRINT_RESULT_OK, PRINT_RESULT_PIPE_CLOSED};
@@ -1400,42 +1359,6 @@ pub(crate) fn print_result_c(
                         process::clean_exit(1);
                     }
                 }
-            }
-        }
-        OutputFormat::MessagePack => {
-            let mut mpk_ptr: *mut std::ffi::c_char = std::ptr::null_mut();
-            let mut mpk_size: usize = 0;
-            let rc = unsafe {
-                pack_with_schema(
-                    ptr as *const std::ffi::c_void,
-                    schema,
-                    &mut mpk_ptr,
-                    &mut mpk_size,
-                    &mut errmsg,
-                )
-            };
-            if rc != 0 {
-                eprintln!("Error: msgpack serialization failed");
-                process::clean_exit(1);
-            }
-            if config.print_flag {
-                let bytes = unsafe { std::slice::from_raw_parts(mpk_ptr as *const u8, mpk_size) };
-                if let Err(e) = write_hex_dump(bytes) {
-                    if e.kind() == std::io::ErrorKind::BrokenPipe {
-                        if !mpk_ptr.is_null() {
-                            unsafe { libc::free(mpk_ptr as *mut std::ffi::c_void) };
-                        }
-                        process::exit_broken_pipe();
-                    }
-                    eprintln!("Error: msgpack hex dump failed: {}", e);
-                    process::clean_exit(1);
-                }
-            } else {
-                let bytes = unsafe { std::slice::from_raw_parts(mpk_ptr as *const u8, mpk_size) };
-                write_stdout_or_exit(bytes, "msgpack");
-            }
-            if !mpk_ptr.is_null() {
-                unsafe { libc::free(mpk_ptr as *mut std::ffi::c_void) };
             }
         }
         OutputFormat::VoidStar => {

@@ -505,15 +505,13 @@ mod tests {
     }
 
     #[test]
-    fn msgpack_hash_and_deep_copy_are_flat_over_deep_chains() {
+    fn hash_and_deep_copy_are_flat_over_deep_chains() {
         on_small_stack(|| {
             let _shm = crate::own_test_registry();
             let _built = FreeBuilt;
             for (root, schema) in [build_ll(DEPTH), build_tree(DEPTH), build_mutual(DEPTH), build_rose(DEPTH)] {
                 let flat = crate::voidstar::flatten_to_buffer(root, &schema).unwrap();
-                // Through msgpack and back to the same bytes.
-                let packed = crate::mpack::pack_with_schema(root, &schema).unwrap();
-                let back = crate::mpack::unpack_with_schema(&packed, &schema).unwrap();
+                let back = crate::voidstar::read_binary_with_hint(&flat, &schema, 0, crate::origin::Origin::Program).unwrap();
                 assert_eq!(crate::voidstar::flatten_to_buffer(back, &schema).unwrap(), flat);
                 // The hash is a function of the value, not of where it lies.
                 let h = crate::cache::hash_voidstar_value(root, &schema, 0).unwrap();

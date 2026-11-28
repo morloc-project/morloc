@@ -2522,7 +2522,7 @@ unsafe fn dispatch_request(
         let mut cleanup_and_fail = false;
 
         // Open a per-eval SHM arena. Every shm::shmalloc that fires while
-        // this guard is alive (CLI arg ingress via msgpack/voidstar
+        // this guard is alive (CLI arg ingress via voidstar
         // unpack, all morloc_eval intermediates, the final result tree)
         // is tracked and released when the guard drops below. The result
         // serializer voidstar_to_json_string reads SHM and writes a libc

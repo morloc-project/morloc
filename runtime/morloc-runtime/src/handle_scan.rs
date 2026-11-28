@@ -420,8 +420,6 @@ fn rewrite_packet(packet: &[u8]) -> Result<Option<Vec<u8>>, MorlocError> {
     // SAFETY: is_data implies CommandData is the active union variant.
     let format = unsafe { hdr.command.data.format };
     if format != PACKET_FORMAT_VOIDSTAR {
-        // msgpack / JSON already carry paths as strings; nothing to
-        // rewrite for cross-nexus.
         return Ok(None);
     }
     // A compressed body is not a voidstar to walk, whatever the format

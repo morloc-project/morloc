@@ -95,7 +95,7 @@ import Morloc.CodeGenerator.Serial
   , wireSerialAstToType
   , containsFunT
   , containsEffectT
-  , serialAstToMsgpackSchema
+  , serialAstToSchema
   , shallowType
   , isSerializable
   )
@@ -994,20 +994,20 @@ cppWithWire v ast k = do
 -- | A self-contained packet of a native value, as bytes.
 cppToBytes :: MDoc -> SerialAST -> CppTranslator MDoc
 cppToBytes v ast = do
-  sid <- cppRegisterSchema (render (serialAstToMsgpackSchema ast))
+  sid <- cppRegisterSchema (render (serialAstToSchema ast))
   cppWithWire v ast (\e -> "_mlc_reify_capture(" <> e <> ", mlc_schema_table[" <> pretty sid <> "])")
 
 -- | Serialize a native value by its wire form.
 cppEncode :: MDoc -> SerialAST -> CppTranslator MDoc
 cppEncode v ast = do
-  sid <- cppRegisterSchema (render (serialAstToMsgpackSchema ast))
+  sid <- cppRegisterSchema (render (serialAstToSchema ast))
   cppWithWire v ast (\e -> "_put_value(" <> e <> ", mlc_schema_table[" <> pretty sid <> "])")
 
 -- | Deserialize a packet by its wire form into a value of the given C++
 -- type: a closure is reflected into a proxy that calls back to its home.
 cppDecode :: MDoc -> MDoc -> SerialAST -> CppTranslator MDoc
 cppDecode pkt typeStr ast = do
-  sid <- cppRegisterSchema (render (serialAstToMsgpackSchema ast))
+  sid <- cppRegisterSchema (render (serialAstToSchema ast))
   case ast of
     SerialClosure ins out -> do
       let cloInit =
@@ -1628,7 +1628,7 @@ cppLowerConfig (ClosureGen reifyThunks stageTable papplyHeads) =
     -- known (cppmorloc.hpp), which is exactly where a value-level
     -- CoerceToOptional lands (record fields use `wrap_field`, not this). The
     -- coerced value must therefore BE a std::optional, not just implicitly
-    -- convertible to one: the msgpack-leaf serialize path passes the value
+    -- convertible to one: the opaque-leaf serialize path passes the value
     -- straight to `to_voidstar<T>`, whose T is template-deduced from the
     -- expression, so a bare `T` would serialize against a `?`-schema without the
     -- optional layer (a compound inner then hits "compound schema reached a
@@ -2027,7 +2027,7 @@ PROPAGATE_ERROR(errmsg)|]
     , lcReflectClosure = \pkt s ->
         case s of
           SerialClosure ins out -> do
-            tupSid <- cppRegisterSchema (render (serialAstToMsgpackSchema s))
+            tupSid <- cppRegisterSchema (render (serialAstToSchema s))
             let cloInit =
                   "_get_value<" <> pretty cppClosureWireTupleName <> ">(" <> pkt
                     <> ", mlc_schema_table[" <> pretty tupSid <> "])"
@@ -2458,7 +2458,7 @@ cppCacheBody resSa lbl midx args bodyPool = do
       schemasVar = hp <> "csc_" <> suffix
       labelLit = dquotes (pretty lbl)
       n = length args
-      resSchema = render (serialAstToMsgpackSchema resSa)
+      resSchema = render (serialAstToSchema resSa)
   -- Per-arg setup: serialize native bindings to packets, route serial
   -- bindings through by name; both feed the packets array.
   preparedArgs <- mapM (prepareCppCacheArg wrapIdx) (indexed args)
@@ -2633,7 +2633,7 @@ prepareCppCacheArg ::
   (Int, (Arg TypeM, SerialAST)) ->
   CppTranslator (MDoc, Text, [MDoc])
 prepareCppCacheArg wrapIdx (j, (a@(Arg _ tm), sa)) = do
-  let schemaStr = render (serialAstToMsgpackSchema sa)
+  let schemaStr = render (serialAstToSchema sa)
   case tm of
     Native _ -> do
       -- The packet exists only to key and store the cache entry, so its
@@ -2646,7 +2646,7 @@ prepareCppCacheArg wrapIdx (j, (a@(Arg _ tm), sa)) = do
     _ -> return ((argNamer cppLocals) a, schemaStr, [])
 
 -- | Escape a string for a C++ string literal. Conservative: only
--- handles characters the morloc msgpack-schema serializer emits
+-- handles characters the morloc schema serializer emits
 -- (backslash, double-quote). Other ASCII passes through; non-ASCII
 -- is not produced by the schema serializer.
 cppEscapeString :: Text -> Text
@@ -2732,7 +2732,7 @@ cppClosureProxyLambda cloInit ins out = do
       a0Type <- cppTypeOf (serialAstToNativeType a0)
       a0Bytes <- cppToBytes "__x" a0
       restSig <- closureCppSig (map serialAstToNativeType rest) (serialAstToNativeType out)
-      restSid <- cppRegisterSchema (render (serialAstToMsgpackSchema (SerialClosure rest out)))
+      restSid <- cppRegisterSchema (render (serialAstToSchema (SerialClosure rest out)))
       restProxy <- cppClosureProxyLambda "__o" rest out
       return
         [ "__c.apply1 = [__origin](const" <+> a0Type <> "& __x) -> std::function<" <> pretty restSig <> "> {"

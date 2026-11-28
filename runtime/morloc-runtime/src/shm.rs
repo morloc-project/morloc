@@ -1187,7 +1187,7 @@ pub(crate) fn forget_held_references() {
 /// values, empty arrays whose width comes from `schema.width == 0`) get a
 /// real, freeable block back -- there is no zero-byte sentinel. This is
 /// load-bearing: the eval pipeline (`morloc_eval_r` shcalloc'ing the
-/// top-level wrapper at width 0 for nil), `unpack_with_schema`, and
+/// top-level wrapper at width 0 for nil) and
 /// `read_binary` all rely on receiving a non-null pointer for nil-shaped
 /// allocations.
 ///

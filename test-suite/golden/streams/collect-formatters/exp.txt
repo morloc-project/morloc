@@ -11,7 +11,6 @@
 23
 [1,2,3,11,12,13,21,22,23]
 [1,2,3,11,12,13,21,22,23]
-mpk bytes: 10
 === cpp: whole-form with (IFile, @flen) ===
 9
 === cpp: with.buffer (per-batch) json/jsonl ===
@@ -80,7 +79,6 @@ total=108
 23
 [1,2,3,11,12,13,21,22,23]
 [1,2,3,11,12,13,21,22,23]
-mpk bytes: 10
 === py: whole-form with (IFile, @flen) ===
 9
 === py: with.buffer (per-batch) json/jsonl ===
@@ -149,7 +147,6 @@ total=108
 23
 [1,2,3,11,12,13,21,22,23]
 [1,2,3,11,12,13,21,22,23]
-mpk bytes: 10
 === r: whole-form with (IFile, @flen) ===
 9
 === r: with.buffer (per-batch) json/jsonl ===

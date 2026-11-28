@@ -617,7 +617,7 @@ genericLowerConfig desc srcNamer debugInfo traceInfo debugMode = cfg
         , lcReflectClosure = \pkt s ->
             case s of
               SerialClosure ins out ->
-                let tupleSchema = render (Serial.serialAstToMsgpackSchema s)
+                let tupleSchema = render (Serial.serialAstToSchema s)
                     (argListDoc, resDoc) = reflectSchemas ins out
                  in return $
                       pool desc "mlc_reflect"
@@ -764,7 +764,7 @@ genericCacheBody desc cfg resSa lbl midx args bodyPool = do
       resultVar = hp <> "cache_result"
       labelLit = dquotes (pretty lbl)
   preparedArgs <- mapM (prepareCacheArg desc cfg) args
-  resSchemaId <- lcRegisterSchema cfg (render $ Serial.serialAstToMsgpackSchema resSa)
+  resSchemaId <- lcRegisterSchema cfg (render $ Serial.serialAstToSchema resSa)
   let resSchemaRef = genericSchemaRef desc resSchemaId
       argRefs = [r | (r, _, _) <- preparedArgs]
       schemaRefs = [s | (_, s, _) <- preparedArgs]
@@ -916,7 +916,7 @@ prepareCacheArg ::
   (Arg TypeM, SerialAST) ->
   IndexM (MDoc, MDoc, [MDoc])
 prepareCacheArg desc cfg (a@(Arg _ tm), sa) = do
-  schemaId <- lcRegisterSchema cfg (render $ Serial.serialAstToMsgpackSchema sa)
+  schemaId <- lcRegisterSchema cfg (render $ Serial.serialAstToSchema sa)
   let schemaRef = genericSchemaRef desc schemaId
   case tm of
     Native _ -> do
@@ -1873,15 +1873,15 @@ codecDoc :: LangDescriptor -> SerialAST -> MDoc
 codecDoc desc s@(SerialClosure ins out) =
   pool desc "mlc_closure_codec"
     <> tupled
-      [ dquotes (pretty (render (Serial.serialAstToMsgpackSchema s)))
+      [ dquotes (pretty (render (Serial.serialAstToSchema s)))
       , codecList desc (map (codecDoc desc) ins)
       , codecDoc desc out
       ]
 codecDoc desc s
   | needsWireConversion s =
       pool desc "mlc_wire_codec"
-        <> tupled [dquotes (pretty (render (Serial.serialAstToMsgpackSchema s))), wireConverterName "to" s, wireConverterName "from" s]
-  | otherwise = dquotes (pretty (render (Serial.serialAstToMsgpackSchema s)))
+        <> tupled [dquotes (pretty (render (Serial.serialAstToSchema s))), wireConverterName "to" s, wireConverterName "from" s]
+  | otherwise = dquotes (pretty (render (Serial.serialAstToSchema s)))
 
 -- | A name the pool runtime defines, as generated code refers to it.
 pool :: LangDescriptor -> Text -> MDoc
