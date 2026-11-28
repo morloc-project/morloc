@@ -121,6 +121,25 @@
   POLY-7 body check (Frontend/Typecheck.hs checkRigidNats) reports an
   undecided group at the innermost term holding any of its conditions,
   not one that is undecided; a solved inferred variable records no term.
+- [reproduced, 2026-11-28] Gap in DIM-4: an omitted Nat argument of a
+  record erases the constraint its fields share. With `record BaseQual (n
+  :: Nat) where bases :: Vector n U8; quals :: Vector n U8`, `BaseQual n`
+  is checked statically and at command entry, but at `BaseQual` (shown as
+  `BaseQual _`) each field's length is unknown on its own: `vecNo ::
+  Vector 3 U8 -> Vector 1 U8 -> BaseQual; vecNo a b = {bases = a, quals =
+  b}` typechecks, and a command `noN :: BaseQual -> Int` accepts
+  `{"bases":[65,67,71],"quals":[40]}` (no dims contract: DimContract.hs
+  lengthOf binds only a Nat variable or expression, not `_`). Open
+  ruling: one unknown per occurrence of the type, shared by its fields
+  and checked at run time (DIM-3), or none. biolib's `SeqRead` relies on
+  the first.
+- [reproduced, 2026-11-28] Unsound path under DIM-5 (open): an omitted
+  dimension flows into a concrete one with no check. With `len3 ::
+  Vector 3 U8 -> Int` sourced from Python, `getNo :: BaseQual -> Int;
+  getNo r = len3 (.bases r)` compiles, and `getNo
+  '{"bases":[65],"quals":[40]}'` hands `len3` a 1-element vector. Neither
+  candidate of DIM-5 holds: it is not a type error, and no run-time check
+  is placed.
 - [read] A Nat position whose arithmetic holds a node with no expression
   form (Typecheck/Internal.hs natPositionExpr: an unknown dimension `_`, an
   unexpanded alias application) is skipped by the KIND-4 checks. For `_`
