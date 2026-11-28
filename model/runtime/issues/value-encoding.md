@@ -148,3 +148,13 @@
   reference where the code after it only borrows. The last read of a
   subject moves the payload out, or fails the call when it is shared
   (`mlc_copy!`, golden rust-bind-non-clone).
+- **The voidstar NUL guard passes values it cannot read.** [read
+  2026-11-28] Gap: no item governs the guard (morloc-runtime
+  null_check.rs). An unbound back-reference returns `None` (:238-240), and
+  an unresolvable relptr, a null child or an out-of-range variant tag
+  `continue` (:256, :293, :301-306), so a malformed value is reported
+  clean where every other walker refuses it.
+- **Two encodings of an empty array's data.** [read 2026-11-28] Gap in
+  FMT-6: CopyWalk writes `data = RELNULL` (voidstar.rs ~1543), FlattenWalk
+  and FlatEmit write `data = 0` (~1877, ~2317). Readers test `size == 0`
+  first, so nothing misreads today; the same value has two byte forms.

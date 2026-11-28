@@ -82,3 +82,4 @@ model/issues/LIST.md), checked against the code 2026-11-04 [read].
   not hold one of the DAEMON-16 call slots, and a retry on a stale pooled
   connection must never run an effectful call twice. Deferred (user,
   2026-11-14).
+

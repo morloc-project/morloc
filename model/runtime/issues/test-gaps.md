@@ -87,3 +87,14 @@ timing (from the 2026-11-12 audit of the output-path work).
 - **ForkSide's AFailedStepFailsTheFold also covers gather.**
   ForkSide_failed_put_unmarked.bug (gather) is caught by it; the name
   says fold only. Read.
+- **A re-run child named wrongly passes.** [read 2026-11-28] leaf_props.rs
+  `status_of_child` (:250) runs `leaf_props::<name>` with `--exact` and
+  callers assert exit 0 (:266, :412, :510). If the name stops matching (a
+  rename), libtest runs 0 tests and exits 0. panic_ffi.rs avoids this by
+  exiting the child with `CHILD_OK = 42`.
+- **The manager suite's expose group calls a removed mim command.**
+  test-suite/integration/suites/manager/run-tests.sh:141 runs `mim expose
+  add/list/eval`; mim now has `view` and no `expose`, so every assertion
+  there fails. It also hand-writes an old `env.yaml` (`base_image`,
+  `engine`), the only place outside mim that depends on mim's config
+  schema. The suite is manual-only (not in `ci` or `all`). Read.

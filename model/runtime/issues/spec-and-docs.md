@@ -36,3 +36,16 @@ code. Found by the 2026-10-21 audit [read unless marked].
   models; items also cite RunSweep, DaemonShutdown, CrossingConn,
   ForkPool, PanicExit, SlotSeqlock, LocalSweep, QueueHandoff,
   SlotRelease, ChannelWait, QueueWake, AheadJob.
+- **Two registry rows classed `startup` are written after threads may
+  exist.** [read 2026-11-28] Against STATE-1 (state.md: `startup` is set
+  once before threads start). `shm_companion.rs::-::MORLOC_COMPANION_NAMES`
+  is CAS-written whenever a companion opens or closes, lazily (INIT-2);
+  `shm_stats.rs::-::COUNTERS` is stored by `shm_stats::init` inside
+  `shinit` (shm_stats.rs:59). `lazy` or `counter` looks right.
+- **stdlib-experimental `save` calls a function the Python binder lacks.**
+  [read, 2026-11-28] lib/stdlib-experimental/runtime-py/runtime.py:89
+  `morloc_rt_save` calls `_m.mlc_save`; pymorloc exports only
+  `mlc_save_voidstar` and `mlc_save_json`, so `save` fails at run time.
+  Its docstring (runtime/main.loc:108) names a format the runtime no
+  longer has. Either `save` goes or it becomes
+  `saveVoidstar`.

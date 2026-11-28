@@ -281,3 +281,9 @@
   build of another compiler still reads one. Each rustmorloc edit in
   development leaves another copy (about 300 KB) behind.
 
+- **A manifest of another version whose shape changed fails as a parse
+  error.** [read 2026-11-28] Against ART-5. morloc-manifest lib.rs
+  `parse_manifest` (:1189-1199) deserializes the whole Manifest before
+  comparing `build.morloc_version`, so a renamed required field or a new
+  enum tag gives "Failed to parse manifest JSON: ..." instead of the
+  rebuild message its doc comment promises. Read the version first.

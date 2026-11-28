@@ -171,3 +171,34 @@ Changes here touch locks and ownership: model first.
   tracker entry until the dispatch-end flush. Reachable only when a closure
   manifold captures a let-bound packet in serial form (Imperative.hs
   capturedPackets); no program reaching that was found (8 shapes tried).
+- **An owner's `shclose` unlinks every possible volume name.** [read
+  2026-11-28] Against SHM-12's bound. `shclose_locked` (shm.rs ~1043-1068)
+  unpublishes every volume before `retire_names`, so
+  `remove_program_volumes` (~1088-1091), with no fallback dir, cannot read
+  the primary's `next_index` through `published_header` and walks to
+  `MAX_VOLUME_NUMBER - 1`: 32767 `shm_unlink` calls per owner close. Only
+  the `shretire`/atexit path uses the bound.
+- **A volume whose init fails is left mapped and named.** [read
+  2026-11-28] `create_and_register` (shm.rs ~632-639) returns
+  `init_volume`'s error with `?` without unmapping or unlinking, so
+  `shinit(name, size < 16)` leaves a mapping and an uninitialised
+  /dev/shm object no owner removes, and a later `shinit` reports "not
+  initialised". `grow_large` (~2369-2375) cleans up the same case.
+- **The fallback dir and basename are truncated silently.** [read
+  2026-11-28] `set_cstr` (shm.rs ~489-493) cuts at 127 bytes. A cut inside
+  a UTF-8 character makes `get_cstr` return "" (disabling the fallback);
+  a cut basename makes `volume_name(shm_basename, 1)` and later
+  `get_common_basename()` names disagree. Reachable through the C ABI
+  `shm_set_fallback_dir` / `shinit` (ffi.rs:102, :696).
+- **The C and Rust resolvers disagree on an empty region.** [read
+  2026-11-28] Gap in shm.md: no item says the two agree. morloc.h `resolve_region`
+  (:1356-1359) accepts `off <= data_size` with extent 0; shm.rs
+  `region_fits` (~1583) requires `offset < size`. For a large volume
+  (published size 0) C returns the data base for `off 0, extent 0`, which
+  `large_region` refuses. Nothing is read through it.
+- **A companion name may be freed under the nexus's signal handler.**
+  [speculative 2026-11-28] `deregister_companion` (shm_companion.rs
+  ~281-301) frees the CString right after its CAS, while the nexus's exit
+  handler (morloc-nexus process.rs ~695-700) may have loaded that pointer
+  and be inside `shm_unlink(p)`. Leaking on deregister, as
+  `SHM_BASENAME_PREFIX` does (process.rs ~490), closes it.

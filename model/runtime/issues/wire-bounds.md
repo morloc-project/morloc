@@ -47,3 +47,11 @@ morloc-runtime-types/src/packet.rs, FFI = morloc-runtime/src/packet_ffi.rs.
 - [read 2026-11-04] The FILE-source readers take a packet pointer whose
   size comes from its own header (`read_file_payload`,
   `stream_file_payload`), so their bounds rest on the caller.
+- [read 2026-11-28] stream.rs `read_error_message` (~2733) allocates the
+  `u32` length the nexus sends (up to 4 GiB) before reading the body; the
+  nexus caps its own request fields at 1 MiB (stdio_server.rs:412).
+- [read 2026-11-28] cache.rs hash walk (~766-771) resolves `arr.data` with
+  `rel2abs` (extent 0) and reads `elem_width * arr.size` bytes, with the
+  product unchecked and the length not bounded by the volume (SHM-18
+  bounds nested reads). Use `rel2abs_extent` with a checked multiply, also
+  for the per-element path.

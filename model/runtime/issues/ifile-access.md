@@ -102,3 +102,27 @@
   and consolidated (~2x its output in memory: a space-generic size walk is
   needed, SizeWalk resolves only in SHM); at level 3 a stride k
   decompresses k times a unit slice's data.
+- **The read-ahead hint for Str slices is always refused.** [read
+  2026-11-28] SLOT-38 path. `slice_bulk_pack_str` (stream.rs ~8524)
+  calls `madvise(payload_base, .., MADV_WILLNEED)` with `payload_base =
+  mmap_ptr + payload_off` (~7466), which is only 8-aligned; madvise needs
+  a page-aligned address (EINVAL), and the result is ignored. Round the
+  address down to a page. Effect not measured.
+- **Interior pages are dropped only on Linux.** [read 2026-11-28] Against
+  SLOT-38 and SLOT-25, which state the pages are dropped with no platform
+  qualifier: `drop_mapped_range` (stream.rs ~8313) does its madvise under
+  `#[cfg(target_os = "linux")]` only, and MADV_DONTNEED does not drop
+  pages on macOS (`drop_read_pages` exists for that reason). Fix the code
+  or qualify the spec.
+- **A unit-step slice refuses Table elements that a strided slice and an
+  index accept.** [speculative 2026-11-28] Gap in SLOT-38. `slice_runs`
+  (stream.rs ~8363) and `shared_ifile_slice_with` (~8244) refuse "Arrow
+  table"; `.[0:10:2]` (`slice_strided_deep`) and `.[3]` (`deep_copy_one`)
+  reach `deep_copy_alloc`, whose CopyWalk has a Table arm (voidstar.rs
+  ~1638). Unconfirmed: whether that Table copy is correct, and whether the
+  unit-step refusal is deliberate.
+- **Two parsers read a walk path's field tail differently.** [read
+  2026-11-28] stream_walk.rs `parse_field_only_tail` (:20-71) reads
+  `.1abc` as Index(1) and then fails; `parse_walk_seq` (:190-335) reads
+  it as Key("1abc"). So `.[:].1abc` means different things by route.
+  Codegen probably never emits such a tail; no item states the grammar.
