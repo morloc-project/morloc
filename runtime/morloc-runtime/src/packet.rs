@@ -89,11 +89,6 @@ pub fn keep_file_packets() -> bool {
     TMPDIR.lock().keep_files
 }
 
-/// Override the file-packet tmpdir; empty is unset.
-pub fn set_file_packet_tmpdir(path: Option<String>) {
-    TMPDIR.lock().tmpdir = path.filter(|p| !p.is_empty());
-}
-
 // INIT-2: the environment is read before the TMPDIR lock is taken; a
 // thread forking through std holds the environment lock across prepare.
 fn ensure_config_loaded() {

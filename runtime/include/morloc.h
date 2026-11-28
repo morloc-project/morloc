@@ -66,9 +66,6 @@ typedef char** errmsg_;
 #define MAX_ERRMSG_SIZE   1024
 #define MAX_PATH_SIZE     512
 
-// Opaque JSON builder handle (Rust uses its own struct internally).
-typedef void* json_buf_t;
-
 // ========================================================================
 // Section 2: Memory / SHM types
 // ========================================================================

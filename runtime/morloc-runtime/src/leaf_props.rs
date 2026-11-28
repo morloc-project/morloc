@@ -6,7 +6,7 @@ use crate::error::MorlocError;
 use crate::json::read_json_with_schema;
 use crate::shm;
 use crate::shm_types::{AbsPtr, Array};
-use crate::stream::{shared_close_handle, shared_open_ostream_with_schema, shared_write_subpacket};
+use crate::stream::{close_handle, open_ostream_with_schema, write_subpacket};
 use morloc_runtime_types::schema::parse_schema;
 
 const CHILD_ENV: &str = morloc_runtime_types::env::TEST_CHILD.name;
@@ -42,7 +42,7 @@ fn write_leaves(
 ) -> Result<bool, MorlocError> {
     use crate::stream::{write_abort, write_begin, write_commit, write_place_bytes, write_wait, Begun};
     if let Begun::Fallback = write_begin(h, level, nowait)? {
-        return shared_write_subpacket(h, level, value).map(|()| false);
+        return write_subpacket(h, level, value).map(|()| false);
     }
     let r = (|| {
         let arr = unsafe { &*(value as *const Array) };
@@ -96,7 +96,7 @@ fn write_pieces(
 ) -> Result<bool, (MorlocError, Option<(usize, Option<(usize, usize)>)>)> {
     use crate::stream::{write_abort, write_begin, write_commit, write_place_pieces, write_wait, Begun};
     if let Begun::Fallback = write_begin(h, level, nowait).map_err(|e| (e, None))? {
-        return shared_write_subpacket(h, level, value).map(|()| false).map_err(|e| (e, None));
+        return write_subpacket(h, level, value).map(|()| false).map_err(|e| (e, None));
     }
     let r = (|| {
         let arr = unsafe { &*(value as *const Array) };
@@ -205,7 +205,7 @@ fn leaf_identity(tag: &str) -> Vec<String> {
             let level = crate::compression::CompressionLevel::from_u8(level).unwrap();
             let write = |name: &str, leaves: bool, nowait: bool| -> Result<Vec<u8>, MorlocError> {
                 let path = dir.join(format!("{name}.stream"));
-                let h = shared_open_ostream_with_schema(path.to_str().unwrap(), schema)?;
+                let h = open_ostream_with_schema(path.to_str().unwrap(), schema)?;
                 for b in &batches {
                     let v = read_json_with_schema(b, &list)?;
                     let w = if leaves {
@@ -214,12 +214,12 @@ fn leaf_identity(tag: &str) -> Vec<String> {
                         crate::stream::FORCE_NO_ROOM.with(|f| f.set(None));
                         r.map(|placed| assert!(placed, "a leaf batch was not written in place"))
                     } else {
-                        shared_write_subpacket(h, level, v)
+                        write_subpacket(h, level, v)
                     };
                     let _ = shm::shfree(v);
                     w?;
                 }
-                shared_close_handle(h)?;
+                close_handle(h)?;
                 file_bytes(&path)
             };
             let copy = write("copy", false, false);
@@ -292,7 +292,7 @@ fn earlier_stream(dir: &std::path::Path, tag: usize, failures: &mut Vec<String>)
     let level = crate::compression::CompressionLevel::NONE;
     let strs = parse_schema("as").unwrap();
     let a_path = dir.join(format!("a{tag}.stream"));
-    let a = shared_open_ostream_with_schema(a_path.to_str().unwrap(), "as").unwrap();
+    let a = open_ostream_with_schema(a_path.to_str().unwrap(), "as").unwrap();
     let sentinel = |n: usize| serde_json::to_string(&"\u{a5}".repeat(n)).unwrap();
     let kept = format!("[{}]", [100, 1000, 3000, 5000, 2047].map(sentinel).join(","));
     let v = read_json_with_schema(&kept, &strs).unwrap();
@@ -313,7 +313,7 @@ fn earlier_stream(dir: &std::path::Path, tag: usize, failures: &mut Vec<String>)
     if crate::stream::write_open() {
         failures.push("a batch was still open after a leaf was refused".into());
     }
-    shared_close_handle(a).unwrap();
+    close_handle(a).unwrap();
     crate::stream::unpack_handle(a).1
 }
 
@@ -364,7 +364,7 @@ fn pieces_identity(tag: &str) -> Vec<String> {
             let level = crate::compression::CompressionLevel::from_u8(level).unwrap();
             let write = |name: &str, pieces: bool, nowait: bool| -> Result<Vec<u8>, MorlocError> {
                 let path = dir.join(format!("{name}.stream"));
-                let h = shared_open_ostream_with_schema(path.to_str().unwrap(), &schema)?;
+                let h = open_ostream_with_schema(path.to_str().unwrap(), &schema)?;
                 for b in &batches {
                     let v = read_json_with_schema(b, &list)?;
                     let w = if pieces {
@@ -373,12 +373,12 @@ fn pieces_identity(tag: &str) -> Vec<String> {
                         crate::stream::FORCE_NO_ROOM.with(|f| f.set(None));
                         r.map_err(|(e, _)| e).map(|placed| assert!(placed, "a list-of-leaves batch was not written in place"))
                     } else {
-                        shared_write_subpacket(h, level, v)
+                        write_subpacket(h, level, v)
                     };
                     let _ = shm::shfree(v);
                     w?;
                 }
-                shared_close_handle(h)?;
+                close_handle(h)?;
                 file_bytes(&path)
             };
             let copy = write("copy", false, false);
@@ -440,7 +440,7 @@ fn a_list_of_leaves_with_a_leaf_that_is_not_text_aborts_its_batch() {
     for (k, (which, at, level)) in [(0usize, 0usize, 0u8), (4, 299_999, 0), (3, 2, 3), (2, 0, 0)].into_iter().enumerate() {
         let level = crate::compression::CompressionLevel::from_u8(level).unwrap();
         let path = dir.join(format!("s{k}.stream"));
-        let h = shared_open_ostream_with_schema(path.to_str().unwrap(), "aas").unwrap();
+        let h = open_ostream_with_schema(path.to_str().unwrap(), "aas").unwrap();
         let v = read_json_with_schema("[[\"one\", \"\"], []]", &strs).unwrap();
         write_pieces(h, level, v, false, 0).map_err(|(e, _)| e).unwrap();
         let _ = shm::shfree(v);
@@ -463,7 +463,7 @@ fn a_list_of_leaves_with_a_leaf_that_is_not_text_aborts_its_batch() {
         let v = read_json_with_schema("[[\"three\"]]", &strs).unwrap();
         write_pieces(h, level, v, false, 0).map_err(|(e, _)| e).unwrap();
         let _ = shm::shfree(v);
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
         let got = crate::stream::shared_load_stream_file_as_array(path.to_str().unwrap(), Some(&strs)).unwrap();
         let json = crate::json::voidstar_to_json_string(got, &strs).unwrap();
         let _ = shm::shfree(got);
@@ -492,13 +492,13 @@ fn a_list_of_leaves_write_refuses_what_is_not_one() {
     ];
     for (k, (schema, flags, pieces, want)) in cases.iter().enumerate() {
         let path = dir.join(format!("r{k}.stream"));
-        let h = shared_open_ostream_with_schema(path.to_str().unwrap(), schema).unwrap();
+        let h = open_ostream_with_schema(path.to_str().unwrap(), schema).unwrap();
         write_begin(h, level, false).unwrap();
         let mut bad = None;
         let e = write_place_pieces(pieces, *flags, std::ptr::null(), &mut bad).expect_err(schema).to_string();
         assert!(e.contains(want) && e.contains(&schema[1..]), "{schema}: {e}");
         assert!(!crate::stream::write_open(), "{schema}: the batch stayed open");
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -542,14 +542,14 @@ fn child_later_stream_holds_no_earlier_byte() {
             if in_place {
                 crate::stream::PROBE_SLOT.with(|p| p.set(Some(a_slot)));
             }
-            let h = shared_open_ostream_with_schema(path.to_str().unwrap(), schema).unwrap();
+            let h = open_ostream_with_schema(path.to_str().unwrap(), schema).unwrap();
             if in_place && crate::stream::unpack_handle(h).1 != a_slot {
                 failures.push(format!("{schema}: the later stream took slot {} not {a_slot}", crate::stream::unpack_handle(h).1));
             }
             for rep in 0..60 {
                 let v = read_json_with_schema(json, &list).unwrap();
                 let r = if !in_place {
-                    shared_write_subpacket(h, level, v)
+                    write_subpacket(h, level, v)
                 } else if *leaf == 0 {
                     write_leaves(h, level, v, rep % 2 == 1, None).map(|_| ())
                 } else if *leaf == 1 {
@@ -560,7 +560,7 @@ fn child_later_stream_holds_no_earlier_byte() {
                 let _ = shm::shfree(v);
                 r.unwrap();
             }
-            shared_close_handle(h).unwrap();
+            close_handle(h).unwrap();
             files.push(file_bytes(&path).unwrap());
         }
         let (placed, copied) = (&files[0], &files[1]);
@@ -588,7 +588,7 @@ fn a_leaf_str_that_is_not_text_aborts_its_batch() {
     let dir = temp_dir("not_text");
     let path = dir.join("s.stream");
     let level = crate::compression::CompressionLevel::NONE;
-    let h = shared_open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
+    let h = open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
     let strs = parse_schema("as").unwrap();
     let bytes = parse_schema("aau1").unwrap();
     let v = read_json_with_schema("[\"one\"]", &strs).unwrap();
@@ -613,7 +613,7 @@ fn a_leaf_str_that_is_not_text_aborts_its_batch() {
     let v = read_json_with_schema("[\"three\"]", &strs).unwrap();
     write_leaves(h, level, v, false, None).unwrap();
     let _ = shm::shfree(v);
-    shared_close_handle(h).unwrap();
+    close_handle(h).unwrap();
     let got = crate::stream::shared_load_stream_file_as_array(path.to_str().unwrap(), Some(&strs)).unwrap();
     let json = crate::json::voidstar_to_json_string(got, &strs).unwrap();
     let _ = shm::shfree(got);
@@ -638,14 +638,14 @@ fn a_leaf_write_refuses_what_is_not_a_leaf_or_not_its_flags() {
     ];
     for (k, (schema, flags, null_src, want)) in cases.iter().enumerate() {
         let path = dir.join(format!("r{k}.stream"));
-        let h = shared_open_ostream_with_schema(path.to_str().unwrap(), schema).unwrap();
+        let h = open_ostream_with_schema(path.to_str().unwrap(), schema).unwrap();
         write_begin(h, level, false).unwrap();
         let src = if *null_src { std::ptr::null() } else { b"abcd".as_ptr() };
         let mut bad = None;
         let e = write_place_bytes(src, 1, *flags, std::ptr::null(), &mut bad).expect_err(schema).to_string();
         assert!(e.contains(want) && e.contains(&schema[1..]), "{schema}: {e}");
         assert!(!crate::stream::write_open(), "{schema}: the batch stayed open");
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

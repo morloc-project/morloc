@@ -5,6 +5,7 @@
 use crate::error::MorlocError;
 use std::sync::atomic::{AtomicBool, Ordering};
 use crate::fork_policy::Held;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use morloc_runtime_types::shm_lock::{ShmGuard, ShmLock};
 
 // Wire-format types and constants live in `morloc-runtime-types::shm_types`
@@ -790,14 +791,14 @@ pub fn shopen_diag(
 /// Open the existing segment `name`: the tmpfs object, or, when that is an
 /// empty stub or absent, the file of the same name in the fallback
 /// directory. Returns the descriptor and the segment's size.
-pub(crate) fn open_segment(name: &str) -> Result<Result<(Fd, usize), ShopenMiss>, MorlocError> {
+pub(crate) fn open_segment(name: &str) -> Result<Result<(OwnedFd, usize), ShopenMiss>, MorlocError> {
     let name_cstr = std::ffi::CString::new(name)
         .map_err(|_| MorlocError::Shm(format!("segment name '{}' contains NUL", name)))?;
     // SAFETY: name_cstr is a valid null-terminated CString.
     let fd = unsafe { libc::shm_open(name_cstr.as_ptr(), libc::O_RDWR, 0o666) };
     let shm_errno = if fd == -1 { unsafe { crate::utility::errno_val() } } else { 0 };
     if fd != -1 {
-        let fd = Fd(fd);
+        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
         let size = fd_size(&fd, name)?;
         // An empty tmpfs object is the stub a creator leaves when the
         // segment itself had to go to the fallback directory.
@@ -819,17 +820,17 @@ pub(crate) fn open_segment(name: &str) -> Result<Result<(Fd, usize), ShopenMiss>
     if fd == -1 {
         return Ok(Err(missing(fallback)));
     }
-    let fd = Fd(fd);
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
     match fd_size(&fd, name)? {
         0 => Ok(Err(missing(fallback))),
         size => Ok(Ok((fd, size))),
     }
 }
 
-fn fd_size(fd: &Fd, name: &str) -> Result<usize, MorlocError> {
+fn fd_size(fd: &OwnedFd, name: &str) -> Result<usize, MorlocError> {
     // SAFETY: zeroed memory is valid for libc::stat.
     let mut sb: libc::stat = unsafe { std::mem::zeroed() };
-    if unsafe { libc::fstat(fd.0, &mut sb) } == -1 {
+    if unsafe { libc::fstat(fd.as_raw_fd(), &mut sb) } == -1 {
         return Err(MorlocError::Shm(format!("Cannot fstat SHM segment '{}'", name)));
     }
     Ok(usize::try_from(sb.st_size).unwrap_or(0))
@@ -883,7 +884,7 @@ fn open_volume(name: &str) -> Result<Result<(*mut ShmHeader, usize), ShopenMiss>
 }
 
 /// Map `len` bytes of `fd` shared, read-write.
-pub(crate) fn map_shared(fd: &Fd, len: usize) -> Option<*mut u8> {
+pub(crate) fn map_shared(fd: &OwnedFd, len: usize) -> Option<*mut u8> {
     // SAFETY: mmap on a valid descriptor; the result is checked.
     let ptr = unsafe {
         libc::mmap(
@@ -891,7 +892,7 @@ pub(crate) fn map_shared(fd: &Fd, len: usize) -> Option<*mut u8> {
             len,
             libc::PROT_READ | libc::PROT_WRITE,
             libc::MAP_SHARED,
-            fd.0,
+            fd.as_raw_fd(),
             0,
         )
     };
@@ -1710,16 +1711,6 @@ pub struct Segment {
     pub ptr:   *mut u8,
     pub len:   usize,
     pub label: String,
-}
-
-/// An open file descriptor, closed on drop.
-pub(crate) struct Fd(libc::c_int);
-
-impl Drop for Fd {
-    fn drop(&mut self) {
-        // SAFETY: the descriptor is owned and closed once.
-        unsafe { libc::close(self.0) };
-    }
 }
 
 /// Create segment `name` of `full_size` bytes and map it, or `None` when

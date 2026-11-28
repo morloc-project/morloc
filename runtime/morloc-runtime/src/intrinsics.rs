@@ -913,7 +913,7 @@ pub(crate) unsafe fn mlc_open_ostream(
             return -1;
         }
     };
-    match crate::stream::shared_open_ostream_with_schema(path_str, s_str) {
+    match crate::stream::open_ostream_with_schema(path_str, s_str) {
         Ok(h) => h,
         Err(e) => {
             set_errmsg(errmsg, &e);
@@ -1138,7 +1138,7 @@ pub(crate) unsafe fn mlc_close(
     errmsg: *mut *mut c_char,
 ) -> i32 {
     clear_errmsg(errmsg);
-    match crate::stream::shared_close_handle(handle) {
+    match crate::stream::close_handle(handle) {
         Ok(()) => 0,
         // A broken pipe while flushing the final footer is an <IO> condition,
         // not a recoverable error (see mlc_write): reserved code, no errmsg.
@@ -1251,7 +1251,7 @@ pub(crate) unsafe fn mlc_ifile_walk(
     } else {
         std::slice::from_raw_parts(args_ptr, n_args as usize)
     };
-    match crate::stream::shared_ifile_walk(handle, path_str, args_slice) {
+    match crate::stream::ifile_walk(handle, path_str, args_slice) {
         Ok(p) => p as *mut c_void,
         Err(e) => {
             set_errmsg(errmsg, &e);
@@ -1270,7 +1270,7 @@ pub(crate) unsafe fn mlc_next(
     errmsg: *mut *mut c_char,
 ) -> *mut c_void {
     clear_errmsg(errmsg);
-    match crate::stream::shared_next_subpacket(handle) {
+    match crate::stream::next_subpacket(handle) {
         Ok(p) => p as *mut c_void,
         Err(e) => {
             set_errmsg(errmsg, &e);
@@ -1448,7 +1448,7 @@ pub(crate) unsafe fn mlc_write(
 ) -> i32 {
     clear_errmsg(errmsg);
     let written = crate::compression::CompressionLevel::from_int(level).and_then(|l| {
-        crate::stream::shared_write_subpacket(handle, l, payload_voidstar as crate::shm::AbsPtr)
+        crate::stream::write_subpacket(handle, l, payload_voidstar as crate::shm::AbsPtr)
     });
     write_result(written, errmsg)
 }
@@ -1670,7 +1670,7 @@ pub(crate) unsafe fn mlc_append(
             return -1;
         }
     };
-    match crate::stream::shared_append_to_path(path_str, s_str) {
+    match crate::stream::append_to_path(path_str, s_str) {
         Ok(h) => h,
         Err(e) => {
             set_errmsg(errmsg, &e);
@@ -1743,7 +1743,7 @@ pub(crate) unsafe fn mlc_stream(
     errmsg: *mut *mut c_char,
 ) -> i64 {
     clear_errmsg(errmsg);
-    match crate::stream::shared_derive_istream(ifile_handle) {
+    match crate::stream::derive_istream(ifile_handle) {
         Ok(h) => h,
         Err(e) => {
             set_errmsg(errmsg, &e);
@@ -1761,7 +1761,7 @@ pub(crate) unsafe fn mlc_ifile_length(
     errmsg: *mut *mut c_char,
 ) -> i64 {
     clear_errmsg(errmsg);
-    match crate::stream::shared_handle_length(handle) {
+    match crate::stream::handle_length(handle) {
         Ok(n) => n as i64,
         Err(e) => {
             set_errmsg(errmsg, &e);
@@ -1940,7 +1940,7 @@ pub(crate) unsafe fn mlc_handles_path_lens(
     } else {
         Some(std::slice::from_raw_parts_mut(out_lens, n))
     };
-    match crate::stream::shared_handles_path_lens(hs, outs) {
+    match crate::stream::handles_path_lens(hs, outs) {
         Ok(sum) => sum as i64,
         Err(e) => {
             set_errmsg(errmsg, &e);
@@ -1969,7 +1969,7 @@ pub(crate) unsafe fn mlc_write_handles_voidstar(
     }
     let hs = std::slice::from_raw_parts(handles, n);
     let mut cur = *cursor as *mut u8;
-    match crate::stream::shared_write_handles_voidstar(hs, dest as *mut u8, elem_stride, &mut cur) {
+    match crate::stream::write_handles_voidstar(hs, dest as *mut u8, elem_stride, &mut cur) {
         Ok(()) => {
             *cursor = cur as *mut c_void;
             0

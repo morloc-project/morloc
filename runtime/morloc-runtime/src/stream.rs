@@ -100,14 +100,6 @@ const _: () = assert!(morloc_runtime_types::env::WRITE_BUFFER_BYTES.kind.default
 /// of times to reach their working set.
 pub const WRITE_BUFFER_INDEX_INITIAL_CAP: u64 = 1024;
 
-/// Initial capacity (number of u64 entries) of an OStream slot's
-/// SHM-resident sub-packet index. Sub-packet boundaries from every
-/// writer pool append here under the slot lock; @close reads it to
-/// build the file's final footer. Grows by doubling. 16 covers the
-/// common "open + a few flushes + close" shape without resize; larger
-/// workloads pay the doubling cost a handful of times.
-pub const OSTREAM_SUBPACKET_INDEX_INITIAL_CAP: u64 = 16;
-
 /// Default cache capacity (bytes) for decompressed sub-packets per
 /// handle. Overridable via `MORLOC_IFILE_CACHE_BYTES`.
 const DEFAULT_IFILE_CACHE_BYTES: u64 = 256 * 1024 * 1024;
@@ -239,19 +231,12 @@ fn registry_closed() -> MorlocError {
     MorlocError::Other("the stream registry was torn down; no stream can be opened now".into())
 }
 
-/// Initialise the shared stream registry for this session. Wraps
-/// `registry_bootstrap`; kept as the public entry point for the FFI
-/// (`stream_registry_init` in ffi.rs).
-pub fn registry_init() -> Result<usize, MorlocError> {
-    registry_bootstrap()
-}
+#[cfg(test)]
+static BOOTSTRAP_GAP_HOOK: Mutex<Option<fn()>> = Mutex::new(None);
 
 /// Open (or attach to) the registry, run the CAS-arbitrated magic-gate
 /// bootstrap, and register `registry_teardown` as an `shclose` hook so
 /// normal-exit paths reach it automatically.
-#[cfg(test)]
-static BOOTSTRAP_GAP_HOOK: Mutex<Option<fn()>> = Mutex::new(None);
-
 pub fn registry_bootstrap() -> Result<usize, MorlocError> {
     use std::sync::atomic::Ordering;
 
@@ -279,7 +264,6 @@ pub fn registry_bootstrap() -> Result<usize, MorlocError> {
         "reg",
         volume_bytes,
         std::mem::size_of::<RegistryHeader>(),
-        crate::shm_companion::SweepPolicy::SweepOnCrash,
     )?;
     let base = seg.base as *mut RegistryHeader;
     let slot_count = match publish_registry_header(base, slot_count)
@@ -430,22 +414,9 @@ pub fn registry_teardown() {
     }
 }
 
-/// Attach to an already-initialised stream registry (the path pool
-/// processes take when they join a nexus session that the nexus binary
-/// has already bootstrapped). Returns the slot count on success.
-///
-/// Internally just calls `registry_init`: the `shinit` it triggers
-/// is idempotent for an already-created volume (attaches to the
-/// existing one), and the publication-gate logic handles the "winner
-/// already set the magic" case as a no-op spin that resolves on the
-/// first Acquire-load.
-pub fn registry_attach() -> Result<usize, MorlocError> {
-    registry_init()
-}
-
 /// Return a typed pointer to the slot array start, or null if the
 /// registry isn't yet attached in this process. Callers MUST call
-/// `registry_init` / `registry_attach` first. The returned pointer is
+/// `registry_bootstrap` first. The returned pointer is
 /// process-local but stable for the registry's lifetime (the registry
 /// SHM volume isn't remapped after init).
 #[inline]
@@ -794,7 +765,7 @@ const _: () = {
 #[inline]
 pub(crate) fn slot_ref(slot_idx: usize) -> Option<&'static RegistrySlot> {
     // Pool processes attach lazily; see allocate_slot_cas for rationale.
-    let _ = registry_init();
+    let _ = registry_bootstrap();
     let (slots_base, slot_count) = registry_slot_array();
     if slots_base.is_null() || slot_idx >= slot_count {
         return None;
@@ -1226,7 +1197,7 @@ pub(crate) fn after_fork_in_child(locked_fds: &mut Vec<libc::c_int>) {
 
 /// Explicitly invalidate (drop) the process-local entry for `handle`
 /// without consulting the SHM slot, once its stream has ended. Used by
-/// `shared_close_handle` after it releases the SHM slot, so the next
+/// `close_handle` after it releases the SHM slot, so the next
 /// access reattaches (which will then fail the generation check cleanly).
 pub fn invalidate_process_local_slot(handle: i64) {
     let mut guard = PROCESS_LOCAL_SLOTS.lock();
@@ -1411,7 +1382,7 @@ fn attach_process_local_slot(
 //
 // `release_slot_locked`: caller already holds the slot lock; we
 // just zero `state` and bump `generation`. Used by both
-// `shared_close_handle` (after finalisation) and the call sweep.
+// `close_handle` (after finalisation) and the call sweep.
 
 /// Pull 4 bytes of entropy as a slot-probe seed. We don't need
 /// cryptographic randomness; the goal is just to spread allocations
@@ -1456,13 +1427,13 @@ pub(crate) fn allocate_slot_cas_for(
     // Lazily attach to the shared registry. Pool processes (py/r/cpp)
     // only call `shinit` on startup, not `stream_registry_init`; the
     // first stream FFI call from a pool would otherwise see "not
-    // initialised". `registry_init` is idempotent and cheap on the
+    // initialised". `registry_bootstrap` is idempotent and cheap on the
     // fast path (a single Acquire-load of REGISTRY_BASE).
-    registry_init()?;
+    registry_bootstrap()?;
     let (slots_base, slot_count) = registry_slot_array();
     if slots_base.is_null() || slot_count == 0 {
         return Err(MorlocError::Other(
-            "stream registry: not initialised (call registry_init first)".into(),
+            "stream registry: not initialised (call registry_bootstrap first)".into(),
         ));
     }
     let start_idx = slot_probe_seed() % slot_count;
@@ -2153,7 +2124,7 @@ fn shm_copy_entries_slice(
 /// Rejects STREAM files lacking a final footer (the 2026-06-28
 /// design contract: random access requires the full index, which
 /// only a clean close writes).
-pub fn shared_open_ifile(path: &str) -> Result<i64, MorlocError> {
+pub fn open_ifile(path: &str) -> Result<i64, MorlocError> {
 
     reject_dev_stdio_path(path)?;
 
@@ -2253,7 +2224,7 @@ pub fn shared_open_ifile(path: &str) -> Result<i64, MorlocError> {
 /// Open a file as `IStream` against the shared SHM registry. Unlike
 /// IFile, IStream walks forward by byte cursor and works on
 /// temp-footer files (writer in progress).
-pub fn shared_open_istream(path: &str) -> Result<i64, MorlocError> {
+pub fn open_istream(path: &str) -> Result<i64, MorlocError> {
 
     reject_dev_stdio_path(path)?;
 
@@ -2444,7 +2415,7 @@ pub(crate) fn open_stdio_in(kind: u8, stdio_kind: u8, schema_str: &str, mode: St
     // Pool processes attach lazily; without this, the first stdio open
     // from a pool sees a null REGISTRY_BASE and stdio_claim_slot
     // returns None. Idempotent + cheap on the fast path.
-    registry_init()?;
+    registry_bootstrap()?;
 
     let claim = stdio_claim_slot(stdio_kind).ok_or_else(|| {
         MorlocError::Other(format!(
@@ -2975,7 +2946,7 @@ fn reject_dev_stdio_path(path: &str) -> Result<(), MorlocError> {
     }
 }
 
-pub fn shared_open_ostream_with_schema(
+pub fn open_ostream_with_schema(
     path: &str,
     schema_str: &str,
 ) -> Result<i64, MorlocError> {
@@ -3269,18 +3240,15 @@ pub(crate) fn host_adopt(handle: i64) -> Result<(), MorlocError> {
 }
 
 
-/// Explicit `@close`. For an OStream it returns once the custodian has
-/// written the final footer (status CLOSED) and synced the file (SLOT-15);
-/// a failure there is returned, and the slot is released either way, since
-/// the custodian has finished with the file.
-pub fn shared_close_handle(handle: i64) -> Result<(), MorlocError> {
+// SLOT-15: explicit @close; a dropped OStream goes through discard_handle (SLOT-36).
+pub fn close_handle(handle: i64) -> Result<(), MorlocError> {
     shared_close_handle_with_status(
         handle,
         morloc_runtime_types::packet::FOOTER_STATUS_CLOSED,
     )
 }
 
-/// Same as `shared_close_handle` but records `status` in the final
+/// Same as `close_handle` but records `status` in the final
 /// footer's `METADATA_TYPE_FOOTER_STATUS` block, so a stream a sweep ends
 /// (`FOOTER_STATUS_PAUSED`) can be told from a `@close` that ran to
 /// completion.
@@ -3292,7 +3260,7 @@ pub fn shared_close_handle_with_status(
 
     let (gen_claim, slot_idx) = unpack_handle(handle);
     let slot = slot_ref(slot_idx).ok_or_else(|| MorlocError::Other(format!(
-        "shared_close_handle: slot index {} out of range", slot_idx,
+        "close_handle: slot index {} out of range", slot_idx,
     )))?;
     // STRM-8, SLOT-16
     if slot.is_stdio.get() != 0 && !is_this_process(slot.opener_pid.get(), slot.opener_pid_start_time.get()) {
@@ -3310,13 +3278,13 @@ pub fn shared_close_handle_with_status(
     let gen_pre = slot.generation.load(Ordering::Acquire) & GENERATION_MASK;
     if gen_pre != gen_claim {
         return Err(MorlocError::Other(format!(
-            "shared_close_handle: generation mismatch (claim {}, slot {})",
+            "close_handle: generation mismatch (claim {}, slot {})",
             gen_claim, gen_pre,
         )));
     }
     if slot.state.load(Ordering::Acquire) != SLOT_STATE_OPEN_SHARED {
         return Err(MorlocError::Other(
-            "shared_close_handle: slot is not OPEN".into(),
+            "close_handle: slot is not OPEN".into(),
         ));
     }
     match close_open_stream(handle, slot, gen_claim, status) {
@@ -3381,7 +3349,7 @@ fn close_open_stream(
     let gen_now = slot.generation.load(Ordering::Acquire) & GENERATION_MASK;
     if gen_now != gen_claim {
         return Err(MorlocError::Other(
-            "shared_close_handle: slot generation changed under us".into(),
+            "close_handle: slot generation changed under us".into(),
         ));
     }
     release_slot_locked(&guard);
@@ -4365,7 +4333,7 @@ fn append_one_element(
 /// fits and partly doesn't) is handled per-element -- elements that
 /// fit are appended, then the buffer flushes, then the remaining
 /// elements continue accumulating in the fresh buffer.
-pub fn shared_write_subpacket(
+pub fn write_subpacket(
     handle: i64,
     level: crate::compression::CompressionLevel,
     payload_voidstar: AbsPtr,
@@ -5087,7 +5055,7 @@ pub fn shared_flush_buffer(handle: i64) -> Result<(), MorlocError> {
 /// (the multi-reader IStream work-queue pattern). On EOF (cursor
 /// at or past the file's footer / end-of-data) returns an empty
 /// `Array<a>`.
-pub fn shared_next_subpacket(handle: i64) -> Result<AbsPtr, MorlocError> {
+pub fn next_subpacket(handle: i64) -> Result<AbsPtr, MorlocError> {
     if channel_slot(handle)?.is_some() {
         return match channel_pop(handle)? {
             Some(p) => Ok(p),
@@ -5658,7 +5626,7 @@ fn payload_into_shm(
 }
 
 /// Allocate and return a SHM `Array` of size 0, the EOF return value
-/// of `shared_next_subpacket`. Mirrors `empty_array()` in the
+/// of `next_subpacket`. Mirrors `empty_array()` in the
 /// process-local path.
 fn empty_shm_array() -> Result<AbsPtr, MorlocError> {
     let arr_ptr = shm::shcalloc(1, std::mem::size_of::<shm_types_crate::Array>())?;
@@ -5680,7 +5648,7 @@ fn empty_shm_array() -> Result<AbsPtr, MorlocError> {
 /// per-sub-packet chunk buffers are freed before returning and nothing in
 /// the result points back into them.
 pub fn shared_load_stream_file_as_array(path: &str, requested: Option<&Schema>) -> Result<AbsPtr, MorlocError> {
-    let handle = shared_open_istream(path)?;
+    let handle = open_istream(path)?;
     let result = check_stream_schema(handle, path, requested).and_then(|()| collect_istream_into_array(handle, path));
     // The stream is fully consumed here; release the slot and munmap the
     // backing file regardless of success so the handle never leaks.
@@ -6098,20 +6066,20 @@ fn collect_istream_into_array(handle: i64, path: &str) -> Result<AbsPtr, MorlocE
 /// `@flen handle`: return the element_count from the slot. Works on
 /// IFile (count comes from the final footer's StreamDiag at @open)
 /// and IStream (count comes from whichever footer was present).
-pub fn shared_handle_length(handle: i64) -> Result<u64, MorlocError> {
+pub fn handle_length(handle: i64) -> Result<u64, MorlocError> {
     use std::sync::atomic::Ordering;
     let (gen_claim, slot_idx) = unpack_handle(handle);
     let slot = slot_ref(slot_idx).ok_or_else(|| MorlocError::Other(format!(
-        "shared_handle_length: slot index {} out of range", slot_idx,
+        "handle_length: slot index {} out of range", slot_idx,
     )))?;
     let (state, kind, count) = versioned_read(slot, gen_claim, |s| {
         Ok((s.state.load(Ordering::Acquire), s.kind.get(), s.element_count.get()))
     })?
     .ok_or_else(|| MorlocError::Other(format!(
-        "shared_handle_length: handle {:#x} names a closed stream", handle,
+        "handle_length: handle {:#x} names a closed stream", handle,
     )))?;
     if state != SLOT_STATE_OPEN_SHARED {
-        return Err(MorlocError::Other("shared_handle_length: slot is not OPEN".into()));
+        return Err(MorlocError::Other("handle_length: slot is not OPEN".into()));
     }
     if kind != MLC_KIND_IFILE && kind != MLC_KIND_ISTREAM {
         return Err(MorlocError::Other(format!(
@@ -6231,46 +6199,46 @@ pub fn shared_stream_layout(handle: i64) -> Result<Vec<(u64, u64, u64)>, MorlocE
 /// Versioned-pointer read of `kind` from a shared slot. Used by the
 /// cross-pool wire codec to know which `open_dispatch` arm to call on
 /// the receiving side.
-pub fn shared_handle_kind(handle: i64) -> Result<u8, MorlocError> {
+pub fn handle_kind(handle: i64) -> Result<u8, MorlocError> {
     let (gen_claim, slot_idx) = unpack_handle(handle);
     let slot = slot_ref(slot_idx).ok_or_else(|| MorlocError::Other(format!(
-        "shared_handle_kind: slot index {} out of range", slot_idx,
+        "handle_kind: slot index {} out of range", slot_idx,
     )))?;
     versioned_read(slot, gen_claim, |s| Ok(s.kind.get()))?.ok_or_else(|| MorlocError::Other(format!(
-        "shared_handle_kind: handle {:#x} names a closed stream", handle,
+        "handle_kind: handle {:#x} names a closed stream", handle,
     )))
 }
 
 /// Versioned-pointer read of the file path bound to an open handle.
 /// Used by the cross-pool wire codec (`mlc_handle_pack_path` /
 /// `mlc_handle_path_len`).
-pub fn shared_handle_path(handle: i64) -> Result<String, MorlocError> {
+pub fn handle_path(handle: i64) -> Result<String, MorlocError> {
     use std::sync::atomic::Ordering;
     let (gen_claim, slot_idx) = unpack_handle(handle);
     let slot = slot_ref(slot_idx).ok_or_else(|| MorlocError::Other(format!(
-        "shared_handle_path: slot index {} out of range", slot_idx,
+        "handle_path: slot index {} out of range", slot_idx,
     )))?;
     let (state, kind, path) = versioned_read(slot, gen_claim, |s| {
         Ok((s.state.load(Ordering::Acquire), s.kind.get(), copy_slot_bytes(s.file_path.get(), s.file_path_len.get() as usize)?))
     })?
     .ok_or_else(|| MorlocError::Other(format!(
-        "shared_handle_path: handle {:#x} names a closed stream", handle,
+        "handle_path: handle {:#x} names a closed stream", handle,
     )))?;
     if state != SLOT_STATE_OPEN_SHARED {
-        return Err(MorlocError::Other("shared_handle_path: slot is not OPEN".into()));
+        return Err(MorlocError::Other("handle_path: slot is not OPEN".into()));
     }
     if kind == MLC_KIND_CHANNEL {
         return Err(MorlocError::Other(CHANNEL_HAS_NO_PATH.into()));
     }
     if path.is_empty() {
-        return Err(MorlocError::Other("shared_handle_path: slot has empty file_path".into()));
+        return Err(MorlocError::Other("handle_path: slot has empty file_path".into()));
     }
     String::from_utf8(path)
-        .map_err(|_| MorlocError::Other("shared_handle_path: file_path is not valid UTF-8".into()))
+        .map_err(|_| MorlocError::Other("handle_path: file_path is not valid UTF-8".into()))
 }
 
 /// Snapshot the slot's `schema_str` UTF-8 string. Same versioned-
-/// pointer discipline as `shared_handle_path`. Used by the stdio
+/// pointer discipline as `handle_path`. Used by the stdio
 /// server bridge to build the STREAM_PACKET header on first write.
 pub fn shared_handle_schema_str(handle: i64) -> Result<String, MorlocError> {
     let (gen_claim, slot_idx) = unpack_handle(handle);
@@ -6297,20 +6265,20 @@ pub const STDIO_SENTINEL_ERR: &str = "-2";
 /// `@stream :: IFile [a] -> <IO> IStream a`: open a fresh IStream slot
 /// at the same path as the given IFile handle. The two handles have
 /// independent cursors (the new IStream walks from `body_start`).
-pub fn shared_derive_istream(ifile_handle: i64) -> Result<i64, MorlocError> {
-    let kind = shared_handle_kind(ifile_handle)?;
+pub fn derive_istream(ifile_handle: i64) -> Result<i64, MorlocError> {
+    let kind = handle_kind(ifile_handle)?;
     if kind != MLC_KIND_IFILE {
         return Err(MorlocError::Other(format!(
             "@stream expects an IFile handle (got kind = {})",
             handle_kind_name(kind),
         )));
     }
-    let path = shared_handle_path(ifile_handle)?;
+    let path = handle_path(ifile_handle)?;
     let opened_on = handle_file_identity(ifile_handle)?;
-    let h = shared_open_istream(&path)?;
+    let h = open_istream(&path)?;
     let found = handle_file_identity(h)?;
     if opened_on.1 != 0 && found != opened_on {
-        let _ = shared_close_handle(h);
+        let _ = close_handle(h);
         return Err(MorlocError::Other(format!(
             "@stream: the file '{}' was replaced after it was opened", path,
         )));
@@ -6335,7 +6303,7 @@ fn handle_file_identity(handle: i64) -> Result<(u64, u64), MorlocError> {
 /// needed and the sum is always 0. Kept for ABI parity: callers that
 /// pre-size their output buffers from this result get a clean 0 and
 /// the bridge writes only the 16-byte inline field per handle.
-pub fn shared_handles_path_lens(
+pub fn handles_path_lens(
     handles: &[i64],
     mut out_lens: Option<&mut [i64]>,
 ) -> Result<u64, MorlocError> {
@@ -6356,7 +6324,7 @@ pub fn shared_handles_path_lens(
 /// # Safety
 ///
 /// `dest_base` must be writable for `handles.len()` slots of `elem_stride` bytes.
-pub unsafe fn shared_write_handles_voidstar(
+pub unsafe fn write_handles_voidstar(
     handles: &[i64],
     dest_base: *mut u8,
     elem_stride: usize,
@@ -6370,11 +6338,26 @@ pub unsafe fn shared_write_handles_voidstar(
     Ok(())
 }
 
-/// `@open IFile path` + pattern walk on the shared registry. Dispatches
-/// to root-bracket fast paths or the general field walker, mirroring
-/// the existing process-local `ifile_walk` but reading from the
-/// SHM slot's process-local cache.
-pub fn shared_ifile_walk(
+/// `@open IFile path` + pattern walk. Dispatches to root-bracket fast
+/// paths or the general field walker, reading from the SHM slot's
+/// process-local cache.
+///
+/// Path encoding mirrors `Morloc.CodeGenerator.IFile.walkStepsToPath`:
+///
+/// | Path                | Args                  | Dispatch                  |
+/// |---------------------|-----------------------|---------------------------|
+/// | `".[]"`             | `[idx]`               | root bracket-index (fast) |
+/// | `".[:]"`            | `[start, stop, step]` | root bracket-slice (fast) |
+/// | `".1.foo"` etc.     | `[]`                  | general walker            |
+/// | `".(.x;.y)"`        | `[]`                  | general walker (group)    |
+/// | `".(.0.[];.1)"`     | `[idx]`               | general walker (bracket-  |
+/// |                     |                       | in-group; codegen does    |
+/// |                     |                       | not yet emit this, but    |
+/// |                     |                       | the design supports it)   |
+///
+/// Args flow in DFS order across the whole walk: every bracket step
+/// consumes 1 (index) or 3 (slice) args from the front of the list.
+pub fn ifile_walk(
     handle: i64,
     path: &str,
     args: &[crate::intrinsics::IFileWalkArg],
@@ -6391,7 +6374,7 @@ pub fn shared_ifile_walk(
                 "ifile_walk: \".[]\" requires a present index (got None)".into(),
             ));
         }
-        return shared_ifile_bracket_index(handle, args[0].value);
+        return ifile_bracket_index(handle, args[0].value);
     }
     // Root-only `.[:]` (slice) with optional field/key tail. The
     // fast path only fires when the tail is pure Field/Key steps
@@ -6416,7 +6399,7 @@ pub fn shared_ifile_walk(
             }
             parsed.unwrap()
         };
-        return shared_ifile_bracket_slice_with_tail(
+        return ifile_bracket_slice_with_tail(
             handle, opt(&args[0]), opt(&args[1]), opt(&args[2]), &tail_steps,
         );
     }
@@ -6557,13 +6540,18 @@ fn ifile_element_ptr(src: &SubpacketSrc, elem_width: usize, local_idx: u64) -> R
     Ok(unsafe { (records as *const u8).add(idx * elem_width) as AbsPtr })
 }
 
-fn shared_ifile_bracket_index(handle: i64, index: i64) -> Result<AbsPtr, MorlocError> {
+pub(crate) fn ifile_bracket_index(handle: i64, index: i64) -> Result<AbsPtr, MorlocError> {
     with_process_local_slot(handle, |local, slot| {
         ifile_bracket_index_against_slot(local, slot, index)
     })
 }
 
-fn shared_ifile_bracket_slice_with_tail(
+/// `.[s:e:p]` on an IFile handle, then `tail_steps` on each element.
+/// Each bound is optional with Python semantics: step defaults to 1;
+/// with step > 0 start defaults to 0 and stop to len, with step < 0
+/// start defaults to len-1 and stop to -1; step 0 is an error. Negative
+/// bounds wrap from the end.
+pub(crate) fn ifile_bracket_slice_with_tail(
     handle: i64,
     start: Option<i64>,
     stop: Option<i64>,
@@ -6579,7 +6567,7 @@ fn shared_ifile_bracket_slice_with_tail(
 
 /// `@append` to a stream file: resume it after its last complete
 /// sub-packet, or start it if empty or absent.
-pub fn shared_append_to_path(
+pub fn append_to_path(
     path: &str,
     expected_schema_str: &str,
 ) -> Result<i64, MorlocError> {
@@ -6790,7 +6778,7 @@ pub fn stdio_compression_override() -> Option<u8> {
 /// SLOT-33: record the level stdout batches are written at.
 pub fn set_stdout_level(level: Option<u8>) -> Result<(), MorlocError> {
     use std::sync::atomic::Ordering;
-    registry_init()?;
+    registry_bootstrap()?;
     let base = REGISTRY_BASE.load(Ordering::Acquire);
     if base.is_null() {
         return Err(MorlocError::Other("the stream registry is not mapped".into()));
@@ -6809,9 +6797,9 @@ pub fn set_stdout_level(level: Option<u8>) -> Result<(), MorlocError> {
 }
 
 pub fn read_write_buffer_bytes_env() -> usize {
-    const MIN: usize = 4096;
     #[cfg(test)]
     {
+        const MIN: usize = 4096;
         let n = TEST_WRITE_BUFFER_BYTES.load(std::sync::atomic::Ordering::SeqCst);
         if n != usize::MAX {
             return n.max(MIN);
@@ -7070,52 +7058,6 @@ fn read_cache_cap_env() -> u64 {
 
 // ── Public API: open / close / fschema ────────────────────────────────────
 
-/// Open a stream/data packet file as an IFile (random access). Thin
-/// delegation to `shared_open_ifile`; kept so the in-file test suite
-/// can drive the runtime without naming the shared variant.
-pub fn open_ifile(path: &str) -> Result<i64, MorlocError> {
-    shared_open_ifile(path)
-}
-
-/// Open a stream file as an IStream (forward-only). Delegation to
-/// `shared_open_istream`.
-pub fn open_istream(path: &str) -> Result<i64, MorlocError> {
-    shared_open_istream(path)
-}
-
-/// Open a fresh OStream with the empty-schema placeholder; the typed
-/// path is `open_ostream_with_schema` which the codegen wires to
-/// `mlc_open_ostream`. Delegation to `shared_open_ostream_with_schema`.
-pub fn open_ostream(path: &str) -> Result<i64, MorlocError> {
-    shared_open_ostream_with_schema(path, "")
-}
-
-/// Open an OStream with the element schema known up-front. Delegation
-/// to `shared_open_ostream_with_schema`.
-pub fn open_ostream_with_schema(
-    path: &str,
-    schema_str: &str,
-) -> Result<i64, MorlocError> {
-    shared_open_ostream_with_schema(path, schema_str)
-}
-
-/// Close any open handle. Bumps the slot's generation; subsequent
-/// operations on the same Int return a clean generation-mismatch error.
-///
-/// For OStream, this is the **explicit-close** path: it returns once the
-/// custodian has written the final footer and synced the file (SLOT-15). A
-/// file closed this way is "cleanly
-/// closed" -- the final footer carries the full sub-packet index, and
-/// IFile can open it for random access.
-///
-/// For arena-drop unwinding (writer crashed, exception, manifold scope
-/// exit without explicit `@close`), use `discard_handle` instead: that
-/// path leaves the temp footer in place so the file's on-disk state
-/// honestly reflects "writer did not finish".
-pub fn close_handle(handle: i64) -> Result<(), MorlocError> {
-    shared_close_handle(handle)
-}
-
 /// Release a handle without writing a final footer. Used by the
 /// eval_arena Drop path: when an OStream goes out of scope without an
 /// explicit `@close`, we deliberately leave the temp footer in place
@@ -7175,116 +7117,6 @@ pub fn read_schema_from_file(path: &str) -> Result<String, MorlocError> {
             "file '{}' has no schema metadata block", path
         ))),
     }
-}
-
-// ── mmap helpers ──────────────────────────────────────────────────────────
-
-// ── Stream header parsing ─────────────────────────────────────────────────
-
-// ── Footer parsing ────────────────────────────────────────────────────────
-
-// ── Forward-scan recovery ─────────────────────────────────────────────────
-//
-// The pure walker lives in `morloc-runtime-types::packet::forward_scan_subpackets`.
-// This wrapper adapts the mmap raw-pointer + size interface used by
-// the runtime to the byte-slice interface the shared walker expects.
-
-// ── Validation helpers used by other modules ──────────────────────────────
-
-/// Look up the kind of an open handle. Useful for error messages from
-/// IStream/OStream-specific intrinsics that receive an IFile handle.
-pub fn handle_kind(handle: i64) -> Result<u8, MorlocError> {
-    // Legacy entry point; delegates to the shared-SHM-registry impl.
-    // The old process-local registry is never populated by the new
-    // `shared_open_*` path, so a direct `with_entry` lookup would
-    // always report "slot is free". See `handle_path` for the same
-    // pattern.
-    shared_handle_kind(handle)
-}
-
-/// Read the file path bound to an open handle. The cross-pool wire
-/// codec for IFile values ships this path so the receiving pool can
-/// `open_dispatch(path, kind)` and bind a fresh local handle of its
-/// own; each pool keeps an independent fd + mmap + slot, and the
-/// receiver's own `eval_arena` is what closes the new handle on scope
-/// exit. Symmetric path on the receive side: `open_dispatch` after
-/// reading `(kind, path)` off the wire.
-pub fn handle_path(handle: i64) -> Result<String, MorlocError> {
-    shared_handle_path(handle)
-}
-
-/// Batched length lookup for an [IFile a] sizing pass: one registry
-/// acquire, N path-length reads. Returns the sum. When `out_lens` is
-/// `Some`, the per-handle lengths are written there too; callers that
-/// only need the sum pass `None`. No String clone -- we only need
-/// `.len()`.
-pub fn handles_path_lens(
-    handles: &[i64],
-    out_lens: Option<&mut [i64]>,
-) -> Result<u64, MorlocError> {
-    shared_handles_path_lens(handles, out_lens)
-}
-
-/// Batched voidstar write for an [IFile a] pack pass. One registry
-/// acquire, N path memcpys. `dest_base` points at the first Array slot
-/// in the destination buffer; successive slots are `elem_stride` bytes
-/// apart (= sizeof(Array) for a packed array). `cursor` is advanced
-/// past the concatenated path bytes.
-///
-/// # Safety
-///
-/// `dest_base` must be writable for `handles.len()` slots of `elem_stride` bytes.
-pub unsafe fn write_handles_voidstar(
-    handles: &[i64],
-    dest_base: *mut u8,
-    elem_stride: usize,
-    cursor: &mut *mut u8,
-) -> Result<(), MorlocError> {
-    // SAFETY: forwarded from this function's own contract.
-    unsafe { shared_write_handles_voidstar(handles, dest_base, elem_stride, cursor) }
-}
-
-/// Read the total element count for an IFile handle.
-///
-/// Errors when the file's value type is not a list: `length` on a
-/// tuple/record IFile is undefined, and silently returning 0 hides
-/// type-mismatch user errors. The wire schema is checked at open time
-/// and stored on the entry; this is a cheap branch.
-///
-/// For list-typed IFiles whose final footer is absent (the writer
-/// crashed before close), the count is 0 because forward-scan recovery
-/// does not currently re-tally elements. That is a known limitation
-/// of the recovery path, NOT a non-list signal.
-pub fn handle_length(handle: i64) -> Result<u64, MorlocError> {
-    shared_handle_length(handle)
-}
-
-/// Unified IFile pattern walker. Parses the path string and runs the
-/// general walker. The C ABI (`mlc_ifile_walk`) is the single public
-/// entry point and the codegen surface above the C ABI is also
-/// single-call.
-///
-/// Path encoding mirrors `Morloc.CodeGenerator.IFile.walkStepsToPath`:
-///
-/// | Path                | Args                  | Dispatch                  |
-/// |---------------------|-----------------------|---------------------------|
-/// | `".[]"`             | `[idx]`               | root bracket-index (fast) |
-/// | `".[:]"`            | `[start, stop, step]` | root bracket-slice (fast) |
-/// | `".1.foo"` etc.     | `[]`                  | general walker            |
-/// | `".(.x;.y)"`        | `[]`                  | general walker (group)    |
-/// | `".(.0.[];.1)"`     | `[idx]`               | general walker (bracket-  |
-/// |                     |                       | in-group; codegen does    |
-/// |                     |                       | not yet emit this, but    |
-/// |                     |                       | the design supports it)   |
-///
-/// Args flow in DFS order across the whole walk: every bracket step
-/// consumes 1 (index) or 3 (slice) args from the front of the list.
-pub fn ifile_walk(
-    handle: i64,
-    path: &str,
-    args: &[crate::intrinsics::IFileWalkArg],
-) -> Result<AbsPtr, MorlocError> {
-    shared_ifile_walk(handle, path, args)
 }
 
 // ── IFile pattern walker (BracketIndex / BracketSlice) ────────────────────
@@ -7543,43 +7375,6 @@ fn resolve_global_index(
     Ok((k, local_idx))
 }
 
-/// `@next` on an IStream handle: materialise the current sub-packet as
-/// `[a]` into a fresh SHM block, advance the cursor, return the AbsPtr
-/// to the materialised Array. At EOF the returned Array has size 0 and
-/// `data = RELNULL` -- the user-visible empty list.
-pub fn next_subpacket(handle: i64) -> Result<AbsPtr, MorlocError> {
-    shared_next_subpacket(handle)
-}
-
-/// `@write level value handle` on an OStream: write one sub-packet
-/// whose payload is `value` (already materialised by the bridge into
-/// a SHM voidstar Array<T> via `to_voidstar<vector<T>>`). The user
-/// chooses sub-packet granularity at the morloc level by batching
-/// elements into the list passed to `@write`.
-///
-/// First-call semantics: `level` is locked in for the file's lifetime
-/// so downstream tooling can read a uniform compression level. Mixed
-/// levels on subsequent writes are an error.
-pub fn write_subpacket(
-    handle: i64,
-    level: crate::compression::CompressionLevel,
-    payload_voidstar: AbsPtr,
-) -> Result<(), MorlocError> {
-    shared_write_subpacket(handle, level, payload_voidstar)
-}
-
-/// `@append :: Str -> <IO> (OStream a)`: open an existing stream file
-/// for append. Forward-scans to find the last complete sub-packet,
-/// truncates any partial trailing bytes, reopens RW, flock-acquires,
-/// and registers a fresh OSTREAM slot whose cursor sits at the resume
-/// offset. Schema must match the existing file's schema.
-pub fn append_to_path(
-    path: &str,
-    expected_schema_str: &str,
-) -> Result<i64, MorlocError> {
-    shared_append_to_path(path, expected_schema_str)
-}
-
 /// `@concat :: [Str] -> Str -> <IO> ()`: byte-level concat of N stream
 /// files into one. Exploits the stream-packet concat invariant: take
 /// src[0] from its stream header through its last sub-packet, then
@@ -7719,20 +7514,6 @@ pub fn concat_files(paths: &[&str], dest: &str) -> Result<(), MorlocError> {
     let footer = morloc_runtime_types::packet::make_final_footer_packet(&diag, &merged_entries, status)?;
     pwrite_all_fd(dest_fd, &footer, dest_cursor)?;
     staged.commit().map_err(MorlocError::Io)
-}
-
-/// `@stream :: IFile [a] -> <IO> IStream a`: open a fresh ISTREAM handle
-/// bound to the same path as the source IFile. Independent fd + mmap +
-/// cursor so the two handles can be walked concurrently.
-pub fn derive_istream(ifile_handle: i64) -> Result<i64, MorlocError> {
-    shared_derive_istream(ifile_handle)
-}
-
-/// Implementation of `.[i] f` on an IFile handle. Returns an AbsPtr to
-/// a freshly-allocated SHM block of `elem_schema.width` bytes holding
-/// the materialized element (with any sub-allocations also in SHM).
-pub fn ifile_bracket_index(handle: i64, index: i64) -> Result<AbsPtr, MorlocError> {
-    shared_ifile_bracket_index(handle, index)
 }
 
 /// Inner body of `ifile_bracket_index`. Operates on the SHM slot's
@@ -7912,25 +7693,6 @@ fn ifile_extract_element(
         crate::stream_walk::deep_copy_one(src, elem_src as AbsPtr, elem_schema, dst, &mut parts)
     };
     crate::stream_walk::one_block(dst, elem_schema, parts, copied)
-}
-
-/// Implementation of `.[s:e:p] f` on an IFile handle. Each bound is
-/// optional with Python semantics:
-///   - step defaults to 1
-///   - step > 0: start defaults to 0, stop defaults to len
-///   - step < 0: start defaults to len-1, stop defaults to -1
-///   - step == 0 is a runtime error
-/// Negative bounds wrap from the end.
-/// Returns an AbsPtr to a freshly-allocated SHM `Array {size, data}`
-/// holding the materialized slice; `data` is a relptr to a fresh SHM
-/// block of `n_out * elem_schema.width` bytes.
-pub fn ifile_bracket_slice(
-    handle: i64,
-    start: Option<i64>,
-    stop: Option<i64>,
-    step: Option<i64>,
-) -> Result<AbsPtr, MorlocError> {
-    shared_ifile_bracket_slice_with_tail(handle, start, stop, step, &[])
 }
 
 /// Inner body of `ifile_bracket_slice_with_tail`. Operates on the
@@ -8610,8 +8372,8 @@ pub fn open_dispatch(path: &str, kind: u8) -> Result<i64, MorlocError> {
         };
     }
     match kind {
-        MLC_KIND_IFILE => shared_open_ifile(path),
-        MLC_KIND_ISTREAM => shared_open_istream(path),
+        MLC_KIND_IFILE => open_ifile(path),
+        MLC_KIND_ISTREAM => open_istream(path),
         MLC_KIND_OSTREAM => Err(MorlocError::Other(
             "mlc_open: OSTREAM requires the typed entry point \
              mlc_open_ostream(schema_str, path) -- the codegen wires \
@@ -8635,7 +8397,7 @@ pub fn open_dispatch_istream(path: &str, schema_str: &str) -> Result<i64, Morloc
     if is_stdin_device(path) {
         return open_stdio(MLC_KIND_ISTREAM, STDIO_KIND_STDIN, schema_str);
     }
-    let handle = shared_open_istream(path)?;
+    let handle = open_istream(path)?;
     check_stored_schema(handle, "IStream", path, schema_str)
 }
 
@@ -8709,14 +8471,14 @@ fn check_stored_schema(handle: i64, what: &str, path: &str, requested: &str) -> 
     let stored = match shared_handle_schema_str(handle) {
         Ok(s) => s,
         Err(e) => {
-            let _ = shared_close_handle(handle);
+            let _ = close_handle(handle);
             return Err(e);
         }
     };
     if morloc_runtime_types::schema::schema_strings_compatible(&stored, requested) {
         return Ok(handle);
     }
-    let _ = shared_close_handle(handle);
+    let _ = close_handle(handle);
     Err(MorlocError::Other(format!(
         "@open {what}: schema mismatch on '{path}': file has '{stored}', open requested '{}'",
         morloc_runtime_types::schema::canonicalize_schema_str(requested)
@@ -8725,7 +8487,7 @@ fn check_stored_schema(handle: i64, what: &str, path: &str, requested: &str) -> 
 
 // FMT-9
 pub fn check_handle_type(handle: i64, kind: u8, storage: &str) -> Result<(), MorlocError> {
-    let slot_kind = shared_handle_kind(handle)?;
+    let slot_kind = handle_kind(handle)?;
     let kind_ok = slot_kind == kind
         || (slot_kind == MLC_KIND_CHANNEL && (kind == MLC_KIND_ISTREAM || kind == MLC_KIND_OSTREAM));
     if !kind_ok {
@@ -8857,13 +8619,13 @@ pub fn shared_view_stream_to_stream(
         read_schema_from_file(in_path)?
     };
 
-    let in_handle = shared_open_istream(in_path)?;
+    let in_handle = open_istream(in_path)?;
     let close_in_on_err = |e: MorlocError| -> MorlocError {
         let _ = shared_discard_handle(in_handle);
         e
     };
 
-    let out_handle = shared_open_ostream_with_schema(out_path, &schema_str)
+    let out_handle = open_ostream_with_schema(out_path, &schema_str)
         .map_err(close_in_on_err)?;
 
     let cleanup = |e: MorlocError| -> MorlocError {
@@ -8886,7 +8648,7 @@ pub fn shared_view_stream_to_stream(
             let _ = crate::shm::shfree(sub_ptr);
             continue;
         }
-        if let Err(e) = shared_write_subpacket(out_handle, compression_level, sub_ptr) {
+        if let Err(e) = write_subpacket(out_handle, compression_level, sub_ptr) {
             let _ = crate::shm::shfree(sub_ptr);
             return Err(cleanup(e));
         }
@@ -8894,11 +8656,11 @@ pub fn shared_view_stream_to_stream(
         n_written += 1;
     }
 
-    shared_close_handle(out_handle).map_err(|e| {
+    close_handle(out_handle).map_err(|e| {
         let _ = shared_discard_handle(in_handle);
         e
     })?;
-    shared_close_handle(in_handle)?;
+    close_handle(in_handle)?;
     Ok(n_written)
 }
 
@@ -8925,7 +8687,7 @@ pub fn shared_view_data_to_stream(
     let compression_level = crate::compression::CompressionLevel::from_u8(compression_level)?;
     use morloc_runtime_types::schema::schema_to_string;
 
-    let in_handle = shared_open_ifile(in_path)?;
+    let in_handle = open_ifile(in_path)?;
 
     // Pull the value schema `[a]` from the process-local slot. Streams
     // are list-shaped so the OStream we open takes the same schema as
@@ -8935,7 +8697,7 @@ pub fn shared_view_data_to_stream(
     })?;
 
     // Element count for the loop bound.
-    let elem_count = shared_handle_length(in_handle)?;
+    let elem_count = handle_length(in_handle)?;
     // File size for the average-element heuristic.
     let file_size = std::fs::metadata(in_path)
         .map(|m| m.len())
@@ -8943,7 +8705,7 @@ pub fn shared_view_data_to_stream(
 
     let chunk_elems = compute_view_chunk_elems(elem_count, file_size);
 
-    let out_handle = shared_open_ostream_with_schema(out_path, &value_schema_str)
+    let out_handle = open_ostream_with_schema(out_path, &value_schema_str)
         .map_err(|e| {
             let _ = shared_discard_handle(in_handle);
             e
@@ -8959,14 +8721,14 @@ pub fn shared_view_data_to_stream(
     let mut i: u64 = 0;
     while i < elem_count {
         let stop = std::cmp::min(i + chunk_elems, elem_count);
-        let slice_ptr = shared_ifile_bracket_slice_with_tail(
+        let slice_ptr = ifile_bracket_slice_with_tail(
             in_handle,
             Some(i as i64),
             Some(stop as i64),
             None,
             &[],
         ).map_err(cleanup_on_err)?;
-        if let Err(e) = shared_write_subpacket(out_handle, compression_level, slice_ptr) {
+        if let Err(e) = write_subpacket(out_handle, compression_level, slice_ptr) {
             let _ = crate::shm::shfree(slice_ptr);
             return Err(cleanup_on_err(e));
         }
@@ -8975,11 +8737,11 @@ pub fn shared_view_data_to_stream(
         i = stop;
     }
 
-    shared_close_handle(out_handle).map_err(|e| {
+    close_handle(out_handle).map_err(|e| {
         let _ = shared_discard_handle(in_handle);
         e
     })?;
-    shared_close_handle(in_handle)?;
+    close_handle(in_handle)?;
     Ok(n_written)
 }
 
@@ -9004,7 +8766,7 @@ fn compute_view_chunk_elems(elem_count: u64, file_size: u64) -> u64 {
 /// Open a footer-less MORLOC_STREAM_PACKET file as an IFile, trusting
 /// caller-supplied forward-scan output (sub-packet offsets and
 /// element count) in place of the missing final footer. On a
-/// file WITH a final footer this delegates to `shared_open_ifile`
+/// file WITH a final footer this delegates to `open_ifile`
 /// so the caller's offsets are ignored -- the on-disk footer is
 /// authoritative when present.
 ///
@@ -9033,7 +8795,7 @@ pub fn shared_open_ifile_recovered(
 
     if parsed.is_data_packet || parsed.final_footer {
         drop(mapping);
-        return shared_open_ifile(path);
+        return open_ifile(path);
     }
 
     if !caller_offsets.is_empty() && caller_offsets.len() != caller_counts.len() {
@@ -9067,7 +8829,7 @@ pub fn shared_open_ifile_recovered(
             (walked.entries, walked.element_count)
         };
 
-    // Allocate a slot and publish (mirrors shared_open_ifile).
+    // Allocate a slot and publish (mirrors open_ifile).
     let (_slot_idx, _, guard) = match allocate_slot_cas() {
         Ok(s) => s,
         Err(e) => {
@@ -9104,7 +8866,7 @@ pub fn shared_open_ifile_recovered(
         }
     };
 
-    // Install the process-local slot mirroring shared_open_ifile's
+    // Install the process-local slot mirroring open_ifile's
     // final block so future access reuses the mmap without re-parsing.
     let cap_bytes = read_cache_cap_env();
     let (mmap_ptr, mmap_size) = mapping.into_raw();
@@ -9140,7 +8902,7 @@ mod tests {
     #[test]
     fn a_stdout_stream_takes_the_level_the_nexus_recorded() {
         let _shm = crate::own_test_registry();
-        registry_init().unwrap();
+        registry_bootstrap().unwrap();
         set_stdout_level(None).unwrap();
         let unset = stdio_compression_override();
         set_stdout_level(Some(0)).unwrap();
@@ -9246,7 +9008,7 @@ mod tests {
 
         let handle = {
             let _arena = crate::eval_arena::enter().unwrap();
-            shared_open_ostream_with_schema(path.to_str().unwrap(), &schema_str)
+            open_ostream_with_schema(path.to_str().unwrap(), &schema_str)
                 .unwrap()
         };
 
@@ -9270,7 +9032,7 @@ mod tests {
             );
         }
 
-        shared_close_handle(handle).unwrap();
+        close_handle(handle).unwrap();
         let _ = std::fs::remove_file(&path);
     }
 
@@ -9294,18 +9056,18 @@ mod tests {
         );
         let schema_str =
             morloc_runtime_types::schema::schema_to_string(&list_schema(&schema));
-        let out = shared_open_ostream_with_schema(path.to_str().unwrap(), &schema_str)
+        let out = open_ostream_with_schema(path.to_str().unwrap(), &schema_str)
             .unwrap();
-        shared_close_handle(out).unwrap();
+        close_handle(out).unwrap();
 
-        let handle = shared_open_ifile(path.to_str().unwrap()).unwrap();
+        let handle = open_ifile(path.to_str().unwrap()).unwrap();
         assert!(handle > 0);
-        let kind = shared_handle_kind(handle).unwrap();
+        let kind = handle_kind(handle).unwrap();
         assert_eq!(kind, MLC_KIND_IFILE);
-        shared_close_handle(handle).unwrap();
+        close_handle(handle).unwrap();
 
         // Re-close is an error.
-        assert!(shared_close_handle(handle).is_err());
+        assert!(close_handle(handle).is_err());
 
         let _ = std::fs::remove_file(&path);
     }
@@ -9410,7 +9172,7 @@ mod tests {
         write_int_stream_ending(&a, &[&[1, 2], &[3]], None);
         let p = a.to_str().unwrap();
         let h = open_istream(p).expect("an IStream reads a file still being written");
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
         let arr = shared_load_stream_file_as_array(p, None).unwrap();
         assert_eq!(unsafe { (*(arr as *const shm_types_crate::Array)).size }, 3, "@load dropped batches");
         shm::shfree(arr).unwrap();
@@ -9431,7 +9193,7 @@ mod tests {
             write_int_stream_ending(&f, &[&[1, 2], &[3]], Some(status));
             let p = f.to_str().unwrap();
             let h = open_istream(p).unwrap_or_else(|e| panic!("{name}: {e}"));
-            shared_close_handle(h).unwrap();
+            close_handle(h).unwrap();
             assert_eq!(stream_len(&f), 3, "{name}");
             assert!(shared_load_stream_file_as_array(p, None).is_ok(), "{name}");
         }
@@ -9480,7 +9242,7 @@ mod tests {
                 unsafe { libc::munmap(mp as *mut libc::c_void, sz as usize) };
                 parsed.schema_str
             };
-            assert!(shared_append_to_path(f.to_str().unwrap(), &schema).is_err(), "{name} was appended to");
+            assert!(append_to_path(f.to_str().unwrap(), &schema).is_err(), "{name} was appended to");
             assert_eq!(std::fs::read(&f).unwrap(), before, "{name} changed");
         }
     }
@@ -9574,16 +9336,16 @@ mod tests {
         let p = dir.join("out.idx").to_str().unwrap().to_string();
         let q = p.clone();
         assert!(crate::fork_policy::exits_cleanly_in_a_forked_child(move || {
-            let h = shared_open_ostream_with_schema(&q, "ai4").unwrap();
+            let h = open_ostream_with_schema(&q, "ai4").unwrap();
             let schema = parse_schema("ai4").unwrap();
             let v = crate::json::read_json_with_schema("[1,2,3]", &schema).unwrap();
-            shared_write_subpacket(h, crate::compression::CompressionLevel::NONE, v).unwrap();
+            write_subpacket(h, crate::compression::CompressionLevel::NONE, v).unwrap();
             crate::shm::shfree(v).unwrap();
             let open = morloc_retire_blockers() == 0;
             if !open {
                 eprintln!("open: {} blockers", morloc_retire_blockers());
             }
-            shared_close_handle(h).unwrap();
+            close_handle(h).unwrap();
             open
         }));
     }
@@ -9595,13 +9357,13 @@ mod tests {
         let p = dir.join("out.idx").to_str().unwrap().to_string();
         assert!(crate::fork_policy::exits_cleanly_in_a_forked_child(move || {
             let schema = parse_schema("ai4").unwrap();
-            let h = shared_open_ostream_with_schema(&p, "ai4").unwrap();
+            let h = open_ostream_with_schema(&p, "ai4").unwrap();
             for _ in 0..3 {
                 let v = crate::json::read_json_with_schema("[1,2,3]", &schema).unwrap();
-                shared_write_subpacket(h, crate::compression::CompressionLevel::NONE, v).unwrap();
+                write_subpacket(h, crate::compression::CompressionLevel::NONE, v).unwrap();
                 crate::shm::shfree(v).unwrap();
             }
-            shared_close_handle(h).unwrap();
+            close_handle(h).unwrap();
             let held = crate::shm::held_references();
             if held != 0 {
                 eprintln!("a closed output stream left {held} references counted");
@@ -9627,7 +9389,7 @@ mod tests {
     fn stream_len(path: &std::path::Path) -> u64 {
         let h = open_ifile(path.to_str().unwrap()).unwrap();
         let n = handle_length(h).unwrap();
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
         n
     }
 
@@ -9646,9 +9408,9 @@ mod tests {
         let fresh = dir.join("fresh.idx");
         let f = fresh.to_str().unwrap();
         let _ = std::fs::remove_file(f);
-        let h = shared_append_to_path(f, schema)
+        let h = append_to_path(f, schema)
             .expect("append must create a file that is not there yet");
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
 
         // What it created is a stream file the ordinary readers accept.
         let (mp, sz) = mmap_file_readonly(f).unwrap();
@@ -9659,8 +9421,8 @@ mod tests {
 
         // A second append opens the file it just made, rather than
         // creating it again.
-        let h2 = shared_append_to_path(f, schema).expect("second append");
-        shared_close_handle(h2).unwrap();
+        let h2 = append_to_path(f, schema).expect("second append");
+        close_handle(h2).unwrap();
 
         let _ = std::fs::remove_file(f);
     }
@@ -9708,25 +9470,25 @@ mod tests {
             let writer = unsafe { libc::fork() };
             if writer == 0 {
                 let schema = parse_schema("ai4").unwrap();
-                let w = shared_open_ostream_with_schema(&p, "ai4").unwrap();
+                let w = open_ostream_with_schema(&p, "ai4").unwrap();
                 for _ in 0..3 {
                     let v = crate::json::read_json_with_schema("[1,2,3]", &schema).unwrap();
-                    shared_write_subpacket(w, crate::compression::CompressionLevel::NONE, v).unwrap();
+                    write_subpacket(w, crate::compression::CompressionLevel::NONE, v).unwrap();
                     crate::shm::shfree(v).unwrap();
                 }
-                let ok = shared_close_handle(w).is_ok();
+                let ok = close_handle(w).is_ok();
                 unsafe { libc::_exit(if ok { 0 } else { 1 }) };
             }
             let mut wst = 0;
             unsafe { libc::waitpid(writer, &mut wst, 0) };
-            let r = shared_open_istream(&p).unwrap();
+            let r = open_istream(&p).unwrap();
             if let Some(frame) = shared_next_frame(r).unwrap() {
                 crate::shm::shfree(frame).unwrap();
             }
             let had = has_local_slot(r);
             let closer = unsafe { libc::fork() };
             if closer == 0 {
-                let ok = shared_close_handle(r).is_ok();
+                let ok = close_handle(r).is_ok();
                 unsafe { libc::_exit(if ok { 0 } else { 1 }) };
             }
             let mut st = 0;
@@ -9754,13 +9516,13 @@ mod tests {
         type End = fn(i64) -> Result<(), MorlocError>;
         type Reopen = fn(&str, &str) -> Result<i64, MorlocError>;
         let ends: [(&str, End, Reopen); 2] = [
-            ("close", shared_close_handle, shared_append_to_path),
-            ("discard", shared_discard_handle, shared_open_ostream_with_schema),
+            ("close", close_handle, append_to_path),
+            ("discard", shared_discard_handle, open_ostream_with_schema),
         ];
         for (name, end, reopen) in ends {
             let path = dir.join(format!("{name}.idx"));
             let p = path.to_str().unwrap();
-            let h = shared_open_ostream_with_schema(p, schema).unwrap();
+            let h = open_ostream_with_schema(p, schema).unwrap();
             let holder = fork_holder();
             end(h).unwrap();
             let again = reopen(p, schema);
@@ -9768,7 +9530,7 @@ mod tests {
             let h2 = again.unwrap_or_else(|e| {
                 panic!("reopen after {name} while a forked child lives: {e:?}")
             });
-            shared_close_handle(h2).unwrap();
+            close_handle(h2).unwrap();
         }
     }
 
@@ -9828,16 +9590,16 @@ mod tests {
         let path = dir.join("z.idx");
         let p = path.to_str().unwrap().to_string();
         crate::write_behind::set_test_depth(Some(0));
-        let w = shared_open_ostream_with_schema(&p, "ai8").unwrap();
+        let w = open_ostream_with_schema(&p, "ai8").unwrap();
         let list = parse_schema("ai8").unwrap();
         let level = crate::compression::CompressionLevel::from_u8(3).unwrap();
         for json in ["[1, 2, 3]", "[4, 5]"] {
             let v = crate::json::read_json_with_schema(json, &list).unwrap();
-            shared_write_subpacket(w, level, v).unwrap();
+            write_subpacket(w, level, v).unwrap();
             shm::shfree(v).unwrap();
             shared_flush_buffer(w).unwrap();
         }
-        shared_close_handle(w).unwrap();
+        close_handle(w).unwrap();
         crate::write_behind::set_test_depth(None);
 
         static HANDLE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
@@ -9864,7 +9626,7 @@ mod tests {
         let v = unsafe { *(ptr as *const i64) };
         shm::shfree(ptr).unwrap();
         assert_eq!(v, 2);
-        shared_close_handle(f).unwrap();
+        close_handle(f).unwrap();
     }
 
     #[cfg(target_os = "linux")]
@@ -9875,7 +9637,7 @@ mod tests {
         let dir = concat_test_dir("pid_collision");
         let p = dir.join("log.idx").to_str().unwrap().to_string();
         let ran = crate::fork_policy::as_pid_one(move || {
-            let h = shared_open_ostream_with_schema(&p, "ai4").unwrap();
+            let h = open_ostream_with_schema(&p, "ai4").unwrap();
             let (inside_tx, inside_rx) = channel::<()>();
             let (done_tx, done_rx) = channel::<()>();
             let first = std::thread::spawn(move || {
@@ -9933,13 +9695,13 @@ mod tests {
         let _shm = crate::own_test_registry();
         let dir = concat_test_dir("release_gap");
         let p = dir.join("r.idx").to_str().unwrap().to_string();
-        let h = shared_open_ostream_with_schema(&p, "ai4").unwrap();
-        let before = shared_handle_kind(h).unwrap();
+        let h = open_ostream_with_schema(&p, "ai4").unwrap();
+        let before = handle_kind(h).unwrap();
         arm_gap(h);
         *RELEASE_GAP_HOOK.lock().unwrap() = Some(pause_at_gap);
-        let closer = std::thread::spawn(move || shared_close_handle(h));
+        let closer = std::thread::spawn(move || close_handle(h));
         wait_at_gap();
-        let during = shared_handle_kind(h);
+        let during = handle_kind(h);
         RESUME.store(true, std::sync::atomic::Ordering::SeqCst);
         let _ = closer.join().unwrap();
         *RELEASE_GAP_HOOK.lock().unwrap() = None;
@@ -9951,13 +9713,13 @@ mod tests {
         let _shm = crate::own_test_registry();
         let dir = concat_test_dir("read_gap");
         let p = dir.join("r.idx").to_str().unwrap().to_string();
-        let h = shared_open_ostream_with_schema(&p, "ai4").unwrap();
+        let h = open_ostream_with_schema(&p, "ai4").unwrap();
         arm_gap(h);
         *READ_GAP_HOOK.lock().unwrap() = Some(pause_at_gap);
-        let reader = std::thread::spawn(move || shared_handle_kind(h));
+        let reader = std::thread::spawn(move || handle_kind(h));
         wait_at_gap();
         *READ_GAP_HOOK.lock().unwrap() = None;
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
         RESUME.store(true, std::sync::atomic::Ordering::SeqCst);
         let read = reader.join().unwrap();
         assert!(read.is_err(), "a read that overlapped a release accepted {read:?}");
@@ -9970,7 +9732,7 @@ mod tests {
         let dir = concat_test_dir("two_threads");
         let path = dir.join("log.idx");
         let p = path.to_str().unwrap().to_string();
-        let h = shared_open_ostream_with_schema(&p, "ai4").unwrap();
+        let h = open_ostream_with_schema(&p, "ai4").unwrap();
 
         // One thread is inside an operation on the stream when a second
         // starts one. However the two finish, this process must keep the
@@ -10005,7 +9767,7 @@ mod tests {
         let rc = unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) };
         unsafe { libc::close(fd); }
         assert_ne!(rc, 0, "an open stream's path could be locked by another writer");
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
     }
 
     // An Int stream mixing inline values and multi-limb ones reads back as
@@ -10018,21 +9780,21 @@ mod tests {
         let p = path.to_str().unwrap().to_string();
         let json = "[0,1,-1,9223372036854775807,-9223372036854775808,123456789012345678901234567890,-98765432109876543210987654321,42]";
         let schema = parse_schema("aj").unwrap();
-        let h = shared_open_ostream_with_schema(&p, "aj").unwrap();
+        let h = open_ostream_with_schema(&p, "aj").unwrap();
         for level in [3u8, 3] {
             let v = crate::json::read_json_with_schema(json, &schema).unwrap();
-            shared_write_subpacket(h, crate::compression::CompressionLevel::from_u8(level).unwrap(), v).unwrap();
+            write_subpacket(h, crate::compression::CompressionLevel::from_u8(level).unwrap(), v).unwrap();
             shm::shfree(v).unwrap();
             shared_flush_buffer(h).unwrap();
         }
-        shared_close_handle(h).unwrap();
-        let r = shared_open_istream(&p).unwrap();
+        close_handle(h).unwrap();
+        let r = open_istream(&p).unwrap();
         let mut frames = Vec::new();
         while let Some(f) = shared_next_frame(r).unwrap() {
             frames.push(crate::json::voidstar_to_json_string(f, &schema).unwrap());
             shm::shfree(f).unwrap();
         }
-        let _ = shared_close_handle(r);
+        let _ = close_handle(r);
         assert_eq!(frames, vec![json.to_string(), json.to_string()]);
     }
 
@@ -10044,15 +9806,15 @@ mod tests {
         let path = dir.join("in.idx");
         let p = path.to_str().unwrap().to_string();
         let schema = parse_schema("ai4").unwrap();
-        let h = shared_open_ostream_with_schema(&p, "ai4").unwrap();
+        let h = open_ostream_with_schema(&p, "ai4").unwrap();
         let batch = format!("[{}]", (0..4096).map(|i| i.to_string()).collect::<Vec<_>>().join(","));
         for _ in 0..16 {
             let v = crate::json::read_json_with_schema(&batch, &schema).unwrap();
-            shared_write_subpacket(h, crate::compression::CompressionLevel::from_u8(3).unwrap(), v).unwrap();
+            write_subpacket(h, crate::compression::CompressionLevel::from_u8(3).unwrap(), v).unwrap();
             shm::shfree(v).unwrap();
             shared_flush_buffer(h).unwrap();
         }
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
         const CAP: u64 = 3 * (16 + 4096 * 4);
         set_test_ifile_cache_bytes(Some(CAP));
         let f = open_ifile(&p).unwrap();
@@ -10062,7 +9824,7 @@ mod tests {
                     for r in 0..200u64 {
                         let i = ((r * 7919 + k * 104729) % (16 * 4096)) as i64;
                         let arg = [crate::intrinsics::IFileWalkArg::opt(Some(i))];
-                        let x = shared_ifile_walk(f, ".[]", &arg).unwrap();
+                        let x = ifile_walk(f, ".[]", &arg).unwrap();
                         let got = unsafe { *(x as *const i32) } as i64;
                         shm::shfree(x).unwrap();
                         assert_eq!(got, i % 4096);
@@ -10075,7 +9837,7 @@ mod tests {
         }
         let held = PROCESS_LOCAL_SLOTS.lock().as_ref().and_then(|m| m.get(&f).map(|s| s.cache_bytes.load(std::sync::atomic::Ordering::Relaxed)));
         set_test_ifile_cache_bytes(None);
-        shared_close_handle(f).unwrap();
+        close_handle(f).unwrap();
         let held = held.expect("the handle has slots");
         assert!(held <= CAP, "the handle's caches hold {held} bytes, over its {CAP}");
     }
@@ -10108,7 +9870,7 @@ mod tests {
         })
         .unwrap();
         first.join().unwrap().unwrap();
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
     }
 
     /// Run `act` in a child process, which then reports one i64 and waits
@@ -10157,11 +9919,11 @@ mod tests {
         // is then idle; the path must still be free once the stream ends.
         let q = p.clone();
         let (pid, h, release) = child_reporting(move || {
-            shared_open_ostream_with_schema(&q, "ai4").unwrap()
+            open_ostream_with_schema(&q, "ai4").unwrap()
         });
-        let closed = shared_close_handle(h);
+        let closed = close_handle(h);
         let began = std::time::Instant::now();
-        let again = shared_append_to_path(&p, "ai4");
+        let again = append_to_path(&p, "ai4");
         let waited = began.elapsed();
         release_forked_holder((pid, release));
         closed.unwrap();
@@ -10170,7 +9932,7 @@ mod tests {
         let h2 = again.unwrap_or_else(|e| {
             panic!("append after another process closed the stream: {e:?}")
         });
-        shared_close_handle(h2).unwrap();
+        close_handle(h2).unwrap();
     }
 
     /// Open an OStream on `path` in a child process, which then stops, so
@@ -10179,7 +9941,7 @@ mod tests {
     fn stopped_opener(path: &str) -> (libc::pid_t, i64, libc::c_int) {
         let q = path.to_string();
         let (pid, h, release) = child_reporting(move || {
-            shared_open_ostream_with_schema(&q, "ai4").unwrap()
+            open_ostream_with_schema(&q, "ai4").unwrap()
         });
         crate::signal_test_child(pid, libc::SIGSTOP);
         let mut status = 0;
@@ -10198,10 +9960,10 @@ mod tests {
         // Ending the stream must kill its handle at once, even while the
         // opener still holds the file: a write after the footer would
         // report success and be missing from the index.
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
         let list = parse_schema("ai4").unwrap();
         let v = crate::json::read_json_with_schema("[1,2]", &list).unwrap();
-        let wrote = shared_write_subpacket(h, crate::compression::CompressionLevel::from_u8(0).unwrap(), v);
+        let wrote = write_subpacket(h, crate::compression::CompressionLevel::from_u8(0).unwrap(), v);
         shm::shfree(v).unwrap();
         assert!(wrote.is_err(), "a write after the stream ended succeeded");
         let (mp, sz) = mmap_file_readonly(&p).unwrap();
@@ -10220,17 +9982,17 @@ mod tests {
         let dir = concat_test_dir("opener_reopens");
         let path = dir.join("log.idx");
         let p = path.to_str().unwrap().to_string();
-        let h = shared_open_ostream_with_schema(&p, "ai4").unwrap();
+        let h = open_ostream_with_schema(&p, "ai4").unwrap();
 
         // A pool hands its stream to another, which closes it; the pool
         // then appends to the same file in the same call.
         let (pid, _, release) = child_reporting(move || {
-            shared_close_handle(h).unwrap();
+            close_handle(h).unwrap();
             0
         });
         release_forked_holder((pid, release));
-        let h2 = shared_append_to_path(&p, "ai4").expect("append after another process closed");
-        shared_close_handle(h2).unwrap();
+        let h2 = append_to_path(&p, "ai4").expect("append after another process closed");
+        close_handle(h2).unwrap();
     }
 
     #[test]
@@ -10248,7 +10010,7 @@ mod tests {
         let opener = unsafe { libc::fork() };
         assert!(opener >= 0);
         if opener == 0 {
-            let h = shared_open_ostream_with_schema(&p, "ai4").unwrap();
+            let h = open_ostream_with_schema(&p, "ai4").unwrap();
             let worker = unsafe { libc::fork() };
             if worker == 0 {
                 unsafe {
@@ -10281,12 +10043,12 @@ mod tests {
             let mut status = 0;
             libc::waitpid(opener, &mut status, 0);
         }
-        let closed = shared_close_handle(h);
-        let again = shared_append_to_path(&p, "ai4");
+        let closed = close_handle(h);
+        let again = append_to_path(&p, "ai4");
         crate::signal_test_child(worker, libc::SIGKILL);
         closed.unwrap();
         let h2 = again.expect("append while the dead opener's child lives");
-        shared_close_handle(h2).unwrap();
+        close_handle(h2).unwrap();
     }
 
     #[test]
@@ -10298,7 +10060,7 @@ mod tests {
         let p = path.to_str().unwrap().to_string();
         let q = p.clone();
         let (pid, h, release) = child_reporting(move || {
-            shared_open_ostream_with_schema(&q, "ai4").unwrap()
+            open_ostream_with_schema(&q, "ai4").unwrap()
         });
 
         // Dead but not yet reaped: nothing can release a slot left for it.
@@ -10307,7 +10069,7 @@ mod tests {
             let mut info: libc::siginfo_t = std::mem::zeroed();
             libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOWAIT);
         }
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
         let (_, idx) = unpack_handle(h);
         let state = slot_ref(idx).unwrap().state.load(Ordering::Acquire);
         release_forked_holder((pid, release));
@@ -10345,9 +10107,9 @@ mod tests {
         let other = dir.join("other.idx");
         write_int_stream(&other, &[&[7]]);
         std::fs::rename(&other, &path).unwrap();
-        let e = shared_derive_istream(h).expect_err("@stream read a file that replaced its input");
+        let e = derive_istream(h).expect_err("@stream read a file that replaced its input");
         assert!(format!("{e:?}").contains("replaced"), "unexpected error: {e:?}");
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
     }
 
     #[test]
@@ -10358,7 +10120,7 @@ mod tests {
         write_int_stream(&src, &[&[1, 2]]);
         let dest = dir.join("dest.idx");
         let d = dest.to_str().unwrap().to_string();
-        let h = shared_open_ostream_with_schema(&d, "ai4").unwrap();
+        let h = open_ostream_with_schema(&d, "ai4").unwrap();
 
         // Renaming another file over a stream's path would leave its
         // writer writing into a file nobody can reach.
@@ -10366,7 +10128,7 @@ mod tests {
         let written = crate::utility::write_atomic_path(&dest, b"replacement");
         assert!(merged.is_err(), "@concat replaced a file a stream was writing");
         assert!(written.is_err(), "an atomic write replaced a file a stream was writing");
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
         assert_eq!(stream_len(&dest), 0, "the stream's file was replaced");
 
         // Once the stream is closed the path is an ordinary file again.
@@ -10382,7 +10144,7 @@ mod tests {
         let p = path.to_str().unwrap().to_string();
         let q = p.clone();
         let (pid, h, release) = child_reporting(move || {
-            shared_open_ostream_with_schema(&q, "ai4").unwrap()
+            open_ostream_with_schema(&q, "ai4").unwrap()
         });
 
         // SLOT-10: the stream is written to the file it opened, not to
@@ -10393,12 +10155,12 @@ mod tests {
         let list = parse_schema("ai4").unwrap();
         let v = crate::json::read_json_with_schema("[1,2]", &list).unwrap();
         let level = crate::compression::CompressionLevel::from_u8(0).unwrap();
-        let wrote = shared_write_subpacket(h, level, v).and_then(|_| shared_flush_buffer(h));
+        let wrote = write_subpacket(h, level, v).and_then(|_| shared_flush_buffer(h));
         shm::shfree(v).unwrap();
         let after = std::fs::read(&path).unwrap();
         release_forked_holder((pid, release));
         wrote.unwrap();
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
         assert_eq!(after, b"not a stream", "the replacing file was written");
         assert_eq!(std::fs::read(&path).unwrap(), b"not a stream", "closing wrote the replacing file");
     }
@@ -10592,13 +10354,13 @@ mod tests {
     }
 
     fn append_one(path: &str) {
-        let h = shared_append_to_path(path, "ai8").unwrap();
+        let h = append_to_path(path, "ai8").unwrap();
         let list = parse_schema("ai8").unwrap();
         let v = crate::json::read_json_with_schema("[7, 7]", &list).unwrap();
         let level = crate::compression::CompressionLevel::from_u8(0).unwrap();
-        shared_write_subpacket(h, level, v).unwrap();
+        write_subpacket(h, level, v).unwrap();
         shm::shfree(v).unwrap();
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
     }
 
     #[test]
@@ -10626,7 +10388,7 @@ mod tests {
         let dir = concat_test_dir("read_live");
         let path = dir.join("log.idx");
         let p = path.to_str().unwrap().to_string();
-        let w = shared_open_ostream_with_schema(&p, "ai8").unwrap();
+        let w = open_ostream_with_schema(&p, "ai8").unwrap();
         append_ints8(w, "[1, 2]");
         shared_flush_buffer(w).unwrap();
 
@@ -10637,7 +10399,7 @@ mod tests {
         append_ints8(w, "[3]");
         shared_flush_buffer(w).unwrap();
         let read = drain_frames(r);
-        shared_close_handle(w).unwrap();
+        close_handle(w).unwrap();
         assert_eq!(read.unwrap(), 1);
     }
 
@@ -10645,7 +10407,7 @@ mod tests {
         let list = parse_schema("ai8").unwrap();
         let v = crate::json::read_json_with_schema(json, &list).unwrap();
         let level = crate::compression::CompressionLevel::from_u8(0).unwrap();
-        shared_write_subpacket(h, level, v).unwrap();
+        write_subpacket(h, level, v).unwrap();
         shm::shfree(v).unwrap();
     }
 
@@ -10658,18 +10420,18 @@ mod tests {
 
         // A writer that ended without @close leaves its sub-packets behind a
         // temp footer; resuming must keep them.
-        let w = shared_open_ostream_with_schema(&p, "ai8").unwrap();
+        let w = open_ostream_with_schema(&p, "ai8").unwrap();
         append_ints8(w, "[1, 2]");
         shared_flush_buffer(w).unwrap();
         append_ints8(w, "[3]");
         shared_flush_buffer(w).unwrap();
         shared_discard_handle(w).unwrap();
-        let a = shared_append_to_path(&p, "ai8").unwrap();
+        let a = append_to_path(&p, "ai8").unwrap();
         append_ints8(a, "[4, 5]");
-        shared_close_handle(a).unwrap();
+        close_handle(a).unwrap();
         let f = open_ifile(&p).unwrap();
         let layout = shared_stream_layout(f).unwrap();
-        shared_close_handle(f).unwrap();
+        close_handle(f).unwrap();
         let held: Vec<u64> = layout.iter().map(|(_, n, _)| *n).collect();
         assert_eq!(held, vec![2, 1, 2], "the sub-packets written before the append were lost");
     }
@@ -10681,23 +10443,23 @@ mod tests {
         let path = dir.join("log.idx");
         let p = path.to_str().unwrap().to_string();
         crate::write_behind::set_test_depth(Some(0));
-        let w = shared_open_ostream_with_schema(&p, "ai8").unwrap();
+        let w = open_ostream_with_schema(&p, "ai8").unwrap();
         let list = parse_schema("ai8").unwrap();
         let level = crate::compression::CompressionLevel::from_u8(3).unwrap();
         for json in ["[1, 2, 3]", "[4]"] {
             let v = crate::json::read_json_with_schema(json, &list).unwrap();
-            shared_write_subpacket(w, level, v).unwrap();
+            write_subpacket(w, level, v).unwrap();
             shm::shfree(v).unwrap();
             shared_flush_buffer(w).unwrap();
         }
         shared_discard_handle(w).unwrap();
         crate::write_behind::set_test_depth(None);
-        let a = shared_append_to_path(&p, "ai8").unwrap();
+        let a = append_to_path(&p, "ai8").unwrap();
         append_ints8(a, "[5, 6]");
-        shared_close_handle(a).unwrap();
+        close_handle(a).unwrap();
         let f = open_ifile(&p).unwrap();
         let layout = shared_stream_layout(f).unwrap();
-        shared_close_handle(f).unwrap();
+        close_handle(f).unwrap();
         let held: Vec<u64> = layout.iter().map(|(_, n, _)| *n).collect();
         assert_eq!(held, vec![3, 1, 2]);
     }
@@ -10712,7 +10474,7 @@ mod tests {
     /// return its one sub-packet's bytes and frame sizes.
     fn write_bytes_stream(p: &str, level: u8, n: usize) -> (Vec<u8>, Vec<u64>) {
         use morloc_runtime_types::shm_types::Array;
-        let w = shared_open_ostream_with_schema(p, "aau1").unwrap();
+        let w = open_ostream_with_schema(p, "aau1").unwrap();
         let v = shm::shmalloc(32 + n).unwrap();
         unsafe {
             let inner = v.add(16);
@@ -10724,9 +10486,9 @@ mod tests {
             *(inner as *mut Array) = Array { size: n, data: shm::abs2rel(data).unwrap() };
         }
         let lvl = crate::compression::CompressionLevel::from_u8(level).unwrap();
-        shared_write_subpacket(w, lvl, v).unwrap();
+        write_subpacket(w, lvl, v).unwrap();
         shm::shfree(v).unwrap();
-        shared_close_handle(w).unwrap();
+        close_handle(w).unwrap();
         let bytes = std::fs::read(p).unwrap();
         let mut at = 0usize;
         let mut found = Vec::new();
@@ -10772,17 +10534,17 @@ mod tests {
     /// prints it.
     fn write_json_stream(p: &str, list: &str, batches: &[&str]) -> String {
         let schema = parse_schema(list).unwrap();
-        let w = shared_open_ostream_with_schema(p, list).unwrap();
+        let w = open_ostream_with_schema(p, list).unwrap();
         let level = crate::compression::CompressionLevel::from_u8(0).unwrap();
         let mut shown = String::new();
         for json in batches {
             let v = crate::json::read_json_with_schema(json, &schema).unwrap();
             shown = crate::json::voidstar_to_json_string(v, &schema).unwrap();
-            shared_write_subpacket(w, level, v).unwrap();
+            write_subpacket(w, level, v).unwrap();
             shm::shfree(v).unwrap();
             shared_flush_buffer(w).unwrap();
         }
-        shared_close_handle(w).unwrap();
+        close_handle(w).unwrap();
         shown
     }
 
@@ -10820,18 +10582,18 @@ mod tests {
         );
         for level in [0u8, 3] {
             let p = dir.join(format!("l{level}.idx")).to_str().unwrap().to_string();
-            let w = shared_open_ostream_with_schema(&p, list).unwrap();
+            let w = open_ostream_with_schema(&p, list).unwrap();
             let v = crate::json::read_json_with_schema(&rows, &schema).unwrap();
-            shared_write_subpacket(w, crate::compression::CompressionLevel::from_u8(level).unwrap(), v).unwrap();
+            write_subpacket(w, crate::compression::CompressionLevel::from_u8(level).unwrap(), v).unwrap();
             shm::shfree(v).unwrap();
-            shared_close_handle(w).unwrap();
+            close_handle(w).unwrap();
 
             let copied = open_istream(&p).unwrap();
             let in_place = open_istream(&p).unwrap();
             let mut batches = 0;
             let mut mapped = 0;
             loop {
-                let c = shared_next_subpacket(copied).unwrap();
+                let c = next_subpacket(copied).unwrap();
                 let want = crate::json::voidstar_to_json_string(c, &schema).unwrap();
                 shm::shfree(c).unwrap();
                 let mut got = String::new();
@@ -10854,8 +10616,8 @@ mod tests {
             } else {
                 assert_eq!(mapped, 0, "a compressed batch was read from the file");
             }
-            shared_close_handle(copied).unwrap();
-            shared_close_handle(in_place).unwrap();
+            close_handle(copied).unwrap();
+            close_handle(in_place).unwrap();
         }
     }
 
@@ -10887,7 +10649,7 @@ mod tests {
         assert_eq!(idle(), 1, "a second slot was attached");
         assert_eq!(rc, 0);
         assert_eq!(got, "[3]");
-        shared_close_handle(r).unwrap();
+        close_handle(r).unwrap();
     }
 
     /// Each of `batches` (JSON lists of `list`) as one flushed `@write` at
@@ -10895,15 +10657,15 @@ mod tests {
     fn write_level_stream(p: &str, list: &str, level: u8, batches: &[String]) {
         let schema = parse_schema(list).unwrap();
         crate::write_behind::set_test_depth(Some(0));
-        let w = shared_open_ostream_with_schema(p, list).unwrap();
+        let w = open_ostream_with_schema(p, list).unwrap();
         let lvl = crate::compression::CompressionLevel::from_u8(level).unwrap();
         for json in batches {
             let v = crate::json::read_json_with_schema(json, &schema).unwrap();
-            shared_write_subpacket(w, lvl, v).unwrap();
+            write_subpacket(w, lvl, v).unwrap();
             shm::shfree(v).unwrap();
             shared_flush_buffer(w).unwrap();
         }
-        shared_close_handle(w).unwrap();
+        close_handle(w).unwrap();
         crate::write_behind::set_test_depth(None);
     }
 
@@ -10996,7 +10758,7 @@ mod tests {
                 write_level_stream(&p, list, level, &batches);
                 let f = open_ifile(&p).unwrap();
                 for &(start, stop) in grid {
-                    let block = ifile_bracket_slice(f, start, stop, None).unwrap();
+                    let block = ifile_bracket_slice_with_tail(f, start, stop, None, &[]).unwrap();
                     let want: serde_json::Value =
                         serde_json::from_str(&crate::json::voidstar_to_json_string(block, &schema).unwrap()).unwrap();
                     shm::shfree(block).unwrap();
@@ -11019,7 +10781,7 @@ mod tests {
                     assert_eq!(got.pieces.len(), spanned, "{what}: one piece per sub-packet spanned");
                     assert!(got.pieces.iter().all(|p| p.1 == (level == 0)), "{what}: read from the wrong place");
                 }
-                shared_close_handle(f).unwrap();
+                close_handle(f).unwrap();
             }
         }
     }
@@ -11047,7 +10809,7 @@ mod tests {
             let e = slice_in_place(f, Some(start), Some(stop), &schema).err().expect("read a Str that is not text");
             assert!(e.to_string().contains("not valid UTF-8"), "[{start}:{stop}]: {e}");
         }
-        shared_close_handle(f).unwrap();
+        close_handle(f).unwrap();
     }
 
     /// SLOT-25: a decoder failing on the second piece ends the slice with
@@ -11087,7 +10849,7 @@ mod tests {
         .unwrap();
         assert_eq!(cached, vec![0], "only the first end is kept");
         assert_eq!(live_blocks(), opened + cached.len(), "a piece's copy outlived the slice");
-        shared_close_handle(f).unwrap();
+        close_handle(f).unwrap();
         assert_eq!(live_blocks(), before);
     }
 
@@ -11105,7 +10867,7 @@ mod tests {
             let mut pieces = 0;
             let r = shared_ifile_slice_with(f, Some(1), None, &mut |_| true, &mut |_, _| {
                 pieces += 1;
-                shared_close_handle(f).unwrap();
+                close_handle(f).unwrap();
                 true
             });
             let e = r.err().expect("a slice read on after its handle closed");
@@ -11132,7 +10894,7 @@ mod tests {
         let first = slice_in_place(f, Some(100), Some(17000), &schema).unwrap();
         let again = slice_in_place(f, Some(100), Some(17000), &schema).unwrap();
         let inner = slice_in_place(f, Some(4000), Some(5000), &schema).unwrap();
-        shared_close_handle(f).unwrap();
+        close_handle(f).unwrap();
         assert_eq!(first.pieces.len(), 6);
         let values = |p: &Pieces| p.pieces.iter().flat_map(|x| x.0.clone()).collect::<Vec<_>>();
         assert_eq!(values(&first), values(&again));
@@ -11201,7 +10963,7 @@ mod tests {
             back.push(s[1..s.len() - 1].to_string());
             shm::shfree(f).unwrap();
         }
-        shared_close_handle(r).unwrap();
+        close_handle(r).unwrap();
         let all = format!("[{}]", back.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(","));
         assert!(all.ends_with(&shown[1..]), "the elements read back differ from those written");
     }
@@ -11252,7 +11014,7 @@ mod tests {
             let read = unsafe { std::slice::from_raw_parts(data as *const u8, n) };
             assert!(read.iter().enumerate().all(|(i, &b)| b == frame_test_byte(i)), "level {level}: data changed");
             shm::shfree(got).unwrap();
-            shared_close_handle(r).unwrap();
+            close_handle(r).unwrap();
         }
     }
 
@@ -11267,7 +11029,7 @@ mod tests {
 
         // A file holding one value has no stream to resume: appending would
         // leave elements after it that no reader sees.
-        let e = shared_append_to_path(&p, "ai8").expect_err("@append resumed a saved value");
+        let e = append_to_path(&p, "ai8").expect_err("@append resumed a saved value");
         assert!(format!("{e:?}").contains("single value"), "unexpected error: {e:?}");
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
     }
@@ -11285,8 +11047,8 @@ mod tests {
         let code = in_child(move || {
             let file = open_ifile(&p).unwrap();
             let stream = open_istream(&p).unwrap();
-            let h = shared_open_ostream_with_schema(&p, "ai4").unwrap();
-            shared_close_handle(h).unwrap();
+            let h = open_ostream_with_schema(&p, "ai4").unwrap();
+            close_handle(h).unwrap();
             handle_length(file).ok() == Some(6) && matches!(drain_frames(stream), Ok(3))
         });
         assert_eq!(code, 0, "a reader of a rewritten file failed (negative: a signal)");
@@ -11303,8 +11065,8 @@ mod tests {
         write_int_stream(&target, &[&[1, 2]]);
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o640)).unwrap();
         std::os::unix::fs::symlink(&target, &link).unwrap();
-        let h = shared_open_ostream_with_schema(link.to_str().unwrap(), "ai4").unwrap();
-        shared_close_handle(h).unwrap();
+        let h = open_ostream_with_schema(link.to_str().unwrap(), "ai4").unwrap();
+        close_handle(h).unwrap();
         assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
         assert_eq!(stream_len(&target), 0);
         let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
@@ -11327,12 +11089,12 @@ mod tests {
         // A directory this process may not write cannot take a new file;
         // the old one is rewritten where it is, but not while it is read.
         let reader = open_ifile(&p).unwrap();
-        let refused = shared_open_ostream_with_schema(&p, "ai8");
-        shared_close_handle(reader).unwrap();
-        let rewritten = shared_open_ostream_with_schema(&p, "ai8");
+        let refused = open_ostream_with_schema(&p, "ai8");
+        close_handle(reader).unwrap();
+        let rewritten = open_ostream_with_schema(&p, "ai8");
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(refused.is_err(), "a file being read was rewritten in place");
-        shared_close_handle(rewritten.expect("a file nobody reads was not rewritten")).unwrap();
+        close_handle(rewritten.expect("a file nobody reads was not rewritten")).unwrap();
         assert_eq!(stream_len(&path), 0);
     }
 
@@ -11344,8 +11106,8 @@ mod tests {
         let path = dir.join("out.idx");
         std::fs::write(&path, b"").unwrap();
         let ino = std::fs::metadata(&path).unwrap().ino();
-        let h = shared_open_ostream_with_schema(path.to_str().unwrap(), "ai4").unwrap();
-        shared_close_handle(h).unwrap();
+        let h = open_ostream_with_schema(path.to_str().unwrap(), "ai4").unwrap();
+        close_handle(h).unwrap();
         assert_eq!(std::fs::metadata(&path).unwrap().ino(), ino);
     }
 
@@ -11365,11 +11127,11 @@ mod tests {
             std::fs::write(&o, b"").unwrap();
             std::fs::rename(&o, &q).unwrap();
         })));
-        let h = shared_open_ostream_with_schema(&p, "ai4");
+        let h = open_ostream_with_schema(&p, "ai4");
         *BEFORE_STREAM_LOCK.lock().unwrap() = None;
         let h = h.unwrap();
         append_ints(h, "[1,2]");
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
         assert_eq!(stream_len(&path), 2, "the stream was written to a file the path no longer names");
     }
 
@@ -11377,7 +11139,7 @@ mod tests {
         let list = parse_schema("ai4").unwrap();
         let v = crate::json::read_json_with_schema(json, &list).unwrap();
         let level = crate::compression::CompressionLevel::from_u8(0).unwrap();
-        shared_write_subpacket(h, level, v).unwrap();
+        write_subpacket(h, level, v).unwrap();
         shm::shfree(v).unwrap();
     }
 
@@ -11409,22 +11171,22 @@ mod tests {
         let dir = concat_test_dir("dead_holder");
         let path = dir.join("log.idx");
         let p = path.to_str().unwrap().to_string();
-        let h = shared_open_ostream_with_schema(&p, "ai4").unwrap();
+        let h = open_ostream_with_schema(&p, "ai4").unwrap();
 
         // A pool killed while it holds a stream's slot (a signal, the OOM
         // killer) must not leave every other process spinning on it.
         die_inside(h);
         let closed = within_seconds("closing a stream whose holder died", move || {
-            shared_close_handle(h)
+            close_handle(h)
         });
         let e = closed.expect_err("a stream a process died inside closed cleanly");
         assert!(format!("{e:?}").contains("died"), "unexpected error: {e:?}");
 
         // The failed close still ends the stream: the handle is gone, and
         // the path and the slot can be used again.
-        assert!(shared_close_handle(h).is_err());
-        let h2 = shared_open_ostream_with_schema(&p, "ai4").expect("reopen after the failed close");
-        shared_close_handle(h2).unwrap();
+        assert!(close_handle(h).is_err());
+        let h2 = open_ostream_with_schema(&p, "ai4").expect("reopen after the failed close");
+        close_handle(h2).unwrap();
     }
 
     #[test]
@@ -11439,12 +11201,12 @@ mod tests {
         // half-advanced; the stream is not read past that.
         die_inside(h);
         let next = within_seconds("reading a stream whose holder died", move || {
-            shared_next_subpacket(h).map(|_| ())
+            next_subpacket(h).map(|_| ())
         });
         assert!(next.is_err(), "a stream a process died inside was read");
-        assert!(shared_close_handle(h).is_err());
+        assert!(close_handle(h).is_err());
         let h2 = open_istream(path.to_str().unwrap()).unwrap();
-        shared_close_handle(h2).unwrap();
+        close_handle(h2).unwrap();
     }
 
 
@@ -11455,7 +11217,7 @@ mod tests {
         let dir = concat_test_dir("panic_inside");
         let path = dir.join("log.idx");
         let p = path.to_str().unwrap().to_string();
-        let h = shared_open_ostream_with_schema(&p, "ai4").unwrap();
+        let h = open_ostream_with_schema(&p, "ai4").unwrap();
 
         // Unwinding releases the lock as a death would, mid-update.
         let (_, idx) = unpack_handle(h);
@@ -11465,17 +11227,17 @@ mod tests {
             panic!("inside the slot");
         }));
         assert!(caught.is_err());
-        let e = shared_close_handle(h).expect_err("a stream that panicked inside closed cleanly");
+        let e = close_handle(h).expect_err("a stream that panicked inside closed cleanly");
         assert!(format!("{e:?}").contains("died"), "unexpected error: {e:?}");
-        let h2 = shared_open_ostream_with_schema(&p, "ai4").unwrap();
-        shared_close_handle(h2).unwrap();
+        let h2 = open_ostream_with_schema(&p, "ai4").unwrap();
+        close_handle(h2).unwrap();
     }
 
     #[test]
     fn a_released_slot_clears_only_its_own_stdio_claim() {
         use std::sync::atomic::Ordering;
         let _shm = crate::own_test_registry();
-        registry_init().unwrap();
+        registry_bootstrap().unwrap();
         let claim = stdio_claim_slot(STDIO_KIND_STDIN).expect("registry attached");
         let h1 = open_stdio(MLC_KIND_ISTREAM, STDIO_KIND_STDIN, "").unwrap();
 
@@ -11513,12 +11275,12 @@ mod tests {
         // bearing string reaching one path and the canonical form reaching
         // the other would make a handle's reported schema depend on whether
         // the file happened to exist.
-        let h = shared_append_to_path(pa, schema).unwrap();
+        let h = append_to_path(pa, schema).unwrap();
         let via_append = shared_handle_schema_str(h).unwrap();
-        shared_close_handle(h).unwrap();
-        let g = shared_open_ostream_with_schema(pb, schema).unwrap();
+        close_handle(h).unwrap();
+        let g = open_ostream_with_schema(pb, schema).unwrap();
         let via_open = shared_handle_schema_str(g).unwrap();
-        shared_close_handle(g).unwrap();
+        close_handle(g).unwrap();
         assert_eq!(via_append, via_open, "handle schema must not depend on the path taken");
 
         assert_eq!(
@@ -11546,8 +11308,8 @@ mod tests {
         let stored_form = "am24kinds2idj";
         let pool_form = "a<dict>m24kinds2idj";
 
-        let out = shared_open_ostream_with_schema(p, pool_form).unwrap();
-        shared_close_handle(out).unwrap();
+        let out = open_ostream_with_schema(p, pool_form).unwrap();
+        close_handle(out).unwrap();
 
         // The header keeps the canonical form regardless of what the
         // opener passed.
@@ -11560,19 +11322,19 @@ mod tests {
         assert_eq!(parsed_hdr, stored_form);
 
         // Appending with the pool's hint-bearing form must work.
-        let app = shared_append_to_path(p, pool_form)
+        let app = append_to_path(p, pool_form)
             .expect("append must accept a hint-bearing schema");
-        shared_close_handle(app).unwrap();
+        close_handle(app).unwrap();
 
         // The hint-free form must work too -- a library caller that read
         // the schema back off the file passes this.
-        let app2 = shared_append_to_path(p, stored_form)
+        let app2 = append_to_path(p, stored_form)
             .expect("append must accept the canonical schema");
-        shared_close_handle(app2).unwrap();
+        close_handle(app2).unwrap();
 
         // A genuinely different element type is still refused.
         assert!(
-            shared_append_to_path(p, "a<dict>m25alphas4betaj").is_err(),
+            append_to_path(p, "a<dict>m25alphas4betaj").is_err(),
             "append must still reject a different element type",
         );
 
@@ -11879,7 +11641,7 @@ mod tests {
         std::fs::write(&path, bytes).unwrap();
         match open_ifile(path.to_str().unwrap()) {
             Ok(h) => {
-                shared_close_handle(h).unwrap();
+                close_handle(h).unwrap();
                 String::new()
             }
             Err(e) => e.to_string(),
@@ -12010,9 +11772,9 @@ mod tests {
 
         let f = open_ifile(p).unwrap();
         assert!(ifile_bracket_index(f, 0).is_err(), "bracket index");
-        assert!(ifile_bracket_slice(f, Some(0), Some(1), None).is_err(), "bracket slice");
+        assert!(ifile_bracket_slice_with_tail(f, Some(0), Some(1), None, &[]).is_err(), "bracket slice");
         assert!(
-            shared_ifile_walk(f, ".[]", &[crate::intrinsics::IFileWalkArg::opt(Some(0))]).is_err(),
+            ifile_walk(f, ".[]", &[crate::intrinsics::IFileWalkArg::opt(Some(0))]).is_err(),
             "pattern walk"
         );
         close_handle(f).unwrap();
@@ -12066,7 +11828,7 @@ mod tests {
         check("@next", Box::new(|| {
             let h = open_istream(p).unwrap();
             loop {
-                let v = shared_next_subpacket(h).unwrap();
+                let v = next_subpacket(h).unwrap();
                 let empty = unsafe { (*(v as *const shm_types_crate::Array)).size } == 0;
                 shm::shfree(v).unwrap();
                 if empty { break; }
@@ -12081,7 +11843,7 @@ mod tests {
 
         check("@ifile .[:]", Box::new(|| {
             let h = open_ifile(p).unwrap();
-            let v = ifile_bracket_slice(h, None, None, None).unwrap();
+            let v = ifile_bracket_slice_with_tail(h, None, None, None, &[]).unwrap();
             shm::shfree(v).unwrap();
             let _ = shared_discard_handle(h);
         }));
@@ -12180,7 +11942,7 @@ mod tests {
         fn read_slice(handle: i64, start: Option<i64>, stop: Option<i64>, step: Option<i64>)
             -> Vec<i64>
         {
-            let ptr = ifile_bracket_slice(handle, start, stop, step).unwrap();
+            let ptr = ifile_bracket_slice_with_tail(handle, start, stop, step, &[]).unwrap();
             let arr = unsafe { &*(ptr as *const shm_types_crate::Array) };
             let size = arr.size;
             let out = if size == 0 {
@@ -12233,7 +11995,7 @@ mod tests {
         let bytes = build_stream_file(&elem_schema, &[&[1i64, 2, 3]]);
         std::fs::write(&path, &bytes).unwrap();
         let handle = open_ifile(path.to_str().unwrap()).unwrap();
-        assert!(ifile_bracket_slice(handle, None, None, Some(0)).is_err());
+        assert!(ifile_bracket_slice_with_tail(handle, None, None, Some(0), &[]).is_err());
         close_handle(handle).unwrap();
         let _ = std::fs::remove_file(&path);
     }
@@ -12290,13 +12052,13 @@ mod tests {
         let path = dir.join("a.idx");
         let p = path.to_str().unwrap().to_string();
         crate::write_behind::set_test_depth(Some(0));
-        let w = shared_open_ostream_with_schema(&p, "ai8").unwrap();
+        let w = open_ostream_with_schema(&p, "ai8").unwrap();
         let list = parse_schema("ai8").unwrap();
         let level = crate::compression::CompressionLevel::from_u8(3).unwrap();
         let v = crate::json::read_json_with_schema("[1, 2, 3]", &list).unwrap();
-        shared_write_subpacket(w, level, v).unwrap();
+        write_subpacket(w, level, v).unwrap();
         shm::shfree(v).unwrap();
-        shared_close_handle(w).unwrap();
+        close_handle(w).unwrap();
         crate::write_behind::set_test_depth(None);
 
         let f = open_ifile(&p).unwrap();
@@ -12309,7 +12071,7 @@ mod tests {
         })
         .unwrap();
         unsafe { shm::shincref(block) }.unwrap();
-        shared_close_handle(f).unwrap();
+        close_handle(f).unwrap();
         drop(g);
         let left = unsafe { shm::reference_count(block) }.unwrap();
         shm::release(block).unwrap();
@@ -12338,7 +12100,7 @@ mod tests {
         })
         .unwrap();
         unsafe { shm::shincref(block) }.unwrap();
-        shared_close_handle(f).unwrap();
+        close_handle(f).unwrap();
         drop(g);
         let left = unsafe { shm::reference_count(block) }.unwrap();
         shm::release(block).unwrap();
@@ -12381,14 +12143,14 @@ mod tests {
                 }
                 got.extend(batch);
             }
-            shared_close_handle(h).unwrap();
+            close_handle(h).unwrap();
             assert_eq!(got, (0..1200).collect::<Vec<i64>>());
             let f = open_ifile(path.to_str().unwrap()).unwrap();
             for k in [151i64, 151, 351, 1, 1151, 351] {
                 let p = ifile_bracket_index(f, k).unwrap();
                 assert_eq!(unsafe { *(p as *const i64) }, k);
             }
-            shared_close_handle(f).unwrap();
+            close_handle(f).unwrap();
         }
         assert_eq!(live_blocks(), before, "reads inside an arena changed the live blocks");
     }
@@ -12400,7 +12162,7 @@ mod tests {
         let _shm = crate::own_test_registry();
         let dir = concat_test_dir("arena_slots");
         let open = |name: &str| {
-            let h = shared_open_ostream_with_schema(dir.join(name).to_str().unwrap(), "ai8").unwrap();
+            let h = open_ostream_with_schema(dir.join(name).to_str().unwrap(), "ai8").unwrap();
             crate::eval_arena::record_slot_if_active(h);
             h
         };
@@ -12409,10 +12171,10 @@ mod tests {
         let cp = crate::eval_arena::checkpoint();
         let late = open("late.idx");
         crate::eval_arena::rollback_to(cp);
-        let late_gone = shared_close_handle(late).is_err();
+        let late_gone = close_handle(late).is_err();
         let early_open = with_process_local_slot(early, |_, _| Ok(())).is_ok();
         drop(g);
-        let early_gone = shared_close_handle(early).is_err();
+        let early_gone = close_handle(early).is_err();
         assert!(late_gone, "the rollback kept a stream opened after its checkpoint");
         assert!(early_open, "the rollback discarded a stream opened before its checkpoint");
         assert!(early_gone, "the arena's end kept a stream it recorded");
@@ -12420,23 +12182,23 @@ mod tests {
 
     fn write_record_batches(path: &std::path::Path, batches: &[std::ops::Range<i64>], level: u8) {
         crate::write_behind::set_test_depth(Some(0));
-        let w = shared_open_ostream_with_schema(path.to_str().unwrap(), "at2i8ai8").unwrap();
+        let w = open_ostream_with_schema(path.to_str().unwrap(), "at2i8ai8").unwrap();
         let list = parse_schema("at2i8ai8").unwrap();
         let level = crate::compression::CompressionLevel::from_u8(level).unwrap();
         for b in batches {
             let json = format!("[{}]", b.clone().map(|k| format!("[{k},[{k},{}]]", k + 1)).collect::<Vec<_>>().join(","));
             let v = crate::json::read_json_with_schema(&json, &list).unwrap();
-            shared_write_subpacket(w, level, v).unwrap();
+            write_subpacket(w, level, v).unwrap();
             shm::shfree(v).unwrap();
             shared_flush_buffer(w).unwrap();
         }
-        shared_close_handle(w).unwrap();
+        close_handle(w).unwrap();
         crate::write_behind::set_test_depth(None);
     }
 
     fn walk_json(f: i64, path: &str, args: &[Option<i64>], schema: &str) -> Result<String, MorlocError> {
         let args: Vec<_> = args.iter().map(|a| crate::intrinsics::IFileWalkArg::opt(*a)).collect();
-        let p = shared_ifile_walk(f, path, &args)?;
+        let p = ifile_walk(f, path, &args)?;
         let r = crate::json::voidstar_to_json_string(p, &parse_schema(schema).unwrap());
         shm::shfree(p).unwrap();
         r
@@ -12488,7 +12250,7 @@ mod tests {
                 json_ints((0..3000).rev().step_by(997).map(|k| k + 1)),
             );
             assert_eq!(walk_json(f, ".[:].1.[]", &[Some(7), Some(7), None, Some(0)], "ai8").unwrap(), "[]");
-            shared_close_handle(f).unwrap();
+            close_handle(f).unwrap();
         }
     }
 
@@ -12509,11 +12271,11 @@ mod tests {
         let msg = ifile_bracket_index(f, 3).unwrap_err().to_string();
         assert!(msg.contains("corrupt sub-packet index"), "{msg}");
         assert!(ifile_bracket_index(f, 11).is_err());
-        assert!(ifile_bracket_slice(f, None, None, None).is_err());
-        assert!(ifile_bracket_slice(f, None, None, Some(2)).is_err());
+        assert!(ifile_bracket_slice_with_tail(f, None, None, None, &[]).is_err());
+        assert!(ifile_bracket_slice_with_tail(f, None, None, Some(2), &[]).is_err());
         assert!(walk_json(f, ".[].0", &[Some(3)], "i8").is_err());
         assert!(walk_json(f, ".[:].1.[]", &[None, None, None, Some(0)], "ai8").is_err());
-        shared_close_handle(f).unwrap();
+        close_handle(f).unwrap();
     }
 
     // A slice that fails part way gives back the sub-packets it read.
@@ -12524,17 +12286,17 @@ mod tests {
         let path = dir.join("s.idx");
         let p = path.to_str().unwrap().to_string();
         crate::write_behind::set_test_depth(Some(0));
-        let w = shared_open_ostream_with_schema(&p, "ai8").unwrap();
+        let w = open_ostream_with_schema(&p, "ai8").unwrap();
         let list = parse_schema("ai8").unwrap();
         let level = crate::compression::CompressionLevel::from_u8(3).unwrap();
         let big = format!("[{}]", (0..40_000).map(|i| i.to_string()).collect::<Vec<_>>().join(","));
         for json in ["[1, 2, 3]".to_string(), big] {
             let v = crate::json::read_json_with_schema(&json, &list).unwrap();
-            shared_write_subpacket(w, level, v).unwrap();
+            write_subpacket(w, level, v).unwrap();
             shm::shfree(v).unwrap();
             shared_flush_buffer(w).unwrap();
         }
-        shared_close_handle(w).unwrap();
+        close_handle(w).unwrap();
         crate::write_behind::set_test_depth(None);
         let mut bytes = std::fs::read(&path).unwrap();
         let frames: Vec<usize> = bytes.windows(4).enumerate()
@@ -12553,7 +12315,7 @@ mod tests {
         std::fs::write(&path, &bytes).unwrap();
 
         let f = open_ifile(&p).unwrap();
-        let r = ifile_bracket_slice(f, Some(0), Some(40_003), Some(2));
+        let r = ifile_bracket_slice_with_tail(f, Some(0), Some(40_003), Some(2), &[]);
         assert!(r.is_err(), "a corrupt sub-packet was read");
         let first = with_process_local_slot(f, |local, _| {
             Ok(local.cache.entries.iter().find(|e| e.subpacket_idx == 0).map(|e| e.shm_packet))
@@ -12561,7 +12323,7 @@ mod tests {
         .unwrap()
         .expect("the first sub-packet was cached");
         unsafe { shm::shincref(first) }.unwrap();
-        shared_close_handle(f).unwrap();
+        close_handle(f).unwrap();
         let left = unsafe { shm::reference_count(first) }.unwrap();
         shm::release(first).unwrap();
         assert_eq!(left, 1, "the failed slice kept its reference to the first sub-packet");
@@ -12576,13 +12338,13 @@ mod tests {
         let path = dir.join("e.idx");
         let p = path.to_str().unwrap().to_string();
         crate::write_behind::set_test_depth(Some(0));
-        let w = shared_open_ostream_with_schema(&p, "as").unwrap();
+        let w = open_ostream_with_schema(&p, "as").unwrap();
         let list = parse_schema("as").unwrap();
         let level = crate::compression::CompressionLevel::from_u8(3).unwrap();
         let v = crate::json::read_json_with_schema(r#"["a string long enough to need its own bytes"]"#, &list).unwrap();
-        shared_write_subpacket(w, level, v).unwrap();
+        write_subpacket(w, level, v).unwrap();
         shm::shfree(v).unwrap();
-        shared_close_handle(w).unwrap();
+        close_handle(w).unwrap();
         crate::write_behind::set_test_depth(None);
 
         let f = open_ifile(&p).unwrap();
@@ -12592,7 +12354,7 @@ mod tests {
         let block = unsafe { shm::shm_block_size(got) }.unwrap();
         let inside = (bytes as usize) >= (got as usize) && (bytes as usize) < (got as usize) + block;
         shm::shfree(got).unwrap();
-        shared_close_handle(f).unwrap();
+        close_handle(f).unwrap();
         assert!(inside, "the element's bytes are in a block of their own");
     }
 
@@ -12605,18 +12367,18 @@ mod tests {
             let path = dir.join("a.idx");
             let p = path.to_str().unwrap().to_string();
             crate::write_behind::set_test_depth(Some(0));
-            let w = shared_open_ostream_with_schema(&p, "aaf8").unwrap();
+            let w = open_ostream_with_schema(&p, "aaf8").unwrap();
             let list = parse_schema("aaf8").unwrap();
             let lvl = crate::compression::CompressionLevel::from_u8(level).unwrap();
             let v = crate::json::read_json_with_schema("[[1.5], [1.5, 2.5, 3.5], [4.5], [5.5, 6.5]]", &list).unwrap();
-            shared_write_subpacket(w, lvl, v).unwrap();
+            write_subpacket(w, lvl, v).unwrap();
             shm::shfree(v).unwrap();
-            shared_close_handle(w).unwrap();
+            close_handle(w).unwrap();
             crate::write_behind::set_test_depth(None);
 
             let want = parse_schema("f8").unwrap().alignment();
-            let r = shared_open_istream(&p).unwrap();
-            let got = shared_next_subpacket(r).unwrap();
+            let r = open_istream(&p).unwrap();
+            let got = next_subpacket(r).unwrap();
             let outer = unsafe { &*(got as *const shm_types_crate::Array) };
             let elems = shm::rel2abs(outer.data).unwrap() as *const shm_types_crate::Array;
             let mut misaligned = Vec::new();
@@ -12628,7 +12390,7 @@ mod tests {
                 }
             }
             shm::shfree(got).unwrap();
-            shared_close_handle(r).unwrap();
+            close_handle(r).unwrap();
             let f = open_ifile(&p).unwrap();
             for i in 0..4 {
                 let e = ifile_bracket_index(f, i).unwrap();
@@ -12639,7 +12401,7 @@ mod tests {
                 }
                 shm::shfree(e).unwrap();
             }
-            shared_close_handle(f).unwrap();
+            close_handle(f).unwrap();
             assert!(misaligned.is_empty(), "level {level}: (element, offset mod {want}) {misaligned:?}");
         }
     }
@@ -12651,16 +12413,16 @@ mod tests {
         let path = dir.join("z.idx");
         let p = path.to_str().unwrap().to_string();
         crate::write_behind::set_test_depth(Some(0));
-        let w = shared_open_ostream_with_schema(&p, "ai8").unwrap();
+        let w = open_ostream_with_schema(&p, "ai8").unwrap();
         let list = parse_schema("ai8").unwrap();
         let level = crate::compression::CompressionLevel::from_u8(3).unwrap();
         for json in ["[1, 2]", "[3, 4]", "[5, 6]"] {
             let v = crate::json::read_json_with_schema(json, &list).unwrap();
-            shared_write_subpacket(w, level, v).unwrap();
+            write_subpacket(w, level, v).unwrap();
             shm::shfree(v).unwrap();
             shared_flush_buffer(w).unwrap();
         }
-        shared_close_handle(w).unwrap();
+        close_handle(w).unwrap();
         crate::write_behind::set_test_depth(None);
 
         crate::stream::set_test_ifile_cache_bytes(Some(0));
@@ -12672,7 +12434,7 @@ mod tests {
             shm::shfree(ptr).unwrap();
         }
         let held = with_process_local_slot(f, |local, _| Ok(local.cache.entries.len())).unwrap();
-        shared_close_handle(f).unwrap();
+        close_handle(f).unwrap();
         assert_eq!(held, 0, "a cache of capacity 0 kept {held} sub-packets");
     }
 
@@ -12690,7 +12452,7 @@ mod tests {
             (Some(7), Some(22), Some(3), (7..22).step_by(3).collect::<Vec<i64>>(), vec![1, 3]),
         ] {
             let f = open_ifile(path.to_str().unwrap()).unwrap();
-            let r = ifile_bracket_slice(f, start, stop, step).unwrap();
+            let r = ifile_bracket_slice_with_tail(f, start, stop, step, &[]).unwrap();
             let got = unsafe {
                 let a = &*(r as *const shm_types_crate::Array);
                 std::slice::from_raw_parts(shm::rel2abs(a.data).unwrap() as *const i64, a.size).to_vec()
@@ -12701,7 +12463,7 @@ mod tests {
                 Ok(local.cache.entries.iter().map(|e| e.subpacket_idx).collect::<Vec<_>>())
             })
             .unwrap();
-            shared_close_handle(f).unwrap();
+            close_handle(f).unwrap();
             cached.sort();
             assert_eq!(cached, ends, "slice {start:?}:{stop:?}:{step:?} cached {cached:?}");
         }
@@ -12890,7 +12652,7 @@ mod tests {
                             for &step in &steps {
                                 let what = format!("{list}{tail} level {level} [{start:?}:{stop:?}:{step:?}]");
                                 let want = oracle_slice(f, start, stop, step, &steps_of()).expect(&what);
-                                let got = shared_ifile_bracket_slice_with_tail(f, start, stop, step, &steps_of()).expect(&what);
+                                let got = ifile_bracket_slice_with_tail(f, start, stop, step, &steps_of()).expect(&what);
                                 assert_eq!(slice_json(got, &out_list), slice_json(want, &out_list), "{what}");
                                 if proj.is_fixed_width() {
                                     assert_eq!(slice_record_bytes(got, proj.width), slice_record_bytes(want, proj.width), "{what}");
@@ -12904,7 +12666,7 @@ mod tests {
                 }
                 let cached = with_process_local_slot(f, |local, _| Ok(local.cache.entries.len())).unwrap();
                 assert_eq!(live_blocks(), before + cached, "{list} level {level}: a slice left blocks behind");
-                shared_close_handle(f).unwrap();
+                close_handle(f).unwrap();
             }
         }
         assert!(forms > 10000);
@@ -12956,12 +12718,12 @@ mod tests {
             let peak = std::rc::Rc::new(std::cell::Cell::new(0usize));
             let seen = peak.clone();
             set_slice_run_probe(Some(Box::new(move || seen.set(seen.get().max(live())))));
-            let r = shared_ifile_bracket_slice_with_tail(f, None, None, Some(step), &tail_steps);
+            let r = ifile_bracket_slice_with_tail(f, None, None, Some(step), &tail_steps);
             set_slice_run_probe(None);
             let r = r.unwrap();
             let out = unsafe { shm::shm_block_size(r) }.unwrap();
             shm::shfree(r).unwrap();
-            shared_close_handle(f).unwrap();
+            close_handle(f).unwrap();
             let held = peak.get().saturating_sub(base);
             let flat = !(list == "am21nf81ss" && tail.is_empty());
             let bound = if flat { out } else { 4 * out } + 3 * sub_bytes + (64 << 10);
@@ -12978,13 +12740,13 @@ mod tests {
         let path = dir.join("t.idx");
         let p = path.to_str().unwrap().to_string();
         crate::write_behind::set_test_depth(Some(0));
-        let w = shared_open_ostream_with_schema(&p, "as").unwrap();
+        let w = open_ostream_with_schema(&p, "as").unwrap();
         let list = parse_schema("as").unwrap();
         let level = crate::compression::CompressionLevel::from_u8(0).unwrap();
         let v = crate::json::read_json_with_schema(r#"["okay", "xyzQxyz", "fine"]"#, &list).unwrap();
-        shared_write_subpacket(w, level, v).unwrap();
+        write_subpacket(w, level, v).unwrap();
         shm::shfree(v).unwrap();
-        shared_close_handle(w).unwrap();
+        close_handle(w).unwrap();
         crate::write_behind::set_test_depth(None);
         let mut bytes = std::fs::read(&path).unwrap();
         let at = bytes.windows(7).position(|w| w == b"xyzQxyz").unwrap();
@@ -12992,13 +12754,13 @@ mod tests {
         std::fs::write(&path, &bytes).unwrap();
 
         let f = open_ifile(&p).unwrap();
-        let slice = ifile_bracket_slice(f, Some(0), Some(3), None).map(|r| shm::shfree(r));
+        let slice = ifile_bracket_slice_with_tail(f, Some(0), Some(3), None, &[]).map(|r| shm::shfree(r));
         let index = ifile_bracket_index(f, 1).map(|r| shm::shfree(r));
         let fine = ifile_bracket_index(f, 2).map(|r| shm::shfree(r));
-        shared_close_handle(f).unwrap();
+        close_handle(f).unwrap();
         let s = open_istream(&p).unwrap();
-        let next = shared_next_subpacket(s).map(|r| shm::shfree(r));
-        shared_close_handle(s).unwrap();
+        let next = next_subpacket(s).map(|r| shm::shfree(r));
+        close_handle(s).unwrap();
         for (what, r) in [("slice", slice), ("index", index), ("next", next)] {
             let e = r.err().unwrap_or_else(|| panic!("{what} read a Str that is not text"));
             assert!(e.to_string().contains("not valid UTF-8"), "{what}: {e}");
@@ -13010,23 +12772,23 @@ mod tests {
     fn write_compressed_runs(path: &std::path::Path, n: i64, k: i64) {
         let p = path.to_str().unwrap();
         crate::write_behind::set_test_depth(Some(0));
-        let w = shared_open_ostream_with_schema(p, "ai8").unwrap();
+        let w = open_ostream_with_schema(p, "ai8").unwrap();
         let list = parse_schema("ai8").unwrap();
         let level = crate::compression::CompressionLevel::from_u8(3).unwrap();
         for b in 0..n {
             let json = format!("[{}]", (b * k..(b + 1) * k).map(|i| i.to_string()).collect::<Vec<_>>().join(","));
             let v = crate::json::read_json_with_schema(&json, &list).unwrap();
-            shared_write_subpacket(w, level, v).unwrap();
+            write_subpacket(w, level, v).unwrap();
             shm::shfree(v).unwrap();
             shared_flush_buffer(w).unwrap();
         }
-        shared_close_handle(w).unwrap();
+        close_handle(w).unwrap();
         crate::write_behind::set_test_depth(None);
     }
 
     /// The i64s of one `@next` batch, freeing it; empty at the end.
     fn next_ints(h: i64) -> Vec<i64> {
-        let arr = shared_next_subpacket(h).unwrap();
+        let arr = next_subpacket(h).unwrap();
         let a = unsafe { &*(arr as *const shm_types_crate::Array) };
         let out = if a.size == 0 {
             Vec::new()
@@ -13066,7 +12828,7 @@ mod tests {
             got.extend(batch);
             got.extend(next_ints(h));
         }
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
         assert!(held > 0, "the first compressed read decoded nothing ahead");
         assert_eq!(got, (0..4000).collect::<Vec<i64>>());
     }
@@ -13101,7 +12863,7 @@ mod tests {
             unsafe { std::ptr::write_bytes(b, 0xab, 3000 * 8 + 64) };
             other.push(b);
         }
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
         for b in other {
             shm::shfree(b).unwrap();
         }
@@ -13134,7 +12896,7 @@ mod tests {
             .collect();
         let mut all: Vec<i64> = readers.into_iter().flat_map(|r| r.join().unwrap()).collect();
         let held = PROCESS_LOCAL_SLOTS.lock().as_ref().and_then(|m| m.get(&h).map(|s| s.cache_bytes.load(std::sync::atomic::Ordering::Relaxed)));
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
         all.sort();
         assert_eq!(all, (0..10000).collect::<Vec<i64>>());
         assert!(held.unwrap_or(0) <= DEFAULT_IFILE_CACHE_BYTES);
@@ -13162,7 +12924,7 @@ mod tests {
             }
             got.extend(b);
         }
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
         assert!(held > 0, "nothing was decoded ahead");
         assert_eq!(got, (0..80).collect::<Vec<i64>>());
     }
@@ -13179,7 +12941,7 @@ mod tests {
         crate::stream::set_test_ifile_cache_bytes(None);
         let got = next_ints(h);
         let held = with_process_local_slot(h, |local, _| Ok(local.cache.ahead.len() + local.cache.job.as_ref().map_or(0, |j| j.picks.len()))).unwrap();
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
         assert_eq!(got, (0..10).collect::<Vec<i64>>());
         assert_eq!(held, 0, "a disabled cache decoded {held} sub-packets ahead");
     }
@@ -13204,7 +12966,7 @@ mod tests {
             }
             got.extend(b);
         }
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
         assert_eq!(first, (0..10).collect::<Vec<i64>>());
         assert_eq!(held, 0, "a reset kept what was decoded ahead");
         assert_eq!(got, (0..100).collect::<Vec<i64>>());
@@ -13238,7 +13000,7 @@ mod tests {
         crate::stream::set_test_ifile_cache_bytes(None);
         let hook = crate::compression::FrameSpawnHook { refuse: true, ..Default::default() };
         let got = read_all_hooked(h, &hook);
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
         assert_eq!(got, (0..900_000).collect::<Vec<i64>>());
         if crate::compression::frame_workers() >= 2 {
             assert!(hook.spawns.load(std::sync::atomic::Ordering::Relaxed) >= 3, "the decode asked for no thread");
@@ -13258,7 +13020,7 @@ mod tests {
         crate::stream::set_test_ifile_cache_bytes(None);
         let hook = crate::compression::FrameSpawnHook::default();
         let got = read_all_hooked(h, &hook);
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
         assert_eq!(got, (0..1_200_000).collect::<Vec<i64>>());
         let frames = 5;
         let (decodes, spawns) = (hook.decodes.load(std::sync::atomic::Ordering::Relaxed), hook.spawns.load(std::sync::atomic::Ordering::Relaxed));
@@ -13279,7 +13041,7 @@ mod tests {
         let h = open_istream(path.to_str().unwrap()).unwrap();
         let hook = crate::compression::FrameSpawnHook { refuse: true, ..Default::default() };
         let got = read_all_hooked(h, &hook);
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
         assert_eq!(got, (0..4000).collect::<Vec<i64>>());
         if crate::compression::frame_workers() >= 2 {
             assert!(hook.spawns.load(std::sync::atomic::Ordering::Relaxed) > 0, "no pass asked for a thread");
@@ -13300,7 +13062,7 @@ mod tests {
         let held = with_process_local_slot(h, |local, _| Ok(local.cache.ahead.len() + local.cache.job.as_ref().map_or(0, |j| j.picks.len()))).unwrap();
         let hook = crate::compression::FrameSpawnHook::default();
         let rest = read_all_hooked(h, &hook);
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
         let fw = crate::compression::frame_workers();
         assert_eq!(first, (0..10).collect::<Vec<i64>>());
         assert_eq!(rest, (10..600).collect::<Vec<i64>>());
@@ -13334,7 +13096,7 @@ mod tests {
                 }
                 got.extend(b);
             }
-            shared_close_handle(h).unwrap();
+            close_handle(h).unwrap();
             drop(g);
             got
         };
@@ -13371,8 +13133,8 @@ mod tests {
         let fast = read(ha, std::time::Duration::ZERO);
         let slow = read(hb, std::time::Duration::from_millis(3));
         let (a, b) = (fast.join().unwrap(), slow.join().unwrap());
-        shared_close_handle(ha).unwrap();
-        shared_close_handle(hb).unwrap();
+        close_handle(ha).unwrap();
+        close_handle(hb).unwrap();
         assert_eq!(a, (0..2000).collect::<Vec<i64>>());
         assert_eq!(b, (0..2100).collect::<Vec<i64>>());
     }
@@ -13400,7 +13162,7 @@ mod tests {
             }
             got.extend(b);
         }
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
         assert_eq!(first, (0..850).collect::<Vec<i64>>());
         assert_eq!(held, 0, "a reset kept what was decoded ahead");
         assert_eq!(got, (0..2000).collect::<Vec<i64>>());
@@ -13426,21 +13188,21 @@ mod tests {
         let want = crate::json::voidstar_to_json_string(crate::json::read_json_with_schema(&rows, &schema).unwrap(), &schema).unwrap();
         for level in [0u8, 3] {
             let p = dir.join(format!("l{level}.idx")).to_str().unwrap().to_string();
-            let w = shared_open_ostream_with_schema(&p, list).unwrap();
+            let w = open_ostream_with_schema(&p, list).unwrap();
             let v = crate::json::read_json_with_schema(&rows, &schema).unwrap();
             assert!(crate::voidstar::flatten_to_buffer(v, &schema).unwrap().len() >= 8 << 20);
-            shared_write_subpacket(w, crate::compression::CompressionLevel::from_u8(level).unwrap(), v).unwrap();
+            write_subpacket(w, crate::compression::CompressionLevel::from_u8(level).unwrap(), v).unwrap();
             shm::shfree(v).unwrap();
-            shared_close_handle(w).unwrap();
+            close_handle(w).unwrap();
             let a = open_istream(&p).unwrap();
-            let c = shared_next_subpacket(a).unwrap();
+            let c = next_subpacket(a).unwrap();
             let copied = crate::json::voidstar_to_json_string(c, &schema).unwrap();
             shm::shfree(c).unwrap();
-            shared_close_handle(a).unwrap();
+            close_handle(a).unwrap();
             let b = open_istream(&p).unwrap();
             let mut in_place = String::new();
             shared_next_with(b, &mut |data, space| in_place = batch_json(data, space, &schema)).unwrap();
-            shared_close_handle(b).unwrap();
+            close_handle(b).unwrap();
             assert!(copied == want, "level {level}: copied");
             assert!(in_place == want, "level {level}: in place");
         }
@@ -13459,20 +13221,20 @@ mod tests {
         let rows = format!("[{}]", (0..n).map(|i| format!("\"{}\"", "x".repeat(i % 13))).collect::<Vec<_>>().join(","));
         for level in [0u8, 3] {
             let p = dir.join(format!("l{level}.idx")).to_str().unwrap().to_string();
-            let w = shared_open_ostream_with_schema(&p, list).unwrap();
+            let w = open_ostream_with_schema(&p, list).unwrap();
             let v = crate::json::read_json_with_schema(&rows, &schema).unwrap();
-            shared_write_subpacket(w, crate::compression::CompressionLevel::from_u8(level).unwrap(), v).unwrap();
+            write_subpacket(w, crate::compression::CompressionLevel::from_u8(level).unwrap(), v).unwrap();
             shm::shfree(v).unwrap();
-            shared_close_handle(w).unwrap();
+            close_handle(w).unwrap();
             let a = open_istream(&p).unwrap();
-            let c = shared_next_subpacket(a).unwrap();
+            let c = next_subpacket(a).unwrap();
             let copied = crate::json::voidstar_to_json_string(c, &schema).unwrap();
             shm::shfree(c).unwrap();
-            shared_close_handle(a).unwrap();
+            close_handle(a).unwrap();
             let b = open_istream(&p).unwrap();
             let mut in_place = String::new();
             shared_next_with(b, &mut |data, space| in_place = batch_json(data, space, &schema)).unwrap();
-            shared_close_handle(b).unwrap();
+            close_handle(b).unwrap();
             let want = crate::json::voidstar_to_json_string(crate::json::read_json_with_schema(&rows, &schema).unwrap(), &schema).unwrap();
             assert_eq!(copied, want, "level {level}: copied");
             assert_eq!(in_place, want, "level {level}: in place");
@@ -13538,7 +13300,7 @@ mod tests {
         shm::shfree(ptr).unwrap();
 
         // Slice within the file.
-        let ptr = ifile_bracket_slice(handle, Some(2), Some(5), None).unwrap();
+        let ptr = ifile_bracket_slice_with_tail(handle, Some(2), Some(5), None, &[]).unwrap();
         let arr = unsafe { &*(ptr as *const shm_types_crate::Array) };
         assert_eq!(arr.size, 3);
         let data = shm::rel2abs(arr.data).unwrap();
@@ -13615,7 +13377,7 @@ mod tests {
             has: 1, _pad: [0u8; 7], value: v,
         };
         let args = [arg(1), arg(3)];
-        let ptr = shared_ifile_walk(handle, ".(.[];.[])", &args)
+        let ptr = ifile_walk(handle, ".(.[];.[])", &args)
             .expect("group walk failed");
 
         // Result is a Tuple2 (Sint64, Sint64). Voidstar tuple layout
@@ -13653,7 +13415,7 @@ mod tests {
     fn stdio_stale_or_corrupt_claim_is_reclaimed() {
         use std::sync::atomic::Ordering;
         let _shm = crate::own_test_registry();
-        registry_init().unwrap();
+        registry_bootstrap().unwrap();
         let claim = stdio_claim_slot(STDIO_KIND_STDIN).expect("registry attached");
 
         // Corrupt claim: the handle unpacks to an out-of-range slot (60000
@@ -13689,7 +13451,7 @@ mod tests {
     fn stdio_claim_left_open_by_a_pool_dispatch_is_reclaimed() {
         use std::sync::atomic::Ordering;
         let _shm = crate::own_test_registry();
-        registry_init().unwrap();
+        registry_bootstrap().unwrap();
         let claim = stdio_claim_slot(STDIO_KIND_STDIN).expect("registry attached");
         let prev = set_current_call_id(CALL_ID_NO_SWEEP);
 
@@ -13741,7 +13503,7 @@ mod tests {
             shm::shfree(p).unwrap();
             s
         };
-        let r = shared_open_istream(path).unwrap();
+        let r = open_istream(path).unwrap();
         let mut frames = Vec::new();
         while let Some(p) = shared_next_frame(r).unwrap() {
             frames.push(render(p));
@@ -13753,11 +13515,11 @@ mod tests {
 
         let f = open_ifile(path).unwrap();
         let arg = crate::intrinsics::IFileWalkArg::opt;
-        let one = shared_ifile_walk(f, ".[]", &[arg(Some(3))]).unwrap();
+        let one = ifile_walk(f, ".[]", &[arg(Some(3))]).unwrap();
         let elem = parse_schema("s").unwrap();
         assert_eq!(crate::json::voidstar_to_json_string(one, &elem).unwrap(), r#""fghij""#);
         shm::shfree(one).unwrap();
-        let run = shared_ifile_walk(f, ".[:]", &[arg(Some(1)), arg(Some(4)), arg(None)]).unwrap();
+        let run = ifile_walk(f, ".[:]", &[arg(Some(1)), arg(Some(4)), arg(None)]).unwrap();
         assert_eq!(render(run), r#"["de","","fghij"]"#);
         close_handle(f).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
@@ -13818,7 +13580,7 @@ mod tests {
         let list = parse_schema("as").unwrap();
         std::fs::write(path, build_stream_file_from(&list, vec![sub], &[3])).unwrap();
 
-        let r = shared_open_istream(path).unwrap();
+        let r = open_istream(path).unwrap();
         assert!(shared_next_frame(r).is_err(), "@next accepted an overlong string");
         let _ = shared_discard_handle(r);
         assert!(shared_load_stream_file_as_array(path, Some(&list)).is_err(), "@load accepted it");
@@ -13826,11 +13588,11 @@ mod tests {
         let f = open_ifile(path).unwrap();
         let arg = crate::intrinsics::IFileWalkArg::opt;
         for (i, j) in [(0, 3), (2, 3), (1, 3)] {
-            let r = shared_ifile_walk(f, ".[:]", &[arg(Some(i)), arg(Some(j)), arg(None)]);
+            let r = ifile_walk(f, ".[:]", &[arg(Some(i)), arg(Some(j)), arg(None)]);
             assert!(r.is_err(), "slice .[{i}:{j}] accepted an overlong string");
         }
         // Slices that do not reach the bad element are unaffected.
-        let ok = shared_ifile_walk(f, ".[:]", &[arg(Some(0)), arg(Some(2)), arg(None)]).unwrap();
+        let ok = ifile_walk(f, ".[:]", &[arg(Some(0)), arg(Some(2)), arg(None)]).unwrap();
         assert_eq!(crate::json::voidstar_to_json_string(ok, &list).unwrap(), r#"["ab","cd"]"#);
         shm::shfree(ok).unwrap();
         close_handle(f).unwrap();
@@ -13878,11 +13640,6 @@ const CHANNEL_WAIT_SLICE: std::time::Duration = std::time::Duration::from_millis
 const CHANNEL_YIELDS: u32 = 64;
 
 /// The slot a handle names, if it is still that channel.
-/// Whether `handle` names an open channel, whose reads and writes may wait.
-pub fn shared_is_channel(handle: i64) -> bool {
-    matches!(channel_slot(handle), Ok(Some(_)))
-}
-
 fn channel_slot(handle: i64) -> Result<Option<(&'static RegistrySlot, u64)>, MorlocError> {
     use std::sync::atomic::Ordering;
     let (gen_claim, slot_idx) = unpack_handle(handle);
@@ -14148,7 +13905,7 @@ mod channel_tests {
 
     fn write(h: i64, json: &str) -> Result<(), MorlocError> {
         let v = batch(json);
-        let r = shared_write_subpacket(h, crate::compression::CompressionLevel::NONE, v)
+        let r = write_subpacket(h, crate::compression::CompressionLevel::NONE, v)
             .and_then(|()| shared_flush_buffer(h));
         crate::shm::shfree(v).unwrap();
         r
@@ -14176,7 +13933,7 @@ mod channel_tests {
             let refused = write(h, r#"["b"]"#).is_err();
             let first = read(h).unwrap();
             let failed = read(h).err().is_some_and(|e| e.to_string().contains("a put raised"));
-            let _ = shared_close_handle(h);
+            let _ = close_handle(h);
             let _ = shared_settle_channel(h);
             refused && first.as_deref() == Some(r#"["a"]"#) && failed
         }));
@@ -14189,7 +13946,7 @@ mod channel_tests {
             let h = shared_open_channel("as").unwrap();
             write(h, r#"["a"]"#).unwrap();
             write(h, r#"["b"]"#).unwrap();
-            shared_close_handle(h).unwrap();
+            close_handle(h).unwrap();
             let _ = read(h).unwrap();
             shared_settle_channel(h).unwrap();
             let held = crate::shm::held_references();
@@ -14206,7 +13963,7 @@ mod channel_tests {
         let h = shared_open_channel("as").unwrap();
         write(h, r#"["a","bc"]"#).unwrap();
         write(h, r#"["","d"]"#).unwrap();
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
         assert_eq!(read(h).unwrap().as_deref(), Some(r#"["a","bc"]"#));
         assert_eq!(read(h).unwrap().as_deref(), Some(r#"["","d"]"#));
         assert_eq!(read(h).unwrap(), None);
@@ -14260,7 +14017,7 @@ mod channel_tests {
             std::thread::sleep(std::time::Duration::from_millis(150));
             *s2.lock().unwrap() = Some(std::time::Instant::now());
             write(h, r#"["x"]"#).unwrap();
-            shared_close_handle(h).unwrap();
+            close_handle(h).unwrap();
         });
         assert_eq!(read(h).unwrap().as_deref(), Some(r#"["x"]"#));
         let lag = sent.lock().unwrap().unwrap().elapsed();
@@ -14282,7 +14039,7 @@ mod channel_tests {
         let producer = std::thread::spawn(move || {
             write(h, r#"["last"]"#).unwrap();
             p2.store(true, std::sync::atomic::Ordering::SeqCst);
-            shared_close_handle(h).unwrap();
+            close_handle(h).unwrap();
         });
         std::thread::sleep(std::time::Duration::from_millis(50));
         assert!(!produced.load(std::sync::atomic::Ordering::SeqCst));
@@ -14333,17 +14090,17 @@ mod write_behind_tests {
         crate::stream::set_test_write_buffer_bytes(Some(buf_bytes));
         crate::write_behind::set_test_depth(Some(depth));
         let list = parse_schema("as").unwrap();
-        let h = shared_open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
+        let h = open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
         for (i, b) in batches.iter().enumerate() {
             let json = serde_json::to_string(b).unwrap();
             let v = crate::json::read_json_with_schema(&json, &list).unwrap();
-            shared_write_subpacket(h, CompressionLevel::from_u8(level).unwrap(), v).unwrap();
+            write_subpacket(h, CompressionLevel::from_u8(level).unwrap(), v).unwrap();
             shm::shfree(v).unwrap();
             if flush_after.contains(&i) {
                 shared_flush_buffer(h).unwrap();
             }
         }
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
         crate::stream::set_test_write_buffer_bytes(None);
         crate::write_behind::set_test_depth(None);
     }
@@ -14366,15 +14123,15 @@ mod write_behind_tests {
         let path = dir.join("s.idx");
         let list = parse_schema("as").unwrap();
         crate::stream::set_test_write_buffer_bytes(Some(4096));
-        let h = shared_open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
+        let h = open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
         crate::stream::set_test_write_buffer_bytes(Some(1 << 20));
         let words: Vec<String> = (0..2000).map(|i| format!("word-number-{i:08}")).collect();
         let json = serde_json::to_string(&words).unwrap();
         let v = crate::json::read_json_with_schema(&json, &list).unwrap();
-        shared_write_subpacket(h, CompressionLevel::from_u8(0).unwrap(), v).unwrap();
+        write_subpacket(h, CompressionLevel::from_u8(0).unwrap(), v).unwrap();
         shm::shfree(v).unwrap();
         let (claimed, capacity) = claimed_and_capacity(h);
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
         crate::stream::set_test_write_buffer_bytes(None);
         assert!(claimed <= capacity, "the writer claims {claimed} bytes of a {capacity}-byte buffer");
         assert_eq!(read_strs(&path), words);
@@ -14388,10 +14145,10 @@ mod write_behind_tests {
         let copy = path.with_extension("repaired");
         let repaired = morloc_runtime_types::packet::repair_stream(&std::fs::read(path).unwrap()).unwrap();
         std::fs::write(&copy, repaired.bytes).unwrap();
-        let h = shared_open_istream(copy.to_str().unwrap()).unwrap();
+        let h = open_istream(copy.to_str().unwrap()).unwrap();
         let mut out = Vec::new();
         loop {
-            let arr = shared_next_subpacket(h).unwrap();
+            let arr = next_subpacket(h).unwrap();
             let n = unsafe { (*(arr as *const shm_types_crate::Array)).size };
             if n == 0 {
                 shm::shfree(arr).unwrap();
@@ -14401,7 +14158,7 @@ mod write_behind_tests {
             out.extend(serde_json::from_str::<Vec<String>>(&json).unwrap());
             shm::shfree(arr).unwrap();
         }
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
         out
     }
 
@@ -14491,7 +14248,7 @@ mod write_behind_tests {
         let path = dir.join("depth.idx");
         crate::stream::set_test_write_buffer_bytes(Some(4096));
         crate::write_behind::set_test_depth(Some(3));
-        let h = shared_open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
+        let h = open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
         let (_gen, idx) = unpack_handle(h);
         let q = slot_queue(slot_ref(idx).unwrap()).unwrap();
         let before = q.pushed();
@@ -14502,7 +14259,7 @@ mod write_behind_tests {
             assert!(q.outstanding() <= 3, "{} batches outstanding, depth is 3", q.outstanding());
         }
         assert!(q.pushed().wrapping_sub(before) > 10, "the test must queue many buffers");
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
         crate::stream::set_test_write_buffer_bytes(None);
         crate::write_behind::set_test_depth(None);
         assert!(most >= 1);
@@ -14515,7 +14272,7 @@ mod write_behind_tests {
         let _shm = crate::own_test_registry();
         let dir = test_dir("stale_write");
         let path = dir.join("stale.idx");
-        let h = shared_open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
+        let h = open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
         let (gen_claim, idx) = unpack_handle(h);
         let slot = slot_ref(idx).unwrap();
         let q = slot_queue(slot).unwrap();
@@ -14524,14 +14281,14 @@ mod write_behind_tests {
         let count = slot.element_count.get();
         let list = parse_schema("as").unwrap();
         let v = crate::json::read_json_with_schema("[\"a\"]", &list).unwrap();
-        assert!(shared_write_subpacket(stale, CompressionLevel::from_u8(0).unwrap(), v).is_err());
+        assert!(write_subpacket(stale, CompressionLevel::from_u8(0).unwrap(), v).is_err());
         assert!(shared_flush_buffer(stale).is_err());
-        assert!(shared_close_handle(stale).is_err());
+        assert!(close_handle(stale).is_err());
         shm::shfree(v).unwrap();
         assert_eq!(q.pushed(), pushed, "a stale handle queued something");
         assert_eq!(slot.element_count.get(), count, "a stale handle wrote an element");
         assert!(lock_for_write(slot, (gen_claim + 1) & GENERATION_MASK, "stale").is_err());
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
     }
 
     fn fork_writer(h: i64, batches: Vec<Vec<String>>) -> libc::pid_t {
@@ -14564,11 +14321,11 @@ mod write_behind_tests {
         let dir = test_dir("child_exit");
         let path = dir.join("child.idx");
         crate::stream::set_test_write_buffer_bytes(Some(4096));
-        let h = shared_open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
+        let h = open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
         let batches = odd_batches(9, 23, 'c');
         let st = reap(fork_writer(h, batches.clone()));
         assert!(libc::WIFEXITED(st) && libc::WEXITSTATUS(st) == 0, "writer status {st}");
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
         crate::stream::set_test_write_buffer_bytes(None);
         assert_eq!(read_strs(&path), batches.concat());
     }
@@ -14580,7 +14337,7 @@ mod write_behind_tests {
         let dir = test_dir("two_writers");
         let path = dir.join("two.idx");
         crate::stream::set_test_write_buffer_bytes(Some(4096));
-        let h = shared_open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
+        let h = open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
         let tagged = |tag: char| -> Vec<Vec<String>> {
             (0..30).map(|w| (0..17).map(|i| format!("{tag}{w}:{i}")).collect()).collect()
         };
@@ -14589,7 +14346,7 @@ mod write_behind_tests {
         let (sa, sb) = (reap(a), reap(b));
         assert!(libc::WIFEXITED(sa) && libc::WEXITSTATUS(sa) == 0);
         assert!(libc::WIFEXITED(sb) && libc::WEXITSTATUS(sb) == 0);
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
         crate::stream::set_test_write_buffer_bytes(None);
         let got = read_strs(&path);
         assert_eq!(got.len(), 2 * 30 * 17);
@@ -14613,7 +14370,7 @@ mod write_behind_tests {
         let _shm = crate::own_test_registry();
         let dir = test_dir("killed_inside");
         let path = dir.join("killed.idx");
-        let h = shared_open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
+        let h = open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
         let first = vec!["kept".to_string()];
         write_one(h, &first, 0);
         shared_flush_buffer(h).unwrap();
@@ -14625,7 +14382,7 @@ mod write_behind_tests {
             unsafe { libc::_exit(0) };
         }
         reap(pid);
-        let closed = shared_close_handle(h);
+        let closed = close_handle(h);
         assert!(closed.is_err(), "closing a stream a writer died inside succeeded");
         let (mp, sz) = mmap_file_readonly(path.to_str().unwrap()).unwrap();
         let footer = try_read_footer(mp, sz);
@@ -14641,7 +14398,7 @@ mod write_behind_tests {
         let _shm = crate::own_test_registry();
         let dir = test_dir("poisoned_reclaim");
         let path = dir.join("poisoned.idx");
-        let h = shared_open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
+        let h = open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
         write_one(h, &["held".to_string()], 0);
         let slot = slot_ref(unpack_handle(h).1).unwrap();
         let blocks: Vec<AbsPtr> = [slot.file_path.get(), slot.schema_str.get(), slot.write_buffer.get()]
@@ -14655,7 +14412,7 @@ mod write_behind_tests {
             let _g = SlotGuard::lock_any(slot).unwrap();
             slot.poisoned.set(1);
         }
-        let e = shared_close_handle(h).expect_err("a poisoned stream closed cleanly");
+        let e = close_handle(h).expect_err("a poisoned stream closed cleanly");
         assert!(format!("{e:?}").contains("died"), "unexpected error: {e:?}");
         assert_eq!(counts(), before, "reclaiming a poisoned slot freed one of its blocks");
         blocks.into_iter().for_each(free_uncounted);
@@ -14667,7 +14424,7 @@ mod write_behind_tests {
         let _shm = crate::own_test_registry();
         let dir = test_dir("died_mid_swap");
         let path = dir.join("mid_swap.idx");
-        let h = shared_open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
+        let h = open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
         let first = vec!["kept".to_string(), "also kept".to_string()];
         write_one(h, &first, 0);
         let slot = slot_ref(unpack_handle(h).1).unwrap();
@@ -14682,7 +14439,7 @@ mod write_behind_tests {
         let st = reap(pid);
         assert!(libc::WIFEXITED(st) && libc::WEXITSTATUS(st) == EXIT_BEFORE_INSTALL_STATUS, "the writer did not die between the push and the install: {st}");
         assert_eq!(slot.write_buffer.get(), shm::abs2rel(block).unwrap(), "the slot no longer names the queued buffer");
-        let e = shared_close_handle(h).expect_err("a stream a writer died inside closed cleanly");
+        let e = close_handle(h).expect_err("a stream a writer died inside closed cleanly");
         assert!(format!("{e:?}").contains("died"), "unexpected error: {e:?}");
         let spares = slot_queue(slot).unwrap().spares_held();
         assert_eq!(
@@ -14702,18 +14459,18 @@ mod write_behind_tests {
         let dir = test_dir("reopen");
         let path = dir.join("reopen.idx");
         let p = path.to_str().unwrap();
-        let h = shared_open_ostream_with_schema(p, "as").unwrap();
+        let h = open_ostream_with_schema(p, "as").unwrap();
         write_one(h, &["x".to_string()], 0);
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
         let list = parse_schema("as").unwrap();
         let v = crate::json::read_json_with_schema("[\"late\"]", &list).unwrap();
-        assert!(shared_write_subpacket(h, CompressionLevel::from_u8(0).unwrap(), v).is_err());
+        assert!(write_subpacket(h, CompressionLevel::from_u8(0).unwrap(), v).is_err());
         shm::shfree(v).unwrap();
         let began = std::time::Instant::now();
-        let again = shared_append_to_path(p, "as").unwrap();
+        let again = append_to_path(p, "as").unwrap();
         assert!(began.elapsed() < std::time::Duration::from_millis(500));
         write_one(again, &["y".to_string()], 0);
-        shared_close_handle(again).unwrap();
+        close_handle(again).unwrap();
         assert_eq!(read_strs(&path), vec!["x".to_string(), "y".to_string()]);
     }
 
@@ -14723,12 +14480,12 @@ mod write_behind_tests {
         let _shm = crate::own_test_registry();
         let dir = test_dir("flush_visible");
         let path = dir.join("flush.idx");
-        let h = shared_open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
+        let h = open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
         let batch: Vec<String> = (0..5).map(|i| format!("f{i}")).collect();
         write_one(h, &batch, 3);
         shared_flush_buffer(h).unwrap();
         assert_eq!(read_strs(&path), batch);
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
     }
 
     static SINK: Mutex<Vec<(i64, Vec<u8>, Vec<usize>)>> = Mutex::new(Vec::new());
@@ -14755,12 +14512,12 @@ mod write_behind_tests {
         let batch: Vec<String> = (0..400).map(|i| format!("{i}:{}", "s".repeat(20))).collect();
         write_one(h, &batch, 0);
         let after_write = mine();
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
         let after_close = mine();
         crate::stream::set_test_write_buffer_bytes(None);
         assert!(after_close >= after_write + 1, "the close returned before its footer reached the nexus");
         assert!(after_close >= 3, "the batches that filled buffers did not reach the nexus");
-        assert!(open_stdio(MLC_KIND_OSTREAM, STDIO_KIND_STDOUT, "as").map(shared_close_handle).is_ok(), "the stdout claim was not released");
+        assert!(open_stdio(MLC_KIND_OSTREAM, STDIO_KIND_STDOUT, "as").map(close_handle).is_ok(), "the stdout claim was not released");
     }
 
     // SLOT-16: a sub-packet reaches the sink as its header block, payload
@@ -14774,16 +14531,16 @@ mod write_behind_tests {
         let h = open_stdio(MLC_KIND_OSTREAM, STDIO_KIND_STDOUT, "as").unwrap();
         let batch: Vec<String> = (0..300).map(|i| format!("{i}:{}", "p".repeat(i % 37))).collect();
         write_one(h, &batch, 0);
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
         crate::stream::set_test_write_buffer_bytes(None);
         let mine: Vec<(Vec<u8>, Vec<usize>)> =
             SINK.lock().unwrap()[seen..].iter().filter(|(x, ..)| *x == h).map(|(_, b, p)| (b.clone(), p.clone())).collect();
         let dir = test_dir("stdout_parts");
         let path = dir.join("same.idx");
         crate::stream::set_test_write_buffer_bytes(Some(4096));
-        let f = shared_open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
+        let f = open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
         write_one(f, &batch, 0);
-        shared_close_handle(f).unwrap();
+        close_handle(f).unwrap();
         crate::stream::set_test_write_buffer_bytes(None);
         let on_disk = subpackets(&path);
         let _ = std::fs::remove_dir_all(&dir);
@@ -14821,7 +14578,7 @@ mod write_behind_tests {
             unsafe { libc::_exit(0) };
         }
         reap_child(pid);
-        let e = shared_close_handle(h).expect_err("the stream outlived a child's failed put").to_string();
+        let e = close_handle(h).expect_err("the stream outlived a child's failed put").to_string();
         assert!(e.contains("a put raised"), "{e}");
     }
 
@@ -14863,7 +14620,7 @@ mod write_behind_tests {
         }
         reap_child(pid);
         write_one(h, &["3".to_string()], 0);
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
         assert_eq!(stdout_elements(h, seen), vec!["1", "5", "3"]);
     }
 
@@ -14880,7 +14637,7 @@ mod write_behind_tests {
             unsafe { libc::_exit(0) };
         }
         reap_child(pid);
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
         assert_eq!(stdout_elements(h, seen), vec!["5"]);
     }
 
@@ -14893,12 +14650,12 @@ mod write_behind_tests {
         let h = open_stdio(MLC_KIND_OSTREAM, STDIO_KIND_STDOUT, "as").unwrap();
         let pid = unsafe { libc::fork() };
         if pid == 0 {
-            let refused = shared_close_handle(h).is_err();
+            let refused = close_handle(h).is_err();
             unsafe { libc::_exit(if refused { 0 } else { 1 }) };
         }
         reap_child(pid);
         write_one(h, &["3".to_string()], 0);
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
         assert_eq!(stdout_elements(h, seen), vec!["3"]);
     }
     #[test]
@@ -14928,7 +14685,7 @@ mod write_behind_tests {
                     s.spawn(move || for b in 0..25 { write_one(h, &batch(t, b), 0) });
                 }
             });
-            shared_close_handle(h).unwrap();
+            close_handle(h).unwrap();
             let mut got: Vec<String> = Vec::new();
             for (x, bytes, _) in SINK.lock().unwrap()[seen..].iter() {
                 let header = morloc_runtime_types::packet::PacketHeader::from_bytes(bytes[..32].try_into().unwrap()).unwrap();
@@ -15011,7 +14768,7 @@ mod write_behind_tests {
             let open = |kind| open_stdio_in(MLC_KIND_OSTREAM, kind, "as", StdoutMode::Refused);
             let first = open(STDIO_KIND_STDOUT).err();
             let second = open(STDIO_KIND_STDOUT).err();
-            let stderr = open(STDIO_KIND_STDERR).map(shared_close_handle);
+            let stderr = open(STDIO_KIND_STDERR).map(close_handle);
             let refused = |e: &Option<MorlocError>| e.as_ref().is_some_and(|e| e.to_string().contains("not available"));
             let ok = refused(&first)
                 && refused(&second)
@@ -15030,7 +14787,7 @@ mod write_behind_tests {
         let _shm = crate::own_test_registry();
         let dir = test_dir("stopped");
         let path = dir.join("stopped.idx");
-        let h = shared_open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
+        let h = open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
         let first = vec!["queued".to_string()];
         write_one(h, &first, 0);
         shared_flush_buffer(h).unwrap();
@@ -15054,7 +14811,7 @@ mod write_behind_tests {
         let mut fastest = std::time::Duration::MAX;
         for i in 0..5 {
             let path = dir.join(format!("{i}.idx"));
-            let h = shared_open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
+            let h = open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
             let (gen, idx) = unpack_handle(h);
             let slot = slot_ref(idx).unwrap();
             let (q, seq) = {
@@ -15085,7 +14842,7 @@ mod write_behind_tests {
             let path = dir.join(format!("{i}.idx"));
             let (tx, rx) = std::sync::mpsc::channel();
             *crate::custody::PAUSE_BEFORE_SLEEP.lock().unwrap() = Some((pause, tx));
-            let h = shared_open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
+            let h = open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
             let (gen, idx) = unpack_handle(h);
             rx.recv_timeout(std::time::Duration::from_secs(5)).expect("the writer never went to sleep");
             let began = std::time::Instant::now();
@@ -15110,7 +14867,7 @@ mod write_behind_tests {
         let dir = test_dir("stop_after_closer_died");
         for i in 0..100 {
             let path = dir.join(format!("{i}.idx"));
-            let h = shared_open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
+            let h = open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
             let (gen, idx) = unpack_handle(h);
             let slot = slot_ref(idx).unwrap();
             let (q, seq) = {
@@ -15149,20 +14906,20 @@ mod write_behind_tests {
         let dir = test_dir("queue_bytes");
         let depth_of = |h: i64| slot_queue(slot_ref(unpack_handle(h).1).unwrap()).unwrap().depth();
         let hs: Vec<i64> = (0..8)
-            .map(|i| shared_open_ostream_with_schema(dir.join(format!("{i}.idx")).to_str().unwrap(), "ai4").unwrap())
+            .map(|i| open_ostream_with_schema(dir.join(format!("{i}.idx")).to_str().unwrap(), "ai4").unwrap())
             .collect();
         assert!(hs.iter().all(|&h| depth_of(h) == 1), "eight streams sharing four batches each hold more than one");
         let schema = parse_schema("ai4").unwrap();
         let batch = format!("[{}]", (0..20_000).map(|i| i.to_string()).collect::<Vec<_>>().join(","));
         for _ in 0..6 {
             let v = crate::json::read_json_with_schema(&batch, &schema).unwrap();
-            shared_write_subpacket(hs[0], CompressionLevel::from_u8(3).unwrap(), v).unwrap();
+            write_subpacket(hs[0], CompressionLevel::from_u8(3).unwrap(), v).unwrap();
             shm::shfree(v).unwrap();
         }
         let q0 = slot_queue(slot_ref(unpack_handle(hs[0]).1).unwrap()).unwrap();
         assert!(q0.spares_held() <= 1, "{} spares behind a stream of depth 1", q0.spares_held());
         for &h in &hs[2..] {
-            shared_close_handle(h).unwrap();
+            close_handle(h).unwrap();
         }
         let began = std::time::Instant::now();
         while depth_of(hs[0]) != 2 && began.elapsed() < std::time::Duration::from_secs(10) {
@@ -15170,7 +14927,7 @@ mod write_behind_tests {
         }
         assert_eq!(depth_of(hs[0]), 2, "the two streams left did not take the others' share");
         for &h in &hs[..2] {
-            shared_close_handle(h).unwrap();
+            close_handle(h).unwrap();
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -15200,19 +14957,19 @@ mod write_behind_tests {
             let mut hist = [0usize; 64];
             let base = crate::shm::live_block_stats(&mut hist).1;
             let hs: Vec<i64> = (0..N)
-                .map(|i| shared_open_ostream_with_schema(dir.join(format!("{limit}-{i}.idx")).to_str().unwrap(), "ai4").unwrap())
+                .map(|i| open_ostream_with_schema(dir.join(format!("{limit}-{i}.idx")).to_str().unwrap(), "ai4").unwrap())
                 .collect();
             let mut peak = 0;
             for _ in 0..6 {
                 for &h in &hs {
                     let v = crate::json::read_json_with_schema(&batch, &schema).unwrap();
-                    shared_write_subpacket(h, CompressionLevel::from_u8(3).unwrap(), v).unwrap();
+                    write_subpacket(h, CompressionLevel::from_u8(3).unwrap(), v).unwrap();
                     shm::shfree(v).unwrap();
                     peak = peak.max(crate::shm::live_block_stats(&mut hist).1.saturating_sub(base));
                 }
             }
             for h in hs {
-                shared_close_handle(h).unwrap();
+                close_handle(h).unwrap();
             }
             peak
         };
@@ -15245,7 +15002,7 @@ mod write_behind_tests {
         let then = format!("[{ints},{}]", vec!["1180591620717411303424"; 60000].join(","));
         let sizes_of = |name: &str, full_block: bool| {
             let path = dir.join(name);
-            let h = shared_open_ostream_with_schema(path.to_str().unwrap(), "aj").unwrap();
+            let h = open_ostream_with_schema(path.to_str().unwrap(), "aj").unwrap();
             if full_block {
                 let slot = slot_ref(unpack_handle(h).1).unwrap();
                 let guard = SlotGuard::lock(slot).unwrap();
@@ -15256,17 +15013,17 @@ mod write_behind_tests {
             }
             for json in [&first, &then] {
                 let v = crate::json::read_json_with_schema(json, &schema).unwrap();
-                shared_write_subpacket(h, CompressionLevel::from_u8(0).unwrap(), v).unwrap();
+                write_subpacket(h, CompressionLevel::from_u8(0).unwrap(), v).unwrap();
                 shm::shfree(v).unwrap();
             }
-            shared_close_handle(h).unwrap();
-            let r = shared_open_istream(path.to_str().unwrap()).unwrap();
+            close_handle(h).unwrap();
+            let r = open_istream(path.to_str().unwrap()).unwrap();
             let mut sizes = Vec::new();
             while let Some(frame) = shared_next_frame(r).unwrap() {
                 sizes.push(unsafe { (*(frame as *const shm_types_crate::Array)).size });
                 shm::shfree(frame).unwrap();
             }
-            let _ = shared_close_handle(r);
+            let _ = close_handle(r);
             sizes
         };
         let small = sizes_of("small.idx", false);
@@ -15285,27 +15042,27 @@ mod write_behind_tests {
         crate::stream::set_test_write_buffer_bytes(Some(LIMIT));
         let dir = test_dir("growing");
         let path = dir.join("grow.idx");
-        let h = shared_open_ostream_with_schema(path.to_str().unwrap(), "ai4").unwrap();
+        let h = open_ostream_with_schema(path.to_str().unwrap(), "ai4").unwrap();
         let (_, idx) = unpack_handle(h);
         let slot = slot_ref(idx).unwrap();
         let first = unsafe { crate::shm::shm_block_size(crate::shm::rel2abs(slot.write_buffer.get()).unwrap()) }.unwrap();
         let n = 300_000i64;
         let json = format!("[{}]", (0..n).map(|i| i.to_string()).collect::<Vec<_>>().join(","));
         let v = crate::json::read_json_with_schema(&json, &parse_schema("ai4").unwrap()).unwrap();
-        shared_write_subpacket(h, CompressionLevel::from_u8(0).unwrap(), v).unwrap();
+        write_subpacket(h, CompressionLevel::from_u8(0).unwrap(), v).unwrap();
         shm::shfree(v).unwrap();
         let block = unsafe { crate::shm::shm_block_size(crate::shm::rel2abs(slot.write_buffer.get()).unwrap()) }.unwrap();
         let records_end = 16 + slot.write_buffer_index_count.get() as usize * 4;
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
         crate::stream::set_test_write_buffer_bytes(None);
         assert!(records_end <= block, "the records ({records_end} bytes) run past their {block}-byte block");
-        let r = shared_open_istream(path.to_str().unwrap()).unwrap();
+        let r = open_istream(path.to_str().unwrap()).unwrap();
         let mut sizes = Vec::new();
         while let Some(frame) = shared_next_frame(r).unwrap() {
             sizes.push(unsafe { (*(frame as *const shm_types_crate::Array)).size });
             shm::shfree(frame).unwrap();
         }
-        let _ = shared_close_handle(r);
+        let _ = close_handle(r);
         assert!(first < LIMIT, "the first buffer took the whole {LIMIT} bytes");
         assert_eq!(sizes.iter().sum::<usize>(), n as usize);
         assert_eq!(sizes[0], full_index_cap(LIMIT, 4) as usize, "the first sub-packet was not cut at the configured size");
@@ -15317,13 +15074,13 @@ mod write_behind_tests {
         let _shm = crate::own_test_registry();
         let dir = test_dir("fork_teardown");
         let path = dir.join("hosted.idx");
-        let h = shared_open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
+        let h = open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
         let ok = crate::fork_policy::exits_cleanly_in_a_forked_child(|| {
             registry_teardown();
             true
         });
         assert!(ok, "a child shutting down with its parent's writer did not exit cleanly");
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
     }
 
     // SLOT-19: the end-of-call sweep closes the call's open streams without
@@ -15334,7 +15091,7 @@ mod write_behind_tests {
         let dir = test_dir("call_sweep");
         let path = dir.join("swept.idx");
         let prev = set_current_call_id(4242);
-        let h = shared_open_ostream_with_schema(path.to_str().unwrap(), "as");
+        let h = open_ostream_with_schema(path.to_str().unwrap(), "as");
         set_current_call_id(prev);
         let h = h.unwrap();
         let first = vec!["kept".to_string()];
@@ -15359,11 +15116,11 @@ mod write_behind_tests {
         let _shm = crate::own_test_registry();
         let dir = test_dir("after_stop");
         let path = dir.join("after_stop.idx");
-        let h = shared_open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
+        let h = open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
         let (gen, idx) = unpack_handle(h);
         crate::custody::host_stop(idx, crate::custody::STATUS_DISCARD as u8);
         let began = std::time::Instant::now();
-        let _ = shared_close_handle(h);
+        let _ = close_handle(h);
         assert!(began.elapsed() < std::time::Duration::from_secs(2), "a close waited on a stopped writer");
         assert!(!slot_generation_is(slot_ref(idx).unwrap(), gen), "the slot was not released");
     }
@@ -15375,7 +15132,7 @@ mod write_behind_tests {
         let _shm = crate::own_test_registry();
         let dir = test_dir("released_under");
         let path = dir.join("released.idx");
-        let h = shared_open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
+        let h = open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
         let (gen, idx) = unpack_handle(h);
         let slot = slot_ref(idx).unwrap();
         let q = slot_queue(slot).unwrap();
@@ -15394,7 +15151,7 @@ mod write_behind_tests {
         let _shm = crate::own_test_registry();
         let dir = test_dir("discard");
         let path = dir.join("discard.idx");
-        let h = shared_open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
+        let h = open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
         let first = vec!["queued".to_string()];
         write_one(h, &first, 0);
         shared_flush_buffer(h).unwrap();
@@ -15410,7 +15167,7 @@ mod write_behind_tests {
     fn write_one(h: i64, batch: &[String], level: u8) {
         let list = parse_schema("as").unwrap();
         let v = crate::json::read_json_with_schema(&serde_json::to_string(batch).unwrap(), &list).unwrap();
-        shared_write_subpacket(h, CompressionLevel::from_u8(level).unwrap(), v).unwrap();
+        write_subpacket(h, CompressionLevel::from_u8(level).unwrap(), v).unwrap();
         shm::shfree(v).unwrap();
     }
 
@@ -15423,7 +15180,7 @@ mod write_behind_tests {
         let dir = test_dir("staged");
         let path = dir.join("staged.idx");
         crate::write_behind::set_test_depth(Some(8));
-        let h = shared_open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
+        let h = open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
         let (_gen, idx) = unpack_handle(h);
         let slot = slot_ref(idx).unwrap();
         slot.staged.set(1);
@@ -15438,7 +15195,7 @@ mod write_behind_tests {
         want.extend(big.iter().cloned());
         write_one(h, &small[3], 3);
         want.extend(small[3].iter().cloned());
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
         crate::write_behind::set_test_depth(None);
         assert_eq!(read_strs(&path), want);
     }
@@ -15455,9 +15212,6 @@ mod write_behind_tests {
         write_strs(&path, &batches, 3, 4096, 8, &[]);
         assert_eq!(read_strs(&path), batches.concat());
     }
-}
-
-mod c_abi {
 }
 
 #[cfg(test)]

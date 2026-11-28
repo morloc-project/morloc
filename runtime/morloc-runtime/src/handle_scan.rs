@@ -298,7 +298,7 @@ pub(crate) fn holds_stream_fields(schema: &Schema) -> bool {
 }
 
 fn resolve_path(handle: i64) -> Result<String, MorlocError> {
-    let path = crate::stream::shared_handle_path(handle).map_err(|e| match e {
+    let path = crate::stream::handle_path(handle).map_err(|e| match e {
         MorlocError::Other(m) if m == crate::stream::CHANNEL_HAS_NO_PATH => MorlocError::Other(m),
         e => MorlocError::Other(format!("handle_scan: rewrite handle: {e}")),
     })?;
@@ -323,7 +323,7 @@ fn resolve_path(handle: i64) -> Result<String, MorlocError> {
 /// Path suballocs are 8-byte aligned to keep the buffer's u64 fields
 /// naturally aligned when downstream code reads the payload back.
 ///
-/// The path lookup uses `crate::stream::shared_handle_path`, which is a
+/// The path lookup uses `crate::stream::handle_path`, which is a
 /// versioned-pointer read into the SHM registry -- cheap on the hot
 /// path.
 pub fn rewrite_handles_to_paths(
@@ -685,8 +685,8 @@ mod tests {
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join("values.idx");
         let elem = morloc_runtime_types::schema::schema_to_string(&parse_schema("aj").unwrap());
-        let out = crate::stream::shared_open_ostream_with_schema(path.to_str().unwrap(), &elem).unwrap();
-        crate::stream::shared_close_handle(out).unwrap();
+        let out = crate::stream::open_ostream_with_schema(path.to_str().unwrap(), &elem).unwrap();
+        crate::stream::close_handle(out).unwrap();
         let handle = crate::stream::open_ifile(path.to_str().unwrap()).unwrap();
         let schema = parse_schema("F2aj").unwrap();
         let block = crate::shm::shcalloc(1, sh::STREAM_HANDLE_FIELD_SIZE).unwrap();
@@ -703,8 +703,8 @@ mod tests {
             crate::cschema::CSchema::free(cs);
         }
         crate::shm::shfree(block).unwrap();
-        let expected = crate::stream::shared_handle_path(handle).unwrap();
-        crate::stream::shared_close_handle(handle).unwrap();
+        let expected = crate::stream::handle_path(handle).unwrap();
+        crate::stream::close_handle(handle).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         let out = got.expect("no reference packet was built").expect("rewrite failed");
         let hdr = morloc_runtime_types::packet::PacketHeader::from_bytes(&out[..32].try_into().unwrap()).unwrap();

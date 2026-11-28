@@ -1,19 +1,12 @@
 #[cfg(not(panic = "unwind"))]
 compile_error!("morloc needs panic = \"unwind\" (model/runtime/panic.md PANIC-8)");
-// Modules that come entirely (error, hash, schema, cschema) or
-// partially (packet, null_check) from morloc-runtime-types live as
-// thin re-export shims in this crate so existing `crate::error::*`,
-// `crate::schema::*`, etc. call sites inside libmorloc.so continue to
-// compile unchanged. The canonical type definitions live in the types
-// crate so nexus and libmorloc.so share them via the rlib without
-// duplicating any state.
-pub mod error;
-pub mod schema;
-pub mod recur;
-pub mod walk;
-pub mod compare;
+pub(crate) mod error;
+pub use morloc_runtime_types::{cschema, schema};
+pub(crate) mod recur;
+pub(crate) mod walk;
+pub(crate) mod compare;
 #[cfg(test)]
-pub mod deep_tests;
+pub(crate) mod deep_tests;
 #[cfg(test)]
 mod arena_ref_tests;
 #[cfg(test)]
@@ -28,11 +21,10 @@ mod layout_props;
 mod leaf_props;
 #[cfg(test)]
 mod pins;
-pub mod packet;
+pub(crate) mod packet;
 pub mod shm;
 pub mod shm_companion;
 pub mod shm_stats;
-pub mod hash;
 // Re-export the daemon_socket and shm_types modules from the types
 // crate at the same path so existing C-ABI signatures referencing
 // `crate::shm` constants keep working; daemon_socket gives daemon_ffi
@@ -40,33 +32,31 @@ pub mod hash;
 pub use morloc_runtime_types::shm_types;
 pub use morloc_runtime_types::daemon_socket;
 pub use morloc_runtime_types::compression;
-pub mod ipc;
-pub mod json;
+pub(crate) mod json;
 // FFI modules export #[no_mangle] extern "C" symbols that constitute
 // libmorloc.so's public surface. The nexus reaches these via DT_NEEDED;
 // it does not link this crate as an rlib (see Cargo.toml's crate-type
 // comment for why).
-pub mod cschema;
 pub mod ffi;
 pub mod utility;
 pub mod cache;
 pub mod fork_side;
 pub mod fold;
 pub mod intrinsics;
-pub mod voidstar;
+pub(crate) mod voidstar;
 pub mod origin;
 pub mod json_ffi;
 pub mod packet_ffi;
 pub mod ipc_ffi;
-pub mod http_ffi;
+pub(crate) mod http_ffi;
 pub mod slurm_ffi;
-pub mod slurm_bridge;
+pub(crate) mod slurm_bridge;
 pub mod manifest_ffi;
 mod c_abi_layout;
 mod c_abi_prototypes;
 pub mod eval_arena;
 pub mod eval_ffi;
-pub mod stream;
+pub(crate) mod stream;
 mod leaf_copy;
 mod stream_walk;
 mod stream_format;
@@ -77,7 +67,7 @@ pub mod arrow_shm;
 pub mod lease;
 pub mod arrow_ffi;
 pub mod arrow_ipc_reader;
-pub mod delimited;
+pub(crate) mod delimited;
 pub mod pool_ffi;
 pub mod par_pool;
 pub mod cpus;

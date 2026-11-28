@@ -14,9 +14,9 @@ use crate::json::read_json_with_schema;
 use crate::shm;
 use crate::shm_types::AbsPtr;
 use crate::stream::{
-    shared_close_handle, shared_discard_handle, shared_ifile_walk,
-    shared_load_stream_file_as_array, shared_next_frame, shared_open_ifile,
-    shared_open_istream, shared_open_ostream_with_schema, shared_write_subpacket,
+    close_handle, shared_discard_handle, ifile_walk,
+    shared_load_stream_file_as_array, shared_next_frame, open_ifile,
+    open_istream, open_ostream_with_schema, write_subpacket,
 };
 use morloc_runtime_types::schema::parse_schema;
 use std::time::Instant;
@@ -69,13 +69,13 @@ fn bench_case(case: &str, list_schema_str: &str, value: AbsPtr, n: usize, dir: &
 
     report(case, "write", time(|| {
         let _ = std::fs::remove_file(path);
-        let h = shared_open_ostream_with_schema(path, list_schema_str).unwrap();
-        shared_write_subpacket(h, crate::compression::CompressionLevel::NONE, value).unwrap();
-        shared_close_handle(h).unwrap();
+        let h = open_ostream_with_schema(path, list_schema_str).unwrap();
+        write_subpacket(h, crate::compression::CompressionLevel::NONE, value).unwrap();
+        close_handle(h).unwrap();
     }));
 
     report(case, "@next", time(|| {
-        let h = shared_open_istream(path).unwrap();
+        let h = open_istream(path).unwrap();
         while let Some(p) = shared_next_frame(h).unwrap() {
             shm::shfree(p).unwrap();
         }
@@ -87,15 +87,15 @@ fn bench_case(case: &str, list_schema_str: &str, value: AbsPtr, n: usize, dir: &
         shm::shfree(p).unwrap();
     }));
 
-    let f = shared_open_ifile(path).unwrap();
+    let f = open_ifile(path).unwrap();
     let (i, j) = (n as i64 / 4, 3 * n as i64 / 4);
     report(case, "slice", time(|| {
         let args = [IFileWalkArg::opt(Some(i)), IFileWalkArg::opt(Some(j)), IFileWalkArg::opt(None)];
-        let p = shared_ifile_walk(f, ".[:]", &args).unwrap();
+        let p = ifile_walk(f, ".[:]", &args).unwrap();
         shm::shfree(p).unwrap();
     }));
     report(case, "index", time(|| {
-        let p = shared_ifile_walk(f, ".[]", &[IFileWalkArg::opt(Some(n as i64 / 2))]).unwrap();
+        let p = ifile_walk(f, ".[]", &[IFileWalkArg::opt(Some(n as i64 / 2))]).unwrap();
         shm::shfree(p).unwrap();
     }));
     shared_discard_handle(f).unwrap();
@@ -183,7 +183,7 @@ fn layout_bench() {
             for p in frames.drain(..) {
                 shm::shfree(p).unwrap();
             }
-            let h = shared_open_istream(&src).unwrap();
+            let h = open_istream(&src).unwrap();
             while let Some(p) = shared_next_frame(h).unwrap() {
                 frames.push(p);
             }
@@ -193,11 +193,11 @@ fn layout_bench() {
         let out = out.to_str().unwrap();
         report("stream-file", "write", time(|| {
             let _ = std::fs::remove_file(out);
-            let h = shared_open_ostream_with_schema(out, &schema).unwrap();
+            let h = open_ostream_with_schema(out, &schema).unwrap();
             for &p in &frames {
-                shared_write_subpacket(h, crate::compression::CompressionLevel::NONE, p).unwrap();
+                write_subpacket(h, crate::compression::CompressionLevel::NONE, p).unwrap();
             }
-            shared_close_handle(h).unwrap();
+            close_handle(h).unwrap();
         }));
         for p in frames {
             shm::shfree(p).unwrap();

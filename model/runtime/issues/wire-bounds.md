@@ -36,10 +36,6 @@ morloc-runtime-types/src/packet.rs, FFI = morloc-runtime/src/packet_ffi.rs.
   one), morloc-runtime-types compression.rs:965, cache.rs:1069,
   intrinsics.rs:171, stream_format.rs:894. `meta_len_u32` is crate-private to
   morloc-runtime-types.
-- [read 2026-11-04] ipc.rs `read_packet` skips `offset - 32` bytes of
-  metadata (offset is the metadata length: offset 0 underflows, offset 64
-  leaves 32 metadata bytes as payload) and `send_and_receive` skips none;
-  both allocate `length` before any byte. Public API, no internal callers.
 - [read 2026-11-04] The FILE-packet writers (`make_data_indirection_packet`,
   `make_program_file_packet`, `make_table_file_packet`) accept a path of
   any length; every reader refuses one past 4096 bytes, so the refusal

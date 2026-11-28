@@ -20,8 +20,8 @@ use crate::shm::AbsPtr;
 use crate::stream::*;
 
 /// Parsed form of a stream/data packet file ready to populate a
-/// `ProcessLocalSlot` + SHM `RegistrySlot`. Shared by `shared_open_ifile`
-/// and `shared_open_istream` since the on-disk format is identical for
+/// `ProcessLocalSlot` + SHM `RegistrySlot`. Shared by `open_ifile`
+/// and `open_istream` since the on-disk format is identical for
 /// both kinds; only post-open access semantics differ.
 pub(crate) struct ParsedStreamFile {
     pub(crate) schema_str: String,

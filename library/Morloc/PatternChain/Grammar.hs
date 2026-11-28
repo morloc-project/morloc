@@ -47,7 +47,7 @@ are encoded as @Nothing@ in the args list (@has@ byte == 0), not by
 omitting placeholders in the string.
 
 The bracket / group syntax matches what the runtime pattern walker
-(@shared_ifile_walk@ in @morloc-runtime/src/stream.rs@) already accepts.
+(@ifile_walk@ in @morloc-runtime/src/stream.rs@) already accepts.
 Aligning with the runtime lets the class-based dispatch feed the same
 walker without a runtime parser rewrite.
 -}

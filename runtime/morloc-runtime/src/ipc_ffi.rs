@@ -1307,7 +1307,8 @@ unsafe fn connect_to(socket_path: *const c_char) -> Result<(i32, bool), ConnectF
 }
 
 /// Send `packet` on `fd`, asking the callee to keep the connection when
-/// `keep`. The header goes from a copy, since the packet is the caller's.
+/// `keep`.
+// NET-7: the header goes from a copy, since the packet may be the language's own value.
 unsafe fn send_request(fd: i32, packet: *const u8, size: usize, keep: bool) -> Result<(), SendFail> {
     use morloc_runtime_types::packet::{MODE_KEEP, PKT_HEADER_SIZE, PKT_MODE_OFF};
     if !keep || size < PKT_HEADER_SIZE {
@@ -1703,7 +1704,7 @@ unsafe fn send_reply_packet(
         return 0;
     }
 
-    if !send_with_keep_bit(client_fd, packet, size, keep) {
+    if send_request(client_fd, packet, size, keep).is_err() {
         // Nobody received the packet, so nobody will release the reference
         // taken for its recipient.
         crate::packet_ffi::revoke_packet_reference(packet);
@@ -1714,23 +1715,6 @@ unsafe fn send_reply_packet(
     }
 
     size
-}
-
-// NET-7: the header goes from a copy, since the packet may be the language's own value.
-unsafe fn send_with_keep_bit(fd: i32, packet: *const u8, size: usize, keep: bool) -> bool {
-    use morloc_runtime_types::packet::{MODE_KEEP, PKT_HEADER_SIZE, PKT_MODE_OFF};
-    if !keep || size < PKT_HEADER_SIZE {
-        return send_all(fd, packet, size);
-    }
-    let mut header = [0u8; PKT_HEADER_SIZE];
-    ptr::copy_nonoverlapping(packet, header.as_mut_ptr(), PKT_HEADER_SIZE);
-    let mode = u16::from_le_bytes([header[PKT_MODE_OFF], header[PKT_MODE_OFF + 1]]) | MODE_KEEP;
-    header[PKT_MODE_OFF..PKT_MODE_OFF + 2].copy_from_slice(&mode.to_le_bytes());
-    let mut parts = [
-        libc::iovec { iov_base: header.as_mut_ptr() as *mut c_void, iov_len: PKT_HEADER_SIZE },
-        libc::iovec { iov_base: packet.add(PKT_HEADER_SIZE) as *mut c_void, iov_len: size - PKT_HEADER_SIZE },
-    ];
-    send_parts(fd, &mut parts).is_ok()
 }
 
 // ── Accept ──────────────────────────────────────────────────────────────────

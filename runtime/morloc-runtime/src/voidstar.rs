@@ -186,27 +186,12 @@ impl RelWindow {
     }
 }
 
-/// Rebase the relptrs of a value that lies wholly inside one block: every
-/// rebased pointer, together with the bytes it addresses, must land inside
-/// `window`, or the walk fails. A value copied into a fresh block can only
-/// be valid if it is self-contained, so a pointer that leaves the block
+/// Rebase the relptrs of `n` consecutive records of `schema` that lie
+/// wholly inside one block, sharing one resolver and one stack across them:
+/// every rebased pointer, together with the bytes it addresses, must land
+/// inside `window`, or the walk fails. A value copied into a fresh block can
+/// only be valid if it is self-contained, so a pointer that leaves the block
 /// means the copy or the rebase was wrong.
-///
-/// # Safety
-///
-/// `data` must point to a live value of `schema` whose relptrs are resolvable.
-pub unsafe fn adjust_relptrs_within(
-    data: AbsPtr,
-    schema: &Schema,
-    base_rel: RelPtr,
-    window: RelWindow,
-) -> Result<(), MorlocError> {
-    // SAFETY: forwarded from this function's own contract.
-    unsafe { adjust_records_within(data, 1, schema, base_rel, window) }
-}
-
-/// `adjust_relptrs_within` over `n` consecutive records of `schema`,
-/// sharing one resolver and one stack across them.
 ///
 /// # Safety
 ///
@@ -832,14 +817,6 @@ impl Landing {
     /// Where to write the landed bytes: `len` writable bytes.
     pub fn as_mut_ptr(&self) -> *mut u8 {
         self.block
-    }
-
-    pub fn len(&self) -> usize {
-        self.len
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len == 0
     }
 
     /// Relocate the landed value of `schema` from the producer's frame: its
@@ -1686,18 +1663,7 @@ pub fn flatten_into_portable(
     flatten_into_mode(buf, data, schema, true, &Resolver::new(schema))
 }
 
-/// [`flatten_into_portable`] with a resolver of `schema` the caller built,
-/// for a caller flattening many values of one schema.
-pub fn flatten_into_portable_with(
-    buf: &mut Vec<u8>,
-    data: AbsPtr,
-    schema: &Schema,
-    res: &Resolver<'_>,
-) -> Result<(), MorlocError> {
-    flatten_into_mode(buf, data, schema, true, res)
-}
-
-fn flatten_into_mode(
+pub(crate) fn flatten_into_mode(
     buf: &mut Vec<u8>,
     data: AbsPtr,
     schema: &Schema,
@@ -1724,7 +1690,7 @@ fn flatten_into_mode(
     unsafe { flatten_at(buf.as_mut_ptr(), 0, schema.width, total, data, schema, portable, res) }
 }
 
-/// [`flatten_into_portable_with`] written in place: the value's slot at
+/// [`flatten_into_portable`] written in place: the value's slot at
 /// `buf + slot_at` and its variable bytes from `data_at` on, laid out as in
 /// a flat form of its own whose offset `schema.width` is at `data_at`.
 /// `total` is that flat form's size as the size walk gave it, or more; the
@@ -2796,7 +2762,7 @@ mod one_block_copy_tests {
             let src = read_json_with_schema(json, &schema).unwrap();
             let res = Resolver::new(&schema);
             let mut flat = Vec::new();
-            flatten_into_portable_with(&mut flat, src, &schema, &res).unwrap();
+            flatten_into_mode(&mut flat, src, &schema, true, &res).unwrap();
             let w = schema.width;
             let var = flat.len() - w;
             let after = |at: usize, gap: usize| (at + w).next_multiple_of(8) + gap;
@@ -2865,7 +2831,7 @@ mod bounded_rebase_tests {
     fn rebase(block: AbsPtr, schema: &str) -> Result<(), MorlocError> {
         let schema = parse_schema(schema).unwrap();
         let base = shm::abs2rel(block).unwrap();
-        unsafe { adjust_relptrs_within(block, &schema, base, RelWindow::of_block(block, 64)?) }
+        unsafe { adjust_records_within(block, 1, &schema, base, RelWindow::of_block(block, 64)?) }
     }
 
     #[test]
@@ -3152,7 +3118,7 @@ mod shallow_shift_tests {
             let v = crate::json::read_json_with_schema(json, &s).unwrap();
             let mut blob = Vec::new();
             let res = Resolver::new(&s);
-            flatten_into_portable_with(&mut blob, v, &s, &res).unwrap();
+            flatten_into_mode(&mut blob, v, &s, true, &res).unwrap();
             let shift = 1000isize;
             let len = blob.len() + shift as usize;
             let mut a = vec![0u8; len];

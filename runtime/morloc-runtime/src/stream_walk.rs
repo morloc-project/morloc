@@ -597,7 +597,7 @@ pub(crate) fn locate_array_element<'a>(
 /// Apply BracketSlice on an in-file Array. Writes the resulting
 /// Array { size, RelPtr data } header into `out`; allocates a fresh
 /// SHM block for the element bank and deep-copies each selected
-/// element into it. Mirrors the semantics of `ifile_bracket_slice`
+/// element into it. Mirrors the semantics of `ifile_bracket_slice_with_tail`
 /// for the file's root array, but operates at an arbitrary
 /// (ptr, schema) -- used inside group children whose chain ends in
 /// `.[:]`.

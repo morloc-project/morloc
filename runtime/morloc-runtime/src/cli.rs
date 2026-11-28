@@ -580,7 +580,7 @@ pub(crate) unsafe fn try_load_stream_packet_file(
             Ok(Some(pkt))
         }
         SerialType::IStream => {
-            let handle = crate::stream::shared_open_istream(&path_str)?;
+            let handle = crate::stream::open_istream(&path_str)?;
             let field_ptr = match shm::shcalloc(1, sh::STREAM_HANDLE_FIELD_SIZE) {
                 Ok(p) => p as *mut u8,
                 Err(e) => {

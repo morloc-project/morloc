@@ -93,7 +93,7 @@ pub(crate) unsafe fn morloc_shretire(errmsg: *mut *mut c_char) -> bool {
 pub(crate) unsafe fn stream_registry_init(
     errmsg: *mut *mut c_char,
 ) -> usize {
-    ffi_try!(errmsg, usize::MAX, crate::stream::registry_init())
+    ffi_try!(errmsg, usize::MAX, crate::stream::registry_bootstrap())
 }
 
 pub(crate) unsafe fn shm_set_fallback_dir(dir: *const c_char) {

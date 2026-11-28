@@ -288,10 +288,8 @@ here touch locks and ownership: model first.
   a transaction is accepted and fails later, or never.
 - **An in-place rewrite misses readers still opening the file.**
   [speculative 2026-11-28] Gap in streams.md: no item governs rewriting a
-  file that readers map. `file_is_being_read` (stream.rs ~2056) sees only
-  published IFile/IStream slots, but `shared_open_ifile` and
-  `shared_open_istream` mmap the file (~2164, ~2262) before they publish
-  (~2208). The in-place fallback of `replace_with_fresh_file` (~2017-2023,
-  taken on EBUSY, EXDEV, EACCES, EPERM, EROFS) can truncate a file mapped
+  file that readers map. stream.rs `file_is_being_read` sees only
+  published IFile/IStream slots, but `open_ifile` and
+  `open_istream` mmap the file before they publish. The in-place fallback of `replace_with_fresh_file` (taken on EBUSY, EXDEV, EACCES, EPERM, EROFS) can truncate a file mapped
   in that window, and the reader may SIGBUS. Readers in other programs are
   never seen.

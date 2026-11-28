@@ -21,9 +21,6 @@
   CppPrinter.hs:86-88, RustPrinter.hs:99-101). The comment at
   binders/py/pymorloc.c:2191-2196 cites a code-generator note that does
   not exist and calls the variant pair form interim.
-- [read] morloc-runtime/src/ipc.rs is dead code: `send_and_receive` (:25)
-  and `read_packet` are public and uncalled (callers use ipc_ffi.rs), and
-  `read_packet` underflows `offset - 32` (:80). Delete the module.
 - **Init still has windows a concurrent build can see.** [read
   2026-11-22] Gap beside LIFE-6. `morloc init -f` removes the init-owned
   lib and include files (SystemConfig.hs, the force clean) before the
@@ -135,7 +132,7 @@
   module's directory (Reduce.hs).
 - **`cargo clippy` fails on morloc-runtime.** [reproduced 2026-10-15]
   `clippy::not_unsafe_ptr_arg_deref` (deny by default) at
-  morloc-runtime/src/stream.rs `shared_write_subpacket` (:4342): a safe
+  morloc-runtime/src/stream.rs `write_subpacket`: a safe
   public function takes an `AbsPtr` (`*mut u8`) it passes on to
   `voidstar::flatten_portable_in_place`.
   The crate's own lint denials (json.rs casts) go unchecked while this

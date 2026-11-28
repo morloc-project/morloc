@@ -31,13 +31,6 @@ use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 use crate::error::MorlocError;
 use crate::shm;
 
-/// Whether the companion should be `shm_unlink`ed on abnormal exit
-/// (SIGTERM / SIGINT / panic).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SweepPolicy {
-    SweepOnCrash,
-}
-
 /// A shared memory segment held outside the general allocator's
 /// `-<idx>` namespace. RAII: `Drop` runs `teardown`.
 ///
@@ -48,7 +41,6 @@ pub struct CompanionSegment {
     pub base:  *mut u8,
     pub size:  usize,
     name:      CString,
-    policy:    SweepPolicy,
     swept:     bool,
 }
 
@@ -73,9 +65,8 @@ impl CompanionSegment {
     pub fn open(
         suffix: &str,
         size:   usize,
-        policy: SweepPolicy,
     ) -> Result<Self, MorlocError> {
-        Self::open_min(suffix, size, size, policy)
+        Self::open_min(suffix, size, size)
     }
 
     /// As `open`, but an existing segment is mapped whole once it holds at
@@ -85,7 +76,6 @@ impl CompanionSegment {
         suffix:     &str,
         size:       usize,
         attach_min: usize,
-        policy:     SweepPolicy,
     ) -> Result<Self, MorlocError> {
         let basename = shm::get_common_basename();
         if basename.is_empty() {
@@ -110,7 +100,6 @@ impl CompanionSegment {
             base,
             size: actual_size,
             name,
-            policy,
             swept: false,
         })
     }
@@ -139,10 +128,8 @@ impl CompanionSegment {
         COMPANION_TOTAL_BYTES.fetch_sub(self.size, Ordering::Relaxed);
     }
 
-    /// Add this segment to the names a crashing nexus removes, if its policy
-    /// asks for that. Called once the segment is installed for keeps.
     pub fn register_for_sweep(&mut self) -> Result<(), MorlocError> {
-        if self.policy == SweepPolicy::SweepOnCrash && !self.swept {
+        if !self.swept {
             register_companion(&self.name)?;
             self.swept = true;
         }

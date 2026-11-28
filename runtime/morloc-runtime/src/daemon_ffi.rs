@@ -10,7 +10,7 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use crate::cschema::CSchema;
 use crate::error::{clear_errmsg, set_errmsg, MorlocError};
-use crate::hash;
+use morloc_runtime_types::hash;
 use crate::http_ffi::{DaemonMethod, DaemonRequest, HttpMethod};
 
 // -- Constants ----------------------------------------------------------------

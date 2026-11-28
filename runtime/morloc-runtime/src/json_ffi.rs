@@ -1,6 +1,5 @@
 //! C ABI wrappers for JSON functions.
 //! Replaces json.c's core functions with calls to Rust json.rs.
-//! Arrow output and json_buf API are also implemented here.
 
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::ptr;
@@ -391,10 +390,8 @@ unsafe fn print_dispatch(
     }
 }
 
-// ── json_buf API (used by daemon.c for discovery JSON) ─────────────────────
-
 /// Dynamic JSON string builder.
-pub struct JsonBuf {
+pub(crate) struct JsonBuf {
     buf: String,
     needs_comma: Vec<bool>,
 }
@@ -404,12 +401,6 @@ pub(crate) fn json_buf_new() -> *mut JsonBuf {
         buf: String::with_capacity(256),
         needs_comma: Vec::new(),
     }))
-}
-
-pub(crate) unsafe fn json_buf_free(jb: *mut JsonBuf) {
-    if !jb.is_null() {
-        let _ = Box::from_raw(jb);
-    }
 }
 
 pub(crate) unsafe fn json_buf_finish(jb: *mut JsonBuf) -> *mut c_char {
@@ -503,40 +494,11 @@ pub(crate) unsafe fn json_write_string(jb: *mut JsonBuf, val: *const c_char) {
     }
 }
 
-pub(crate) unsafe fn json_write_int(jb: *mut JsonBuf, val: i64) {
-    if jb.is_null() { return; }
-    let jb = &mut *jb;
-    jb_maybe_comma(jb);
-    jb.buf.push_str(&val.to_string());
-}
-
-pub(crate) unsafe fn json_write_uint(jb: *mut JsonBuf, val: u64) {
-    if jb.is_null() { return; }
-    let jb = &mut *jb;
-    jb_maybe_comma(jb);
-    jb.buf.push_str(&val.to_string());
-}
-
 pub(crate) unsafe fn json_write_bool(jb: *mut JsonBuf, val: bool) {
     if jb.is_null() { return; }
     let jb = &mut *jb;
     jb_maybe_comma(jb);
     jb.buf.push_str(if val { "true" } else { "false" });
-}
-
-pub(crate) unsafe fn json_write_null(jb: *mut JsonBuf) {
-    if jb.is_null() { return; }
-    let jb = &mut *jb;
-    jb_maybe_comma(jb);
-    jb.buf.push_str("null");
-}
-
-pub(crate) unsafe fn json_write_raw(jb: *mut JsonBuf, raw: *const c_char) {
-    if jb.is_null() || raw.is_null() { return; }
-    let jb = &mut *jb;
-    jb_maybe_comma(jb);
-    let s = CStr::from_ptr(raw).to_string_lossy();
-    jb.buf.push_str(&s);
 }
 
 mod c_abi {
@@ -604,76 +566,6 @@ mod c_abi {
             Ok(code) => code,
             Err(e) => { set_errmsg(errmsg, &e); super::RAW_FAILED }
         }
-    }
-
-    #[no_mangle]
-    pub extern "C" fn json_buf_new() -> *mut JsonBuf {
-        super::json_buf_new()
-    }
-
-    #[no_mangle]
-    pub unsafe extern "C" fn json_buf_free(jb: *mut JsonBuf) {
-        super::json_buf_free(jb)
-    }
-
-    #[no_mangle]
-    pub unsafe extern "C" fn json_buf_finish(jb: *mut JsonBuf) -> *mut c_char {
-        super::json_buf_finish(jb)
-    }
-
-    #[no_mangle]
-    pub unsafe extern "C" fn json_write_obj_start(jb: *mut JsonBuf) {
-        super::json_write_obj_start(jb)
-    }
-
-    #[no_mangle]
-    pub unsafe extern "C" fn json_write_obj_end(jb: *mut JsonBuf) {
-        super::json_write_obj_end(jb)
-    }
-
-    #[no_mangle]
-    pub unsafe extern "C" fn json_write_arr_start(jb: *mut JsonBuf) {
-        super::json_write_arr_start(jb)
-    }
-
-    #[no_mangle]
-    pub unsafe extern "C" fn json_write_arr_end(jb: *mut JsonBuf) {
-        super::json_write_arr_end(jb)
-    }
-
-    #[no_mangle]
-    pub unsafe extern "C" fn json_write_key(jb: *mut JsonBuf, key: *const c_char) {
-        super::json_write_key(jb, key)
-    }
-
-    #[no_mangle]
-    pub unsafe extern "C" fn json_write_string(jb: *mut JsonBuf, val: *const c_char) {
-        super::json_write_string(jb, val)
-    }
-
-    #[no_mangle]
-    pub unsafe extern "C" fn json_write_int(jb: *mut JsonBuf, val: i64) {
-        super::json_write_int(jb, val)
-    }
-
-    #[no_mangle]
-    pub unsafe extern "C" fn json_write_uint(jb: *mut JsonBuf, val: u64) {
-        super::json_write_uint(jb, val)
-    }
-
-    #[no_mangle]
-    pub unsafe extern "C" fn json_write_bool(jb: *mut JsonBuf, val: bool) {
-        super::json_write_bool(jb, val)
-    }
-
-    #[no_mangle]
-    pub unsafe extern "C" fn json_write_null(jb: *mut JsonBuf) {
-        super::json_write_null(jb)
-    }
-
-    #[no_mangle]
-    pub unsafe extern "C" fn json_write_raw(jb: *mut JsonBuf, raw: *const c_char) {
-        super::json_write_raw(jb, raw)
     }
 }
 

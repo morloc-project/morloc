@@ -9,7 +9,7 @@ use morloc_runtime_types::publish_once::PublishOnce;
 
 use crate::cschema::CSchema;
 use crate::error::{clear_errmsg, set_errmsg, MorlocError};
-use crate::hash;
+use morloc_runtime_types::hash;
 use crate::recur::Resolver;
 use crate::schema::Schema;
 use crate::shm;

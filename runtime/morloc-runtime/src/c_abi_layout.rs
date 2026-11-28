@@ -1038,7 +1038,6 @@ mod tests {
     fn scalar_twins() -> Vec<(&'static str, usize, usize)> {
         vec![
             ("errmsg_", size_of::<*mut *mut u8>(), align_of::<*mut *mut u8>()),
-            ("json_buf_t", size_of::<*mut u8>(), align_of::<*mut u8>()),
             ("relptr_t", size_of::<RelPtr>(), align_of::<RelPtr>()),
             ("volptr_t", size_of::<VolPtr>(), align_of::<VolPtr>()),
             ("absptr_t", size_of::<AbsPtr>(), align_of::<AbsPtr>()),

@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicI64, AtomicPtr, Ordering};
 
 use crate::error::MorlocError;
 use crate::shm;
-use crate::shm_companion::{CompanionSegment, SweepPolicy};
+use crate::shm_companion::CompanionSegment;
 
 #[repr(C)]
 struct Counters {
@@ -37,11 +37,7 @@ pub(crate) fn init() -> Result<(), MorlocError> {
     }
     // INIT-2: opened without the lock; a fresh segment is zero-filled,
     // which is the counters' initial state.
-    let seg = CompanionSegment::open(
-        "stats",
-        std::mem::size_of::<Counters>(),
-        SweepPolicy::SweepOnCrash,
-    )?;
+    let seg = CompanionSegment::open("stats", std::mem::size_of::<Counters>())?;
     let mut seg = seg;
     let mut seg_slot = SEGMENT.lock();
     if seg_slot.is_some() {

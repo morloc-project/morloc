@@ -76,7 +76,7 @@ language). In the pool:
 1. `_mlc_write`: size walk, `shmalloc` a 10 MiB block, `to_voidstar`
    (bulk memcpy for the vector, C:1323-1330): **copy 1**. After
    `mlc_write`, `shfree` scrubs it: **memset 2**.
-2. `shared_write_subpacket` (R/stream.rs:3891-4012) makes a fresh
+2. `write_subpacket` (R/stream.rs:3891-4012) makes a fresh
    `scratch: Vec<u8>` per `@write` (:3959). `append_one_element`
    (:3701-3878) flattens: size walk, `buf.resize(total, 0)`
    (R/voidstar.rs:1179), **memset 1**; copy into scratch, **copy 2**; copy
