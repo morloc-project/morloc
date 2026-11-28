@@ -2297,7 +2297,7 @@ pub(crate) unsafe fn print_morloc_data_packet(
         }
     }
 
-    0 // EXIT_PASS
+    0
 }
 
 /// Write binary data to stdout.

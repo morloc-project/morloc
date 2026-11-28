@@ -23,7 +23,7 @@ code. Found by the 2026-10-21 audit [read unless marked].
   forever at its first frame (`arm_jobs_key_once_` is the same). The window is one `pthread_key_create`.
   FORK-11 covers only std stream/env locks.
 - **More cited tests that miss their rule.** [read, 2026-10-21] NET-3:
-  `the_header_names_every_kind_as_the_runtime_does` and
+  `every_header_constant_matches_its_rust_value` and
   `a_reply_is_refused_before_it_is_built_only_when_its_payload_is_past_the_frame`
   test other rules. PANIC-10: the cited test asserts only that REPLY is
   restored, not that the built packet is freed. SLOT-16: no test of a pool

@@ -24,18 +24,6 @@
 - [read] morloc-runtime/src/ipc.rs is dead code: `send_and_receive` (:25)
   and `read_packet` are public and uncalled (callers use ipc_ffi.rs), and
   `read_packet` underflows `offset - 32` (:80). Delete the module.
-- **morloc.h drifts from the Rust runtime and nothing checks it.** [read]
-  The header's `morloc_tag_test_expression_s` (morloc.h:689-692) holds
-  `subject, constructor` (two expression pointers); `MorlocTagTestExpression`
-  (manifest_ffi.rs:247) holds `subject, tag: u8`. The header has no
-  ctor-field or ctor-make struct, and its expression union lacks
-  `ctor_field_expr` and `ctor_make_expr`. morloc.h:436-442 lacks metadata
-  kinds 0x08 FOOTER_STATUS and 0x09 PROGRAM_FILE (runtime-types
-  packet.rs:191, :207); kind 0x02 XXHASH is defined and unused. c_abi_layout.rs
-  `expression_structs_match_the_header` (:525) checks neither struct, and
-  `expression_union_is_wide_enough` (:672) compares only size and
-  alignment, so missing union members pass. Fix: mirror the structs and
-  kinds, and check members and kinds in tests.
 - **Init still has windows a concurrent build can see.** [read
   2026-11-22] Gap beside LIFE-6. `morloc init -f` removes the init-owned
   lib and include files (SystemConfig.hs, the force clean) before the

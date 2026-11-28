@@ -57,10 +57,6 @@ extern "C" {
 typedef char** errmsg_;
 #define ERRMSG char** errmsg_
 
-// Exit codes used by several functions.
-#define EXIT_PASS 0
-#define EXIT_FAIL 1
-
 // Convenience macros used by language extensions (pymorloc.c, rmorloc.c, cppmorloc.cpp)
 #include <stdlib.h>  // free
 #define FREE(ptr) if(ptr != NULL){ free(ptr); ptr = NULL; }
@@ -69,7 +65,6 @@ typedef char** errmsg_;
 #define MAX_FILENAME_SIZE 128
 #define MAX_ERRMSG_SIZE   1024
 #define MAX_PATH_SIZE     512
-#define BUFFER_SIZE       4096
 
 // Opaque JSON builder handle (Rust uses its own struct internally).
 typedef void* json_buf_t;
@@ -124,12 +119,8 @@ static inline size_t relptr_offset_bits(relptr_t p) {
 typedef struct shm_s shm_t;
 
 // Block header preceding every allocation inside a shared memory volume.
-// Atomic reference count for thread safety. Layout is stable (no padding).
-typedef struct block_header_s {
-    unsigned int magic;
-    unsigned int reference_count; // actually _Atomic in the C impl
-    size_t size;
-} block_header_t;
+// Opaque: only the runtime reads or writes its fields.
+typedef struct block_header_s block_header_t;
 
 // ========================================================================
 // Section 3: Schema types
@@ -428,11 +419,6 @@ void morloc_bench_record(const char* key, double seconds);
 // Per-run workdir lifecycle
 // ========================================================================
 
-// Force resolution of the run id and republish the
-// _MORLOC_RUN_DIR / MORLOC_RUN_BASE / _MORLOC_RUN_PARENT_PID env vars
-// for child processes (pools, nested morloc programs) to inherit.
-// Called from the nexus at startup. The actual filesystem directory
-// is NOT created here -- materialization is lazy on first writer.
 void morloc_run_init(void);
 
 // Write summary.json (if the run directory has been materialized) and
@@ -449,6 +435,9 @@ void morloc_run_finalize(int exit_code);
 #define MORLOC_METADATA_TYPE_SUBPACKET_INDEX 0x05
 #define MORLOC_METADATA_TYPE_STREAM_DIAG     0x06
 #define MORLOC_METADATA_TYPE_FOOTER_FINAL    0x07
+#define MORLOC_METADATA_TYPE_FOOTER_STATUS   0x08
+#define MORLOC_METADATA_TYPE_PROGRAM_FILE    0x09
+#define MORLOC_METADATA_TYPE_UNMARKED        0x0A
 #define MORLOC_METADATA_HEADER_MAGIC         "mmh"
 
 typedef struct __attribute__((packed)) morloc_metadata_header_s {
@@ -463,12 +452,6 @@ typedef struct __attribute__((packed)) morloc_metadata_header_s {
 #define MLC_KIND_ISTREAM 1
 #define MLC_KIND_OSTREAM 2
 #define MLC_KIND_CHANNEL 3
-
-// Upper bound on the file-path payload carried by a single IFile
-// handle in voidstar wire form. POSIX PATH_MAX on Linux is 4096; we
-// use that here as the conservative ceiling for buffer sizing in the
-// per-language IFile wrappers and in nexus eval.
-#define MORLOC_IFILE_PATH_MAX 4096
 
 // Fixed-size diagnostic block carried inside every stream footer. The
 // temp footer's whole purpose is this block. Tooling like
@@ -555,7 +538,7 @@ typedef enum {
     MORLOC_X_STDOUT,        // schema -> OStream handle on fd 1
     MORLOC_X_STDERR,        // schema -> OStream handle on fd 2
     MORLOC_X_THROW,         // msg -> raises; never returns
-    MORLOC_X_CATCH,         // (fallible, fallback) -> value
+    MORLOC_X_TRY,           // body -> Try Str a
     MORLOC_X_IF,            // (cond, then, else) -> value
     MORLOC_X_STREAM_LAYOUT, // IFile handle -> [(U64,U64,U64)]
     MORLOC_X_TAG_TEST,      // (subject) + a tag -> Bool. Tests whether a
@@ -693,12 +676,16 @@ typedef struct morloc_map_expression_s {
     morloc_expression_t* list;
 } morloc_map_expression_t;
 
-// A constructor-pattern tag test: does `subject` carry the same tag as
-// `constructor`? Both are `data` values, so this compares one byte.
 typedef struct morloc_tag_test_expression_s {
     morloc_expression_t* subject;
-    morloc_expression_t* constructor;
+    uint8_t tag;
 } morloc_tag_test_expression_t;
+
+typedef struct morloc_ctor_field_expression_s {
+    morloc_expression_t* subject;
+    uint8_t tag;
+    uint32_t index;
+} morloc_ctor_field_expression_t;
 
 // A list pattern's length test: does `subject` have exactly `length`
 // elements.
@@ -706,6 +693,12 @@ typedef struct morloc_list_len_test_expression_s {
     morloc_expression_t* subject;
     size_t length;
 } morloc_list_len_test_expression_t;
+
+typedef struct morloc_ctor_make_expression_s {
+    morloc_expression_t** fields;
+    size_t nfields;
+    uint8_t tag;
+} morloc_ctor_make_expression_t;
 
 // Pure-nexus conditional. Both branches share the If node's schema.
 typedef struct morloc_if_expression_s {
@@ -771,10 +764,12 @@ typedef struct morloc_expression_s {
         morloc_save_expression_t* save_expr;
         morloc_map_expression_t* map_expr;
         morloc_tag_test_expression_t* tag_test_expr;
+        morloc_ctor_field_expression_t* ctor_field_expr;
+        morloc_ctor_make_expression_t* ctor_make_expr;
+        morloc_list_len_test_expression_t* list_len_test_expr;
         morloc_if_expression_t* if_expr;
         morloc_open_expression_t* open_expr;
         morloc_ifile_walk_expression_t* ifile_walk_expr;
-        morloc_list_len_test_expression_t* list_len_test_expr;
         morloc_cond_expression_t* cond_expr;
         morloc_chain_expression_t* chain_expr;
         morloc_lets_expression_t* lets_expr;
@@ -961,25 +956,6 @@ typedef struct morloc_socket_s {
     char* socket_filename;
     int pid;
 } morloc_socket_t;
-
-// -- Binding store --
-
-typedef struct binding_entry_s {
-    uint64_t hash;
-    char* expr;
-    char* artifact_dir;
-    char* type_sig;
-    char** names;
-    size_t n_names;
-} binding_entry_t;
-
-typedef struct binding_store_s {
-    binding_entry_t* entries;
-    size_t capacity;
-    size_t count;
-    char* base_dir;
-    char* names_path;
-} binding_store_t;
 
 // -- Daemon config and request/response --
 
@@ -1244,8 +1220,6 @@ _Static_assert(sizeof(arrow_buffer_desc_t) == 32, "arrow_buffer_desc_t must be 3
 // Section 10: Slurm / resource types
 // ========================================================================
 
-#define MAX_SLURM_COMMAND_LENGTH 1024
-
 typedef struct resources_s {
     int memory; // in GB
     int time;   // walltime in seconds
@@ -1277,7 +1251,6 @@ void mlc_exit_forked(void);
 // a helper after the spans of each pick, before it leaves the job. Returns
 // once no helper is on the job: 0 if every span returned 0, else 1. Neither
 // callback may unwind.
-#define MORLOC_HAS_PAR_POOL 1
 typedef int (*morloc_par_span_fn)(void* job, size_t span);
 typedef void (*morloc_par_end_fn)(void* job);
 int morloc_par_run(size_t nspans, size_t workers, morloc_par_span_fn span, morloc_par_end_fn end, void* job);

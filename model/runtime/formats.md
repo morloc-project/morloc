@@ -36,7 +36,7 @@ readers skip it). (2 xxhash: defined, unused.)
 
 ### FMT-4 A relative pointer is volume index (bits 62-48) and offset (47-0); -1 is null
 Status: implemented
-Checked by: roundtrip_vol_idx_and_offset, relnull_is_sentinel, primary_volume_matches_header, small_values_decode_as_vol0, an_unrebased_offset_does_not_resolve
+Checked by: roundtrip_vol_idx_and_offset, relnull_is_sentinel, the_primary_volume_is_never_volume_zero, every_header_constant_matches_its_rust_value, small_values_decode_as_vol0, an_unrebased_offset_does_not_resolve
 Volume 0 is never mapped; in a self-contained buffer, volume 0 offsets are
 relative to the buffer start.
 

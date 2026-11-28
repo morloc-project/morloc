@@ -316,14 +316,7 @@ mod encoding_tests {
     }
 
     #[test]
-    fn primary_volume_matches_header() {
-        let header = include_str!("../../include/morloc.h");
-        let from_header = header
-            .lines()
-            .find_map(|l| l.trim().strip_prefix("#define MORLOC_PRIMARY_VOLUME"))
-            .and_then(|s| s.trim().parse::<usize>().ok())
-            .expect("morloc.h must define MORLOC_PRIMARY_VOLUME as an integer");
-        assert_eq!(from_header, PRIMARY_VOLUME);
+    fn the_primary_volume_is_never_volume_zero() {
         assert_ne!(PRIMARY_VOLUME, 0, "volume 0 is never mapped");
     }
 

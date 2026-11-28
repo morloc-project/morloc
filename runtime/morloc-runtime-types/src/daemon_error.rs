@@ -98,31 +98,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_header_names_every_kind_as_the_runtime_does() {
-        let header = include_str!("../../include/morloc.h");
-        let named = |name: &str| {
-            header
-                .lines()
-                .find_map(|l| l.trim().strip_prefix(&format!("#define DAEMON_ERROR_{name} ")))
-                .and_then(|v| v.trim().parse::<i32>().ok())
-        };
-        for (name, kind) in [
-            ("OK", OK),
-            ("BAD_REQUEST", BAD_REQUEST),
-            ("NOT_FOUND", NOT_FOUND),
-            ("TIMEOUT", TIMEOUT),
-            ("RECOVERING", RECOVERING),
-            ("INTERNAL", INTERNAL),
-            ("FAILED", FAILED),
-            ("FORBIDDEN", FORBIDDEN),
-            ("LIMIT", LIMIT),
-            ("REPLY_LIMIT", REPLY_LIMIT),
-        ] {
-            assert_eq!(named(name), Some(kind), "morloc.h DAEMON_ERROR_{name}");
-        }
-    }
-
-    #[test]
     fn every_kind_survives_its_class_name() {
         for k in [BAD_REQUEST, NOT_FOUND, TIMEOUT, RECOVERING, FAILED, FORBIDDEN, LIMIT, REPLY_LIMIT] {
             assert_eq!(kind_of_class(class_name(k)), k);

@@ -98,3 +98,15 @@ timing (from the 2026-11-12 audit of the output-path work).
   there fails. It also hand-writes an old `env.yaml` (`base_image`,
   `engine`), the only place outside mim that depends on mim's config
   schema. The suite is manual-only (not in `ci` or `all`). Read.
+
+- **Source rules do not see calls inside macro bodies.** [read 2026-11-28]
+  source_rules.rs `note_macro_tokens` records only `.pre_exec` from macro
+  token streams, so `libc::fork` (fork sites), `pipe`/`socket`/`dup`
+  (close-on-exec), `env::set_var` (FORK-11), `catch_unwind` (PANIC-2) and
+  raw reads (NET-11) inside `assert!`, `vec!` or a `macro_rules!` body go
+  unchecked. A `.pre_exec` in a `macro_rules!` body is charged to `file::-`
+  instead of the expanding function. None exists today.
+- **The undeclared-variable rule skips Makefiles, shell scripts and .loc
+  files.** [read 2026-11-28] source_rules.rs walks rs/c/h/hpp/cpp/R/r/py/hs
+  only, so a golden Makefile or script can name a retired or undeclared
+  MORLOC_ variable unnoticed (ENV-2, ENV-11).

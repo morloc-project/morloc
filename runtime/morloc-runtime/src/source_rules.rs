@@ -118,6 +118,97 @@ fn rust_sources() -> Vec<PathBuf> {
     CRATES.iter().flat_map(|k| walk(&crate_dir(k).join("src"), &["rs"], &[])).collect()
 }
 
+/// The files of `module` (a path below `src`, such as `stream`) of `krate`:
+/// its own file and those of all its submodules.
+fn module_files(krate: &str, module: &str) -> Vec<PathBuf> {
+    let src = crate_dir(krate).join("src");
+    let dir = src.join(module);
+    let mut files: Vec<PathBuf> = [src.join(format!("{module}.rs"))].into_iter().filter(|p| p.is_file()).collect();
+    if dir.is_dir() {
+        files.extend(walk(&dir, &["rs"], &[]));
+    }
+    assert!(!files.is_empty(), "{krate} has no module {module}");
+    files
+}
+
+/// The module path (`stream::slot_lock`) of a file, given relative to `src`.
+fn module_path(rel: &Path) -> String {
+    let mut parts: Vec<String> = rel.with_extension("").iter().map(|c| c.to_string_lossy().into_owned()).collect();
+    let root = parts.len() == 1 && matches!(parts[0].as_str(), "lib" | "main");
+    if root || parts.last().is_some_and(|p| p == "mod") {
+        parts.pop();
+    }
+    parts.join("::")
+}
+
+/// Whether the file `new` holds the module of the file `old` or one of
+/// its submodules (`a/stream.rs` -> `a/stream/slot_lock.rs`).
+fn within_module(old: &str, new: &str) -> bool {
+    let root = old.matches('/').count() == 1 && (old.ends_with("/lib.rs") || old.ends_with("/main.rs"));
+    let dir = old.strip_suffix("/mod.rs").or_else(|| old.rsplit_once('.').map(|(d, _)| d));
+    !root && dir.is_some_and(|d| new.starts_with(&format!("{d}/")))
+}
+
+/// The site keys (`file::rest`) in `gone` whose `rest` is found in `new`
+/// under a file of the old file's module, as `old -> new`.
+fn moves(gone: &[&str], new: &[&str]) -> Vec<String> {
+    gone.iter()
+        .filter_map(|g| {
+            let (old_file, rest) = g.split_once("::")?;
+            new.iter()
+                .find(|n| n.split_once("::").is_some_and(|(f, r)| r == rest && within_module(old_file, f)))
+                .map(|n| format!("{g} -> {n}"))
+        })
+        .collect()
+}
+
+fn moved_note(gone: &[&str], new: &[&str]) -> String {
+    let moved = moves(gone, new);
+    if moved.is_empty() {
+        String::new()
+    } else {
+        format!("\nmoved to another file; rename the key: {moved:?}")
+    }
+}
+
+#[test]
+fn a_site_that_moved_into_a_submodule_is_named_with_its_new_key() {
+    assert!(!within_module("morloc-nexus/main.rs", "morloc-nexus/file/tests.rs"));
+    assert!(within_module("morloc-runtime/stream/mod.rs", "morloc-runtime/stream/x.rs"));
+    assert!(!within_module("morloc-runtime/stream.rs", "morloc-runtime/streams/x.rs"));
+    assert!(!within_module("binders/py/pool.py", "binders/r/pool.py"));
+    let listed: HashSet<String> = [
+        "morloc-runtime/stream.rs::allocate_slot_cas".to_string(),
+        "morloc-runtime/a.rs::gone".to_string(),
+        "binders/py/pool.py::-::x".to_string(),
+        "morloc-runtime/b.rs::f".to_string(),
+    ]
+    .into();
+    let found: HashSet<String> = [
+        "morloc-runtime/stream/slot_lock.rs::allocate_slot_cas".to_string(),
+        "binders/r/pool.py::-::x".to_string(),
+        "morloc-runtime/c.rs::f".to_string(),
+    ]
+    .into();
+    let e = sites_agree(&listed, &found).unwrap_err();
+    assert!(
+        e.ends_with("rename the key: [\"morloc-runtime/stream.rs::allocate_slot_cas -> morloc-runtime/stream/slot_lock.rs::allocate_slot_cas\"]"),
+        "{e}"
+    );
+}
+
+/// `Err` naming the sites found but not listed and listed but not found.
+fn sites_agree(listed: &HashSet<String>, found: &HashSet<String>) -> Result<(), String> {
+    let mut new: Vec<&str> = found.difference(listed).map(String::as_str).collect();
+    let mut gone: Vec<&str> = listed.difference(found).map(String::as_str).collect();
+    new.sort();
+    gone.sort();
+    if new.is_empty() && gone.is_empty() {
+        return Ok(());
+    }
+    Err(format!("unreviewed: {new:?}; listed but gone: {gone:?}{}", moved_note(&gone, &new)))
+}
+
 fn is_ident_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
@@ -386,9 +477,14 @@ impl<'ast> Scan<'_, 'ast> {
         }
     }
 
-    fn note_pid_tokens(&mut self, tokens: &str) {
+    /// What a macro's tokens do that the syntax visitor does not see.
+    fn note_macro_tokens(&mut self, tokens: &str) {
         if tokens.contains("process :: id") || tokens.contains("getpid") {
             self.note_pid_read();
+        }
+        for _ in tokens.matches(". pre_exec (") {
+            let call = Call { site: format!("{}::{}", self.file, self.scope()), path: ".pre_exec".into(), args: String::new(), test_only: self.test_depth > 0 };
+            self.out.calls.push(call);
         }
     }
 
@@ -443,7 +539,7 @@ impl<'ast> Visit<'ast> for Scan<'_, 'ast> {
         });
     }
     fn visit_macro(&mut self, m: &'ast syn::Macro) {
-        self.note_pid_tokens(&m.tokens.to_string());
+        self.note_macro_tokens(&m.tokens.to_string());
     }
     fn visit_expr_path(&mut self, p: &'ast syn::ExprPath) {
         let names: Vec<String> = p.path.segments.iter().rev().take(2).map(|s| s.ident.to_string()).collect();
@@ -460,7 +556,7 @@ impl<'ast> Visit<'ast> for Scan<'_, 'ast> {
     fn visit_item_macro(&mut self, m: &'ast syn::ItemMacro) {
         let path = m.mac.path.to_token_stream().to_string();
         let tokens = m.mac.tokens.to_string();
-        self.note_pid_tokens(&tokens);
+        self.note_macro_tokens(&tokens);
         if path.ends_with("thread_local") {
             self.scoped(&m.attrs, |s| s.push_thread_locals(&tokens));
         } else if path.ends_with("lazy_static")
@@ -472,7 +568,7 @@ impl<'ast> Visit<'ast> for Scan<'_, 'ast> {
     }
     fn visit_stmt_macro(&mut self, m: &'ast syn::StmtMacro) {
         let tokens = m.mac.tokens.to_string();
-        self.note_pid_tokens(&tokens);
+        self.note_macro_tokens(&tokens);
         if m.mac.path.to_token_stream().to_string().ends_with("thread_local") {
             self.push_thread_locals(&tokens);
         }
@@ -500,16 +596,41 @@ impl<'ast> Visit<'ast> for Scan<'_, 'ast> {
     }
 }
 
-fn test_only_modules(src: &Path) -> HashSet<String> {
-    ["lib.rs", "main.rs"]
-        .iter()
-        .filter_map(|f| std::fs::read_to_string(src.join(f)).ok())
-        .flat_map(|text| syn::parse_file(&text).unwrap().items)
-        .filter_map(|i| match i {
-            syn::Item::Mod(m) if m.content.is_none() && has_test_attr(&m.attrs) => Some(m.ident.to_string()),
-            _ => None,
-        })
-        .collect()
+/// The module paths of the test-only modules declared in `items`, which
+/// belong to module `prefix`.
+fn test_only_modules(items: &[syn::Item], prefix: &str, out: &mut HashSet<String>) {
+    for i in items {
+        if let syn::Item::Mod(m) = i {
+            let path = if prefix.is_empty() { m.ident.to_string() } else { format!("{prefix}::{}", m.ident) };
+            if has_test_attr(&m.attrs) {
+                out.insert(path.clone());
+            }
+            if let Some((_, inner)) = &m.content {
+                test_only_modules(inner, &path, out);
+            }
+        }
+    }
+}
+
+fn under_test_module(module: &str, tests: &HashSet<String>) -> bool {
+    let segs: Vec<&str> = module.split("::").filter(|s| !s.is_empty()).collect();
+    (1..=segs.len()).any(|n| tests.contains(&segs[..n].join("::")))
+}
+
+#[test]
+fn a_file_below_a_test_only_module_is_test_only() {
+    let file: syn::File = syn::parse_str("#[cfg(test)]\nmod tests;\nmod inner { #[cfg(test)] mod deep; }\nmod plain;").unwrap();
+    let mut tests = HashSet::new();
+    test_only_modules(&file.items, "file", &mut tests);
+    assert_eq!(tests, HashSet::from(["file::tests".to_string(), "file::inner::deep".to_string()]));
+    assert_eq!(module_path(Path::new("file/tests.rs")), "file::tests");
+    assert_eq!(module_path(Path::new("stream/mod.rs")), "stream");
+    assert_eq!(module_path(Path::new("lib.rs")), "");
+    assert!(under_test_module("file::tests", &tests));
+    assert!(under_test_module("file::inner::deep::more", &tests));
+    assert!(!under_test_module("tests", &tests));
+    assert!(!under_test_module("file::plain", &tests));
+    assert!(!under_test_module("", &tests));
 }
 
 fn idents(ty: &str) -> Vec<&str> {
@@ -555,23 +676,39 @@ fn scan_rust() -> &'static RustScan {
     SCAN.get_or_init(scan_rust_sources)
 }
 
+/// Scan the sources of `krate`, given as (path below `src`, text).
+fn scan_crate(krate: &str, files: &[(PathBuf, String)], out: &mut RustScan) {
+    let parsed: Vec<(&PathBuf, String, syn::File)> = files
+        .iter()
+        .map(|(rel, text)| {
+            let file = syn::parse_file(text).unwrap_or_else(|e| panic!("{krate}/{}: {e}", rel.display()));
+            (rel, module_path(rel), file)
+        })
+        .collect();
+    let mut test_mods = HashSet::new();
+    for (_, module, file) in &parsed {
+        test_only_modules(&file.items, module, &mut test_mods);
+    }
+    for (rel, module, file) in &parsed {
+        let mut scan = Scan {
+            file: format!("{krate}/{}", rel.to_string_lossy()),
+            fns: Vec::new(),
+            test_depth: under_test_module(module, &test_mods) as usize,
+            out: &mut *out,
+        };
+        scan.visit_file(file);
+    }
+}
+
 fn scan_rust_sources() -> RustScan {
     let mut out = RustScan::default();
     for krate in CRATES {
         let src = crate_dir(krate).join("src");
-        let test_mods = test_only_modules(&src);
-        for f in walk(&src, &["rs"], &[]) {
-            let text = std::fs::read_to_string(&f).unwrap();
-            let parsed = syn::parse_file(&text).unwrap_or_else(|e| panic!("{}: {e}", f.display()));
-            let stem = f.file_stem().unwrap().to_string_lossy().to_string();
-            let mut scan = Scan {
-                file: format!("{krate}/{}", f.strip_prefix(&src).unwrap().to_string_lossy()),
-                fns: Vec::new(),
-                test_depth: test_mods.contains(&stem) as usize,
-                out: &mut out,
-            };
-            scan.visit_file(&parsed);
-        }
+        let files: Vec<(PathBuf, String)> = walk(&src, &["rs"], &[])
+            .into_iter()
+            .map(|f| (f.strip_prefix(&src).unwrap().to_path_buf(), std::fs::read_to_string(&f).unwrap()))
+            .collect();
+        scan_crate(krate, &files, &mut out);
     }
     let interior = interior_types(&out.type_parts);
     let plain = std::mem::take(&mut out.plain_statics);
@@ -859,55 +996,34 @@ fn fork_sites() -> Vec<(String, String)> {
 
 /// Functions outside tests that fork through std's `Command::pre_exec`, whose
 /// closure runs in the child before exec.
-fn pre_exec_sites() -> HashSet<String> {
-    let mut sites = HashSet::new();
-    for krate in ["morloc-nexus", "morloc-runtime"] {
-        for f in walk(&rust_root().join(krate).join("src"), &["rs"], &[]) {
-            let name = f.file_name().unwrap().to_string_lossy().into_owned();
-            if name.contains("test") || name == "source_rules.rs" {
-                continue;
-            }
-            let text = std::fs::read_to_string(&f).unwrap();
-            // Test modules anywhere in the file, as byte ranges.
-            let mut tests: Vec<(usize, usize)> = Vec::new();
-            for (start, _) in text.match_indices("#[cfg(test)]\nmod ") {
-                let Some(open) = text[start..].find('{').map(|i| start + i) else { continue };
-                let mut depth = 0usize;
-                let mut end = text.len();
-                for (i, c) in text[open..].char_indices() {
-                    match c {
-                        '{' => depth += 1,
-                        '}' => {
-                            depth -= 1;
-                            if depth == 0 {
-                                end = open + i;
-                                break;
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                tests.push((start, end));
-            }
-            let text = text.as_str();
-            for (at, _) in text.match_indices(".pre_exec(").filter(|(at, _)| !tests.iter().any(|(s, e)| s <= at && at < e)) {
-                // The enclosing function: the nearest definition line above,
-                // not a declaration ending in `;`.
-                let definition = text[..at].lines().rev().find_map(|line| {
-                    let t = line.trim_start();
-                    let i = t.find("fn ")?;
-                    let lead = &t[..i];
-                    let is_def = !t.trim_end().ends_with(';')
-                        && lead.split_whitespace().all(|w| ["pub", "pub(crate)", "unsafe", "extern", "\"C\"", "async"].contains(&w));
-                    is_def.then(|| t[i + 3..].chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect::<String>())
-                });
-                if let Some(fname) = definition {
-                    sites.insert(format!("{krate}/{name}::{fname}"));
-                }
-            }
-        }
-    }
-    sites
+fn pre_exec_sites(scan: &RustScan) -> HashSet<String> {
+    scan.calls
+        .iter()
+        .filter(|c| !c.test_only && (c.path == ".pre_exec" || c.path.ends_with("::pre_exec")))
+        .filter(|c| ["morloc-nexus/", "morloc-runtime/"].iter().any(|k| c.site.starts_with(k)))
+        .map(|c| c.site.clone())
+        .collect()
+}
+
+#[test]
+fn a_pre_exec_after_an_out_of_line_test_module_is_found() {
+    let main = "#[cfg(test)]\nmod panic_tests;\n\
+        fn main() { let mut c = Command::new(\"x\"); unsafe { c.pre_exec(|| Ok(())) }; }\n\
+        #[cfg(test)]\nmod t { fn g(c: &mut Command) { unsafe { c.pre_exec(|| Ok(())) }; } }\n";
+    let tests = "fn h(c: &mut Command) { unsafe { c.pre_exec(|| Ok(())) }; }\n";
+    let macros = "macro_rules! child { ($c:expr) => { unsafe { $c.pre_exec(|| Ok(())) } }; }\n\
+        fn spawn(c: &mut Command) { run!(unsafe { c.pre_exec(|| Ok(())) }); }\n\
+        fn wrapped(c: &mut Command) -> u8 { let n = f(vec![c.pre_exec(|| Ok(()))]); n }\n\
+        fn by_path(c: &mut Command) { unsafe { CommandExt::pre_exec(c, || Ok(())) }; }\n";
+    let mut scan = RustScan::default();
+    let files = [
+        (PathBuf::from("main.rs"), main.to_string()),
+        (PathBuf::from("panic_tests.rs"), tests.to_string()),
+        (PathBuf::from("spawn.rs"), macros.to_string()),
+    ];
+    scan_crate("morloc-nexus", &files, &mut scan);
+    let want = ["morloc-nexus/main.rs::main", "morloc-nexus/spawn.rs::-", "morloc-nexus/spawn.rs::spawn", "morloc-nexus/spawn.rs::wrapped", "morloc-nexus/spawn.rs::by_path"];
+    assert_eq!(pre_exec_sites(&scan), want.iter().map(|s| s.to_string()).collect::<HashSet<_>>());
 }
 
 fn production_calls<'a>(scan: &'a RustScan, path: &'a str) -> impl Iterator<Item = &'a Call> {
@@ -927,7 +1043,11 @@ fn every_descriptor_is_created_close_on_exec() {
     let raw = ["pipe", "socket", "socketpair", "accept", "dup", "mkstemp", "fopen", "popen"];
     let scan = scan_rust();
     let mut found = Vec::new();
-    for c in scan.calls.iter().filter(|c| !c.site.starts_with("morloc-runtime-types/fd.rs")) {
+    let fd: Vec<String> = module_files("morloc-runtime-types", "fd")
+        .iter()
+        .map(|f| format!("morloc-runtime-types/{}::", f.strip_prefix(crate_dir("morloc-runtime-types").join("src")).unwrap().display()))
+        .collect();
+    for c in scan.calls.iter().filter(|c| !fd.iter().any(|f| c.site.starts_with(f.as_str()))) {
         let Some(f) = c.path.strip_prefix("libc::") else { continue };
         if raw.contains(&f) {
             found.push(format!("{}: libc::{f}", c.site));
@@ -956,7 +1076,6 @@ const NET_11_READ_SITES: &[(&str, &str)] = &[
     ("morloc-runtime/lifeline.rs::wait_for_end libc::read", "reads to end of file"),
     ("morloc-nexus/cli.rs::resolve_manifest_target .read", "a file's first bytes, to classify it"),
     ("morloc-nexus/file.rs::read_at_most .read", "a file's first bytes, to classify it"),
-    ("morloc-nexus/file/tests.rs::read .read", "test reader"),
     ("morloc-nexus/mcp.rs::read .read", "the deadline reader under one BufReader per connection"),
     ("morloc-nexus/mcp.rs::serve BufReader::new", "one BufReader over stdin for the server's life"),
     ("morloc-nexus/mcp.rs::serve_conn BufReader::new", "one BufReader per connection, for its life"),
@@ -988,15 +1107,9 @@ fn every_raw_read_is_reviewed_against_its_framing() {
         .map(|c| format!("{} {}", c.site, c.path))
         .collect();
     let listed: HashSet<String> = NET_11_READ_SITES.iter().map(|(s, _)| s.to_string()).collect();
-    let mut new: Vec<&String> = reads.difference(&listed).collect();
-    let mut gone: Vec<&String> = listed.difference(&reads).collect();
-    new.sort();
-    gone.sort();
-    assert!(
-        new.is_empty() && gone.is_empty(),
-        "NET-11: a reader never discards a byte that follows what it reads. Unreviewed reads: {new:?}; \
-         listed but gone: {gone:?}"
-    );
+    if let Err(e) = sites_agree(&listed, &reads) {
+        panic!("NET-11: a reader never discards a byte that follows what it reads. {e}");
+    }
 }
 
 #[test]
@@ -1068,8 +1181,16 @@ fn every_process_wide_value_is_registered() {
 #[test]
 fn every_registry_row_names_a_value_in_code() {
     let found: HashSet<String> = all_found(&scan_rust()).into_iter().map(|f| f.id).collect();
-    let stale: Vec<String> = rows().into_iter().filter(|r| !found.contains(&r.id)).map(|r| r.id).collect();
-    assert!(stale.is_empty(), "model/runtime/registry.tsv rows with no value in code:\n{}", stale.join("\n"));
+    let ids: HashSet<String> = rows().into_iter().map(|r| r.id).collect();
+    let mut stale: Vec<&str> = ids.difference(&found).map(String::as_str).collect();
+    let unregistered: Vec<&str> = found.difference(&ids).map(String::as_str).collect();
+    stale.sort();
+    assert!(
+        stale.is_empty(),
+        "model/runtime/registry.tsv rows with no value in code:\n{}{}",
+        stale.join("\n"),
+        moved_note(&stale, &unregistered)
+    );
 }
 
 #[test]
@@ -1130,13 +1251,18 @@ fn registry_rows_obey_their_class() {
     }
     let sites = fork_sites();
     let listed: HashSet<&str> = sites.iter().map(|(s, _)| s.as_str()).collect();
-    let pre_exec = pre_exec_sites();
+    let pre_exec = pre_exec_sites(&scan);
     let forking: HashSet<&str> = production_calls(&scan, "libc::fork")
         .map(|c| c.site.as_str())
         .chain(pre_exec.iter().map(String::as_str))
         .collect();
-    for site in forking.difference(&listed) {
+    let unlisted: Vec<&str> = forking.difference(&listed).copied().collect();
+    let not_forking: Vec<&str> = listed.difference(&forking).copied().collect();
+    for site in &unlisted {
         problems.push(format!("{site}: forks but is not in the fork sites table"));
+    }
+    if let Some(note) = Some(moved_note(&not_forking, &unlisted)).filter(|n| !n.is_empty()) {
+        problems.push(format!("model/runtime/state.md ## Fork sites:{note}"));
     }
     for (site, child) in &sites {
         if !["exec", "signal-safe", "worker"].contains(&child.as_str()) {
@@ -1165,8 +1291,8 @@ fn deviating_rows_only_decrease() {
     assert!(env_reads <= MAX_ENV_READS, "{env_reads} environment reads outside tests; the limit is {MAX_ENV_READS}");
 }
 
-#[test]
-fn every_versioned_read_rechecks_through_the_fence() {
+/// The functions in `text` that load a slot's generation more than once.
+fn generation_rereads(text: &str) -> Vec<String> {
     struct Loads(Vec<String>);
     impl<'ast> Visit<'ast> for Loads {
         fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
@@ -1184,14 +1310,39 @@ fn every_versioned_read_rechecks_through_the_fence() {
             syn::visit::visit_impl_item_fn(self, f);
         }
     }
-    let text = std::fs::read_to_string(rust_root().join("morloc-runtime/src/stream.rs")).unwrap();
     let mut loads = Loads(Vec::new());
-    loads.visit_file(&syn::parse_file(&text).unwrap());
+    loads.visit_file(&syn::parse_file(text).unwrap());
+    loads.0
+}
+
+#[test]
+fn a_rule_over_a_module_reads_its_submodules() {
+    let src = crate_dir("morloc-runtime").join("src");
+    let stream = module_files("morloc-runtime", "stream");
+    for f in ["stream.rs", "stream/slot_lock.rs", "stream/channel.rs"] {
+        assert!(stream.contains(&src.join(f)), "module_files(stream) misses {f}: {stream:?}");
+    }
+    let scan = scan_rust();
+    assert!(scan.calls.iter().any(|c| c.site.starts_with("morloc-runtime/stream/slot_lock.rs::")));
+    let nested: Vec<&Call> = scan.calls.iter().filter(|c| c.site.starts_with("morloc-nexus/file/tests.rs::")).collect();
+    assert!(!nested.is_empty() && nested.iter().all(|c| c.test_only), "file/tests.rs is a test-only module");
+    let text = "impl S { fn f(&self) { self.generation.load(A); g(self.generation.load(B)); } }\nfn h(s: &S) { s.generation.load(A); }";
+    assert_eq!(generation_rereads(text), ["f"]);
+}
+
+#[test]
+fn every_versioned_read_rechecks_through_the_fence() {
+    let rereads: Vec<String> = module_files("morloc-runtime", "stream")
+        .iter()
+        .flat_map(|f| {
+            let rel = f.strip_prefix(crate_dir("morloc-runtime").join("src")).unwrap().display().to_string();
+            generation_rereads(&std::fs::read_to_string(f).unwrap()).into_iter().map(move |n| format!("{rel}::{n}"))
+        })
+        .collect();
     assert!(
-        loads.0.is_empty(),
+        rereads.is_empty(),
         "SLOT-8: a second load of a slot's generation must go through generation_after_read, \
-         whose fence orders the reads before it: {:?}",
-        loads.0
+         whose fence orders the reads before it: {rereads:?}"
     );
 }
 
@@ -1265,18 +1416,17 @@ fn the_environment_is_written_only_by_its_checked_writers() {
         "morloc-runtime/fork_policy.rs::set_test_env",
     ];
     let writing = ["env::set_var", "env::remove_var", "libc::setenv", "libc::unsetenv", "libc::putenv", "libc::clearenv"];
-    let writes: Vec<String> = scan_rust()
-        .calls
-        .iter()
-        .filter(|c| writing.iter().any(|w| c.path.ends_with(w)))
-        .filter(|c| !writers.contains(&c.site.as_str()))
-        .map(|c| format!("{}: {}", c.site, c.path))
-        .collect();
+    let writing_calls: Vec<&Call> = scan_rust().calls.iter().filter(|c| writing.iter().any(|w| c.path.ends_with(w))).collect();
+    let writes: Vec<String> =
+        writing_calls.iter().filter(|c| !writers.contains(&c.site.as_str())).map(|c| format!("{}: {}", c.site, c.path)).collect();
+    let sites: Vec<&str> = writing_calls.iter().map(|c| c.site.as_str()).collect();
+    let gone: Vec<&str> = writers.iter().copied().filter(|w| !sites.contains(w)).collect();
     assert!(
         writes.is_empty(),
         "FORK-11: the environment is written only while the process has one thread, through \
-         the nexus's set_startup_env / remove_startup_env, or in tests set_test_env:\n{}",
-        writes.join("\n")
+         the nexus's set_startup_env / remove_startup_env, or in tests set_test_env:\n{}{}",
+        writes.join("\n"),
+        moved_note(&gone, &sites)
     );
 }
 
@@ -1313,28 +1463,33 @@ fn every_process_id_read_is_reviewed() {
     }
     let expected: HashMap<String, usize> = BINDER_PID_READS.iter().map(|(f, n)| (f.to_string(), *n)).collect();
     assert_eq!(binder_counts, expected, "FORK-14: binder process-id reads changed");
-    let allowed: HashSet<&str> = PID_READ_SITES.iter().copied().collect();
-    let new: Vec<&&str> = reads.difference(&allowed).collect();
-    let stale: Vec<&&str> = allowed.difference(&reads).collect();
-    assert!(
-        new.is_empty() && stale.is_empty(),
-        "FORK-14: state inherited across fork is owned by fork generation; a process id names a process \
-         to others (shared memory, files, logs). Unreviewed reads: {new:?}; listed but gone: {stale:?}"
-    );
+    let allowed: HashSet<String> = PID_READ_SITES.iter().map(|s| s.to_string()).collect();
+    let reads: HashSet<String> = reads.into_iter().map(String::from).collect();
+    if let Err(e) = sites_agree(&allowed, &reads) {
+        panic!(
+            "FORK-14: state inherited across fork is owned by fork generation; a process id names a process \
+             to others (shared memory, files, logs). {e}"
+        );
+    }
 }
 
 #[test]
 fn every_host_installs_the_panic_hook() {
     let repo = repo_root();
     let hosts = [
-        ("runtime/morloc-nexus/src/main.rs", "fn main(", "morloc_install_panic_hook(Some("),
-        ("runtime/morloc-runtime/src/pool_ffi.rs", "fn pool_main(", "panic_ffi::install(None)"),
-        ("binders/py/pymorloc.c", "PyInit_pymorloc(void) {", "morloc_install_panic_hook(NULL)"),
-        ("binders/r/rmorloc.c", "static void _r_init_impl(DllInfo *info) {", "morloc_install_panic_hook(NULL)"),
+        (vec![crate_dir("morloc-nexus").join("src/main.rs")], "fn main(", "morloc_install_panic_hook(Some("),
+        (module_files("morloc-runtime", "pool_ffi"), "fn pool_main(", "panic_ffi::install(None)"),
+        (vec![repo.join("binders/py/pymorloc.c")], "PyInit_pymorloc(void) {", "morloc_install_panic_hook(NULL)"),
+        (vec![repo.join("binders/r/rmorloc.c")], "static void _r_init_impl(DllInfo *info) {", "morloc_install_panic_hook(NULL)"),
     ];
-    for (path, entry, call) in hosts {
-        let text = std::fs::read_to_string(repo.join(path)).unwrap();
-        let start = text.find(entry).unwrap_or_else(|| panic!("PANIC-1: {path} has no {entry}"));
+    for (files, entry, call) in hosts {
+        let path = files[0].strip_prefix(&repo).unwrap().display().to_string();
+        let text = files
+            .iter()
+            .map(|f| std::fs::read_to_string(f).unwrap())
+            .find(|t| t.contains(entry))
+            .unwrap_or_else(|| panic!("PANIC-1: {path} has no {entry}"));
+        let start = text.find(entry).unwrap();
         let head: String = text[start..].lines().take(60).collect::<Vec<_>>().join("\n");
         assert!(head.contains(call), "PANIC-1: {path} must call {call} at the start of {entry}");
     }
@@ -1355,15 +1510,16 @@ fn only_catch_scopes_catch_a_panic() {
         "rustmorloc/lib.rs::drop",
     ];
     let ours = ["morloc-runtime/", "morloc-runtime-types/", "morloc-nexus/", "rustmorloc/"];
-    let stray: Vec<String> = scan_rust()
+    let catching: Vec<&str> = scan_rust()
         .calls
         .iter()
         .filter(|c| !c.test_only && c.path.ends_with("catch_unwind"))
         .filter(|c| ours.iter().any(|o| c.site.starts_with(o)))
-        .filter(|c| !allowed.iter().any(|a| c.site.starts_with(a)))
-        .map(|c| c.site.clone())
+        .map(|c| c.site.as_str())
         .collect();
-    assert!(stray.is_empty(), "PANIC-2: catch_unwind outside a catch scope: {stray:?}");
+    let stray: Vec<&str> = catching.iter().copied().filter(|s| !allowed.iter().any(|a| s.starts_with(a))).collect();
+    let gone: Vec<&str> = allowed.iter().copied().filter(|a| !catching.iter().any(|s| s.starts_with(a))).collect();
+    assert!(stray.is_empty(), "PANIC-2: catch_unwind outside a catch scope: {stray:?}{}", moved_note(&gone, &stray));
 }
 
 #[test]
@@ -1502,7 +1658,8 @@ fn bindings_resolve_received_references_only_through_the_check() {
 
 #[test]
 fn only_the_check_and_the_builder_touch_a_packets_generation() {
-    let text = std::fs::read_to_string(rust_root().join("morloc-runtime/src/packet_ffi.rs")).unwrap();
+    let builder = module_files("morloc-runtime", "packet_ffi");
+    let text: String = builder.iter().map(|f| std::fs::read_to_string(f).unwrap()).collect();
     assert_eq!(
         text.matches("PKT_GENERATION_OFF").count(),
         5,
@@ -1514,9 +1671,10 @@ fn only_the_check_and_the_builder_touch_a_packets_generation() {
             continue;
         }
         let text = std::fs::read_to_string(&f).unwrap();
-        let other = if f.ends_with("packet_ffi.rs") { &text[..] } else { text.split("#[cfg(test)]").next().unwrap() };
+        let is_builder = builder.contains(&f);
+        let other = if is_builder { &text[..] } else { text.split("#[cfg(test)]").next().unwrap() };
         assert!(
-            other.contains("PKT_GENERATION_OFF") == f.ends_with("packet_ffi.rs") && !other.contains("data.generation"),
+            (!other.contains("PKT_GENERATION_OFF") || is_builder) && !other.contains("data.generation"),
             "SHM-13: {} touches a packet's generation outside the check, the builder and CommandData",
             f.display()
         );
@@ -1662,6 +1820,14 @@ const NOT_ENV: &[&str] = &[
 /// this test.
 const ENV_NAMERS: &[&str] = &["morloc-runtime-types/src/env.rs", "morloc-runtime/src/source_rules.rs"];
 
+/// Files that name retired variables on purpose: to refuse them, or to test
+/// that they are refused.
+const RETIRED_NAMERS: &[&str] = &[
+    "library/Morloc/Env.hs",
+    "test-suite/unit/EnvTests.hs",
+    "test-suite/golden/runtime/env-hygiene/",
+];
+
 /// The `_?MORLOC_*` names inside the string literals of `text` (a source in
 /// the language of `ext`), with whether the literal is the name alone.
 fn env_literals(text: &str, ext: &str) -> Vec<(String, bool)> {
@@ -1708,12 +1874,17 @@ fn an_environment_literal_is_found_with_or_without_its_underscore() {
 
 #[test]
 fn every_environment_variable_named_in_code_is_declared() {
-    let declared: HashSet<String> = std::fs::read_to_string(model_dir().join("env.tsv"))
+    let rows: Vec<(String, bool)> = std::fs::read_to_string(model_dir().join("env.tsv"))
         .unwrap()
         .lines()
         .skip(1)
-        .filter_map(|l| l.split('\t').next().map(String::from))
+        .map(|l| {
+            let mut cols = l.split('\t');
+            (cols.next().unwrap_or_default().to_string(), cols.next() == Some("retired"))
+        })
         .collect();
+    let declared: HashSet<&str> = rows.iter().filter(|(_, r)| !r).map(|(n, _)| n.as_str()).collect();
+    let retired: HashSet<&str> = rows.iter().filter(|(_, r)| *r).map(|(n, _)| n.as_str()).collect();
     let root = repo_root();
     let skip = ["/target/", "-build/", ".tmp.", "/.stack-work/", "__pycache__"];
     let mut problems = Vec::new();
@@ -1729,7 +1900,11 @@ fn every_environment_variable_named_in_code_is_declared() {
                 if NOT_ENV.contains(&name.as_str()) {
                     continue;
                 }
-                if !declared.contains(&name) {
+                if retired.contains(name.as_str()) {
+                    if !RETIRED_NAMERS.iter().any(|n| rel.starts_with(n)) {
+                        problems.push(format!("{rel}: {name} is retired in model/runtime/env.tsv; name its replacement"));
+                    }
+                } else if !declared.contains(name.as_str()) {
                     problems.push(format!("{rel}: {name} is not declared in model/runtime/env.tsv"));
                 } else if whole && ext == "rs" && !rel.starts_with("test-suite/") {
                     problems.push(format!("{rel}: names {name} as a literal; use morloc_runtime_types::env (ENV-2)"));
