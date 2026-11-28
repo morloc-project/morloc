@@ -45,7 +45,7 @@ import Morloc.CodeGenerator.Namespace (SerialManifold (..))
 import qualified Morloc.CodeGenerator.EnvSpec as ES
 import qualified Morloc.CodeGenerator.SystemConfig as MSC
 import qualified Morloc.LangRegistry as LR
-import Morloc.Version (versionStr, envspecVersion, langSupportSchemaVersion)
+import Morloc.Version (versionStr, envspecVersion, envVersion, langSupportSchemaVersion)
 import Morloc.Abi (abiVersion)
 import Morloc.Data.Json (jsonObj, jsonStr, jsonInt)
 import qualified Morloc.Completion as Completion
@@ -94,6 +94,9 @@ translator lang = memberEmit (memberFor lang)
 
 runMorloc :: CliCommand -> IO ()
 runMorloc args = do
+  case args of
+    CmdVersions _ -> return ()
+    _ -> Env.checkEnvironment
   config <- getConfig args
   buildConfig <- Config.loadBuildConfig config
   let verbose = getVerbosity args
@@ -887,6 +890,7 @@ cmdVersions _ = do
       , ("abi_version", jsonInt abiVersion)
       , ("envspec_version", jsonInt envspecVersion)
       , ("lang_support_schema", jsonStr langSupportSchemaVersion)
+      , ("env_version", jsonStr envVersion)
       , ("plane_layout_version", jsonInt Mod.planeLayoutVersion)
       ]
   return True

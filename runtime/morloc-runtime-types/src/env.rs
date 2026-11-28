@@ -13,6 +13,7 @@ pub enum Space {
     Ambient,
     Test,
     Script,
+    Retired,
 }
 
 impl Space {
@@ -23,6 +24,7 @@ impl Space {
             Space::Ambient => "ambient",
             Space::Test => "test",
             Space::Script => "script",
+            Space::Retired => "retired",
         }
     }
 }
@@ -36,7 +38,11 @@ pub struct EnvError {
 
 impl fmt::Display for EnvError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}={:?}: {}", self.name, self.value, self.reason)
+        if self.value.is_empty() {
+            write!(f, "{} {}", self.name, self.reason)
+        } else {
+            write!(f, "{}={:?}: {}", self.name, self.value, self.reason)
+        }
     }
 }
 
@@ -89,6 +95,9 @@ pub struct Topics {
     pub words: &'static [&'static str],
 }
 
+/// A name morloc no longer reads; its doc names what replaced it.
+pub struct Retired;
+
 const fn var<K>(name: &'static str, space: Space, kind: K, doc: &'static str) -> Var<K> {
     Var { name, space, doc, kind }
 }
@@ -110,8 +119,15 @@ const fn path(name: &'static str, space: Space, default: &'static str, doc: &'st
 const fn text(name: &'static str, space: Space, doc: &'static str) -> Var<Text> {
     var(name, space, Text { default: "" }, doc)
 }
+const fn retired(name: &'static str, doc: &'static str) -> Var<Retired> {
+    var(name, Space::Retired, Retired, doc)
+}
 
 use Space::{Ambient, Plumbing, Script, Test, User};
+
+/// The contract the user and ambient variables carry (ENV-10); the same
+/// string as `envVersion` in library/Morloc/Version.hs.
+pub const ENV_VERSION: &str = "1.0";
 
 const KIB: u64 = 1 << 10;
 const MIB: u64 = 1 << 20;
@@ -210,6 +226,7 @@ pub const INIT_INCREMENTAL: Var<Flag> = flag("_MORLOC_INIT_INCREMENTAL", Ambient
 pub const ENV_STORE: Var<Path> = path("_MORLOC_ENV_STORE", Ambient, "", "Directory of mim's environments");
 pub const PIXI: Var<Path> = path("_MORLOC_PIXI", Ambient, "", "The pixi executable mim uses");
 pub const PIXI_DIR: Var<Path> = path("_MORLOC_PIXI_DIR", Ambient, "", "Directory of mim's pixi installation");
+pub const ENV_CONTRACT: Var<Auto> = auto("_MORLOC_ENV_CONTRACT", Ambient, "", 0, u64::MAX, "The env_version MAJOR the manager speaks");
 
 pub const TEST_CHILD: Var<Text> = text("MORLOC_TEST_CHILD", Test, "The test a re-executed test binary runs as a child");
 pub const TEST_CHECK_OWNERSHIP: Var<Flag> = flag("MORLOC_TEST_CHECK_OWNERSHIP", Test, false, "Generated C++ checks value ownership");
@@ -239,6 +256,75 @@ pub const TEST_MANAGER: Var<Path> = path("MORLOC_TEST_MANAGER", Test, "", "The m
 pub const TEST_PORT: Var<Auto> = auto("MORLOC_TEST_PORT", Test, "", 1, 65535, "Port the manager suite serves on");
 pub const TEST_AUTH_PORT: Var<Auto> = auto("MORLOC_TEST_AUTH_PORT", Test, "", 1, 65535, "Port the manager suite's auth test serves on");
 
+/// Names morloc read before ENV-1 gave each its namespace and kind (ENV-11).
+pub const RETIRED: &[Var<Retired>] = &[
+    retired("MORLOC_NO_SHM", "Use MORLOC_SHM=off"),
+    retired("MORLOC_SKIP_NULL_CHECK", "Use MORLOC_NULL_CHECK=off"),
+    retired("MORLOC_SKIP_UTF8_CHECK", "Use MORLOC_UTF8_CHECK=off"),
+    retired("MORLOC_EVAL_ALLOW_NO_AUTH", "Use MORLOC_EVAL_AUTH=off"),
+    retired("MORLOC_INLINE_SIZE", "Use MORLOC_INLINE_BYTES"),
+    retired("MORLOC_DEBUG_CACHE_MAX", "Use MORLOC_DEBUG_CACHE_MAX_BYTES"),
+    retired("MORLOC_R_GC_BUDGET", "Use MORLOC_R_GC_BUDGET_BYTES"),
+    retired("MORLOC_FORK_HEAP_PAD", "Use MORLOC_FORK_HEAP_PAD_BYTES"),
+    retired("MORLOC_SHM_STATS", "Use MORLOC_SHM_STATS_PATH"),
+    retired("MORLOC_TRACE_CLOSE", "Use MORLOC_TRACE=ipc"),
+    retired("MORLOC_ARROW_STATS", "Use MORLOC_TRACE=arrow"),
+    retired("MORLOC_RUST_DIR", "Use MORLOC_RUNTIME_DIR"),
+    retired("MORLOC_PAR_POOL", "Removed, with no replacement"),
+    retired("MORLOC_PY_POOL", "Removed, with no replacement"),
+    retired("MORLOC_RUN_BASE", "Removed, with no replacement"),
+    retired("MORLOC_ENV", "Use _MORLOC_ENV and _MORLOC_ENV_CONTRACT; upgrade mim"),
+    retired("MORLOC_IMMUTABLE", "Use _MORLOC_IMMUTABLE; upgrade mim"),
+    retired("MORLOC_BUILD_HOOK", "Use _MORLOC_BUILD_HOOK; upgrade mim"),
+    retired("MORLOC_BIN", "Use _MORLOC_BIN; upgrade mim"),
+    retired("MORLOC_STRICT_CONDA", "Use _MORLOC_STRICT_CONDA; upgrade mim"),
+    retired("MORLOC_INIT_INCREMENTAL", "Use _MORLOC_INIT_INCREMENTAL; upgrade mim"),
+    retired("MORLOC_ENV_STORE", "Use _MORLOC_ENV_STORE; upgrade mim"),
+    retired("MORLOC_PIXI", "Use _MORLOC_PIXI; upgrade mim"),
+    retired("MORLOC_PIXI_DIR", "Use _MORLOC_PIXI_DIR; upgrade mim"),
+    retired("MORLOC_INIT_VERBOSE", "Use _MORLOC_INIT_VERBOSE"),
+    retired("MORLOC_NEXUS_PATH", "Use _MORLOC_NEXUS_PATH"),
+    retired("MORLOC_MANIFEST_PATH", "Use _MORLOC_MANIFEST_PATH"),
+    retired("MORLOC_NEXUS_STDIO_SOCK", "Use _MORLOC_NEXUS_STDIO_SOCK"),
+    retired("MORLOC_STDOUT", "Use _MORLOC_STDOUT"),
+    retired("MORLOC_CODE_CHECKS", "Use _MORLOC_CODE_CHECKS"),
+    retired("MORLOC_PROGRAM_SKIPS_UTF8_CHECK", "Use _MORLOC_PROGRAM_UTF8_CHECK=off"),
+    retired("MORLOC_LIFELINE", "Use _MORLOC_LIFELINE"),
+    retired("MORLOC_BUILD_ID", "Use _MORLOC_BUILD_ID"),
+    retired("MORLOC_POOL_HASH", "Use _MORLOC_POOL_HASH"),
+    retired("MORLOC_BENCH_RECORDS", "Use _MORLOC_BENCH_RECORDS"),
+    retired("MORLOC_RUN_DIR", "Use _MORLOC_RUN_DIR"),
+    retired("MORLOC_RUN_PARENT_PID", "Use _MORLOC_RUN_PARENT_PID"),
+    retired("MORLOC_PROG_NAME", "Use _MORLOC_PROG_NAME"),
+    retired("MORLOC_CHECK_OWNERSHIP", "Use MORLOC_TEST_CHECK_OWNERSHIP"),
+    retired("MORLOC_NO_MOVES", "Use MORLOC_TEST_MOVES=off"),
+    retired("MORLOC_FORBID_SELF_CALL", "Use MORLOC_TEST_SELF_CALL=off"),
+    retired("MORLOC_ARROW_NO_BORROW", "Use MORLOC_TEST_ARROW_BORROW=off"),
+    retired("MORLOC_SHADOW_ELABORATE", "Use MORLOC_TEST_SHADOW_ELABORATE"),
+    retired("MORLOC_REQUIRE_NAMESPACES", "Use MORLOC_TEST_REQUIRE_NAMESPACES"),
+    retired("MORLOC_LAYOUT_PROP_CASES", "Use MORLOC_TEST_LAYOUT_PROP_CASES"),
+    retired("MORLOC_LAYOUT_PROP_SEED", "Use MORLOC_TEST_LAYOUT_PROP_SEED"),
+    retired("MORLOC_BENCH_SCALE", "Use MORLOC_TEST_BENCH_SCALE"),
+    retired("MORLOC_BENCH_ONLY", "Use MORLOC_TEST_BENCH_ONLY"),
+    retired("MORLOC_BENCH_STREAM", "Use MORLOC_TEST_BENCH_STREAM"),
+    retired("MORLOC_BENCH_SCHEMA", "Use MORLOC_TEST_BENCH_SCHEMA"),
+    retired("MORLOC_GOLDEN_SNAPSHOT", "Use MORLOC_TEST_GOLDEN_SNAPSHOT"),
+    retired("MORLOC_WRITE_SCHEMA_CORPUS", "Use MORLOC_TEST_WRITE_SCHEMA_CORPUS"),
+    retired("MORLOC_STRESS_LANGS", "Use MORLOC_TEST_STRESS_LANGS"),
+    retired("MORLOC_STRESS_WORKLOADS", "Use MORLOC_TEST_STRESS_WORKLOADS"),
+    retired("MORLOC_MANAGER", "Use MORLOC_TEST_MANAGER"),
+    retired("MORLOC_CLASSIFIER_TEST_CHILD", "Use MORLOC_TEST_CHILD"),
+    retired("MORLOC_FOLD_TEST_CHILD", "Use MORLOC_TEST_CHILD"),
+    retired("MORLOC_LEAF_PROPS_CHILD", "Use MORLOC_TEST_CHILD"),
+    retired("MORLOC_ORIGIN_TEST_CHILD", "Use MORLOC_TEST_CHILD"),
+    retired("MORLOC_PANIC_TEST_CHILD", "Use MORLOC_TEST_CHILD"),
+    retired("MORLOC_RAW_WRITE_TEST_CHILD", "Use MORLOC_TEST_CHILD"),
+    retired("MORLOC_RUNTIME_FAILURE_TEST_CHILD", "Use MORLOC_TEST_CHILD"),
+    retired("MORLOC_SHM17_CHILD", "Use MORLOC_TEST_CHILD"),
+    retired("MORLOC_POOL_DEATH_SCENARIO", "Use MORLOC_TEST_CHILD"),
+    retired("MORLOC_REAP_WAITS_SCENARIO", "Use MORLOC_TEST_CHILD"),
+];
+
 pub const TABLE: &[&dyn Entry] = &[
     &HOME, &STATE, &RUNTIME_DIR, &LANG_PARAMS, &NEXUS, &BIN_LINK, &BIN_LINK_DIR, &TMPDIR, &KEEP_FILE_PACKETS,
     &LOG_DIR, &SUMMARY, &QUIET, &TRACE, &DEBUG_DIR, &DEBUG_CACHE_DEPTH, &DEBUG_CACHE_MAX_BYTES,
@@ -251,7 +337,7 @@ pub const TABLE: &[&dyn Entry] = &[
     &EXPOSE_R_DIR,
     &NEXUS_PATH, &MANIFEST_PATH, &NEXUS_STDIO_SOCK, &STDOUT, &CODE_CHECKS, &PROGRAM_UTF8_CHECK, &LIFELINE,
     &BUILD_ID, &POOL_HASH, &BENCH_RECORDS, &RUN_DIR, &RUN_PARENT_PID, &PROG_NAME, &INIT_VERBOSE, &ENV,
-    &IMMUTABLE, &BUILD_HOOK, &BIN, &STRICT_CONDA, &INIT_INCREMENTAL, &ENV_STORE, &PIXI, &PIXI_DIR,
+    &IMMUTABLE, &BUILD_HOOK, &BIN, &STRICT_CONDA, &INIT_INCREMENTAL, &ENV_STORE, &PIXI, &PIXI_DIR, &ENV_CONTRACT,
     &TEST_CHILD, &TEST_CHECK_OWNERSHIP, &TEST_MOVES, &TEST_SELF_CALL, &TEST_ARROW_BORROW,
     &TEST_SHADOW_ELABORATE, &TEST_REQUIRE_NAMESPACES, &TEST_MUTATIONS, &TEST_LAYOUT_PROP_CASES,
     &TEST_LAYOUT_PROP_SEED, &TEST_BENCH_SCALE, &TEST_BENCH_ONLY, &TEST_BENCH_STREAM, &TEST_BENCH_SCHEMA,
@@ -310,6 +396,7 @@ entry!(
 entry!(Topics, |k: &Topics| format!("topics({})", k.words.join("|")), |_: &Topics| String::new(), |v: &Var<Topics>, x| v
     .parse(x)
     .map(drop));
+entry!(Retired, |_: &Retired| "retired".to_string(), |_: &Retired| String::new(), |v: &Var<Retired>, x| v.parse(x));
 
 fn on_off(b: bool) -> &'static str {
     if b {
@@ -501,6 +588,15 @@ impl Var<Choice> {
     }
 }
 
+impl Var<Retired> {
+    pub fn parse(&self, value: Option<&OsStr>) -> Result<(), EnvError> {
+        match nonempty(value) {
+            None => Ok(()),
+            Some(v) => Err(self.error(&v.to_string_lossy(), format!("retired, and morloc no longer reads it. {}.", self.doc))),
+        }
+    }
+}
+
 /// The topics a `Topics` variable turns on, as bits in the order of its words.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct TopicSet(pub u32);
@@ -531,12 +627,49 @@ impl Var<Topics> {
     }
 }
 
-/// Check every user setting, as the nexus does before it starts a pool.
+/// Check every user setting, every retired name (ENV-11) and the manager's
+/// contract (ENV-12), as the nexus does before it starts a pool.
 pub fn check_user_settings() -> Result<(), EnvError> {
-    TABLE
-        .iter()
-        .filter(|e| e.space() == Space::User)
-        .try_for_each(|e| e.check(std::env::var_os(e.name()).as_deref()))
+    check_settings(|n| std::env::var_os(n))
+}
+
+fn check_settings(get: impl Fn(&str) -> Option<OsString>) -> Result<(), EnvError> {
+    for e in entries().filter(|e| matches!(e.space(), Space::User | Space::Retired)) {
+        e.check(get(e.name()).as_deref())?;
+    }
+    check_contract(get(ENV.name).as_deref(), get(ENV_CONTRACT.name).as_deref())
+}
+
+/// The env_version MAJOR this side speaks.
+pub fn env_major() -> u64 {
+    ENV_VERSION.split('.').next().and_then(|m| m.parse().ok()).unwrap_or(0)
+}
+
+/// ENV-12: a manager that starts morloc names the contract it speaks, and it
+/// must be this one.
+pub fn check_contract(env: Option<&OsStr>, contract: Option<&OsStr>) -> Result<(), EnvError> {
+    let theirs = match ENV_CONTRACT.parse(contract)? {
+        Some(m) => m,
+        None if nonempty(env).is_some() => {
+            return Err(ENV_CONTRACT.error(
+                "",
+                format!(
+                    "is unset, but {} is: the manager that started morloc does not speak env_version {ENV_VERSION}; upgrade the manager (mim)",
+                    ENV.name
+                ),
+            ))
+        }
+        None => return Ok(()),
+    };
+    let ours = env_major();
+    if theirs == ours {
+        return Ok(());
+    }
+    let upgrade = if theirs > ours { "upgrade morloc" } else { "upgrade the manager (mim)" };
+    Err(ENV_CONTRACT.error(
+        &theirs.to_string(),
+        format!("the manager speaks env_version {theirs}, but morloc speaks env_version {ENV_VERSION}; {upgrade}"),
+    ))
 }
 
 /// Whether a child of the nexus may inherit `name` (ENV-9).
@@ -589,10 +722,15 @@ pub fn cache_base() -> Option<PathBuf> {
         .or_else(|| user_home().map(|h| h.join(".cache/morloc/cache")))
 }
 
+/// The live variables, then the retired names.
+pub fn entries() -> impl Iterator<Item = &'static dyn Entry> {
+    TABLE.iter().copied().chain(RETIRED.iter().map(|r| r as &dyn Entry))
+}
+
 /// model/runtime/env.tsv, as the table gives it.
 pub fn tsv() -> String {
     let mut out = String::from("name\tkind\tdefault\tnamespace\tdoc\n");
-    for e in TABLE {
+    for e in entries() {
         out += &format!("{}\t{}\t{}\t{}\t{}\n", e.name(), e.kind(), e.default(), e.space().word(), e.doc());
     }
     out
@@ -775,7 +913,7 @@ mod tests {
     #[test]
     fn every_variable_is_declared_once_under_its_namespace() {
         let mut seen = std::collections::HashSet::new();
-        for e in TABLE {
+        for e in entries() {
             let n = e.name();
             assert!(seen.insert(n), "{n} declared twice");
             assert!(n.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_'), "{n}");
@@ -783,6 +921,7 @@ mod tests {
                 Space::Plumbing | Space::Ambient => n.starts_with("_MORLOC_"),
                 Space::Test => n.starts_with("MORLOC_TEST_"),
                 Space::User | Space::Script => n.starts_with("MORLOC_") && !n.starts_with("MORLOC_TEST_"),
+                Space::Retired => n.starts_with("MORLOC_"),
             };
             assert!(ok, "{n} is not named for its namespace {:?}", e.space());
             assert_eq!(n.ends_with("_BYTES"), e.kind() == "bytes", "{n}: ENV-4");
@@ -828,6 +967,99 @@ mod tests {
         assert!(inheritable(OsStr::new("MORLOC_SHM")));
         assert!(inheritable(OsStr::new("MORLOC_MCP_TOKENS")));
         assert!(inheritable(OsStr::new("PATH")));
+    }
+
+    #[test]
+    fn a_retired_name_is_an_error_naming_its_replacement() {
+        let get = |pairs: &'static [(&'static str, &'static str)]| {
+            move |n: &str| pairs.iter().find(|(k, _)| *k == n).map(|(_, v)| OsString::from(v))
+        };
+        let e = check_settings(get(&[("MORLOC_NO_SHM", "1")])).unwrap_err();
+        assert_eq!(e.name, "MORLOC_NO_SHM");
+        assert!(e.to_string().contains("retired") && e.to_string().contains("MORLOC_SHM=off"), "{e}");
+        let e = check_settings(get(&[("MORLOC_BUILD_HOOK", "/x/mim")])).unwrap_err();
+        assert!(e.to_string().contains("_MORLOC_BUILD_HOOK") && e.to_string().contains("upgrade mim"), "{e}");
+        assert!(check_settings(get(&[("MORLOC_NO_SHM", "")])).is_ok());
+        assert!(check_settings(get(&[("MORLOC_SHM", "off")])).is_ok());
+        let live: std::collections::HashSet<_> = TABLE.iter().map(|e| e.name()).collect();
+        for r in RETIRED {
+            assert!(r.doc.starts_with("Use ") || r.doc == "Removed, with no replacement", "{}: {}", r.name, r.doc);
+            for (k, _) in r.doc.match_indices("MORLOC_") {
+                let from = if r.doc[..k].ends_with('_') { k - 1 } else { k };
+                let name: String = r.doc[from..].chars().take_while(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == '_').collect();
+                assert!(live.contains(name.as_str()), "{} names {name}, which is not a live variable", r.name);
+            }
+            assert!(r.parse(os("x")).is_err() && r.parse(os("")).is_ok() && r.parse(None).is_ok(), "{}", r.name);
+        }
+    }
+
+    #[test]
+    fn the_names_a_pre_table_mim_exports_are_each_refused() {
+        let exported: &[(&str, &str)] = &[
+            ("MORLOC_ENV", "container"),
+            ("MORLOC_BUILD_HOOK", "/opt/morloc-runtime/mim"),
+            ("MORLOC_BIN", "/opt/morloc-runtime/morloc"),
+            ("MORLOC_PIXI", "/opt/pixi/bin/pixi"),
+            ("MORLOC_PIXI_DIR", "/env"),
+            ("MORLOC_ENV_STORE", "/opt/morloc-state"),
+            ("MORLOC_BIN_LINK_DIR", ""),
+        ];
+        let lookup = |pairs: Vec<(&'static str, &'static str)>| {
+            move |n: &str| pairs.iter().find(|(k, _)| *k == n).map(|(_, v)| OsString::from(v))
+        };
+        assert!(check_settings(lookup(exported.to_vec())).is_err());
+        for (name, value) in exported {
+            let r = check_settings(lookup(vec![(*name, *value)]));
+            if value.is_empty() {
+                assert!(r.is_ok(), "{name}: {r:?}");
+            } else {
+                let e = r.unwrap_err();
+                assert_eq!(e.name, *name);
+                assert!(e.to_string().contains(&format!("_{name}")) && e.to_string().contains("upgrade mim"), "{e}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_manager_must_name_this_env_version() {
+        assert_eq!(env_major(), 1);
+        assert!(check_contract(None, None).is_ok());
+        assert!(check_contract(os("env"), os("1")).is_ok());
+        assert!(check_contract(None, os("1")).is_ok());
+        let e = check_contract(os("env"), None).unwrap_err();
+        assert!(e.to_string().contains("_MORLOC_ENV_CONTRACT") && e.to_string().contains("upgrade the manager"), "{e}");
+        let e = check_contract(os("env"), os("2")).unwrap_err();
+        assert!(e.to_string().contains("env_version 2") && e.to_string().contains("1.0") && e.to_string().contains("upgrade morloc"), "{e}");
+        let e = check_contract(None, os("0")).unwrap_err();
+        assert!(e.to_string().contains("env_version 0") && e.to_string().contains("upgrade the manager"), "{e}");
+        assert!(check_contract(None, os("one")).is_err());
+        assert!(check_contract(None, os("1.0")).is_err());
+        assert!(check_contract(os(""), None).is_ok());
+    }
+
+    #[test]
+    fn the_shared_variables_change_only_with_a_new_env_version() {
+        let mut lines: Vec<String> = TABLE
+            .iter()
+            .filter(|e| matches!(e.space(), Space::User | Space::Ambient))
+            .map(|e| format!("{}\t{}\t{}\n", e.name(), e.kind(), e.space().word()))
+            .collect();
+        lines.sort();
+        let hash = lines.concat().bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+        let version_hs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library/Morloc/Version.hs");
+        let text = std::fs::read_to_string(&version_hs).unwrap();
+        let haskell = text
+            .lines()
+            .find_map(|l| l.strip_prefix("envVersion = MT.pack \""))
+            .and_then(|r| r.strip_suffix('"'))
+            .unwrap_or_else(|| panic!("no envVersion in {}", version_hs.display()));
+        assert_eq!(haskell, ENV_VERSION, "envVersion in Version.hs and ENV_VERSION in env.rs differ");
+        assert_eq!(
+            (ENV_VERSION, format!("{hash:016x}")),
+            ("1.0", "fb63badd70091734".to_string()),
+            "the user or ambient variables changed: bump envVersion in library/Morloc/Version.hs and ENV_VERSION here \
+             (MINOR for an addition, MAJOR otherwise), then pin the new pair"
+        );
     }
 
     #[test]

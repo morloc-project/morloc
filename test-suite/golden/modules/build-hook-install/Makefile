@@ -1,5 +1,5 @@
 MHOME := $${MORLOC_HOME:-$$HOME/.local/share/morloc}
-HOOK := env -u _MORLOC_STRICT_CONDA CONDA_PREFIX=$(CURDIR)/prefix _MORLOC_ENV=golden _MORLOC_BUILD_HOOK=$(CURDIR)/hook.sh HOOK_LOG=$(CURDIR)/hook.log
+HOOK := env -u _MORLOC_STRICT_CONDA CONDA_PREFIX=$(CURDIR)/prefix _MORLOC_ENV=golden _MORLOC_ENV_CONTRACT=1 _MORLOC_BUILD_HOOK=$(CURDIR)/hook.sh HOOK_LOG=$(CURDIR)/hook.log
 
 all:
 	rm -f obs.txt hook.log

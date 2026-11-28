@@ -15,6 +15,7 @@ module Morloc.Version
   ( versionStr
   , envspecVersion
   , langSupportSchemaVersion
+  , envVersion
   ) where
 
 import Data.Version (showVersion)
@@ -36,3 +37,9 @@ envspecVersion = 3
 -- or field is a MINOR bump; a breaking change is a MAJOR bump.
 langSupportSchemaVersion :: MT.Text
 langSupportSchemaVersion = MT.pack "1.1"
+
+-- | The environment-variable contract (model/runtime/env.md) shared with the
+-- manager, "MAJOR.MINOR": a new user or ambient variable is a MINOR bump; a
+-- rename, removal or change of kind is a MAJOR bump.
+envVersion :: MT.Text
+envVersion = MT.pack "1.0"

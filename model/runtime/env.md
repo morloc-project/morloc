@@ -17,7 +17,8 @@ for the compiler or its install and build helpers, and passes through the
 nexus unchanged. `MORLOC_TEST_*` is read only by tests and
 benchmarks. A setup script's inputs (`MORLOC_MODULE_*`, `MORLOC_PLANE_DIR`,
 `MORLOC_EXPOSE_*_DIR`) keep the user prefix, since user scripts read them,
-and are marked `script`.
+and are marked `script`. A name morloc no longer reads is marked `retired`
+(ENV-11).
 
 ### ENV-2 Every variable is declared once, in one table
 Status: implemented
@@ -103,3 +104,37 @@ inherited `_MORLOC_*` but the `ambient` ones and the run it may join (`_MORLOC_R
 descends from its publisher), and every secret (`MORLOC_MCP_TOKEN`); it
 then sets its own `_MORLOC_*`. A process started some other way that reads
 an invalid setting prints the error and exits with status 2.
+
+### ENV-10 The shared variables carry a contract version
+Status: implemented
+Checked by: the_shared_variables_change_only_with_a_new_env_version
+
+`morloc versions` reports `env_version`, "MAJOR.MINOR", for the user and
+ambient variables, which the manager sets or reads. A new variable is a
+MINOR bump; a rename, a removal or a change of kind is a MAJOR bump. The
+manager refuses a compiler whose MAJOR differs from its own, or that
+reports none. The table's `ENV_VERSION` is the same string as the compiler's
+`envVersion`.
+
+### ENV-11 A retired name is refused
+Status: implemented
+Checked by: a_retired_name_is_an_error_naming_its_replacement
+
+Every name morloc read before the table (ENV-2) and has since renamed or
+removed is a `retired` entry, whose doc names its replacement or says it
+was removed. Setting one to a non-empty value is an error naming it and its
+replacement: the nexus reports it at startup with the user settings
+(ENV-9), and the compiler at the start of every subcommand but `versions`,
+before it reads anything else. A retired name is never read, so a manager
+or script that still sets one fails instead of being silently ignored.
+
+### ENV-12 A manager names the contract it speaks
+Status: implemented
+Checked by: a_manager_must_name_this_env_version
+
+A manager that starts the compiler or a program sets `_MORLOC_ENV_CONTRACT`
+to the env_version MAJOR it speaks (ENV-10). When it is set, the compiler
+(at the point of ENV-11) and the nexus (at startup) refuse a value other
+than their own MAJOR, with an error naming both versions and the side to
+upgrade. When `_MORLOC_ENV` is set and `_MORLOC_ENV_CONTRACT` is not, the
+manager does not speak the contract, and both refuse to run.
