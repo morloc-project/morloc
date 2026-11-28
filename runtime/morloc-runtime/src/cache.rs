@@ -98,20 +98,16 @@ unsafe fn resolve_data_filename(
     filename
 }
 
-// ── Pool-source fingerprint (from MORLOC_POOL_HASH) ─────────────────────────
+// ── Pool-source fingerprint (from _MORLOC_POOL_HASH) ─────────────────────────
 
-/// Parsed once on first call, cached for the lifetime of the process.
-/// The pool source fingerprint is mixed into every cache key so editing
-/// the morloc source (or any declared @hash-include@ file) invalidates
-/// the cache. `0` is returned if the env var is absent or unparseable;
-/// that means the runtime keeps working (cache keys still derive from
-/// midx + args) but the source-edit-invalidation property is lost.
 fn pool_hash() -> u64 {
     static CACHED: PublishOnce<u64> = PublishOnce::new();
     *CACHED.get_or_init(|| {
-        std::env::var("MORLOC_POOL_HASH")
+        morloc_runtime_types::env::POOL_HASH
+            .get()
             .ok()
-            .and_then(|s| u64::from_str_radix(s.trim(), 16).ok())
+            .flatten()
+            .and_then(|s| u64::from_str_radix(&s, 16).ok())
             .unwrap_or(0)
     })
 }
@@ -124,32 +120,12 @@ pub(crate) fn morloc_pool_hash() -> u64 {
 
 // ── Cache base directory ──────────────────────────────────────────────────
 
-/// Resolve the cache base directory. Precedence:
-///
-///   1. `MORLOC_CACHE_BASE` env var (explicit override; useful for
-///      Docker bind mounts and shared filesystems where SLURM workers
-///      need the same path).
-///   2. `$XDG_CACHE_HOME/morloc/cache` if `XDG_CACHE_HOME` is set.
-///   3. `~/.cache/morloc/cache` default.
-///   4. `cache` in the per-user runtime directory if `HOME` is also unset.
 fn cache_base() -> Result<PathBuf, String> {
     static CACHED: PublishOnce<Result<PathBuf, String>> = PublishOnce::new();
     CACHED
         .get_or_init(|| {
-            if let Ok(s) = std::env::var("MORLOC_CACHE_BASE") {
-                if !s.is_empty() {
-                    return Ok(PathBuf::from(s));
-                }
-            }
-            if let Ok(s) = std::env::var("XDG_CACHE_HOME") {
-                if !s.is_empty() {
-                    return Ok(PathBuf::from(s).join("morloc/cache"));
-                }
-            }
-            if let Ok(home) = std::env::var("HOME") {
-                if !home.is_empty() {
-                    return Ok(PathBuf::from(home).join(".cache/morloc/cache"));
-                }
+            if let Some(base) = morloc_runtime_types::env::cache_base() {
+                return Ok(base);
             }
             // NET-4
             morloc_runtime_types::private_dir::runtime_dir()
@@ -967,24 +943,13 @@ pub(crate) unsafe fn make_cache_filename(
     make_cache_filename_ext(key, cache_path, ext.as_ptr(), errmsg)
 }
 
-/// Compression level read from `MORLOC_CACHE_COMPRESSION_LEVEL`. Default
-/// is 0 (uncompressed) so `morloc dump` renders cache entries without
-/// paying decompression cost. Users opt into higher levels via env for
-/// large-payload workloads where disk footprint matters. Cached once on
-/// first read like `pool_hash` and `cache_base`. A value that is not a
-/// level is an error, never a silent 0.
 fn read_cache_compression_level() -> Result<crate::compression::CompressionLevel, MorlocError> {
     use crate::compression::CompressionLevel;
     static CACHED: PublishOnce<Result<CompressionLevel, String>> = PublishOnce::new();
     CACHED
-        .get_or_init(|| match std::env::var("MORLOC_CACHE_COMPRESSION_LEVEL") {
-            Err(_) => Ok(CompressionLevel::NONE),
-            Ok(s) => s
-                .trim()
-                .parse::<i64>()
-                .map_err(|_| format!("got {:?}", s))
-                .and_then(|n| CompressionLevel::from_int(n).map_err(|e| e.to_string()))
-                .map_err(|e| format!("MORLOC_CACHE_COMPRESSION_LEVEL: {}", e)),
+        .get_or_init(|| {
+            let n = morloc_runtime_types::env::CACHE_COMPRESSION_LEVEL.get().map_err(|e| e.to_string())?;
+            CompressionLevel::from_int(n as i64).map_err(|e| e.to_string())
         })
         .clone()
         .map_err(MorlocError::Other)

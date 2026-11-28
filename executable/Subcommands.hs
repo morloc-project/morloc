@@ -13,6 +13,7 @@ supplies the 'TranslateFn' callback by routing each language to its member via
 -}
 module Subcommands (runMorloc) where
 
+import qualified Morloc.Env as Env
 import Control.Exception (SomeException, bracket, finally, try)
 import Data.Time.Clock (getCurrentTime)
 import Data.Time.Format (formatTime, defaultTimeLocale)
@@ -322,7 +323,7 @@ resolveLangParams buildConfig rawArgs = do
     prefixErr = either (Left . (("in " <> T.pack langParamsEnvVar <> ": ") <>)) Right
 
 langParamsEnvVar :: String
-langParamsEnvVar = "MORLOC_LANG_PARAMS"
+langParamsEnvVar = Env.varName Env.langParams
 
 -- | Apply 'MakeOptions' to the compiler state.
 applyMakeOptions :: MakeOptions -> MorlocState -> MorlocState

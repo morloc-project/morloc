@@ -13,7 +13,7 @@ all:
 	  && echo "fail_rc_nonzero: PASS" >> obs.txt \
 	  || echo "fail_rc_nonzero: FAIL" >> obs.txt
 	@dir=$$(ls -d logs/*/ 2>/dev/null); \
-	  grep -q "size exceeded MORLOC_DEBUG_CACHE_MAX" $$dir/summary.json \
+	  grep -q "size exceeded MORLOC_DEBUG_CACHE_MAX_BYTES" $$dir/summary.json \
 	  && echo "size_exceeded_message: PASS" >> obs.txt \
 	  || echo "size_exceeded_message: FAIL" >> obs.txt
 	@dir=$$(ls -d logs/*/ 2>/dev/null); \

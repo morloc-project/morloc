@@ -232,7 +232,7 @@ Checked by: golden:arrow-chunk-stream
 
 A pool whose language drops a received block only when its collector
 finalizes the value that holds it (R) runs its collector when the table
-views it holds exceed a budget (MORLOC_R_GC_BUDGET bytes, 32 MiB by
+views it holds exceed a budget (MORLOC_R_GC_BUDGET_BYTES bytes, 32 MiB by
 default, 0 for never), checked as each request arrives and as each table
 is received, so a loop over received tables inside one request holds a
 bounded number of them. Within one request, after a collection the next

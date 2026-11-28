@@ -90,6 +90,7 @@ pub const STREAM_ENTRY_SIZE: usize = 512;
 /// fully populated the worst-case total is 64 GiB -- normal workloads
 /// have only a handful of OStreams open at once.
 pub const WRITE_BUFFER_BYTES_DEFAULT: usize = 16 * 1024 * 1024;
+const _: () = assert!(morloc_runtime_types::env::WRITE_BUFFER_BYTES.kind.default == WRITE_BUFFER_BYTES_DEFAULT as u64);
 
 /// Initial capacity (number of elements) of the buffer's index
 /// section. The index section is preallocated so growth happens by
@@ -110,6 +111,7 @@ pub const OSTREAM_SUBPACKET_INDEX_INITIAL_CAP: u64 = 16;
 /// Default cache capacity (bytes) for decompressed sub-packets per
 /// handle. Overridable via `MORLOC_IFILE_CACHE_BYTES`.
 const DEFAULT_IFILE_CACHE_BYTES: u64 = 256 * 1024 * 1024;
+const _: () = assert!(morloc_runtime_types::env::IFILE_CACHE_BYTES.kind.default == DEFAULT_IFILE_CACHE_BYTES);
 
 // ── Shared SHM stream registry: bootstrap ────────────────────────────────
 //
@@ -186,20 +188,15 @@ const fn registry_volume_size(slot_count: usize) -> usize {
     std::mem::size_of::<RegistryHeader>() + slot_count * STREAM_ENTRY_SIZE
 }
 
-/// Read the desired slot count from the `MORLOC_REGISTRY_SLOT_COUNT`
-/// env var, defaulting to `STREAM_REGISTRY_DEFAULT_SLOT_COUNT`. Caps
-/// at `STREAM_REGISTRY_MAX_SLOT_COUNT`; rejects 0 (use default instead).
 fn read_registry_slot_count() -> usize {
-    if let Ok(s) = std::env::var("MORLOC_REGISTRY_SLOT_COUNT") {
-        if let Ok(n) = s.parse::<usize>() {
-            if n == 0 {
-                return STREAM_REGISTRY_DEFAULT_SLOT_COUNT;
-            }
-            return n.min(STREAM_REGISTRY_MAX_SLOT_COUNT);
-        }
-    }
-    STREAM_REGISTRY_DEFAULT_SLOT_COUNT
+    use morloc_runtime_types::env;
+    env::REGISTRY_SLOT_COUNT.get().unwrap_or_else(|e| env::exit_on(e)) as usize
 }
+
+const _: () = {
+    let k = &morloc_runtime_types::env::REGISTRY_SLOT_COUNT.kind;
+    assert!(k.default == STREAM_REGISTRY_DEFAULT_SLOT_COUNT as u64 && k.max == STREAM_REGISTRY_MAX_SLOT_COUNT as u64);
+};
 
 /// Read 8 bytes of entropy from `/dev/urandom` for the per-nexus
 /// generation-increment salt. ORs with 1 so the increment is never
@@ -511,7 +508,7 @@ pub fn stdout_element_count() -> Result<u64, MorlocError> {
 }
 
 /// How this process's nexus takes the run's stdout stream, from
-/// `MORLOC_STDOUT`: `stage` captures it batch by batch for replay; `refused`
+/// `_MORLOC_STDOUT`: `stage` captures it batch by batch for replay; `refused`
 /// takes none (DAEMON-15).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum StdoutMode {
@@ -528,10 +525,11 @@ pub(crate) fn serving() -> bool {
 fn stdout_mode() -> StdoutMode {
     static MODE: morloc_runtime_types::publish_once::PublishOnce<StdoutMode> =
         morloc_runtime_types::publish_once::PublishOnce::new();
-    *MODE.get_or_init(|| match std::env::var_os("MORLOC_STDOUT").as_deref().and_then(|v| v.to_str()) {
-        Some("stage") => StdoutMode::Stage,
-        Some("refused") => StdoutMode::Refused,
-        _ => StdoutMode::Direct,
+    *MODE.get_or_init(|| match morloc_runtime_types::env::STDOUT.get() {
+        Ok("stage") => StdoutMode::Stage,
+        Ok("refused") => StdoutMode::Refused,
+        Ok(_) => StdoutMode::Direct,
+        Err(e) => morloc_runtime_types::env::exit_on(e),
     })
 }
 
@@ -2676,7 +2674,7 @@ pub fn verify_stdio_opener_pid(handle: i64) -> Result<(), MorlocError> {
 //
 // Pool-side of the stdio protocol described in
 // `morloc-nexus/src/stdio_server.rs`. Connects to the socket exported
-// via `MORLOC_NEXUS_STDIO_SOCK`, sends a request, waits for the
+// via `_MORLOC_NEXUS_STDIO_SOCK`, sends a request, waits for the
 // response synchronously. The connection is opened lazily and cached
 // in thread-local storage so tight `@next` loops don't pay the
 // connect cost per call.
@@ -2692,14 +2690,14 @@ thread_local! {
 }
 
 fn stdio_sock_connect() -> Result<std::os::unix::net::UnixStream, MorlocError> {
-    let set = std::env::var("MORLOC_NEXUS_STDIO_SOCK").ok();
+    let set = morloc_runtime_types::env::NEXUS_STDIO_SOCK.get().map(|p| p.to_string_lossy().into_owned());
     #[cfg(test)]
     let set = set.or_else(|| crate::custody::TEST_SOCK.get().cloned());
-    let path = set.ok_or_else(|| MorlocError::Other(
-        "@stdin/@stdout/@stderr: MORLOC_NEXUS_STDIO_SOCK is not set. The \
-         pool was not started by a morloc nexus, or the nexus failed to \
-         bind its stdio server.".into(),
-    ))?;
+    let path = set.ok_or_else(|| MorlocError::Other(format!(
+        "@stdin/@stdout/@stderr: {} is not set. The pool was not started by a morloc nexus, \
+         or the nexus failed to bind its stdio server.",
+        morloc_runtime_types::env::NEXUS_STDIO_SOCK.name
+    )))?;
     std::os::unix::net::UnixStream::connect(&path).map_err(|e| MorlocError::Other(
         format!("@stdio: connect({}): {}", path, e),
     ))
@@ -6819,12 +6817,8 @@ pub fn read_write_buffer_bytes_env() -> usize {
             return n.max(MIN);
         }
     }
-    if let Ok(s) = std::env::var("MORLOC_WRITE_BUFFER_BYTES") {
-        if let Ok(n) = s.parse::<usize>() {
-            return n.max(MIN);
-        }
-    }
-    WRITE_BUFFER_BYTES_DEFAULT
+    use morloc_runtime_types::env;
+    env::WRITE_BUFFER_BYTES.get().unwrap_or_else(|e| env::exit_on(e)) as usize
 }
 
 /// Generate a fresh `call_id`. Reads 8 bytes from `/dev/urandom` and
@@ -7070,12 +7064,8 @@ fn read_cache_cap_env() -> u64 {
             return n;
         }
     }
-    if let Ok(s) = std::env::var("MORLOC_IFILE_CACHE_BYTES") {
-        if let Ok(n) = s.parse::<u64>() {
-            return n;
-        }
-    }
-    DEFAULT_IFILE_CACHE_BYTES
+    use morloc_runtime_types::env;
+    env::IFILE_CACHE_BYTES.get().unwrap_or_else(|e| env::exit_on(e))
 }
 
 // ── Public API: open / close / fschema ────────────────────────────────────
@@ -10473,7 +10463,7 @@ mod tests {
         let sock = dir.join("nexus.sock");
         let ran = crate::fork_policy::as_pid_one(move || {
             let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
-            crate::fork_policy::set_test_env("MORLOC_NEXUS_STDIO_SOCK", Some(sock.as_os_str()));
+            crate::fork_policy::set_test_env(morloc_runtime_types::env::NEXUS_STDIO_SOCK.name, Some(sock.as_os_str()));
             with_stdio_sock(|_| Ok(())).unwrap();
             let (_ancestor_conn, _) = listener.accept().unwrap();
             let wrote = crate::fork_policy::in_a_descendant_with_the_same_pid(|| {
@@ -10509,7 +10499,7 @@ mod tests {
             thread_local! {
                 static LATE: UsesTheNexus = const { UsesTheNexus };
             }
-            crate::fork_policy::set_test_env("MORLOC_NEXUS_STDIO_SOCK", Some(sock.as_os_str()));
+            crate::fork_policy::set_test_env(morloc_runtime_types::env::NEXUS_STDIO_SOCK.name, Some(sock.as_os_str()));
             std::thread::spawn(|| {
                 LATE.with(|_| {});
                 with_stdio_sock(|_| Ok(())).unwrap();
@@ -10529,7 +10519,7 @@ mod tests {
         let sock = dir.join("nexus.sock");
         let ok = crate::fork_policy::exits_cleanly_in_a_forked_child(move || {
             let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
-            crate::fork_policy::set_test_env("MORLOC_NEXUS_STDIO_SOCK", Some(sock.as_os_str()));
+            crate::fork_policy::set_test_env(morloc_runtime_types::env::NEXUS_STDIO_SOCK.name, Some(sock.as_os_str()));
             with_stdio_sock(|_| Ok(())).unwrap();
             let (_parent_conn, _) = listener.accept().unwrap();
 
@@ -13875,11 +13865,8 @@ pub const CHANNEL_HAS_NO_PATH: &str =
 fn channel_depth() -> u64 {
     static DEPTH: morloc_runtime_types::publish_once::PublishOnce<u64> = morloc_runtime_types::publish_once::PublishOnce::new();
     *DEPTH.get_or_init(|| {
-        std::env::var("MORLOC_CHANNEL_DEPTH")
-            .ok()
-            .and_then(|s| s.parse::<u64>().ok())
-            .filter(|&d| d > 0)
-            .unwrap_or(4)
+        use morloc_runtime_types::env;
+        env::CHANNEL_DEPTH.get().unwrap_or_else(|e| env::exit_on(e))
     })
 }
 

@@ -517,7 +517,7 @@ pub struct PoolSocket {
     pub pid: i32,
     /// XXH64 fingerprint (16-char hex) of this pool's emitted source +
     /// any declared @hash-include@ files. Exported to the spawned pool
-    /// process as @MORLOC_POOL_HASH@ so the runtime cache key changes
+    /// process as @_MORLOC_POOL_HASH@ so the runtime cache key changes
     /// whenever source or external dependencies change. Empty for
     /// manifests that predate the field.
     pub pool_hash: CString,
@@ -608,7 +608,7 @@ pub(crate) fn set_startup_env(key: &str, value: impl AsRef<std::ffi::OsStr>) {
     std::env::set_var(key, value);
 }
 
-pub(crate) fn remove_startup_env(key: &str) {
+pub(crate) fn remove_startup_env(key: impl AsRef<std::ffi::OsStr>) {
     alone();
     std::env::remove_var(key);
 }
@@ -801,13 +801,8 @@ pub fn init_shm() -> (String, String) {
         }
     }
 
-    // Point every pool at this run's benchmark record file. An env var
-    // rather than a per-language setter because pools inherit it for
-    // free -- Python and R never enter libmorloc's pool_main, so a
-    // C-ABI setter would have to be bound four times over. Unset means
-    // "not benchmarking", and morloc_bench_record is then a no-op.
     crate::process::set_startup_env(
-        "MORLOC_BENCH_RECORDS",
+        morloc_runtime_types::env::BENCH_RECORDS.name,
         std::path::Path::new(&tmpdir).join("benchmark.records"),
     );
 
@@ -1280,10 +1275,8 @@ fn start_language_server(socket: &PoolSocket) -> Result<(i32, libc::pid_t, PoolP
 
     let mut lifeline_fd: i32 = -1;
     let lifeline = unsafe { morloc_lifeline_child_env(&mut lifeline_fd) };
-    // The pool's source fingerprint, mixed into its cache keys, and its
-    // lifeline go into its environment only.
     let mut env: Vec<CString> = std::env::vars_os()
-        .filter(|(k, _)| k != "MORLOC_POOL_HASH" && k != "MORLOC_LIFELINE")
+        .filter(|(k, _)| k != morloc_runtime_types::env::POOL_HASH.name && k != morloc_runtime_types::env::LIFELINE.name)
         .filter_map(|(k, v)| {
             let mut kv = k.into_encoded_bytes();
             kv.push(b'=');
@@ -1291,7 +1284,7 @@ fn start_language_server(socket: &PoolSocket) -> Result<(i32, libc::pid_t, PoolP
             CString::new(kv).ok()
         })
         .collect();
-    let mut hash = b"MORLOC_POOL_HASH=".to_vec();
+    let mut hash = format!("{}=", morloc_runtime_types::env::POOL_HASH.name).into_bytes();
     hash.extend_from_slice(socket.pool_hash.as_bytes());
     env.push(CString::new(hash).map_err(|e| e.to_string())?);
     if !lifeline.is_null() {
@@ -1934,7 +1927,7 @@ fn make_temp_root(run_dir: &str) -> Result<String, String> {
     extern "C" {
         fn morloc_run_temp_root(run_dir: *const libc::c_char, user_tmpdir: *const libc::c_char) -> *mut libc::c_char;
     }
-    let user = std::env::var("MORLOC_TMPDIR").ok().filter(|d| !d.is_empty());
+    let user = morloc_runtime_types::env::TMPDIR.get().map(|d| d.to_string_lossy().into_owned());
     let run_c = CString::new(run_dir).map_err(|e| e.to_string())?;
     let user_c = user.as_deref().map(CString::new).transpose().map_err(|e| e.to_string())?;
     let raw = unsafe { morloc_run_temp_root(run_c.as_ptr(), user_c.as_ref().map_or(std::ptr::null(), |c| c.as_ptr())) };
@@ -2087,7 +2080,7 @@ mod tests {
     fn reap_waits_case() {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "process::tests::reap_waits_scenario", "--test-threads=1"])
-            .env("MORLOC_REAP_WAITS_SCENARIO", "1")
+            .env(morloc_runtime_types::env::TEST_CHILD.name, module_path!())
             .stdout(std::process::Stdio::null())
             .status()
             .unwrap();
@@ -2096,7 +2089,7 @@ mod tests {
 
     #[test]
     fn reap_waits_scenario() {
-        if std::env::var_os("MORLOC_REAP_WAITS_SCENARIO").is_none() {
+        if !morloc_runtime_types::env::TEST_CHILD.is_set() {
             return;
         }
         while REAPING.swap(true, Ordering::SeqCst) {
@@ -2319,7 +2312,7 @@ mod tests {
 
     #[test]
     fn pool_death_scenario() {
-        if std::env::var_os("MORLOC_POOL_DEATH_SCENARIO").is_none() {
+        if !morloc_runtime_types::env::TEST_CHILD.is_set() {
             return;
         }
         SPAWN_TO_RECORD_DELAY_MS.store(300, Ordering::Relaxed);
@@ -2340,7 +2333,7 @@ mod tests {
     fn a_pool_that_dies_before_its_pid_is_recorded_is_reported_promptly() {
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "process::tests::pool_death_scenario", "--test-threads=1"])
-            .env("MORLOC_POOL_DEATH_SCENARIO", "1")
+            .env(morloc_runtime_types::env::TEST_CHILD.name, module_path!())
             .stdout(std::process::Stdio::null())
             .spawn()
             .unwrap();

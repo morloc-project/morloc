@@ -5377,7 +5377,7 @@ mod panic_classifier_tests {
         assert!(walk("   0: 0x1 - hook\n   1: 0x2 - core::panicking::panic\n   2: 0x3 - main\n"));
     }
 
-    const CHILD_ENV: &str = "MORLOC_CLASSIFIER_TEST_CHILD";
+    const CHILD_ENV: &str = morloc_runtime_types::env::TEST_CHILD.name;
 
     fn verdict_of_child(name: &str) -> i32 {
         verdict_of_child_in(name, std::env::current_dir().unwrap())
@@ -5387,7 +5387,7 @@ mod panic_classifier_tests {
         std::process::Command::new(std::env::current_exe().unwrap())
             .current_dir(dir)
             .args([&format!("panic_classifier_tests::{name}"), "--exact", "--ignored", "--test-threads=1"])
-            .env(CHILD_ENV, "1")
+            .env(CHILD_ENV, module_path!())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status()
@@ -5543,12 +5543,12 @@ mod runtime_failure_tests {
     use morloc_runtime_types::panic::PANIC_EXIT_STATUS;
     use morloc_runtime_types::schema::parse_schema;
 
-    const CHILD_ENV: &str = "MORLOC_RUNTIME_FAILURE_TEST_CHILD";
+    const CHILD_ENV: &str = morloc_runtime_types::env::TEST_CHILD.name;
 
     fn status_of_child(name: &str) -> i32 {
         std::process::Command::new(std::env::current_exe().unwrap())
             .args([&format!("runtime_failure_tests::{name}"), "--exact", "--ignored", "--test-threads=1"])
-            .env(CHILD_ENV, "1")
+            .env(CHILD_ENV, module_path!())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status()
@@ -6814,7 +6814,7 @@ mod fold_tests {
         fn shclose(errmsg: *mut *mut c_char) -> bool;
     }
 
-    const CHILD_ENV: &str = "MORLOC_FOLD_TEST_CHILD";
+    const CHILD_ENV: &str = morloc_runtime_types::env::TEST_CHILD.name;
 
     static COPYING: AtomicUsize = AtomicUsize::new(0);
     static OVERLAPS: AtomicUsize = AtomicUsize::new(0);
@@ -6842,7 +6842,7 @@ mod fold_tests {
     fn producer_threads_never_copy_init_at_once() {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["fold_tests::child_folds_from_four_threads", "--exact", "--ignored", "--nocapture"])
-            .env(CHILD_ENV, "1")
+            .env(CHILD_ENV, module_path!())
             .stdout(std::process::Stdio::null())
             .status()
             .unwrap();

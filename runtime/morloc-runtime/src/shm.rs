@@ -1972,15 +1972,12 @@ pub const POISON_BYTE: u8 = 0xDB;
 
 static POISON: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
-/// Whether released blocks are filled with `POISON_BYTE` instead of zeros
-/// (`MORLOC_SHM_POISON=1`), so a reader of freed memory sees a recognisable
-/// pattern. Allocation then zeroes what it hands out.
 pub fn poison_on_free() -> bool {
     match POISON.load(Ordering::Relaxed) {
         1 => false,
         2 => true,
         _ => {
-            let on = std::env::var("MORLOC_SHM_POISON").is_ok_and(|v| v == "1");
+            let on = morloc_runtime_types::env::SHM_POISON.get().unwrap_or_else(|e| morloc_runtime_types::env::exit_on(e));
             POISON.store(if on { 2 } else { 1 }, Ordering::Relaxed);
             on
         }
@@ -4133,7 +4130,7 @@ mod c_abi {
 mod out_of_shared_memory_tests {
     use super::*;
 
-    const CHILD_ENV: &str = "MORLOC_SHM17_CHILD";
+    const CHILD_ENV: &str = morloc_runtime_types::env::TEST_CHILD.name;
 
     #[test]
     fn outside_a_pool_running_out_is_an_ordinary_error() {
@@ -4146,7 +4143,7 @@ mod out_of_shared_memory_tests {
     fn a_pool_that_runs_out_of_shared_memory_exits_with_its_own_status() {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["shm::out_of_shared_memory_tests::child_pool_runs_out", "--exact", "--ignored", "--test-threads=1"])
-            .env(CHILD_ENV, "1")
+            .env(CHILD_ENV, module_path!())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status()
@@ -4158,7 +4155,7 @@ mod out_of_shared_memory_tests {
     fn a_pool_failure_that_is_not_lack_of_space_is_an_ordinary_error() {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["shm::out_of_shared_memory_tests::child_pool_fails_otherwise", "--exact", "--ignored", "--test-threads=1"])
-            .env(CHILD_ENV, "1")
+            .env(CHILD_ENV, module_path!())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status()
@@ -4181,7 +4178,7 @@ mod out_of_shared_memory_tests {
     fn status_of(child: &str) -> Option<i32> {
         std::process::Command::new(std::env::current_exe().unwrap())
             .args([&format!("shm::out_of_shared_memory_tests::{child}"), "--exact", "--ignored", "--test-threads=1"])
-            .env(CHILD_ENV, "1")
+            .env(CHILD_ENV, module_path!())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status()

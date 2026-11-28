@@ -18,6 +18,7 @@ module Morloc.CodeGenerator.Nexus
   ( generate
   ) where
 
+import qualified Morloc.Env as Env
 import Data.Foldable (toList)
 import Morloc.Data.Zip (indexed, indexedFrom, zipExact, zipSame)
 import qualified Control.Monad as CM
@@ -3016,10 +3017,10 @@ buildManifest ManifestInputs{..} =
         -- Per-pool source fingerprint. The compiler emits a placeholder
         -- token here and overwrites it after the pool sources are
         -- rendered ('Morloc.patchManifestPoolHashes'). The runtime nexus
-        -- exports the resolved hex via @MORLOC_POOL_HASH@ to each pool
+        -- exports the resolved hex via @_MORLOC_POOL_HASH@ to each pool
         -- on spawn; the pool's cache wrap mixes it into every cache key
         -- so a source edit invalidates stale entries.
-        , ("pool_hash", jsonStr ("<MORLOC_POOL_HASH:" <> ML.showLangName lang <> ">"))
+        , ("pool_hash", jsonStr ("<_MORLOC_POOL_HASH:" <> ML.showLangName lang <> ">"))
         -- Files the pool loads at run time, with their content hashes; the
         -- nexus refuses to start the pool if any has changed (SRC-8).
         , ("sources", jsonArr
@@ -3643,7 +3644,7 @@ generate cs rASTs helperRASTs = do
 -- the build directory it points at is fixed.
 makeWrapperScript :: WrapperMode -> Bool -> FilePath -> Text
 makeWrapperScript mode selfRel manifestPath
-  -- MORLOC_PROG_NAME carries the launcher's own invocation name ($0, e.g.
+  -- _MORLOC_PROG_NAME carries the launcher's own invocation name ($0, e.g.
   -- ./main) so the nexus prints it in Usage/help instead of the module name.
   | selfRel =
       -- Resolve the launcher's own directory and find the manifest relative to
@@ -3659,7 +3660,7 @@ makeWrapperScript mode selfRel manifestPath
       MT.unlines
         [ "#!/bin/sh"
         , manifestMarker manifestPath
-        , "export MORLOC_PROG_NAME=\"$0\""
+        , "export " <> MT.pack (Env.varName Env.progName) <> "=\"$0\""
         , "self=\"$0\""
         , "case \"$self\" in */*) : ;; *) self=$(command -v -- \"$0\") || self=./$0 ;; esac"
         , "while [ -L \"$self\" ]; do l=$(readlink -- \"$self\"); case \"$l\" in /*) self=$l ;; *) self=${self%/*}/$l ;; esac; done"
@@ -3672,7 +3673,7 @@ makeWrapperScript mode selfRel manifestPath
       MT.unlines
         [ "#!/bin/sh"
         , manifestMarker manifestPath
-        , "export MORLOC_PROG_NAME=\"$0\""
+        , "export " <> MT.pack (Env.varName Env.progName) <> "=\"$0\""
         , "exec morloc-nexus " <> modeToken mode
             <> " " <> MT.pack (shellQuote manifestPath) <> " \"$@\""
         ]

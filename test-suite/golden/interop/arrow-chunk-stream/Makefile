@@ -8,7 +8,7 @@ CMDS = viaCpp viaPy viaR viaRust rustHosted rHosted
 all:
 	rm -f *.err obs.txt
 	morloc make -X rust:lto=thin -o nexus main.loc 2> build.err
-	export MORLOC_R_GC_BUDGET=33554432; for c in $(CMDS); do \
+	export MORLOC_R_GC_BUDGET_BYTES=33554432; for c in $(CMDS); do \
 	  short=$$(./nexus $$c $(SHORT) 2>> obs.err); \
 	  long=$$(./nexus $$c $(LONG) 2>> obs.err); \
 	  echo "$$c holds-steady=$$([ "$$short" = "$$long" ] && echo yes || echo "no ($$short vs $$long MiB)")" >> obs.txt; \

@@ -695,16 +695,11 @@ fn declared_field(key: &str, p: &Schema) -> Result<Field, MorlocError> {
     Ok(Field::new(key, dt, nullable))
 }
 
-/// Resolve the sniff-window size for CSV type inference: 100 records by
-/// default, overridden by `MORLOC_CSV_SNIFF_ROWS` (0 disables inference
-/// and reads every column as text). Never `None`, which would scan the
-/// whole input.
+/// The sniff window for CSV type inference. Never `None`, which would scan
+/// the whole input.
 fn csv_sniff_rows() -> Option<usize> {
-    const DEFAULT: usize = 100;
-    match std::env::var("MORLOC_CSV_SNIFF_ROWS") {
-        Ok(s) => Some(s.parse::<usize>().unwrap_or(DEFAULT)),
-        Err(_) => Some(DEFAULT),
-    }
+    use morloc_runtime_types::env;
+    Some(env::CSV_SNIFF_ROWS.get().unwrap_or_else(|e| env::exit_on(e)) as usize)
 }
 
 /// Map an arrow DataType to the short category morloc-nexus's `file`
@@ -1306,7 +1301,7 @@ mod tests {
             seed
         };
         let mut errors = 0usize;
-        let rounds: usize = std::env::var("MORLOC_TEST_MUTATIONS").ok().and_then(|s| s.parse().ok()).unwrap_or(400);
+        let rounds: usize = morloc_runtime_types::env::TEST_MUTATIONS.get().unwrap() as usize;
         for _ in 0..rounds {
             let mut bytes = valid.to_vec();
             let flips = 1 + (next() % 3) as usize;

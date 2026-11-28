@@ -12,7 +12,7 @@ import root-rust
 -- reference, and a block freed too early reads as zeros, so each answer is
 -- checked exactly.
 --
--- Every value travels by reference (MORLOC_INLINE_SIZE=0). Expected answers:
+-- Every value travels by reference (MORLOC_INLINE_BYTES=0). Expected answers:
 -- t(i) = 3000 i + 4498500, the total of readings i
 -- held n     = sum_{i<n} 7 t(i) + t(i+1)
 -- partial i n = n t(i) + n(n-1)/2

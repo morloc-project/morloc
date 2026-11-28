@@ -22,13 +22,6 @@ code. Found by the 2026-10-21 audit [read unless marked].
   by user code while another thread is inside `frames_key_make` waits
   forever at its first frame (`arm_jobs_key_once_` is the same). The window is one `pthread_key_create`.
   FORK-11 covers only std stream/env locks.
-- **Runtime variables with no ruling on whether users set them.** [read]
-  MORLOC_CHANNEL_DEPTH (default 4), MORLOC_ARROW_NO_BORROW (disables table
-  pass-through), MORLOC_MALLOC_TUNING (`off` skips glibc tuning),
-  MORLOC_R_GC_BUDGET (bytes, default 32 MiB, 0 off) and MORLOC_FORK_HEAP_PAD
-  (bytes of glibc top pad and trim threshold in each Python or R fork-pool
-  worker, default 16 MiB, `off` for none; a tunable by ruling 2026-11-14) are read by the runtime
-  and absent from environmental-variables.asc.
 - **More cited tests that miss their rule.** [read, 2026-10-21] NET-3:
   `the_header_names_every_kind_as_the_runtime_does` and
   `a_reply_is_refused_before_it_is_built_only_when_its_payload_is_past_the_frame`

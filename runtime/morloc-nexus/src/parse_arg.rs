@@ -212,18 +212,15 @@ fn stage_dir() -> &'static str {
             }
             return dir;
         }
-        let base = ["MORLOC_TMPDIR", "TMPDIR"]
-            .iter()
-            .find_map(|k| std::env::var(k).ok().filter(|d| !d.is_empty()))
-            .unwrap_or_else(|| "/tmp".to_string());
-        let template = std::ffi::CString::new(format!("{}/morloc-parse-XXXXXX", base))
+        let base = morloc_runtime_types::env::temp_base();
+        let template = std::ffi::CString::new(base.join("morloc-parse-XXXXXX").into_os_string().into_encoded_bytes())
             .unwrap_or_else(|_| crate::runlog::die_with_error("temporary directory path contains NUL"));
         let mut buf = template.into_bytes_with_nul();
         let made = unsafe { libc::mkdtemp(buf.as_mut_ptr() as *mut libc::c_char) };
         if made.is_null() {
             crate::runlog::die_with_error(&format!(
                 "cannot create a directory under '{}' to stage parsed input: {}",
-                base,
+                base.display(),
                 std::io::Error::last_os_error()
             ));
         }

@@ -7,8 +7,8 @@ status.
 Status: draft
 
 The manifest's `exec` command, then the socket path, the run directory and
-the shared-memory base name. Environment adds `MORLOC_POOL_HASH` and
-`MORLOC_LIFELINE`. Standard streams are inherited unchanged.
+the shared-memory base name. Environment adds `_MORLOC_POOL_HASH` and
+`_MORLOC_LIFELINE`. Standard streams are inherited unchanged.
 
 ### LIFE-2 A pool is ready when it answers a ping
 Status: implemented
@@ -70,7 +70,7 @@ libmorloc reports it as `morloc_build_id()`; the runtime's install.sh
 checks the nexus it built against the libmorloc it built before installing
 either, and fails when the nexus refuses it. The
 nexus, installed with libmorloc, refuses a libmorloc whose id differs from
-its own, and passes the id to its pools as `MORLOC_BUILD_ID`, replacing any
+its own, and passes the id to its pools as `_MORLOC_BUILD_ID`, replacing any
 it inherited. A pool calls `morloc_require_build` before anything else
 reaches libmorloc and refuses when the libmorloc it loaded differs from
 the nexus's id; the nexus checks itself the same way first. The bindings installed beside libmorloc and loaded at run

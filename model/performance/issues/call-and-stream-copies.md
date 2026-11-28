@@ -10,7 +10,7 @@ None is scheduled.
   schema string per put and get; keying by the table's string object, as R
   keys by its interned string, would make it a pointer compare.
 - **Mid-size inline values cost more than sending them by reference.**
-  [measured] Per call, inline minus MORLOC_INLINE_SIZE=0: 1 KiB -1.1 to
+  [measured] Per call, inline minus MORLOC_INLINE_BYTES=0: 1 KiB -1.1 to
   +0.9 us, 4 KiB +3 to +5, 16 KiB +7, 64 KiB +52 to +62 (about 20 us of
   it heap trimming, pools-and-ipc.md). A tiny value costs 0.2-0.5 us, not
   the 1-2 us first estimated. The census: two Python object walks, two

@@ -8,7 +8,7 @@ use std::time::Duration;
 use morloc_runtime_types::panic::{catch, install_hook, PANIC_EXIT_STATUS};
 
 const PEER_FD: i32 = 3;
-const CHILD_ENV: &str = "MORLOC_PANIC_TEST_CHILD";
+const CHILD_ENV: &str = morloc_runtime_types::env::TEST_CHILD.name;
 const CHILD_OK: i32 = 42;
 
 fn is_child() -> bool {
@@ -24,7 +24,7 @@ fn run_child(name: &str) -> (std::process::Child, UnixStream) {
     let fd = theirs.as_raw_fd();
     let mut cmd = Command::new(std::env::current_exe().unwrap());
     cmd.args([&format!("panic_tests::{name}"), "--exact", "--ignored", "--nocapture", "--test-threads=1"])
-        .env(CHILD_ENV, "1")
+        .env(CHILD_ENV, module_path!())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     unsafe {

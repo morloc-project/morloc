@@ -233,7 +233,7 @@ literal and record gaps. Reproduced on 0.109.0 unless marked.
   fails the build, even where checking at the key accepts it.** [read,
   2026-11-08, c3a7b3bb3] library/Morloc/Frontend/Specialize.hs ~406: the
   fallback to checking at the key runs only when the result still holds an
-  existential. The shadow mode (`MORLOC_SHADOW_ELABORATE`) reports exactly
+  existential. The shadow mode (`MORLOC_TEST_SHADOW_ELABORATE`) reports exactly
   this divergence, so the case occurs. That mode also ships in the
   compiler and changes which tree is compiled when it is set (~99): the
   generated code depends on an environment variable.

@@ -64,7 +64,7 @@ Every rule is one item with a stable ID:
 
 | Spec | Prefixes |
 |---|---|
-| runtime | FORK SHM DAEMON SLOT STATE INIT PANIC NET |
+| runtime | FORK SHM DAEMON SLOT STATE INIT PANIC NET ENV |
 | performance | START XL ENC TBL ZIP PAR TYCK BUILD DEPTH |
 | language | see `language/README.md` |
 | compiler | see `compiler/README.md` |

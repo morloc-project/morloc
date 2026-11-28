@@ -1548,7 +1548,10 @@ fn borrow_forget(key: *const c_void) {
 
 fn borrowing_disabled() -> bool {
     static FLAG: morloc_runtime_types::publish_once::PublishOnce<bool> = morloc_runtime_types::publish_once::PublishOnce::new();
-    *FLAG.get_or_init(|| std::env::var_os("MORLOC_ARROW_NO_BORROW").is_some())
+    *FLAG.get_or_init(|| {
+        use morloc_runtime_types::env;
+        !env::TEST_ARROW_BORROW.get().unwrap_or_else(|e| env::exit_on(e))
+    })
 }
 
 /// True iff the C Data Interface tree rooted at (`s`, `a`) is exactly the
@@ -1628,7 +1631,7 @@ pub unsafe fn try_borrow(
     // Held across the whole check: an entry that vanished mid-read would
     // leave the candidate free to be scrubbed or reallocated beneath it.
     let reg = borrowable();
-    let trace = std::env::var_os("MORLOC_ARROW_STATS").is_some();
+    let trace = crate::log::trace("arrow");
     if trace {
         eprintln!("try_borrow: {} candidate(s)", reg.len());
     }

@@ -101,14 +101,14 @@ pub struct Manifest {
     /// Inline-vs-routed threshold in bytes. None = use libmorloc's
     /// compile-time default (64 KiB). 0 = never inline. Set via
     /// `morloc make --inline-size`. The nexus forwards this value to
-    /// libmorloc via the `MORLOC_INLINE_SIZE` env var and an FFI
+    /// libmorloc via the `MORLOC_INLINE_BYTES` env var and an FFI
     /// setter; pool processes inherit the env var on spawn.
     #[serde(default)]
     pub inline_size: Option<i64>,
     /// When true, the runtime never uses shared memory: data above the
     /// inline threshold is written to a temp file and passed by path.
     /// Set via `morloc make --no-shm`. Forwarded to libmorloc via the
-    /// `MORLOC_NO_SHM` env var and an FFI setter.
+    /// `MORLOC_SHM=off` env var and an FFI setter.
     #[serde(default)]
     pub no_shm: bool,
     /// Directory where file-packet intermediates land when SHM is
@@ -230,7 +230,7 @@ pub struct Pool {
     /// XXH64 fingerprint of the pool's emitted source plus any files
     /// listed under the program YAML's `hash-include`. Stored as a
     /// 16-character lowercase hex string. The nexus exports this to
-    /// the pool process via `MORLOC_POOL_HASH` so the runtime cache
+    /// the pool process via `_MORLOC_POOL_HASH` so the runtime cache
     /// key changes whenever the source (or a declared external
     /// dependency) changes. Empty string when absent (older manifests).
     #[serde(default)]

@@ -5,8 +5,8 @@
 //!       --ignored --nocapture --test-threads=1
 //!
 //! Each line reports the minimum and median of three runs in milliseconds.
-//! `MORLOC_BENCH_SCALE` divides every element count (default 1) for a quick
-//! run; `MORLOC_BENCH_ONLY` is a comma-separated list of case names to run.
+//! `MORLOC_TEST_BENCH_SCALE` divides every element count (default 1) for a quick
+//! run; `MORLOC_TEST_BENCH_ONLY` is a comma-separated list of case names to run.
 //! Pointer-bearing values put a non-empty element first.
 
 use crate::intrinsics::IFileWalkArg;
@@ -24,7 +24,7 @@ use std::time::Instant;
 const REPS: usize = 3;
 
 fn scale() -> usize {
-    std::env::var("MORLOC_BENCH_SCALE").ok().and_then(|s| s.parse().ok()).unwrap_or(1).max(1)
+    morloc_runtime_types::env::TEST_BENCH_SCALE.get().unwrap() as usize
 }
 
 fn time<F: FnMut()>(mut f: F) -> (f64, f64) {
@@ -56,9 +56,9 @@ fn flat_array(n: usize, width: usize, fill: u8) -> AbsPtr {
 }
 
 fn selected(case: &str) -> bool {
-    match std::env::var("MORLOC_BENCH_ONLY") {
-        Ok(only) => only.split(',').any(|c| c == case),
-        Err(_) => true,
+    match morloc_runtime_types::env::TEST_BENCH_ONLY.get().unwrap() {
+        Some(only) => only.split(',').any(|c| c == case),
+        None => true,
     }
 }
 
@@ -176,9 +176,8 @@ fn layout_bench() {
     json_case("tree", "&4Treev24Leaf04Node3i8^4Tree^4Tree", 50_000 / s, |k| tree(4, k), &dir);
 
     // A real stream file: every frame read once, then all of them written
-    // to a new file. `MORLOC_BENCH_STREAM` names the file and
-    // `MORLOC_BENCH_SCHEMA` its list schema.
-    if let (Ok(src), Ok(schema)) = (std::env::var("MORLOC_BENCH_STREAM"), std::env::var("MORLOC_BENCH_SCHEMA")) {
+    // to a new file.
+    if let (Some(src), Some(schema)) = (morloc_runtime_types::env::TEST_BENCH_STREAM.get().map(|p| p.to_string_lossy().into_owned()), morloc_runtime_types::env::TEST_BENCH_SCHEMA.get().unwrap()) {
         let mut frames = Vec::new();
         report("stream-file", "@next", time(|| {
             for p in frames.drain(..) {

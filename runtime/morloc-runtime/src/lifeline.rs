@@ -7,7 +7,7 @@
 //! group the nexus gave it, the way the nexus itself would have: SIGTERM,
 //! a grace period, then SIGKILL.
 //!
-//! The nexus passes the read end to a child as `MORLOC_LIFELINE`, naming
+//! The nexus passes the read end to a child as `_MORLOC_LIFELINE`, naming
 //! the descriptor and enough about the pipe and the nexus that an inherited
 //! variable whose descriptor is gone or reused, or that belongs to another
 //! process tree, is ignored.
@@ -19,7 +19,7 @@ use std::time::Duration;
 use crate::error::MorlocError;
 use morloc_runtime_types::process;
 
-pub const ENV: &str = "MORLOC_LIFELINE";
+pub const ENV: &str = morloc_runtime_types::env::LIFELINE.name;
 
 /// Between SIGTERM and SIGKILL, as the nexus allows its pools.
 pub const GRACE: Duration = Duration::from_millis(200);
@@ -87,7 +87,7 @@ impl Lifeline {
         self.read_fd
     }
 
-    /// `MORLOC_LIFELINE=<token>`, for a child's environment.
+    /// `_MORLOC_LIFELINE=<token>`, for a child's environment.
     pub fn env_entry(&self) -> CString {
         CString::new(format!("{ENV}={}", self.token)).expect("token holds no NUL")
     }
@@ -283,7 +283,7 @@ fn spawn_sweeper(nexus_exe: &str, target: i32, nexus_pid: u32, nexus_start: u64)
     spawn.run(&exe, &argv, &envp, false)
 }
 
-/// The nexus side, for a child it starts: `MORLOC_LIFELINE=<token>` for the
+/// The nexus side, for a child it starts: `_MORLOC_LIFELINE=<token>` for the
 /// child's environment, with the read end to keep across its exec stored in
 /// `read_fd`. Null, and -1, if this process
 /// could not make a lifeline.
@@ -511,7 +511,7 @@ mod tests {
                     }
                 }
                 libc::signal(libc::SIGTERM, on_term_report as *const () as libc::sighandler_t);
-                crate::fork_policy::set_test_env("MORLOC_LIFELINE", Some(std::ffi::OsStr::new(&token)));
+                crate::fork_policy::set_test_env(ENV, Some(std::ffi::OsStr::new(&token)));
                 guard();
                 send(ready[1], b"r");
                 loop {

@@ -23,6 +23,7 @@ module Morloc.CodeGenerator.Pools.CAbi.Members.Cpp
   , cppLang
   ) where
 
+import qualified Morloc.Env as Env
 import Morloc.Data.Zip (indexed, indexedFrom, mapIndexedM, zipExact, zipSame, zipWithSame)
 import Data.Foldable (toList)
 import Data.Char (isUpper)
@@ -561,7 +562,7 @@ data CppTranslatorState = CppTranslatorState
   , translatorOwningSigs :: Map.Map Int MDoc
   -- ^ the call signatures of the closures with a by-value form, which a
   -- let holding one as a std::function wraps in mlc::owning (CPP-7)
-  -- ^ MORLOC_NO_MOVES: no read is marked as a last read, the oracle the
+  -- ^ MORLOC_TEST_MOVES=off: no read is marked as a last read, the oracle the
   -- copy and move tests compare against
   -- ^ The pool's ownership decisions; its takes are keyed by the top-level
   -- manifold and the let index, because a let index names a binding within
@@ -731,8 +732,8 @@ translate srcs es = do
   -- `-I/abs/src` because the `src/` prefix was duplicated.
   (srcs', cxxFlags, includeDirs) <- handleFlagsAndPaths srcs
 
-  checkOn <- maybe False (`notElem` ["", "0"]) <$> liftIO (lookupEnv "MORLOC_CHECK_OWNERSHIP")
-  noMoves <- maybe False (`notElem` ["", "0"]) <$> liftIO (lookupEnv "MORLOC_NO_MOVES")
+  checkOn <- liftIO (Env.lookupFlag Env.testCheckOwnership False)
+  noMoves <- not <$> liftIO (Env.lookupFlag Env.testMoves True)
   labels <- collectLogLabels <$> MM.gets stateManifoldConfig
   templates <- collectRenderedTemplates cppLang
 

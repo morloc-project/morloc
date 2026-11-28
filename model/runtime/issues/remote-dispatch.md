@@ -6,14 +6,6 @@ dispatch beyond ANN-9, ANN-10 and ANN-12. Goldens `spec-ann-9-1` and
 `spec-ann-12-1` run the path against a mock `sbatch`/`sacct` (`morloc make
 --slurm`).
 
-- **A job inherits its parent run's private environment.** [reproduced]
-  sbatch exports the caller's environment by default, so the job's nexus
-  sees MORLOC_LIFELINE, MORLOC_NEXUS_STDIO_SOCK and MORLOC_BENCH_RECORDS of
-  the run that submitted it. Harm beyond a job's benchmark rows going to the
-  parent's tmpdir is unverified. [reproduced 2026-11-02] Also
-  MORLOC_POOL_HASH, MORLOC_MANIFEST_PATH, MORLOC_NEXUS_PATH and
-  MORLOC_PROG_NAME; one shared list of private names should drive both
-  this and the pool environment filter.
 - **An empty sacct answer polls forever.** [read] slurm_job_end_state
   treats no output as not finished, so a missing `sacct` or a job purged
   from accounting makes remote_call sleep forever. Empty output is also

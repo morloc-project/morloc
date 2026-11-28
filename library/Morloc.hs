@@ -380,7 +380,7 @@ emitProgram translateFn path code =
 buildEmitted :: Script -> Script -> [WrapperFile] -> [Script] -> MorlocMonad ()
 buildEmitted nexus envspec wrappers pools = do
         -- Fingerprint each pool's emitted source and substitute the
-        -- hex hashes into the @<MORLOC_POOL_HASH:lang>@ placeholders
+        -- hex hashes into the @<_MORLOC_POOL_HASH:lang>@ placeholders
         -- the nexus manifest carries. The hashes are computed AFTER
         -- pool emission so they cover the final source bytes, and
         -- BEFORE 'buildProgram' so the resolved manifest is what hits

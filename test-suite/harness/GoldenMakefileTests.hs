@@ -16,7 +16,7 @@ tree, since spec items and runtime rules cite tests by name alone.
 With @MORLOC_TEST_SHARD@ set, only this run's share of the directories is
 considered (see "GoldenShard").
 
-With @MORLOC_GOLDEN_SNAPSHOT@ set to a directory, the pool sources and manifests each test
+With @MORLOC_TEST_GOLDEN_SNAPSHOT@ set to a directory, the pool sources and manifests each test
 generated are copied under it (@<dir>/<test>/...@) before the test cleans
 up, so two runs can be compared file by file. A manifest records its build
 time, which differs between runs; compare manifests with it removed.
@@ -30,6 +30,7 @@ module GoldenMakefileTests
   ( discoverGoldenTests
   ) where
 
+import qualified Morloc.Env as Env
 import Control.Exception (bracket)
 import Control.Monad (filterM, forM, unless, void, when)
 import qualified Data.ByteString as BS
@@ -48,7 +49,7 @@ import System.Directory
   , removeDirectoryRecursive
   , removeFile
   )
-import System.Environment (getEnvironment, lookupEnv)
+import System.Environment (getEnvironment)
 import System.FilePath (joinPath, makeRelative, takeDirectory, takeExtension, takeFileName, (</>))
 import qualified System.IO as SI
 import qualified System.Process as SP
@@ -174,9 +175,9 @@ makeManifoldFile shims path = do
   abspath <- makeAbsolute path
   err <- runQuietly shims ["-C", abspath, "--quiet"]
   BS.writeFile (abspath </> "make.err") err
-  snap <- lookupEnv "MORLOC_GOLDEN_SNAPSHOT"
+  snap <- Env.lookupPath Env.testGoldenSnapshot
   case snap of
-    Just dir | not (null dir) -> snapshotPools abspath dir
+    Just dir -> snapshotPools abspath dir
     _ -> return ()
   matched <- outputMatched abspath
   if matched
@@ -241,7 +242,7 @@ readIfPresentBytes path = do
 -- Where the system has no @timeout@ (macOS ships none), @shims@ goes on PATH
 -- so the tests that bound a run with it still run it.
 --
--- Every build checks its ownership decisions (@MORLOC_CHECK_OWNERSHIP=1@)
+-- Every build checks its ownership decisions (@MORLOC_TEST_CHECK_OWNERSHIP=1@)
 -- unless the caller set the variable.
 --
 -- Returns make's stderr. It is collected outside the test directory because
@@ -250,9 +251,9 @@ runQuietly :: FilePath -> [String] -> IO BS.ByteString
 runQuietly shims args = do
   env <- getEnvironment
   hasTimeout <- maybe False (const True) <$> findExecutable "timeout"
-  let env0 = case lookup "MORLOC_CHECK_OWNERSHIP" env of
+  let env0 = case lookup (Env.varName Env.testCheckOwnership) env of
         Just _ -> env
-        Nothing -> ("MORLOC_CHECK_OWNERSHIP", "1") : env
+        Nothing -> (Env.varName Env.testCheckOwnership, "1") : env
       env' = case lookup langParamsVar env0 of
         Just _ -> env0
         Nothing -> (langParamsVar, "rust:lto=off;cpp:flags=-ffp-contract=off") : env0
@@ -273,4 +274,4 @@ runQuietly shims args = do
       _ <- SP.withCreateProcess cp (\_ _ _ ph -> SP.waitForProcess ph)
       BS.readFile p
   where
-    langParamsVar = "MORLOC_LANG_PARAMS"
+    langParamsVar = Env.varName Env.langParams

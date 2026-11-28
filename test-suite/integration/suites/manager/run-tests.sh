@@ -25,7 +25,7 @@
 #   No args runs every group whose prerequisites are met.
 #   Filter by name:  ./run-tests.sh help expose
 #
-# The manager binary is found via $MORLOC_MANAGER, then PATH (`mim`),
+# The manager binary is found via $MORLOC_TEST_MANAGER, then PATH (`mim`),
 # then the local cargo debug/release build. A rebuilt nexus is required for the
 # serve/auth groups: run `morloc init -f` after changing the serving code.
 
@@ -60,8 +60,8 @@ fi
 # Manager binary resolution
 # ---------------------------------------------------------------------------
 resolve_manager() {
-    if [[ -n "${MORLOC_MANAGER:-}" && -x "${MORLOC_MANAGER}" ]]; then
-        echo "$MORLOC_MANAGER"; return 0
+    if [[ -n "${MORLOC_TEST_MANAGER:-}" && -x "${MORLOC_TEST_MANAGER}" ]]; then
+        echo "$MORLOC_TEST_MANAGER"; return 0
     fi
     if command -v mim >/dev/null 2>&1; then
         command -v mim; return 0

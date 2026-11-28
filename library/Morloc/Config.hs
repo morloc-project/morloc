@@ -29,6 +29,7 @@ module Morloc.Config
   , snapshotDir
   ) where
 
+import qualified Morloc.Env as Env
 import qualified Data.Aeson.KeyMap as K
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
@@ -43,7 +44,6 @@ import Morloc.Namespace.Expr
 import Morloc.Namespace.Prim
 import Morloc.Namespace.State
 import qualified Morloc.System as MS
-import System.Environment (lookupEnv)
 
 getDefaultConfigFilepath :: IO Path
 getDefaultConfigFilepath = MS.combine <$> getDefaultMorlocHome <*> pure "config"
@@ -78,9 +78,9 @@ under home is never shadowed by the state mount.
 -}
 resolveStateRoots :: Config -> IO Config
 resolveStateRoots config = do
-  envState <- lookupEnv "MORLOC_STATE"
+  envState <- Env.lookupPath Env.state
   let state = case envState of
-        Just s | not (null s) -> s
+        Just s -> s
         _ -> configHome config
   return
     config
@@ -139,9 +139,9 @@ the mounted tree. The re-rooted subpaths mirror the getDefaultMorloc* helpers.
 -}
 applyMorlocHomeOverride :: Config -> IO Config
 applyMorlocHomeOverride config = do
-  envHome <- lookupEnv "MORLOC_HOME"
+  envHome <- Env.lookupPath Env.home
   case envHome of
-    Just h | not (null h) ->
+    Just h ->
       return
         config
           { configHome = h
@@ -246,17 +246,17 @@ defaultFields = do
 -- Respects MORLOC_HOME env var, falling back to ~/.local/share/morloc.
 getDefaultMorlocHome :: IO Path
 getDefaultMorlocHome = do
-  envHome <- lookupEnv "MORLOC_HOME"
+  envHome <- Env.lookupPath Env.home
   case envHome of
-    Just p | not (null p) -> return p
+    Just p -> return p
     _ -> MS.combine <$> MS.getHomeDirectory <*> pure ".local/share/morloc"
 
 -- | The mutable-state root: @$MORLOC_STATE@, else 'getDefaultMorlocHome'.
 getDefaultMorlocState :: IO Path
 getDefaultMorlocState = do
-  envState <- lookupEnv "MORLOC_STATE"
+  envState <- Env.lookupPath Env.state
   case envState of
-    Just p | not (null p) -> return p
+    Just p -> return p
     _ -> getDefaultMorlocHome
 
 {- | Get the Morloc source directory (absolute path). Usually this will be a

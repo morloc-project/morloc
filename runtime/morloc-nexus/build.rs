@@ -1,18 +1,13 @@
+#[path = "../morloc-runtime-types/src/env.rs"]
+#[allow(dead_code)]
+mod env;
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-env-changed=MORLOC_HOME");
+    println!("cargo:rerun-if-env-changed={}", env::HOME.name);
     println!("cargo:rerun-if-env-changed=HOME");
 
-    // Use MORLOC_HOME at build time if set, else fall back to $HOME default.
-    // This is only for the compile-time link search path.
-    let morloc_lib = std::env::var("MORLOC_HOME")
-        .map(|h| format!("{}/lib", h))
-        .unwrap_or_else(|_| {
-            format!(
-                "{}/.local/share/morloc/lib",
-                std::env::var("HOME").unwrap_or_else(|_| "/root".into())
-            )
-        });
+    let morloc_lib = env::morloc_home().expect("no morloc home: set MORLOC_HOME or HOME").join("lib").display().to_string();
     println!("cargo:rustc-link-search=native={}", morloc_lib);
     println!("cargo:rustc-link-lib=dylib=morloc");
 

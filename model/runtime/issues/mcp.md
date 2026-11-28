@@ -51,8 +51,6 @@ model/issues/LIST.md), checked against the code 2026-11-04 [read].
   (mcp HTTP) and :2116 (front end) build the address as
   `format!("{}:{}", bind_host, port)`, giving `::1:9000`; IPv6 needs
   brackets.
-- **`MORLOC_EVAL_ALLOW_NO_AUTH=0` waives the eval lock.** cli.rs:870
-  treats any non-empty value as true.
 - **`/call` reaches commands MCP excludes.** The front end's `/call`
   (`frontend_call_api`, mcp.rs:2717-2745) checks only `api_modules`
   (:2730); the stream-argument and `@stdin` exclusions of

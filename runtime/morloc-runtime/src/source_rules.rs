@@ -6,7 +6,7 @@ use syn::visit::Visit;
 const CRATES: &[&str] = &["morloc-runtime", "morloc-runtime-types", "rustmorloc", "morloc-nexus", "morloc-manifest"];
 const PREPARE_HANDLERS: &[&str] = &["prepare_fork_body"];
 const MAX_DEVIATING_ROWS: usize = 2;
-const MAX_ENV_READS: usize = 67;
+const MAX_ENV_READS: usize = 12;
 const PID_READ_SITES: &[&str] = &[
     "morloc-runtime/crash.rs::fatal",
     "morloc-runtime/fork_policy.rs::thread_count",
@@ -1650,3 +1650,94 @@ fn the_rust_binding_lock_agrees_with_the_runtime_lock() {
     );
 }
 
+
+/// Names that share the prefix but are not environment variables.
+const NOT_ENV: &[&str] = &[
+    "MORLOC_ABI_VERSION", "MORLOC_BINDING_BUILD_ID", "MORLOC_BOOL", "MORLOC_COMPANION_NAMES", "MORLOC_FLOAT32", "MORLOC_FLOAT64", "MORLOC_INT",
+    "MORLOC_INTERNAL_ABORT", "MORLOC_MAP", "MORLOC_NIL", "MORLOC_PRIMARY_VOLUME", "MORLOC_STRING", "MORLOC_TUPLE",
+    "MORLOC_UINT8", "MORLOC_X_DAT", "MORLOC_X_LETS",
+];
+
+/// Files that may name an environment variable as a literal: the table, and
+/// this test.
+const ENV_NAMERS: &[&str] = &["morloc-runtime-types/src/env.rs", "morloc-runtime/src/source_rules.rs"];
+
+/// The `_?MORLOC_*` names inside the string literals of `text` (a source in
+/// the language of `ext`), with whether the literal is the name alone.
+fn env_literals(text: &str, ext: &str) -> Vec<(String, bool)> {
+    let single = matches!(ext, "py" | "R" | "r");
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let b: Vec<char> = line.chars().collect();
+        let mut i = 0;
+        while i < b.len() {
+            let q = b[i];
+            if q == '"' || (single && q == '\'') {
+                let start = i + 1;
+                let mut j = start;
+                while j < b.len() && b[j] != q {
+                    j += if b[j] == '\\' { 2 } else { 1 };
+                }
+                let lit: String = b[start..j.min(b.len())].iter().collect();
+                for (k, _) in lit.match_indices("MORLOC_") {
+                    let from = if k > 0 && lit.as_bytes()[k - 1] == b'_' { k - 1 } else { k };
+                    if from > 0 && is_ident_char(lit[..from].chars().next_back().unwrap()) {
+                        continue;
+                    }
+                    let name: String = lit[from..].chars().take_while(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == '_').collect();
+                    let name = name.trim_end_matches('_').to_string();
+                    let whole = name == lit;
+                    out.push((name, whole));
+                }
+                i = j + 1;
+            } else {
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn an_environment_literal_is_found_with_or_without_its_underscore() {
+    let found = env_literals("x = getenv(\"_MORLOC_RUN_DIR\"); y = \"set MORLOC_SHM=off\"; z = \"__MORLOC_SCHEMA\"", "c");
+    assert_eq!(found, vec![("_MORLOC_RUN_DIR".to_string(), true), ("MORLOC_SHM".to_string(), false)]);
+    assert_eq!(env_literals("os.environ.get('MORLOC_HOME')", "py"), vec![("MORLOC_HOME".to_string(), true)]);
+    assert!(env_literals("fn f<'a>(x: &'a str) // MORLOC_HOME", "rs").is_empty());
+}
+
+#[test]
+fn every_environment_variable_named_in_code_is_declared() {
+    let declared: HashSet<String> = std::fs::read_to_string(model_dir().join("env.tsv"))
+        .unwrap()
+        .lines()
+        .skip(1)
+        .filter_map(|l| l.split('\t').next().map(String::from))
+        .collect();
+    let root = repo_root();
+    let skip = ["/target/", "-build/", ".tmp.", "/.stack-work/", "__pycache__"];
+    let mut problems = Vec::new();
+    for dir in ["library", "executable", "runtime", "binders", "test-suite"] {
+        for file in walk(&root.join(dir), &["rs", "c", "h", "hpp", "cpp", "R", "r", "py", "hs"], &skip) {
+            let rel = file.strip_prefix(&root).unwrap().to_string_lossy().into_owned();
+            if ENV_NAMERS.iter().any(|n| rel.ends_with(n)) {
+                continue;
+            }
+            let ext = file.extension().unwrap().to_string_lossy().into_owned();
+            let Ok(text) = std::fs::read_to_string(&file) else { continue };
+            for (name, whole) in env_literals(&text, &ext) {
+                if NOT_ENV.contains(&name.as_str()) {
+                    continue;
+                }
+                if !declared.contains(&name) {
+                    problems.push(format!("{rel}: {name} is not declared in model/runtime/env.tsv"));
+                } else if whole && ext == "rs" && !rel.starts_with("test-suite/") {
+                    problems.push(format!("{rel}: names {name} as a literal; use morloc_runtime_types::env (ENV-2)"));
+                }
+            }
+        }
+    }
+    problems.sort();
+    problems.dedup();
+    assert!(problems.is_empty(), "ENV-2:\n{}", problems.join("\n"));
+}

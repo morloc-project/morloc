@@ -277,7 +277,7 @@ jobs:
       # - name: Test resource accumulation under stress (Linux)
       #   if: runner.os == 'Linux'
       #   env:
-      #     MORLOC_STRESS_WORKLOADS: "cpp py-r"
+      #     MORLOC_TEST_STRESS_WORKLOADS: "cpp py-r"
       #   run: ./test-suite/run stress
       #   timeout-minutes: 20
 

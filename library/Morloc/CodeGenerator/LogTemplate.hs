@@ -66,7 +66,7 @@ data RenderedTemplate = RenderedTemplate
   , renderedGroup :: Text
     -- ^ The label group name (e.g. @\"a\"@ for @a\@foo@). Passed through
     -- to the pool's log emit helper so a per-label log file under
-    -- @$MORLOC_RUN_DIR/<group>/log@ can be opened. Empty when the
+    -- @$_MORLOC_RUN_DIR/<group>/log@ can be opened. Empty when the
     -- manifold somehow lacks a label, in which case the per-label tee
     -- is suppressed at runtime.
   , renderedBenchKey :: Maybe Text

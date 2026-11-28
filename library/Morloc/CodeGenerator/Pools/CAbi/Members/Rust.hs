@@ -33,6 +33,7 @@ module Morloc.CodeGenerator.Pools.CAbi.Members.Rust
   , rustStandaloneLib
   ) where
 
+import qualified Morloc.Env as Env
 import Morloc.Data.Zip (indexed, indexedFrom, mapIndexed, mapIndexedM, zip3Same, zip4Same, zipExact, zipPrefix, zipSame, zipWithSame)
 import System.Environment (lookupEnv)
 import Data.Foldable (toList)
@@ -166,7 +167,7 @@ data RustState = RustState
   -- ^ The stored types of the function values this pool partially applies.
   , rsPool :: PoolPlan
   , rsNoMoves :: Bool
-  -- ^ MORLOC_NO_MOVES: no last reads are marked
+  -- ^ MORLOC_TEST_MOVES=off: no last reads are marked
   , rsBuilds :: Set.Set (Int, Int)
   -- ^ The (manifold, local) pairs whose building is the local's last read
   -- (OWN-3).
@@ -1750,8 +1751,8 @@ fromSourceSignatures f0 = do
 
 translate :: [Source] -> [SerialManifold] -> MorlocMonad Script
 translate srcs es = do
-  -- MORLOC_NO_MOVES: the oracle the copy and move tests compare against
-  noMoves <- maybe False (`notElem` ["", "0"]) <$> liftIO (lookupEnv "MORLOC_NO_MOVES")
+  -- MORLOC_TEST_MOVES=off: the oracle the copy and move tests compare against
+  noMoves <- not <$> liftIO (Env.lookupFlag Env.testMoves True)
   let rustSrcs = mapMaybe srcPath [s | s <- srcs, srcLang s == rustLang]
   absSrcs <- unique <$> liftIO (mapM MS.canonicalizePath rustSrcs)
   localCrateDirs <- Map.elems <$> rustLocalDeps

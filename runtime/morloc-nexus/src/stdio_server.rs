@@ -1,7 +1,7 @@
 //! Nexus-side stdio RPC server.
 //!
 //! The nexus is the sole owner of fd 0/1/2. Pools reach it over a Unix
-//! socket exported via `MORLOC_NEXUS_STDIO_SOCK`; the opcodes and status
+//! socket exported via `_MORLOC_NEXUS_STDIO_SOCK`; the opcodes and status
 //! bytes are in `morloc_runtime_types::stdio_proto`. Bytes never travel over
 //! the socket in bulk: sub-packets ride in shared memory and only a `RelPtr`
 //! moves.
@@ -178,7 +178,7 @@ pub(crate) fn format_name(f: OutputFormat) -> &'static str {
 }
 
 /// Start the stdio server. Binds a Unix socket in `$TMPDIR`, exports
-/// its path via `MORLOC_NEXUS_STDIO_SOCK`, spawns an accept-loop
+/// its path via `_MORLOC_NEXUS_STDIO_SOCK`, spawns an accept-loop
 /// thread. Idempotent: subsequent calls no-op. SIGPIPE is set to
 /// `SIG_IGN` here so a downstream consumer closing the pipe surfaces
 /// as `EPIPE` on `write(2)` instead of a nexus signal death.
@@ -211,7 +211,7 @@ pub fn start(tmpdir: &str, output_format: OutputFormat, daemon: bool) {
             }
         };
         // Export to child pools via env.
-        crate::process::set_startup_env("MORLOC_NEXUS_STDIO_SOCK", &path);
+        crate::process::set_startup_env(morloc_runtime_types::env::NEXUS_STDIO_SOCK.name, &path);
         let socket_path = path.clone();
         std::thread::Builder::new()
             .name("morloc-stdio-server".into())

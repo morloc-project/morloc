@@ -24,7 +24,7 @@ pub const REPLY_LIMIT: i32 = 9;
 pub const EVAL_NEEDS_TOKEN: &str = "the eval capability is exposed but requires a bearer token: \
      it compiles and runs expressions the caller writes, which costs seconds to tens of \
      seconds of this container's CPU each time. Set MORLOC_MCP_TOKEN (or --auth-token), or \
-     waive the requirement with MORLOC_EVAL_ALLOW_NO_AUTH=1 (or --eval-allow-no-auth).";
+     waive the requirement with MORLOC_EVAL_AUTH=off (or --eval-allow-no-auth).";
 
 /// Why eval is refused by a server not started with `--eval`.
 pub const EVAL_NOT_EXPOSED: &str = "eval is not exposed; start the server with --eval";

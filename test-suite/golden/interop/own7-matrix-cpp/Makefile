@@ -1570,7 +1570,7 @@ all:
 
 oracle:
 	rm -f oracle.txt oracle-build.err oracle.err
-	MORLOC_NO_MOVES=1 morloc make -o oracle main.loc 2> oracle-build.err
+	MORLOC_TEST_MOVES=off morloc make -o oracle main.loc 2> oracle-build.err
 	echo "c000-j1 $$(./oracle c000 7 1 2>> oracle.err || echo failed)" >> oracle.txt
 	echo "c000-j0 $$(./oracle c000 7 0 2>> oracle.err || echo failed)" >> oracle.txt
 	echo "c001-j1 $$(./oracle c001 7 1 2>> oracle.err || echo failed)" >> oracle.txt

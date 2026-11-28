@@ -6,8 +6,8 @@
 //! strips CSI sequences when stderr is not a TTY or NO_COLOR is set,
 //! and writes the result + newline to stderr atomically.
 //!
-//! When `MORLOC_RUN_DIR` is set, the plain-text (color-stripped) form
-//! of every emitted line is also appended to `$MORLOC_RUN_DIR/$group/log`
+//! When `_MORLOC_RUN_DIR` is set, the plain-text (color-stripped) form
+//! of every emitted line is also appended to `$_MORLOC_RUN_DIR/$group/log`
 //! via the runtime [`crate::run::tee_log_line`] helper. The tee is keyed
 //! by the user-chosen label group (e.g. `"a"` from `a:map`), so per-
 //! label tail/grep workflows survive across labels and processes.
@@ -47,40 +47,26 @@ fn color_enabled() -> bool {
     })
 }
 
-/// Global kill-switch for all morloc-emitted log lines. When
-/// `MORLOC_QUIET` is set to any non-empty value the per-label start /
-/// done lines, the prologue, and the epilogue are all suppressed at
-/// the source -- neither stderr nor the rundir tee receives them.
-/// Cached on first read so the env-var lookup is a one-time cost.
+/// Suppresses all morloc-emitted log lines, the run's tee included.
 fn quiet() -> bool {
+    use morloc_runtime_types::env;
     static CACHED: PublishOnce<bool> = PublishOnce::new();
-    *CACHED.get_or_init(|| {
-        std::env::var_os("MORLOC_QUIET")
-            .map(|v| !v.is_empty())
-            .unwrap_or(false)
-    })
+    *CACHED.get_or_init(|| env::QUIET.get().unwrap_or_else(|e| env::exit_on(e)))
 }
 
-/// True when `MORLOC_TRACE` is set to any non-empty value. Enables the
-/// per-stage timing prints scattered through the ingest / size / emit
-/// paths (`[fastpath] ...`, `[make_data_packet_auto] ...`,
-/// `[estimate_payload_size] ...`, `[stream_packet_to_fd] ...`). Off by
-/// default so production runs pay no cost; flip on with
-/// `MORLOC_TRACE=1` when diagnosing where wall time is going.
-/// Cached on first read.
+/// Whether `MORLOC_TRACE` names `topic`. Read once.
+pub fn trace(topic: &str) -> bool {
+    use morloc_runtime_types::env;
+    static CACHED: PublishOnce<env::TopicSet> = PublishOnce::new();
+    let set = *CACHED.get_or_init(|| env::TRACE.get().unwrap_or_else(|e| env::exit_on(e)));
+    set.0 != 0 && env::TRACE.has(set, topic)
+}
+
+/// The `packet` trace: per-stage timing of packet ingest and emit.
 pub fn trace_enabled() -> bool {
-    static CACHED: PublishOnce<bool> = PublishOnce::new();
-    *CACHED.get_or_init(|| {
-        std::env::var_os("MORLOC_TRACE")
-            .map(|v| !v.is_empty())
-            .unwrap_or(false)
-    })
+    trace("packet")
 }
 
-/// Emit a trace line to stderr when `MORLOC_TRACE` is set. The format
-/// matches `eprintln!`. Resolves to a no-op (a single cached atomic
-/// read + branch) when tracing is off, so callers can pepper hot paths
-/// with these without compile-time gating.
 #[macro_export]
 macro_rules! morloc_trace {
     ($($arg:tt)*) => {
@@ -181,12 +167,10 @@ pub(crate) fn shared_append_file(
 }
 
 /// Path of this run's benchmark record file, as published by the nexus in
-/// `MORLOC_BENCH_RECORDS`. `None` when the variable is unset, which is how a
+/// `_MORLOC_BENCH_RECORDS`. `None` when the variable is unset, which is how a
 /// program that is not benchmarking pays nothing.
 pub fn bench_record_path() -> Option<std::path::PathBuf> {
-    std::env::var_os("MORLOC_BENCH_RECORDS")
-        .filter(|v| !v.is_empty())
-        .map(std::path::PathBuf::from)
+    morloc_runtime_types::env::BENCH_RECORDS.get()
 }
 
 /// Record one timing against a label. `key` is the pre-rendered
@@ -210,7 +194,7 @@ pub(crate) unsafe fn morloc_bench_record(key: *const c_char, seconds: f64) {
 }
 
 /// Emit a fully-rendered run-scope line (prologue or epilogue) to
-/// stderr and tee to `$MORLOC_RUN_DIR/log` when the rundir is active.
+/// stderr and tee to `$_MORLOC_RUN_DIR/log` when the rundir is active.
 /// Distinct from [`morloc_log_emit`] because run-scope events are not
 /// per-label, have no `{date}`/`{runtime}`/`{id}` placeholders to
 /// fill, and write to the top-level log file rather than a label

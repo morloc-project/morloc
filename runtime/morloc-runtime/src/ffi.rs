@@ -28,7 +28,7 @@ pub(crate) fn morloc_build_id() -> u64 {
 /// it, or the installed binding that calls this (`binding`, 0 for code
 /// compiled into the program), belongs to another build.
 pub(crate) fn morloc_require_build(binding: u64) {
-    let nexus = std::env::var(morloc_runtime_types::BUILD_ID_ENV).ok();
+    let nexus = morloc_runtime_types::env::BUILD_ID.get().ok().flatten();
     let binding = (binding != 0).then_some(binding);
     if let Some(why) = morloc_runtime_types::build_skew(morloc_build_id(), binding, nexus.as_deref()) {
         let line = format!("Error: {why}\n");
@@ -697,15 +697,15 @@ mod c_abi {
 
 #[cfg(test)]
 mod build_id_tests {
-    const PROBE: &str = "MORLOC_TEST_BUILD_PROBE";
+    const PROBE: &str = morloc_runtime_types::env::TEST_BUILD_PROBE.name;
 
     fn probe(how: &str, nexus: Option<String>) -> std::process::Output {
         let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
         cmd.args(["--exact", "ffi::build_id_tests::a_pool_refuses_another_build", "--nocapture", "--test-threads=1"])
             .env(PROBE, how)
-            .env_remove(morloc_runtime_types::BUILD_ID_ENV);
+            .env_remove(morloc_runtime_types::env::BUILD_ID.name);
         if let Some(n) = nexus {
-            cmd.env(morloc_runtime_types::BUILD_ID_ENV, n);
+            cmd.env(morloc_runtime_types::env::BUILD_ID.name, n);
         }
         cmd.output().unwrap()
     }

@@ -23,7 +23,7 @@
 --
 -- The big list is 20000 ints, well past MORLOC_INLINE_THRESHOLD
 -- (64 KiB of flat voidstar), so the pool routes it through RPTR
--- when SHM is enabled and through FILE when MORLOC_NO_SHM=1.
+-- when SHM is enabled and through FILE when MORLOC_SHM=off.
 
 module main
   ( smallList

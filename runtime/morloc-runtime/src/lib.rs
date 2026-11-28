@@ -89,6 +89,7 @@ pub mod router_ffi;
 pub mod null_check;
 pub mod cli;
 pub mod log;
+pub mod env_ffi;
 pub mod run;
 pub mod lifeline;
 mod fork_policy;

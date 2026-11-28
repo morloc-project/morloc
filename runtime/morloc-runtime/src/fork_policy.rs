@@ -591,7 +591,7 @@ pub(crate) fn as_pid_one(body: impl FnOnce() -> bool) -> Option<bool> {
         unsafe { libc::_exit(wait_status(one)) };
     }
     match wait_status(child) {
-        77 if std::env::var_os("MORLOC_REQUIRE_NAMESPACES").is_none_or(|v| v.is_empty()) => {
+        77 if !morloc_runtime_types::env::TEST_REQUIRE_NAMESPACES.get().unwrap() => {
             eprintln!("skipped: unprivileged user and pid namespaces are unavailable");
             None
         }

@@ -1,5 +1,5 @@
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Condvar;
 
 use morloc_runtime_types::publish_once::PublishOnce;
@@ -236,20 +236,6 @@ fn lock() -> ResetGuard<'static, State> {
     POOL.lock().unwrap_or_else(|_| morloc_runtime_types::panic::poisoned_lock())
 }
 
-// WPOOL-1: MORLOC_PAR_POOL=0 turns the helpers off.
-static ENABLED: AtomicU8 = AtomicU8::new(0);
-
-pub(crate) fn enabled() -> bool {
-    match ENABLED.load(Ordering::Relaxed) {
-        1 => true,
-        2 => false,
-        _ => {
-            let on = std::env::var("MORLOC_PAR_POOL").map_or(true, |v| v.trim() != "0");
-            ENABLED.store(if on { 1 } else { 2 }, Ordering::Relaxed);
-            on
-        }
-    }
-}
 
 struct SigSet(libc::sigset_t);
 
@@ -571,7 +557,7 @@ fn work_caller(job: &Job) {
 pub(crate) unsafe fn run(nspans: usize, workers: usize, span: SpanFn, end: EndFn, ctx: *mut c_void) -> libc::c_int {
     let generation = generation();
     let w = workers.min(nspans);
-    if w < 2 || !enabled() || nspans > u32::MAX as usize {
+    if w < 2 || nspans > u32::MAX as usize {
         return run_inline(nspans, span, ctx, generation);
     }
     let maxh = (w - 1).min(MAX_HELPERS);
@@ -1480,6 +1466,6 @@ mod c_abi {
     // WPOOL-1
     #[no_mangle]
     pub extern "C" fn morloc_par_pool_enabled() -> libc::c_int {
-        libc::c_int::from(super::enabled())
+        1
     }
 }

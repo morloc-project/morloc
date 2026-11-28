@@ -681,7 +681,7 @@ mod tests {
             unsafe {
                 let _ = crate::shm::shclose();
                 if retires {
-                    crate::fork_policy::set_test_env("MORLOC_POOL_IDLE_TIMEOUT_MS", Some(std::ffi::OsStr::new("100")));
+                    crate::fork_policy::set_test_env(morloc_runtime_types::env::POOL_IDLE_TIMEOUT_MS.name, Some(std::ffi::OsStr::new("100")));
                 }
                 let cfg = ForkPoolConfig {
                     lang: lang.as_ptr(),

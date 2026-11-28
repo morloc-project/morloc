@@ -141,7 +141,7 @@
   mirror, which SRC-8 records. Python also appends the run-time working
   directory to `sys.path`, so a sourced file's bare sibling import can be
   answered from wherever the program runs; R pools have the same
-  fallback. `morloc make -o ../out/prog` with MORLOC_BUILD_HOOK set fails
+  fallback. `morloc make -o ../out/prog` with _MORLOC_BUILD_HOOK set fails
   "invalid program name": the `-o` value becomes the program key.
   `@datafile` paths resolve against the build root, not the declaring
   module's directory (Reduce.hs).
@@ -160,9 +160,9 @@
 - [observed once] A `morloc make` run with the current compiler on PATH
   (`~/.local/bin/morloc`, built 2026-10-17) produced a Rust pool whose code
   only morloc 0.100.2 emits (`rustmorloc::FrameGuard`, removed in
-  7205b50c). The environment sets `MORLOC_BIN=/opt/morloc-runtime/morloc`,
+  7205b50c). The environment sets `_MORLOC_BIN=/opt/morloc-runtime/morloc`,
   which is 0.100.2 (2026-09-03), and `morloc make` provisions through
-  `MORLOC_BUILD_HOOK` (mim sync), so some step ran the older compiler. A
+  `_MORLOC_BUILD_HOOK` (mim sync), so some step ran the older compiler. A
   rebuild in the same directory, and a build in a fresh one, both used the
   current compiler. Repro attempt: the #179 program under
   /work/plans/issues-2026-10-05/r5-rust-loop-clone/mapped, built in a new

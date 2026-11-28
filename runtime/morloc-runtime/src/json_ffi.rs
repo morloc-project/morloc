@@ -876,15 +876,15 @@ mod raw_write_tests {
         }
     }
 
-    const CHILD_ENV: &str = "MORLOC_RAW_WRITE_TEST_CHILD";
+    const CHILD_ENV: &str = morloc_runtime_types::env::TEST_CHILD.name;
 
     fn status_of_child(name: &str, env: &[(&str, &str)]) -> i32 {
         let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
         cmd.args([&format!("json_ffi::raw_write_tests::{name}"), "--exact", "--ignored", "--test-threads=1"])
-            .env(CHILD_ENV, "1")
-            .env_remove("MORLOC_SKIP_UTF8_CHECK")
-            .env_remove("MORLOC_PROGRAM_SKIPS_UTF8_CHECK")
-            .env_remove(crate::origin::CODE_CHECKS_ENV)
+            .env(CHILD_ENV, module_path!())
+            .env_remove(morloc_runtime_types::env::UTF8_CHECK.name)
+            .env_remove(morloc_runtime_types::env::PROGRAM_UTF8_CHECK.name)
+            .env_remove(morloc_runtime_types::env::CODE_CHECKS.name)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
         for (k, v) in env {
@@ -907,11 +907,11 @@ mod raw_write_tests {
     // FMT-10, DIM-3
     #[test]
     fn a_debug_build_checks_the_text_of_its_own_raw_output_unless_the_check_is_off() {
-        assert_eq!(status_of_child("child_writes_a_str_that_is_not_text", &[(crate::origin::CODE_CHECKS_ENV, "1")]), 0);
+        assert_eq!(status_of_child("child_writes_a_str_that_is_not_text", &[(morloc_runtime_types::env::CODE_CHECKS.name, "1")]), 0);
         assert_eq!(
             status_of_child(
                 "child_writes_a_str_that_is_not_text",
-                &[(crate::origin::CODE_CHECKS_ENV, "1"), ("MORLOC_SKIP_UTF8_CHECK", "1")]
+                &[(morloc_runtime_types::env::CODE_CHECKS.name, "1"), (morloc_runtime_types::env::UTF8_CHECK.name, "off")]
             ),
             0
         );
@@ -953,11 +953,11 @@ mod raw_write_tests {
     // FMT-10, DIM-3
     #[test]
     fn a_debug_build_checks_the_text_of_its_own_stdout_unless_the_check_is_off() {
-        assert_eq!(status_of_child("child_materializes_a_str_that_is_not_text", &[(crate::origin::CODE_CHECKS_ENV, "1")]), 0);
+        assert_eq!(status_of_child("child_materializes_a_str_that_is_not_text", &[(morloc_runtime_types::env::CODE_CHECKS.name, "1")]), 0);
         assert_eq!(
             status_of_child(
                 "child_materializes_a_str_that_is_not_text",
-                &[(crate::origin::CODE_CHECKS_ENV, "1"), ("MORLOC_SKIP_UTF8_CHECK", "1")]
+                &[(morloc_runtime_types::env::CODE_CHECKS.name, "1"), (morloc_runtime_types::env::UTF8_CHECK.name, "off")]
             ),
             0
         );

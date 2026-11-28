@@ -127,12 +127,10 @@ pub struct WalkSummary {
 /// fast-classification contract intact even on pathological inputs
 /// (e.g. writer that flushes after every element).
 pub const DEFAULT_FILE_MAX_SCAN_SUBPACKETS: u64 = 10_000;
+const _: () = assert!(morloc_runtime_types::env::FILE_MAX_SCAN_SUBPACKETS.kind.default == DEFAULT_FILE_MAX_SCAN_SUBPACKETS);
 
 fn file_max_scan_subpackets() -> u64 {
-    std::env::var("MORLOC_FILE_MAX_SCAN_SUBPACKETS")
-        .ok()
-        .and_then(|s| s.parse::<u64>().ok())
-        .unwrap_or(DEFAULT_FILE_MAX_SCAN_SUBPACKETS)
+    morloc_runtime_types::env::FILE_MAX_SCAN_SUBPACKETS.get().unwrap_or_else(|e| morloc_runtime_types::env::exit_on(e))
 }
 
 /// Result of classifying one file.

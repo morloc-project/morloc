@@ -11,7 +11,7 @@ SCRATCH := $(CURDIR)/scratch
 # 50-element `[Int]` payload (400 raw + Array header + inline index)
 # past the buffer, which routes append_one_element through its
 # dedicated oversize branch.
-SMALL_BUF := 512
+SMALL_BUF := 4096
 
 all:
 	rm -f *.err obs.txt build.err

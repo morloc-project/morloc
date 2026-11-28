@@ -58,19 +58,12 @@ static int r_pipe_closed = 0;
 // this request, 0 for the budget
 static size_t r_gc_next = 0;
 
-// SHM-16: MORLOC_R_GC_BUDGET in bytes, 32 MiB by default, 0 for never
+// SHM-16
 static size_t r_gc_budget(void) {
     static size_t budget = 0;
     static int budget_read = 0;
     if (!budget_read) {
-        const char* env = getenv("MORLOC_R_GC_BUDGET");
-        char* end = NULL;
-        budget = (size_t)32 * 1024 * 1024;
-        if (env && env[0] >= '0' && env[0] <= '9') {
-            errno = 0;
-            unsigned long long parsed = strtoull(env, &end, 10);
-            if (errno == 0 && *end == '\0') budget = (size_t)parsed;
-        }
+        budget = (size_t)morloc_r_gc_budget_bytes();
         budget_read = 1;
     }
     return budget;
@@ -4294,16 +4287,8 @@ SEXP morloc_exit(SEXP status_r) {
     return R_NilValue; // unreachable
 }
 
-// Diagnostic IPC trace, gated by MORLOC_TRACE_CLOSE=1 (same switch the Rust
-// close tracer uses): each worker's accept and the run_job that serves it.
-// Cached once.
 static int mlc_trace_ipc(void) {
-    static int cached = -1;
-    if (cached < 0) {
-        const char* e = getenv("MORLOC_TRACE_CLOSE");
-        cached = (e && e[0] == '1') ? 1 : 0;
-    }
-    return cached;
+    return morloc_trace_enabled("ipc");
 }
 
 // Emit one "[MLC_IPC] pid=<pid> <fmt>" line to stderr when tracing is on.

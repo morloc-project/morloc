@@ -6,10 +6,6 @@
 
 use morloc_runtime_types::error::MorlocError;
 
-/// The environment variable a debug build's nexus sets for itself and its
-/// pools.
-pub const CODE_CHECKS_ENV: &str = "MORLOC_CODE_CHECKS";
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {
     /// A command argument, a file, stdin.
@@ -68,10 +64,7 @@ static STAGE: morloc_runtime_types::publish_once::PublishOnce<Stage> =
 /// `morloc-stage-XXXXXX` directory of the temporary directory the nexus
 /// uses (orchestrate.rs `make_stage_dir`).
 fn stage_output_at(path: &str) -> Option<(&str, &str)> {
-    let base = std::env::var("MORLOC_TMPDIR")
-        .ok()
-        .filter(|d| !d.is_empty())
-        .unwrap_or_else(|| std::env::temp_dir().to_string_lossy().into_owned());
+    let base = morloc_runtime_types::env::temp_base().to_string_lossy().into_owned();
     let rest = path.strip_prefix(base.trim_end_matches('/'))?.strip_prefix("/morloc-stage-")?;
     let (suffix, name) = rest.split_once('/')?;
     let unique = suffix.len() == 6 && suffix.bytes().all(|b| b.is_ascii_alphanumeric());
@@ -191,7 +184,7 @@ mod tests {
     use super::*;
     use crate::schema::parse_schema;
 
-    const CHILD_ENV: &str = "MORLOC_ORIGIN_TEST_CHILD";
+    const CHILD_ENV: &str = morloc_runtime_types::env::TEST_CHILD.name;
 
     // `[1, 2]` as a flat voidstar blob.
     fn two_ints() -> Vec<u8> {
@@ -205,8 +198,8 @@ mod tests {
     fn status_of_child(name: &str) -> i32 {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args([&format!("origin::tests::{name}"), "--exact", "--ignored", "--test-threads=1"])
-            .env(CHILD_ENV, "1")
-            .env(CODE_CHECKS_ENV, "1")
+            .env(CHILD_ENV, module_path!())
+            .env(morloc_runtime_types::env::CODE_CHECKS.name, "1")
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status()
@@ -265,9 +258,9 @@ mod tests {
     fn status_of_child_with(name: &str, env: &[(&str, &str)]) -> i32 {
         let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
         cmd.args([&format!("origin::tests::{name}"), "--exact", "--ignored", "--test-threads=1"])
-            .env(CHILD_ENV, "1")
-            .env_remove(CODE_CHECKS_ENV)
-            .env_remove("MORLOC_SKIP_UTF8_CHECK")
+            .env(CHILD_ENV, module_path!())
+            .env_remove(morloc_runtime_types::env::CODE_CHECKS.name)
+            .env_remove(morloc_runtime_types::env::UTF8_CHECK.name)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
         for (k, v) in env {
@@ -291,7 +284,7 @@ mod tests {
     #[test]
     fn a_stage_file_is_the_programs_own_only_where_the_nexus_puts_it() {
         let root = test_root("where");
-        let code = status_of_child_with("child_trusts_only_a_private_stage_file", &[("MORLOC_TMPDIR", root.to_str().unwrap())]);
+        let code = status_of_child_with("child_trusts_only_a_private_stage_file", &[(morloc_runtime_types::env::TMPDIR.name, root.to_str().unwrap())]);
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(code, 0);
     }
@@ -302,7 +295,7 @@ mod tests {
         if std::env::var_os(CHILD_ENV).is_none() {
             return;
         }
-        let root = std::path::PathBuf::from(std::env::var("MORLOC_TMPDIR").unwrap());
+        let root = morloc_runtime_types::env::TMPDIR.get().unwrap();
         let stage = |dir: &str, name: &str, dir_mode: u32| {
             let d = root.join(dir);
             std::fs::create_dir_all(&d).unwrap();
@@ -351,7 +344,7 @@ mod tests {
         let root = test_root("toctou");
         let code = status_of_child_with(
             "child_reads_bytes_by_their_descriptor",
-            &[("MORLOC_TMPDIR", root.to_str().unwrap()), ("MORLOC_SKIP_UTF8_CHECK", "1")],
+            &[(morloc_runtime_types::env::TMPDIR.name, root.to_str().unwrap()), (morloc_runtime_types::env::UTF8_CHECK.name, "off")],
         );
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(code, 0);
@@ -364,7 +357,7 @@ mod tests {
             return;
         }
         let _g = crate::init_test_shm();
-        let root = std::path::PathBuf::from(std::env::var("MORLOC_TMPDIR").unwrap());
+        let root = morloc_runtime_types::env::TMPDIR.get().unwrap();
         let dir = root.join("morloc-stage-abc123");
         std::fs::create_dir_all(&dir).unwrap();
         mode(&dir, 0o700);
@@ -409,7 +402,7 @@ mod tests {
     #[test]
     fn a_call_packet_read_from_a_file_passes_every_argument_as_outside_data() {
         let root = test_root("call");
-        let code = status_of_child_with("child_reads_a_call_from_a_file_as_outside_data", &[("MORLOC_TMPDIR", root.to_str().unwrap())]);
+        let code = status_of_child_with("child_reads_a_call_from_a_file_as_outside_data", &[(morloc_runtime_types::env::TMPDIR.name, root.to_str().unwrap())]);
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(code, 0);
     }
@@ -421,7 +414,7 @@ mod tests {
             return;
         }
         let _g = crate::init_test_shm();
-        let root = std::path::PathBuf::from(std::env::var("MORLOC_TMPDIR").unwrap());
+        let root = morloc_runtime_types::env::TMPDIR.get().unwrap();
         let ok = unsafe {
             let cschema = |t: &str| {
                 let c = std::ffi::CString::new(t).unwrap();

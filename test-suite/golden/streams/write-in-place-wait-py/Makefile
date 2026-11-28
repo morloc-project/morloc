@@ -16,7 +16,7 @@ all:
 	for z in 0 3 9; do \
 	  for t in Reals I32s Strs; do \
 	    ./nexus w$$t list $$z f.dat 2>> obs.err || echo "FAIL w$$t list" >> obs.txt; \
-	    MORLOC_STDOUT=stage ./nexus -f packet s$$t list $$z > s.dat 2>> obs.err || echo "FAIL s$$t list" >> obs.txt; \
+	    _MORLOC_STDOUT=stage ./nexus -f packet s$$t list $$z > s.dat 2>> obs.err || echo "FAIL s$$t list" >> obs.txt; \
 	    echo "staged $$t $$z $$(python3 same.py f.dat s.dat)" >> obs.txt; \
 	  done; \
 	done

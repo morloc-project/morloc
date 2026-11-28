@@ -520,18 +520,15 @@ pub fn decompress_payload_zstd_into<R: Read>(
 /// Upper bound on frame worker threads, including a
 /// `MORLOC_FRAME_WORKERS` override.
 pub const MAX_FRAME_WORKERS: usize = 16;
+const _: () = assert!(crate::env::FRAME_WORKERS.kind.max == MAX_FRAME_WORKERS as u64);
 
 /// The worker count: `MORLOC_FRAME_WORKERS` if positive, else the available
 /// parallelism, capped at `MAX_FRAME_WORKERS`; at least 1. Read once.
 pub fn frame_workers() -> usize {
     static CACHED: crate::publish_once::PublishOnce<usize> = crate::publish_once::PublishOnce::new();
     *CACHED.get_or_init(|| {
-        if let Ok(s) = std::env::var("MORLOC_FRAME_WORKERS") {
-            if let Ok(n) = s.parse::<usize>() {
-                if n > 0 {
-                    return n.min(MAX_FRAME_WORKERS);
-                }
-            }
+        if let Some(n) = crate::env::FRAME_WORKERS.get().unwrap_or_else(|e| crate::env::exit_on(e)) {
+            return n as usize;
         }
         std::thread::available_parallelism()
             .map(|n| n.get())

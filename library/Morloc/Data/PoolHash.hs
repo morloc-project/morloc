@@ -13,7 +13,7 @@ pool's language sources, and the contents of any files listed under the
 program YAML's @hash-include@ field. The result is
 stored as a 16-character lowercase hex string in the manifest's
 @pool_hash@ slot and then exported to the running pool via
-@MORLOC_POOL_HASH@ so it can be mixed into every cache key.
+@_MORLOC_POOL_HASH@ so it can be mixed into every cache key.
 
 XXH64 is the hash used both here and in the runtime; any correct
 implementation produces identical output for identical input. This
@@ -82,7 +82,7 @@ hashText t = poolHashHex (XXH.xxh64 (TE.encodeUtf8 t) 0)
 
 -- | Hex-encode a 64-bit pool hash as a 16-character lowercase string.
 -- This is the form embedded into each pool's manifest entry and later
--- exported via @MORLOC_POOL_HASH@.
+-- exported via @_MORLOC_POOL_HASH@.
 poolHashHex :: Word64 -> T.Text
 poolHashHex = T.pack . printf "%016x"
 
@@ -134,7 +134,7 @@ filesUnder path = do
           entries <- sort <$> listDirectory path
           concat <$> mapM (filesUnder . (path </>)) entries
 
--- | Replace the @<MORLOC_POOL_HASH:lang>@ placeholders that
+-- | Replace the @<_MORLOC_POOL_HASH:lang>@ placeholders that
 -- 'Morloc.CodeGenerator.Nexus.buildManifest' wrote into the manifest's
 -- per-pool @pool_hash@ slots with the real hex hashes. One substring
 -- pass per language; placeholders are distinct so the order of
@@ -149,5 +149,5 @@ patchManifestPoolHashes hashes s = s {scriptCode = patchTree (scriptCode s)}
 
     applyOne :: T.Text -> Lang -> Word64 -> T.Text
     applyOne t lang h =
-      let key = "<MORLOC_POOL_HASH:" <> ML.showLangName lang <> ">"
+      let key = "<_MORLOC_POOL_HASH:" <> ML.showLangName lang <> ">"
        in T.replace key (poolHashHex h) t

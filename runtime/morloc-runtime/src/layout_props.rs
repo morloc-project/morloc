@@ -12,8 +12,8 @@
 //! rendering against the original.
 //!
 //! The generator is a seeded xorshift, so a failure names its seed and
-//! replays exactly. `MORLOC_LAYOUT_PROP_CASES` raises the case count and
-//! `MORLOC_LAYOUT_PROP_SEED` runs one seed. A reader that dereferences a
+//! replays exactly. `MORLOC_TEST_LAYOUT_PROP_CASES` raises the case count and
+//! `MORLOC_TEST_LAYOUT_PROP_SEED` runs one seed. A reader that dereferences a
 //! stale pointer can crash the process rather than return an error, so each
 //! case is announced on stderr before it runs (`--nocapture` shows it).
 
@@ -421,7 +421,7 @@ fn run_seed(seed: u64, path: &str) -> Vec<String> {
     failures
 }
 
-const SEED_ENV: &str = "MORLOC_LAYOUT_PROP_SEED";
+const SEED_ENV: &str = morloc_runtime_types::env::TEST_LAYOUT_PROP_SEED.name;
 
 /// A child that crashes never tears down its test arena, so the parent
 /// removes the child's SHM volumes and its file-backed fallback directory.
@@ -436,7 +436,7 @@ fn remove_child_arena(pid: u32) {
 #[test]
 #[ignore]
 fn layout_props_one_seed() {
-    let Some(seed) = std::env::var(SEED_ENV).ok().and_then(|s| s.parse::<u64>().ok()) else {
+    let Some(seed) = morloc_runtime_types::env::TEST_LAYOUT_PROP_SEED.get().unwrap() else {
         return;
     };
     let _shm = crate::own_test_registry();
@@ -456,10 +456,7 @@ fn layout_props_one_seed() {
 /// is reported as a failure of that seed instead of ending the run.
 #[test]
 fn stream_readers_preserve_pointer_layouts() {
-    let cases: u64 = std::env::var("MORLOC_LAYOUT_PROP_CASES")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(200);
+    let cases: u64 = morloc_runtime_types::env::TEST_LAYOUT_PROP_CASES.get().unwrap();
     let exe = std::env::current_exe().unwrap();
     let mut failures = Vec::new();
     for seed in 0..cases {
@@ -1120,11 +1117,11 @@ fn an_in_place_batch_writes_the_bytes_the_copy_path_writes() {
     let dir = std::env::temp_dir().join(format!("morloc_layout_in_place_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let cases: u64 = std::env::var("MORLOC_LAYOUT_PROP_CASES").ok().and_then(|s| s.parse().ok()).unwrap_or(200);
+    let cases: u64 = morloc_runtime_types::env::TEST_LAYOUT_PROP_CASES.get().unwrap();
     let mut failures = Vec::new();
     let in_place = std::cell::Cell::new(0usize);
     let waited = std::cell::Cell::new(0usize);
-    let seeds: Vec<u64> = match std::env::var(SEED_ENV).ok().and_then(|s| s.parse().ok()) {
+    let seeds: Vec<u64> = match morloc_runtime_types::env::TEST_LAYOUT_PROP_SEED.get().unwrap() {
         Some(one) => vec![one],
         None => (0..cases).collect(),
     };

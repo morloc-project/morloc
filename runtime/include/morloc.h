@@ -359,11 +359,11 @@ typedef struct __attribute__((packed)) morloc_packet_header_s {
 // temp file (PACKET_SOURCE_FILE). This is only the compile-time
 // default; the effective value at runtime is tunable per-program via
 // `morloc make --inline-size`, propagated through the manifest and
-// the MORLOC_INLINE_SIZE env var.
+// the MORLOC_INLINE_BYTES env var.
 #define MORLOC_INLINE_THRESHOLD (64 * 1024)
 
 // Bytes of shared memory the whole program holds now, or -1 when
-// MORLOC_SHM_STATS is unset.
+// MORLOC_SHM_STATS_PATH is unset.
 int64_t morloc_shm_live_bytes(void);
 
 // The ABI/wire-format contract version compiled into this libmorloc.so (the
@@ -377,7 +377,7 @@ uint64_t morloc_build_id(void);
 // installed binding passes the build id it was compiled against
 // (MORLOC_BINDING_BUILD_ID); code compiled into the program passes 0. On a
 // mismatch with this libmorloc, or between this libmorloc and the nexus's
-// MORLOC_BUILD_ID, the process prints one line and exits 75. Its signature
+// _MORLOC_BUILD_ID, the process prints one line and exits 75. Its signature
 // never changes.
 void morloc_require_build(uint64_t binding);
 
@@ -400,8 +400,8 @@ uint64_t morloc_log_next_id(void);
 // {runtime}; pass 0.0 for start events. `call_id` should come from
 // morloc_log_next_id and be reused across the start/pass/fail trio
 // for one invocation. `group` is the label group (e.g. "a" for an
-// a:foo reference); when MORLOC_RUN_DIR is set, the color-stripped
-// line is also appended to $MORLOC_RUN_DIR/<group>/log. NULL or empty
+// a:foo reference); when _MORLOC_RUN_DIR is set, the color-stripped
+// line is also appended to $_MORLOC_RUN_DIR/<group>/log. NULL or empty
 // `group` skips the tee. NULL `tmpl` is a no-op.
 void morloc_log_emit(
     const char* tmpl,
@@ -429,7 +429,7 @@ void morloc_bench_record(const char* key, double seconds);
 // ========================================================================
 
 // Force resolution of the run id and republish the
-// MORLOC_RUN_DIR / MORLOC_RUN_BASE / MORLOC_RUN_PARENT_PID env vars
+// _MORLOC_RUN_DIR / MORLOC_RUN_BASE / _MORLOC_RUN_PARENT_PID env vars
 // for child processes (pools, nested morloc programs) to inherit.
 // Called from the nexus at startup. The actual filesystem directory
 // is NOT created here -- materialization is lazy on first writer.
@@ -1281,7 +1281,7 @@ void mlc_exit_forked(void);
 typedef int (*morloc_par_span_fn)(void* job, size_t span);
 typedef void (*morloc_par_end_fn)(void* job);
 int morloc_par_run(size_t nspans, size_t workers, morloc_par_span_fn span, morloc_par_end_fn end, void* job);
-// 0 when MORLOC_PAR_POOL=0 turns the helpers off.
+// Always 1.
 int morloc_par_pool_enabled(void);
 // WPOOL-11: the CPUs this process may run on, read at most once a second.
 size_t morloc_available_cpus(void);
@@ -1436,7 +1436,7 @@ uint8_t* get_morloc_data_packet_value(const uint8_t* data, const Schema* schema,
 // Only called where the compiler emitted a check -- codegen knows the
 // receiving language and whether the type carries a Str, so a language that
 // tolerates NULs, or a type with no strings in it, costs nothing at all. The
-// MORLOC_SKIP_NULL_CHECK opt-out is handled inside, so every binder inherits
+// MORLOC_NULL_CHECK=off opt-out is handled inside, so every binder inherits
 // it without repeating the probe.
 char* morloc_first_null_in_value(
     const void* voidstar,
@@ -1472,6 +1472,11 @@ char* voidstar_to_json_string(const void* voidstar, const Schema* schema, ERRMSG
 // ========================================================================
 // Section 16: Function declarations -- Daemon / socket communication
 // ========================================================================
+
+// Settings read through libmorloc (model/runtime/env.md ENV-2): whether
+// MORLOC_TRACE names `topic`, and MORLOC_R_GC_BUDGET_BYTES.
+int morloc_trace_enabled(const char* topic);
+uint64_t morloc_r_gc_budget_bytes(void);
 
 // Parent death: a process the nexus starts ends its process group when the
 // nexus ends. `guard` watches from a thread; a process with a loop of its own
@@ -1598,7 +1603,7 @@ relptr_t arrow_stream_to_shm_typed(struct ArrowArrayStream* stream, const Schema
 int arrow_validate(const arrow_shm_header_t* header, const Schema* schema, ERRMSG);
 // Record a block this pool received so a table returned unchanged is passed
 // through with a fresh reference instead of a copy; forget them where the
-// pool releases its received blocks. MORLOC_ARROW_NO_BORROW=1 disables the
+// pool releases its received blocks. MORLOC_TEST_ARROW_BORROW=off disables the
 // pass-through entirely.
 int arrow_from_shm_owned(const arrow_shm_header_t* header, int acquire,
                          struct ArrowSchema* out_schema,
@@ -1612,7 +1617,7 @@ int arrow_from_shm(const arrow_shm_header_t* header,
 // Section 20: Function declarations -- Cache
 // ========================================================================
 
-// Per-pool source fingerprint, parsed once from MORLOC_POOL_HASH at
+// Per-pool source fingerprint, parsed once from _MORLOC_POOL_HASH at
 // first call and cached. Returns 0 when the env var is absent. The
 // pool's cache wrap mixes this into every cache key so editing the
 // morloc source (or any declared hash-include file) invalidates every
@@ -1629,7 +1634,7 @@ void morloc_cache_record_store(void);
 // Compute the cache key from a manifold id and N byte slices, one per
 // argument's content (resolved through the schema so SHM-backed packets
 // hash their actual values, NEVER raw relptr bits). The seed chain
-// mixes in pool_hash (read once from MORLOC_POOL_HASH) so source edits
+// mixes in pool_hash (read once from _MORLOC_POOL_HASH) so source edits
 // invalidate cache entries. Each `arg_schemas[i]` must be a non-null,
 // well-formed schema string for `arg_packets[i]`; on any null or
 // unparseable schema the function returns 0 and sets *errmsg.

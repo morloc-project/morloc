@@ -777,12 +777,6 @@ if __name__ == "__main__":
     except (RuntimeError, ValueError):
         pass
 
-    # Python pools fork their workers; there is no other model.
-    if os.environ.get("MORLOC_PY_POOL", "").strip().lower() not in ("", "fork"):
-        print(f"morloc py pool: MORLOC_PY_POOL={os.environ['MORLOC_PY_POOL']} is not supported; "
-              "Python pools fork their workers", file=sys.stderr)
-        sys.exit(1)
-
     # Health check: confirm imports loaded and print version
     if len(sys.argv) > 1 and sys.argv[1] == "--health":
         # Actually load the user sources so --health still validates that the

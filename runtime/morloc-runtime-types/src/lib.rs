@@ -13,6 +13,7 @@
 //! it through libmorloc.so's C ABI.
 
 pub mod bearer;
+pub mod env;
 pub mod utf8;
 pub mod net_limits;
 pub mod private_dir;
@@ -103,9 +104,6 @@ pub const EXIT_SHARED_MEMORY_LOST: i32 = 71;
 /// LIFE-6: the id of the runtime source this crate was built from.
 pub const BUILD_ID: u64 = include!(concat!(env!("OUT_DIR"), "/build_id.rs"));
 
-/// LIFE-6: the variable through which a nexus tells its pools the build id of
-/// the libmorloc it loaded, in hex.
-pub const BUILD_ID_ENV: &str = "MORLOC_BUILD_ID";
 
 /// LIFE-6: the exit status of a process that refused to run against another
 /// build of morloc.
@@ -116,7 +114,7 @@ pub const BUILD_SKEW_RESTART: &str = "morloc was upgraded while this program was
 /// LIFE-6: whether a process that loaded the libmorloc `loaded` must not
 /// run, given the id of the installed binding it uses (`binding`, none for
 /// code compiled into the program) and the nexus's id (`nexus`, from
-/// `BUILD_ID_ENV`, if set).
+/// `env::BUILD_ID`, if set).
 pub fn build_skew(loaded: u64, binding: Option<u64>, nexus: Option<&str>) -> Option<&'static str> {
     let nexus_differs = nexus.is_some_and(|n| u64::from_str_radix(n, 16).ok() != Some(loaded));
     let binding_differs = binding.is_some_and(|b| b != loaded);

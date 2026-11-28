@@ -35,21 +35,15 @@ mod panic_tests;
 
 use dispatch::NexusConfig;
 
-/// Resolve the morloc data directory: MORLOC_HOME if set, else ~/.local/share/morloc.
-fn morloc_home() -> String {
-    std::env::var("MORLOC_HOME").unwrap_or_else(|_| {
-        format!(
-            "{}/.local/share/morloc",
-            std::env::var("HOME").unwrap_or_else(|_| "/root".into())
-        )
-    })
-}
-
-/// Resolve the mutable-state root: MORLOC_STATE if set, else MORLOC_HOME. Built
-/// programs (exe/) and the module db (fdb/) live here, separate from the
-/// immutable runtime under MORLOC_HOME.
+/// The mutable-state root (ENV-6).
 fn morloc_state() -> String {
-    std::env::var("MORLOC_STATE").unwrap_or_else(|_| morloc_home())
+    match morloc_runtime_types::env::morloc_state() {
+        Some(p) => p.to_string_lossy().into_owned(),
+        None => {
+            eprintln!("Error: no morloc state directory: set MORLOC_STATE, MORLOC_HOME or HOME");
+            std::process::exit(2);
+        }
+    }
 }
 
 /// Watch the lifeline adopted at start from a thread of its own; called once
@@ -106,7 +100,31 @@ fn require_build() {
         println!("{loaded:016x}");
         std::process::exit(0);
     }
-    crate::process::set_startup_env(morloc_runtime_types::BUILD_ID_ENV, format!("{loaded:016x}"));
+}
+
+// ENV-9: every user setting is checked before anything reads one, then the
+// inherited plumbing and secrets are taken out of the environment children
+// inherit; the run this process may join is left for run init to check.
+fn take_environment() {
+    extern "C" {
+        fn morloc_build_id() -> u64;
+        fn morloc_lifeline_adopt() -> i32;
+    }
+    use morloc_runtime_types::env;
+    if let Err(e) = env::check_user_settings() {
+        eprintln!("Error: {e}");
+        std::process::exit(2);
+    }
+    unsafe { morloc_lifeline_adopt() };
+    cli::inherited();
+    let keep = [env::RUN_DIR.name, env::RUN_PARENT_PID.name];
+    for (k, _) in std::env::vars_os() {
+        if !env::inheritable(&k) && !keep.iter().any(|n| k == *n) {
+            crate::process::remove_startup_env(&k);
+        }
+    }
+    let loaded = unsafe { morloc_build_id() };
+    crate::process::set_startup_env(env::BUILD_ID.name, format!("{loaded:016x}"));
 }
 
 fn main() {
@@ -144,17 +162,7 @@ fn main() {
         std::process::exit(0);
     }
     require_build();
-
-    // A nexus started by another nexus (a multi-output child, a served
-    // daemon) ends when that nexus ends. Its own children get its own
-    // lifeline, never this one.
-    {
-        extern "C" {
-            fn morloc_lifeline_adopt() -> i32;
-        }
-        unsafe { morloc_lifeline_adopt() };
-        crate::process::remove_startup_env("MORLOC_LIFELINE");
-    }
+    take_environment();
 
     // PANIC-1
     process::record_nexus_process();
@@ -349,7 +357,7 @@ fn main() {
     };
 
     // The name to show in Usage lines: the launcher's own `$0` (via
-    // MORLOC_PROG_NAME) when invoked through the generated wrapper, else the
+    // _MORLOC_PROG_NAME) when invoked through the generated wrapper, else the
     // module name (the manifest filename is always "manifest.json", so it
     // cannot serve as the program identity).
     let prog_name = cli::program_display_name(&manifest.name);
@@ -385,13 +393,13 @@ fn main() {
     // them too (its first read of the atomics will trip the Once and
     // pull these values in).
     if let Some(n) = manifest.inline_size {
-        crate::process::set_startup_env("MORLOC_INLINE_SIZE", n.to_string());
+        crate::process::set_startup_env(morloc_runtime_types::env::INLINE_BYTES.name, n.to_string());
     }
     if manifest.no_shm {
-        crate::process::set_startup_env("MORLOC_NO_SHM", "1");
+        crate::process::set_startup_env(morloc_runtime_types::env::SHM.name, "off");
     }
     if let Some(ref dir) = manifest.tmpdir {
-        crate::process::set_startup_env("MORLOC_TMPDIR", dir);
+        crate::process::set_startup_env(morloc_runtime_types::env::TMPDIR.name, dir);
     }
     // The environment the program was built in supplies its pools'
     // interpreters and tools, whatever PATH it was started with (PKG-17).
@@ -406,7 +414,7 @@ fn main() {
     }
 
     // Propagate nexus + manifest absolute paths to pools. SLURM remote
-    // dispatch (libmorloc.so::remote_call) needs MORLOC_NEXUS_PATH to
+    // dispatch (libmorloc.so::remote_call) needs _MORLOC_NEXUS_PATH to
     // wrap a sbatch invocation of `<nexus> --call-packet ...`. Both
     // paths are also useful handles for any future per-program tooling
     // that needs to re-enter the same nexus from a worker.
@@ -414,7 +422,7 @@ fn main() {
     // started by, which for a PATH lookup is often a link such as
     // ~/.local/bin/morloc-nexus, whose directory is not this install's.
     if let Ok(exe) = std::env::current_exe().map(|e| std::fs::canonicalize(&e).unwrap_or(e)) {
-        crate::process::set_startup_env("MORLOC_NEXUS_PATH", &exe);
+        crate::process::set_startup_env(morloc_runtime_types::env::NEXUS_PATH.name, &exe);
         // Point pools at this nexus's sibling lib dir so they load the SAME
         // libmorloc.so the nexus resolved, wherever the build tree lives (pools
         // carry no absolute rpath). Append, never prepend, so a conda-provided
@@ -442,7 +450,7 @@ fn main() {
                 prefix.join("share/morloc/lib"),
                 prefix.join("modules/lib"),
             ];
-            if let Some(state) = std::env::var_os("MORLOC_STATE").filter(|s| !s.is_empty()) {
+            if let Some(state) = morloc_runtime_types::env::STATE.get() {
                 dirs.push(std::path::PathBuf::from(state).join("modules/lib"));
             }
             for dir in dirs {
@@ -466,8 +474,8 @@ fn main() {
     // Canonicalize once; reused below to resolve relative pool exec paths.
     let abs_manifest = std::fs::canonicalize(&manifest_path).ok();
     match &abs_manifest {
-        Some(p) => crate::process::set_startup_env("MORLOC_MANIFEST_PATH", p),
-        None => crate::process::set_startup_env("MORLOC_MANIFEST_PATH", &manifest_path),
+        Some(p) => crate::process::set_startup_env(morloc_runtime_types::env::MANIFEST_PATH.name, p),
+        None => crate::process::set_startup_env(morloc_runtime_types::env::MANIFEST_PATH.name, &manifest_path),
     }
 
     // Publish the run-scope activation env vars NOW (after both option
@@ -485,46 +493,35 @@ fn main() {
     // CLI flags win over env vars. Env vars that pre-existed without
     // a matching flag are left untouched so pools inherit them.
     if let Some(ref d) = config.log_dir {
-        crate::process::set_startup_env("MORLOC_LOG_DIR", d);
+        crate::process::set_startup_env(morloc_runtime_types::env::LOG_DIR.name, d);
     }
     if let Some(ref p) = config.summary_path {
-        crate::process::set_startup_env("MORLOC_SUMMARY", p);
+        crate::process::set_startup_env(morloc_runtime_types::env::SUMMARY.name, p);
     }
     if config.quiet {
-        crate::process::set_startup_env("MORLOC_QUIET", "1");
+        crate::process::set_startup_env(morloc_runtime_types::env::QUIET.name, "1");
     }
     if let Some(n) = config.debug_cache_depth {
-        crate::process::set_startup_env("MORLOC_DEBUG_CACHE_DEPTH", n.to_string());
+        crate::process::set_startup_env(morloc_runtime_types::env::DEBUG_CACHE_DEPTH.name, n.to_string());
     }
     if let Some(n) = config.debug_cache_max {
-        crate::process::set_startup_env("MORLOC_DEBUG_CACHE_MAX", n.to_string());
+        crate::process::set_startup_env(morloc_runtime_types::env::DEBUG_CACHE_MAX_BYTES.name, n.to_string());
     }
     if let Some(n) = config.debug_recursion_cap {
-        crate::process::set_startup_env("MORLOC_DEBUG_RECURSION_CAP", n.to_string());
+        crate::process::set_startup_env(morloc_runtime_types::env::DEBUG_RECURSION_CAP.name, n.to_string());
     }
     // A debug build checks the values the program builds, in the nexus and
     // in every pool it starts; a release build does not, whatever it
     // inherits.
     if manifest.capabilities.iter().any(|c| c == "code_checks") {
-        crate::process::set_startup_env("MORLOC_CODE_CHECKS", "1");
-    } else {
-        crate::process::remove_startup_env("MORLOC_CODE_CHECKS");
+        crate::process::set_startup_env(morloc_runtime_types::env::CODE_CHECKS.name, "on");
     }
     // FMT-10: a program built to skip the UTF-8 check skips it in every pool,
     // and a program run inside it does not inherit that.
     if manifest.unsafe_skip_utf8_check {
-        crate::process::set_startup_env("MORLOC_PROGRAM_SKIPS_UTF8_CHECK", "1");
-    } else {
-        crate::process::remove_startup_env("MORLOC_PROGRAM_SKIPS_UTF8_CHECK");
+        crate::process::set_startup_env(morloc_runtime_types::env::PROGRAM_UTF8_CHECK.name, "off");
     }
 
-    // Resolve the per-run identity now so pools inherit a fully-published
-    // env (MORLOC_RUN_DIR / MORLOC_RUN_BASE / MORLOC_RUN_PARENT_PID).
-    // No filesystem directory is materialized here -- creation is lazy
-    // on the first writer (log tee, future cache or SLURM artifacts).
-    // A nested invocation (this nexus's parent is itself a morloc
-    // process) detects that via MORLOC_RUN_PARENT_PID matching getppid()
-    // and inherits the parent's run dir; otherwise a fresh id is minted.
     extern "C" {
         fn morloc_run_init();
     }
@@ -575,13 +572,12 @@ fn main() {
     // @stderr through this dedicated socket; the fork-side child fd
     // hygiene installed in start_language_server takes fd 0/1 away
     // from the pool so the nexus keeps its bytes clean.
-    crate::process::remove_startup_env("MORLOC_STDOUT");
     if matches!(config.child, dispatch::ChildMode::Stage { .. }) {
-        crate::process::set_startup_env("MORLOC_STDOUT", "stage");
+        crate::process::set_startup_env(morloc_runtime_types::env::STDOUT.name, "stage");
     }
     // DAEMON-15
     if config.daemon_flag || config.mcp_flag {
-        crate::process::set_startup_env("MORLOC_STDOUT", "refused");
+        crate::process::set_startup_env(morloc_runtime_types::env::STDOUT.name, "refused");
     }
     stdio_server::start(&tmpdir, config.output_format, config.daemon_flag);
     watch_lifeline();

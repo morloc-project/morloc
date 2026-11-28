@@ -11,8 +11,8 @@ import root-rust
 -- shared memory must not grow with the number of steps, and every total must
 -- be exact (a block freed while still read reads as zeros).
 --
--- Peak live SHM (MORLOC_SHM_STATS) at N1 and N2 steps; each step moves a
--- 24 KB list by reference (MORLOC_INLINE_SIZE=0). Steady means the peak grows
+-- Peak live SHM (MORLOC_SHM_STATS_PATH) at N1 and N2 steps; each step moves a
+-- 24 KB list by reference (MORLOC_INLINE_BYTES=0). Steady means the peak grows
 -- by less than 4 lists. Each run's total is checked against its closed form.
 
 source Cpp from "src.hpp" ("readingsCpp", "totalCpp")

@@ -55,14 +55,12 @@ binders/r/rmorloc.c::-::r_schemas	thread
 binders/r/rmorloc.c::-::r_schemas_len	thread		
 binders/r/rmorloc.c::-::r_schemas_cap	thread		
 binders/r/rmorloc.c::-::daemon_creator_generation	fork-scoped		
-binders/r/rmorloc.c::mlc_trace_ipc::cached	thread		
 binders/r/rmorloc.c::r_gc_budget::budget	thread		
 binders/r/rmorloc.c::r_gc_budget::budget_read	thread		
 library/Morloc/CodeGenerator/Guest/Futhark.hs::-::cur	fork-scoped		
 library/Morloc/CodeGenerator/Pools/CAbi/Members/CppPrinter.hs::-::mlc_empty	lazy		
 library/Morloc/CodeGenerator/Pools/CAbi/Members/RustPrinter.hs::-::__MORLOC_SCHEMA_STRS	startup		
 library/Morloc/CodeGenerator/Pools/CAbi/Members/RustPrinter.hs::-::__MORLOC_SCHEMA_TABLE	startup		
-morloc-runtime/arrow_ffi.rs::stats_enabled::FLAG	lazy		
 morloc-runtime/arrow_shm.rs::-::COPIED_BYTES	counter		
 morloc-runtime/arrow_shm.rs::-::LIVE_VIEW_BYTES	counter		
 morloc-runtime/arrow_shm.rs::-::BORROWABLE	held	4	
@@ -159,7 +157,6 @@ morloc-runtime/intrinsics.rs::-::CURRENT_TEMP_OWNER	thread
 morloc-runtime/intrinsics.rs::-::IN_FLIGHT	counter		
 morloc-runtime/intrinsics.rs::temp_root::PRIVATE	lazy		
 morloc-runtime/ipc_ffi.rs::-::PING_PEEK_ACTIVE	counter		
-morloc-runtime/ipc_ffi.rs::trace_close_enabled::T	lazy		
 morloc-runtime/ipc_ffi.rs::-::SELF_SOCKET	held	13	
 morloc-runtime/ipc_ffi.rs::-::REQUEST	thread		
 morloc-runtime/ipc_ffi.rs::forbid_self_call::FORBID	lazy		
@@ -188,7 +185,7 @@ morloc-runtime/lifeline.rs::morloc_lifeline_child_env::ENTRY	lazy
 morloc-runtime/log.rs::-::CALL_COUNTER	counter		
 morloc-runtime/log.rs::color_enabled::CACHED	lazy		
 morloc-runtime/log.rs::quiet::CACHED	lazy		
-morloc-runtime/log.rs::trace_enabled::CACHED	lazy		
+morloc-runtime/log.rs::trace::CACHED	lazy		
 morloc-runtime/log.rs::-::BENCH_FILE	held	14	
 morloc-runtime/manifest_ffi.rs::-::NAMED_FUNCTIONS	thread		
 morloc-runtime/packet.rs::-::INLINE_THRESHOLD	startup		
@@ -210,7 +207,6 @@ morloc-runtime/cpus.rs::-::CACHE_TESTS	test-only
 morloc-runtime/par_pool.rs::-::POOL	reset		
 morloc-runtime/par_pool.rs::-::Shared.work	paired		
 morloc-runtime/par_pool.rs::-::Shared.done	paired		
-morloc-runtime/par_pool.rs::-::ENABLED	counter		
 morloc-runtime/par_pool.rs::-::WAKE_AFTER_NS	counter		
 morloc-runtime/par_pool.rs::-::Shared.timer	paired		
 morloc-runtime/par_pool.rs::-::USER_MASK	startup		
@@ -421,3 +417,4 @@ morloc-runtime/custody.rs::-::PAUSE_BEFORE_SLEEP	test-only
 morloc-runtime/null_check.rs::-::VISITS	test-only		
 library/Morloc/CodeGenerator/Pools/CAbi/Members/CppPrinter.hs::-::converts	startup		
 library/Morloc/CodeGenerator/Pools/CAbi/Members/CppPrinter.hs::-::index	startup		
+morloc-nexus/cli.rs::inherited::TAKEN	lazy		

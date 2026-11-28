@@ -52,6 +52,7 @@ import Morloc.CodeGenerator.Namespace
 import qualified Morloc.CodeGenerator.Platform as P
 import qualified Morloc.Completion as Completion
 import qualified Morloc.Config as Config
+import qualified Morloc.Env as Env
 import qualified Morloc.DataFiles as DF
 import qualified Morloc.System as MS
 import Morloc.Module (OverwriteProtocol (..), initPlaneLayout)
@@ -141,12 +142,12 @@ configureAllSteps verbose force slurmFlag sanitizeFlag config = do
   -- coherence guard and the env-aware language-setup loop below.
   mStrictPrefix <- strictCondaPrefix
 
-  -- Incremental mode (@MORLOC_INIT_INCREMENTAL@, set by the in-env agent on the
+  -- Incremental mode (@_MORLOC_INIT_INCREMENTAL@, set by the in-env agent on the
   -- on-demand shim-build path): skip the already-built runtime and language shims
   -- (marker-driven) and build only what is missing. A bare @morloc init@ (flag
   -- unset) rebuilds everything, so it can never silently keep an ABI-stale runtime
   -- after a compiler upgrade.
-  incremental <- envFlag "MORLOC_INIT_INCREMENTAL"
+  incremental <- Env.lookupFlag Env.initIncremental False
   existingBuildConfig <- Config.loadBuildConfig config
   let (slurmSupport, sanitize) =
         effectiveInitFlags incremental (slurmFlag, sanitizeFlag)
@@ -261,9 +262,10 @@ configureAllSteps verbose force slurmFlag sanitizeFlag config = do
   -- dir is an unwritable host path under a non-root container UID) must warn,
   -- not abort init.
   optionalStep "Could not link morloc binaries onto PATH (they remain available under $MORLOC_HOME/bin): " $ do
-    linkDirEnv <- lookupEnv "MORLOC_BIN_LINK_DIR"
+    linking <- Env.lookupFlag Env.binLink True
+    linkDirEnv <- Env.lookupPath Env.binLinkDir
     mLinkDir <- case linkDirEnv of
-      Just "" -> return Nothing
+      _ | not linking -> return Nothing
       Just dir -> do
         createDirectoryIfMissing True dir
         return (Just dir)
@@ -867,7 +869,7 @@ provisionRustRuntime verbose config homeDir = do
   -- Resolve the Rust workspace source + cargo up front. Search order:
   -- MORLOC_RUNTIME_DIR (set by mim / dev); the persisted copy at
   -- $MORLOC_HOME/runtime; then next to the morloc binary.
-  runtimeDirEnv <- lookupEnv "MORLOC_RUNTIME_DIR"
+  runtimeDirEnv <- Env.lookupPath Env.runtimeDir
   runtimeDir <- case runtimeDirEnv of
     Just d -> return d
     Nothing -> do
@@ -944,7 +946,7 @@ provisionRustRuntime verbose config homeDir = do
       -- Rust source is a read-only image layer, so cargo cannot write a
       -- target beside it.
       sayInfo verbose "Building and installing the runtime (libmorloc, morloc-nexus, morloc.h)"
-      run verbose "env" (["MORLOC_INIT_VERBOSE=1" | verbose] ++ ["bash", script, homeDir, Config.rustBuildDir config])
+      run verbose "env" ([Env.varName Env.initVerbose <> "=1" | verbose] ++ ["bash", script, homeDir, Config.rustBuildDir config])
         `catch` \(e :: IOError) -> ioError . userError $
           "building the runtime from " <> snapshot <> " failed (see the output above): " <> ioeGetErrorString e
 
@@ -980,7 +982,7 @@ warmRustBinding :: Bool -> Config -> FilePath -> IO ()
 warmRustBinding verbose config homeDir = do
   sayInfo verbose "Warming the Rust pool build cache (rustmorloc's dependencies)"
   run verbose "env" $
-    [ "MORLOC_HOME=" <> homeDir, "RUSTC_BOOTSTRAP=1", "cargo", "-Zprofile-rustflags"
+    [ Env.varName Env.home <> "=" <> homeDir, "RUSTC_BOOTSTRAP=1", "cargo", "-Zprofile-rustflags"
     , "build", "--release", "--locked"
     , "--manifest-path", rustBindingDir homeDir </> "Cargo.toml"
     , "--target-dir", Config.rustBuildDir config
@@ -1189,7 +1191,7 @@ exportArchiveTools = do
           maybe (return ()) (setEnv var) mp
 
 -- | Native-backend admission control. When strict mode is requested
--- (@MORLOC_STRICT_CONDA@, set by the native backend and by the native CI),
+-- (@_MORLOC_STRICT_CONDA@, set by the native backend and by the native CI),
 -- every ABI-bearing build tool that resolves MUST live under @$CONDA_PREFIX@.
 -- A tool resolving outside it (e.g. a host @\/usr\/bin\/gcc@ while python is
 -- conda's) silently mixes ABIs: artifacts built by different-world toolchains
@@ -1303,7 +1305,7 @@ pathIsWithin :: FilePath -> FilePath -> Bool
 pathIsWithin parent child = (parent <> "/") `DL.isPrefixOf` (child <> "/")
 
 -- | The active strict-mode conda prefix (canonicalized), or Nothing when strict
--- mode (@MORLOC_STRICT_CONDA@) is off. Strict mode is opt-in -- set by the native
+-- mode (@_MORLOC_STRICT_CONDA@) is off. Strict mode is opt-in -- set by the native
 -- backend and the native CI -- so ordinary system-toolchain installs are
 -- unaffected. Errors if strict mode is requested without an active @CONDA_PREFIX@.
 strictCondaPrefix :: IO (Maybe FilePath)
@@ -1312,7 +1314,7 @@ strictCondaPrefix = strictMode >>= either (ioError . userError) return
 -- | 'strictCondaPrefix', with the error as a value.
 strictMode :: IO (Either String (Maybe FilePath))
 strictMode = do
-  enabled <- envFlag "MORLOC_STRICT_CONDA"
+  enabled <- Env.lookupFlag Env.strictConda False
   if not enabled
     then return (Right Nothing)
     else do
@@ -1321,24 +1323,24 @@ strictMode = do
         Just prefix | not (all isSpace prefix) -> Right . Just <$> canonicalizePath prefix
         _ ->
           return . Left $
-            "MORLOC_STRICT_CONDA is set but CONDA_PREFIX is not: strict mode "
+            Env.varName Env.strictConda <> " is set but CONDA_PREFIX is not: strict mode "
               <> "requires an active conda/pixi environment."
 
--- | The prefix P of a managed build (PKG-13): Nothing when @MORLOC_ENV@ is
+-- | The prefix P of a managed build (PKG-13): Nothing when @_MORLOC_ENV@ is
 -- unset or empty, else the canonical @CONDA_PREFIX@. A managed build whose
 -- prefix is unset, not a directory, or holds a libmorloc (which a run path into
 -- it would load in place of the one the nexus chooses) is an error.
 managedPrefix :: IO (Either String (Maybe FilePath))
 managedPrefix = do
-  mEnv <- lookupEnv "MORLOC_ENV"
+  mEnv <- Env.lookupText Env.managedEnv
   case mEnv of
-    Just e | not (all isSpace e) -> do
+    Just _ -> do
       mPrefix <- lookupEnv "CONDA_PREFIX"
       case mPrefix of
         Just prefix | not (all isSpace prefix) -> do
           isDir <- doesDirectoryExist prefix
           if not isDir
-            then return . Left $ "MORLOC_ENV is set but CONDA_PREFIX (" <> prefix <> ") is not a directory, so the environment's packages cannot be found"
+            then return . Left $ Env.varName Env.managedEnv <> " is set but CONDA_PREFIX (" <> prefix <> ") is not a directory, so the environment's packages cannot be found"
             else do
               p <- canonicalizePath prefix
               let lib = p <> "/lib"
@@ -1348,7 +1350,7 @@ managedPrefix = do
                 _ | ':' `elem` p -> Left ("the environment prefix " <> p <> " holds ':', so its bin directory cannot be put on PATH")
                 [] -> Right (Just p)
                 f : _ -> Left ("the environment prefix " <> p <> " holds a libmorloc (" <> lib <> "/" <> f <> "), which its run path would load in place of morloc's own")
-        _ -> return . Left $ "MORLOC_ENV is set but CONDA_PREFIX is unset or empty, so the environment's packages cannot be found"
+        _ -> return . Left $ Env.varName Env.managedEnv <> " is set but CONDA_PREFIX is unset or empty, so the environment's packages cannot be found"
     _ -> return (Right Nothing)
 
 -- | The flags a native C or C++ build in prefix P adds (PKG-13): P's headers
@@ -1374,11 +1376,6 @@ prefixRustLinkArgs platform p =
     ++ case platform of
       P.Linux -> ["-Xlinker", "--disable-new-dtags"]
       P.Darwin -> []
-
--- | Is an on/off environment variable on? Unset, empty, @0@, @false@, @no@ and
--- @off@, in any case, are off.
-envFlag :: String -> IO Bool
-envFlag k = maybe False ((`notElem` ["", "0", "false", "no", "off"]) . map toLower) <$> lookupEnv k
 
 -- | A program a pool build runs, as the build resolves it: the variable that
 -- names it (Nothing for a default name looked up on PATH), that value, and the

@@ -2,7 +2,7 @@ all:
 	rm -f *.err obs.txt stats.txt
 	morloc make -o nexus main.loc 2> build.err
 	for f in held heldRust heldR heldPy; do \
-	  b=$$(env MORLOC_SHM_STATS=$(CURDIR)/stats.txt ./nexus $$f 4000000 2>> obs.err); \
+	  b=$$(env MORLOC_SHM_STATS_PATH=$(CURDIR)/stats.txt ./nexus $$f 4000000 2>> obs.err); \
 	  echo "$$f released=$$([ "$$b" -ge 0 ] && [ "$$b" -lt 4000000 ] && echo yes || echo "no ($$b bytes held)")" >> obs.txt; \
 	done
 

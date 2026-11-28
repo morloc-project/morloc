@@ -65,9 +65,6 @@ model/issues/LIST.md), checked against the code 2026-11-04 [read].
 - **envspec `modules` is first-wins, the resolver closer-wins.**
   `dedupFst` in EnvSpec.hs:196 (defined :261) versus `addPin`
   (Module.hs:393).
-- **An empty `MORLOC_HOME`/`MORLOC_STATE` is unset to Haskell, set to the
-  nexus.** Config.hs:86, :147, :256 treat empty as unset; morloc-nexus
-  main.rs:39 and :51 do not (main.rs:413 does for `MORLOC_STATE`).
 - **`install` writes wrappers and completions under `$MORLOC_HOME`.**
   Install.hs:70 (`bin`) and :108 (`completions`), and the uninstall side
   (Subcommands.hs:1290, :1319), use `configHome`, not the state root.

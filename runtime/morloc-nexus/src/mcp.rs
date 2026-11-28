@@ -284,7 +284,7 @@ pub fn rehome_stdout_for_protocol() -> RawFd {
     unsafe {
         libc::dup2(libc::STDERR_FILENO, libc::STDOUT_FILENO);
     }
-    crate::process::set_startup_env("MORLOC_QUIET", "1");
+    crate::process::set_startup_env(morloc_runtime_types::env::QUIET.name, "1");
     protocol_fd
 }
 

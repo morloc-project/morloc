@@ -9,7 +9,7 @@ use crate::shm_types::{AbsPtr, Array};
 use crate::stream::{shared_close_handle, shared_open_ostream_with_schema, shared_write_subpacket};
 use morloc_runtime_types::schema::parse_schema;
 
-const CHILD_ENV: &str = "MORLOC_LEAF_PROPS_CHILD";
+const CHILD_ENV: &str = morloc_runtime_types::env::TEST_CHILD.name;
 
 fn buffer_bytes(n: usize) -> impl Drop {
     struct Restore;
@@ -250,10 +250,10 @@ fn a_leaf_batch_writes_the_bytes_the_copy_path_writes() {
 fn status_of_child(name: &str) -> i32 {
     std::process::Command::new(std::env::current_exe().unwrap())
         .args([&format!("leaf_props::{name}"), "--exact", "--ignored", "--test-threads=1", "--nocapture"])
-        .env(CHILD_ENV, "1")
-        .env_remove("MORLOC_SKIP_UTF8_CHECK")
-        .env_remove("MORLOC_PROGRAM_SKIPS_UTF8_CHECK")
-        .env_remove(crate::origin::CODE_CHECKS_ENV)
+        .env(CHILD_ENV, module_path!())
+        .env_remove(morloc_runtime_types::env::UTF8_CHECK.name)
+        .env_remove(morloc_runtime_types::env::PROGRAM_UTF8_CHECK.name)
+        .env_remove(morloc_runtime_types::env::CODE_CHECKS.name)
         .status()
         .unwrap()
         .code()

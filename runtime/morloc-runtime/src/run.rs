@@ -4,7 +4,7 @@
 //! operator opts in via `--log-dir` (or `MORLOC_LOG_DIR`). Without the
 //! opt-in:
 //!
-//!   * No `MORLOC_RUN_DIR` is published to children.
+//!   * No `_MORLOC_RUN_DIR` is published to children.
 //!   * [`get_run`] returns `None`, so [`ensure_run_dir`] returns `None`,
 //!     so the per-label log tee is a no-op.
 //!   * `summary.json` is not written by [`write_summary_json`] unless
@@ -28,11 +28,11 @@
 //! the full workflow as one entity. Inheritance is recognized via two
 //! env vars set by every activated parent on startup:
 //!
-//!   * `MORLOC_RUN_DIR` -- the absolute path of the run dir.
-//!   * `MORLOC_RUN_PARENT_PID` -- the PID that set the above.
+//!   * `_MORLOC_RUN_DIR` -- the absolute path of the run dir.
+//!   * `_MORLOC_RUN_PARENT_PID` -- the PID that set the above.
 //!
-//! A process inherits only if `MORLOC_RUN_PARENT_PID` names one of its
-//! ancestors. This defeats the case of a stale `MORLOC_RUN_DIR` left
+//! A process inherits only if `_MORLOC_RUN_PARENT_PID` names one of its
+//! ancestors. This defeats the case of a stale `_MORLOC_RUN_DIR` left
 //! lingering in a shell environment from a previous run -- that
 //! publisher is not in the ancestry, so the process generates its own
 //! run id.
@@ -53,10 +53,9 @@ use crate::fork_policy::Held;
 use std::time::Instant;
 
 struct Run {
-    base: PathBuf,
     id: String,
     dir: PathBuf,
-    started_here: bool,
+    publisher: Option<i32>,
 }
 
 static RUN: PublishOnce<Option<Run>> = PublishOnce::new();
@@ -68,7 +67,7 @@ pub(crate) static TEE_HANDLES: Held<Option<HashMap<String, Arc<std::fs::File>>>>
 
 /// Top-level (non-per-label) tee handle. Used for the prologue, the
 /// epilogue, and any future run-scope events the nexus emits. Written
-/// to `$MORLOC_RUN_DIR/log` so a single `tail -f` follows the whole
+/// to `$_MORLOC_RUN_DIR/log` so a single `tail -f` follows the whole
 /// run instead of having to glob per-label sub-files.
 pub(crate) static RUN_TEE_HANDLE: Held<Option<Arc<std::fs::File>>> = Held::new(16, None);
 
@@ -128,15 +127,10 @@ pub(crate) fn descends_from(ancestor: i32) -> bool {
 }
 
 fn init_run() -> Option<Run> {
-    use std::env;
-
-    // Inheritance: trust MORLOC_RUN_DIR only if MORLOC_RUN_PARENT_PID names a
-    // process we descend from. Defeats stale shell-exported values, whose
-    // publisher is not in our ancestry.
-    let dir = env::var("MORLOC_RUN_DIR").ok();
-    let ppid = env::var("MORLOC_RUN_PARENT_PID")
-        .ok()
-        .and_then(|s| s.parse::<i32>().ok());
+    use morloc_runtime_types::env;
+    // A run is inherited only from a process this one descends from.
+    let dir = env::RUN_DIR.get();
+    let ppid = env::RUN_PARENT_PID.get().ok().flatten().map(|p| p as i32);
     if let (Some(d), Some(p)) = (dir, ppid) {
         if descends_from(p) {
             let path = PathBuf::from(&d);
@@ -145,18 +139,13 @@ fn init_run() -> Option<Run> {
                 .and_then(|n| n.to_str())
                 .map(str::to_string)
                 .unwrap_or_default();
-            let base = path.parent().map(PathBuf::from).unwrap_or_default();
-            // No env republish: pools see the inherited values already.
-            return Some(Run { base, id, dir: path, started_here: false });
+            return Some(Run { id, dir: path, publisher: Some(p) });
         }
     }
 
     // Top-level activation. Without --log-dir / MORLOC_LOG_DIR the
     // process leaves no filesystem footprint.
-    let base = match env::var("MORLOC_LOG_DIR").ok() {
-        Some(d) if !d.is_empty() => PathBuf::from(d),
-        _ => return None,
-    };
+    let base = env::LOG_DIR.get()?;
     Some(new_run(base))
 }
 
@@ -164,20 +153,27 @@ fn init_run() -> Option<Run> {
 // FORK-11: and only while this is the process's one thread; a child of a
 // process with others running starts a run of its own.
 fn publish_run(run: &Option<Run>) {
+    use morloc_runtime_types::env;
     if crate::fork_policy::thread_count().is_some_and(|n| n > 1) {
         return;
     }
-    if let Some(run) = run.as_ref().filter(|r| r.started_here) {
-        std::env::set_var("MORLOC_RUN_DIR", &run.dir);
-        std::env::set_var("MORLOC_RUN_BASE", &run.base);
-        std::env::set_var("MORLOC_RUN_PARENT_PID", std::process::id().to_string());
+    match run {
+        Some(run) => {
+            std::env::set_var(env::RUN_DIR.name, &run.dir);
+            let publisher = run.publisher.unwrap_or_else(|| std::process::id() as i32);
+            std::env::set_var(env::RUN_PARENT_PID.name, publisher.to_string());
+        }
+        None => {
+            std::env::remove_var(env::RUN_DIR.name);
+            std::env::remove_var(env::RUN_PARENT_PID.name);
+        }
     }
 }
 
 fn new_run(base: PathBuf) -> Run {
     let id = gen_id();
     let dir = base.join(&id);
-    Run { base, id, dir, started_here: true }
+    Run { id, dir, publisher: None }
 }
 
 fn gen_id() -> String {
@@ -291,16 +287,14 @@ pub fn tee_run_log_line(plain_text: &str) {
 ///   1. `MORLOC_SUMMARY` env var (set by `--summary=PATH`). Wins even
 ///      when no rundir was materialized. The directory must already
 ///      exist; we don't create parents.
-///   2. `$MORLOC_RUN_DIR/summary.json` when the rundir is active. Even
+///   2. `$_MORLOC_RUN_DIR/summary.json` when the rundir is active. Even
 ///      a `--quiet` run with `--log-dir` still gets a sentinel; we
 ///      materialize the rundir lazily here so it's ready to receive
 ///      the file.
 ///   3. `None` -- nothing to write.
 fn resolve_summary_path() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("MORLOC_SUMMARY") {
-        if !p.is_empty() {
-            return Some(PathBuf::from(p));
-        }
+    if let Some(p) = morloc_runtime_types::env::SUMMARY.get() {
+        return Some(p);
     }
     // Materialize on demand so the summary fires for --log-dir runs
     // that didn't emit any log lines (--quiet, no labels, etc.).
@@ -399,7 +393,7 @@ pub(crate) unsafe fn morloc_run_record_error(msg: *const libc::c_char) {
 /// Copy the current run id into `buf` (NUL-terminated, truncated to
 /// `len`). Returns the length written excluding the NUL, or 0 when
 /// no rundir is active. Used by the nexus to render `{run_id}` in
-/// templates without reparsing `MORLOC_RUN_DIR`.
+/// templates without reparsing `_MORLOC_RUN_DIR`.
 ///
 /// Safety: `buf` must be writable for at least `len` bytes.
 pub(crate) unsafe fn morloc_run_id(buf: *mut libc::c_char, len: usize) -> usize {

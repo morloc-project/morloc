@@ -16,7 +16,7 @@
   lib.rs, MorlocSpace::payload). A value passed by reference is not walked
   either.
 - [speculative, 2026-11-14] A release nexus started by a sourced function of
-  a debug build inherits `MORLOC_CODE_CHECKS=1`. It clears the variable for
+  a debug build inherits `_MORLOC_CODE_CHECKS=1`. It clears the variable for
   its pools (morloc-nexus/src/main.rs:508-512), but if its own runtime
   config is loaded before that line (morloc-runtime/src/packet.rs:119-132,
   read once), the nexus itself runs code-level checks. Cost only; nothing

@@ -313,7 +313,7 @@ fn stream_bench_string_elements() {
     std::fs::create_dir_all(&dir).unwrap();
     let lvl = CompressionLevel::from_u8(0).unwrap();
     let n = 200_000usize;
-    let deep = std::env::var_os("BENCH_DEEP").is_some();
+    let deep = morloc_runtime_types::env::TEST_BENCH_DEEP.get().unwrap();
     let (list_s, elem_s) = if deep { ("aas", "as") } else { ("as", "s") };
     let json = if deep {
         format!("[{}]", (0..n).map(|i| format!("[\"a{i}\", \"b\"]")).collect::<Vec<_>>().join(","))

@@ -1,4 +1,4 @@
-RUN = MORLOC_INLINE_SIZE=0
+RUN = MORLOC_INLINE_BYTES=0
 
 all:
 	rm -f *.err obs.txt

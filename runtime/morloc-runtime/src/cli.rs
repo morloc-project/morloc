@@ -489,8 +489,8 @@ unsafe fn is_regular_file(path: *const c_char) -> bool {
 /// unlinked when the process exits, so nothing survives the run.
 fn spool_to_temp(input: &mut dyn std::io::Read, what: &str) -> Result<String, MorlocError> {
     use std::io::Write;
-    let dir = std::env::var("TMPDIR").unwrap_or_else(|_| "/tmp".into());
-    let mut template: Vec<u8> = format!("{}/morloc-table-XXXXXX", dir.trim_end_matches('/')).into_bytes();
+    let dir = morloc_runtime_types::env::temp_base();
+    let mut template: Vec<u8> = dir.join("morloc-table-XXXXXX").into_os_string().into_encoded_bytes();
     template.push(0);
     // SAFETY: `template` is a NUL-terminated buffer mkstemp may rewrite.
     let fd = unsafe { morloc_runtime_types::fd::mkstemp(template.as_mut_ptr() as *mut c_char) };

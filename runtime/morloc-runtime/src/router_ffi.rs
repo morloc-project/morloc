@@ -381,17 +381,16 @@ unsafe fn find_morloc_nexus() -> Result<String, Vec<String>> {
 
     let mut tried: Vec<String> = Vec::new();
 
-    // 1. $MORLOC_NEXUS
-    if let Some(p) = env_str("MORLOC_NEXUS") {
+    use morloc_runtime_types::env;
+    if let Some(p) = env::NEXUS.get().map(|p| p.to_string_lossy().into_owned()) {
         if is_executable(&p) {
             return Ok(p);
         }
-        tried.push(format!("$MORLOC_NEXUS={}", p));
+        tried.push(format!("${}={}", env::NEXUS.name, p));
     }
 
-    // 2. $MORLOC_HOME/bin/morloc-nexus
-    if let Some(h) = env_str("MORLOC_HOME") {
-        let p = format!("{}/bin/morloc-nexus", h);
+    if let Some(h) = env::HOME.get() {
+        let p = format!("{}/bin/morloc-nexus", h.display());
         if is_executable(&p) {
             return Ok(p);
         }
@@ -454,15 +453,10 @@ unsafe fn start_program_with(
 ) -> bool {
     let c_nexus = CString::new(nexus_path).unwrap_or_default();
 
-    // Capture the daemon's startup stderr to a host-visible file so a crash
-    // surfaces the real cause (missing shared library, unreadable config, bad
-    // manifest, ...) instead of only an exit status. The file lives under
-    // MORLOC_STATE, which is the bind mount in the serve container (so it is also
-    // readable from the host).
     let prog_name_str = CStr::from_ptr((*prog).name).to_string_lossy().into_owned();
     // NET-4
-    let log_dir = match env_str("MORLOC_STATE").or_else(|| env_str("MORLOC_HOME")) {
-        Some(base) => format!("{base}/logs"),
+    let log_dir = match morloc_runtime_types::env::STATE.get().or_else(|| morloc_runtime_types::env::HOME.get()) {
+        Some(base) => format!("{}/logs", base.display()),
         None => match morloc_runtime_types::private_dir::runtime_dir() {
             Ok(dir) => format!("{}/logs", dir.display()),
             Err(e) => {
@@ -490,7 +484,7 @@ unsafe fn start_program_with(
     // The daemon ends when this process ends: it adopts our lifeline.
     let lifeline = crate::lifeline::Lifeline::get().ok();
     let env: Vec<CString> = std::env::vars_os()
-        .filter(|(k, _)| k != crate::lifeline::ENV)
+        .filter(|(k, _)| morloc_runtime_types::env::inheritable(k))
         .filter_map(|(k, v)| {
             let mut kv = k.into_encoded_bytes();
             kv.push(b'=');

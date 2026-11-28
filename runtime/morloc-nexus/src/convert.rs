@@ -47,7 +47,8 @@ extern "C" {
 /// Default size threshold above which buffered outputs (stream ->
 /// data materialisation, single-value formats on large streams)
 /// require `--force`. Overridable via `MORLOC_VIEW_MAX_BUFFER_BYTES`.
-pub const DEFAULT_LARGE_BUFFER_BYTES: u64 = 1 << 30; // 1 GiB
+pub const DEFAULT_LARGE_BUFFER_BYTES: u64 = 1 << 30;
+const _: () = assert!(morloc_runtime_types::env::VIEW_MAX_BUFFER_BYTES.kind.default == DEFAULT_LARGE_BUFFER_BYTES);
 
 /// Which policy triggered a guardrail refusal, for error messages.
 #[derive(Debug, Clone, Copy)]
@@ -60,10 +61,7 @@ pub enum GuardrailKind {
 
 /// Read the `--force` size threshold. Env var overrides the default.
 pub fn size_threshold_bytes() -> u64 {
-    std::env::var("MORLOC_VIEW_MAX_BUFFER_BYTES")
-        .ok()
-        .and_then(|s| s.parse::<u64>().ok())
-        .unwrap_or(DEFAULT_LARGE_BUFFER_BYTES)
+    morloc_runtime_types::env::VIEW_MAX_BUFFER_BYTES.get().unwrap_or_else(|e| morloc_runtime_types::env::exit_on(e))
 }
 
 /// Return an error string when a guardrail fires. The message names

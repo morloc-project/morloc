@@ -2157,12 +2157,10 @@ unsafe fn make_file_data_packet_voidstar(
         Err(e) => { set_errmsg(errmsg, &e); return ptr::null_mut(); }
     };
 
-    // Files in a user-supplied tmpdir are kept for inspection.
-    let user_dir = crate::packet::file_packet_tmpdir();
-    let persistent = user_dir.is_some();
-    let dir: std::path::PathBuf = match user_dir {
+    let persistent = crate::packet::keep_file_packets();
+    let dir: std::path::PathBuf = match crate::packet::file_packet_tmpdir() {
         Some(d) => std::path::PathBuf::from(d),
-        None    => std::env::temp_dir(),
+        None => morloc_runtime_types::env::temp_base(),
     };
     if let Err(e) = std::fs::create_dir_all(&dir) {
         set_errmsg(errmsg, &MorlocError::Io(e));

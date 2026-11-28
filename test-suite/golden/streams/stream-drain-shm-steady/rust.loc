@@ -8,8 +8,8 @@ import root-rust
 -- with the number of batches. consumeAll returns every element, so its peak
 -- must grow; it shows the measurement sees retention at all.
 --
--- Peak live SHM (program-wide, MORLOC_SHM_STATS) at N1 and N2 batches of 8 KB.
--- MORLOC_INLINE_SIZE=0 puts every value in SHM, and a 64 KB write buffer keeps
+-- Peak live SHM (program-wide, MORLOC_SHM_STATS_PATH) at N1 and N2 batches of 8 KB.
+-- MORLOC_INLINE_BYTES=0 puts every value in SHM, and a 64 KB write buffer keeps
 -- @write's buffering (which may hold up to 16 MB) out of the measurement. A
 -- steady drain may not grow by more than 4 batches; the control returns all N2
 -- elements, so it must grow by more than half of the extra data.

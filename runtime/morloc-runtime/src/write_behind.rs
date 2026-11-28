@@ -32,20 +32,15 @@ pub(crate) fn depth() -> usize {
     static DEPTH: morloc_runtime_types::publish_once::PublishOnce<usize> =
         morloc_runtime_types::publish_once::PublishOnce::new();
     *DEPTH.get_or_init(|| {
-        match std::env::var("MORLOC_WRITE_BEHIND_DEPTH").ok().and_then(|s| s.parse::<usize>().ok()) {
-            Some(d) if d > crate::custody::MAX_DEPTH => {
-                eprintln!(
-                    "morloc: MORLOC_WRITE_BEHIND_DEPTH={d} is above the most a stream can hold ({}); using {}",
-                    crate::custody::MAX_DEPTH,
-                    crate::custody::MAX_DEPTH
-                );
-                crate::custody::MAX_DEPTH
-            }
-            Some(d) => d,
+        use morloc_runtime_types::env;
+        match env::WRITE_BEHIND_DEPTH.get().unwrap_or_else(|e| env::exit_on(e)) {
+            Some(d) => d as usize,
             None => default_depth(),
         }
     })
 }
+
+const _: () = assert!(morloc_runtime_types::env::WRITE_BEHIND_DEPTH.kind.max == crate::custody::MAX_DEPTH as u64);
 
 const QUEUE_BYTES: usize = 1 << 30;
 

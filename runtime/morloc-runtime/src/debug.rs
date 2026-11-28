@@ -19,7 +19,7 @@
 //! dispatch (all also settable via nexus CLI flags):
 //!
 //! * `MORLOC_DEBUG_DIR` -- root for `inputs/<hash>.pkt`. Falls back
-//!   to `$MORLOC_RUN_DIR/debug`. Unset = no disk writes (frames are
+//!   to `$_MORLOC_RUN_DIR/debug`. Unset = no disk writes (frames are
 //!   still recorded in memory by hash).
 //!
 //! * `MORLOC_DEBUG_CACHE_DEPTH` (default 1) -- maximum number of
@@ -28,7 +28,7 @@
 //!   write; an arg whose file already exists points at it for free.
 //!   `0` disables the limit.
 //!
-//! * `MORLOC_DEBUG_CACHE_MAX` (default 0 = unlimited) -- per-arg
+//! * `MORLOC_DEBUG_CACHE_MAX_BYTES` (default 0 = unlimited) -- per-arg
 //!   serialized-byte cap. Args whose packet exceeds this are recorded
 //!   with hash only (no disk write).
 //!
@@ -80,7 +80,7 @@ unsafe fn cstr_to_string(p: *const c_char) -> String {
 /// hides the actual root cause.
 enum DumpStatus {
     Written(PathBuf),
-    /// `bytes.len() > MORLOC_DEBUG_CACHE_MAX`.
+    /// `bytes.len() > MORLOC_DEBUG_CACHE_MAX_BYTES`.
     TooLarge,
     /// Disk-write counter already at `MORLOC_DEBUG_CACHE_DEPTH`.
     DepthCapped,
@@ -122,47 +122,30 @@ thread_local! {
 
 // ── Limit resolution (process-wide, cached) ─────────────────────────────
 
+use morloc_runtime_types::env;
+
 static CACHE_DEPTH: PublishOnce<u64> = PublishOnce::new();
 static CACHE_MAX: PublishOnce<u64> = PublishOnce::new();
 static RECURSION_CAP: PublishOnce<u32> = PublishOnce::new();
 
 fn cache_depth() -> u64 {
-    *CACHE_DEPTH.get_or_init(|| {
-        std::env::var("MORLOC_DEBUG_CACHE_DEPTH")
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(1)
-    })
+    *CACHE_DEPTH.get_or_init(|| env::DEBUG_CACHE_DEPTH.get().unwrap_or_else(|e| env::exit_on(e)))
 }
 
 fn cache_max() -> u64 {
-    *CACHE_MAX.get_or_init(|| {
-        std::env::var("MORLOC_DEBUG_CACHE_MAX")
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(0)
-    })
+    *CACHE_MAX.get_or_init(|| env::DEBUG_CACHE_MAX_BYTES.get().unwrap_or_else(|e| env::exit_on(e)))
 }
 
 fn recursion_cap() -> u32 {
-    *RECURSION_CAP.get_or_init(|| {
-        std::env::var("MORLOC_DEBUG_RECURSION_CAP")
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(3)
-    })
+    *RECURSION_CAP.get_or_init(|| env::DEBUG_RECURSION_CAP.get().unwrap_or_else(|e| env::exit_on(e)) as u32)
 }
 
 fn resolve_debug_dir() -> Option<PathBuf> {
-    if let Ok(d) = std::env::var("MORLOC_DEBUG_DIR") {
-        if !d.is_empty() {
-            return Some(PathBuf::from(d));
-        }
+    if let Some(d) = env::DEBUG_DIR.get() {
+        return Some(d);
     }
-    if let Ok(d) = std::env::var("MORLOC_RUN_DIR") {
-        if !d.is_empty() {
-            return Some(PathBuf::from(d).join("debug"));
-        }
+    if let Some(d) = env::RUN_DIR.get() {
+        return Some(d.join("debug"));
     }
     // Fallback: a hidden dir in the invocation CWD. The wraps only fire
     // when the binary was compiled with --debug, so non-debug builds
@@ -403,7 +386,7 @@ pub(crate) unsafe fn morloc_debug_drain_frames() -> *mut c_char {
                     j, schema, p.display()
                 )),
                 DumpStatus::TooLarge => out.push_str(&format!(
-                    "    arg[{}] :: {} (hash={:016x}, size exceeded MORLOC_DEBUG_CACHE_MAX)\n",
+                    "    arg[{}] :: {} (hash={:016x}, size exceeded MORLOC_DEBUG_CACHE_MAX_BYTES)\n",
                     j, schema, arg.hash
                 )),
                 DumpStatus::DepthCapped => {

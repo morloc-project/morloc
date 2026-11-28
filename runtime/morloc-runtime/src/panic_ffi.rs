@@ -80,13 +80,13 @@ pub(crate) fn morloc_panic_caught() {
 mod tests {
     use super::*;
 
-    const CHILD_ENV: &str = "MORLOC_PANIC_TEST_CHILD";
+    const CHILD_ENV: &str = morloc_runtime_types::env::TEST_CHILD.name;
     const CHILD_OK: i32 = 42;
 
     fn status_of_child(name: &str) -> i32 {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args([&format!("panic_ffi::tests::{name}"), "--exact", "--ignored", "--test-threads=1"])
-            .env(CHILD_ENV, "1")
+            .env(CHILD_ENV, module_path!())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status()

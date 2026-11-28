@@ -241,10 +241,7 @@ pub fn emit_benchmark_summary() {
         Some(t) => t,
         None => return,
     };
-    let path = match std::env::var_os("MORLOC_BENCH_RECORDS") {
-        Some(p) if !p.is_empty() => std::path::PathBuf::from(p),
-        _ => return,
-    };
+    let Some(path) = morloc_runtime_types::env::BENCH_RECORDS.get() else { return };
     let text = match std::fs::read_to_string(&path) {
         Ok(t) => t,
         // No file means no benchmarked call ran; nothing to report.

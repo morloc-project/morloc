@@ -261,16 +261,8 @@ unsafe fn try_answer_ping(fd: i32) -> PingPeek {
 
 // ── close_socket / close_daemon ──────────────────────────────────────────────
 
-// Diagnostic: when MORLOC_TRACE_CLOSE=1, log every socket close with the pid and
-// a backtrace. This localizes the "callee closed cleanly with no trace" macOS
-// flake -- the failing job's callee close shows the exact stack that closed it.
-// The env var is read once and cached, so a normal (untraced) close is one
-// atomic load. Off by default; enabled only by the close-trace diagnostic test.
 fn trace_close_enabled() -> bool {
-    static T: morloc_runtime_types::publish_once::PublishOnce<bool> = morloc_runtime_types::publish_once::PublishOnce::new();
-    *T.get_or_init(|| {
-        std::env::var("MORLOC_TRACE_CLOSE").map(|v| v == "1").unwrap_or(false)
-    })
+    crate::log::trace("ipc")
 }
 
 pub(crate) unsafe fn close_socket(socket_id: i32) {
@@ -1054,12 +1046,10 @@ pub(crate) fn exit_forked() -> ! {
 /// is forked, so forked workers inherit it.
 pub(crate) static SELF_SOCKET: crate::fork_policy::Held<Option<std::path::PathBuf>> = crate::fork_policy::Held::new(13, None);
 
-/// `MORLOC_FORBID_SELF_CALL`: a test guard. A pool sending a call to its own
-/// socket is a call between co-located code taking the serial path; with the
-/// guard set that call fails instead.
 fn forbid_self_call() -> bool {
+    use morloc_runtime_types::env;
     static FORBID: morloc_runtime_types::publish_once::PublishOnce<bool> = morloc_runtime_types::publish_once::PublishOnce::new();
-    *FORBID.get_or_init(|| std::env::var_os("MORLOC_FORBID_SELF_CALL").is_some())
+    *FORBID.get_or_init(|| !env::TEST_SELF_CALL.get().unwrap_or_else(|e| env::exit_on(e)))
 }
 
 /// Record the socket this pool serves. Called from pool startup.
@@ -1124,7 +1114,7 @@ unsafe fn self_call_error(socket_path: *const c_char, packet: *const u8) -> Morl
         libc::free(err as *mut c_void);
     }
     MorlocError::Ipc(format!(
-        "MORLOC_FORBID_SELF_CALL: pool called its own socket '{}' (mid {})",
+        "MORLOC_TEST_SELF_CALL=off: pool called its own socket '{}' (mid {})",
         CStr::from_ptr(socket_path).to_string_lossy(),
         mid
     ))

@@ -14,7 +14,7 @@
 #
 # Usage: ./deep-recursion.sh
 #   MORLOC_TEST_LEVEL=long        depth 1000000 instead of 10000
-#   MORLOC_STRESS_LANGS="py cpp"  restrict the single-pool instances
+#   MORLOC_TEST_STRESS_LANGS="py cpp"  restrict the single-pool instances
 #
 # Runs with the user's default limits: no RUST_MIN_STACK, no ulimit changes.
 
@@ -30,7 +30,7 @@ if ! command -v morloc >/dev/null 2>&1; then
     exit 1
 fi
 
-LANGS="${MORLOC_STRESS_LANGS:-py cpp r rust}"
+LANGS="${MORLOC_TEST_STRESS_LANGS:-py cpp r rust}"
 case "${MORLOC_TEST_LEVEL:-short}" in
     long) DEPTH=1000000 ;;
     *)    DEPTH=10000 ;;

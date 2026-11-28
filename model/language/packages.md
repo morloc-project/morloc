@@ -134,7 +134,7 @@ environment run one at a time.
 ## Native dependencies
 
 A package lives in the environment's prefix P (`CONDA_PREFIX` of a managed
-build, one where `MORLOC_ENV` is set): headers in P/include, libraries in
+build, one where `_MORLOC_ENV` is set): headers in P/include, libraries in
 P/lib, programs in P/bin. A build outside a managed environment has no P.
 
 ### PKG-12 A cpp-deps entry declares a package, its headers and its link names

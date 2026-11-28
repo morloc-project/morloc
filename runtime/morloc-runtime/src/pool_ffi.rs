@@ -294,14 +294,9 @@ impl JobQueue {
 // fails to start before the jobs waiting for one are failed.
 const START_ATTEMPTS: u32 = 50;
 
-// How long a surplus worker stays idle before it exits, unless
-// MORLOC_POOL_IDLE_TIMEOUT_MS says otherwise; fork pools use the same.
 pub(crate) fn worker_idle_timeout() -> std::time::Duration {
-    std::env::var("MORLOC_POOL_IDLE_TIMEOUT_MS")
-        .ok()
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .map(std::time::Duration::from_millis)
-        .unwrap_or(std::time::Duration::from_secs(60))
+    use morloc_runtime_types::env;
+    std::time::Duration::from_millis(env::POOL_IDLE_TIMEOUT_MS.get().unwrap_or_else(|e| env::exit_on(e)))
 }
 
 // ── Worker thread ────────────────────────────────────────────────────────────
@@ -652,7 +647,8 @@ unsafe fn serve(config: &PoolConfig, socket_path: *const c_char, tmpdir: *const 
 /// alone.
 #[cfg(target_env = "gnu")]
 pub(crate) unsafe fn tune_allocator(heap: AllocatorTuning) {
-    if std::env::var_os("MORLOC_MALLOC_TUNING").as_deref() == Some(std::ffi::OsStr::new("off")) {
+    use morloc_runtime_types::env;
+    if !env::MALLOC_TUNING.get().unwrap_or_else(|e| env::exit_on(e)) {
         return;
     }
     let set = |env: &str, param: libc::c_int, value: Option<libc::c_int>| {
@@ -685,18 +681,9 @@ const STREAMING_POOL_HEAP: AllocatorTuning = AllocatorTuning {
 };
 
 pub(crate) fn fork_pool_heap() -> Option<AllocatorTuning> {
-    const DEFAULT: libc::c_int = 16 * 1024 * 1024;
-    let pad = match std::env::var("MORLOC_FORK_HEAP_PAD") {
-        Ok(v) if v.trim() == "off" => return None,
-        Ok(v) => match v.trim().parse::<libc::c_int>() {
-            Ok(n) if n >= 0 => n,
-            _ => {
-                eprintln!("morloc: ignoring MORLOC_FORK_HEAP_PAD={v:?}: not a byte count or `off`");
-                DEFAULT
-            }
-        },
-        Err(_) => DEFAULT,
-    };
+    use morloc_runtime_types::env;
+    let pad = env::FORK_HEAP_PAD_BYTES.get().unwrap_or_else(|e| env::exit_on(e));
+    let pad = libc::c_int::try_from(pad).ok().filter(|&p| p > 0)?;
     Some(AllocatorTuning { mmap_threshold: None, trim_threshold: pad, top_pad: pad })
 }
 

@@ -255,13 +255,10 @@ fn sbatch_job_id(output: &str) -> Option<u32> {
 }
 
 /// A variable the nexus exports to every pool it spawns.
-fn nexus_env(name: &str) -> Result<String, String> {
-    match std::env::var(name) {
-        Ok(p) if !p.is_empty() => Ok(p),
-        _ => Err(format!(
-            "{name} is unset; remote dispatch requires the pool to be spawned by a morloc nexus"
-        )),
-    }
+fn nexus_env(var: &morloc_runtime_types::env::Var<morloc_runtime_types::env::Path>) -> Result<String, String> {
+    var.get().map(|p| p.to_string_lossy().into_owned()).ok_or_else(|| {
+        format!("{} is unset; remote dispatch requires the pool to be spawned by a morloc nexus", var.name)
+    })
 }
 
 /// The start of a job's stderr file, to show with the job's failure.
@@ -407,9 +404,9 @@ unsafe fn run_remote_job(
     libc::free(call as *mut c_void);
     if !err.is_null() { return Err(take_reason(err)); }
 
-    let nexus = CString::new(nexus_env("MORLOC_NEXUS_PATH").map_err(MorlocError::Other)?)
-        .map_err(|_| MorlocError::Other("MORLOC_NEXUS_PATH contains a NUL byte".into()))?;
-    let manifest = nexus_env("MORLOC_MANIFEST_PATH").map_err(MorlocError::Other)?;
+    let nexus = CString::new(nexus_env(&morloc_runtime_types::env::NEXUS_PATH).map_err(MorlocError::Other)?)
+        .map_err(|_| MorlocError::Other("_MORLOC_NEXUS_PATH contains a NUL byte".into()))?;
+    let manifest = nexus_env(&morloc_runtime_types::env::MANIFEST_PATH).map_err(MorlocError::Other)?;
 
     let dir = make_job_dir()?;
     let result = submit_and_wait(&dir, &nexus, &manifest, socket_basename, resources, &call_bytes);

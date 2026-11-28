@@ -1,7 +1,7 @@
 -- A manifold whose result is one of its own arguments, passed through
 -- unchanged after a call, must return a copy of that argument's packet:
 -- the argument lives in the incoming call, which is released before the
--- result is sent. Run with packets inline; with MORLOC_INLINE_SIZE=0, by
+-- result is sent. Run with packets inline; with MORLOC_INLINE_BYTES=0, by
 -- reference into shared memory, where the copy takes its own reference;
 -- and built with --no-shm, as files owned by the evaluation.
 

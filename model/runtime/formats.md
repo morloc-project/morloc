@@ -94,7 +94,7 @@ position. A body read from outside (a file, standard input, a packet) is checked
 included, and every Arrow column holding text is checked as a table is
 imported. An output form never prints a body it cannot carry as empty: raw
 output writes the bytes, and JSON output fails, naming the byte position.
-`MORLOC_SKIP_UTF8_CHECK=1`, or a program built with `--unsafe-skip-utf8-check`,
+`MORLOC_UTF8_CHECK=off`, or a program built with `--unsafe-skip-utf8-check`,
 turns off the check of the bodies the program builds, never that of data
 read from outside; a process reads the setting once. The output the stage
 of a multi-output run saves is a value the program built, and each replay

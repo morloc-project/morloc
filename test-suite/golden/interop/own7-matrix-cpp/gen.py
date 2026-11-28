@@ -8,7 +8,7 @@ Writes OUTDIR/main.loc, OUTDIR/cases.tsv (run, shape, j, predicted copies
 under the two-form rule) and OUTDIR/Makefile. A shape is one function, run
 once per j it is selected with; each run prints `[value, copies]`. `make`
 runs every case and check.py compares the runs with oracle.txt, the runs of
-a build with MORLOC_NO_MOVES=1, which `make oracle` regenerates.
+a build with MORLOC_TEST_MOVES=off, which `make oracle` regenerates.
 """
 
 import itertools
@@ -270,7 +270,7 @@ def write_makefile(out, runs):
     """The Makefile. `all` runs every (label, function, j) of RUNS built
     normally and, for C++, under sanitizers, and check.py compares them with
     the checked-in oracle.txt; `oracle` rebuilds oracle.txt from a build with
-    MORLOC_NO_MOVES=1."""
+    MORLOC_TEST_MOVES=off."""
     env = "MORLOC_LANG_PARAMS=rust:lto=off " if LANG == "rust" else ""
     mk = ["all:", "\trm -f *.err obs.txt run.txt asan.txt",
           "\t%smorloc make -o nexus main.loc 2> build.err" % env]
@@ -282,7 +282,7 @@ def write_makefile(out, runs):
             mk.append("\techo \"%s $$(ASAN_OPTIONS=detect_leaks=0 ./asan %s 7 %d 2>> obs.err || echo failed)\" >> asan.txt" % (label, f, j))
     mk.append("\tpython3 check.py run.txt oracle.txt %s> obs.txt" % ("asan.txt " if LANG == "cpp" else ""))
     mk += ["", "oracle:", "\trm -f oracle.txt oracle-build.err oracle.err",
-           "\t%sMORLOC_NO_MOVES=1 morloc make -o oracle main.loc 2> oracle-build.err" % env]
+           "\t%sMORLOC_TEST_MOVES=off morloc make -o oracle main.loc 2> oracle-build.err" % env]
     for (label, f, j) in runs:
         mk.append("\techo \"%s $$(./oracle %s 7 %d 2>> oracle.err || echo failed)\" >> oracle.txt" % (label, f, j))
     mk += ["", "clean:", "\trm -rf nexus oracle asan pools __pycache__ *-build *build.tmp*", "\trm -f *.err run.txt asan.txt"]

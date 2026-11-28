@@ -6,6 +6,7 @@
 -- test-suite/golden is discovered and run; see GoldenMakefileTests.
 --
 -- MORLOC_TEST_SELECT=unit or =golden runs only that part (default: both).
+import qualified Morloc.Env as Env
 import qualified System.Directory as SD
 import System.Environment (lookupEnv)
 import Test.Tasty
@@ -15,6 +16,7 @@ import BuildParamsTests (buildParamsTests)
 import ConfigTests (configTests)
 import EffectBoundaryTests (effectBoundaryTests)
 import EnvSpecTests (envSpecTests)
+import EnvTests (envTests)
 import FutharkTupleTests (futharkTupleTests)
 import GoldenMakefileTests (discoverGoldenTests)
 import GoldenShard (Shard (..), lookupShard)
@@ -154,13 +156,14 @@ unitTests =
   , systemConfigTests
   , langSupportTests
   , goldenShardTests
+  , envTests
   ]
 
 main :: IO ()
 main = do
   wd <- SD.getCurrentDirectory >>= SD.makeAbsolute
   shard <- lookupShard
-  select <- lookupEnv "MORLOC_TEST_SELECT"
+  select <- lookupEnv (Env.varName Env.testSelect)
   (wantUnits, wantGoldens) <- case select of
     Nothing -> return (True, True)
     Just "" -> return (True, True)
@@ -168,7 +171,7 @@ main = do
     Just "unit" -> return (True, False)
     Just "golden" -> return (False, True)
     Just other -> ioError . userError $
-      "MORLOC_TEST_SELECT='" ++ other ++ "' is not one of unit, golden, all"
+      Env.varName Env.testSelect ++ "='" ++ other ++ "' is not one of unit, golden, all"
   goldens <-
     if wantGoldens
       then discoverGoldenTests shard (wd ++ "/test-suite/tools/shims") (wd ++ "/test-suite/golden")

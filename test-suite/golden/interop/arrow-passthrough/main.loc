@@ -9,7 +9,7 @@ import table-cpp
 -- A table returned unchanged by a pool is passed through by reference; a
 -- table returned with any change -- here a renamed column and a row slice
 -- over the very same buffers -- must arrive changed. The Makefile runs every
--- command with and without MORLOC_ARROW_NO_BORROW=1 and the outputs must be
+-- command with and without MORLOC_TEST_ARROW_BORROW=off and the outputs must be
 -- identical, so the pass-through is invisible except in cost.
 
 source Py from "src.py" ("mk", "describe", "idPy")

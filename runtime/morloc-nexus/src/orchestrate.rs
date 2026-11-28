@@ -109,8 +109,10 @@ pub fn run(
     let exe = std::env::current_exe()
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|e| die(format!("cannot locate the nexus executable: {}", e)));
-    let manifest_path = std::env::var("MORLOC_MANIFEST_PATH")
-        .unwrap_or_else(|_| die("the manifest path is not known".into()));
+    let manifest_path = morloc_runtime_types::env::MANIFEST_PATH
+        .get()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| die("the manifest path is not known".into()));
 
     // 1. The stage: the original command line, run once.
     let tee = parsed.stdout_terminal.is_none() && !parsed.no_stdout;
@@ -331,10 +333,7 @@ fn open_target(w: &Write) -> Result<std::fs::File, String> {
 
 /// A fresh directory for the saved output.
 fn make_stage_dir() -> Result<String, String> {
-    let base = std::env::var("MORLOC_TMPDIR")
-        .ok()
-        .filter(|d| !d.is_empty())
-        .unwrap_or_else(|| std::env::temp_dir().to_string_lossy().into_owned());
+    let base = morloc_runtime_types::env::temp_base().to_string_lossy().into_owned();
     let template = format!("{}/morloc-stage-XXXXXX", base.trim_end_matches('/'));
     let mut buf = CString::new(template).map_err(|e| e.to_string())?.into_bytes_with_nul();
     let p = unsafe { libc::mkdtemp(buf.as_mut_ptr() as *mut libc::c_char) };
@@ -356,8 +355,9 @@ fn run_child(exe: &str, argv: &[String], stdout: Option<std::fs::File>, stage: b
     }
     if !stage {
         cmd.stdin(std::process::Stdio::null());
-        cmd.env("MORLOC_QUIET", "1");
-        for v in ["MORLOC_SUMMARY", "MORLOC_RUN_DIR", "MORLOC_RUN_PARENT_PID", "MORLOC_LOG_DIR"] {
+        use morloc_runtime_types::env;
+        cmd.env(env::QUIET.name, "1");
+        for v in [env::SUMMARY.name, env::RUN_DIR.name, env::RUN_PARENT_PID.name, env::LOG_DIR.name] {
             cmd.env_remove(v);
         }
     }
