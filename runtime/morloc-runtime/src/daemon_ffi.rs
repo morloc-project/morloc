@@ -3999,8 +3999,7 @@ mod endpoint_tests {
     #[test]
     fn a_daemon_removes_only_the_endpoint_files_it_made() {
         let _endpoints = super::ENDPOINT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = std::env::temp_dir().join(format!("morloc-endpoints-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_support::TempDir::new("endpoints");
         let ours = dir.join("ours.sock");
         let taken = dir.join("taken.port");
         std::fs::write(&ours, "").unwrap();
@@ -4018,7 +4017,6 @@ mod endpoint_tests {
         unsafe { morloc_daemon_remove_endpoints() };
         assert!(!ours.exists());
         assert_eq!(std::fs::read_to_string(&taken).unwrap(), "another daemon's");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
@@ -4327,7 +4325,7 @@ mod panic_tests {
 
     #[test]
     fn a_panicking_request_is_answered_500_and_the_daemon_shuts_down_as_failed() {
-        assert!(crate::fork_policy::exits_cleanly_in_a_forked_child(|| {
+        assert!(crate::test_support::exits_cleanly_in_a_forked_child(|| {
             let sv = pair();
             let job = DaemonJob { client_fd: sv[0], conn_type: 2 };
             let panicked = serve_job(job, |_| panic!("a bug in a handler"));
@@ -4345,7 +4343,7 @@ mod panic_tests {
 
     #[test]
     fn a_liveness_probe_needs_no_token_and_says_only_that_the_daemon_answers() {
-        assert!(crate::fork_policy::exits_cleanly_in_a_forked_child(|| {
+        assert!(crate::test_support::exits_cleanly_in_a_forked_child(|| {
             http_access().token = Some("s3cret".into());
             let ask = |request: &[u8]| -> String {
                 let sv = pair();
@@ -4383,7 +4381,7 @@ mod panic_tests {
 
     #[test]
     fn a_packet_request_that_panics_is_answered_with_a_fail_packet() {
-        assert!(crate::fork_policy::exits_cleanly_in_a_forked_child(|| {
+        assert!(crate::test_support::exits_cleanly_in_a_forked_child(|| {
             let sv = pair();
             let job = DaemonJob { client_fd: sv[0], conn_type: 0 };
             let panicked = serve_job(job, |_| {
@@ -4400,7 +4398,7 @@ mod panic_tests {
 
     #[test]
     fn a_handler_that_panics_after_replying_gets_no_second_reply() {
-        assert!(crate::fork_policy::exits_cleanly_in_a_forked_child(|| {
+        assert!(crate::test_support::exits_cleanly_in_a_forked_child(|| {
             let sv = pair();
             let job = DaemonJob { client_fd: sv[0], conn_type: 0 };
             let panicked = serve_job(job, |fd| unsafe {
@@ -4415,7 +4413,7 @@ mod panic_tests {
 
     #[test]
     fn a_connection_with_no_descriptor_to_spare_is_closed_unserved() {
-        assert!(crate::fork_policy::exits_cleanly_in_a_forked_child(|| {
+        assert!(crate::test_support::exits_cleanly_in_a_forked_child(|| {
             let sv = pair();
             let highest = (0..4096).filter(|fd| unsafe { libc::fcntl(*fd, libc::F_GETFD) } >= 0).max().unwrap_or(0);
             let limit = libc::rlimit { rlim_cur: (highest + 1) as libc::rlim_t, rlim_max: libc::RLIM_INFINITY };
@@ -4432,7 +4430,7 @@ mod panic_tests {
 
     #[test]
     fn a_failure_before_serving_starts_is_not_forgotten() {
-        assert!(crate::fork_policy::exits_cleanly_in_a_forked_child(|| {
+        assert!(crate::test_support::exits_cleanly_in_a_forked_child(|| {
             morloc_daemon_fail();
             begin_serving();
             SHUTDOWN_REQUESTED.load(Ordering::SeqCst)
@@ -4441,7 +4439,7 @@ mod panic_tests {
 
     #[test]
     fn a_request_that_does_not_panic_is_closed_after_its_handler() {
-        assert!(crate::fork_policy::exits_cleanly_in_a_forked_child(|| {
+        assert!(crate::test_support::exits_cleanly_in_a_forked_child(|| {
             let sv = pair();
             let job = DaemonJob { client_fd: sv[0], conn_type: 2 };
             let panicked = serve_job(job, |fd| unsafe {
@@ -4758,10 +4756,8 @@ mod endpoint_claim_tests {
     #[test]
     fn a_live_listener_keeps_its_path_and_a_stale_file_is_replaced() {
         let _endpoints = ENDPOINT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
-        assert!(crate::fork_policy::exits_cleanly_in_a_forked_child(|| {
-            let dir = std::env::temp_dir().join(format!("mlc-claim-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).unwrap();
+        assert!(crate::test_support::exits_cleanly_in_a_forked_child(|| {
+            let dir = crate::test_support::TempDir::new("mlc_claim");
             let path = dir.join("d.sock");
             let cpath = CString::new(path.to_str().unwrap()).unwrap();
 
@@ -4785,7 +4781,6 @@ mod endpoint_claim_tests {
             let second = unsafe { claim_and_bind(fd2, &cpath, &addr2) };
             let second = second.unwrap_err();
             assert!(second.contains("another daemon holds"), "{second}");
-            let _ = std::fs::remove_dir_all(dir);
             true
         }));
     }

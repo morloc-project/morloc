@@ -1377,7 +1377,7 @@ pub(crate) static TEST_SOCK: std::sync::OnceLock<String> = std::sync::OnceLock::
 pub(crate) fn test_host() {
     host_start();
     TEST_SOCK.get_or_init(|| {
-        let path = std::env::temp_dir().join(format!("morloc-test-custody-{}.sock", std::process::id()));
+        let path = crate::test_support::custody_socket(std::process::id());
         let _ = std::fs::remove_file(&path);
         let listener = std::os::unix::net::UnixListener::bind(&path).expect("test custody socket");
         std::thread::spawn(move || {

@@ -149,7 +149,7 @@ morloc-runtime/fork_policy.rs::-::ResetBox.mutex	instance
 morloc-runtime/fork_policy.rs::-::INHERITED_DISPATCHES	fork-scoped		
 morloc-runtime/fork_policy.rs::-::FORK_SEQ	fork-scoped		
 morloc-runtime/fork_policy.rs::-::PROBE	test-only		
-morloc-runtime/lib.rs::-::READS_HELD	test-only		
+morloc-runtime/test_support.rs::-::READS_HELD	test-only		
 morloc-runtime/deep_tests.rs::-::BUILT	test-only		
 morloc-runtime/intrinsics.rs::-::TEMP_REGISTRY	reset		
 morloc-runtime/intrinsics.rs::-::TEMP_OWNER_COUNTER	counter		
@@ -173,11 +173,11 @@ morloc-runtime/ipc_ffi.rs::-::PEER_DEATHS	counter
 morloc-runtime/ipc_ffi.rs::-::PIPE_CLOSES	counter		
 morloc-runtime/ipc_ffi.rs::-::LAST_PEER_DEATH	thread		
 morloc-runtime/ipc_ffi.rs::-::IS_POOL	startup		
-morloc-runtime/lib.rs::-::TestArenaLock.state	test-only		
-morloc-runtime/lib.rs::-::TestArenaLock.turn	test-only		
-morloc-runtime/lib.rs::ensure_test_arena::INIT	test-only		
-morloc-runtime/lib.rs::ensure_test_arena::SWEPT	test-only		
-morloc-runtime/lib.rs::ensure_test_arena::AT_EXIT	test-only		
+morloc-runtime/test_support.rs::-::TestArenaLock.state	test-only		
+morloc-runtime/test_support.rs::-::TestArenaLock.turn	test-only		
+morloc-runtime/test_support.rs::ensure_test_arena::INIT	test-only		
+morloc-runtime/test_support.rs::ensure_test_arena::SWEPT	test-only		
+morloc-runtime/test_support.rs::ensure_test_arena::AT_EXIT	test-only		
 morloc-runtime/lifeline.rs::-::OWN	lazy		
 morloc-runtime/lifeline.rs::-::ADOPTED	lazy		
 morloc-runtime/lifeline.rs::guard::WATCHING	lazy		
@@ -369,7 +369,7 @@ morloc-nexus/view.rs::-::STDIN_TEMP_FILES	exec-only
 morloc-nexus/view.rs::-::STDIN_ATEXIT_REGISTERED	exec-only		
 morloc-runtime/fork_policy.rs::a_fork_from_a_thread_local_destructor_completes::LATE	test-only		
 morloc-runtime/handle_scan.rs::-::BATCH_PATHS	thread		
-morloc-runtime/lib.rs::-::SHM_TEST_ARENA	test-only		
+morloc-runtime/test_support.rs::-::SHM_TEST_ARENA	test-only		
 morloc-runtime/panic_ffi.rs::-::EXIT	startup		
 morloc-runtime/panic_ffi.rs::-::CLASSIFIER	startup		
 morloc-nexus/sigrm.rs::-::PATHS	exec-only		
@@ -391,10 +391,10 @@ morloc-runtime/router_ffi.rs::-::ROUTER_DAEMONS	exec-only
 morloc-runtime/daemon_ffi.rs::-::ENDPOINT_LOCKS	exec-only		
 morloc-runtime/daemon_ffi.rs::-::ENDPOINT_TESTS	test-only		
 morloc-runtime/write_behind.rs::depth::DEPTH	lazy		
-morloc-runtime/write_behind.rs::-::TEST_DEPTH	test-only		
-morloc-runtime/write_behind.rs::-::TEST_QUEUE_BYTES	test-only		
-morloc-runtime/stream.rs::-::TEST_WRITE_BUFFER_BYTES	test-only		
-morloc-runtime/stream.rs::-::TEST_IFILE_CACHE_BYTES	test-only		
+morloc-runtime/test_support.rs::-::WRITE_BEHIND_DEPTH	test-only		
+morloc-runtime/test_support.rs::-::QUEUE_BYTES	test-only		
+morloc-runtime/test_support.rs::-::WRITE_BUFFER_BYTES	test-only		
+morloc-runtime/test_support.rs::-::IFILE_CACHE_BYTES	test-only		
 morloc-runtime/stream.rs::-::SLICE_RUN_PROBE	test-only		
 morloc-runtime/shm.rs::-::SEGMENTS_CLOSED	lazy		
 morloc-runtime/stream.rs::-::REGISTRY_TORN_DOWN	lazy		
@@ -418,3 +418,6 @@ morloc-runtime/null_check.rs::-::VISITS	test-only
 library/Morloc/CodeGenerator/Pools/CAbi/Members/CppPrinter.hs::-::converts	startup		
 library/Morloc/CodeGenerator/Pools/CAbi/Members/CppPrinter.hs::-::index	startup		
 morloc-nexus/cli.rs::inherited::TAKEN	lazy		
+morloc-runtime/test_support.rs::new::SEQ	test-only		
+morloc-runtime/test_support.rs::a_knob_guard_restores_what_it_replaced::K	test-only		
+morloc-runtime/test_support.rs::-::Armed.0	test-only		

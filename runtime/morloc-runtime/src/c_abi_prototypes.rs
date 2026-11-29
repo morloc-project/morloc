@@ -352,8 +352,7 @@ mod tests {
         assert!(disagreements.is_empty(), "declarations disagree with libmorloc:\n{}", disagreements.join("\n"));
         assert!(checked > 0, "no foreign declarations were found to check");
 
-        let dir = std::env::temp_dir().join(format!("morloc_abi_check_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_support::TempDir::new("abi_check");
         let tu_path = dir.join("abi_check.c");
         std::fs::write(&tu_path, &tu).unwrap();
         let out = Command::new("cc")
@@ -363,7 +362,6 @@ mod tests {
             .arg(&tu_path)
             .output()
             .expect("a C compiler (cc) is required for this test");
-        let _ = std::fs::remove_dir_all(&dir);
         assert!(
             out.status.success(),
             "morloc.h disagrees with the Rust exports:\n{}",

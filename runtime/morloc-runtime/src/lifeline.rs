@@ -324,24 +324,7 @@ pub(crate) fn morloc_lifeline_teardown() {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn exit_code(pid: libc::pid_t) -> i32 {
-        let mut status = 0;
-        unsafe { libc::waitpid(pid, &mut status, 0) };
-        if libc::WIFEXITED(status) { libc::WEXITSTATUS(status) } else { -1 }
-    }
-
-    /// Fork, run `f` in the child, and return whether it returned true.
-    fn in_child(f: impl FnOnce() -> bool) -> bool {
-        unsafe {
-            let pid = libc::fork();
-            assert!(pid >= 0);
-            if pid == 0 {
-                libc::_exit(if f() { 0 } else { 1 });
-            }
-            exit_code(pid) == 0
-        }
-    }
+    use crate::test_support::{exits_cleanly_in_a_forked_child as in_child, wait_status};
 
     fn pipe() -> [libc::c_int; 2] {
         let mut p = [0 as libc::c_int; 2];
@@ -374,8 +357,7 @@ mod tests {
 
     #[test]
     fn the_teardown_sweeper_runs_outside_the_group_it_waits_for() {
-        let dir = std::env::temp_dir().join(format!("morloc-sweeper-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_support::TempDir::new("sweeper_test");
         let exe = dir.join("fake-nexus");
         let out = dir.join("out");
         crate::write_test_executable(&exe, &format!("#!/bin/sh\necho \"$* $(ps -o pgid= -p $$)\" > {}.tmp; mv {}.tmp {}\n", out.display(), out.display(), out.display()));
@@ -389,9 +371,8 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         if let Ok(pid) = pid {
-            exit_code(pid);
+            wait_status(pid);
         }
-        let _ = std::fs::remove_dir_all(&dir);
         let fields: Vec<&str> = seen.split_whitespace().collect();
         assert_eq!(fields.get(..4), Some(&["sweep-run", "-12345", "678", "9012"][..]), "sweeper ran as {seen:?}");
         let pgid: i32 = fields[4].parse().unwrap();

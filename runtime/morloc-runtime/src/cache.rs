@@ -1052,8 +1052,7 @@ mod hash_pointer_tests {
     // file format is not an entry it wrote: a miss, and the indirection goes.
     #[test]
     fn only_a_data_file_indirection_is_a_cache_entry() {
-        let dir = std::env::temp_dir().join(format!("morloc-cache-entry-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_support::TempDir::new("cache_entry");
         let sidecar = dir.join("value.dat");
         std::fs::write(&sidecar, b"payload").unwrap();
         let side_c = CString::new(sidecar.to_str().unwrap()).unwrap();

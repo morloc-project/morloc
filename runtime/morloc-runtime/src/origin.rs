@@ -182,9 +182,8 @@ mod c_abi {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{child_test, is_test_child, rerun};
     use crate::schema::parse_schema;
-
-    const CHILD_ENV: &str = morloc_runtime_types::env::TEST_CHILD.name;
 
     // `[1, 2]` as a flat voidstar blob.
     fn two_ints() -> Vec<u8> {
@@ -193,18 +192,6 @@ mod tests {
         let mut flat = Vec::new();
         crate::voidstar::write_flat_to_writer(&mut flat, abs, &list).unwrap();
         flat
-    }
-
-    fn status_of_child(name: &str) -> i32 {
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([&format!("origin::tests::{name}"), "--exact", "--ignored", "--test-threads=1"])
-            .env(CHILD_ENV, module_path!())
-            .env(morloc_runtime_types::env::CODE_CHECKS.name, "1")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .unwrap();
-        status.code().unwrap_or(-1)
     }
 
     #[test]
@@ -220,13 +207,13 @@ mod tests {
 
     #[test]
     fn in_a_debug_build_a_wrong_length_in_a_pool_ends_the_pool() {
-        assert_eq!(status_of_child("child_pool_reads_a_wrong_length"), morloc_runtime_types::panic::PANIC_EXIT_STATUS);
+        assert_eq!(rerun(child_test!(child_pool_reads_a_wrong_length), &[(morloc_runtime_types::env::CODE_CHECKS.name, "1")]), morloc_runtime_types::panic::PANIC_EXIT_STATUS);
     }
 
     #[test]
     #[ignore]
     fn child_pool_reads_a_wrong_length() {
-        if std::env::var_os(CHILD_ENV).is_none() {
+        if !is_test_child() {
             return;
         }
         crate::panic_ffi::install(None);
@@ -240,13 +227,13 @@ mod tests {
 
     #[test]
     fn in_a_debug_build_a_wrong_length_outside_a_pool_is_an_internal_error() {
-        assert_eq!(status_of_child("child_nexus_reads_a_wrong_length"), 0);
+        assert_eq!(rerun(child_test!(child_nexus_reads_a_wrong_length), &[(morloc_runtime_types::env::CODE_CHECKS.name, "1")]), 0);
     }
 
     #[test]
     #[ignore]
     fn child_nexus_reads_a_wrong_length() {
-        if std::env::var_os(CHILD_ENV).is_none() {
+        if !is_test_child() {
             return;
         }
         let _g = crate::init_test_shm();
@@ -255,44 +242,22 @@ mod tests {
         unsafe { libc::_exit(if e.to_string().starts_with("internal error") { 0 } else { 1 }) };
     }
 
-    fn status_of_child_with(name: &str, env: &[(&str, &str)]) -> i32 {
-        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
-        cmd.args([&format!("origin::tests::{name}"), "--exact", "--ignored", "--test-threads=1"])
-            .env(CHILD_ENV, module_path!())
-            .env_remove(morloc_runtime_types::env::CODE_CHECKS.name)
-            .env_remove(morloc_runtime_types::env::UTF8_CHECK.name)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        for (k, v) in env {
-            cmd.env(k, v);
-        }
-        cmd.status().unwrap().code().unwrap_or(-1)
-    }
-
     fn mode(p: &std::path::Path, m: u32) {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
     }
 
-    fn test_root(tag: &str) -> std::path::PathBuf {
-        let root = std::env::temp_dir().join(format!("morloc-origin-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        root
-    }
-
     #[test]
     fn a_stage_file_is_the_programs_own_only_where_the_nexus_puts_it() {
-        let root = test_root("where");
-        let code = status_of_child_with("child_trusts_only_a_private_stage_file", &[(morloc_runtime_types::env::TMPDIR.name, root.to_str().unwrap())]);
-        let _ = std::fs::remove_dir_all(&root);
+        let root = crate::test_support::TempDir::new("origin_where");
+        let code = rerun(child_test!(child_trusts_only_a_private_stage_file), &[(morloc_runtime_types::env::TMPDIR.name, root.to_str().unwrap())]);
         assert_eq!(code, 0);
     }
 
     #[test]
     #[ignore]
     fn child_trusts_only_a_private_stage_file() {
-        if std::env::var_os(CHILD_ENV).is_none() {
+        if !is_test_child() {
             return;
         }
         let root = morloc_runtime_types::env::TMPDIR.get().unwrap();
@@ -341,19 +306,17 @@ mod tests {
 
     #[test]
     fn bytes_are_trusted_by_the_descriptor_they_were_read_from_never_by_their_name() {
-        let root = test_root("toctou");
-        let code = status_of_child_with(
-            "child_reads_bytes_by_their_descriptor",
+        let root = crate::test_support::TempDir::new("origin_toctou");
+        let code = rerun(child_test!(child_reads_bytes_by_their_descriptor),
             &[(morloc_runtime_types::env::TMPDIR.name, root.to_str().unwrap()), (morloc_runtime_types::env::UTF8_CHECK.name, "off")],
         );
-        let _ = std::fs::remove_dir_all(&root);
         assert_eq!(code, 0);
     }
 
     #[test]
     #[ignore]
     fn child_reads_bytes_by_their_descriptor() {
-        if std::env::var_os(CHILD_ENV).is_none() {
+        if !is_test_child() {
             return;
         }
         let _g = crate::init_test_shm();
@@ -401,16 +364,15 @@ mod tests {
 
     #[test]
     fn a_call_packet_read_from_a_file_passes_every_argument_as_outside_data() {
-        let root = test_root("call");
-        let code = status_of_child_with("child_reads_a_call_from_a_file_as_outside_data", &[(morloc_runtime_types::env::TMPDIR.name, root.to_str().unwrap())]);
-        let _ = std::fs::remove_dir_all(&root);
+        let root = crate::test_support::TempDir::new("origin_call");
+        let code = rerun(child_test!(child_reads_a_call_from_a_file_as_outside_data), &[(morloc_runtime_types::env::TMPDIR.name, root.to_str().unwrap())]);
         assert_eq!(code, 0);
     }
 
     #[test]
     #[ignore]
     fn child_reads_a_call_from_a_file_as_outside_data() {
-        if std::env::var_os(CHILD_ENV).is_none() {
+        if !is_test_child() {
             return;
         }
         let _g = crate::init_test_shm();

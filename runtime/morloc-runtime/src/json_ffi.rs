@@ -571,6 +571,7 @@ mod c_abi {
 
 #[cfg(test)]
 mod raw_write_tests {
+    use crate::test_support::{child_test, is_test_child, rerun};
     use morloc_runtime_types::packet as pk;
 
     fn subpacket(schema: &str, payload: &[u8], compression: u8) -> Vec<u8> {
@@ -768,23 +769,6 @@ mod raw_write_tests {
         }
     }
 
-    const CHILD_ENV: &str = morloc_runtime_types::env::TEST_CHILD.name;
-
-    fn status_of_child(name: &str, env: &[(&str, &str)]) -> i32 {
-        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
-        cmd.args([&format!("json_ffi::raw_write_tests::{name}"), "--exact", "--ignored", "--test-threads=1"])
-            .env(CHILD_ENV, module_path!())
-            .env_remove(morloc_runtime_types::env::UTF8_CHECK.name)
-            .env_remove(morloc_runtime_types::env::PROGRAM_UTF8_CHECK.name)
-            .env_remove(morloc_runtime_types::env::CODE_CHECKS.name)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        for (k, v) in env {
-            cmd.env(k, v);
-        }
-        cmd.status().unwrap().code().unwrap_or(-1)
-    }
-
     fn not_text() -> Vec<u8> {
         list_payload(&[b"ok\n", b"a\xffb\n", b"\xe2\x82"])
     }
@@ -799,10 +783,9 @@ mod raw_write_tests {
     // FMT-10, DIM-3
     #[test]
     fn a_debug_build_checks_the_text_of_its_own_raw_output_unless_the_check_is_off() {
-        assert_eq!(status_of_child("child_writes_a_str_that_is_not_text", &[(morloc_runtime_types::env::CODE_CHECKS.name, "1")]), 0);
+        assert_eq!(rerun(child_test!(child_writes_a_str_that_is_not_text), &[(morloc_runtime_types::env::CODE_CHECKS.name, "1")]), 0);
         assert_eq!(
-            status_of_child(
-                "child_writes_a_str_that_is_not_text",
+            rerun(child_test!(child_writes_a_str_that_is_not_text),
                 &[(morloc_runtime_types::env::CODE_CHECKS.name, "1"), (morloc_runtime_types::env::UTF8_CHECK.name, "off")]
             ),
             0
@@ -812,7 +795,7 @@ mod raw_write_tests {
     #[test]
     #[ignore]
     fn child_writes_a_str_that_is_not_text() {
-        if std::env::var_os(CHILD_ENV).is_none() {
+        if !is_test_child() {
             return;
         }
         let packet = subpacket("as", &not_text(), 0);
@@ -845,10 +828,9 @@ mod raw_write_tests {
     // FMT-10, DIM-3
     #[test]
     fn a_debug_build_checks_the_text_of_its_own_stdout_unless_the_check_is_off() {
-        assert_eq!(status_of_child("child_materializes_a_str_that_is_not_text", &[(morloc_runtime_types::env::CODE_CHECKS.name, "1")]), 0);
+        assert_eq!(rerun(child_test!(child_materializes_a_str_that_is_not_text), &[(morloc_runtime_types::env::CODE_CHECKS.name, "1")]), 0);
         assert_eq!(
-            status_of_child(
-                "child_materializes_a_str_that_is_not_text",
+            rerun(child_test!(child_materializes_a_str_that_is_not_text),
                 &[(morloc_runtime_types::env::CODE_CHECKS.name, "1"), (morloc_runtime_types::env::UTF8_CHECK.name, "off")]
             ),
             0
@@ -858,7 +840,7 @@ mod raw_write_tests {
     #[test]
     #[ignore]
     fn child_materializes_a_str_that_is_not_text() {
-        if std::env::var_os(CHILD_ENV).is_none() {
+        if !is_test_child() {
             return;
         }
         let _g = crate::init_test_shm();

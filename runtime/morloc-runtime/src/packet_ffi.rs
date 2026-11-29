@@ -2409,7 +2409,7 @@ mod donation_tests {
     #[test]
     fn a_donated_reference_leaves_the_senders_count_and_joins_the_receivers() {
         let _shm = crate::own_test_registry();
-        assert!(crate::fork_policy::exits_cleanly_in_a_forked_child(|| {
+        assert!(crate::test_support::exits_cleanly_in_a_forked_child(|| {
             let abs = crate::shm::shmalloc(64).expect("allocate");
             let rel = crate::shm::abs2rel(abs).expect("relptr");
             let schema = crate::schema::Schema::primitive(crate::schema::SerialType::Uint8);
@@ -2433,7 +2433,7 @@ mod donation_tests {
     #[test]
     fn a_revoked_donation_returns_to_the_senders_count() {
         let _shm = crate::own_test_registry();
-        assert!(crate::fork_policy::exits_cleanly_in_a_forked_child(|| {
+        assert!(crate::test_support::exits_cleanly_in_a_forked_child(|| {
             let abs = crate::shm::shmalloc(64).expect("allocate");
             let rel = crate::shm::abs2rel(abs).expect("relptr");
             let schema = crate::schema::Schema::primitive(crate::schema::SerialType::Uint8);
@@ -2796,9 +2796,7 @@ mod c_abi {
 mod packet_file_tests {
     #[test]
     fn a_file_packet_never_writes_through_a_planted_name() {
-        let dir = std::env::temp_dir().join(format!("mlc-pkt-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_support::TempDir::new("mlc_pkt");
         let victim = dir.join("victim");
         std::fs::write(&victim, b"untouched").unwrap();
         std::os::unix::fs::symlink(&victim, dir.join("morloc-pkt-7-0.bin")).unwrap();
@@ -2807,7 +2805,6 @@ mod packet_file_tests {
         assert_eq!(path, dir.join("morloc-pkt-7-1.bin"));
         assert_eq!(std::fs::read(&victim).unwrap(), b"untouched");
         assert_eq!(std::fs::read(&path).unwrap(), b"packet");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -131,8 +131,7 @@ fn word(k: usize, len: usize) -> String {
 fn layout_bench() {
     let _shm = crate::own_test_registry();
     let s = scale();
-    let dir = std::env::temp_dir().join(format!("morloc_layout_bench_{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_support::TempDir::new("layout_bench");
 
     // Flat element types: the whole sub-packet should move as one memcpy.
     if selected("flat-bool") {
@@ -204,5 +203,4 @@ fn layout_bench() {
         }
     }
 
-    let _ = std::fs::remove_dir_all(&dir);
 }

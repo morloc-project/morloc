@@ -949,25 +949,6 @@ mod tests {
         assert!(log.iter().filter(|(t, w)| *t == caller && *w == "end").count() == 0, "the hook ran on the caller");
     }
 
-    fn wait_child(pid: libc::pid_t) -> i32 {
-        let until = Instant::now() + Duration::from_secs(20);
-        loop {
-            let mut status = 0;
-            let r = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
-            if r == pid {
-                return status;
-            }
-            if Instant::now() > until {
-                unsafe {
-                    libc::kill(pid, libc::SIGKILL);
-                    libc::waitpid(pid, &mut status, 0);
-                }
-                panic!("the forked child hung");
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-
     #[test]
     fn a_forked_child_gets_a_fresh_pool() {
         let _one = serial();
@@ -989,10 +970,10 @@ mod tests {
             let ok = rc == 0 && c.ran.iter().all(|r| r.load(Ordering::SeqCst) == 1);
             unsafe { libc::_exit(if ok { 0 } else { 3 }) };
         }
-        let status = wait_child(pid);
+        let status = crate::test_support::wait_status(pid);
         go_tx.send(()).unwrap();
         holder.join().unwrap();
-        assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0, "child status {status}");
+        assert_eq!(status, 0, "child status");
     }
 
     static CHILD: AtomicI64 = AtomicI64::new(0);
@@ -1028,8 +1009,8 @@ mod tests {
         assert!(c.ran.iter().all(|r| r.load(Ordering::SeqCst) == 1));
         let pid = CHILD.swap(0, Ordering::SeqCst) as libc::pid_t;
         assert!(pid > 0, "no span ran on a helper");
-        let status = wait_child(pid);
-        assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 1, "child status {status}");
+        let status = crate::test_support::wait_status(pid);
+        assert_eq!(status, 1, "child status");
     }
 
     #[test]
@@ -1175,8 +1156,8 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
             unsafe { libc::exit(if rc == 0 { 0 } else { 3 }) };
         }
-        let status = wait_child(pid);
-        assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0, "child status {status}");
+        let status = crate::test_support::wait_status(pid);
+        assert_eq!(status, 0, "child status");
     }
 
     #[test]
@@ -1375,8 +1356,8 @@ mod tests {
             let ok = rc == 0 && !p.waited_out.load(Ordering::SeqCst) && first.join().unwrap() == 0;
             unsafe { libc::_exit(if ok { 0 } else { 3 }) };
         }
-        let status = wait_child(pid);
-        assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0, "child status {status}");
+        let status = crate::test_support::wait_status(pid);
+        assert_eq!(status, 0, "child status");
     }
 
     #[test]

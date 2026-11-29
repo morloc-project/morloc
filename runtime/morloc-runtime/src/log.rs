@@ -266,7 +266,7 @@ mod fork_tests {
     #[test]
     fn a_forked_child_logs_its_own_pid() {
         let _ = super::pool_pid();
-        let ok = crate::fork_policy::exits_cleanly_in_a_forked_child(|| super::pool_pid() == unsafe { libc::getpid() });
+        let ok = crate::test_support::exits_cleanly_in_a_forked_child(|| super::pool_pid() == unsafe { libc::getpid() });
         assert!(ok, "a forked child logged its parent's pid");
     }
 }

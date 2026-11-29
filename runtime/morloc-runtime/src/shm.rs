@@ -2925,7 +2925,7 @@ pub(crate) mod tests {
         const BIG: usize = 48 << 20;
         let primary = super::published_header(super::PRIMARY_VOLUME).unwrap();
         let count = || unsafe { (*primary).next_index.load(std::sync::atomic::Ordering::Acquire) };
-        assert!(crate::fork_policy::exits_cleanly_in_a_forked_child(|| {
+        assert!(crate::test_support::exits_cleanly_in_a_forked_child(|| {
             let p = super::shmalloc(BIG).unwrap();
             super::shfree(p).is_ok()
         }));
@@ -3047,7 +3047,7 @@ pub(crate) mod tests {
     #[test]
     fn a_process_counts_the_references_it_holds() {
         let _shm = crate::own_test_registry();
-        assert!(crate::fork_policy::exits_cleanly_in_a_forked_child(|| {
+        assert!(crate::test_support::exits_cleanly_in_a_forked_child(|| {
             let start = super::held_references() == 0;
             let p = super::shmalloc(32).unwrap();
             let one = super::held_references() == 1;
@@ -3078,12 +3078,10 @@ pub(crate) mod tests {
                 assert!(pid >= 0);
                 if pid == 0 {
                     let stamp = k as u8 + 1;
-                    let mut rng: u64 = 0x9E37_79B9_7F4A_7C15 ^ (k as u64 + 1);
+                    let mut gen = crate::test_support::Rng(0x9E37_79B9_7F4A_7C15 ^ (k as u64 + 1));
                     let mut held: Vec<(AbsPtr, usize)> = Vec::new();
                     for _ in 0..ROUNDS {
-                        rng ^= rng << 13;
-                        rng ^= rng >> 7;
-                        rng ^= rng << 17;
+                        let rng = gen.next();
                         if held.len() == HELD || (rng & 1 == 1 && !held.is_empty()) {
                             let (p, n) = held.swap_remove((rng as usize >> 1) % held.len());
                             if std::slice::from_raw_parts(p, n).iter().any(|&b| b != stamp) {
@@ -3138,12 +3136,10 @@ pub(crate) mod tests {
             .map(|k| {
                 std::thread::spawn(move || {
                     let stamp = k as u8 + 1;
-                    let mut rng: u64 = 0x9E37_79B9_7F4A_7C15 ^ (k as u64 + 1);
+                    let mut gen = crate::test_support::Rng(0x9E37_79B9_7F4A_7C15 ^ (k as u64 + 1));
                     let mut held: Vec<(usize, usize)> = Vec::new();
                     for _ in 0..ROUNDS {
-                        rng ^= rng << 13;
-                        rng ^= rng >> 7;
-                        rng ^= rng << 17;
+                        let rng = gen.next();
                         if held.len() == HELD || (rng & 1 == 1 && !held.is_empty()) {
                             let (p, n) = held.swap_remove((rng as usize >> 1) % held.len());
                             let p = p as AbsPtr;
@@ -3382,7 +3378,7 @@ pub(crate) mod tests {
     #[test]
     fn retiring_at_exit_leaves_memory_readable_to_threads_still_running() {
         let _shm = crate::own_test_registry();
-        assert!(crate::fork_policy::exits_cleanly_in_a_forked_child(|| {
+        assert!(crate::test_support::exits_cleanly_in_a_forked_child(|| {
             let Ok(p) = shmalloc(64) else { return false };
             unsafe { *(p as *mut u64) = 0x5eed };
             if shretire().is_err() {
@@ -3395,7 +3391,7 @@ pub(crate) mod tests {
     #[test]
     fn no_segment_is_made_once_teardown_begins() {
         let _shm = crate::own_test_registry();
-        assert!(crate::fork_policy::exits_cleanly_in_a_forked_child(|| {
+        assert!(crate::test_support::exits_cleanly_in_a_forked_child(|| {
             morloc_refuse_new_segments();
             create_segment("/mlc-refused-segment-test", 1 << 16).is_err()
         }));
@@ -4101,9 +4097,9 @@ pub(crate) mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_descendant_with_its_ancestors_pid_does_not_own_the_program() {
-        let ran = crate::fork_policy::as_pid_one(|| {
+        let ran = crate::test_support::as_pid_one(|| {
             claim_program();
-            crate::fork_policy::in_a_descendant_with_the_same_pid(|| !owns_program()) && owns_program()
+            crate::test_support::in_a_descendant_with_the_same_pid(|| !owns_program()) && owns_program()
         });
         assert_ne!(ran, Some(false), "a descendant sharing its ancestor's pid owned the program");
     }
@@ -4120,8 +4116,7 @@ mod c_abi {
 #[cfg(test)]
 mod out_of_shared_memory_tests {
     use super::*;
-
-    const CHILD_ENV: &str = morloc_runtime_types::env::TEST_CHILD.name;
+    use crate::test_support::{child_test, is_test_child, rerun};
 
     #[test]
     fn outside_a_pool_running_out_is_an_ordinary_error() {
@@ -4132,49 +4127,24 @@ mod out_of_shared_memory_tests {
 
     #[test]
     fn a_pool_that_runs_out_of_shared_memory_exits_with_its_own_status() {
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["shm::out_of_shared_memory_tests::child_pool_runs_out", "--exact", "--ignored", "--test-threads=1"])
-            .env(CHILD_ENV, module_path!())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .unwrap();
-        assert_eq!(status.code(), Some(morloc_runtime_types::EXIT_SHARED_MEMORY_LOST));
+        assert_eq!(rerun(child_test!(child_pool_runs_out), &[]), morloc_runtime_types::EXIT_SHARED_MEMORY_LOST);
     }
 
     #[test]
     fn a_pool_failure_that_is_not_lack_of_space_is_an_ordinary_error() {
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["shm::out_of_shared_memory_tests::child_pool_fails_otherwise", "--exact", "--ignored", "--test-threads=1"])
-            .env(CHILD_ENV, module_path!())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .unwrap();
-        assert_eq!(status.code(), Some(3));
+        assert_eq!(rerun(child_test!(child_pool_fails_otherwise), &[]), 3);
     }
 
     #[test]
     #[ignore]
     fn child_pool_fails_otherwise() {
-        if std::env::var_os(CHILD_ENV).is_none() {
+        if !is_test_child() {
             return;
         }
         let socket = std::ffi::CString::new("/tmp/morloc-shm17-test.sock").unwrap();
         unsafe { crate::ipc_ffi::mlc_set_self_socket(socket.as_ptr()) };
         let _ = out_of_shared_memory(64, MorlocError::Shm("too many open files".into()));
         unsafe { libc::_exit(3) };
-    }
-
-    fn status_of(child: &str) -> Option<i32> {
-        std::process::Command::new(std::env::current_exe().unwrap())
-            .args([&format!("shm::out_of_shared_memory_tests::{child}"), "--exact", "--ignored", "--test-threads=1"])
-            .env(CHILD_ENV, module_path!())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .unwrap()
-            .code()
     }
 
     fn resolve_in_pool(idx: usize, made: u32) {
@@ -4191,44 +4161,44 @@ mod out_of_shared_memory_tests {
 
     #[test]
     fn a_defect_reading_a_made_volume_that_cannot_be_mapped_ends_every_pool() {
-        assert_eq!(status_of("child_reads_an_unmappable_volume"), Some(morloc_runtime_types::EXIT_SHARED_MEMORY_LOST));
+        assert_eq!(rerun(child_test!(child_reads_an_unmappable_volume), &[]), morloc_runtime_types::EXIT_SHARED_MEMORY_LOST);
     }
 
     #[test]
     #[ignore]
     fn child_reads_an_unmappable_volume() {
-        if std::env::var_os(CHILD_ENV).is_some() {
+        if is_test_child() {
             resolve_in_pool(7, 8);
         }
     }
 
     #[test]
     fn a_reference_past_every_volume_made_is_not_lost_shared_memory() {
-        assert_eq!(status_of("child_reads_past_every_volume"), Some(3));
+        assert_eq!(rerun(child_test!(child_reads_past_every_volume), &[]), 3);
     }
 
     #[test]
     #[ignore]
     fn child_reads_past_every_volume() {
-        if std::env::var_os(CHILD_ENV).is_some() {
+        if is_test_child() {
             resolve_in_pool(7, 2);
         }
     }
 
     #[test]
     fn a_failed_release_never_ends_the_pool() {
-        assert_eq!(status_of("child_releases_into_an_unmappable_volume"), Some(3));
+        assert_eq!(rerun(child_test!(child_releases_into_an_unmappable_volume), &[]), 3);
     }
 
     #[test]
     fn a_free_of_a_block_already_free_ends_the_process() {
-        assert_eq!(status_of("child_frees_a_block_twice"), Some(morloc_runtime_types::EXIT_SHARED_MEMORY_LOST));
+        assert_eq!(rerun(child_test!(child_frees_a_block_twice), &[]), morloc_runtime_types::EXIT_SHARED_MEMORY_LOST);
     }
 
     #[test]
     #[ignore]
     fn child_frees_a_block_twice() {
-        if std::env::var_os(CHILD_ENV).is_none() {
+        if !is_test_child() {
             return;
         }
         let _shm = crate::init_test_shm();
@@ -4241,7 +4211,7 @@ mod out_of_shared_memory_tests {
     #[test]
     #[ignore]
     fn child_releases_into_an_unmappable_volume() {
-        if std::env::var_os(CHILD_ENV).is_some() {
+        if is_test_child() {
             let _shm = crate::init_test_shm();
             let socket = std::ffi::CString::new("/tmp/morloc-shm17-test.sock").unwrap();
             unsafe { crate::ipc_ffi::mlc_set_self_socket(socket.as_ptr()) };
@@ -4257,7 +4227,7 @@ mod out_of_shared_memory_tests {
     #[test]
     #[ignore]
     fn child_pool_runs_out() {
-        if std::env::var_os(CHILD_ENV).is_none() {
+        if !is_test_child() {
             return;
         }
         let socket = std::ffi::CString::new("/tmp/morloc-shm17-test.sock").unwrap();

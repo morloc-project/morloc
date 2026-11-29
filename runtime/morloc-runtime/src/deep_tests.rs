@@ -188,18 +188,8 @@ pub fn count_ll(root: AbsPtr, schema: &Schema) -> usize {
 
 use crate::schema::SerialType;
 
-/// A small deterministic generator of JSON values for a schema.
-pub struct Gen(pub u64);
-impl Gen {
-    pub fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
-    }
-    pub fn below(&mut self, n: u64) -> u64 {
-        self.next() % n
-    }
+impl crate::test_support::Rng {
+    /// A JSON value of schema `s`, whose recursive references name `root`.
     pub fn value(&mut self, s: &Schema, root: &Schema, depth: usize) -> String {
         match s.serial_type {
             SerialType::Nil => "null".into(),
@@ -480,7 +470,7 @@ mod tests {
     fn flat_writer_matches_flatten_on_random_values() {
         let _shm = crate::own_test_registry();
         let _built = FreeBuilt;
-        let mut g = Gen(0x2545f4914f6cdd1d);
+        let mut g = crate::test_support::Rng(0x2545f4914f6cdd1d);
         for schema_str in SHAPES {
             let schema = parse_schema(schema_str).unwrap();
             for _ in 0..40 {

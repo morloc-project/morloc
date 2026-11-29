@@ -31,12 +31,10 @@ const OPS_PER_THREAD: usize = 200_000;
 const HELD: usize = 16;
 
 fn churn(seed: u64) {
-    let mut rng = seed | 1;
+    let mut gen = crate::test_support::Rng(seed | 1);
     let mut held: Vec<AbsPtr> = Vec::with_capacity(HELD);
     for _ in 0..OPS_PER_THREAD {
-        rng ^= rng << 13;
-        rng ^= rng >> 7;
-        rng ^= rng << 17;
+        let rng = gen.next();
         if held.len() == HELD {
             let p = held.swap_remove((rng as usize >> 3) % HELD);
             shm::shfree(p).unwrap();

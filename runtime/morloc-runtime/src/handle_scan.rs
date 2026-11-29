@@ -681,8 +681,7 @@ mod tests {
     #[test]
     fn a_reference_packets_handle_is_rewritten_to_its_path() {
         let _shm = crate::own_test_registry();
-        let dir = std::env::temp_dir().join(format!("morloc_rewrite_test_{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
+        let dir = crate::test_support::TempDir::new("rewrite_test");
         let path = dir.join("values.idx");
         let elem = morloc_runtime_types::schema::schema_to_string(&parse_schema("aj").unwrap());
         let out = crate::stream::open_ostream_with_schema(path.to_str().unwrap(), &elem).unwrap();
@@ -705,7 +704,6 @@ mod tests {
         crate::shm::shfree(block).unwrap();
         let expected = crate::stream::handle_path(handle).unwrap();
         crate::stream::close_handle(handle).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
         let out = got.expect("no reference packet was built").expect("rewrite failed");
         let hdr = morloc_runtime_types::packet::PacketHeader::from_bytes(&out[..32].try_into().unwrap()).unwrap();
         let (source, generation) = unsafe { (hdr.command.data.source, hdr.command.data.generation) };

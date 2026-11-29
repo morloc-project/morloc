@@ -7,27 +7,8 @@ use crate::json::read_json_with_schema;
 use crate::shm;
 use crate::shm_types::{AbsPtr, Array};
 use crate::stream::{close_handle, open_ostream_with_schema, write_subpacket};
+use crate::test_support::{child_test, is_test_child, rerun};
 use morloc_runtime_types::schema::parse_schema;
-
-const CHILD_ENV: &str = morloc_runtime_types::env::TEST_CHILD.name;
-
-fn buffer_bytes(n: usize) -> impl Drop {
-    struct Restore;
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            crate::stream::set_test_write_buffer_bytes(None);
-        }
-    }
-    crate::stream::set_test_write_buffer_bytes(Some(n));
-    Restore
-}
-
-fn temp_dir(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("morloc_leaf_{tag}_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
 
 /// Write the list `value` of leaves as a binding does: one
 /// `write_place_bytes` per element, from the element's own bytes; under
@@ -195,8 +176,8 @@ fn leaf_batches(schema: &str, long: usize) -> Vec<String> {
 /// also when every placement that seals is first refused as one that would
 /// block (SLOT-36, SLOT-37).
 fn leaf_identity(tag: &str) -> Vec<String> {
-    let _restore = buffer_bytes(4096);
-    let dir = temp_dir(tag);
+    let _restore = crate::test_support::WRITE_BUFFER_BYTES.set(4096);
+    let dir = crate::test_support::TempDir::new(&format!("leaf_{tag}"));
     let mut failures = Vec::new();
     for schema in ["as", "aau1", "aai1", "aai2", "aai4", "aai8", "aau2", "aau4", "aau8", "aaf4", "aaf8", "aa:5f8"] {
         let list = parse_schema(schema).unwrap();
@@ -235,7 +216,6 @@ fn leaf_identity(tag: &str) -> Vec<String> {
             }
         }
     }
-    let _ = std::fs::remove_dir_all(&dir);
     failures
 }
 
@@ -247,29 +227,16 @@ fn a_leaf_batch_writes_the_bytes_the_copy_path_writes() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-fn status_of_child(name: &str) -> i32 {
-    std::process::Command::new(std::env::current_exe().unwrap())
-        .args([&format!("leaf_props::{name}"), "--exact", "--ignored", "--test-threads=1", "--nocapture"])
-        .env(CHILD_ENV, module_path!())
-        .env_remove(morloc_runtime_types::env::UTF8_CHECK.name)
-        .env_remove(morloc_runtime_types::env::PROGRAM_UTF8_CHECK.name)
-        .env_remove(morloc_runtime_types::env::CODE_CHECKS.name)
-        .status()
-        .unwrap()
-        .code()
-        .unwrap_or(-1)
-}
-
 // SLOT-36, SLOT-32
 #[test]
 fn leaf_rooms_on_poisoned_spares_write_the_bytes_the_copy_path_writes() {
-    assert_eq!(status_of_child("child_leaf_identity_on_poisoned_spares"), 0);
+    assert_eq!(rerun(child_test!(child_leaf_identity_on_poisoned_spares), &[]), 0);
 }
 
 #[test]
 #[ignore]
 fn child_leaf_identity_on_poisoned_spares() {
-    if std::env::var_os(CHILD_ENV).is_none() {
+    if !is_test_child() {
         return;
     }
     let _shm = crate::own_test_registry();
@@ -353,8 +320,8 @@ fn piece_batches(leaf: &str, long: usize) -> Vec<String> {
 /// and empty lists included, also when every placement that seals is first
 /// refused as one that would block (SLOT-36, SLOT-37).
 fn pieces_identity(tag: &str) -> Vec<String> {
-    let _restore = buffer_bytes(4096);
-    let dir = temp_dir(tag);
+    let _restore = crate::test_support::WRITE_BUFFER_BYTES.set(4096);
+    let dir = crate::test_support::TempDir::new(&format!("leaf_{tag}"));
     let mut failures = Vec::new();
     for leaf in ["s", "au1", "ai1", "ai2", "ai4", "ai8", "au8", "af4", "af8"] {
         let schema = format!("aa{leaf}");
@@ -394,7 +361,6 @@ fn pieces_identity(tag: &str) -> Vec<String> {
             }
         }
     }
-    let _ = std::fs::remove_dir_all(&dir);
     failures
 }
 
@@ -409,13 +375,13 @@ fn a_list_of_leaves_batch_writes_the_bytes_the_copy_path_writes() {
 // SLOT-36, SLOT-32
 #[test]
 fn list_of_leaves_rooms_on_poisoned_spares_write_the_bytes_the_copy_path_writes() {
-    assert_eq!(status_of_child("child_pieces_identity_on_poisoned_spares"), 0);
+    assert_eq!(rerun(child_test!(child_pieces_identity_on_poisoned_spares), &[]), 0);
 }
 
 #[test]
 #[ignore]
 fn child_pieces_identity_on_poisoned_spares() {
-    if std::env::var_os(CHILD_ENV).is_none() {
+    if !is_test_child() {
         return;
     }
     let _shm = crate::own_test_registry();
@@ -433,7 +399,7 @@ fn child_pieces_identity_on_poisoned_spares() {
 #[test]
 fn a_list_of_leaves_with_a_leaf_that_is_not_text_aborts_its_batch() {
     let _shm = crate::own_test_registry();
-    let dir = temp_dir("pieces_not_text");
+    let dir = crate::test_support::TempDir::new("leaf_pieces_not_text");
     let strs = parse_schema("aas").unwrap();
     let bytes = parse_schema("aaau1").unwrap();
     // The leaf made bad, its byte made 0xFF, and the level.
@@ -469,7 +435,6 @@ fn a_list_of_leaves_with_a_leaf_that_is_not_text_aborts_its_batch() {
         let _ = shm::shfree(got);
         assert_eq!(json, "[[\"one\",\"\"],[],[\"three\"]]", "{k}");
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // SLOT-36: a list-of-leaves write refuses what is not one, or not its
@@ -478,7 +443,7 @@ fn a_list_of_leaves_with_a_leaf_that_is_not_text_aborts_its_batch() {
 fn a_list_of_leaves_write_refuses_what_is_not_one() {
     use crate::stream::{write_begin, write_place_pieces};
     let _shm = crate::own_test_registry();
-    let dir = temp_dir("pieces_refusals");
+    let dir = crate::test_support::TempDir::new("leaf_pieces_refusals");
     let level = crate::compression::CompressionLevel::NONE;
     let abcd = b"abcd".as_ptr();
     let cases: [(&str, u32, &[(*const u8, usize)], &str); 7] = [
@@ -500,26 +465,25 @@ fn a_list_of_leaves_write_refuses_what_is_not_one() {
         assert!(!crate::stream::write_open(), "{schema}: the batch stayed open");
         close_handle(h).unwrap();
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // SLOT-36, SLOT-32: no byte of an earlier stream on the slot reaches a
 // later stream's file.
 #[test]
 fn a_later_stream_on_a_slot_holds_no_byte_of_an_earlier_one() {
-    assert_eq!(status_of_child("child_later_stream_holds_no_earlier_byte"), 0);
+    assert_eq!(rerun(child_test!(child_later_stream_holds_no_earlier_byte), &[]), 0);
 }
 
 #[test]
 #[ignore]
 fn child_later_stream_holds_no_earlier_byte() {
-    if std::env::var_os(CHILD_ENV).is_none() {
+    if !is_test_child() {
         return;
     }
     let _shm = crate::own_test_registry();
     crate::shm::set_poison_on_free(true);
-    let _restore = buffer_bytes(4096);
-    let dir = temp_dir("sentinel");
+    let _restore = crate::test_support::WRITE_BUFFER_BYTES.set(4096);
+    let dir = crate::test_support::TempDir::new("leaf_sentinel");
     let level = crate::compression::CompressionLevel::NONE;
     let mut failures: Vec<String> = Vec::new();
 
@@ -573,7 +537,6 @@ fn child_later_stream_holds_no_earlier_byte() {
             }
         }
     }
-    let _ = std::fs::remove_dir_all(&dir);
     for f in &failures {
         eprintln!("{f}");
     }
@@ -585,7 +548,7 @@ fn child_later_stream_holds_no_earlier_byte() {
 #[test]
 fn a_leaf_str_that_is_not_text_aborts_its_batch() {
     let _shm = crate::own_test_registry();
-    let dir = temp_dir("not_text");
+    let dir = crate::test_support::TempDir::new("leaf_not_text");
     let path = dir.join("s.stream");
     let level = crate::compression::CompressionLevel::NONE;
     let h = open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
@@ -618,7 +581,6 @@ fn a_leaf_str_that_is_not_text_aborts_its_batch() {
     let json = crate::json::voidstar_to_json_string(got, &strs).unwrap();
     let _ = shm::shfree(got);
     assert_eq!(json, "[\"one\",\"three\"]");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // SLOT-36: refusals name the schema and abort the batch.
@@ -626,7 +588,7 @@ fn a_leaf_str_that_is_not_text_aborts_its_batch() {
 fn a_leaf_write_refuses_what_is_not_a_leaf_or_not_its_flags() {
     use crate::stream::{write_begin, write_place_bytes};
     let _shm = crate::own_test_registry();
-    let dir = temp_dir("refusals");
+    let dir = crate::test_support::TempDir::new("leaf_refusals");
     let level = crate::compression::CompressionLevel::NONE;
     let cases: [(&str, u32, bool, &str); 6] = [
         ("at2si4", 0, false, "not a leaf"),
@@ -647,5 +609,4 @@ fn a_leaf_write_refuses_what_is_not_a_leaf_or_not_its_flags() {
         assert!(!crate::stream::write_open(), "{schema}: the batch stayed open");
         close_handle(h).unwrap();
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }

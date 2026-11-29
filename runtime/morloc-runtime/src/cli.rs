@@ -4031,7 +4031,7 @@ mod tests {
         std::fs::write(&path, b"x").unwrap();
         let p = path.to_string_lossy().into_owned();
         SPOOLED.lock().unwrap_or_else(|_| morloc_runtime_types::panic::poisoned_lock()).push(p.clone());
-        let ok = crate::fork_policy::exits_cleanly_in_a_forked_child(|| {
+        let ok = crate::test_support::exits_cleanly_in_a_forked_child(|| {
             remove_spooled_inputs();
             true
         });

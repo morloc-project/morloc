@@ -1976,7 +1976,7 @@ mod dispatch_fork_tests {
     // the nexus's lifeline, without a thread of its own blocked on it.
     #[test]
     fn an_accept_wait_reports_a_watched_descriptor_that_ended() {
-        let (server, _path, dir) = listening_socket();
+        let (server, _path, _dir) = listening_socket();
         // A shutdown reaches the other end even when concurrent tests' forked
         // children hold copies of this descriptor; a close would not.
         let mut p = [0 as libc::c_int; 2];
@@ -1995,16 +1995,13 @@ mod dispatch_fork_tests {
             libc::close(p[1]);
             libc::close(server);
         }
-        let _ = std::fs::remove_dir_all(&dir);
         assert!(matches!(quiet, Accepted::Nothing), "a live descriptor was reported");
         assert!(matches!(ended, Accepted::Watched(0)), "the ended descriptor was not reported");
     }
 
-    fn listening_socket() -> (i32, std::ffi::CString, std::path::PathBuf) {
-        let dir = std::env::temp_dir().join(format!("mlc-peer-{}-{:?}", std::process::id(), std::thread::current().id()));
-        let _ = std::fs::create_dir_all(&dir);
+    fn listening_socket() -> (i32, std::ffi::CString, crate::test_support::TempDir) {
+        let dir = crate::test_support::TempDir::new("mlc_peer");
         let path = dir.join("s");
-        let _ = std::fs::remove_file(&path);
         let c = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
         let fd = unsafe { morloc_runtime_types::fd::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
         let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
@@ -2046,7 +2043,7 @@ mod dispatch_fork_tests {
 
     #[test]
     fn a_reply_to_a_stopped_reader_waits_until_it_resumes() {
-        let (listener, path, dir) = listening_socket();
+        let (listener, path, _dir) = listening_socket();
         let client = unsafe { morloc_runtime_types::fd::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
         let want = big_buffer().len();
         let child = unsafe {
@@ -2082,7 +2079,6 @@ mod dispatch_fork_tests {
         resumer.join().unwrap();
         assert_eq!(unsafe { libc::waitpid(child, &mut status, 0) }, child);
         unsafe { libc::close(listener) };
-        let _ = std::fs::remove_dir_all(dir);
         assert!(sent, "a stopped reader is alive, so the send waits for it");
         assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0, "the reader got every byte: {status}");
     }
@@ -2113,7 +2109,7 @@ mod dispatch_fork_tests {
 
     #[test]
     fn a_reply_to_a_reader_that_died_ends_though_its_fd_lives_on() {
-        let (listener, path, dir) = listening_socket();
+        let (listener, path, _dir) = listening_socket();
         let client = unsafe { morloc_runtime_types::fd::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
         let hold = hold_pipe();
         let child = unsafe { connecting_child(&path, client, move |_| leave_a_holder(&hold)) };
@@ -2136,14 +2132,13 @@ mod dispatch_fork_tests {
             libc::close(conn);
             libc::close(listener);
         }
-        let _ = std::fs::remove_dir_all(dir);
         assert!(!sent, "the reader is gone");
         assert!(took < std::time::Duration::from_secs(5), "noticed within the liveness check: {took:?}");
     }
 
     #[test]
     fn a_request_whose_header_arrives_in_pieces_is_read_whole() {
-        let (listener, path, dir) = listening_socket();
+        let (listener, path, _dir) = listening_socket();
         let client = unsafe { morloc_runtime_types::fd::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
         let mut packet = crate::packet::PacketHeader::ping().to_bytes().to_vec();
         let payload = b"0123456789abcdef";
@@ -2170,7 +2165,6 @@ mod dispatch_fork_tests {
             libc::close(conn);
             libc::close(listener);
         }
-        let _ = std::fs::remove_dir_all(dir);
         assert!(err.is_null(), "{}", unsafe { CStr::from_ptr(err) }.to_string_lossy());
         let size = unsafe { crate::packet_ffi::morloc_packet_size(got, &mut err) };
         let bytes = unsafe { std::slice::from_raw_parts(got, size) }.to_vec();
@@ -2180,9 +2174,7 @@ mod dispatch_fork_tests {
 
     #[test]
     fn a_caller_whose_callee_died_stops_waiting_though_the_fd_lives_on() {
-        let dir = std::env::temp_dir().join(format!("mlc-reply-gone-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_support::TempDir::new("mlc_reply_gone");
         let path = dir.join("pipe");
         let cpath = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
         // The callee makes its own listener: a caller names its callee by the
@@ -2236,7 +2228,6 @@ mod dispatch_fork_tests {
         let took = started.elapsed();
         reaper.join().unwrap();
         unsafe { libc::close(hold[1]) };
-        let _ = std::fs::remove_dir_all(&dir);
         assert!(!reply.is_null() && unsafe { (*(reply as *const crate::packet::PacketHeader)).is_peer_died() }, "the death was not reported");
         unsafe { libc::free(reply as *mut c_void) };
         assert!(took < std::time::Duration::from_secs(5), "the dead callee was noticed: {took:?}");
@@ -2244,7 +2235,7 @@ mod dispatch_fork_tests {
 
     #[test]
     fn a_stopped_sender_keeps_its_request() {
-        let (listener, path, dir) = listening_socket();
+        let (listener, path, _dir) = listening_socket();
         let ping = crate::packet::PacketHeader::ping().to_bytes();
         let client = unsafe { morloc_runtime_types::fd::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
         let child = unsafe {
@@ -2272,12 +2263,11 @@ mod dispatch_fork_tests {
             libc::close(conn);
             libc::close(listener);
         }
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn a_sender_counts_as_alive_until_it_exits_in_either_identity() {
-        let (listener, path, dir) = listening_socket();
+        let (listener, path, _dir) = listening_socket();
         let client = unsafe { morloc_runtime_types::fd::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
         let child = unsafe {
             connecting_child(&path, client, |_| {
@@ -2312,12 +2302,11 @@ mod dispatch_fork_tests {
             libc::close(conn);
             libc::close(listener);
         }
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn a_request_whose_sender_is_gone_ends_though_its_fd_lives_on() {
-        let (listener, path, dir) = listening_socket();
+        let (listener, path, _dir) = listening_socket();
         let client = unsafe { morloc_runtime_types::fd::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
         let child = unsafe { connecting_child(&path, client, |_| {}) };
         let mut status = 0;
@@ -2342,7 +2331,6 @@ mod dispatch_fork_tests {
             libc::close(conn);
             libc::close(listener);
         }
-        let _ = std::fs::remove_dir_all(dir);
         assert!(request.is_null());
         assert!(!err.is_null());
         unsafe { libc::free(err as *mut c_void) };
@@ -2956,9 +2944,7 @@ mod endpoint_tests {
 
     #[test]
     fn a_pool_removes_only_the_socket_file_it_bound() {
-        let dir = std::env::temp_dir().join(format!("mlc-endpoint-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_support::TempDir::new("mlc_endpoint");
         let path = dir.join("pipe");
         let c = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
 
@@ -2980,7 +2966,6 @@ mod endpoint_tests {
             unsafe { libc::close(hold) };
         }
         drop(theirs);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

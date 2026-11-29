@@ -286,6 +286,15 @@ here touch locks and ownership: model first.
   generations. A stale handle whose slot now holds another process's
   @stdout gets the stdio-owner error; a stale or garbage handle closed in
   a transaction is accepted and fails later, or never.
+- **A dead opener's reading slot is never released.** [reproduced
+  2026-11-28; needs a ruling] An IFile or IStream slot whose opener died
+  without closing stays OPEN_SHARED while the registry lives, and stream.rs
+  `file_is_being_read` matches it by (dev, ino). A later file that reuses
+  the inode is refused an in-place rewrite (EACCES from the replace path):
+  `a_slot_left_by_a_dead_reader_still_holds_a_file_it_names`. Releasing such
+  a slot is unsafe as it stands: a descendant the opener forked inherits its
+  mapping and may still read, and an in-place rewrite would truncate the
+  file under it (SIGBUS).
 - **An in-place rewrite misses readers still opening the file.**
   [speculative 2026-11-28] Gap in streams.md: no item governs rewriting a
   file that readers map. stream.rs `file_is_being_read` sees only

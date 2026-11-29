@@ -110,34 +110,18 @@
   Complexity group timed out (1 s and 10 s budgets, and the deep
   singly-used-parameter chain at k=4000, then at 20 s). Each passes alone.
   Same cause as the entry above: a wall-clock bound measures load.
-- **Stream unit tests leave their temp dirs.** [read 2026-11-28] Most
-  stream.rs tests make a pid-named dir under $TMPDIR (`concat_test_dir`
-  ~9623, `test_dir` ~14326, and inline `temp_dir().join(..)`), remove it
-  only before use, never after; `sweep_dead_test_arenas` (lib.rs ~378)
-  sweeps only `morloc_test_*` and `morloc_layout_props_*`. Every run
-  leaks files into $TMPDIR (disk, not shm).
-- **A panic in a bare-forked test child is not caught.** [speculative
-  2026-11-28] Children forked by stream.rs tests (e.g. ~14833, ~14892) run
-  test code with no `catch_unwind`; a panic unwinds into libtest in a
-  child without its runner thread. The parent's `reap_child` (~14841)
-  waits with no timeout, so such a regression could hang the suite, or
-  exit 0 and pass, instead of failing.
-- **Test overrides reset by hand leak on a panic.** [read 2026-11-28]
-  About 40 `set_test_*(Some)` ... `set_test_*(None)` pairs in stream.rs
-  (e.g. `ifile_cache_eviction_correct` ~12257/~12290, write_strs
-  ~14349/~14361), the gap hooks (~9827, ~9955, ~9970) and the depth resets
-  in write_level_stream, write_record_batches and write_compressed_runs
-  are not guards: a failing assertion between them leaves the override set
-  for later tests in the process.
+- **A panic in a bare-forked test child is not caught.** [read
+  2026-11-29] These children run test code with no `catch_unwind`:
+  stream_bench.rs `in_child`, par_pool.rs ~966, ~1143, ~1344 and
+  arrow_shm.rs ~2092, ipc_ffi.rs `connecting_child`. A panic unwinds into libtest in a child without its
+  runner thread, and drops the parent's values it copied, a TempDir among
+  them, which removes the parent's directory.
+- **A test override toggled by hand leaks on a panic.** [read 2026-11-29]
+  shm.rs `poison_tests` sets `set_poison_on_free(true)` and clears it by
+  hand; a failing assertion between the two leaves poisoning on for later
+  tests in the process.
 - **The stdio sink a test installs stays for the process.** [read
   2026-11-28] `custody::set_stdio_sink` is first-set-wins (custody.rs:625);
   eight write-behind stdout tests install `recording_sink` (stream.rs
   ~14764 onward), so any other stdio test sees the recording sink or the
   test-socket path depending on test order. No failure known.
-
-- **A test child aborts with "thread local panicked on drop".** [observed
-  2026-11-28, not traced] A `test-suite/run rust` run printed
-  `fatal runtime error: thread local panicked on drop, aborting` from a
-  re-executed test child while every test still passed, so some child
-  aborts during thread-local teardown and its harness accepts the exit.
-  Not known which test; rerun with output captured per child to find it.

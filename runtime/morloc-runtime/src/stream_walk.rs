@@ -877,3 +877,61 @@ pub(crate) fn deep_copy_one(
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Verify the walk-path parser accepts every shape the Haskell
+    /// encoder can produce (and the design's full grammar including
+    /// brackets-inside-groups, which the codegen does not yet emit
+    /// but the runtime must support per the design).
+    #[test]
+    fn parse_walk_path_shapes() {
+        let cases: &[(&str, usize)] = &[
+            (".1",                1),
+            (".foo",              1),
+            (".1.2.3",            3),
+            (".foo.bar",          2),
+            (".[]",               1),  // top-level bracket-index (parser accepts; dispatch
+                                       // still routes the bare ".[]" through the fast path)
+            (".[:]",              1),  // top-level bracket-slice
+            (".1.[]",             2),  // field prefix + bracket-index
+            (".1.[:]",            2),  // field prefix + bracket-slice
+            (".[].x",             2),  // bracket-index NOT terminal: chain continues
+            (".(.x;.y)",          1),  // top-level group, 2 siblings
+            (".0.(.x;.y)",        2),  // prefix + group
+            (".0.(.x;.y;.z)",     2),  // group with 3 siblings
+            (".(.0.x;.1.y)",      1),  // group children with their own prefixes
+            (".(.0;.(.x;.y))",    1),  // nested group
+            (".(.0.[];.1)",       1),  // bracket-index inside a group child
+            (".(.0.[:];.1.[])",   1),  // mixed: slice in one child, index in another
+            (".()",               1),  // empty group -> unit
+        ];
+        for (path, expected_len) in cases {
+            let steps = parse_walk_path(path)
+                .unwrap_or_else(|e| panic!("parse_walk_path({:?}) failed: {:?}", path, e));
+            assert_eq!(steps.len(), *expected_len,
+                       "step count mismatch for {:?}: got {:?}", path, steps);
+        }
+    }
+
+    #[test]
+    fn parse_walk_path_rejects_malformed() {
+        let bad: &[&str] = &[
+            "",                  // empty path
+            ".",                 // trailing dot
+            ".1.",               // trailing dot after step
+            ".(.x)",             // single-child group (illegal: no 1-tuple)
+            ".(.x;)",            // empty trailing child in group
+            ".(.x;.y",           // unclosed group
+            ".(.x;.y)x",         // missing dot after group close
+            ".(.x;.y).0",        // step after group (groups are terminal)
+            ".[a]",              // bracket with non-empty contents
+            ".[",                // unclosed bracket
+        ];
+        for path in bad {
+            assert!(parse_walk_path(path).is_err(),
+                    "expected parse failure for {:?}", path);
+        }
+    }
+}

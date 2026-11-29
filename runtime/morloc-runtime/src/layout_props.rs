@@ -29,24 +29,7 @@ use crate::stream::{
 };
 use morloc_runtime_types::schema::{parse_schema, Schema};
 
-/// `deep_tests::Gen` with a scrambled seed (a zero state never leaves
-/// zero) and the index-sized draws this generator uses.
-struct Rng(crate::deep_tests::Gen);
-
-impl Rng {
-    fn new(seed: u64) -> Self {
-        Rng(crate::deep_tests::Gen(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1))
-    }
-    fn next(&mut self) -> u64 {
-        self.0.next()
-    }
-    fn below(&mut self, n: usize) -> usize {
-        self.0.below(n as u64) as usize
-    }
-    fn chance(&mut self, num: u64, den: u64) -> bool {
-        self.0.below(den) < num
-    }
-}
+use crate::test_support::Rng;
 
 /// A generated element type. `Rec` is a back-reference to the enclosing
 /// recursive declaration, which is always a variant whose arm 0 is nullary.
@@ -77,28 +60,28 @@ fn gen_type(r: &mut Rng, depth: usize, in_rec: bool, rec_allowed: bool) -> G {
         return G::Handle;
     }
     let leaf = depth == 0;
-    let pick = if leaf { r.below(8) } else { r.below(15) };
+    let pick = if leaf { r.index(8) } else { r.index(15) };
     match pick {
         0 => G::Bool,
-        1 => G::Sint([1, 2, 4, 8][r.below(4)]),
-        2 => G::Uint([1, 2, 4, 8][r.below(4)]),
+        1 => G::Sint([1, 2, 4, 8][r.index(4)]),
+        2 => G::Uint([1, 2, 4, 8][r.index(4)]),
         3 => G::F32,
         4 => G::F64,
         5 => G::Big,
         6 | 7 => G::Str,
-        8 => G::Enum(1 + r.below(3)),
+        8 => G::Enum(1 + r.index(3)),
         9 => G::Arr(Box::new(gen_type(r, depth - 1, in_rec, rec_allowed))),
         10 => G::Opt(Box::new(gen_type(r, depth - 1, in_rec, rec_allowed))),
-        11 => G::Tup((0..1 + r.below(3)).map(|_| gen_type(r, depth - 1, in_rec, rec_allowed)).collect()),
-        12 => G::Record((0..1 + r.below(3)).map(|_| gen_type(r, depth - 1, in_rec, rec_allowed)).collect()),
+        11 => G::Tup((0..1 + r.index(3)).map(|_| gen_type(r, depth - 1, in_rec, rec_allowed)).collect()),
+        12 => G::Record((0..1 + r.index(3)).map(|_| gen_type(r, depth - 1, in_rec, rec_allowed)).collect()),
         13 => G::Var(gen_arms(r, depth, in_rec, rec_allowed)),
         _ => {
             if rec_allowed && !in_rec {
                 let mut arms = vec![Vec::new()];
-                for _ in 0..1 + r.below(2) {
+                for _ in 0..1 + r.index(2) {
                     let mut fields: Vec<G> =
-                        (0..r.below(3)).map(|_| gen_type(r, depth - 1, true, false)).collect();
-                    let at = r.below(fields.len() + 1);
+                        (0..r.index(3)).map(|_| gen_type(r, depth - 1, true, false)).collect();
+                    let at = r.index(fields.len() + 1);
                     fields.insert(at, G::Rec);
                     arms.push(fields);
                 }
@@ -111,8 +94,8 @@ fn gen_type(r: &mut Rng, depth: usize, in_rec: bool, rec_allowed: bool) -> G {
 }
 
 fn gen_arms(r: &mut Rng, depth: usize, in_rec: bool, rec_allowed: bool) -> Vec<Vec<G>> {
-    (0..1 + r.below(3))
-        .map(|_| (0..r.below(3)).map(|_| gen_type(r, depth - 1, in_rec, rec_allowed)).collect())
+    (0..1 + r.index(3))
+        .map(|_| (0..r.index(3)).map(|_| gen_type(r, depth - 1, in_rec, rec_allowed)).collect())
         .collect()
 }
 
@@ -176,15 +159,15 @@ fn gen_value(r: &mut Rng, g: &G, rec: Option<&[Vec<G>]>, depth: usize, minimal: 
             format!("{}", (r.next() as i64).rem_euclid(2 * bound) - bound)
         }
         G::Uint(w) => format!("{}", r.next() % (1u64 << (8 * *w as u32 - 1).min(40))),
-        G::F32 | G::F64 => format!("{}", (r.below(4000) as f64 - 2000.0) / 4.0),
+        G::F32 | G::F64 => format!("{}", (r.index(4000) as f64 - 2000.0) / 4.0),
         G::Big => {
             if minimal || r.chance(1, 2) {
-                format!("{}", r.below(1000))
+                format!("{}", r.index(1000))
             } else {
                 // Several limbs, so the value is held behind a pointer.
-                let mut s = format!("{}", 1 + r.below(9));
-                for _ in 0..30 + r.below(20) {
-                    s.push(char::from(b'0' + r.below(10) as u8));
+                let mut s = format!("{}", 1 + r.index(9));
+                for _ in 0..30 + r.index(20) {
+                    s.push(char::from(b'0' + r.index(10) as u8));
                 }
                 if r.chance(1, 2) { format!("-{s}") } else { s }
             }
@@ -193,8 +176,8 @@ fn gen_value(r: &mut Rng, g: &G, rec: Option<&[Vec<G>]>, depth: usize, minimal: 
             if minimal {
                 "\"\"".into()
             } else {
-                let n = r.below(12);
-                let s: String = (0..n).map(|_| char::from(b'a' + r.below(26) as u8)).collect();
+                let n = r.index(12);
+                let s: String = (0..n).map(|_| char::from(b'a' + r.index(26) as u8)).collect();
                 format!("\"{s}\"")
             }
         }
@@ -204,14 +187,14 @@ fn gen_value(r: &mut Rng, g: &G, rec: Option<&[Vec<G>]>, depth: usize, minimal: 
             if minimal {
                 "\"\"".into()
             } else {
-                let n = 1 + r.below(20);
-                let p: String = (0..n).map(|_| char::from(b'a' + r.below(26) as u8)).collect();
+                let n = 1 + r.index(20);
+                let p: String = (0..n).map(|_| char::from(b'a' + r.index(26) as u8)).collect();
                 format!("\"/tmp/{p}\"")
             }
         }
-        G::Enum(n) => format!("\"E{}\"", r.below(*n)),
+        G::Enum(n) => format!("\"E{}\"", r.index(*n)),
         G::Arr(t) => {
-            let n = if minimal { 0 } else { r.below(4) };
+            let n = if minimal { 0 } else { r.index(4) };
             let items: Vec<String> =
                 (0..n).map(|_| gen_value(r, t, rec, depth, false)).collect();
             format!("[{}]", items.join(","))
@@ -255,7 +238,7 @@ fn arm_value(
     let nullary = arms.iter().position(|a| a.is_empty());
     let k = match (minimal || depth == 0, nullary) {
         (true, Some(k)) => k,
-        _ => r.below(arms.len()),
+        _ => r.index(arms.len()),
     };
     let fields = &arms[k];
     if fields.is_empty() {
@@ -386,7 +369,7 @@ fn check_case(
 }
 
 fn gen_list(r: &mut Rng, g: &G, empty_first: bool) -> String {
-    let n = 1 + r.below(4);
+    let n = 1 + r.index(4);
     let items: Vec<String> = (0..n)
         .map(|k| gen_value(r, g, None, 3, empty_first && k == 0))
         .collect();
@@ -395,7 +378,7 @@ fn gen_list(r: &mut Rng, g: &G, empty_first: bool) -> String {
 
 /// Run every write mode for one seed; returns one line per failure.
 fn run_seed(seed: u64, path: &str) -> Vec<String> {
-    let mut r = Rng::new(seed);
+    let mut r = Rng::scrambled(seed);
     let g = gen_type(&mut r, 3, false, true);
     let elem_str = schema_str(&g);
     let list_str = format!("a{elem_str}");
@@ -423,14 +406,6 @@ fn run_seed(seed: u64, path: &str) -> Vec<String> {
 
 const SEED_ENV: &str = morloc_runtime_types::env::TEST_LAYOUT_PROP_SEED.name;
 
-/// A child that crashes never tears down its test arena, so the parent
-/// removes the child's SHM volumes and its file-backed fallback directory.
-fn remove_child_arena(pid: u32) {
-    let tmp = std::env::temp_dir();
-    crate::remove_marked_dir(&tmp.join(format!("morloc_test_{pid}")));
-    crate::remove_marked_dir(&tmp.join(format!("morloc_layout_props_{pid}")));
-}
-
 /// One seed, run in its own process by `stream_readers_preserve_pointer_layouts`.
 /// Ignored when run directly without a seed.
 #[test]
@@ -440,11 +415,9 @@ fn layout_props_one_seed() {
         return;
     };
     let _shm = crate::own_test_registry();
-    let dir = std::env::temp_dir().join(format!("morloc_layout_props_{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_support::TempDir::new("layout_props");
     let path = dir.join("case.stream");
     let failures = run_seed(seed, path.to_str().unwrap());
-    let _ = std::fs::remove_dir_all(&dir);
     for f in &failures {
         println!("LAYOUT_FAIL {f}");
     }
@@ -457,19 +430,11 @@ fn layout_props_one_seed() {
 #[test]
 fn stream_readers_preserve_pointer_layouts() {
     let cases: u64 = morloc_runtime_types::env::TEST_LAYOUT_PROP_CASES.get().unwrap();
-    let exe = std::env::current_exe().unwrap();
     let mut failures = Vec::new();
     for seed in 0..cases {
-        let child = std::process::Command::new(&exe)
-            .args(["--exact", "layout_props::layout_props_one_seed", "--ignored", "--nocapture", "--test-threads=1"])
-            .env(SEED_ENV, seed.to_string())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .expect("spawn test child");
-        let pid = child.id();
-        let out = child.wait_with_output().expect("wait for test child");
-        remove_child_arena(pid);
+        let mut cmd = crate::test_support::child_command(crate::test_support::child_test!(layout_props_one_seed));
+        cmd.env(SEED_ENV, seed.to_string());
+        let out = crate::test_support::run_child(cmd);
         if out.status.success() {
             continue;
         }
@@ -501,9 +466,8 @@ fn stream_readers_preserve_pointer_layouts() {
 #[test]
 fn many_subpacket_round_trips() {
     let _shm = crate::own_test_registry();
-    crate::stream::set_test_write_buffer_bytes(Some(4096));
-    let dir = std::env::temp_dir().join(format!("morloc_layout_many_{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let _buf = crate::test_support::WRITE_BUFFER_BYTES.set(4096);
+    let dir = crate::test_support::TempDir::new("layout_many");
     let path = dir.join("many.stream");
     let path = path.to_str().unwrap();
 
@@ -574,8 +538,7 @@ fn many_subpacket_round_trips() {
         }
         let _ = shared_discard_handle(f);
     }
-    crate::stream::set_test_write_buffer_bytes(None);
-    let _ = std::fs::remove_dir_all(&dir);
+    drop(_buf);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
@@ -586,8 +549,7 @@ fn many_subpacket_round_trips() {
 fn handle_paths_are_written_in_place() {
     use morloc_runtime_types::stream_handle as sh;
     let _shm = crate::own_test_registry();
-    let dir = std::env::temp_dir().join(format!("morloc_layout_handles_{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_support::TempDir::new("layout_handles");
 
     // Two small stream files for the handles to name.
     let targets: Vec<String> = (0..2).map(|k| dir.join(format!("t{k}.stream")).to_str().unwrap().to_string()).collect();
@@ -635,7 +597,6 @@ fn handle_paths_are_written_in_place() {
     for h in handles {
         let _ = shared_discard_handle(h);
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Records `(name, handle)` with names of `name_len(k)` bytes; element
@@ -677,10 +638,8 @@ fn refused_for_its_handle(r: Result<(), MorlocError>, k: usize) {
 #[test]
 fn a_batch_with_a_failing_element_leaves_no_trace() {
     let _shm = crate::own_test_registry();
-    let dir = std::env::temp_dir().join(format!("morloc_layout_whole_batch_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let _restore = buffer_bytes(4096);
+    let dir = crate::test_support::TempDir::new("layout_whole_batch");
+    let _restore = crate::test_support::WRITE_BUFFER_BYTES.set(4096);
 
     let targets: Vec<String> = (0..2).map(|k| dir.join(format!("t{k}.stream")).to_str().unwrap().to_string()).collect();
     for t in &targets {
@@ -790,7 +749,6 @@ fn a_batch_with_a_failing_element_leaves_no_trace() {
     for h in handles {
         let _ = shared_discard_handle(h);
     }
-    let _ = std::fs::remove_dir_all(&dir);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
@@ -805,7 +763,6 @@ fn a_batch_failing_in_placement_is_absent_or_fails_the_stream() {
     struct Restore;
     impl Drop for Restore {
         fn drop(&mut self) {
-            crate::stream::set_test_write_buffer_bytes(None);
             FAIL_PLACE_AT.with(|f| f.set(None));
             FAIL_HAND_ON_AT.with(|f| f.set(None));
         }
@@ -827,10 +784,8 @@ fn a_batch_failing_in_placement_is_absent_or_fails_the_stream() {
     };
     let injected = |r: &Result<(), MorlocError>| matches!(r, Err(e) if e.to_string().contains("failed to place") || e.to_string().contains("handing on before"));
     let _shm = crate::own_test_registry();
-    let dir = std::env::temp_dir().join(format!("morloc_layout_placement_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let _restore = buffer_bytes(4096);
+    let dir = crate::test_support::TempDir::new("layout_placement");
+    let _restore = crate::test_support::WRITE_BUFFER_BYTES.set(4096);
     let _faults = Restore;
     let none = crate::compression::CompressionLevel::NONE;
     let three = crate::compression::CompressionLevel::from_u8(3).unwrap();
@@ -997,7 +952,6 @@ fn a_batch_failing_in_placement_is_absent_or_fails_the_stream() {
             failures.push(format!("channel {fault:?}: no failure reached the reader"));
         }
     }
-    let _ = std::fs::remove_dir_all(&dir);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
@@ -1113,10 +1067,8 @@ pub(crate) fn write_in_place_as(
 #[test]
 fn an_in_place_batch_writes_the_bytes_the_copy_path_writes() {
     let _shm = crate::own_test_registry();
-    let _restore = buffer_bytes(4096);
-    let dir = std::env::temp_dir().join(format!("morloc_layout_in_place_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let _restore = crate::test_support::WRITE_BUFFER_BYTES.set(4096);
+    let dir = crate::test_support::TempDir::new("layout_in_place");
     let cases: u64 = morloc_runtime_types::env::TEST_LAYOUT_PROP_CASES.get().unwrap();
     let mut failures = Vec::new();
     let in_place = std::cell::Cell::new(0usize);
@@ -1126,7 +1078,7 @@ fn an_in_place_batch_writes_the_bytes_the_copy_path_writes() {
         None => (0..cases).collect(),
     };
     for &seed in &seeds {
-        let mut r = Rng::new(seed ^ 0x5eed);
+        let mut r = Rng::scrambled(seed ^ 0x5eed);
         let g = gen_type(&mut r, 3, false, true);
         let elem_str = schema_str(&g);
         let list = parse_schema(&format!("a{elem_str}")).unwrap();
@@ -1135,7 +1087,7 @@ fn an_in_place_batch_writes_the_bytes_the_copy_path_writes() {
         let long: Vec<String> = (0..400).map(|k| gen_value(&mut r, &g, None, 3, k % 7 == 0)).collect();
         lists.push(format!("[{}]", long.join(",")));
         for buf in [4096usize, 1 << 16] {
-            crate::stream::set_test_write_buffer_bytes(Some(buf));
+            let _buf = crate::test_support::WRITE_BUFFER_BYTES.set(buf as u64);
             for level in [0u8, 3] {
                 let level = crate::compression::CompressionLevel::from_u8(level).unwrap();
                 for runs in [false, true] {
@@ -1186,7 +1138,6 @@ fn an_in_place_batch_writes_the_bytes_the_copy_path_writes() {
             }
         }
     }
-    let _ = std::fs::remove_dir_all(&dir);
     assert!(in_place.get() > seeds.len() * 8 * 60, "only {} batches went in place", in_place.get());
     assert!(waited.get() > seeds.len() * 8, "only {} placements would have blocked", waited.get());
     assert!(failures.is_empty(), "{} failures; first 20:\n{}", failures.len(), failures.iter().take(20).cloned().collect::<Vec<_>>().join("\n"));
@@ -1202,7 +1153,6 @@ fn an_in_place_batch_that_fails_is_absent_or_fails_its_stream() {
     struct Restore;
     impl Drop for Restore {
         fn drop(&mut self) {
-            crate::stream::set_test_write_buffer_bytes(None);
             FAIL_PLACE_AT.with(|f| f.set(None));
             FAIL_COMMIT_PUSH_AT.with(|f| f.set(None));
         }
@@ -1214,10 +1164,8 @@ fn an_in_place_batch_that_fails_is_absent_or_fails_its_stream() {
         Push,
     }
     let _shm = crate::own_test_registry();
-    let dir = std::env::temp_dir().join(format!("morloc_layout_in_place_fail_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let _restore = buffer_bytes(4096);
+    let dir = crate::test_support::TempDir::new("layout_in_place_fail");
+    let _restore = crate::test_support::WRITE_BUFFER_BYTES.set(4096);
     let _faults = Restore;
     let none = crate::compression::CompressionLevel::NONE;
     let three = crate::compression::CompressionLevel::from_u8(3).unwrap();
@@ -1344,7 +1292,6 @@ fn an_in_place_batch_that_fails_is_absent_or_fails_its_stream() {
             }
         }
     }
-    let _ = std::fs::remove_dir_all(&dir);
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
 }
 
@@ -1366,9 +1313,7 @@ fn read_back(path: &std::path::Path) -> serde_json::Value {
 fn a_thread_encoding_in_place_does_no_other_stream_operation() {
     use crate::stream::{write_abort, write_begin, write_commit, Begun};
     let _shm = crate::own_test_registry();
-    let dir = std::env::temp_dir().join(format!("morloc_in_place_refuse_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_support::TempDir::new("in_place_refuse");
     let none = crate::compression::CompressionLevel::NONE;
     let s1 = open_ostream_with_schema(dir.join("1.stream").to_str().unwrap(), "as").unwrap();
     let s2 = open_ostream_with_schema(dir.join("2.stream").to_str().unwrap(), "as").unwrap();
@@ -1414,7 +1359,6 @@ fn a_thread_encoding_in_place_does_no_other_stream_operation() {
     close_handle(s1).unwrap();
     close_handle(s2).unwrap();
     assert_eq!(read_back(&dir.join("2.stream")).as_array().unwrap().len(), 3);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Blocks an in-place batch holds are the slot's: an eval arena rewound
@@ -1422,10 +1366,8 @@ fn a_thread_encoding_in_place_does_no_other_stream_operation() {
 #[test]
 fn an_arena_rewound_inside_an_in_place_batch_keeps_its_blocks() {
     let _shm = crate::own_test_registry();
-    let _restore = buffer_bytes(4096);
-    let dir = std::env::temp_dir().join(format!("morloc_in_place_arena_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let _restore = crate::test_support::WRITE_BUFFER_BYTES.set(4096);
+    let dir = crate::test_support::TempDir::new("in_place_arena");
     let path = dir.join("a.stream");
     let none = crate::compression::CompressionLevel::NONE;
     let h = open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
@@ -1458,7 +1400,6 @@ fn an_arena_rewound_inside_an_in_place_batch_keeps_its_blocks() {
     let got = read_back(&path);
     let want: Vec<serde_json::Value> = lens.iter().map(|&n| serde_json::Value::String("x".repeat(n))).collect();
     assert_eq!(got, serde_json::Value::Array(want));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// An element whose encoding ends anywhere but where its size said is a
@@ -1466,9 +1407,7 @@ fn an_arena_rewound_inside_an_in_place_batch_keeps_its_blocks() {
 #[test]
 fn an_in_place_element_that_ends_outside_its_room_poisons_the_stream() {
     let _shm = crate::own_test_registry();
-    let dir = std::env::temp_dir().join(format!("morloc_in_place_overrun_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_support::TempDir::new("in_place_overrun");
     let none = crate::compression::CompressionLevel::NONE;
     // Where the encoding ends, from the room's data start and end.
     let ends: [(&str, fn(&crate::stream::MlcRoom) -> *const u8, bool); 5] = [
@@ -1527,7 +1466,6 @@ fn an_in_place_element_that_ends_outside_its_room_poisons_the_stream() {
             close_handle(h).unwrap();
         }
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Two threads writing one stream in place each leave their batches whole
@@ -1535,10 +1473,8 @@ fn an_in_place_element_that_ends_outside_its_room_poisons_the_stream() {
 #[test]
 fn two_threads_writing_in_place_leave_their_batches_whole() {
     let _shm = crate::own_test_registry();
-    let _restore = buffer_bytes(4096);
-    let dir = std::env::temp_dir().join(format!("morloc_in_place_two_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let _restore = crate::test_support::WRITE_BUFFER_BYTES.set(4096);
+    let dir = crate::test_support::TempDir::new("in_place_two");
     let path = dir.join("t.stream");
     let h = open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
     let threads: Vec<_> = (0..2)
@@ -1566,7 +1502,6 @@ fn two_threads_writing_in_place_leave_their_batches_whole() {
             assert!(s.starts_with(&format!("{tag}-{k}-")), "batch {tag} is not whole: {batch:?}");
         }
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A forked child forgets the batch its parent's thread had open; a thread
@@ -1575,52 +1510,41 @@ fn two_threads_writing_in_place_leave_their_batches_whole() {
 #[test]
 fn an_in_place_batch_does_not_survive_a_fork_or_its_thread() {
     let _shm = crate::own_test_registry();
-    let dir = std::env::temp_dir().join(format!("morloc_in_place_fork_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_support::TempDir::new("in_place_fork");
     let none = crate::compression::CompressionLevel::NONE;
     let p1 = dir.join("1.stream");
     let s1 = open_ostream_with_schema(p1.to_str().unwrap(), "as").unwrap();
     let s2 = open_ostream_with_schema(dir.join("2.stream").to_str().unwrap(), "as").unwrap();
-    let wait = |pid: libc::pid_t| {
-        let mut status = 0;
-        assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
-        status
-    };
 
     assert!(matches!(crate::stream::write_begin(s1, none, false).unwrap(), crate::stream::Begun::Open));
-    let pid = unsafe { libc::fork() };
-    if pid == 0 {
+    assert!(crate::test_support::exits_cleanly_in_a_forked_child(|| {
         let forgot = crate::stream::write_place(24, std::ptr::null()).is_err();
         let v = strs_value(2, 3, 9);
-        let wrote = write_subpacket(s2, none, v).is_ok();
-        unsafe { libc::_exit(if forgot && wrote { 0 } else { 1 }) };
-    }
-    let status = wait(pid);
-    assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0, "child status {status}");
+        forgot && write_subpacket(s2, none, v).is_ok()
+    }));
     let v = strs_value(2, 3, 1);
     crate::stream::write_abort();
     write_subpacket(s1, none, v).unwrap();
 
-    let pid = unsafe { libc::fork() };
-    if pid == 0 {
+    let status = crate::test_support::fork_child(60, move || {
         let none_core = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
         unsafe { libc::setrlimit(libc::RLIMIT_CORE, &none_core) };
+        let null = std::fs::File::create("/dev/null").unwrap();
+        unsafe { libc::dup2(std::os::fd::AsRawFd::as_raw_fd(&null), 2) };
         let _ = std::thread::spawn(move || {
             let _ = crate::stream::write_begin(s1, none, false);
         })
         .join();
-        unsafe { libc::_exit(0) };
-    }
-    let status = wait(pid);
-    assert!(!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0), "a thread ended inside a batch and its process went on");
+        true
+    })
+    .wait();
+    assert_eq!(status, 100 + libc::SIGABRT, "a thread ended inside a batch and its process went on");
     let e = write_subpacket(s1, none, v).expect_err("the stream outlived its writer's death").to_string();
     assert!(e.contains("died"), "{e}");
     let _ = shm::shfree(v);
     let _ = shared_discard_handle(s1);
     close_handle(s2).unwrap();
     assert_eq!(read_back(&dir.join("2.stream")).as_array().unwrap().len(), 2);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Runs and single rooms mix in one batch, and a run's slots read as zero
@@ -1629,10 +1553,8 @@ fn an_in_place_batch_does_not_survive_a_fork_or_its_thread() {
 fn in_place_runs_read_as_zero_and_mix_with_single_rooms() {
     use crate::stream::{write_begin, write_commit, write_place, write_place_run, Begun};
     let _shm = crate::own_test_registry();
-    let _restore = buffer_bytes(4096);
-    let dir = std::env::temp_dir().join(format!("morloc_in_place_runs_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let _restore = crate::test_support::WRITE_BUFFER_BYTES.set(4096);
+    let dir = crate::test_support::TempDir::new("in_place_runs");
     let path = dir.join("r.stream");
     let none = crate::compression::CompressionLevel::NONE;
     let h = open_ostream_with_schema(path.to_str().unwrap(), "ai4").unwrap();
@@ -1666,7 +1588,6 @@ fn in_place_runs_read_as_zero_and_mix_with_single_rooms() {
     want.extend(vec![0; 6000]);
     want.extend([7, 8, 9, 10, 11]);
     assert_eq!(got, want);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A stream an eval arena discards while an in-place batch is open on the
@@ -1675,9 +1596,7 @@ fn in_place_runs_read_as_zero_and_mix_with_single_rooms() {
 fn an_arena_ended_inside_an_in_place_batch_discards_its_streams_after() {
     use crate::stream::{write_begin, write_commit, Begun};
     let _shm = crate::own_test_registry();
-    let dir = std::env::temp_dir().join(format!("morloc_in_place_discard_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_support::TempDir::new("in_place_discard");
     let none = crate::compression::CompressionLevel::NONE;
     let out = open_ostream_with_schema(dir.join("out.stream").to_str().unwrap(), "as").unwrap();
     let owned;
@@ -1698,7 +1617,6 @@ fn an_arena_ended_inside_an_in_place_batch_discards_its_streams_after() {
     }
     assert!(close_handle(owned).is_err(), "the arena's stream outlived the batch");
     close_handle(out).unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A run of a fixed-width type wider than a sub-packet places one element
@@ -1707,10 +1625,8 @@ fn an_arena_ended_inside_an_in_place_batch_discards_its_streams_after() {
 #[test]
 fn a_run_of_elements_wider_than_a_sub_packet_is_placed_one_by_one() {
     let _shm = crate::own_test_registry();
-    let _restore = buffer_bytes(4096);
-    let dir = std::env::temp_dir().join(format!("morloc_in_place_wide_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let _restore = crate::test_support::WRITE_BUFFER_BYTES.set(4096);
+    let dir = crate::test_support::TempDir::new("in_place_wide");
     let elem_str = format!("t8{}", format!("t8{}", format!("t8{}", "f8".repeat(8)).repeat(8)).repeat(8));
     let list = parse_schema(&format!("a{elem_str}")).unwrap();
     let elem = list.parameters[0].clone();
@@ -1738,19 +1654,6 @@ fn a_run_of_elements_wider_than_a_sub_packet_is_placed_one_by_one() {
         files.push((bytes, format!("{:?}", footer.subpacket_entries)));
     }
     assert_eq!(files[0], files[1]);
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// Sub-packets of `n` bytes until the guard drops.
-fn buffer_bytes(n: usize) -> impl Drop {
-    struct Restore;
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            crate::stream::set_test_write_buffer_bytes(None);
-        }
-    }
-    crate::stream::set_test_write_buffer_bytes(Some(n));
-    Restore
 }
 
 /// A batch still open when its call ends is a defect: it is aborted, so the
@@ -1759,9 +1662,7 @@ fn buffer_bytes(n: usize) -> impl Drop {
 fn a_batch_left_open_at_the_end_of_its_call_is_aborted() {
     use crate::stream::{write_begin, write_place, Begun};
     let _shm = crate::own_test_registry();
-    let dir = std::env::temp_dir().join(format!("morloc_in_place_leak_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_support::TempDir::new("in_place_leak");
     let none = crate::compression::CompressionLevel::NONE;
     let path = dir.join("l.stream");
     let h = open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
@@ -1777,7 +1678,6 @@ fn a_batch_left_open_at_the_end_of_its_call_is_aborted() {
     let _ = shm::shfree(v);
     close_handle(h).unwrap();
     assert_eq!(read_back(&path).as_array().unwrap().len(), 2);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A closed output file is synced to stable storage, except a file
@@ -1785,9 +1685,7 @@ fn a_batch_left_open_at_the_end_of_its_call_is_aborted() {
 #[test]
 fn a_closed_file_is_synced_unless_it_is_a_call_temp() {
     let _shm = crate::own_test_registry();
-    let dir = std::env::temp_dir().join(format!("morloc_close_sync_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_support::TempDir::new("close_sync");
     let synced = |h: i64| crate::custody::SYNCED.lock().unwrap_or_else(|e| e.into_inner()).contains(&h);
     let write_close = |path: &str| {
         let h = open_ostream_with_schema(path, "as").unwrap();
@@ -1807,7 +1705,6 @@ fn a_closed_file_is_synced_unless_it_is_a_call_temp() {
     assert!(!synced(write_close(&tmp_path)), "a call's temp file was synced");
     let c = std::ffi::CString::new(tmp_path).unwrap();
     unsafe { crate::intrinsics::mlc_unlink_tmp(c.as_ptr(), &mut err) };
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The custodian runs in the nexus while @tmpfile registers in the pool, so

@@ -147,7 +147,7 @@ mod fork_tests {
             })
         };
         held.wait();
-        let ok = crate::fork_policy::exits_cleanly_in_a_forked_child(|| {
+        let ok = crate::test_support::exits_cleanly_in_a_forked_child(|| {
             let _ = file_packet_tmpdir();
             true
         });

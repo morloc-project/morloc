@@ -700,14 +700,12 @@ mod build_id_tests {
     const PROBE: &str = morloc_runtime_types::env::TEST_BUILD_PROBE.name;
 
     fn probe(how: &str, nexus: Option<String>) -> std::process::Output {
-        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
-        cmd.args(["--exact", "ffi::build_id_tests::a_pool_refuses_another_build", "--nocapture", "--test-threads=1"])
-            .env(PROBE, how)
-            .env_remove(morloc_runtime_types::env::BUILD_ID.name);
+        let mut cmd = crate::test_support::child_command(crate::test_support::child_test!(a_pool_refuses_another_build));
+        cmd.env(PROBE, how).env_remove(morloc_runtime_types::env::BUILD_ID.name);
         if let Some(n) = nexus {
             cmd.env(morloc_runtime_types::env::BUILD_ID.name, n);
         }
-        cmd.output().unwrap()
+        crate::test_support::run_child(cmd)
     }
 
     #[test]

@@ -1293,13 +1293,8 @@ mod tests {
     fn survives_mutations(name: &str, valid: &[u8], read: &dyn Fn(&[u8], *const CSchema, *mut *mut c_char) -> RelPtr) {
         let _guard = crate::init_test_shm();
         let schema = declared(&[]);
-        let mut seed: u64 = 0x9E3779B97F4A7C15;
-        let mut next = || {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            seed
-        };
+        let mut rng = crate::test_support::Rng(0x9E3779B97F4A7C15);
+        let mut next = || rng.next();
         let mut errors = 0usize;
         let rounds: usize = morloc_runtime_types::env::TEST_MUTATIONS.get().unwrap() as usize;
         for _ in 0..rounds {

@@ -11,7 +11,7 @@ use crate::alloc_bench::mlcbench;
 use crate::compression::CompressionLevel;
 use crate::schema::parse_schema;
 use crate::stream::{close_handle, shared_flush_buffer, open_ostream_with_schema, write_subpacket};
-use std::path::PathBuf;
+
 use std::time::Instant;
 
 const REPS: usize = 5;
@@ -20,8 +20,7 @@ const REPS: usize = 5;
 /// measured, one per repetition.
 fn in_child(work: fn(&std::path::Path) -> Vec<f64>) -> Vec<f64> {
     let _shm = crate::own_test_registry();
-    let dir: PathBuf = std::env::temp_dir().join(format!("stream-bench-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_support::TempDir::new("stream_bench");
     let mut fds = [0 as libc::c_int; 2];
     assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
     let pid = unsafe { libc::fork() };
@@ -40,7 +39,6 @@ fn in_child(work: fn(&std::path::Path) -> Vec<f64>) -> Vec<f64> {
         libc::close(fds[0]);
         libc::waitpid(pid, &mut status, 0);
     }
-    let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(got as usize, out.len(), "bench child failed, status {status}");
     out.chunks(8).map(|c| f64::from_le_bytes(c.try_into().unwrap())).collect()
 }
@@ -209,8 +207,7 @@ fn stream_bench_channel_paced() {
 /// and by four threads sharing the handle.
 fn ifile_reads(threads: usize) -> Vec<f64> {
     let _shm = crate::own_test_registry();
-    let dir: PathBuf = std::env::temp_dir().join(format!("stream-bench-ifile-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_support::TempDir::new("stream_bench_ifile");
     let path = dir.join("reads.idx");
     let p = path.to_str().unwrap().to_string();
     let h = open_ostream_with_schema(&p, "ai4").unwrap();
@@ -230,12 +227,9 @@ fn ifile_reads(threads: usize) -> Vec<f64> {
             let workers: Vec<_> = (0..threads)
                 .map(|k| {
                     std::thread::spawn(move || {
-                        let mut x: u64 = 0x9E37_79B9_7F4A_7C15 ^ (k as u64 + 1);
+                        let mut rng = crate::test_support::Rng(0x9E37_79B9_7F4A_7C15 ^ (k as u64 + 1));
                         for _ in 0..READS {
-                            x ^= x << 13;
-                            x ^= x >> 7;
-                            x ^= x << 17;
-                            let i = (x % (32 * 65536)) as i64;
+                            let i = rng.below(32 * 65536) as i64;
                             let arg = [crate::intrinsics::IFileWalkArg::opt(Some(i))];
                             let r = crate::stream::ifile_walk(f, ".[]", &arg).unwrap();
                             crate::shm::shfree(r).unwrap();
@@ -250,7 +244,6 @@ fn ifile_reads(threads: usize) -> Vec<f64> {
         })
         .collect();
     let _ = close_handle(f);
-    let _ = std::fs::remove_dir_all(&dir);
     out
 }
 
@@ -272,8 +265,7 @@ fn proc_status(field: &str) -> u64 {
 #[ignore]
 fn stream_bench_many_open() {
     let _shm = crate::own_test_registry();
-    let dir: PathBuf = std::env::temp_dir().join(format!("stream-bench-many-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_support::TempDir::new("stream_bench_many");
     let lvl = CompressionLevel::from_u8(0).unwrap();
     let v = ints("[1]");
     for n in [100usize, 500, 1000] {
@@ -300,7 +292,6 @@ fn stream_bench_many_open() {
             rss1.saturating_sub(rss0), rss1.saturating_sub(rss0) as f64 / n as f64
         );
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Writing string elements: the whole append, and the flatten into scratch
@@ -309,8 +300,7 @@ fn stream_bench_many_open() {
 #[ignore]
 fn stream_bench_string_elements() {
     let _shm = crate::own_test_registry();
-    let dir: PathBuf = std::env::temp_dir().join(format!("stream-bench-str-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_support::TempDir::new("stream_bench_str");
     let lvl = CompressionLevel::from_u8(0).unwrap();
     let n = 200_000usize;
     let deep = morloc_runtime_types::env::TEST_BENCH_DEEP.get().unwrap();
@@ -344,5 +334,4 @@ fn stream_bench_string_elements() {
         println!("BENCH strings: write {:.1} ns/elem, flatten alone {:.1} ns/elem", write / n as f64 * 1e9, flatten / n as f64 * 1e9);
     }
     crate::shm::shfree(v).unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
 }

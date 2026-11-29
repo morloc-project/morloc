@@ -885,8 +885,7 @@ mod forward_tests {
 
     #[test]
     fn a_daemon_that_never_accepts_is_stopped_reaped_and_refused() {
-        let dir = std::env::temp_dir().join(format!("mlc-router-never-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_support::TempDir::new("mlc_router_never");
         let script = dir.join("fake-nexus");
         let pid_file = dir.join("pid");
         crate::write_test_executable(&script, &format!("#!/bin/sh\necho $$ > {}\nexec sleep 60\n", pid_file.display()));
@@ -910,7 +909,6 @@ mod forward_tests {
             libc::free(prog.name as *mut c_void);
             libc::free(prog.manifest_path as *mut c_void);
         }
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -1034,8 +1032,7 @@ mod forward_tests {
 
     #[test]
     fn a_daemon_whose_socket_is_gone_is_stopped() {
-        let dir = std::env::temp_dir().join(format!("mlc-router-gone-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_support::TempDir::new("mlc_router_gone");
         let script = dir.join("fake-nexus");
         crate::write_test_executable(
             &script,
@@ -1051,7 +1048,6 @@ mod forward_tests {
         assert!(matches!(unsafe { recheck_daemon(&mut *t.prog, pid) }, Recheck::Stopped));
         assert!(!router_daemons().iter().any(|(p, _)| *p == pid), "the daemon with no socket was kept");
         assert_eq!(t.prog.daemon_pid.load(std::sync::atomic::Ordering::SeqCst), 0);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

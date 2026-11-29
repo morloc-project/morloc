@@ -24,9 +24,8 @@ fn default_depth() -> usize {
 pub(crate) fn depth() -> usize {
     #[cfg(test)]
     {
-        let d = TEST_DEPTH.load(std::sync::atomic::Ordering::SeqCst);
-        if d != usize::MAX {
-            return d;
+        if let Some(d) = crate::test_support::WRITE_BEHIND_DEPTH.get() {
+            return d as usize;
         }
     }
     static DEPTH: morloc_runtime_types::publish_once::PublishOnce<usize> =
@@ -48,29 +47,11 @@ const QUEUE_BYTES: usize = 1 << 30;
 pub(crate) fn queue_bytes() -> usize {
     #[cfg(test)]
     {
-        let b = TEST_QUEUE_BYTES.load(std::sync::atomic::Ordering::SeqCst);
-        if b != usize::MAX {
-            return b;
+        if let Some(b) = crate::test_support::QUEUE_BYTES.get() {
+            return b as usize;
         }
     }
     QUEUE_BYTES
-}
-
-#[cfg(test)]
-static TEST_QUEUE_BYTES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
-
-#[cfg(test)]
-pub(crate) fn set_test_queue_bytes(bytes: Option<usize>) {
-    TEST_QUEUE_BYTES.store(bytes.unwrap_or(usize::MAX), std::sync::atomic::Ordering::SeqCst);
-}
-
-#[cfg(test)]
-static TEST_DEPTH: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
-
-/// Override the depth for a test; `None` restores it.
-#[cfg(test)]
-pub(crate) fn set_test_depth(depth: Option<usize>) {
-    TEST_DEPTH.store(depth.unwrap_or(usize::MAX), std::sync::atomic::Ordering::SeqCst);
 }
 
 struct Sealed {

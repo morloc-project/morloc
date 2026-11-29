@@ -1160,3 +1160,197 @@ mod footer_bounds_tests {
         }
     }
 }
+
+#[cfg(test)]
+pub(crate) mod index_tests {
+    use super::*;
+    use morloc_runtime_types::packet::{
+        make_stream_header_block, StreamDiag as TStreamDiag, METADATA_HEADER_MAGIC, METADATA_TYPE_SCHEMA_STRING,
+        PACKET_FORMAT_VOIDSTAR as VOIDSTAR,
+    };
+    use morloc_runtime_types::schema::{schema_to_string, Schema as TSchema, SerialType as TSerialType};
+    use morloc_runtime_types::shm_types::{encode_relptr, Array as ShmArray};
+
+    /// Build a single voidstar DATA sub-packet for `[i64]` containing
+    /// `values`. The payload layout is:
+    ///   - 16 B Array { size: usize, data: RelPtr -> offset 16 }
+    ///   - 8 * len bytes of contiguous i64 element data
+    /// Metadata block carries the element-type schema string "ai8"
+    /// (Array of Sint64).
+    pub(crate) fn build_int_voidstar_subpacket(values: &[i64]) -> Vec<u8> {
+        // Element schema = Array Sint64. The metadata's schema string
+        // describes the sub-packet's payload type, which is [a].
+        let mut elem_inner = TSchema::primitive(TSerialType::Sint64);
+        elem_inner.width = 8;
+        let array_schema = TSchema {
+            serial_type: TSerialType::Array,
+            size: 1,
+            width: std::mem::size_of::<ShmArray>(),
+            offsets: Vec::new(),
+            hint: None,
+            parameters: vec![elem_inner],
+            keys: Vec::new(),
+            name: None,
+        };
+        let schema_str = schema_to_string(&array_schema);
+        let schema_bytes = schema_str.as_bytes();
+        let schema_len = schema_bytes.len() + 1; // null terminator
+
+        let meta_header_size = 8usize; // mmh+type+size
+        let raw_meta_len = meta_header_size + schema_len;
+        let padded_meta_len = (raw_meta_len + 31) / 32 * 32;
+
+        // Payload: 16 B Array struct + 8 B * N elements
+        let payload_size = 16 + 8 * values.len();
+        let mut payload = vec![0u8; payload_size];
+
+        // size (usize / u64 on 64-bit)
+        payload[0..8].copy_from_slice(&(values.len() as u64).to_le_bytes());
+        // data: buffer-relative relptr pointing at offset 16
+        let data_relptr = encode_relptr(0, 16);
+        payload[8..16].copy_from_slice(&(data_relptr as i64).to_le_bytes());
+        // element data
+        for (i, &v) in values.iter().enumerate() {
+            let off = 16 + 8 * i;
+            payload[off..off + 8].copy_from_slice(&v.to_le_bytes());
+        }
+
+        // Header: DATA + MESG + VOIDSTAR. The IFile walker rejects
+        // non-voidstar sub-packets, so set format explicitly.
+        let mut hdr = PacketHeader::data_mesg(VOIDSTAR, payload_size as u64);
+        hdr.offset = padded_meta_len as u32;
+        let mut packet = hdr.to_bytes().to_vec();
+
+        // Metadata block: schema string.
+        let mut meta = vec![0u8; padded_meta_len];
+        meta[0..3].copy_from_slice(&METADATA_HEADER_MAGIC);
+        meta[3] = METADATA_TYPE_SCHEMA_STRING;
+        meta[4..8].copy_from_slice(&(schema_len as u32).to_le_bytes());
+        meta[8..8 + schema_bytes.len()].copy_from_slice(schema_bytes);
+        // null terminator at meta[8 + schema_bytes.len()] is already 0.
+
+        packet.extend_from_slice(&meta);
+        packet.extend_from_slice(&payload);
+        packet
+    }
+
+    // A stream header carries the list-shaped value schema `[a]`, not the
+    // bare element `a`. Production always builds it from the parsed `[a]`
+    // (open_ostream/open_stdio enforce Array via reject_non_list_stream_schema);
+    // tests must mirror that so the header is well-formed. The `a` prefix is
+    // the Array schema-string form.
+    pub(crate) fn list_schema(elem: &TSchema) -> TSchema {
+        morloc_runtime_types::schema::parse_schema(&format!(
+            "a{}",
+            morloc_runtime_types::schema::schema_to_string(elem),
+        )).unwrap()
+    }
+
+    pub(crate) fn stream_file_with_index(
+        edit: impl FnOnce(&mut Vec<morloc_runtime_types::packet::SubpacketEntry>, &mut u64),
+    ) -> Vec<u8> {
+        let elem_schema = parse_schema("i8").unwrap();
+        let mut out = make_stream_header_block(&list_schema(&elem_schema));
+        let mut entries = Vec::new();
+        let mut element_count = 0u64;
+        for values in [&[1i64, 2][..], &[3i64][..]] {
+            entries.push(morloc_runtime_types::packet::SubpacketEntry {
+                offset: out.len() as u64,
+                elem_count: values.len() as u64,
+            });
+            out.extend_from_slice(&build_int_voidstar_subpacket(values));
+            element_count += values.len() as u64;
+        }
+        edit(&mut entries, &mut element_count);
+        let mut diag = TStreamDiag::new();
+        diag.subpacket_count = entries.len() as u64;
+        diag.element_count = element_count;
+        out.extend_from_slice(&morloc_runtime_types::packet::final_footer_packet_as_given(
+            &diag, &entries, morloc_runtime_types::packet::FOOTER_STATUS_CLOSED,
+        ).unwrap());
+        out
+    }
+
+    fn parse_bytes(mut bytes: Vec<u8>) -> Result<ParsedStreamFile, MorlocError> {
+        let size = bytes.len() as u64;
+        parse_stream_file("t.idx", bytes.as_mut_ptr(), size)
+    }
+
+    #[test]
+    fn a_well_formed_index_opens() {
+        let parsed = parse_bytes(stream_file_with_index(|_, _| {})).unwrap();
+        assert!(parsed.final_footer);
+        assert_eq!(parsed.element_count, 3);
+        assert_eq!(parsed.subpacket_entries.len(), 2);
+    }
+
+    fn assert_read_by_scan(bytes: Vec<u8>) {
+        let parsed = parse_bytes(bytes).ok().unwrap();
+        assert!(!parsed.final_footer, "a corrupt index was trusted");
+        assert_eq!(parsed.subpacket_entries.len(), 2);
+        assert_eq!(parsed.element_count, 3);
+    }
+
+    #[test]
+    fn an_index_out_of_order_is_not_trusted() {
+        assert_read_by_scan(stream_file_with_index(|e, _| e.swap(0, 1)));
+    }
+
+    #[test]
+    fn an_index_entry_before_the_body_is_not_trusted() {
+        assert_read_by_scan(stream_file_with_index(|e, _| e[0].offset = 0));
+    }
+
+    #[test]
+    fn an_index_entry_past_the_footer_is_not_trusted() {
+        assert_read_by_scan(stream_file_with_index(|e, _| e[1].offset = 1 << 40));
+    }
+
+    #[test]
+    fn an_index_entry_inside_the_previous_sub_packet_is_not_trusted() {
+        assert_read_by_scan(stream_file_with_index(|e, _| e[1].offset = e[0].offset + 40));
+    }
+
+    fn index_walk_error(mut bytes: Vec<u8>) -> String {
+        let size = bytes.len() as u64;
+        let ptr = bytes.as_mut_ptr();
+        let parsed = parse_stream_file("t.idx", ptr, size).unwrap();
+        match crate::stream_format::verified_index("t.idx", &parsed, ptr, size) {
+            Ok(_) => String::new(),
+            Err(e) => e.to_string(),
+        }
+    }
+
+    #[test]
+    fn an_ifile_refuses_permuted_counts() {
+        let msg = index_walk_error(stream_file_with_index(|e, _| {
+            let c = e[0].elem_count;
+            e[0].elem_count = e[1].elem_count;
+            e[1].elem_count = c;
+        }));
+        assert!(msg.contains("corrupt sub-packet index"), "{msg}");
+    }
+
+    #[test]
+    fn an_ifile_refuses_an_index_that_skips_the_first_sub_packet() {
+        let msg = index_walk_error(stream_file_with_index(|e, n| {
+            *n -= e[0].elem_count;
+            e.remove(0);
+        }));
+        assert!(msg.contains("corrupt sub-packet index"), "{msg}");
+    }
+
+    #[test]
+    fn an_ifile_refuses_an_index_that_skips_the_last_sub_packet() {
+        let msg = index_walk_error(stream_file_with_index(|e, n| {
+            *n -= e[1].elem_count;
+            e.pop();
+        }));
+        assert!(msg.contains("corrupt sub-packet index"), "{msg}");
+    }
+
+    #[test]
+    fn index_counts_that_disagree_with_the_footer_are_not_trusted() {
+        assert_read_by_scan(stream_file_with_index(|_, n| *n += 1));
+    }
+}

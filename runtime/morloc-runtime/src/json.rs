@@ -2037,7 +2037,7 @@ mod tests {
     fn test_random_values_round_trip() {
         let _shm = setup();
         let schemas = crate::deep_tests::SHAPES;
-        let mut g = crate::deep_tests::Gen(0x9e3779b97f4a7c15);
+        let mut g = crate::test_support::Rng(0x9e3779b97f4a7c15);
         for schema_str in schemas {
             let schema = parse_schema(schema_str).unwrap();
             for _ in 0..40 {

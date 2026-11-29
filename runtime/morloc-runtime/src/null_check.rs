@@ -548,7 +548,7 @@ mod tests {
 
     #[test]
     fn env_skip_default_off() {
-        assert!(crate::fork_policy::exits_cleanly_in_a_forked_child(|| {
+        assert!(crate::test_support::exits_cleanly_in_a_forked_child(|| {
             crate::fork_policy::set_test_env(morloc_runtime_types::env::NULL_CHECK.name, None);
             !env_skip_null_check()
         }));

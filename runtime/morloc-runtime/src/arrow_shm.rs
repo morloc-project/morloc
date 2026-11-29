@@ -2126,7 +2126,7 @@ mod tests {
 
     fn alone(work: impl FnOnce() -> bool) {
         let _shm = crate::own_test_registry();
-        assert!(crate::fork_policy::exits_cleanly_in_a_forked_child(work));
+        assert!(crate::test_support::exits_cleanly_in_a_forked_child(work));
     }
 
     #[test]
@@ -2343,14 +2343,14 @@ mod tests {
     #[test]
     fn a_descendant_with_its_ancestors_pid_cannot_release_the_ancestors_reference() {
         alone_with_shm(|| {
-            let ran = crate::fork_policy::as_pid_one(|| {
+            let ran = crate::test_support::as_pid_one(|| {
                 let rel = write_batch(&fixture(), None).unwrap();
                 let base = shm::rel2abs(rel).unwrap();
                 let mut s = FFI_ArrowSchema::empty();
                 let mut a = FFI_ArrowArray::empty();
                 unsafe { shm_to_ffi_owned(base as *const ArrowShmHeader, true, &mut s, &mut a) }.unwrap();
                 let before = unsafe { shm::reference_count(base) };
-                let released = crate::fork_policy::in_a_descendant_with_the_same_pid(|| {
+                let released = crate::test_support::in_a_descendant_with_the_same_pid(|| {
                     release_roots(&mut s, &mut a, false);
                     true
                 });

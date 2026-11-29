@@ -460,8 +460,7 @@ mod tests {
     #[test]
     fn files_go_at_the_rollback_after_them_and_at_the_end() {
         let _shm = ensure_shm();
-        let dir = std::env::temp_dir().join(format!("morloc_arena_files_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_support::TempDir::new("arena_files");
         let make = |n: &str| {
             let p = dir.join(n);
             std::fs::write(&p, b"x").unwrap();
@@ -476,7 +475,6 @@ mod tests {
         let after_rollback = (early.exists(), late.exists());
         drop(g);
         let after_end = early.exists();
-        let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(after_rollback, (true, false));
         assert!(!after_end);
     }

@@ -2419,7 +2419,7 @@ mod tests {
         let _shm = crate::init_test_shm();
         let (id, prev) = begin_dispatch();
         let path = unsafe { tmpfile() };
-        let ok = crate::fork_policy::exits_cleanly_in_a_forked_child(|| {
+        let ok = crate::test_support::exits_cleanly_in_a_forked_child(|| {
             end_dispatch(id, prev);
             true
         });
@@ -2435,7 +2435,7 @@ mod tests {
         let _shm = crate::init_test_shm();
         let (id, prev) = begin_dispatch();
         let ok = std::thread::spawn(|| {
-            crate::fork_policy::exits_cleanly_in_a_forked_child(|| {
+            crate::test_support::exits_cleanly_in_a_forked_child(|| {
                 let path = unsafe { tmpfile() };
                 let (inner, outer) = begin_dispatch();
                 end_dispatch(inner, outer);
@@ -2453,7 +2453,7 @@ mod tests {
     #[test]
     fn a_helper_temp_goes_once_the_dispatches_running_at_its_making_end() {
         let _shm = crate::init_test_shm();
-        assert!(crate::fork_policy::exits_cleanly_in_a_forked_child(|| {
+        assert!(crate::test_support::exits_cleanly_in_a_forked_child(|| {
             forget_dispatches_for_test();
             let (a, pa) = begin_dispatch();
             let path = std::thread::spawn(|| unsafe { tmpfile() }).join().unwrap();
@@ -2518,7 +2518,7 @@ mod tests {
         let _shm = crate::init_test_shm();
         let path = unsafe { tmpfile() };
         let dir = std::path::Path::new(&path).parent().unwrap().to_path_buf();
-        let ran = crate::fork_policy::as_pid_one(|| {
+        let ran = crate::test_support::as_pid_one(|| {
             crate::lease::reclaim();
             true
         });
@@ -2533,7 +2533,7 @@ mod tests {
     fn a_dispatch_in_a_forked_child_keeps_the_temps_of_the_dispatch_it_forked_inside() {
         let _shm = crate::init_test_shm();
         let (id, prev) = begin_dispatch();
-        let ok = crate::fork_policy::exits_cleanly_in_a_forked_child(|| {
+        let ok = crate::test_support::exits_cleanly_in_a_forked_child(|| {
             let path = std::thread::spawn(|| unsafe { tmpfile() }).join().unwrap();
             let (inner, outer) = begin_dispatch();
             end_dispatch(inner, outer);
@@ -2653,12 +2653,9 @@ mod tests {
         let ints = schema_of(c"aj");
         let reals = schema_of(c"af8");
         // A pseudo-random sequence, so a large list stays large compressed.
-        let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut rng = crate::test_support::Rng(0x9e37_79b9_7f4a_7c15);
         let mut noise = |n: usize| -> String {
-            let v: Vec<String> = (0..n).map(|_| {
-                x ^= x << 13; x ^= x >> 7; x ^= x << 17;
-                (x >> 1).to_string()
-            }).collect();
+            let v: Vec<String> = (0..n).map(|_| (rng.next() >> 1).to_string()).collect();
             format!("[{}]", v.join(","))
         };
         for (n, level, ext) in [(3usize, 0i64, "bin"), (3, 3, "bin"), (300_000, 0, "bin"),
@@ -3082,8 +3079,7 @@ mod packet_emit_tests {
     #[test]
     fn save_writes_the_flattened_packet_bytes() {
         let _shm = crate::init_test_shm();
-        let dir = std::env::temp_dir().join(format!("mlc-save-bytes-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_support::TempDir::new("mlc_save_bytes");
         for (json, sch) in cases() {
             let rs = parse_schema(sch).unwrap();
             let abs = crate::json::read_json_with_schema(&json, &rs).unwrap();
@@ -3100,7 +3096,6 @@ mod packet_emit_tests {
                 assert!(got == flattened_packet(abs, &rs, level), "save {sch} level {level}: bytes differ");
             }
         }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

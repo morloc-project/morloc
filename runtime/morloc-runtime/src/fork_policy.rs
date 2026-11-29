@@ -498,137 +498,6 @@ pub(crate) unsafe fn morloc_fork_worker(threads_at_fork: *mut libc::c_long, erro
 
 const FORK_REFUSED_EXIT: libc::c_int = 71;
 
-// Written directly: a forked test process's captured output dies with it.
-#[cfg(test)]
-fn report_status(what: &str, status: i32) {
-    let line = format!("{what} ended with status {status}\n");
-    unsafe { libc::write(2, line.as_ptr() as *const libc::c_void, line.len()) };
-}
-
-#[cfg(test)]
-pub(crate) fn exits_cleanly_in_a_forked_child(work: impl FnOnce() -> bool) -> bool {
-    let pid = unsafe { libc::fork() };
-    if pid == 0 {
-        run_in_child(5, work);
-    }
-    let status = wait_status(pid);
-    if status != 0 {
-        report_status("a forked test process", status);
-    }
-    status == 0
-}
-
-#[cfg(test)]
-pub(crate) fn wait_status(pid: libc::pid_t) -> i32 {
-    if pid < 0 {
-        return 2;
-    }
-    let mut st = 0;
-    loop {
-        let r = unsafe { libc::waitpid(pid, &mut st, 0) };
-        if r == pid {
-            break;
-        }
-        if r < 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
-            return 2;
-        }
-    }
-    if libc::WIFEXITED(st) { libc::WEXITSTATUS(st) } else { 100 + libc::WTERMSIG(st) }
-}
-
-#[cfg(test)]
-extern "C" fn exit_on_alarm(_: libc::c_int) {
-    unsafe { libc::_exit(114) };
-}
-
-#[cfg(test)]
-fn run_in_child(seconds: u32, work: impl FnOnce() -> bool) -> ! {
-    unsafe { libc::signal(libc::SIGALRM, exit_on_alarm as *const () as libc::sighandler_t) };
-    unsafe { libc::alarm(seconds) };
-    let ok = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
-        Ok(ok) => ok,
-        Err(panic) => {
-            let what = panic
-                .downcast_ref::<String>()
-                .map(String::as_str)
-                .or_else(|| panic.downcast_ref::<&str>().copied())
-                .unwrap_or("a panic");
-            let line = format!("a forked test process panicked: {what}\n");
-            unsafe { libc::write(2, line.as_ptr() as *const libc::c_void, line.len()) };
-            false
-        }
-    };
-    unsafe { libc::_exit(if ok { 0 } else { 1 }) }
-}
-
-// FORK-14: runs `body` as pid 1 of new user and pid namespaces; None where unavailable.
-#[cfg(all(test, target_os = "linux"))]
-pub(crate) fn as_pid_one(body: impl FnOnce() -> bool) -> Option<bool> {
-    let uid = unsafe { libc::getuid() };
-    let gid = unsafe { libc::getgid() };
-    let child = unsafe { libc::fork() };
-    assert!(child >= 0);
-    if child == 0 {
-        if unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWPID) } != 0 {
-            unsafe { libc::_exit(77) };
-        }
-        let mapped = std::fs::write("/proc/self/setgroups", "deny").is_ok()
-            && std::fs::write("/proc/self/uid_map", format!("0 {uid} 1")).is_ok()
-            && std::fs::write("/proc/self/gid_map", format!("0 {gid} 1")).is_ok();
-        if !mapped {
-            unsafe { libc::_exit(77) };
-        }
-        let one = unsafe { libc::fork() };
-        if one == 0 {
-            run_in_child(10, || {
-                let one = std::process::id() == 1;
-                if !one {
-                    report_status("a process meant to be pid one is not; its pid", std::process::id() as i32);
-                }
-                one && body()
-            });
-        }
-        unsafe { libc::_exit(wait_status(one)) };
-    }
-    match wait_status(child) {
-        77 if !morloc_runtime_types::env::TEST_REQUIRE_NAMESPACES.get().unwrap() => {
-            eprintln!("skipped: unprivileged user and pid namespaces are unavailable");
-            None
-        }
-        code => {
-            if code != 0 {
-                report_status("the pid-one process", code);
-            }
-            Some(code == 0)
-        }
-    }
-}
-
-// FORK-14: runs `work` in a descendant that is pid 1 of its own namespace.
-#[cfg(all(test, target_os = "linux"))]
-pub(crate) fn in_a_descendant_with_the_same_pid(work: impl FnOnce() -> bool) -> bool {
-    let me = std::process::id();
-    let child = unsafe { libc::fork() };
-    assert!(child >= 0);
-    if child == 0 {
-        if unsafe { libc::unshare(libc::CLONE_NEWPID) } != 0 {
-            unsafe { libc::_exit(78) };
-        }
-        let descendant = unsafe { libc::fork() };
-        if descendant == 0 {
-            run_in_child(5, || std::process::id() == me && work());
-        }
-        unsafe { libc::_exit(wait_status(descendant)) };
-    }
-    // 78: no new pid namespace; 1: the work returned false; 114: timed out;
-    // over 100: killed by signal (status - 100).
-    let status = wait_status(child);
-    if status != 0 {
-        report_status("the same-pid descendant", status);
-    }
-    status == 0
-}
-
 // FORK-11: std::env::set_var would take the environment lock, which a child
 // of the test harness may have inherited held.
 #[cfg(test)]
@@ -650,6 +519,7 @@ pub(crate) fn set_test_env(key: &str, value: Option<&std::ffi::OsStr>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{exits_cleanly_in_a_forked_child, wait_status};
     use std::sync::Arc;
 
     #[test]

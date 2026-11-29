@@ -1041,7 +1041,7 @@ mod tests {
     // where it started.
     #[test]
     fn the_busy_count_stays_balanced_across_processes() {
-        assert!(crate::fork_policy::exits_cleanly_in_a_forked_child(|| unsafe {
+        assert!(crate::test_support::exits_cleanly_in_a_forked_child(|| unsafe {
             let shared = libc::mmap(
                 ptr::null_mut(),
                 std::mem::size_of::<Shared>(),
