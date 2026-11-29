@@ -53,7 +53,7 @@
   mosm `cut 0:100000` on an IFile: 2.5 s and a 1.67 GB peak for 240 MB of
   output; the same slice through stdin takes 0.9 s. C++ and Rust unit-step
   slices decode in place per sub-packet (SLOT-25); what remains:
-  - A Python or R slice: `slice_runs` (stream.rs:8108) locates every
+  - A Python or R slice: `slice_runs` (stream/ifile_slice.rs) locates every
     touched sub-packet before it copies any, `copy_runs` (:8216) builds
     one result block, and the binding decodes it whole.
   - SHM growth doubles (SHM-12), and volumes stay pre-faulted.
@@ -103,20 +103,20 @@
   needed, SizeWalk resolves only in SHM); at level 3 a stride k
   decompresses k times a unit slice's data.
 - **The read-ahead hint for Str slices is always refused.** [read
-  2026-11-28] SLOT-38 path. `slice_bulk_pack_str` (stream.rs ~8524)
+  2026-11-28] SLOT-38 path. `slice_bulk_pack_str` (stream/ifile_slice.rs)
   calls `madvise(payload_base, .., MADV_WILLNEED)` with `payload_base =
   mmap_ptr + payload_off` (~7466), which is only 8-aligned; madvise needs
   a page-aligned address (EINVAL), and the result is ignored. Round the
   address down to a page. Effect not measured.
 - **Interior pages are dropped only on Linux.** [read 2026-11-28] Against
   SLOT-38 and SLOT-25, which state the pages are dropped with no platform
-  qualifier: `drop_mapped_range` (stream.rs ~8313) does its madvise under
+  qualifier: `drop_mapped_range` (stream/ifile_slice.rs) does its madvise under
   `#[cfg(target_os = "linux")]` only, and MADV_DONTNEED does not drop
   pages on macOS (`drop_read_pages` exists for that reason). Fix the code
   or qualify the spec.
 - **A unit-step slice refuses Table elements that a strided slice and an
   index accept.** [speculative 2026-11-28] Gap in SLOT-38. `slice_runs`
-  (stream.rs ~8363) and `shared_ifile_slice_with` (~8244) refuse "Arrow
+  (stream/ifile_slice.rs) and `shared_ifile_slice_with` refuse "Arrow
   table"; `.[0:10:2]` (`slice_strided_deep`) and `.[3]` (`deep_copy_one`)
   reach `deep_copy_alloc`, whose CopyWalk has a Table arm (voidstar.rs
   ~1638). Unconfirmed: whether that Table copy is correct, and whether the

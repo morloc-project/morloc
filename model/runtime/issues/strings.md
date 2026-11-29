@@ -23,7 +23,7 @@ the runtime's rule. What remains:
   and a SIMD call per string. Bodies that lie side by side could be
   validated as one span.
 - **Perf: slice and element results are checked again.** [read,
-  2026-11-09] `require_text` (stream.rs) runs the outside-data check over
+  2026-11-09] `require_text` (stream/ifile.rs) runs the outside-data check over
   every IFile slice and element result, even when its sub-packet was
   relocated and so already checked. Only zero-copy (File) sources need it.
 - **Perf: an imported table's text is checked on every import.** [read,

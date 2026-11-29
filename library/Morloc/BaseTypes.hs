@@ -294,7 +294,7 @@ mlcKindOStream = 2
 -- storage type here and passes it to its type-to-SerialAST converter.
 --
 -- The runtime enforces the same invariant on the read side
--- (@reject_non_list_stream_schema@ in @morloc-runtime/stream.rs@).
+-- (@reject_non_list_stream_schema@ in @morloc-runtime/stream/open.rs@).
 handleStorageType :: TVar -> Type -> Type
 handleStorageType v a
   | v == ostreamVar || v == istreamVar = AppT (VarT list) [TyA a]

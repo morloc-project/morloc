@@ -113,8 +113,8 @@ re-checked.
 ## Limits (IFACE-12)
 
 - **Concurrent calls to one streaming command may clash.** [speculative]
-  "@stdout already open in this nexus" (morloc-runtime/src/stream.rs:
-  2437-2446).
+  "@stdout already open in this nexus" (morloc-runtime/src/stream/stdio.rs
+  `open_stdio_in`).
 
 ## Front end and its children (IFACE-2, IFACE-20, IFACE-23)
 

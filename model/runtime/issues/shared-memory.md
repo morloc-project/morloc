@@ -158,7 +158,7 @@ Changes here touch locks and ownership: model first.
   (a block-header change: rides the cycle's ABI bump); u16 generations
   wrap, so it is a detector, not a guarantee.
 - **`free_rel` drops a reference that does not resolve.** [read,
-  2026-11-13] stream.rs `free_rel` ignores a `rel2abs` failure. That is
+  2026-11-13] stream/write.rs `free_rel` ignores a `rel2abs` failure. That is
   right for a namespace a recovery discarded (SHM-10) and wrong for a
   corrupt reference, which should end the process as SHM-19 does; the two
   are not told apart.

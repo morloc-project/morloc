@@ -37,7 +37,7 @@ under runtime/.
   passes) would close the first two; reads are opened in the pool, so the
   server's identities would have to be shared with pools. Outside a
   server, the race guard on the nexus's own stdio (`reject_dev_stdio_path`,
-  stream.rs:2962, and `is_stdin_device`, stream.rs:2883) still matches
+  stream/stdio.rs, and `is_stdin_device`, stream/stdio.rs) still matches
   literal paths only.
 - **The daemon ignores a query key it does not know.** [read, 2026-11-04]
   morloc-runtime-types http_query.rs `render_selection` keeps only

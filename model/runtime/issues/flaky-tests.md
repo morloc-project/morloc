@@ -10,7 +10,7 @@
 - **Reader slot test fails under the gate.** [reproduced once] Against
   SLOT-9. The full gate on 2026-10-11 failed
   `stream::tests::a_readers_slot_for_a_stream_another_process_closed_is_released`
-  (morloc-runtime/src/stream.rs, the final `assert!` of the forked child's
+  (morloc-runtime/src/stream/tests.rs, the final `assert!` of the forked child's
   result). 40 isolated runs and 4 full `cargo test -p morloc-runtime --lib`
   runs passed. The child's diagnostic line ("slot before ..., released ...,
   references held ...") is not kept by the gate's filter, so which of the
@@ -122,6 +122,5 @@
   tests in the process.
 - **The stdio sink a test installs stays for the process.** [read
   2026-11-28] `custody::set_stdio_sink` is first-set-wins (custody.rs:625);
-  eight write-behind stdout tests install `recording_sink` (stream.rs
-  ~14764 onward), so any other stdio test sees the recording sink or the
+  eight write-behind stdout tests install `recording_sink` (stream/write_behind_tests.rs), so any other stdio test sees the recording sink or the
   test-socket path depending on test order. No failure known.

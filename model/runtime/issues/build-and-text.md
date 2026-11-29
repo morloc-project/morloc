@@ -132,7 +132,7 @@
   module's directory (Reduce.hs).
 - **`cargo clippy` fails on morloc-runtime.** [reproduced 2026-10-15]
   `clippy::not_unsafe_ptr_arg_deref` (deny by default) at
-  morloc-runtime/src/stream.rs `write_subpacket`: a safe
+  morloc-runtime/src/stream/write.rs `write_subpacket`: a safe
   public function takes an `AbsPtr` (`*mut u8`) it passes on to
   `voidstar::flatten_portable_in_place`.
   The crate's own lint denials (json.rs casts) go unchecked while this

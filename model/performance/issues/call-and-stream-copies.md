@@ -33,9 +33,9 @@ None is scheduled.
   catch R errors (R_tryCatchError) and re-raise after the call returns, since
   R_UnwindProtect only runs cleanup while the longjmp crosses the runtime.
 - **A channel write lands its buffer again.** [measured] flush_write_buffer_at
-  (stream.rs:3987-4025) copies the sealed buffer into a fresh landing,
+  (stream/write.rs) copies the sealed buffer into a fresh landing,
   shifts its records and relocates it, all under the slot lock; elements
-  larger than the buffer already skip it (stream.rs:4278-4299). A/B
+  larger than the buffer already skip it (stream/write.rs `append_one_element`). A/B
   against the oversize path: 30-45 ms/GiB, 15-20% of a channel that only
   copies, 3% or less of a parsing pipeline. Channels come only from
   `@parse` over an IStream; their users are C++ readers in /work/tests.

@@ -17,10 +17,10 @@ const PID_READ_SITES: &[&str] = &[
     "morloc-runtime/run.rs::publish_run",
     "morloc-runtime/run.rs::gen_id",
     "morloc-runtime/slurm_ffi.rs::make_job_dir",
-    "morloc-runtime/stream.rs::shared_close_handle_with_status",
-    "morloc-runtime/stream.rs::allocate_slot_cas",
+    "morloc-runtime/stream/close.rs::shared_close_handle_with_status",
+    "morloc-runtime/stream/slot.rs::allocate_slot_cas",
     "morloc-runtime-types/process.rs::own_start_time",
-    "morloc-runtime/stream.rs::verify_stdio_opener_pid",
+    "morloc-runtime/stream/stdio.rs::verify_stdio_opener_pid",
     "morloc-runtime/custody.rs::push_with",
     "morloc-runtime/custody.rs::take_custody",
     "morloc-runtime/custody.rs::open",
@@ -36,7 +36,7 @@ const PID_READ_SITES: &[&str] = &[
     "morloc-nexus/mcp.rs::new_session_id",
     "morloc-runtime/ipc_ffi.rs::recv",
     "morloc-runtime/fork_pool.rs::worker",
-    "morloc-runtime/stream.rs::is_this_process",
+    "morloc-runtime/stream/open.rs::is_this_process",
     "morloc-runtime/daemon_ffi.rs::write_port_file_atomic",
     "morloc-runtime/ipc_ffi.rs::accept_or_watch",
     "morloc-runtime/ipc_ffi.rs::try_answer_ping",
@@ -1086,7 +1086,7 @@ const NET_11_READ_SITES: &[(&str, &str)] = &[
     ("morloc-runtime-types/compression.rs::decompress_payload_zstd_into .read", "an in-memory decoder"),
     ("morloc-runtime/cli.rs::spool_to_temp .read", "copies every byte to a file"),
     ("morloc-runtime/slurm_bridge.rs::rpc BufReader::new", "one request per connection"),
-    ("morloc-runtime/stream.rs::read_schema_from_file .read", "a file's first bytes; the file is opened again to read it"),
+    ("morloc-runtime/stream/open.rs::read_schema_from_file .read", "a file's first bytes; the file is opened again to read it"),
     ("morloc-runtime/pool_ffi.rs::serve libc::read", "drains a wake pipe"),
     ("morloc-runtime/cpus.rs::read_small_file .read", "a small proc or sysfs file, read whole"),
 ];
@@ -1505,10 +1505,10 @@ fn every_host_installs_the_panic_hook() {
 
 #[test]
 fn only_catch_scopes_catch_a_panic() {
-    // PANIC-2: catch() is the only catch; stream.rs re-raises what it catches.
+    // PANIC-2: catch() is the only catch; stream/local.rs re-raises what it catches.
     let allowed = [
         "morloc-runtime-types/panic.rs::catch",
-        "morloc-runtime/stream.rs::with_process_local_slot",
+        "morloc-runtime/stream/local.rs::with_process_local_slot",
         "rustmorloc/lib.rs::dispatch_guard",
         "rustmorloc/lib.rs::mlc_try",
         // SLOT-25: holds a decoder's throw across the runtime call, then resumes it.

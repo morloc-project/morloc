@@ -51,7 +51,7 @@ morloc-runtime-types/src/packet.rs, FFI = morloc-runtime/src/packet_ffi.rs.
   product unchecked and the length not bounded by the volume (SHM-18
   bounds nested reads). Use `rel2abs_extent` with a checked multiply, also
   for the per-element path.
-- [read 2026-11-29] stream.rs `shared_materialize_subpacket_from_bytes`
+- [read 2026-11-29] stream/files.rs `shared_materialize_subpacket_from_bytes`
   sums header size, metadata and the header's payload length unchecked: a
   length near u64::MAX panics (debug) or slices start > end (release).
 - [read 2026-11-29] nexus dispatch.rs `run_remote_command` computes

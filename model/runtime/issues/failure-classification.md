@@ -45,7 +45,7 @@ reference is not (PANIC-14).
   - PANIC-4 says a thread finding a poisoned lock never uses the data;
     rustmorloc fv.rs:69/113/160 (STATE-4), voidstar.rs:991/1002/1022,
     runtime-types compression.rs:739/765, shm.rs:2312/2498,
-    stream.rs:5115/5223/5257/5321 take it by design. State the exception
+    stream/ahead.rs (`AheadJob.blocks`) take it by design. State the exception
     or route them through `poisoned_lock()`.
   - Which user catches may hold morloc failures: a Rust `catch_unwind`, a
     Python bare `except:`, a C++ `catch (...)` all can. A dead peer and a

@@ -81,7 +81,7 @@
   `e21Aa_long_constructor_name` cases test nothing.
 - **An enum tag read through an IFile is not checked.** [read 2026-11-04]
   Violates WIRE-10. Uncompressed, aligned IFile sub-packets are served from
-  the mapping (stream.rs `SubpacketSrc::File`); the bracket and slice paths
+  the mapping (stream/cache.rs `SubpacketSrc::File`); the bracket and slice paths
   (`ifile_bracket_index_against_slot`, `slice_runs`/`copy_runs`, which
   call `adjust_records_within` with no check) never reach the landing
   check, so an IFile `[DNA]` with a tag of 4 reaches the language. A scalar

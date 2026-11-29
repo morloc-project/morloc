@@ -38,19 +38,19 @@ unchanged since the benchmarked a2e21e97).
 
 1. The pool's `_mlc_next` calls `mlc_next`, `from_voidstar`, then
    `shfree_cpp` on the block. The batch is then moved, not copied.
-2. `next_file_subpacket` (R/stream.rs:4086-4142) reads the stream through
+2. `next_file_subpacket` (R/stream/read.rs) reads the stream through
    a read-only `MAP_PRIVATE` mmap of the file.
-   `materialize_subpacket_at_offset` (R/stream.rs:5772-5848) returns a
+   `materialize_subpacket_at_offset` (R/stream/cache.rs) returns a
    pointer into the mapping for an uncompressed, 8-aligned sub-packet,
    copies an unaligned one into shared memory, and decompresses a
    compressed one into shared memory.
-3. But `materialize_and_finalise_subpacket` (R/stream.rs:4183-4221) turns
+3. But `materialize_and_finalise_subpacket` (R/stream/read.rs) turns
    even the in-mapping pointer into a shared-memory copy:
    `read_binary_with_hint` (R/voidstar.rs:580-589) `shmalloc`s the whole
    sub-packet, copies it, and walks the schema to relocate relative
-   pointers. The "zero-copy" comment at R/stream.rs:5745 holds only for
+   pointers. The "zero-copy" comment in R/stream/cache.rs holds only for
    the IFile index path.
-4. `drop_read_pages` (R/stream.rs:4148-4177) remaps the range behind the
+4. `drop_read_pages` (R/stream/read.rs) remaps the range behind the
    cursor to drop page-table entries.
 5. C++ `from_voidstar` (C:1134-1145) decodes: `assign` per vector (one
    malloc and memcpy), a `std::string` per string.
@@ -76,7 +76,7 @@ language). In the pool:
 1. `_mlc_write`: size walk, `shmalloc` a 10 MiB block, `to_voidstar`
    (bulk memcpy for the vector, C:1323-1330): **copy 1**. After
    `mlc_write`, `shfree` scrubs it: **memset 2**.
-2. `write_subpacket` (R/stream.rs:3891-4012) makes a fresh
+2. `write_subpacket` (R/stream/write.rs) makes a fresh
    `scratch: Vec<u8>` per `@write` (:3959). `append_one_element`
    (:3701-3878) flattens: size walk, `buf.resize(total, 0)`
    (R/voidstar.rs:1179), **memset 1**; copy into scratch, **copy 2**; copy
@@ -87,7 +87,7 @@ language). In the pool:
 
 In the nexus custodian (SLOT-10):
 4. `compact_sealed_buffer` (custody.rs:595-754, write_behind.rs:204-240):
-   the index starts with room for 1024 entries (R/stream.rs:100), one is
+   the index starts with room for 1024 entries (R/stream/registry.rs `WRITE_BUFFER_INDEX_INITIAL_CAP`), one is
    used, so the 10 MiB data region is moved left by ~16 KiB: **copy 4**,
    a memmove.
 5. `emit` (custody.rs:756-790): `pwritev` of header and payload (**copy
