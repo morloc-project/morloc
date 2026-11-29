@@ -223,7 +223,7 @@ setupServerAndSocket reg lang0 = Socket lang socket
     -- resolves to its host pool (cpp). Centralised here so no caller can emit
     -- a phantom guest socket by forgetting to map. Identity for non-members.
     lang = LR.poolOf reg lang0
-    socket = "pipe-" <> pretty (ML.showLangName lang)
+    socket = pretty (ML.poolSocketName lang)
 
 -- This is where the default file organization of morloc is set
 defaultFields :: IO (K.KeyMap Text)

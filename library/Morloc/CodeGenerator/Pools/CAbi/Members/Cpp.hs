@@ -2712,7 +2712,7 @@ cppClosureProxyLambda cloInit ins out = do
         , "for (const auto& __c : std::get<2>(__clo)) { __pkts.push_back(__c.data()); }"
         ]
           <> pushes
-          <> [ "std::string __sock = std::string(\"pipe-\") + std::get<0>(__clo);"
+          <> [ "std::string __sock = mlc_pool_socket(std::get<0>(__clo));"
              , "mlc::Packet __res(foreign_call_v(__sock.c_str(), (size_t)std::get<1>(__clo), __pkts.data(), __pkts.size()));"
              , "return " <> resDoc <> ";"
              ]
@@ -2745,7 +2745,7 @@ cppClosureProxyLambda cloInit ins out = do
             , indent 4 (vsep
                 [ "std::vector<const uint8_t*> __pkts;"
                 , "for (const auto& __p : std::get<2>(__o)) { __pkts.push_back(__p.data()); }"
-                , "std::string __sock = std::string(\"pipe-\") + std::get<0>(__o);"
+                , "std::string __sock = mlc_pool_socket(std::get<0>(__o));"
                 , "mlc::Packet __res(foreign_call_v(__sock.c_str(), (size_t)__s, __pkts.data(), __pkts.size()));"
                 , "__o = _get_value<" <> pretty cppClosureWireTupleName <> ">(__res.get(), mlc_schema_table[" <> pretty restSid <> "]);"
                 ])

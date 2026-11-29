@@ -17,6 +17,7 @@ import ConfigTests (configTests)
 import EffectBoundaryTests (effectBoundaryTests)
 import EnvSpecTests (envSpecTests)
 import EnvTests (envTests)
+import PoolSocketTests (poolSocketTests)
 import FutharkTupleTests (futharkTupleTests)
 import GoldenMakefileTests (discoverGoldenTests)
 import GoldenShard (Shard (..), lookupShard)
@@ -157,6 +158,7 @@ unitTests =
   , langSupportTests
   , goldenShardTests
   , envTests
+  , poolSocketTests
   ]
 
 main :: IO ()

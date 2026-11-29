@@ -3013,7 +3013,7 @@ buildManifest ManifestInputs{..} =
       jsonObj
         [ ("lang", jsonStr (ML.showLangName lang))
         , ("exec", jsonStrArr (map MT.pack (makeExecArgs lang)))
-        , ("socket", jsonStr ("pipe-" <> ML.showLangName lang))
+        , ("socket", jsonStr (ML.poolSocketName lang))
         -- Per-pool source fingerprint. The compiler emits a placeholder
         -- token here and overwrites it after the pool sources are
         -- rendered ('Morloc.patchManifestPoolHashes'). The runtime nexus

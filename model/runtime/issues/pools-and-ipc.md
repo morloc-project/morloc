@@ -97,6 +97,9 @@ Details and evidence: /work/plans/runtime-audit-2026-10-10/C-processes.md.
 - **Generated C++ callers rebuild the socket path on every call.**
   [measured, 2026-11-13] C++ foreign_call_v builds a std::string per call
   (well under 0.1 us). Python joins each path once since 4dcd24b32.
+  [read] Rust `rustmorloc::foreign_call` copies the tmpdir into a String,
+  formats the path and builds a CString on every call (three allocations);
+  a staged closure call also formats its socket name each time.
 - **Every R pool leaves an `Rtmp*` directory in /tmp.** [reproduced
   2026-11-14] One run of any program with an R pool adds one empty
   `/tmp/RtmpXXXXXX` (R's per-session temp dir): the pool ends without R's

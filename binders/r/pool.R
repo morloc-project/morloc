@@ -443,6 +443,10 @@ mlc_table_import <- function(batch, typename) {
   stop(paste0("cannot import a table as '", typename, "'"))
 }
 
+mlc_pool_socket_path <- function(lang) {
+  paste0(global_state$tmpdir, "/", "pipe-", lang)
+}
+
 mlc_reify <- function(f, home_lang) {
   origin <- attr(f, "morloc_origin")
   if (!is.null(origin)) return(origin)
@@ -469,7 +473,7 @@ mlc_reify <- function(f, home_lang) {
 mlc_spawn <- function(f, handle, schema) {
   r <- mlc_reify(f, MLC_HOME_LANG)
   packets <- c(r[[3]], list(morloc_put_value(handle, schema, TRUE)))
-  sock <- paste0(global_state$tmpdir, "/pipe-", r[[1]])
+  sock <- mlc_pool_socket_path(r[[1]])
   morloc_mlc_spawn(sock, as.integer(r[[2]]), packets, handle)
   invisible(NULL)
 }
@@ -501,7 +505,7 @@ mlc_reflect_from_tuple <- function(tup, arg_codecs, res_codec) {
   home_lang <- tup[[1]]
   mid <- tup[[2]]
   captured <- tup[[3]]
-  sock <- paste0(global_state$tmpdir, "/pipe-", home_lang)
+  sock <- mlc_pool_socket_path(home_lang)
   f <- function(...) {
     args <- list(...)
     arg_packets <- lapply(seq_along(args), function(i) mlc_encode(args[[i]], arg_codecs[[i]]))
@@ -571,7 +575,7 @@ mlc_papply_remote <- function(f, origin, xs) {
       arg_codecs[seq_along(arg_codecs) > length(xs)], res_codec))
   }
   take <- st$take
-  sock <- paste0(global_state$tmpdir, "/pipe-", home_lang)
+  sock <- mlc_pool_socket_path(home_lang)
   own <- lapply(seq_len(take), function(i) mlc_encode(xs[[i]], arg_codecs[[i]]))
   tup <- mlc_call_released(sock, st$stage, c(packets, own), own, NULL)
   g <- mlc_reflect_from_tuple(tup, arg_codecs[seq_along(arg_codecs) > take], res_codec)

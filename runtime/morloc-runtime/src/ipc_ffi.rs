@@ -1481,7 +1481,7 @@ pub(crate) unsafe fn send_and_receive_over_socket(
 unsafe fn peer_died(socket_path: *const c_char, why: &str) -> *mut u8 {
     let path = CStr::from_ptr(socket_path).to_string_lossy();
     let name = path.rsplit('/').next().unwrap_or(&path);
-    let pool = name.strip_prefix("pipe-").unwrap_or(name);
+    let pool = name.strip_prefix(morloc_runtime_types::POOL_SOCKET_PREFIX).unwrap_or(name);
     let message = format!("the {pool} pool ended during the call ({why})");
     let packet = crate::packet_ffi::make_peer_died_packet(&message);
     if packet.is_null() {

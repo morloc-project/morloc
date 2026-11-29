@@ -1624,7 +1624,7 @@ rustReflectClosureAssembler (SerialClosure ins out) = do
                   [ "if __morloc_o.2.len() == __morloc_n + __morloc_k {"
                   , indent 4 $ vsep
                       [ "let __morloc_pkts: Vec<*const u8> = __morloc_o.2.iter().map(|__morloc_p| __morloc_p.as_ptr()).collect();"
-                      , "__morloc_o = unsafe { ::rustmorloc::get_value(::rustmorloc::Packet::new(::rustmorloc::foreign_call(&format!(\"pipe-{}\", __morloc_o.0), __morloc_s as u32, &__morloc_pkts)).as_ptr(), " <> RP.schemaRef restSid <> ") };"
+                      , "__morloc_o = unsafe { ::rustmorloc::get_value(::rustmorloc::Packet::new(::rustmorloc::foreign_call(&::rustmorloc::pool_socket(&__morloc_o.0), __morloc_s as u32, &__morloc_pkts)).as_ptr(), " <> RP.schemaRef restSid <> ") };"
                       ]
                   , "}"
                   ]
@@ -1656,7 +1656,7 @@ rustReflectClosureAssembler (SerialClosure ins out) = do
           vsep
             ( [ "let __morloc_clo: ::rustmorloc::ClosureOrigin = " <> tup <> ";" ]
                 <> ["let __morloc_clo_s = __morloc_clo.clone();" | isJust step]
-                <> [ "let __morloc_caps = (format!(\"pipe-{}\", __morloc_clo.0), __morloc_clo.clone());"
+                <> [ "let __morloc_caps = (::rustmorloc::pool_socket(&__morloc_clo.0), __morloc_clo.clone());"
                    , "let __morloc_p = ::rustmorloc::proxy" <> pretty n <> "("
                    , indent 4 $
                        vsep

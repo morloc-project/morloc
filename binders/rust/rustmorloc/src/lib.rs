@@ -3643,6 +3643,11 @@ pub unsafe fn reify_capture<T: ToVoidstar>(value: &T, schema: &Schema) -> Vec<u8
 // startup by the generated pool's main() before any dispatch.
 static TMPDIR: std::sync::OnceLock<CString> = std::sync::OnceLock::new();
 
+/// The socket file name of `lang`'s pool, relative to the pool tmpdir.
+pub fn pool_socket(lang: &str) -> String {
+    format!("{}{}", morloc_runtime_types::POOL_SOCKET_PREFIX, lang)
+}
+
 /// Record the pool tmpdir (argv[2]) for foreign-call socket resolution.
 pub fn set_tmpdir(dir: &str) {
     let _ = TMPDIR.set(CString::new(dir).unwrap_or_default());
@@ -4912,7 +4917,7 @@ pub unsafe fn spawn<R>(f: &FnValue1<u64, R>, handle: u64, schema: &Schema) {
         .get()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let sock = cstr_arg(&format!("{}/pipe-{}", tmpdir, home), "@spawn");
+    let sock = cstr_arg(&format!("{}/{}", tmpdir, pool_socket(&home)), "@spawn");
     let mut err: *mut c_char = std::ptr::null_mut();
     mlc_spawn(sock.as_ptr(), mid as u32, ptrs.as_ptr(), ptrs.len(), handle as i64, &mut err);
     if !err.is_null() {
