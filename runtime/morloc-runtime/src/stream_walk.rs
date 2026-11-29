@@ -148,7 +148,7 @@ pub(crate) enum WalkStep {
 ///
 /// Grammar:
 /// ```text
-///   path        ::= step path | ε
+///   path        ::= step path | <empty>
 ///   step        ::= "." segment
 ///   segment     ::= int | name | "[]" | "[:]" | group
 ///   group       ::= "(" path { ";" path } ")"

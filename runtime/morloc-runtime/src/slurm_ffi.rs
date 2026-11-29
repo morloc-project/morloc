@@ -5,11 +5,7 @@ use std::ptr;
 
 use crate::error::{clear_errmsg, set_errmsg, take_reason, MorlocError};
 
-// ── C-compatible types ───────────────────────────────────────────────────────
-
 pub use morloc_runtime_types::abi::Resources;
-
-// ── sbatch_resource_args ─────────────────────────────────────────────────────
 
 /// SLURM's `D-HH:MM:SS` for a walltime in seconds.
 fn slurm_time(seconds: i32) -> String {
@@ -30,8 +26,6 @@ pub(crate) fn sbatch_resource_args(res: &Resources) -> Vec<String> {
     if res.gpus > 0 { args.push(format!("--gres=gpu:{}", res.gpus)); }
     args
 }
-
-// ── slurm_job_end_state ──────────────────────────────────────────────────────
 
 /// The state a job ended in, or `None` while it may still make progress.
 pub(crate) unsafe fn slurm_job_end_state(job_id: u32) -> Option<String> {
@@ -64,8 +58,6 @@ pub(crate) unsafe fn slurm_job_end_state(job_id: u32) -> Option<String> {
     end
 }
 
-// ── shell_escape ─────────────────────────────────────────────────────────────
-
 fn shell_escape(input: &str) -> String {
     let mut out = String::with_capacity(input.len() + 10);
     out.push('\'');
@@ -79,8 +71,6 @@ fn shell_escape(input: &str) -> String {
     out.push('\'');
     out
 }
-
-// ── submit_morloc_slurm_job ──────────────────────────────────────────────────
 
 pub(crate) unsafe fn submit_morloc_slurm_job(
     nexus_path: *const c_char,
@@ -267,8 +257,6 @@ fn job_stderr_head(path: &str) -> String {
     let text = text.trim_end();
     if text.is_empty() { String::new() } else { format!(":\n{}", text) }
 }
-
-// ── remote_call ──────────────────────────────────────────────────────────────
 
 pub(crate) unsafe fn remote_call(
     midx: i32,

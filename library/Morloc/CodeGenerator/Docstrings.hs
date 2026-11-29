@@ -1121,8 +1121,6 @@ underOptional :: WireShape -> WireShape
 underOptional (WOptional s) = s
 underOptional s = s
 
--- ── Validation ────────────────────────────────────────────────────
-
 -- | Validate the docstring fields on a positional or optional arg against
 -- its wire shape. The schema text appears only in error messages.
 validateArgShape :: WireShape -> Text -> Bool -> ArgDocVars -> Either Text ArgShape
@@ -1315,8 +1313,6 @@ validateOtherCompound shape schema docs
   banIf (docListForm docs /= Nothing)     "@list.form"
   banIf (not (null (docListChecks docs))) "@list.check.*"
   Right AsOtherCompound
-
--- ── Internal helpers ──────────────────────────────────────────────
 
 isList :: WireShape -> Bool
 isList (WList _) = True

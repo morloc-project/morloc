@@ -100,8 +100,6 @@ unsafe fn resolve_data_filename(
     filename
 }
 
-// ── Pool-source fingerprint (from _MORLOC_POOL_HASH) ─────────────────────────
-
 fn pool_hash() -> u64 {
     static CACHED: PublishOnce<u64> = PublishOnce::new();
     *CACHED.get_or_init(|| {
@@ -119,8 +117,6 @@ fn pool_hash() -> u64 {
 pub(crate) fn morloc_pool_hash() -> u64 {
     pool_hash()
 }
-
-// ── Cache base directory ──────────────────────────────────────────────────
 
 fn cache_base() -> Result<PathBuf, String> {
     static CACHED: PublishOnce<Result<PathBuf, String>> = PublishOnce::new();
@@ -182,8 +178,6 @@ pub(crate) unsafe fn morloc_cache_path(
     }
 }
 
-// ── Hit/miss counters ──────────────────────────────────────────────────────
-
 static CACHE_HITS: AtomicU64 = AtomicU64::new(0);
 static CACHE_MISSES: AtomicU64 = AtomicU64::new(0);
 static CACHE_STORES: AtomicU64 = AtomicU64::new(0);
@@ -205,8 +199,6 @@ pub(crate) fn morloc_cache_record_miss() {
 pub(crate) fn morloc_cache_record_store() {
     CACHE_STORES.fetch_add(1, Ordering::Relaxed);
 }
-
-// ── Cache key computation ──────────────────────────────────────────────────
 
 /// Compute a cache key from the manifold id and the schema-resolved
 /// content of each argument packet. Formula:
@@ -326,8 +318,6 @@ unsafe fn read_and_validate_cache_file(
     data
 }
 
-// ── Label-aware lookup / store wrappers ────────────────────────────────────
-
 /// Look up a cached result packet under @label/@ for the given key.
 /// Returns the packet bytes (caller frees with `libc::free`) and writes
 /// the byte length into `*size_out` on hit. Returns NULL on miss or on
@@ -439,8 +429,8 @@ unsafe fn cache_entry_is_valid(
 ///       A full voidstar data packet (32-byte header + SCHEMA_STRING
 ///       metadata + optional zstd payload), content-addressed.
 ///
-/// `data_hash = hash_voidstar(voidstar)` — the schema-directed
-/// structural hash — so equal values from different call sites (any
+/// `data_hash = hash_voidstar(voidstar)` -- the schema-directed
+/// structural hash -- so equal values from different call sites (any
 /// label, any pool language) collapse onto one content file
 /// regardless of allocation history.
 ///
@@ -582,8 +572,6 @@ pub(crate) unsafe fn morloc_cache_store(
     }
     true
 }
-
-// ── hash_voidstar ──────────────────────────────────────────────────────────
 
 pub(crate) unsafe fn hash_voidstar(
     data: *const c_void,
@@ -842,8 +830,6 @@ impl<'r> Walker<()> for HashWalk<'r> {
     }
 }
 
-// ── hash_morloc_packet ─────────────────────────────────────────────────────
-
 pub(crate) unsafe fn hash_morloc_packet(
     packet: *const u8,
     schema: *const CSchema,
@@ -906,8 +892,6 @@ pub(crate) unsafe fn hash_morloc_packet(
 
     true
 }
-
-// ── Cache filename generation ──────────────────────────────────────────────
 
 pub(crate) unsafe fn make_cache_filename_ext(
     key: u64,

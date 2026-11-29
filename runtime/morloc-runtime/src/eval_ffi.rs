@@ -113,8 +113,6 @@ pub(crate) fn make_morloc_pattern_end() -> *mut MorlocPattern {
     }
 }
 
-// ── BigInt helpers ───────────────────────────────────────────────────────────
-
 /// Convert a decimal string (possibly with leading '-') to a Vec of uint64
 /// limbs in little-endian order using two's complement for negative values.
 /// For values that fit in i64 (the common case), produces exactly 1 limb.
@@ -227,8 +225,6 @@ pub fn limbs_to_decimal(limbs: &[u64]) -> String {
     let s = String::from_utf8(digits).unwrap_or_else(|_| "0".to_string());
     if negative { format!("-{}", s) } else { s }
 }
-
-// ── Core evaluator ───────────────────────────────────────────────────────────
 
 type BndVars<'a> = HashMap<&'a str, AbsPtr>;
 
@@ -2016,8 +2012,6 @@ unsafe fn path_voidstar_to_cstr(
     *buf.add(arr.size) = 0;
     Ok(buf)
 }
-
-// ── Public entry point ────���─────────────────────────────────��────────────────
 
 pub(crate) unsafe fn morloc_eval(
     expr: *mut MorlocExpression,

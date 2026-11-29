@@ -7,8 +7,6 @@ use std::ptr;
 
 use crate::error::{clear_errmsg, set_errmsg, MorlocError};
 
-// ── Cross-platform helpers ─────────────────────────────────────────────────
-
 /// Return the current errno value (cross-platform).
 #[cfg(target_os = "linux")]
 #[inline]
@@ -92,8 +90,6 @@ pub unsafe fn set_nosigpipe(fd: i32) {
         );
     }
 }
-
-// ── File operations ────────────────────────────────────────────────────────
 
 pub(crate) unsafe fn file_exists(filename: *const c_char) -> bool {
     if filename.is_null() {
@@ -342,8 +338,6 @@ pub(crate) unsafe fn write_atomic(
     }
 }
 
-// ── Binary I/O ─────────────────────────────────────────────────────────────
-
 pub(crate) unsafe fn read_binary_file(
     filename: *const c_char,
     file_size: *mut usize,
@@ -480,8 +474,6 @@ pub(crate) unsafe fn print_binary(
     write_binary_fd(libc::STDOUT_FILENO, buf, count, errmsg)
 }
 
-// ── Display ────────────────────────────────────────────────────────────────
-
 pub(crate) unsafe fn hex(ptr: *const c_void, size: usize) {
     if ptr.is_null() || size == 0 {
         return;
@@ -498,8 +490,6 @@ pub(crate) unsafe fn hex(ptr: *const c_void, size: usize) {
     }
 }
 
-// ── xxHash wrapper and mix ─────────────────────────────────────────────────
-
 /// Mix two 64-bit hash values. Matches the C implementation in cache.c.
 pub(crate) fn mix(a: u64, b: u64) -> u64 {
     const PRIME64_1: u64 = 0x9E3779B185EBCA87;
@@ -508,8 +498,6 @@ pub(crate) fn mix(a: u64, b: u64) -> u64 {
     a = (a << 31) | (a >> 33);
     a.wrapping_mul(PRIME64_2)
 }
-
-// ── String utilities ───────────────────────────────────────────────────────
 
 /// dirname - returns pointer into the input string (modifies it in-place)
 /// Matches the C behavior: returns "." for empty/NULL, strips trailing slashes

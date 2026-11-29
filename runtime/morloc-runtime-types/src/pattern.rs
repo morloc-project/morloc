@@ -30,8 +30,6 @@
 use crate::error::MorlocError;
 use crate::schema::{reroot_under, Schema, SerialType};
 
-// ── AST ──────────────────────────────────────────────────────────────────
-
 /// A parsed pattern-chain path.
 ///
 /// Mirrors the Haskell `Path` type. The `Group` variant terminates the
@@ -67,8 +65,6 @@ pub enum LinearStep {
         step: Option<i64>,
     },
 }
-
-// ── Parser ───────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParseError {
@@ -387,8 +383,6 @@ fn parse_group_body(p: &mut Parser<'_>) -> Result<Vec<Path>, ParseError> {
     Ok(children)
 }
 
-// ── Schema-check walker ─────────────────────────────────────────────────
-
 /// Errors from walking a `Path` against a `Schema`.
 #[derive(Debug, Clone)]
 pub enum WalkError {
@@ -582,8 +576,6 @@ fn make_tuple(mut children: Vec<Schema>) -> Schema {
     }
 }
 
-// ── Runtime-walker encoding ─────────────────────────────────────────────
-
 /// One encoded literal for the runtime walker's `IFileWalkArg` array.
 /// `has = 1` means the caller supplied a literal; `has = 0` means the
 /// walker should apply its default (0 for bracket-index, start=0 /
@@ -663,8 +655,6 @@ fn encode_opt(v: Option<i64>) -> EncodedArg {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // ── Parser ────────────────────────────────────────────────────────
 
     #[test]
     fn parse_simple_field() {
@@ -848,8 +838,6 @@ mod tests {
         assert!(matches!(e, ParseError::Unexpected { .. }));
     }
 
-    // ── Encoding ──────────────────────────────────────────────────────
-
     #[test]
     fn encode_placeholder_index() {
         let p = parse_pattern(".[]").unwrap();
@@ -889,8 +877,6 @@ mod tests {
             ]
         );
     }
-
-    // ── Schema check ──────────────────────────────────────────────────
 
     fn scalar(t: SerialType) -> Schema {
         Schema::primitive(t)

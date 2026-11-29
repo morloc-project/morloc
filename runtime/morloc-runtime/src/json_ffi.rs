@@ -8,8 +8,6 @@ use crate::cschema::CSchema;
 use crate::error::{clear_errmsg, set_errmsg, MorlocError};
 use morloc_runtime_types::json_text::push_json_string;
 
-// ── read_json_with_schema ──────────────────────────────────────────────────
-
 pub(crate) unsafe fn read_json_with_schema(
     dest: *mut u8,
     json_str: *mut c_char,
@@ -42,8 +40,6 @@ pub(crate) unsafe fn read_json_with_schema(
     }
 }
 
-// ── voidstar_to_json_string ────────────────────────────────────────────────
-
 pub(crate) unsafe fn voidstar_to_json_string(
     data: *const c_void,
     schema: *const CSchema,
@@ -67,8 +63,6 @@ pub(crate) unsafe fn voidstar_to_json_string(
         }
     }
 }
-
-// ── voidstar_to_raw_bytes ──────────────────────────────────────────────────
 
 /// Serialize a `-f raw` value (`Str` / `Vector U8` / list variants) to its raw
 /// content bytes in a `libc::malloc`'d buffer (so the daemon can free it with
@@ -108,8 +102,6 @@ pub(crate) unsafe fn voidstar_to_raw_bytes(
         }
     }
 }
-
-// ── print_voidstar ─────────────────────────────────────────────────────────
 
 use morloc_runtime_types::{PRINT_RESULT_OK, PRINT_RESULT_ERR, PRINT_RESULT_PIPE_CLOSED};
 
@@ -440,7 +432,7 @@ pub(crate) unsafe fn json_write_key(jb: *mut JsonBuf, key: *const c_char) {
     jb_maybe_comma(jb);
     push_json_string(&mut jb.buf, &CStr::from_ptr(key).to_string_lossy());
     jb.buf.push(':');
-    // Don't set needs_comma — the value will follow immediately
+    // Don't set needs_comma -- the value will follow immediately
     if let Some(needs) = jb.needs_comma.last_mut() {
         *needs = false;
     }

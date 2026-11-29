@@ -120,8 +120,6 @@ thread_local! {
     static OVERFLOW_REPORTED: RefCell<bool> = const { RefCell::new(false) };
 }
 
-// ── Limit resolution (process-wide, cached) ─────────────────────────────
-
 use morloc_runtime_types::env;
 
 static CACHE_DEPTH: PublishOnce<u64> = PublishOnce::new();
@@ -336,7 +334,6 @@ pub(crate) fn morloc_debug_flush_dispatch() {
     MIDX_COUNTERS.with(|m| m.borrow_mut().clear());
     OVERFLOW_REPORTED.with(|o| *o.borrow_mut() = false);
 }
-
 
 /// Render the accumulated trace as a multi-line C string and clear
 /// the per-thread state. Caller takes ownership and must free with

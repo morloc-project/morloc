@@ -398,7 +398,6 @@ emptyRState =
     , rLetDefs = Map.empty
     }
 
-
 -- | Beta-reduce literal-lambda-head applications, @(\\v -> body) arg@, on the
 -- ambiguous @Many@ tree BEFORE scoring. Only applications whose head is a literal
 -- 'LamS' are reduced (never a @VarS (Many ..)@ head, which may mix a reducible
@@ -1698,7 +1697,6 @@ realizeWithRegistry registry tables pins seedLangs s00 = do
     isNewtypeCast (CoerceS (CoerceNewtype _ _) _) = True
     isNewtypeCast _ = False
 
-
     chooseLanguage :: Maybe Lang -> [(Lang, Score)] -> MorlocMonad (Maybe Lang)
     chooseLanguage l1 ss =
       case minBy (\(l2, s2) -> (s2, preferred l2)) [(l2, cost l1 l2 s2) | (l2, s2) <- ss] of
@@ -2398,7 +2396,7 @@ rewriteCalls captureMap tree
 
 -- | Turn a bare @CallS v@ at value position into
 --
--- >   λy1..ym. v X_1 .. X_k y1 .. ym
+-- >   \y1..ym. v X_1 .. X_k y1 .. ym
 --
 -- The outer AnnoS holds the caller-visible type (pre-lift signature); only
 -- the inner @CallS@ carries the widened FunT for Express's arg-list sizing.

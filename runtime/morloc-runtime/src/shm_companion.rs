@@ -220,8 +220,6 @@ pub fn remove_names(name: &CStr) {
     }
 }
 
-// ── Crash-sweep name registry ────────────────────────────────────────────────
-
 use morloc_runtime_types::shm_names::MAX_COMPANIONS;
 
 /// Array of leaked `CString` pointers naming every companion opened
@@ -284,8 +282,6 @@ fn deregister_companion(name: &CStr) {
         }
     }
 }
-
-// ── Size accounting ──────────────────────────────────────────────────────────
 
 static COMPANION_TOTAL_BYTES: AtomicUsize = AtomicUsize::new(0);
 

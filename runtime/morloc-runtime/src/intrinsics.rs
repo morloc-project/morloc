@@ -7,8 +7,6 @@ use std::ptr;
 use crate::cschema::CSchema;
 use crate::error::{clear_errmsg, set_errmsg, take_reason, MorlocError};
 
-// ── FFI wrapper helpers ────────────────────────────────────────────────────
-
 /// Decode a `*const c_char` FFI argument as a `&str`. Returns a typed
 /// error carrying the function and argument name so `wrap_c_call` can
 /// surface a uniform "fn: null <arg>" / "fn: <arg> not UTF-8" message.
@@ -54,8 +52,6 @@ unsafe fn level_or_errmsg(
         .ok()
 }
 
-// ── mlc_save_json: serialize to JSON file ──────────────────────────────────
-
 // `level` is range-checked but otherwise unused: a JSON file has no header
 // in which to record a compression algorithm.
 pub(crate) unsafe fn mlc_save_json(
@@ -90,7 +86,6 @@ pub(crate) unsafe fn mlc_save_json(
     0
 }
 
-// ── Voidstar data-packet emit ─────────────────────────────────────────────
 //
 // `mlc_save_voidstar` and `mlc_write_voidstar_data_packet_to_fd` both
 // build a MORLOC_DATA_PACKET (header + SCHEMA_STRING + optional
@@ -206,7 +201,6 @@ unsafe fn write_data_packet_parts_to_fd(
     if n < 0 { n } else { 0 }
 }
 
-// ── Temp-file gather (whole-form with:/render:) ────────────────────────────
 //
 // @tmpfile creates a fresh empty file in the morloc tmpdir and registers it
 // against the call that is running. The whole-form handler synthesis gathers a
@@ -578,7 +572,6 @@ pub fn end_dispatch(call_id: u64, prev: u64) {
     crate::stream::release_ended_if_rung();
 }
 
-// ── mlc_save_voidstar: serialize to binary voidstar packet file ────────────
 pub(crate) unsafe fn mlc_save_voidstar(
     data: *const c_void,
     schema: *const CSchema,
@@ -653,7 +646,6 @@ pub(crate) unsafe fn mlc_save_voidstar(
     0
 }
 
-// ── mlc_write_voidstar_data_packet_to_fd ──────────────────────────────────
 //
 // Companion to `mlc_save_voidstar` for cases where the destination is
 // stdout or an already-opened fd (e.g. `morloc-nexus view --pattern`
@@ -686,8 +678,6 @@ pub(crate) unsafe fn mlc_write_voidstar_data_packet_to_fd(
     (parts.hdr_bytes.len() + parts.metadata.len() + parts.payload_len) as i64
 }
 
-// ── mlc_load: load from file (auto-detect format) ─────────────────────────
-
 pub(crate) unsafe fn mlc_load(
     path: *const c_char,
     schema: *const CSchema,
@@ -713,8 +703,6 @@ pub(crate) unsafe fn mlc_load(
         }
     }
 }
-
-// ── mlc_hash: hash voidstar data ───────────────────────────────────────────
 
 pub(crate) unsafe fn mlc_hash(
     data: *const c_void,
@@ -760,8 +748,6 @@ pub(crate) unsafe fn mlc_compare(
     }
 }
 
-// ── mlc_show: serialize to JSON string ─────────────────────────────────────
-
 pub(crate) unsafe fn mlc_show(
     data: *const c_void,
     schema: *const CSchema,
@@ -773,8 +759,6 @@ pub(crate) unsafe fn mlc_show(
 
     voidstar_to_json_string(data, schema, errmsg)
 }
-
-// ── mlc_read: deserialize from JSON string ─────────────────────────────────
 
 pub(crate) unsafe fn mlc_read(
     json_str: *const c_char,
@@ -841,7 +825,6 @@ unsafe fn _write_voidstar_binary_rust(
     blob_size as isize
 }
 
-// ── @open / @close / @fschema ──────────────────────────────────────────────
 //
 // Thin FFI shims around `crate::stream`. The kind byte selects which
 // concrete open routine to invoke. OStream is routed through the typed
@@ -1184,8 +1167,6 @@ pub(crate) unsafe fn mlc_fschema(
         }
     }
 }
-
-// ── IFile pattern access (unified walker) ─────────────────────────────────
 
 pub use morloc_runtime_types::abi::IFileWalkArg;
 
@@ -1751,7 +1732,6 @@ pub(crate) unsafe fn mlc_ifile_length(
     }
 }
 
-// ── Cross-pool wire codec for stream handles ──────────────────────────────
 //
 // The SHM stream registry stores each handle's identity (path, schema,
 // cursor, etc.) but the file descriptor + mmap region are per-process
@@ -1783,7 +1763,6 @@ pub(crate) unsafe fn mlc_handle_path_len(
     0
 }
 
-// ── Voidstar wire-layout helpers for stream handles ───────────────────────
 //
 // A stream-handle field on the wire is the 16-byte tagged form documented
 // in `morloc_runtime_types::stream_handle`. The tag byte at offset 0
@@ -1887,7 +1866,6 @@ pub(crate) unsafe fn mlc_write_handle_voidstar(
     mlc_write_stream_field(handle, dest, cursor, sh::TAG_HANDLE, errmsg)
 }
 
-// ── Batched variants for [IFile a] arrays ─────────────────────────────────
 //
 // Per-element `mlc_handle_path_len` and `mlc_write_handle_voidstar` acquire
 // the registry mutex N times for an N-handle vector. These batched entries
@@ -1972,7 +1950,7 @@ pub(crate) unsafe fn mlc_write_handles_voidstar(
 /// `MLC_KIND_ISTREAM`) when a `TAG_PATH` field has to be opened locally.
 ///
 /// On `TAG_HANDLE`, the bare slot id in the payload is returned after
-/// generation-checking it against the local SHM registry — a foreign
+/// generation-checking it against the local SHM registry -- a foreign
 /// nexus's handle that accidentally arrives here surfaces as a clean
 /// generation-mismatch error.
 ///
@@ -2119,8 +2097,6 @@ pub(crate) unsafe fn mlc_read_handle_voidstar(
     mlc_read_stream_field(arr, space, kind, storage, errmsg)
 }
 
-// ── stdio-server bridge FFI ────────────────────────────────────────────────
-
 /// Return the `STDIO_KIND_*` byte for a stdio-bound slot. Used by the
 /// nexus stdio server to route a write to fd 1 or fd 2.
 ///
@@ -2219,8 +2195,6 @@ pub(crate) unsafe fn mlc_stdio_slot_schema(
     *out_buf = dst;
     0
 }
-
-// ── `morloc-nexus view` conversion helpers ────────────────────────────────
 
 /// Convert a MORLOC_STREAM_PACKET file to another MORLOC_STREAM_PACKET
 /// file. Backs `morloc-nexus view -s` on stream input. `schema_override`
@@ -2533,7 +2507,6 @@ mod tests {
             s
         })
     }
-
 
     #[test]
     fn loading_a_missing_file_fails_with_a_reason() {

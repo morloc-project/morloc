@@ -10,7 +10,6 @@ use crate::walk::{self, Frame, Stack, Visit, Walker};
 use morloc_runtime_types::width;
 use morloc_runtime_types::slots::{self, INT_SLOT_WIDTH, INT_WORD_OFFSET, VARIANT_PAYLOAD_OFFSET, VARIANT_SLOT_WIDTH};
 
-
 /// Where a value's relative pointers point. `resolve` yields the address of
 /// `extent` readable bytes at `rel`, or fails; it never yields an address
 /// whose region leaves the space, so a walker that asks for every region it
@@ -215,8 +214,6 @@ fn window_of(lo: RelPtr, len: usize) -> Result<RelWindow, MorlocError> {
     })?;
     Ok(RelWindow { lo, hi })
 }
-
-// ── shift_buffer_relptrs ───────────────────────────────────────────────────
 
 /// Where the pointers of a value of `schema` are, when every one of them is
 /// an array header whose elements hold no pointer: (offset of the header in
@@ -740,8 +737,6 @@ fn header_elem_width(s: &Schema, checked: bool) -> Option<usize> {
     }
 }
 
-// ── read_voidstar_binary ───────────────────────────────────────────────────
-
 /// Read a flat voidstar binary blob from outside the program into SHM,
 /// adjusting relptrs. The blob's relptrs must be buffer-relative (vol_idx
 /// 0); see `read_binary_with_hint`.
@@ -1189,8 +1184,6 @@ impl Drop for Landing {
     }
 }
 
-// ── deep_copy ──────────────────────────────────────────────────────────────
-
 /// Where a deep copy puts the blocks it needs for a value's
 /// variable-length parts.
 ///
@@ -1598,8 +1591,6 @@ impl<'r, 'f, S: Space> Walker<*mut u8> for CopyWalk<'r, 'f, S> {
     }
 }
 
-// ── flatten_voidstar_to_buffer ─────────────────────────────────────────────
-
 /// Flatten a voidstar structure in SHM into a self-contained byte buffer.
 /// Relptrs in the output are offsets from position 0 of the buffer.
 pub fn flatten_to_buffer(data: AbsPtr, schema: &Schema) -> Result<Vec<u8>, MorlocError> {
@@ -1945,7 +1936,6 @@ impl<'a, 'r> Walker<usize> for FlattenWalk<'a, 'r> {
     }
 }
 
-// ── write_flat_to_writer (forward-only flatten) ───────────────────────────
 //
 // Forward-only counterpart to `flatten_to_buffer`, for a `Write` sink
 // that cannot be back-patched. Its bytes are a prefix of
@@ -2379,8 +2369,6 @@ pub fn write_flat_padded<W: std::io::Write + ?Sized>(
     Ok(())
 }
 
-// ── Tests: write_flat_to_writer byte-equivalence with flatten_to_buffer ───
-
 #[cfg(test)]
 mod flat_writer_tests {
     use super::*;
@@ -2766,8 +2754,6 @@ mod one_block_copy_tests {
     }
 }
 
-
-
 #[cfg(test)]
 mod bounded_rebase_tests {
     use super::*;
@@ -2826,8 +2812,6 @@ mod bounded_rebase_tests {
         shm::shfree(block).unwrap();
     }
 }
-
-// ── pointer_span ───────────────────────────────────────────────────────────
 
 /// The address range `[lo, hi)` covering every byte addressed by a live
 /// pointer reachable from `n` consecutive records of `schema` at `first`,

@@ -129,7 +129,7 @@ fn command_or_empty(st: &State) -> String {
 }
 
 /// Pick a template, render it under `ctx`, and emit. Idempotent via
-/// `emitted` — a second call with the same flag is a no-op. Returns
+/// `emitted` -- a second call with the same flag is a no-op. Returns
 /// without emitting when the template slot is `None`.
 fn emit_once<F>(emitted: &AtomicBool, tmpl: Option<&str>, render_with: F)
 where

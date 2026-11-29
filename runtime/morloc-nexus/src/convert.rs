@@ -63,8 +63,6 @@ pub fn refuse(kind: GuardrailKind, detail: &str) -> String {
     }
 }
 
-// ── Path helpers ──────────────────────────────────────────────────────────
-
 /// Compute the atomic-write scratch path for a given output path.
 /// `foo/out.packet` -> `foo/out.packet.partial`.
 pub fn partial_path(final_path: &Path) -> PathBuf {
@@ -86,8 +84,6 @@ pub fn commit_partial(partial: &Path, final_path: &Path) -> Result<(), String> {
     })
 }
 
-// ── DATA <-> DATA ────────────────────────────────────────────────────────
-
 /// Byte-copy `in_path` to `out_path`. Used for DATA -> DATA when the
 /// caller has not passed `--schema` (no re-emit needed).
 pub fn data_to_data_copy(in_path: &Path, out_path: &Path) -> Result<(), String> {
@@ -96,8 +92,6 @@ pub fn data_to_data_copy(in_path: &Path, out_path: &Path) -> Result<(), String> 
         .map_err(|e| format!("byte-copy from '{}' failed: {}", in_path.display(), e))?;
     commit_partial(&partial, out_path)
 }
-
-// ── DATA -> STREAM ───────────────────────────────────────────────────────
 
 /// Convert a DATA_PACKET file to a STREAM_PACKET file via the runtime
 /// FFI `mlc_view_data_to_stream`. Returns the number of sub-packets
@@ -131,8 +125,6 @@ pub fn data_to_stream(
     commit_partial(&partial, out_path)?;
     Ok(n)
 }
-
-// ── STREAM -> STREAM ─────────────────────────────────────────────────────
 
 /// Convert a STREAM_PACKET file to another STREAM_PACKET file via
 /// `mlc_view_stream_to_stream`. Handles footer-less input as a
@@ -178,8 +170,6 @@ pub fn stream_to_stream(
     Ok(n)
 }
 
-// ── Guardrail helper: projected size for stream -> data ─────────────────
-
 /// Projected uncompressed payload size for a stream input, used by
 /// the `--force` gate when converting stream -> data. Uses the
 /// footer's `bytes_uncompressed_total` when present; for footer-less
@@ -205,8 +195,6 @@ pub fn projected_stream_uncompressed_bytes(footer: &FooterInfo, in_path: &Path) 
 pub fn projected_data_working_set_bytes(in_path: &Path) -> u64 {
     std::fs::metadata(in_path).map(|m| m.len()).unwrap_or(0)
 }
-
-// ── Classification helpers ───────────────────────────────────────────────
 
 /// True iff the input is a MORLOC_DATA_PACKET file (regardless of
 /// format subtype).

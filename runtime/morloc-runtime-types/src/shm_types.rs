@@ -11,8 +11,6 @@
 
 use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicUsize};
 
-// ── Constants ──────────────────────────────────────────────────────────────
-
 pub const SHM_MAGIC: u32 = 0xFECA_0DF0;
 pub const BLK_MAGIC: u32 = 0x0CB1_0DF0;
 pub const MAX_VOLUME_NUMBER: usize = 32768;
@@ -39,8 +37,6 @@ pub const STREAM_REGISTRY_MAGIC: u64 = 0x4D4C_5354_5245_4758; // "MLSTREGX"
 /// processes observe this sentinel and continue spin-waiting.
 pub const STREAM_REGISTRY_MAGIC_INIT: u64 = 0x4D4C_5354_5245_4749; // "MLSTREGI"
 
-// ── Pointer types ──────────────────────────────────────────────────────────
-
 /// Relative pointer: encodes a (volume index, in-volume offset) pair.
 ///
 /// Layout (64-bit):
@@ -58,8 +54,6 @@ pub type AbsPtr = *mut u8;
 
 pub const RELNULL: RelPtr = -1;
 pub const VOLNULL: VolPtr = -1;
-
-// ── Indexed relptr encoding ────────────────────────────────────────────────
 
 pub const VOL_IDX_SHIFT: u32 = 48;
 pub const VOL_IDX_MASK: u64 = 0x7FFF;                          // bits 62..48
@@ -98,16 +92,12 @@ pub const fn relptr_is_sentinel(ptr: RelPtr) -> bool {
     (ptr as u64) & SENTINEL_MASK != 0
 }
 
-// ── Block alignment ────────────────────────────────────────────────────────
-
 pub const BLOCK_ALIGN: usize = std::mem::align_of::<BlockHeader>();
 
 #[inline]
 pub const fn align_up(x: usize, align: usize) -> usize {
     (x + align - 1) & !(align - 1)
 }
-
-// ── Exposed volume table (per-process, lock-free) ──────────────────────────
 
 /// One entry in `MORLOC_VOL_TABLE`. Holds the data-region base address
 /// and size of one SHM volume **in this process's address space**. Each
@@ -144,8 +134,6 @@ impl MorlocVolEntry {
         }
     }
 }
-
-// ── Shared memory header (lives in mmap'd region) ──────────────────────────
 
 /// Aligned to sixteen, and sized to a multiple of it, because the
 /// volume's first block starts immediately after: a block's alignment is
@@ -266,8 +254,6 @@ const _: () = assert!(
 const _: () = assert!(
     std::mem::size_of::<BlockHeader>() % std::mem::align_of::<BlockHeader>() == 0
 );
-
-// ── Voidstar data structures (used by serialization) ───────────────────────
 
 /// Variable-length array/string representation in SHM.
 #[derive(Clone, Copy)]

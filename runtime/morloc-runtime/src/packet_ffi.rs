@@ -8,8 +8,6 @@ use crate::error::{clear_errmsg, set_errmsg, MorlocError};
 use crate::packet::*;
 use crate::shm::{self, AbsPtr, RelPtr};
 
-// ── morloc_call_t ────────────────────────────────────────────────────────────
-
 /// Matches C `morloc_call_t` layout.
 #[repr(C)]
 pub struct MorlocCall {
@@ -18,8 +16,6 @@ pub struct MorlocCall {
     pub nargs: usize,
     pub owns_args: i32,
 }
-
-// ── Header reading ───────────────────────────────────────────────────────────
 
 pub(crate) unsafe fn read_morloc_packet_header(
     msg: *const u8,
@@ -81,8 +77,6 @@ pub(crate) unsafe fn packet_is_remote_call(
     (*header).is_remote_call()
 }
 
-// ── Packet size ──────────────────────────────────────────────────────────────
-
 pub(crate) unsafe fn morloc_packet_size_from_header(
     header: *const PacketHeader,
 ) -> usize {
@@ -99,8 +93,6 @@ pub(crate) unsafe fn morloc_packet_size(
     if header.is_null() { return 0; }
     morloc_packet_size_from_header(header)
 }
-
-// ── Duplicate ────────────────────────────────────────────────────────────────
 
 /// Finish with a reply received over a socket: give back the shared-memory
 /// reference its sender donated, if it names a block, and free the packet.
@@ -174,8 +166,6 @@ pub(crate) unsafe fn morloc_dup_packet(
     copy
 }
 
-// ── Ping ─────────────────────────────────────────────────────────────────────
-
 pub(crate) unsafe fn return_ping(
     packet: *const u8,
     errmsg: *mut *mut c_char,
@@ -200,8 +190,6 @@ pub(crate) unsafe fn return_ping(
     crate::ipc_ffi::take_keep_bit(buf);
     buf
 }
-
-// ── Data packet construction helpers ─────────────────────────────────────────
 
 /// Build metadata section: metadata header + schema string, padded to METADATA_BLOCK_ALIGNMENT.
 /// Returns (metadata_buffer, padded_length). Returns (null, 0) if schema is null.
@@ -364,8 +352,6 @@ unsafe fn packet_with_metadata(
     }
     result
 }
-
-// ── Standard data packet (RPTR + VOIDSTAR) ──────────────────────────────────
 
 pub(crate) unsafe fn make_standard_data_packet(
     relptr: RelPtr,
@@ -570,8 +556,6 @@ pub(crate) unsafe fn make_data_packet_from_flat(
     )
 }
 
-// ── Schema from metadata ─────────────────────────────────────────────────────
-
 pub(crate) unsafe fn read_schema_from_packet_meta(
     packet: *const u8,
     errmsg: *mut *mut c_char,
@@ -600,8 +584,6 @@ pub(crate) unsafe fn read_schema_from_packet_meta(
     }
     ptr::null_mut()
 }
-
-// ── Fail packet ──────────────────────────────────────────────────────────────
 
 pub(crate) unsafe fn make_fail_packet(
     failure_message: *const c_char,
@@ -652,8 +634,6 @@ pub(crate) unsafe fn morloc_packet_is_pipe_closed(packet: *const u8) -> bool {
     !header.is_null() && (*header).is_pipe_closed()
 }
 
-// ── Error message extraction ─────────────────────────────────────────────────
-
 pub(crate) unsafe fn get_morloc_data_packet_error_message(
     data: *const u8,
     errmsg: *mut *mut c_char,
@@ -694,8 +674,6 @@ pub(crate) unsafe fn file_path<'a>(payload: *const u8, len: usize) -> Result<&'a
         Err(_) => Err(MorlocError::Packet("a file packet's path is not UTF-8".into())),
     }
 }
-
-// ── get_morloc_data_packet_value ─────────────────────────────────────────────
 
 pub(crate) unsafe fn get_morloc_data_packet_value(
     data: *const u8,
@@ -866,8 +844,6 @@ pub(crate) unsafe fn get_morloc_data_packet_value_from(
         }
     }
 }
-
-// ── Call packet construction ─────────────────────────────────────────────────
 
 /// Take a reference on the shared block a data packet names, held on
 /// behalf of whoever receives the packet. A no-op for packets whose
@@ -1050,8 +1026,6 @@ pub(crate) unsafe fn make_morloc_remote_call_packet(
     make_call_packet_gen(midx, PACKET_ENTRYPOINT_REMOTE_SFS, arg_packets, nargs, errmsg)
 }
 
-// ── Call packet reading ──────────────────────────────────────────────────────
-
 /// The arguments of the call packet at `packet`, whose header is `header`.
 pub(crate) unsafe fn call_args<'a>(packet: *const u8, header: *const PacketHeader) -> morloc_runtime_types::packet::CallArgs<'a> {
     morloc_runtime_types::packet::CallArgs::over(
@@ -1144,8 +1118,6 @@ pub(crate) unsafe fn free_morloc_call(call: *mut MorlocCall) {
     libc::free(call as *mut c_void);
 }
 
-// ── flatten_voidstar_to_buffer ───────────────────────────────────────────────
-
 pub(crate) unsafe fn flatten_voidstar_to_buffer(
     data: *const c_void,
     schema: *const CSchema,
@@ -1177,8 +1149,6 @@ pub(crate) unsafe fn flatten_voidstar_to_buffer(
         }
     }
 }
-
-// ── make_data_packet_auto ────────────────────────────────────────────────────
 
 pub(crate) unsafe fn make_data_packet_auto(
     voidstar: *mut c_void,
@@ -1302,7 +1272,6 @@ pub(crate) unsafe fn make_inline_data_packet_rs(
     }
 }
 
-// ── normalize_data_packet_for_output ─────────────────────────────────────────
 //
 // Produce a self-contained packet for writing to disk: an RPTR or FILE
 // payload is inlined (source MESG) and, when `compression_level > 0` and
@@ -1535,7 +1504,6 @@ unsafe fn read_rptr_payload(
     }
 }
 
-// ── normalize_data_packet_to_fd ──────────────────────────────────────────────
 //
 // Writes the normalized packet to `fd`; returns total bytes written, or a
 // negative value on error. A large payload named by reference (RPTR or
@@ -2139,7 +2107,6 @@ unsafe fn alloc_out(
     0
 }
 
-// ── make_file_data_packet_voidstar ───────────────────────────────────────────
 //
 // A FILE+VOIDSTAR packet for a value when shared memory is disabled: the
 // value's flat form is written to a new file the packet names.
@@ -2204,8 +2171,6 @@ unsafe fn make_file_data_packet_voidstar(
     }
     packet
 }
-
-// ── print_morloc_data_packet ─────────────────────────────────────────────────
 
 pub(crate) unsafe fn print_morloc_data_packet(
     packet: *const u8,
@@ -2311,8 +2276,6 @@ unsafe fn print_binary(
 ) -> i32 {
     crate::utility::print_binary(buf as *const c_char, count, errmsg)
 }
-
-// ── Tests ───────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod schema_metadata_tests {

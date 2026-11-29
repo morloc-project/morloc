@@ -255,8 +255,6 @@ unsafe fn parallel_reserve_pages(_fd: i32, _ptr: *mut u8, _size: usize) -> i32 {
     0
 }
 
-// ── Slot record (one per volume index) ─────────────────────────────────────
-
 /// One VOLUMES entry. Holds a pointer to the slot's ShmHeader plus a
 /// cached copy of `(*header).volume_size`. The cache exists so
 /// `rel2abs` can do its bounds check without dereferencing the header
@@ -295,8 +293,6 @@ impl SendPtr {
 fn get_cstr_buf(buf: &[u8; MAX_FILENAME_SIZE]) -> &str {
     get_cstr(buf.as_slice())
 }
-
-// ── Exposed per-process volume table (lock-free, public symbol) ────────────
 
 /// Per-process volume base+size table, exposed as a public symbol so
 /// C/C++/Python/R bridges can do `rel2abs` inline without an FFI call.
@@ -382,8 +378,6 @@ fn published_volume_of(ptr: AbsPtr) -> Option<(usize, *mut u8, usize)> {
     }
     None
 }
-
-// ── Global state ───────────────────────────────────────────────────────────
 
 /// Hint for `find_free_block`: the slot index where the last allocation
 /// landed. Not load-bearing; if stale or null the allocator falls back
@@ -498,8 +492,6 @@ fn get_cstr(buf: &[u8]) -> &str {
     let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
     std::str::from_utf8(&buf[..end]).unwrap_or("")
 }
-
-// ── Public API ─────────────────────────────────────────────────────────────
 
 /// Set fallback directory for file-backed SHM when /dev/shm is too small.
 pub fn shm_set_fallback_dir(dir: &str) {
@@ -1655,8 +1647,6 @@ pub fn total_shm_size() -> usize {
     total + crate::shm_companion::total_companion_bytes()
 }
 
-// ── Internal helpers ───────────────────────────────────────────────────────
-
 /// Format a byte count as "N.N GiB" / "N.N MiB" / "N KiB" / "N B" for
 /// user-facing diagnostics. Cutoffs match the obvious thresholds.
 fn human_bytes(n: usize) -> String {
@@ -2791,10 +2781,6 @@ unsafe fn vol2abs_raw(ptr: VolPtr, shm: *const ShmHeader) -> *mut u8 {
         .add(std::mem::size_of::<ShmHeader>())
         .add(ptr as usize) as *mut u8
 }
-
-// ── Pointer conversion helpers ─────────────────────────────────────────────
-
-// ── Tests ──────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod poison_tests {

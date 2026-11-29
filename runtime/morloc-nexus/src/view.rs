@@ -1261,7 +1261,7 @@ fn classification_kind_name(cls: &Classification) -> &'static str {
 ///     extracted by [`classify_path`] in `run`.
 ///  3. Error directing the user to `--schema`.
 ///
-/// View does not implement schema-less passthrough — every conversion
+/// View does not implement schema-less passthrough -- every conversion
 /// goes through the typed loader so behavior matches `run`. Users who
 /// want a byte-identity copy already have `cp`.
 fn resolve_schema_str(args: &ViewArgs, cls: &Classification) -> Result<String, String> {

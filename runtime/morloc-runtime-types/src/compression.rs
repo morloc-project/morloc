@@ -30,8 +30,6 @@ use crate::packet::{
     PKT_LENGTH_OFF,
 };
 
-// ── Multi-frame chunking ──────────────────────────────────────────────────
-
 /// Target uncompressed bytes per zstd frame. Frames are independent, so
 /// they can be decompressed in parallel.
 pub const FRAME_CHUNK_SIZE: usize = 16 * 1024 * 1024;
@@ -411,8 +409,6 @@ impl<W: Write> Write for MultiFrameEncoder<W> {
     }
 }
 
-// ── Compression level (0-9 user-facing, mapped to zstd 1-22) ──────────────
-
 /// User-facing compression preset: 0 disables compression, 1-9 select a
 /// zstd level and long mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -466,8 +462,6 @@ impl CompressionLevel {
     }
 }
 
-// ── Long-mode window logs ─────────────────────────────────────────────────
-
 /// Encoder window log used when long-mode is active. 27 == 128 MiB,
 /// matching the zstd CLI's --long default.
 pub const LONG_WINDOW_LOG: u32 = 27;
@@ -478,8 +472,6 @@ const DECODER_WINDOW_LOG_MAX: u32 = 31;
 
 /// Buffer between the byte-producing walker and the encoder.
 const STREAM_INPUT_BUFFER: usize = 256 * 1024;
-
-// ── Raw-payload compress / decompress ─────────────────────────────────────
 
 /// Compress raw bytes into zstd frames, returning them with their index.
 /// Level 0 returns a copy of `raw` and an empty index.
@@ -515,8 +507,6 @@ pub fn decompress_payload_zstd_into<R: Read>(
     }
     Ok(total)
 }
-
-// ── Parallel frame decompression ──────────────────────────────────────────
 
 /// Upper bound on frame worker threads, including a
 /// `MORLOC_FRAME_WORKERS` override.
@@ -716,8 +706,6 @@ pub fn parallel_decompress_frame_sets(sets: &mut [FrameSet<'_>], width: usize) -
     first_err.into_inner().unwrap_or_else(|p| p.into_inner()).map_or(Ok(()), |(_, e)| Err(e))
 }
 
-// ── Streaming encoders (no intermediate Vec for the compressed bytes) ────
-
 /// Compress everything read from `reader` into `writer` as frames of
 /// `FRAME_CHUNK_SIZE` bytes, returning the frame index. Level 0 copies
 /// unchanged and returns an empty index.
@@ -771,8 +759,6 @@ where
         .map_err(|e| MorlocError::Io(e.into_error()))?;
     encoder.finish()
 }
-
-// ── Packet-level compress / decompress ────────────────────────────────────
 
 /// Result of `compress_packet`: the new packet, or `NoOp` when the input
 /// is left as it is.
@@ -964,8 +950,6 @@ pub fn decompress_packet_if_needed(bytes: &[u8]) -> Result<Cow<'_, [u8]>, Morloc
     }
     decompress_packet(bytes).map(Cow::Owned)
 }
-
-// ── Tests ─────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {

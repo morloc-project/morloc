@@ -11,8 +11,6 @@ use morloc_runtime_types::cschema::CSchema;
 use morloc_runtime_types::schema::{parse_schema, SerialType};
 use morloc_runtime_types::packet::{read_schema_from_meta, PKT_HEADER_SIZE};
 
-// ── Runtime FFI ────────────────────────────────────────────────────────────
-
 use crate::sys::{
     abs2rel, mlc_materialize_own_subpacket_from_bytes, mlc_stdio_build_stream_header,
     mlc_stdio_slot_kind, mlc_stdio_slot_schema, mlc_write_raw_subpacket, print_voidstar_jsonl,
@@ -246,7 +244,6 @@ pub unsafe fn write_frame_to_fd(fd: i32, frame: Frame<'_>) -> Result<(), WriteEr
     write_parts_fd(fd, frame.0)
 }
 
-// ── stdout format transcoding ───────────────────────────────────────────────
 //
 // When a command streams through `@stdout`, each sub-packet arrives here
 // as a self-contained voidstar `MORLOC_DATA_PACKET` in SHM. Instead of
@@ -457,7 +454,6 @@ pub unsafe fn subpacket_json_inner(bytes: &[u8], value_schema_str: &str) -> Resu
     out.body = json_array_body(s)?;
     Ok(out)
 }
-
 
 #[cfg(test)]
 mod json_array_body_tests {

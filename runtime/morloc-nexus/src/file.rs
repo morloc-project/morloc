@@ -11,7 +11,7 @@
 //!      and UTF-8 text via `str::from_utf8`.
 //!   3. Anything left is `Unknown`.
 //!
-//! The morloc-packet branch is seek-based — even a multi-gigabyte
+//! The morloc-packet branch is seek-based -- even a multi-gigabyte
 //! CALL packet costs only ~256 B of I/O per inner arg (header +
 //! metadata) because each arg's payload region is skipped with
 //! `seek` instead of read. Default behaviour also verifies that the
@@ -245,7 +245,7 @@ pub enum ValidationOutcome {
     /// would print.
     Failed(String),
     /// No schema available (no `--schema`, no embedded schema in
-    /// metadata) — only the cheap structural walk was performed.
+    /// metadata) -- only the cheap structural walk was performed.
     StructureOnly,
 }
 
@@ -401,7 +401,7 @@ pub(crate) fn classify_path(path: &Path, probe_bytes: usize) -> Classification {
 /// Generic classifier over any `Read + Seek`. `file_size` is the
 /// authoritative end-of-stream (compared against packet headers for
 /// truncation/oversize detection). `probe_bytes` caps content-parse
-/// reads. `ext` is currently unused — we rely on content-parse for
+/// reads. `ext` is currently unused -- we rely on content-parse for
 /// every format that has no magic.
 pub fn classify_reader<R: Read + Seek>(
     f: &mut R,
@@ -461,7 +461,7 @@ pub fn classify_reader<R: Read + Seek>(
 
 /// Fill a probe buffer up to `target` bytes, using `head` for the
 /// bytes already read and seeking to byte `head.len()` for the rest.
-/// Returns whatever bytes are available — possibly fewer than
+/// Returns whatever bytes are available -- possibly fewer than
 /// `target` for small files.
 fn read_probe_window<R: Read + Seek>(f: &mut R, head: &[u8], target: usize) -> Vec<u8> {
     let mut buf = Vec::with_capacity(target);
@@ -477,7 +477,7 @@ fn read_probe_window<R: Read + Seek>(f: &mut R, head: &[u8], target: usize) -> V
 }
 
 /// True iff `bytes` either parses fully as one JSON value (with or
-/// without trailing data — the streaming parser stops after one
+/// without trailing data -- the streaming parser stops after one
 /// value), OR fails because the parser ran out of input mid-value.
 fn looks_like_json(bytes: &[u8]) -> bool {
     if bytes.is_empty() {
@@ -496,7 +496,7 @@ fn looks_like_json(bytes: &[u8]) -> bool {
 
 /// Call libmorloc's `morloc_csv_infer` over the probe with the two
 /// common delimiters. Returns `(delimiter, columns)` from the first
-/// one that infers >= 2 columns — the 2-column floor filters out
+/// one that infers >= 2 columns -- the 2-column floor filters out
 /// single-column "everything is one field" false positives on text
 /// files that contain neither commas nor tabs.
 fn looks_like_csv(bytes: &[u8]) -> Option<(char, Vec<CsvColumn>)> {
@@ -1001,7 +1001,7 @@ fn walk_call_args<R: Read + Seek>(f: &mut R, outer_length: u64) -> Vec<ArgEntry>
                 return args;
             }
         };
-        // Inner args must be DATA packets — the type system forbids
+        // Inner args must be DATA packets -- the type system forbids
         // CALL-of-CALL.
         if hdr.command_type() != PACKET_TYPE_DATA {
             args.push(ArgEntry::Malformed(format!(

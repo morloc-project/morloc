@@ -15,8 +15,6 @@ use morloc_runtime_types::width::{self, out_of_range, IntSlot};
 use morloc_runtime_types::json_text::{self, parse_nonfinite, write_json_string};
 use morloc_runtime_types::slots::{self, INT_SLOT_WIDTH, INT_WORD_OFFSET, VARIANT_PAYLOAD_OFFSET, VARIANT_SLOT_WIDTH};
 
-// ── Safe SHM abstractions ────────────────────────────────────────────────────
-
 /// Write handle to a region of shared memory.
 ///
 /// # Safety invariant
@@ -97,12 +95,8 @@ impl ShmReader {
         unsafe { std::slice::from_raw_parts(self.ptr.add(offset), len) }
     }
 
-
-
     fn as_ptr(&self) -> *const u8 { self.ptr }
 }
-
-// ── JSON -> Voidstar ───────────────────────────────────────────────────────
 
 /// The constructors a bare (unquoted) token could name: every constructor
 /// of an enum, the argument-free constructors of a variant (the others are
@@ -1049,8 +1043,6 @@ impl<'a, 'r, 't> Walker<u64> for LoadWalk<'a, 'r, 't> {
     }
 }
 
-// ── Voidstar -> JSON ───────────────────────────────────────────────────────
-
 /// 64 KiB, the default Linux pipe buffer.
 const BUFWRITER_CAPACITY: usize = 64 * 1024;
 
@@ -1624,8 +1616,6 @@ fn write_indent(w: &mut dyn Write, depth: usize) -> Result<(), MorlocError> {
     }
     Ok(())
 }
-
-// ── Helpers ────────────────────────────────────────────────────────────────
 
 fn err(msg: &str) -> MorlocError { MorlocError::Serialization(msg.into()) }
 

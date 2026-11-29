@@ -27,8 +27,6 @@ pub static RECOVERY_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 pub use morloc_runtime_types::shm_names::basename_for_generation;
 
-// ── Recovery context ────────────────────────────────────────────────────────
-
 /// State retained across a daemon's lifetime so the recovery callback can
 /// rebuild pool syscmds with a fresh basename and respawn pool processes.
 /// The C-side MorlocSocket array passed to the callback only carries enough
@@ -350,8 +348,6 @@ const READY_CHECK: Duration = Duration::from_millis(20);
 // LIFE-2: the longest pause between connects while the socket is absent.
 const CONNECT_PAUSE: Duration = Duration::from_millis(2);
 
-// ── Global state for signal handlers ───────────────────────────────────────
-
 /// PIDs of spawned pool daemons. 0 = unused, -1 = reaped.
 static PIDS: [AtomicI32; MAX_DAEMONS] = {
     const INIT: AtomicI32 = AtomicI32::new(0);
@@ -467,8 +463,6 @@ pub struct PoolSocket {
     pub pool_hash: CString,
     pub sources: Vec<crate::manifest::SourceFile>,
 }
-
-// ── Signal handlers (async-signal-safe) ────────────────────────────────────
 
 /// SIGCHLD handler: reap terminated children.
 extern "C" fn sigchld_handler(_sig: libc::c_int) {
@@ -851,9 +845,6 @@ pub fn path_to_cstring(p: &Path) -> Result<CString, String> {
     CString::new(s).map_err(|_| format!("path '{}' contains NUL", p.display()))
 }
 
-
-// ── Clean exit ─────────────────────────────────────────────────────────────
-
 /// Terminate all pool daemons and clean up resources.
 ///
 /// Race condition with stderr output: when a pool process is dying (e.g.,
@@ -1111,8 +1102,6 @@ pub fn park_until_exit() -> ! {
     unsafe { libc::_exit(EXIT_CODE.load(Ordering::SeqCst)) };
 }
 
-// ── Pool daemon spawning ───────────────────────────────────────────────────
-
 /// Setup socket descriptors for all pools from the manifest.
 pub fn setup_sockets(pools: &[Pool], tmpdir: &str, shm_basename: &str) -> Vec<PoolSocket> {
     pools
@@ -1309,8 +1298,6 @@ pub fn start_daemons(sockets: &mut [PoolSocket], indices: &[usize]) -> Result<()
 
     Ok(())
 }
-
-
 
 fn wait_for_daemon(socket: &PoolSocket, pool_index: usize) -> Result<(), String> {
     use morloc_runtime_types::packet::PacketHeader;

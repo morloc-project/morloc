@@ -4,8 +4,6 @@
 
 pub use morloc_runtime_types::packet::*;
 
-// ── Inline threshold (runtime-tunable; stays in libmorloc.so) ──────────────
-
 // Runtime-tunable copy of the inline threshold, in bytes. Data with a
 // flat size <= this value is embedded directly in the packet (MESG);
 // larger payloads are routed via SHM (RPTR) or, when SHM is disabled,

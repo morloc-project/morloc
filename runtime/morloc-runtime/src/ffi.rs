@@ -40,8 +40,6 @@ pub(crate) fn morloc_require_build(binding: u64) {
     }
 }
 
-// ── Macro for ERRMSG-pattern FFI wrappers ──────────────────────────────────
-
 /// Wrap a Rust Result-returning expression into the C ERRMSG convention.
 /// On success: clears errmsg, returns the value.
 /// On error: sets errmsg, returns $fail.
@@ -59,8 +57,6 @@ macro_rules! ffi_try {
 }
 
 // CSchema type and conversions are in cschema.rs (always compiled).
-
-// ── SHM functions ──────────────────────────────────────────────────────────
 
 pub(crate) unsafe fn shinit(
     shm_basename: *const c_char,
@@ -177,8 +173,6 @@ pub(crate) unsafe fn abs2rel(ptr: *mut c_void, errmsg: *mut *mut c_char) -> RelP
     ffi_try!(errmsg, shm::RELNULL, shm::abs2rel(ptr as AbsPtr))
 }
 
-// ── Schema functions ───────────────────────────────────────────────────────
-
 pub(crate) unsafe fn parse_schema(
     schema_str: *const c_char,
     errmsg: *mut *mut c_char,
@@ -232,8 +226,6 @@ pub(crate) unsafe fn morloc_f32_from_f64(v: f64, out: *mut f32) -> i32 {
 
 // quoted, print_voidstar, pretty_print_voidstar, read_json_with_schema
 // are provided by json.c
-
-// ── Schema utility functions needed by C code ──────────────────────────────
 
 /// The size of the value at `data`, and an upper bound on the number of
 /// sub-allocations a deep copy of it takes.
@@ -682,7 +674,6 @@ mod c_abi {
     pub unsafe extern "C" fn morloc_f32_from_f64(v: f64, out: *mut f32) -> i32 {
         super::morloc_f32_from_f64(v, out)
     }
-
 
 }
 

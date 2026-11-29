@@ -7,8 +7,6 @@ use std::ptr;
 use crate::error::{clear_errmsg, set_errmsg, MorlocError};
 use morloc_runtime_types::packet::PKT_HEADER_SIZE;
 
-// ── C types from call.h ──────────────────────────────────────────────────────
-
 // Mirrors C `language_daemon_t` in morloc.h; layout must stay in sync.
 #[repr(C)]
 pub struct LanguageDaemon {
@@ -260,8 +258,6 @@ unsafe fn try_answer_ping(fd: i32) -> PingPeek {
     PingPeek::Answered
 }
 
-// ── close_socket / close_daemon ──────────────────────────────────────────────
-
 fn trace_close_enabled() -> bool {
     crate::log::trace("ipc")
 }
@@ -316,8 +312,6 @@ pub(crate) unsafe fn close_daemon(daemon_ptr: *mut *mut LanguageDaemon) {
     libc::free(daemon as *mut c_void);
     *daemon_ptr = ptr::null_mut();
 }
-
-// ── Socket helpers ───────────────────────────────────────────────────────────
 
 /// The (device, inode) of the file at `path`, not following a symlink.
 fn socket_file_id(path: *const c_char) -> Option<(u64, u64)> {
@@ -397,8 +391,6 @@ unsafe fn new_server(socket_path: *const c_char, errmsg: *mut *mut c_char) -> i3
 
     server_fd
 }
-
-// ── start_daemon ─────────────────────────────────────────────────────────────
 
 /// Whether the last call failed for want of a descriptor or kernel memory.
 pub(crate) fn out_of_descriptors() -> bool {
@@ -1041,8 +1033,6 @@ pub(crate) fn exit_forked() -> ! {
     }
 }
 
-// ── Self-call guard ──────────────────────────────────────────────────────────
-
 /// The socket this process serves, when it is a pool. Set before any worker
 /// is forked, so forked workers inherit it.
 pub(crate) static SELF_SOCKET: crate::fork_policy::Held<Option<std::path::PathBuf>> = crate::fork_policy::Held::new(13, None);
@@ -1120,8 +1110,6 @@ unsafe fn self_call_error(socket_path: *const c_char, packet: *const u8) -> Morl
         mid
     ))
 }
-
-// ── send_and_receive_over_socket ─────────────────────────────────────────────
 
 // NET-7: every caller connection's descriptor, so the fork handler can
 // close a child's copies of them without a lock.
@@ -1635,8 +1623,6 @@ pub(crate) unsafe fn mlc_spawn_watched(
     true
 }
 
-// ── send_packet_to_foreign_server ────────────────────────────────────────────
-
 pub(crate) unsafe fn send_packet_to_foreign_server(
     client_fd: i32,
     packet: *mut u8,
@@ -1717,8 +1703,6 @@ unsafe fn send_reply_packet(
 
     size
 }
-
-// ── Accept ──────────────────────────────────────────────────────────────────
 
 /// What a wait on a listening socket, and on descriptors watched beside
 /// it, saw.

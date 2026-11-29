@@ -447,7 +447,6 @@ pub fn is_shutting_down() -> bool {
     SHUTDOWN_REQUESTED.load(Ordering::Acquire)
 }
 
-// ── C-ABI wrappers for cross-library access ────────────────────────────────
 //
 // The nexus calls these via `extern "C"` declarations that resolve at
 // load time against libmorloc.so (DT_NEEDED). The Rust-side fns
@@ -2941,7 +2940,7 @@ unsafe fn handle_lp_connection(
     let mut peek_buf = [0u8; 1];
     let peek_n = libc::recv(client_fd, peek_buf.as_mut_ptr() as *mut c_void, 1, libc::MSG_PEEK);
     if peek_n == 0 {
-        // Clean EOF — probe connection, silently close.
+        // Clean EOF -- probe connection, silently close.
         libc::close(client_fd);
         return;
     }

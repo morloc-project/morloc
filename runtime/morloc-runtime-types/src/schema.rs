@@ -863,8 +863,6 @@ fn parse_decimal(bytes: &[u8], pos: usize) -> Result<(usize, usize), MorlocError
     Ok((n, cur))
 }
 
-// ── Schema constructors ────────────────────────────────────────────────────
-
 /// An array's fixed length, if it has one, is its only offset.
 fn make_array_schema_with_dim(expected_len: Option<usize>, child: Schema) -> Schema {
     Schema {

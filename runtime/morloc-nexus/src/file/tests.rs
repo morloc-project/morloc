@@ -205,7 +205,7 @@ fn truncated_packet_is_error() {
         Some("u4"),
         128,
     );
-    // Chop the last 32 bytes of payload off — file size now disagrees
+    // Chop the last 32 bytes of payload off -- file size now disagrees
     // with the declared header.
     let trimmed = &packet[..packet.len() - 32];
     let cls = classify(trimmed);
@@ -365,7 +365,7 @@ fn call_packet_malformed_arg_overrun() {
 }
 
 // ---------------------------------------------------------------------------
-// Tests: I/O budget — walking CALL packets must not read payload bytes
+// Tests: I/O budget -- walking CALL packets must not read payload bytes
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -487,7 +487,7 @@ fn parquet_magic_both_ends() {
 #[test]
 fn parquet_only_head_is_not_parquet() {
     // PAR1 + NUL padding + XXXX. The PAR1 head is there but the tail
-    // doesn't match. NUL bytes also kill the text path. → Unknown.
+    // doesn't match. NUL bytes also kill the text path. -> Unknown.
     let mut bytes = b"PAR1".to_vec();
     bytes.extend_from_slice(&[0u8; 16]);
     bytes.extend_from_slice(b"XXXX");

@@ -181,8 +181,6 @@ pub unsafe fn classify_arg_source(arg: *const c_char) -> Result<Classified, Morl
     )))
 }
 
-// ── argument_t lifecycle ───────────────────────────────────────────────────
-
 #[repr(C)]
 pub struct ArgumentT {
     pub value: *mut c_char,
@@ -269,8 +267,6 @@ pub(crate) unsafe fn free_argument_t(arg: *mut ArgumentT) {
     }
     libc::free(arg as *mut c_void);
 }
-
-// ── Stream-packet peek helpers ────────────────────────────────────────────
 
 /// Cheap file-shape sniff: returns the packet header if `path` names a
 /// file whose first 32 bytes parse as a morloc packet, or `None` for
@@ -529,8 +525,6 @@ pub fn remove_spooled_inputs() {
     }
 }
 
-// ── try_load_stream_packet_file ───────────────────────────────────────────
-
 /// Nexus-side fast path for stream-packet CLI file arguments. Dispatches
 /// on the receiver schema: `Array` -> FILE+DATA indirection (pool iterates
 /// chunk-by-chunk), `IStream` -> pre-opened `TAG_HANDLE` field, other ->
@@ -762,8 +756,6 @@ unsafe fn pread_exact(fd: libc::c_int, dst: *mut u8, len: usize, offset: usize) 
     })
 }
 
-// ── try_load_compressed_voidstar_via_shm ──────────────────────────────────
-
 /// Compressed analogue of [`try_load_voidstar_packet_via_mmap`]: a
 /// large zstd MESG+VOIDSTAR packet file decompressed straight into shared
 /// memory, frame by frame. `Ok(None)` when the file is not eligible.
@@ -883,7 +875,6 @@ pub(crate) unsafe fn try_load_compressed_voidstar_via_shm(
         }
     };
 
-
     let (total_uncompressed, total_compressed) = match packet::frame_totals(&frames) {
         Ok(t) => t,
         Err(e) => {
@@ -940,8 +931,6 @@ pub(crate) unsafe fn try_load_compressed_voidstar_via_shm(
 
     Ok(Some(dest))
 }
-
-// ── try_decompress_voidstar_bytes_to_shm ──────────────────────────────────
 
 /// In-memory analogue of [`try_load_compressed_voidstar_via_shm`], for
 /// bytes already read. `data` stays the caller's. `Ok(None)` when the
@@ -1004,8 +993,6 @@ unsafe fn try_decompress_voidstar_bytes_to_shm(
     Ok(Some(landed as *mut c_void))
 }
 
-// ── read_voidstar_binary ───────────────────────────────────────────────────
-
 /// [`read_voidstar_binary_with_hint`] with no volume-index hint.
 pub(crate) unsafe fn read_voidstar_binary(
     blob: *const u8,
@@ -1047,8 +1034,6 @@ unsafe fn read_voidstar_binary_from(
         }
     }
 }
-
-// ── Form decoders ──────────────────────────────────────────────────────────
 
 /// Strict morloc-packet decode. If `data` does not begin with the packet
 /// magic, return null with an explanatory error.
@@ -1884,8 +1869,6 @@ unsafe fn try_bytes_hybrid(
     try_bytes_only(data, data_size, schema, errmsg)
 }
 
-// ── Schema-check helper for packet loads ──────────────────────────────────
-
 /// The packet's stored schema, compared structurally with the one it is
 /// read as. A packet with no stored schema is refused.
 unsafe fn check_packet_schema_matches(
@@ -1933,8 +1916,6 @@ unsafe fn check_packet_schema_matches(
     }
     Ok(())
 }
-
-// ── load_morloc_data_file ──────────────────────────────────────────────────
 
 /// Resolve the (already SHM-allocated) Arrow JSON read into a raw abs pointer
 /// usable as the result of `load_morloc_data_file`. On error returns null and
@@ -2438,8 +2419,6 @@ unsafe fn load_morloc_data_file_from(
     ptr::null_mut()
 }
 
-// ── parse_cli_data_argument_singular ─────────────────────────────────────────
-
 unsafe fn parse_cli_data_argument_singular(
     dest: *mut u8,
     arg: *mut c_char,
@@ -2587,8 +2566,6 @@ unsafe fn parse_cli_data_argument_classified(
     }
     dest
 }
-
-// ── parse_cli_data_argument_unrolled ─────────────────────────────────────────
 
 /// Load a record bundle (`--group=...` value) and report which fields it
 /// supplied.
@@ -2944,8 +2921,6 @@ unsafe fn parse_cli_data_argument_unrolled(
     dest
 }
 
-// ── parse_cli_data_argument_list ─────────────────────────────────────────────
-
 /// Assemble a single list-typed packet from N CLI arguments. Used by
 /// the nexus when a manifest arg is marked `@many`.
 ///
@@ -3057,8 +3032,6 @@ pub(crate) unsafe fn parse_cli_data_argument_list(
 
     argument_packet(dest as *mut c_void, list_schema, errmsg)
 }
-
-// ── Shape-aware dispatch ───────────────────────────────────────────────────
 
 /// Open a NUL-terminated path, read the whole file into a libc-malloc
 /// buffer, and return it. On failure returns a short reason (already
@@ -3553,8 +3526,6 @@ pub(crate) unsafe fn parse_cli_data_argument_shaped(
     argument_packet(voidstar, schema, errmsg)
 }
 
-// ── parse_cli_data_argument ──────────────────────────────────────────────────
-
 pub(crate) unsafe fn parse_cli_data_argument(
     dest: *mut u8,
     arg: *const ArgumentT,
@@ -3600,8 +3571,6 @@ pub(crate) unsafe fn parse_cli_data_argument(
 
     argument_packet(result as *mut c_void, schema, errmsg)
 }
-
-// ── parse_cli_data_argument_group_shaped ─────────────────────────────────────
 
 /// Shape-aware `Arg::Group` dispatch. The three parallel arrays are
 /// indexed by entry position (matching `arg->fields[i]`); a field's
@@ -4196,7 +4165,6 @@ mod c_abi {
     pub unsafe extern "C" fn parse_cli_data_argument_group_shaped(dest: *mut u8, arg: *const ArgumentT, schema: *const CSchema, source_codes: *const u8, form_codes: *const u8, list_config_jsons: *const *const c_char, n_fields: usize, errmsg: *mut *mut c_char) -> *mut u8 {
         super::parse_cli_data_argument_group_shaped(dest, arg, schema, source_codes, form_codes, list_config_jsons, n_fields, errmsg)
     }
-
 
 }
 

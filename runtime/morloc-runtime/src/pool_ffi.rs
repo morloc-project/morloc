@@ -7,8 +7,6 @@ use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Condvar};
 
-// ── C-compatible types matching pool.h ───────────────────────────────────────
-
 pub type PoolDispatchFn = unsafe extern "C" fn(
     mid: u32, args: *mut *const u8, nargs: usize, ctx: *mut c_void,
 ) -> *mut u8;
@@ -33,8 +31,6 @@ pub struct PoolConfig {
 unsafe impl Send for PoolConfig {}
 unsafe impl Sync for PoolConfig {}
 
-// ── Global state ─────────────────────────────────────────────────────────────
-
 static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 // The write end of a pipe the accept loop watches, written by the SIGTERM
 // handler so the loop wakes at once; -1 before the loop makes it.
@@ -52,8 +48,6 @@ extern "C" fn pool_sigterm_handler(_sig: i32) {
         }
     })
 }
-
-// ── Packet dispatch ──────────────────────────────────────────────────────────
 
 pub(crate) unsafe fn pool_dispatch_packet(
     packet: *const u8,
@@ -137,8 +131,6 @@ unsafe fn fail_from_errmsg(errmsg: *mut c_char) -> *mut u8 {
     pkt
 }
 
-// ── Helpers ──────────────────────────────────────────────────────────────────
-
 unsafe fn try_send_fail(client_fd: i32, msg: *const c_char) {
     use crate::packet_ffi::make_fail_packet;
     use crate::ipc_ffi::send_packet_to_foreign_server;
@@ -150,8 +142,6 @@ unsafe fn try_send_fail(client_fd: i32, msg: *const c_char) {
         if !err.is_null() { libc::free(err as *mut c_void); }
     }
 }
-
-// ── Thread mode job queue ────────────────────────────────────────────────────
 
 // Every count that decides whether to start a worker, kept under one mutex so
 // that a job, a worker becoming free and a worker retiring are seen in a
@@ -298,8 +288,6 @@ pub(crate) fn worker_idle_timeout() -> std::time::Duration {
     use morloc_runtime_types::env;
     std::time::Duration::from_millis(env::POOL_IDLE_TIMEOUT_MS.get().unwrap_or_else(|e| env::exit_on(e)))
 }
-
-// ── Worker thread ────────────────────────────────────────────────────────────
 
 // STATE-7
 const WORKER_STACK_SIZE: usize = 8 << 20;
@@ -512,8 +500,6 @@ unsafe fn wait_next_request(fd: i32, peer: Option<&crate::ipc_ffi::Peer>) -> boo
     }
 }
 
-// ── Accept loop ──────────────────────────────────────────────────────────────
-
 unsafe fn serve(config: &PoolConfig, socket_path: *const c_char, tmpdir: *const c_char, shm_basename: *const c_char) -> i32 {
     use crate::ipc_ffi::{accept_or_watch, close_daemon, start_daemon, Accepted};
 
@@ -619,8 +605,6 @@ unsafe fn serve(config: &PoolConfig, socket_path: *const c_char, tmpdir: *const 
     close_daemon(&mut daemon);
     0
 }
-
-// ── Entry point ──────────────────────────────────────────────────────────────
 
 /// Stop a streaming pool from handing its heap back to the kernel between
 /// batches.

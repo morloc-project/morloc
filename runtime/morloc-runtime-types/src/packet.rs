@@ -4,8 +4,6 @@
 use crate::error::MorlocError;
 use crate::schema::Schema;
 
-// ── Magic & version constants ──────────────────────────────────────────────
-
 pub const PACKET_MAGIC: u32 = 0x0707_f86d;
 pub const THIS_PLAIN: u16 = 0;
 pub const THIS_VERSION: u16 = 0;
@@ -21,8 +19,6 @@ pub const MODE_KEEP: u16 = 1;
 /// connection go and did not run whatever request it carried (NET-7).
 pub const MODE_NOT_RUN: u16 = 2;
 
-// ── Command type discriminants ─────────────────────────────────────────────
-
 pub const PACKET_TYPE_DATA: u8 = 0;
 pub const PACKET_TYPE_CALL: u8 = 1;
 pub const PACKET_TYPE_PING: u8 = 2;
@@ -31,8 +27,6 @@ pub const PACKET_TYPE_FOOTER: u8 = 4;
 
 // The `length` of every stream header: a stream has no global content length.
 pub const STREAM_LENGTH_SENTINEL: u64 = u64::MAX;
-
-// ── Stream/file handle kinds ───────────────────────────────────────────────
 
 pub const MLC_KIND_IFILE: u8 = 0;
 pub const MLC_KIND_ISTREAM: u8 = 1;
@@ -51,13 +45,9 @@ pub const fn handle_kind_name(k: u8) -> &'static str {
     }
 }
 
-// ── Data source ────────────────────────────────────────────────────────────
-
 pub const PACKET_SOURCE_MESG: u8 = 0x00;
 pub const PACKET_SOURCE_FILE: u8 = 0x01;
 pub const PACKET_SOURCE_RPTR: u8 = 0x02;
-
-// ── Data format ────────────────────────────────────────────────────────────
 
 pub const PACKET_FORMAT_JSON: u8 = 0x00;
 /// Reserved: a data packet in this format is refused (`retired_format`).
@@ -74,13 +64,9 @@ pub fn retired_format(format: u8) -> Option<MorlocError> {
     ))
 }
 
-// ── Compression / encryption ───────────────────────────────────────────────
-
 pub const PACKET_COMPRESSION_NONE: u8 = 0x00;
 pub const PACKET_COMPRESSION_ZSTD: u8 = 0x01;
 pub const PACKET_ENCRYPTION_NONE: u8 = 0x00;
-
-// ── Status ─────────────────────────────────────────────────────────────────
 
 pub const PACKET_STATUS_PASS: u8 = 0x00;
 pub const PACKET_STATUS_FAIL: u8 = 0x01;
@@ -89,12 +75,8 @@ pub const PACKET_STATUS_PIPE_CLOSED: u8 = 0x02;
 /// A failure because a pool the call depended on ended (LIFE-5).
 pub const PACKET_STATUS_PEER_DIED: u8 = 0x03;
 
-// ── Entrypoint ─────────────────────────────────────────────────────────────
-
 pub const PACKET_ENTRYPOINT_LOCAL: u8 = 0x00;
 pub const PACKET_ENTRYPOINT_REMOTE_SFS: u8 = 0x01;
-
-// ── Lower-case display names for the packet-byte constants above. ──────────
 
 pub const fn packet_type_name(t: u8) -> &'static str {
     match t {
@@ -144,13 +126,8 @@ pub const fn packet_entrypoint_name(e: u8) -> &'static str {
     }
 }
 
-// ── Inline-threshold default ───────────────────────────────────────────────
-
 pub const MORLOC_INLINE_THRESHOLD: usize = 64 * 1024;
 
-// ── Metadata ───────────────────────────────────────────────────────────────
-
-// ── Stream EOF tail ────────────────────────────────────────────────────────
 //
 // A stream file may end with a FOOTER packet followed by an 8-byte tail:
 //   bytes 0..4: footer_length (u32 LE), the footer packet's size, excluding the tail
@@ -201,7 +178,6 @@ pub const METADATA_TYPE_PROGRAM_FILE: u8 = 0x09;
 /// a file, which readers skip (FMT-10).
 pub const METADATA_TYPE_UNMARKED: u8 = 0x0A;
 
-// ── Stream-footer metadata block types ────────────────────────────────────
 //
 // Blocks in the body of a `PACKET_TYPE_FOOTER` packet:
 //   - `SUBPACKET_INDEX` (`0x05`), final footer only: `u64 count` followed
@@ -225,8 +201,6 @@ pub const FOOTER_STATUS_REPAIRED: u8 = 3;
 
 pub const METADATA_HEADER_MAGIC: [u8; 3] = *b"mmh";
 
-// ── Subpacket-index helpers ────────────────────────────────────────────────
-
 /// One SUBPACKET_INDEX entry: the byte offset of a sub-packet's header in
 /// the stream file, and that sub-packet's element count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -243,8 +217,6 @@ pub const SUBPACKET_ENTRY_BYTES: usize = 16;
 /// Bytes before the per-entry array in the SUBPACKET_INDEX block
 /// payload (the `count: u64 LE` prefix).
 pub const SUBPACKET_INDEX_HEADER_BYTES: usize = 8;
-
-// ── Frame-index helpers ────────────────────────────────────────────────────
 
 /// One entry in a multi-frame compressed packet's frame index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -337,8 +309,6 @@ pub fn read_frame_index_from_meta(
     }
     Ok(None)
 }
-
-// ── Packed structs matching the C binary layout ────────────────────────────
 
 #[derive(Debug, Clone, Copy)]
 #[repr(C, packed)]
@@ -465,8 +435,6 @@ pub struct MetadataHeader {
 }
 
 const _: () = assert!(std::mem::size_of::<MetadataHeader>() == 8);
-
-// ── Packet construction helpers ────────────────────────────────────────────
 
 impl PacketHeader {
     fn new(command: PacketCommand, offset: u32, length: u64) -> Self {
@@ -746,8 +714,6 @@ pub(crate) fn meta_len_u32(n: usize) -> u32 {
 pub const NOT_A_PACKET: &str =
     "expected a morloc voidstar packet, but the data is in another format";
 
-// ── Full-packet validity check ──────────────────────────────────────────────
-
 /// Confirm that `bytes` is one complete packet: a valid header and exactly
 /// `32 + offset + length` bytes. For bytes from an untrusted source, before
 /// any offset into them is followed.
@@ -776,8 +742,6 @@ pub fn validate_packet(bytes: &[u8]) -> Result<PacketHeader, MorlocError> {
     }
     Ok(hdr)
 }
-
-// ── Full packet construction (header + metadata + payload) ─────────────────
 
 /// Build a call packet from argument data packets.
 pub fn make_local_call_packet(midx: u32, arg_packets: &[Vec<u8>]) -> Vec<u8> {
@@ -869,7 +833,6 @@ pub fn make_footer_packet(blocks: &[(u8, &[u8])]) -> Result<Vec<u8>, MorlocError
     Ok(out)
 }
 
-// ── Stream diagnostic block (StreamDiag) ──────────────────────────────────
 //
 // Carried in every stream footer, temp and final. Its size is fixed, so a
 // temp footer is always `STREAM_TEMP_FOOTER_BYTES` long.
@@ -1475,8 +1438,6 @@ pub fn read_schema_from_meta(packet: &[u8]) -> Result<Option<String>, MorlocErro
     Ok(None)
 }
 
-// ── Forward-scan recovery ─────────────────────────────────────────────────
-
 /// What a forward scan over a stream file's sub-packets recovers.
 #[derive(Debug, Clone, Default)]
 pub struct ForwardScan {
@@ -1908,8 +1869,6 @@ mod tests {
         assert_eq!(packet_type_name(PACKET_TYPE_STREAM), "stream");
         assert_eq!(packet_type_name(PACKET_TYPE_FOOTER), "footer");
     }
-
-    // ── End-to-end stream-file layout round-trips ──────────────────────
 
     /// Helper: build N "data" sub-packets carrying `i: u32` for i in 0..n.
     /// Uses the test-local `make_mesg_data_packet` (string schema).

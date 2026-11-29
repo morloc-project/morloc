@@ -56,8 +56,6 @@ use crate::stream_format::*;
 use crate::buf_layout::{max_records, record_at, BufLayout, HDR};
 use morloc_runtime_types::{slice, width};
 
-// ── Constants ─────────────────────────────────────────────────────────────
-
 /// Max concurrent open handles per process (low 16 bits of the handle).
 /// Aligns with the architectural commitment of a 16-bit slot index.
 pub const STREAM_SLOT_COUNT: usize = 65_536;
@@ -106,7 +104,6 @@ pub const WRITE_BUFFER_INDEX_INITIAL_CAP: u64 = 1024;
 const DEFAULT_IFILE_CACHE_BYTES: u64 = 256 * 1024 * 1024;
 const _: () = assert!(morloc_runtime_types::env::IFILE_CACHE_BYTES.kind.default == DEFAULT_IFILE_CACHE_BYTES);
 
-// ── Shared SHM stream registry: bootstrap ────────────────────────────────
 //
 // The registry is a `CompanionSegment` -- a dedicated shared mapping
 // named `<basename>.reg` that lives outside the general allocator's
@@ -518,7 +515,6 @@ pub(crate) fn registry_gen_salt() -> u64 {
     unsafe { (*base).gen_salt }
 }
 
-// ── Shared SHM stream registry: slot layout ──────────────────────────────
 //
 // `RegistrySlot` is the SHM-resident per-slot record. The registry's
 // data region holds:
@@ -601,7 +597,6 @@ slot_field!(std::sync::atomic::AtomicIsize, isize);
 
 #[repr(C, align(64))]
 pub struct RegistrySlot {
-    // ── Identity / lifecycle (atomically accessed) ──────────────────
     /// Bumped on every close. Publication-
     /// order: all field writes happen-before the Release-store of this
     /// at @open's end. Cross-pool readers Acquire-load this BEFORE
@@ -622,11 +617,11 @@ pub struct RegistrySlot {
     _pad0:                    [u8; 6],                         // off 18..24
 
     /// Opener-pool process start stamp (`process::start_time`). Defends against PID reuse
-    /// across pool restarts in the §1.7 PID sweep. Plain u64;
+    /// across pool restarts in the PID sweep. Plain u64;
     /// immutable after @open publication.
     pub opener_pid_start_time: std::sync::atomic::AtomicU64,                            // off 24..32
 
-    /// OS PID of the pool that opened the slot. Used only by the §1.7
+    /// OS PID of the pool that opened the slot. Used only by the
     /// PID sweep on pool exit / crash recovery.
     pub opener_pid:           std::sync::atomic::AtomicU32,                             // off 32..36
     _pad1:                    [u8; 4],                         // off 36..40
@@ -637,7 +632,6 @@ pub struct RegistrySlot {
     /// stream must agree where it ends.
     pub data_end:             std::sync::atomic::AtomicU64,                             // off 40..48
 
-    // ── File identity (immutable after publication) ─────────────────
     /// SHM RelPtr to a UTF-8 path string. Allocated from the shared
     /// SHM allocator at @open; freed at @close via shfree. Length is
     /// in `file_path_len`. NOT canonicalised; the planfile commits
@@ -676,7 +670,6 @@ pub struct RegistrySlot {
     /// Unused bytes, kept so the fields after them stay where they are.
     _pad_128:                 [u8; std::mem::size_of::<StreamDiag>()],                // off 128..288
 
-    // ── OStream write buffer (Part A of the buffering work) ────────
     /// SHM RelPtr to a per-slot write buffer, grown up to
     /// `write_buffer_limit` (SLOT-20) and freed at slot release. The
     /// buffer's first 16 bytes are
@@ -831,7 +824,6 @@ fn died_inside() -> MorlocError {
     )
 }
 
-// ── Process-local mmap cache ─────────────────────────────────────────────
 //
 // The SHM `RegistrySlot` holds the IDENTITY of an open stream (path,
 // schema, cursor, etc.). The per-process `ProcessLocalSlot` holds the
@@ -866,7 +858,6 @@ pub struct ProcessLocalSlot {
     /// 'drop_read_pages' can map read pages afresh.
     pub map_file: Option<std::fs::File>,
 
-
     /// Per-handle decompressed-sub-packet LRU. Lives on the heap so
     /// dropping the entry from the HashMap shfree's the SHM blocks
     /// referenced by the cache.
@@ -899,7 +890,6 @@ pub struct ProcessLocalSlot {
     /// entry (offset=0, elem_count=<Array size>). The walker handles
     /// this flag to skip the stream-header / footer parsing paths.
     pub is_data_packet: bool,
-
 
     /// `FORK_EPOCH` when this slot was made. A slot from before a fork that
     /// the child reaches is its parent's: its descriptor was closed.
@@ -937,7 +927,6 @@ impl Drop for ProcessLocalSlot {
         }
     }
 }
-
 
 fn file_identity_of(f: &std::fs::File) -> (u64, u64) {
     use std::os::unix::fs::MetadataExt;
@@ -1373,7 +1362,6 @@ fn attach_process_local_slot(
     })
 }
 
-// ── Slot allocation + lifecycle ──────────────────────────────────────────
 //
 // `allocate_slot_cas`: random-probe the slot array, CAS the `state`
 // byte from FREE to OPEN_SHARED. Returns the slot index and a guard
@@ -2642,7 +2630,6 @@ pub fn verify_stdio_opener_pid(handle: i64) -> Result<(), MorlocError> {
     Ok(())
 }
 
-// ── Stdio RPC client (pool side) ─────────────────────────────────────────
 //
 // Pool-side of the stdio protocol described in
 // `morloc-nexus/src/stdio_server.rs`. Connects to the socket exported
@@ -3191,7 +3178,6 @@ pub(crate) fn host_adopt(handle: i64) -> Result<(), MorlocError> {
     });
     crate::custody::host_spawn(writer)
 }
-
 
 // SLOT-15: explicit @close; a dropped OStream goes through discard_handle (SLOT-36).
 pub fn close_handle(handle: i64) -> Result<(), MorlocError> {
@@ -3971,7 +3957,6 @@ fn flush_write_buffer_at(
     slot.write_buffer_data_used.set(0);
     Ok(())
 }
-
 
 // SLOT-20: the size a sub-packet is cut at, fixed when the stream opened.
 pub(crate) fn write_buffer_capacity(slot: &RegistrySlot) -> Result<usize, MorlocError> {
@@ -6777,11 +6762,9 @@ pub fn generate_call_id() -> u64 {
     (now.wrapping_add(n) ^ 0xA5A5_A5A5_A5A5_A5A5) | 1
 }
 
-// ── Types ─────────────────────────────────────────────────────────────────
-
 /// Per-handle cache of decompressed (and relptr-adjusted) sub-packets in
 /// SHM. Approximate clock-hand LRU; eviction is `shfree` on the entry's
-/// `shm_packet` block — the `BlockHeader` refcount makes any still-in-
+/// `shm_packet` block -- the `BlockHeader` refcount makes any still-in-
 /// flight reader safe via the existing `shincref` mechanism.
 #[derive(Debug)]
 pub struct StreamCache {
@@ -6983,8 +6966,6 @@ fn read_cache_cap_env() -> u64 {
     env::IFILE_CACHE_BYTES.get().unwrap_or_else(|e| env::exit_on(e))
 }
 
-// ── Public API: open / close / fschema ────────────────────────────────────
-
 /// Release a handle without writing a final footer. Used by the
 /// eval_arena Drop path: when an OStream goes out of scope without an
 /// explicit `@close`, we deliberately leave the temp footer in place
@@ -7046,7 +7027,6 @@ pub fn read_schema_from_file(path: &str) -> Result<String, MorlocError> {
     }
 }
 
-// ── IFile pattern walker (BracketIndex / BracketSlice) ────────────────────
 //
 // The walker treats an IFile as a logical sequence of `a`-valued
 // elements distributed across sub-packets in the file. Each sub-packet
@@ -8424,7 +8404,6 @@ pub fn check_handle_type(handle: i64, kind: u8, storage: &str) -> Result<(), Mor
     }
 }
 
-// ── `morloc-nexus view` conversion helpers ────────────────────────────────
 //
 // These three functions back the runtime FFI entries used by
 // `morloc-nexus view` for packet-type conversion and pattern-walker
@@ -8807,8 +8786,6 @@ pub fn shared_open_ifile_recovered(
     Ok(handle)
 }
 
-// ── Tests ─────────────────────────────────────────────────────────────────
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -8843,7 +8820,6 @@ mod tests {
         assert!(out_of_range, "a level out of range was recorded");
         assert_eq!(stdout_unset, 5, "an unrecorded level did not leave the @write level");
     }
-
 
     // A slot's path/schema/index/buffer blocks belong to the registry.
     // Their lifetime is the slot's, which spans dispatches and can be
@@ -9781,7 +9757,6 @@ mod tests {
         crate::signal_test_child(pid, libc::SIGCONT);
         release_forked_holder((pid, release));
     }
-
 
     #[test]
     fn an_opener_reopens_a_stream_another_process_ended() {
@@ -10976,8 +10951,6 @@ mod tests {
         close_handle(h2).unwrap();
     }
 
-
-
     #[test]
     fn a_panic_inside_a_stream_poisons_it() {
         let _shm = crate::own_test_registry();
@@ -11121,7 +11094,6 @@ mod tests {
         assert!(res.is_err());
     }
 
-    // ── End-to-end: build a STREAM_PACKET file with two voidstar sub-
     // packets of [Int64] and exercise the full bracket-index path. This
     // verifies the wire format, registry, sub-packet locator, element-
     // count indexing, mmap walker, and SHM materialisation all work
@@ -12853,7 +12825,6 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-
     /// Group pattern `.(.[];.[])` against `[i64]`: the walker
     /// materialises a Tuple2 with (arr[i], arr[j]) in one call. This
     /// is the tuple-returning mode required by
@@ -13050,7 +13021,6 @@ mod tests {
         shm::shfree(p).unwrap();
     }
 }
-
 
 // -- Channels -------------------------------------------------------------
 //

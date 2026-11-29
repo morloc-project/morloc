@@ -272,7 +272,6 @@ data NexusExpr
                                    -- element. Only the desugar's bracket-accessor
                                    -- lowering generates this; there is no
                                    -- user-facing @map syntax.
-  -- ── IFile/IStream/OStream handle intrinsics ─────────────────────────
   -- The schema in each variant is the result type's schema. For
   -- handle-returning intrinsics the schema is the IFile a type (which
   -- newtypes to UInt64 = "u8" at the wire level). For bracket/struct
@@ -512,7 +511,6 @@ checkExportedHigherOrder i name t = case findOffender t of
     -- caller could send or receive.
     nestedSuspension :: Type -> Bool
     nestedSuspension = Serial.containsEffectT . hostRoot
-
 
 -- | A constructor's tag: its position in its type's declaration order,
 -- read off the subject's own type. The typechecker has already resolved
@@ -1231,7 +1229,6 @@ bytesHint elemSchema mSrc variant
       Raw    -> "path to readable " <> packedDescr elemSchema
       Packet -> "path to morloc packet"
 
-
 -- | A short phrase describing the binary layout of a fixed-width scalar.
 packedDescr :: WireShape -> Text
 packedDescr (WScalar (WUInt 1)) = "raw binary"
@@ -1456,8 +1453,6 @@ isQuotedArg mSource many mshape =
           WList e -> e == WStr || underOptional e == WIFile
           _ -> False
       | otherwise -> underOptional s `elem` [WStr, WIFile]
-
-
 
 -- ======================================================================
 -- Argument spec validation (compile-time)
@@ -3716,7 +3711,6 @@ dquoteEsc = concatMap esc
     esc '$' = "\\$"
     esc '`' = "\\`"
     esc c = [c]
-
 
 -- ======================================================================
 -- Utilities

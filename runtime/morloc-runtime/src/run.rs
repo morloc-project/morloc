@@ -342,8 +342,6 @@ fn write_summary_json(exit_code: i32) {
     let _ = crate::utility::write_atomic_path(&target, &payload);
 }
 
-// ── C-ABI bridge for nexus and pool processes ─────────────────────────
-
 /// Force the lazy run-id resolution + env publication. The nexus calls
 /// this once at startup so children inherit a fully-published env. Pool
 /// processes never call it directly; they hit `get_run` lazily via the
