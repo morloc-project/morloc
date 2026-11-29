@@ -236,7 +236,32 @@ impl BlockHeader {
         let n = self.size();
         self.size.store(((g as usize) << BLOCK_SIZE_BITS) | n, std::sync::atomic::Ordering::Relaxed)
     }
+    /// SHM-2, SHM-13: move a free block's count to `TEARING_DOWN`; the
+    /// count found when the block is not free.
+    #[inline]
+    pub fn try_reserve(&self) -> Result<(), u32> {
+        use std::sync::atomic::Ordering::{AcqRel, Relaxed};
+        self.reference_count.compare_exchange(0, TEARING_DOWN, AcqRel, Relaxed).map(|_| ())
+    }
+    /// SHM-4: take one more reference on a held block; the count found when
+    /// the block is free, being released or claimed, or full.
+    #[inline]
+    pub fn try_take(&self) -> Result<(), u32> {
+        use std::sync::atomic::Ordering::{AcqRel, Acquire};
+        loop {
+            let cur = self.reference_count.load(Acquire);
+            if cur == 0 || cur >= TEARING_DOWN - 1 {
+                return Err(cur);
+            }
+            if self.reference_count.compare_exchange_weak(cur, cur + 1, AcqRel, Acquire).is_ok() {
+                return Ok(());
+            }
+        }
+    }
 }
+
+/// SHM-6, SHM-13: the count of a block being released or claimed.
+pub const TEARING_DOWN: u32 = u32::MAX;
 
 /// The low bits of a block header's size word hold the size; the top 16 the
 /// generation (SHM-13).

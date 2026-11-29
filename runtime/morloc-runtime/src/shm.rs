@@ -16,7 +16,7 @@ pub use morloc_runtime_types::shm_types::{
     align_up, encode_relptr, relptr_is_sentinel, relptr_offset, relptr_volume_index,
     AbsPtr, Array, BlockHeader, MorlocVolEntry, RelPtr, ShmHeader, VolPtr,
     BLK_MAGIC, BLOCK_ALIGN, MAX_FILENAME_SIZE, MAX_PATH_SIZE, MAX_VOLUME_NUMBER, PRIMARY_VOLUME,
-    OFFSET_MASK, RELNULL, SHM_MAGIC, VOLNULL, VOLUME_GENERAL, VOLUME_LARGE,
+    OFFSET_MASK, RELNULL, SHM_MAGIC, TEARING_DOWN, VOLNULL, VOLUME_GENERAL, VOLUME_LARGE,
 };
 
 /// Cross-platform file pre-allocation, used by the file-backed fallback
@@ -418,9 +418,6 @@ pub(crate) static VOLUMES: Held<VolumeTable> = Held::new(6, VolumeTable {
 // forked child, so a fork never waits for a growth.
 static GROW: crate::fork_policy::Reset<()> = crate::fork_policy::Reset::new(|| ());
 
-/// SHM-6, SHM-13: the count of a block being released or claimed.
-const TEARING_DOWN: u32 = u32::MAX;
-
 pub(crate) static COMMON_BASENAME: Held<[u8; MAX_FILENAME_SIZE]> = Held::new(9, [0u8; MAX_FILENAME_SIZE]);
 
 pub(crate) static FALLBACK_DIR: Held<[u8; MAX_FILENAME_SIZE]> = Held::new(10, [0u8; MAX_FILENAME_SIZE]);
@@ -559,7 +556,7 @@ pub fn shinit(shm_basename: &str, shm_size: usize) -> Result<*mut ShmHeader, Mor
         set_cstr(&mut *cb, shm_basename);
     }
     let shm_name = volume_name(shm_basename, PRIMARY_VOLUME);
-    if let Some(shm) = create_and_register(&shm_name, PRIMARY_VOLUME, shm_size)? {
+    if let Some(shm) = create_and_register(&shm_name, PRIMARY_VOLUME, shm_size, VOLUME_GENERAL)? {
         claim_program();
         crate::shm_stats::init()?;
         return Ok(shm);
@@ -598,18 +595,22 @@ fn create_and_register(
     name: &str,
     volume_index: usize,
     data_size: usize,
+    kind: u32,
 ) -> Result<Option<*mut ShmHeader>, MorlocError> {
     let full_size = data_size
         .checked_add(std::mem::size_of::<ShmHeader>())
         .ok_or_else(|| MorlocError::Shm(format!("volume size {} overflows", data_size)))?;
-    let Some(seg) = create_segment(name, full_size)? else {
+    let Some(seg) = create_segment_with(name, full_size, kind == VOLUME_LARGE)? else {
         return Ok(None);
     };
     let shm = seg.ptr as *mut ShmHeader;
     let data_size = seg.len - std::mem::size_of::<ShmHeader>();
-    // SAFETY: this process created the volume and nothing can use it before
-    // its magic is stored, which `init_volume` does last.
-    unsafe { init_volume(shm, volume_index, &seg.label, data_size)? };
+    // SAFETY: SHM-12: this process created the volume and nothing can use it
+    // before its magic is stored, which `init_volume` does last.
+    if let Err(e) = unsafe { init_volume(shm, volume_index, &seg.label, data_size, kind) } {
+        discard_segment(&seg, name);
+        return Err(e);
+    }
     Ok(Some(register_volume(volume_index, shm, data_size)))
 }
 
@@ -619,17 +620,23 @@ fn create_and_register(
 /// # Safety
 /// `shm` must be a fresh mapping of `data_size` data bytes that no process
 /// can have used, since its magic has never been stored.
+// SHM-13, SHM-18
 unsafe fn init_volume(
     shm: *mut ShmHeader,
     volume_index: usize,
     label: &str,
     data_size: usize,
+    kind: u32,
 ) -> Result<(), MorlocError> {
-    (*shm).kind.store(VOLUME_GENERAL, Ordering::Relaxed);
+    let (first_block, first_size) = if kind == VOLUME_LARGE {
+        (large_block(shm), data_size.checked_sub(large_data_offset()))
+    } else {
+        (volume_data(shm) as *mut BlockHeader, data_size.checked_sub(std::mem::size_of::<BlockHeader>()))
+    };
+    let first_size =
+        first_size.ok_or_else(|| MorlocError::Shm(format!("a {} byte volume cannot hold a block", data_size)))?;
+    (*shm).kind.store(kind, Ordering::Relaxed);
     (*shm).committed.store(0, Ordering::Relaxed);
-    let first_size = data_size
-        .checked_sub(std::mem::size_of::<BlockHeader>())
-        .ok_or_else(|| MorlocError::Shm(format!("a {} byte volume cannot hold a block", data_size)))?;
     let mut name_buf = [0u8; MAX_FILENAME_SIZE];
     set_cstr(&mut name_buf, label);
     (*shm).volume_name = name_buf;
@@ -637,7 +644,7 @@ unsafe fn init_volume(
     (*shm).poison = poison_on_free() as usize;
     (*shm).volume_size = data_size;
     ShmLock::init(std::ptr::addr_of_mut!((*shm).lock))?;
-    (*shm).cursor = 0;
+    (*shm).cursor = if kind == VOLUME_LARGE { VOLNULL } else { 0 };
     // SHM-12
     (*shm).next_index.store(
         if volume_index == PRIMARY_VOLUME { PRIMARY_VOLUME as u32 + 1 } else { 0 },
@@ -645,7 +652,6 @@ unsafe fn init_volume(
     );
     // SIDE-11
     (*shm).next_ordinal.store(1, Ordering::Relaxed);
-    let first_block = (shm as *mut u8).add(std::mem::size_of::<ShmHeader>()) as *mut BlockHeader;
     (*first_block).reference_count.store(0, Ordering::Relaxed);
     (*first_block).set_size(first_size);
     (*first_block).set_magic(BLK_MAGIC);
@@ -936,8 +942,7 @@ pub fn live_block_stats(hist: &mut [usize]) -> (usize, usize) {
             continue;
         }
         if is_large(slot_idx as usize) {
-            // SAFETY: SHM-18: a mapped large volume's one header lies in its first page.
-            let blk = unsafe { large_block(slot.ptr()) };
+            let blk = large_block(slot.ptr());
             // SAFETY: SHM-18: the header lies in the volume's committed first page.
             let n = unsafe { (*blk).reference_count.load(Ordering::Relaxed) };
             if n != 0 {
@@ -953,7 +958,7 @@ pub fn live_block_stats(hist: &mut [usize]) -> (usize, usize) {
             continue;
         }
         unsafe {
-            let base = (slot.ptr() as *mut u8).add(std::mem::size_of::<ShmHeader>());
+            let base = volume_data(slot.ptr());
             let end = base.add(slot.data_size()) as *const u8;
             let mut blk = base as *mut BlockHeader;
             while (blk as *const u8) < end
@@ -974,7 +979,7 @@ pub fn live_block_stats(hist: &mut [usize]) -> (usize, usize) {
                         hist[cls.min(hist.len() - 1)] += 1;
                     }
                 }
-                blk = (blk as *mut u8).add(hdr_size + size) as *mut BlockHeader;
+                blk = data_of(blk).add(size) as *mut BlockHeader;
             }
         }
     }
@@ -996,9 +1001,7 @@ fn ptr_in_volumes(vols: &VolumeTable, ptr: AbsPtr) -> bool {
         if slot.is_null() {
             continue;
         }
-        let base = unsafe {
-            (slot.ptr() as *const u8).add(std::mem::size_of::<ShmHeader>())
-        } as usize;
+        let base = volume_data(slot.ptr()) as usize;
         if p >= base && p < base + slot.data_size() {
             return true;
         }
@@ -1104,24 +1107,12 @@ pub(crate) unsafe fn incref_held(vols: &VolumeTable, ptr: AbsPtr) -> bool {
     if !ptr_in_volumes(vols, ptr) || !heads_only_its_block(ptr) {
         return false;
     }
-    let blk = &*(ptr.sub(std::mem::size_of::<BlockHeader>()) as *const BlockHeader);
-    if blk.magic() != BLK_MAGIC {
+    let blk = &*header_of(ptr);
+    if blk.magic() != BLK_MAGIC || blk.try_take().is_err() {
         return false;
     }
-    loop {
-        let cur = blk.reference_count.load(Ordering::Acquire);
-        if cur == 0 || cur >= TEARING_DOWN - 1 {
-            return false;
-        }
-        if blk
-            .reference_count
-            .compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-        {
-            take_on_reference();
-            return true;
-        }
-    }
+    take_on_reference();
+    true
 }
 
 // SHM-8: release a block no process counts. No eval arena tracks it, so
@@ -1296,7 +1287,7 @@ pub unsafe fn shincref(ptr: AbsPtr) -> Result<(), MorlocError> {
     }
     // SAFETY: ptr was returned by shmalloc, which places a BlockHeader immediately before
     // the returned data pointer. Magic check below validates the header.
-    let blk = unsafe { &*(ptr.sub(std::mem::size_of::<BlockHeader>()) as *const BlockHeader) };
+    let blk = unsafe { &*header_of(ptr) };
     if blk.magic() != BLK_MAGIC {
         return Err(MorlocError::Shm("Corrupted memory - invalid magic".into()));
     }
@@ -1307,27 +1298,16 @@ pub unsafe fn shincref(ptr: AbsPtr) -> Result<(), MorlocError> {
     // the sentinel is destructive: incrementing it wraps to zero, which is
     // the value the allocator reads as free, so the block is handed to a
     // new owner while the previous one is still zeroing it.
-    loop {
-        let cur = blk.reference_count.load(Ordering::Acquire);
-        if cur == 0 {
-            return Err(MorlocError::Shm("Cannot incref a free block".into()));
-        }
-        if cur == TEARING_DOWN {
-            return Err(MorlocError::Shm(
-                "Cannot incref a block that is being released or claimed".into(),
-            ));
-        }
-        if cur == TEARING_DOWN - 1 {
-            return Err(MorlocError::Shm("Cannot incref a block whose reference count is full".into()));
-        }
-        if blk
-            .reference_count
-            .compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-        {
+    match blk.try_take() {
+        Ok(()) => {
             take_on_reference();
-            return Ok(());
+            Ok(())
         }
+        Err(0) => Err(MorlocError::Shm("Cannot incref a free block".into())),
+        Err(TEARING_DOWN) => Err(MorlocError::Shm(
+            "Cannot incref a block that is being released or claimed".into(),
+        )),
+        Err(_) => Err(MorlocError::Shm("Cannot incref a block whose reference count is full".into())),
     }
 }
 
@@ -1350,16 +1330,16 @@ unsafe fn header_at<'a>(ptr: AbsPtr) -> Option<&'a BlockHeader> {
     if ptr.is_null() {
         return None;
     }
-    let header_ptr = ptr.wrapping_sub(std::mem::size_of::<BlockHeader>());
+    let header_ptr = header_of(ptr);
     if (header_ptr as usize) % std::mem::align_of::<BlockHeader>() != 0 {
         return None;
     }
-    match published_volume_of(header_ptr) {
+    match published_volume_of(header_ptr as AbsPtr) {
         None => return None,
         Some((idx, base, _)) if is_large(idx) && ptr as usize != base as usize + large_data_offset() => return None,
         Some(_) => {}
     }
-    let blk = &*(header_ptr as *const BlockHeader);
+    let blk = &*header_ptr;
     (blk.magic() == BLK_MAGIC).then_some(blk)
 }
 
@@ -1457,88 +1437,51 @@ pub fn rel2abs_extent(ptr: RelPtr, extent: usize) -> Result<AbsPtr, MorlocError>
     // lock-free table, as the C resolver reads it. No lock is taken.
     let entry = &MORLOC_VOL_TABLE[vol_idx];
     let data_base = entry.data_base.load(Ordering::Acquire);
-    if !data_base.is_null() && LARGE_SIZE[vol_idx].load(Ordering::Acquire) != 0 {
-        return large_region(vol_idx, data_base, offset, extent);
-    }
     if !data_base.is_null() {
-        let data_size = entry.data_size.load(Ordering::Relaxed);
-        if !region_fits(offset, extent, data_size) {
-            return Err(MorlocError::Shm(format!(
-                "rel2abs offset {} exceeds volume {}'s size {}",
-                offset, vol_idx, data_size
-            )));
-        }
-        // SAFETY: the published base is the mapped data region and the
-        // region check keeps the add inside it.
-        return Ok(unsafe { data_base.add(offset) });
+        return resolve_in(vol_idx, data_base, || entry.data_size.load(Ordering::Relaxed), offset, extent);
     }
 
     // Not published: look the slot up under the lock (it may be mapped but
     // not yet published), then drop the lock before computing the address.
-    let slot = {
-        let vols = VOLUMES.lock();
-        vols.slots[vol_idx]
-    };
-    if !slot.is_null() && LARGE_SIZE[vol_idx].load(Ordering::Acquire) != 0 {
-        // SAFETY: SHM-10: a mapped slot's data region follows its header.
-        let base = unsafe { (slot.ptr() as *mut u8).add(std::mem::size_of::<ShmHeader>()) };
-        return large_region(vol_idx, base, offset, extent);
-    }
-    if !slot.is_null() {
-        if !region_fits(offset, extent, slot.data_size()) {
-            return Err(MorlocError::Shm(format!(
-                "rel2abs offset {} exceeds volume {}'s size {}",
-                offset, vol_idx, slot.data_size()
-            )));
-        }
-        // SAFETY: slot.header is a valid mmap'd ShmHeader and the
-        // bounds check above keeps the add inside the data region.
-        unsafe {
-            let base = (slot.ptr() as *const u8)
-                .add(std::mem::size_of::<ShmHeader>());
-            return Ok(base.add(offset) as AbsPtr);
-        }
-    }
-
-    // Slow path: try to lazily open the producer's volume from disk
-    // (POSIX SHM or file-backed fallback). shopen_diag populates the
-    // slot's data_size cache as part of its work, so we re-read the
-    // slot afterwards rather than dereferencing the header here.
-    let _ = match shopen_diag(vol_idx) {
-        Ok(Ok(s)) => s,
-        Ok(Err(miss)) => {
+    let mut slot = VOLUMES.lock().slots[vol_idx];
+    if slot.is_null() {
+        // SHM-10
+        if let Err(miss) = shopen_diag(vol_idx)? {
             let e = rel2abs_miss_error(ptr, vol_idx, 0, miss);
             return Err(if volume_was_made(vol_idx) { lost(e) } else { e });
         }
-        Err(e) => return Err(e),
-    };
-    let slot = {
-        let vols = VOLUMES.lock();
-        vols.slots[vol_idx]
-    };
-    if slot.is_null() {
-        return Err(MorlocError::Shm(format!(
-            "rel2abs: shopen_diag claimed success for volume {} but slot is null",
-            vol_idx
-        )));
+        slot = VOLUMES.lock().slots[vol_idx];
+        if slot.is_null() {
+            return Err(MorlocError::Shm(format!(
+                "rel2abs: shopen_diag claimed success for volume {} but slot is null",
+                vol_idx
+            )));
+        }
     }
+    // SHM-10: a mapped slot's data region follows its header.
+    resolve_in(vol_idx, volume_data(slot.ptr()), || slot.data_size(), offset, extent)
+}
+
+#[inline]
+fn resolve_in(
+    vol_idx: usize,
+    base: *mut u8,
+    data_size: impl FnOnce() -> usize,
+    offset: usize,
+    extent: usize,
+) -> Result<AbsPtr, MorlocError> {
     if LARGE_SIZE[vol_idx].load(Ordering::Acquire) != 0 {
-        // SAFETY: SHM-10: a mapped slot's data region follows its header.
-        let base = unsafe { (slot.ptr() as *mut u8).add(std::mem::size_of::<ShmHeader>()) };
         return large_region(vol_idx, base, offset, extent);
     }
-    if !region_fits(offset, extent, slot.data_size()) {
+    let data_size = data_size();
+    if !region_fits(offset, extent, data_size) {
         return Err(MorlocError::Shm(format!(
             "rel2abs offset {} exceeds volume {}'s size {}",
-            offset, vol_idx, slot.data_size()
+            offset, vol_idx, data_size
         )));
     }
-    // SAFETY: same as the fast path.
-    unsafe {
-        let base = (slot.ptr() as *const u8)
-            .add(std::mem::size_of::<ShmHeader>());
-        Ok(base.add(offset) as AbsPtr)
-    }
+    // SAFETY: SHM-10: the region check keeps the add inside the mapped data region.
+    Ok(unsafe { base.add(offset) })
 }
 
 /// A region of `extent` bytes at `offset` lies inside `size` bytes. An empty
@@ -1671,6 +1614,7 @@ pub struct Segment {
     pub ptr:   *mut u8,
     pub len:   usize,
     pub label: String,
+    pub object: bool,
 }
 
 /// Create segment `name` of `full_size` bytes and map it, or `None` when
@@ -1706,17 +1650,22 @@ fn create_segment_with(name: &str, full_size: usize, sparse: bool) -> Result<Opt
     }
     let made = make_segment(name, full_size, sparse)?;
     if let (Some(seg), true) = (&made, SEGMENTS_CLOSED.load(Ordering::SeqCst)) {
-        // SAFETY: DAEMON-5: the mapping was made just now and handed to no one.
-        unsafe { libc::munmap(seg.ptr as *mut libc::c_void, seg.len) };
-        if let Ok(c) = std::ffi::CString::new(name) {
-            unlink_segment(&c);
-        }
-        if seg.label != name {
-            let _ = std::fs::remove_file(&seg.label);
-        }
+        discard_segment(seg, name);
         return Err(segments_closed());
     }
     Ok(made)
+}
+
+// DAEMON-5, SHM-12
+fn discard_segment(seg: &Segment, name: &str) {
+    // SAFETY: DAEMON-5, SHM-12
+    unsafe { libc::munmap(seg.ptr as *mut libc::c_void, seg.len) };
+    if let (true, Ok(c)) = (seg.object, std::ffi::CString::new(name)) {
+        unlink_segment(&c);
+    }
+    if seg.label != name {
+        let _ = std::fs::remove_file(&seg.label);
+    }
 }
 
 // SHM-18: a sparse segment is made on tmpfs only, with its first page committed.
@@ -1803,7 +1752,7 @@ fn make_segment(name: &str, full_size: usize, sparse: bool) -> Result<Option<Seg
                 unlink_segment(&name_cstr);
                 return Err(MorlocError::Shm("tmpfs has no room for a large volume's header".into()));
             }
-            return Ok(Some(Segment { ptr: ptr as *mut u8, len: full_size, label: name.to_string() }));
+            return Ok(Some(Segment { ptr: ptr as *mut u8, len: full_size, label: name.to_string(), object: true }));
         }
         // Reserve every page now, so a tmpfs too small for the volume is
         // found here rather than by a SIGBUS on some later write.
@@ -1823,7 +1772,7 @@ fn make_segment(name: &str, full_size: usize, sparse: bool) -> Result<Option<Seg
             return create_file_segment_behind_stub(&name_cstr, name, full_size, "no room left in tmpfs");
         }
         libc::close(fd);
-        Ok(Some(Segment { ptr: ptr as *mut u8, len: full_size, label: name.to_string() }))
+        Ok(Some(Segment { ptr: ptr as *mut u8, len: full_size, label: name.to_string(), object: true }))
     }
 }
 
@@ -1839,7 +1788,7 @@ fn create_file_segment_behind_stub(
     if !matches!(made, Ok(Some(_))) {
         unlink_segment(stub);
     }
-    made
+    made.map(|m| m.map(|seg| Segment { object: true, ..seg }))
 }
 
 /// Create segment `name` in the fallback directory, exclusively. `why` says
@@ -1915,7 +1864,7 @@ fn create_file_segment(name: &str, full_size: usize, why: &str) -> Result<Option
             file_path,
         );
         libc::close(fd);
-        Ok(Some(Segment { ptr: ptr as *mut u8, len: full_size, label: file_path }))
+        Ok(Some(Segment { ptr: ptr as *mut u8, len: full_size, label: file_path, object: false }))
     }
 }
 
@@ -1945,15 +1894,12 @@ fn shmalloc_unlocked(size: usize) -> Result<AbsPtr, MorlocError> {
         Some(blk) => blk,
         None => find_free_block(size)?,
     };
-    // SAFETY: blk is a claimed BlockHeader in mapped SHM; its data starts
-    // immediately after the header.
-    unsafe {
-        let data = (blk as *mut u8).add(std::mem::size_of::<BlockHeader>());
-        if poison_on_free() {
-            std::ptr::write_bytes(data, 0, (*blk).size());
-        }
-        Ok(data)
+    let data = data_of(blk);
+    if poison_on_free() {
+        // SAFETY: SHM-6: the claimed block's data.
+        unsafe { std::ptr::write_bytes(data, 0, (*blk).size()) };
     }
+    Ok(data)
 }
 
 fn shfree_unlocked(ptr: AbsPtr) -> Result<(), MorlocError> {
@@ -1965,9 +1911,7 @@ fn shfree_unlocked(ptr: AbsPtr) -> Result<(), MorlocError> {
     if !heads_only_its_block(ptr) {
         refuse_free(ptr, "not a block in its large volume");
     }
-    let blk = unsafe {
-        &*(ptr.sub(std::mem::size_of::<BlockHeader>()) as *const BlockHeader)
-    };
+    let blk = unsafe { &*header_of(ptr) };
     if blk.magic() != BLK_MAGIC {
         refuse_free(ptr, "no block header");
     }
@@ -2064,9 +2008,8 @@ fn published_header(idx: usize) -> Option<*mut ShmHeader> {
     if base.is_null() {
         return None;
     }
-    // SAFETY: SHM-10: a published base is the data region just past its
-    // volume's header, mapped until a quiesced recovery.
-    Some(unsafe { base.sub(std::mem::size_of::<ShmHeader>()) } as *mut ShmHeader)
+    // SHM-10
+    Some(volume_header(base))
 }
 
 // SIDE-11
@@ -2167,10 +2110,8 @@ fn large_capable() -> bool {
 }
 
 // SHM-18: the block of the large volume whose header is `shm`.
-unsafe fn large_block(shm: *mut ShmHeader) -> *mut BlockHeader {
-    (shm as *mut u8)
-        .add(std::mem::size_of::<ShmHeader>() + large_data_offset() - std::mem::size_of::<BlockHeader>())
-        as *mut BlockHeader
+fn large_block(shm: *mut ShmHeader) -> *mut BlockHeader {
+    header_of(volume_data(shm).wrapping_add(large_data_offset()))
 }
 
 // SHM-13, SHM-18: in a large volume only its block's own data address heads a block.
@@ -2186,7 +2127,7 @@ fn heads_only_its_block(ptr: AbsPtr) -> bool {
 fn large_region(idx: usize, base: *mut u8, offset: usize, extent: usize) -> Result<AbsPtr, MorlocError> {
     let start = large_data_offset();
     // SAFETY: SHM-10: a mapped volume's header precedes its data region.
-    let committed = unsafe { (*(base.sub(std::mem::size_of::<ShmHeader>()) as *const ShmHeader)).committed.load(Ordering::Acquire) };
+    let committed = unsafe { (*volume_header(base)).committed.load(Ordering::Acquire) };
     if offset < start || !region_fits(offset - start, extent, committed) {
         return Err(MorlocError::Shm(format!(
             "rel2abs offset {} is outside the {} committed bytes of large volume {}",
@@ -2218,10 +2159,7 @@ fn large_alloc(size: usize) -> Result<Option<*mut BlockHeader>, MorlocError> {
         return Ok(None);
     }
     for attempt in 0..2 {
-        let reserved = match reserve_large(size) {
-            Some(r) => Some(r),
-            None => grow_large(size)?,
-        };
+        let reserved = reserve_large(size).or_else(|| grow_large(size));
         let Some((shm, blk)) = reserved else { return Ok(None) };
         // SAFETY: SHM-18: the block is reserved for this call.
         if unsafe { commit_large(shm, blk, size) } {
@@ -2259,11 +2197,7 @@ fn reserve_large(size: usize) -> Option<(*mut ShmHeader, *mut BlockHeader)> {
                     continue;
                 }
                 let blk = large_block(shm);
-                if (*blk)
-                    .reference_count
-                    .compare_exchange(0, TEARING_DOWN, Ordering::AcqRel, Ordering::Relaxed)
-                    .is_ok()
-                {
+                if (*blk).try_reserve().is_ok() {
                     return Some((shm, blk));
                 }
             }
@@ -2274,102 +2208,40 @@ fn reserve_large(size: usize) -> Option<(*mut ShmHeader, *mut BlockHeader)> {
 
 // SHM-11, SHM-12, SHM-18: make a large volume for `size` bytes and reserve
 // its block, or `None` when tmpfs cannot hold one.
-fn grow_large(size: usize) -> Result<Option<(*mut ShmHeader, *mut BlockHeader)>, MorlocError> {
-    let _grow = GROW.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(r) = reserve_large(size) {
-        return Ok(Some(r));
-    }
-    let basename = get_common_basename();
-    let Some(primary) = published_header(PRIMARY_VOLUME).filter(|_| !basename.is_empty()) else {
-        return Ok(None);
-    };
-    map_numbered(&basename, primary);
-    if let Some(r) = reserve_large(size) {
-        return Ok(Some(r));
-    }
-    // SAFETY: SHM-10: the primary volume stays mapped.
-    let header = unsafe { &*primary };
-    let Ok(_ns) = header.grow_lock.lock() else { return Ok(None) };
-    map_numbered(&basename, primary);
-    if let Some(r) = reserve_large(size) {
-        return Ok(Some(r));
-    }
-    let page = page_size();
-    let Some(data_size) = size
-        .checked_add(page)
+fn grow_large(size: usize) -> Option<(*mut ShmHeader, *mut BlockHeader)> {
+    let data_size = size
+        .checked_add(page_size())
         .and_then(|n| n.checked_add(large_data_offset()))
         .and_then(usize::checked_next_power_of_two)
-        .filter(|n| n.checked_add(std::mem::size_of::<ShmHeader>()).is_some_and(|f| f <= isize::MAX as usize))
-    else {
-        return Ok(None);
-    };
-    loop {
-        let idx = header.next_index.load(Ordering::Acquire) as usize;
-        if idx >= MAX_VOLUME_NUMBER {
-            return Ok(None);
-        }
-        let name = volume_name(&basename, idx);
-        let full_size = data_size + std::mem::size_of::<ShmHeader>();
-        let shm = match create_segment_with(&name, full_size, true) {
-            Ok(Some(seg)) => {
-                let shm = seg.ptr as *mut ShmHeader;
-                // SAFETY: SHM-18: a fresh mapping no process can have used.
-                if unsafe { init_large_volume(shm, idx, &seg.label, data_size) }.is_err() {
-                    // SAFETY: SHM-18: mapped just above and handed to no one.
-                    unsafe { libc::munmap(seg.ptr as *mut libc::c_void, seg.len) };
-                    if let Ok(c) = std::ffi::CString::new(name.as_str()) {
-                        unlink_segment(&c);
-                    }
-                    return Ok(None);
-                }
-                Some(register_volume(idx, shm, data_size))
+        .filter(|n| n.checked_add(std::mem::size_of::<ShmHeader>()).is_some_and(|f| f <= isize::MAX as usize))?;
+    let found = grow(
+        size,
+        || Ok(reserve_large(size)),
+        |name, idx| create_and_register(name, idx, data_size, VOLUME_LARGE),
+        |idx, shm| {
+            if !is_large(idx) {
+                return Ok(None);
             }
-            Ok(None) => open_and_register(&name, idx).ok().and_then(|r| r.ok()),
-            Err(_) => return Ok(None),
-        };
-        header.next_index.store(idx as u32 + 1, Ordering::Release);
-        if let Some(shm) = shm.filter(|_| is_large(idx)) {
-            // SAFETY: SHM-10: the volume was mapped just above.
-            let blk = unsafe { large_block(shm) };
+            let blk = large_block(shm);
             // SAFETY: SHM-13, SHM-18: the reservation of a mapped volume's block.
-            let free = unsafe { (*blk).reference_count.compare_exchange(0, TEARING_DOWN, Ordering::AcqRel, Ordering::Relaxed) };
-            if free.is_ok() && LARGE_SIZE[idx].load(Ordering::Acquire) - large_data_offset() >= size {
+            let free = unsafe { (*blk).try_reserve() }.is_ok();
+            if free && LARGE_SIZE[idx].load(Ordering::Acquire) - large_data_offset() >= size {
                 return Ok(Some((shm, blk)));
             }
-            if free.is_ok() {
+            if free {
                 // SAFETY: SHM-18: a block too small for the request is freed again.
                 unsafe { (*blk).reference_count.store(0, Ordering::Release) };
             }
-        }
-    }
-}
-
-// SHM-13, SHM-18
-unsafe fn init_large_volume(shm: *mut ShmHeader, volume_index: usize, label: &str, data_size: usize) -> Result<(), MorlocError> {
-    let mut name_buf = [0u8; MAX_FILENAME_SIZE];
-    set_cstr(&mut name_buf, label);
-    (*shm).volume_name = name_buf;
-    (*shm).volume_index = volume_index as i32;
-    (*shm).poison = poison_on_free() as usize;
-    (*shm).volume_size = data_size;
-    ShmLock::init(std::ptr::addr_of_mut!((*shm).lock))?;
-    (*shm).cursor = VOLNULL;
-    (*shm).next_index.store(0, Ordering::Relaxed);
-    (*shm).kind.store(VOLUME_LARGE, Ordering::Relaxed);
-    (*shm).next_ordinal.store(0, Ordering::Relaxed);
-    (*shm).committed.store(0, Ordering::Relaxed);
-    let blk = large_block(shm);
-    (*blk).reference_count.store(0, Ordering::Relaxed);
-    (*blk).set_size(data_size - large_data_offset());
-    (*blk).set_magic(BLK_MAGIC);
-    (*shm).magic.store(SHM_MAGIC, Ordering::Release);
-    Ok(())
+            Ok(None)
+        },
+    );
+    found.ok().flatten()
 }
 
 // SHM-18: commit the reserved block's first `size` bytes; on failure give
 // back every page of its data and free the block.
 unsafe fn commit_large(shm: *mut ShmHeader, blk: *mut BlockHeader, size: usize) -> bool {
-    let data = (blk as *mut u8).add(std::mem::size_of::<BlockHeader>());
+    let data = data_of(blk);
     let cap = (*shm).volume_size - large_data_offset();
     let need = align_up(size, page_size()).min(cap);
     let have = (*shm).committed.load(Ordering::Acquire);
@@ -2406,9 +2278,8 @@ fn remove_free_large() {
         // SAFETY: SHM-10, SHM-18: a free block reserved here is emptied and freed again.
         unsafe {
             let blk = large_block(shm);
-            if (*blk).reference_count.compare_exchange(0, TEARING_DOWN, Ordering::AcqRel, Ordering::Relaxed).is_ok() {
-                let data = (blk as *mut u8).add(std::mem::size_of::<BlockHeader>());
-                if remove_pages(data, (*shm).volume_size - large_data_offset()) {
+            if (*blk).try_reserve().is_ok() {
+                if remove_pages(data_of(blk), (*shm).volume_size - large_data_offset()) {
                     (*shm).committed.store(0, Ordering::Release);
                 }
                 (*blk).reference_count.store(0, Ordering::Release);
@@ -2428,7 +2299,7 @@ unsafe fn release_large(ptr: AbsPtr, scrub: u8, size: usize) -> bool {
     if !is_large(idx) || ptr as usize != base as usize + large_data_offset() {
         return false;
     }
-    let shm = base.sub(std::mem::size_of::<ShmHeader>()) as *mut ShmHeader;
+    let shm = volume_header(base);
     let mine = (*shm).committed.load(Ordering::Acquire);
     let kept: usize = {
         let n = PUBLISHED_LEN.load(Ordering::Acquire);
@@ -2461,12 +2332,72 @@ fn find_free_block(size: usize) -> Result<*mut BlockHeader, MorlocError> {
     if let Some(blk) = find_in_published(size)? {
         return Ok(blk);
     }
+    let mut new_size = None;
+    let found = grow(
+        size,
+        || find_in_published(size),
+        |name, idx| {
+            let new_size = *new_size.get_or_insert_with(|| {
+                let (largest, total) = {
+                    let n = PUBLISHED_LEN.load(Ordering::Acquire);
+                    let sizes = PUBLISHED[..n]
+                        .iter()
+                        .map(|i| i.load(Ordering::Relaxed) as usize)
+                        .filter(|&i| !is_large(i))
+                        .map(|i| MORLOC_VOL_TABLE[i].data_size.load(Ordering::Relaxed));
+                    sizes.fold((0usize, 0usize), |(m, t), z| (m.max(z), t.saturating_add(z)))
+                };
+                let largest = if largest == 0 { 0xffff } else { largest };
+                // SHM-17, SHM-18: pages free large volumes keep are given back
+                // before tmpfs is asked for a new volume.
+                remove_free_large();
+                new_volume_size(size, largest, total)
+            });
+            let minimal = size.saturating_add(std::mem::size_of::<BlockHeader>());
+            match create_and_register(name, idx, new_size, VOLUME_GENERAL) {
+                Err(_) if new_size > minimal => {
+                    OUT_OF_SPACE.with(|f| f.set(false));
+                    create_and_register(name, idx, minimal, VOLUME_GENERAL)
+                }
+                r => r,
+            }
+        },
+        |idx, shm| {
+            let blk = find_free_block_in_volume(shm, size)?;
+            if blk.is_some() {
+                CURRENT_VOLUME.store(idx, Ordering::Relaxed);
+            }
+            Ok(blk)
+        },
+    )?;
+    if found.is_none() && new_size.is_none() {
+        // SHM-17, SHM-18
+        remove_free_large();
+    }
+    found.ok_or_else(|| {
+        OUT_OF_SPACE.with(|f| f.set(true));
+        MorlocError::Shm(format!(
+            "Could not find suitable block for {} bytes: all {} volume numbers are used",
+            size, MAX_VOLUME_NUMBER
+        ))
+    })
+}
+
+// SHM-11, SHM-12: look again under this process's growth lock, then with
+// the volumes others made mapped, then under the program's growth lock;
+// then make the next volume and take from it. `None` when every volume
+// number is used.
+fn grow<T>(
+    size: usize,
+    find: impl Fn() -> Result<Option<T>, MorlocError>,
+    mut make: impl FnMut(&str, usize) -> Result<Option<*mut ShmHeader>, MorlocError>,
+    mut take: impl FnMut(usize, *mut ShmHeader) -> Result<Option<T>, MorlocError>,
+) -> Result<Option<T>, MorlocError> {
     // SHM-11: a thread that grew meanwhile may have made room.
     let _grow = GROW.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(blk) = find_in_published(size)? {
-        return Ok(blk);
+    if let Some(t) = find()? {
+        return Ok(Some(t));
     }
-
     let basename = get_common_basename();
     // No program to grow: shared memory is not initialised, or was closed.
     // A volume made now would be named for nothing and outlive the process.
@@ -2478,60 +2409,33 @@ fn find_free_block(size: usize) -> Result<*mut BlockHeader, MorlocError> {
     };
     // SHM-12: the volumes other processes made may have room.
     map_numbered(&basename, primary);
-    if let Some(blk) = find_in_published(size)? {
-        return Ok(blk);
+    if let Some(t) = find()? {
+        return Ok(Some(t));
     }
     // SAFETY: SHM-10: the primary volume stays mapped.
     let header = unsafe { &*primary };
     // SHM-12: nothing under the lock is left torn by a holder's death.
     let _ns = header.grow_lock.lock()?;
     map_numbered(&basename, primary);
-    if let Some(blk) = find_in_published(size)? {
-        return Ok(blk);
+    if let Some(t) = find()? {
+        return Ok(Some(t));
     }
-    let (largest, total) = {
-        let n = PUBLISHED_LEN.load(Ordering::Acquire);
-        let sizes = PUBLISHED[..n]
-            .iter()
-            .map(|i| i.load(Ordering::Relaxed) as usize)
-            .filter(|&i| !is_large(i))
-            .map(|i| MORLOC_VOL_TABLE[i].data_size.load(Ordering::Relaxed));
-        sizes.fold((0usize, 0usize), |(m, t), z| (m.max(z), t.saturating_add(z)))
-    };
-    let largest = if largest == 0 { 0xffff } else { largest };
-    let new_size = new_volume_size(size, largest, total);
-    // SHM-17, SHM-18: pages free large volumes keep are given back before
-    // tmpfs is asked for a new volume.
-    remove_free_large();
     loop {
         let idx = header.next_index.load(Ordering::Acquire) as usize;
         if idx >= MAX_VOLUME_NUMBER {
-            OUT_OF_SPACE.with(|f| f.set(true));
-            return Err(MorlocError::Shm(format!(
-                "Could not find suitable block for {} bytes: all {} volume numbers are used",
-                size, MAX_VOLUME_NUMBER
-            )));
+            return Ok(None);
         }
         let name = volume_name(&basename, idx);
         // SHM-12: a name that exists was made by a creator that died before
         // counting it: used if initialised, skipped otherwise, never removed.
-        let minimal = size.saturating_add(std::mem::size_of::<BlockHeader>());
-        let created = match create_and_register(&name, idx, new_size) {
-            Err(_) if new_size > minimal => {
-                OUT_OF_SPACE.with(|f| f.set(false));
-                create_and_register(&name, idx, minimal)
-            }
-            r => r,
-        };
-        let shm = match created? {
+        let shm = match make(&name, idx)? {
             Some(shm) => Some(shm),
             None => open_and_register(&name, idx).ok().and_then(|r| r.ok()),
         };
         header.next_index.store(idx as u32 + 1, Ordering::Release);
         if let Some(shm) = shm {
-            if let Some(blk) = find_free_block_in_volume(shm, size)? {
-                CURRENT_VOLUME.store(idx, Ordering::Relaxed);
-                return Ok(blk);
+            if let Some(t) = take(idx, shm)? {
+                return Ok(Some(t));
             }
         }
     }
@@ -2594,9 +2498,7 @@ unsafe fn claim(
 // SHM-2, SHM-13: tla:ShmClaim; a block in use is left as it is.
 unsafe fn reserve(_held: &ShmGuard<'_>, blk: *mut BlockHeader) -> Result<(), MorlocError> {
     (*blk)
-        .reference_count
-        .compare_exchange(0, TEARING_DOWN, Ordering::AcqRel, Ordering::Relaxed)
-        .map(|_| ())
+        .try_reserve()
         .map_err(|n| MorlocError::Shm(format!("the allocator chose a block already in use (count {n})")))
 }
 
@@ -2615,9 +2517,7 @@ fn find_free_block_in_volume(
     size: usize,
 ) -> Result<Option<*mut BlockHeader>, MorlocError> {
     unsafe {
-        let shm_end = (shm as *const u8)
-            .add(std::mem::size_of::<ShmHeader>())
-            .add((*shm).volume_size);
+        let shm_end = volume_data(shm).add((*shm).volume_size);
 
         let Some(held) = (*shm).lock.lock_live()? else {
             return Ok(None);
@@ -2691,7 +2591,7 @@ unsafe fn scan_volume(
 
         // Merge adjacent free blocks
         while (*blk).reference_count.load(Ordering::Acquire) == 0 {
-            let next = (blk as *mut u8).add(hdr_size + (*blk).size()) as *mut BlockHeader;
+            let next = block_after(blk);
             // The whole header must lie inside the region: starting inside it
             // is not enough, since the next thing done is a 16-byte read.
             if (next as *const u8) >= end
@@ -2716,7 +2616,7 @@ unsafe fn scan_volume(
             return Some(blk);
         }
 
-        blk = (blk as *mut u8).add(hdr_size + (*blk).size()) as *mut BlockHeader;
+        blk = block_after(blk);
     }
     None
 }
@@ -2749,7 +2649,7 @@ unsafe fn split_block(
     (*blk).set_size(size);
 
     let hdr_size = std::mem::size_of::<BlockHeader>();
-    let new_free = (blk as *mut u8).add(hdr_size + size) as *mut BlockHeader;
+    let new_free = data_of(blk).add(size) as *mut BlockHeader;
 
     if remaining > hdr_size {
         (*new_free).reference_count.store(0, Ordering::Relaxed);
@@ -2759,8 +2659,7 @@ unsafe fn split_block(
         (*new_free).set_magic(BLK_MAGIC);
 
         // Update cursor
-        let data_start = (shm as *const u8).add(std::mem::size_of::<ShmHeader>());
-        (*shm).cursor = (new_free as *const u8).offset_from(data_start) as VolPtr;
+        (*shm).cursor = (new_free as *const u8).offset_from(volume_data(shm)) as VolPtr;
     } else {
         // SHM-6: too small to head, so it becomes interior bytes of the
         // block, zeroed as the merge zeroes an absorbed header.
@@ -2777,9 +2676,32 @@ unsafe fn split_block(
 /// `shm` must be a valid mmap'd ShmHeader. `ptr` must be within the volume's data region.
 #[inline]
 unsafe fn vol2abs_raw(ptr: VolPtr, shm: *const ShmHeader) -> *mut u8 {
-    (shm as *const u8)
-        .add(std::mem::size_of::<ShmHeader>())
-        .add(ptr as usize) as *mut u8
+    volume_data(shm).add(ptr as usize)
+}
+
+#[inline]
+fn data_of(blk: *const BlockHeader) -> AbsPtr {
+    (blk as *mut u8).wrapping_add(std::mem::size_of::<BlockHeader>())
+}
+
+#[inline]
+fn header_of(ptr: AbsPtr) -> *mut BlockHeader {
+    ptr.wrapping_sub(std::mem::size_of::<BlockHeader>()) as *mut BlockHeader
+}
+
+#[inline]
+unsafe fn block_after(blk: *const BlockHeader) -> *mut BlockHeader {
+    data_of(blk).wrapping_add((*blk).size()) as *mut BlockHeader
+}
+
+#[inline]
+fn volume_data(shm: *const ShmHeader) -> *mut u8 {
+    (shm as *mut u8).wrapping_add(std::mem::size_of::<ShmHeader>())
+}
+
+#[inline]
+fn volume_header(data: *const u8) -> *mut ShmHeader {
+    data.wrapping_sub(std::mem::size_of::<ShmHeader>()) as *mut ShmHeader
 }
 
 #[cfg(test)]
@@ -2793,7 +2715,7 @@ mod poison_tests {
         let mut backing = vec![0u64; size / 8 + 1];
         let shm = backing.as_mut_ptr() as *mut ShmHeader;
         set_poison_on_free(true);
-        unsafe { init_volume(shm, PRIMARY_VOLUME, "poison-test", 4096).unwrap() };
+        unsafe { init_volume(shm, PRIMARY_VOLUME, "poison-test", 4096, VOLUME_GENERAL).unwrap() };
         set_poison_on_free(false);
         unsafe { adopt_volume_settings(PRIMARY_VOLUME, shm) };
         let adopted = poison_on_free();
@@ -2933,11 +2855,24 @@ pub(crate) mod tests {
         let (idx, base, _) = super::published_volume_of(p).unwrap();
         let name = super::volume_name(&super::get_common_basename(), idx);
         let again = super::open_and_register(&name, idx).unwrap().unwrap();
-        let first = unsafe { base.sub(std::mem::size_of::<super::ShmHeader>()) } as *mut super::ShmHeader;
+        let first = super::volume_header(base);
         let still = super::abs2rel(p).is_ok();
         super::shfree(p).unwrap();
         assert_eq!(again, first, "a second mapping replaced the first");
         assert!(still, "a pointer from the first mapping no longer converts");
+    }
+
+    // SHM-12: a volume this process made but could not initialise is
+    // removed, so no live creator leaves a name uncounted.
+    #[test]
+    fn a_volume_that_cannot_be_initialised_leaves_no_name() {
+        let _arena = crate::own_test_shm();
+        let _fallback = small_volume("uninit");
+        let name = super::volume_name(&super::get_common_basename(), 7);
+        let made = super::create_and_register(&name, 7, 8, super::VOLUME_GENERAL);
+        let left = super::open_segment(&name).map(|r| r.is_ok()).unwrap_or(true);
+        assert!(made.is_err(), "a volume too small for a block was made");
+        assert!(!left, "the volume's name was left behind");
     }
 
     // SHM-6: without poisoning, a block made from freed and merged dirty
@@ -3329,6 +3264,24 @@ pub(crate) mod tests {
         assert!(inside && !beside, "the file was not written inside {}", dir.display());
     }
 
+    // DAEMON-5, SHM-12: discarding a file-backed segment this process made
+    // leaves the shared-memory object of that name, which it did not make.
+    #[test]
+    fn discarding_a_file_segment_leaves_the_object_of_its_name() {
+        let _arena = crate::own_test_shm();
+        let _fallback = crate::ScopedFallback::new("fbdiscard");
+        let name = format!("/morloc-{}-fbdiscard-0001", std::process::id());
+        let object = create_segment(&name, 4096).unwrap().expect("object created");
+        let file = create_file_segment(&name, 4096, "test").unwrap().expect("file created");
+        discard_segment(&file, &name);
+        let left = open_segment(&name).map(|r| r.is_ok()).unwrap_or(false);
+        unsafe { libc::munmap(object.ptr as *mut libc::c_void, object.len) };
+        if let Ok(c) = std::ffi::CString::new(name.as_str()) {
+            unlink_segment(&c);
+        }
+        assert!(left, "discarding the file segment removed another's object");
+    }
+
     // Allocating with no shared memory initialised fails: growing would
     // otherwise make a volume named for no program, which nothing removes.
     #[test]
@@ -3424,8 +3377,8 @@ pub(crate) mod tests {
         let g = unsafe { block_generation(p) }.unwrap();
         let (_, base, _) = published_volume_of(p).unwrap();
         let refused = unsafe {
-            let shm = base.sub(std::mem::size_of::<ShmHeader>()) as *mut ShmHeader;
-            let blk = p.sub(std::mem::size_of::<BlockHeader>()) as *mut BlockHeader;
+            let shm = volume_header(base);
+            let blk = header_of(p);
             let guard = (*shm).lock.lock_live().unwrap().unwrap();
             let r = claim(&guard, shm, blk, 16).is_err();
             guard.release();
@@ -3450,7 +3403,7 @@ pub(crate) mod tests {
         let held = unsafe { block_state(p) };
         let interior = unsafe { block_state(p.add(16)) };
         let misaligned = unsafe { block_state(p.add(8)) };
-        let blk = unsafe { &*(p.sub(std::mem::size_of::<BlockHeader>()) as *const BlockHeader) };
+        let blk = unsafe { &*header_of(p) };
         blk.reference_count.store(TEARING_DOWN, Ordering::Release);
         let tearing = unsafe { block_state(p) };
         blk.reference_count.store(1, Ordering::Release);
@@ -3797,8 +3750,7 @@ pub(crate) mod tests {
 
         // Reproduce the state shfree publishes before it scrubs.
         unsafe {
-            let blk = &*(p.sub(std::mem::size_of::<BlockHeader>())
-                as *const BlockHeader);
+            let blk = &*header_of(p);
             blk.reference_count.store(u32::MAX, Ordering::Release);
         }
 
@@ -3817,8 +3769,7 @@ pub(crate) mod tests {
 
         // Leave the block in a state the arena can clean up.
         unsafe {
-            let blk = &*(p.sub(std::mem::size_of::<BlockHeader>())
-                as *const BlockHeader);
+            let blk = &*header_of(p);
             blk.reference_count.store(1, Ordering::Release);
         }
         let _ = shfree(p);

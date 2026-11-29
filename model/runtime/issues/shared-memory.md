@@ -202,3 +202,28 @@ Changes here touch locks and ownership: model first.
   handler (morloc-nexus process.rs ~695-700) may have loaded that pointer
   and be inside `shm_unlink(p)`. Leaking on deregister, as
   `SHM_BASENAME_PREFIX` does (process.rs ~490), closes it.
+
+- **General growth takes from a large volume it opens by name.** [read,
+  2026-11-29] SHM-18 (general volumes neither serve nor size themselves by
+  large ones). In shm.rs `find_free_block`, the take passed to `grow`
+  (shm.rs ~2366) runs `find_free_block_in_volume` on whatever volume `grow`
+  opened at the next number, with no `is_large` guard, so a large volume
+  another creator left uncounted is scanned as a general one. The scan
+  finds no block header at the data start and returns nothing, but it
+  takes the volume's lock and relies on the first page reading as zero.
+
+- **NamespaceGrow orders the count before initialisation; the code does
+  not.** [read, 2026-11-29] Spec gap between SHM-12 and
+  tla/NamespaceGrow.tla: the model bumps the next number as soon as the
+  create succeeds and initialises afterwards; shm.rs `grow` bumps only
+  after `create_and_register` has initialised the volume. The model's
+  bump_after_init bug variant also creates over existing names, which the
+  code never does, so the code's order is not that bug; the model should
+  model the code's order, or the spec should rule which is required.
+- **A transient shm_open failure lets two creators claim one name.**
+  [read 2026-11-29] Against the single-creator rule of `create_segment`
+  (shm.rs ~1796). On any non-EEXIST error (EMFILE, ENFILE) `make_segment`
+  falls back to a file segment that claims the name only in the fallback
+  directory; another process can then create the tmpfs object of the same
+  name, and readers attach to the tmpfs one. Numbered volumes are covered
+  by the growth lock; companion segments (shm_companion.rs) are not.
