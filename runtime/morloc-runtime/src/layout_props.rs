@@ -1368,7 +1368,7 @@ fn a_thread_encoding_in_place_does_no_other_stream_operation() {
     refused(crate::stream::stdout_element_count().map(|_| ()), "a @tell");
     close_handle(s3).unwrap();
     let s3_slot = crate::stream::slot_ref(crate::stream::unpack_handle(s3).1).unwrap();
-    let open = || s3_slot.generation.load(std::sync::atomic::Ordering::Acquire) & crate::stream::GENERATION_MASK == crate::stream::unpack_handle(s3).0;
+    let open = || crate::stream::slot_generation_is(s3_slot, crate::stream::unpack_handle(s3).0);
     assert!(open(), "a close inside the batch ran before the batch ended");
     write_commit(std::ptr::null()).unwrap();
     assert!(!open(), "a close inside the batch never ran");
@@ -1646,7 +1646,7 @@ fn an_arena_ended_inside_an_in_place_batch_discards_its_streams_after() {
         crate::eval_arena::rollback_to(cp);
         let slot = crate::stream::slot_ref(crate::stream::unpack_handle(owned).1).unwrap();
         assert_eq!(
-            slot.generation.load(std::sync::atomic::Ordering::Acquire) & crate::stream::GENERATION_MASK,
+            crate::stream::current_gen(slot),
             crate::stream::unpack_handle(owned).0,
             "the arena's stream was discarded inside the batch",
         );

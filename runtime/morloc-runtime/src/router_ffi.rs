@@ -6,7 +6,7 @@ use std::ptr;
 
 use crate::daemon_ffi::DaemonResponse;
 use crate::error::{clear_errmsg, set_errmsg, MorlocError};
-use crate::http_ffi::{DaemonMethod, DaemonRequest};
+use crate::http_ffi::DaemonRequest;
 
 // -- Constants ----------------------------------------------------------------
 
@@ -852,6 +852,7 @@ unsafe fn serialize_request_to_json(request: *mut DaemonRequest) -> Result<Strin
 #[cfg(test)]
 mod forward_tests {
     use super::*;
+    use crate::http_ffi::DaemonMethod;
 
     #[test]
     fn a_daemon_that_never_accepts_is_stopped_reaped_and_refused() {

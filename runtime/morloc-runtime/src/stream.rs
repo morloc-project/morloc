@@ -412,24 +412,25 @@ pub fn registry_teardown() {
     }
 }
 
-/// Return a typed pointer to the slot array start, or null if the
-/// registry isn't yet attached in this process. Callers MUST call
-/// `registry_bootstrap` first. The returned pointer is
-/// process-local but stable for the registry's lifetime (the registry
-/// SHM volume isn't remapped after init).
 #[inline]
-pub(crate) fn registry_slot_array() -> (*mut u8, usize) {
+pub(crate) fn registry_slots() -> &'static [RegistrySlot] {
     use std::sync::atomic::Ordering;
     let base = REGISTRY_BASE.load(Ordering::Acquire);
     if base.is_null() {
-        return (std::ptr::null_mut(), 0);
+        return &[];
     }
-    // Slot array starts immediately after the 64-byte header.
-    let slots = unsafe {
-        (base as *mut u8).add(std::mem::size_of::<RegistryHeader>())
-    };
     let count = REGISTRY_SLOT_COUNT.load(Ordering::Relaxed);
-    (slots, count)
+    // SAFETY: SLOT-17
+    unsafe {
+        std::slice::from_raw_parts(
+            (base as *const u8).add(std::mem::size_of::<RegistryHeader>()) as *const RegistrySlot,
+            count,
+        )
+    }
+}
+
+fn slot_index(slot: &RegistrySlot) -> usize {
+    (slot as *const RegistrySlot as usize - registry_slots().as_ptr() as usize) / STREAM_ENTRY_SIZE
 }
 
 /// Return the atomic claim slot for a given stdio kind. Callers CAS
@@ -752,25 +753,10 @@ const _: () = {
     assert!(std::mem::offset_of!(RegistrySlot, program_file) == 331);
 };
 
-/// Resolve a slot index to a typed reference into the SHM-resident
-/// slot array. Returns `None` if the registry isn't attached yet or
-/// the index is out of range. The reference is valid for the rest of
-/// the registry's lifetime (the SHM volume isn't remapped after init).
 #[inline]
 pub(crate) fn slot_ref(slot_idx: usize) -> Option<&'static RegistrySlot> {
-    // Pool processes attach lazily; see allocate_slot_cas for rationale.
     let _ = registry_bootstrap();
-    let (slots_base, slot_count) = registry_slot_array();
-    if slots_base.is_null() || slot_idx >= slot_count {
-        return None;
-    }
-    let ptr = unsafe {
-        slots_base.add(slot_idx * STREAM_ENTRY_SIZE) as *const RegistrySlot
-    };
-    // SAFETY: ptr points into a valid SHM-mapped region of size
-    // `slot_count * STREAM_ENTRY_SIZE`; the registry stays mapped for
-    // the lifetime of the process (until shclose at exit).
-    Some(unsafe { &*ptr })
+    registry_slots().get(slot_idx)
 }
 
 /// Pack a slot's current generation + slot index into a handle int.
@@ -801,6 +787,22 @@ pub(crate) fn unpack_handle(handle: i64) -> (u64, usize) {
 /// treat negative return values as error sentinels, so a packed
 /// handle must never collide with that domain.
 pub(crate) const GENERATION_MASK: u64 = 0x0000_7FFF_FFFF_FFFF;
+
+#[inline]
+pub(crate) fn current_gen(slot: &RegistrySlot) -> u64 {
+    slot.generation.load(std::sync::atomic::Ordering::Acquire) & GENERATION_MASK
+}
+
+#[inline]
+pub(crate) fn slot_generation_is(slot: &RegistrySlot, gen_claim: u64) -> bool {
+    current_gen(slot) == gen_claim
+}
+
+#[inline]
+fn is_open_at(slot: &RegistrySlot, gen_claim: u64) -> bool {
+    slot_generation_is(slot, gen_claim)
+        && slot.state.load(std::sync::atomic::Ordering::Acquire) == SLOT_STATE_OPEN_SHARED
+}
 
 // -- Slot lock --
 //
@@ -903,6 +905,26 @@ fn fork_epoch() -> u64 {
     crate::fork_policy::generation()
 }
 
+impl ProcessLocalSlot {
+    fn new(cached_generation: u64, value_schema: Schema, elem_schema: Schema, cache_cap: u64) -> Self {
+        ProcessLocalSlot {
+            cached_generation,
+            mmap_ptr: std::ptr::null_mut(),
+            mmap_size: 0,
+            pages_dropped: 0,
+            map_file: None,
+            cache: crate::fork_policy::ForkLocal::new(Box::new(StreamCache::new(cache_cap))),
+            value_schema,
+            elem_schema,
+            subpacket_entries_local: Vec::new(),
+            subpacket_elem_cum: None,
+            is_data_packet: false,
+            fork_epoch: fork_epoch(),
+            origin: crate::origin::Origin::Outside,
+        }
+    }
+}
+
 impl Drop for ProcessLocalSlot {
     fn drop(&mut self) {
         // Drop the decompression cache first, releasing the cache's own
@@ -964,6 +986,24 @@ fn file_identity(fd: libc::c_int) -> (u64, u64) {
 /// opened, releasing the lock for any child forked in between.
 pub(crate) fn unlock_and_close(fd: libc::c_int) {
     let _ = unlock_and_close_checked(fd);
+}
+
+struct LockedFd(libc::c_int);
+
+impl LockedFd {
+    fn raw(&self) -> libc::c_int {
+        self.0
+    }
+
+    fn hand_over(self) {
+        std::mem::forget(self);
+    }
+}
+
+impl Drop for LockedFd {
+    fn drop(&mut self) {
+        unlock_and_close(self.0);
+    }
 }
 
 /// `unlock_and_close`, with the error `close` reports (a filesystem that
@@ -1088,7 +1128,7 @@ fn enter_local(handle: i64) -> Result<(LocalClaim, ProcessLocalSlot, &'static Re
     // Versioned-pointer pre-check: read generation under Acquire so
     // any subsequent reads of immutable-after-open fields see the
     // current publication.
-    let gen_now = slot.generation.load(Ordering::Acquire) & GENERATION_MASK;
+    let gen_now = current_gen(slot);
     if gen_now != gen_claim {
         return Err(MorlocError::Other(format!(
             "stream handle {:#x}: generation mismatch (claim {}, slot has {}); \
@@ -1121,7 +1161,7 @@ fn enter_local(handle: i64) -> Result<(LocalClaim, ProcessLocalSlot, &'static Re
     // closed and reopened during attach, the second read catches
     // it; we error and let the caller retry rather than papering
     // over the race.
-    let gen_after = generation_after_read(slot) & GENERATION_MASK;
+    let gen_after = generation_after_read(slot);
     if gen_after != gen_now {
         // The local slot is now stale; dispose of it.
         drop(claim);
@@ -1343,23 +1383,16 @@ fn attach_process_local_slot(
 
     let (value_schema, elem_schema) = derive_stream_schemas(&parsed_schema);
 
-    let cap_bytes = read_cache_cap_env();
-    let cache = crate::fork_policy::ForkLocal::new(Box::new(StreamCache::new(cap_bytes)));
-    Ok(ProcessLocalSlot {
-        cached_generation,
-        mmap_ptr,
-        mmap_size,
-        pages_dropped: 0,
-        map_file,
-        cache,
-        value_schema,
-        elem_schema,
-        subpacket_entries_local,
-        subpacket_elem_cum: None,
-        is_data_packet,
-        fork_epoch: fork_epoch(),
-        origin: if view.program_file != 0 { crate::origin::Origin::Program } else { crate::origin::Origin::Outside },
-    })
+    let mut local = ProcessLocalSlot::new(cached_generation, value_schema, elem_schema, read_cache_cap_env());
+    local.mmap_ptr = mmap_ptr;
+    local.mmap_size = mmap_size;
+    local.map_file = map_file;
+    local.subpacket_entries_local = subpacket_entries_local;
+    local.is_data_packet = is_data_packet;
+    if view.program_file != 0 {
+        local.origin = crate::origin::Origin::Program;
+    }
+    Ok(local)
 }
 
 //
@@ -1419,8 +1452,9 @@ pub(crate) fn allocate_slot_cas_for(
     // initialised". `registry_bootstrap` is idempotent and cheap on the
     // fast path (a single Acquire-load of REGISTRY_BASE).
     registry_bootstrap()?;
-    let (slots_base, slot_count) = registry_slot_array();
-    if slots_base.is_null() || slot_count == 0 {
+    let slots = registry_slots();
+    let slot_count = slots.len();
+    if slot_count == 0 {
         return Err(MorlocError::Other(
             "stream registry: not initialised (call registry_bootstrap first)".into(),
         ));
@@ -1428,11 +1462,7 @@ pub(crate) fn allocate_slot_cas_for(
     let start_idx = slot_probe_seed() % slot_count;
     for off in 0..slot_count {
         let idx = (start_idx + off) % slot_count;
-        // SAFETY: idx < slot_count and slots_base points to a valid
-        // region of slot_count * STREAM_ENTRY_SIZE bytes.
-        let slot = unsafe {
-            &*(slots_base.add(idx * STREAM_ENTRY_SIZE) as *const RegistrySlot)
-        };
+        let slot = &slots[idx];
         if slot.state
             .compare_exchange(
                 SLOT_STATE_FREE, SLOT_STATE_OPEN_SHARED,
@@ -1542,7 +1572,7 @@ static READ_GAP_HOOK: Mutex<Option<fn(&RegistrySlot)>> = Mutex::new(None);
 // SLOT-8: the fields read since the first load are ordered before this one.
 fn generation_after_read(slot: &RegistrySlot) -> u64 {
     std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
-    slot.generation.load(std::sync::atomic::Ordering::Acquire)
+    current_gen(slot)
 }
 
 // SLOT-8: `copy` only copies; its result is used only once the slot is
@@ -1552,7 +1582,7 @@ fn versioned_read<T>(
     claim: u64,
     copy: impl FnOnce(&RegistrySlot) -> Result<T, MorlocError>,
 ) -> Result<Option<T>, MorlocError> {
-    let before = slot.generation.load(std::sync::atomic::Ordering::Acquire) & GENERATION_MASK;
+    let before = current_gen(slot);
     if before != claim {
         return Ok(None);
     }
@@ -1564,7 +1594,7 @@ fn versioned_read<T>(
             hook(slot);
         }
     }
-    if generation_after_read(slot) & GENERATION_MASK != before {
+    if generation_after_read(slot) != before {
         return Ok(None);
     }
     copied.map(Some)
@@ -1659,13 +1689,12 @@ pub(crate) fn finish_stream(slot_idx: usize, gen_claim: u64, status: u32) -> Res
 
 // SLOT-19: a detached close leaves the slot to the writer.
 fn close_stream(slot_idx: usize, gen_claim: u64, status: u32, closing: crate::custody::Closing) -> Result<(), MorlocError> {
-    use std::sync::atomic::Ordering;
     let slot = slot_ref(slot_idx).ok_or_else(|| MorlocError::Other(format!(
         "stream slot index {} out of range", slot_idx,
     )))?;
     let waiting = {
         let guard = SlotGuard::lock_any(slot)?;
-        if !slot_generation_is(slot, gen_claim) || slot.state.load(Ordering::Acquire) != SLOT_STATE_OPEN_SHARED {
+        if !is_open_at(slot, gen_claim) {
             return Err(MorlocError::Other("the stream was closed".into()));
         }
         let p = if slot.kind.get() == MLC_KIND_OSTREAM {
@@ -1717,16 +1746,11 @@ fn close_stream(slot_idx: usize, gen_claim: u64, status: u32, closing: crate::cu
 
 /// Release the slot of a stream whose close has been written.
 pub(crate) fn release_closed_slot(slot_idx: usize, gen_claim: u64) {
-    use std::sync::atomic::Ordering;
     let Some(slot) = slot_ref(slot_idx) else { return };
     let Ok(guard) = SlotGuard::lock_any(slot) else { return };
-    if slot_generation_is(slot, gen_claim) && slot.state.load(Ordering::Acquire) == SLOT_STATE_OPEN_SHARED {
+    if is_open_at(slot, gen_claim) {
         release_slot_locked(&guard);
     }
-}
-
-pub(crate) fn slot_generation_is_pub(slot: &RegistrySlot, gen_claim: u64) -> bool {
-    slot_generation_is(slot, gen_claim)
 }
 
 /// What a newly opened stream's slot holds; fields left at their default
@@ -1769,9 +1793,7 @@ impl Default for SlotInit {
     }
 }
 
-// SLOT-8: the fields are written, then the generation bump publishes them.
-fn publish_slot(g: &SlotGuard, i: &SlotInit) -> u64 {
-    use std::sync::atomic::Ordering;
+fn write_slot_fields(g: &SlotGuard, i: &SlotInit) {
     let slot = g.slot();
     slot.kind.set(i.kind);
     slot.is_stdio.set(i.stdio_kind.is_some() as u8);
@@ -1796,50 +1818,46 @@ fn publish_slot(g: &SlotGuard, i: &SlotInit) -> u64 {
     slot.write_buffer_index_cap.set(0);
     slot.write_buffer_index_count.set(0);
     slot.write_buffer_data_used.set(0);
+}
+
+// SLOT-8: the fields are written, then the generation bump publishes them.
+fn publish_slot(g: &SlotGuard, i: &SlotInit) -> u64 {
+    use std::sync::atomic::Ordering;
+    write_slot_fields(g, i);
     let bump = registry_gen_salt() | 1;
-    // The generation wraps, masked to GENERATION_MASK.
-    slot.generation.fetch_add(bump, Ordering::AcqRel).wrapping_add(bump) & GENERATION_MASK
+    g.slot().generation.fetch_add(bump, Ordering::AcqRel).wrapping_add(bump) & GENERATION_MASK
+}
+
+fn publish_new<T>(
+    g: &SlotGuard,
+    build: impl FnOnce(&mut Unpublished) -> Result<(SlotInit, T), MorlocError>,
+) -> Result<(u64, T), MorlocError> {
+    let mut pending = Unpublished::default();
+    match build(&mut pending) {
+        Ok((init, extra)) => Ok((publish_slot(g, &init), extra)),
+        Err(e) => {
+            drop(pending);
+            release_slot_locked(g);
+            Err(e)
+        }
+    }
 }
 
 fn clear_slot_fields(g: &SlotGuard) {
+    write_slot_fields(g, &SlotInit::default());
     let slot = g.slot();
-    g.set_block(Block::FilePath, shm_types_crate::RELNULL);
-    slot.file_path_len.set(0);
-    g.set_block(Block::SchemaStr, shm_types_crate::RELNULL);
-    slot.schema_str_len.set(0);
-    g.set_block(Block::SubpacketEntries, shm_types_crate::RELNULL);
-    slot.subpacket_entries_len.set(0);
-    slot.cursor.set(0);
-    slot.element_count.set(0);
-    slot.compression_level.set(0);
-    slot.body_start.set(0);
     slot.opener_pid.set(0);
     slot.opener_pid_start_time.set(0);
-    slot.kind.set(0);
-    slot.is_stdio.set(0);
-    slot.stdio_kind.set(0);
-    slot.staged.set(0);
-    slot.program_file.set(0);
-    g.set_block(Block::WriteBuffer, shm_types_crate::RELNULL);
-    slot.write_buffer_limit.set(0);
-    slot.write_buffer_index_cap.set(0);
-    slot.write_buffer_index_count.set(0);
-    slot.write_buffer_data_used.set(0);
     slot.poisoned.set(0);
-    slot.data_end.set(0);
-    slot.file_dev.set(0);
-    slot.file_ino.set(0);
-
 }
 
 /// Whether `local` belongs to a stream that has since ended.
 // SLOT-9: such a slot is disposed of rather than kept.
 fn has_ended(handle: i64, local: &ProcessLocalSlot) -> bool {
-    use std::sync::atomic::Ordering;
     let (_, idx) = unpack_handle(handle);
     match slot_ref(idx) {
         Some(slot) => {
-            slot.generation.load(Ordering::Acquire) & GENERATION_MASK != local.cached_generation
+            current_gen(slot) != local.cached_generation
         }
         None => true,
     }
@@ -1901,7 +1919,7 @@ enum WriteOpenError {
 /// the locked file is still the one the path names. A file renamed over the
 /// path between the open and the lock would otherwise be locked and written
 /// in its place, out of reach.
-fn open_locked_for_writing(path: &str) -> Result<libc::c_int, WriteOpenError> {
+fn open_locked_for_writing(path: &str) -> Result<LockedFd, WriteOpenError> {
     let c_path = std::ffi::CString::new(path.as_bytes()).map_err(|e| {
         WriteOpenError::Open(std::io::Error::new(std::io::ErrorKind::InvalidInput, e))
     })?;
@@ -1925,10 +1943,10 @@ fn open_locked_for_writing(path: &str) -> Result<libc::c_int, WriteOpenError> {
             unsafe { libc::close(fd); }
             return Err(WriteOpenError::Lock(why));
         }
-        if path_names(&c_path, fd) {
+        let fd = LockedFd(fd);
+        if path_names(&c_path, fd.raw()) {
             return Ok(fd);
         }
-        unlock_and_close(fd);
     }
     Err(WriteOpenError::Lock("the file kept being replaced while it was opened".into()))
 }
@@ -1947,25 +1965,21 @@ pub(crate) fn path_names(path: &std::ffi::CStr, fd: libc::c_int) -> bool {
 /// be mapped by readers; truncating it in place would pull pages from
 /// under them (SIGBUS), while a new file leaves them the one they opened.
 /// A symbolic link stays a link: the file it names is the one replaced.
-fn replace_with_fresh_file(old_fd: libc::c_int, path: &str) -> Result<libc::c_int, MorlocError> {
+fn replace_with_fresh_file(old: LockedFd, path: &str) -> Result<LockedFd, MorlocError> {
     use std::os::unix::ffi::OsStrExt;
-    let fail = |e: std::io::Error| {
-        unlock_and_close(old_fd);
-        MorlocError::Io(e)
-    };
+    let fail = MorlocError::Io;
     let invalid = |e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e);
     let target = std::fs::canonicalize(path).map_err(fail)?;
     let c_target = std::ffi::CString::new(target.as_os_str().as_bytes()).map_err(|e| fail(invalid(e)))?;
     // A link re-pointed since the lock was taken would name a file this
     // process never locked.
-    if !path_names(&c_target, old_fd) {
-        unlock_and_close(old_fd);
+    if !path_names(&c_target, old.raw()) {
         return Err(MorlocError::Other(format!(
             "@open OStream '{}': the file changed while it was being opened", path,
         )));
     }
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    if unsafe { libc::fstat(old_fd, &mut st) } != 0 {
+    if unsafe { libc::fstat(old.raw(), &mut st) } != 0 {
         return Err(fail(std::io::Error::last_os_error()));
     }
     // The path cannot take a new file (a directory this process may not
@@ -1978,7 +1992,7 @@ fn replace_with_fresh_file(old_fd: libc::c_int, path: &str) -> Result<libc::c_in
     };
     let (tmp, fd) = match crate::utility::create_beside(&target, 0o600) {
         Ok(created) => created,
-        Err(e) if in_place(&e) => return Ok(old_fd),
+        Err(e) if in_place(&e) => return Ok(old),
         Err(e) => return Err(fail(e)),
     };
     let c_tmp = std::ffi::CString::new(tmp.as_os_str().as_bytes()).map_err(|e| fail(invalid(e)))?;
@@ -1995,30 +2009,26 @@ fn replace_with_fresh_file(old_fd: libc::c_int, path: &str) -> Result<libc::c_in
         return Err(fail(e));
     }
     note_locked_fd(fd);
+    let fresh = LockedFd(fd);
     if unsafe { libc::rename(c_tmp.as_ptr(), c_target.as_ptr()) } != 0 {
         let e = std::io::Error::last_os_error();
         unsafe { libc::unlink(c_tmp.as_ptr()); }
-        unlock_and_close(fd);
-        return if in_place(&e) { Ok(old_fd) } else { Err(fail(e)) };
+        drop(fresh);
+        return if in_place(&e) { Ok(old) } else { Err(fail(e)) };
     }
     if let Some(dir) = target.parent() {
         if let Ok(d) = std::fs::File::open(dir) {
             let _ = d.sync_all();
         }
     }
-    unlock_and_close(old_fd);
-    Ok(fd)
+    drop(old);
+    Ok(fresh)
 }
 
 /// Whether an input stream of this program has the file `identity` open.
 fn file_is_being_read(identity: (u64, u64)) -> bool {
     use std::sync::atomic::Ordering;
-    let (slots_base, slot_count) = registry_slot_array();
-    if slots_base.is_null() {
-        return false;
-    }
-    (0..slot_count).any(|idx| {
-        let slot = unsafe { &*(slots_base.add(idx * STREAM_ENTRY_SIZE) as *const RegistrySlot) };
+    registry_slots().iter().any(|slot| {
         slot.state.load(Ordering::Acquire) == SLOT_STATE_OPEN_SHARED
             && (slot.kind.get() == MLC_KIND_IFILE || slot.kind.get() == MLC_KIND_ISTREAM)
             && (slot.file_dev.get(), slot.file_ino.get()) == identity
@@ -2106,31 +2116,73 @@ fn shm_copy_entries_slice(
     shm_copy_bytes(bytes)
 }
 
-/// Open a file as `IFile` against the shared SHM registry. Allocates
-/// a slot, mmaps the file, parses its stream metadata, publishes the
-/// path + schema + subpacket_entries into SHM, and returns the handle.
-///
-/// Rejects STREAM files lacking a final footer (the 2026-06-28
-/// design contract: random access requires the full index, which
-/// only a clean close writes).
-pub fn open_ifile(path: &str) -> Result<i64, MorlocError> {
+struct ReadIndex {
+    entries: Vec<morloc_runtime_types::packet::SubpacketEntry>,
+    element_count: u64,
+}
 
+fn open_read_file(
+    path: &str,
+    kind: u8,
+    index: impl FnOnce(&crate::stream_format::ParsedStreamFile, AbsPtr, u64) -> Result<ReadIndex, MorlocError>,
+) -> Result<i64, MorlocError> {
     reject_dev_stdio_path(path)?;
-
-    // mmap + parse the file BEFORE we touch the registry, so a bad
-    // file doesn't leave a half-initialised slot.
     let (map_file, mmap_ptr, mmap_size) = mmap_file_readonly_keep(path)?;
     let mapping = crate::stream_format::Mapping::new(mmap_ptr, mmap_size);
-    let (file_dev, file_ino) = file_identity_of(&map_file);
-    let origin = crate::origin::of_file((file_dev, file_ino));
-    drop(map_file);
-    let parsed = match parse_stream_file(path, mmap_ptr, mmap_size) {
-        Ok(p) => p,
-        Err(e) => {
-            return Err(e);
-        }
-    };
+    let identity = file_identity_of(&map_file);
+    let origin = crate::origin::of_file(identity);
+    let map_file = (kind == MLC_KIND_ISTREAM).then_some(map_file);
+    let parsed = parse_stream_file(path, mmap_ptr, mmap_size)?;
+    // SLOT-29
     parsed.refuse_failed(path)?;
+    let index = index(&parsed, mmap_ptr, mmap_size)?;
+    let istream = kind == MLC_KIND_ISTREAM;
+    let published: &[morloc_runtime_types::packet::SubpacketEntry] = if istream { &[] } else { &index.entries };
+
+    let (slot_idx, _, guard) = allocate_slot_cas()?;
+    let (new_gen, ()) = publish_new(&guard, |pending| {
+        let path_rel = pending.hold(shm_copy_bytes(path.as_bytes())?);
+        let schema_rel = pending.hold(shm_copy_bytes(parsed.schema_str.as_bytes())?);
+        let idx_rel = if published.is_empty() {
+            shm_types_crate::RELNULL
+        } else {
+            pending.hold(shm_copy_entries_slice(published)?)
+        };
+        Ok((SlotInit {
+            kind,
+            file: identity,
+            path: (pending.own(path_rel), path.len() as u32),
+            schema: (pending.own(schema_rel), parsed.schema_str.len() as u32),
+            entries: (pending.own(idx_rel), published.len() as u64),
+            body_start: parsed.body_start,
+            cursor: if istream { parsed.body_start } else { 0 },
+            data_end: if istream { parsed.data_end } else { 0 },
+            element_count: index.element_count,
+            origin,
+            ..Default::default()
+        }, ()))
+    })?;
+
+    let (mmap_ptr, mmap_size) = mapping.into_raw();
+    let mut local = ProcessLocalSlot::new(new_gen, parsed.value_schema, parsed.elem_schema, read_cache_cap_env());
+    local.mmap_ptr = mmap_ptr;
+    local.mmap_size = mmap_size;
+    local.map_file = map_file;
+    local.subpacket_entries_local = index.entries;
+    local.is_data_packet = parsed.is_data_packet;
+    local.origin = origin;
+    let handle = pack_handle(new_gen, slot_idx);
+    install_process_local_slot(handle, local);
+    Ok(handle)
+}
+
+// SLOT-30
+fn ifile_index(
+    path: &str,
+    parsed: &crate::stream_format::ParsedStreamFile,
+    mmap_ptr: AbsPtr,
+    mmap_size: u64,
+) -> Result<ReadIndex, MorlocError> {
     if !parsed.is_data_packet && !parsed.final_footer {
         return Err(MorlocError::Other(format!(
             "@open IFile '{}': file is not cleanly closed (no final footer). \
@@ -2140,167 +2192,33 @@ pub fn open_ifile(path: &str) -> Result<i64, MorlocError> {
         )));
     }
     if !parsed.is_data_packet && crate::packet::verify_index_on_open() {
-        crate::stream_format::verified_index(path, &parsed, mmap_ptr, mmap_size)?;
+        crate::stream_format::verified_index(path, parsed, mmap_ptr, mmap_size)?;
     }
+    Ok(ReadIndex { entries: parsed.subpacket_entries.clone(), element_count: parsed.element_count })
+}
 
-    // Allocate a slot.
-    let (slot_idx, _, guard) = match allocate_slot_cas() {
-        Ok(s) => s,
-        Err(e) => {
-            return Err(e);
-        }
-    };
-
-    // Publish path + schema + subpacket_entries. On any error, release
-    // the slot via `release_slot_locked` (which itself shfree's any
-    // partials we may have already published).
-    let publish_result = (|| -> Result<u64, MorlocError> {
-        let mut pending = Unpublished::default();
-        let path_rel = pending.hold(shm_copy_bytes(path.as_bytes())?);
-        let schema_rel = pending.hold(shm_copy_bytes(parsed.schema_str.as_bytes())?);
-        let idx_rel = if !parsed.subpacket_entries.is_empty() {
-            pending.hold(shm_copy_entries_slice(&parsed.subpacket_entries)?)
-        } else {
-            shm_types_crate::RELNULL
-        };
-        let new_gen = publish_slot(&guard, &SlotInit {
-            kind: MLC_KIND_IFILE,
-            file: (file_dev, file_ino),
-            path: (pending.own(path_rel), path.len() as u32),
-            schema: (pending.own(schema_rel), parsed.schema_str.len() as u32),
-            entries: (pending.own(idx_rel), parsed.subpacket_entries.len() as u64),
-            body_start: parsed.body_start,
-            element_count: parsed.element_count,
-            origin,
-            ..Default::default()
-        });
-        Ok(new_gen)
-    })();
-    let new_gen = match publish_result {
-        Ok(g) => g,
-        Err(e) => {
-            // Roll back the slot. release_slot_locked shfree's any
-            // RelPtrs we've published; the lock guard releases on
-            // drop.
-            release_slot_locked(&guard);
-            return Err(e);
-        }
-    };
-
-    let (mmap_ptr, mmap_size) = mapping.into_raw();
-    // Install the process-local slot with the mmap we already have.
-    let cap_bytes = read_cache_cap_env();
-    let local = ProcessLocalSlot {
-        cached_generation: new_gen,
-        mmap_ptr,
-        mmap_size,
-        pages_dropped: 0,
-        map_file: None,
-        cache: crate::fork_policy::ForkLocal::new(Box::new(StreamCache::new(cap_bytes))),
-        value_schema: parsed.value_schema.clone(),
-        elem_schema: parsed.elem_schema.clone(),
-        subpacket_entries_local: parsed.subpacket_entries.clone(),
-        subpacket_elem_cum: None,
-        is_data_packet: parsed.is_data_packet,
-        fork_epoch: fork_epoch(),
-        origin,
-    };
-    let handle = pack_handle(new_gen, slot_idx);
-    install_process_local_slot(handle, local);
-    Ok(handle)
+/// Open a file as `IFile` against the shared SHM registry.
+pub fn open_ifile(path: &str) -> Result<i64, MorlocError> {
+    open_read_file(path, MLC_KIND_IFILE, |parsed, mmap_ptr, mmap_size| {
+        ifile_index(path, parsed, mmap_ptr, mmap_size)
+    })
 }
 
 /// Open a file as `IStream` against the shared SHM registry. Unlike
 /// IFile, IStream walks forward by byte cursor and works on
 /// temp-footer files (writer in progress).
 pub fn open_istream(path: &str) -> Result<i64, MorlocError> {
-
-    reject_dev_stdio_path(path)?;
-
-    let (map_file, mmap_ptr, mmap_size) = mmap_file_readonly_keep(path)?;
-    let mapping = crate::stream_format::Mapping::new(mmap_ptr, mmap_size);
-    let (file_dev, file_ino) = file_identity_of(&map_file);
-    let origin = crate::origin::of_file((file_dev, file_ino));
-    let parsed = match parse_stream_file(path, mmap_ptr, mmap_size) {
-        Ok(p) => p,
-        Err(e) => {
-            return Err(e);
+    open_read_file(path, MLC_KIND_ISTREAM, |parsed, mmap_ptr, mmap_size| {
+        reject_non_list_stream_schema(&parsed.value_schema, "IStream open", path)?;
+        unsafe {
+            libc::madvise(mmap_ptr as *mut libc::c_void, mmap_size as usize, libc::MADV_SEQUENTIAL);
         }
-    };
-    // SLOT-29
-    parsed.refuse_failed(path)?;
-    // IStream reads element-by-element, so the file's value must be
-    // list-shaped. STREAM_PACKET files always are (writer invariant);
-    // a DATA_PACKET holding a scalar value cannot be read as IStream.
-    if let Err(e) = reject_non_list_stream_schema(
-        &parsed.value_schema, "IStream open", path,
-    ) {
-        return Err(e);
-    }
-    // Forward-only access: kernel readahead is the right hint.
-    unsafe {
-        libc::madvise(
-            mmap_ptr as *mut libc::c_void,
-            mmap_size as usize,
-            libc::MADV_SEQUENTIAL,
-        );
-    }
-
-    let (slot_idx, _, guard) = match allocate_slot_cas() {
-        Ok(s) => s,
-        Err(e) => {
-            return Err(e);
-        }
-    };
-
-    let publish_result = (|| -> Result<u64, MorlocError> {
-        let mut pending = Unpublished::default();
-        let path_rel = pending.hold(shm_copy_bytes(path.as_bytes())?);
-        let schema_rel = pending.hold(shm_copy_bytes(parsed.schema_str.as_bytes())?);
-        let new_gen = publish_slot(&guard, &SlotInit {
-            kind: MLC_KIND_ISTREAM,
-            file: (file_dev, file_ino),
-            path: (pending.own(path_rel), path.len() as u32),
-            schema: (pending.own(schema_rel), parsed.schema_str.len() as u32),
-            body_start: parsed.body_start,
-            // IStream walks by cursor starting at body_start.
-            cursor: parsed.body_start,
-            data_end: parsed.data_end,
+        Ok(ReadIndex {
+            // SLOT-29: counts come only from a final footer.
+            entries: if parsed.final_footer { parsed.subpacket_entries.clone() } else { Vec::new() },
             element_count: parsed.element_count,
-            origin,
-            ..Default::default()
-        });
-        Ok(new_gen)
-    })();
-    let new_gen = match publish_result {
-        Ok(g) => g,
-        Err(e) => {
-            release_slot_locked(&guard);
-            return Err(e);
-        }
-    };
-
-    let cap_bytes = read_cache_cap_env();
-    let (mmap_ptr, mmap_size) = mapping.into_raw();
-    let local = ProcessLocalSlot {
-        cached_generation: new_gen,
-        mmap_ptr,
-        mmap_size,
-        pages_dropped: 0,
-        map_file: Some(map_file),
-        cache: crate::fork_policy::ForkLocal::new(Box::new(StreamCache::new(cap_bytes))),
-        value_schema: parsed.value_schema.clone(),
-        elem_schema: parsed.elem_schema.clone(),
-        // SLOT-29: counts come only from a final footer.
-        subpacket_entries_local: if parsed.final_footer { parsed.subpacket_entries.clone() } else { Vec::new() },
-        subpacket_elem_cum: None,
-        is_data_packet: parsed.is_data_packet,
-        fork_epoch: fork_epoch(),
-        origin,
-    };
-    let handle = pack_handle(new_gen, slot_idx);
-    install_process_local_slot(handle, local);
-    Ok(handle)
+        })
+    })
 }
 
 /// Whether the process that opened a claim, `pid` with start stamp
@@ -2341,7 +2259,7 @@ fn try_reclaim_stale_stdio_claim(
             // Someone else changed the claim under us; the caller re-loads.
             return false;
         }
-        let gen_now = slot.generation.load(Ordering::Acquire) & GENERATION_MASK;
+        let gen_now = current_gen(slot);
         let slot_ok = slot.state.load(Ordering::Acquire) == SLOT_STATE_OPEN_SHARED
             && slot.is_stdio.get() != 0
             && gen_now == gen_claim;
@@ -2470,8 +2388,7 @@ pub(crate) fn open_stdio_in(kind: u8, stdio_kind: u8, schema_str: &str, mode: St
     // need one.
     let want_write_buffer = kind == MLC_KIND_OSTREAM;
 
-    let publish_result = (|| -> Result<u64, MorlocError> {
-        let mut pending = Unpublished::default();
+    let (new_gen, ()) = publish_new(&guard, |pending| {
         let sentinel = match stdio_kind {
             STDIO_KIND_STDERR => STDIO_SENTINEL_ERR,
             _ => STDIO_SENTINEL_STD,
@@ -2495,7 +2412,7 @@ pub(crate) fn open_stdio_in(kind: u8, stdio_kind: u8, schema_str: &str, mode: St
             ready_slot_queue(&guard)?;
         }
         let idx_rel = shm_types_crate::RELNULL;
-        let new_gen = publish_slot(&guard, &SlotInit {
+        Ok((SlotInit {
             kind,
             stdio_kind: Some(stdio_kind),
             staged,
@@ -2506,14 +2423,8 @@ pub(crate) fn open_stdio_in(kind: u8, stdio_kind: u8, schema_str: &str, mode: St
             cursor: stdio_body_start,
             buffer: (pending.own(buf_rel), buf_size as u64),
             ..Default::default()
-        });
-        Ok(new_gen)
-    })();
-
-    let new_gen = match publish_result {
-        Ok(g) => g,
-        Err(e) => { release_slot_locked(&guard); return Err(e); }
-    };
+        }, ()))
+    })?;
     let handle = pack_handle(new_gen, slot_idx);
 
     // Real uniqueness gate. If we lose the race, roll back the slot.
@@ -2561,21 +2472,7 @@ fn stdio_local(generation: u64, value_schema: Schema, kind: u8) -> ProcessLocalS
     } else {
         value_schema.clone()
     };
-    ProcessLocalSlot {
-        cached_generation: generation,
-        mmap_ptr: std::ptr::null_mut(),
-        mmap_size: 0,
-        pages_dropped: 0,
-        map_file: None,
-        cache: crate::fork_policy::ForkLocal::new(Box::new(StreamCache::new(0))),
-        value_schema,
-        elem_schema,
-        subpacket_entries_local: Vec::new(),
-        subpacket_elem_cum: None,
-        is_data_packet: false,
-        fork_epoch: fork_epoch(),
-        origin: crate::origin::Origin::Outside,
-    }
+    ProcessLocalSlot::new(generation, value_schema, elem_schema, 0)
 }
 
 fn stdio_kind_name(k: u8) -> &'static str {
@@ -2607,12 +2504,11 @@ pub fn shared_handle_stdio_kind(handle: i64) -> Result<Option<u8>, MorlocError> 
 
 /// SLOT-16: standard input is read only by the process that opened it.
 pub fn verify_stdio_opener_pid(handle: i64) -> Result<(), MorlocError> {
-    use std::sync::atomic::Ordering;
     let (gen_claim, slot_idx) = unpack_handle(handle);
     let slot = slot_ref(slot_idx).ok_or_else(|| MorlocError::Other(format!(
         "verify_stdio_opener_pid: slot index {} out of range", slot_idx,
     )))?;
-    let gen_now = slot.generation.load(Ordering::Acquire) & GENERATION_MASK;
+    let gen_now = current_gen(slot);
     if gen_now != gen_claim {
         return Err(MorlocError::Other(format!(
             "verify_stdio_opener_pid: generation mismatch (claim {}, slot {})",
@@ -2974,7 +2870,7 @@ impl From<MorlocError> for HostOpenError {
     }
 }
 
-fn open_for_custody(path: &str, what: &str) -> Result<libc::c_int, HostOpenError> {
+fn open_for_custody(path: &str, what: &str) -> Result<LockedFd, HostOpenError> {
     match open_locked_for_writing(path) {
         Ok(fd) => Ok(fd),
         Err(WriteOpenError::Open(e)) => Err(HostOpenError::Other(MorlocError::Io(e))),
@@ -2988,7 +2884,6 @@ fn open_for_custody(path: &str, what: &str) -> Result<libc::c_int, HostOpenError
 /// has died, as the kernel would have dropped a dead opener's lock. Returns
 /// whether it finished any.
 fn finish_dead_openers_of(path: &str) -> bool {
-    use std::sync::atomic::Ordering;
     let Ok(meta) = std::fs::metadata(path) else { return false };
     let identity = {
         use std::os::unix::fs::MetadataExt;
@@ -2997,11 +2892,11 @@ fn finish_dead_openers_of(path: &str) -> bool {
     let mut any = false;
     for (idx, gen) in crate::custody::hosted_slots() {
         let Some(slot) = slot_ref(idx) else { continue };
-        if slot.generation.load(Ordering::Acquire) & GENERATION_MASK != gen {
+        if current_gen(slot) != gen {
             continue;
         }
         let seen = (slot.file_dev.get(), slot.file_ino.get(), slot.opener_pid.get(), slot.opener_pid_start_time.get());
-        if generation_after_read(slot) & GENERATION_MASK != gen || (seen.0, seen.1) != identity {
+        if generation_after_read(slot) != gen || (seen.0, seen.1) != identity {
             continue;
         }
         if !morloc_runtime_types::process::alive(seen.2, seen.3)
@@ -3018,7 +2913,7 @@ fn host_create(path: &str, schema_str: &str, opener: (u32, u64, u64)) -> Result<
     let header_bytes = morloc_runtime_types::packet::make_stream_header_block(&parsed_schema);
     let fd = open_for_custody(path, "@open OStream")?;
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    let fd = if unsafe { libc::fstat(fd, &mut st) } == 0 && st.st_size == 0 {
+    let fd = if unsafe { libc::fstat(fd.raw(), &mut st) } == 0 && st.st_size == 0 {
         fd
     } else {
         replace_with_fresh_file(fd, path)?
@@ -3027,7 +2922,7 @@ fn host_create(path: &str, schema_str: &str, opener: (u32, u64, u64)) -> Result<
 }
 
 fn start_fresh(
-    fd: libc::c_int,
+    fd: LockedFd,
     path: &str,
     schema_str: &str,
     parsed_schema: Schema,
@@ -3035,26 +2930,20 @@ fn start_fresh(
     opener: (u32, u64, u64),
 ) -> Result<i64, MorlocError> {
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    if unsafe { libc::fstat(fd, &mut st) } != 0
-        || (st.st_size != 0 && unsafe { libc::ftruncate(fd, 0) } != 0)
+    if unsafe { libc::fstat(fd.raw(), &mut st) } != 0
+        || (st.st_size != 0 && unsafe { libc::ftruncate(fd.raw(), 0) } != 0)
     {
-        let e = std::io::Error::last_os_error();
-        unlock_and_close(fd);
-        return Err(MorlocError::Io(e));
+        return Err(MorlocError::Io(std::io::Error::last_os_error()));
     }
-    if let Err(e) = write_all_fd(fd, &header_bytes) {
-        unlock_and_close(fd);
-        return Err(e);
-    }
+    write_all_fd(fd.raw(), &header_bytes)?;
     let body_start = header_bytes.len() as u64;
     let resume = Resume { cursor: body_start, body_start, entries: Vec::new(), element_count: 0 };
     start_custody(fd, path, schema_str, parsed_schema, resume, opener)
 }
 
-/// Publish a slot for the locked file `fd` and start its custodian. `fd` is
-/// closed on error.
+/// Publish a slot for the locked file `fd` and start its custodian.
 fn start_custody(
-    fd: libc::c_int,
+    fd: LockedFd,
     path: &str,
     schema_str: &str,
     parsed_schema: Schema,
@@ -3062,24 +2951,18 @@ fn start_custody(
     opener: (u32, u64, u64),
 ) -> Result<i64, MorlocError> {
     let durable = !(crate::intrinsics::is_registered_temp(path) || crate::intrinsics::is_run_temp(path));
-    let (slot_idx, slot, guard) = match allocate_slot_cas_for(opener.0, opener.1, opener.2) {
-        Ok(s) => s,
-        Err(e) => {
-            unlock_and_close(fd);
-            return Err(e);
-        }
-    };
-    let publish_result = (|| -> Result<u64, MorlocError> {
-        let mut pending = Unpublished::default();
+    let (slot_idx, slot, guard) = allocate_slot_cas_for(opener.0, opener.1, opener.2)?;
+    let (new_gen, q) = publish_new(&guard, |pending| {
         let path_rel = pending.hold(shm_copy_bytes(path.as_bytes())?);
         let schema_rel = pending.hold(shm_copy_bytes(schema_str.as_bytes())?);
         let buf_bytes = read_write_buffer_bytes_env();
         let buf_abs = crate::shm::shmalloc(first_write_buffer(buf_bytes))?;
         let buf_rel = pending.hold(crate::shm::abs2rel(buf_abs)?);
-        crate::custody::take_custody(ready_slot_queue(&guard)?);
-        let new_gen = publish_slot(&guard, &SlotInit {
+        let q = ready_slot_queue(&guard)?;
+        crate::custody::take_custody(q);
+        Ok((SlotInit {
             kind: MLC_KIND_OSTREAM,
-            file: file_identity(fd),
+            file: file_identity(fd.raw()),
             path: (pending.own(path_rel), path.len() as u32),
             schema: (pending.own(schema_rel), schema_str.len() as u32),
             body_start: resume.body_start,
@@ -3087,27 +2970,20 @@ fn start_custody(
             element_count: resume.element_count,
             buffer: (pending.own(buf_rel), buf_bytes as u64),
             ..Default::default()
-        });
-        Ok(new_gen)
-    })();
-    let new_gen = match publish_result {
-        Ok(g) => g,
-        Err(e) => {
-            release_slot_locked(&guard);
-            unlock_and_close(fd);
-            return Err(e);
-        }
-    };
+        }, q))
+    })?;
     let (value_schema, elem_schema) = derive_stream_schemas(&parsed_schema);
+    let raw = fd.raw();
+    fd.hand_over();
     let mut diag = StreamDiag::new();
     diag.subpacket_count = resume.entries.len() as u64;
     diag.element_count = resume.element_count;
     let writer = crate::custody::Writer::new(crate::custody::WriterInit {
-        q: slot_queue(slot)?,
+        q,
         slot,
         slot_idx,
         gen: new_gen,
-        out: crate::custody::Out::File(fd),
+        out: crate::custody::Out::File(raw),
         durable,
         value_schema,
         elem_schema,
@@ -3118,7 +2994,7 @@ fn start_custody(
     if let Err(e) = crate::custody::host_spawn(writer) {
         release_slot_locked(&guard);
         drop(guard);
-        unlock_and_close(fd);
+        unlock_and_close(raw);
         return Err(e);
     }
     drop(guard);
@@ -3154,7 +3030,7 @@ pub(crate) fn host_adopt(handle: i64) -> Result<(), MorlocError> {
     let q = {
         let _guard = SlotGuard::lock(slot)?;
         let q = slot_queue(slot)?;
-        if !slot_generation_is(slot, gen) || slot.state.load(Ordering::Acquire) != SLOT_STATE_OPEN_SHARED {
+        if !is_open_at(slot, gen) {
             return Err(MorlocError::Other(format!("stream handle {:#x} was closed", handle)));
         }
         if q.hosted() {
@@ -3214,7 +3090,7 @@ pub fn shared_close_handle_with_status(
     }
 
     // Snapshot the kind under a versioned read; if mismatch, abort.
-    let gen_pre = slot.generation.load(Ordering::Acquire) & GENERATION_MASK;
+    let gen_pre = current_gen(slot);
     if gen_pre != gen_claim {
         return Err(MorlocError::Other(format!(
             "close_handle: generation mismatch (claim {}, slot {})",
@@ -3235,11 +3111,7 @@ pub fn shared_close_handle_with_status(
 /// End a stream a process died inside, recording the failure in its footer.
 /// Returns the error to report, or `None` if the stream was not poisoned.
 fn release_poisoned(handle: i64, slot: &RegistrySlot, gen_claim: u64) -> Option<MorlocError> {
-    use std::sync::atomic::Ordering;
-    if slot.poisoned.get() == 0
-        || !slot_generation_is(slot, gen_claim)
-        || slot.state.load(Ordering::Acquire) != SLOT_STATE_OPEN_SHARED
-    {
+    if slot.poisoned.get() == 0 || !is_open_at(slot, gen_claim) {
         return None;
     }
     let (_, idx) = unpack_handle(handle);
@@ -3253,7 +3125,6 @@ fn close_open_stream(
     gen_claim: u64,
     status: u8,
 ) -> Result<(), MorlocError> {
-    use std::sync::atomic::Ordering;
     let kind = slot.kind.get();
 
     // Closing a channel finishes it: what is buffered is queued and readers
@@ -3285,7 +3156,7 @@ fn close_open_stream(
 
     // IFile / IStream: no finalisation; just release.
     let guard = SlotGuard::lock(slot)?;
-    let gen_now = slot.generation.load(Ordering::Acquire) & GENERATION_MASK;
+    let gen_now = current_gen(slot);
     if gen_now != gen_claim {
         return Err(MorlocError::Other(
             "close_handle: slot generation changed under us".into(),
@@ -3330,16 +3201,7 @@ fn debug_assert_portable(bytes: &[u8], schema: &Schema) -> Result<(), MorlocErro
 /// Read the current handle for a slot under its lock. Both fields are
 /// derived from immutable-after-@open state, so this is a plain load.
 fn slot_handle(slot: &RegistrySlot) -> i64 {
-    use std::sync::atomic::Ordering;
-    // Registry stores generation in the slot's atomic; the slot_idx is
-    // implicit in the slot's SHM offset -- callers with only a slot ref
-    // recover it via pointer arithmetic against slots_base.
-    let gen_now = slot.generation.load(Ordering::Acquire) & GENERATION_MASK;
-    let (slots_base, _) = registry_slot_array();
-    let base = slots_base as usize;
-    let this = slot as *const RegistrySlot as usize;
-    let slot_idx = (this - base) / STREAM_ENTRY_SIZE;
-    pack_handle(gen_now, slot_idx)
+    pack_handle(current_gen(slot), slot_index(slot))
 }
 
 /// Raise the write buffer's index-section capacity. Caller MUST hold
@@ -6526,10 +6388,8 @@ fn host_append(path: &str, expected_schema_str: &str, opener: (u32, u64, u64)) -
     let fd = open_for_custody(path, "@append")?;
 
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    if unsafe { libc::fstat(fd, &mut st) } != 0 {
-        let e = std::io::Error::last_os_error();
-        unlock_and_close(fd);
-        return Err(MorlocError::Io(e).into());
+    if unsafe { libc::fstat(fd.raw(), &mut st) } != 0 {
+        return Err(MorlocError::Io(std::io::Error::last_os_error()).into());
     }
     let file_size = st.st_size as u64;
 
@@ -6537,13 +6397,7 @@ fn host_append(path: &str, expected_schema_str: &str, opener: (u32, u64, u64)) -
     // the open above, or a previous writer died before writing a header.
     // Either way this is where the log starts.
     if file_size == 0 {
-        let parsed_schema = match ostream_schema(&requested_schema_str, "@append", path) {
-            Ok(s) => s,
-            Err(e) => {
-                unlock_and_close(fd);
-                return Err(e.into());
-            }
-        };
+        let parsed_schema = ostream_schema(&requested_schema_str, "@append", path)?;
         let header_bytes =
             morloc_runtime_types::packet::make_stream_header_block(&parsed_schema);
         return Ok(start_fresh(fd, path, &requested_schema_str, parsed_schema, header_bytes, opener)?);
@@ -6552,57 +6406,37 @@ fn host_append(path: &str, expected_schema_str: &str, opener: (u32, u64, u64)) -
     // Resume. The mapping is built on the locked descriptor rather than a
     // fresh open, so nothing can change the file between the parse and the
     // truncation below.
-    let (mmap_ptr, mmap_size) = match mmap_fd_readonly(fd, file_size, path) {
-        Ok(t) => t,
-        Err(e) => {
-            unlock_and_close(fd);
-            return Err(e.into());
-        }
-    };
+    let (mmap_ptr, mmap_size) = mmap_fd_readonly(fd.raw(), file_size, path)?;
     let mapping = crate::stream_format::Mapping::new(mmap_ptr, mmap_size);
-    let unmap_and = |e: MorlocError| -> HostOpenError {
-        unlock_and_close(fd);
-        e.into()
-    };
-    let parsed = match parse_stream_file(path, mmap_ptr, mmap_size) {
-        Ok(p) => p,
-        Err(e) => return Err(unmap_and(e)),
-    };
+    let parsed = parse_stream_file(path, mmap_ptr, mmap_size)?;
     if !morloc_runtime_types::schema::schema_strings_compatible(
         &parsed.schema_str, &requested_schema_str,
     ) {
-        return Err(unmap_and(MorlocError::Other(format!(
+        return Err(MorlocError::Other(format!(
             "@append: schema mismatch on '{}': file has '{}', open requested '{}'",
             path, parsed.schema_str, requested_schema_str
-        ))));
+        )).into());
     }
     if parsed.is_data_packet {
-        return Err(unmap_and(MorlocError::Other(format!(
+        return Err(MorlocError::Other(format!(
             "@append: '{}' holds a single value (written by @save), not a stream", path,
-        ))));
+        )).into());
     }
     // SLOT-30
-    if let Err(e) = parsed.refuse_failed(path) {
-        return Err(unmap_and(e));
-    }
+    parsed.refuse_failed(path)?;
     if parsed.footer_status == Some(morloc_runtime_types::packet::FOOTER_STATUS_REPAIRED) {
-        return Err(unmap_and(MorlocError::Other(format!(
+        return Err(MorlocError::Other(format!(
             "@append: '{path}' was repaired, and extending it would hide that; `@concat` it into a new file"
-        ))));
+        )).into());
     }
-    let (entries, element_count, resume_off) =
-        match crate::stream_format::verified_index(path, &parsed, mmap_ptr, mmap_size) {
-            Ok(w) => (w.entries, w.element_count, w.end),
-            Err(e) => return Err(unmap_and(e)),
-        };
+    let walked = crate::stream_format::verified_index(path, &parsed, mmap_ptr, mmap_size)?;
+    let (entries, element_count, resume_off) = (walked.entries, walked.element_count, walked.end);
     let body_start = parsed.body_start;
     let schema_str = parsed.schema_str.clone();
     let value_schema = parsed.value_schema.clone();
     drop(mapping);
-    if unsafe { libc::ftruncate(fd, resume_off as libc::off_t) } != 0 {
-        let e = std::io::Error::last_os_error();
-        unlock_and_close(fd);
-        return Err(MorlocError::Io(e).into());
+    if unsafe { libc::ftruncate(fd.raw(), resume_off as libc::off_t) } != 0 {
+        return Err(MorlocError::Io(std::io::Error::last_os_error()).into());
     }
     let resume = Resume { cursor: resume_off, body_start, entries, element_count };
     Ok(start_custody(fd, path, &schema_str, value_schema, resume, opener)?)
@@ -6620,21 +6454,13 @@ pub fn sweep_call(call_id: u64) {
 
 fn sweep_matching(matches: impl Fn(&RegistrySlot) -> bool) {
     use std::sync::atomic::Ordering;
-    let (slots_base, slot_count) = registry_slot_array();
-    if slots_base.is_null() || slot_count == 0 {
-        return;
-    }
-    for idx in 0..slot_count {
-        // SAFETY: idx < slot_count and the array is mapped in SHM.
-        let slot = unsafe {
-            &*(slots_base.add(idx * STREAM_ENTRY_SIZE) as *const RegistrySlot)
-        };
+    for (idx, slot) in registry_slots().iter().enumerate() {
         if slot.state.load(Ordering::Acquire) != SLOT_STATE_OPEN_SHARED {
             continue;
         }
-        let gen = slot.generation.load(Ordering::Acquire) & GENERATION_MASK;
+        let gen = current_gen(slot);
         let hit = matches(slot);
-        if generation_after_read(slot) & GENERATION_MASK != gen || !hit {
+        if generation_after_read(slot) != gen || !hit {
             continue;
         }
         let _ = close_stream(idx, gen, morloc_runtime_types::packet::FOOTER_STATUS_PAUSED as u32, crate::custody::Closing::Detach);
@@ -6670,7 +6496,7 @@ pub(crate) fn pool_reclaim_stdio_after_dispatch() {
         let (gen, slot_idx) = unpack_handle(existing);
         let Some(slot) = slot_ref(slot_idx) else { continue };
         let owned = slot.is_stdio.get() != 0 && slot.call_id.load(Ordering::Acquire) == call_id;
-        if !owned || generation_after_read(slot) & GENERATION_MASK != gen {
+        if !owned || generation_after_read(slot) != gen {
             continue;
         }
         if let Err(e) = finish_stream(slot_idx, gen, morloc_runtime_types::packet::FOOTER_STATUS_PAUSED as u32) {
@@ -8659,131 +8485,47 @@ fn compute_view_chunk_elems(elem_count: u64, file_size: u64) -> u64 {
     raw.clamp(MIN_CHUNK, MAX_CHUNK)
 }
 
-/// Open a footer-less MORLOC_STREAM_PACKET file as an IFile, trusting
-/// caller-supplied forward-scan output (sub-packet offsets and
-/// element count) in place of the missing final footer. On a
-/// file WITH a final footer this delegates to `open_ifile`
-/// so the caller's offsets are ignored -- the on-disk footer is
-/// authoritative when present.
-///
-/// The caller (`morloc-nexus view --pattern` on a truncated stream)
-/// runs `forward_scan_subpackets` first, then hands the offsets +
-/// element count here.
+/// Open a footer-less stream file as an IFile from caller-supplied
+/// forward-scan offsets and element count.
 pub fn shared_open_ifile_recovered(
     path: &str,
     caller_offsets: &[u64],
     caller_counts: &[u64],
     caller_element_count: u64,
 ) -> Result<i64, MorlocError> {
-
-    reject_dev_stdio_path(path)?;
-
-    let (map_file, mmap_ptr, mmap_size) = mmap_file_readonly_keep(path)?;
-    let mapping = crate::stream_format::Mapping::new(mmap_ptr, mmap_size);
-    let (file_dev, file_ino) = file_identity_of(&map_file);
-    drop(map_file);
-    let parsed = match parse_stream_file(path, mmap_ptr, mmap_size) {
-        Ok(p) => p,
-        Err(e) => {
-            return Err(e);
+    open_read_file(path, MLC_KIND_IFILE, |parsed, mmap_ptr, mmap_size| {
+        if parsed.is_data_packet || parsed.final_footer {
+            return ifile_index(path, parsed, mmap_ptr, mmap_size);
         }
-    };
-
-    if parsed.is_data_packet || parsed.final_footer {
-        drop(mapping);
-        return open_ifile(path);
-    }
-
-    if !caller_offsets.is_empty() && caller_offsets.len() != caller_counts.len() {
-        return Err(MorlocError::Other(format!(
-            "shared_open_ifile_recovered: caller_offsets has {} entries but \
-             caller_counts has {} entries; they must match",
-            caller_offsets.len(), caller_counts.len(),
-        )));
-    }
-    if !caller_offsets.is_empty()
-        && (caller_offsets.windows(2).any(|w| w[1].checked_sub(w[0]).is_none_or(|gap| gap < PKT_HEADER_SIZE as u64))
-            || caller_offsets[0] < parsed.body_start
-            || caller_offsets[caller_offsets.len() - 1].saturating_add(PKT_HEADER_SIZE as u64) > parsed.data_end
-            || caller_counts.iter().try_fold(0u64, |n, &c| n.checked_add(c)) != Some(caller_element_count))
-    {
-        return Err(MorlocError::Other(format!(
-            "shared_open_ifile_recovered: the index given for '{path}' is not a list of \
-             sub-packets inside its body whose counts add up to its element count"
-        )));
-    }
-    let (subpacket_entries, element_count): (Vec<morloc_runtime_types::packet::SubpacketEntry>, u64) =
-        if !caller_offsets.is_empty() {
-            (
-                caller_offsets.iter().zip(caller_counts.iter()).map(|(&offset, &elem_count)|
-                    morloc_runtime_types::packet::SubpacketEntry { offset, elem_count }
-                ).collect(),
-                caller_element_count,
-            )
-        } else {
-            let walked = crate::stream_format::walked_index(path, &parsed, mmap_ptr, mmap_size)?;
-            (walked.entries, walked.element_count)
-        };
-
-    // Allocate a slot and publish (mirrors open_ifile).
-    let (_slot_idx, _, guard) = match allocate_slot_cas() {
-        Ok(s) => s,
-        Err(e) => {
-            return Err(e);
+        if !caller_offsets.is_empty() && caller_offsets.len() != caller_counts.len() {
+            return Err(MorlocError::Other(format!(
+                "shared_open_ifile_recovered: caller_offsets has {} entries but \
+                 caller_counts has {} entries; they must match",
+                caller_offsets.len(), caller_counts.len(),
+            )));
         }
-    };
-
-    let publish_result = (|| -> Result<u64, MorlocError> {
-        let mut pending = Unpublished::default();
-        let path_rel = pending.hold(shm_copy_bytes(path.as_bytes())?);
-        let schema_rel = pending.hold(shm_copy_bytes(parsed.schema_str.as_bytes())?);
-        let idx_rel = if !subpacket_entries.is_empty() {
-            pending.hold(shm_copy_entries_slice(&subpacket_entries)?)
-        } else {
-            shm_types_crate::RELNULL
-        };
-        let new_gen = publish_slot(&guard, &SlotInit {
-            kind: MLC_KIND_IFILE,
-            file: (file_dev, file_ino),
-            path: (pending.own(path_rel), path.len() as u32),
-            schema: (pending.own(schema_rel), parsed.schema_str.len() as u32),
-            entries: (pending.own(idx_rel), subpacket_entries.len() as u64),
-            body_start: parsed.body_start,
-            element_count,
-            ..Default::default()
-        });
-        Ok(new_gen)
-    })();
-    let new_gen = match publish_result {
-        Ok(g) => g,
-        Err(e) => {
-            release_slot_locked(&guard);
-            return Err(e);
+        if !caller_offsets.is_empty()
+            && (caller_offsets.windows(2).any(|w| w[1].checked_sub(w[0]).is_none_or(|gap| gap < PKT_HEADER_SIZE as u64))
+                || caller_offsets[0] < parsed.body_start
+                || caller_offsets[caller_offsets.len() - 1].saturating_add(PKT_HEADER_SIZE as u64) > parsed.data_end
+                || caller_counts.iter().try_fold(0u64, |n, &c| n.checked_add(c)) != Some(caller_element_count))
+        {
+            return Err(MorlocError::Other(format!(
+                "shared_open_ifile_recovered: the index given for '{path}' is not a list of \
+                 sub-packets inside its body whose counts add up to its element count"
+            )));
         }
-    };
-
-    // Install the process-local slot mirroring open_ifile's
-    // final block so future access reuses the mmap without re-parsing.
-    let cap_bytes = read_cache_cap_env();
-    let (mmap_ptr, mmap_size) = mapping.into_raw();
-    let local = ProcessLocalSlot {
-        cached_generation: new_gen,
-        mmap_ptr,
-        mmap_size,
-        pages_dropped: 0,
-        map_file: None,
-        cache: crate::fork_policy::ForkLocal::new(Box::new(StreamCache::new(cap_bytes))),
-        value_schema: parsed.value_schema.clone(),
-        elem_schema: parsed.elem_schema.clone(),
-        subpacket_entries_local: subpacket_entries,
-        subpacket_elem_cum: None,
-        is_data_packet: parsed.is_data_packet,
-        fork_epoch: fork_epoch(),
-        origin: crate::origin::Origin::Outside,
-    };
-    let handle = pack_handle(new_gen, _slot_idx);
-    install_process_local_slot(handle, local);
-    Ok(handle)
+        if caller_offsets.is_empty() {
+            let walked = crate::stream_format::walked_index(path, parsed, mmap_ptr, mmap_size)?;
+            return Ok(ReadIndex { entries: walked.entries, element_count: walked.element_count });
+        }
+        Ok(ReadIndex {
+            entries: caller_offsets.iter().zip(caller_counts.iter()).map(|(&offset, &elem_count)|
+                morloc_runtime_types::packet::SubpacketEntry { offset, elem_count }
+            ).collect(),
+            element_count: caller_element_count,
+        })
+    })
 }
 
 #[cfg(test)]
@@ -9010,6 +8752,43 @@ mod tests {
         shm::shfree(arr).unwrap();
         let e = open_ifile(p).expect_err("an IFile opened a file with no footer");
         assert!(format!("{e:?}").contains("no final footer"), "{e:?}");
+    }
+
+    // FMT-10
+    #[test]
+    fn a_recovered_ifile_of_the_stage_output_is_the_programs_own() {
+        let root = TempDir::new("recovered_stage");
+        let code = crate::test_support::rerun(
+            crate::test_support::child_test!(child_opens_the_stage_output_recovered),
+            &[(morloc_runtime_types::env::TMPDIR.name, root.to_str().unwrap())],
+        );
+        assert_eq!(code, 0);
+    }
+
+    #[test]
+    #[ignore]
+    fn child_opens_the_stage_output_recovered() {
+        use std::os::unix::fs::PermissionsExt;
+        if !crate::test_support::is_test_child() {
+            return;
+        }
+        let _shm = crate::own_test_registry();
+        let root = morloc_runtime_types::env::TMPDIR.get().unwrap();
+        let dir = root.join("morloc-stage-rec001");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let saved = dir.join("stream.pkt");
+        write_int_stream_ending(&saved, &[&[1, 2], &[3]], None);
+        std::fs::set_permissions(&saved, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let p = saved.to_str().unwrap();
+        let trusted = crate::origin::trust_stage_file(p);
+        let h = shared_open_ifile_recovered(p, &[], &[], 0).unwrap();
+        let own = with_process_local_slot(h, |local, slot| {
+            Ok(local.origin == crate::origin::Origin::Program && slot.program_file.get() == 1)
+        })
+        .unwrap();
+        close_handle(h).unwrap();
+        unsafe { libc::_exit(if trusted && own { 0 } else { 1 }) };
     }
 
     // SLOT-29
@@ -13062,24 +12841,17 @@ const CHANNEL_YIELDS: u32 = 64;
 
 /// The slot a handle names, if it is still that channel.
 fn channel_slot(handle: i64) -> Result<Option<(&'static RegistrySlot, u64)>, MorlocError> {
-    use std::sync::atomic::Ordering;
     let (gen_claim, slot_idx) = unpack_handle(handle);
     let slot = slot_ref(slot_idx).ok_or_else(|| MorlocError::Other(format!(
         "stream handle {:#x}: slot index {} out of range", handle, slot_idx,
     )))?;
-    let gen_now = slot.generation.load(Ordering::Acquire) & GENERATION_MASK;
-    if gen_now != gen_claim || slot.state.load(Ordering::Acquire) != SLOT_STATE_OPEN_SHARED {
+    if !is_open_at(slot, gen_claim) {
         return Ok(None);
     }
     if slot.kind.get() != MLC_KIND_CHANNEL {
         return Ok(None);
     }
     Ok(Some((slot, gen_claim)))
-}
-
-fn slot_generation_is(slot: &RegistrySlot, gen_claim: u64) -> bool {
-    use std::sync::atomic::Ordering;
-    slot.generation.load(Ordering::Acquire) & GENERATION_MASK == gen_claim
 }
 
 /// Open a channel carrying values of the list schema `schema_str` (`[a]`).
@@ -13092,30 +12864,21 @@ pub fn shared_open_channel(schema_str: &str) -> Result<i64, MorlocError> {
     reject_non_list_stream_schema(&parsed_schema, "channel open", "<channel>")?;
 
     let (slot_idx, _, guard) = allocate_slot_cas()?;
-    let publish = (|| -> Result<u64, MorlocError> {
-        let mut pending = Unpublished::default();
+    let (new_gen, ()) = publish_new(&guard, |pending| {
         let schema_rel = pending.hold(shm_copy_bytes(schema_str.as_bytes())?);
         let buf_bytes = read_write_buffer_bytes_env();
         let buf_abs = crate::shm::shmalloc(first_write_buffer(buf_bytes))?;
         let buf_rel = pending.hold(crate::shm::abs2rel(buf_abs)?);
         let block_abs = channel::new_block()?;
         let block_rel = pending.hold(crate::shm::abs2rel(block_abs)?);
-        let new_gen = publish_slot(&guard, &SlotInit {
+        Ok((SlotInit {
             kind: MLC_KIND_CHANNEL,
             schema: (pending.own(schema_rel), schema_str.len() as u32),
             entries: (pending.own(block_rel), 0),
             buffer: (pending.own(buf_rel), buf_bytes as u64),
             ..Default::default()
-        });
-        Ok(new_gen)
-    })();
-    let new_gen = match publish {
-        Ok(g) => g,
-        Err(e) => {
-            release_slot_locked(&guard);
-            return Err(e);
-        }
-    };
+        }, ()))
+    })?;
     drop(guard);
     let handle = pack_handle(new_gen, slot_idx);
     install_process_local_slot(handle, channel_local(new_gen, &parsed_schema));
@@ -13124,21 +12887,7 @@ pub fn shared_open_channel(schema_str: &str) -> Result<i64, MorlocError> {
 
 /// A channel's process-local state: its schemas; no file.
 fn channel_local(generation: u64, value_schema: &Schema) -> ProcessLocalSlot {
-    ProcessLocalSlot {
-        cached_generation: generation,
-        mmap_ptr: std::ptr::null_mut(),
-        mmap_size: 0,
-        pages_dropped: 0,
-        map_file: None,
-        cache: crate::fork_policy::ForkLocal::new(Box::new(StreamCache::new(0))),
-        value_schema: value_schema.clone(),
-        elem_schema: value_schema.parameters[0].clone(),
-        subpacket_entries_local: Vec::new(),
-        subpacket_elem_cum: None,
-        is_data_packet: false,
-        fork_epoch: fork_epoch(),
-        origin: crate::origin::Origin::Outside,
-    }
+    ProcessLocalSlot::new(generation, value_schema.clone(), value_schema.parameters[0].clone(), 0)
 }
 
 /// Before a `@write` to a channel: wait, outside the slot lock, until the

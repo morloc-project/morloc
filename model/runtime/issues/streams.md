@@ -271,17 +271,13 @@ here touch locks and ownership: model first.
   still set) leaves `[1,2` on stdout and the run exits 0, where the packet
   run fails. Test `a_stdout_stream_still_open_at_the_end_is_failed` uses
   packet output only.
-- **A written stream whose queue cannot be read is left hosted with no
-  writer.** [read 2026-11-28] Against SLOT-10. `start_custody`
-  (morloc-runtime/src/stream.rs ~3197) calls `slot_queue(slot)?` after
-  `publish_slot` and `take_custody`, outside the rollback that releases the
-  slot and closes the fd. On `Err` the slot stays OPEN and hosted, the fd
-  stays locked, and a later close (`close_stream` ~1714) waits on
-  `wait_done` for a writer that never started. Reached only if `queue_at`
-  fails on the queue `ready_slot_queue` just set (custody.rs:602-608).
+- **SLOT-10 has no check that a failed open of a written stream leaves the
+  slot free.** [read 2026-11-29] `start_custody` (stream.rs) takes the
+  queue inside the `publish_new` rollback; no test reaches a failed lookup,
+  since no hook makes `queue_at` (custody.rs) fail on a queue just set.
 - **A stale handle's close is judged before its generation.** [read
   2026-11-28] Against SLOT-1. `shared_close_handle_with_status`
-  (stream.rs ~3300-3312) tests the stdio opener (STRM-8) and, inside a
+  (stream.rs) tests the stdio opener (STRM-8) and, inside a
   transaction, defers the close with `Ok(())` (SLOT-36) before it compares
   generations. A stale handle whose slot now holds another process's
   @stdout gets the stdio-owner error; a stale or garbage handle closed in
@@ -298,7 +294,14 @@ here touch locks and ownership: model first.
 - **An in-place rewrite misses readers still opening the file.**
   [speculative 2026-11-28] Gap in streams.md: no item governs rewriting a
   file that readers map. stream.rs `file_is_being_read` sees only
-  published IFile/IStream slots, but `open_ifile` and
-  `open_istream` mmap the file before they publish. The in-place fallback of `replace_with_fresh_file` (taken on EBUSY, EXDEV, EACCES, EPERM, EROFS) can truncate a file mapped
+  published IFile/IStream slots, but `open_read_file` (every IFile,
+  IStream and recovered open) mmaps the file before it publishes. The in-place fallback of `replace_with_fresh_file` (taken on EBUSY, EXDEV, EACCES, EPERM, EROFS) can truncate a file mapped
   in that window, and the reader may SIGBUS. Readers in other programs are
   never seen.
+- **The SLOT-8 source rule sees only two of the generation readers.**
+  [read 2026-11-29] source_rules.rs `generation_rereads` counts
+  `generation . load` and `current_gen (` in the stream module only; a
+  fenceless reread through `slot_generation_is`, `is_open_at` or
+  `slot_handle`, across two functions, or in custody.rs or intrinsics.rs,
+  passes. Counting those helpers flags single checks made under the slot
+  lock, so the rule needs to know which calls are locked.

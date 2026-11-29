@@ -1291,20 +1291,25 @@ fn deviating_rows_only_decrease() {
     assert!(env_reads <= MAX_ENV_READS, "{env_reads} environment reads outside tests; the limit is {MAX_ENV_READS}");
 }
 
-/// The functions in `text` that load a slot's generation more than once.
+/// The functions in `text` that load a slot's generation more than once,
+/// directly or through `current_gen`.
 fn generation_rereads(text: &str) -> Vec<String> {
+    fn loads(body: &str) -> usize {
+        ["generation . load", "current_gen ("]
+            .iter()
+            .map(|p| body.matches(p).count())
+            .sum()
+    }
     struct Loads(Vec<String>);
     impl<'ast> Visit<'ast> for Loads {
         fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
-            let body = f.block.to_token_stream().to_string();
-            if body.matches("generation . load").count() > 1 {
+            if loads(&f.block.to_token_stream().to_string()) > 1 {
                 self.0.push(f.sig.ident.to_string());
             }
             syn::visit::visit_item_fn(self, f);
         }
         fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
-            let body = f.block.to_token_stream().to_string();
-            if body.matches("generation . load").count() > 1 {
+            if loads(&f.block.to_token_stream().to_string()) > 1 {
                 self.0.push(f.sig.ident.to_string());
             }
             syn::visit::visit_impl_item_fn(self, f);
@@ -1327,6 +1332,9 @@ fn a_rule_over_a_module_reads_its_submodules() {
     let nested: Vec<&Call> = scan.calls.iter().filter(|c| c.site.starts_with("morloc-nexus/file/tests.rs::")).collect();
     assert!(!nested.is_empty() && nested.iter().all(|c| c.test_only), "file/tests.rs is a test-only module");
     let text = "impl S { fn f(&self) { self.generation.load(A); g(self.generation.load(B)); } }\nfn h(s: &S) { s.generation.load(A); }";
+    assert_eq!(generation_rereads(text), ["f"]);
+    let text = "fn f(s: &S) { let g = current_gen(s); copy(s); if current_gen(s) != g {} }\n\
+                fn k(s: &S) { let g = current_gen(s); copy(s); if generation_after_read(s) != g {} }";
     assert_eq!(generation_rereads(text), ["f"]);
 }
 

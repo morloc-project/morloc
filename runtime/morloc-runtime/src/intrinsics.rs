@@ -2044,9 +2044,7 @@ pub(crate) unsafe fn mlc_read_stream_field(
                     return -1;
                 }
             };
-            use std::sync::atomic::Ordering;
-            let gen_now = slot.generation.load(Ordering::Acquire)
-                & crate::stream::GENERATION_MASK;
+            let gen_now = crate::stream::current_gen(slot);
             if gen_now != gen_claim {
                 set_errmsg(errmsg, &MorlocError::Other(format!(
                     "mlc_read_stream_field: handle-form generation mismatch \

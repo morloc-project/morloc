@@ -744,7 +744,7 @@ impl Writer {
                 self.q.stop();
                 return;
             }
-            if !crate::stream::slot_generation_is_pub(self.slot, self.gen) {
+            if !crate::stream::slot_generation_is(self.slot, self.gen) {
                 self.commit_all();
                 self.close(STATUS_DISCARD);
                 self.q.stop();
@@ -829,7 +829,7 @@ impl Writer {
     // SLOT-13, SLOT-19
     fn await_release(&self, stop: &AtomicU32) {
         loop {
-            if !crate::stream::slot_generation_is_pub(self.slot, self.gen) {
+            if !crate::stream::slot_generation_is(self.slot, self.gen) {
                 return;
             }
             // SLOT-19: the stop is read before the closer, so a closer gone before the stop is seen.
