@@ -1916,3 +1916,19 @@ fn every_environment_variable_named_in_code_is_declared() {
     problems.dedup();
     assert!(problems.is_empty(), "ENV-2:\n{}", problems.join("\n"));
 }
+
+#[test]
+fn every_compiler_and_runtime_source_is_ascii() {
+    let root = repo_root();
+    let exts = ["hs", "rs", "c", "h", "cpp", "hpp", "py", "R", "r", "yaml"];
+    let offenders: Vec<String> = ["library", "executable", "runtime", "binders"]
+        .iter()
+        .flat_map(|d| walk(&root.join(d), &exts, &["/target/", "nanoarrow", "/.claude/"]))
+        .filter_map(|p| {
+            let bytes = std::fs::read(&p).unwrap();
+            let line = bytes.split(|b| *b == b'\n').position(|l| !l.is_ascii())?;
+            Some(format!("{}:{}", p.strip_prefix(&root).unwrap().display(), line + 1))
+        })
+        .collect();
+    assert!(offenders.is_empty(), "non-ASCII source lines:\n{}", offenders.join("\n"));
+}
