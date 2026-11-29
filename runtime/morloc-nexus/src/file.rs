@@ -42,23 +42,7 @@ use crate::cli::FileArgs;
 use crate::loader;
 use crate::process::take_c_errmsg;
 
-extern "C" {
-    /// Dry-run CSV inference. Validates the bytes parse as a CSV
-    /// (header + at least one record) under `delimiter`. On success
-    /// writes a libc-allocated, null-terminated JSON string to
-    /// `out_info` of the form
-    /// `{"columns":[{"name":"a","type":"int"}, ...]}`. The caller
-    /// frees it with `libc::free`. On failure, `errmsg` carries the
-    /// arrow-csv inference error verbatim. Defined in
-    /// `morloc-runtime/src/arrow_ipc_reader.rs::morloc_csv_infer`.
-    fn morloc_csv_infer(
-        data: *const u8,
-        data_len: usize,
-        delimiter: u8,
-        out_info: *mut *mut c_char,
-        errmsg: *mut *mut c_char,
-    ) -> bool;
-}
+use crate::sys::morloc_csv_infer;
 
 /// Per-arg / DATA-packet metadata extracted from a 32-byte header
 /// plus the optional schema field from its metadata block.

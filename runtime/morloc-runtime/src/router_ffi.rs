@@ -815,29 +815,6 @@ unsafe fn connect_to_daemon(prog: *mut RouterProgram, blocking: bool) -> Result<
     Ok(sock)
 }
 
-/// The daemon request on the wire. The args are forwarded as the text
-/// they arrived in, so a value of any depth and an integer of any width
-/// reach the far daemon exactly as the client sent them.
-#[derive(serde::Serialize)]
-struct ForwardRequest<'a> {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    id: Option<String>,
-    method: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    command: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    args: Option<&'a serde_json::value::RawValue>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    expr: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    name: Option<String>,
-    media: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    render: Option<String>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    render_default: bool,
-}
-
 /// Serialize a DaemonRequest to JSON; args that are not JSON are an error,
 /// never a request without args.
 unsafe fn serialize_request_to_json(request: *mut DaemonRequest) -> Result<String, String> {
@@ -850,31 +827,24 @@ unsafe fn serialize_request_to_json(request: *mut DaemonRequest) -> Result<Strin
                 .map_err(|e| format!("the request's args are not JSON: {}", e))?,
         ),
     };
-    let req = ForwardRequest {
-        id: owned((*request).id),
-        method: match (*request).method {
-            DaemonMethod::Call => "call",
-            DaemonMethod::Discover => "discover",
-            DaemonMethod::Health => "health",
-            DaemonMethod::Eval => "eval",
-            DaemonMethod::Typecheck => "typecheck",
-            DaemonMethod::Bind => "bind",
-            DaemonMethod::Bindings => "bindings",
-            DaemonMethod::Unbind => "unbind",
-        },
-        command: owned((*request).command),
+    let render = owned((*request).render)
+        .map(|r| serde_json::value::to_raw_value(&r))
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    let req = morloc_runtime_types::daemon_wire::Request {
+        id: owned((*request).id).map(Into::into),
+        method: Some((*request).method.name().into()),
+        command: owned((*request).command).map(Into::into),
         args,
-        expr: owned((*request).expr),
-        name: owned((*request).name),
+        expr: owned((*request).expr).map(Into::into),
+        name: owned((*request).name).map(Into::into),
         // A forward is always a serving front-end call: request the
         // raw-media form so an `@mime` return arrives as bytes+mime.
-        // Direct length-prefixed clients (which don't go through
-        // router_forward) omit this and keep JSON `result`.
-        media: true,
-        render: owned((*request).render),
-        render_default: (*request).render_default,
+        media: Some(true),
+        render: render.as_deref(),
+        render_default: (*request).render_default.then_some(true),
     };
-    serde_json::to_string(&req).map_err(|e| e.to_string())
+    Ok(req.to_json())
 }
 
 // -- router_build_discovery ---------------------------------------------------

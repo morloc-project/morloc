@@ -25,7 +25,6 @@
 
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 
 use crate::error::MorlocError;
@@ -84,7 +83,7 @@ impl CompanionSegment {
                 suffix,
             )));
         }
-        let name_str = format!("{}.{}", basename, suffix);
+        let name_str = morloc_runtime_types::shm_names::companion_name(&basename, suffix);
         let (base, actual_size) = match shm::create_segment(&name_str, size)? {
             Some(seg) => (seg.ptr, seg.len),
             None => attach(&name_str, attach_min)?,
@@ -217,15 +216,13 @@ impl Drop for CompanionSegment {
 pub fn remove_names(name: &CStr) {
     shm::unlink_segment(name);
     if let Some(dir) = shm::get_fallback_dir() {
-        let mut path = PathBuf::from(dir);
-        path.push(name.to_string_lossy().trim_start_matches('/'));
-        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(morloc_runtime_types::shm_names::fallback_file(&dir, &name.to_string_lossy()));
     }
 }
 
 // ── Crash-sweep name registry ────────────────────────────────────────────────
 
-pub const MAX_COMPANIONS: usize = 16;
+use morloc_runtime_types::shm_names::MAX_COMPANIONS;
 
 /// Array of leaked `CString` pointers naming every companion opened
 /// with `SweepOnCrash`. The nexus's SIGTERM handler reads this array

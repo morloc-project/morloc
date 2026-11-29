@@ -9,6 +9,7 @@ use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::cschema::CSchema;
+use morloc_manifest::{Check, FormAtom, SourceAtom};
 use crate::error::{clear_errmsg, set_errmsg, take_reason, MorlocError};
 use crate::packet;
 use morloc_runtime_types::width;
@@ -1100,95 +1101,10 @@ fn format_field_as_json(field: &str, st: crate::schema::SerialType) -> String {
     }
 }
 
-/// Apply a per-element check against a raw line. Currently only the
-/// `path:<perm>` check is supported; the line is interpreted as a
-/// filesystem path.
-///
-/// Path modes follow the Python `open()` convention adapted to a
-/// pre-open filesystem predicate:
-///
-///   r  = exists and readable
-///   w  = (exists and writable) OR (does not exist and parent writable)
-///   x  = does not exist, parent writable  (exclusive create)
-///   rw = exists, readable, writable
-unsafe fn apply_list_check(line: &str, check: &ListElemCheck) -> Result<(), String> {
+/// Apply a per-element check against a raw line, read as a path.
+fn apply_list_check(line: &str, check: &Check) -> Result<(), String> {
     match check {
-        ListElemCheck::Path(perm) => match perm.as_str() {
-            "r"  => list_check_r(line),
-            "w"  => list_check_w(line),
-            "x"  => list_check_x(line),
-            "rw" => list_check_r(line).and_then(|_| list_check_w_existing(line)),
-            other => Err(format!(
-                "path check: unknown mode '{}'; expected one of: r, w, x, rw",
-                other
-            )),
-        },
-    }
-}
-
-unsafe fn list_c_path(line: &str) -> Result<std::ffi::CString, String> {
-    std::ffi::CString::new(line)
-        .map_err(|_| "path check: line contains NUL byte".to_string())
-}
-
-unsafe fn list_check_r(line: &str) -> Result<(), String> {
-    let cp = list_c_path(line)?;
-    if libc::access(cp.as_ptr(), libc::R_OK) == 0 {
-        Ok(())
-    } else {
-        Err(format!("path check :r: '{}' is not readable", line))
-    }
-}
-
-unsafe fn list_check_w_existing(line: &str) -> Result<(), String> {
-    let cp = list_c_path(line)?;
-    if libc::access(cp.as_ptr(), libc::W_OK) == 0 {
-        Ok(())
-    } else {
-        Err(format!("path check :rw: '{}' is not writable", line))
-    }
-}
-
-unsafe fn list_check_w(line: &str) -> Result<(), String> {
-    let cp = list_c_path(line)?;
-    if libc::access(cp.as_ptr(), libc::W_OK) == 0 {
-        return Ok(());
-    }
-    let err = std::io::Error::last_os_error();
-    if err.raw_os_error() != Some(libc::ENOENT) {
-        return Err(format!(
-            "path check :w: '{}' is not writable ({})",
-            line, err
-        ));
-    }
-    list_check_parent_writable(line, "w")
-}
-
-unsafe fn list_check_x(line: &str) -> Result<(), String> {
-    if std::path::Path::new(line).exists() {
-        return Err(format!(
-            "path check :x: '{}' already exists",
-            line
-        ));
-    }
-    list_check_parent_writable(line, "x")
-}
-
-unsafe fn list_check_parent_writable(line: &str, mode: &str) -> Result<(), String> {
-    let parent = std::path::Path::new(line).parent();
-    let parent_dir = match parent {
-        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
-        _ => std::path::PathBuf::from("."),
-    };
-    let parent_c = std::ffi::CString::new(parent_dir.to_string_lossy().as_ref())
-        .map_err(|_| "path check: parent directory path contains NUL byte".to_string())?;
-    if libc::access(parent_c.as_ptr(), libc::W_OK) == 0 {
-        Ok(())
-    } else {
-        Err(format!(
-            "path check :{}: parent of '{}' is not writable",
-            mode, line
-        ))
+        Check::Path(perm) => morloc_runtime_types::path_check::check_path(line, perm),
     }
 }
 
@@ -1518,7 +1434,7 @@ unsafe fn try_list_with_config(
     let tabular_row_eligible =
         matches!(elem_serial, SerialType::Tuple | SerialType::Map);
     let rows_allowed =
-        tabular_row_eligible && list_cfg.source == ListElemSource::Inline;
+        tabular_row_eligible && list_cfg.source == SourceAtom::Inline;
 
     let slice = if data.is_null() {
         &[][..]
@@ -1578,7 +1494,7 @@ unsafe fn try_list_with_config(
         && !rs.parameters[0].parameters.is_empty()
         && rs.parameters[0].parameters[0].serial_type == SerialType::Uint8;
 
-    let parts: Vec<(usize, String)> = if list_cfg.source == ListElemSource::Inline {
+    let parts: Vec<(usize, String)> = if list_cfg.source == SourceAtom::Inline {
         match inline_list_parts(&lines, text, &rs.parameters[0], is_au1_element, rows_allowed) {
             Ok(p) => p,
             Err((line, e)) => {
@@ -1610,19 +1526,19 @@ unsafe fn try_list_with_config(
             let mut line_err: *mut c_char = ptr::null_mut();
             let voidstar = match list_cfg.form {
                 ListElemForm::Auto => match list_cfg.source {
-                    ListElemSource::File => parse_cli_data_argument_classified(
+                    SourceAtom::File => parse_cli_data_argument_classified(
                         ptr::null_mut(),
                         Classified { kind: ArgSource::File, effective: line_c.as_ptr() },
                         elem_c_schema,
                         &mut line_err,
                     ),
-                    ListElemSource::Auto => parse_cli_data_argument_singular(
+                    SourceAtom::Auto => parse_cli_data_argument_singular(
                         ptr::null_mut(),
                         line_c.as_ptr() as *mut c_char,
                         elem_c_schema,
                         &mut line_err,
                     ),
-                    ListElemSource::Inline => unreachable!(),
+                    SourceAtom::Inline => unreachable!(),
                 },
                 ListElemForm::Bytes | ListElemForm::BytesOnly | ListElemForm::Packet => {
                     let (buf, sz) = match read_path_into_libc(line_c.as_ptr()) {
@@ -1714,7 +1630,7 @@ unsafe fn try_list_with_config(
     if err.is_null() {
         return result as *mut c_void;
     }
-    if list_cfg.source != ListElemSource::Inline {
+    if list_cfg.source != SourceAtom::Inline {
         *errmsg = err;
         return ptr::null_mut();
     }
@@ -2949,7 +2865,7 @@ unsafe fn parse_cli_data_argument_unrolled(
                 };
                 let voidstar = dispatch_shape_core(
                     field_val, elem_cs,
-                    fshape.source_code, fshape.form_code, &list_cfg,
+                    fshape.source, fshape.form, &list_cfg,
                     &mut err,
                 );
                 if voidstar.is_null() {
@@ -3292,26 +3208,6 @@ unsafe fn packet_of(
     }
 }
 
-/// Per-element source vocabulary for `@form list`. Plumbed through
-/// the shaped FFI as a JSON string so the runtime can switch on
-/// `@list.source` without growing the FFI signature.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ListElemSource {
-    Inline,
-    Auto,
-    File,
-}
-
-/// Per-element value-invariant check. The JSON shape mirrors the
-/// outer `Check` enum: `{"kind": "path", "value": "r"}`.
-#[derive(Debug, Clone, serde::Deserialize)]
-#[serde(tag = "kind", content = "value")]
-#[serde(rename_all = "lowercase")]
-pub enum ListElemCheck {
-    Path(String),
-}
-
 /// Per-element form. Mirrors the outer FormAtom; `Auto` is the
 /// runtime sentinel for the classifier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
@@ -3327,15 +3223,15 @@ pub enum ListElemForm {
 /// dispatch layer.
 #[derive(Debug, Clone)]
 pub struct ListConfig {
-    pub source: ListElemSource,
+    pub source: SourceAtom,
     pub form: ListElemForm,
-    pub checks: Vec<ListElemCheck>,
+    pub checks: Vec<Check>,
 }
 
 impl Default for ListConfig {
     fn default() -> Self {
         ListConfig {
-            source: ListElemSource::Inline,
+            source: SourceAtom::Inline,
             form: ListElemForm::Auto,
             checks: Vec::new(),
         }
@@ -3358,13 +3254,13 @@ unsafe fn parse_list_config(json_ptr: *const c_char) -> Result<ListConfig, Morlo
     #[derive(serde::Deserialize)]
     struct Raw {
         #[serde(default = "default_source")]
-        source: ListElemSource,
+        source: SourceAtom,
         #[serde(default = "default_form")]
         form: ListElemForm,
         #[serde(default)]
-        checks: Vec<ListElemCheck>,
+        checks: Vec<Check>,
     }
-    fn default_source() -> ListElemSource { ListElemSource::Inline }
+    fn default_source() -> SourceAtom { SourceAtom::Inline }
     fn default_form() -> ListElemForm { ListElemForm::Auto }
     let raw: Raw = serde_json::from_str(s)
         .map_err(|e| MorlocError::Other(format!("list config: invalid JSON ({})", e)))?;
@@ -3374,21 +3270,20 @@ unsafe fn parse_list_config(json_ptr: *const c_char) -> Result<ListConfig, Morlo
 /// Shape-driven decode: argv -> voidstar. Caller supplies a non-group
 /// `arg_value` and wraps the returned voidstar into a packet if needed.
 /// Stream fast paths are applied by the top-level shaped entry point,
-/// not here. See [`parse_cli_data_argument_shaped`] for the source /
-/// form code vocabulary.
+/// not here.
 unsafe fn dispatch_shape_core(
     arg_value: *mut c_char,
     schema: *const CSchema,
-    source_code: u8,
-    form_code: u8,
+    source: SourceAtom,
+    form: FormAtom,
     list_cfg: &ListConfig,
     errmsg: *mut *mut c_char,
 ) -> *mut c_void {
-    if form_code == 0 {
-        let classified = match source_code {
-            1 => Classified { kind: ArgSource::Inline, effective: arg_value },
-            2 => Classified { kind: ArgSource::File, effective: arg_value },
-            _ => match classify_arg_source(arg_value) {
+    if form == FormAtom::Auto {
+        let classified = match source {
+            SourceAtom::Inline => Classified { kind: ArgSource::Inline, effective: arg_value },
+            SourceAtom::File => Classified { kind: ArgSource::File, effective: arg_value },
+            SourceAtom::Auto => match classify_arg_source(arg_value) {
                 Ok(c) => c,
                 Err(e) => { set_errmsg(errmsg, &e); return ptr::null_mut(); }
             },
@@ -3401,7 +3296,7 @@ unsafe fn dispatch_shape_core(
 
     // Non-Auto forms: resolve bytes per the source code, then
     // dispatch through the appropriate decoder.
-    let (data, data_size, source_kind) = if source_code == 1 {
+    let (data, data_size, source_kind) = if source == SourceAtom::Inline {
         if arg_value.is_null() {
             set_errmsg(errmsg, &MorlocError::Other("inline source: null argv".into()));
             return ptr::null_mut();
@@ -3416,7 +3311,7 @@ unsafe fn dispatch_shape_core(
             std::ptr::copy_nonoverlapping(arg_value as *const u8, buf, n);
         }
         (buf, n, ArgSource::Inline)
-    } else if source_code == 2 {
+    } else if source == SourceAtom::File {
         match read_path_into_libc(arg_value) {
             Ok((buf, sz)) => (buf, sz, ArgSource::File),
             Err(reason) => {
@@ -3432,7 +3327,7 @@ unsafe fn dispatch_shape_core(
         }
     };
 
-    if form_code == 5 && source_kind == ArgSource::Inline {
+    if form == FormAtom::Table && source_kind == ArgSource::Inline {
         if !data.is_null() {
             libc::free(data as *mut c_void);
         }
@@ -3442,7 +3337,7 @@ unsafe fn dispatch_shape_core(
 
     // `@form list` with an inline argv reads it as a JSON array; any other
     // inline token cannot be a list.
-    if form_code == 3 && source_kind == ArgSource::Inline {
+    if form == FormAtom::List && source_kind == ArgSource::Inline {
         let first_byte = if data.is_null() || data_size == 0 {
             0
         } else {
@@ -3509,22 +3404,13 @@ unsafe fn dispatch_shape_core(
     }
 
     let mut atom_err: *mut c_char = ptr::null_mut();
-    let voidstar = match form_code {
-        1 => try_packet_strict(data, data_size, schema, &mut atom_err),
-        2 => try_bytes_hybrid(data, data_size, schema, &mut atom_err),
-        3 => try_list_with_config(data, data_size, schema, list_cfg, &mut atom_err),
-        4 => try_bytes_only(data, data_size, schema, &mut atom_err),
-        5 => try_table_rows(data, data_size, schema, &mut atom_err),
-        other => {
-            if !data.is_null() {
-                libc::free(data as *mut c_void);
-            }
-            set_errmsg(
-                errmsg,
-                &MorlocError::Other(format!("unknown form code: {}", other)),
-            );
-            return ptr::null_mut();
-        }
+    let voidstar = match form {
+        FormAtom::Packet => try_packet_strict(data, data_size, schema, &mut atom_err),
+        FormAtom::Bytes => try_bytes_hybrid(data, data_size, schema, &mut atom_err),
+        FormAtom::List => try_list_with_config(data, data_size, schema, list_cfg, &mut atom_err),
+        FormAtom::BytesOnly => try_bytes_only(data, data_size, schema, &mut atom_err),
+        FormAtom::Table => try_table_rows(data, data_size, schema, &mut atom_err),
+        FormAtom::Auto => unreachable!("an Auto form returned above"),
     };
 
     if voidstar.is_null() {
@@ -3543,39 +3429,31 @@ unsafe fn dispatch_shape_core(
 /// C-string with the same JSON shape [`parse_list_config`] accepts.
 #[derive(Debug, Clone, Copy)]
 struct FieldShape {
-    source_code: u8,
-    form_code: u8,
+    source: SourceAtom,
+    form: FormAtom,
     list_config_json: *const c_char,
 }
 
 impl FieldShape {
     fn is_non_default(&self) -> bool {
-        self.source_code != 0
-            || self.form_code != 0
+        self.source != SourceAtom::Auto
+            || self.form != FormAtom::Auto
             || !self.list_config_json.is_null()
     }
 }
 
-/// Shape-aware CLI argument dispatch.
-///
-/// `source_code` selects how the argv string is resolved to bytes:
-///   - 0 (Auto): run the runtime classifier (stdin marker / JSON-shape
-///     sniff / file-exists)
-///   - 1 (Inline): the argv string IS the bytes
-///   - 2 (File): the argv string is a path; open it directly
-///
-/// `form_code` selects how the resolved bytes are interpreted:
-///   - 0 (Auto): structured-format classifier (JSON / packet
-///     / Arrow / Parquet)
-///   - 1 (Packet): strict packet only
-///   - 2 (Bytes): sniff packet magic, fall back to packed raw bytes
-///   - 3 (List): UTF-8 split on newlines; per-element pipeline
-///   - 4 (BytesOnly): packed raw bytes, never sniff
-///   - 5 (Table): a headed table (CLI-13); a `Table` is passed on by
-///     name after its header is checked, a list of records is read here
-///
-/// `list_config_json` carries the per-element overrides when
-/// `form_code == 3`; null / empty means defaults.
+/// The atoms of the shape codes that cross the C ABI.
+fn shape_atoms(source_code: u8, form_code: u8) -> Result<(SourceAtom, FormAtom), MorlocError> {
+    match (SourceAtom::from_code(source_code), FormAtom::from_code(form_code)) {
+        (Some(s), Some(f)) => Ok((s, f)),
+        (None, _) => Err(MorlocError::Other(format!("unknown source code: {}", source_code))),
+        (_, None) => Err(MorlocError::Other(format!("unknown form code: {}", form_code))),
+    }
+}
+
+/// Shape-aware CLI argument dispatch. `source_code` and `form_code` are a
+/// `SourceAtom` and a `FormAtom` as `u8`; `list_config_json` carries the
+/// per-element overrides of `FormAtom::List`, null or empty for defaults.
 pub(crate) unsafe fn parse_cli_data_argument_shaped(
     _dest: *mut u8,
     arg: *const ArgumentT,
@@ -3602,6 +3480,13 @@ pub(crate) unsafe fn parse_cli_data_argument_shaped(
             return ptr::null_mut();
         }
     };
+    let (source, form) = match shape_atoms(source_code, form_code) {
+        Ok(atoms) => atoms,
+        Err(e) => {
+            set_errmsg(errmsg, &e);
+            return ptr::null_mut();
+        }
+    };
 
     // Group / record args do not flow through the shape pipeline.
     if !(*arg).fields.is_null() {
@@ -3609,11 +3494,11 @@ pub(crate) unsafe fn parse_cli_data_argument_shaped(
     }
 
     // Stream-packet fast path (top-level only; the shape core skips it).
-    if form_code == 0 {
-        let classified_for_fast_path = match source_code {
-            2 => Some(Classified { kind: ArgSource::File, effective: (*arg).value }),
-            1 => None,
-            _ => classify_arg_source((*arg).value).ok(),
+    if form == FormAtom::Auto {
+        let classified_for_fast_path = match source {
+            SourceAtom::File => Some(Classified { kind: ArgSource::File, effective: (*arg).value }),
+            SourceAtom::Inline => None,
+            SourceAtom::Auto => classify_arg_source((*arg).value).ok(),
         };
         if let Some(c) = classified_for_fast_path {
             if c.kind == ArgSource::File {
@@ -3628,14 +3513,14 @@ pub(crate) unsafe fn parse_cli_data_argument_shaped(
                 Err(e) => { set_errmsg(errmsg, &e); return ptr::null_mut(); }
             }
         }
-    } else if form_code == 1 && source_code == 2 {
+    } else if form == FormAtom::Packet && source == SourceAtom::File {
         stream_fast_path_or_fallthrough!((*arg).value, schema, errmsg);
-    } else if form_code == 5
+    } else if form == FormAtom::Table
         && !schema.is_null()
         && crate::arrow_ffi::is_arrow_table_schema(&CSchema::to_rust(schema))
     {
-        let c = match source_code {
-            2 => Classified { kind: ArgSource::File, effective: (*arg).value },
+        let c = match source {
+            SourceAtom::File => Classified { kind: ArgSource::File, effective: (*arg).value },
             _ => match classify_arg_source((*arg).value) {
                 Ok(c) => c,
                 Err(e) => { set_errmsg(errmsg, &e); return ptr::null_mut(); }
@@ -3648,7 +3533,7 @@ pub(crate) unsafe fn parse_cli_data_argument_shaped(
         match try_table_file_packet(&c, schema, true) {
             Ok(TableArg::ByName(pkt)) => return pkt,
             Ok(TableArg::Reclassified(c)) => {
-                let voidstar = dispatch_shape_core(c.effective as *mut c_char, schema, 2, 0, &list_cfg, errmsg);
+                let voidstar = dispatch_shape_core(c.effective as *mut c_char, schema, SourceAtom::File, FormAtom::Auto, &list_cfg, errmsg);
                 if voidstar.is_null() {
                     return ptr::null_mut();
                 }
@@ -3660,7 +3545,7 @@ pub(crate) unsafe fn parse_cli_data_argument_shaped(
     }
 
     let voidstar = dispatch_shape_core(
-        (*arg).value, schema, source_code, form_code, &list_cfg, errmsg,
+        (*arg).value, schema, source, form, &list_cfg, errmsg,
     );
     if voidstar.is_null() {
         return ptr::null_mut();
@@ -3750,9 +3635,20 @@ pub(crate) unsafe fn parse_cli_data_argument_group_shaped(
 
     let mut shapes: Vec<FieldShape> = Vec::with_capacity(n_fields);
     for i in 0..n_fields {
+        let codes = (
+            if source_codes.is_null() { 0 } else { *source_codes.add(i) },
+            if form_codes.is_null() { 0 } else { *form_codes.add(i) },
+        );
+        let (source, form) = match shape_atoms(codes.0, codes.1) {
+            Ok(atoms) => atoms,
+            Err(e) => {
+                set_errmsg(errmsg, &e);
+                return ptr::null_mut();
+            }
+        };
         shapes.push(FieldShape {
-            source_code: if source_codes.is_null() { 0 } else { *source_codes.add(i) },
-            form_code: if form_codes.is_null() { 0 } else { *form_codes.add(i) },
+            source,
+            form,
             list_config_json: if list_config_jsons.is_null() {
                 ptr::null()
             } else {

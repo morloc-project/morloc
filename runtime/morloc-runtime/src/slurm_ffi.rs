@@ -7,13 +7,7 @@ use crate::error::{clear_errmsg, set_errmsg, take_reason, MorlocError};
 
 // ── C-compatible types ───────────────────────────────────────────────────────
 
-#[repr(C)]
-pub struct Resources {
-    pub memory: i32,  // in Gb
-    pub time: i32,    // walltime in seconds
-    pub cpus: i32,
-    pub gpus: i32,
-}
+pub use morloc_runtime_types::abi::Resources;
 
 // ── sbatch_resource_args ─────────────────────────────────────────────────────
 

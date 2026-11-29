@@ -15,16 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
-mod ffi {
-    use std::ffi::c_char;
-    extern "C" {
-        pub fn morloc_run_emit_line(text: *const c_char);
-        pub fn morloc_run_record_command(name: *const c_char);
-        pub fn morloc_run_record_error(msg: *const c_char);
-        pub fn morloc_run_id(buf: *mut c_char, len: usize) -> usize;
-        pub fn morloc_hostname(buf: *mut c_char, len: usize) -> usize;
-    }
-}
+use crate::sys as ffi;
 
 struct State {
     run_log: Option<RunLog>,

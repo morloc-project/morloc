@@ -77,18 +77,7 @@ pub fn payload_region_error(rel: RelPtr, extent: usize, len: usize) -> MorlocErr
     }
 }
 
-/// The C `morloc_space_t`: shared memory when `base` is null, else an inline
-/// payload of `len` bytes at `base`.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct MorlocSpace {
-    pub base: *const u8,
-    pub len: usize,
-}
-
-impl MorlocSpace {
-    pub const SHM: MorlocSpace = MorlocSpace { base: std::ptr::null(), len: 0 };
-}
+pub use morloc_runtime_types::abi::MorlocSpace;
 
 impl Space for MorlocSpace {
     #[inline]

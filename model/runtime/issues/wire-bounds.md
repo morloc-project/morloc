@@ -43,7 +43,7 @@ morloc-runtime-types/src/packet.rs, FFI = morloc-runtime/src/packet_ffi.rs.
 - [read 2026-11-04] The FILE-source readers take a packet pointer whose
   size comes from its own header (`read_file_payload`,
   `stream_file_payload`), so their bounds rest on the caller.
-- [read 2026-11-28] stream.rs `read_error_message` (~2733) allocates the
+- [read 2026-11-28] morloc-runtime-types stdio_proto.rs `Reply::read` allocates the
   `u32` length the nexus sends (up to 4 GiB) before reading the body; the
   nexus caps its own request fields at 1 MiB (stdio_server.rs:412).
 - [read 2026-11-28] cache.rs hash walk (~766-771) resolves `arr.data` with
@@ -60,3 +60,6 @@ morloc-runtime-types/src/packet.rs, FFI = morloc-runtime/src/packet_ffi.rs.
 - [read 2026-11-29] `stdio_proto::OpenStream::encode` writes a field longer
   than OPEN_STREAM_MAX_FIELD; `decode` refuses it by dropping the
   connection, so the pool sees a socket failure that does not name the limit.
+- [read 2026-11-29] stdio_proto.rs `Spawn::decode` allocates each packet's
+  claimed u64 length and loops over a u32 count before any bytes arrive; a
+  peer of the nexus stdio socket can abort the nexus.

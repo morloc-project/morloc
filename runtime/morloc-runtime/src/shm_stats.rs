@@ -37,7 +37,7 @@ pub(crate) fn init() -> Result<(), MorlocError> {
     }
     // INIT-2: opened without the lock; a fresh segment is zero-filled,
     // which is the counters' initial state.
-    let seg = CompanionSegment::open("stats", std::mem::size_of::<Counters>())?;
+    let seg = CompanionSegment::open(morloc_runtime_types::shm_names::STATS, std::mem::size_of::<Counters>())?;
     let mut seg = seg;
     let mut seg_slot = SEGMENT.lock();
     if seg_slot.is_some() {

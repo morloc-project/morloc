@@ -25,64 +25,12 @@ use crate::file::{classify_path, Classification, DataArg, DEFAULT_PROBE_BYTES};
 use crate::loader::load_with_parsed_schema;
 use crate::process::{self, redirect_stdout_in_place, take_c_errmsg};
 
-/// One runtime argument to `mlc_ifile_walk`. Must match the runtime's
-/// `IFileWalkArg` layout byte-for-byte.
-#[repr(C)]
-#[derive(Copy, Clone)]
-struct IFileWalkArg {
-    has: u8,
-    _pad: [u8; 7],
-    value: i64,
-}
+use morloc_runtime_types::abi::IFileWalkArg;
 
-extern "C" {
-    fn mlc_open(
-        path: *const c_char,
-        kind: u8,
-        errmsg: *mut *mut c_char,
-    ) -> i64;
-    fn mlc_ifile_walk(
-        handle: i64,
-        path: *const c_char,
-        args_ptr: *const IFileWalkArg,
-        n_args: u64,
-        errmsg: *mut *mut c_char,
-    ) -> *mut c_void;
-    fn mlc_close(
-        handle: i64,
-        errmsg: *mut *mut c_char,
-    ) -> i32;
-    fn mlc_save_voidstar(
-        data: *const c_void,
-        schema: *const CSchema,
-        level: i64,
-        path: *const c_char,
-        errmsg: *mut *mut c_char,
-    ) -> i32;
-    fn mlc_materialize_subpacket_from_bytes(
-        bytes: *const u8,
-        n: u64,
-        elem_schema: *const CSchema,
-        errmsg: *mut *mut c_char,
-    ) -> *mut c_void;
-    fn mlc_open_ostream(
-        schema_str: *const c_char,
-        path: *const c_char,
-        errmsg: *mut *mut c_char,
-    ) -> i64;
-    fn mlc_write(
-        level: i64,
-        handle: i64,
-        payload_voidstar: *const c_void,
-        errmsg: *mut *mut c_char,
-    ) -> i32;
-    fn print_voidstar_jsonl(
-        data: *const c_void,
-        schema: *const CSchema,
-        errmsg: *mut *mut c_char,
-    ) -> i32;
-    fn shfree(ptr: *mut c_void, errmsg: *mut *mut c_char) -> bool;
-}
+use crate::sys::{
+    mlc_close, mlc_ifile_walk, mlc_materialize_subpacket_from_bytes, mlc_open, mlc_open_ostream,
+    mlc_save_voidstar, mlc_write, print_voidstar_jsonl, shfree,
+};
 
 /// RAII guard for a caller-owned SHM voidstar. `Drop` calls `shfree`.
 /// Use for voidstars whose ownership is ours to clean up on
@@ -201,13 +149,7 @@ fn output_form_name(f: OutputForm) -> &'static str {
     }
 }
 
-extern "C" {
-    fn get_morloc_data_packet_value(
-        data: *const u8,
-        schema: *const CSchema,
-        errmsg: *mut *mut c_char,
-    ) -> *mut u8;
-}
+use crate::sys::get_morloc_data_packet_value;
 
 /// Global list of temp files created by `drain_stdin_to_temp`. Cleaned
 /// up in `cleanup_temp_files_atexit` which we register once via
@@ -1031,11 +973,7 @@ fn walk_ifile_to_loaded(
 /// Identity-slice walker args: three `has=0` placeholders for the
 /// `.[:]` pattern's (start, stop, step) slots.
 fn identity_slice_args() -> [IFileWalkArg; 3] {
-    [
-        IFileWalkArg { has: 0, _pad: [0u8; 7], value: 0 },
-        IFileWalkArg { has: 0, _pad: [0u8; 7], value: 0 },
-        IFileWalkArg { has: 0, _pad: [0u8; 7], value: 0 },
-    ]
+    [IFileWalkArg::ABSENT; 3]
 }
 
 fn load_input_as_voidstar(

@@ -143,7 +143,7 @@ pub fn shaped_dispatch_codes(shape: &ArgShape) -> Option<(u8, u8)> {
     if shape.is_default() || shape.is_inline_bytes() {
         return None;
     }
-    Some((source_atom_code(shape.source), form_atom_code(shape.form)))
+    Some((shape.source as u8, shape.form as u8))
 }
 
 /// The per-element shape of an ArgShape as the JSON the runtime's
@@ -173,27 +173,6 @@ pub fn build_list_config_json(shape: &ArgShape) -> Option<String> {
         form_str,
         checks_parts.join(",")
     ))
-}
-
-/// Wire-stable u8 code for a source atom; must match the runtime.
-pub fn source_atom_code(atom: SourceAtom) -> u8 {
-    match atom {
-        SourceAtom::Auto => 0,
-        SourceAtom::Inline => 1,
-        SourceAtom::File => 2,
-    }
-}
-
-/// Wire-stable u8 code for a form atom; must match the runtime.
-pub fn form_atom_code(atom: FormAtom) -> u8 {
-    match atom {
-        FormAtom::Auto => 0,
-        FormAtom::Packet => 1,
-        FormAtom::Bytes => 2,
-        FormAtom::List => 3,
-        FormAtom::BytesOnly => 4,
-        FormAtom::Table => 5,
-    }
 }
 
 pub fn source_atom_name(atom: SourceAtom) -> &'static str {
@@ -234,6 +213,26 @@ pub fn shape_argv(raw: String, shape: Option<&ArgShape>) -> Result<String, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_shape_code_names_one_atom() {
+        use crate::{FormAtom, SourceAtom};
+        for (a, c) in [(SourceAtom::Auto, 0), (SourceAtom::Inline, 1), (SourceAtom::File, 2)] {
+            assert_eq!((a as u8, SourceAtom::from_code(c)), (c, Some(a)));
+        }
+        let forms = [
+            (FormAtom::Auto, 0),
+            (FormAtom::Packet, 1),
+            (FormAtom::Bytes, 2),
+            (FormAtom::List, 3),
+            (FormAtom::BytesOnly, 4),
+            (FormAtom::Table, 5),
+        ];
+        for (a, c) in forms {
+            assert_eq!((a as u8, FormAtom::from_code(c)), (c, Some(a)));
+        }
+        assert_eq!((SourceAtom::from_code(3), FormAtom::from_code(6)), (None, None));
+    }
 
     #[test]
     fn inline_byte_escapes_decode_and_malformed_ones_are_refused() {

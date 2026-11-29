@@ -221,9 +221,7 @@ fn child_serves_stdio_op_in_the_daemon() {
     if !is_child() {
         return;
     }
-    extern "C" {
-        fn morloc_daemon_worker_panicked() -> bool;
-    }
+    use crate::sys::morloc_daemon_worker_panicked;
     install_hook(crate::process::panic_exit);
     crate::stdio_server::set_daemon_mode(true);
     let mut stream = peer();

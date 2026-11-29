@@ -334,7 +334,7 @@ fn open_target(w: &Write) -> Result<std::fs::File, String> {
 /// A fresh directory for the saved output.
 fn make_stage_dir() -> Result<String, String> {
     let base = morloc_runtime_types::env::temp_base().to_string_lossy().into_owned();
-    let template = format!("{}/morloc-stage-XXXXXX", base.trim_end_matches('/'));
+    let template = morloc_runtime_types::stage::dir_template(&base);
     let mut buf = CString::new(template).map_err(|e| e.to_string())?.into_bytes_with_nul();
     let p = unsafe { libc::mkdtemp(buf.as_mut_ptr() as *mut libc::c_char) };
     if p.is_null() {
@@ -363,9 +363,7 @@ fn run_child(exe: &str, argv: &[String], stdout: Option<std::fs::File>, stage: b
     }
     // A child outlives nothing: it watches this process's lifeline and ends
     // itself when this process ends.
-    extern "C" {
-        fn morloc_lifeline_child_env(read_fd: *mut i32) -> *const libc::c_char;
-    }
+    use crate::sys::morloc_lifeline_child_env;
     let mut lifeline_fd: i32 = -1;
     let lifeline = unsafe { morloc_lifeline_child_env(&mut lifeline_fd) };
     if !lifeline.is_null() {

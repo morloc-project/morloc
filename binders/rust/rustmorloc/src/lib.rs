@@ -205,27 +205,7 @@ extern "C" {
     fn morloc_packet_size(packet: *const u8, errmsg: *mut *mut c_char) -> usize;
 }
 
-/// C-ABI `resources_t` for a remote call: memory (GB), time (walltime seconds),
-/// cpus, gpus. A missing field defaults to -1 (memory/time/cpus) or 0 (gpus),
-/// matching the C++ pool's `lcRemoteCall`.
-#[repr(C)]
-struct Resources {
-    memory: i32,
-    time: i32,
-    cpus: i32,
-    gpus: i32,
-}
-
-/// C-ABI layout of one `@ifile_walk` runtime bracket argument (16 bytes).
-/// Mirrors `morloc-runtime::intrinsics::IFileWalkArg`; rustmorloc cannot import
-/// that type (it depends on `morloc-runtime-types`, not libmorloc), so the
-/// layout is redeclared here and must stay in lockstep.
-#[repr(C)]
-struct IFileWalkArg {
-    has: u8,
-    _pad: [u8; 7],
-    value: i64,
-}
+use morloc_runtime_types::abi::{IFileWalkArg, Resources};
 
 // The C-ABI functions take a `const Schema*` (C struct). We bridge our Rust
 // `Schema` to it via `morloc_runtime_types::cschema::CSchema`. Treated opaquely
@@ -288,8 +268,7 @@ fn cschema_of(schema: &Schema) -> *mut CSchema {
 // ---------------------------------------------------------------------------
 pub struct MorlocThrow(pub String);
 
-/// libmorloc's scope kind for a host's catch around user code (PANIC-6).
-const MORLOC_SCOPE_HOST: u8 = 2;
+use morloc_runtime_types::panic::SCOPE_HOST as MORLOC_SCOPE_HOST;
 
 struct Registered {
     pool_files: &'static [&'static str],
@@ -692,23 +671,7 @@ unsafe fn to_rel(ptr: *mut u8) -> RelPtr {
     }
 }
 
-/// Where a value's relptrs lead: shared memory when `base` is null, else an
-/// inline payload of `len` bytes (a packet body or a test buffer). The C
-/// `morloc_space_t`.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct MorlocSpace {
-    pub base: *const u8,
-    pub len: usize,
-}
-
-impl MorlocSpace {
-    pub const SHM: MorlocSpace = MorlocSpace { base: std::ptr::null(), len: 0 };
-
-    pub fn payload(base: *const u8, len: usize) -> MorlocSpace {
-        MorlocSpace { base, len }
-    }
-}
+pub use morloc_runtime_types::abi::MorlocSpace;
 
 thread_local! {
     static READING_RUNTIME_VALUE: Cell<bool> = const { Cell::new(false) };
@@ -4999,10 +4962,7 @@ pub unsafe fn ifile_walk<T: FromVoidstar>(
 ) -> T {
     let packed: Vec<IFileWalkArg> = args
         .iter()
-        .map(|a| match a {
-            Some(v) => IFileWalkArg { has: 1, _pad: [0; 7], value: *v },
-            None => IFileWalkArg { has: 0, _pad: [0; 7], value: 0 },
-        })
+        .map(|a| IFileWalkArg::opt(*a))
         .collect();
     if T::SEQ && path == ".[:]" && args.len() == 3 && args[2].map_or(true, |step| step == 1) {
         return ifile_slice::<T>(schema, handle, args[0], args[1], "@ifile_walk");

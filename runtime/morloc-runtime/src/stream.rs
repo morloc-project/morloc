@@ -262,7 +262,7 @@ pub fn registry_bootstrap() -> Result<usize, MorlocError> {
     // INIT-2: opened and published without the lock.
     // An attaching process maps what the creator made and takes its count.
     let seg = crate::shm_companion::CompanionSegment::open_min(
-        "reg",
+        morloc_runtime_types::shm_names::REGISTRY,
         volume_bytes,
         std::mem::size_of::<RegistryHeader>(),
     )?;
@@ -2651,9 +2651,7 @@ pub fn verify_stdio_opener_pid(handle: i64) -> Result<(), MorlocError> {
 // in thread-local storage so tight `@next` loops don't pay the
 // connect cost per call.
 
-use morloc_runtime_types::stdio_proto::{
-    OP_NEXT_STDIO, STATUS_OK, STATUS_ERR, STATUS_EOF,
-};
+use morloc_runtime_types::stdio_proto::{Reply, OP_NEXT_STDIO};
 
 thread_local! {
     // FORK-14
@@ -2700,48 +2698,26 @@ pub(crate) fn with_stdio_sock<R>(
     }
 }
 
-pub(crate) fn read_error_message(stream: &mut std::os::unix::net::UnixStream) -> String {
-    use std::io::Read;
-    let mut len_buf = [0u8; 4];
-    if stream.read_exact(&mut len_buf).is_err() {
-        return "nexus stdio server closed unexpectedly".into();
-    }
-    let len = u32::from_le_bytes(len_buf) as usize;
-    let mut buf = vec![0u8; len];
-    if stream.read_exact(&mut buf).is_err() {
-        return "nexus stdio server closed while sending error body".into();
-    }
-    String::from_utf8_lossy(&buf).into_owned()
+pub(crate) fn stdio_rpc(
+    s: &mut std::os::unix::net::UnixStream,
+    req: &[u8],
+    valued: bool,
+    what: &str,
+) -> Result<Reply, MorlocError> {
+    use std::io::Write;
+    s.write_all(req).map_err(|e| MorlocError::Other(format!("{what}: send: {e}")))?;
+    Reply::read(s, valued).map_err(|e| MorlocError::Other(format!("{what}: recv: {e}")))
 }
 
 /// Ask the nexus to start and watch a channel's producer; see `mlc_spawn`.
 pub fn nexus_spawn(handle: i64, mid: u32, socket_path: &[u8], packets: &[&[u8]])
     -> Result<(), MorlocError>
 {
-    use std::io::{Read, Write};
-    use morloc_runtime_types::stdio_proto::OP_SPAWN;
-    let mut req: Vec<u8> = Vec::new();
-    req.push(OP_SPAWN);
-    req.extend_from_slice(&handle.to_le_bytes());
-    req.extend_from_slice(&mid.to_le_bytes());
-    req.extend_from_slice(&(socket_path.len() as u32).to_le_bytes());
-    req.extend_from_slice(socket_path);
-    req.extend_from_slice(&(packets.len() as u32).to_le_bytes());
-    for p in packets {
-        req.extend_from_slice(&(p.len() as u64).to_le_bytes());
-        req.extend_from_slice(p);
-    }
-    with_stdio_sock(|s| {
-        s.write_all(&req).map_err(|e| MorlocError::Other(format!("@spawn: send: {}", e)))?;
-        let mut status = [0u8; 1];
-        s.read_exact(&mut status).map_err(|e| MorlocError::Other(
-            format!("@spawn: recv status: {}", e),
-        ))?;
-        match status[0] {
-            STATUS_OK => Ok(()),
-            STATUS_ERR => Err(MorlocError::Other(format!("@spawn: {}", read_error_message(s)))),
-            other => Err(MorlocError::Other(format!("@spawn: unknown status byte {}", other))),
-        }
+    let req = morloc_runtime_types::stdio_proto::Spawn { handle, mid, socket_path, packets }.encode();
+    with_stdio_sock(|s| match stdio_rpc(s, &req, false, "@spawn")? {
+        Reply::Ack => Ok(()),
+        Reply::Err(m) => Err(MorlocError::Other(format!("@spawn: {m}"))),
+        other => Err(MorlocError::Other(format!("@spawn: unexpected reply {other:?}"))),
     })
 }
 
@@ -2758,42 +2734,18 @@ fn stdio_next_via_rpc(handle: i64, stdio_kind: u8)
             stdio_kind_name(stdio_kind),
         )));
     }
-    use std::io::{Read, Write};
+    let req = morloc_runtime_types::stdio_proto::handle_request(OP_NEXT_STDIO, handle);
     with_stdio_sock(|s| {
-        let mut req = [0u8; 9];
-        req[0] = OP_NEXT_STDIO;
-        req[1..9].copy_from_slice(&handle.to_le_bytes());
-        s.write_all(&req).map_err(|e| MorlocError::Other(
-            format!("@next: send: {}", e),
-        ))?;
-        let mut status = [0u8; 1];
-        s.read_exact(&mut status).map_err(|e| MorlocError::Other(
-            format!("@next: recv status: {}", e),
-        ))?;
-        match status[0] {
-            STATUS_OK => {
-                let mut resp = [0u8; 16];
-                s.read_exact(&mut resp).map_err(|e| MorlocError::Other(
-                    format!("@next: recv body: {}", e),
-                ))?;
-                let relptr = i64::from_le_bytes(resp[0..8].try_into().unwrap());
-                let _size = u64::from_le_bytes(resp[8..16].try_into().unwrap());
+        match stdio_rpc(s, &req, true, "@next")? {
+            Reply::Value(relptr, _) => {
                 let packet_abs = crate::shm::rel2abs(relptr as crate::shm::RelPtr)?;
-                // The nexus wrote a self-contained data packet
-                // (header + metadata + payload) into SHM. Decode into
-                // an SHM Array<a> using the slot's cached element
-                // schema, then free the packet buffer.
                 let result = stdio_decode_packet(handle, packet_abs);
                 free_uncounted(packet_abs);
                 result
             }
-            STATUS_EOF => empty_shm_array(),
-            STATUS_ERR => Err(MorlocError::Other(format!(
-                "@next: {}", read_error_message(s),
-            ))),
-            other => Err(MorlocError::Other(format!(
-                "@next: unknown status byte {}", other,
-            ))),
+            Reply::Eof => empty_shm_array(),
+            Reply::Err(m) => Err(MorlocError::Other(format!("@next: {m}"))),
+            other => Err(MorlocError::Other(format!("@next: unexpected reply {other:?}"))),
         }
     })
 }

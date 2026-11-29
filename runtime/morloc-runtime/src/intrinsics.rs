@@ -1187,26 +1187,7 @@ pub(crate) unsafe fn mlc_fschema(
 
 // ── IFile pattern access (unified walker) ─────────────────────────────────
 
-/// One runtime argument to `mlc_ifile_walk`. The `has` byte encodes
-/// presence (0 = absent / use default, 1 = use `value`); `value` carries
-/// the i64 payload (an index for `.[]` steps; one of start/stop/step for
-/// `.[:]` steps). Layout is fixed: `repr(C)` packed into 16 bytes (the
-/// 7 padding bytes keep `value` aligned to its natural 8-byte boundary
-/// and let per-language wrappers memcpy directly into the array).
-#[repr(C)]
-#[derive(Copy, Clone)]
-pub struct IFileWalkArg {
-    pub has: u8,
-    pub _pad: [u8; 7],
-    pub value: i64,
-}
-
-impl IFileWalkArg {
-    /// A present or absent argument.
-    pub fn opt(v: Option<i64>) -> IFileWalkArg {
-        IFileWalkArg { has: v.is_some() as u8, _pad: [0u8; 7], value: v.unwrap_or(0) }
-    }
-}
+pub use morloc_runtime_types::abi::IFileWalkArg;
 
 /// Unified IFile pattern walker. The `path` string encodes a single
 /// walk-step chain consumed by `crate::stream::ifile_walk`:

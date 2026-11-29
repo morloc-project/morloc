@@ -25,28 +25,7 @@ pub const MAX_DAEMONS: usize = 32;
 /// whatever the generation.
 pub static RECOVERY_GENERATION: AtomicU64 = AtomicU64::new(0);
 
-/// Compute the SHM basename for a given recovery generation. `base` is
-/// the generation-0 basename `/mlc-<pid>-<hash>-0000`; this replaces its
-/// trailing 4-hex generation field. Generation 0 reproduces `base`,
-/// keeping the fixed four-field shape (pid, hash, gen, vol) so parsing is
-/// positional. (The name is ASCII, so byte-slicing off the last field is
-/// safe.)
-pub fn basename_for_generation(base: &str, generation: u64) -> String {
-    // `base` is always a gen-0 basename ending in the 4-hex generation field,
-    // so it is at least 4 bytes; saturating_sub keeps a malformed short input
-    // from underflow-panicking (it would just drop the whole string).
-    debug_assert!(base.len() >= 4, "shm basename too short: {:?}", base);
-    // The generation field is 4 hex digits; beyond 0xffff the name would grow
-    // past macOS PSHMNAMLEN(31) and shm_open falls back to file-backed. The
-    // daemon's recovery loop-guard bounds generations far below this.
-    debug_assert!(
-        generation <= 0xffff,
-        "recovery generation overflows the 4-hex field: {}",
-        generation
-    );
-    let core = &base[..base.len().saturating_sub(4)];
-    format!("{}{:04x}", core, generation)
-}
+pub use morloc_runtime_types::shm_names::basename_for_generation;
 
 // ── Recovery context ────────────────────────────────────────────────────────
 
@@ -98,8 +77,8 @@ pub fn install_recovery_context(
 
 /// Return the C-ABI function pointer for the recovery callback. Pass to
 /// the daemon via DaemonConfig.pool_check_fn.
-pub fn pool_check_and_recover_ptr() -> *const std::ffi::c_void {
-    pool_check_and_recover as *const std::ffi::c_void
+pub fn pool_check_and_recover_ptr() -> unsafe extern "C" fn(*mut morloc_runtime_types::daemon_socket::MorlocSocket, usize) {
+    pool_check_and_recover
 }
 
 /// Maximum recovery attempts within `RECOVERY_WINDOW`. If exceeded the
@@ -116,39 +95,13 @@ const RECOVERY_DRAIN_LIMIT: Duration = Duration::from_secs(60);
 /// Wait between SIGTERM and SIGKILL on remaining live pools.
 const RECOVERY_TERM_GRACE: Duration = Duration::from_millis(250);
 
-extern "C" {
-    fn shclose(errmsg: *mut *mut std::ffi::c_char) -> bool;
-    fn shinit(
-        basename: *const std::ffi::c_char,
-        shm_size: usize,
-        errmsg: *mut *mut std::ffi::c_char,
-    ) -> *mut std::ffi::c_void;
-    // C-ABI bridges to libmorloc.so's daemon-coordination atomics.
-    // Used to live as `morloc_runtime::daemon_ffi::*` Rust calls, but
-    // those resolved to the rlib's disjoint copy of the atomics --
-    // recovery would mark "in progress" in nexus's copy and libmorloc.so
-    // would never see it, with the inverse for end_recovery. The C-ABI
-    // wrappers in `morloc-runtime::daemon_ffi` flip the cdylib's atomics
-    // that the request handlers actually read.
-    fn morloc_daemon_is_shutting_down() -> bool;
-    fn morloc_daemon_begin_recovery() -> bool;
-    fn morloc_daemon_end_recovery();
-    fn morloc_daemon_wait_for_requests(timeout_ms: u64) -> bool;
-    // Hands a reaped child's exit status to whoever forked it. The daemon
-    // forks the compiler to serve an expression and then waits for it; the
-    // drains below would otherwise consume the status first and leave that
-    // wait with nothing to read.
-    fn morloc_note_child_exit(pid: libc::c_int, status: libc::c_int);
-    fn morloc_reaped_sequence() -> u64;
-    fn morloc_take_noted_child_exit(pid: libc::c_int, since: u64, status: *mut libc::c_int) -> libc::c_int;
-    fn morloc_stop_child_groups();
-    fn morloc_child_group_leader_exited(pid: libc::c_int);
-    fn morloc_refuse_new_segments();
-    fn morloc_claim_exit() -> bool;
-    fn morloc_daemon_remove_endpoints();
-    fn morloc_remove_leases();
-    fn morloc_reclaim_all();
-}
+use crate::sys::{
+    morloc_child_group_leader_exited, morloc_claim_exit, morloc_daemon_begin_recovery,
+    morloc_daemon_end_recovery, morloc_daemon_is_shutting_down, morloc_daemon_remove_endpoints,
+    morloc_daemon_wait_for_requests, morloc_note_child_exit, morloc_reaped_sequence,
+    morloc_reclaim_all, morloc_refuse_new_segments, morloc_remove_leases, morloc_stop_child_groups,
+    morloc_take_noted_child_exit, shclose, shinit,
+};
 
 /// C-ABI callback wired into DaemonConfig.pool_check_fn.
 ///
@@ -311,9 +264,7 @@ fn check_and_recover(n_pools: usize) {
         // Re-bootstrap the stream registry under the fresh basename so
         // pools spawned by `start_daemons` below see the registry as
         // part of their session.
-        extern "C" {
-            fn stream_registry_init(errmsg: *mut *mut std::ffi::c_char) -> usize;
-        }
+        use crate::sys::stream_registry_init;
         let slot_count = unsafe { stream_registry_init(&mut err) };
         if slot_count == usize::MAX {
             let msg = if !err.is_null() {
@@ -492,14 +443,7 @@ static BROKEN_PIPE: AtomicBool = AtomicBool::new(false);
 static SHM_BASENAME_PREFIX: std::sync::atomic::AtomicPtr<std::os::raw::c_char> =
     std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
 
-// Companion-segment SHM name list lives in `libmorloc.so`
-// (`morloc-runtime::shm_companion`) so the runtime code that opens
-// segments can register into it directly. The nexus reads it here
-// via `extern "C"` linkage and iterates it in `sweep_shm_segments`.
-extern "C" {
-    static MORLOC_COMPANION_NAMES:
-        [std::sync::atomic::AtomicPtr<std::os::raw::c_char>; 16];
-}
+use crate::sys::MORLOC_COMPANION_NAMES;
 
 /// Socket info for each pool.
 ///
@@ -566,9 +510,7 @@ pub fn panic_exit() -> ! {
 
 static NEXUS_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
 
-extern "C" {
-    fn morloc_fork_generation() -> u64;
-}
+use crate::sys::morloc_fork_generation;
 
 // PANIC-1: also binds the symbol before any signal handler needs it.
 pub fn record_nexus_process() {
@@ -578,9 +520,7 @@ pub fn record_nexus_process() {
 // FORK-11: the environment is written only while the process has one thread;
 // a count that cannot be read allows it.
 fn alone() {
-    extern "C" {
-        fn morloc_thread_count() -> libc::c_long;
-    }
+    use crate::sys::morloc_thread_count;
     let n = unsafe { morloc_thread_count() };
     if n > 1 {
         morloc_runtime_types::panic::fatal(&format!("the environment was written with {n} threads running"));
@@ -684,7 +624,7 @@ unsafe fn sweep_shm_segments() {
     );
 
     for idx in 0..MAX_VOLUME_NUMBER {
-        let digits_end = write_hex4(&mut buf, prefix_len, idx as u16);
+        let digits_end = morloc_runtime_types::shm_names::write_volume_index(&mut buf, prefix_len, idx as u16);
         buf[digits_end] = 0;
         libc::shm_unlink(buf.as_ptr() as *const std::os::raw::c_char);
     }
@@ -698,18 +638,6 @@ unsafe fn sweep_shm_segments() {
             libc::shm_unlink(p);
         }
     }
-}
-
-/// Signal-safe fixed-width (4-digit, zero-padded) lowercase-hex writer.
-/// Volume indices are < MAX_VOLUME_NUMBER (32768 = 0x8000), so 4 hex
-/// digits are exact. Returns the end offset (`start + 4`).
-fn write_hex4(buf: &mut [u8], start: usize, val: u16) -> usize {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    buf[start] = HEX[((val >> 12) & 0xf) as usize];
-    buf[start + 1] = HEX[((val >> 8) & 0xf) as usize];
-    buf[start + 2] = HEX[((val >> 4) & 0xf) as usize];
-    buf[start + 3] = HEX[(val & 0xf) as usize];
-    start + 4
 }
 
 /// Install signal handlers.
@@ -774,7 +702,7 @@ pub fn set_tmpdir(path: String) {
 /// Publish the current basename with its trailing `-` so the signal
 /// handler only has to append the 4-hex volume index and a NUL.
 fn record_shm_basename(basename: &str) {
-    let prefix = CString::new(format!("{}-", basename))
+    let prefix = CString::new(morloc_runtime_types::shm_names::volume_prefix(basename))
         .expect("shm basename must not contain NUL");
     SHM_BASENAME_PREFIX.store(prefix.into_raw(), Ordering::Release);
 }
@@ -809,35 +737,9 @@ pub fn init_shm() -> (String, String) {
     cleanup_stale_shm();
 
     let job_hash = make_job_hash(42);
-    // SHM name convention, uniform across platforms. macOS `shm_open`
-    // requires a leading '/' and caps the whole name (slash included) at
-    // PSHMNAMLEN = 31; Linux/glibc accepts the identical form, so one
-    // shape works everywhere and the Linux test suite exercises exactly
-    // the names macOS uses. Four dash-separated fixed-width hex fields
-    // (always present) keep names short, give a distinctive `mlc-` match
-    // prefix, and make parsing positional:
-    //   basename  /mlc-<pid:6hex>-<hash:8hex>-<gen:4hex>
-    //   volume    <basename>-<vol:4hex>       registry  <basename>.reg
-    // The PID (embedded so orphan sweeps need no SHM-header read) uses 6
-    // hex = 24 bits, covering every real PID (Linux pid_max <= 2^22,
-    // macOS PID_MAX = 99999). The 32-bit hash disambiguates same-PID
-    // jobs. The generation field starts at 0000 and is bumped by
-    // `basename_for_generation` on pool-crash recovery.
-    let shm_basename = format!(
-        "/mlc-{:06x}-{:08x}-0000",
-        std::process::id(),
-        job_hash & 0xffff_ffff
-    );
+    let shm_basename = morloc_runtime_types::shm_names::basename(std::process::id(), job_hash);
 
-    extern "C" {
-        fn shm_set_fallback_dir(dir: *const std::ffi::c_char);
-        fn shinit(
-            shm_basename: *const std::ffi::c_char,
-            shm_size: usize,
-            errmsg: *mut *mut std::ffi::c_char,
-        ) -> *mut std::ffi::c_void;
-        fn stream_registry_init(errmsg: *mut *mut std::ffi::c_char) -> usize;
-    }
+    use crate::sys::{shinit, shm_set_fallback_dir, stream_registry_init};
 
     let tmpdir_c = std::ffi::CString::new(tmpdir.as_str()).unwrap();
     let basename_c = std::ffi::CString::new(shm_basename.as_str()).unwrap();
@@ -1063,9 +965,7 @@ fn teardown(exit_code: i32, unmap: bool) -> ! {
     // FORK-15: leases kept outside the run directory.
     unsafe { morloc_remove_leases() };
     // Clean up shared memory segments
-    extern "C" {
-        fn morloc_shretire(errmsg: *mut *mut std::ffi::c_char) -> bool;
-    }
+    use crate::sys::morloc_shretire;
     // DAEMON-5: names only; no thread can find the memory unmapped.
     if unmap {
         unsafe {
@@ -1104,9 +1004,7 @@ fn teardown(exit_code: i32, unmap: bool) -> ! {
     // any tee handles still held by the nexus. Pool-side handles were
     // closed when those processes died above; this only touches state
     // owned by the nexus itself.
-    extern "C" {
-        fn morloc_run_finalize(exit_code: i32);
-    }
+    use crate::sys::morloc_run_finalize;
     unsafe { morloc_run_finalize(exit_code) };
 
     // DAEMON-6: the shutdown watchdog may already be ending the process.
@@ -1163,9 +1061,7 @@ pub fn refuse_new_work() {
 
 // PANIC-3: the daemon's own shutdown waits for its requests.
 pub fn fail_daemon() -> ! {
-    extern "C" {
-        fn morloc_daemon_fail();
-    }
+    use crate::sys::morloc_daemon_fail;
     refuse_new_work();
     unsafe { morloc_daemon_fail() };
     loop {
@@ -1260,9 +1156,7 @@ pub fn setup_sockets(pools: &[Pool], tmpdir: &str, shm_basename: &str) -> Vec<Po
 /// corrupted -- the runtime cannot police fd sharing across pools
 /// and the nexus. Documented, not enforced.
 fn start_language_server(socket: &PoolSocket) -> Result<(i32, libc::pid_t, PoolPin), String> {
-    extern "C" {
-        fn morloc_lifeline_child_env(read_fd: *mut i32) -> *const libc::c_char;
-    }
+    use crate::sys::morloc_lifeline_child_env;
     let cmd = socket.syscmd.first().ok_or_else(|| format!("pool '{}' has no command", socket.lang))?;
     let program = resolve_program(cmd)
         .ok_or_else(|| format!("cannot start pool '{}': '{}' was not found on PATH", socket.lang, cmd.to_string_lossy()))?;
@@ -1518,28 +1412,28 @@ fn has_children() -> bool {
 }
 
 // DAEMON-6: async-signal-safe, so it ends a teardown whatever locks are held.
-pub fn emergency_exit_ptr() -> *const std::ffi::c_void {
+pub fn emergency_exit_ptr() -> unsafe extern "C" fn(libc::c_int) {
     extern "C" fn emergency_exit(code: libc::c_int) {
         stop_everything();
         unsafe { libc::_exit(code) };
     }
-    emergency_exit as *const std::ffi::c_void
+    emergency_exit
 }
 
 /// Return a C-compatible function pointer for stop_pools.
-pub fn stop_pools_ptr() -> *const std::ffi::c_void {
+pub fn stop_pools_ptr() -> unsafe extern "C" fn() {
     extern "C" fn stop_pools_c() {
         morloc_runtime_types::panic::outside_scope(stop_pools)
     }
-    stop_pools_c as *const std::ffi::c_void
+    stop_pools_c
 }
 
 /// Return a C-compatible function pointer for pool_is_alive.
-pub fn pool_is_alive_ptr() -> *const std::ffi::c_void {
+pub fn pool_is_alive_ptr() -> unsafe extern "C" fn(usize) -> bool {
     extern "C" fn pool_alive_c(pool_index: usize) -> bool {
         morloc_runtime_types::panic::outside_scope(|| pool_is_alive(pool_index))
     }
-    pool_alive_c as *const std::ffi::c_void
+    pool_alive_c
 }
 
 /// Check if a pool at given index is alive.
@@ -1924,9 +1818,7 @@ const TEMPS_FILE: &str = ".temps";
 // run directory is recorded there before it exists, so a later run's sweep
 // finds it however this run ends.
 fn make_temp_root(run_dir: &str) -> Result<String, String> {
-    extern "C" {
-        fn morloc_run_temp_root(run_dir: *const libc::c_char, user_tmpdir: *const libc::c_char) -> *mut libc::c_char;
-    }
+    use crate::sys::morloc_run_temp_root;
     let user = morloc_runtime_types::env::TMPDIR.get().map(|d| d.to_string_lossy().into_owned());
     let run_c = CString::new(run_dir).map_err(|e| e.to_string())?;
     let user_c = user.as_deref().map(CString::new).transpose().map_err(|e| e.to_string())?;
@@ -1954,7 +1846,7 @@ pub fn unlink_marked_segments(dir: &std::path::Path) {
     for entry in entries.flatten() {
         let file = entry.file_name();
         let file = file.to_string_lossy();
-        let Some(object) = file.strip_suffix(".shm").filter(|o| o.starts_with("mlc-")) else { continue };
+        let Some(object) = morloc_runtime_types::shm_names::object_of_marker(&file) else { continue };
         if let Ok(c) = CString::new(format!("/{object}")) {
             unsafe { libc::shm_unlink(c.as_ptr()) };
         }
@@ -2132,26 +2024,6 @@ mod tests {
 
     use super::*;
 
-    fn hex4(val: u16) -> String {
-        let mut buf = [0u8; 8];
-        let end = write_hex4(&mut buf, 0, val);
-        std::str::from_utf8(&buf[..end]).unwrap().to_string()
-    }
-
-    #[test]
-    fn write_hex4_zero_is_padded() {
-        assert_eq!(hex4(0), "0000");
-    }
-
-    #[test]
-    fn write_hex4_pads_to_four() {
-        assert_eq!(hex4(7), "0007");
-        assert_eq!(hex4(0x1234), "1234");
-        // The max volume index fits in exactly 4 hex digits.
-        assert_eq!(MAX_VOLUME_NUMBER, 32768);
-        assert_eq!(hex4((MAX_VOLUME_NUMBER - 1) as u16), "7fff");
-    }
-
     /// A run directory under /tmp, recording `owner` and one shared-memory
     /// object, which is created. Returns the directory and the object name.
     fn fake_run(owner: &str, tag: &str) -> (std::path::PathBuf, CString) {
@@ -2294,23 +2166,6 @@ mod tests {
     }
 
     #[test]
-    fn shm_names_fit_macos_pshmnamlen() {
-        // macOS PSHMNAMLEN is 31, counting the leading '/'. Assemble the
-        // worst case: a full-width PID (>= any real pid_max), the full
-        // 32-bit hash field, a high recovery generation, and the maximum
-        // volume index / the registry companion suffix.
-        const PSHMNAMLEN: usize = 31;
-        let base = basename_for_generation(
-            &format!("/mlc-{:06x}-{:08x}-0000", 0xff_ffffu32, 0xffff_ffffu32),
-            0xffff,
-        );
-        let volume = format!("{}-{:04x}", base, MAX_VOLUME_NUMBER - 1);
-        let registry = format!("{}.reg", base);
-        assert!(volume.len() <= PSHMNAMLEN, "volume '{}' is {} chars", volume, volume.len());
-        assert!(registry.len() <= PSHMNAMLEN, "registry '{}' is {} chars", registry, registry.len());
-    }
-
-    #[test]
     fn pool_death_scenario() {
         if !morloc_runtime_types::env::TEST_CHILD.is_set() {
             return;
@@ -2350,16 +2205,5 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(50));
         };
         assert!(status.success(), "{status}");
-    }
-
-    #[test]
-    fn write_hex4_appends_after_prefix() {
-        // Mirrors the signal-handler sweep: prefix ends with '-', then a
-        // 4-hex volume index.
-        let mut buf = [0u8; 64];
-        let prefix = b"mlc-0004d2-deadbeef-";
-        buf[..prefix.len()].copy_from_slice(prefix);
-        let end = write_hex4(&mut buf, prefix.len(), 42);
-        assert_eq!(&buf[..end], b"mlc-0004d2-deadbeef-002a");
     }
 }

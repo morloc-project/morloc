@@ -104,8 +104,8 @@
   not the argument. `link_ifile_arg` links only a bare IFile, so a staged
   `[IFile a]` argument saves its paths unlinked.
 - **`@check.path x` and `w` pass a dangling symlink.** [read 2026-11-28]
-  Gap in arguments-and-output.md (`@check.path`). dispatch.rs `check_x`
-  (:450) uses `Path::exists()` and `check_w` (~431) `access(W_OK)`, both of
+  Gap in arguments-and-output.md (`@check.path`). morloc-runtime-types
+  path_check.rs `check_x` uses `Path::exists()` and `check_w` `access(W_OK)`, both of
   which follow links, so a dangling link counts as absent and passes as
   exclusive-create or creatable. Whether the later writer follows the link
   is not checked; `symlink_metadata` would close the x case.

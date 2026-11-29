@@ -12,6 +12,7 @@
 //! crate -- it lives only in `morloc-runtime` so the nexus must reach
 //! it through libmorloc.so's C ABI.
 
+pub mod abi;
 pub mod bearer;
 pub mod env;
 pub mod utf8;
@@ -24,6 +25,7 @@ pub mod http_head;
 pub mod call_body;
 pub mod daemon_error;
 pub mod shm_types;
+pub mod shm_names;
 pub mod shm_lock;
 pub mod recoverable_lock;
 pub mod process;
@@ -40,13 +42,16 @@ pub mod cschema;
 pub mod null_check;
 pub mod packet;
 pub mod pattern;
+pub mod path_check;
 pub mod compression;
 pub mod daemon_socket;
+pub mod daemon_wire;
 pub mod stream_handle;
 pub mod stdio_proto;
 pub mod wait_word;
 pub mod width;
 pub mod slots;
+pub mod stage;
 pub mod json_text;
 pub mod slice;
 pub mod eval_status;

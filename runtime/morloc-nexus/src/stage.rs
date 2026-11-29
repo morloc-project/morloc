@@ -63,41 +63,16 @@ pub fn create_private(path: &str) -> std::io::Result<std::fs::File> {
         .open(path)
 }
 
-pub fn value_path(dir: &str) -> String {
-    format!("{}/value.pkt", dir)
-}
-
-pub fn stream_path(dir: &str) -> String {
-    format!("{}/stream.pkt", dir)
-}
+pub use morloc_runtime_types::stage::{stream_path, value_path};
 
 pub fn arg_path(dir: &str, n: usize) -> String {
     format!("{}/arg{}.pkt", dir, n)
 }
 
-extern "C" {
-    fn normalize_data_packet_to_fd(
-        packet: *const u8,
-        packet_size: usize,
-        compression_level: u8,
-        fd: libc::c_int,
-        errmsg: *mut *mut std::ffi::c_char,
-    ) -> i64;
-    fn mlc_write_voidstar_data_packet_to_fd(
-        data: *const std::ffi::c_void,
-        schema: *const morloc_runtime_types::cschema::CSchema,
-        level: u8,
-        fd: libc::c_int,
-        errmsg: *mut *mut std::ffi::c_char,
-    ) -> i64;
-    fn mlc_rewrite_packet_for_persistence(
-        packet: *const u8,
-        packet_len: usize,
-        out_ptr: *mut *mut u8,
-        out_len: *mut usize,
-        errmsg: *mut *mut std::ffi::c_char,
-    ) -> i32;
-}
+use crate::sys::{
+    mlc_rewrite_packet_for_persistence, mlc_write_voidstar_data_packet_to_fd,
+    normalize_data_packet_to_fd,
+};
 
 /// Write a self-contained data packet to `path`: `packet` when there is
 /// one, else a packet built from the voidstar `ptr`. A stream handle in the

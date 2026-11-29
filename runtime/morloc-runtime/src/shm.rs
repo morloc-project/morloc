@@ -516,15 +516,7 @@ pub fn get_fallback_dir() -> Option<String> {
     if s.is_empty() { None } else { Some(s) }
 }
 
-/// The file-backed form of segment `name` in directory `dir`. Joined by
-/// path rules: a name need not start with '/', and pasting one that does not
-/// onto the directory would name a file beside it.
-fn fallback_file(dir: &str, name: &str) -> String {
-    format!("{}/{}", dir.trim_end_matches('/'), name.trim_start_matches('/'))
-}
-
-/// Suffix of the file that records a shared-memory object.
-pub const MARKER_SUFFIX: &str = ".shm";
+use morloc_runtime_types::shm_names::{fallback_file, split_volume_name, volume_name, MARKER_SUFFIX};
 
 /// The file that records the shared-memory object `name` (with its leading
 /// `/`): `<fallback dir>/<name>.shm`. Every process of a program shares the
@@ -533,13 +525,7 @@ pub const MARKER_SUFFIX: &str = ".shm";
 /// directory is set.
 pub(crate) fn marker_path(name: &str) -> Option<std::ffi::CString> {
     let dir = get_fallback_dir()?;
-    std::ffi::CString::new(format!(
-        "{}/{}{}",
-        dir.trim_end_matches('/'),
-        name.trim_start_matches('/'),
-        MARKER_SUFFIX
-    ))
-    .ok()
+    std::ffi::CString::new(morloc_runtime_types::shm_names::marker_file(&dir, name)).ok()
 }
 
 /// Remove the shared-memory object `name`, then its marker. In this order a
@@ -596,12 +582,6 @@ pub fn shinit(shm_basename: &str, shm_size: usize) -> Result<*mut ShmHeader, Mor
             shm_name, miss
         ))),
     }
-}
-
-/// `<basename>-<vol:4hex>`. The volume index is < MAX_VOLUME_NUMBER
-/// (32768), so 4 hex digits are exact.
-fn volume_name(basename: &str, volume_index: usize) -> String {
-    format!("{}-{:04x}", basename, volume_index)
 }
 
 /// The fork generation of the process that created the program's primary
@@ -809,6 +789,7 @@ pub(crate) fn open_segment(name: &str) -> Result<Result<(OwnedFd, usize), Shopen
     let fallback = get_fallback_dir().unwrap_or_default();
     let missing = |fallback_dir: String| {
         let (basename, volume_index) = split_volume_name(name);
+        let basename = basename.to_string();
         ShopenMiss::FileMissing { basename, volume_index, fallback_dir, shm_errno }
     };
     if fallback.is_empty() {
@@ -897,13 +878,6 @@ pub(crate) fn map_shared(fd: &OwnedFd, len: usize) -> Option<*mut u8> {
         )
     };
     (ptr != libc::MAP_FAILED).then_some(ptr as *mut u8)
-}
-
-fn split_volume_name(name: &str) -> (String, usize) {
-    match name.rsplit_once('-') {
-        Some((b, i)) => (b.to_string(), usize::from_str_radix(i, 16).unwrap_or(0)),
-        None => (name.to_string(), 0),
-    }
 }
 
 /// Unmap every SHM volume, and remove the program's volumes if this process
@@ -1077,11 +1051,7 @@ fn remove_program_volumes(basename: &str, fallback: &str) {
     if stem.is_empty() {
         return;
     }
-    let is_volume = |file: &str| {
-        file.strip_prefix(stem)
-            .and_then(|r| r.strip_prefix('-'))
-            .map_or(false, |hex| hex.len() == 4 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
-    };
+    let is_volume = |file: &str| morloc_runtime_types::shm_names::is_volume_of(stem, file);
     if fallback.is_empty() {
         // Nothing records this program's objects: try every numbered index,
         // and the one being created if its creator died before counting it
@@ -1638,15 +1608,15 @@ fn rel2abs_miss_error(
             let fallback_note = if fallback_dir.is_empty() {
                 "no file-backed fallback directory was configured".to_string()
             } else {
-                format!("file-backed fallback '{}{}-{:04x}' also missing", fallback_dir, basename, vi)
+                format!("file-backed fallback '{}' also missing", fallback_file(&fallback_dir, &volume_name(&basename, vi)))
             };
             MorlocError::Shm(format!(
                 "cannot resolve relptr {} (decoded as vol_idx={}, offset={}) -- \
-                 SHM volume '{}-{:04x}' does not exist (shm_open: {}).{} {}. \
+                 SHM volume '{}' does not exist (shm_open: {}).{} {}. \
                  Likely causes: writer never created this volume, writer crashed \
                  before sending, basename mismatch between writer and reader, or \
                  another process (or shared-memory cleanup) unlinked it.",
-                ptr, vi, offset, basename, vi, errno_msg, basename_note, fallback_note
+                ptr, vi, offset, volume_name(&basename, vi), errno_msg, basename_note, fallback_note
             ))
         }
     }
@@ -3190,7 +3160,7 @@ pub(crate) mod tests {
                 assert!(pid >= 0);
                 if pid == 0 {
                     for i in 0..NAMES {
-                        match create_segment(&format!("{base}-{i:04x}"), 8192) {
+                        match create_segment(&volume_name(&base, i), 8192) {
                             Ok(Some(v)) => {
                                 (*wins.add(i)).fetch_add(1, Ordering::SeqCst);
                                 libc::munmap(v.ptr as *mut libc::c_void, v.len);
@@ -3209,7 +3179,7 @@ pub(crate) mod tests {
                 assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0, "child failed: {status}");
             }
             for i in 0..NAMES {
-                let name = std::ffi::CString::new(format!("{base}-{i:04x}")).unwrap();
+                let name = std::ffi::CString::new(volume_name(&base, i)).unwrap();
                 libc::shm_unlink(name.as_ptr());
             }
             for i in 0..NAMES {

@@ -21,17 +21,7 @@ use morloc_runtime_types::schema::{parse_schema, Schema};
 
 use crate::process::take_c_errmsg;
 
-extern "C" {
-    fn initialize_positional(value: *mut c_char) -> *mut c_void;
-    fn parse_cli_data_argument(
-        dest: *mut u8,
-        arg: *const c_void,
-        schema: *const CSchema,
-        errmsg: *mut *mut c_char,
-    ) -> *mut u8;
-    fn free_argument_t(arg: *mut c_void);
-    fn morloc_packet_size(packet: *const u8, errmsg: *mut *mut c_char) -> usize;
-}
+use crate::sys::{free_argument_t, initialize_positional, morloc_packet_size, parse_cli_data_argument};
 
 /// Owned handle to a loaded morloc packet. Frees the packet (`libc::free`)
 /// and the temporary `CSchema` when dropped, so callers don't have to

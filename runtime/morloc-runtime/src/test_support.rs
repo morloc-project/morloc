@@ -296,7 +296,7 @@ pub(crate) fn marked_segments(dir: &std::path::Path) -> Vec<String> {
         .map(|d| {
             d.flatten()
                 .filter_map(|e| e.file_name().into_string().ok())
-                .filter_map(|n| n.strip_suffix(crate::shm::MARKER_SUFFIX).map(|s| format!("/{s}")))
+                .filter_map(|n| n.strip_suffix(morloc_runtime_types::shm_names::MARKER_SUFFIX).map(|s| format!("/{s}")))
                 .collect()
         })
         .unwrap_or_default()

@@ -126,15 +126,6 @@ enum Selection {
 }
 
 impl Selection {
-    /// The request fields that carry it.
-    fn request_fields(&self) -> String {
-        match self {
-            Selection::None => String::new(),
-            Selection::Default => ",\"render_default\":true".into(),
-            Selection::Named(r) => format!(",\"render\":{}", Value::String(r.clone())),
-        }
-    }
-
     /// Whether a reply that names `action` applied this selection: a daemon
     /// that ignored the selection names no action.
     fn applied_by(&self, action: Option<&str>) -> bool {
@@ -161,7 +152,7 @@ fn tool_selection(shape: &McpToolShape, args: &Args) -> Result<Selection, String
 
 /// A tool call's arguments as the call's named-argument object: every
 /// argument but the `_render` selector.
-fn named_args(arguments: &Args) -> String {
+fn named_args(arguments: &Args) -> Box<serde_json::value::RawValue> {
     let mut out = String::from("{");
     for (k, v) in arguments.iter().filter(|(k, _)| k.as_str() != "_render") {
         if out.len() > 1 {
@@ -172,18 +163,25 @@ fn named_args(arguments: &Args) -> String {
         out.push_str(v.get());
     }
     out.push('}');
-    out
+    serde_json::value::RawValue::from_string(out).expect("the members of a parsed object form an object")
 }
 
 /// A daemon call request, with its args (absent, or the text they arrived
 /// in).
-fn call_request(command: &str, args: Option<&str>, selection: &Selection) -> String {
-    format!(
-        "{{\"method\":\"call\",\"command\":{}{}{}}}",
-        Value::String(command.to_string()),
-        args.map(|a| format!(",\"args\":{}", a)).unwrap_or_default(),
-        selection.request_fields()
-    )
+fn call_request(command: &str, args: Option<&serde_json::value::RawValue>, selection: &Selection) -> String {
+    let render = match selection {
+        Selection::Named(r) => Some(serde_json::value::to_raw_value(r).expect("a string serializes")),
+        _ => None,
+    };
+    morloc_runtime_types::daemon_wire::Request {
+        method: Some(morloc_runtime_types::daemon_wire::DaemonMethod::Call.name().into()),
+        command: Some(command.into()),
+        args,
+        render: render.as_deref(),
+        render_default: matches!(selection, Selection::Default).then_some(true),
+        ..Default::default()
+    }
+    .to_json()
 }
 
 use morloc_manifest::Manifest;
@@ -228,43 +226,10 @@ const JSONRPC_METHOD_NOT_FOUND: i32 = -32601;
 const JSONRPC_INVALID_PARAMS: i32 = -32602;
 const JSONRPC_INTERNAL_ERROR: i32 = -32603;
 
-/// Layout-compatible view of `daemon_ffi::DaemonResponse`. We only read it.
-/// The trailing `result_bytes`/`result_len`/`mime` fields carry a raw-media
-/// (`@mime`) return when we requested one via `daemon_set_output_media_bytes`.
-#[repr(C)]
-struct CDaemonResponse {
-    id: *mut c_char,
-    success: bool,
-    error_kind: i32,
-    result_json: *mut c_char,
-    error: *mut c_char,
-    result_bytes: *mut u8,
-    result_len: usize,
-    mime: *mut c_char,
-    action: *mut c_char,
-    result_text: bool,
-}
-
-extern "C" {
-    fn parse_manifest(text: *const c_char, errmsg: *mut *mut c_char) -> *mut c_void;
-    /// Request the raw-media response form for this thread's next
-    /// `daemon_dispatch` (media-typed returns come back as raw bytes + mime).
-    /// Returns the previous value. See `daemon_ffi::daemon_set_output_media_bytes`.
-    fn daemon_set_output_media_bytes(on: bool) -> bool;
-    fn daemon_parse_request(
-        json: *const c_char,
-        len: usize,
-        errmsg: *mut *mut c_char,
-    ) -> *mut c_void;
-    fn daemon_dispatch(
-        manifest: *mut c_void,
-        request: *mut c_void,
-        sockets: *mut c_void,
-        shm_basename: *const c_char,
-    ) -> *mut CDaemonResponse;
-    fn daemon_free_request(req: *mut c_void);
-    fn daemon_free_response(resp: *mut c_void);
-}
+use crate::sys::{
+    daemon_dispatch, daemon_free_request, daemon_free_response, daemon_parse_request,
+    daemon_set_output_media_bytes, parse_manifest,
+};
 
 /// Re-home stdout so the JSON-RPC stream is inviolable, and return the private
 /// duplicate of the real stdout to write protocol messages to. MUST be called
@@ -541,7 +506,7 @@ fn handle_tools_call(
         Err(e) => return error_response(id, JSONRPC_INVALID_PARAMS, &e),
     };
     let args = named_args(&arguments);
-    match ctx.dispatch(&call_request(&shape.name, Some(&args), &selection), &shape.name) {
+    match ctx.dispatch(&call_request(&shape.name, Some(&*args), &selection), &shape.name) {
         Ok(result) => result_response(id, result),
         Err(DispatchError::Request(e)) => error_response(id, JSONRPC_INVALID_PARAMS, &e),
         // Execution failure (pool error, @throw, recovering, internal):
@@ -1783,16 +1748,7 @@ fn method_not_allowed(allow: &str, keep_alive: bool) -> Vec<u8> {
 // and one set of children: `POST /mcp` (MCP) and `/call/<module>/<command>`
 // (JSON API).
 
-extern "C" {
-    // Forward a parsed daemon request to `program`'s child daemon and return its
-    // response; restarts a dead child transparently. See router_ffi::router_forward.
-    fn router_forward(
-        router: *mut c_void,
-        program: *const c_char,
-        request: *mut c_void,
-        errmsg: *mut *mut c_char,
-    ) -> *mut CDaemonResponse;
-}
+use crate::sys::router_forward;
 
 /// The router, as the front end's threads share it (DAEMON-16).
 struct RouterHandle(*mut c_void);
@@ -2662,7 +2618,7 @@ fn frontend_tools_call(id: Value, msg: &RpcMessage, fe: &Frontend) -> Value {
         Err(e) => return error_response(id, JSONRPC_INVALID_PARAMS, &e),
     };
     let args = named_args(&arguments);
-    let request = call_request(&shape.name, Some(&args), &selection);
+    let request = call_request(&shape.name, Some(&*args), &selection);
     let result = match fe.forward(module, &request, &selection) {
         Ok(ForwardOk::Json(result_json)) => tool_result_object(&result_json),
         Ok(ForwardOk::Media(bytes, mime, text, action)) => {
@@ -2915,15 +2871,15 @@ mod tests {
         let (name, arguments) = tool_call_params(&msg).unwrap();
         assert_eq!(name, "t");
         assert_eq!(
-            call_request("t", Some(&named_args(&arguments)), &Selection::None),
+            call_request("t", Some(&*named_args(&arguments)), &Selection::None),
             format!("{{\"method\":\"call\",\"command\":\"t\",\"args\":{{\"big\":18446744073709551617,\"deep\":{deep}}}}}")
         );
         let with_render = RpcMessage::parse(br#"{"method":"tools/call","params":{"name":"t","arguments":{"_render":"png","a":1}}}"#).unwrap();
-        assert_eq!(named_args(&tool_call_params(&with_render).unwrap().1), r#"{"a":1}"#);
+        assert_eq!(named_args(&tool_call_params(&with_render).unwrap().1).get(), r#"{"a":1}"#);
         let twice = RpcMessage::parse(br#"{"method":"tools/call","params":{"name":"t","arguments":{"a":1,"a":2}}}"#).unwrap();
         assert_eq!(tool_call_params(&twice).unwrap_err(), "an argument is given twice");
-        assert!(call_request("t", Some("[]"), &Selection::Default).ends_with(",\"render_default\":true}"));
-        assert!(call_request("t", Some("[]"), &Selection::Named("png".into())).ends_with(",\"render\":\"png\"}"));
+        assert!(call_request("t", serde_json::from_str("[]").ok(), &Selection::Default).ends_with(",\"render_default\":true}"));
+        assert!(call_request("t", serde_json::from_str("[]").ok(), &Selection::Named("png".into())).ends_with(",\"render\":\"png\"}"));
         // Arguments that are not an object are rejected, as is a message
         // without params.
         let bad = RpcMessage::parse(b"{\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":[1]}}").unwrap();

@@ -516,42 +516,7 @@ fn finish_binding(hv: u64, expr: &str, name: Option<&str>, artifact_dir: Option<
 
 // -- C-compatible types -------------------------------------------------------
 
-// Re-export MorlocSocket from the types crate so nexus and libmorloc.so
-// share the canonical layout without redefining it on either side.
-pub use morloc_runtime_types::daemon_socket::MorlocSocket;
-
-/// Matches daemon_config_t from daemon.h.
-///
-/// Port sentinel convention:
-/// - `tcp_port` / `http_port` == -1 -> listener not configured.
-/// - `tcp_port` / `http_port` ==  0 -> bind ephemeral; OS picks a port.
-/// - 0..=65535 otherwise -> bind that specific port.
-///
-/// `port_file_path` is optional; when non-null, daemon_run writes a JSON
-/// blob `{"http": N|null, "tcp": N|null, "unix": "PATH"|null}` to that
-/// path (atomically via rename) after all listeners are bound. This is
-/// the race-free orchestration channel for harnesses spawning many
-/// daemons in parallel.
-#[repr(C)]
-pub struct DaemonConfig {
-    pub unix_socket_path: *const c_char,
-    pub tcp_port: i32,
-    pub http_port: i32,
-    pub port_file_path: *const c_char,
-    pub pool_check_fn: Option<unsafe extern "C" fn(*mut MorlocSocket, usize)>,
-    pub pool_alive_fn: Option<unsafe extern "C" fn(usize) -> bool>,
-    pub n_pools: usize,
-    pub eval_timeout: i32,
-    /// When true, `call` results over the Unix socket / TCP transports are
-    /// returned as a raw morloc data packet instead of a JSON envelope.
-    pub output_packet: bool,
-    /// zstd preset (0..=9) for `output_packet` results; 0 = no compression.
-    pub compression_level: u8,
-    // DAEMON-6
-    pub stop_pools_fn: Option<unsafe extern "C" fn()>,
-    // DAEMON-6
-    pub emergency_exit_fn: Option<unsafe extern "C" fn(i32)>,
-}
+pub use morloc_runtime_types::daemon_socket::{DaemonConfig, DaemonResponse, MorlocSocket};
 
 pub const DAEMON_ERROR_OK: i32 = morloc_runtime_types::daemon_error::OK;
 pub const DAEMON_ERROR_BAD_REQUEST: i32 = morloc_runtime_types::daemon_error::BAD_REQUEST;
@@ -565,32 +530,6 @@ pub const DAEMON_ERROR_REPLY_LIMIT: i32 = morloc_runtime_types::daemon_error::RE
 
 pub fn daemon_error_kind_to_http_status(kind: i32, success: bool) -> i32 {
     morloc_runtime_types::daemon_error::http_status(kind, success)
-}
-
-/// Matches daemon_response_t from daemon.h. `error_kind` is one of the
-/// `DAEMON_ERROR_*` constants above; see `daemon_error_kind_to_http_status`.
-#[repr(C)]
-pub struct DaemonResponse {
-    pub id: *mut c_char,
-    pub success: bool,
-    pub error_kind: i32,
-    pub result_json: *mut c_char,
-    pub error: *mut c_char,
-    /// Raw morloc data-packet bytes for the `-f packet` daemon wire. Null in
-    /// JSON mode (the default); non-null is the tag that
-    /// `handle_lp_connection` writes these bytes verbatim instead of the JSON
-    /// envelope. `libc::malloc`'d by the packet normalizer; freed in
-    /// `daemon_free_response`. Appended after the original fields so the C ABI
-    /// offsets of `id..error` (mirrored by nexus-side readers) are unchanged.
-    pub result_bytes: *mut u8,
-    pub result_len: usize,
-    /// Media type (`@mime`) of a media-typed return, set alongside
-    /// `result_bytes` when serving an HTTP request; the HTTP handler emits it as
-    /// the `Content-Type`. Null in JSON/packet modes. `libc::strdup`'d; freed in
-    /// `daemon_free_response`. Appended last so earlier C-ABI offsets are stable.
-    pub mime: *mut c_char,
-    pub action: *mut c_char,
-    pub result_text: bool,
 }
 
 // -- Binding store (replaces linear-probe hash table with HashMap) ------------
@@ -930,30 +869,6 @@ fn compile_binding(base_dir: &str, hv: u64, expr: &str, eval_timeout: i32) -> Op
 
 // -- Request parsing (serde_json) ---------------------------------------------
 
-#[derive(serde::Deserialize)]
-struct JsonRequest {
-    id: Option<String>,
-    method: Option<String>,
-    command: Option<String>,
-    /// Kept as the text the client sent: it goes to the pool verbatim,
-    /// so an integer wider than a double keeps its digits and a value of
-    /// any depth passes, neither of which a tree-shaped parse allows.
-    #[serde(default, deserialize_with = "present")]
-    args: Option<Box<serde_json::value::RawValue>>,
-    expr: Option<String>,
-    name: Option<String>,
-    #[serde(default)]
-    media: Option<bool>,
-    #[serde(default, deserialize_with = "present")]
-    render: Option<Box<serde_json::value::RawValue>>,
-    #[serde(default)]
-    render_default: Option<bool>,
-}
-
-fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Box<serde_json::value::RawValue>>, D::Error> {
-    serde::Deserialize::deserialize(d).map(Some)
-}
-
 pub(crate) unsafe fn daemon_parse_request(json: *const c_char, len: usize, errmsg: *mut *mut c_char) -> *mut DaemonRequest {
     parse_request(json, len, errmsg)
 }
@@ -974,7 +889,7 @@ pub(crate) unsafe fn parse_request(
         }
     };
 
-    let parsed: JsonRequest = match serde_json::from_str(text) {
+    let parsed: morloc_runtime_types::daemon_wire::Request = match serde_json::from_str(text) {
         Ok(r) => r,
         Err(e) => {
             set_errmsg(
@@ -995,21 +910,14 @@ pub(crate) unsafe fn parse_request(
     }
 
     if let Some(id) = &parsed.id {
-        let c = CString::new(id.as_str()).unwrap_or_default();
+        let c = CString::new(id.as_ref()).unwrap_or_default();
         (*req).id = libc::strdup(c.as_ptr());
     }
 
     if let Some(method) = &parsed.method {
-        (*req).method = match method.as_str() {
-            "call" => DaemonMethod::Call,
-            "discover" => DaemonMethod::Discover,
-            "health" => DaemonMethod::Health,
-            "eval" => DaemonMethod::Eval,
-            "typecheck" => DaemonMethod::Typecheck,
-            "bind" => DaemonMethod::Bind,
-            "bindings" => DaemonMethod::Bindings,
-            "unbind" => DaemonMethod::Unbind,
-            _ => {
+        (*req).method = match DaemonMethod::from_name(method) {
+            Some(m) => m,
+            None => {
                 daemon_free_request(req);
                 set_errmsg(
                     errmsg,
@@ -1021,7 +929,7 @@ pub(crate) unsafe fn parse_request(
     }
 
     if let Some(cmd) = &parsed.command {
-        let c = CString::new(cmd.as_str()).unwrap_or_default();
+        let c = CString::new(cmd.as_ref()).unwrap_or_default();
         (*req).command = libc::strdup(c.as_ptr());
     }
 
@@ -1039,12 +947,12 @@ pub(crate) unsafe fn parse_request(
     }
 
     if let Some(expr) = &parsed.expr {
-        let c = CString::new(expr.as_str()).unwrap_or_default();
+        let c = CString::new(expr.as_ref()).unwrap_or_default();
         (*req).expr = libc::strdup(c.as_ptr());
     }
 
     if let Some(name) = &parsed.name {
-        let c = CString::new(name.as_str()).unwrap_or_default();
+        let c = CString::new(name.as_ref()).unwrap_or_default();
         (*req).name = libc::strdup(c.as_ptr());
     }
 

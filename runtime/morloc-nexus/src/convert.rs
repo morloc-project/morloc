@@ -26,23 +26,7 @@ use std::ptr;
 use crate::file::{Classification, FooterInfo};
 use crate::process::{path_to_cstring, take_c_errmsg};
 
-extern "C" {
-    fn mlc_view_stream_to_stream(
-        in_path: *const c_char,
-        out_path: *const c_char,
-        compression_level: u8,
-        schema_override: *const c_char,
-        out_subpackets: *mut u64,
-        errmsg: *mut *mut c_char,
-    ) -> i32;
-    fn mlc_view_data_to_stream(
-        in_path: *const c_char,
-        out_path: *const c_char,
-        compression_level: u8,
-        out_subpackets: *mut u64,
-        errmsg: *mut *mut c_char,
-    ) -> i32;
-}
+use crate::sys::{mlc_view_data_to_stream, mlc_view_stream_to_stream};
 
 /// Default size threshold above which buffered outputs (stream ->
 /// data materialisation, single-value formats on large streams)

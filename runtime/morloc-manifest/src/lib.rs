@@ -702,10 +702,18 @@ pub struct Constraint {
 /// (with `-` / `/dev/stdin` honored as stdin).
 #[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
+#[repr(u8)]
 pub enum SourceAtom {
-    Auto,
-    Inline,
-    File,
+    Auto = 0,
+    Inline = 1,
+    File = 2,
+}
+
+impl SourceAtom {
+    /// The atom whose `as u8` code, as it crosses the C ABI, is `code`.
+    pub fn from_code(code: u8) -> Option<Self> {
+        [SourceAtom::Auto, SourceAtom::Inline, SourceAtom::File].into_iter().find(|a| *a as u8 == code)
+    }
 }
 
 /// How the resolved bytes are interpreted to produce the voidstar value.
@@ -719,14 +727,23 @@ pub enum SourceAtom {
 /// sniff" guarantee); `Packet` accepts only a morloc packet.
 #[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
+#[repr(u8)]
 pub enum FormAtom {
-    Auto,
-    Packet,
-    Bytes,
-    BytesOnly,
-    List,
+    Auto = 0,
+    Packet = 1,
+    Bytes = 2,
+    BytesOnly = 4,
+    List = 3,
     /// A headed table (CLI-13).
-    Table,
+    Table = 5,
+}
+
+impl FormAtom {
+    /// The atom whose `as u8` code, as it crosses the C ABI, is `code`.
+    pub fn from_code(code: u8) -> Option<Self> {
+        use FormAtom::*;
+        [Auto, Packet, Bytes, BytesOnly, List, Table].into_iter().find(|a| *a as u8 == code)
+    }
 }
 
 /// A value-invariant check carried alongside the argument. The compiler

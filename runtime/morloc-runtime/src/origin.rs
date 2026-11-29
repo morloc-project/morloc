@@ -59,16 +59,9 @@ struct Stage {
 static STAGE: morloc_runtime_types::publish_once::PublishOnce<Stage> =
     morloc_runtime_types::publish_once::PublishOnce::new();
 
-/// The directory and file name of `path` when it is where the stage of a
-/// multi-output run saves its output: `stream.pkt` or `value.pkt` in a
-/// `morloc-stage-XXXXXX` directory of the temporary directory the nexus
-/// uses (orchestrate.rs `make_stage_dir`).
 fn stage_output_at(path: &str) -> Option<(&str, &str)> {
     let base = morloc_runtime_types::env::temp_base().to_string_lossy().into_owned();
-    let rest = path.strip_prefix(base.trim_end_matches('/'))?.strip_prefix("/morloc-stage-")?;
-    let (suffix, name) = rest.split_once('/')?;
-    let unique = suffix.len() == 6 && suffix.bytes().all(|b| b.is_ascii_alphanumeric());
-    (unique && (name == "stream.pkt" || name == "value.pkt")).then(|| (&path[..path.len() - name.len() - 1], name))
+    morloc_runtime_types::stage::output_at(&base, path)
 }
 
 /// Take `path`, the last input of the hidden replay command, as the output
