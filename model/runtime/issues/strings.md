@@ -5,9 +5,9 @@ the runtime's rule. What remains:
 
 - **Some text conversions in the nexus and daemon are lossy.** [read,
   2026-11-08] `cli_token_to_json` (morloc-nexus dispatch.rs:568), the
-  top-level error text (dispatch.rs:1296, daemon_ffi.rs:2060
-  `top_level_err`), a daemon reply's error text (daemon_ffi.rs:1351
-  `envelope`) and a forked subcommand's output (daemon_ffi.rs:1812, 1844
+  top-level error text (dispatch.rs:1296, daemon_ffi/reply.rs
+  `top_level_err`), a daemon reply's error text (daemon_ffi/wire.rs
+  `envelope`) and a forked subcommand's output (daemon_ffi/eval.rs
   `classify_failed_command`) convert lossily. Their
   input is text the renderers produced, which is UTF-8 by FMT-10, except
   in a program built with `--unsafe-skip-utf8-check`, where invalid bytes

@@ -77,9 +77,9 @@ here touch locks and ownership: model first.
   already formats as "@next: {}". The C++, Python and R wrappers are
   unchecked.
 - **The daemon's remote path sets no call id and runs no sweep.** [read]
-  Against SLOT-19. runtime/morloc-runtime/src/daemon_ffi.rs:2545-2546 and
-  2638-2639 set and sweep a call id on the pure path only; the remote
-  branch (2640 on) does neither, and stream/stdio.rs `open_stdio_in` claims "the nexus
+  Against SLOT-19. runtime/morloc-runtime/src/daemon_ffi/dispatch.rs
+  `dispatch_request` sets and sweeps a call id on the pure path only; the
+  remote branch does neither, and stream/stdio.rs `open_stdio_in` claims "the nexus
   dispatch always pre-sets a call_id", which holds only there.
 - **An IStream cannot tell a stream still being written from an abandoned
   one.** [read] Spec: SLOT-29, SLOT-31 (open). FAILED files are refused and
@@ -162,10 +162,10 @@ here touch locks and ownership: model first.
   fork-pool retire check; `unlock_and_close` filters every locked
   descriptor per close; `custody::shares` revisits every hosted writer per
   open, idle and end (quadratic in streams opened); `fold.rs` scans every
-  thread's slot per fold put; `intrinsics.rs` scans every temp file per `@close` and per
+  thread's slot per fold put; `intrinsics/temp.rs` scans every temp file per `@close` and per
   dispatch end; `arrow_shm.rs` `try_borrow` walks every live view per Arrow
   table returned and `borrow_forget` per view released (quadratic to
-  release them all); `daemon_ffi.rs` counts remote jobs in the whole queue
+  release them all); `daemon_ffi/server.rs` counts remote jobs in the whole queue
   per accept. Each is bounded in practice today; an index (map or free
   stack) would make each O(1).
 - **SLOT-28's table misstates where a PAUSED footer comes from.** [read,

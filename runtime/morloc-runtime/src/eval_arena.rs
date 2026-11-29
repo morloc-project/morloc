@@ -318,7 +318,7 @@ mod tests {
     //! These tests exercise the arena's bookkeeping primitives directly
     //! (`record_if_active` / `forget_if_active`). They do not depend on
     //! `shm::shmalloc` auto-registering with the arena -- that wiring is
-    //! verified separately in `shm.rs`'s test suite once it's in place.
+    //! verified separately in `shm/tests.rs` once it's in place.
 
     use super::*;
 

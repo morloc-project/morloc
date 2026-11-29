@@ -5,9 +5,9 @@ code. Found by the 2026-10-21 audit [read unless marked].
 
 - **SHM-6 does not say who zeroes a new block under poison.** Under
   MORLOC_SHM_POISON=1 a released block holds 0xDB; shcalloc relies on a new
-  block reading zero (shm.rs:1288), which holds because shmalloc_unlocked
-  zeroes when poisoning (shm.rs:2002-2003). The rule states only the release
-  side. Its test zeroes the freed block itself before checking that a new
+  block reading zero (shm/alloc.rs `shcalloc`), which holds because
+  shmalloc_unlocked (shm/alloc.rs) zeroes when poisoning. The rule states
+  only the release side. Its test zeroes the freed block itself before checking that a new
   block reads zero, so that half proves nothing.
 - **Cited tests that do not test their rule.** SHM-1 cites
   `threads_allocating_together_never_share_a_block`, which never reads a

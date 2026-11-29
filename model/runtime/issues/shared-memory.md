@@ -21,7 +21,7 @@ Changes here touch locks and ownership: model first.
   twice; each root's release is cleared after its first call, and the
   Arrow C data interface forbids calling it again.
 - Open (eval arena vs call sweep): a stream opened through a stream field
-  (intrinsics.rs:1973, eval_arena.rs `record_slot_if_active`) is also recorded in the eval
+  (intrinsics.rs `mlc_read_stream_field`, eval_arena.rs `record_slot_if_active`) is also recorded in the eval
   arena, which closes it at a failed `@catch` body's rollback and at the
   arena's end; other opens rely on the call sweep alone. Should every open
   be recorded, or none?
@@ -37,7 +37,7 @@ Changes here touch locks and ownership: model first.
   which matters to anything reading it as the process's holdings.
 
 - **An allocation that misses its cursor walks the volume.** [read; measured
-  2026-10-15] Gap: no item bounds allocation cost. `shm.rs`
+  2026-10-15] Gap: no item bounds allocation cost. `shm/alloc.rs`
   `find_free_block_in_volume` / `scan_volume` is next-fit over block headers
   in shared memory: one cursor per volume, no free list; a free never moves
   the cursor, adjacent free blocks merge only during a scan, and a split
@@ -92,9 +92,9 @@ Changes here touch locks and ownership: model first.
   the pre-check. Status stays `implemented` until fixed, since the Rust
   model check forbids a deviation that names tests.
 
-- **Some header lookups in shm.rs bypass `header_at`.** [read,
-  2026-11-09] `shincref`, `shfree_unlocked` and `incref_held` (shm.rs)
-  find a block header themselves; `shfree_unlocked` has no alignment,
+- **Some header lookups in shm/ bypass `header_at`.** [read,
+  2026-11-09] `shincref` and `incref_held` (shm/refs.rs) and
+  `shfree_unlocked` (shm/alloc.rs) find a block header themselves; `shfree_unlocked` has no alignment,
   volume or wrap check.
 - **An arena entry recorded without a generation is never released.**
   [read, 2026-11-09] SHM-14. `record` (eval_arena.rs) stores generation 0
@@ -102,7 +102,7 @@ Changes here touch locks and ownership: model first.
   release reports the entry as stale and leaks the arena's reference.
 - **A value holding the block magic at an interior offset forges a header.**
   [read, 2026-11-09] SHM-13. A header is recognised by its magic word
-  (`header_at`, shm.rs); data that happens to hold that word just before
+  (`header_at`, shm/refs.rs); data that happens to hold that word just before
   an interior address reads as a block there, so the check (and the
   builder's refusal of interior addresses) can accept an address no
   block begins at. Distinguishing a real header needs more than the magic
@@ -119,7 +119,7 @@ Changes here touch locks and ownership: model first.
   epoch on each entry).
 - **Generations restart in a volume made again under the same name.**
   [read, 2026-11-09] SHM-13. A volume's first block starts at generation
-  0 whatever the volume held before (shm.rs `init_volume`), so a reference
+  0 whatever the volume held before (shm/volume.rs `init_volume`), so a reference
   packet that outlived a namespace recovery (DAEMON-1) checks against
   low, colliding generations. Whether any packet can outlive a recovery
   is unsettled. A seed is not a cheap fix: a merge keeps the larger
@@ -172,28 +172,28 @@ Changes here touch locks and ownership: model first.
   manifold captures a let-bound packet in serial form (Imperative.hs
   capturedPackets); no program reaching that was found (8 shapes tried).
 - **An owner's `shclose` unlinks every possible volume name.** [read
-  2026-11-28] Against SHM-12's bound. `shclose_locked` (shm.rs ~1043-1068)
+  2026-11-28] Against SHM-12's bound. `shclose_locked` (shm/volume.rs)
   unpublishes every volume before `retire_names`, so
-  `remove_program_volumes` (~1088-1091), with no fallback dir, cannot read
+  `remove_program_volumes` (shm/volume.rs), with no fallback dir, cannot read
   the primary's `next_index` through `published_header` and walks to
   `MAX_VOLUME_NUMBER - 1`: 32767 `shm_unlink` calls per owner close. Only
   the `shretire`/atexit path uses the bound.
 - **A volume whose init fails is left mapped and named.** [read
-  2026-11-28] `create_and_register` (shm.rs ~632-639) returns
+  2026-11-28] `create_and_register` (shm/volume.rs) returns
   `init_volume`'s error with `?` without unmapping or unlinking, so
   `shinit(name, size < 16)` leaves a mapping and an uninitialised
   /dev/shm object no owner removes, and a later `shinit` reports "not
-  initialised". `grow_large` (~2369-2375) cleans up the same case.
+  initialised". `grow_large` (shm/large.rs) cleans up the same case.
 - **The fallback dir and basename are truncated silently.** [read
-  2026-11-28] `set_cstr` (shm.rs ~489-493) cuts at 127 bytes. A cut inside
+  2026-11-28] `set_cstr` (shm/table.rs) cuts at 127 bytes. A cut inside
   a UTF-8 character makes `get_cstr` return "" (disabling the fallback);
   a cut basename makes `volume_name(shm_basename, 1)` and later
   `get_common_basename()` names disagree. Reachable through the C ABI
   `shm_set_fallback_dir` / `shinit` (ffi.rs:102, :696).
 - **The C and Rust resolvers disagree on an empty region.** [read
   2026-11-28] Gap in shm.md: no item says the two agree. morloc.h `resolve_region`
-  (:1356-1359) accepts `off <= data_size` with extent 0; shm.rs
-  `region_fits` (~1583) requires `offset < size`. For a large volume
+  (:1356-1359) accepts `off <= data_size` with extent 0; shm/resolve.rs
+  `region_fits` requires `offset < size`. For a large volume
   (published size 0) C returns the data base for `off 0, extent 0`, which
   `large_region` refuses. Nothing is read through it.
 - **A companion name may be freed under the nexus's signal handler.**
@@ -205,8 +205,8 @@ Changes here touch locks and ownership: model first.
 
 - **General growth takes from a large volume it opens by name.** [read,
   2026-11-29] SHM-18 (general volumes neither serve nor size themselves by
-  large ones). In shm.rs `find_free_block`, the take passed to `grow`
-  (shm.rs ~2366) runs `find_free_block_in_volume` on whatever volume `grow`
+  large ones). In shm/alloc.rs `find_free_block`, the take passed to `grow`
+  runs `find_free_block_in_volume` on whatever volume `grow`
   opened at the next number, with no `is_large` guard, so a large volume
   another creator left uncounted is scanned as a general one. The scan
   finds no block header at the data start and returns nothing, but it
@@ -215,14 +215,14 @@ Changes here touch locks and ownership: model first.
 - **NamespaceGrow orders the count before initialisation; the code does
   not.** [read, 2026-11-29] Spec gap between SHM-12 and
   tla/NamespaceGrow.tla: the model bumps the next number as soon as the
-  create succeeds and initialises afterwards; shm.rs `grow` bumps only
+  create succeeds and initialises afterwards; shm/alloc.rs `grow` bumps only
   after `create_and_register` has initialised the volume. The model's
   bump_after_init bug variant also creates over existing names, which the
   code never does, so the code's order is not that bug; the model should
   model the code's order, or the spec should rule which is required.
 - **A transient shm_open failure lets two creators claim one name.**
   [read 2026-11-29] Against the single-creator rule of `create_segment`
-  (shm.rs ~1796). On any non-EEXIST error (EMFILE, ENFILE) `make_segment`
+  (shm/segment.rs). On any non-EEXIST error (EMFILE, ENFILE) `make_segment`
   falls back to a file segment that claims the name only in the fallback
   directory; another process can then create the tmpfs object of the same
   name, and readers attach to the tmpfs one. Numbered volumes are covered

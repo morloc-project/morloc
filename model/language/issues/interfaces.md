@@ -53,7 +53,7 @@ re-checked.
   a test asserts a JSON `"-"` passes (:2079). IFACE-17 makes a JSON `"-"` a path named `-`; whether
   the pool then opens that file or standard input is unchecked.
 - **Internal argument errors are classed bad-request.** [read]
-  morloc-runtime/src/daemon_ffi.rs:2553-2554: any `call_arg_packet` error,
+  morloc-runtime/src/daemon_ffi/dispatch.rs `dispatch_request`: any `call_arg_packet` error,
   SHM exhaustion included, answers 400 (IFACE-10).
 
 ## Output (IFACE-9)
@@ -87,7 +87,7 @@ re-checked.
   [read] When a pool crash starts recovery, the pools are killed under the
   calls still running on them, which fail as internal errors ("pool
   died"); only a shutdown remaps them to recovering
-  (morloc-runtime/src/daemon_ffi.rs `dispatch`, `POOLS_STOPPED`). The
+  (morloc-runtime/src/daemon_ffi/dispatch.rs `dispatch`, `POOLS_STOPPED`). The
   caller cannot tell its call is retryable. Daemon and MCP alike. A call
   admitted while another call is checking for a dead pool, before that
   check closes the request gate, fails the same way.

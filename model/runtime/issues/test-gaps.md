@@ -22,7 +22,7 @@ timing (from the 2026-11-12 audit of the output-path work).
   after begin, in the write (it is not run while sizing), so a packer that
   panics mid-batch reaches the same path, also untested.
 - **SHM-18's commit-failure path runs only by hand.** The populate-fails
-  fallback (shm.rs commit_large -> remove_pages) is tested only by an
+  fallback (shm/large.rs commit_large -> remove_pages) is tested only by an
   #[ignore]d test; no fault injection exists for it.
 - **A close-time write error failing the stream is untested.** SLOT-15:
   the check added when the close-time sync was dropped for temporary

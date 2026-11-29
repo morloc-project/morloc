@@ -433,7 +433,7 @@ static BROKEN_PIPE: AtomicBool = AtomicBool::new(false);
 
 /// Async-signal-safe view of the SHM basename prefix (`"<basename>-\0"`)
 /// so `signal_exit_handler` can build `<basename>-<idx>` names without
-/// allocating or locking. `Mutex`-guarded `COMMON_BASENAME` in shm.rs
+/// allocating or locking. `Mutex`-guarded `COMMON_BASENAME` in shm/table.rs
 /// is unusable from a signal handler. Overwrites leak the previous
 /// `CString` -- recovery is rare and each string is ~64 B.
 static SHM_BASENAME_PREFIX: std::sync::atomic::AtomicPtr<std::os::raw::c_char> =
@@ -588,9 +588,7 @@ extern "C" fn crash_cleanup_handler(sig: libc::c_int) {
 
 /// Sweep every `<basename>-<idx>` segment via `shm_unlink`. Called
 /// from `signal_exit_handler`; must stay async-signal-safe (no
-/// allocation, no locks). The full 0..MAX_VOLUME_NUMBER walk is
-/// required because `pick_free_slot` (shm.rs) places new volumes at
-/// random indices, so a smaller conservative bound would leak.
+/// allocation, no locks).
 ///
 /// # Safety
 /// Concurrent mutation of `SHM_BASENAME_PREFIX` is impossible: the

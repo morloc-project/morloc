@@ -54,7 +54,7 @@ unchanged since the benchmarked a2e21e97).
    cursor to drop page-table entries.
 5. C++ `from_voidstar` (C:1134-1145) decodes: `assign` per vector (one
    malloc and memcpy), a `std::string` per string.
-6. `shfree` scrubs the whole block to zero (R/shm.rs:1856-1896, SHM-6).
+6. `shfree` scrubs the whole block to zero (R/shm/alloc.rs `shfree_unlocked`, `scrub_block`, SHM-6).
 
 Per 10 MiB batch: copy mapping -> shared memory, copy shared memory ->
 `std::vector` (a fresh allocation each batch, whose page faults are
@@ -83,7 +83,8 @@ language). In the pool:
    scratch into the slot's write buffer (:3836-3850), **copy 3**.
 3. The write buffer itself is reused through spares (`take_spare`,
    custody.rs:854-864) and shared-memory volumes are pre-faulted
-   (`MADV_POPULATE_WRITE`, R/shm.rs:89-125), so no fresh pages per batch.
+   (`MADV_POPULATE_WRITE`, R/shm/populate.rs
+   `parallel_madvise_populate_write`), so no fresh pages per batch.
 
 In the nexus custodian (SLOT-10):
 4. `compact_sealed_buffer` (custody.rs:595-754, write_behind.rs:204-240):
@@ -139,7 +140,7 @@ No type or API change, each measurable alone:
 Rejected: scrubbing large blocks with `MADV_REMOVE`/hole punching instead
 of a memset. Re-allocating freed tmpfs pages on a full `/dev/shm` raises
 SIGBUS on the next write, which pre-faulting exists to prevent
-(R/shm.rs:21-27, 80-139), and the kernel's zero-fill on refault is itself
+(R/shm/populate.rs `preallocate_fd`, `parallel_madvise_populate_write`), and the kernel's zero-fill on refault is itself
 a pass. Lazy zeroing would be an SHM-6 ruling, not an optimization.
 
 Borrowed views (type-visible, after the above):

@@ -117,7 +117,7 @@
   runner thread, and drops the parent's values it copied, a TempDir among
   them, which removes the parent's directory.
 - **A test override toggled by hand leaks on a panic.** [read 2026-11-29]
-  shm.rs `poison_tests` sets `set_poison_on_free(true)` and clears it by
+  shm/poison_tests.rs `poison_tests` sets `set_poison_on_free(true)` and clears it by
   hand; a failing assertion between the two leaves poisoning on for later
   tests in the process.
 - **The stdio sink a test installs stays for the process.** [read

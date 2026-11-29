@@ -10,7 +10,7 @@ under runtime/.
   IFACE-6 and IFACE-8 (the output must reach the caller). It is refused
   before it runs: every streaming command returns `Collect` (STRM-7), so
   the manifest shows it (a streaming command's own value, a stream-kind
-  action: daemon_ffi.rs `resolve_render_target`). Replay-only actions (no
+  action: daemon_ffi/reply.rs `resolve_render_target`). Replay-only actions (no
   `entry`) are refused the same way. Needs per-call stdout capture (plan step 7,
   /work/plans/interface-consistency-plan.md).
 - **The MCP server's stdio server runs in one-shot mode.** [read]
@@ -57,7 +57,7 @@ model/issues/LIST.md), checked against the code 2026-11-04 [read].
   `build_tool_shapes` (json_help.rs:777) are not applied.
 - **401 bodies and OPTIONS differ between servers.** The daemon answers
   `{"status":"error","class":"unauthorized","error":"unauthorized"}`
-  (daemon_ffi.rs:3204); the front end and single-program mcp answer
+  (daemon_ffi/connection.rs `handle_http_connection`); the front end and single-program mcp answer
   `{"error":"unauthorized"}` (mcp.rs:2233, :1561). Single-program mcp
   (`build_response`, mcp.rs:1549) has no OPTIONS handling.
 - **MCP `notifications/cancelled` is ignored.** mcp.rs:506 drops unknown

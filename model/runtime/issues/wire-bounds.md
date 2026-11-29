@@ -27,15 +27,15 @@ morloc-runtime-types/src/packet.rs, FFI = morloc-runtime/src/packet_ffi.rs.
   one SHM block and there is no SHM realloc, so reading first means a
   copy of every large legitimate packet; needs a choice (bounded direct
   allocation, then staging past a size?).
-- [read 2026-11-02] daemon_ffi.rs `reply_reference` reads the reply
+- [read 2026-11-02] daemon_ffi/reply.rs `reply_reference` reads the reply
   through packet_ffi.rs `rptr_payload_of` (:937-949), which checks the
   packet type and length but not the magic.
 - [read 2026-11-04] Metadata lengths still cast with `as u32`:
   packet_ffi.rs `new_metadata_size as u32` and `extended_offset as u32`
   (original metadata plus a frame index, as compression.rs's now-checked
   one), morloc-runtime-types compression.rs:965, cache.rs:1069,
-  intrinsics.rs:171, stream_format.rs:894. `meta_len_u32` is crate-private to
-  morloc-runtime-types.
+  intrinsics.rs `build_voidstar_data_packet_parts`, stream_format.rs:894.
+  `meta_len_u32` is crate-private to morloc-runtime-types.
 - [read 2026-11-04] The FILE-packet writers (`make_data_indirection_packet`,
   `make_program_file_packet`, `make_table_file_packet`) accept a path of
   any length; every reader refuses one past 4096 bytes, so the refusal
