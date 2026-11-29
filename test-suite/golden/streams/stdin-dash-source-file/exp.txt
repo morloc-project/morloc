@@ -5,6 +5,6 @@
 --- source file, real path ---
 "from a file"
 --- check.path, dash ---
-"\/dev\/stdin"
+"/dev/stdin"
 --- check.path, real path ---
 "payload.txt"

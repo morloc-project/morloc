@@ -59,8 +59,9 @@ re-checked.
 ## Output (IFACE-9)
 
 - **Non-finite floats.** [read, survey] Lists, records and tables write
-  the strings `"nan"`/`"inf"` (morloc-runtime/src/json.rs `write_float`,
-  arrow_ffi.rs `push_float`) where the advertised schema says `number`.
+  the strings `"nan"`/`"inf"`/`"-inf"` (one table,
+  morloc-runtime-types/src/json_text.rs `NONFINITE`) where the advertised
+  schema says `number`. Needs a ruling (IFACE-9, WIRE-9 leave it open).
 
 ## Failure (IFACE-10)
 

@@ -21,6 +21,8 @@ mod layout_props;
 mod leaf_props;
 #[cfg(test)]
 mod pins;
+#[cfg(test)]
+mod json_text_paths;
 pub(crate) mod packet;
 pub mod shm;
 pub mod shm_companion;

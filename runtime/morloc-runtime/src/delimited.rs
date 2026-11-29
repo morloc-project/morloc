@@ -4,7 +4,9 @@
 
 use std::borrow::Cow;
 
+use crate::json::FloatText;
 use crate::schema::{Schema, SerialType};
+use morloc_runtime_types::json_text::{parse_nonfinite, push_json_string};
 
 /// Delimiters tried on a header, in order (CLI-15).
 pub const CANDIDATES: [u8; 2] = [b'\t', b','];
@@ -555,17 +557,8 @@ fn is_float_text(t: &str) -> bool {
     mant_ok && exp_ok
 }
 
-pub(crate) fn nonfinite(t: &str) -> Option<f64> {
-    match t {
-        "nan" => Some(f64::NAN),
-        "inf" => Some(f64::INFINITY),
-        "-inf" => Some(f64::NEG_INFINITY),
-        _ => None,
-    }
-}
-
 fn float(t: &str) -> Option<f64> {
-    if let Some(v) = nonfinite(t) {
+    if let Some(v) = parse_nonfinite(t) {
         return Some(v);
     }
     if !is_float_text(t) {
@@ -576,7 +569,7 @@ fn float(t: &str) -> Option<f64> {
 }
 
 fn float32(t: &str) -> Option<f32> {
-    if let Some(v) = nonfinite(t) {
+    if let Some(v) = parse_nonfinite(t) {
         #[allow(clippy::cast_possible_truncation)]
         return Some(v as f32);
     }
@@ -591,40 +584,24 @@ fn float32(t: &str) -> Option<f32> {
 pub fn push_json(out: &mut String, v: &Value<'_>, ct: &ColType) {
     match v {
         Value::Null => out.push_str("null"),
-        Value::Str(s) => out.push_str(&serde_json::to_string(s.as_ref()).unwrap_or_else(|_| "\"\"".into())),
+        Value::Str(s) => push_json_string(out, s),
         Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
         Value::Signed(i) => out.push_str(&i.to_string()),
         Value::Unsigned(u) => out.push_str(&u.to_string()),
         Value::Big(d) => out.push_str(d),
-        Value::F64(f) => push_float_json(out, *f, false),
-        Value::F32(f) => push_float_json(out, f64::from(*f), true),
+        Value::F64(f) => out.push_str(FloatText::json(*f, false).as_str()),
+        Value::F32(f) => out.push_str(FloatText::json(f64::from(*f), true).as_str()),
         Value::Enum(i) => {
             if let CellType::Enum(keys) = &ct.ty {
-                out.push_str(&serde_json::to_string(&keys[*i]).unwrap_or_else(|_| "\"\"".into()));
+                push_json_string(out, &keys[*i]);
             }
         }
     }
 }
 
-fn push_float_json(out: &mut String, f: f64, single: bool) {
-    if f.is_nan() {
-        out.push_str("\"nan\"");
-    } else if f.is_infinite() {
-        out.push_str(if f > 0.0 { "\"inf\"" } else { "\"-inf\"" });
-    } else {
-        out.push_str(std::str::from_utf8(crate::json::FloatText::new(f, single).as_bytes()).unwrap_or("0"));
-    }
-}
-
 /// Append a float cell in the spelling the reader accepts (CLI-17).
 pub fn push_float_cell(out: &mut Vec<u8>, f: f64, single: bool) {
-    if f.is_nan() {
-        out.extend_from_slice(b"nan");
-    } else if f.is_infinite() {
-        out.extend_from_slice(if f > 0.0 { b"inf" } else { b"-inf" });
-    } else {
-        out.extend_from_slice(crate::json::FloatText::new(f, single).as_bytes());
-    }
+    out.extend_from_slice(FloatText::cell(f, single).as_bytes());
 }
 
 /// Append a non-null text cell, quoted where the reader needs it to be
@@ -720,7 +697,7 @@ pub fn rows_to_json(data: &[u8], row: &Schema) -> Result<String, String> {
             if f > 0 {
                 out.push(',');
             }
-            out.push_str(&serde_json::to_string(k).unwrap_or_else(|_| "\"\"".into()));
+            push_json_string(&mut out, k);
             out.push(':');
             out.push_str(&parts[f]);
         }

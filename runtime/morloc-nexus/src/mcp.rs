@@ -33,6 +33,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::value::RawValue;
 use serde_json::{json, Map, Value};
+use morloc_runtime_types::json_text::{json_body_len, push_json_body};
 
 /// A JSON value kept as the text it arrived in. A tool call's arguments and
 /// a call's result are user data of any depth and width; a tree-shaped
@@ -679,17 +680,6 @@ impl DispatchCtx {
 /// Bytes one JSON-RPC line may hold, outbound as inbound.
 const MAX_RESULT_LINE: usize = MAX_LINE_BYTES;
 
-/// The bytes `s` takes as the body of a JSON string.
-fn json_escaped_len(s: &[u8]) -> usize {
-    s.iter()
-        .map(|&b| match b {
-            b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 0x08 | 0x0c => 2,
-            0..=0x1f => 6,
-            _ => 1,
-        })
-        .sum()
-}
-
 fn too_large(size: usize) -> String {
     format!(
         "the result needs {} bytes on the MCP line, past its cap of {}; \
@@ -705,7 +695,7 @@ const ENVELOPE: usize = 4096;
 /// `structuredContent` when it is an object. Only an object is parsed.
 fn tool_result_object(result_json: &str) -> Result<Value, String> {
     let object = result_json.trim_start().starts_with('{');
-    let size = json_escaped_len(result_json.as_bytes())
+    let size = json_body_len(result_json)
         + if object { result_json.len() } else { 0 }
         + ENVELOPE;
     if size > MAX_RESULT_LINE {
@@ -812,7 +802,7 @@ fn compact_string(b: &[u8], mut i: usize, out: &mut Vec<u8>) -> Option<usize> {
             }
             _ => {
                 let (c, next) = unescape(b, i + 1)?;
-                push_escaped(c, out);
+                push_json_body(out, c.encode_utf8(&mut [0u8; 4]));
                 i = next;
             }
         }
@@ -859,28 +849,6 @@ fn hex4(b: &[u8], i: usize) -> Option<u32> {
     u32::from_str_radix(s, 16).ok()
 }
 
-fn push_escaped(c: char, out: &mut Vec<u8>) {
-    match c {
-        '"' => out.extend_from_slice(b"\\\""),
-        '\\' => out.extend_from_slice(b"\\\\"),
-        '\n' => out.extend_from_slice(b"\\n"),
-        '\r' => out.extend_from_slice(b"\\r"),
-        '\t' => out.extend_from_slice(b"\\t"),
-        '\u{8}' => out.extend_from_slice(b"\\b"),
-        '\u{c}' => out.extend_from_slice(b"\\f"),
-        c if (c as u32) < 0x20 => {
-            const HEX: &[u8; 16] = b"0123456789abcdef";
-            out.extend_from_slice(b"\\u00");
-            out.push(HEX[(c as usize) >> 4]);
-            out.push(HEX[(c as usize) & 0xf]);
-        }
-        c => {
-            let mut buf = [0u8; 4];
-            out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
-        }
-    }
-}
-
 /// The MCP `result` object for raw output: raster images and
 /// audio as their content blocks; anything else as an embedded resource with
 /// its media type, its text when it is text, else its bytes in base64. The
@@ -890,7 +858,7 @@ fn media_result(bytes: &[u8], mime: &str, text: bool, command: &str, action: &st
     let essence = mime.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
     let as_text = if text { std::str::from_utf8(bytes).ok() } else { None };
     let size = match as_text {
-        Some(t) => json_escaped_len(t.as_bytes()),
+        Some(t) => json_body_len(t),
         None => bytes.len().div_ceil(3) * 4,
     } + ENVELOPE;
     if size > MAX_RESULT_LINE {
@@ -3097,11 +3065,17 @@ mod tests {
     }
 
     #[test]
-    fn the_escaped_length_counts_what_json_writes() {
-        assert_eq!(json_escaped_len(b"ab"), 2);
-        assert_eq!(json_escaped_len(b"\"\\\n"), 6);
-        assert_eq!(json_escaped_len(&[0x01]), 6);
-        assert_eq!(json_escaped_len(&[0x01]), serde_json::to_string("\u{1}").unwrap().len() - 2);
+    fn a_result_string_is_escaped_as_every_json_writer_escapes_it() {
+        let mut s: String = (0u8..0x80).map(char::from).collect();
+        s.push_str("\u{e9}\u{20ac}\u{1d11e}");
+        let expected = morloc_runtime_types::json_text::json_string(&s);
+        let all_escaped: String = s
+            .encode_utf16()
+            .map(|u| format!("\\u{:04X}", u))
+            .collect();
+        assert_eq!(compact_json(&format!("\"{}\"", all_escaped)).unwrap(), expected);
+        assert_eq!(compact_json(&serde_json::to_string(&s).unwrap()).unwrap(), expected);
+        assert_eq!(json_body_len(&s), expected.len() - 2);
     }
 
     // -- handshake / dispatch of non-FFI methods -----------------------------

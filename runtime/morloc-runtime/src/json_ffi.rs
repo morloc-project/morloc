@@ -6,26 +6,7 @@ use std::ptr;
 
 use crate::cschema::CSchema;
 use crate::error::{clear_errmsg, set_errmsg, MorlocError};
-
-// ── quoted ─────────────────────────────────────────────────────────────────
-
-pub(crate) unsafe fn quoted(input: *const c_char) -> *mut c_char {
-    if input.is_null() {
-        return ptr::null_mut();
-    }
-    let s = CStr::from_ptr(input);
-    let bytes = s.to_bytes();
-    let len = bytes.len();
-    // Simple wrapping: "input" (matching C behavior — no escaping)
-    let buf = libc::calloc(len + 3, 1) as *mut c_char;
-    if buf.is_null() {
-        return ptr::null_mut();
-    }
-    *buf = b'"' as c_char;
-    std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf.add(1) as *mut u8, len);
-    *buf.add(len + 1) = b'"' as c_char;
-    buf
-}
+use morloc_runtime_types::json_text::push_json_string;
 
 // ── read_json_with_schema ──────────────────────────────────────────────────
 
@@ -457,10 +438,8 @@ pub(crate) unsafe fn json_write_key(jb: *mut JsonBuf, key: *const c_char) {
     if jb.is_null() || key.is_null() { return; }
     let jb = &mut *jb;
     jb_maybe_comma(jb);
-    let s = CStr::from_ptr(key).to_string_lossy();
-    jb.buf.push('"');
-    jb.buf.push_str(&s);
-    jb.buf.push_str("\":");
+    push_json_string(&mut jb.buf, &CStr::from_ptr(key).to_string_lossy());
+    jb.buf.push(':');
     // Don't set needs_comma — the value will follow immediately
     if let Some(needs) = jb.needs_comma.last_mut() {
         *needs = false;
@@ -474,23 +453,7 @@ pub(crate) unsafe fn json_write_string(jb: *mut JsonBuf, val: *const c_char) {
     if val.is_null() {
         jb.buf.push_str("null");
     } else {
-        let s = CStr::from_ptr(val).to_string_lossy();
-        // JSON-escape the string
-        jb.buf.push('"');
-        for ch in s.chars() {
-            match ch {
-                '"' => jb.buf.push_str("\\\""),
-                '\\' => jb.buf.push_str("\\\\"),
-                '\n' => jb.buf.push_str("\\n"),
-                '\r' => jb.buf.push_str("\\r"),
-                '\t' => jb.buf.push_str("\\t"),
-                c if c < '\x20' => {
-                    jb.buf.push_str(&format!("\\u{:04x}", c as u32));
-                }
-                c => jb.buf.push(c),
-            }
-        }
-        jb.buf.push('"');
+        push_json_string(&mut jb.buf, &CStr::from_ptr(val).to_string_lossy());
     }
 }
 
@@ -503,11 +466,6 @@ pub(crate) unsafe fn json_write_bool(jb: *mut JsonBuf, val: bool) {
 
 mod c_abi {
     use super::*;
-
-    #[no_mangle]
-    pub unsafe extern "C" fn quoted(input: *const c_char) -> *mut c_char {
-        super::quoted(input)
-    }
 
     #[no_mangle]
     pub unsafe extern "C" fn read_json_with_schema(dest: *mut u8, json_str: *mut c_char, schema: *const CSchema, errmsg: *mut *mut c_char) -> *mut u8 {

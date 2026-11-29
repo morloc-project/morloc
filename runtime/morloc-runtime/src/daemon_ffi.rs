@@ -3371,10 +3371,7 @@ unsafe fn getsockname_port(fd: i32) -> Option<u16> {
 }
 
 /// Render the port-file JSON and write it atomically (tmp + rename).
-/// Always emits all three keys; missing listeners are null. Path string
-/// escaping is intentionally minimal -- the unix socket path is a
-/// filesystem path under the caller's control, and we only need to
-/// escape `\` and `"` to keep the JSON well-formed.
+/// Always emits all three keys; missing listeners are null.
 fn write_port_file_atomic(
     path: &str,
     http_port: Option<u16>,
@@ -3396,17 +3393,7 @@ fn write_port_file_atomic(
     }
     body.push_str(",\"unix\":");
     match unix_path {
-        Some(s) => {
-            body.push('"');
-            for c in s.chars() {
-                match c {
-                    '\\' => body.push_str("\\\\"),
-                    '"' => body.push_str("\\\""),
-                    _ => body.push(c),
-                }
-            }
-            body.push('"');
-        }
+        Some(s) => morloc_runtime_types::json_text::push_json_string(&mut body, s),
         None => body.push_str("null"),
     }
     body.push('}');

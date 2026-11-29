@@ -232,8 +232,7 @@ fn die_with_pool_error(
 
 /// `s` as a JSON string.
 pub fn quoted(s: &str) -> String {
-    let escaped = serde_json::to_string(s).unwrap_or_else(|_| format!("\"{}\"", s));
-    escaped
+    morloc_runtime_types::json_text::json_string(s)
 }
 
 /// The list packet for a `@many` slot's tokens. `literal` JSON-quotes each

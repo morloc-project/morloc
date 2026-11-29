@@ -1429,7 +1429,6 @@ void* read_voidstar_binary(const uint8_t* blob, size_t blob_size, const Schema* 
 // Section 15: Function declarations -- Printing / output
 // ========================================================================
 
-char* quoted(const char* input);
 // Returns: 0 = ok, 1 = error (see errmsg), 2 = downstream pipe closed
 // (BrokenPipe on write). On 2, errmsg is NOT set; caller should exit with
 // 141 (128 + SIGPIPE) to match conventional CLI behavior.

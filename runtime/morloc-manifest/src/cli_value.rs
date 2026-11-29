@@ -4,6 +4,7 @@
 
 use crate::{Arg, Check, FormAtom, SourceAtom};
 use morloc_runtime_types::schema::{Schema, SerialType};
+use morloc_runtime_types::json_text;
 
 /// CLI-shape directives pulled out of a manifest arg.
 #[derive(Debug, Clone)]
@@ -78,13 +79,8 @@ pub fn is_float_list(schema: &Schema) -> bool {
 pub fn maybe_float_special_to_json(argv: &str) -> Option<String> {
     let trimmed = argv.trim();
     let stripped = trimmed.strip_prefix('\\').unwrap_or(trimmed);
-    let inner = match stripped {
-        "inf" => "inf",
-        "-inf" => "-inf",
-        "nan" => "nan",
-        _ => return None,
-    };
-    Some(format!("\"{}\"", inner))
+    let json = json_text::parse_nonfinite(stripped).and_then(json_text::nonfinite_json)?;
+    Some(json.to_string())
 }
 
 /// Decode inline byte-string escapes; other characters become their UTF-8

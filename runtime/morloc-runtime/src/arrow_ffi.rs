@@ -17,8 +17,10 @@ use crate::arrow_shm::{self, ArrowShmHeader};
 use crate::cschema::CSchema;
 use crate::error::{clear_errmsg, set_errmsg, MorlocError};
 use morloc_runtime_types::{PRINT_RESULT_ERR, PRINT_RESULT_OK, PRINT_RESULT_PIPE_CLOSED};
+use crate::json::FloatText;
 use crate::schema::{Schema, SerialType};
 use crate::shm::{self, RelPtr};
+use morloc_runtime_types::json_text::{parse_nonfinite, push_json_string};
 
 pub use crate::arrow_shm::{ARROW_BUFFER_ALIGN, ARROW_SHM_MAGIC, ARROW_SHM_VERSION};
 
@@ -280,34 +282,6 @@ pub(crate) fn arrow_copied_bytes() -> u64 {
 
 // -- Printers ----------------------------------------------------------------
 
-/// A float as the JSON writer writes it: `json::FloatText`, or the quoted
-/// `"nan"`, `"inf"`, `"-inf"`.
-fn push_float(out: &mut String, v: f64, single: bool) {
-    if v.is_nan() {
-        out.push_str("\"nan\"");
-    } else if v.is_infinite() {
-        out.push_str(if v > 0.0 { "\"inf\"" } else { "\"-inf\"" });
-    } else {
-        out.push_str(crate::json::FloatText::new(v, single).as_str());
-    }
-}
-
-fn json_escape(s: &str, out: &mut String) {
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 32 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-}
-
 fn hex(bytes: &[u8], out: &mut String) {
     out.push('"');
     for b in bytes {
@@ -319,7 +293,7 @@ fn hex(bytes: &[u8], out: &mut String) {
 /// Render one cell as JSON. Numbers and text render natively; nested
 /// lists and structs recurse; anything else renders as the quoted text
 /// Arrow's own formatter gives it (timestamps as ISO 8601, and so on).
-fn json_cell(col: &dyn Array, i: usize, out: &mut String) {
+pub(crate) fn json_cell(col: &dyn Array, i: usize, out: &mut String) {
     if col.is_null(i) {
         out.push_str("null");
         return;
@@ -339,10 +313,10 @@ fn json_cell(col: &dyn Array, i: usize, out: &mut String) {
         DataType::UInt16 => prim!(UInt16Type),
         DataType::UInt32 => prim!(UInt32Type),
         DataType::UInt64 => prim!(UInt64Type),
-        DataType::Float32 => push_float(out, f64::from(col.as_primitive::<Float32Type>().value(i)), true),
-        DataType::Float64 => push_float(out, col.as_primitive::<Float64Type>().value(i), false),
-        DataType::Utf8 => json_escape(col.as_string::<i32>().value(i), out),
-        DataType::LargeUtf8 => json_escape(col.as_string::<i64>().value(i), out),
+        DataType::Float32 => out.push_str(FloatText::json(f64::from(col.as_primitive::<Float32Type>().value(i)), true).as_str()),
+        DataType::Float64 => out.push_str(FloatText::json(col.as_primitive::<Float64Type>().value(i), false).as_str()),
+        DataType::Utf8 => push_json_string(out, col.as_string::<i32>().value(i)),
+        DataType::LargeUtf8 => push_json_string(out, col.as_string::<i64>().value(i)),
         DataType::Binary => hex(col.as_binary::<i32>().value(i), out),
         DataType::LargeBinary => hex(col.as_binary::<i64>().value(i), out),
         DataType::List(_) => {
@@ -360,7 +334,7 @@ fn json_cell(col: &dyn Array, i: usize, out: &mut String) {
                 if j > 0 {
                     out.push(',');
                 }
-                json_escape(f.name(), out);
+                push_json_string(out, f.name());
                 out.push(':');
                 json_cell(s.column(j).as_ref(), i, out);
             }
@@ -369,7 +343,7 @@ fn json_cell(col: &dyn Array, i: usize, out: &mut String) {
         _ => {
             let opts = arrow_cast::display::FormatOptions::default();
             match arrow_cast::display::ArrayFormatter::try_new(col, &opts) {
-                Ok(f) => json_escape(&f.value(i).to_string(), out),
+                Ok(f) => push_json_string(out, &f.value(i).to_string()),
                 Err(_) => out.push_str("null"),
             }
         }
@@ -426,7 +400,7 @@ unsafe fn print_arrow_as_json_impl(data: *const c_void, errmsg: *mut *mut c_char
             if c > 0 {
                 out.push(',');
             }
-            json_escape(field.name(), &mut out);
+            push_json_string(&mut out, field.name());
             out.push(':');
             json_cell(batch.column(c).as_ref(), r, &mut out);
         }
@@ -465,7 +439,7 @@ pub(crate) unsafe fn arrow_to_json_string(
             if c > 0 {
                 out.push(',');
             }
-            json_escape(field.name(), &mut out);
+            push_json_string(&mut out, field.name());
             out.push(':');
             json_cell(batch.column(c).as_ref(), r, &mut out);
         }
@@ -510,7 +484,7 @@ unsafe fn print_arrow_as_jsonl_impl(data: *const c_void, errmsg: *mut *mut c_cha
             if c > 0 {
                 out.push(',');
             }
-            json_escape(field.name(), &mut out);
+            push_json_string(&mut out, field.name());
             out.push(':');
             json_cell(batch.column(c).as_ref(), r, &mut out);
         }
@@ -875,14 +849,8 @@ fn json_column(
             })
             .collect()
     }
-    /// The non-finite spellings the JSON writer uses for a float.
     fn nonfinite(v: &serde_json::Value) -> Option<f64> {
-        match v.as_str()? {
-            "nan" => Some(f64::NAN),
-            "inf" => Some(f64::INFINITY),
-            "-inf" => Some(f64::NEG_INFINITY),
-            _ => None,
-        }
+        v.as_str().and_then(parse_nonfinite)
     }
     fn floats(values: &[&serde_json::Value], nullable: bool, name: &str) -> Result<Vec<Option<f64>>, MorlocError> {
         values
@@ -996,16 +964,6 @@ mod tests {
         let b = column(SerialType::Float32, r#"[{"c":"-inf"}]"#).unwrap();
         assert_eq!(b.as_primitive::<Float32Type>().value(0), f32::NEG_INFINITY);
         assert!(column(SerialType::Float64, r#"[{"c":"NaN"}]"#).is_err());
-    }
-
-    #[test]
-    fn table_json_quotes_non_finite_floats() {
-        let mut out = String::new();
-        for v in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.5] {
-            push_float(&mut out, v, false);
-            out.push(' ');
-        }
-        assert_eq!(out, "\"nan\" \"inf\" \"-inf\" 0.5 ");
     }
 
     #[test]

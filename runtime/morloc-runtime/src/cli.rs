@@ -12,6 +12,7 @@ use crate::cschema::CSchema;
 use crate::error::{clear_errmsg, set_errmsg, take_reason, MorlocError};
 use crate::packet;
 use morloc_runtime_types::width;
+use morloc_runtime_types::json_text::{nonfinite_json, parse_nonfinite};
 use crate::shm;
 
 /// Extensions that mark an argument as path-shaped for the
@@ -1260,8 +1261,10 @@ fn cell_json(text: &str, s: &crate::schema::Schema) -> Result<String, String> {
         }
         SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::Variant | SerialType::Enum => {
             let t = text.trim();
-            if is_float_schema(s) && crate::delimited::nonfinite(t).is_some() {
-                return Ok(format!("\"{}\"", t));
+            if is_float_schema(s) {
+                if let Some(json) = parse_nonfinite(t).and_then(nonfinite_json) {
+                    return Ok(json.to_string());
+                }
             }
             single_json_value(text)?;
             Ok(text.to_string())
@@ -1802,7 +1805,7 @@ fn augment_with_header_hint(
             let is_name = !cell_trim.is_empty()
                 && cell_trim.chars().next().map_or(false, |c| c.is_ascii_alphabetic())
                 && cell_trim.chars().all(|c| !c.is_ascii_digit())
-                && !(is_float_schema(col) && crate::delimited::nonfinite(cell_trim).is_some());
+                && !(is_float_schema(col) && parse_nonfinite(cell_trim).is_some());
             is_numeric_serial(&col.serial_type) && is_name
         });
     if !looks_like_header {
@@ -2281,14 +2284,8 @@ unsafe fn load_morloc_data_file_from(
             if let Ok(s) = std::str::from_utf8(bytes) {
                 let trimmed = s.trim();
                 let stripped = trimmed.strip_prefix('\\').unwrap_or(trimmed);
-                let inner: Option<&str> = match stripped {
-                    "inf" => Some("inf"),
-                    "-inf" => Some("-inf"),
-                    "nan" => Some("nan"),
-                    _ => None,
-                };
-                if let Some(token) = inner {
-                    let json_quoted = format!("\"{}\"", token);
+                let json = parse_nonfinite(stripped).and_then(nonfinite_json);
+                if let Some(json_quoted) = json {
                     let json_c = match std::ffi::CString::new(json_quoted) {
                         Ok(c) => c,
                         Err(_) => {
