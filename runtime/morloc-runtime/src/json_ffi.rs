@@ -158,11 +158,11 @@ use morloc_runtime_types::{RAW_FAILED, RAW_NOT_HANDLED, RAW_PIPE_CLOSED, RAW_WRI
 #[cfg(test)]
 pub(crate) unsafe fn write_raw_subpacket(bytes: &[u8], fd: i32) -> Result<i32, MorlocError> {
     use morloc_runtime_types::packet as pk;
-    if bytes.len() < 32 {
+    if bytes.len() < pk::PKT_HEADER_SIZE {
         return Ok(RAW_NOT_HANDLED);
     }
-    let header = pk::PacketHeader::from_bytes(bytes[..32].try_into().unwrap())?;
-    let meta_end = 32 + header.offset as usize;
+    let header = pk::PacketHeader::from_bytes(bytes[..pk::PKT_HEADER_SIZE].try_into().unwrap())?;
+    let meta_end = pk::PKT_HEADER_SIZE + header.offset as usize;
     let Some(end) = meta_end.checked_add(header.length as usize).filter(|&e| e <= bytes.len()) else {
         return Ok(RAW_NOT_HANDLED);
     };
@@ -179,10 +179,10 @@ pub(crate) unsafe fn write_raw_parts(head: &[u8], payload: &[u8], fd: i32) -> Re
     use crate::voidstar::Local;
     use morloc_runtime_types::packet as pk;
     use morloc_runtime_types::shm_types::Array;
-    if head.len() < 32 {
+    if head.len() < pk::PKT_HEADER_SIZE {
         return Ok(RAW_NOT_HANDLED);
     }
-    let header = pk::PacketHeader::from_bytes(head[..32].try_into().unwrap())?;
+    let header = pk::PacketHeader::from_bytes(head[..pk::PKT_HEADER_SIZE].try_into().unwrap())?;
     if !header.is_data() {
         return Ok(RAW_NOT_HANDLED);
     }
@@ -190,7 +190,7 @@ pub(crate) unsafe fn write_raw_parts(head: &[u8], payload: &[u8], fd: i32) -> Re
     if data.format != pk::PACKET_FORMAT_VOIDSTAR || data.compression != pk::PACKET_COMPRESSION_NONE {
         return Ok(RAW_NOT_HANDLED);
     }
-    let meta_end = 32 + header.offset as usize;
+    let meta_end = pk::PKT_HEADER_SIZE + header.offset as usize;
     let length = header.length as usize;
     if head.len() != meta_end || payload.len() > length || length - payload.len() >= 8 {
         return Ok(RAW_NOT_HANDLED);
@@ -533,7 +533,7 @@ mod raw_write_tests {
     use morloc_runtime_types::packet as pk;
 
     fn subpacket(schema: &str, payload: &[u8], compression: u8) -> Vec<u8> {
-        let meta_len = (8 + schema.len() + 1 + 31) / 32 * 32;
+        let meta_len = (8 + schema.len() + 1).div_ceil(morloc_runtime_types::packet::METADATA_BLOCK_ALIGNMENT) * morloc_runtime_types::packet::METADATA_BLOCK_ALIGNMENT;
         let mut hdr = pk::PacketHeader::data_mesg(pk::PACKET_FORMAT_VOIDSTAR, payload.len() as u64);
         hdr.offset = meta_len as u32;
         hdr.command.data.compression = compression;

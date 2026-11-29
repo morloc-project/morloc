@@ -13,7 +13,7 @@ use std::path::Path;
 use std::ptr;
 
 use morloc_runtime_types::cschema::CSchema;
-use morloc_runtime_types::packet::{PacketHeader, MLC_KIND_IFILE};
+use morloc_runtime_types::packet::{PacketHeader, MLC_KIND_IFILE, PKT_HEADER_SIZE};
 use morloc_runtime_types::pattern::{
     check_pattern_against_schema, parse_pattern, path_to_walker_input, EncodedArg,
 };
@@ -249,10 +249,10 @@ fn ensure_atexit_registered() {
 fn handle_stdin_input(args: &ViewArgs, selection: &OutputSelection) -> String {
     use std::io::Read;
 
-    let mut prefix = [0u8; 32];
+    let mut prefix = [0u8; PKT_HEADER_SIZE];
     let mut stdin = std::io::stdin().lock();
     let mut got = 0usize;
-    while got < 32 {
+    while got < PKT_HEADER_SIZE {
         match stdin.read(&mut prefix[got..]) {
             Ok(0) => break,
             Ok(n) => got += n,
@@ -263,7 +263,7 @@ fn handle_stdin_input(args: &ViewArgs, selection: &OutputSelection) -> String {
         }
     }
     // Short read (< 32 bytes) can't be any packet; drain what we have.
-    if got < 32 {
+    if got < PKT_HEADER_SIZE {
         return match drain_stdin_to_temp_with_prefix(&prefix[..got], &mut stdin) {
             Ok(p) => p,
             Err(e) => {
@@ -327,7 +327,7 @@ fn fill_from(r: &mut impl std::io::Read, b: &mut [u8]) -> std::io::Result<bool> 
 fn stream_stdin_dispatch(
     args: &ViewArgs,
     selection: &OutputSelection,
-    header_prefix: &[u8; 32],
+    header_prefix: &[u8; PKT_HEADER_SIZE],
     stdin: &mut std::io::StdinLock<'_>,
 ) -> ! {
     use morloc_runtime_types::packet::{
@@ -435,7 +435,7 @@ fn stream_stdin_dispatch(
     };
 
     // Sub-packet loop.
-    let mut hdr_buf = [0u8; 32];
+    let mut hdr_buf = [0u8; PKT_HEADER_SIZE];
     loop {
         // Read the next sub-packet's 32-byte header.
         match read_exact_or_eof(stdin, &mut hdr_buf) {

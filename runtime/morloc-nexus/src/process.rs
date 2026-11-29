@@ -1453,7 +1453,7 @@ fn wait_for_daemon(socket: &PoolSocket, pool_index: usize) -> Result<(), String>
         if stream.write_all(&ping).is_err() {
             continue;
         }
-        let mut resp = [0u8; 32];
+        let mut resp = [0u8; morloc_runtime_types::packet::PKT_HEADER_SIZE];
         let mut got = 0;
         let answered = loop {
             if let Some(e) = gone("started") {
@@ -2018,7 +2018,7 @@ mod tests {
             let (mut c, _) = listener.accept().unwrap();
             drop(listener);
             let _ = std::fs::remove_file(&path);
-            let mut ping = [0u8; 32];
+            let mut ping = [0u8; morloc_runtime_types::packet::PKT_HEADER_SIZE];
             c.read_exact(&mut ping).unwrap();
             std::thread::sleep(Duration::from_millis(600));
             let _ = c.write_all(&ping);
@@ -2044,7 +2044,7 @@ mod tests {
         let pool = std::thread::spawn(move || {
             let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
             let (mut c, _) = listener.accept().unwrap();
-            let mut ping = [0u8; 32];
+            let mut ping = [0u8; morloc_runtime_types::packet::PKT_HEADER_SIZE];
             c.read_exact(&mut ping).unwrap();
             PIDS[idx].store(-1, Ordering::SeqCst);
             let _ = held.recv();

@@ -45,6 +45,7 @@ use morloc_runtime_types::packet::{
     PKT_LENGTH_OFF, PKT_OFFSET_OFF, PKT_SOURCE_OFF,
 };
 use morloc_runtime_types::shm_types::{align_up, encode_relptr, relptr_offset, Array, RelPtr, RELNULL};
+use morloc_runtime_types::slots::{INT_WORD_OFFSET, VARIANT_PAYLOAD_OFFSET};
 
 // Re-export the schema surface a generated pool needs (also brings Schema/
 // SerialType into scope here), so a pool depends on rustmorloc alone.
@@ -2003,10 +2004,10 @@ impl<'a> WriteWalk<'a> {
     /// As for `variant_payload`.
     pub unsafe fn variant_arm<'s>(&mut self, dest: *mut u8, arm: &'s Schema, tag: u8) -> (*mut u8, &'s Schema) {
         *dest = tag;
-        core::ptr::write_bytes(dest.add(1), 0, VARIANT_PAYLOAD - 1);
+        core::ptr::write_bytes(dest.add(1), 0, VARIANT_PAYLOAD_OFFSET - 1);
         let a = resolve_recur(arm);
         let slot = self.alloc(a);
-        core::ptr::write_unaligned(dest.add(VARIANT_PAYLOAD) as *mut RelPtr, self.rel(slot));
+        core::ptr::write_unaligned(dest.add(VARIANT_PAYLOAD_OFFSET) as *mut RelPtr, self.rel(slot));
         (slot, a)
     }
 
@@ -2270,7 +2271,7 @@ impl ReadWalk {
     /// # Safety
     /// `data` must point at a variant slot whose payload pointer is live.
     pub unsafe fn payload_ptr(&self, data: *const u8, arm: &Schema) -> *const u8 {
-        let rel = core::ptr::read_unaligned(data.add(VARIANT_PAYLOAD) as *const RelPtr);
+        let rel = core::ptr::read_unaligned(data.add(VARIANT_PAYLOAD_OFFSET) as *const RelPtr);
         resolve(rel, resolve_recur(arm).width, self.space)
     }
 
@@ -2391,14 +2392,13 @@ macro_rules! int_impl {
                             morloc_throw(reason_or_abort(err, "mlc_write_handle_voidstar"));
                         }
                     }
-                    // Inline BigInt [size=1, value] (16 bytes); v1 never emits
-                    // multi-limb (I6 handles consume).
+                    // v1 never emits multi-limb (I6 handles consume).
                     SerialType::Int => {
                         let v = i64::try_from(*self as i128).unwrap_or_else(|_| {
                             morloc_throw(format!("{} does not fit the Int this Rust value is written as", *self))
                         });
                         core::ptr::write_unaligned(dest as *mut i64, 1);
-                        core::ptr::write_unaligned((dest as *mut i64).add(1), v);
+                        core::ptr::write_unaligned(dest.add(INT_WORD_OFFSET) as *mut i64, v);
                     }
                     SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16
                     | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16
@@ -2500,7 +2500,7 @@ unsafe fn read_int(schema: &Schema, data: *const u8) -> i128 {
             if size > 1 {
                 morloc_throw(format!("Integer overflow: {size}-limb integer does not fit in a fixed-width type"));
             }
-            if size == 0 { 0 } else { core::ptr::read_unaligned((data as *const i64).add(1)) as i128 }
+            if size == 0 { 0 } else { core::ptr::read_unaligned(data.add(INT_WORD_OFFSET) as *const i64) as i128 }
         }
         SerialType::Enum => core::ptr::read_unaligned(data) as i128,
         SerialType::Nil | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant => {
@@ -2865,9 +2865,6 @@ impl<T: FromVoidstar> FromVoidstar for Option<T> {
 // reach them anyway (RelPtr and its helpers are not part of this crate's
 // public API).
 
-/// Byte offset of a variant's payload pointer within its slot.
-const VARIANT_PAYLOAD: usize = 8;
-
 /// Write a variant slot for an arm with no fields: the tag, determined
 /// padding, and a null payload pointer.
 ///
@@ -2875,8 +2872,8 @@ const VARIANT_PAYLOAD: usize = 8;
 /// `dest` must point at a writable slot of at least the schema's width.
 pub unsafe fn write_variant_nullary(dest: *mut u8, tag: u8) {
     *dest = tag;
-    core::ptr::write_bytes(dest.add(1), 0, VARIANT_PAYLOAD - 1);
-    core::ptr::write_unaligned(dest.add(VARIANT_PAYLOAD) as *mut RelPtr, RELNULL);
+    core::ptr::write_bytes(dest.add(1), 0, VARIANT_PAYLOAD_OFFSET - 1);
+    core::ptr::write_unaligned(dest.add(VARIANT_PAYLOAD_OFFSET) as *mut RelPtr, RELNULL);
 }
 
 /// The tag a variant slot carries.

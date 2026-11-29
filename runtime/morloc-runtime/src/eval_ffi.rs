@@ -13,6 +13,7 @@ use crate::error::{clear_errmsg, set_errmsg, MorlocError};
 use crate::manifest_ffi::*;
 use crate::shm::{self, AbsPtr, RelPtr};
 use morloc_runtime_types::{slice, width};
+use morloc_runtime_types::slots::{self, INT_WORD_OFFSET, VARIANT_PAYLOAD_OFFSET};
 
 /// Consume a C errmsg pointer and return its text, or `fallback` if it is null.
 unsafe fn take_c_errmsg_or(err: *mut c_char, fallback: &str) -> String {
@@ -175,23 +176,6 @@ pub fn decimal_to_limbs(s: &str) -> Result<Vec<u64>, MorlocError> {
     }
 
     Ok(limbs)
-}
-
-/// The inline `[size, value]` pair of an `Int` whose two's-complement limbs
-/// are `limbs`, or `None` when it needs more than one limb. A single limb is
-/// the value's own two's-complement bits.
-pub fn inline_bigint(limbs: &[u64]) -> Option<[i64; 2]> {
-    match limbs {
-        [] => Some(inline_i64(0)),
-        [v] => Some(inline_i64(v.cast_signed())),
-        _ => None,
-    }
-}
-
-/// The inline `[size, value]` pair of an `Int` holding `n`: one limb, even
-/// for zero, so every value has one encoding.
-pub fn inline_i64(n: i64) -> [i64; 2] {
-    [1, n]
 }
 
 /// Convert BigInt limbs (little-endian, two's complement) back to decimal string.
@@ -609,10 +593,10 @@ unsafe fn read_int_as_i64(
             });
         }
         SerialType::Int => {
-            // Inline BigInt: [size, value_or_relptr]. Sizes 0 and 1 fit i64.
-            return match *(ptr as *const usize) {
+            // Sizes 0 and 1 fit i64.
+            return match slots::int_limbs(ptr) {
                 0 => Ok(0),
-                1 => Ok(*(ptr.add(std::mem::size_of::<usize>()) as *const i64)),
+                1 => Ok(*(ptr.add(INT_WORD_OFFSET) as *const i64)),
                 _ => Err(MorlocError::Other(
                     "Bracket bound: BigInt with more than 1 limb does not fit in i64".into(),
                 )),
@@ -654,7 +638,7 @@ unsafe fn write_int_to_dest(
     let stype = (*schema).serial_type;
     match SerialType::from_u32(stype) {
         Some(SerialType::Int) => {
-            *(dest as *mut [i64; 2]) = inline_i64(n);
+            *(dest as *mut [i64; 2]) = slots::inline_i64(n);
             Some(Ok(()))
         }
         Some(kind) => width::write_int_slot(kind, dest, i128::from(n)),
@@ -898,16 +882,15 @@ unsafe fn morloc_eval_r(
                 };
                 let limbs = decimal_to_limbs(decimal)?;
                 let nlimbs = limbs.len();
-                if let Some(inline) = inline_bigint(&limbs) {
+                if let Some(inline) = slots::inline_bigint(&limbs) {
                     *(dest as *mut [i64; 2]) = inline;
                 } else {
-                    // Overflow: [size=nlimbs, relptr to limb array]
                     let abs = shm::shmemcpy(
                         limbs.as_ptr() as *const u8,
                         nlimbs * std::mem::size_of::<u64>(),
                     )?;
                     *(dest as *mut usize) = nlimbs;
-                    *(dest.add(std::mem::size_of::<usize>()) as *mut RelPtr) = shm::abs2rel(abs)?;
+                    *(dest.add(INT_WORD_OFFSET) as *mut RelPtr) = shm::abs2rel(abs)?;
                 }
             } else {
                 ptr::copy_nonoverlapping(
@@ -1785,8 +1768,8 @@ unsafe fn morloc_eval_r(
             match morloc_eval_r(body, ok_payload.add(ok_off), ok_width, bndvars) {
                 Ok(_) => {
                     *dest = ok_byte;
-                    ptr::write_bytes(dest.add(1), 0, 7);
-                    *(dest.add(8) as *mut shm::RelPtr) = shm::abs2rel(ok_payload)?;
+                    ptr::write_bytes(dest.add(1), 0, VARIANT_PAYLOAD_OFFSET - 1);
+                    *(dest.add(VARIANT_PAYLOAD_OFFSET) as *mut shm::RelPtr) = shm::abs2rel(ok_payload)?;
                 }
                 Err(e) if is_user_throw(&e) => {
                     crate::eval_arena::rollback_to(cp);
@@ -1807,8 +1790,8 @@ unsafe fn morloc_eval_r(
                         std::mem::size_of::<shm::Array>(),
                     );
                     *dest = err_byte;
-                    ptr::write_bytes(dest.add(1), 0, 7);
-                    *(dest.add(8) as *mut shm::RelPtr) = shm::abs2rel(err_payload)?;
+                    ptr::write_bytes(dest.add(1), 0, VARIANT_PAYLOAD_OFFSET - 1);
+                    *(dest.add(VARIANT_PAYLOAD_OFFSET) as *mut shm::RelPtr) = shm::abs2rel(err_payload)?;
                 }
                 Err(e) => return Err(e),
             }
@@ -1835,9 +1818,9 @@ unsafe fn morloc_eval_r(
             let arm = *(*vschema).parameters.add(tag);
             if !dest.is_null() {
                 *dest = (*me).tag;
-                std::ptr::write_bytes(dest.add(1), 0, 7);
+                std::ptr::write_bytes(dest.add(1), 0, VARIANT_PAYLOAD_OFFSET - 1);
                 if (*me).nfields == 0 {
-                    *(dest.add(8) as *mut shm::RelPtr) = shm::RELNULL;
+                    *(dest.add(VARIANT_PAYLOAD_OFFSET) as *mut shm::RelPtr) = shm::RELNULL;
                 } else {
                     let payload = shm::shmalloc((*arm).width)?;
                     std::ptr::write_bytes(payload, 0, (*arm).width);
@@ -1848,7 +1831,7 @@ unsafe fn morloc_eval_r(
                         let fwidth = (*(*(*arm).parameters.add(i))).width;
                         morloc_eval_r(fexpr, payload.add(foff), fwidth, bndvars)?;
                     }
-                    *(dest.add(8) as *mut shm::RelPtr) = shm::abs2rel(payload)?;
+                    *(dest.add(VARIANT_PAYLOAD_OFFSET) as *mut shm::RelPtr) = shm::abs2rel(payload)?;
                 }
             }
         }
@@ -1869,7 +1852,7 @@ unsafe fn morloc_eval_r(
                     "constructor field: index {idx} is out of range for this arm"
                 )));
             }
-            let rel = *(subject_ptr.add(8) as *const shm::RelPtr);
+            let rel = slots::variant_payload(subject_ptr);
             if rel == shm::RELNULL {
                 return Err(MorlocError::Other(
                     "constructor field read from an arm carrying no payload".into(),

@@ -301,7 +301,6 @@ unsafe fn walk_c(
                 stack.push(Todo { schema: inner, data: abs, idx: 0, path_len: here, seg: Seg::Some });
             }
             Some(SerialType::Variant) => {
-                // A tag byte, then a relative pointer to the arm's fields.
                 let tag = *(t.data as *const u8) as usize;
                 if tag >= s.size || s.parameters.is_null() {
                     continue;
@@ -310,7 +309,7 @@ unsafe fn walk_c(
                 if arm.is_null() {
                     continue;
                 }
-                let rel = *(t.data.add(8) as *const shm::RelPtr);
+                let rel = morloc_runtime_types::slots::variant_payload(t.data);
                 if rel == shm::RELNULL {
                     continue;
                 }

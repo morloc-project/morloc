@@ -34,7 +34,7 @@ use crate::fork_policy::Held;
 
 use morloc_runtime_types::packet::{
     read_schema_from_meta,
-    PacketHeader,
+    PacketHeader, PKT_HEADER_SIZE,
     MLC_KIND_CHANNEL, MLC_KIND_IFILE, MLC_KIND_ISTREAM, MLC_KIND_OSTREAM,
     PACKET_COMPRESSION_NONE, PACKET_COMPRESSION_ZSTD,
     PACKET_FORMAT_VOIDSTAR,
@@ -53,6 +53,7 @@ use crate::shm::{self, AbsPtr};
 use crate::voidstar::{self, Space};
 use crate::stream_walk::*;
 use crate::stream_format::*;
+use crate::buf_layout::{max_records, record_at, BufLayout, HDR};
 use morloc_runtime_types::{slice, width};
 
 // ── Constants ─────────────────────────────────────────────────────────────
@@ -3418,8 +3419,8 @@ fn grow_index_capacity(
     let data_used = slot.write_buffer_data_used.get() as usize;
     let n = slot.write_buffer_index_count.get();
 
-    let old_data_offset = 16 + (old_cap as usize) * w;
-    let new_data_offset = 16 + (new_cap as usize) * w;
+    let old_data_offset = BufLayout::new(w, old_cap as usize).data_start();
+    let new_data_offset = BufLayout::new(w, new_cap as usize).data_start();
     let shift: isize = (new_data_offset - old_data_offset) as isize;
 
     let buf_abs = crate::shm::rel2abs(slot.write_buffer.get())?;
@@ -3433,7 +3434,7 @@ fn grow_index_capacity(
         }
         let res = crate::recur::Resolver::new(&local.elem_schema);
         for i in 0..n {
-            let inline_off = 16 + (i as usize) * w;
+            let inline_off = record_at(w, i as usize);
             // SLOT-35: the buffer's own bytes, moved, cannot be put back.
             if let Err(e) = unsafe {
                 crate::voidstar::shift_buffer_relptrs_with(
@@ -3997,16 +3998,17 @@ fn flush_write_buffer_at(
     let cap = slot.write_buffer_index_cap.get() as usize;
     let data_used = slot.write_buffer_data_used.get() as usize;
     let records = n as usize * w;
-    let len = 16 + records + data_used;
+    let packed = BufLayout::new(w, n as usize);
+    let len = packed.data_at(data_used);
     let landing = voidstar::Landing::new(len)?;
     let dst = landing.as_mut_ptr();
-    // SAFETY: SLOT-20: the buffer holds `n` records at 16 and `data_used`
+    // SAFETY: SLOT-20: the buffer holds `n` records at HDR and `data_used`
     // bytes at its data region; the landing holds `len` bytes.
     unsafe {
-        std::ptr::write_unaligned(dst as *mut shm_types_crate::Array, shm_types_crate::Array { size: n as usize, data: 16 });
-        std::ptr::copy_nonoverlapping(buf_abs.add(16), dst.add(16), records);
+        std::ptr::write_unaligned(dst as *mut shm_types_crate::Array, shm_types_crate::Array { size: n as usize, data: HDR as RelPtr });
+        std::ptr::copy_nonoverlapping(buf_abs.add(HDR), dst.add(HDR), records);
         if data_used > 0 {
-            std::ptr::copy_nonoverlapping(buf_abs.add(16 + cap * w), dst.add(16 + records), data_used);
+            std::ptr::copy_nonoverlapping(buf_abs.add(BufLayout::new(w, cap).data_start()), dst.add(packed.data_start()), data_used);
         }
         crate::write_behind::shift_records(dst, n as usize, (cap - n as usize) * w, data_used, elem)?;
     }
@@ -4085,13 +4087,13 @@ fn ensure_write_room(g: &SlotGuard, need: usize) -> Result<(), MorlocError> {
 /// a buffer of `buf_size` can hold at `w` bytes an element. Capacity then
 /// doubles while the buffer has room.
 fn initial_index_cap(buf_size: usize, w: usize) -> u64 {
-    let max_index_cap = buf_size.saturating_sub(16) / w.max(1);
+    let max_index_cap = max_records(buf_size, w);
     (WRITE_BUFFER_INDEX_INITIAL_CAP as usize).min(max_index_cap).max(1) as u64
 }
 
 // SLOT-20
 fn full_index_cap(buf_size: usize, w: usize) -> u64 {
-    let max_cap = (buf_size.saturating_sub(16) / w.max(1)) as u64;
+    let max_cap = max_records(buf_size, w) as u64;
     let cap = initial_index_cap(buf_size, w);
     match max_cap / cap {
         0 => cap,
@@ -4147,7 +4149,7 @@ fn place_flat(
     }
     let k = (cap - count).min(want as u64) as usize;
     batch.placing(k as u64)?;
-    let at = 16 + count as usize * w;
+    let at = record_at(w, count as usize);
     // SLOT-20: the index capacity never depends on the block's size.
     let mut index_cap = match slot.write_buffer_index_cap.get() {
         0 => initial_index_cap(buf_size, w),
@@ -4190,10 +4192,10 @@ fn place_one(
     }
 
     // SLOT-20: an element an empty buffer with a one-slot index cannot hold.
-    let min_required = (16 + w).checked_add(variable_size).ok_or_else(too_big)?;
+    let min_required = record_at(w, 1).checked_add(variable_size).ok_or_else(too_big)?;
     if min_required > buf_size {
         batch.seal(g, local)?;
-        let len = 16usize.checked_add(flat_len).ok_or_else(too_big)?;
+        let len = HDR.checked_add(flat_len).ok_or_else(too_big)?;
         return Ok(Placement::Oversize { len });
     }
 
@@ -4205,8 +4207,7 @@ fn place_one(
         } else {
             slot.write_buffer_index_cap.get()
         };
-        let candidate_index_bytes = (candidate_cap as usize) * w;
-        let required = (16 + candidate_index_bytes)
+        let required = BufLayout::new(w, candidate_cap as usize).data_start()
             .checked_add(slot.write_buffer_data_used.get() as usize)
             .and_then(|r| r.checked_add(variable_size))
             .ok_or_else(too_big)?;
@@ -4224,25 +4225,25 @@ fn place_one(
         // nothing buffered, shrinking it moves nothing, and the oversize
         // check above guarantees one slot fits.
         if slot.write_buffer_index_count.get() == 0 {
-            let fit = ((buf_size - 16 - variable_size) / w.max(1)).max(1) as u64;
+            let fit = max_records(buf_size - variable_size, w).max(1) as u64;
             slot.write_buffer_index_cap.set(fit.min(slot.write_buffer_index_cap.get()));
             continue;
         }
         batch.seal(g, local)?;
     }
 
-    let slot_at = 16 + (slot.write_buffer_index_count.get() as usize) * w;
-    let data_region_start = 16 + (slot.write_buffer_index_cap.get() as usize) * w;
-    let data_at = data_region_start + (slot.write_buffer_data_used.get() as usize);
+    let layout = BufLayout::new(w, slot.write_buffer_index_cap.get() as usize);
+    let slot_at = layout.slot(slot.write_buffer_index_count.get() as usize);
+    let data_at = layout.data_at(slot.write_buffer_data_used.get() as usize);
     slot.write_buffer_index_count.set(slot.write_buffer_index_count.get() + 1);
     slot.write_buffer_data_used.set(slot.write_buffer_data_used.get() + variable_size as u64);
     Ok(Placement::Buffer { slot_at, data_at, raw: raw_variable_size, var: variable_size })
 }
 
-// SLOT-20: an oversize sub-packet holds one element, its slot at 16.
-// SAFETY: SLOT-20: `base` addresses at least 16 writable bytes.
+// SLOT-20: an oversize sub-packet holds one element, its slot at HDR.
+// SAFETY: SLOT-20: `base` addresses at least HDR writable bytes.
 unsafe fn oversize_header(base: *mut u8) {
-    std::ptr::write_unaligned(base as *mut shm_types_crate::Array, shm_types_crate::Array { size: 1, data: 16 as RelPtr });
+    std::ptr::write_unaligned(base as *mut shm_types_crate::Array, shm_types_crate::Array { size: 1, data: HDR as RelPtr });
 }
 
 // SLOT-20: one element from `elem_src`, into the write buffer or a
@@ -4260,7 +4261,7 @@ fn append_one_element(
     let w = elem.width;
     let inline_int = elem.serial_type == SerialType::Int
         // SAFETY: SLOT-20: an Int's slot starts with its limb count.
-        && unsafe { *(elem_src as *const usize) } <= 1;
+        && unsafe { morloc_runtime_types::slots::int_limbs(elem_src) } <= 1;
     let table = elem.serial_type == SerialType::Table;
     let flat_len = if inline_int {
         w
@@ -4273,10 +4274,10 @@ fn append_one_element(
             let fill = |base: *mut u8| unsafe {
                 oversize_header(base);
                 if table || inline_int {
-                    std::ptr::copy_nonoverlapping(elem_src as *const u8, base.add(16), flat_len);
-                    crate::voidstar::shift_buffer_relptrs(base, oversize_len, 16, elem, 16isize)
+                    std::ptr::copy_nonoverlapping(elem_src as *const u8, base.add(HDR), flat_len);
+                    crate::voidstar::shift_buffer_relptrs(base, oversize_len, HDR, elem, HDR as isize)
                 } else {
-                    crate::voidstar::flatten_portable_in_place(base, 16, 16 + w, flat_len, elem_src, elem, res)
+                    crate::voidstar::flatten_portable_in_place(base, HDR, record_at(w, 1), flat_len, elem_src, elem, res)
                 }
             };
             if slot.kind.get() != MLC_KIND_CHANNEL {
@@ -4431,7 +4432,7 @@ fn write_batch(
     let res = crate::recur::Resolver::new(&elem);
     // SAFETY: SLOT-20: element `i` of the batch starts with its limb count.
     let inline_int = |i: u64| elem.serial_type == SerialType::Int
-        && unsafe { *(elem_data_base.add(i as usize * w) as *const usize) } <= 1;
+        && unsafe { morloc_runtime_types::slots::int_limbs(elem_data_base.add(i as usize * w)) } <= 1;
     let mut i = 0u64;
     while i < n_elements {
         if flat_route(&elem, buf_size, inline_int(i), slot.write_buffer_data_used.get()) {
@@ -4687,7 +4688,7 @@ impl Txn {
 // SLOT-20, SLOT-36
 fn flat_route(elem: &Schema, buf_size: usize, inline_int: bool, data_used: u64) -> bool {
     let w = elem.width;
-    w > 0 && 16 + w <= buf_size && (elem.is_fixed_width() || (inline_int && data_used == 0))
+    w > 0 && record_at(w, 1) <= buf_size && (elem.is_fixed_width() || (inline_int && data_used == 0))
 }
 
 // SLOT-36
@@ -4732,14 +4733,14 @@ fn place_room(t: &mut Txn, size: usize) -> Result<MlcRoom, MorlocError> {
             }
             Placement::Oversize { len } => {
                 let block = batch.hold_oversize(len)?;
-                // SAFETY: SLOT-20: the block holds `len = 16 + size` bytes.
+                // SAFETY: SLOT-20: the block holds `len = HDR + size` bytes.
                 unsafe {
                     MlcRoom {
-                        slot: block.add(16),
-                        data: block.add(16 + w),
+                        slot: block.add(HDR),
+                        data: block.add(record_at(w, 1)),
                         end: block.add(len),
                         base: block,
-                        origin: block.add(16),
+                        origin: block.add(HDR),
                     }
                 }
             }
@@ -4854,7 +4855,7 @@ fn place_bytes(t: &mut Txn, src: *const u8, n: usize, flags: u32, bad: &mut Opti
     let level = batch.level;
     let (base, slot_at, data_at, var) = match place_one(g, local, batch, flat_len, buf_size)? {
         Placement::Buffer { slot_at, data_at, var, .. } => (crate::shm::rel2abs(g.slot().write_buffer.get())?, slot_at, data_at, var),
-        Placement::Oversize { len } => (batch.hold_oversize(len)?, 16, 16 + shape.width, len - 16 - shape.width),
+        Placement::Oversize { len } => (batch.hold_oversize(len)?, HDR, record_at(shape.width, 1), len - record_at(shape.width, 1)),
     };
     let body_at = data_at + if n == 0 { 0 } else { shape.head };
     let data = if n == 0 { 0 } else { body_at as RelPtr };
@@ -4941,7 +4942,7 @@ fn place_pieces(
     let level = batch.level;
     let (base, slot_at, data_at, var) = match place_one(g, local, batch, flat_len, buf_size)? {
         Placement::Buffer { slot_at, data_at, var, .. } => (crate::shm::rel2abs(g.slot().write_buffer.get())?, slot_at, data_at, var),
-        Placement::Oversize { len } => (batch.hold_oversize(len)?, 16, 16 + shape.width, len - 16 - shape.width),
+        Placement::Oversize { len } => (batch.hold_oversize(len)?, HDR, record_at(shape.width, 1), len - record_at(shape.width, 1)),
     };
     let origin = data_at - shape.width;
     let end = data_at + var;
@@ -5164,18 +5165,17 @@ fn claim_next_subpacket(
     }
     let cursor = slot.cursor.get();
     let end = if slot.data_end.get() != 0 { slot.data_end.get().min(local.mmap_size) } else { local.mmap_size };
-    if cursor >= end || cursor + 32 > end {
+    if cursor >= end {
         return Ok(None);
     }
-    let hdr_bytes = unsafe {
-        std::slice::from_raw_parts((local.mmap_ptr as *const u8).add(cursor as usize), 32)
+    let Some(header) = crate::stream_format::header_at(local.mmap_ptr, end, cursor) else {
+        return Ok(None);
     };
-    let header = morloc_runtime_types::packet::PacketHeader::from_bytes(hdr_bytes.try_into().unwrap())?;
+    let header = header?;
     if !header.is_data() {
         return Ok(None);
     }
-    let size = header.length.checked_add(32 + header.offset as u64);
-    let Some(size) = size.filter(|&size| size <= end - cursor) else {
+    let Some(size) = header.packet_len().filter(|&size| size <= end - cursor) else {
         return Err(MorlocError::Packet(format!(
             "stream handle {:#x}: a sub-packet runs past the end of the stream", handle,
         )));
@@ -5256,7 +5256,7 @@ struct AheadPick {
 /// for anything else (the end of the data, a footer, an uncompressed or
 /// malformed sub-packet).
 fn ahead_pick(local: &ProcessLocalSlot, off: u64, end: u64) -> Option<AheadPick> {
-    if off + 32 > end {
+    if off + PKT_HEADER_SIZE as u64 > end {
         return None;
     }
     let (header, payload_off, payload_len) = read_subpacket_header(local, off).ok()?;
@@ -5861,7 +5861,7 @@ fn stream_payload_hint(handle: i64) -> Option<(u64, u64)> {
             payload += if data.compression == PACKET_COMPRESSION_NONE {
                 payload_len
             } else {
-                let hdr_meta_len = 32 + header.offset as usize;
+                let hdr_meta_len = PKT_HEADER_SIZE + header.offset as usize;
                 // SAFETY: read_subpacket_header validated the header and its
                 // metadata lie inside the mapping.
                 let hdr_meta = unsafe {
@@ -6132,15 +6132,9 @@ pub fn shared_stream_layout(handle: i64) -> Result<Vec<(u64, u64, u64)>, MorlocE
                     "@streamLayout: DATA packet has no synthesized index entry".into(),
                 ))?
                 .elem_count;
-            if local.mmap_size < 32 {
-                return Err(MorlocError::Packet(
-                    "@streamLayout: DATA packet is shorter than a packet header".into(),
-                ));
-            }
-            let hdr_bytes = unsafe {
-                std::slice::from_raw_parts(local.mmap_ptr as *const u8, 32)
-            };
-            let header = PacketHeader::from_bytes(hdr_bytes.try_into().unwrap())?;
+            let header = header_at(local.mmap_ptr, local.mmap_size, 0).ok_or_else(|| MorlocError::Packet(
+                "@streamLayout: DATA packet is shorter than a packet header".into(),
+            ))??;
             // IFile only opens uncompressed DATA packets (open_data_packet
             // rejects compressed monoliths), so header.length is the
             // uncompressed payload size. Assert it rather than trust the
@@ -6173,7 +6167,7 @@ pub fn shared_stream_layout(handle: i64) -> Result<Vec<(u64, u64, u64)>, MorlocE
             } else {
                 // Header + metadata are contiguous with the header; sum the
                 // FRAME_INDEX frame uncompressed sizes (no payload touched).
-                let hdr_meta_len = 32 + header.offset as usize;
+                let hdr_meta_len = PKT_HEADER_SIZE + header.offset as usize;
                 let hdr_meta = unsafe {
                     std::slice::from_raw_parts(
                         (local.mmap_ptr as *const u8).add(entry_off as usize),
@@ -7068,21 +7062,21 @@ pub fn read_schema_from_file(path: &str) -> Result<String, MorlocError> {
     let mut buf = vec![0u8; 4096];
     let n = f.read(&mut buf)
         .map_err(|e| MorlocError::Io(e))?;
-    if n < 32 {
+    if n < PKT_HEADER_SIZE {
         return Err(MorlocError::Packet(format!(
             "file '{}' too short to contain a packet header ({} bytes)",
             path, n
         )));
     }
     buf.truncate(n);
-    let header = PacketHeader::from_bytes(buf[..32].try_into().unwrap())?;
+    let header = PacketHeader::from_bytes(buf[..PKT_HEADER_SIZE].try_into().unwrap())?;
     if !header.is_stream() && !header.is_data() {
         return Err(MorlocError::Packet(format!(
             "file '{}' is not a stream or data packet", path
         )));
     }
     // Parse the metadata block in-place.
-    let meta_end = 32usize.checked_add(header.offset as usize)
+    let meta_end = PKT_HEADER_SIZE.checked_add(header.offset as usize)
         .ok_or_else(|| MorlocError::Packet("offset overflow".into()))?;
     if meta_end > buf.len() {
         // Schema is past our pread window; read more.
@@ -7219,7 +7213,7 @@ fn materialize_subpacket_at_offset(
 ) -> Result<(SubpacketSrc, u64), MorlocError> {
     let (header, payload_off, payload_len) =
         read_subpacket_header(local, subpacket_off)?;
-    let on_disk_size = 32 + header.offset as u64 + header.length;
+    let on_disk_size = PKT_HEADER_SIZE as u64 + header.offset as u64 + header.length;
     let data = unsafe { header.command.data };
 
     // The producer's Layer-3 vol_idx hint, from the header + metadata
@@ -7230,7 +7224,7 @@ fn materialize_subpacket_at_offset(
         let hint_bytes = unsafe {
             std::slice::from_raw_parts(
                 (local.mmap_ptr as *const u8).add(subpacket_off as usize),
-                32 + header.offset as usize,
+                PKT_HEADER_SIZE + header.offset as usize,
             )
         };
         morloc_runtime_types::packet::read_vol_index_from_meta(hint_bytes)
@@ -7292,7 +7286,7 @@ fn materialize_subpacket_at_offset(
             (payload_off + payload_len - subpacket_off) as usize,
         )
     };
-    let base = compressed_payload_into_shm(packet, &local.elem_schema, vol_idx_hint, local.origin)?;
+    let base = compressed_payload_into_shm(packet, &header, &local.elem_schema, vol_idx_hint, local.origin)?;
     Ok((SubpacketSrc::Shm { arr_base: base, acquired: false }, on_disk_size))
 }
 
@@ -7303,16 +7297,12 @@ fn materialize_subpacket_at_offset(
 /// packet or its decompressed payload.
 fn compressed_payload_into_shm(
     packet: &[u8],
+    header: &PacketHeader,
     elem_schema: &Schema,
     vol_idx_hint: u16,
     origin: crate::origin::Origin,
 ) -> Result<AbsPtr, MorlocError> {
-    let hdr: [u8; 32] = packet
-        .get(..32)
-        .and_then(|b| b.try_into().ok())
-        .ok_or_else(|| MorlocError::Packet("compressed sub-packet shorter than its header".into()))?;
-    let header = PacketHeader::from_bytes(&hdr)?;
-    let payload_start = 32 + header.offset as usize;
+    let payload_start = header.payload_start();
     let payload_end = payload_start
         .checked_add(header.length as usize)
         .filter(|end| *end <= packet.len())
@@ -7386,12 +7376,7 @@ pub fn concat_files(paths: &[&str], dest: &str) -> Result<(), MorlocError> {
         // sendfile() on a separate fd.
         let (mmap_ptr, mmap_size) = mmap_file_readonly(p)?;
         let mapping = crate::stream_format::Mapping::new(mmap_ptr, mmap_size);
-        let parsed = match parse_stream_file(p, mmap_ptr, mmap_size) {
-            Ok(p2) => p2,
-            Err(e) => {
-                return Err(e);
-            }
-        };
+        let parsed = parse_stream_file(p, mmap_ptr, mmap_size)?;
         match &reference_schema {
             None => {
                 reference_schema = Some(parsed.schema_str.clone());
@@ -7408,14 +7393,13 @@ pub fn concat_files(paths: &[&str], dest: &str) -> Result<(), MorlocError> {
             }
             _ => {}
         }
-        let hdr = match parse_stream_header(mmap_ptr, mmap_size) {
-            Ok(h) => h,
-            Err(e) => {
-                return Err(e);
-            }
-        };
-
-        let body_start = hdr.body_start;
+        if parsed.is_data_packet {
+            return Err(MorlocError::Packet(format!(
+                "file is not a stream packet (cmd_type = {})",
+                morloc_runtime_types::packet::PACKET_TYPE_DATA,
+            )));
+        }
+        let body_start = parsed.body_start;
         if !parsed.final_footer && !parsed.footer_damaged {
             return Err(MorlocError::Other(format!(
                 "@concat: '{p}' is not cleanly closed (no final footer); its writer is still \
@@ -8517,13 +8501,13 @@ pub fn shared_materialize_subpacket_from_bytes(
     elem_schema: &morloc_runtime_types::schema::Schema,
     origin: crate::origin::Origin,
 ) -> Result<AbsPtr, MorlocError> {
-    if subpacket_bytes.len() < 32 {
+    if subpacket_bytes.len() < PKT_HEADER_SIZE {
         return Err(MorlocError::Packet(format!(
             "materialise sub-packet: {} bytes < 32-byte header",
             subpacket_bytes.len(),
         )));
     }
-    let hdr_arr: [u8; 32] = subpacket_bytes[..32].try_into().unwrap();
+    let hdr_arr: [u8; PKT_HEADER_SIZE] = subpacket_bytes[..PKT_HEADER_SIZE].try_into().unwrap();
     let header = PacketHeader::from_bytes(&hdr_arr)?;
     if !header.is_data() {
         return Err(MorlocError::Packet(format!(
@@ -8540,29 +8524,29 @@ pub fn shared_materialize_subpacket_from_bytes(
     }
     let meta_len = header.offset as usize;
     let payload_len = header.length as usize;
-    let total = 32 + meta_len + payload_len;
+    let total = PKT_HEADER_SIZE + meta_len + payload_len;
     if subpacket_bytes.len() < total {
         return Err(MorlocError::Packet(format!(
             "materialise sub-packet: buffer holds {} bytes but header \
              declares {}+{}+{}={}",
-            subpacket_bytes.len(), 32, meta_len, payload_len, total,
+            subpacket_bytes.len(), PKT_HEADER_SIZE, meta_len, payload_len, total,
         )));
     }
 
     // Decompress (if needed), then copy the payload into one SHM block and
     // relocate it there, by the producer's vol_idx hint.
     let vol_idx_hint = morloc_runtime_types::packet::read_vol_index_from_meta(
-        &subpacket_bytes[..32 + meta_len],
+        &subpacket_bytes[..PKT_HEADER_SIZE + meta_len],
     )
     .ok()
     .flatten()
     .unwrap_or(0);
     match data.compression {
         PACKET_COMPRESSION_NONE => {
-            payload_into_shm(&subpacket_bytes[32 + meta_len..total], elem_schema, vol_idx_hint, origin)
+            payload_into_shm(&subpacket_bytes[PKT_HEADER_SIZE + meta_len..total], elem_schema, vol_idx_hint, origin)
         }
         PACKET_COMPRESSION_ZSTD => {
-            compressed_payload_into_shm(&subpacket_bytes[..total], elem_schema, vol_idx_hint, origin)
+            compressed_payload_into_shm(&subpacket_bytes[..total], &header, elem_schema, vol_idx_hint, origin)
         }
         other => Err(MorlocError::Packet(format!(
             "materialise sub-packet: unknown compression byte {}",
@@ -8787,9 +8771,9 @@ pub fn shared_open_ifile_recovered(
         )));
     }
     if !caller_offsets.is_empty()
-        && (caller_offsets.windows(2).any(|w| w[1].checked_sub(w[0]).is_none_or(|gap| gap < 32))
+        && (caller_offsets.windows(2).any(|w| w[1].checked_sub(w[0]).is_none_or(|gap| gap < PKT_HEADER_SIZE as u64))
             || caller_offsets[0] < parsed.body_start
-            || caller_offsets[caller_offsets.len() - 1].saturating_add(32) > parsed.data_end
+            || caller_offsets[caller_offsets.len() - 1].saturating_add(PKT_HEADER_SIZE as u64) > parsed.data_end
             || caller_counts.iter().try_fold(0u64, |n, &c| n.checked_add(c)) != Some(caller_element_count))
     {
         return Err(MorlocError::Other(format!(
@@ -10328,17 +10312,17 @@ mod tests {
         let bytes = std::fs::read(p).unwrap();
         let mut at = 0usize;
         let mut found = Vec::new();
-        while at + 32 <= bytes.len() && bytes[at..at + 4] == [0x6d, 0xf8, 0x07, 0x07] {
+        while at + PKT_HEADER_SIZE <= bytes.len() && bytes[at..at + 4] == [0x6d, 0xf8, 0x07, 0x07] {
             let offset = u32::from_le_bytes(bytes[at + 20..at + 24].try_into().unwrap()) as usize;
-            let length = u64::from_le_bytes(bytes[at + 24..at + 32].try_into().unwrap()) as usize;
+            let length = u64::from_le_bytes(bytes[at + morloc_runtime_types::packet::PKT_LENGTH_OFF..at + PKT_HEADER_SIZE].try_into().unwrap()) as usize;
             if bytes[at + 15] == morloc_runtime_types::packet::PACKET_COMPRESSION_ZSTD {
-                let frames = morloc_runtime_types::packet::read_frame_index_from_meta(&bytes[at..at + 32 + offset])
+                let frames = morloc_runtime_types::packet::read_frame_index_from_meta(&bytes[at..at + PKT_HEADER_SIZE + offset])
                     .unwrap()
                     .expect("a compressed sub-packet has a frame index");
-                found.push((bytes[at..at + 32 + offset + length].to_vec(), frames));
+                found.push((bytes[at..at + PKT_HEADER_SIZE + offset + length].to_vec(), frames));
             }
             // A stream packet (type 3, FMT-2) encloses the sub-packets.
-            at += 32 + offset + if bytes[at + 12] == 3 { 0 } else { length };
+            at += PKT_HEADER_SIZE + offset + if bytes[at + 12] == 3 { 0 } else { length };
         }
         assert_eq!(found.len(), 1, "expected one compressed sub-packet");
         let (sub, frames) = found.remove(0);
@@ -10349,18 +10333,18 @@ mod tests {
     fn data_subpackets(bytes: &[u8]) -> Vec<Vec<u8>> {
         let mut at = 0usize;
         let mut out = Vec::new();
-        while at + 32 <= bytes.len() && bytes[at..at + 4] == [0x6d, 0xf8, 0x07, 0x07] {
+        while at + PKT_HEADER_SIZE <= bytes.len() && bytes[at..at + 4] == [0x6d, 0xf8, 0x07, 0x07] {
             let offset = u32::from_le_bytes(bytes[at + 20..at + 24].try_into().unwrap()) as usize;
-            let length = u64::from_le_bytes(bytes[at + 24..at + 32].try_into().unwrap()) as usize;
+            let length = u64::from_le_bytes(bytes[at + morloc_runtime_types::packet::PKT_LENGTH_OFF..at + PKT_HEADER_SIZE].try_into().unwrap()) as usize;
             match bytes[at + 12] {
-                0 => out.push(bytes[at..at + 32 + offset + length].to_vec()),
+                0 => out.push(bytes[at..at + PKT_HEADER_SIZE + offset + length].to_vec()),
                 3 => {
-                    at += 32 + offset;
+                    at += PKT_HEADER_SIZE + offset;
                     continue;
                 }
                 _ => {}
             }
-            at += 32 + offset + length;
+            at += PKT_HEADER_SIZE + offset + length;
         }
         out
     }
@@ -11225,7 +11209,7 @@ mod tests {
         let schema_str = schema_to_string(&array_schema);
         let schema_bytes = schema_str.as_bytes();
         let schema_len = schema_bytes.len() + 1;
-        let padded_meta_len = (8 + schema_len + 31) / 32 * 32;
+        let padded_meta_len = (8 + schema_len).div_ceil(morloc_runtime_types::packet::METADATA_BLOCK_ALIGNMENT) * morloc_runtime_types::packet::METADATA_BLOCK_ALIGNMENT;
 
         let n = values.len();
         let hdr = std::mem::size_of::<ShmArray>();
@@ -11390,10 +11374,10 @@ mod tests {
         let arg = crate::intrinsics::IFileWalkArg::opt;
         for (bad, (lo, hi), unaffected) in [(0usize, (1, 3), r#"["cd","ef"]"#), (2, (0, 2), r#"["ab","cd"]"#)] {
             let mut sub = build_str_voidstar_subpacket(&["ab", "cd", "ef"]);
-            let meta = PacketHeader::from_bytes(sub[..32].try_into().unwrap()).unwrap().offset as usize;
+            let meta = PacketHeader::from_bytes(sub[..PKT_HEADER_SIZE].try_into().unwrap()).unwrap().offset as usize;
             // Each string's slot is a 16-byte header after the list's own;
             // its first 8 bytes are the length.
-            let at = 32 + meta + 16 + bad * 16;
+            let at = PKT_HEADER_SIZE + meta + 16 + bad * 16;
             sub[at..at + 8].copy_from_slice(&(1u64 << 30).to_le_bytes());
             let path = dir.join(format!("overlong-{bad}.idx"));
             std::fs::write(&path, build_stream_file_from(&list, vec![sub], &[3])).unwrap();
@@ -13025,10 +13009,10 @@ mod tests {
     /// Trim a sub-packet's payload to its first `keep` bytes, as a writer
     /// that does not pad payloads would have emitted it.
     fn unpadded(mut packet: Vec<u8>, keep: usize) -> Vec<u8> {
-        let mut h = PacketHeader::from_bytes(packet[..32].try_into().unwrap()).unwrap();
-        packet.truncate(32 + h.offset as usize + keep);
+        let mut h = PacketHeader::from_bytes(packet[..PKT_HEADER_SIZE].try_into().unwrap()).unwrap();
+        packet.truncate(PKT_HEADER_SIZE + h.offset as usize + keep);
         h.length = keep as u64;
-        packet[..32].copy_from_slice(&h.to_bytes());
+        packet[..PKT_HEADER_SIZE].copy_from_slice(&h.to_bytes());
         packet
     }
 
@@ -13049,9 +13033,9 @@ mod tests {
         let bytes = build_stream_file_from(&list, vec![first.clone(), second], &[1, 3]);
         let second_at = make_stream_header_block(&list).len() + first.len();
         let second_meta = PacketHeader::from_bytes(
-            bytes[second_at..second_at + 32].try_into().unwrap(),
+            bytes[second_at..second_at + PKT_HEADER_SIZE].try_into().unwrap(),
         ).unwrap().offset as usize;
-        assert_ne!((second_at + 32 + second_meta) % 8, 0, "fixture must be misaligned");
+        assert_ne!((second_at + PKT_HEADER_SIZE + second_meta) % 8, 0, "fixture must be misaligned");
         std::fs::write(path, &bytes).unwrap();
 
         let render = |p: AbsPtr| {
@@ -13614,7 +13598,7 @@ mod write_behind_tests {
     fn claimed_and_capacity(h: i64) -> (usize, usize) {
         with_process_local_slot(h, |local, slot| {
             let w = local.elem_schema.width;
-            let claimed = 16 + slot.write_buffer_index_cap.get() as usize * w + slot.write_buffer_data_used.get() as usize;
+            let claimed = BufLayout::new(w, slot.write_buffer_index_cap.get() as usize).data_at(slot.write_buffer_data_used.get() as usize);
             let block = crate::shm::rel2abs(slot.write_buffer.get())?;
             Ok((claimed, unsafe { crate::shm::shm_block_size(block) }.unwrap()))
         })
@@ -13677,8 +13661,8 @@ mod write_behind_tests {
             .iter()
             .map(|e| {
                 let at = e.offset as usize;
-                let hdr = PacketHeader::from_bytes(bytes[at..at + 32].try_into().unwrap()).unwrap();
-                let len = 32 + hdr.offset as usize + hdr.length as usize;
+                let hdr = PacketHeader::from_bytes(bytes[at..at + PKT_HEADER_SIZE].try_into().unwrap()).unwrap();
+                let len = PKT_HEADER_SIZE + hdr.offset as usize + hdr.length as usize;
                 bytes[at..at + len].to_vec()
             })
             .collect()
@@ -14031,8 +14015,8 @@ mod write_behind_tests {
         let mut sent: Vec<Vec<u8>> = Vec::new();
         for (bytes, lens) in &mine {
             assert_eq!(lens.iter().sum::<usize>(), bytes.len());
-            let header = morloc_runtime_types::packet::PacketHeader::from_bytes(bytes[..32].try_into().unwrap()).unwrap();
-            let head_len = 32 + header.offset as usize;
+            let header = morloc_runtime_types::packet::PacketHeader::from_bytes(bytes[..PKT_HEADER_SIZE].try_into().unwrap()).unwrap();
+            let head_len = PKT_HEADER_SIZE + header.offset as usize;
             if header.is_data() {
                 data += 1;
                 assert_eq!(bytes.len(), head_len + header.length as usize, "the parts do not make one packet");
@@ -14068,7 +14052,7 @@ mod write_behind_tests {
         let elem = parse_schema("s").unwrap();
         let mut got = Vec::new();
         for (x, bytes, _) in SINK.lock().unwrap()[from..].iter() {
-            let header = morloc_runtime_types::packet::PacketHeader::from_bytes(bytes[..32].try_into().unwrap()).unwrap();
+            let header = morloc_runtime_types::packet::PacketHeader::from_bytes(bytes[..PKT_HEADER_SIZE].try_into().unwrap()).unwrap();
             if *x != h || !header.is_data() {
                 continue;
             }
@@ -14154,7 +14138,7 @@ mod write_behind_tests {
             close_handle(h).unwrap();
             let mut got: Vec<String> = Vec::new();
             for (x, bytes, _) in SINK.lock().unwrap()[seen..].iter() {
-                let header = morloc_runtime_types::packet::PacketHeader::from_bytes(bytes[..32].try_into().unwrap()).unwrap();
+                let header = morloc_runtime_types::packet::PacketHeader::from_bytes(bytes[..PKT_HEADER_SIZE].try_into().unwrap()).unwrap();
                 if *x != h || !header.is_data() {
                     continue;
                 }
@@ -14484,7 +14468,7 @@ mod write_behind_tests {
         write_subpacket(h, CompressionLevel::from_u8(0).unwrap(), v).unwrap();
         shm::shfree(v).unwrap();
         let block = unsafe { crate::shm::shm_block_size(crate::shm::rel2abs(slot.write_buffer.get()).unwrap()) }.unwrap();
-        let records_end = 16 + slot.write_buffer_index_count.get() as usize * 4;
+        let records_end = record_at(4, slot.write_buffer_index_count.get() as usize);
         close_handle(h).unwrap();
         drop(_buf);
         assert!(records_end <= block, "the records ({records_end} bytes) run past their {block}-byte block");

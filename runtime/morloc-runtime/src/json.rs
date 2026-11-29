@@ -13,6 +13,7 @@ use std::io::{self, Write};
 use std::str::FromStr;
 use morloc_runtime_types::width::{self, out_of_range, IntSlot};
 use morloc_runtime_types::json_text::{self, parse_nonfinite, write_json_string};
+use morloc_runtime_types::slots::{self, INT_SLOT_WIDTH, INT_WORD_OFFSET, VARIANT_PAYLOAD_OFFSET, VARIANT_SLOT_WIDTH};
 
 // ── Safe SHM abstractions ────────────────────────────────────────────────────
 
@@ -594,11 +595,10 @@ fn write_leaf(
             let digits = extract_bigint_digits(text)?;
             let limbs = crate::eval_ffi::decimal_to_limbs(digits)?;
             let nlimbs = limbs.len();
-            // Inline layout: [size:i64, value_or_relptr:i64] = 16 bytes
-            if let Some([size, value]) = crate::eval_ffi::inline_bigint(&limbs) {
-                let w = alloc(dest, 16)?;
+            if let Some([size, value]) = slots::inline_bigint(&limbs) {
+                let w = alloc(dest, INT_SLOT_WIDTH)?;
                 w.write_val::<i64>(0, size);
-                w.write_val::<i64>(8, value);
+                w.write_val::<i64>(INT_WORD_OFFSET, value);
                 return Ok(w.as_ptr());
             }
             let limb_bytes = nlimbs * 8;
@@ -607,22 +607,22 @@ fn write_leaf(
                 std::slice::from_raw_parts(limbs.as_ptr() as *const u8, limb_bytes)
             };
             if dest.is_some() {
-                let w = alloc(dest, 16)?;
+                let w = alloc(dest, INT_SLOT_WIDTH)?;
                 // SAFETY: limb_src is a live slice of limb_bytes bytes.
                 let abs = unsafe { shm::shmemcpy(limb_src.as_ptr(), limb_bytes) }?;
                 parts.push(abs);
                 w.write_val::<usize>(0, nlimbs);
-                w.write_val::<shm::RelPtr>(8, shm::abs2rel(abs)?);
+                w.write_val::<shm::RelPtr>(INT_WORD_OFFSET, shm::abs2rel(abs)?);
                 Ok(w.as_ptr())
             } else {
-                // A root Int carries its limbs in its own block, 16 bytes in, so they
-                // stay 8-aligned.
-                let w = alloc(None, 16 + limb_bytes)?;
-                w.write_bytes(16, limb_src);
-                // SAFETY: the limbs are 16 bytes into the same shmalloc block
-                let data_rel = shm::abs2rel(unsafe { w.as_ptr().add(16) })?;
+                // A root Int carries its limbs in its own block, just past the
+                // slot, so they stay 8-aligned.
+                let w = alloc(None, INT_SLOT_WIDTH + limb_bytes)?;
+                w.write_bytes(INT_SLOT_WIDTH, limb_src);
+                // SAFETY: the limbs are just past the slot in the same shmalloc block
+                let data_rel = shm::abs2rel(unsafe { w.as_ptr().add(INT_SLOT_WIDTH) })?;
                 w.write_val::<usize>(0, nlimbs);
-                w.write_val::<shm::RelPtr>(8, data_rel);
+                w.write_val::<shm::RelPtr>(INT_WORD_OFFSET, data_rel);
                 Ok(w.as_ptr())
             }
         }
@@ -972,7 +972,7 @@ impl<'a, 'r, 't> Walker<u64> for LoadWalk<'a, 'r, 't> {
                     }
                     return self.lx.expect(b'}');
                 }
-                let w = unsafe { ShmWriter::new(slot, 16) };
+                let w = unsafe { ShmWriter::new(slot, VARIANT_SLOT_WIDTH) };
                 let (name, has_payload) = match self.lx.peek() {
                     Some(b'"') => {
                         let span = self.lx.value_span()?;
@@ -1006,11 +1006,11 @@ impl<'a, 'r, 't> Walker<u64> for LoadWalk<'a, 'r, 't> {
                 // are written explicitly so a variant's bytes are fully
                 // determined by its value, rather than by whatever the
                 // allocator last left there.
-                for i in 1..8 {
+                for i in 1..VARIANT_PAYLOAD_OFFSET {
                     w.write_val::<u8>(i, 0);
                 }
                 if arm.size == 0 {
-                    w.write_val::<RelPtr>(8, RELNULL);
+                    w.write_val::<RelPtr>(VARIANT_PAYLOAD_OFFSET, RELNULL);
                     if has_payload {
                         // A payload given to a constructor without fields is ignored.
                         self.lx.skip_value()?;
@@ -1028,7 +1028,7 @@ impl<'a, 'r, 't> Walker<u64> for LoadWalk<'a, 'r, 't> {
                 self.parts.push(payload);
                 // SAFETY: freshly allocated with arm.width bytes.
                 unsafe { std::ptr::write_bytes(payload, 0, arm.width) };
-                w.write_val::<RelPtr>(8, shm::abs2rel(payload)?);
+                w.write_val::<RelPtr>(VARIANT_PAYLOAD_OFFSET, shm::abs2rel(payload)?);
                 if self.child(st, &f, 0, arm, payload)? == Visit::Done {
                     let mut g = f;
                     g.idx = 1;
@@ -1436,17 +1436,12 @@ impl<'a, 'r> Walker<Pretty> for JsonWalk<'a, 'r> {
                     return Ok(());
                 }
                 let tag = r.read_u8(0) as usize;
-                let name = schema.keys.get(tag).ok_or_else(|| {
-                    MorlocError::Serialization(format!(
-                        "variant tag {} is out of range; the type has {} arms",
-                        tag, schema.size
-                    ))
-                })?;
+                let name = schema.keys.get(tag).ok_or_else(|| slots::variant_tag_error(tag, schema.size))?;
                 let arm = &schema.parameters[tag];
                 if arm.size == 0 {
                     map_io(write_json_string(w, name))?
                 } else {
-                    let payload = r.read_val::<RelPtr>(8);
+                    let payload = r.read_val::<RelPtr>(VARIANT_PAYLOAD_OFFSET);
                     map_io(w.write_all(b"{"))?;
                     map_io(write_json_string(w, name))?;
                     map_io(w.write_all(b":"))?;
@@ -1477,14 +1472,13 @@ impl<'a, 'r> Walker<Pretty> for JsonWalk<'a, 'r> {
             SerialType::Float64 => write_float(w, r.read_val::<f64>(0), false)?,
 
             SerialType::Int => {
-                // Inline layout: [size:i64, value_or_relptr:i64]
                 let size = r.read_val::<usize>(0);
                 if size == 0 {
                     map_io(w.write_all(b"0"))?;
                 } else if size == 1 {
-                    map_io(write!(w, "{}", r.read_val::<i64>(8)))?;
+                    map_io(write!(w, "{}", r.read_val::<i64>(INT_WORD_OFFSET)))?;
                 } else {
-                    let relptr = r.read_val::<shm::RelPtr>(8);
+                    let relptr = r.read_val::<shm::RelPtr>(INT_WORD_OFFSET);
                     let bytes = unsafe { crate::voidstar::int_limb_bytes(size, relptr)? };
                     let limbs: Vec<u64> = bytes
                         .chunks_exact(8)

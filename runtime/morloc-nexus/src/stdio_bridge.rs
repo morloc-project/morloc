@@ -9,7 +9,7 @@ use std::os::raw::{c_char, c_void};
 
 use morloc_runtime_types::cschema::CSchema;
 use morloc_runtime_types::schema::{parse_schema, SerialType};
-use morloc_runtime_types::packet::read_schema_from_meta;
+use morloc_runtime_types::packet::{read_schema_from_meta, PKT_HEADER_SIZE};
 
 // ── Runtime FFI ────────────────────────────────────────────────────────────
 
@@ -232,14 +232,14 @@ impl<'a> Frame<'a> {
     }
 
     /// The first 32 bytes, the packet header.
-    pub fn header(&self) -> Option<[u8; 32]> {
-        let mut h = [0u8; 32];
+    pub fn header(&self) -> Option<[u8; PKT_HEADER_SIZE]> {
+        let mut h = [0u8; PKT_HEADER_SIZE];
         let mut at = 0;
         for p in self.0 {
-            let n = p.len().min(32 - at);
+            let n = p.len().min(PKT_HEADER_SIZE - at);
             h[at..at + n].copy_from_slice(&p[..n]);
             at += n;
-            if at == 32 {
+            if at == PKT_HEADER_SIZE {
                 return Some(h);
             }
         }
@@ -573,7 +573,7 @@ mod json_array_body_tests {
 
 #[cfg(test)]
 mod frame_write_tests {
-    use super::{write_frame_to_fd, writev_all_with, Frame, WriteError};
+    use super::{write_frame_to_fd, writev_all_with, Frame, WriteError, PKT_HEADER_SIZE};
 
     fn set_errno(e: i32) {
         #[cfg(target_os = "linux")]
@@ -614,7 +614,7 @@ mod frame_write_tests {
             let want: Vec<u8> = parts.concat();
             let frame = Frame(&parts);
             assert_eq!(frame.len(), want.len());
-            assert_eq!(&frame.header().unwrap()[..], &want[..32]);
+            assert_eq!(&frame.header().unwrap()[..], &want[..PKT_HEADER_SIZE]);
             assert!(frame.joined() == want);
             let mut fds = [0i32; 2];
             assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);

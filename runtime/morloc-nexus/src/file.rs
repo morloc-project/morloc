@@ -30,7 +30,7 @@ use std::ptr;
 use morloc_runtime_types::packet::{
     decode_footer_status, decode_schema_entry, decode_stream_tail, decode_subpacket_index,
     iter_metadata, packet_compression_name, packet_entrypoint_name, packet_format_name,
-    packet_source_name, PacketHeader, StreamDiag, StreamDiagView, SubpacketEntry,
+    packet_source_name, PacketHeader, PKT_HEADER_SIZE, StreamDiag, StreamDiagView, SubpacketEntry,
     FOOTER_STATUS_CLOSED, FOOTER_STATUS_FAILED, FOOTER_STATUS_PAUSED, FOOTER_STATUS_REPAIRED,
     METADATA_TYPE_FOOTER_FINAL, METADATA_TYPE_FOOTER_STATUS, METADATA_TYPE_SCHEMA_STRING,
     METADATA_TYPE_STREAM_DIAG, METADATA_TYPE_SUBPACKET_INDEX, PACKET_COMPRESSION_NONE,
@@ -588,10 +588,10 @@ fn classify_morloc_packet<R: Read + Seek>(
     file_size: u64,
     head: &[u8],
 ) -> Classification {
-    let mut hdr_bytes = [0u8; 32];
-    let from_head = head.len().min(32);
+    let mut hdr_bytes = [0u8; PKT_HEADER_SIZE];
+    let from_head = head.len().min(PKT_HEADER_SIZE);
     hdr_bytes[..from_head].copy_from_slice(&head[..from_head]);
-    if from_head < 32 {
+    if from_head < PKT_HEADER_SIZE {
         if let Err(e) = f.read_exact(&mut hdr_bytes[from_head..]) {
             return Classification::Error(format!(
                 "morloc packet truncated (header read failed: {})",
@@ -654,7 +654,7 @@ fn check_declared_total(
     outer_length: u64,
     file_size: u64,
 ) -> Result<(), String> {
-    let declared_total = 32u64
+    let declared_total = (PKT_HEADER_SIZE as u64)
         .checked_add(outer_offset)
         .and_then(|n| n.checked_add(outer_length))
         .unwrap_or(u64::MAX);
@@ -685,7 +685,7 @@ fn classify_stream_packet<R: Read + Seek>(
     //    truncated file doesn't fault out here -- iter_metadata stops
     //    at the first non-`mmh` byte, so a valid SCHEMA_STRING entry
     //    at the start of the block is still recoverable.
-    let after_header = file_size.saturating_sub(32);
+    let after_header = file_size.saturating_sub(PKT_HEADER_SIZE as u64);
     let want_meta = (metadata_offset.min(after_header)) as usize;
     let schema = if want_meta == 0 {
         None
@@ -704,10 +704,10 @@ fn classify_stream_packet<R: Read + Seek>(
     // 2. Test for the EOF tail. If the file is smaller than a stream
     //    header + metadata + tail there is no meaningful footer to
     //    look for.
-    let footer_result = if file_size < 32 + metadata_offset + STREAM_TAIL_SIZE as u64 {
+    let footer_result = if file_size < PKT_HEADER_SIZE as u64 + metadata_offset + STREAM_TAIL_SIZE as u64 {
         FooterInfo::Missing { walk: None }
     } else {
-        match read_stream_footer(f, file_size, 32 + metadata_offset) {
+        match read_stream_footer(f, file_size, PKT_HEADER_SIZE as u64 + metadata_offset) {
             Ok(info) => info,
             Err(e) => return Classification::Error(e),
         }
@@ -720,7 +720,7 @@ fn classify_stream_packet<R: Read + Seek>(
     //    hitting the cap sets `scan_capped=true` on the summary and
     //    the on-disk state stays `missing` regardless.
     let footer = if matches!(footer_result, FooterInfo::Missing { .. }) {
-        let body_start = 32 + metadata_offset;
+        let body_start = PKT_HEADER_SIZE as u64 + metadata_offset;
         let cap = file_max_scan_subpackets();
         match forward_scan_stream_body(f, file_size, body_start, cap) {
             Ok(scan) if !scan.subpacket_offsets.is_empty() || scan.partial || scan.scan_capped => {
@@ -768,10 +768,10 @@ fn forward_scan_stream_body<R: Read + Seek>(
     }
     let mut out = ForwardScan::default();
     let mut cur = body_start;
-    let mut hdr_bytes = [0u8; 32];
+    let mut hdr_bytes = [0u8; PKT_HEADER_SIZE];
     let mut size_bytes = [0u8; 8];
 
-    while cur + 32 <= file_size {
+    while cur + PKT_HEADER_SIZE as u64 <= file_size {
         if out.subpacket_offsets.len() as u64 >= cap {
             out.scan_capped = true;
             break;
@@ -789,7 +789,7 @@ fn forward_scan_stream_body<R: Read + Seek>(
         }
         let offset = header.offset as u64;
         let length = header.length as u64;
-        let total = match 32u64
+        let total = match (PKT_HEADER_SIZE as u64)
             .checked_add(offset)
             .and_then(|x| x.checked_add(length))
         {
@@ -805,7 +805,7 @@ fn forward_scan_stream_body<R: Read + Seek>(
             == morloc_runtime_types::packet::PACKET_FORMAT_VOIDSTAR;
         let is_uncompressed = data.compression == PACKET_COMPRESSION_NONE;
         if is_voidstar && is_uncompressed {
-            let payload_start = cur + 32 + offset;
+            let payload_start = cur + PKT_HEADER_SIZE as u64 + offset;
             if payload_start + 8 > file_size {
                 out.partial = true;
                 break;
@@ -853,7 +853,7 @@ fn read_stream_footer<R: Read + Seek>(
             footer_len, tail_off
         ));
     };
-    if footer_len < 32 {
+    if footer_len < PKT_HEADER_SIZE as u64 {
         return Err(format!(
             "stream footer too small: declared {} B (< 32 B header)",
             footer_len
@@ -862,7 +862,7 @@ fn read_stream_footer<R: Read + Seek>(
 
     f.seek(SeekFrom::Start(footer_off))
         .map_err(|e| format!("seek to stream footer failed: {}", e))?;
-    let mut hdr_bytes = [0u8; 32];
+    let mut hdr_bytes = [0u8; PKT_HEADER_SIZE];
     f.read_exact(&mut hdr_bytes)
         .map_err(|e| format!("stream footer header read failed: {}", e))?;
     let footer_hdr = PacketHeader::from_bytes(&hdr_bytes)
@@ -874,7 +874,7 @@ fn read_stream_footer<R: Read + Seek>(
         ));
     }
     let body_len = { footer_hdr.offset } as u64;
-    let expected_body = footer_len - 32;
+    let expected_body = footer_len - PKT_HEADER_SIZE as u64;
     if body_len != expected_body {
         return Err(format!(
             "stream footer body length mismatch: header offset={}, tail declares {}",
@@ -923,12 +923,12 @@ fn read_stream_footer<R: Read + Seek>(
             footer_off,
             diag.element_count,
             |off| {
-                let mut hdr = [0u8; 32];
+                let mut hdr = [0u8; PKT_HEADER_SIZE];
                 f.seek(SeekFrom::Start(off))
                     .and_then(|_| f.read_exact(&mut hdr))
                     .map_err(morloc_runtime_types::error::MorlocError::Io)?;
                 let h = PacketHeader::from_bytes(&hdr)?;
-                { h.length }.checked_add(32 + { h.offset } as u64).ok_or_else(|| {
+                { h.length }.checked_add(PKT_HEADER_SIZE as u64 + { h.offset } as u64).ok_or_else(|| {
                     morloc_runtime_types::error::MorlocError::Packet("sub-packet length overflows".into())
                 })
             },
@@ -998,14 +998,14 @@ fn walk_call_args<R: Read + Seek>(f: &mut R, outer_length: u64) -> Vec<ArgEntry>
             return args;
         }
         // Need at least 32 bytes of header.
-        if outer_length - consumed < 32 {
+        if outer_length - consumed < PKT_HEADER_SIZE as u64 {
             args.push(ArgEntry::Malformed(format!(
                 "remaining payload {} B is less than a 32-byte header",
                 outer_length - consumed
             )));
             return args;
         }
-        let mut hdr_bytes = [0u8; 32];
+        let mut hdr_bytes = [0u8; PKT_HEADER_SIZE];
         if let Err(e) = f.read_exact(&mut hdr_bytes) {
             args.push(ArgEntry::Malformed(format!("header read failed: {}", e)));
             return args;
@@ -1029,7 +1029,7 @@ fn walk_call_args<R: Read + Seek>(f: &mut R, outer_length: u64) -> Vec<ArgEntry>
         let arg_offset = { hdr.offset } as u64;
         let arg_length = { hdr.length };
         let consumed_after = consumed
-            .checked_add(32)
+            .checked_add(PKT_HEADER_SIZE as u64)
             .and_then(|n| n.checked_add(arg_offset))
             .and_then(|n| n.checked_add(arg_length))
             .unwrap_or(u64::MAX);

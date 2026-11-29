@@ -285,15 +285,15 @@ pub(crate) unsafe fn peek_packet_header_via_pread(
     if fd < 0 {
         return None;
     }
-    let mut header_bytes = [0u8; 32];
+    let mut header_bytes = [0u8; packet::PKT_HEADER_SIZE];
     let n = libc::pread(
         fd,
         header_bytes.as_mut_ptr() as *mut libc::c_void,
-        32,
+        packet::PKT_HEADER_SIZE,
         0,
     );
     libc::close(fd);
-    if n != 32 {
+    if n != packet::PKT_HEADER_SIZE as isize {
         return None;
     }
     let magic = u32::from_le_bytes(header_bytes[..4].try_into().unwrap());
@@ -664,14 +664,14 @@ pub(crate) unsafe fn try_load_voidstar_packet_via_mmap(
         libc::close(fd);
         return Ok(None);
     };
-    if file_size < 32 || file_size < FAST_PATH_THRESHOLD {
+    if file_size < packet::PKT_HEADER_SIZE || file_size < FAST_PATH_THRESHOLD {
         libc::close(fd);
         return Ok(None);
     }
 
-    let mut header_bytes = [0u8; 32];
-    let n = libc::pread(fd, header_bytes.as_mut_ptr() as *mut libc::c_void, 32, 0);
-    if n != 32 {
+    let mut header_bytes = [0u8; packet::PKT_HEADER_SIZE];
+    let n = libc::pread(fd, header_bytes.as_mut_ptr() as *mut libc::c_void, packet::PKT_HEADER_SIZE, 0);
+    if n != packet::PKT_HEADER_SIZE as isize {
         libc::close(fd);
         return Ok(None);
     }
@@ -704,7 +704,7 @@ pub(crate) unsafe fn try_load_voidstar_packet_via_mmap(
         return Ok(None);
     }
     let metadata_size = header.offset as usize;
-    let payload_offset = 32 + metadata_size;
+    let payload_offset = packet::PKT_HEADER_SIZE + metadata_size;
     let payload_size = width::usize_from_u64(header.length);
     if payload_offset.saturating_add(payload_size) > file_size {
         libc::close(fd);
@@ -713,7 +713,7 @@ pub(crate) unsafe fn try_load_voidstar_packet_via_mmap(
 
     let mut meta = vec![0u8; metadata_size];
     if metadata_size > 0 {
-        let nm = libc::pread(fd, meta.as_mut_ptr() as *mut libc::c_void, metadata_size, 32);
+        let nm = libc::pread(fd, meta.as_mut_ptr() as *mut libc::c_void, metadata_size, packet::PKT_HEADER_SIZE as libc::off_t);
         if usize::try_from(nm).ok() != Some(metadata_size) {
             libc::close(fd);
             return Ok(None);
@@ -724,7 +724,7 @@ pub(crate) unsafe fn try_load_voidstar_packet_via_mmap(
         libc::close(fd);
         return Err(e);
     }
-    let mut full = Vec::with_capacity(32 + metadata_size);
+    let mut full = Vec::with_capacity(packet::PKT_HEADER_SIZE + metadata_size);
     full.extend_from_slice(&header_bytes);
     full.extend_from_slice(&meta);
     let vol_idx_hint = packet::read_vol_index_from_meta(&full).ok().flatten().unwrap_or(0);
@@ -794,14 +794,14 @@ pub(crate) unsafe fn try_load_compressed_voidstar_via_shm(
         libc::close(fd);
         return Ok(None);
     };
-    if file_size < 32 || file_size < FAST_PATH_THRESHOLD {
+    if file_size < packet::PKT_HEADER_SIZE || file_size < FAST_PATH_THRESHOLD {
         libc::close(fd);
         return Ok(None);
     }
 
-    let mut header_bytes = [0u8; 32];
-    let n = libc::pread(fd, header_bytes.as_mut_ptr() as *mut libc::c_void, 32, 0);
-    if n != 32 {
+    let mut header_bytes = [0u8; packet::PKT_HEADER_SIZE];
+    let n = libc::pread(fd, header_bytes.as_mut_ptr() as *mut libc::c_void, packet::PKT_HEADER_SIZE, 0);
+    if n != packet::PKT_HEADER_SIZE as isize {
         libc::close(fd);
         return Ok(None);
     }
@@ -833,7 +833,7 @@ pub(crate) unsafe fn try_load_compressed_voidstar_via_shm(
         return Ok(None);
     }
     let metadata_size = header.offset as usize;
-    let payload_offset = 32 + metadata_size;
+    let payload_offset = packet::PKT_HEADER_SIZE + metadata_size;
     let payload_size = width::usize_from_u64(header.length); // compressed-frame length on disk
     if payload_offset.saturating_add(payload_size) > file_size {
         libc::close(fd);
@@ -846,7 +846,7 @@ pub(crate) unsafe fn try_load_compressed_voidstar_via_shm(
             fd,
             meta.as_mut_ptr() as *mut libc::c_void,
             metadata_size,
-            32,
+            packet::PKT_HEADER_SIZE as libc::off_t,
         );
         if usize::try_from(nm).ok() != Some(metadata_size) {
             libc::close(fd);
@@ -857,7 +857,7 @@ pub(crate) unsafe fn try_load_compressed_voidstar_via_shm(
         Vec::new()
     };
     // `read_*_from_meta` expects header and metadata bytes together.
-    let mut full_header_and_meta = Vec::with_capacity(32 + metadata_size);
+    let mut full_header_and_meta = Vec::with_capacity(packet::PKT_HEADER_SIZE + metadata_size);
     full_header_and_meta.extend_from_slice(&header_bytes);
     full_header_and_meta.extend_from_slice(&metadata_bytes);
 
@@ -952,12 +952,12 @@ unsafe fn try_decompress_voidstar_bytes_to_shm(
     path_hint: &str,
     origin: crate::origin::Origin,
 ) -> Result<Option<*mut c_void>, MorlocError> {
-    if data.is_null() || data_size < 32 {
+    if data.is_null() || data_size < packet::PKT_HEADER_SIZE {
         return Ok(None);
     }
 
-    let header_bytes_ref = std::slice::from_raw_parts(data, 32);
-    let mut header_bytes = [0u8; 32];
+    let header_bytes_ref = std::slice::from_raw_parts(data, packet::PKT_HEADER_SIZE);
+    let mut header_bytes = [0u8; packet::PKT_HEADER_SIZE];
     header_bytes.copy_from_slice(header_bytes_ref);
     let magic = u32::from_le_bytes(header_bytes[..4].try_into().unwrap());
     if magic != packet::PACKET_MAGIC {
@@ -981,7 +981,7 @@ unsafe fn try_decompress_voidstar_bytes_to_shm(
     }
 
     let metadata_size = header.offset as usize;
-    let payload_offset = 32 + metadata_size;
+    let payload_offset = packet::PKT_HEADER_SIZE + metadata_size;
     let payload_size = width::usize_from_u64(header.length);
     if payload_offset.saturating_add(payload_size) > data_size {
         return Ok(None);
@@ -989,7 +989,7 @@ unsafe fn try_decompress_voidstar_bytes_to_shm(
 
     let compressed = std::slice::from_raw_parts(data.add(payload_offset), payload_size);
     let full_meta = std::slice::from_raw_parts(data, payload_offset);
-    check_packet_schema_matches(&full_meta[32..], schema, path_hint)?;
+    check_packet_schema_matches(&full_meta[packet::PKT_HEADER_SIZE..], schema, path_hint)?;
     let hint = packet::read_vol_index_from_meta(full_meta)
         .ok()
         .flatten()
@@ -2136,7 +2136,7 @@ unsafe fn load_morloc_data_file_from(
         CStr::from_ptr(path).to_string_lossy()
     };
 
-    if !data.is_null() && data_size >= 32 {
+    if !data.is_null() && data_size >= packet::PKT_HEADER_SIZE {
         match try_decompress_voidstar_bytes_to_shm(data, data_size, schema, &path_str, origin) {
             Ok(Some(voidstar)) => {
                 libc::free(data as *mut c_void);
@@ -2381,10 +2381,10 @@ unsafe fn load_morloc_data_file_from(
     }
 
     // 2. Check for morloc packet header
-    if data_size >= 32 {
+    if data_size >= packet::PKT_HEADER_SIZE {
         let magic = *(data as *const u32);
         if magic == packet::PACKET_MAGIC {
-            let header_bytes: &[u8; 32] = &*(data as *const [u8; 32]);
+            let header_bytes: &[u8; packet::PKT_HEADER_SIZE] = &*(data as *const [u8; packet::PKT_HEADER_SIZE]);
             let header = packet::PacketHeader::from_bytes(header_bytes);
             if let Err(e) = &header {
                 libc::free(data as *mut c_void);
@@ -2412,7 +2412,7 @@ unsafe fn load_morloc_data_file_from(
                 }
                 let offset = { header.offset } as usize;
                 let length = { header.length };
-                let end = usize::try_from(length).ok().and_then(|n| n.checked_add(32 + offset));
+                let end = usize::try_from(length).ok().and_then(|n| n.checked_add(packet::PKT_HEADER_SIZE + offset));
                 if end.map_or(true, |end| end > data_size) {
                     libc::free(data as *mut c_void);
                     set_errmsg(errmsg, &MorlocError::Packet(format!(
@@ -2422,13 +2422,13 @@ unsafe fn load_morloc_data_file_from(
                     return ptr::null_mut();
                 }
                 let length = length as usize;
-                let meta_slice = std::slice::from_raw_parts(data.add(32), offset);
+                let meta_slice = std::slice::from_raw_parts(data.add(packet::PKT_HEADER_SIZE), offset);
                 if let Err(e) = check_packet_schema_matches(meta_slice, schema, &path_str) {
                     libc::free(data as *mut c_void);
                     set_errmsg(errmsg, &e);
                     return ptr::null_mut();
                 }
-                let payload = data.add(32 + offset);
+                let payload = data.add(packet::PKT_HEADER_SIZE + offset);
                 let format = { header.command.data.format };
 
                 if format == packet::PACKET_FORMAT_VOIDSTAR {

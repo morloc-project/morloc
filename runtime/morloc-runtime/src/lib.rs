@@ -24,6 +24,7 @@ mod pins;
 #[cfg(test)]
 mod json_text_paths;
 pub(crate) mod packet;
+pub(crate) mod buf_layout;
 pub mod shm;
 pub mod shm_companion;
 pub mod shm_stats;

@@ -46,6 +46,7 @@ pub mod stream_handle;
 pub mod stdio_proto;
 pub mod wait_word;
 pub mod width;
+pub mod slots;
 pub mod json_text;
 pub mod slice;
 pub mod eval_status;

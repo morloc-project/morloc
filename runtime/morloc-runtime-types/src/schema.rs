@@ -156,7 +156,8 @@ impl Schema {
             SerialType::Sint16 | SerialType::Uint16 => 2,
             SerialType::Sint32 | SerialType::Uint32 | SerialType::Float32 => 4,
             SerialType::Sint64 | SerialType::Uint64 | SerialType::Float64 => 8,
-            SerialType::String | SerialType::Int | SerialType::IFile
+            SerialType::Int => crate::slots::INT_SLOT_WIDTH,
+            SerialType::String | SerialType::IFile
             | SerialType::OStream | SerialType::IStream
                 => std::mem::size_of::<shm::Array>(),
             SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Table | SerialType::Recur | SerialType::Variant => 0,
@@ -237,6 +238,32 @@ impl Schema {
                 std::mem::size_of::<usize>()
             }
         }
+    }
+
+    /// The alignment the flat writers place the block a slot of `kind`
+    /// points at on (FMT-6): an Int's limbs and a stream handle's path take
+    /// none from `pointee`; a String's or Array's elements, an Optional's
+    /// value and a Variant's arm are `pointee`. A sizer reserves
+    /// `tail_slack` of it before the block.
+    #[inline]
+    pub fn tail_align(kind: SerialType, pointee: Option<&Schema>) -> usize {
+        match (kind, pointee) {
+            (SerialType::Int | SerialType::IFile | SerialType::OStream | SerialType::IStream, _) => std::mem::align_of::<u64>(),
+            (SerialType::String, Some(e)) => e.alignment(),
+            (SerialType::Array, Some(e)) => e.array_data_alignment(),
+            (SerialType::Optional | SerialType::Variant, Some(p)) => p.alignment().max(1),
+            (SerialType::String | SerialType::Array | SerialType::Optional | SerialType::Variant, None) => {
+                debug_assert!(false, "tail_align: {kind:?} needs its pointee");
+                1
+            }
+            (SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::Tuple | SerialType::Map | SerialType::Table | SerialType::Recur | SerialType::Enum, _) => 1,
+        }
+    }
+
+    /// The most padding placing a block at alignment `align` can insert.
+    #[inline]
+    pub const fn tail_slack(align: usize) -> usize {
+        align.saturating_sub(1)
     }
 
     /// True if this schema is a primitive numeric type.
@@ -918,7 +945,7 @@ fn make_variant_schema(params: Vec<Schema>, keys: Vec<String>) -> Schema {
     Schema {
         serial_type: SerialType::Variant,
         size: params.len(),
-        width: 16,
+        width: crate::slots::VARIANT_SLOT_WIDTH,
         offsets: Vec::new(),
         hint: None,
         parameters: params,

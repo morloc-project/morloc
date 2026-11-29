@@ -3,6 +3,7 @@
 //! command), and print the result.
 
 use morloc_runtime_types::schema::{Schema, SerialType};
+use morloc_runtime_types::packet::PKT_HEADER_SIZE;
 use crate::manifest::{Check, Command, Manifest, SourceAtom};
 pub use morloc_manifest::cli_value::{
     build_list_config_json, is_float_list, is_float_scalar, maybe_float_special_to_json,
@@ -693,7 +694,7 @@ fn run_remote_command(
     }
     unsafe { libc::free(c_call as *mut std::ffi::c_void) };
 
-    let mut hdr = [0u8; 32];
+    let mut hdr = [0u8; PKT_HEADER_SIZE];
     if let Err(e) = stream.read_exact(&mut hdr) {
         die_with_pool_error(
             socket,
@@ -717,10 +718,10 @@ fn run_remote_command(
     let offset = { resp_header.offset } as usize;
     let length = { resp_header.length } as usize;
     let remaining = offset + length;
-    let mut full_packet = vec![0u8; 32 + remaining];
-    full_packet[..32].copy_from_slice(&hdr);
+    let mut full_packet = vec![0u8; PKT_HEADER_SIZE + remaining];
+    full_packet[..PKT_HEADER_SIZE].copy_from_slice(&hdr);
     if remaining > 0 {
-        if let Err(e) = stream.read_exact(&mut full_packet[32..]) {
+        if let Err(e) = stream.read_exact(&mut full_packet[PKT_HEADER_SIZE..]) {
             die_with_pool_error(
                 socket,
                 cmd.pool_index,
@@ -1910,13 +1911,13 @@ fn run_pure_command(cmd: &Command, args: &[ArgValue], config: &NexusConfig, mani
 /// Whether a pool's reply says the run's stdout reader closed the pipe, which
 /// ends the run as a broken pipe rather than as a failure.
 pub(crate) fn reply_is_pipe_closed(packet: &[u8]) -> bool {
-    let Some(header) = packet.get(..32) else { return false };
-    let header: &[u8; 32] = header.try_into().expect("32 bytes");
+    let Some(header) = packet.get(..PKT_HEADER_SIZE) else { return false };
+    let header: &[u8; PKT_HEADER_SIZE] = header.try_into().expect("32 bytes");
     morloc_runtime_types::packet::PacketHeader::from_bytes(header).map_or(false, |h| h.is_pipe_closed())
 }
 
 pub(crate) fn reply_is_peer_died(packet: &[u8]) -> bool {
-    let Some(header) = packet.get(..32).and_then(|h| <&[u8; 32]>::try_from(h).ok()) else { return false };
+    let Some(header) = packet.get(..PKT_HEADER_SIZE).and_then(|h| <&[u8; PKT_HEADER_SIZE]>::try_from(h).ok()) else { return false };
     morloc_runtime_types::packet::PacketHeader::from_bytes(header).map_or(false, |h| h.is_peer_died())
 }
 

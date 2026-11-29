@@ -5,6 +5,7 @@ use std::ffi::{c_char, c_void, CStr};
 use std::ptr;
 
 use crate::error::{clear_errmsg, set_errmsg, MorlocError};
+use morloc_runtime_types::packet::PKT_HEADER_SIZE;
 
 // ── C types from call.h ──────────────────────────────────────────────────────
 
@@ -208,9 +209,9 @@ enum PingPeek {
 // Peeks the fixed 32-byte header with MSG_PEEK (which does NOT consume), so a
 // non-ping request is left fully intact for the worker to read.
 unsafe fn try_answer_ping(fd: i32) -> PingPeek {
-    let mut hdr = [0u8; 32];
-    let peeked = libc::recv(fd, hdr.as_mut_ptr() as *mut c_void, 32, libc::MSG_PEEK);
-    if peeked != 32 {
+    let mut hdr = [0u8; PKT_HEADER_SIZE];
+    let peeked = libc::recv(fd, hdr.as_mut_ptr() as *mut c_void, PKT_HEADER_SIZE, libc::MSG_PEEK);
+    if peeked != PKT_HEADER_SIZE as isize {
         return PingPeek::Unknown; // partial/absent header: let a worker handle it
     }
     let mut e: *mut c_char = ptr::null_mut();
@@ -233,7 +234,7 @@ unsafe fn try_answer_ping(fd: i32) -> PingPeek {
         libc::free(e as *mut c_void);
         e = ptr::null_mut();
     }
-    if size != 32 {
+    if size != PKT_HEADER_SIZE {
         return PingPeek::NotPing;
     }
     // Drain the ping (exactly the 32-byte header) now that it is classified,
@@ -242,11 +243,11 @@ unsafe fn try_answer_ping(fd: i32) -> PingPeek {
     // 32-byte pong on a fresh socket effectively never blocks, but if the send
     // buffer were somehow full we drop it rather than let a not-reading peer
     // head-of-line-block the single accept loop (the nexus retries the probe).
-    let mut sink = [0u8; 32];
-    let _ = libc::recv(fd, sink.as_mut_ptr() as *mut c_void, 32, 0);
+    let mut sink = [0u8; PKT_HEADER_SIZE];
+    let _ = libc::recv(fd, sink.as_mut_ptr() as *mut c_void, PKT_HEADER_SIZE, 0);
     let pong = crate::packet_ffi::return_ping(hdr.as_ptr(), &mut e);
     if !pong.is_null() {
-        let _ = libc::send(fd, pong as *const c_void, 32, crate::utility::SEND_NOSIGNAL);
+        let _ = libc::send(fd, pong as *const c_void, PKT_HEADER_SIZE, crate::utility::SEND_NOSIGNAL);
         libc::free(pong as *mut c_void);
     }
     if !e.is_null() {
@@ -1888,16 +1889,16 @@ mod tests {
             );
             let (peer, server) = (fds[0], fds[1]);
             let ping = morloc_runtime_types::packet::PacketHeader::ping().to_bytes();
-            assert_eq!(send_all(peer, ping.as_ptr(), 32), true);
+            assert_eq!(send_all(peer, ping.as_ptr(), PKT_HEADER_SIZE), true);
 
             assert!(
                 matches!(try_answer_ping(server), PingPeek::Answered),
                 "ping was not answered by the accept loop"
             );
 
-            let mut pong = [0u8; 32];
-            let n = libc::recv(peer, pong.as_mut_ptr() as *mut c_void, 32, 0);
-            assert_eq!(n, 32, "no pong echoed back");
+            let mut pong = [0u8; PKT_HEADER_SIZE];
+            let n = libc::recv(peer, pong.as_mut_ptr() as *mut c_void, PKT_HEADER_SIZE, 0);
+            assert_eq!(n, PKT_HEADER_SIZE as isize, "no pong echoed back");
             let mut e: *mut c_char = ptr::null_mut();
             assert!(crate::packet_ffi::packet_is_ping(pong.as_ptr(), &mut e));
             if !e.is_null() { libc::free(e as *mut c_void); }
@@ -1911,17 +1912,17 @@ mod tests {
             );
             let (peer2, server2) = (fds2[0], fds2[1]);
             // 32 bytes that are not a valid morloc ping header.
-            let junk = [0x7fu8; 32];
-            assert_eq!(send_all(peer2, junk.as_ptr(), 32), true);
+            let junk = [0x7fu8; PKT_HEADER_SIZE];
+            assert_eq!(send_all(peer2, junk.as_ptr(), PKT_HEADER_SIZE), true);
 
             assert!(
                 matches!(try_answer_ping(server2), PingPeek::NotPing),
                 "non-ping request was wrongly treated as a ping"
             );
             // The bytes must still be readable (MSG_PEEK did not consume them).
-            let mut got = [0u8; 32];
-            let n2 = libc::recv(server2, got.as_mut_ptr() as *mut c_void, 32, 0);
-            assert_eq!(n2, 32, "non-ping payload was consumed by try_answer_ping");
+            let mut got = [0u8; PKT_HEADER_SIZE];
+            let n2 = libc::recv(server2, got.as_mut_ptr() as *mut c_void, PKT_HEADER_SIZE, 0);
+            assert_eq!(n2, PKT_HEADER_SIZE as isize, "non-ping payload was consumed by try_answer_ping");
             assert_eq!(got, junk, "non-ping payload was altered");
             libc::close(peer2);
             libc::close(server2);
@@ -1954,9 +1955,9 @@ mod tests {
             if !e.is_null() { libc::free(e as *mut c_void); e = ptr::null_mut(); }
             let sz = crate::packet_ffi::morloc_packet_size(hdr.as_ptr(), &mut e);
             if !e.is_null() { libc::free(e as *mut c_void); }
-            assert_eq!(send_all(peer, hdr.as_ptr(), 32), true);
+            assert_eq!(send_all(peer, hdr.as_ptr(), PKT_HEADER_SIZE), true);
             let outcome = try_answer_ping(server);
-            if looks_ping && sz != 32 {
+            if looks_ping && sz != PKT_HEADER_SIZE {
                 assert!(
                     matches!(outcome, PingPeek::NotPing),
                     "oversized ping header must be handed to a worker, not answered"

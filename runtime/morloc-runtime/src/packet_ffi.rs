@@ -87,7 +87,7 @@ pub(crate) unsafe fn morloc_packet_size_from_header(
     header: *const PacketHeader,
 ) -> usize {
     if header.is_null() { return 0; }
-    32 + (*header).offset as usize + (*header).length as usize
+    PKT_HEADER_SIZE + (*header).offset as usize + (*header).length as usize
 }
 
 pub(crate) unsafe fn morloc_packet_size(
@@ -203,7 +203,7 @@ pub(crate) unsafe fn return_ping(
 
 // ── Data packet construction helpers ─────────────────────────────────────────
 
-/// Build metadata section: metadata header + schema string, padded to 32-byte boundary.
+/// Build metadata section: metadata header + schema string, padded to METADATA_BLOCK_ALIGNMENT.
 /// Returns (metadata_buffer, padded_length). Returns (null, 0) if schema is null.
 ///
 /// # Safety
@@ -241,7 +241,7 @@ unsafe fn build_schema_metadata_text(schema_str: &str) -> (*mut u8, usize) {
     let schema_len = schema_bytes.len() + 1; // +1 for null terminator
     let meta_header_size = 8; // sizeof(morloc_metadata_header_t)
     let raw_meta_len = meta_header_size + schema_len;
-    let padded_meta_len = ((raw_meta_len + 31) / 32) * 32;
+    let padded_meta_len = raw_meta_len.div_ceil(METADATA_BLOCK_ALIGNMENT) * METADATA_BLOCK_ALIGNMENT;
 
     let metadata = libc::calloc(padded_meta_len, 1) as *mut u8;
     if metadata.is_null() {
@@ -276,7 +276,7 @@ unsafe fn make_data_packet_raw(
     encr: u8,
     status: u8,
 ) -> *mut u8 {
-    let total = 32 + metadata_length + data_length;
+    let total = PKT_HEADER_SIZE + metadata_length + data_length;
     let packet = libc::calloc(total, 1) as *mut u8;
     if packet.is_null() { return ptr::null_mut(); }
 
@@ -301,13 +301,13 @@ unsafe fn make_data_packet_raw(
         length: data_length as u64,
     };
     let hdr_bytes = header.to_bytes();
-    ptr::copy_nonoverlapping(hdr_bytes.as_ptr(), packet, 32);
+    ptr::copy_nonoverlapping(hdr_bytes.as_ptr(), packet, PKT_HEADER_SIZE);
 
     if !metadata.is_null() && metadata_length > 0 {
-        ptr::copy_nonoverlapping(metadata, packet.add(32), metadata_length);
+        ptr::copy_nonoverlapping(metadata, packet.add(PKT_HEADER_SIZE), metadata_length);
     }
     if !data.is_null() && data_length > 0 {
-        ptr::copy_nonoverlapping(data, packet.add(32 + metadata_length), data_length);
+        ptr::copy_nonoverlapping(data, packet.add(PKT_HEADER_SIZE + metadata_length), data_length);
     }
 
     packet
@@ -430,7 +430,7 @@ pub(crate) unsafe fn make_rptr_data_packet_rs(relptr: RelPtr, meta: Option<&str>
         return Err(MorlocError::Other("failed to allocate a reference packet".into()));
     }
     let header = &*(packet as *const PacketHeader);
-    *(packet.add(32 + header.offset as usize) as *mut RelPtr) = relptr;
+    *(packet.add(PKT_HEADER_SIZE + header.offset as usize) as *mut RelPtr) = relptr;
     ptr::copy_nonoverlapping(generation.to_le_bytes().as_ptr(), packet.add(PKT_GENERATION_OFF), 2);
     Ok(packet)
 }
@@ -583,7 +583,7 @@ pub(crate) unsafe fn read_schema_from_packet_meta(
     let offset = (*header).offset as usize;
     if offset < 8 { return ptr::null_mut(); } // no room for metadata header
 
-    let meta_start = 32usize;
+    let meta_start = PKT_HEADER_SIZE;
     let meta_end = meta_start + offset;
     let mut pos = meta_start;
     while pos + 8 <= meta_end {
@@ -663,7 +663,7 @@ pub(crate) unsafe fn get_morloc_data_packet_error_message(
     if header.is_null() { return ptr::null_mut(); }
 
     if (*header).is_fail() {
-        let payload_start = 32 + (*header).offset as usize;
+        let payload_start = PKT_HEADER_SIZE + (*header).offset as usize;
         let payload_len = (*header).length as usize;
         let buf = libc::calloc(payload_len + 1, 1) as *mut c_char;
         if buf.is_null() {
@@ -749,7 +749,7 @@ pub(crate) unsafe fn get_morloc_data_packet_value_from(
     let rs = rust_schema(schema);
     let source = (*header).command.data.source;
     let format = (*header).command.data.format;
-    let payload_start = 32 + (*header).offset as usize;
+    let payload_start = PKT_HEADER_SIZE + (*header).offset as usize;
     let payload_len = (*header).length as usize;
 
     match source {
@@ -777,7 +777,7 @@ pub(crate) unsafe fn get_morloc_data_packet_value_from(
         }
         PACKET_SOURCE_FILE => {
             let origin = origin.unwrap_or_else(|| {
-                let meta = std::slice::from_raw_parts(data.add(32), (*header).offset as usize);
+                let meta = std::slice::from_raw_parts(data.add(PKT_HEADER_SIZE), (*header).offset as usize);
                 if morloc_runtime_types::packet::marks_program_file(meta) { Origin::Program } else { Origin::Outside }
             });
             let filename = match file_path(data.add(payload_start), payload_len) {
@@ -963,7 +963,7 @@ unsafe fn rptr_payload_of(packet: *const u8) -> Option<*const u8> {
     {
         return None;
     }
-    Some(packet.add(32 + (*header).offset as usize))
+    Some(packet.add(PKT_HEADER_SIZE + (*header).offset as usize))
 }
 
 /// The shared-memory block a data packet names by reference, or `None` for
@@ -991,7 +991,7 @@ unsafe fn make_call_packet_gen(
         data_length += morloc_packet_size_from_header(arg);
     }
 
-    let total = 32 + data_length;
+    let total = PKT_HEADER_SIZE + data_length;
     let packet = libc::calloc(total, 1) as *mut u8;
     if packet.is_null() {
         set_errmsg(errmsg, &MorlocError::Other("Failed to allocate call packet".into()));
@@ -1015,9 +1015,9 @@ unsafe fn make_call_packet_gen(
         length: data_length as u64,
     };
     let hdr_bytes = header.to_bytes();
-    ptr::copy_nonoverlapping(hdr_bytes.as_ptr(), packet, 32);
+    ptr::copy_nonoverlapping(hdr_bytes.as_ptr(), packet, PKT_HEADER_SIZE);
 
-    let mut pos = 32;
+    let mut pos = PKT_HEADER_SIZE;
     for i in 0..nargs {
         let arg = read_morloc_packet_header(*arg_packets.add(i), errmsg);
         if arg.is_null() {
@@ -1334,7 +1334,7 @@ pub(crate) unsafe fn normalize_data_packet_for_output(
     let format = (*header).command.data.format;
     let compression = (*header).command.data.compression;
     let metadata_size = (*header).offset as usize;
-    let payload_start = 32 + metadata_size;
+    let payload_start = PKT_HEADER_SIZE + metadata_size;
     let payload_len = (*header).length as usize;
 
     if payload_start + payload_len > packet_size {
@@ -1390,14 +1390,14 @@ pub(crate) unsafe fn normalize_data_packet_for_output(
     let new_metadata: Vec<u8> = match &compressed {
         Some((_, frames)) => {
             let body = crate::packet::encode_frame_index_entry(frames);
-            let original = std::slice::from_raw_parts(packet.add(32), metadata_size);
+            let original = std::slice::from_raw_parts(packet.add(PKT_HEADER_SIZE), metadata_size);
             crate::packet::append_metadata_entry(
                 original,
                 crate::packet::METADATA_TYPE_FRAME_INDEX,
                 &body,
             )
         }
-        None => std::slice::from_raw_parts(packet.add(32), metadata_size).to_vec(),
+        None => std::slice::from_raw_parts(packet.add(PKT_HEADER_SIZE), metadata_size).to_vec(),
     };
     let (final_payload, final_compression): (&[u8], u8) = match &compressed {
         Some((bytes, _)) => (bytes.as_slice(), PACKET_COMPRESSION_ZSTD),
@@ -1405,7 +1405,7 @@ pub(crate) unsafe fn normalize_data_packet_for_output(
     };
 
     let new_metadata_size = new_metadata.len();
-    let total = 32 + new_metadata_size + final_payload.len();
+    let total = PKT_HEADER_SIZE + new_metadata_size + final_payload.len();
     let mem = libc::malloc(total) as *mut u8;
     if mem.is_null() {
         set_errmsg(errmsg, &MorlocError::Other("malloc failed".into()));
@@ -1418,20 +1418,20 @@ pub(crate) unsafe fn normalize_data_packet_for_output(
     new_header.offset = new_metadata_size as u32;
     let mut hdr_bytes = new_header.to_bytes();
     let new_len = final_payload.len() as u64;
-    hdr_bytes[24..32].copy_from_slice(&new_len.to_le_bytes());
+    hdr_bytes[PKT_LENGTH_OFF..PKT_HEADER_SIZE].copy_from_slice(&new_len.to_le_bytes());
 
-    ptr::copy_nonoverlapping(hdr_bytes.as_ptr(), mem, 32);
+    ptr::copy_nonoverlapping(hdr_bytes.as_ptr(), mem, PKT_HEADER_SIZE);
     if new_metadata_size > 0 {
         ptr::copy_nonoverlapping(
             new_metadata.as_ptr(),
-            mem.add(32),
+            mem.add(PKT_HEADER_SIZE),
             new_metadata_size,
         );
     }
     if !final_payload.is_empty() {
         ptr::copy_nonoverlapping(
             final_payload.as_ptr(),
-            mem.add(32 + new_metadata_size),
+            mem.add(PKT_HEADER_SIZE + new_metadata_size),
             final_payload.len(),
         );
     }
@@ -1700,7 +1700,7 @@ unsafe fn estimate_payload_size(
 ) -> Option<u64> {
     let header = packet as *const PacketHeader;
     let metadata_size = (*header).offset as usize;
-    let payload_start = 32 + metadata_size;
+    let payload_start = PKT_HEADER_SIZE + metadata_size;
     let payload_len = (*header).length as usize;
 
     match source {
@@ -1780,7 +1780,7 @@ unsafe fn stream_packet_to_fd(
     );
     let header_in = packet as *const PacketHeader;
     let metadata_size = (*header_in).offset as usize;
-    let payload_start = 32 + metadata_size;
+    let payload_start = PKT_HEADER_SIZE + metadata_size;
     let payload_len = (*header_in).length as usize;
     let source = (*header_in).command.data.source;
     let format = (*header_in).command.data.format;
@@ -1824,7 +1824,7 @@ unsafe fn stream_packet_to_fd(
     // size for `estimated_payload_bytes` and patched in once the payload is
     // written. Decoders read the entry's `frame_count`, not its size field,
     // so trailing zero padding is fine.
-    let original_meta = std::slice::from_raw_parts(packet.add(32), metadata_size);
+    let original_meta = std::slice::from_raw_parts(packet.add(PKT_HEADER_SIZE), metadata_size);
     let frame_index_reserved_body: usize = if lvl_opt.is_some() {
         let max_frames =
             crate::compression::max_frames_for(estimated_payload_bytes as usize);
@@ -1847,9 +1847,9 @@ unsafe fn stream_packet_to_fd(
     let extended_offset = new_meta.len();
     new_header.offset = extended_offset as u32;
     let mut hdr_bytes = new_header.to_bytes();
-    hdr_bytes[24..32].copy_from_slice(&0u64.to_le_bytes());
+    hdr_bytes[PKT_LENGTH_OFF..PKT_HEADER_SIZE].copy_from_slice(&0u64.to_le_bytes());
 
-    let n = write_all_fd(fd, hdr_bytes.as_ptr(), 32, errmsg);
+    let n = write_all_fd(fd, hdr_bytes.as_ptr(), PKT_HEADER_SIZE, errmsg);
     if n < 0 {
         return n;
     }
@@ -1857,7 +1857,7 @@ unsafe fn stream_packet_to_fd(
         let entry_total = 8 + frame_index_reserved_body;
         let entries_end_in_new = crate::packet::metadata_entries_end(&new_meta);
         let body_offset_in_meta = entries_end_in_new - entry_total + 8;
-        Some(start_pos + 32 + body_offset_in_meta as i64)
+        Some(start_pos + PKT_HEADER_SIZE as i64 + body_offset_in_meta as i64)
     } else {
         None
     };
@@ -1868,7 +1868,7 @@ unsafe fn stream_packet_to_fd(
         }
     }
 
-    let payload_origin = start_pos + 32 + extended_offset as i64;
+    let payload_origin = start_pos + PKT_HEADER_SIZE as i64 + extended_offset as i64;
     let t_walk = std::time::Instant::now();
     let stream_result = match source {
         PACKET_SOURCE_RPTR => stream_rptr_payload(
@@ -2245,7 +2245,7 @@ pub(crate) unsafe fn print_morloc_data_packet(
         PACKET_SOURCE_RPTR => {
             match format {
                 PACKET_FORMAT_VOIDSTAR => {
-                    let payload_start = 32 + (*header).offset as usize;
+                    let payload_start = PKT_HEADER_SIZE + (*header).offset as usize;
                     let voidstar_ptr = match checked_rptr_block(packet, packet.add(payload_start)) {
                         Ok(p) => p,
                         Err(e) => { set_errmsg(errmsg, &e); return 1; }
@@ -2261,14 +2261,14 @@ pub(crate) unsafe fn print_morloc_data_packet(
                     new_header.command.data.format = PACKET_FORMAT_VOIDSTAR;
                     new_header.length = flat_size as u64;
 
-                    let rc = print_binary(&new_header as *const PacketHeader as *const u8, 32, errmsg);
+                    let rc = print_binary(&new_header as *const PacketHeader as *const u8, PKT_HEADER_SIZE, errmsg);
                     if rc != 0 {
                         return rc;
                     }
 
                     let offset = (*header).offset as usize;
                     if offset > 0 {
-                        let rc = print_binary(packet.add(32), offset, errmsg);
+                        let rc = print_binary(packet.add(PKT_HEADER_SIZE), offset, errmsg);
                         if rc != 0 {
                             return rc;
                         }
@@ -2826,7 +2826,7 @@ mod generation_tests {
 
     unsafe fn rptr_payload(packet: *const u8) -> RelPtr {
         let header = packet as *const PacketHeader;
-        *(packet.add(32 + (*header).offset as usize) as *const RelPtr)
+        *(packet.add(PKT_HEADER_SIZE + (*header).offset as usize) as *const RelPtr)
     }
 
     // SHM-13: a reference packet names the allocation it was made for; one
@@ -3046,7 +3046,7 @@ mod call_packet_bounds_tests {
     fn an_argument_past_the_call_packets_end_is_refused() {
         unsafe {
             let mut bytes = call_with_one_arg();
-            let arg_start = 32 + u32::from_le_bytes(bytes[20..24].try_into().unwrap()) as usize;
+            let arg_start = PKT_HEADER_SIZE + u32::from_le_bytes(bytes[PKT_OFFSET_OFF..PKT_LENGTH_OFF].try_into().unwrap()) as usize;
             let arg_length_at = arg_start + 24;
             bytes[arg_length_at..arg_length_at + 8].copy_from_slice(&(1u64 << 20).to_le_bytes());
             let msg = read_call(&bytes).unwrap_err();
@@ -3059,7 +3059,7 @@ mod call_packet_bounds_tests {
     fn hashing_refuses_an_argument_past_the_call_packets_end() {
         unsafe {
             let mut bytes = call_with_one_arg();
-            let arg_start = 32 + u32::from_le_bytes(bytes[20..24].try_into().unwrap()) as usize;
+            let arg_start = PKT_HEADER_SIZE + u32::from_le_bytes(bytes[PKT_OFFSET_OFF..PKT_LENGTH_OFF].try_into().unwrap()) as usize;
             let arg_length_at = arg_start + 24;
             bytes[arg_length_at..arg_length_at + 8].copy_from_slice(&(1u64 << 20).to_le_bytes());
             let mut err: *mut c_char = ptr::null_mut();

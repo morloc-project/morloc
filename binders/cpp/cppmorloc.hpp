@@ -509,8 +509,6 @@ inline bool vector_is_bulk_copyable(const Schema* elem) {
     }
 }
 
-#define MORLOC_VARIANT_PAYLOAD 8
-
 // ============================================================
 // Marshalling walks
 // ============================================================
@@ -1445,10 +1443,10 @@ struct MlcWriteWalk {
     template<typename T>
     void variant_payload(void* dest, const Schema* arm, uint8_t tag, const T& payload) {
         *((uint8_t*)dest) = tag;
-        memset((char*)dest + 1, 0, MORLOC_VARIANT_PAYLOAD - 1);
+        memset((char*)dest + 1, 0, MORLOC_VARIANT_PAYLOAD_OFFSET - 1);
         const Schema* a = resolve_recur(arm);
         void* slot = alloc(a);
-        *((relptr_t*)((char*)dest + MORLOC_VARIANT_PAYLOAD)) = rel(slot);
+        *((relptr_t*)((char*)dest + MORLOC_VARIANT_PAYLOAD_OFFSET)) = rel(slot);
         child(a, slot, payload);
     }
 
@@ -1525,7 +1523,7 @@ struct MlcReadWalk {
     // The payload of a variant slot whose tag selected arm `arm`.
     template<typename T>
     void variant_payload(const Schema* arm, const void* data, T* out) {
-        relptr_t rel = *(const relptr_t*)((const char*)data + MORLOC_VARIANT_PAYLOAD);
+        relptr_t rel = *(const relptr_t*)((const char*)data + MORLOC_VARIANT_PAYLOAD_OFFSET);
         child(arm, resolve_region_cpp(rel, arm->width, space), out);
     }
 
@@ -1546,8 +1544,8 @@ struct MlcReadWalk {
 
 inline void write_variant_nullary(void* dest, uint8_t tag) {
     *((uint8_t*)dest) = tag;
-    memset((char*)dest + 1, 0, MORLOC_VARIANT_PAYLOAD - 1);
-    *((relptr_t*)((char*)dest + MORLOC_VARIANT_PAYLOAD)) = RELNULL;
+    memset((char*)dest + 1, 0, MORLOC_VARIANT_PAYLOAD_OFFSET - 1);
+    *((relptr_t*)((char*)dest + MORLOC_VARIANT_PAYLOAD_OFFSET)) = RELNULL;
 }
 
 inline uint8_t read_variant_tag(const void* data) {

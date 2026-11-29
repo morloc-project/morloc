@@ -274,7 +274,7 @@ morloc_mlc_throw <- function(msg) {
   ))
 }
 # A genuine morloc-invariant violation (compiler bug, contract violation,
-# unreachable branch) ends the pool (PANIC-5).
+# unreachable branch) ends the pool (PANIC-5) with MORLOC_PANIC_EXIT_STATUS.
 morloc_mlc_internal_abort <- function(msg) {
   cat(paste0("morloc internal error (R pool): ", msg, "\n"), file = stderr())
   morloc_exit(70L)

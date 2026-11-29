@@ -7,7 +7,7 @@ use std::os::unix::io::AsRawFd;
 use std::path::Path;
 
 use morloc_runtime_types::packet::{
-    decode_stream_tail, iter_packet_metadata, read_schema_from_meta, PacketHeader,
+    decode_stream_tail, iter_packet_metadata, read_schema_from_meta, PacketHeader, PKT_HEADER_SIZE,
     METADATA_TYPE_FOOTER_FINAL, METADATA_TYPE_FOOTER_STATUS, METADATA_TYPE_STREAM_DIAG,
     METADATA_TYPE_SUBPACKET_INDEX, PACKET_COMPRESSION_NONE,
     PACKET_FORMAT_VOIDSTAR, StreamDiag, STREAM_TAIL_SIZE, packet_format_name,
@@ -68,6 +68,18 @@ impl ParsedStreamFile {
     }
 }
 
+/// The packet header at `off` in the `size` bytes mapped at `mmap_ptr`,
+/// or `None` when a header does not fit there.
+#[inline]
+pub(crate) fn header_at(mmap_ptr: AbsPtr, size: u64, off: u64) -> Option<Result<PacketHeader, MorlocError>> {
+    if off.checked_add(PKT_HEADER_SIZE as u64)? > size {
+        return None;
+    }
+    // SAFETY: the header lies inside the mapping (checked above).
+    let bytes = unsafe { std::slice::from_raw_parts((mmap_ptr as *const u8).add(off as usize), PKT_HEADER_SIZE) };
+    Some(PacketHeader::from_bytes(bytes.try_into().unwrap()))
+}
+
 /// Parse a mmap'd stream or data packet file into a `ParsedStreamFile`.
 /// Caller is responsible for munmap on error.
 pub(crate) fn parse_stream_file(
@@ -75,16 +87,10 @@ pub(crate) fn parse_stream_file(
     mmap_ptr: AbsPtr,
     mmap_size: u64,
 ) -> Result<ParsedStreamFile, MorlocError> {
-    if mmap_size < 32 {
-        return Err(MorlocError::Packet(format!(
-            "file too short for a packet header\n{}",
-            morloc_runtime_types::packet::NOT_A_PACKET,
-        )));
-    }
-    let hdr_bytes = unsafe {
-        std::slice::from_raw_parts(mmap_ptr as *const u8, 32)
-    };
-    let outer_header = PacketHeader::from_bytes(hdr_bytes.try_into().unwrap())?;
+    let outer_header = header_at(mmap_ptr, mmap_size, 0).ok_or_else(|| MorlocError::Packet(format!(
+        "file too short for a packet header\n{}",
+        morloc_runtime_types::packet::NOT_A_PACKET,
+    )))??;
 
     let is_data_packet = outer_header.is_data();
     let mut footer_start: Option<u64> = None;
@@ -339,14 +345,8 @@ pub(crate) fn open_data_packet(
     mmap_ptr: AbsPtr,
     mmap_size: u64,
 ) -> Result<(String, Vec<morloc_runtime_types::packet::SubpacketEntry>, u64), MorlocError> {
-    if mmap_size < 32 {
-        return Err(MorlocError::Packet("file too short for a packet header".into()));
-    }
-    // SAFETY: bounds verified.
-    let hdr_bytes = unsafe {
-        std::slice::from_raw_parts(mmap_ptr as *const u8, 32)
-    };
-    let header = PacketHeader::from_bytes(hdr_bytes.try_into().unwrap())?;
+    let header = header_at(mmap_ptr, mmap_size, 0)
+        .ok_or_else(|| MorlocError::Packet("file too short for a packet header".into()))??;
     if !header.is_data() {
         return Err(MorlocError::Packet(
             "open_data_packet called on non-DATA file".into(),
@@ -369,7 +369,7 @@ pub(crate) fn open_data_packet(
             path
         )));
     }
-    let meta_end = 32u64.checked_add(header.offset as u64)
+    let meta_end = (PKT_HEADER_SIZE as u64).checked_add(header.offset as u64)
         .ok_or_else(|| MorlocError::Packet("DATA header offset overflow".into()))?;
     if meta_end > mmap_size {
         return Err(MorlocError::Packet(
@@ -442,23 +442,15 @@ pub(crate) fn open_data_packet(
 }
 
 pub(crate) fn parse_stream_header(mmap_ptr: AbsPtr, size: u64) -> Result<StreamHeader, MorlocError> {
-    if size < 32 {
-        return Err(MorlocError::Packet(
-            "file too short for a stream header".into(),
-        ));
-    }
-    // SAFETY: mmap_ptr points to size bytes of readable memory.
-    let bytes = unsafe {
-        std::slice::from_raw_parts(mmap_ptr as *const u8, 32)
-    };
-    let header = PacketHeader::from_bytes(bytes.try_into().unwrap())?;
+    let header = header_at(mmap_ptr, size, 0)
+        .ok_or_else(|| MorlocError::Packet("file too short for a stream header".into()))??;
     if !header.is_stream() {
         return Err(MorlocError::Packet(format!(
             "file is not a stream packet (cmd_type = {})",
             unsafe { header.command.cmd_type.cmd_type }
         )));
     }
-    let meta_end = 32u64.checked_add(header.offset as u64)
+    let meta_end = (PKT_HEADER_SIZE as u64).checked_add(header.offset as u64)
         .ok_or_else(|| MorlocError::Packet("stream offset overflow".into()))?;
     if meta_end > size {
         return Err(MorlocError::Packet(
@@ -488,19 +480,8 @@ pub(crate) fn read_subpacket_format(
     size: u64,
     off: u64,
 ) -> Result<Option<u8>, MorlocError> {
-    if off + 32 > size {
-        return Err(MorlocError::Packet(
-            "sub-packet header extends past file end".into(),
-        ));
-    }
-    // SAFETY: mmap_ptr + off points to at least 32 bytes (validated above).
-    let bytes = unsafe {
-        std::slice::from_raw_parts(
-            (mmap_ptr as *const u8).add(off as usize),
-            32,
-        )
-    };
-    let header = PacketHeader::from_bytes(bytes.try_into().unwrap())?;
+    let header = header_at(mmap_ptr, size, off)
+        .ok_or_else(|| MorlocError::Packet("sub-packet header extends past file end".into()))??;
     if header.is_footer() {
         return Ok(None); // empty stream: footer at body_start, no sub-packets
     }
@@ -635,19 +616,8 @@ pub(crate) fn read_subpacket_header(
     local: &ProcessLocalSlot,
     subpacket_off: u64,
 ) -> Result<(PacketHeader, u64 /*payload_off*/, u64 /*payload_len*/), MorlocError> {
-    if subpacket_off + 32 > local.mmap_size {
-        return Err(MorlocError::Packet(
-            "sub-packet header past EOF".into(),
-        ));
-    }
-    // SAFETY: bounds verified.
-    let hdr_bytes = unsafe {
-        std::slice::from_raw_parts(
-            (local.mmap_ptr as *const u8).add(subpacket_off as usize),
-            32,
-        )
-    };
-    let header = PacketHeader::from_bytes(hdr_bytes.try_into().unwrap())?;
+    let header = header_at(local.mmap_ptr, local.mmap_size, subpacket_off)
+        .ok_or_else(|| MorlocError::Packet("sub-packet header past EOF".into()))??;
     let data = unsafe { header.command.data };
     if data.format != PACKET_FORMAT_VOIDSTAR {
         return Err(MorlocError::Packet(format!(
@@ -668,7 +638,7 @@ pub(crate) fn read_subpacket_header(
             subpacket_off, data.source,
         )));
     }
-    let payload_off = subpacket_off + 32 + header.offset as u64;
+    let payload_off = subpacket_off + PKT_HEADER_SIZE as u64 + header.offset as u64;
     let payload_len = header.length as u64;
     if payload_off.checked_add(payload_len).map_or(true, |end| end > local.mmap_size) {
         return Err(MorlocError::Packet(
@@ -686,19 +656,9 @@ pub(crate) fn read_subpacket_size(
     mmap_size: u64,
     offset: u64,
 ) -> Result<u64, MorlocError> {
-    if offset + 32 > mmap_size {
-        return Err(MorlocError::Packet(
-            "sub-packet header past EOF in @append".into(),
-        ));
-    }
-    let hdr_bytes = unsafe {
-        std::slice::from_raw_parts(
-            (mmap_ptr as *const u8).add(offset as usize), 32,
-        )
-    };
-    let hdr = PacketHeader::from_bytes(hdr_bytes.try_into().unwrap())?;
-    hdr.length
-        .checked_add(32 + hdr.offset as u64)
+    let hdr = header_at(mmap_ptr, mmap_size, offset)
+        .ok_or_else(|| MorlocError::Packet("sub-packet header past EOF in @append".into()))??;
+    hdr.packet_len()
         .filter(|&size| size <= mmap_size - offset)
         .ok_or_else(|| MorlocError::Packet("sub-packet runs past EOF".into()))
 }
@@ -1198,7 +1158,7 @@ pub(crate) mod index_tests {
 
         let meta_header_size = 8usize; // mmh+type+size
         let raw_meta_len = meta_header_size + schema_len;
-        let padded_meta_len = (raw_meta_len + 31) / 32 * 32;
+        let padded_meta_len = raw_meta_len.div_ceil(morloc_runtime_types::packet::METADATA_BLOCK_ALIGNMENT) * morloc_runtime_types::packet::METADATA_BLOCK_ALIGNMENT;
 
         // Payload: 16 B Array struct + 8 B * N elements
         let payload_size = 16 + 8 * values.len();

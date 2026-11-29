@@ -701,7 +701,7 @@ impl BlockView {
         let fits = |off: usize, len: usize| off <= total && len <= total - off;
         if h.n_nodes == 0
             || !fits(h.nodes_offset as usize, h.n_nodes as usize * 64)
-            || !fits(h.buffers_offset as usize, h.n_buffers as usize * 32)
+            || !fits(h.buffers_offset as usize, h.n_buffers as usize * std::mem::size_of::<ArrowBufferDesc>())
             || !fits(h.strtab_offset as usize, h.strtab_length as usize)
             || h.strtab_length == 0
             || (h.metadata_length > 0 && !fits(h.metadata_offset as usize, h.metadata_length as usize))

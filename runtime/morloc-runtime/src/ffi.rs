@@ -10,6 +10,7 @@ use std::ptr;
 use crate::error::{clear_errmsg, set_errmsg, MorlocError};
 use crate::schema::{self};
 use crate::shm::{self, AbsPtr, RelPtr, ShmHeader};
+use morloc_runtime_types::slots::{self, INT_SLOT_WIDTH};
 pub use crate::cschema::CSchema;
 
 /// The ABI/wire-format version compiled into this libmorloc.so (see morloc.h's
@@ -154,7 +155,7 @@ pub(crate) unsafe fn rel2abs_extent(ptr: RelPtr, extent: usize, errmsg: *mut *mu
     ffi_try!(errmsg, ptr::null_mut(), shm::rel2abs_extent(ptr, extent).map(|p| p as *mut c_void))
 }
 
-// PANIC-14: a pool's defect exit asks this before it ends with 70.
+// PANIC-14: a pool's defect exit asks this before it ends with MORLOC_PANIC_EXIT_STATUS.
 pub(crate) unsafe fn morloc_exit_if_shared_memory_lost(msg: *const c_char) {
     if !msg.is_null() {
         shm::exit_if_shared_memory_lost(&CStr::from_ptr(msg).to_string_lossy());
@@ -378,7 +379,7 @@ impl<'a, 'r> SizeWalk<'a, 'r> {
 
 impl<'a, 'r> crate::walk::Walker<bool> for SizeWalk<'a, 'r> {
     fn step(&mut self, st: &mut crate::walk::Stack<bool>, f: crate::walk::Frame<bool>) -> Result<(), MorlocError> {
-        use crate::schema::SerialType;
+        use crate::schema::{Schema, SerialType};
         use crate::shm::{self, Array};
         use crate::walk::Visit;
 
@@ -399,12 +400,11 @@ impl<'a, 'r> crate::walk::Walker<bool> for SizeWalk<'a, 'r> {
         unsafe {
             match s.serial_type {
                 SerialType::Int => {
-                    // Inline BigInt: 16 bytes for size <= 1, extra limbs for overflow
-                    let size = *(data as *const usize);
+                    let size = slots::int_limbs(data);
                     let own = if size <= 1 {
-                        16 // inline: [size, value]
+                        INT_SLOT_WIDTH
                     } else {
-                        16 + std::mem::align_of::<u64>().saturating_sub(1)
+                        INT_SLOT_WIDTH + Schema::tail_slack(Schema::tail_align(SerialType::Int, None))
                             + size * std::mem::size_of::<u64>()
                     };
                     self.add(own - slot);
@@ -425,11 +425,11 @@ impl<'a, 'r> crate::walk::Walker<bool> for SizeWalk<'a, 'r> {
                         let path = crate::handle_scan::portable_path(sh::payload_handle(sh::read_payload(field)))?;
                         if !path.is_empty() {
                             own += sh::path_suballoc_size(path.len())
-                                + std::mem::align_of::<u64>() - 1;
+                                + Schema::tail_slack(Schema::tail_align(s.serial_type, None));
                         }
                     } else if sh::read_tag(field) == sh::TAG_PATH {
                         if let Some(block) = crate::voidstar::path_suballoc(&crate::voidstar::Arena, sh::read_payload(field))? {
-                            own += block.len() + std::mem::align_of::<u64>() - 1;
+                            own += block.len() + Schema::tail_slack(Schema::tail_align(s.serial_type, None));
                         }
                     }
                     self.add(own - slot);
@@ -444,8 +444,7 @@ impl<'a, 'r> crate::walk::Walker<bool> for SizeWalk<'a, 'r> {
                             self.add(own - slot);
                             return Ok(());
                         }
-                        // bumps to 64 for primitive numerics for SIMD/BLAS
-                        own += elem_schema.array_data_alignment().saturating_sub(1);
+                        own += Schema::tail_slack(Schema::tail_align(SerialType::Array, Some(elem_schema)));
                         // A flat data region (fixed-width element) sizes to a
                         // single multiply; a variable element must be walked.
                         // See Schema::array_data_is_flat -- do NOT test
@@ -490,20 +489,13 @@ impl<'a, 'r> crate::walk::Walker<bool> for SizeWalk<'a, 'r> {
                     // fields, so its flattened size is the slot, worst-case
                     // padding before the payload, and the payload's own total.
                     // A nullary arm has no payload and needs only the slot.
-                    let tag = *data;
-                    let arm = s.parameters.get(tag as usize).ok_or_else(|| {
-                        MorlocError::Serialization(format!(
-                            "variant tag {} is out of range; the type has {} arms",
-                            tag, s.size
-                        ))
-                    })?;
-                    let relptr = *(data.add(8) as *const shm::RelPtr);
+                    let arm = slots::variant_arm(s, *data)?;
+                    let relptr = slots::variant_payload(data);
                     if relptr == shm::RELNULL {
                         self.add(s.width - slot);
                     } else {
                         let payload = shm::rel2abs(relptr)?;
-                        let align = arm.alignment().max(1);
-                        self.add(s.width.saturating_add(align - 1) - slot);
+                        self.add(s.width.saturating_add(Schema::tail_slack(Schema::tail_align(SerialType::Variant, Some(arm)))) - slot);
                         self.child(st, &f, 0, arm, payload, false)?;
                     }
                 }
@@ -521,8 +513,7 @@ impl<'a, 'r> crate::walk::Walker<bool> for SizeWalk<'a, 'r> {
                     } else {
                         let inner_data = shm::rel2abs(relptr)?;
                         let inner = &s.parameters[0];
-                        let inner_align = inner.alignment().max(1);
-                        self.add(s.width.saturating_add(inner_align - 1) - slot);
+                        self.add(s.width.saturating_add(Schema::tail_slack(Schema::tail_align(SerialType::Optional, Some(inner)))) - slot);
                         self.child(st, &f, 0, inner, inner_data, false)?;
                     }
                 }

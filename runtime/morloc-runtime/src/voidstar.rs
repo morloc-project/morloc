@@ -8,25 +8,8 @@ use crate::schema::{Schema, SerialType};
 use crate::shm::{self, AbsPtr, Array, RelPtr};
 use crate::walk::{self, Frame, Stack, Visit, Walker};
 use morloc_runtime_types::width;
+use morloc_runtime_types::slots::{self, INT_SLOT_WIDTH, INT_WORD_OFFSET, VARIANT_PAYLOAD_OFFSET, VARIANT_SLOT_WIDTH};
 
-/// Byte offset of a Variant's payload pointer within its 16-byte slot.
-/// The tag occupies byte 0; bytes 1..8 are padding.
-const VARIANT_PAYLOAD_OFFSET: usize = 8;
-
-/// The schema of the arm a variant value currently holds.
-///
-/// Unlike Optional, whose pointee always has the single child schema, a
-/// variant's payload type is chosen by the tag. Every walk over a variant
-/// therefore has to read the value and not just the schema -- which is also
-/// where a tag from a mismatched producer is caught.
-fn variant_arm_schema(tag: u8, schema: &Schema) -> Result<&Schema, MorlocError> {
-    schema.parameters.get(tag as usize).ok_or_else(|| {
-        MorlocError::Serialization(format!(
-            "variant tag {} is out of range; the type has {} arms",
-            tag, schema.size
-        ))
-    })
-}
 
 /// Where a value's relative pointers point. `resolve` yields the address of
 /// `extent` readable bytes at `rel`, or fails; it never yields an address
@@ -513,11 +496,10 @@ impl<'a, 'r> Walker<()> for RebaseWalk<'a, 'r> {
         unsafe {
             match s.serial_type {
                 SerialType::Int => {
-                    // Inline BigInt: [size, value_or_relptr]. Only a limb
-                    // pointer needs rebasing; the limbs themselves hold none.
-                    let size = *(data as *const usize);
+                    // Only a limb pointer needs rebasing; the limbs hold none.
+                    let size = slots::int_limbs(data);
                     if size > 1 {
-                        let rel = self.moved(data.add(std::mem::size_of::<usize>()) as *mut RelPtr);
+                        let rel = self.moved(data.add(INT_WORD_OFFSET) as *mut RelPtr);
                         self.check(rel, size.checked_mul(std::mem::size_of::<u64>()))?;
                     }
                 }
@@ -621,7 +603,7 @@ impl<'a, 'r> Walker<()> for RebaseWalk<'a, 'r> {
                     if f.idx > 0 {
                         return Ok(());
                     }
-                    let arm = variant_arm_schema(*data, s)?;
+                    let arm = slots::variant_arm(s, *data)?;
                     let relptr_slot = data.add(VARIANT_PAYLOAD_OFFSET) as *mut RelPtr;
                     if *relptr_slot != shm::RELNULL {
                         let rel = self.moved(relptr_slot);
@@ -1563,8 +1545,8 @@ impl<'r, 'f, S: Space> Walker<*mut u8> for CopyWalk<'r, 'f, S> {
                     let tag = *src;
                     *dst = tag;
                     std::ptr::write_bytes(dst.add(1), 0, VARIANT_PAYLOAD_OFFSET - 1);
-                    let arm = variant_arm_schema(tag, schema)?;
-                    let src_relptr = *(src.add(VARIANT_PAYLOAD_OFFSET) as *const RelPtr);
+                    let arm = slots::variant_arm(schema, tag)?;
+                    let src_relptr = slots::variant_payload(src);
                     let dst_relptr_slot = dst.add(VARIANT_PAYLOAD_OFFSET) as *mut RelPtr;
                     if src_relptr == shm::RELNULL {
                         *dst_relptr_slot = shm::RELNULL;
@@ -1594,10 +1576,9 @@ impl<'r, 'f, S: Space> Walker<*mut u8> for CopyWalk<'r, 'f, S> {
                     }
                 }
                 SerialType::Int => {
-                    // Inline BigInt: [size, value_or_relptr]
-                    let size = *(src as *const usize);
+                    let size = slots::int_limbs(src);
                     *(dst as *mut usize) = size;
-                    let off = std::mem::size_of::<usize>();
+                    let off = INT_WORD_OFFSET;
                     if size > 1 {
                         let src_relptr = *(src.add(off) as *const RelPtr);
                         if src_relptr >= 0 {
@@ -1816,18 +1797,17 @@ impl<'a, 'r> Walker<usize> for FlattenWalk<'a, 'r> {
         unsafe {
             match s.serial_type {
                 SerialType::Int => {
-                    // Inline BigInt: [size, value_or_relptr]. An inline
-                    // value was copied by the parent; limbs are copied here
-                    // and the pointer rewritten.
-                    let size = *(data as *const usize);
+                    // An inline value was copied by the parent; limbs are
+                    // copied here and the pointer rewritten.
+                    let size = slots::int_limbs(data);
                     if size > 1 {
-                        let relptr = *(data.add(std::mem::size_of::<usize>()) as *const RelPtr);
+                        let relptr = *(data.add(INT_WORD_OFFSET) as *const RelPtr);
                         let limbs = int_limb_bytes(size, relptr)?;
-                        self.align(std::mem::align_of::<u64>())?;
+                        self.align(Schema::tail_align(SerialType::Int, None))?;
                         let total = limbs.len();
                         let here = self.cursor;
                         self.region(here, total)?.copy_from_slice(limbs);
-                        self.region(at + std::mem::size_of::<usize>(), std::mem::size_of::<RelPtr>())?
+                        self.region(at + INT_WORD_OFFSET, std::mem::size_of::<RelPtr>())?
                             .copy_from_slice(&(here as RelPtr).to_ne_bytes());
                         self.cursor += total;
                     }
@@ -1845,15 +1825,7 @@ impl<'a, 'r> Walker<usize> for FlattenWalk<'a, 'r> {
                             return Ok(());
                         }
                         let src = shm::rel2abs(orig.data)?;
-                        // A string stays at natural element alignment (1 byte
-                        // for chars); an array bumps to 64 for primitive
-                        // numeric elements (SIMD/BLAS).
-                        let align = if matches!(s.serial_type, SerialType::String) {
-                            elem_schema.alignment()
-                        } else {
-                            elem_schema.array_data_alignment()
-                        };
-                        self.align(align)?;
+                        self.align(Schema::tail_align(s.serial_type, Some(elem_schema)))?;
                         // Checked: a corrupt or hostile size must not wrap the
                         // product into a short copy.
                         let total = elem_w
@@ -1895,7 +1867,7 @@ impl<'a, 'r> Walker<usize> for FlattenWalk<'a, 'r> {
                     match tag {
                         t if t == sh::TAG_PATH => {
                             if let Some(block) = path_suballoc(&Arena, src_payload)? {
-                                self.align(8)?;
+                                self.align(Schema::tail_align(s.serial_type, None))?;
                                 let here = self.cursor;
                                 self.region(here, block.len())?.copy_from_slice(block);
                                 self.cursor += block.len();
@@ -1910,7 +1882,7 @@ impl<'a, 'r> Walker<usize> for FlattenWalk<'a, 'r> {
                                 sh::write_field(dst_field, sh::TAG_PATH, sh::RELNULL_PAYLOAD);
                             } else {
                                 let total = sh::path_suballoc_size(path.len());
-                                self.align(8)?;
+                                self.align(Schema::tail_align(s.serial_type, None))?;
                                 let here = self.cursor;
                                 sh::write_path_suballoc(self.region(here, total)?.as_mut_ptr(), path.as_bytes());
                                 self.cursor += total;
@@ -1943,13 +1915,13 @@ impl<'a, 'r> Walker<usize> for FlattenWalk<'a, 'r> {
                     if f.idx > 0 {
                         return Ok(());
                     }
-                    let arm = variant_arm_schema(*data, s)?;
-                    let orig_relptr = *(data.add(VARIANT_PAYLOAD_OFFSET) as *const RelPtr);
+                    let arm = slots::variant_arm(s, *data)?;
+                    let orig_relptr = slots::variant_payload(data);
                     let slot = at + VARIANT_PAYLOAD_OFFSET;
                     if orig_relptr == shm::RELNULL {
                         self.region(slot, std::mem::size_of::<RelPtr>())?.copy_from_slice(&shm::RELNULL.to_ne_bytes());
                     } else {
-                        self.align(arm.alignment().max(1))?;
+                        self.align(Schema::tail_align(SerialType::Variant, Some(arm)))?;
                         let here = self.cursor;
                         let inner = shm::rel2abs(orig_relptr)?;
                         self.region(here, arm.width)?.copy_from_slice(std::slice::from_raw_parts(inner, arm.width));
@@ -1967,7 +1939,7 @@ impl<'a, 'r> Walker<usize> for FlattenWalk<'a, 'r> {
                         self.region(at, std::mem::size_of::<RelPtr>())?.copy_from_slice(&shm::RELNULL.to_ne_bytes());
                     } else {
                         let inner_schema = &s.parameters[0];
-                        self.align(inner_schema.alignment().max(1))?;
+                        self.align(Schema::tail_align(SerialType::Optional, Some(inner_schema)))?;
                         let here = self.cursor;
                         let inner = shm::rel2abs(orig_relptr)?;
                         self.region(here, inner_schema.width)?
@@ -2176,9 +2148,9 @@ impl<'a, 'r> FlatEmit<'a, 'r> {
         unsafe {
             match s.serial_type {
                 SerialType::Int => {
-                    let size = *(data as *const usize);
+                    let size = slots::int_limbs(data);
                     if size > 1 {
-                        buf[off + 8..off + 16].copy_from_slice(&self.table[*j].to_le_bytes());
+                        buf[off + INT_WORD_OFFSET..off + INT_SLOT_WIDTH].copy_from_slice(&self.table[*j].to_le_bytes());
                     }
                     *j += 1;
                 }
@@ -2205,7 +2177,7 @@ impl<'a, 'r> FlatEmit<'a, 'r> {
                     for b in &mut buf[off + 1..off + VARIANT_PAYLOAD_OFFSET] {
                         *b = 0;
                     }
-                    buf[off + VARIANT_PAYLOAD_OFFSET..off + VARIANT_PAYLOAD_OFFSET + 8]
+                    buf[off + VARIANT_PAYLOAD_OFFSET..off + VARIANT_SLOT_WIDTH]
                         .copy_from_slice(&self.table[*j].to_le_bytes());
                     *j += 1;
                 }
@@ -2262,12 +2234,12 @@ impl<'a, 'r> Walker<usize> for FlatEmit<'a, 'r> {
         unsafe {
             match s.serial_type {
                 SerialType::Int => {
-                    let size = *(data as *const usize);
+                    let size = slots::int_limbs(data);
                     if size > 1 {
-                        let pos = shm::align_up(self.cursor, std::mem::align_of::<u64>());
+                        let pos = shm::align_up(self.cursor, Schema::tail_align(SerialType::Int, None));
                         self.set(base, pos as u64 | self.vol_mask);
                         self.pad_to(pos)?;
-                        let limbs = int_limb_bytes(size, *(data.add(std::mem::size_of::<usize>()) as *const RelPtr))?;
+                        let limbs = int_limb_bytes(size, *(data.add(INT_WORD_OFFSET) as *const RelPtr))?;
                         self.write_bytes(limbs)?;
                     }
                 }
@@ -2284,12 +2256,7 @@ impl<'a, 'r> Walker<usize> for FlatEmit<'a, 'r> {
                             self.set(base, 0);
                             return Ok(());
                         }
-                        let align = if matches!(s.serial_type, SerialType::String) {
-                            elem_schema.alignment()
-                        } else {
-                            elem_schema.array_data_alignment()
-                        };
-                        let pos = shm::align_up(self.cursor, align);
+                        let pos = shm::align_up(self.cursor, Schema::tail_align(s.serial_type, Some(elem_schema)));
                         self.set(base, pos as u64 | self.vol_mask);
                         self.pad_to(pos)?;
                         let elems = shm::rel2abs(arr.data)?;
@@ -2331,7 +2298,7 @@ impl<'a, 'r> Walker<usize> for FlatEmit<'a, 'r> {
                     } else if payload == sh::RELNULL_PAYLOAD {
                         self.set(base, sh::RELNULL_PAYLOAD);
                     } else {
-                        let pos = shm::align_up(self.cursor, 8);
+                        let pos = shm::align_up(self.cursor, Schema::tail_align(s.serial_type, None));
                         self.set(base, pos as u64 | self.vol_mask);
                         self.pad_to(pos)?;
                         let block = path_suballoc(&Arena, payload)?.unwrap_or(&[]);
@@ -2350,12 +2317,12 @@ impl<'a, 'r> Walker<usize> for FlatEmit<'a, 'r> {
                     if f.idx > 0 {
                         return Ok(());
                     }
-                    let arm = variant_arm_schema(*data, s)?;
-                    let relptr = *(data.add(VARIANT_PAYLOAD_OFFSET) as *const RelPtr);
+                    let arm = slots::variant_arm(s, *data)?;
+                    let relptr = slots::variant_payload(data);
                     if relptr == shm::RELNULL {
                         self.set(base, width::i64_from_isize(shm::RELNULL).cast_unsigned());
                     } else {
-                        let pos = shm::align_up(self.cursor, arm.alignment().max(1));
+                        let pos = shm::align_up(self.cursor, Schema::tail_align(SerialType::Variant, Some(arm)));
                         self.set(base, pos as u64 | self.vol_mask);
                         self.pad_to(pos)?;
                         let inner = shm::rel2abs(relptr)?;
@@ -2374,7 +2341,7 @@ impl<'a, 'r> Walker<usize> for FlatEmit<'a, 'r> {
                         self.set(base, width::i64_from_isize(shm::RELNULL).cast_unsigned());
                     } else {
                         let inner_schema = &s.parameters[0];
-                        let pos = shm::align_up(self.cursor, inner_schema.alignment().max(1));
+                        let pos = shm::align_up(self.cursor, Schema::tail_align(SerialType::Optional, Some(inner_schema)));
                         self.set(base, pos as u64 | self.vol_mask);
                         self.pad_to(pos)?;
                         let inner = shm::rel2abs(relptr)?;
@@ -2981,11 +2948,9 @@ impl<'r, S: Space> Walker<()> for SpanWalk<'r, S> {
                 | SerialType::Float64
                 | SerialType::Enum => {}
                 SerialType::Int => {
-                    // Inline BigInt: [size, value_or_relptr]; more than one
-                    // limb lives behind the pointer.
-                    let size = *(data as *const usize);
+                    let size = slots::int_limbs(data);
                     if size > 1 {
-                        let rel = *(data.add(std::mem::size_of::<usize>()) as *const RelPtr);
+                        let rel = *(data.add(INT_WORD_OFFSET) as *const RelPtr);
                         self.cover(rel, size.checked_mul(std::mem::size_of::<u64>()))?;
                     }
                 }
@@ -3036,8 +3001,8 @@ impl<'r, S: Space> Walker<()> for SpanWalk<'r, S> {
                     if f.idx > 0 {
                         return Ok(());
                     }
-                    let arm = variant_arm_schema(*data, s)?;
-                    let rel = *(data.add(VARIANT_PAYLOAD_OFFSET) as *const RelPtr);
+                    let arm = slots::variant_arm(s, *data)?;
+                    let rel = slots::variant_payload(data);
                     if rel != shm::RELNULL {
                         let inner = self.cover(rel, Some(arm.width))?;
                         self.child(st, &f, 0, arm, inner)?;

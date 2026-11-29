@@ -384,7 +384,7 @@ mod tests {
             };
             let packet_at = |p: *mut u8| {
                 let h = &*(p as *const morloc_runtime_types::packet::PacketHeader);
-                std::slice::from_raw_parts(p, 32 + h.offset as usize + h.length as usize).to_vec()
+                std::slice::from_raw_parts(p, morloc_runtime_types::packet::PKT_HEADER_SIZE + h.offset as usize + h.length as usize).to_vec()
             };
             let read = |packet: &[u8], cs| {
                 let mut e: *mut std::ffi::c_char = std::ptr::null_mut();
@@ -444,9 +444,9 @@ mod tests {
                 (crate::packet_ffi::make_data_indirection_packet(path.as_ptr(), cs), false),
             ] {
                 let offset = (*(packet as *const morloc_runtime_types::packet::PacketHeader)).offset as usize;
-                let meta = std::slice::from_raw_parts(packet.add(32), offset);
+                let meta = std::slice::from_raw_parts(packet.add(morloc_runtime_types::packet::PKT_HEADER_SIZE), offset);
                 assert_eq!(morloc_runtime_types::packet::marks_program_file(meta), own);
-                assert!(morloc_runtime_types::packet::read_schema_from_meta(std::slice::from_raw_parts(packet, 32 + offset)).unwrap().is_some());
+                assert!(morloc_runtime_types::packet::read_schema_from_meta(std::slice::from_raw_parts(packet, morloc_runtime_types::packet::PKT_HEADER_SIZE + offset)).unwrap().is_some());
                 libc::free(packet as *mut libc::c_void);
             }
             crate::ffi::free_schema(cs);

@@ -21,6 +21,8 @@ use crate::utility::write_atomic;
 use crate::utility::read_binary_file;
 use crate::packet_ffi::morloc_packet_size;
 use crate::packet_ffi::get_morloc_data_packet_value;
+use morloc_runtime_types::packet::PKT_HEADER_SIZE;
+use morloc_runtime_types::slots::{self, INT_WORD_OFFSET};
 
 /// Resolve the on-disk path `<cache_dir>/<label>/<key:016x>.dat`,
 /// creating the label directory if needed. Returns a heap C-string the
@@ -374,11 +376,11 @@ unsafe fn cache_entry_is_valid(
     use morloc_runtime_types::packet::{
         PACKET_FORMAT_DATA, PACKET_SOURCE_FILE, PacketHeader,
     };
-    if data_len < 32 {
+    if data_len < PKT_HEADER_SIZE {
         libc::unlink(indirection_filename);
         return false;
     }
-    let hdr_arr: [u8; 32] = match std::slice::from_raw_parts(data, 32).try_into() {
+    let hdr_arr: [u8; PKT_HEADER_SIZE] = match std::slice::from_raw_parts(data, PKT_HEADER_SIZE).try_into() {
         Ok(a) => a,
         Err(_) => { libc::unlink(indirection_filename); return false; }
     };
@@ -397,7 +399,7 @@ unsafe fn cache_entry_is_valid(
         return false;
     }
 
-    let payload_start = 32 + hdr.offset as usize;
+    let payload_start = PKT_HEADER_SIZE + hdr.offset as usize;
     let payload_len = hdr.length as usize;
     if payload_start.saturating_add(payload_len) > data_len {
         libc::unlink(indirection_filename);
@@ -679,12 +681,12 @@ impl<'r> Walker<()> for HashWalk<'r> {
         unsafe {
             match s.serial_type {
                 SerialType::Int => {
-                    // Inline BigInt: hash the value directly for size <= 1
-                    let size = *(data as *const usize);
+                    // An inline value is hashed directly.
+                    let size = slots::int_limbs(data);
                     if size <= 1 {
-                        self.fold(std::slice::from_raw_parts(data.add(8), 8));
+                        self.fold(std::slice::from_raw_parts(data.add(INT_WORD_OFFSET), 8));
                     } else {
-                        let relptr = *(data.add(std::mem::size_of::<usize>()) as *const shm::RelPtr);
+                        let relptr = *(data.add(INT_WORD_OFFSET) as *const shm::RelPtr);
                         self.fold(crate::voidstar::int_limb_bytes(size, relptr)?);
                     }
                 }
@@ -792,14 +794,9 @@ impl<'r> Walker<()> for HashWalk<'r> {
                         return Ok(());
                     }
                     let tag = *data;
-                    let arm = s.parameters.get(tag as usize).ok_or_else(|| {
-                        MorlocError::Serialization(format!(
-                            "variant tag {} is out of range; the type has {} arms",
-                            tag, s.size
-                        ))
-                    })?;
+                    let arm = slots::variant_arm(s, tag)?;
                     self.h = mix(self.h, tag as u64);
-                    let relptr = *(data.add(8) as *const shm::RelPtr);
+                    let relptr = slots::variant_payload(data);
                     if relptr == shm::RELNULL {
                         self.fold(&[]);
                     } else {
@@ -1023,7 +1020,7 @@ pub(crate) unsafe fn build_persistence_data_packet(
     let mut hdr_bytes = hdr_bytes;
     hdr_bytes[morloc_runtime_types::packet::PKT_COMPRESSION_OFF] = compression_byte;
 
-    let mut out = Vec::with_capacity(32 + metadata.len() + payload.len());
+    let mut out = Vec::with_capacity(PKT_HEADER_SIZE + metadata.len() + payload.len());
     out.extend_from_slice(&hdr_bytes);
     out.extend_from_slice(&metadata);
     out.extend_from_slice(&payload);
@@ -1061,7 +1058,7 @@ mod hash_pointer_tests {
             let schema = crate::ffi::parse_schema(schema_c.as_ptr(), &mut ptr::null_mut());
             let p = crate::packet_ffi::make_program_file_packet(side_c.as_ptr(), schema, fmt);
             let h = &*(p as *const morloc_runtime_types::packet::PacketHeader);
-            let bytes = std::slice::from_raw_parts(p, 32 + h.offset as usize + h.length as usize).to_vec();
+            let bytes = std::slice::from_raw_parts(p, morloc_runtime_types::packet::PKT_HEADER_SIZE + h.offset as usize + h.length as usize).to_vec();
             let indir = dir.join(name);
             std::fs::write(&indir, &bytes).unwrap();
             let indir_c = CString::new(indir.to_str().unwrap()).unwrap();

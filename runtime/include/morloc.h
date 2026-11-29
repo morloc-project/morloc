@@ -204,6 +204,9 @@ typedef enum {
     // arena-tracked close lifetimes.
 } morloc_serial_type;
 
+// Byte offset of the payload relptr in a MORLOC_VARIANT slot.
+#define MORLOC_VARIANT_PAYLOAD_OFFSET 8
+
 // Schema: recursive type descriptor used for serialisation/deserialisation.
 //
 // `name` carries either a named-schema declaration (on the outer node of
@@ -1694,6 +1697,8 @@ void* mlc_read(const char* json_str, const Schema* schema, ERRMSG);
 // Open `path` as an IFile whose file must store `schema_str`. Returns the
 // handle, or -1 with errmsg set.
 int64_t mlc_open_ifile(const char* schema_str, const char* path, ERRMSG);
+// The status a pool exits with on a defect or an error nothing handled (PANIC-1).
+#define MORLOC_PANIC_EXIT_STATUS 70
 // A pool's defect exit calls this first: when `msg` says shared memory was
 // lost, the process ends with status 71 instead (SHM-17, PANIC-14).
 void morloc_exit_if_shared_memory_lost(const char* msg);

@@ -13,7 +13,7 @@ use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::Mutex;
 
-use morloc_runtime_types::packet::{PacketHeader, StreamDiag, SubpacketEntry};
+use morloc_runtime_types::packet::{PacketHeader, StreamDiag, SubpacketEntry, PKT_HEADER_SIZE};
 use morloc_runtime_types::stdio_proto::{
     OP_NEXT_STDIO, OP_SPAWN, OP_OPEN_STREAM, OP_ADOPT_STREAM,
     STATUS_OK, STATUS_ERR, STATUS_EOF, STATUS_PIPE_CLOSED,
@@ -389,32 +389,13 @@ fn take_errmsg(err: *mut std::ffi::c_char) -> String {
 
 /// `OP_OPEN_STREAM`: open a file `OStream` for a pool (SLOT-10).
 fn do_open_stream(stream: &mut UnixStream) -> std::io::Result<Resp> {
-    let mut head = [0u8; 1 + 4 + 8 + 8];
-    stream.read_exact(&mut head)?;
-    let mode = head[0];
-    let pid = u32::from_le_bytes(head[1..5].try_into().unwrap());
-    let start = u64::from_le_bytes(head[5..13].try_into().unwrap());
-    let call_id = u64::from_le_bytes(head[13..21].try_into().unwrap());
-    let path = read_sized(stream)?;
-    let schema = read_sized(stream)?;
+    let morloc_runtime_types::stdio_proto::OpenStream { mode, pid, start, call_id, path, schema } =
+        morloc_runtime_types::stdio_proto::OpenStream::decode(stream)?;
     let mut err: *mut std::ffi::c_char = std::ptr::null_mut();
     let handle = unsafe {
         morloc_custody_open(mode, path.as_ptr(), path.len(), schema.as_ptr(), schema.len(), pid, start, call_id, &mut err)
     };
     Ok(if handle < 0 { Resp::Err(take_errmsg(err)) } else { Resp::Ok(handle, 0) })
-}
-
-fn read_sized(stream: &mut UnixStream) -> std::io::Result<Vec<u8>> {
-    let mut len = [0u8; 4];
-    stream.read_exact(&mut len)?;
-    let n = u32::from_le_bytes(len) as usize;
-    const MAX_FIELD: usize = 1 << 20;
-    if n > MAX_FIELD {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "request field too long"));
-    }
-    let mut v = vec![0u8; n];
-    stream.read_exact(&mut v)?;
-    Ok(v)
 }
 
 /// `OP_ADOPT_STREAM`: start writing a pool's stdout or stderr stream (SLOT-16).
@@ -561,10 +542,10 @@ fn do_next(slot_id: i64) -> Resp {
             Ok(s) => s,
             Err(e) => return Resp::Err(format!("NEXT_STDIO schema lookup: {}", e)),
         };
-        let mut hdr = [0u8; 32];
+        let mut hdr = [0u8; PKT_HEADER_SIZE];
         match read_fill_fd(slot.fd, &mut hdr) {
             Ok(0)  => return Resp::Eof, // empty stdin: no data is legitimate
-            Ok(32) => {}                // full header -> classify below
+            Ok(PKT_HEADER_SIZE) => {}              // full header -> classify below
             Ok(n)  => return Resp::Err(format!(
                 "stdin ended after {} byte(s); a morloc packet header is 32. \
                  Whatever writes this pipe is not emitting morloc framing. A \
@@ -610,7 +591,7 @@ fn do_next(slot_id: i64) -> Resp {
             if !morloc_runtime_types::net_limits::read_declared(&mut prefix, meta_len as u64, |b| read_exact_fd(slot.fd, b)).unwrap_or(false) {
                 return Resp::Err("stdin: EOF inside data-packet metadata".into());
             }
-            if let Err(e) = check_incoming_schema(&prefix[32..], &expected_schema, "stdin data packet") {
+            if let Err(e) = check_incoming_schema(&prefix[PKT_HEADER_SIZE..], &expected_schema, "stdin data packet") {
                 return Resp::Err(e);
             }
             slot.pending_prefix = Some(prefix);
@@ -784,7 +765,7 @@ fn do_write(slot_id: i64, frame: crate::stdio_bridge::Frame<'_>) -> Resp {
             }
             OutputFormat::Raw => {
                 if is_data {
-                    unsafe { br::emit_subpacket_raw(frame, 32 + header.offset as usize) }
+                    unsafe { br::emit_subpacket_raw(frame, PKT_HEADER_SIZE + header.offset as usize) }
                 } else {
                     Ok(()) // footer: raw has no closing frame
                 }
@@ -1075,7 +1056,7 @@ fn read_one_subpacket_into_shm(slot: &mut StdioSlot) -> Result<Option<(i64, u64)
 
     // Lone DATA packet: [header][metadata] already buffered; read payload.
     if let Some(prefix) = slot.pending_prefix.take() {
-        let header = PacketHeader::from_bytes(prefix[..32].try_into().unwrap())
+        let header = PacketHeader::from_bytes(prefix[..PKT_HEADER_SIZE].try_into().unwrap())
             .map_err(|e| format!("stdin data-packet header parse: {}", e))?;
         reject_unreadable_subpacket(&header)?;
         let fd = slot.fd;
@@ -1094,7 +1075,7 @@ fn read_one_subpacket_into_shm(slot: &mut StdioSlot) -> Result<Option<(i64, u64)
 
     // Stream sub-packet: read a fresh header + body.
     let fd = slot.fd;
-    let mut hdr = [0u8; 32];
+    let mut hdr = [0u8; PKT_HEADER_SIZE];
     // SLOT-29: the input ends only at a final footer that does not say FAILED.
     match read_fill_fd(fd, &mut hdr)? {
         0 => return Err("stdin: the stream ended without a final footer, so its writer did not finish it".into()),
@@ -1133,7 +1114,7 @@ fn read_one_subpacket_into_shm(slot: &mut StdioSlot) -> Result<Option<(i64, u64)
 /// so only a final footer that does not say FAILED ends it cleanly.
 fn stdin_footer_ends(
     fd: i32,
-    hdr: &[u8; 32],
+    hdr: &[u8; PKT_HEADER_SIZE],
     header: &morloc_runtime_types::packet::PacketHeader,
 ) -> Result<(), String> {
     // A footer's metadata is its payload: `length` covers it all (NET-10).
@@ -1276,7 +1257,7 @@ mod end_tests {
     fn a_piped_stream_holding_another_packet_is_refused() {
         let (r, w) = pipe();
         let ping = pk::PacketHeader::ping().to_bytes();
-        assert_eq!(unsafe { libc::write(w, ping.as_ptr() as *const libc::c_void, ping.len()) }, 32);
+        assert_eq!(unsafe { libc::write(w, ping.as_ptr() as *const libc::c_void, ping.len()) }, PKT_HEADER_SIZE as isize);
         unsafe { libc::close(w) };
         let mut slot = StdioSlot::new(r);
         slot.header_done = true;

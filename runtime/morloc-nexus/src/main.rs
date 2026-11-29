@@ -1289,7 +1289,7 @@ fn run_call_packet(config: &dispatch::NexusConfig, tmpdir: &str) {
     }
 
     // Check for error in response
-    if crate::dispatch::reply_is_pipe_closed(unsafe { std::slice::from_raw_parts(result_packet, 32) }) {
+    if crate::dispatch::reply_is_pipe_closed(unsafe { std::slice::from_raw_parts(result_packet, morloc_runtime_types::packet::PKT_HEADER_SIZE) }) {
         process::exit_broken_pipe();
     }
     let run_err = unsafe { get_morloc_data_packet_error_message(result_packet, &mut errmsg) };
@@ -1297,7 +1297,7 @@ fn run_call_packet(config: &dispatch::NexusConfig, tmpdir: &str) {
         let s = unsafe { std::ffi::CStr::from_ptr(run_err) }.to_string_lossy().into_owned();
         unsafe { libc::free(run_err as *mut c_void) };
         eprintln!("Error: run failed: {}", s);
-        process::report_dead_pools(crate::dispatch::reply_is_peer_died(unsafe { std::slice::from_raw_parts(result_packet, 32) }));
+        process::report_dead_pools(crate::dispatch::reply_is_peer_died(unsafe { std::slice::from_raw_parts(result_packet, morloc_runtime_types::packet::PKT_HEADER_SIZE) }));
         process::clean_exit(1);
     }
 

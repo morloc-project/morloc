@@ -26,7 +26,8 @@ use crate::packet::{
     encode_frame_index_entry, iter_packet_metadata, FrameEntry, PacketHeader,
     FRAME_ENTRY_BYTES, FRAME_INDEX_HEADER_BYTES, METADATA_HEADER_MAGIC,
     METADATA_TYPE_FRAME_INDEX, PACKET_COMPRESSION_NONE, PACKET_COMPRESSION_ZSTD,
-    PACKET_MAGIC, PACKET_SOURCE_MESG, PACKET_TYPE_DATA,
+    METADATA_BLOCK_ALIGNMENT, PACKET_MAGIC, PACKET_SOURCE_MESG, PACKET_TYPE_DATA, PKT_HEADER_SIZE,
+    PKT_LENGTH_OFF,
 };
 
 // ── Multi-frame chunking ──────────────────────────────────────────────────
@@ -790,14 +791,14 @@ pub fn compress_packet(
     if lvl.is_none() {
         return Ok(CompressOutcome::NoOp);
     }
-    if packet.len() < 32 {
+    if packet.len() < PKT_HEADER_SIZE {
         return Err(MorlocError::Packet(format!(
             "packet too small to compress: {} bytes",
             packet.len()
         )));
     }
-    let mut hdr_buf = [0u8; 32];
-    hdr_buf.copy_from_slice(&packet[..32]);
+    let mut hdr_buf = [0u8; PKT_HEADER_SIZE];
+    hdr_buf.copy_from_slice(&packet[..PKT_HEADER_SIZE]);
     let header = PacketHeader::from_bytes(&hdr_buf)?;
 
     if !header.is_data() {
@@ -816,7 +817,7 @@ pub fn compress_packet(
 
     let offset = { header.offset } as usize;
     let length = { header.length } as usize;
-    let payload_start = 32 + offset;
+    let payload_start = PKT_HEADER_SIZE + offset;
     let payload_end = payload_start
         .checked_add(length)
         .ok_or_else(|| MorlocError::Packet("offset+length overflow".into()))?;
@@ -831,7 +832,7 @@ pub fn compress_packet(
 
     let frame_index_body = encode_frame_index_entry(&frame_index);
     let new_meta = crate::packet::append_metadata_entry(
-        &packet[32..payload_start],
+        &packet[PKT_HEADER_SIZE..payload_start],
         METADATA_TYPE_FRAME_INDEX,
         &frame_index_body,
     );
@@ -840,9 +841,9 @@ pub fn compress_packet(
     new_header.command.data.compression = PACKET_COMPRESSION_ZSTD;
     new_header.offset = crate::packet::meta_len_u32(new_meta.len());
     let mut new_hdr_bytes = new_header.to_bytes();
-    new_hdr_bytes[24..32].copy_from_slice(&(compressed.len() as u64).to_le_bytes());
+    new_hdr_bytes[PKT_LENGTH_OFF..PKT_HEADER_SIZE].copy_from_slice(&(compressed.len() as u64).to_le_bytes());
 
-    let mut out = Vec::with_capacity(32 + new_meta.len() + compressed.len());
+    let mut out = Vec::with_capacity(PKT_HEADER_SIZE + new_meta.len() + compressed.len());
     out.extend_from_slice(&new_hdr_bytes);
     out.extend_from_slice(&new_meta);
     out.extend_from_slice(&compressed);
@@ -852,14 +853,14 @@ pub fn compress_packet(
 /// Inverse of `compress_packet`. A packet that is not a compressed DATA
 /// packet is returned as a copy; an unknown compression byte is an error.
 pub fn decompress_packet(packet: &[u8]) -> Result<Vec<u8>, MorlocError> {
-    if packet.len() < 32 {
+    if packet.len() < PKT_HEADER_SIZE {
         return Err(MorlocError::Packet(format!(
             "packet too small to decompress: {} bytes",
             packet.len()
         )));
     }
-    let mut hdr_buf = [0u8; 32];
-    hdr_buf.copy_from_slice(&packet[..32]);
+    let mut hdr_buf = [0u8; PKT_HEADER_SIZE];
+    hdr_buf.copy_from_slice(&packet[..PKT_HEADER_SIZE]);
     let header = PacketHeader::from_bytes(&hdr_buf)?;
 
     if !header.is_data() {
@@ -871,7 +872,7 @@ pub fn decompress_packet(packet: &[u8]) -> Result<Vec<u8>, MorlocError> {
         PACKET_COMPRESSION_ZSTD => {
             let offset = { header.offset } as usize;
             let length = { header.length } as usize;
-            let payload_start = 32 + offset;
+            let payload_start = PKT_HEADER_SIZE + offset;
             let payload_end = payload_start
                 .checked_add(length)
                 .ok_or_else(|| MorlocError::Packet("offset+length overflow".into()))?;
@@ -894,7 +895,7 @@ pub fn decompress_packet(packet: &[u8]) -> Result<Vec<u8>, MorlocError> {
                 )));
             }
 
-            // Drop the frame-index entry and pad to 32 bytes, so a round
+            // Drop the frame-index entry and pad the block, so a round
             // trip of a padded packet is byte-exact.
             let mut new_meta = Vec::new();
             for (kind, data) in iter_packet_metadata(packet)? {
@@ -906,7 +907,7 @@ pub fn decompress_packet(packet: &[u8]) -> Result<Vec<u8>, MorlocError> {
                 new_meta.extend_from_slice(&(data.len() as u32).to_le_bytes());
                 new_meta.extend_from_slice(data);
             }
-            let padded_meta_len = new_meta.len().div_ceil(32) * 32;
+            let padded_meta_len = new_meta.len().div_ceil(METADATA_BLOCK_ALIGNMENT) * METADATA_BLOCK_ALIGNMENT;
             new_meta.resize(padded_meta_len, 0);
 
             let new_meta_size = new_meta.len();
@@ -914,13 +915,13 @@ pub fn decompress_packet(packet: &[u8]) -> Result<Vec<u8>, MorlocError> {
             new_header.command.data.compression = PACKET_COMPRESSION_NONE;
             new_header.offset = new_meta_size as u32;
             let mut new_hdr_bytes = new_header.to_bytes();
-            new_hdr_bytes[24..32]
+            new_hdr_bytes[PKT_LENGTH_OFF..PKT_HEADER_SIZE]
                 .copy_from_slice(&(total_uncompressed as u64).to_le_bytes());
 
-            let mut out = vec![0u8; 32 + new_meta_size + total_uncompressed];
-            out[0..32].copy_from_slice(&new_hdr_bytes);
-            out[32..32 + new_meta_size].copy_from_slice(&new_meta);
-            let out_payload_start = 32 + new_meta_size;
+            let mut out = vec![0u8; PKT_HEADER_SIZE + new_meta_size + total_uncompressed];
+            out[0..PKT_HEADER_SIZE].copy_from_slice(&new_hdr_bytes);
+            out[PKT_HEADER_SIZE..PKT_HEADER_SIZE + new_meta_size].copy_from_slice(&new_meta);
+            let out_payload_start = PKT_HEADER_SIZE + new_meta_size;
 
             let compressed = &packet[payload_start..payload_start + length];
             parallel_decompress_frames(
@@ -948,11 +949,11 @@ pub fn decompress_packet_if_needed(bytes: &[u8]) -> Result<Cow<'_, [u8]>, Morloc
     if magic != PACKET_MAGIC {
         return Ok(Cow::Borrowed(bytes));
     }
-    if bytes.len() < 32 {
+    if bytes.len() < PKT_HEADER_SIZE {
         return Ok(Cow::Borrowed(bytes));
     }
-    let mut hdr_buf = [0u8; 32];
-    hdr_buf.copy_from_slice(&bytes[..32]);
+    let mut hdr_buf = [0u8; PKT_HEADER_SIZE];
+    hdr_buf.copy_from_slice(&bytes[..PKT_HEADER_SIZE]);
     let header = PacketHeader::from_bytes(&hdr_buf)?;
     if header.command_type() != PACKET_TYPE_DATA {
         return Ok(Cow::Borrowed(bytes));
@@ -1271,7 +1272,7 @@ mod tests {
             let unwrapped = decompress_packet(&compressed).unwrap();
             assert_eq!(unwrapped, original, "size={size}");
             let recovered_payload_len = u64::from_le_bytes(
-                unwrapped[24..32].try_into().unwrap(),
+                unwrapped[PKT_LENGTH_OFF..PKT_HEADER_SIZE].try_into().unwrap(),
             );
             assert_eq!(total_unc, recovered_payload_len, "size={size}");
         }
@@ -1401,7 +1402,7 @@ pub fn subpacket_elem_count(file: &[u8], off: u64) -> Result<u64, MorlocError> {
     }
     // SAFETY: is_data() implies the data variant of the command union.
     let compression = unsafe { header.command.data.compression };
-    let start = off + 32 + header.offset as usize;
+    let start = off + PKT_HEADER_SIZE + header.offset as usize;
     let payload = usize::try_from(header.length).ok()
         .and_then(|len| start.checked_add(len))
         .and_then(|end| file.get(start..end))

@@ -9,7 +9,7 @@ use std::io::{Cursor, Read, Seek, SeekFrom};
 
 use super::*;
 use morloc_runtime_types::packet::{
-    encode_stream_tail, make_final_footer_packet, make_temp_footer_packet, PacketHeader,
+    encode_stream_tail, METADATA_BLOCK_ALIGNMENT, PKT_LENGTH_OFF, make_final_footer_packet, make_temp_footer_packet, PacketHeader,
     StreamDiag, SubpacketEntry, FOOTER_STATUS_CLOSED, FOOTER_STATUS_FAILED,
     METADATA_HEADER_MAGIC, METADATA_TYPE_SCHEMA_STRING, PACKET_COMPRESSION_NONE,
     PACKET_COMPRESSION_ZSTD, PACKET_ENTRYPOINT_LOCAL, PACKET_ENTRYPOINT_REMOTE_SFS,
@@ -28,7 +28,7 @@ fn build_metadata_with_schema(schema: &str) -> Vec<u8> {
     let schema_len = schema_bytes.len() + 1; // +1 for null terminator
     let header_size = 8;
     let raw = header_size + schema_len;
-    let padded = ((raw + 31) / 32) * 32;
+    let padded = raw.div_ceil(METADATA_BLOCK_ALIGNMENT) * METADATA_BLOCK_ALIGNMENT;
     let mut meta = vec![0u8; padded];
     meta[0..3].copy_from_slice(&METADATA_HEADER_MAGIC);
     meta[3] = METADATA_TYPE_SCHEMA_STRING;
@@ -342,20 +342,20 @@ fn call_packet_malformed_arg_overrun() {
     );
     // length lives at bytes 24..32 of the arg's header.
     let huge: u64 = 1024 * 1024;
-    arg[24..32].copy_from_slice(&huge.to_le_bytes());
+    arg[PKT_LENGTH_OFF..PKT_HEADER_SIZE].copy_from_slice(&huge.to_le_bytes());
     let mut packet = build_call_packet(1, PACKET_ENTRYPOINT_LOCAL, &[arg]);
     // The outer length is now stale (it was computed from the original
     // arg size); fix the outer file-size mismatch by truncating the
     // tail so the outer-size check passes and the walker is the one
     // that catches the overrun. The outer length field stays as it
     // was; the actual payload bytes we have on disk match it.
-    let outer_len_bytes = packet[24..32].to_vec();
+    let outer_len_bytes = packet[PKT_LENGTH_OFF..PKT_HEADER_SIZE].to_vec();
     let outer_len = u64::from_le_bytes([
         outer_len_bytes[0], outer_len_bytes[1], outer_len_bytes[2], outer_len_bytes[3],
         outer_len_bytes[4], outer_len_bytes[5], outer_len_bytes[6], outer_len_bytes[7],
     ]);
     // The file should be exactly 32 + outer_len bytes.
-    packet.truncate(32 + outer_len as usize);
+    packet.truncate(PKT_HEADER_SIZE + outer_len as usize);
     match classify(&packet) {
         Classification::MorlocCallPacket { args, .. } => {
             assert!(args.iter().any(|a| matches!(a, ArgEntry::Malformed(_))));
@@ -386,7 +386,7 @@ fn call_walker_does_not_read_arg_payloads() {
     // the reader stayed out of them. Each arg's payload starts at
     // (arg_start + 32 + metadata) and runs for (payload_size) bytes.
     let mut payload_ranges: Vec<std::ops::Range<u64>> = Vec::new();
-    let mut pos: u64 = 32; // skip outer header
+    let mut pos = PKT_HEADER_SIZE as u64; // skip outer header
     for arg in &args {
         // Re-read offset/length from the arg's own header.
         let arg_offset = u32::from_le_bytes([
@@ -396,7 +396,7 @@ fn call_walker_does_not_read_arg_payloads() {
             arg[24], arg[25], arg[26], arg[27],
             arg[28], arg[29], arg[30], arg[31],
         ]);
-        let payload_start = pos + 32 + arg_offset;
+        let payload_start = pos + PKT_HEADER_SIZE as u64 + arg_offset;
         let payload_end = payload_start + arg_length;
         payload_ranges.push(payload_start..payload_end);
         pos = payload_end;

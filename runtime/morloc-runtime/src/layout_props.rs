@@ -460,6 +460,43 @@ fn stream_readers_preserve_pointer_layouts() {
     );
 }
 
+/// Each size walk reserves at least the bytes its writer lays down, for
+/// random schemas and values (FMT-6): flatten and the flat emitter against
+/// the plain walk, and portable flatten against the portable walk. A flatten
+/// past its walk's total is refused by the flatten itself.
+#[test]
+fn every_sizer_covers_its_writer() {
+    let _shm = crate::own_test_registry();
+    let cases: u64 = morloc_runtime_types::env::TEST_LAYOUT_PROP_CASES.get().unwrap();
+    let mut failures = Vec::new();
+    for seed in 0..cases {
+        let mut r = Rng::scrambled(seed ^ 0x7a11_a119);
+        let g = gen_type(&mut r, 3, false, true);
+        let list_str = format!("a{}", schema_str(&g));
+        let schema = parse_schema(&list_str).unwrap();
+        let json = gen_list(&mut r, &g, seed % 2 == 0);
+        let v = read_json_with_schema(&json, &schema)
+            .unwrap_or_else(|e| panic!("seed {seed}: {list_str} rejects {json}: {e}"));
+        let check = || -> Result<(), String> {
+            let size = crate::ffi::calc_voidstar_size_inner(v, &schema).map_err(|e| format!("size: {e}"))?;
+            crate::voidstar::flatten_to_buffer(v, &schema).map_err(|e| format!("flatten: {e}"))?;
+            let mut out = Vec::new();
+            let emitted = crate::voidstar::write_flat_to_writer(&mut out, v, &schema).map_err(|e| format!("emit: {e}"))?;
+            if emitted > size {
+                return Err(format!("the flat emitter wrote {emitted} bytes past a size walk of {size}"));
+            }
+            let mut buf = Vec::new();
+            crate::voidstar::flatten_into_portable(&mut buf, v, &schema).map_err(|e| format!("portable flatten: {e}"))?;
+            Ok(())
+        };
+        if let Err(e) = check() {
+            failures.push(format!("seed {seed} schema {list_str} value {json}: {e}"));
+        }
+        shm::shfree(v).unwrap();
+    }
+    assert!(failures.is_empty(), "{} of {cases} cases:\n{}", failures.len(), failures.join("\n"));
+}
+
 /// Writes that overflow the write buffer many times over, read back
 /// across sub-packet boundaries. A 4 KiB buffer (the minimum) splits a
 /// few thousand elements into many sub-packets, so a slice spans several.

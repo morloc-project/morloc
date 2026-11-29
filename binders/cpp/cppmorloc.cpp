@@ -468,7 +468,7 @@ extern "C" const char* mlc_current_frame(size_t* len) {
     std::fprintf(stderr, "morloc internal error (C++ pool): %s\n", msg.c_str());
     std::fflush(stderr);
     // PANIC-5
-    _exit(70);
+    _exit(MORLOC_PANIC_EXIT_STATUS);
 }
 
 // PANIC-6: an exception no handler holds ends the pool, on a thread user
@@ -495,7 +495,7 @@ extern "C" const char* mlc_current_frame(size_t* len) {
     }
     std::fflush(stderr);
     // PANIC-1
-    _exit(70);
+    _exit(MORLOC_PANIC_EXIT_STATUS);
 }
 
 [[noreturn]] void mlc_defect_take(char* errmsg) {

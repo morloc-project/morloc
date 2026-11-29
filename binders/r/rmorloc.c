@@ -310,7 +310,7 @@ static void __attribute__((noinline, noreturn)) morloc_internal_abort_impl(
     fprintf(stderr, "morloc internal error (R pool, %s:%d in %s): %s\n", file, line, func, _msg);
     fflush(stderr);
     // PANIC-5
-    _exit(70);
+    _exit(MORLOC_PANIC_EXIT_STATUS);
 }
 // The buffers live in the helper's frame, not the caller's, so a walker
 // that can abort does not carry them on every level.
@@ -1861,14 +1861,14 @@ static void r_write_step(r_walk_t* w, const Schema* schema, void* dest, SEXP obj
             if (wtag < 0) MORLOC_ERROR("not a constructor of this `data` type");
             const Schema* warm = schema->parameters[wtag];
             *((uint8_t*)dest) = (uint8_t)wtag;
-            memset((char*)dest + 1, 0, 7);
+            memset((char*)dest + 1, 0, MORLOC_VARIANT_PAYLOAD_OFFSET - 1);
             if (warm->size == 0) {
-                *(relptr_t*)((char*)dest + 8) = RELNULL;
+                *(relptr_t*)((char*)dest + MORLOC_VARIANT_PAYLOAD_OFFSET) = RELNULL;
             } else {
                 SEXP wfields = VECTOR_ELT(obj, 1);
                 size_t warm_align = warm->alignment;
                 *cursor = r_align(w, *cursor, warm_align);
-                *(relptr_t*)((char*)dest + 8) = r_rel(w, *cursor);
+                *(relptr_t*)((char*)dest + MORLOC_VARIANT_PAYLOAD_OFFSET) = r_rel(w, *cursor);
                 void* arm_dest = *cursor;
                 *cursor = (void*)((char*)*cursor + warm->width);
                 r_write_child(w, warm, arm_dest, wfields);
@@ -2405,7 +2405,7 @@ static void r_read_step(r_walk_t* w, const Schema* schema, const void* data, siz
             SET_VECTOR_ELT(pair, 0, mkString(schema->keys[vtag]));
             r_store(w, slot_kind, parent, slot, pair);
             UNPROTECT(1);
-            relptr_t vrel = *(const relptr_t*)((const char*)data + 8);
+            relptr_t vrel = *(const relptr_t*)((const char*)data + MORLOC_VARIANT_PAYLOAD_OFFSET);
             if (vrel == RELNULL) {
                 SET_VECTOR_ELT(pair, 1, allocVector(VECSXP, 0));
                 return;
@@ -4569,9 +4569,6 @@ typedef struct {
     SEXP remote_dispatch;
 } r_fork_pool_ctx;
 
-// A worker whose R code failed past its handler ends with this status.
-#define R_WORKER_FATAL 70
-
 // Every R evaluation below runs under R_ToplevelExec, so an R error ends at
 // this boundary instead of unwinding through the runtime's frames.
 static void r_fork_pool_init_body(void* data) {
@@ -4586,7 +4583,7 @@ static void r_fork_pool_init_body(void* data) {
 }
 
 static int r_fork_pool_init(void* ctx) {
-    return R_ToplevelExec(r_fork_pool_init_body, ctx) ? 0 : R_WORKER_FATAL;
+    return R_ToplevelExec(r_fork_pool_init_body, ctx) ? 0 : MORLOC_PANIC_EXIT_STATUS;
 }
 
 typedef struct {
@@ -4602,7 +4599,7 @@ static void r_fork_pool_serve_body(void* data) {
 
 static int r_fork_pool_serve(int client_fd, void* ctx) {
     r_fork_pool_job job = { client_fd, (r_fork_pool_ctx*)ctx };
-    return R_ToplevelExec(r_fork_pool_serve_body, &job) ? 0 : R_WORKER_FATAL;
+    return R_ToplevelExec(r_fork_pool_serve_body, &job) ? 0 : MORLOC_PANIC_EXIT_STATUS;
 }
 
 static void r_fork_pool_worker_exit(void* ctx, int status) {

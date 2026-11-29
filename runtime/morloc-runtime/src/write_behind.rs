@@ -10,6 +10,7 @@ use morloc_runtime_types::schema::Schema;
 
 use crate::error::MorlocError;
 use crate::shm::AbsPtr;
+use crate::buf_layout::{record_at, BufLayout, HDR};
 
 /// Batches a compressed stream may have outstanding before a writer waits
 /// for the oldest, by default. A batch's frames already compress in
@@ -266,7 +267,7 @@ fn compress_frame(
 }
 
 /// # Safety
-/// `base` must hold `16 + n * elem.width + data_used` bytes laid out so.
+/// `base` must hold `BufLayout::new(elem.width, n).data_at(data_used)` bytes laid out so.
 pub(crate) unsafe fn shift_records(
     base: AbsPtr,
     n: usize,
@@ -282,7 +283,7 @@ pub(crate) unsafe fn shift_records(
     let shallow = crate::voidstar::shallow_array_slots(elem);
     for i in 0..n {
         crate::voidstar::shift_element_relptrs(
-            base, 16 + n * w + data_used, 16 + i * w, elem, -(wasted as isize), &res, shallow.as_deref(),
+            base, BufLayout::new(w, n).data_at(data_used), record_at(w, i), elem, -(wasted as isize), &res, shallow.as_deref(),
         )?;
     }
     Ok(())
@@ -302,21 +303,21 @@ pub(crate) fn compact_sealed_buffer(
     let n = n as usize;
     let data_used = data_used as usize;
     let wasted = (cap as usize - n) * w;
-    let records_end = 16 + n * w;
+    let records_end = BufLayout::new(w, n).data_start();
     let mut start = 0;
     if wasted > 0 && data_used > 0 {
         if records_end < data_used {
             unsafe { std::ptr::copy(buf, buf.add(wasted), records_end) };
             start = wasted;
         } else {
-            unsafe { std::ptr::copy(buf.add(16 + cap as usize * w), buf.add(records_end), data_used) };
+            unsafe { std::ptr::copy(buf.add(BufLayout::new(w, cap as usize).data_start()), buf.add(records_end), data_used) };
         }
         unsafe { shift_records(buf.add(start), n, wasted, data_used, elem)? };
     }
     unsafe {
         let hdr = buf.add(start) as *mut morloc_runtime_types::shm_types::Array;
         (*hdr).size = n;
-        (*hdr).data = 16 as morloc_runtime_types::shm_types::RelPtr;
+        (*hdr).data = HDR as morloc_runtime_types::shm_types::RelPtr;
     }
     Ok((start, records_end + data_used))
 }
@@ -401,13 +402,13 @@ mod tests {
         let flats: Vec<usize> =
             vs.iter().map(|&v| crate::ffi::calc_voidstar_size_portable_with(v, &elem, &res).unwrap()).collect();
         let total: usize = flats.iter().map(|f| (f - w).next_multiple_of(8)).sum();
-        let mut buf = vec![0xffu64; (16 + cap * w + total).div_ceil(8)];
+        let mut buf = vec![0xffu64; BufLayout::new(w, cap).data_at(total).div_ceil(8)];
         let base = buf.as_mut_ptr() as *mut u8;
         let mut used = 0;
         for (i, (&v, &flat)) in vs.iter().zip(&flats).enumerate() {
             let var = (flat - w).next_multiple_of(8);
             unsafe {
-                crate::voidstar::flatten_portable_in_place(base, 16 + i * w, 16 + cap * w + used, w + var, v, &elem, &res)
+                crate::voidstar::flatten_portable_in_place(base, record_at(w, i), BufLayout::new(w, cap).data_at(used), w + var, v, &elem, &res)
                     .unwrap();
             }
             crate::shm::shfree(v).unwrap();
@@ -441,7 +442,7 @@ mod tests {
                     .unwrap();
             let got = unsafe { std::slice::from_raw_parts((loose.as_ptr() as *const u8).add(s1), l1) }.to_vec();
             assert_eq!(s0, 0);
-            assert_eq!(s1 != 0, 16 + n * elem.width < used2, "the larger side moved");
+            assert_eq!(s1 != 0, record_at(elem.width, n) < used2, "the larger side moved");
             assert!(got == want, "{n} records: compaction changed the payload");
         }
     }

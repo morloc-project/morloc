@@ -51,7 +51,7 @@ data 16-aligned, sizes multiples of 16.
 
 ### FMT-6 Voidstar slot layout per schema code
 Status: draft
-Tests: group_result_has_the_fmt6_layout, golden view-pattern-group-layout, a_unit_field_writes_nothing_past_its_record
+Tests: group_result_has_the_fmt6_layout, golden view-pattern-group-layout, a_unit_field_writes_nothing_past_its_record, every_sizer_covers_its_writer
 See docs table. `z` (unit) is 0 bytes: nothing is written or read for it.
 `s`/`a` 16 bytes {count, relptr}; `j` {limbs, word|relptr};
 `?` relptr; `v` tag byte, 7 zero bytes, relptr to arm tuple; `t` C-struct

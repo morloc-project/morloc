@@ -103,7 +103,7 @@ pub(crate) unsafe fn mlc_save_json(
 // Emit-ready components of a voidstar DATA packet. An uncompressed payload
 // is not materialised: it is flattened straight into the fd when written.
 struct VoidstarDataPacketParts {
-    hdr_bytes: [u8; 32],
+    hdr_bytes: [u8; morloc_runtime_types::packet::PKT_HEADER_SIZE],
     metadata: Vec<u8>,
     payload_len: usize,
     payload: PacketPayload,

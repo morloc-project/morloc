@@ -683,11 +683,11 @@ impl PacketHeader {
         self.is_data() && unsafe { self.command.data.status } == PACKET_STATUS_PIPE_CLOSED
     }
 
-    pub fn to_bytes(&self) -> [u8; 32] {
+    pub fn to_bytes(&self) -> [u8; PKT_HEADER_SIZE] {
         unsafe { std::mem::transmute(*self) }
     }
 
-    pub fn from_bytes(bytes: &[u8; 32]) -> Result<Self, MorlocError> {
+    pub fn from_bytes(bytes: &[u8; PKT_HEADER_SIZE]) -> Result<Self, MorlocError> {
         let header: PacketHeader = unsafe { std::mem::transmute(*bytes) };
         if !header.is_valid() {
             let magic = { header.magic };
@@ -703,9 +703,21 @@ impl PacketHeader {
         Ok(header)
     }
 
+    /// Where the payload starts, counted from the header's first byte.
+    #[inline]
+    pub fn payload_start(&self) -> usize {
+        PKT_HEADER_SIZE + self.offset as usize
+    }
+
+    /// Header, metadata and payload bytes together; `None` on overflow.
+    #[inline]
+    pub fn packet_len(&self) -> Option<u64> {
+        self.length.checked_add(PKT_HEADER_SIZE as u64 + self.offset as u64)
+    }
+
     /// The header at the start of `bytes`, refusing a slice shorter than one.
     pub fn from_prefix(bytes: &[u8]) -> Result<Self, MorlocError> {
-        match bytes.get(..32) {
+        match bytes.get(..PKT_HEADER_SIZE) {
             Some(h) => Self::from_bytes(h.try_into().unwrap()),
             None => Err(MorlocError::Packet(format!(
                 "{} bytes is shorter than a 32-byte packet header",
@@ -740,18 +752,18 @@ pub const NOT_A_PACKET: &str =
 /// `32 + offset + length` bytes. For bytes from an untrusted source, before
 /// any offset into them is followed.
 pub fn validate_packet(bytes: &[u8]) -> Result<PacketHeader, MorlocError> {
-    if bytes.len() < 32 {
+    if bytes.len() < PKT_HEADER_SIZE {
         return Err(MorlocError::Packet(format!(
             "packet truncated: got {} bytes (header alone is 32)",
             bytes.len()
         )));
     }
-    let mut hdr_buf = [0u8; 32];
-    hdr_buf.copy_from_slice(&bytes[..32]);
+    let mut hdr_buf = [0u8; PKT_HEADER_SIZE];
+    hdr_buf.copy_from_slice(&bytes[..PKT_HEADER_SIZE]);
     let hdr = PacketHeader::from_bytes(&hdr_buf)?;
     let offset = hdr.offset as usize;
     let length = hdr.length as usize;
-    let expected = 32usize.checked_add(offset)
+    let expected = PKT_HEADER_SIZE.checked_add(offset)
         .and_then(|n| n.checked_add(length))
         .ok_or_else(|| MorlocError::Packet(format!(
             "packet header reports offset + length overflow (offset={offset} length={length})"
@@ -770,14 +782,14 @@ pub fn validate_packet(bytes: &[u8]) -> Result<PacketHeader, MorlocError> {
 /// Build a call packet from argument data packets.
 pub fn make_local_call_packet(midx: u32, arg_packets: &[Vec<u8>]) -> Vec<u8> {
     let data_length: usize = arg_packets.iter().map(|p| p.len()).sum();
-    let total = 32 + data_length;
+    let total = PKT_HEADER_SIZE + data_length;
     let mut packet = vec![0u8; total];
 
     let header = PacketHeader::local_call(midx, data_length as u64);
     let hdr_bytes = header.to_bytes();
-    packet[..32].copy_from_slice(&hdr_bytes);
+    packet[..PKT_HEADER_SIZE].copy_from_slice(&hdr_bytes);
 
-    let mut pos = 32;
+    let mut pos = PKT_HEADER_SIZE;
     for arg in arg_packets {
         packet[pos..pos + arg.len()].copy_from_slice(arg);
         pos += arg.len();
@@ -806,15 +818,15 @@ pub fn make_stream_header_block(schema: &Schema) -> Vec<u8> {
     let padded_meta_len = raw_meta_len.div_ceil(METADATA_BLOCK_ALIGNMENT)
         * METADATA_BLOCK_ALIGNMENT;
 
-    let total = 32 + padded_meta_len;
+    let total = PKT_HEADER_SIZE + padded_meta_len;
     let mut out = vec![0u8; total];
 
     let mut hdr = PacketHeader::stream();
     hdr.offset = meta_len_u32(padded_meta_len);
     let hdr_bytes = hdr.to_bytes();
-    out[..32].copy_from_slice(&hdr_bytes);
+    out[..PKT_HEADER_SIZE].copy_from_slice(&hdr_bytes);
 
-    let meta_start = 32;
+    let meta_start = PKT_HEADER_SIZE;
     out[meta_start..meta_start + 3].copy_from_slice(&METADATA_HEADER_MAGIC);
     out[meta_start + 3] = METADATA_TYPE_SCHEMA_STRING;
     out[meta_start + 4..meta_start + 8]
@@ -834,7 +846,7 @@ pub fn make_footer_packet(blocks: &[(u8, &[u8])]) -> Result<Vec<u8>, MorlocError
         .sum();
     let payload_u32 = len_u32(payload_len)?;
 
-    let total = 32 + payload_len;
+    let total = PKT_HEADER_SIZE + payload_len;
     let mut out = vec![0u8; total];
 
 // `iter_packet_metadata` reads entries from `32..32 + offset`, so `offset`
@@ -842,9 +854,9 @@ pub fn make_footer_packet(blocks: &[(u8, &[u8])]) -> Result<Vec<u8>, MorlocError
     let mut hdr = PacketHeader::footer(payload_len as u64);
     hdr.offset = payload_u32;
     let hdr_bytes = hdr.to_bytes();
-    out[..32].copy_from_slice(&hdr_bytes);
+    out[..PKT_HEADER_SIZE].copy_from_slice(&hdr_bytes);
 
-    let mut cur = 32;
+    let mut cur = PKT_HEADER_SIZE;
     for &(kind, body) in blocks {
         out[cur..cur + 3].copy_from_slice(&METADATA_HEADER_MAGIC);
         out[cur + 3] = kind;
@@ -993,7 +1005,7 @@ impl StreamDiag {
 
 /// Bytes of a temp footer on disk: footer packet header (32 B) + one
 /// metadata block header (8 B) + StreamDiag (160 B) + EOF tail (8 B).
-pub const STREAM_TEMP_FOOTER_BYTES: usize = 32 + 8 + 160 + STREAM_TAIL_SIZE;
+pub const STREAM_TEMP_FOOTER_BYTES: usize = PKT_HEADER_SIZE + 8 + 160 + STREAM_TAIL_SIZE;
 
 /// A temp footer (STREAM_DIAG only) and its EOF tail, exactly
 /// `STREAM_TEMP_FOOTER_BYTES` long.
@@ -1003,7 +1015,7 @@ pub fn make_temp_footer_packet(diag: &StreamDiag) -> Vec<u8> {
         (METADATA_TYPE_STREAM_DIAG, &diag_bytes),
     ])
     .expect("a footer holding one diagnostics block fits its length field");
-    debug_assert_eq!(footer_packet.len(), 32 + 8 + 160);
+    debug_assert_eq!(footer_packet.len(), PKT_HEADER_SIZE + 8 + 160);
     let mut out = Vec::with_capacity(STREAM_TEMP_FOOTER_BYTES);
     out.extend_from_slice(&footer_packet);
     let tail = encode_stream_tail(meta_len_u32(footer_packet.len()));
@@ -1094,7 +1106,7 @@ pub fn check_subpacket_index(
                 "entry {i} at offset {} overlaps the previous entry or the stream header", e.offset
             )));
         }
-        next = e.offset.checked_add(32).filter(|&end| end <= footer_start).ok_or_else(|| corrupt(format!(
+        next = e.offset.checked_add(PKT_HEADER_SIZE as u64).filter(|&end| end <= footer_start).ok_or_else(|| corrupt(format!(
             "entry {i} at offset {} is past the footer at {footer_start}", e.offset
         )))?;
         total = total.checked_add(e.elem_count).ok_or_else(|| corrupt("element counts overflow".into()))?;
@@ -1148,24 +1160,24 @@ pub fn decode_subpacket_index(data: &[u8]) -> Result<Vec<SubpacketEntry>, Morloc
 /// Build a fail packet with an error message string.
 pub fn make_fail_packet_bytes(error_msg: &str) -> Vec<u8> {
     let msg_bytes = error_msg.as_bytes();
-    let total = 32 + msg_bytes.len();
+    let total = PKT_HEADER_SIZE + msg_bytes.len();
     let mut packet = vec![0u8; total];
 
     let header = PacketHeader::fail(msg_bytes.len() as u64);
     let hdr_bytes = header.to_bytes();
-    packet[..32].copy_from_slice(&hdr_bytes);
-    packet[32..].copy_from_slice(msg_bytes);
+    packet[..PKT_HEADER_SIZE].copy_from_slice(&hdr_bytes);
+    packet[PKT_HEADER_SIZE..].copy_from_slice(msg_bytes);
 
     packet
 }
 
 /// Extract the payload from a data packet (bytes after header + metadata offset).
 pub fn get_data_payload(packet: &[u8]) -> Result<&[u8], MorlocError> {
-    if packet.len() < 32 {
+    if packet.len() < PKT_HEADER_SIZE {
         return Err(MorlocError::Packet("packet too small".into()));
     }
-    let header = PacketHeader::from_bytes(packet[..32].try_into().unwrap())?;
-    let start = 32 + { header.offset } as usize;
+    let header = PacketHeader::from_bytes(packet[..PKT_HEADER_SIZE].try_into().unwrap())?;
+    let start = header.payload_start();
     let length = header.length;
     let end = usize::try_from(length).ok().and_then(|n| n.checked_add(start));
     match end {
@@ -1176,10 +1188,10 @@ pub fn get_data_payload(packet: &[u8]) -> Result<&[u8], MorlocError> {
 
 /// Extract error message from a fail packet.
 pub fn get_error_message(packet: &[u8]) -> Result<Option<String>, MorlocError> {
-    if packet.len() < 32 {
+    if packet.len() < PKT_HEADER_SIZE {
         return Err(MorlocError::Packet("packet too small".into()));
     }
-    let header = PacketHeader::from_bytes(packet[..32].try_into().unwrap())?;
+    let header = PacketHeader::from_bytes(packet[..PKT_HEADER_SIZE].try_into().unwrap())?;
     if !header.is_fail() {
         return Ok(None);
     }
@@ -1200,7 +1212,7 @@ impl<'a> CallArgs<'a> {
     /// The arguments of `call`, whose header is `header`; `call` holds the
     /// whole packet and nothing after it.
     pub fn over(call: &'a [u8], header: &PacketHeader) -> Self {
-        CallArgs { bytes: call, pos: 32usize.saturating_add(header.offset as usize), index: 0 }
+        CallArgs { bytes: call, pos: PKT_HEADER_SIZE.saturating_add(header.offset as usize), index: 0 }
     }
 }
 
@@ -1216,11 +1228,11 @@ impl Iterator for CallArgs<'_> {
             "argument #{} of a call packet runs past the packet's end", self.index
         ));
         let rest = &self.bytes[self.pos..];
-        let size = if rest.len() < 32 {
+        let size = if rest.len() < PKT_HEADER_SIZE {
             Err(past_end)
         } else {
             PacketHeader::from_prefix(rest).and_then(|arg| {
-                32usize
+                PKT_HEADER_SIZE
                     .checked_add({ arg.offset } as usize)
                     .and_then(|n| n.checked_add(usize::try_from(arg.length).ok()?))
                     .filter(|&n| n <= rest.len())
@@ -1264,13 +1276,13 @@ pub fn call_as_outside(
             return Err(MorlocError::Packet(format!("argument #{i} of a call packet is not a data packet")));
         }
         let d = unsafe { h.command.data };
-        let meta_end = 32 + h.offset as usize;
+        let meta_end = PKT_HEADER_SIZE + h.offset as usize;
         if d.status != PACKET_STATUS_PASS {
             args.extend_from_slice(arg);
         } else if d.source == PACKET_SOURCE_MESG {
             let path = spill(i, arg)?;
             let mut meta: Vec<u8> = Vec::new();
-            for (kind, body) in iter_metadata(&arg[32..meta_end]).filter(|(k, _)| *k == METADATA_TYPE_SCHEMA_STRING) {
+            for (kind, body) in iter_metadata(&arg[PKT_HEADER_SIZE..meta_end]).filter(|(k, _)| *k == METADATA_TYPE_SCHEMA_STRING) {
                 meta = append_metadata_entry(&meta, kind, body);
             }
             let file = PacketHeader::data_file(PACKET_FORMAT_DATA, meta_len_u32(meta.len()), path.len() as u64);
@@ -1280,7 +1292,7 @@ pub fn call_as_outside(
         } else if d.source == PACKET_SOURCE_FILE {
             let start = args.len();
             args.extend_from_slice(arg);
-            unmark(&mut args[start + 32..start + meta_end]);
+            unmark(&mut args[start + PKT_HEADER_SIZE..start + meta_end]);
         } else {
             return Err(MorlocError::Packet(format!(
                 "argument #{i} of a call packet names shared memory, which a call read from a file cannot hold"
@@ -1290,7 +1302,7 @@ pub fn call_as_outside(
     let mut out = header;
     out.length = args.len() as u64;
     let mut bytes = out.to_bytes().to_vec();
-    bytes.extend_from_slice(&call[32..32 + header.offset as usize]);
+    bytes.extend_from_slice(&call[PKT_HEADER_SIZE..PKT_HEADER_SIZE + header.offset as usize]);
     bytes.extend_from_slice(&args);
     Ok(bytes)
 }
@@ -1419,16 +1431,16 @@ pub fn prepend_metadata_entries(prepended: &[u8], existing: &[u8]) -> Vec<u8> {
 /// on a too-small or invalid-header packet; returns an empty iterator
 /// when the packet declares no metadata.
 pub fn iter_packet_metadata(packet: &[u8]) -> Result<MetadataIter<'_>, MorlocError> {
-    if packet.len() < 32 {
+    if packet.len() < PKT_HEADER_SIZE {
         return Err(MorlocError::Packet("packet too small".into()));
     }
-    let header = PacketHeader::from_bytes(packet[..32].try_into().unwrap())?;
+    let header = PacketHeader::from_bytes(packet[..PKT_HEADER_SIZE].try_into().unwrap())?;
     let offset = { header.offset } as usize;
-    let meta_end = 32usize
+    let meta_end = PKT_HEADER_SIZE
         .checked_add(offset)
         .filter(|&e| e <= packet.len())
         .ok_or_else(|| MorlocError::Packet("metadata extends past packet end".into()))?;
-    Ok(iter_metadata(&packet[32..meta_end]))
+    Ok(iter_metadata(&packet[PKT_HEADER_SIZE..meta_end]))
 }
 
 /// Decode a null-terminated UTF-8 (lossy) `METADATA_TYPE_SCHEMA_STRING` body.
@@ -1507,14 +1519,14 @@ pub struct RepairPlan {
 /// the tail still points at bounds the data, so bytes of a torn last
 /// sub-packet under it are not taken for one.
 pub fn repair_plan(file: &[u8]) -> Result<RepairPlan, MorlocError> {
-    if file.len() < 32 {
+    if file.len() < PKT_HEADER_SIZE {
         return Err(MorlocError::Packet("file too short for a packet header".into()));
     }
-    let header = PacketHeader::from_bytes(file[..32].try_into().expect("32-byte slice"))?;
+    let header = PacketHeader::from_bytes(file[..PKT_HEADER_SIZE].try_into().expect("32-byte slice"))?;
     if !header.is_stream() {
         return Err(MorlocError::Packet("not a stream file: only a stream has a footer to repair".into()));
     }
-    let body_start = 32u64
+    let body_start = (PKT_HEADER_SIZE as u64)
         .checked_add(header.offset as u64)
         .filter(|&end| end <= file.len() as u64)
         .ok_or_else(|| MorlocError::Packet("stream metadata block extends past file end".into()))?;
@@ -1544,7 +1556,7 @@ fn footer_start(file: &[u8]) -> Option<u64> {
     let tail_at = file.len().checked_sub(STREAM_TAIL_SIZE)?;
     let footer_len = decode_stream_tail(file[tail_at..].try_into().ok()?)? as usize;
     let start = tail_at.checked_sub(footer_len)?;
-    let hdr = PacketHeader::from_bytes(file.get(start..start + 32)?.try_into().ok()?).ok()?;
+    let hdr = PacketHeader::from_bytes(file.get(start..start + PKT_HEADER_SIZE)?.try_into().ok()?).ok()?;
     hdr.is_footer().then_some(start as u64)
 }
 
@@ -1579,13 +1591,13 @@ pub fn forward_scan_subpackets_capped(
     let mut out = ForwardScan::default();
     let mut cur = body_start;
 
-    while cur + 32 <= size {
+    while cur + PKT_HEADER_SIZE as u64 <= size {
         if out.subpacket_offsets.len() as u64 >= cap {
             out.scan_capped = true;
             break;
         }
         let hdr_start = cur as usize;
-        let hdr_bytes: &[u8; 32] = mmap[hdr_start..hdr_start + 32]
+        let hdr_bytes: &[u8; PKT_HEADER_SIZE] = mmap[hdr_start..hdr_start + PKT_HEADER_SIZE]
             .try_into()
             .expect("32-byte slice");
         let header = match PacketHeader::from_bytes(hdr_bytes) {
@@ -1599,10 +1611,8 @@ pub fn forward_scan_subpackets_capped(
             break;
         }
         let offset = header.offset as u64;
-        let length = header.length as u64;
-        let total = 32u64
-            .checked_add(offset)
-            .and_then(|x| x.checked_add(length))
+        let total = header
+            .packet_len()
             .ok_or_else(|| MorlocError::Packet(
                 "forward_scan: sub-packet total-size overflow".into(),
             ))?;
@@ -1616,7 +1626,7 @@ pub fn forward_scan_subpackets_capped(
         let is_voidstar = data.format == PACKET_FORMAT_VOIDSTAR;
         let is_uncompressed = data.compression == PACKET_COMPRESSION_NONE;
         if is_voidstar && is_uncompressed {
-            let payload_start = (cur + 32 + offset) as usize;
+            let payload_start = (cur + PKT_HEADER_SIZE as u64 + offset) as usize;
             if payload_start + 8 <= mmap.len() {
                 let size_bytes: [u8; 8] = mmap
                     [payload_start..payload_start + 8]
@@ -1676,7 +1686,7 @@ mod tests {
             ("metadata length", 20..24),
         ] {
             let mut call = make_local_call_packet(0, &[good.clone(), good.clone()]);
-            let second = 32 + good.len();
+            let second = PKT_HEADER_SIZE + good.len();
             for b in &mut call[second + patch.start..second + patch.end] {
                 *b = 0xff;
             }
@@ -1687,8 +1697,8 @@ mod tests {
         }
         let mut call = make_local_call_packet(0, &[good.clone()]);
         call.extend_from_slice(&[0u8; 8]);
-        let n = call.len() - 32;
-        call[24..32].copy_from_slice(&(n as u64).to_le_bytes());
+        let n = call.len() - PKT_HEADER_SIZE;
+        call[PKT_LENGTH_OFF..PKT_HEADER_SIZE].copy_from_slice(&(n as u64).to_le_bytes());
         assert!(call_as_outside(&call, &mut no_spill).is_err(), "a short tail");
     }
 
@@ -1714,7 +1724,7 @@ mod tests {
 
     #[test]
     fn test_bad_magic_names_expected_format() {
-        let mut bytes = [0u8; 32];
+        let mut bytes = [0u8; PKT_HEADER_SIZE];
         bytes[..4].copy_from_slice(b">sp|");
         let msg = PacketHeader::from_bytes(&bytes).unwrap_err().to_string();
         assert!(msg.contains("invalid magic: 0x7c70733e"), "{msg}");
@@ -1994,19 +2004,19 @@ mod tests {
     /// ranges of each contained sub-packet. Stops at EOF or at the
     /// first non-DATA packet (which is the footer, if present).
     fn enumerate_subpackets(file: &[u8]) -> Vec<(usize, usize)> {
-        let header = PacketHeader::from_bytes(file[..32].try_into().unwrap()).unwrap();
+        let header = PacketHeader::from_bytes(file[..PKT_HEADER_SIZE].try_into().unwrap()).unwrap();
         assert!(header.is_stream());
-        let mut cur = 32 + header.offset as usize;
+        let mut cur = PKT_HEADER_SIZE + header.offset as usize;
         let mut out = Vec::new();
-        while cur + 32 <= file.len() {
+        while cur + PKT_HEADER_SIZE <= file.len() {
             let sub_hdr = PacketHeader::from_bytes(
-                file[cur..cur + 32].try_into().unwrap(),
+                file[cur..cur + PKT_HEADER_SIZE].try_into().unwrap(),
             )
             .unwrap();
             if !sub_hdr.is_data() {
                 break; // hit footer or unknown packet
             }
-            let total = 32 + sub_hdr.offset as usize + sub_hdr.length as usize;
+            let total = PKT_HEADER_SIZE + sub_hdr.offset as usize + sub_hdr.length as usize;
             out.push((cur, cur + total));
             cur += total;
         }
@@ -2024,16 +2034,16 @@ mod tests {
 
         let footer_off = tail_off - footer_len as usize;
         let footer_hdr = PacketHeader::from_bytes(
-            file[footer_off..footer_off + 32].try_into().unwrap(),
+            file[footer_off..footer_off + PKT_HEADER_SIZE].try_into().unwrap(),
         )
         .unwrap();
         assert!(footer_hdr.is_footer());
 
-        let stream_hdr = PacketHeader::from_bytes(file[..32].try_into().unwrap()).unwrap();
+        let stream_hdr = PacketHeader::from_bytes(file[..PKT_HEADER_SIZE].try_into().unwrap()).unwrap();
         assert!(stream_hdr.is_stream());
         let stream_hdr_len = { stream_hdr.length };
         assert_eq!(stream_hdr_len, STREAM_LENGTH_SENTINEL);
-        let recovered_schema = read_schema_from_meta(&file[..32 + stream_hdr.offset as usize])
+        let recovered_schema = read_schema_from_meta(&file[..PKT_HEADER_SIZE + stream_hdr.offset as usize])
             .unwrap()
             .unwrap();
         // The header carries the list-shaped value schema `[u4]`, not the
@@ -2087,10 +2097,10 @@ mod tests {
             b.extend_from_slice(&pkt);
         }
 
-        let a_header_len = 32 + PacketHeader::from_bytes(a[..32].try_into().unwrap())
+        let a_header_len = PKT_HEADER_SIZE + PacketHeader::from_bytes(a[..PKT_HEADER_SIZE].try_into().unwrap())
             .unwrap()
             .offset as usize;
-        let b_header_len = 32 + PacketHeader::from_bytes(b[..32].try_into().unwrap())
+        let b_header_len = PKT_HEADER_SIZE + PacketHeader::from_bytes(b[..PKT_HEADER_SIZE].try_into().unwrap())
             .unwrap()
             .offset as usize;
         let mut merged = a.clone();
@@ -2116,14 +2126,14 @@ mod tests {
             (0x10, block_a),
             (0x11, block_b),
         ]).unwrap();
-        let hdr = PacketHeader::from_bytes(footer[..32].try_into().unwrap()).unwrap();
+        let hdr = PacketHeader::from_bytes(footer[..PKT_HEADER_SIZE].try_into().unwrap()).unwrap();
         assert!(hdr.is_footer());
 
         // Footers have no post-metadata payload, so `offset == length`.
         let off = { hdr.offset } as usize;
         let len = { hdr.length } as usize;
         assert_eq!(off, len);
-        let payload = &footer[32..32 + off];
+        let payload = &footer[PKT_HEADER_SIZE..PKT_HEADER_SIZE + off];
 
         let entries: Vec<(u8, &[u8])> = iter_metadata(payload).collect();
         assert_eq!(entries.len(), 2);
@@ -2272,7 +2282,7 @@ mod tests {
 
         let footer_packet_len = bytes.len() - STREAM_TAIL_SIZE;
         let footer = &bytes[..footer_packet_len];
-        let hdr = PacketHeader::from_bytes(footer[..32].try_into().unwrap()).unwrap();
+        let hdr = PacketHeader::from_bytes(footer[..PKT_HEADER_SIZE].try_into().unwrap()).unwrap();
         assert!(hdr.is_footer());
 
         let meta = iter_packet_metadata(footer).unwrap();
@@ -2317,7 +2327,7 @@ mod tests {
 
         let footer_packet_len = bytes.len() - STREAM_TAIL_SIZE;
         let footer = &bytes[..footer_packet_len];
-        let hdr = PacketHeader::from_bytes(footer[..32].try_into().unwrap()).unwrap();
+        let hdr = PacketHeader::from_bytes(footer[..PKT_HEADER_SIZE].try_into().unwrap()).unwrap();
         assert!(hdr.is_footer());
 
         let mut saw_diag = false;
@@ -2417,10 +2427,10 @@ mod tests {
         let payload_len = 8 + payload_extra;
         let mut hdr = PacketHeader::data_mesg(PACKET_FORMAT_VOIDSTAR, payload_len as u64);
         hdr.offset = 0; // no metadata between header and payload
-        let mut out = Vec::with_capacity(32 + payload_len);
+        let mut out = Vec::with_capacity(PKT_HEADER_SIZE + payload_len);
         out.extend_from_slice(&hdr.to_bytes());
         out.extend_from_slice(&elem_count.to_le_bytes());
-        out.resize(32 + payload_len, 0);
+        out.resize(PKT_HEADER_SIZE + payload_len, 0);
         out
     }
 

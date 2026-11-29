@@ -1238,16 +1238,10 @@ pub(crate) fn open(mode: u8, path: &str, schema_str: &str) -> Result<i64, Morloc
     }
     use std::io::Write;
     crate::stream::with_stdio_sock(|s| {
-        let mut req = Vec::with_capacity(32 + path.len() + schema_str.len());
-        req.push(morloc_runtime_types::stdio_proto::OP_OPEN_STREAM);
-        req.push(mode);
-        req.extend_from_slice(&pid.to_le_bytes());
-        req.extend_from_slice(&start.to_le_bytes());
-        req.extend_from_slice(&call_id.to_le_bytes());
-        req.extend_from_slice(&(path.len() as u32).to_le_bytes());
-        req.extend_from_slice(path.as_bytes());
-        req.extend_from_slice(&(schema_str.len() as u32).to_le_bytes());
-        req.extend_from_slice(schema_str.as_bytes());
+        let req = morloc_runtime_types::stdio_proto::OpenStream {
+            mode, pid, start, call_id, path: path.as_bytes(), schema: schema_str.as_bytes(),
+        }
+        .encode();
         s.write_all(&req).map_err(|e| MorlocError::Other(format!("@open: send: {e}")))?;
         let handle = read_reply(s, "@open")?;
         Ok(handle)
@@ -1391,15 +1385,8 @@ pub(crate) fn test_host() {
 
 #[cfg(test)]
 fn serve_test(mut s: std::os::unix::net::UnixStream) {
-    use morloc_runtime_types::stdio_proto::{OP_ADOPT_STREAM, OP_OPEN_STREAM, STATUS_ERR, STATUS_OK};
+    use morloc_runtime_types::stdio_proto::{OpenStream, OP_ADOPT_STREAM, OP_OPEN_STREAM, STATUS_ERR, STATUS_OK};
     use std::io::{Read, Write};
-    fn sized(s: &mut std::os::unix::net::UnixStream) -> std::io::Result<String> {
-        let mut n = [0u8; 4];
-        s.read_exact(&mut n)?;
-        let mut v = vec![0u8; u32::from_le_bytes(n) as usize];
-        s.read_exact(&mut v)?;
-        Ok(String::from_utf8_lossy(&v).into_owned())
-    }
     loop {
         let mut op = [0u8; 1];
         if s.read_exact(&mut op).is_err() {
@@ -1407,18 +1394,14 @@ fn serve_test(mut s: std::os::unix::net::UnixStream) {
         }
         let res: Result<i64, MorlocError> = match op[0] {
             OP_OPEN_STREAM => {
-                let mut head = [0u8; 21];
-                if s.read_exact(&mut head).is_err() {
-                    return;
-                }
-                let (Ok(path), Ok(schema)) = (sized(&mut s), sized(&mut s)) else { return };
+                let Ok(r) = OpenStream::decode(&mut s) else { return };
                 crate::stream::host_open(
-                    head[0],
-                    &path,
-                    &schema,
-                    u32::from_le_bytes(head[1..5].try_into().unwrap()),
-                    u64::from_le_bytes(head[5..13].try_into().unwrap()),
-                    u64::from_le_bytes(head[13..21].try_into().unwrap()),
+                    r.mode,
+                    &String::from_utf8_lossy(&r.path),
+                    &String::from_utf8_lossy(&r.schema),
+                    r.pid,
+                    r.start,
+                    r.call_id,
                 )
             }
             OP_ADOPT_STREAM => {
