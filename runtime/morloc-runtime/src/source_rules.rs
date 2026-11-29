@@ -1063,10 +1063,10 @@ fn every_descriptor_is_created_close_on_exec() {
 const NET_11_READ_SITES: &[(&str, &str)] = &[
     ("morloc-nexus/stdio_server.rs::read_fill_fd libc::read", "fills exactly the buffer asked"),
     ("morloc-runtime-types/net_limits.rs::recv_flags_by libc::recv", "callers bound it to the bytes still owed"),
+    ("morloc-runtime-types/net_limits.rs::refuse_busy libc::recv", "drains a connection that then closes"),
     ("morloc-runtime/daemon_ffi.rs::drain_pair libc::read", "drains a wake pipe"),
     ("morloc-runtime/daemon_ffi.rs::handle_lp_connection libc::recv", "one-byte peek"),
     ("morloc-runtime/daemon_ffi.rs::recv_exact libc::recv", "reads exactly the length owed"),
-    ("morloc-runtime/daemon_ffi.rs::refuse_busy libc::recv", "drains a connection that then closes"),
     ("morloc-runtime/fork_policy.rs::morloc_fork_worker libc::read", "one gate byte"),
     ("morloc-runtime/fork_pool.rs::peek libc::recv", "one-byte peek"),
     ("morloc-runtime/fork_pool.rs::read_retired libc::read", "whole 4-byte tokens, checked"),

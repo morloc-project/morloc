@@ -204,20 +204,7 @@ use morloc_runtime_types::daemon_error::{
     NOT_FOUND as DAEMON_ERROR_NOT_FOUND,
 };
 
-/// Heap ceiling for a forked `morloc eval`, written as a GHC RTS argument.
-///
-/// The child is a GHC-compiled binary, and `RLIMIT_AS` is the wrong instrument
-/// for one. Its runtime reserves roughly a terabyte of address space at
-/// startup -- untouched, so it costs no memory -- and under an `RLIMIT_AS` it
-/// shrinks that reservation until it fits, which lands it just under the cap.
-/// There is then no address space left for the per-capability OS thread stacks
-/// it creates next, so the process dies before running any code with "failed to
-/// create OS thread" on any host with enough cores. `-M` bounds the live heap
-/// instead, which is the quantity actually worth bounding, and overflows
-/// cleanly and diagnosably. Mirrored in morloc-runtime's `daemon_ffi.rs`; this
-/// crate deliberately does not depend on that one.
-const EVAL_HEAP_LIMIT: &str = "-M2G";
-
+use morloc_runtime_types::eval_status::{EVAL_HEAP_LIMIT, EVAL_WALL_PER_CPU};
 
 // JSON-RPC 2.0 error codes.
 const JSONRPC_PARSE_ERROR: i32 = -32700;
@@ -1107,17 +1094,9 @@ pub(crate) fn accept_failed(server: &str, e: &std::io::Error) {
 }
 
 /// Answer a connection past the cap without reading from it.
-pub(crate) fn refuse_busy(mut stream: TcpStream) {
-    let _ = stream.set_nonblocking(true);
-    let _ = stream.write_all(&http_json(503, br#"{"error":"too many connections"}"#, false));
-    // NET-3: unread request bytes at close would reset the connection and lose the reply.
-    let _ = stream.shutdown(std::net::Shutdown::Write);
-    let mut buf = [0u8; 4096];
-    for _ in 0..16 {
-        if !matches!(stream.read(&mut buf), Ok(n) if n > 0) {
-            break;
-        }
-    }
+pub(crate) fn refuse_busy(stream: TcpStream) {
+    use morloc_runtime_types::net_limits::BUSY_BODY;
+    morloc_runtime_types::net_limits::refuse_busy(stream.into(), &http_json(503, BUSY_BODY, false));
 }
 
 /// A connection read under a deadline that holds however the bytes trickle
@@ -2263,8 +2242,10 @@ fn morloc_on_path() -> bool {
 /// in eval cannot take down the front-end). `--eval-sandbox` bans IO intrinsics;
 /// `--eval-allowed-modules` bounds imports (empty => none). Returns eval's stdout
 /// on success, else its stderr.
-fn frontend_eval(expr: &str, fe: &Frontend) -> Result<String, (u16, String)> {
-    let allow = fe.eval_allow.clone().unwrap_or_default();
+fn frontend_eval(expr: &str, allow: &str, cpu_secs: i32) -> Result<String, (u16, String)> {
+    if expr.contains('\0') {
+        return Err((400, "the expression holds a NUL character".to_string()));
+    }
     let mut cmd = std::process::Command::new("morloc");
     // Bound the child on both axes a runaway expression can exhaust
     // (eval-sandbox bans IO, so a hang can only be compute or memory). Memory
@@ -2276,10 +2257,9 @@ fn frontend_eval(expr: &str, fe: &Frontend) -> Result<String, (u16, String)> {
         .arg("eval")
         .arg("--eval-sandbox")
         .arg("--eval-allowed-modules")
-        .arg(&allow)
+        .arg(allow)
         .arg("-e")
         .arg(expr);
-    let cpu_secs = fe.eval_timeout;
     if cpu_secs > 0 {
         use std::os::unix::process::CommandExt;
         unsafe {
@@ -2339,10 +2319,6 @@ fn eval_failure_response(out: &std::process::Output, cpu_secs: i32) -> (u16, Str
         EvalFailure::Rejected => (400, said()),
     }
 }
-
-/// A blocked eval spends no CPU, so its CPU limit is backed by a wall limit
-/// of this many times as long (model/runtime/daemon.md DAEMON-6).
-const EVAL_WALL_PER_CPU: u64 = 4;
 
 /// Process groups of running evals, killed when the front-end exits.
 pub static FRONTEND_EVALS: morloc_runtime_types::child_group::ChildGroups =
@@ -2451,7 +2427,7 @@ fn frontend_eval_api(req: &HttpRequest, fe: &Frontend, keep_alive: bool) -> Vec<
         Some(e) => e,
         None => return http_json(400, br#"{"error":"expected {\"expr\":\"...\"}"}"#, keep_alive),
     };
-    match frontend_eval(&expr, fe) {
+    match frontend_eval(&expr, fe.eval_allow.as_deref().unwrap_or_default(), fe.eval_timeout) {
         Ok(out) => {
             let body = json!({ "status": "ok", "result": out }).to_string();
             http_json(200, body.as_bytes(), keep_alive)
@@ -2599,7 +2575,7 @@ fn frontend_tools_call(id: Value, msg: &RpcMessage, fe: &Frontend) -> Value {
             Ok(None) => return error_response(id, JSONRPC_INVALID_PARAMS, "missing 'expression'"),
             Err(e) => return error_response(id, JSONRPC_INVALID_PARAMS, &e),
         };
-        return match frontend_eval(&expr, fe) {
+        return match frontend_eval(&expr, fe.eval_allow.as_deref().unwrap_or_default(), fe.eval_timeout) {
             Ok(out) => result_response(id, json!({ "content": [ { "type": "text", "text": out } ] })),
             Err((_, message)) => result_response(
                 id,
@@ -3507,6 +3483,12 @@ mod tests {
         assert!(out.is_none());
         assert!(gone, "process {grandchild} started by the eval outlived its limit");
         assert!(waited < Duration::from_secs(3), "stopping took {waited:?}");
+    }
+
+    #[test]
+    fn a_frontend_eval_of_an_expression_holding_a_nul_is_refused_as_the_callers() {
+        let (status, message) = frontend_eval("1\0", "", 0).expect_err("a NUL cannot reach the child");
+        assert_eq!(status, 400, "{message}");
     }
 
     #[test]

@@ -668,14 +668,11 @@ pub(crate) unsafe fn router_forward(
         if !(*request).id.is_null() {
             (*resp).id = libc::strdup((*request).id);
         }
-        (*resp).error_kind = morloc_runtime_types::daemon_error::LIMIT;
-        let msg = format!(
+        return crate::daemon_ffi::fail(resp, morloc_runtime_types::daemon_error::LIMIT, &format!(
             "the request is {} bytes; a program's daemon takes at most {}",
             req_json.len(),
             crate::daemon_ffi::MAX_LP_MESSAGE
-        );
-        (*resp).error = libc::strdup(CString::new(msg).unwrap_or_default().as_ptr());
-        return resp;
+        ));
     }
     let state = &*(*prog).state;
     let mut attempt = 0;

@@ -112,3 +112,21 @@ reference is not (PANIC-14).
   user's. Fix candidates: build libmorloc with `--remap-path-prefix` to a
   fixed spelling runtime-types exports, and claim it.
 
+- **A daemon response that fails to allocate is written through null.**
+  [read 2026-11-29] Gap in daemon.md: no item says how a request is
+  answered when its response cannot be allocated. dispatch_request and fork_morloc_command in
+  daemon_ffi.rs take their DaemonResponse from `calloc` without a null
+  check, so an allocation failure is undefined behaviour instead of the
+  refusal daemon_parse_response and router_ffi give for the same failure.
+- **The daemon's busy refusal differs from its other refusals.** [read
+  2026-11-29] Against NET-3. refuse_busy in daemon_ffi.rs answers an HTTP
+  connection past the cap 503 without `Retry-After`, while the daemon's
+  other 503s send `Retry-After: 1`; a remote length-prefixed connection
+  past the cap is closed with no reply at all.
+- **A relayed reply with an undecodable media result reports the wrong
+  error and leaks.** [read 2026-11-29] Gap in daemon.md: no item covers
+  validating a reply relayed from a program's daemon. In
+  daemon_parse_response, a reply whose `result_b64` fails to decode is
+  marked failed with the decode error, but an `error` field in the same
+  reply then overwrites `resp.error`, leaking the decode-error string and
+  reporting the peer's error instead.

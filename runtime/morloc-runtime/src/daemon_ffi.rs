@@ -1078,10 +1078,7 @@ pub(crate) unsafe fn daemon_parse_response(
                 Err(e) => Some(format!("Failed to decode media result: {}", e)),
             };
         if let Some(msg) = media_err {
-            (*resp).success = false;
-            (*resp).error_kind = DAEMON_ERROR_INTERNAL;
-            let c = CString::new(msg).unwrap_or_default();
-            (*resp).error = libc::strdup(c.as_ptr());
+            fail(resp, DAEMON_ERROR_INTERNAL, &msg);
         }
     } else if let Some(result) = parsed.result {
         (*resp).result_json = strdup_bytes(result.get().as_bytes());
@@ -1388,18 +1385,7 @@ pub(crate) unsafe fn daemon_set_eval_policy(sandbox: bool, allowed: *const c_cha
     *G_EVAL_ALLOWED.lock().unwrap() = list;
 }
 
-/// Heap ceiling for a forked `morloc`, written as a GHC RTS argument.
-///
-/// The child is a GHC-compiled binary, and `RLIMIT_AS` is the wrong instrument
-/// for one. Its runtime reserves roughly a terabyte of address space at startup
-/// -- untouched, so it costs no memory -- and under an `RLIMIT_AS` it shrinks
-/// that reservation until it fits, which lands it just under the cap. There is
-/// then no address space left for the per-capability OS thread stacks it
-/// creates next, so the process dies before running any code with "failed to
-/// create OS thread" on any host with enough cores. `-M` bounds the live heap
-/// instead, which is the quantity actually worth bounding, and overflows
-/// cleanly and diagnosably. Mirrored in morloc-nexus's `mcp.rs`.
-const EVAL_HEAP_LIMIT: &str = "-M2G";
+use morloc_runtime_types::eval_status::{EVAL_HEAP_LIMIT, EVAL_WALL_PER_CPU};
 
 /// 1 ms polls spent waiting for the SIGCHLD handler to publish a status it
 /// has already reaped. The gap is a handful of instructions; the bound only
@@ -1548,11 +1534,7 @@ unsafe fn fork_morloc_command(subcmd: &str, expr: *const c_char) -> *mut DaemonR
     let mut stdout_pipe = [0i32; 2];
     let mut stderr_pipe = [0i32; 2];
     if !two_pipes(&mut stdout_pipe, &mut stderr_pipe) {
-        (*resp).success = false;
-        (*resp).error_kind = DAEMON_ERROR_INTERNAL;
-        let c = CString::new(format!("Failed to create pipes for {}", subcmd)).unwrap_or_default();
-        (*resp).error = libc::strdup(c.as_ptr());
-        return resp;
+        return fail(resp, DAEMON_ERROR_INTERNAL, &format!("Failed to create pipes for {}", subcmd));
     }
 
     // Build the exec argv in the PARENT (before fork): the sandbox policy
@@ -1589,10 +1571,7 @@ unsafe fn fork_morloc_command(subcmd: &str, expr: *const c_char) -> *mut DaemonR
     let child = match spawn_morloc(&argv, &stdout_pipe, &stderr_pipe, G_EVAL_TIMEOUT.load(Ordering::Relaxed)) {
         Ok(child) => child,
         Err(e) => {
-            (*resp).success = false;
-            (*resp).error_kind = DAEMON_ERROR_INTERNAL;
-            let c = CString::new(format!("Failed to start morloc {}: {}", subcmd, e)).unwrap_or_default();
-            (*resp).error = libc::strdup(c.as_ptr());
+            fail(resp, DAEMON_ERROR_INTERNAL, &format!("Failed to start morloc {}: {}", subcmd, e));
             libc::close(stdout_pipe[0]);
             libc::close(stdout_pipe[1]);
             libc::close(stderr_pipe[0]);
@@ -1611,38 +1590,27 @@ unsafe fn fork_morloc_command(subcmd: &str, expr: *const c_char) -> *mut DaemonR
     libc::close(stderr_pipe[0]);
     let status = child.finish();
     if !in_time {
-        (*resp).success = false;
-        (*resp).error_kind = DAEMON_ERROR_TIMEOUT;
-        let c = CString::new(format!(
+        return fail(resp, DAEMON_ERROR_TIMEOUT, &format!(
             "morloc {} ran past its time limit ({} s of wall time) and was stopped",
             subcmd,
             eval_timeout as u64 * EVAL_WALL_PER_CPU,
-        ))
-        .unwrap_or_default();
-        (*resp).error = libc::strdup(c.as_ptr());
-        return resp;
+        ));
     }
 
     let status = match status {
         Some(st) => st,
         None => {
-            (*resp).success = false;
-            (*resp).error_kind = DAEMON_ERROR_INTERNAL;
-            let c = CString::new(format!(
+            return fail(resp, DAEMON_ERROR_INTERNAL, &format!(
                 "lost the exit status of the forked `morloc {}`; \
                  its result cannot be trusted",
                 subcmd,
-            ))
-            .unwrap_or_default();
-            (*resp).error = libc::strdup(c.as_ptr());
-            return resp;
+            ));
         }
     };
 
     if libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0 {
         set_command_output(resp, subcmd, &stdout_buf);
     } else {
-        (*resp).success = false;
         // Classify by exit cause. SIGXCPU means the child blew the
         // RLIMIT_CPU budget (the --eval-timeout guard) -> TIMEOUT (408).
         // Other fatal signals (SIGKILL, SIGSEGV, ...) are server-side
@@ -1657,9 +1625,7 @@ unsafe fn fork_morloc_command(subcmd: &str, expr: *const c_char) -> *mut DaemonR
         // /call/<command> dispatches into a pre-compiled pool worker
         // and is subject to neither.
         let (errmsg, kind) = classify_failed_command(status, subcmd, &stdout_buf, &stderr_buf);
-        (*resp).error_kind = kind;
-        let c = CString::new(errmsg).unwrap_or_default();
-        (*resp).error = libc::strdup(c.as_ptr());
+        fail(resp, kind, &errmsg);
     }
 
     resp
@@ -1676,9 +1642,7 @@ unsafe fn set_command_output(resp: *mut DaemonResponse, subcmd: &str, stdout_buf
             (*resp).result_json = strdup_bytes(json.as_bytes());
         }
         Err(why) => {
-            (*resp).success = false;
-            (*resp).error_kind = DAEMON_ERROR_FAILED;
-            (*resp).error = strdup_bytes(why.as_bytes());
+            fail(resp, DAEMON_ERROR_FAILED, &why);
         }
     }
 }
@@ -1825,26 +1789,31 @@ unsafe fn drain_child(child: &EvalChild, a: i32, b: i32, cpu_seconds: i32) -> (V
     (out, err, false)
 }
 
-const EVAL_WALL_PER_CPU: u64 = 4;
 const EVAL_DRAIN_AFTER_KILL: std::time::Duration = std::time::Duration::from_secs(1);
 
 // -- Packet-mode result serialization -----------------------------------------
 
-/// Mark `resp` as a failed INTERNAL error. If `*err` carries a message it is
-/// moved onto `resp.error` and `*err` reset to null (so callers' later
-/// null-checks stay correct); otherwise `default_msg` is used.
+pub(crate) unsafe fn fail(resp: *mut DaemonResponse, kind: i32, msg: &str) -> *mut DaemonResponse {
+    let bytes = msg.as_bytes();
+    fail_with(resp, kind, strdup_bytes(&bytes[..bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len())]))
+}
+
+unsafe fn fail_with(resp: *mut DaemonResponse, kind: i32, error: *mut c_char) -> *mut DaemonResponse {
+    (*resp).success = false;
+    (*resp).error_kind = kind;
+    (*resp).error = error;
+    resp
+}
+
 unsafe fn set_packet_error(
     resp: *mut DaemonResponse,
     err: *mut *mut c_char,
     default_msg: &str,
 ) {
-    (*resp).success = false;
-    (*resp).error_kind = DAEMON_ERROR_FAILED;
     if (*err).is_null() {
-        let c = CString::new(default_msg).unwrap_or_default();
-        (*resp).error = libc::strdup(c.as_ptr());
+        fail(resp, DAEMON_ERROR_FAILED, default_msg);
     } else {
-        (*resp).error = *err;
+        fail_with(resp, DAEMON_ERROR_FAILED, *err);
         *err = ptr::null_mut();
     }
 }
@@ -2015,10 +1984,7 @@ pub(crate) unsafe fn dispatch(
             format!(": {}", CStr::from_ptr((*resp).error).to_string_lossy())
         };
         libc::free((*resp).error as *mut c_void);
-        let c = CString::new(format!("the daemon is shutting down and stopped this request{}", cause))
-            .unwrap_or_default();
-        (*resp).error = libc::strdup(c.as_ptr());
-        (*resp).error_kind = DAEMON_ERROR_RECOVERING;
+        fail(resp, DAEMON_ERROR_RECOVERING, &format!("the daemon is shutting down and stopped this request{}", cause));
     }
     resp
 }
@@ -2043,10 +2009,7 @@ fn internal(e: *mut c_char) -> (i32, *mut c_char) {
 }
 
 unsafe fn arena_error(resp: *mut DaemonResponse, why: &str) {
-    (*resp).success = false;
-    (*resp).error_kind = DAEMON_ERROR_INTERNAL;
-    let msg = CString::new(format!("eval arena error: {}", why)).unwrap_or_default();
-    (*resp).error = libc::strdup(msg.as_ptr());
+    fail(resp, DAEMON_ERROR_INTERNAL, &format!("eval arena error: {}", why));
 }
 
 fn failed(e: *mut c_char) -> (i32, *mut c_char) {
@@ -2078,16 +2041,11 @@ unsafe fn dispatch_request(
     // from normal operation: the outer JSON wrapper turns success=false
     // into `"status":"error"`, which a polling loop can wait on.
     let Some(_in_flight) = enter_request() else {
-        (*resp).success = false;
-        (*resp).error_kind = DAEMON_ERROR_RECOVERING;
-        let c = CString::new(if is_shutting_down() {
+        return fail(resp, DAEMON_ERROR_RECOVERING, if is_shutting_down() {
             "Daemon shutting down."
         } else {
             "Daemon recovering from a pool process crash; please retry."
-        })
-        .unwrap();
-        (*resp).error = libc::strdup(c.as_ptr());
-        return resp;
+        });
     };
 
     match (*request).method {
@@ -2116,18 +2074,11 @@ unsafe fn dispatch_request(
         }
         method if eval_refusal(method, Transport::Unix).is_some() => {
             let (kind, msg) = eval_refusal(method, Transport::Unix).unwrap_or_default();
-            (*resp).success = false;
-            (*resp).error_kind = kind;
-            (*resp).error = libc::strdup(CString::new(msg).unwrap_or_default().as_ptr());
-            return resp;
+            return fail(resp, kind, msg);
         }
         DaemonMethod::Eval => {
             if (*request).expr.is_null() {
-                (*resp).success = false;
-                (*resp).error_kind = DAEMON_ERROR_BAD_REQUEST;
-                let c = CString::new("Missing 'expr' field in eval request").unwrap();
-                (*resp).error = libc::strdup(c.as_ptr());
-                return resp;
+                return fail(resp, DAEMON_ERROR_BAD_REQUEST, "Missing 'expr' field in eval request");
             }
 
             // Check binding store for cached expression
@@ -2149,11 +2100,7 @@ unsafe fn dispatch_request(
         }
         DaemonMethod::Typecheck => {
             if (*request).expr.is_null() {
-                (*resp).success = false;
-                (*resp).error_kind = DAEMON_ERROR_BAD_REQUEST;
-                let c = CString::new("Missing 'expr' field in typecheck request").unwrap();
-                (*resp).error = libc::strdup(c.as_ptr());
-                return resp;
+                return fail(resp, DAEMON_ERROR_BAD_REQUEST, "Missing 'expr' field in typecheck request");
             }
             let tc_resp = fork_morloc_command("typecheck", (*request).expr);
             if !(*request).id.is_null() {
@@ -2164,11 +2111,7 @@ unsafe fn dispatch_request(
         }
         DaemonMethod::Bind => {
             if (*request).expr.is_null() {
-                (*resp).success = false;
-                (*resp).error_kind = DAEMON_ERROR_BAD_REQUEST;
-                let c = CString::new("Missing 'expr' field in bind request").unwrap();
-                (*resp).error = libc::strdup(c.as_ptr());
-                return resp;
+                return fail(resp, DAEMON_ERROR_BAD_REQUEST, "Missing 'expr' field in bind request");
             }
             let expr_str = CStr::from_ptr((*request).expr).to_string_lossy().into_owned();
             let name = if (*request).name.is_null() {
@@ -2179,11 +2122,7 @@ unsafe fn dispatch_request(
             let hv = hash::xxh64_with_seed(expr_str.as_bytes(), DEFAULT_XXHASH_SEED);
             let bound = match claim_binding(hv, name.as_deref()) {
                 BindClaim::NoStore => {
-                    (*resp).success = false;
-                    (*resp).error_kind = DAEMON_ERROR_INTERNAL;
-                    let c = CString::new("Binding store not initialized").unwrap();
-                    (*resp).error = libc::strdup(c.as_ptr());
-                    return resp;
+                    return fail(resp, DAEMON_ERROR_INTERNAL, "Binding store not initialized");
                 }
                 BindClaim::Bound => true,
                 BindClaim::Compile(dir) => {
@@ -2225,11 +2164,7 @@ unsafe fn dispatch_request(
                     (*resp).result_json = libc::strdup(c.as_ptr());
                 }
                 false => {
-                    (*resp).success = false;
-                    (*resp).error_kind = DAEMON_ERROR_BAD_REQUEST;
-                    let c =
-                        CString::new("Failed to compile and bind expression").unwrap_or_default();
-                    (*resp).error = libc::strdup(c.as_ptr());
+                    fail(resp, DAEMON_ERROR_BAD_REQUEST, "Failed to compile and bind expression");
                 }
             }
             return resp;
@@ -2250,21 +2185,13 @@ unsafe fn dispatch_request(
                 (*request).name
             };
             if name_ptr.is_null() {
-                (*resp).success = false;
-                (*resp).error_kind = DAEMON_ERROR_BAD_REQUEST;
-                let c = CString::new("Missing binding name").unwrap();
-                (*resp).error = libc::strdup(c.as_ptr());
-                return resp;
+                return fail(resp, DAEMON_ERROR_BAD_REQUEST, "Missing binding name");
             }
             let name = CStr::from_ptr(name_ptr).to_string_lossy();
             let removed = match binding_store().as_mut() {
                 Some(store) => store.unbind(&name),
                 None => {
-                    (*resp).success = false;
-                    (*resp).error_kind = DAEMON_ERROR_INTERNAL;
-                    let c = CString::new("Binding store not initialized").unwrap();
-                    (*resp).error = libc::strdup(c.as_ptr());
-                    return resp;
+                    return fail(resp, DAEMON_ERROR_INTERNAL, "Binding store not initialized");
                 }
             };
             if removed {
@@ -2272,10 +2199,7 @@ unsafe fn dispatch_request(
                 let c = CString::new("{\"removed\":true}").unwrap();
                 (*resp).result_json = libc::strdup(c.as_ptr());
             } else {
-                (*resp).success = false;
-                (*resp).error_kind = DAEMON_ERROR_NOT_FOUND;
-                let c = CString::new(format!("Binding not found: {}", name)).unwrap_or_default();
-                (*resp).error = libc::strdup(c.as_ptr());
+                fail(resp, DAEMON_ERROR_NOT_FOUND, &format!("Binding not found: {}", name));
             }
             return resp;
         }
@@ -2286,11 +2210,7 @@ unsafe fn dispatch_request(
 
     // DAEMON_CALL
     if (*request).command.is_null() {
-        (*resp).success = false;
-        (*resp).error_kind = DAEMON_ERROR_BAD_REQUEST;
-        let c = CString::new("Missing 'command' field in call request").unwrap();
-        (*resp).error = libc::strdup(c.as_ptr());
-        return resp;
+        return fail(resp, DAEMON_ERROR_BAD_REQUEST, "Missing 'command' field in call request");
     }
 
     use crate::ffi::parse_schema;
@@ -2313,22 +2233,11 @@ unsafe fn dispatch_request(
     let cmd = match (*mv).command_by_name(command_name).filter(|c| !c.internal) {
         Some(c) => c,
         None => {
-            (*resp).success = false;
-            (*resp).error_kind = DAEMON_ERROR_NOT_FOUND;
-            let msg = format!("Unknown command: {}", command_name.to_string_lossy());
-            let c = CString::new(msg).unwrap_or_default();
-            (*resp).error = libc::strdup(c.as_ptr());
-            return resp;
+            return fail(resp, DAEMON_ERROR_NOT_FOUND, &format!("Unknown command: {}", command_name.to_string_lossy()));
         }
     };
     let selected = !(*request).render.is_null() || (*request).render_default;
-    let refuse = |resp: *mut DaemonResponse, msg: String| {
-        (*resp).success = false;
-        (*resp).error_kind = DAEMON_ERROR_BAD_REQUEST;
-        let ce = CString::new(msg).unwrap_or_default();
-        (*resp).error = libc::strdup(ce.as_ptr());
-        resp
-    };
+    let refuse = |resp: *mut DaemonResponse, msg: String| fail(resp, DAEMON_ERROR_BAD_REQUEST, &msg);
     let (target, terminal) = if selected {
         match resolve_render_target(mv, cmd, (*request).render, (*request).render_default) {
             Ok(r) => r,
@@ -2371,31 +2280,18 @@ unsafe fn dispatch_request(
     let mut err: *mut c_char = ptr::null_mut();
     let call_cmd = match (*mv).parsed().and_then(|m| m.command_by_name(&CStr::from_ptr(cmd.name).to_string_lossy())) {
         Some(c) => c,
-        None => {
-            (*resp).success = false;
-            (*resp).error_kind = DAEMON_ERROR_INTERNAL;
-            (*resp).error = libc::strdup(c"the command's arguments are not in the manifest".as_ptr());
-            return resp;
-        }
+        None => return fail(resp, DAEMON_ERROR_INTERNAL, "the command's arguments are not in the manifest"),
     };
     let args_text = (!(*request).args_json.is_null())
         .then(|| CStr::from_ptr((*request).args_json).to_string_lossy());
     let args = match morloc_manifest::call_args::resolve(call_cmd, args_text.as_deref()) {
         Ok(a) => a,
         Err(morloc_manifest::call_args::ResolveError::Request(msg)) => return refuse(resp, msg),
-        Err(morloc_manifest::call_args::ResolveError::Default(msg)) => {
-            (*resp).success = false;
-            (*resp).error_kind = DAEMON_ERROR_INTERNAL;
-            (*resp).error = libc::strdup(CString::new(msg).unwrap_or_default().as_ptr());
-            return resp;
-        }
+        Err(morloc_manifest::call_args::ResolveError::Default(msg)) => return fail(resp, DAEMON_ERROR_INTERNAL, &msg),
     };
 
     if args.len() != cmd.n_args {
-        (*resp).success = false;
-        (*resp).error_kind = DAEMON_ERROR_INTERNAL;
-        (*resp).error = libc::strdup(c"the manifest's two views of the command disagree".as_ptr());
-        return resp;
+        return fail(resp, DAEMON_ERROR_INTERNAL, "the manifest's two views of the command disagree");
     }
 
     if cmd.is_pure {
@@ -2512,9 +2408,7 @@ unsafe fn dispatch_request(
                 Ok(())
             })();
             if let Err((kind, e)) = evaluated {
-                (*resp).success = false;
-                (*resp).error_kind = kind;
-                (*resp).error = e;
+                fail_with(resp, kind, e);
             }
         }
 
@@ -2599,12 +2493,10 @@ unsafe fn dispatch_request(
             };
             libc::free(arg_schemas_flat as *mut c_void);
             if let Err(e) = &call_packet {
-                (*resp).success = false;
-                (*resp).error_kind = match e {
+                fail(resp, match e {
                     DimsError::Input(_) => DAEMON_ERROR_BAD_REQUEST,
                     DimsError::Internal(_) => DAEMON_ERROR_INTERNAL,
-                };
-                (*resp).error = libc::strdup(CString::new(e.to_string()).unwrap_or_default().as_ptr());
+                }, &e.to_string());
             } else if let Ok(call_packet) = call_packet {
                 let socket_path = (*sockets.add(cmd.pool_index)).socket_filename;
                 let result_packet =
@@ -2614,14 +2506,10 @@ unsafe fn dispatch_request(
                 let peer_died = err.is_null()
                     && (*(result_packet as *const morloc_runtime_types::packet::PacketHeader)).is_peer_died();
                 if !err.is_null() {
-                    (*resp).success = false;
-                    (*resp).error_kind = DAEMON_ERROR_INTERNAL;
-                    (*resp).error = err;
+                    fail_with(resp, DAEMON_ERROR_INTERNAL, err);
                 } else if peer_died {
                     // LIFE-5: a pool died, which the daemon recovers from.
-                    (*resp).success = false;
-                    (*resp).error_kind = DAEMON_ERROR_INTERNAL;
-                    (*resp).error = get_morloc_data_packet_error_message(result_packet, &mut err);
+                    fail_with(resp, DAEMON_ERROR_INTERNAL, get_morloc_data_packet_error_message(result_packet, &mut err));
                     if !err.is_null() { libc::free(err as *mut c_void); }
                     libc::free(result_packet as *mut c_void);
                 } else {
@@ -2630,14 +2518,10 @@ unsafe fn dispatch_request(
                     let packet_error =
                         get_morloc_data_packet_error_message(result_packet, &mut err);
                     if !packet_error.is_null() {
-                        (*resp).success = false;
-                        (*resp).error_kind = DAEMON_ERROR_FAILED;
-                        (*resp).error = libc::strdup(packet_error);
+                        fail_with(resp, DAEMON_ERROR_FAILED, packet_error);
                         libc::free(result_packet as *mut c_void);
                     } else if !err.is_null() {
-                        (*resp).success = false;
-                        (*resp).error_kind = DAEMON_ERROR_INTERNAL;
-                        (*resp).error = err;
+                        fail_with(resp, DAEMON_ERROR_INTERNAL, err);
                         libc::free(result_packet as *mut c_void);
                     } else if want_packet {
                         // Packet mode: forward the pool's result packet as
@@ -2649,9 +2533,7 @@ unsafe fn dispatch_request(
                     } else {
                         let return_schema = parse_schema(cmd.ret.schema, &mut err);
                         if !err.is_null() {
-                            (*resp).success = false;
-                            (*resp).error_kind = DAEMON_ERROR_INTERNAL;
-                            (*resp).error = err;
+                            fail_with(resp, DAEMON_ERROR_INTERNAL, err);
                             libc::free(result_packet as *mut c_void);
                         } else {
                             let packet_value = get_morloc_data_packet_value(
@@ -2665,14 +2547,9 @@ unsafe fn dispatch_request(
                                 None
                             };
                             if !err.is_null() {
-                                (*resp).success = false;
-                                (*resp).error_kind = DAEMON_ERROR_INTERNAL;
-                                (*resp).error = err;
+                                fail_with(resp, DAEMON_ERROR_INTERNAL, err);
                             } else if let Some(msg) = failed {
-                                (*resp).success = false;
-                                (*resp).error_kind = DAEMON_ERROR_FAILED;
-                                let c = CString::new(msg).unwrap_or_default();
-                                (*resp).error = libc::strdup(c.as_ptr());
+                                fail(resp, DAEMON_ERROR_FAILED, &msg);
                             } else if want_media_bytes {
                                 // Raw-media return: raw content bytes + media type
                                 // from the pool's result value.
@@ -2698,9 +2575,7 @@ unsafe fn dispatch_request(
                                     )
                                 };
                                 if !err.is_null() {
-                                    (*resp).success = false;
-                                    (*resp).error_kind = DAEMON_ERROR_INTERNAL;
-                                    (*resp).error = err;
+                                    fail_with(resp, DAEMON_ERROR_INTERNAL, err);
                                 } else {
                                     (*resp).success = true;
                                     (*resp).result_json = json;
@@ -2724,18 +2599,13 @@ const REMOTE_QUEUE_PER_WORKER: usize = 4;
 // NET-3: answered without reading and without blocking the accept loop.
 unsafe fn refuse_busy(job: DaemonJob) {
     if job.conn_type == 2 {
-        let msg = b"HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: 32\r\nConnection: close\r\n\r\n{\"error\":\"too many connections\"}";
-        libc::send(job.client_fd, msg.as_ptr() as *const c_void, msg.len(), libc::MSG_DONTWAIT);
-        // NET-3: unread request bytes at close would reset the connection and lose the reply.
-        libc::shutdown(job.client_fd, libc::SHUT_WR);
-        let mut buf = [0u8; 4096];
-        for _ in 0..16 {
-            if libc::recv(job.client_fd, buf.as_mut_ptr() as *mut c_void, buf.len(), libc::MSG_DONTWAIT) <= 0 {
-                break;
-            }
-        }
+        use morloc_runtime_types::net_limits::BUSY_BODY;
+        let mut reply = crate::http_ffi::response_head(503, "application/json", BUSY_BODY.len(), "").into_bytes();
+        reply.extend_from_slice(BUSY_BODY);
+        morloc_runtime_types::net_limits::refuse_busy(std::os::fd::FromRawFd::from_raw_fd(job.client_fd), &reply);
+    } else {
+        libc::close(job.client_fd);
     }
-    libc::close(job.client_fd);
 }
 
 // -- Length-prefixed message protocol -----------------------------------------
@@ -2907,8 +2777,7 @@ fn too_large_reply(len: usize) -> String {
 
 unsafe fn write_lp_error(fd: i32, kind: i32, message: &str) {
     let mut resp: DaemonResponse = std::mem::zeroed();
-    resp.error_kind = kind;
-    resp.error = libc::strdup(CString::new(message).unwrap_or_default().as_ptr());
+    fail(&mut resp, kind, message);
     let mut len: usize = 0;
     let json = serialize_response(&mut resp, &mut len);
     let mut err: *mut c_char = ptr::null_mut();
@@ -2966,18 +2835,7 @@ unsafe fn handle_lp_connection(
     let req = parse_request(msg, msg_len, &mut errmsg);
     libc::free(msg as *mut c_void);
     if !errmsg.is_null() {
-        let mut err_resp: DaemonResponse = std::mem::zeroed();
-        err_resp.success = false;
-        err_resp.error_kind = DAEMON_ERROR_BAD_REQUEST;
-        err_resp.error = errmsg;
-        let mut resp_len: usize = 0;
-        let resp_json = serialize_response(&mut err_resp, &mut resp_len);
-        let mut write_err: *mut c_char = ptr::null_mut();
-        write_lp_message(client_fd, resp_json, resp_len, &mut write_err);
-        libc::free(resp_json as *mut c_void);
-        if !write_err.is_null() {
-            libc::free(write_err as *mut c_void);
-        }
+        write_lp_error(client_fd, DAEMON_ERROR_BAD_REQUEST, &CStr::from_ptr(errmsg).to_string_lossy());
         libc::free(errmsg as *mut c_void);
         libc::close(client_fd);
         return;
@@ -3821,20 +3679,7 @@ unsafe fn answer_panicked_request(job: DaemonJob) {
             body.len(),
         );
     } else {
-        let mut resp: DaemonResponse = std::mem::zeroed();
-        resp.success = false;
-        resp.error_kind = DAEMON_ERROR_INTERNAL;
-        let c = CString::new(message).unwrap_or_default();
-        resp.error = libc::strdup(c.as_ptr());
-        let mut len: usize = 0;
-        let json = serialize_response(&mut resp, &mut len);
-        let mut err: *mut c_char = ptr::null_mut();
-        write_lp_message(job.client_fd, json, len, &mut err);
-        libc::free(json as *mut c_void);
-        libc::free(resp.error as *mut c_void);
-        if !err.is_null() {
-            libc::free(err as *mut c_void);
-        }
+        write_lp_error(job.client_fd, DAEMON_ERROR_INTERNAL, message);
     }
 }
 
@@ -3847,6 +3692,21 @@ extern "C" fn daemon_signal_handler_fn(_sig: i32) {
             SHUTDOWN_ESCALATED.store(true, Ordering::SeqCst);
         }
     })
+}
+
+#[cfg(test)]
+mod fail_tests {
+    use super::*;
+
+    #[test]
+    fn a_failure_message_holding_a_nul_keeps_the_text_before_it() {
+        let mut resp: DaemonResponse = unsafe { std::mem::zeroed() };
+        unsafe { fail(&mut resp, DAEMON_ERROR_BAD_REQUEST, "bad input\0after") };
+        assert!(!resp.success);
+        assert_eq!(resp.error_kind, DAEMON_ERROR_BAD_REQUEST);
+        assert_eq!(unsafe { CStr::from_ptr(resp.error) }.to_str().unwrap(), "bad input");
+        unsafe { libc::free(resp.error as *mut c_void) };
+    }
 }
 
 #[cfg(test)]
@@ -4351,16 +4211,7 @@ mod child_output_tests {
     use super::*;
 
     fn write_all(fd: i32, byte: u8, n: usize) -> bool {
-        let buf = vec![byte; n];
-        let mut off = 0;
-        while off < n {
-            let w = unsafe { libc::write(fd, buf.as_ptr().add(off) as *const c_void, n - off) };
-            if w <= 0 {
-                return false;
-            }
-            off += w as usize;
-        }
-        true
+        crate::utility::write_all_to_fd(fd, &vec![byte; n]).is_ok()
     }
 
     /// A child that writes more than a pipe holds to each of its two outputs

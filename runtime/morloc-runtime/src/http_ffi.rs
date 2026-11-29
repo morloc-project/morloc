@@ -215,9 +215,8 @@ pub(crate) unsafe fn write_response_parts(
     write_parts(fd, status, content_type, parts, extra_headers.to_str().unwrap_or(""))
 }
 
-unsafe fn write_parts(fd: i32, status: i32, ct: &str, parts: &[&[u8]], extra: &str) -> bool {
-    let body_len: usize = parts.iter().map(|p| p.len()).sum();
-    let header = format!(
+pub(crate) fn response_head(status: i32, ct: &str, body_len: usize, extra: &str) -> String {
+    format!(
         "HTTP/1.1 {} {}\r\n\
          Content-Type: {}\r\n\
          Content-Length: {}\r\n\
@@ -227,7 +226,12 @@ unsafe fn write_parts(fd: i32, status: i32, ct: &str, parts: &[&[u8]], extra: &s
          Access-Control-Allow-Headers: Content-Type, Authorization\r\n\
          {}\r\n",
         status, http_status_text(status), ct, body_len, extra
-    );
+    )
+}
+
+unsafe fn write_parts(fd: i32, status: i32, ct: &str, parts: &[&[u8]], extra: &str) -> bool {
+    let body_len: usize = parts.iter().map(|p| p.len()).sum();
+    let header = response_head(status, ct, body_len, extra);
     let mut iov: Vec<libc::iovec> = Vec::with_capacity(parts.len() + 1);
     iov.push(libc::iovec { iov_base: header.as_ptr() as *mut libc::c_void, iov_len: header.len() });
     if !crate::daemon_ffi::reply_without_body() {
