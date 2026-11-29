@@ -3150,20 +3150,16 @@ unsafe fn packet_of(
     if voidstar.is_null() {
         return ptr::null_mut();
     }
-    let relptr = match shm::abs2rel(voidstar as *mut u8) {
-        Ok(r) => r,
-        Err(e) => {
-            set_errmsg(errmsg, &e);
-            return ptr::null_mut();
+    crate::intrinsics::wrap_c_call(errmsg, ptr::null_mut(), || {
+        let relptr = shm::abs2rel(voidstar as *mut u8)?;
+        let rs = crate::packet_ffi::rust_schema(schema);
+        let meta = crate::packet_ffi::schema_text(schema);
+        if !schema.is_null() && crate::arrow_ffi::is_arrow_table_schema(&rs) {
+            crate::packet_ffi::make_rptr_data_packet_rs(relptr, meta, morloc_runtime_types::packet::PACKET_FORMAT_ARROW)
+        } else {
+            crate::packet_ffi::make_data_packet_with_rs(voidstar, relptr, schema, &rs, meta, whole)
         }
-    };
-    let rs = crate::packet_ffi::rust_schema(schema);
-    let meta = crate::packet_ffi::schema_text(schema);
-    if !schema.is_null() && crate::arrow_ffi::is_arrow_table_schema(&rs) {
-        crate::packet_ffi::rptr_packet_or_errmsg(relptr, meta, morloc_runtime_types::packet::PACKET_FORMAT_ARROW, errmsg)
-    } else {
-        crate::packet_ffi::make_data_packet_with_rs(voidstar, relptr, schema, &rs, meta, whole, errmsg)
-    }
+    })
 }
 
 /// Per-element form. Mirrors the outer FormAtom; `Auto` is the

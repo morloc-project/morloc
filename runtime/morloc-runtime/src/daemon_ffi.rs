@@ -1826,22 +1826,19 @@ unsafe fn packetize_data_packet(
     resp: *mut DaemonResponse,
     packet: *const u8,
     compression: u8,
-    err: *mut *mut c_char,
 ) {
-    let sz = crate::packet_ffi::morloc_packet_size(packet, err);
-    if !(*err).is_null() {
-        set_packet_error(resp, err, "failed to read result packet header");
-        return;
-    }
-    let mut out: *mut u8 = ptr::null_mut();
-    let mut outlen: usize = 0;
-    let rc = crate::packet_ffi::normalize_data_packet_for_output(
-        packet, sz, compression, &mut out, &mut outlen, err,
-    );
-    if rc != 0 || !(*err).is_null() {
-        set_packet_error(resp, err, "failed to serialize result packet");
-        return;
-    }
+    use crate::packet_ffi::{morloc_packet_size_from_header, normalized_packet, read_morloc_packet_header};
+    let normalized = read_morloc_packet_header(packet)
+        .and_then(|h| normalized_packet(packet, morloc_packet_size_from_header(h), compression));
+    let (out, outlen) = match normalized {
+        Ok(n) => n,
+        Err(e) => {
+            let mut err: *mut c_char = ptr::null_mut();
+            set_errmsg(&mut err, &e);
+            fail_with(resp, DAEMON_ERROR_FAILED, err);
+            return;
+        }
+    };
     (*resp).success = true;
     (*resp).result_bytes = out;
     (*resp).result_len = outlen;
@@ -1865,7 +1862,7 @@ unsafe fn packetize_result_voidstar(
         }
         return;
     }
-    packetize_data_packet(resp, pkt, compression, err);
+    packetize_data_packet(resp, pkt, compression);
     libc::free(pkt as *mut c_void);
 }
 
@@ -2528,7 +2525,7 @@ unsafe fn dispatch_request(
                         // self-contained bytes -- no JSON round-trip, no schema
                         // parse. A pool FAIL packet was already turned into
                         // `resp.error` by the `packet_error` check above.
-                        packetize_data_packet(resp, result_packet, compression, &mut err);
+                        packetize_data_packet(resp, result_packet, compression);
                         libc::free(result_packet as *mut c_void);
                     } else {
                         let return_schema = parse_schema(cmd.ret.schema, &mut err);

@@ -330,6 +330,8 @@ here touch locks and ownership: model first.
   2026-11-29] Gap: no item in model/runtime/ bounds one write call;
   utility.rs `write_all_to_fd` passes the whole remaining length to one
   write(2), which Darwin refuses with EINVAL above INT_MAX; every packet
-  write to an fd (packet_ffi.rs `write_all_fd`, `print_binary`, stream
-  headers, `@concat` fallback) goes through it. The nexus
+  write to an fd (packet_ffi.rs `buffered_packet_to_fd`,
+  `stream_packet_to_fd`, `write_data_packet`; intrinsics.rs
+  `write_data_packet_parts_to_fd`; stream.rs stream headers;
+  stream_format.rs `@concat` fallback) goes through it. The nexus
   stdio_bridge.rs `writev_all_with` caps each call at 1 GiB.

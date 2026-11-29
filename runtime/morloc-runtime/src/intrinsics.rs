@@ -140,33 +140,20 @@ unsafe fn build_voidstar_data_packet_parts(
     Ok(VoidstarDataPacketParts { hdr_bytes, metadata, payload_len, payload })
 }
 
-// Write parts sequentially to fd. Returns 0, -1 with errmsg set, or
-// PACKET_TO_FD_PIPE_CLOSED without errmsg on EPIPE.
+// Write parts sequentially to fd. A closed reader is `PipeClosed`.
 unsafe fn write_data_packet_parts_to_fd(
     fd: libc::c_int,
     parts: &VoidstarDataPacketParts,
-    errmsg: *mut *mut c_char,
-) -> i64 {
-    use crate::packet_ffi::{write_all_fd, write_flat_voidstar_to_fd};
-    let pieces: [&[u8]; 2] = [&parts.hdr_bytes, &parts.metadata];
-    for buf in pieces {
-        if !buf.is_empty() {
-            let n = write_all_fd(fd, buf.as_ptr(), buf.len(), errmsg);
-            if n < 0 {
-                return n;
-            }
+) -> Result<(), MorlocError> {
+    use crate::utility::write_all_to_fd;
+    write_all_to_fd(fd, &parts.hdr_bytes)?;
+    write_all_to_fd(fd, &parts.metadata)?;
+    match &parts.payload {
+        PacketPayload::Compressed(bytes) => write_all_to_fd(fd, bytes),
+        PacketPayload::Flat { data, schema } => {
+            crate::packet_ffi::write_flat_voidstar_to_fd(fd, *data, schema, parts.payload_len)
         }
     }
-    let n = match &parts.payload {
-        PacketPayload::Compressed(bytes) if !bytes.is_empty() => {
-            write_all_fd(fd, bytes.as_ptr(), bytes.len(), errmsg)
-        }
-        PacketPayload::Compressed(_) => 0,
-        PacketPayload::Flat { data, schema } => {
-            write_flat_voidstar_to_fd(fd, *data, schema, parts.payload_len, errmsg)
-        }
-    };
-    if n < 0 { n } else { 0 }
 }
 
 //
@@ -553,15 +540,13 @@ pub(crate) unsafe fn mlc_save_voidstar(
             return Err(MorlocError::Io(std::io::Error::last_os_error()));
         }
 
-        let n = write_data_packet_parts_to_fd(fd, &parts, errmsg);
-        if n < 0 {
+        if let Err(e) = write_data_packet_parts_to_fd(fd, &parts) {
             libc::close(fd);
             libc::unlink(tmp_buf.as_ptr() as *const c_char);
-            if n == morloc_runtime_types::PACKET_TO_FD_PIPE_CLOSED {
+            if matches!(e, MorlocError::PipeClosed) {
                 crate::ipc_ffi::note_pipe_closed();
-                return Err(MorlocError::PipeClosed);
             }
-            return Ok(1);
+            return Err(e);
         }
 
         if crate::utility::sync_file_data(fd) != 0 {
@@ -606,9 +591,9 @@ pub(crate) unsafe fn mlc_write_voidstar_data_packet_to_fd(
     wrap_c_call(errmsg, -1, || {
         let clvl = crate::compression::CompressionLevel::from_u8(level)?;
         let parts = build_voidstar_data_packet_parts(data, schema, clvl)?;
-        let n = write_data_packet_parts_to_fd(fd, &parts, errmsg);
-        if n < 0 {
-            return Ok(n);
+        match write_data_packet_parts_to_fd(fd, &parts) {
+            Err(MorlocError::PipeClosed) => return Ok(morloc_runtime_types::PACKET_TO_FD_PIPE_CLOSED),
+            r => r?,
         }
         Ok((parts.hdr_bytes.len() + parts.metadata.len() + parts.payload_len) as i64)
     })
@@ -2595,11 +2580,7 @@ mod packet_emit_tests {
             let total = crate::ffi::calc_voidstar_size_inner(abs, &rs).unwrap();
             assert_eq!(total, want.len(), "{sch}");
             let got = read_pipe_while(|fd| {
-                let mut err: *mut c_char = ptr::null_mut();
-                let n = unsafe {
-                    crate::packet_ffi::write_flat_voidstar_to_fd(fd, abs, &rs, total, &mut err)
-                };
-                assert_eq!(n, total as i64, "{sch}");
+                unsafe { crate::packet_ffi::write_flat_voidstar_to_fd(fd, abs, &rs, total) }.expect(sch);
             });
             assert!(got == want, "{sch}: streamed flat form differs");
         }

@@ -842,14 +842,14 @@ pub(crate) unsafe fn hash_morloc_packet(
 
     use crate::packet_ffi::read_morloc_packet_header;
 
-    let mut err: *mut c_char = ptr::null_mut();
-    let header = read_morloc_packet_header(packet, &mut err);
-    if header.is_null() {
-        if !err.is_null() {
-            *errmsg = err;
+    let header = match read_morloc_packet_header(packet) {
+        Ok(h) => h,
+        Err(e) => {
+            set_errmsg(errmsg, &e);
+            return false;
         }
-        return false;
-    }
+    };
+    let mut err: *mut c_char = ptr::null_mut();
 
     let cmd_type = (*header).command_type();
     if cmd_type == crate::packet::PACKET_TYPE_CALL {

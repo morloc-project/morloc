@@ -1094,16 +1094,12 @@ mod self_call_tests {
 }
 
 unsafe fn self_call_error(socket_path: *const c_char, packet: *const u8) -> MorlocError {
-    let mut err: *mut c_char = ptr::null_mut();
-    let header = crate::packet_ffi::read_morloc_packet_header(packet, &mut err);
-    let mid = if !header.is_null() && (*header).command_type() == crate::packet::PACKET_TYPE_CALL {
-        format!("{}", { (*header).command.call.midx })
-    } else {
-        "?".into()
+    let mid = match crate::packet_ffi::read_morloc_packet_header(packet) {
+        Ok(header) if (*header).command_type() == crate::packet::PACKET_TYPE_CALL => {
+            format!("{}", { (*header).command.call.midx })
+        }
+        _ => "?".into(),
     };
-    if !err.is_null() {
-        libc::free(err as *mut c_void);
-    }
     MorlocError::Ipc(format!(
         "MORLOC_TEST_SELF_CALL=off: pool called its own socket '{}' (mid {})",
         CStr::from_ptr(socket_path).to_string_lossy(),

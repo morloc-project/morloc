@@ -447,33 +447,6 @@ pub fn write_all_to_fd(fd: i32, bytes: &[u8]) -> Result<(), MorlocError> {
     Ok(())
 }
 
-/// Returns 0, or `MLC_RESULT_PIPE_CLOSED` when the reader closed `fd`, or -1;
-/// `errmsg` holds the reason for either failure.
-pub(crate) unsafe fn write_binary_fd(
-    fd: i32,
-    buf: *const c_char,
-    count: usize,
-    errmsg: *mut *mut c_char,
-) -> i32 {
-    clear_errmsg(errmsg);
-    let bytes = if count == 0 { &[][..] } else { std::slice::from_raw_parts(buf as *const u8, count) };
-    match write_all_to_fd(fd, bytes) {
-        Ok(()) => 0,
-        Err(e) => {
-            set_errmsg(errmsg, &e);
-            if matches!(e, MorlocError::PipeClosed) { crate::ipc_ffi::note_pipe_closed() } else { -1 }
-        }
-    }
-}
-
-pub(crate) unsafe fn print_binary(
-    buf: *const c_char,
-    count: usize,
-    errmsg: *mut *mut c_char,
-) -> i32 {
-    write_binary_fd(libc::STDOUT_FILENO, buf, count, errmsg)
-}
-
 pub(crate) unsafe fn hex(ptr: *const c_void, size: usize) {
     if ptr.is_null() || size == 0 {
         return;
@@ -571,11 +544,9 @@ mod socket_addr_tests {
     fn writing_to_a_closed_pipe_reports_it_apart_from_other_failures() {
         let (r, w) = pipe();
         unsafe { libc::close(r) };
-        let mut err: *mut c_char = ptr::null_mut();
-        let rc = unsafe { write_binary_fd(w, b"x".as_ptr() as *const c_char, 1, &mut err) };
-        assert_eq!(rc, morloc_runtime_types::MLC_RESULT_PIPE_CLOSED);
-        assert!(!err.is_null());
-        unsafe { libc::free(err as *mut c_void); libc::close(w) };
+        assert!(matches!(write_all_to_fd(w, b"x"), Err(MorlocError::PipeClosed)));
+        assert!(matches!(write_all_to_fd(-1, b"x"), Err(MorlocError::Other(_))));
+        unsafe { libc::close(w) };
     }
 
     #[test]

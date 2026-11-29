@@ -109,3 +109,15 @@
   which follow links, so a dangling link counts as absent and passes as
   exclusive-create or creatable. Whether the later writer follows the link
   is not checked; `symlink_metadata` would close the x case.
+- **`-f voidstar` output of a reference or file packet names state outside
+  the process.** [read 2026-11-29] Gap in arguments-and-output.md (output
+  formats). packet_ffi.rs `write_data_packet` inlines only an RPTR+VOIDSTAR
+  packet; an RPTR packet of another format (ARROW) and a FILE packet are
+  written unchanged, so the output holds a relptr or a temp path that means
+  nothing once the run ends. `normalized_packet` inlines both.
+- **Some C entry points write `*errmsg` without a null check.** [read
+  2026-11-29] Gap: morloc.h's ERRMSG convention does not say whether a null
+  errmsg is allowed; `set_errmsg` accepts one. cache.rs `hash_morloc_packet`
+  (`*errmsg = err`, ~871) and many other cache.rs sites (`*errmsg = err`),
+  and packet_ffi.rs `return_ping` (`(*errmsg).is_null()`, ~150) dereference
+  it unchecked.
