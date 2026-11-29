@@ -128,3 +128,14 @@ model/issues/LIST.md), checked against the code 2026-11-04 [read].
   `mlc::par_enabled()`, which libmorloc now answers with a constant 1.
   parallel.hpp:195 and parallel-cpp unit/test_parallel.cpp:406 still tell
   users to set MORLOC_PAR_POOL=0, now a retired name the nexus refuses.
+
+- **Every failed remote install is blamed on a missing or private
+  repository.** [read] Gap: no spec item says how a failed module fetch is
+  reported. `installRemoteIO` (library/Morloc/Module.hs) prefixes every
+  failed `git clone` with "no repository at URL can be read without a
+  password prompt: it may not exist, or it may be private", whatever git
+  said. A DNS failure on a macOS CI runner ("Could not resolve host:
+  github.com") was reported that way, so the headline points at the
+  repository when the network failed; a timeout or a full disk would read
+  the same. git's own message follows, but the headline should come from
+  it (or say only that the clone failed).

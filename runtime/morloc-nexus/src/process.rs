@@ -2009,20 +2009,25 @@ mod tests {
 
     use super::*;
 
-    /// A run directory under /tmp, recording `owner` and one shared-memory
-    /// object, which is created. Returns the directory and the object name.
-    fn fake_run(owner: &str, tag: &str) -> (std::path::PathBuf, CString) {
+    /// A run directory under /tmp, recording `groups`, one shared-memory
+    /// object, which is created, and `owner`, written last so that a
+    /// concurrent sweep never sees the run without the rest. Returns the
+    /// directory and the object name.
+    fn fake_run(owner: &str, tag: &str, groups: &[libc::pid_t]) -> (std::path::PathBuf, CString) {
         let mut tmpl = *b"/tmp/morloc.XXXXXX\0";
         let p = unsafe { libc::mkdtemp(tmpl.as_mut_ptr() as *mut libc::c_char) };
         assert!(!p.is_null());
         let dir = std::path::PathBuf::from(unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy().into_owned());
-        std::fs::write(dir.join(OWNER_FILE), owner).unwrap();
+        for pgid in groups {
+            std::fs::write(dir.join(format!("{GROUP_FILE_PREFIX}{pgid}")), "").unwrap();
+        }
         let object = format!("mlc-{:06x}-{tag}-0000-0001", std::process::id() & 0xff_ffff);
         std::fs::write(dir.join(format!("{object}.shm")), "").unwrap();
         let name = CString::new(format!("/{object}")).unwrap();
         let fd = unsafe { libc::shm_open(name.as_ptr(), libc::O_RDWR | libc::O_CREAT, 0o600) };
         assert!(fd >= 0);
         unsafe { libc::close(fd) };
+        std::fs::write(dir.join(OWNER_FILE), owner).unwrap();
         (dir, name)
     }
 
@@ -2047,10 +2052,10 @@ mod tests {
             libc::waitpid(pid, std::ptr::null_mut(), 0);
             pid as u32
         };
-        let live = fake_run(&format!("{me} {} {boot} {ns}", proc_info::start_time(me)), "aaaaaaa1");
-        let gone = fake_run(&format!("{dead} 0 {boot} {ns}"), "aaaaaaa2");
-        let rebooted = fake_run(&format!("{me} {} other-boot {ns}", proc_info::start_time(me)), "aaaaaaa3");
-        let foreign = fake_run(&format!("{dead} 0 {boot} other-ns"), "aaaaaaa4");
+        let live = fake_run(&format!("{me} {} {boot} {ns}", proc_info::start_time(me)), "aaaaaaa1", &[]);
+        let gone = fake_run(&format!("{dead} 0 {boot} {ns}"), "aaaaaaa2", &[]);
+        let rebooted = fake_run(&format!("{me} {} other-boot {ns}", proc_info::start_time(me)), "aaaaaaa3", &[]);
+        let foreign = fake_run(&format!("{dead} 0 {boot} other-ns"), "aaaaaaa4", &[]);
         cleanup_stale_shm();
         let kept = |(dir, name): &(std::path::PathBuf, CString)| dir.exists() && object_exists(name);
         let removed = |(dir, name): &(std::path::PathBuf, CString)| !dir.exists() && !object_exists(name);
@@ -2076,10 +2081,10 @@ mod tests {
         }
     }
 
-    fn dead_run(tag: &str) -> (std::path::PathBuf, CString) {
+    fn dead_run(tag: &str, groups: &[libc::pid_t]) -> (std::path::PathBuf, CString) {
         let boot = proc_info::boot_id().unwrap();
         let ns = proc_info::pid_namespace().unwrap();
-        fake_run(&format!("{} 0 {boot} {ns}", dead_pid()), tag)
+        fake_run(&format!("{} 0 {boot} {ns}", dead_pid()), tag, groups)
     }
 
     fn start_group(script: &str) -> libc::pid_t {
@@ -2092,13 +2097,9 @@ mod tests {
         spawn.run(&sh, &argv, &[std::ptr::null()], false).unwrap()
     }
 
-    fn record_group(dir: &std::path::Path, pgid: libc::pid_t) {
-        std::fs::write(dir.join(format!("{GROUP_FILE_PREFIX}{pgid}")), "").unwrap();
-    }
-
     #[test]
     fn a_run_is_found_by_its_owners_pid_and_start() {
-        let (dir, name) = fake_run("4000001 777 boot ns", "aaaaaab3");
+        let (dir, name) = fake_run("4000001 777 boot ns", "aaaaaab3", &[]);
         let found = run_dir_of(4000001, 777);
         let other_start = run_dir_of(4000001, 778);
         unsafe { libc::shm_unlink(name.as_ptr()) };
@@ -2109,9 +2110,8 @@ mod tests {
 
     #[test]
     fn a_dead_run_is_swept_only_once_its_recorded_groups_have_ended() {
-        let (dir, name) = dead_run("aaaaaab1");
         let pgid = start_group("exec sleep 30");
-        record_group(&dir, pgid);
+        let (dir, name) = dead_run("aaaaaab1", &[pgid]);
         let swept_while_running = sweep_dead_run(&dir);
         cleanup_stale_shm();
         let kept = dir.exists() && object_exists(&name);
@@ -2129,9 +2129,8 @@ mod tests {
 
     #[test]
     fn the_sweeper_waits_for_a_group_to_end_then_sweeps_its_dead_run() {
-        let (dir, name) = dead_run("aaaaaab2");
         let pgid = start_group("sleep 30 & sleep 30 & wait");
-        record_group(&dir, pgid);
+        let (dir, name) = dead_run("aaaaaab2", &[pgid]);
         let sweeper = {
             let dir = dir.clone();
             std::thread::spawn(move || sweep_after(-pgid, Some(&dir)))
