@@ -317,3 +317,19 @@ here touch locks and ownership: model first.
   elements, without reading the stream; sub-packets appended between the
   hint and the read are dropped, where any other count is bound-checked
   against what is read.
+- **A closed pipe while `@open` or `@concat` writes is an ordinary
+  error.** [read 2026-11-29] Violates PANIC-13 and the closed-pipe rule
+  of model/language/intrinsics.md. stream.rs `start_fresh` (the
+  stream header of `@open` on an OStream path) and the non-Linux
+  stream_format.rs `sendfile_range` fallback of `@concat` turn `EPIPE`
+  into `MorlocError::Io` (`pipe_closed_as_io`), which `wrap_c_call`
+  reports in errmsg, so `@catch` holds it, instead of the reserved
+  pipe-closed code `mlc_write` returns. Reachable when the path is a FIFO
+  whose reader has gone.
+- **A write of more than INT_MAX bytes fails on macOS.** [read
+  2026-11-29] Gap: no item in model/runtime/ bounds one write call;
+  utility.rs `write_all_to_fd` passes the whole remaining length to one
+  write(2), which Darwin refuses with EINVAL above INT_MAX; every packet
+  write to an fd (packet_ffi.rs `write_all_fd`, `print_binary`, stream
+  headers, `@concat` fallback) goes through it. The nexus
+  stdio_bridge.rs `writev_all_with` caps each call at 1 GiB.

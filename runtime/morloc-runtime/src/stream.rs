@@ -2936,7 +2936,7 @@ fn start_fresh(
     {
         return Err(MorlocError::Io(std::io::Error::last_os_error()));
     }
-    write_all_fd(fd.raw(), &header_bytes)?;
+    crate::utility::write_all_to_fd(fd.raw(), &header_bytes).map_err(crate::stream_format::pipe_closed_as_io)?;
     let body_start = header_bytes.len() as u64;
     let resume = Resume { cursor: body_start, body_start, entries: Vec::new(), element_count: 0 };
     start_custody(fd, path, schema_str, parsed_schema, resume, opener)

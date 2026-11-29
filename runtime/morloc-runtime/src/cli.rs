@@ -2162,26 +2162,11 @@ unsafe fn load_morloc_data_file_from(
     // backslash is the shell-safe escape for the `-i`/`-n`/`-f` flag
     // cluster.
     if !schema.is_null() && data_size > 0 {
-        use crate::schema::SerialType;
         let rs = CSchema::to_rust(schema);
-        let bare_float = match rs.serial_type {
-            SerialType::Float32 | SerialType::Float64 => true,
-            SerialType::Optional => rs
-                .parameters
-                .first()
-                .map(|p| {
-                    p.serial_type == SerialType::Float32
-                        || p.serial_type == SerialType::Float64
-                })
-                .unwrap_or(false),
-            SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::String | SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum => false,
-        };
-        if bare_float {
+        if morloc_manifest::cli_value::is_float_scalar(&rs) {
             let bytes = std::slice::from_raw_parts(data, data_size);
             if let Ok(s) = std::str::from_utf8(bytes) {
-                let trimmed = s.trim();
-                let stripped = trimmed.strip_prefix('\\').unwrap_or(trimmed);
-                let json = parse_nonfinite(stripped).and_then(nonfinite_json);
+                let json = morloc_manifest::cli_value::maybe_float_special_to_json(s);
                 if let Some(json_quoted) = json {
                     let json_c = match std::ffi::CString::new(json_quoted) {
                         Ok(c) => c,

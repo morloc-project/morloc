@@ -949,23 +949,12 @@ pub(crate) fn debug_assert_payload_elem_count(elem_count: u64, payload: &[u8], s
     }
 }
 
-/// `write_all` for a raw fd: loops past EINTR / partial writes.
-pub(crate) fn write_all_fd(fd: i32, mut buf: &[u8]) -> Result<(), MorlocError> {
-    while !buf.is_empty() {
-        let n = unsafe {
-            libc::write(fd, buf.as_ptr() as *const libc::c_void, buf.len())
-        };
-        if n < 0 {
-            let e = std::io::Error::last_os_error();
-            if e.kind() == std::io::ErrorKind::Interrupted { continue; }
-            return Err(MorlocError::Io(e));
-        }
-        if n == 0 {
-            return Err(MorlocError::Other("write_all_fd: zero-byte write".into()));
-        }
-        buf = &buf[n as usize..];
+/// `e`, with a closed pipe as the IO error `EPIPE`.
+pub(crate) fn pipe_closed_as_io(e: MorlocError) -> MorlocError {
+    match e {
+        MorlocError::PipeClosed => MorlocError::Io(std::io::Error::from_raw_os_error(libc::EPIPE)),
+        e => e,
     }
-    Ok(())
 }
 
 /// `pwrite_all`: positional write that loops past EINTR / partials.
@@ -1117,7 +1106,7 @@ pub(crate) fn sendfile_range(
                 ));
             }
             let got = n as usize;
-            write_all_fd(dest_fd, &buf[..got])?;
+            crate::utility::write_all_to_fd(dest_fd, &buf[..got]).map_err(pipe_closed_as_io)?;
             src_pos += got as u64;
             remaining = remaining.saturating_sub(got as u64);
         }

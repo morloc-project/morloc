@@ -1118,38 +1118,6 @@ pub(crate) unsafe fn free_morloc_call(call: *mut MorlocCall) {
     libc::free(call as *mut c_void);
 }
 
-pub(crate) unsafe fn flatten_voidstar_to_buffer(
-    data: *const c_void,
-    schema: *const CSchema,
-    out_buf: *mut *mut u8,
-    out_size: *mut usize,
-    errmsg: *mut *mut c_char,
-) -> i32 {
-    clear_errmsg(errmsg);
-    *out_buf = ptr::null_mut();
-    *out_size = 0;
-
-    let rs = rust_schema(schema);
-    match crate::voidstar::flatten_to_buffer(data as AbsPtr, &rs) {
-        Ok(buf) => {
-            let len = buf.len();
-            let c_buf = libc::malloc(len) as *mut u8;
-            if c_buf.is_null() {
-                set_errmsg(errmsg, &MorlocError::Other("malloc failed".into()));
-                return 1;
-            }
-            ptr::copy_nonoverlapping(buf.as_ptr(), c_buf, len);
-            *out_buf = c_buf;
-            *out_size = len;
-            0
-        }
-        Err(e) => {
-            set_errmsg(errmsg, &e);
-            1
-        }
-    }
-}
-
 pub(crate) unsafe fn make_data_packet_auto(
     voidstar: *mut c_void,
     relptr: RelPtr,
@@ -1615,31 +1583,19 @@ pub(crate) unsafe fn write_all_fd(
     len: usize,
     errmsg: *mut *mut c_char,
 ) -> i64 {
-    let mut written: usize = 0;
-    while written < len {
-        let n = libc::write(
-            fd,
-            buf.add(written) as *const c_void,
-            len - written,
-        );
-        if n < 0 {
-            let err = std::io::Error::last_os_error();
-            if err.kind() == std::io::ErrorKind::Interrupted {
-                continue;
-            }
-            if err.raw_os_error() == Some(libc::EPIPE) {
-                return morloc_runtime_types::PACKET_TO_FD_PIPE_CLOSED;
-            }
-            set_errmsg(errmsg, &MorlocError::Io(err));
-            return -1;
-        }
-        if n == 0 {
-            set_errmsg(errmsg, &MorlocError::Other("write returned 0".into()));
-            return -1;
-        }
-        written += n as usize;
+    if buf.is_null() && len > 0 {
+        set_errmsg(errmsg, &MorlocError::NullPointer);
+        return -1;
     }
-    written as i64
+    let bytes = if len == 0 { &[][..] } else { std::slice::from_raw_parts(buf, len) };
+    match crate::utility::write_all_to_fd(fd, bytes) {
+        Ok(()) => len as i64,
+        Err(MorlocError::PipeClosed) => morloc_runtime_types::PACKET_TO_FD_PIPE_CLOSED,
+        Err(e) => {
+            set_errmsg(errmsg, &e);
+            -1
+        }
+    }
 }
 
 // Whether a write at a chosen offset lands there: true for a regular file
@@ -2311,6 +2267,35 @@ mod schema_metadata_tests {
             CSchema::free(cs);
         }
         crate::shm::shfree(abs).expect("release");
+    }
+}
+
+#[cfg(test)]
+mod write_all_fd_tests {
+    use super::*;
+
+    #[test]
+    fn a_closed_reader_is_reported_without_an_error_message() {
+        let mut fds = [0; 2];
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        let mut err: *mut c_char = ptr::null_mut();
+        unsafe {
+            assert_eq!(write_all_fd(fds[1], b"ab".as_ptr(), 2, &mut err), 2);
+            libc::close(fds[0]);
+            let n = write_all_fd(fds[1], b"x".as_ptr(), 1, &mut err);
+            assert_eq!(n, morloc_runtime_types::PACKET_TO_FD_PIPE_CLOSED);
+            assert!(err.is_null());
+            assert_eq!(write_all_fd(fds[1], ptr::null(), 0, &mut err), 0);
+            let n = write_all_fd(-1, b"x".as_ptr(), 1, &mut err);
+            assert_eq!(n, -1);
+            assert!(!err.is_null());
+            libc::free(err as *mut c_void);
+            err = ptr::null_mut();
+            assert_eq!(write_all_fd(fds[1], ptr::null(), 1, &mut err), -1);
+            assert!(!err.is_null());
+            libc::free(err as *mut c_void);
+            libc::close(fds[1]);
+        }
     }
 }
 

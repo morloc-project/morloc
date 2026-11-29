@@ -28,14 +28,9 @@ fn value_writer(s: &str) -> String {
 
 fn value_writer_float(f: f64) -> String {
     let schema = parse_schema("f8").unwrap();
-    let text = if f.is_finite() { serde_json::to_string(&f).unwrap() } else { float_token(f) };
+    let text = morloc_runtime_types::json_text::nonfinite_json(f).map_or_else(|| serde_json::to_string(&f).unwrap(), str::to_string);
     let p = read_json_with_schema(&text, &schema).unwrap();
     voidstar_to_json_string(p, &schema).unwrap()
-}
-
-fn float_token(f: f64) -> String {
-    let t = if f.is_nan() { "nan" } else if f > 0.0 { "inf" } else { "-inf" };
-    format!("\"{}\"", t)
 }
 
 fn table_cell(s: &str) -> String {

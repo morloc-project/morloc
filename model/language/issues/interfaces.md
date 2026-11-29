@@ -62,6 +62,20 @@ re-checked.
   the strings `"nan"`/`"inf"`/`"-inf"` (one table,
   morloc-runtime-types/src/json_text.rs `NONFINITE`) where the advertised
   schema says `number`. Needs a ruling (IFACE-9, WIRE-9 leave it open).
+- **Readers of non-finite floats accept different spellings.** [read]
+  Every reader matches the `NONFINITE` tokens through
+  `json_text::parse_nonfinite`, but around it: the JSON value reader
+  (morloc-runtime/src/json.rs `parse_float`, `parse_f32`) also takes any
+  spelling `f64::from_str` takes (`NaN`, `Infinity`, `+inf`, any case,
+  quoted or bare); delimited cells (delimited.rs `float`) and table JSON
+  (arrow_ffi.rs `nonfinite`) take only the tokens; argv and a whole
+  file or stdin value (morloc-manifest cli_value.rs
+  `maybe_float_special_to_json`) also take one leading backslash
+  (`\-inf`), which an `@form list` cell (cli.rs `cell_json`) refuses.
+  What counts as a float there differs too: `cell_json` and header
+  detection look through nested optionals (cli.rs `is_float_schema`),
+  argv and whole values through one (`is_float_scalar`). Rule with the
+  spelling above.
 
 ## Failure (IFACE-10)
 
