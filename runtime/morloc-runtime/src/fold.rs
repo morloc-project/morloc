@@ -313,15 +313,7 @@ pub(crate) mod tests {
     // Each test forks, as fork_side's do (SIDE-9).
     fn in_child(f: fn() -> bool) {
         let _shm = crate::own_test_registry();
-        let pid = unsafe { libc::fork() };
-        assert!(pid >= 0);
-        if pid == 0 {
-            let ok = std::panic::catch_unwind(f).unwrap_or(false);
-            unsafe { libc::_exit(if ok { 0 } else { 1 }) };
-        }
-        let mut st = 0;
-        unsafe { libc::waitpid(pid, &mut st, 0) };
-        assert!(libc::WIFEXITED(st) && libc::WEXITSTATUS(st) == 0, "status {st}");
+        assert!(crate::test_support::exits_cleanly_in_a_forked_child(f));
     }
 
     #[test]

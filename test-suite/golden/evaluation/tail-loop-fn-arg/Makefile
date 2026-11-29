@@ -1,4 +1,4 @@
-GUARD = MORLOC_FORBID_SELF_CALL=1
+GUARD = MORLOC_TEST_SELF_CALL=off
 
 all:
 	rm -f *.err obs.txt

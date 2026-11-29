@@ -2019,9 +2019,9 @@ static int py_write_step(py_walk_t* w, const Schema* schema, void* dest, PyObjec
             if (wtag < 0) goto error;
             const Schema* warm = schema->parameters[wtag];
             *((uint8_t*)dest) = (uint8_t)wtag;
-            memset((char*)dest + 1, 0, 7);
+            memset((char*)dest + 1, 0, MORLOC_VARIANT_PAYLOAD_OFFSET - 1);
             if (warm->size == 0) {
-                *(relptr_t*)((char*)dest + 8) = RELNULL;
+                *(relptr_t*)((char*)dest + MORLOC_VARIANT_PAYLOAD_OFFSET) = RELNULL;
             } else {
                 if (wd->nfields[wtag] != warm->size) {
                     PyErr_Format(PyMorlocInternalError, "the constructor %s has %zu fields in its class, %zu in its schema",
@@ -2031,7 +2031,7 @@ static int py_write_step(py_walk_t* w, const Schema* schema, void* dest, PyObjec
                 size_t warm_align = warm->alignment;
                 void* arm_dest = py_take(w, warm_align, warm->width);
                 if (arm_dest == NULL) goto error;
-                if (py_rel(w, arm_dest, (relptr_t*)((char*)dest + 8)) != 0) goto error;
+                if (py_rel(w, arm_dest, (relptr_t*)((char*)dest + MORLOC_VARIANT_PAYLOAD_OFFSET)) != 0) goto error;
                 for (size_t j = 0; j < warm->size; j++) {
                     PyObject* value = py_data_field(wd, (size_t)wtag, obj, j);
                     if (value == NULL) goto error;
@@ -2595,7 +2595,7 @@ static int py_read_step(py_walk_t* w, const Schema* schema, const void* data, si
             // not release it again.
             PyObject* inst = obj;
             obj = NULL;
-            relptr_t vrelptr = *(const relptr_t*)((const char*)data + 8);
+            relptr_t vrelptr = *(const relptr_t*)((const char*)data + MORLOC_VARIANT_PAYLOAD_OFFSET);
             const void* payload = PyTRY_READ(resolve_region, vrelptr, arm->width, space);
             for (size_t j = 0; j < arm->size; j++) {
                 const void* field_ptr = (const char*)payload + arm->offsets[j];
@@ -2995,9 +2995,6 @@ typedef struct {
     PyObject* worker_exit;
 } py_fork_pool_ctx;
 
-// A worker whose Python code raised past its handler ends with this status.
-#define PY_WORKER_FATAL 70
-
 // Print the pending exception and say whether the worker must end. Never
 // lets SystemExit reach PyErr_Print, which would finalize the interpreter.
 static int py_fork_pool_failed(const char* where) {
@@ -3010,7 +3007,7 @@ static int py_fork_pool_failed(const char* where) {
         PyErr_Print();
     }
     fflush(stderr);
-    return PY_WORKER_FATAL;
+    return MORLOC_PANIC_EXIT_STATUS;
 }
 
 static int py_fork_pool_call(PyObject* f, PyObject* args, const char* where) {
@@ -3571,7 +3568,7 @@ static PyObject* pybinding__get_value(PyObject* self, PyObject* args){ MAYFAIL
         // Not a stream file -- fall through to legacy FILE+DATA handling.
     }
 
-    // SHM paths (RPTR or MESG+MSGPACK)
+    // SHM paths (RPTR, or an inline or file packet)
     bool is_rptr = (source == PACKET_SOURCE_RPTR);
 
     // PANIC-13, PANIC-14
@@ -6004,7 +6001,7 @@ static PyMethodDef Methods[] = {
     {"stream_from_client", pybinding__stream_from_client, METH_VARARGS, "Stream data from the client"},
     {"fork_pool_run", pybinding__fork_pool_run, METH_VARARGS, "Run this pool's coordinator and forked workers until the pool ends"},
     {"close_socket", pybinding__close_socket, METH_VARARGS, "Close the socket"},
-    {"shm_live_bytes", pybinding__shm_live_bytes, METH_NOARGS, "Bytes of shared memory the program holds now (-1 unless MORLOC_SHM_STATS is set)"},
+    {"shm_live_bytes", pybinding__shm_live_bytes, METH_NOARGS, "Bytes of shared memory the program holds now (-1 unless MORLOC_SHM_STATS_PATH is set)"},
     {"shm_tracker_flush", pybinding__shm_tracker_flush, METH_NOARGS, "Free tracked SHM allocations from put_value calls"},
     {"release_packet_shm", pybinding__release_packet_shm, METH_VARARGS, "Release the SHM ref owned by a put_value-produced packet"},
     {"debug_record_frame", pybinding__debug_record_frame, METH_VARARGS, "Append a manifold's args to the debug-trace stack"},
@@ -6078,7 +6075,7 @@ static PyMethodDef Methods[] = {
 static struct PyModuleDef pymorloc = {
     PyModuleDef_HEAD_INIT,
     "pymorloc",
-    "Python interface to Morloc binary and MessagePack data",
+    "Python interface to Morloc binary data",
     -1,
     Methods
 };

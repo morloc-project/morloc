@@ -10,8 +10,8 @@
 use crate::alloc_bench::mlcbench;
 use crate::compression::CompressionLevel;
 use crate::schema::parse_schema;
-use crate::stream::{shared_close_handle, shared_flush_buffer, shared_open_ostream_with_schema, shared_write_subpacket};
-use std::path::PathBuf;
+use crate::stream::{close_handle, shared_flush_buffer, open_ostream_with_schema, write_subpacket};
+
 use std::time::Instant;
 
 const REPS: usize = 5;
@@ -20,8 +20,7 @@ const REPS: usize = 5;
 /// measured, one per repetition.
 fn in_child(work: fn(&std::path::Path) -> Vec<f64>) -> Vec<f64> {
     let _shm = crate::own_test_registry();
-    let dir: PathBuf = std::env::temp_dir().join(format!("stream-bench-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_support::TempDir::new("stream_bench");
     let mut fds = [0 as libc::c_int; 2];
     assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
     let pid = unsafe { libc::fork() };
@@ -40,7 +39,6 @@ fn in_child(work: fn(&std::path::Path) -> Vec<f64>) -> Vec<f64> {
         libc::close(fds[0]);
         libc::waitpid(pid, &mut status, 0);
     }
-    let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(got as usize, out.len(), "bench child failed, status {status}");
     out.chunks(8).map(|c| f64::from_le_bytes(c.try_into().unwrap())).collect()
 }
@@ -58,15 +56,15 @@ fn stream_bench_flush() {
         (0..REPS)
             .map(|r| {
                 let p = dir.join(format!("flush{r}.idx"));
-                let h = shared_open_ostream_with_schema(p.to_str().unwrap(), "ai4").unwrap();
+                let h = open_ostream_with_schema(p.to_str().unwrap(), "ai4").unwrap();
                 let n = 3000;
                 let t = Instant::now();
                 for _ in 0..n {
-                    shared_write_subpacket(h, lvl, v).unwrap();
+                    write_subpacket(h, lvl, v).unwrap();
                     shared_flush_buffer(h).unwrap();
                 }
                 let per = t.elapsed().as_secs_f64() / n as f64;
-                shared_close_handle(h).unwrap();
+                close_handle(h).unwrap();
                 per
             })
             .collect()
@@ -86,9 +84,9 @@ fn stream_bench_small() {
                 let t = Instant::now();
                 for i in 0..n {
                     let p = dir.join(format!("s{r}-{i}.idx"));
-                    let h = shared_open_ostream_with_schema(p.to_str().unwrap(), "ai4").unwrap();
-                    shared_write_subpacket(h, lvl, v).unwrap();
-                    shared_close_handle(h).unwrap();
+                    let h = open_ostream_with_schema(p.to_str().unwrap(), "ai4").unwrap();
+                    write_subpacket(h, lvl, v).unwrap();
+                    close_handle(h).unwrap();
                 }
                 t.elapsed().as_secs_f64() / n as f64
             })
@@ -107,11 +105,11 @@ fn bulk(dir: &std::path::Path, level: u8) -> Vec<f64> {
         .map(|r| {
             let p = dir.join(format!("bulk{r}.idx"));
             let t = Instant::now();
-            let h = shared_open_ostream_with_schema(p.to_str().unwrap(), "ai4").unwrap();
+            let h = open_ostream_with_schema(p.to_str().unwrap(), "ai4").unwrap();
             for _ in 0..writes {
-                shared_write_subpacket(h, lvl, v).unwrap();
+                write_subpacket(h, lvl, v).unwrap();
             }
-            shared_close_handle(h).unwrap();
+            close_handle(h).unwrap();
             let per = t.elapsed().as_secs_f64() / 256.0;
             let _ = std::fs::remove_file(&p);
             per
@@ -146,11 +144,11 @@ fn stream_bench_channel() {
                 let producer = std::thread::spawn(move || {
                     let v = ints("[1]");
                     for _ in 0..N {
-                        shared_write_subpacket(h, CompressionLevel::NONE, v).unwrap();
+                        write_subpacket(h, CompressionLevel::NONE, v).unwrap();
                         shared_flush_buffer(h).unwrap();
                     }
                     crate::shm::shfree(v).unwrap();
-                    shared_close_handle(h).unwrap();
+                    close_handle(h).unwrap();
                 });
                 let mut n = 0;
                 while let Some(p) = shared_next_frame(h).unwrap() {
@@ -184,11 +182,11 @@ fn stream_bench_channel_paced() {
                     let v = ints("[1]");
                     for _ in 0..N {
                         std::thread::sleep(PACE);
-                        shared_write_subpacket(h, CompressionLevel::NONE, v).unwrap();
+                        write_subpacket(h, CompressionLevel::NONE, v).unwrap();
                         shared_flush_buffer(h).unwrap();
                     }
                     crate::shm::shfree(v).unwrap();
-                    shared_close_handle(h).unwrap();
+                    close_handle(h).unwrap();
                 });
                 let mut n = 0;
                 while let Some(p) = shared_next_frame(h).unwrap() {
@@ -209,20 +207,19 @@ fn stream_bench_channel_paced() {
 /// and by four threads sharing the handle.
 fn ifile_reads(threads: usize) -> Vec<f64> {
     let _shm = crate::own_test_registry();
-    let dir: PathBuf = std::env::temp_dir().join(format!("stream-bench-ifile-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_support::TempDir::new("stream_bench_ifile");
     let path = dir.join("reads.idx");
     let p = path.to_str().unwrap().to_string();
-    let h = shared_open_ostream_with_schema(&p, "ai4").unwrap();
+    let h = open_ostream_with_schema(&p, "ai4").unwrap();
     let batch = format!("[{}]", (0..65536).map(|i| i.to_string()).collect::<Vec<_>>().join(","));
     let v = ints(&batch);
     for _ in 0..32 {
-        shared_write_subpacket(h, CompressionLevel::from_u8(3).unwrap(), v).unwrap();
+        write_subpacket(h, CompressionLevel::from_u8(3).unwrap(), v).unwrap();
         shared_flush_buffer(h).unwrap();
     }
     crate::shm::shfree(v).unwrap();
-    shared_close_handle(h).unwrap();
-    let f = crate::stream::shared_open_ifile(&p).unwrap();
+    close_handle(h).unwrap();
+    let f = crate::stream::open_ifile(&p).unwrap();
     const READS: usize = 4000;
     let out = (0..REPS)
         .map(|_| {
@@ -230,14 +227,11 @@ fn ifile_reads(threads: usize) -> Vec<f64> {
             let workers: Vec<_> = (0..threads)
                 .map(|k| {
                     std::thread::spawn(move || {
-                        let mut x: u64 = 0x9E37_79B9_7F4A_7C15 ^ (k as u64 + 1);
+                        let mut rng = crate::test_support::Rng(0x9E37_79B9_7F4A_7C15 ^ (k as u64 + 1));
                         for _ in 0..READS {
-                            x ^= x << 13;
-                            x ^= x >> 7;
-                            x ^= x << 17;
-                            let i = (x % (32 * 65536)) as i64;
+                            let i = rng.below(32 * 65536) as i64;
                             let arg = [crate::intrinsics::IFileWalkArg::opt(Some(i))];
-                            let r = crate::stream::shared_ifile_walk(f, ".[]", &arg).unwrap();
+                            let r = crate::stream::ifile_walk(f, ".[]", &arg).unwrap();
                             crate::shm::shfree(r).unwrap();
                         }
                     })
@@ -249,8 +243,7 @@ fn ifile_reads(threads: usize) -> Vec<f64> {
             t.elapsed().as_secs_f64() / (READS * threads) as f64
         })
         .collect();
-    let _ = shared_close_handle(f);
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = close_handle(f);
     out
 }
 
@@ -272,8 +265,7 @@ fn proc_status(field: &str) -> u64 {
 #[ignore]
 fn stream_bench_many_open() {
     let _shm = crate::own_test_registry();
-    let dir: PathBuf = std::env::temp_dir().join(format!("stream-bench-many-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_support::TempDir::new("stream_bench_many");
     let lvl = CompressionLevel::from_u8(0).unwrap();
     let v = ints("[1]");
     for n in [100usize, 500, 1000] {
@@ -282,8 +274,8 @@ fn stream_bench_many_open() {
         let hs: Vec<i64> = (0..n)
             .map(|i| {
                 let p = dir.join(format!("m{n}-{i}.idx"));
-                let h = shared_open_ostream_with_schema(p.to_str().unwrap(), "ai4").unwrap();
-                shared_write_subpacket(h, lvl, v).unwrap();
+                let h = open_ostream_with_schema(p.to_str().unwrap(), "ai4").unwrap();
+                write_subpacket(h, lvl, v).unwrap();
                 h
             })
             .collect();
@@ -291,7 +283,7 @@ fn stream_bench_many_open() {
         let (rss1, threads1) = (proc_status("VmRSS:"), proc_status("Threads:"));
         let t = Instant::now();
         for h in hs {
-            shared_close_handle(h).unwrap();
+            close_handle(h).unwrap();
         }
         let closed = t.elapsed().as_secs_f64();
         println!(
@@ -300,7 +292,6 @@ fn stream_bench_many_open() {
             rss1.saturating_sub(rss0), rss1.saturating_sub(rss0) as f64 / n as f64
         );
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Writing string elements: the whole append, and the flatten into scratch
@@ -309,11 +300,10 @@ fn stream_bench_many_open() {
 #[ignore]
 fn stream_bench_string_elements() {
     let _shm = crate::own_test_registry();
-    let dir: PathBuf = std::env::temp_dir().join(format!("stream-bench-str-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_support::TempDir::new("stream_bench_str");
     let lvl = CompressionLevel::from_u8(0).unwrap();
     let n = 200_000usize;
-    let deep = std::env::var_os("BENCH_DEEP").is_some();
+    let deep = morloc_runtime_types::env::TEST_BENCH_DEEP.get().unwrap();
     let (list_s, elem_s) = if deep { ("aas", "as") } else { ("as", "s") };
     let json = if deep {
         format!("[{}]", (0..n).map(|i| format!("[\"a{i}\", \"b\"]")).collect::<Vec<_>>().join(","))
@@ -324,12 +314,12 @@ fn stream_bench_string_elements() {
     let v = crate::json::read_json_with_schema(&json, &list).unwrap();
     for rep in 0..3 {
         let p = dir.join(format!("s{rep}.idx"));
-        let h = shared_open_ostream_with_schema(p.to_str().unwrap(), list_s).unwrap();
+        let h = open_ostream_with_schema(p.to_str().unwrap(), list_s).unwrap();
         let t = Instant::now();
-        shared_write_subpacket(h, lvl, v).unwrap();
+        write_subpacket(h, lvl, v).unwrap();
         shared_flush_buffer(h).unwrap();
         let write = t.elapsed().as_secs_f64();
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
         let elem = parse_schema(elem_s).unwrap();
         let res = crate::recur::Resolver::new(&elem);
         let arr = unsafe { &*(v as *const crate::shm_types::Array) };
@@ -338,11 +328,10 @@ fn stream_bench_string_elements() {
         let t = Instant::now();
         for i in 0..n {
             let e = unsafe { base.add(i * elem.width) };
-            crate::voidstar::flatten_into_portable_with(&mut scratch, e, &elem, &res).unwrap();
+            crate::voidstar::flatten_into_mode(&mut scratch, e, &elem, true, &res).unwrap();
         }
         let flatten = t.elapsed().as_secs_f64();
         println!("BENCH strings: write {:.1} ns/elem, flatten alone {:.1} ns/elem", write / n as f64 * 1e9, flatten / n as f64 * 1e9);
     }
     crate::shm::shfree(v).unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
 }

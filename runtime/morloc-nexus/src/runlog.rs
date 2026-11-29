@@ -15,16 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
-mod ffi {
-    use std::ffi::c_char;
-    extern "C" {
-        pub fn morloc_run_emit_line(text: *const c_char);
-        pub fn morloc_run_record_command(name: *const c_char);
-        pub fn morloc_run_record_error(msg: *const c_char);
-        pub fn morloc_run_id(buf: *mut c_char, len: usize) -> usize;
-        pub fn morloc_hostname(buf: *mut c_char, len: usize) -> usize;
-    }
-}
+use crate::sys as ffi;
 
 struct State {
     run_log: Option<RunLog>,
@@ -138,7 +129,7 @@ fn command_or_empty(st: &State) -> String {
 }
 
 /// Pick a template, render it under `ctx`, and emit. Idempotent via
-/// `emitted` — a second call with the same flag is a no-op. Returns
+/// `emitted` -- a second call with the same flag is a no-op. Returns
 /// without emitting when the template slot is `None`.
 fn emit_once<F>(emitted: &AtomicBool, tmpl: Option<&str>, render_with: F)
 where
@@ -241,10 +232,7 @@ pub fn emit_benchmark_summary() {
         Some(t) => t,
         None => return,
     };
-    let path = match std::env::var_os("MORLOC_BENCH_RECORDS") {
-        Some(p) if !p.is_empty() => std::path::PathBuf::from(p),
-        _ => return,
-    };
+    let Some(path) = morloc_runtime_types::env::BENCH_RECORDS.get() else { return };
     let text = match std::fs::read_to_string(&path) {
         Ok(t) => t,
         // No file means no benchmarked call ran; nothing to report.

@@ -4,10 +4,7 @@ A C++ pool runs the spans of its parallel list calls (stdlib parallel-cpp's
 `run_spans`) on the calling thread and on a process-wide set of helper
 threads that libmorloc owns. The helpers outlive the calls; everything a
 call leaves on a helper is handed back or cleared when the helper leaves
-the call. `MORLOC_PAR_POOL=0` turns the helpers off: each call then starts
-and joins threads of its own, as before the helpers existed. The switch
-is kept for one release; it, its environment read and the spawn path go in
-the next.
+the call.
 Model: `tla/WorkerPool.tla`.
 
 ### WPOOL-1 A parallel call's spans run on its caller and the runtime's helpers

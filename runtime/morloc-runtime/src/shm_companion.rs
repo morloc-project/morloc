@@ -25,18 +25,10 @@
 
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 
 use crate::error::MorlocError;
 use crate::shm;
-
-/// Whether the companion should be `shm_unlink`ed on abnormal exit
-/// (SIGTERM / SIGINT / panic).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SweepPolicy {
-    SweepOnCrash,
-}
 
 /// A shared memory segment held outside the general allocator's
 /// `-<idx>` namespace. RAII: `Drop` runs `teardown`.
@@ -48,7 +40,6 @@ pub struct CompanionSegment {
     pub base:  *mut u8,
     pub size:  usize,
     name:      CString,
-    policy:    SweepPolicy,
     swept:     bool,
 }
 
@@ -73,9 +64,8 @@ impl CompanionSegment {
     pub fn open(
         suffix: &str,
         size:   usize,
-        policy: SweepPolicy,
     ) -> Result<Self, MorlocError> {
-        Self::open_min(suffix, size, size, policy)
+        Self::open_min(suffix, size, size)
     }
 
     /// As `open`, but an existing segment is mapped whole once it holds at
@@ -85,7 +75,6 @@ impl CompanionSegment {
         suffix:     &str,
         size:       usize,
         attach_min: usize,
-        policy:     SweepPolicy,
     ) -> Result<Self, MorlocError> {
         let basename = shm::get_common_basename();
         if basename.is_empty() {
@@ -94,7 +83,7 @@ impl CompanionSegment {
                 suffix,
             )));
         }
-        let name_str = format!("{}.{}", basename, suffix);
+        let name_str = morloc_runtime_types::shm_names::companion_name(&basename, suffix);
         let (base, actual_size) = match shm::create_segment(&name_str, size)? {
             Some(seg) => (seg.ptr, seg.len),
             None => attach(&name_str, attach_min)?,
@@ -110,7 +99,6 @@ impl CompanionSegment {
             base,
             size: actual_size,
             name,
-            policy,
             swept: false,
         })
     }
@@ -139,10 +127,8 @@ impl CompanionSegment {
         COMPANION_TOTAL_BYTES.fetch_sub(self.size, Ordering::Relaxed);
     }
 
-    /// Add this segment to the names a crashing nexus removes, if its policy
-    /// asks for that. Called once the segment is installed for keeps.
     pub fn register_for_sweep(&mut self) -> Result<(), MorlocError> {
-        if self.policy == SweepPolicy::SweepOnCrash && !self.swept {
+        if !self.swept {
             register_companion(&self.name)?;
             self.swept = true;
         }
@@ -230,15 +216,11 @@ impl Drop for CompanionSegment {
 pub fn remove_names(name: &CStr) {
     shm::unlink_segment(name);
     if let Some(dir) = shm::get_fallback_dir() {
-        let mut path = PathBuf::from(dir);
-        path.push(name.to_string_lossy().trim_start_matches('/'));
-        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(morloc_runtime_types::shm_names::fallback_file(&dir, &name.to_string_lossy()));
     }
 }
 
-// ── Crash-sweep name registry ────────────────────────────────────────────────
-
-pub const MAX_COMPANIONS: usize = 16;
+use morloc_runtime_types::shm_names::MAX_COMPANIONS;
 
 /// Array of leaked `CString` pointers naming every companion opened
 /// with `SweepOnCrash`. The nexus's SIGTERM handler reads this array
@@ -300,8 +282,6 @@ fn deregister_companion(name: &CStr) {
         }
     }
 }
-
-// ── Size accounting ──────────────────────────────────────────────────────────
 
 static COMPANION_TOTAL_BYTES: AtomicUsize = AtomicUsize::new(0);
 

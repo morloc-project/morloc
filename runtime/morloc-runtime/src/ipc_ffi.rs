@@ -5,8 +5,7 @@ use std::ffi::{c_char, c_void, CStr};
 use std::ptr;
 
 use crate::error::{clear_errmsg, set_errmsg, MorlocError};
-
-// ── C types from call.h ──────────────────────────────────────────────────────
+use morloc_runtime_types::packet::PKT_HEADER_SIZE;
 
 // Mirrors C `language_daemon_t` in morloc.h; layout must stay in sync.
 #[repr(C)]
@@ -208,9 +207,9 @@ enum PingPeek {
 // Peeks the fixed 32-byte header with MSG_PEEK (which does NOT consume), so a
 // non-ping request is left fully intact for the worker to read.
 unsafe fn try_answer_ping(fd: i32) -> PingPeek {
-    let mut hdr = [0u8; 32];
-    let peeked = libc::recv(fd, hdr.as_mut_ptr() as *mut c_void, 32, libc::MSG_PEEK);
-    if peeked != 32 {
+    let mut hdr = [0u8; PKT_HEADER_SIZE];
+    let peeked = libc::recv(fd, hdr.as_mut_ptr() as *mut c_void, PKT_HEADER_SIZE, libc::MSG_PEEK);
+    if peeked != PKT_HEADER_SIZE as isize {
         return PingPeek::Unknown; // partial/absent header: let a worker handle it
     }
     let mut e: *mut c_char = ptr::null_mut();
@@ -233,7 +232,7 @@ unsafe fn try_answer_ping(fd: i32) -> PingPeek {
         libc::free(e as *mut c_void);
         e = ptr::null_mut();
     }
-    if size != 32 {
+    if size != PKT_HEADER_SIZE {
         return PingPeek::NotPing;
     }
     // Drain the ping (exactly the 32-byte header) now that it is classified,
@@ -242,11 +241,11 @@ unsafe fn try_answer_ping(fd: i32) -> PingPeek {
     // 32-byte pong on a fresh socket effectively never blocks, but if the send
     // buffer were somehow full we drop it rather than let a not-reading peer
     // head-of-line-block the single accept loop (the nexus retries the probe).
-    let mut sink = [0u8; 32];
-    let _ = libc::recv(fd, sink.as_mut_ptr() as *mut c_void, 32, 0);
+    let mut sink = [0u8; PKT_HEADER_SIZE];
+    let _ = libc::recv(fd, sink.as_mut_ptr() as *mut c_void, PKT_HEADER_SIZE, 0);
     let pong = crate::packet_ffi::return_ping(hdr.as_ptr(), &mut e);
     if !pong.is_null() {
-        let _ = libc::send(fd, pong as *const c_void, 32, crate::utility::SEND_NOSIGNAL);
+        let _ = libc::send(fd, pong as *const c_void, PKT_HEADER_SIZE, crate::utility::SEND_NOSIGNAL);
         libc::free(pong as *mut c_void);
     }
     if !e.is_null() {
@@ -259,18 +258,8 @@ unsafe fn try_answer_ping(fd: i32) -> PingPeek {
     PingPeek::Answered
 }
 
-// ── close_socket / close_daemon ──────────────────────────────────────────────
-
-// Diagnostic: when MORLOC_TRACE_CLOSE=1, log every socket close with the pid and
-// a backtrace. This localizes the "callee closed cleanly with no trace" macOS
-// flake -- the failing job's callee close shows the exact stack that closed it.
-// The env var is read once and cached, so a normal (untraced) close is one
-// atomic load. Off by default; enabled only by the close-trace diagnostic test.
 fn trace_close_enabled() -> bool {
-    static T: morloc_runtime_types::publish_once::PublishOnce<bool> = morloc_runtime_types::publish_once::PublishOnce::new();
-    *T.get_or_init(|| {
-        std::env::var("MORLOC_TRACE_CLOSE").map(|v| v == "1").unwrap_or(false)
-    })
+    crate::log::trace("ipc")
 }
 
 pub(crate) unsafe fn close_socket(socket_id: i32) {
@@ -323,8 +312,6 @@ pub(crate) unsafe fn close_daemon(daemon_ptr: *mut *mut LanguageDaemon) {
     libc::free(daemon as *mut c_void);
     *daemon_ptr = ptr::null_mut();
 }
-
-// ── Socket helpers ───────────────────────────────────────────────────────────
 
 /// The (device, inode) of the file at `path`, not following a symlink.
 fn socket_file_id(path: *const c_char) -> Option<(u64, u64)> {
@@ -404,8 +391,6 @@ unsafe fn new_server(socket_path: *const c_char, errmsg: *mut *mut c_char) -> i3
 
     server_fd
 }
-
-// ── start_daemon ─────────────────────────────────────────────────────────────
 
 /// Whether the last call failed for want of a descriptor or kernel memory.
 pub(crate) fn out_of_descriptors() -> bool {
@@ -1048,18 +1033,14 @@ pub(crate) fn exit_forked() -> ! {
     }
 }
 
-// ── Self-call guard ──────────────────────────────────────────────────────────
-
 /// The socket this process serves, when it is a pool. Set before any worker
 /// is forked, so forked workers inherit it.
 pub(crate) static SELF_SOCKET: crate::fork_policy::Held<Option<std::path::PathBuf>> = crate::fork_policy::Held::new(13, None);
 
-/// `MORLOC_FORBID_SELF_CALL`: a test guard. A pool sending a call to its own
-/// socket is a call between co-located code taking the serial path; with the
-/// guard set that call fails instead.
 fn forbid_self_call() -> bool {
+    use morloc_runtime_types::env;
     static FORBID: morloc_runtime_types::publish_once::PublishOnce<bool> = morloc_runtime_types::publish_once::PublishOnce::new();
-    *FORBID.get_or_init(|| std::env::var_os("MORLOC_FORBID_SELF_CALL").is_some())
+    *FORBID.get_or_init(|| !env::TEST_SELF_CALL.get().unwrap_or_else(|e| env::exit_on(e)))
 }
 
 /// Record the socket this pool serves. Called from pool startup.
@@ -1113,24 +1094,18 @@ mod self_call_tests {
 }
 
 unsafe fn self_call_error(socket_path: *const c_char, packet: *const u8) -> MorlocError {
-    let mut err: *mut c_char = ptr::null_mut();
-    let header = crate::packet_ffi::read_morloc_packet_header(packet, &mut err);
-    let mid = if !header.is_null() && (*header).command_type() == crate::packet::PACKET_TYPE_CALL {
-        format!("{}", { (*header).command.call.midx })
-    } else {
-        "?".into()
+    let mid = match crate::packet_ffi::read_morloc_packet_header(packet) {
+        Ok(header) if (*header).command_type() == crate::packet::PACKET_TYPE_CALL => {
+            format!("{}", { (*header).command.call.midx })
+        }
+        _ => "?".into(),
     };
-    if !err.is_null() {
-        libc::free(err as *mut c_void);
-    }
     MorlocError::Ipc(format!(
-        "MORLOC_FORBID_SELF_CALL: pool called its own socket '{}' (mid {})",
+        "MORLOC_TEST_SELF_CALL=off: pool called its own socket '{}' (mid {})",
         CStr::from_ptr(socket_path).to_string_lossy(),
         mid
     ))
 }
-
-// ── send_and_receive_over_socket ─────────────────────────────────────────────
 
 // NET-7: every caller connection's descriptor, so the fork handler can
 // close a child's copies of them without a lock.
@@ -1317,7 +1292,8 @@ unsafe fn connect_to(socket_path: *const c_char) -> Result<(i32, bool), ConnectF
 }
 
 /// Send `packet` on `fd`, asking the callee to keep the connection when
-/// `keep`. The header goes from a copy, since the packet is the caller's.
+/// `keep`.
+// NET-7: the header goes from a copy, since the packet may be the language's own value.
 unsafe fn send_request(fd: i32, packet: *const u8, size: usize, keep: bool) -> Result<(), SendFail> {
     use morloc_runtime_types::packet::{MODE_KEEP, PKT_HEADER_SIZE, PKT_MODE_OFF};
     if !keep || size < PKT_HEADER_SIZE {
@@ -1489,7 +1465,7 @@ pub(crate) unsafe fn send_and_receive_over_socket(
 unsafe fn peer_died(socket_path: *const c_char, why: &str) -> *mut u8 {
     let path = CStr::from_ptr(socket_path).to_string_lossy();
     let name = path.rsplit('/').next().unwrap_or(&path);
-    let pool = name.strip_prefix("pipe-").unwrap_or(name);
+    let pool = name.strip_prefix(morloc_runtime_types::POOL_SOCKET_PREFIX).unwrap_or(name);
     let message = format!("the {pool} pool ended during the call ({why})");
     let packet = crate::packet_ffi::make_peer_died_packet(&message);
     if packet.is_null() {
@@ -1643,8 +1619,6 @@ pub(crate) unsafe fn mlc_spawn_watched(
     true
 }
 
-// ── send_packet_to_foreign_server ────────────────────────────────────────────
-
 pub(crate) unsafe fn send_packet_to_foreign_server(
     client_fd: i32,
     packet: *mut u8,
@@ -1713,7 +1687,7 @@ unsafe fn send_reply_packet(
         return 0;
     }
 
-    if !send_with_keep_bit(client_fd, packet, size, keep) {
+    if send_request(client_fd, packet, size, keep).is_err() {
         // Nobody received the packet, so nobody will release the reference
         // taken for its recipient.
         crate::packet_ffi::revoke_packet_reference(packet);
@@ -1725,25 +1699,6 @@ unsafe fn send_reply_packet(
 
     size
 }
-
-// NET-7: the header goes from a copy, since the packet may be the language's own value.
-unsafe fn send_with_keep_bit(fd: i32, packet: *const u8, size: usize, keep: bool) -> bool {
-    use morloc_runtime_types::packet::{MODE_KEEP, PKT_HEADER_SIZE, PKT_MODE_OFF};
-    if !keep || size < PKT_HEADER_SIZE {
-        return send_all(fd, packet, size);
-    }
-    let mut header = [0u8; PKT_HEADER_SIZE];
-    ptr::copy_nonoverlapping(packet, header.as_mut_ptr(), PKT_HEADER_SIZE);
-    let mode = u16::from_le_bytes([header[PKT_MODE_OFF], header[PKT_MODE_OFF + 1]]) | MODE_KEEP;
-    header[PKT_MODE_OFF..PKT_MODE_OFF + 2].copy_from_slice(&mode.to_le_bytes());
-    let mut parts = [
-        libc::iovec { iov_base: header.as_mut_ptr() as *mut c_void, iov_len: PKT_HEADER_SIZE },
-        libc::iovec { iov_base: packet.add(PKT_HEADER_SIZE) as *mut c_void, iov_len: size - PKT_HEADER_SIZE },
-    ];
-    send_parts(fd, &mut parts).is_ok()
-}
-
-// ── Accept ──────────────────────────────────────────────────────────────────
 
 /// What a wait on a listening socket, and on descriptors watched beside
 /// it, saw.
@@ -1914,16 +1869,16 @@ mod tests {
             );
             let (peer, server) = (fds[0], fds[1]);
             let ping = morloc_runtime_types::packet::PacketHeader::ping().to_bytes();
-            assert_eq!(send_all(peer, ping.as_ptr(), 32), true);
+            assert_eq!(send_all(peer, ping.as_ptr(), PKT_HEADER_SIZE), true);
 
             assert!(
                 matches!(try_answer_ping(server), PingPeek::Answered),
                 "ping was not answered by the accept loop"
             );
 
-            let mut pong = [0u8; 32];
-            let n = libc::recv(peer, pong.as_mut_ptr() as *mut c_void, 32, 0);
-            assert_eq!(n, 32, "no pong echoed back");
+            let mut pong = [0u8; PKT_HEADER_SIZE];
+            let n = libc::recv(peer, pong.as_mut_ptr() as *mut c_void, PKT_HEADER_SIZE, 0);
+            assert_eq!(n, PKT_HEADER_SIZE as isize, "no pong echoed back");
             let mut e: *mut c_char = ptr::null_mut();
             assert!(crate::packet_ffi::packet_is_ping(pong.as_ptr(), &mut e));
             if !e.is_null() { libc::free(e as *mut c_void); }
@@ -1937,17 +1892,17 @@ mod tests {
             );
             let (peer2, server2) = (fds2[0], fds2[1]);
             // 32 bytes that are not a valid morloc ping header.
-            let junk = [0x7fu8; 32];
-            assert_eq!(send_all(peer2, junk.as_ptr(), 32), true);
+            let junk = [0x7fu8; PKT_HEADER_SIZE];
+            assert_eq!(send_all(peer2, junk.as_ptr(), PKT_HEADER_SIZE), true);
 
             assert!(
                 matches!(try_answer_ping(server2), PingPeek::NotPing),
                 "non-ping request was wrongly treated as a ping"
             );
             // The bytes must still be readable (MSG_PEEK did not consume them).
-            let mut got = [0u8; 32];
-            let n2 = libc::recv(server2, got.as_mut_ptr() as *mut c_void, 32, 0);
-            assert_eq!(n2, 32, "non-ping payload was consumed by try_answer_ping");
+            let mut got = [0u8; PKT_HEADER_SIZE];
+            let n2 = libc::recv(server2, got.as_mut_ptr() as *mut c_void, PKT_HEADER_SIZE, 0);
+            assert_eq!(n2, PKT_HEADER_SIZE as isize, "non-ping payload was consumed by try_answer_ping");
             assert_eq!(got, junk, "non-ping payload was altered");
             libc::close(peer2);
             libc::close(server2);
@@ -1980,9 +1935,9 @@ mod tests {
             if !e.is_null() { libc::free(e as *mut c_void); e = ptr::null_mut(); }
             let sz = crate::packet_ffi::morloc_packet_size(hdr.as_ptr(), &mut e);
             if !e.is_null() { libc::free(e as *mut c_void); }
-            assert_eq!(send_all(peer, hdr.as_ptr(), 32), true);
+            assert_eq!(send_all(peer, hdr.as_ptr(), PKT_HEADER_SIZE), true);
             let outcome = try_answer_ping(server);
-            if looks_ping && sz != 32 {
+            if looks_ping && sz != PKT_HEADER_SIZE {
                 assert!(
                     matches!(outcome, PingPeek::NotPing),
                     "oversized ping header must be handed to a worker, not answered"
@@ -2002,7 +1957,7 @@ mod dispatch_fork_tests {
     // the nexus's lifeline, without a thread of its own blocked on it.
     #[test]
     fn an_accept_wait_reports_a_watched_descriptor_that_ended() {
-        let (server, _path, dir) = listening_socket();
+        let (server, _path, _dir) = listening_socket();
         // A shutdown reaches the other end even when concurrent tests' forked
         // children hold copies of this descriptor; a close would not.
         let mut p = [0 as libc::c_int; 2];
@@ -2021,16 +1976,13 @@ mod dispatch_fork_tests {
             libc::close(p[1]);
             libc::close(server);
         }
-        let _ = std::fs::remove_dir_all(&dir);
         assert!(matches!(quiet, Accepted::Nothing), "a live descriptor was reported");
         assert!(matches!(ended, Accepted::Watched(0)), "the ended descriptor was not reported");
     }
 
-    fn listening_socket() -> (i32, std::ffi::CString, std::path::PathBuf) {
-        let dir = std::env::temp_dir().join(format!("mlc-peer-{}-{:?}", std::process::id(), std::thread::current().id()));
-        let _ = std::fs::create_dir_all(&dir);
+    fn listening_socket() -> (i32, std::ffi::CString, crate::test_support::TempDir) {
+        let dir = crate::test_support::TempDir::new("mlc_peer");
         let path = dir.join("s");
-        let _ = std::fs::remove_file(&path);
         let c = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
         let fd = unsafe { morloc_runtime_types::fd::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
         let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
@@ -2072,7 +2024,7 @@ mod dispatch_fork_tests {
 
     #[test]
     fn a_reply_to_a_stopped_reader_waits_until_it_resumes() {
-        let (listener, path, dir) = listening_socket();
+        let (listener, path, _dir) = listening_socket();
         let client = unsafe { morloc_runtime_types::fd::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
         let want = big_buffer().len();
         let child = unsafe {
@@ -2108,7 +2060,6 @@ mod dispatch_fork_tests {
         resumer.join().unwrap();
         assert_eq!(unsafe { libc::waitpid(child, &mut status, 0) }, child);
         unsafe { libc::close(listener) };
-        let _ = std::fs::remove_dir_all(dir);
         assert!(sent, "a stopped reader is alive, so the send waits for it");
         assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0, "the reader got every byte: {status}");
     }
@@ -2139,7 +2090,7 @@ mod dispatch_fork_tests {
 
     #[test]
     fn a_reply_to_a_reader_that_died_ends_though_its_fd_lives_on() {
-        let (listener, path, dir) = listening_socket();
+        let (listener, path, _dir) = listening_socket();
         let client = unsafe { morloc_runtime_types::fd::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
         let hold = hold_pipe();
         let child = unsafe { connecting_child(&path, client, move |_| leave_a_holder(&hold)) };
@@ -2162,14 +2113,13 @@ mod dispatch_fork_tests {
             libc::close(conn);
             libc::close(listener);
         }
-        let _ = std::fs::remove_dir_all(dir);
         assert!(!sent, "the reader is gone");
         assert!(took < std::time::Duration::from_secs(5), "noticed within the liveness check: {took:?}");
     }
 
     #[test]
     fn a_request_whose_header_arrives_in_pieces_is_read_whole() {
-        let (listener, path, dir) = listening_socket();
+        let (listener, path, _dir) = listening_socket();
         let client = unsafe { morloc_runtime_types::fd::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
         let mut packet = crate::packet::PacketHeader::ping().to_bytes().to_vec();
         let payload = b"0123456789abcdef";
@@ -2196,7 +2146,6 @@ mod dispatch_fork_tests {
             libc::close(conn);
             libc::close(listener);
         }
-        let _ = std::fs::remove_dir_all(dir);
         assert!(err.is_null(), "{}", unsafe { CStr::from_ptr(err) }.to_string_lossy());
         let size = unsafe { crate::packet_ffi::morloc_packet_size(got, &mut err) };
         let bytes = unsafe { std::slice::from_raw_parts(got, size) }.to_vec();
@@ -2206,9 +2155,7 @@ mod dispatch_fork_tests {
 
     #[test]
     fn a_caller_whose_callee_died_stops_waiting_though_the_fd_lives_on() {
-        let dir = std::env::temp_dir().join(format!("mlc-reply-gone-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_support::TempDir::new("mlc_reply_gone");
         let path = dir.join("pipe");
         let cpath = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
         // The callee makes its own listener: a caller names its callee by the
@@ -2262,7 +2209,6 @@ mod dispatch_fork_tests {
         let took = started.elapsed();
         reaper.join().unwrap();
         unsafe { libc::close(hold[1]) };
-        let _ = std::fs::remove_dir_all(&dir);
         assert!(!reply.is_null() && unsafe { (*(reply as *const crate::packet::PacketHeader)).is_peer_died() }, "the death was not reported");
         unsafe { libc::free(reply as *mut c_void) };
         assert!(took < std::time::Duration::from_secs(5), "the dead callee was noticed: {took:?}");
@@ -2270,7 +2216,7 @@ mod dispatch_fork_tests {
 
     #[test]
     fn a_stopped_sender_keeps_its_request() {
-        let (listener, path, dir) = listening_socket();
+        let (listener, path, _dir) = listening_socket();
         let ping = crate::packet::PacketHeader::ping().to_bytes();
         let client = unsafe { morloc_runtime_types::fd::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
         let child = unsafe {
@@ -2298,12 +2244,11 @@ mod dispatch_fork_tests {
             libc::close(conn);
             libc::close(listener);
         }
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn a_sender_counts_as_alive_until_it_exits_in_either_identity() {
-        let (listener, path, dir) = listening_socket();
+        let (listener, path, _dir) = listening_socket();
         let client = unsafe { morloc_runtime_types::fd::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
         let child = unsafe {
             connecting_child(&path, client, |_| {
@@ -2338,12 +2283,11 @@ mod dispatch_fork_tests {
             libc::close(conn);
             libc::close(listener);
         }
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn a_request_whose_sender_is_gone_ends_though_its_fd_lives_on() {
-        let (listener, path, dir) = listening_socket();
+        let (listener, path, _dir) = listening_socket();
         let client = unsafe { morloc_runtime_types::fd::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
         let child = unsafe { connecting_child(&path, client, |_| {}) };
         let mut status = 0;
@@ -2368,7 +2312,6 @@ mod dispatch_fork_tests {
             libc::close(conn);
             libc::close(listener);
         }
-        let _ = std::fs::remove_dir_all(dir);
         assert!(request.is_null());
         assert!(!err.is_null());
         unsafe { libc::free(err as *mut c_void) };
@@ -2982,9 +2925,7 @@ mod endpoint_tests {
 
     #[test]
     fn a_pool_removes_only_the_socket_file_it_bound() {
-        let dir = std::env::temp_dir().join(format!("mlc-endpoint-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_support::TempDir::new("mlc_endpoint");
         let path = dir.join("pipe");
         let c = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
 
@@ -3006,7 +2947,6 @@ mod endpoint_tests {
             unsafe { libc::close(hold) };
         }
         drop(theirs);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

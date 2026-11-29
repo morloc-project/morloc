@@ -379,7 +379,7 @@ mod tests {
         match &resolve(&c, None).unwrap()[0] {
             CallArg::Value { text, shape: Some(s), supplied: false } => {
                 assert_eq!(text, "x.json");
-                assert_eq!((s.source, s.form), (cli_value::source_atom_code(crate::SourceAtom::File), 0));
+                assert_eq!((s.source, s.form), (crate::SourceAtom::File as u8, 0));
             }
             other => panic!("{:?}", other),
         }

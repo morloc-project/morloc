@@ -10,7 +10,7 @@ for primitive numeric elements. Deferred by the user 2026-10-12.
   write are 64-aligned. The Rust flatten (voidstar.rs, the flatten walk)
   aligns offsets within its buffer, which lands at a 16-byte block start,
   so lists built from JSON land at 0/8/32/40 mod 64. Elements appended to a
-  stream buffer (stream.rs `append_one_element`, write_behind.rs
+  stream buffer (stream/write.rs `append_one_element`, write_behind.rs
   compaction) step by 8 bytes, so lists read back from a stream are only
   8-aligned (test
   numeric_lists_read_from_a_stream_keep_their_natural_alignment).

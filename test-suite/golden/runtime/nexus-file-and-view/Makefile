@@ -3,7 +3,7 @@ NEXUS := $(MHOME)/bin/morloc-nexus
 
 # This test exercises the new `morloc-nexus file` and `morloc-nexus view`
 # subcommands. To keep the expected output stable across changes in
-# msgpack/schema encoding sizes, every comparison either extracts a
+# encoding sizes, every comparison either extracts a
 # deterministic substring (subkind, kind, validated=X, exit code) or
 # inspects only structurally fixed fields.
 
@@ -15,10 +15,7 @@ all:
 	./prog -f packet      -o data.packet @ 2>> obs.err
 	./prog -f packet -z 5 -o data.packet.zst @ 2>> obs.err
 	printf '["a","b","c"]'        >  data.json
-	$(NEXUS) view data.json -f mpk --schema "as" -o data.mpk                 2>> obs.err
-	# Plain text README -- exercises the bug fix: ASCII text files
-	# were being misclassified as MessagePack because every leading
-	# byte is a valid msgpack fixint.
+	$(NEXUS) view data.json -f packet --schema "as" -o data2.packet        2>> obs.err
 	printf 'README\n\nThis is a description.\nMore notes.\n' > readme.txt
 	# Real CSV -- exercises the libmorloc `morloc_csv_infer` FFI path.
 	printf 'name,age,city\nAlice,30,NYC\nBob,25,LA\n' > people.csv
@@ -29,8 +26,6 @@ all:
 	# === `file` plain output (deterministic subset) ===
 	printf 'data.json kind: '             >> obs.txt
 	$(NEXUS) file data.json | sed 's/^[^:]*: //' >> obs.txt 2>> obs.err
-	printf 'data.mpk kind: '              >> obs.txt
-	$(NEXUS) file data.mpk  | sed 's/^[^:]*: //' >> obs.txt 2>> obs.err
 	printf 'readme.txt kind: '            >> obs.txt
 	$(NEXUS) file readme.txt | sed 's/^[^:]*: //' >> obs.txt 2>> obs.err
 	printf 'people.csv kind: '            >> obs.txt
@@ -73,23 +68,18 @@ all:
 	$(NEXUS) file --validate data.packet.zst | grep -o 'validated=[a-z-]*' >> obs.txt 2>> obs.err
 	printf 'validate data.json: '         >> obs.txt
 	$(NEXUS) file --validate data.json       | grep -o 'validated=[a-z-]*' >> obs.txt 2>> obs.err
-	printf 'validate data.mpk --schema as: ' >> obs.txt
-	$(NEXUS) file --validate --schema "as"  data.mpk | grep -o 'validated=[a-z-]*' >> obs.txt 2>> obs.err
-	printf 'validate data.mpk --schema ai4: ' >> obs.txt
-	$(NEXUS) file --validate --schema "ai4" data.mpk > tmp.out 2>>obs.err; printf 'exit=%s ' "$$?" >> obs.txt
-	grep -o 'validated=[a-z]*' tmp.out >> obs.txt 2>> obs.err
-	rm -f tmp.out
+	printf 'validate data2.packet: '      >> obs.txt
+	$(NEXUS) file --validate data2.packet    | grep -o 'validated=[a-z-]*' >> obs.txt 2>> obs.err
 	# === `view` happy paths ===
 	printf 'view data.packet -f json: '   >> obs.txt
 	$(NEXUS) view data.packet -f json     >> obs.txt 2>> obs.err
 	printf 'view data.packet.zst -f json: ' >> obs.txt
 	$(NEXUS) view data.packet.zst -f json >> obs.txt 2>> obs.err
-	printf 'view data.json -f mpk --schema as hex: ' >> obs.txt
-	$(NEXUS) view data.json -f mpk --schema "as" | od -A n -t x1 | tr -d ' \n' >> obs.txt 2>> obs.err
-	printf '\n' >> obs.txt
-	printf 'view data.mpk no-schema exit: ' >> obs.txt
-	$(NEXUS) view data.mpk > /dev/null 2>tmp.err; printf '%s\n' "$$?" >> obs.txt
-	printf 'view data.mpk no-schema msg: ' >> obs.txt
+	printf 'view data2.packet -f json: '  >> obs.txt
+	$(NEXUS) view data2.packet -f json    >> obs.txt 2>> obs.err
+	printf 'view readme.txt no-schema exit: ' >> obs.txt
+	$(NEXUS) view readme.txt > /dev/null 2>tmp.err; printf '%s\n' "$$?" >> obs.txt
+	printf 'view readme.txt no-schema msg: ' >> obs.txt
 	grep -o 'no schema available' tmp.err >> obs.txt 2>> obs.err
 	rm -f tmp.err
 	# View must reject a truncated morloc packet up-front instead of
@@ -101,8 +91,8 @@ all:
 	rm -f tmp.err
 	# `-FD` produces a clean type stream (one type token per file).
 	printf '%s' '-FD line count over corpus: '  >> obs.txt
-	$(NEXUS) file -FD data.json data.mpk data.packet readme.txt people.csv | wc -l | tr -d ' ' >> obs.txt 2>> obs.err
+	$(NEXUS) file -FD data.json data2.packet data.packet readme.txt people.csv | wc -l | tr -d ' ' >> obs.txt 2>> obs.err
 
 clean:
-	rm -rf prog pools __pycache__ *.err *.packet *.packet.zst data.json data.mpk readme.txt people.csv truncated.packet tmp.out tmp.err
+	rm -rf prog pools __pycache__ *.err *.packet *.packet.zst data.json readme.txt people.csv truncated.packet tmp.out tmp.err
 	rm -rf *-build *build.tmp*

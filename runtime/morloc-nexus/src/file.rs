@@ -5,14 +5,13 @@
 //!   1. Magic-byte checks for unambiguous formats: morloc packet
 //!      (DATA / CALL / PING), Arrow IPC, Parquet.
 //!   2. Content-parse checks against a probe window (up to 1024 B):
-//!      MessagePack via a recursive marker walker, JSON via
-//!      `serde_json`'s streaming parser, CSV via libmorloc's
+//!      JSON via `serde_json`'s streaming parser, CSV via libmorloc's
 //!      `morloc_csv_infer` FFI (arrow-csv type inference, for display
 //!      only: a table argument reads undeclared columns as text, CLI-14),
 //!      and UTF-8 text via `str::from_utf8`.
 //!   3. Anything left is `Unknown`.
 //!
-//! The morloc-packet branch is seek-based — even a multi-gigabyte
+//! The morloc-packet branch is seek-based -- even a multi-gigabyte
 //! CALL packet costs only ~256 B of I/O per inner arg (header +
 //! metadata) because each arg's payload region is skipped with
 //! `seek` instead of read. Default behaviour also verifies that the
@@ -24,43 +23,26 @@
 
 use std::ffi::{c_char, OsStr};
 use std::fs::File;
-use std::io::{Cursor, Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::ptr;
 
 use morloc_runtime_types::packet::{
     decode_footer_status, decode_schema_entry, decode_stream_tail, decode_subpacket_index,
     iter_metadata, packet_compression_name, packet_entrypoint_name, packet_format_name,
-    packet_source_name, PacketHeader, StreamDiag, StreamDiagView, SubpacketEntry,
+    packet_source_name, PacketHeader, PKT_HEADER_SIZE, StreamDiag, StreamDiagView, SubpacketEntry,
     FOOTER_STATUS_CLOSED, FOOTER_STATUS_FAILED, FOOTER_STATUS_PAUSED, FOOTER_STATUS_REPAIRED,
     METADATA_TYPE_FOOTER_FINAL, METADATA_TYPE_FOOTER_STATUS, METADATA_TYPE_SCHEMA_STRING,
     METADATA_TYPE_STREAM_DIAG, METADATA_TYPE_SUBPACKET_INDEX, PACKET_COMPRESSION_NONE,
     PACKET_MAGIC, PACKET_TYPE_CALL, PACKET_TYPE_DATA, PACKET_TYPE_PING, PACKET_TYPE_STREAM,
     STREAM_TAIL_SIZE,
 };
-use rmp::Marker;
 
 use crate::cli::FileArgs;
 use crate::loader;
 use crate::process::take_c_errmsg;
 
-extern "C" {
-    /// Dry-run CSV inference. Validates the bytes parse as a CSV
-    /// (header + at least one record) under `delimiter`. On success
-    /// writes a libc-allocated, null-terminated JSON string to
-    /// `out_info` of the form
-    /// `{"columns":[{"name":"a","type":"int"}, ...]}`. The caller
-    /// frees it with `libc::free`. On failure, `errmsg` carries the
-    /// arrow-csv inference error verbatim. Defined in
-    /// `morloc-runtime/src/arrow_ipc_reader.rs::morloc_csv_infer`.
-    fn morloc_csv_infer(
-        data: *const u8,
-        data_len: usize,
-        delimiter: u8,
-        out_info: *mut *mut c_char,
-        errmsg: *mut *mut c_char,
-    ) -> bool;
-}
+use crate::sys::morloc_csv_infer;
 
 /// Per-arg / DATA-packet metadata extracted from a 32-byte header
 /// plus the optional schema field from its metadata block.
@@ -129,12 +111,10 @@ pub struct WalkSummary {
 /// fast-classification contract intact even on pathological inputs
 /// (e.g. writer that flushes after every element).
 pub const DEFAULT_FILE_MAX_SCAN_SUBPACKETS: u64 = 10_000;
+const _: () = assert!(morloc_runtime_types::env::FILE_MAX_SCAN_SUBPACKETS.kind.default == DEFAULT_FILE_MAX_SCAN_SUBPACKETS);
 
 fn file_max_scan_subpackets() -> u64 {
-    std::env::var("MORLOC_FILE_MAX_SCAN_SUBPACKETS")
-        .ok()
-        .and_then(|s| s.parse::<u64>().ok())
-        .unwrap_or(DEFAULT_FILE_MAX_SCAN_SUBPACKETS)
+    morloc_runtime_types::env::FILE_MAX_SCAN_SUBPACKETS.get().unwrap_or_else(|e| morloc_runtime_types::env::exit_on(e))
 }
 
 /// Result of classifying one file.
@@ -155,7 +135,6 @@ pub enum Classification {
     },
     MorlocPingPacket,
     Json,
-    MessagePack,
     Csv {
         /// `,` or `\t` (the delimiter `morloc_csv_infer` accepted).
         delimiter: char,
@@ -266,7 +245,7 @@ pub enum ValidationOutcome {
     /// would print.
     Failed(String),
     /// No schema available (no `--schema`, no embedded schema in
-    /// metadata) — only the cheap structural walk was performed.
+    /// metadata) -- only the cheap structural walk was performed.
     StructureOnly,
 }
 
@@ -422,7 +401,7 @@ pub(crate) fn classify_path(path: &Path, probe_bytes: usize) -> Classification {
 /// Generic classifier over any `Read + Seek`. `file_size` is the
 /// authoritative end-of-stream (compared against packet headers for
 /// truncation/oversize detection). `probe_bytes` caps content-parse
-/// reads. `ext` is currently unused — we rely on content-parse for
+/// reads. `ext` is currently unused -- we rely on content-parse for
 /// every format that has no magic.
 pub fn classify_reader<R: Read + Seek>(
     f: &mut R,
@@ -466,13 +445,7 @@ pub fn classify_reader<R: Read + Seek>(
     let cap = probe_bytes.min(file_size as usize);
     let probe = read_probe_window(f, &head[..head_n], cap);
 
-    // 3. Content-parse checks. Order: msgpack -> json -> csv -> text.
-    //    MessagePack is checked first because almost every byte is a
-    //    valid msgpack leading marker, but a STRICT walker rejects
-    //    the ASCII-as-fixint false positives.
-    if looks_like_msgpack(&probe) {
-        return Classification::MessagePack;
-    }
+    // 3. Content-parse checks. Order: json -> csv -> text.
     if looks_like_json(&probe) {
         return Classification::Json;
     }
@@ -488,7 +461,7 @@ pub fn classify_reader<R: Read + Seek>(
 
 /// Fill a probe buffer up to `target` bytes, using `head` for the
 /// bytes already read and seeking to byte `head.len()` for the rest.
-/// Returns whatever bytes are available — possibly fewer than
+/// Returns whatever bytes are available -- possibly fewer than
 /// `target` for small files.
 fn read_probe_window<R: Read + Seek>(f: &mut R, head: &[u8], target: usize) -> Vec<u8> {
     let mut buf = Vec::with_capacity(target);
@@ -503,147 +476,8 @@ fn read_probe_window<R: Read + Seek>(f: &mut R, head: &[u8], target: usize) -> V
     buf
 }
 
-/// True iff `bytes` either parses fully as a single msgpack root
-/// value with no trailing data, OR runs out of input mid-value
-/// (i.e., the probe window cut a real msgpack value in half).
-/// Trailing-data-after-complete-value is rejected because it's the
-/// signature of an ASCII text file whose first byte parsed as a
-/// 1-byte fixint.
-fn looks_like_msgpack(bytes: &[u8]) -> bool {
-    if bytes.is_empty() {
-        return false;
-    }
-    let mut cursor = Cursor::new(bytes);
-    match skip_msgpack_value(&mut cursor) {
-        Ok(()) => cursor.position() as usize == bytes.len(),
-        Err(MsgpackProbeError::Eof) => true,
-        Err(MsgpackProbeError::Invalid) => false,
-    }
-}
-
-#[derive(Debug)]
-enum MsgpackProbeError {
-    Eof,
-    Invalid,
-}
-
-/// Skip one msgpack value from `cur`. Translates EOF (probe-window
-/// boundary) into a distinct error so the caller can accept it as a
-/// positive signal.
-///
-/// A container is skipped by counting the values it still owes on a stack
-/// rather than by recursion: the probe window is caller-sized, and a
-/// window of nested arrays is one nesting level per byte.
-fn skip_msgpack_value(cur: &mut Cursor<&[u8]>) -> Result<(), MsgpackProbeError> {
-    // Values still owed by each open container, innermost last.
-    let mut owed: Vec<u64> = Vec::new();
-    loop {
-        let marker = rmp::decode::read_marker(cur).map_err(|e| io_to_probe(e.0))?;
-        let mut opened: Option<u64> = None;
-        match marker {
-            Marker::FixPos(_) | Marker::FixNeg(_)
-            | Marker::Null | Marker::True | Marker::False => {}
-            Marker::U8 | Marker::I8 => skip_bytes(cur, 1)?,
-            Marker::U16 | Marker::I16 => skip_bytes(cur, 2)?,
-            Marker::U32 | Marker::I32 | Marker::F32 => skip_bytes(cur, 4)?,
-            Marker::U64 | Marker::I64 | Marker::F64 => skip_bytes(cur, 8)?,
-            Marker::FixStr(n) => skip_bytes(cur, n as usize)?,
-            Marker::Str8 | Marker::Bin8 => {
-                let n = read_be_uint(cur, 1)?;
-                skip_bytes(cur, n as usize)?
-            }
-            Marker::Str16 | Marker::Bin16 => {
-                let n = read_be_uint(cur, 2)?;
-                skip_bytes(cur, n as usize)?
-            }
-            Marker::Str32 | Marker::Bin32 => {
-                let n = read_be_uint(cur, 4)?;
-                skip_bytes(cur, n as usize)?
-            }
-            Marker::FixArray(n) => opened = Some(n as u64),
-            Marker::Array16 => opened = Some(read_be_uint(cur, 2)?),
-            Marker::Array32 => opened = Some(read_be_uint(cur, 4)?),
-            Marker::FixMap(n) => opened = Some(2 * n as u64),
-            Marker::Map16 => opened = Some(2 * read_be_uint(cur, 2)?),
-            Marker::Map32 => opened = Some(2 * read_be_uint(cur, 4)?),
-            Marker::FixExt1 => skip_bytes(cur, 1 + 1)?,
-            Marker::FixExt2 => skip_bytes(cur, 1 + 2)?,
-            Marker::FixExt4 => skip_bytes(cur, 1 + 4)?,
-            Marker::FixExt8 => skip_bytes(cur, 1 + 8)?,
-            Marker::FixExt16 => skip_bytes(cur, 1 + 16)?,
-            Marker::Ext8 => {
-                let n = read_be_uint(cur, 1)?;
-                skip_bytes(cur, 1 + n as usize)?
-            }
-            Marker::Ext16 => {
-                let n = read_be_uint(cur, 2)?;
-                skip_bytes(cur, 1 + n as usize)?
-            }
-            Marker::Ext32 => {
-                let n = read_be_uint(cur, 4)?;
-                skip_bytes(cur, 1 + n as usize)?
-            }
-            Marker::Reserved => return Err(MsgpackProbeError::Invalid),
-        }
-        // This value is complete: the innermost container owes one fewer.
-        // A container that owes nothing is complete too, and so on up.
-        if let Some(n) = opened {
-            if n > 0 {
-                owed.push(n);
-                continue;
-            }
-        }
-        loop {
-            match owed.last_mut() {
-                None => return Ok(()),
-                Some(n) => {
-                    *n -= 1;
-                    if *n == 0 {
-                        owed.pop();
-                    } else {
-                        break;
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn skip_bytes(cur: &mut Cursor<&[u8]>, n: usize) -> Result<(), MsgpackProbeError> {
-    let pos = cur.position() as usize;
-    let end = pos.checked_add(n).ok_or(MsgpackProbeError::Invalid)?;
-    if end > cur.get_ref().len() {
-        return Err(MsgpackProbeError::Eof);
-    }
-    cur.set_position(end as u64);
-    Ok(())
-}
-
-fn read_be_uint(cur: &mut Cursor<&[u8]>, width: usize) -> Result<u64, MsgpackProbeError> {
-    let pos = cur.position() as usize;
-    let end = pos + width;
-    let bytes = cur.get_ref();
-    if end > bytes.len() {
-        return Err(MsgpackProbeError::Eof);
-    }
-    let mut n: u64 = 0;
-    for &b in &bytes[pos..end] {
-        n = (n << 8) | b as u64;
-    }
-    cur.set_position(end as u64);
-    Ok(n)
-}
-
-fn io_to_probe(e: std::io::Error) -> MsgpackProbeError {
-    if e.kind() == std::io::ErrorKind::UnexpectedEof {
-        MsgpackProbeError::Eof
-    } else {
-        MsgpackProbeError::Invalid
-    }
-}
-
 /// True iff `bytes` either parses fully as one JSON value (with or
-/// without trailing data — the streaming parser stops after one
+/// without trailing data -- the streaming parser stops after one
 /// value), OR fails because the parser ran out of input mid-value.
 fn looks_like_json(bytes: &[u8]) -> bool {
     if bytes.is_empty() {
@@ -662,7 +496,7 @@ fn looks_like_json(bytes: &[u8]) -> bool {
 
 /// Call libmorloc's `morloc_csv_infer` over the probe with the two
 /// common delimiters. Returns `(delimiter, columns)` from the first
-/// one that infers >= 2 columns — the 2-column floor filters out
+/// one that infers >= 2 columns -- the 2-column floor filters out
 /// single-column "everything is one field" false positives on text
 /// files that contain neither commas nor tabs.
 fn looks_like_csv(bytes: &[u8]) -> Option<(char, Vec<CsvColumn>)> {
@@ -738,10 +572,10 @@ fn classify_morloc_packet<R: Read + Seek>(
     file_size: u64,
     head: &[u8],
 ) -> Classification {
-    let mut hdr_bytes = [0u8; 32];
-    let from_head = head.len().min(32);
+    let mut hdr_bytes = [0u8; PKT_HEADER_SIZE];
+    let from_head = head.len().min(PKT_HEADER_SIZE);
     hdr_bytes[..from_head].copy_from_slice(&head[..from_head]);
-    if from_head < 32 {
+    if from_head < PKT_HEADER_SIZE {
         if let Err(e) = f.read_exact(&mut hdr_bytes[from_head..]) {
             return Classification::Error(format!(
                 "morloc packet truncated (header read failed: {})",
@@ -804,7 +638,7 @@ fn check_declared_total(
     outer_length: u64,
     file_size: u64,
 ) -> Result<(), String> {
-    let declared_total = 32u64
+    let declared_total = (PKT_HEADER_SIZE as u64)
         .checked_add(outer_offset)
         .and_then(|n| n.checked_add(outer_length))
         .unwrap_or(u64::MAX);
@@ -835,7 +669,7 @@ fn classify_stream_packet<R: Read + Seek>(
     //    truncated file doesn't fault out here -- iter_metadata stops
     //    at the first non-`mmh` byte, so a valid SCHEMA_STRING entry
     //    at the start of the block is still recoverable.
-    let after_header = file_size.saturating_sub(32);
+    let after_header = file_size.saturating_sub(PKT_HEADER_SIZE as u64);
     let want_meta = (metadata_offset.min(after_header)) as usize;
     let schema = if want_meta == 0 {
         None
@@ -854,10 +688,10 @@ fn classify_stream_packet<R: Read + Seek>(
     // 2. Test for the EOF tail. If the file is smaller than a stream
     //    header + metadata + tail there is no meaningful footer to
     //    look for.
-    let footer_result = if file_size < 32 + metadata_offset + STREAM_TAIL_SIZE as u64 {
+    let footer_result = if file_size < PKT_HEADER_SIZE as u64 + metadata_offset + STREAM_TAIL_SIZE as u64 {
         FooterInfo::Missing { walk: None }
     } else {
-        match read_stream_footer(f, file_size, 32 + metadata_offset) {
+        match read_stream_footer(f, file_size, PKT_HEADER_SIZE as u64 + metadata_offset) {
             Ok(info) => info,
             Err(e) => return Classification::Error(e),
         }
@@ -870,7 +704,7 @@ fn classify_stream_packet<R: Read + Seek>(
     //    hitting the cap sets `scan_capped=true` on the summary and
     //    the on-disk state stays `missing` regardless.
     let footer = if matches!(footer_result, FooterInfo::Missing { .. }) {
-        let body_start = 32 + metadata_offset;
+        let body_start = PKT_HEADER_SIZE as u64 + metadata_offset;
         let cap = file_max_scan_subpackets();
         match forward_scan_stream_body(f, file_size, body_start, cap) {
             Ok(scan) if !scan.subpacket_offsets.is_empty() || scan.partial || scan.scan_capped => {
@@ -918,10 +752,10 @@ fn forward_scan_stream_body<R: Read + Seek>(
     }
     let mut out = ForwardScan::default();
     let mut cur = body_start;
-    let mut hdr_bytes = [0u8; 32];
+    let mut hdr_bytes = [0u8; PKT_HEADER_SIZE];
     let mut size_bytes = [0u8; 8];
 
-    while cur + 32 <= file_size {
+    while cur + PKT_HEADER_SIZE as u64 <= file_size {
         if out.subpacket_offsets.len() as u64 >= cap {
             out.scan_capped = true;
             break;
@@ -939,7 +773,7 @@ fn forward_scan_stream_body<R: Read + Seek>(
         }
         let offset = header.offset as u64;
         let length = header.length as u64;
-        let total = match 32u64
+        let total = match (PKT_HEADER_SIZE as u64)
             .checked_add(offset)
             .and_then(|x| x.checked_add(length))
         {
@@ -955,7 +789,7 @@ fn forward_scan_stream_body<R: Read + Seek>(
             == morloc_runtime_types::packet::PACKET_FORMAT_VOIDSTAR;
         let is_uncompressed = data.compression == PACKET_COMPRESSION_NONE;
         if is_voidstar && is_uncompressed {
-            let payload_start = cur + 32 + offset;
+            let payload_start = cur + PKT_HEADER_SIZE as u64 + offset;
             if payload_start + 8 > file_size {
                 out.partial = true;
                 break;
@@ -1003,7 +837,7 @@ fn read_stream_footer<R: Read + Seek>(
             footer_len, tail_off
         ));
     };
-    if footer_len < 32 {
+    if footer_len < PKT_HEADER_SIZE as u64 {
         return Err(format!(
             "stream footer too small: declared {} B (< 32 B header)",
             footer_len
@@ -1012,7 +846,7 @@ fn read_stream_footer<R: Read + Seek>(
 
     f.seek(SeekFrom::Start(footer_off))
         .map_err(|e| format!("seek to stream footer failed: {}", e))?;
-    let mut hdr_bytes = [0u8; 32];
+    let mut hdr_bytes = [0u8; PKT_HEADER_SIZE];
     f.read_exact(&mut hdr_bytes)
         .map_err(|e| format!("stream footer header read failed: {}", e))?;
     let footer_hdr = PacketHeader::from_bytes(&hdr_bytes)
@@ -1024,7 +858,7 @@ fn read_stream_footer<R: Read + Seek>(
         ));
     }
     let body_len = { footer_hdr.offset } as u64;
-    let expected_body = footer_len - 32;
+    let expected_body = footer_len - PKT_HEADER_SIZE as u64;
     if body_len != expected_body {
         return Err(format!(
             "stream footer body length mismatch: header offset={}, tail declares {}",
@@ -1073,12 +907,12 @@ fn read_stream_footer<R: Read + Seek>(
             footer_off,
             diag.element_count,
             |off| {
-                let mut hdr = [0u8; 32];
+                let mut hdr = [0u8; PKT_HEADER_SIZE];
                 f.seek(SeekFrom::Start(off))
                     .and_then(|_| f.read_exact(&mut hdr))
                     .map_err(morloc_runtime_types::error::MorlocError::Io)?;
                 let h = PacketHeader::from_bytes(&hdr)?;
-                { h.length }.checked_add(32 + { h.offset } as u64).ok_or_else(|| {
+                { h.length }.checked_add(PKT_HEADER_SIZE as u64 + { h.offset } as u64).ok_or_else(|| {
                     morloc_runtime_types::error::MorlocError::Packet("sub-packet length overflows".into())
                 })
             },
@@ -1148,14 +982,14 @@ fn walk_call_args<R: Read + Seek>(f: &mut R, outer_length: u64) -> Vec<ArgEntry>
             return args;
         }
         // Need at least 32 bytes of header.
-        if outer_length - consumed < 32 {
+        if outer_length - consumed < PKT_HEADER_SIZE as u64 {
             args.push(ArgEntry::Malformed(format!(
                 "remaining payload {} B is less than a 32-byte header",
                 outer_length - consumed
             )));
             return args;
         }
-        let mut hdr_bytes = [0u8; 32];
+        let mut hdr_bytes = [0u8; PKT_HEADER_SIZE];
         if let Err(e) = f.read_exact(&mut hdr_bytes) {
             args.push(ArgEntry::Malformed(format!("header read failed: {}", e)));
             return args;
@@ -1167,7 +1001,7 @@ fn walk_call_args<R: Read + Seek>(f: &mut R, outer_length: u64) -> Vec<ArgEntry>
                 return args;
             }
         };
-        // Inner args must be DATA packets — the type system forbids
+        // Inner args must be DATA packets -- the type system forbids
         // CALL-of-CALL.
         if hdr.command_type() != PACKET_TYPE_DATA {
             args.push(ArgEntry::Malformed(format!(
@@ -1179,7 +1013,7 @@ fn walk_call_args<R: Read + Seek>(f: &mut R, outer_length: u64) -> Vec<ArgEntry>
         let arg_offset = { hdr.offset } as u64;
         let arg_length = { hdr.length };
         let consumed_after = consumed
-            .checked_add(32)
+            .checked_add(PKT_HEADER_SIZE as u64)
             .and_then(|n| n.checked_add(arg_offset))
             .and_then(|n| n.checked_add(arg_length))
             .unwrap_or(u64::MAX);
@@ -1281,7 +1115,6 @@ fn type_token(cls: &Classification) -> &'static str {
         Classification::MorlocStreamPacket { .. } => "stream-packet",
         Classification::MorlocPingPacket => "ping-packet",
         Classification::Json => "json",
-        Classification::MessagePack => "msgpack",
         Classification::Csv { .. } => "csv",
         Classification::Arrow => "arrow-ipc",
         Classification::Parquet => "parquet",
@@ -1597,9 +1430,6 @@ pub fn format_json(
         }
         Classification::Json => {
             v.insert("kind".into(), "json".into());
-        }
-        Classification::MessagePack => {
-            v.insert("kind".into(), "messagepack".into());
         }
         Classification::Csv { delimiter, columns } => {
             v.insert("kind".into(), "csv".into());

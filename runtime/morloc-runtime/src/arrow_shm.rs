@@ -701,7 +701,7 @@ impl BlockView {
         let fits = |off: usize, len: usize| off <= total && len <= total - off;
         if h.n_nodes == 0
             || !fits(h.nodes_offset as usize, h.n_nodes as usize * 64)
-            || !fits(h.buffers_offset as usize, h.n_buffers as usize * 32)
+            || !fits(h.buffers_offset as usize, h.n_buffers as usize * std::mem::size_of::<ArrowBufferDesc>())
             || !fits(h.strtab_offset as usize, h.strtab_length as usize)
             || h.strtab_length == 0
             || (h.metadata_length > 0 && !fits(h.metadata_offset as usize, h.metadata_length as usize))
@@ -1548,7 +1548,10 @@ fn borrow_forget(key: *const c_void) {
 
 fn borrowing_disabled() -> bool {
     static FLAG: morloc_runtime_types::publish_once::PublishOnce<bool> = morloc_runtime_types::publish_once::PublishOnce::new();
-    *FLAG.get_or_init(|| std::env::var_os("MORLOC_ARROW_NO_BORROW").is_some())
+    *FLAG.get_or_init(|| {
+        use morloc_runtime_types::env;
+        !env::TEST_ARROW_BORROW.get().unwrap_or_else(|e| env::exit_on(e))
+    })
 }
 
 /// True iff the C Data Interface tree rooted at (`s`, `a`) is exactly the
@@ -1628,7 +1631,7 @@ pub unsafe fn try_borrow(
     // Held across the whole check: an entry that vanished mid-read would
     // leave the candidate free to be scrubbed or reallocated beneath it.
     let reg = borrowable();
-    let trace = std::env::var_os("MORLOC_ARROW_STATS").is_some();
+    let trace = crate::log::trace("arrow");
     if trace {
         eprintln!("try_borrow: {} candidate(s)", reg.len());
     }
@@ -2123,7 +2126,7 @@ mod tests {
 
     fn alone(work: impl FnOnce() -> bool) {
         let _shm = crate::own_test_registry();
-        assert!(crate::fork_policy::exits_cleanly_in_a_forked_child(work));
+        assert!(crate::test_support::exits_cleanly_in_a_forked_child(work));
     }
 
     #[test]
@@ -2340,14 +2343,14 @@ mod tests {
     #[test]
     fn a_descendant_with_its_ancestors_pid_cannot_release_the_ancestors_reference() {
         alone_with_shm(|| {
-            let ran = crate::fork_policy::as_pid_one(|| {
+            let ran = crate::test_support::as_pid_one(|| {
                 let rel = write_batch(&fixture(), None).unwrap();
                 let base = shm::rel2abs(rel).unwrap();
                 let mut s = FFI_ArrowSchema::empty();
                 let mut a = FFI_ArrowArray::empty();
                 unsafe { shm_to_ffi_owned(base as *const ArrowShmHeader, true, &mut s, &mut a) }.unwrap();
                 let before = unsafe { shm::reference_count(base) };
-                let released = crate::fork_policy::in_a_descendant_with_the_same_pid(|| {
+                let released = crate::test_support::in_a_descendant_with_the_same_pid(|| {
                     release_roots(&mut s, &mut a, false);
                     true
                 });

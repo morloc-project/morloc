@@ -7,15 +7,15 @@ all:
 	./cpp passInt 5 >> obs.txt 2>> obs.err
 	./cpp passStr hello 4 >> obs.txt 2>> obs.err
 	./cpp passList [1,2,3] 2 >> obs.txt 2>> obs.err
-	MORLOC_INLINE_SIZE=0 ./cpp passStr hello 4 >> obs.txt 2>> obs.err
-	MORLOC_INLINE_SIZE=0 ./cpp passList [1,2,3] 2 >> obs.txt 2>> obs.err
+	MORLOC_INLINE_BYTES=0 ./cpp passStr hello 4 >> obs.txt 2>> obs.err
+	MORLOC_INLINE_BYTES=0 ./cpp passList [1,2,3] 2 >> obs.txt 2>> obs.err
 	./rust passInt 5 >> obs.txt 2>> obs.err
 	./rust passStr hello 4 >> obs.txt 2>> obs.err
 	./rust passList [1,2,3] 2 >> obs.txt 2>> obs.err
-	MORLOC_INLINE_SIZE=0 ./rust passStr hello 4 >> obs.txt 2>> obs.err
-	MORLOC_INLINE_SIZE=0 ./rust passList [1,2,3] 2 >> obs.txt 2>> obs.err
-	MORLOC_INLINE_SIZE=0 ./cppfile passList [1,2,3] 2 >> obs.txt 2>> obs.err
-	MORLOC_INLINE_SIZE=0 ./rustfile passList [1,2,3] 2 >> obs.txt 2>> obs.err
+	MORLOC_INLINE_BYTES=0 ./rust passStr hello 4 >> obs.txt 2>> obs.err
+	MORLOC_INLINE_BYTES=0 ./rust passList [1,2,3] 2 >> obs.txt 2>> obs.err
+	MORLOC_INLINE_BYTES=0 ./cppfile passList [1,2,3] 2 >> obs.txt 2>> obs.err
+	MORLOC_INLINE_BYTES=0 ./rustfile passList [1,2,3] 2 >> obs.txt 2>> obs.err
 
 clean:
 	rm -rf cpp rust cppfile rustfile pools *.err __pycache__

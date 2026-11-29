@@ -15,6 +15,7 @@ module GoldenShard
   , selectShard
   ) where
 
+import qualified Morloc.Env as Env
 import Data.Char (isDigit, isSpace)
 import System.Environment (lookupEnv)
 
@@ -23,7 +24,7 @@ data Shard = Shard Int Int
   deriving (Eq, Show)
 
 shardEnvVar :: String
-shardEnvVar = "MORLOC_TEST_SHARD"
+shardEnvVar = Env.varName Env.testShard
 
 -- | Parse @i/n@ with @1 <= i <= n@.
 parseShard :: String -> Either String Shard

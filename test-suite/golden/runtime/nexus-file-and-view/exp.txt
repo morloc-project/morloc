@@ -1,5 +1,4 @@
 data.json kind: json
-data.mpk kind: msgpack
 readme.txt kind: text encoding=ascii
 people.csv kind: csv columns=3 delimiter=","
 missing.path type: error
@@ -21,13 +20,12 @@ json data.json kind: "kind":"json"
 validate data.packet: validated=yes
 validate data.packet.zst: validated=yes
 validate data.json: validated=structure-only
-validate data.mpk --schema as: validated=yes
-validate data.mpk --schema ai4: exit=1 validated=no
+validate data2.packet: validated=yes
 view data.packet -f json: ["a","b","c"]
 view data.packet.zst -f json: ["a","b","c"]
-view data.json -f mpk --schema as hex: 93a161a162a163
-view data.mpk no-schema exit: 1
-view data.mpk no-schema msg: no schema available
+view data2.packet -f json: ["a","b","c"]
+view readme.txt no-schema exit: 1
+view readme.txt no-schema msg: no schema available
 view truncated.packet exit: 1
 view truncated.packet msg: truncated morloc data packet
 -FD line count over corpus: 5

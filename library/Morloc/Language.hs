@@ -18,6 +18,8 @@ module Morloc.Language
   , makeSourcePoolName
   , makeLang
   , poolDirKey
+  , poolSocketPrefix
+  , poolSocketName
   ) where
 
 import Data.Text (Text, unpack)
@@ -52,6 +54,13 @@ makeExtension = langExtension
 -- | Get the canonical name of a language
 showLangName :: Lang -> Text
 showLangName = langName
+
+poolSocketPrefix :: Text
+poolSocketPrefix = "pipe-"
+
+-- | The file name, under the program's tmpdir, of a language's pool socket.
+poolSocketName :: Lang -> Text
+poolSocketName lang = poolSocketPrefix <> langName lang
 
 makeSourceName :: Lang -> String -> String
 makeSourceName lang base = base ++ "." ++ makeExtension lang

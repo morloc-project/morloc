@@ -1,7 +1,7 @@
 //! Nexus-side stdio RPC server.
 //!
 //! The nexus is the sole owner of fd 0/1/2. Pools reach it over a Unix
-//! socket exported via `MORLOC_NEXUS_STDIO_SOCK`; the opcodes and status
+//! socket exported via `_MORLOC_NEXUS_STDIO_SOCK`; the opcodes and status
 //! bytes are in `morloc_runtime_types::stdio_proto`. Bytes never travel over
 //! the socket in bulk: sub-packets ride in shared memory and only a `RelPtr`
 //! moves.
@@ -9,14 +9,13 @@
 //! Written stdout and stderr streams do not use the socket: the custodian
 //! hands each sub-packet to `stdio_sink` (SLOT-16).
 
-use std::io::{Read, Write};
+use std::io::Read;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::Mutex;
 
-use morloc_runtime_types::packet::{PacketHeader, StreamDiag, SubpacketEntry};
+use morloc_runtime_types::packet::{PacketHeader, StreamDiag, SubpacketEntry, PKT_HEADER_SIZE};
 use morloc_runtime_types::stdio_proto::{
-    OP_NEXT_STDIO, OP_SPAWN, OP_OPEN_STREAM, OP_ADOPT_STREAM,
-    STATUS_OK, STATUS_ERR, STATUS_EOF, STATUS_PIPE_CLOSED,
+    read_handle, Reply, Spawn, OP_NEXT_STDIO, OP_SPAWN, OP_OPEN_STREAM, OP_ADOPT_STREAM,
     STDIO_KIND_STDOUT, STDIO_KIND_STDERR,
 };
 
@@ -167,7 +166,6 @@ pub(crate) fn format_name(f: OutputFormat) -> &'static str {
     match f {
         OutputFormat::Json => "json",
         OutputFormat::Jsonl => "jsonl",
-        OutputFormat::MessagePack => "mpk",
         OutputFormat::VoidStar => "voidstar",
         OutputFormat::Packet => "packet",
         OutputFormat::Arrow => "arrow",
@@ -179,7 +177,7 @@ pub(crate) fn format_name(f: OutputFormat) -> &'static str {
 }
 
 /// Start the stdio server. Binds a Unix socket in `$TMPDIR`, exports
-/// its path via `MORLOC_NEXUS_STDIO_SOCK`, spawns an accept-loop
+/// its path via `_MORLOC_NEXUS_STDIO_SOCK`, spawns an accept-loop
 /// thread. Idempotent: subsequent calls no-op. SIGPIPE is set to
 /// `SIG_IGN` here so a downstream consumer closing the pipe surfaces
 /// as `EPIPE` on `write(2)` instead of a nexus signal death.
@@ -212,7 +210,7 @@ pub fn start(tmpdir: &str, output_format: OutputFormat, daemon: bool) {
             }
         };
         // Export to child pools via env.
-        crate::process::set_startup_env("MORLOC_NEXUS_STDIO_SOCK", &path);
+        crate::process::set_startup_env(morloc_runtime_types::env::NEXUS_STDIO_SOCK.name, &path);
         let socket_path = path.clone();
         std::thread::Builder::new()
             .name("morloc-stdio-server".into())
@@ -252,28 +250,21 @@ fn handle_connection(mut stream: UnixStream) -> std::io::Result<()> {
         }
         match op_buf[0] {
             OP_NEXT_STDIO => {
-                let mut req = [0u8; 8];
-                stream.read_exact(&mut req)?;
-                let slot_id = i64::from_le_bytes(req);
+                let slot_id = read_handle(&mut stream)?;
                 serve_op(&mut stream, |_| Ok(do_next(slot_id)))?;
             }
             OP_OPEN_STREAM => {
                 serve_op(&mut stream, do_open_stream)?;
             }
             OP_ADOPT_STREAM => {
-                let mut req = [0u8; 8];
-                stream.read_exact(&mut req)?;
-                let handle = i64::from_le_bytes(req);
+                let handle = read_handle(&mut stream)?;
                 serve_op(&mut stream, |_| Ok(do_adopt_stream(handle)))?;
             }
             OP_SPAWN => {
                 serve_op(&mut stream, do_spawn)?;
             }
             other => {
-                write_response(
-                    &mut stream,
-                    Resp::Err(format!("unknown stdio opcode {}", other)),
-                )?;
+                Reply::Err(format!("unknown stdio opcode {}", other)).write(&mut stream)?;
                 return Ok(());
             }
         }
@@ -284,10 +275,7 @@ pub(crate) fn set_daemon_mode(daemon: bool) {
     DAEMON_MODE.store(daemon, std::sync::atomic::Ordering::Release);
 }
 
-extern "C" {
-    fn morloc_shm_user_enter() -> *mut std::ffi::c_void;
-    fn morloc_shm_user_leave(user: *mut std::ffi::c_void);
-}
+use crate::sys::{morloc_shm_user_enter, morloc_shm_user_leave};
 
 struct ShmUser(*mut std::ffi::c_void);
 
@@ -299,21 +287,21 @@ impl Drop for ShmUser {
 
 pub(crate) fn serve_op(
     stream: &mut UnixStream,
-    compute: impl FnOnce(&mut UnixStream) -> std::io::Result<Resp>,
+    compute: impl FnOnce(&mut UnixStream) -> std::io::Result<Reply>,
 ) -> std::io::Result<()> {
     // DAEMON-1
     let user = unsafe { morloc_shm_user_enter() };
     if user.is_null() {
         let why = "the daemon is recovering from a pool crash";
-        write_response(stream, Resp::Err(why.into()))?;
+        Reply::Err(why.into()).write(stream)?;
         return Err(std::io::Error::other(why));
     }
     let _user = ShmUser(user);
     match morloc_runtime_types::panic::catch(|| compute(stream)) {
-        Ok(resp) => write_response(stream, resp?),
+        Ok(resp) => resp?.write(stream),
         Err(_) => {
             // PANIC-3
-            let _ = write_response(stream, Resp::Err("internal error".into()));
+            let _ = Reply::Err("internal error".into()).write(stream);
             let _ = stream.shutdown(std::net::Shutdown::Both);
             if DAEMON_MODE.load(std::sync::atomic::Ordering::Acquire) {
                 crate::process::fail_daemon();
@@ -323,23 +311,15 @@ pub(crate) fn serve_op(
     }
 }
 
-pub(crate) enum Resp {
-    Ok(i64, u64), // relptr, size (NEXT_STDIO success)
-    Ack,           // write success
-    Eof,
-    Err(String),
-    PipeClosed,    // downstream consumer closed the pipe (EPIPE)
-}
-
 /// Map a stdio-write result to a response, distinguishing a broken pipe
 /// (an `<IO>` condition the pool must not swallow with @catch) from a
 /// generic write error.
-fn write_resp(r: Result<(), crate::stdio_bridge::WriteError>) -> Resp {
+fn write_resp(r: Result<(), crate::stdio_bridge::WriteError>) -> Reply {
     use crate::stdio_bridge::WriteError;
     match r {
-        Ok(()) => Resp::Ack,
+        Ok(()) => Reply::Ack,
         Err(WriteError::BrokenPipe) => pipe_closed_resp(),
-        Err(WriteError::Other(e)) => Resp::Err(format!("stdio write: {}", e)),
+        Err(WriteError::Other(e)) => Reply::Err(format!("stdio write: {}", e)),
     }
 }
 
@@ -348,7 +328,7 @@ fn write_resp(r: Result<(), crate::stdio_bridge::WriteError>) -> Resp {
 /// with the conventional SIGPIPE status (141) after a full teardown --
 /// this never returns. In daemon mode the nexus serves other clients, so
 /// it returns `PipeClosed` to fail just the current call instead.
-fn pipe_closed_resp() -> Resp {
+fn pipe_closed_resp() -> Reply {
     if !DAEMON_MODE.load(std::sync::atomic::Ordering::Acquire) {
         crate::process::mark_broken_pipe();
         // The stream writer calling this must not run the teardown that
@@ -360,24 +340,10 @@ fn pipe_closed_resp() -> Resp {
                 .spawn(|| crate::process::exit_broken_pipe());
         });
     }
-    Resp::PipeClosed
+    Reply::PipeClosed
 }
 
-extern "C" {
-    fn morloc_custody_open(
-        mode: u8,
-        path: *const u8,
-        path_len: usize,
-        schema: *const u8,
-        schema_len: usize,
-        pid: u32,
-        start: u64,
-        call_id: u64,
-        errmsg: *mut *mut std::ffi::c_char,
-    ) -> i64;
-    fn morloc_custody_adopt(handle: i64, errmsg: *mut *mut std::ffi::c_char) -> i32;
-    fn morloc_custody_set_stdio_sink(sink: *const std::ffi::c_void);
-}
+use crate::sys::{morloc_custody_adopt, morloc_custody_open, morloc_custody_set_stdio_sink};
 
 fn take_errmsg(err: *mut std::ffi::c_char) -> String {
     if err.is_null() {
@@ -389,42 +355,23 @@ fn take_errmsg(err: *mut std::ffi::c_char) -> String {
 }
 
 /// `OP_OPEN_STREAM`: open a file `OStream` for a pool (SLOT-10).
-fn do_open_stream(stream: &mut UnixStream) -> std::io::Result<Resp> {
-    let mut head = [0u8; 1 + 4 + 8 + 8];
-    stream.read_exact(&mut head)?;
-    let mode = head[0];
-    let pid = u32::from_le_bytes(head[1..5].try_into().unwrap());
-    let start = u64::from_le_bytes(head[5..13].try_into().unwrap());
-    let call_id = u64::from_le_bytes(head[13..21].try_into().unwrap());
-    let path = read_sized(stream)?;
-    let schema = read_sized(stream)?;
+fn do_open_stream(stream: &mut UnixStream) -> std::io::Result<Reply> {
+    let morloc_runtime_types::stdio_proto::OpenStream { mode, pid, start, call_id, path, schema } =
+        morloc_runtime_types::stdio_proto::OpenStream::decode(stream)?;
     let mut err: *mut std::ffi::c_char = std::ptr::null_mut();
     let handle = unsafe {
         morloc_custody_open(mode, path.as_ptr(), path.len(), schema.as_ptr(), schema.len(), pid, start, call_id, &mut err)
     };
-    Ok(if handle < 0 { Resp::Err(take_errmsg(err)) } else { Resp::Ok(handle, 0) })
-}
-
-fn read_sized(stream: &mut UnixStream) -> std::io::Result<Vec<u8>> {
-    let mut len = [0u8; 4];
-    stream.read_exact(&mut len)?;
-    let n = u32::from_le_bytes(len) as usize;
-    const MAX_FIELD: usize = 1 << 20;
-    if n > MAX_FIELD {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "request field too long"));
-    }
-    let mut v = vec![0u8; n];
-    stream.read_exact(&mut v)?;
-    Ok(v)
+    Ok(if handle < 0 { Reply::Err(take_errmsg(err)) } else { Reply::Value(handle, 0) })
 }
 
 /// `OP_ADOPT_STREAM`: start writing a pool's stdout or stderr stream (SLOT-16).
-fn do_adopt_stream(handle: i64) -> Resp {
+fn do_adopt_stream(handle: i64) -> Reply {
     let mut err: *mut std::ffi::c_char = std::ptr::null_mut();
     if unsafe { morloc_custody_adopt(handle, &mut err) } != 0 {
-        Resp::Err(take_errmsg(err))
+        Reply::Err(take_errmsg(err))
     } else {
-        Resp::Ok(0, 0)
+        Reply::Value(0, 0)
     }
 }
 
@@ -442,9 +389,9 @@ pub(crate) unsafe extern "C" fn stdio_sink(
         .map(|v| if v.iov_len == 0 { &[][..] } else { std::slice::from_raw_parts(v.iov_base as *const u8, v.iov_len) })
         .collect();
     match do_write(handle, crate::stdio_bridge::Frame(&parts)) {
-        Resp::Ack | Resp::Ok(..) | Resp::Eof => 0,
-        Resp::PipeClosed => 2,
-        Resp::Err(m) => {
+        Reply::Ack | Reply::Value(..) | Reply::Eof => 0,
+        Reply::PipeClosed => 2,
+        Reply::Err(m) => {
             if !errmsg.is_null() {
                 let c = std::ffi::CString::new(m.replace('\0', " ")).unwrap_or_default();
                 *errmsg = libc::strdup(c.as_ptr());
@@ -454,63 +401,14 @@ pub(crate) unsafe extern "C" fn stdio_sink(
     }
 }
 
-fn write_response(stream: &mut UnixStream, resp: Resp) -> std::io::Result<()> {
-    match resp {
-        Resp::Ok(relptr, size) => {
-            stream.write_all(&[STATUS_OK])?;
-            stream.write_all(&relptr.to_le_bytes())?;
-            stream.write_all(&size.to_le_bytes())?;
-        }
-        Resp::Ack => {
-            stream.write_all(&[STATUS_OK])?;
-        }
-        Resp::Eof => {
-            stream.write_all(&[STATUS_EOF])?;
-        }
-        Resp::Err(msg) => {
-            stream.write_all(&[STATUS_ERR])?;
-            let bytes = msg.as_bytes();
-            let len = bytes.len().min(u32::MAX as usize) as u32;
-            stream.write_all(&len.to_le_bytes())?;
-            stream.write_all(&bytes[..len as usize])?;
-        }
-        Resp::PipeClosed => {
-            stream.write_all(&[STATUS_PIPE_CLOSED])?;
-        }
-    }
-    Ok(())
-}
-
 /// Handle a `SPAWN` request: start a channel's producer and watch it here,
 /// in the process that outlives every pool worker.
-fn do_spawn(stream: &mut UnixStream) -> std::io::Result<Resp> {
-    extern "C" {
-        fn mlc_spawn_watched(
-            socket_path: *const std::ffi::c_char, mid: u32, args: *const *const u8,
-            nargs: usize, handle: i64, errmsg: *mut *mut std::ffi::c_char,
-        ) -> bool;
-    }
-    let mut head = [0u8; 16];
-    stream.read_exact(&mut head)?;
-    let handle = i64::from_le_bytes(head[0..8].try_into().unwrap());
-    let mid = u32::from_le_bytes(head[8..12].try_into().unwrap());
-    let path_len = u32::from_le_bytes(head[12..16].try_into().unwrap()) as usize;
-    let mut path = vec![0u8; path_len];
-    stream.read_exact(&mut path)?;
-    let mut n = [0u8; 4];
-    stream.read_exact(&mut n)?;
-    let nargs = u32::from_le_bytes(n) as usize;
-    let mut packets: Vec<Vec<u8>> = Vec::with_capacity(nargs);
-    for _ in 0..nargs {
-        let mut len = [0u8; 8];
-        stream.read_exact(&mut len)?;
-        let mut p = vec![0u8; u64::from_le_bytes(len) as usize];
-        stream.read_exact(&mut p)?;
-        packets.push(p);
-    }
+fn do_spawn(stream: &mut UnixStream) -> std::io::Result<Reply> {
+    use crate::sys::mlc_spawn_watched;
+    let Spawn { handle, mid, socket_path: path, packets } = Spawn::decode(stream)?;
     let path = match std::ffi::CString::new(path) {
         Ok(p) => p,
-        Err(_) => return Ok(Resp::Err("SPAWN: socket path contains NUL".into())),
+        Err(_) => return Ok(Reply::Err("SPAWN: socket path contains NUL".into())),
     };
     let ptrs: Vec<*const u8> = packets.iter().map(|p| p.as_ptr()).collect();
     let mut err: *mut std::ffi::c_char = std::ptr::null_mut();
@@ -519,10 +417,10 @@ fn do_spawn(stream: &mut UnixStream) -> std::io::Result<Resp> {
         if !err.is_null() {
             let msg = std::ffi::CStr::from_ptr(err).to_string_lossy().into_owned();
             libc::free(err as *mut std::ffi::c_void);
-            return Ok(Resp::Err(msg));
+            return Ok(Reply::Err(msg));
         }
     }
-    Ok(Resp::Ack)
+    Ok(Reply::Ack)
 }
 
 fn assert_nexus_pid() {
@@ -544,11 +442,11 @@ fn assert_nexus_pid() {
 /// sub-packet bytes (header + metadata + payload as a self-contained
 /// `MORLOC_DATA_PACKET`). Caller owns the block and is responsible for
 /// `shfree`.
-fn do_next(slot_id: i64) -> Resp {
+fn do_next(slot_id: i64) -> Reply {
     use morloc_runtime_types::packet::PacketHeader;
     let mut slot = match STDIN_SLOT.lock() {
         Ok(s) => s,
-        Err(e) => return Resp::Err(format!("stdin mutex poisoned: {}", e)),
+        Err(e) => return Reply::Err(format!("stdin mutex poisoned: {}", e)),
     };
     // First call: sniff the leading 32-byte header and classify the input
     // as a morloc STREAM packet, a lone morloc DATA packet, or foreign
@@ -560,13 +458,13 @@ fn do_next(slot_id: i64) -> Resp {
             crate::stdio_bridge::stdio_slot_schema(slot_id)
         } {
             Ok(s) => s,
-            Err(e) => return Resp::Err(format!("NEXT_STDIO schema lookup: {}", e)),
+            Err(e) => return Reply::Err(format!("NEXT_STDIO schema lookup: {}", e)),
         };
-        let mut hdr = [0u8; 32];
+        let mut hdr = [0u8; PKT_HEADER_SIZE];
         match read_fill_fd(slot.fd, &mut hdr) {
-            Ok(0)  => return Resp::Eof, // empty stdin: no data is legitimate
-            Ok(32) => {}                // full header -> classify below
-            Ok(n)  => return Resp::Err(format!(
+            Ok(0)  => return Reply::Eof, // empty stdin: no data is legitimate
+            Ok(PKT_HEADER_SIZE) => {}              // full header -> classify below
+            Ok(n)  => return Reply::Err(format!(
                 "stdin ended after {} byte(s); a morloc packet header is 32. \
                  Whatever writes this pipe is not emitting morloc framing. A \
                  morloc program emits it only when asked, so add `-f packet` \
@@ -574,13 +472,16 @@ fn do_next(slot_id: i64) -> Resp {
                  input is not supported on stdin.",
                 n,
             )),
-            Err(e) => return Resp::Err(e),
+            Err(e) => return Reply::Err(e),
         }
         let header = match PacketHeader::from_bytes(&hdr) {
             Ok(h) => h,
-            Err(_) => return Resp::Err(
+            Err(e) if hdr[..4] == morloc_runtime_types::packet::PACKET_MAGIC.to_le_bytes() => {
+                return Reply::Err(format!("stdin: {e}"))
+            }
+            Err(_) => return Reply::Err(
                 "stdin is not a morloc packet; expected a morloc data or \
-                 stream packet. Foreign formats (JSON, MessagePack, CSV, ...) \
+                 stream packet. Foreign formats (JSON, CSV, ...) \
                  are not supported on stdin. A morloc program writes packets \
                  only when asked: add `-f packet` to the command on the \
                  writing end of this pipe.".into(),
@@ -589,10 +490,10 @@ fn do_next(slot_id: i64) -> Resp {
         if header.is_stream() {
             let mut meta = Vec::new();
             if !morloc_runtime_types::net_limits::read_declared(&mut meta, header.offset as u64, |b| read_exact_fd(slot.fd, b)).unwrap_or(false) {
-                return Resp::Err("stdin: EOF inside stream metadata block".into());
+                return Reply::Err("stdin: EOF inside stream metadata block".into());
             }
             if let Err(e) = check_incoming_schema(&meta, &expected_schema, "stdin stream") {
-                return Resp::Err(e);
+                return Reply::Err(e);
             }
             slot.header_done = true;
             // fall through: read_one_subpacket reads the first sub-packet.
@@ -606,16 +507,16 @@ fn do_next(slot_id: i64) -> Resp {
             let meta_len = header.offset as usize;
             let mut prefix = hdr.to_vec();
             if !morloc_runtime_types::net_limits::read_declared(&mut prefix, meta_len as u64, |b| read_exact_fd(slot.fd, b)).unwrap_or(false) {
-                return Resp::Err("stdin: EOF inside data-packet metadata".into());
+                return Reply::Err("stdin: EOF inside data-packet metadata".into());
             }
-            if let Err(e) = check_incoming_schema(&prefix[32..], &expected_schema, "stdin data packet") {
-                return Resp::Err(e);
+            if let Err(e) = check_incoming_schema(&prefix[PKT_HEADER_SIZE..], &expected_schema, "stdin data packet") {
+                return Reply::Err(e);
             }
             slot.pending_prefix = Some(prefix);
             slot.single_data = true;
             slot.header_done = true;
         } else {
-            return Resp::Err(
+            return Reply::Err(
                 "stdin morloc packet is neither a data packet nor a stream \
                  packet (a call/ping/footer packet cannot be read as an \
                  input stream)".into(),
@@ -623,9 +524,9 @@ fn do_next(slot_id: i64) -> Resp {
         }
     }
     match read_one_subpacket_into_shm(&mut *slot) {
-        Ok(Some((relptr, size))) => Resp::Ok(relptr, size),
-        Ok(None) => Resp::Eof,
-        Err(e) => Resp::Err(e),
+        Ok(Some((relptr, size))) => Reply::Value(relptr, size),
+        Ok(None) => Reply::Eof,
+        Err(e) => Reply::Err(e),
     }
 }
 
@@ -676,42 +577,42 @@ fn check_incoming_schema(meta: &[u8], expected_schema: &str, what: &str) -> Resu
 /// is a self-contained voidstar `MORLOC_DATA_PACKET` sub-packet (or the
 /// stream footer). Depending on the output format it is emitted
 /// immediately (jsonl / json array / packet / voidstar -- constant
-/// memory) or, for the table/msgpack formats which cannot be produced
+/// memory) or, for the table formats which cannot be produced
 /// chunk-by-chunk, rejected with an actionable error.
-fn do_write(slot_id: i64, frame: crate::stdio_bridge::Frame<'_>) -> Resp {
+fn do_write(slot_id: i64, frame: crate::stdio_bridge::Frame<'_>) -> Reply {
     use crate::stdio_bridge as br;
 
     // Which stdio kind? Read from the SHM registry via the runtime.
     let stdio_kind = match unsafe { br::stdio_kind_of(slot_id) } {
         Ok(Some(k)) => k,
-        Ok(None) => return Resp::Err(format!(
+        Ok(None) => return Reply::Err(format!(
             "stdio write: slot {:#x} is not stdio-bound", slot_id,
         )),
-        Err(e) => return Resp::Err(format!("stdio write: {}", e)),
+        Err(e) => return Reply::Err(format!("stdio write: {}", e)),
     };
     // A write to a stdin-bound slot is a caller bug.
     let slot_mtx = match stdio_kind {
         STDIO_KIND_STDOUT => &STDOUT_SLOT,
         STDIO_KIND_STDERR => &STDERR_SLOT,
-        _ => return Resp::Err(format!(
+        _ => return Reply::Err(format!(
             "stdio write: unsupported stdio_kind {} for write path", stdio_kind,
         )),
     };
     let route = if stdio_kind == STDIO_KIND_STDOUT { stdout_route() } else { StdoutRoute::Direct };
     if route == StdoutRoute::Save {
         if let Err(e) = stage_write(slot_id, frame) {
-            return Resp::Err(format!("saving the stdout stream: {}", e));
+            return Reply::Err(format!("saving the stdout stream: {}", e));
         }
         if !crate::stage::stdout_on()
             || STAGE_STDOUT_BROKEN.load(std::sync::atomic::Ordering::Acquire)
         {
-            return Resp::Ack;
+            return Reply::Ack;
         }
     }
 
     let mut slot = match slot_mtx.lock() {
         Ok(s) => s,
-        Err(e) => return Resp::Err(format!("stdio write mutex poisoned: {}", e)),
+        Err(e) => return Reply::Err(format!("stdio write mutex poisoned: {}", e)),
     };
 
     // stderr: unchanged verbatim pass-through (raw stream-packet framing).
@@ -720,7 +621,7 @@ fn do_write(slot_id: i64, frame: crate::stdio_bridge::Frame<'_>) -> Resp {
             match unsafe { br::write_stream_header_for_slot(slot.fd, slot_id) } {
                 Ok(_) => { slot.header_done = true; }
                 Err(br::WriteError::BrokenPipe) => return pipe_closed_resp(),
-                Err(br::WriteError::Other(e)) => return Resp::Err(format!("stdio write header: {}", e)),
+                Err(br::WriteError::Other(e)) => return Reply::Err(format!("stdio write header: {}", e)),
             }
         }
         return write_resp(unsafe { br::write_frame_to_fd(slot.fd, frame) });
@@ -728,7 +629,7 @@ fn do_write(slot_id: i64, frame: crate::stdio_bridge::Frame<'_>) -> Resp {
 
     // SLOT-40: nothing follows the run's final footer.
     if slot.ended {
-        return Resp::Err("stdout: the run's output has already ended".into());
+        return Reply::Err("stdout: the run's output has already ended".into());
     }
 
     // stdout: transcode per -f. Classify from the 32-byte header only;
@@ -736,13 +637,13 @@ fn do_write(slot_id: i64, frame: crate::stdio_bridge::Frame<'_>) -> Resp {
     // packet pass-through path stays zero-copy for large streams.
     let cfg = render_cfg();
     let Some(hdr) = frame.header() else {
-        return Resp::Err(format!(
+        return Reply::Err(format!(
             "stdio write: blob is {} bytes, smaller than a packet header", frame.len(),
         ));
     };
     let header = match PacketHeader::from_bytes(&hdr) {
         Ok(h) => h,
-        Err(e) => return Resp::Err(format!("stdio write header parse: {}", e)),
+        Err(e) => return Reply::Err(format!("stdio write header parse: {}", e)),
     };
     let is_footer = header.is_footer();
     let is_data = header.is_data();
@@ -782,7 +683,7 @@ fn do_write(slot_id: i64, frame: crate::stdio_bridge::Frame<'_>) -> Resp {
             }
             OutputFormat::Raw => {
                 if is_data {
-                    unsafe { br::emit_subpacket_raw(frame, 32 + header.offset as usize) }
+                    unsafe { br::emit_subpacket_raw(frame, PKT_HEADER_SIZE + header.offset as usize) }
                 } else {
                     Ok(()) // footer: raw has no closing frame
                 }
@@ -819,8 +720,7 @@ fn do_write(slot_id: i64, frame: crate::stdio_bridge::Frame<'_>) -> Resp {
                     Ok(())
                 }
             }
-            OutputFormat::MessagePack
-            | OutputFormat::Arrow
+            OutputFormat::Arrow
             | OutputFormat::Parquet
             | OutputFormat::Csv
             | OutputFormat::Tsv => Err(br::WriteError::Other(format!(
@@ -836,7 +736,7 @@ fn do_write(slot_id: i64, frame: crate::stdio_bridge::Frame<'_>) -> Resp {
     if route == StdoutRoute::Save {
         if let Err(br::WriteError::BrokenPipe) = result {
             STAGE_STDOUT_BROKEN.store(true, std::sync::atomic::Ordering::Release);
-            return Resp::Ack;
+            return Reply::Ack;
         }
     }
     write_resp(result)
@@ -1074,7 +974,7 @@ fn read_one_subpacket_into_shm(slot: &mut StdioSlot) -> Result<Option<(i64, u64)
 
     // Lone DATA packet: [header][metadata] already buffered; read payload.
     if let Some(prefix) = slot.pending_prefix.take() {
-        let header = PacketHeader::from_bytes(prefix[..32].try_into().unwrap())
+        let header = PacketHeader::from_bytes(prefix[..PKT_HEADER_SIZE].try_into().unwrap())
             .map_err(|e| format!("stdin data-packet header parse: {}", e))?;
         reject_unreadable_subpacket(&header)?;
         let fd = slot.fd;
@@ -1093,7 +993,7 @@ fn read_one_subpacket_into_shm(slot: &mut StdioSlot) -> Result<Option<(i64, u64)
 
     // Stream sub-packet: read a fresh header + body.
     let fd = slot.fd;
-    let mut hdr = [0u8; 32];
+    let mut hdr = [0u8; PKT_HEADER_SIZE];
     // SLOT-29: the input ends only at a final footer that does not say FAILED.
     match read_fill_fd(fd, &mut hdr)? {
         0 => return Err("stdin: the stream ended without a final footer, so its writer did not finish it".into()),
@@ -1132,7 +1032,7 @@ fn read_one_subpacket_into_shm(slot: &mut StdioSlot) -> Result<Option<(i64, u64)
 /// so only a final footer that does not say FAILED ends it cleanly.
 fn stdin_footer_ends(
     fd: i32,
-    hdr: &[u8; 32],
+    hdr: &[u8; PKT_HEADER_SIZE],
     header: &morloc_runtime_types::packet::PacketHeader,
 ) -> Result<(), String> {
     // A footer's metadata is its payload: `length` covers it all (NET-10).
@@ -1275,7 +1175,7 @@ mod end_tests {
     fn a_piped_stream_holding_another_packet_is_refused() {
         let (r, w) = pipe();
         let ping = pk::PacketHeader::ping().to_bytes();
-        assert_eq!(unsafe { libc::write(w, ping.as_ptr() as *const libc::c_void, ping.len()) }, 32);
+        assert_eq!(unsafe { libc::write(w, ping.as_ptr() as *const libc::c_void, ping.len()) }, PKT_HEADER_SIZE as isize);
         unsafe { libc::close(w) };
         let mut slot = StdioSlot::new(r);
         slot.header_done = true;

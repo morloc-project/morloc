@@ -36,7 +36,7 @@ same name sees what was taken.
   the let with the same index in the other. That is wrong only if the
   twins' let indices differ; no golden showed it, and the ownership check
   reported nothing. C++ moves (OWN-2) are planned per segment.
-- **The C++ OWN-1 check runs only under `MORLOC_CHECK_OWNERSHIP`.**
+- **The C++ OWN-1 check runs only under `MORLOC_TEST_CHECK_OWNERSHIP`.**
   [read, 2026-10-21] Against compiler/README.md (fail loudly).
   Pools/CAbi/Members/Cpp.hs:734 reads the variable; only
   GoldenMakefileTests.hs sets it, so a user build compiles a C++ pool that
@@ -54,7 +54,7 @@ same name sees what was taken.
   callee returns an argument) before changing who releases it.
 
 - **The ownership check trusts the last-read marks.** [reproduced,
-  2026-11-21, by a planted bug] `MORLOC_CHECK_OWNERSHIP` checks the takes
+  2026-11-21, by a planted bug] `MORLOC_TEST_CHECK_OWNERSHIP` checks the takes
   and moves a member decided against evaluation order, given which reads
   are marked as last reads; it does not check that a rendered move sits at
   one. A C++ member changed to move an owned let at any read in a keeping

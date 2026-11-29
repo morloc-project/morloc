@@ -10,7 +10,7 @@
 - **Reader slot test fails under the gate.** [reproduced once] Against
   SLOT-9. The full gate on 2026-10-11 failed
   `stream::tests::a_readers_slot_for_a_stream_another_process_closed_is_released`
-  (morloc-runtime/src/stream.rs, the final `assert!` of the forked child's
+  (morloc-runtime/src/stream/tests.rs, the final `assert!` of the forked child's
   result). 40 isolated runs and 4 full `cargo test -p morloc-runtime --lib`
   runs passed. The child's diagnostic line ("slot before ..., released ...,
   references held ...") is not kept by the gate's filter, so which of the
@@ -110,3 +110,17 @@
   Complexity group timed out (1 s and 10 s budgets, and the deep
   singly-used-parameter chain at k=4000, then at 20 s). Each passes alone.
   Same cause as the entry above: a wall-clock bound measures load.
+- **A panic in a bare-forked test child is not caught.** [read
+  2026-11-29] These children run test code with no `catch_unwind`:
+  stream_bench.rs `in_child`, par_pool.rs ~966, ~1143, ~1344 and
+  arrow_shm.rs ~2092, ipc_ffi.rs `connecting_child`. A panic unwinds into libtest in a child without its
+  runner thread, and drops the parent's values it copied, a TempDir among
+  them, which removes the parent's directory.
+- **A test override toggled by hand leaks on a panic.** [read 2026-11-29]
+  shm/poison_tests.rs `poison_tests` sets `set_poison_on_free(true)` and clears it by
+  hand; a failing assertion between the two leaves poisoning on for later
+  tests in the process.
+- **The stdio sink a test installs stays for the process.** [read
+  2026-11-28] `custody::set_stdio_sink` is first-set-wins (custody.rs:625);
+  eight write-behind stdout tests install `recording_sink` (stream/write_behind_tests.rs), so any other stdio test sees the recording sink or the
+  test-socket path depending on test order. No failure known.

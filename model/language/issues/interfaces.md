@@ -53,14 +53,29 @@ re-checked.
   a test asserts a JSON `"-"` passes (:2079). IFACE-17 makes a JSON `"-"` a path named `-`; whether
   the pool then opens that file or standard input is unchecked.
 - **Internal argument errors are classed bad-request.** [read]
-  morloc-runtime/src/daemon_ffi.rs:2553-2554: any `call_arg_packet` error,
+  morloc-runtime/src/daemon_ffi/dispatch.rs `dispatch_request`: any `call_arg_packet` error,
   SHM exhaustion included, answers 400 (IFACE-10).
 
 ## Output (IFACE-9)
 
 - **Non-finite floats.** [read, survey] Lists, records and tables write
-  the strings `"nan"`/`"inf"` (morloc-runtime/src/json.rs `write_float`,
-  arrow_ffi.rs `push_float`) where the advertised schema says `number`.
+  the strings `"nan"`/`"inf"`/`"-inf"` (one table,
+  morloc-runtime-types/src/json_text.rs `NONFINITE`) where the advertised
+  schema says `number`. Needs a ruling (IFACE-9, WIRE-9 leave it open).
+- **Readers of non-finite floats accept different spellings.** [read]
+  Every reader matches the `NONFINITE` tokens through
+  `json_text::parse_nonfinite`, but around it: the JSON value reader
+  (morloc-runtime/src/json.rs `parse_float`, `parse_f32`) also takes any
+  spelling `f64::from_str` takes (`NaN`, `Infinity`, `+inf`, any case,
+  quoted or bare); delimited cells (delimited.rs `float`) and table JSON
+  (arrow_ffi.rs `nonfinite`) take only the tokens; argv and a whole
+  file or stdin value (morloc-manifest cli_value.rs
+  `maybe_float_special_to_json`) also take one leading backslash
+  (`\-inf`), which an `@form list` cell (cli.rs `cell_json`) refuses.
+  What counts as a float there differs too: `cell_json` and header
+  detection look through nested optionals (cli.rs `is_float_schema`),
+  argv and whole values through one (`is_float_scalar`). Rule with the
+  spelling above.
 
 ## Failure (IFACE-10)
 
@@ -72,7 +87,7 @@ re-checked.
   [read] When a pool crash starts recovery, the pools are killed under the
   calls still running on them, which fail as internal errors ("pool
   died"); only a shutdown remaps them to recovering
-  (morloc-runtime/src/daemon_ffi.rs `dispatch`, `POOLS_STOPPED`). The
+  (morloc-runtime/src/daemon_ffi/dispatch.rs `dispatch`, `POOLS_STOPPED`). The
   caller cannot tell its call is retryable. Daemon and MCP alike. A call
   admitted while another call is checking for a dead pool, before that
   check closes the request gate, fails the same way.
@@ -98,8 +113,8 @@ re-checked.
 ## Limits (IFACE-12)
 
 - **Concurrent calls to one streaming command may clash.** [speculative]
-  "@stdout already open in this nexus" (morloc-runtime/src/stream.rs:
-  2437-2446).
+  "@stdout already open in this nexus" (morloc-runtime/src/stream/stdio.rs
+  `open_stdio_in`).
 
 ## Front end and its children (IFACE-2, IFACE-20, IFACE-23)
 

@@ -10,8 +10,9 @@
 (* number as soon as the create succeeds, then initialises the volume and   *)
 (* releases the lock. A name that already exists (its creator died before   *)
 (* bumping) is used if initialised and skipped otherwise; it is never       *)
-(* removed. A process may also map an initialised volume at any time, as    *)
-(* resolving a pointer into it does.                                        *)
+(* removed. A creator whose initialisation fails removes the name it made;  *)
+(* that failure is not modelled. A process may also map an initialised      *)
+(* volume at any time, as resolving a pointer into it does.                 *)
 EXTENDS Naturals, FiniteSets
 
 CONSTANT Variant

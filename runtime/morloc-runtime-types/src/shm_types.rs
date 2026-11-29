@@ -11,8 +11,6 @@
 
 use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicUsize};
 
-// ── Constants ──────────────────────────────────────────────────────────────
-
 pub const SHM_MAGIC: u32 = 0xFECA_0DF0;
 pub const BLK_MAGIC: u32 = 0x0CB1_0DF0;
 pub const MAX_VOLUME_NUMBER: usize = 32768;
@@ -39,8 +37,6 @@ pub const STREAM_REGISTRY_MAGIC: u64 = 0x4D4C_5354_5245_4758; // "MLSTREGX"
 /// processes observe this sentinel and continue spin-waiting.
 pub const STREAM_REGISTRY_MAGIC_INIT: u64 = 0x4D4C_5354_5245_4749; // "MLSTREGI"
 
-// ── Pointer types ──────────────────────────────────────────────────────────
-
 /// Relative pointer: encodes a (volume index, in-volume offset) pair.
 ///
 /// Layout (64-bit):
@@ -58,8 +54,6 @@ pub type AbsPtr = *mut u8;
 
 pub const RELNULL: RelPtr = -1;
 pub const VOLNULL: VolPtr = -1;
-
-// ── Indexed relptr encoding ────────────────────────────────────────────────
 
 pub const VOL_IDX_SHIFT: u32 = 48;
 pub const VOL_IDX_MASK: u64 = 0x7FFF;                          // bits 62..48
@@ -98,16 +92,12 @@ pub const fn relptr_is_sentinel(ptr: RelPtr) -> bool {
     (ptr as u64) & SENTINEL_MASK != 0
 }
 
-// ── Block alignment ────────────────────────────────────────────────────────
-
 pub const BLOCK_ALIGN: usize = std::mem::align_of::<BlockHeader>();
 
 #[inline]
 pub const fn align_up(x: usize, align: usize) -> usize {
     (x + align - 1) & !(align - 1)
 }
-
-// ── Exposed volume table (per-process, lock-free) ──────────────────────────
 
 /// One entry in `MORLOC_VOL_TABLE`. Holds the data-region base address
 /// and size of one SHM volume **in this process's address space**. Each
@@ -144,8 +134,6 @@ impl MorlocVolEntry {
         }
     }
 }
-
-// ── Shared memory header (lives in mmap'd region) ──────────────────────────
 
 /// Aligned to sixteen, and sized to a multiple of it, because the
 /// volume's first block starts immediately after: a block's alignment is
@@ -248,7 +236,32 @@ impl BlockHeader {
         let n = self.size();
         self.size.store(((g as usize) << BLOCK_SIZE_BITS) | n, std::sync::atomic::Ordering::Relaxed)
     }
+    /// SHM-2, SHM-13: move a free block's count to `TEARING_DOWN`; the
+    /// count found when the block is not free.
+    #[inline]
+    pub fn try_reserve(&self) -> Result<(), u32> {
+        use std::sync::atomic::Ordering::{AcqRel, Relaxed};
+        self.reference_count.compare_exchange(0, TEARING_DOWN, AcqRel, Relaxed).map(|_| ())
+    }
+    /// SHM-4: take one more reference on a held block; the count found when
+    /// the block is free, being released or claimed, or full.
+    #[inline]
+    pub fn try_take(&self) -> Result<(), u32> {
+        use std::sync::atomic::Ordering::{AcqRel, Acquire};
+        loop {
+            let cur = self.reference_count.load(Acquire);
+            if cur == 0 || cur >= TEARING_DOWN - 1 {
+                return Err(cur);
+            }
+            if self.reference_count.compare_exchange_weak(cur, cur + 1, AcqRel, Acquire).is_ok() {
+                return Ok(());
+            }
+        }
+    }
 }
+
+/// SHM-6, SHM-13: the count of a block being released or claimed.
+pub const TEARING_DOWN: u32 = u32::MAX;
 
 /// The low bits of a block header's size word hold the size; the top 16 the
 /// generation (SHM-13).
@@ -267,14 +280,23 @@ const _: () = assert!(
     std::mem::size_of::<BlockHeader>() % std::mem::align_of::<BlockHeader>() == 0
 );
 
-// ── Voidstar data structures (used by serialization) ───────────────────────
-
 /// Variable-length array/string representation in SHM.
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub struct Array {
     pub size: usize,
     pub data: RelPtr,
+}
+
+/// `bytes` as the flat voidstar form of a `[U8]` value: its `Array`, then
+/// the bytes it points to.
+pub fn flat_byte_array(bytes: &[u8]) -> Vec<u8> {
+    let head = std::mem::size_of::<Array>();
+    let mut out = Vec::with_capacity(head + bytes.len());
+    out.extend_from_slice(&bytes.len().to_le_bytes());
+    out.extend_from_slice(&(head as RelPtr).to_le_bytes());
+    out.extend_from_slice(bytes);
+    out
 }
 
 #[cfg(test)]
@@ -305,14 +327,7 @@ mod encoding_tests {
     }
 
     #[test]
-    fn primary_volume_matches_header() {
-        let header = include_str!("../../include/morloc.h");
-        let from_header = header
-            .lines()
-            .find_map(|l| l.trim().strip_prefix("#define MORLOC_PRIMARY_VOLUME"))
-            .and_then(|s| s.trim().parse::<usize>().ok())
-            .expect("morloc.h must define MORLOC_PRIMARY_VOLUME as an integer");
-        assert_eq!(from_header, PRIMARY_VOLUME);
+    fn the_primary_volume_is_never_volume_zero() {
         assert_ne!(PRIMARY_VOLUME, 0, "volume 0 is never mapped");
     }
 

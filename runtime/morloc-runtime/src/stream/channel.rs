@@ -1,4 +1,4 @@
-use super::{free_uncounted, shm_copy_bytes, slot_owns, AbsPtr, RelPtr, SlotGuard, Unqueued};
+use super::*;
 use crate::error::MorlocError;
 use std::sync::atomic::AtomicU32;
 
@@ -248,5 +248,268 @@ impl Channel<'_> {
                 (*b).fail_msg = RELNULL;
             }
         }
+    }
+}
+
+// -- Channels -------------------------------------------------------------
+//
+// A channel is a stream whose producer and readers run at the same time: a
+// producer writes it as an OStream (`@write`, `@flush`, `@close`) and any
+// pool reads it as an IStream (`@next`), with every batch passing through
+// shared memory. Each flushed sub-packet is copied into one SHM block and
+// relocated in place there ('payload_into_shm'), so a reader takes a ready
+// array without a further copy. The queue is a linked list; a writer waits
+// before a `@write` while the queue holds `channel_depth()` batches or more,
+// so memory stays bounded by that depth plus the batch being written.
+//
+// The slot's `subpacket_entries` field (IFile/OStream bookkeeping, unused by
+// a channel) holds the channel block. Every mutation of the block is made
+// under the slot lock; waits happen outside it.
+
+/// Why a channel cannot be named by a path: it exists only in this
+/// program's shared memory, so it cannot be sent to a remote pool, stored
+/// in a stream file, used as a cache key or returned as a result.
+pub const CHANNEL_HAS_NO_PATH: &str =
+    "a stream read from a @parse argument exists only while this command runs \
+     and cannot leave it (sent to a remote pool, stored, cached or returned); \
+     save it to a file first";
+
+pub(super) fn channel_depth() -> u64 {
+    static DEPTH: morloc_runtime_types::publish_once::PublishOnce<u64> = morloc_runtime_types::publish_once::PublishOnce::new();
+    *DEPTH.get_or_init(|| {
+        use morloc_runtime_types::env;
+        env::CHANNEL_DEPTH.get().unwrap_or_else(|e| env::exit_on(e))
+    })
+}
+
+/// How long a channel wait sleeps before it looks at the slot again.
+pub(super) const CHANNEL_WAIT_SLICE: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Looks, yielding between them, before a channel wait sleeps: a busy
+/// channel changes within a few, and a sleep costs a wake.
+pub(super) const CHANNEL_YIELDS: u32 = 64;
+
+/// The slot a handle names, if it is still that channel.
+pub(super) fn channel_slot(handle: i64) -> Result<Option<(&'static RegistrySlot, u64)>, MorlocError> {
+    let (gen_claim, slot_idx) = unpack_handle(handle);
+    let slot = slot_ref(slot_idx).ok_or_else(|| MorlocError::Other(format!(
+        "stream handle {:#x}: slot index {} out of range", handle, slot_idx,
+    )))?;
+    if !is_open_at(slot, gen_claim) {
+        return Ok(None);
+    }
+    if slot.kind.get() != MLC_KIND_CHANNEL {
+        return Ok(None);
+    }
+    Ok(Some((slot, gen_claim)))
+}
+
+/// Open a channel carrying values of the list schema `schema_str` (`[a]`).
+/// The one handle serves as both the producer's OStream and the readers'
+/// IStream.
+pub fn shared_open_channel(schema_str: &str) -> Result<i64, MorlocError> {
+    let parsed_schema = parse_schema(schema_str).map_err(|e| MorlocError::Schema(format!(
+        "channel open: unparseable schema '{}': {}", schema_str, e,
+    )))?;
+    reject_non_list_stream_schema(&parsed_schema, "channel open", "<channel>")?;
+
+    let (slot_idx, _, guard) = allocate_slot_cas()?;
+    let (new_gen, ()) = publish_new(&guard, |pending| {
+        let schema_rel = pending.hold(shm_copy_bytes(schema_str.as_bytes())?);
+        let buf_bytes = read_write_buffer_bytes_env();
+        let buf_abs = crate::shm::shmalloc(first_write_buffer(buf_bytes))?;
+        let buf_rel = pending.hold(crate::shm::abs2rel(buf_abs)?);
+        let block_abs = new_block()?;
+        let block_rel = pending.hold(crate::shm::abs2rel(block_abs)?);
+        Ok((SlotInit {
+            kind: MLC_KIND_CHANNEL,
+            schema: (pending.own(schema_rel), schema_str.len() as u32),
+            entries: (pending.own(block_rel), 0),
+            buffer: (pending.own(buf_rel), buf_bytes as u64),
+            ..Default::default()
+        }, ()))
+    })?;
+    drop(guard);
+    let handle = pack_handle(new_gen, slot_idx);
+    install_process_local_slot(handle, channel_local(new_gen, &parsed_schema));
+    Ok(handle)
+}
+
+/// A channel's process-local state: its schemas; no file.
+pub(super) fn channel_local(generation: u64, value_schema: &Schema) -> ProcessLocalSlot {
+    ProcessLocalSlot::new(generation, value_schema.clone(), value_schema.parameters[0].clone(), 0)
+}
+
+/// Before a `@write` to a channel: wait, outside the slot lock, until the
+/// queue has room. A channel no longer running refuses the write -- its
+/// readers are gone (the slot was released) or it was already finished --
+/// which is what stops a producer nobody reads any more.
+pub(super) fn channel_wait_room(handle: i64) -> Result<(), MorlocError> {
+    let mut registered = false;
+    let mut yields = 0u32;
+    // NET-9: a worker waiting on another counts busy.
+    let mut busy = None;
+    loop {
+        let Some((slot, gen_claim)) = channel_slot(handle)? else {
+            return Err(MorlocError::Other("the reader of this stream has stopped".into()));
+        };
+        let word = {
+            let g = SlotGuard::lock(slot)?;
+            if !slot_generation_is(slot, gen_claim) {
+                return Err(MorlocError::Other("the reader of this stream has stopped".into()));
+            }
+            let c = g.channel()?;
+            c.unwait(&mut registered);
+            if let Some(e) = c.refusal("this stream was already finished") {
+                return Err(e);
+            }
+            if c.count() < channel_depth() {
+                return Ok(());
+            }
+            if yields < CHANNEL_YIELDS {
+                None
+            } else {
+                registered = true;
+                Some(c.seen())
+            }
+        };
+        match word {
+            Some((seq, seen)) => {
+                busy.get_or_insert_with(crate::fork_pool::busy);
+                morloc_runtime_types::wait_word::wait(seq, seen, CHANNEL_WAIT_SLICE)
+            }
+            None => {
+                yields += 1;
+                std::thread::yield_now();
+            }
+        }
+    }
+}
+
+pub(super) fn channel_push(g: &SlotGuard, arr: AbsPtr) -> Result<(), MorlocError> {
+    g.channel()?.push(arr)
+}
+
+/// Take the next batch of a channel, waiting for the producer: `Some` array,
+/// `None` at the end, or the producer's failure (which is then marked
+/// delivered).
+pub(super) fn channel_pop(handle: i64) -> Result<Option<AbsPtr>, MorlocError> {
+    let mut registered = false;
+    let mut yields = 0u32;
+    // NET-9: a worker waiting on another counts busy.
+    let mut busy = None;
+    loop {
+        let Some((slot, gen_claim)) = channel_slot(handle)? else {
+            return Err(MorlocError::Other(format!(
+                "stream handle {:#x}: the stream was closed", handle,
+            )));
+        };
+        let word = {
+            let g = SlotGuard::lock(slot)?;
+            if !slot_generation_is(slot, gen_claim) {
+                registered = false;
+                continue;
+            }
+            let c = g.channel()?;
+            c.unwait(&mut registered);
+            match c.take()? {
+                Taken::Batch(arr) => return Ok(Some(arr)),
+                Taken::End => return Ok(None),
+                Taken::Empty => {}
+            }
+            if yields < CHANNEL_YIELDS {
+                None
+            } else {
+                registered = true;
+                Some(c.seen())
+            }
+        };
+        match word {
+            Some((seq, seen)) => {
+                busy.get_or_insert_with(crate::fork_pool::busy);
+                morloc_runtime_types::wait_word::wait(seq, seen, CHANNEL_WAIT_SLICE)
+            }
+            None => {
+                yields += 1;
+                std::thread::yield_now();
+            }
+        }
+    }
+}
+
+/// The producer finished: every batch it wrote has been queued.
+pub(super) fn channel_finish(g: &SlotGuard) -> Result<(), MorlocError> {
+    g.channel()?.finish();
+    Ok(())
+}
+
+/// The producer stopped without finishing: its readers see `msg` after the
+/// batches already queued. No effect on a channel already finished or
+/// released.
+pub fn shared_channel_fail(handle: i64, msg: &str) -> Result<(), MorlocError> {
+    let Some((slot, gen_claim)) = channel_slot(handle)? else {
+        return Ok(());
+    };
+    let g = SlotGuard::lock(slot)?;
+    if !slot_generation_is(slot, gen_claim) {
+        return Ok(());
+    }
+    channel_fail_locked(&g, msg)
+}
+
+pub(super) fn channel_fail_locked(g: &SlotGuard, msg: &str) -> Result<(), MorlocError> {
+    g.channel()?.fail(msg);
+    Ok(())
+}
+
+/// The producer's call returned. It closes the channel when it finishes, so
+/// this only matters for one that returned without closing it: its readers
+/// see the end after what it queued.
+pub fn shared_channel_ended(handle: i64) -> Result<(), MorlocError> {
+    let Some((slot, gen_claim)) = channel_slot(handle)? else {
+        return Ok(());
+    };
+    let g = SlotGuard::lock(slot)?;
+    if !slot_generation_is(slot, gen_claim) {
+        return Ok(());
+    }
+    channel_finish(&g)
+}
+
+/// Settle a channel once its readers are done with it, releasing the slot.
+/// A failure a reader was handed is returned as the error; a failure in
+/// input nobody read, and a producer still running (its readers stopped
+/// early), are not errors: the producer's next write is refused. Never
+/// waits for the producer.
+pub fn shared_settle_channel(handle: i64) -> Result<(), MorlocError> {
+    let Some((slot, gen_claim)) = channel_slot(handle)? else {
+        return Ok(());
+    };
+    let failure = {
+        let guard = SlotGuard::lock_any(slot)?;
+        if !slot_generation_is(slot, gen_claim) {
+            return Ok(());
+        }
+        if slot.poisoned.get() != 0 {
+            release_slot_locked(&guard);
+            drop(guard);
+            invalidate_process_local_slot(handle);
+            return Err(died_inside());
+        }
+        let failure = guard.channel()?.delivered_failure();
+        release_slot_locked(&guard);
+        failure
+    };
+    invalidate_process_local_slot(handle);
+    match failure {
+        Some(msg) => Err(MorlocError::Other(msg)),
+        None => Ok(()),
+    }
+}
+
+// SLOT-39
+pub(super) fn channel_free_queue(g: &SlotGuard) {
+    if let Ok(c) = g.channel() {
+        c.free_queue();
     }
 }

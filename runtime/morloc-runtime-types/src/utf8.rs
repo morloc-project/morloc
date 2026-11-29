@@ -26,16 +26,15 @@ pub fn check_part(bytes: &[u8]) -> Result<(), (usize, bool)> {
 
 static SKIP: AtomicU8 = AtomicU8::new(0);
 
-/// Whether the check is off: by the user (`MORLOC_SKIP_UTF8_CHECK`) or by
-/// the program, built with `--unsafe-skip-utf8-check`, whose nexus sets
-/// `MORLOC_PROGRAM_SKIPS_UTF8_CHECK`. Read once.
+/// Whether the check is off, by the user or by the program. Read once.
 pub fn skip_utf8_check() -> bool {
     match SKIP.load(Ordering::Relaxed) {
         1 => false,
         2 => true,
         _ => {
-            let skip = crate::null_check::env_flag("MORLOC_SKIP_UTF8_CHECK")
-                || crate::null_check::env_flag("MORLOC_PROGRAM_SKIPS_UTF8_CHECK");
+            use crate::env;
+            let on = |v: &env::Var<env::Flag>| v.get().unwrap_or_else(|e| env::exit_on(e));
+            let skip = !on(&env::UTF8_CHECK) || !on(&env::PROGRAM_UTF8_CHECK);
             SKIP.store(if skip { 2 } else { 1 }, Ordering::Relaxed);
             skip
         }

@@ -1,6 +1,6 @@
 //! `morloc-nexus view` subcommand.
 //!
-//! Reads a data file (morloc packet, .json, .mpk, .arrow, .parquet,
+//! Reads a data file (morloc packet, .json, .arrow, .parquet,
 //! or .csv) and re-emits it in a chosen output format. The
 //! implementation reuses the same FFI chain `run` uses for argument
 //! ingress (`initialize_positional` -> `parse_cli_data_argument` ->
@@ -13,7 +13,7 @@ use std::path::Path;
 use std::ptr;
 
 use morloc_runtime_types::cschema::CSchema;
-use morloc_runtime_types::packet::{PacketHeader, MLC_KIND_IFILE};
+use morloc_runtime_types::packet::{PacketHeader, MLC_KIND_IFILE, PKT_HEADER_SIZE};
 use morloc_runtime_types::pattern::{
     check_pattern_against_schema, parse_pattern, path_to_walker_input, EncodedArg,
 };
@@ -25,64 +25,12 @@ use crate::file::{classify_path, Classification, DataArg, DEFAULT_PROBE_BYTES};
 use crate::loader::load_with_parsed_schema;
 use crate::process::{self, redirect_stdout_in_place, take_c_errmsg};
 
-/// One runtime argument to `mlc_ifile_walk`. Must match the runtime's
-/// `IFileWalkArg` layout byte-for-byte.
-#[repr(C)]
-#[derive(Copy, Clone)]
-struct IFileWalkArg {
-    has: u8,
-    _pad: [u8; 7],
-    value: i64,
-}
+use morloc_runtime_types::abi::IFileWalkArg;
 
-extern "C" {
-    fn mlc_open(
-        path: *const c_char,
-        kind: u8,
-        errmsg: *mut *mut c_char,
-    ) -> i64;
-    fn mlc_ifile_walk(
-        handle: i64,
-        path: *const c_char,
-        args_ptr: *const IFileWalkArg,
-        n_args: u64,
-        errmsg: *mut *mut c_char,
-    ) -> *mut c_void;
-    fn mlc_close(
-        handle: i64,
-        errmsg: *mut *mut c_char,
-    ) -> i32;
-    fn mlc_save_voidstar(
-        data: *const c_void,
-        schema: *const CSchema,
-        level: i64,
-        path: *const c_char,
-        errmsg: *mut *mut c_char,
-    ) -> i32;
-    fn mlc_materialize_subpacket_from_bytes(
-        bytes: *const u8,
-        n: u64,
-        elem_schema: *const CSchema,
-        errmsg: *mut *mut c_char,
-    ) -> *mut c_void;
-    fn mlc_open_ostream(
-        schema_str: *const c_char,
-        path: *const c_char,
-        errmsg: *mut *mut c_char,
-    ) -> i64;
-    fn mlc_write(
-        level: i64,
-        handle: i64,
-        payload_voidstar: *const c_void,
-        errmsg: *mut *mut c_char,
-    ) -> i32;
-    fn print_voidstar_jsonl(
-        data: *const c_void,
-        schema: *const CSchema,
-        errmsg: *mut *mut c_char,
-    ) -> i32;
-    fn shfree(ptr: *mut c_void, errmsg: *mut *mut c_char) -> bool;
-}
+use crate::sys::{
+    mlc_close, mlc_ifile_walk, mlc_materialize_subpacket_from_bytes, mlc_open, mlc_open_ostream,
+    mlc_save_voidstar, mlc_write, print_voidstar_jsonl, shfree,
+};
 
 /// RAII guard for a caller-owned SHM voidstar. `Drop` calls `shfree`.
 /// Use for voidstars whose ownership is ours to clean up on
@@ -174,8 +122,7 @@ pub fn resolve_output_selection(args: &ViewArgs) -> Result<OutputSelection, Stri
 fn output_form_is_binary(f: OutputForm) -> bool {
     matches!(
         f,
-        OutputForm::Mpk
-            | OutputForm::Voidstar
+        OutputForm::Voidstar
             | OutputForm::Packet
             | OutputForm::Arrow
             | OutputForm::Parquet
@@ -188,12 +135,11 @@ fn stdout_is_tty() -> bool {
 }
 
 /// Short human-readable name for an `OutputForm`, matching the
-/// clap ValueEnum surface (`json`, `mpk`, `packet`, ...).
+/// clap ValueEnum surface (`json`, `packet`, ...).
 fn output_form_name(f: OutputForm) -> &'static str {
     match f {
         OutputForm::Json => "json",
         OutputForm::Jsonl => "jsonl",
-        OutputForm::Mpk => "mpk",
         OutputForm::Voidstar => "voidstar",
         OutputForm::Packet => "packet",
         OutputForm::Arrow => "arrow",
@@ -203,13 +149,7 @@ fn output_form_name(f: OutputForm) -> &'static str {
     }
 }
 
-extern "C" {
-    fn get_morloc_data_packet_value(
-        data: *const u8,
-        schema: *const CSchema,
-        errmsg: *mut *mut c_char,
-    ) -> *mut u8;
-}
+use crate::sys::get_morloc_data_packet_value;
 
 /// Global list of temp files created by `drain_stdin_to_temp`. Cleaned
 /// up in `cleanup_temp_files_atexit` which we register once via
@@ -251,10 +191,10 @@ fn ensure_atexit_registered() {
 fn handle_stdin_input(args: &ViewArgs, selection: &OutputSelection) -> String {
     use std::io::Read;
 
-    let mut prefix = [0u8; 32];
+    let mut prefix = [0u8; PKT_HEADER_SIZE];
     let mut stdin = std::io::stdin().lock();
     let mut got = 0usize;
-    while got < 32 {
+    while got < PKT_HEADER_SIZE {
         match stdin.read(&mut prefix[got..]) {
             Ok(0) => break,
             Ok(n) => got += n,
@@ -265,7 +205,7 @@ fn handle_stdin_input(args: &ViewArgs, selection: &OutputSelection) -> String {
         }
     }
     // Short read (< 32 bytes) can't be any packet; drain what we have.
-    if got < 32 {
+    if got < PKT_HEADER_SIZE {
         return match drain_stdin_to_temp_with_prefix(&prefix[..got], &mut stdin) {
             Ok(p) => p,
             Err(e) => {
@@ -329,7 +269,7 @@ fn fill_from(r: &mut impl std::io::Read, b: &mut [u8]) -> std::io::Result<bool> 
 fn stream_stdin_dispatch(
     args: &ViewArgs,
     selection: &OutputSelection,
-    header_prefix: &[u8; 32],
+    header_prefix: &[u8; PKT_HEADER_SIZE],
     stdin: &mut std::io::StdinLock<'_>,
 ) -> ! {
     use morloc_runtime_types::packet::{
@@ -437,7 +377,7 @@ fn stream_stdin_dispatch(
     };
 
     // Sub-packet loop.
-    let mut hdr_buf = [0u8; 32];
+    let mut hdr_buf = [0u8; PKT_HEADER_SIZE];
     loop {
         // Read the next sub-packet's 32-byte header.
         match read_exact_or_eof(stdin, &mut hdr_buf) {
@@ -607,9 +547,7 @@ fn drain_stdin_to_temp_with_prefix(
 ) -> Result<String, String> {
     use std::io::Read;
 
-    let tmpdir = std::env::var("TMPDIR").unwrap_or_else(|_| "/tmp".to_string());
-    let template = format!("{}/morloc-nexus-view-XXXXXX", tmpdir);
-    let mut buf: Vec<u8> = template.into_bytes();
+    let mut buf: Vec<u8> = morloc_runtime_types::env::temp_base().join("morloc-nexus-view-XXXXXX").into_os_string().into_encoded_bytes();
     buf.push(0);
     let fd = unsafe { morloc_runtime_types::fd::mkstemp(buf.as_mut_ptr() as *mut c_char) };
     if fd < 0 {
@@ -727,8 +665,8 @@ pub fn run(args: &ViewArgs) -> ! {
         process::clean_exit(1);
     }
 
-    // Binary-to-tty guardrail. Applies to the buffered path (`-f mpk`,
-    // `-f voidstar`, `-f arrow`, `-f parquet`) when `-o FILE` is unset
+    // Binary-to-tty guardrail. Applies to the buffered path
+    // (`-f voidstar`, `-f arrow`, `-f parquet`) when `-o FILE` is unset
     // and stdout is an interactive terminal. Packet outputs already
     // require `-o FILE` via `dispatch_packet_conversion`, so this
     // check only fires on the buffered arms. `--force` overrides.
@@ -1035,11 +973,7 @@ fn walk_ifile_to_loaded(
 /// Identity-slice walker args: three `has=0` placeholders for the
 /// `.[:]` pattern's (start, stop, step) slots.
 fn identity_slice_args() -> [IFileWalkArg; 3] {
-    [
-        IFileWalkArg { has: 0, _pad: [0u8; 7], value: 0 },
-        IFileWalkArg { has: 0, _pad: [0u8; 7], value: 0 },
-        IFileWalkArg { has: 0, _pad: [0u8; 7], value: 0 },
-    ]
+    [IFileWalkArg::ABSENT; 3]
 }
 
 fn load_input_as_voidstar(
@@ -1310,7 +1244,6 @@ fn classification_kind_name(cls: &Classification) -> &'static str {
         Classification::MorlocStreamPacket { .. } => "morloc stream-packet",
         Classification::MorlocPingPacket => "morloc ping-packet",
         Classification::Json => "json",
-        Classification::MessagePack => "msgpack",
         Classification::Csv { .. } => "csv",
         Classification::Arrow => "arrow",
         Classification::Parquet => "parquet",
@@ -1328,7 +1261,7 @@ fn classification_kind_name(cls: &Classification) -> &'static str {
 ///     extracted by [`classify_path`] in `run`.
 ///  3. Error directing the user to `--schema`.
 ///
-/// View does not implement schema-less passthrough — every conversion
+/// View does not implement schema-less passthrough -- every conversion
 /// goes through the typed loader so behavior matches `run`. Users who
 /// want a byte-identity copy already have `cp`.
 fn resolve_schema_str(args: &ViewArgs, cls: &Classification) -> Result<String, String> {

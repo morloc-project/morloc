@@ -19,7 +19,10 @@ Status: draft
 Call: entrypoint at 13, mid u32 at 16, payload = argument data packets
 concatenated. Data: source 13, format 14, compression 15, encryption 16,
 status 17, generation u16 at 18 (little-endian; the SHM-13 generation of a
-reference's block, 0 for inline data).
+reference's block, 0 for inline data). Sources: 0 inline, 1 file, 2
+shared-memory reference. Formats: 0 JSON, 2 text, 3 data (the file holds a
+whole data packet), 4 voidstar (inline, by reference, or a file holding the
+value's flat form), 5 Arrow. Format 1 is reserved (FMT-11).
 
 ### FMT-3 Metadata blocks are `mmh`, kind u8, size u32, body
 Status: draft
@@ -33,7 +36,7 @@ readers skip it). (2 xxhash: defined, unused.)
 
 ### FMT-4 A relative pointer is volume index (bits 62-48) and offset (47-0); -1 is null
 Status: implemented
-Checked by: roundtrip_vol_idx_and_offset, relnull_is_sentinel, primary_volume_matches_header, small_values_decode_as_vol0, an_unrebased_offset_does_not_resolve
+Checked by: roundtrip_vol_idx_and_offset, relnull_is_sentinel, the_primary_volume_is_never_volume_zero, every_header_constant_matches_its_rust_value, small_values_decode_as_vol0, an_unrebased_offset_does_not_resolve
 Volume 0 is never mapped; in a self-contained buffer, volume 0 offsets are
 relative to the buffer start.
 
@@ -48,7 +51,7 @@ data 16-aligned, sizes multiples of 16.
 
 ### FMT-6 Voidstar slot layout per schema code
 Status: draft
-Tests: group_result_has_the_fmt6_layout, golden view-pattern-group-layout, a_unit_field_writes_nothing_past_its_record
+Tests: group_result_has_the_fmt6_layout, golden view-pattern-group-layout, a_unit_field_writes_nothing_past_its_record, every_sizer_covers_its_writer
 See docs table. `z` (unit) is 0 bytes: nothing is written or read for it.
 `s`/`a` 16 bytes {count, relptr}; `j` {limbs, word|relptr};
 `?` relptr; `v` tag byte, 7 zero bytes, relptr to arm tuple; `t` C-struct
@@ -79,7 +82,7 @@ holds itself through a handle has no closed form and is refused at build.
 
 ### FMT-10 A Str is valid UTF-8 on the wire, and no output form drops one
 Status: implemented
-Checked by: the_first_invalid_byte_is_found, a_str_that_is_not_text_fails_every_read_of_a_file, a_str_column_that_is_not_text_is_refused, a_msgpack_str_that_is_not_text_is_refused, raw_output_writes_a_str_that_is_not_text_byte_for_byte, a_debug_build_checks_the_text_of_its_own_raw_output_unless_the_check_is_off, a_stdout_sub_packet_is_materialized_as_the_programs_own_value, a_debug_build_checks_the_text_of_its_own_stdout_unless_the_check_is_off, a_stage_file_is_the_programs_own_only_where_the_nexus_puts_it, bytes_are_trusted_by_the_descriptor_they_were_read_from_never_by_their_name, a_call_packet_read_from_a_file_passes_every_argument_as_outside_data, a_call_argument_that_runs_past_the_packet_is_refused, a_call_read_from_a_file_refuses_shared_memory_and_spills_inline_values, golden:spec-base-4-1, golden:stdout-raw-bodies, golden:stdout-raw-producers
+Checked by: the_first_invalid_byte_is_found, a_recovered_ifile_of_the_stage_output_is_the_programs_own, a_str_that_is_not_text_fails_every_read_of_a_file, a_str_column_that_is_not_text_is_refused, raw_output_writes_a_str_that_is_not_text_byte_for_byte, a_debug_build_checks_the_text_of_its_own_raw_output_unless_the_check_is_off, a_stdout_sub_packet_is_materialized_as_the_programs_own_value, a_debug_build_checks_the_text_of_its_own_stdout_unless_the_check_is_off, a_stage_file_is_the_programs_own_only_where_the_nexus_puts_it, bytes_are_trusted_by_the_descriptor_they_were_read_from_never_by_their_name, a_call_packet_read_from_a_file_passes_every_argument_as_outside_data, a_call_argument_that_runs_past_the_packet_is_refused, a_call_read_from_a_file_refuses_shared_memory_and_spills_inline_values, golden:spec-base-4-1, golden:stdout-raw-bodies, golden:stdout-raw-producers
 
 A `Str` body is valid UTF-8 text (BASE-5). A binding whose language can
 hold other bytes (C++ `std::string`, an R string built from raw bytes or
@@ -87,12 +90,11 @@ marked as bytes, Python `bytes` given for a `Str`) checks each body as it
 encodes it, and an R string marked latin1 (read as CP1252, as R reads it),
 or native in a locale that is neither UTF-8 nor ASCII, is translated to
 UTF-8. A failure names the language and the byte
-position. A body read from outside (a file, standard input, a packet, a
-MessagePack argument) is checked as it is decoded, slice and element reads
+position. A body read from outside (a file, standard input, a packet) is checked as it is decoded, slice and element reads
 included, and every Arrow column holding text is checked as a table is
 imported. An output form never prints a body it cannot carry as empty: raw
 output writes the bytes, and JSON output fails, naming the byte position.
-`MORLOC_SKIP_UTF8_CHECK=1`, or a program built with `--unsafe-skip-utf8-check`,
+`MORLOC_UTF8_CHECK=off`, or a program built with `--unsafe-skip-utf8-check`,
 turns off the check of the bodies the program builds, never that of data
 read from outside; a process reads the setting once. The output the stage
 of a multi-output run saves is a value the program built, and each replay
@@ -133,3 +135,12 @@ is text by its own invariant: a sourced function that breaks it (with
 `from_utf8_unchecked`) is undefined behaviour in Rust, outside morloc's
 checks. JSON output of a body that is not text fails without naming it as
 read from outside.
+
+### FMT-11 A data packet in format 1 is refused, naming MessagePack
+Status: implemented
+Checked by: a_msgpack_packet_is_refused_by_name
+
+Format 1 once meant MessagePack. Every reader of a packet header refuses a
+data packet in it with an error that says MessagePack packets are no longer
+supported, so a packet written by an older build fails clearly instead of
+being read as something else.

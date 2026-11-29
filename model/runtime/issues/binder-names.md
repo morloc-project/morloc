@@ -17,7 +17,7 @@ calls are qualified (`__morloc_src_<name>.f`).
 - [reproduced, d352b5d4] C++: user headers are included after the precompiled header,
   which brings the libmorloc C API into the global namespace (`typedef
   struct Schema`, about 180 functions), and before cppmorloc.hpp, whose
-  helpers are partly global (`to_vector`, `wrap_field`, `mpk_pack`, ...).
+  helpers are partly global (`to_vector`, `wrap_field`, ...).
   pool.cpp adds globals (`g_tmpdir`, `foreign_call`, `MorlocException`,
   `m<N>`). A user `struct Schema` is a redefinition, a user `std::string
   g_tmpdir` a conflicting declaration, and a user `foreign_call` an
@@ -67,9 +67,9 @@ calls are qualified (`__morloc_src_<name>.f`).
   `builtins` (ldBuiltinQualifier), C++ has no equivalent yet.
 - [reproduced 2026-11-02] SRC-6 checks only the names a program sources, but
   a C++ header or an `include!`d Rust file puts its whole content in the
-  pool's scope. The 91 morloc.h macros the precompiled header brings in
-  (`FREE`, `ERRMSG`, `BUFFER_SIZE`, ...) break a user header that declares
-  `static const int BUFFER_SIZE = 8;`; a user template `to_voidstar` is
+  pool's scope. The 93 morloc.h macros the precompiled header brings in
+  (`FREE`, `ERRMSG`, `MAX_PATH_SIZE`, ...) break a user header that declares
+  `static const int MAX_PATH_SIZE = 8;`; a user template `to_voidstar` is
   called by the pool (better overload match) and aborts it (Bn-5); a
   crate-root `pub use Strand::*` with a `None` variant breaks every Rust
   pool (Bn-6); generated C++ locals (`__o`, `mlc_w`) are outside every

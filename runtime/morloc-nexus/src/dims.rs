@@ -8,9 +8,7 @@ use morloc_runtime_types::shm_types::RelPtr;
 
 use crate::manifest::{Arg, Command};
 
-extern "C" {
-    fn rel2abs(ptr: RelPtr, errmsg: *mut *mut std::ffi::c_char) -> *mut std::ffi::c_void;
-}
+use crate::sys::rel2abs;
 
 /// The command's `dims` constraint, if it has one.
 pub fn of(cmd: &Command) -> Result<Option<Dims>, String> {

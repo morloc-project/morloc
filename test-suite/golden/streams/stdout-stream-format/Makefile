@@ -55,7 +55,7 @@ all:
 	@echo "=== streamInts jsonl sum ===" >> obs.txt
 	./nexus -f jsonl @ streamInts 2>> obs.err | awk '{s+=$$1} END {print s}' >> obs.txt
 
-	# Table/msgpack formats are rejected for streamed output.
+	# Table formats are rejected for streamed output.
 	@echo "=== streamInts csv rejected ===" >> obs.txt
 	( ./nexus -f csv @ streamInts >> obs.txt 2>> obs.err || echo REJECTED >> obs.txt )
 

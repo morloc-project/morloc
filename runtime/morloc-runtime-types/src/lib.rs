@@ -12,7 +12,9 @@
 //! crate -- it lives only in `morloc-runtime` so the nexus must reach
 //! it through libmorloc.so's C ABI.
 
+pub mod abi;
 pub mod bearer;
+pub mod env;
 pub mod utf8;
 pub mod net_limits;
 pub mod private_dir;
@@ -23,6 +25,7 @@ pub mod http_head;
 pub mod call_body;
 pub mod daemon_error;
 pub mod shm_types;
+pub mod shm_names;
 pub mod shm_lock;
 pub mod recoverable_lock;
 pub mod process;
@@ -39,12 +42,17 @@ pub mod cschema;
 pub mod null_check;
 pub mod packet;
 pub mod pattern;
+pub mod path_check;
 pub mod compression;
 pub mod daemon_socket;
+pub mod daemon_wire;
 pub mod stream_handle;
 pub mod stdio_proto;
 pub mod wait_word;
 pub mod width;
+pub mod slots;
+pub mod stage;
+pub mod json_text;
 pub mod slice;
 pub mod eval_status;
 #[cfg(test)]
@@ -92,6 +100,9 @@ pub const MLC_PLACE_VALID_TEXT: u32 = 2;
 /// aborted the batch.
 pub const MLC_WRITE_NOT_TEXT: i32 = 5;
 
+/// The prefix of a pool's socket file name, before its language name.
+pub const POOL_SOCKET_PREFIX: &str = "pipe-";
+
 /// The tag on an error that says this process lost shared memory (SHM-17,
 /// PANIC-14).
 pub const SHARED_MEMORY_LOST: &str = "[SHM-17] shared memory lost: ";
@@ -103,9 +114,6 @@ pub const EXIT_SHARED_MEMORY_LOST: i32 = 71;
 /// LIFE-6: the id of the runtime source this crate was built from.
 pub const BUILD_ID: u64 = include!(concat!(env!("OUT_DIR"), "/build_id.rs"));
 
-/// LIFE-6: the variable through which a nexus tells its pools the build id of
-/// the libmorloc it loaded, in hex.
-pub const BUILD_ID_ENV: &str = "MORLOC_BUILD_ID";
 
 /// LIFE-6: the exit status of a process that refused to run against another
 /// build of morloc.
@@ -116,7 +124,7 @@ pub const BUILD_SKEW_RESTART: &str = "morloc was upgraded while this program was
 /// LIFE-6: whether a process that loaded the libmorloc `loaded` must not
 /// run, given the id of the installed binding it uses (`binding`, none for
 /// code compiled into the program) and the nexus's id (`nexus`, from
-/// `BUILD_ID_ENV`, if set).
+/// `env::BUILD_ID`, if set).
 pub fn build_skew(loaded: u64, binding: Option<u64>, nexus: Option<&str>) -> Option<&'static str> {
     let nexus_differs = nexus.is_some_and(|n| u64::from_str_radix(n, 16).ok() != Some(loaded));
     let binding_differs = binding.is_some_and(|b| b != loaded);

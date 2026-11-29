@@ -5,9 +5,9 @@ code. Found by the 2026-10-21 audit [read unless marked].
 
 - **SHM-6 does not say who zeroes a new block under poison.** Under
   MORLOC_SHM_POISON=1 a released block holds 0xDB; shcalloc relies on a new
-  block reading zero (shm.rs:1288), which holds because shmalloc_unlocked
-  zeroes when poisoning (shm.rs:2002-2003). The rule states only the release
-  side. Its test zeroes the freed block itself before checking that a new
+  block reading zero (shm/alloc.rs `shcalloc`), which holds because
+  shmalloc_unlocked (shm/alloc.rs) zeroes when poisoning. The rule states
+  only the release side. Its test zeroes the freed block itself before checking that a new
   block reads zero, so that half proves nothing.
 - **Cited tests that do not test their rule.** SHM-1 cites
   `threads_allocating_together_never_share_a_block`, which never reads a
@@ -22,15 +22,8 @@ code. Found by the 2026-10-21 audit [read unless marked].
   by user code while another thread is inside `frames_key_make` waits
   forever at its first frame (`arm_jobs_key_once_` is the same). The window is one `pthread_key_create`.
   FORK-11 covers only std stream/env locks.
-- **Runtime variables with no ruling on whether users set them.** [read]
-  MORLOC_CHANNEL_DEPTH (default 4), MORLOC_ARROW_NO_BORROW (disables table
-  pass-through), MORLOC_MALLOC_TUNING (`off` skips glibc tuning),
-  MORLOC_R_GC_BUDGET (bytes, default 32 MiB, 0 off) and MORLOC_FORK_HEAP_PAD
-  (bytes of glibc top pad and trim threshold in each Python or R fork-pool
-  worker, default 16 MiB, `off` for none; a tunable by ruling 2026-11-14) are read by the runtime
-  and absent from environmental-variables.asc.
 - **More cited tests that miss their rule.** [read, 2026-10-21] NET-3:
-  `the_header_names_every_kind_as_the_runtime_does` and
+  `every_header_constant_matches_its_rust_value` and
   `a_reply_is_refused_before_it_is_built_only_when_its_payload_is_past_the_frame`
   test other rules. PANIC-10: the cited test asserts only that REPLY is
   restored, not that the built packet is freed. SLOT-16: no test of a pool
@@ -43,3 +36,16 @@ code. Found by the 2026-10-21 audit [read unless marked].
   models; items also cite RunSweep, DaemonShutdown, CrossingConn,
   ForkPool, PanicExit, SlotSeqlock, LocalSweep, QueueHandoff,
   SlotRelease, ChannelWait, QueueWake, AheadJob.
+- **Two registry rows classed `startup` are written after threads may
+  exist.** [read 2026-11-28] Against STATE-1 (state.md: `startup` is set
+  once before threads start). `shm_companion.rs::-::MORLOC_COMPANION_NAMES`
+  is CAS-written whenever a companion opens or closes, lazily (INIT-2);
+  `shm_stats.rs::-::COUNTERS` is stored by `shm_stats::init` inside
+  `shinit` (shm_stats.rs:59). `lazy` or `counter` looks right.
+- **stdlib-experimental `save` calls a function the Python binder lacks.**
+  [read, 2026-11-28] lib/stdlib-experimental/runtime-py/runtime.py:89
+  `morloc_rt_save` calls `_m.mlc_save`; pymorloc exports only
+  `mlc_save_voidstar` and `mlc_save_json`, so `save` fails at run time.
+  Its docstring (runtime/main.loc:108) names a format the runtime no
+  longer has. Either `save` goes or it becomes
+  `saveVoidstar`.

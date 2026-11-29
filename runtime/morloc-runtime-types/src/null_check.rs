@@ -7,16 +7,9 @@
 //! because it calls into `shm::rel2abs` which touches process-global
 //! `VOLUMES`.
 
-/// Cheap env-var probe used by dispatch sites. Reads MORLOC_SKIP_NULL_CHECK
-/// once per call; not cached because the flag is meant for ad-hoc benchmarks
-/// and we'd rather respect a mid-run unset than win a few nanoseconds.
+/// Whether `MORLOC_NULL_CHECK` is off. Read on each call.
 pub fn env_skip_null_check() -> bool {
-    env_flag("MORLOC_SKIP_NULL_CHECK")
-}
-
-/// Whether the environment variable `name` is set to a true value.
-pub(crate) fn env_flag(name: &str) -> bool {
-    matches!(std::env::var(name).as_deref(), Ok("1") | Ok("true") | Ok("TRUE") | Ok("yes"))
+    !crate::env::NULL_CHECK.get().unwrap_or_else(|e| crate::env::exit_on(e))
 }
 
 /// The first string in a JSON text that holds a NUL byte, as a path such

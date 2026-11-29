@@ -1,6 +1,6 @@
 [package]
 name = "morloc-nexus"
-version = "0.114.0"
+version = "0.115.0"
 edition = "2021"
 description = "Morloc nexus: CLI dispatcher for multi-language pool orchestration"
 # The compiler's version (SHIM-7); scripts/bump-version.sh sets it.
@@ -17,10 +17,6 @@ morloc-manifest = { path = "../morloc-manifest" }
 # there is a single per-process copy of every static.
 morloc-runtime-types = { path = "../morloc-runtime-types" }
 libc = { workspace = true }
-# Used by `morloc-nexus file` to probe whether a buffer is valid
-# MessagePack via a recursive marker walker. Same crate / version
-# already pulled by morloc-runtime, so no new transitive deps.
-rmp = "0.8"
 serde = { workspace = true }
 serde_json = { workspace = true }
 indexmap = { workspace = true }

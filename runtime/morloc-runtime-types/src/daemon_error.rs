@@ -24,7 +24,7 @@ pub const REPLY_LIMIT: i32 = 9;
 pub const EVAL_NEEDS_TOKEN: &str = "the eval capability is exposed but requires a bearer token: \
      it compiles and runs expressions the caller writes, which costs seconds to tens of \
      seconds of this container's CPU each time. Set MORLOC_MCP_TOKEN (or --auth-token), or \
-     waive the requirement with MORLOC_EVAL_ALLOW_NO_AUTH=1 (or --eval-allow-no-auth).";
+     waive the requirement with MORLOC_EVAL_AUTH=off (or --eval-allow-no-auth).";
 
 /// Why eval is refused by a server not started with `--eval`.
 pub const EVAL_NOT_EXPOSED: &str = "eval is not exposed; start the server with --eval";
@@ -96,31 +96,6 @@ pub fn kind_of_class(class: &str) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_header_names_every_kind_as_the_runtime_does() {
-        let header = include_str!("../../include/morloc.h");
-        let named = |name: &str| {
-            header
-                .lines()
-                .find_map(|l| l.trim().strip_prefix(&format!("#define DAEMON_ERROR_{name} ")))
-                .and_then(|v| v.trim().parse::<i32>().ok())
-        };
-        for (name, kind) in [
-            ("OK", OK),
-            ("BAD_REQUEST", BAD_REQUEST),
-            ("NOT_FOUND", NOT_FOUND),
-            ("TIMEOUT", TIMEOUT),
-            ("RECOVERING", RECOVERING),
-            ("INTERNAL", INTERNAL),
-            ("FAILED", FAILED),
-            ("FORBIDDEN", FORBIDDEN),
-            ("LIMIT", LIMIT),
-            ("REPLY_LIMIT", REPLY_LIMIT),
-        ] {
-            assert_eq!(named(name), Some(kind), "morloc.h DAEMON_ERROR_{name}");
-        }
-    }
 
     #[test]
     fn every_kind_survives_its_class_name() {

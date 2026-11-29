@@ -744,7 +744,7 @@ impl Writer {
                 self.q.stop();
                 return;
             }
-            if !crate::stream::slot_generation_is_pub(self.slot, self.gen) {
+            if !crate::stream::slot_generation_is(self.slot, self.gen) {
                 self.commit_all();
                 self.close(STATUS_DISCARD);
                 self.q.stop();
@@ -829,7 +829,7 @@ impl Writer {
     // SLOT-13, SLOT-19
     fn await_release(&self, stop: &AtomicU32) {
         loop {
-            if !crate::stream::slot_generation_is_pub(self.slot, self.gen) {
+            if !crate::stream::slot_generation_is(self.slot, self.gen) {
                 return;
             }
             // SLOT-19: the stop is read before the closer, so a closer gone before the stop is seen.
@@ -1236,22 +1236,11 @@ pub(crate) fn open(mode: u8, path: &str, schema_str: &str) -> Result<i64, Morloc
     if is_host() {
         return crate::stream::host_open(mode, path, schema_str, pid, start, call_id);
     }
-    use std::io::Write;
-    crate::stream::with_stdio_sock(|s| {
-        let mut req = Vec::with_capacity(32 + path.len() + schema_str.len());
-        req.push(morloc_runtime_types::stdio_proto::OP_OPEN_STREAM);
-        req.push(mode);
-        req.extend_from_slice(&pid.to_le_bytes());
-        req.extend_from_slice(&start.to_le_bytes());
-        req.extend_from_slice(&call_id.to_le_bytes());
-        req.extend_from_slice(&(path.len() as u32).to_le_bytes());
-        req.extend_from_slice(path.as_bytes());
-        req.extend_from_slice(&(schema_str.len() as u32).to_le_bytes());
-        req.extend_from_slice(schema_str.as_bytes());
-        s.write_all(&req).map_err(|e| MorlocError::Other(format!("@open: send: {e}")))?;
-        let handle = read_reply(s, "@open")?;
-        Ok(handle)
-    })
+    let req = morloc_runtime_types::stdio_proto::OpenStream {
+        mode, pid, start, call_id, path: path.as_bytes(), schema: schema_str.as_bytes(),
+    }
+    .encode();
+    crate::stream::with_stdio_sock(|s| read_reply(s, &req, "@open"))
 }
 
 /// Have the custodian start writing a stdout or stderr stream this process
@@ -1260,29 +1249,17 @@ pub(crate) fn adopt(handle: i64) -> Result<(), MorlocError> {
     if is_host() {
         return crate::stream::host_adopt(handle);
     }
-    use std::io::Write;
-    crate::stream::with_stdio_sock(|s| {
-        let mut req = [0u8; 9];
-        req[0] = morloc_runtime_types::stdio_proto::OP_ADOPT_STREAM;
-        req[1..9].copy_from_slice(&handle.to_le_bytes());
-        s.write_all(&req).map_err(|e| MorlocError::Other(format!("@stdout: send: {e}")))?;
-        read_reply(s, "@stdout").map(|_| ())
-    })
+    use morloc_runtime_types::stdio_proto::{handle_request, OP_ADOPT_STREAM};
+    let req = handle_request(OP_ADOPT_STREAM, handle);
+    crate::stream::with_stdio_sock(|s| read_reply(s, &req, "@stdout").map(|_| ()))
 }
 
-fn read_reply(s: &mut std::os::unix::net::UnixStream, what: &str) -> Result<i64, MorlocError> {
-    use morloc_runtime_types::stdio_proto::{STATUS_ERR, STATUS_OK};
-    use std::io::Read;
-    let mut status = [0u8; 1];
-    s.read_exact(&mut status).map_err(|e| MorlocError::Other(format!("{what}: recv: {e}")))?;
-    match status[0] {
-        STATUS_OK => {
-            let mut v = [0u8; 16];
-            s.read_exact(&mut v).map_err(|e| MorlocError::Other(format!("{what}: recv: {e}")))?;
-            Ok(i64::from_le_bytes(v[..8].try_into().unwrap()))
-        }
-        STATUS_ERR => Err(MorlocError::Other(crate::stream::read_error_message(s))),
-        other => Err(MorlocError::Other(format!("{what}: unknown status byte {other}"))),
+fn read_reply(s: &mut std::os::unix::net::UnixStream, req: &[u8], what: &str) -> Result<i64, MorlocError> {
+    use morloc_runtime_types::stdio_proto::Reply;
+    match crate::stream::stdio_rpc(s, req, true, what)? {
+        Reply::Value(v, _) => Ok(v),
+        Reply::Err(m) => Err(MorlocError::Other(m)),
+        other => Err(MorlocError::Other(format!("{what}: unexpected reply {other:?}"))),
     }
 }
 
@@ -1377,7 +1354,7 @@ pub(crate) static TEST_SOCK: std::sync::OnceLock<String> = std::sync::OnceLock::
 pub(crate) fn test_host() {
     host_start();
     TEST_SOCK.get_or_init(|| {
-        let path = std::env::temp_dir().join(format!("morloc-test-custody-{}.sock", std::process::id()));
+        let path = crate::test_support::custody_socket(std::process::id());
         let _ = std::fs::remove_file(&path);
         let listener = std::os::unix::net::UnixListener::bind(&path).expect("test custody socket");
         std::thread::spawn(move || {
@@ -1391,15 +1368,8 @@ pub(crate) fn test_host() {
 
 #[cfg(test)]
 fn serve_test(mut s: std::os::unix::net::UnixStream) {
-    use morloc_runtime_types::stdio_proto::{OP_ADOPT_STREAM, OP_OPEN_STREAM, STATUS_ERR, STATUS_OK};
-    use std::io::{Read, Write};
-    fn sized(s: &mut std::os::unix::net::UnixStream) -> std::io::Result<String> {
-        let mut n = [0u8; 4];
-        s.read_exact(&mut n)?;
-        let mut v = vec![0u8; u32::from_le_bytes(n) as usize];
-        s.read_exact(&mut v)?;
-        Ok(String::from_utf8_lossy(&v).into_owned())
-    }
+    use morloc_runtime_types::stdio_proto::{read_handle, OpenStream, Reply, OP_ADOPT_STREAM, OP_OPEN_STREAM};
+    use std::io::Read;
     loop {
         let mut op = [0u8; 1];
         if s.read_exact(&mut op).is_err() {
@@ -1407,44 +1377,27 @@ fn serve_test(mut s: std::os::unix::net::UnixStream) {
         }
         let res: Result<i64, MorlocError> = match op[0] {
             OP_OPEN_STREAM => {
-                let mut head = [0u8; 21];
-                if s.read_exact(&mut head).is_err() {
-                    return;
-                }
-                let (Ok(path), Ok(schema)) = (sized(&mut s), sized(&mut s)) else { return };
+                let Ok(r) = OpenStream::decode(&mut s) else { return };
                 crate::stream::host_open(
-                    head[0],
-                    &path,
-                    &schema,
-                    u32::from_le_bytes(head[1..5].try_into().unwrap()),
-                    u64::from_le_bytes(head[5..13].try_into().unwrap()),
-                    u64::from_le_bytes(head[13..21].try_into().unwrap()),
+                    r.mode,
+                    &String::from_utf8_lossy(&r.path),
+                    &String::from_utf8_lossy(&r.schema),
+                    r.pid,
+                    r.start,
+                    r.call_id,
                 )
             }
             OP_ADOPT_STREAM => {
-                let mut h = [0u8; 8];
-                if s.read_exact(&mut h).is_err() {
-                    return;
-                }
-                crate::stream::host_adopt(i64::from_le_bytes(h)).map(|_| 0)
+                let Ok(h) = read_handle(&mut s) else { return };
+                crate::stream::host_adopt(h).map(|_| 0)
             }
             _ => return,
         };
-        let mut out = Vec::new();
-        match res {
-            Ok(h) => {
-                out.push(STATUS_OK);
-                out.extend_from_slice(&h.to_le_bytes());
-                out.extend_from_slice(&0u64.to_le_bytes());
-            }
-            Err(e) => {
-                let m = e.to_string();
-                out.push(STATUS_ERR);
-                out.extend_from_slice(&(m.len() as u32).to_le_bytes());
-                out.extend_from_slice(m.as_bytes());
-            }
-        }
-        if s.write_all(&out).is_err() {
+        let reply = match res {
+            Ok(h) => Reply::Value(h, 0),
+            Err(e) => Reply::Err(e.to_string()),
+        };
+        if reply.write(&mut s).is_err() {
             return;
         }
     }

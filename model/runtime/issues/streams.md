@@ -54,10 +54,10 @@ here touch locks and ownership: model first.
   call.** [read] Gap in SLOT-15 ("its path reopens at once" covers only a
   user close). A nexus-evaluated daemon request that leaves an OStream open
   has it closed by the call sweep after the reply is sent
-  (stream.rs `sweep_call`), which does not wait for the writer
+  (stream/close.rs `sweep_call`), which does not wait for the writer
   (SLOT-19). A next request that opens the same path before the custodian
   has finished it fails: the custodian takes the file lock non-blocking
-  (stream.rs `lock_stream_file`). Open: should an open of a path whose
+  (stream/file_lock.rs `lock_stream_file`). Open: should an open of a path whose
   previous stream is still closing wait for that close?
 - [measured] Possible speedup (stdin): the nexus reads a stdin sub-packet
   only when a pool's `@next` asks for it (stdio_server.rs `do_next`), so a
@@ -73,13 +73,13 @@ here touch locks and ownership: model first.
 - **`@next` errors carry their prefix twice.** [reproduced, 0.109.0]
   `./rs producer | ./rs checkSum` (rust-stdio golden) prints "@next:
   @next: stdin ended after 23 byte(s) ...". [read] rustmorloc lib.rs:3864
-  wraps in `format!("@next: {}", ...)` an error that stream.rs:2820-2821
+  wraps in `format!("@next: {}", ...)` an error that stream/stdio_rpc.rs `stdio_next_via_rpc`
   already formats as "@next: {}". The C++, Python and R wrappers are
   unchecked.
 - **The daemon's remote path sets no call id and runs no sweep.** [read]
-  Against SLOT-19. runtime/morloc-runtime/src/daemon_ffi.rs:2545-2546 and
-  2638-2639 set and sweep a call id on the pure path only; the remote
-  branch (2640 on) does neither, and stream.rs:2500-2502 claims "the nexus
+  Against SLOT-19. runtime/morloc-runtime/src/daemon_ffi/dispatch.rs
+  `dispatch_request` sets and sweeps a call id on the pure path only; the
+  remote branch does neither, and stream/stdio.rs `open_stdio_in` claims "the nexus
   dispatch always pre-sets a call_id", which holds only there.
 - **An IStream cannot tell a stream still being written from an abandoned
   one.** [read] Spec: SLOT-29, SLOT-31 (open). FAILED files are refused and
@@ -155,22 +155,22 @@ here touch locks and ownership: model first.
   the slots it opens and sweep only those (a shared list where a custodian
   or another process opens for it).
 - **Per-operation scans over growing process lists.** [read 2026-10-15, from
-  a code survey; not measured] `stream.rs` `allocate_slot_cas_for` probes
+  a code survey; not measured] `stream/slot.rs` `allocate_slot_cas_for` probes
   linearly per open and degrades as the registry fills;
   `cache_get_or_materialize` searches its entries per IFile index hit;
   `drop_ended_slots` walks every attached handle per doorbell ring and per
   fork-pool retire check; `unlock_and_close` filters every locked
   descriptor per close; `custody::shares` revisits every hosted writer per
   open, idle and end (quadratic in streams opened); `fold.rs` scans every
-  thread's slot per fold put; `intrinsics.rs` scans every temp file per `@close` and per
+  thread's slot per fold put; `intrinsics/temp.rs` scans every temp file per `@close` and per
   dispatch end; `arrow_shm.rs` `try_borrow` walks every live view per Arrow
   table returned and `borrow_forget` per view released (quadratic to
-  release them all); `daemon_ffi.rs` counts remote jobs in the whole queue
+  release them all); `daemon_ffi/server.rs` counts remote jobs in the whole queue
   per accept. Each is bounded in practice today; an index (map or free
   stack) would make each O(1).
 - **SLOT-28's table misstates where a PAUSED footer comes from.** [read,
   2026-10-21] The code writes a PAUSED footer (unflushed elements first)
-  from the daemon call sweep (stream.rs:6481, `sweep_matching`), a reopen
+  from the daemon call sweep (stream/close.rs `sweep_matching`), a reopen
   after the opener died (:3098, `finish_dead_openers_of`), a stdio claim
   whose owner died (:2386, `try_reclaim_stale_stdio_claim`),
   `pool_reclaim_stdio_after_dispatch` (:6517), and stdout/stderr at the end
@@ -181,14 +181,14 @@ here touch locks and ownership: model first.
   written, while at the end of a CLI run it is discarded (SLOT-13); SLOT-13
   and SLOT-19 give two endings without saying so.
 - **Idle slots per handle are capped at 16.** [read, 2026-10-21] Violates
-  SLOT-23 (one per processor): stream.rs:1091 `idle_slots_kept` clamps to
+  SLOT-23 (one per processor): stream/local.rs `idle_slots_kept` clamps to
   16. Speed only.
 - **SLOT-29 is silent on a present but corrupt footer.** [read,
   2026-10-21] stream_format.rs `parse_stream_file` records a damaged
   footer, or a final footer whose sub-packet index fails
   `check_subpacket_index`, as `footer_damaged` and falls back to a forward
   scan (:116-130); `@open` as an IFile then refuses it as "not cleanly
-  closed (no final footer)" (stream.rs:2170-2175), without the reason.
+  closed (no final footer)" (stream/open.rs `open_read_file`), without the reason.
   Belongs with the SLOT-31 ruling. `MORLOC_WRITE_BEHIND_DEPTH=0` is
   clamped to 1 silently (custody.rs:193).
 - **The index walk reads every sub-packet.** [read, 2026-11-01] `@concat`,
@@ -207,7 +207,7 @@ here touch locks and ownership: model first.
 - **A stdin batch block may be held until teardown.** [read, not
   reproduced, 2026-11-13] If the nexus fails to write its response
   (morloc-nexus stdio_server.rs ~311, ~455-460) or the pool fails reading
-  the body (stream.rs ~2803), the batch block it was handed is not
+  the body (stream/stdio_rpc.rs `stdio_next_via_rpc`), the batch block it was handed is not
   released until the shared memory is torn down.
 - **R stream decoders leak their block when decoding raises.** [read
   2026-11-13] rmorloc.c morloc_mlc_next (3090), mlc_ifile_walk (3019),
@@ -271,3 +271,67 @@ here touch locks and ownership: model first.
   still set) leaves `[1,2` on stdout and the run exits 0, where the packet
   run fails. Test `a_stdout_stream_still_open_at_the_end_is_failed` uses
   packet output only.
+- **SLOT-10 has no check that a failed open of a written stream leaves the
+  slot free.** [read 2026-11-29] `start_custody` (stream/open.rs) takes the
+  queue inside the `publish_new` rollback; no test reaches a failed lookup,
+  since no hook makes `queue_at` (custody.rs) fail on a queue just set.
+- **A stale handle's close is judged before its generation.** [read
+  2026-11-28] Against SLOT-1. `shared_close_handle_with_status`
+  (stream/close.rs) tests the stdio opener (STRM-8) and, inside a
+  transaction, defers the close with `Ok(())` (SLOT-36) before it compares
+  generations. A stale handle whose slot now holds another process's
+  @stdout gets the stdio-owner error; a stale or garbage handle closed in
+  a transaction is accepted and fails later, or never.
+- **A dead opener's reading slot is never released.** [reproduced
+  2026-11-28; needs a ruling] An IFile or IStream slot whose opener died
+  without closing stays OPEN_SHARED while the registry lives, and stream/file_lock.rs
+  `file_is_being_read` matches it by (dev, ino). A later file that reuses
+  the inode is refused an in-place rewrite (EACCES from the replace path):
+  `a_slot_left_by_a_dead_reader_still_holds_a_file_it_names`. Releasing such
+  a slot is unsafe as it stands: a descendant the opener forked inherits its
+  mapping and may still read, and an in-place rewrite would truncate the
+  file under it (SIGBUS).
+- **An in-place rewrite misses readers still opening the file.**
+  [speculative 2026-11-28] Gap in streams.md: no item governs rewriting a
+  file that readers map. stream/file_lock.rs `file_is_being_read` sees only
+  published IFile/IStream slots, but `open_read_file` (every IFile,
+  IStream and recovered open) mmaps the file before it publishes. The in-place fallback of `replace_with_fresh_file` (taken on EBUSY, EXDEV, EACCES, EPERM, EROFS) can truncate a file mapped
+  in that window, and the reader may SIGBUS. Readers in other programs are
+  never seen.
+- **The SLOT-8 source rule sees only two of the generation readers.**
+  [read 2026-11-29] source_rules.rs `generation_rereads` counts
+  `generation . load` and `current_gen (` in the stream module only; a
+  fenceless reread through `slot_generation_is`, `is_open_at` or
+  `slot_handle`, across two functions, or in custody.rs or intrinsics.rs,
+  passes. Counting those helpers flags single checks made under the slot
+  lock, so the rule needs to know which calls are locked.
+- **A cache install that fails to take its reference keeps its
+  reservation.** [read 2026-11-29] Gap in SLOT-23. stream/cache.rs
+  `cache_get_or_materialize` reserves the block's bytes with
+  `cache_reserve` and then returns early if `shm::shincref` fails, leaving
+  the bytes in the handle's bound and the materialized block unreleased.
+  No hook makes `shincref` fail on a block just allocated, so it is untested.
+- **Collecting an IStream misses an append when the index reports no
+  elements.** [read 2026-11-29] Gap in SLOT-29. stream/load.rs `collect_sized`
+  (~5607) returns an empty array as soon as `stream_payload_hint` reports 0
+  elements, without reading the stream; sub-packets appended between the
+  hint and the read are dropped, where any other count is bound-checked
+  against what is read.
+- **A closed pipe while `@open` or `@concat` writes is an ordinary
+  error.** [read 2026-11-29] Violates PANIC-13 and the closed-pipe rule
+  of model/language/intrinsics.md. stream/open.rs `start_fresh` (the
+  stream header of `@open` on an OStream path) and the non-Linux
+  stream_format.rs `sendfile_range` fallback of `@concat` turn `EPIPE`
+  into `MorlocError::Io` (`pipe_closed_as_io`), which `wrap_c_call`
+  reports in errmsg, so `@catch` holds it, instead of the reserved
+  pipe-closed code `mlc_write` returns. Reachable when the path is a FIFO
+  whose reader has gone.
+- **A write of more than INT_MAX bytes fails on macOS.** [read
+  2026-11-29] Gap: no item in model/runtime/ bounds one write call;
+  utility.rs `write_all_to_fd` passes the whole remaining length to one
+  write(2), which Darwin refuses with EINVAL above INT_MAX; every packet
+  write to an fd (packet_ffi.rs `buffered_packet_to_fd`,
+  `stream_packet_to_fd`, `write_data_packet`; intrinsics.rs
+  `write_data_packet_parts_to_fd`; stream/open.rs and stream/stdio.rs stream headers;
+  stream_format.rs `@concat` fallback) goes through it. The nexus
+  stdio_bridge.rs `writev_all_with` caps each call at 1 GiB.

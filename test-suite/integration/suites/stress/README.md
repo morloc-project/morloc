@@ -41,7 +41,7 @@ recursion over recursive `data` values, mutual recursion, non-tail recursion
 and a nexus print/parse round trip at depth 10000 (`MORLOC_TEST_LEVEL=long`:
 1000000). Cases known to fail carry the issue that tracks them and report
 XFAIL; the marking is strict, so a fixed case reports XPASS and fails the
-suite until its marking is removed. `MORLOC_STRESS_LANGS="py cpp"` restricts
+suite until its marking is removed. `MORLOC_TEST_STRESS_LANGS="py cpp"` restricts
 the single-pool instances (the Rust build is most of the run time).
 
 ## Examples

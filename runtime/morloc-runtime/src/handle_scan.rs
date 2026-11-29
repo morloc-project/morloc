@@ -27,6 +27,8 @@ use morloc_runtime_types::schema::{Schema, SerialType};
 use morloc_runtime_types::shm_types::{AbsPtr, Array, RelPtr, RELNULL};
 use morloc_runtime_types::stream_handle as sh;
 use morloc_runtime_types::width;
+use morloc_runtime_types::packet::PKT_HEADER_SIZE;
+use morloc_runtime_types::slots::{self, VARIANT_PAYLOAD_OFFSET};
 
 /// Which morloc stream-handle type a discovered field carries.
 /// Determines the receiver-side `mlc_open` kind if the field is
@@ -150,17 +152,13 @@ pub fn collect_stream_fields(
                     stack.push((&s.parameters[0], relptr as usize, 0));
                 }
                 SerialType::Variant => {
-                    // A tag byte, then a relptr to the arm's fields.
                     check_bounds(payload, field_offset, s.width)?;
                     let tag = payload[field_offset] as usize;
                     let arm = s.parameters.get(tag).ok_or_else(|| {
-                        MorlocError::Other(format!(
-                            "handle_scan: variant tag {} is out of range; the type has {} arms",
-                            tag, s.size
-                        ))
+                        MorlocError::Other(format!("handle_scan: {}", slots::variant_tag_message(tag, s.size)))
                     })?;
                     let relptr = std::ptr::read_unaligned(
-                        payload.as_ptr().add(field_offset + 8) as *const RelPtr,
+                        payload.as_ptr().add(field_offset + VARIANT_PAYLOAD_OFFSET) as *const RelPtr,
                     );
                     if relptr == RELNULL {
                         continue;
@@ -298,7 +296,7 @@ pub(crate) fn holds_stream_fields(schema: &Schema) -> bool {
 }
 
 fn resolve_path(handle: i64) -> Result<String, MorlocError> {
-    let path = crate::stream::shared_handle_path(handle).map_err(|e| match e {
+    let path = crate::stream::handle_path(handle).map_err(|e| match e {
         MorlocError::Other(m) if m == crate::stream::CHANNEL_HAS_NO_PATH => MorlocError::Other(m),
         e => MorlocError::Other(format!("handle_scan: rewrite handle: {e}")),
     })?;
@@ -323,7 +321,7 @@ fn resolve_path(handle: i64) -> Result<String, MorlocError> {
 /// Path suballocs are 8-byte aligned to keep the buffer's u64 fields
 /// naturally aligned when downstream code reads the payload back.
 ///
-/// The path lookup uses `crate::stream::shared_handle_path`, which is a
+/// The path lookup uses `crate::stream::handle_path`, which is a
 /// versioned-pointer read into the SHM registry -- cheap on the hot
 /// path.
 pub fn rewrite_handles_to_paths(
@@ -409,10 +407,10 @@ fn rewrite_packet(packet: &[u8]) -> Result<Option<Vec<u8>>, MorlocError> {
     };
     use morloc_runtime_types::schema::parse_schema;
 
-    if packet.len() < 32 {
+    if packet.len() < PKT_HEADER_SIZE {
         return Ok(None);
     }
-    let hdr_arr: [u8; 32] = packet[..32].try_into().unwrap();
+    let hdr_arr: [u8; PKT_HEADER_SIZE] = packet[..PKT_HEADER_SIZE].try_into().unwrap();
     let hdr = PacketHeader::from_bytes(&hdr_arr)?;
     if !hdr.is_data() {
         return Ok(None);
@@ -420,8 +418,6 @@ fn rewrite_packet(packet: &[u8]) -> Result<Option<Vec<u8>>, MorlocError> {
     // SAFETY: is_data implies CommandData is the active union variant.
     let format = unsafe { hdr.command.data.format };
     if format != PACKET_FORMAT_VOIDSTAR {
-        // msgpack / JSON already carry paths as strings; nothing to
-        // rewrite for cross-nexus.
         return Ok(None);
     }
     // A compressed body is not a voidstar to walk, whatever the format
@@ -442,7 +438,7 @@ fn rewrite_packet(packet: &[u8]) -> Result<Option<Vec<u8>>, MorlocError> {
         if !holds_stream_fields(&schema) {
             return Ok(None);
         }
-        let meta_end = 32usize.checked_add(hdr.offset as usize);
+        let meta_end = PKT_HEADER_SIZE.checked_add(hdr.offset as usize);
         let payload_end = meta_end.and_then(|n| n.checked_add(hdr.length as usize));
         if payload_end.is_none_or(|n| n > packet.len()) {
             return Err(MorlocError::Other(
@@ -459,12 +455,12 @@ fn rewrite_packet(packet: &[u8]) -> Result<Option<Vec<u8>>, MorlocError> {
         let mut new_hdr = hdr;
         // SAFETY: is_data implies CommandData is the active union variant.
         unsafe { new_hdr.command.data.set_inline() };
-        return Ok(Some(assemble(new_hdr, &packet[32..meta_end.unwrap()], &value)));
+        return Ok(Some(assemble(new_hdr, &packet[PKT_HEADER_SIZE..meta_end.unwrap()], &value)));
     }
 
     let meta_len = hdr.offset as usize;
     let payload_len = hdr.length as usize;
-    let expected = 32usize
+    let expected = PKT_HEADER_SIZE
         .checked_add(meta_len)
         .and_then(|n| n.checked_add(payload_len))
         .ok_or_else(|| MorlocError::Other(
@@ -477,8 +473,8 @@ fn rewrite_packet(packet: &[u8]) -> Result<Option<Vec<u8>>, MorlocError> {
         )));
     }
 
-    let meta_bytes = &packet[32..32 + meta_len];
-    let payload_bytes = &packet[32 + meta_len..32 + meta_len + payload_len];
+    let meta_bytes = &packet[PKT_HEADER_SIZE..PKT_HEADER_SIZE + meta_len];
+    let payload_bytes = &packet[PKT_HEADER_SIZE + meta_len..PKT_HEADER_SIZE + meta_len + payload_len];
 
     let schema_str = read_schema_from_meta(packet)?
         .ok_or_else(|| MorlocError::Other(
@@ -507,7 +503,7 @@ fn assemble(
     payload: &[u8],
 ) -> Vec<u8> {
     hdr.length = payload.len() as u64;
-    let mut out = Vec::with_capacity(32 + meta.len() + payload.len());
+    let mut out = Vec::with_capacity(PKT_HEADER_SIZE + meta.len() + payload.len());
     out.extend_from_slice(&hdr.to_bytes());
     out.extend_from_slice(meta);
     out.extend_from_slice(payload);
@@ -683,12 +679,11 @@ mod tests {
     #[test]
     fn a_reference_packets_handle_is_rewritten_to_its_path() {
         let _shm = crate::own_test_registry();
-        let dir = std::env::temp_dir().join(format!("morloc_rewrite_test_{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
+        let dir = crate::test_support::TempDir::new("rewrite_test");
         let path = dir.join("values.idx");
         let elem = morloc_runtime_types::schema::schema_to_string(&parse_schema("aj").unwrap());
-        let out = crate::stream::shared_open_ostream_with_schema(path.to_str().unwrap(), &elem).unwrap();
-        crate::stream::shared_close_handle(out).unwrap();
+        let out = crate::stream::open_ostream_with_schema(path.to_str().unwrap(), &elem).unwrap();
+        crate::stream::close_handle(out).unwrap();
         let handle = crate::stream::open_ifile(path.to_str().unwrap()).unwrap();
         let schema = parse_schema("F2aj").unwrap();
         let block = crate::shm::shcalloc(1, sh::STREAM_HANDLE_FIELD_SIZE).unwrap();
@@ -705,13 +700,12 @@ mod tests {
             crate::cschema::CSchema::free(cs);
         }
         crate::shm::shfree(block).unwrap();
-        let expected = crate::stream::shared_handle_path(handle).unwrap();
-        crate::stream::shared_close_handle(handle).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
+        let expected = crate::stream::handle_path(handle).unwrap();
+        crate::stream::close_handle(handle).unwrap();
         let out = got.expect("no reference packet was built").expect("rewrite failed");
-        let hdr = morloc_runtime_types::packet::PacketHeader::from_bytes(&out[..32].try_into().unwrap()).unwrap();
+        let hdr = morloc_runtime_types::packet::PacketHeader::from_bytes(&out[..morloc_runtime_types::packet::PKT_HEADER_SIZE].try_into().unwrap()).unwrap();
         let (source, generation) = unsafe { (hdr.command.data.source, hdr.command.data.generation) };
-        let payload = &out[32 + hdr.offset as usize..];
+        let payload = &out[morloc_runtime_types::packet::PKT_HEADER_SIZE + hdr.offset as usize..];
         assert_eq!(source, morloc_runtime_types::packet::PACKET_SOURCE_MESG);
         assert_eq!(generation, [0, 0]);
         assert_eq!(unsafe { sh::read_tag(payload.as_ptr()) }, sh::TAG_PATH);

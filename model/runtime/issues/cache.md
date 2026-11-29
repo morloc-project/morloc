@@ -40,7 +40,7 @@ There is no cache spec yet; these are gaps until one is written.
 - **Absolute path in the key file.** [read] A cache shared under another
   mount path (Docker, SLURM) misses or reads another cache's file.
 - **Nested program writes the outer summary.json.** [reproduced] A program
-  run from a pool inherits `MORLOC_SUMMARY` / `MORLOC_RUN_DIR`;
+  run from a pool inherits `MORLOC_SUMMARY` / `_MORLOC_RUN_DIR`;
   morloc-nexus/src/orchestrate.rs:360 strips them only for replay children.
 - [read] morloc-nexus/src/main.rs:455-457: relative `--log-dir` stays relative
   for nested programs.

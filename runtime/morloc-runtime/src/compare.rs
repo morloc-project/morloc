@@ -11,6 +11,7 @@ use crate::error::MorlocError;
 use crate::recur::Resolver;
 use crate::schema::{Schema, SerialType};
 use crate::shm;
+use morloc_runtime_types::slots::{self, INT_WORD_OFFSET, VARIANT_PAYLOAD_OFFSET};
 use crate::walk::{self, Frame, Stack, Walker};
 
 /// The order of value `a` against value `b`, both laid out as `schema`
@@ -77,9 +78,9 @@ unsafe fn limbs(p: *const u8) -> Result<Vec<u64>, MorlocError> {
     let size = read::<usize>(p);
     match size {
         0 => Ok(vec![0]),
-        1 => Ok(vec![read::<i64>(p.add(8)) as u64]),
+        1 => Ok(vec![read::<i64>(p.add(INT_WORD_OFFSET)) as u64]),
         n => {
-            let data = shm::rel2abs(read::<shm::RelPtr>(p.add(8)))?;
+            let data = shm::rel2abs(read::<shm::RelPtr>(p.add(INT_WORD_OFFSET)))?;
             Ok((0..n).map(|i| read::<u64>(data.add(i * 8))).collect())
         }
     }
@@ -186,10 +187,8 @@ impl<'r> Walker<*const u8> for CmpWalk<'r> {
                         self.decide(st, ta.cmp(&tb));
                         return Ok(());
                     }
-                    let arm = s.parameters.get(ta as usize).ok_or_else(|| {
-                        MorlocError::Serialization(format!("variant tag {} is out of range; the type has {} arms", ta, s.size))
-                    })?;
-                    match (present(a.add(8))?, present(b.add(8))?) {
+                    let arm = slots::variant_arm(s, ta)?;
+                    match (present(a.add(VARIANT_PAYLOAD_OFFSET))?, present(b.add(VARIANT_PAYLOAD_OFFSET))?) {
                         (Some(pa), Some(pb)) => {
                             self.child(st, &f, 0, arm, pa, pb)?;
                         }

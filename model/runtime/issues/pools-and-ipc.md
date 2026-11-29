@@ -97,6 +97,9 @@ Details and evidence: /work/plans/runtime-audit-2026-10-10/C-processes.md.
 - **Generated C++ callers rebuild the socket path on every call.**
   [measured, 2026-11-13] C++ foreign_call_v builds a std::string per call
   (well under 0.1 us). Python joins each path once since 4dcd24b32.
+  [read] Rust `rustmorloc::foreign_call` copies the tmpdir into a String,
+  formats the path and builds a CString on every call (three allocations);
+  a staged closure call also formats its socket name each time.
 - **Every R pool leaves an `Rtmp*` directory in /tmp.** [reproduced
   2026-11-14] One run of any program with an R pool adds one empty
   `/tmp/RtmpXXXXXX` (R's per-session temp dir): the pool ends without R's
@@ -136,3 +139,13 @@ Details and evidence: /work/plans/runtime-audit-2026-10-10/C-processes.md.
   inner posts gains only 10-15%; the cost is the lock and notify per post,
   not profiled. A fix needs a protocol step (an inline path for a post
   made from inside a span) and a model change.
+- **A lifeline watcher that fails to spawn is never reported.** [read
+  2026-11-28] Gap in daemon.md (pools end by their lifeline when the nexus
+  exits). lifeline.rs `spawn_masked` (:224-227) drops the spawn result;
+  `WATCHING` (:183) is already set, so it is never retried, and a pool
+  whose thread spawn failed outlives a dead nexus.
+- **`child_group::masked` blocks synchronous fault signals.** [read
+  2026-11-28] morloc-runtime-types child_group.rs:155-162 sigfills the
+  whole mask, SIGSEGV/BUS/FPE/ILL included, which POSIX leaves undefined
+  for a fault; lifeline.rs `spawn_masked` deletes those four on purpose. A
+  fault inside the masked region bypasses crash reporting.

@@ -53,7 +53,7 @@ file and decode a native in-memory gather would remove.
 - **The gather's temp file is removed before the reply, on the critical
   path.** [measured 2026-11-13: 126 ms for a 640 MiB file; read
   2026-11-14] The desugared `@close path` and the end-of-dispatch sweep
-  (intrinsics.rs end_dispatch, run by pool_dispatch_packet before the
+  (intrinsics/temp.rs end_dispatch, run by pool_dispatch_packet before the
   reply is sent) both remove it synchronously. Deferring the removal past
   the reply helps a daemon only: a one-shot run removes its run directory
   at exit, so the cost stays in its wall time. Unlinking the open file

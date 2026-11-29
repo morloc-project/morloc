@@ -6,11 +6,11 @@ Description : Wire shapes and the schema strings the runtime parses
 -}
 module SchemaHintTests (schemaHintTests) where
 
+import qualified Morloc.Env as Env
 import Control.Monad (unless, when)
 import qualified Data.ByteString as BS
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
-import System.Environment (lookupEnv)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit
 
@@ -32,7 +32,7 @@ hinted :: T.Text -> T.Text -> FVar
 hinted g c = FV (TV g) (CV c)
 
 concrete :: SerialAST -> T.Text
-concrete = render . serialAstToMsgpackSchema
+concrete = render . serialAstToSchema
 
 general :: SerialAST -> T.Text
 general = render . serialAstToGeneralSchema
@@ -79,13 +79,13 @@ corpusPath = "runtime/morloc-runtime-types/tests/schema-corpus.txt"
 corpusTest :: TestTree
 corpusTest = testCase "the printed corpus matches the one the runtime parses" $ do
   let rendered = T.unlines [concrete s <> "\t" <> general s | s <- corpus]
-  rewrite <- lookupEnv "MORLOC_WRITE_SCHEMA_CORPUS"
-  when (rewrite == Just "1") (BS.writeFile corpusPath (TE.encodeUtf8 rendered))
+  rewrite <- Env.lookupFlag Env.testWriteSchemaCorpus False
+  when rewrite (BS.writeFile corpusPath (TE.encodeUtf8 rendered))
   stored <- BS.readFile corpusPath
   unless (stored == TE.encodeUtf8 rendered) $
     assertFailure $
       corpusPath <> " is not what the printer emits; regenerate it with"
-        <> " MORLOC_WRITE_SCHEMA_CORPUS=1 and run the runtime-types cargo tests"
+        <> " " <> Env.varName Env.testWriteSchemaCorpus <> "=1 and run the runtime-types cargo tests"
 
 corpus :: [SerialAST]
 corpus = handWritten <> take 400 (generated 2026)

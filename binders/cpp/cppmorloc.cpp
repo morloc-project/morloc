@@ -468,7 +468,7 @@ extern "C" const char* mlc_current_frame(size_t* len) {
     std::fprintf(stderr, "morloc internal error (C++ pool): %s\n", msg.c_str());
     std::fflush(stderr);
     // PANIC-5
-    _exit(70);
+    _exit(MORLOC_PANIC_EXIT_STATUS);
 }
 
 // PANIC-6: an exception no handler holds ends the pool, on a thread user
@@ -495,7 +495,7 @@ extern "C" const char* mlc_current_frame(size_t* len) {
     }
     std::fflush(stderr);
     // PANIC-1
-    _exit(70);
+    _exit(MORLOC_PANIC_EXIT_STATUS);
 }
 
 [[noreturn]] void mlc_defect_take(char* errmsg) {
@@ -546,22 +546,3 @@ void* shmalloc_cpp(size_t size){
     return new_ptr;
 }
 
-int pack_with_schema_cpp(const void* mlc, const Schema* schema, char** mpk, size_t* mpk_size){
-    char* errmsg = NULL;
-    int exitcode = pack_with_schema(mlc, schema, mpk, mpk_size, &errmsg);
-    if(errmsg != NULL){
-        std::string msg(errmsg); free(errmsg);
-        throw std::runtime_error(msg);
-    }
-    return exitcode;
-}
-
-int unpack_with_schema_cpp(const char* mgk, size_t mgk_size, const Schema* schema, void** mlcptr){
-    char* errmsg = NULL;
-    int exitcode = unpack_with_schema(mgk, mgk_size, schema, mlcptr, &errmsg);
-    if(errmsg != NULL){
-        std::string msg(errmsg); free(errmsg);
-        throw std::runtime_error(msg);
-    }
-    return exitcode;
-}

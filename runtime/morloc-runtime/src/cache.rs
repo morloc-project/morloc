@@ -9,7 +9,7 @@ use morloc_runtime_types::publish_once::PublishOnce;
 
 use crate::cschema::CSchema;
 use crate::error::{clear_errmsg, set_errmsg, MorlocError};
-use crate::hash;
+use morloc_runtime_types::hash;
 use crate::recur::Resolver;
 use crate::schema::Schema;
 use crate::shm;
@@ -21,6 +21,8 @@ use crate::utility::write_atomic;
 use crate::utility::read_binary_file;
 use crate::packet_ffi::morloc_packet_size;
 use crate::packet_ffi::get_morloc_data_packet_value;
+use morloc_runtime_types::packet::PKT_HEADER_SIZE;
+use morloc_runtime_types::slots::{self, INT_WORD_OFFSET};
 
 /// Resolve the on-disk path `<cache_dir>/<label>/<key:016x>.dat`,
 /// creating the label directory if needed. Returns a heap C-string the
@@ -98,20 +100,14 @@ unsafe fn resolve_data_filename(
     filename
 }
 
-// ── Pool-source fingerprint (from MORLOC_POOL_HASH) ─────────────────────────
-
-/// Parsed once on first call, cached for the lifetime of the process.
-/// The pool source fingerprint is mixed into every cache key so editing
-/// the morloc source (or any declared @hash-include@ file) invalidates
-/// the cache. `0` is returned if the env var is absent or unparseable;
-/// that means the runtime keeps working (cache keys still derive from
-/// midx + args) but the source-edit-invalidation property is lost.
 fn pool_hash() -> u64 {
     static CACHED: PublishOnce<u64> = PublishOnce::new();
     *CACHED.get_or_init(|| {
-        std::env::var("MORLOC_POOL_HASH")
+        morloc_runtime_types::env::POOL_HASH
+            .get()
             .ok()
-            .and_then(|s| u64::from_str_radix(s.trim(), 16).ok())
+            .flatten()
+            .and_then(|s| u64::from_str_radix(&s, 16).ok())
             .unwrap_or(0)
     })
 }
@@ -122,34 +118,12 @@ pub(crate) fn morloc_pool_hash() -> u64 {
     pool_hash()
 }
 
-// ── Cache base directory ──────────────────────────────────────────────────
-
-/// Resolve the cache base directory. Precedence:
-///
-///   1. `MORLOC_CACHE_BASE` env var (explicit override; useful for
-///      Docker bind mounts and shared filesystems where SLURM workers
-///      need the same path).
-///   2. `$XDG_CACHE_HOME/morloc/cache` if `XDG_CACHE_HOME` is set.
-///   3. `~/.cache/morloc/cache` default.
-///   4. `cache` in the per-user runtime directory if `HOME` is also unset.
 fn cache_base() -> Result<PathBuf, String> {
     static CACHED: PublishOnce<Result<PathBuf, String>> = PublishOnce::new();
     CACHED
         .get_or_init(|| {
-            if let Ok(s) = std::env::var("MORLOC_CACHE_BASE") {
-                if !s.is_empty() {
-                    return Ok(PathBuf::from(s));
-                }
-            }
-            if let Ok(s) = std::env::var("XDG_CACHE_HOME") {
-                if !s.is_empty() {
-                    return Ok(PathBuf::from(s).join("morloc/cache"));
-                }
-            }
-            if let Ok(home) = std::env::var("HOME") {
-                if !home.is_empty() {
-                    return Ok(PathBuf::from(home).join(".cache/morloc/cache"));
-                }
+            if let Some(base) = morloc_runtime_types::env::cache_base() {
+                return Ok(base);
             }
             // NET-4
             morloc_runtime_types::private_dir::runtime_dir()
@@ -204,8 +178,6 @@ pub(crate) unsafe fn morloc_cache_path(
     }
 }
 
-// ── Hit/miss counters ──────────────────────────────────────────────────────
-
 static CACHE_HITS: AtomicU64 = AtomicU64::new(0);
 static CACHE_MISSES: AtomicU64 = AtomicU64::new(0);
 static CACHE_STORES: AtomicU64 = AtomicU64::new(0);
@@ -227,8 +199,6 @@ pub(crate) fn morloc_cache_record_miss() {
 pub(crate) fn morloc_cache_record_store() {
     CACHE_STORES.fetch_add(1, Ordering::Relaxed);
 }
-
-// ── Cache key computation ──────────────────────────────────────────────────
 
 /// Compute a cache key from the manifold id and the schema-resolved
 /// content of each argument packet. Formula:
@@ -348,8 +318,6 @@ unsafe fn read_and_validate_cache_file(
     data
 }
 
-// ── Label-aware lookup / store wrappers ────────────────────────────────────
-
 /// Look up a cached result packet under @label/@ for the given key.
 /// Returns the packet bytes (caller frees with `libc::free`) and writes
 /// the byte length into `*size_out` on hit. Returns NULL on miss or on
@@ -398,11 +366,11 @@ unsafe fn cache_entry_is_valid(
     use morloc_runtime_types::packet::{
         PACKET_FORMAT_DATA, PACKET_SOURCE_FILE, PacketHeader,
     };
-    if data_len < 32 {
+    if data_len < PKT_HEADER_SIZE {
         libc::unlink(indirection_filename);
         return false;
     }
-    let hdr_arr: [u8; 32] = match std::slice::from_raw_parts(data, 32).try_into() {
+    let hdr_arr: [u8; PKT_HEADER_SIZE] = match std::slice::from_raw_parts(data, PKT_HEADER_SIZE).try_into() {
         Ok(a) => a,
         Err(_) => { libc::unlink(indirection_filename); return false; }
     };
@@ -421,7 +389,7 @@ unsafe fn cache_entry_is_valid(
         return false;
     }
 
-    let payload_start = 32 + hdr.offset as usize;
+    let payload_start = PKT_HEADER_SIZE + hdr.offset as usize;
     let payload_len = hdr.length as usize;
     if payload_start.saturating_add(payload_len) > data_len {
         libc::unlink(indirection_filename);
@@ -461,8 +429,8 @@ unsafe fn cache_entry_is_valid(
 ///       A full voidstar data packet (32-byte header + SCHEMA_STRING
 ///       metadata + optional zstd payload), content-addressed.
 ///
-/// `data_hash = hash_voidstar(voidstar)` — the schema-directed
-/// structural hash — so equal values from different call sites (any
+/// `data_hash = hash_voidstar(voidstar)` -- the schema-directed
+/// structural hash -- so equal values from different call sites (any
 /// label, any pool language) collapse onto one content file
 /// regardless of allocation history.
 ///
@@ -605,8 +573,6 @@ pub(crate) unsafe fn morloc_cache_store(
     true
 }
 
-// ── hash_voidstar ──────────────────────────────────────────────────────────
-
 pub(crate) unsafe fn hash_voidstar(
     data: *const c_void,
     schema: *const CSchema,
@@ -703,12 +669,12 @@ impl<'r> Walker<()> for HashWalk<'r> {
         unsafe {
             match s.serial_type {
                 SerialType::Int => {
-                    // Inline BigInt: hash the value directly for size <= 1
-                    let size = *(data as *const usize);
+                    // An inline value is hashed directly.
+                    let size = slots::int_limbs(data);
                     if size <= 1 {
-                        self.fold(std::slice::from_raw_parts(data.add(8), 8));
+                        self.fold(std::slice::from_raw_parts(data.add(INT_WORD_OFFSET), 8));
                     } else {
-                        let relptr = *(data.add(std::mem::size_of::<usize>()) as *const shm::RelPtr);
+                        let relptr = *(data.add(INT_WORD_OFFSET) as *const shm::RelPtr);
                         self.fold(crate::voidstar::int_limb_bytes(size, relptr)?);
                     }
                 }
@@ -816,14 +782,9 @@ impl<'r> Walker<()> for HashWalk<'r> {
                         return Ok(());
                     }
                     let tag = *data;
-                    let arm = s.parameters.get(tag as usize).ok_or_else(|| {
-                        MorlocError::Serialization(format!(
-                            "variant tag {} is out of range; the type has {} arms",
-                            tag, s.size
-                        ))
-                    })?;
+                    let arm = slots::variant_arm(s, tag)?;
                     self.h = mix(self.h, tag as u64);
-                    let relptr = *(data.add(8) as *const shm::RelPtr);
+                    let relptr = slots::variant_payload(data);
                     if relptr == shm::RELNULL {
                         self.fold(&[]);
                     } else {
@@ -869,8 +830,6 @@ impl<'r> Walker<()> for HashWalk<'r> {
     }
 }
 
-// ── hash_morloc_packet ─────────────────────────────────────────────────────
-
 pub(crate) unsafe fn hash_morloc_packet(
     packet: *const u8,
     schema: *const CSchema,
@@ -883,14 +842,14 @@ pub(crate) unsafe fn hash_morloc_packet(
 
     use crate::packet_ffi::read_morloc_packet_header;
 
-    let mut err: *mut c_char = ptr::null_mut();
-    let header = read_morloc_packet_header(packet, &mut err);
-    if header.is_null() {
-        if !err.is_null() {
-            *errmsg = err;
+    let header = match read_morloc_packet_header(packet) {
+        Ok(h) => h,
+        Err(e) => {
+            set_errmsg(errmsg, &e);
+            return false;
         }
-        return false;
-    }
+    };
+    let mut err: *mut c_char = ptr::null_mut();
 
     let cmd_type = (*header).command_type();
     if cmd_type == crate::packet::PACKET_TYPE_CALL {
@@ -934,8 +893,6 @@ pub(crate) unsafe fn hash_morloc_packet(
     true
 }
 
-// ── Cache filename generation ──────────────────────────────────────────────
-
 pub(crate) unsafe fn make_cache_filename_ext(
     key: u64,
     cache_path: *const c_char,
@@ -967,24 +924,13 @@ pub(crate) unsafe fn make_cache_filename(
     make_cache_filename_ext(key, cache_path, ext.as_ptr(), errmsg)
 }
 
-/// Compression level read from `MORLOC_CACHE_COMPRESSION_LEVEL`. Default
-/// is 0 (uncompressed) so `morloc dump` renders cache entries without
-/// paying decompression cost. Users opt into higher levels via env for
-/// large-payload workloads where disk footprint matters. Cached once on
-/// first read like `pool_hash` and `cache_base`. A value that is not a
-/// level is an error, never a silent 0.
 fn read_cache_compression_level() -> Result<crate::compression::CompressionLevel, MorlocError> {
     use crate::compression::CompressionLevel;
     static CACHED: PublishOnce<Result<CompressionLevel, String>> = PublishOnce::new();
     CACHED
-        .get_or_init(|| match std::env::var("MORLOC_CACHE_COMPRESSION_LEVEL") {
-            Err(_) => Ok(CompressionLevel::NONE),
-            Ok(s) => s
-                .trim()
-                .parse::<i64>()
-                .map_err(|_| format!("got {:?}", s))
-                .and_then(|n| CompressionLevel::from_int(n).map_err(|e| e.to_string()))
-                .map_err(|e| format!("MORLOC_CACHE_COMPRESSION_LEVEL: {}", e)),
+        .get_or_init(|| {
+            let n = morloc_runtime_types::env::CACHE_COMPRESSION_LEVEL.get().map_err(|e| e.to_string())?;
+            CompressionLevel::from_int(n as i64).map_err(|e| e.to_string())
         })
         .clone()
         .map_err(MorlocError::Other)
@@ -1058,7 +1004,7 @@ pub(crate) unsafe fn build_persistence_data_packet(
     let mut hdr_bytes = hdr_bytes;
     hdr_bytes[morloc_runtime_types::packet::PKT_COMPRESSION_OFF] = compression_byte;
 
-    let mut out = Vec::with_capacity(32 + metadata.len() + payload.len());
+    let mut out = Vec::with_capacity(PKT_HEADER_SIZE + metadata.len() + payload.len());
     out.extend_from_slice(&hdr_bytes);
     out.extend_from_slice(&metadata);
     out.extend_from_slice(&payload);
@@ -1087,8 +1033,7 @@ mod hash_pointer_tests {
     // file format is not an entry it wrote: a miss, and the indirection goes.
     #[test]
     fn only_a_data_file_indirection_is_a_cache_entry() {
-        let dir = std::env::temp_dir().join(format!("morloc-cache-entry-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_support::TempDir::new("cache_entry");
         let sidecar = dir.join("value.dat");
         std::fs::write(&sidecar, b"payload").unwrap();
         let side_c = CString::new(sidecar.to_str().unwrap()).unwrap();
@@ -1097,17 +1042,17 @@ mod hash_pointer_tests {
             let schema = crate::ffi::parse_schema(schema_c.as_ptr(), &mut ptr::null_mut());
             let p = crate::packet_ffi::make_program_file_packet(side_c.as_ptr(), schema, fmt);
             let h = &*(p as *const morloc_runtime_types::packet::PacketHeader);
-            let bytes = std::slice::from_raw_parts(p, 32 + h.offset as usize + h.length as usize).to_vec();
+            let bytes = std::slice::from_raw_parts(p, morloc_runtime_types::packet::PKT_HEADER_SIZE + h.offset as usize + h.length as usize).to_vec();
             let indir = dir.join(name);
             std::fs::write(&indir, &bytes).unwrap();
             let indir_c = CString::new(indir.to_str().unwrap()).unwrap();
             let valid = cache_entry_is_valid(indir_c.as_ptr(), bytes.as_ptr(), bytes.len());
             (valid, indir.exists())
         };
-        use morloc_runtime_types::packet::{PACKET_FORMAT_DATA, PACKET_FORMAT_MSGPACK, PACKET_FORMAT_TEXT};
+        use morloc_runtime_types::packet::{PACKET_FORMAT_DATA, PACKET_FORMAT_TEXT, PACKET_FORMAT_VOIDSTAR};
         assert_eq!(check(PACKET_FORMAT_DATA, "data.ind"), (true, true));
         assert_eq!(check(PACKET_FORMAT_TEXT, "text.ind"), (false, false));
-        assert_eq!(check(PACKET_FORMAT_MSGPACK, "mpk.ind"), (false, false));
+        assert_eq!(check(PACKET_FORMAT_VOIDSTAR, "voidstar.ind"), (false, false));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

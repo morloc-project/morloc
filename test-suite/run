@@ -148,7 +148,7 @@ in_session() {
     if [[ $CI -eq 1 ]]; then
         local ns=""
         linux && ns=1
-        MORLOC_REQUIRE_NAMESPACES="$ns" perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV or die "exec: $!"' "$@"
+        MORLOC_TEST_REQUIRE_NAMESPACES="$ns" perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV or die "exec: $!"' "$@"
     else
         "$@"
     fi
@@ -206,7 +206,7 @@ suite() {
         runtime-install) "$SUITES/runtime-install/run-tests.sh" ;;
         recursion-depth)
             if [[ $CI -eq 1 ]]; then
-                MORLOC_STRESS_LANGS="${MORLOC_STRESS_LANGS:-py cpp rust}" "$SUITES/stress/deep-recursion.sh"
+                MORLOC_TEST_STRESS_LANGS="${MORLOC_TEST_STRESS_LANGS:-py cpp rust}" "$SUITES/stress/deep-recursion.sh"
             else
                 "$SUITES/stress/deep-recursion.sh"
             fi ;;

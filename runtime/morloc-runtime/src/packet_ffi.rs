@@ -5,10 +5,9 @@ use std::ptr;
 
 use crate::cschema::CSchema;
 use crate::error::{clear_errmsg, set_errmsg, MorlocError};
+use crate::intrinsics::wrap_c_call;
 use crate::packet::*;
 use crate::shm::{self, AbsPtr, RelPtr};
-
-// ── morloc_call_t ────────────────────────────────────────────────────────────
 
 /// Matches C `morloc_call_t` layout.
 #[repr(C)]
@@ -19,82 +18,53 @@ pub struct MorlocCall {
     pub owns_args: i32,
 }
 
-// ── Header reading ───────────────────────────────────────────────────────────
-
-pub(crate) unsafe fn read_morloc_packet_header(
-    msg: *const u8,
-    errmsg: *mut *mut c_char,
-) -> *mut PacketHeader {
-    clear_errmsg(errmsg);
+pub(crate) unsafe fn read_morloc_packet_header(msg: *const u8) -> Result<*mut PacketHeader, MorlocError> {
     if msg.is_null() {
-        set_errmsg(errmsg, &MorlocError::Other("Cannot make packet from NULL pointer".into()));
-        return ptr::null_mut();
+        return Err(MorlocError::Other("Cannot make packet from NULL pointer".into()));
     }
     let header = &*(msg as *const PacketHeader);
     if !header.is_valid() {
-        set_errmsg(errmsg, &MorlocError::Packet("Malformed morloc packet".into()));
-        return ptr::null_mut();
+        return Err(MorlocError::Packet("Malformed morloc packet".into()));
+    }
+    if header.is_data() {
+        if let Some(e) = morloc_runtime_types::packet::retired_format(header.command.data.format) {
+            return Err(e);
+        }
     }
     let length = header.length;
     if length > (isize::MAX as u64) - 32 - u64::from(u32::MAX) {
-        set_errmsg(errmsg, &MorlocError::Packet(format!(
+        return Err(MorlocError::Packet(format!(
             "a packet header claims a {length}-byte payload, more than any packet can hold"
         )));
-        return ptr::null_mut();
     }
-    msg as *mut PacketHeader
+    Ok(msg as *mut PacketHeader)
 }
 
-pub(crate) unsafe fn packet_is_ping(
-    packet: *const u8,
-    errmsg: *mut *mut c_char,
-) -> bool {
-    clear_errmsg(errmsg);
-    let header = read_morloc_packet_header(packet, errmsg);
-    if header.is_null() { return false; }
-    (*header).is_ping()
+pub(crate) unsafe fn packet_is_ping(packet: *const u8, errmsg: *mut *mut c_char) -> bool {
+    wrap_c_call(errmsg, false, || Ok((*read_morloc_packet_header(packet)?).is_ping()))
 }
 
-pub(crate) unsafe fn packet_is_local_call(
-    packet: *const u8,
-    errmsg: *mut *mut c_char,
-) -> bool {
-    clear_errmsg(errmsg);
-    let header = read_morloc_packet_header(packet, errmsg);
-    if header.is_null() { return false; }
-    (*header).is_local_call()
+pub(crate) unsafe fn packet_is_local_call(packet: *const u8, errmsg: *mut *mut c_char) -> bool {
+    wrap_c_call(errmsg, false, || Ok((*read_morloc_packet_header(packet)?).is_local_call()))
 }
 
-pub(crate) unsafe fn packet_is_remote_call(
-    packet: *const u8,
-    errmsg: *mut *mut c_char,
-) -> bool {
-    clear_errmsg(errmsg);
-    let header = read_morloc_packet_header(packet, errmsg);
-    if header.is_null() { return false; }
-    (*header).is_remote_call()
+pub(crate) unsafe fn packet_is_remote_call(packet: *const u8, errmsg: *mut *mut c_char) -> bool {
+    wrap_c_call(errmsg, false, || Ok((*read_morloc_packet_header(packet)?).is_remote_call()))
 }
-
-// ── Packet size ──────────────────────────────────────────────────────────────
 
 pub(crate) unsafe fn morloc_packet_size_from_header(
     header: *const PacketHeader,
 ) -> usize {
     if header.is_null() { return 0; }
-    32 + (*header).offset as usize + (*header).length as usize
+    PKT_HEADER_SIZE + (*header).offset as usize + (*header).length as usize
 }
 
 pub(crate) unsafe fn morloc_packet_size(
     packet: *const u8,
     errmsg: *mut *mut c_char,
 ) -> usize {
-    clear_errmsg(errmsg);
-    let header = read_morloc_packet_header(packet, errmsg);
-    if header.is_null() { return 0; }
-    morloc_packet_size_from_header(header)
+    wrap_c_call(errmsg, 0, || Ok(morloc_packet_size_from_header(read_morloc_packet_header(packet)?)))
 }
-
-// ── Duplicate ────────────────────────────────────────────────────────────────
 
 /// Finish with a reply received over a socket: give back the shared-memory
 /// reference its sender donated, if it names a block, and free the packet.
@@ -132,10 +102,13 @@ pub(crate) unsafe fn morloc_dup_packet(
     if !block_out.is_null() {
         *block_out = ptr::null_mut();
     }
-    let header = read_morloc_packet_header(packet, errmsg);
-    if header.is_null() {
-        return ptr::null_mut();
-    }
+    let header = match read_morloc_packet_header(packet) {
+        Ok(h) => h,
+        Err(e) => {
+            set_errmsg(errmsg, &e);
+            return ptr::null_mut();
+        }
+    };
     let size = morloc_packet_size_from_header(header);
     let source = (*header).command.data.source;
     if source != PACKET_SOURCE_MESG && source != PACKET_SOURCE_FILE && source != PACKET_SOURCE_RPTR {
@@ -168,8 +141,6 @@ pub(crate) unsafe fn morloc_dup_packet(
     copy
 }
 
-// ── Ping ─────────────────────────────────────────────────────────────────────
-
 pub(crate) unsafe fn return_ping(
     packet: *const u8,
     errmsg: *mut *mut c_char,
@@ -195,9 +166,7 @@ pub(crate) unsafe fn return_ping(
     buf
 }
 
-// ── Data packet construction helpers ─────────────────────────────────────────
-
-/// Build metadata section: metadata header + schema string, padded to 32-byte boundary.
+/// Build metadata section: metadata header + schema string, padded to METADATA_BLOCK_ALIGNMENT.
 /// Returns (metadata_buffer, padded_length). Returns (null, 0) if schema is null.
 ///
 /// # Safety
@@ -235,7 +204,7 @@ unsafe fn build_schema_metadata_text(schema_str: &str) -> (*mut u8, usize) {
     let schema_len = schema_bytes.len() + 1; // +1 for null terminator
     let meta_header_size = 8; // sizeof(morloc_metadata_header_t)
     let raw_meta_len = meta_header_size + schema_len;
-    let padded_meta_len = ((raw_meta_len + 31) / 32) * 32;
+    let padded_meta_len = raw_meta_len.div_ceil(METADATA_BLOCK_ALIGNMENT) * METADATA_BLOCK_ALIGNMENT;
 
     let metadata = libc::calloc(padded_meta_len, 1) as *mut u8;
     if metadata.is_null() {
@@ -270,7 +239,7 @@ unsafe fn make_data_packet_raw(
     encr: u8,
     status: u8,
 ) -> *mut u8 {
-    let total = 32 + metadata_length + data_length;
+    let total = PKT_HEADER_SIZE + metadata_length + data_length;
     let packet = libc::calloc(total, 1) as *mut u8;
     if packet.is_null() { return ptr::null_mut(); }
 
@@ -295,13 +264,13 @@ unsafe fn make_data_packet_raw(
         length: data_length as u64,
     };
     let hdr_bytes = header.to_bytes();
-    ptr::copy_nonoverlapping(hdr_bytes.as_ptr(), packet, 32);
+    ptr::copy_nonoverlapping(hdr_bytes.as_ptr(), packet, PKT_HEADER_SIZE);
 
     if !metadata.is_null() && metadata_length > 0 {
-        ptr::copy_nonoverlapping(metadata, packet.add(32), metadata_length);
+        ptr::copy_nonoverlapping(metadata, packet.add(PKT_HEADER_SIZE), metadata_length);
     }
     if !data.is_null() && data_length > 0 {
-        ptr::copy_nonoverlapping(data, packet.add(32 + metadata_length), data_length);
+        ptr::copy_nonoverlapping(data, packet.add(PKT_HEADER_SIZE + metadata_length), data_length);
     }
 
     packet
@@ -359,8 +328,6 @@ unsafe fn packet_with_metadata(
     result
 }
 
-// ── Standard data packet (RPTR + VOIDSTAR) ──────────────────────────────────
-
 pub(crate) unsafe fn make_standard_data_packet(
     relptr: RelPtr,
     schema: *const CSchema,
@@ -382,18 +349,6 @@ unsafe fn reported_rptr_packet(relptr: RelPtr, schema: *const CSchema, format: u
         eprintln!("morloc: a reference packet was not built: {e}");
         ptr::null_mut()
     })
-}
-
-/// 'make_rptr_data_packet' reporting through `errmsg`.
-pub(crate) unsafe fn rptr_packet_or_errmsg(relptr: RelPtr, meta: Option<&str>, format: u8, errmsg: *mut *mut c_char) -> *mut u8 {
-    clear_errmsg(errmsg);
-    match make_rptr_data_packet_rs(relptr, meta, format) {
-        Ok(packet) => packet,
-        Err(e) => {
-            set_errmsg(errmsg, &e);
-            ptr::null_mut()
-        }
-    }
 }
 
 // SHM-13: the packet names the allocation the block at `relptr` holds now;
@@ -424,7 +379,7 @@ pub(crate) unsafe fn make_rptr_data_packet_rs(relptr: RelPtr, meta: Option<&str>
         return Err(MorlocError::Other("failed to allocate a reference packet".into()));
     }
     let header = &*(packet as *const PacketHeader);
-    *(packet.add(32 + header.offset as usize) as *mut RelPtr) = relptr;
+    *(packet.add(PKT_HEADER_SIZE + header.offset as usize) as *mut RelPtr) = relptr;
     ptr::copy_nonoverlapping(generation.to_le_bytes().as_ptr(), packet.add(PKT_GENERATION_OFF), 2);
     Ok(packet)
 }
@@ -470,8 +425,6 @@ unsafe fn rptr_check(packet: *const u8, payload: *const u8) -> Result<AbsPtr, Rp
 unsafe fn checked_rptr_block(packet: *const u8, payload: *const u8) -> Result<AbsPtr, MorlocError> {
     rptr_check(packet, payload).map_err(RptrRefusal::into_error)
 }
-
-// ── Msgpack packets ──────────────────────────────────────────────────────────
 
 /// FILE-source indirection whose referenced file is itself a morloc
 /// data packet (`PACKET_FORMAT_DATA`). The outer packet's `compression`
@@ -548,37 +501,32 @@ pub(crate) unsafe fn make_table_file_packet(
     )
 }
 
-pub(crate) unsafe fn make_data_packet_from_mpk(
-    mpk: *const c_char,
-    mpk_size: usize,
+/// A packet carrying `flat`, the flat voidstar form of a value of `schema`.
+pub(crate) unsafe fn make_data_packet_from_flat(
+    flat: *const u8,
+    flat_size: usize,
     schema: *const CSchema,
 ) -> *mut u8 {
     make_data_packet_with_schema(
-        mpk as *const u8,
-        mpk_size,
+        flat,
+        flat_size,
         schema,
         PACKET_SOURCE_MESG,
-        PACKET_FORMAT_MSGPACK,
+        PACKET_FORMAT_VOIDSTAR,
         PACKET_COMPRESSION_NONE,
         PACKET_ENCRYPTION_NONE,
         PACKET_STATUS_PASS,
     )
 }
 
-// ── Schema from metadata ─────────────────────────────────────────────────────
-
-pub(crate) unsafe fn read_schema_from_packet_meta(
-    packet: *const u8,
-    errmsg: *mut *mut c_char,
-) -> *mut c_char {
-    clear_errmsg(errmsg);
-    let header = read_morloc_packet_header(packet, errmsg);
-    if header.is_null() { return ptr::null_mut(); }
+/// The schema string in a packet's metadata, or null when it has none.
+pub(crate) unsafe fn read_schema_from_packet_meta(packet: *const u8) -> Result<*mut c_char, MorlocError> {
+    let header = read_morloc_packet_header(packet)?;
 
     let offset = (*header).offset as usize;
-    if offset < 8 { return ptr::null_mut(); } // no room for metadata header
+    if offset < 8 { return Ok(ptr::null_mut()); } // no room for metadata header
 
-    let meta_start = 32usize;
+    let meta_start = PKT_HEADER_SIZE;
     let meta_end = meta_start + offset;
     let mut pos = meta_start;
     while pos + 8 <= meta_end {
@@ -586,17 +534,21 @@ pub(crate) unsafe fn read_schema_from_packet_meta(
             let meta_type = *packet.add(pos + 3);
             let meta_size = std::ptr::read_unaligned(packet.add(pos + 4) as *const u32) as usize;
             if meta_type == METADATA_TYPE_SCHEMA_STRING {
-                return packet.add(pos + 8) as *mut c_char;
+                let body = pos + 8;
+                if meta_size > meta_end - body
+                    || !std::slice::from_raw_parts(packet.add(body), meta_size).contains(&0)
+                {
+                    return Err(MorlocError::Packet("a packet's schema metadata is not a string inside its metadata".into()));
+                }
+                return Ok(packet.add(body) as *mut c_char);
             }
             pos += 8 + meta_size;
         } else {
             break;
         }
     }
-    ptr::null_mut()
+    Ok(ptr::null_mut())
 }
-
-// ── Fail packet ──────────────────────────────────────────────────────────────
 
 pub(crate) unsafe fn make_fail_packet(
     failure_message: *const c_char,
@@ -641,35 +593,27 @@ fn make_status_packet(msg: &[u8], status: u8) -> *mut u8 {
 
 pub(crate) unsafe fn morloc_packet_is_pipe_closed(packet: *const u8) -> bool {
     if packet.is_null() { return false; }
-    let mut err: *mut c_char = ptr::null_mut();
-    let header = read_morloc_packet_header(packet, &mut err);
-    if !err.is_null() { libc::free(err as *mut c_void); }
-    !header.is_null() && (*header).is_pipe_closed()
+    read_morloc_packet_header(packet).is_ok_and(|h| (*h).is_pipe_closed())
 }
-
-// ── Error message extraction ─────────────────────────────────────────────────
 
 pub(crate) unsafe fn get_morloc_data_packet_error_message(
     data: *const u8,
     errmsg: *mut *mut c_char,
 ) -> *mut c_char {
-    clear_errmsg(errmsg);
-    let header = read_morloc_packet_header(data, errmsg);
-    if header.is_null() { return ptr::null_mut(); }
-
-    if (*header).is_fail() {
-        let payload_start = 32 + (*header).offset as usize;
+    wrap_c_call(errmsg, ptr::null_mut(), || {
+        let header = read_morloc_packet_header(data)?;
+        if !(*header).is_fail() {
+            return Ok(ptr::null_mut());
+        }
+        let payload_start = PKT_HEADER_SIZE + (*header).offset as usize;
         let payload_len = (*header).length as usize;
         let buf = libc::calloc(payload_len + 1, 1) as *mut c_char;
         if buf.is_null() {
-            set_errmsg(errmsg, &MorlocError::Other("Failed to allocate error message".into()));
-            return ptr::null_mut();
+            return Err(MorlocError::Other("Failed to allocate error message".into()));
         }
         ptr::copy_nonoverlapping(data.add(payload_start), buf as *mut u8, payload_len);
-        return buf;
-    }
-
-    ptr::null_mut()
+        Ok(buf)
+    })
 }
 
 /// The path a file packet's payload names, its trailing NULs dropped. A
@@ -689,8 +633,6 @@ pub(crate) unsafe fn file_path<'a>(payload: *const u8, len: usize) -> Result<&'a
         Err(_) => Err(MorlocError::Packet("a file packet's path is not UTF-8".into())),
     }
 }
-
-// ── get_morloc_data_packet_value ─────────────────────────────────────────────
 
 pub(crate) unsafe fn get_morloc_data_packet_value(
     data: *const u8,
@@ -713,8 +655,13 @@ pub(crate) unsafe fn get_morloc_data_packet_value_from(
 ) -> *mut u8 {
     use crate::origin::Origin;
     clear_errmsg(errmsg);
-    let header = read_morloc_packet_header(data, errmsg);
-    if header.is_null() { return ptr::null_mut(); }
+    let header = match read_morloc_packet_header(data) {
+        Ok(h) => h,
+        Err(e) => {
+            set_errmsg(errmsg, &e);
+            return ptr::null_mut();
+        }
+    };
 
     if (*header).command_type() != PACKET_TYPE_DATA {
         set_errmsg(errmsg, &MorlocError::Packet("Expected a data packet".into()));
@@ -744,18 +691,12 @@ pub(crate) unsafe fn get_morloc_data_packet_value_from(
     let rs = rust_schema(schema);
     let source = (*header).command.data.source;
     let format = (*header).command.data.format;
-    let payload_start = 32 + (*header).offset as usize;
+    let payload_start = PKT_HEADER_SIZE + (*header).offset as usize;
     let payload_len = (*header).length as usize;
 
     match source {
         PACKET_SOURCE_MESG => {
-            if format == PACKET_FORMAT_MSGPACK {
-                let payload = std::slice::from_raw_parts(data.add(payload_start), payload_len);
-                match crate::mpack::unpack_from(payload, &rs, origin.unwrap_or(Origin::Program)) {
-                    Ok(abs) => abs,
-                    Err(e) => { set_errmsg(errmsg, &e); ptr::null_mut() }
-                }
-            } else if format == PACKET_FORMAT_VOIDSTAR {
+            if format == PACKET_FORMAT_VOIDSTAR {
                 let payload = std::slice::from_raw_parts(data.add(payload_start), payload_len);
                 let packet = std::slice::from_raw_parts(data, payload_start + payload_len);
                 let hint = morloc_runtime_types::packet::read_vol_index_from_meta(packet).ok().flatten().unwrap_or(0);
@@ -778,7 +719,7 @@ pub(crate) unsafe fn get_morloc_data_packet_value_from(
         }
         PACKET_SOURCE_FILE => {
             let origin = origin.unwrap_or_else(|| {
-                let meta = std::slice::from_raw_parts(data.add(32), (*header).offset as usize);
+                let meta = std::slice::from_raw_parts(data.add(PKT_HEADER_SIZE), (*header).offset as usize);
                 if morloc_runtime_types::packet::marks_program_file(meta) { Origin::Program } else { Origin::Outside }
             });
             let filename = match file_path(data.add(payload_start), payload_len) {
@@ -788,10 +729,10 @@ pub(crate) unsafe fn get_morloc_data_packet_value_from(
                     return ptr::null_mut();
                 }
             };
-            if format == PACKET_FORMAT_MSGPACK {
+            if format == PACKET_FORMAT_VOIDSTAR {
                 match std::fs::read(filename) {
                     Ok(file_data) => {
-                        match crate::mpack::unpack_from(&file_data, &rs, origin) {
+                        match crate::voidstar::read_binary_with_hint(&file_data, &rs, 0, origin) {
                             Ok(abs) => abs,
                             Err(e) => { set_errmsg(errmsg, &e); ptr::null_mut() }
                         }
@@ -867,8 +808,6 @@ pub(crate) unsafe fn get_morloc_data_packet_value_from(
         }
     }
 }
-
-// ── Call packet construction ─────────────────────────────────────────────────
 
 /// Take a reference on the shared block a data packet names, held on
 /// behalf of whoever receives the packet. A no-op for packets whose
@@ -964,7 +903,7 @@ unsafe fn rptr_payload_of(packet: *const u8) -> Option<*const u8> {
     {
         return None;
     }
-    Some(packet.add(32 + (*header).offset as usize))
+    Some(packet.add(PKT_HEADER_SIZE + (*header).offset as usize))
 }
 
 /// The shared-memory block a data packet names by reference, or `None` for
@@ -981,22 +920,18 @@ unsafe fn make_call_packet_gen(
     entrypoint: u8,
     arg_packets: *const *const u8,
     nargs: usize,
-    errmsg: *mut *mut c_char,
-) -> *mut u8 {
-    clear_errmsg(errmsg);
-
+) -> Result<*mut u8, MorlocError> {
+    let too_large = || MorlocError::Packet(format!("a call's {nargs} arguments are too large for one packet"));
     let mut data_length: usize = 0;
     for i in 0..nargs {
-        let arg = read_morloc_packet_header(*arg_packets.add(i), errmsg);
-        if arg.is_null() { return ptr::null_mut(); }
-        data_length += morloc_packet_size_from_header(arg);
+        let size = morloc_packet_size_from_header(read_morloc_packet_header(*arg_packets.add(i))?);
+        data_length = data_length.checked_add(size).ok_or_else(too_large)?;
     }
 
-    let total = 32 + data_length;
+    let total = PKT_HEADER_SIZE.checked_add(data_length).ok_or_else(too_large)?;
     let packet = libc::calloc(total, 1) as *mut u8;
     if packet.is_null() {
-        set_errmsg(errmsg, &MorlocError::Other("Failed to allocate call packet".into()));
-        return ptr::null_mut();
+        return Err(MorlocError::Other("Failed to allocate call packet".into()));
     }
 
     let cmd = CommandCall {
@@ -1016,21 +951,16 @@ unsafe fn make_call_packet_gen(
         length: data_length as u64,
     };
     let hdr_bytes = header.to_bytes();
-    ptr::copy_nonoverlapping(hdr_bytes.as_ptr(), packet, 32);
+    ptr::copy_nonoverlapping(hdr_bytes.as_ptr(), packet, PKT_HEADER_SIZE);
 
-    let mut pos = 32;
+    let mut pos = PKT_HEADER_SIZE;
     for i in 0..nargs {
-        let arg = read_morloc_packet_header(*arg_packets.add(i), errmsg);
-        if arg.is_null() {
-            libc::free(packet as *mut c_void);
-            return ptr::null_mut();
-        }
-        let arg_size = morloc_packet_size_from_header(arg);
+        let arg_size = morloc_packet_size_from_header(*arg_packets.add(i) as *const PacketHeader);
         ptr::copy_nonoverlapping(*arg_packets.add(i), packet.add(pos), arg_size);
         pos += arg_size;
     }
 
-    packet
+    Ok(packet)
 }
 
 pub(crate) unsafe fn make_morloc_local_call_packet(
@@ -1039,19 +969,16 @@ pub(crate) unsafe fn make_morloc_local_call_packet(
     nargs: usize,
     errmsg: *mut *mut c_char,
 ) -> *mut u8 {
-    make_call_packet_gen(midx, PACKET_ENTRYPOINT_LOCAL, arg_packets, nargs, errmsg)
+    wrap_c_call(errmsg, ptr::null_mut(), || make_call_packet_gen(midx, PACKET_ENTRYPOINT_LOCAL, arg_packets, nargs))
 }
 
 pub(crate) unsafe fn make_morloc_remote_call_packet(
     midx: u32,
     arg_packets: *const *const u8,
     nargs: usize,
-    errmsg: *mut *mut c_char,
-) -> *mut u8 {
-    make_call_packet_gen(midx, PACKET_ENTRYPOINT_REMOTE_SFS, arg_packets, nargs, errmsg)
+) -> Result<*mut u8, MorlocError> {
+    make_call_packet_gen(midx, PACKET_ENTRYPOINT_REMOTE_SFS, arg_packets, nargs)
 }
-
-// ── Call packet reading ──────────────────────────────────────────────────────
 
 /// The arguments of the call packet at `packet`, whose header is `header`.
 pub(crate) unsafe fn call_args<'a>(packet: *const u8, header: *const PacketHeader) -> morloc_runtime_types::packet::CallArgs<'a> {
@@ -1073,11 +1000,14 @@ pub(crate) unsafe fn read_morloc_call_packet(
         return ptr::null_mut();
     }
 
-    let header = read_morloc_packet_header(packet, errmsg);
-    if header.is_null() {
-        libc::free(call as *mut c_void);
-        return ptr::null_mut();
-    }
+    let header = match read_morloc_packet_header(packet) {
+        Ok(h) => h,
+        Err(e) => {
+            set_errmsg(errmsg, &e);
+            libc::free(call as *mut c_void);
+            return ptr::null_mut();
+        }
+    };
     if (*header).command_type() != PACKET_TYPE_CALL {
         set_errmsg(errmsg, &MorlocError::Packet("Expected packet to be a call".into()));
         libc::free(call as *mut c_void);
@@ -1145,49 +1075,13 @@ pub(crate) unsafe fn free_morloc_call(call: *mut MorlocCall) {
     libc::free(call as *mut c_void);
 }
 
-// ── flatten_voidstar_to_buffer ───────────────────────────────────────────────
-
-pub(crate) unsafe fn flatten_voidstar_to_buffer(
-    data: *const c_void,
-    schema: *const CSchema,
-    out_buf: *mut *mut u8,
-    out_size: *mut usize,
-    errmsg: *mut *mut c_char,
-) -> i32 {
-    clear_errmsg(errmsg);
-    *out_buf = ptr::null_mut();
-    *out_size = 0;
-
-    let rs = rust_schema(schema);
-    match crate::voidstar::flatten_to_buffer(data as AbsPtr, &rs) {
-        Ok(buf) => {
-            let len = buf.len();
-            let c_buf = libc::malloc(len) as *mut u8;
-            if c_buf.is_null() {
-                set_errmsg(errmsg, &MorlocError::Other("malloc failed".into()));
-                return 1;
-            }
-            ptr::copy_nonoverlapping(buf.as_ptr(), c_buf, len);
-            *out_buf = c_buf;
-            *out_size = len;
-            0
-        }
-        Err(e) => {
-            set_errmsg(errmsg, &e);
-            1
-        }
-    }
-}
-
-// ── make_data_packet_auto ────────────────────────────────────────────────────
-
 pub(crate) unsafe fn make_data_packet_auto(
     voidstar: *mut c_void,
     relptr: RelPtr,
     schema: *const CSchema,
     errmsg: *mut *mut c_char,
 ) -> *mut u8 {
-    make_data_packet_with(voidstar, relptr, schema, false, errmsg)
+    wrap_c_call(errmsg, ptr::null_mut(), || make_data_packet_with(voidstar, relptr, schema, false))
 }
 
 /// [`make_data_packet_auto`]; when `whole`, a value sent by reference that
@@ -1197,9 +1091,8 @@ pub(crate) unsafe fn make_data_packet_with(
     relptr: RelPtr,
     schema: *const CSchema,
     whole: bool,
-    errmsg: *mut *mut c_char,
-) -> *mut u8 {
-    make_data_packet_with_rs(voidstar, relptr, schema, &rust_schema(schema), schema_text(schema), whole, errmsg)
+) -> Result<*mut u8, MorlocError> {
+    make_data_packet_with_rs(voidstar, relptr, schema, &rust_schema(schema), schema_text(schema), whole)
 }
 
 /// [`make_data_packet_with`] given `schema` already converted as `rs`.
@@ -1210,24 +1103,15 @@ pub(crate) unsafe fn make_data_packet_with_rs(
     rs: &crate::schema::Schema,
     meta: Option<&str>,
     whole: bool,
-    errmsg: *mut *mut c_char,
-) -> *mut u8 {
-    clear_errmsg(errmsg);
-
+) -> Result<*mut u8, MorlocError> {
     let threshold = crate::packet::inline_threshold();
     let t_sz = crate::log::trace_enabled().then(std::time::Instant::now);
     // Capped at threshold + 1: only whether the value fits inline matters.
-    let flat_size = match crate::ffi::calc_voidstar_size_bounded(
+    let flat_size = crate::ffi::calc_voidstar_size_bounded(
         voidstar as *const u8,
         rs,
         threshold.saturating_add(1),
-    ) {
-        Ok(s) => s,
-        Err(e) => {
-            set_errmsg(errmsg, &e);
-            return ptr::null_mut();
-        }
-    };
+    )?;
     crate::morloc_trace!(
         "[make_data_packet_auto] calc_voidstar_size_bounded ({} KiB cap) = {} bytes in {:.2?}",
         threshold / 1024,
@@ -1236,28 +1120,21 @@ pub(crate) unsafe fn make_data_packet_with_rs(
     );
 
     if flat_size <= threshold {
-        return make_inline_data_packet_rs(voidstar, rs, meta, errmsg);
+        return make_inline_data_packet_rs(voidstar, rs, meta);
     }
 
     if crate::packet::shm_enabled() {
         if whole && !crate::voidstar::within_its_block(voidstar as crate::shm::AbsPtr, rs) {
-            return match crate::voidstar::deep_copy_to_block(voidstar as *const u8, rs) {
-                Ok(copy) => match crate::shm::abs2rel(copy)
-                    .and_then(|rel| make_rptr_data_packet_rs(rel, meta, PACKET_FORMAT_VOIDSTAR))
-                {
-                    Ok(packet) => packet,
-                    Err(e) => {
-                        let _ = crate::shm::shfree(copy);
-                        set_errmsg(errmsg, &e);
-                        ptr::null_mut()
-                    }
-                },
-                Err(e) => { set_errmsg(errmsg, &e); ptr::null_mut() }
-            };
+            let copy = crate::voidstar::deep_copy_to_block(voidstar as *const u8, rs)?;
+            return crate::shm::abs2rel(copy)
+                .and_then(|rel| make_rptr_data_packet_rs(rel, meta, PACKET_FORMAT_VOIDSTAR))
+                .inspect_err(|_| {
+                    let _ = crate::shm::shfree(copy);
+                });
         }
-        rptr_packet_or_errmsg(relptr, meta, PACKET_FORMAT_VOIDSTAR, errmsg)
+        make_rptr_data_packet_rs(relptr, meta, PACKET_FORMAT_VOIDSTAR)
     } else {
-        make_file_data_packet_voidstar(voidstar, schema, rs, errmsg)
+        make_file_data_packet_voidstar(voidstar, schema, rs)
     }
 }
 
@@ -1268,7 +1145,9 @@ pub(crate) unsafe fn make_inline_data_packet(
     schema: *const CSchema,
     errmsg: *mut *mut c_char,
 ) -> *mut u8 {
-    make_inline_data_packet_rs(voidstar, &rust_schema(schema), schema_text(schema), errmsg)
+    wrap_c_call(errmsg, ptr::null_mut(), || {
+        make_inline_data_packet_rs(voidstar, &rust_schema(schema), schema_text(schema))
+    })
 }
 
 /// [`make_inline_data_packet`] for a schema already converted.
@@ -1276,34 +1155,24 @@ pub(crate) unsafe fn make_inline_data_packet_rs(
     voidstar: *mut c_void,
     rs: &crate::schema::Schema,
     meta: Option<&str>,
-    errmsg: *mut *mut c_char,
-) -> *mut u8 {
-    clear_errmsg(errmsg);
-    match crate::voidstar::flatten_to_buffer(voidstar as AbsPtr, rs) {
-        Ok(blob) => {
-            let packet = make_data_packet_with_schema_rs(
-                blob.as_ptr(),
-                blob.len(),
-                meta,
-                PACKET_SOURCE_MESG,
-                PACKET_FORMAT_VOIDSTAR,
-                PACKET_COMPRESSION_NONE,
-                PACKET_ENCRYPTION_NONE,
-                PACKET_STATUS_PASS,
-            );
-            if packet.is_null() {
-                set_errmsg(errmsg, &MorlocError::Other("Failed to create inline data packet".into()));
-            }
-            packet
-        }
-        Err(e) => {
-            set_errmsg(errmsg, &e);
-            ptr::null_mut()
-        }
+) -> Result<*mut u8, MorlocError> {
+    let blob = crate::voidstar::flatten_to_buffer(voidstar as AbsPtr, rs)?;
+    let packet = make_data_packet_with_schema_rs(
+        blob.as_ptr(),
+        blob.len(),
+        meta,
+        PACKET_SOURCE_MESG,
+        PACKET_FORMAT_VOIDSTAR,
+        PACKET_COMPRESSION_NONE,
+        PACKET_ENCRYPTION_NONE,
+        PACKET_STATUS_PASS,
+    );
+    if packet.is_null() {
+        return Err(MorlocError::Other("Failed to create inline data packet".into()));
     }
+    Ok(packet)
 }
 
-// ── normalize_data_packet_for_output ─────────────────────────────────────────
 //
 // Produce a self-contained packet for writing to disk: an RPTR or FILE
 // payload is inlined (source MESG) and, when `compression_level > 0` and
@@ -1318,52 +1187,43 @@ pub(crate) unsafe fn normalize_data_packet_for_output(
     out_size: *mut usize,
     errmsg: *mut *mut c_char,
 ) -> i32 {
-    clear_errmsg(errmsg);
     *out_buf = ptr::null_mut();
     *out_size = 0;
+    wrap_c_call(errmsg, 1, || {
+        (*out_buf, *out_size) = normalized_packet(packet, packet_size, compression_level)?;
+        Ok(0)
+    })
+}
 
-    let header = read_morloc_packet_header(packet, errmsg);
-    if header.is_null() {
-        return 1;
-    }
+/// [`normalize_data_packet_for_output`]: the malloc'd packet and its size.
+pub(crate) unsafe fn normalized_packet(
+    packet: *const u8,
+    packet_size: usize,
+    compression_level: u8,
+) -> Result<(*mut u8, usize), MorlocError> {
+    let header = read_morloc_packet_header(packet)?;
 
     if !(*header).is_data() || (*header).is_fail() {
-        return alloc_out(packet, packet_size, out_buf, out_size, errmsg);
+        return Ok((alloc_out(packet, packet_size)?, packet_size));
     }
 
     let source = (*header).command.data.source;
     let format = (*header).command.data.format;
     let compression = (*header).command.data.compression;
     let metadata_size = (*header).offset as usize;
-    let payload_start = 32 + metadata_size;
+    let payload_start = PKT_HEADER_SIZE + metadata_size;
     let payload_len = (*header).length as usize;
 
     if payload_start + payload_len > packet_size {
-        set_errmsg(errmsg, &MorlocError::Packet(
-            "packet payload extends past packet bounds".into()
-        ));
-        return 1;
+        return Err(MorlocError::Packet("packet payload extends past packet bounds".into()));
     }
 
     let materialized: Option<Vec<u8>> = match source {
         PACKET_SOURCE_MESG => None,
-        PACKET_SOURCE_RPTR => {
-            match read_rptr_payload(packet, payload_start, format, errmsg) {
-                Some(v) => Some(v),
-                None => return 1,
-            }
-        }
-        PACKET_SOURCE_FILE => {
-            match read_file_payload(packet, payload_start, payload_len, format, errmsg) {
-                Some(v) => Some(v),
-                None => return 1,
-            }
-        }
+        PACKET_SOURCE_RPTR => Some(read_rptr_payload(packet, payload_start, format)?),
+        PACKET_SOURCE_FILE => Some(read_file_payload(packet, payload_start, payload_len, format)?),
         _ => {
-            set_errmsg(errmsg, &MorlocError::Packet(format!(
-                "unsupported packet source 0x{:02x}", source
-            )));
-            return 1;
+            return Err(MorlocError::Packet(format!("unsupported packet source 0x{:02x}", source)));
         }
     };
     let raw_payload: &[u8] = match materialized.as_deref() {
@@ -1373,17 +1233,11 @@ pub(crate) unsafe fn normalize_data_packet_for_output(
 
     let compressed: Option<(Vec<u8>, Vec<crate::packet::FrameEntry>)> =
         if compression_level > 0 && compression == PACKET_COMPRESSION_NONE {
-            let lvl = match crate::compression::CompressionLevel::from_u8(compression_level) {
-                Ok(l) => l,
-                Err(e) => { set_errmsg(errmsg, &e); return 1; }
-            };
+            let lvl = crate::compression::CompressionLevel::from_u8(compression_level)?;
             if lvl.is_none() {
                 None
             } else {
-                match crate::compression::compress_payload_zstd(raw_payload, lvl) {
-                    Ok(v) => Some(v),
-                    Err(e) => { set_errmsg(errmsg, &e); return 1; }
-                }
+                Some(crate::compression::compress_payload_zstd(raw_payload, lvl)?)
             }
         } else {
             None
@@ -1391,14 +1245,14 @@ pub(crate) unsafe fn normalize_data_packet_for_output(
     let new_metadata: Vec<u8> = match &compressed {
         Some((_, frames)) => {
             let body = crate::packet::encode_frame_index_entry(frames);
-            let original = std::slice::from_raw_parts(packet.add(32), metadata_size);
+            let original = std::slice::from_raw_parts(packet.add(PKT_HEADER_SIZE), metadata_size);
             crate::packet::append_metadata_entry(
                 original,
                 crate::packet::METADATA_TYPE_FRAME_INDEX,
                 &body,
             )
         }
-        None => std::slice::from_raw_parts(packet.add(32), metadata_size).to_vec(),
+        None => std::slice::from_raw_parts(packet.add(PKT_HEADER_SIZE), metadata_size).to_vec(),
     };
     let (final_payload, final_compression): (&[u8], u8) = match &compressed {
         Some((bytes, _)) => (bytes.as_slice(), PACKET_COMPRESSION_ZSTD),
@@ -1406,11 +1260,10 @@ pub(crate) unsafe fn normalize_data_packet_for_output(
     };
 
     let new_metadata_size = new_metadata.len();
-    let total = 32 + new_metadata_size + final_payload.len();
+    let total = PKT_HEADER_SIZE + new_metadata_size + final_payload.len();
     let mem = libc::malloc(total) as *mut u8;
     if mem.is_null() {
-        set_errmsg(errmsg, &MorlocError::Other("malloc failed".into()));
-        return 1;
+        return Err(MorlocError::Other("malloc failed".into()));
     }
 
     let mut new_header = *header;
@@ -1419,27 +1272,25 @@ pub(crate) unsafe fn normalize_data_packet_for_output(
     new_header.offset = new_metadata_size as u32;
     let mut hdr_bytes = new_header.to_bytes();
     let new_len = final_payload.len() as u64;
-    hdr_bytes[24..32].copy_from_slice(&new_len.to_le_bytes());
+    hdr_bytes[PKT_LENGTH_OFF..PKT_HEADER_SIZE].copy_from_slice(&new_len.to_le_bytes());
 
-    ptr::copy_nonoverlapping(hdr_bytes.as_ptr(), mem, 32);
+    ptr::copy_nonoverlapping(hdr_bytes.as_ptr(), mem, PKT_HEADER_SIZE);
     if new_metadata_size > 0 {
         ptr::copy_nonoverlapping(
             new_metadata.as_ptr(),
-            mem.add(32),
+            mem.add(PKT_HEADER_SIZE),
             new_metadata_size,
         );
     }
     if !final_payload.is_empty() {
         ptr::copy_nonoverlapping(
             final_payload.as_ptr(),
-            mem.add(32 + new_metadata_size),
+            mem.add(PKT_HEADER_SIZE + new_metadata_size),
             final_payload.len(),
         );
     }
 
-    *out_buf = mem;
-    *out_size = total;
-    0
+    Ok((mem, total))
 }
 
 unsafe fn read_file_payload(
@@ -1447,96 +1298,60 @@ unsafe fn read_file_payload(
     payload_start: usize,
     payload_len: usize,
     format: u8,
-    errmsg: *mut *mut c_char,
-) -> Option<Vec<u8>> {
-    if format != PACKET_FORMAT_MSGPACK {
-        set_errmsg(errmsg, &MorlocError::Packet(format!(
+) -> Result<Vec<u8>, MorlocError> {
+    if format != PACKET_FORMAT_VOIDSTAR {
+        return Err(MorlocError::Packet(format!(
             "FILE source with unsupported format 0x{:02x}", format
         )));
-        return None;
     }
-    let filename = match file_path(packet.add(payload_start), payload_len) {
-        Ok(f) => f,
-        Err(e) => {
-            set_errmsg(errmsg, &e);
-            return None;
-        }
-    };
-    match std::fs::read(filename) {
-        Ok(data) => Some(data),
-        Err(e) => {
-            set_errmsg(errmsg, &MorlocError::Io(e));
-            None
-        }
+    let filename = file_path(packet.add(payload_start), payload_len)?;
+    Ok(std::fs::read(filename)?)
+}
+
+/// The schema a reference packet's metadata names.
+unsafe fn packet_schema(packet: *const u8) -> Result<crate::schema::Schema, MorlocError> {
+    let schema_ptr = read_schema_from_packet_meta(packet)?;
+    if schema_ptr.is_null() {
+        return Err(MorlocError::Packet("RPTR+VOIDSTAR packet missing schema metadata".into()));
     }
+    let schema_str = CStr::from_ptr(schema_ptr)
+        .to_str()
+        .map_err(|_| MorlocError::Packet("schema metadata is not valid UTF-8".into()))?;
+    crate::schema::parse_schema(schema_str)
 }
 
 unsafe fn read_rptr_payload(
     packet: *const u8,
     payload_start: usize,
     format: u8,
-    errmsg: *mut *mut c_char,
-) -> Option<Vec<u8>> {
-    let abs_ptr = match checked_rptr_block(packet, packet.add(payload_start)) {
-        Ok(p) => p,
-        Err(e) => { set_errmsg(errmsg, &e); return None; }
-    };
+) -> Result<Vec<u8>, MorlocError> {
+    let abs_ptr = checked_rptr_block(packet, packet.add(payload_start))?;
 
     match format {
-        PACKET_FORMAT_VOIDSTAR => {
-            let schema_ptr = read_schema_from_packet_meta(packet, errmsg);
-            if schema_ptr.is_null() {
-                if !errmsg.is_null() && (*errmsg).is_null() {
-                    set_errmsg(errmsg, &MorlocError::Packet(
-                        "RPTR+VOIDSTAR packet missing schema metadata".into()
-                    ));
-                }
-                return None;
-            }
-            let schema_str = match CStr::from_ptr(schema_ptr).to_str() {
-                Ok(s) => s,
-                Err(_) => {
-                    set_errmsg(errmsg, &MorlocError::Packet(
-                        "schema metadata is not valid UTF-8".into()
-                    ));
-                    return None;
-                }
-            };
-            let rs = match crate::schema::parse_schema(schema_str) {
-                Ok(s) => s,
-                Err(e) => { set_errmsg(errmsg, &e); return None; }
-            };
-            match crate::voidstar::flatten_to_buffer(abs_ptr, &rs) {
-                Ok(buf) => Some(buf),
-                Err(e) => { set_errmsg(errmsg, &e); None }
-            }
-        }
+        PACKET_FORMAT_VOIDSTAR => crate::voidstar::flatten_to_buffer(abs_ptr, &packet_schema(packet)?),
         PACKET_FORMAT_ARROW => {
             let mut arrow_buf: *mut u8 = ptr::null_mut();
             let mut arrow_len: usize = 0;
+            let mut err: *mut c_char = ptr::null_mut();
             let rc = crate::arrow_ipc_reader::write_arrow_ipc_to_buffer(
                 abs_ptr as *const _,
                 &mut arrow_buf,
                 &mut arrow_len,
-                errmsg,
+                &mut err,
             );
-            if rc != 0 || arrow_buf.is_null() {
-                return None;
+            if rc != 0 {
+                return Err(crate::error::take_reason(err));
             }
             let v = std::slice::from_raw_parts(arrow_buf, arrow_len).to_vec();
             libc::free(arrow_buf as *mut c_void);
-            Some(v)
+            Ok(v)
         }
-        _ => {
-            set_errmsg(errmsg, &MorlocError::Packet(format!(
-                "RPTR source with unsupported format 0x{:02x}", format
-            )));
-            None
-        }
+        _ => Err(MorlocError::Packet(format!(
+            "RPTR source with unsupported format 0x{:02x}", format
+        ))),
     }
 }
 
-// ── normalize_data_packet_to_fd ──────────────────────────────────────────────
 //
 // Writes the normalized packet to `fd`; returns total bytes written, or a
 // negative value on error. A large payload named by reference (RPTR or
@@ -1550,11 +1365,23 @@ pub(crate) unsafe fn normalize_data_packet_to_fd(
     errmsg: *mut *mut c_char,
 ) -> i64 {
     clear_errmsg(errmsg);
-
-    let header = read_morloc_packet_header(packet, errmsg);
-    if header.is_null() {
-        return -1;
+    match packet_to_fd(packet, packet_size, compression_level, fd) {
+        Ok(n) => n,
+        Err(MorlocError::PipeClosed) => morloc_runtime_types::PACKET_TO_FD_PIPE_CLOSED,
+        Err(e) => {
+            set_errmsg(errmsg, &e);
+            -1
+        }
     }
+}
+
+unsafe fn packet_to_fd(
+    packet: *const u8,
+    packet_size: usize,
+    compression_level: u8,
+    fd: libc::c_int,
+) -> Result<i64, MorlocError> {
+    let header = read_morloc_packet_header(packet)?;
 
     let is_data = (*header).is_data();
     let is_fail = (*header).is_fail();
@@ -1568,18 +1395,13 @@ pub(crate) unsafe fn normalize_data_packet_to_fd(
         && positionally_writable(fd);
 
     if stream_eligible {
-        match estimate_payload_size(packet, packet_size, source, format, errmsg) {
-            Some(est) if est >= STREAMING_THRESHOLD => {
-                return stream_packet_to_fd(
-                    packet, packet_size, compression_level, fd, est, errmsg,
-                );
-            }
-            Some(_) => {} // below threshold: fall through to buffered
-            None => return -1, // estimation hit an error (already set)
+        let est = estimate_payload_size(packet, packet_size, source, format)?;
+        if est >= STREAMING_THRESHOLD {
+            return stream_packet_to_fd(packet, packet_size, compression_level, fd, est);
         }
     }
 
-    buffered_packet_to_fd(packet, packet_size, compression_level, fd, errmsg)
+    buffered_packet_to_fd(packet, packet_size, compression_level, fd)
 }
 
 // Below 1 MiB the buffered alloc + memcpy beats the streaming setup cost.
@@ -1590,23 +1412,14 @@ unsafe fn buffered_packet_to_fd(
     packet_size: usize,
     compression_level: u8,
     fd: libc::c_int,
-    errmsg: *mut *mut c_char,
-) -> i64 {
-    let mut out_buf: *mut u8 = ptr::null_mut();
-    let mut out_size: usize = 0;
-    let rc = normalize_data_packet_for_output(
-        packet, packet_size, compression_level,
-        &mut out_buf, &mut out_size, errmsg,
-    );
-    if rc != 0 || out_buf.is_null() {
-        return -1;
-    }
-    let n = write_all_fd(fd, out_buf, out_size, errmsg);
+) -> Result<i64, MorlocError> {
+    let (out_buf, out_size) = normalized_packet(packet, packet_size, compression_level)?;
+    let r = crate::utility::write_all_to_fd(fd, std::slice::from_raw_parts(out_buf, out_size));
     libc::free(out_buf as *mut c_void);
-    n
+    r.map(|()| out_size as i64)
 }
 
-/// Write `bytes` to a new file `morloc-pkt-<pid>-<seq>.mpk` in `dir`,
+/// Write `bytes` to a new file `morloc-pkt-<pid>-<seq>.bin` in `dir`,
 /// created exclusively and never through a symlink, so a name another user
 /// planted in a shared directory is skipped rather than written through.
 fn create_packet_file(
@@ -1618,7 +1431,7 @@ fn create_packet_file(
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     for _ in 0..64 {
-        let path = dir.join(format!("morloc-pkt-{}-{}.mpk", pid, next_seq()));
+        let path = dir.join(format!("morloc-pkt-{}-{}.bin", pid, next_seq()));
         let opened = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -1640,41 +1453,6 @@ fn create_packet_file(
     Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "no free name for a file packet"))
 }
 
-// Returns bytes written, -1 with errmsg set, or PACKET_TO_FD_PIPE_CLOSED
-// without errmsg on EPIPE.
-pub(crate) unsafe fn write_all_fd(
-    fd: libc::c_int,
-    buf: *const u8,
-    len: usize,
-    errmsg: *mut *mut c_char,
-) -> i64 {
-    let mut written: usize = 0;
-    while written < len {
-        let n = libc::write(
-            fd,
-            buf.add(written) as *const c_void,
-            len - written,
-        );
-        if n < 0 {
-            let err = std::io::Error::last_os_error();
-            if err.kind() == std::io::ErrorKind::Interrupted {
-                continue;
-            }
-            if err.raw_os_error() == Some(libc::EPIPE) {
-                return morloc_runtime_types::PACKET_TO_FD_PIPE_CLOSED;
-            }
-            set_errmsg(errmsg, &MorlocError::Io(err));
-            return -1;
-        }
-        if n == 0 {
-            set_errmsg(errmsg, &MorlocError::Other("write returned 0".into()));
-            return -1;
-        }
-        written += n as usize;
-    }
-    written as i64
-}
-
 // Whether a write at a chosen offset lands there: true for a regular file
 // not opened for appending. The streaming path patches the packet's length
 // and frame index in place once the payload is written; pipes and sockets
@@ -1690,29 +1468,25 @@ unsafe fn positionally_writable(fd: libc::c_int) -> bool {
 }
 
 // Estimated on-disk payload size, used to choose streaming and to size
-// the frame-index reservation. None with errmsg set when the relptr does
-// not resolve; other failures give Some(0), which selects buffering.
+// the frame-index reservation. An error when the relptr does not resolve;
+// other failures give 0, which selects buffering.
 unsafe fn estimate_payload_size(
     packet: *const u8,
     packet_size: usize,
     source: u8,
     format: u8,
-    errmsg: *mut *mut c_char,
-) -> Option<u64> {
+) -> Result<u64, MorlocError> {
     let header = packet as *const PacketHeader;
     let metadata_size = (*header).offset as usize;
-    let payload_start = 32 + metadata_size;
+    let payload_start = PKT_HEADER_SIZE + metadata_size;
     let payload_len = (*header).length as usize;
 
     match source {
         PACKET_SOURCE_RPTR => {
             if format != PACKET_FORMAT_VOIDSTAR {
-                return Some(0);
+                return Ok(0);
             }
-            let abs_ptr = match checked_rptr_block(packet, packet.add(payload_start)) {
-                Ok(p) => p,
-                Err(e) => { set_errmsg(errmsg, &e); return None; }
-            };
+            let abs_ptr = checked_rptr_block(packet, packet.add(payload_start))?;
             let t_est = std::time::Instant::now();
             // The size of the block the value heads bounds its serialized size when
             // the value lies within that block.
@@ -1722,57 +1496,41 @@ unsafe fn estimate_payload_size(
                     sz / (1 << 20),
                     t_est.elapsed()
                 );
-                return Some(sz as u64);
+                return Ok(sz as u64);
             }
-            let schema_ptr = read_schema_from_packet_meta(packet, errmsg);
-            if schema_ptr.is_null() {
-                return Some(0);
-            }
-            let schema_str = match CStr::from_ptr(schema_ptr).to_str() {
-                Ok(s) => s,
-                Err(_) => return Some(0),
+            let Ok(rs) = packet_schema(packet) else {
+                return Ok(0);
             };
-            let rs = match crate::schema::parse_schema(schema_str) {
-                Ok(s) => s,
-                Err(_) => return Some(0),
-            };
-            let r = match crate::ffi::calc_voidstar_size_inner(abs_ptr, &rs) {
-                Ok(sz) => Some(sz as u64),
-                Err(_) => Some(0),
-            };
+            let r = crate::ffi::calc_voidstar_size_inner(abs_ptr, &rs).map_or(0, |sz| sz as u64);
             crate::morloc_trace!(
                 "[estimate_payload_size] calc_voidstar_size_inner = {} MiB in {:.2?}",
-                r.unwrap_or(0) / (1 << 20),
+                r / (1 << 20),
                 t_est.elapsed()
             );
-            r
+            Ok(r)
         }
         PACKET_SOURCE_FILE => {
             if payload_start.checked_add(payload_len).map_or(true, |end| end > packet_size) {
-                return Some(0);
+                return Ok(0);
             }
             let Ok(filename) = file_path(packet.add(payload_start), payload_len) else {
-                return Some(0);
+                return Ok(0);
             };
-            match std::fs::metadata(filename) {
-                Ok(md) => Some(md.len()),
-                Err(_) => Some(0),
-            }
+            Ok(std::fs::metadata(filename).map_or(0, |md| md.len()))
         }
-        _ => Some(payload_len as u64),
+        _ => Ok(payload_len as u64),
     }
 }
 
 // Streaming path: write header + metadata + payload directly to the fd.
-// Returns total bytes written, or -1 with errmsg set.
+// Returns total bytes written.
 unsafe fn stream_packet_to_fd(
     packet: *const u8,
     packet_size: usize,
     compression_level: u8,
     fd: libc::c_int,
     estimated_payload_bytes: u64,
-    errmsg: *mut *mut c_char,
-) -> i64 {
+) -> Result<i64, MorlocError> {
     let t_stream = std::time::Instant::now();
     crate::morloc_trace!(
         "[stream_packet_to_fd] entering: est_payload={} MiB, lvl={}",
@@ -1781,32 +1539,24 @@ unsafe fn stream_packet_to_fd(
     );
     let header_in = packet as *const PacketHeader;
     let metadata_size = (*header_in).offset as usize;
-    let payload_start = 32 + metadata_size;
+    let payload_start = PKT_HEADER_SIZE + metadata_size;
     let payload_len = (*header_in).length as usize;
     let source = (*header_in).command.data.source;
     let format = (*header_in).command.data.format;
 
     if payload_start + payload_len > packet_size {
-        set_errmsg(errmsg, &MorlocError::Packet(
-            "packet payload extends past packet bounds".into()
-        ));
-        return -1;
+        return Err(MorlocError::Packet("packet payload extends past packet bounds".into()));
     }
 
     let lvl_opt = if compression_level > 0 {
-        match crate::compression::CompressionLevel::from_u8(compression_level) {
-            Ok(l) if !l.is_none() => Some(l),
-            Ok(_) => None,
-            Err(e) => { set_errmsg(errmsg, &e); return -1; }
-        }
+        Some(crate::compression::CompressionLevel::from_u8(compression_level)?).filter(|l| !l.is_none())
     } else {
         None
     };
 
     let start_pos = libc::lseek(fd, 0, libc::SEEK_CUR);
     if start_pos < 0 {
-        set_errmsg(errmsg, &MorlocError::Io(std::io::Error::last_os_error()));
-        return -1;
+        return Err(MorlocError::Io(std::io::Error::last_os_error()));
     }
 
     let mut new_header = *header_in;
@@ -1825,7 +1575,7 @@ unsafe fn stream_packet_to_fd(
     // size for `estimated_payload_bytes` and patched in once the payload is
     // written. Decoders read the entry's `frame_count`, not its size field,
     // so trailing zero padding is fine.
-    let original_meta = std::slice::from_raw_parts(packet.add(32), metadata_size);
+    let original_meta = std::slice::from_raw_parts(packet.add(PKT_HEADER_SIZE), metadata_size);
     let frame_index_reserved_body: usize = if lvl_opt.is_some() {
         let max_frames =
             crate::compression::max_frames_for(estimated_payload_bytes as usize);
@@ -1848,56 +1598,39 @@ unsafe fn stream_packet_to_fd(
     let extended_offset = new_meta.len();
     new_header.offset = extended_offset as u32;
     let mut hdr_bytes = new_header.to_bytes();
-    hdr_bytes[24..32].copy_from_slice(&0u64.to_le_bytes());
+    hdr_bytes[PKT_LENGTH_OFF..PKT_HEADER_SIZE].copy_from_slice(&0u64.to_le_bytes());
 
-    let n = write_all_fd(fd, hdr_bytes.as_ptr(), 32, errmsg);
-    if n < 0 {
-        return n;
-    }
+    crate::utility::write_all_to_fd(fd, &hdr_bytes[..PKT_HEADER_SIZE])?;
     let frame_index_body_start = if frame_index_reserved_body > 0 {
         let entry_total = 8 + frame_index_reserved_body;
         let entries_end_in_new = crate::packet::metadata_entries_end(&new_meta);
         let body_offset_in_meta = entries_end_in_new - entry_total + 8;
-        Some(start_pos + 32 + body_offset_in_meta as i64)
+        Some(start_pos + PKT_HEADER_SIZE as i64 + body_offset_in_meta as i64)
     } else {
         None
     };
-    if extended_offset > 0 {
-        let n = write_all_fd(fd, new_meta.as_ptr(), extended_offset, errmsg);
-        if n < 0 {
-            return n;
-        }
-    }
+    crate::utility::write_all_to_fd(fd, &new_meta)?;
 
-    let payload_origin = start_pos + 32 + extended_offset as i64;
+    let payload_origin = start_pos + PKT_HEADER_SIZE as i64 + extended_offset as i64;
     let t_walk = std::time::Instant::now();
     let stream_result = match source {
-        PACKET_SOURCE_RPTR => stream_rptr_payload(
-            packet, payload_start, format, fd, lvl_opt, errmsg,
-        ),
-        PACKET_SOURCE_FILE => stream_file_payload(
-            packet, payload_start, payload_len, format, fd, lvl_opt, errmsg,
-        ),
+        PACKET_SOURCE_RPTR => stream_rptr_payload(packet, payload_start, format, fd, lvl_opt),
+        PACKET_SOURCE_FILE => stream_file_payload(packet, payload_start, payload_len, format, fd, lvl_opt),
         _ => {
-            set_errmsg(errmsg, &MorlocError::Packet(format!(
+            return Err(MorlocError::Packet(format!(
                 "stream_packet_to_fd called with unstreamable source 0x{:02x}", source
             )));
-            return -1;
         }
     };
     crate::morloc_trace!(
         "[stream_packet_to_fd] walk+encode took {:.2?}",
         t_walk.elapsed()
     );
-    let frame_index = match stream_result {
-        Ok(frames) => frames,
-        Err(()) => return -1,
-    };
+    let frame_index = stream_result?;
 
     let end_pos = libc::lseek(fd, 0, libc::SEEK_CUR);
     if end_pos < 0 {
-        set_errmsg(errmsg, &MorlocError::Io(std::io::Error::last_os_error()));
-        return -1;
+        return Err(MorlocError::Io(std::io::Error::last_os_error()));
     }
     let payload_size = (end_pos - payload_origin) as u64;
     let length_le = payload_size.to_le_bytes();
@@ -1908,27 +1641,24 @@ unsafe fn stream_packet_to_fd(
         start_pos + 24,
     );
     if rc != 8 {
-        set_errmsg(errmsg, &MorlocError::Io(std::io::Error::last_os_error()));
-        return -1;
+        return Err(MorlocError::Io(std::io::Error::last_os_error()));
     }
 
     if let Some(body_start) = frame_index_body_start {
         if frame_index.is_empty() {
-            set_errmsg(errmsg, &MorlocError::Packet(
+            return Err(MorlocError::Packet(
                 "stream encoder returned empty frame index for compressed packet".into(),
             ));
-            return -1;
         }
         let body = crate::packet::encode_frame_index_entry(&frame_index);
         if body.len() > frame_index_reserved_body {
-            set_errmsg(errmsg, &MorlocError::Packet(format!(
+            return Err(MorlocError::Packet(format!(
                 "frame index ({} bytes) exceeds reserved space ({} bytes); \
                  estimated payload was {} bytes",
                 body.len(),
                 frame_index_reserved_body,
                 estimated_payload_bytes,
             )));
-            return -1;
         }
         let rc = libc::pwrite(
             fd,
@@ -1937,8 +1667,7 @@ unsafe fn stream_packet_to_fd(
             body_start,
         );
         if rc as usize != body.len() {
-            set_errmsg(errmsg, &MorlocError::Io(std::io::Error::last_os_error()));
-            return -1;
+            return Err(MorlocError::Io(std::io::Error::last_os_error()));
         }
     }
 
@@ -1948,7 +1677,7 @@ unsafe fn stream_packet_to_fd(
         payload_size / (1 << 20),
         frame_index.len()
     );
-    (end_pos - start_pos) as i64
+    Ok(end_pos - start_pos)
 }
 
 struct FdWriter(libc::c_int);
@@ -1973,27 +1702,21 @@ impl std::io::Write for FdWriter {
 }
 
 // Write the bytes `flatten_to_buffer` gives for the value at `data`, `total`
-// of them, to `fd` without materialising them. Returns `total`, -1 with
-// errmsg set, or PACKET_TO_FD_PIPE_CLOSED without errmsg on EPIPE.
+// of them, to `fd` without materialising them. A closed reader is
+// `PipeClosed`.
 pub(crate) unsafe fn write_flat_voidstar_to_fd(
     fd: libc::c_int,
     data: AbsPtr,
     schema: &crate::schema::Schema,
     total: usize,
-    errmsg: *mut *mut c_char,
-) -> i64 {
+) -> Result<(), MorlocError> {
     let r = crate::compression::stream_encode_with(FdWriter(fd), None, |sink| {
         crate::voidstar::write_flat_padded(sink, data, schema, total)
     });
     match r {
-        Ok(_) => total as i64,
-        Err(MorlocError::Io(e)) if e.raw_os_error() == Some(libc::EPIPE) => {
-            morloc_runtime_types::PACKET_TO_FD_PIPE_CLOSED
-        }
-        Err(e) => {
-            set_errmsg(errmsg, &e);
-            -1
-        }
+        Ok(_) => Ok(()),
+        Err(MorlocError::Io(e)) if e.raw_os_error() == Some(libc::EPIPE) => Err(MorlocError::PipeClosed),
+        Err(e) => Err(e),
     }
 }
 
@@ -2004,40 +1727,14 @@ unsafe fn stream_rptr_payload(
     format: u8,
     fd: libc::c_int,
     lvl: Option<crate::compression::CompressionLevel>,
-    errmsg: *mut *mut c_char,
-) -> Result<Vec<crate::packet::FrameEntry>, ()> {
+) -> Result<Vec<crate::packet::FrameEntry>, MorlocError> {
     if format != PACKET_FORMAT_VOIDSTAR {
-        set_errmsg(errmsg, &MorlocError::Packet(format!(
+        return Err(MorlocError::Packet(format!(
             "stream_rptr_payload: expected VOIDSTAR, got 0x{:02x}", format
         )));
-        return Err(());
     }
-    let abs_ptr = match checked_rptr_block(packet, packet.add(payload_start)) {
-        Ok(p) => p,
-        Err(e) => { set_errmsg(errmsg, &e); return Err(()); }
-    };
-    let schema_ptr = read_schema_from_packet_meta(packet, errmsg);
-    if schema_ptr.is_null() {
-        if (*errmsg).is_null() {
-            set_errmsg(errmsg, &MorlocError::Packet(
-                "RPTR+VOIDSTAR packet missing schema metadata".into()
-            ));
-        }
-        return Err(());
-    }
-    let schema_str = match CStr::from_ptr(schema_ptr).to_str() {
-        Ok(s) => s,
-        Err(_) => {
-            set_errmsg(errmsg, &MorlocError::Packet(
-                "schema metadata is not valid UTF-8".into()
-            ));
-            return Err(());
-        }
-    };
-    let rs = match crate::schema::parse_schema(schema_str) {
-        Ok(s) => s,
-        Err(e) => { set_errmsg(errmsg, &e); return Err(()); }
-    };
+    let abs_ptr = checked_rptr_block(packet, packet.add(payload_start))?;
+    let rs = packet_schema(packet)?;
 
     let writer = FdWriter(fd);
     let t_total = std::time::Instant::now();
@@ -2062,13 +1759,7 @@ unsafe fn stream_rptr_payload(
             total.saturating_sub(walker)
         );
     }
-    match result {
-        Ok((_writer, frames)) => Ok(frames),
-        Err(e) => {
-            set_errmsg(errmsg, &e);
-            Err(())
-        }
-    }
+    result.map(|(_writer, frames)| frames)
 }
 
 // Returns the frame index; empty when uncompressed.
@@ -2079,243 +1770,150 @@ unsafe fn stream_file_payload(
     format: u8,
     fd: libc::c_int,
     lvl: Option<crate::compression::CompressionLevel>,
-    errmsg: *mut *mut c_char,
-) -> Result<Vec<crate::packet::FrameEntry>, ()> {
-    if format != PACKET_FORMAT_MSGPACK {
-        set_errmsg(errmsg, &MorlocError::Packet(format!(
-            "stream_file_payload: expected MSGPACK, got 0x{:02x}", format
+) -> Result<Vec<crate::packet::FrameEntry>, MorlocError> {
+    if format != PACKET_FORMAT_VOIDSTAR {
+        return Err(MorlocError::Packet(format!(
+            "stream_file_payload: expected VOIDSTAR, got 0x{:02x}", format
         )));
-        return Err(());
     }
-    let filename = match file_path(packet.add(payload_start), payload_len) {
-        Ok(f) => f,
-        Err(e) => { set_errmsg(errmsg, &e); return Err(()); }
-    };
-    let mut src = match std::fs::File::open(filename) {
-        Ok(f) => f,
-        Err(e) => { set_errmsg(errmsg, &MorlocError::Io(e)); return Err(()); }
-    };
+    let filename = file_path(packet.add(payload_start), payload_len)?;
+    let mut src = std::fs::File::open(filename)?;
 
-    let writer = FdWriter(fd);
+    let mut writer = FdWriter(fd);
     match lvl {
-        Some(lvl) => {
-            match crate::compression::stream_encode_reader(writer, &mut src, lvl) {
-                Ok((_writer, frames)) => Ok(frames),
-                Err(e) => {
-                    set_errmsg(errmsg, &e);
-                    Err(())
-                }
-            }
-        }
+        Some(lvl) => crate::compression::stream_encode_reader(writer, &mut src, lvl).map(|(_writer, frames)| frames),
         None => {
-            let mut writer = writer;
-            match std::io::copy(&mut src, &mut writer).map_err(MorlocError::Io) {
-                Ok(_) => Ok(Vec::new()),
-                Err(e) => {
-                    set_errmsg(errmsg, &e);
-                    Err(())
-                }
-            }
+            std::io::copy(&mut src, &mut writer)?;
+            Ok(Vec::new())
         }
     }
 }
 
-unsafe fn alloc_out(
-    src: *const u8,
-    len: usize,
-    out_buf: *mut *mut u8,
-    out_size: *mut usize,
-    errmsg: *mut *mut c_char,
-) -> i32 {
+unsafe fn alloc_out(src: *const u8, len: usize) -> Result<*mut u8, MorlocError> {
     let mem = libc::malloc(len) as *mut u8;
     if mem.is_null() {
-        set_errmsg(errmsg, &MorlocError::Other("malloc failed".into()));
-        return 1;
+        return Err(MorlocError::Other("malloc failed".into()));
     }
     if len > 0 {
         ptr::copy_nonoverlapping(src, mem, len);
     }
-    *out_buf = mem;
-    *out_size = len;
-    0
+    Ok(mem)
 }
 
-// ── make_file_data_packet_voidstar ───────────────────────────────────────────
 //
-// A FILE+MSGPACK packet for a value when shared memory is disabled: the
-// value is written as msgpack to a new file the packet names.
+// A FILE+VOIDSTAR packet for a value when shared memory is disabled: the
+// value's flat form is written to a new file the packet names.
 unsafe fn make_file_data_packet_voidstar(
     voidstar: *mut c_void,
     schema: *const CSchema,
     rs: &crate::schema::Schema,
-    errmsg: *mut *mut c_char,
-) -> *mut u8 {
+) -> Result<*mut u8, MorlocError> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
 
-    let mpk = match crate::mpack::pack_with_schema(voidstar as AbsPtr, rs) {
-        Ok(b) => b,
-        Err(e) => { set_errmsg(errmsg, &e); return ptr::null_mut(); }
-    };
+    let flat = crate::voidstar::flatten_to_buffer(voidstar as AbsPtr, rs)?;
 
-    // Files in a user-supplied tmpdir are kept for inspection.
-    let user_dir = crate::packet::file_packet_tmpdir();
-    let persistent = user_dir.is_some();
-    let dir: std::path::PathBuf = match user_dir {
+    let persistent = crate::packet::keep_file_packets();
+    let dir: std::path::PathBuf = match crate::packet::file_packet_tmpdir() {
         Some(d) => std::path::PathBuf::from(d),
-        None    => std::env::temp_dir(),
+        None => morloc_runtime_types::env::temp_base(),
     };
-    if let Err(e) = std::fs::create_dir_all(&dir) {
-        set_errmsg(errmsg, &MorlocError::Io(e));
-        return ptr::null_mut();
-    }
+    std::fs::create_dir_all(&dir)?;
     let pid = std::process::id();
-    let path = match create_packet_file(&dir, pid, || SEQ.fetch_add(1, Ordering::Relaxed), &mpk) {
-        Ok(p) => p,
-        Err(e) => {
-            set_errmsg(errmsg, &MorlocError::Io(e));
-            return ptr::null_mut();
-        }
-    };
+    let path = create_packet_file(&dir, pid, || SEQ.fetch_add(1, Ordering::Relaxed), &flat)?;
 
-    let path_str = match path.to_str() {
-        Some(s) => s,
-        None => {
-            set_errmsg(errmsg, &MorlocError::Other("Non-UTF8 temp path for file packet".into()));
-            let _ = std::fs::remove_file(&path);
-            return ptr::null_mut();
-        }
-    };
-    let path_cstr = match std::ffi::CString::new(path_str) {
-        Ok(c) => c,
-        Err(_) => {
-            set_errmsg(errmsg, &MorlocError::Other("Embedded NUL in temp path for file packet".into()));
-            let _ = std::fs::remove_file(&path);
-            return ptr::null_mut();
-        }
-    };
-
-    let packet = make_program_file_packet(path_cstr.as_ptr(), schema, PACKET_FORMAT_MSGPACK);
-    if packet.is_null() {
-        set_errmsg(errmsg, &MorlocError::Other("Failed to create FILE data packet".into()));
+    let refuse = |msg: &str| {
         let _ = std::fs::remove_file(&path);
-        return ptr::null_mut();
+        Err(MorlocError::Other(msg.into()))
+    };
+    let Some(path_str) = path.to_str() else {
+        return refuse("Non-UTF8 temp path for file packet");
+    };
+    let Ok(path_cstr) = std::ffi::CString::new(path_str) else {
+        return refuse("Embedded NUL in temp path for file packet");
+    };
+
+    let packet = make_program_file_packet(path_cstr.as_ptr(), schema, PACKET_FORMAT_VOIDSTAR);
+    if packet.is_null() {
+        return refuse("Failed to create FILE data packet");
     }
 
     if !persistent {
         crate::eval_arena::record_file_if_active(path);
     }
-    packet
+    Ok(packet)
 }
-
-// ── print_morloc_data_packet ─────────────────────────────────────────────────
 
 pub(crate) unsafe fn print_morloc_data_packet(
     packet: *const u8,
     schema: *const CSchema,
     errmsg: *mut *mut c_char,
 ) -> i32 {
+    write_data_packet_to_fd(packet, schema, libc::STDOUT_FILENO, errmsg)
+}
+
+/// [`print_morloc_data_packet`] to `fd`.
+unsafe fn write_data_packet_to_fd(
+    packet: *const u8,
+    schema: *const CSchema,
+    fd: libc::c_int,
+    errmsg: *mut *mut c_char,
+) -> i32 {
     clear_errmsg(errmsg);
-    let header = read_morloc_packet_header(packet, errmsg);
-    if header.is_null() { return 1; }
+    match write_data_packet(packet, schema, fd) {
+        Ok(()) => 0,
+        Err(e) => {
+            set_errmsg(errmsg, &e);
+            if matches!(e, MorlocError::PipeClosed) { crate::ipc_ffi::note_pipe_closed() } else { 1 }
+        }
+    }
+}
+
+unsafe fn write_data_packet(packet: *const u8, schema: *const CSchema, stdout: libc::c_int) -> Result<(), MorlocError> {
+    use crate::utility::write_all_to_fd;
+    let header = read_morloc_packet_header(packet)?;
 
     if (*header).command_type() != PACKET_TYPE_DATA {
-        set_errmsg(errmsg, &MorlocError::Packet("Expected a data packet".into()));
-        return 1;
+        return Err(MorlocError::Packet("Expected a data packet".into()));
     }
 
-    let packet_error = get_morloc_data_packet_error_message(packet, errmsg);
+    let mut err: *mut c_char = ptr::null_mut();
+    let packet_error = get_morloc_data_packet_error_message(packet, &mut err);
     if !packet_error.is_null() {
         let err_str = CStr::from_ptr(packet_error).to_string_lossy().into_owned();
         libc::free(packet_error as *mut c_void);
-        set_errmsg(errmsg, &MorlocError::Packet(format!("\n{}", err_str)));
-        return 1;
+        return Err(MorlocError::Packet(format!("\n{}", err_str)));
     }
-    clear_errmsg(errmsg);
+    if !err.is_null() {
+        libc::free(err as *mut c_void);
+    }
 
-    let rs = rust_schema(schema);
     let source = (*header).command.data.source;
     let format = (*header).command.data.format;
     let packet_size = morloc_packet_size_from_header(header);
 
     match source {
-        PACKET_SOURCE_MESG | PACKET_SOURCE_FILE => {
-            let rc = print_binary(packet, packet_size, errmsg);
-            if rc != 0 {
-                return rc;
-            }
+        PACKET_SOURCE_RPTR if format == PACKET_FORMAT_VOIDSTAR => {
+            let rs = rust_schema(schema);
+            let payload_start = PKT_HEADER_SIZE + (*header).offset as usize;
+            let voidstar_ptr = checked_rptr_block(packet, packet.add(payload_start))?;
+            let flat_size = crate::ffi::calc_voidstar_size_inner(voidstar_ptr, &rs)?;
+
+            let mut new_header = *header;
+            new_header.command.data.set_inline();
+            new_header.command.data.format = PACKET_FORMAT_VOIDSTAR;
+            new_header.length = flat_size as u64;
+
+            write_all_to_fd(stdout, std::slice::from_raw_parts(&new_header as *const PacketHeader as *const u8, PKT_HEADER_SIZE))?;
+            write_all_to_fd(stdout, std::slice::from_raw_parts(packet.add(PKT_HEADER_SIZE), (*header).offset as usize))?;
+            write_flat_voidstar_to_fd(stdout, voidstar_ptr, &rs, flat_size)
         }
-        PACKET_SOURCE_RPTR => {
-            match format {
-                PACKET_FORMAT_VOIDSTAR => {
-                    let payload_start = 32 + (*header).offset as usize;
-                    let voidstar_ptr = match checked_rptr_block(packet, packet.add(payload_start)) {
-                        Ok(p) => p,
-                        Err(e) => { set_errmsg(errmsg, &e); return 1; }
-                    };
-
-                    let flat_size = match crate::ffi::calc_voidstar_size_inner(voidstar_ptr, &rs) {
-                        Ok(s) => s,
-                        Err(e) => { set_errmsg(errmsg, &e); return 1; }
-                    };
-
-                    let mut new_header = *header;
-                    new_header.command.data.set_inline();
-                    new_header.command.data.format = PACKET_FORMAT_VOIDSTAR;
-                    new_header.length = flat_size as u64;
-
-                    let rc = print_binary(&new_header as *const PacketHeader as *const u8, 32, errmsg);
-                    if rc != 0 {
-                        return rc;
-                    }
-
-                    let offset = (*header).offset as usize;
-                    if offset > 0 {
-                        let rc = print_binary(packet.add(32), offset, errmsg);
-                        if rc != 0 {
-                            return rc;
-                        }
-                    }
-
-                    let n = write_flat_voidstar_to_fd(libc::STDOUT_FILENO, voidstar_ptr, &rs, flat_size, errmsg);
-                    if n == morloc_runtime_types::PACKET_TO_FD_PIPE_CLOSED {
-                        set_errmsg(errmsg, &MorlocError::PipeClosed);
-                        return crate::ipc_ffi::note_pipe_closed();
-                    }
-                    if n < 0 {
-                        return 1;
-                    }
-                }
-                _ => {
-                    let rc = print_binary(packet, packet_size, errmsg);
-                    if rc != 0 {
-                        return rc;
-                    }
-                }
-            }
+        PACKET_SOURCE_MESG | PACKET_SOURCE_FILE | PACKET_SOURCE_RPTR => {
+            write_all_to_fd(stdout, std::slice::from_raw_parts(packet, packet_size))
         }
-        _ => {
-            set_errmsg(errmsg, &MorlocError::Packet("Invalid source".into()));
-            return 1;
-        }
+        _ => Err(MorlocError::Packet("Invalid source".into())),
     }
-
-    0 // EXIT_PASS
 }
-
-/// Write binary data to stdout.
-///
-/// # Safety
-/// `buf` must point to at least `count` readable bytes.
-unsafe fn print_binary(
-    buf: *const u8,
-    count: usize,
-    errmsg: *mut *mut c_char,
-) -> i32 {
-    crate::utility::print_binary(buf as *const c_char, count, errmsg)
-}
-
-// ── Tests ───────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod schema_metadata_tests {
@@ -2335,8 +1933,7 @@ mod schema_metadata_tests {
             let inline = make_inline_data_packet(abs as *mut c_void, ptr::null(), &mut errmsg);
             assert!(!inline.is_null() && errmsg.is_null());
             assert_eq!(metadata_length(inline), 0);
-            let auto = make_data_packet_with(abs as *mut c_void, rel, ptr::null(), false, &mut errmsg);
-            assert!(!auto.is_null() && errmsg.is_null());
+            let auto = make_data_packet_with(abs as *mut c_void, rel, ptr::null(), false).expect("auto");
             assert_eq!(metadata_length(auto), 0);
             let rptr = make_rptr_data_packet(rel, ptr::null(), PACKET_FORMAT_VOIDSTAR).expect("rptr");
             assert_eq!(metadata_length(rptr), 0);
@@ -2351,6 +1948,144 @@ mod schema_metadata_tests {
             CSchema::free(cs);
         }
         crate::shm::shfree(abs).expect("release");
+    }
+}
+
+#[cfg(test)]
+mod bounds_tests {
+    use super::*;
+
+    unsafe fn with_metadata(meta: &[u8]) -> *mut u8 {
+        make_data_packet_raw(
+            ptr::null(), 0, meta.as_ptr(), meta.len(),
+            PACKET_SOURCE_MESG, PACKET_FORMAT_VOIDSTAR, PACKET_COMPRESSION_NONE, PACKET_ENCRYPTION_NONE, PACKET_STATUS_PASS,
+        )
+    }
+
+    fn entry(size: u32, body: &[u8]) -> Vec<u8> {
+        let mut m = vec![b'm', b'm', b'h', METADATA_TYPE_SCHEMA_STRING];
+        m.extend_from_slice(&size.to_le_bytes());
+        m.extend_from_slice(body);
+        m
+    }
+
+    #[test]
+    fn a_schema_entry_must_end_in_a_nul_inside_the_metadata() {
+        unsafe {
+            for meta in [entry(8, b"aaaaaaaa"), entry(64, b"s\0\0\0\0\0\0\0"), entry(4, b"aaaa\0\0\0\0")] {
+                let p = with_metadata(&meta);
+                let r = read_schema_from_packet_meta(p);
+                libc::free(p as *mut c_void);
+                assert!(matches!(r, Err(MorlocError::Packet(_))), "{meta:?}");
+            }
+            let p = with_metadata(&entry(8, b"s\0\0\0\0\0\0\0"));
+            let r = read_schema_from_packet_meta(p).expect("schema");
+            assert_eq!(CStr::from_ptr(r).to_bytes(), b"s");
+            libc::free(p as *mut c_void);
+        }
+    }
+
+    #[test]
+    fn a_call_whose_arguments_overflow_its_size_is_refused() {
+        unsafe {
+            let arg = make_status_packet(b"", PACKET_STATUS_PASS);
+            let huge = (isize::MAX as u64) - 32 - u64::from(u32::MAX);
+            ptr::copy_nonoverlapping(huge.to_le_bytes().as_ptr(), arg.add(PKT_LENGTH_OFF), 8);
+            let args = [arg as *const u8; 3];
+            let r = make_call_packet_gen(0, PACKET_ENTRYPOINT_LOCAL, args.as_ptr(), args.len());
+            libc::free(arg as *mut c_void);
+            assert!(matches!(r, Err(MorlocError::Packet(_))));
+        }
+    }
+}
+
+#[cfg(test)]
+mod print_tests {
+    use super::*;
+
+    unsafe fn written(packet: *const u8, schema: *const CSchema) -> Vec<u8> {
+        let mut fds = [0i32; 2];
+        assert_eq!(libc::pipe(fds.as_mut_ptr()), 0);
+        let rd = fds[0];
+        let reader = std::thread::spawn(move || {
+            use std::io::Read;
+            use std::os::unix::io::FromRawFd;
+            let mut v = Vec::new();
+            std::fs::File::from_raw_fd(rd).read_to_end(&mut v).unwrap();
+            v
+        });
+        let mut err: *mut c_char = ptr::null_mut();
+        assert_eq!(write_data_packet_to_fd(packet, schema, fds[1], &mut err), 0);
+        assert!(err.is_null());
+        libc::close(fds[1]);
+        reader.join().unwrap()
+    }
+
+    #[test]
+    fn a_data_packet_is_written_self_contained_and_failures_are_told_apart() {
+        let _shm = crate::init_test_shm();
+        let rs = crate::schema::parse_schema("as").unwrap();
+        let cs = CSchema::from_rust(&rs);
+        unsafe {
+            let abs = crate::json::read_json_with_schema("[\"ab\",\"cde\"]", &rs).unwrap();
+            let flat = crate::voidstar::flatten_to_buffer(abs, &rs).unwrap();
+            let mesg = make_inline_data_packet_rs(abs as *mut c_void, &rs, schema_text(cs)).unwrap();
+            let mesg_size = morloc_packet_size_from_header(mesg as *const PacketHeader);
+            assert_eq!(written(mesg, cs), std::slice::from_raw_parts(mesg, mesg_size));
+
+            let rptr = make_rptr_data_packet(shm::abs2rel(abs).unwrap(), cs, PACKET_FORMAT_VOIDSTAR).unwrap();
+            let out = written(rptr, cs);
+            let header = &*(out.as_ptr() as *const PacketHeader);
+            assert_eq!(header.command.data.source, PACKET_SOURCE_MESG);
+            assert_eq!(&out[PKT_HEADER_SIZE + header.offset as usize..], &flat[..]);
+
+            let mut fds = [0i32; 2];
+            assert_eq!(libc::pipe(fds.as_mut_ptr()), 0);
+            libc::close(fds[0]);
+            let mut err: *mut c_char = ptr::null_mut();
+            for p in [mesg, rptr] {
+                assert_eq!(write_data_packet_to_fd(p, cs, fds[1], &mut err), morloc_runtime_types::MLC_RESULT_PIPE_CLOSED);
+                assert_eq!(CStr::from_ptr(err).to_str().unwrap(), "broken pipe");
+                libc::free(err as *mut c_void);
+            }
+            libc::close(fds[1]);
+            assert_eq!(write_data_packet_to_fd(mesg, cs, -1, &mut err), 1);
+            assert!(!err.is_null());
+            libc::free(err as *mut c_void);
+            for p in [mesg, rptr] {
+                libc::free(p as *mut c_void);
+            }
+            CSchema::free(cs);
+        }
+    }
+}
+
+#[cfg(test)]
+mod packet_to_fd_tests {
+    use super::*;
+
+    #[test]
+    fn a_closed_reader_is_reported_without_an_error_message() {
+        let mut fds = [0; 2];
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        let msg = b"ab";
+        let packet = make_status_packet(msg, PACKET_STATUS_PASS);
+        let size = PKT_HEADER_SIZE + msg.len();
+        let mut err: *mut c_char = ptr::null_mut();
+        unsafe {
+            assert_eq!(normalize_data_packet_to_fd(packet, size, 0, fds[1], &mut err), size as i64);
+            assert!(err.is_null());
+            libc::close(fds[0]);
+            let n = normalize_data_packet_to_fd(packet, size, 0, fds[1], &mut err);
+            assert_eq!(n, morloc_runtime_types::PACKET_TO_FD_PIPE_CLOSED);
+            assert!(err.is_null());
+            let n = normalize_data_packet_to_fd(packet, size, 0, -1, &mut err);
+            assert_eq!(n, -1);
+            assert!(!err.is_null());
+            libc::free(err as *mut c_void);
+            libc::close(fds[1]);
+            libc::free(packet as *mut c_void);
+        }
     }
 }
 
@@ -2412,7 +2147,7 @@ mod donation_tests {
     #[test]
     fn a_donated_reference_leaves_the_senders_count_and_joins_the_receivers() {
         let _shm = crate::own_test_registry();
-        assert!(crate::fork_policy::exits_cleanly_in_a_forked_child(|| {
+        assert!(crate::test_support::exits_cleanly_in_a_forked_child(|| {
             let abs = crate::shm::shmalloc(64).expect("allocate");
             let rel = crate::shm::abs2rel(abs).expect("relptr");
             let schema = crate::schema::Schema::primitive(crate::schema::SerialType::Uint8);
@@ -2436,7 +2171,7 @@ mod donation_tests {
     #[test]
     fn a_revoked_donation_returns_to_the_senders_count() {
         let _shm = crate::own_test_registry();
-        assert!(crate::fork_policy::exits_cleanly_in_a_forked_child(|| {
+        assert!(crate::test_support::exits_cleanly_in_a_forked_child(|| {
             let abs = crate::shm::shmalloc(64).expect("allocate");
             let rel = crate::shm::abs2rel(abs).expect("relptr");
             let schema = crate::schema::Schema::primitive(crate::schema::SerialType::Uint8);
@@ -2710,8 +2445,8 @@ mod c_abi {
     }
 
     #[no_mangle]
-    pub unsafe extern "C" fn make_data_packet_from_mpk(mpk: *const c_char, mpk_size: usize, schema: *const CSchema) -> *mut u8 {
-        super::make_data_packet_from_mpk(mpk, mpk_size, schema)
+    pub unsafe extern "C" fn make_data_packet_from_flat(flat: *const u8, flat_size: usize, schema: *const CSchema) -> *mut u8 {
+        super::make_data_packet_from_flat(flat, flat_size, schema)
     }
 
     #[no_mangle]
@@ -2799,29 +2534,26 @@ mod c_abi {
 mod packet_file_tests {
     #[test]
     fn a_file_packet_never_writes_through_a_planted_name() {
-        let dir = std::env::temp_dir().join(format!("mlc-pkt-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_support::TempDir::new("mlc_pkt");
         let victim = dir.join("victim");
         std::fs::write(&victim, b"untouched").unwrap();
-        std::os::unix::fs::symlink(&victim, dir.join("morloc-pkt-7-0.mpk")).unwrap();
+        std::os::unix::fs::symlink(&victim, dir.join("morloc-pkt-7-0.bin")).unwrap();
         let mut seq = 0;
         let path = super::create_packet_file(&dir, 7, || { seq += 1; seq - 1 }, b"packet").unwrap();
-        assert_eq!(path, dir.join("morloc-pkt-7-1.mpk"));
+        assert_eq!(path, dir.join("morloc-pkt-7-1.bin"));
         assert_eq!(std::fs::read(&victim).unwrap(), b"untouched");
         assert_eq!(std::fs::read(&path).unwrap(), b"packet");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_file_packet_path_is_read_whole_or_refused() {
-        let ok = b"/tmp/x.mpk\0\0".to_vec();
-        assert_eq!(unsafe { super::file_path(ok.as_ptr(), ok.len()) }.ok(), Some("/tmp/x.mpk"));
+        let ok = b"/tmp/x.bin\0\0".to_vec();
+        assert_eq!(unsafe { super::file_path(ok.as_ptr(), ok.len()) }.ok(), Some("/tmp/x.bin"));
         let long = vec![b'a'; 4097];
         assert!(unsafe { super::file_path(long.as_ptr(), long.len()) }.is_err());
         let full = vec![b'a'; 4096];
         assert_eq!(unsafe { super::file_path(full.as_ptr(), full.len()) }.map(str::len).ok(), Some(4096));
-        let latin1 = b"/tmp/\xe9.mpk".to_vec();
+        let latin1 = b"/tmp/\xe9.bin".to_vec();
         assert!(unsafe { super::file_path(latin1.as_ptr(), latin1.len()) }.is_err());
     }
 }
@@ -2832,7 +2564,7 @@ mod generation_tests {
 
     unsafe fn rptr_payload(packet: *const u8) -> RelPtr {
         let header = packet as *const PacketHeader;
-        *(packet.add(32 + (*header).offset as usize) as *const RelPtr)
+        *(packet.add(PKT_HEADER_SIZE + (*header).offset as usize) as *const RelPtr)
     }
 
     // SHM-13: a reference packet names the allocation it was made for; one
@@ -3052,7 +2784,7 @@ mod call_packet_bounds_tests {
     fn an_argument_past_the_call_packets_end_is_refused() {
         unsafe {
             let mut bytes = call_with_one_arg();
-            let arg_start = 32 + u32::from_le_bytes(bytes[20..24].try_into().unwrap()) as usize;
+            let arg_start = PKT_HEADER_SIZE + u32::from_le_bytes(bytes[PKT_OFFSET_OFF..PKT_LENGTH_OFF].try_into().unwrap()) as usize;
             let arg_length_at = arg_start + 24;
             bytes[arg_length_at..arg_length_at + 8].copy_from_slice(&(1u64 << 20).to_le_bytes());
             let msg = read_call(&bytes).unwrap_err();
@@ -3065,7 +2797,7 @@ mod call_packet_bounds_tests {
     fn hashing_refuses_an_argument_past_the_call_packets_end() {
         unsafe {
             let mut bytes = call_with_one_arg();
-            let arg_start = 32 + u32::from_le_bytes(bytes[20..24].try_into().unwrap()) as usize;
+            let arg_start = PKT_HEADER_SIZE + u32::from_le_bytes(bytes[PKT_OFFSET_OFF..PKT_LENGTH_OFF].try_into().unwrap()) as usize;
             let arg_length_at = arg_start + 24;
             bytes[arg_length_at..arg_length_at + 8].copy_from_slice(&(1u64 << 20).to_le_bytes());
             let mut err: *mut c_char = ptr::null_mut();

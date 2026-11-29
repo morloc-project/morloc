@@ -1,34 +1,12 @@
 //! C ABI wrappers for JSON functions.
 //! Replaces json.c's core functions with calls to Rust json.rs.
-//! Arrow output and json_buf API are also implemented here.
 
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::ptr;
 
 use crate::cschema::CSchema;
 use crate::error::{clear_errmsg, set_errmsg, MorlocError};
-
-// ── quoted ─────────────────────────────────────────────────────────────────
-
-pub(crate) unsafe fn quoted(input: *const c_char) -> *mut c_char {
-    if input.is_null() {
-        return ptr::null_mut();
-    }
-    let s = CStr::from_ptr(input);
-    let bytes = s.to_bytes();
-    let len = bytes.len();
-    // Simple wrapping: "input" (matching C behavior — no escaping)
-    let buf = libc::calloc(len + 3, 1) as *mut c_char;
-    if buf.is_null() {
-        return ptr::null_mut();
-    }
-    *buf = b'"' as c_char;
-    std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf.add(1) as *mut u8, len);
-    *buf.add(len + 1) = b'"' as c_char;
-    buf
-}
-
-// ── read_json_with_schema ──────────────────────────────────────────────────
+use morloc_runtime_types::json_text::push_json_string;
 
 pub(crate) unsafe fn read_json_with_schema(
     dest: *mut u8,
@@ -62,8 +40,6 @@ pub(crate) unsafe fn read_json_with_schema(
     }
 }
 
-// ── voidstar_to_json_string ────────────────────────────────────────────────
-
 pub(crate) unsafe fn voidstar_to_json_string(
     data: *const c_void,
     schema: *const CSchema,
@@ -87,8 +63,6 @@ pub(crate) unsafe fn voidstar_to_json_string(
         }
     }
 }
-
-// ── voidstar_to_raw_bytes ──────────────────────────────────────────────────
 
 /// Serialize a `-f raw` value (`Str` / `Vector U8` / list variants) to its raw
 /// content bytes in a `libc::malloc`'d buffer (so the daemon can free it with
@@ -128,8 +102,6 @@ pub(crate) unsafe fn voidstar_to_raw_bytes(
         }
     }
 }
-
-// ── print_voidstar ─────────────────────────────────────────────────────────
 
 use morloc_runtime_types::{PRINT_RESULT_OK, PRINT_RESULT_ERR, PRINT_RESULT_PIPE_CLOSED};
 
@@ -178,11 +150,11 @@ use morloc_runtime_types::{RAW_FAILED, RAW_NOT_HANDLED, RAW_PIPE_CLOSED, RAW_WRI
 #[cfg(test)]
 pub(crate) unsafe fn write_raw_subpacket(bytes: &[u8], fd: i32) -> Result<i32, MorlocError> {
     use morloc_runtime_types::packet as pk;
-    if bytes.len() < 32 {
+    if bytes.len() < pk::PKT_HEADER_SIZE {
         return Ok(RAW_NOT_HANDLED);
     }
-    let header = pk::PacketHeader::from_bytes(bytes[..32].try_into().unwrap())?;
-    let meta_end = 32 + header.offset as usize;
+    let header = pk::PacketHeader::from_bytes(bytes[..pk::PKT_HEADER_SIZE].try_into().unwrap())?;
+    let meta_end = pk::PKT_HEADER_SIZE + header.offset as usize;
     let Some(end) = meta_end.checked_add(header.length as usize).filter(|&e| e <= bytes.len()) else {
         return Ok(RAW_NOT_HANDLED);
     };
@@ -199,10 +171,10 @@ pub(crate) unsafe fn write_raw_parts(head: &[u8], payload: &[u8], fd: i32) -> Re
     use crate::voidstar::Local;
     use morloc_runtime_types::packet as pk;
     use morloc_runtime_types::shm_types::Array;
-    if head.len() < 32 {
+    if head.len() < pk::PKT_HEADER_SIZE {
         return Ok(RAW_NOT_HANDLED);
     }
-    let header = pk::PacketHeader::from_bytes(head[..32].try_into().unwrap())?;
+    let header = pk::PacketHeader::from_bytes(head[..pk::PKT_HEADER_SIZE].try_into().unwrap())?;
     if !header.is_data() {
         return Ok(RAW_NOT_HANDLED);
     }
@@ -210,7 +182,7 @@ pub(crate) unsafe fn write_raw_parts(head: &[u8], payload: &[u8], fd: i32) -> Re
     if data.format != pk::PACKET_FORMAT_VOIDSTAR || data.compression != pk::PACKET_COMPRESSION_NONE {
         return Ok(RAW_NOT_HANDLED);
     }
-    let meta_end = 32 + header.offset as usize;
+    let meta_end = pk::PKT_HEADER_SIZE + header.offset as usize;
     let length = header.length as usize;
     if head.len() != meta_end || payload.len() > length || length - payload.len() >= 8 {
         return Ok(RAW_NOT_HANDLED);
@@ -391,10 +363,8 @@ unsafe fn print_dispatch(
     }
 }
 
-// ── json_buf API (used by daemon.c for discovery JSON) ─────────────────────
-
 /// Dynamic JSON string builder.
-pub struct JsonBuf {
+pub(crate) struct JsonBuf {
     buf: String,
     needs_comma: Vec<bool>,
 }
@@ -404,12 +374,6 @@ pub(crate) fn json_buf_new() -> *mut JsonBuf {
         buf: String::with_capacity(256),
         needs_comma: Vec::new(),
     }))
-}
-
-pub(crate) unsafe fn json_buf_free(jb: *mut JsonBuf) {
-    if !jb.is_null() {
-        let _ = Box::from_raw(jb);
-    }
 }
 
 pub(crate) unsafe fn json_buf_finish(jb: *mut JsonBuf) -> *mut c_char {
@@ -466,11 +430,9 @@ pub(crate) unsafe fn json_write_key(jb: *mut JsonBuf, key: *const c_char) {
     if jb.is_null() || key.is_null() { return; }
     let jb = &mut *jb;
     jb_maybe_comma(jb);
-    let s = CStr::from_ptr(key).to_string_lossy();
-    jb.buf.push('"');
-    jb.buf.push_str(&s);
-    jb.buf.push_str("\":");
-    // Don't set needs_comma — the value will follow immediately
+    push_json_string(&mut jb.buf, &CStr::from_ptr(key).to_string_lossy());
+    jb.buf.push(':');
+    // Don't set needs_comma -- the value will follow immediately
     if let Some(needs) = jb.needs_comma.last_mut() {
         *needs = false;
     }
@@ -483,38 +445,8 @@ pub(crate) unsafe fn json_write_string(jb: *mut JsonBuf, val: *const c_char) {
     if val.is_null() {
         jb.buf.push_str("null");
     } else {
-        let s = CStr::from_ptr(val).to_string_lossy();
-        // JSON-escape the string
-        jb.buf.push('"');
-        for ch in s.chars() {
-            match ch {
-                '"' => jb.buf.push_str("\\\""),
-                '\\' => jb.buf.push_str("\\\\"),
-                '\n' => jb.buf.push_str("\\n"),
-                '\r' => jb.buf.push_str("\\r"),
-                '\t' => jb.buf.push_str("\\t"),
-                c if c < '\x20' => {
-                    jb.buf.push_str(&format!("\\u{:04x}", c as u32));
-                }
-                c => jb.buf.push(c),
-            }
-        }
-        jb.buf.push('"');
+        push_json_string(&mut jb.buf, &CStr::from_ptr(val).to_string_lossy());
     }
-}
-
-pub(crate) unsafe fn json_write_int(jb: *mut JsonBuf, val: i64) {
-    if jb.is_null() { return; }
-    let jb = &mut *jb;
-    jb_maybe_comma(jb);
-    jb.buf.push_str(&val.to_string());
-}
-
-pub(crate) unsafe fn json_write_uint(jb: *mut JsonBuf, val: u64) {
-    if jb.is_null() { return; }
-    let jb = &mut *jb;
-    jb_maybe_comma(jb);
-    jb.buf.push_str(&val.to_string());
 }
 
 pub(crate) unsafe fn json_write_bool(jb: *mut JsonBuf, val: bool) {
@@ -524,28 +456,8 @@ pub(crate) unsafe fn json_write_bool(jb: *mut JsonBuf, val: bool) {
     jb.buf.push_str(if val { "true" } else { "false" });
 }
 
-pub(crate) unsafe fn json_write_null(jb: *mut JsonBuf) {
-    if jb.is_null() { return; }
-    let jb = &mut *jb;
-    jb_maybe_comma(jb);
-    jb.buf.push_str("null");
-}
-
-pub(crate) unsafe fn json_write_raw(jb: *mut JsonBuf, raw: *const c_char) {
-    if jb.is_null() || raw.is_null() { return; }
-    let jb = &mut *jb;
-    jb_maybe_comma(jb);
-    let s = CStr::from_ptr(raw).to_string_lossy();
-    jb.buf.push_str(&s);
-}
-
 mod c_abi {
     use super::*;
-
-    #[no_mangle]
-    pub unsafe extern "C" fn quoted(input: *const c_char) -> *mut c_char {
-        super::quoted(input)
-    }
 
     #[no_mangle]
     pub unsafe extern "C" fn read_json_with_schema(dest: *mut u8, json_str: *mut c_char, schema: *const CSchema, errmsg: *mut *mut c_char) -> *mut u8 {
@@ -605,84 +517,15 @@ mod c_abi {
             Err(e) => { set_errmsg(errmsg, &e); super::RAW_FAILED }
         }
     }
-
-    #[no_mangle]
-    pub extern "C" fn json_buf_new() -> *mut JsonBuf {
-        super::json_buf_new()
-    }
-
-    #[no_mangle]
-    pub unsafe extern "C" fn json_buf_free(jb: *mut JsonBuf) {
-        super::json_buf_free(jb)
-    }
-
-    #[no_mangle]
-    pub unsafe extern "C" fn json_buf_finish(jb: *mut JsonBuf) -> *mut c_char {
-        super::json_buf_finish(jb)
-    }
-
-    #[no_mangle]
-    pub unsafe extern "C" fn json_write_obj_start(jb: *mut JsonBuf) {
-        super::json_write_obj_start(jb)
-    }
-
-    #[no_mangle]
-    pub unsafe extern "C" fn json_write_obj_end(jb: *mut JsonBuf) {
-        super::json_write_obj_end(jb)
-    }
-
-    #[no_mangle]
-    pub unsafe extern "C" fn json_write_arr_start(jb: *mut JsonBuf) {
-        super::json_write_arr_start(jb)
-    }
-
-    #[no_mangle]
-    pub unsafe extern "C" fn json_write_arr_end(jb: *mut JsonBuf) {
-        super::json_write_arr_end(jb)
-    }
-
-    #[no_mangle]
-    pub unsafe extern "C" fn json_write_key(jb: *mut JsonBuf, key: *const c_char) {
-        super::json_write_key(jb, key)
-    }
-
-    #[no_mangle]
-    pub unsafe extern "C" fn json_write_string(jb: *mut JsonBuf, val: *const c_char) {
-        super::json_write_string(jb, val)
-    }
-
-    #[no_mangle]
-    pub unsafe extern "C" fn json_write_int(jb: *mut JsonBuf, val: i64) {
-        super::json_write_int(jb, val)
-    }
-
-    #[no_mangle]
-    pub unsafe extern "C" fn json_write_uint(jb: *mut JsonBuf, val: u64) {
-        super::json_write_uint(jb, val)
-    }
-
-    #[no_mangle]
-    pub unsafe extern "C" fn json_write_bool(jb: *mut JsonBuf, val: bool) {
-        super::json_write_bool(jb, val)
-    }
-
-    #[no_mangle]
-    pub unsafe extern "C" fn json_write_null(jb: *mut JsonBuf) {
-        super::json_write_null(jb)
-    }
-
-    #[no_mangle]
-    pub unsafe extern "C" fn json_write_raw(jb: *mut JsonBuf, raw: *const c_char) {
-        super::json_write_raw(jb, raw)
-    }
 }
 
 #[cfg(test)]
 mod raw_write_tests {
+    use crate::test_support::{child_test, is_test_child, rerun};
     use morloc_runtime_types::packet as pk;
 
     fn subpacket(schema: &str, payload: &[u8], compression: u8) -> Vec<u8> {
-        let meta_len = (8 + schema.len() + 1 + 31) / 32 * 32;
+        let meta_len = (8 + schema.len() + 1).div_ceil(morloc_runtime_types::packet::METADATA_BLOCK_ALIGNMENT) * morloc_runtime_types::packet::METADATA_BLOCK_ALIGNMENT;
         let mut hdr = pk::PacketHeader::data_mesg(pk::PACKET_FORMAT_VOIDSTAR, payload.len() as u64);
         hdr.offset = meta_len as u32;
         hdr.command.data.compression = compression;
@@ -876,23 +719,6 @@ mod raw_write_tests {
         }
     }
 
-    const CHILD_ENV: &str = "MORLOC_RAW_WRITE_TEST_CHILD";
-
-    fn status_of_child(name: &str, env: &[(&str, &str)]) -> i32 {
-        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
-        cmd.args([&format!("json_ffi::raw_write_tests::{name}"), "--exact", "--ignored", "--test-threads=1"])
-            .env(CHILD_ENV, "1")
-            .env_remove("MORLOC_SKIP_UTF8_CHECK")
-            .env_remove("MORLOC_PROGRAM_SKIPS_UTF8_CHECK")
-            .env_remove(crate::origin::CODE_CHECKS_ENV)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        for (k, v) in env {
-            cmd.env(k, v);
-        }
-        cmd.status().unwrap().code().unwrap_or(-1)
-    }
-
     fn not_text() -> Vec<u8> {
         list_payload(&[b"ok\n", b"a\xffb\n", b"\xe2\x82"])
     }
@@ -907,11 +733,10 @@ mod raw_write_tests {
     // FMT-10, DIM-3
     #[test]
     fn a_debug_build_checks_the_text_of_its_own_raw_output_unless_the_check_is_off() {
-        assert_eq!(status_of_child("child_writes_a_str_that_is_not_text", &[(crate::origin::CODE_CHECKS_ENV, "1")]), 0);
+        assert_eq!(rerun(child_test!(child_writes_a_str_that_is_not_text), &[(morloc_runtime_types::env::CODE_CHECKS.name, "1")]), 0);
         assert_eq!(
-            status_of_child(
-                "child_writes_a_str_that_is_not_text",
-                &[(crate::origin::CODE_CHECKS_ENV, "1"), ("MORLOC_SKIP_UTF8_CHECK", "1")]
+            rerun(child_test!(child_writes_a_str_that_is_not_text),
+                &[(morloc_runtime_types::env::CODE_CHECKS.name, "1"), (morloc_runtime_types::env::UTF8_CHECK.name, "off")]
             ),
             0
         );
@@ -920,7 +745,7 @@ mod raw_write_tests {
     #[test]
     #[ignore]
     fn child_writes_a_str_that_is_not_text() {
-        if std::env::var_os(CHILD_ENV).is_none() {
+        if !is_test_child() {
             return;
         }
         let packet = subpacket("as", &not_text(), 0);
@@ -953,11 +778,10 @@ mod raw_write_tests {
     // FMT-10, DIM-3
     #[test]
     fn a_debug_build_checks_the_text_of_its_own_stdout_unless_the_check_is_off() {
-        assert_eq!(status_of_child("child_materializes_a_str_that_is_not_text", &[(crate::origin::CODE_CHECKS_ENV, "1")]), 0);
+        assert_eq!(rerun(child_test!(child_materializes_a_str_that_is_not_text), &[(morloc_runtime_types::env::CODE_CHECKS.name, "1")]), 0);
         assert_eq!(
-            status_of_child(
-                "child_materializes_a_str_that_is_not_text",
-                &[(crate::origin::CODE_CHECKS_ENV, "1"), ("MORLOC_SKIP_UTF8_CHECK", "1")]
+            rerun(child_test!(child_materializes_a_str_that_is_not_text),
+                &[(morloc_runtime_types::env::CODE_CHECKS.name, "1"), (morloc_runtime_types::env::UTF8_CHECK.name, "off")]
             ),
             0
         );
@@ -966,7 +790,7 @@ mod raw_write_tests {
     #[test]
     #[ignore]
     fn child_materializes_a_str_that_is_not_text() {
-        if std::env::var_os(CHILD_ENV).is_none() {
+        if !is_test_child() {
             return;
         }
         let _g = crate::init_test_shm();

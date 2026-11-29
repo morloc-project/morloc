@@ -45,6 +45,7 @@ use morloc_runtime_types::packet::{
     PKT_LENGTH_OFF, PKT_OFFSET_OFF, PKT_SOURCE_OFF,
 };
 use morloc_runtime_types::shm_types::{align_up, encode_relptr, relptr_offset, Array, RelPtr, RELNULL};
+use morloc_runtime_types::slots::{INT_WORD_OFFSET, VARIANT_PAYLOAD_OFFSET};
 
 // Re-export the schema surface a generated pool needs (also brings Schema/
 // SerialType into scope here), so a pool depends on rustmorloc alone.
@@ -204,27 +205,7 @@ extern "C" {
     fn morloc_packet_size(packet: *const u8, errmsg: *mut *mut c_char) -> usize;
 }
 
-/// C-ABI `resources_t` for a remote call: memory (GB), time (walltime seconds),
-/// cpus, gpus. A missing field defaults to -1 (memory/time/cpus) or 0 (gpus),
-/// matching the C++ pool's `lcRemoteCall`.
-#[repr(C)]
-struct Resources {
-    memory: i32,
-    time: i32,
-    cpus: i32,
-    gpus: i32,
-}
-
-/// C-ABI layout of one `@ifile_walk` runtime bracket argument (16 bytes).
-/// Mirrors `morloc-runtime::intrinsics::IFileWalkArg`; rustmorloc cannot import
-/// that type (it depends on `morloc-runtime-types`, not libmorloc), so the
-/// layout is redeclared here and must stay in lockstep.
-#[repr(C)]
-struct IFileWalkArg {
-    has: u8,
-    _pad: [u8; 7],
-    value: i64,
-}
+use morloc_runtime_types::abi::{IFileWalkArg, Resources};
 
 // The C-ABI functions take a `const Schema*` (C struct). We bridge our Rust
 // `Schema` to it via `morloc_runtime_types::cschema::CSchema`. Treated opaquely
@@ -287,8 +268,7 @@ fn cschema_of(schema: &Schema) -> *mut CSchema {
 // ---------------------------------------------------------------------------
 pub struct MorlocThrow(pub String);
 
-/// libmorloc's scope kind for a host's catch around user code (PANIC-6).
-const MORLOC_SCOPE_HOST: u8 = 2;
+use morloc_runtime_types::panic::SCOPE_HOST as MORLOC_SCOPE_HOST;
 
 struct Registered {
     pool_files: &'static [&'static str],
@@ -691,23 +671,7 @@ unsafe fn to_rel(ptr: *mut u8) -> RelPtr {
     }
 }
 
-/// Where a value's relptrs lead: shared memory when `base` is null, else an
-/// inline payload of `len` bytes (a packet body or a test buffer). The C
-/// `morloc_space_t`.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct MorlocSpace {
-    pub base: *const u8,
-    pub len: usize,
-}
-
-impl MorlocSpace {
-    pub const SHM: MorlocSpace = MorlocSpace { base: std::ptr::null(), len: 0 };
-
-    pub fn payload(base: *const u8, len: usize) -> MorlocSpace {
-        MorlocSpace { base, len }
-    }
-}
+pub use morloc_runtime_types::abi::MorlocSpace;
 
 thread_local! {
     static READING_RUNTIME_VALUE: Cell<bool> = const { Cell::new(false) };
@@ -2003,10 +1967,10 @@ impl<'a> WriteWalk<'a> {
     /// As for `variant_payload`.
     pub unsafe fn variant_arm<'s>(&mut self, dest: *mut u8, arm: &'s Schema, tag: u8) -> (*mut u8, &'s Schema) {
         *dest = tag;
-        core::ptr::write_bytes(dest.add(1), 0, VARIANT_PAYLOAD - 1);
+        core::ptr::write_bytes(dest.add(1), 0, VARIANT_PAYLOAD_OFFSET - 1);
         let a = resolve_recur(arm);
         let slot = self.alloc(a);
-        core::ptr::write_unaligned(dest.add(VARIANT_PAYLOAD) as *mut RelPtr, self.rel(slot));
+        core::ptr::write_unaligned(dest.add(VARIANT_PAYLOAD_OFFSET) as *mut RelPtr, self.rel(slot));
         (slot, a)
     }
 
@@ -2270,7 +2234,7 @@ impl ReadWalk {
     /// # Safety
     /// `data` must point at a variant slot whose payload pointer is live.
     pub unsafe fn payload_ptr(&self, data: *const u8, arm: &Schema) -> *const u8 {
-        let rel = core::ptr::read_unaligned(data.add(VARIANT_PAYLOAD) as *const RelPtr);
+        let rel = core::ptr::read_unaligned(data.add(VARIANT_PAYLOAD_OFFSET) as *const RelPtr);
         resolve(rel, resolve_recur(arm).width, self.space)
     }
 
@@ -2391,14 +2355,13 @@ macro_rules! int_impl {
                             morloc_throw(reason_or_abort(err, "mlc_write_handle_voidstar"));
                         }
                     }
-                    // Inline BigInt [size=1, value] (16 bytes); v1 never emits
-                    // multi-limb (I6 handles consume).
+                    // v1 never emits multi-limb (I6 handles consume).
                     SerialType::Int => {
                         let v = i64::try_from(*self as i128).unwrap_or_else(|_| {
                             morloc_throw(format!("{} does not fit the Int this Rust value is written as", *self))
                         });
                         core::ptr::write_unaligned(dest as *mut i64, 1);
-                        core::ptr::write_unaligned((dest as *mut i64).add(1), v);
+                        core::ptr::write_unaligned(dest.add(INT_WORD_OFFSET) as *mut i64, v);
                     }
                     SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16
                     | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16
@@ -2500,7 +2463,7 @@ unsafe fn read_int(schema: &Schema, data: *const u8) -> i128 {
             if size > 1 {
                 morloc_throw(format!("Integer overflow: {size}-limb integer does not fit in a fixed-width type"));
             }
-            if size == 0 { 0 } else { core::ptr::read_unaligned((data as *const i64).add(1)) as i128 }
+            if size == 0 { 0 } else { core::ptr::read_unaligned(data.add(INT_WORD_OFFSET) as *const i64) as i128 }
         }
         SerialType::Enum => core::ptr::read_unaligned(data) as i128,
         SerialType::Nil | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant => {
@@ -2865,9 +2828,6 @@ impl<T: FromVoidstar> FromVoidstar for Option<T> {
 // reach them anyway (RelPtr and its helpers are not part of this crate's
 // public API).
 
-/// Byte offset of a variant's payload pointer within its slot.
-const VARIANT_PAYLOAD: usize = 8;
-
 /// Write a variant slot for an arm with no fields: the tag, determined
 /// padding, and a null payload pointer.
 ///
@@ -2875,8 +2835,8 @@ const VARIANT_PAYLOAD: usize = 8;
 /// `dest` must point at a writable slot of at least the schema's width.
 pub unsafe fn write_variant_nullary(dest: *mut u8, tag: u8) {
     *dest = tag;
-    core::ptr::write_bytes(dest.add(1), 0, VARIANT_PAYLOAD - 1);
-    core::ptr::write_unaligned(dest.add(VARIANT_PAYLOAD) as *mut RelPtr, RELNULL);
+    core::ptr::write_bytes(dest.add(1), 0, VARIANT_PAYLOAD_OFFSET - 1);
+    core::ptr::write_unaligned(dest.add(VARIANT_PAYLOAD_OFFSET) as *mut RelPtr, RELNULL);
 }
 
 /// The tag a variant slot carries.
@@ -3620,7 +3580,7 @@ pub unsafe fn get_value<T: FromVoidstar>(packet: *const u8, schema: &Schema) -> 
         return <T as FromVoidstar>::read(schema, payload, MorlocSpace::payload(payload, length));
     }
 
-    // SHM path (RPTR, or MESG+MSGPACK): resolve via the C ABI, base = null.
+    // SHM path (RPTR, or an inline or file packet): resolve via the C ABI, base = null.
     let cs = cschema_of(schema);
     let mut err: *mut c_char = std::ptr::null_mut();
     let voidstar = get_morloc_data_packet_value(packet, cs, &mut err);
@@ -3682,6 +3642,11 @@ pub unsafe fn reify_capture<T: ToVoidstar>(value: &T, schema: &Schema) -> Vec<u8
 // The pool tmpdir (argv[2]); socket filenames resolve against it. Set once at
 // startup by the generated pool's main() before any dispatch.
 static TMPDIR: std::sync::OnceLock<CString> = std::sync::OnceLock::new();
+
+/// The socket file name of `lang`'s pool, relative to the pool tmpdir.
+pub fn pool_socket(lang: &str) -> String {
+    format!("{}{}", morloc_runtime_types::POOL_SOCKET_PREFIX, lang)
+}
 
 /// Record the pool tmpdir (argv[2]) for foreign-call socket resolution.
 pub fn set_tmpdir(dir: &str) {
@@ -4952,7 +4917,7 @@ pub unsafe fn spawn<R>(f: &FnValue1<u64, R>, handle: u64, schema: &Schema) {
         .get()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let sock = cstr_arg(&format!("{}/pipe-{}", tmpdir, home), "@spawn");
+    let sock = cstr_arg(&format!("{}/{}", tmpdir, pool_socket(&home)), "@spawn");
     let mut err: *mut c_char = std::ptr::null_mut();
     mlc_spawn(sock.as_ptr(), mid as u32, ptrs.as_ptr(), ptrs.len(), handle as i64, &mut err);
     if !err.is_null() {
@@ -5002,10 +4967,7 @@ pub unsafe fn ifile_walk<T: FromVoidstar>(
 ) -> T {
     let packed: Vec<IFileWalkArg> = args
         .iter()
-        .map(|a| match a {
-            Some(v) => IFileWalkArg { has: 1, _pad: [0; 7], value: *v },
-            None => IFileWalkArg { has: 0, _pad: [0; 7], value: 0 },
-        })
+        .map(|a| IFileWalkArg::opt(*a))
         .collect();
     if T::SEQ && path == ".[:]" && args.len() == 3 && args[2].map_or(true, |step| step == 1) {
         return ifile_slice::<T>(schema, handle, args[0], args[1], "@ifile_walk");
@@ -5377,7 +5339,7 @@ mod panic_classifier_tests {
         assert!(walk("   0: 0x1 - hook\n   1: 0x2 - core::panicking::panic\n   2: 0x3 - main\n"));
     }
 
-    const CHILD_ENV: &str = "MORLOC_CLASSIFIER_TEST_CHILD";
+    const CHILD_ENV: &str = morloc_runtime_types::env::TEST_CHILD.name;
 
     fn verdict_of_child(name: &str) -> i32 {
         verdict_of_child_in(name, std::env::current_dir().unwrap())
@@ -5387,7 +5349,7 @@ mod panic_classifier_tests {
         std::process::Command::new(std::env::current_exe().unwrap())
             .current_dir(dir)
             .args([&format!("panic_classifier_tests::{name}"), "--exact", "--ignored", "--test-threads=1"])
-            .env(CHILD_ENV, "1")
+            .env(CHILD_ENV, module_path!())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status()
@@ -5543,12 +5505,12 @@ mod runtime_failure_tests {
     use morloc_runtime_types::panic::PANIC_EXIT_STATUS;
     use morloc_runtime_types::schema::parse_schema;
 
-    const CHILD_ENV: &str = "MORLOC_RUNTIME_FAILURE_TEST_CHILD";
+    const CHILD_ENV: &str = morloc_runtime_types::env::TEST_CHILD.name;
 
     fn status_of_child(name: &str) -> i32 {
         std::process::Command::new(std::env::current_exe().unwrap())
             .args([&format!("runtime_failure_tests::{name}"), "--exact", "--ignored", "--test-threads=1"])
-            .env(CHILD_ENV, "1")
+            .env(CHILD_ENV, module_path!())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status()
@@ -6814,7 +6776,7 @@ mod fold_tests {
         fn shclose(errmsg: *mut *mut c_char) -> bool;
     }
 
-    const CHILD_ENV: &str = "MORLOC_FOLD_TEST_CHILD";
+    const CHILD_ENV: &str = morloc_runtime_types::env::TEST_CHILD.name;
 
     static COPYING: AtomicUsize = AtomicUsize::new(0);
     static OVERLAPS: AtomicUsize = AtomicUsize::new(0);
@@ -6842,7 +6804,7 @@ mod fold_tests {
     fn producer_threads_never_copy_init_at_once() {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["fold_tests::child_folds_from_four_threads", "--exact", "--ignored", "--nocapture"])
-            .env(CHILD_ENV, "1")
+            .env(CHILD_ENV, module_path!())
             .stdout(std::process::Stdio::null())
             .status()
             .unwrap();

@@ -205,7 +205,7 @@ read (OWN-2), so no such local moves while the let is read, a part of the
 let is a reference, not a take (OWN-5), and no part of such a local is
 taken in the manifold the let is in. Any other call takes the result
 owned, copying a lent result only, as the by-reference form copied it
-before. MORLOC_NO_MOVES builds without this form.
+before. MORLOC_TEST_MOVES=off builds without this form.
 
 Open: a non-tail recursion passing a lent result on; a call that passes
 another such function's lent result on; and a sourced reader that takes
@@ -300,7 +300,7 @@ The let is a read of every such local wherever it is read (OWN-2), so in
 the manifold the let is in no part of one is taken (OWN-5), as for an
 OWN-8 let, and in Rust a part of one is bound by reference. A let that
 binds such a conditional only to return it is that conditional.
-MORLOC_NO_MOVES builds without this form.
+MORLOC_TEST_MOVES=off builds without this form.
 
 ## Copies these items leave
 

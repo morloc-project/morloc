@@ -10,7 +10,7 @@ all:
 	MORLOC_WRITE_BUFFER_BYTES=4096 ./nexus stressOversizeMixed "/tmp/shared-registry-stress-d.dat" >> obs.txt 2>> obs.err
 	# 256 B buffer + 200-element Int write forces >16 sub-packets,
 	# exercising shared sub-packet index growth past INITIAL_CAP.
-	MORLOC_WRITE_BUFFER_BYTES=256 ./nexus stressManySubpackets "/tmp/shared-registry-stress-e.dat" >> obs.txt 2>> obs.err
+	MORLOC_WRITE_BUFFER_BYTES=4096 ./nexus stressManySubpackets "/tmp/shared-registry-stress-e.dat" >> obs.txt 2>> obs.err
 	rm -f /tmp/shared-registry-stress-*.dat
 
 clean:

@@ -835,15 +835,7 @@ pub(crate) mod tests {
     // each test runs alone in a forked child.
     fn in_child(f: fn() -> bool) {
         let _shm = crate::own_test_registry();
-        let pid = unsafe { libc::fork() };
-        assert!(pid >= 0);
-        if pid == 0 {
-            let ok = std::panic::catch_unwind(f).unwrap_or(false);
-            unsafe { libc::_exit(if ok { 0 } else { 1 }) };
-        }
-        let mut st = 0;
-        unsafe { libc::waitpid(pid, &mut st, 0) };
-        assert!(libc::WIFEXITED(st) && libc::WEXITSTATUS(st) == 0, "status {st}");
+        assert!(crate::test_support::exits_cleanly_in_a_forked_child(f));
     }
 
     pub(crate) fn side_with_record(id: i64) -> bool {
@@ -863,12 +855,6 @@ pub(crate) mod tests {
         let e = lookup(id).unwrap();
         e.create_side().unwrap();
         e.state.store(SIDE, Ordering::Release);
-    }
-
-    fn reaped(pid: libc::pid_t) -> bool {
-        let mut st = 0;
-        unsafe { libc::waitpid(pid, &mut st, 0) };
-        libc::WIFEXITED(st) && libc::WEXITSTATUS(st) == 0
     }
 
     #[test]
@@ -956,7 +942,7 @@ pub(crate) mod tests {
                 let ok = route(id).ok() == Some(false) && take_all(id).is_err() && e.write_record(b"child").is_ok();
                 unsafe { libc::_exit(if ok { 0 } else { 1 }) };
             }
-            let child_ok = reaped(pid);
+            let child_ok = crate::test_support::wait_status(pid) == 0;
             let path = e.path().unwrap().to_string();
             let recs = take_all(id).unwrap();
             child_ok
@@ -995,7 +981,7 @@ pub(crate) mod tests {
                 let failed = unsafe { put_side(id, None, ptr::null_mut()) }.is_err();
                 unsafe { libc::_exit(if failed { 0 } else { 1 }) };
             }
-            let child_ok = reaped(pid);
+            let child_ok = crate::test_support::wait_status(pid) == 0;
             let failed = take_all(id).err().is_some_and(|e| format!("{e}").contains("no wire form"));
             owner_refused && unwritten && child_ok && failed
         });
@@ -1012,7 +998,7 @@ pub(crate) mod tests {
                 fail(id);
                 unsafe { libc::_exit(if failed { 0 } else { 1 }) };
             }
-            let child_ok = reaped(pid);
+            let child_ok = crate::test_support::wait_status(pid) == 0;
             let named = take_all(id).err().is_some_and(|e| format!("{e}").contains("no wire form"));
             child_ok && named
         });
@@ -1067,7 +1053,7 @@ pub(crate) mod tests {
                 };
                 unsafe { libc::_exit(if ok { 0 } else { 1 }) };
             }
-            let child_ok = reaped(pid);
+            let child_ok = crate::test_support::wait_status(pid) == 0;
             let path = e.path().unwrap().to_string();
             let failed = take_all(id).err().is_some_and(|e| format!("{e}").contains("forked child raised"));
             child_ok && failed && !std::path::Path::new(&path).exists()
@@ -1089,7 +1075,7 @@ pub(crate) mod tests {
                 };
             }
             let mine = new(ptr::null_mut(), Kind::Gather).unwrap();
-            let child_ok = reaped(pid);
+            let child_ok = crate::test_support::wait_status(pid) == 0;
             let theirs = unsafe { *slot };
             unsafe { libc::munmap(page, 8) };
             let foreign = |r: Result<bool, MorlocError>| r.err().is_some_and(|e| format!("{e}").contains("another process"));
@@ -1233,12 +1219,12 @@ pub(crate) mod tests {
             let rc = unsafe {
                 libc::posix_spawn(&mut child, path.as_ptr(), ptr::null(), ptr::null(), argv.as_ptr() as *const *mut c_char, ptr::null())
             };
-            let spawned = rc == 0 && reaped(child) && state(id) == NATIVE;
+            let spawned = rc == 0 && crate::test_support::wait_status(child) == 0 && state(id) == NATIVE;
             let pid = unsafe { libc::fork() };
             if pid == 0 {
                 unsafe { libc::_exit(0) };
             }
-            let forked = reaped(pid);
+            let forked = crate::test_support::wait_status(pid) == 0;
             let settled = state(id);
             let _ = take_all(id);
             spawned && forked && settled == SIDE && FORKING.load(Ordering::SeqCst) == 0

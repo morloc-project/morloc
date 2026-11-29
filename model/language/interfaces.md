@@ -184,6 +184,12 @@ bytes (CLI-8) on every command interface, with its `@mime` type or, without one,
 bytes. A value whose type carries `@mime` is its bytes (IFACE-19). A finite float is written as WIRE-9 says; how a non-finite
 float is written is open.
 
+A string, a record key and a table column name are written with the
+minimal escapes of RFC 8259: `"` as `\"`, `\` as `\\`, U+0008 `\b`,
+U+000C `\f`, U+000A `\n`, U+000D `\r`, U+0009 `\t`, every other
+U+0000-U+001F as `\u00xx` in lowercase hex, and every other character,
+`/`, DEL and non-ASCII included, as itself.
+
 ### IFACE-10 One failure, one class
 Intent: ruled 2026-10-12
 Code: deviates model/language/issues/interfaces.md
@@ -245,7 +251,7 @@ Eval, typecheck and bind are off unless the server is started with
 `--eval`, on the daemon as on the front end (not-found otherwise). Then the
 front end's credential rule applies: over HTTP they need the bearer token
 when one is set, and are refused (forbidden) when none is set unless
-`--eval-allow-no-auth` or `MORLOC_EVAL_ALLOW_NO_AUTH` waives it; raw TCP,
+`--eval-allow-no-auth` or `MORLOC_EVAL_AUTH=off` waives it; raw TCP,
 which carries no credential, is refused unless waived; a local socket,
 which only its owner can reach (NET-4), needs only `--eval`. Every server
 that offers them returns the same result shape.

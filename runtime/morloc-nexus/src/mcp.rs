@@ -33,6 +33,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::value::RawValue;
 use serde_json::{json, Map, Value};
+use morloc_runtime_types::json_text::{json_body_len, push_json_body};
 
 /// A JSON value kept as the text it arrived in. A tool call's arguments and
 /// a call's result are user data of any depth and width; a tree-shaped
@@ -125,15 +126,6 @@ enum Selection {
 }
 
 impl Selection {
-    /// The request fields that carry it.
-    fn request_fields(&self) -> String {
-        match self {
-            Selection::None => String::new(),
-            Selection::Default => ",\"render_default\":true".into(),
-            Selection::Named(r) => format!(",\"render\":{}", Value::String(r.clone())),
-        }
-    }
-
     /// Whether a reply that names `action` applied this selection: a daemon
     /// that ignored the selection names no action.
     fn applied_by(&self, action: Option<&str>) -> bool {
@@ -160,7 +152,7 @@ fn tool_selection(shape: &McpToolShape, args: &Args) -> Result<Selection, String
 
 /// A tool call's arguments as the call's named-argument object: every
 /// argument but the `_render` selector.
-fn named_args(arguments: &Args) -> String {
+fn named_args(arguments: &Args) -> Box<serde_json::value::RawValue> {
     let mut out = String::from("{");
     for (k, v) in arguments.iter().filter(|(k, _)| k.as_str() != "_render") {
         if out.len() > 1 {
@@ -171,18 +163,25 @@ fn named_args(arguments: &Args) -> String {
         out.push_str(v.get());
     }
     out.push('}');
-    out
+    serde_json::value::RawValue::from_string(out).expect("the members of a parsed object form an object")
 }
 
 /// A daemon call request, with its args (absent, or the text they arrived
 /// in).
-fn call_request(command: &str, args: Option<&str>, selection: &Selection) -> String {
-    format!(
-        "{{\"method\":\"call\",\"command\":{}{}{}}}",
-        Value::String(command.to_string()),
-        args.map(|a| format!(",\"args\":{}", a)).unwrap_or_default(),
-        selection.request_fields()
-    )
+fn call_request(command: &str, args: Option<&serde_json::value::RawValue>, selection: &Selection) -> String {
+    let render = match selection {
+        Selection::Named(r) => Some(serde_json::value::to_raw_value(r).expect("a string serializes")),
+        _ => None,
+    };
+    morloc_runtime_types::daemon_wire::Request {
+        method: Some(morloc_runtime_types::daemon_wire::DaemonMethod::Call.name().into()),
+        command: Some(command.into()),
+        args,
+        render: render.as_deref(),
+        render_default: matches!(selection, Selection::Default).then_some(true),
+        ..Default::default()
+    }
+    .to_json()
 }
 
 use morloc_manifest::Manifest;
@@ -205,20 +204,7 @@ use morloc_runtime_types::daemon_error::{
     NOT_FOUND as DAEMON_ERROR_NOT_FOUND,
 };
 
-/// Heap ceiling for a forked `morloc eval`, written as a GHC RTS argument.
-///
-/// The child is a GHC-compiled binary, and `RLIMIT_AS` is the wrong instrument
-/// for one. Its runtime reserves roughly a terabyte of address space at
-/// startup -- untouched, so it costs no memory -- and under an `RLIMIT_AS` it
-/// shrinks that reservation until it fits, which lands it just under the cap.
-/// There is then no address space left for the per-capability OS thread stacks
-/// it creates next, so the process dies before running any code with "failed to
-/// create OS thread" on any host with enough cores. `-M` bounds the live heap
-/// instead, which is the quantity actually worth bounding, and overflows
-/// cleanly and diagnosably. Mirrored in morloc-runtime's `daemon_ffi.rs`; this
-/// crate deliberately does not depend on that one.
-const EVAL_HEAP_LIMIT: &str = "-M2G";
-
+use morloc_runtime_types::eval_status::{EVAL_HEAP_LIMIT, EVAL_WALL_PER_CPU};
 
 // JSON-RPC 2.0 error codes.
 const JSONRPC_PARSE_ERROR: i32 = -32700;
@@ -227,43 +213,10 @@ const JSONRPC_METHOD_NOT_FOUND: i32 = -32601;
 const JSONRPC_INVALID_PARAMS: i32 = -32602;
 const JSONRPC_INTERNAL_ERROR: i32 = -32603;
 
-/// Layout-compatible view of `daemon_ffi::DaemonResponse`. We only read it.
-/// The trailing `result_bytes`/`result_len`/`mime` fields carry a raw-media
-/// (`@mime`) return when we requested one via `daemon_set_output_media_bytes`.
-#[repr(C)]
-struct CDaemonResponse {
-    id: *mut c_char,
-    success: bool,
-    error_kind: i32,
-    result_json: *mut c_char,
-    error: *mut c_char,
-    result_bytes: *mut u8,
-    result_len: usize,
-    mime: *mut c_char,
-    action: *mut c_char,
-    result_text: bool,
-}
-
-extern "C" {
-    fn parse_manifest(text: *const c_char, errmsg: *mut *mut c_char) -> *mut c_void;
-    /// Request the raw-media response form for this thread's next
-    /// `daemon_dispatch` (media-typed returns come back as raw bytes + mime).
-    /// Returns the previous value. See `daemon_ffi::daemon_set_output_media_bytes`.
-    fn daemon_set_output_media_bytes(on: bool) -> bool;
-    fn daemon_parse_request(
-        json: *const c_char,
-        len: usize,
-        errmsg: *mut *mut c_char,
-    ) -> *mut c_void;
-    fn daemon_dispatch(
-        manifest: *mut c_void,
-        request: *mut c_void,
-        sockets: *mut c_void,
-        shm_basename: *const c_char,
-    ) -> *mut CDaemonResponse;
-    fn daemon_free_request(req: *mut c_void);
-    fn daemon_free_response(resp: *mut c_void);
-}
+use crate::sys::{
+    daemon_dispatch, daemon_free_request, daemon_free_response, daemon_parse_request,
+    daemon_set_output_media_bytes, parse_manifest,
+};
 
 /// Re-home stdout so the JSON-RPC stream is inviolable, and return the private
 /// duplicate of the real stdout to write protocol messages to. MUST be called
@@ -284,7 +237,7 @@ pub fn rehome_stdout_for_protocol() -> RawFd {
     unsafe {
         libc::dup2(libc::STDERR_FILENO, libc::STDOUT_FILENO);
     }
-    crate::process::set_startup_env("MORLOC_QUIET", "1");
+    crate::process::set_startup_env(morloc_runtime_types::env::QUIET.name, "1");
     protocol_fd
 }
 
@@ -540,7 +493,7 @@ fn handle_tools_call(
         Err(e) => return error_response(id, JSONRPC_INVALID_PARAMS, &e),
     };
     let args = named_args(&arguments);
-    match ctx.dispatch(&call_request(&shape.name, Some(&args), &selection), &shape.name) {
+    match ctx.dispatch(&call_request(&shape.name, Some(&*args), &selection), &shape.name) {
         Ok(result) => result_response(id, result),
         Err(DispatchError::Request(e)) => error_response(id, JSONRPC_INVALID_PARAMS, &e),
         // Execution failure (pool error, @throw, recovering, internal):
@@ -679,17 +632,6 @@ impl DispatchCtx {
 /// Bytes one JSON-RPC line may hold, outbound as inbound.
 const MAX_RESULT_LINE: usize = MAX_LINE_BYTES;
 
-/// The bytes `s` takes as the body of a JSON string.
-fn json_escaped_len(s: &[u8]) -> usize {
-    s.iter()
-        .map(|&b| match b {
-            b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 0x08 | 0x0c => 2,
-            0..=0x1f => 6,
-            _ => 1,
-        })
-        .sum()
-}
-
 fn too_large(size: usize) -> String {
     format!(
         "the result needs {} bytes on the MCP line, past its cap of {}; \
@@ -705,7 +647,7 @@ const ENVELOPE: usize = 4096;
 /// `structuredContent` when it is an object. Only an object is parsed.
 fn tool_result_object(result_json: &str) -> Result<Value, String> {
     let object = result_json.trim_start().starts_with('{');
-    let size = json_escaped_len(result_json.as_bytes())
+    let size = json_body_len(result_json)
         + if object { result_json.len() } else { 0 }
         + ENVELOPE;
     if size > MAX_RESULT_LINE {
@@ -812,7 +754,7 @@ fn compact_string(b: &[u8], mut i: usize, out: &mut Vec<u8>) -> Option<usize> {
             }
             _ => {
                 let (c, next) = unescape(b, i + 1)?;
-                push_escaped(c, out);
+                push_json_body(out, c.encode_utf8(&mut [0u8; 4]));
                 i = next;
             }
         }
@@ -859,28 +801,6 @@ fn hex4(b: &[u8], i: usize) -> Option<u32> {
     u32::from_str_radix(s, 16).ok()
 }
 
-fn push_escaped(c: char, out: &mut Vec<u8>) {
-    match c {
-        '"' => out.extend_from_slice(b"\\\""),
-        '\\' => out.extend_from_slice(b"\\\\"),
-        '\n' => out.extend_from_slice(b"\\n"),
-        '\r' => out.extend_from_slice(b"\\r"),
-        '\t' => out.extend_from_slice(b"\\t"),
-        '\u{8}' => out.extend_from_slice(b"\\b"),
-        '\u{c}' => out.extend_from_slice(b"\\f"),
-        c if (c as u32) < 0x20 => {
-            const HEX: &[u8; 16] = b"0123456789abcdef";
-            out.extend_from_slice(b"\\u00");
-            out.push(HEX[(c as usize) >> 4]);
-            out.push(HEX[(c as usize) & 0xf]);
-        }
-        c => {
-            let mut buf = [0u8; 4];
-            out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
-        }
-    }
-}
-
 /// The MCP `result` object for raw output: raster images and
 /// audio as their content blocks; anything else as an embedded resource with
 /// its media type, its text when it is text, else its bytes in base64. The
@@ -890,7 +810,7 @@ fn media_result(bytes: &[u8], mime: &str, text: bool, command: &str, action: &st
     let essence = mime.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
     let as_text = if text { std::str::from_utf8(bytes).ok() } else { None };
     let size = match as_text {
-        Some(t) => json_escaped_len(t.as_bytes()),
+        Some(t) => json_body_len(t),
         None => bytes.len().div_ceil(3) * 4,
     } + ENVELOPE;
     if size > MAX_RESULT_LINE {
@@ -1174,17 +1094,9 @@ pub(crate) fn accept_failed(server: &str, e: &std::io::Error) {
 }
 
 /// Answer a connection past the cap without reading from it.
-pub(crate) fn refuse_busy(mut stream: TcpStream) {
-    let _ = stream.set_nonblocking(true);
-    let _ = stream.write_all(&http_json(503, br#"{"error":"too many connections"}"#, false));
-    // NET-3: unread request bytes at close would reset the connection and lose the reply.
-    let _ = stream.shutdown(std::net::Shutdown::Write);
-    let mut buf = [0u8; 4096];
-    for _ in 0..16 {
-        if !matches!(stream.read(&mut buf), Ok(n) if n > 0) {
-            break;
-        }
-    }
+pub(crate) fn refuse_busy(stream: TcpStream) {
+    use morloc_runtime_types::net_limits::BUSY_BODY;
+    morloc_runtime_types::net_limits::refuse_busy(stream.into(), &http_json(503, BUSY_BODY, false));
 }
 
 /// A connection read under a deadline that holds however the bytes trickle
@@ -1815,16 +1727,7 @@ fn method_not_allowed(allow: &str, keep_alive: bool) -> Vec<u8> {
 // and one set of children: `POST /mcp` (MCP) and `/call/<module>/<command>`
 // (JSON API).
 
-extern "C" {
-    // Forward a parsed daemon request to `program`'s child daemon and return its
-    // response; restarts a dead child transparently. See router_ffi::router_forward.
-    fn router_forward(
-        router: *mut c_void,
-        program: *const c_char,
-        request: *mut c_void,
-        errmsg: *mut *mut c_char,
-    ) -> *mut CDaemonResponse;
-}
+use crate::sys::router_forward;
 
 /// The router, as the front end's threads share it (DAEMON-16).
 struct RouterHandle(*mut c_void);
@@ -2339,8 +2242,10 @@ fn morloc_on_path() -> bool {
 /// in eval cannot take down the front-end). `--eval-sandbox` bans IO intrinsics;
 /// `--eval-allowed-modules` bounds imports (empty => none). Returns eval's stdout
 /// on success, else its stderr.
-fn frontend_eval(expr: &str, fe: &Frontend) -> Result<String, (u16, String)> {
-    let allow = fe.eval_allow.clone().unwrap_or_default();
+fn frontend_eval(expr: &str, allow: &str, cpu_secs: i32) -> Result<String, (u16, String)> {
+    if expr.contains('\0') {
+        return Err((400, "the expression holds a NUL character".to_string()));
+    }
     let mut cmd = std::process::Command::new("morloc");
     // Bound the child on both axes a runaway expression can exhaust
     // (eval-sandbox bans IO, so a hang can only be compute or memory). Memory
@@ -2352,10 +2257,9 @@ fn frontend_eval(expr: &str, fe: &Frontend) -> Result<String, (u16, String)> {
         .arg("eval")
         .arg("--eval-sandbox")
         .arg("--eval-allowed-modules")
-        .arg(&allow)
+        .arg(allow)
         .arg("-e")
         .arg(expr);
-    let cpu_secs = fe.eval_timeout;
     if cpu_secs > 0 {
         use std::os::unix::process::CommandExt;
         unsafe {
@@ -2415,10 +2319,6 @@ fn eval_failure_response(out: &std::process::Output, cpu_secs: i32) -> (u16, Str
         EvalFailure::Rejected => (400, said()),
     }
 }
-
-/// A blocked eval spends no CPU, so its CPU limit is backed by a wall limit
-/// of this many times as long (model/runtime/daemon.md DAEMON-6).
-const EVAL_WALL_PER_CPU: u64 = 4;
 
 /// Process groups of running evals, killed when the front-end exits.
 pub static FRONTEND_EVALS: morloc_runtime_types::child_group::ChildGroups =
@@ -2527,7 +2427,7 @@ fn frontend_eval_api(req: &HttpRequest, fe: &Frontend, keep_alive: bool) -> Vec<
         Some(e) => e,
         None => return http_json(400, br#"{"error":"expected {\"expr\":\"...\"}"}"#, keep_alive),
     };
-    match frontend_eval(&expr, fe) {
+    match frontend_eval(&expr, fe.eval_allow.as_deref().unwrap_or_default(), fe.eval_timeout) {
         Ok(out) => {
             let body = json!({ "status": "ok", "result": out }).to_string();
             http_json(200, body.as_bytes(), keep_alive)
@@ -2675,7 +2575,7 @@ fn frontend_tools_call(id: Value, msg: &RpcMessage, fe: &Frontend) -> Value {
             Ok(None) => return error_response(id, JSONRPC_INVALID_PARAMS, "missing 'expression'"),
             Err(e) => return error_response(id, JSONRPC_INVALID_PARAMS, &e),
         };
-        return match frontend_eval(&expr, fe) {
+        return match frontend_eval(&expr, fe.eval_allow.as_deref().unwrap_or_default(), fe.eval_timeout) {
             Ok(out) => result_response(id, json!({ "content": [ { "type": "text", "text": out } ] })),
             Err((_, message)) => result_response(
                 id,
@@ -2694,7 +2594,7 @@ fn frontend_tools_call(id: Value, msg: &RpcMessage, fe: &Frontend) -> Value {
         Err(e) => return error_response(id, JSONRPC_INVALID_PARAMS, &e),
     };
     let args = named_args(&arguments);
-    let request = call_request(&shape.name, Some(&args), &selection);
+    let request = call_request(&shape.name, Some(&*args), &selection);
     let result = match fe.forward(module, &request, &selection) {
         Ok(ForwardOk::Json(result_json)) => tool_result_object(&result_json),
         Ok(ForwardOk::Media(bytes, mime, text, action)) => {
@@ -2947,15 +2847,15 @@ mod tests {
         let (name, arguments) = tool_call_params(&msg).unwrap();
         assert_eq!(name, "t");
         assert_eq!(
-            call_request("t", Some(&named_args(&arguments)), &Selection::None),
+            call_request("t", Some(&*named_args(&arguments)), &Selection::None),
             format!("{{\"method\":\"call\",\"command\":\"t\",\"args\":{{\"big\":18446744073709551617,\"deep\":{deep}}}}}")
         );
         let with_render = RpcMessage::parse(br#"{"method":"tools/call","params":{"name":"t","arguments":{"_render":"png","a":1}}}"#).unwrap();
-        assert_eq!(named_args(&tool_call_params(&with_render).unwrap().1), r#"{"a":1}"#);
+        assert_eq!(named_args(&tool_call_params(&with_render).unwrap().1).get(), r#"{"a":1}"#);
         let twice = RpcMessage::parse(br#"{"method":"tools/call","params":{"name":"t","arguments":{"a":1,"a":2}}}"#).unwrap();
         assert_eq!(tool_call_params(&twice).unwrap_err(), "an argument is given twice");
-        assert!(call_request("t", Some("[]"), &Selection::Default).ends_with(",\"render_default\":true}"));
-        assert!(call_request("t", Some("[]"), &Selection::Named("png".into())).ends_with(",\"render\":\"png\"}"));
+        assert!(call_request("t", serde_json::from_str("[]").ok(), &Selection::Default).ends_with(",\"render_default\":true}"));
+        assert!(call_request("t", serde_json::from_str("[]").ok(), &Selection::Named("png".into())).ends_with(",\"render\":\"png\"}"));
         // Arguments that are not an object are rejected, as is a message
         // without params.
         let bad = RpcMessage::parse(b"{\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":[1]}}").unwrap();
@@ -3097,11 +2997,17 @@ mod tests {
     }
 
     #[test]
-    fn the_escaped_length_counts_what_json_writes() {
-        assert_eq!(json_escaped_len(b"ab"), 2);
-        assert_eq!(json_escaped_len(b"\"\\\n"), 6);
-        assert_eq!(json_escaped_len(&[0x01]), 6);
-        assert_eq!(json_escaped_len(&[0x01]), serde_json::to_string("\u{1}").unwrap().len() - 2);
+    fn a_result_string_is_escaped_as_every_json_writer_escapes_it() {
+        let mut s: String = (0u8..0x80).map(char::from).collect();
+        s.push_str("\u{e9}\u{20ac}\u{1d11e}");
+        let expected = morloc_runtime_types::json_text::json_string(&s);
+        let all_escaped: String = s
+            .encode_utf16()
+            .map(|u| format!("\\u{:04X}", u))
+            .collect();
+        assert_eq!(compact_json(&format!("\"{}\"", all_escaped)).unwrap(), expected);
+        assert_eq!(compact_json(&serde_json::to_string(&s).unwrap()).unwrap(), expected);
+        assert_eq!(json_body_len(&s), expected.len() - 2);
     }
 
     // -- handshake / dispatch of non-FFI methods -----------------------------
@@ -3577,6 +3483,12 @@ mod tests {
         assert!(out.is_none());
         assert!(gone, "process {grandchild} started by the eval outlived its limit");
         assert!(waited < Duration::from_secs(3), "stopping took {waited:?}");
+    }
+
+    #[test]
+    fn a_frontend_eval_of_an_expression_holding_a_nul_is_refused_as_the_callers() {
+        let (status, message) = frontend_eval("1\0", "", 0).expect_err("a NUL cannot reach the child");
+        assert_eq!(status, 400, "{message}");
     }
 
     #[test]

@@ -21,21 +21,6 @@
   CppPrinter.hs:86-88, RustPrinter.hs:99-101). The comment at
   binders/py/pymorloc.c:2191-2196 cites a code-generator note that does
   not exist and calls the variant pair form interim.
-- [read] morloc-runtime/src/ipc.rs is dead code: `send_and_receive` (:25)
-  and `read_packet` are public and uncalled (callers use ipc_ffi.rs), and
-  `read_packet` underflows `offset - 32` (:80). Delete the module.
-- **morloc.h drifts from the Rust runtime and nothing checks it.** [read]
-  The header's `morloc_tag_test_expression_s` (morloc.h:689-692) holds
-  `subject, constructor` (two expression pointers); `MorlocTagTestExpression`
-  (manifest_ffi.rs:247) holds `subject, tag: u8`. The header has no
-  ctor-field or ctor-make struct, and its expression union lacks
-  `ctor_field_expr` and `ctor_make_expr`. morloc.h:436-442 lacks metadata
-  kinds 0x08 FOOTER_STATUS and 0x09 PROGRAM_FILE (runtime-types
-  packet.rs:191, :207); kind 0x02 XXHASH is defined and unused. c_abi_layout.rs
-  `expression_structs_match_the_header` (:525) checks neither struct, and
-  `expression_union_is_wide_enough` (:672) compares only size and
-  alignment, so missing union members pass. Fix: mirror the structs and
-  kinds, and check members and kinds in tests.
 - **Init still has windows a concurrent build can see.** [read
   2026-11-22] Gap beside LIFE-6. `morloc init -f` removes the init-owned
   lib and include files (SystemConfig.hs, the force clean) before the
@@ -141,13 +126,13 @@
   mirror, which SRC-8 records. Python also appends the run-time working
   directory to `sys.path`, so a sourced file's bare sibling import can be
   answered from wherever the program runs; R pools have the same
-  fallback. `morloc make -o ../out/prog` with MORLOC_BUILD_HOOK set fails
+  fallback. `morloc make -o ../out/prog` with _MORLOC_BUILD_HOOK set fails
   "invalid program name": the `-o` value becomes the program key.
   `@datafile` paths resolve against the build root, not the declaring
   module's directory (Reduce.hs).
 - **`cargo clippy` fails on morloc-runtime.** [reproduced 2026-10-15]
   `clippy::not_unsafe_ptr_arg_deref` (deny by default) at
-  morloc-runtime/src/stream.rs `shared_write_subpacket` (:4342): a safe
+  morloc-runtime/src/stream/write.rs `write_subpacket`: a safe
   public function takes an `AbsPtr` (`*mut u8`) it passes on to
   `voidstar::flatten_portable_in_place`.
   The crate's own lint denials (json.rs casts) go unchecked while this
@@ -160,9 +145,9 @@
 - [observed once] A `morloc make` run with the current compiler on PATH
   (`~/.local/bin/morloc`, built 2026-10-17) produced a Rust pool whose code
   only morloc 0.100.2 emits (`rustmorloc::FrameGuard`, removed in
-  7205b50c). The environment sets `MORLOC_BIN=/opt/morloc-runtime/morloc`,
+  7205b50c). The environment sets `_MORLOC_BIN=/opt/morloc-runtime/morloc`,
   which is 0.100.2 (2026-09-03), and `morloc make` provisions through
-  `MORLOC_BUILD_HOOK` (mim sync), so some step ran the older compiler. A
+  `_MORLOC_BUILD_HOOK` (mim sync), so some step ran the older compiler. A
   rebuild in the same directory, and a build in a fresh one, both used the
   current compiler. Repro attempt: the #179 program under
   /work/plans/issues-2026-10-05/r5-rust-loop-clone/mapped, built in a new
@@ -281,3 +266,9 @@
   build of another compiler still reads one. Each rustmorloc edit in
   development leaves another copy (about 300 KB) behind.
 
+- **A manifest of another version whose shape changed fails as a parse
+  error.** [read 2026-11-28] Against ART-5. morloc-manifest lib.rs
+  `parse_manifest` (:1189-1199) deserializes the whole Manifest before
+  comparing `build.morloc_version`, so a renamed required field or a new
+  enum tag gives "Failed to parse manifest JSON: ..." instead of the
+  rebuild message its doc comment promises. Read the version first.

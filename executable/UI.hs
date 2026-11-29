@@ -732,7 +732,7 @@ optDebugTrace =
             ( "Wrap every foreign-call manifold with an exception-path "
                 ++ "trace recorder. On any thrown exception, each active "
                 ++ "frame's args are content-addressed and dumped to "
-                ++ "$MORLOC_DEBUG_DIR (or $MORLOC_RUN_DIR/debug if --log-dir "
+                ++ "$MORLOC_DEBUG_DIR (or $_MORLOC_RUN_DIR/debug if --log-dir "
                 ++ "is set). Zero cost on the happy path; opt-in only for "
                 ++ "diagnostic builds."
             )
@@ -794,7 +794,7 @@ optTmpdir =
         <> metavar "PATH"
         <> help
             ( "Directory for data files emitted by --no-shm "
-                ++ "(format `morloc-pkt-<pid>-<seq>.mpk`). When this "
+                ++ "(named `morloc-pkt-<pid>-<seq>.bin`). When this "
                 ++ "flag is set, files are NOT auto-deleted at end of "
                 ++ "eval (useful for testing/inspection). Default "
                 ++ "(unset): files go to $TMPDIR or /tmp and are "

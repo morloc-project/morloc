@@ -18,6 +18,7 @@ module Morloc.CodeGenerator.Nexus
   ( generate
   ) where
 
+import qualified Morloc.Env as Env
 import Data.Foldable (toList)
 import Morloc.Data.Zip (indexed, indexedFrom, zipExact, zipSame)
 import qualified Control.Monad as CM
@@ -271,8 +272,7 @@ data NexusExpr
                                    -- element. Only the desugar's bracket-accessor
                                    -- lowering generates this; there is no
                                    -- user-facing @map syntax.
-  -- ── IFile/IStream/OStream handle intrinsics ─────────────────────────
-  -- The schema in each variant is the result type's msgpack schema. For
+  -- The schema in each variant is the result type's schema. For
   -- handle-returning intrinsics the schema is the IFile a type (which
   -- newtypes to UInt64 = "u8" at the wire level). For bracket/struct
   -- access the schema is the materialised result type.
@@ -384,8 +384,8 @@ getFData (t, i, lang, doc, sockets) = do
   -- Serial.makeSerialAST as an unlocalized raw-TypeF dump.
   checkExportedHigherOrder i name' t
   (argAsts, returnAst) <- makeSerialASTs i lang t
-  let argSchemas    = map (render . Serial.serialAstToMsgpackSchema) argAsts
-      returnSchema  = render (Serial.serialAstToMsgpackSchema returnAst)
+  let argSchemas    = map (render . Serial.serialAstToSchema) argAsts
+      returnSchema  = render (Serial.serialAstToSchema returnAst)
       returnGeneral = render (Serial.serialAstToGeneralSchema returnAst)
   -- Validate wire-shape constraints and default values now that the
   -- SerialASTs are in hand. The rendered schema texts are reused
@@ -417,7 +417,7 @@ getFData (t, i, lang, doc, sockets) = do
 -- ======================================================================
 
 -- | Build SerialASTs for a function's argument list (or a single
--- non-function type). The rendered msgpack schema text is derived from
+-- non-function type). The rendered schema text is derived from
 -- the same AST at the call sites, so 'validateArgSpecs' (operating on
 -- the AST) and the manifest emitter (operating on the rendered text)
 -- never go out of sync.
@@ -512,7 +512,6 @@ checkExportedHigherOrder i name t = case findOffender t of
     nestedSuspension :: Type -> Bool
     nestedSuspension = Serial.containsEffectT . hostRoot
 
-
 -- | A constructor's tag: its position in its type's declaration order,
 -- read off the subject's own type. The typechecker has already resolved
 -- the name against that type, so a miss here is a compiler bug.
@@ -538,9 +537,9 @@ annotateGasts (x0@(AnnoS (Idx i gtype) _ _), docs) = do
   checkExportedHigherOrder i gname gtype
 
   (retAst, argAsts) <- makeGastSerialASTs i gtype
-  let returnSchema  = render (Serial.serialAstToMsgpackSchema retAst)
+  let returnSchema  = render (Serial.serialAstToSchema retAst)
       returnGeneral = render (Serial.serialAstToGeneralSchema retAst)
-      argSchemas    = map (render . Serial.serialAstToMsgpackSchema) argAsts
+      argSchemas    = map (render . Serial.serialAstToSchema) argAsts
   validateArgSpecs i (cmdDocArgs docs) argAsts argSchemas
   validateReturnMime i (cmdDocRetMime docs) retAst
   dims <- dimConstraints i
@@ -597,7 +596,7 @@ annotateGasts (x0@(AnnoS (Idx i gtype) _ _), docs) = do
       MM.throwSourcedError ri $ what <+> pretty rt <+> "needs its instance, which no language here can call"
 
     type2schema :: Type -> MorlocMonad Text
-    type2schema t = (render . Serial.serialAstToMsgpackSchema) <$> generalTypeToSerialAST i t
+    type2schema t = (render . Serial.serialAstToSchema) <$> generalTypeToSerialAST i t
 
     -- Construct an IFileWalkX node for a unified IFile pattern walk.
     -- Used by every IFile-routing case in toNexusExpr (BracketSlice,
@@ -939,7 +938,7 @@ annotateGasts (x0@(AnnoS (Idx i gtype) _ _), docs) = do
     -- nexus has no pool dispatch here.
     toNexusExpr (AnnoS (Idx _ t) _ (IntrinsicS IntrLang _)) =
       StrX <$> type2schema t <*> pure "morloc"
-    -- @schema arg: emit the hint-free msgpack schema of the argument's
+    -- @schema arg: emit the hint-free schema of the argument's
     -- general type. type2schema already produces the same string the
     -- @save* / @load paths use, so the value is well-defined here.
     toNexusExpr (AnnoS (Idx _ t) _ (IntrinsicS IntrSchema [AnnoS (Idx _ argT) _ _])) = do
@@ -1230,7 +1229,6 @@ bytesHint elemSchema mSrc variant
       Raw    -> "path to readable " <> packedDescr elemSchema
       Packet -> "path to morloc packet"
 
-
 -- | A short phrase describing the binary layout of a fixed-width scalar.
 packedDescr :: WireShape -> Text
 packedDescr (WScalar (WUInt 1)) = "raw binary"
@@ -1456,8 +1454,6 @@ isQuotedArg mSource many mshape =
           _ -> False
       | otherwise -> underOptional s `elem` [WStr, WIFile]
 
-
-
 -- ======================================================================
 -- Argument spec validation (compile-time)
 -- ======================================================================
@@ -1624,7 +1620,7 @@ altVariantArms _ = Nothing
 altArmFieldSchemas :: SerialAST -> [(Text, [Text])]
 altArmFieldSchemas ast0 = case peelPack ast0 of
     v@(SerialVariant _ _ _ as) ->
-      [ (n, [render (Serial.serialAstToMsgpackSchema (Serial.rerootUnder v f)) | f <- fs])
+      [ (n, [render (Serial.serialAstToSchema (Serial.rerootUnder v f)) | f <- fs])
       | (n, fs) <- as ]
     SerialEnum _ _ ns -> [(n, []) | n <- ns]
     _ -> []
@@ -1645,7 +1641,7 @@ validateGroup loc r ast = case peelGroupAst ast of
           entryLoc <> ": no schema field for unrolled record entry"
         Just subAst -> case entry of
           Right opt -> do
-            let subSchema = render (Serial.serialAstToMsgpackSchema subAst)
+            let subSchema = render (Serial.serialAstToSchema subAst)
             checkManyWire entryLoc (argOptDocMany opt) subAst subSchema
             checkDefault entryLoc subAst (argOptDocDefault opt)
             when (argOptDocForm opt == Just FormTable) $ MM.throwRejected $
@@ -3012,14 +3008,14 @@ buildManifest ManifestInputs{..} =
       jsonObj
         [ ("lang", jsonStr (ML.showLangName lang))
         , ("exec", jsonStrArr (map MT.pack (makeExecArgs lang)))
-        , ("socket", jsonStr ("pipe-" <> ML.showLangName lang))
+        , ("socket", jsonStr (ML.poolSocketName lang))
         -- Per-pool source fingerprint. The compiler emits a placeholder
         -- token here and overwrites it after the pool sources are
         -- rendered ('Morloc.patchManifestPoolHashes'). The runtime nexus
-        -- exports the resolved hex via @MORLOC_POOL_HASH@ to each pool
+        -- exports the resolved hex via @_MORLOC_POOL_HASH@ to each pool
         -- on spawn; the pool's cache wrap mixes it into every cache key
         -- so a source edit invalidates stale entries.
-        , ("pool_hash", jsonStr ("<MORLOC_POOL_HASH:" <> ML.showLangName lang <> ">"))
+        , ("pool_hash", jsonStr ("<_MORLOC_POOL_HASH:" <> ML.showLangName lang <> ">"))
         -- Files the pool loads at run time, with their content hashes; the
         -- nexus refuses to start the pool if any has changed (SRC-8).
         , ("sources", jsonArr
@@ -3643,7 +3639,7 @@ generate cs rASTs helperRASTs = do
 -- the build directory it points at is fixed.
 makeWrapperScript :: WrapperMode -> Bool -> FilePath -> Text
 makeWrapperScript mode selfRel manifestPath
-  -- MORLOC_PROG_NAME carries the launcher's own invocation name ($0, e.g.
+  -- _MORLOC_PROG_NAME carries the launcher's own invocation name ($0, e.g.
   -- ./main) so the nexus prints it in Usage/help instead of the module name.
   | selfRel =
       -- Resolve the launcher's own directory and find the manifest relative to
@@ -3659,7 +3655,7 @@ makeWrapperScript mode selfRel manifestPath
       MT.unlines
         [ "#!/bin/sh"
         , manifestMarker manifestPath
-        , "export MORLOC_PROG_NAME=\"$0\""
+        , "export " <> MT.pack (Env.varName Env.progName) <> "=\"$0\""
         , "self=\"$0\""
         , "case \"$self\" in */*) : ;; *) self=$(command -v -- \"$0\") || self=./$0 ;; esac"
         , "while [ -L \"$self\" ]; do l=$(readlink -- \"$self\"); case \"$l\" in /*) self=$l ;; *) self=${self%/*}/$l ;; esac; done"
@@ -3672,7 +3668,7 @@ makeWrapperScript mode selfRel manifestPath
       MT.unlines
         [ "#!/bin/sh"
         , manifestMarker manifestPath
-        , "export MORLOC_PROG_NAME=\"$0\""
+        , "export " <> MT.pack (Env.varName Env.progName) <> "=\"$0\""
         , "exec morloc-nexus " <> modeToken mode
             <> " " <> MT.pack (shellQuote manifestPath) <> " \"$@\""
         ]
@@ -3715,7 +3711,6 @@ dquoteEsc = concatMap esc
     esc '$' = "\\$"
     esc '`' = "\\`"
     esc c = [c]
-
 
 -- ======================================================================
 -- Utilities

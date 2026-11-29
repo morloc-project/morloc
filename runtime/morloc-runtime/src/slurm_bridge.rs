@@ -209,10 +209,7 @@ pub fn status(sock_path: &str, job_id: u32) -> Result<JobState, String> {
 /// Return Some(path) if a bridge socket is configured for this process,
 /// None otherwise. The runtime branches submit/status on this.
 pub fn socket_from_env() -> Option<String> {
-    match std::env::var("MORLOC_BRIDGE_SOCKET") {
-        Ok(p) if !p.is_empty() => Some(p),
-        _ => None,
-    }
+    morloc_runtime_types::env::BRIDGE_SOCKET.get().map(|p| p.to_string_lossy().into_owned())
 }
 
 #[cfg(test)]

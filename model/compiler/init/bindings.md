@@ -64,7 +64,7 @@ Intent: proposed
 Tests: spec-shim-4-1
 Code: conforms 2026-11-26
 
-An incremental init (`MORLOC_INIT_INCREMENTAL`, mim's on-demand language
+An incremental init (`_MORLOC_INIT_INCREMENTAL`, mim's on-demand language
 add) builds with the SLURM and sanitize settings the home's build config
 records; its flags can turn a setting on, never off. A full init takes its
 flags as given.

@@ -762,7 +762,7 @@ checksum = "f8ca58f447f06ed17d5fc4043ce1b10dd205e060fb3ce5b979b8ed8e59ff3f79"
 
 [[package]]
 name = "morloc-manifest"
-version = "0.114.0"
+version = "0.115.0"
 dependencies = [
  "morloc-runtime-types",
  "serde",
@@ -771,7 +771,7 @@ dependencies = [
 
 [[package]]
 name = "morloc-nexus"
-version = "0.114.0"
+version = "0.115.0"
 dependencies = [
  "base64",
  "chrono",
@@ -780,7 +780,6 @@ dependencies = [
  "libc",
  "morloc-manifest",
  "morloc-runtime-types",
- "rmp",
  "serde",
  "serde_json",
  "strsim",
@@ -789,7 +788,7 @@ dependencies = [
 
 [[package]]
 name = "morloc-runtime"
-version = "0.114.0"
+version = "0.115.0"
 dependencies = [
  "anstream",
  "arrow-array",
@@ -810,7 +809,6 @@ dependencies = [
  "morloc-runtime-types",
  "parquet",
  "quote",
- "rmp",
  "ryu",
  "serde",
  "serde_json",
@@ -821,7 +819,7 @@ dependencies = [
 
 [[package]]
 name = "morloc-runtime-types"
-version = "0.114.0"
+version = "0.115.0"
 dependencies = [
  "libc",
  "memchr",
@@ -1004,15 +1002,6 @@ name = "regex-syntax"
 version = "0.8.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc897dd8d9e8bd1ed8cdad82b5966c3e0ecae09fb1907d58efaa013543185d0a"
-
-[[package]]
-name = "rmp"
-version = "0.8.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ba8be72d372b2c9b35542551678538b562e7cf86c3315773cae48dfbfe7790c"
-dependencies = [
- "num-traits",
-]
 
 [[package]]
 name = "rustc_version"

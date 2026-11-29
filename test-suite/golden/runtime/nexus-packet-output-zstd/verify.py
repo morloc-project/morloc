@@ -5,7 +5,7 @@ For each scenario:
   - reads the 32-byte packet header (magic, source, format, compression,
     offset = metadata length, length = payload length)
   - asserts source = MESG and compression matches the requested -z mode
-  - asserts format = VOIDSTAR for SHM path, MSGPACK for the FILE path
+  - asserts format = VOIDSTAR for both the SHM and the FILE path
   - asserts the big-data payload is more than 8 bytes (i.e. the writer
     did NOT leave a bare RPTR pointer on disk)
   - asserts the -z 3 file is smaller than the -z 0 file for the big
@@ -17,7 +17,6 @@ import sys
 
 PACKET_MAGIC = 0x0707F86D
 SOURCE_MESG = 0x00
-FORMAT_MSGPACK = 0x01
 FORMAT_VOIDSTAR = 0x04
 COMP_NONE = 0x00
 COMP_ZSTD = 0x01
@@ -28,8 +27,8 @@ SCENARIOS = [
     ("small-z3",     "pkt-small-z3.dat",     SOURCE_MESG, FORMAT_VOIDSTAR, COMP_ZSTD),
     ("big-shm-z0",   "pkt-big-shm-z0.dat",   SOURCE_MESG, FORMAT_VOIDSTAR, COMP_NONE),
     ("big-shm-z3",   "pkt-big-shm-z3.dat",   SOURCE_MESG, FORMAT_VOIDSTAR, COMP_ZSTD),
-    ("big-noshm-z0", "pkt-big-noshm-z0.dat", SOURCE_MESG, FORMAT_MSGPACK,  COMP_NONE),
-    ("big-noshm-z3", "pkt-big-noshm-z3.dat", SOURCE_MESG, FORMAT_MSGPACK,  COMP_ZSTD),
+    ("big-noshm-z0", "pkt-big-noshm-z0.dat", SOURCE_MESG, FORMAT_VOIDSTAR, COMP_NONE),
+    ("big-noshm-z3", "pkt-big-noshm-z3.dat", SOURCE_MESG, FORMAT_VOIDSTAR, COMP_ZSTD),
 ]
 
 

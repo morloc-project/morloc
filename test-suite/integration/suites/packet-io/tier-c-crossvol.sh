@@ -33,7 +33,7 @@ OVERALL_FAIL=0
 
 # Force RPTR dispatch (no inline) so the data sits in SHM and the
 # pool reaches it cross-process.
-export MORLOC_INLINE_SIZE=0
+export MORLOC_INLINE_BYTES=0
 
 if ! time_call "gen -> raw.dat"     "$PKT_DIR/raw.dat"     ./nexus -f packet -z 0 genBig "$OUTER" "$STRLEN"; then
     echo "FAIL (gen)"; exit 1

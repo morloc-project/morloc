@@ -5,8 +5,8 @@
 //!       --ignored --nocapture --test-threads=1
 //!
 //! Each line reports the minimum and median of three runs in milliseconds.
-//! `MORLOC_BENCH_SCALE` divides every element count (default 1) for a quick
-//! run; `MORLOC_BENCH_ONLY` is a comma-separated list of case names to run.
+//! `MORLOC_TEST_BENCH_SCALE` divides every element count (default 1) for a quick
+//! run; `MORLOC_TEST_BENCH_ONLY` is a comma-separated list of case names to run.
 //! Pointer-bearing values put a non-empty element first.
 
 use crate::intrinsics::IFileWalkArg;
@@ -14,9 +14,9 @@ use crate::json::read_json_with_schema;
 use crate::shm;
 use crate::shm_types::AbsPtr;
 use crate::stream::{
-    shared_close_handle, shared_discard_handle, shared_ifile_walk,
-    shared_load_stream_file_as_array, shared_next_frame, shared_open_ifile,
-    shared_open_istream, shared_open_ostream_with_schema, shared_write_subpacket,
+    close_handle, shared_discard_handle, ifile_walk,
+    shared_load_stream_file_as_array, shared_next_frame, open_ifile,
+    open_istream, open_ostream_with_schema, write_subpacket,
 };
 use morloc_runtime_types::schema::parse_schema;
 use std::time::Instant;
@@ -24,7 +24,7 @@ use std::time::Instant;
 const REPS: usize = 3;
 
 fn scale() -> usize {
-    std::env::var("MORLOC_BENCH_SCALE").ok().and_then(|s| s.parse().ok()).unwrap_or(1).max(1)
+    morloc_runtime_types::env::TEST_BENCH_SCALE.get().unwrap() as usize
 }
 
 fn time<F: FnMut()>(mut f: F) -> (f64, f64) {
@@ -56,9 +56,9 @@ fn flat_array(n: usize, width: usize, fill: u8) -> AbsPtr {
 }
 
 fn selected(case: &str) -> bool {
-    match std::env::var("MORLOC_BENCH_ONLY") {
-        Ok(only) => only.split(',').any(|c| c == case),
-        Err(_) => true,
+    match morloc_runtime_types::env::TEST_BENCH_ONLY.get().unwrap() {
+        Some(only) => only.split(',').any(|c| c == case),
+        None => true,
     }
 }
 
@@ -69,13 +69,13 @@ fn bench_case(case: &str, list_schema_str: &str, value: AbsPtr, n: usize, dir: &
 
     report(case, "write", time(|| {
         let _ = std::fs::remove_file(path);
-        let h = shared_open_ostream_with_schema(path, list_schema_str).unwrap();
-        shared_write_subpacket(h, crate::compression::CompressionLevel::NONE, value).unwrap();
-        shared_close_handle(h).unwrap();
+        let h = open_ostream_with_schema(path, list_schema_str).unwrap();
+        write_subpacket(h, crate::compression::CompressionLevel::NONE, value).unwrap();
+        close_handle(h).unwrap();
     }));
 
     report(case, "@next", time(|| {
-        let h = shared_open_istream(path).unwrap();
+        let h = open_istream(path).unwrap();
         while let Some(p) = shared_next_frame(h).unwrap() {
             shm::shfree(p).unwrap();
         }
@@ -87,15 +87,15 @@ fn bench_case(case: &str, list_schema_str: &str, value: AbsPtr, n: usize, dir: &
         shm::shfree(p).unwrap();
     }));
 
-    let f = shared_open_ifile(path).unwrap();
+    let f = open_ifile(path).unwrap();
     let (i, j) = (n as i64 / 4, 3 * n as i64 / 4);
     report(case, "slice", time(|| {
         let args = [IFileWalkArg::opt(Some(i)), IFileWalkArg::opt(Some(j)), IFileWalkArg::opt(None)];
-        let p = shared_ifile_walk(f, ".[:]", &args).unwrap();
+        let p = ifile_walk(f, ".[:]", &args).unwrap();
         shm::shfree(p).unwrap();
     }));
     report(case, "index", time(|| {
-        let p = shared_ifile_walk(f, ".[]", &[IFileWalkArg::opt(Some(n as i64 / 2))]).unwrap();
+        let p = ifile_walk(f, ".[]", &[IFileWalkArg::opt(Some(n as i64 / 2))]).unwrap();
         shm::shfree(p).unwrap();
     }));
     shared_discard_handle(f).unwrap();
@@ -131,8 +131,7 @@ fn word(k: usize, len: usize) -> String {
 fn layout_bench() {
     let _shm = crate::own_test_registry();
     let s = scale();
-    let dir = std::env::temp_dir().join(format!("morloc_layout_bench_{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_support::TempDir::new("layout_bench");
 
     // Flat element types: the whole sub-packet should move as one memcpy.
     if selected("flat-bool") {
@@ -176,15 +175,14 @@ fn layout_bench() {
     json_case("tree", "&4Treev24Leaf04Node3i8^4Tree^4Tree", 50_000 / s, |k| tree(4, k), &dir);
 
     // A real stream file: every frame read once, then all of them written
-    // to a new file. `MORLOC_BENCH_STREAM` names the file and
-    // `MORLOC_BENCH_SCHEMA` its list schema.
-    if let (Ok(src), Ok(schema)) = (std::env::var("MORLOC_BENCH_STREAM"), std::env::var("MORLOC_BENCH_SCHEMA")) {
+    // to a new file.
+    if let (Some(src), Some(schema)) = (morloc_runtime_types::env::TEST_BENCH_STREAM.get().map(|p| p.to_string_lossy().into_owned()), morloc_runtime_types::env::TEST_BENCH_SCHEMA.get().unwrap()) {
         let mut frames = Vec::new();
         report("stream-file", "@next", time(|| {
             for p in frames.drain(..) {
                 shm::shfree(p).unwrap();
             }
-            let h = shared_open_istream(&src).unwrap();
+            let h = open_istream(&src).unwrap();
             while let Some(p) = shared_next_frame(h).unwrap() {
                 frames.push(p);
             }
@@ -194,16 +192,15 @@ fn layout_bench() {
         let out = out.to_str().unwrap();
         report("stream-file", "write", time(|| {
             let _ = std::fs::remove_file(out);
-            let h = shared_open_ostream_with_schema(out, &schema).unwrap();
+            let h = open_ostream_with_schema(out, &schema).unwrap();
             for &p in &frames {
-                shared_write_subpacket(h, crate::compression::CompressionLevel::NONE, p).unwrap();
+                write_subpacket(h, crate::compression::CompressionLevel::NONE, p).unwrap();
             }
-            shared_close_handle(h).unwrap();
+            close_handle(h).unwrap();
         }));
         for p in frames {
             shm::shfree(p).unwrap();
         }
     }
 
-    let _ = std::fs::remove_dir_all(&dir);
 }

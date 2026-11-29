@@ -44,18 +44,7 @@ fn refuse(why: impl Into<String>) -> Refusal {
 
 // -- C-compatible types --
 
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum DaemonMethod {
-    Call = 0,
-    Discover = 1,
-    Health = 2,
-    Eval = 3,
-    Typecheck = 4,
-    Bind = 5,
-    Bindings = 6,
-    Unbind = 7,
-}
+pub use morloc_runtime_types::daemon_wire::DaemonMethod;
 
 #[repr(C)]
 pub struct DaemonRequest {
@@ -226,9 +215,8 @@ pub(crate) unsafe fn write_response_parts(
     write_parts(fd, status, content_type, parts, extra_headers.to_str().unwrap_or(""))
 }
 
-unsafe fn write_parts(fd: i32, status: i32, ct: &str, parts: &[&[u8]], extra: &str) -> bool {
-    let body_len: usize = parts.iter().map(|p| p.len()).sum();
-    let header = format!(
+pub(crate) fn response_head(status: i32, ct: &str, body_len: usize, extra: &str) -> String {
+    format!(
         "HTTP/1.1 {} {}\r\n\
          Content-Type: {}\r\n\
          Content-Length: {}\r\n\
@@ -238,7 +226,12 @@ unsafe fn write_parts(fd: i32, status: i32, ct: &str, parts: &[&[u8]], extra: &s
          Access-Control-Allow-Headers: Content-Type, Authorization\r\n\
          {}\r\n",
         status, http_status_text(status), ct, body_len, extra
-    );
+    )
+}
+
+unsafe fn write_parts(fd: i32, status: i32, ct: &str, parts: &[&[u8]], extra: &str) -> bool {
+    let body_len: usize = parts.iter().map(|p| p.len()).sum();
+    let header = response_head(status, ct, body_len, extra);
     let mut iov: Vec<libc::iovec> = Vec::with_capacity(parts.len() + 1);
     iov.push(libc::iovec { iov_base: header.as_ptr() as *mut libc::c_void, iov_len: header.len() });
     if !crate::daemon_ffi::reply_without_body() {
@@ -487,7 +480,7 @@ pub(crate) unsafe fn http_to_daemon_request(
         let body = &req.body[..];
         match morloc_runtime_types::call_body::args_of(body) {
             Ok(Some(args)) => {
-                let Ok(c) = c_dup(args, "arguments", dreq, errmsg) else {
+                let Ok(c) = c_dup(args.get(), "arguments", dreq, errmsg) else {
                     return ptr::null_mut();
                 };
                 (*dreq).args_json = c;

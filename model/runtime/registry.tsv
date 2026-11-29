@@ -55,14 +55,12 @@ binders/r/rmorloc.c::-::r_schemas	thread
 binders/r/rmorloc.c::-::r_schemas_len	thread		
 binders/r/rmorloc.c::-::r_schemas_cap	thread		
 binders/r/rmorloc.c::-::daemon_creator_generation	fork-scoped		
-binders/r/rmorloc.c::mlc_trace_ipc::cached	thread		
 binders/r/rmorloc.c::r_gc_budget::budget	thread		
 binders/r/rmorloc.c::r_gc_budget::budget_read	thread		
 library/Morloc/CodeGenerator/Guest/Futhark.hs::-::cur	fork-scoped		
 library/Morloc/CodeGenerator/Pools/CAbi/Members/CppPrinter.hs::-::mlc_empty	lazy		
 library/Morloc/CodeGenerator/Pools/CAbi/Members/RustPrinter.hs::-::__MORLOC_SCHEMA_STRS	startup		
 library/Morloc/CodeGenerator/Pools/CAbi/Members/RustPrinter.hs::-::__MORLOC_SCHEMA_TABLE	startup		
-morloc-runtime/arrow_ffi.rs::stats_enabled::FLAG	lazy		
 morloc-runtime/arrow_shm.rs::-::COPIED_BYTES	counter		
 morloc-runtime/arrow_shm.rs::-::LIVE_VIEW_BYTES	counter		
 morloc-runtime/arrow_shm.rs::-::BORROWABLE	held	4	
@@ -98,41 +96,41 @@ morloc-runtime/cli.rs::-::SPOOLED	reset
 morloc-runtime/crash.rs::-::LANG	startup		
 morloc-runtime/crash.rs::-::FRAME_FN	startup		
 morloc-runtime/crash.rs::-::PENDING	counter		
-morloc-runtime/daemon_ffi.rs::-::ENDPOINTS	startup		
-morloc-runtime/daemon_ffi.rs::-::SHUTDOWN_REQUESTED	counter		
-morloc-runtime/daemon_ffi.rs::-::SHUTDOWN_ESCALATED	counter		
-morloc-runtime/daemon_ffi.rs::-::POOLS_STOPPED	counter		
-morloc-runtime/daemon_ffi.rs::-::EXIT_CLAIMED	counter		
-morloc-runtime/daemon_ffi.rs::-::G_EVAL_TIMEOUT	startup		
-morloc-runtime/daemon_ffi.rs::-::G_DAEMON_OUTPUT_PACKET	startup		
-morloc-runtime/daemon_ffi.rs::-::G_DAEMON_COMPRESSION	startup		
-morloc-runtime/daemon_ffi.rs::-::CURRENT_OUTPUT_PACKET	thread		
-morloc-runtime/daemon_ffi.rs::-::CURRENT_OUTPUT_MEDIA_BYTES	thread		
-morloc-runtime/daemon_ffi.rs::-::G_EVAL_SANDBOX	startup		
-morloc-runtime/daemon_ffi.rs::-::G_EVAL_EXPOSED	startup		
-morloc-runtime/daemon_ffi.rs::-::G_EVAL_ALLOW_NO_AUTH	startup		
-morloc-runtime/daemon_ffi.rs::-::G_EVAL_ALLOWED	exec-only		
-morloc-runtime/daemon_ffi.rs::-::HTTP_ACCESS	exec-only		
-morloc-runtime/daemon_ffi.rs::-::RECOVERY_IN_PROGRESS	counter		
-morloc-runtime/daemon_ffi.rs::-::REQUESTS_IN_FLIGHT	exec-only		
-morloc-runtime/daemon_ffi.rs::-::REQUESTS_DRAINED	exec-only		
-morloc-runtime/daemon_ffi.rs::-::SHM_USERS	exec-only		
-morloc-runtime/daemon_ffi.rs::-::SHM_USERS_DONE	exec-only		
-morloc-runtime/daemon_ffi.rs::-::RECOVERY_FLAG	test-only		
-morloc-runtime/daemon_ffi.rs::-::POOL_STATUS	exec-only		
-morloc-runtime/daemon_ffi.rs::-::BINDING_STORE	exec-only		
-morloc-runtime/daemon_ffi.rs::-::BINDING_FINISHED	exec-only		
-morloc-runtime/daemon_ffi.rs::-::REAPED_PID	counter		
-morloc-runtime/daemon_ffi.rs::-::REAPED_STATUS	counter		
-morloc-runtime/daemon_ffi.rs::-::REAPED_SEQ	counter		
-morloc-runtime/daemon_ffi.rs::-::REAPED_NEXT	counter		
-morloc-runtime/daemon_ffi.rs::-::WorkerContext.queue	exec-only		
-morloc-runtime/daemon_ffi.rs::-::WorkerContext.cond	exec-only		
-morloc-runtime/daemon_ffi.rs::-::EVAL_CHILDREN	exec-only		
-morloc-runtime/daemon_ffi.rs::-::WORKER_PANICKED	counter		
-morloc-runtime/daemon_ffi.rs::-::REPLY_IS_PACKET	thread		
-morloc-runtime/daemon_ffi.rs::-::REPLY_STARTED	thread		
-morloc-runtime/daemon_ffi.rs::-::REPLY_WITHOUT_BODY	thread		
+morloc-runtime/daemon_ffi/endpoint.rs::-::ENDPOINTS	startup		
+morloc-runtime/daemon_ffi/endpoint.rs::-::SHUTDOWN_REQUESTED	counter		
+morloc-runtime/daemon_ffi/endpoint.rs::-::SHUTDOWN_ESCALATED	counter		
+morloc-runtime/daemon_ffi/endpoint.rs::-::POOLS_STOPPED	counter		
+morloc-runtime/daemon_ffi/endpoint.rs::-::EXIT_CLAIMED	counter		
+morloc-runtime/daemon_ffi/eval.rs::-::G_EVAL_TIMEOUT	startup		
+morloc-runtime/daemon_ffi/reply.rs::-::G_DAEMON_OUTPUT_PACKET	startup		
+morloc-runtime/daemon_ffi/reply.rs::-::G_DAEMON_COMPRESSION	startup		
+morloc-runtime/daemon_ffi/reply.rs::-::CURRENT_OUTPUT_PACKET	thread		
+morloc-runtime/daemon_ffi/reply.rs::-::CURRENT_OUTPUT_MEDIA_BYTES	thread		
+morloc-runtime/daemon_ffi/gate.rs::-::G_EVAL_SANDBOX	startup		
+morloc-runtime/daemon_ffi/gate.rs::-::G_EVAL_EXPOSED	startup		
+morloc-runtime/daemon_ffi/gate.rs::-::G_EVAL_ALLOW_NO_AUTH	startup		
+morloc-runtime/daemon_ffi/gate.rs::-::G_EVAL_ALLOWED	exec-only		
+morloc-runtime/daemon_ffi/gate.rs::-::HTTP_ACCESS	exec-only		
+morloc-runtime/daemon_ffi/gate.rs::-::RECOVERY_IN_PROGRESS	counter		
+morloc-runtime/daemon_ffi/gate.rs::-::REQUESTS_IN_FLIGHT	exec-only		
+morloc-runtime/daemon_ffi/gate.rs::-::REQUESTS_DRAINED	exec-only		
+morloc-runtime/daemon_ffi/gate.rs::-::SHM_USERS	exec-only		
+morloc-runtime/daemon_ffi/gate.rs::-::SHM_USERS_DONE	exec-only		
+morloc-runtime/daemon_ffi/recovery_gate_tests.rs::-::RECOVERY_FLAG	test-only		
+morloc-runtime/daemon_ffi/binding.rs::-::POOL_STATUS	exec-only		
+morloc-runtime/daemon_ffi/binding.rs::-::BINDING_STORE	exec-only		
+morloc-runtime/daemon_ffi/binding.rs::-::BINDING_FINISHED	exec-only		
+morloc-runtime/daemon_ffi/eval.rs::-::REAPED_PID	counter		
+morloc-runtime/daemon_ffi/eval.rs::-::REAPED_STATUS	counter		
+morloc-runtime/daemon_ffi/eval.rs::-::REAPED_SEQ	counter		
+morloc-runtime/daemon_ffi/eval.rs::-::REAPED_NEXT	counter		
+morloc-runtime/daemon_ffi/server.rs::-::WorkerContext.queue	exec-only		
+morloc-runtime/daemon_ffi/server.rs::-::WorkerContext.cond	exec-only		
+morloc-runtime/daemon_ffi/eval.rs::-::EVAL_CHILDREN	exec-only		
+morloc-runtime/daemon_ffi/server.rs::-::WORKER_PANICKED	counter		
+morloc-runtime/daemon_ffi/server.rs::-::REPLY_IS_PACKET	thread		
+morloc-runtime/daemon_ffi/server.rs::-::REPLY_STARTED	thread		
+morloc-runtime/daemon_ffi/server.rs::-::REPLY_WITHOUT_BODY	thread		
 morloc-runtime/debug.rs::-::FRAMES	thread		
 morloc-runtime/debug.rs::-::DUMPED_COUNT	thread		
 morloc-runtime/debug.rs::-::MIDX_COUNTERS	thread		
@@ -151,15 +149,14 @@ morloc-runtime/fork_policy.rs::-::ResetBox.mutex	instance
 morloc-runtime/fork_policy.rs::-::INHERITED_DISPATCHES	fork-scoped		
 morloc-runtime/fork_policy.rs::-::FORK_SEQ	fork-scoped		
 morloc-runtime/fork_policy.rs::-::PROBE	test-only		
-morloc-runtime/lib.rs::-::READS_HELD	test-only		
+morloc-runtime/test_support.rs::-::READS_HELD	test-only		
 morloc-runtime/deep_tests.rs::-::BUILT	test-only		
-morloc-runtime/intrinsics.rs::-::TEMP_REGISTRY	reset		
-morloc-runtime/intrinsics.rs::-::TEMP_OWNER_COUNTER	counter		
-morloc-runtime/intrinsics.rs::-::CURRENT_TEMP_OWNER	thread		
-morloc-runtime/intrinsics.rs::-::IN_FLIGHT	counter		
-morloc-runtime/intrinsics.rs::temp_root::PRIVATE	lazy		
+morloc-runtime/intrinsics/temp.rs::-::TEMP_REGISTRY	reset		
+morloc-runtime/intrinsics/temp.rs::-::TEMP_OWNER_COUNTER	counter		
+morloc-runtime/intrinsics/temp.rs::-::CURRENT_TEMP_OWNER	thread		
+morloc-runtime/intrinsics/temp.rs::-::IN_FLIGHT	counter		
+morloc-runtime/intrinsics/temp.rs::temp_root::PRIVATE	lazy		
 morloc-runtime/ipc_ffi.rs::-::PING_PEEK_ACTIVE	counter		
-morloc-runtime/ipc_ffi.rs::trace_close_enabled::T	lazy		
 morloc-runtime/ipc_ffi.rs::-::SELF_SOCKET	held	13	
 morloc-runtime/ipc_ffi.rs::-::REQUEST	thread		
 morloc-runtime/ipc_ffi.rs::forbid_self_call::FORBID	lazy		
@@ -176,11 +173,11 @@ morloc-runtime/ipc_ffi.rs::-::PEER_DEATHS	counter
 morloc-runtime/ipc_ffi.rs::-::PIPE_CLOSES	counter		
 morloc-runtime/ipc_ffi.rs::-::LAST_PEER_DEATH	thread		
 morloc-runtime/ipc_ffi.rs::-::IS_POOL	startup		
-morloc-runtime/lib.rs::-::TestArenaLock.state	test-only		
-morloc-runtime/lib.rs::-::TestArenaLock.turn	test-only		
-morloc-runtime/lib.rs::ensure_test_arena::INIT	test-only		
-morloc-runtime/lib.rs::ensure_test_arena::SWEPT	test-only		
-morloc-runtime/lib.rs::ensure_test_arena::AT_EXIT	test-only		
+morloc-runtime/test_support.rs::-::TestArenaLock.state	test-only		
+morloc-runtime/test_support.rs::-::TestArenaLock.turn	test-only		
+morloc-runtime/test_support.rs::ensure_test_arena::INIT	test-only		
+morloc-runtime/test_support.rs::ensure_test_arena::SWEPT	test-only		
+morloc-runtime/test_support.rs::ensure_test_arena::AT_EXIT	test-only		
 morloc-runtime/lifeline.rs::-::OWN	lazy		
 morloc-runtime/lifeline.rs::-::ADOPTED	lazy		
 morloc-runtime/lifeline.rs::guard::WATCHING	lazy		
@@ -188,7 +185,7 @@ morloc-runtime/lifeline.rs::morloc_lifeline_child_env::ENTRY	lazy
 morloc-runtime/log.rs::-::CALL_COUNTER	counter		
 morloc-runtime/log.rs::color_enabled::CACHED	lazy		
 morloc-runtime/log.rs::quiet::CACHED	lazy		
-morloc-runtime/log.rs::trace_enabled::CACHED	lazy		
+morloc-runtime/log.rs::trace::CACHED	lazy		
 morloc-runtime/log.rs::-::BENCH_FILE	held	14	
 morloc-runtime/manifest_ffi.rs::-::NAMED_FUNCTIONS	thread		
 morloc-runtime/packet.rs::-::INLINE_THRESHOLD	startup		
@@ -210,7 +207,6 @@ morloc-runtime/cpus.rs::-::CACHE_TESTS	test-only
 morloc-runtime/par_pool.rs::-::POOL	reset		
 morloc-runtime/par_pool.rs::-::Shared.work	paired		
 morloc-runtime/par_pool.rs::-::Shared.done	paired		
-morloc-runtime/par_pool.rs::-::ENABLED	counter		
 morloc-runtime/par_pool.rs::-::WAKE_AFTER_NS	counter		
 morloc-runtime/par_pool.rs::-::Shared.timer	paired		
 morloc-runtime/par_pool.rs::-::USER_MASK	startup		
@@ -233,54 +229,54 @@ morloc-runtime/run.rs::-::RUN_TEE_HANDLE	held	16
 morloc-runtime/run.rs::-::RUN_COMMAND	held	17	
 morloc-runtime/run.rs::-::RUN_ERROR	held	18	
 morloc-runtime/run.rs::-::CONTEXT	lazy		
-morloc-runtime/shm.rs::page_size::CACHED	lazy		
-morloc-runtime/shm.rs::-::CURRENT_VOLUME	counter		
-morloc-runtime/shm.rs::-::VOLUMES	held	6	
-morloc-runtime/shm.rs::-::MORLOC_VOL_TABLE	counter		
-morloc-runtime/shm.rs::-::PUBLISHED	counter		
-morloc-runtime/shm.rs::-::PUBLISHED_LEN	counter		
-morloc-runtime/shm.rs::-::LARGE_SIZE	counter		
-morloc-runtime/shm.rs::large_capable::CAPABLE	lazy		
-morloc-runtime/shm.rs::-::LARGE_OFF	test-only		
-morloc-runtime/shm.rs::-::LARGE_NO_KEEP	test-only		
-morloc-runtime/shm.rs::-::GROW	reset		
-morloc-runtime/shm.rs::-::COMMON_BASENAME	held	9	
-morloc-runtime/shm.rs::-::FALLBACK_DIR	held	10	
-morloc-runtime/shm.rs::-::ATEXIT_REGISTERED	counter		
-morloc-runtime/shm.rs::-::SHCLOSE_HOOKS	held	11	
-morloc-runtime/shm.rs::-::OWNER_GENERATION	startup		
-morloc-runtime/shm.rs::-::POISON	startup		
-morloc-runtime/shm.rs::-::HELD_REFERENCES	fork-scoped		
+morloc-runtime/shm/populate.rs::page_size::CACHED	lazy		
+morloc-runtime/shm/table.rs::-::CURRENT_VOLUME	counter		
+morloc-runtime/shm/table.rs::-::VOLUMES	held	6	
+morloc-runtime/shm/table.rs::-::MORLOC_VOL_TABLE	counter		
+morloc-runtime/shm/table.rs::-::PUBLISHED	counter		
+morloc-runtime/shm/table.rs::-::PUBLISHED_LEN	counter		
+morloc-runtime/shm/large.rs::-::LARGE_SIZE	counter		
+morloc-runtime/shm/large.rs::large_capable::CAPABLE	lazy		
+morloc-runtime/shm/large.rs::-::LARGE_OFF	test-only		
+morloc-runtime/shm/large.rs::-::LARGE_NO_KEEP	test-only		
+morloc-runtime/shm/table.rs::-::GROW	reset		
+morloc-runtime/shm/table.rs::-::COMMON_BASENAME	held	9	
+morloc-runtime/shm/table.rs::-::FALLBACK_DIR	held	10	
+morloc-runtime/shm/table.rs::-::ATEXIT_REGISTERED	counter		
+morloc-runtime/shm/table.rs::-::SHCLOSE_HOOKS	held	11	
+morloc-runtime/shm/volume.rs::-::OWNER_GENERATION	startup		
+morloc-runtime/shm/alloc.rs::-::POISON	startup		
+morloc-runtime/shm/refs.rs::-::HELD_REFERENCES	fork-scoped		
 morloc-runtime/shm_companion.rs::-::MORLOC_COMPANION_NAMES	startup		
 morloc-runtime/shm_companion.rs::-::COMPANION_TOTAL_BYTES	counter		
 morloc-runtime/shm_stats.rs::-::COUNTERS	startup		
 morloc-runtime/shm_stats.rs::-::SEGMENT	held	8	
-morloc-runtime/stream.rs::-::REGISTRY_BASE	lazy		
-morloc-runtime/stream.rs::stdout_mode::MODE	lazy		
-morloc-runtime/stream.rs::-::REGISTRY_SLOT_COUNT	lazy		
-morloc-runtime/stream.rs::-::REGISTRY_SEGMENT	held	7	
-morloc-runtime/stream.rs::-::BOOTSTRAP_GAP_HOOK	test-only		
-morloc-runtime/stream.rs::first_uses_on_two_threads_build_one_registry::AT_GAP	test-only		
-morloc-runtime/stream.rs::first_uses_on_two_threads_build_one_registry::RESUME	test-only		
-morloc-runtime/stream.rs::-::PROCESS_LOCAL_SLOTS	held	2	
-morloc-runtime/stream.rs::-::LOCKED_FDS	held	3	
-morloc-runtime/stream.rs::slot_probe_seed::SEED	counter		
-morloc-runtime/stream.rs::-::RELEASE_PASS	held	1	
-morloc-runtime/stream.rs::-::BEFORE_STREAM_LOCK	test-only		
-morloc-runtime/stream.rs::-::CURRENT_CALL_ID	thread		
-morloc-runtime/stream.rs::-::WRITE_ROOM	thread		
-morloc-runtime/stream.rs::-::FAIL_PLACE_AT	test-only		
-morloc-runtime/stream.rs::-::FORCE_NO_ROOM	test-only		
-morloc-runtime/stream.rs::-::PROBE_SLOT	test-only		
-morloc-runtime/stream.rs::-::FAIL_HAND_ON_AT	test-only		
-morloc-runtime/stream.rs::-::FAIL_COMMIT_PUSH_AT	test-only		
-morloc-runtime/stream.rs::-::EXIT_BEFORE_INSTALL	test-only		
-morloc-runtime/stream.rs::-::TXN	thread		
-morloc-runtime/stream.rs::-::STDIO_SOCK	thread		
-morloc-runtime/stream.rs::generate_call_id::FALLBACK_COUNTER	counter		
-morloc-runtime/stream.rs::a_forked_child_leaves_its_parents_cached_reads_alone::HANDLE	test-only		
-morloc-runtime/stream.rs::channel_depth::DEPTH	lazy		
-morloc-runtime/stream.rs::idle_slots_kept::KEPT	lazy		
+morloc-runtime/stream/registry.rs::-::REGISTRY_BASE	lazy		
+morloc-runtime/stream/registry.rs::stdout_mode::MODE	lazy		
+morloc-runtime/stream/registry.rs::-::REGISTRY_SLOT_COUNT	lazy		
+morloc-runtime/stream/registry.rs::-::REGISTRY_SEGMENT	held	7	
+morloc-runtime/stream/registry.rs::-::BOOTSTRAP_GAP_HOOK	test-only		
+morloc-runtime/stream/tests.rs::first_uses_on_two_threads_build_one_registry::AT_GAP	test-only		
+morloc-runtime/stream/tests.rs::first_uses_on_two_threads_build_one_registry::RESUME	test-only		
+morloc-runtime/stream/local.rs::-::PROCESS_LOCAL_SLOTS	held	2	
+morloc-runtime/stream/file_lock.rs::-::LOCKED_FDS	held	3	
+morloc-runtime/stream/slot.rs::slot_probe_seed::SEED	counter		
+morloc-runtime/stream/close.rs::-::RELEASE_PASS	held	1	
+morloc-runtime/stream/file_lock.rs::-::BEFORE_STREAM_LOCK	test-only		
+morloc-runtime/stream/open.rs::-::CURRENT_CALL_ID	thread		
+morloc-runtime/stream/write.rs::-::WRITE_ROOM	thread		
+morloc-runtime/stream/write.rs::-::FAIL_PLACE_AT	test-only		
+morloc-runtime/stream/write.rs::-::FORCE_NO_ROOM	test-only		
+morloc-runtime/stream/write.rs::-::PROBE_SLOT	test-only		
+morloc-runtime/stream/write.rs::-::FAIL_HAND_ON_AT	test-only		
+morloc-runtime/stream/write.rs::-::FAIL_COMMIT_PUSH_AT	test-only		
+morloc-runtime/stream/write.rs::-::EXIT_BEFORE_INSTALL	test-only		
+morloc-runtime/stream/txn.rs::-::TXN	thread		
+morloc-runtime/stream/stdio_rpc.rs::-::STDIO_SOCK	thread		
+morloc-runtime/stream/open.rs::generate_call_id::FALLBACK_COUNTER	counter		
+morloc-runtime/stream/tests.rs::a_forked_child_leaves_its_parents_cached_reads_alone::HANDLE	test-only		
+morloc-runtime/stream/channel.rs::channel_depth::DEPTH	lazy		
+morloc-runtime/stream/local.rs::idle_slots_kept::KEPT	lazy		
 morloc-runtime/utility.rs::create_beside::SEQ	counter		
 morloc-runtime/write_behind.rs::-::Job.input	instance		
 morloc-runtime/write_behind.rs::-::Job.result	instance		
@@ -292,7 +288,7 @@ morloc-runtime/custody.rs::-::STDIO_SINK	lazy
 morloc-runtime/custody.rs::-::HOSTED	reset		
 morloc-runtime/custody.rs::-::HOST_GENERATION	fork-scoped		
 morloc-runtime/custody.rs::-::TEST_SOCK	test-only		
-morloc-runtime/stream.rs::-::SINK	test-only		
+morloc-runtime/stream/write_behind_tests.rs::-::SINK	test-only		
 morloc-runtime-types/wait_word.rs::a_waiter_wakes_when_the_word_changes_on_another_thread::WORD	test-only		
 morloc-runtime-types/compression.rs::frame_workers::CACHED	lazy		
 morloc-runtime-types/compression.rs::-::FRAME_SPAWN_HOOK	test-only		
@@ -373,39 +369,39 @@ morloc-nexus/view.rs::-::STDIN_TEMP_FILES	exec-only
 morloc-nexus/view.rs::-::STDIN_ATEXIT_REGISTERED	exec-only		
 morloc-runtime/fork_policy.rs::a_fork_from_a_thread_local_destructor_completes::LATE	test-only		
 morloc-runtime/handle_scan.rs::-::BATCH_PATHS	thread		
-morloc-runtime/lib.rs::-::SHM_TEST_ARENA	test-only		
+morloc-runtime/test_support.rs::-::SHM_TEST_ARENA	test-only		
 morloc-runtime/panic_ffi.rs::-::EXIT	startup		
 morloc-runtime/panic_ffi.rs::-::CLASSIFIER	startup		
 morloc-nexus/sigrm.rs::-::PATHS	exec-only		
-morloc-runtime/stream.rs::the_nexus_connection_works_from_a_thread_local_destructor::LATE	test-only		
+morloc-runtime/stream/tests.rs::the_nexus_connection_works_from_a_thread_local_destructor::LATE	test-only		
 morloc-runtime/source_rules.rs::scan_rust::SCAN	test-only		
 morloc-runtime-types/publish_once.rs::first_uses_on_many_threads_share_one_value_and_one_side_effect::CELL	test-only		
 morloc-runtime-types/publish_once.rs::first_uses_on_many_threads_share_one_value_and_one_side_effect::EFFECTS	test-only		
 morloc-runtime-types/publish_once.rs::a_child_forked_while_another_thread_builds_gets_a_value_at_once::CELL	test-only		
 morloc-runtime-types/publish_once.rs::a_dropped_cell_drops_its_published_value::DROPS	test-only		
-morloc-runtime/stream.rs::-::RELEASE_GAP_HOOK	test-only		
-morloc-runtime/stream.rs::-::READ_GAP_HOOK	test-only		
-morloc-runtime/stream.rs::-::GAP_SLOT	test-only		
-morloc-runtime/stream.rs::-::AT_GAP	test-only		
-morloc-runtime/stream.rs::-::RESUME	test-only		
-morloc-runtime/stream.rs::-::RELEASES_SEEN	counter		
+morloc-runtime/stream/slot.rs::-::RELEASE_GAP_HOOK	test-only		
+morloc-runtime/stream/slot.rs::-::READ_GAP_HOOK	test-only		
+morloc-runtime/stream/tests.rs::-::GAP_SLOT	test-only		
+morloc-runtime/stream/tests.rs::-::AT_GAP	test-only		
+morloc-runtime/stream/tests.rs::-::RESUME	test-only		
+morloc-runtime/stream/close.rs::-::RELEASES_SEEN	counter		
 morloc-runtime/router_ffi.rs::-::ProgramState.start	exec-only		
 morloc-runtime/router_ffi.rs::-::ROUTER_GROUPS	exec-only		
 morloc-runtime/router_ffi.rs::-::ROUTER_DAEMONS	exec-only		
-morloc-runtime/daemon_ffi.rs::-::ENDPOINT_LOCKS	exec-only		
-morloc-runtime/daemon_ffi.rs::-::ENDPOINT_TESTS	test-only		
+morloc-runtime/daemon_ffi/endpoint.rs::-::ENDPOINT_LOCKS	exec-only		
+morloc-runtime/daemon_ffi/endpoint.rs::-::ENDPOINT_TESTS	test-only		
 morloc-runtime/write_behind.rs::depth::DEPTH	lazy		
-morloc-runtime/write_behind.rs::-::TEST_DEPTH	test-only		
-morloc-runtime/write_behind.rs::-::TEST_QUEUE_BYTES	test-only		
-morloc-runtime/stream.rs::-::TEST_WRITE_BUFFER_BYTES	test-only		
-morloc-runtime/stream.rs::-::TEST_IFILE_CACHE_BYTES	test-only		
-morloc-runtime/stream.rs::-::SLICE_RUN_PROBE	test-only		
-morloc-runtime/shm.rs::-::SEGMENTS_CLOSED	lazy		
-morloc-runtime/stream.rs::-::REGISTRY_TORN_DOWN	lazy		
-morloc-runtime/stream.rs::-::AheadJob.blocks	instance		
-morloc-runtime/stream.rs::schemas_match_cached::SEEN	thread		
-morloc-runtime/shm.rs::-::EXITING	lazy		
-morloc-runtime/shm.rs::-::OUT_OF_SPACE	thread		
+morloc-runtime/test_support.rs::-::WRITE_BEHIND_DEPTH	test-only		
+morloc-runtime/test_support.rs::-::QUEUE_BYTES	test-only		
+morloc-runtime/test_support.rs::-::WRITE_BUFFER_BYTES	test-only		
+morloc-runtime/test_support.rs::-::IFILE_CACHE_BYTES	test-only		
+morloc-runtime/stream/ifile_slice.rs::-::SLICE_RUN_PROBE	test-only		
+morloc-runtime/shm/segment.rs::-::SEGMENTS_CLOSED	lazy		
+morloc-runtime/stream/registry.rs::-::REGISTRY_TORN_DOWN	lazy		
+morloc-runtime/stream/cache.rs::-::AheadJob.blocks	instance		
+morloc-runtime/stream/open.rs::schemas_match_cached::SEEN	thread		
+morloc-runtime/shm/volume.rs::-::EXITING	lazy		
+morloc-runtime/shm/alloc.rs::-::OUT_OF_SPACE	thread		
 morloc-runtime/fork_pool.rs::-::WORKER	fork-scoped		
 morloc-runtime/fork_pool.rs::-::COORDINATOR	fork-scoped		
 morloc-runtime/fork_pool.rs::-::COORDINATOR_WAKE	fork-scoped		
@@ -421,3 +417,7 @@ morloc-runtime/custody.rs::-::PAUSE_BEFORE_SLEEP	test-only
 morloc-runtime/null_check.rs::-::VISITS	test-only		
 library/Morloc/CodeGenerator/Pools/CAbi/Members/CppPrinter.hs::-::converts	startup		
 library/Morloc/CodeGenerator/Pools/CAbi/Members/CppPrinter.hs::-::index	startup		
+morloc-nexus/cli.rs::inherited::TAKEN	lazy		
+morloc-runtime/test_support.rs::new::SEQ	test-only		
+morloc-runtime/test_support.rs::a_knob_guard_restores_what_it_replaced::K	test-only		
+morloc-runtime/test_support.rs::-::Armed.0	test-only		

@@ -101,21 +101,21 @@ pub struct Manifest {
     /// Inline-vs-routed threshold in bytes. None = use libmorloc's
     /// compile-time default (64 KiB). 0 = never inline. Set via
     /// `morloc make --inline-size`. The nexus forwards this value to
-    /// libmorloc via the `MORLOC_INLINE_SIZE` env var and an FFI
+    /// libmorloc via the `MORLOC_INLINE_BYTES` env var and an FFI
     /// setter; pool processes inherit the env var on spawn.
     #[serde(default)]
     pub inline_size: Option<i64>,
     /// When true, the runtime never uses shared memory: data above the
     /// inline threshold is written to a temp file and passed by path.
     /// Set via `morloc make --no-shm`. Forwarded to libmorloc via the
-    /// `MORLOC_NO_SHM` env var and an FFI setter.
+    /// `MORLOC_SHM=off` env var and an FFI setter.
     #[serde(default)]
     pub no_shm: bool,
     /// Directory where file-packet intermediates land when SHM is
     /// disabled. None = libmorloc's default (`$TMPDIR` or `/tmp`).
     /// Set via `morloc make --tmpdir`. Forwarded to libmorloc via
     /// the `MORLOC_TMPDIR` env var; the file-packet writer uses it
-    /// as the parent directory for `morloc-pkt-<pid>-<seq>.mpk`.
+    /// as the parent directory for `morloc-pkt-<pid>-<seq>.bin`.
     ///
     /// **Persistence:** when Some, file packets are NOT
     /// auto-cleaned at end-of-eval (intended for test/debug
@@ -230,7 +230,7 @@ pub struct Pool {
     /// XXH64 fingerprint of the pool's emitted source plus any files
     /// listed under the program YAML's `hash-include`. Stored as a
     /// 16-character lowercase hex string. The nexus exports this to
-    /// the pool process via `MORLOC_POOL_HASH` so the runtime cache
+    /// the pool process via `_MORLOC_POOL_HASH` so the runtime cache
     /// key changes whenever the source (or a declared external
     /// dependency) changes. Empty string when absent (older manifests).
     #[serde(default)]
@@ -702,16 +702,24 @@ pub struct Constraint {
 /// (with `-` / `/dev/stdin` honored as stdin).
 #[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
+#[repr(u8)]
 pub enum SourceAtom {
-    Auto,
-    Inline,
-    File,
+    Auto = 0,
+    Inline = 1,
+    File = 2,
+}
+
+impl SourceAtom {
+    /// The atom whose `as u8` code, as it crosses the C ABI, is `code`.
+    pub fn from_code(code: u8) -> Option<Self> {
+        [SourceAtom::Auto, SourceAtom::Inline, SourceAtom::File].into_iter().find(|a| *a as u8 == code)
+    }
 }
 
 /// How the resolved bytes are interpreted to produce the voidstar value.
 ///
 /// `Auto` is the runtime sentinel for "use the structured-format
-/// classifier" (JSON / MsgPack / packet / Arrow / Parquet). `List`
+/// classifier" (JSON / packet / Arrow / Parquet). `List`
 /// UTF-8-validates the bytes, splits on newlines, and runs each line
 /// through the per-element pipeline. `Bytes` sniffs packet magic and
 /// falls back to packed raw bytes; `BytesOnly` is raw bytes
@@ -719,14 +727,23 @@ pub enum SourceAtom {
 /// sniff" guarantee); `Packet` accepts only a morloc packet.
 #[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
+#[repr(u8)]
 pub enum FormAtom {
-    Auto,
-    Packet,
-    Bytes,
-    BytesOnly,
-    List,
+    Auto = 0,
+    Packet = 1,
+    Bytes = 2,
+    BytesOnly = 4,
+    List = 3,
     /// A headed table (CLI-13).
-    Table,
+    Table = 5,
+}
+
+impl FormAtom {
+    /// The atom whose `as u8` code, as it crosses the C ABI, is `code`.
+    pub fn from_code(code: u8) -> Option<Self> {
+        use FormAtom::*;
+        [Auto, Packet, Bytes, BytesOnly, List, Table].into_iter().find(|a| *a as u8 == code)
+    }
 }
 
 /// A value-invariant check carried alongside the argument. The compiler

@@ -18,7 +18,7 @@ pyThrow2 :: Real -> Real
 pyThrowList :: [Int] -> Int
 pyThrowTup :: (Int, Str) -> Str
 
--- Four shapes covering the major msgpack categories. Each boom*
+-- Four shapes covering the major value categories. Each boom*
 -- export triggers a throw so the debug-trace catch dumps the arg
 -- to disk. The matching load* export reads the dumped .pkt back
 -- via @load -- a pure-morloc round-trip that proves the dumped

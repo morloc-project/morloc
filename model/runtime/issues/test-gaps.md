@@ -22,7 +22,7 @@ timing (from the 2026-11-12 audit of the output-path work).
   after begin, in the write (it is not run while sizing), so a packer that
   panics mid-batch reaches the same path, also untested.
 - **SHM-18's commit-failure path runs only by hand.** The populate-fails
-  fallback (shm.rs commit_large -> remove_pages) is tested only by an
+  fallback (shm/large.rs commit_large -> remove_pages) is tested only by an
   #[ignore]d test; no fault injection exists for it.
 - **A close-time write error failing the stream is untested.** SLOT-15:
   the check added when the close-time sync was dropped for temporary
@@ -87,3 +87,26 @@ timing (from the 2026-11-12 audit of the output-path work).
 - **ForkSide's AFailedStepFailsTheFold also covers gather.**
   ForkSide_failed_put_unmarked.bug (gather) is caught by it; the name
   says fold only. Read.
+- **A re-run child named wrongly passes.** [read 2026-11-28] leaf_props.rs
+  `status_of_child` (:250) runs `leaf_props::<name>` with `--exact` and
+  callers assert exit 0 (:266, :412, :510). If the name stops matching (a
+  rename), libtest runs 0 tests and exits 0. panic_ffi.rs avoids this by
+  exiting the child with `CHILD_OK = 42`.
+- **The manager suite's expose group calls a removed mim command.**
+  test-suite/integration/suites/manager/run-tests.sh:141 runs `mim expose
+  add/list/eval`; mim now has `view` and no `expose`, so every assertion
+  there fails. It also hand-writes an old `env.yaml` (`base_image`,
+  `engine`), the only place outside mim that depends on mim's config
+  schema. The suite is manual-only (not in `ci` or `all`). Read.
+
+- **Source rules do not see calls inside macro bodies.** [read 2026-11-28]
+  source_rules.rs `note_macro_tokens` records only `.pre_exec` from macro
+  token streams, so `libc::fork` (fork sites), `pipe`/`socket`/`dup`
+  (close-on-exec), `env::set_var` (FORK-11), `catch_unwind` (PANIC-2) and
+  raw reads (NET-11) inside `assert!`, `vec!` or a `macro_rules!` body go
+  unchecked. A `.pre_exec` in a `macro_rules!` body is charged to `file::-`
+  instead of the expanding function. None exists today.
+- **The undeclared-variable rule skips Makefiles, shell scripts and .loc
+  files.** [read 2026-11-28] source_rules.rs walks rs/c/h/hpp/cpp/R/r/py/hs
+  only, so a golden Makefile or script can name a retired or undeclared
+  MORLOC_ variable unnoticed (ENV-2, ENV-11).

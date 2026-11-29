@@ -16,8 +16,8 @@ reference is not (PANIC-14).
   process; the callee would have to say who it is.
 - **Malformed argument exits 1, unknown command 2.** Gap in LIFE-3: is a
   malformed value a usage error? (`./prog cmd notanint` -> 1.)
-- **Top-level `Err` keyed by arm name.** Gap: morloc-runtime/src/daemon_ffi.rs
-  `top_level_err` (:2038, the tag test at :2045), called by morloc-nexus
+- **Top-level `Err` keyed by arm name.** Gap: morloc-runtime/src/daemon_ffi/reply.rs
+  `top_level_err` (its tag test), called by morloc-nexus
   dispatch.rs `die_on_top_level_err` (:1281), fails the run for any variant
   arm named `Err`, not only `Try`. Open: should only `Try`'s `Err` fail the
   run?
@@ -29,9 +29,10 @@ reference is not (PANIC-14).
   is still catchable.
 - **Requests queued at daemon shutdown are closed unanswered.** [read,
   2026-10-21] Violates DAEMON-6 (refusals answered 503). daemon_run pops
-  every queued job and `close`s it (daemon_ffi.rs:3732-3733); workers stop
-  popping once SHUTDOWN_REQUESTED is set (:3792). Only a popped request
-  gets "Daemon shutting down." (:2177).
+  every queued job and `close`s it (daemon_ffi/server.rs `daemon_run`); workers stop
+  popping once SHUTDOWN_REQUESTED is set (`daemon_worker_fn`). Only a popped
+  request gets "Daemon shutting down." (daemon_ffi/dispatch.rs
+  `dispatch_request`).
 - **Rules with no answer.** [read, 2026-10-21]
   - NET-5 bounds a reply wait to an unnamed callee at 30 s; the code waits
     forever (ipc_ffi.rs:722-727 `reply_wait`), as DAEMON-6 (no call
@@ -44,8 +45,8 @@ reference is not (PANIC-14).
     neither, nor 401/403.
   - PANIC-4 says a thread finding a poisoned lock never uses the data;
     rustmorloc fv.rs:69/113/160 (STATE-4), voidstar.rs:991/1002/1022,
-    runtime-types compression.rs:739/765, shm.rs:2312/2498,
-    stream.rs:5115/5223/5257/5321 take it by design. State the exception
+    runtime-types compression.rs:739/765, shm/alloc.rs `grow`,
+    stream/ahead.rs (`AheadJob.blocks`) take it by design. State the exception
     or route them through `poisoned_lock()`.
   - Which user catches may hold morloc failures: a Rust `catch_unwind`, a
     Python bare `except:`, a C++ `catch (...)` all can. A dead peer and a
@@ -112,3 +113,21 @@ reference is not (PANIC-14).
   user's. Fix candidates: build libmorloc with `--remap-path-prefix` to a
   fixed spelling runtime-types exports, and claim it.
 
+- **A daemon response that fails to allocate is written through null.**
+  [read 2026-11-29] Gap in daemon.md: no item says how a request is
+  answered when its response cannot be allocated. dispatch_request (daemon_ffi/dispatch.rs) and fork_morloc_command
+  (daemon_ffi/eval.rs) take their DaemonResponse from `calloc` without a null
+  check, so an allocation failure is undefined behaviour instead of the
+  refusal daemon_parse_response and router_ffi give for the same failure.
+- **The daemon's busy refusal differs from its other refusals.** [read
+  2026-11-29] Against NET-3. refuse_busy in daemon_ffi/server.rs answers an HTTP
+  connection past the cap 503 without `Retry-After`, while the daemon's
+  other 503s send `Retry-After: 1`; a remote length-prefixed connection
+  past the cap is closed with no reply at all.
+- **A relayed reply with an undecodable media result reports the wrong
+  error and leaks.** [read 2026-11-29] Gap in daemon.md: no item covers
+  validating a reply relayed from a program's daemon. In
+  daemon_parse_response, a reply whose `result_b64` fails to decode is
+  marked failed with the decode error, but an `error` field in the same
+  reply then overwrites `resp.error`, leaking the decode-error string and
+  reporting the peer's error instead.

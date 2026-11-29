@@ -10,6 +10,7 @@ use morloc_runtime_types::schema::Schema;
 
 use crate::error::MorlocError;
 use crate::shm::AbsPtr;
+use crate::buf_layout::{record_at, BufLayout, HDR};
 
 /// Batches a compressed stream may have outstanding before a writer waits
 /// for the oldest, by default. A batch's frames already compress in
@@ -24,28 +25,22 @@ fn default_depth() -> usize {
 pub(crate) fn depth() -> usize {
     #[cfg(test)]
     {
-        let d = TEST_DEPTH.load(std::sync::atomic::Ordering::SeqCst);
-        if d != usize::MAX {
-            return d;
+        if let Some(d) = crate::test_support::WRITE_BEHIND_DEPTH.get() {
+            return d as usize;
         }
     }
     static DEPTH: morloc_runtime_types::publish_once::PublishOnce<usize> =
         morloc_runtime_types::publish_once::PublishOnce::new();
     *DEPTH.get_or_init(|| {
-        match std::env::var("MORLOC_WRITE_BEHIND_DEPTH").ok().and_then(|s| s.parse::<usize>().ok()) {
-            Some(d) if d > crate::custody::MAX_DEPTH => {
-                eprintln!(
-                    "morloc: MORLOC_WRITE_BEHIND_DEPTH={d} is above the most a stream can hold ({}); using {}",
-                    crate::custody::MAX_DEPTH,
-                    crate::custody::MAX_DEPTH
-                );
-                crate::custody::MAX_DEPTH
-            }
-            Some(d) => d,
+        use morloc_runtime_types::env;
+        match env::WRITE_BEHIND_DEPTH.get().unwrap_or_else(|e| env::exit_on(e)) {
+            Some(d) => d as usize,
             None => default_depth(),
         }
     })
 }
+
+const _: () = assert!(morloc_runtime_types::env::WRITE_BEHIND_DEPTH.kind.max == crate::custody::MAX_DEPTH as u64);
 
 const QUEUE_BYTES: usize = 1 << 30;
 
@@ -53,29 +48,11 @@ const QUEUE_BYTES: usize = 1 << 30;
 pub(crate) fn queue_bytes() -> usize {
     #[cfg(test)]
     {
-        let b = TEST_QUEUE_BYTES.load(std::sync::atomic::Ordering::SeqCst);
-        if b != usize::MAX {
-            return b;
+        if let Some(b) = crate::test_support::QUEUE_BYTES.get() {
+            return b as usize;
         }
     }
     QUEUE_BYTES
-}
-
-#[cfg(test)]
-static TEST_QUEUE_BYTES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
-
-#[cfg(test)]
-pub(crate) fn set_test_queue_bytes(bytes: Option<usize>) {
-    TEST_QUEUE_BYTES.store(bytes.unwrap_or(usize::MAX), std::sync::atomic::Ordering::SeqCst);
-}
-
-#[cfg(test)]
-static TEST_DEPTH: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
-
-/// Override the depth for a test; `None` restores it.
-#[cfg(test)]
-pub(crate) fn set_test_depth(depth: Option<usize>) {
-    TEST_DEPTH.store(depth.unwrap_or(usize::MAX), std::sync::atomic::Ordering::SeqCst);
 }
 
 struct Sealed {
@@ -290,7 +267,7 @@ fn compress_frame(
 }
 
 /// # Safety
-/// `base` must hold `16 + n * elem.width + data_used` bytes laid out so.
+/// `base` must hold `BufLayout::new(elem.width, n).data_at(data_used)` bytes laid out so.
 pub(crate) unsafe fn shift_records(
     base: AbsPtr,
     n: usize,
@@ -306,7 +283,7 @@ pub(crate) unsafe fn shift_records(
     let shallow = crate::voidstar::shallow_array_slots(elem);
     for i in 0..n {
         crate::voidstar::shift_element_relptrs(
-            base, 16 + n * w + data_used, 16 + i * w, elem, -(wasted as isize), &res, shallow.as_deref(),
+            base, BufLayout::new(w, n).data_at(data_used), record_at(w, i), elem, -(wasted as isize), &res, shallow.as_deref(),
         )?;
     }
     Ok(())
@@ -326,21 +303,21 @@ pub(crate) fn compact_sealed_buffer(
     let n = n as usize;
     let data_used = data_used as usize;
     let wasted = (cap as usize - n) * w;
-    let records_end = 16 + n * w;
+    let records_end = BufLayout::new(w, n).data_start();
     let mut start = 0;
     if wasted > 0 && data_used > 0 {
         if records_end < data_used {
             unsafe { std::ptr::copy(buf, buf.add(wasted), records_end) };
             start = wasted;
         } else {
-            unsafe { std::ptr::copy(buf.add(16 + cap as usize * w), buf.add(records_end), data_used) };
+            unsafe { std::ptr::copy(buf.add(BufLayout::new(w, cap as usize).data_start()), buf.add(records_end), data_used) };
         }
         unsafe { shift_records(buf.add(start), n, wasted, data_used, elem)? };
     }
     unsafe {
         let hdr = buf.add(start) as *mut morloc_runtime_types::shm_types::Array;
         (*hdr).size = n;
-        (*hdr).data = 16 as morloc_runtime_types::shm_types::RelPtr;
+        (*hdr).data = HDR as morloc_runtime_types::shm_types::RelPtr;
     }
     Ok((start, records_end + data_used))
 }
@@ -425,13 +402,13 @@ mod tests {
         let flats: Vec<usize> =
             vs.iter().map(|&v| crate::ffi::calc_voidstar_size_portable_with(v, &elem, &res).unwrap()).collect();
         let total: usize = flats.iter().map(|f| (f - w).next_multiple_of(8)).sum();
-        let mut buf = vec![0xffu64; (16 + cap * w + total).div_ceil(8)];
+        let mut buf = vec![0xffu64; BufLayout::new(w, cap).data_at(total).div_ceil(8)];
         let base = buf.as_mut_ptr() as *mut u8;
         let mut used = 0;
         for (i, (&v, &flat)) in vs.iter().zip(&flats).enumerate() {
             let var = (flat - w).next_multiple_of(8);
             unsafe {
-                crate::voidstar::flatten_portable_in_place(base, 16 + i * w, 16 + cap * w + used, w + var, v, &elem, &res)
+                crate::voidstar::flatten_portable_in_place(base, record_at(w, i), BufLayout::new(w, cap).data_at(used), w + var, v, &elem, &res)
                     .unwrap();
             }
             crate::shm::shfree(v).unwrap();
@@ -465,7 +442,7 @@ mod tests {
                     .unwrap();
             let got = unsafe { std::slice::from_raw_parts((loose.as_ptr() as *const u8).add(s1), l1) }.to_vec();
             assert_eq!(s0, 0);
-            assert_eq!(s1 != 0, 16 + n * elem.width < used2, "the larger side moved");
+            assert_eq!(s1 != 0, record_at(elem.width, n) < used2, "the larger side moved");
             assert!(got == want, "{n} records: compaction changed the payload");
         }
     }

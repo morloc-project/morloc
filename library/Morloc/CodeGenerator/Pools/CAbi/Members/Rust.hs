@@ -33,6 +33,7 @@ module Morloc.CodeGenerator.Pools.CAbi.Members.Rust
   , rustStandaloneLib
   ) where
 
+import qualified Morloc.Env as Env
 import Morloc.Data.Zip (indexed, indexedFrom, mapIndexed, mapIndexedM, zip3Same, zip4Same, zipExact, zipPrefix, zipSame, zipWithSame)
 import System.Environment (lookupEnv)
 import Data.Foldable (toList)
@@ -100,7 +101,7 @@ import Morloc.Build.CargoLock (mergeCargoLocks)
 import qualified Morloc.Build.Params as BP
 import qualified Morloc.Data.PoolHash as PH
 import qualified Morloc.CodeGenerator.Pools.CAbi.Members.RustPrinter as RP
-import Morloc.CodeGenerator.Serial (containsFunF, generatedObject, isSerializable, serialAstToMsgpackSchema, serialAstToNativeType, serialAstToType, serialSubtrees, shallowType, unpackedAsTypeF, wireSerialAstToType)
+import Morloc.CodeGenerator.Serial (containsFunF, generatedObject, isSerializable, serialAstToSchema, serialAstToNativeType, serialAstToType, serialSubtrees, shallowType, unpackedAsTypeF, wireSerialAstToType)
 import qualified Morloc.Frontend.Instances as FI
 import Morloc.Typecheck.Internal (unqualify)
 import Morloc.CodeGenerator.EffectBoundary (declaredFun, expandT)
@@ -166,7 +167,7 @@ data RustState = RustState
   -- ^ The stored types of the function values this pool partially applies.
   , rsPool :: PoolPlan
   , rsNoMoves :: Bool
-  -- ^ MORLOC_NO_MOVES: no last reads are marked
+  -- ^ MORLOC_TEST_MOVES=off: no last reads are marked
   , rsBuilds :: Set.Set (Int, Int)
   -- ^ The (manifold, local) pairs whose building is the local's last read
   -- (OWN-3).
@@ -885,7 +886,7 @@ rustCacheBody resSa lbl midx args bodyPool = do
       resultVar = "__morloc_cr_" <> suffix
       bodyVar = "__morloc_cb_" <> suffix
       labelLit = dquotes (pretty lbl)
-      resSchema = render (serialAstToMsgpackSchema resSa)
+      resSchema = render (serialAstToSchema resSa)
   preparedArgs <- mapM (prepareRustCacheArg wrapIdx) (indexed args)
   let argRefs = [r | (r, _, _) <- preparedArgs]
       argSchemas = [s | (_, s, _) <- preparedArgs]
@@ -921,10 +922,10 @@ rustCacheBody resSa lbl midx args bodyPool = do
 
 -- | Prepare one cache argument: a native arg is serialized to a packet via
 -- @put_value@; an already-serial arg passes through by name. Returns the
--- packet-pointer expression, the arg's msgpack schema, and any setup lines.
+-- packet-pointer expression, the arg's schema, and any setup lines.
 prepareRustCacheArg :: Int -> (Int, (Arg TypeM, SerialAST)) -> RustM (MDoc, Text, [MDoc])
 prepareRustCacheArg wrapIdx (j, (a@(Arg i tm), sa)) = do
-  let schemaStr = render (serialAstToMsgpackSchema sa)
+  let schemaStr = render (serialAstToSchema sa)
   case tm of
     Native tf -> do
       sid <- rustRegisterSchema schemaStr
@@ -1584,7 +1585,7 @@ reifyInPlace = traverse renderReify . wirePath
 -- matter which position it arrived in.
 rustReflectClosure :: MDoc -> SerialAST -> RustM MDoc
 rustReflectClosure pkt ast@(SerialClosure _ _) = do
-  tupSid <- rustRegisterSchema (render (serialAstToMsgpackSchema ast))
+  tupSid <- rustRegisterSchema (render (serialAstToSchema ast))
   assemble <- rustReflectClosureAssembler ast
   return $ assemble ("::rustmorloc::get_value(" <> pkt <> ", " <> RP.schemaRef tupSid <> ")")
 rustReflectClosure _ _ = error "rustReflectClosure: expected SerialClosure"
@@ -1604,9 +1605,9 @@ rustReflectClosureAssembler (SerialClosure ins out) = do
     [] -> return Nothing
     (a0 : rest) -> do
       a0T <- rustTypeOf (serialAstToNativeType a0)
-      a0Sid <- rustRegisterSchema (render (serialAstToMsgpackSchema a0))
+      a0Sid <- rustRegisterSchema (render (serialAstToSchema a0))
       toWire <- reifyInPlace a0
-      restSid <- rustRegisterSchema (render (serialAstToMsgpackSchema (SerialClosure rest out)))
+      restSid <- rustRegisterSchema (render (serialAstToSchema (SerialClosure rest out)))
       restArgTs <- mapM (rustTypeOf . serialAstToNativeType) rest
       restResT <- rustTypeOf (serialAstToNativeType out)
       restAssemble <- rustReflectClosureAssembler (SerialClosure rest out)
@@ -1623,7 +1624,7 @@ rustReflectClosureAssembler (SerialClosure ins out) = do
                   [ "if __morloc_o.2.len() == __morloc_n + __morloc_k {"
                   , indent 4 $ vsep
                       [ "let __morloc_pkts: Vec<*const u8> = __morloc_o.2.iter().map(|__morloc_p| __morloc_p.as_ptr()).collect();"
-                      , "__morloc_o = unsafe { ::rustmorloc::get_value(::rustmorloc::Packet::new(::rustmorloc::foreign_call(&format!(\"pipe-{}\", __morloc_o.0), __morloc_s as u32, &__morloc_pkts)).as_ptr(), " <> RP.schemaRef restSid <> ") };"
+                      , "__morloc_o = unsafe { ::rustmorloc::get_value(::rustmorloc::Packet::new(::rustmorloc::foreign_call(&::rustmorloc::pool_socket(&__morloc_o.0), __morloc_s as u32, &__morloc_pkts)).as_ptr(), " <> RP.schemaRef restSid <> ") };"
                       ]
                   , "}"
                   ]
@@ -1634,8 +1635,8 @@ rustReflectClosureAssembler (SerialClosure ins out) = do
           ]
   argTs <- mapM (rustTypeOf . serialAstToNativeType) ins
   resT <- rustTypeOf (serialAstToNativeType out)
-  insSids <- mapM (\ast -> (,) ast <$> rustRegisterSchema (render (serialAstToMsgpackSchema ast))) ins
-  resSid <- rustRegisterSchema (render (serialAstToMsgpackSchema out))
+  insSids <- mapM (\ast -> (,) ast <$> rustRegisterSchema (render (serialAstToSchema ast))) ins
+  resSid <- rustRegisterSchema (render (serialAstToSchema out))
   resultDoc <- closureResultRead out "::rustmorloc::Packet::new(::rustmorloc::foreign_call(__morloc_sock, __morloc_c.1.1 as u32, &__morloc_pkts)).as_ptr()" resSid
   pushes <- sequence [closureArgPush i ast sid | (i, (ast, sid)) <- indexed insSids]
   let n = length ins
@@ -1655,7 +1656,7 @@ rustReflectClosureAssembler (SerialClosure ins out) = do
           vsep
             ( [ "let __morloc_clo: ::rustmorloc::ClosureOrigin = " <> tup <> ";" ]
                 <> ["let __morloc_clo_s = __morloc_clo.clone();" | isJust step]
-                <> [ "let __morloc_caps = (format!(\"pipe-{}\", __morloc_clo.0), __morloc_clo.clone());"
+                <> [ "let __morloc_caps = (::rustmorloc::pool_socket(&__morloc_clo.0), __morloc_clo.clone());"
                    , "let __morloc_p = ::rustmorloc::proxy" <> pretty n <> "("
                    , indent 4 $
                        vsep
@@ -1750,8 +1751,8 @@ fromSourceSignatures f0 = do
 
 translate :: [Source] -> [SerialManifold] -> MorlocMonad Script
 translate srcs es = do
-  -- MORLOC_NO_MOVES: the oracle the copy and move tests compare against
-  noMoves <- maybe False (`notElem` ["", "0"]) <$> liftIO (lookupEnv "MORLOC_NO_MOVES")
+  -- MORLOC_TEST_MOVES=off: the oracle the copy and move tests compare against
+  noMoves <- not <$> liftIO (Env.lookupFlag Env.testMoves True)
   let rustSrcs = mapMaybe srcPath [s | s <- srcs, srcLang s == rustLang]
   absSrcs <- unique <$> liftIO (mapM MS.canonicalizePath rustSrcs)
   localCrateDirs <- Map.elems <$> rustLocalDeps

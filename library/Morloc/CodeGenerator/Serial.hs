@@ -9,8 +9,7 @@ License     : Apache-2.0
 Maintainer  : z@morloc.io
 
 Constructs 'SerialAST' trees that describe the serialization and
-deserialization plan for each type. Handles format selection (JSON
-vs MessagePack), packer resolution via typeclass instances, and
+deserialization plan for each type. Handles packer resolution via typeclass instances, and
 serializability checking. Distinct from 'Serialize' which inserts
 pack\/unpack calls into the manifold tree.
 -}
@@ -43,7 +42,7 @@ module Morloc.CodeGenerator.Serial
   , serialAstToType
   , serialAstToNativeType
   , shallowType
-  , serialAstToMsgpackSchema
+  , serialAstToSchema
   , rerootUnder
   , serialOuterName
   , serialOuterKey
@@ -343,7 +342,7 @@ encode64 i
 encode64D :: Int -> MDoc
 encode64D i = pretty (encode64 i)
 
--- | Emit the msgpack schema string for a SerialAST.
+-- | Emit the schema string for a SerialAST.
 --
 -- Recursive records introduce two new tokens:
 --
@@ -359,8 +358,8 @@ encode64D i = pretty (encode64 i)
 -- above ('pushDecl'). The declaration prefix is only emitted for nodes
 -- that are actually back-referenced somewhere below them ('refersTo'), so
 -- non-recursive records keep their unprefixed wire form.
-serialAstToMsgpackSchema :: SerialAST -> MDoc
-serialAstToMsgpackSchema = serialAstToSchemaWith addHint
+serialAstToSchema :: SerialAST -> MDoc
+serialAstToSchema = serialAstToSchemaWith addHint
 
 -- | The same wire schema with every concrete-type hint omitted.
 --
@@ -999,7 +998,7 @@ noWireForm m lang v = MM.throwSourcedError m $
 schemaOfHeld :: Int -> Lang -> SerialAST -> MorlocMonad DT.Text
 schemaOfHeld m lang ast = case unpack ast of
   SerialUnknown (FV v _) -> noWireForm m lang v
-  _ -> checkLevelPacking m lang ast >> return (render (serialAstToMsgpackSchema ast))
+  _ -> checkLevelPacking m lang ast >> return (render (serialAstToSchema ast))
   where
     unpack (SerialPack _ (_, s)) = unpack s
     unpack s = s

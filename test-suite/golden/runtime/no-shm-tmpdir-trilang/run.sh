@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Byte-match, not text-match: the packets are binary (msgpack markers like 0xAC
-# precede ASCII markers). BSD grep in a UTF-8 locale refuses to match a pattern
-# in a file with invalid-UTF-8 bytes, so force the C locale for byte semantics.
+# Byte-match, not text-match: the files are binary. BSD grep in a UTF-8
+# locale refuses to match a pattern in a file with invalid-UTF-8 bytes, so
+# force the C locale for byte semantics.
 # (The payloads here are ASCII, so C locale is safe for the morloc runs too.)
 export LC_ALL=C
 # Two binaries, three data shapes, two threshold regimes.
@@ -35,8 +35,8 @@ LONG="\"LONG_MARKER${PAD}\""
 
 # === Assertions ====================================================
 echo "--- assertions ---"
-n_zero=$(ls tmp_zero/morloc-pkt-*.mpk 2>/dev/null | wc -l)
-n_thresh=$(ls tmp_thresh/morloc-pkt-*.mpk 2>/dev/null | wc -l)
+n_zero=$(ls tmp_zero/morloc-pkt-*.bin 2>/dev/null | wc -l)
+n_thresh=$(ls tmp_thresh/morloc-pkt-*.bin 2>/dev/null | wc -l)
 
 # (1) Forced-file regime: every call wrote files.
 if [ "$n_zero" -ge 9 ]; then
@@ -56,25 +56,29 @@ fi
 
 # (3) Serialization survives: each data shape's bytes appear in some
 #     packet on disk in tmp_zero.
-if grep -lF 'HELLO_MARKER' tmp_zero/morloc-pkt-*.mpk > /dev/null 2>&1; then
+if grep -lF 'HELLO_MARKER' tmp_zero/morloc-pkt-*.bin > /dev/null 2>&1; then
   echo "Str_serialized=yes"
 else
   echo "Str_serialized=no"
 fi
 
-# msgpack encodes [1,2,3,4,5] as an array of small positive ints --
-# the bytes 0x01 0x02 0x03 0x04 0x05 appear contiguously somewhere.
-if find tmp_zero -name 'morloc-pkt-*.mpk' \
-   -exec grep -lF "$(printf '\001\002\003\004\005')" {} \; 2>/dev/null | grep -q .; then
+# Each file holds one value's flat voidstar form, which begins with the
+# value's own slot: for a list, its length as a little-endian u64.
+has_list_of() {
+  python3 - "$1" tmp_zero/morloc-pkt-*.bin <<'PY'
+import struct, sys
+n = struct.pack("<Q", int(sys.argv[1]))
+sys.exit(0 if any(open(f, "rb").read(8) == n for f in sys.argv[2:]) else 1)
+PY
+}
+
+if has_list_of 5; then
   echo "List_serialized=yes"
 else
   echo "List_serialized=no"
 fi
 
-# Nested list [[1,2],[3,4]] msgpack: outer array of 2 inner arrays of
-# 2 small ints. The byte sequence "\x01\x02" appears (inner [1,2]).
-if find tmp_zero -name 'morloc-pkt-*.mpk' \
-   -exec grep -lF "$(printf '\001\002')" {} \; 2>/dev/null | grep -q .; then
+if has_list_of 2; then
   echo "Nested_serialized=yes"
 else
   echo "Nested_serialized=no"
@@ -82,14 +86,14 @@ fi
 
 # (4) Threshold honored: the small "TINY_MARKER" payload must NOT
 #     have leaked to disk (proof that the size check skipped it).
-if grep -lF 'TINY_MARKER' tmp_thresh/morloc-pkt-*.mpk > /dev/null 2>&1; then
+if grep -lF 'TINY_MARKER' tmp_thresh/morloc-pkt-*.bin > /dev/null 2>&1; then
   echo "tiny_in_tmp_thresh=yes_BUG"
 else
   echo "tiny_in_tmp_thresh=no"
 fi
 
 # (5) Large payload DID hit disk in the threshold regime.
-if grep -lF 'LONG_MARKER' tmp_thresh/morloc-pkt-*.mpk > /dev/null 2>&1; then
+if grep -lF 'LONG_MARKER' tmp_thresh/morloc-pkt-*.bin > /dev/null 2>&1; then
   echo "long_in_tmp_thresh=yes"
 else
   echo "long_in_tmp_thresh=no"

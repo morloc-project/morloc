@@ -34,6 +34,7 @@ component): that is admitted at a key not met on the path, up to a bound.
 -}
 module Morloc.Frontend.Specialize (specialize, isGenericExport) where
 
+import qualified Morloc.Env as Env
 import Morloc.Data.Zip (indexed, zipPrefix)
 import Data.IORef
 import qualified Data.List as List
@@ -49,7 +50,6 @@ import Morloc.Frontend.Treeify (Validation (..), collectRoot, instanceBodySites,
 import Morloc.Frontend.Typecheck (Checked, checkSigned, checkedAt, chosenLengthsApplied, defaultedExport, typecheckRoot, typecheckRootAt, useConstraint)
 import qualified Morloc.Frontend.Instances as FI
 import Morloc.Typecheck.Internal (emptyGamma, typeUChildren)
-import System.Environment (lookupEnv)
 import Control.Monad.Except (catchError, throwError)
 import System.IO (hPutStrLn, stderr)
 import Morloc.Data.Doc
@@ -68,7 +68,7 @@ data Spec = Spec
   , specInlined :: IORef (Set.Set SpecKey)
   -- ^ the keys found not to be shareable wherever they are used
   , specShadow :: Bool
-  -- ^ MORLOC_SHADOW_ELABORATE: also check each instantiated definition at
+  -- ^ MORLOC_TEST_SHADOW_ELABORATE: also check each instantiated definition at
   -- its key and report how the two differ
   , specMethods :: Set.Set Int
   -- ^ the program's class methods, by term id
@@ -96,7 +96,7 @@ termOf i = do
 -- | Typecheck the tree of each export.
 specialize :: Validation -> [(Int, EVar)] -> MorlocMonad [Typed]
 specialize checks exports = do
-  shadow <- isJust <$> liftIO (lookupEnv "MORLOC_SHADOW_ELABORATE")
+  shadow <- liftIO (Env.lookupFlag Env.testShadowElaborate False)
   GMap _ sigmap <- MM.gets stateSignatures
   let methods = Set.fromList [k | (k, Polymorphic {}) <- Map.toList sigmap]
   spec <- liftIO (Spec (validationDefs checks) <$> newIORef Map.empty <*> newIORef Map.empty <*> newIORef Set.empty <*> pure shadow <*> pure methods <*> pure (instanceBodySites (validationModules checks)) <*> newIORef Map.empty <*> newIORef Map.empty <*> pure (validationInferred checks))

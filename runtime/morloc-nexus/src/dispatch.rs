@@ -3,6 +3,7 @@
 //! command), and print the result.
 
 use morloc_runtime_types::schema::{Schema, SerialType};
+use morloc_runtime_types::packet::PKT_HEADER_SIZE;
 use crate::manifest::{Check, Command, Manifest, SourceAtom};
 pub use morloc_manifest::cli_value::{
     build_list_config_json, is_float_list, is_float_scalar, maybe_float_special_to_json,
@@ -16,7 +17,6 @@ pub enum OutputFormat {
     /// JSON-lines: one line per list element (per row of a table); a
     /// scalar is one line.
     Jsonl,
-    MessagePack,
     VoidStar,
     Packet,
     /// Apache Arrow IPC file. Table results only.
@@ -177,17 +177,6 @@ fn collapse_duplicate_lines(msg: &str) -> String {
 
 const STDOUT_BUF_CAPACITY: usize = 64 * 1024;
 
-fn write_hex_dump(bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut w = std::io::BufWriter::with_capacity(STDOUT_BUF_CAPACITY, std::io::stdout().lock());
-    for (i, b) in bytes.iter().enumerate() {
-        if i > 0 && i % 16 == 0 { w.write_all(b"\n")?; }
-        write!(w, "{:02x} ", b)?;
-    }
-    if !bytes.is_empty() { w.write_all(b"\n")?; }
-    w.flush()
-}
-
 fn write_hex_dump_grouped(bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let mut w = std::io::BufWriter::with_capacity(STDOUT_BUF_CAPACITY, std::io::stdout().lock());
@@ -244,8 +233,7 @@ fn die_with_pool_error(
 
 /// `s` as a JSON string.
 pub fn quoted(s: &str) -> String {
-    let escaped = serde_json::to_string(s).unwrap_or_else(|_| format!("\"{}\"", s));
-    escaped
+    morloc_runtime_types::json_text::json_string(s)
 }
 
 /// The list packet for a `@many` slot's tokens. `literal` JSON-quotes each
@@ -368,113 +356,14 @@ pub fn substitute_stdio_dash(
 }
 
 /// Check the raw argv token against `checks`, failing on the first that
-/// does not hold. Path modes:
-///
-///   r  = exists and readable
-///   w  = (exists and writable) OR (does not exist and parent writable)
-///   x  = does not exist, parent writable  (exclusive create)
-///   rw = exists, readable, writable
+/// does not hold.
 pub fn apply_checks(argv: &str, checks: &[Check]) -> Result<(), String> {
     for c in checks {
         match c {
-            Check::Path(perm) => apply_path_check(argv, perm)?,
+            Check::Path(perm) => morloc_runtime_types::path_check::check_path(argv, perm)?,
         }
     }
     Ok(())
-}
-
-fn apply_path_check(argv: &str, perm: &str) -> Result<(), String> {
-    match perm {
-        "r"  => check_r(argv),
-        "w"  => check_w(argv),
-        "x"  => check_x(argv),
-        "rw" => check_r(argv).and_then(|_| check_w_existing(argv)),
-        other => Err(format!(
-            "check.path: unknown mode '{}'; expected one of: r, w, x, rw",
-            other
-        )),
-    }
-}
-
-fn c_path_of(argv: &str) -> Result<std::ffi::CString, String> {
-    std::ffi::CString::new(argv).map_err(|_| {
-        format!("check.path: argv '{}' contains an interior NUL byte", argv)
-    })
-}
-
-fn check_r(argv: &str) -> Result<(), String> {
-    let cp = c_path_of(argv)?;
-    let rc = unsafe { libc::access(cp.as_ptr(), libc::R_OK) };
-    if rc == 0 {
-        Ok(())
-    } else {
-        Err(format!(
-            "check.path: r requires path '{}' to exist and be readable",
-            argv
-        ))
-    }
-}
-
-fn check_w_existing(argv: &str) -> Result<(), String> {
-    let cp = c_path_of(argv)?;
-    let rc = unsafe { libc::access(cp.as_ptr(), libc::W_OK) };
-    if rc == 0 {
-        Ok(())
-    } else {
-        Err(format!(
-            "check.path: rw requires path '{}' to exist and be writable",
-            argv
-        ))
-    }
-}
-
-fn check_w(argv: &str) -> Result<(), String> {
-    let cp = c_path_of(argv)?;
-    let rc = unsafe { libc::access(cp.as_ptr(), libc::W_OK) };
-    if rc == 0 {
-        return Ok(());
-    }
-    // Only a missing path may pass as creatable; any other failure is
-    // reported as is.
-    let err = std::io::Error::last_os_error();
-    if err.raw_os_error() != Some(libc::ENOENT) {
-        return Err(format!(
-            "check.path: w requires path '{}' to be writable ({})",
-            argv, err
-        ));
-    }
-    check_parent_writable(argv, "w")
-}
-
-fn check_x(argv: &str) -> Result<(), String> {
-    if std::path::Path::new(argv).exists() {
-        return Err(format!(
-            "check.path: x requires path '{}' to not yet exist",
-            argv
-        ));
-    }
-    check_parent_writable(argv, "x")
-}
-
-fn check_parent_writable(argv: &str, mode: &str) -> Result<(), String> {
-    let parent = std::path::Path::new(argv).parent();
-    let parent_dir = match parent {
-        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
-        _ => std::path::PathBuf::from("."),
-    };
-    let parent_c = std::ffi::CString::new(parent_dir.to_string_lossy().as_ref())
-        .map_err(|_| {
-            "check.path: parent directory path contains a NUL byte".to_string()
-        })?;
-    let rc = unsafe { libc::access(parent_c.as_ptr(), libc::W_OK) };
-    if rc == 0 {
-        Ok(())
-    } else {
-        Err(format!(
-            "check.path: {} requires parent directory of '{}' to be writable",
-            mode, argv
-        ))
-    }
 }
 
 /// An argv token after `-` substitution, `@check.path` validation and
@@ -541,14 +430,8 @@ pub enum ArgValue {
 /// One command-line token, read as an argument of wire schema `schema`
 /// would be, rendered as JSON.
 pub fn cli_token_to_json(token: &str, schema: &str) -> Result<String, String> {
-    extern "C" {
-        fn cli_token_to_json(
-            token: *const std::ffi::c_char,
-            schema: *const std::ffi::c_char,
-            errmsg: *mut *mut std::ffi::c_char,
-        ) -> *mut std::ffi::c_char;
-        fn free(p: *mut std::ffi::c_void);
-    }
+    use crate::sys::cli_token_to_json;
+    use libc::free;
     let tok_c = std::ffi::CString::new(token).map_err(|e| e.to_string())?;
     let sch_c = std::ffi::CString::new(schema).map_err(|e| e.to_string())?;
     let mut errmsg: *mut std::ffi::c_char = std::ptr::null_mut();
@@ -578,20 +461,7 @@ unsafe fn dispatch_one_arg(
     c_schema: *const morloc_runtime_types::cschema::CSchema,
     errmsg: &mut *mut std::ffi::c_char,
 ) -> *mut u8 {
-    extern "C" {
-        fn parse_cli_data_argument(
-            dest: *mut u8, arg: *const std::ffi::c_void,
-            schema: *const morloc_runtime_types::cschema::CSchema,
-            errmsg: *mut *mut std::ffi::c_char,
-        ) -> *mut u8;
-        fn parse_cli_data_argument_shaped(
-            dest: *mut u8, arg: *const std::ffi::c_void,
-            schema: *const morloc_runtime_types::cschema::CSchema,
-            source_code: u8, form_code: u8,
-            list_config_json: *const std::ffi::c_char,
-            errmsg: *mut *mut std::ffi::c_char,
-        ) -> *mut u8;
-    }
+    use crate::sys::{parse_cli_data_argument, parse_cli_data_argument_shaped};
     let shape_codes = shape.and_then(shaped_dispatch_codes);
     let list_cfg_json: Option<std::ffi::CString> = shape
         .and_then(build_list_config_json)
@@ -626,18 +496,7 @@ fn run_remote_command(
     use std::io::{Read, Write};
     use std::os::unix::net::UnixStream;
 
-    extern "C" {
-        fn morloc_packet_size(packet: *const u8, errmsg: *mut *mut std::ffi::c_char) -> usize;
-        fn make_morloc_local_call_packet(
-            midx: u32, arg_packets: *const *const u8, nargs: usize,
-            errmsg: *mut *mut std::ffi::c_char,
-        ) -> *mut u8;
-        fn get_morloc_data_packet_value(
-            data: *const u8, schema: *const morloc_runtime_types::cschema::CSchema,
-            errmsg: *mut *mut std::ffi::c_char,
-        ) -> *mut u8;
-        fn shfree(ptr: *mut std::ffi::c_void, errmsg: *mut *mut std::ffi::c_char) -> bool;
-    }
+    use crate::sys::{get_morloc_data_packet_value, make_morloc_local_call_packet, morloc_packet_size, shfree};
 
     let socket = &sockets[cmd.pool_index];
 
@@ -706,7 +565,7 @@ fn run_remote_command(
     }
     unsafe { libc::free(c_call as *mut std::ffi::c_void) };
 
-    let mut hdr = [0u8; 32];
+    let mut hdr = [0u8; PKT_HEADER_SIZE];
     if let Err(e) = stream.read_exact(&mut hdr) {
         die_with_pool_error(
             socket,
@@ -730,10 +589,10 @@ fn run_remote_command(
     let offset = { resp_header.offset } as usize;
     let length = { resp_header.length } as usize;
     let remaining = offset + length;
-    let mut full_packet = vec![0u8; 32 + remaining];
-    full_packet[..32].copy_from_slice(&hdr);
+    let mut full_packet = vec![0u8; PKT_HEADER_SIZE + remaining];
+    full_packet[..PKT_HEADER_SIZE].copy_from_slice(&hdr);
     if remaining > 0 {
-        if let Err(e) = stream.read_exact(&mut full_packet[32..]) {
+        if let Err(e) = stream.read_exact(&mut full_packet[PKT_HEADER_SIZE..]) {
             die_with_pool_error(
                 socket,
                 cmd.pool_index,
@@ -743,9 +602,7 @@ fn run_remote_command(
         }
     }
     // A shared-memory result's donated reference is this process's now (SHM-8).
-    extern "C" {
-        fn mlc_inherit_reply(packet: *const u8, errmsg: *mut *mut std::ffi::c_char) -> i32;
-    }
+    use crate::sys::mlc_inherit_reply;
     let mut inherit_err: *mut std::ffi::c_char = std::ptr::null_mut();
     if unsafe { mlc_inherit_reply(full_packet.as_ptr(), &mut inherit_err) } != 0 {
         let msg = process::take_c_errmsg(inherit_err).unwrap_or_else(|| "unknown error".into());
@@ -925,9 +782,7 @@ fn check_ifile_path(path: &str) -> Result<(), String> {
 /// Save a parent-layout argument packet at the parent's position `arg`
 /// (0-based) in a stage. No-op outside one.
 fn save_parent_packet(arg: usize, pkt: *mut u8) {
-    extern "C" {
-        fn morloc_packet_size(packet: *const u8, errmsg: *mut *mut std::ffi::c_char) -> usize;
-    }
+    use crate::sys::morloc_packet_size;
     if pkt.is_null() || crate::stage::arg_target(arg + 1).is_none() {
         return;
     }
@@ -945,14 +800,7 @@ fn save_parent_packet(arg: usize, pkt: *mut u8) {
 fn check_dims_of_packets(cmd: &Command, packets: &[(*mut u8, usize)]) {
     use morloc_runtime_types::cschema::CSchema;
     use morloc_runtime_types::schema::{parse_schema, Schema};
-    extern "C" {
-        fn morloc_eval_arena_enter(errmsg: *mut *mut std::ffi::c_char) -> *mut std::ffi::c_void;
-        fn morloc_eval_arena_exit(handle: *mut std::ffi::c_void);
-        fn get_morloc_data_packet_value(
-            data: *const u8, schema: *const CSchema,
-            errmsg: *mut *mut std::ffi::c_char,
-        ) -> *mut u8;
-    }
+    use crate::sys::{get_morloc_data_packet_value, morloc_eval_arena_enter, morloc_eval_arena_exit};
     let d = match crate::dims::of(cmd) {
         Err(e) => crate::runlog::die_with_error(&e),
         Ok(None) => return,
@@ -1014,23 +862,10 @@ fn build_arg_packet(
     manifest: &Manifest,
 ) -> *mut u8 {
     use morloc_runtime_types::schema::parse_schema;
-    extern "C" {
-        fn parse_cli_data_argument_list(
-            dest: *mut u8,
-            args: *const *const std::ffi::c_void,
-            n: usize,
-            list_schema: *const morloc_runtime_types::cschema::CSchema,
-            errmsg: *mut *mut std::ffi::c_char,
-        ) -> *mut u8;
-        fn initialize_positional(value: *mut std::ffi::c_char) -> *mut std::ffi::c_void;
-        fn free_argument_t(arg: *mut std::ffi::c_void);
-        fn morloc_packet_size(packet: *const u8, errmsg: *mut *mut std::ffi::c_char) -> usize;
-        fn make_data_packet_from_mpk(
-            mpk: *const std::ffi::c_char,
-            mpk_size: usize,
-            schema: *const morloc_runtime_types::cschema::CSchema,
-        ) -> *mut u8;
-    }
+    use crate::sys::{
+        free_argument_t, initialize_positional, make_data_packet_from_flat, morloc_packet_size,
+        parse_cli_data_argument_list,
+    };
     // Read as the parent command's argument, whose definition carries the
     // shape, and saved at the parent's position for an action to refer to.
     if let ArgValue::AsParent { value, parent, arg } = arg_val {
@@ -1084,9 +919,9 @@ fn build_arg_packet(
                 if let Some(msg) = process::take_c_errmsg(size_err) {
                     crate::runlog::die_with_error(&format!("failed to parse argument #{}: {}", i, msg));
                 }
-                let mpk = msgpack_u8_array(unsafe { std::slice::from_raw_parts(inner, size) });
+                let flat = morloc_runtime_types::shm_types::flat_byte_array(unsafe { std::slice::from_raw_parts(inner, size) });
                 unsafe { libc::free(inner as *mut std::ffi::c_void) };
-                unsafe { make_data_packet_from_mpk(mpk.as_ptr() as *const std::ffi::c_char, mpk.len(), c_schema) }
+                unsafe { make_data_packet_from_flat(flat.as_ptr(), flat.len(), c_schema) }
             }
             ArgValue::AsParent { .. } => unreachable!("handled before any schema work"),
             ArgValue::Parsed { .. } => {
@@ -1103,23 +938,7 @@ fn build_arg_packet(
                 )
             },
             ArgValue::Group { grp_val, fields, defaults } => {
-                extern "C" {
-                    fn initialize_unrolled(
-                        size: usize, default_value: *mut std::ffi::c_char,
-                        fields: *mut *mut std::ffi::c_char,
-                        default_fields: *mut *mut std::ffi::c_char,
-                    ) -> *mut std::ffi::c_void;
-                    fn parse_cli_data_argument_group_shaped(
-                        dest: *mut u8,
-                        arg: *const std::ffi::c_void,
-                        schema: *const morloc_runtime_types::cschema::CSchema,
-                        source_codes: *const u8,
-                        form_codes: *const u8,
-                        list_config_jsons: *const *const std::ffi::c_char,
-                        n_fields: usize,
-                        errmsg: *mut *mut std::ffi::c_char,
-                    ) -> *mut u8;
-                }
+                use crate::sys::{initialize_unrolled, parse_cli_data_argument_group_shaped};
                 let n = fields.len();
                 let entry_shapes: Vec<Option<ArgShape>> = match arg_def {
                     crate::manifest::Arg::Group { entries, .. } => entries.iter()
@@ -1235,28 +1054,6 @@ fn build_arg_packet(
     c_pkt
 }
 
-/// `bytes` as a msgpack array of unsigned integers, the `[U8]` wire value.
-fn msgpack_u8_array(bytes: &[u8]) -> Vec<u8> {
-    let n = bytes.len();
-    let mut out = Vec::with_capacity(5 + 2 * n);
-    if n < 16 {
-        out.push(0x90 | n as u8);
-    } else if n <= u16::MAX as usize {
-        out.push(0xdc);
-        out.extend_from_slice(&(n as u16).to_be_bytes());
-    } else {
-        out.push(0xdd);
-        out.extend_from_slice(&(n as u32).to_be_bytes());
-    }
-    for &b in bytes {
-        if b >= 0x80 {
-            out.push(0xcc);
-        }
-        out.push(b);
-    }
-    out
-}
-
 /// A packet for JSON text read with no shape, check, quoting or source
 /// classification.
 unsafe fn json_arg_packet(
@@ -1264,10 +1061,7 @@ unsafe fn json_arg_packet(
     c_schema: *mut morloc_runtime_types::cschema::CSchema,
     errmsg: &mut *mut std::ffi::c_char,
 ) -> *mut u8 {
-    extern "C" {
-        fn initialize_positional(value: *mut std::ffi::c_char) -> *mut std::ffi::c_void;
-        fn free_argument_t(arg: *mut std::ffi::c_void);
-    }
+    use crate::sys::{free_argument_t, initialize_positional};
     let json_c = std::ffi::CString::new(text).unwrap();
     let c_arg = initialize_positional(json_c.as_ptr() as *mut std::ffi::c_char);
     let pkt = dispatch_one_arg(None, c_arg, c_schema, errmsg);
@@ -1281,12 +1075,7 @@ fn die_on_top_level_err(
     result_ptr: *mut u8,
     c_schema: *const morloc_runtime_types::cschema::CSchema,
 ) {
-    extern "C" {
-        fn morloc_top_level_err(
-            voidstar: *const std::ffi::c_void,
-            schema: *const morloc_runtime_types::cschema::CSchema,
-        ) -> *mut std::ffi::c_char;
-    }
+    use crate::sys::morloc_top_level_err;
     let out = unsafe { morloc_top_level_err(result_ptr as *const std::ffi::c_void, c_schema) };
     if out.is_null() {
         return;
@@ -1310,39 +1099,10 @@ pub(crate) fn print_result_c(
     is_arrow: bool,
     config: &NexusConfig,
 ) {
-    extern "C" {
-        fn print_voidstar(
-            voidstar: *const std::ffi::c_void,
-            schema: *const morloc_runtime_types::cschema::CSchema,
-            keep_null: bool,
-            errmsg: *mut *mut std::ffi::c_char,
-        ) -> i32;
-        fn pretty_print_voidstar(
-            voidstar: *const std::ffi::c_void,
-            schema: *const morloc_runtime_types::cschema::CSchema,
-            keep_null: bool,
-            errmsg: *mut *mut std::ffi::c_char,
-        ) -> i32;
-        fn print_arrow_as_json(
-            data: *const std::ffi::c_void,
-            errmsg: *mut *mut std::ffi::c_char,
-        ) -> i32;
-        fn print_arrow_as_table(
-            data: *const std::ffi::c_void,
-            errmsg: *mut *mut std::ffi::c_char,
-        ) -> i32;
-        fn print_arrow_as_jsonl(
-            data: *const std::ffi::c_void,
-            errmsg: *mut *mut std::ffi::c_char,
-        ) -> i32;
-        fn pack_with_schema(
-            mlc: *const std::ffi::c_void,
-            schema: *const morloc_runtime_types::cschema::CSchema,
-            mpkptr: *mut *mut std::ffi::c_char,
-            mpk_size: *mut usize,
-            errmsg: *mut *mut std::ffi::c_char,
-        ) -> i32;
-    }
+    use crate::sys::{
+        pretty_print_voidstar, print_arrow_as_json, print_arrow_as_jsonl, print_arrow_as_table,
+        print_voidstar,
+    };
 
     use morloc_runtime_types::{PRINT_RESULT_OK, PRINT_RESULT_PIPE_CLOSED};
 
@@ -1402,66 +1162,16 @@ pub(crate) fn print_result_c(
                 }
             }
         }
-        OutputFormat::MessagePack => {
-            let mut mpk_ptr: *mut std::ffi::c_char = std::ptr::null_mut();
-            let mut mpk_size: usize = 0;
-            let rc = unsafe {
-                pack_with_schema(
-                    ptr as *const std::ffi::c_void,
-                    schema,
-                    &mut mpk_ptr,
-                    &mut mpk_size,
-                    &mut errmsg,
-                )
-            };
-            if rc != 0 {
-                eprintln!("Error: msgpack serialization failed");
-                process::clean_exit(1);
-            }
-            if config.print_flag {
-                let bytes = unsafe { std::slice::from_raw_parts(mpk_ptr as *const u8, mpk_size) };
-                if let Err(e) = write_hex_dump(bytes) {
-                    if e.kind() == std::io::ErrorKind::BrokenPipe {
-                        if !mpk_ptr.is_null() {
-                            unsafe { libc::free(mpk_ptr as *mut std::ffi::c_void) };
-                        }
-                        process::exit_broken_pipe();
-                    }
-                    eprintln!("Error: msgpack hex dump failed: {}", e);
-                    process::clean_exit(1);
-                }
-            } else {
-                let bytes = unsafe { std::slice::from_raw_parts(mpk_ptr as *const u8, mpk_size) };
-                write_stdout_or_exit(bytes, "msgpack");
-            }
-            if !mpk_ptr.is_null() {
-                unsafe { libc::free(mpk_ptr as *mut std::ffi::c_void) };
-            }
-        }
         OutputFormat::VoidStar => {
             if !config.keep_null
                 && unsafe { morloc_runtime_types::is_top_null(schema, ptr) }
             {
                 return;
             }
-            extern "C" {
-                fn print_morloc_data_packet(
-                    packet: *const u8,
-                    schema: *const morloc_runtime_types::cschema::CSchema,
-                    errmsg: *mut *mut std::ffi::c_char,
-                ) -> i32;
-            }
+            use crate::sys::print_morloc_data_packet;
             if full_packet.is_empty() {
                 // The caller holds only a voidstar.
-                extern "C" {
-                    fn mlc_write_voidstar_data_packet_to_fd(
-                        data: *const std::ffi::c_void,
-                        schema: *const morloc_runtime_types::cschema::CSchema,
-                        level: u8,
-                        fd: libc::c_int,
-                        errmsg: *mut *mut std::ffi::c_char,
-                    ) -> i64;
-                }
+                use crate::sys::mlc_write_voidstar_data_packet_to_fd;
                 if config.print_flag {
                     eprintln!("Error: a hex dump of `-f voidstar` output needs the result packet");
                     process::clean_exit(1);
@@ -1516,15 +1226,7 @@ pub(crate) fn print_result_c(
             let mut nerr: *mut std::ffi::c_char = std::ptr::null_mut();
             // An empty `full_packet` means the caller has only a voidstar.
             let n = if full_packet.is_empty() {
-                extern "C" {
-                    fn mlc_write_voidstar_data_packet_to_fd(
-                        data: *const std::ffi::c_void,
-                        schema: *const morloc_runtime_types::cschema::CSchema,
-                        level: u8,
-                        fd: libc::c_int,
-                        errmsg: *mut *mut std::ffi::c_char,
-                    ) -> i64;
-                }
+                use crate::sys::mlc_write_voidstar_data_packet_to_fd;
                 unsafe {
                     mlc_write_voidstar_data_packet_to_fd(
                         ptr as *const std::ffi::c_void,
@@ -1535,15 +1237,7 @@ pub(crate) fn print_result_c(
                     )
                 }
             } else {
-                extern "C" {
-                    fn normalize_data_packet_to_fd(
-                        packet: *const u8,
-                        packet_size: usize,
-                        compression_level: u8,
-                        fd: libc::c_int,
-                        errmsg: *mut *mut std::ffi::c_char,
-                    ) -> i64;
-                }
+                use crate::sys::normalize_data_packet_to_fd;
                 unsafe {
                     normalize_data_packet_to_fd(
                         full_packet.as_ptr(),
@@ -1585,13 +1279,7 @@ pub(crate) fn print_result_c(
             {
                 return;
             }
-            extern "C" {
-                fn print_voidstar_jsonl(
-                    data: *const std::ffi::c_void,
-                    schema: *const morloc_runtime_types::cschema::CSchema,
-                    errmsg: *mut *mut std::ffi::c_char,
-                ) -> i32;
-            }
+            use crate::sys::print_voidstar_jsonl;
             let rc = unsafe {
                 print_voidstar_jsonl(
                     ptr as *const std::ffi::c_void,
@@ -1616,13 +1304,7 @@ pub(crate) fn print_result_c(
             {
                 return;
             }
-            extern "C" {
-                fn print_voidstar_raw(
-                    data: *const std::ffi::c_void,
-                    schema: *const morloc_runtime_types::cschema::CSchema,
-                    errmsg: *mut *mut std::ffi::c_char,
-                ) -> i32;
-            }
+            use crate::sys::print_voidstar_raw;
             let rc = unsafe {
                 print_voidstar_raw(ptr as *const std::ffi::c_void, schema, &mut errmsg)
             };
@@ -1648,35 +1330,10 @@ pub(crate) fn print_result_c(
                 );
                 process::clean_exit(1);
             }
-            extern "C" {
-                fn write_arrow_ipc_to_buffer(
-                    header: *const std::ffi::c_void,
-                    out_buf: *mut *mut u8,
-                    out_len: *mut usize,
-                    errmsg: *mut *mut std::ffi::c_char,
-                ) -> i32;
-                fn write_parquet_to_buffer(
-                    header: *const std::ffi::c_void,
-                    out_buf: *mut *mut u8,
-                    out_len: *mut usize,
-                    errmsg: *mut *mut std::ffi::c_char,
-                ) -> i32;
-                fn write_csv_to_buffer(
-                    header: *const std::ffi::c_void,
-                    delimiter: u8,
-                    out_buf: *mut *mut u8,
-                    out_len: *mut usize,
-                    errmsg: *mut *mut std::ffi::c_char,
-                ) -> i32;
-                fn write_rows_csv_to_buffer(
-                    data: *const std::ffi::c_void,
-                    schema: *const std::ffi::c_void,
-                    delimiter: u8,
-                    out_buf: *mut *mut u8,
-                    out_len: *mut usize,
-                    errmsg: *mut *mut std::ffi::c_char,
-                ) -> i32;
-            }
+            use crate::sys::{
+                write_arrow_ipc_to_buffer, write_csv_to_buffer, write_parquet_to_buffer,
+                write_rows_csv_to_buffer,
+            };
             let mut buf: *mut u8 = std::ptr::null_mut();
             let mut len: usize = 0;
             let mut err: *mut std::ffi::c_char = std::ptr::null_mut();
@@ -1734,12 +1391,7 @@ fn write_stdout_or_exit(bytes: &[u8], what: &str) {
 fn run_pure_command(cmd: &Command, args: &[ArgValue], config: &NexusConfig, manifest: &Manifest) {
     use morloc_runtime_types::schema::parse_schema;
 
-    extern "C" {
-        fn morloc_eval_arena_enter(
-            errmsg: *mut *mut std::ffi::c_char,
-        ) -> *mut std::ffi::c_void;
-        fn morloc_eval_arena_exit(handle: *mut std::ffi::c_void);
-    }
+    use crate::sys::{morloc_eval_arena_enter, morloc_eval_arena_exit};
     struct EvalArenaGuard {
         handle: *mut std::ffi::c_void,
     }
@@ -1762,38 +1414,11 @@ fn run_pure_command(cmd: &Command, args: &[ArgValue], config: &NexusConfig, mani
         EvalArenaGuard { handle: h }
     };
 
-    extern "C" {
-        fn build_manifest_expr(
-            json_str: *const std::ffi::c_char,
-            errmsg: *mut *mut std::ffi::c_char,
-        ) -> *mut std::ffi::c_void; // morloc_expression_t*
-        fn morloc_eval(
-            expr: *mut std::ffi::c_void,
-            return_schema: *const morloc_runtime_types::cschema::CSchema,
-            arg_voidstar: *const *mut u8,
-            arg_schemas: *const *const morloc_runtime_types::cschema::CSchema,
-            nargs: usize,
-            errmsg: *mut *mut std::ffi::c_char,
-        ) -> *mut std::ffi::c_void; // absptr_t
-        fn parse_cli_data_argument_list(
-            dest: *mut u8,
-            args: *const *const std::ffi::c_void,
-            n: usize,
-            list_schema: *const morloc_runtime_types::cschema::CSchema,
-            errmsg: *mut *mut std::ffi::c_char,
-        ) -> *mut u8;
-        fn initialize_positional(value: *mut std::ffi::c_char) -> *mut std::ffi::c_void;
-        fn free_argument_t(arg: *mut std::ffi::c_void);
-        fn get_morloc_data_packet_value(
-            data: *const u8, schema: *const morloc_runtime_types::cschema::CSchema,
-            errmsg: *mut *mut std::ffi::c_char,
-        ) -> *mut u8;
-        fn make_standard_data_packet(
-            relptr: isize,
-            schema: *const morloc_runtime_types::cschema::CSchema,
-        ) -> *mut u8;
-        fn abs2rel(ptr: *mut std::ffi::c_void, errmsg: *mut *mut std::ffi::c_char) -> isize;
-    }
+    use crate::sys::{
+        abs2rel, build_manifest_expr, free_argument_t, get_morloc_data_packet_value,
+        initialize_positional, make_standard_data_packet, morloc_eval,
+        parse_cli_data_argument_list,
+    };
 
     let expr_json = match &cmd.expr {
         Some(v) => serde_json::to_string(v).unwrap_or_default(),
@@ -1896,9 +1521,7 @@ fn run_pure_command(cmd: &Command, args: &[ArgValue], config: &NexusConfig, mani
         }
 
         if crate::stage::active() {
-            extern "C" {
-                fn morloc_packet_size(packet: *const u8, errmsg: *mut *mut std::ffi::c_char) -> usize;
-            }
+            use crate::sys::morloc_packet_size;
             let size = unsafe { morloc_packet_size(c_pkt, &mut errmsg) };
             if !link_ifile_arg(i, arg_val, arg_def) {
                 crate::stage::save_arg(&cmd.name, i, c_pkt, size);
@@ -1959,9 +1582,7 @@ fn run_pure_command(cmd: &Command, args: &[ArgValue], config: &NexusConfig, mani
         crate::runlog::die_with_error("could not build the packet for the evaluation result");
     }
 
-    extern "C" {
-        fn morloc_packet_size(packet: *const u8, errmsg: *mut *mut std::ffi::c_char) -> usize;
-    }
+    use crate::sys::morloc_packet_size;
     let pkt_size = unsafe { morloc_packet_size(result_packet, &mut errmsg) };
     let pkt_bytes = unsafe { std::slice::from_raw_parts(result_packet, pkt_size).to_vec() };
 
@@ -1988,13 +1609,13 @@ fn run_pure_command(cmd: &Command, args: &[ArgValue], config: &NexusConfig, mani
 /// Whether a pool's reply says the run's stdout reader closed the pipe, which
 /// ends the run as a broken pipe rather than as a failure.
 pub(crate) fn reply_is_pipe_closed(packet: &[u8]) -> bool {
-    let Some(header) = packet.get(..32) else { return false };
-    let header: &[u8; 32] = header.try_into().expect("32 bytes");
+    let Some(header) = packet.get(..PKT_HEADER_SIZE) else { return false };
+    let header: &[u8; PKT_HEADER_SIZE] = header.try_into().expect("32 bytes");
     morloc_runtime_types::packet::PacketHeader::from_bytes(header).map_or(false, |h| h.is_pipe_closed())
 }
 
 pub(crate) fn reply_is_peer_died(packet: &[u8]) -> bool {
-    let Some(header) = packet.get(..32).and_then(|h| <&[u8; 32]>::try_from(h).ok()) else { return false };
+    let Some(header) = packet.get(..PKT_HEADER_SIZE).and_then(|h| <&[u8; PKT_HEADER_SIZE]>::try_from(h).ok()) else { return false };
     morloc_runtime_types::packet::PacketHeader::from_bytes(header).map_or(false, |h| h.is_peer_died())
 }
 
@@ -2198,9 +1819,7 @@ mod tests {
 /// nexus forwards (packets, voidstar); every other form decodes them, so
 /// they travel uncompressed.
 pub(crate) fn publish_stdout_level(config: &NexusConfig) {
-    extern "C" {
-        fn mlc_set_stdout_level(level: u8, errmsg: *mut *mut std::ffi::c_char) -> i32;
-    }
+    use crate::sys::mlc_set_stdout_level;
     let level = match crate::stdio_server::output_format() {
         OutputFormat::Packet | OutputFormat::VoidStar => config.stdout_compression.unwrap_or(255),
         _ => 0,

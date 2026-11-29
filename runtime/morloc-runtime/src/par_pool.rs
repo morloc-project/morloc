@@ -1,5 +1,5 @@
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Condvar;
 
 use morloc_runtime_types::publish_once::PublishOnce;
@@ -236,20 +236,6 @@ fn lock() -> ResetGuard<'static, State> {
     POOL.lock().unwrap_or_else(|_| morloc_runtime_types::panic::poisoned_lock())
 }
 
-// WPOOL-1: MORLOC_PAR_POOL=0 turns the helpers off.
-static ENABLED: AtomicU8 = AtomicU8::new(0);
-
-pub(crate) fn enabled() -> bool {
-    match ENABLED.load(Ordering::Relaxed) {
-        1 => true,
-        2 => false,
-        _ => {
-            let on = std::env::var("MORLOC_PAR_POOL").map_or(true, |v| v.trim() != "0");
-            ENABLED.store(if on { 1 } else { 2 }, Ordering::Relaxed);
-            on
-        }
-    }
-}
 
 struct SigSet(libc::sigset_t);
 
@@ -571,7 +557,7 @@ fn work_caller(job: &Job) {
 pub(crate) unsafe fn run(nspans: usize, workers: usize, span: SpanFn, end: EndFn, ctx: *mut c_void) -> libc::c_int {
     let generation = generation();
     let w = workers.min(nspans);
-    if w < 2 || !enabled() || nspans > u32::MAX as usize {
+    if w < 2 || nspans > u32::MAX as usize {
         return run_inline(nspans, span, ctx, generation);
     }
     let maxh = (w - 1).min(MAX_HELPERS);
@@ -963,25 +949,6 @@ mod tests {
         assert!(log.iter().filter(|(t, w)| *t == caller && *w == "end").count() == 0, "the hook ran on the caller");
     }
 
-    fn wait_child(pid: libc::pid_t) -> i32 {
-        let until = Instant::now() + Duration::from_secs(20);
-        loop {
-            let mut status = 0;
-            let r = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
-            if r == pid {
-                return status;
-            }
-            if Instant::now() > until {
-                unsafe {
-                    libc::kill(pid, libc::SIGKILL);
-                    libc::waitpid(pid, &mut status, 0);
-                }
-                panic!("the forked child hung");
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-
     #[test]
     fn a_forked_child_gets_a_fresh_pool() {
         let _one = serial();
@@ -1003,10 +970,10 @@ mod tests {
             let ok = rc == 0 && c.ran.iter().all(|r| r.load(Ordering::SeqCst) == 1);
             unsafe { libc::_exit(if ok { 0 } else { 3 }) };
         }
-        let status = wait_child(pid);
+        let status = crate::test_support::wait_status(pid);
         go_tx.send(()).unwrap();
         holder.join().unwrap();
-        assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0, "child status {status}");
+        assert_eq!(status, 0, "child status");
     }
 
     static CHILD: AtomicI64 = AtomicI64::new(0);
@@ -1042,8 +1009,8 @@ mod tests {
         assert!(c.ran.iter().all(|r| r.load(Ordering::SeqCst) == 1));
         let pid = CHILD.swap(0, Ordering::SeqCst) as libc::pid_t;
         assert!(pid > 0, "no span ran on a helper");
-        let status = wait_child(pid);
-        assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 1, "child status {status}");
+        let status = crate::test_support::wait_status(pid);
+        assert_eq!(status, 1, "child status");
     }
 
     #[test]
@@ -1189,8 +1156,8 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
             unsafe { libc::exit(if rc == 0 { 0 } else { 3 }) };
         }
-        let status = wait_child(pid);
-        assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0, "child status {status}");
+        let status = crate::test_support::wait_status(pid);
+        assert_eq!(status, 0, "child status");
     }
 
     #[test]
@@ -1389,8 +1356,8 @@ mod tests {
             let ok = rc == 0 && !p.waited_out.load(Ordering::SeqCst) && first.join().unwrap() == 0;
             unsafe { libc::_exit(if ok { 0 } else { 3 }) };
         }
-        let status = wait_child(pid);
-        assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0, "child status {status}");
+        let status = crate::test_support::wait_status(pid);
+        assert_eq!(status, 0, "child status");
     }
 
     #[test]
@@ -1480,6 +1447,6 @@ mod c_abi {
     // WPOOL-1
     #[no_mangle]
     pub extern "C" fn morloc_par_pool_enabled() -> libc::c_int {
-        libc::c_int::from(super::enabled())
+        1
     }
 }

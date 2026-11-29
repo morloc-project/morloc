@@ -27,19 +27,15 @@ morloc-runtime-types/src/packet.rs, FFI = morloc-runtime/src/packet_ffi.rs.
   one SHM block and there is no SHM realloc, so reading first means a
   copy of every large legitimate packet; needs a choice (bounded direct
   allocation, then staging past a size?).
-- [read 2026-11-02] daemon_ffi.rs `reply_reference` reads the reply
+- [read 2026-11-02] daemon_ffi/reply.rs `reply_reference` reads the reply
   through packet_ffi.rs `rptr_payload_of` (:937-949), which checks the
   packet type and length but not the magic.
 - [read 2026-11-04] Metadata lengths still cast with `as u32`:
   packet_ffi.rs `new_metadata_size as u32` and `extended_offset as u32`
   (original metadata plus a frame index, as compression.rs's now-checked
   one), morloc-runtime-types compression.rs:965, cache.rs:1069,
-  intrinsics.rs:171, stream_format.rs:894. `meta_len_u32` is crate-private to
-  morloc-runtime-types.
-- [read 2026-11-04] ipc.rs `read_packet` skips `offset - 32` bytes of
-  metadata (offset is the metadata length: offset 0 underflows, offset 64
-  leaves 32 metadata bytes as payload) and `send_and_receive` skips none;
-  both allocate `length` before any byte. Public API, no internal callers.
+  intrinsics.rs `build_voidstar_data_packet_parts`, stream_format.rs:894.
+  `meta_len_u32` is crate-private to morloc-runtime-types.
 - [read 2026-11-04] The FILE-packet writers (`make_data_indirection_packet`,
   `make_program_file_packet`, `make_table_file_packet`) accept a path of
   any length; every reader refuses one past 4096 bytes, so the refusal
@@ -47,3 +43,23 @@ morloc-runtime-types/src/packet.rs, FFI = morloc-runtime/src/packet_ffi.rs.
 - [read 2026-11-04] The FILE-source readers take a packet pointer whose
   size comes from its own header (`read_file_payload`,
   `stream_file_payload`), so their bounds rest on the caller.
+- [read 2026-11-28] morloc-runtime-types stdio_proto.rs `Reply::read` allocates the
+  `u32` length the nexus sends (up to 4 GiB) before reading the body; the
+  nexus caps its own request fields at 1 MiB (stdio_server.rs:412).
+- [read 2026-11-28] cache.rs hash walk (~766-771) resolves `arr.data` with
+  `rel2abs` (extent 0) and reads `elem_width * arr.size` bytes, with the
+  product unchecked and the length not bounded by the volume (SHM-18
+  bounds nested reads). Use `rel2abs_extent` with a checked multiply, also
+  for the per-element path.
+- [read 2026-11-29] stream/files.rs `shared_materialize_subpacket_from_bytes`
+  sums header size, metadata and the header's payload length unchecked: a
+  length near u64::MAX panics (debug) or slices start > end (release).
+- [read 2026-11-29] nexus dispatch.rs `run_remote_command` computes
+  `offset + length` from a pool reply unchecked and allocates it with no
+  cap; use `PacketHeader::packet_len` and the net_limits cap.
+- [read 2026-11-29] `stdio_proto::OpenStream::encode` writes a field longer
+  than OPEN_STREAM_MAX_FIELD; `decode` refuses it by dropping the
+  connection, so the pool sees a socket failure that does not name the limit.
+- [read 2026-11-29] stdio_proto.rs `Spawn::decode` allocates each packet's
+  claimed u64 length and loops over a u32 count before any bytes arrive; a
+  peer of the nexus stdio socket can abort the nexus.

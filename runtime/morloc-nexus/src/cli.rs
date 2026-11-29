@@ -263,7 +263,7 @@ pub struct DaemonArgs {
     pub eval: bool,
 
     /// Serve eval over HTTP without a bearer token. Falls back to
-    /// MORLOC_EVAL_ALLOW_NO_AUTH.
+    /// MORLOC_EVAL_AUTH=off.
     #[arg(long = "eval-allow-no-auth")]
     pub eval_allow_no_auth: bool,
 
@@ -350,7 +350,7 @@ pub struct RouterArgs {
     /// caller writes, which costs seconds to tens of seconds of the container's
     /// CPU each time. It therefore asks for a token even when the rest of the
     /// endpoint does not; this waives that. Falls back to
-    /// MORLOC_EVAL_ALLOW_NO_AUTH, which is the usable form inside a container.
+    /// MORLOC_EVAL_AUTH=off, which is the usable form inside a container.
     #[arg(long = "eval-allow-no-auth")]
     pub eval_allow_no_auth: bool,
 
@@ -421,8 +421,8 @@ pub struct FileArgs {
     #[arg(short, long)]
     pub verbose: bool,
 
-    /// Maximum bytes to read for content-based detection (msgpack /
-    /// JSON / CSV / text probes). Accepts a K/M/G suffix (1024-based).
+    /// Maximum bytes to read for content-based detection (JSON / CSV /
+    /// text probes). Accepts a K/M/G suffix (1024-based).
     /// Larger windows give CSV/text classifiers more rows to chew on
     /// at the cost of I/O. Default: 1k.
     #[arg(short = 'n', long = "bytes", value_name = "SIZE",
@@ -437,7 +437,7 @@ pub struct FileArgs {
     pub validate: bool,
 
     /// Morloc schema string used by `--validate` for inputs that
-    /// don't embed one (raw .json/.mpk/.csv/.arrow/.parquet).
+    /// don't embed one (raw .json/.csv/.arrow/.parquet).
     /// Ignored without `--validate`.
     #[arg(long, value_name = "STRING")]
     pub schema: Option<String>,
@@ -462,7 +462,7 @@ pub struct FileArgs {
         .required(false)
 ))]
 pub struct ViewArgs {
-    /// Input data file (morloc packet, .json, .mpk, .arrow, .parquet,
+    /// Input data file (morloc packet, .json, .arrow, .parquet,
     /// or .csv). Pass `-` to read from stdin.
     pub target: String,
 
@@ -529,7 +529,7 @@ pub struct ViewArgs {
 
 /// Output format choices exposed via `-f / --output-form`. The
 /// mapping to the internal [`OutputFormat`] keeps the existing string
-/// surface (`mpk`, `ipc`/`arrow`, ...) so help text and tests stay
+/// surface (`ipc`/`arrow`, ...) so help text and tests stay
 /// aligned.
 #[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputForm {
@@ -538,7 +538,6 @@ pub enum OutputForm {
     /// list-shaped inputs (or the list result of `--pattern`); on
     /// scalar values a single line is emitted.
     Jsonl,
-    Mpk,
     Voidstar,
     Packet,
     Arrow,
@@ -555,7 +554,6 @@ impl OutputForm {
         match self {
             OutputForm::Json => OutputFormat::Json,
             OutputForm::Jsonl => OutputFormat::Jsonl,
-            OutputForm::Mpk => OutputFormat::MessagePack,
             OutputForm::Voidstar => OutputFormat::VoidStar,
             OutputForm::Packet => OutputFormat::Packet,
             OutputForm::Arrow => OutputFormat::Arrow,
@@ -677,7 +675,7 @@ pub const CAPABILITY_FLAGS: &[CapabilityFlagSpec] = &[
         long: "debug-cache-max",
         short: None,
         value_name: "BYTES",
-        help: "Per-arg msgpack byte cap (k/m/g suffix accepted)",
+        help: "Per-arg byte cap on recorded values (k/m/g suffix accepted)",
         requires_msg: "morloc make --debug",
         kind: FlagKind::Str,
     },
@@ -865,13 +863,29 @@ pub fn run_args_to_config(args: &RunArgs) -> (NexusConfig, String) {
 /// The eval waiver's environment form, usable where a container cannot pass
 /// a flag without restating its whole command.
 fn eval_waived_by_environment() -> bool {
-    std::env::var("MORLOC_EVAL_ALLOW_NO_AUTH").map(|v| !v.is_empty()).unwrap_or(false)
+    !morloc_runtime_types::env::EVAL_AUTH.get().unwrap_or_else(|e| morloc_runtime_types::env::exit_on(e))
+}
+
+/// What the nexus takes from its environment before it removes it (ENV-9).
+pub struct Inherited {
+    prog_name: Option<String>,
+    mcp_token: Option<String>,
+}
+
+pub fn inherited() -> &'static Inherited {
+    use morloc_runtime_types::env;
+    static TAKEN: morloc_runtime_types::publish_once::PublishOnce<Inherited> =
+        morloc_runtime_types::publish_once::PublishOnce::new();
+    TAKEN.get_or_init(|| Inherited {
+        prog_name: env::PROG_NAME.get().unwrap_or_else(|e| env::exit_on(e)),
+        mcp_token: env::MCP_TOKEN.get().unwrap_or_else(|e| env::exit_on(e)),
+    })
 }
 
 /// The bearer token from MORLOC_MCP_TOKEN, which keeps it off the process
 /// argv (invisible to `ps`).
 fn token_from_environment() -> Option<String> {
-    std::env::var("MORLOC_MCP_TOKEN").ok().filter(|s| !s.is_empty())
+    inherited().mcp_token.clone()
 }
 
 /// Translate a parsed [`DaemonArgs`] block into a [`NexusConfig`].
@@ -957,16 +971,11 @@ pub fn router_args_to_config(args: &RouterArgs) -> NexusConfig {
     cfg
 }
 
-/// The program name to show in Usage/help lines. Prefers `MORLOC_PROG_NAME`
-/// -- the launcher's own `$0` (e.g. `./main`), exported by the generated
-/// wrapper script -- so help reflects how the user actually invoked the
-/// program. Falls back to `fallback` (the module name) for a direct
-/// `morloc-nexus <mode> <manifest>` invocation with no wrapper.
+/// The program name to show in Usage/help lines: the launcher's own `$0`,
+/// else `fallback` (the module name) for a direct `morloc-nexus <mode>
+/// <manifest>` invocation with no wrapper.
 pub fn program_display_name(fallback: &str) -> String {
-    std::env::var("MORLOC_PROG_NAME")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| fallback.to_string())
+    inherited().prog_name.clone().unwrap_or_else(|| fallback.to_string())
 }
 
 /// True when the argv slice requests help. Lets the daemon/mcp help
@@ -2576,7 +2585,7 @@ mod tests {
             "morloc-nexus",
             "run",
             "--output-form",
-            "mpk",
+            "voidstar",
             "main.manifest",
         ])
         .unwrap();
@@ -2584,7 +2593,7 @@ mod tests {
             Mode::Run(r) => {
                 let (cfg, target) = run_args_to_config(&r);
                 assert_eq!(target, "main.manifest");
-                assert_eq!(cfg.output_format, OutputFormat::MessagePack);
+                assert_eq!(cfg.output_format, OutputFormat::VoidStar);
             }
             _ => panic!("expected Run mode"),
         }
@@ -2639,7 +2648,7 @@ mod tests {
         format!(
             "#!/bin/sh\n\
              # morloc-manifest: {rel}\n\
-             export MORLOC_PROG_NAME=\"$0\"\n\
+             export _MORLOC_PROG_NAME=\"$0\"\n\
              self=\"$0\"\n\
              case \"$self\" in */*) : ;; *) self=$(command -v -- \"$0\") || self=./$0 ;; esac\n\
              while [ -L \"$self\" ]; do l=$(readlink -- \"$self\"); case \"$l\" in /*) self=$l ;; *) self=${{self%/*}}/$l ;; esac; done\n\
@@ -2658,7 +2667,7 @@ mod tests {
         format!(
             "#!/bin/sh\n\
              # morloc-manifest: {rel}\n\
-             export MORLOC_PROG_NAME=\"$0\"\n\
+             export _MORLOC_PROG_NAME=\"$0\"\n\
              self=\"$0\"\n\
              case \"$self\" in */*) : ;; *) self=$(command -v -- \"$self\") ;; esac\n\
              d=$(CDPATH= cd -- \"$(dirname -- \"$self\")\" && pwd)\n\
@@ -2674,7 +2683,7 @@ mod tests {
         format!(
             "#!/bin/sh\n\
              # morloc-manifest: {p}\n\
-             export MORLOC_PROG_NAME=\"$0\"\n\
+             export _MORLOC_PROG_NAME=\"$0\"\n\
              exec morloc-nexus run '{p}' \"$@\"\n",
             p = manifest_path
         )
@@ -2686,7 +2695,7 @@ mod tests {
     fn undeclared_wrapper_self_relative(rel_manifest: &str) -> Vec<u8> {
         format!(
             "#!/bin/sh\n\
-             export MORLOC_PROG_NAME=\"$0\"\n\
+             export _MORLOC_PROG_NAME=\"$0\"\n\
              self=\"$0\"\n\
              case \"$self\" in */*) : ;; *) self=$(command -v -- \"$self\") ;; esac\n\
              d=$(CDPATH= cd -- \"$(dirname -- \"$self\")\" && pwd)\n\
@@ -2699,7 +2708,7 @@ mod tests {
     /// A launcher carrying no declaration, in the absolute shape.
     fn undeclared_wrapper_absolute(manifest_path: &str) -> Vec<u8> {
         format!(
-            "#!/bin/sh\nexport MORLOC_PROG_NAME=\"$0\"\nexec morloc-nexus run '{}' \"$@\"\n",
+            "#!/bin/sh\nexport _MORLOC_PROG_NAME=\"$0\"\nexec morloc-nexus run '{}' \"$@\"\n",
             manifest_path
         )
         .into_bytes()

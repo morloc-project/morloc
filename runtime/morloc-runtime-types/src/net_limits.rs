@@ -37,6 +37,27 @@ pub unsafe fn linger_close(fd: libc::c_int) {
     libc::close(fd);
 }
 
+/// The body of the reply to a connection past the cap (NET-3).
+pub const BUSY_BODY: &[u8] = br#"{"error":"too many connections"}"#;
+
+/// Send `reply` without blocking, discard a little of what the client
+/// sent, then close the connection (NET-3).
+pub fn refuse_busy(conn: std::os::fd::OwnedFd, reply: &[u8]) {
+    use std::os::fd::AsRawFd;
+    let fd = conn.as_raw_fd();
+    unsafe {
+        libc::send(fd, reply.as_ptr() as *const libc::c_void, reply.len(), libc::MSG_DONTWAIT);
+        // NET-3: unread request bytes at close would reset the connection and lose the reply.
+        libc::shutdown(fd, libc::SHUT_WR);
+        let mut buf = [0u8; 4096];
+        for _ in 0..16 {
+            if libc::recv(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len(), libc::MSG_DONTWAIT) <= 0 {
+                break;
+            }
+        }
+    }
+}
+
 /// Read up to `len` bytes into `buf` from `fd`, giving up at `until`
 /// however the bytes trickle in. `Ok(0)` is end of file.
 ///

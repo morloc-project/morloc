@@ -24,6 +24,7 @@ module Morloc.ProgramBuilder.Build
   , withStagingCleanup
   ) where
 
+import qualified Morloc.Env as Env
 import Control.Exception (IOException, try)
 import Control.Monad.Except (catchError, throwError)
 import qualified Data.Map as Map
@@ -42,7 +43,7 @@ import Morloc.ProgramBuilder.Install (matchGlob)
 import Morloc.ProgramBuilder.Paths (buildDirName, buildMarker)
 import qualified Morloc.System as MS
 import qualified System.Directory as SD
-import System.Environment (getEnvironment, getExecutablePath, lookupEnv)
+import System.Environment (getEnvironment, getExecutablePath)
 import System.Exit (ExitCode (..))
 import System.FilePath (takeDirectory, takeFileName, (</>))
 import Control.Monad (filterM)
@@ -257,13 +258,13 @@ checkToolBins = do
 
 -- | Provision a program's declared package dependencies before its pools are
 -- compiled, by invoking the environment's build hook: an external program named
--- by @MORLOC_BUILD_HOOK@,
+-- by @_MORLOC_BUILD_HOOK@,
 -- run as @<hook> sync --name <key> --spec envspec.json --root <projectRoot>@.
 -- @projectRoot@ is the absolute directory the hook resolves local (filesystem
 -- path) dependencies against; the caller resolves it before the build changes
 -- directory, since this runs from inside the staging tree. Runs only when BUILDING
 -- (not eval -- the manager provisions that) INSIDE a managed environment
--- (@MORLOC_ENV@ set) a program that declares dependencies or has a pool; every
+-- (@_MORLOC_ENV@ set) a program that declares dependencies or has a pool; every
 -- other case is a silent no-op. CWD is the staging build dir, so the freshly
 -- written @envspec.json@ is at a relative path.
 --
@@ -274,7 +275,7 @@ checkToolBins = do
 -- closure, and the hook's cached solve is a near-no-op; when a user runs the
 -- install directly inside the environment, this is the only provisioning step.
 --
--- The compiler's own path is passed to the hook as @MORLOC_BIN@ so the hook's
+-- The compiler's own path is passed to the hook as @_MORLOC_BIN@ so the hook's
 -- reverse @morloc lang-support@ call resolves the exact driving compiler without
 -- relying on PATH.
 --
@@ -289,7 +290,7 @@ syncEnvDeps projectRoot = do
   isEval <- MM.gets stateEvalMode
   isInstall <- MM.gets stateInstall
   usesLangs <- MM.gets stateEnvSpecLangs
-  mEnv <- liftIO $ lookupEnv "MORLOC_ENV"
+  mEnv <- liftIO $ Env.lookupText Env.managedEnv
   let declaresDeps = any packageHasDeps metas
       -- A program that merely USES a language (has a pool) needs that language's
       -- toolchain/runtime provisioned on demand, even with no declared package
@@ -317,9 +318,9 @@ syncEnvDeps projectRoot = do
     -- instead -- the languages may already be provisioned (by `mim new`/init), so
     -- a missing hook must not brick a build that would otherwise succeed.
     runSync requireHook installed key root = do
-      mhook <- liftIO $ lookupEnv "MORLOC_BUILD_HOOK"
+      mhook <- liftIO $ Env.lookupPath Env.buildHook
       case mhook of
-        Just hook | not (null hook) -> do
+        Just hook -> do
           MM.say $ "Provisioning environment dependencies (" <> pretty hook <> " sync)..."
           self <- liftIO getExecutablePath
           result <- liftIO (runHook hook self installed key root)
@@ -330,33 +331,31 @@ syncEnvDeps projectRoot = do
             Right (ExitFailure _) ->
               MM.throwFailed
                 "environment dependency provisioning failed (see the output above)."
-        -- MORLOC_ENV is set (a managed env that expects provisioning) but no build
-        -- hook is named.
         _ | requireHook ->
               MM.throwFailed . vsep $
-                [ "This program declares package dependencies and MORLOC_ENV is set, but"
-                , "MORLOC_BUILD_HOOK names no provisioning program. A managed environment"
-                , "must export MORLOC_BUILD_HOOK (the dependency agent, e.g. mim) so"
+                [ "This program declares package dependencies and" <+> envName Env.managedEnv <+> "is set, but"
+                , envName Env.buildHook <+> "names no provisioning program. A managed environment"
+                , "must export" <+> envName Env.buildHook <+> "(the dependency agent, e.g. mim) so"
                 , "'morloc make' can provision declared dependencies before the pools are"
                 , "compiled. Re-provision the environment (e.g. 'mim update --env <env>')."
                 ]
           | otherwise ->
               MM.say . vsep $
-                [ "Warning: MORLOC_ENV is set but MORLOC_BUILD_HOOK names no provisioning"
+                [ "Warning:" <+> envName Env.managedEnv <+> "is set but" <+> envName Env.buildHook <+> "names no provisioning"
                 , "program, so on-demand language provisioning is skipped. If a pool fails"
                 , "to compile on a missing toolchain, re-provision the environment"
                 , "(e.g. 'mim update --env <env>')."
                 ]
 
     -- Inherit the terminal so the hook and the pixi it spawns stream progress
-    -- live; capturing would silence a successful install. MORLOC_BIN carries THIS
+    -- live; capturing would silence a successful install. _MORLOC_BIN carries THIS
     -- compiler's path so the hook's reverse `morloc lang-support` call resolves
     -- the driving compiler without relying on PATH. `try` keeps a spawn failure
     -- (e.g. a non-executable hook) inside the error monad.
     runHook :: FilePath -> FilePath -> Bool -> String -> FilePath -> IO (Either IOException ExitCode)
     runHook hook self installed key root = try $ do
       baseEnv <- getEnvironment
-      let childEnv = ("MORLOC_BIN", self) : filter ((/= "MORLOC_BIN") . fst) baseEnv
+      let childEnv = (Env.varName Env.bin, self) : filter ((/= Env.varName Env.bin) . fst) baseEnv
           -- --root is the project root (the entry module's directory), against
           -- which local (filesystem-path) dependency paths are resolved.
           args =
@@ -441,12 +440,12 @@ requireInstalledRuntime langs = do
   buildConfig <- liftIO $ MC.loadBuildConfig config
   let sanitize = fromMaybe False (buildConfigSanitize buildConfig)
   problems <- liftIO $ installedRuntimeMismatches sanitize (map ML.langName langs) (MC.configHome config)
-  mEnv <- liftIO $ lookupEnv "MORLOC_ENV"
-  mImmutable <- liftIO $ lookupEnv "MORLOC_IMMUTABLE"
+  mEnv <- liftIO $ Env.lookupText Env.managedEnv
+  isImmutable <- liftIO $ Env.lookupFlag Env.immutable False
   let remedy :: String
-      remedy = case (mImmutable, mEnv) of
-          (Just i, _) | not (null i) && i /= "0" -> "rebuild this read-only environment with `mim update --reinit`"
-          (_, Just e) | not (null e) -> "run `morloc init -f`, or update the environment with `mim update --reinit`"
+      remedy = case (isImmutable, mEnv) of
+          (True, _) -> "rebuild this read-only environment with `mim update --reinit`"
+          (_, Just _) -> "run `morloc init -f`, or update the environment with `mim update --reinit`"
           _ -> "run `morloc init -f`"
       (byInit, byEnv) = partition mismatchInitRepairs problems
   unless (null problems) $
@@ -482,3 +481,6 @@ removeMatching pattern = do
           | not (isDoesNotExistError e) ->
               MM.throwFailed $ "Cannot remove" <+> pretty path <> ":" <+> pretty (show e)
         _ -> return ()
+
+envName :: Env.Var -> MDoc
+envName = pretty . Env.varName

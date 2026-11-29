@@ -1,5 +1,5 @@
 """Compare a run of every case with the oracle's (oracle.txt: a build with
-MORLOC_NO_MOVES=1, rebuilt by `make oracle`): a case is printed with its
+MORLOC_TEST_MOVES=off, rebuilt by `make oracle`): a case is printed with its
 value and copies, and is BAD when it failed, oracle.txt has no entry for
 it, its value differs from the oracle's, or it copied more than the oracle
 did. A third run, of a sanitizer build, must agree with the first

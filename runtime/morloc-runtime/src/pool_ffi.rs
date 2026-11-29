@@ -7,8 +7,6 @@ use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Condvar};
 
-// ── C-compatible types matching pool.h ───────────────────────────────────────
-
 pub type PoolDispatchFn = unsafe extern "C" fn(
     mid: u32, args: *mut *const u8, nargs: usize, ctx: *mut c_void,
 ) -> *mut u8;
@@ -33,8 +31,6 @@ pub struct PoolConfig {
 unsafe impl Send for PoolConfig {}
 unsafe impl Sync for PoolConfig {}
 
-// ── Global state ─────────────────────────────────────────────────────────────
-
 static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 // The write end of a pipe the accept loop watches, written by the SIGTERM
 // handler so the loop wakes at once; -1 before the loop makes it.
@@ -52,8 +48,6 @@ extern "C" fn pool_sigterm_handler(_sig: i32) {
         }
     })
 }
-
-// ── Packet dispatch ──────────────────────────────────────────────────────────
 
 pub(crate) unsafe fn pool_dispatch_packet(
     packet: *const u8,
@@ -137,8 +131,6 @@ unsafe fn fail_from_errmsg(errmsg: *mut c_char) -> *mut u8 {
     pkt
 }
 
-// ── Helpers ──────────────────────────────────────────────────────────────────
-
 unsafe fn try_send_fail(client_fd: i32, msg: *const c_char) {
     use crate::packet_ffi::make_fail_packet;
     use crate::ipc_ffi::send_packet_to_foreign_server;
@@ -150,8 +142,6 @@ unsafe fn try_send_fail(client_fd: i32, msg: *const c_char) {
         if !err.is_null() { libc::free(err as *mut c_void); }
     }
 }
-
-// ── Thread mode job queue ────────────────────────────────────────────────────
 
 // Every count that decides whether to start a worker, kept under one mutex so
 // that a job, a worker becoming free and a worker retiring are seen in a
@@ -294,17 +284,10 @@ impl JobQueue {
 // fails to start before the jobs waiting for one are failed.
 const START_ATTEMPTS: u32 = 50;
 
-// How long a surplus worker stays idle before it exits, unless
-// MORLOC_POOL_IDLE_TIMEOUT_MS says otherwise; fork pools use the same.
 pub(crate) fn worker_idle_timeout() -> std::time::Duration {
-    std::env::var("MORLOC_POOL_IDLE_TIMEOUT_MS")
-        .ok()
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .map(std::time::Duration::from_millis)
-        .unwrap_or(std::time::Duration::from_secs(60))
+    use morloc_runtime_types::env;
+    std::time::Duration::from_millis(env::POOL_IDLE_TIMEOUT_MS.get().unwrap_or_else(|e| env::exit_on(e)))
 }
-
-// ── Worker thread ────────────────────────────────────────────────────────────
 
 // STATE-7
 const WORKER_STACK_SIZE: usize = 8 << 20;
@@ -517,8 +500,6 @@ unsafe fn wait_next_request(fd: i32, peer: Option<&crate::ipc_ffi::Peer>) -> boo
     }
 }
 
-// ── Accept loop ──────────────────────────────────────────────────────────────
-
 unsafe fn serve(config: &PoolConfig, socket_path: *const c_char, tmpdir: *const c_char, shm_basename: *const c_char) -> i32 {
     use crate::ipc_ffi::{accept_or_watch, close_daemon, start_daemon, Accepted};
 
@@ -625,8 +606,6 @@ unsafe fn serve(config: &PoolConfig, socket_path: *const c_char, tmpdir: *const 
     0
 }
 
-// ── Entry point ──────────────────────────────────────────────────────────────
-
 /// Stop a streaming pool from handing its heap back to the kernel between
 /// batches.
 ///
@@ -652,7 +631,8 @@ unsafe fn serve(config: &PoolConfig, socket_path: *const c_char, tmpdir: *const 
 /// alone.
 #[cfg(target_env = "gnu")]
 pub(crate) unsafe fn tune_allocator(heap: AllocatorTuning) {
-    if std::env::var_os("MORLOC_MALLOC_TUNING").as_deref() == Some(std::ffi::OsStr::new("off")) {
+    use morloc_runtime_types::env;
+    if !env::MALLOC_TUNING.get().unwrap_or_else(|e| env::exit_on(e)) {
         return;
     }
     let set = |env: &str, param: libc::c_int, value: Option<libc::c_int>| {
@@ -685,18 +665,9 @@ const STREAMING_POOL_HEAP: AllocatorTuning = AllocatorTuning {
 };
 
 pub(crate) fn fork_pool_heap() -> Option<AllocatorTuning> {
-    const DEFAULT: libc::c_int = 16 * 1024 * 1024;
-    let pad = match std::env::var("MORLOC_FORK_HEAP_PAD") {
-        Ok(v) if v.trim() == "off" => return None,
-        Ok(v) => match v.trim().parse::<libc::c_int>() {
-            Ok(n) if n >= 0 => n,
-            _ => {
-                eprintln!("morloc: ignoring MORLOC_FORK_HEAP_PAD={v:?}: not a byte count or `off`");
-                DEFAULT
-            }
-        },
-        Err(_) => DEFAULT,
-    };
+    use morloc_runtime_types::env;
+    let pad = env::FORK_HEAP_PAD_BYTES.get().unwrap_or_else(|e| env::exit_on(e));
+    let pad = libc::c_int::try_from(pad).ok().filter(|&p| p > 0)?;
     Some(AllocatorTuning { mmap_threshold: None, trim_threshold: pad, top_pad: pad })
 }
 

@@ -26,28 +26,13 @@ use std::ptr;
 use crate::file::{Classification, FooterInfo};
 use crate::process::{path_to_cstring, take_c_errmsg};
 
-extern "C" {
-    fn mlc_view_stream_to_stream(
-        in_path: *const c_char,
-        out_path: *const c_char,
-        compression_level: u8,
-        schema_override: *const c_char,
-        out_subpackets: *mut u64,
-        errmsg: *mut *mut c_char,
-    ) -> i32;
-    fn mlc_view_data_to_stream(
-        in_path: *const c_char,
-        out_path: *const c_char,
-        compression_level: u8,
-        out_subpackets: *mut u64,
-        errmsg: *mut *mut c_char,
-    ) -> i32;
-}
+use crate::sys::{mlc_view_data_to_stream, mlc_view_stream_to_stream};
 
 /// Default size threshold above which buffered outputs (stream ->
 /// data materialisation, single-value formats on large streams)
 /// require `--force`. Overridable via `MORLOC_VIEW_MAX_BUFFER_BYTES`.
-pub const DEFAULT_LARGE_BUFFER_BYTES: u64 = 1 << 30; // 1 GiB
+pub const DEFAULT_LARGE_BUFFER_BYTES: u64 = 1 << 30;
+const _: () = assert!(morloc_runtime_types::env::VIEW_MAX_BUFFER_BYTES.kind.default == DEFAULT_LARGE_BUFFER_BYTES);
 
 /// Which policy triggered a guardrail refusal, for error messages.
 #[derive(Debug, Clone, Copy)]
@@ -60,10 +45,7 @@ pub enum GuardrailKind {
 
 /// Read the `--force` size threshold. Env var overrides the default.
 pub fn size_threshold_bytes() -> u64 {
-    std::env::var("MORLOC_VIEW_MAX_BUFFER_BYTES")
-        .ok()
-        .and_then(|s| s.parse::<u64>().ok())
-        .unwrap_or(DEFAULT_LARGE_BUFFER_BYTES)
+    morloc_runtime_types::env::VIEW_MAX_BUFFER_BYTES.get().unwrap_or_else(|e| morloc_runtime_types::env::exit_on(e))
 }
 
 /// Return an error string when a guardrail fires. The message names
@@ -80,8 +62,6 @@ pub fn refuse(kind: GuardrailKind, detail: &str) -> String {
         ),
     }
 }
-
-// ── Path helpers ──────────────────────────────────────────────────────────
 
 /// Compute the atomic-write scratch path for a given output path.
 /// `foo/out.packet` -> `foo/out.packet.partial`.
@@ -104,8 +84,6 @@ pub fn commit_partial(partial: &Path, final_path: &Path) -> Result<(), String> {
     })
 }
 
-// ── DATA <-> DATA ────────────────────────────────────────────────────────
-
 /// Byte-copy `in_path` to `out_path`. Used for DATA -> DATA when the
 /// caller has not passed `--schema` (no re-emit needed).
 pub fn data_to_data_copy(in_path: &Path, out_path: &Path) -> Result<(), String> {
@@ -114,8 +92,6 @@ pub fn data_to_data_copy(in_path: &Path, out_path: &Path) -> Result<(), String> 
         .map_err(|e| format!("byte-copy from '{}' failed: {}", in_path.display(), e))?;
     commit_partial(&partial, out_path)
 }
-
-// ── DATA -> STREAM ───────────────────────────────────────────────────────
 
 /// Convert a DATA_PACKET file to a STREAM_PACKET file via the runtime
 /// FFI `mlc_view_data_to_stream`. Returns the number of sub-packets
@@ -149,8 +125,6 @@ pub fn data_to_stream(
     commit_partial(&partial, out_path)?;
     Ok(n)
 }
-
-// ── STREAM -> STREAM ─────────────────────────────────────────────────────
 
 /// Convert a STREAM_PACKET file to another STREAM_PACKET file via
 /// `mlc_view_stream_to_stream`. Handles footer-less input as a
@@ -196,8 +170,6 @@ pub fn stream_to_stream(
     Ok(n)
 }
 
-// ── Guardrail helper: projected size for stream -> data ─────────────────
-
 /// Projected uncompressed payload size for a stream input, used by
 /// the `--force` gate when converting stream -> data. Uses the
 /// footer's `bytes_uncompressed_total` when present; for footer-less
@@ -223,8 +195,6 @@ pub fn projected_stream_uncompressed_bytes(footer: &FooterInfo, in_path: &Path) 
 pub fn projected_data_working_set_bytes(in_path: &Path) -> u64 {
     std::fs::metadata(in_path).map(|m| m.len()).unwrap_or(0)
 }
-
-// ── Classification helpers ───────────────────────────────────────────────
 
 /// True iff the input is a MORLOC_DATA_PACKET file (regardless of
 /// format subtype).

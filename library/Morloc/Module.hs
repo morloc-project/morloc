@@ -77,6 +77,7 @@ module Morloc.Module
 
     -- * Case-insensitive filesystems (exported for testing)
   , caseClash
+  , setupScriptEnv
   ) where
 
 import Control.Applicative (optional)
@@ -103,6 +104,7 @@ import qualified Data.Time.Clock.POSIX as Time
 import qualified Data.Yaml as Yaml
 import qualified Data.Yaml.Config as YC
 import qualified Morloc.Config as Config
+import qualified Morloc.Env as Env
 import Morloc.Data.Doc
 import Morloc.Data.Json
 import qualified Morloc.Data.Text as MT
@@ -487,6 +489,11 @@ withModuleLock fdbDir name action = do
   tell logs
   either throwError return r
 
+-- | The environment of a setup script: the inherited one with each variable
+-- of @extra@ replacing any inherited value of the same name.
+setupScriptEnv :: [(String, String)] -> [(String, String)] -> [(String, String)]
+setupScriptEnv base extra = Map.toList (Map.fromList (base ++ extra))
+
 -- | Spawn the module's setup script. Working directory is the module's
 -- installed location, stdout and stderr stream to the morloc process's
 -- stderr so the user sees pip/apt-get/etc. output live. The morloc
@@ -504,19 +511,17 @@ runSetupScript config mid meta targetDir setupPath = do
   let dirs = exposeDirsFor config mid
       name = moduleKey mid
       extraEnv =
-        [ ("MORLOC_HOME",            Config.configHome config)
-        , ("MORLOC_MODULE_NAME",     MT.unpack (midName mid))
-        , ("MORLOC_MODULE_LIBRARY",  MT.unpack (midLibrary mid))
-        , ("MORLOC_MODULE_VERSION",  MT.unpack (packageVersion meta))
-        , ("MORLOC_MODULE_DIR",      targetDir)
-        , ("MORLOC_PLANE_DIR",       Config.configLibrary config)
-        , ("MORLOC_EXPOSE_CPP_DIR",  exposeCppDir dirs)
-        , ("MORLOC_EXPOSE_PY_DIR",   exposePyDir dirs)
-        , ("MORLOC_EXPOSE_R_DIR",    exposeRDir dirs)
+        [ (Env.varName Env.home, Config.configHome config)
+        , (Env.varName Env.moduleName, MT.unpack (midName mid))
+        , (Env.varName Env.moduleLibrary, MT.unpack (midLibrary mid))
+        , (Env.varName Env.moduleVersion, MT.unpack (packageVersion meta))
+        , (Env.varName Env.moduleDir, targetDir)
+        , (Env.varName Env.planeDir, Config.configLibrary config)
+        , (Env.varName Env.exposeCppDir, exposeCppDir dirs)
+        , (Env.varName Env.exposePyDir, exposePyDir dirs)
+        , (Env.varName Env.exposeRDir, exposeRDir dirs)
         ]
-      -- Later entries shadow earlier ones, so the MORLOC_* additions win
-      -- over any stray values in the inherited environment.
-      mergedEnv = baseEnv ++ extraEnv
+      mergedEnv = setupScriptEnv baseEnv extraEnv
       cp = (proc "bash" [setupPath])
         { std_out = UseHandle stderr
         , cwd     = Just targetDir

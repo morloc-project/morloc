@@ -9,10 +9,10 @@
 --- stepCpp ---
 "4:rename x y"
 --- planRust ---
-"p\/fail\/mkdir d"
+"p/fail/mkdir d"
 --- planCpp ---
-"q\/info\/noop"
+"q/info/noop"
 --- madeRust ---
 {"label":"built","first":{"Rename":["a","b"]},"level":"Warn"}
 --- crossed ---
-"both\/warn\/rename a b"
+"both/warn/rename a b"

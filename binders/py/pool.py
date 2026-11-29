@@ -26,6 +26,8 @@ class _SocketPaths(dict):
 
 _mlc_socket_paths = _SocketPaths()
 
+_MLC_POOL_SOCKET_PREFIX = "pipe-"
+
 # The language preamble (runtime bootstrap: `import pymorloc as morloc`, path
 # setup) and the generated schema/closure tables run at module top, in the
 # coordinator parent -- they are thread-free and the parent depends on them.
@@ -456,7 +458,7 @@ def mlc_spawn(f, handle, schema):
     # producer's OStream argument, after its captured values.
     home, mid, packets = mlc_reify(f, MLC_HOME_LANG)
     packets = list(packets) + [morloc.put_value(handle, schema, True)]
-    sock = _mlc_socket_paths["pipe-" + home]
+    sock = _mlc_socket_paths[_MLC_POOL_SOCKET_PREFIX + home]
     morloc.mlc_spawn(sock, mid, packets, handle)
 
 
@@ -535,7 +537,7 @@ def mlc_reflect_from_tuple(tup, arg_codecs, res_codec):
     home_lang, mid, captured = tup
     # A [U8] decodes as a list (NATIVE-7); foreign_call takes packets as bytes.
     captured = [bytes(p) for p in captured]
-    sock = _mlc_socket_paths["pipe-" + home_lang]
+    sock = _mlc_socket_paths[_MLC_POOL_SOCKET_PREFIX + home_lang]
     def _call(*args):
         own = [mlc_encode(a, s) for a, s in zip(args, arg_codecs)]
         return _mlc_call_released(sock, mid, list(captured) + own, own, res_codec)
@@ -602,7 +604,7 @@ def _mlc_papply_remote(f, origin, xs):
         more = [mlc_encode(x, c, True) for x, c in zip(xs, arg_codecs)]
         return mlc_reflect_from_tuple(
             (home_lang, mid, list(packets) + more), arg_codecs[len(xs):], res_codec)
-    sock = _mlc_socket_paths["pipe-" + home_lang]
+    sock = _mlc_socket_paths[_MLC_POOL_SOCKET_PREFIX + home_lang]
     own = [mlc_encode(x, c) for x, c in zip(xs[:take], arg_codecs)]
     tup = _mlc_call_released(sock, smid, list(packets) + own, own, None)
     g = mlc_reflect_from_tuple(tup, arg_codecs[take:], res_codec)
@@ -776,12 +778,6 @@ if __name__ == "__main__":
         _mp.set_start_method("fork", force=True)
     except (RuntimeError, ValueError):
         pass
-
-    # Python pools fork their workers; there is no other model.
-    if os.environ.get("MORLOC_PY_POOL", "").strip().lower() not in ("", "fork"):
-        print(f"morloc py pool: MORLOC_PY_POOL={os.environ['MORLOC_PY_POOL']} is not supported; "
-              "Python pools fork their workers", file=sys.stderr)
-        sys.exit(1)
 
     # Health check: confirm imports loaded and print version
     if len(sys.argv) > 1 and sys.argv[1] == "--health":

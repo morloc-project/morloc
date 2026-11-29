@@ -121,7 +121,7 @@ Status 2026-10-15 (read, not re-measured; lib/biolib rnaseq R19/R20):
 [measured] model/performance ENC-3, run
 2026-10-15-0459-6915296a+dirty-simd-audit (C++ producer, 8-byte strings,
 `-o` file): 112 ns per element as packet and 101 as voidstar, against 88
-as JSON and 69 as MessagePack; a `[U64]` packet costs 18. Not located.
+as JSON; a `[U64]` packet costs 18. Not located.
 
 ## 5. Table arguments break TBL-1 and TBL-2
 

@@ -10,6 +10,7 @@ use std::ptr;
 use crate::error::{clear_errmsg, set_errmsg, MorlocError};
 use crate::schema::{self};
 use crate::shm::{self, AbsPtr, RelPtr, ShmHeader};
+use morloc_runtime_types::slots::{self, INT_SLOT_WIDTH};
 pub use crate::cschema::CSchema;
 
 /// The ABI/wire-format version compiled into this libmorloc.so (see morloc.h's
@@ -28,7 +29,7 @@ pub(crate) fn morloc_build_id() -> u64 {
 /// it, or the installed binding that calls this (`binding`, 0 for code
 /// compiled into the program), belongs to another build.
 pub(crate) fn morloc_require_build(binding: u64) {
-    let nexus = std::env::var(morloc_runtime_types::BUILD_ID_ENV).ok();
+    let nexus = morloc_runtime_types::env::BUILD_ID.get().ok().flatten();
     let binding = (binding != 0).then_some(binding);
     if let Some(why) = morloc_runtime_types::build_skew(morloc_build_id(), binding, nexus.as_deref()) {
         let line = format!("Error: {why}\n");
@@ -38,8 +39,6 @@ pub(crate) fn morloc_require_build(binding: u64) {
         }
     }
 }
-
-// ── Macro for ERRMSG-pattern FFI wrappers ──────────────────────────────────
 
 /// Wrap a Rust Result-returning expression into the C ERRMSG convention.
 /// On success: clears errmsg, returns the value.
@@ -58,8 +57,6 @@ macro_rules! ffi_try {
 }
 
 // CSchema type and conversions are in cschema.rs (always compiled).
-
-// ── SHM functions ──────────────────────────────────────────────────────────
 
 pub(crate) unsafe fn shinit(
     shm_basename: *const c_char,
@@ -93,7 +90,7 @@ pub(crate) unsafe fn morloc_shretire(errmsg: *mut *mut c_char) -> bool {
 pub(crate) unsafe fn stream_registry_init(
     errmsg: *mut *mut c_char,
 ) -> usize {
-    ffi_try!(errmsg, usize::MAX, crate::stream::registry_init())
+    ffi_try!(errmsg, usize::MAX, crate::stream::registry_bootstrap())
 }
 
 pub(crate) unsafe fn shm_set_fallback_dir(dir: *const c_char) {
@@ -154,7 +151,7 @@ pub(crate) unsafe fn rel2abs_extent(ptr: RelPtr, extent: usize, errmsg: *mut *mu
     ffi_try!(errmsg, ptr::null_mut(), shm::rel2abs_extent(ptr, extent).map(|p| p as *mut c_void))
 }
 
-// PANIC-14: a pool's defect exit asks this before it ends with 70.
+// PANIC-14: a pool's defect exit asks this before it ends with MORLOC_PANIC_EXIT_STATUS.
 pub(crate) unsafe fn morloc_exit_if_shared_memory_lost(msg: *const c_char) {
     if !msg.is_null() {
         shm::exit_if_shared_memory_lost(&CStr::from_ptr(msg).to_string_lossy());
@@ -175,8 +172,6 @@ pub(crate) unsafe fn morloc_payload_region_error(
 pub(crate) unsafe fn abs2rel(ptr: *mut c_void, errmsg: *mut *mut c_char) -> RelPtr {
     ffi_try!(errmsg, shm::RELNULL, shm::abs2rel(ptr as AbsPtr))
 }
-
-// ── Schema functions ───────────────────────────────────────────────────────
 
 pub(crate) unsafe fn parse_schema(
     schema_str: *const c_char,
@@ -229,89 +224,8 @@ pub(crate) unsafe fn morloc_f32_from_f64(v: f64, out: *mut f32) -> i32 {
 
 // Hash: morloc_xxh64 is provided by utility.c (via xxhash.h inline)
 
-// ── Serialization ──────────────────────────────────────────────────────────
-
-pub(crate) unsafe fn pack_with_schema(
-    mlc: *const c_void,
-    schema: *const CSchema,
-    mpkptr: *mut *mut c_char,
-    mpk_size: *mut usize,
-    errmsg: *mut *mut c_char,
-) -> i32 {
-    clear_errmsg(errmsg);
-    *mpkptr = ptr::null_mut();
-    *mpk_size = 0;
-
-    let rs = crate::packet_ffi::rust_schema(schema);
-    match crate::mpack::pack_with_schema(mlc as AbsPtr, &rs) {
-        Ok(data) => {
-            *mpk_size = data.len();
-            let buf = libc::malloc(data.len()) as *mut u8;
-            if buf.is_null() {
-                set_errmsg(errmsg, &MorlocError::Shm("malloc failed".into()));
-                return 1;
-            }
-            std::ptr::copy_nonoverlapping(data.as_ptr(), buf, data.len());
-            *mpkptr = buf as *mut c_char;
-            0
-        }
-        Err(e) => {
-            set_errmsg(errmsg, &e);
-            1
-        }
-    }
-}
-
-pub(crate) unsafe fn pack(
-    mlc: *const c_void,
-    schema_str: *const c_char,
-    mpkptr: *mut *mut c_char,
-    mpk_size: *mut usize,
-    errmsg: *mut *mut c_char,
-) -> i32 {
-    clear_errmsg(errmsg);
-    let s = CStr::from_ptr(schema_str).to_string_lossy();
-    let schema = match schema::parse_schema(&s) {
-        Ok(s) => s,
-        Err(e) => {
-            set_errmsg(errmsg, &e);
-            return 1;
-        }
-    };
-    let cs = CSchema::from_rust(&schema);
-    let result = pack_with_schema(mlc, cs, mpkptr, mpk_size, errmsg);
-    free_schema(cs);
-    result
-}
-
-pub(crate) unsafe fn unpack_with_schema(
-    mpk: *const c_char,
-    mpk_size: usize,
-    schema: *const CSchema,
-    mlcptr: *mut *mut c_void,
-    errmsg: *mut *mut c_char,
-) -> i32 {
-    clear_errmsg(errmsg);
-    *mlcptr = ptr::null_mut();
-
-    let data = std::slice::from_raw_parts(mpk as *const u8, mpk_size);
-    let rs = crate::packet_ffi::rust_schema(schema);
-    match crate::mpack::unpack_with_schema(data, &rs) {
-        Ok(ptr) => {
-            *mlcptr = ptr as *mut c_void;
-            0
-        }
-        Err(e) => {
-            set_errmsg(errmsg, &e);
-            1
-        }
-    }
-}
-
 // quoted, print_voidstar, pretty_print_voidstar, read_json_with_schema
 // are provided by json.c
-
-// ── Schema utility functions needed by C code ──────────────────────────────
 
 /// The size of the value at `data`, and an upper bound on the number of
 /// sub-allocations a deep copy of it takes.
@@ -457,7 +371,7 @@ impl<'a, 'r> SizeWalk<'a, 'r> {
 
 impl<'a, 'r> crate::walk::Walker<bool> for SizeWalk<'a, 'r> {
     fn step(&mut self, st: &mut crate::walk::Stack<bool>, f: crate::walk::Frame<bool>) -> Result<(), MorlocError> {
-        use crate::schema::SerialType;
+        use crate::schema::{Schema, SerialType};
         use crate::shm::{self, Array};
         use crate::walk::Visit;
 
@@ -478,12 +392,11 @@ impl<'a, 'r> crate::walk::Walker<bool> for SizeWalk<'a, 'r> {
         unsafe {
             match s.serial_type {
                 SerialType::Int => {
-                    // Inline BigInt: 16 bytes for size <= 1, extra limbs for overflow
-                    let size = *(data as *const usize);
+                    let size = slots::int_limbs(data);
                     let own = if size <= 1 {
-                        16 // inline: [size, value]
+                        INT_SLOT_WIDTH
                     } else {
-                        16 + std::mem::align_of::<u64>().saturating_sub(1)
+                        INT_SLOT_WIDTH + Schema::tail_slack(Schema::tail_align(SerialType::Int, None))
                             + size * std::mem::size_of::<u64>()
                     };
                     self.add(own - slot);
@@ -504,11 +417,11 @@ impl<'a, 'r> crate::walk::Walker<bool> for SizeWalk<'a, 'r> {
                         let path = crate::handle_scan::portable_path(sh::payload_handle(sh::read_payload(field)))?;
                         if !path.is_empty() {
                             own += sh::path_suballoc_size(path.len())
-                                + std::mem::align_of::<u64>() - 1;
+                                + Schema::tail_slack(Schema::tail_align(s.serial_type, None));
                         }
                     } else if sh::read_tag(field) == sh::TAG_PATH {
                         if let Some(block) = crate::voidstar::path_suballoc(&crate::voidstar::Arena, sh::read_payload(field))? {
-                            own += block.len() + std::mem::align_of::<u64>() - 1;
+                            own += block.len() + Schema::tail_slack(Schema::tail_align(s.serial_type, None));
                         }
                     }
                     self.add(own - slot);
@@ -523,8 +436,7 @@ impl<'a, 'r> crate::walk::Walker<bool> for SizeWalk<'a, 'r> {
                             self.add(own - slot);
                             return Ok(());
                         }
-                        // bumps to 64 for primitive numerics for SIMD/BLAS
-                        own += elem_schema.array_data_alignment().saturating_sub(1);
+                        own += Schema::tail_slack(Schema::tail_align(SerialType::Array, Some(elem_schema)));
                         // A flat data region (fixed-width element) sizes to a
                         // single multiply; a variable element must be walked.
                         // See Schema::array_data_is_flat -- do NOT test
@@ -569,20 +481,13 @@ impl<'a, 'r> crate::walk::Walker<bool> for SizeWalk<'a, 'r> {
                     // fields, so its flattened size is the slot, worst-case
                     // padding before the payload, and the payload's own total.
                     // A nullary arm has no payload and needs only the slot.
-                    let tag = *data;
-                    let arm = s.parameters.get(tag as usize).ok_or_else(|| {
-                        MorlocError::Serialization(format!(
-                            "variant tag {} is out of range; the type has {} arms",
-                            tag, s.size
-                        ))
-                    })?;
-                    let relptr = *(data.add(8) as *const shm::RelPtr);
+                    let arm = slots::variant_arm(s, *data)?;
+                    let relptr = slots::variant_payload(data);
                     if relptr == shm::RELNULL {
                         self.add(s.width - slot);
                     } else {
                         let payload = shm::rel2abs(relptr)?;
-                        let align = arm.alignment().max(1);
-                        self.add(s.width.saturating_add(align - 1) - slot);
+                        self.add(s.width.saturating_add(Schema::tail_slack(Schema::tail_align(SerialType::Variant, Some(arm)))) - slot);
                         self.child(st, &f, 0, arm, payload, false)?;
                     }
                 }
@@ -600,8 +505,7 @@ impl<'a, 'r> crate::walk::Walker<bool> for SizeWalk<'a, 'r> {
                     } else {
                         let inner_data = shm::rel2abs(relptr)?;
                         let inner = &s.parameters[0];
-                        let inner_align = inner.alignment().max(1);
-                        self.add(s.width.saturating_add(inner_align - 1) - slot);
+                        self.add(s.width.saturating_add(Schema::tail_slack(Schema::tail_align(SerialType::Optional, Some(inner)))) - slot);
                         self.child(st, &f, 0, inner, inner_data, false)?;
                     }
                 }
@@ -771,36 +675,19 @@ mod c_abi {
         super::morloc_f32_from_f64(v, out)
     }
 
-    #[no_mangle]
-    pub unsafe extern "C" fn pack_with_schema(mlc: *const c_void, schema: *const CSchema, mpkptr: *mut *mut c_char, mpk_size: *mut usize, errmsg: *mut *mut c_char) -> i32 {
-        super::pack_with_schema(mlc, schema, mpkptr, mpk_size, errmsg)
-    }
-
-    #[no_mangle]
-    pub unsafe extern "C" fn pack(mlc: *const c_void, schema_str: *const c_char, mpkptr: *mut *mut c_char, mpk_size: *mut usize, errmsg: *mut *mut c_char) -> i32 {
-        super::pack(mlc, schema_str, mpkptr, mpk_size, errmsg)
-    }
-
-    #[no_mangle]
-    pub unsafe extern "C" fn unpack_with_schema(mpk: *const c_char, mpk_size: usize, schema: *const CSchema, mlcptr: *mut *mut c_void, errmsg: *mut *mut c_char) -> i32 {
-        super::unpack_with_schema(mpk, mpk_size, schema, mlcptr, errmsg)
-    }
-
 }
 
 #[cfg(test)]
 mod build_id_tests {
-    const PROBE: &str = "MORLOC_TEST_BUILD_PROBE";
+    const PROBE: &str = morloc_runtime_types::env::TEST_BUILD_PROBE.name;
 
     fn probe(how: &str, nexus: Option<String>) -> std::process::Output {
-        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
-        cmd.args(["--exact", "ffi::build_id_tests::a_pool_refuses_another_build", "--nocapture", "--test-threads=1"])
-            .env(PROBE, how)
-            .env_remove(morloc_runtime_types::BUILD_ID_ENV);
+        let mut cmd = crate::test_support::child_command(crate::test_support::child_test!(a_pool_refuses_another_build));
+        cmd.env(PROBE, how).env_remove(morloc_runtime_types::env::BUILD_ID.name);
         if let Some(n) = nexus {
-            cmd.env(morloc_runtime_types::BUILD_ID_ENV, n);
+            cmd.env(morloc_runtime_types::env::BUILD_ID.name, n);
         }
-        cmd.output().unwrap()
+        crate::test_support::run_child(cmd)
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Program-wide live and peak byte counts for the SHM allocator.
 //!
-//! Enabled by `MORLOC_SHM_STATS=<file>`. Every process of the program adds
+//! Enabled by `MORLOC_SHM_STATS_PATH=<file>`. Every process of the program adds
 //! a block's size when it claims the block and subtracts it when the last
 //! reference is dropped, on two counters held in a companion segment that
 //! all processes map. A block allocated in one process is often released in
@@ -15,9 +15,7 @@ use std::sync::atomic::{AtomicI64, AtomicPtr, Ordering};
 
 use crate::error::MorlocError;
 use crate::shm;
-use crate::shm_companion::{CompanionSegment, SweepPolicy};
-
-pub const SHM_STATS_ENV: &str = "MORLOC_SHM_STATS";
+use crate::shm_companion::CompanionSegment;
 
 #[repr(C)]
 struct Counters {
@@ -28,10 +26,10 @@ struct Counters {
 static COUNTERS: AtomicPtr<Counters> = AtomicPtr::new(std::ptr::null_mut());
 pub(crate) static SEGMENT: crate::fork_policy::Held<Option<CompanionSegment>> = crate::fork_policy::Held::new(8, None);
 
-/// Map the counters if `MORLOC_SHM_STATS` is set. Called once the program's
+/// Map the counters if `MORLOC_SHM_STATS_PATH` is set. Called once the program's
 /// basename is known; later calls are no-ops.
 pub(crate) fn init() -> Result<(), MorlocError> {
-    if std::env::var_os(SHM_STATS_ENV).is_none() {
+    if !morloc_runtime_types::env::SHM_STATS_PATH.is_set() {
         return Ok(());
     }
     if SEGMENT.lock().is_some() {
@@ -39,11 +37,7 @@ pub(crate) fn init() -> Result<(), MorlocError> {
     }
     // INIT-2: opened without the lock; a fresh segment is zero-filled,
     // which is the counters' initial state.
-    let seg = CompanionSegment::open(
-        "stats",
-        std::mem::size_of::<Counters>(),
-        SweepPolicy::SweepOnCrash,
-    )?;
+    let seg = CompanionSegment::open(morloc_runtime_types::shm_names::STATS, std::mem::size_of::<Counters>())?;
     let mut seg = seg;
     let mut seg_slot = SEGMENT.lock();
     if seg_slot.is_some() {
@@ -94,7 +88,7 @@ pub fn snapshot() -> Option<(i64, i64)> {
 }
 
 /// Bytes of shared memory the whole program holds now, or -1 when
-/// `MORLOC_SHM_STATS` is unset.
+/// `MORLOC_SHM_STATS_PATH` is unset.
 pub(crate) fn morloc_shm_live_bytes() -> i64 {
     snapshot().map_or(-1, |(live, _)| live)
 }
@@ -106,7 +100,7 @@ fn teardown() {
     if !shm::owns_program() {
         return;
     }
-    if let (Some((_, peak)), Some(path)) = (snapshot(), std::env::var_os(SHM_STATS_ENV)) {
+    if let (Some((_, peak)), Some(path)) = (snapshot(), morloc_runtime_types::env::SHM_STATS_PATH.get()) {
         if let Ok(mut f) = std::fs::File::create(path) {
             let _ = writeln!(f, "{}", peak);
         }

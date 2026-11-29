@@ -3,14 +3,14 @@
 //! only member is `args`.
 
 /// The `args` text of a call body; `None` when the body is empty.
-pub fn args_of(body: &[u8]) -> Result<Option<&str>, String> {
+pub fn args_of(body: &[u8]) -> Result<Option<&serde_json::value::RawValue>, String> {
     use serde_json::value::RawValue;
     let text = std::str::from_utf8(body).map_err(|_| "the request body is not UTF-8".to_string())?;
     let trimmed = text.trim();
     let malformed = |e: serde_json::Error| format!("malformed JSON in the request body: {}", e);
     match trimmed.as_bytes().first() {
         None => Ok(None),
-        Some(b'[') => serde_json::from_str::<&RawValue>(trimmed).map(|v| Some(v.get())).map_err(malformed),
+        Some(b'[') => serde_json::from_str::<&RawValue>(trimmed).map(Some).map_err(malformed),
         Some(b'{') => {
             let mut args = None;
             for (key, v) in serde_json::from_str::<Envelope>(trimmed).map_err(malformed)?.0 {
@@ -22,7 +22,7 @@ pub fn args_of(body: &[u8]) -> Result<Option<&str>, String> {
             }
             match args {
                 None => Ok(None),
-                Some(a) => args_value(a.get()).map(Some),
+                Some(a) => args_value(a.get()).map(|_| Some(a)),
             }
         }
         _ => Err("the request body must be a JSON array of arguments or {\"args\": ...}".into()),
@@ -75,12 +75,12 @@ mod tests {
 
     #[test]
     fn a_body_is_an_array_or_an_envelope_holding_only_args() {
-        assert_eq!(args_of(b""), Ok(None));
-        assert_eq!(args_of(b"  "), Ok(None));
-        assert_eq!(args_of(b"[1, 2]"), Ok(Some("[1, 2]")));
-        assert_eq!(args_of(br#"{"args":[1]}"#), Ok(Some("[1]")));
-        assert_eq!(args_of(br#"{"args":{"_1":1}}"#), Ok(Some(r#"{"_1":1}"#)));
-        assert_eq!(args_of(b"{}"), Ok(None));
+        assert!(matches!(args_of(b""), Ok(None)));
+        assert!(matches!(args_of(b"  "), Ok(None)));
+        assert_eq!(args_of(b"[1, 2]").map(|a| a.map(|a| a.get())), Ok(Some("[1, 2]")));
+        assert_eq!(args_of(br#"{"args":[1]}"#).map(|a| a.map(|a| a.get())), Ok(Some("[1]")));
+        assert_eq!(args_of(br#"{"args":{"_1":1}}"#).map(|a| a.map(|a| a.get())), Ok(Some(r#"{"_1":1}"#)));
+        assert!(matches!(args_of(b"{}"), Ok(None)));
         assert!(args_of(br#"{"args":5}"#).is_err());
         assert!(args_of(br#"{"args":null}"#).is_err());
         assert!(args_of(br#"{"gap":5}"#).is_err());

@@ -7,8 +7,6 @@ use std::ptr;
 
 use crate::error::{clear_errmsg, set_errmsg, MorlocError};
 
-// ── Cross-platform helpers ─────────────────────────────────────────────────
-
 /// Return the current errno value (cross-platform).
 #[cfg(target_os = "linux")]
 #[inline]
@@ -92,8 +90,6 @@ pub unsafe fn set_nosigpipe(fd: i32) {
         );
     }
 }
-
-// ── File operations ────────────────────────────────────────────────────────
 
 pub(crate) unsafe fn file_exists(filename: *const c_char) -> bool {
     if filename.is_null() {
@@ -342,8 +338,6 @@ pub(crate) unsafe fn write_atomic(
     }
 }
 
-// ── Binary I/O ─────────────────────────────────────────────────────────────
-
 pub(crate) unsafe fn read_binary_file(
     filename: *const c_char,
     file_size: *mut usize,
@@ -453,35 +447,6 @@ pub fn write_all_to_fd(fd: i32, bytes: &[u8]) -> Result<(), MorlocError> {
     Ok(())
 }
 
-/// Returns 0, or `MLC_RESULT_PIPE_CLOSED` when the reader closed `fd`, or -1;
-/// `errmsg` holds the reason for either failure.
-pub(crate) unsafe fn write_binary_fd(
-    fd: i32,
-    buf: *const c_char,
-    count: usize,
-    errmsg: *mut *mut c_char,
-) -> i32 {
-    clear_errmsg(errmsg);
-    let bytes = if count == 0 { &[][..] } else { std::slice::from_raw_parts(buf as *const u8, count) };
-    match write_all_to_fd(fd, bytes) {
-        Ok(()) => 0,
-        Err(e) => {
-            set_errmsg(errmsg, &e);
-            if matches!(e, MorlocError::PipeClosed) { crate::ipc_ffi::note_pipe_closed() } else { -1 }
-        }
-    }
-}
-
-pub(crate) unsafe fn print_binary(
-    buf: *const c_char,
-    count: usize,
-    errmsg: *mut *mut c_char,
-) -> i32 {
-    write_binary_fd(libc::STDOUT_FILENO, buf, count, errmsg)
-}
-
-// ── Display ────────────────────────────────────────────────────────────────
-
 pub(crate) unsafe fn hex(ptr: *const c_void, size: usize) {
     if ptr.is_null() || size == 0 {
         return;
@@ -498,8 +463,6 @@ pub(crate) unsafe fn hex(ptr: *const c_void, size: usize) {
     }
 }
 
-// ── xxHash wrapper and mix ─────────────────────────────────────────────────
-
 /// Mix two 64-bit hash values. Matches the C implementation in cache.c.
 pub(crate) fn mix(a: u64, b: u64) -> u64 {
     const PRIME64_1: u64 = 0x9E3779B185EBCA87;
@@ -508,8 +471,6 @@ pub(crate) fn mix(a: u64, b: u64) -> u64 {
     a = (a << 31) | (a >> 33);
     a.wrapping_mul(PRIME64_2)
 }
-
-// ── String utilities ───────────────────────────────────────────────────────
 
 /// dirname - returns pointer into the input string (modifies it in-place)
 /// Matches the C behavior: returns "." for empty/NULL, strips trailing slashes
@@ -583,11 +544,9 @@ mod socket_addr_tests {
     fn writing_to_a_closed_pipe_reports_it_apart_from_other_failures() {
         let (r, w) = pipe();
         unsafe { libc::close(r) };
-        let mut err: *mut c_char = ptr::null_mut();
-        let rc = unsafe { write_binary_fd(w, b"x".as_ptr() as *const c_char, 1, &mut err) };
-        assert_eq!(rc, morloc_runtime_types::MLC_RESULT_PIPE_CLOSED);
-        assert!(!err.is_null());
-        unsafe { libc::free(err as *mut c_void); libc::close(w) };
+        assert!(matches!(write_all_to_fd(w, b"x"), Err(MorlocError::PipeClosed)));
+        assert!(matches!(write_all_to_fd(-1, b"x"), Err(MorlocError::Other(_))));
+        unsafe { libc::close(w) };
     }
 
     #[test]

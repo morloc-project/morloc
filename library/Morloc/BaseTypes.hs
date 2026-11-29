@@ -155,7 +155,7 @@ str = TV "Str"
 -- | Sentinel stored in an @close@ intrinsic's schema slot when its argument is
 -- a @Str@ path rather than a stream handle. Codegen sees this marker and emits
 -- the registered-temp-file unlink (mlc_unlink_tmp) instead of a handle close.
--- Not a real msgpack schema; only ever compared, never parsed.
+-- Not a real schema; only ever compared, never parsed.
 closeTmpUnlinkMarker :: Text
 closeTmpUnlinkMarker = "@close-unlink-tmp"
 
@@ -294,7 +294,7 @@ mlcKindOStream = 2
 -- storage type here and passes it to its type-to-SerialAST converter.
 --
 -- The runtime enforces the same invariant on the read side
--- (@reject_non_list_stream_schema@ in @morloc-runtime/stream.rs@).
+-- (@reject_non_list_stream_schema@ in @morloc-runtime/stream/open.rs@).
 handleStorageType :: TVar -> Type -> Type
 handleStorageType v a
   | v == ostreamVar || v == istreamVar = AppT (VarT list) [TyA a]

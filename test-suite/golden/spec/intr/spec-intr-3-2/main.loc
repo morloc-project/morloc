@@ -1,7 +1,6 @@
 -- INTR-3: what @savej writes, @load reads back equal. At an optional text
 -- type, the token `null` is Null, from @load and from an argument file. A
--- MessagePack file written by `-f mpk` loads by its `.mpk` name, digit
--- bytes included.
+-- packet file written by `-f packet` loads, digit values included.
 
 module main (roundTrip, wrap, ints, int49, loadInts, loadInt)
 

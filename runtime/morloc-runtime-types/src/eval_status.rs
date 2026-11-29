@@ -4,6 +4,23 @@
 /// The status a GHC program exits with when it runs out of heap.
 pub const EXIT_HEAPOVERFLOW: i32 = 251;
 
+/// Heap ceiling for a forked `morloc`, written as a GHC RTS argument.
+///
+/// The child is a GHC-compiled binary, and `RLIMIT_AS` is the wrong instrument
+/// for one. Its runtime reserves roughly a terabyte of address space at startup
+/// -- untouched, so it costs no memory -- and under an `RLIMIT_AS` it shrinks
+/// that reservation until it fits, which lands it just under the cap. There is
+/// then no address space left for the per-capability OS thread stacks it
+/// creates next, so the process dies before running any code with "failed to
+/// create OS thread" on any host with enough cores. `-M` bounds the live heap
+/// instead, which is the quantity actually worth bounding, and overflows
+/// cleanly and diagnosably.
+pub const EVAL_HEAP_LIMIT: &str = "-M2G";
+
+/// A blocked eval spends no CPU, so its CPU limit is backed by a wall limit
+/// of this many times as long (model/runtime/daemon.md DAEMON-6).
+pub const EVAL_WALL_PER_CPU: u64 = 4;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum EvalFailure {
     /// It ran out of its CPU budget.

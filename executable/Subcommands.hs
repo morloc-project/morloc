@@ -13,6 +13,7 @@ supplies the 'TranslateFn' callback by routing each language to its member via
 -}
 module Subcommands (runMorloc) where
 
+import qualified Morloc.Env as Env
 import Control.Exception (SomeException, bracket, finally, try)
 import Data.Time.Clock (getCurrentTime)
 import Data.Time.Format (formatTime, defaultTimeLocale)
@@ -44,7 +45,7 @@ import Morloc.CodeGenerator.Namespace (SerialManifold (..))
 import qualified Morloc.CodeGenerator.EnvSpec as ES
 import qualified Morloc.CodeGenerator.SystemConfig as MSC
 import qualified Morloc.LangRegistry as LR
-import Morloc.Version (versionStr, envspecVersion, langSupportSchemaVersion)
+import Morloc.Version (versionStr, envspecVersion, envVersion, langSupportSchemaVersion)
 import Morloc.Abi (abiVersion)
 import Morloc.Data.Json (jsonObj, jsonStr, jsonInt)
 import qualified Morloc.Completion as Completion
@@ -93,6 +94,9 @@ translator lang = memberEmit (memberFor lang)
 
 runMorloc :: CliCommand -> IO ()
 runMorloc args = do
+  case args of
+    CmdVersions _ -> return ()
+    _ -> Env.checkEnvironment
   config <- getConfig args
   buildConfig <- Config.loadBuildConfig config
   let verbose = getVerbosity args
@@ -322,7 +326,7 @@ resolveLangParams buildConfig rawArgs = do
     prefixErr = either (Left . (("in " <> T.pack langParamsEnvVar <> ": ") <>)) Right
 
 langParamsEnvVar :: String
-langParamsEnvVar = "MORLOC_LANG_PARAMS"
+langParamsEnvVar = Env.varName Env.langParams
 
 -- | Apply 'MakeOptions' to the compiler state.
 applyMakeOptions :: MakeOptions -> MorlocState -> MorlocState
@@ -886,6 +890,7 @@ cmdVersions _ = do
       , ("abi_version", jsonInt abiVersion)
       , ("envspec_version", jsonInt envspecVersion)
       , ("lang_support_schema", jsonStr langSupportSchemaVersion)
+      , ("env_version", jsonStr envVersion)
       , ("plane_layout_version", jsonInt Mod.planeLayoutVersion)
       ]
   return True

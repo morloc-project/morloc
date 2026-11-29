@@ -6,10 +6,6 @@
 
 use morloc_runtime_types::error::MorlocError;
 
-/// The environment variable a debug build's nexus sets for itself and its
-/// pools.
-pub const CODE_CHECKS_ENV: &str = "MORLOC_CODE_CHECKS";
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {
     /// A command argument, a file, stdin.
@@ -63,19 +59,9 @@ struct Stage {
 static STAGE: morloc_runtime_types::publish_once::PublishOnce<Stage> =
     morloc_runtime_types::publish_once::PublishOnce::new();
 
-/// The directory and file name of `path` when it is where the stage of a
-/// multi-output run saves its output: `stream.pkt` or `value.pkt` in a
-/// `morloc-stage-XXXXXX` directory of the temporary directory the nexus
-/// uses (orchestrate.rs `make_stage_dir`).
 fn stage_output_at(path: &str) -> Option<(&str, &str)> {
-    let base = std::env::var("MORLOC_TMPDIR")
-        .ok()
-        .filter(|d| !d.is_empty())
-        .unwrap_or_else(|| std::env::temp_dir().to_string_lossy().into_owned());
-    let rest = path.strip_prefix(base.trim_end_matches('/'))?.strip_prefix("/morloc-stage-")?;
-    let (suffix, name) = rest.split_once('/')?;
-    let unique = suffix.len() == 6 && suffix.bytes().all(|b| b.is_ascii_alphanumeric());
-    (unique && (name == "stream.pkt" || name == "value.pkt")).then(|| (&path[..path.len() - name.len() - 1], name))
+    let base = morloc_runtime_types::env::temp_base().to_string_lossy().into_owned();
+    morloc_runtime_types::stage::output_at(&base, path)
 }
 
 /// Take `path`, the last input of the hidden replay command, as the output
@@ -189,93 +175,64 @@ mod c_abi {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{child_test, is_test_child, rerun};
     use crate::schema::parse_schema;
 
-    const CHILD_ENV: &str = "MORLOC_ORIGIN_TEST_CHILD";
-
-    // `[1, 2]` as a flat voidstar blob and as msgpack.
-    fn two_ints() -> (Vec<u8>, Vec<u8>) {
+    // `[1, 2]` as a flat voidstar blob.
+    fn two_ints() -> Vec<u8> {
         let list = parse_schema("ai4").unwrap();
         let abs = crate::json::read_json_with_schema("[1, 2]", &list).unwrap();
         let mut flat = Vec::new();
         crate::voidstar::write_flat_to_writer(&mut flat, abs, &list).unwrap();
-        (flat, crate::mpack::pack_with_schema(abs, &list).unwrap())
-    }
-
-    fn status_of_child(name: &str) -> i32 {
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([&format!("origin::tests::{name}"), "--exact", "--ignored", "--test-threads=1"])
-            .env(CHILD_ENV, "1")
-            .env(CODE_CHECKS_ENV, "1")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .unwrap();
-        status.code().unwrap_or(-1)
+        flat
     }
 
     #[test]
     fn only_outside_data_is_checked_in_a_release_build() {
         let _g = crate::init_test_shm();
         let three = parse_schema("a:3i4").unwrap();
-        let (flat, mpk) = two_ints();
+        let flat = two_ints();
         assert!(crate::voidstar::read_binary_with_hint(&flat, &three, 0, Origin::Outside).is_err());
         assert!(crate::voidstar::read_binary_with_hint(&flat, &three, 0, Origin::Program).is_ok());
         assert!(crate::voidstar::check_in_place(&flat, &three, 0, Origin::Outside).is_err());
         assert!(crate::voidstar::check_in_place(&flat, &three, 0, Origin::Program).is_ok());
-        assert!(crate::mpack::unpack_from(&mpk, &three, Origin::Outside).is_err());
-        assert!(crate::mpack::unpack_from(&mpk, &three, Origin::Program).is_ok());
     }
 
     #[test]
     fn in_a_debug_build_a_wrong_length_in_a_pool_ends_the_pool() {
-        assert_eq!(status_of_child("child_pool_reads_a_wrong_length"), morloc_runtime_types::panic::PANIC_EXIT_STATUS);
+        assert_eq!(rerun(child_test!(child_pool_reads_a_wrong_length), &[(morloc_runtime_types::env::CODE_CHECKS.name, "1")]), morloc_runtime_types::panic::PANIC_EXIT_STATUS);
     }
 
     #[test]
     #[ignore]
     fn child_pool_reads_a_wrong_length() {
-        if std::env::var_os(CHILD_ENV).is_none() {
+        if !is_test_child() {
             return;
         }
         crate::panic_ffi::install(None);
         let _g = crate::init_test_shm();
         let socket = std::ffi::CString::new("/nonexistent/origin-test.sock").unwrap();
         unsafe { crate::ipc_ffi::mlc_set_self_socket(socket.as_ptr()) };
-        let (flat, _) = two_ints();
+        let flat = two_ints();
         let _ = crate::voidstar::read_binary_with_hint(&flat, &parse_schema("a:3i4").unwrap(), 0, Origin::Program);
         unsafe { libc::_exit(0) };
     }
 
     #[test]
     fn in_a_debug_build_a_wrong_length_outside_a_pool_is_an_internal_error() {
-        assert_eq!(status_of_child("child_nexus_reads_a_wrong_length"), 0);
+        assert_eq!(rerun(child_test!(child_nexus_reads_a_wrong_length), &[(morloc_runtime_types::env::CODE_CHECKS.name, "1")]), 0);
     }
 
     #[test]
     #[ignore]
     fn child_nexus_reads_a_wrong_length() {
-        if std::env::var_os(CHILD_ENV).is_none() {
+        if !is_test_child() {
             return;
         }
         let _g = crate::init_test_shm();
-        let (_, mpk) = two_ints();
-        let e = crate::mpack::unpack_from(&mpk, &parse_schema("a:3i4").unwrap(), Origin::Program).unwrap_err();
+        let flat = two_ints();
+        let e = crate::voidstar::read_binary_with_hint(&flat, &parse_schema("a:3i4").unwrap(), 0, Origin::Program).unwrap_err();
         unsafe { libc::_exit(if e.to_string().starts_with("internal error") { 0 } else { 1 }) };
-    }
-
-    fn status_of_child_with(name: &str, env: &[(&str, &str)]) -> i32 {
-        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
-        cmd.args([&format!("origin::tests::{name}"), "--exact", "--ignored", "--test-threads=1"])
-            .env(CHILD_ENV, "1")
-            .env_remove(CODE_CHECKS_ENV)
-            .env_remove("MORLOC_SKIP_UTF8_CHECK")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        for (k, v) in env {
-            cmd.env(k, v);
-        }
-        cmd.status().unwrap().code().unwrap_or(-1)
     }
 
     fn mode(p: &std::path::Path, m: u32) {
@@ -283,28 +240,20 @@ mod tests {
         std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
     }
 
-    fn test_root(tag: &str) -> std::path::PathBuf {
-        let root = std::env::temp_dir().join(format!("morloc-origin-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        root
-    }
-
     #[test]
     fn a_stage_file_is_the_programs_own_only_where_the_nexus_puts_it() {
-        let root = test_root("where");
-        let code = status_of_child_with("child_trusts_only_a_private_stage_file", &[("MORLOC_TMPDIR", root.to_str().unwrap())]);
-        let _ = std::fs::remove_dir_all(&root);
+        let root = crate::test_support::TempDir::new("origin_where");
+        let code = rerun(child_test!(child_trusts_only_a_private_stage_file), &[(morloc_runtime_types::env::TMPDIR.name, root.to_str().unwrap())]);
         assert_eq!(code, 0);
     }
 
     #[test]
     #[ignore]
     fn child_trusts_only_a_private_stage_file() {
-        if std::env::var_os(CHILD_ENV).is_none() {
+        if !is_test_child() {
             return;
         }
-        let root = std::path::PathBuf::from(std::env::var("MORLOC_TMPDIR").unwrap());
+        let root = morloc_runtime_types::env::TMPDIR.get().unwrap();
         let stage = |dir: &str, name: &str, dir_mode: u32| {
             let d = root.join(dir);
             std::fs::create_dir_all(&d).unwrap();
@@ -350,23 +299,21 @@ mod tests {
 
     #[test]
     fn bytes_are_trusted_by_the_descriptor_they_were_read_from_never_by_their_name() {
-        let root = test_root("toctou");
-        let code = status_of_child_with(
-            "child_reads_bytes_by_their_descriptor",
-            &[("MORLOC_TMPDIR", root.to_str().unwrap()), ("MORLOC_SKIP_UTF8_CHECK", "1")],
+        let root = crate::test_support::TempDir::new("origin_toctou");
+        let code = rerun(child_test!(child_reads_bytes_by_their_descriptor),
+            &[(morloc_runtime_types::env::TMPDIR.name, root.to_str().unwrap()), (morloc_runtime_types::env::UTF8_CHECK.name, "off")],
         );
-        let _ = std::fs::remove_dir_all(&root);
         assert_eq!(code, 0);
     }
 
     #[test]
     #[ignore]
     fn child_reads_bytes_by_their_descriptor() {
-        if std::env::var_os(CHILD_ENV).is_none() {
+        if !is_test_child() {
             return;
         }
         let _g = crate::init_test_shm();
-        let root = std::path::PathBuf::from(std::env::var("MORLOC_TMPDIR").unwrap());
+        let root = morloc_runtime_types::env::TMPDIR.get().unwrap();
         let dir = root.join("morloc-stage-abc123");
         std::fs::create_dir_all(&dir).unwrap();
         mode(&dir, 0o700);
@@ -410,20 +357,19 @@ mod tests {
 
     #[test]
     fn a_call_packet_read_from_a_file_passes_every_argument_as_outside_data() {
-        let root = test_root("call");
-        let code = status_of_child_with("child_reads_a_call_from_a_file_as_outside_data", &[("MORLOC_TMPDIR", root.to_str().unwrap())]);
-        let _ = std::fs::remove_dir_all(&root);
+        let root = crate::test_support::TempDir::new("origin_call");
+        let code = rerun(child_test!(child_reads_a_call_from_a_file_as_outside_data), &[(morloc_runtime_types::env::TMPDIR.name, root.to_str().unwrap())]);
         assert_eq!(code, 0);
     }
 
     #[test]
     #[ignore]
     fn child_reads_a_call_from_a_file_as_outside_data() {
-        if std::env::var_os(CHILD_ENV).is_none() {
+        if !is_test_child() {
             return;
         }
         let _g = crate::init_test_shm();
-        let root = std::path::PathBuf::from(std::env::var("MORLOC_TMPDIR").unwrap());
+        let root = morloc_runtime_types::env::TMPDIR.get().unwrap();
         let ok = unsafe {
             let cschema = |t: &str| {
                 let c = std::ffi::CString::new(t).unwrap();
@@ -431,7 +377,7 @@ mod tests {
             };
             let packet_at = |p: *mut u8| {
                 let h = &*(p as *const morloc_runtime_types::packet::PacketHeader);
-                std::slice::from_raw_parts(p, 32 + h.offset as usize + h.length as usize).to_vec()
+                std::slice::from_raw_parts(p, morloc_runtime_types::packet::PKT_HEADER_SIZE + h.offset as usize + h.length as usize).to_vec()
             };
             let read = |packet: &[u8], cs| {
                 let mut e: *mut std::ffi::c_char = std::ptr::null_mut();
@@ -441,11 +387,11 @@ mod tests {
             };
             // A file argument marked as the program's, of the wrong length.
             let three = cschema("a:3i4");
-            let file = root.join("arg.mpk");
-            std::fs::write(&file, two_ints().1).unwrap();
+            let file = root.join("arg.bin");
+            std::fs::write(&file, two_ints()).unwrap();
             let path = std::ffi::CString::new(file.to_str().unwrap()).unwrap();
             let marked = packet_at(crate::packet_ffi::make_program_file_packet(
-                path.as_ptr(), three, morloc_runtime_types::packet::PACKET_FORMAT_MSGPACK,
+                path.as_ptr(), three, morloc_runtime_types::packet::PACKET_FORMAT_VOIDSTAR,
             ));
             // An inline argument holding a Str that is not text.
             let strs = cschema("as");
@@ -483,17 +429,17 @@ mod tests {
     fn a_file_packet_the_program_wrote_is_marked_as_its_own() {
         let _g = crate::init_test_shm();
         let schema = std::ffi::CString::new("ai4").unwrap();
-        let path = std::ffi::CString::new("/tmp/x.mpk").unwrap();
+        let path = std::ffi::CString::new("/tmp/x.bin").unwrap();
         unsafe {
             let cs = crate::ffi::parse_schema(schema.as_ptr(), &mut std::ptr::null_mut());
             for (packet, own) in [
-                (crate::packet_ffi::make_program_file_packet(path.as_ptr(), cs, morloc_runtime_types::packet::PACKET_FORMAT_MSGPACK), true),
+                (crate::packet_ffi::make_program_file_packet(path.as_ptr(), cs, morloc_runtime_types::packet::PACKET_FORMAT_VOIDSTAR), true),
                 (crate::packet_ffi::make_data_indirection_packet(path.as_ptr(), cs), false),
             ] {
                 let offset = (*(packet as *const morloc_runtime_types::packet::PacketHeader)).offset as usize;
-                let meta = std::slice::from_raw_parts(packet.add(32), offset);
+                let meta = std::slice::from_raw_parts(packet.add(morloc_runtime_types::packet::PKT_HEADER_SIZE), offset);
                 assert_eq!(morloc_runtime_types::packet::marks_program_file(meta), own);
-                assert!(morloc_runtime_types::packet::read_schema_from_meta(std::slice::from_raw_parts(packet, 32 + offset)).unwrap().is_some());
+                assert!(morloc_runtime_types::packet::read_schema_from_meta(std::slice::from_raw_parts(packet, morloc_runtime_types::packet::PKT_HEADER_SIZE + offset)).unwrap().is_some());
                 libc::free(packet as *mut libc::c_void);
             }
             crate::ffi::free_schema(cs);

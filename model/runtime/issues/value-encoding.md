@@ -10,10 +10,6 @@
   (REC-2 covers literals only): R writes a missing `?T` field as null, so
   that `x$f <- NULL` keeps working; Python raises a KeyError for any
   missing key. Which a foreign record value may do needs a ruling; deferred to the record work (user, 2026-11-12).
-- [read] morloc-runtime/src/mpack.rs:404-405: Int limbs copied to an
-  unaligned cursor.
-- [read] mpack.rs:397-405: an 8-byte `bin` Int stores size 1 and a relptr,
-  which readers take as the inline value.
 - [read] voidstar.rs `headers` (:479): a shared-memory rebase sets an empty
   array's data to the window's low end instead of keeping null; empty
   arrays have no canonical form.
@@ -85,7 +81,7 @@
   `e21Aa_long_constructor_name` cases test nothing.
 - **An enum tag read through an IFile is not checked.** [read 2026-11-04]
   Violates WIRE-10. Uncompressed, aligned IFile sub-packets are served from
-  the mapping (stream.rs `SubpacketSrc::File`); the bracket and slice paths
+  the mapping (stream/cache.rs `SubpacketSrc::File`); the bracket and slice paths
   (`ifile_bracket_index_against_slot`, `slice_runs`/`copy_runs`, which
   call `adjust_records_within` with no check) never reach the landing
   check, so an IFile `[DNA]` with a tag of 4 reaches the language. A scalar
@@ -127,12 +123,10 @@
   reproduced: a CSV-read (Arrow) Table round-trips through `-f packet`;
   a voidstar Table returned by reference is the untested case.
 - **Decoders size their own writes instead of using the slot's width.**
-  [read, 2026-11-13] The JSON and msgpack decoders wrote one byte for a
+  [read, 2026-11-13] The JSON decoder wrote one byte for a
   unit, whose slot is 0 bytes (FMT-6), past the end of a record ending in
   one (fixed). The class remains: each decoder passes its own size to its
-  writer rather than the schema width, and mpack.rs states in a SAFETY
-  comment that "each write respects the slot's width" with nothing
-  checking it. A writer bounded by the slot's width would make an overrun
+  writer rather than the schema width, with nothing checking it. A writer bounded by the slot's width would make an overrun
   fail. Arrow, table and CLI-shape decoders were covered only by a
   suite-wide audit (no stray frees), not by reading.
 - **A Rust value at an Int schema is taken to be inline.** [read,
@@ -154,3 +148,13 @@
   reference where the code after it only borrows. The last read of a
   subject moves the payload out, or fails the call when it is shared
   (`mlc_copy!`, golden rust-bind-non-clone).
+- **The voidstar NUL guard passes values it cannot read.** [read
+  2026-11-28] Gap: no item governs the guard (morloc-runtime
+  null_check.rs). An unbound back-reference returns `None` (:238-240), and
+  an unresolvable relptr, a null child or an out-of-range variant tag
+  `continue` (:256, :293, :301-306), so a malformed value is reported
+  clean where every other walker refuses it.
+- **Two encodings of an empty array's data.** [read 2026-11-28] Gap in
+  FMT-6: CopyWalk writes `data = RELNULL` (voidstar.rs ~1543), FlattenWalk
+  and FlatEmit write `data = 0` (~1877, ~2317). Readers test `size == 0`
+  first, so nothing misreads today; the same value has two byte forms.

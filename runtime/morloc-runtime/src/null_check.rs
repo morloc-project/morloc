@@ -12,7 +12,7 @@
 //! the NUL propagate into user-language code where it would crash
 //! inside something like base R's `nchar` with a confusing diagnostic.
 //!
-//! The check is opt-out at runtime via the `MORLOC_SKIP_NULL_CHECK=1`
+//! The check is opt-out at runtime via the `MORLOC_NULL_CHECK=off`
 //! environment variable or per-program via the manifest's
 //! `unsafe_skip_null_check` flag (set by `morloc make
 //! --unsafe-skip-null-check`).
@@ -31,7 +31,7 @@ use std::os::raw::{c_char, c_void};
 /// Codegen decides whether a given deserialization needs this: it knows the
 /// receiving language and whether the value's type carries a `Str` at all, so
 /// the call is only emitted where it can fire. The runtime opt-out
-/// (`MORLOC_SKIP_NULL_CHECK`) is honoured here rather than at the call site so
+/// (`MORLOC_NULL_CHECK=off`) is honoured here rather than at the call site so
 /// every binder gets it for free.
 ///
 /// The schema arrives as the C-ABI `CSchema`, which is what a binder holds
@@ -301,7 +301,6 @@ unsafe fn walk_c(
                 stack.push(Todo { schema: inner, data: abs, idx: 0, path_len: here, seg: Seg::Some });
             }
             Some(SerialType::Variant) => {
-                // A tag byte, then a relative pointer to the arm's fields.
                 let tag = *(t.data as *const u8) as usize;
                 if tag >= s.size || s.parameters.is_null() {
                     continue;
@@ -310,7 +309,7 @@ unsafe fn walk_c(
                 if arm.is_null() {
                     continue;
                 }
-                let rel = *(t.data.add(8) as *const shm::RelPtr);
+                let rel = morloc_runtime_types::slots::variant_payload(t.data);
                 if rel == shm::RELNULL {
                     continue;
                 }
@@ -548,8 +547,8 @@ mod tests {
 
     #[test]
     fn env_skip_default_off() {
-        assert!(crate::fork_policy::exits_cleanly_in_a_forked_child(|| {
-            crate::fork_policy::set_test_env("MORLOC_SKIP_NULL_CHECK", None);
+        assert!(crate::test_support::exits_cleanly_in_a_forked_child(|| {
+            crate::fork_policy::set_test_env(morloc_runtime_types::env::NULL_CHECK.name, None);
             !env_skip_null_check()
         }));
     }

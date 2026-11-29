@@ -306,7 +306,7 @@ all:
 
 oracle:
 	rm -f oracle.txt oracle-build.err oracle.err
-	MORLOC_NO_MOVES=1 morloc make -o oracle main.loc 2> oracle-build.err
+	MORLOC_TEST_MOVES=off morloc make -o oracle main.loc 2> oracle-build.err
 	echo "p000 $$(./oracle p000 7 3 2>> oracle.err || echo failed)" >> oracle.txt
 	echo "p001 $$(./oracle p001 7 0 2>> oracle.err || echo failed)" >> oracle.txt
 	echo "p002 $$(./oracle p002 7 3 2>> oracle.err || echo failed)" >> oracle.txt

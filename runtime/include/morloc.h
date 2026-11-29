@@ -57,10 +57,6 @@ extern "C" {
 typedef char** errmsg_;
 #define ERRMSG char** errmsg_
 
-// Exit codes used by several functions.
-#define EXIT_PASS 0
-#define EXIT_FAIL 1
-
 // Convenience macros used by language extensions (pymorloc.c, rmorloc.c, cppmorloc.cpp)
 #include <stdlib.h>  // free
 #define FREE(ptr) if(ptr != NULL){ free(ptr); ptr = NULL; }
@@ -69,10 +65,6 @@ typedef char** errmsg_;
 #define MAX_FILENAME_SIZE 128
 #define MAX_ERRMSG_SIZE   1024
 #define MAX_PATH_SIZE     512
-#define BUFFER_SIZE       4096
-
-// Opaque JSON builder handle (Rust uses its own struct internally).
-typedef void* json_buf_t;
 
 // ========================================================================
 // Section 2: Memory / SHM types
@@ -124,12 +116,8 @@ static inline size_t relptr_offset_bits(relptr_t p) {
 typedef struct shm_s shm_t;
 
 // Block header preceding every allocation inside a shared memory volume.
-// Atomic reference count for thread safety. Layout is stable (no padding).
-typedef struct block_header_s {
-    unsigned int magic;
-    unsigned int reference_count; // actually _Atomic in the C impl
-    size_t size;
-} block_header_t;
+// Opaque: only the runtime reads or writes its fields.
+typedef struct block_header_s block_header_t;
 
 // ========================================================================
 // Section 3: Schema types
@@ -216,6 +204,9 @@ typedef enum {
     // arena-tracked close lifetimes.
 } morloc_serial_type;
 
+// Byte offset of the payload relptr in a MORLOC_VARIANT slot.
+#define MORLOC_VARIANT_PAYLOAD_OFFSET 8
+
 // Schema: recursive type descriptor used for serialisation/deserialisation.
 //
 // `name` carries either a named-schema declaration (on the outer node of
@@ -301,7 +292,6 @@ typedef struct __attribute__((packed)) packet_command_call_s {
 #define PACKET_SOURCE_RPTR  0x02
 
 #define PACKET_FORMAT_JSON     0x00
-#define PACKET_FORMAT_MSGPACK  0x01
 #define PACKET_FORMAT_TEXT     0x02
 #define PACKET_FORMAT_DATA     0x03
 #define PACKET_FORMAT_VOIDSTAR 0x04
@@ -360,11 +350,11 @@ typedef struct __attribute__((packed)) morloc_packet_header_s {
 // temp file (PACKET_SOURCE_FILE). This is only the compile-time
 // default; the effective value at runtime is tunable per-program via
 // `morloc make --inline-size`, propagated through the manifest and
-// the MORLOC_INLINE_SIZE env var.
+// the MORLOC_INLINE_BYTES env var.
 #define MORLOC_INLINE_THRESHOLD (64 * 1024)
 
 // Bytes of shared memory the whole program holds now, or -1 when
-// MORLOC_SHM_STATS is unset.
+// MORLOC_SHM_STATS_PATH is unset.
 int64_t morloc_shm_live_bytes(void);
 
 // The ABI/wire-format contract version compiled into this libmorloc.so (the
@@ -378,7 +368,7 @@ uint64_t morloc_build_id(void);
 // installed binding passes the build id it was compiled against
 // (MORLOC_BINDING_BUILD_ID); code compiled into the program passes 0. On a
 // mismatch with this libmorloc, or between this libmorloc and the nexus's
-// MORLOC_BUILD_ID, the process prints one line and exits 75. Its signature
+// _MORLOC_BUILD_ID, the process prints one line and exits 75. Its signature
 // never changes.
 void morloc_require_build(uint64_t binding);
 
@@ -401,8 +391,8 @@ uint64_t morloc_log_next_id(void);
 // {runtime}; pass 0.0 for start events. `call_id` should come from
 // morloc_log_next_id and be reused across the start/pass/fail trio
 // for one invocation. `group` is the label group (e.g. "a" for an
-// a:foo reference); when MORLOC_RUN_DIR is set, the color-stripped
-// line is also appended to $MORLOC_RUN_DIR/<group>/log. NULL or empty
+// a:foo reference); when _MORLOC_RUN_DIR is set, the color-stripped
+// line is also appended to $_MORLOC_RUN_DIR/<group>/log. NULL or empty
 // `group` skips the tee. NULL `tmpl` is a no-op.
 void morloc_log_emit(
     const char* tmpl,
@@ -429,11 +419,6 @@ void morloc_bench_record(const char* key, double seconds);
 // Per-run workdir lifecycle
 // ========================================================================
 
-// Force resolution of the run id and republish the
-// MORLOC_RUN_DIR / MORLOC_RUN_BASE / MORLOC_RUN_PARENT_PID env vars
-// for child processes (pools, nested morloc programs) to inherit.
-// Called from the nexus at startup. The actual filesystem directory
-// is NOT created here -- materialization is lazy on first writer.
 void morloc_run_init(void);
 
 // Write summary.json (if the run directory has been materialized) and
@@ -450,6 +435,9 @@ void morloc_run_finalize(int exit_code);
 #define MORLOC_METADATA_TYPE_SUBPACKET_INDEX 0x05
 #define MORLOC_METADATA_TYPE_STREAM_DIAG     0x06
 #define MORLOC_METADATA_TYPE_FOOTER_FINAL    0x07
+#define MORLOC_METADATA_TYPE_FOOTER_STATUS   0x08
+#define MORLOC_METADATA_TYPE_PROGRAM_FILE    0x09
+#define MORLOC_METADATA_TYPE_UNMARKED        0x0A
 #define MORLOC_METADATA_HEADER_MAGIC         "mmh"
 
 typedef struct __attribute__((packed)) morloc_metadata_header_s {
@@ -464,12 +452,6 @@ typedef struct __attribute__((packed)) morloc_metadata_header_s {
 #define MLC_KIND_ISTREAM 1
 #define MLC_KIND_OSTREAM 2
 #define MLC_KIND_CHANNEL 3
-
-// Upper bound on the file-path payload carried by a single IFile
-// handle in voidstar wire form. POSIX PATH_MAX on Linux is 4096; we
-// use that here as the conservative ceiling for buffer sizing in the
-// per-language IFile wrappers and in nexus eval.
-#define MORLOC_IFILE_PATH_MAX 4096
 
 // Fixed-size diagnostic block carried inside every stream footer. The
 // temp footer's whole purpose is this block. Tooling like
@@ -556,7 +538,7 @@ typedef enum {
     MORLOC_X_STDOUT,        // schema -> OStream handle on fd 1
     MORLOC_X_STDERR,        // schema -> OStream handle on fd 2
     MORLOC_X_THROW,         // msg -> raises; never returns
-    MORLOC_X_CATCH,         // (fallible, fallback) -> value
+    MORLOC_X_TRY,           // body -> Try Str a
     MORLOC_X_IF,            // (cond, then, else) -> value
     MORLOC_X_STREAM_LAYOUT, // IFile handle -> [(U64,U64,U64)]
     MORLOC_X_TAG_TEST,      // (subject) + a tag -> Bool. Tests whether a
@@ -694,12 +676,16 @@ typedef struct morloc_map_expression_s {
     morloc_expression_t* list;
 } morloc_map_expression_t;
 
-// A constructor-pattern tag test: does `subject` carry the same tag as
-// `constructor`? Both are `data` values, so this compares one byte.
 typedef struct morloc_tag_test_expression_s {
     morloc_expression_t* subject;
-    morloc_expression_t* constructor;
+    uint8_t tag;
 } morloc_tag_test_expression_t;
+
+typedef struct morloc_ctor_field_expression_s {
+    morloc_expression_t* subject;
+    uint8_t tag;
+    uint32_t index;
+} morloc_ctor_field_expression_t;
 
 // A list pattern's length test: does `subject` have exactly `length`
 // elements.
@@ -707,6 +693,12 @@ typedef struct morloc_list_len_test_expression_s {
     morloc_expression_t* subject;
     size_t length;
 } morloc_list_len_test_expression_t;
+
+typedef struct morloc_ctor_make_expression_s {
+    morloc_expression_t** fields;
+    size_t nfields;
+    uint8_t tag;
+} morloc_ctor_make_expression_t;
 
 // Pure-nexus conditional. Both branches share the If node's schema.
 typedef struct morloc_if_expression_s {
@@ -772,10 +764,12 @@ typedef struct morloc_expression_s {
         morloc_save_expression_t* save_expr;
         morloc_map_expression_t* map_expr;
         morloc_tag_test_expression_t* tag_test_expr;
+        morloc_ctor_field_expression_t* ctor_field_expr;
+        morloc_ctor_make_expression_t* ctor_make_expr;
+        morloc_list_len_test_expression_t* list_len_test_expr;
         morloc_if_expression_t* if_expr;
         morloc_open_expression_t* open_expr;
         morloc_ifile_walk_expression_t* ifile_walk_expr;
-        morloc_list_len_test_expression_t* list_len_test_expr;
         morloc_cond_expression_t* cond_expr;
         morloc_chain_expression_t* chain_expr;
         morloc_lets_expression_t* lets_expr;
@@ -962,25 +956,6 @@ typedef struct morloc_socket_s {
     char* socket_filename;
     int pid;
 } morloc_socket_t;
-
-// -- Binding store --
-
-typedef struct binding_entry_s {
-    uint64_t hash;
-    char* expr;
-    char* artifact_dir;
-    char* type_sig;
-    char** names;
-    size_t n_names;
-} binding_entry_t;
-
-typedef struct binding_store_s {
-    binding_entry_t* entries;
-    size_t capacity;
-    size_t count;
-    char* base_dir;
-    char* names_path;
-} binding_store_t;
 
 // -- Daemon config and request/response --
 
@@ -1245,8 +1220,6 @@ _Static_assert(sizeof(arrow_buffer_desc_t) == 32, "arrow_buffer_desc_t must be 3
 // Section 10: Slurm / resource types
 // ========================================================================
 
-#define MAX_SLURM_COMMAND_LENGTH 1024
-
 typedef struct resources_s {
     int memory; // in GB
     int time;   // walltime in seconds
@@ -1278,11 +1251,10 @@ void mlc_exit_forked(void);
 // a helper after the spans of each pick, before it leaves the job. Returns
 // once no helper is on the job: 0 if every span returned 0, else 1. Neither
 // callback may unwind.
-#define MORLOC_HAS_PAR_POOL 1
 typedef int (*morloc_par_span_fn)(void* job, size_t span);
 typedef void (*morloc_par_end_fn)(void* job);
 int morloc_par_run(size_t nspans, size_t workers, morloc_par_span_fn span, morloc_par_end_fn end, void* job);
-// 0 when MORLOC_PAR_POOL=0 turns the helpers off.
+// Always 1.
 int morloc_par_pool_enabled(void);
 // WPOOL-11: the CPUs this process may run on, read at most once a second.
 size_t morloc_available_cpus(void);
@@ -1389,14 +1361,6 @@ int morloc_f32_from_f64(double v, float* out);
 #define ALIGN_UP(x, align) (((x) + (align) - 1) & ~((size_t)(align) - 1))
 
 // ========================================================================
-// Section 13: Function declarations -- Serialisation (pack/unpack)
-// ========================================================================
-
-int pack(const void* mlc, const char* schema_str, char** mpkptr, size_t* mpk_size, ERRMSG);
-int pack_with_schema(const void* mlc, const Schema* schema, char** mpkptr, size_t* mpk_size, ERRMSG);
-int unpack_with_schema(const char* mpk, size_t mpk_size, const Schema* schema, void** mlcptr, ERRMSG);
-
-// ========================================================================
 // Section 14: Function declarations -- Packets
 // ========================================================================
 
@@ -1422,7 +1386,7 @@ absptr_t mlc_packet_block(const uint8_t* packet, ERRMSG);
 // SHM-13: the block a pool's tracker may release for a packet it has
 // finished with; NULL for a packet that names none or may not be read.
 absptr_t mlc_tracked_block(const uint8_t* packet);
-uint8_t* make_data_packet_from_mpk(const char* mpk, size_t mpk_size, const Schema* schema);
+uint8_t* make_data_packet_from_flat(const uint8_t* flat, size_t flat_size, const Schema* schema);
 // Returns 1 iff `path` names a file whose first 32 bytes parse as a
 // morloc packet header with `cmd_type = STREAM`. 0 otherwise. Used by
 // per-language pool `_get_value` implementations to detect stream
@@ -1445,7 +1409,7 @@ uint8_t* get_morloc_data_packet_value(const uint8_t* data, const Schema* schema,
 // Only called where the compiler emitted a check -- codegen knows the
 // receiving language and whether the type carries a Str, so a language that
 // tolerates NULs, or a type with no strings in it, costs nothing at all. The
-// MORLOC_SKIP_NULL_CHECK opt-out is handled inside, so every binder inherits
+// MORLOC_NULL_CHECK=off opt-out is handled inside, so every binder inherits
 // it without repeating the probe.
 char* morloc_first_null_in_value(
     const void* voidstar,
@@ -1468,7 +1432,6 @@ void* read_voidstar_binary(const uint8_t* blob, size_t blob_size, const Schema* 
 // Section 15: Function declarations -- Printing / output
 // ========================================================================
 
-char* quoted(const char* input);
 // Returns: 0 = ok, 1 = error (see errmsg), 2 = downstream pipe closed
 // (BrokenPipe on write). On 2, errmsg is NOT set; caller should exit with
 // 141 (128 + SIGPIPE) to match conventional CLI behavior.
@@ -1481,6 +1444,11 @@ char* voidstar_to_json_string(const void* voidstar, const Schema* schema, ERRMSG
 // ========================================================================
 // Section 16: Function declarations -- Daemon / socket communication
 // ========================================================================
+
+// Settings read through libmorloc (model/runtime/env.md ENV-2): whether
+// MORLOC_TRACE names `topic`, and MORLOC_R_GC_BUDGET_BYTES.
+int morloc_trace_enabled(const char* topic);
+uint64_t morloc_r_gc_budget_bytes(void);
 
 // Parent death: a process the nexus starts ends its process group when the
 // nexus ends. `guard` watches from a thread; a process with a loop of its own
@@ -1607,7 +1575,7 @@ relptr_t arrow_stream_to_shm_typed(struct ArrowArrayStream* stream, const Schema
 int arrow_validate(const arrow_shm_header_t* header, const Schema* schema, ERRMSG);
 // Record a block this pool received so a table returned unchanged is passed
 // through with a fresh reference instead of a copy; forget them where the
-// pool releases its received blocks. MORLOC_ARROW_NO_BORROW=1 disables the
+// pool releases its received blocks. MORLOC_TEST_ARROW_BORROW=off disables the
 // pass-through entirely.
 int arrow_from_shm_owned(const arrow_shm_header_t* header, int acquire,
                          struct ArrowSchema* out_schema,
@@ -1621,7 +1589,7 @@ int arrow_from_shm(const arrow_shm_header_t* header,
 // Section 20: Function declarations -- Cache
 // ========================================================================
 
-// Per-pool source fingerprint, parsed once from MORLOC_POOL_HASH at
+// Per-pool source fingerprint, parsed once from _MORLOC_POOL_HASH at
 // first call and cached. Returns 0 when the env var is absent. The
 // pool's cache wrap mixes this into every cache key so editing the
 // morloc source (or any declared hash-include file) invalidates every
@@ -1638,7 +1606,7 @@ void morloc_cache_record_store(void);
 // Compute the cache key from a manifold id and N byte slices, one per
 // argument's content (resolved through the schema so SHM-backed packets
 // hash their actual values, NEVER raw relptr bits). The seed chain
-// mixes in pool_hash (read once from MORLOC_POOL_HASH) so source edits
+// mixes in pool_hash (read once from _MORLOC_POOL_HASH) so source edits
 // invalidate cache entries. Each `arg_schemas[i]` must be a non-null,
 // well-formed schema string for `arg_packets[i]`; on any null or
 // unparseable schema the function returns 0 and sets *errmsg.
@@ -1659,8 +1627,7 @@ uint64_t morloc_cache_key_compute(
 uint8_t* morloc_cache_lookup(uint64_t key, const char* label, size_t* size_out, ERRMSG);
 
 // Store the value carried by a packet under <label>/<key>.packet,
-// materializing the packet to a self-contained inline-msgpack form
-// before writing so SHM-backed (PACKET_SOURCE_RPTR) and file-backed
+// materializing the packet to a self-contained form before writing so SHM-backed (PACKET_SOURCE_RPTR) and file-backed
 // (PACKET_SOURCE_FILE) payloads survive across processes. `schema_str`
 // must describe the packet payload; on schema-parse or
 // materialization failure the store fails and *errmsg is set. Atomic
@@ -1688,7 +1655,7 @@ uint8_t* parse_cli_data_argument(uint8_t* dest, const argument_t* arg, const Sch
 // wrapping a morloc list whose element schema is the list schema's
 // inner type. Each element goes through the same source classifier
 // (inline JSON / file / stdin) as parse_cli_data_argument, so binary
-// payloads (mpack, morloc voidstar, arrow IPC) are accepted per
+// payloads (morloc voidstar, arrow IPC) are accepted per
 // element without JSON conversion.
 uint8_t* parse_cli_data_argument_list(
     uint8_t* dest, const argument_t* const* args, size_t n,
@@ -1730,6 +1697,8 @@ void* mlc_read(const char* json_str, const Schema* schema, ERRMSG);
 // Open `path` as an IFile whose file must store `schema_str`. Returns the
 // handle, or -1 with errmsg set.
 int64_t mlc_open_ifile(const char* schema_str, const char* path, ERRMSG);
+// The status a pool exits with on a defect or an error nothing handled (PANIC-1).
+#define MORLOC_PANIC_EXIT_STATUS 70
 // A pool's defect exit calls this first: when `msg` says shared memory was
 // lost, the process ends with status 71 instead (SHM-17, PANIC-14).
 void morloc_exit_if_shared_memory_lost(const char* msg);

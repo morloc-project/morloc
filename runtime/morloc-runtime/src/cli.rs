@@ -9,15 +9,17 @@ use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::cschema::CSchema;
+use morloc_manifest::{Check, FormAtom, SourceAtom};
 use crate::error::{clear_errmsg, set_errmsg, take_reason, MorlocError};
 use crate::packet;
 use morloc_runtime_types::width;
+use morloc_runtime_types::json_text::{nonfinite_json, parse_nonfinite};
 use crate::shm;
 
 /// Extensions that mark an argument as path-shaped for the
 /// "looks-like-a-path" early-failure check, in addition to `/`.
 pub const DATA_FILE_EXTENSIONS: &[&str] = &[
-    ".json", ".mpk", ".msgpack", ".csv", ".tsv", ".arrow", ".parquet",
+    ".json", ".csv", ".tsv", ".arrow", ".parquet",
 ];
 
 /// True if `arg` has a recognized data-file extension or contains a
@@ -179,8 +181,6 @@ pub unsafe fn classify_arg_source(arg: *const c_char) -> Result<Classified, Morl
     )))
 }
 
-// ── argument_t lifecycle ───────────────────────────────────────────────────
-
 #[repr(C)]
 pub struct ArgumentT {
     pub value: *mut c_char,
@@ -268,8 +268,6 @@ pub(crate) unsafe fn free_argument_t(arg: *mut ArgumentT) {
     libc::free(arg as *mut c_void);
 }
 
-// ── Stream-packet peek helpers ────────────────────────────────────────────
-
 /// Cheap file-shape sniff: returns the packet header if `path` names a
 /// file whose first 32 bytes parse as a morloc packet, or `None` for
 /// any failure (missing file, short read, wrong magic, unparseable
@@ -284,15 +282,15 @@ pub(crate) unsafe fn peek_packet_header_via_pread(
     if fd < 0 {
         return None;
     }
-    let mut header_bytes = [0u8; 32];
+    let mut header_bytes = [0u8; packet::PKT_HEADER_SIZE];
     let n = libc::pread(
         fd,
         header_bytes.as_mut_ptr() as *mut libc::c_void,
-        32,
+        packet::PKT_HEADER_SIZE,
         0,
     );
     libc::close(fd);
-    if n != 32 {
+    if n != packet::PKT_HEADER_SIZE as isize {
         return None;
     }
     let magic = u32::from_le_bytes(header_bytes[..4].try_into().unwrap());
@@ -489,8 +487,8 @@ unsafe fn is_regular_file(path: *const c_char) -> bool {
 /// unlinked when the process exits, so nothing survives the run.
 fn spool_to_temp(input: &mut dyn std::io::Read, what: &str) -> Result<String, MorlocError> {
     use std::io::Write;
-    let dir = std::env::var("TMPDIR").unwrap_or_else(|_| "/tmp".into());
-    let mut template: Vec<u8> = format!("{}/morloc-table-XXXXXX", dir.trim_end_matches('/')).into_bytes();
+    let dir = morloc_runtime_types::env::temp_base();
+    let mut template: Vec<u8> = dir.join("morloc-table-XXXXXX").into_os_string().into_encoded_bytes();
     template.push(0);
     // SAFETY: `template` is a NUL-terminated buffer mkstemp may rewrite.
     let fd = unsafe { morloc_runtime_types::fd::mkstemp(template.as_mut_ptr() as *mut c_char) };
@@ -526,8 +524,6 @@ pub fn remove_spooled_inputs() {
         let _ = std::fs::remove_file(&path);
     }
 }
-
-// ── try_load_stream_packet_file ───────────────────────────────────────────
 
 /// Nexus-side fast path for stream-packet CLI file arguments. Dispatches
 /// on the receiver schema: `Array` -> FILE+DATA indirection (pool iterates
@@ -580,7 +576,7 @@ pub(crate) unsafe fn try_load_stream_packet_file(
             Ok(Some(pkt))
         }
         SerialType::IStream => {
-            let handle = crate::stream::shared_open_istream(&path_str)?;
+            let handle = crate::stream::open_istream(&path_str)?;
             let field_ptr = match shm::shcalloc(1, sh::STREAM_HANDLE_FIELD_SIZE) {
                 Ok(p) => p as *mut u8,
                 Err(e) => {
@@ -663,14 +659,14 @@ pub(crate) unsafe fn try_load_voidstar_packet_via_mmap(
         libc::close(fd);
         return Ok(None);
     };
-    if file_size < 32 || file_size < FAST_PATH_THRESHOLD {
+    if file_size < packet::PKT_HEADER_SIZE || file_size < FAST_PATH_THRESHOLD {
         libc::close(fd);
         return Ok(None);
     }
 
-    let mut header_bytes = [0u8; 32];
-    let n = libc::pread(fd, header_bytes.as_mut_ptr() as *mut libc::c_void, 32, 0);
-    if n != 32 {
+    let mut header_bytes = [0u8; packet::PKT_HEADER_SIZE];
+    let n = libc::pread(fd, header_bytes.as_mut_ptr() as *mut libc::c_void, packet::PKT_HEADER_SIZE, 0);
+    if n != packet::PKT_HEADER_SIZE as isize {
         libc::close(fd);
         return Ok(None);
     }
@@ -703,7 +699,7 @@ pub(crate) unsafe fn try_load_voidstar_packet_via_mmap(
         return Ok(None);
     }
     let metadata_size = header.offset as usize;
-    let payload_offset = 32 + metadata_size;
+    let payload_offset = packet::PKT_HEADER_SIZE + metadata_size;
     let payload_size = width::usize_from_u64(header.length);
     if payload_offset.saturating_add(payload_size) > file_size {
         libc::close(fd);
@@ -712,7 +708,7 @@ pub(crate) unsafe fn try_load_voidstar_packet_via_mmap(
 
     let mut meta = vec![0u8; metadata_size];
     if metadata_size > 0 {
-        let nm = libc::pread(fd, meta.as_mut_ptr() as *mut libc::c_void, metadata_size, 32);
+        let nm = libc::pread(fd, meta.as_mut_ptr() as *mut libc::c_void, metadata_size, packet::PKT_HEADER_SIZE as libc::off_t);
         if usize::try_from(nm).ok() != Some(metadata_size) {
             libc::close(fd);
             return Ok(None);
@@ -723,7 +719,7 @@ pub(crate) unsafe fn try_load_voidstar_packet_via_mmap(
         libc::close(fd);
         return Err(e);
     }
-    let mut full = Vec::with_capacity(32 + metadata_size);
+    let mut full = Vec::with_capacity(packet::PKT_HEADER_SIZE + metadata_size);
     full.extend_from_slice(&header_bytes);
     full.extend_from_slice(&meta);
     let vol_idx_hint = packet::read_vol_index_from_meta(&full).ok().flatten().unwrap_or(0);
@@ -760,8 +756,6 @@ unsafe fn pread_exact(fd: libc::c_int, dst: *mut u8, len: usize, offset: usize) 
     })
 }
 
-// ── try_load_compressed_voidstar_via_shm ──────────────────────────────────
-
 /// Compressed analogue of [`try_load_voidstar_packet_via_mmap`]: a
 /// large zstd MESG+VOIDSTAR packet file decompressed straight into shared
 /// memory, frame by frame. `Ok(None)` when the file is not eligible.
@@ -793,14 +787,14 @@ pub(crate) unsafe fn try_load_compressed_voidstar_via_shm(
         libc::close(fd);
         return Ok(None);
     };
-    if file_size < 32 || file_size < FAST_PATH_THRESHOLD {
+    if file_size < packet::PKT_HEADER_SIZE || file_size < FAST_PATH_THRESHOLD {
         libc::close(fd);
         return Ok(None);
     }
 
-    let mut header_bytes = [0u8; 32];
-    let n = libc::pread(fd, header_bytes.as_mut_ptr() as *mut libc::c_void, 32, 0);
-    if n != 32 {
+    let mut header_bytes = [0u8; packet::PKT_HEADER_SIZE];
+    let n = libc::pread(fd, header_bytes.as_mut_ptr() as *mut libc::c_void, packet::PKT_HEADER_SIZE, 0);
+    if n != packet::PKT_HEADER_SIZE as isize {
         libc::close(fd);
         return Ok(None);
     }
@@ -832,7 +826,7 @@ pub(crate) unsafe fn try_load_compressed_voidstar_via_shm(
         return Ok(None);
     }
     let metadata_size = header.offset as usize;
-    let payload_offset = 32 + metadata_size;
+    let payload_offset = packet::PKT_HEADER_SIZE + metadata_size;
     let payload_size = width::usize_from_u64(header.length); // compressed-frame length on disk
     if payload_offset.saturating_add(payload_size) > file_size {
         libc::close(fd);
@@ -845,7 +839,7 @@ pub(crate) unsafe fn try_load_compressed_voidstar_via_shm(
             fd,
             meta.as_mut_ptr() as *mut libc::c_void,
             metadata_size,
-            32,
+            packet::PKT_HEADER_SIZE as libc::off_t,
         );
         if usize::try_from(nm).ok() != Some(metadata_size) {
             libc::close(fd);
@@ -856,7 +850,7 @@ pub(crate) unsafe fn try_load_compressed_voidstar_via_shm(
         Vec::new()
     };
     // `read_*_from_meta` expects header and metadata bytes together.
-    let mut full_header_and_meta = Vec::with_capacity(32 + metadata_size);
+    let mut full_header_and_meta = Vec::with_capacity(packet::PKT_HEADER_SIZE + metadata_size);
     full_header_and_meta.extend_from_slice(&header_bytes);
     full_header_and_meta.extend_from_slice(&metadata_bytes);
 
@@ -880,7 +874,6 @@ pub(crate) unsafe fn try_load_compressed_voidstar_via_shm(
             return Ok(None);
         }
     };
-
 
     let (total_uncompressed, total_compressed) = match packet::frame_totals(&frames) {
         Ok(t) => t,
@@ -939,8 +932,6 @@ pub(crate) unsafe fn try_load_compressed_voidstar_via_shm(
     Ok(Some(dest))
 }
 
-// ── try_decompress_voidstar_bytes_to_shm ──────────────────────────────────
-
 /// In-memory analogue of [`try_load_compressed_voidstar_via_shm`], for
 /// bytes already read. `data` stays the caller's. `Ok(None)` when the
 /// bytes are not a MESG+VOIDSTAR+ZSTD packet with a frame index.
@@ -951,12 +942,12 @@ unsafe fn try_decompress_voidstar_bytes_to_shm(
     path_hint: &str,
     origin: crate::origin::Origin,
 ) -> Result<Option<*mut c_void>, MorlocError> {
-    if data.is_null() || data_size < 32 {
+    if data.is_null() || data_size < packet::PKT_HEADER_SIZE {
         return Ok(None);
     }
 
-    let header_bytes_ref = std::slice::from_raw_parts(data, 32);
-    let mut header_bytes = [0u8; 32];
+    let header_bytes_ref = std::slice::from_raw_parts(data, packet::PKT_HEADER_SIZE);
+    let mut header_bytes = [0u8; packet::PKT_HEADER_SIZE];
     header_bytes.copy_from_slice(header_bytes_ref);
     let magic = u32::from_le_bytes(header_bytes[..4].try_into().unwrap());
     if magic != packet::PACKET_MAGIC {
@@ -980,7 +971,7 @@ unsafe fn try_decompress_voidstar_bytes_to_shm(
     }
 
     let metadata_size = header.offset as usize;
-    let payload_offset = 32 + metadata_size;
+    let payload_offset = packet::PKT_HEADER_SIZE + metadata_size;
     let payload_size = width::usize_from_u64(header.length);
     if payload_offset.saturating_add(payload_size) > data_size {
         return Ok(None);
@@ -988,7 +979,7 @@ unsafe fn try_decompress_voidstar_bytes_to_shm(
 
     let compressed = std::slice::from_raw_parts(data.add(payload_offset), payload_size);
     let full_meta = std::slice::from_raw_parts(data, payload_offset);
-    check_packet_schema_matches(&full_meta[32..], schema, path_hint)?;
+    check_packet_schema_matches(&full_meta[packet::PKT_HEADER_SIZE..], schema, path_hint)?;
     let hint = packet::read_vol_index_from_meta(full_meta)
         .ok()
         .flatten()
@@ -1001,8 +992,6 @@ unsafe fn try_decompress_voidstar_bytes_to_shm(
     let landed = crate::voidstar::land_compressed_frames(&frames, compressed, &CSchema::to_rust(schema), hint, origin)?;
     Ok(Some(landed as *mut c_void))
 }
-
-// ── read_voidstar_binary ───────────────────────────────────────────────────
 
 /// [`read_voidstar_binary_with_hint`] with no volume-index hint.
 pub(crate) unsafe fn read_voidstar_binary(
@@ -1045,8 +1034,6 @@ unsafe fn read_voidstar_binary_from(
         }
     }
 }
-
-// ── Form decoders ──────────────────────────────────────────────────────────
 
 /// Strict morloc-packet decode. If `data` does not begin with the packet
 /// magic, return null with an explanatory error.
@@ -1099,95 +1086,10 @@ fn format_field_as_json(field: &str, st: crate::schema::SerialType) -> String {
     }
 }
 
-/// Apply a per-element check against a raw line. Currently only the
-/// `path:<perm>` check is supported; the line is interpreted as a
-/// filesystem path.
-///
-/// Path modes follow the Python `open()` convention adapted to a
-/// pre-open filesystem predicate:
-///
-///   r  = exists and readable
-///   w  = (exists and writable) OR (does not exist and parent writable)
-///   x  = does not exist, parent writable  (exclusive create)
-///   rw = exists, readable, writable
-unsafe fn apply_list_check(line: &str, check: &ListElemCheck) -> Result<(), String> {
+/// Apply a per-element check against a raw line, read as a path.
+fn apply_list_check(line: &str, check: &Check) -> Result<(), String> {
     match check {
-        ListElemCheck::Path(perm) => match perm.as_str() {
-            "r"  => list_check_r(line),
-            "w"  => list_check_w(line),
-            "x"  => list_check_x(line),
-            "rw" => list_check_r(line).and_then(|_| list_check_w_existing(line)),
-            other => Err(format!(
-                "path check: unknown mode '{}'; expected one of: r, w, x, rw",
-                other
-            )),
-        },
-    }
-}
-
-unsafe fn list_c_path(line: &str) -> Result<std::ffi::CString, String> {
-    std::ffi::CString::new(line)
-        .map_err(|_| "path check: line contains NUL byte".to_string())
-}
-
-unsafe fn list_check_r(line: &str) -> Result<(), String> {
-    let cp = list_c_path(line)?;
-    if libc::access(cp.as_ptr(), libc::R_OK) == 0 {
-        Ok(())
-    } else {
-        Err(format!("path check :r: '{}' is not readable", line))
-    }
-}
-
-unsafe fn list_check_w_existing(line: &str) -> Result<(), String> {
-    let cp = list_c_path(line)?;
-    if libc::access(cp.as_ptr(), libc::W_OK) == 0 {
-        Ok(())
-    } else {
-        Err(format!("path check :rw: '{}' is not writable", line))
-    }
-}
-
-unsafe fn list_check_w(line: &str) -> Result<(), String> {
-    let cp = list_c_path(line)?;
-    if libc::access(cp.as_ptr(), libc::W_OK) == 0 {
-        return Ok(());
-    }
-    let err = std::io::Error::last_os_error();
-    if err.raw_os_error() != Some(libc::ENOENT) {
-        return Err(format!(
-            "path check :w: '{}' is not writable ({})",
-            line, err
-        ));
-    }
-    list_check_parent_writable(line, "w")
-}
-
-unsafe fn list_check_x(line: &str) -> Result<(), String> {
-    if std::path::Path::new(line).exists() {
-        return Err(format!(
-            "path check :x: '{}' already exists",
-            line
-        ));
-    }
-    list_check_parent_writable(line, "x")
-}
-
-unsafe fn list_check_parent_writable(line: &str, mode: &str) -> Result<(), String> {
-    let parent = std::path::Path::new(line).parent();
-    let parent_dir = match parent {
-        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
-        _ => std::path::PathBuf::from("."),
-    };
-    let parent_c = std::ffi::CString::new(parent_dir.to_string_lossy().as_ref())
-        .map_err(|_| "path check: parent directory path contains NUL byte".to_string())?;
-    if libc::access(parent_c.as_ptr(), libc::W_OK) == 0 {
-        Ok(())
-    } else {
-        Err(format!(
-            "path check :{}: parent of '{}' is not writable",
-            mode, line
-        ))
+        Check::Path(perm) => morloc_runtime_types::path_check::check_path(line, perm),
     }
 }
 
@@ -1260,8 +1162,10 @@ fn cell_json(text: &str, s: &crate::schema::Schema) -> Result<String, String> {
         }
         SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::Variant | SerialType::Enum => {
             let t = text.trim();
-            if is_float_schema(s) && crate::delimited::nonfinite(t).is_some() {
-                return Ok(format!("\"{}\"", t));
+            if is_float_schema(s) {
+                if let Some(json) = parse_nonfinite(t).and_then(nonfinite_json) {
+                    return Ok(json.to_string());
+                }
             }
             single_json_value(text)?;
             Ok(text.to_string())
@@ -1515,7 +1419,7 @@ unsafe fn try_list_with_config(
     let tabular_row_eligible =
         matches!(elem_serial, SerialType::Tuple | SerialType::Map);
     let rows_allowed =
-        tabular_row_eligible && list_cfg.source == ListElemSource::Inline;
+        tabular_row_eligible && list_cfg.source == SourceAtom::Inline;
 
     let slice = if data.is_null() {
         &[][..]
@@ -1575,7 +1479,7 @@ unsafe fn try_list_with_config(
         && !rs.parameters[0].parameters.is_empty()
         && rs.parameters[0].parameters[0].serial_type == SerialType::Uint8;
 
-    let parts: Vec<(usize, String)> = if list_cfg.source == ListElemSource::Inline {
+    let parts: Vec<(usize, String)> = if list_cfg.source == SourceAtom::Inline {
         match inline_list_parts(&lines, text, &rs.parameters[0], is_au1_element, rows_allowed) {
             Ok(p) => p,
             Err((line, e)) => {
@@ -1607,19 +1511,19 @@ unsafe fn try_list_with_config(
             let mut line_err: *mut c_char = ptr::null_mut();
             let voidstar = match list_cfg.form {
                 ListElemForm::Auto => match list_cfg.source {
-                    ListElemSource::File => parse_cli_data_argument_classified(
+                    SourceAtom::File => parse_cli_data_argument_classified(
                         ptr::null_mut(),
                         Classified { kind: ArgSource::File, effective: line_c.as_ptr() },
                         elem_c_schema,
                         &mut line_err,
                     ),
-                    ListElemSource::Auto => parse_cli_data_argument_singular(
+                    SourceAtom::Auto => parse_cli_data_argument_singular(
                         ptr::null_mut(),
                         line_c.as_ptr() as *mut c_char,
                         elem_c_schema,
                         &mut line_err,
                     ),
-                    ListElemSource::Inline => unreachable!(),
+                    SourceAtom::Inline => unreachable!(),
                 },
                 ListElemForm::Bytes | ListElemForm::BytesOnly | ListElemForm::Packet => {
                     let (buf, sz) = match read_path_into_libc(line_c.as_ptr()) {
@@ -1711,7 +1615,7 @@ unsafe fn try_list_with_config(
     if err.is_null() {
         return result as *mut c_void;
     }
-    if list_cfg.source != ListElemSource::Inline {
+    if list_cfg.source != SourceAtom::Inline {
         *errmsg = err;
         return ptr::null_mut();
     }
@@ -1802,7 +1706,7 @@ fn augment_with_header_hint(
             let is_name = !cell_trim.is_empty()
                 && cell_trim.chars().next().map_or(false, |c| c.is_ascii_alphabetic())
                 && cell_trim.chars().all(|c| !c.is_ascii_digit())
-                && !(is_float_schema(col) && crate::delimited::nonfinite(cell_trim).is_some());
+                && !(is_float_schema(col) && parse_nonfinite(cell_trim).is_some());
             is_numeric_serial(&col.serial_type) && is_name
         });
     if !looks_like_header {
@@ -1965,8 +1869,6 @@ unsafe fn try_bytes_hybrid(
     try_bytes_only(data, data_size, schema, errmsg)
 }
 
-// ── Schema-check helper for packet loads ──────────────────────────────────
-
 /// The packet's stored schema, compared structurally with the one it is
 /// read as. A packet with no stored schema is refused.
 unsafe fn check_packet_schema_matches(
@@ -2014,8 +1916,6 @@ unsafe fn check_packet_schema_matches(
     }
     Ok(())
 }
-
-// ── load_morloc_data_file ──────────────────────────────────────────────────
 
 /// Resolve the (already SHM-allocated) Arrow JSON read into a raw abs pointer
 /// usable as the result of `load_morloc_data_file`. On error returns null and
@@ -2115,7 +2015,6 @@ unsafe fn load_morloc_data_file_from(
     clear_errmsg(errmsg);
 
     use crate::json_ffi::read_json_with_schema;
-    use crate::ffi::unpack_with_schema;
 
     if data_size == 0 {
         set_errmsg(errmsg, &MorlocError::Other("Cannot parse 0-length data".into()));
@@ -2134,7 +2033,7 @@ unsafe fn load_morloc_data_file_from(
         CStr::from_ptr(path).to_string_lossy()
     };
 
-    if !data.is_null() && data_size >= 32 {
+    if !data.is_null() && data_size >= packet::PKT_HEADER_SIZE {
         match try_decompress_voidstar_bytes_to_shm(data, data_size, schema, &path_str, origin) {
             Ok(Some(voidstar)) => {
                 libc::free(data as *mut c_void);
@@ -2263,33 +2162,12 @@ unsafe fn load_morloc_data_file_from(
     // backslash is the shell-safe escape for the `-i`/`-n`/`-f` flag
     // cluster.
     if !schema.is_null() && data_size > 0 {
-        use crate::schema::SerialType;
         let rs = CSchema::to_rust(schema);
-        let bare_float = match rs.serial_type {
-            SerialType::Float32 | SerialType::Float64 => true,
-            SerialType::Optional => rs
-                .parameters
-                .first()
-                .map(|p| {
-                    p.serial_type == SerialType::Float32
-                        || p.serial_type == SerialType::Float64
-                })
-                .unwrap_or(false),
-            SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::String | SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum => false,
-        };
-        if bare_float {
+        if morloc_manifest::cli_value::is_float_scalar(&rs) {
             let bytes = std::slice::from_raw_parts(data, data_size);
             if let Ok(s) = std::str::from_utf8(bytes) {
-                let trimmed = s.trim();
-                let stripped = trimmed.strip_prefix('\\').unwrap_or(trimmed);
-                let inner: Option<&str> = match stripped {
-                    "inf" => Some("inf"),
-                    "-inf" => Some("-inf"),
-                    "nan" => Some("nan"),
-                    _ => None,
-                };
-                if let Some(token) = inner {
-                    let json_quoted = format!("\"{}\"", token);
+                let json = morloc_manifest::cli_value::maybe_float_special_to_json(s);
+                if let Some(json_quoted) = json {
                     let json_c = match std::ffi::CString::new(json_quoted) {
                         Ok(c) => c,
                         Err(_) => {
@@ -2384,23 +2262,18 @@ unsafe fn load_morloc_data_file_from(
         return result as *mut c_void;
     }
 
-    if !is_packet && (path_str.ends_with(".mpk") || path_str.ends_with(".msgpack")) {
-        let mut result: *mut c_void = ptr::null_mut();
-        unpack_with_schema(data as *const c_char, data_size, schema, &mut result, &mut err);
-        libc::free(data as *mut c_void);
-        if !err.is_null() {
-            *errmsg = err;
-            return ptr::null_mut();
-        }
-        return result;
-    }
-
     // 2. Check for morloc packet header
-    if data_size >= 32 {
+    if data_size >= packet::PKT_HEADER_SIZE {
         let magic = *(data as *const u32);
         if magic == packet::PACKET_MAGIC {
-            let header_bytes: &[u8; 32] = &*(data as *const [u8; 32]);
-            if let Ok(header) = packet::PacketHeader::from_bytes(header_bytes) {
+            let header_bytes: &[u8; packet::PKT_HEADER_SIZE] = &*(data as *const [u8; packet::PKT_HEADER_SIZE]);
+            let header = packet::PacketHeader::from_bytes(header_bytes);
+            if let Err(e) = &header {
+                libc::free(data as *mut c_void);
+                set_errmsg(errmsg, &MorlocError::Other(format!("'{}': {}", path_str, e)));
+                return ptr::null_mut();
+            }
+            if let Ok(header) = header {
                 if !header.is_data() {
                     libc::free(data as *mut c_void);
                     set_errmsg(errmsg, &MorlocError::Other(format!("Expected data packet in '{}'", path_str)));
@@ -2421,7 +2294,7 @@ unsafe fn load_morloc_data_file_from(
                 }
                 let offset = { header.offset } as usize;
                 let length = { header.length };
-                let end = usize::try_from(length).ok().and_then(|n| n.checked_add(32 + offset));
+                let end = usize::try_from(length).ok().and_then(|n| n.checked_add(packet::PKT_HEADER_SIZE + offset));
                 if end.map_or(true, |end| end > data_size) {
                     libc::free(data as *mut c_void);
                     set_errmsg(errmsg, &MorlocError::Packet(format!(
@@ -2431,13 +2304,13 @@ unsafe fn load_morloc_data_file_from(
                     return ptr::null_mut();
                 }
                 let length = length as usize;
-                let meta_slice = std::slice::from_raw_parts(data.add(32), offset);
+                let meta_slice = std::slice::from_raw_parts(data.add(packet::PKT_HEADER_SIZE), offset);
                 if let Err(e) = check_packet_schema_matches(meta_slice, schema, &path_str) {
                     libc::free(data as *mut c_void);
                     set_errmsg(errmsg, &e);
                     return ptr::null_mut();
                 }
-                let payload = data.add(32 + offset);
+                let payload = data.add(packet::PKT_HEADER_SIZE + offset);
                 let format = { header.command.data.format };
 
                 if format == packet::PACKET_FORMAT_VOIDSTAR {
@@ -2447,12 +2320,6 @@ unsafe fn load_morloc_data_file_from(
                     let result = read_voidstar_binary_from(
                         payload, length, schema, hint, origin, &mut err,
                     );
-                    libc::free(data as *mut c_void);
-                    if !err.is_null() { *errmsg = err; return ptr::null_mut(); }
-                    return result;
-                } else if format == packet::PACKET_FORMAT_MSGPACK {
-                    let mut result: *mut c_void = ptr::null_mut();
-                    unpack_with_schema(payload as *const c_char, length, schema, &mut result, &mut err);
                     libc::free(data as *mut c_void);
                     if !err.is_null() { *errmsg = err; return ptr::null_mut(); }
                     return result;
@@ -2497,6 +2364,7 @@ unsafe fn load_morloc_data_file_from(
     }
 
     // 3. Try JSON
+    let named = if path_str.is_empty() { "the data".to_string() } else { format!("'{}'", path_str) };
     let first_byte = *data;
     let may_be_json = matches!(first_byte,
         b'\'' | b'"' | b'[' | b'{' | b't' | b'f' | b'n' |
@@ -2509,43 +2377,32 @@ unsafe fn load_morloc_data_file_from(
             return arrow_load_json(data, data_size, schema, errmsg);
         }
         let json_buf = libc::realloc(data as *mut c_void, data_size + 1) as *mut u8;
-        if !json_buf.is_null() {
-            *json_buf.add(data_size) = 0;
-            let result = read_json_with_schema(ptr::null_mut(), json_buf as *mut c_char, schema, &mut err);
-            if err.is_null() && !result.is_null() {
-                libc::free(json_buf as *mut c_void);
-                return result as *mut c_void;
-            }
-            let json_reason = if err.is_null() {
-                "not a value of the requested type".to_string()
-            } else {
-                take_reason(err).to_string()
-            };
-            err = ptr::null_mut();
-            // realloc may have moved the bytes; json_buf holds them now.
-            let mut result: *mut c_void = ptr::null_mut();
-            unpack_with_schema(json_buf as *const c_char, data_size, schema, &mut result, &mut err);
-            libc::free(json_buf as *mut c_void);
-            if !err.is_null() {
-                let msgpack_reason = take_reason(err);
-                set_errmsg(errmsg, &MorlocError::Other(format!(
-                    "the data is neither JSON ({json_reason}) nor MessagePack ({msgpack_reason})"
-                )));
-                return ptr::null_mut();
-            }
-            return result;
+        if json_buf.is_null() {
+            libc::free(data as *mut c_void);
+            set_errmsg(errmsg, &MorlocError::Other("realloc failed".into()));
+            return ptr::null_mut();
         }
+        *json_buf.add(data_size) = 0;
+        let result = read_json_with_schema(ptr::null_mut(), json_buf as *mut c_char, schema, &mut err);
+        libc::free(json_buf as *mut c_void);
+        if err.is_null() && !result.is_null() {
+            return result as *mut c_void;
+        }
+        let json_reason = if err.is_null() {
+            "not a value of the requested type".to_string()
+        } else {
+            take_reason(err).to_string()
+        };
+        set_errmsg(errmsg, &MorlocError::Other(format!(
+            "{named} is neither a morloc packet nor JSON ({json_reason})"
+        )));
+        return ptr::null_mut();
     }
 
-    // 4. Try msgpack
-    let mut result: *mut c_void = ptr::null_mut();
-    unpack_with_schema(data as *const c_char, data_size, schema, &mut result, &mut err);
     libc::free(data as *mut c_void);
-    if !err.is_null() { *errmsg = err; return ptr::null_mut(); }
-    result
+    set_errmsg(errmsg, &MorlocError::Other(format!("{named} is neither a morloc packet nor JSON")));
+    ptr::null_mut()
 }
-
-// ── parse_cli_data_argument_singular ─────────────────────────────────────────
 
 unsafe fn parse_cli_data_argument_singular(
     dest: *mut u8,
@@ -2695,8 +2552,6 @@ unsafe fn parse_cli_data_argument_classified(
     dest
 }
 
-// ── parse_cli_data_argument_unrolled ─────────────────────────────────────────
-
 /// Load a record bundle (`--group=...` value) and report which fields it
 /// supplied.
 ///
@@ -2708,7 +2563,7 @@ unsafe fn parse_cli_data_argument_classified(
 /// Format detection:
 ///   - Inline / file content whose first non-whitespace byte is `{`
 ///     uses the partial JSON path. Missing keys yield `None`.
-///   - Anything else (JSON arrays, mpack, voidstar binary packets,
+///   - Anything else (JSON arrays, voidstar binary packets,
 ///     morloc binary, arrow, etc.) is treated as a complete record:
 ///     it is loaded in full and every slot is reported `Some`.
 unsafe fn load_bundle_partial(
@@ -2972,7 +2827,7 @@ unsafe fn parse_cli_data_argument_unrolled(
                 };
                 let voidstar = dispatch_shape_core(
                     field_val, elem_cs,
-                    fshape.source_code, fshape.form_code, &list_cfg,
+                    fshape.source, fshape.form, &list_cfg,
                     &mut err,
                 );
                 if voidstar.is_null() {
@@ -3050,8 +2905,6 @@ unsafe fn parse_cli_data_argument_unrolled(
 
     dest
 }
-
-// ── parse_cli_data_argument_list ─────────────────────────────────────────────
 
 /// Assemble a single list-typed packet from N CLI arguments. Used by
 /// the nexus when a manifest arg is marked `@many`.
@@ -3164,8 +3017,6 @@ pub(crate) unsafe fn parse_cli_data_argument_list(
 
     argument_packet(dest as *mut c_void, list_schema, errmsg)
 }
-
-// ── Shape-aware dispatch ───────────────────────────────────────────────────
 
 /// Open a NUL-terminated path, read the whole file into a libc-malloc
 /// buffer, and return it. On failure returns a short reason (already
@@ -3299,40 +3150,16 @@ unsafe fn packet_of(
     if voidstar.is_null() {
         return ptr::null_mut();
     }
-    let relptr = match shm::abs2rel(voidstar as *mut u8) {
-        Ok(r) => r,
-        Err(e) => {
-            set_errmsg(errmsg, &e);
-            return ptr::null_mut();
+    crate::intrinsics::wrap_c_call(errmsg, ptr::null_mut(), || {
+        let relptr = shm::abs2rel(voidstar as *mut u8)?;
+        let rs = crate::packet_ffi::rust_schema(schema);
+        let meta = crate::packet_ffi::schema_text(schema);
+        if !schema.is_null() && crate::arrow_ffi::is_arrow_table_schema(&rs) {
+            crate::packet_ffi::make_rptr_data_packet_rs(relptr, meta, morloc_runtime_types::packet::PACKET_FORMAT_ARROW)
+        } else {
+            crate::packet_ffi::make_data_packet_with_rs(voidstar, relptr, schema, &rs, meta, whole)
         }
-    };
-    let rs = crate::packet_ffi::rust_schema(schema);
-    let meta = crate::packet_ffi::schema_text(schema);
-    if !schema.is_null() && crate::arrow_ffi::is_arrow_table_schema(&rs) {
-        crate::packet_ffi::rptr_packet_or_errmsg(relptr, meta, morloc_runtime_types::packet::PACKET_FORMAT_ARROW, errmsg)
-    } else {
-        crate::packet_ffi::make_data_packet_with_rs(voidstar, relptr, schema, &rs, meta, whole, errmsg)
-    }
-}
-
-/// Per-element source vocabulary for `@form list`. Plumbed through
-/// the shaped FFI as a JSON string so the runtime can switch on
-/// `@list.source` without growing the FFI signature.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ListElemSource {
-    Inline,
-    Auto,
-    File,
-}
-
-/// Per-element value-invariant check. The JSON shape mirrors the
-/// outer `Check` enum: `{"kind": "path", "value": "r"}`.
-#[derive(Debug, Clone, serde::Deserialize)]
-#[serde(tag = "kind", content = "value")]
-#[serde(rename_all = "lowercase")]
-pub enum ListElemCheck {
-    Path(String),
+    })
 }
 
 /// Per-element form. Mirrors the outer FormAtom; `Auto` is the
@@ -3350,15 +3177,15 @@ pub enum ListElemForm {
 /// dispatch layer.
 #[derive(Debug, Clone)]
 pub struct ListConfig {
-    pub source: ListElemSource,
+    pub source: SourceAtom,
     pub form: ListElemForm,
-    pub checks: Vec<ListElemCheck>,
+    pub checks: Vec<Check>,
 }
 
 impl Default for ListConfig {
     fn default() -> Self {
         ListConfig {
-            source: ListElemSource::Inline,
+            source: SourceAtom::Inline,
             form: ListElemForm::Auto,
             checks: Vec::new(),
         }
@@ -3381,13 +3208,13 @@ unsafe fn parse_list_config(json_ptr: *const c_char) -> Result<ListConfig, Morlo
     #[derive(serde::Deserialize)]
     struct Raw {
         #[serde(default = "default_source")]
-        source: ListElemSource,
+        source: SourceAtom,
         #[serde(default = "default_form")]
         form: ListElemForm,
         #[serde(default)]
-        checks: Vec<ListElemCheck>,
+        checks: Vec<Check>,
     }
-    fn default_source() -> ListElemSource { ListElemSource::Inline }
+    fn default_source() -> SourceAtom { SourceAtom::Inline }
     fn default_form() -> ListElemForm { ListElemForm::Auto }
     let raw: Raw = serde_json::from_str(s)
         .map_err(|e| MorlocError::Other(format!("list config: invalid JSON ({})", e)))?;
@@ -3397,21 +3224,20 @@ unsafe fn parse_list_config(json_ptr: *const c_char) -> Result<ListConfig, Morlo
 /// Shape-driven decode: argv -> voidstar. Caller supplies a non-group
 /// `arg_value` and wraps the returned voidstar into a packet if needed.
 /// Stream fast paths are applied by the top-level shaped entry point,
-/// not here. See [`parse_cli_data_argument_shaped`] for the source /
-/// form code vocabulary.
+/// not here.
 unsafe fn dispatch_shape_core(
     arg_value: *mut c_char,
     schema: *const CSchema,
-    source_code: u8,
-    form_code: u8,
+    source: SourceAtom,
+    form: FormAtom,
     list_cfg: &ListConfig,
     errmsg: *mut *mut c_char,
 ) -> *mut c_void {
-    if form_code == 0 {
-        let classified = match source_code {
-            1 => Classified { kind: ArgSource::Inline, effective: arg_value },
-            2 => Classified { kind: ArgSource::File, effective: arg_value },
-            _ => match classify_arg_source(arg_value) {
+    if form == FormAtom::Auto {
+        let classified = match source {
+            SourceAtom::Inline => Classified { kind: ArgSource::Inline, effective: arg_value },
+            SourceAtom::File => Classified { kind: ArgSource::File, effective: arg_value },
+            SourceAtom::Auto => match classify_arg_source(arg_value) {
                 Ok(c) => c,
                 Err(e) => { set_errmsg(errmsg, &e); return ptr::null_mut(); }
             },
@@ -3424,7 +3250,7 @@ unsafe fn dispatch_shape_core(
 
     // Non-Auto forms: resolve bytes per the source code, then
     // dispatch through the appropriate decoder.
-    let (data, data_size, source_kind) = if source_code == 1 {
+    let (data, data_size, source_kind) = if source == SourceAtom::Inline {
         if arg_value.is_null() {
             set_errmsg(errmsg, &MorlocError::Other("inline source: null argv".into()));
             return ptr::null_mut();
@@ -3439,7 +3265,7 @@ unsafe fn dispatch_shape_core(
             std::ptr::copy_nonoverlapping(arg_value as *const u8, buf, n);
         }
         (buf, n, ArgSource::Inline)
-    } else if source_code == 2 {
+    } else if source == SourceAtom::File {
         match read_path_into_libc(arg_value) {
             Ok((buf, sz)) => (buf, sz, ArgSource::File),
             Err(reason) => {
@@ -3455,7 +3281,7 @@ unsafe fn dispatch_shape_core(
         }
     };
 
-    if form_code == 5 && source_kind == ArgSource::Inline {
+    if form == FormAtom::Table && source_kind == ArgSource::Inline {
         if !data.is_null() {
             libc::free(data as *mut c_void);
         }
@@ -3465,7 +3291,7 @@ unsafe fn dispatch_shape_core(
 
     // `@form list` with an inline argv reads it as a JSON array; any other
     // inline token cannot be a list.
-    if form_code == 3 && source_kind == ArgSource::Inline {
+    if form == FormAtom::List && source_kind == ArgSource::Inline {
         let first_byte = if data.is_null() || data_size == 0 {
             0
         } else {
@@ -3532,22 +3358,13 @@ unsafe fn dispatch_shape_core(
     }
 
     let mut atom_err: *mut c_char = ptr::null_mut();
-    let voidstar = match form_code {
-        1 => try_packet_strict(data, data_size, schema, &mut atom_err),
-        2 => try_bytes_hybrid(data, data_size, schema, &mut atom_err),
-        3 => try_list_with_config(data, data_size, schema, list_cfg, &mut atom_err),
-        4 => try_bytes_only(data, data_size, schema, &mut atom_err),
-        5 => try_table_rows(data, data_size, schema, &mut atom_err),
-        other => {
-            if !data.is_null() {
-                libc::free(data as *mut c_void);
-            }
-            set_errmsg(
-                errmsg,
-                &MorlocError::Other(format!("unknown form code: {}", other)),
-            );
-            return ptr::null_mut();
-        }
+    let voidstar = match form {
+        FormAtom::Packet => try_packet_strict(data, data_size, schema, &mut atom_err),
+        FormAtom::Bytes => try_bytes_hybrid(data, data_size, schema, &mut atom_err),
+        FormAtom::List => try_list_with_config(data, data_size, schema, list_cfg, &mut atom_err),
+        FormAtom::BytesOnly => try_bytes_only(data, data_size, schema, &mut atom_err),
+        FormAtom::Table => try_table_rows(data, data_size, schema, &mut atom_err),
+        FormAtom::Auto => unreachable!("an Auto form returned above"),
     };
 
     if voidstar.is_null() {
@@ -3566,39 +3383,31 @@ unsafe fn dispatch_shape_core(
 /// C-string with the same JSON shape [`parse_list_config`] accepts.
 #[derive(Debug, Clone, Copy)]
 struct FieldShape {
-    source_code: u8,
-    form_code: u8,
+    source: SourceAtom,
+    form: FormAtom,
     list_config_json: *const c_char,
 }
 
 impl FieldShape {
     fn is_non_default(&self) -> bool {
-        self.source_code != 0
-            || self.form_code != 0
+        self.source != SourceAtom::Auto
+            || self.form != FormAtom::Auto
             || !self.list_config_json.is_null()
     }
 }
 
-/// Shape-aware CLI argument dispatch.
-///
-/// `source_code` selects how the argv string is resolved to bytes:
-///   - 0 (Auto): run the runtime classifier (stdin marker / JSON-shape
-///     sniff / file-exists)
-///   - 1 (Inline): the argv string IS the bytes
-///   - 2 (File): the argv string is a path; open it directly
-///
-/// `form_code` selects how the resolved bytes are interpreted:
-///   - 0 (Auto): structured-format classifier (JSON / MsgPack / packet
-///     / Arrow / Parquet)
-///   - 1 (Packet): strict packet only
-///   - 2 (Bytes): sniff packet magic, fall back to packed raw bytes
-///   - 3 (List): UTF-8 split on newlines; per-element pipeline
-///   - 4 (BytesOnly): packed raw bytes, never sniff
-///   - 5 (Table): a headed table (CLI-13); a `Table` is passed on by
-///     name after its header is checked, a list of records is read here
-///
-/// `list_config_json` carries the per-element overrides when
-/// `form_code == 3`; null / empty means defaults.
+/// The atoms of the shape codes that cross the C ABI.
+fn shape_atoms(source_code: u8, form_code: u8) -> Result<(SourceAtom, FormAtom), MorlocError> {
+    match (SourceAtom::from_code(source_code), FormAtom::from_code(form_code)) {
+        (Some(s), Some(f)) => Ok((s, f)),
+        (None, _) => Err(MorlocError::Other(format!("unknown source code: {}", source_code))),
+        (_, None) => Err(MorlocError::Other(format!("unknown form code: {}", form_code))),
+    }
+}
+
+/// Shape-aware CLI argument dispatch. `source_code` and `form_code` are a
+/// `SourceAtom` and a `FormAtom` as `u8`; `list_config_json` carries the
+/// per-element overrides of `FormAtom::List`, null or empty for defaults.
 pub(crate) unsafe fn parse_cli_data_argument_shaped(
     _dest: *mut u8,
     arg: *const ArgumentT,
@@ -3625,6 +3434,13 @@ pub(crate) unsafe fn parse_cli_data_argument_shaped(
             return ptr::null_mut();
         }
     };
+    let (source, form) = match shape_atoms(source_code, form_code) {
+        Ok(atoms) => atoms,
+        Err(e) => {
+            set_errmsg(errmsg, &e);
+            return ptr::null_mut();
+        }
+    };
 
     // Group / record args do not flow through the shape pipeline.
     if !(*arg).fields.is_null() {
@@ -3632,11 +3448,11 @@ pub(crate) unsafe fn parse_cli_data_argument_shaped(
     }
 
     // Stream-packet fast path (top-level only; the shape core skips it).
-    if form_code == 0 {
-        let classified_for_fast_path = match source_code {
-            2 => Some(Classified { kind: ArgSource::File, effective: (*arg).value }),
-            1 => None,
-            _ => classify_arg_source((*arg).value).ok(),
+    if form == FormAtom::Auto {
+        let classified_for_fast_path = match source {
+            SourceAtom::File => Some(Classified { kind: ArgSource::File, effective: (*arg).value }),
+            SourceAtom::Inline => None,
+            SourceAtom::Auto => classify_arg_source((*arg).value).ok(),
         };
         if let Some(c) = classified_for_fast_path {
             if c.kind == ArgSource::File {
@@ -3651,14 +3467,14 @@ pub(crate) unsafe fn parse_cli_data_argument_shaped(
                 Err(e) => { set_errmsg(errmsg, &e); return ptr::null_mut(); }
             }
         }
-    } else if form_code == 1 && source_code == 2 {
+    } else if form == FormAtom::Packet && source == SourceAtom::File {
         stream_fast_path_or_fallthrough!((*arg).value, schema, errmsg);
-    } else if form_code == 5
+    } else if form == FormAtom::Table
         && !schema.is_null()
         && crate::arrow_ffi::is_arrow_table_schema(&CSchema::to_rust(schema))
     {
-        let c = match source_code {
-            2 => Classified { kind: ArgSource::File, effective: (*arg).value },
+        let c = match source {
+            SourceAtom::File => Classified { kind: ArgSource::File, effective: (*arg).value },
             _ => match classify_arg_source((*arg).value) {
                 Ok(c) => c,
                 Err(e) => { set_errmsg(errmsg, &e); return ptr::null_mut(); }
@@ -3671,7 +3487,7 @@ pub(crate) unsafe fn parse_cli_data_argument_shaped(
         match try_table_file_packet(&c, schema, true) {
             Ok(TableArg::ByName(pkt)) => return pkt,
             Ok(TableArg::Reclassified(c)) => {
-                let voidstar = dispatch_shape_core(c.effective as *mut c_char, schema, 2, 0, &list_cfg, errmsg);
+                let voidstar = dispatch_shape_core(c.effective as *mut c_char, schema, SourceAtom::File, FormAtom::Auto, &list_cfg, errmsg);
                 if voidstar.is_null() {
                     return ptr::null_mut();
                 }
@@ -3683,15 +3499,13 @@ pub(crate) unsafe fn parse_cli_data_argument_shaped(
     }
 
     let voidstar = dispatch_shape_core(
-        (*arg).value, schema, source_code, form_code, &list_cfg, errmsg,
+        (*arg).value, schema, source, form, &list_cfg, errmsg,
     );
     if voidstar.is_null() {
         return ptr::null_mut();
     }
     argument_packet(voidstar, schema, errmsg)
 }
-
-// ── parse_cli_data_argument ──────────────────────────────────────────────────
 
 pub(crate) unsafe fn parse_cli_data_argument(
     dest: *mut u8,
@@ -3739,8 +3553,6 @@ pub(crate) unsafe fn parse_cli_data_argument(
     argument_packet(result as *mut c_void, schema, errmsg)
 }
 
-// ── parse_cli_data_argument_group_shaped ─────────────────────────────────────
-
 /// Shape-aware `Arg::Group` dispatch. The three parallel arrays are
 /// indexed by entry position (matching `arg->fields[i]`); a field's
 /// shape is "default" when both codes are 0 and the JSON pointer is
@@ -3773,9 +3585,20 @@ pub(crate) unsafe fn parse_cli_data_argument_group_shaped(
 
     let mut shapes: Vec<FieldShape> = Vec::with_capacity(n_fields);
     for i in 0..n_fields {
+        let codes = (
+            if source_codes.is_null() { 0 } else { *source_codes.add(i) },
+            if form_codes.is_null() { 0 } else { *form_codes.add(i) },
+        );
+        let (source, form) = match shape_atoms(codes.0, codes.1) {
+            Ok(atoms) => atoms,
+            Err(e) => {
+                set_errmsg(errmsg, &e);
+                return ptr::null_mut();
+            }
+        };
         shapes.push(FieldShape {
-            source_code: if source_codes.is_null() { 0 } else { *source_codes.add(i) },
-            form_code: if form_codes.is_null() { 0 } else { *form_codes.add(i) },
+            source,
+            form,
             list_config_json: if list_config_jsons.is_null() {
                 ptr::null()
             } else {
@@ -4051,7 +3874,7 @@ mod tests {
         std::fs::write(&path, b"x").unwrap();
         let p = path.to_string_lossy().into_owned();
         SPOOLED.lock().unwrap_or_else(|_| morloc_runtime_types::panic::poisoned_lock()).push(p.clone());
-        let ok = crate::fork_policy::exits_cleanly_in_a_forked_child(|| {
+        let ok = crate::test_support::exits_cleanly_in_a_forked_child(|| {
             remove_spooled_inputs();
             true
         });
@@ -4207,7 +4030,6 @@ mod tests {
     fn path_predicate_extensions() {
         assert!(arg_looks_like_file_path("a.json"));
         assert!(arg_looks_like_file_path("a.JSON"));
-        assert!(arg_looks_like_file_path("data.mpk"));
         assert!(arg_looks_like_file_path("table.parquet"));
         assert!(arg_looks_like_file_path("table.arrow"));
     }
@@ -4324,7 +4146,6 @@ mod c_abi {
     pub unsafe extern "C" fn parse_cli_data_argument_group_shaped(dest: *mut u8, arg: *const ArgumentT, schema: *const CSchema, source_codes: *const u8, form_codes: *const u8, list_config_jsons: *const *const c_char, n_fields: usize, errmsg: *mut *mut c_char) -> *mut u8 {
         super::parse_cli_data_argument_group_shaped(dest, arg, schema, source_codes, form_codes, list_config_jsons, n_fields, errmsg)
     }
-
 
 }
 

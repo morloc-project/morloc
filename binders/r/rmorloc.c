@@ -58,19 +58,12 @@ static int r_pipe_closed = 0;
 // this request, 0 for the budget
 static size_t r_gc_next = 0;
 
-// SHM-16: MORLOC_R_GC_BUDGET in bytes, 32 MiB by default, 0 for never
+// SHM-16
 static size_t r_gc_budget(void) {
     static size_t budget = 0;
     static int budget_read = 0;
     if (!budget_read) {
-        const char* env = getenv("MORLOC_R_GC_BUDGET");
-        char* end = NULL;
-        budget = (size_t)32 * 1024 * 1024;
-        if (env && env[0] >= '0' && env[0] <= '9') {
-            errno = 0;
-            unsigned long long parsed = strtoull(env, &end, 10);
-            if (errno == 0 && *end == '\0') budget = (size_t)parsed;
-        }
+        budget = (size_t)morloc_r_gc_budget_bytes();
         budget_read = 1;
     }
     return budget;
@@ -317,7 +310,7 @@ static void __attribute__((noinline, noreturn)) morloc_internal_abort_impl(
     fprintf(stderr, "morloc internal error (R pool, %s:%d in %s): %s\n", file, line, func, _msg);
     fflush(stderr);
     // PANIC-5
-    _exit(70);
+    _exit(MORLOC_PANIC_EXIT_STATUS);
 }
 // The buffers live in the helper's frame, not the caller's, so a walker
 // that can abort does not carry them on every level.
@@ -1868,14 +1861,14 @@ static void r_write_step(r_walk_t* w, const Schema* schema, void* dest, SEXP obj
             if (wtag < 0) MORLOC_ERROR("not a constructor of this `data` type");
             const Schema* warm = schema->parameters[wtag];
             *((uint8_t*)dest) = (uint8_t)wtag;
-            memset((char*)dest + 1, 0, 7);
+            memset((char*)dest + 1, 0, MORLOC_VARIANT_PAYLOAD_OFFSET - 1);
             if (warm->size == 0) {
-                *(relptr_t*)((char*)dest + 8) = RELNULL;
+                *(relptr_t*)((char*)dest + MORLOC_VARIANT_PAYLOAD_OFFSET) = RELNULL;
             } else {
                 SEXP wfields = VECTOR_ELT(obj, 1);
                 size_t warm_align = warm->alignment;
                 *cursor = r_align(w, *cursor, warm_align);
-                *(relptr_t*)((char*)dest + 8) = r_rel(w, *cursor);
+                *(relptr_t*)((char*)dest + MORLOC_VARIANT_PAYLOAD_OFFSET) = r_rel(w, *cursor);
                 void* arm_dest = *cursor;
                 *cursor = (void*)((char*)*cursor + warm->width);
                 r_write_child(w, warm, arm_dest, wfields);
@@ -2412,7 +2405,7 @@ static void r_read_step(r_walk_t* w, const Schema* schema, const void* data, siz
             SET_VECTOR_ELT(pair, 0, mkString(schema->keys[vtag]));
             r_store(w, slot_kind, parent, slot, pair);
             UNPROTECT(1);
-            relptr_t vrel = *(const relptr_t*)((const char*)data + 8);
+            relptr_t vrel = *(const relptr_t*)((const char*)data + MORLOC_VARIANT_PAYLOAD_OFFSET);
             if (vrel == RELNULL) {
                 SET_VECTOR_ELT(pair, 1, allocVector(VECSXP, 0));
                 return;
@@ -2671,8 +2664,8 @@ SEXP morloc_mlc_tell(void) { MAYFAIL
     return result;
 }
 
-// Shared scaffold for the @save family. The three formats (voidstar,
-// msgpack, JSON) share the same R-side shape: pack value -> SHM voidstar,
+// Shared scaffold for the @save family. The formats (voidstar, JSON)
+// share the same R-side shape: pack value -> SHM voidstar,
 // hand off to the corresponding libmorloc save function, free the SHM
 // block. Each wrapper passes the libmorloc function pointer for the
 // format-specific write.
@@ -3960,8 +3953,8 @@ SEXP morloc_get_value(SEXP packet_r, SEXP schema_str_r, SEXP check_nul_r) { MAYF
         // Not a stream file -- fall through to legacy FILE+DATA handling.
     }
 
-    // SHM paths (RPTR source from upstream pool/daemon, or our own
-    // unpack_with_schema for MESG msgpack args).
+    // SHM paths (RPTR source from upstream pool/daemon, or a value
+    // decoded from an inline or file packet).
     bool is_rptr = (source == PACKET_SOURCE_RPTR);
     // PANIC-13, PANIC-14
     uint8_t* voidstar = NULL;
@@ -4010,8 +4003,7 @@ SEXP morloc_get_value(SEXP packet_r, SEXP schema_str_r, SEXP check_nul_r) { MAYF
     if (is_rptr) {
         shm_tracker_release_one((absptr_t)voidstar);
     } else {
-        // We allocated this voidstar (via unpack_with_schema for MESG
-        // msgpack args). from_voidstar deep-copied into R-managed memory,
+        // We allocated this voidstar when decoding the packet. from_voidstar deep-copied into R-managed memory,
         // so the SHM block is no longer needed.
         char* free_err = NULL;
         shfree((absptr_t)voidstar, &free_err);
@@ -4295,16 +4287,8 @@ SEXP morloc_exit(SEXP status_r) {
     return R_NilValue; // unreachable
 }
 
-// Diagnostic IPC trace, gated by MORLOC_TRACE_CLOSE=1 (same switch the Rust
-// close tracer uses): each worker's accept and the run_job that serves it.
-// Cached once.
 static int mlc_trace_ipc(void) {
-    static int cached = -1;
-    if (cached < 0) {
-        const char* e = getenv("MORLOC_TRACE_CLOSE");
-        cached = (e && e[0] == '1') ? 1 : 0;
-    }
-    return cached;
+    return morloc_trace_enabled("ipc");
 }
 
 // Emit one "[MLC_IPC] pid=<pid> <fmt>" line to stderr when tracing is on.
@@ -4585,9 +4569,6 @@ typedef struct {
     SEXP remote_dispatch;
 } r_fork_pool_ctx;
 
-// A worker whose R code failed past its handler ends with this status.
-#define R_WORKER_FATAL 70
-
 // Every R evaluation below runs under R_ToplevelExec, so an R error ends at
 // this boundary instead of unwinding through the runtime's frames.
 static void r_fork_pool_init_body(void* data) {
@@ -4602,7 +4583,7 @@ static void r_fork_pool_init_body(void* data) {
 }
 
 static int r_fork_pool_init(void* ctx) {
-    return R_ToplevelExec(r_fork_pool_init_body, ctx) ? 0 : R_WORKER_FATAL;
+    return R_ToplevelExec(r_fork_pool_init_body, ctx) ? 0 : MORLOC_PANIC_EXIT_STATUS;
 }
 
 typedef struct {
@@ -4618,7 +4599,7 @@ static void r_fork_pool_serve_body(void* data) {
 
 static int r_fork_pool_serve(int client_fd, void* ctx) {
     r_fork_pool_job job = { client_fd, (r_fork_pool_ctx*)ctx };
-    return R_ToplevelExec(r_fork_pool_serve_body, &job) ? 0 : R_WORKER_FATAL;
+    return R_ToplevelExec(r_fork_pool_serve_body, &job) ? 0 : MORLOC_PANIC_EXIT_STATUS;
 }
 
 static void r_fork_pool_worker_exit(void* ctx, int status) {

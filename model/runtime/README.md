@@ -61,6 +61,8 @@ release.
 - `panic.md`: what a panic does in each process (PANIC)
 - `network.md`: remote listeners and local endpoints (NET)
 - `workers.md`: the C++ pool's parallel helper threads (WPOOL)
+- `env.md`: environment variables, their parsing and namespaces (ENV)
+- `env.tsv`: every environment variable, generated from the runtime's table
 - `registry.tsv`: every process-wide mutable value with its fork class
 - `tla/ShmHandoff.tla`: a block crossing between pools, with death and fork
 - `tla/DaemonRecovery.tla`: pool-crash recovery against running requests

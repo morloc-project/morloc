@@ -41,6 +41,12 @@
 
 char* g_tmpdir;
 
+static constexpr const char* MLC_POOL_SOCKET_PREFIX = "pipe-";
+
+static inline std::string mlc_pool_socket(const std::string& lang) {
+    return MLC_POOL_SOCKET_PREFIX + lang;
+}
+
 uint8_t* foreign_call(const char* socket_filename, size_t mid, ...) __attribute__((sentinel));
 uint8_t* foreign_call_v(const char* socket_filename, size_t mid, const uint8_t** args_array, size_t nargs);
 
@@ -512,7 +518,7 @@ T _get_value(const uint8_t* packet, Schema* schema){
             return mlc_read_inline_packet<T>(packet, schema);
         }
 
-        // SHM paths (RPTR or MESG+MSGPACK): existing logic
+        // SHM paths (RPTR, or an inline or file packet)
         bool is_rptr = (source == PACKET_SOURCE_RPTR);
 
         char* errmsg = NULL;
@@ -1901,7 +1907,7 @@ mlc::Unit _mlc_spawn(const std::function<R(H)>& f, int64_t handle, Schema* schem
     captured.push_back(_mlc_reify_capture(handle, schema));
     std::vector<const uint8_t*> args;
     for (const auto& c : captured) args.push_back(c.data());
-    std::string sock = std::string(g_tmpdir) + "/pipe-" + home;
+    std::string sock = std::string(g_tmpdir) + "/" + mlc_pool_socket(home);
     char* errmsg = NULL;
     mlc_spawn(sock.c_str(), (uint32_t)mid, args.data(), args.size(), handle, &errmsg);
     if (errmsg != NULL) { PROPAGATE_ERROR(errmsg) }

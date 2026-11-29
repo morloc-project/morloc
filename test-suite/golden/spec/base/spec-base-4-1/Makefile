@@ -17,7 +17,7 @@ all:
 	./nexus rBytes 1 >> obs.txt 2>> obs.err
 	./nexus echo "$$(printf 'a\377b')" >> obs.txt 2> argv.err && echo UNEXPECTED >> obs.txt || echo OK >> obs.txt
 	grep -q "an argument is not valid UTF-8" argv.err && echo NAMED >> obs.txt || echo UNNAMED >> obs.txt
-	MORLOC_SKIP_UTF8_CHECK=1 ./nexus cppBadToPy 1 >> obs.txt 2> skipenv.err && echo UNEXPECTED >> obs.txt || echo OK >> obs.txt
+	MORLOC_UTF8_CHECK=off ./nexus cppBadToPy 1 >> obs.txt 2> skipenv.err && echo UNEXPECTED >> obs.txt || echo OK >> obs.txt
 	grep -q "C++ produced" skipenv.err && echo CHECKED >> obs.txt || echo SKIPPED >> obs.txt
 	morloc make --unsafe-skip-utf8-check -o skipped main.loc 2>> build.err
 	./skipped cppBadToPy 1 >> obs.txt 2> skipflag.err && echo UNEXPECTED >> obs.txt || echo OK >> obs.txt

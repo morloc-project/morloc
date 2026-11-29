@@ -11,7 +11,7 @@
 # (test-suite/integration/suites/runtime-install) checks what that guarantees.
 #
 # Honors $CC (the linker on Linux, default gcc), $STRIP (default strip on
-# PATH, skipped when absent) and MORLOC_INIT_VERBOSE=1 (echo each command).
+# PATH, skipped when absent) and _MORLOC_INIT_VERBOSE=1 (echo each command).
 
 set -euo pipefail
 
@@ -33,7 +33,7 @@ die() {
 step() {
     local what="$1"
     shift
-    if [[ "${MORLOC_INIT_VERBOSE:-}" == 1 ]]; then
+    if [[ "${_MORLOC_INIT_VERBOSE:-}" == 1 ]]; then
         echo "$*" >&2
     fi
     "$@" || die "$what"

@@ -10,7 +10,7 @@ None is scheduled.
   schema string per put and get; keying by the table's string object, as R
   keys by its interned string, would make it a pointer compare.
 - **Mid-size inline values cost more than sending them by reference.**
-  [measured] Per call, inline minus MORLOC_INLINE_SIZE=0: 1 KiB -1.1 to
+  [measured] Per call, inline minus MORLOC_INLINE_BYTES=0: 1 KiB -1.1 to
   +0.9 us, 4 KiB +3 to +5, 16 KiB +7, 64 KiB +52 to +62 (about 20 us of
   it heap trimming, pools-and-ipc.md). A tiny value costs 0.2-0.5 us, not
   the 1-2 us first estimated. The census: two Python object walks, two
@@ -33,9 +33,9 @@ None is scheduled.
   catch R errors (R_tryCatchError) and re-raise after the call returns, since
   R_UnwindProtect only runs cleanup while the longjmp crosses the runtime.
 - **A channel write lands its buffer again.** [measured] flush_write_buffer_at
-  (stream.rs:3987-4025) copies the sealed buffer into a fresh landing,
+  (stream/write.rs) copies the sealed buffer into a fresh landing,
   shifts its records and relocates it, all under the slot lock; elements
-  larger than the buffer already skip it (stream.rs:4278-4299). A/B
+  larger than the buffer already skip it (stream/write.rs `append_one_element`). A/B
   against the oversize path: 30-45 ms/GiB, 15-20% of a channel that only
   copies, 3% or less of a parsing pipeline. Channels come only from
   `@parse` over an IStream; their users are C++ readers in /work/tests.

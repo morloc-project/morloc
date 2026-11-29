@@ -1212,7 +1212,7 @@ fn extract_values(cmd: &ManifestCommand, matches: &ArgMatches) -> Vec<ArgValue> 
                     let aid = format!("{}_arm{}", id, j);
                     if arm.fields.is_empty() {
                         if matches.get_flag(&aid) {
-                            chosen = Some(serde_json::to_string(&arm.ctor).unwrap_or_default());
+                            chosen = Some(crate::dispatch::quoted(&arm.ctor));
                             break;
                         }
                     } else if let Some(vals) = matches.get_many::<String>(&aid) {
@@ -1234,7 +1234,7 @@ fn extract_values(cmd: &ManifestCommand, matches: &ArgMatches) -> Vec<ArgValue> 
                         }
                         chosen = Some(format!(
                             "{{{}:[{}]}}",
-                            serde_json::to_string(&arm.ctor).unwrap_or_default(),
+                            crate::dispatch::quoted(&arm.ctor),
                             fields_json.join(",")
                         ));
                         break;

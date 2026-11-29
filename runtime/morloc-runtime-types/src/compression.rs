@@ -26,10 +26,9 @@ use crate::packet::{
     encode_frame_index_entry, iter_packet_metadata, FrameEntry, PacketHeader,
     FRAME_ENTRY_BYTES, FRAME_INDEX_HEADER_BYTES, METADATA_HEADER_MAGIC,
     METADATA_TYPE_FRAME_INDEX, PACKET_COMPRESSION_NONE, PACKET_COMPRESSION_ZSTD,
-    PACKET_MAGIC, PACKET_SOURCE_MESG, PACKET_TYPE_DATA,
+    METADATA_BLOCK_ALIGNMENT, PACKET_MAGIC, PACKET_SOURCE_MESG, PACKET_TYPE_DATA, PKT_HEADER_SIZE,
+    PKT_LENGTH_OFF,
 };
-
-// ── Multi-frame chunking ──────────────────────────────────────────────────
 
 /// Target uncompressed bytes per zstd frame. Frames are independent, so
 /// they can be decompressed in parallel.
@@ -410,8 +409,6 @@ impl<W: Write> Write for MultiFrameEncoder<W> {
     }
 }
 
-// ── Compression level (0-9 user-facing, mapped to zstd 1-22) ──────────────
-
 /// User-facing compression preset: 0 disables compression, 1-9 select a
 /// zstd level and long mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -465,8 +462,6 @@ impl CompressionLevel {
     }
 }
 
-// ── Long-mode window logs ─────────────────────────────────────────────────
-
 /// Encoder window log used when long-mode is active. 27 == 128 MiB,
 /// matching the zstd CLI's --long default.
 pub const LONG_WINDOW_LOG: u32 = 27;
@@ -477,8 +472,6 @@ const DECODER_WINDOW_LOG_MAX: u32 = 31;
 
 /// Buffer between the byte-producing walker and the encoder.
 const STREAM_INPUT_BUFFER: usize = 256 * 1024;
-
-// ── Raw-payload compress / decompress ─────────────────────────────────────
 
 /// Compress raw bytes into zstd frames, returning them with their index.
 /// Level 0 returns a copy of `raw` and an empty index.
@@ -515,23 +508,18 @@ pub fn decompress_payload_zstd_into<R: Read>(
     Ok(total)
 }
 
-// ── Parallel frame decompression ──────────────────────────────────────────
-
 /// Upper bound on frame worker threads, including a
 /// `MORLOC_FRAME_WORKERS` override.
 pub const MAX_FRAME_WORKERS: usize = 16;
+const _: () = assert!(crate::env::FRAME_WORKERS.kind.max == MAX_FRAME_WORKERS as u64);
 
 /// The worker count: `MORLOC_FRAME_WORKERS` if positive, else the available
 /// parallelism, capped at `MAX_FRAME_WORKERS`; at least 1. Read once.
 pub fn frame_workers() -> usize {
     static CACHED: crate::publish_once::PublishOnce<usize> = crate::publish_once::PublishOnce::new();
     *CACHED.get_or_init(|| {
-        if let Ok(s) = std::env::var("MORLOC_FRAME_WORKERS") {
-            if let Ok(n) = s.parse::<usize>() {
-                if n > 0 {
-                    return n.min(MAX_FRAME_WORKERS);
-                }
-            }
+        if let Some(n) = crate::env::FRAME_WORKERS.get().unwrap_or_else(|e| crate::env::exit_on(e)) {
+            return n as usize;
         }
         std::thread::available_parallelism()
             .map(|n| n.get())
@@ -718,8 +706,6 @@ pub fn parallel_decompress_frame_sets(sets: &mut [FrameSet<'_>], width: usize) -
     first_err.into_inner().unwrap_or_else(|p| p.into_inner()).map_or(Ok(()), |(_, e)| Err(e))
 }
 
-// ── Streaming encoders (no intermediate Vec for the compressed bytes) ────
-
 /// Compress everything read from `reader` into `writer` as frames of
 /// `FRAME_CHUNK_SIZE` bytes, returning the frame index. Level 0 copies
 /// unchanged and returns an empty index.
@@ -774,8 +760,6 @@ where
     encoder.finish()
 }
 
-// ── Packet-level compress / decompress ────────────────────────────────────
-
 /// Result of `compress_packet`: the new packet, or `NoOp` when the input
 /// is left as it is.
 pub enum CompressOutcome {
@@ -793,14 +777,14 @@ pub fn compress_packet(
     if lvl.is_none() {
         return Ok(CompressOutcome::NoOp);
     }
-    if packet.len() < 32 {
+    if packet.len() < PKT_HEADER_SIZE {
         return Err(MorlocError::Packet(format!(
             "packet too small to compress: {} bytes",
             packet.len()
         )));
     }
-    let mut hdr_buf = [0u8; 32];
-    hdr_buf.copy_from_slice(&packet[..32]);
+    let mut hdr_buf = [0u8; PKT_HEADER_SIZE];
+    hdr_buf.copy_from_slice(&packet[..PKT_HEADER_SIZE]);
     let header = PacketHeader::from_bytes(&hdr_buf)?;
 
     if !header.is_data() {
@@ -819,7 +803,7 @@ pub fn compress_packet(
 
     let offset = { header.offset } as usize;
     let length = { header.length } as usize;
-    let payload_start = 32 + offset;
+    let payload_start = PKT_HEADER_SIZE + offset;
     let payload_end = payload_start
         .checked_add(length)
         .ok_or_else(|| MorlocError::Packet("offset+length overflow".into()))?;
@@ -834,7 +818,7 @@ pub fn compress_packet(
 
     let frame_index_body = encode_frame_index_entry(&frame_index);
     let new_meta = crate::packet::append_metadata_entry(
-        &packet[32..payload_start],
+        &packet[PKT_HEADER_SIZE..payload_start],
         METADATA_TYPE_FRAME_INDEX,
         &frame_index_body,
     );
@@ -843,9 +827,9 @@ pub fn compress_packet(
     new_header.command.data.compression = PACKET_COMPRESSION_ZSTD;
     new_header.offset = crate::packet::meta_len_u32(new_meta.len());
     let mut new_hdr_bytes = new_header.to_bytes();
-    new_hdr_bytes[24..32].copy_from_slice(&(compressed.len() as u64).to_le_bytes());
+    new_hdr_bytes[PKT_LENGTH_OFF..PKT_HEADER_SIZE].copy_from_slice(&(compressed.len() as u64).to_le_bytes());
 
-    let mut out = Vec::with_capacity(32 + new_meta.len() + compressed.len());
+    let mut out = Vec::with_capacity(PKT_HEADER_SIZE + new_meta.len() + compressed.len());
     out.extend_from_slice(&new_hdr_bytes);
     out.extend_from_slice(&new_meta);
     out.extend_from_slice(&compressed);
@@ -855,14 +839,14 @@ pub fn compress_packet(
 /// Inverse of `compress_packet`. A packet that is not a compressed DATA
 /// packet is returned as a copy; an unknown compression byte is an error.
 pub fn decompress_packet(packet: &[u8]) -> Result<Vec<u8>, MorlocError> {
-    if packet.len() < 32 {
+    if packet.len() < PKT_HEADER_SIZE {
         return Err(MorlocError::Packet(format!(
             "packet too small to decompress: {} bytes",
             packet.len()
         )));
     }
-    let mut hdr_buf = [0u8; 32];
-    hdr_buf.copy_from_slice(&packet[..32]);
+    let mut hdr_buf = [0u8; PKT_HEADER_SIZE];
+    hdr_buf.copy_from_slice(&packet[..PKT_HEADER_SIZE]);
     let header = PacketHeader::from_bytes(&hdr_buf)?;
 
     if !header.is_data() {
@@ -874,7 +858,7 @@ pub fn decompress_packet(packet: &[u8]) -> Result<Vec<u8>, MorlocError> {
         PACKET_COMPRESSION_ZSTD => {
             let offset = { header.offset } as usize;
             let length = { header.length } as usize;
-            let payload_start = 32 + offset;
+            let payload_start = PKT_HEADER_SIZE + offset;
             let payload_end = payload_start
                 .checked_add(length)
                 .ok_or_else(|| MorlocError::Packet("offset+length overflow".into()))?;
@@ -897,8 +881,8 @@ pub fn decompress_packet(packet: &[u8]) -> Result<Vec<u8>, MorlocError> {
                 )));
             }
 
-            // Drop the frame-index entry and pad to 32 bytes, as
-            // `make_mesg_data_packet` pads, so a round trip is byte-exact.
+            // Drop the frame-index entry and pad the block, so a round
+            // trip of a padded packet is byte-exact.
             let mut new_meta = Vec::new();
             for (kind, data) in iter_packet_metadata(packet)? {
                 if kind == METADATA_TYPE_FRAME_INDEX {
@@ -909,7 +893,7 @@ pub fn decompress_packet(packet: &[u8]) -> Result<Vec<u8>, MorlocError> {
                 new_meta.extend_from_slice(&(data.len() as u32).to_le_bytes());
                 new_meta.extend_from_slice(data);
             }
-            let padded_meta_len = new_meta.len().div_ceil(32) * 32;
+            let padded_meta_len = new_meta.len().div_ceil(METADATA_BLOCK_ALIGNMENT) * METADATA_BLOCK_ALIGNMENT;
             new_meta.resize(padded_meta_len, 0);
 
             let new_meta_size = new_meta.len();
@@ -917,13 +901,13 @@ pub fn decompress_packet(packet: &[u8]) -> Result<Vec<u8>, MorlocError> {
             new_header.command.data.compression = PACKET_COMPRESSION_NONE;
             new_header.offset = new_meta_size as u32;
             let mut new_hdr_bytes = new_header.to_bytes();
-            new_hdr_bytes[24..32]
+            new_hdr_bytes[PKT_LENGTH_OFF..PKT_HEADER_SIZE]
                 .copy_from_slice(&(total_uncompressed as u64).to_le_bytes());
 
-            let mut out = vec![0u8; 32 + new_meta_size + total_uncompressed];
-            out[0..32].copy_from_slice(&new_hdr_bytes);
-            out[32..32 + new_meta_size].copy_from_slice(&new_meta);
-            let out_payload_start = 32 + new_meta_size;
+            let mut out = vec![0u8; PKT_HEADER_SIZE + new_meta_size + total_uncompressed];
+            out[0..PKT_HEADER_SIZE].copy_from_slice(&new_hdr_bytes);
+            out[PKT_HEADER_SIZE..PKT_HEADER_SIZE + new_meta_size].copy_from_slice(&new_meta);
+            let out_payload_start = PKT_HEADER_SIZE + new_meta_size;
 
             let compressed = &packet[payload_start..payload_start + length];
             parallel_decompress_frames(
@@ -951,11 +935,11 @@ pub fn decompress_packet_if_needed(bytes: &[u8]) -> Result<Cow<'_, [u8]>, Morloc
     if magic != PACKET_MAGIC {
         return Ok(Cow::Borrowed(bytes));
     }
-    if bytes.len() < 32 {
+    if bytes.len() < PKT_HEADER_SIZE {
         return Ok(Cow::Borrowed(bytes));
     }
-    let mut hdr_buf = [0u8; 32];
-    hdr_buf.copy_from_slice(&bytes[..32]);
+    let mut hdr_buf = [0u8; PKT_HEADER_SIZE];
+    hdr_buf.copy_from_slice(&bytes[..PKT_HEADER_SIZE]);
     let header = PacketHeader::from_bytes(&hdr_buf)?;
     if header.command_type() != PACKET_TYPE_DATA {
         return Ok(Cow::Borrowed(bytes));
@@ -967,13 +951,13 @@ pub fn decompress_packet_if_needed(bytes: &[u8]) -> Result<Cow<'_, [u8]>, Morloc
     decompress_packet(bytes).map(Cow::Owned)
 }
 
-// ── Tests ─────────────────────────────────────────────────────────────────
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::packet::make_mesg_data_packet;
-    use crate::schema::parse_schema;
+    use crate::packet::{
+        meta_len_u32, PacketHeader, METADATA_TYPE_SCHEMA_STRING, PACKET_FORMAT_VOIDSTAR,
+    };
+    use crate::schema::{parse_schema, schema_to_string};
 
     #[test]
     fn level_is_checked_at_full_int_width() {
@@ -990,7 +974,15 @@ mod tests {
     fn synthetic_packet(payload_len: usize) -> Vec<u8> {
         let payload: Vec<u8> = (0..payload_len).map(|i| (i & 0x07) as u8).collect();
         let schema = parse_schema("au1").unwrap();
-        make_mesg_data_packet(&payload, &schema)
+        let mut body = schema_to_string(&schema).into_bytes();
+        body.push(0);
+        let meta = crate::packet::append_metadata_entry(&[], METADATA_TYPE_SCHEMA_STRING, &body);
+        let mut header = PacketHeader::data_mesg(PACKET_FORMAT_VOIDSTAR, payload.len() as u64);
+        header.offset = meta_len_u32(meta.len());
+        let mut packet = header.to_bytes().to_vec();
+        packet.extend_from_slice(&meta);
+        packet.extend_from_slice(&payload);
+        packet
     }
 
     #[test]
@@ -1264,7 +1256,7 @@ mod tests {
             let unwrapped = decompress_packet(&compressed).unwrap();
             assert_eq!(unwrapped, original, "size={size}");
             let recovered_payload_len = u64::from_le_bytes(
-                unwrapped[24..32].try_into().unwrap(),
+                unwrapped[PKT_LENGTH_OFF..PKT_HEADER_SIZE].try_into().unwrap(),
             );
             assert_eq!(total_unc, recovered_payload_len, "size={size}");
         }
@@ -1394,7 +1386,7 @@ pub fn subpacket_elem_count(file: &[u8], off: u64) -> Result<u64, MorlocError> {
     }
     // SAFETY: is_data() implies the data variant of the command union.
     let compression = unsafe { header.command.data.compression };
-    let start = off + 32 + header.offset as usize;
+    let start = off + PKT_HEADER_SIZE + header.offset as usize;
     let payload = usize::try_from(header.length).ok()
         .and_then(|len| start.checked_add(len))
         .and_then(|end| file.get(start..end))

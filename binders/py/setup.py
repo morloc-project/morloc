@@ -8,10 +8,7 @@ try:
 except AttributeError:
     raise RuntimeError("Numpy is required to build this extension")
 
-morloc_home = os.environ.get(
-    'MORLOC_HOME',
-    os.path.expanduser('~/.local/share/morloc')
-)
+morloc_home = os.environ.get('MORLOC_HOME') or os.path.expanduser('~/.local/share/morloc')
 
 module = Extension(
     'pymorloc',

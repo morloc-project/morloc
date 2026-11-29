@@ -5,17 +5,7 @@ use std::ptr;
 
 use crate::error::{clear_errmsg, set_errmsg, take_reason, MorlocError};
 
-// ── C-compatible types ───────────────────────────────────────────────────────
-
-#[repr(C)]
-pub struct Resources {
-    pub memory: i32,  // in Gb
-    pub time: i32,    // walltime in seconds
-    pub cpus: i32,
-    pub gpus: i32,
-}
-
-// ── sbatch_resource_args ─────────────────────────────────────────────────────
+pub use morloc_runtime_types::abi::Resources;
 
 /// SLURM's `D-HH:MM:SS` for a walltime in seconds.
 fn slurm_time(seconds: i32) -> String {
@@ -36,8 +26,6 @@ pub(crate) fn sbatch_resource_args(res: &Resources) -> Vec<String> {
     if res.gpus > 0 { args.push(format!("--gres=gpu:{}", res.gpus)); }
     args
 }
-
-// ── slurm_job_end_state ──────────────────────────────────────────────────────
 
 /// The state a job ended in, or `None` while it may still make progress.
 pub(crate) unsafe fn slurm_job_end_state(job_id: u32) -> Option<String> {
@@ -70,8 +58,6 @@ pub(crate) unsafe fn slurm_job_end_state(job_id: u32) -> Option<String> {
     end
 }
 
-// ── shell_escape ─────────────────────────────────────────────────────────────
-
 fn shell_escape(input: &str) -> String {
     let mut out = String::with_capacity(input.len() + 10);
     out.push('\'');
@@ -85,8 +71,6 @@ fn shell_escape(input: &str) -> String {
     out.push('\'');
     out
 }
-
-// ── submit_morloc_slurm_job ──────────────────────────────────────────────────
 
 pub(crate) unsafe fn submit_morloc_slurm_job(
     nexus_path: *const c_char,
@@ -255,13 +239,10 @@ fn sbatch_job_id(output: &str) -> Option<u32> {
 }
 
 /// A variable the nexus exports to every pool it spawns.
-fn nexus_env(name: &str) -> Result<String, String> {
-    match std::env::var(name) {
-        Ok(p) if !p.is_empty() => Ok(p),
-        _ => Err(format!(
-            "{name} is unset; remote dispatch requires the pool to be spawned by a morloc nexus"
-        )),
-    }
+fn nexus_env(var: &morloc_runtime_types::env::Var<morloc_runtime_types::env::Path>) -> Result<String, String> {
+    var.get().map(|p| p.to_string_lossy().into_owned()).ok_or_else(|| {
+        format!("{} is unset; remote dispatch requires the pool to be spawned by a morloc nexus", var.name)
+    })
 }
 
 /// The start of a job's stderr file, to show with the job's failure.
@@ -276,8 +257,6 @@ fn job_stderr_head(path: &str) -> String {
     let text = text.trim_end();
     if text.is_empty() { String::new() } else { format!(":\n{}", text) }
 }
-
-// ── remote_call ──────────────────────────────────────────────────────────────
 
 pub(crate) unsafe fn remote_call(
     midx: i32,
@@ -311,9 +290,11 @@ pub(crate) unsafe fn remote_call(
 /// on another node.
 unsafe fn self_contained_arg(i: usize, packet: *const u8) -> Result<Vec<u8>, MorlocError> {
     use crate::packet_ffi::{get_morloc_data_packet_value, read_schema_from_packet_meta};
+    let schema_str = read_schema_from_packet_meta(packet)?;
+    if schema_str.is_null() {
+        return Err(MorlocError::Packet(format!("argument {i} carries no schema")));
+    }
     let mut err: *mut c_char = ptr::null_mut();
-    let schema_str = read_schema_from_packet_meta(packet, &mut err);
-    if schema_str.is_null() || !err.is_null() { return Err(take_reason(err)); }
     let schema = crate::ffi::parse_schema(schema_str, &mut err);
     if !err.is_null() { return Err(take_reason(err)); }
     let result = (|| {
@@ -396,20 +377,14 @@ unsafe fn run_remote_job(
         .map(|(i, p)| self_contained_arg(i, *p))
         .collect::<Result<_, _>>()?;
     let arg_ptrs: Vec<*const u8> = arg_bytes.iter().map(|b| b.as_ptr()).collect();
-    let mut err: *mut c_char = ptr::null_mut();
-    let call = crate::packet_ffi::make_morloc_remote_call_packet(midx as u32, arg_ptrs.as_ptr(), args.len(), &mut err);
-    if call.is_null() || !err.is_null() {
-        if !call.is_null() { libc::free(call as *mut c_void); }
-        return Err(take_reason(err));
-    }
-    let size = crate::packet_ffi::morloc_packet_size(call, &mut err);
+    let call = crate::packet_ffi::make_morloc_remote_call_packet(midx as u32, arg_ptrs.as_ptr(), args.len())?;
+    let size = crate::packet_ffi::morloc_packet_size_from_header(call as *const crate::packet::PacketHeader);
     let call_bytes = std::slice::from_raw_parts(call, size).to_vec();
     libc::free(call as *mut c_void);
-    if !err.is_null() { return Err(take_reason(err)); }
 
-    let nexus = CString::new(nexus_env("MORLOC_NEXUS_PATH").map_err(MorlocError::Other)?)
-        .map_err(|_| MorlocError::Other("MORLOC_NEXUS_PATH contains a NUL byte".into()))?;
-    let manifest = nexus_env("MORLOC_MANIFEST_PATH").map_err(MorlocError::Other)?;
+    let nexus = CString::new(nexus_env(&morloc_runtime_types::env::NEXUS_PATH).map_err(MorlocError::Other)?)
+        .map_err(|_| MorlocError::Other("_MORLOC_NEXUS_PATH contains a NUL byte".into()))?;
+    let manifest = nexus_env(&morloc_runtime_types::env::MANIFEST_PATH).map_err(MorlocError::Other)?;
 
     let dir = make_job_dir()?;
     let result = submit_and_wait(&dir, &nexus, &manifest, socket_basename, resources, &call_bytes);
@@ -470,9 +445,9 @@ unsafe fn submit_and_wait(
     // A job's IStream result would name a cursor in the job's own nexus,
     // which is gone once the job ends. A packet without a readable schema
     // (a failure) is passed on for its reader to report.
-    let mut err: *mut c_char = ptr::null_mut();
-    let schema_str = crate::packet_ffi::read_schema_from_packet_meta(packet.as_ptr(), &mut err);
-    if !schema_str.is_null() && err.is_null() {
+    let schema_str = crate::packet_ffi::read_schema_from_packet_meta(packet.as_ptr()).unwrap_or(ptr::null_mut());
+    if !schema_str.is_null() {
+        let mut err: *mut c_char = ptr::null_mut();
         let schema = crate::ffi::parse_schema(schema_str, &mut err);
         if err.is_null() && !schema.is_null() {
             let rs = crate::cschema::CSchema::to_rust(schema);
@@ -483,8 +458,8 @@ unsafe fn submit_and_wait(
                      cross-nexus call".into()).into());
             }
         }
+        if !err.is_null() { libc::free(err as *mut c_void); }
     }
-    if !err.is_null() { libc::free(err as *mut c_void); }
     Ok(packet)
 }
 
@@ -528,5 +503,20 @@ mod sbatch_output_tests {
         assert_eq!(sbatch_job_id(&warned), Some(67890));
         assert_eq!(sbatch_job_id(""), None);
         assert_eq!(sbatch_job_id("Submitted batch job 5\n"), None);
+    }
+}
+
+#[cfg(test)]
+mod argument_tests {
+    use super::*;
+
+    #[test]
+    fn an_argument_without_a_schema_is_refused() {
+        unsafe {
+            let packet = crate::packet_ffi::make_data_packet_from_flat(b"x".as_ptr(), 1, ptr::null());
+            let r = self_contained_arg(2, packet);
+            libc::free(packet as *mut c_void);
+            assert_eq!(r.unwrap_err().to_string(), "packet error: argument 2 carries no schema");
+        }
     }
 }

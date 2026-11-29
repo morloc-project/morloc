@@ -4,13 +4,6 @@
   `.(.0;(.1;.0))` does not parse; no item says whether a group may hold a
   group.
 
-- **`-f mpk` output read back as an argument file is sniffed.** [read]
-  Headerless MessagePack is told apart from JSON and text only by a `.mpk`
-  or `.msgpack` name (cli.rs `load_morloc_data_file`, :2067; the name test
-  at :2346); `./prog f -f mpk >
-  x; ./prog g x` reads a one-byte value 48..57 as a JSON digit. Gap in
-  CLI-1; MessagePack is slated for deprecation.
-
 - **UNSOUND: `@form list` loads a header row as data.** [reproduced,
   0.109.0] Spec gap: no rule tells a header from a row. `record Gene =
   Gene { name :: Str, chrom :: Str }`, `--' @form list [Gene] -> [Gene]`
@@ -38,16 +31,12 @@
   should every unknown key be an error on an argument with `@form table`?
 - **A non-packet argument file is read by its extension.**
   [reproduced, 2026-10-21] Violates CLI-1. A file that is not a packet is
-  dispatched by name before its bytes: cli.rs:2325 (`ends_with(".json")`)
-  and :2346 (`.mpk`/`.msgpack`). `@load` shares the loader (INTR-3):
-  `@savej "v.mpk" 49` reads back through the MessagePack decoder. The
-  `.mpk` name is what keeps a one-byte MessagePack value 48..57 from
-  reading as a JSON digit, so bytes-only detection waits on MessagePack's
-  deprecation. Repro: /work/plans/model-audit-2026-10-21/repro/G/args/a1.loc.
+  dispatched by name before its bytes: cli.rs `load_morloc_data_file_from`
+  (`ends_with(".json")`). `@load` shares the loader (INTR-3). Repro:
+  /work/plans/model-audit-2026-10-21/repro/G/args/a1.loc.
 - **`-f packet`/`-f voidstar` of a top-level null or `()` writes
   nothing.** [reproduced, 2026-10-21] Violates CLI-5. `nul x = Null`:
-  `-f packet nul 1 | wc -c` is 0 (`-f mpk` writes `c0`; `--keep-null`
-  restores it), so a downstream `-` reader cannot tell no value from a
+  `-f packet nul 1 | wc -c` is 0 (`--keep-null` restores it), so a downstream `-` reader cannot tell no value from a
   broken pipe. Deliberate in morloc-nexus dispatch.rs:1441-1445 and 1506-1510, to avoid a
   phantom packet after an `@stdout` stream. Either CLI-5 carves out
   streaming commands or the code narrows the condition. Repro:
@@ -74,13 +63,12 @@
     every output form ("Cannot render a Table to generic JSON"; "Arrow SHM
     header describes ranges outside the block").
   - `run_remote_command` neither checks nor frees the errmsg
-    `morloc_packet_size` sets (dispatch.rs:657, :682), and the MessagePack output branch drops its
-    errmsg on failure; the same unchecked errmsgs at two more
+    `morloc_packet_size` sets (dispatch.rs:657, :682); the same unchecked errmsgs at two more
     `morloc_packet_size` calls and one `abs2rel` in dispatch.rs [read].
 - **Stream output can fail after writing part of a packet.** [read,
   2026-10-29] packet_ffi.rs `normalize_data_packet_to_fd` lets a FILE+ARROW
-  or FILE+DATA packet onto the streaming path, whose payload readers refuse
-  anything but MessagePack, after the header has been written to the fd.
+  or FILE+DATA packet onto the streaming path, whose file payload reader
+  refuses anything but a voidstar file, after the header has been written to the fd.
   `estimate_payload_size` bounds a value by its one block's size; a value
   spread over several blocks can exceed it, and a compressed stream then
   fails "frame index exceeds reserved space" (speculative).
@@ -115,3 +103,21 @@
   type; those fail later, in the pool's open, which names the path but
   not the argument. `link_ifile_arg` links only a bare IFile, so a staged
   `[IFile a]` argument saves its paths unlinked.
+- **`@check.path x` and `w` pass a dangling symlink.** [read 2026-11-28]
+  Gap in arguments-and-output.md (`@check.path`). morloc-runtime-types
+  path_check.rs `check_x` uses `Path::exists()` and `check_w` `access(W_OK)`, both of
+  which follow links, so a dangling link counts as absent and passes as
+  exclusive-create or creatable. Whether the later writer follows the link
+  is not checked; `symlink_metadata` would close the x case.
+- **`-f voidstar` output of a reference or file packet names state outside
+  the process.** [read 2026-11-29] Gap in arguments-and-output.md (output
+  formats). packet_ffi.rs `write_data_packet` inlines only an RPTR+VOIDSTAR
+  packet; an RPTR packet of another format (ARROW) and a FILE packet are
+  written unchanged, so the output holds a relptr or a temp path that means
+  nothing once the run ends. `normalized_packet` inlines both.
+- **Some C entry points write `*errmsg` without a null check.** [read
+  2026-11-29] Gap: morloc.h's ERRMSG convention does not say whether a null
+  errmsg is allowed; `set_errmsg` accepts one. cache.rs `hash_morloc_packet`
+  (`*errmsg = err`, ~871) and many other cache.rs sites (`*errmsg = err`),
+  and packet_ffi.rs `return_ping` (`(*errmsg).is_null()`, ~150) dereference
+  it unchecked.

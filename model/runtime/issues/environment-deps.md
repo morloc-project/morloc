@@ -65,9 +65,6 @@ model/issues/LIST.md), checked against the code 2026-11-04 [read].
 - **envspec `modules` is first-wins, the resolver closer-wins.**
   `dedupFst` in EnvSpec.hs:196 (defined :261) versus `addPin`
   (Module.hs:393).
-- **An empty `MORLOC_HOME`/`MORLOC_STATE` is unset to Haskell, set to the
-  nexus.** Config.hs:86, :147, :256 treat empty as unset; morloc-nexus
-  main.rs:39 and :51 do not (main.rs:413 does for `MORLOC_STATE`).
 - **`install` writes wrappers and completions under `$MORLOC_HOME`.**
   Install.hs:70 (`bin`) and :108 (`completions`), and the uninstall side
   (Subcommands.hs:1290, :1319), use `configHome`, not the state root.
@@ -121,3 +118,24 @@ model/issues/LIST.md), checked against the code 2026-11-04 [read].
   again: `_PyLong_AsByteArray`, `_PyLong_FromByteArray`, `_PyLong_NumBits`,
   `_PyObject_GetDictPtr`; public replacements exist since 3.13
   (`PyLong_AsNativeBytes`, `PyLong_FromNativeBytes`).
+
+
+- **Library readers of MORLOC_THREADS do not follow ENV-5.** [read
+  2026-11-28] lib/stdlib parallel-cpp parallel.hpp:134, parallel-rust
+  parallel.rs:62 and parallel-py parallel.py:71 trim and fall back to the
+  CPU count on a bad value; biolib salmon-rust salmon.rs:28 does not trim.
+  ENV-5 makes a bad value an error. parallel.hpp:196 still calls
+  `mlc::par_enabled()`, which libmorloc now answers with a constant 1.
+  parallel.hpp:195 and parallel-cpp unit/test_parallel.cpp:406 still tell
+  users to set MORLOC_PAR_POOL=0, now a retired name the nexus refuses.
+
+- **Every failed remote install is blamed on a missing or private
+  repository.** [read] Gap: no spec item says how a failed module fetch is
+  reported. `installRemoteIO` (library/Morloc/Module.hs) prefixes every
+  failed `git clone` with "no repository at URL can be read without a
+  password prompt: it may not exist, or it may be private", whatever git
+  said. A DNS failure on a macOS CI runner ("Could not resolve host:
+  github.com") was reported that way, so the headline points at the
+  repository when the network failed; a timeout or a full disk would read
+  the same. git's own message follows, but the headline should come from
+  it (or say only that the clone failed).

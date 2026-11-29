@@ -231,72 +231,63 @@ impl Run {
     }
 }
 
-struct Rng(u64);
+use crate::test_support::Rng;
 
-impl Rng {
-    fn below(&mut self, n: usize) -> usize {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        (self.0 % n as u64) as usize
-    }
-
-    fn pick(&mut self, v: &[usize]) -> Option<usize> {
-        (!v.is_empty()).then(|| v[self.below(v.len())])
-    }
+fn pick(rng: &mut Rng, v: &[usize]) -> Option<usize> {
+    (!v.is_empty()).then(|| v[rng.index(v.len())])
 }
 
 const MAX_REFS: usize = 10;
 const MAX_STEPS: usize = 30;
 
 fn random_run(seed: u64) -> Result<(), String> {
-    let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    let mut rng = Rng::scrambled(seed);
     let mut run = Run::new();
     for _ in 0..MAX_STEPS {
         if run.failure.is_some() {
             break;
         }
         let room = run.refs.len() < MAX_REFS;
-        match rng.below(12) {
+        match rng.index(12) {
             0 | 1 if room => {
-                run.alloc(if rng.below(2) == 0 { Kind::Arena } else { Kind::Own });
+                run.alloc(if rng.index(2) == 0 { Kind::Arena } else { Kind::Own });
             }
             2 if room && !run.blocks.is_empty() => {
-                let b = rng.below(run.blocks.len());
+                let b = rng.index(run.blocks.len());
                 if run.refs.iter().any(|r| r.live && r.block == b) {
                     run.acquire(b);
                 }
             }
             3 | 4 => {
-                if let Some(r) = rng.pick(&run.live(Kind::Own)) {
+                if let Some(r) = pick(&mut rng, &run.live(Kind::Own)) {
                     run.own_free(r);
                 }
             }
             5 => {
-                if let Some(r) = rng.pick(&run.live(Kind::Acq)) {
+                if let Some(r) = pick(&mut rng, &run.live(Kind::Acq)) {
                     run.acq_release(r);
                 }
             }
             6 => {
-                if let Some(r) = rng.pick(&run.live(Kind::Own)) {
+                if let Some(r) = pick(&mut rng, &run.live(Kind::Own)) {
                     run.escape(r);
                 }
             }
             7 => {
                 let mut h = run.live(Kind::Arena);
                 h.extend(run.live(Kind::Own));
-                if let Some(r) = rng.pick(&h) {
+                if let Some(r) = pick(&mut rng, &h) {
                     run.hand_off(r);
                 }
             }
             8 => {
                 let s: Vec<usize> = run.live(Kind::Struct).into_iter().filter(|&r| run.can_adopt(r)).collect();
-                if let Some(r) = rng.pick(&s) {
+                if let Some(r) = pick(&mut rng, &s) {
                     run.adopt(r);
                 }
             }
             9 => {
-                if let Some(r) = rng.pick(&run.live(Kind::Struct)) {
+                if let Some(r) = pick(&mut rng, &run.live(Kind::Struct)) {
                     run.struct_release(r);
                 }
             }

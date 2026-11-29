@@ -11,7 +11,7 @@ the handler returns its `Str`:
 
 1. `_mlc_write_copy` (binders/cpp/pool.cpp:1071) stages it with
    `to_voidstar` into SHM;
-2. `append_one_element` (stream.rs:4284) into the slot write buffer;
+2. `append_one_element` (stream/write.rs) into the slot write buffer;
 3. `compact_sealed_buffer` (write_behind.rs:318), no memmove in practice.
 
 Item 3 runs in the nexus, which then writes header, payload and padding

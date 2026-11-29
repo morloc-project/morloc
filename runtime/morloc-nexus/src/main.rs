@@ -29,44 +29,35 @@ mod stdio_bridge;
 mod stdio_server;
 mod view;
 mod stage;
+mod sys;
 mod orchestrate;
 #[cfg(test)]
 mod panic_tests;
 
 use dispatch::NexusConfig;
 
-/// Resolve the morloc data directory: MORLOC_HOME if set, else ~/.local/share/morloc.
-fn morloc_home() -> String {
-    std::env::var("MORLOC_HOME").unwrap_or_else(|_| {
-        format!(
-            "{}/.local/share/morloc",
-            std::env::var("HOME").unwrap_or_else(|_| "/root".into())
-        )
-    })
-}
-
-/// Resolve the mutable-state root: MORLOC_STATE if set, else MORLOC_HOME. Built
-/// programs (exe/) and the module db (fdb/) live here, separate from the
-/// immutable runtime under MORLOC_HOME.
+/// The mutable-state root (ENV-6).
 fn morloc_state() -> String {
-    std::env::var("MORLOC_STATE").unwrap_or_else(|_| morloc_home())
+    match morloc_runtime_types::env::morloc_state() {
+        Some(p) => p.to_string_lossy().into_owned(),
+        None => {
+            eprintln!("Error: no morloc state directory: set MORLOC_STATE, MORLOC_HOME or HOME");
+            std::process::exit(2);
+        }
+    }
 }
 
 /// Watch the lifeline adopted at start from a thread of its own; called once
 /// the environment is written (FORK-11).
 fn watch_lifeline() {
-    extern "C" {
-        fn morloc_lifeline_guard();
-    }
+    use crate::sys::morloc_lifeline_guard;
     unsafe { morloc_lifeline_guard() };
 }
 
-extern "C" {
-    fn morloc_custody_host_start();
-    fn morloc_custody_finish_all(status: u8);
-    fn morloc_custody_finish_stdio(status: u8);
-    fn morloc_custody_stop_all(status: u8);
-}
+use crate::sys::{
+    morloc_custody_finish_all, morloc_custody_finish_stdio, morloc_custody_host_start,
+    morloc_custody_stop_all,
+};
 
 /// Make the nexus the writer of every written stream (SLOT-10).
 pub(crate) fn custody_host_start() {
@@ -94,9 +85,7 @@ pub(crate) fn custody_stop(status: u8) {
 // than this nexus; then `--build-id` prints its id, which the installed
 // bindings record at init, and the pools are told it, replacing any inherited.
 fn require_build() {
-    extern "C" {
-        fn morloc_build_id() -> u64;
-    }
+    use crate::sys::morloc_build_id;
     let loaded = unsafe { morloc_build_id() };
     if let Some(why) = morloc_runtime_types::build_skew(loaded, Some(morloc_runtime_types::BUILD_ID), None) {
         eprintln!("Error: {why}");
@@ -106,7 +95,28 @@ fn require_build() {
         println!("{loaded:016x}");
         std::process::exit(0);
     }
-    crate::process::set_startup_env(morloc_runtime_types::BUILD_ID_ENV, format!("{loaded:016x}"));
+}
+
+// ENV-9: every user setting is checked before anything reads one, then the
+// inherited plumbing and secrets are taken out of the environment children
+// inherit; the run this process may join is left for run init to check.
+fn take_environment() {
+    use crate::sys::{morloc_build_id, morloc_lifeline_adopt};
+    use morloc_runtime_types::env;
+    if let Err(e) = env::check_user_settings() {
+        eprintln!("Error: {e}");
+        std::process::exit(2);
+    }
+    unsafe { morloc_lifeline_adopt() };
+    cli::inherited();
+    let keep = [env::RUN_DIR.name, env::RUN_PARENT_PID.name];
+    for (k, _) in std::env::vars_os() {
+        if !env::inheritable(&k) && !keep.iter().any(|n| k == *n) {
+            crate::process::remove_startup_env(&k);
+        }
+    }
+    let loaded = unsafe { morloc_build_id() };
+    crate::process::set_startup_env(env::BUILD_ID.name, format!("{loaded:016x}"));
 }
 
 fn main() {
@@ -144,25 +154,13 @@ fn main() {
         std::process::exit(0);
     }
     require_build();
-
-    // A nexus started by another nexus (a multi-output child, a served
-    // daemon) ends when that nexus ends. Its own children get its own
-    // lifeline, never this one.
-    {
-        extern "C" {
-            fn morloc_lifeline_adopt() -> i32;
-        }
-        unsafe { morloc_lifeline_adopt() };
-        crate::process::remove_startup_env("MORLOC_LIFELINE");
-    }
+    take_environment();
 
     // PANIC-1
     process::record_nexus_process();
     morloc_runtime_types::panic::install_hook(process::panic_exit);
     {
-        extern "C" {
-            fn morloc_install_panic_hook(exit: Option<extern "C" fn() -> !>);
-        }
+        use crate::sys::morloc_install_panic_hook;
         extern "C" fn libmorloc_panic_exit() -> ! {
             process::panic_exit()
         }
@@ -349,7 +347,7 @@ fn main() {
     };
 
     // The name to show in Usage lines: the launcher's own `$0` (via
-    // MORLOC_PROG_NAME) when invoked through the generated wrapper, else the
+    // _MORLOC_PROG_NAME) when invoked through the generated wrapper, else the
     // module name (the manifest filename is always "manifest.json", so it
     // cannot serve as the program identity).
     let prog_name = cli::program_display_name(&manifest.name);
@@ -385,13 +383,13 @@ fn main() {
     // them too (its first read of the atomics will trip the Once and
     // pull these values in).
     if let Some(n) = manifest.inline_size {
-        crate::process::set_startup_env("MORLOC_INLINE_SIZE", n.to_string());
+        crate::process::set_startup_env(morloc_runtime_types::env::INLINE_BYTES.name, n.to_string());
     }
     if manifest.no_shm {
-        crate::process::set_startup_env("MORLOC_NO_SHM", "1");
+        crate::process::set_startup_env(morloc_runtime_types::env::SHM.name, "off");
     }
     if let Some(ref dir) = manifest.tmpdir {
-        crate::process::set_startup_env("MORLOC_TMPDIR", dir);
+        crate::process::set_startup_env(morloc_runtime_types::env::TMPDIR.name, dir);
     }
     // The environment the program was built in supplies its pools'
     // interpreters and tools, whatever PATH it was started with (PKG-17).
@@ -406,7 +404,7 @@ fn main() {
     }
 
     // Propagate nexus + manifest absolute paths to pools. SLURM remote
-    // dispatch (libmorloc.so::remote_call) needs MORLOC_NEXUS_PATH to
+    // dispatch (libmorloc.so::remote_call) needs _MORLOC_NEXUS_PATH to
     // wrap a sbatch invocation of `<nexus> --call-packet ...`. Both
     // paths are also useful handles for any future per-program tooling
     // that needs to re-enter the same nexus from a worker.
@@ -414,7 +412,7 @@ fn main() {
     // started by, which for a PATH lookup is often a link such as
     // ~/.local/bin/morloc-nexus, whose directory is not this install's.
     if let Ok(exe) = std::env::current_exe().map(|e| std::fs::canonicalize(&e).unwrap_or(e)) {
-        crate::process::set_startup_env("MORLOC_NEXUS_PATH", &exe);
+        crate::process::set_startup_env(morloc_runtime_types::env::NEXUS_PATH.name, &exe);
         // Point pools at this nexus's sibling lib dir so they load the SAME
         // libmorloc.so the nexus resolved, wherever the build tree lives (pools
         // carry no absolute rpath). Append, never prepend, so a conda-provided
@@ -442,7 +440,7 @@ fn main() {
                 prefix.join("share/morloc/lib"),
                 prefix.join("modules/lib"),
             ];
-            if let Some(state) = std::env::var_os("MORLOC_STATE").filter(|s| !s.is_empty()) {
+            if let Some(state) = morloc_runtime_types::env::STATE.get() {
                 dirs.push(std::path::PathBuf::from(state).join("modules/lib"));
             }
             for dir in dirs {
@@ -466,8 +464,8 @@ fn main() {
     // Canonicalize once; reused below to resolve relative pool exec paths.
     let abs_manifest = std::fs::canonicalize(&manifest_path).ok();
     match &abs_manifest {
-        Some(p) => crate::process::set_startup_env("MORLOC_MANIFEST_PATH", p),
-        None => crate::process::set_startup_env("MORLOC_MANIFEST_PATH", &manifest_path),
+        Some(p) => crate::process::set_startup_env(morloc_runtime_types::env::MANIFEST_PATH.name, p),
+        None => crate::process::set_startup_env(morloc_runtime_types::env::MANIFEST_PATH.name, &manifest_path),
     }
 
     // Publish the run-scope activation env vars NOW (after both option
@@ -485,49 +483,36 @@ fn main() {
     // CLI flags win over env vars. Env vars that pre-existed without
     // a matching flag are left untouched so pools inherit them.
     if let Some(ref d) = config.log_dir {
-        crate::process::set_startup_env("MORLOC_LOG_DIR", d);
+        crate::process::set_startup_env(morloc_runtime_types::env::LOG_DIR.name, d);
     }
     if let Some(ref p) = config.summary_path {
-        crate::process::set_startup_env("MORLOC_SUMMARY", p);
+        crate::process::set_startup_env(morloc_runtime_types::env::SUMMARY.name, p);
     }
     if config.quiet {
-        crate::process::set_startup_env("MORLOC_QUIET", "1");
+        crate::process::set_startup_env(morloc_runtime_types::env::QUIET.name, "1");
     }
     if let Some(n) = config.debug_cache_depth {
-        crate::process::set_startup_env("MORLOC_DEBUG_CACHE_DEPTH", n.to_string());
+        crate::process::set_startup_env(morloc_runtime_types::env::DEBUG_CACHE_DEPTH.name, n.to_string());
     }
     if let Some(n) = config.debug_cache_max {
-        crate::process::set_startup_env("MORLOC_DEBUG_CACHE_MAX", n.to_string());
+        crate::process::set_startup_env(morloc_runtime_types::env::DEBUG_CACHE_MAX_BYTES.name, n.to_string());
     }
     if let Some(n) = config.debug_recursion_cap {
-        crate::process::set_startup_env("MORLOC_DEBUG_RECURSION_CAP", n.to_string());
+        crate::process::set_startup_env(morloc_runtime_types::env::DEBUG_RECURSION_CAP.name, n.to_string());
     }
     // A debug build checks the values the program builds, in the nexus and
     // in every pool it starts; a release build does not, whatever it
     // inherits.
     if manifest.capabilities.iter().any(|c| c == "code_checks") {
-        crate::process::set_startup_env("MORLOC_CODE_CHECKS", "1");
-    } else {
-        crate::process::remove_startup_env("MORLOC_CODE_CHECKS");
+        crate::process::set_startup_env(morloc_runtime_types::env::CODE_CHECKS.name, "on");
     }
     // FMT-10: a program built to skip the UTF-8 check skips it in every pool,
     // and a program run inside it does not inherit that.
     if manifest.unsafe_skip_utf8_check {
-        crate::process::set_startup_env("MORLOC_PROGRAM_SKIPS_UTF8_CHECK", "1");
-    } else {
-        crate::process::remove_startup_env("MORLOC_PROGRAM_SKIPS_UTF8_CHECK");
+        crate::process::set_startup_env(morloc_runtime_types::env::PROGRAM_UTF8_CHECK.name, "off");
     }
 
-    // Resolve the per-run identity now so pools inherit a fully-published
-    // env (MORLOC_RUN_DIR / MORLOC_RUN_BASE / MORLOC_RUN_PARENT_PID).
-    // No filesystem directory is materialized here -- creation is lazy
-    // on the first writer (log tee, future cache or SLURM artifacts).
-    // A nested invocation (this nexus's parent is itself a morloc
-    // process) detects that via MORLOC_RUN_PARENT_PID matching getppid()
-    // and inherits the parent's run dir; otherwise a fresh id is minted.
-    extern "C" {
-        fn morloc_run_init();
-    }
+    use crate::sys::morloc_run_init;
     unsafe { morloc_run_init() };
 
     // Capture run-scope log templates from the manifest. emit_prologue
@@ -575,13 +560,12 @@ fn main() {
     // @stderr through this dedicated socket; the fork-side child fd
     // hygiene installed in start_language_server takes fd 0/1 away
     // from the pool so the nexus keeps its bytes clean.
-    crate::process::remove_startup_env("MORLOC_STDOUT");
     if matches!(config.child, dispatch::ChildMode::Stage { .. }) {
-        crate::process::set_startup_env("MORLOC_STDOUT", "stage");
+        crate::process::set_startup_env(morloc_runtime_types::env::STDOUT.name, "stage");
     }
     // DAEMON-15
     if config.daemon_flag || config.mcp_flag {
-        crate::process::set_startup_env("MORLOC_STDOUT", "refused");
+        crate::process::set_startup_env(morloc_runtime_types::env::STDOUT.name, "refused");
     }
     stdio_server::start(&tmpdir, config.output_format, config.daemon_flag);
     watch_lifeline();
@@ -715,9 +699,7 @@ fn main() {
             // program's own when it lies where a stage saves it; the
             // arguments before it stay data from outside.
             if let Some(Ok(saved)) = inputs.last().map(|p| std::ffi::CString::new(p.as_str())) {
-                extern "C" {
-                    fn mlc_trust_stage_file(path: *const std::ffi::c_char) -> i32;
-                }
+                use crate::sys::mlc_trust_stage_file;
                 unsafe { mlc_trust_stage_file(saved.as_ptr()) };
             }
             // Each input is a file the stage wrote, read as the manifest
@@ -864,25 +846,7 @@ fn apply_value_form(config: &mut dispatch::NexusConfig, cmd: &manifest::Command,
     }
 }
 
-/// C `daemon_config_t` mirror (matches `daemon_ffi::DaemonConfig` layout).
-/// Shared by the daemon (`run_daemon`) and router (`run_router`) paths so the
-/// two ABI mirrors can never drift. Port sentinel: -1 = listener not
-/// configured; 0..=65535 = configured (0 means bind ephemeral).
-#[repr(C)]
-struct CDaemonConfig {
-    unix_socket_path: *const std::ffi::c_char,
-    tcp_port: i32,
-    http_port: i32,
-    port_file_path: *const std::ffi::c_char,
-    pool_check_fn: *const std::ffi::c_void,   // Option<fn> as null
-    pool_alive_fn: *const std::ffi::c_void,   // Option<fn> as null
-    n_pools: usize,
-    eval_timeout: i32,
-    output_packet: bool,
-    compression_level: u8,
-    stop_pools_fn: *const std::ffi::c_void,   // Option<fn> as null
-    emergency_exit_fn: *const std::ffi::c_void,
-}
+use morloc_runtime_types::daemon_socket::{DaemonConfig, MorlocSocket};
 
 /// Run the daemon event loop by calling daemon_run in libmorloc.so.
 fn run_daemon(
@@ -895,31 +859,13 @@ fn run_daemon(
     use std::ptr;
 
     // daemon_run and parse_manifest signatures from libmorloc.so
-    extern "C" {
-        fn daemon_run(
-            config: *mut c_void,        // *mut DaemonConfig
-            manifest: *mut c_void,       // *mut Manifest (opaque)
-            sockets: *mut c_void,        // *mut MorlocSocket
-            n_pools: usize,
-            shm_basename: *const c_char,
-        ) -> bool;
-        fn parse_manifest(text: *const c_char, errmsg: *mut *mut c_char) -> *mut c_void;
-        fn daemon_set_eval_policy(sandbox: bool, allowed: *const c_char);
-        fn daemon_set_eval_exposure(exposed: bool, allow_no_auth: bool);
-        fn daemon_set_http_access(address: u32, token: *const c_char);
-    }
-
-    // Build C MorlocSocket array (matches daemon_ffi::MorlocSocket layout)
-    #[repr(C)]
-    struct CMorlocSocket {
-        lang: *mut c_char,
-        syscmd: *mut *mut c_char,
-        socket_filename: *mut c_char,
-        pid: i32,
-    }
+    use crate::sys::{
+        daemon_run, daemon_set_eval_exposure, daemon_set_eval_policy, daemon_set_http_access,
+        parse_manifest,
+    };
 
     let n_pools = sockets.len();
-    let mut c_sockets: Vec<CMorlocSocket> = Vec::with_capacity(n_pools);
+    let mut c_sockets: Vec<MorlocSocket> = Vec::with_capacity(n_pools);
     // Keep CStrings alive for the duration
     let mut _keepalive: Vec<Vec<CString>> = Vec::new();
 
@@ -937,7 +883,7 @@ fn run_daemon(
         }
         cmd_ptrs.push(ptr::null_mut());
 
-        c_sockets.push(CMorlocSocket {
+        c_sockets.push(MorlocSocket {
             lang: lang_c.as_ptr() as *mut c_char,
             syscmd: cmd_ptrs.as_ptr() as *mut *mut c_char,
             socket_filename: socket_c.as_ptr() as *mut c_char,
@@ -954,23 +900,23 @@ fn run_daemon(
     let port_file_cstr = config.port_file_path.as_ref()
         .map(|p| CString::new(p.as_str()).unwrap());
 
-    let mut daemon_config = CDaemonConfig {
+    let mut daemon_config = DaemonConfig {
         unix_socket_path: unix_socket_cstr.as_ref()
             .map_or(ptr::null(), |c| c.as_ptr()),
         tcp_port: config.tcp_port.unwrap_or(-1),
         http_port: config.http_port.unwrap_or(-1),
         port_file_path: port_file_cstr.as_ref()
             .map_or(ptr::null(), |c| c.as_ptr()),
-        pool_check_fn: process::pool_check_and_recover_ptr(),
-        pool_alive_fn: process::pool_is_alive_ptr(),
+        pool_check_fn: Some(process::pool_check_and_recover_ptr()),
+        pool_alive_fn: Some(process::pool_is_alive_ptr()),
         n_pools,
         eval_timeout: config.eval_timeout,
         // `-f packet` result form over the Unix socket / TCP transports,
         // with the zstd preset from `-z`. HTTP results stay JSON.
         output_packet: config.output_format == dispatch::OutputFormat::Packet,
         compression_level: config.compression_level,
-        stop_pools_fn: process::stop_pools_ptr(),
-        emergency_exit_fn: process::emergency_exit_ptr(),
+        stop_pools_fn: Some(process::stop_pools_ptr()),
+        emergency_exit_fn: Some(process::emergency_exit_ptr()),
     };
 
     // Parse manifest via the C FFI (so daemon_run gets the C-layout manifest).
@@ -1028,9 +974,9 @@ fn run_daemon(
 
     let all_returned = unsafe {
         daemon_run(
-            &mut daemon_config as *mut CDaemonConfig as *mut c_void,
+            &mut daemon_config,
             c_manifest,
-            c_sockets.as_mut_ptr() as *mut c_void,
+            c_sockets.as_mut_ptr(),
             n_pools,
             shm_c.as_ptr(),
         )
@@ -1044,9 +990,7 @@ fn run_daemon(
 /// The internal-error status once a request panicked (DAEMON-7), so a
 /// supervisor restarts the daemon; 0 otherwise.
 fn daemon_exit_code() -> i32 {
-    extern "C" {
-        fn morloc_daemon_worker_panicked() -> bool;
-    }
+    use crate::sys::morloc_daemon_worker_panicked;
     if unsafe { morloc_daemon_worker_panicked() } { morloc_runtime_types::panic::PANIC_EXIT_STATUS } else { 0 }
 }
 
@@ -1055,14 +999,7 @@ fn run_router(config: &dispatch::NexusConfig) {
     use std::ffi::{c_char, c_void, CString};
     use std::ptr;
 
-    extern "C" {
-        fn router_init_explicit(
-            exe_path: *const c_char,
-            names: *const *const c_char,
-            n_names: usize,
-            errmsg: *mut *mut c_char,
-        ) -> *mut c_void;
-    }
+    use crate::sys::router_init_explicit;
 
     let exe_path = config.fdb_path.clone().unwrap_or_else(|| {
         format!("{}/exe", morloc_state())
@@ -1144,9 +1081,7 @@ extern "C" fn frontend_shutdown_handler(_sig: libc::c_int) {
 
 /// Async-signal-safe; does nothing outside the serving front-end.
 fn stop_frontend_children() {
-    extern "C" {
-        fn router_terminate_children(router: *mut std::ffi::c_void);
-    }
+    use crate::sys::router_terminate_children;
     crate::mcp::FRONTEND_EVALS.stop_all();
     let r = FRONTEND_ROUTER.load(std::sync::atomic::Ordering::Relaxed);
     if !r.is_null() {
@@ -1167,24 +1102,10 @@ fn run_call_packet(config: &dispatch::NexusConfig, tmpdir: &str) {
     use std::ptr;
     dispatch::publish_stdout_level(config);
 
-    extern "C" {
-        fn read_binary_file(
-            filename: *const c_char, file_size: *mut usize, errmsg: *mut *mut c_char,
-        ) -> *mut u8;
-        fn send_and_receive_over_socket(
-            socket_path: *const c_char, packet: *const u8, errmsg: *mut *mut c_char,
-        ) -> *mut u8;
-        fn morloc_packet_size(
-            packet: *const u8, errmsg: *mut *mut c_char,
-        ) -> usize;
-        fn get_morloc_data_packet_error_message(
-            data: *const u8, errmsg: *mut *mut c_char,
-        ) -> *mut c_char;
-        fn normalize_data_packet_to_fd(
-            packet: *const u8, packet_size: usize, compression_level: u8,
-            fd: libc::c_int, errmsg: *mut *mut c_char,
-        ) -> i64;
-    }
+    use crate::sys::{
+        get_morloc_data_packet_error_message, morloc_packet_size, normalize_data_packet_to_fd,
+        read_binary_file, send_and_receive_over_socket,
+    };
 
     let packet_path = config.packet_path.as_ref().unwrap();
     let socket_base = match &config.socket_base {
@@ -1293,7 +1214,7 @@ fn run_call_packet(config: &dispatch::NexusConfig, tmpdir: &str) {
     }
 
     // Check for error in response
-    if crate::dispatch::reply_is_pipe_closed(unsafe { std::slice::from_raw_parts(result_packet, 32) }) {
+    if crate::dispatch::reply_is_pipe_closed(unsafe { std::slice::from_raw_parts(result_packet, morloc_runtime_types::packet::PKT_HEADER_SIZE) }) {
         process::exit_broken_pipe();
     }
     let run_err = unsafe { get_morloc_data_packet_error_message(result_packet, &mut errmsg) };
@@ -1301,7 +1222,7 @@ fn run_call_packet(config: &dispatch::NexusConfig, tmpdir: &str) {
         let s = unsafe { std::ffi::CStr::from_ptr(run_err) }.to_string_lossy().into_owned();
         unsafe { libc::free(run_err as *mut c_void) };
         eprintln!("Error: run failed: {}", s);
-        process::report_dead_pools(crate::dispatch::reply_is_peer_died(unsafe { std::slice::from_raw_parts(result_packet, 32) }));
+        process::report_dead_pools(crate::dispatch::reply_is_peer_died(unsafe { std::slice::from_raw_parts(result_packet, morloc_runtime_types::packet::PKT_HEADER_SIZE) }));
         process::clean_exit(1);
     }
 
@@ -1311,13 +1232,7 @@ fn run_call_packet(config: &dispatch::NexusConfig, tmpdir: &str) {
     // locally. No-op for non-voidstar returns; a null out_ptr signals
     // the packet was left unchanged and we keep our existing buffer.
     {
-        extern "C" {
-            fn mlc_rewrite_packet_for_persistence(
-                packet: *const u8, packet_len: usize,
-                out_ptr: *mut *mut u8, out_len: *mut usize,
-                errmsg: *mut *mut c_char,
-            ) -> i32;
-        }
+        use crate::sys::mlc_rewrite_packet_for_persistence;
         let packet_size = unsafe { morloc_packet_size(result_packet, &mut errmsg) };
         if errmsg.is_null() && packet_size > 0 {
             let mut rewritten_ptr: *mut u8 = std::ptr::null_mut();

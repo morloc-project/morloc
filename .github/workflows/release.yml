@@ -254,7 +254,7 @@ jobs:
       - name: Run the runtime suites
         if: matrix.shard == 1
         env:
-          MORLOC_STRESS_WORKLOADS: "cpp py-r"
+          MORLOC_TEST_STRESS_WORKLOADS: "cpp py-r"
         run: ./test-suite/run lint typecheck-bench concurrency daemon packet-io expose
         timeout-minutes: 30
 

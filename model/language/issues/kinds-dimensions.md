@@ -2,21 +2,21 @@
 
 - **Some dimensions are not checked.** [read, 2026-10-30] Violates DIM-3.
   Input decoders check a schema's fixed array lengths (the JSON reader,
-  the msgpack decoder, voidstar landing and in-place checks), but a value a
+  voidstar landing and in-place checks), but a value a
   sourced function returns is never checked (each binding writes it with
   no length check, and a by-reference packet is not walked). A header
   (DIM-9) and a Table's row count are checked only by the command-entry
   check, not by the decoders (no schema carries them).
 - [read, 2026-10-31] Gap in DIM-3 (code level): a debug build checks a
   value one pool hands another only where it is decoded into shared memory
-  (a file the program wrote, a msgpack packet). Every pool reads an inline
+  (a file the program wrote). Every pool reads an inline
   voidstar packet in place, with no fixed-length check: C++
   (lang/cpp/cppmorloc.hpp mlc_read_inline_packet), Python (pymorloc.c
   from_voidstar on the payload), R (rmorloc.c) and Rust (rustmorloc
   lib.rs, MorlocSpace::payload). A value passed by reference is not walked
   either.
 - [speculative, 2026-11-14] A release nexus started by a sourced function of
-  a debug build inherits `MORLOC_CODE_CHECKS=1`. It clears the variable for
+  a debug build inherits `_MORLOC_CODE_CHECKS=1`. It clears the variable for
   its pools (morloc-nexus/src/main.rs:508-512), but if its own runtime
   config is loaded before that line (morloc-runtime/src/packet.rs:119-132,
   read once), the nexus itself runs code-level checks. Cost only; nothing
@@ -121,6 +121,25 @@
   POLY-7 body check (Frontend/Typecheck.hs checkRigidNats) reports an
   undecided group at the innermost term holding any of its conditions,
   not one that is undecided; a solved inferred variable records no term.
+- [reproduced, 2026-11-28] Gap in DIM-4: an omitted Nat argument of a
+  record erases the constraint its fields share. With `record BaseQual (n
+  :: Nat) where bases :: Vector n U8; quals :: Vector n U8`, `BaseQual n`
+  is checked statically and at command entry, but at `BaseQual` (shown as
+  `BaseQual _`) each field's length is unknown on its own: `vecNo ::
+  Vector 3 U8 -> Vector 1 U8 -> BaseQual; vecNo a b = {bases = a, quals =
+  b}` typechecks, and a command `noN :: BaseQual -> Int` accepts
+  `{"bases":[65,67,71],"quals":[40]}` (no dims contract: DimContract.hs
+  lengthOf binds only a Nat variable or expression, not `_`). Open
+  ruling: one unknown per occurrence of the type, shared by its fields
+  and checked at run time (DIM-3), or none. biolib's `SeqRead` relies on
+  the first.
+- [reproduced, 2026-11-28] Unsound path under DIM-5 (open): an omitted
+  dimension flows into a concrete one with no check. With `len3 ::
+  Vector 3 U8 -> Int` sourced from Python, `getNo :: BaseQual -> Int;
+  getNo r = len3 (.bases r)` compiles, and `getNo
+  '{"bases":[65],"quals":[40]}'` hands `len3` a 1-element vector. Neither
+  candidate of DIM-5 holds: it is not a type error, and no run-time check
+  is placed.
 - [read] A Nat position whose arithmetic holds a node with no expression
   form (Typecheck/Internal.hs natPositionExpr: an unknown dimension `_`, an
   unexpanded alias application) is skipped by the KIND-4 checks. For `_`

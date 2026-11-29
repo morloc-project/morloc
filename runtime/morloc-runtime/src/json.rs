@@ -12,8 +12,8 @@ use serde_json::value::RawValue;
 use std::io::{self, Write};
 use std::str::FromStr;
 use morloc_runtime_types::width::{self, out_of_range, IntSlot};
-
-// ── Safe SHM abstractions ────────────────────────────────────────────────────
+use morloc_runtime_types::json_text::{self, parse_nonfinite, write_json_string};
+use morloc_runtime_types::slots::{self, INT_SLOT_WIDTH, INT_WORD_OFFSET, VARIANT_PAYLOAD_OFFSET, VARIANT_SLOT_WIDTH};
 
 /// Write handle to a region of shared memory.
 ///
@@ -95,12 +95,8 @@ impl ShmReader {
         unsafe { std::slice::from_raw_parts(self.ptr.add(offset), len) }
     }
 
-
-
     fn as_ptr(&self) -> *const u8 { self.ptr }
 }
-
-// ── JSON -> Voidstar ───────────────────────────────────────────────────────
 
 /// The constructors a bare (unquoted) token could name: every constructor
 /// of an enum, the argument-free constructors of a variant (the others are
@@ -165,9 +161,7 @@ pub fn read_json_with_schema_dest(
                         names.join(", ")
                     ))
                 })?;
-                let requoted = serde_json::to_string(name)
-                    .map_err(|_| MorlocError::Serialization("JSON parse error".into()))?;
-                serde_json::from_str(&requoted).map_err(|e2| {
+                serde_json::from_str(&json_text::json_string(name)).map_err(|e2| {
                     MorlocError::Serialization(format!("JSON parse error: {}", e2))
                 })?
             } else {
@@ -595,11 +589,10 @@ fn write_leaf(
             let digits = extract_bigint_digits(text)?;
             let limbs = crate::eval_ffi::decimal_to_limbs(digits)?;
             let nlimbs = limbs.len();
-            // Inline layout: [size:i64, value_or_relptr:i64] = 16 bytes
-            if let Some([size, value]) = crate::eval_ffi::inline_bigint(&limbs) {
-                let w = alloc(dest, 16)?;
+            if let Some([size, value]) = slots::inline_bigint(&limbs) {
+                let w = alloc(dest, INT_SLOT_WIDTH)?;
                 w.write_val::<i64>(0, size);
-                w.write_val::<i64>(8, value);
+                w.write_val::<i64>(INT_WORD_OFFSET, value);
                 return Ok(w.as_ptr());
             }
             let limb_bytes = nlimbs * 8;
@@ -608,22 +601,22 @@ fn write_leaf(
                 std::slice::from_raw_parts(limbs.as_ptr() as *const u8, limb_bytes)
             };
             if dest.is_some() {
-                let w = alloc(dest, 16)?;
+                let w = alloc(dest, INT_SLOT_WIDTH)?;
                 // SAFETY: limb_src is a live slice of limb_bytes bytes.
                 let abs = unsafe { shm::shmemcpy(limb_src.as_ptr(), limb_bytes) }?;
                 parts.push(abs);
                 w.write_val::<usize>(0, nlimbs);
-                w.write_val::<shm::RelPtr>(8, shm::abs2rel(abs)?);
+                w.write_val::<shm::RelPtr>(INT_WORD_OFFSET, shm::abs2rel(abs)?);
                 Ok(w.as_ptr())
             } else {
-                // A root Int carries its limbs in its own block, 16 bytes in, so they
-                // stay 8-aligned.
-                let w = alloc(None, 16 + limb_bytes)?;
-                w.write_bytes(16, limb_src);
-                // SAFETY: the limbs are 16 bytes into the same shmalloc block
-                let data_rel = shm::abs2rel(unsafe { w.as_ptr().add(16) })?;
+                // A root Int carries its limbs in its own block, just past the
+                // slot, so they stay 8-aligned.
+                let w = alloc(None, INT_SLOT_WIDTH + limb_bytes)?;
+                w.write_bytes(INT_SLOT_WIDTH, limb_src);
+                // SAFETY: the limbs are just past the slot in the same shmalloc block
+                let data_rel = shm::abs2rel(unsafe { w.as_ptr().add(INT_SLOT_WIDTH) })?;
                 w.write_val::<usize>(0, nlimbs);
-                w.write_val::<shm::RelPtr>(8, data_rel);
+                w.write_val::<shm::RelPtr>(INT_WORD_OFFSET, data_rel);
                 Ok(w.as_ptr())
             }
         }
@@ -973,7 +966,7 @@ impl<'a, 'r, 't> Walker<u64> for LoadWalk<'a, 'r, 't> {
                     }
                     return self.lx.expect(b'}');
                 }
-                let w = unsafe { ShmWriter::new(slot, 16) };
+                let w = unsafe { ShmWriter::new(slot, VARIANT_SLOT_WIDTH) };
                 let (name, has_payload) = match self.lx.peek() {
                     Some(b'"') => {
                         let span = self.lx.value_span()?;
@@ -1007,11 +1000,11 @@ impl<'a, 'r, 't> Walker<u64> for LoadWalk<'a, 'r, 't> {
                 // are written explicitly so a variant's bytes are fully
                 // determined by its value, rather than by whatever the
                 // allocator last left there.
-                for i in 1..8 {
+                for i in 1..VARIANT_PAYLOAD_OFFSET {
                     w.write_val::<u8>(i, 0);
                 }
                 if arm.size == 0 {
-                    w.write_val::<RelPtr>(8, RELNULL);
+                    w.write_val::<RelPtr>(VARIANT_PAYLOAD_OFFSET, RELNULL);
                     if has_payload {
                         // A payload given to a constructor without fields is ignored.
                         self.lx.skip_value()?;
@@ -1029,7 +1022,7 @@ impl<'a, 'r, 't> Walker<u64> for LoadWalk<'a, 'r, 't> {
                 self.parts.push(payload);
                 // SAFETY: freshly allocated with arm.width bytes.
                 unsafe { std::ptr::write_bytes(payload, 0, arm.width) };
-                w.write_val::<RelPtr>(8, shm::abs2rel(payload)?);
+                w.write_val::<RelPtr>(VARIANT_PAYLOAD_OFFSET, shm::abs2rel(payload)?);
                 if self.child(st, &f, 0, arm, payload)? == Visit::Done {
                     let mut g = f;
                     g.idx = 1;
@@ -1049,8 +1042,6 @@ impl<'a, 'r, 't> Walker<u64> for LoadWalk<'a, 'r, 't> {
         }
     }
 }
-
-// ── Voidstar -> JSON ───────────────────────────────────────────────────────
 
 /// 64 KiB, the default Linux pipe buffer.
 const BUFWRITER_CAPACITY: usize = 64 * 1024;
@@ -1437,18 +1428,15 @@ impl<'a, 'r> Walker<Pretty> for JsonWalk<'a, 'r> {
                     return Ok(());
                 }
                 let tag = r.read_u8(0) as usize;
-                let name = schema.keys.get(tag).ok_or_else(|| {
-                    MorlocError::Serialization(format!(
-                        "variant tag {} is out of range; the type has {} arms",
-                        tag, schema.size
-                    ))
-                })?;
+                let name = schema.keys.get(tag).ok_or_else(|| slots::variant_tag_error(tag, schema.size))?;
                 let arm = &schema.parameters[tag];
                 if arm.size == 0 {
-                    map_io(write!(w, "\"{}\"", name))?
+                    map_io(write_json_string(w, name))?
                 } else {
-                    let payload = r.read_val::<RelPtr>(8);
-                    map_io(write!(w, "{{\"{}\":", name))?;
+                    let payload = r.read_val::<RelPtr>(VARIANT_PAYLOAD_OFFSET);
+                    map_io(w.write_all(b"{"))?;
+                    map_io(write_json_string(w, name))?;
+                    map_io(w.write_all(b":"))?;
                     if payload == RELNULL {
                         map_io(w.write_all(b"null"))?;
                     } else {
@@ -1467,7 +1455,7 @@ impl<'a, 'r> Walker<Pretty> for JsonWalk<'a, 'r> {
                 let name = schema.keys.get(tag).ok_or_else(|| {
                     morloc_runtime_types::width::enum_tag_error(tag, &schema.keys)
                 })?;
-                map_io(write!(w, "\"{}\"", name))?
+                map_io(write_json_string(w, name))?
             }
             SerialType::Uint16 => map_io(write!(w, "{}", r.read_val::<u16>(0)))?,
             SerialType::Uint32 => map_io(write!(w, "{}", r.read_val::<u32>(0)))?,
@@ -1476,14 +1464,13 @@ impl<'a, 'r> Walker<Pretty> for JsonWalk<'a, 'r> {
             SerialType::Float64 => write_float(w, r.read_val::<f64>(0), false)?,
 
             SerialType::Int => {
-                // Inline layout: [size:i64, value_or_relptr:i64]
                 let size = r.read_val::<usize>(0);
                 if size == 0 {
                     map_io(w.write_all(b"0"))?;
                 } else if size == 1 {
-                    map_io(write!(w, "{}", r.read_val::<i64>(8)))?;
+                    map_io(write!(w, "{}", r.read_val::<i64>(INT_WORD_OFFSET)))?;
                 } else {
-                    let relptr = r.read_val::<shm::RelPtr>(8);
+                    let relptr = r.read_val::<shm::RelPtr>(INT_WORD_OFFSET);
                     let bytes = unsafe { crate::voidstar::int_limb_bytes(size, relptr)? };
                     let limbs: Vec<u64> = bytes
                         .chunks_exact(8)
@@ -1500,7 +1487,7 @@ impl<'a, 'r> Walker<Pretty> for JsonWalk<'a, 'r> {
                     map_io(w.write_all(b"\"\""))?;
                 } else {
                     let dr = unsafe { ShmReader::new(shm::rel2abs(arr.data)?) };
-                    json_escape(dr.read_str(0, arr.size)?, w)?;
+                    map_io(write_json_string(w, dr.read_str(0, arr.size)?))?;
                 }
             }
             SerialType::IFile | SerialType::OStream | SerialType::IStream => {
@@ -1516,10 +1503,10 @@ impl<'a, 'r> Walker<Pretty> for JsonWalk<'a, 'r> {
                     let s = std::str::from_utf8(bytes).map_err(|_| {
                         MorlocError::Serialization("json stream-handle: path is not valid UTF-8".into())
                     })?;
-                    json_escape(s, w)?;
+                    map_io(write_json_string(w, s))?;
                 } else if tag == sh::TAG_HANDLE {
                     let path = crate::stream::handle_path(sh::payload_handle(payload))?;
-                    json_escape(&path, w)?;
+                    map_io(write_json_string(w, &path))?;
                 } else {
                     return Err(MorlocError::Serialization(format!(
                         "json stream-handle: unsupported tag {}", tag,
@@ -1573,10 +1560,8 @@ impl<'a, 'r> Walker<Pretty> for JsonWalk<'a, 'r> {
                 for (i, fs) in schema.parameters.iter().enumerate().skip(f.idx) {
                     write_sep(self.w, i, pretty)?;
                     if i < schema.keys.len() {
-                        // Keys are morloc identifiers -- ASCII, no escaping needed.
-                        map_io(self.w.write_all(b"\""))?;
-                        map_io(self.w.write_all(schema.keys[i].as_bytes()))?;
-                        map_io(self.w.write_all(if pretty.is_some() { b"\": " } else { b"\":" }))?;
+                        map_io(write_json_string(self.w, &schema.keys[i]))?;
+                        map_io(self.w.write_all(if pretty.is_some() { b": " } else { b":" }))?;
                     }
                     let p = unsafe { f.data.add(schema.offsets[i]) };
                     if self.child(st, &f, i, fs, p, cp)? == Visit::Deferred {
@@ -1630,44 +1615,6 @@ fn write_indent(w: &mut dyn Write, depth: usize) -> Result<(), MorlocError> {
         remaining -= n;
     }
     Ok(())
-}
-
-// ── Helpers ────────────────────────────────────────────────────────────────
-
-fn json_escape(s: &str, w: &mut dyn Write) -> Result<(), MorlocError> {
-    // Write runs of characters that need no escape in one call.
-    map_io(w.write_all(b"\""))?;
-    let bytes = s.as_bytes();
-    let mut safe_start = 0usize;
-    let mut i = 0usize;
-    while i < bytes.len() {
-        let b = bytes[i];
-        let escape: Option<&[u8]> = match b {
-            b'"'  => Some(b"\\\""),
-            b'\\' => Some(b"\\\\"),
-            b'/'  => Some(b"\\/"),
-            0x08  => Some(b"\\b"),
-            0x0c  => Some(b"\\f"),
-            b'\n' => Some(b"\\n"),
-            b'\r' => Some(b"\\r"),
-            b'\t' => Some(b"\\t"),
-            c if c < 0x20 => None, // handled below with formatted \u
-            _ => { i += 1; continue; }
-        };
-        if i > safe_start {
-            map_io(w.write_all(&bytes[safe_start..i]))?;
-        }
-        match escape {
-            Some(seq) => { map_io(w.write_all(seq))?; }
-            None => { map_io(write!(w, "\\u{:04x}", b as u32))?; }
-        }
-        i += 1;
-        safe_start = i;
-    }
-    if safe_start < bytes.len() {
-        map_io(w.write_all(&bytes[safe_start..]))?;
-    }
-    map_io(w.write_all(b"\""))
 }
 
 fn err(msg: &str) -> MorlocError { MorlocError::Serialization(msg.into()) }
@@ -1777,37 +1724,43 @@ fn parse_f32(text: &str) -> Result<f32, MorlocError> {
     Ok(f)
 }
 
-// The non-finite tokens the writer emits.
-fn parse_nonfinite(s: &str) -> Option<f64> {
-    match s {
-        "nan" => Some(f64::NAN),
-        "inf" => Some(f64::INFINITY),
-        "-inf" => Some(f64::NEG_INFINITY),
-        _ => None,
-    }
-}
-
 fn write_float(w: &mut dyn Write, f: f64, single: bool) -> Result<(), MorlocError> {
-    if f.is_nan() {
-        return map_io(w.write_all(b"\"nan\""));
-    }
-    if f.is_infinite() {
-        return map_io(w.write_all(if f > 0.0 { b"\"inf\"" } else { b"\"-inf\"" }));
-    }
-    map_io(w.write_all(FloatText::new(f, single).as_bytes()))
+    map_io(w.write_all(FloatText::json(f, single).as_bytes()))
 }
 
-/// A finite float as JSON text: the fewest significant digits that read
-/// back as the same F64 (or F32 when `single`), laid out as C's `%.15g`
-/// (`%.7g`) lays out digits, so a normal F64 that `%.15g` already wrote
-/// exactly is written the same.
+/// A float as text. A finite one is the fewest significant digits that
+/// read back as the same F64 (or F32 when `single`), laid out as C's
+/// `%.15g` (`%.7g`) lays out digits, so a normal F64 that `%.15g` already
+/// wrote exactly is written the same.
 pub(crate) struct FloatText {
     buf: [u8; 40],
     len: usize,
 }
 
 impl FloatText {
-    pub(crate) fn new(v: f64, single: bool) -> FloatText {
+    /// The float as JSON: a non-finite one is the JSON string of its token.
+    pub(crate) fn json(v: f64, single: bool) -> FloatText {
+        Self::spelled(v, single, json_text::nonfinite_json(v))
+    }
+
+    /// The float as a delimited cell or argument: a non-finite one is its
+    /// bare token.
+    pub(crate) fn cell(v: f64, single: bool) -> FloatText {
+        Self::spelled(v, single, json_text::nonfinite_token(v))
+    }
+
+    fn spelled(v: f64, single: bool, nonfinite: Option<&str>) -> FloatText {
+        match nonfinite {
+            Some(token) => {
+                let mut t = FloatText { buf: [0u8; 40], len: 0 };
+                t.extend(token.as_bytes());
+                t
+            }
+            None => Self::finite(v, single),
+        }
+    }
+
+    fn finite(v: f64, single: bool) -> FloatText {
         let mut rb = ryu::Buffer::new();
         #[allow(clippy::cast_possible_truncation)]
         let shortest = if single { rb.format_finite(v as f32) } else { rb.format_finite(v) };
@@ -2037,7 +1990,7 @@ mod tests {
     fn test_random_values_round_trip() {
         let _shm = setup();
         let schemas = crate::deep_tests::SHAPES;
-        let mut g = crate::deep_tests::Gen(0x9e3779b97f4a7c15);
+        let mut g = crate::test_support::Rng(0x9e3779b97f4a7c15);
         for schema_str in schemas {
             let schema = parse_schema(schema_str).unwrap();
             for _ in 0..40 {

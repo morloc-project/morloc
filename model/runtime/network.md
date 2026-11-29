@@ -42,7 +42,7 @@ listeners, the MCP server and the serving front end.
 
 ### NET-3 A remote client's share of the server is bounded
 Status: implemented
-Checked by: connections_past_the_cap_get_no_slot, read_http_request_rejects_overlong_header_line, read_http_request_rejects_header_flood, the_header_names_every_kind_as_the_runtime_does, a_reply_is_refused_before_it_is_built_only_when_its_payload_is_past_the_frame, read_http_request_body_bounded_to_content_length
+Checked by: connections_past_the_cap_get_no_slot, read_http_request_rejects_overlong_header_line, read_http_request_rejects_header_flood, every_header_constant_matches_its_rust_value, a_reply_is_refused_before_it_is_built_only_when_its_payload_is_past_the_frame, read_http_request_body_bounded_to_content_length
 
 The length of a header line, the number of headers and the size of a body
 are each capped. The MCP server and the front end serve at most 128
@@ -206,7 +206,7 @@ variants `serve_while_holding`, `serve_while_holding_invariant`,
 
 ### NET-10 A message past a limit is answered, and no declared length is trusted
 Status: implemented
-Checked by: a_message_past_the_frame_is_refused_unsent, a_request_past_the_daemons_cap_is_refused_as_a_limit, every_kind_survives_its_class_name, read_http_request_rejects_overlong_header_line, read_http_request_rejects_header_flood, the_header_names_every_kind_as_the_runtime_does, a_reply_is_refused_before_it_is_built_only_when_its_payload_is_past_the_frame, a_content_length_is_digits_and_its_copies_agree, read_http_request_refuses_a_head_or_body_it_cannot_read_one_way, a_request_line_is_three_visible_ascii_parts, a_head_that_could_be_read_two_ways_is_refused
+Checked by: a_message_past_the_frame_is_refused_unsent, a_request_past_the_daemons_cap_is_refused_as_a_limit, every_kind_survives_its_class_name, read_http_request_rejects_overlong_header_line, read_http_request_rejects_header_flood, every_header_constant_matches_its_rust_value, a_reply_is_refused_before_it_is_built_only_when_its_payload_is_past_the_frame, a_content_length_is_digits_and_its_copies_agree, read_http_request_refuses_a_head_or_body_it_cannot_read_one_way, a_request_line_is_three_visible_ascii_parts, a_head_that_could_be_read_two_ways_is_refused
 
 A length-prefixed message carries at most 4 GiB. A daemon takes a request
 of at most 64 MiB on its socket and 4 MiB over HTTP; an MCP server over

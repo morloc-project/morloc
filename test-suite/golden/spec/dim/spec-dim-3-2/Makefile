@@ -2,20 +2,20 @@ FIX = sed 's/file .[^:]*:/file:/'
 RUN = 2>&1; echo "exit: $$?"
 
 all:
-	rm -f *.err obs.txt *.mpk *.vs
+	rm -f *.err obs.txt *.vs three.json
 	morloc make -o nexus main.loc 2> build.err
-	./nexus -f mpk mk 3 > three.mpk 2>> obs.err
+	./nexus -f json mk 3 > three.json 2>> obs.err
 	./nexus -f voidstar mk 2 > two.vs 2>> obs.err
 	echo "--- shared length, json ---" > obs.txt
 	./nexus same '[1,2]' '[3,4]' >> obs.txt $(RUN) >> obs.txt
 	./nexus same '[1,2]' '[3]' >> obs.txt $(RUN) >> obs.txt
-	echo "--- shared length, msgpack and voidstar files ---" >> obs.txt
-	./nexus dot three.mpk two.vs >> obs.txt $(RUN) >> obs.txt
-	./nexus dot three.mpk '[1,1,1]' >> obs.txt $(RUN) >> obs.txt
+	echo "--- shared length, json and voidstar files ---" >> obs.txt
+	./nexus dot three.json two.vs >> obs.txt $(RUN) >> obs.txt
+	./nexus dot three.json '[1,1,1]' >> obs.txt $(RUN) >> obs.txt
 	echo "--- label in a condition ---" >> obs.txt
 	./nexus roll 2 '[1,2,3]' >> obs.txt $(RUN) >> obs.txt
 	./nexus roll 5 '[1,2,3]' >> obs.txt $(RUN) >> obs.txt
-	./nexus roll 5 three.mpk >> obs.txt $(RUN) >> obs.txt
+	./nexus roll 5 three.json >> obs.txt $(RUN) >> obs.txt
 	echo "--- negative label in a length ---" >> obs.txt
 	./nexus rep 0 7 >> obs.txt $(RUN) >> obs.txt
 	./nexus rep -1 7 >> obs.txt $(RUN) >> obs.txt
@@ -67,5 +67,5 @@ all:
 	./nexus stated 5 '[1,2,3]' >> obs.txt $(RUN) >> obs.txt
 
 clean:
-	rm -rf nexus pools *err __pycache__ *.mpk *.vs
+	rm -rf nexus pools *err __pycache__ three.json *.vs
 	rm -rf *-build *build.tmp*

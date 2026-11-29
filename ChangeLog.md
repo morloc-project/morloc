@@ -1,3 +1,70 @@
+0.115.0 [2026-11-29]
+--------------------
+
+Breaking changes
+ * MessagePack is removed: `-f mpk` is gone, and an argument file that is
+   neither a packet nor JSON is an error. A packet in the old MessagePack
+   format is refused by name
+ * Environment variables are renamed to say what they turn on, and units
+   go in the name: `MORLOC_NO_SHM` is `MORLOC_SHM=off`,
+   `MORLOC_SKIP_NULL_CHECK` and `MORLOC_SKIP_UTF8_CHECK` are
+   `MORLOC_NULL_CHECK=off` and `MORLOC_UTF8_CHECK=off`,
+   `MORLOC_EVAL_ALLOW_NO_AUTH` is `MORLOC_EVAL_AUTH=off`, and
+   `MORLOC_INLINE_SIZE`, `MORLOC_DEBUG_CACHE_MAX`, `MORLOC_R_GC_BUDGET` and
+   `MORLOC_FORK_HEAP_PAD` gain a `_BYTES` suffix. `MORLOC_TRACE` takes a
+   topic list (`packet`, `ipc`, `arrow`, `all`) and replaces
+   `MORLOC_TRACE_CLOSE` and `MORLOC_ARROW_STATS`; `MORLOC_SHM_STATS` is
+   `MORLOC_SHM_STATS_PATH`. `MORLOC_PAR_POOL`, `MORLOC_PY_POOL` and
+   `MORLOC_RUN_BASE` are removed. Setting a retired name is an error that
+   names its replacement
+ * Variables morloc sets for its own children use the `_MORLOC_` prefix,
+   and test-only variables `MORLOC_TEST_`. This includes the ones mim sets
+   (`MORLOC_ENV`, `MORLOC_BUILD_HOOK`, `MORLOC_PIXI` and others), so
+   upgrade mim alongside this release
+ * Environment variable values are parsed strictly: a value that does not
+   parse or is out of bounds is an error rather than a silent default.
+   A boolean is `1 true yes on` or `0 false no off`; a `_BYTES` size is an
+   integer with an optional unit (`K`/`KiB` ... powers of 1024, `KB` ...
+   powers of 1000); an empty path is unset. `MORLOC_WRITE_BUFFER_BYTES`
+   below 4096 is an error instead of being raised to 4096
+ * Setting `MORLOC_TMPDIR` no longer keeps the packet files written without
+   shared memory; set `MORLOC_KEEP_FILE_PACKETS` for that
+ * The environment manager contract is versioned (`env_version` in
+   `morloc versions`): the compiler refuses a managed environment from a
+   mim that does not speak it
+ * Unused macros and functions are removed from `morloc.h`
+   (`EXIT_PASS`, `EXIT_FAIL`, `BUFFER_SIZE`, the `json_buf_*` and
+   `json_write_*` API, `quoted()`, and the MessagePack pack/unpack calls);
+   `MORLOC_X_CATCH` is `MORLOC_X_TRY`
+
+Changed
+ * JSON output no longer escapes `/`, and writes backspace and form feed as
+   `\b` and `\f`
+ * The nexus checks every user environment setting before starting a pool,
+   and no longer passes its own plumbing or the server's bearer token on to
+   user code
+ * Walk paths reject a field name starting with a digit, a tuple index with
+   a leading zero and an index too large for the platform, as the compiler
+   already did
+ * Values crossing between pools with shared memory off travel as voidstar
+   `.bin` files instead of MessagePack
+
+Fixes
+ * Setting `MORLOC_EVAL_AUTH` (formerly `MORLOC_EVAL_ALLOW_NO_AUTH`) to `0`
+   no longer waives eval authentication
+ * An empty `MORLOC_HOME` or `MORLOC_STATE` is treated as unset instead of
+   as a path, and temporary files respect `MORLOC_TMPDIR`
+ * The daemon's port file is valid JSON for a socket path holding a control
+   character
+ * Malformed packets (oversized call argument sizes, schema metadata running
+   past its packet, a remote call argument without a schema) are refused
+   instead of read past the buffer or aborting the process
+ * The daemon's busy reply carries the same CORS headers as its other
+   replies, and an MCP eval holding a NUL is refused as a 400 instead of a
+   500
+ * A failed shared memory volume is unmapped and its name removed
+ * Fix assorted runtime error-path leaks and messages
+
 0.114.0 [2026-11-27]
 --------------------
 

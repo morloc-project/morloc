@@ -52,7 +52,6 @@
 // sourced header (stdlib parallel-cpp) can call it; defined in libcppmorloc.
 #define MORLOC_PAR_RUN 1
 namespace mlc {
-// False when MORLOC_PAR_POOL=0 turns the runtime's helpers off.
 bool par_enabled() noexcept;
 // Runs body(ctx, i) for each i in [0, nspans) on the calling thread and the
 // runtime's helpers, at most `workers` at once; raises the first failure

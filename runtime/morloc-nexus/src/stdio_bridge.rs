@@ -9,102 +9,13 @@ use std::os::raw::{c_char, c_void};
 
 use morloc_runtime_types::cschema::CSchema;
 use morloc_runtime_types::schema::{parse_schema, SerialType};
-use morloc_runtime_types::packet::read_schema_from_meta;
+use morloc_runtime_types::packet::{read_schema_from_meta, PKT_HEADER_SIZE};
 
-// ── Runtime FFI ────────────────────────────────────────────────────────────
-
-extern "C" {
-    /// Write a `[Str]`/`[[U8]]`/`[U8]` sub-packet's bodies to `fd` where they
-    /// lie; returns a `morloc_runtime_types::RAW_*` code (`*errmsg` on failure).
-    /// The sub-packet is given as `head` (header and metadata) and
-    /// `payload` (its payload region, with or without the alignment padding).
-    fn mlc_write_raw_subpacket(
-        head: *const u8, head_len: u64, payload: *const u8, payload_len: u64, fd: i32, errmsg: *mut *mut c_char,
-    ) -> i32;
-
-    /// Materialise one voidstar `Array<T>` in SHM from a self-contained
-    /// `MORLOC_DATA_PACKET` sub-packet's bytes. `elem_schema` is the
-    /// element schema `T` (streams are list-shaped, so the sub-packet's
-    /// value is `[T]`), read as a frame of this run's own output.
-    /// Returns the SHM voidstar, or null on error.
-    /// Caller owns the voidstar and frees it with `shfree`.
-    fn mlc_materialize_own_subpacket_from_bytes(
-        bytes: *const u8,
-        n: u64,
-        elem_schema: *const CSchema,
-        errmsg: *mut *mut c_char,
-    ) -> *mut c_void;
-
-    /// Render a voidstar as JSON lines (one element per line for a list
-    /// schema) directly to fd 1. `schema` is the full `[T]` value schema.
-    fn print_voidstar_jsonl(
-        data: *const c_void,
-        schema: *const CSchema,
-        errmsg: *mut *mut c_char,
-    ) -> i32;
-
-    /// Emit a voidstar list of render results as their verbatim bytes to
-    /// fd 1, in order. `schema` is the full list schema.
-    fn print_voidstar_raw_batches(
-        data: *const c_void,
-        schema: *const CSchema,
-        errmsg: *mut *mut c_char,
-    ) -> i32;
-
-    /// Render a voidstar to a freshly malloc'd JSON string. `schema` is
-    /// the full value schema. Caller frees the returned buffer.
-    fn voidstar_to_json_string(
-        voidstar: *const c_void,
-        schema: *const CSchema,
-        errmsg: *mut *mut c_char,
-    ) -> *mut c_char;
-
-    /// Free an SHM voidstar block. Signature matches `view.rs`'s extern.
-    fn shfree(ptr: *mut c_void, errmsg: *mut *mut c_char) -> bool;
-
-    /// Runtime accessor: return the stdio_kind byte for a stdio-bound
-    /// slot, or a negative error code. `kind_out` is filled on success.
-    /// Returns 0 on success, negative on error. The caller frees
-    /// `*errmsg` if it comes back non-null.
-    fn mlc_stdio_slot_kind(
-        handle: i64,
-        kind_out: *mut u8,
-        errmsg: *mut *mut c_char,
-    ) -> i32;
-
-    /// Runtime accessor: allocate a MORLOC_STREAM_PACKET header block
-    /// (32-byte header + schema metadata, padded to alignment) for the
-    /// given stdio slot. Returns a malloc'd buffer and its length via
-    /// out params. On error returns 1 and sets errmsg. Caller frees
-    /// `*buf_out` via libc::free.
-    fn mlc_stdio_build_stream_header(
-        handle: i64,
-        buf_out: *mut *mut u8,
-        len_out: *mut usize,
-        errmsg: *mut *mut c_char,
-    ) -> i32;
-
-    /// Runtime accessor: return the slot's cached element schema string
-    /// as a libc::malloc'd NUL-terminated buffer for schema-mismatch
-    /// checks at stdin read time.
-    fn mlc_stdio_slot_schema(
-        handle: i64,
-        out_buf: *mut *mut c_char,
-        errmsg: *mut *mut c_char,
-    ) -> i32;
-
-    /// SHM allocator: allocate `size` bytes in the shared arena and
-    /// return an absolute pointer plus its RelPtr. Both returned so the
-    /// caller can memcpy in place before handing off the RelPtr.
-    fn shmalloc(size: usize, errmsg: *mut *mut c_char) -> *mut c_void;
-
-
-    /// SHM address translation: absolute pointer -> relptr. Returns
-    /// -1 on failure. RelPtr is `isize` in the runtime type system;
-    /// matches the extern in `nexus/src/dispatch.rs` to keep the
-    /// compiler's clashing-extern-declaration check quiet.
-    fn abs2rel(ptr: *mut c_void, errmsg: *mut *mut c_char) -> isize;
-}
+use crate::sys::{
+    abs2rel, mlc_materialize_own_subpacket_from_bytes, mlc_stdio_build_stream_header,
+    mlc_stdio_slot_kind, mlc_stdio_slot_schema, mlc_write_raw_subpacket, print_voidstar_jsonl,
+    print_voidstar_raw_batches, shfree, shmalloc, voidstar_to_json_string,
+};
 
 fn take_err(errmsg: *mut c_char) -> String {
     if errmsg.is_null() {
@@ -232,14 +143,14 @@ impl<'a> Frame<'a> {
     }
 
     /// The first 32 bytes, the packet header.
-    pub fn header(&self) -> Option<[u8; 32]> {
-        let mut h = [0u8; 32];
+    pub fn header(&self) -> Option<[u8; PKT_HEADER_SIZE]> {
+        let mut h = [0u8; PKT_HEADER_SIZE];
         let mut at = 0;
         for p in self.0 {
-            let n = p.len().min(32 - at);
+            let n = p.len().min(PKT_HEADER_SIZE - at);
             h[at..at + n].copy_from_slice(&p[..n]);
             at += n;
-            if at == 32 {
+            if at == PKT_HEADER_SIZE {
                 return Some(h);
             }
         }
@@ -333,7 +244,6 @@ pub unsafe fn write_frame_to_fd(fd: i32, frame: Frame<'_>) -> Result<(), WriteEr
     write_parts_fd(fd, frame.0)
 }
 
-// ── stdout format transcoding ───────────────────────────────────────────────
 //
 // When a command streams through `@stdout`, each sub-packet arrives here
 // as a self-contained voidstar `MORLOC_DATA_PACKET` in SHM. Instead of
@@ -545,7 +455,6 @@ pub unsafe fn subpacket_json_inner(bytes: &[u8], value_schema_str: &str) -> Resu
     Ok(out)
 }
 
-
 #[cfg(test)]
 mod json_array_body_tests {
     use super::json_array_body;
@@ -573,7 +482,7 @@ mod json_array_body_tests {
 
 #[cfg(test)]
 mod frame_write_tests {
-    use super::{write_frame_to_fd, writev_all_with, Frame, WriteError};
+    use super::{write_frame_to_fd, writev_all_with, Frame, WriteError, PKT_HEADER_SIZE};
 
     fn set_errno(e: i32) {
         #[cfg(target_os = "linux")]
@@ -614,7 +523,7 @@ mod frame_write_tests {
             let want: Vec<u8> = parts.concat();
             let frame = Frame(&parts);
             assert_eq!(frame.len(), want.len());
-            assert_eq!(&frame.header().unwrap()[..], &want[..32]);
+            assert_eq!(&frame.header().unwrap()[..], &want[..PKT_HEADER_SIZE]);
             assert!(frame.joined() == want);
             let mut fds = [0i32; 2];
             assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);

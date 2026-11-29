@@ -10,7 +10,7 @@ under runtime/.
   IFACE-6 and IFACE-8 (the output must reach the caller). It is refused
   before it runs: every streaming command returns `Collect` (STRM-7), so
   the manifest shows it (a streaming command's own value, a stream-kind
-  action: daemon_ffi.rs `resolve_render_target`). Replay-only actions (no
+  action: daemon_ffi/reply.rs `resolve_render_target`). Replay-only actions (no
   `entry`) are refused the same way. Needs per-call stdout capture (plan step 7,
   /work/plans/interface-consistency-plan.md).
 - **The MCP server's stdio server runs in one-shot mode.** [read]
@@ -37,7 +37,7 @@ under runtime/.
   passes) would close the first two; reads are opened in the pool, so the
   server's identities would have to be shared with pools. Outside a
   server, the race guard on the nexus's own stdio (`reject_dev_stdio_path`,
-  stream.rs:2962, and `is_stdin_device`, stream.rs:2883) still matches
+  stream/stdio.rs, and `is_stdin_device`, stream/stdio.rs) still matches
   literal paths only.
 - **The daemon ignores a query key it does not know.** [read, 2026-11-04]
   morloc-runtime-types http_query.rs `render_selection` keeps only
@@ -51,15 +51,13 @@ model/issues/LIST.md), checked against the code 2026-11-04 [read].
   (mcp HTTP) and :2116 (front end) build the address as
   `format!("{}:{}", bind_host, port)`, giving `::1:9000`; IPv6 needs
   brackets.
-- **`MORLOC_EVAL_ALLOW_NO_AUTH=0` waives the eval lock.** cli.rs:870
-  treats any non-empty value as true.
 - **`/call` reaches commands MCP excludes.** The front end's `/call`
   (`frontend_call_api`, mcp.rs:2717-2745) checks only `api_modules`
   (:2730); the stream-argument and `@stdin` exclusions of
   `build_tool_shapes` (json_help.rs:777) are not applied.
 - **401 bodies and OPTIONS differ between servers.** The daemon answers
   `{"status":"error","class":"unauthorized","error":"unauthorized"}`
-  (daemon_ffi.rs:3204); the front end and single-program mcp answer
+  (daemon_ffi/connection.rs `handle_http_connection`); the front end and single-program mcp answer
   `{"error":"unauthorized"}` (mcp.rs:2233, :1561). Single-program mcp
   (`build_response`, mcp.rs:1549) has no OPTIONS handling.
 - **MCP `notifications/cancelled` is ignored.** mcp.rs:506 drops unknown
@@ -84,3 +82,4 @@ model/issues/LIST.md), checked against the code 2026-11-04 [read].
   not hold one of the DAEMON-16 call slots, and a retry on a stale pooled
   connection must never run an effectful call twice. Deferred (user,
   2026-11-14).
+

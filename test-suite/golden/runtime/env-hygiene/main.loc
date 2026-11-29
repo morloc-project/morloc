@@ -1,0 +1,10 @@
+-- ENV-9: a pool sees neither the server's token nor stray plumbing, does see
+-- ambient plumbing and the nexus's own, and a bad setting stops the nexus
+-- before any pool starts.
+module main (envOf)
+
+type Py => Str = "str"
+
+source Py from "env.py" ("env_of" as envOf)
+
+envOf :: Str -> Str

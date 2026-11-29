@@ -79,23 +79,12 @@ pub(crate) fn morloc_panic_caught() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{child_test, is_test_child, rerun};
 
-    const CHILD_ENV: &str = "MORLOC_PANIC_TEST_CHILD";
     const CHILD_OK: i32 = 42;
 
-    fn status_of_child(name: &str) -> i32 {
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([&format!("panic_ffi::tests::{name}"), "--exact", "--ignored", "--test-threads=1"])
-            .env(CHILD_ENV, "1")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .unwrap();
-        status.code().unwrap_or(-1)
-    }
-
     fn in_child(work: impl FnOnce()) {
-        if std::env::var_os(CHILD_ENV).is_none() {
+        if !is_test_child() {
             return;
         }
         install(None);
@@ -105,7 +94,7 @@ mod tests {
 
     #[test]
     fn a_libmorloc_panic_on_a_thread_outside_any_catch_scope_exits_with_the_internal_error_status() {
-        assert_eq!(status_of_child("child_panics_on_a_thread"), morloc_runtime_types::panic::PANIC_EXIT_STATUS);
+        assert_eq!(rerun(child_test!(child_panics_on_a_thread), &[]), morloc_runtime_types::panic::PANIC_EXIT_STATUS);
     }
 
     #[test]
@@ -119,7 +108,7 @@ mod tests {
 
     #[test]
     fn a_callee_failure_without_a_reason_ends_the_process_even_inside_a_catch_scope() {
-        assert_eq!(status_of_child("child_takes_a_missing_reason"), morloc_runtime_types::panic::PANIC_EXIT_STATUS);
+        assert_eq!(rerun(child_test!(child_takes_a_missing_reason), &[]), morloc_runtime_types::panic::PANIC_EXIT_STATUS);
     }
 
     #[test]
@@ -133,7 +122,7 @@ mod tests {
 
     #[test]
     fn a_panic_below_a_c_abi_function_called_from_rust_reaches_the_catch() {
-        assert_eq!(status_of_child("child_panics_below_a_c_abi_function"), CHILD_OK);
+        assert_eq!(rerun(child_test!(child_panics_below_a_c_abi_function), &[]), CHILD_OK);
     }
 
     #[test]
@@ -154,7 +143,7 @@ mod tests {
 
     #[test]
     fn a_libmorloc_panic_inside_a_catch_scope_is_caught() {
-        assert_eq!(status_of_child("child_panics_inside_a_scope"), CHILD_OK);
+        assert_eq!(rerun(child_test!(child_panics_inside_a_scope), &[]), CHILD_OK);
     }
 
     #[test]
@@ -169,7 +158,7 @@ mod tests {
 
     #[test]
     fn a_poisoned_libmorloc_lock_ends_the_process() {
-        assert_eq!(status_of_child("child_finds_a_poisoned_lock"), morloc_runtime_types::panic::PANIC_EXIT_STATUS);
+        assert_eq!(rerun(child_test!(child_finds_a_poisoned_lock), &[]), morloc_runtime_types::panic::PANIC_EXIT_STATUS);
     }
 
     #[test]
@@ -191,7 +180,7 @@ mod tests {
 
     #[test]
     fn a_format_library_panic_is_a_decode_error_and_the_process_goes_on() {
-        assert_eq!(status_of_child("child_decodes_malformed_bytes"), CHILD_OK);
+        assert_eq!(rerun(child_test!(child_decodes_malformed_bytes), &[]), CHILD_OK);
     }
 
     #[test]
@@ -207,7 +196,7 @@ mod tests {
 
     #[test]
     fn a_poisoned_lock_inside_a_format_library_call_still_ends_the_process() {
-        assert_eq!(status_of_child("child_finds_a_poisoned_lock_while_decoding"), morloc_runtime_types::panic::PANIC_EXIT_STATUS);
+        assert_eq!(rerun(child_test!(child_finds_a_poisoned_lock_while_decoding), &[]), morloc_runtime_types::panic::PANIC_EXIT_STATUS);
     }
 
     #[test]
@@ -221,7 +210,7 @@ mod tests {
 
     #[test]
     fn a_panic_holding_a_runtime_lock_inside_a_format_library_call_ends_the_process() {
-        assert_eq!(status_of_child("child_panics_holding_a_lock_while_decoding"), morloc_runtime_types::panic::PANIC_EXIT_STATUS);
+        assert_eq!(rerun(child_test!(child_panics_holding_a_lock_while_decoding), &[]), morloc_runtime_types::panic::PANIC_EXIT_STATUS);
     }
 
     #[test]
@@ -239,7 +228,7 @@ mod tests {
 
     #[test]
     fn a_panicking_release_callback_ends_the_process_with_70() {
-        assert_eq!(status_of_child("child_releases_a_stream_that_panics"), morloc_runtime_types::panic::PANIC_EXIT_STATUS);
+        assert_eq!(rerun(child_test!(child_releases_a_stream_that_panics), &[]), morloc_runtime_types::panic::PANIC_EXIT_STATUS);
     }
 
     #[test]
@@ -284,8 +273,8 @@ mod tests {
 
     #[test]
     fn a_panic_in_a_signal_handler_ends_the_process_whatever_scope_it_interrupts() {
-        assert_eq!(status_of_child("child_panics_in_a_handler_inside_a_catch"), morloc_runtime_types::panic::PANIC_EXIT_STATUS);
-        assert_eq!(status_of_child("child_panics_in_a_handler_inside_a_host_scope"), morloc_runtime_types::panic::PANIC_EXIT_STATUS);
+        assert_eq!(rerun(child_test!(child_panics_in_a_handler_inside_a_catch), &[]), morloc_runtime_types::panic::PANIC_EXIT_STATUS);
+        assert_eq!(rerun(child_test!(child_panics_in_a_handler_inside_a_host_scope), &[]), morloc_runtime_types::panic::PANIC_EXIT_STATUS);
     }
 
     #[test]
@@ -312,7 +301,7 @@ mod tests {
 
     #[test]
     fn a_second_user_panic_after_a_user_catch_is_still_the_users() {
-        assert_eq!(status_of_child("child_panics_twice_in_a_host_scope"), CHILD_OK);
+        assert_eq!(rerun(child_test!(child_panics_twice_in_a_host_scope), &[]), CHILD_OK);
     }
 
     #[test]

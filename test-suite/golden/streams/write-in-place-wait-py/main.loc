@@ -4,7 +4,7 @@
 -- places again, in runs and in single rooms; at level 9 the custodian
 -- is slowest. Each file is checked byte for byte, apart from the writer's
 -- pid and times (same.py), against staged standard output
--- (MORLOC_STDOUT=stage, the voidstar copy), and against the same batches
+-- (_MORLOC_STDOUT=stage, the voidstar copy), and against the same batches
 -- given as bytes or numpy arrays, which take the copy path. A Bool batch
 -- given as bytes holding a 2 fails and is absent.
 module main (wReals, sReals, wI32s, sI32s, wI8s, sI8s, wU8s, sU8s, wBools, sBools, wI16s, sI16s, wStrs, sStrs, badBools, countBools)

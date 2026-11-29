@@ -7,21 +7,22 @@ use std::os::unix::io::AsRawFd;
 use std::path::Path;
 
 use morloc_runtime_types::packet::{
-    decode_stream_tail, iter_packet_metadata, read_schema_from_meta, PacketHeader,
+    decode_stream_tail, iter_packet_metadata, read_schema_from_meta, PacketHeader, PKT_HEADER_SIZE,
     METADATA_TYPE_FOOTER_FINAL, METADATA_TYPE_FOOTER_STATUS, METADATA_TYPE_STREAM_DIAG,
     METADATA_TYPE_SUBPACKET_INDEX, PACKET_COMPRESSION_NONE,
     PACKET_FORMAT_VOIDSTAR, StreamDiag, STREAM_TAIL_SIZE, packet_format_name,
 };
 use morloc_runtime_types::schema::{parse_schema, Schema, SerialType};
 use morloc_runtime_types::shm_types::{self as shm_types_crate};
+use morloc_runtime_types::width;
 
 use crate::error::MorlocError;
 use crate::shm::AbsPtr;
 use crate::stream::*;
 
 /// Parsed form of a stream/data packet file ready to populate a
-/// `ProcessLocalSlot` + SHM `RegistrySlot`. Shared by `shared_open_ifile`
-/// and `shared_open_istream` since the on-disk format is identical for
+/// `ProcessLocalSlot` + SHM `RegistrySlot`. Shared by `open_ifile`
+/// and `open_istream` since the on-disk format is identical for
 /// both kinds; only post-open access semantics differ.
 pub(crate) struct ParsedStreamFile {
     pub(crate) schema_str: String,
@@ -68,6 +69,18 @@ impl ParsedStreamFile {
     }
 }
 
+/// The packet header at `off` in the `size` bytes mapped at `mmap_ptr`,
+/// or `None` when a header does not fit there.
+#[inline]
+pub(crate) fn header_at(mmap_ptr: AbsPtr, size: u64, off: u64) -> Option<Result<PacketHeader, MorlocError>> {
+    if off.checked_add(PKT_HEADER_SIZE as u64)? > size {
+        return None;
+    }
+    // SAFETY: the header lies inside the mapping (checked above).
+    let bytes = unsafe { std::slice::from_raw_parts((mmap_ptr as *const u8).add(off as usize), PKT_HEADER_SIZE) };
+    Some(PacketHeader::from_bytes(bytes.try_into().unwrap()))
+}
+
 /// Parse a mmap'd stream or data packet file into a `ParsedStreamFile`.
 /// Caller is responsible for munmap on error.
 pub(crate) fn parse_stream_file(
@@ -75,16 +88,10 @@ pub(crate) fn parse_stream_file(
     mmap_ptr: AbsPtr,
     mmap_size: u64,
 ) -> Result<ParsedStreamFile, MorlocError> {
-    if mmap_size < 32 {
-        return Err(MorlocError::Packet(format!(
-            "file too short for a packet header\n{}",
-            morloc_runtime_types::packet::NOT_A_PACKET,
-        )));
-    }
-    let hdr_bytes = unsafe {
-        std::slice::from_raw_parts(mmap_ptr as *const u8, 32)
-    };
-    let outer_header = PacketHeader::from_bytes(hdr_bytes.try_into().unwrap())?;
+    let outer_header = header_at(mmap_ptr, mmap_size, 0).ok_or_else(|| MorlocError::Packet(format!(
+        "file too short for a packet header\n{}",
+        morloc_runtime_types::packet::NOT_A_PACKET,
+    )))??;
 
     let is_data_packet = outer_header.is_data();
     let mut footer_start: Option<u64> = None;
@@ -339,14 +346,8 @@ pub(crate) fn open_data_packet(
     mmap_ptr: AbsPtr,
     mmap_size: u64,
 ) -> Result<(String, Vec<morloc_runtime_types::packet::SubpacketEntry>, u64), MorlocError> {
-    if mmap_size < 32 {
-        return Err(MorlocError::Packet("file too short for a packet header".into()));
-    }
-    // SAFETY: bounds verified.
-    let hdr_bytes = unsafe {
-        std::slice::from_raw_parts(mmap_ptr as *const u8, 32)
-    };
-    let header = PacketHeader::from_bytes(hdr_bytes.try_into().unwrap())?;
+    let header = header_at(mmap_ptr, mmap_size, 0)
+        .ok_or_else(|| MorlocError::Packet("file too short for a packet header".into()))??;
     if !header.is_data() {
         return Err(MorlocError::Packet(
             "open_data_packet called on non-DATA file".into(),
@@ -369,7 +370,7 @@ pub(crate) fn open_data_packet(
             path
         )));
     }
-    let meta_end = 32u64.checked_add(header.offset as u64)
+    let meta_end = (PKT_HEADER_SIZE as u64).checked_add(header.offset as u64)
         .ok_or_else(|| MorlocError::Packet("DATA header offset overflow".into()))?;
     if meta_end > mmap_size {
         return Err(MorlocError::Packet(
@@ -442,23 +443,15 @@ pub(crate) fn open_data_packet(
 }
 
 pub(crate) fn parse_stream_header(mmap_ptr: AbsPtr, size: u64) -> Result<StreamHeader, MorlocError> {
-    if size < 32 {
-        return Err(MorlocError::Packet(
-            "file too short for a stream header".into(),
-        ));
-    }
-    // SAFETY: mmap_ptr points to size bytes of readable memory.
-    let bytes = unsafe {
-        std::slice::from_raw_parts(mmap_ptr as *const u8, 32)
-    };
-    let header = PacketHeader::from_bytes(bytes.try_into().unwrap())?;
+    let header = header_at(mmap_ptr, size, 0)
+        .ok_or_else(|| MorlocError::Packet("file too short for a stream header".into()))??;
     if !header.is_stream() {
         return Err(MorlocError::Packet(format!(
             "file is not a stream packet (cmd_type = {})",
             unsafe { header.command.cmd_type.cmd_type }
         )));
     }
-    let meta_end = 32u64.checked_add(header.offset as u64)
+    let meta_end = (PKT_HEADER_SIZE as u64).checked_add(header.offset as u64)
         .ok_or_else(|| MorlocError::Packet("stream offset overflow".into()))?;
     if meta_end > size {
         return Err(MorlocError::Packet(
@@ -488,19 +481,8 @@ pub(crate) fn read_subpacket_format(
     size: u64,
     off: u64,
 ) -> Result<Option<u8>, MorlocError> {
-    if off + 32 > size {
-        return Err(MorlocError::Packet(
-            "sub-packet header extends past file end".into(),
-        ));
-    }
-    // SAFETY: mmap_ptr + off points to at least 32 bytes (validated above).
-    let bytes = unsafe {
-        std::slice::from_raw_parts(
-            (mmap_ptr as *const u8).add(off as usize),
-            32,
-        )
-    };
-    let header = PacketHeader::from_bytes(bytes.try_into().unwrap())?;
+    let header = header_at(mmap_ptr, size, off)
+        .ok_or_else(|| MorlocError::Packet("sub-packet header extends past file end".into()))??;
     if header.is_footer() {
         return Ok(None); // empty stream: footer at body_start, no sub-packets
     }
@@ -635,19 +617,8 @@ pub(crate) fn read_subpacket_header(
     local: &ProcessLocalSlot,
     subpacket_off: u64,
 ) -> Result<(PacketHeader, u64 /*payload_off*/, u64 /*payload_len*/), MorlocError> {
-    if subpacket_off + 32 > local.mmap_size {
-        return Err(MorlocError::Packet(
-            "sub-packet header past EOF".into(),
-        ));
-    }
-    // SAFETY: bounds verified.
-    let hdr_bytes = unsafe {
-        std::slice::from_raw_parts(
-            (local.mmap_ptr as *const u8).add(subpacket_off as usize),
-            32,
-        )
-    };
-    let header = PacketHeader::from_bytes(hdr_bytes.try_into().unwrap())?;
+    let header = header_at(local.mmap_ptr, local.mmap_size, subpacket_off)
+        .ok_or_else(|| MorlocError::Packet("sub-packet header past EOF".into()))??;
     let data = unsafe { header.command.data };
     if data.format != PACKET_FORMAT_VOIDSTAR {
         return Err(MorlocError::Packet(format!(
@@ -668,7 +639,7 @@ pub(crate) fn read_subpacket_header(
             subpacket_off, data.source,
         )));
     }
-    let payload_off = subpacket_off + 32 + header.offset as u64;
+    let payload_off = subpacket_off + PKT_HEADER_SIZE as u64 + header.offset as u64;
     let payload_len = header.length as u64;
     if payload_off.checked_add(payload_len).map_or(true, |end| end > local.mmap_size) {
         return Err(MorlocError::Packet(
@@ -676,6 +647,26 @@ pub(crate) fn read_subpacket_header(
         ));
     }
     Ok((header, payload_off, payload_len))
+}
+
+/// The bytes a sub-packet's payload decodes to, read from its header alone:
+/// its length when uncompressed, else the sum of its frame index.
+pub(crate) fn subpacket_uncompressed_size(local: &ProcessLocalSlot, off: u64) -> Result<u64, MorlocError> {
+    let (header, payload_off, payload_len) = read_subpacket_header(local, off)?;
+    if unsafe { header.command.data }.compression == PACKET_COMPRESSION_NONE {
+        return Ok(payload_len);
+    }
+    // SAFETY: read_subpacket_header checked the header and its metadata lie
+    // inside the mapping.
+    let hdr_meta = unsafe {
+        std::slice::from_raw_parts((local.mmap_ptr as *const u8).add(off as usize), (payload_off - off) as usize)
+    };
+    match morloc_runtime_types::packet::read_frame_index_from_meta(hdr_meta)? {
+        Some(frames) => Ok(width::u64_from_usize(morloc_runtime_types::packet::frame_totals(&frames)?.0)),
+        None => Err(MorlocError::Packet(format!(
+            "compressed sub-packet at offset {} carries no frame index", off,
+        ))),
+    }
 }
 
 /// Read the on-disk byte size of a sub-packet at `offset`. Used by
@@ -686,19 +677,9 @@ pub(crate) fn read_subpacket_size(
     mmap_size: u64,
     offset: u64,
 ) -> Result<u64, MorlocError> {
-    if offset + 32 > mmap_size {
-        return Err(MorlocError::Packet(
-            "sub-packet header past EOF in @append".into(),
-        ));
-    }
-    let hdr_bytes = unsafe {
-        std::slice::from_raw_parts(
-            (mmap_ptr as *const u8).add(offset as usize), 32,
-        )
-    };
-    let hdr = PacketHeader::from_bytes(hdr_bytes.try_into().unwrap())?;
-    hdr.length
-        .checked_add(32 + hdr.offset as u64)
+    let hdr = header_at(mmap_ptr, mmap_size, offset)
+        .ok_or_else(|| MorlocError::Packet("sub-packet header past EOF in @append".into()))??;
+    hdr.packet_len()
         .filter(|&size| size <= mmap_size - offset)
         .ok_or_else(|| MorlocError::Packet("sub-packet runs past EOF".into()))
 }
@@ -968,23 +949,12 @@ pub(crate) fn debug_assert_payload_elem_count(elem_count: u64, payload: &[u8], s
     }
 }
 
-/// `write_all` for a raw fd: loops past EINTR / partial writes.
-pub(crate) fn write_all_fd(fd: i32, mut buf: &[u8]) -> Result<(), MorlocError> {
-    while !buf.is_empty() {
-        let n = unsafe {
-            libc::write(fd, buf.as_ptr() as *const libc::c_void, buf.len())
-        };
-        if n < 0 {
-            let e = std::io::Error::last_os_error();
-            if e.kind() == std::io::ErrorKind::Interrupted { continue; }
-            return Err(MorlocError::Io(e));
-        }
-        if n == 0 {
-            return Err(MorlocError::Other("write_all_fd: zero-byte write".into()));
-        }
-        buf = &buf[n as usize..];
+/// `e`, with a closed pipe as the IO error `EPIPE`.
+pub(crate) fn pipe_closed_as_io(e: MorlocError) -> MorlocError {
+    match e {
+        MorlocError::PipeClosed => MorlocError::Io(std::io::Error::from_raw_os_error(libc::EPIPE)),
+        e => e,
     }
-    Ok(())
 }
 
 /// `pwrite_all`: positional write that loops past EINTR / partials.
@@ -1136,7 +1106,7 @@ pub(crate) fn sendfile_range(
                 ));
             }
             let got = n as usize;
-            write_all_fd(dest_fd, &buf[..got])?;
+            crate::utility::write_all_to_fd(dest_fd, &buf[..got]).map_err(pipe_closed_as_io)?;
             src_pos += got as u64;
             remaining = remaining.saturating_sub(got as u64);
         }
@@ -1158,5 +1128,199 @@ mod footer_bounds_tests {
             let r = try_read_footer(file.as_mut_ptr(), file.len() as u64);
             assert!(r.is_err(), "footer length {footer_len}: {:?}", r.map(|f| f.is_some()));
         }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod index_tests {
+    use super::*;
+    use morloc_runtime_types::packet::{
+        make_stream_header_block, StreamDiag as TStreamDiag, METADATA_HEADER_MAGIC, METADATA_TYPE_SCHEMA_STRING,
+        PACKET_FORMAT_VOIDSTAR as VOIDSTAR,
+    };
+    use morloc_runtime_types::schema::{schema_to_string, Schema as TSchema, SerialType as TSerialType};
+    use morloc_runtime_types::shm_types::{encode_relptr, Array as ShmArray};
+
+    /// Build a single voidstar DATA sub-packet for `[i64]` containing
+    /// `values`. The payload layout is:
+    ///   - 16 B Array { size: usize, data: RelPtr -> offset 16 }
+    ///   - 8 * len bytes of contiguous i64 element data
+    /// Metadata block carries the element-type schema string "ai8"
+    /// (Array of Sint64).
+    pub(crate) fn build_int_voidstar_subpacket(values: &[i64]) -> Vec<u8> {
+        // Element schema = Array Sint64. The metadata's schema string
+        // describes the sub-packet's payload type, which is [a].
+        let mut elem_inner = TSchema::primitive(TSerialType::Sint64);
+        elem_inner.width = 8;
+        let array_schema = TSchema {
+            serial_type: TSerialType::Array,
+            size: 1,
+            width: std::mem::size_of::<ShmArray>(),
+            offsets: Vec::new(),
+            hint: None,
+            parameters: vec![elem_inner],
+            keys: Vec::new(),
+            name: None,
+        };
+        let schema_str = schema_to_string(&array_schema);
+        let schema_bytes = schema_str.as_bytes();
+        let schema_len = schema_bytes.len() + 1; // null terminator
+
+        let meta_header_size = 8usize; // mmh+type+size
+        let raw_meta_len = meta_header_size + schema_len;
+        let padded_meta_len = raw_meta_len.div_ceil(morloc_runtime_types::packet::METADATA_BLOCK_ALIGNMENT) * morloc_runtime_types::packet::METADATA_BLOCK_ALIGNMENT;
+
+        // Payload: 16 B Array struct + 8 B * N elements
+        let payload_size = 16 + 8 * values.len();
+        let mut payload = vec![0u8; payload_size];
+
+        // size (usize / u64 on 64-bit)
+        payload[0..8].copy_from_slice(&(values.len() as u64).to_le_bytes());
+        // data: buffer-relative relptr pointing at offset 16
+        let data_relptr = encode_relptr(0, 16);
+        payload[8..16].copy_from_slice(&(data_relptr as i64).to_le_bytes());
+        // element data
+        for (i, &v) in values.iter().enumerate() {
+            let off = 16 + 8 * i;
+            payload[off..off + 8].copy_from_slice(&v.to_le_bytes());
+        }
+
+        // Header: DATA + MESG + VOIDSTAR. The IFile walker rejects
+        // non-voidstar sub-packets, so set format explicitly.
+        let mut hdr = PacketHeader::data_mesg(VOIDSTAR, payload_size as u64);
+        hdr.offset = padded_meta_len as u32;
+        let mut packet = hdr.to_bytes().to_vec();
+
+        // Metadata block: schema string.
+        let mut meta = vec![0u8; padded_meta_len];
+        meta[0..3].copy_from_slice(&METADATA_HEADER_MAGIC);
+        meta[3] = METADATA_TYPE_SCHEMA_STRING;
+        meta[4..8].copy_from_slice(&(schema_len as u32).to_le_bytes());
+        meta[8..8 + schema_bytes.len()].copy_from_slice(schema_bytes);
+        // null terminator at meta[8 + schema_bytes.len()] is already 0.
+
+        packet.extend_from_slice(&meta);
+        packet.extend_from_slice(&payload);
+        packet
+    }
+
+    // A stream header carries the list-shaped value schema `[a]`, not the
+    // bare element `a`. Production always builds it from the parsed `[a]`
+    // (open_ostream/open_stdio enforce Array via reject_non_list_stream_schema);
+    // tests must mirror that so the header is well-formed. The `a` prefix is
+    // the Array schema-string form.
+    pub(crate) fn list_schema(elem: &TSchema) -> TSchema {
+        morloc_runtime_types::schema::parse_schema(&format!(
+            "a{}",
+            morloc_runtime_types::schema::schema_to_string(elem),
+        )).unwrap()
+    }
+
+    pub(crate) fn stream_file_with_index(
+        edit: impl FnOnce(&mut Vec<morloc_runtime_types::packet::SubpacketEntry>, &mut u64),
+    ) -> Vec<u8> {
+        let elem_schema = parse_schema("i8").unwrap();
+        let mut out = make_stream_header_block(&list_schema(&elem_schema));
+        let mut entries = Vec::new();
+        let mut element_count = 0u64;
+        for values in [&[1i64, 2][..], &[3i64][..]] {
+            entries.push(morloc_runtime_types::packet::SubpacketEntry {
+                offset: out.len() as u64,
+                elem_count: values.len() as u64,
+            });
+            out.extend_from_slice(&build_int_voidstar_subpacket(values));
+            element_count += values.len() as u64;
+        }
+        edit(&mut entries, &mut element_count);
+        let mut diag = TStreamDiag::new();
+        diag.subpacket_count = entries.len() as u64;
+        diag.element_count = element_count;
+        out.extend_from_slice(&morloc_runtime_types::packet::final_footer_packet_as_given(
+            &diag, &entries, morloc_runtime_types::packet::FOOTER_STATUS_CLOSED,
+        ).unwrap());
+        out
+    }
+
+    fn parse_bytes(mut bytes: Vec<u8>) -> Result<ParsedStreamFile, MorlocError> {
+        let size = bytes.len() as u64;
+        parse_stream_file("t.idx", bytes.as_mut_ptr(), size)
+    }
+
+    #[test]
+    fn a_well_formed_index_opens() {
+        let parsed = parse_bytes(stream_file_with_index(|_, _| {})).unwrap();
+        assert!(parsed.final_footer);
+        assert_eq!(parsed.element_count, 3);
+        assert_eq!(parsed.subpacket_entries.len(), 2);
+    }
+
+    fn assert_read_by_scan(bytes: Vec<u8>) {
+        let parsed = parse_bytes(bytes).ok().unwrap();
+        assert!(!parsed.final_footer, "a corrupt index was trusted");
+        assert_eq!(parsed.subpacket_entries.len(), 2);
+        assert_eq!(parsed.element_count, 3);
+    }
+
+    #[test]
+    fn an_index_out_of_order_is_not_trusted() {
+        assert_read_by_scan(stream_file_with_index(|e, _| e.swap(0, 1)));
+    }
+
+    #[test]
+    fn an_index_entry_before_the_body_is_not_trusted() {
+        assert_read_by_scan(stream_file_with_index(|e, _| e[0].offset = 0));
+    }
+
+    #[test]
+    fn an_index_entry_past_the_footer_is_not_trusted() {
+        assert_read_by_scan(stream_file_with_index(|e, _| e[1].offset = 1 << 40));
+    }
+
+    #[test]
+    fn an_index_entry_inside_the_previous_sub_packet_is_not_trusted() {
+        assert_read_by_scan(stream_file_with_index(|e, _| e[1].offset = e[0].offset + 40));
+    }
+
+    fn index_walk_error(mut bytes: Vec<u8>) -> String {
+        let size = bytes.len() as u64;
+        let ptr = bytes.as_mut_ptr();
+        let parsed = parse_stream_file("t.idx", ptr, size).unwrap();
+        match crate::stream_format::verified_index("t.idx", &parsed, ptr, size) {
+            Ok(_) => String::new(),
+            Err(e) => e.to_string(),
+        }
+    }
+
+    #[test]
+    fn an_ifile_refuses_permuted_counts() {
+        let msg = index_walk_error(stream_file_with_index(|e, _| {
+            let c = e[0].elem_count;
+            e[0].elem_count = e[1].elem_count;
+            e[1].elem_count = c;
+        }));
+        assert!(msg.contains("corrupt sub-packet index"), "{msg}");
+    }
+
+    #[test]
+    fn an_ifile_refuses_an_index_that_skips_the_first_sub_packet() {
+        let msg = index_walk_error(stream_file_with_index(|e, n| {
+            *n -= e[0].elem_count;
+            e.remove(0);
+        }));
+        assert!(msg.contains("corrupt sub-packet index"), "{msg}");
+    }
+
+    #[test]
+    fn an_ifile_refuses_an_index_that_skips_the_last_sub_packet() {
+        let msg = index_walk_error(stream_file_with_index(|e, n| {
+            *n -= e[1].elem_count;
+            e.pop();
+        }));
+        assert!(msg.contains("corrupt sub-packet index"), "{msg}");
+    }
+
+    #[test]
+    fn index_counts_that_disagree_with_the_footer_are_not_trusted() {
+        assert_read_by_scan(stream_file_with_index(|_, n| *n += 1));
     }
 }

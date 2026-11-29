@@ -462,13 +462,13 @@ unsafe fn int_value(ptr: *const u8, s: &Schema, resolve: Resolve) -> Result<i128
         SerialType::Uint32 => std::ptr::read_unaligned(ptr as *const u32) as i128,
         SerialType::Uint64 => std::ptr::read_unaligned(ptr as *const u64) as i128,
         SerialType::Int => {
-            // Inline layout: [size, value] for one limb, [size, relptr] for more.
             let size = std::ptr::read_unaligned(ptr as *const usize);
+            let word = ptr.add(crate::slots::INT_WORD_OFFSET);
             match size {
                 0 => 0,
-                1 => std::ptr::read_unaligned(ptr.add(8) as *const i64) as i128,
+                1 => std::ptr::read_unaligned(word as *const i64) as i128,
                 2 => {
-                    let limbs = resolve(std::ptr::read_unaligned(ptr.add(8) as *const RelPtr)).map_err(DimsError::Internal)? as *const u64;
+                    let limbs = resolve(std::ptr::read_unaligned(word as *const RelPtr)).map_err(DimsError::Internal)? as *const u64;
                     let lo = std::ptr::read_unaligned(limbs) as u128;
                     let hi = std::ptr::read_unaligned(limbs.add(1)) as u128;
                     ((hi << 64) | lo) as i128

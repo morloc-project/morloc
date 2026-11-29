@@ -6,7 +6,7 @@ use std::ptr;
 
 use crate::daemon_ffi::DaemonResponse;
 use crate::error::{clear_errmsg, set_errmsg, MorlocError};
-use crate::http_ffi::{DaemonMethod, DaemonRequest};
+use crate::http_ffi::DaemonRequest;
 
 // -- Constants ----------------------------------------------------------------
 
@@ -381,17 +381,16 @@ unsafe fn find_morloc_nexus() -> Result<String, Vec<String>> {
 
     let mut tried: Vec<String> = Vec::new();
 
-    // 1. $MORLOC_NEXUS
-    if let Some(p) = env_str("MORLOC_NEXUS") {
+    use morloc_runtime_types::env;
+    if let Some(p) = env::NEXUS.get().map(|p| p.to_string_lossy().into_owned()) {
         if is_executable(&p) {
             return Ok(p);
         }
-        tried.push(format!("$MORLOC_NEXUS={}", p));
+        tried.push(format!("${}={}", env::NEXUS.name, p));
     }
 
-    // 2. $MORLOC_HOME/bin/morloc-nexus
-    if let Some(h) = env_str("MORLOC_HOME") {
-        let p = format!("{}/bin/morloc-nexus", h);
+    if let Some(h) = env::HOME.get() {
+        let p = format!("{}/bin/morloc-nexus", h.display());
         if is_executable(&p) {
             return Ok(p);
         }
@@ -454,15 +453,10 @@ unsafe fn start_program_with(
 ) -> bool {
     let c_nexus = CString::new(nexus_path).unwrap_or_default();
 
-    // Capture the daemon's startup stderr to a host-visible file so a crash
-    // surfaces the real cause (missing shared library, unreadable config, bad
-    // manifest, ...) instead of only an exit status. The file lives under
-    // MORLOC_STATE, which is the bind mount in the serve container (so it is also
-    // readable from the host).
     let prog_name_str = CStr::from_ptr((*prog).name).to_string_lossy().into_owned();
     // NET-4
-    let log_dir = match env_str("MORLOC_STATE").or_else(|| env_str("MORLOC_HOME")) {
-        Some(base) => format!("{base}/logs"),
+    let log_dir = match morloc_runtime_types::env::STATE.get().or_else(|| morloc_runtime_types::env::HOME.get()) {
+        Some(base) => format!("{}/logs", base.display()),
         None => match morloc_runtime_types::private_dir::runtime_dir() {
             Ok(dir) => format!("{}/logs", dir.display()),
             Err(e) => {
@@ -490,7 +484,7 @@ unsafe fn start_program_with(
     // The daemon ends when this process ends: it adopts our lifeline.
     let lifeline = crate::lifeline::Lifeline::get().ok();
     let env: Vec<CString> = std::env::vars_os()
-        .filter(|(k, _)| k != crate::lifeline::ENV)
+        .filter(|(k, _)| morloc_runtime_types::env::inheritable(k))
         .filter_map(|(k, v)| {
             let mut kv = k.into_encoded_bytes();
             kv.push(b'=');
@@ -674,14 +668,11 @@ pub(crate) unsafe fn router_forward(
         if !(*request).id.is_null() {
             (*resp).id = libc::strdup((*request).id);
         }
-        (*resp).error_kind = morloc_runtime_types::daemon_error::LIMIT;
-        let msg = format!(
+        return crate::daemon_ffi::fail(resp, morloc_runtime_types::daemon_error::LIMIT, &format!(
             "the request is {} bytes; a program's daemon takes at most {}",
             req_json.len(),
             crate::daemon_ffi::MAX_LP_MESSAGE
-        );
-        (*resp).error = libc::strdup(CString::new(msg).unwrap_or_default().as_ptr());
-        return resp;
+        ));
     }
     let state = &*(*prog).state;
     let mut attempt = 0;
@@ -821,29 +812,6 @@ unsafe fn connect_to_daemon(prog: *mut RouterProgram, blocking: bool) -> Result<
     Ok(sock)
 }
 
-/// The daemon request on the wire. The args are forwarded as the text
-/// they arrived in, so a value of any depth and an integer of any width
-/// reach the far daemon exactly as the client sent them.
-#[derive(serde::Serialize)]
-struct ForwardRequest<'a> {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    id: Option<String>,
-    method: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    command: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    args: Option<&'a serde_json::value::RawValue>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    expr: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    name: Option<String>,
-    media: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    render: Option<String>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    render_default: bool,
-}
-
 /// Serialize a DaemonRequest to JSON; args that are not JSON are an error,
 /// never a request without args.
 unsafe fn serialize_request_to_json(request: *mut DaemonRequest) -> Result<String, String> {
@@ -856,31 +824,24 @@ unsafe fn serialize_request_to_json(request: *mut DaemonRequest) -> Result<Strin
                 .map_err(|e| format!("the request's args are not JSON: {}", e))?,
         ),
     };
-    let req = ForwardRequest {
-        id: owned((*request).id),
-        method: match (*request).method {
-            DaemonMethod::Call => "call",
-            DaemonMethod::Discover => "discover",
-            DaemonMethod::Health => "health",
-            DaemonMethod::Eval => "eval",
-            DaemonMethod::Typecheck => "typecheck",
-            DaemonMethod::Bind => "bind",
-            DaemonMethod::Bindings => "bindings",
-            DaemonMethod::Unbind => "unbind",
-        },
-        command: owned((*request).command),
+    let render = owned((*request).render)
+        .map(|r| serde_json::value::to_raw_value(&r))
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    let req = morloc_runtime_types::daemon_wire::Request {
+        id: owned((*request).id).map(Into::into),
+        method: Some((*request).method.name().into()),
+        command: owned((*request).command).map(Into::into),
         args,
-        expr: owned((*request).expr),
-        name: owned((*request).name),
+        expr: owned((*request).expr).map(Into::into),
+        name: owned((*request).name).map(Into::into),
         // A forward is always a serving front-end call: request the
         // raw-media form so an `@mime` return arrives as bytes+mime.
-        // Direct length-prefixed clients (which don't go through
-        // router_forward) omit this and keep JSON `result`.
-        media: true,
-        render: owned((*request).render),
-        render_default: (*request).render_default,
+        media: Some(true),
+        render: render.as_deref(),
+        render_default: (*request).render_default.then_some(true),
     };
-    serde_json::to_string(&req).map_err(|e| e.to_string())
+    Ok(req.to_json())
 }
 
 // -- router_build_discovery ---------------------------------------------------
@@ -888,11 +849,11 @@ unsafe fn serialize_request_to_json(request: *mut DaemonRequest) -> Result<Strin
 #[cfg(test)]
 mod forward_tests {
     use super::*;
+    use crate::http_ffi::DaemonMethod;
 
     #[test]
     fn a_daemon_that_never_accepts_is_stopped_reaped_and_refused() {
-        let dir = std::env::temp_dir().join(format!("mlc-router-never-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_support::TempDir::new("mlc_router_never");
         let script = dir.join("fake-nexus");
         let pid_file = dir.join("pid");
         crate::write_test_executable(&script, &format!("#!/bin/sh\necho $$ > {}\nexec sleep 60\n", pid_file.display()));
@@ -916,7 +877,6 @@ mod forward_tests {
             libc::free(prog.name as *mut c_void);
             libc::free(prog.manifest_path as *mut c_void);
         }
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -1040,8 +1000,7 @@ mod forward_tests {
 
     #[test]
     fn a_daemon_whose_socket_is_gone_is_stopped() {
-        let dir = std::env::temp_dir().join(format!("mlc-router-gone-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_support::TempDir::new("mlc_router_gone");
         let script = dir.join("fake-nexus");
         crate::write_test_executable(
             &script,
@@ -1057,7 +1016,6 @@ mod forward_tests {
         assert!(matches!(unsafe { recheck_daemon(&mut *t.prog, pid) }, Recheck::Stopped));
         assert!(!router_daemons().iter().any(|(p, _)| *p == pid), "the daemon with no socket was kept");
         assert_eq!(t.prog.daemon_pid.load(std::sync::atomic::Ordering::SeqCst), 0);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

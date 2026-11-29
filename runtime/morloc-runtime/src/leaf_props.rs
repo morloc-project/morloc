@@ -6,28 +6,9 @@ use crate::error::MorlocError;
 use crate::json::read_json_with_schema;
 use crate::shm;
 use crate::shm_types::{AbsPtr, Array};
-use crate::stream::{shared_close_handle, shared_open_ostream_with_schema, shared_write_subpacket};
+use crate::stream::{close_handle, open_ostream_with_schema, write_subpacket};
+use crate::test_support::{child_test, is_test_child, rerun};
 use morloc_runtime_types::schema::parse_schema;
-
-const CHILD_ENV: &str = "MORLOC_LEAF_PROPS_CHILD";
-
-fn buffer_bytes(n: usize) -> impl Drop {
-    struct Restore;
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            crate::stream::set_test_write_buffer_bytes(None);
-        }
-    }
-    crate::stream::set_test_write_buffer_bytes(Some(n));
-    Restore
-}
-
-fn temp_dir(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("morloc_leaf_{tag}_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
 
 /// Write the list `value` of leaves as a binding does: one
 /// `write_place_bytes` per element, from the element's own bytes; under
@@ -42,7 +23,7 @@ fn write_leaves(
 ) -> Result<bool, MorlocError> {
     use crate::stream::{write_abort, write_begin, write_commit, write_place_bytes, write_wait, Begun};
     if let Begun::Fallback = write_begin(h, level, nowait)? {
-        return shared_write_subpacket(h, level, value).map(|()| false);
+        return write_subpacket(h, level, value).map(|()| false);
     }
     let r = (|| {
         let arr = unsafe { &*(value as *const Array) };
@@ -96,7 +77,7 @@ fn write_pieces(
 ) -> Result<bool, (MorlocError, Option<(usize, Option<(usize, usize)>)>)> {
     use crate::stream::{write_abort, write_begin, write_commit, write_place_pieces, write_wait, Begun};
     if let Begun::Fallback = write_begin(h, level, nowait).map_err(|e| (e, None))? {
-        return shared_write_subpacket(h, level, value).map(|()| false).map_err(|e| (e, None));
+        return write_subpacket(h, level, value).map(|()| false).map_err(|e| (e, None));
     }
     let r = (|| {
         let arr = unsafe { &*(value as *const Array) };
@@ -195,8 +176,8 @@ fn leaf_batches(schema: &str, long: usize) -> Vec<String> {
 /// also when every placement that seals is first refused as one that would
 /// block (SLOT-36, SLOT-37).
 fn leaf_identity(tag: &str) -> Vec<String> {
-    let _restore = buffer_bytes(4096);
-    let dir = temp_dir(tag);
+    let _restore = crate::test_support::WRITE_BUFFER_BYTES.set(4096);
+    let dir = crate::test_support::TempDir::new(&format!("leaf_{tag}"));
     let mut failures = Vec::new();
     for schema in ["as", "aau1", "aai1", "aai2", "aai4", "aai8", "aau2", "aau4", "aau8", "aaf4", "aaf8", "aa:5f8"] {
         let list = parse_schema(schema).unwrap();
@@ -205,7 +186,7 @@ fn leaf_identity(tag: &str) -> Vec<String> {
             let level = crate::compression::CompressionLevel::from_u8(level).unwrap();
             let write = |name: &str, leaves: bool, nowait: bool| -> Result<Vec<u8>, MorlocError> {
                 let path = dir.join(format!("{name}.stream"));
-                let h = shared_open_ostream_with_schema(path.to_str().unwrap(), schema)?;
+                let h = open_ostream_with_schema(path.to_str().unwrap(), schema)?;
                 for b in &batches {
                     let v = read_json_with_schema(b, &list)?;
                     let w = if leaves {
@@ -214,12 +195,12 @@ fn leaf_identity(tag: &str) -> Vec<String> {
                         crate::stream::FORCE_NO_ROOM.with(|f| f.set(None));
                         r.map(|placed| assert!(placed, "a leaf batch was not written in place"))
                     } else {
-                        shared_write_subpacket(h, level, v)
+                        write_subpacket(h, level, v)
                     };
                     let _ = shm::shfree(v);
                     w?;
                 }
-                shared_close_handle(h)?;
+                close_handle(h)?;
                 file_bytes(&path)
             };
             let copy = write("copy", false, false);
@@ -235,7 +216,6 @@ fn leaf_identity(tag: &str) -> Vec<String> {
             }
         }
     }
-    let _ = std::fs::remove_dir_all(&dir);
     failures
 }
 
@@ -247,29 +227,16 @@ fn a_leaf_batch_writes_the_bytes_the_copy_path_writes() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-fn status_of_child(name: &str) -> i32 {
-    std::process::Command::new(std::env::current_exe().unwrap())
-        .args([&format!("leaf_props::{name}"), "--exact", "--ignored", "--test-threads=1", "--nocapture"])
-        .env(CHILD_ENV, "1")
-        .env_remove("MORLOC_SKIP_UTF8_CHECK")
-        .env_remove("MORLOC_PROGRAM_SKIPS_UTF8_CHECK")
-        .env_remove(crate::origin::CODE_CHECKS_ENV)
-        .status()
-        .unwrap()
-        .code()
-        .unwrap_or(-1)
-}
-
 // SLOT-36, SLOT-32
 #[test]
 fn leaf_rooms_on_poisoned_spares_write_the_bytes_the_copy_path_writes() {
-    assert_eq!(status_of_child("child_leaf_identity_on_poisoned_spares"), 0);
+    assert_eq!(rerun(child_test!(child_leaf_identity_on_poisoned_spares), &[]), 0);
 }
 
 #[test]
 #[ignore]
 fn child_leaf_identity_on_poisoned_spares() {
-    if std::env::var_os(CHILD_ENV).is_none() {
+    if !is_test_child() {
         return;
     }
     let _shm = crate::own_test_registry();
@@ -292,7 +259,7 @@ fn earlier_stream(dir: &std::path::Path, tag: usize, failures: &mut Vec<String>)
     let level = crate::compression::CompressionLevel::NONE;
     let strs = parse_schema("as").unwrap();
     let a_path = dir.join(format!("a{tag}.stream"));
-    let a = shared_open_ostream_with_schema(a_path.to_str().unwrap(), "as").unwrap();
+    let a = open_ostream_with_schema(a_path.to_str().unwrap(), "as").unwrap();
     let sentinel = |n: usize| serde_json::to_string(&"\u{a5}".repeat(n)).unwrap();
     let kept = format!("[{}]", [100, 1000, 3000, 5000, 2047].map(sentinel).join(","));
     let v = read_json_with_schema(&kept, &strs).unwrap();
@@ -313,7 +280,7 @@ fn earlier_stream(dir: &std::path::Path, tag: usize, failures: &mut Vec<String>)
     if crate::stream::write_open() {
         failures.push("a batch was still open after a leaf was refused".into());
     }
-    shared_close_handle(a).unwrap();
+    close_handle(a).unwrap();
     crate::stream::unpack_handle(a).1
 }
 
@@ -353,8 +320,8 @@ fn piece_batches(leaf: &str, long: usize) -> Vec<String> {
 /// and empty lists included, also when every placement that seals is first
 /// refused as one that would block (SLOT-36, SLOT-37).
 fn pieces_identity(tag: &str) -> Vec<String> {
-    let _restore = buffer_bytes(4096);
-    let dir = temp_dir(tag);
+    let _restore = crate::test_support::WRITE_BUFFER_BYTES.set(4096);
+    let dir = crate::test_support::TempDir::new(&format!("leaf_{tag}"));
     let mut failures = Vec::new();
     for leaf in ["s", "au1", "ai1", "ai2", "ai4", "ai8", "au8", "af4", "af8"] {
         let schema = format!("aa{leaf}");
@@ -364,7 +331,7 @@ fn pieces_identity(tag: &str) -> Vec<String> {
             let level = crate::compression::CompressionLevel::from_u8(level).unwrap();
             let write = |name: &str, pieces: bool, nowait: bool| -> Result<Vec<u8>, MorlocError> {
                 let path = dir.join(format!("{name}.stream"));
-                let h = shared_open_ostream_with_schema(path.to_str().unwrap(), &schema)?;
+                let h = open_ostream_with_schema(path.to_str().unwrap(), &schema)?;
                 for b in &batches {
                     let v = read_json_with_schema(b, &list)?;
                     let w = if pieces {
@@ -373,12 +340,12 @@ fn pieces_identity(tag: &str) -> Vec<String> {
                         crate::stream::FORCE_NO_ROOM.with(|f| f.set(None));
                         r.map_err(|(e, _)| e).map(|placed| assert!(placed, "a list-of-leaves batch was not written in place"))
                     } else {
-                        shared_write_subpacket(h, level, v)
+                        write_subpacket(h, level, v)
                     };
                     let _ = shm::shfree(v);
                     w?;
                 }
-                shared_close_handle(h)?;
+                close_handle(h)?;
                 file_bytes(&path)
             };
             let copy = write("copy", false, false);
@@ -394,7 +361,6 @@ fn pieces_identity(tag: &str) -> Vec<String> {
             }
         }
     }
-    let _ = std::fs::remove_dir_all(&dir);
     failures
 }
 
@@ -409,13 +375,13 @@ fn a_list_of_leaves_batch_writes_the_bytes_the_copy_path_writes() {
 // SLOT-36, SLOT-32
 #[test]
 fn list_of_leaves_rooms_on_poisoned_spares_write_the_bytes_the_copy_path_writes() {
-    assert_eq!(status_of_child("child_pieces_identity_on_poisoned_spares"), 0);
+    assert_eq!(rerun(child_test!(child_pieces_identity_on_poisoned_spares), &[]), 0);
 }
 
 #[test]
 #[ignore]
 fn child_pieces_identity_on_poisoned_spares() {
-    if std::env::var_os(CHILD_ENV).is_none() {
+    if !is_test_child() {
         return;
     }
     let _shm = crate::own_test_registry();
@@ -433,14 +399,14 @@ fn child_pieces_identity_on_poisoned_spares() {
 #[test]
 fn a_list_of_leaves_with_a_leaf_that_is_not_text_aborts_its_batch() {
     let _shm = crate::own_test_registry();
-    let dir = temp_dir("pieces_not_text");
+    let dir = crate::test_support::TempDir::new("leaf_pieces_not_text");
     let strs = parse_schema("aas").unwrap();
     let bytes = parse_schema("aaau1").unwrap();
     // The leaf made bad, its byte made 0xFF, and the level.
     for (k, (which, at, level)) in [(0usize, 0usize, 0u8), (4, 299_999, 0), (3, 2, 3), (2, 0, 0)].into_iter().enumerate() {
         let level = crate::compression::CompressionLevel::from_u8(level).unwrap();
         let path = dir.join(format!("s{k}.stream"));
-        let h = shared_open_ostream_with_schema(path.to_str().unwrap(), "aas").unwrap();
+        let h = open_ostream_with_schema(path.to_str().unwrap(), "aas").unwrap();
         let v = read_json_with_schema("[[\"one\", \"\"], []]", &strs).unwrap();
         write_pieces(h, level, v, false, 0).map_err(|(e, _)| e).unwrap();
         let _ = shm::shfree(v);
@@ -463,13 +429,12 @@ fn a_list_of_leaves_with_a_leaf_that_is_not_text_aborts_its_batch() {
         let v = read_json_with_schema("[[\"three\"]]", &strs).unwrap();
         write_pieces(h, level, v, false, 0).map_err(|(e, _)| e).unwrap();
         let _ = shm::shfree(v);
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
         let got = crate::stream::shared_load_stream_file_as_array(path.to_str().unwrap(), Some(&strs)).unwrap();
         let json = crate::json::voidstar_to_json_string(got, &strs).unwrap();
         let _ = shm::shfree(got);
         assert_eq!(json, "[[\"one\",\"\"],[],[\"three\"]]", "{k}");
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // SLOT-36: a list-of-leaves write refuses what is not one, or not its
@@ -478,7 +443,7 @@ fn a_list_of_leaves_with_a_leaf_that_is_not_text_aborts_its_batch() {
 fn a_list_of_leaves_write_refuses_what_is_not_one() {
     use crate::stream::{write_begin, write_place_pieces};
     let _shm = crate::own_test_registry();
-    let dir = temp_dir("pieces_refusals");
+    let dir = crate::test_support::TempDir::new("leaf_pieces_refusals");
     let level = crate::compression::CompressionLevel::NONE;
     let abcd = b"abcd".as_ptr();
     let cases: [(&str, u32, &[(*const u8, usize)], &str); 7] = [
@@ -492,34 +457,33 @@ fn a_list_of_leaves_write_refuses_what_is_not_one() {
     ];
     for (k, (schema, flags, pieces, want)) in cases.iter().enumerate() {
         let path = dir.join(format!("r{k}.stream"));
-        let h = shared_open_ostream_with_schema(path.to_str().unwrap(), schema).unwrap();
+        let h = open_ostream_with_schema(path.to_str().unwrap(), schema).unwrap();
         write_begin(h, level, false).unwrap();
         let mut bad = None;
         let e = write_place_pieces(pieces, *flags, std::ptr::null(), &mut bad).expect_err(schema).to_string();
         assert!(e.contains(want) && e.contains(&schema[1..]), "{schema}: {e}");
         assert!(!crate::stream::write_open(), "{schema}: the batch stayed open");
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // SLOT-36, SLOT-32: no byte of an earlier stream on the slot reaches a
 // later stream's file.
 #[test]
 fn a_later_stream_on_a_slot_holds_no_byte_of_an_earlier_one() {
-    assert_eq!(status_of_child("child_later_stream_holds_no_earlier_byte"), 0);
+    assert_eq!(rerun(child_test!(child_later_stream_holds_no_earlier_byte), &[]), 0);
 }
 
 #[test]
 #[ignore]
 fn child_later_stream_holds_no_earlier_byte() {
-    if std::env::var_os(CHILD_ENV).is_none() {
+    if !is_test_child() {
         return;
     }
     let _shm = crate::own_test_registry();
     crate::shm::set_poison_on_free(true);
-    let _restore = buffer_bytes(4096);
-    let dir = temp_dir("sentinel");
+    let _restore = crate::test_support::WRITE_BUFFER_BYTES.set(4096);
+    let dir = crate::test_support::TempDir::new("leaf_sentinel");
     let level = crate::compression::CompressionLevel::NONE;
     let mut failures: Vec<String> = Vec::new();
 
@@ -542,14 +506,14 @@ fn child_later_stream_holds_no_earlier_byte() {
             if in_place {
                 crate::stream::PROBE_SLOT.with(|p| p.set(Some(a_slot)));
             }
-            let h = shared_open_ostream_with_schema(path.to_str().unwrap(), schema).unwrap();
+            let h = open_ostream_with_schema(path.to_str().unwrap(), schema).unwrap();
             if in_place && crate::stream::unpack_handle(h).1 != a_slot {
                 failures.push(format!("{schema}: the later stream took slot {} not {a_slot}", crate::stream::unpack_handle(h).1));
             }
             for rep in 0..60 {
                 let v = read_json_with_schema(json, &list).unwrap();
                 let r = if !in_place {
-                    shared_write_subpacket(h, level, v)
+                    write_subpacket(h, level, v)
                 } else if *leaf == 0 {
                     write_leaves(h, level, v, rep % 2 == 1, None).map(|_| ())
                 } else if *leaf == 1 {
@@ -560,7 +524,7 @@ fn child_later_stream_holds_no_earlier_byte() {
                 let _ = shm::shfree(v);
                 r.unwrap();
             }
-            shared_close_handle(h).unwrap();
+            close_handle(h).unwrap();
             files.push(file_bytes(&path).unwrap());
         }
         let (placed, copied) = (&files[0], &files[1]);
@@ -573,7 +537,6 @@ fn child_later_stream_holds_no_earlier_byte() {
             }
         }
     }
-    let _ = std::fs::remove_dir_all(&dir);
     for f in &failures {
         eprintln!("{f}");
     }
@@ -585,10 +548,10 @@ fn child_later_stream_holds_no_earlier_byte() {
 #[test]
 fn a_leaf_str_that_is_not_text_aborts_its_batch() {
     let _shm = crate::own_test_registry();
-    let dir = temp_dir("not_text");
+    let dir = crate::test_support::TempDir::new("leaf_not_text");
     let path = dir.join("s.stream");
     let level = crate::compression::CompressionLevel::NONE;
-    let h = shared_open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
+    let h = open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
     let strs = parse_schema("as").unwrap();
     let bytes = parse_schema("aau1").unwrap();
     let v = read_json_with_schema("[\"one\"]", &strs).unwrap();
@@ -613,12 +576,11 @@ fn a_leaf_str_that_is_not_text_aborts_its_batch() {
     let v = read_json_with_schema("[\"three\"]", &strs).unwrap();
     write_leaves(h, level, v, false, None).unwrap();
     let _ = shm::shfree(v);
-    shared_close_handle(h).unwrap();
+    close_handle(h).unwrap();
     let got = crate::stream::shared_load_stream_file_as_array(path.to_str().unwrap(), Some(&strs)).unwrap();
     let json = crate::json::voidstar_to_json_string(got, &strs).unwrap();
     let _ = shm::shfree(got);
     assert_eq!(json, "[\"one\",\"three\"]");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // SLOT-36: refusals name the schema and abort the batch.
@@ -626,7 +588,7 @@ fn a_leaf_str_that_is_not_text_aborts_its_batch() {
 fn a_leaf_write_refuses_what_is_not_a_leaf_or_not_its_flags() {
     use crate::stream::{write_begin, write_place_bytes};
     let _shm = crate::own_test_registry();
-    let dir = temp_dir("refusals");
+    let dir = crate::test_support::TempDir::new("leaf_refusals");
     let level = crate::compression::CompressionLevel::NONE;
     let cases: [(&str, u32, bool, &str); 6] = [
         ("at2si4", 0, false, "not a leaf"),
@@ -638,14 +600,13 @@ fn a_leaf_write_refuses_what_is_not_a_leaf_or_not_its_flags() {
     ];
     for (k, (schema, flags, null_src, want)) in cases.iter().enumerate() {
         let path = dir.join(format!("r{k}.stream"));
-        let h = shared_open_ostream_with_schema(path.to_str().unwrap(), schema).unwrap();
+        let h = open_ostream_with_schema(path.to_str().unwrap(), schema).unwrap();
         write_begin(h, level, false).unwrap();
         let src = if *null_src { std::ptr::null() } else { b"abcd".as_ptr() };
         let mut bad = None;
         let e = write_place_bytes(src, 1, *flags, std::ptr::null(), &mut bad).expect_err(schema).to_string();
         assert!(e.contains(want) && e.contains(&schema[1..]), "{schema}: {e}");
         assert!(!crate::stream::write_open(), "{schema}: the batch stayed open");
-        shared_close_handle(h).unwrap();
+        close_handle(h).unwrap();
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
