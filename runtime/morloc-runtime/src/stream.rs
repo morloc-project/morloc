@@ -883,7 +883,7 @@ pub struct ProcessLocalSlot {
     /// lazily on first random-access query from `subpacket_entries_local`.
     /// `cum[i]` is the total element count of sub-packets `0..i`, so a
     /// global element index `g` lands in the sub-packet
-    /// `partition_point(g)`. Survives across bracket accesses on the
+    /// `locate_elem(cum, g)`. Survives across bracket accesses on the
     /// same handle.
     pub subpacket_elem_cum: Option<Vec<u64>>,
 
@@ -940,7 +940,8 @@ impl Drop for ProcessLocalSlot {
             for (block, _) in self.cache.spare.drain(..) {
                 let _ = crate::shm::release(block);
             }
-            self.cache.handle_bytes.fetch_sub(self.cache.current_bytes, std::sync::atomic::Ordering::Relaxed);
+            let held = self.cache.current_bytes;
+            self.cache.uncount(held);
         }
         if !self.mmap_ptr.is_null() && self.mmap_size > 0 {
             unsafe {
@@ -5051,6 +5052,15 @@ struct AheadPick {
     uncompressed: usize,
 }
 
+struct AheadInput {
+    frames: Vec<morloc_runtime_types::packet::FrameEntry>,
+    compressed: usize,
+    compressed_len: usize,
+    len: usize,
+    vol_idx_hint: u16,
+    landing: Option<(usize, usize)>,
+}
+
 /// Parse the compressed sub-packet at `off` for a decode-ahead pass; `None`
 /// for anything else (the end of the data, a footer, an uncompressed or
 /// malformed sub-packet).
@@ -5150,7 +5160,7 @@ fn ahead_schedule(local: &mut ProcessLocalSlot, from: u64, end: u64) {
         None => from,
     };
     let mut picks: Vec<(u64, usize, u64)> = Vec::new();
-    let mut inputs: Vec<(Vec<morloc_runtime_types::packet::FrameEntry>, usize, usize, usize, u16, Option<(usize, usize)>)> = Vec::new();
+    let mut inputs: Vec<AheadInput> = Vec::new();
     let (mut frames, mut bytes) = (0, 0u64);
     while picks.len() < AHEAD_MAX_SUBPACKETS && frames < enough_frames && bytes < AHEAD_PASS_BYTES {
         let Some(p) = ahead_pick(local, next, end) else { break };
@@ -5186,16 +5196,23 @@ fn ahead_schedule(local: &mut ProcessLocalSlot, from: u64, end: u64) {
         next = p.payload_off + p.payload_len;
         let compressed = local.mmap_ptr as usize + p.payload_off as usize;
         picks.push((p.offset, p.frames.len(), reserved));
-        inputs.push((p.frames, compressed, p.payload_len as usize, p.uncompressed, p.vol_idx_hint, landing));
+        inputs.push(AheadInput {
+            frames: p.frames,
+            compressed,
+            compressed_len: p.payload_len as usize,
+            len: p.uncompressed,
+            vol_idx_hint: p.vol_idx_hint,
+            landing,
+        });
     }
     if picks.is_empty() {
         return;
     }
     let schema = array_schema(&local.elem_schema);
     let origin = local.origin;
-    let lent: Vec<(usize, u64)> = inputs.iter().zip(&picks).filter_map(|(i, p)| i.5.map(|(b, _)| (b, p.2))).collect();
+    let lent: Vec<(usize, u64)> = inputs.iter().zip(&picks).filter_map(|(i, p)| i.landing.map(|(b, _)| (b, p.2))).collect();
     let shared: std::sync::Arc<std::sync::Mutex<Vec<Option<(usize, bool)>>>> =
-        std::sync::Arc::new(std::sync::Mutex::new(inputs.iter().map(|i| i.5.map(|(b, _)| (b, false))).collect()));
+        std::sync::Arc::new(std::sync::Mutex::new(inputs.iter().map(|i| i.landing.map(|(b, _)| (b, false))).collect()));
     let job_blocks = shared.clone();
     #[cfg(test)]
     let hook = crate::compression::frame_spawn_hook();
@@ -5203,7 +5220,7 @@ fn ahead_schedule(local: &mut ProcessLocalSlot, from: u64, end: u64) {
         #[cfg(test)]
         crate::compression::set_frame_spawn_hook(hook);
         let mut blocks: Vec<Option<(usize, bool)>> = Vec::with_capacity(inputs.len());
-        for (k, (_, _, _, len, _, landing)) in inputs.iter().enumerate() {
+        for (k, AheadInput { len, landing, .. }) in inputs.iter().enumerate() {
             let b = match landing {
                 Some((b, size)) => {
                     // A reused block's bytes past this batch are an earlier
@@ -5224,13 +5241,13 @@ fn ahead_schedule(local: &mut ProcessLocalSlot, from: u64, end: u64) {
             let mut sets: Vec<crate::compression::FrameSet<'_>> = inputs
                 .iter()
                 .zip(&blocks)
-                .filter_map(|((frames, compressed, clen, len, _, _), b)| {
+                .filter_map(|(AheadInput { frames, compressed, compressed_len, len, .. }, b)| {
                     let (block, _) = (*b)?;
                     Some(crate::compression::FrameSet {
                         frames,
                         // SAFETY: SLOT-27: the payload lies in the slot's
                         // mapping past the claim that started this job.
-                        compressed: unsafe { std::slice::from_raw_parts(*compressed as *const u8, *clen) },
+                        compressed: unsafe { std::slice::from_raw_parts(*compressed as *const u8, *compressed_len) },
                         // SAFETY: a block of at least `len` bytes only this
                         // job holds.
                         dest: unsafe { std::slice::from_raw_parts_mut(block as *mut u8, *len) },
@@ -5240,10 +5257,10 @@ fn ahead_schedule(local: &mut ProcessLocalSlot, from: u64, end: u64) {
             crate::compression::parallel_decompress_frame_sets(&mut sets, crate::compression::ahead_workers())
         };
         if decoded.is_ok() {
-            for (k, (_, _, _, len, hint, _)) in inputs.iter().enumerate() {
+            for (k, AheadInput { len, vol_idx_hint, .. }) in inputs.iter().enumerate() {
                 if let Some((block, _)) = blocks[k] {
                     // SAFETY: as above; the block now holds its landed bytes.
-                    let ok = unsafe { voidstar::relocate_landed(block as AbsPtr, *len, &schema, *hint, origin) }.is_ok();
+                    let ok = unsafe { voidstar::relocate_landed(block as AbsPtr, *len, &schema, *vol_idx_hint, origin) }.is_ok();
                     blocks[k] = Some((block, ok));
                 }
             }
@@ -5289,12 +5306,13 @@ fn ahead_recycle(local: &mut ProcessLocalSlot, block: AbsPtr) {
 
 /// Release the blocks kept as landings (SLOT-27).
 fn spare_release(cache: &mut StreamCache) {
-    for (block, size) in cache.spare.drain(..) {
-        cache.current_bytes = cache.current_bytes.saturating_sub(size);
-        cache.handle_bytes.fetch_sub(size, std::sync::atomic::Ordering::Relaxed);
+    let mut spare = std::mem::take(&mut cache.spare);
+    for (block, size) in spare.drain(..) {
+        cache.uncount(size);
         // SHM-7: the cache's own reference.
         let _ = shm::release(block);
     }
+    cache.spare = spare;
 }
 
 /// Join the passes of every idle reader slot of the process before the
@@ -5327,21 +5345,19 @@ fn ahead_take(cache: &mut StreamCache, off: u64) -> Option<AbsPtr> {
     ahead_release(cache, |o| o < off);
     let i = cache.ahead.iter().position(|e| e.offset == off)?;
     let e = cache.ahead.remove(i);
-    cache.current_bytes = cache.current_bytes.saturating_sub(e.size_bytes);
-    cache.handle_bytes.fetch_sub(e.size_bytes, std::sync::atomic::Ordering::Relaxed);
+    cache.uncount(e.size_bytes);
     Some(e.block)
 }
 
 /// Release the blocks decoded ahead whose offsets `gone` selects.
 fn ahead_release(cache: &mut StreamCache, gone: impl Fn(u64) -> bool) {
     let mut kept = Vec::with_capacity(cache.ahead.len());
-    for e in cache.ahead.drain(..) {
+    for e in std::mem::take(&mut cache.ahead) {
         if !gone(e.offset) {
             kept.push(e);
             continue;
         }
-        cache.current_bytes = cache.current_bytes.saturating_sub(e.size_bytes);
-        cache.handle_bytes.fetch_sub(e.size_bytes, std::sync::atomic::Ordering::Relaxed);
+        cache.uncount(e.size_bytes);
         // SHM-7: the cache's own reference.
         let _ = shm::release(e.block);
     }
@@ -5425,8 +5441,7 @@ fn payload_into_shm(
 }
 
 /// Allocate and return a SHM `Array` of size 0, the EOF return value
-/// of `next_subpacket`. Mirrors `empty_array()` in the
-/// process-local path.
+/// of `next_subpacket`.
 fn empty_shm_array() -> Result<AbsPtr, MorlocError> {
     let arr_ptr = shm::shcalloc(1, std::mem::size_of::<shm_types_crate::Array>())?;
     let arr = unsafe { &mut *(arr_ptr as *mut shm_types_crate::Array) };
@@ -5522,13 +5537,54 @@ fn reset_istream_cursor(handle: i64) -> Result<(), MorlocError> {
     })
 }
 
+struct ReadSubpacket {
+    block: AbsPtr,
+    records: AbsPtr,
+    elems: usize,
+    tail: usize,
+}
+
+fn read_next_batch(handle: i64, elem_width: usize) -> Result<Option<ReadSubpacket>, MorlocError> {
+    loop {
+        let Some(block) = shared_next_frame(handle)? else { return Ok(None) };
+        let arr = unsafe { &*(block as *const shm_types_crate::Array) };
+        let elems = arr.size;
+        if elems == 0 {
+            let _ = shm::shfree(block);
+            continue;
+        }
+        let records = match shm::rel2abs(arr.data) {
+            Ok(p) => p,
+            Err(e) => {
+                let _ = shm::shfree(block);
+                return Err(e);
+            }
+        };
+        // The tail is whatever the block holds past its records, the
+        // allocator's rounding included. Reading that size is not optional:
+        // the records' relptrs are shifted to wherever the tail lands, so a
+        // tail that is not copied leaves them addressing uninitialized bytes.
+        let used = (records as usize) - (block as usize) + elems * elem_width;
+        let block_size = unsafe { shm::shm_block_size(block) }.unwrap_or(0);
+        if block_size < used {
+            let _ = shm::shfree(block);
+            return Err(MorlocError::Shm(format!(
+                "@load: sub-packet block of {} bytes is smaller than the {} \
+                 its own header describes", block_size, used,
+            )));
+        }
+        return Ok(Some(ReadSubpacket { block, records, elems, tail: block_size - used }));
+    }
+}
+
 /// Drain a stream into one block whose size the index already gave.
 ///
 /// Each sub-packet is copied in and released before the next is read, so
 /// the payload is resident once rather than twice. Every write is checked
 /// against the regions the size bought: an index that describes more than
 /// the file holds is answered with `Mismatch`, never with a write past the
-/// block.
+/// block; a sub-packet whose block is smaller than its header describes is
+/// answered with `Failed`.
 fn collect_sized(
     handle: i64,
     elem_schema: &Schema,
@@ -5547,11 +5603,7 @@ fn collect_sized(
     }
     let tail_cap = payload - records_size;
     if elems == 0 {
-        let out = shm::shcalloc(1, hdr_size)?;
-        let a = unsafe { &mut *(out as *mut shm_types_crate::Array) };
-        a.size = 0;
-        a.data = shm_types_crate::RELNULL;
-        return Ok(out);
+        return Ok(empty_shm_array()?);
     }
     let out = shm::shmalloc(hdr_size + records_size + tail_cap)?;
     let out_records = unsafe { (out as *mut u8).add(hdr_size) };
@@ -5564,61 +5616,32 @@ fn collect_sized(
         e
     };
     loop {
-        let block = match shared_next_frame(handle) {
-            Ok(Some(p)) => p,
+        let sp = match read_next_batch(handle, elem_width) {
+            Ok(Some(sp)) => sp,
             Ok(None) => break,
             Err(e) => return Err(finish(out, e.into())),
         };
-        let arr = unsafe { &*(block as *const shm_types_crate::Array) };
-        let sz = arr.size;
-        // An empty sub-packet is an empty batch, not the end of the stream.
-        if sz == 0 {
-            let _ = shm::shfree(block);
-            continue;
-        }
-        let records = match shm::rel2abs(arr.data) {
-            Ok(p) => p,
-            Err(e) => {
-                let _ = shm::shfree(block);
-                return Err(finish(out, e.into()));
-            }
-        };
-        let used = (records as usize) - (block as usize) + sz * elem_width;
-        // The tail is whatever the block holds past its records. Reading
-        // that size is not optional: the records' relptrs are shifted to
-        // wherever the tail lands, so a tail that is not copied leaves them
-        // addressing uninitialized bytes.
-        let block_size = match unsafe { shm::shm_block_size(block) } {
-            Some(n) if n >= used => n,
-            _ => {
-                let _ = shm::shfree(block);
-                return Err(finish(out, CollectSized::Mismatch));
-            }
-        };
-        let tail = block_size - used;
         // The index promised room for this; if it did not, stop before
         // writing rather than grow into whatever follows.
-        if rec_at + sz > elems || tail_at + tail > tail_cap {
-            let _ = shm::shfree(block);
+        if rec_at + sp.elems > elems || tail_at + sp.tail > tail_cap {
+            let _ = shm::shfree(sp.block);
             return Err(finish(out, CollectSized::Mismatch));
         }
         // SAFETY: the bound above proves both destinations have room, and
         // each source range lies inside the sub-packet's own block.
         let moved = unsafe {
             place_subpacket(
-                records, sz, tail,
+                sp.records, sp.elems, sp.tail,
                 out_records.add(rec_at * elem_width), out_tails.add(tail_at),
                 elem_schema,
             )
         };
+        let _ = shm::shfree(sp.block);
         if let Err(e) = moved {
-            let _ = shm::shfree(block);
             return Err(finish(out, e.into()));
         }
-        rec_at += sz;
-        tail_at += tail;
-        // The sub-packet's bytes are in the result now.
-        let _ = shm::shfree(block);
+        rec_at += sp.elems;
+        tail_at += sp.tail;
     }
     if rec_at != elems {
         return Err(finish(out, CollectSized::Mismatch));
@@ -5652,30 +5675,9 @@ fn stream_payload_hint(handle: i64) -> Option<(u64, u64)> {
         }
         let mut elems = 0u64;
         let mut payload = 0u64;
-        for i in 0..local.subpacket_entries_local.len() {
-            let off = local.subpacket_entries_local[i].offset;
-            elems += local.subpacket_entries_local[i].elem_count;
-            let (header, _, payload_len) = read_subpacket_header(local, off)?;
-            let data = unsafe { header.command.data };
-            payload += if data.compression == PACKET_COMPRESSION_NONE {
-                payload_len
-            } else {
-                let hdr_meta_len = PKT_HEADER_SIZE + header.offset as usize;
-                // SAFETY: read_subpacket_header validated the header and its
-                // metadata lie inside the mapping.
-                let hdr_meta = unsafe {
-                    std::slice::from_raw_parts(
-                        (local.mmap_ptr as *const u8).add(off as usize),
-                        hdr_meta_len,
-                    )
-                };
-                match morloc_runtime_types::packet::read_frame_index_from_meta(hdr_meta)? {
-                    Some(frames) => width::u64_from_usize(morloc_runtime_types::packet::frame_totals(&frames)?.0),
-                    None => return Err(MorlocError::Packet(
-                        "compressed sub-packet carries no frame index".into(),
-                    )),
-                }
-            };
+        for e in &local.subpacket_entries_local {
+            elems += e.elem_count;
+            payload += subpacket_uncompressed_size(local, e.offset)?;
         }
         Ok((elems, payload))
     }).ok()
@@ -5743,75 +5745,34 @@ fn collect_istream_into_array(handle: i64, path: &str) -> Result<AbsPtr, MorlocE
         }
     }
 
-    // (block, records base, element count, sub-allocation bytes)
-    let mut chunks: Vec<(AbsPtr, AbsPtr, usize, usize)> = Vec::new();
+    let mut chunks: Vec<ReadSubpacket> = Vec::new();
     let mut total: usize = 0;
     let mut tail_total: usize = 0;
 
-    let free_chunks = |chunks: &Vec<(AbsPtr, AbsPtr, usize, usize)>| {
-        for &(block, _, _, _) in chunks {
-            let _ = shm::shfree(block);
+    let free_chunks = |chunks: &Vec<ReadSubpacket>| {
+        for c in chunks {
+            let _ = shm::shfree(c.block);
         }
     };
 
     loop {
-        let block = match shared_next_frame(handle) {
-            Ok(Some(p)) => p,
+        match read_next_batch(handle, elem_width) {
+            Ok(Some(sp)) => {
+                total += sp.elems;
+                tail_total += sp.tail;
+                chunks.push(sp);
+            }
             Ok(None) => break,
             Err(e) => {
                 free_chunks(&chunks);
                 return Err(e);
             }
-        };
-        let arr = unsafe { &*(block as *const shm_types_crate::Array) };
-        let sz = arr.size;
-        // An empty sub-packet is an empty batch, not the end of the stream.
-        if sz == 0 {
-            let _ = shm::shfree(block);
-            continue;
         }
-        let records = match shm::rel2abs(arr.data) {
-            Ok(p) => p,
-            Err(e) => {
-                let _ = shm::shfree(block);
-                free_chunks(&chunks);
-                return Err(e);
-            }
-        };
-        // Everything in the block past the records is sub-allocation bytes,
-        // plus whatever the allocator rounded the request up by. Carrying the
-        // rounding costs a few bytes in the destination and nothing else: the
-        // relptrs are shifted per sub-packet, so where its bytes land relative
-        // to another sub-packet's does not matter.
-        let used = (records as usize) - (block as usize) + sz * elem_width;
-        let block_size = unsafe { shm::shm_block_size(block) }.unwrap_or(0);
-        if block_size < used {
-            free_chunks(&chunks);
-            let _ = shm::shfree(block);
-            return Err(MorlocError::Shm(format!(
-                "@load: sub-packet block of {} bytes is smaller than the {} \
-                 its own header describes", block_size, used,
-            )));
-        }
-        let tail = block_size - used;
-        chunks.push((block, records, sz, tail));
-        total += sz;
-        tail_total += tail;
     }
 
     if total == 0 {
-        let out = match shm::shcalloc(1, hdr_size) {
-            Ok(p) => p,
-            Err(e) => {
-                free_chunks(&chunks);
-                return Err(e);
-            }
-        };
-        let a = unsafe { &mut *(out as *mut shm_types_crate::Array) };
-        a.size = 0;
-        a.data = shm_types_crate::RELNULL;
         free_chunks(&chunks);
-        return Ok(out);
+        return empty_shm_array();
     }
 
     let records_size = total * elem_width;
@@ -5827,13 +5788,13 @@ fn collect_istream_into_array(handle: i64, path: &str) -> Result<AbsPtr, MorlocE
 
     let mut rec_at = 0usize;   // elements already placed
     let mut tail_at = 0usize;  // sub-allocation bytes already placed
-    for &(_, records, sz, tail) in &chunks {
+    for c in &chunks {
         // SAFETY: the destination was sized as the sum of these two regions
         // over every sub-packet, and each source range lies inside its own
-        // block (checked above).
+        // block.
         let moved = unsafe {
             place_subpacket(
-                records, sz, tail,
+                c.records, c.elems, c.tail,
                 out_records.add(rec_at * elem_width), out_tails.add(tail_at),
                 &elem_schema,
             )
@@ -5843,8 +5804,8 @@ fn collect_istream_into_array(handle: i64, path: &str) -> Result<AbsPtr, MorlocE
             free_chunks(&chunks);
             return Err(e);
         }
-        rec_at += sz;
-        tail_at += tail;
+        rec_at += c.elems;
+        tail_at += c.tail;
     }
 
     free_chunks(&chunks);
@@ -5958,31 +5919,11 @@ pub fn shared_stream_layout(handle: i64) -> Result<Vec<(u64, u64, u64)>, MorlocE
             let entry_off = local.subpacket_entries_local[i].offset;
             let entry_cnt = local.subpacket_entries_local[i].elem_count;
             let element_offset = local.subpacket_elem_cum.as_ref().unwrap()[i];
-            let (header, _, payload_len) =
-                read_subpacket_header(local, entry_off)?;
-            let data = unsafe { header.command.data };
-            let uncompressed_size = if data.compression == PACKET_COMPRESSION_NONE {
-                payload_len
-            } else {
-                // Header + metadata are contiguous with the header; sum the
-                // FRAME_INDEX frame uncompressed sizes (no payload touched).
-                let hdr_meta_len = PKT_HEADER_SIZE + header.offset as usize;
-                let hdr_meta = unsafe {
-                    std::slice::from_raw_parts(
-                        (local.mmap_ptr as *const u8).add(entry_off as usize),
-                        hdr_meta_len,
-                    )
-                };
-                match morloc_runtime_types::packet::read_frame_index_from_meta(hdr_meta)? {
-                    Some(frames) => width::u64_from_usize(morloc_runtime_types::packet::frame_totals(&frames)?.0),
-                    // Every compressed sub-packet carries a FRAME_INDEX by
-                    // construction; its absence is a corrupt/foreign packet.
-                    None => return Err(MorlocError::Packet(format!(
-                        "@streamLayout: compressed sub-packet at offset {} \
-                         is missing its FRAME_INDEX", entry_off,
-                    ))),
-                }
-            };
+            let uncompressed_size = subpacket_uncompressed_size(local, entry_off)
+                .map_err(|e| match e {
+                    MorlocError::Packet(m) => MorlocError::Packet(format!("@streamLayout: {m}")),
+                    e => e,
+                })?;
             out.push((element_offset, entry_cnt, uncompressed_size));
         }
         Ok(out)
@@ -6279,10 +6220,7 @@ fn walk_ifile_list(
                     .expect("ensure_elem_cum populates subpacket_elem_cum");
                 slice::Slice::new(*cum.last().unwrap_or(&0u64), start, stop, step)?
                     .indices()
-                    .map(|i| {
-                        let k = cum.partition_point(|&c| c <= i) - 1;
-                        (k, i - cum[k])
-                    })
+                    .map(|i| locate_elem(cum, i))
                     .collect()
             };
             let out_elem = &out_schema.parameters[0];
@@ -6647,6 +6585,12 @@ pub struct CacheEntry {
 }
 
 impl StreamCache {
+    #[inline]
+    fn uncount(&mut self, bytes: u64) {
+        self.current_bytes = self.current_bytes.saturating_sub(bytes);
+        self.handle_bytes.fetch_sub(bytes, std::sync::atomic::Ordering::Relaxed);
+    }
+
     fn new(capacity_bytes: u64) -> Self {
         Self {
             capacity_bytes,
@@ -6910,9 +6854,7 @@ pub(crate) fn reject_non_list_stream_schema(
 
 /// Build the cumulative element-count vector from the footer's
 /// per-sub-packet counts, if not already cached. Idempotent; built
-/// lazily on first bracket access. Bracket lookups use
-/// `partition_point` over the returned vec to locate a global index's
-/// sub-packet.
+/// lazily on first bracket access.
 fn ensure_elem_cum(local: &mut ProcessLocalSlot) -> Result<(), MorlocError> {
     if local.subpacket_elem_cum.is_some() {
         return Ok(());
@@ -6926,6 +6868,12 @@ fn ensure_elem_cum(local: &mut ProcessLocalSlot) -> Result<(), MorlocError> {
     }
     local.subpacket_elem_cum = Some(cum);
     Ok(())
+}
+
+#[inline]
+fn locate_elem(cum: &[u64], i: u64) -> (usize, u64) {
+    let k = cum.partition_point(|&c| c <= i) - 1;
+    (k, i - cum[k])
 }
 
 /// Locate a sub-packet's source. For uncompressed sub-packets this is
@@ -7096,12 +7044,7 @@ fn resolve_global_index(
             requested, total,
         ))
     })?;
-    // partition_point returns the index of the first cum[k] > idx_u;
-    // sub-packet K contains elements [cum[K], cum[K+1]).
-    let upper = cum.partition_point(|&c| c <= idx_u);
-    let k = upper - 1;
-    let local_idx = idx_u - cum[k];
-    Ok((k, local_idx))
+    Ok(locate_elem(cum, idx_u))
 }
 
 /// `@concat :: [Str] -> Str -> <IO> ()`: byte-level concat of N stream
@@ -7375,8 +7318,7 @@ fn cache_make_room_for(cache: &mut StreamCache, needed: u64) {
         if cache.entries[i].clock_bit == 0 {
             // Evict.
             let entry = cache.entries.swap_remove(i);
-            cache.current_bytes = cache.current_bytes.saturating_sub(entry.size_bytes);
-            cache.handle_bytes.fetch_sub(entry.size_bytes, std::sync::atomic::Ordering::Relaxed);
+            cache.uncount(entry.size_bytes);
             // SHM-7: the cache's own reference.
             let _ = shm::release(entry.shm_packet);
             // `swap_remove` filled slot `i` with the last entry; keep
@@ -7470,11 +7412,7 @@ fn ifile_bracket_slice_against_slot(
     };
     let n_out = width::usize_from_u64(slice.len());
     if n_out == 0 {
-        let arr_ptr = shm::shcalloc(1, std::mem::size_of::<shm_types_crate::Array>())?;
-        let arr = unsafe { &mut *(arr_ptr as *mut shm_types_crate::Array) };
-        arr.size = 0;
-        arr.data = morloc_runtime_types::shm_types::RELNULL;
-        return Ok(arr_ptr);
+        return empty_shm_array();
     }
     let cut = StridedCut { elem_width: local.elem_schema.width, proj_offset, step, n_out };
     if proj_schema.is_fixed_width() {
@@ -7493,10 +7431,10 @@ fn strided_runs(cum: &[u64], slice: &slice::Slice, step: i64) -> Vec<(usize, usi
     let s = step.unsigned_abs();
     let mut left = slice.len();
     while left > 0 {
-        let k = cum.partition_point(|&c| c <= at) - 1;
-        let room = if step > 0 { (cum[k + 1] - 1 - at) / s } else { (at - cum[k]) / s } + 1;
+        let (k, off) = locate_elem(cum, at);
+        let room = if step > 0 { (cum[k + 1] - 1 - at) / s } else { off / s } + 1;
         let count = room.min(left);
-        runs.push((k, width::usize_from_u64(at - cum[k]), width::usize_from_u64(count)));
+        runs.push((k, width::usize_from_u64(off), width::usize_from_u64(count)));
         left -= count;
         if left > 0 {
             at = if step > 0 { at + count * s } else { at - count * s };
@@ -7686,8 +7624,7 @@ fn slice_run_passed() {
 }
 
 fn unit_runs(cum: &[u64], lo: u64, hi: u64) -> Vec<(usize, usize, usize)> {
-    let sub_of = |i: u64| cum.partition_point(|&c| c <= i) - 1;
-    (sub_of(lo)..=sub_of(hi - 1))
+    (locate_elem(cum, lo).0..=locate_elem(cum, hi - 1).0)
         .map(|k| {
             let first = lo.max(cum[k]) - cum[k];
             let end = hi.min(cum[k + 1]) - cum[k];
@@ -11832,10 +11769,7 @@ mod tests {
             }
             let plan: Vec<(usize, u64)> = slice
                 .indices()
-                .map(|i| {
-                    let k = cum.partition_point(|&c| c <= i) - 1;
-                    (k, i - cum[k])
-                })
+                .map(|i| locate_elem(&cum, i))
                 .collect();
             let (proj_offset, proj_schema) = navigate_static_field_offset(&local.elem_schema, tail)?;
             let elem_width = local.elem_schema.width;

@@ -121,8 +121,8 @@
   reach `deep_copy_alloc`, whose CopyWalk has a Table arm (voidstar.rs
   ~1638). Unconfirmed: whether that Table copy is correct, and whether the
   unit-step refusal is deliberate.
-- **Two parsers read a walk path's field tail differently.** [read
-  2026-11-28] stream_walk.rs `parse_field_only_tail` (:20-71) reads
-  `.1abc` as Index(1) and then fails; `parse_walk_seq` (:190-335) reads
-  it as Key("1abc"). So `.[:].1abc` means different things by route.
-  Codegen probably never emits such a tail; no item states the grammar.
+- **Walk paths reject non-ASCII field names the language accepts.** [read
+  2026-11-29] stream_walk.rs `parse_walk_seq` (~284) reads a field name as
+  `[A-Za-z_][A-Za-z0-9_]*`, while Lexer.hs and the Grammar.hs field-name
+  rule accept non-ASCII letters, so `.[:].<non-ASCII name>` on an IFile is
+  refused at run time. Open: which grammar is meant; no item states it.

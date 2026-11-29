@@ -14,6 +14,7 @@ use morloc_runtime_types::packet::{
 };
 use morloc_runtime_types::schema::{parse_schema, Schema, SerialType};
 use morloc_runtime_types::shm_types::{self as shm_types_crate};
+use morloc_runtime_types::width;
 
 use crate::error::MorlocError;
 use crate::shm::AbsPtr;
@@ -646,6 +647,26 @@ pub(crate) fn read_subpacket_header(
         ));
     }
     Ok((header, payload_off, payload_len))
+}
+
+/// The bytes a sub-packet's payload decodes to, read from its header alone:
+/// its length when uncompressed, else the sum of its frame index.
+pub(crate) fn subpacket_uncompressed_size(local: &ProcessLocalSlot, off: u64) -> Result<u64, MorlocError> {
+    let (header, payload_off, payload_len) = read_subpacket_header(local, off)?;
+    if unsafe { header.command.data }.compression == PACKET_COMPRESSION_NONE {
+        return Ok(payload_len);
+    }
+    // SAFETY: read_subpacket_header checked the header and its metadata lie
+    // inside the mapping.
+    let hdr_meta = unsafe {
+        std::slice::from_raw_parts((local.mmap_ptr as *const u8).add(off as usize), (payload_off - off) as usize)
+    };
+    match morloc_runtime_types::packet::read_frame_index_from_meta(hdr_meta)? {
+        Some(frames) => Ok(width::u64_from_usize(morloc_runtime_types::packet::frame_totals(&frames)?.0)),
+        None => Err(MorlocError::Packet(format!(
+            "compressed sub-packet at offset {} carries no frame index", off,
+        ))),
+    }
 }
 
 /// Read the on-disk byte size of a sub-packet at `offset`. Used by

@@ -305,3 +305,15 @@ here touch locks and ownership: model first.
   `slot_handle`, across two functions, or in custody.rs or intrinsics.rs,
   passes. Counting those helpers flags single checks made under the slot
   lock, so the rule needs to know which calls are locked.
+- **A cache install that fails to take its reference keeps its
+  reservation.** [read 2026-11-29] Gap in SLOT-23. stream.rs
+  `cache_get_or_materialize` reserves the block's bytes with
+  `cache_reserve` and then returns early if `shm::shincref` fails, leaving
+  the bytes in the handle's bound and the materialized block unreleased.
+  No hook makes `shincref` fail on a block just allocated, so it is untested.
+- **Collecting an IStream misses an append when the index reports no
+  elements.** [read 2026-11-29] Gap in SLOT-29. stream.rs `collect_sized`
+  (~5607) returns an empty array as soon as `stream_payload_hint` reports 0
+  elements, without reading the stream; sub-packets appended between the
+  hint and the read are dropped, where any other count is bound-checked
+  against what is read.

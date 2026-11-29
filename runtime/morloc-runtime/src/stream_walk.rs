@@ -18,56 +18,13 @@ use crate::voidstar;
 /// (which handles slice+group via broadcast_slice_tail). Used to
 /// detect chain-fusable tails after a root-level `.[:]`.
 pub(crate) fn parse_field_only_tail(suffix: &str) -> Result<Option<Vec<WalkStep>>, MorlocError> {
-    let bytes = suffix.as_bytes();
-    let mut out = Vec::new();
-    let mut pos = 0;
-    while pos < bytes.len() {
-        if bytes[pos] != b'.' {
-            return Err(MorlocError::Other(format!(
-                "tail walk: expected '.' at byte {}, found {:?}",
-                pos, bytes[pos] as char
-            )));
-        }
-        pos += 1;
-        if pos >= bytes.len() {
-            return Err(MorlocError::Other(
-                "tail walk: trailing '.' with no step".into(),
-            ));
-        }
-        match bytes[pos] {
-            b'0'..=b'9' => {
-                let start = pos;
-                while pos < bytes.len() && bytes[pos].is_ascii_digit() {
-                    pos += 1;
-                }
-                let n: usize = std::str::from_utf8(&bytes[start..pos])
-                    .unwrap()
-                    .parse()
-                    .map_err(|e: std::num::ParseIntError| MorlocError::Other(format!(
-                        "tail walk: bad field index '{}': {}",
-                        std::str::from_utf8(&bytes[start..pos]).unwrap_or("?"), e
-                    )))?;
-                out.push(WalkStep::Field(FieldStep::Index(n)));
-            }
-            b'_' | b'A'..=b'Z' | b'a'..=b'z' => {
-                let start = pos;
-                while pos < bytes.len()
-                    && (bytes[pos] == b'_'
-                        || bytes[pos].is_ascii_alphanumeric())
-                {
-                    pos += 1;
-                }
-                let name = std::str::from_utf8(&bytes[start..pos])
-                    .map_err(|_| MorlocError::Other(
-                        "tail walk: non-UTF-8 key name".into()
-                    ))?
-                    .to_string();
-                out.push(WalkStep::Field(FieldStep::Key(name)));
-            }
-            _ => return Ok(None),
-        }
+    let (steps, end) = parse_walk_seq(suffix.as_bytes(), 0, 0)?;
+    if end != suffix.len() {
+        return Err(MorlocError::Other(format!(
+            "tail walk '{}' has trailing input at byte {}", suffix, end
+        )));
     }
-    Ok(Some(out))
+    Ok(steps.iter().all(|s| matches!(s, WalkStep::Field(_))).then_some(steps))
 }
 
 /// Walk a sequence of Field/Key steps statically on the schema and
@@ -158,9 +115,6 @@ pub(crate) enum WalkStep {
 ///
 /// * A group is terminal in its parent chain -- nothing may follow.
 ///   `.(.x;.y).0` is rejected.
-/// * `BracketSlice` is terminal in its chain (it returns a list; a
-///   structural step after a list of values is morloc's `IntrMap`
-///   territory, not a single walker call).
 /// * A group with exactly one child is rejected -- a single-sibling
 ///   group is the non-grouped chain and the encoder normalises it.
 /// * Empty groups `.()` are permitted and materialise a Nil/unit value
@@ -185,7 +139,7 @@ pub(crate) fn parse_walk_path(path: &str) -> Result<Vec<WalkStep>, MorlocError> 
 
 /// Parse zero or more walk steps starting at byte `pos`. Stops at
 /// end-of-input or at the first ';' / ')' belonging to an enclosing
-/// group. Enforces "Group is terminal" and "BracketSlice is terminal"
+/// group. Enforces "Group is terminal"
 /// within the produced chain.
 pub(crate) fn parse_walk_seq(
     bytes: &[u8],
@@ -302,35 +256,33 @@ pub(crate) fn parse_walk_seq(
                     ))),
                 }
             }
-            _ => {
-                // Field step: read a maximal run of [A-Za-z0-9_].
+            b'0'..=b'9' => {
                 let start = pos;
-                while pos < bytes.len() {
-                    let c = bytes[pos];
-                    if c == b'.' || c == b';' || c == b')' { break; }
-                    if !(c.is_ascii_alphanumeric() || c == b'_') {
-                        return Err(MorlocError::Other(format!(
-                            "walk path: illegal character {:?} at byte {}",
-                            c as char, pos
-                        )));
-                    }
+                while pos < bytes.len() && bytes[pos].is_ascii_digit() {
                     pos += 1;
                 }
-                if pos == start {
+                let seg = std::str::from_utf8(&bytes[start..pos]).unwrap_or("?");
+                if seg.len() > 1 && seg.starts_with('0') {
                     return Err(MorlocError::Other(format!(
-                        "walk path: empty step at byte {}", start
+                        "walk path: tuple index '{}' has a leading zero", seg
                     )));
                 }
-                let seg = std::str::from_utf8(&bytes[start..pos])
-                    .map_err(|e| MorlocError::Other(format!(
-                        "walk path: non-UTF8 segment ({})", e
-                    )))?;
-                if let Ok(i) = seg.parse::<usize>() {
-                    out.push(WalkStep::Field(FieldStep::Index(i)));
-                } else {
-                    out.push(WalkStep::Field(FieldStep::Key(seg.to_string())));
-                }
+                let i = seg.parse::<usize>().map_err(|e| MorlocError::Other(format!(
+                    "walk path: bad tuple index '{}': {}", seg, e
+                )))?;
+                out.push(WalkStep::Field(FieldStep::Index(i)));
             }
+            b'_' | b'A'..=b'Z' | b'a'..=b'z' => {
+                let start = pos;
+                while pos < bytes.len() && (bytes[pos] == b'_' || bytes[pos].is_ascii_alphanumeric()) {
+                    pos += 1;
+                }
+                let seg = std::str::from_utf8(&bytes[start..pos]).unwrap_or("?");
+                out.push(WalkStep::Field(FieldStep::Key(seg.to_string())));
+            }
+            c => return Err(MorlocError::Other(format!(
+                "walk path: illegal character {:?} at byte {}", c as char, pos
+            ))),
         }
     }
     Ok((out, pos))
@@ -928,10 +880,25 @@ mod tests {
             ".(.x;.y).0",        // step after group (groups are terminal)
             ".[a]",              // bracket with non-empty contents
             ".[",                // unclosed bracket
+            ".1abc",             // a tuple index is all digits
+            ".01",               // a tuple index has no leading zero
+            ".99999999999999999999999", // tuple index past usize
         ];
         for path in bad {
             assert!(parse_walk_path(path).is_err(),
                     "expected parse failure for {:?}", path);
+        }
+    }
+
+    #[test]
+    fn a_field_tail_parses_as_the_whole_path_does() {
+        for tail in [".1abc", ".1.abc", ".a1", ".0", ".x.[]", ".x-", ".99999999999999999999999"] {
+            let whole = parse_walk_path(tail);
+            match parse_field_only_tail(tail) {
+                Ok(Some(steps)) => assert_eq!(format!("{steps:?}"), format!("{:?}", whole.unwrap()), "{tail}"),
+                Ok(None) => assert!(whole.is_ok_and(|s| s.iter().any(|w| !matches!(w, WalkStep::Field(_)))), "{tail}"),
+                Err(_) => assert!(whole.is_err(), "{tail}"),
+            }
         }
     }
 }
