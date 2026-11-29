@@ -1575,7 +1575,10 @@ fn an_in_place_batch_does_not_survive_a_fork_or_its_thread() {
         true
     })
     .wait();
-    assert_eq!(status, 100 + libc::SIGABRT, "a thread ended inside a batch and its process went on");
+    // With no morloc hook installed, std ends the process with abort() or a
+    // trap instruction, depending on the platform.
+    let std_abort = [libc::SIGABRT, libc::SIGTRAP, libc::SIGILL].map(|s| 100 + s);
+    assert!(std_abort.contains(&status), "a thread ended inside a batch and its process went on: status {status}");
     let e = write_subpacket(s1, none, v).expect_err("the stream outlived its writer's death").to_string();
     assert!(e.contains("died"), "{e}");
     let _ = shm::shfree(v);
