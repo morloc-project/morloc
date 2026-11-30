@@ -1180,6 +1180,8 @@ genericMakeLet desc namer i p1 p2 =
 genericPrintExpr :: LangDescriptor -> IExpr -> MDoc
 genericPrintExpr desc = go
   where
+    signed negative d = if negative then parens d else d
+
     go (IVar v) = pretty v
     go (IBoolLit True) = pretty (ldBoolTrue desc)
     go (IBoolLit False) = pretty (ldBoolFalse desc)
@@ -1187,17 +1189,19 @@ genericPrintExpr desc = go
     -- A language that does not distinguish its unit from its none
     -- spells both the same way.
     go IUnitLit = pretty (ldNullLiteral desc)
+    -- Python and R bind `**`, `^` and `%op%` tighter than unary minus, so a
+    -- negative literal is printed parenthesized to stay one operand.
     go (IIntLit t i)
-      | suffixed = viaShow i <> pretty (ldIntLiteralSuffix desc)
+      | suffixed = signed (i < 0) (viaShow i <> pretty (ldIntLiteralSuffix desc))
       | Just tmpl <- t >>= (`Map.lookup` ldIntLiteralWide desc) =
           pretty (T.replace "{{n}}" (T.pack (show i)) tmpl)
-      | otherwise = viaShow i
+      | otherwise = signed (i < 0) (viaShow i)
       where
         suffixed = maybe True (`notElem` ldIntLiteralPlainTypes desc) t
           && maybe True (abs i <=) (ldIntLiteralSuffixLimit desc)
-    go (IRealLit _ (RealFinite r)) = viaShow r
+    go (IRealLit _ (RealFinite r)) = signed (r < 0) (viaShow r)
     go (IRealLit _ RealPosInf) = pretty (ldRealPosInf desc)
-    go (IRealLit _ RealNegInf) = pretty (ldRealNegInf desc)
+    go (IRealLit _ RealNegInf) = parens (pretty (ldRealNegInf desc))
     go (IRealLit _ RealNaN)    = pretty (ldRealNaN desc)
     go (IStrLit Nothing s) = checkNul s `seq` textEsc' s
     go (IStrLit (Just t) s) = case Map.lookup t (ldStrLiteralMap desc) of
