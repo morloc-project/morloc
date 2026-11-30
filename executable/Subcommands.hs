@@ -65,7 +65,7 @@ import Morloc.Namespace.Type
 import qualified Morloc.ProgramBuilder.Build as Build
 import qualified Morloc.ProgramBuilder.Install as Install
 import Morloc.ProgramBuilder.Paths (installedManifestPath, buildDirName)
-import Morloc.Typecheck.Internal (prettyTypeU)
+import Morloc.Typecheck.Internal (prettySignature, prettyTypeU)
 import System.Directory
   ( createDirectoryIfMissing
   , doesDirectoryExist
@@ -717,11 +717,19 @@ writeFrontendTypecheckOutput 0 ((Right xs, _), st) = (True, vsep (map (writeFron
 writeFrontendTypecheckOutput 1 x = writeFrontendTypecheckOutput 0 x -- no difference in verbosity
 writeFrontendTypecheckOutput _ _ = (False, "I don't know how to be that verbose")
 
+-- | A signed export prints its signature, constraints included; an unsigned
+-- one the type it is exported at.
 writeFrontendTypes :: MorlocState -> AnnoS (Indexed TypeU) Many Int -> MDoc
 writeFrontendTypes st (AnnoS (Idx i t) _ _) =
-  case Map.lookup i (stateName st) of
-    (Just v) -> pretty v <+> "::" <+> prettyTypeU t
-    Nothing -> "? ::" <+> prettyTypeU t
+  maybe "?" pretty name <+> "::" <+> maybe (prettyTypeU t) signatureDoc declared
+  where
+    name = Map.lookup i (stateName st)
+    unsigned = maybe False (`Set.member` stateRootUnsigned st) name
+    declared = case GMap.lookup i (stateSignatures st) of
+      GMapJust (Monomorphic (TermTypes (Just et) _ _)) | not unsigned -> Just et
+      _ -> Nothing
+
+    signatureDoc et = prettySignature (Set.toList (econs et)) (enatLabels et) (etype et)
 
 writeTypecheckOutput ::
   Int -> ((Either MorlocError [(Lang, [SerialManifold])], [MT.Text]), MorlocState) -> (Bool, MDoc)

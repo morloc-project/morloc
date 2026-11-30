@@ -16,18 +16,5 @@ model/language/issues/typecheck.md.
   it (DIAG-2). The table-column rejection above is reported at the
   module's export list (`main.loc:1:14`); some code-generation errors are
   now located (Serial.hs:1093's opaque-type message points at the call).
-- **`morloc typecheck` prints a signed export's inferred type.**
-  [reproduced, 2026-10-30] `f :: Vector n Int -> Vector (n - 1) Int`
-  prints as `f :: Vector (1 + a) Int -> Vector a Int`, and `f :: w@Int ->
-  Vector n Real -> Vector (n - w + 1) Real` as `... -> Vector ((1 + a) +
-  (-1 * b)) Real`: the normal form, with renamed variables and no label.
-- **`morloc typecheck` drops class constraints from signed exports.**
-  [reproduced, 2026-10-21] `f :: Integral a => a -> a` and `s ::
-  Semigroup a => a -> a` print as `f :: a -> a`, `s :: a -> a`.
-  [reproduced 2026-11-01] With a user class that has one instance, `f ::
-  PairLike a => a -> a` prints as `f :: Int -> Int`. Repro:
-  /work/plans/error-clusters/repro/tuple-prefix-class.loc with the class
-  renamed `PairLike`.
-- **A Nat variable is printed as `a`.** [reproduced 2026-11-02] `typecheck`
-  shows `g :: Vec a Int -> Int` for `Vec n Int`; the no-instance message
-  does the same.
+- **A Nat variable is printed as `a` in a no-instance message.**
+  [reproduced 2026-11-02] The message shows `Vec a Int` for `Vec n Int`.

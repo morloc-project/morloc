@@ -5,7 +5,7 @@ a spec item the code violates, or a gap in the spec. Evidence levels:
 reproduced, read (verified by reading), speculative. Delete an entry when
 it is solved, and a file when it is empty.
 
-- [typecheck-output.md](typecheck-output.md): a list table column reaches code generation (TC-4 gap), locations lost after typechecking; `morloc typecheck` drops class constraints from signed exports, prints a Nat variable as `a`
+- [typecheck-output.md](typecheck-output.md): a list table column reaches code generation (TC-4 gap), locations lost after typechecking; a no-instance message prints a Nat variable as `a`
 - [codegen-ownership.md](codegen-ownership.md): deciding a payload take walks the manifold once per candidate; a C++ conditional moves its result twice; local and remote-worker segments share a plan key; C++ OWN-1 check opt-in only; a same-pool serial call's result is never released; the ownership check trusts the last-read marks
 - [codegen-copies.md](codegen-copies.md): C++ and Rust copy projections only read, move only at some keeping positions, copy crossing-closure captures and loop-carried setters; C++ copies unchanged loop slots; `map unpack` over a newtype copies each element
 - [realization.md](realization.md): values a pool cannot hold refused or unchecked (COST-15), function arguments priced twice or not at all, collapse and scoring disagree, inlined arguments choose their implementation at the build site, normalized placement may abort; an argument computable in the caller is computed by a callback (open in COST-13)

@@ -1,0 +1,32 @@
+-- `morloc typecheck` prints a signed export's signature as written,
+-- constraints, variable names and labels included, and an unsigned
+-- export's inferred type. A class under a namespace prints under its own
+-- name.
+module main (f, g, h, k, u, v, w)
+
+import root
+import .lib as L
+
+class PairLike a where
+  first :: a -> Int
+
+instance PairLike Int where
+  first x = x
+
+f :: Ord a => a -> a -> Bool
+f x y = x <= y
+
+g :: PairLike a => a -> Int
+g x = first x
+
+h :: L.Describe a => a -> Str
+h x = L.describe x
+
+k :: (Ord a, PairLike b) => a -> b -> Int
+k x y = first y
+
+u = 5
+
+v :: Vector n Int -> Vector (n - 1) Int
+
+w :: m@Int -> Vector n Real -> Vector (n - m + 1) Real
