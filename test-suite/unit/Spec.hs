@@ -57,6 +57,7 @@ specTests =
     , localOption (mkTimeout 5000000) cls2OwnInstanceTests
     , localOption (mkTimeout 2000000) cls20Tests
     , localOption (mkTimeout 5000000) cls23Tests
+    , cls24Tests
     , localOption (mkTimeout 5000000) cls5ChainTests
     , localOption (mkTimeout 5000000) poly1Tests
     , localOption (mkTimeout 5000000) poly7Tests

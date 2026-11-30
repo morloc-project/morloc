@@ -3,11 +3,11 @@
 module modules (viaB, viaA)
 
 import root-py
-import .a as a
-import .b as b
+import .a as A
+import .b as B
 
 viaB :: [Int] -> <IO> [Int]
-viaB xs = b.doubleAll xs
+viaB xs = B.doubleAll xs
 
 viaA :: [Int] -> [Int]
-viaA xs = a.doubleAll xs
+viaA xs = A.doubleAll xs

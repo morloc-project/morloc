@@ -803,6 +803,8 @@ annotateGasts (x0@(AnnoS (Idx i gtype) _ _), docs) = do
             sch <- type2schema t
             subj <- toNexusExpr subjE
             TagTestX sch subj <$> nexusCtorTag subjE n
+          TagTestOf {} ->
+            MM.throwCompilerBugAt ix "a pattern's constructor reference reached code generation"
           CtorField subjE _ n _ idx -> do
             sch <- type2schema t
             subj <- toNexusExpr subjE

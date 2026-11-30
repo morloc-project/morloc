@@ -35,27 +35,27 @@ namespaceErrorTests =
           |]
       , -- keyword used as namespace should fail
         exprTestBad
-          "keyword as namespace name (let)"
+          "a chained qualified name"
           [r|
         module foo (y)
         y :: Int
         y = 1
         module main (x)
-        import .foo as let
+        import .foo as Let
         x :: Int
-        x = let.y
+        x = Let.y.z
           |]
       , -- keyword used as namespace should fail
         exprTestBad
-          "keyword as namespace name (do)"
+          "keyword as namespace name (True)"
           [r|
         module foo (y)
         y :: Int
         y = 1
         module main (x)
-        import .foo as do
+        import .foo as True
         x :: Int
-        x = do.y
+        x = True.y
           |]
       , -- undefined namespace prefix should fail
         exprTestBad
@@ -63,7 +63,7 @@ namespaceErrorTests =
           [r|
         module main (x)
         x :: Int
-        x = noexist.foo 5
+        x = Noexist.foo 5
           |]
       , -- namespace-qualified name used with wrong arg type
         exprTestBad
@@ -73,9 +73,9 @@ namespaceErrorTests =
         double :: Int -> Int
         double x = x
         module main (x)
-        import .helpers as h
+        import .helpers as H
         x :: Int
-        x = h.double "hello"
+        x = H.double "hello"
           |]
       , -- bare name should fail when imported with namespace
         exprTestBad
@@ -85,7 +85,7 @@ namespaceErrorTests =
         double :: Int -> Int
         double x = x
         module main (x)
-        import .helpers as h
+        import .helpers as H
         x :: Int
         x = double 5
           |]

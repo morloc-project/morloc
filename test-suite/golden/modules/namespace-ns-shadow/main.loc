@@ -1,7 +1,7 @@
 module main (test)
 
 import root-py
-import .helpers as h
+import .helpers as H
 
 h :: Int -> Int
 h x = x + 1
@@ -9,5 +9,5 @@ h x = x + 1
 test :: [Bool]
 test =
   [ h 5 == 6
-  , h.double 5 == 10
+  , H.double 5 == 10
   ]

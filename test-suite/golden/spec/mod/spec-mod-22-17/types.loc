@@ -1,0 +1,10 @@
+module (*)
+
+import root
+
+data Color = Red | Green | Blue
+
+describe :: Color -> Str
+describe | Red = "red"
+         | Green = "green"
+         | Blue = "blue"

@@ -5,5 +5,5 @@ import root
 isPositive :: Int -> Bool
 isPositive x = x > 0
 
-negate :: Int -> Int
-negate x = 0 - x
+flipSign :: Int -> Int
+flipSign x = 0 - x

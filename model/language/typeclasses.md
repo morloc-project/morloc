@@ -290,3 +290,14 @@ the constraint, `f :: Sh a => a -> Str`, moves the choice to each use. A
 derived comparison (DERIV-6) is selected at such a type only if no
 hand-written instance of its class could match. This is GHC's rule for
 overlapping instances.
+
+### CLS-24 A class a module names is in scope there
+Intent: ruled 2026-11-30
+Tests: spec-cls-24-1, spec-cls-24-2, spec-cls-24-3, spec-cls-24-4, spec-cls-24-5, spec-cls-24-6, spec-cls-24-7, spec-cls-24-8, spec-cls-24-9, spec-cls-24-10
+Code: conforms 2026-11-30
+
+Every class a module names, in a signature's constraints, a class's
+superclasses, an instance's head or context, or a deriving clause, is
+declared in that module or imported into it (MOD-9, MOD-20, MOD-22). A
+class name that is not is a load error naming the class, though a class of
+that name exists elsewhere in the program.

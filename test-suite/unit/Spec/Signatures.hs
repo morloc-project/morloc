@@ -212,7 +212,7 @@ sigTests =
         module lib (foo)
           foo :: Int -> Int
         module main (bar)
-          import .lib as l (foo)
+          import .lib as L (foo)
           foo :: Int -> Str
           bar :: Int -> Str
           bar x = foo x

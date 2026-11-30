@@ -1,7 +1,7 @@
 module main (myDouble)
 
 import root-py
-import .helpers as h
+import .helpers as H
 
 myDouble :: Int -> Int
-myDouble x = h.double x
+myDouble x = H.double x

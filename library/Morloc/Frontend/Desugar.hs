@@ -491,7 +491,7 @@ parseParseSpec raw =
       case T.words (T.drop 1 eqRest) of
         [] -> Left "handler name is empty after `=`."
         (handler : exts) -> do
-          unless (T.all isWithIdentChar handler) $
+          unless (isHandlerName handler) $
             Left ("`" <> handler <> "` is not a term name.")
           mapM_ checkParseExt exts
           return ParseSpec {psName = name, psHandler = EV handler, psExts = exts}
@@ -529,7 +529,7 @@ addParseSpec prior spec
 -- argument list (empty if no parens), and the raw modifier tokens.
 parseHandlerAndMods :: Text -> Either Text (Text, [ArgSource], [Text])
 parseHandlerAndMods rest =
-  let (ident, after) = T.span isWithIdentChar rest
+  let (ident, after) = spanHandlerName rest
   in if T.null ident
        then Left "term name is empty after `=`."
        else case T.uncons after of
@@ -603,7 +603,7 @@ foldModNames = ["@fold", "@init", "@combine"]
 foldTerm :: Text -> Text -> Either Text Text
 foldTerm name raw
   | T.null raw = Left (name <> " is missing a term name after `=`.")
-  | T.all isWithIdentChar raw = Right raw
+  | isHandlerName raw = Right raw
   | otherwise =
       Left (name <> " expects a bare term name, but got `" <> raw
             <> "`; a fold term takes no arguments here.")
@@ -630,6 +630,21 @@ foldSpecOf fs = case (lookup "@fold" fs, lookup "@init" fs, lookup "@combine" fs
 
 isWithIdentChar :: Char -> Bool
 isWithIdentChar c = isShortFlagChar c || isDigitChar c || c == '_' || c == '\''
+
+-- | A handler names a term, bare or under a namespace (`M.fmt`, MOD-19).
+isHandlerName :: Text -> Bool
+isHandlerName t = not (T.null t) && fst (spanHandlerName t) == t
+
+spanHandlerName :: Text -> (Text, Text)
+spanHandlerName t =
+  let (first, rest) = T.span isWithIdentChar t
+   in case T.uncons rest of
+        Just ('.', rest')
+          | Just (c, _) <- T.uncons first
+          , isAsciiUpper c ->
+              let (name, after) = T.span isWithIdentChar rest'
+               in if T.null name then (first, rest) else (first <> "." <> name, after)
+        _ -> (first, rest)
 
 isDigitChar :: Char -> Bool
 isDigitChar c = c >= '0' && c <= '9'
@@ -2239,7 +2254,7 @@ exprToRefutPat (Loc sp (CAppE (Loc _ (CVarE (EV n))) args))
   | not (T.null base) && isUpper (T.head base) = do
       ctor <- qualifiedCtor sp n
       args' <- mapM exprToRefutPat args
-      checkCtorArity sp (unEVar ctor) (length args')
+      checkCtorArity sp (ctorBase ctor) (length args')
       return (Loc sp (CRPatCon ctor args'))
   where
     (_, base) = splitQualifier n
@@ -2281,20 +2296,35 @@ splitQualifier n = case T.breakOnEnd "." n of
         (Just (T.dropEnd 1 q), base)
     | otherwise -> (Nothing, n)
 
--- | The bare constructor a pattern names. A tag test matches by name
--- against the scrutinee's own constructor table, so the qualifier plays no
--- part in the test; it is checked here against the module's import aliases
--- so a misspelled alias is an error rather than silently ignored.
+-- | The constructor a pattern names, as written. Its qualifier is checked
+-- here against the module's namespaces; which constructor the name denotes
+-- is decided by the term it resolves to (see 'buildRefutTagTest').
 qualifiedCtor :: Span -> Text -> D EVar
 qualifiedCtor sp n = case splitQualifier n of
   (Nothing, base) -> return (EV base)
-  (Just q, base) -> do
+  (Just q, _) -> do
     aliases <- State.gets dsNamespaces
     if Set.member q aliases
-      then return (EV base)
+      then return (EV n)
       else dfail (startPos sp) $
         "`" ++ T.unpack q ++ "` is not a namespace alias of any import in this module"
         ++ " (in pattern `" ++ T.unpack n ++ "`)"
+
+-- | A qualified name's qualifier must be a namespace of the module (MOD-19).
+checkQualifier :: Span -> Text -> D ()
+checkQualifier sp n = case splitQualifier n of
+  (Just q, base) -> do
+    aliases <- State.gets dsNamespaces
+    unless (Set.member q aliases) $
+      dfail (startPos sp) $
+        "`" ++ T.unpack q ++ "` is not a namespace alias of any import in this module"
+          ++ " (in `" ++ T.unpack n ++ "`); to compose, write `"
+          ++ T.unpack q ++ " . " ++ T.unpack base ++ "`"
+  _ -> return ()
+
+-- | A constructor's own name, without the namespace it was written under.
+ctorBase :: EVar -> Text
+ctorBase (EV n) = snd (splitQualifier n)
 
 -- | One step of the route from a clause's formal parameter down to a
 -- sub-pattern.
@@ -2338,7 +2368,7 @@ walkRefutPat (Loc _ CRPatWild)       _    = []
 walkRefutPat (Loc _ (CRPatLit e))    path = [RTest e path]
 walkRefutPat (Loc _ (CRPatCon v ps)) path =
   RTagTest v path
-    : concat [ walkRefutPat p (path <> [StepField v i]) | (i, p) <- indexed ps ]
+    : concat [ walkRefutPat p (path <> [StepField (EV (ctorBase v)) i]) | (i, p) <- indexed ps ]
 walkRefutPat (Loc _ (CRPatAs v p))   path = RBind v path : walkRefutPat p path
 walkRefutPat (Loc _ (CRPatTup ps))   path = concat
   [ walkRefutPat p (path <> [StepIdx i]) | (i, p) <- indexed ps ]
@@ -2450,14 +2480,14 @@ refutClauseArg usedNames formal p = do
 buildRefutTagTest :: Span -> EVar -> (EVar, [RefutStep]) -> D ExprI
 buildRefutTagTest sp formal (ctor, path) = do
   subject <- subjectAt sp formal path
-  -- The constructor travels as its NAME, not as a reference to the term the
-  -- declaration bound. A payload constructor is a function into its type, so
-  -- a reference could not be typed against the value being tested, and by
-  -- codegen it has become a lambda whose arm is no longer recoverable. The
-  -- name is checked against the scrutinee's constructor table instead, which
-  -- rejects a borrowed constructor for either tier.
-  nameE <- freshExprSpan sp (StrE (unEVar ctor))
-  freshExprSpan sp (IntrinsicE IntrTagTest [subject, nameE])
+  -- The constructor travels as its NAME, which codegen tests. A reference
+  -- to the term the pattern names rides along for the typechecker alone:
+  -- the result type of that constructor must be the scrutinee's type, which
+  -- is what tells two same-named constructors of different types apart and
+  -- rejects one that is not in scope (MOD-20). The typechecker drops it.
+  nameE <- freshExprSpan sp (StrE (ctorBase ctor))
+  refE <- freshExprSpan sp (VarE defaultValue ctor)
+  freshExprSpan sp (IntrinsicE IntrTagTest [subject, nameE, refE])
 
 -- | Lower one list pattern's length test on the projected value. It must
 -- precede every element read below it; see 'IntrListLenTest'.
@@ -2551,7 +2581,7 @@ siteRefut (Loc _ pat) = case pat of
   CRPatVar _ -> Just SitePatWild
   CRPatWild -> Just SitePatWild
   CRPatLit lit -> SitePatLit <$> siteLit lit
-  CRPatCon (EV n) ps -> SitePatCon n <$> mapM siteRefut ps
+  CRPatCon v ps -> SitePatCon (ctorBase v) <$> mapM siteRefut ps
   CRPatAs _ p -> siteRefut p
   CRPatTup ps -> SitePatTuple <$> mapM siteRefut ps
   CRPatRec kps -> SitePatRecord <$> mapM (\(k, p) -> (,) k <$> siteRefut p) kps
@@ -2826,15 +2856,7 @@ desugarExpr :: Loc CstExpr -> D ExprI
 -- qualifier must be the alias of one. The likely mistake otherwise is a
 -- composition written without spaces, which the lexer cannot tell apart.
 desugarExpr (Loc sp (CVarE v@(EV n))) = do
-  case splitQualifier n of
-    (Just q, base) -> do
-      aliases <- State.gets dsNamespaces
-      unless (Set.member q aliases) $
-        dfail (startPos sp) $
-          "`" ++ T.unpack q ++ "` is not a namespace alias of any import in this module"
-            ++ " (in `" ++ T.unpack n ++ "`); to compose, write `"
-            ++ T.unpack q ++ " . " ++ T.unpack base ++ "`"
-    _ -> return ()
+  checkQualifier sp n
   freshExprSpan sp (VarE defaultValue v)
 desugarExpr (Loc sp (CIntE n)) = freshExprSpan sp (IntE n)
 desugarExpr (Loc sp (CRealE n)) = freshExprSpan sp (RealE n)
@@ -2912,6 +2934,7 @@ desugarExpr (Loc sp (CRightSecE opTok rhs)) = do
   bopExpr <- freshExprSpan sp (BopE vExpr opI (tokToEVar opTok) rhs')
   freshExprSpan sp (LamE [v] bopExpr)
 desugarExpr (Loc _ (CBopE lhs opTok rhs)) = do
+  checkQualifier (Span (locPos opTok) (locPos opTok)) (unEVar (tokToEVar opTok))
   lhs' <- desugarExpr lhs
   rhs' <- desugarExpr rhs
   opI <- freshIdSpan (Span (locPos opTok) (locPos opTok))
@@ -3429,12 +3452,15 @@ declHead v vs = if null vs then VarU v else AppU (VarU v) (map (either (VarU . f
 derivedWireInstances :: Span -> TVar -> [Either (TVar, Kind) TypeU] -> [(Located, Text)] -> D [ExprI]
 derivedWireInstances sp v vs ders = concat <$> mapM one ders
   where
-    one (_, "Packable") = return []
-    one (_, cls)
-      | Just methods <- derivedComparisons cls = inst cls [(m, wire w) | (m, w) <- methods]
-    one (_, "Show") = inst1 "Show" "show" IntrShow
-    one (_, "Hashable") = inst1 "Hashable" "hash" IntrHash
-    one (tok, cls) = notDerivable tok cls
+    -- a class may be written under a namespace (`M.Show`); the instance
+    -- keeps the written name, which name resolution checks
+    one (tok, cls) = case derivedClassBase cls of
+      "Packable" -> return []
+      base
+        | Just methods <- derivedComparisons base -> inst cls [(m, wire w) | (m, w) <- methods]
+      "Show" -> inst1 cls "show" IntrShow
+      "Hashable" -> inst1 cls "hash" IntrHash
+      _ -> notDerivable tok cls
 
     -- each use of a parameter is a node of its own
     wire (WireCall intr swap) x y = do
@@ -3465,13 +3491,17 @@ derivedWireInstances sp v vs ders = concat <$> mapM one ders
       i <- freshExprSpan sp (IstE Derived (ClassName cls) [] [quantifyType (declHead v vs)] [ass])
       return [i]
 
+-- | A derived class's name without its namespace.
+derivedClassBase :: Text -> Text
+derivedClassBase = snd . T.breakOnEnd "."
+
 -- | Whether a newtype's @deriving@ clause asks for @pack@. Packable is
 -- derivable only when the representation determines every parameter
 -- (NEWT-8): each occurs in it outside Nat arithmetic and type functions.
 newtypeDerives :: TVar -> [Either (TVar, Kind) TypeU] -> TypeU -> [(Located, Text)] -> D Bool
 newtypeDerives v vs t ders = or <$> mapM one ders
   where
-    one (tok, "Packable") =
+    one (tok, cls) | derivedClassBase cls == "Packable" =
           case [p | Left (p, _) <- vs, not (Set.member p (determinedVars t))] of
             [] -> return True
             ps ->
@@ -3575,7 +3605,7 @@ desugarTypeDef sp (CstTypeAliasForward (v, vs)) = do
   e <- freshExprSpan sp (TypE (ExprTypeE Nothing v vs t (ArgDocAlias docVars) TypedefPrimitive))
   return [e]
 desugarTypeDef sp (CstDataDef (v, vs) ctors ders) = do
-  mapM_ (\(tok, _) -> dfail (locPos tok) "only a newtype may derive Packable") [d | d@(_, "Packable") <- ders]
+  mapM_ (\(tok, _) -> dfail (locPos tok) "only a newtype may derive Packable") [d | d@(_, c) <- ders, derivedClassBase c == "Packable"]
   wire <- derivedWireInstances sp v vs ders
   -- A `data` declaration: a closed set of named alternatives.
   --
@@ -3645,7 +3675,7 @@ desugarTypeDef sp (CstDataDef (v, vs) ctors ders) = do
       return [sig, ass]
 
 desugarTypeDef sp (CstNamTypeWhere nt (v, vs) locEntries ders) = do
-  mapM_ (\(tok, _) -> dfail (locPos tok) "only a newtype may derive Packable") [d | d@(_, "Packable") <- ders]
+  mapM_ (\(tok, _) -> dfail (locPos tok) "only a newtype may derive Packable") [d | d@(_, c) <- ders, derivedClassBase c == "Packable"]
   wire <- derivedWireInstances sp v vs ders
   -- A record / object / table declaration. These types are always
   -- nominal and own their per-language form; they behave structurally

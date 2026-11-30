@@ -1,13 +1,13 @@
 module main (test)
 
 import root-py
-import .mod-a as a
-import .mod-b as b
-import .mod-c as c
+import .mod-a as A
+import .mod-b as B
+import .mod-c as C
 
 test :: [Bool]
 test =
-  [ a.inc 0 == 1
-  , b.inc 0 == 10
-  , c.inc 0 == 100
+  [ A.inc 0 == 1
+  , B.inc 0 == 10
+  , C.inc 0 == 100
   ]

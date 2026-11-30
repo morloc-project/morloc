@@ -15,6 +15,7 @@ state-based representation consumed by 'Treeify'.
 -}
 module Morloc.Frontend.Link (link, checkRsize) where
 
+import Data.Char (isAlphaNum, isUpper)
 import Data.List (partition)
 import Morloc.Data.Zip (indexed, zipSame)
 import Data.Set (Set)
@@ -160,7 +161,7 @@ checkOneSignature imported (ExprI _ (ModE _ es)) = go Set.empty sigs
            , m <- Map.keys methods
            ]
     -- an upper-case name in an import list is a type or a class
-    className (AliasedClass c) = [c]
+    className (AliasedClass c _) = [c]
     className (AliasedType (TV t) _) = [ClassName t]
     className _ = []
     go :: Set.Set EVar -> [(Int, EVar, Bool)] -> MorlocMonad ()
@@ -204,9 +205,20 @@ realiasLinkState m1 (m2, ss, s) = do
     mergeValues "terms" $
       map (\(n, a) -> (a, Map.lookup n (linkTerms s))) [(n, a) | AliasedTerm n a <- ss]
   classmap <-
-    mergeValues "classes" $ map (\n -> (n, Map.lookup n (linkClasses s))) [n | AliasedClass n <- ss]
+    mergeValues "classes" $
+      [ (orig, qualifyMethods orig alias <$> Map.lookup orig (linkClasses s))
+      | AliasedClass orig alias <- ss
+      ]
   return (m1, m2, LinkState termmap classmap)
   where
+    -- A class keeps its own name; under a namespace its methods are in
+    -- scope qualified, as the class is (MOD-20).
+    qualifyMethods (ClassName orig) (ClassName alias) (i, tcls, methods)
+      | orig == alias = (i, tcls, methods)
+      | otherwise =
+          let ns = DT.take (DT.length alias - DT.length orig) alias
+           in (i, tcls, Map.mapKeys (\(EV v) -> EV (ns <> v)) methods)
+
     mergeValues :: (Ord k, Show k) => String -> [(k, Maybe v)] -> MorlocMonad (Map k v)
     mergeValues msg xs = case [v | (v, Nothing) <- xs] of
       [] -> return $ Map.fromList [(v, i) | (v, Just i) <- xs]
@@ -269,8 +281,8 @@ mergeLinkStates m0 shadowed imps = do
       ClassName -> [(MVar, MVar, (Int, a, Map EVar Int))] -> MorlocMonad (Int, a, Map EVar Int)
     mergeClasses v [] = MM.throwCompilerBug $ "no import of class" <+> squotes (pretty v)
     mergeClasses _ [(_, _, x)] = return x
-    mergeClasses v ((_, m1b, (i, _, _)) : (m2a, m2b, y@(j, _, _)) : xs)
-      | i == j = mergeClasses v ((m2a, m2b, y) : xs)
+    mergeClasses v ((_, m1b, (i, _, ms1)) : (m2a, m2b, (j, tcls, ms2)) : xs)
+      | i == j = mergeClasses v ((m2a, m2b, (j, tcls, Map.union ms1 ms2)) : xs)
       | otherwise =
           throwInheritanceError m0 $
             "\n  Cannot merge non-eqivalent definitions of typeclass"
@@ -550,7 +562,7 @@ linkLocalTerms m0 s0 e0 = linkLocal Set.empty s0 (toCondensedState s0) e0
             else do
               let impls = instanceImpls m0 origin es
                   params = zipSame vs ts
-              mapM_ (linkInstance origin (linkScoped bnds c) cls emap) es
+              mapM_ (linkInstance origin (linkScoped bnds c) cls (bareMethods sigs emap)) es
               -- A source-less instance declares every method, so that it typechecks.
               methods <-
                 Map.fromList
@@ -577,7 +589,16 @@ linkLocalTerms m0 s0 e0 = linkLocal Set.empty s0 (toCondensedState s0) e0
                               <+> "(or the module that defines" <+> pretty v <> ")"
                               <+> "to bring it into scope"
                     else mempty
-            MM.throwSourcedError termIdx $ "Undefined term: " <> pretty v <> hint
+            case DT.breakOn "." (unEVar v) of
+              (q, rest)
+                | not (DT.null rest)
+                , Just (c, _) <- DT.uncons q
+                , isUpper c
+                , not (Set.member q (moduleNamespaces e0)) ->
+                    MM.throwSourcedError termIdx $
+                      squotes (pretty q) <+> "is not a namespace alias of any import in this module (in"
+                        <+> squotes (pretty v) <> ")"
+              _ -> MM.throwSourcedError termIdx $ "Undefined term: " <> pretty v <> hint
     linkLocal _ _ cs (ExprI i (ExpE (ExportMany (Set.toList -> ss) gs))) =
       let allSs = ss ++ concatMap (Set.toList . exportGroupMembers) gs
        in mapM_ linkExp [(v, termIdx, Map.lookup v cs) | (termIdx, TermSymbol v) <- allSs]
@@ -651,6 +672,30 @@ linkLocalTerms m0 s0 e0 = linkLocal Set.empty s0 (toCondensedState s0) e0
 
     updateName :: Int -> EVar -> MorlocMonad ()
     updateName i v = MM.modify' (\s -> s {stateName = Map.insert i v (stateName s)})
+
+-- | The namespaces a module's imports declare.
+moduleNamespaces :: ExprI -> Set.Set DT.Text
+moduleNamespaces (ExprI _ (ModE _ es)) = Set.unions (map moduleNamespaces es)
+moduleNamespaces (ExprI _ (ImpE (Import _ _ _ (Just (EV n))))) = Set.singleton n
+moduleNamespaces _ = Set.empty
+
+-- | A class's methods by their own names, which an instance's bindings use
+-- whatever namespace the class is in scope under (MOD-20).
+bareMethods :: [Signature] -> Map EVar Int -> Map EVar Int
+bareMethods sigs emap =
+  Map.fromList
+    [ (v, i)
+    | Signature v _ _ <- sigs
+    , i <- take 1 [i | (k, i) <- Map.toList emap, names v k]
+    ]
+  where
+    names (EV v) (EV k) = case DT.stripSuffix v k of
+      Just "" -> True
+      Just q -> DT.takeEnd 1 q == "." && isNamespace (DT.dropEnd 1 q)
+      Nothing -> False
+    isNamespace q = case DT.uncons q of
+      Just (c, rest) -> isUpper c && DT.all (\x -> isAlphaNum x || x == '_' || x == '\'') rest
+      Nothing -> False
 
 -- | The implementations an instance declaration gives, by method.
 instanceImpls :: MVar -> InstanceOrigin -> [ExprI] -> Map EVar [EType -> Impl]

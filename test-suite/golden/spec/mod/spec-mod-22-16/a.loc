@@ -1,0 +1,9 @@
+module (*)
+
+import root
+
+scale :: Int -> Int
+scale x = x * 2
+
+area :: Int -> Int
+area x = x * x

@@ -1782,6 +1782,15 @@ synthE i g (IntrinsicS intr args)
         _ <- checkCtorBelongs i g1 subjectT n
         (g2, _, nameE') <- synthG g1 nameE
         return (g2, BT.boolU, IntrinsicS intr [subjectE', nameE'])
+      -- the constructor the pattern names builds the scrutinee's type
+      TagTestOf subjectE nameE n refE -> do
+        (g1, subjectT, subjectE') <- synthG g subjectE
+        (g2, ctorT, _) <- synthG g1 refE
+        let (_, resultT) = uncurryU (apply g2 ctorT)
+        g3 <- subtype' i resultT (apply g2 subjectT) g2
+        _ <- checkCtorBelongs i g3 subjectT n
+        (g4, _, nameE') <- synthG g3 nameE
+        return (g4, BT.boolU, IntrinsicS intr [subjectE', nameE'])
       CtorField subjectE nameE n idxE idx -> do
         (g1, subjectT, subjectE') <- synthG g subjectE
         fieldTs <- checkCtorBelongs i g1 subjectT n

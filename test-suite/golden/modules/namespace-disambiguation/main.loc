@@ -1,11 +1,11 @@
 module main (test)
 
 import root-py
-import .helpers as h
+import .helpers as H
 
--- Test that h.double (namespace qualified) and .0 (getter) work in same file
+-- Test that H.double (namespace qualified) and .0 (getter) work in same file
 test :: [Bool]
 test =
-  [ h.double 5 == 10
+  [ H.double 5 == 10
   , (.0 (42, 7)) == 42
   ]

@@ -1,0 +1,9 @@
+-- Spec MOD-22: hiding a class removes its name and methods, but its
+-- instances still arrive (MOD-11), so `twice` resolves `Describe Int`.
+module main (test)
+
+import root-py
+import .lib hiding (Describe)
+
+test :: [Bool]
+test = [twice 5 == ["an int", "an int"]]

@@ -1,0 +1,12 @@
+module (*)
+
+import root
+
+class Describe a where
+  describe :: a -> Str
+
+instance Describe Int where
+  describe x = "an int"
+
+twice :: Describe a => a -> [Str]
+twice x = [describe x, describe x]

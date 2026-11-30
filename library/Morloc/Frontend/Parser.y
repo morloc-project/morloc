@@ -265,7 +265,6 @@ module_parts :: { [Text] }
   : module_comp                        { [$1] }
   | module_parts '.' module_comp       { $1 ++ [$3] }
   | module_parts GDOT module_comp      { $1 ++ [$3] }
-  | module_parts NSDOT module_comp     { $1 ++ [$3] }
   | module_parts GDOTCHAIN module_comp { $1 ++ [$3] }
 
 module_comp :: { Text }
@@ -300,14 +299,41 @@ symbol :: { Located }
 --------------------------------------------------------------------
 
 import_decl :: { Loc CstDecl }
-  : 'import' import_module_name opt_import_list
-      { at $1 (CImpE (Import (MV $2) $3 [] Nothing)) }
-  | 'import' import_module_name 'as' LOWER opt_import_list
-      { at $1 (CImpE (Import (MV $2) $5 [] (Just (EV (getName $4))))) }
-  | 'import' GDOT module_name opt_import_list
-      { at $1 (CImpE (Import (MV ("." <> $3)) $4 [] Nothing)) }
-  | 'import' GDOT module_name 'as' LOWER opt_import_list
-      { at $1 (CImpE (Import (MV ("." <> $3)) $6 [] (Just (EV (getName $5))))) }
+  : 'import' import_target import_rest
+      {% $3 $1 $2 }
+
+import_target :: { Text }
+  : import_module_name               { $1 }
+  | GDOT module_name                 { "." <> $2 }
+
+-- What follows the module name: an optional namespace (MOD-19), then a
+-- selector or a `hiding` list (MOD-22). `hiding` is a keyword only here.
+import_rest :: { Located -> Text -> P (Loc CstDecl) }
+  : opt_import_list
+      { \kw m -> return (at kw (CImpE (Import (MV m) $1 [] Nothing))) }
+  | 'as' UPPER opt_import_list
+      { \kw m -> return (at kw (CImpE (Import (MV m) $3 [] (Just (EV (getName $2)))))) }
+  | LOWER '(' hiding_items ')'
+      { \kw m -> hidingKeyword $1 >> return (at kw (CImpE (Import (MV m) Nothing $3 Nothing))) }
+  | 'as' UPPER LOWER '(' hiding_items ')'
+      { \kw m -> hidingKeyword $3 >> return (at kw (CImpE (Import (MV m) Nothing $5 (Just (EV (getName $2)))))) }
+  | LOWER '(' ')'
+      { \_ _ -> hidingKeyword $1 >> emptyHidingError $1 }
+  | 'as' UPPER LOWER '(' ')'
+      { \_ _ -> hidingKeyword $3 >> emptyHidingError $3 }
+  | 'as' LOWER opt_import_list
+      { \_ _ -> lowercaseAliasError $2 }
+
+hiding_items :: { [Symbol] }
+  : hiding_item                            { [$1] }
+  | hiding_items ',' hiding_item           { $1 ++ [$3] }
+
+hiding_item :: { Symbol }
+  : LOWER                              { TermSymbol (EV (getName $1)) }
+  | '(' operator_name ')'              { TermSymbol (EV (getOp $2)) }
+  | '(' '-' ')'                        { TermSymbol (EV "-") }
+  | '(' '.' ')'                        { TermSymbol (EV ".") }
+  | UPPER                              { TypeSymbol (TV (getName $1)) }
 
 -- | Module names in import context allow an optional namespace prefix: owner/name
 import_module_name :: { Text }
@@ -340,9 +366,9 @@ import_item :: { AliasedSymbol }
 --------------------------------------------------------------------
 
 typedef_decl :: { Loc CstDecl }
-  : 'type' UPPER '=>' typedef_term '=' concrete_rhs
+  : 'type' UPPER '=>' form_typedef_term '=' concrete_rhs
       { at $1 (CTypE (CstTypeAlias (Just $2) $4 $6)) }
-  | 'type' LOWER '=>' typedef_term '=' concrete_rhs
+  | 'type' LOWER '=>' form_typedef_term '=' concrete_rhs
       { at $1 (CTypE (CstTypeAlias (Just $2) $4 $6)) }
   | 'type' UPPER typedef_params '=' type
       { at $1 (CTypE (CstTypeAlias Nothing (TV (getName $2), $3) ($5, False))) }
@@ -374,9 +400,9 @@ typedef_decl :: { Loc CstDecl }
       { at $1 (CTypE (CstDataDef (TV (getName $3), $4) $6 $7)) }
   -- Bind the type to a native form the target language already has, the
   -- same way `type Lang => X = "..."` does.
-  | 'data' UPPER '=>' typedef_term '=' concrete_rhs
+  | 'data' UPPER '=>' form_typedef_term '=' concrete_rhs
       { at $1 (CTypE (CstTypeAlias (Just $2) $4 $6)) }
-  | 'data' LOWER '=>' typedef_term '=' concrete_rhs
+  | 'data' LOWER '=>' form_typedef_term '=' concrete_rhs
       { at $1 (CTypE (CstTypeAlias (Just $2) $4 $6)) }
   | nam_type typedef_term 'where' VLBRACE nam_entry_list_loc VRBRACE
       {% checkRecordTypeKeys (fst $1) $5 >> return (at (fst $1) (CTypE (CstNamTypeWhere (snd $1) $2 $5 []))) }
@@ -385,9 +411,9 @@ typedef_decl :: { Loc CstDecl }
       {% checkRecordTypeKeys (fst $1) $6 >> return (at (fst $1) (CTypE (CstNamTypeWhere (snd $1) $2 $6 $3))) }
   | nam_type typedef_term '=' nam_constructor opt_nam_entries
       {% checkRecordTypeKeys (fst $1) $5 >> return (at (fst $1) (CTypE (CstNamTypeLegacy Nothing (snd $1) $2 $4 $5))) }
-  | nam_type UPPER '=>' typedef_term '=' nam_constructor opt_nam_entries
+  | nam_type UPPER '=>' form_typedef_term '=' nam_constructor opt_nam_entries
       {% checkRecordTypeKeys (fst $1) $7 >> return (at (fst $1) (CTypE (CstNamTypeLegacy (Just $2) (snd $1) $4 $6 $7))) }
-  | nam_type LOWER '=>' typedef_term '=' nam_constructor opt_nam_entries
+  | nam_type LOWER '=>' form_typedef_term '=' nam_constructor opt_nam_entries
       {% checkRecordTypeKeys (fst $1) $7 >> return (at (fst $1) (CTypE (CstNamTypeLegacy (Just $2) (snd $1) $4 $6 $7))) }
 
 nam_type :: { (Located, NamType) }
@@ -419,12 +445,17 @@ opt_deriving :: { [(Located, Text)] }
   | deriving_clause                   { $1 }
 
 deriving_clause :: { [(Located, Text)] }
-  : 'deriving' UPPER                  { [($2, getName $2)] }
+  : 'deriving' qual_upper             { [($2, getName $2)] }
   | 'deriving' '(' deriving_list ')'  { $3 }
 
 deriving_list :: { [(Located, Text)] }
-  : UPPER                             { [($1, getName $1)] }
-  | deriving_list ',' UPPER           { $1 ++ [($3, getName $3)] }
+  : qual_upper                        { [($1, getName $1)] }
+  | deriving_list ',' qual_upper      { $1 ++ [($3, getName $3)] }
+
+-- A capitalized name, bare or qualified by a namespace (`M.T`, MOD-20).
+qual_upper :: { Located }
+  : UPPER                             { $1 }
+  | UPPER NSDOT UPPER                 { qualify $1 $3 }
 
 data_ctors :: { [(Located, Located, Text, [TypeU])] }
   : '=' data_ctor                 { [withLead $1 $2] }
@@ -449,7 +480,7 @@ nam_constructor_arg :: { TypeU }
   | '(' type ',' type_list1 ')'   { BT.tupleU ($2 : $4) }
   | '[' type ']'                  { BT.listU $2 }
   | '?' nam_constructor_arg       { OptionalU $2 }
-  | UPPER                         { VarU (TV (getName $1)) }
+  | qual_upper                    { VarU (TV (getName $1)) }
   | LOWER                         { VarU (TV (getName $1)) }
   | STRING                        { StrLitU (getString $1) }
   | INTEGER                       { NatLitU (getInt $1) }
@@ -466,10 +497,16 @@ typedef_term :: { (TVar, [Either (TVar, Kind) TypeU]) }
   : UPPER typedef_params              { (TV (getName $1), $2) }
   | '(' UPPER typedef_params ')'     { (TV (getName $2), $3) }
 
+-- The type a language form gives a native form to; it may be one imported
+-- under a namespace (`type Py => M.T = ...`, MOD-20).
+form_typedef_term :: { (TVar, [Either (TVar, Kind) TypeU]) }
+  : qual_upper typedef_params         { (TV (getName $1), $2) }
+  | '(' qual_upper typedef_params ')' { (TV (getName $2), $3) }
+
 typedef_params :: { [Either (TVar, Kind) TypeU] }
   : {- empty -}                        { [] }
   | typedef_params LOWER               { $1 ++ [Left (TV (getName $2), KindType)] }
-  | typedef_params UPPER               { $1 ++ [Right (VarU (TV (getName $2)))] }
+  | typedef_params qual_upper          { $1 ++ [Right (VarU (TV (getName $2)))] }
   | typedef_params '(' LOWER '::' UPPER ')'  {% parseKindE $5 >>= \k -> return ($1 ++ [Left (TV (getName $3), k)]) }
   | typedef_params '(' type ')'        { $1 ++ [Right $3] }
 
@@ -521,7 +558,7 @@ non_string_atom :: { TypeU }
   | '(' type ',' type_list1 ')' { BT.tupleU ($2 : $4) }
   | '[' type ']'              { BT.listU $2 }
   | '?' non_string_atom       { OptionalU $2 }
-  | UPPER                     { VarU (TV (getName $1)) }
+  | qual_upper                { VarU (TV (getName $1)) }
   | LOWER '@' non_fun_type   {% nestedLabel $1 $3 }
   | LOWER                     { VarU (TV (getName $1)) }
   | INTEGER                   { NatLitU (getInt $1) }
@@ -600,8 +637,8 @@ instance_context :: { [Constraint] }
   | '(' class_constraints ')' '=>'               { $2 }
 
 instance_heads :: { [(ClassName, [TypeU])] }
-  : UPPER types1                              { [(ClassName (getName $1), $2)] }
-  | instance_heads ',' UPPER types1           { $1 ++ [(ClassName (getName $3), $4)] }
+  : qual_upper types1                         { [(ClassName (getName $1), $2)] }
+  | instance_heads ',' qual_upper types1      { $1 ++ [(ClassName (getName $3), $4)] }
 
 instance_items :: { [[Loc CstDecl]] }
   : instance_item                        { [$1] }
@@ -918,12 +955,12 @@ bracket_axis :: { CstBracketAxis }
   | ':' expr ':' expr                 { BAxSlice Nothing (Just $2) (Just $4) }
 
 var_expr :: { Loc CstExpr }
-  : LOWER NSDOT LOWER         { Loc ($1 <-> $3) (CVarE (EV (getName $1 <> "." <> getName $3))) }
+  : UPPER NSDOT LOWER         { Loc ($1 <-> $3) (CVarE (EV (getName $1 <> "." <> getName $3))) }
   | LOWER                     { at $1 (CVarE (EV (getName $1))) }
   -- An UPPER name in expression position is a `data` constructor. A
-  -- constructor imported under a namespace alias is spelled `p.Red`, the
-  -- same dotted term the alias gives every other imported name.
-  | LOWER NSDOT UPPER         { Loc ($1 <-> $3) (CVarE (EV (getName $1 <> "." <> getName $3))) }
+  -- constructor imported under a namespace is spelled `M.Red`, the same
+  -- dotted term the namespace gives every other imported name.
+  | UPPER NSDOT UPPER         { Loc ($1 <-> $3) (CVarE (EV (getName $1 <> "." <> getName $3))) }
   | UPPER                     { at $1 (CVarE (EV (getName $1))) }
 
 bool_expr :: { Loc CstExpr }
@@ -1003,7 +1040,7 @@ atom_type :: { TypeU }
   -- (see @constraint_arg@ below) where the surrounding context rules
   -- out the ambiguity.
   | '[' tick_list1 ']'        { ListLitU $2 }
-  | UPPER                     { VarU (TV (getName $1)) }
+  | qual_upper                { VarU (TV (getName $1)) }
   | LOWER '@' non_fun_type   {% nestedLabel $1 $3 }
   | LOWER                     { VarU (TV (getName $1)) }
   | STRING                    { StrLitU (getString $1) }
@@ -1081,14 +1118,14 @@ pos_atom_type :: { (Pos, TypeU) }
   | '?' pos_atom_type            { (locPos $1, OptionalU (snd $2)) }
   | '{' '}'                      { (locPos $1, RecEmptyU) }
   | '{' rec_entries '}'          { (locPos $1, foldr (\(k, t) rest -> RecExtendU k t rest) RecEmptyU $2) }
-  | UPPER                       { (locPos $1, VarU (TV (getName $1))) }
+  | qual_upper                  { (locPos $1, VarU (TV (getName $1))) }
   | LOWER '@' non_fun_type      {% fmap (\t -> (locPos $1, t)) (nestedLabel $1 $3) }
   | LOWER                       { (locPos $1, VarU (TV (getName $1))) }
   | STRING                      { (locPos $1, StrLitU (getString $1)) }
   | INTEGER                     { (locPos $1, NatLitU (getInt $1)) }
 
 single_constraint :: { Constraint }
-  : UPPER types1                         { mkConstraint (getName $1) $2 }
+  : qual_upper types1                    { mkConstraint (getName $1) $2 }
 
 --------------------------------------------------------------------
 -- Helpers
@@ -1173,6 +1210,33 @@ getName :: Located -> Text
 getName (Located _ (TokLowerName n) _) = n
 getName (Located _ (TokUpperName n) _) = n
 getName (Located _ _ t) = t
+
+-- | A namespace qualifier and the name it qualifies, as one name token.
+qualify :: Located -> Located -> Located
+qualify ns name =
+  let txt = getName ns <> "." <> getName name
+   in Located (locPos ns) (TokUpperName txt) txt
+
+-- | The word before a parenthesized list after an import's module name.
+hidingKeyword :: Located -> P ()
+hidingKeyword tok
+  | getName tok == "hiding" = return ()
+  | otherwise = do
+      srcLines <- State.gets psSourceLines
+      State.lift (Left (ParseError (locPos tok) ("unexpected " ++ showToken (locToken tok)) ["'hiding'", "'as'", "'('"] srcLines True))
+
+emptyHidingError :: Located -> P a
+emptyHidingError tok = do
+  srcLines <- State.gets psSourceLines
+  State.lift (Left (ParseError (locPos tok) "a 'hiding' list names at least one item; drop 'hiding ()' to import everything" [] srcLines False))
+
+lowercaseAliasError :: Located -> P a
+lowercaseAliasError tok = do
+  srcLines <- State.gets psSourceLines
+  let nm = getName tok
+      cap = T.unpack (T.toUpper (T.take 1 nm) <> T.drop 1 nm)
+  State.lift (Left (ParseError (locPos tok)
+    ("a namespace is capitalized: write 'as " ++ cap ++ "' and use it as '" ++ cap ++ ".name'") [] srcLines False))
 
 getInt :: Located -> Integer
 getInt (Located _ (TokInteger n) _) = n

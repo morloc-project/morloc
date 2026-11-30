@@ -6,11 +6,7 @@
   (1) An unsigned top-level definition named like a method of an
   imported class becomes a new term that shadows the method
   (`import root-py` then `abs x = 7.0`): refuse it, or keep it?
-  (2) Class methods ignore a namespace: with `import root-py as rp`, bare
-  `abs` resolves (Restructure.prefixAlias passes classes through), so two
-  namespaced libraries sharing a method name collide (CLS-3), against
-  SIG-8's "a namespaced import brings `n.f`, not `f`".
-  (3) A method of a class the module declares, named like a term it
+  (2) A method of a class the module declares, named like a term it
   imports with a whole module, is refused (spec-cls-3-3). Should the
   method shadow the term (SIG-7 for methods)? Doing so needs every name
   resolver to agree: Link, the export resolver (Restructure), Treeify

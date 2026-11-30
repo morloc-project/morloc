@@ -820,15 +820,15 @@ unitTypeTests =
         -- constraint syntax (implicit quantification wraps free vars in ForallU)
         assertGeneralType
           "constraint syntax (1)"
-          "module main (f)\nf :: (Ord a) => a -> a -> a"
+          "module main (f)\nclass Ord a where\n  lt :: a -> a -> Bool\nf :: (Ord a) => a -> a -> a"
           (forallu ["a"] (fun [var "a", var "a", var "a"]))
       , assertGeneralType
           "constraint syntax (2)"
-          "module main (f)\nf :: Ord a => a -> a -> a"
+          "module main (f)\nclass Ord a where\n  lt :: a -> a -> Bool\nf :: Ord a => a -> a -> a"
           (forallu ["a"] (fun [var "a", var "a", var "a"]))
       , assertGeneralType
           "constraint syntax (3)"
-          "module main (f)\nf :: (Ord a, Eq b) => a -> b -> Bool"
+          "module main (f)\nclass Ord a where\n  lt :: a -> a -> Bool\nclass Eq a where\n  eq :: a -> a -> Bool\nf :: (Ord a, Eq b) => a -> b -> Bool"
           (forallu ["a", "b"] (fun [var "a", var "b", VarU (TV "Bool")]))
       , -- tests modules
         assertGeneralType

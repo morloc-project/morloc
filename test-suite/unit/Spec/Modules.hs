@@ -94,6 +94,449 @@ modTests =
           f :: Int -> Int
           f x = mkP x
         |]
+    , accept
+        "spec-mod-19-1"
+        [r|
+        module lib (f)
+          f :: Int -> Int
+        module main (g)
+          import .lib as Lib
+          g :: Int -> Int
+          g x = Lib.f x
+        |]
+    , rejectSaying
+        "spec-mod-19-2"
+        "capitalized"
+        [r|
+        module lib (f)
+          f :: Int -> Int
+        module main (g)
+          import .lib as lib
+          g :: Int -> Int
+          g x = lib.f x
+        |]
+    , rejectSaying
+        "spec-mod-19-3"
+        "not a namespace alias"
+        [r|
+        module lib (f)
+          f :: Int -> Int
+        module main (g)
+          import .lib
+          g :: Int -> Int
+          g x = Foo.f x
+        |]
+    , accept
+        "spec-mod-19-4"
+        [r|
+        module lib (Map, size)
+          type Map = Int
+          size :: Map -> Int
+        module main (g)
+          import .lib as Map
+          import .lib (Map)
+          g :: Map -> Map.Map
+          g m = Map.size m
+        |]
+    , rejectSaying
+        "spec-mod-19-5"
+        "not a namespace alias"
+        [r|
+        module lib (T)
+          type T = Int
+        module main (g)
+          import .lib
+          g :: Foo.T -> Int
+        |]
+    , accept
+        "spec-mod-20-1"
+        [r|
+        module a (T, mkA)
+          type T = Int
+          mkA :: Int -> T
+        module b (T, mkB)
+          type T = Str
+          mkB :: Str -> T
+        module main (f, g)
+          import .a as A
+          import .b as B
+          f :: Int -> A.T
+          f x = A.mkA x
+          g :: Str -> B.T
+          g x = B.mkB x
+        |]
+    , rejectSaying
+        "spec-mod-20-2"
+        "not declared or imported"
+        [r|
+        module a (T, mkA)
+          type T = Int
+          mkA :: Int -> T
+        module main (f)
+          import .a as A
+          f :: Int -> T
+          f x = A.mkA x
+        |]
+    , accept
+        "spec-mod-20-3"
+        [r|
+        module lib (Color)
+          data Color = Red | Green
+        module main (f, g)
+          import .lib as L
+          f :: L.Color -> Int
+          f | L.Red = 1
+            | L.Green = 2
+          g :: L.Color
+          g = L.Red
+        |]
+    , rejectSaying
+        "spec-mod-20-4"
+        "Cannot compare types"
+        [r|
+        module a (Color)
+          data Color = Red | Green
+        module b (Shade)
+          data Shade = Red | Dark
+        module main (f)
+          import .a as A
+          import .b as B
+          f :: A.Color -> Int
+          f | B.Red = 1
+            | A.Green = 2
+        |]
+    , rejectSaying
+        "spec-mod-20-5"
+        "Undefined term: Red"
+        [r|
+        module lib (Color)
+          data Color = Red | Green
+        module main (f)
+          import .lib as L
+          f :: L.Color -> Int
+          f | Red = 1
+            | L.Green = 2
+        |]
+    , accept
+        "spec-mod-20-6"
+        [r|
+        module lib (Show)
+          class Show a where
+            show :: a -> Str
+        module main (f)
+          import .lib as L
+          instance L.Show Int where
+            show x = "i"
+          f :: L.Show a => a -> Str
+          f x = L.show x
+        |]
+    , rejectSaying
+        "spec-mod-20-7"
+        "Undefined term: show"
+        [r|
+        module lib (Show)
+          class Show a where
+            show :: a -> Str
+        module main (f)
+          import .lib as L
+          instance L.Show Int where
+            show x = "i"
+          f :: Int -> Str
+          f x = show x
+        |]
+    , accept
+        "spec-mod-20-8"
+        [r|
+        module lib (Show)
+          class Show a where
+            show :: a -> Str
+        module main (f)
+          import .lib as L
+          import .lib (Show)
+          instance L.Show Int where
+            show x = "i"
+          f :: Int -> Str
+          f x = show x
+        |]
+    , accept
+        "spec-mod-20-9"
+        [r|
+        module lib ((<+>))
+          infixl 6 <+>
+          (<+>) :: Int -> Int -> Int
+        module main (f, g)
+          import .lib as L
+          f :: Int -> Int
+          f x = x L.<+> 1 L.<+> 2
+          g :: Int -> Int -> Int
+          g = (L.<+>)
+        |]
+    , accept
+        "spec-mod-20-10"
+        [r|
+        module lib (T, mk)
+          type T = Int
+          mk :: Int -> T
+        module main (f)
+          import .lib as L
+          record R where
+            t :: L.T
+          f :: Int -> R
+          f x = {t = L.mk x}
+        |]
+    , rejectSaying
+        "spec-mod-20-11"
+        "only as"
+        [r|
+        module lib (Show)
+          class Show a where
+            show :: a -> Str
+        module main (f)
+          import .lib as L
+          f :: Show a => a -> Str
+          f x = L.show x
+        |]
+    , accept
+        "spec-mod-20-12"
+        [r|
+        module lib (fmt)
+          fmt :: Int -> Str
+        module main (foo)
+          import .lib as L
+          --' @render --rawest=L.fmt
+          foo :: Int -> Int
+          foo x = x
+        |]
+    , rejectSaying
+        "spec-mod-20-13"
+        "not a namespace alias"
+        [r|
+        module lib (fmt)
+          fmt :: Int -> Str
+        module main (foo)
+          import .lib
+          --' @render --rawest=Q.fmt
+          foo :: Int -> Int
+          foo x = x
+        |]
+    , accept
+        "spec-mod-20-14"
+        [r|
+        module lib (T, mk)
+          newtype T
+          mk :: Int -> T
+        module main (f)
+          import .lib as L
+          type Py => L.T = "int"
+          f :: Int -> L.T
+          f x = L.mk x
+        |]
+    , rejectSaying
+        "spec-mod-21-1"
+        "Undefined term: double"
+        [r|
+        module h (double)
+          double :: Int -> Int
+        module mid (*)
+          import .h as H
+          quad :: Int -> Int
+          quad x = H.double (H.double x)
+        module main (f)
+          import .mid
+          f :: Int -> Int
+          f x = double x
+        |]
+    , accept
+        "spec-mod-21-2"
+        [r|
+        module h (double)
+          double :: Int -> Int
+        module mid (*)
+          import .h as H
+          quad :: Int -> Int
+          quad x = H.double (H.double x)
+        module main (f)
+          import .mid
+          f :: Int -> Int
+          f x = quad x
+        |]
+    , accept
+        "spec-mod-22-1"
+        [r|
+        module a (f, g)
+          f :: Int -> Int
+          g :: Int -> Int
+        module b (f)
+          f :: Str -> Str
+        module main (h)
+          import .a hiding (f)
+          import .b
+          h :: Str -> Str
+          h x = f x
+        |]
+    , rejectSaying
+        "spec-mod-22-2"
+        "Undefined term: f"
+        [r|
+        module a (f, g)
+          f :: Int -> Int
+          g :: Int -> Int
+        module main (h)
+          import .a hiding (f)
+          h :: Int -> Int
+          h x = f x
+        |]
+    , rejectSaying
+        "spec-mod-22-3"
+        "Undefined term: Red"
+        [r|
+        module a (Color)
+          data Color = Red | Green
+        module main (h)
+          import .a hiding (Color)
+          h :: Int -> Int
+          h x = (\c -> x) Red
+        |]
+    , rejectSaying
+        "spec-mod-22-4"
+        "not declared or imported"
+        [r|
+        module a (Color, g)
+          data Color = Red | Green
+          g :: Int -> Int
+        module main (h)
+          import .a hiding (Color)
+          h :: Color -> Int
+          h c = 1
+        |]
+    , accept
+        "spec-mod-22-5"
+        [r|
+        module a (Color)
+          data Color = Red | Green
+        module main (h)
+          import .a hiding (Red)
+          h :: Color
+          h = Green
+        |]
+    , rejectSaying
+        "spec-mod-22-6"
+        "Undefined term: Red"
+        [r|
+        module a (Color)
+          data Color = Red | Green
+        module main (h)
+          import .a hiding (Red)
+          h :: Color
+          h = Red
+        |]
+    , rejectSaying
+        "spec-mod-22-7"
+        "hides typeclass methods"
+        [r|
+        module a (Show, g)
+          class Show a where
+            show :: a -> Str
+          g :: Int -> Int
+        module main (h)
+          import .a hiding (show)
+          h :: Int -> Int
+          h x = g x
+        |]
+    , rejectSaying
+        "spec-mod-22-8"
+        "hides names that module"
+        [r|
+        module a (f, g)
+          f :: Int -> Int
+          g :: Int -> Int
+        module main (h)
+          import .a hiding (nope)
+          h :: Int -> Int
+          h x = g x
+        |]
+    , rejectSaying
+        "spec-mod-22-9"
+        "at least one item"
+        [r|
+        module a (f, g)
+          f :: Int -> Int
+          g :: Int -> Int
+        module main (h)
+          import .a hiding ()
+          h :: Int -> Int
+          h x = g x
+        |]
+    , rejectSaying
+        "spec-mod-22-10"
+        "hiding"
+        [r|
+        module a (f, g)
+          f :: Int -> Int
+          g :: Int -> Int
+        module main (h)
+          import .a (g) hiding (f)
+          h :: Int -> Int
+          h x = g x
+        |]
+    , accept
+        "spec-mod-22-11"
+        [r|
+        module a (f, g)
+          f :: Int -> Int
+          g :: Int -> Int
+        module main (h)
+          import .a as A hiding (f)
+          h :: Int -> Int
+          h x = A.g x
+        |]
+    , rejectSaying
+        "spec-mod-22-12"
+        "Undefined term: A.f"
+        [r|
+        module a (f, g)
+          f :: Int -> Int
+          g :: Int -> Int
+        module main (h)
+          import .a as A hiding (f)
+          h :: Int -> Int
+          h x = A.f x
+        |]
+    , rejectSaying
+        "spec-mod-22-13"
+        "not declared or imported"
+        [r|
+        module a (Show)
+          class Show a where
+            show :: a -> Str
+        module main (h)
+          import .a hiding (Show)
+          instance Show Int where
+            show x = "i"
+          h :: Int -> Str
+          h x = show x
+        |]
+    , accept
+        "spec-mod-22-14"
+        [r|
+        module main (hiding)
+          hiding :: Int -> Int
+          hiding x = x
+        |]
+    , rejectSaying
+        "spec-mod-22-15"
+        "Undefined term: f"
+        [r|
+        module a (f, g)
+          f :: Int -> Int
+          g :: Int -> Int
+        module mid (*)
+          import .a hiding (f)
+        module main (h)
+          import .mid
+          h :: Int -> Int
+          h x = f x
+        |]
     , reject
         "spec-rec-4-1"
         [r|

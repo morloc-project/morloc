@@ -8,7 +8,7 @@
 --  * a re-exporting middle module (`mid.loc`), which has no constructor
 --    table of its own;
 --  * a namespace-aliased import, under which every constructor is renamed
---    to `m.Red` -- a spelling that could not be written, so the type was
+--    to `M.Red` -- a spelling that could not be written, so the type was
 --    nameable and uninhabitable.
 --
 -- The alias-qualified form is exercised in both expression and pattern
@@ -17,18 +17,18 @@
 module main (fromMid, matchAlias, selective, roundtrip)
 
 import .types (Shape, describe, area)
-import .mid as m
+import .mid as M
 import root-py
 
 -- a constructor reached through the re-exporting module, under an alias
 fromMid :: Str
-fromMid = describe m.Green
+fromMid = describe M.Green
 
 -- alias-qualified constructors in pattern position
-matchAlias :: Color -> Str
-matchAlias | m.Red = "R"
-           | m.Green = "G"
-           | m.Blue = "B"
+matchAlias :: M.Color -> Str
+matchAlias | M.Red = "R"
+           | M.Green = "G"
+           | M.Blue = "B"
 
 -- a selective import brings the type's constructors in bare
 selective :: Real -> Real
@@ -36,4 +36,4 @@ selective r = area (Circle r) + area Dot
 
 -- a value built here under the alias, matched in the declaring module
 roundtrip :: Str
-roundtrip = describe m.Blue
+roundtrip = describe M.Blue

@@ -1,0 +1,10 @@
+-- Spec MOD-22: `hiding` drops a name from a whole-module import, so two
+-- modules exporting `scale` import side by side.
+module main (test)
+
+import root-py
+import .a hiding (scale)
+import .b
+
+test :: [Bool]
+test = [scale 3 == 30, area 3 == 9]

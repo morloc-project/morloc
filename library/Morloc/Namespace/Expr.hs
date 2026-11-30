@@ -311,7 +311,9 @@ data Export
 data AliasedSymbol
   = AliasedType TVar TVar
   | AliasedTerm EVar EVar
-  | AliasedClass ClassName
+  | AliasedClass ClassName ClassName
+  -- ^ the class's own name and the name it has in the importing module,
+  -- which differ under a namespace (`M.Show`)
   deriving (Show, Ord, Eq)
 
 data Signature = Signature EVar (Maybe Label) EType
@@ -809,6 +811,9 @@ parseIntrinsic t = lookup t [(sigName (intrinsicSig x), x) | x <- [minBound .. m
 -- literal argument a consumer rebuilds is kept beside its value.
 data InternalApp e
   = TagTest e e Text
+  | TagTestOf e e Text e
+  -- ^ a tag test with a reference to the constructor a pattern names,
+  -- which only the typechecker reads
   | CtorField e e Text e Int
   | ListLenTest e e Int
   | ListElem e e
@@ -824,6 +829,7 @@ viewInternal :: Intrinsic -> [AnnoS g f c] -> InternalView (AnnoS g f c)
 viewInternal intr args = case intr of
   IntrTagTest -> case args of
     [s, n@(AnnoS _ _ (StrS t))] -> Internal (TagTest s n t)
+    [s, n@(AnnoS _ _ (StrS t)), r] -> Internal (TagTestOf s n t r)
     _ -> Malformed
   IntrCtorField -> case args of
     [s, n@(AnnoS _ _ (StrS t)), k@(AnnoS _ _ (IntS _ i))]
@@ -1530,7 +1536,9 @@ instance Pretty AliasedSymbol where
   pretty (AliasedTerm x alias)
     | x == alias = pretty x
     | otherwise = pretty x <+> "as" <+> pretty alias
-  pretty (AliasedClass x) = pretty x
+  pretty (AliasedClass x alias)
+    | x == alias = pretty x
+    | otherwise = pretty x <+> "as" <+> pretty alias
 
 instance Pretty ExprI where
   pretty (ExprI i e) = parens (pretty e) <> ":" <> pretty i
@@ -1580,8 +1588,11 @@ instance Pretty Expr where
             <+> sep (map (either pretty (parens . pretty)) vs)
             <+> "="
             <+> pretty t
-  pretty (ImpE (Import m Nothing _ _)) = "import" <+> pretty m
-  pretty (ImpE (Import m (Just xs) _ _)) = "import" <+> pretty m <+> tupled (map pretty xs)
+  pretty (ImpE (Import m include exclude ns)) =
+    "import" <+> pretty m
+      <> maybe "" (\n -> " as" <+> pretty n) ns
+      <> maybe "" (\xs -> " " <> tupled (map pretty xs)) include
+      <> (if null exclude then "" else " hiding" <+> tupled (map pretty exclude))
   pretty (ExpE ExportAll) = "export *"
   pretty (ExpE (ExportMany symbols groups)) =
     "export"

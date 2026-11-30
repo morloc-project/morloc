@@ -1,10 +1,10 @@
 module main (test)
 
 import root-py
-import .helpers as h
+import .helpers as H
 
 test :: [Bool]
 test =
-  [ h.double 5 == 10
-  , h.triple 3 == 9
+  [ H.double 5 == 10
+  , H.triple 3 == 9
   ]
