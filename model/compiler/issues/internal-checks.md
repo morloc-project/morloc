@@ -53,3 +53,42 @@ changes that remove each class are in /work/plans/gadt/type-audit.md. All
   Cleanup. Frontend/Typecheck.hs:1279 and :2761 pair with `NE.zip es0
   slots`; the lengths are equal by construction, but the repo rule is to
   pair through `Morloc.Data.Zip` (`zipSame`).
+- **Walks whose catch-all stops instead of recursing.** [read, 2026-11-30]
+  A `_ -> e` or `_ -> []` default silently skips the children of any
+  constructor it does not list; a default that recurses would not. Found:
+  - Frontend expressions: Treeify.hs reindexExpr (~939-953) and
+    linkAndRemoveAnnotations (~521-545), Link.hs linkLocal (~659) and
+    findFreeDefs (~407-415) skip a constructor node's arguments, so every
+    inlining of a constructor's lambda keeps the same child indices,
+    breaking the no-shared-indices invariant Treeify states (~810-813). AST.hs
+    checkExprI (the eval-sandbox gate), maxIndex, getIndices and
+    mapTypeInExprI skip the constructor node too, and mapTypeInExprI skips
+    class declarations, binary operators and parentheses. Harmless only
+    while a constructor node holds bare parameter references
+    (Desugar.hs ~3668-3670). Probe: `data Box a = Box a` used at Int and Str
+    in one export across pools.
+  - Types: Typecheck/Internal.hs traverseTypeUChildren (~1884) skips the
+    head of an application, and so do typeUChildren, mapTypeUChildren,
+    everyType (defined three times), natPositions, restoreOpaque, unlabelU
+    and expandAliasesWith, while the hand-written collectors visit it; an
+    existential in head position is invisible to inferScheme's scan
+    (Typecheck.hs ~4069). normalizeType (Namespace/Type.hs ~1251-1273) has
+    no function-type clause, so nested applications inside arrows stay
+    unflattened.
+  - Codegen: CodeGenerator/Namespace.hs mapPolySubExprs/polySubExprs
+    (~1034-1077) end in `_ -> e`; Segment.hs monoHasRec (~172-191) and
+    reindexRecShadows (~200-225) skip variants, so a recursion-bearing
+    shadow under a constructor argument is not reindexed; about 13
+    SerialAST walks in Serial.hs each repeat the 16 leaf constructors and
+    several end in a stopping default.
+  - RustPrinter.hs printExpr (~234) ends in `_ = error`, hiding any new
+    expression constructor from the exhaustiveness check.
+- **Checks that pass when they cannot decide.** [read, 2026-11-30] Spec
+  gap as above. Express.hs (~1316) parses the embedded lang.yaml on every
+  call and maps a parse failure to `allow_string_null = True`, skipping
+  the NUL check. Realize.hs widenHelperLam `injectLam _ other = other`
+  (~2343) drops captures when a helper's root is not a lambda, while
+  rewriteCalls (~2370-2382) has already added the captured arguments at
+  every call site (arity mismatch; not probed). See also
+  kinds-dimensions.md (DimContract fuel, refineKinds early return) and
+  typecheck-internals.md (an unknown existential solved as success).

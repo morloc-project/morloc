@@ -114,7 +114,11 @@
   docstring in dsTermDocs under the bare name (Desugar.hs captureDeclDocs,
   `Map.insert`), overwriting a documented top-level term of the same name;
   help and `@with` lookups for that term then show the local docstring.
-  Needs a repro.
+  Needs a repro. [read, 2026-11-30] The same table is threaded through
+  every module of a build, so an imported module's docstring on its own
+  internal `f` also replaces the main module's for command `f`
+  (Docstrings.hs lookupDeclDocs ~82-89 reads it by bare name);
+  stateStreamElems is keyed the same way.
 - **A DIAG-5 trace lists a function passed as a value twice per call.**
   [reproduced 2026-11-02] `safe down 0` makes one call of the named
   recursive `down` and prints two `at down` lines: the closure wrapper

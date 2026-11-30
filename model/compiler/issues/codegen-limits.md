@@ -114,3 +114,20 @@ Generated code that a language's own tools refuse.
   recursive `c546lp` in the pool the arm's impls call
   `variant_payload_converted` with `pay_unpack`, without it they call
   `variant_payload` on the raw `Pay`.
+- **Four keyword policies.** [read, 2026-11-30] C++ refuses keyword names
+  only in generated public headers (Cpp.hs ~3426, ~3619) with its keyword
+  list hard-coded (~3720); Rust escapes with `r#` and keeps its keywords
+  twice (Rust.hs rustReservedWords ~2973, RustPrinter.hs ~339) plus
+  rustUnspellable (~2893), with a raw `error` for the unrawable ones;
+  Python and R do nothing (language/issues/values.md). LangDescriptor's
+  keyword slot is empty for C++ and Rust.
+- **String escaping is per site.** [read, 2026-11-30] cppEscapeString
+  (Cpp.hs ~2653) escapes only `\` and `"`, so a source path with a newline
+  or control byte in a `--debug` srcloc (~2563) makes an invalid C++
+  literal; the same text goes through escapeStringLit in Generic.hs
+  (~852). Other escapers: escapeCxxStringLit, textEsc', rustEscape,
+  rustString (no control characters), jsonEscape.
+- **Rust build paths are not shell-quoted.** [read, 2026-11-30] Rust.hs
+  (~3838-3846) wraps home, target and binary paths in bare single quotes;
+  a path holding `'` breaks or injects into the cargo command. C++ uses
+  shellQuote (Cpp.hs ~1078).

@@ -46,3 +46,12 @@ on 0.109.0 (dev 3a238d96) unless marked.
   2026-10-21] A Python source declared `-> <IO> (Try Str ())` returning
   `{"Ok": [None]}` (the native form is `("Ok", (None,))`) made a bare
   statement fail "Error: run failed / 0"; nothing names the bad value.
+- [read, 2026-11-30] Violates EFF-7. `!e` in a `match` scrutinee loses its
+  bind: `f p = match !(readFile p) | "" = 0 | _ = 1` fails on an unbound
+  internal name `_eval_N`. desugarMatch binds the scrutinee with a `let`
+  (Desugar.hs ~2658; findHoistableBang has no match case), and
+  Restructure.hs hoistIn on a let (~1179) discards the hoists of each
+  binding's right-hand side, relying on Desugar rejecting `!` in a let; the
+  same holds for legacyGroupTupE (Desugar.hs ~1686). As the final statement
+  of a do-block it works by accident. Fix: hoistIn returns the right-hand
+  side hoists ahead of the let.

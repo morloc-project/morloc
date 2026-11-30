@@ -36,3 +36,15 @@
   parse.** [reproduced 2026-11-02] `newtype Vec (n :: Nat) a = List a
   deriving (Packable)` fails "unexpected '='" at the next declaration;
   without the annotation it parses.
+- [read, 2026-11-30] Gap in LEX-3 (only keywords are reserved). Names the
+  compiler generates are spelled with prefixes a user can write, and later
+  passes act on the prefix: AutoRequire.hs (~71) auto-requires any let
+  binder named `_do_*` of type Try, and Share.hs (~286) treats `_do_` and
+  `_guard_` binders as sequencing. So `do { _do_r <- @try (g x); ... }`
+  gets a fail-fast guard the user did not write. Other unreserved prefixes:
+  `_sect_`, `_irref_`, `mlcp_x_`, `_intr_`, `_eval_`.
+  rejectReservedMlcpPrefix (Desugar.hs ~3988) checks only top-level names
+  and only `mlcp_`/`mlcq_`/`mlcr_`. A rejection must apply only to user
+  binders: TerminalActions runs Desugar helpers on synthesized code that
+  uses these prefixes. `.group_subj_` and `.pat_`, which the lexer cannot
+  produce, are the safe precedent.

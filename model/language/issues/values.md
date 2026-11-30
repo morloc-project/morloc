@@ -224,3 +224,32 @@ on 0.109.0 unless marked.
   that allocates and fills the slots would remove the difference for
   generated literals.
 
+- [reproduced, 2026-11-30] Violates WIRE-1 in spirit (a value computed
+  wrong, no item names operator precedence in generated code). A negative
+  literal used as an operand changes meaning in Python and R: with
+  `import root-py` (or `root-r`), `p1 x = (-2.0) ** x` gives `-4` for
+  `p1 2.0` and `p2 x = (-3) ** x` gives `-9` for `p2 2`. Imperative.hs
+  infixOperator (~508) parenthesizes the whole operation but not its
+  operands, and the literal printers (Generic.hs ~1190-1198) emit a bare
+  `-2.0`, so the pool holds `(-2.0 ** x)`, which both languages read as
+  `-(2.0 ** x)`. By reading, the same shape reaches R's `-Inf` literal and
+  any user-sourced R `%op%`. C++ and Rust are unaffected. Fix: parenthesize
+  operands that are not atoms.
+- [reproduced, 2026-11-30] Violates REC-1 (a declared field is usable). A
+  record field named by a Python or R keyword builds and then fails at the
+  first call: Python `record P where pass :: Int; y :: Int` with `mk n =
+  ident {pass = n, y = 2}` emits `dict(pass = ..., y = 2)`, a SyntaxError;
+  an R field `next` emits `list(next = ...)`, which fails in `parse`.
+  Generic.hs genericRecordCtor (~714-720) prints the raw key. py/lang.yaml
+  lists keywords but only PyClasses reads them; R has no list. The C++/Rust
+  half is in records.md (GEN-5). Python and R pools are never
+  syntax-checked at `make`, so any such emission error surfaces only at
+  run time. Candidate: a `{"k": v}` literal in Python, backticked names in
+  R, and a make-time `py_compile` / R `parse()` with a stated policy for a
+  missing interpreter.
+- [reproduced, 2026-11-30] An optional of a type that is not a variable,
+  application or named type (`?Color` for an enum, a variant, `??x`, a
+  function) gets the concrete name "optional" in every language
+  (Serial.hs ~1595-1601, `FV (TV "Optional") (CV "optional")`), so a
+  meaningless hint is emitted: `<optional>?<mlc_types._local.main.Color>
+  e23Red5Green`. Runs today.

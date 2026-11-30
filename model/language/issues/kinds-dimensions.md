@@ -239,3 +239,38 @@
   condition), under a pattern or an intrinsic, of a binding whose type
   holds a type variable, and the Int labels a call chooses (only Nat
   lengths are joined). Incomplete, not unsound.
+- [reproduced, 2026-11-30] Violates DIM-3. A Nat shared through a `data`
+  type is never checked at command entry. With `data Box a = Box a`,
+  `dotBox :: Box (Vector n Int) -> Vector n Int -> Int` sourced in Python
+  returns `2` for `'{"Box":[[1,2,3]]}' '[1,2]'`, while the tuple version
+  `(Vector n Int, Int)` is refused with "dimension mismatch".
+  DimContract.hs `lengths` (~355-396) has no `data` case, and its walker
+  stops silently after 8 expansions (`go 0 _ _ _ = []`), dropping any
+  binding deeper than that. A Packable carrier such as `Map Str (Vector n
+  Int)` probably drops the same way [speculative]. Both the missing case
+  and the fuel exhaustion should be errors, not silent passes.
+- [reproduced, 2026-11-30] Widen the POLY-4/POLY-7 entry above to Type
+  variables: `f x = g x where g :: a -> a; g y = "s"` is accepted and `f`
+  is typed `Str -> Str`. Frontend/Typecheck.hs (~2471-2473) turns a `where`
+  signature's variable into an existential when the enclosing definition
+  is unsigned (`gammaRigid` is Nothing). Fixing it will reject programs
+  accepted today, so it needs the POLY-4 gap above ruled and a library
+  sweep first.
+- [read, 2026-11-30] Gap in POLY-3. Desugar.hs quantifyType (~1236-1343)
+  promotes a variable used in both a Nat and a Str position to Nat
+  silently, because Nat promotion runs first; its three collectors
+  (collectNatVars, collectStrVars, collectRecVars) end in `go _ _ =
+  Set.empty`, so they do not descend into literal lists, records or
+  unlisted operators, and collectNatVars ignores ForallU binding. Kinds are
+  then inferred again in Restructure (inferAliasParamKinds, refineKinds,
+  promoteLabelKindsExpr); kindOfLabelInner (~2108) dispatches on the type
+  names "Str", "Int" and "List" as text, and refineKinds keys its kind map
+  by TVar, so a general and a per-language form of one type collide.
+- [read, 2026-11-30] Restructure.hs refineKinds (~2030-2045) returns the
+  program untouched when no typedef has a kinded parameter, which also
+  skips promoteLabelKindsExpr and augmentImplicitConstraints (the
+  CDisjoint/CSubset constraints of record extension); masked while any
+  import declares a kinded parameter. Separately, augmentImplicitConstraints
+  (~2127) and AST.mapTypeInExprI skip class declarations, so a class method
+  signature over record extension never gets those constraints. Effect not
+  probed.
