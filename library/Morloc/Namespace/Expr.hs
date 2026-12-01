@@ -58,6 +58,7 @@ module Morloc.Namespace.Expr
   , saveFormatName
   , intrinsicName
   , isWrite
+  , isThrowIntrinsic
   , intrinsicArity
   , WireComparison (..)
   , derivedComparisons
@@ -619,6 +620,11 @@ data Intrinsic
                     -- there is nothing for an effect row to describe. The
                     -- return type is a fresh existential so `@throw` fits
                     -- in any branch.
+  | IntrNoMatch     -- ^ internal @Str -> a@: the end of a clause cascade,
+                    -- which a match PAT-3 proves exhaustive reaches only
+                    -- with a value no constructor names. A throw, except
+                    -- that a language whose values always name a
+                    -- constructor may take the last clause without its test.
   | IntrTry         -- ^ @try :: <e> a -> <e> (Try Str a)@ -- run the
                     -- argument and convert an otherwise-uncaught failure
                     -- into data. The argument is always suspended, as a
@@ -770,6 +776,7 @@ intrinsicSig IntrStdin = IntrSig "stdin" (Just 0) True True
 intrinsicSig IntrStdout = IntrSig "stdout" (Just 0) True False
 intrinsicSig IntrStdoutBracket = IntrSig "stdout" (Just 1) True True
 intrinsicSig IntrCloseCollect = IntrSig "closeCollect" (Just 1) True False
+intrinsicSig IntrNoMatch = IntrSig "nomatch" (Just 1) False False
 intrinsicSig IntrStderr = IntrSig "stderr" (Just 0) True True
 intrinsicSig IntrThrow = IntrSig "throw" (Just 1) False True
 intrinsicSig IntrTry = IntrSig "try" (Just 1) False True
@@ -794,6 +801,11 @@ intrinsicSig IntrConform = IntrSig "conform" (Just 1) False False
 -- | @write and the @write of a @collect sink, which differ only in printing.
 isWrite :: Intrinsic -> Bool
 isWrite i = i == IntrWrite || i == IntrSinkWrite
+
+-- | @throw and the end of a clause cascade, which every pass treats alike
+-- but a language's lowering (IntrNoMatch).
+isThrowIntrinsic :: Intrinsic -> Bool
+isThrowIntrinsic i = i == IntrThrow || i == IntrNoMatch
 
 intrinsicName :: Intrinsic -> Text
 intrinsicName = sigName . intrinsicSig

@@ -270,3 +270,10 @@ literal and record gaps. Reproduced on 0.109.0 unless marked.
 - [read, 2026-11-30] Typecheck.hs IfS (~1665-1680) tries subtype in both
   directions and then coercion in both directions, so which type an `if`
   gets depends on the order of the attempts.
+- [reproduced by review, 2026-12-01] Violates PAT-3. A clause list whose
+  patterns the checker cannot see into compiles without the exhaustiveness
+  check: PatternCheck.checkSite returns no error when a pattern converts to
+  `Unknown` (an open row, a type it cannot see into, a site whose receiver
+  is not found). `g | {base = A} = 1 | {base = C} = 2` with
+  `run x = g {base = G, count = x}` builds, and `run 1` fails at run time
+  with "no clause matched the argument".

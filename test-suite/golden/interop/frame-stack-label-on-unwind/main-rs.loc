@@ -1,0 +1,63 @@
+-- STATE-5, STATE-6: a named function that calls no other named function
+-- records its trace line only when a failure leaves it, and a closure that
+-- records nothing restores nothing. Traces read as they did when every
+-- named call recorded itself on entry, sourced code that discards a failure
+-- leaves the frame stack as it found it, and a closure's panic reaches
+-- sourced code as a morloc failure.
+module main (direct, mapped, called, tried, swallowed, swallowedLam, nestedNamed, payload, payloadLam)
+
+import root-rust
+
+source Rust from "f.rs" ("boom", "attempt", "catch_payload" as catchPayload, "call_it" as callIt)
+
+boom :: Int -> Int
+attempt :: (Int -> Int) -> Int
+catchPayload :: (Int -> Int) -> Str
+callIt :: (Int -> Int) -> Int
+
+leaf :: Int -> Int
+leaf x = boom x
+
+down :: Int -> Int
+down n
+  ? n == 0 = boom n
+  : 1 + down (n - 1)
+
+--' Fail in an exported function that calls no named function
+direct :: Int -> Int
+direct n = boom (n - n)
+
+--' Fail in a named function mapped over a list
+mapped :: Int -> [Int]
+mapped n = map leaf [n, 0]
+
+--' Fail in a named function called by sourced code
+called :: Int -> Int
+called n = n + callIt leaf
+
+--' Catch a named function's failure with @try
+tried :: Int -> Try Str Int
+tried n = @try (callIt leaf)
+
+--' Fail after sourced code discarded a named function's failure
+swallowed :: Int -> Int
+swallowed n = attempt leaf + down n
+
+--' Fail after sourced code discarded a lambda's failure
+swallowedLam :: Int -> Int
+swallowedLam n = attempt (\x -> boom x) + down n
+
+outer :: Int -> Int
+outer x = x + callIt leaf
+
+--' Fail in a named function called by one that sourced code calls
+nestedNamed :: Int -> Int
+nestedNamed n = callIt outer
+
+--' Name the payload of a named function's panic
+payload :: Int -> Str
+payload n = catchPayload leaf
+
+--' Name the payload of a lambda's panic
+payloadLam :: Int -> Str
+payloadLam n = catchPayload (\x -> boom x)

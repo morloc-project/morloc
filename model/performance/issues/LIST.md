@@ -17,6 +17,10 @@ From lib/biolib/runtime-bench (runtime/issues/encode-throughput.md):
 - [stdlib-algorithms.md](stdlib-algorithms.md): parallel's streaming fold-maps are quadratic for list and Str monoids
 - [call-and-stream-copies.md](call-and-stream-copies.md): measured 2026-11-13: Python hashes its schema string per call, mid-size inline values slower than by reference, Python/R @next not in place, channel landing copy, whole-list @load vs the in-place slice, slices left on the copy path, the JSON render copy (small), C++ function values copy list arguments, a capturing @fold step copies its accumulator
 
+From a map and fold over a million-element enum list (runtime/issues/LIST.md, higher-order calls):
+
+- [higher-order-calls.md](higher-order-calls.md): C++ function-typed parameters and lets are `std::function`
+
 From benchmarks/typechecking (runtime/issues/LIST.md, typecheck time):
 
 - [typechecking.md](typechecking.md): typecheck time grows faster than linearly in composition chains, `where` nesting, parenthesized nesting and method uses (TYCK-6..10)

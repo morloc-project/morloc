@@ -267,6 +267,28 @@ void closure_trace_add(size_t saved) noexcept {
     }
 }
 
+void leaf_label_add(const char* line) noexcept {
+    std::exception_ptr failure = std::current_exception();
+    try {
+        frame_enter();
+        if (failure) {
+            std::lock_guard<std::mutex> g(*closure_traces_lock_);
+            for (closure_trace& t : *closure_traces_) {
+                if (t.failure == failure && continues(t, frame_depth())) {
+                    t.labels += line;
+                    t.thread = pthread_self();
+                    t.depth = frame_depth();
+                    t.detached = false;
+                    traces_added_ = true;
+                    return;
+                }
+            }
+        }
+        frame_push(line);
+    } catch (...) {
+    }
+}
+
 static std::string closure_labels_locked(const std::exception_ptr& failure) {
     std::lock_guard<std::mutex> g(*closure_traces_lock_);
     std::deque<closure_trace>& kept = *closure_traces_;

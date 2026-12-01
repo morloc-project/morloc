@@ -909,7 +909,7 @@ annotateGasts (x0@(AnnoS (Idx i gtype) _ _), docs) = do
       withTryResult t $ \_ -> ConcatX <$> toNexusExpr pathsE <*> toNexusExpr destE
     toNexusExpr (AnnoS (Idx _ t) _ (IntrinsicS IntrFlush [handle])) =
       withTryResult t $ \_ -> FlushX <$> toNexusExpr handle
-    toNexusExpr (AnnoS _ _ (IntrinsicS IntrThrow [msg])) =
+    toNexusExpr (AnnoS _ _ (IntrinsicS i [msg])) | isThrowIntrinsic i =
       ThrowX <$> toNexusExpr msg
     toNexusExpr (AnnoS (Idx _ t) _ (IntrinsicS IntrTry [body])) =
       TryX <$> type2schema t <*> toNexusExpr body

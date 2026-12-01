@@ -25,6 +25,14 @@
   generated function prints nothing. With the frame stack (STATE-5) an
   inlined named call could push its label around its inlined statements
   and need no function of its own.
+- [reproduced, 2026-12-01] Violates DIAG-5. An operator passed as a
+  function value is traced as `_`: with `infixl 6 <+>`, a C++ `boomAdd`
+  that throws when its first argument passes 5, sourced as `(<+>)` and as
+  `boomAdd`, `viaOp xs = fold (<+>) 0 xs` on `[1,2,3,4,5,6]` reports
+  `at _ [cpp] (mid=4165, main.loc:7:1)`, where `fold boomAdd 0 xs`
+  reports `at boomAdd`. `fold (+)` from root-cpp emits the same `at _`
+  label (no position) on a wrapper manifold that pushes a frame per
+  element.
 - **Conflicting native-form error mislabels its snippets.** [reproduced,
   2026-10-21] Module m: `type Py => T = "int"`; main: `type Py => T =
   "float"`. The header says `main.loc:4:1` above m.loc's line, then "and

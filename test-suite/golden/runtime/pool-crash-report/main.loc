@@ -38,8 +38,9 @@ crashRust x = crashRustRaw x
 crashR :: Int -> Int
 crashR x = crashRRaw x
 
--- A signal the process sends itself, two calls deep in the C++ pool: the
--- innermost named function is the one reported, as in a failure's trace.
+-- A signal the process sends itself, two calls deep in the C++ pool. The
+-- innermost named function is a leaf, which records its call only when a
+-- failure leaves it, so the crash is reported against its caller.
 inner :: Int -> Int
 inner x = crashRaisedRaw (idcpp x)
 

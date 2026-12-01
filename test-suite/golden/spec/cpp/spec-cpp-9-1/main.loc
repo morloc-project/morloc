@@ -1,0 +1,67 @@
+-- CPP-9: under --unsafe-skip-enum-check a C++ match that tests every
+-- constructor of an enum takes its last clause untested. An enum value
+-- sourced C++ made out of range fails with "no clause matched" in a default
+-- build and takes the last clause under the flag; a --debug build tests
+-- every clause. A match over a data type with payloads keeps every test. The
+-- last lines count the tests of the last clause left in each pool.
+module main (scalar, listed, recorded, boxed, optional, called)
+
+import root-cpp
+
+data DNA = A | C | G | T
+
+record Pair where
+  base :: DNA
+  count :: Int
+
+data Box = Empty | Full DNA
+
+source Cpp from "f.hpp" ("tagOf", "tagsOf", "pairOf", "boxOf", "maybeOf", "callWith")
+
+tagOf :: Int -> DNA
+tagsOf :: Int -> [DNA]
+pairOf :: Int -> Pair
+boxOf :: Int -> Box
+maybeOf :: Int -> ?DNA
+callWith :: (DNA -> DNA) -> Int -> DNA
+
+comp :: DNA -> DNA
+comp
+  | A = T
+  | C = G
+  | G = C
+  | T = A
+
+--' Complement a tag a sourced function returns
+scalar :: Int -> DNA
+scalar x = comp (tagOf x)
+
+--' Complement the tags of a list a sourced function returns
+listed :: Int -> [DNA]
+listed x = map comp (tagsOf x)
+
+--' Complement a record field a sourced function returns
+recorded :: Int -> DNA
+recorded x = comp (.base (pairOf x))
+
+--' Complement a data type's payload a sourced function returns
+boxed :: Int -> DNA
+boxed x = unbox (boxOf x)
+
+unbox :: Box -> DNA
+unbox
+  | Empty = A
+  | (Full d) = comp d
+
+--' Complement an optional tag a sourced function returns
+optional :: Int -> DNA
+optional x = compOr (maybeOf x)
+
+compOr :: ?DNA -> DNA
+compOr d
+  ? isNull d = A
+  : comp (require d)
+
+--' Complement a tag sourced code passes to a function value
+called :: Int -> DNA
+called x = callWith comp x

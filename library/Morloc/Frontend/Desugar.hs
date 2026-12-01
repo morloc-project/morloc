@@ -2628,7 +2628,7 @@ assembleCascade sp clausePats built
 
     noMatchBase = do
       msgE <- freshExprSpan sp (StrE "no clause matched the argument")
-      freshExprSpan sp (IntrinsicE IntrThrow [msgE])
+      freshExprSpan sp (IntrinsicE IntrNoMatch [msgE])
 
     go [] acc = return acc
     go ((cond, body) : rest) acc = do
@@ -4219,8 +4219,8 @@ containsBy isSite (ExprI _ e) = isSite e || any (containsBy isSite) (subExprs e)
 endsInBy :: (Expr -> Bool) -> ExprI -> Bool
 endsInBy isSite (ExprI _ e) = case e of
   _ | isSite e -> True
-  IntrinsicE IntrThrow _ -> True
-  AppE (ExprI _ (IntrinsicE IntrThrow _)) _ -> True
+  IntrinsicE i _ | isThrowIntrinsic i -> True
+  AppE (ExprI _ (IntrinsicE i _)) _ | isThrowIntrinsic i -> True
   LetE _ b -> endsInBy isSite b
   DoBlockE b -> endsInBy isSite b
   EvalE b -> endsInBy isSite b

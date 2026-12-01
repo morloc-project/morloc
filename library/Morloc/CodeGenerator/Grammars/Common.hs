@@ -63,6 +63,7 @@ module Morloc.CodeGenerator.Grammars.Common
   , extractLocalDispatch
   , extractRemoteDispatch
   , collectClosureManifolds
+  , leafManifolds
   , collectSerializedClosures
   , collectPapplySites
   , StageEntry (..)
@@ -1320,6 +1321,38 @@ collectClosureManifolds = runIdentity . surroundFoldSerialManifoldM defaultValue
              in return $
                   if isClosureForm form then orig : child else child
         }
+
+-- | The leaves among the manifolds nested in the given ones (STATE-5): a
+-- native manifold whose body calls no generated function except through a
+-- closure. A serial manifold, which a dispatch calls, is never a leaf. A nested manifold that is not a closure, a recursive
+-- call, and any use of a local function, a partial application or a
+-- recursive entry are calls; a closure is not, since it is a boundary, and
+-- a sourced function is not.
+leafManifolds :: [SerialManifold] -> Set.Set Int
+leafManifolds = Set.unions . map (fst . runIdentity . surroundFoldSerialManifoldM defaultValue fw)
+  where
+    fw :: FoldWithManifoldM Identity Leaves Leaves Leaves Leaves Leaves Leaves
+    fw =
+      defaultValue
+        { opFoldWithSerialManifoldM = \_ (SerialManifold_ _ _ form _ (inner, _)) -> return (inner, Any (not (isClosureForm form)))
+        , opFoldWithNativeManifoldM = \_ (NativeManifold_ m _ form body) -> return (manifold m form body)
+        , opFoldWithSerialExprM = \_ folded ->
+            return $ case folded of
+              AppRecS_ _ _ xs -> mconcat xs <> (mempty, Any True)
+              AppForeignRecS_ _ _ _ xs -> mconcat xs <> (mempty, Any True)
+              _ -> foldlSE (<>) mempty folded
+        , opFoldWithNativeExprM = \_ folded ->
+            return $ case folded of
+              AppExeN_ _ exe xs -> mconcat xs <> generated exe
+              ExeN_ _ exe -> generated exe
+              _ -> foldlNE (<>) mempty folded
+        }
+    generated (SrcCallP _ _) = mempty
+    generated _ = (mempty, Any True)
+    manifold m form (inner, Any calls) =
+      (if calls then inner else Set.insert m inner, Any (not (isClosureForm form)))
+
+type Leaves = (Set.Set Int, Any)
 
 -- | Every 'SerialClosure' AST that is serialized (reified across a language
 -- boundary) anywhere in the given manifold. A closure value only needs its

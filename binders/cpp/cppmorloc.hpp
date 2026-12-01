@@ -97,6 +97,8 @@ struct fork_guard {
 // STATE-6: a closure's catch: restores `saved` and keeps the labels above it
 // beside the failure being handled.
 void closure_trace_add(size_t saved) noexcept;
+// STATE-5, STATE-6: a leaf's label, for the failure being handled.
+void leaf_label_add(const char* line) noexcept;
 // STATE-6: the labels kept beside the failure being handled, once.
 std::string closure_labels() noexcept;
 // STATE-6: a report's trace: those labels, then the calls above `saved`,
@@ -817,7 +819,12 @@ T mlc_leaf_read(const Schema* schema, const void* data, morloc_space_t space) {
         return nullptr;
     } else if constexpr (std::is_enum_v<T>) {
         if (schema->type == MORLOC_ENUM) {
-            return static_cast<T>(*(const uint8_t*)data);
+            // CPP-9: a tag read from the wire names a constructor.
+            uint8_t tag = *(const uint8_t*)data;
+            if (!(static_cast<size_t>(tag) < schema->size)) {
+                throw std::runtime_error("an enum tag names no constructor of its type");
+            }
+            return static_cast<T>(tag);
         }
         return static_cast<T>(mlc_leaf_read<std::underlying_type_t<T>>(schema, data, space));
     } else {

@@ -2261,7 +2261,7 @@ borrowPartOf mayBorrow = go
           IfN _ c a b
             | Just t <- test env c -> BorrowIf t <$> go env a <*> go env b
           NativeLetN i rhs body -> BorrowLet i <$> go env rhs <*> go (\j -> j == i || env j) body
-          IntrinsicN t IntrThrow _ [StrN _ msg] -> Just (BorrowFail t msg)
+          IntrinsicN t intr _ [StrN _ msg] | isThrowIntrinsic intr -> Just (BorrowFail t msg)
           _ -> BorrowVar <$> var env e
     var env x = varIndex x >>= \j -> if env j then Just j else Nothing
     test env c = case c of
@@ -2484,7 +2484,7 @@ scanArm e
   | endsInThrow e = mempty
   | otherwise = scanNE e
   where
-    endsInThrow (IntrinsicN _ IntrThrow _ _) = True
+    endsInThrow (IntrinsicN _ intr _ _) | isThrowIntrinsic intr = True
     endsInThrow (DoBlockN _ x) = endsInThrow x
     endsInThrow (EvalN _ x) = endsInThrow x
     endsInThrow (ReturnN x) = endsInThrow x
@@ -3666,7 +3666,7 @@ lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrReplay (Just schema)
   let raw d = IRawExpr (render (poolExpr d))
       replayExpr = IIntrinsicReplay False sid elemType (raw handleDocs) (raw fnDocs)
   return $ mergePoolDocs (const $ lcPrintExpr cfg replayExpr) [handleDocs, fnDocs]
-lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ IntrThrow _ [Low _ msgDocs]) = do
+lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ intr _ [Low _ msgDocs]) | isThrowIntrinsic intr = do
   resultType <- lcTypeOf cfg (typeFof origExpr)
   return $ msgDocs
     { poolExpr = lcPrintExpr cfg

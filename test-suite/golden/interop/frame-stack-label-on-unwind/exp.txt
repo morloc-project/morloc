@@ -1,0 +1,68 @@
+cpp direct
+boom
+  at direct [cpp]
+cpp mapped
+boom
+  at leaf [cpp]
+  at mapped [cpp]
+cpp called
+boom
+  at leaf [cpp]
+  at called [cpp]
+cpp tried
+{"Err":["boom\n  at leaf [cpp]"]}
+cpp swallowed
+boom
+  at down [cpp]
+  [previous line repeated 3 more times]
+  at swallowed [cpp]
+cpp swallowedLam
+boom
+  at down [cpp]
+  [previous line repeated 3 more times]
+  at swallowedLam [cpp]
+cpp nestedNamed
+boom
+  at leaf [cpp]
+  at outer [cpp]
+  at nestedNamed [cpp]
+cpp typed
+"caught out_of_range: boom"
+cpp threaded
+boom
+  at leaf [cpp]
+  at threaded [cpp]
+rs direct
+Rust code panicked: boom
+  at direct [rust]
+rs mapped
+Rust code panicked: boom
+  at leaf [rust]
+  at mapped [rust]
+rs called
+Rust code panicked: boom
+  at leaf [rust]
+  at called [rust]
+rs tried
+{"Err":["Rust code panicked: boom\n  at leaf [rust]"]}
+rs swallowed
+Rust code panicked: boom
+  at down [rust]
+  [previous line repeated 3 more times]
+  at swallowed [rust]
+rs swallowedLam
+Rust code panicked: boom
+  at down [rust]
+  [previous line repeated 3 more times]
+  at swallowedLam [rust]
+rs nestedNamed
+Rust code panicked: boom
+  at leaf [rust]
+  at outer [rust]
+  at nestedNamed [rust]
+rs payload
+"a MorlocThrow"
+rs payloadLam
+"a MorlocThrow"
+cpp entry pushes of leaf: 0
+rs entry pushes of leaf: 0

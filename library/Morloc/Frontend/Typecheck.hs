@@ -2019,7 +2019,7 @@ intrinsicTypeG g IntrStderr _ =
   let (g', a) = newvar "stderr_a" g in
   Just (g', EffectU ioEffectSet (AppU (VarU BT.ostreamVar) [a]))
 -- @throw :: Str -> a. A bottom, not a tracked effect.
-intrinsicTypeG g IntrThrow _ =
+intrinsicTypeG g i _ | isThrowIntrinsic i =
   let (g', a) = newvar "throw_" g
   in Just (g', a)
 intrinsicTypeG g intr _ = (,) g <$> intrinsicType intr
@@ -2095,6 +2095,7 @@ intrinsicType IntrStdoutBracket = Nothing
 intrinsicType IntrCloseCollect = Nothing
 intrinsicType IntrStderr = Nothing
 intrinsicType IntrThrow = Nothing
+intrinsicType IntrNoMatch = Nothing
 intrinsicType IntrTry = Nothing
 intrinsicType IntrCollect = Nothing
 intrinsicType IntrIFileWalk = Nothing
@@ -2157,7 +2158,7 @@ checkIntrinsicArgs i g intr argTypes = do
            in subtype' i handleT expectedT g'a
         -- The runtime reads a throw's payload as UTF-8 bytes; any other
         -- type would be lost as an empty message.
-        (IntrThrow, [msgT]) -> subtype' i msgT BT.strU g
+        (t, [msgT]) | isThrowIntrinsic t -> subtype' i msgT BT.strU g
         (IntrVersion, []) -> return g
         (IntrCompiled, []) -> return g
         (IntrLang, []) -> return g

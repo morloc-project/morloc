@@ -251,7 +251,8 @@ buildInstalledModules args verbosity conf buildConfig installed = do
     buildModuleExecutable locFile name verbosity' config buildConfig' forceOverwrite recipe = do
       code <- MT.readFile locFile
       -- `morloc install --build` re-enters the make pipeline. The
-      -- --unsafe-skip-null-check, --unsafe-skip-utf8-check, --inline-size,
+      -- --unsafe-skip-null-check, --unsafe-skip-utf8-check,
+      -- --unsafe-skip-enum-check, --inline-size,
       -- --no-shm, --tmpdir, and
       -- --debug flags are `morloc make` opt-ins only, so default them here
       -- (safer). Build parameters, however, still flow from the build
@@ -278,6 +279,7 @@ buildInstalledModules args verbosity conf buildConfig installed = do
 data MakeOptions = MakeOptions
   { moUnsafeSkipNullCheck :: Bool
   , moUnsafeSkipUtf8Check :: Bool
+  , moUnsafeSkipEnumCheck :: Bool
   , moInlineSize :: Maybe Int64
   , moNoShm :: Bool
   , moTmpdir :: Maybe Path
@@ -297,6 +299,7 @@ defaultMakeOptions =
   MakeOptions
     { moUnsafeSkipNullCheck = False
     , moUnsafeSkipUtf8Check = False
+    , moUnsafeSkipEnumCheck = False
     , moInlineSize = Nothing
     , moNoShm = False
     , moTmpdir = Nothing
@@ -333,6 +336,7 @@ applyMakeOptions :: MakeOptions -> MorlocState -> MorlocState
 applyMakeOptions mopts s =
   s { stateUnsafeSkipNullCheck = moUnsafeSkipNullCheck mopts
     , stateUnsafeSkipUtf8Check = moUnsafeSkipUtf8Check mopts
+    , stateUnsafeSkipEnumCheck = moUnsafeSkipEnumCheck mopts
     , stateInlineSize = moInlineSize mopts
     , stateNoShm = moNoShm mopts
     , stateTmpdir = moTmpdir mopts
@@ -464,6 +468,7 @@ cmdMakeWith args verbosity config buildConfig path code progKey = do
             MakeOptions
               { moUnsafeSkipNullCheck = makeUnsafeSkipNullCheck args
               , moUnsafeSkipUtf8Check = makeUnsafeSkipUtf8Check args
+              , moUnsafeSkipEnumCheck = makeUnsafeSkipEnumCheck args
               , moInlineSize = makeInlineSize args
               , moNoShm = makeNoShm args
               , moTmpdir = makeTmpdir args
