@@ -1,3 +1,50 @@
+0.116.0 [2026-12-02]
+--------------------
+
+Breaking changes
+ * Namespace aliases are capitalized (`import geom as Geom`). Everything
+   an import brings in under a namespace (terms, constructors, types,
+   classes, methods and operators) is in scope only qualified, so bare
+   names come from a plain import beside it. Programs using a lowercase
+   alias, or a bare type or method that arrived through a namespace, must
+   be rewritten
+ * A dot written directly against a name or a closing bracket (`x.f`,
+   `x.0`, `(e).f`) is a lex error rather than an application of a getter
+ * A `(*)` module no longer re-exports what it imports under a namespace
+ * A constraint must name a class declared in or imported into its module;
+   a class the module never imported is an error instead of being silently
+   dropped
+ * `morloc typecheck` prints a signed export as the signature its author
+   wrote, with its constraints, variable names and argument labels, rather
+   than the type inferred for it
+
+New features
+ * `hiding` drops names from a whole-module import
+   (`import geom hiding (area)`)
+ * `morloc make --unsafe-skip-enum-check` lets a C++ match that tests
+   every enum constructor skip its last test
+
+Changed
+ * Same-pool `map` and `fold` over C++ and Rust functions are several
+   times faster: C++ function values are lambdas rather than `std::bind`,
+   native manifolds are inlined, C++ pools build with
+   `-fvect-cost-model=cheap` when g++ accepts it, and a leaf function
+   records its trace label only when a failure unwinds through it
+ * A crash report from inside a leaf function names its caller
+ * Enum tags read from the wire are checked against the constructor count
+
+Fixes
+ * A negative literal used as an operand in Python and R is parenthesized:
+   `(-2.0) ** x` was emitted as `-2.0 ** x`, which those languages read as
+   `-(2.0 ** x)`, so results were silently wrong
+ * A qualified constructor pattern matches only its own type: `B.Red` no
+   longer matches a value of `A.Color`
+ * Two namespaced modules exporting the same type name no longer leave
+   that type unwritable
+ * `morloc typecheck` prints a type-level list of strings with tick names
+   (`['z]`) and a field projection as `ProjectField r "x"`, so its output
+   reads back as the type it prints
+
 0.115.0 [2026-11-29]
 --------------------
 
