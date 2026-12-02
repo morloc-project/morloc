@@ -422,6 +422,9 @@ data MorlocState = MorlocState
   , stateUnsafeSkipUtf8Check :: Bool
   -- ^ True when @morloc make --unsafe-skip-utf8-check@ was given; sets the
   -- manifest's @unsafe_skip_utf8_check@ flag.
+  , stateUnsafeSkipEnumCheck :: Bool
+  -- ^ True when @morloc make --unsafe-skip-enum-check@ was given: a C++
+  -- match over an enum takes its last clause untested (CPP-9).
   , stateInlineSize :: Maybe Int64
   -- ^ Inline-vs-route threshold, in bytes, from @morloc make
   -- --inline-size@. @Nothing@ = use the libmorloc default; emitted as
@@ -1271,6 +1274,7 @@ instance Defaultable MorlocState where
       , stateEvalSandbox = Nothing
       , stateUnsafeSkipNullCheck = False
       , stateUnsafeSkipUtf8Check = False
+      , stateUnsafeSkipEnumCheck = False
       , stateInlineSize = Nothing
       , stateNoShm = False
       , stateTmpdir = Nothing

@@ -6,6 +6,10 @@
 (* failure skips the pops. Dispatch, `@try` and closures are boundaries:   *)
 (* each saves the depth on entry and, when a failure leaves it, takes the  *)
 (* labels above the saved depth into the failure and restores the depth.   *)
+(* A leaf calls only sourced code and closures. A named leaf pushes its    *)
+(* label only when a failure leaves it; a leaf closure saves nothing on    *)
+(* entry and, when a failure leaves it, takes only its own label, so the   *)
+(* depth it finds then is the depth it restores.                            *)
 (* Sourced code may catch any failure and carry on, and may enter a nested *)
 (* dispatch on the same thread. A failure is a user failure, which carries *)
 (* a trace, or a pass-through failure (closed pipe, infrastructure error), *)
@@ -23,10 +27,15 @@ CONSTANTS Variant, MaxCalls, Fuel, RingSize
 \* "pop_before_value": the pop precedes the computation of the result.
 \* "no_pop_without_return": a named function whose body is not a return
 \*   statement never pops.
+\* "leaf_calls_named": a leaf may call any generated function.
+\* "leaf_closure_keeps_label": a named leaf closure leaves its label on the
+\*   stack when a failure leaves it.
 
-Kinds == {"dispatch", "named", "unnamed", "sourced", "closure", "try"}
-Boundaries == {"dispatch", "closure", "try"}
-Generated == {"dispatch", "named", "unnamed", "closure", "try"}
+Lazy == {"leaf", "leafclosure", "anonclosure"}
+Kinds == {"dispatch", "named", "unnamed", "sourced", "closure", "try"} \cup Lazy
+Boundaries == {"dispatch", "closure", "try", "leafclosure", "anonclosure"}
+Generated == {"dispatch", "named", "unnamed", "closure", "try"} \cup Lazy
+Closures == {"closure", "leafclosure", "anonclosure"}
 NoExc == [kind |-> "none", msg |-> <<>>, expect |-> <<>>]
 Slots == 1..(MaxCalls + Fuel)
 
@@ -55,8 +64,9 @@ LiveNamed ==
 
 CanCall(from, k) ==
     CASE from = "none"    -> k = "dispatch"
-      [] from = "sourced" -> k \in {"closure", "sourced", "dispatch"}
-      [] OTHER            -> k \in {"named", "unnamed", "sourced", "closure", "try"}
+      [] from = "sourced" -> k \in Closures \cup {"sourced", "dispatch"}
+      [] from \in Lazy /\ Variant /= "leaf_calls_named" -> k \in Closures \cup {"sourced"}
+      [] OTHER            -> k \in Closures \cup {"named", "unnamed", "sourced", "try", "leaf"}
 
 Init ==
     /\ calls = <<>>
@@ -115,7 +125,7 @@ Return ==
 Throw(kind) ==
     /\ exc.kind = "none"
     /\ calls /= <<>>
-    /\ Top.kind \in {"named", "unnamed", "sourced"}
+    /\ Top.kind \in {"named", "unnamed", "sourced"} \cup Lazy
     /\ (Top.kind = "named" /\ Top.done) => Variant = "pop_before_value"
     /\ exc' = [kind |-> kind, msg |-> <<>>, expect |-> <<>>]
     /\ Step
@@ -130,26 +140,45 @@ Unwind ==
            restores == ~fail => Variant /= "pass_keeps_depth"
            traced == [exc EXCEPT !.msg = exc.msg \o Lines(t.saved)]
            exact == fail => traced.msg = exc.expect
+           expected == IF fail
+                       THEN [exc EXCEPT !.expect = Append(exc.expect, t.id)]
+                       ELSE exc
+           \* A leaf's label, written when the failure leaves it.
+           labeled == [slot EXCEPT ![Where(depth + 1)] = <<depth + 1, t.id>>]
        IN CASE t.kind = "named" ->
                  /\ calls' = Pop(calls)
+                 /\ exc' = expected
+                 /\ UNCHANGED <<depth, slot, badTrace>>
+            [] t.kind = "leaf" ->
+                 /\ depth + 1 \in Slots
+                 /\ calls' = Pop(calls)
+                 /\ exc' = expected
+                 /\ depth' = depth + 1
+                 /\ slot' = labeled
+                 /\ UNCHANGED badTrace
+            [] t.kind = "leafclosure" ->
+                 /\ depth + 1 \in Slots
+                 /\ calls' = Pop(calls)
                  /\ exc' = IF fail
-                           THEN [exc EXCEPT !.expect = Append(exc.expect, t.id)]
+                           THEN [expected EXCEPT !.msg = exc.msg \o <<t.id>>]
                            ELSE exc
-                 /\ UNCHANGED <<depth, badTrace>>
-            [] t.kind = "unnamed"
+                 /\ depth' = IF Variant = "leaf_closure_keeps_label" THEN depth + 1 ELSE depth
+                 /\ slot' = labeled
+                 /\ UNCHANGED badTrace
+            [] t.kind = "unnamed" \/ t.kind = "anonclosure"
                \/ (t.kind = "closure" /\ Variant = "no_closure_boundary") ->
                  /\ calls' = Pop(calls)
-                 /\ UNCHANGED <<exc, depth, badTrace>>
+                 /\ UNCHANGED <<exc, depth, slot, badTrace>>
             [] t.kind = "sourced" ->
                  \/ /\ exc' = NoExc
-                    /\ UNCHANGED <<calls, depth, badTrace>>
+                    /\ UNCHANGED <<calls, depth, slot, badTrace>>
                  \/ /\ calls' = Pop(calls)
-                    /\ UNCHANGED <<exc, depth, badTrace>>
+                    /\ UNCHANGED <<exc, depth, slot, badTrace>>
             [] t.kind = "closure" ->
                  /\ calls' = Pop(calls)
                  /\ exc' = IF fail THEN traced ELSE exc
                  /\ depth' = IF restores THEN t.saved ELSE depth
-                 /\ UNCHANGED badTrace
+                 /\ UNCHANGED <<slot, badTrace>>
             [] t.kind = "try" ->
                  /\ IF fail
                     THEN /\ calls' = Pop(calls)
@@ -158,13 +187,15 @@ Unwind ==
                     ELSE /\ calls' = Pop(calls)
                          /\ UNCHANGED <<exc, badTrace>>
                  /\ depth' = IF restores THEN t.saved ELSE depth
+                 /\ UNCHANGED slot
             [] t.kind = "dispatch" ->
                  /\ calls' = Pop(calls)
                  /\ exc' = NoExc
                  /\ badTrace' = (badTrace \/ ~exact)
                  /\ depth' = IF restores THEN t.saved ELSE depth
+                 /\ UNCHANGED slot
     /\ Step
-    /\ UNCHANGED <<slot, unbalanced>>
+    /\ UNCHANGED unbalanced
 
 \* A run ends when its fuel does.
 Done == fuel = 0 /\ UNCHANGED vars
@@ -186,9 +217,9 @@ TraceExact == ~badTrace
 \* A boundary left normally finds the depth it saved.
 Balanced == ~unbalanced
 NoUnderflow == depth >= 0
-\* With no failure in flight the stack lists exactly the named calls that
-\* have not yet computed their result, outermost first; so its top is the
-\* call a crash report names.
+\* With no failure in flight the stack lists exactly the named calls other
+\* than leaves that have not yet computed their result, outermost first; so
+\* its top is the call a crash report names.
 StackIsTheCalls ==
     exc.kind = "none" =>
         /\ depth = Len(LiveNamed)

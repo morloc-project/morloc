@@ -58,6 +58,7 @@ module Morloc.Namespace.Expr
   , saveFormatName
   , intrinsicName
   , isWrite
+  , isThrowIntrinsic
   , intrinsicArity
   , WireComparison (..)
   , derivedComparisons
@@ -311,7 +312,9 @@ data Export
 data AliasedSymbol
   = AliasedType TVar TVar
   | AliasedTerm EVar EVar
-  | AliasedClass ClassName
+  | AliasedClass ClassName ClassName
+  -- ^ the class's own name and the name it has in the importing module,
+  -- which differ under a namespace (`M.Show`)
   deriving (Show, Ord, Eq)
 
 data Signature = Signature EVar (Maybe Label) EType
@@ -617,6 +620,11 @@ data Intrinsic
                     -- there is nothing for an effect row to describe. The
                     -- return type is a fresh existential so `@throw` fits
                     -- in any branch.
+  | IntrNoMatch     -- ^ internal @Str -> a@: the end of a clause cascade,
+                    -- which a match PAT-3 proves exhaustive reaches only
+                    -- with a value no constructor names. A throw, except
+                    -- that a language whose values always name a
+                    -- constructor may take the last clause without its test.
   | IntrTry         -- ^ @try :: <e> a -> <e> (Try Str a)@ -- run the
                     -- argument and convert an otherwise-uncaught failure
                     -- into data. The argument is always suspended, as a
@@ -768,6 +776,7 @@ intrinsicSig IntrStdin = IntrSig "stdin" (Just 0) True True
 intrinsicSig IntrStdout = IntrSig "stdout" (Just 0) True False
 intrinsicSig IntrStdoutBracket = IntrSig "stdout" (Just 1) True True
 intrinsicSig IntrCloseCollect = IntrSig "closeCollect" (Just 1) True False
+intrinsicSig IntrNoMatch = IntrSig "nomatch" (Just 1) False False
 intrinsicSig IntrStderr = IntrSig "stderr" (Just 0) True True
 intrinsicSig IntrThrow = IntrSig "throw" (Just 1) False True
 intrinsicSig IntrTry = IntrSig "try" (Just 1) False True
@@ -793,6 +802,11 @@ intrinsicSig IntrConform = IntrSig "conform" (Just 1) False False
 isWrite :: Intrinsic -> Bool
 isWrite i = i == IntrWrite || i == IntrSinkWrite
 
+-- | @throw and the end of a clause cascade, which every pass treats alike
+-- but a language's lowering (IntrNoMatch).
+isThrowIntrinsic :: Intrinsic -> Bool
+isThrowIntrinsic i = i == IntrThrow || i == IntrNoMatch
+
 intrinsicName :: Intrinsic -> Text
 intrinsicName = sigName . intrinsicSig
 
@@ -809,6 +823,9 @@ parseIntrinsic t = lookup t [(sigName (intrinsicSig x), x) | x <- [minBound .. m
 -- literal argument a consumer rebuilds is kept beside its value.
 data InternalApp e
   = TagTest e e Text
+  | TagTestOf e e Text e
+  -- ^ a tag test with a reference to the constructor a pattern names,
+  -- which only the typechecker reads
   | CtorField e e Text e Int
   | ListLenTest e e Int
   | ListElem e e
@@ -824,6 +841,7 @@ viewInternal :: Intrinsic -> [AnnoS g f c] -> InternalView (AnnoS g f c)
 viewInternal intr args = case intr of
   IntrTagTest -> case args of
     [s, n@(AnnoS _ _ (StrS t))] -> Internal (TagTest s n t)
+    [s, n@(AnnoS _ _ (StrS t)), r] -> Internal (TagTestOf s n t r)
     _ -> Malformed
   IntrCtorField -> case args of
     [s, n@(AnnoS _ _ (StrS t)), k@(AnnoS _ _ (IntS _ i))]
@@ -1530,7 +1548,9 @@ instance Pretty AliasedSymbol where
   pretty (AliasedTerm x alias)
     | x == alias = pretty x
     | otherwise = pretty x <+> "as" <+> pretty alias
-  pretty (AliasedClass x) = pretty x
+  pretty (AliasedClass x alias)
+    | x == alias = pretty x
+    | otherwise = pretty x <+> "as" <+> pretty alias
 
 instance Pretty ExprI where
   pretty (ExprI i e) = parens (pretty e) <> ":" <> pretty i
@@ -1580,8 +1600,11 @@ instance Pretty Expr where
             <+> sep (map (either pretty (parens . pretty)) vs)
             <+> "="
             <+> pretty t
-  pretty (ImpE (Import m Nothing _ _)) = "import" <+> pretty m
-  pretty (ImpE (Import m (Just xs) _ _)) = "import" <+> pretty m <+> tupled (map pretty xs)
+  pretty (ImpE (Import m include exclude ns)) =
+    "import" <+> pretty m
+      <> maybe "" (\n -> " as" <+> pretty n) ns
+      <> maybe "" (\xs -> " " <> tupled (map pretty xs)) include
+      <> (if null exclude then "" else " hiding" <+> tupled (map pretty exclude))
   pretty (ExpE ExportAll) = "export *"
   pretty (ExpE (ExportMany symbols groups)) =
     "export"

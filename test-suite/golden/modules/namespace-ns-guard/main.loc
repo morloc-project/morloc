@@ -1,12 +1,12 @@
 module main (test)
 
 import root-py
-import .helpers as h
+import .helpers as H
 
 absVal :: Int -> Int
 absVal x
-  ? h.isPositive x = x
-  : h.negate x
+  ? H.isPositive x = x
+  : H.flipSign x
 
 test :: [Bool]
 test =

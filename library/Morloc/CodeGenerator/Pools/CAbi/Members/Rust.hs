@@ -136,6 +136,8 @@ data RustState = RustState
   -- line it pushes for error tracebacks is built: every manifold under @--debug@
   -- ('makeManifoldDebugInfoLookup'), otherwise only a call of a named
   -- function, labeled with its definition ('makeTraceLabelLookup', DIAG-5).
+  , rsLeaves :: Set.Set Int
+  -- ^ The leaves ('leafManifolds') outside @--debug@, STATE-5 and STATE-6.
   , rsLogTemplates :: Map.Map Int RenderedTemplate
   -- ^ Rendered @log:@ / @benchmark:@ templates per labeled manifold midx.
   -- Drives the '::rustmorloc::LogGuard' wrap in 'rustMakeFunction'.
@@ -246,6 +248,7 @@ instance Defaultable RustState where
       , rsLocalSet = Set.empty
       , rsRemoteSet = Set.empty
       , rsDebugInfo = (\_ -> Nothing)
+      , rsLeaves = Set.empty
       , rsLogTemplates = Map.empty
       , rsCScope = Map.empty
       , rsThinClosures = Set.empty
@@ -1794,7 +1797,7 @@ translate srcs es = do
   depRoots <- depNamespaces "rust"
   let poolAsts = concatMap allSerialASTs es <> intrAsts <> closureSerialASTs closureAsts
       recordObjects = Map.map unique (Map.fromListWith (<>) [(g, [rs]) | a <- poolAsts, o@(SerialObject _ (FV g _) _ rs) <- serialSubtrees a, generatedObject o])
-  let st0 = defaultValue {rsRecordObjects = recordObjects, rsPoolAsts = poolAsts, rsDepNamespaces = depRoots, rsGenFailures = gfails, rsGenDefs = gdefs, rsExtras = extras, rsDataDefs = ddefs, rsDataNames = declaredDataNames generalScope, rsDataFailures = dfails, rsRecordUses = uses, rsTypeHomes = typeHomes, rsDebugInfo = debugInfo, rsCScope = mergedRustScope, rsSrcTypeVarMask = srcTypeVarMask, rsSrcMakers = srcMakers, rsLogTemplates = logTemplates, rsStageTable = stageTable, rsPool = pool, rsNoMoves = noMoves}
+  let st0 = defaultValue {rsRecordObjects = recordObjects, rsPoolAsts = poolAsts, rsDepNamespaces = depRoots, rsGenFailures = gfails, rsGenDefs = gdefs, rsExtras = extras, rsDataDefs = ddefs, rsDataNames = declaredDataNames generalScope, rsDataFailures = dfails, rsRecordUses = uses, rsTypeHomes = typeHomes, rsDebugInfo = debugInfo, rsLeaves = if debugMode then Set.empty else leafManifolds es, rsCScope = mergedRustScope, rsSrcTypeVarMask = srcTypeVarMask, rsSrcMakers = srcMakers, rsLogTemplates = logTemplates, rsStageTable = stageTable, rsPool = pool, rsNoMoves = noMoves}
       pool = if noMoves then emptyPoolPlan else planPool (rustCaps mergedRustScope) es
       ((code, typeFiles), stEnd) = CMS.runState (runReaderT (makeRustCode includeDocs closureAsts closureTable es) emptyOwnEnv) st0
   mapM_ (MM.throwRejected . ("Rust pool:" <+>) . pretty) (rsErrors stEnd)
@@ -4078,7 +4081,7 @@ rustLowerConfig mask makers pool userArms =
     -- EMIT-3: the pop follows the result's construction (a move).
     , lcFrameReturn = \i _ _ e -> do
         st <- CMS.get
-        return $ case rustFrameLine st i of
+        return $ case rustEntryFrameLine st i of
           Nothing -> Nothing
           Just _ -> Just (vsep ["let __morloc_r =" <+> rustReply e <> ";", "::rustmorloc::frame_pop();", "return __morloc_r;"])
     , lcDupPacket = \e -> "::rustmorloc::dup_packet(" <> e <> ")"
@@ -4515,6 +4518,13 @@ rustFrameLine st callIndex = case rsDebugInfo st callIndex of
           "\n  at " <> nameOut <> " [rust] (mid=" <> T.pack (show callIndex) <> srclocSuffix <> ")"
      in Just (dquotes (pretty (RP.rustEscape frameText)))
 
+-- | The trace line a manifold pushes on entry: one that records its call
+-- and is not a leaf (STATE-5).
+rustEntryFrameLine :: RustState -> Int -> Maybe MDoc
+rustEntryFrameLine st callIndex
+  | Set.member callIndex (rsLeaves st) = Nothing
+  | otherwise = rustFrameLine st callIndex
+
 rustMakeFunction ::
   Int -> MDoc -> [Arg TypeM] -> TypeM -> [MDoc] -> MDoc -> Maybe HeadManifoldForm -> Bool -> RustM (Maybe MDoc)
 rustMakeFunction callIndex mname args manifoldType priorLines body headForm isClosure = do
@@ -4564,9 +4574,10 @@ rustMakeFunction callIndex mname args manifoldType priorLines body headForm isCl
           -- return statement ('lcFrameReturn'), which follows any sourced
           -- call. A function that records nothing and calls sourced code
           -- keeps a frame at the call (PANIC-15).
-          frameStmts = case rustFrameLine st callIndex of
+          frameStmts = case rustEntryFrameLine st callIndex of
             Nothing -> []
             Just lit -> ["::rustmorloc::frame_push(" <> lit <> ");"]
+          leaf = Set.member callIndex (rsLeaves st)
           callFrame
             | null frameStmts && T.any (== userCallMark) (render (vsep (priorLines ++ [body]))) =
                 ["let __morloc_call = ::rustmorloc::CallFrame;"]
@@ -4600,7 +4611,20 @@ rustMakeFunction callIndex mname args manifoldType priorLines body headForm isCl
       -- panic it may catch, restores the depth it found when a panic
       -- leaves it.
       let inner = frameStmts ++ callFrame ++ bodyLines
+          caught onPanic =
+            [ "match ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(||" <+> "{"
+            , indent 4 (vsep inner)
+            , "})) {"
+            , indent 4 (vsep ["Ok(v) => v,", "Err(p) =>" <+> onPanic <> ","])
+            , "}"
+            ]
           fnBody
+            -- STATE-5, STATE-6: a leaf does its frame work only when a panic
+            -- leaves it.
+            | leaf && isClosure =
+                caught ("::rustmorloc::leaf_closure_unwind(" <> maybe "None" (\lit -> "Some(" <> lit <> ")") (rustFrameLine st callIndex) <> ", p)")
+            | leaf, Just lit <- rustFrameLine st callIndex =
+                caught ("::rustmorloc::leaf_unwind(" <> lit <> ", p)")
             | isClosure =
                 [ "let __morloc_saved = ::rustmorloc::frame_enter();"
                 , "match ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(||" <+> "{"

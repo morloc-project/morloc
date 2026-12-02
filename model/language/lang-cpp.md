@@ -171,3 +171,18 @@ The other bindings follow the same rule: a user-facing call lives in the
 binding module that every pool of that language already loads, in a
 section marked as its user API, and is listed in that language's spec
 file.
+
+### CPP-9 A C++ match over an enum may take its last clause untested
+Intent: ruled 2026-12-01
+Tests: spec-cpp-9-1
+Code: conforms 2026-12-01
+
+A C++ enum (`enum class E : uint8_t`) can hold any byte, and sourced C++ can
+make one that names no constructor. A match over an enum tests every clause,
+so such a value fails with "no clause matched the argument". Under `morloc
+make --unsafe-skip-enum-check`, outside `--debug`, a match whose clauses
+test one enum value against each constructor of its type once takes its last
+clause without testing it, so the match has no exit and a loop over enum
+values can be vectorized. Unsafe: an out-of-range value then takes the last
+clause, a wrong value rather than a failure. A tag read from the wire is
+checked in every build.

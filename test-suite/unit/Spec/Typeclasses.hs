@@ -12,6 +12,7 @@ module Spec.Typeclasses
   , cls20Tests
   , cls5ChainTests
   , cls23Tests
+  , cls24Tests
   ) where
 
 import Morloc.Frontend.Namespace
@@ -88,14 +89,14 @@ cls3Tests =
           foo :: Int -> Int
           one :: Int
         module main (bar)
-          import .lib as l
+          import .lib as L
           import .lib (one)
           class Foo a where
             foo :: a -> Int
           instance Foo Int where
             foo x = 5
           bar :: Int -> Int
-          bar x = foo (l.foo x)
+          bar x = foo (L.foo x)
         |]
     , rejectSaying
         "spec-cls-3-6"
@@ -1096,5 +1097,126 @@ cls23Tests =
           (!=) x y = False
         f :: P2 a -> P2 a -> Bool
         f x y = x == y
+        |]
+    ]
+
+cls24Tests :: TestTree
+cls24Tests =
+  testGroup
+    "CLS-24"
+    [ rejectSaying
+        "spec-cls-24-1"
+        "not declared or imported"
+        [r|
+        module lib (Describe, other)
+          class Describe a where
+            describe :: a -> Str
+          other :: Int -> Int
+        module mid (f)
+          import .lib
+          f :: Int -> Int
+          f x = x
+        module main (g)
+          import .mid
+          g :: Describe a => a -> Int
+          g x = 1
+        |]
+    , rejectSaying
+        "spec-cls-24-2"
+        "not declared or imported"
+        [r|
+        module main (g)
+        g :: Nope a => a -> Int
+        g x = 1
+        |]
+    , rejectSaying
+        "spec-cls-24-3"
+        "not declared or imported"
+        [r|
+        module main (g)
+        class Nope a => Foo a where
+          foo :: a -> Int
+        g :: Int -> Int
+        g x = x
+        |]
+    , rejectSaying
+        "spec-cls-24-4"
+        "not declared or imported"
+        [r|
+        module main (g)
+        class Foo a where
+          foo :: a -> Int
+        instance Nope a => Foo [a] where
+          foo x = 1
+        g :: Int -> Int
+        g x = x
+        |]
+    , rejectSaying
+        "spec-cls-24-5"
+        "not declared or imported"
+        [r|
+        module main (g)
+        class Foo a where
+          foo :: Nope b => a -> b -> Int
+        g :: Int -> Int
+        g x = x
+        |]
+    , rejectSaying
+        "spec-cls-24-6"
+        "not declared or imported"
+        [r|
+        module lib (Describe, other)
+          class Describe a where
+            describe :: a -> Str
+          other :: Int -> Int
+        module main (g)
+          import .lib hiding (Describe)
+          g :: Describe a => a -> Int
+          g x = 1
+        |]
+    , rejectSaying
+        "spec-cls-24-7"
+        "not declared or imported"
+        [r|
+        module main (g)
+        g :: Int -> Int
+        g x = h x
+          where
+            h :: Nope a => a -> Int
+            h y = 1
+        |]
+    , rejectSaying
+        "spec-cls-24-8"
+        "not declared or imported"
+        [r|
+        module lib (Describe, other)
+          class Describe a where
+            describe :: a -> Str
+          other :: Int -> Int
+        module main (g)
+          import .lib (other)
+          g :: Describe a => a -> Int
+          g x = 1
+        |]
+    , accept
+        "spec-cls-24-9"
+        [r|
+        module lib (Describe, other)
+          class Describe a where
+            describe :: a -> Str
+          other :: Int -> Int
+        module main (g)
+          import .lib (Describe)
+          g :: Describe a => a -> Int
+          g x = 1
+        |]
+    , reject
+        "spec-cls-24-10"
+        [r|
+        module main (g)
+        instance Nope Int where
+          nope x = 1
+        g :: Int -> Int
+        g x = x
         |]
     ]

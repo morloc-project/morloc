@@ -57,6 +57,7 @@ lexMorlocUnlaidFrom start filename input = do
   rawTokens <- lexRaw filename (T.unpack input) start
   let rawTokens' = distinguishGetterDots rawTokens
   _ <- rejectChainAfterGroupAccessor rawTokens'
+  _ <- rejectGluedDots rawTokens'
   let (docMap, groupToks, filtered) = extractDocstrings rawTokens'
   return (filtered, docMap, groupToks)
 
@@ -106,6 +107,86 @@ rejectChainAfterGroupAccessor = go []
     isGetterDot TokGetterDot      = True
     isGetterDot TokGetterDotChain = True
     isGetterDot _                 = False
+
+-- | Reject a '.' written directly against an operand (LEX-7): after a name, a
+-- literal or a closing bracket, a dot is neither a getter applied to it nor a
+-- composition. Allowed: a getter step continuing an accessor (@.1.[i]@,
+-- @.a.b@), a slice bracket followed by a step (@.[i].a@), and the dots of a
+-- module name directly after @module@ or @import@ (@import bio/convert.test@).
+rejectGluedDots :: [Located] -> Either LexError ()
+rejectGluedDots = go Nothing Nothing HeaderNone False []
+  where
+    go :: Maybe Located -> Maybe Located -> HeaderState -> Bool -> [Bool] -> [Located] -> Either LexError ()
+    go _ _ _ _ _ [] = Right ()
+    go p2 p1 header closedSlice stk (cur@(Located pos t _) : rest) = do
+      let glued = maybe False (\p -> tokenEnd p == pos) p1
+          header' = case t of
+            TokModule -> HeaderStart
+            TokImport -> HeaderStart
+            _ -> case header of
+              HeaderStart -> HeaderIn
+              HeaderIn | glued -> HeaderIn
+              _ -> HeaderNone
+          isDotTok = t == TokGetterDot || t == TokGetterDotChain || t == TokDot
+          continuesAccessor = case (fmap locToken p2, fmap locToken p1) of
+            (_, Just TokRBracket) -> closedSlice
+            (Just p2t, Just p1t) -> isGetter p2t && isStep p1t
+            _ -> False
+      case p1 of
+        Just prev
+          | isDotTok
+          , glued
+          , header' /= HeaderIn
+          , isOperandEnd (locToken prev)
+          , not (isGetter t && continuesAccessor) ->
+              Left (LexError pos (gluedMessage (locText prev)))
+        _ -> Right ()
+      let (stk', closed') = case t of
+            TokLBracket -> ((maybe False (isGetter . locToken) p1) : stk, False)
+            TokRBracket -> case stk of
+              (b : bs) -> (bs, b)
+              [] -> ([], False)
+            _ -> (stk, False)
+      go p1 (Just cur) header' closed' stk' rest
+
+    isGetter :: Token -> Bool
+    isGetter TokGetterDot = True
+    isGetter TokGetterDotChain = True
+    isGetter _ = False
+
+    isStep :: Token -> Bool
+    isStep (TokLowerName _) = True
+    isStep (TokInteger _) = True
+    isStep _ = False
+
+    isOperandEnd :: Token -> Bool
+    isOperandEnd tok = case tok of
+      TokLowerName _ -> True
+      TokUpperName _ -> True
+      TokInteger _ -> True
+      TokFloat _ -> True
+      TokString _ -> True
+      TokStringEnd _ -> True
+      TokTickName _ -> True
+      TokBacktickName _ -> True
+      TokTrue -> True
+      TokFalse -> True
+      TokNull -> True
+      TokInf -> True
+      TokNaN -> True
+      TokRParen -> True
+      TokRBracket -> True
+      TokRBrace -> True
+      _ -> False
+
+    gluedMessage :: Text -> String
+    gluedMessage prev =
+      "a '.' written directly after '" <> T.unpack prev <> "' is not allowed: read a field with \
+      \'.f x', compose with 'f . g' (spaced), and write a namespace capitalized \
+      \('import m as M', then 'M.f')"
+
+data HeaderState = HeaderNone | HeaderStart | HeaderIn
+  deriving (Eq)
 
 -- | Distinguish chained getter dots from standalone ones based on position.
 -- A TokGetterDot that immediately follows the previous token (no whitespace)
@@ -448,15 +529,11 @@ lexOne st@(LexState input pos toks _) = case input of
           }
 
 -- | Lex an identifier or keyword. The first character may be a letter or underscore.
--- When a lowercase identifier is immediately followed by '.' and a letter
--- (no space), emit TokNsDot between them to support qualified names: a
--- lowercase tail is a term (`f.map`), an uppercase tail a constructor
--- (`p.Red`). The head is always the alias of a namespaced import, which is
--- lowercase, so `Foo.Bar` is never a qualified name. A composition of two
--- names written without spaces (`f.g`) therefore reads as a qualified name;
--- spaces disambiguate.
--- Exception: if the preceding token is TokGetterDot, we're in a getter chain
--- (e.g., .home.altitude) and the dot should NOT be treated as a namespace dot.
+-- An uppercase name immediately followed by '.' and a letter or an operator
+-- character (no space) is a namespace qualifier (MOD-19): `M.f` and `M.Red`
+-- get a TokNsDot between the names, and `M.<>` is one operator token. The
+-- dot after any other name is lexed on its own and checked by
+-- 'rejectGluedDots'.
 lexIdent :: Pos -> String -> LexState -> Either LexError LexState
 lexIdent pos input st =
   let (word, rest) = spanIdent input
@@ -464,8 +541,17 @@ lexIdent pos input st =
       tok = classifyWord txt
       len = length word
    in case (tok, rest) of
-        (TokLowerName _, '.' : c : rest')
-          | isAlpha c, not (afterGetterDot (lsTokens st)) ->
+        (TokUpperName _, '.' : c : rest')
+          | isOperatorChar c && c /= '.' ->
+              let (op, rest'') = span isOperatorChar (c : rest')
+                  qtxt = txt <> "." <> T.pack op
+               in Right st
+                    { lsInput = rest''
+                    , lsPos = advanceCol pos (len + 1 + length op)
+                    , lsTokens = Located pos (TokOperator qtxt) qtxt : lsTokens st
+                    }
+        (TokUpperName _, '.' : c : rest')
+          | isAlpha c ->
               let dotPos = advanceCol pos len
                in Right st
                     { lsInput = c : rest'
@@ -480,10 +566,6 @@ lexIdent pos input st =
                 , lsPos = advanceCol pos len
                 , lsTokens = Located pos tok txt : lsTokens st
                 }
-  where
-    afterGetterDot :: [Located] -> Bool
-    afterGetterDot (Located _ TokGetterDot _ : _) = True
-    afterGetterDot _ = False
 
 spanIdent :: String -> (String, String)
 spanIdent [] = ([], [])

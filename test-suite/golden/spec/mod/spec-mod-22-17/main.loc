@@ -1,0 +1,13 @@
+-- Spec MOD-22: `hiding` under a namespace; hiding one constructor leaves
+-- its type and the other constructors in scope.
+module main (test)
+
+import root-py
+import .types as T hiding (Blue)
+
+warm :: T.Color -> Bool
+warm | T.Red = True
+     | _ = False
+
+test :: [Bool]
+test = [warm T.Red, not (warm T.Green), T.describe T.Green == "green"]

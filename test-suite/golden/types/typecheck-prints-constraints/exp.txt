@@ -1,0 +1,7 @@
+f :: Ord a => a -> a -> Bool
+g :: PairLike a => a -> Int
+h :: Describe a => a -> Str
+k :: (Ord a, PairLike b) => a -> b -> Int
+u :: Int
+v :: Vector n Int -> Vector (n - 1) Int
+w :: m@Int -> Vector n Real -> Vector ((n - m) + 1) Real

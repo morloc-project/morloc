@@ -4,7 +4,7 @@ module main (unrelated)
 import root-py
 import root-cpp
 import .helpers
-import .other as other
+import .other as Other
 
 source Py from "f.py" ("py_make_adder" as mkPy)
 source Cpp from "f.hpp" ("cpp_make_adder" as mkCpp)

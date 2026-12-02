@@ -2,12 +2,12 @@ module main (test)
 
 import root-py
 import .helpers
-import .helpers as h
+import .helpers as H
 
 test :: [Bool]
 test =
   [ double 5 == 10
-  , h.double 5 == 10
+  , H.double 5 == 10
   , triple 3 == 9
-  , h.triple 3 == 9
+  , H.triple 3 == 9
   ]

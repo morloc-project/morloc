@@ -155,7 +155,19 @@ resolveModule canonical m e children = do
   mapM_ (checkExplicitImport localMap) (explicitTypeImports e)
   let importedBindings = Map.map (binding . Set.toList . Set.fromList) imported
       names = Map.union (Map.map Bound localMap) importedBindings
-  e' <- rewriteExpr m names e
+      -- a class under a namespace, by its qualified name (MOD-20)
+      classes =
+        Map.fromList
+          [ (alias, orig)
+          | (_, syms, _) <- children
+          , AliasedClass orig alias <- syms
+          , orig /= alias
+          ]
+      bareClasses =
+        Set.fromList ([orig | (_, syms, _) <- children, AliasedClass orig alias <- syms, orig == alias] <> localClasses e)
+      qualifiedOnly =
+        Map.fromList [(orig, alias) | (alias, orig) <- Map.toList classes, not (Set.member orig bareClasses)]
+  e' <- rewriteExpr m (moduleNamespaces e) classes bareClasses qualifiedOnly names e
   return (e', names)
   where
     binding [c] = Bound c
@@ -250,19 +262,74 @@ localTypes (ExprI _ (ModE _ es)) = concatMap localTypes es
 localTypes (ExprI _ (TypE (ExprTypeE Nothing v _ _ _ _))) = [v]
 localTypes _ = []
 
--- | Type names a module imports through an include list.
+-- | Type names a module imports through an include list, as the module
+-- writes them.
 explicitTypeImports :: ExprI -> [(Int, TVar, MVar)]
 explicitTypeImports (ExprI _ (ModE _ es)) = concatMap explicitTypeImports es
-explicitTypeImports (ExprI i (ImpE (Import from (Just items) _ _))) =
-  [(i, alias, from) | AliasedType _ alias <- items]
+explicitTypeImports (ExprI i (ImpE (Import from (Just items) _ ns))) =
+  [(i, maybe alias (\(EV n) -> TV (n <> "." <> unTVar alias)) ns, from) | AliasedType _ alias <- items]
 explicitTypeImports _ = []
+
+-- | The classes a module declares.
+localClasses :: ExprI -> [ClassName]
+localClasses (ExprI _ (ModE _ es)) = concatMap localClasses es
+localClasses (ExprI _ (ClsE (Typeclass _ cls _ _))) = [cls]
+localClasses _ = []
+
+-- | The namespaces a module's imports declare.
+moduleNamespaces :: ExprI -> Set.Set Text
+moduleNamespaces (ExprI _ (ModE _ es)) = Set.unions (map moduleNamespaces es)
+moduleNamespaces (ExprI _ (ImpE (Import _ _ _ (Just (EV n))))) = Set.singleton n
+moduleNamespaces _ = Set.empty
+
+-- | The qualifier of a qualified name (`M` of `M.T`).
+qualifierOf :: Text -> Maybe Text
+qualifierOf n = case T.breakOn "." n of
+  (q, rest) | not (T.null rest), not (T.null q) -> Just q
+  _ -> Nothing
+
+notAliasError :: Int -> Text -> Text -> MorlocMonad a
+notAliasError i q n =
+  MM.throwSourcedError i $
+    squotes (pretty q) <+> "is not a namespace alias of any import in this module (in"
+      <+> squotes (pretty n) <> ")"
 
 isTypeName :: TVar -> Bool
 isTypeName (TV t) = maybe False (isUpper . fst) (T.uncons t)
 
-rewriteExpr :: MVar -> Map TVar Binding -> ExprI -> MorlocMonad ExprI
-rewriteExpr m names = go
+rewriteExpr ::
+  MVar ->
+  Set.Set Text ->
+  Map ClassName ClassName ->
+  Set.Set ClassName ->
+  Map ClassName ClassName ->
+  Map TVar Binding ->
+  ExprI ->
+  MorlocMonad ExprI
+rewriteExpr m namespaces classes bareClasses qualifiedOnly names = go
   where
+    -- A qualified class name is the class it names; a bare one must be
+    -- declared in the module or imported plainly (CLS-24).
+    resolveClass :: Int -> ClassName -> MorlocMonad ClassName
+    resolveClass i cls@(ClassName n) = case qualifierOf n of
+      Nothing
+        | Set.member cls bareClasses -> return cls
+        | Just alias <- Map.lookup cls qualifiedOnly ->
+            MM.throwSourcedError i $
+              "The class" <+> squotes (pretty n) <+> "is in scope in module" <+> squotes (pretty m)
+                <+> "only as" <+> squotes (pretty alias)
+        | otherwise ->
+            MM.throwSourcedError i $
+              "The class" <+> squotes (pretty n) <+> "is not declared or imported in module"
+                <+> squotes (pretty m)
+      Just q
+        | not (Set.member q namespaces) -> notAliasError i q n
+        | otherwise -> case Map.lookup cls classes of
+            Just orig -> return orig
+            Nothing ->
+              MM.throwSourcedError i $
+                "No class" <+> squotes (pretty n) <+> "is imported into module" <+> squotes (pretty m)
+
     resolveName :: Int -> TVar -> MorlocMonad TVar
     resolveName i v = case Map.lookup v names of
       Just (Bound c) -> return c
@@ -272,6 +339,9 @@ rewriteExpr m names = go
             <+> squotes (pretty m) <> "; it is imported as" <+> hsep (punctuate "," (map (squotes . pretty) cs))
       Nothing
         | isReservedTypeName (unTVar v) -> return v
+        | Just q <- qualifierOf (unTVar v)
+        , not (Set.member q namespaces) ->
+            notAliasError i q (unTVar v)
         | otherwise ->
             MM.throwSourcedError i $
               "The type" <+> squotes (pretty v) <+> "is not declared or imported in module"
@@ -306,7 +376,7 @@ rewriteExpr m names = go
     param i (Right t) = Right <$> typ i t
 
     constraint :: Int -> Constraint -> MorlocMonad Constraint
-    constraint i (Constraint cls ts) = Constraint cls <$> mapM (typ i) ts
+    constraint i (Constraint cls ts) = Constraint <$> resolveClass i cls <*> mapM (typ i) ts
     constraint i (CMember a s) = CMember <$> typ i a <*> typ i s
     constraint i (CSubset a b) = CSubset <$> typ i a <*> typ i b
     constraint i (CDisjoint a b) = CDisjoint <$> typ i a <*> typ i b
@@ -332,8 +402,12 @@ rewriteExpr m names = go
         t' <- if isTerminal then terminal i v v' t else typ i t
         return (TypE (ExprTypeE form v' ps' t' doc k))
       AnnE e t -> AnnE <$> go e <*> typ i t
+      -- An instance the compiler derives names its class itself, and Link
+      -- reports a deriving clause whose class is not in scope.
+      IstE Derived cls ctx ts es ->
+        IstE Derived cls <$> mapM (constraint i) ctx <*> mapM (typ i) ts <*> mapM go es
       IstE o cls ctx ts es ->
-        IstE o cls <$> mapM (constraint i) ctx <*> mapM (typ i) ts <*> mapM go es
+        IstE o <$> resolveClass i cls <*> mapM (constraint i) ctx <*> mapM (typ i) ts <*> mapM go es
       ClsE (Typeclass cs cls vs sigs) ->
         ClsE <$> (Typeclass <$> mapM (constraint i) cs <*> pure cls <*> pure vs
                    <*> mapM (\(Signature v l et) -> Signature v l <$> resolveEType i et) sigs)

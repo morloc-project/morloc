@@ -1,0 +1,4 @@
+module (*)
+
+class Describe a where
+  describe :: a -> Str

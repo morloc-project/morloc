@@ -65,7 +65,7 @@ import Morloc.Namespace.Type
 import qualified Morloc.ProgramBuilder.Build as Build
 import qualified Morloc.ProgramBuilder.Install as Install
 import Morloc.ProgramBuilder.Paths (installedManifestPath, buildDirName)
-import Morloc.Typecheck.Internal (prettyTypeU)
+import Morloc.Typecheck.Internal (prettySignature, prettyTypeU)
 import System.Directory
   ( createDirectoryIfMissing
   , doesDirectoryExist
@@ -251,7 +251,8 @@ buildInstalledModules args verbosity conf buildConfig installed = do
     buildModuleExecutable locFile name verbosity' config buildConfig' forceOverwrite recipe = do
       code <- MT.readFile locFile
       -- `morloc install --build` re-enters the make pipeline. The
-      -- --unsafe-skip-null-check, --unsafe-skip-utf8-check, --inline-size,
+      -- --unsafe-skip-null-check, --unsafe-skip-utf8-check,
+      -- --unsafe-skip-enum-check, --inline-size,
       -- --no-shm, --tmpdir, and
       -- --debug flags are `morloc make` opt-ins only, so default them here
       -- (safer). Build parameters, however, still flow from the build
@@ -278,6 +279,7 @@ buildInstalledModules args verbosity conf buildConfig installed = do
 data MakeOptions = MakeOptions
   { moUnsafeSkipNullCheck :: Bool
   , moUnsafeSkipUtf8Check :: Bool
+  , moUnsafeSkipEnumCheck :: Bool
   , moInlineSize :: Maybe Int64
   , moNoShm :: Bool
   , moTmpdir :: Maybe Path
@@ -297,6 +299,7 @@ defaultMakeOptions =
   MakeOptions
     { moUnsafeSkipNullCheck = False
     , moUnsafeSkipUtf8Check = False
+    , moUnsafeSkipEnumCheck = False
     , moInlineSize = Nothing
     , moNoShm = False
     , moTmpdir = Nothing
@@ -333,6 +336,7 @@ applyMakeOptions :: MakeOptions -> MorlocState -> MorlocState
 applyMakeOptions mopts s =
   s { stateUnsafeSkipNullCheck = moUnsafeSkipNullCheck mopts
     , stateUnsafeSkipUtf8Check = moUnsafeSkipUtf8Check mopts
+    , stateUnsafeSkipEnumCheck = moUnsafeSkipEnumCheck mopts
     , stateInlineSize = moInlineSize mopts
     , stateNoShm = moNoShm mopts
     , stateTmpdir = moTmpdir mopts
@@ -464,6 +468,7 @@ cmdMakeWith args verbosity config buildConfig path code progKey = do
             MakeOptions
               { moUnsafeSkipNullCheck = makeUnsafeSkipNullCheck args
               , moUnsafeSkipUtf8Check = makeUnsafeSkipUtf8Check args
+              , moUnsafeSkipEnumCheck = makeUnsafeSkipEnumCheck args
               , moInlineSize = makeInlineSize args
               , moNoShm = makeNoShm args
               , moTmpdir = makeTmpdir args
@@ -717,11 +722,19 @@ writeFrontendTypecheckOutput 0 ((Right xs, _), st) = (True, vsep (map (writeFron
 writeFrontendTypecheckOutput 1 x = writeFrontendTypecheckOutput 0 x -- no difference in verbosity
 writeFrontendTypecheckOutput _ _ = (False, "I don't know how to be that verbose")
 
+-- | A signed export prints its signature, constraints included; an unsigned
+-- one the type it is exported at.
 writeFrontendTypes :: MorlocState -> AnnoS (Indexed TypeU) Many Int -> MDoc
 writeFrontendTypes st (AnnoS (Idx i t) _ _) =
-  case Map.lookup i (stateName st) of
-    (Just v) -> pretty v <+> "::" <+> prettyTypeU t
-    Nothing -> "? ::" <+> prettyTypeU t
+  maybe "?" pretty name <+> "::" <+> maybe (prettyTypeU t) signatureDoc declared
+  where
+    name = Map.lookup i (stateName st)
+    unsigned = maybe False (`Set.member` stateRootUnsigned st) name
+    declared = case GMap.lookup i (stateSignatures st) of
+      GMapJust (Monomorphic (TermTypes (Just et) _ _)) | not unsigned -> Just et
+      _ -> Nothing
+
+    signatureDoc et = prettySignature (Set.toList (econs et)) (enatLabels et) (etype et)
 
 writeTypecheckOutput ::
   Int -> ((Either MorlocError [(Lang, [SerialManifold])], [MT.Text]), MorlocState) -> (Bool, MDoc)

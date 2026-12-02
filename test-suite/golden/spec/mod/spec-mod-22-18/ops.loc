@@ -1,0 +1,10 @@
+module (*)
+
+import root
+
+infixl 6 <+>
+(<+>) :: Int -> Int -> Int
+(<+>) x y = x + y
+
+bump :: Int -> Int
+bump x = x + 1

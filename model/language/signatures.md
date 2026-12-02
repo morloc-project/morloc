@@ -82,8 +82,8 @@ Code: conforms 2026-10-14
 
 If a module names `f` in an import list (`import m (f)`), or names a class
 whose method is `f`, and also declares `f :: T`, the program is rejected,
-even when `T` is the imported type. A namespaced import (`import m as n
-(f)`) brings `n.f`, not `f`. The
+even when `T` is the imported type. A namespaced import (`import m as N
+(f)`) brings `N.f`, not `f`. The
 fix is to import `f` under another name (`import m (f as g)`) or to leave
 it out of the list.
 

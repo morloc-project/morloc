@@ -52,6 +52,7 @@ module Morloc.Typecheck.Internal
   , renameWithMap
   , cleanTypeName
   , prettyTypeU
+  , prettySignature
   , prettyTypeUPair
   , isAtomicType
   , isNatExpr
@@ -3589,12 +3590,33 @@ isAtomicType _ = False
 
 -- | User-facing type display: clean variable names, no forall, no angle brackets.
 prettyTypeU :: TypeU -> MDoc
-prettyTypeU = renderClean . cleanTypeName
-  where
-    renderClean t0 =
-      let (_, body) = unqualify t0
-      in f True body
+prettyTypeU = renderTypeU . cleanTypeName
 
+-- | A signature as written: its constraints and its type, with the
+-- variables it names rather than fresh letters.
+prettySignature :: [Constraint] -> Map.Map TVar Int -> TypeU -> MDoc
+prettySignature cs labels t0 = case map constraintDoc cs of
+  [] -> renderTypeU t
+  [c] -> c <+> "=>" <+> renderTypeU t
+  ds -> tupled ds <+> "=>" <+> renderTypeU t
+  where
+    -- the labels a signature's arguments carry (@w\@Int@), by position
+    t = relabel t0
+    byPosition = Map.fromList [(i, v) | (v, i) <- Map.toList labels]
+    relabel (ForallU v x) = ForallU v (relabel x)
+    relabel (FunU args r) =
+      FunU [maybe a (`LabeledU` a) (Map.lookup i byPosition) | (i, a) <- indexed args] r
+    relabel x = x
+    constraintDoc (Constraint cls ts) = pretty cls <+> hsep (map arg ts)
+    constraintDoc (CMember a b) = "Member" <+> arg a <+> arg b
+    constraintDoc (CSubset a b) = "Subset" <+> arg a <+> arg b
+    constraintDoc (CDisjoint a b) = "Disjoint" <+> arg a <+> arg b
+    arg x = if isAtomicType x then renderTypeU x else parens (renderTypeU x)
+
+-- | Render a type with the variable names it has.
+renderTypeU :: TypeU -> MDoc
+renderTypeU t0 = f True (snd (unqualify t0))
+  where
     tv (TV v) = pretty (MT.takeWhile (/= '@') v)
 
     f _ (VarU v) = tv v
@@ -3634,7 +3656,7 @@ prettyTypeU = renderClean . cleanTypeName
     f _ (RecDiffListU a b) = "(" <> f True a <+> "-" <+> f True b <> ")"
     f _ RecVoidU = "_"
     f _ (ListVarU v) = tv v
-    f _ (ListLitU es) = "[" <> hcat (punctuate ", " (map (f True) es)) <> "]"
+    f _ (ListLitU es) = "[" <> hcat (punctuate ", " (map listElem es)) <> "]"
     f _ (ListAppU a b) = "(" <> f True a <+> "+" <+> f True b <> ")"
     f _ ListVoidU = "_"
     f _ (SetVarU v) = tv v
@@ -3647,7 +3669,7 @@ prettyTypeU = renderClean . cleanTypeName
     f _ (KeysU r) = "Keys" <+> f False r
     f _ (ListToSetU l) = "ListToSet" <+> f False l
     f _ (SizeU c) = "Size" <+> f False c
-    f _ (ProjectFieldU r fld) = f False r <> "." <> f False fld
+    f _ (ProjectFieldU r fld) = "ProjectField" <+> f False r <+> f False fld
     f _ (RecSingletonU k v) = "Singleton" <+> f False k <+> f False v
     f _ (LabeledU (TV n) t) = pretty n <> "@" <> f False t
     f _ (NamU _ n [] rs)
@@ -3675,6 +3697,9 @@ prettyTypeU = renderClean . cleanTypeName
     arrowArg t = f True t
     rest Open = ["..."]
     rest Closed = []
+    -- a type-level list's Str elements are written as tick names
+    listElem (StrLitU str) = "'" <> pretty str
+    listElem e = f True e
 
 -- | Render two TypeUs with a shared rename pool so distinct freshened
 -- variables get distinct clean names. Without this, calling

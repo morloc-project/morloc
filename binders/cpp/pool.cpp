@@ -842,6 +842,20 @@ auto _mlc_try(MlcBody&& body, MlcOk&& ok, MlcErr&& err) -> decltype(err(std::str
         throw;
     }
 }
+
+// STATE-5: the catch of a named leaf. Called from that catch.
+[[noreturn, gnu::noinline, gnu::cold]] static void _mlc_leaf_unwind(const char* line) {
+    mlc::leaf_label_add(line);
+    throw;
+}
+
+// STATE-6: the catch of a leaf closure, whose `line` is null when it is
+// unnamed. Called from that catch.
+[[noreturn, gnu::noinline, gnu::cold]] static void _mlc_leaf_closure_unwind(const char* line) {
+    size_t saved = mlc::frame_enter();
+    if (line != nullptr) mlc::leaf_label_add(line);
+    _mlc_closure_rethrow(saved);
+}
 // @fschema: read a file's element schema string without opening it.
 inline std::string _mlc_fschema(const std::string& path) {
     char* errmsg = NULL;

@@ -1,0 +1,10 @@
+-- Spec MOD-22: hiding an operator. The `<+>` in scope is other's, with its
+-- own fixity: `1 + 2 <+> 3` is `1 + (2 * 3)`.
+module main (test)
+
+import root-py
+import .ops hiding ((<+>))
+import .other ((<+>))
+
+test :: [Bool]
+test = [2 <+> 3 == 6, 1 + 2 <+> 3 == 7, bump 1 == 2]

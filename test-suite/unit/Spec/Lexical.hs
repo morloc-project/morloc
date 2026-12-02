@@ -224,4 +224,63 @@ lexTests =
         f :: Int -> Int
         f x = g (h x)
         |]
+    , rejectSaying
+        "spec-lex-7-1"
+        "read a field with"
+        [r|
+        module main (f)
+        f :: Int -> Int
+        f x = x.y
+        |]
+    , rejectSaying
+        "spec-lex-7-2"
+        "read a field with"
+        [r|
+        module main (f)
+        f :: (Int, Int) -> Int
+        f x = x.0
+        |]
+    , rejectSaying
+        "spec-lex-7-3"
+        "read a field with"
+        [r|
+        module main (f)
+        record R where
+          a :: Int
+        g :: Int -> R
+        f :: Int -> Int
+        f x = (g x).a
+        |]
+    , rejectSaying
+        "spec-lex-7-4"
+        "read a field with"
+        [r|
+        module main (f)
+        f :: [Int] -> Int
+        f xs = xs.[0]
+        |]
+    , accept
+        "spec-lex-7-5"
+        [r|
+        module main (f, g)
+        f :: (Int, [Int]) -> Int
+        f t = .1.[0] t
+        g :: (Int, (Int, Int)) -> (Int, Int)
+        g t = .(.0, .1.1) t
+        |]
+    , accept
+        "spec-lex-7-6"
+        [r|
+        module main.sub (f)
+        f :: Int -> Int
+        f x = x
+        |]
+    , rejectSaying
+        "spec-lex-7-7"
+        "read a field with"
+        [r|
+        module main (f)
+        f :: [Int] -> Int
+        f xs = [1, 2].0
+        |]
     ]

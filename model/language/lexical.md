@@ -51,6 +51,7 @@ Code: conforms 2026-10-21
 `x@p`, with no whitespace on either side, is a binder (BIND-5). `@name` at
 the start of a line or after whitespace or a delimiter is an intrinsic.
 `-` written directly against a digit is part of a numeric literal (LIT-3).
+`hiding` is a keyword only in an import (MOD-22).
 
 ### LEX-6 Non-ASCII letters in names
 Intent: open
@@ -60,3 +61,17 @@ String literals and comments may hold any Unicode text. May a name contain
 non-ASCII letters? Candidates: (a) yes, any Unicode letter, with case
 deciding the class as in LEX-2; (b) no, names are ASCII, which every target
 language can spell.
+
+### LEX-7 A dot written against a name or a closing bracket
+Intent: ruled 2026-11-29
+Tests: spec-lex-7-1, spec-lex-7-2, spec-lex-7-3, spec-lex-7-4, spec-lex-7-5, spec-lex-7-6, spec-lex-7-7
+Code: conforms 2026-11-30
+
+`.` written directly after an uppercase name and before a letter or an
+operator is a namespace qualifier (MOD-19). Written directly after any
+other name, a literal, `)`, `]` or `}`, it is a lex error, except where
+it continues a getter (`.1.[i]`, `.a.b`) or a module name in a
+`module` or `import` header (`module bio.test`, `import .lib.types`). A
+field is read with `.f x`, never `x.f`, and a getter written against a
+term is never applied to it.
+

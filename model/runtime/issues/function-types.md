@@ -27,3 +27,10 @@ How a function type's arrows group. APP-1 rules that `a -> (b -> c)` and
   Reproduction: /work/plans/mosm-perf/artifacts/round2/ice (ice.loc,
   cap2.py, cap2.hpp). Spec gap or realizer bug: placement should either
   realize the inner lambda in cpp or refuse the program with a user error.
+- **A C++ sourced function that returns a function value does not build
+  when applied to all its arguments.** [reproduced by review, 2026-12-01]
+  `maker :: Int -> (Int -> DNA)` sourced as `std::function<DNA(int)>
+  maker(int)`, and `viaFn x = applyTo (maker 0) x` with a generated
+  `applyTo f x = weight (f x)`, fails at pool build with "too many arguments
+  to function maker(int)": provideClosure puts every argument in the first
+  group, as C++ has no declared-arity mask like Rust's HOST-8 IntoFnValue.

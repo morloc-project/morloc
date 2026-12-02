@@ -50,10 +50,6 @@ Reproduced on 0.109.0 unless marked.
   Spec gap: no item says whether trailing blank docstring lines belong to
   the description. `--' Search notes` / `--'` / `--' @epilogue` on a module
   gives `--json-help` `program.description` `["Search notes", ""]`.
-- **Module rules with no item.** [read, 2026-10-21] Gaps in module-names.md.
-  No item covers namespaced imports (`import m as n`, `n.f`, the `f.g`
-  composition ambiguity in Lexer.hs:476-498) though `namespace-*` goldens
-  exist.
 - **Two commands with one name.** [2026-10-21] CMD-4 is open. The build
   now refuses two commands with one name, within or across groups, and an
   ungrouped command named after a group, since the daemon's `/call/<cmd>`,
@@ -110,3 +106,11 @@ Reproduced on 0.109.0 unless marked.
   demos/fasta, flu-case-study) writes `import x` for a local `x.loc`, which
   now names an installed module only. The repo is documented as outdated;
   migrate to `import .x` when it is next updated.
+- [reproduced, 2026-11-30] Gap: no item lists the reserved flag names. An
+  option declared `--' @arg -h/--height` (with `@default 2`) or `@arg
+  --help` is accepted, but `./nx f -h 3 4` prints help, so the option can
+  never be given. The reserved names live in three copies that disagree:
+  Docstrings.hs reservedLongs (~723, `help`, `version`, data-arm options
+  only), Desugar.hs (~1001-1014, `-h` and `--no-stdout`, `@with`/`@render`
+  only) and the runtime's parser (phase2.rs ~375). Plain `@arg` options are
+  checked against none of them.

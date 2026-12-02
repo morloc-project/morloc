@@ -132,6 +132,7 @@ copyState oldIdx newIdx = do
       , stateEvalSandbox = stateEvalSandbox s
       , stateUnsafeSkipNullCheck = stateUnsafeSkipNullCheck s
       , stateUnsafeSkipUtf8Check = stateUnsafeSkipUtf8Check s
+      , stateUnsafeSkipEnumCheck = stateUnsafeSkipEnumCheck s
       , stateInlineSize = stateInlineSize s
       , stateNoShm = stateNoShm s
       , stateTmpdir = stateTmpdir s

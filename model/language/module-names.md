@@ -29,8 +29,9 @@ Intent: ruled 2026-10-04
 Tests: spec-mod-3-1
 Code: conforms 2026-10-07
 
-A term is defined in a module if it is declared there or imported into it.
-A module that imports `foo` and `bar` and exports `(*)` is their union.
+A term is defined in a module if it is declared there or imported into it
+without a namespace (MOD-21). A module that imports `foo` and `bar` and
+exports `(*)` is their union.
 
 Why: limiting `*` to terms written in the module was rejected; a module that
 should expose only some terms uses an explicit list.
@@ -109,7 +110,8 @@ Code: conforms 2026-10-21
 
 Without a selector, `import m` brings every term `m` exports into scope.
 `import m (a, b)` brings only `a` and `b`, and naming a term that `m`
-does not export is a load error.
+does not export is a load error. `import m hiding (a)` brings every term
+but `a` (MOD-22).
 
 ### MOD-10 Methods are not imported by name
 Intent: proposed
@@ -134,8 +136,9 @@ Code: conforms 2026-11-20
 
 Two imported terms with different signatures cannot both be imported
 unqualified under the same name: the importing module is refused, whether
-or not it uses the name. Import one of them qualified (`import map as m`)
-or select names (`import map (Map)`). Imports of one term, as from a
+or not it uses the name. Import one of them under a namespace
+(`import map as Map`), select names (`import map (Map)`) or hide the name
+(`import map hiding (lookup)`). Imports of one term, as from a
 module and its language implementations (`root`, `root-py`), are not a
 clash.
 
@@ -187,3 +190,63 @@ Code: conforms 2026-10-21
 `Int`, `Str` and the other base names have no reserved meaning to the name
 system. A module other than the standard library may declare them, which
 allows an alternative prelude.
+
+## Namespaces
+
+### MOD-19 A namespace alias is a capitalized name
+Intent: ruled 2026-11-29
+Tests: spec-mod-19-1, spec-mod-19-2, spec-mod-19-3, spec-mod-19-4, spec-mod-19-5
+Code: conforms 2026-11-30
+
+`import m as M` imports `m` under the namespace `M`, an uppercase name
+other than `True`, `False`, `Null`, `Inf` and `NaN`. `M.x`, `M.X` and
+`M.<op>`, written without spaces, are qualified names. A qualifier that no
+import of the module names is a load error, in a term and in a type, and
+the message shows the spaced spelling of a composition.
+
+Why: a lowercase alias shared its name space with variables and fields,
+and `f.g` read as a qualified name.
+
+### MOD-20 A namespace qualifies every name it imports
+Intent: ruled 2026-11-29
+Tests: spec-mod-20-1, spec-mod-20-2, spec-mod-20-3, spec-mod-20-4, spec-mod-20-5, spec-mod-20-6, spec-mod-20-7, spec-mod-20-8, spec-mod-20-9, spec-mod-20-10, spec-mod-20-11, spec-mod-20-12, spec-mod-20-13, spec-mod-20-14
+Code: conforms 2026-11-30
+
+Under `import m as M`, every term, constructor, type, class and operator
+`m` exports is in scope only as `M.name`: in expressions, patterns,
+signatures, declarations, constraints, instance heads and deriving
+clauses. A method follows its class: `M.show` when the class arrives
+under `M`, `show` when the class is imported plainly
+(`import m (Show)`). The name a declaration declares is never qualified,
+and the method bindings of an instance are bare. A qualified constructor
+in a pattern names that constructor of that type; it matches only a
+scrutinee of its type. Instances (MOD-11) and effects are not names and
+are unaffected. A plain import beside the namespaced one
+(`import m (Map)`) brings its names in bare.
+
+### MOD-21 `(*)` does not re-export a namespaced import
+Intent: proposed
+Tests: spec-mod-21-1, spec-mod-21-2
+Code: conforms 2026-11-30
+
+A namespace is the importing module's spelling. A module exporting `(*)`
+exports nothing it imports under a namespace, and an explicit export list
+cannot name such a term.
+
+### MOD-22 `hiding` imports everything but the names listed
+Intent: ruled 2026-11-29
+Tests: spec-mod-22-1, spec-mod-22-2, spec-mod-22-3, spec-mod-22-4, spec-mod-22-5, spec-mod-22-6, spec-mod-22-7, spec-mod-22-8, spec-mod-22-9, spec-mod-22-10, spec-mod-22-11, spec-mod-22-12, spec-mod-22-13, spec-mod-22-14, spec-mod-22-15, spec-mod-22-16, spec-mod-22-17, spec-mod-22-18, spec-mod-22-19
+Code: conforms 2026-11-30
+
+`import m hiding (a, T, C)` and `import m as M hiding (a, T, C)` import
+what the same import without `hiding` would, except the names listed:
+under `import m as M hiding (a)`, `M.a` is not in scope, as `a` is not
+under `import m hiding (a)`.
+The list names terms, operators, types, constructors and classes, bare
+and without `as`. Hiding a type hides its constructors; hiding a
+constructor hides only it. Hiding a class hides its methods, and its
+instances still arrive (MOD-11). Hiding a method alone, a name `m` does
+not export, an empty list, or a `hiding` list on an import that also has
+a selector, is a load error. A hidden name is not imported: it takes no
+part in MOD-12, and a module exporting `(*)` does not export it.
+`hiding` is a keyword only in an import.

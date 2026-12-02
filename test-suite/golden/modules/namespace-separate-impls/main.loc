@@ -1,11 +1,11 @@
 module main (test)
 
 import root-py
-import .mod-a as a
-import .mod-b as b
+import .mod-a as A
+import .mod-b as B
 
 test :: [Bool]
 test =
-  [ a.transform 5 == 15
-  , b.transform 5 == 10
+  [ A.transform 5 == 15
+  , B.transform 5 == 10
   ]

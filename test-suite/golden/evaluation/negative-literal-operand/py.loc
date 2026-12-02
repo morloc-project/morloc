@@ -1,0 +1,14 @@
+-- A negative literal operand keeps its sign under an operator that binds
+-- tighter than unary minus (`**` in Python and R).
+module main (realPow, intPow, oddPow)
+
+import root-py
+
+realPow :: Real -> Real
+realPow x = (-2.0) ** x
+
+intPow :: Int -> Int
+intPow x = (-3) ** x
+
+oddPow :: Real -> Real
+oddPow x = (-2.0) ** x + (-1.0)

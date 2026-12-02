@@ -1164,6 +1164,27 @@ pub fn closure_rethrow(saved: usize, payload: Box<dyn std::any::Any + Send>) -> 
     std::panic::resume_unwind(Box::new(MorlocThrow(format!("{msg}{trace}"))))
 }
 
+/// STATE-5: the catch of a named leaf.
+#[cold]
+#[inline(never)]
+pub fn leaf_unwind(line: &'static str, payload: Box<dyn std::any::Any + Send>) -> ! {
+    frame_enter();
+    frame_push(line);
+    std::panic::resume_unwind(payload)
+}
+
+/// STATE-6: the catch of a leaf closure, whose `line` is `None` when it is
+/// unnamed.
+#[cold]
+#[inline(never)]
+pub fn leaf_closure_unwind(line: Option<&'static str>, payload: Box<dyn std::any::Any + Send>) -> ! {
+    let saved = frame_enter();
+    if let Some(line) = line {
+        frame_push(line);
+    }
+    closure_rethrow(saved, payload)
+}
+
 /// Held by a generated function that calls sourced code and records no
 /// call: its drop runs after the call, so the call is never compiled to a
 /// tail jump that would leave no frame at the call (PANIC-15). A function

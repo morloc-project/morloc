@@ -663,60 +663,95 @@ resolveImports d0 =
       i <- maybe MM.getCounter MM.getCounterWithPos (AST.findExportIndex e)
       return (i, x)
 
-    -- TODO: distinguish between these expressions at the type-level
-    --       the contains unresolved imports, that later resolved
     resolveEdge ::
       Import ->
       ExprI -> -- importing module expression (with resolved exports)
       ExprI -> -- imported module expression  (with resolved exports)
       MorlocMonad [AliasedSymbol]
-    resolveEdge imp _ childX = case (importInclude imp, AST.findExport childX) of
-      (_, ExportAll) -> error "This should have been resolved already"
-      -- No include list: everything the module exports, under the
-      -- namespace prefix when the import has one.
-      (Nothing, ExportMany exps gs) ->
-        let allExps = Set.unions (exps : [exportGroupMembers g | g <- gs])
-         in return $ map (prefixAlias ns) (mapMaybe (toAliasedSymbol . snd) (Set.toList allExps))
-      (Just ass, ExportMany exps gs) -> return $ concatMap importAlias ass
-        where
-          allExps = Set.unions (exps : [exportGroupMembers g | g <- gs])
-          (termExps, typeExps) = exportMapsOf allExps
-          excludes = map unSymbol (importExclude imp)
+    resolveEdge imp parentX childX = case importArrivals imp (AST.findExport childX) of
+      Right arrivals -> return (map fst arrivals)
+      Left missing -> throwMissingImportError (hides imp) (moduleNameOf parentX) (importModuleName imp) missing
 
-          -- Resolve one item of the include list against the exports. A
-          -- `data` type brings its constructors, each aliased from the
-          -- exporter's own spelling to the bare name, under the prefix.
-          -- An UPPER item that names no type or class may still name a
-          -- constructor explicitly.
-          importAlias :: AliasedSymbol -> [AliasedSymbol]
-          importAlias (AliasedTerm (EV name) (EV alias))
-            | name `elem` excludes = []
-            | otherwise = case Map.lookup name termExps of
-                Just orig -> [prefixAlias ns (AliasedTerm orig (EV alias))]
-                Nothing -> []
-          importAlias (AliasedType (TV name) (TV alias))
-            | name `elem` excludes = []
-            | otherwise = case Map.lookup name typeExps of
-                Just (TypeSymbol t) ->
-                  AliasedType (TV name) (TV alias)
-                    : [ prefixAlias ns (AliasedTerm c (EV (ctorBaseName c)))
-                      | c <- ctorsOf allExps t
-                      , ctorBaseName c `notElem` excludes ]
-                Just (ClassSymbol _) -> [AliasedClass (ClassName name)]
-                _ -> case Map.lookup name termExps of
-                  Just orig -> [prefixAlias ns (AliasedTerm orig (EV alias))]
-                  Nothing -> []
-          importAlias (AliasedClass (ClassName name))
-            | name `elem` excludes = []
-            | otherwise = case Map.lookup name typeExps of
-                Just (ClassSymbol _) -> [AliasedClass (ClassName name)]
-                _ -> []
+    moduleNameOf :: ExprI -> MVar
+    moduleNameOf (ExprI _ (ModE m _)) = m
+    moduleNameOf _ = MV "<unknown>"
+
+    -- Each name an import brings into the importing module: its entry in
+    -- that module's scope, from the exporter's spelling to the importer's,
+    -- and the symbols it adds to the importer's own (what `(*)`
+    -- re-exports). A selector names what arrives (MOD-9); without one
+    -- everything does but what `hiding` names (MOD-22). A `data` type
+    -- carries its constructors. Under a namespace every name in scope is
+    -- qualified, and none is the importer's own (MOD-20, MOD-21). Left: the
+    -- names the selector or the hiding list asks for that are not exported.
+    importArrivals :: Import -> Export -> Either [Text] [(AliasedSymbol, [Symbol])]
+    importArrivals _ ExportAll = error "Unreachable -- all Export values should have been converted to ExportMany"
+    importArrivals imp (ExportMany exps gs) = map (namespaced (importNamespace imp)) <$> plain
       where
-        ns = importNamespace imp
+        allExps = Set.unions (exps : [exportGroupMembers g | g <- gs])
+        (termExps, typeExps) = exportMapsOf allExps
 
-    prefixAlias :: Maybe EVar -> AliasedSymbol -> AliasedSymbol
-    prefixAlias (Just (EV ns)) (AliasedTerm orig (EV alias)) = AliasedTerm orig (EV (ns <> "." <> alias))
-    prefixAlias _ sym = sym
+        plain :: Either [Text] [(AliasedSymbol, [Symbol])]
+        plain = case importInclude imp of
+          Just items -> case partitionEithers (map selectItem items) of
+            ([], selected) -> Right (concat selected)
+            (missing, _) -> Left missing
+          Nothing -> case filter (not . (`Set.member` exportedNames)) hidden of
+            [] -> Right (concatMap everything (filter keep (Set.toList (Set.map snd allExps))))
+            missing -> Left missing
+
+        hidden = map unSymbol (importExclude imp)
+        hiddenSet = Set.fromList hidden
+        hiddenTypes = Set.fromList [t | (_, TypeSymbol t@(TV n)) <- Set.toList allExps, Set.member n hiddenSet]
+        hiddenCtor t c = Set.member t hiddenTypes || Set.member (ctorBaseName c) hiddenSet
+        hiddenCtorNames = Set.fromList [ctorBaseName c | (_, CtorSymbol t c) <- Set.toList allExps, hiddenCtor t c]
+        exportedNames = Set.fromList (map (exportedName . snd) (Set.toList allExps))
+
+        exportedName (CtorSymbol _ c) = ctorBaseName c
+        exportedName sym = unSymbol sym
+
+        keep (TypeSymbol (TV n)) = not (Set.member n hiddenSet)
+        keep (ClassSymbol (ClassName n)) = not (Set.member n hiddenSet)
+        keep (TermSymbol (EV n)) = not (Set.member n hiddenSet || Set.member n hiddenCtorNames)
+        keep (CtorSymbol t c) = not (hiddenCtor t c)
+
+        everything :: Symbol -> [(AliasedSymbol, [Symbol])]
+        everything (TypeSymbol t) = [(AliasedType t t, [TypeSymbol t])]
+        everything (TermSymbol x) = [(AliasedTerm x x, [TermSymbol x])]
+        everything (ClassSymbol c) = [(AliasedClass c c, [ClassSymbol c])]
+        everything (CtorSymbol t c) = [carried t c]
+
+        -- a constructor arrives under its bare name, as a term and as the
+        -- association that lets the importer export it again with its type
+        carried :: TVar -> EVar -> (AliasedSymbol, [Symbol])
+        carried t c =
+          let base = EV (ctorBaseName c)
+           in (AliasedTerm c base, [CtorSymbol t base, TermSymbol base])
+
+        -- An UPPER item names a type, else a class, else a constructor.
+        selectItem :: AliasedSymbol -> Either Text [(AliasedSymbol, [Symbol])]
+        selectItem (AliasedTerm (EV name) alias) = case Map.lookup name termExps of
+          Just orig -> Right [(AliasedTerm orig alias, [TermSymbol alias])]
+          Nothing -> Left name
+        selectItem (AliasedType (TV name) alias) = case Map.lookup name typeExps of
+          Just (TypeSymbol t) ->
+            Right ((AliasedType (TV name) alias, [TypeSymbol alias]) : [carried alias c | c <- ctorsOf allExps t])
+          Just (ClassSymbol cls) -> Right [(AliasedClass cls cls, [ClassSymbol cls])]
+          _ -> case Map.lookup name termExps of
+            Just orig -> Right [(AliasedTerm orig (EV (unTVar alias)), [TermSymbol (EV (unTVar alias))])]
+            Nothing -> Left name
+        selectItem (AliasedClass (ClassName name) _) = case Map.lookup name typeExps of
+          Just (ClassSymbol cls) -> Right [(AliasedClass cls cls, [ClassSymbol cls])]
+          _ -> Left name
+
+        namespaced :: Maybe EVar -> (AliasedSymbol, [Symbol]) -> (AliasedSymbol, [Symbol])
+        namespaced Nothing arrival = arrival
+        namespaced (Just (EV ns)) (sym, _) = (qualified sym, [])
+          where
+            q n = ns <> "." <> n
+            qualified (AliasedTerm orig (EV a)) = AliasedTerm orig (EV (q a))
+            qualified (AliasedType orig (TV a)) = AliasedType orig (TV (q a))
+            qualified (AliasedClass orig (ClassName a)) = AliasedClass orig (ClassName (q a))
 
     -- The exports of a module keyed by name, terms apart from types and
     -- classes so a `data` type and a constructor of the same name (the
@@ -750,63 +785,36 @@ resolveImports d0 =
       Import -> -- the current node import list
       Export -> -- the imported modules export list
       MorlocMonad (Set Symbol)
-    -- No include list: import everything, under the namespace prefix when
-    -- there is one. A carried constructor arrives under its bare name, as a
-    -- term of its own and as the association that lets this module export
-    -- it again with its type.
-    filterImports _ (Import _ Nothing exclude ns) (ExportMany exports gs) =
-      let allExports = Set.unions (exports : [exportGroupMembers g | g <- gs])
-          kept = (Set.map snd allExports) `Set.difference` (Set.fromList exclude)
-       in return $ Set.unions (map (Set.fromList . map (prefixSymbol ns) . arriving) (Set.toList kept))
-      where
-        arriving (CtorSymbol t c) = [CtorSymbol t (EV (ctorBaseName c)), TermSymbol (EV (ctorBaseName c))]
-        arriving s = [s]
-    -- With an include list: only the named items, each resolved the same
-    -- way 'resolveEdge' resolves it.
-    filterImports m1 (Import m2 (Just as) (map unSymbol -> exclude) ns) (ExportMany exports gs) =
-      case partitionEithers (concatMap importAlias as) of
-        ([], imps) -> return $ Set.fromList imps
-        (missing, _) -> throwMissingImportError m1 m2 missing
-      where
-        allExports = Set.unions (exports : [exportGroupMembers g | g <- gs])
-        (termExps, typeExps) = exportMapsOf allExports
-
-        importAlias :: AliasedSymbol -> [Either Text Symbol]
-        importAlias (AliasedTerm (EV name) (EV alias))
-          | name `elem` exclude = []
-          | otherwise = case Map.lookup name termExps of
-              Just _ -> [Right (prefixSymbol ns (TermSymbol (EV alias)))]
-              Nothing -> [Left name]
-        importAlias (AliasedType (TV name) (TV alias))
-          | name `elem` exclude = []
-          | otherwise = case Map.lookup name typeExps of
-              Just (TypeSymbol t) ->
-                Right (TypeSymbol (TV alias))
-                  : concat
-                      [ map (Right . prefixSymbol ns) [CtorSymbol (TV alias) (EV base), TermSymbol (EV base)]
-                      | c <- ctorsOf allExports t
-                      , let base = ctorBaseName c
-                      , base `notElem` exclude ]
-              Just (ClassSymbol _) -> [Right (ClassSymbol (ClassName alias))]
-              _ -> case Map.lookup name termExps of
-                Just _ -> [Right (prefixSymbol ns (TermSymbol (EV alias)))]
-                Nothing -> [Left name]
-        importAlias (AliasedClass (ClassName name))
-          | name `elem` exclude = []
-          | otherwise = case Map.lookup name typeExps of
-              Just (ClassSymbol _) -> [Right (ClassSymbol (ClassName name))]
-              _ -> [Left name]
-    filterImports _ _ _ = error "Unreachable -- all Export values should have been converted to ExportMany"
-
+    filterImports m1 imp export = case importArrivals imp export of
+      Right arrivals -> return (Set.fromList (concatMap snd arrivals))
+      Left missing -> throwMissingImportError (hides imp) m1 (importModuleName imp) missing
 
     -- Build the diagnostic for a failed selective import. Names that resolve
     -- to a typeclass method get a dedicated message explaining that methods
     -- are not nameable in import lists; truly absent names get the generic
     -- "not exported" message. If both are present, both sections appear.
-    throwMissingImportError :: MVar -> MVar -> [Text] -> MorlocMonad a
-    throwMissingImportError m1 m2 missing =
+    throwMissingImportError :: Bool -> MVar -> MVar -> [Text] -> MorlocMonad a
+    throwMissingImportError hiding m1 m2 missing =
       let (methods, notExported) = partitionMissing missing
-       in MM.throwRejected $ vsep (methodSection methods m1 m2 ++ notExportedSection notExported m1 m2)
+       in MM.throwRejected $
+            if hiding
+              then vsep (hiddenMethodSection methods m1 m2 ++ notExportedSection "hides" notExported m1 m2)
+              else vsep (methodSection methods m1 m2 ++ notExportedSection "imports" notExported m1 m2)
+
+    hides :: Import -> Bool
+    hides imp = not (null (importExclude imp))
+
+    hiddenMethodSection :: [(Text, ClassName)] -> MVar -> MVar -> [MDoc]
+    hiddenMethodSection [] _ _ = []
+    hiddenMethodSection methods m1 m2 =
+      [ "Module"
+          <+> squotes (pretty m1)
+          <+> "hides typeclass methods of"
+          <+> squotes (pretty m2)
+          <> ", which go with their class:\n"
+          <+> indent 2 (vsep [pretty name <+> "(method of class" <+> squotes (pretty cls) <> ")" | (name, cls) <- methods])
+          <> "\n  Hide the class to hide its methods."
+      ]
 
     methodSection :: [(Text, ClassName)] -> MVar -> MVar -> [MDoc]
     methodSection [] _ _ = []
@@ -822,12 +830,12 @@ resolveImports d0 =
           <> "."
       ]
 
-    notExportedSection :: [Text] -> MVar -> MVar -> [MDoc]
-    notExportedSection [] _ _ = []
-    notExportedSection names m1 m2 =
+    notExportedSection :: MDoc -> [Text] -> MVar -> MVar -> [MDoc]
+    notExportedSection _ [] _ _ = []
+    notExportedSection verb names m1 m2 =
       [ "Module"
           <+> squotes (pretty m1)
-          <+> "imports names that module"
+          <+> verb <+> "names that module"
           <+> squotes (pretty m2)
           <+> "does not export"
           <> ":\n"
@@ -842,11 +850,6 @@ resolveImports d0 =
             Just cls -> ((name, cls) : methods, notExported)
             Nothing -> (methods, name : notExported)
 
-    prefixSymbol :: Maybe EVar -> Symbol -> Symbol
-    prefixSymbol (Just (EV ns)) (TermSymbol (EV name)) = TermSymbol (EV (ns <> "." <> name))
-    prefixSymbol (Just (EV ns)) (CtorSymbol t (EV name)) = CtorSymbol t (EV (ns <> "." <> name))
-    prefixSymbol _ sym = sym
-
     findSymbols :: ExprI -> Set Symbol
     findSymbols (ExprI _ (ModE _ es)) = Set.unions (map findSymbols es)
     -- A `data` declaration also records which terms are its constructors,
@@ -855,6 +858,8 @@ resolveImports d0 =
     -- the declaration desugared into.
     findSymbols (ExprI _ (TypE (ExprTypeE Nothing v _ body _ TypedefEnum))) =
       Set.fromList $ TypeSymbol v : [CtorSymbol v (EV c) | Just cs <- [dataBodyCtors body], (c, _) <- cs]
+    -- a language form of a type declared elsewhere declares nothing new
+    findSymbols (ExprI _ (TypE (ExprTypeE (Just _) (TV v) _ _ _ _))) | T.isInfixOf "." v = Set.empty
     findSymbols (ExprI _ (TypE (ExprTypeE _ v _ _ _ _))) = Set.singleton $ TypeSymbol v
     findSymbols (ExprI _ (AssE e _ _)) = Set.singleton $ TermSymbol e
     findSymbols (ExprI _ (ClsE (Typeclass _ cls _ _))) = Set.singleton $ ClassSymbol cls
@@ -863,7 +868,9 @@ resolveImports d0 =
     -- The definition of an instance does not automatically imply export or make
     -- the values available. The instance is ALWAYS relative to the class
     -- definition (either local or imported).
-    findSymbols (ExprI _ (IstE _ cls _ _ _)) = Set.singleton $ ClassSymbol cls
+    findSymbols (ExprI _ (IstE _ cls@(ClassName c) _ _ _))
+      | T.isInfixOf "." c = Set.empty
+      | otherwise = Set.singleton $ ClassSymbol cls
     findSymbols _ = Set.empty
 
     unSymbol :: Symbol -> Text
@@ -872,13 +879,6 @@ resolveImports d0 =
     unSymbol (ClassSymbol (ClassName v)) = v
     unSymbol (CtorSymbol _ (EV v)) = v
 
-    -- A carried constructor is imported under its bare name, whatever the
-    -- exporter called it.
-    toAliasedSymbol :: Symbol -> Maybe AliasedSymbol
-    toAliasedSymbol (TypeSymbol x) = Just (AliasedType x x)
-    toAliasedSymbol (TermSymbol x) = Just (AliasedTerm x x)
-    toAliasedSymbol (ClassSymbol x) = Just (AliasedClass x)
-    toAliasedSymbol (CtorSymbol _ c) = Just (AliasedTerm c (EV (ctorBaseName c)))
 
 handleTypeDeclarations ::
   DAG k e ExprI ->
@@ -913,14 +913,26 @@ handleBinops d0 = do
           clsOpSet = Set.fromList . concat $ Map.elems clsOps
 
       fixityMap <- Map.union builtinFixities <$>
-        mergeFixityMaps (thisFixityMap : [filterTerms clsOpSet m ss | (_, ss, (_, _, m)) <- es])
+        mergeFixityMaps (thisFixityMap : concat [[filterTerms clsOpSet m ss, namespacedClsOps ss cs m] | (_, ss, (_, cs, m)) <- es])
       e' <- updateBinopExprs fixityMap e
       return (e', clsOps, fixityMap)
 
     filterClsOps :: [AliasedSymbol] -> Map ClassName [EVar] -> Map ClassName [EVar]
     filterClsOps ass clsmap =
-      let clss = [cls | (AliasedClass cls) <- ass]
+      let clss = [cls | (AliasedClass cls _) <- ass]
        in Map.filterWithKey (\k _ -> elem k clss) clsmap
+
+    -- the fixities of the operators of a class imported under a namespace,
+    -- under their qualified names
+    namespacedClsOps :: [AliasedSymbol] -> Map ClassName [EVar] -> Map EVar a -> Map EVar a
+    namespacedClsOps ass clsmap fixities =
+      Map.fromList
+        [ (EV (T.dropEnd (T.length orig) alias <> op), fixity)
+        | AliasedClass (ClassName orig) (ClassName alias) <- ass
+        , orig /= alias
+        , EV op <- Map.findWithDefault [] (ClassName orig) clsmap
+        , Just fixity <- [Map.lookup (EV op) fixities]
+        ]
 
     findClassOps :: ExprI -> Map ClassName [EVar]
     findClassOps (ExprI _ (ModE _ es)) = Map.unions (map findClassOps es)

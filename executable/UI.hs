@@ -100,6 +100,7 @@ data MakeCommand = MakeCommand
   , makeInclude :: [String]
   , makeUnsafeSkipNullCheck :: Bool
   , makeUnsafeSkipUtf8Check :: Bool
+  , makeUnsafeSkipEnumCheck :: Bool
   , makeInlineSize :: Maybe Int64
   , makeNoShm :: Bool
   , makeTmpdir :: Maybe String
@@ -127,6 +128,7 @@ makeCommandParser =
     <*> optMakeInclude
     <*> optUnsafeSkipNullCheck
     <*> optUnsafeSkipUtf8Check
+    <*> optUnsafeSkipEnumCheck
     <*> optInlineSize
     <*> optNoShm
     <*> optTmpdir
@@ -748,6 +750,19 @@ optUnsafeSkipUtf8Check =
                 ++ "pass through raw output unchanged, and fail later, far "
                 ++ "from where they were made, in JSON output or in a "
                 ++ "language that decodes text."
+            )
+    )
+
+optUnsafeSkipEnumCheck :: Parser Bool
+optUnsafeSkipEnumCheck =
+  switch
+    ( long "unsafe-skip-enum-check"
+        <> help
+            ( "Let a C++ match over an enum take its last clause without "
+                ++ "testing it, so a loop over enum values can be vectorized. "
+                ++ "Unsafe: an enum value sourced C++ made out of range then "
+                ++ "takes the last clause instead of failing with no clause "
+                ++ "matched."
             )
     )
 

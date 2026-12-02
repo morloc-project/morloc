@@ -62,3 +62,36 @@ same name sees what was taken.
   golden own7-matrix-cpp caught it (15 cases read a moved payload). A check
   that recomputes last reads, or that reads the moves from the rendered
   code, would close the gap.
+- **How a let binds is decided in three layers.** [read, 2026-11-30]
+  Ownership.hs letMode (~809-829) is overridden by cppLetMode (Cpp.hs
+  ~1152-1205) and rustLetMode (Rust.hs ~3477-3483); C++ adds a take
+  letMode calls a borrow (a constructor field of a list element), Rust
+  turns every borrow outside its refs into a copy. What a projection or
+  take subject is, is computed about six times with different answers
+  (Imperative.hs getterOf ~2343-2362, letMode, borrowPlan.takeSubject
+  ~977-984, baseVar/deepVar/varIx/letSources, OwnershipCheck
+  projectionBase/projectionRoot/ctorField/getterField). takeSubject misses
+  a constructor field of a bound parameter, a list element and a field of
+  a list element, all takes the members produce, so the afterTake filter
+  on owned parts can miss them and a reference into a by-value parameter
+  or list could outlive a take of its root (OWN-1) [speculative].
+- **The OWN-8/OWN-10 lend decision is made per member.** [read,
+  2026-11-30] cppLentArm/rustLentArm (Cpp.hs ~1315, Rust.hs ~3580), lentIf
+  (~1302/~3546), keepSlot (~1221/~3512), lentReturn (~1387/~3565) decide the
+  same thing by different rules, and both recover an inner decision by
+  stripping their own rendered output (`mlc::own(` at Cpp.hs ~1280, ~1333,
+  ~1393; `Cow::into_owned(` at Rust.hs ~3573, ~3597, ~3619). No test
+  compares the two plans.
+- **planPool is a set of rule comprehensions with three fixpoints.**
+  [read, 2026-11-30] Ownership.hs (~163-470): OWN-5/6/7/8/10 and COPY-7 are
+  separate passes over the tree, settled by settle, settleTwo and
+  unblocked plus one-pass corrections (`takes0 \ (lentParts `union`
+  sourceParts)`, where lentParts reads takes0) whose sufficiency is not
+  argued. Liveness is recomputed by neededAfter, readsInPlace, keptUnder
+  and keptOnEveryPath, each over its own subset of nodes (keptUnder misses
+  serial lets, patterns and loops; keptOnEveryPath ignores an if's
+  condition). The checker reads the planner's envByValue and
+  envMovedBuilds as well as its last-read marks, checks a nested manifold
+  from an empty state, and over-reports a field of a list element
+  (OwnershipCheck.hs ctorField ~290-293) and a tag test on a bound
+  parameter.

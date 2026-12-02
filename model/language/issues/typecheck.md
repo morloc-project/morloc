@@ -251,3 +251,29 @@ literal and record gaps. Reproduced on 0.109.0 unless marked.
   record: `record R where x :: ?Int`, then `g r n = (\l -> (.(.x = n) l, l))
   r` with `g :: R -> Int -> (R, R)` fails "Cannot compare types ?Int and
   Int"; the same setter on a typed receiver (`f r n = .(.x = n) r`) passes.
+- [reproduced, 2026-11-30] Violates SIG-10. A signed `where` definition that
+  nothing uses is never checked, even inside a signed definition: `k :: Int
+  -> Int; k x = 1 where g :: a -> a; g y = x` is accepted; the same `g`
+  used is rejected (`Cannot compare types Int and a@q0`).
+- [reproduced, 2026-11-30] Display only: `typecheck` drops the class
+  constraint of an unsigned definition (`h x = map (\y -> y) x` prints `h
+  :: a b -> a b`, no Functor; `k x = 1` prints `k :: b -> a`, no Numeric).
+  Generalize.hs non-generalized path.
+- [read, 2026-11-30] Violates SUM-6. Desugar.hs checkCtorArity (~2257,
+  ~2537-2547) strips the qualifier and compares against the first
+  same-named constructor among the file's `data` declarations (in
+  alphabetical order of type name), so with `import shapes as S` and a
+  local `data Light = Circle | Square`, the pattern `(S.Circle r)` is
+  rejected with "constructor 'Circle' takes 0 arguments"; with two modules
+  in one file one module's constructor can be checked against the other's.
+  Small fix: skip qualified names and names more than one type declares.
+- [read, 2026-11-30] Typecheck.hs IfS (~1665-1680) tries subtype in both
+  directions and then coercion in both directions, so which type an `if`
+  gets depends on the order of the attempts.
+- [reproduced by review, 2026-12-01] Violates PAT-3. A clause list whose
+  patterns the checker cannot see into compiles without the exhaustiveness
+  check: PatternCheck.checkSite returns no error when a pattern converts to
+  `Unknown` (an open row, a type it cannot see into, a site whose receiver
+  is not found). `g | {base = A} = 1 | {base = C} = 2` with
+  `run x = g {base = G, count = x}` builds, and `run 1` fails at run time
+  with "no clause matched the argument".

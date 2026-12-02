@@ -102,7 +102,9 @@ lexerTests = testGroup "lexer: '|' reservation"
   , testCase "'||' remains a multi-char operator (reservation is single-char)" $
       assertEqual "" [TokLowerName "a", TokOperator "||", TokLowerName "b"] (lex' "a || b")
   , testCase "an alias-qualified constructor lexes as a namespace dot" $
-      assertEqual "" [TokLowerName "p", TokNsDot, TokUpperName "Red"] (lex' "p.Red")
+      assertEqual "" [TokUpperName "P", TokNsDot, TokUpperName "Red"] (lex' "P.Red")
+  , testCase "an alias-qualified operator lexes as one operator" $
+      assertEqual "" [TokLowerName "a", TokOperator "P.<>", TokLowerName "b"] (lex' "a P.<> b")
   , testCase "a composition written with spaces is not a qualified name" $
       assertEqual "" [TokLowerName "f", TokDot, TokUpperName "Just"] (lex' "f . Just")
   ]
@@ -231,17 +233,17 @@ constructorPatternTests = testGroup "constructor patterns"
     testCase "a qualified lowercase name cannot be a pattern variable" $
       assertBool "p.x is not a binder" . isLeft $ parseMod
         "module main (f)\n\
-        \import other as p\n\
+        \import other as P\n\
         \f :: Int -> Int\n\
-        \f | p.x = 0\n\
+        \f | P.x = 0\n\
         \  | _ = 1\n"
 
   , testCase "an alias-qualified constructor pattern is accepted" $
-      assertBool "p.Red names a constructor" . isRight $ parseMod
+      assertBool "P.Red names a constructor" . isRight $ parseMod
         "module main (f)\n\
-        \import other as p\n\
+        \import other as P\n\
         \f :: Int -> Int\n\
-        \f | p.Red = 0\n\
+        \f | P.Red = 0\n\
         \  | _ = 1\n"
 
   , -- The irrefutable side of the same trap: `go Red = ...` would bind a
@@ -254,19 +256,19 @@ constructorPatternTests = testGroup "constructor patterns"
         \f Red = 0\n"
 
   , testCase "an alias-qualified constructor cannot be a binding pattern" $
-      assertBool "p.Red is not a binder" . isLeft $ parseMod
+      assertBool "P.Red is not a binder" . isLeft $ parseMod
         "module main (f)\n\
-        \import other as p\n\
+        \import other as P\n\
         \f :: Int -> Int\n\
-        \f p.Red = 0\n"
+        \f P.Red = 0\n"
 
   , -- A dotted name whose qualifier is no import alias is most likely a
     -- composition written without spaces.
     testCase "a qualifier that is not an import alias is rejected in an expression" $
-      assertBool "area.Circle is not a qualified name" . isLeft $ parseMod
+      assertBool "Area.Circle is not a qualified name" . isLeft $ parseMod
         "module main (f)\n\
         \f :: Int -> Int\n\
-        \f = area.Circle\n"
+        \f = Area.Circle\n"
 
   , -- An operator's name may contain a dot without being qualified.
     testCase "the composition operator is still a value" $
@@ -280,9 +282,9 @@ constructorPatternTests = testGroup "constructor patterns"
   , testCase "a constructor qualified by an undeclared alias is rejected" $
       assertBool "no import is aliased q" . isLeft $ parseMod
         "module main (f)\n\
-        \import other as p\n\
+        \import other as P\n\
         \f :: Int -> Int\n\
-        \f | q.Red = 0\n\
+        \f | Q.Red = 0\n\
         \  | _ = 1\n"
 
   , testCase "an incomplete clause set with a catch-all is accepted" $

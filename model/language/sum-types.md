@@ -20,7 +20,7 @@ A constructor name belongs to one `data` type, so a constructor in an
 expression fixes the type without a signature. Two `data` types in one scope
 may not share a constructor name, and two constructors of one type may not
 differ only in letter case. Constructors are exported and imported with
-their type, and a qualified import qualifies them.
+their type, and a namespaced import qualifies them (MOD-20).
 
 ### SUM-3 A match over a `data` type is exhaustive
 Intent: proposed

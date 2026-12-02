@@ -48,3 +48,14 @@ and installing a clone of it at that commit give the same result.
   `libary: weena` installs as if no library were given and fails with
   "gives no library" rather than naming the typo; `name` is not validated
   where it is read.
+- **Imports and module headers are read by a second, text-based scanner.**
+  [read, 2026-11-30] Module.hs stripLocComments (~1763-1775) enters comment
+  mode on a line starting with `{-` without checking for `-}` on the same
+  line, never sees a `{-` opened mid-line, and does not nest (the lexer
+  does, Lexer.hs ~259-262). A file whose first line is `{- my library -}`
+  loses every following line until the next `-}`: validateModuleNameMatches
+  (~1453) then refuses the install ("no named morloc module found") and
+  extractMorlocDeps (~1729) misses its imports. Module-name-to-path
+  resolution is also written five times (findLocalModuleAt ~674,
+  systemModulePaths ~693, bareLocalMatch ~724, extractMorlocDeps.localFile
+  ~1751, findMainLocFile ~1652); they agree today.

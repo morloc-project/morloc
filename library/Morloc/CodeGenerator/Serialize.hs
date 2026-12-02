@@ -341,6 +341,68 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
       ne <- nativeExpr m e
       return . ManN $ NativeManifold m lang form' ne
 
+    nativeIfWith :: Int -> MonoExpr -> MonoExpr -> MonoExpr -> MorlocMonad NativeExpr
+    nativeIfWith m cond thenE elseE = do
+      -- EMIT-1: an operand of `&&` or `||` stays a call of its own, so a
+      -- chain is written as the language's operator rather than as nested
+      -- conditionals, whose depth some parsers bound.
+      let shortCircuit = case (thenE, elseE) of
+            (_, MonoLog _ False) -> True
+            (MonoLog _ True, _) -> True
+            _ -> False
+          operand x@(MonoManifold mo form _ e)
+            | shortCircuit = do
+                form' <- abimapM (\i _ -> contextArg i) (\i _ -> boundArg i) form
+                ownManifold mo form' e
+            | otherwise = nativeExpr m x
+          operand x = nativeExpr m x
+      condNe <- operand cond
+      thenNe <- operand thenE
+      elseNe <- operand elseE
+      -- The arms agree on one type (a suspension arm meets a suspension
+      -- arm, both closures); a Null arm defers to its sibling's type.
+      let ifType = case (thenNe, elseNe) of
+            (NullN _, _) -> typeFof elseNe
+            _ -> typeFof thenNe
+      return $ IfN ifType condNe thenNe elseNe
+
+    -- CPP-9: under --unsafe-skip-enum-check and outside --debug, a C++
+    -- cascade that tests an enum variable against every constructor of its
+    -- type, each once, takes its last clause without the test.
+    lastClauseUntested :: NativeExpr -> MorlocMonad NativeExpr
+    lastClauseUntested e = do
+      debug <- MM.gets stateDebugTrace
+      skipEnum <- MM.gets stateUnsafeSkipEnumCheck
+      let untested t = case t of
+            EnumF {} -> skipEnum
+            _ -> False
+      return $ case tagChain e of
+        Just (t, ctors)
+          | langName lang == "cpp" && not debug && untested t
+          , Set.fromList ctors == Set.fromList (typeCtors t)
+          , length ctors == length (typeCtors t) -> dropLastTest e
+        _ -> e
+
+    -- The subject's type and the constructors tested, of a cascade of tag
+    -- tests of one variable that ends in IntrNoMatch.
+    tagChain e0 = go Nothing [] e0
+      where
+        go subj acc (IfN _ (IntrinsicN _ IntrTagTest _ [s, StrN _ n]) _ rest)
+          | Just j <- varOf s, maybe True ((== j) . fst) subj =
+              go (Just (j, typeFof s)) (n : acc) rest
+        go (Just (_, t)) acc (IntrinsicN _ IntrNoMatch _ _) = Just (t, acc)
+        go _ _ _ = Nothing
+        varOf (LetVarN _ j _) = Just (False, j)
+        varOf (BndVarN _ j _) = Just (True, j)
+        varOf _ = Nothing
+
+    typeCtors (EnumF _ _ cs) = cs
+    typeCtors _ = []
+
+    dropLastTest (IfN _ _ t (IntrinsicN _ IntrNoMatch _ _)) = t
+    dropLastTest (IfN ty c t rest) = IfN ty c t (dropLastTest rest)
+    dropLastTest e = e
+
     nativeExpr ::
       Int ->
       MonoExpr ->
@@ -593,29 +655,7 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
     -- path collapsed parameterised aliases through their body's head
     -- and lost the args (see the @PolyNull@ comment in Namespace.hs).
     nativeExpr _ (MonoNull v) = NullN <$> inferType v
-    nativeExpr m (MonoIf cond thenE elseE) = do
-      -- EMIT-1: an operand of `&&` or `||` stays a call of its own, so a
-      -- chain is written as the language's operator rather than as nested
-      -- conditionals, whose depth some parsers bound.
-      let shortCircuit = case (thenE, elseE) of
-            (_, MonoLog _ False) -> True
-            (MonoLog _ True, _) -> True
-            _ -> False
-          operand x@(MonoManifold mo form _ e)
-            | shortCircuit = do
-                form' <- abimapM (\i _ -> contextArg i) (\i _ -> boundArg i) form
-                ownManifold mo form' e
-            | otherwise = nativeExpr m x
-          operand x = nativeExpr m x
-      condNe <- operand cond
-      thenNe <- operand thenE
-      elseNe <- operand elseE
-      -- The arms agree on one type (a suspension arm meets a suspension
-      -- arm, both closures); a Null arm defers to its sibling's type.
-      let ifType = case (thenNe, elseNe) of
-            (NullN _, _) -> typeFof elseNe
-            _ -> typeFof thenNe
-      return $ IfN ifType condNe thenNe elseNe
+    nativeExpr m (MonoIf cond thenE elseE) = nativeIfWith m cond thenE elseE >>= lastClauseUntested
     nativeExpr _ (MonoDoBlock _ _) =
       error "morloc bug: a suspension reached serialization unlowered (Suspension.lowerSuspensions runs first)"
     nativeExpr m (MonoEval t e) = EvalN <$> inferType t <*> nativeExpr m e
@@ -692,7 +732,7 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
                      IntrOpen, IntrClose, IntrFSchema,
                      IntrFLength, IntrStreamLayout, IntrNext, IntrStream,
                      IntrWrite, IntrSinkWrite, IntrAppend, IntrConcat, IntrFlush,
-                     IntrStdin, IntrStdout, IntrStderr, IntrThrow,
+                     IntrStdin, IntrStdout, IntrStderr, IntrThrow, IntrNoMatch,
                      IntrTell, IntrTmpfile,
                      IntrReplay, IntrTry, IntrChannel, IntrSpawn, IntrSettle] = do
           when (intr `elem` [IntrLoad, IntrRead, IntrUnpack, IntrNext, IntrOpen, IntrStdin]) $

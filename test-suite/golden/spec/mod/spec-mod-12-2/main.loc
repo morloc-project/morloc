@@ -2,8 +2,8 @@
 module main (g)
 
 import root-py
-import .a as a
-import .b as b
+import .a as A
+import .b as B
 
 g :: Int -> Int
-g x = a.f x
+g x = A.f x

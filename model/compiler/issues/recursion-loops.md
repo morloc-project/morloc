@@ -25,3 +25,10 @@ from the shapes below]
   2026-11-02] it does fire for a nullary recursive `<IO>` value (the
   CallS-as-value fallback in Express.hs keeps EffectT); delete it only
   after a nullary recursive `<IO>` test is in the suite.
+- **A nullary recursive `<IO>` where-value builds and fails at run time.**
+  [reproduced, 2026-11-30] The program in internal-errors.md without the
+  captured variable (`bump 3`) fails with "cannot reify a callable that
+  morloc did not create (None)": the tail loop returns a plain int, the
+  serial entry left by addNativeRecEntries (Express.hs ~207-286) still sees
+  `<IO> Int` and reifies it, and the caller writes the result a second time.
+  This is the missing test the bullet above asks for.

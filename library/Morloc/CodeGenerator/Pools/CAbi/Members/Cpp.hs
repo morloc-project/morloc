@@ -120,7 +120,7 @@ cppLang = ML.Lang "cpp" "cpp"
 -- | True when a conditional arm is a bare @throw. Used by 'lcMakeIf' to emit
 -- the arm as a statement rather than an assignment (see the comment there).
 isNativeThrow :: NativeExpr -> Bool
-isNativeThrow (IntrinsicN _ IntrThrow _ _) = True
+isNativeThrow (IntrinsicN _ intr _ _) | isThrowIntrinsic intr = True
 isNativeThrow (DoBlockN _ e) = isNativeThrow e
 isNativeThrow _ = False
 
@@ -550,6 +550,8 @@ data CppTranslatorState = CppTranslatorState
   , translatorTraceInfo :: Int -> Maybe (Text, Text)
   -- ^ Snapshot of 'makeTraceLabelLookup': the trace label of a call of a
   -- named function, 'Nothing' for any other manifold (DIAG-5).
+  , translatorLeaves :: Set.Set Int
+  -- ^ The leaves ('leafManifolds'), STATE-5 and STATE-6.
   , translatorDebugMode :: Bool
   -- ^ Snapshot of 'stateDebugTrace'. When True, DebugWrapS drains the
   -- traceback in 'cppDebugWrap', and no manifold pushes a frame line.
@@ -643,6 +645,7 @@ instance Defaultable CppTranslatorState where
       , translatorCScope = Map.empty
       , translatorDebugInfo = \_ -> ("", "")
       , translatorTraceInfo = \_ -> Nothing
+      , translatorLeaves = Set.empty
       , translatorDebugMode = False
       , translatorPool = emptyPoolPlan
       , translatorNoMoves = False
@@ -763,6 +766,7 @@ translate srcs es = do
         , translatorCScope = mergedCppScope
         , translatorDebugInfo = debugInfo
         , translatorTraceInfo = traceInfo
+        , translatorLeaves = leafManifolds es
         , translatorDebugMode = debugMode
         , translatorPool = pool
         , translatorNoMoves = noMoves
@@ -1076,10 +1080,15 @@ makeTheMaker flags generated includes = do
   -- a directory with spaces (iCloud Drive, Google Drive) is ordinary.
   let incs = concat [[pretty ("-iquote" <> MS.shellQuote i), pretty ("-idirafter" <> MS.shellQuote i)] | i <- generated <> ("." : includes)]
   let flags' = map pretty (flags ++ sanitizeFlags)
+      -- g++'s -O2 vectorizes no loop that needs a scalar remainder, which is
+      -- every loop over a vector of unknown length; its cheap cost model
+      -- does, for under 1% more compile time. Other compilers reject the
+      -- flag, so it is passed only where the compiler takes it.
+      vectorize = "$(${CXX:-g++} -fvect-cost-model=cheap -x c++ -fsyntax-only /dev/null 2>/dev/null && echo -fvect-cost-model=cheap)" :: MDoc
 
   let cmd =
         SysRun . Code . render $
-          [idoc|${CXX:-g++} -O2 -o #{outfile} #{src} #{hostSrc} #{hsep flags'} #{hsep incs}|]
+          [idoc|${CXX:-g++} -O2 #{vectorize} -o #{outfile} #{src} #{hostSrc} #{hsep flags'} #{hsep incs}|]
 
   return [SysRequireToolchain CppPoolToolchain, cmd]
 
@@ -1106,7 +1115,7 @@ makeSignature nativeEntries = foldWithSerialManifoldM fm
     nativeManifold (NativeManifold m _ form body) folded
       | Set.member m nativeEntries = do
           typestr <- cppTypeOf (typeMof body) >>= cppResultType m
-          own <- manifoldSignature m typestr form
+          own <- manifoldSignature m ("inline" <+> typestr) form
           return (foldlNM (<>) own folded)
       | otherwise = return (foldlNM (<>) [] folded)
 
@@ -1829,7 +1838,7 @@ PROPAGATE_ERROR(errmsg)|]
     -- result first initializes a local of the return type.
     , lcFrameReturn = \callIndex manifoldType byName e -> do
         state <- CMS.get
-        case frameLineLit state callIndex of
+        case entryFrameLit state callIndex of
           Nothing -> return Nothing
           Just _ -> do
             rt <- returnType manifoldType >>= cppResultType callIndex
@@ -2099,17 +2108,31 @@ PROPAGATE_ERROR(errmsg)|]
                 -- so a fatal signal is reported against it.
                 frameScope = "mlc::frame_scope _mlc_frame(" <> dquotes (pretty (escapeCxxStringLit frameName)) <> ");"
                 fullName = mname <> mnameExt headForm
-                decl = returnTypeStr <+> fullName <> tupled typedArgs
+                -- A native manifold is declared inline, so a higher-order
+                -- call that is given it may inline it; a serial one is
+                -- called only by a dispatch.
+                linkage = if isNothing headForm then ("inline" <+>) else id
+                decl = linkage (returnTypeStr <+> fullName <> tupled typedArgs)
                 -- STATE-5: a named function records its call; the pop is in
                 -- its return statement ('lcFrameReturn'). STATE-6: a closure,
                 -- which code outside morloc may call and whose failure it may
                 -- catch, restores the depth it found when a failure leaves it.
-                framePush = case frameLineLit state callIndex of
+                framePush = case entryFrameLit state callIndex of
                   Just lit -> ["mlc::frame_push(" <> lit <> ");"]
                   Nothing -> []
+                leaf = Set.member callIndex (translatorLeaves state)
+                unwindLit = maybe "nullptr" id (frameLineLit state callIndex)
                 innerBlock
                   -- STATE-6: a failure passes on as it was thrown.
                   | debugMode = vsep (frameScope : priorLines' <> [body])
+                  -- STATE-5, STATE-6: a leaf does its frame work only when a
+                  -- failure leaves it.
+                  | leaf && isClosure =
+                      block 4 "try" (vsep (priorLines' <> [body]))
+                        <+> block 4 "catch (...)" ("_mlc_leaf_closure_unwind(" <> unwindLit <> ");")
+                  | leaf, Just lit <- frameLineLit state callIndex =
+                      block 4 "try" (vsep (priorLines' <> [body]))
+                        <+> block 4 "catch (...)" ("_mlc_leaf_unwind(" <> lit <> ");")
                   | isClosure =
                       vsep
                         [ "size_t _mlc_saved = mlc::frame_enter();"
@@ -2246,14 +2269,24 @@ PROPAGATE_ERROR(errmsg)|]
                   return [idoc|mlc_pap_sig<#{sig}>::make(std::bind(#{bindArgs}), #{midDoc}, #{reifyThunk}, "cpp", #{schemas})|]
               | otherwise ->
                   return [idoc|MorlocClosure<#{sig}>{ std::bind(#{bindArgs}), #{midDoc}, #{reifyThunk} }|]
-            -- A closure that never crosses: a plain std::bind (OWN-3). The
-            -- other forms name their captures twice.
+            -- A closure that never crosses: a lambda holding copies of its
+            -- captures (OWN-3), whose own type lets a higher-order call
+            -- inline the manifold, where a std::bind of a function pointer
+            -- is called through the pointer. It forwards what it is given,
+            -- as std::bind does, so a by-value form takes an rvalue (OWN-7).
+            -- The other forms name their captures twice.
             (Nothing, Nothing) -> do
               ctxDocs <- mapM capture contextArgs
               -- A crossing, pap or staged closure is not wrapped: reify
               -- finds it by its own target type.
               when twin (noteOwning mname sig)
-              return [idoc|std::bind(#{cat (punctuate "," (callee : (ctxDocs ++ vs')))})|]
+              let caps = ["mlcC" <> viaShow j | j <- [0 .. length contextArgs - 1]]
+                  params = ["mlcA" <> viaShow j | j <- [0 .. length boundArgs - 1]]
+                  captureList = cat (punctuate "," [c <+> "=" <+> d | (c, d) <- zipSame caps ctxDocs])
+                  paramList = cat (punctuate "," ["auto&&" <+> a | a <- params])
+                  forwarded = ["std::forward<decltype(" <> a <> ")>(" <> a <> ")" | a <- params]
+                  call = callee <> tupled (caps ++ forwarded)
+              return [idoc|[#{captureList}](#{paramList}) -> decltype(auto) { return #{call}; }|]
       where
         capture a@(Arg i (Native tf))
           | Just m <- readMay (T.unpack (MT.drop 1 (render mname))), not (isFunctionValue tf) = do
@@ -2382,6 +2415,13 @@ PROPAGATE_ERROR(errmsg)|]
       (if T.null userName then "_" else userName)
         <> " [cpp] (mid=" <> T.pack (show callIndex)
         <> (if T.null srclocStr then "" else ", " <> srclocStr) <> ")"
+
+    -- The trace line a manifold pushes on entry: a named call that is not a
+    -- leaf (STATE-5).
+    entryFrameLit :: CppTranslatorState -> Int -> Maybe MDoc
+    entryFrameLit state callIndex
+      | Set.member callIndex (translatorLeaves state) = Nothing
+      | otherwise = frameLineLit state callIndex
 
     frameLineLit :: CppTranslatorState -> Int -> Maybe MDoc
     frameLineLit state callIndex

@@ -1,7 +1,7 @@
 module main (test)
 
 import root-py
-import .helpers as h
+import .helpers as H
 
 test :: [Int]
-test = map h.double [1, 2, 3]
+test = map H.double [1, 2, 3]

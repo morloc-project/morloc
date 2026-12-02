@@ -651,8 +651,8 @@ reduce ai
     (hoisted, e1n) <- hoistThunkArgs e1n0
     let normalized x = if raw then reduce ai x else return x
     wrapLets i1 tb1 hoisted =<< case () of
-      _ | isFunctionType tv, AnnoS (Idx ti _) tc (IntrinsicS IntrThrow msg) <- e1n ->
-            retypeThrow ti i1t tc msg
+      _ | isFunctionType tv, AnnoS (Idx ti _) tc (IntrinsicS intr msg) <- e1n, isThrowIntrinsic intr ->
+            retypeThrow intr ti i1t tc msg
         | isValue e1n && (ai || nrefs <= 1 || isScalarLiteral e1n) ->
             substituteAnnoS v e1n e2 >>= reduce ai . rebuild
         | isValue e1n -> share normalized v e1n e2
@@ -749,9 +749,9 @@ reduce ai (AnnoS g c (AppS headA es)) = do
       wrapLets g c (concat binds) (AnnoS g c (IfS cond th' el'))
     -- A throw, applied: its arguments are evaluated, then it throws, at the
     -- type of the application.
-    AnnoS (Idx ti _) tc (IntrinsicS IntrThrow msg) -> do
+    AnnoS (Idx ti _) tc (IntrinsicS intr msg) | isThrowIntrinsic intr -> do
       binds <- concat <$> mapM (fmap fst . bindArg ai) es
-      wrapLets g c binds =<< retypeThrow ti (annT g) tc msg
+      wrapLets g c binds =<< retypeThrow intr ti (annT g) tc msg
     _ -> AnnoS g c . AppS headA' <$> mapM (reduce ai) es
   where
     annT (Idx _ t) = t
@@ -1522,10 +1522,10 @@ isLam (AnnoS _ _ (LamS _ _)) = True
 isLam _ = False
 
 -- | A throw at another type.
-retypeThrow :: Int -> Type -> c -> [AnnoS (Indexed Type) One c] -> MorlocMonad (AnnoS (Indexed Type) One c)
-retypeThrow from t c msg = do
+retypeThrow :: Intrinsic -> Int -> Type -> c -> [AnnoS (Indexed Type) One c] -> MorlocMonad (AnnoS (Indexed Type) One c)
+retypeThrow intr from t c msg = do
   ix <- newIndex from
-  return (AnnoS (Idx ix t) c (IntrinsicS IntrThrow msg))
+  return (AnnoS (Idx ix t) c (IntrinsicS intr msg))
 
 -- | Split a suspension-building application into the arguments that are not
 -- values (to be bound by lets, returned in order) and the application of the

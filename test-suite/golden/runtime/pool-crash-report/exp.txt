@@ -6,8 +6,8 @@ cpp_failed
 cpp_signal
 cpp_manifold
 via_failed
-via_innermost
-via_not_outer
+via_caller
+via_not_leaf
 rust_failed
 rust_signal
 rust_manifold

@@ -25,3 +25,17 @@ Language.makeExecutableName's compiled list, Pool.memberFor). [read,
   test covers plugins.
 - **Dead registry functions.** Unused: registryMakeExecutablePoolName, registryMakeSourcePoolName,
   registryMakeExtension, registrySerialType, Monad.readLang.
+- [read, 2026-11-30] More language-name sites: 47 `case` on a language in
+  17 files and about 70 literal language names in 22 files outside
+  DataFiles; new ones include Serialize.hs holdsNatively (~920), Infer.hs
+  (~471), Express.hs (~1208, ~1218, and ~1316, which re-parses lang.yaml on
+  every call), SystemConfig.hs (~632-660) and Pool.memberFor (equality with
+  cppLang/rustLang). LowerConfig has 88 fields, many of them decision hooks
+  (lcLentIf, lcKeepCallArg, lcTwinCall, lcBuildOwnership) rather than
+  spellings. "Pass by value" scalars differ: Cpp.hs isScalarCppType (~184)
+  vs Rust.hs rustIsCopy/copyScalars (~515, ~536), which omits usize, isize,
+  char, i128 and u128, so a by-value Rust parameter of those types gets a
+  reference and rustc rejects it. ldKeyAccess is a string with a fallback
+  (Generic.hs ~1222) while ldFieldAccess beside it is an enum. Text-keyed
+  per-language state: stateHoldCache, stateLangParams, `depPolicy "py"`,
+  PackageMeta's per-language fields, and ExposeSet, which has no rust field.

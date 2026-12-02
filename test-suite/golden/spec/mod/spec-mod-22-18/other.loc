@@ -1,0 +1,7 @@
+module (*)
+
+import root
+
+infixl 7 <+>
+(<+>) :: Int -> Int -> Int
+(<+>) x y = x * y
