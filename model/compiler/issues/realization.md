@@ -121,3 +121,27 @@ preference, then size).
   and is reached only through strict positions (no conditional arm, lambda
   or `@try` region). Open in COST-13: whether EVAL-3 lets such a value be
   computed in the caller's pool.
+- **A lambda handed to Python is realized in C++.** [reproduced,
+  2026-12-04] A compiler bug, "Express.hs:1491: a lambda value is realized
+  in cpp inside an expression realized in py", located at the lambda.
+  Program (sources: `addr`, `applyAll` in C++, `pymap` in Python):
+
+  ```
+  record Fs where
+    fa :: Real -> Real
+  mkRec :: Real -> Fs
+  mkRec k = { fa = \x -> addr x k }
+  useRec :: Fs -> Int -> Int
+  useRec r x = applyAll [.fa r, .fa r] x
+  runRec :: Real -> [Int] -> [Int]
+  runRec k xs = pymap (\x -> useRec r x) xs where
+    r = mkRec k
+  ```
+
+  `runRec 2.0 '[1,2]'` should print `[6,8]`. It builds and runs when `.fa
+  r` is read once, when `mkRec k` is passed inline instead of where-bound,
+  when the record literal is inline, or when `useRec r` is passed as a
+  partial application. Narrowed: Realize.hs collapseExpr gives a LamS its
+  parent's language (`l1`), so the lambda was collapsed under a parent
+  realized in C++; the likely path is the copy of the where-bound `r`
+  (ctxCopies) once `useRec` reads `r` twice. Not traced further.

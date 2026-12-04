@@ -31,18 +31,22 @@ import Test.Tasty.HUnit
 import Morloc.CodeGenerator.EffectBoundary
   ( BoundaryContext (..)
   , boundaryExpectsPlain
+  , checkEffectBoundaries
   , polyOuterType
   )
+import qualified Morloc.Monad as MM
+import Spec.Common (emptyConfig)
 import Morloc.CodeGenerator.Namespace
   ( ExecutableExpressionPool (..)
   , ManifoldForm (..)
   , ManifoldKind (..)
   , PolyExpr (..)
+  , PolyHead (..)
   , RemoteForm (..)
   , Three (..)
   )
 import Morloc.Language (Lang (..))
-import Morloc.Namespace.Prim (Indexed, IndexedGeneral (Idx), TVar (TV))
+import Morloc.Namespace.Prim (Indexed, IndexedGeneral (Idx), TVar (TV), defaultValue)
 import Morloc.Namespace.Type (Type (..))
 
 effectBoundaryTests :: TestTree
@@ -50,7 +54,29 @@ effectBoundaryTests =
   testGroup "EffectBoundary"
     [ boundaryContextTests
     , polyOuterTypeTests
+    , checkTests
     ]
+
+-- The invariant check refuses, as a compiler bug, a value at a boundary
+-- that expects a plain one when it cannot type the value.
+checkTests :: TestTree
+checkTests =
+  testGroup
+    "checkEffectBoundaries"
+    [ testCase "an untyped value at the export root is a compiler bug" $
+        runCheck (PolyApp (PolyInt (Idx 0 (TV "Int")) 1) []) >>= \r -> case r of
+          (Left e, st) -> assertBool ("expected a compiler bug, got: " <> show e) (MM.isDefect st e)
+          (Right _, _) -> assertFailure "expected a compiler bug"
+    , testCase "data built in place at the export root passes" $
+        runCheck (PolyTuple (Idx 0 (TV "Tuple2")) [(idxInt, bndVarInt), (idxInt, bndVarInt)]) >>= \r -> case r of
+          (Left e, _) -> assertFailure ("expected acceptance, got: " <> show e)
+          (Right _, _) -> return ()
+    ]
+  where
+    runCheck body = do
+      config <- emptyConfig
+      ((x, _), st) <- MM.runMorlocMonad Nothing 0 config defaultValue (checkEffectBoundaries (PolyHead dummyLang 1 [] body))
+      return (x, st)
 
 -- Every 'BoundaryContext' returns the expected calling convention.
 -- Kept as a data-table test so adding a new context requires editing

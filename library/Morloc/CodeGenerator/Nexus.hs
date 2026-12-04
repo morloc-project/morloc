@@ -429,16 +429,27 @@ getFData (t, i, lang, doc, sockets) = do
 -- result type. A suspension below the root has no such form
 -- ('checkExportedHigherOrder' rejects it before this runs).
 makeSerialASTs :: Int -> Lang -> Type -> MorlocMonad ([SerialAST], SerialAST)
-makeSerialASTs mid lang (FunT ts t) = do
-  ss <- mapM (makeSerialAST mid lang . hostRoot) ts
-  s <- makeSerialAST mid lang (hostRoot t)
-  return (ss, s)
-makeSerialASTs mid lang t = do
-  s <- makeSerialAST mid lang (hostRoot t)
-  return ([], s)
+makeSerialASTs mid lang t0 = do
+  let host t = hostRootAt mid t >>= makeSerialAST mid lang
+  case t0 of
+    FunT ts t -> (,) <$> mapM host ts <*> host t
+    t -> (,) [] <$> host t
 
 -- | The type a value has on the host side of the program boundary: the
--- result of a root suspension, the value itself otherwise.
+-- result of a root suspension, the value itself otherwise. The boundary
+-- pass reads only a written root suspension, so one spelled through a name
+-- is a compiler bug.
+hostRootAt :: Int -> Type -> MorlocMonad Type
+hostRootAt _ (EffectT _ t) = return t
+hostRootAt i t = do
+  scope <- MM.gets stateGeneralTypedefs
+  case typeOf (TE.unWhnf (TE.whnf scope (type2typeu t))) of
+    EffectT _ _ ->
+      MM.throwCompilerBugAt i $
+        "the exported type" <+> pretty t <+> "names a root suspension through an alias, which the export boundary does not see"
+    _ -> return t
+
+-- | 'hostRootAt' without the check.
 hostRoot :: Type -> Type
 hostRoot (EffectT _ t) = t
 hostRoot t = t
@@ -471,47 +482,48 @@ makeGastSerialASTs i t = do
 -- being compiled. Names the offending position (argument N or return
 -- type) and echoes the full signature so the user can locate the fix.
 checkExportedHigherOrder :: Int -> EVar -> Type -> MorlocMonad ()
-checkExportedHigherOrder i name t = case findOffender t of
-  Nothing -> return ()
-  Just (locDesc, offender) ->
-    MM.throwSourcedError i $
-      "Cannot generate a CLI subcommand for" <+> squotes (pretty name)
-        <+> "--" <+> locDesc <> ":"
-        <> line <> indent 2 (pretty offender)
-        <> line
-        <> line <> "Full signature:"
-        <> line <> indent 2 (pretty name <+> "::" <+> pretty t)
-        <> line
-        <> line <> vcat
-            [ "Exports from the top-level module become CLI subcommands in"
-            , "the compiled nexus. Subcommand arguments and results are"
-            , "passed as serialized data on the command line, so they"
-            , "cannot contain functions -- there is no wire form for a"
-            , "closure."
-            ]
-  where
-    findOffender :: Type -> Maybe (MDoc, Type)
-    findOffender (FunT ts ret) =
-      case [(n, a) | (n, a) <- indexedFrom 1 ts, Serial.containsFunT a] of
-        ((n, a) : _) -> Just ("argument" <+> pretty n <+> "is a function", a)
-        [] | Serial.containsFunT ret ->
-             Just ("return type contains a function", ret)
-           | otherwise -> case [(n, a) | (n, a) <- indexedFrom 1 ts, nestedSuspension a] of
-               ((n, a) : _) -> Just ("argument" <+> pretty n <+> "holds a suspension below its root", a)
-               [] | nestedSuspension ret ->
-                    Just ("return type holds a suspension below its root", ret)
-                  | otherwise -> Nothing
-    findOffender ty
-      | Serial.containsFunT ty = Just ("exported value is or contains a function", ty)
-      | nestedSuspension ty = Just ("exported value holds a suspension below its root", ty)
-      | otherwise = Nothing
-
-    -- A suspension at the root of an argument or result is adapted at the
-    -- program boundary (built from, or run for, the caller); one nested in
-    -- a container, an optional or another suspension has no value form the
-    -- caller could send or receive.
-    nestedSuspension :: Type -> Bool
-    nestedSuspension = Serial.containsEffectT . hostRoot
+checkExportedHigherOrder i name t = do
+  mapM_ (hostRootAt i) (case t of FunT ts ret -> ret : ts; _ -> [t])
+  scope <- MM.gets stateGeneralTypedefs
+  let containsFunT = Serial.containsFunTIn scope
+      -- A suspension at the root of an argument or result is adapted at the
+      -- program boundary (built from, or run for, the caller); one nested in
+      -- a container, an optional or another suspension has no value form the
+      -- caller could send or receive.
+      nestedSuspension = Serial.containsEffectTIn scope . hostRoot
+      findOffender :: Type -> Maybe (MDoc, Type)
+      findOffender (FunT ts ret) =
+        case [(n, a) | (n, a) <- indexedFrom 1 ts, containsFunT a] of
+          ((n, a) : _) -> Just ("argument" <+> pretty n <+> "is a function", a)
+          [] | containsFunT ret ->
+               Just ("return type contains a function", ret)
+             | otherwise -> case [(n, a) | (n, a) <- indexedFrom 1 ts, nestedSuspension a] of
+                 ((n, a) : _) -> Just ("argument" <+> pretty n <+> "holds a suspension below its root", a)
+                 [] | nestedSuspension ret ->
+                      Just ("return type holds a suspension below its root", ret)
+                    | otherwise -> Nothing
+      findOffender ty
+        | containsFunT ty = Just ("exported value is or contains a function", ty)
+        | nestedSuspension ty = Just ("exported value holds a suspension below its root", ty)
+        | otherwise = Nothing
+  case findOffender t of
+    Nothing -> return ()
+    Just (locDesc, offender) ->
+      MM.throwSourcedError i $
+        "Cannot generate a CLI subcommand for" <+> squotes (pretty name)
+          <+> "--" <+> locDesc <> ":"
+          <> line <> indent 2 (pretty offender)
+          <> line
+          <> line <> "Full signature:"
+          <> line <> indent 2 (pretty name <+> "::" <+> pretty t)
+          <> line
+          <> line <> vcat
+              [ "Exports from the top-level module become CLI subcommands in"
+              , "the compiled nexus. Subcommand arguments and results are"
+              , "passed as serialized data on the command line, so they"
+              , "cannot contain functions -- there is no wire form for a"
+              , "closure."
+              ]
 
 -- | A constructor's tag: its position in its type's declaration order,
 -- read off the subject's own type. The typechecker has already resolved
@@ -627,8 +639,9 @@ annotateGasts (x0@(AnnoS (Idx i gtype) _ _), docs) = do
     letBinds = mapM (\(v, e1) -> heldSuspension "bound with let" e1 >> (,) (render (pretty v)) <$> toNexusExpr e1)
 
     writeCheck :: Int -> Intrinsic -> AnnoS (Indexed Type) One () -> MorlocMonad ()
-    writeCheck ix intr (AnnoS (Idx _ vt) _ _) =
-      Serial.checkWriteDataType ix intr (Serial.containsEffectT vt || Serial.containsFunT vt) (pretty vt)
+    writeCheck ix intr (AnnoS (Idx _ vt) _ _) = do
+      scope <- MM.gets stateGeneralTypedefs
+      Serial.checkWriteDataType ix intr (Serial.containsEffectTIn scope vt || Serial.containsFunTIn scope vt) (pretty vt)
 
     emitIFileWalkX
       :: Type

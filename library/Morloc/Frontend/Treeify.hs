@@ -39,7 +39,7 @@ import Morloc.Frontend.Namespace
 import qualified Morloc.Monad as MM
 import qualified Morloc.Frontend.Instances as FI
 import Morloc.Frontend.Instances (MethodTerm (..))
-import Morloc.Typecheck.Internal (collectEffLabels, instanceArgHead, patternAccessibleMethod, structuralMethods)
+import Morloc.Typecheck.Internal (collectEffLabels, collectEffVarNames, instanceArgHead, patternAccessibleMethod, structuralMethods)
 import qualified Morloc.DataFiles as DF
 import qualified Morloc.Config as MC
 import Control.Monad.IO.Class (liftIO)
@@ -389,18 +389,21 @@ languageDescriptorText lang =
 --     result row. This holds for all functions, sourced or defined --
 --     a sourced handler may discharge an *escapable* effect, but no
 --     function (not even a sourced one) may silently consume an
---     inescapable one. Effect variables always propagate (they appear
---     in the result), so they satisfy the rule automatically.
+--     inescapable one. An effect variable may stand for an inescapable
+--     effect, so one in a parameter row must also be in the result row.
 checkDeclaredEffects :: DAG MVar [AliasedSymbol] ExprI -> MorlocMonad ()
 checkDeclaredEffects d = do
   declared <- MM.gets stateEffects
   mapM_ (AST.checkExprI (checkNode declared)) (DAG.nodes d)
+  -- expression annotations were removed from the tree by
+  -- 'linkAndRemoveAnnotations' and are held by the index they annotate
+  anns <- MM.gets stateAnnotations
+  mapM_ (\(i, t) -> checkTypes declared i [t] []) (Map.toList anns)
   where
     checkNode :: Map.Map EffectLabel Bool -> ExprI -> MorlocMonad ()
-    checkNode declared (ExprI i e) = do
+    checkNode declared (ExprI i e) =
       let tys = case e of
             SigE (Signature _ _ et) -> [etype et]
-            AnnE _ t -> [t]
             TypE (ExprTypeE _ _ _ t _ _) -> [t]
             ClsE (Typeclass _ _ _ sigs) -> [etype et | Signature _ _ et <- sigs]
             _ -> []
@@ -409,7 +412,11 @@ checkDeclaredEffects d = do
           heads = case e of
             IstE _ _ _ ts _ -> ts
             _ -> []
-          used = Set.unions (map collectEffLabels (tys <> heads))
+       in checkTypes declared i tys heads
+
+    checkTypes :: Map.Map EffectLabel Bool -> Int -> [TypeU] -> [TypeU] -> MorlocMonad ()
+    checkTypes declared i tys heads = do
+      let used = Set.unions (map collectEffLabels (tys <> heads))
           undeclared = Set.filter (\l -> not (Map.member l declared)) used
       case Set.toList undeclared of
         (lbl0 : rest) ->
@@ -427,24 +434,35 @@ checkDeclaredEffects d = do
                   <+> pretty lbl0 <> "`) and import it."
         [] -> do
           let leaked = Set.unions (map (inescapableLeak declared) tys)
-          if Set.null leaked
-            then return ()
-            else MM.throwSourcedError i (leakMessage leaked)
+              leakedVars = Set.unions (map effectVarLeak tys)
+          unless (Set.null leaked) $ MM.throwSourcedError i (leakMessage leaked)
+          unless (Set.null leakedVars) $ MM.throwSourcedError i (varLeakMessage leakedVars)
 
 -- | The inescapable effect labels in a function type's parameters that its
 -- result does not carry.
 inescapableLeak :: Map.Map EffectLabel Bool -> TypeU -> Set.Set EffectLabel
 inescapableLeak declared ty =
-  let (params, ret) = uncurryFun ty
+  let (params, ret) = uncurryFunU ty
       paramLabels = Set.unions (map collectEffLabels params)
       inescapable = Set.filter (\l -> Map.lookup l declared == Just False) paramLabels
    in Set.difference inescapable (collectEffLabels ret)
-  where
-    -- Peel quantifiers and uncurry to (all parameters, final result).
-    uncurryFun (ForallU _ t) = uncurryFun t
-    uncurryFun (FunU ps r) =
-      let (ps', r') = uncurryFun r in (ps ++ ps', r')
-    uncurryFun t = ([], t)
+
+-- | The effect variables in a function type's parameters that its result
+-- does not carry. A variable may be instantiated to an inescapable effect,
+-- so it is held to the rule of an inescapable label (EFF-13).
+effectVarLeak :: TypeU -> Set.Set TVar
+effectVarLeak ty =
+  let (params, ret) = uncurryFunU ty
+   in Set.difference
+        (Set.fromList (concatMap collectEffVarNames params))
+        (Set.fromList (collectEffVarNames ret))
+
+-- | Peel quantifiers and uncurry to (all parameters, final result).
+uncurryFunU :: TypeU -> ([TypeU], TypeU)
+uncurryFunU (ForallU _ t) = uncurryFunU t
+uncurryFunU (FunU ps r) =
+  let (ps', r') = uncurryFunU r in (ps ++ ps', r')
+uncurryFunU t = ([], t)
 
 -- | The diagnostic for inescapable effects an argument performs that the
 -- result does not carry (EFF-13).
@@ -457,6 +475,18 @@ leakMessage leaked =
     <+> "An inescapable effect performed via an argument must"
     <+> "propagate to the result (only a sourced handler may"
     <+> "discharge an escapable effect)."
+
+-- | The diagnostic for effect variables an argument performs that the
+-- result does not carry (EFF-13).
+varLeakMessage :: Set.Set TVar -> MDoc
+varLeakMessage vs =
+  "Effect variable"
+    <> (if Set.size vs > 1 then "s" else "")
+    <+> hcat (punctuate ", " (map (squotes . pretty) (Set.toList vs)))
+    <+> (if Set.size vs > 1 then "appear" else "appears")
+    <+> "in an argument but not in the result row."
+    <+> "The variable may stand for an inescapable effect, which an"
+    <+> "argument may not perform without the result carrying it."
 
 -- | An instance's methods at the instance's types follow the rule
 -- 'checkDeclaredEffects' holds signatures to: a class method whose argument

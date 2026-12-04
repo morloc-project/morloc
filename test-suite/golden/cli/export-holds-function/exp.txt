@@ -1,0 +1,5 @@
+Cannot generate a CLI subcommand for 'mk'
+Cannot generate a CLI subcommand for 'mkRec'
+Cannot generate a CLI subcommand for 'useR'
+Cannot generate a CLI subcommand for 'mkP'
+Cannot generate a CLI subcommand for 'box'

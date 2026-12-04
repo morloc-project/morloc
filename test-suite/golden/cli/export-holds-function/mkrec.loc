@@ -1,0 +1,16 @@
+module main (mkRec)
+
+import root-py
+
+source Py from "lib.py" ("inc")
+
+inc :: Int -> Int
+
+data Holder = Fn (Int -> Int) Int | Nil
+
+record HR where
+  fn :: Int -> Int
+  n :: Int
+
+mkRec :: Int -> HR
+mkRec x = { fn = inc, n = x }

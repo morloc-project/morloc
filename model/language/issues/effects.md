@@ -46,22 +46,3 @@ on 0.109.0 (dev 3a238d96) unless marked.
   2026-10-21] A Python source declared `-> <IO> (Try Str ())` returning
   `{"Ok": [None]}` (the native form is `("Ok", (None,))`) made a bare
   statement fail "Error: run failed / 0"; nothing names the bad value.
-- [read, 2026-11-30] Violates EFF-7. `!e` in a `match` scrutinee loses its
-  bind: `f p = match !(readFile p) | "" = 0 | _ = 1` fails on an unbound
-  internal name `_eval_N`. desugarMatch binds the scrutinee with a `let`
-  (Desugar.hs ~2658; findHoistableBang has no match case), and
-  Restructure.hs hoistIn on a let (~1179) discards the hoists of each
-  binding's right-hand side, relying on Desugar rejecting `!` in a let; the
-  same holds for legacyGroupTupE (Desugar.hs ~1686). As the final statement
-  of a do-block it works by accident. Fix: hoistIn returns the right-hand
-  side hoists ahead of the let. [read, 2026-12-04] The same holds for `!`
-  in the first condition of a guard in a let's right-hand side (`let x =
-  (? !(isEmpty p) = 1 : 2) in x`): findHoistableBang treats CGuardExprE as
-  a boundary (Desugar.hs ~2693), so it is not refused and its hoist is
-  lost.
-- [read, 2026-12-04] Against EFF-12/EFF-13. Effect labels in an expression
-  annotation are never checked: Treeify.hs checkDeclaredEffects (~148)
-  runs after linkAndRemoveAnnotations (~139) has removed every AnnE, so
-  its `AnnE _ t -> [t]` arm (~403) is dead. `f x = (g x :: <NoSuchEffect>
-  Int)` raises no "Undeclared effect", and the leak check never sees
-  annotation types.

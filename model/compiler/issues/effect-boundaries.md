@@ -53,20 +53,29 @@ fails loudly naming itself.
   now refused with a located error (EffectBoundary.hs rewrite PolyPat,
   ~326-365); before, the pool failed to compile. Real support (adapt each
   leaf, Outbound for a setter's values) is missing.
-- **Suspension tests read only a written outer `EffectT`.** [read,
-  2026-12-04] EBND-1/EBND-2. An effect row spelled through an alias (`type
-  IOInt = <IO> Int`) is not seen by insertExportBoundaries (thunkArgIds
-  ~1340, hasOuterEffect ~174), forceReturnPosition (~1291), Express.hs
-  extractReturnEffects (~108) and its CallS cases, LambdaEval.hs
-  hoistThunkArgs (~1536) or Value.hs isSuspension; sourceCall expands with
-  expandT. Untested: an export `Int -> IOInt` or a command argument of
-  type `IOInt` (golden evaluation/suspension-alias writes the rows out).
-- **The boundary checker passes what it cannot type.** [read, 2026-12-04]
-  EBND-1. checkEffectBoundaries' walk (~188-218) treats a node whose
-  polyOuterType is Nothing (an application of a lambda manifold, a
-  lambda-form manifold at a callee return) as passed.
+- **Suspension tests read only a written outer `EffectT`.** [not
+  reproduced, 2026-12-04] EBND-1/EBND-2. The tests read the written layer:
+  insertExportBoundaries (thunkArgIds, hasOuterEffect), forceReturnPosition,
+  Express.hs extractReturnEffects and its CallS cases, LambdaEval.hs
+  hoistThunkArgs and Value.hs isSuspension. Types reach them expanded in
+  every shape probed (exports, command arguments, sourced and cross-pool
+  `type IOInt = <IO> Int`). checkEffectBoundaries (walk and walkCallee)
+  and the nexus export (Nexus.hs hostRootAt) refuse, as a compiler bug, a
+  type that names a suspension through an alias, so they cannot miss one
+  silently; the other sites have no such guard.
 - **A cross-pool argument of unknown outer type is not converted.**
   [not reproduced, 2026-12-04] crossPool.crossArg (~602) skips an argument
   whose polyOuterType is Nothing (a record, list or tuple literal, a
   lambda manifold). Probe: an inline record literal with an effectful
   function field passed across py<->rust printed the correct `ok 105`.
+- **A relayed packet is assumed plain at a plain-expecting boundary.**
+  [read, 2026-12-04] EBND-1. EffectBoundary.hs untypedType judges
+  `PolyBndVar (A _)` plain: a passthrough has no type in this pool (Express.hs
+  builds it from a manifold's untyped arguments, ~1375, ~1581, ~1614, ~1664,
+  ~1991, ~2222), so the check rests on the pool that made the packet having
+  run its suspension before sending it. Nothing checks that here. A typed
+  variable (`B`, `C`) is judged by its type. `applied` looks through a
+  head's return, let, wrap, conditional (when both arms agree) and
+  manifold, but not a passthrough: a variable head is always a typed
+  `PolyExe` (expressPolyApp ~2034-2061 wraps it in `localApply`), so a
+  passthrough head would stop as a compiler bug.

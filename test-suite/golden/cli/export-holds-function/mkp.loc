@@ -1,0 +1,16 @@
+module main (mkP)
+
+import root-py
+
+source Py from "lib.py" ("inc")
+
+inc :: Int -> Int
+
+data Holder = Fn (Int -> Int) Int | Nil
+
+record HR where
+  fn :: Int -> Int
+  n :: Int
+
+mkP :: Int -> HR
+mkP x = { fn = \y -> y, n = x }

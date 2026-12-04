@@ -1168,23 +1168,29 @@ hoistEvals = DAG.mapNodeM hoistNode
     hoistIn (ExprI i (AnnE subject ty)) = do
       subject' <- hoistBoundary subject
       return (ExprI i (AnnE subject' ty), [])
-    -- LetE is a self-boundary. Desugar rejects any hoistable bang in a
-    -- binding RHS (see 'rejectHoistableBangInLetRhs'), so hoists from
-    -- binding RHSs are always empty here -- we still recurse through
-    -- them so a bang inside a nested boundary (lambda body, nested do,
-    -- guard branch, ann subject, nested let) gets rewritten. Body
-    -- hoists become fresh bindings appended after all original ones,
-    -- and the whole let wraps in a DoBlockE so 'collectDoEffects'
-    -- sees the effect firing point.
+    -- Desugar rejects a hoistable bang in the RHS of an expression let the
+    -- user wrote (see 'rejectHoistableBangInLetRhs'), and a do-block let is
+    -- handled by 'hoistDoChain'. A let Desugar builds itself binds a match
+    -- scrutinee or a group subject, whose bang binds at the enclosing
+    -- statement (EFF-7). Such a let has one binding, so its hoists cannot
+    -- read a name the let binds. The body is a self-boundary:
+    -- its hoists become fresh bindings after the original ones, and the
+    -- whole let wraps in a DoBlockE so 'collectDoEffects' sees the effect
+    -- firing point.
     hoistIn (ExprI i (LetE binds body)) = do
-      binds' <- mapM (\(v, e) -> do (e', _) <- hoistIn e; return (v, e')) binds
+      hoisted <- mapM (\(v, e) -> do (e', bs) <- hoistIn e; return ((v, e'), bs)) binds
+      let binds' = map fst hoisted
+      rhsHoists <- case map snd hoisted of
+        [] -> return []
+        (bs : rest) | all null rest -> return bs
+        _ -> MM.throwCompilerBugAt i "a '!' hoists out of a later binding of a let"
       (body', bodyHoists) <- hoistIn body
       let letE = ExprI i (LetE (binds' ++ bodyHoists) body')
       if null bodyHoists
-        then return (letE, [])
+        then return (letE, rhsHoists)
         else do
           blockI <- newIndex i
-          return (ExprI blockI (DoBlockE letE), [])
+          return (ExprI blockI (DoBlockE letE), rhsHoists)
     hoistIn (ExprI i (AppE f args)) = do
       (f', bs_f) <- hoistIn f
       (args', bs_args) <- mapAndCollect hoistIn args
@@ -1228,28 +1234,22 @@ hoistEvals = DAG.mapNodeM hoistNode
     -- CstDoBind/CstDoBare RHS is left in place; only its inner is walked.
     hoistDoChain :: ExprI -> MorlocMonad ExprI
     hoistDoChain (ExprI i (LetE binds rest)) = do
-      (binds', hoists) <- collectBindHoists binds
+      hoisted <- mapM (\(v, rhs) -> do (rhs', bs) <- hoistRhsOfDoBind rhs; return ((v, rhs'), bs)) binds
       rest' <- hoistDoChain rest
-      let letE = ExprI i (LetE binds' rest')
-      foldrM (nestLet i) letE hoists
+      case hoisted of
+        ((_, firstHoists) : later)
+          | all (null . snd) later ->
+              foldrM (nestLet i) (ExprI i (LetE (map fst hoisted) rest')) firstHoists
+        _ ->
+          foldrM
+            (\(k, (bind, bs)) acc -> do
+               letI <- if k == 0 then return i else newIndex i
+               foldrM (nestLet i) (ExprI letI (LetE [bind] acc)) bs)
+            rest'
+            (indexed hoisted)
     hoistDoChain e@(ExprI parent _) = do
       (e', bs) <- hoistIn e
       foldrM (nestLet parent) e' bs
-
-    -- Fold builds accBinds in reverse (final 'reverse') and accHoists in
-    -- reverse-of-reverse so the concat at the end is O(N + total hoists)
-    -- rather than O(N * total hoists) that a left-append accumulator would
-    -- produce.
-    collectBindHoists ::
-      [(EVar, ExprI)] ->
-      MorlocMonad ([(EVar, ExprI)], [(EVar, ExprI)])
-    collectBindHoists bs0 = do
-      (accBinds, revHoistLists) <- foldM step ([], []) bs0
-      return (reverse accBinds, concat (reverse revHoistLists))
-      where
-        step (accBinds, revHoistLists) (v, rhs) = do
-          (rhs', bs) <- hoistRhsOfDoBind rhs
-          return ((v, rhs') : accBinds, bs : revHoistLists)
 
     -- Option A: the RHS of a '<-' bind (or bare non-final do-stmt) is a
     -- boundary. Bangs seal into a nested DoBlockE inside the RHS instead

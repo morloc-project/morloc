@@ -267,6 +267,9 @@ bindLet env s i rhs body =
                 Nothing -> rebound {stTaken = Set.insert root (stTaken rebound)}
               (b', x') = body unaliased after
            in (b' {rTakes = Set.insert root (rTakes b'), rViol = problems <> rViol b'}, x')
+        (LetTake, Nothing) ->
+          let (b', x') = body unaliased rebound
+           in (b' {rViol = ("let n" <> num i <> " takes the payload of a value with no root") : rViol b'}, x')
         -- OWN-8: a call's result the let reads in place may be lent from
         -- the local the call is given
         (LetLent as, _) | (a : others) <- Set.toList as ->
@@ -473,11 +476,11 @@ walkS env s e = case e of
   SerialLetS _ rhs body -> walkS env s rhs `andThen` \s' -> walkS env s' body
   SerializeS _ x -> walkN env s x
   ReturnS x -> walkS env s x
-  AppPoolS _ _ args -> step s (map (\a s' -> walkSArg env s' a) args)
+  AppPoolS _ (PoolCall _ _ _ ctx) args -> step s (map (\a s' -> walkSArg env s' a) args <> [\s' -> readVar env s' i | Arg i _ <- ctx])
   AppRecS _ _ xs -> step s (map (\x s' -> walkS env s' x) xs)
   AppForeignRecS _ _ _ xs -> step s (map (\x s' -> walkS env s' x) xs)
-  CacheBodyS _ _ _ _ _ x -> walkS env s x
-  DebugWrapS _ _ _ x -> walkS env s x
+  CacheBodyS _ _ _ _ args x -> step s [\s' -> readVar env s' i | (Arg i _, _) <- args] `andThen` \s' -> walkS env s' x
+  DebugWrapS _ _ args x -> walkS env s x `andThen` \s' -> step s' [\s'' -> readVar env s'' i | (Arg i _, _) <- args]
   ManS sm -> serialFrame env s sm
   LoopS _ ids body -> loop env s ids body (\env' s' b -> walkS env' s' b)
   LetVarS {} -> done s

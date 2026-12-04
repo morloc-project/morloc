@@ -2673,11 +2673,15 @@ desugarRefutClauses sp name clauses = do
 -- stops at boundaries where the bang would seal locally (lambda,
 -- nested do, guard branches, type-ascription subject, nested let,
 -- operator sections which desugar to lambdas).
-findHoistableBang :: Loc CstExpr -> Maybe Pos
-findHoistableBang le@(Loc _ e) = go e
+--
+-- With @evaluated@ set, the parts of a guard or match that run
+-- unconditionally are not boundaries: a bang in a guard's first condition or
+-- in a match's scrutinee hoists out of it.
+findHoistableBang :: Bool -> Loc CstExpr -> Maybe Pos
+findHoistableBang evaluated le@(Loc _ e) = go e
   where
     firstBang :: [Loc CstExpr] -> Maybe Pos
-    firstBang = foldr (\x acc -> findHoistableBang x <|> acc) Nothing
+    firstBang = foldr (\x acc -> findHoistableBang evaluated x <|> acc) Nothing
 
     go (CForceE _) = Just (startPos le)
     go (CAppE f args) = firstBang (f : args)
@@ -2685,7 +2689,9 @@ findHoistableBang le@(Loc _ e) = go e
     go (CLstE es) = firstBang es
     go (CNamE rs) = firstBang (map snd rs)
     go (CBopE lhs _ rhs) = firstBang [lhs, rhs]
-    go (CParenE inner) = findHoistableBang inner
+    go (CParenE inner) = findHoistableBang evaluated inner
+    go (CGuardExprE ((c, _) : _) _) | evaluated = findHoistableBang evaluated c
+    go (CMatchE scrutinee _) | evaluated = findHoistableBang evaluated scrutinee
     go (CInterpE _ es _ _) = firstBang es
     -- Boundaries: any bang inside stays local, so it does not hoist out
     go (CLamE _ _) = Nothing
@@ -2704,16 +2710,20 @@ bangSemanticsNote :: String
 bangSemanticsNote =
   " Note: '!' sequences an effect into the enclosing do-block; it does not discharge it."
 
--- Uniform rejection of hoistable '!' at the RHS of any let binding
--- (do-block 'let x = ...' or expression-level 'let x = ... in ...').
--- A bang whose hoist boundary would land above the let makes the surface
--- 'let x = ...' line read as pure while the effect fires above it; the
--- uniform fix is to spell the effect as 'x <- expr' inside a do-block.
--- Bangs sealed by an inner boundary (lambda body, nested do, guard
--- branch, type ascription, nested let) are unaffected.
-rejectHoistableBangInLetRhs :: Loc CstExpr -> D ()
-rejectHoistableBangInLetRhs e =
-  case findHoistableBang e of
+-- Rejection of a hoistable '!' at the RHS of a let binding. A bang whose
+-- hoist would land above the let makes the surface 'let x = ...' read as
+-- pure while the effect fires above it; the fix is to spell the effect as
+-- 'x <- expr' inside a do-block. Bangs sealed by an inner boundary (lambda
+-- body, nested do, guard branch, type ascription, nested let) are
+-- unaffected.
+--
+-- An expression-level let (@exprLet@) refuses every such bang. A do-block
+-- statement let refuses only a bang written directly in its RHS: one in a
+-- guard's first condition or a match's scrutinee binds at the enclosing
+-- statement (EFF-7).
+rejectHoistableBangInLetRhs :: Bool -> Loc CstExpr -> D ()
+rejectHoistableBangInLetRhs exprLet e =
+  case findHoistableBang exprLet e of
     Nothing -> return ()
     Just bangPos ->
       dfail bangPos $
@@ -2733,7 +2743,7 @@ desugarDo _sp [CstDoBare e] = desugarExpr e
 desugarDo sp [CstDoBind _ _] = dfail (startPos sp) "do block cannot end with a bind (<-)"
 desugarDo sp [CstDoLet _ _] = dfail (startPos sp) "do block cannot end with a let binding"
 desugarDo sp (CstDoLet p e : rest) = do
-  rejectHoistableBangInLetRhs e
+  rejectHoistableBangInLetRhs False e
   p' <- exprToIrrefPat p
   e' <- desugarExpr e
   bindings <- desugarIrrefPat p' e'
@@ -2885,7 +2895,7 @@ desugarExpr (Loc sp (CLamE pats body)) = do
   buildLamWithIrrefPats sp pats' body'
 desugarExpr (Loc sp (CLetE bindings body)) = do
   bindings' <- concatMapM (\(p, e) -> do
-    rejectHoistableBangInLetRhs e
+    rejectHoistableBangInLetRhs True e
     p' <- exprToIrrefPat p
     e' <- desugarExpr e
     desugarIrrefPat p' e') bindings

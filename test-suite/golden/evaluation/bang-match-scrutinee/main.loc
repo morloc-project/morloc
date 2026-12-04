@@ -1,0 +1,31 @@
+-- A '!' in a match scrutinee binds at the enclosing statement: as a
+-- function's body, inside a do-block let, and inside a larger expression
+-- there. In a let with several bindings, a binding's scrutinee may read the
+-- bindings before it. Each scrutinee reads once.
+module main (top, inLet, nested, chained)
+
+import root-py
+
+source Py from "lib.py" ("read_it" as readIt)
+
+readIt :: Int -> <IO> (Int, Int)
+
+top :: Int -> <IO> Int
+top p = match !(readIt p) | (a, b) = a + b
+
+inLet :: Int -> <IO> Int
+inLet p = do
+  let n = match !(readIt p) | (a, _) = a
+  n * 10
+
+nested :: Int -> <IO> Int
+nested p = do
+  let n = 1 + (match !(readIt p) | (a, _) = a)
+  n
+
+chained :: Int -> <IO> Int
+chained p = do
+  let a = p + 1
+      b = match !(readIt a) | (x, _) = x
+      c = match !(readIt b) | (_, y) = y
+  a + b + c

@@ -260,7 +260,8 @@ lowerPools rASTs = do
     >>= mapM (\ph -> do
                  ph' <- insertEffectBoundaries ph
                  checkEffectBoundaries ph'
-                 lowerSuspensions (bareFoldSteps (etaReduceForwarders ph')))
+                 scope <- MM.gets stateGeneralTypedefs
+                 lowerSuspensions (bareFoldSteps scope (etaReduceForwarders ph')))
     >>= mapM segment |>> concat
     -- every variable a generated manifold refers to is bound in it
     >>= mapM checkScopes

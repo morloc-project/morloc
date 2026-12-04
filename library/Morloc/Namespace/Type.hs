@@ -233,9 +233,13 @@ emptyEffectSet = EffectSet Set.empty
 ioEffectSet :: EffectSet
 ioEffectSet = EffectSet (Set.singleton "IO")
 
--- | Subset on resolved labels; an unsolved EffectVar is a subset of everything.
+-- | Subset of two closed rows. A row with an unsolved EffectVar is never
+-- known to be a subset.
 effectSubsetOf :: EffectSet -> EffectSet -> Bool
-effectSubsetOf e1 e2 = Set.isSubsetOf (resolveEffectSet e1) (resolveEffectSet e2)
+effectSubsetOf e1 e2 =
+  not (effectSetHasVar e1)
+    && not (effectSetHasVar e2)
+    && Set.isSubsetOf (resolveEffectSet e1) (resolveEffectSet e2)
 
 -- | Does an effect set mention any unsolved EffectVar? Subtyping rules
 -- that would otherwise reject a non-subset relation may need to defer

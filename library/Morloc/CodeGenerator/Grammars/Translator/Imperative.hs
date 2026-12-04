@@ -1517,6 +1517,7 @@ namesIn = go . RN
     here n = case n of
       RN (LetVarN _ j _) -> Set.singleton j
       RN (BndVarN _ j _) -> Set.singleton j
+      RUse j -> Set.singleton j
       RNM (NativeManifold _ _ form _) -> Set.fromList [j | Arg j _ <- manifoldContext form]
       RSM (SerialManifold _ _ form _ _) -> Set.fromList [j | Arg j _ <- manifoldContext form]
       _ -> Set.empty
@@ -1529,6 +1530,9 @@ data RNode
   | RNM NativeManifold
   | RLS (LoopBody NativeExpr SerialExpr SerialExpr)
   | RLN (LoopBody NativeExpr SerialExpr NativeExpr)
+  | RUse Int
+  -- ^ a read of a local with no expression of its own: an argument a cache
+  -- or debug wrap serializes, or a context argument of a pool call
 
 -- | A node's children, in the order the generated code evaluates them.
 rnodeChildren :: RNode -> [RNode]
@@ -1536,11 +1540,11 @@ rnodeChildren (RSM (SerialManifold _ _ _ _ e)) = [RS e]
 rnodeChildren (RNM (NativeManifold _ _ _ e)) = [RN e]
 rnodeChildren (RS e) = case e of
   ManS sm -> [RSM sm]
-  AppPoolS _ _ args -> map serialArg args
+  AppPoolS _ (PoolCall _ _ _ ctx) args -> map serialArg args <> [RUse i | Arg i _ <- ctx]
   AppRecS _ _ es -> map RS es
   AppForeignRecS _ _ _ es -> map RS es
-  CacheBodyS _ _ _ _ _ x -> [RS x]
-  DebugWrapS _ _ _ x -> [RS x]
+  CacheBodyS _ _ _ _ args x -> [RUse i | (Arg i _, _) <- args] <> [RS x]
+  DebugWrapS _ _ args x -> RS x : [RUse i | (Arg i _, _) <- args]
   ReturnS x -> [RS x]
   SerialLetS _ a b -> [RS a, RS b]
   NativeLetS _ a b -> [RN a, RS b]
@@ -1586,6 +1590,7 @@ rnodeChildren (RN e) = case e of
     nativeArg (NativeArgExpr x) = RN x
 rnodeChildren (RLS b) = loopChildren RS RLS b
 rnodeChildren (RLN b) = loopChildren RN RLN b
+rnodeChildren (RUse _) = []
 
 loopChildren :: (b -> RNode) -> (LoopBody NativeExpr SerialExpr b -> RNode) -> LoopBody NativeExpr SerialExpr b -> [RNode]
 loopChildren _ wrap (LoopIf c t f) = [RN c, wrap t, wrap f]
@@ -1609,6 +1614,7 @@ rnodeNames i n = here n || any (rnodeNames i) (rnodeChildren n)
   where
     here (RN (LetVarN _ j _)) = i == j
     here (RN (BndVarN _ j _)) = i == j
+    here (RUse j) = i == j
     here (RSM (SerialManifold _ _ form _ _)) = any (\(Arg j _) -> j == i) (manifoldContext form)
     here (RNM (NativeManifold _ _ form _)) = any (\(Arg j _) -> j == i) (manifoldContext form)
     here _ = False
@@ -1633,6 +1639,7 @@ moveWalk tagAfterMove byValue names field subj k moved n = case n of
     | tagAfterMove && j == subj -> foldM (moveWalk tagAfterMove byValue names field subj k) moved (map RN rest)
   RN (LetVarN _ j _) | Set.member j names -> if moved then Nothing else Just moved
   RN (BndVarN _ j _) | Set.member j names -> if moved then Nothing else Just moved
+  RUse j | Set.member j names -> if moved then Nothing else Just moved
   RN (IfN _ c t f) -> branch (RN c) (RN t) (RN f)
   RLS (LoopIf c t f) -> branch (RN c) (RLS t) (RLS f)
   RLN (LoopIf c t f) -> branch (RN c) (RLN t) (RLN f)
@@ -1781,6 +1788,7 @@ namedIn n = here n <> Set.unions (map namedIn (rnodeChildren n))
     here m = case m of
       RN (LetVarN _ j _) -> Set.singleton j
       RN (BndVarN _ j _) -> Set.singleton j
+      RUse j -> Set.singleton j
       RN (AppExeN _ (LocalCallP j) _) -> Set.singleton j
       RN (AppExeN _ (PapplyP j) _) -> Set.singleton j
       RNM (NativeManifold _ _ f _) -> Set.fromList [i | Arg i _ <- manifoldContext f]
@@ -1844,12 +1852,23 @@ markSpineS env owned e = case e of
      in (SerialLetS i rhs' body', (Map.unionWith (+) here after, cr <> cb))
   ReturnS x -> let (x', r) = markSpineS env owned x in (ReturnS x', r)
   SerializeS ast x -> let (x', r) = markSpineN env owned [] x in (SerializeS ast x', r)
-  DebugWrapS t m args x -> let (x', r) = markSpineS env owned x in (DebugWrapS t m args x', r)
-  CacheBodyS t ast lbl m args x -> let (x', r) = markSpineS env owned x in (CacheBodyS t ast lbl m args x', r)
+  DebugWrapS t m args x ->
+    let argReads = argReadsOf env owned args
+        (x', (reads, caps)) = markSpineS env (filter (`Map.notMember` argReads) owned) x
+     in (DebugWrapS t m args x', (Map.unionWith (+) reads argReads, caps))
+  CacheBodyS t ast lbl m args x ->
+    let (x', (reads, caps)) = markSpineS env owned x
+     in (CacheBodyS t ast lbl m args x', (Map.unionWith (+) reads (argReadsOf env owned args), caps))
   _ ->
     let here = stepReads env owned (RS e)
         (e', ce) = markStep here [] e
      in (e', (here, ce))
+
+-- | The owned values the arguments of a cache or debug wrap read.
+argReadsOf :: MarkEnv -> [Int] -> [(Arg a, b)] -> Map.Map Int Int
+argReadsOf env owned args = Map.fromList [(v, 1) | v <- owned, any (`elem` argIds) (meNames env v)]
+  where
+    argIds = [i | (Arg i _, _) <- args]
 
 -- | Reads of owned values in one step, a read through an alias counting for
 -- every value its chain passes through.
@@ -1941,6 +1960,7 @@ readCounts :: RNode -> Map.Map Int Int
 readCounts n = case n of
   RN (LetVarN _ j _) -> Map.singleton j 1
   RN (BndVarN _ j _) -> Map.singleton j 1
+  RUse j -> Map.singleton j 1
   -- calling a local function reads it (OWN-2)
   RN (AppExeN _ (LocalCallP j) _) -> Map.unionsWith (+) (Map.singleton j 1 : map readCounts (rnodeChildren n))
   RN (AppExeN _ (PapplyP j) _) -> Map.unionsWith (+) (Map.singleton j 1 : map readCounts (rnodeChildren n))
@@ -2010,11 +2030,11 @@ takenSubject cfg e
   | otherwise = return False
 
 -- | Whether a node reads local @i@, calls it, or hands it to a manifold it
--- builds; 'serialVarsOf' covers the context lists of remote calls and
--- wrapped bodies.
+-- builds, a pool call's context and a wrap's arguments included.
 usesIndex :: Int -> RNode -> Bool
 usesIndex i n = here n || any (usesIndex i) (rnodeChildren n)
   where
+    here (RUse j) = j == i
     here (RN (LetVarN _ j _)) = j == i
     here (RN (BndVarN _ j _)) = j == i
     here (RS (LetVarS _ j)) = j == i
@@ -2379,11 +2399,11 @@ scanContext form = mconcat [scanUse i | Arg i _ <- manifoldContext form]
 
 scanSE :: SerialExpr -> ConsumeScan
 scanSE (ManS sm) = scanSM sm
-scanSE (AppPoolS _ _ args) = mconcat (map scanSA args)
+scanSE (AppPoolS _ (PoolCall _ _ _ ctx) args) = mconcat (map scanSA args) <> mconcat [scanUse i | Arg i _ <- ctx]
 scanSE (AppRecS _ _ es) = mconcat (map scanSE es)
 scanSE (AppForeignRecS _ _ _ es) = mconcat (map scanSE es)
-scanSE (CacheBodyS _ _ _ _ _ e) = scanSE e
-scanSE (DebugWrapS _ _ _ e) = scanSE e
+scanSE (CacheBodyS _ _ _ _ args e) = mconcat [scanUse i | (Arg i _, _) <- args] <> scanSE e
+scanSE (DebugWrapS _ _ args e) = scanSE e <> mconcat [scanUse i | (Arg i _, _) <- args]
 scanSE (ReturnS e) = scanSE e
 scanSE (SerialLetS _ e1 e2) = scanSE e1 <> scanSE e2
 scanSE (NativeLetS i rhs body) = scanLet i rhs <> scanNE rhs <> scanSE body

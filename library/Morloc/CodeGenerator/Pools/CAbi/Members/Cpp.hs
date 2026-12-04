@@ -26,6 +26,7 @@ module Morloc.CodeGenerator.Pools.CAbi.Members.Cpp
 import qualified Morloc.Env as Env
 import Morloc.Data.Zip (indexed, indexedFrom, mapIndexedM, zipExact, zipSame, zipWithSame)
 import Data.Foldable (toList)
+import qualified Data.List as List
 import Data.Char (isUpper)
 import Control.Monad.Identity (Identity, runIdentity)
 import qualified Control.Monad.State as CMS
@@ -1151,10 +1152,15 @@ recordAccess record field = record <> "." <> field
 -- | The ownership check (OWN-1) of one marked top-level manifold, given how
 -- the pool binds each of its lets.
 checkOne :: PoolPlan -> (SerialManifold, [(Int, NativeExpr, LetMode)], Set.Set Int, Set.Set (Int, Int)) -> [Text]
-checkOne pp (sm, modes, moves, moved) = checkManifold mode (ocTagAfterTake cppCaps) moves (keptPositions pp) moved sm
+checkOne pp (sm, modes, moves, moved) =
+  clashes <> missing <> checkManifold mode (ocTagAfterTake cppCaps) moves (keptPositions pp) moved sm
   where
-    byIndex = Map.fromListWith (\_ old -> old) [(i, m) | (i, _, m) <- modes]
-    mode i _ = Map.findWithDefault LetCopy i byIndex
+    byIndex = Map.fromListWith (<>) [(i, [m]) | (i, _, m) <- modes]
+    clashes = ["let n" <> MT.show' i <> " is bound in more than one mode" | (i, ms) <- Map.toList byIndex, length (List.nub ms) > 1]
+    missing = ["let n" <> MT.show' i <> " has no recorded mode" | i <- Set.toList (Set.fromList (map fst (nativeLets sm))), Map.notMember i byIndex]
+    mode i _ = case Map.lookup i byIndex of
+      Just (m : _) -> m
+      _ -> LetCopy
 
 -- | How let @i@ with right-hand side @rhs@ binds in C++: 'letMode', except
 -- that a scalar is always copied, as a reference to one saves nothing.

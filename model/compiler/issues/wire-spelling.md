@@ -49,11 +49,6 @@ the call.
   TVars spelled with a `&` prefix (GenDefs.hs ~72-79). Serialize decides a
   let's serialization state three ways (serialExpr ~226 with the unheld
   check; nativeExpr ~414 and buildLoopBody ~302 without) [speculative].
-- **`UInt` has no wire form on the nexus path.** [read, 2026-12-04]
-  Serial.hs generalTypeToSerialAST' (~1957) lists Int, I8-I64 and U8-U64
-  but not `UInt`, so a pure-morloc export over UInt fails "cannot
-  serialize unknown type variable: UInt" or reaches `error "Cannot handle
-  terminal types"`. Probe: `id' :: UInt -> UInt; id' x = x` exported with
-  no language import. Cleanup: haddock blocks in Serial.hs are stacked on
-  checkNested and attached to the wrong functions around
-  findPackerInstances' and setSerialHead.
+- **Misplaced haddock blocks in Serial.hs.** [read, 2026-12-04] Cleanup:
+  haddock blocks are stacked on checkNested and attached to the wrong
+  functions around findPackerInstances' and setSerialHead.

@@ -28,6 +28,8 @@ module Morloc.CodeGenerator.Serial
   , generatedObject
   , containsFunT
   , containsEffectT
+  , containsFunTIn
+  , containsEffectTIn
   , checkReadDataType
   , checkReadDataAST
   , checkWriteDataType
@@ -59,7 +61,7 @@ module Morloc.CodeGenerator.Serial
   , generalTypeToSerialAST
   ) where
 
-import Morloc.Data.Zip (zipSame)
+import Morloc.Data.Zip (zipSame, zipWithSame)
 import qualified Data.Char as C
 import qualified Data.Set as Set
 import qualified Data.ByteString as BS
@@ -73,7 +75,7 @@ import qualified Morloc.Data.Map as Map
 import qualified Morloc.Monad as MM
 import qualified Morloc.TypeEval as TE
 import qualified Morloc.Frontend.Instances as FI
-import Morloc.Typecheck.Internal (apply, emptyGamma, prettyConstraint, qualify, substitute, subtype, unqualify)
+import Morloc.Typecheck.Internal (apply, emptyGamma, kindedChildren, prettyConstraint, qualify, substitute, subtype, unqualify)
 import Morloc.Frontend.TypeNames (isReservedTypeName)
 
 -- | Classification of how an aliased outer type maps onto the wire form.
@@ -236,6 +238,49 @@ containsEffectT (AppT t ts) = containsEffectT t || any containsEffectT (tyArgs t
 containsEffectT (NamT _ _ ts rs) = any containsEffectT (tyArgs ts) || any (containsEffectT . snd) rs
 containsEffectT (OptionalT t) = containsEffectT t
 containsEffectT _ = False
+
+-- | 'containsFunT' seeing through type names: an alias's or record's body
+-- and a `data` type's arms are walked, each name once.
+containsFunTIn :: Scope -> Type -> Bool
+containsFunTIn scope = holdsIn scope True False
+
+-- | 'containsEffectT' seeing through type names.
+containsEffectTIn :: Scope -> Type -> Bool
+containsEffectTIn scope = holdsIn scope False True
+
+-- | A function (with @fun@) or a suspension (with @eff@) anywhere in a
+-- type, its names expanded through the general scope. A type parameter of
+-- a name is walked where it is applied, so a declaration's own parameters
+-- need no substitution.
+holdsIn :: Scope -> Bool -> Bool -> Type -> Bool
+holdsIn scope fun eff = go Set.empty . type2typeu
+  where
+    go seen t = case t of
+      FunU _ _ | fun -> True
+      EffectU _ _ | eff -> True
+      VarU v -> named seen v []
+      AppU (VarU v) xs -> named seen v xs || any (go seen) xs
+      _ -> any (go seen) (kindedChildren t)
+
+    named seen v xs
+      | Set.member v seen = False
+      | otherwise = case Map.lookup v scope of
+          Nothing -> False
+          Just entries -> any (body (Set.insert v seen)) (selected xs entries)
+
+    -- the declarations the arguments select: a generic parameter takes
+    -- any argument, a specialized one only its own; all of them when none
+    -- is selected
+    selected xs entries =
+      case [e | e@(ps, _, _, _, _) <- entries, length ps == length xs, and (zipWithSame fits ps xs)] of
+        [] -> entries
+        es -> es
+    fits (Left _) _ = True
+    fits (Right p) x = p == x
+
+    body seen (_, b, _, _, _) = case dataBodyCtors b of
+      Just ctors -> any (any (go seen) . snd) ctors
+      Nothing -> go seen b
 
 -- | A data-reading intrinsic (@load, @read, @next, @open, @stdin) yields
 -- what a file holds, which is data: a function or a suspension has no
@@ -1973,6 +2018,7 @@ generalTypeToSerialAST' i anc (VarT v)
   | v == BT.f32 = return $ SerialFloat32 (FV v (CV ""))
   | v == BT.f64 = return $ SerialFloat64 (FV v (CV ""))
   | v == BT.int = return $ SerialInt (FV v (CV ""))
+  | v == BT.uint = return $ SerialUInt (FV v (CV ""))
   | v == BT.i8 = return $ SerialInt8 (FV v (CV ""))
   | v == BT.i16 = return $ SerialInt16 (FV v (CV ""))
   | v == BT.i32 = return $ SerialInt32 (FV v (CV ""))

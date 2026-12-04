@@ -54,7 +54,7 @@ import qualified Morloc.Monad as MM
 import qualified Morloc.TypeEval as TE
 import qualified Morloc.Frontend.Instances as FI
 import Morloc.Typecheck.Internal (emptyGamma, functorMapMethod, getterMethods, indexMethods, prettyConstraint, sliceMethods, unqualify)
-import Morloc.CodeGenerator.Serial (containsEffectT, containsFunT, findCoveringPacker, makeSerialAST)
+import Morloc.CodeGenerator.Serial (containsEffectTIn, containsFunTIn, findCoveringPacker, makeSerialAST)
 import GHC.Stack (HasCallStack, withFrozenCallStack)
 
 mkIdx :: AnnoS g One (Indexed c, d) -> Type -> Indexed Type
@@ -157,8 +157,8 @@ bndVarId _ = Nothing
 -- | Pass a fold's step and combine as the sourced function itself, instead
 -- of the closure that only forwards to it, when it is one in the fold's own
 -- language and the closure adapts nothing (COPY-7).
-bareFoldSteps :: PolyHead -> PolyHead
-bareFoldSteps (PolyHead lang m args body) = PolyHead lang m args (go lang body)
+bareFoldSteps :: Scope -> PolyHead -> PolyHead
+bareFoldSteps scope (PolyHead lang m args body) = PolyHead lang m args (go lang body)
   where
     go l e = case e of
       PolyManifold l' mid f k b -> PolyManifold l' mid f k (go l' b)
@@ -171,7 +171,7 @@ bareFoldSteps (PolyHead lang m args body) = PolyHead lang m args (go lang body)
       PolyManifold l' _ (ManifoldPass bound) Transparent
         (PolyReturn (PolyApp exe@(PolyExe (Idx _ (FunT ins out)) (SrcCallP _ src)) xs))
           | l' == l
-          , not (any (\t -> containsFunT t || containsEffectT t) (out : ins))
+          , not (any (\t -> containsFunTIn scope t || containsEffectTIn scope t) (out : ins))
           , srcLang src == l
           , not (srcOperator src)
           , null (srcRsize src)
@@ -525,7 +525,8 @@ addDebugWraps (PolyHead lang midx args body) = do
       -- that basis, the calling pool would have no wrap to catch the
       -- foreign-call exception. Args the typemap can't resolve are
       -- silently dropped in 'lowerDebugWrap' (best-effort by design).
-      let body'' = if hasDebugWrapAt midx body' || returnsFunction body'
+      scope <- MM.gets stateGeneralTypedefs
+      let body'' = if hasDebugWrapAt midx body' || returnsFunction scope body'
                     then body'
                     else PolyDebugWrap midx args body'
       return $ PolyHead lang midx args body''
@@ -557,25 +558,27 @@ hasDebugWrapAt _ _ = False
 -- | A wrap passes its body's value through the wire form, which a function
 -- made by host code does not have (HOST-9), so a body returning a function
 -- is left unwrapped; tracing is best-effort.
-returnsFunction :: PolyExpr -> Bool
-returnsFunction e = case polyOuterType e of
+returnsFunction :: Scope -> PolyExpr -> Bool
+returnsFunction scope e = case polyOuterType e of
   Just t -> holds t
   Nothing -> False
   where
     holds FunT {} = True
     holds (EffectT _ t) = holds t
-    holds t = containsFunT t
+    holds t = containsFunTIn scope t
 
 debugWrapExpr :: PolyExpr -> MorlocMonad PolyExpr
-debugWrapExpr (PolyManifold l m form k inner)
-  | returnsFunction inner = PolyManifold l m form k <$> debugWrapExpr inner
 debugWrapExpr (PolyManifold l m form k inner) = do
-  inner' <- debugWrapExpr inner
-  case sourcedCallee inner of
-    Just v -> MM.modify' (\s -> s {stateDebugCallee = Map.insert m v (stateDebugCallee s)})
-    Nothing -> return ()
-  let argsList = collectArgs form
-  return $ PolyManifold l m form k (PolyDebugWrap m argsList inner')
+  scope <- MM.gets stateGeneralTypedefs
+  if returnsFunction scope inner
+    then PolyManifold l m form k <$> debugWrapExpr inner
+    else do
+      inner' <- debugWrapExpr inner
+      case sourcedCallee inner of
+        Just v -> MM.modify' (\s -> s {stateDebugCallee = Map.insert m v (stateDebugCallee s)})
+        Nothing -> return ()
+      let argsList = collectArgs form
+      return $ PolyManifold l m form k (PolyDebugWrap m argsList inner')
 debugWrapExpr (PolyApp head' args') =
   PolyApp <$> debugWrapExpr head' <*> mapM debugWrapExpr args'
 debugWrapExpr (PolyPat g app) = PolyPat g <$> mapM debugWrapExpr app
@@ -1203,27 +1206,29 @@ maybePackableWrap midx lang nativeT wireT = do
 -- its decoder's rule in serialization. A value holding a function has no
 -- schema to decode it by.
 packLiteral :: Int -> Lang -> Type -> Type -> Indexed Source -> PolyExpr -> MorlocMonad PolyExpr
-packLiteral midx lang wireT userT src inner
-  | containsFunT userT || not wireIsList = return packed
-  | langName' == "py" = do
-      form <- inferConcreteType lang (Idx midx userT)
-      gscope <- MM.getGeneralScope
-      return $
-        if T.takeWhile (/= '<') (renderConcreteForm gscope form) == "numpy.ndarray"
-          then PolyIntrinsic (Idx midx userT) IntrConform [inner]
-          else packed
-  -- An R value whose serial form is no Packable is decoded at its own type
-  -- and not packed when received, so its literal is the list at that type,
-  -- which serialization builds by the decoder's rule.
-  | langName' == "r"
-  , PolyList (Idx c _) _ xs <- inner
-  , AppT (VarT userTV) userArgs <- userT = do
-      ast <- inferConcreteType lang (Idx midx userT) >>= makeSerialAST midx lang
-      return $ case ast of
-        SerialPack {} -> packed
-        _ -> PolyList (Idx c userTV) (map (Idx c) userArgs) xs
-  | otherwise = return packed
+packLiteral midx lang wireT userT src inner = do
+  scope <- MM.getGeneralScope
+  byLang scope (containsFunTIn scope userT)
   where
+    byLang gscope holdsFun
+      | holdsFun || not wireIsList = return packed
+      | langName' == "py" = do
+          form <- inferConcreteType lang (Idx midx userT)
+          return $
+            if T.takeWhile (/= '<') (renderConcreteForm gscope form) == "numpy.ndarray"
+              then PolyIntrinsic (Idx midx userT) IntrConform [inner]
+              else packed
+      -- An R value whose serial form is no Packable is decoded at its own type
+      -- and not packed when received, so its literal is the list at that type,
+      -- which serialization builds by the decoder's rule.
+      | langName' == "r"
+      , PolyList (Idx c _) _ xs <- inner
+      , AppT (VarT userTV) userArgs <- userT = do
+          ast <- inferConcreteType lang (Idx midx userT) >>= makeSerialAST midx lang
+          return $ case ast of
+            SerialPack {} -> packed
+            _ -> PolyList (Idx c userTV) (map (Idx c) userArgs) xs
+      | otherwise = return packed
     langName' = ML.langName lang
     wireIsList = case wireT of
       AppT (VarT v) _ -> v == BT.list

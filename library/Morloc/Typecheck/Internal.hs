@@ -88,6 +88,7 @@ module Morloc.Typecheck.Internal
   , structuralAliasesIn
   , structuralAliasHead
   , typeUChildren
+  , kindedChildren
   , mapTypeUChildren
   , unlabelU
   , headerLabels

@@ -1,0 +1,14 @@
+module main (box)
+
+import root-py
+
+escapable effect Lz
+
+source Py from "lib.py" ("load")
+
+load :: Int -> <Lz> Int
+
+data SBox = B (<Lz> Int) | E
+
+box :: Int -> SBox
+box x = B (load x)

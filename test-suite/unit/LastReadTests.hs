@@ -14,9 +14,10 @@ import Test.Tasty.QuickCheck (testProperty)
 
 import qualified Data.Set as Set
 import Morloc.CodeGenerator.Grammars.Common (D (..), sealLoop)
-import Morloc.CodeGenerator.Grammars.Translator.Imperative (RNode (..), loopBorrowLocals, markLastReads, markLastReadsInBody, markLastReadsInNative, markLastReadsWith)
+import Morloc.CodeGenerator.Grammars.Translator.Imperative (RNode (..), loopBorrowLocals, markLastReads, markLastReadsInBody, markLastReadsInNative, markLastReadsWith, usesIndex)
 import Morloc.CodeGenerator.Namespace
 import Morloc.Data.Zip (indexedFrom, zipSame)
+import Morloc.Language (makeLang)
 
 -- | A loop continue whose values fill the carried slots 1, 2, ... in order.
 cont :: [ne] -> LoopBody ne se b
@@ -199,6 +200,18 @@ lastReadCases =
     , testCase "spec-own-2-18" $
         marks (loop [1] (LoopNLet 10 (rd 1) (LoopBase (tup [rd 10, AppExeN ty (LocalCallP 1) []]))))
           @?= [[], [10]]
+    , testCase "a pool call reads its context arguments" $
+        serialMarks (NativeLetS 10 (IntN fv 0) (ReturnS (poolCall [10] (rd 10))))
+          @?= []
+    , testCase "a pool call's context argument is a use" $
+        usesIndex 10 (RS (poolCall [10] (IntN fv 0))) @?= True
+    , testCase "a cache wrap reads its arguments" $
+        serialMarks
+          ( NativeLetS 10 (IntN fv 0) $
+              NativeLetS 11 (tup [rd 10]) $
+                ReturnS (CacheBodyS ty (SerialInt fv) "c" 1 [(Arg 10 (Native ty), SerialInt fv)] (SerializeS (SerialInt fv) (rd 11)))
+          )
+          @?= [11]
     -- a do block a let's value holds through a conditional's arm holds what
     -- it reads
     , testCase "spec-own-3-3" $
@@ -285,6 +298,25 @@ sealed :: LoopBody NativeExpr SerialExpr NativeExpr -> ([Int], [Bool])
 sealed (LoopNLet i _ k) = let (is, vs) = sealed k in (i : is, vs)
 sealed (LoopContinue xs) = ([], [case x of NativeLetN {} -> True; _ -> False | (_, x) <- xs])
 sealed _ = ([], [])
+
+-- | The variables the native expressions of a serial body mark.
+serialMarks :: SerialExpr -> [Int]
+serialMarks = go . markLastReadsInBody
+  where
+    go (NativeLetS _ x b) = marked x <> go b
+    go (ReturnS x) = go x
+    go (AppPoolS _ _ args) = concat [go x | SerialArgExpr x <- args]
+    go (SerializeS _ x) = marked x
+    go (CacheBodyS _ _ _ _ _ x) = go x
+    go _ = []
+
+-- | A pool call with the given context arguments and one argument.
+poolCall :: [Int] -> NativeExpr -> SerialExpr
+poolCall ctx x =
+  AppPoolS
+    ty
+    (PoolCall 1 (Socket (makeLang "py" "py") "pipe-py") ForeignCall [Arg i (Native ty) | i <- ctx])
+    [SerialArgExpr (SerializeS (SerialInt fv) x)]
 
 -- | The variables a native body marks, in the order they are written.
 nativeMarks :: NativeExpr -> [Int]

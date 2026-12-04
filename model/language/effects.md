@@ -116,7 +116,7 @@ language, or should handlers be removed until there is a use for them?
 
 ### EFF-13 An inescapable effect an argument performs reaches the result
 Intent: proposed
-Tests: spec-eff-13-1, spec-eff-13-2, spec-eff-13-3, spec-eff-13-4, spec-eff-13-5, spec-eff-13-6
+Tests: spec-eff-13-1, spec-eff-13-2, spec-eff-13-3, spec-eff-13-4, spec-eff-13-5, spec-eff-13-6, spec-eff-13-7, spec-eff-13-8
 Code: conforms 2026-11-04
 
 Every inescapable effect in a function type's parameters is in its result
@@ -126,3 +126,6 @@ instance's methods at the instance's types: `instance Run (Int -> <IO>
 Int)` of `class Run a where run :: a -> Int` is rejected, since there
 `run :: (Int -> <IO> Int) -> Int`. Only a sourced handler discharges an
 escapable effect (EFF-12).
+An effect variable may stand for an inescapable effect, so one in a
+parameter's row is in the result row too: `(Int -> <e> Int) -> Int` is
+rejected and `(Int -> <e> Int) -> <e> Int` accepted.

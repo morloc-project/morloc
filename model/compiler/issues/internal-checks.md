@@ -36,9 +36,8 @@ changes that remove each class are in /work/plans/gadt/type-audit.md. All
   selectorGetter `maybe [] ...` drops the leaf, so a multi-key selection
   yields a shorter tuple.
 - **Effect variables dropped.** Namespace/Type.hs resolveEffectSet turns an
-  unsolved effect variable into no effect when casting to Type;
-  effectSubsetOf (~235) counts an unsolved effect variable a subset of
-  every row, and argOf on EffectU (~1078) erases it [read, 2026-12-04].
+  unsolved effect variable into no effect when casting to Type, and argOf
+  on EffectU (~1078) erases it [read, 2026-12-04].
 - **Unknown type becomes passthrough.** Serialize.hs turns an UnkF argument
   into Passthrough (TC-3 is the upstream check).
 - **Recursive types.** Serial.hs isSerializable is True for SerialRec, for
@@ -99,9 +98,7 @@ changes that remove each class are in /work/plans/gadt/type-audit.md. All
     (~708) refreshes no PatS, LabelS or ShapeS index, so copies share them
     (consequence unknown); Valuecheck.hs toE has no ShapeS arm (a crash,
     not a pass).
-  - [read, 2026-12-04] Codegen, more: EffectBoundary.hs suspendThunkArgs
-    (~1346) does not enter PolyVariant, so a thunk command argument used
-    under a constructor is not wrapped in a do-block; Express.hs
+  - [read, 2026-12-04] Codegen, more: Express.hs
     cacheWrapExpr (~471), debugWrapExpr (~569) and hasDebugWrapAt (~536)
     skip PolyVariant (a `cache: true` label inside a constructor argument
     gets no cache body); Reduce.hs reduceNativeExpr has no VariantN case,
@@ -175,15 +172,20 @@ changes that remove each class are in /work/plans/gadt/type-audit.md. All
     RustPrinter.hs foldTurbofish (~263) drop the template arguments for a
     step type that is not FunF.
 - **Type predicates blind to `data` names.** [read, 2026-12-04] Serial.hs
-  containsFunT, containsEffectT (~223-240) and containsFunF (~314) answer
-  False for a `data` type (or a name left unexpanded) whose arms hold a
-  function or suspension. The `@load`/`@read`/`@unpack`/`@next`/`@open`/
-  `@stdin` check now also decides on the SerialAST (checkReadDataAST);
-  every other caller still uses the predicate: Nexus.hs
-  checkExportedHigherOrder (~472, so `mk :: Int -> Holder` with `data
-  Holder = Fn (Int -> Int) Int` would pass the export check) and
-  writeCheck, HostProvenance.hs, Realize.hs (~173, ~2500), Express.hs,
-  LambdaEval.hs (~686) and Cpp.hs holdsClosure (~4280). Not reproduced,
-  2026-12-04: `@save` of a record whose field is such a `data` type is
-  refused correctly in Python. Fix: decide on the SerialAST, or resolve
-  names through the scope.
+  containsFunT, containsEffectT and containsFunF answer False for a
+  `data` type, record or alias name whose body holds a function or
+  suspension. The nexus export and write checks and Express.hs use the
+  scope-aware containsFunTIn/containsEffectTIn, and Serial.hs
+  checkReadDataType is backed by checkReadDataAST on the wire form. These
+  callers still use a blind predicate, and in each a True answer changes
+  what is generated, so each needs its own reading:
+  - containsFunT/containsEffectT: HostProvenance.hs mark/madeIn (~110,
+    ~200: a named type holding a host function is marked Portable),
+    sourcedApp passes (~466) and hasFunction (~707), Realize.hs
+    takesFunction (~197) and holdsCallable (~2536), LambdaEval.hs (~686)
+    and Cpp.hs holdsClosure (~4286).
+  - containsFunF, on a concrete TypeF (whether a name there is already
+    expanded is not read): Serialize.hs R wire choice (~595) and the
+    gather, fold and other write checks (~683, ~722, ~746), Grammars/Common.hs
+    (~831-832) and Rust.hs variant arms (~2302).
+  Not reproduced through any of them.

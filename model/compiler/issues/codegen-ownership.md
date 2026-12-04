@@ -101,20 +101,3 @@ same name sees what was taken.
   ManN, so a do block passed to a call whose result is let-bound (a C++
   source storing the callable) does not hold the locals it reads, and a
   later move of one passes the check.
-- **The OWN-1 check accepts a take it cannot root.** [read, 2026-12-04]
-  OwnershipCheck.hs bindLet (~254-281) records nothing for a LetTake whose
-  projectionRoot is Nothing (letMode marks `PatGet [] x` and `IntrListElem
-  (x : _)` as takes for any x). Not reachable today
-  (consumableProjectionLets selects variable subjects).
-- **C++ checkOne reads let modes by index.** [read, 2026-12-04] Cpp.hs
-  (~1156-1157): `Map.fromListWith (\_ old -> old)` keeps the first mode of
-  an index bound twice in one segment, and a missing index is checked as
-  LetCopy, the most permissive mode. Key by binding site; a miss is a
-  compiler bug.
-- **Wrap arguments and pool-call context are invisible to the ownership
-  walks.** [read, 2026-12-04] Imperative.hs rnodeChildren (~1534-1543)
-  and scanSE (~2380-2386) skip the argument lists of CacheBodyS and
-  DebugWrapS and AppPoolS's context, so last-read marks (OWN-2),
-  moveWalk and OWN-5 takes ignore those reads; C++ cppDebugWrap
-  serializes its arguments after the body, so a `--debug` frame dump can
-  show a moved-from value.
