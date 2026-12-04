@@ -20,7 +20,7 @@ import qualified Morloc.Data.Map as Map
 import Morloc.Frontend.Namespace
 import Morloc.Frontend.Treeify (Validation (..), definitionTree, firstPerTerm, unsignedDefs)
 import Morloc.Frontend.Rename (displayName)
-import Morloc.Frontend.Typecheck (checkSigned, inferScheme, typecheckRoot)
+import Morloc.Frontend.Typecheck (checkSigned, checkedTree, inferScheme, typecheckRoot)
 import qualified Morloc.Monad as MM
 
 -- | Give each unsigned top-level definition its type.
@@ -29,7 +29,8 @@ import qualified Morloc.Monad as MM
 -- other are expanded into one another and inferred together. A definition
 -- whose type no signature could state keeps no signature, and is expanded
 -- into each of its uses.
-generalize :: Validation -> MorlocMonad Validation
+-- Also returns the typed tree of each definition given a type.
+generalize :: Validation -> MorlocMonad (Validation, [AnnoS (Indexed TypeU) ManyPoly Int])
 generalize checks = do
   sigs <- MM.gets stateSignatures
   root <- MM.gets stateModuleName
@@ -48,22 +49,24 @@ generalize checks = do
           [ (k, d)
           | d@(k, _, _) <- firstPerTerm (concatMap (unsignedDefs sigs) (validationModules checks))
           ]
-  (_, typed) <- foldM (visit byTerm) (Set.empty, Map.empty) (Map.keys byTerm)
+  (_, typed, trees) <- foldM (visit byTerm) (Set.empty, Map.empty, []) (Map.keys byTerm)
   return
-    checks
-      { validationDefs = Map.union (validationDefs checks) typed
-      , validationInferred = Set.union (validationInferred checks) (Map.keysSet typed)
-      }
+    ( checks
+        { validationDefs = Map.union (validationDefs checks) typed
+        , validationInferred = Set.union (validationInferred checks) (Map.keysSet typed)
+        }
+    , trees
+    )
 
 visit ::
   Map.Map Int (Int, EVar, Int) ->
-  (Set.Set Int, Map.Map Int (Int, EVar)) ->
+  (Set.Set Int, Map.Map Int (Int, EVar), [AnnoS (Indexed TypeU) ManyPoly Int]) ->
   Int ->
-  MorlocMonad (Set.Set Int, Map.Map Int (Int, EVar))
-visit byTerm (seen, typed) k
-  | Set.member k seen = return (seen, typed)
+  MorlocMonad (Set.Set Int, Map.Map Int (Int, EVar), [AnnoS (Indexed TypeU) ManyPoly Int])
+visit byTerm (seen, typed, trees) k
+  | Set.member k seen = return (seen, typed, trees)
   | otherwise = case Map.lookup k byTerm of
-      Nothing -> return (seen, typed)
+      Nothing -> return (seen, typed, trees)
       Just d@(_, v, i) -> do
         let seen1 = Set.insert k seen
             attempt tree = case valueCycle [] tree of
@@ -91,22 +94,22 @@ visit byTerm (seen, typed) k
           case filter (`Set.notMember` seen1) deps of
             [] -> Right <$> attempt tree
             pending -> return (Left pending)
-        (seen', typed', inferred) <- case firstPass of
+        (seen', typed', trees', inferred) <- case firstPass of
           Right (Left pending) -> do
-            (s', t') <- foldM (visit byTerm) (seen1, typed) pending
+            (s', t', ts') <- foldM (visit byTerm) (seen1, typed, trees) pending
             r <- scratchBy refusedAttempt (definitionTree d >>= attempt)
-            return (s', t', r)
-          Right (Right r) -> return (seen1, typed, Right r)
-          Left e -> return (seen1, typed, Left e)
+            return (s', t', ts', r)
+          Right (Right r) -> return (seen1, typed, trees, Right r)
+          Left e -> return (seen1, typed, trees, Left e)
         case inferred of
           Right (Refused e) -> throwError e
           Right (Done (Right et)) -> do
             install k (Just et)
             ok <- scratch (definitionTree d >>= checkSigned)
             case ok of
-              Right _ -> do
+              Right c -> do
                 MM.sayV $ "generalized" <+> pretty v <+> "::" <+> tupled (map pretty (Set.toList (econs et))) <+> "=>" <+> pretty (etype et)
-                return (seen', Map.insert k (i, v) typed')
+                return (seen', Map.insert k (i, v) typed', checkedTree c : trees')
               Left e -> do
                 st <- MM.get
                 throwError . Fault (Just (AtNode i)) $
@@ -114,11 +117,11 @@ visit byTerm (seen, typed) k
                     <> ", does not check against its definition; a signature avoids this:" <+> message st e
           Right (Done (Left why)) -> do
             MM.sayV $ "not generalized" <+> pretty v <> ":" <+> why
-            return (seen', typed')
+            return (seen', typed', trees')
           Left e -> do
             st <- MM.get
             MM.sayV $ "not generalized" <+> pretty v <> ": its tree could not be collected:" <+> MM.makeMorlocError st e
-            return (seen', typed')
+            return (seen', typed', trees')
 
 -- | The outcome of inferring a definition: its scheme, or the reason it has
 -- none; or the error that refuses it.

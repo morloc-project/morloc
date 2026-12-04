@@ -74,6 +74,9 @@ module Morloc.Module
   , hashEq
   , reconcileOverwrite
   , readInstalledHash
+  , recordedHash
+  , installLocalIO
+  , GitSnapshotSelector (..)
 
     -- * Case-insensitive filesystems (exported for testing)
   , caseClash
@@ -1414,8 +1417,8 @@ installRequest overwrite gitprot mayTypecheck userRequests inProgress pinMap dep
             ModuleSourceRemoteGit remote ->
               installRemoteIO gitprot tmpDir remote
       fetchResult <- liftIO . Exc.try $ (removePathForcibly tmpDir >> ioAction) `onException` runCleanup tmpDir
-      case fetchResult of
-        Right () -> return ()
+      fetchedHash <- case fetchResult of
+        Right h -> return h
         Left (e :: IOException) ->
           moduleInstallError $ squotes (pretty key) <> ":" <+> pretty (ioeGetErrorString e)
 
@@ -1626,7 +1629,8 @@ installRequest overwrite gitprot mayTypecheck userRequests inProgress pinMap dep
               Just (h, _) -> Just h
               Nothing -> pinHash <$> Map.lookup dep pinMap'
             morlocDepsWithHash = [(dep, resolveDepHash dep) | dep <- morlocDeps]
-            installedSelfHash = case Map.lookup key snapshot of
+            installedSelfHash = recordedHash expectedSelfHash fetchedHash
+            expectedSelfHash = case Map.lookup key snapshot of
               Just (h, _) -> Just h
               Nothing -> pinHash <$> Map.lookup key pinMap
             manifestJson =
@@ -2027,9 +2031,27 @@ parseBranch = do
 
 -- {{{ install from module source (IO-level helpers)
 
--- | Install from a local source (pure IO, no MorlocMonad)
+-- | The hash an install records: the commit fetched, written as the pin
+-- when the pin abbreviates it. A copy of a working tree names no commit and
+-- records the pin.
+recordedHash :: Maybe Text -> Maybe Text -> Maybe Text
+recordedHash (Just e) (Just f)
+  | not (MT.null e) && MT.toLower e `MT.isPrefixOf` MT.toLower f = Just e
+recordedHash e Nothing = e
+recordedHash _ f = f
+
+-- | The commit checked out in a clone.
+cloneHead :: FilePath -> IO Text
+cloneHead dir = do
+  (ec, out, err) <- readCreateProcessWithExitCode (proc "git" ["-C", dir, "rev-parse", "HEAD"]) ""
+  case ec of
+    ExitSuccess -> return (MT.strip (MT.pack out))
+    ExitFailure _ -> ioError . userError $ "cannot read the commit of " ++ dir ++ ": " ++ err
+
+-- | Install from a local source (pure IO, no MorlocMonad); returns the
+-- commit installed, or Nothing for a copy of a working tree.
 installLocalIO ::
-  FilePath -> Maybe GitSnapshotSelector -> Text -> IO ()
+  FilePath -> Maybe GitSnapshotSelector -> Text -> IO (Maybe Text)
 installLocalIO targetDir maySelector modulePath = do
   sourceDir <- MS.makeAbsolute . MS.dropTrailingPathSeparator . MT.unpack $ modulePath
 
@@ -2043,26 +2065,24 @@ installLocalIO targetDir maySelector modulePath = do
 
   if isGitRepo
     then installLocalGitRepoIO sourceDir targetDir (fromMaybe LatestDefaultBranch maySelector)
-    else Install.copyAllFiltered sourceDir targetDir
+    else Install.copyAllFiltered sourceDir targetDir >> return Nothing
 
-installLocalGitRepoIO :: FilePath -> FilePath -> GitSnapshotSelector -> IO ()
-installLocalGitRepoIO sourceDir targetDir selector = do
-  case selector of
-    LatestDefaultBranch ->
-      -- Copy the working tree, filtering out .git and ignored files
-      Install.copyAllFiltered sourceDir targetDir
-    LatestOnBranch branch -> do
+installLocalGitRepoIO :: FilePath -> FilePath -> GitSnapshotSelector -> IO (Maybe Text)
+installLocalGitRepoIO sourceDir targetDir selector = case selector of
+  LatestDefaultBranch ->
+    -- Copy the working tree, filtering out .git and ignored files
+    Install.copyAllFiltered sourceDir targetDir >> return Nothing
+  LatestOnBranch branch ->
+    cloneAt ["checkout", "-q", "-B", MT.unpack branch, "refs/remotes/origin/" ++ MT.unpack branch]
+  CommitHash hash -> cloneAt ["checkout", "--detach", MT.unpack hash]
+  ReleaseTag tag -> cloneAt ["checkout", "refs/tags/" ++ MT.unpack tag]
+  where
+    cloneAt checkout = do
       runGit ["clone", "-q", sourceDir, targetDir]
-      runGit ["-C", targetDir, "checkout", "-q", "-B", MT.unpack branch, "refs/remotes/origin/" ++ MT.unpack branch]
-    CommitHash hash -> do
-      runGit ["clone", "-q", sourceDir, targetDir]
-      runGit ["-C", targetDir, "checkout", "--detach", MT.unpack hash]
-    ReleaseTag tag -> do
-      runGit ["clone", "-q", sourceDir, targetDir]
-      runGit ["-C", targetDir, "checkout", "refs/tags/" ++ MT.unpack tag]
-
-  -- Remove .git and ignored files from installed copy
-  Install.cleanIgnoredFiles targetDir
+      runGit (["-C", targetDir] ++ checkout)
+      h <- cloneHead targetDir
+      Install.cleanIgnoredFiles targetDir
+      return (Just h)
 
 -- | Run git with its output captured and its credential prompts disabled, so
 -- that a fetch either succeeds with what the environment's credential
@@ -2079,7 +2099,7 @@ runGit args = do
       ioError . userError $ unwords ("git" : args) ++ " (exit " ++ show c ++ "):\n" ++ MT.unpack (MT.strip (MT.pack err))
 
 -- | Install from a remote git source (pure IO)
-installRemoteIO :: GitProtocol -> FilePath -> GitRemote -> IO ()
+installRemoteIO :: GitProtocol -> FilePath -> GitRemote -> IO (Maybe Text)
 installRemoteIO gitprot targetDir remote = do
   let gitUrl = buildGitUrl gitprot remote
   runGit ["clone", "-q", gitUrl, targetDir] `catch` \(e :: IOException) ->
@@ -2089,7 +2109,9 @@ installRemoteIO gitprot targetDir remote = do
           ++ " or it may be private with no git credential helper for it\n" ++ ioeGetErrorString e
       else ioError e
   checkoutRefIO targetDir (gitReference remote)
+  h <- cloneHead targetDir
   Install.cleanIgnoredFiles targetDir
+  return (Just h)
 
 -- | Build a git URL from protocol and remote info
 buildGitUrl :: GitProtocol -> GitRemote -> String

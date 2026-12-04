@@ -377,14 +377,6 @@ payloadPatternTests = testGroup "constructor patterns with payloads"
         \  | (Rect w h) = w\n\
         \  | Dot = 0.0\n"
 
-  , testCase "a payload pattern of the wrong arity is rejected" $
-      assertBool "Circle takes one field" . isLeft $ parseMod
-        "module main (f)\n\
-        \data Shape = Circle Real | Dot\n\
-        \f :: Shape -> Real\n\
-        \f | (Circle r s) = r\n\
-        \  | Dot = 0.0\n"
-
   , -- The mirror: repeating a constructor with DIFFERENT field patterns is
     -- the ordinary way to write a special case ahead of the general one,
     -- and must not be read as an unreachable duplicate.

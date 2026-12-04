@@ -131,3 +131,11 @@ Generated code that a language's own tools refuse.
   (~3838-3846) wraps home, target and binary paths in bare single quotes;
   a path holding `'` breaks or injects into the cargo command. C++ uses
   shellQuote (Cpp.hs ~1078).
+- **A closure inside a captured aggregate does not cross with its owner.**
+  [read, 2026-12-04] Grammars/Common.hs crossingClosures (~1524-1562)
+  takes the signatures of bare function-typed captures only (`Just (FunF
+  ins o) <- [orNativeType c]`), while the seed set looks inside aggregates.
+  A crossing closure capturing `[a -> b]`, a record or `?(a -> b)` leaves
+  the inner closure in its thin form, which cannot be reified. Probe: C++
+  `f :: [Int -> Int] -> Int -> Int` partially applied to a list of C++
+  closures, handed to a Python higher-order function.

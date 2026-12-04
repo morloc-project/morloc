@@ -4,15 +4,15 @@
   [read, 2026-11-02] A generic export is checked with its references left
   as signatures and is not realized (SIG-5), so the checks that run over
   realized or spliced trees never see a helper or instance that only
-  generic exports use: `checkPatterns` and `checkRecursion`
+  generic exports use: `checkRecursion`
   (library/Morloc.hs `typecheckFrontend`), REAL-5's comparison of
   alternatives (two `instance Foo Int` with bodies 5 and 6, used only by
   `f :: Foo a => a; f = bar`, is accepted), and the label, auto-require
   and docstring checks of the realization passes, which no longer run on
   the generic export itself either. A library of generic functions, such
   as root-py, gets these errors at its first concrete use, not when it is
-  typechecked or installed. Spec gap: PAT-1 and REAL-5 check at the types
-  a term is used at, and say nothing of a term no concrete term uses.
+  typechecked or installed. Spec gap: REAL-5 checks at the types
+  a term is used at, and says nothing of a term no concrete term uses.
   Running these checks over the validated definitions would cover it.
 - **Every use of a method copies its whole elaboration.** [reproduced,
   2026-11-02] Methods are never shared (Specialize.hs `splice`, `closed`
@@ -97,3 +97,10 @@
   uses, so one nothing uses is dropped unchecked:
   `ok x = x + 1 where bad = 1 "x"` compiles. Also a local used only by another
   unused local, and an unused local inside a pattern's body.
+- **A refused instance body falls back to checking with every candidate.**
+  [read, 2026-12-04] Against CLS-16. Specialize.hs instantiatedMethod
+  (~418-444) catches a Rejected from the selected instance's
+  implementation and re-checks the use at the key with all instances'
+  implementations; if that accepts another candidate, the selection is
+  overridden silently. Probe: two instances, the more specific with a body
+  ill-typed at the instance but well-typed at the key; expect a refusal.

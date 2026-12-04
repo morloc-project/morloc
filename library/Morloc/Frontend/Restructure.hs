@@ -2761,6 +2761,10 @@ evidentKindWith aliasBody = go Set.empty
     go seen t = case t of
       KVarU (_, k) -> Just k
       VoidU k -> Just k
+      ListVarU _ -> Just (KindList KindStr)
+      ListVoidU -> Just (KindList KindStr)
+      SetVarU _ -> Just (KindSet KindStr)
+      SetVoidU -> Just (KindSet KindStr)
       LitU (LNat _) -> Just KindNat
       LitU (LStr _) -> Just KindStr
       LitU (LRec _) -> Just KindRec
@@ -2780,14 +2784,7 @@ evidentKindWith aliasBody = go Set.empty
         [] -> Nothing
     operatorKind seen op args
       | op `elem` [OpNatAdd, OpNatSub, OpNatMul, OpNatDiv] = arithmeticKindWith (go seen) op args
-      | op == OpStrConcat = Just KindStr
-      | op `elem` rowOps = Just KindRec
-      | op == OpKeys || op == OpListToSet = Just (KindSet KindStr)
-      | op == OpSize = Just KindNat
-      | otherwise = Nothing
-
-rowOps :: [OpTag]
-rowOps = [OpRecExtend, OpRecUnion, OpRecIntersect, OpRecRestrict, OpRecDiffList, OpRecSingleton]
+      | otherwise = Just (opKind op)
 
 -- | `+` and `-` are written alike for numbers, rows, lists and sets; the
 -- operands decide which, as when the operators are classified once kinds

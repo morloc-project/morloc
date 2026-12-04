@@ -428,9 +428,9 @@ reduceConstraint (CDisjoint a b) = case (normaliseSet a, normaliseSet b) of
   (SetLitU [], _) -> Right Nothing
   (_, SetLitU []) -> Right Nothing
   (SetLitU as, SetLitU bs)
-    | null overlap -> Right Nothing
-    | all isStrLit as && all isStrLit bs ->
+    | any isStrLit overlap ->
         Left ("Disjoint: shared element(s) " <> showStrLits overlap)
+    | null overlap && all isStrLit as && all isStrLit bs -> Right Nothing
     | otherwise -> Right (Just (CDisjoint (SetLitU as) (SetLitU bs)))
     where
       overlap = [x | x <- as, x `elem` bs]
@@ -460,14 +460,18 @@ normaliseSet (SetUnionU a b) = case (normaliseSet a, normaliseSet b) of
 normaliseSet (SetInterU a b) = case (normaliseSet a, normaliseSet b) of
   (SetEmptyU, _) -> SetEmptyU
   (_, SetEmptyU) -> SetEmptyU
-  (SetLitU as, SetLitU bs) -> SetLitU [x | x <- as, x `elem` bs]
+  (SetLitU as, SetLitU bs) | all isStrLitE (as <> bs) -> SetLitU [x | x <- as, x `elem` bs]
   (a', b') -> SetInterU a' b'
 normaliseSet (SetDiffU a b) = case (normaliseSet a, normaliseSet b) of
   (SetEmptyU, _) -> SetEmptyU
   (x, SetEmptyU) -> x
-  (SetLitU as, SetLitU bs) -> SetLitU [x | x <- as, x `notElem` bs]
+  (SetLitU as, SetLitU bs) | all isStrLitE (as <> bs) -> SetLitU [x | x <- as, x `notElem` bs]
   (a', b') -> SetDiffU a' b'
 normaliseSet t = t
+
+isStrLitE :: TypeU -> Bool
+isStrLitE (StrLitU _) = True
+isStrLitE _ = False
 
 -- | Walk gammaConstraints, discharging each obligation against the final
 -- substitution. The algorithm has three outcomes per constraint:

@@ -9,7 +9,11 @@ rendering.
   (~2191, ~2196, ~2205) although lcMakePass is passed the id
   (Imperative.hs ~3896) and C++ ignores it (id-from-name itself is known,
   runtime/issues/binder-names.md). `render x == render (nvarNamer ...)` at
-  Cpp.hs ~1238, ~1415, ~1425, ~1470 and Imperative.hs ~2734; Cpp.hs
+  Cpp.hs ~1238, ~1415, ~1425, ~1470 and Imperative.hs ~2734
+  (bodyIsBoundVar, which decides whether a packet is released before the
+  body returns: a body yielding that packet under another name would have
+  it released first, a use-after-free; no such shape found [read,
+  2026-12-04]); Cpp.hs
   isCallExpr (~2422) decides "a call" from a trailing `)`; Rust.hs
   rustLendParam (~3495) splits on `": &"`; the ownership wrappers are
   stripped from rendered text (codegen-ownership.md). The imperative IR
@@ -29,3 +33,7 @@ rendering.
   unit test uses `"lit_type":"str"`, which the compiler never emits.
   Candidate: typed records on both sides and a round-trip golden, with
   unknown-key tolerance gated on the manifest version.
+- **A hand-rolled JSON escape.** [read, 2026-12-04] executable/
+  Subcommands.hs writeEvalMeta (~631-645) escapes only `"`, `\`, newline
+  and tab, so an eval expression with `\r` or another control character
+  writes an invalid `.eval-meta`. Morloc.Data.Json.jsonStr exists.

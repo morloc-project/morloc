@@ -127,7 +127,6 @@ mkDState idx srcMap = Desugar.DState
   , Desugar.dsModuleDoc = []
   , Desugar.dsModuleEpilogues = []
   , Desugar.dsNamespaces = Set.empty
-  , Desugar.dsDataCtors = Map.empty
   , Desugar.dsStreamElems = Map.empty
   , Desugar.dsMatchSites = Map.empty
   , Desugar.dsReplayPlans = Map.empty

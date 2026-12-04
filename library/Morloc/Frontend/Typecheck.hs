@@ -15,7 +15,7 @@ Implements bidirectional type inference over the 'AnnoS' trees produced by
 aliases. Concrete (language-specific) types are checked later after language
 segregation in the code generator.
 -}
-module Morloc.Frontend.Typecheck (typecheck, typecheckRoot, isPattern, typecheckRootAt, validate, Checked, checkSigned, inferScheme, defaultedExport, checkedAt, chosenLengthsApplied, useConstraint, resolveTypes, evaluateAnnoSTypes, peakSExpr) where
+module Morloc.Frontend.Typecheck (typecheck, typecheckRoot, isPattern, typecheckRootAt, validate, Checked, checkSigned, checkedTree, inferScheme, defaultedExport, checkedAt, chosenLengthsApplied, useConstraint, resolveTypes, evaluateAnnoSTypes, peakSExpr) where
 
 import Data.Foldable (toList)
 import Morloc.Data.Zip (indexed, zipExact, zipPrefix, zipSame, zipWithSame)
@@ -3747,8 +3747,12 @@ peakSExpr (IntrinsicS intr _) = "@" <> pretty (intrinsicName intr)
 -- definitions' own bodies, with references to other signed top-level terms
 -- typed by their signatures ('Treeify'). The results are discarded: this
 -- only rejects programs.
-validate :: [AnnoS Int ManyPoly Int] -> MorlocMonad ()
-validate = mapM_ (void . checkSigned)
+validate :: [AnnoS Int ManyPoly Int] -> MorlocMonad [AnnoS (Indexed TypeU) ManyPoly Int]
+validate = mapM (fmap checkedTree . checkSigned)
+
+-- | A checked definition's tree, its types solved.
+checkedTree :: Checked -> AnnoS (Indexed TypeU) ManyPoly Int
+checkedTree (Checked g _ e) = applyGen g e
 
 -- | A definition checked against its signature: the gamma once its body's
 -- constraints are solved, its type, and its typed tree.

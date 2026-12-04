@@ -112,11 +112,11 @@ typecheckFrontend path code = do
   -- CLS-20: a type's Packable instances agree on its wire form, so the
   -- instance a use selects may fix the wire type.
   checkPackerCoherence
-  checks <- generalize treeified
+  (checks, inferredTrees) <- generalize treeified
   -- Collecting copies index-keyed state (labels, annotations); the trees are
-  -- discarded, so the state is restored.
+  -- only read by the pattern check, so the state is restored.
   beforeValidation <- MM.get
-  contractTrees (validationInferred checks) (validationModules checks) >>= F.validate
+  validated <- contractTrees (validationInferred checks) (validationModules checks) >>= F.validate
   MM.put beforeValidation
   es <- specialize checks exports
   specNames <- MM.gets stateSpecNames
@@ -125,7 +125,7 @@ typecheckFrontend path code = do
   owners <- MM.gets stateWhereOwner
   sites <- MM.gets stateDefinitionSite
   mapM_ (F.checkRecursion specNames (`Map.lookup` idmap) owners sites) (es <> specTrees)
-  checkPatterns (es <> specTrees)
+  checkPatterns (es <> specTrees) (validated <> inferredTrees)
   MM.modify' (\s -> s {stateExportTypes = Map.fromList [(i, t) | AnnoS (Idx i t) _ _ <- es]})
   return es
 

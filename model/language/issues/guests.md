@@ -16,3 +16,10 @@ Guest-language signatures (GUEST) against the code. Reproduced on 0.109.0
 - **A GUEST-3 rejection names no term or location.** [reproduced,
   2026-10-21] "Futhark: unsupported type Int (only fixed-width numeric
   scalars, ...)". Repro: /work/plans/model-audit-2026-10-21/repro/F/fut/g1.loc.
+- **Futhark glue is keyed by source alias alone.** [read, 2026-12-04] Spec
+  gap (GUEST says nothing of one alias in two modules). Guest/Pass.hs
+  (~76) builds its bindings with `Map.fromList` over aliases, so two
+  modules sourcing different entries of one `.fut` under the same alias
+  both call one `_mlc_fut_<entry>` (the wrong kernel). rewriteFutSource
+  (~89-95) leaves a Futhark source no call reaches pointing at the raw
+  `.fut`, which must never be included.

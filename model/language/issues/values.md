@@ -242,3 +242,7 @@ on 0.109.0 unless marked.
   (Serial.hs ~1595-1601, `FV (TV "Optional") (CV "optional")`), so a
   meaningless hint is emitted: `<optional>?<mlc_types._local.main.Color>
   e23Red5Green`. Runs today.
+- [read, 2026-12-04] NUM-5. Nexus.hs toIntegerSafe (~1986) computes
+  `coefficient * 10 ^ exponent` before the range check, so a default such
+  as `1e1000000000` builds a billion-digit Integer and hangs the compiler.
+  Check the exponent against the type's bound first.

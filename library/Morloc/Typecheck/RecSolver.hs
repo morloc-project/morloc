@@ -95,6 +95,8 @@ data RecExpr
 data RecSeg
   = RecGround ![(Text, TypeU)]
   | RecTail !TVar
+  | -- | A row variable with the keys it may hold removed, in sorted order.
+    RecLess !TVar ![Text]
   deriving (Eq, Ord, Show)
 
 -- | Canonical form: the segments of the row, left to right. Two RecExprs
@@ -174,14 +176,21 @@ normalize (RecUnion a b) = do
                commaSep (Set.toList overlap))
 normalize (RecDiff a ks) = do
   RecCanon sa <- normalize a
-  -- Removing an absent key is a no-op; the survivors keep their order. A row
-  -- variable could in principle hold one of the dropped keys, so the diff
-  -- stays symbolic over the tail; downstream Lacks constraints record the
-  -- dropped key set against it.
+  -- Removing an absent key is a no-op; the survivors keep their order. A key
+  -- found in no known block may be held by the row variable, which then
+  -- carries it as removed. With several variables it is not known which one
+  -- holds it, so the difference waits until they are solved.
   let drop_ = Set.fromList ks
+      unfound = Set.difference drop_ (keySet (concatMap segFields sa))
       keep (RecGround fs) = RecGround (filter (\(k, _) -> not (Set.member k drop_)) fs)
-      keep s = s
-  Right (mkCanon (map keep sa))
+      keep (RecTail v) = less v Set.empty
+      keep (RecLess v ls) = less v (Set.fromList ls)
+      less v ls = let ls' = Set.union ls unfound
+                   in if Set.null ls' then RecTail v else RecLess v (Set.toList ls')
+      tails = [() | seg <- sa, not (null (segVars seg))]
+  if length tails > 1 && not (Set.null unfound)
+    then Left RecDeferred
+    else Right (mkCanon (map keep sa))
 normalize (RecIntersect a b) = do
   ca <- normalize a
   cb <- normalize b
@@ -200,14 +209,19 @@ normalize (RecIntersect a b) = do
 
 segFields :: RecSeg -> [(Text, TypeU)]
 segFields (RecGround fs) = fs
-segFields (RecTail _) = []
+segFields _ = []
+
+segVars :: RecSeg -> [TVar]
+segVars (RecTail v) = [v]
+segVars (RecLess v _) = [v]
+segVars (RecGround _) = []
 
 -- | The whole field sequence, when the row has no row variable.
 groundFields :: RecCanon -> Maybe [(Text, TypeU)]
 groundFields (RecCanon segs) = concat <$> traverse only segs
   where
     only (RecGround fs) = Just fs
-    only (RecTail _) = Nothing
+    only _ = Nothing
 
 -- | True iff the canonical Rec has no row variable.
 isGround :: RecCanon -> Bool
@@ -295,8 +309,18 @@ matchAgainst = go mempty
           acc' <- bind acc v before
           go acc' segs rest
     -- Two row variables in a row: the split between them is unconstrained.
-    go _ (RecTail _ : RecTail _ : _) _ = Left RecDeferred
-    go _ (RecTail _ : RecGround [] : _) _ = Left RecDeferred
+    go _ (RecTail _ : _ : _) _ = Left RecDeferred
+    -- A variable less some keys spans fields that cannot hold those keys,
+    -- but the variable itself may hold them anywhere, so it is not solved.
+    go _ (RecLess _ ls : segs) target
+      | (k : _) <- [k | (k, _) <- spanned, k `elem` ls] =
+          Left (RecContradiction $ "Rec holds a field its row removed: " <> k)
+      | otherwise = Left RecDeferred
+      where
+        spanned = case segs of
+          [] -> target
+          RecGround ((k0, _) : _) : _ -> takeWhile ((/= k0) . fst) target
+          _ -> []
 
     bind acc v fs =
       let sol = canonToRecExpr (mkCanon [RecGround fs])
@@ -336,6 +360,8 @@ linkSegs sa sb = maybe (Left RecDeferred) (foldM step mempty) (zipExact sa sb)
     step acc (RecTail va, RecTail vb)
       | va == vb = Right acc
       | otherwise = Right acc { recSubs = Map.insert vb (RecVar va) (recSubs acc) }
+    step acc (RecLess va la, RecLess vb lb)
+      | va == vb && la == lb = Right acc
     step _ _ = Left RecDeferred
 
 -- | Lift a canonical Rec back to a RecExpr (for substitution into TypeU).
@@ -346,6 +372,7 @@ canonToRecExpr (RecCanon segs) = case segs of
   _ -> foldr1 RecUnion (map fromSeg segs)
   where
     fromSeg (RecTail v) = RecVar v
+    fromSeg (RecLess v ks) = RecDiff (RecVar v) ks
     fromSeg (RecGround fs) = foldr (\(k, t) rest -> RecExtend k t rest) RecEmpty fs
 
 ----------------------------------------------------------------------

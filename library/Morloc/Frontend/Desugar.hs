@@ -127,11 +127,6 @@ data DState = DState
   , dsNamespaces :: !(Set.Set Text)
     -- ^ The `as` alias of every namespaced import in THIS module. A
     -- pattern may name a constructor through such an alias.
-  , dsDataCtors :: !(Map.Map Text [(Text, Int)])
-    -- ^ Constructor names, in declaration order, for each `data` type
-    -- declared in THIS module. Exhaustiveness needs the whole set, and
-    -- this is the only place it is available: by the time imports are
-    -- merged the clause structure has already become an IfE cascade.
   , dsErrorNotes :: !(Map.Map Int Text)
     -- ^ A line prefixed to an error raised at a synthesized expression,
     -- saying which directive it was synthesized from.
@@ -2254,7 +2249,6 @@ exprToRefutPat (Loc sp (CAppE (Loc _ (CVarE (EV n))) args))
   | not (T.null base) && isUpper (T.head base) = do
       ctor <- qualifiedCtor sp n
       args' <- mapM exprToRefutPat args
-      checkCtorArity sp (ctorBase ctor) (length args')
       return (Loc sp (CRPatCon ctor args'))
   where
     (_, base) = splitQualifier n
@@ -2529,22 +2523,6 @@ buildRefutClauseFrom formals pats bsp body' = do
   cond <- conjoinTests bsp allTests
   clauseBody <- mkLet bsp allBinds body'
   return (cond, clauseBody)
-
--- | Reject a constructor pattern whose field count differs from the
--- declaration. A constructor's arity is fixed by its `data` clause, so a
--- mismatch cannot be a partial application the way it could be for an
--- ordinary term -- there is nothing for the missing fields to become.
-checkCtorArity :: Span -> Text -> Int -> D ()
-checkCtorArity sp name given = do
-  declared <- State.gets dsDataCtors
-  case [ n | (_, arms) <- Map.toList declared, (c, n) <- arms, c == name ] of
-    (expected : _)
-      | expected /= given ->
-          dfail (startPos sp) $
-            "constructor '" ++ T.unpack name ++ "' takes "
-              ++ show expected ++ " argument" ++ (if expected == 1 then "" else "s")
-              ++ " but the pattern gives " ++ show given
-    _ -> return ()
 
 -- | True when a pattern accepts every value of its type, binding only.
 refutPatIrrefutable :: Loc CstRefutPat -> Bool
@@ -3646,8 +3624,6 @@ desugarTypeDef sp (CstDataDef (v, vs) ctors ders) = do
       resultT = case vs of
         [] -> VarU v
         _ -> AppU (VarU v) (map (either (VarU . fst) id) vs)
-  State.modify $ \st ->
-    st { dsDataCtors = Map.insert (unTVar v) [(n, length as) | (n, as) <- entries] (dsDataCtors st) }
   typeDecl <- freshExprSpan sp (TypE (ExprTypeE Nothing v vs body doc TypedefEnum))
   -- Each constructor becomes an ordinary top-level term. Making them real
   -- bindings is what gives uniqueness its teeth: a name already bound

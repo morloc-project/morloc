@@ -207,7 +207,10 @@ literal and record gaps. Reproduced on 0.109.0 unless marked.
   inferred: Tags {"a"} ... Type mismatch fall through". Typecheck/Internal.hs
   `renameWithMap` freshens Nat, Str, Rec, List and effect variables per use
   but not Set variables (there is no Set collector), and the subtype rules do
-  not take the signature's `s` for a Set expression.
+  not take the signature's `s` for a Set expression. [read, 2026-12-04]
+  Inside the body a Set variable is not rigid either: Frontend/Typecheck.hs
+  rigidSlotVars (~198) omits Set, so pinSlots lets the body fix it and
+  checkSigned's POLY-1 check skips equations over it.
 - **A type mismatch can print two variables as one.** [reproduced,
   2026-11-07] Spec gap in diagnostics.md. `both :: Tag u -> Tag u -> Int; q ::
   Tag s -> Tag t -> Int; q a b = both a b` reports "expected: Tag a, inferred:
@@ -221,7 +224,10 @@ literal and record gaps. Reproduced on 0.109.0 unless marked.
   only prints it under `-v` ("not generalized ... could not be collected")
   and goes on. The user's error is lost, and the definition is expanded at
   each use, where the failure shows up later in a less specific form, or
-  never if the definition is unused. Also, the doc comment "The unsigned
+  never if the definition is unused. [reproduced, 2026-12-04] A definition
+  on this path that is neither generalized nor used is never typechecked
+  at all: `h x = match x | R = 0` with no class for the literal in scope
+  compiles. Also, the doc comment "The unsigned
   top-level terms a definition's tree expands." appears twice (~156-158).
 - **A NUM-10 default that conflicts is dropped silently.** [read,
   2026-11-08, c3a7b3bb3] library/Morloc/Frontend/Typecheck.hs ~161:
@@ -259,21 +265,29 @@ literal and record gaps. Reproduced on 0.109.0 unless marked.
   constraint of an unsigned definition (`h x = map (\y -> y) x` prints `h
   :: a b -> a b`, no Functor; `k x = 1` prints `k :: b -> a`, no Numeric).
   Generalize.hs non-generalized path.
-- [read, 2026-11-30] Violates SUM-6. Desugar.hs checkCtorArity (~2257,
-  ~2537-2547) strips the qualifier and compares against the first
-  same-named constructor among the file's `data` declarations (in
-  alphabetical order of type name), so with `import shapes as S` and a
-  local `data Light = Circle | Square`, the pattern `(S.Circle r)` is
-  rejected with "constructor 'Circle' takes 0 arguments"; with two modules
-  in one file one module's constructor can be checked against the other's.
-  Small fix: skip qualified names and names more than one type declares.
 - [read, 2026-11-30] Typecheck.hs IfS (~1665-1680) tries subtype in both
   directions and then coercion in both directions, so which type an `if`
   gets depends on the order of the attempts.
 - [reproduced by review, 2026-12-01] Violates PAT-3. A clause list whose
   patterns the checker cannot see into compiles without the exhaustiveness
   check: PatternCheck.checkSite returns no error when a pattern converts to
-  `Unknown` (an open row, a type it cannot see into, a site whose receiver
-  is not found). `g | {base = A} = 1 | {base = C} = 2` with
+  `Unknown` (an open row, or a receiver type with no constructor table).
+  `g | {base = A} = 1 | {base = C} = 2` with
   `run x = g {base = G, count = x}` builds, and `run 1` fails at run time
-  with "no clause matched the argument".
+  with "no clause matched the argument". A match in an unsigned definition that is
+  never typechecked is not checked either (see the ungeneralized-definition
+  entry above).
+- [reproduced, 2026-12-04] Spec gap (no item covers row difference; the
+  nearest is kinds.md). A row difference whose keys are a variable
+  (`r - l` with `l@[Str]`, or `r - [f]` with `f@Str`) is never solved
+  structurally: `typeUToRecExpr` has no `RecDiffListU` case
+  (Typecheck/Internal.hs), so the RecSolver never sees it. A wrapper with
+  the callee's own signature is refused with "Type mismatch":
+  `dropCols :: l@[Str] -> Table n r -> Table n (r - l)` then
+  `dropW :: l@[Str] -> Table n r -> Table n (r - l); dropW l t = dropCols l t`.
+  The literal-key form (`r - ['b]`) passes.
+- [read, 2026-12-04] Spec gap in patterns.md: no item says that a
+  constructor pattern gives the constructor exactly its declared number of
+  fields. PatternCheck refuses a wrong arity where the receiver's type has
+  a constructor table; the tests are the unnumbered arity cases in
+  test-suite/unit/Spec/Patterns.hs.

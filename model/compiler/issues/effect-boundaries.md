@@ -27,6 +27,10 @@ fails loudly naming itself.
   closure running `PolyEval inner`, so `inner` (e.g. `f x`) is re-evaluated
   on every run. Run count is unchanged (EBND-3) but the pure work repeats.
   No item says whether a label may do this (ANN-10 covers placement only).
+  [read, 2026-12-04] When polyOuterType cannot type the body, or the
+  effect is spelled through an alias, the label stays on the application
+  (~108-116), so log, benchmark and cache wrap the closure build, not its
+  runs (ANN-10).
 - [speculative, 2026-10-23] A loop's base leaves are forced with
   forceReturnPosition (EffectBoundary.hs goLoop), which descends into
   lambda-form manifolds; forceValuePosition does not. A tail loop whose base
@@ -42,3 +46,27 @@ fails loudly naming itself.
   function whose host form matches the field as it is. The same holds for
   user-written structs. Repro: a C++ source taking `const Ops&` and timing
   `o.step(acc + i)` over 10M iterations with `std::chrono::steady_clock`.
+- **Patterns on a host-held record that need adapting are refused.**
+  [reproduced, 2026-12-04] Spec gap: no item says these forms work. A
+  setter, a grouped getter or a bracket getter on a record a C++/Rust pool
+  holds in its own convention, whose function fields need adapting, is
+  now refused with a located error (EffectBoundary.hs rewrite PolyPat,
+  ~326-365); before, the pool failed to compile. Real support (adapt each
+  leaf, Outbound for a setter's values) is missing.
+- **Suspension tests read only a written outer `EffectT`.** [read,
+  2026-12-04] EBND-1/EBND-2. An effect row spelled through an alias (`type
+  IOInt = <IO> Int`) is not seen by insertExportBoundaries (thunkArgIds
+  ~1340, hasOuterEffect ~174), forceReturnPosition (~1291), Express.hs
+  extractReturnEffects (~108) and its CallS cases, LambdaEval.hs
+  hoistThunkArgs (~1536) or Value.hs isSuspension; sourceCall expands with
+  expandT. Untested: an export `Int -> IOInt` or a command argument of
+  type `IOInt` (golden evaluation/suspension-alias writes the rows out).
+- **The boundary checker passes what it cannot type.** [read, 2026-12-04]
+  EBND-1. checkEffectBoundaries' walk (~188-218) treats a node whose
+  polyOuterType is Nothing (an application of a lambda manifold, a
+  lambda-form manifold at a callee return) as passed.
+- **A cross-pool argument of unknown outer type is not converted.**
+  [not reproduced, 2026-12-04] crossPool.crossArg (~602) skips an argument
+  whose polyOuterType is Nothing (a record, list or tuple literal, a
+  lambda manifold). Probe: an inline record literal with an effectful
+  function field passed across py<->rust printed the correct `ok 105`.

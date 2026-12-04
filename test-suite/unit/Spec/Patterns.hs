@@ -403,6 +403,72 @@ patTests =
         f | x = 0
           | Green = 1
         |]
+    , reject
+        "a constructor pattern with too few fields is rejected"
+        [r|
+        module main (f)
+        data Shape = Rect Real Real | Dot
+        f :: Shape -> Real
+        f | Rect = 1.0
+          | Dot = 0.0
+        |]
+    , rejectFixture "an imported constructor pattern with too few fields is rejected" False "Rect" "pat-3/main.loc"
+    , rejectNaming
+        "spec-pat-3-12"
+        ["G"]
+        []
+        [r|
+        module main (g)
+        data C = R | G
+        h :: C -> Int
+        h | R = 0
+        g :: C -> Int
+        g x = 1
+        |]
+    , rejectNaming
+        "spec-pat-3-13"
+        ["None"]
+        []
+        [r|
+        module main (f)
+        data Opt a = Some a | None
+        f :: a -> Opt a -> a
+        f d o = match o
+          | (Some x) = x
+        |]
+    , rejectNaming
+        "spec-pat-3-14"
+        ["G"]
+        []
+        [r|
+        module main (f)
+        data C = R | G
+        type H = C -> Int
+        f :: H
+        f | R = 0
+        |]
+    , rejectNaming
+        "spec-pat-3-15"
+        ["G"]
+        []
+        [r|
+        module main (g)
+        data C = R | G
+        h x y = match x
+          | R = y
+        g :: C -> Int
+        g x = 1
+        |]
+    , reject
+        "a constructor pattern with too many fields is rejected"
+        [r|
+        module main (f)
+        data Shape = Circle Real | Dot
+        f :: Shape -> Real
+        f | (Circle r s) = r
+          | Dot = 0.0
+        |]
+    , acceptFixture "a qualified constructor pattern is checked against its own type" "ctor-qualified/main.loc"
     , accept
         "spec-pat-7-1"
         [r|

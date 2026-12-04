@@ -396,26 +396,45 @@ typeOrderTests =
           (unifies ["a"] (tuple [var "a", int]) (tuple [str, var "a"]))
       , -- The wire forms of two instances agree exactly when the substitution
         -- unifying their heads makes the two forms one. See reports/0051.
-        testTrue
+        testEqual
           "wireAgrees: a specialization of a generic instance"
+          (Just True)
           (wireAgrees (["a"], lst (var "a"), lst (var "a")) ([], lst int, lst int))
-      , testFalse
+      , testEqual
           "wireAgrees: a list against a pair"
+          (Just False)
           (wireAgrees (["a"], lst (var "a"), lst (var "a")) (["b"], lst (var "b"), tuple [var "b", var "b"]))
-      , testFalse
+      , testEqual
           "wireAgrees: a list against a list of lists"
+          (Just False)
           (wireAgrees (["a"], lst (var "a"), lst (var "a")) (["b"], lst (var "b"), lst (lst (var "b"))))
-      , testTrue
+      , testEqual
           "wireAgrees: heads that never meet are unconstrained"
+          (Just True)
           (wireAgrees ([], lst int, lst int) ([], lst str, tuple [str, str]))
       , -- Both pairs quantify 'a', and they are not the same 'a'. Without
         -- renaming them apart the heads would fail to unify and the
         -- disagreement below would be missed.
-        testFalse
+        testEqual
           "wireAgrees: independently quantified names are separated"
+          (Just False)
           ( wireAgrees
               (["a"], tuple [var "a", int], lst (var "a"))
               (["a"], tuple [str, var "a"], lst int)
+          )
+      , testEqual
+          "wireAgrees: a Nat variable of a head is free"
+          (Just False)
+          ( wireAgrees
+              (["a"], arr "Vector" [NatVarU (TV "n"), var "a"], lst (var "a"))
+              (["a"], arr "Vector" [NatVarU (TV "m"), var "a"], tuple [var "a", int])
+          )
+      , testEqual
+          "wireAgrees: Nat arithmetic in a head is undecided, not apart"
+          Nothing
+          ( wireAgrees
+              (["a"], arr "Vector" [NatAddU (NatVarU (TV "n")) (NatLitU 1), var "a"], lst (var "a"))
+              (["a"], arr "Vector" [NatLitU 3, var "a"], tuple [var "a", int])
           )
       ]
 

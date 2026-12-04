@@ -76,3 +76,17 @@
   the same offset before either writes; the same holds for a forked child
   (SLOT-16 lets it write stdout). No spec item says what offsets a
   concurrent producer sees.
+- **The `@parse` stream check and the `@with` replay plan read types
+  shallowly.** [read, 2026-12-04] Gap (no @parse rules). Desugar.hs
+  mentionsIStream (~4993) sees an IStream only under VarU/AppU, so a
+  `@parse`d stream returned inside a record type literal (`{s = IStream
+  Int}`), a newtype or a record declaration passes the "cannot leave the
+  command" refusal and the caller gets a dead stream. isStageableType
+  (~4152, `_ -> True`) counts `?(IStream a)`, record literal types and
+  aliases over a handle or function as stageable, so a replay entry is
+  synthesized that cannot run.
+- **`@parse` on a field of an `@unroll` record gives no parse entry.**
+  [read, 2026-12-04] Nexus.hs parseEntryField.hasParse (~3108-3116) looks
+  only at positional and option arguments, not group fields, while the
+  manifest advertises the field's parse formats (Docstrings.hs ~718,
+  Nexus.hs ~1421). Either refuse `@parse` on a field or emit the entry.

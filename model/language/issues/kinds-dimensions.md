@@ -274,3 +274,23 @@
   (~2127) and AST.mapTypeInExprI skip class declarations, so a class method
   signature over record extension never gets those constraints. Effect not
   probed.
+- [read, 2026-12-04] More DIM-3 checks dropped silently in DimContract.hs:
+  dimConstraints (~59-71) gives no contract to an export with neither a
+  signature nor an entry in stateExportTypes; intLabel's alias walk
+  (`integral 0 _ = False`, ~261) reads an Int behind more than 8 aliases
+  as not an integer, so a label binds nothing; `index v = maybe 0 ...`
+  (~192) makes an unknown variable slot 0; lengths reads a header argument
+  that is not a Nat expression as binding nothing (~383). Each should be a
+  compiler bug.
+- [read, 2026-12-04] Desugar.hs isConcreteType (`go _ = True`) counts
+  Str-, Rec-, List- and Set-kinded variables as concrete, so checkTopSig's
+  "streams a generic element type" refusal (~3841) skips them and
+  pinParentArgTypes (~4484) and finishReplay (~4333) inject annotations
+  holding a free kinded variable. Probe: `f :: Int -> <IO> (Collect
+  (Tagged (s ++ "x") Int))` should be refused.
+- [reproduced, 2026-12-04] Against DIM-10/POLY-7 (dimensions.md,
+  polymorphism.md): /work/tests/tables/{01-genomics-variants,
+  02-finance-orderbook, 04-linguistics-corpus, 05-epidemiology-outbreak}/
+  main.loc are refused by the current compiler with DIM-10 / POLY-7
+  errors. Either the programs or the rules are out of date; needs a
+  ruling per program.

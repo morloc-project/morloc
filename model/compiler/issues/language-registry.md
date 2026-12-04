@@ -22,7 +22,11 @@ Language.makeExecutableName's compiled list, Pool.memberFor). [read,
   plugins hit "Unsupported language" in Serial.hs on passthrough types;
   descriptors are found by directory name in Treeify and Generic but by the
   yaml `name:` in discovery, so the two can disagree. No spec item, docs or
-  test covers plugins.
+  test covers plugins. [read, 2026-12-04] The registry lookups default for
+  an unknown name (registryAllowStringNull True, registryIsCompiled
+  False, no run command), `poolOf` (~209) makes a guest whose `host:` is
+  not registered its own pool, and LangYamlMeta has no `onlyKeys`, so a
+  misspelled key in a lang.yaml is ignored.
 - **Dead registry functions.** Unused: registryMakeExecutablePoolName, registryMakeSourcePoolName,
   registryMakeExtension, registrySerialType, Monad.readLang.
 - [read, 2026-11-30] More language-name sites: 47 `case` on a language in

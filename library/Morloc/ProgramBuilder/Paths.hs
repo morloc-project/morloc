@@ -22,11 +22,13 @@ module Morloc.ProgramBuilder.Paths
   , buildDirName
   , buildMarker
   , installedManifestPath
+  , installedProgramDir
   , resolveDatafileAgainstRoot
   ) where
 
 import Data.Text (Text)
 import qualified Data.Text as T
+import System.Directory (doesDirectoryExist)
 import System.FilePath (takeFileName, (</>))
 
 -- | Suffix appended to a program key to name its build directory.
@@ -49,6 +51,16 @@ buildMarker = ".morloc-build"
 installedManifestPath :: FilePath -> FilePath
 installedManifestPath progDir =
   progDir </> buildDirName (takeFileName progDir) </> "manifest.json"
+
+-- | The root directory @exe/<name>@ of the installed program @name@, if
+-- there is one. A name that is not a single path component names no program.
+installedProgramDir :: FilePath -> String -> IO (Maybe FilePath)
+installedProgramDir exeDir name
+  | name `elem` ["", ".", ".."] || takeFileName name /= name = return Nothing
+  | otherwise = do
+      let dir = exeDir </> name
+      exists <- doesDirectoryExist dir
+      return (if exists then Just dir else Nothing)
 
 -- | Resolve a @datafile relative path against the source ROOT (where data is
 -- mirrored beside sources). Shared by the nexus- and pool-side codegen so both

@@ -46,18 +46,23 @@ data Head
 -- | Why a pattern was not converted: a type the check cannot see into,
 -- which leaves the match to its run-time throw (a receiver whose type is
 -- still unknown in a typed tree is never given a value there), a tuple
--- pattern of the wrong width, or a record field the value lacks.
+-- pattern of the wrong width, a record field the value lacks, a constructor
+-- given the wrong number of fields, or a constructor of another type.
 data Problem
   = Unknown
   | TupleWidth Int Int
   | MissingKey Key
+  | CtorArity DT.Text Int Int
+  | ForeignCtor DT.Text
 
 -- | PAT-1, PAT-3, PAT-8: each match, at every type it is used at.
-checkPatterns :: [AnnoS (Indexed TypeU) Many Int] -> MorlocMonad ()
-checkPatterns trees = do
+checkPatterns :: [AnnoS (Indexed TypeU) Many Int] -> [AnnoS (Indexed TypeU) ManyPoly Int] -> MorlocMonad ()
+checkPatterns trees validated = do
   sites <- MM.gets stateMatchSites
   scope <- MM.getGeneralScope
-  let found = Set.toList (Set.fromList (concatMap (foldAnnoS (receivers sites)) trees))
+  let found = Set.toList . Set.fromList $
+        concatMap (foldAnnoS (receivers sites)) trees
+          <> concatMap (foldAnnoS (receivers sites)) validated
   foldM_
       (\done (k, ts) -> case Map.lookup k sites of
           Just site -> do
@@ -68,6 +73,7 @@ checkPatterns trees = do
       Set.empty
       found
   where
+    receivers :: Foldable f => Map.Map DT.Text MatchSite -> AnnoS (Indexed TypeU) f Int -> [(DT.Text, [TypeU])]
     receivers sites (AnnoS (Idx _ t) _ e) = case e of
       LetS v (AnnoS (Idx _ t1) _ _) _
         | Map.member (base v) sites -> [(base v, [t1])]
@@ -115,6 +121,13 @@ checkSite scope ts (MatchSite i rows total) = case mapM (traverse (zipExact ts))
     problem :: Int -> Problem -> MorlocMonad ()
     problem at (TupleWidth given wanted) = tupleWidthError at given (pretty wanted)
     problem at (MissingKey k) = missingKeyError at k
+    problem at (CtorArity c given wanted) =
+      MM.throwSourcedError at $
+        "This pattern gives the constructor" <+> squotes (pretty c) <+> pretty given
+          <+> "fields, but it has" <+> pretty wanted
+    problem at (ForeignCtor c) =
+      MM.throwSourcedError at $
+        "The constructor" <+> squotes (pretty c) <+> "is not a constructor of the type of the value it matches"
     problem _ Unknown = return ()
 
 -- | PAT-1: a tuple pattern of this width on a tuple of another.
@@ -181,10 +194,13 @@ toPat' scope t p = case p of
             else Left (TupleWidth (length ps) (length fs))
     _ -> Left Unknown
   SitePatCon c ps -> case TE.dataCtorsAt scope (TE.whnf scope t) of
-    Just cs
-      | Just fs <- lookup c cs, length fs == length ps ->
-          U.Con (HCon c [(n, length xs) | (n, xs) <- cs]) <$> combine (zipWithSame (toPat scope) fs ps)
-    _ -> Left Unknown
+    Just cs -> case lookup c cs of
+      Just fs
+        | length fs == length ps ->
+            U.Con (HCon c [(n, length xs) | (n, xs) <- cs]) <$> combine (zipWithSame (toPat scope) fs ps)
+        | otherwise -> Left (CtorArity c (length ps) (length fs))
+      Nothing -> Left (ForeignCtor c)
+    Nothing -> Left Unknown
   SitePatRecord kps -> case rowFields shape of
     Just (fs, closed) -> case [k | (k, _) <- kps, k `notElem` map fst fs] of
       (k : _) | closed -> Left (MissingKey k)

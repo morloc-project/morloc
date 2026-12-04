@@ -16,6 +16,7 @@ text, and which (build-dir-relative) pool executables to dispatch to.
 -}
 module Morloc.CodeGenerator.Nexus
   ( generate
+  , integerInRange
   ) where
 
 import qualified Morloc.Env as Env
@@ -1956,11 +1957,10 @@ checkInteger
   -> Aeson.Value
   -> MorlocMonad ()
 checkInteger loc path ast (mlo, mhi) (Aeson.Number n)
-  | DS.isInteger n = case toIntegerSafe n of
-      Just k
-        | maybe True (k >=) mlo && maybe True (k <=) mhi -> return ()
-        | otherwise -> rangeMismatch loc path ast (Aeson.Number n)
-      Nothing -> rangeMismatch loc path ast (Aeson.Number n)
+  | DS.isInteger n =
+      if integerInRange (mlo, mhi) n
+        then return ()
+        else rangeMismatch loc path ast (Aeson.Number n)
   | otherwise = typeMismatch loc path ast (Aeson.Number n)
 checkInteger loc path ast _ v = typeMismatch loc path ast v
 
@@ -1983,10 +1983,21 @@ rangeMismatch loc path ast value =
     , "Got: " <> pretty (truncateForMsg (jsonGotDisplay value))
     ]
 
-toIntegerSafe :: DS.Scientific -> Maybe Integer
-toIntegerSafe n
-  | DS.isInteger n = Just (DS.coefficient n * 10 ^ DS.base10Exponent n)
-  | otherwise = Nothing
+-- | Whether an integral number lies within the bounds. The number is
+-- compared by sign and digit count first and built only when it is no
+-- wider than the bound, so a literal such as @1e1000000000@ costs nothing.
+integerInRange :: (Maybe Integer, Maybe Integer) -> DS.Scientific -> Bool
+integerInRange (mlo, mhi) n =
+  maybe True ((/= LT) . against) mlo && maybe True ((/= GT) . against) mhi
+  where
+    c = DS.coefficient n
+    width b = length (show (abs b))
+    against b
+      | c == 0 = compare 0 b
+      | c > 0 && b <= 0 = GT
+      | c < 0 && b >= 0 = LT
+      | width c + DS.base10Exponent n > width b + 1 = if c > 0 then GT else LT
+      | otherwise = compare (truncate n :: Integer) b
 
 -- | Truncating display of a Text value (default text or JSON snippet)
 -- for inclusion in error messages. Keeps diagnostics readable when the

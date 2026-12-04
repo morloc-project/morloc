@@ -1,0 +1,7 @@
+module main (f)
+
+import .lib (Shape)
+
+f :: Shape -> Real
+f | (Rect w) = w
+  | Dot = 0.0

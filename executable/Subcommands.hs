@@ -64,7 +64,7 @@ import Morloc.Namespace.State
 import Morloc.Namespace.Type
 import qualified Morloc.ProgramBuilder.Build as Build
 import qualified Morloc.ProgramBuilder.Install as Install
-import Morloc.ProgramBuilder.Paths (installedManifestPath, buildDirName)
+import Morloc.ProgramBuilder.Paths (installedManifestPath, installedProgramDir, buildDirName)
 import Morloc.Typecheck.Internal (prettySignature, prettyTypeU)
 import System.Directory
   ( createDirectoryIfMissing
@@ -1370,7 +1370,7 @@ uninstallOne config fdbDir _ binDir exeDir dryRun skipDepCheck kind name = do
   let moduleDir = maybe "" (Mod.moduleInstallDir config) mayMid
   -- A program is identified by its exe/<name>/ build directory (which
   -- holds manifest.json), not an fdb entry.
-  exeDirPath <- findExeDir exeDir name
+  exeDirPath <- installedProgramDir exeDir name
   let hasProgram = maybe False (const True) exeDirPath
 
   let removeModule = (hasModule || hasModuleDir) && kind /= Just ListPrograms
@@ -1428,22 +1428,6 @@ uninstallOne config fdbDir _ binDir exeDir dryRun skipDepCheck kind name = do
         else return ()
 
       return (removeModule || removeProgram)
-
--- | Find the exe directory for a program
-findExeDir :: FilePath -> String -> IO (Maybe FilePath)
-findExeDir exeDir name = do
-  exists <- doesDirectoryExist exeDir
-  if not exists
-    then return Nothing
-    else do
-      entries <- listDirectory exeDir
-      -- Look for name or name-<hash>
-      let matches = filter (\e -> e == name || (name ++ "-") `isPrefixOf'` e) entries
-      case matches of
-        (m : _) -> return (Just (exeDir </> m))
-        [] -> return Nothing
-  where
-    isPrefixOf' prefix str = take (length prefix) str == prefix
 
 -- | Check if any other modules depend on the one being uninstalled
 checkReverseDeps :: FilePath -> String -> IO ()

@@ -31,7 +31,7 @@ but not started, so these boundaries have no items.
   `@with`/`@render`/`@parse`/`@collect` code; TerminalActions.hs runs them
   during Restructure on a desugar state whose constructor, kind, language,
   namespace and doc tables are empty (~110-137), so shared helpers that
-  read them (checkCtorArity, recordForm, checkQualifier) see nothing. The
+  read them (recordForm, checkQualifier) see nothing. The
   parser and desugar states are near-identical records whose conversions
   drop fields (Parser.y ~1527-1563).
 - **readProgram parses by retrying.** [read, 2026-11-30] Parser.y
@@ -55,7 +55,9 @@ but not started, so these boundaries have no items.
   (`@default` twice) silently replaces the earlier one (Desugar.hs
   ~810-818). freshIdSpan records `Just ""` as the path of a synthesized
   position while posSrcLoc maps an empty path to Nothing. Valuecheck toE
-  drops a let's binding (~56), so REAL-5 compares less; its substituteExpr
+  drops a let's bound expression (~59), so REAL-5 never compares
+  alternatives used only there (`bar = 1`, `bar = 2`, used as `let y = bar
+  in ...`, would be accepted; [read, 2026-12-04]); its substituteExpr
   is not capture-avoiding (~489, no path found). collectRoot uses -1 as a
   "no term" sentinel (Treeify.hs ~554). `error` on reachable-if-broken
   paths: Treeify.hs ~910, Valuecheck.hs ~472. Monad.hs getDocStrings

@@ -323,15 +323,38 @@ rewrite lang m (PolyApp fn xs) = do
 rewrite lang m (PolyPat g@(Idx gi ft) app) = do
   app' <- mapM (rewrite lang m) app
   case (ft, app') of
-    (FunT (recT : rest) r, PatGet sel [] x) -> do
-      scope <- MM.getGeneralScope
-      hostRecs <- hostRecords lang gi [recT]
-      let hv = HostView scope Set.empty hostRecs Set.empty Nothing
-          fieldT = if null rest then r else FunT rest r
+    (FunT (recT : rest) r, PatGet sel [] x) | singlePath sel -> do
+      (hv, _) <- hostViewOf recT
+      let fieldT = if null rest then r else FunT rest r
       if readsHostRecord hv sel recT && needsAdapt hv Nothing fieldT
         then adapt Inbound lang gi hv Nothing fieldT (PolyPat (Idx gi (FunT [recT] (hostType hv Nothing fieldT))) (PatGet sel [] x))
         else return (PolyPat g app')
+    (FunT args _, PatGet sel bs _) | recT : _ <- drop (length bs) args -> do
+      refuseHostLeaves recT sel "This group or bracket getter may read functions"
+        "read each function field with its own getter (`.f r`)"
+      return (PolyPat g app')
+    (FunT (recT : _) _, PatSet sel _ _) -> do
+      refuseHostLeaves recT sel "This setter may write functions" "build a new record literal instead"
+      return (PolyPat g app')
     _ -> return (PolyPat g app')
+  where
+    singlePath (SelectorKey (_, rest) []) = singlePath rest
+    singlePath (SelectorIdx (_, rest) []) = singlePath rest
+    singlePath SelectorEnd = True
+    singlePath _ = False
+    hostViewOf recT = do
+      scope <- MM.getGeneralScope
+      hostRecs <- hostRecords lang gi [recT]
+      return (HostView scope Set.empty hostRecs Set.empty Nothing, hostRecs)
+    refuseHostLeaves :: Type -> Selector -> MDoc -> MDoc -> MorlocMonad ()
+    refuseHostLeaves recT sel what advice = do
+      (hv, hostRecs) <- hostViewOf recT
+      let adapted (throughHost, leafT) = throughHost && maybe True (needsAdapt hv Nothing) leafT
+      when (not (Set.null hostRecs) && any adapted (hostLeaves hv sel recT)) $
+        MM.throwSourcedError gi $
+          what <+> "of a record that this" <+> pretty (ML.langName lang)
+            <+> "pool holds in its own calling convention, which is not supported;"
+            <+> advice
 rewrite _ _ (PolyManifold l m' f k e) = do
   e' <- rewrite l m' e
   return $ PolyManifold l m' f k e'
@@ -1215,6 +1238,24 @@ readsHostRecord hv@(HostView scope _ hostRecs _ _) sel t = case (sel, expandT sc
     Set.member v hostRecs || maybe False (readsHostRecord hv rest) (lookup (Key k) rs)
   (SelectorIdx (i, rest) [], AppT _ (tyArgs -> ts)) | i < length ts -> readsHostRecord hv rest (ts !! i)
   _ -> False
+
+-- | Each leaf a selector reaches: whether its path reads a field of a record
+-- whose value is the host's, and the leaf's type, Nothing where the walk
+-- cannot follow the type.
+hostLeaves :: HostView -> Selector -> Type -> [(Bool, Maybe Type)]
+hostLeaves (HostView scope _ hostRecs _ _) = go False
+  where
+    go through sel t = let unknown = [(through, Nothing)] in case (sel, expandT scope t) of
+      (SelectorEnd, _) -> [(through, Just t)]
+      (SelectorKey x xs, NamT _ v _ rs) ->
+        concat
+          [ maybe unknown (go (through || Set.member v hostRecs) s) (lookup (Key k) rs)
+          | (k, s) <- x : xs ]
+      (SelectorIdx x xs, AppT _ (tyArgs -> ts)) ->
+        concat [if i < length ts then go through s (ts !! i) else unknown | (i, s) <- x : xs]
+      (SelectorBracketIndex s, AppT _ (tyArgs -> ts@(_ : _))) -> go through s (last ts)
+      (SelectorBracketSlice, _) -> [(through, Just t)]
+      _ -> unknown
 
 -- | 'ForeignCallerReceive' Suspend. A remote call whose result is a
 -- suspension is itself the suspension on the caller's side: the callee's

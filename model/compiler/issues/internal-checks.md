@@ -28,12 +28,17 @@ changes that remove each class are in /work/plans/gadt/type-audit.md. All
   checkIntrinsicArgs catch-all `_ -> return g` accepts an intrinsic with no
   listed case without checking its arguments (an arity `intrinsicArity`
   fixes is refused first, :2111). Ownership.hs (:574-575 and alike): an intrinsic
-  argument pattern `(x : _)` falls through to Nothing.
+  argument pattern `(x : _)` falls through to Nothing; the same pattern
+  is in baseVar, deepVar, lentLeaves, condTree.part, readsInPlace.isPart
+  and borrowPlan.isPart, and OwnershipCheck.hs projectionBase/projectionRoot
+  (~223-244) end in `_ -> Nothing`.
 - **Selector leaf with a missing key is dropped.** Typecheck/Internal.hs
   selectorGetter `maybe [] ...` drops the leaf, so a multi-key selection
   yields a shorter tuple.
 - **Effect variables dropped.** Namespace/Type.hs resolveEffectSet turns an
-  unsolved effect variable into no effect when casting to Type.
+  unsolved effect variable into no effect when casting to Type;
+  effectSubsetOf (~235) counts an unsolved effect variable a subset of
+  every row, and argOf on EffectU (~1078) erases it [read, 2026-12-04].
 - **Unknown type becomes passthrough.** Serialize.hs turns an UnkF argument
   into Passthrough (TC-3 is the upstream check).
 - **Recursive types.** Serial.hs isSerializable is True for SerialRec, for
@@ -81,6 +86,34 @@ changes that remove each class are in /work/plans/gadt/type-audit.md. All
     shadow under a constructor argument is not reindexed; about 13
     SerialAST walks in Serial.hs each repeat the 16 leaf constructors and
     several end in a stopping default.
+  - [read, 2026-12-04] More: Restructure.hs collectImplicitConstraints
+    (~2142-2161) does not walk under KeysU, ListToSetU, SizeU,
+    ProjectFieldU, RecSingletonU, ListAppU, the Set operators or literal
+    records/lists, nor a RecExtendU's field type, so a row extension there
+    gets no CDisjoint/CSubset; collectKindedVarsFromScope (~2270-2303)
+    skips the same, so kinded slots under them are not promoted.
+    Typecheck/Internal.hs collectEffLabels (~3413) skips record, list and
+    set literals, so an effect label inside a closed-record type literal is
+    not checked as declared. Frontend/Typecheck.hs uncoveredEvalIdxs
+    (~3299) skips lambdas (diagnostics only). Specialize.hs instantiate
+    (~708) refreshes no PatS, LabelS or ShapeS index, so copies share them
+    (consequence unknown); Valuecheck.hs toE has no ShapeS arm (a crash,
+    not a pass).
+  - [read, 2026-12-04] Codegen, more: EffectBoundary.hs suspendThunkArgs
+    (~1346) does not enter PolyVariant, so a thunk command argument used
+    under a constructor is not wrapped in a do-block; Express.hs
+    cacheWrapExpr (~471), debugWrapExpr (~569) and hasDebugWrapAt (~536)
+    skip PolyVariant (a `cache: true` label inside a constructor argument
+    gets no cache body); Reduce.hs reduceNativeExpr has no VariantN case,
+    so `@version`/`@compiled`/`@lang`/`@datafile` in a constructor argument
+    reach the translator unreduced; Serial.hs serialKids (~590) omits
+    SerialClosure's argument and result ASTs (checkNested,
+    checkLevelPacking and danglingRefs miss them) and setSerialHead's
+    renameRefs (~896) does not enter them; Common.hs
+    collectRecordsWhere.seekRecs (~1104-1130) skips the type arguments of
+    NamF/EnumF/VariantF, unlike recordsInType, so a Python class record
+    seen only as a type argument gets no `register_class` (PyClasses.hs
+    ~76) and is decoded as a dict.
   - RustPrinter.hs printExpr (~234) ends in `_ = error`, hiding any new
     expression constructor from the exhaustiveness check.
 - **Checks that pass when they cannot decide.** [read, 2026-11-30] Spec
@@ -89,6 +122,68 @@ changes that remove each class are in /work/plans/gadt/type-audit.md. All
   the NUL check. Realize.hs widenHelperLam `injectLam _ other = other`
   (~2343) drops captures when a helper's root is not a lambda, while
   rewriteCalls (~2370-2382) has already added the captured arguments at
-  every call site (arity mismatch; not probed). See also
+  every call site (arity mismatch; not probed); widenFunType `t _ = t`
+  (~2351) leaves such a call's head type unwidened. The `allow_string_null`
+  default is True in three more places: Express.hs `Nothing -> True`
+  (~1320, no embedded descriptor), LangRegistry.hs (~296) and
+  LanguageDescriptor.hs (~358-381) when the key is absent [read,
+  2026-12-04]. See also
   kinds-dimensions.md (DimContract fuel, refineKinds early return) and
   typecheck-internals.md (an unknown existential solved as success).
+- **More fallbacks that should be compiler bugs.** [read, 2026-12-04]
+  Spec gap as above. No user program is known to reach any of them.
+  - Frontend: Restructure.hs dataClassForms.dataUnder (~1837) gives up
+    after 16 newtype/alias steps, so a deeper chain over a `data` type
+    loses its GEN-12 class form (cycles are refused earlier, so the fuel
+    guards nothing); homeOf/classForms (~1818-1884) keep a class-kind
+    type's unqualified form when it has no recorded home;
+    checkClassKindPlacement (~1902-1940) skips a per-language form whose
+    type has no general declaration. Specialize.hs refTerm (~229-240)
+    reads a signature-only reference with no term id as no reference.
+    Valuecheck.hs checkRecursion (~112-124) ignores a CallS whose target
+    is not on the open path, skipping BIND-7. Generalize.hs install
+    (~179) does nothing for a term that is not Monomorphic. AutoRequire.hs
+    resolvedType (~139) leaves an unevaluable type as it is, so a
+    discarded `Try` spelled through an alias would get no fail-fast guard.
+    Instances.hs aliasLinks (~417) truncates the alias chain when its fuel
+    runs out, which can miss an Overlapping refusal.
+  - Morloc.hs checkEvalRestrictions (~436-451) succeeds on a DAG with no
+    root, a missing root key or a non-module root, and checks only the
+    first of several roots: the eval sandbox gate fails open.
+  - BaseTypes.hs handleStorageType/handleStorageTypeF (~298-313) return
+    their input for a variable that is not a handle.
+  - EffectBoundary.hs adaptCallbackParams (`adaptOne acc _`, ~705) leaves
+    an untyped bound parameter unadapted; adapt on PolyRecord (~961)
+    passes a literal field missing from the record type unadapted.
+  - Serialize.hs refuseHostFunction (~1782-1800), the HOST-9 backstop,
+    does not look into a ManN's context, PatN, AppExeN, LoopN,
+    WireToNativeN or DeserializeN.
+  - Nexus.hs validateGroup (~1634) skips a group whose wire form is not an
+    object. SystemConfig.hs configure (~88) is a no-op that Realize.hs
+    calls under "check and configure the system".
+  - Common.hs stageTableEntries (~1497) drops a stage entry with no
+    context count (Express.hs ~76 records none for a ManifoldFull), so
+    staging is lost silently; atomize (~515-523) gives a non-serial
+    SerialExpr `LetVarS Nothing` (its error is commented out).
+  - Cpp.hs (~1773) and Rust.hs (~4050) lcPapply return the bare function,
+    dropping the arguments, when the result type is not FunF. Rust.hs
+    lcSourcedArg (~3904) reads a missing mask entry as "not a type
+    variable, not a function parameter". Generic.hs translate (~114,
+    ~122) drops a generated `data` or record whose declaration lookup
+    misses (a NameError at run time). Imperative.hs IntrFoldPut and
+    IntrReplay (~3649-3665), CppPrinter.hs foldTypes (~904) and
+    RustPrinter.hs foldTurbofish (~263) drop the template arguments for a
+    step type that is not FunF.
+- **Type predicates blind to `data` names.** [read, 2026-12-04] Serial.hs
+  containsFunT, containsEffectT (~223-240) and containsFunF (~314) answer
+  False for a `data` type (or a name left unexpanded) whose arms hold a
+  function or suspension. The `@load`/`@read`/`@unpack`/`@next`/`@open`/
+  `@stdin` check now also decides on the SerialAST (checkReadDataAST);
+  every other caller still uses the predicate: Nexus.hs
+  checkExportedHigherOrder (~472, so `mk :: Int -> Holder` with `data
+  Holder = Fn (Int -> Int) Int` would pass the export check) and
+  writeCheck, HostProvenance.hs, Realize.hs (~173, ~2500), Express.hs,
+  LambdaEval.hs (~686) and Cpp.hs holdsClosure (~4280). Not reproduced,
+  2026-12-04: `@save` of a record whose field is such a `data` type is
+  refused correctly in Python. Fix: decide on the SerialAST, or resolve
+  names through the scope.

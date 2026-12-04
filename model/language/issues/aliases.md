@@ -42,3 +42,9 @@
 - [speculative] Desugar.hs expandParseEntries (~4869): a `@parse` command
   whose return type is a function alias flattening to more parameters than
   there are argument docs may fail with an internal error. Not run.
+- [read, 2026-12-04] Spec gap: two modules mapping one type to different
+  per-language alias forms (`Vector` as `list` and as `numpy.ndarray` in
+  Python) are merged by TypeEval.hs mergeAliases (~707-750) by keeping the
+  first in import order, with no diagnostic; a function written against
+  one form then receives the other. Other conflicting forms are refused
+  (diagnostics-docs.md).

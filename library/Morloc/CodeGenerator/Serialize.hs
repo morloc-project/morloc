@@ -738,6 +738,8 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
           when (intr `elem` [IntrLoad, IntrRead, IntrUnpack, IntrNext, IntrOpen, IntrStdin]) $
             Serial.checkReadDataType tidx intr gt
           tf <- inferType t
+          when (intr `elem` [IntrLoad, IntrRead, IntrUnpack, IntrNext, IntrOpen, IntrStdin]) $
+            Serial.makeSerialAST m lang tf >>= Serial.checkReadDataAST tidx intr (pretty gt)
           esBase <- mapM (nativeExpr m) es
           let writeCheck d =
                 let dtf = typeFof d

@@ -1542,7 +1542,6 @@ toDState ps = DState
   , dsModuleDoc = psModuleDoc ps
   , dsModuleEpilogues = psModuleEpilogues ps
   , dsNamespaces = Set.empty
-  , dsDataCtors = Map.empty
   , dsStreamElems = psStreamElems ps
   , dsMatchSites = psMatchSites ps
   , dsReplayPlans = Map.empty

@@ -34,6 +34,11 @@ Reproduced on 0.109.0 unless marked.
   argument given `-`, are not refused, and the second reader sees an empty
   stdin. The build-side half of CLI-3 conforms (Docstrings.hs
   validateStdinArg, Nexus.hs checkStdinWire).
+- **An integral `@default` in exponent form builds but fails at run
+  time.** [reproduced, 2026-12-04] CLI-4 open. `@default 1e2` on an `Int`
+  argument passes the build's check (Nexus.hs `checkInteger` accepts any
+  integral JSON number), and running the command without the argument
+  prints "expected integer for Int, got 1e2".
 - **`@default` messages for `data`.** [reproduced] CLI-4 open. `@default
   dot`, `Dot`, `"Dot"` and `{"Dot":[]}` all work. `@default bogus` and
   `@default circle` (a constructor with a field) both say "default value is
@@ -114,3 +119,11 @@ Reproduced on 0.109.0 unless marked.
   only), Desugar.hs (~1001-1014, `-h` and `--no-stdout`, `@with`/`@render`
   only) and the runtime's parser (phase2.rs ~375). Plain `@arg` options are
   checked against none of them.
+- [read, 2026-12-04] Against DIAG-4. Malformed or misplaced directive
+  values are dropped silently: Desugar.hs applyCliOptDirective (~756-769,
+  `CliOptShapeUnknown -> ([], Nothing)`) drops `@arg max-count`, `@arg -m
+  --max-count`, `@arg --` and `@true -ab`, leaving the argument
+  positional; parseDocBool (~871) reads every value but empty, `true` and
+  `True` as false (`@many yes`, `@unroll 1`); captureDeclDocs (~288)
+  drops every directive but `@with`/`@render`/`@epilogue` above a
+  definition with no signature (`--' @mime image/png` above `f x = ..`).

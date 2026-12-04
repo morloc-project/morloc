@@ -1,0 +1,21 @@
+-- @load reads data, so a result type whose `data` arms hold a function is
+-- refused at build time, as a bare function type is.
+
+module main (readH)
+
+import root-py
+
+data Holder
+  = Fn (Int -> Int) Int
+  | Plain Int
+
+source Py from "h.py" ("add" as addA)
+
+addA :: Int -> Int -> Int
+
+readH :: Str -> <IO> Int
+readH p = do
+  Ok h <- @load p :: <IO> (Try Str Holder)
+  match h
+    | (Fn f n) = f n
+    | (Plain n) = addA n 1

@@ -59,9 +59,16 @@ model/issues/LIST.md), checked against the code 2026-11-04 [read].
   (executable/UI.hs:611), which Subcommands.hs:137 turns into
   `loadMorlocConfig Nothing`, loading no file (Config.hs:115-120). So
   `lang_overrides` is unreachable without `--config`. The default is
-  named `$MORLOC_HOME/config` (Config.hs:49).
-- **`installed_hash` records the requested pin.** Module.hs:1635-1637 takes
-  the snapshot, else the pin, else Nothing; the fetched HEAD is never read.
+  named `$MORLOC_HOME/config` (Config.hs:49). [read, 2026-12-04] Also,
+  `--config` naming a file that does not exist falls back to defaults
+  silently (Config.hs ~122-131).
+- **Config keys default to literal `~` paths.** [read, 2026-12-04] Spec
+  gap: no item covers the config file. Namespace/State.hs FromJSON Config
+  (~1326-1336) defaults `home`, `source`, `tmpdir` to strings starting
+  with `~`, which nothing expands, so a config with only `lang_overrides`
+  puts builds under `./~/.local/share/morloc`. The `state` key is never
+  read, `source` is overwritten (Config.hs ~88), and removed
+  (`lang_python3`) or misspelled keys are ignored (a unit test pins this).
 - **envspec `modules` is first-wins, the resolver closer-wins.**
   `dedupFst` in EnvSpec.hs:196 (defined :261) versus `addPin`
   (Module.hs:393).

@@ -112,6 +112,23 @@ kindTests =
         f x = 1
         |]
     , reject
+        "spec-kind-2-10"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        f :: (['a] + ['b]) -> Int
+        f x = 1
+        |]
+    , reject
+        "spec-kind-5-5"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        newtype Wrap a = Int
+        f :: Wrap (['a] + ['b]) -> Int
+        f x = 1
+        |]
+    , reject
         "spec-kind-5-4"
         [r|
         module main (f)

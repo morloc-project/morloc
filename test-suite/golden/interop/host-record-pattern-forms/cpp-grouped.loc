@@ -1,0 +1,31 @@
+-- A group getter or a setter on a record a compiled pool holds in its own
+-- calling convention would need each function it reads or writes adapted;
+-- that is refused when the program is built. A single getter is adapted.
+module main (grouped)
+
+import root-cpp
+
+record Ops where
+  get :: Int -> <IO> Int
+
+record Cpp => Ops = "Ops"
+
+source Cpp from "host.hpp"
+  ( "tick" as tick
+  , "h_ops" as hOps
+  , "h_make_ops" as hMakeOps
+  )
+
+tick :: Str -> <IO> Int
+hOps :: Ops -> Int -> <IO> Str
+hMakeOps :: Int -> <IO> Ops
+
+eff :: Str -> Int -> <IO> Int
+eff p i = do
+  n <- tick p
+  n * 100 + i
+
+grouped :: Str -> <IO> Int
+grouped p = do
+  o <- hMakeOps 1
+  (.0 (.(.get, .get) o)) 5

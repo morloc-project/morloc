@@ -15,7 +15,7 @@ with it, and it fills a `Nat` position (KIND-4).
 
 ### KIND-2 Only a `Type`-kinded type classifies values
 Intent: proposed
-Tests: spec-kind-2-1, spec-kind-2-2, spec-kind-2-3, spec-kind-2-4, spec-kind-2-5, spec-kind-2-6, spec-kind-2-7, spec-kind-2-8, spec-kind-2-9
+Tests: spec-kind-2-1, spec-kind-2-2, spec-kind-2-3, spec-kind-2-4, spec-kind-2-5, spec-kind-2-6, spec-kind-2-7, spec-kind-2-8, spec-kind-2-9, spec-kind-2-10
 Code: conforms 2026-10-30
 
 `Nat`, `Str`, `Rec`, `List` and `Set` expressions exist only in the type
@@ -58,7 +58,7 @@ every natural.
 
 ### KIND-5 Missing non-`Type` arguments are filled gradually
 Intent: proposed
-Tests: spec-kind-5-1, spec-kind-5-2, spec-kind-5-3, spec-kind-5-4
+Tests: spec-kind-5-1, spec-kind-5-2, spec-kind-5-3, spec-kind-5-4, spec-kind-5-5
 Code: deviates (issues/kinds-dimensions.md)
 
 A type constructor given fewer arguments than it declares has its missing

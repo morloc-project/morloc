@@ -27,6 +27,9 @@ import IrrefutablePatternLexerTests (irrefutablePatternLexerTests)
 import LangSupportTests (langSupportTests)
 import MorlocDepsTests (morlocDepsTests)
 import PackageTests (packageTests)
+import InstalledProgramTests (installedProgramTests)
+import FetchedCommitTests (fetchedCommitTests)
+import DefaultRangeTests (defaultRangeTests)
 import NativeDepsTests (nativeDepsTests)
 import PatternChainTests (patternChainTests)
 import ArgsBoundTests (argsBoundTests)
@@ -151,6 +154,9 @@ unitTests =
   , rustPoolBuildTests
   , lockFileTests
   , packageTests
+  , installedProgramTests
+  , fetchedCommitTests
+  , defaultRangeTests
   , nativeDepsTests
   , effectBoundaryTests
   , schemaHintTests

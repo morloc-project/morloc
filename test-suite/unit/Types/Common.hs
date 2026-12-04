@@ -466,7 +466,7 @@ bool = VarU (TV "Bool")
 unifies :: [MT.Text] -> TypeU -> TypeU -> Bool
 unifies vs a b = maybe False (const True) (unifyU (map TV vs) a b)
 
-wireAgrees :: ([MT.Text], TypeU, TypeU) -> ([MT.Text], TypeU, TypeU) -> Bool
+wireAgrees :: ([MT.Text], TypeU, TypeU) -> ([MT.Text], TypeU, TypeU) -> Maybe Bool
 wireAgrees (vs1, h1, w1) (vs2, h2, w2) =
   wireFormsAgree (map TV vs1, h1, w1) (map TV vs2, h2, w2)
 

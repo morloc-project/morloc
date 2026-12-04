@@ -200,3 +200,24 @@
   `class ... where` is a parse error. With no defaults there are no
   alternative defaults (CLS-9), no class-level typing (CLS-10) and nothing
   that reaches every instance (CLS-11).
+- [read, 2026-12-04] CLS-16. Frontend/Instances.hs reads `unifyU`'s
+  Nothing, which now also means undecided (Namespace/Type.hs unifyDecide),
+  as "no match" at ~385 (skolemUnique), ~414 (unstable), ~561 (agree)
+  and ~712, so an instance it cannot compare is left out of the overlap
+  and stability tests. Packable coherence already refuses undecided.
+- [read, 2026-12-04] Instances.hs argConstraint/resolveArg (~439-467)
+  read a missing ClassInfo, a hard-coded ArgMethod whose method the class
+  lacks (a user class named `Functor` without `map`) or a method type
+  with too few inputs as "no class serves this value", so the user's
+  instance is ignored and native dispatch is used.
+- [read, 2026-12-04] Instances.hs packableWireForm (~494-501) collapses
+  every resolution error (Ambiguous, Overlapping, ...) into "no wire
+  form", so the user sees a subtype mismatch or "Expected a list type"
+  instead of the real cause.
+- [read, 2026-12-04] CLS-5. Link.hs checkSuperclasses (~827-844) keeps
+  only class constraints among superclass obligations, so a CMember,
+  CSubset or CDisjoint in a class context is never checked.
+- [read, 2026-12-04] NEWT-9. Restructure.hs checkPackableRepresentations
+  (~1522) passes a newtype head whose wire parent expandWireParent cannot
+  expand (`?Foo`, a labeled head, mixed scope entries), so `instance
+  Packable (Str, ?Foo)` over `newtype Foo = Int` is accepted unchecked.

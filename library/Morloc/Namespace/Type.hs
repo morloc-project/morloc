@@ -1428,7 +1428,8 @@ renameApartU avoid vs t1 t2 =
 --
 -- A flexible variable may take any value; anything else matches only itself.
 -- The substitution is kept idempotent, so applying it is a fold of
--- 'substituteTVar'.
+-- 'substituteTVar'. Nothing both when the types have no common instance and
+-- when 'unifyDecide' cannot tell.
 unifyU :: [TVar] -> TypeU -> TypeU -> Maybe [(TVar, TypeU)]
 unifyU flex = go []
   where
@@ -1480,21 +1481,97 @@ unifyU flex = go []
       | v `elem` map fst (varForms t) = Nothing
       | otherwise = Just ((v, t) : [(u, substituteTVar v t s) | (u, s) <- sub])
 
+-- | The outcome of unifying two types: a most general unifier; no common
+-- instance, shown by a clash of constructors; or a pair of forms the
+-- syntactic unifier cannot decide (Nat arithmetic, existentials, binders,
+-- records whose fields are in another order).
+data Unification = Unified [(TVar, TypeU)] | Apart | Undecided
+  deriving (Show, Eq)
+
+unifyDecide :: [TVar] -> TypeU -> TypeU -> Unification
+unifyDecide flex = go []
+  where
+    go sub x y = case (unlabel (resolve sub x), unlabel (resolve sub y)) of
+      (a, b) | Just v <- flexVar a -> bind sub v b
+             | Just v <- flexVar b -> bind sub v a
+      (a, b) | a == b -> Unified sub
+      (OpU o1 as1, OpU o2 as2) | o1 == o2 -> case goAll sub as1 as2 of
+        Apart -> Undecided
+        r -> r
+      (OpU _ _, _) -> Undecided
+      (_, OpU _ _) -> Undecided
+      (ExistU _ _ _, _) -> Undecided
+      (_, ExistU _ _ _) -> Undecided
+      (ForallU _ _, _) -> Undecided
+      (_, ForallU _ _) -> Undecided
+      (EffectU e1 u1, EffectU e2 u2)
+        | e1 == e2 -> go sub u1 u2
+        | EffectSet _ <- e1, EffectSet _ <- e2 -> Apart
+        | otherwise -> Undecided
+      (FunU as1 r1, FunU as2 r2) -> goAll sub (r1 : as1) (r2 : as2)
+      (AppU f1 as1, AppU f2 as2) -> goAll sub (f1 : as1) (f2 : as2)
+      (OptionalU u1, OptionalU u2) -> go sub u1 u2
+      (NamU o1 n1 ps1 rs1, NamU o2 n2 ps2 rs2)
+        | o1 /= o2 || n1 /= n2 -> Apart
+        | map fst rs1 == map fst rs2 -> goAll sub (ps1 <> map snd rs1) (ps2 <> map snd rs2)
+        | otherwise -> Undecided
+      _ -> Apart
+
+    -- A clash in any component is decisive; otherwise one undecided
+    -- component leaves the whole undecided.
+    goAll sub (x : xs) (y : ys) = case go sub x y of
+      Unified s -> goAll s xs ys
+      Apart -> Apart
+      Undecided -> case goAll sub xs ys of
+        Apart -> Apart
+        _ -> Undecided
+    goAll sub [] [] = Unified sub
+    goAll _ _ _ = Undecided
+
+    unlabel (LabeledU _ t) = unlabel t
+    unlabel t = t
+
+    flexVar t = case t of
+      (VarU v) | v `elem` flex -> Just v
+      (KVarU (v, _)) | v `elem` flex -> Just v
+      (ListVarU v) | v `elem` flex -> Just v
+      (SetVarU v) | v `elem` flex -> Just v
+      _ -> Nothing
+
+    resolve sub t = case flexVar t of
+      (Just v) -> maybe t (resolve sub) (lookup v sub)
+      Nothing -> t
+
+    -- Composed eagerly so the substitution stays idempotent. Binding a
+    -- variable to a term containing it would make an infinite type.
+    bind sub v t
+      | Just v' <- flexVar t, v' == v = Unified sub
+      | v `elem` map fst (varForms t) = Apart
+      | otherwise = Unified ((v, t) : [(u, substituteTVar v t s) | (u, s) <- sub])
+
 applySubstU :: [(TVar, TypeU)] -> TypeU -> TypeU
 applySubstU sub t = foldl (\acc (v, r) -> substituteTVar v r acc) t sub
 
--- | Do two @(head, wire)@ pairs agree wherever their heads meet?
+-- | Do two @(head, wire)@ pairs agree wherever their heads meet? Nothing
+-- when it cannot be decided whether they meet.
 --
 -- Heads with no common instance describe disjoint sets of use sites and say
 -- nothing about each other. Where they do meet, the form a value of that type
--- serializes to must be the same under both.
-wireFormsAgree :: ([TVar], TypeU, TypeU) -> ([TVar], TypeU, TypeU) -> Bool
+-- serializes to must be the same under both. A kind variable of a head is
+-- as free as its type variables, though no quantifier binds it.
+wireFormsAgree :: ([TVar], TypeU, TypeU) -> ([TVar], TypeU, TypeU) -> Maybe Bool
 wireFormsAgree (vs1, h1, w1) (vs2, h2, w2) =
-  let avoid = vs1 <> map fst (varForms h1) <> map fst (varForms w1)
-      (vs2', h2', w2') = renameApartU avoid vs2 h2 w2
-   in case unifyU (vs1 <> vs2') h1 h2' of
-        Nothing -> True
-        (Just sub) -> alphaEq (applySubstU sub w1) (applySubstU sub w2')
+  let free1 = withKinded vs1 h1 w1
+      avoid = free1 <> map fst (varForms h1) <> map fst (varForms w1)
+      (vs2', h2', w2') = renameApartU avoid (withKinded vs2 h2 w2) h2 w2
+   in case unifyDecide (free1 <> vs2') h1 h2' of
+        Apart -> Just True
+        Undecided -> Nothing
+        Unified sub -> Just (alphaEq (applySubstU sub w1) (applySubstU sub w2'))
+  where
+    withKinded vs h w = vs <> Set.toList (Set.fromList [v | (v, f) <- varForms h <> varForms w, kinded f, v `notElem` vs])
+    kinded VarPlain = False
+    kinded _ = True
 
 -- | Equality up to a consistent renaming of bound variables. Adjacent
 -- universals commute, so the bijection is built from the structure of the

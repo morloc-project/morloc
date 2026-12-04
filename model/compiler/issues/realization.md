@@ -121,3 +121,8 @@ preference, then size).
   and is reached only through strict positions (no conditional arm, lambda
   or `@try` region). Open in COST-13: whether EVAL-3 lets such a value be
   computed in the caller's pool.
+- **A failed method-implementation lookup places a pattern ambiently.**
+  [read, 2026-12-04] Realize.hs instanceLanguages (~79-98) maps a Left
+  from methodImpls to `[]`, read at ~983 as "no constraint"; the
+  resolution error then surfaces late in Express.evidenceSource under the
+  wrong cause.

@@ -29,6 +29,7 @@ module Morloc.CodeGenerator.Serial
   , containsFunT
   , containsEffectT
   , checkReadDataType
+  , checkReadDataAST
   , checkWriteDataType
   , checkComparable
   , containsFunF
@@ -257,6 +258,25 @@ checkReadDataType i intr t0
     t = case t0 of
       EffectT _ inner -> inner
       _ -> t0
+
+-- | 'checkReadDataType' on the wire form of the result, where a `data`
+-- type named by the result type shows the arms it holds.
+checkReadDataAST :: Int -> Intrinsic -> MDoc -> SerialAST -> MorlocMonad ()
+checkReadDataAST i intr tdoc ast
+  | or [True | SerialClosure {} <- withHeld ast] =
+      MM.throwSourcedError i $
+        "@" <> pretty (intrinsicName intr) <+> "reads data, but its result type"
+          <+> tdoc <+> "holds a function or suspension."
+          <+> "Annotate the result with a data type, e.g."
+          <+> "`@load path :: <IO> (Try Str Int)`."
+  | otherwise = return ()
+  where
+    -- the element of a stream or file handle is read from the file too
+    withHeld a = a : concatMap withHeld (held a <> serialKids a)
+    held (SerialIFile _ s) = [s]
+    held (SerialIStream _ s) = [s]
+    held (SerialOStream _ s) = [s]
+    held _ = []
 
 -- | The counterpart for a data-writing intrinsic (@save, @savej,
 -- @write): what it writes must be data. A suspension or function is a
@@ -770,9 +790,16 @@ checkPackerCoherence = do
        in (vs, h, w)
 
     checkPair :: PackerInstance -> PackerInstance -> MorlocMonad ()
-    checkPair a b
-      | wireFormsAgree (parts a) (parts b) = return ()
-      | otherwise =
+    checkPair a b = case wireFormsAgree (parts a) (parts b) of
+      Just True -> return ()
+      Nothing ->
+          MM.throwRejected $
+            "Cannot decide whether two Packable instances of"
+              <+> squotes (pretty (extractKey (piHead a))) <+> "cover a common type:"
+              <> "\n" <> indent 2 (pretty (piHead a) <+> "->" <+> pretty (piWire a))
+              <> "\n" <> indent 2 (pretty (piHead b) <+> "->" <+> pretty (piWire b))
+              <> "\nIf they do, they must give it one wire form."
+      Just False ->
           MM.throwRejected $
             "Packable instances disagree on the wire form of"
               <+> squotes (pretty (extractKey (piHead a))) <> ":"
@@ -1867,15 +1894,13 @@ isSerializable (SerialIStream _ _) = True
 isSerializable (SerialClosure _ _) = True
 isSerializable (SerialNull _) = True
 isSerializable (SerialOptional _ x) = isSerializable x
--- A back-reference is serializable iff its referenced object is.
--- We cannot inspect the referenced object structurally from a
--- back-ref, but it is guaranteed by construction to be a
--- SerialObject (which is serializable) -- otherwise no recursion
--- would have been introduced. Return True.
+-- A back-reference adds nothing: the fields of the object it names are
+-- checked where that object is.
 isSerializable (SerialRec _ _) = True
 isSerializable (SerialEnum _ _ _) = True
 isSerializable (SerialVariant _ _ c as) = c || all (all isSerializable . snd) as
-isSerializable (SerialUnknown _) = True -- are you feeling lucky?
+-- A value of a type this language does not know stays in its serial form.
+isSerializable (SerialUnknown _) = True
 
 prettySerialOne :: SerialAST -> MDoc
 prettySerialOne (SerialPack _ _) = "SerialPack"

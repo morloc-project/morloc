@@ -2108,6 +2108,38 @@ typedefKindVarTests =
         \two :: Table n (u + w) -> Table n (u + v) -> Table n w -> Table n v -> Int\n\
         \top :: Table m {a = Int} -> Table m {c = Int} -> Table m {} -> Int\n\
         \top x y z = two x y z z\n"
+    , exprTestBad "a key dropped from a row variable is not forgotten" $
+        "module main (dropB)\n\
+        \type Table (n :: Nat) (r :: Rec)\n\
+        \dropCols :: l@[Str] -> Table n r -> Table n (r - l)\n\
+        \dropB :: Table n r -> Table n r\n\
+        \dropB t = dropCols [\"b\"] t\n"
+    , expectPass "a key dropped from a known row is removed" $
+        "module main (dropB)\n\
+        \type Table (n :: Nat) (r :: Rec)\n\
+        \dropCols :: l@[Str] -> Table n r -> Table n (r - l)\n\
+        \dropB :: Table n {a = Int, b = Str} -> Table n {a = Int}\n\
+        \dropB t = dropCols [\"b\"] t\n"
+    , expectPass "a literal key dropped from a signature's row passes through a wrapper" $
+        "module main (dropW)\n\
+        \type Table (n :: Nat) (r :: Rec)\n\
+        \dropCols :: l@[Str] -> Table n r -> Table n (r - l)\n\
+        \dropW :: Table n r -> Table n (r - ['b])\n\
+        \dropW t = dropCols [\"b\"] t\n"
+    , testCase "a disjointness with a Str variable element is not discharged" $
+        case MTI.reduceConstraint (CDisjoint (SetLitU [StrVarU (TV "f")]) (SetLitU [StrLitU "x"])) of
+          Right (Just _) -> return ()
+          r -> assertFailure ("expected the constraint to stay, got " <> show r)
+    , testCase "a disjointness sharing a literal beside a variable is refused" $
+        case MTI.reduceConstraint
+              (CDisjoint (SetLitU [StrLitU "x", StrVarU (TV "f")]) (SetLitU [StrLitU "x", StrVarU (TV "f")])) of
+          Left _ -> return ()
+          r -> assertFailure ("expected a contradiction, got " <> show r)
+    , testCase "a subset of an intersection with a Str variable is not decided" $
+        case MTI.reduceConstraint
+              (CSubset (SetInterU (SetLitU [StrVarU (TV "f")]) (SetLitU [StrLitU "x"])) (SetLitU [])) of
+          Right (Just _) -> return ()
+          r -> assertFailure ("expected the constraint to stay, got " <> show r)
     , testCase "recheckDeferred rejects an unclassifiable pair" $
         let bad = FunU [] (VarU (TV "a"))
             g0 = (listToGamma []) { gammaDeferred = [(bad, bad)] }

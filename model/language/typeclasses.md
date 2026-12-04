@@ -231,7 +231,7 @@ some types is an instance at those types.
 
 ### CLS-20 Packable's wire argument is determined by the packed type
 Intent: ruled 2026-11-05
-Tests: spec-cls-20-1, spec-cls-20-2, spec-cls-20-3, spec-cls-20-4, spec-cls-20-5, spec-cls-20-6, spec-cls-20-7, spec-cls-20-8, spec-cls-20-9, spec-cls-20-10, spec-cls-20-11, spec-cls-20-12, spec-cls-20-13, spec-cls-20-14, spec-cls-20-15
+Tests: spec-cls-20-1, spec-cls-20-2, spec-cls-20-3, spec-cls-20-4, spec-cls-20-5, spec-cls-20-6, spec-cls-20-7, spec-cls-20-8, spec-cls-20-9, spec-cls-20-10, spec-cls-20-11, spec-cls-20-12, spec-cls-20-13, spec-cls-20-14, spec-cls-20-15, spec-cls-20-16, spec-cls-20-17, spec-cls-20-18, spec-cls-20-19, spec-cls-20-20
 Code: conforms 2026-11-05
 
 `Packable a b` has the dependency `b -> a`: the instance selected by `b`
