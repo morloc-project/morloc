@@ -43,8 +43,7 @@
   body checked once against its signature, except where its collection
   expands a method in place (non-empty `inline`), where the instantiated tree
   keeps an unsolved type, where the key is not solved, and, for a method, at a
-  derived comparison, a representation cast, or an implementation its check
-  refuses. There the body is checked at the key as before, so a body that
+  derived comparison or a representation cast. There the body is checked at the key as before, so a body that
   holds at its signature but not under inference at the key (OPT-7's
   `nullish`, a literal defaulted to Real under a Numeric wanted) is refused
   there. Never a wrong result: the old rule only refuses. In the sweep corpus
@@ -97,10 +96,3 @@
   uses, so one nothing uses is dropped unchecked:
   `ok x = x + 1 where bad = 1 "x"` compiles. Also a local used only by another
   unused local, and an unused local inside a pattern's body.
-- **A refused instance body falls back to checking with every candidate.**
-  [read, 2026-12-04] Against CLS-16. Specialize.hs instantiatedMethod
-  (~418-444) catches a Rejected from the selected instance's
-  implementation and re-checks the use at the key with all instances'
-  implementations; if that accepts another candidate, the selection is
-  overridden silently. Probe: two instances, the more specific with a body
-  ill-typed at the instance but well-typed at the key; expect a refusal.

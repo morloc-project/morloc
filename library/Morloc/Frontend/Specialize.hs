@@ -407,17 +407,23 @@ instantiated spec atKeyCheck (k, only, inline) t tree = do
       if holdsExistential e then atKeyCheck tree else fresh e
   where
     say msg = liftIO (hPutStrLn stderr ("SHADOW term " <> show k <> " " <> msg))
-    holdsExistential e = not (null [() | AnnoS (Idx _ ty) _ _ <- annoNodes e, ExistU {} <- universe ty])
+
+-- | Whether a checked tree still holds an unsolved type somewhere.
+holdsExistential :: Typed -> Bool
+holdsExistential e = not (null [() | AnnoS (Idx _ ty) _ _ <- annoNodes e, ExistU {} <- universe ty])
+  where
     universe ty = ty : concatMap universe (typeUChildren ty)
 
 -- | A method use at a key: the instance the key selects, and its
 -- implementations, each body checked once against the method's type at the
 -- instance and instantiated at the key, so no other instance's body is
--- checked. A derived comparison, a representation cast, or a body its check
--- refuses is checked at the key instead, with every candidate.
+-- checked. A derived comparison or a representation cast is checked at the
+-- key instead, with every candidate; an implementation left unsolved at the
+-- key is checked at the key with the selected instance's implementations
+-- only. A body its check refuses is refused (CLS-16).
 instantiatedMethod :: Spec -> Set.Set Int -> TypeU -> AnnoS Int ManyPoly Int -> MorlocMonad Typed
 instantiatedMethod spec only t tree = case tree of
-  AnnoS gi ci (VarS v (PolymorphicExpr cls m t0 _)) -> do
+  AnnoS gi ci (VarS v (PolymorphicExpr cls m t0 rss)) -> do
     scope <- MM.getGeneralScope
     env <- MM.gets stateInstances
     mk <- termOf ci
@@ -430,19 +436,20 @@ instantiatedMethod spec only t tree = case tree of
             , Just k <- mk
             , Right (primary, _) <- FI.methodSources FI.defaultPolicy env ev m
             , Just mt <- listToMaybe [FI.mtType x | x <- FI.methodTerms env cls m, FI.mtKey x == primary] ->
-                Just (ev, k, mt, [i | i@(ImplSource {}) <- impls] <> [i | i@(ImplBody {}) <- impls])
+                Just (ev, k, mt, primary, [i | i@(ImplSource {}) <- impls] <> [i | i@(ImplBody {}) <- impls])
           _ -> Nothing
     case selected of
       Nothing -> typecheckRootAt t tree
-      Just (ev, k, mt, impls) -> do
-        alts <- (Just <$> mapM (implAt gi v k mt) impls) `catchError` \err -> case err of
-          Rejected _ _ -> return Nothing
-          _ -> throwError err
-        case alts of
-          Nothing -> do
-            when (specShadow spec) $ liftIO (hPutStrLn stderr ("SHADOW method " <> T.unpack (unEVar m) <> " body refused at " <> T.unpack (render (pretty t))))
-            typecheckRootAt t tree
-          Just as -> do
+      Just (ev, k, mt, primary, impls) -> do
+        atT <- mapM (implAt gi v k mt) impls
+        if any holdsExistential atT
+          then do
+            r <- typecheckRootAt t (AnnoS gi ci (VarS v (PolymorphicExpr cls m t0 [x | x@(key, _, _) <- rss, key == primary])))
+            case r of
+              AnnoS _ _ (VarS _ (Many [ev'] (_ : _))) | ev' == ev -> return r
+              _ -> MM.throwCompilerBugAt gi $ "specialize: checking" <+> pretty v <+> "at the key selected another instance"
+          else do
+            as <- mapM (\e -> instantiate e >>= oneImpl gi) atT
             let out = AnnoS (Idx gi t) ci (VarS v (Many [ev] [(evidenceInstance ev, a) | a <- as]))
             when (specShadow spec) $ do
               atKey <- (Right <$> typecheckRootAt t tree) `catchError` (return . Left)
@@ -452,6 +459,10 @@ instantiatedMethod spec only t tree = case tree of
             return out
   _ -> typecheckRootAt t tree
   where
+    oneImpl :: Int -> Typed -> MorlocMonad Typed
+    oneImpl gi e = case e of
+      AnnoS _ _ (VarS _ (Many _ [(_, alt)])) -> return (atUse gi alt)
+      _ -> MM.throwCompilerBug "specialize: a checked instance implementation is not one implementation"
     isCastImpl ImplCast {} = True
     isCastImpl _ = False
     -- a source is checked against the method's type at the instance, as a
@@ -473,10 +484,7 @@ instantiatedMethod spec only t tree = case tree of
           c <- collectIt >>= checkSigned
           liftIO (modifyIORef' (specBodies spec) (Map.insert memoKey c))
           return c
-      e <- checkedAt t checked >>= instantiate
-      case e of
-        AnnoS _ _ (VarS _ (Many _ [(_, alt)])) -> return (atUse gi alt)
-        _ -> MM.throwCompilerBug "specialize: a checked instance implementation is not one implementation"
+      checkedAt t checked
 
 -- | The first node at which two elaborations of one tree differ, in shape or
 -- in type, walking both in order (generated nodes take fresh indices in each).

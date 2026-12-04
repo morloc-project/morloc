@@ -1,0 +1,11 @@
+-- A bracket step whose selected instance implements none of the methods the
+-- step calls is refused, naming the omitted method.
+module main (run)
+import root-py
+
+newtype Two a = (a, a)
+
+instance Indexable Two
+
+run :: Two Int -> Int
+run xs = .[0] xs

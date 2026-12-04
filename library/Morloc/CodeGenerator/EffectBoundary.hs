@@ -1049,6 +1049,8 @@ rebuildIn dir lang g hv@(HostView scope _ _ _ _) d t0 e = do
     t = expandT scope t0
 
     -- The @map@ of the instance the container's type selects, in this pool.
+    -- Without one the container is rebuilt through its Packable wire form,
+    -- or refused.
     functorMapSource = do
       requireDetermined g t
       env <- MM.gets stateInstances
@@ -1058,6 +1060,7 @@ rebuildIn dir lang g hv@(HostView scope _ _ _ _) d t0 e = do
           [src] -> return (Just src)
           _ -> MM.throwSourcedError g $ "The instance selected for" <+> pretty t <+> "has several" <+> pretty lang <+> "sources of 'map'"
         Right Nothing -> return Nothing
+        Left (FI.ClassLacksMethod _ _) -> return Nothing
         Left e -> MM.throwSourcedError g $ "Cannot map over" <+> pretty t <> ":" <+> FI.explainResolveError prettyConstraint e
 
     elemHere da a = case dir of

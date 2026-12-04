@@ -1500,6 +1500,11 @@ checkPackableRepresentations dag gscope =
     stripForall = stripForallU
 
     check :: (Int, TypeU, TypeU) -> MorlocMonad ()
+    check (i, _, n)
+      | functionHead n =
+          MM.throwSourcedError i $
+            "The Packable instance for" <+> squotes (pretty n)
+              <+> "is not allowed: its head must be a newtype, not a function."
     check (i, w, n) =
       let v@(TV name) = extractKey n
           entries = Map.findWithDefault [] v gscope
@@ -1519,18 +1524,33 @@ checkPackableRepresentations dag gscope =
                 "The Packable instance for" <+> squotes (pretty n)
                   <+> "needs" <+> squotes (pretty v) <+> "to have a representation;"
                   <+> "declare it as" <+> squotes ("newtype" <+> pretty v <+> "... = <wire type>") <> "."
-            else case (any isNewtype entries, TE.expandWireParent gscope n) of
-              (True, Just body)
-                | not (sameType (norm body) (norm w)) ->
+            else case [body | e <- entries, isNewtype e, Just body <- [TE.expandWireParent (Map.insert v [e] gscope) n]] of
+              bodies@(body : _)
+                | not (any (\b -> sameType (norm b) (norm w)) bodies) ->
                     MM.throwSourcedError i $
                       "The Packable instance for" <+> squotes (pretty n)
                         <+> "packs from" <+> squotes (pretty w)
                         <> ", but the representation of" <+> squotes (pretty n)
                         <+> "is" <+> squotes (pretty body) <> "."
+              []
+                | any isNewtype entries ->
+                    MM.throwSourcedError i $
+                      "The Packable instance for" <+> squotes (pretty n)
+                        <+> "is not allowed: its head must be the newtype" <+> squotes (pretty v)
+                        <+> "applied to its parameters."
               _ -> return ()
 
     isRecordBody NamU {} = True
     isRecordBody _ = False
+
+    functionHead t = case t of
+      FunU {} -> True
+      AppU h _ -> functionHead h
+      ForallU _ x -> functionHead x
+      EffectU _ x -> functionHead x
+      OptionalU x -> functionHead x
+      LabeledU _ x -> functionHead x
+      _ -> False
 
 -- | A Packable instance gives a language both @pack@ and @unpack@ or
 -- neither (NATIVE-10), where the type has a form of its own in that

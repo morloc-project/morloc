@@ -24,6 +24,7 @@ import qualified Data.Text as MT
 import Test.Tasty (TestTree, localOption, mkTimeout, testGroup)
 import Test.Tasty.HUnit
 import Types.Common
+import Spec.Common (rejectSaying)
 
 unitTypeTests :: TestTree
 unitTypeTests =
@@ -31,7 +32,84 @@ unitTypeTests =
     testGroup
       "Typechecker unit tests"
       -- instantiating a data type's parameters
-      [ -- programs that reach a positional pairing with lists of different
+      [ -- a user class named for one a bracket calls must declare the method;
+        -- the refusal must name the missing method, which is what these check
+        rejectSaying "a user class named Indexable without the method a bracket step calls"
+          "'__access_index__' of the class Indexable"
+          [r|
+        module main (run)
+        newtype Bag a = List a
+        class Indexable f where
+          getIt :: Int -> f a -> a
+        instance Indexable Bag
+        run :: Bag Int -> Int
+        run xs = .[0] xs
+        |]
+      , rejectSaying "a user class named Functor without the map a bracket chain calls"
+          "declares no method 'map'"
+          [r|
+        module main (run)
+        record R where
+          x :: Int
+        class Functor f where
+          fmap :: (a -> b) -> f a -> f b
+        instance Functor List
+        run :: [R] -> [Int]
+        run xs = .[:].x xs
+        |]
+      , rejectSaying "a user class named IndexLike at an optional head without its method"
+          "declares no method '__to_index__'"
+          [r|
+        module main (run)
+        class Sliceable f where
+          __get_slice__ :: ?I64 -> ?I64 -> ?I64 -> f a -> f a
+        class IndexLike a where
+          other :: a -> Int
+        instance Sliceable List
+        instance IndexLike (?I64)
+        run :: I64 -> [Int] -> [Int]
+        run i xs = .[i:] xs
+        |]
+      , -- a class context holds only class constraints
+        rejectSaying "a class context holding a Subset is refused"
+          "only class constraints"
+          [r|
+        module main (f)
+        record P where
+          y :: Int
+        class (Subset (ListToSet ['x]) (Keys a)) => HasX a where
+          getX :: a -> Int
+        instance HasX P where
+          getX p = 1
+        f :: P -> Int
+        f p = getX p
+        |]
+      , expectPass "a later bracket class serves where an earlier one lacks its method"
+          [r|
+        module main (f)
+        newtype Bag a = List a
+        class PatternAccessible f where
+          other :: f a -> Int
+        class Indexable f where
+          __access_index__ :: ?I64 -> f a -> a
+        instance PatternAccessible Bag
+        instance Indexable Bag
+        f :: Bag Int -> Int
+        f x = .[0] x
+        |]
+      , expectPass "a user Functor whose map is typed through an alias"
+          [r|
+        module main (run)
+        record R where
+          x :: Int
+        type Mapper f a b = (a -> b) -> f a -> f b
+        class Functor f where
+          map :: Mapper f a b
+        instance Functor List
+        run :: [R] -> [Int]
+        run xs = .[:].x xs
+        |]
+      , -- programs that reach a positional pairing with lists of different
         -- lengths are refused as the user's error
         expectError "a definition with more parameters than its @with signature"
           "module main (streamNums)\nsumFile :: IFile [Int] -> <IO> Int\nproduce :: ([Int] -> <IO> ()) -> <IO> ()\n--' Stream numbers\n--' @with -m/--summary=sumFile\nstreamNums :: Int -> <IO> (Collect Int)\nstreamNums x y = @collect produce\n"

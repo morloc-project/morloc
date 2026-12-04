@@ -46,7 +46,7 @@ import qualified Morloc.CodeGenerator.Infer as Infer
 import qualified Morloc.BaseTypes as BT
 import qualified Morloc.Frontend.Instances as FI
 import qualified Morloc.TypeEval as TE
-import Morloc.Typecheck.Internal (getterMethods, indexMethods, sliceMethods)
+import Morloc.Typecheck.Internal (getterMethods, indexMethods, prettyConstraint, sliceMethods)
 
 -- | How the placement listing names a node that has no name of its own.
 nodeKind :: ExprS g f c -> MT.Text
@@ -72,30 +72,54 @@ nodeKind e = case e of
   ExeS (SrcCall (Idx _ src)) -> unEVar (displayName (srcAlias src))
   _ -> "value"
 
+-- | Why no language can run a bracket step.
+data PatPlacementError
+  = PatMethodMissing FI.MissingMethod
+  | -- | The receiver's instance and the bounds' casts share no language.
+    PatNoCommonLanguage (Evidence, [Lang]) [(Evidence, [Lang])]
+  | -- | A bound's cast is written only in morloc, which no pool calls here.
+    PatBoundByBody Evidence
+
+-- | An instance and the languages it can be called in, for a message.
+served :: (Evidence, [Lang]) -> MDoc
+served (ev, ls) = evidenceName ev <+> "runs only in" <+> hsep (punctuate "," (map pretty ls))
+
+-- | An instance, for a message.
+evidenceName :: Evidence -> MDoc
+evidenceName ev = case ev of
+  EvInstance key _ _ -> "the instance" <+> prettyConstraint (FI.keyConstraint key)
+  _ -> "its evidence"
+
 -- | The languages a step served by an instance can run in: those whose pools
 -- can call the selected instances. Only a pool can call one, so the step leaves
 -- the nexus (PAT-5), unless the receiver is a list on the wire and native
 -- list access does what the instance does.
-instanceLanguages :: Path -> Scope -> InstanceEnv -> Indexed Type -> PatEvidence -> PatApp a -> [Lang]
+instanceLanguages :: Path -> Scope -> InstanceEnv -> Indexed Type -> PatEvidence -> PatApp a -> Either PatPlacementError [Lang]
 instanceLanguages library scope env (Idx _ ft) pev app = case (ft, app, patReceiver pev) of
   (FunT (_ : r : _) _, PatIndex _ _, Just ev) -> onReceiver indexMethods r ev
   (FunT (_ : _ : _ : r : _) _, PatSlice {}, Just ev) -> onReceiver sliceMethods r ev
   (FunT ins _, PatGet _ bs _, Just ev) | r : _ <- drop (length bs) ins -> onReceiver getterMethods r ev
-  _ -> []
+  _ -> Right []
   where
     onReceiver methods r ev = case FI.evidenceMethod methods ev of
       Just m
-        | isList (TE.wireParentRoot scope (type2typeu r)) && FI.nativeServes library env ev m -> []
-        | otherwise ->
-            [ l
-            | l <- langsOf ev m
-            , and [l `elem` langsOf b (EV "__to_index__") | Just b <- patBounds pev]
-            ]
-      Nothing -> []
+        | isList (TE.wireParentRoot scope (type2typeu r)) && FI.nativeServes library env ev m -> Right []
+        | otherwise -> do
+            ls <- langsOf ev m
+            let bevs = [b | Just b <- patBounds pev]
+            bounds <- zipSame bevs <$> mapM (\b -> langsOf b (EV "__to_index__")) bevs
+            case [b | (b, []) <- bounds, FI.methodHasBody env b (EV "__to_index__")] of
+              b : _ -> Left (PatBoundByBody b)
+              [] -> case [l | l <- ls, all ((l `elem`) . snd) bounds] of
+                []
+                  | not (null ls) && not (null bounds) && all (not . null . snd) bounds ->
+                      Left (PatNoCommonLanguage (ev, ls) bounds)
+                common -> Right common
+      Nothing -> Right []
     isList t = extractKey t == BT.list
     langsOf ev m = case FI.methodImpls FI.usePolicy env ev m of
-      Right impls -> unique [srcLang src | ImplSource _ (Idx _ src) <- impls]
-      Left _ -> []
+      Right impls -> Right (unique [srcLang src | ImplSource _ (Idx _ src) <- impls])
+      Left e -> Left (PatMethodMissing e)
 
 -- | One line per named call of a realized tree, its arguments and body
 -- indented beneath it, with the language its implementation runs in. @*@
@@ -980,9 +1004,21 @@ realizeWithRegistry registry tables pins seedLangs s00 = do
       env <- MM.gets stateInstances
       library <- MM.asks configLibrary
       let ambient = [(l, mempty) | l <- rLangs rstat]
-          headTable = case instanceLanguages library scope env fg ev app of
-            [] -> ambient
-            ls -> [(l, callScore registry l) | l <- ls]
+      headTable <- case instanceLanguages library scope env fg ev app of
+        Right [] -> return ambient
+        Right ls -> return [(l, callScore registry l) | l <- ls]
+        Left (PatMethodMissing (FI.MethodOmitted key m)) ->
+          MM.throwSourcedError fi $
+            "The instance" <+> prettyConstraint (FI.keyConstraint key) <+> "selected here gives no implementation of"
+              <+> squotes (pretty m) <> ", which this step calls"
+        Left (PatMethodMissing (FI.NotAnInstance e)) -> MM.throwCompilerBugAt fi $ "a pattern's evidence is not an instance:" <+> viaShow e
+        Left (PatBoundByBody b) ->
+          MM.throwSourcedError fi $
+            "In this bracket step," <+> evidenceName b <+> "implements '__to_index__' by a morloc body, which a bracket bound cannot call."
+              <+> "Give it a source in the language of the step"
+        Left (PatNoCommonLanguage rcv bounds) ->
+          MM.throwSourcedError fi $
+            "This bracket step has no language to run in:" <+> hsep (punctuate ";" (map served (List.nub (rcv : bounds))))
       return (PatS fg (Idx fi []) ev xs', Idx i (scoreApp headTable (map kid (toList xs'))))
     -- non-recursive expressions
     -- A literal is built wherever it is used (COST-11).

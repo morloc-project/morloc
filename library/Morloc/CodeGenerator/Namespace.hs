@@ -178,7 +178,7 @@ import Morloc.Data.Doc
 import Morloc.Namespace.Expr
 import Morloc.Namespace.Prim
 import Morloc.Namespace.State
-import Morloc.Namespace.Type
+import Morloc.Namespace.Type hiding (Unification (..))
 import Morloc.Namespace.TypeF
 
 -- | The key of an expanded or tied occurrence of a declared type (NOM-1):

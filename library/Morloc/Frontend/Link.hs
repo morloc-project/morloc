@@ -340,6 +340,13 @@ addLocalState m0 localMethods e0 s0 = do
       -- add these new typeclass methods to stateSignatures as polymorphic entries
       let sigmap' = foldr (\(i, Signature v _ t) m -> Map.insert i (Polymorphic cls v t) m) sigmap sigsIdx
 
+      case [c | c <- constraints, not (isClassConstraint c)] of
+        c : _ ->
+          MM.throwSourcedError clsIndex $
+            "The context of the class" <+> squotes (pretty cls) <+> "holds" <+> prettyConstraint c
+              <> ", but a class context may hold only class constraints"
+        [] -> return ()
+
       methods <- MM.gets (ieMethods . stateInstances)
       sequence_
         [ throwInheritanceError m0 $
@@ -821,6 +828,10 @@ substituteInstanceTypes (unzip -> (clsVars, instanceParameters)) clsType = do
     substituteQualifiers (ForallU v t) (r : rs) = substituteQualifiers (substituteTVar v r t) rs
     substituteQualifiers t _ = t
 
+isClassConstraint :: Constraint -> Bool
+isClassConstraint Constraint {} = True
+isClassConstraint _ = False
+
 -- | CLS-5: each instance has, at its own types and given its own context,
 -- an instance of every superclass of its class. Checked on the whole
 -- program, so neither declaration order nor module matters.
@@ -832,7 +843,7 @@ checkSuperclasses = do
     [ checkOne scope env d c
     | ds <- Map.elems (ieByClass env)
     , d <- ds
-    , c@(Constraint _ _) <- superclassObligations env d
+    , c <- superclassObligations env d
     ]
   where
     checkOne scope env d c@(Constraint sc _)
@@ -841,7 +852,7 @@ checkSuperclasses = do
           Right _ -> return ()
           Left (NoInstance _ _) -> at d $ needs d c <> ", and there is none."
           Left e -> at d $ needs d c <> ":" <+> explainResolveError (shown d) e <> "."
-    checkOne _ _ _ _ = return ()
+    checkOne _ _ _ c = MM.throwCompilerBug $ "checkSuperclasses: a class context holds a non-class constraint:" <+> prettyConstraint c
 
     needs d c =
       "The instance" <+> prettyConstraint (keyConstraint (idKey d))

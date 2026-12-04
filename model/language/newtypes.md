@@ -88,7 +88,7 @@ determine (a dimension, a phantom tag) would be claimed unchecked.
 
 ### NEWT-9 A type with a `Packable` instance has a representation
 Intent: ruled 2026-10-18
-Tests: spec-newt-9-1, spec-newt-9-2, spec-newt-9-3, spec-newt-9-4, spec-newt-9-5, spec-newt-9-6, spec-newt-9-7
+Tests: spec-newt-9-1, spec-newt-9-2, spec-newt-9-3, spec-newt-9-4, spec-newt-9-5, spec-newt-9-6, spec-newt-9-7, spec-newt-9-8, spec-newt-9-9
 Code: conforms 2026-10-21
 
 An instance `Packable W (N as)` requires `newtype N vs = T`, and `W` is

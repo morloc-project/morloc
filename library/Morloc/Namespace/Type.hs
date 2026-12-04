@@ -172,7 +172,7 @@ module Morloc.Namespace.Type
   , isSubtypeOf
   , alphaEq
   , unifyU
-  , Unification
+  , Unification (..)
   , unifyDecide
   , applySubstU
   , wireFormsAgree
@@ -1450,6 +1450,9 @@ unifyU flex = go []
       (VoidU k1, VoidU k2) | k1 == k2 -> Just sub
       (LitU (LRec fs1), LitU (LRec fs2)) | map fst fs1 == map fst fs2 -> goAll sub (map snd fs1) (map snd fs2)
       (LitU (LList es1), LitU (LList es2)) -> goAll sub es1 es2
+      (LitU (LSet es1), LitU (LSet es2))
+        | null (concatMap varForms (es1 <> es2)) ->
+            if DL.sort (DL.nub es1) == DL.sort (DL.nub es2) then Just sub else Nothing
       (LitU l1, LitU l2) | l1 == l2 -> Just sub
       (OpU o1 as1, OpU o2 as2) | o1 == o2 -> goAll sub as1 as2
       (FunU as1 r1, FunU as2 r2) -> goAll sub (r1 : as1) (r2 : as2)
@@ -1526,7 +1529,8 @@ unifyDecide flex = go []
         | otherwise -> Apart
       (LitU (LList es1), LitU (LList es2)) -> goAll sub es1 es2
       (LitU (LSet es1), LitU (LSet es2))
-        | null (concatMap varForms (es1 <> es2)) -> Apart
+        | null (concatMap varForms (es1 <> es2)) ->
+            if DL.sort (DL.nub es1) == DL.sort (DL.nub es2) then Unified sub else Apart
         | otherwise -> Undecided
       (NamU o1 n1 ps1 rs1, NamU o2 n2 ps2 rs2)
         | o1 /= o2 || n1 /= n2 -> Apart

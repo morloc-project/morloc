@@ -483,6 +483,15 @@ typeOrderTests =
           (show [(TV "a", int)])
           (drop (length ("Unified " :: String)) (show (unifyDecide [TV "a"] (LitU (LRec [("x", var "a")])) (LitU (LRec [("x", int)])))))
       , testEqual
+          "unifyDecide: ground set literals compare as sets"
+          ["Unified []", "Apart"]
+          [ show (unifyDecide [] (LitU (LSet [LitU (LStr "a"), LitU (LStr "b")])) (LitU (LSet [LitU (LStr "b"), LitU (LStr "a"), LitU (LStr "a")])))
+          , show (unifyDecide [] (LitU (LSet [LitU (LStr "a")])) (LitU (LSet [LitU (LStr "b")])))
+          ]
+      , testTrue
+          "unify: ground set literals in another order are equal"
+          (unifies [] (LitU (LSet [LitU (LStr "a"), LitU (LStr "b")])) (LitU (LSet [LitU (LStr "b"), LitU (LStr "a")])))
+      , testEqual
           "unifyDecide: a variable inside a row literal over itself is apart"
           "Apart"
           (show (unifyDecide [TV "a"] (var "a") (LitU (LRec [("x", var "a")]))))

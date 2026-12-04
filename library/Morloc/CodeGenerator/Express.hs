@@ -1805,7 +1805,9 @@ expressPolyExpr _ parentLang pc (AnnoS (Idx midx userT@(VarT v)) (Idx cidx lang,
 expressPolyExpr _ parentLang pc (AnnoS (Idx midx userT@(AppT (VarT _) _)) (Idx cidx lang, args) (LstS xs)) = do
   scopeW <- MM.getGeneralScope
   envW <- MM.gets stateInstances
-  let mayWire = FI.packableWireForm scopeW envW (type2typeu userT)
+  mayWire <- case FI.packableWireForm scopeW envW (type2typeu userT) of
+    Right w -> return w
+    Left e -> MM.throwSourcedError midx $ "A list literal at" <+> pretty userT <> ":" <+> FI.explainResolveError prettyConstraint e
   case mayWire of
     Just wireTU
       | AppT (VarT wireV) wireArgs <- typeOf wireTU

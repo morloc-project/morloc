@@ -29,7 +29,7 @@ import qualified Morloc.Monad as MM
 import Morloc.Namespace.Expr
 import Morloc.Namespace.Prim
 import Morloc.Namespace.State
-import Morloc.Namespace.Type
+import Morloc.Namespace.Type hiding (Unification (..))
 
 -- | Determine if a type term is generic
 isGeneric :: Text -> Bool

@@ -163,6 +163,21 @@ cls16Tests =
         g :: Vec n Str -> Str
         g x = sz x
         |]
+    , rejectSaying
+        "spec-cls-16-20"
+        "may match once they are known"
+        [r|
+        module main (g)
+        newtype Vec (n :: Nat) a = List a
+        class Sz a where
+          sz :: a -> Str
+        instance Sz (Vec 3 Int) where
+          sz x = "three"
+        instance Sz (Vec n Int) where
+          sz x = "any"
+        g :: Vec (m + 1) Int -> Str
+        g x = sz x
+        |]
     , accept
         "spec-cls-16-9"
         [r|

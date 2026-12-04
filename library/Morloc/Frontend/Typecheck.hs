@@ -782,6 +782,7 @@ resolveInstances mode g (AnnoS gi@(Idx _ gt) ci e0) = do
     -- the instance selected is the standard one over a plain list, or none
     -- implements it.
     f scope env g0 (IntrinsicS IntrMap [funcE, listE, use@(AnnoS (Idx _ useT) _ (VarS _ (PolymorphicExpr cls method t0 _)))]) = do
+      mapReceiver scope env g0 listE
       (g1, funcE') <- recur g0 funcE
       (g2, listE') <- recur g1 listE
       c <- useConstraint scope g2 env cls method (etype t0) (apply g2 useT)
@@ -800,9 +801,23 @@ resolveInstances mode g (AnnoS gi@(Idx _ gt) ci e0) = do
       (g2, listE') <- recur g1 listE
       (g3, use') <- recur g2 use
       return (g3, AppS use' [funcE', listE'])
+    f scope env g0 (IntrinsicS IntrMap [funcE, listE]) = do
+      mapReceiver scope env g0 listE
+      (g1, es') <- statefulMapM recur g0 [funcE, listE]
+      return (g1, IntrinsicS IntrMap es')
     f _ _ g0 (IntrinsicS intr es) = do
       (g1, es') <- statefulMapM recur g0 es
       return (g1, IntrinsicS intr es')
+
+    -- A bracket chain's map whose receiver has an instance of a class
+    -- named Functor that declares no @map@ for it.
+    mapReceiver :: Scope -> InstanceEnv -> Gamma -> AnnoS (Indexed TypeU) ManyPoly Int -> MorlocMonad ()
+    mapReceiver scope env g0 (AnnoS (Idx _ lt) _ _) =
+      case FI.resolveArg scope g0 env [functorMapMethod] (apply g0 lt) of
+        Left e@(FI.ClassLacksMethod _ _) ->
+          throwTypeError ci $
+            "The bracket chain maps over" <+> prettyTypeU (apply g0 lt) <> ":" <+> FI.explainResolveError prettyConstraint e
+        _ -> return ()
 
     -- CLS-2: what serves a pattern's receiver and casts its bracket bounds.
     -- What nothing has determined by the strict pass is an error (POLY-6).
@@ -980,9 +995,13 @@ checkBracketReceiver scope i what methods rcv = do
   env <- MM.gets stateInstances
   let heads = concatMap (FI.instanceReceiverHeads env) methods
   when (classifyBracketReceiver scope heads rcv == ReceiverNone) $
-    throwTypeError i $
-      "A bracket step needs a receiver with" <+> what <+> "instance, but"
-        <+> prettyTypeU rcv <+> "has none"
+    throwTypeError i $ case [m | m <- methods, any (FI.argMethodLacking scope env m) (TE.aliasChain scope rcv)] of
+      ArgMethod cls m _ : _ ->
+        "A bracket step on" <+> prettyTypeU rcv <+> "calls" <+> squotes (pretty m) <+> "of the class" <+> pretty cls
+          <> ", but the class" <+> pretty cls <+> "in scope declares no such method taking the receiver"
+      [] ->
+        "A bracket step needs a receiver with" <+> what <+> "instance, but"
+          <+> prettyTypeU rcv <+> "has none"
 
 -- | PAT-5, SIG-10: a bracket step on a receiver whose type is already known
 -- in full is checked where it is written, before its shape is unified, so
@@ -2552,7 +2571,17 @@ checkE i g1 e1@(LstS _) b = do
                || isListExpr elemT || isSetExpr elemT)
         _ -> False
       tier1Ok = isListShape bWire && bWire /= bApplied
-  tier2 <- if tier1Ok then return Nothing else (\env -> FI.packableWireForm scope env bApplied) <$> MM.gets stateInstances
+  tier2 <-
+    if tier1Ok
+      then return Nothing
+      else do
+        env <- MM.gets stateInstances
+        case FI.packableWireForm scope env bApplied of
+          Right w -> return w
+          Left e
+            | FI.isGroundType bApplied ->
+                throwTypeError i $ "A list literal at" <+> pretty bApplied <> ":" <+> FI.explainResolveError prettyConstraint e
+            | otherwise -> return Nothing
   let effectiveWire = if tier1Ok
         then Just bWire
         else case tier2 of
