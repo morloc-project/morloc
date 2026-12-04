@@ -4,6 +4,7 @@ Description : Range checks of integral defaults against sized types
 -}
 module DefaultRangeTests (defaultRangeTests) where
 
+import qualified Data.Scientific as DS
 import Morloc.CodeGenerator.Nexus (integerInRange)
 import Test.Tasty (TestTree, localOption, mkTimeout, testGroup)
 import Test.Tasty.HUnit
@@ -38,6 +39,10 @@ defaultRangeTests =
           integerInRange i64 (read "-9223372036854775809") @?= False
       , testCase "an integer written with a negative exponent is read exactly" $
           integerInRange (Just 0, Just 255) (read "25500e-2") @?= True
+      , testCase "the largest exponent is out of range without being built" $
+          integerInRange i64 (DS.scientific 1 maxBound) @?= False
+      , testCase "the largest exponent is in range of a type bounded only below" $
+          integerInRange (Just 0, Nothing) (DS.scientific 1 maxBound) @?= True
       , testCase "an unbounded type takes any integer" $
           integerInRange (Nothing, Nothing) (read "1e1000000000") @?= True
       ]

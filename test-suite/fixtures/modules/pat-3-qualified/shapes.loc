@@ -1,0 +1,2 @@
+module shapes (Shape)
+data Shape = Rect Int Int | Dot

@@ -119,11 +119,8 @@ data RecSolution = RecSolution
   , recFieldEqs :: [(TypeU, TypeU)]
   } deriving (Eq, Show)
 
-instance Semigroup RecSolution where
-  RecSolution a x <> RecSolution b y = RecSolution (Map.union a b) (x <> y)
-
-instance Monoid RecSolution where
-  mempty = RecSolution Map.empty []
+emptySolution :: RecSolution
+emptySolution = RecSolution Map.empty []
 
 -- | Errors from rec-solver attempts.
 data RecError
@@ -269,7 +266,7 @@ solveCanon ca cb = case (groundFields ca, groundFields cb) of
 
 groundEq :: [(Text, TypeU)] -> [(Text, TypeU)] -> Either RecError RecSolution
 groundEq fa fb
-  | fa == fb = Right mempty
+  | fa == fb = Right emptySolution
   | keySet fa /= keySet fb =
       Left (RecContradiction $ "Rec key sets differ: " <>
             keyDelta (keySet fa) (keySet fb))
@@ -282,12 +279,12 @@ groundEq fa fb
       -- Same keys in the same order. Any field whose types are not already
       -- identical becomes an obligation: one of them may be an existential
       -- that only the typechecker can solve.
-      Right mempty { recFieldEqs = [(ta, tb) | ((_, ta), (_, tb)) <- zipSame fa fb, ta /= tb] }
+      Right emptySolution { recFieldEqs = [(ta, tb) | ((_, ta), (_, tb)) <- zipSame fa fb, ta /= tb] }
 
 -- | Walk a segment sequence against a fully known field sequence, solving
 -- each row variable from the fields it must span.
 matchAgainst :: [RecSeg] -> [(Text, TypeU)] -> Either RecError RecSolution
-matchAgainst = go mempty
+matchAgainst = go emptySolution
   where
     go acc [] [] = Right acc
     go _ [] leftover =
@@ -348,7 +345,7 @@ alignPrefix ((k1, t1) : as) ((k2, t2) : bs)
 -- | Both sides still hold row variables. Only a structural match is decided
 -- here; anything else waits for one side to ground out.
 linkSegs :: [RecSeg] -> [RecSeg] -> Either RecError RecSolution
-linkSegs sa sb = maybe (Left RecDeferred) (foldM step mempty) (zipExact sa sb)
+linkSegs sa sb = maybe (Left RecDeferred) (fmap closeLinks . foldM step emptySolution) (zipExact sa sb)
   where
     step acc (RecGround fa, RecGround fb)
       -- Differing known blocks are not a contradiction: a row variable
@@ -358,11 +355,28 @@ linkSegs sa sb = maybe (Left RecDeferred) (foldM step mempty) (zipExact sa sb)
                         [(ta, tb) | ((_, ta), (_, tb)) <- zipSame fa fb, ta /= tb] }
       | otherwise = Left RecDeferred
     step acc (RecTail va, RecTail vb)
-      | va == vb = Right acc
-      | otherwise = Right acc { recSubs = Map.insert vb (RecVar va) (recSubs acc) }
+      | ra == rb = Right acc
+      | otherwise = Right acc { recSubs = Map.insert rb (RecVar ra) (recSubs acc) }
+      where
+        ra = root (recSubs acc) va
+        rb = root (recSubs acc) vb
     step acc (RecLess va la, RecLess vb lb)
       | va == vb && la == lb = Right acc
     step _ _ = Left RecDeferred
+
+-- | The variable a chain of links ends at. Links are only made between
+-- roots, so the chain has no cycle.
+root :: Map TVar RecExpr -> TVar -> TVar
+root subs v = case Map.lookup v subs of
+  Just (RecVar w) -> root subs w
+  _ -> v
+
+-- | Point every linked variable straight at its root, so the bindings can be
+-- applied in one pass.
+closeLinks :: RecSolution -> RecSolution
+closeLinks sol = sol { recSubs = Map.mapWithKey (\v _ -> RecVar (root subs v)) subs }
+  where
+    subs = recSubs sol
 
 -- | Lift a canonical Rec back to a RecExpr (for substitution into TypeU).
 -- The sequence is rebuilt as-is: this function must never sort.

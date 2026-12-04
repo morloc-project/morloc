@@ -193,10 +193,10 @@ constrainedVars g =
 everyType :: TypeU -> [TypeU]
 everyType t = t : concatMap everyType (typeUChildren t)
 
--- | The Str, Rec and List variables of a type, as 'renameWithMap' collects
--- them. A Set variable is not renamed per signature, so it is not one.
+-- | The Str, Rec, List and Set variables of a type, as 'renameWithMap'
+-- collects them.
 rigidSlotVars :: TypeU -> Set.Set TVar
-rigidSlotVars t = Set.fromList (collectStrVarNames t <> collectRecVarNames t <> collectListVarNames t)
+rigidSlotVars t = Set.fromList (collectStrVarNames t <> collectRecVarNames t <> collectListVarNames t <> collectSetVarNames t)
 
 typecheck ::
   [AnnoS Int ManyPoly Int] ->
@@ -3838,6 +3838,7 @@ signaturePairs a b =
     <> pairs StrVarU StrVarU (nub (collectStrVarNames a)) (nub (collectStrVarNames b))
     <> pairs RecVarU RecVarU (nub (collectRecVarNames a)) (nub (collectRecVarNames b))
     <> pairs ListVarU ListVarU (nub (collectListVarNames a)) (nub (collectListVarNames b))
+    <> pairs SetVarU SetVarU (nub (collectSetVarNames a)) (nub (collectSetVarNames b))
     <> pairs row row (nub (collectEffVarNames a)) (nub (collectEffVarNames b))
   where
     row v = EffectU (EffectVar v) BT.unitU

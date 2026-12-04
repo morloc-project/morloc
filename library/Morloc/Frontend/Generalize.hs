@@ -17,9 +17,12 @@ import Control.Monad.Except (catchError, throwError)
 import qualified Data.Set as Set
 import Morloc.Data.Doc
 import qualified Morloc.Data.Map as Map
+import Control.Monad.Writer (censor)
+import qualified Morloc.Frontend.AST as AST
 import Morloc.Frontend.Namespace
 import Morloc.Frontend.Treeify (Validation (..), definitionTree, firstPerTerm, unsignedDefs)
 import Morloc.Frontend.Rename (displayName)
+import Morloc.Frontend.PatternCheck (checkPatterns)
 import Morloc.Frontend.Typecheck (checkSigned, checkedTree, inferScheme, typecheckRoot)
 import qualified Morloc.Monad as MM
 
@@ -49,7 +52,10 @@ generalize checks = do
           [ (k, d)
           | d@(k, _, _) <- firstPerTerm (concatMap (unsignedDefs sigs) (validationModules checks))
           ]
-  (_, typed, trees) <- foldM (visit byTerm) (Set.empty, Map.empty, []) (Map.keys byTerm)
+  exports <- MM.gets stateExports
+  let GMap idmap _ = sigs
+      alone = unreached idmap exports (validationModules checks) (Map.keysSet byTerm)
+  (_, typed, trees) <- foldM (visit alone byTerm) (Set.empty, Map.empty, []) (Map.keys byTerm)
   return
     ( checks
         { validationDefs = Map.union (validationDefs checks) typed
@@ -59,11 +65,12 @@ generalize checks = do
     )
 
 visit ::
+  Map.Map Int Bool ->
   Map.Map Int (Int, EVar, Int) ->
   (Set.Set Int, Map.Map Int (Int, EVar), [AnnoS (Indexed TypeU) ManyPoly Int]) ->
   Int ->
   MorlocMonad (Set.Set Int, Map.Map Int (Int, EVar), [AnnoS (Indexed TypeU) ManyPoly Int])
-visit byTerm (seen, typed, trees) k
+visit alone byTerm (seen, typed, trees) k
   | Set.member k seen = return (seen, typed, trees)
   | otherwise = case Map.lookup k byTerm of
       Nothing -> return (seen, typed, trees)
@@ -75,19 +82,29 @@ visit byTerm (seen, typed, trees) k
                 before <- MM.get
                 r <- (Right <$> inferScheme tree) `catchError` (return . Left)
                 case r of
+                  -- A definition left to its uses is checked there. One with
+                  -- none has only its patterns judged here: the root's own
+                  -- type errors may be settled by the types a use gives it.
+                  Right (Left why) | Just warns <- Map.lookup k alone -> do
+                    MM.put before
+                    root <- program (typecheckRoot tree)
+                    either (const (return (Done (Left why)))) (patterns warns why) root
                   Right x -> return (Done x)
                   Left e@(Fault _ _) -> throwError e
+                  -- SIG-10: a definition inference refuses is an error
+                  -- unless it checks as an export would.
                   Left e -> do
-                    -- SIG-10: a definition inference refuses is an error
-                    -- unless it checks as an export would.
                     MM.put before
-                    root <- (Right <$> typecheckRoot tree) `catchError` (return . Left)
-                    case root of
-                      Left e'@(Fault _ _) -> throwError e'
-                      Left e' -> return (Refused e')
-                      Right _ -> do
-                        st <- MM.get
-                        return (Done (Left ("inference failed:" <+> message st e)))
+                    root <- program (typecheckRoot tree)
+                    st <- MM.get
+                    let why = "inference failed:" <+> message st e
+                    case (root, Map.lookup k alone) of
+                      (Left e', _) -> return (Refused e')
+                      (Right t, Just warns) -> patterns warns why t
+                      (Right _, Nothing) -> return (Done (Left why))
+            patterns warns why t =
+              either Refused (const (Done (Left why)))
+                <$> program ((if warns then id else censor (const [])) (checkPatterns [t] []))
         firstPass <- scratchBy (either (const Nothing) refusedAttempt) $ do
           tree <- definitionTree d
           deps <- referenced byTerm tree
@@ -96,7 +113,7 @@ visit byTerm (seen, typed, trees) k
             pending -> return (Left pending)
         (seen', typed', trees', inferred) <- case firstPass of
           Right (Left pending) -> do
-            (s', t', ts') <- foldM (visit byTerm) (seen1, typed, trees) pending
+            (s', t', ts') <- foldM (visit alone byTerm) (seen1, typed, trees) pending
             r <- scratchBy refusedAttempt (definitionTree d >>= attempt)
             return (s', t', ts', r)
           Right (Right r) -> return (seen1, typed, trees, Right r)
@@ -122,6 +139,46 @@ visit byTerm (seen, typed, trees) k
             st <- MM.get
             MM.sayV $ "not generalized" <+> pretty v <> ": its tree could not be collected:" <+> MM.makeMorlocError st e
             return (seen', typed', trees')
+
+-- | The unsigned definitions no export, signed definition, instance or
+-- other definition refers to, so that no later check reaches their bodies.
+-- Each is paired with whether its pattern warnings are reported: the trees
+-- of definitions that refer to each other expand one another, so only the
+-- first of such a group reports them.
+unreached :: Map.Map Int Int -> [Int] -> [ExprI] -> Set.Set Int -> Map.Map Int Bool
+unreached idmap exports modules unsigned =
+  Map.fromList [(k, k == minimum (Set.toList (group k))) | k <- Set.toList unsigned, not (used k)]
+  where
+    tops = [x | ExprI _ (ModE _ es) <- modules, x <- es]
+    owner (ExprI i (AssE _ _ _)) = Map.lookup i idmap >>= \o -> if Set.member o unsigned then Just o else Nothing
+    owner _ = Nothing
+    edges = Map.fromListWith Set.union [(o, Set.intersection unsigned (Set.fromList (refs x))) | x <- tops, Just o <- [owner x]]
+    roots = Set.fromList (mapMaybe (`Map.lookup` idmap) exports <> concat [refs x | x <- tops, isNothing (owner x)])
+    next o = Map.findWithDefault Set.empty o edges
+    reach = go Set.empty . Set.toList
+      where
+        go seen [] = seen
+        go seen (o : os)
+          | Set.member o seen = go seen os
+          | otherwise = go (Set.insert o seen) (Set.toList (next o) <> os)
+    fromRoots = reach roots
+    reachFrom k = reach (next k)
+    used k =
+      Set.member k fromRoots
+        || or [Set.notMember o (reachFrom k) | (o, ts) <- Map.toList edges, o /= k, Set.member k ts]
+    group k = Set.insert k (Set.filter (Set.member k . reachFrom) (reachFrom k))
+    refs (ExprI gi e) =
+      [j | VarE _ _ <- [e], Just j <- [Map.lookup gi idmap]] <> case e of
+        AssE _ b ws -> concatMap refs (b : ws)
+        IstE _ _ _ _ body -> concatMap refs body
+        _ -> concatMap refs (AST.exprIChildren e)
+
+-- | An action's result, or the program error it raised; a compiler fault
+-- is raised.
+program :: MorlocMonad a -> MorlocMonad (Either MorlocError a)
+program act = (Right <$> act) `catchError` \e -> case e of
+  Fault _ _ -> throwError e
+  _ -> return (Left e)
 
 -- | The outcome of inferring a definition: its scheme, or the reason it has
 -- none; or the error that refuses it.
@@ -155,8 +212,6 @@ cycleError i ring = case ring of
   [] -> return (Fault (Just (AtNode i)) "a value cycle with no bindings")
   where
     name x = squotes (pretty (displayName x))
-
--- | The unsigned top-level terms a definition's tree expands.
 
 -- | The unsigned top-level terms a definition's tree expands.
 referenced :: Map.Map Int (Int, EVar, Int) -> AnnoS Int ManyPoly Int -> MorlocMonad [Int]

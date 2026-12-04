@@ -141,6 +141,14 @@ recSolverTests =
             assertContradiction
               (subsOf (RecUnion (row [("b", tInt)]) (var "r"))
                         (row [("a", tStr), ("b", tInt)]))
+        , testCase "a variable linked twice links both partners" $
+            let side a b = RecUnion (var a) (RecUnion (row [("g", tInt)]) (var b))
+                look subs v = Map.findWithDefault (var v) (TV v) subs
+             in case subsOf (side "l" "r") (side "x" "x") of
+                  Right subs ->
+                    assertBool ("l and r are not linked: " <> show subs)
+                      (look subs "l" == look subs "r" && look subs "x" == look subs "l")
+                  Left e -> assertFailure (show e)
         , testCase "two adjacent row variables defer" $
             subsOf (RecUnion (var "r1") (var "r2"))
                      (row [("a", tStr), ("b", tInt)])

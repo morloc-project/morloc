@@ -38,6 +38,7 @@ import LangRegistryCostTests (langRegistryCostTests)
 import PropertyTests (propertyTests)
 import UsefulnessTests (usefulnessTests)
 import RecSolverTests (recSolverTests)
+import ListSolverTests (listSolverTests)
 import NatDecideTests (natDecideTests)
 import RefutablePatternTests (refutablePatternTests)
 import LockFileTests (lockFileTests)
@@ -64,6 +65,7 @@ unitTests =
   , lastReadTests
   , ownershipCheckTests
   , recSolverTests
+  , listSolverTests
   , abiTests
   , buildParamsTests
   , envSpecTests

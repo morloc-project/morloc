@@ -1,0 +1,11 @@
+module main (f)
+
+import .shapes as S
+
+data Shape = Rect Int | Dot
+
+f :: Int -> Int
+f x = x
+
+h | ((S.Rect a b), c) = a
+  | (S.Dot, c) = c

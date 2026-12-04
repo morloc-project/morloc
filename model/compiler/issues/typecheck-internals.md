@@ -66,22 +66,13 @@ marked read; each is a missing invariant.
   exists because the type evaluator leaves a stuck term where it should
   fail. viaUnfold decides error nesting by testing whether the rendered
   message starts with "Cannot compare the types" (~1772).
-- **Record-key obligations dropped when an existential is solved.**
-  [read, 2026-12-04] propagateExistGRecords (~2306) reconciles the keys
-  accumulated on an existential only when it is solved to a NamU; for an
-  alias application, a closed row literal, a function, optional, effect
-  or primitive they are dropped (the tuple twin
-  propagateExistGPositional errors), and the FunU/EffectU/OptionalU
-  instantiate arms never call it. subtype's componentsAgainst (~1324,
-  `(Nothing, _) -> return gx`) likewise accepts a key against any
-  solution but NamU, and drops it against an open ExistU. A `.field` use
-  whose field existential is never unified can pass unchecked.
-- **Row, list and set solver gaps.** [read, 2026-12-04] RecSolver.hs
-  linkSegs (~332-338) overwrites an earlier link of the same row variable
-  (`Map.insert`), so `[r1, G, r2] == [r3, G, r3]` binds only one of r1,
-  r2; the RecSolution Semigroup (left-biased union) does the same.
-  ListSolver.hs solveChunks (~108) has no occurs check: `v == v ++ [x]`
-  is solved to `v := v ++ [x]`. Internal.hs typeUToSetExpr (~1128) has no
-  ground SetLitU case, and setExprToTypeU (~1136) writes a solved set as
-  SetUnionU over elements, which normaliseSet collapses to a non-set
-  (false rejections only).
+- **A record key is not carried onto an existential solution.**
+  [read, 2026-12-04] subtype's componentsAgainst and
+  propagateExistGRecords (Typecheck/Internal.hs, `fieldAt` giving
+  FieldDeferred) accept a key against a solution that is itself an
+  existential without copying the key onto it, so a `.field` obligation
+  can be lost if that existential is later solved by a path that does not
+  consult the accumulated keys. The same holds for a key that an open row
+  solution (`{a = Int} + r`, a row union) does not list: it is not checked
+  against the row's variables. No program is known to solve a record-key
+  existential to a row (a row never classifies a value). Not reproduced.

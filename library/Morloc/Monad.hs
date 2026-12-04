@@ -336,7 +336,7 @@ splitNames s@(c : cs)
     -- ('Morloc.Typecheck.Internal.renameWithMap')
     suffixes str = case str of
       ('@' : tag : more)
-        | tag `elem` ("qnsrle" :: String)
+        | tag `elem` ("qnsrlxe" :: String)
         , (ds@(_ : _), more'') <- span isDigitChar more ->
             let (next, rest) = suffixes more'' in ('@' : tag : ds <> next, rest)
       _ -> ([], str)

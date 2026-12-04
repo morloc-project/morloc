@@ -208,6 +208,19 @@ rejectNaming name named unnamed code =
     diagnosticText (EnvFailed d) = render d
     diagnosticText (Fault _ d) = render d
 
+-- | A rejection whose diagnostic, as the user reads it, contains each text
+-- in @shown@ and none in @hidden@.
+rejectShowing :: String -> [MT.Text] -> [MT.Text] -> MT.Text -> TestTree
+rejectShowing name shown hidden code =
+  testCase name $
+    runFrontWithState code >>= \case
+      (Right _, _) -> assertFailure "expected rejection"
+      (Left e, st) | MM.isDefect st e -> assertFailure $ "expected a user error, got a compiler error: " <> show e
+      (Left e, st) -> do
+        let msg = render (MM.makeMorlocError st e)
+        mapM_ (\n -> assertBool ("diagnostic lacks " <> MT.unpack n <> ": " <> MT.unpack msg) (n `MT.isInfixOf` msg)) shown
+        mapM_ (\n -> assertBool ("diagnostic shows " <> MT.unpack n <> ": " <> MT.unpack msg) (not (n `MT.isInfixOf` msg))) hidden
+
 -- | A rejection reported at the given line of the source (counting the
 -- empty line that opens a quasiquote as line 1).
 rejectAtLine :: String -> Int -> MT.Text -> TestTree
@@ -231,6 +244,17 @@ acceptWarning name needle code =
       Right _ ->
         assertBool ("no warning mentions " <> MT.unpack needle <> ": " <> show msgs)
           (any (MT.isInfixOf needle) msgs)
+
+-- | Acceptance with exactly @n@ warnings that contain @needle@.
+acceptWarnings :: String -> Int -> MT.Text -> MT.Text -> TestTree
+acceptWarnings name n needle code =
+  testCase name $ do
+    config <- emptyConfig
+    ((x, msgs), _) <-
+      MM.runMorlocMonad Nothing 0 config defaultValue (typecheckFrontend Nothing (Code code))
+    case x of
+      Left e -> assertFailure $ "expected acceptance, got: " <> show e
+      Right _ -> length (filter (MT.isInfixOf needle) msgs) @?= n
 
 runFront :: MT.Text -> IO (Either MorlocError [AnnoS (Indexed TypeU) Many Int])
 runFront code = fst <$> runFrontWithState code

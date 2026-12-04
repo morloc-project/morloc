@@ -371,6 +371,84 @@ checkOnceTests =
           ok x = x
           good x = add x 1
         |]
+    , rejectSaying
+        "an unused definition that is not generalized is still checked"
+        "do not match every value"
+        [r|
+        module main (ok)
+          data T = R | S
+          ok :: Int -> Int
+          ok x = x
+          h r = match (.a r)
+            | R = R
+        |]
+    , accept
+        "a definition whose row equations are decided only at its uses is accepted"
+        [r|
+        module main (f)
+          type Box (r :: Rec)
+          uni :: Box a -> Box b -> Box (a + b)
+          same :: Box a -> Box a -> Int
+          mk :: Int -> Box {a = Int}
+          mk2 :: Int -> Box {b = Int}
+          h a b c d = same (uni a b) (uni c d)
+          f :: Int -> Int
+          f x = h (mk x) (mk2 x) (mk x) (mk2 x)
+        |]
+    , acceptWarnings
+        "a used definition that is not generalized warns of an unreachable clause once"
+        1
+        "unreachable"
+        [r|
+        module main (f)
+          data T = R | S
+          h r = match (.a r)
+            | R = 0
+            | _ = 1
+            | S = 2
+          f :: T -> Int
+          f t = h {a = t}
+        |]
+    , acceptWarnings
+        "an unused definition that is not generalized warns of an unreachable clause once"
+        1
+        "unreachable"
+        [r|
+        module main (ok)
+          data T = R | S
+          ok :: Int -> Int
+          ok x = x
+          h r = match (.a r)
+            | R = 0
+            | _ = 1
+            | S = 2
+        |]
+    , acceptWarnings
+        "unused definitions that are not generalized and refer to each other warn of an unreachable clause once"
+        1
+        "unreachable"
+        [r|
+        module main (ok)
+          data T = R | S
+          ok :: Int -> Int
+          ok x = x
+          h r = match (.a r)
+            | R = g r
+            | _ = 1
+            | S = 2
+          g r = h r
+        |]
+    , rejectSaying
+        "an unused generalized definition has its patterns checked"
+        "do not match every value"
+        [r|
+        module main (ok)
+          data T = R | S
+          ok :: Int -> Int
+          ok x = x
+          h x = match x
+            | R = 0
+        |]
     , reject
         "spec-poly-9-1"
         [r|

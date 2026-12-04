@@ -303,7 +303,7 @@ generatedVars t = case t of
 -- does not share a key holding one.
 --
 -- 'Morloc.Typecheck.Internal.renameWithMap' tags a generated variable by
--- kind: @\@q@ for Type, @\@n@, @\@s@, @\@r@, @\@l@, @\@e@ for the others.
+-- kind: @\@q@ for Type, @\@n@, @\@s@, @\@r@, @\@l@, @\@x@, @\@e@ for the others.
 generatedTypeVars :: TypeU -> [TVar]
 generatedTypeVars t = [v | v@(TV n) <- generatedVars t, "@q" `T.isInfixOf` n]
 

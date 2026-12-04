@@ -121,3 +121,13 @@
   (`*errmsg = err`, ~871) and many other cache.rs sites (`*errmsg = err`),
   and packet_ffi.rs `return_ping` (`(*errmsg).is_null()`, ~150) dereference
   it unchecked.
+
+- **A `key` pattern on a value that is no record crashes the nexus.**
+  [reproduced, 2026-12-04, installed 0.116.0] Spec gap: no item says
+  what the nexus does with a manifest pattern that does not fit its data.
+  A pool-less program whose manifest applies a `key a` pattern to an
+  `?Int` argument (built from `f :: ?Int -> Int; f x = (\r -> .a r) x`,
+  which the type checker now refuses) exits 139 (SIGSEGV) on `./prog 5`
+  and `./prog null`. No typed program reaches this now; the nexus should
+  still refuse a pattern that does not fit rather than read past it.
+

@@ -15,6 +15,35 @@ kindTests =
   testGroup
     "KIND"
     [ accept
+        "a row difference with variable keys equals itself"
+        [r|
+        module main (dropW)
+        type Table (n :: Nat) (r :: Rec)
+        dropCols :: l@[Str] -> Table n r -> Table n (r - l)
+        dropW :: l@[Str] -> Table n r -> Table n (r - l)
+        dropW l t = dropCols l t
+        |]
+    , reject
+        "a List variable equal to itself and more is refused"
+        [r|
+        module main (f)
+        type L (l :: List)
+        grow :: L l -> L (l + ['x])
+        same :: L l -> L l -> Int
+        f t = same t (grow t)
+        |]
+    , reject
+        "a List variable equal to itself and more is refused inside a lambda"
+        [r|
+        module main (f)
+        type L (l :: List)
+        mk :: Int -> L l
+        grow :: L l -> L (l + ['x])
+        same :: L l -> L l -> Int
+        f :: Int -> Int
+        f n = (\t -> same t (grow t)) (mk n)
+        |]
+    , accept
         "spec-kind-6-2"
         [r|
         module main (f)

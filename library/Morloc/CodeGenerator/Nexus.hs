@@ -1996,7 +1996,7 @@ integerInRange (mlo, mhi) n =
       | c == 0 = compare 0 b
       | c > 0 && b <= 0 = GT
       | c < 0 && b >= 0 = LT
-      | width c + DS.base10Exponent n > width b + 1 = if c > 0 then GT else LT
+      | toInteger (width c) + toInteger (DS.base10Exponent n) > toInteger (width b) + 1 = if c > 0 then GT else LT
       | otherwise = compare (truncate n :: Integer) b
 
 -- | Truncating display of a Text value (default text or JSON snippet)

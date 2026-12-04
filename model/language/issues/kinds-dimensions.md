@@ -294,3 +294,11 @@
   main.loc are refused by the current compiler with DIM-10 / POLY-7
   errors. Either the programs or the rules are out of date; needs a
   ruling per program.
+- [reproduced, 2026-12-04] Violates KIND-2 (a field must be of kind
+  `Type`). A row field given a Nat literal is accepted: with `type Box
+  (r :: Rec)`, both `f :: Box {a = 3} -> Int; f k = 1` and a use of `mk ::
+  Int -> Box {a = 3}` typecheck. Restructure.hs opOperandKinds gives the
+  value operand of a row extension kind Type, but nothing checks a field of
+  a row literal against it. `ProjectField r "a"` is kinded Type
+  (Namespace/Type.hs opKind), so a Nat position given it is refused, which
+  is consistent only once such rows are refused too.

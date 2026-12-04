@@ -118,6 +118,7 @@ module Morloc.Typecheck.Internal
   , collectStrVarNames
   , collectRecVarNames
   , collectListVarNames
+  , collectSetVarNames
   , collectEffVarNames
   , collectEffLabels
   , applyEff
@@ -1118,7 +1119,7 @@ applyListSolutions subs g0 = foldl insertSub g0 (Map.toList subs)
 -- | True iff the TypeU is a Set-kinded expression. Mirrors isRecExpr.
 isSetExpr :: TypeU -> Bool
 isSetExpr (SetVarU _) = True
-isSetExpr SetEmptyU = True
+isSetExpr (SetLitU _) = True
 isSetExpr (SetUnionU _ _) = True
 isSetExpr (SetInterU _ _) = True
 isSetExpr (SetDiffU _ _) = True
@@ -1128,6 +1129,7 @@ isSetExpr _ = False
 typeUToSetExpr :: TypeU -> Maybe SetS.SetExpr
 typeUToSetExpr (SetVarU v) = Just (SetS.SetVar v)
 typeUToSetExpr SetEmptyU = Just SetS.SetEmpty
+typeUToSetExpr (SetLitU es) = Just (SetS.SetLit es)
 typeUToSetExpr (SetUnionU a b) = SetS.SetUnion <$> typeUToSetExpr a <*> typeUToSetExpr b
 typeUToSetExpr (SetInterU a b) = SetS.SetInter <$> typeUToSetExpr a <*> typeUToSetExpr b
 typeUToSetExpr (SetDiffU a b) = SetS.SetDiff <$> typeUToSetExpr a <*> typeUToSetExpr b
@@ -1136,10 +1138,7 @@ typeUToSetExpr _ = Nothing
 setExprToTypeU :: SetS.SetExpr -> TypeU
 setExprToTypeU (SetS.SetVar v) = SetVarU v
 setExprToTypeU SetS.SetEmpty = SetEmptyU
-setExprToTypeU (SetS.SetLit []) = SetEmptyU
-setExprToTypeU (SetS.SetLit (x:xs)) = SetUnionU (setExprToTypeU (SetS.SetLit xs)) (singletonU x)
-  where
-    singletonU = SetUnionU SetEmptyU
+setExprToTypeU (SetS.SetLit es) = SetLitU es
 setExprToTypeU (SetS.SetUnion a b) = SetUnionU (setExprToTypeU a) (setExprToTypeU b)
 setExprToTypeU (SetS.SetInter a b) = SetInterU (setExprToTypeU a) (setExprToTypeU b)
 setExprToTypeU (SetS.SetDiff a b) = SetDiffU (setExprToTypeU a) (setExprToTypeU b)
@@ -1320,8 +1319,11 @@ subtype scope t1 t2 g
       foldM
         (\gx (k, p) -> case (lookup k solRs, sol) of
             (Just q, _) -> subtype scope (apply gx p) (apply gx q) gx
-            (Nothing, NamU {}) -> missingField sol (ExistU (TV "_") ([], Open) (rs, Open)) k
-            (Nothing, _) -> return gx)
+            (Nothing, _) -> case fieldAt scope sol k of
+              FieldDeferred -> return gx
+              FieldIs q -> subtype scope (apply gx p) (apply gx q) gx
+              FieldMissing -> missingField sol (ExistU (TV "_") ([], Open) (rs, Open)) k
+              NoFields -> noFields sol (ExistU (TV "_") ([], Open) (rs, Open)) k)
         g1
         rs
 -- A closed anonymous record meeting a NamU record or a record-key
@@ -1683,8 +1685,14 @@ subtype scope t1 t2 g
            -- into the operator's arguments, which `reduceType` (head-only)
            -- does not. Each retry strictly reduces, so this terminates.
            _ -> case (TE.reduceTypeLeaves scope t1', TE.reduceTypeLeaves scope t2') of
-                  (Nothing, Nothing) ->
-                    subtypeError t1 t2 "Cannot compare Rec expressions"
+                  -- An operator the solver cannot read, such as a row less a
+                  -- list variable: equal arguments suffice for equal rows but
+                  -- are not necessary, so this picks one solution and may miss others.
+                  (Nothing, Nothing)
+                    | t1' == t2' -> return g
+                    | OpU o1 as1 <- t1', OpU o2 as2 <- t2', o1 == o2, Just ops <- zipExact as1 as2 ->
+                        foldM (\gAcc (a, b) -> subtype scope (apply gAcc a) (apply gAcc b) gAcc) g ops
+                    | otherwise -> subtypeError t1' t2' "Cannot compare Rec expressions"
                   (m1, m2) ->
                     subtype scope (maybe t1' id m1) (maybe t2' id m2) g
 -- ListVoidU is the erased phantom List slot; compatible with any List
@@ -1952,11 +1960,11 @@ instantiate :: Scope -> TypeU -> TypeU -> Gamma -> Either MDoc Gamma
 instantiate scope ta@(ExistU _ _ (_ : _, _)) tb@(NamU _ _ _ _) g1 = instantiateRecord scope False tb ta g1
 instantiate scope ta@(ExistU _ _ (_ : _, _)) tb@(VarU _) g1 =
   case TE.reduceType scope tb of
-    (Just tb') -> instantiate scope ta tb' g1
+    (Just tb') -> subtype scope ta tb' g1
     Nothing -> subtypeError ta tb "Error in NamU versus VarU with existential keys"
 instantiate scope ta@(VarU _) tb@(ExistU _ _ (_ : _, _)) g1 = do
   case TE.reduceType scope ta of
-    (Just ta') -> instantiate scope ta' tb g1
+    (Just ta') -> subtype scope ta' tb g1
     Nothing -> subtypeError ta tb "Error in VarU versus NamU with existential keys"
 -- AppU vs ExistU(rs): if AppU is an applied alias, reduce one step and
 -- retry. Mirrors the VarU case above but for the parameterized form
@@ -1972,28 +1980,33 @@ instantiate scope ta@(ExistU _ _ ((_:_), _)) tb@(AppU (VarU v) _) g1
       instantiate scope ta tb' g1
 instantiate scope ta@(NamU _ _ _ _) tb@(ExistU _ _ (_ : _, _)) g1 = instantiateRecord scope True ta tb g1
 -- ExistU vs EffectU: solve ?a = <effs> ?b, then ?b <: inner
-instantiate scope (ExistU v ([], _) _) (EffectU effs inner) g1 = do
+instantiate scope (ExistU v ([], _) (rs, _)) (EffectU effs inner) g1 = do
+  noRecordKeys v rs (EffectU effs inner) g1
   let (g2, veb) = tvarname g1 "eff"
       eb = ExistU veb ([], Open) ([], Open)
   g3 <- solveExistWith v (EffectU effs eb) [index eb] g2 >>= maybe (return g2) return
   instantiate scope eb (apply g3 inner) g3
-instantiate scope (EffectU effs inner) (ExistU v ([], _) _) g1 = do
+instantiate scope (EffectU effs inner) (ExistU v ([], _) (rs, _)) g1 = do
+  noRecordKeys v rs (EffectU effs inner) g1
   let (g2, veb) = tvarname g1 "eff"
       eb = ExistU veb ([], Open) ([], Open)
   g3 <- solveExistWith v (EffectU effs eb) [index eb] g2 >>= maybe (return g2) return
   instantiate scope (apply g3 inner) eb g3
 -- ExistU vs OptionalU: solve ?a = ??b, then ?b <: inner
-instantiate scope (ExistU v ([], _) _) (OptionalU inner) g1 = do
+instantiate scope (ExistU v ([], _) (rs, _)) (OptionalU inner) g1 = do
+  noRecordKeys v rs (OptionalU inner) g1
   let (g2, veb) = tvarname g1 "opt"
       eb = ExistU veb ([], Open) ([], Open)
   g3 <- solveExistWith v (OptionalU eb) [index eb] g2 >>= maybe (return g2) return
   instantiate scope eb (apply g3 inner) g3
-instantiate scope (OptionalU inner) (ExistU v ([], _) _) g1 = do
+instantiate scope (OptionalU inner) (ExistU v ([], _) (rs, _)) g1 = do
+  noRecordKeys v rs (OptionalU inner) g1
   let (g2, veb) = tvarname g1 "opt"
       eb = ExistU veb ([], Open) ([], Open)
   g3 <- solveExistWith v (OptionalU eb) [index eb] g2 >>= maybe (return g2) return
   instantiate scope (apply g3 inner) eb g3
-instantiate scope (ExistU v ([], _) _) (FunU as b) g1 = do
+instantiate scope (ExistU v ([], _) (rs, _)) (FunU as b) g1 = do
+  noRecordKeys v rs (FunU as b) g1
   let (g2, veas) = statefulMap (\g _ -> tvarname g "ta") g1 as
       (g3, veb) = tvarname g2 "to"
       eas = [ExistU v' ([], Open) ([], Open) | v' <- veas]
@@ -2006,7 +2019,8 @@ instantiate scope (ExistU v ([], _) _) (FunU as b) g1 = do
 --  g2 |- [g2]A2 <=: Ea2 -| g3
 -- ----------------------------------------- InstRApp
 --  g1[Ea] |- A1 -> A2 <=: Ea -| g3
-instantiate scope (FunU as b) (ExistU v ([], _) _) g1 = do
+instantiate scope (FunU as b) (ExistU v ([], _) (rs, _)) g1 = do
+  noRecordKeys v rs (FunU as b) g1
   let (g2, veas) = statefulMap (\g _ -> tvarname g "ta") g1 as
       (g3, veb) = tvarname g2 "to"
       eas = [ExistU v' ([], Open) ([], Open) | v' <- veas]
@@ -2304,18 +2318,59 @@ accumulatedRecords v g =
            in ownRecs ++ [r | r@(k, _) <- aliasRecs, Set.notMember k seen0]
 
 propagateExistGRecords :: Scope -> TVar -> TypeU -> Gamma -> Either MDoc Gamma
-propagateExistGRecords scope v t g = case t of
-  NamU _ _ _ taRecs ->
-    foldM
-      (\g' (k, vt) -> case lookup k taRecs of
-                        Just tat -> subtype scope tat vt g'
-                        Nothing -> missingField t (ExistU v ([], Open) ([], Open)) k)
-      g
-      (accumulatedRecords v g)
-  _ -> Right g
+propagateExistGRecords scope v t g =
+  foldM
+    (\g' (k, vt) -> case fieldAt scope t k of
+                      FieldDeferred -> Right g'
+                      FieldIs tat -> subtype scope tat vt g'
+                      FieldMissing -> missingField t ev k
+                      NoFields -> noFields t ev k)
+    g
+    (accumulatedRecords v g)
+  where
+    ev = ExistU v ([], Open) ([], Open)
+
+-- | What a solution of a record-key existential gives one of its keys.
+data FieldAt
+  = FieldDeferred -- ^ the solution's fields are not yet known
+  | FieldIs TypeU
+  | FieldMissing
+  | NoFields -- ^ the solution is no record
+
+-- | The field of a key in a solution of a record-key existential. An
+-- existential's keys are reconciled when it is solved, and a row's fields
+-- beyond those it lists are known only once its variables are. Only a type
+-- that can never become a record has no fields.
+fieldAt :: Scope -> TypeU -> Key -> FieldAt
+fieldAt scope t k = case t of
+  ExistU {} -> FieldDeferred
+  NamU _ _ _ rs -> maybe FieldMissing FieldIs (lookup k rs)
+  LabeledU _ x -> fieldAt scope x k
+  ForallU _ x -> fieldAt scope x k
+  FunU {} -> NoFields
+  OptionalU {} -> NoFields
+  EffectU {} -> NoFields
+  _ | Just fs <- asClosedRec t -> maybe FieldMissing FieldIs (lookup k [(Key n, x) | (n, x) <- fs])
+    | RecExtendU n x rest <- t -> if Key n == k then FieldIs x else fieldAt scope rest k
+    | Just t' <- TE.reduceType scope t -> fieldAt scope t' k
+    | Just kind <- kindOfU t, kind /= KindRec, not (isOp t) -> NoFields
+    | otherwise -> FieldDeferred
+  where
+    isOp OpU {} = True
+    isOp _ = False
+
+-- | A record-key existential, with keys @rs@ of its own, may not be solved
+-- to a type that is no record.
+noRecordKeys :: TVar -> [(Key, TypeU)] -> TypeU -> Gamma -> Either MDoc ()
+noRecordKeys v rs t g = case rs <> accumulatedRecords v g of
+  ((k, _) : _) -> noFields t (ExistU v ([], Open) (rs, Open)) k
+  [] -> Right ()
 
 missingField :: TypeU -> TypeU -> Key -> Either MDoc a
 missingField ta tb k = subtypeError ta tb $ "The record has no field" <+> squotes (pretty k)
+
+noFields :: TypeU -> TypeU -> Key -> Either MDoc a
+noFields ta tb k = subtypeError ta tb $ "The value's type has no fields;" <+> squotes ("." <> pretty k) <+> "needs a record"
 
 -- | Positional (tuple) counterpart of 'accumulatedRecords': the field-slot
 -- constraint lists attached to a bare existential @v@ through solved
@@ -2947,8 +3002,9 @@ renameWithMap g0 t0 =
       svs = nub (collectStrVarNames t0)
       rvs = nub (collectRecVarNames t0)
       lvs = nub (collectListVarNames t0)
+      xvs = nub (collectSetVarNames t0)
       evs = nub (collectEffVarNames t0)
-   in if null nvs && null svs && null rvs && null lvs && null evs
+   in if null nvs && null svs && null rvs && null lvs && null xvs && null evs
       then (g0, t0, id)
       else
         let freshMap suffix g vs =
@@ -2957,9 +3013,10 @@ renameWithMap g0 t0 =
             (g2, strMap) = freshMap "@s" g1 svs
             (g3, recMap) = freshMap "@r" g2 rvs
             (g4, listMap) = freshMap "@l" g3 lvs
-            (g5, effMap) = freshMap "@e" g4 evs
-            rw = renameKindedVars natMap strMap recMap listMap effMap
-         in (g5, rw t0, rw)
+            (g5, setMap) = freshMap "@x" g4 xvs
+            (g6, effMap) = freshMap "@e" g5 evs
+            rw = renameKindedVars natMap strMap recMap listMap setMap effMap
+         in (g6, rw t0, rw)
 
 -- | Rename a signature's TypeU together with its primitive constraints.
 -- Both share the same fresh-name substitutions so a constraint like
@@ -2985,64 +3042,24 @@ renameKindedVars ::
   Map.Map TVar TVar ->  -- Str-var renames
   Map.Map TVar TVar ->  -- Rec-var renames
   Map.Map TVar TVar ->  -- List-var renames
+  Map.Map TVar TVar ->  -- Set-var renames
   Map.Map TVar TVar ->  -- Eff-var renames
   TypeU -> TypeU
-renameKindedVars natM strM recM listM effM = go
+renameKindedVars natM strM recM listM setM effM = go
   where
-    renN v = Map.findWithDefault v v natM
-    renS v = Map.findWithDefault v v strM
-    renR v = Map.findWithDefault v v recM
-    renL v = Map.findWithDefault v v listM
-    renE v = Map.findWithDefault v v effM
+    ren m v = Map.findWithDefault v v m
     goEff (EffectSet ls) = EffectSet ls
-    goEff (EffectVar v) = EffectVar (renE v)
+    goEff (EffectVar v) = EffectVar (ren effM v)
     goEff (EffectUnion a b) = EffectUnion (goEff a) (goEff b)
-    go (NatVarU v) = NatVarU (renN v)
-    go (IntVarU v) = IntVarU (renN v)
-    go (StrVarU v) = StrVarU (renS v)
-    go (RecVarU v) = RecVarU (renR v)
-    go (VarU v) = VarU v
-    go (ExistU v (ts, tc) (rs, rc)) = ExistU v (map go ts, tc) ([(k, go t) | (k, t) <- rs], rc)
-    go (ForallU v t) = ForallU v (go t)
-    go (FunU ts t) = FunU (map go ts) (go t)
-    go (AppU t ts) = AppU (go t) (map go ts)
-    go (NamU n o ps rs) = NamU n o (map go ps) [(k, go t) | (k, t) <- rs]
-    go (EffectU effs t) = mkEffectU (goEff effs) (go t)
-    go (OptionalU t) = OptionalU (go t)
-    go t@(NatLitU _) = t
-    go (NatAddU a b) = NatAddU (go a) (go b)
-    go (NatMulU a b) = NatMulU (go a) (go b)
-    go (NatSubU a b) = NatSubU (go a) (go b)
-    go (NatDivU a b) = NatDivU (go a) (go b)
-    go t@NatVoidU = t
-    go t@(StrLitU _) = t
-    go (StrConcatU a b) = StrConcatU (go a) (go b)
-    go t@StrVoidU = t
-    go t@RecEmptyU = t
-    go (RecExtendU k a b) = RecExtendU k (go a) (go b)
-    go (RecUnionU a b) = RecUnionU (go a) (go b)
-    go (RecDiffU a ks) = RecDiffU (go a) ks
-    go (RecIntersectU a b) = RecIntersectU (go a) (go b)
-    go (RecRestrictU a b) = RecRestrictU (go a) (go b)
-    go (RecDiffListU a b) = RecDiffListU (go a) (go b)
-    go t@RecVoidU = t
-    go (ListVarU v) = ListVarU (renL v)
-    go (ListLitU es) = ListLitU (map go es)
-    go (ListAppU a b) = ListAppU (go a) (go b)
-    go t@ListVoidU = t
-    go t@(SetVarU _) = t
-    go t@SetEmptyU = t
-    go (SetLitU es) = SetLitU (map go es)
-    go (SetUnionU a b) = SetUnionU (go a) (go b)
-    go (SetInterU a b) = SetInterU (go a) (go b)
-    go (SetDiffU a b) = SetDiffU (go a) (go b)
-    go t@SetVoidU = t
-    go (KeysU r) = KeysU (go r)
-    go (ListToSetU l) = ListToSetU (go l)
-    go (SizeU c) = SizeU (go c)
-    go (ProjectFieldU r f) = ProjectFieldU (go r) (go f)
-    go (RecSingletonU k v) = RecSingletonU (go k) (go v)
-    go (LabeledU n t) = LabeledU n (go t)
+    go t = case t of
+      NatVarU v -> NatVarU (ren natM v)
+      IntVarU v -> IntVarU (ren natM v)
+      StrVarU v -> StrVarU (ren strM v)
+      RecVarU v -> RecVarU (ren recM v)
+      ListVarU v -> ListVarU (ren listM v)
+      SetVarU v -> SetVarU (ren setM v)
+      EffectU effs x -> mkEffectU (goEff effs) (go x)
+      _ -> mapKindedChildren go t
 
 {- | Rename all generic type variables (ForallU-bound and ExistU) to clean
 letters from a lazy pool: a, b, c, ..., z, a1, b1, ..., z1, a2, ...
@@ -3055,7 +3072,9 @@ cleanTypeName t0 =
       nvs = collectNatVarNames body
       svs = collectStrVarNames body
       rvs = collectRecVarNames body
-      allGeneric = nub (vs ++ evs ++ nvs ++ svs ++ rvs)
+      lvs = collectListVarNames body
+      xvs = collectSetVarNames body
+      allGeneric = nub (vs ++ evs ++ nvs ++ svs ++ rvs ++ lvs ++ xvs)
       fixed = collectFixedNames (Set.fromList allGeneric) body
       pool = filter (\(TV n) -> Set.notMember n fixed) letterPool
       renameMap = Map.fromList (zipPrefix allGeneric pool)
@@ -3097,463 +3116,106 @@ letterPool =
   ]
 
 collectExistVars :: TypeU -> [TVar]
-collectExistVars = go
+collectExistVars = kindedVarNames $ \t -> case t of
+  ExistU v _ _ -> Just v
+  _ -> Nothing
+
+-- | The variables a selector picks from a type and every type inside it.
+kindedVarNames :: (TypeU -> Maybe TVar) -> TypeU -> [TVar]
+kindedVarNames pick = go
   where
-    go (VarU _) = []
-    go (NatVarU _) = []
-    go (IntVarU _) = []
-    go (ExistU v (ts, _) (rs, _)) = v : concatMap go ts ++ concatMap (go . snd) rs
-    go (ForallU _ t) = go t
-    go (FunU ts t) = concatMap go (t : ts)
-    go (AppU t ts) = concatMap go (t : ts)
-    go (NamU _ _ ps rs) = concatMap go ps ++ concatMap (go . snd) rs
-    go (EffectU _ t) = go t
-    go (OptionalU t) = go t
-    go (NatLitU _) = []
-    go (NatAddU a b) = go a ++ go b
-    go (NatMulU a b) = go a ++ go b
-    go (NatSubU a b) = go a ++ go b
-    go (NatDivU a b) = go a ++ go b
-    go NatVoidU = []
-    go (StrVarU _) = []
-    go (StrLitU _) = []
-    go (StrConcatU a b) = go a ++ go b
-    go StrVoidU = []
-    go (RecVarU _) = []
-    go RecEmptyU = []
-    go (RecExtendU _ a b) = go a ++ go b
-    go (RecUnionU a b) = go a ++ go b
-    go (RecDiffU a _) = go a
-    go (RecIntersectU a b) = go a ++ go b
-    go (RecRestrictU a b) = go a ++ go b
-    go (RecDiffListU a b) = go a ++ go b
-    go RecVoidU = []
-    go (ListVarU _) = []
-    go (ListLitU es) = concatMap go es
-    go (ListAppU a b) = go a ++ go b
-    go ListVoidU = []
-    go (SetVarU _) = []
-    go SetEmptyU = []
-    go (SetLitU es) = concatMap go es
-    go (SetUnionU a b) = go a ++ go b
-    go (SetInterU a b) = go a ++ go b
-    go (SetDiffU a b) = go a ++ go b
-    go SetVoidU = []
-    go (KeysU r) = go r
-    go (ListToSetU l) = go l
-    go (SizeU c) = go c
-    go (ProjectFieldU r f) = go r ++ go f
-    go (RecSingletonU k v) = go k ++ go v
-    go (LabeledU _ t) = go t
+    go t = maybe [] pure (pick t) <> concatMap go (kindedChildren t)
+
+-- | The types directly inside a type, a function's result and an
+-- application's head included.
+kindedChildren :: TypeU -> [TypeU]
+kindedChildren t = case t of
+  FunU ts r -> r : ts
+  AppU h ts -> h : ts
+  _ -> typeUChildren t
+
+-- | Map over the types directly inside a type, an application's head
+-- included.
+mapKindedChildren :: (TypeU -> TypeU) -> TypeU -> TypeU
+mapKindedChildren f t = case t of
+  AppU h ts -> AppU (f h) (map f ts)
+  _ -> mapTypeUChildren f t
 
 -- | Collect NatVarU variable names from a type (for renaming)
 collectNatVarNames :: TypeU -> [TVar]
-collectNatVarNames = go
-  where
-    go (NatVarU v) = [v]
-    go (IntVarU v) = [v]
-    go (VarU _) = []
-    go (ExistU _ (ts, _) (rs, _)) = concatMap go ts ++ concatMap (go . snd) rs
-    go (ForallU _ t) = go t
-    go (FunU ts t) = concatMap go (t : ts)
-    go (AppU t ts) = concatMap go (t : ts)
-    go (NamU _ _ ps rs) = concatMap go ps ++ concatMap (go . snd) rs
-    go (EffectU _ t) = go t
-    go (OptionalU t) = go t
-    go (NatLitU _) = []
-    go (NatAddU a b) = go a ++ go b
-    go (NatMulU a b) = go a ++ go b
-    go (NatSubU a b) = go a ++ go b
-    go (NatDivU a b) = go a ++ go b
-    go NatVoidU = []
-    go (StrVarU _) = []
-    go (StrLitU _) = []
-    go (StrConcatU a b) = go a ++ go b
-    go StrVoidU = []
-    go (RecVarU _) = []
-    go RecEmptyU = []
-    go (RecExtendU _ a b) = go a ++ go b
-    go (RecUnionU a b) = go a ++ go b
-    go (RecDiffU a _) = go a
-    go (RecIntersectU a b) = go a ++ go b
-    go (RecRestrictU a b) = go a ++ go b
-    go (RecDiffListU a b) = go a ++ go b
-    go RecVoidU = []
-    go (ListVarU _) = []
-    go (ListLitU es) = concatMap go es
-    go (ListAppU a b) = go a ++ go b
-    go ListVoidU = []
-    go (SetVarU _) = []
-    go SetEmptyU = []
-    go (SetLitU es) = concatMap go es
-    go (SetUnionU a b) = go a ++ go b
-    go (SetInterU a b) = go a ++ go b
-    go (SetDiffU a b) = go a ++ go b
-    go SetVoidU = []
-    go (KeysU r) = go r
-    go (ListToSetU l) = go l
-    go (SizeU c) = go c
-    go (ProjectFieldU r f) = go r ++ go f
-    go (RecSingletonU k v) = go k ++ go v
-    go (LabeledU _ t) = go t
+collectNatVarNames = kindedVarNames $ \t -> case t of
+  NatVarU v -> Just v
+  IntVarU v -> Just v
+  _ -> Nothing
 
 -- | Collect StrVarU variable names from a type. Mirrors collectNatVarNames.
 -- Used by the resolveStrLabels bridge that turns runtime Str-literal args
 -- into type-level Str solutions when the function uses f@Str labels.
 collectStrVarNames :: TypeU -> [TVar]
-collectStrVarNames = go
-  where
-    go (StrVarU v) = [v]
-    go (VarU _) = []
-    go (NatVarU _) = []
-    go (IntVarU _) = []
-    go (ExistU _ (ts, _) (rs, _)) = concatMap go ts ++ concatMap (go . snd) rs
-    go (ForallU _ t) = go t
-    go (FunU ts t) = concatMap go (t : ts)
-    go (AppU t ts) = concatMap go (t : ts)
-    go (NamU _ _ ps rs) = concatMap go ps ++ concatMap (go . snd) rs
-    go (EffectU _ t) = go t
-    go (OptionalU t) = go t
-    go (NatLitU _) = []
-    go (NatAddU a b) = go a ++ go b
-    go (NatMulU a b) = go a ++ go b
-    go (NatSubU a b) = go a ++ go b
-    go (NatDivU a b) = go a ++ go b
-    go NatVoidU = []
-    go (StrLitU _) = []
-    go (StrConcatU a b) = go a ++ go b
-    go StrVoidU = []
-    go (RecVarU _) = []
-    go RecEmptyU = []
-    go (RecExtendU _ a b) = go a ++ go b
-    go (RecUnionU a b) = go a ++ go b
-    go (RecDiffU a _) = go a
-    go (RecIntersectU a b) = go a ++ go b
-    go (RecRestrictU a b) = go a ++ go b
-    go (RecDiffListU a b) = go a ++ go b
-    go RecVoidU = []
-    go (ListVarU _) = []
-    go (ListLitU es) = concatMap go es
-    go (ListAppU a b) = go a ++ go b
-    go ListVoidU = []
-    go (SetVarU _) = []
-    go SetEmptyU = []
-    go (SetLitU es) = concatMap go es
-    go (SetUnionU a b) = go a ++ go b
-    go (SetInterU a b) = go a ++ go b
-    go (SetDiffU a b) = go a ++ go b
-    go SetVoidU = []
-    go (KeysU r) = go r
-    go (ListToSetU l) = go l
-    go (SizeU c) = go c
-    go (ProjectFieldU r f) = go r ++ go f
-    go (RecSingletonU k v) = go k ++ go v
-    go (LabeledU _ t) = go t
+collectStrVarNames = kindedVarNames $ \t -> case t of
+  StrVarU v -> Just v
+  _ -> Nothing
 
 -- | Collect RecVarU variable names from a type. Mirrors collectNatVarNames.
 collectRecVarNames :: TypeU -> [TVar]
-collectRecVarNames = go
-  where
-    go (RecVarU v) = [v]
-    go (VarU _) = []
-    go (NatVarU _) = []
-    go (IntVarU _) = []
-    go (StrVarU _) = []
-    go (ExistU _ (ts, _) (rs, _)) = concatMap go ts ++ concatMap (go . snd) rs
-    go (ForallU _ t) = go t
-    go (FunU ts t) = concatMap go (t : ts)
-    go (AppU t ts) = concatMap go (t : ts)
-    go (NamU _ _ ps rs) = concatMap go ps ++ concatMap (go . snd) rs
-    go (EffectU _ t) = go t
-    go (OptionalU t) = go t
-    go (NatLitU _) = []
-    go (NatAddU a b) = go a ++ go b
-    go (NatMulU a b) = go a ++ go b
-    go (NatSubU a b) = go a ++ go b
-    go (NatDivU a b) = go a ++ go b
-    go NatVoidU = []
-    go (StrLitU _) = []
-    go (StrConcatU a b) = go a ++ go b
-    go StrVoidU = []
-    go RecEmptyU = []
-    go (RecExtendU _ a b) = go a ++ go b
-    go (RecUnionU a b) = go a ++ go b
-    go (RecDiffU a _) = go a
-    go (RecIntersectU a b) = go a ++ go b
-    go (RecRestrictU a b) = go a ++ go b
-    go (RecDiffListU a b) = go a ++ go b
-    go RecVoidU = []
-    go (ListVarU _) = []
-    go (ListLitU es) = concatMap go es
-    go (ListAppU a b) = go a ++ go b
-    go ListVoidU = []
-    go (SetVarU _) = []
-    go SetEmptyU = []
-    go (SetLitU es) = concatMap go es
-    go (SetUnionU a b) = go a ++ go b
-    go (SetInterU a b) = go a ++ go b
-    go (SetDiffU a b) = go a ++ go b
-    go SetVoidU = []
-    go (KeysU r) = go r
-    go (ListToSetU l) = go l
-    go (SizeU c) = go c
-    go (ProjectFieldU r f) = go r ++ go f
-    go (RecSingletonU k v) = go k ++ go v
-    go (LabeledU _ t) = go t
+collectRecVarNames = kindedVarNames $ \t -> case t of
+  RecVarU v -> Just v
+  _ -> Nothing
 
 -- | Collect ListVarU variable names from a type. Mirrors collectStrVarNames.
 -- Used by the resolveListLabels bridge that turns runtime [Str]-literal args
 -- into type-level List solutions when the function uses l:[Str] labels.
 collectListVarNames :: TypeU -> [TVar]
-collectListVarNames = go
-  where
-    go (ListVarU v) = [v]
-    go (VarU _) = []
-    go (NatVarU _) = []
-    go (IntVarU _) = []
-    go (StrVarU _) = []
-    go (RecVarU _) = []
-    go (SetVarU _) = []
-    go (ExistU _ (ts, _) (rs, _)) = concatMap go ts ++ concatMap (go . snd) rs
-    go (ForallU _ t) = go t
-    go (FunU ts t) = concatMap go (t : ts)
-    go (AppU t ts) = concatMap go (t : ts)
-    go (NamU _ _ ps rs) = concatMap go ps ++ concatMap (go . snd) rs
-    go (EffectU _ t) = go t
-    go (OptionalU t) = go t
-    go (NatLitU _) = []
-    go (NatAddU a b) = go a ++ go b
-    go (NatMulU a b) = go a ++ go b
-    go (NatSubU a b) = go a ++ go b
-    go (NatDivU a b) = go a ++ go b
-    go NatVoidU = []
-    go (StrLitU _) = []
-    go (StrConcatU a b) = go a ++ go b
-    go StrVoidU = []
-    go RecEmptyU = []
-    go (RecExtendU _ a b) = go a ++ go b
-    go (RecUnionU a b) = go a ++ go b
-    go (RecDiffU a _) = go a
-    go (RecIntersectU a b) = go a ++ go b
-    go (RecRestrictU a b) = go a ++ go b
-    go (RecDiffListU a b) = go a ++ go b
-    go RecVoidU = []
-    go (ListLitU es) = concatMap go es
-    go (ListAppU a b) = go a ++ go b
-    go ListVoidU = []
-    go SetEmptyU = []
-    go (SetLitU es) = concatMap go es
-    go (SetUnionU a b) = go a ++ go b
-    go (SetInterU a b) = go a ++ go b
-    go (SetDiffU a b) = go a ++ go b
-    go SetVoidU = []
-    go (KeysU r) = go r
-    go (ListToSetU l) = go l
-    go (SizeU c) = go c
-    go (ProjectFieldU r f) = go r ++ go f
-    go (RecSingletonU k v) = go k ++ go v
-    go (LabeledU _ t) = go t
+collectListVarNames = kindedVarNames $ \t -> case t of
+  ListVarU v -> Just v
+  _ -> Nothing
+
+-- | Collect SetVarU variable names from a type.
+collectSetVarNames :: TypeU -> [TVar]
+collectSetVarNames = kindedVarNames $ \t -> case t of
+  SetVarU v -> Just v
+  _ -> Nothing
 
 -- | Collect effect-row variable names ('EffectVar' inside 'EffectU').
 -- Mirrors collectNatVarNames; effect variables are their own
 -- implicitly-quantified namespace and need per-instantiation freshening.
 collectEffVarNames :: TypeU -> [TVar]
-collectEffVarNames = go
+collectEffVarNames t = here <> concatMap collectEffVarNames (kindedChildren t)
   where
-    go (EffectU effs t) = effectSetVars effs ++ go t
-    go (VarU _) = []
-    go (NatVarU _) = []
-    go (IntVarU _) = []
-    go (StrVarU _) = []
-    go (RecVarU _) = []
-    go (ListVarU _) = []
-    go (SetVarU _) = []
-    go (ExistU _ (ts, _) (rs, _)) = concatMap go ts ++ concatMap (go . snd) rs
-    go (ForallU _ t) = go t
-    go (FunU ts t) = concatMap go (t : ts)
-    go (AppU t ts) = concatMap go (t : ts)
-    go (NamU _ _ ps rs) = concatMap go ps ++ concatMap (go . snd) rs
-    go (OptionalU t) = go t
-    go (NatLitU _) = []
-    go (NatAddU a b) = go a ++ go b
-    go (NatMulU a b) = go a ++ go b
-    go (NatSubU a b) = go a ++ go b
-    go (NatDivU a b) = go a ++ go b
-    go NatVoidU = []
-    go (StrLitU _) = []
-    go (StrConcatU a b) = go a ++ go b
-    go StrVoidU = []
-    go RecEmptyU = []
-    go (RecExtendU _ a b) = go a ++ go b
-    go (RecUnionU a b) = go a ++ go b
-    go (RecDiffU a _) = go a
-    go (RecIntersectU a b) = go a ++ go b
-    go (RecRestrictU a b) = go a ++ go b
-    go (RecDiffListU a b) = go a ++ go b
-    go RecVoidU = []
-    go (ListLitU es) = concatMap go es
-    go (ListAppU a b) = go a ++ go b
-    go ListVoidU = []
-    go SetEmptyU = []
-    go (SetLitU es) = concatMap go es
-    go (SetUnionU a b) = go a ++ go b
-    go (SetInterU a b) = go a ++ go b
-    go (SetDiffU a b) = go a ++ go b
-    go SetVoidU = []
-    go (KeysU r) = go r
-    go (ListToSetU l) = go l
-    go (SizeU c) = go c
-    go (ProjectFieldU r f) = go r ++ go f
-    go (RecSingletonU k v) = go k ++ go v
-    go (LabeledU _ t) = go t
+    here = case t of
+      EffectU effs _ -> effectSetVars effs
+      _ -> []
 
 -- | Collect every concrete effect label appearing in any effect row of a
 -- type. Used to validate that effect labels are declared. Mirrors
 -- 'collectEffVarNames' but accumulates labels rather than row variables.
 collectEffLabels :: TypeU -> Set.Set EffectLabel
-collectEffLabels = go
+collectEffLabels t = Set.unions (here : map collectEffLabels (kindedChildren t))
   where
-    go (EffectU effs t) = Set.union (resolveEffectSet effs) (go t)
-    go (ExistU _ (ts, _) (rs, _)) = Set.unions (map go ts ++ map (go . snd) rs)
-    go (ForallU _ t) = go t
-    go (FunU ts t) = Set.unions (map go (t : ts))
-    go (AppU t ts) = Set.unions (map go (t : ts))
-    go (NamU _ _ ps rs) = Set.unions (map go ps ++ map (go . snd) rs)
-    go (OptionalU t) = go t
-    go (NatAddU a b) = Set.union (go a) (go b)
-    go (NatMulU a b) = Set.union (go a) (go b)
-    go (NatSubU a b) = Set.union (go a) (go b)
-    go (NatDivU a b) = Set.union (go a) (go b)
-    go (StrConcatU a b) = Set.union (go a) (go b)
-    go (RecExtendU _ a b) = Set.union (go a) (go b)
-    go (RecUnionU a b) = Set.union (go a) (go b)
-    go (RecDiffU a _) = go a
-    go (RecIntersectU a b) = Set.union (go a) (go b)
-    go (RecRestrictU a b) = Set.union (go a) (go b)
-    go (RecDiffListU a b) = Set.union (go a) (go b)
-    go (ListLitU es) = Set.unions (map go es)
-    go (ListAppU a b) = Set.union (go a) (go b)
-    go (SetLitU es) = Set.unions (map go es)
-    go (SetUnionU a b) = Set.union (go a) (go b)
-    go (SetInterU a b) = Set.union (go a) (go b)
-    go (SetDiffU a b) = Set.union (go a) (go b)
-    go (KeysU r) = go r
-    go (ListToSetU l) = go l
-    go (SizeU c) = go c
-    go (ProjectFieldU r f) = Set.union (go r) (go f)
-    go (RecSingletonU k v) = Set.union (go k) (go v)
-    go (LabeledU _ t) = go t
-    go _ = Set.empty
+    here = case t of
+      EffectU effs _ -> resolveEffectSet effs
+      _ -> Set.empty
 
 collectFixedNames :: Set.Set TVar -> TypeU -> Set.Set Text
-collectFixedNames generics = go
+collectFixedNames generics t = Set.unions (here : map (collectFixedNames generics) (kindedChildren t))
   where
-    go (VarU v)
-      | Set.member v generics = Set.empty
-      | otherwise = Set.singleton (unTVar v)
-    go (NatVarU _) = Set.empty
-    go (IntVarU _) = Set.empty
-    go (ExistU _ (ts, _) (rs, _)) = Set.unions (map go ts ++ map (go . snd) rs)
-    go (ForallU _ t) = go t
-    go (FunU ts t) = Set.unions $ map go (t : ts)
-    go (AppU t ts) = Set.unions $ map go (t : ts)
-    go (NamU _ (TV n) ps rs) =
-      Set.insert n $ Set.unions (map go ps ++ map (go . snd) rs)
-    go (EffectU _ t) = go t
-    go (OptionalU t) = go t
-    go (NatLitU _) = Set.empty
-    go (NatAddU a b) = Set.union (go a) (go b)
-    go (NatMulU a b) = Set.union (go a) (go b)
-    go (NatSubU a b) = Set.union (go a) (go b)
-    go (NatDivU a b) = Set.union (go a) (go b)
-    go NatVoidU = Set.empty
-    go (StrVarU _) = Set.empty
-    go (StrLitU _) = Set.empty
-    go (StrConcatU a b) = Set.union (go a) (go b)
-    go StrVoidU = Set.empty
-    go (RecVarU _) = Set.empty
-    go RecEmptyU = Set.empty
-    go (RecExtendU _ a b) = Set.union (go a) (go b)
-    go (RecUnionU a b) = Set.union (go a) (go b)
-    go (RecDiffU a _) = go a
-    go (RecIntersectU a b) = Set.union (go a) (go b)
-    go (RecRestrictU a b) = Set.union (go a) (go b)
-    go (RecDiffListU a b) = Set.union (go a) (go b)
-    go RecVoidU = Set.empty
-    go (ListVarU _) = Set.empty
-    go (ListLitU es) = Set.unions (map go es)
-    go (ListAppU a b) = Set.union (go a) (go b)
-    go ListVoidU = Set.empty
-    go (SetVarU _) = Set.empty
-    go SetEmptyU = Set.empty
-    go (SetLitU es) = Set.unions (map go es)
-    go (SetUnionU a b) = Set.union (go a) (go b)
-    go (SetInterU a b) = Set.union (go a) (go b)
-    go (SetDiffU a b) = Set.union (go a) (go b)
-    go SetVoidU = Set.empty
-    go (KeysU r) = go r
-    go (ListToSetU l) = go l
-    go (SizeU c) = go c
-    go (ProjectFieldU r f) = Set.union (go r) (go f)
-    go (RecSingletonU k v) = Set.union (go k) (go v)
-    go (LabeledU _ t) = go t
+    here = case t of
+      VarU v | Set.notMember v generics -> Set.singleton (unTVar v)
+      NamU _ (TV n) _ _ -> Set.singleton n
+      _ -> Set.empty
 
 applyVarRenaming :: Map.Map TVar TVar -> TypeU -> TypeU
 applyVarRenaming m = go
   where
     ren v = Map.findWithDefault v v m
-    go (VarU v) = VarU (ren v)
-    go (NatVarU v) = NatVarU (ren v)
-    go (IntVarU v) = IntVarU (ren v)
-    go (ExistU v (ts, tc) (rs, rc)) =
-      ExistU (ren v) (map go ts, tc) ([(k, go t) | (k, t) <- rs], rc)
-    go (ForallU v t) = ForallU (ren v) (go t)
-    go (FunU ts t) = FunU (map go ts) (go t)
-    go (AppU t ts) = AppU (go t) (map go ts)
-    go (NamU n o ps rs) = NamU n o (map go ps) [(k, go t) | (k, t) <- rs]
-    go (EffectU effs t) = EffectU effs (go t)
-    go (OptionalU t) = OptionalU (go t)
-    go t@(NatLitU _) = t
-    go (NatAddU a b) = NatAddU (go a) (go b)
-    go (NatMulU a b) = NatMulU (go a) (go b)
-    go (NatSubU a b) = NatSubU (go a) (go b)
-    go (NatDivU a b) = NatDivU (go a) (go b)
-    go t@NatVoidU = t
-    -- StrVarU and RecVarU must be renamed by the same map as VarU so
-    -- references to a kinded type-level variable stay in sync after
-    -- renaming. Treating them as inert was a bug that caused
-    -- Holder (r + {x=Int}) signatures to lose the connection between
-    -- the input r and the output r after cleanTypeName.
-    go (StrVarU v) = StrVarU (ren v)
-    go t@(StrLitU _) = t
-    go (StrConcatU a b) = StrConcatU (go a) (go b)
-    go t@StrVoidU = t
-    go (RecVarU v) = RecVarU (ren v)
-    go t@RecEmptyU = t
-    go (RecExtendU k a b) = RecExtendU k (go a) (go b)
-    go (RecUnionU a b) = RecUnionU (go a) (go b)
-    go (RecDiffU a ks) = RecDiffU (go a) ks
-    go (RecIntersectU a b) = RecIntersectU (go a) (go b)
-    go (RecRestrictU a b) = RecRestrictU (go a) (go b)
-    go (RecDiffListU a b) = RecDiffListU (go a) (go b)
-    go t@RecVoidU = t
-    go (ListVarU v) = ListVarU (ren v)
-    go (ListLitU es) = ListLitU (map go es)
-    go (ListAppU a b) = ListAppU (go a) (go b)
-    go t@ListVoidU = t
-    go (SetVarU v) = SetVarU (ren v)
-    go t@SetEmptyU = t
-    go (SetLitU es) = SetLitU (map go es)
-    go (SetUnionU a b) = SetUnionU (go a) (go b)
-    go (SetInterU a b) = SetInterU (go a) (go b)
-    go (SetDiffU a b) = SetDiffU (go a) (go b)
-    go t@SetVoidU = t
-    go (KeysU r) = KeysU (go r)
-    go (ListToSetU l) = ListToSetU (go l)
-    go (SizeU c) = SizeU (go c)
-    go (ProjectFieldU r f) = ProjectFieldU (go r) (go f)
-    go (RecSingletonU k v) = RecSingletonU (go k) (go v)
-    go (LabeledU n t) = LabeledU n (go t)
+    go t = case t of
+      VarU v -> VarU (ren v)
+      KVarU (v, k) -> KVarU (ren v, k)
+      ListVarU v -> ListVarU (ren v)
+      SetVarU v -> SetVarU (ren v)
+      ExistU v ps rs -> mapKindedChildren go (ExistU (ren v) ps rs)
+      ForallU v x -> ForallU (ren v) (go x)
+      _ -> mapKindedChildren go t
 
 -- | User-facing constraint display for diagnostics. Strips internal
 -- rename suffixes (e.g. @r\@r0@ -> @r@) by routing through

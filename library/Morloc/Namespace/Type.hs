@@ -172,6 +172,8 @@ module Morloc.Namespace.Type
   , isSubtypeOf
   , alphaEq
   , unifyU
+  , Unification
+  , unifyDecide
   , applySubstU
   , wireFormsAgree
   , equivalent
@@ -1394,6 +1396,9 @@ varForms = go
     go ListVoidU = []
     go SetVoidU = []
     go (VoidU _) = []
+    go (LitU (LRec fs)) = concatMap (go . snd) fs
+    go (LitU (LList es)) = concatMap go es
+    go (LitU (LSet es)) = concatMap go es
     go (LitU _) = []
     go (OpU _ ts) = concatMap go ts
     go (FunU ts t) = concatMap go (t : ts)
@@ -1443,6 +1448,8 @@ unifyU flex = go []
       (ListVoidU, ListVoidU) -> Just sub
       (SetVoidU, SetVoidU) -> Just sub
       (VoidU k1, VoidU k2) | k1 == k2 -> Just sub
+      (LitU (LRec fs1), LitU (LRec fs2)) | map fst fs1 == map fst fs2 -> goAll sub (map snd fs1) (map snd fs2)
+      (LitU (LList es1), LitU (LList es2)) -> goAll sub es1 es2
       (LitU l1, LitU l2) | l1 == l2 -> Just sub
       (OpU o1 as1, OpU o2 as2) | o1 == o2 -> goAll sub as1 as2
       (FunU as1 r1, FunU as2 r2) -> goAll sub (r1 : as1) (r2 : as2)
@@ -1476,10 +1483,12 @@ unifyU flex = go []
 
     -- Composed eagerly so the substitution stays idempotent. Binding a
     -- variable to a term containing it would make an infinite type.
-    bind sub v t
+    bind sub v t0
       | Just v' <- flexVar t, v' == v = Just sub
       | v `elem` map fst (varForms t) = Nothing
       | otherwise = Just ((v, t) : [(u, substituteTVar v t s) | (u, s) <- sub])
+      where
+        t = applySubstU sub t0
 
 -- | The outcome of unifying two types: a most general unifier; no common
 -- instance, shown by a clash of constructors; or a pair of forms the
@@ -1511,6 +1520,14 @@ unifyDecide flex = go []
       (FunU as1 r1, FunU as2 r2) -> goAll sub (r1 : as1) (r2 : as2)
       (AppU f1 as1, AppU f2 as2) -> goAll sub (f1 : as1) (f2 : as2)
       (OptionalU u1, OptionalU u2) -> go sub u1 u2
+      (LitU (LRec fs1), LitU (LRec fs2))
+        | map fst fs1 == map fst fs2 -> goAll sub (map snd fs1) (map snd fs2)
+        | DL.sort (map fst fs1) == DL.sort (map fst fs2) -> Undecided
+        | otherwise -> Apart
+      (LitU (LList es1), LitU (LList es2)) -> goAll sub es1 es2
+      (LitU (LSet es1), LitU (LSet es2))
+        | null (concatMap varForms (es1 <> es2)) -> Apart
+        | otherwise -> Undecided
       (NamU o1 n1 ps1 rs1, NamU o2 n2 ps2 rs2)
         | o1 /= o2 || n1 /= n2 -> Apart
         | map fst rs1 == map fst rs2 -> goAll sub (ps1 <> map snd rs1) (ps2 <> map snd rs2)
@@ -1544,10 +1561,29 @@ unifyDecide flex = go []
 
     -- Composed eagerly so the substitution stays idempotent. Binding a
     -- variable to a term containing it would make an infinite type.
-    bind sub v t
+    bind sub v t0
       | Just v' <- flexVar t, v' == v = Unified sub
-      | v `elem` map fst (varForms t) = Apart
+      | occursOutsideOps t = Apart
+      | v `elem` map fst (varForms t) = Undecided
       | otherwise = Unified ((v, t) : [(u, substituteTVar v t s) | (u, s) <- sub])
+      where
+        -- An occurrence under an operator, as in @n@ against @n + 0@, may
+        -- still be equal; one reached through constructors alone is not.
+        occursOutsideOps x = case unlabel x of
+          OpU _ _ -> False
+          ExistU _ _ _ -> False
+          ForallU _ _ -> False
+          x' | Just w <- flexVar x' -> w == v
+          FunU as r -> any occursOutsideOps (r : as)
+          AppU f as -> any occursOutsideOps (f : as)
+          OptionalU u -> occursOutsideOps u
+          EffectU _ u -> occursOutsideOps u
+          NamU _ _ ps rs -> any occursOutsideOps (ps <> map snd rs)
+          LitU (LRec fs) -> any (occursOutsideOps . snd) fs
+          LitU (LList es) -> any occursOutsideOps es
+          LitU (LSet es) -> any occursOutsideOps es
+          _ -> False
+        t = applySubstU sub t0
 
 applySubstU :: [(TVar, TypeU)] -> TypeU -> TypeU
 applySubstU sub t = foldl (\acc (v, r) -> substituteTVar v r acc) t sub

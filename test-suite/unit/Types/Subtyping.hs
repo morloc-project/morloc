@@ -436,6 +436,86 @@ typeOrderTests =
               (["a"], arr "Vector" [NatAddU (NatVarU (TV "n")) (NatLitU 1), var "a"], lst (var "a"))
               (["a"], arr "Vector" [NatLitU 3, var "a"], tuple [var "a", int])
           )
+      , testEqual
+          "kinded variables are collected from a row literal"
+          ([TV "x"], [TV "l"], [TV "r"], [TV "s"], [TV "n"])
+          ( let t = AppU (VarU (TV "T")) [LitU (LRec [("a", SetVarU (TV "x")), ("b", ListVarU (TV "l")), ("c", RecVarU (TV "r")), ("d", StrVarU (TV "s")), ("e", NatVarU (TV "n"))])]
+             in (MTI.collectSetVarNames t, MTI.collectListVarNames t, MTI.collectRecVarNames t, MTI.collectStrVarNames t, MTI.collectNatVarNames t)
+          )
+      , testEqual
+          "kinded variables are collected under an extension by a variable key"
+          ([TV "x"], [TV "k"])
+          ( let t = OpU OpRecExtend [StrVarU (TV "k"), AppU (VarU (TV "Tags")) [SetVarU (TV "x")], RecEmptyU]
+             in (MTI.collectSetVarNames t, MTI.collectStrVarNames t)
+          )
+      , testEqual
+          "kinded variables are renamed in a row literal and under an extension by a variable key"
+          (AppU (VarU (TV "T")) [LitU (LRec [("a", SetVarU (TV "x2"))]), OpU OpRecExtend [StrVarU (TV "k2"), NatVarU (TV "n2"), RecEmptyU]])
+          ( MTI.renameKindedVars
+              (Map.singleton (TV "n") (TV "n2"))
+              (Map.singleton (TV "k") (TV "k2"))
+              Map.empty
+              Map.empty
+              (Map.singleton (TV "x") (TV "x2"))
+              Map.empty
+              (AppU (VarU (TV "T")) [LitU (LRec [("a", SetVarU (TV "x"))]), OpU OpRecExtend [StrVarU (TV "k"), NatVarU (TV "n"), RecEmptyU]])
+          )
+      , testEqual
+          "generic variables are cleaned in a row literal and under an extension by a variable key"
+          (AppU (VarU (TV "T")) [LitU (LRec [("f", exist "a")]), OpU OpRecExtend [StrVarU (TV "b"), int, RecVarU (TV "c")]])
+          ( MTI.cleanTypeName
+              (AppU (VarU (TV "T")) [LitU (LRec [("f", exist "e@q1")]), OpU OpRecExtend [StrVarU (TV "k@s1"), int, RecVarU (TV "r@r2")]])
+          )
+      , testCase "a record key on an existential solved to an open row is read from the row's known fields" $ do
+          let row = RecExtendU "a" int (RecVarU (TV "r"))
+              g0 = (listToGamma []) {gammaSolved = Map.singleton (TV "x1") row}
+          case MTI.subtype Map.empty (existP "x1" [] [(Key "a", int)]) row g0 of
+            Left e -> assertFailure (show e)
+            Right _ -> return ()
+          case MTI.subtype Map.empty (existP "x1" [] [(Key "a", str)]) row g0 of
+            Left _ -> return ()
+            Right _ -> assertFailure "a key of the wrong type was accepted"
+      , testFalse
+          "unify: a variable inside a row literal over itself is an infinite type"
+          (unifies ["a"] (var "a") (LitU (LRec [("x", var "a")])))
+      , testEqual
+          "unifyDecide: row literals with the same keys unify field by field"
+          (show [(TV "a", int)])
+          (drop (length ("Unified " :: String)) (show (unifyDecide [TV "a"] (LitU (LRec [("x", var "a")])) (LitU (LRec [("x", int)])))))
+      , testEqual
+          "unifyDecide: a variable inside a row literal over itself is apart"
+          "Apart"
+          (show (unifyDecide [TV "a"] (var "a") (LitU (LRec [("x", var "a")]))))
+      , testCase "a record key on an existential solved to an unreduced field projection is deferred" $ do
+          let proj = ProjectFieldU (RecVarU (TV "r")) (LitU (LStr "a"))
+              g0 = (listToGamma []) {gammaSolved = Map.singleton (TV "x1") proj}
+          case MTI.subtype Map.empty (existP "x1" [] [(Key "b", int)]) proj g0 of
+            Left e -> assertFailure (show e)
+            Right _ -> return ()
+      , testEqual
+          "wireAgrees: a variable against arithmetic over itself is undecided, not apart"
+          Nothing
+          ( wireAgrees
+              (["a"], tuple [NatVarU (TV "n"), NatVarU (TV "n")], lst (var "a"))
+              (["a"], tuple [NatVarU (TV "m"), NatAddU (NatVarU (TV "m")) (NatLitU 0)], tuple [var "a", int])
+          )
+      , testFalse
+          "unify: a variable bound earlier is followed by the occurs check"
+          (unifies ["x", "p"] (tuple [var "x", lst (var "x")]) (tuple [var "p", var "p"]))
+      , testEqual
+          "wireAgrees: a variable bound earlier is followed by the occurs check"
+          (Just True)
+          ( wireAgrees
+              (["x"], tuple [var "x", lst (var "x")], lst (var "x"))
+              (["p"], tuple [var "p", var "p"], tuple [var "p", int])
+          )
+      , testEqual
+          "wireAgrees: a variable inside a constructor over itself is apart"
+          (Just True)
+          ( wireAgrees
+              (["a"], tuple [var "a", var "a"], lst (var "a"))
+              (["b"], tuple [var "b", lst (var "b")], tuple [var "b", int])
+          )
       ]
 
 -- | A nullary named type is one token, so it never takes parentheses, in

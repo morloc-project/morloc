@@ -412,7 +412,43 @@ patTests =
         f | Rect = 1.0
           | Dot = 0.0
         |]
+    , rejectSaying
+        "a constructor pattern with too few fields inside an open tuple pattern is rejected"
+        "fields, but it has"
+        [r|
+        module main (f)
+        data T = R Int Int | S
+        f :: Int -> Int
+        f x = x
+        h | ((R a), b) = a
+          | (S, b) = b
+        |]
+    , rejectSaying
+        "a constructor pattern with too few fields inside an open record pattern is rejected"
+        "fields, but it has"
+        [r|
+        module main (run)
+        data Shape = Circle Real | Rect Real Real
+        g | {s = Rect a} = a
+          | {s = Circle r} = r
+        run :: Real -> Real
+        run x = g {s = Rect x x, n = x}
+        |]
+    , rejectSaying
+        "record patterns on a record literal of a known shape are checked for coverage"
+        "do not match every value"
+        [r|
+        module main (run)
+        data Base = A | C | G | T
+        g | {base = A} = A
+          | {base = C} = C
+        run :: Base -> Base
+        run x = g {base = x, count = x}
+        |]
     , rejectFixture "an imported constructor pattern with too few fields is rejected" False "Rect" "pat-3/main.loc"
+    , acceptFixture
+        "a qualified constructor pattern is not held to a same-named constructor of another type"
+        "pat-3-qualified/main.loc"
     , rejectNaming
         "spec-pat-3-12"
         ["G"]
