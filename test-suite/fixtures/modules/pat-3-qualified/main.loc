@@ -1,6 +1,6 @@
 module main (f)
 
-import .shapes as S
+import pat-shapes as S
 
 data Shape = Rect Int | Dot
 

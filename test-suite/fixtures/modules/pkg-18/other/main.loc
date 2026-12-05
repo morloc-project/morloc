@@ -1,0 +1,6 @@
+module other (f)
+
+import weena/user (userValue)
+
+f :: Int
+f = userValue

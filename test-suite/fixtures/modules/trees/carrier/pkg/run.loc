@@ -1,0 +1,6 @@
+module cpkg.run (r)
+
+import weena/cpkg.test (t)
+
+r :: Int
+r = t

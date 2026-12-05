@@ -1,0 +1,10 @@
+-- The hash-include patterns of an entry's main.yaml are relative to that
+-- file, also when the entry is a module below its package's root (MOD-23):
+-- editing test/extra.txt gives the pool a new cache key.
+module hipkg.test (fooP)
+
+import root-py
+import local/hipkg (total)
+
+fooP :: [Real] -> Real
+fooP xs = a@idpy (total xs)

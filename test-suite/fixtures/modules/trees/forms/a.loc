@@ -1,0 +1,4 @@
+module a (a)
+
+a :: Int
+a = 1

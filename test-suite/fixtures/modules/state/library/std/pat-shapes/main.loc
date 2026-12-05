@@ -1,0 +1,2 @@
+module pat-shapes (Shape)
+data Shape = Rect Int Int | Dot

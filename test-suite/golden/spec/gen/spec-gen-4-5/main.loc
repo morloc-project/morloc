@@ -1,0 +1,3 @@
+-- The root module of package local/geo; each main-*.loc is a module of
+-- the package (MOD-23), so its types are named as geo's.
+module geo ()

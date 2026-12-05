@@ -1,0 +1,6 @@
+module fam-py.test.via (test)
+
+import weena/via (viaTwice)
+
+test :: Int -> Int
+test x = viaTwice x

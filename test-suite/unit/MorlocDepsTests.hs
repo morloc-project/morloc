@@ -15,7 +15,8 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Yaml as Yaml
 import qualified Morloc.Monad as MM
 import qualified System.Directory as SD
-import System.FilePath ((</>))
+import System.FilePath (takeDirectory, (</>))
+import Control.Monad (void)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit
 
@@ -25,7 +26,7 @@ import Morloc.Module
   , addPin
   , caseClash
   , hashEq
-  , loadModuleMetadata
+  , loadPackageMetadata
   , loadSnapshot
   , parseSnapshotLine
   , reconcileOverwrite
@@ -195,7 +196,7 @@ snapshotLineTests =
     isLeftJust _ = False
 
 -- ---------------------------------------------------------------------------
--- morloc-version gate integration (loadModuleMetadata, the make-time path)
+-- morloc-version gate integration (loadPackageMetadata, the make-time path)
 -- ---------------------------------------------------------------------------
 
 -- | Write a minimal module fixture (package.yaml + a placeholder main.loc) into
@@ -210,12 +211,12 @@ writeModuleFixture sub extra = do
   writeFile (dir </> "main.loc") "module gatemod ()\n"
   return (dir </> "main.loc")
 
--- | loadModuleMetadata reports the gate failure via `ioError`, which escapes the
+-- | loadPackageMetadata reports the gate failure via `ioError`, which escapes the
 -- MorlocMonad runner as an IO exception (not a Left); accept either an exception
 -- or a MorlocError Left as "rejected".
 loadRejects :: FilePath -> IO Bool
 loadRejects mainLoc = do
-  outcome <- try (runMM (loadModuleMetadata True mainLoc))
+  outcome <- try (runMM (void (loadPackageMetadata True (takeDirectory mainLoc))))
   return $ case (outcome :: Either SomeException (Either MorlocError ())) of
     Left _ -> True             -- ioError path
     Right (Left _) -> True     -- throwError path
@@ -224,7 +225,7 @@ loadRejects mainLoc = do
 moduleVersionGateTests :: TestTree
 moduleVersionGateTests =
   testGroup
-    "morloc-version gate (loadModuleMetadata integration)"
+    "morloc-version gate (loadPackageMetadata integration)"
     [ testCase "rejects a module whose morloc-version excludes the compiler" $ do
         mainLoc <- writeModuleFixture "reject" "morloc-version: \">=99.0\"\n"
         rejected <- loadRejects mainLoc

@@ -1,4 +1,4 @@
-use crate::mlc::types::_local::main::{Code, Pt};
+use crate::mlc::types::local::main::{Code, Pt};
 pub fn code_len(c: &Code) -> i64 {
     c.sym + c.name.len() as i64 + c.pt.x + c.pt.y + c.items.iter().sum::<i64>()
 }

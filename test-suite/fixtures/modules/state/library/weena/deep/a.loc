@@ -1,0 +1,6 @@
+module a (av)
+
+import .b (bv)
+
+av :: Int
+av = bv

@@ -1,4 +1,4 @@
-from mlc_types._local.main import DNA
+from mlc_types.local.main import DNA
 
 
 def complement_all(xs):

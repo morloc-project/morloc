@@ -1,4 +1,4 @@
-use crate::mlc::types::_local::main::Pair;
+use crate::mlc::types::local::main::Pair;
 
 #[derive(Clone)]
 pub struct MyDate(pub i64);

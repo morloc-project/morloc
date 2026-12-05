@@ -1,4 +1,4 @@
-from mlc_types._local.main import Person
+from mlc_types.local.main import Person
 
 class Tag:
     def __init__(self, person):

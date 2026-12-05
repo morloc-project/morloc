@@ -184,11 +184,10 @@ data RustState = RustState
   , rsTypeHomes :: Map.Map TVar TypeHome
   -- ^ The declaring module and name of every declared type (GEN-4).
   , rsPublic :: Map.Map TVar Text
-  -- ^ The generated types this pool declares in their module's file, each
+  -- ^ The generated types this pool declares in their package's file, each
   -- with its path from the crate root (GEN-6).
-  , rsPublicDecls :: [(TVar, MDoc, Maybe [Text])]
-  -- ^ The declarations of those types, to be written to their files, each
-  -- with whether the crate root still offers its module's names.
+  , rsPublicDecls :: [(TVar, MDoc)]
+  -- ^ The declarations of those types, to be written to their files.
   , rsHandles :: Set.Set TVar
   -- ^ The generated records that refer to themselves, each a handle to its
   -- shared fields (GEN-1).
@@ -214,7 +213,7 @@ data RustState = RustState
   -- ^ The generated records of the pool, each defined from its declaration
   -- (GEN-9).
   , rsRecordNames :: Map.Map TVar Text
-  -- ^ The path of each from the crate root: in its module's file, or in
+  -- ^ The path of each from the crate root: in its package's file, or in
   -- the pool's private module (GEN-10).
   , rsGenFailures :: Map.Map TVar Text
   -- ^ Why a used record has no definition, for each that has none.
@@ -369,12 +368,12 @@ rustTypeOf = f
           return . pretty $ expandMacro x (map render ts')
       | otherwise = return (pretty (nativeTypeName x))
 
-    -- A generated type declared in its module's file goes by its path from
+    -- A generated type declared in its package's file goes by its path from
     -- the crate root (GEN-4); any other by the name given.
     publicOr :: TVar -> MDoc -> RustM MDoc
     publicOr gv d = maybe d pretty . Map.lookup gv <$> CMS.gets rsPublic
 
-    -- A `data` type's name: a generated template in its module's file
+    -- A `data` type's name: a generated template in its package's file
     -- goes by its path, spelled at the given arguments; a generated
     -- template's instance named by its arguments is its own type.
     dataName gv x ps
@@ -2275,7 +2274,7 @@ generateRustVariants closureAsts es = do
                 generics ps = RP.paramList (map (pretty . nativeParam) ps)
                 armDecl n c = pretty (render n <> "_" <> c) <> generics (armDataParams dd c)
                 decl n = RP.printRustVariant (n <> generics (nativeDataParams dd)) (armDecl n) (armDecl n) arms'
-            decls <- declareOrKeep (Just [c | (c, _ : _) <- arms']) gv decl (pretty (privateDataName gv))
+            decls <- declareOrKeep gv decl (pretty (privateDataName gv))
             -- Marshalled once for every instance: two morloc types that are
             -- one Rust type are one instance.
             qname <- rustTypeOf (RecF (FV gv (CV (ddForm dd))) [TyA (VarF (FV (TV ("&" <> unTVar p)) (CV (nativeParam p)))) | p <- ddTypeParams dd])
@@ -2342,7 +2341,7 @@ generateRustVariants closureAsts es = do
             -- An instance named by its arguments is the pool's own.
             if Map.member gv ddefs
               then return (decl name : impls)
-              else (<> impls) <$> declareOrKeep (Just [c | (c, _ : _) <- arms']) gv decl name
+              else (<> impls) <$> declareOrKeep gv decl name
 
     userField (OptionalF x) = (\t -> (t, True)) <$> rustFieldType x
     userField t = (\t' -> (t', False)) <$> rustFieldType t
@@ -2434,7 +2433,7 @@ generateRustEnums es = do
       let impls = RP.printEnumImpls name ctors
       if userMapped
         then return [impls]
-        else (<> [impls]) <$> declareOrKeep (Just []) gv (\n -> RP.printRustEnum n ctors) name
+        else (<> [impls]) <$> declareOrKeep gv (\n -> RP.printRustEnum n ctors) name
 
     -- True iff the concrete scope holds an entry for @gv@ whose body names
     -- @cvText@; that is what distinguishes a real per-language mapping from
@@ -2446,24 +2445,20 @@ generateRustEnums es = do
         Just entries -> any (\(_, body, _, _, _) -> bodyName body == Just cvText) entries
         Nothing -> False
 
--- | The declaration of a generated type: set aside for its module's file
+-- | The declaration of a generated type: set aside for its package's file
 -- under the type's own name when the type is declared there (GEN-6), else
--- returned for the pool under the given name. A `data` type is also
--- offered at the crate root under its own name and its arm types' (the
--- given constructors), which sourced files named it by before it had a
--- file; a record (no list) never had a name a source could write, so it is
--- not.
-declareOrKeep :: Maybe [Text] -> TVar -> (MDoc -> MDoc) -> MDoc -> RustM [MDoc]
-declareOrKeep keepRootName gv decl poolName = do
+-- returned for the pool under the given name.
+declareOrKeep :: TVar -> (MDoc -> MDoc) -> MDoc -> RustM [MDoc]
+declareOrKeep gv decl poolName = do
   public <- CMS.gets rsPublic
   homes <- CMS.gets rsTypeHomes
   case (Map.member gv public, Map.lookup gv homes) of
     (True, Just h) -> do
-      CMS.modify $ \s -> s {rsPublicDecls = rsPublicDecls s <> [(gv, decl (pretty (typeHomeName h)), keepRootName)]}
+      CMS.modify $ \s -> s {rsPublicDecls = rsPublicDecls s <> [(gv, decl (pretty (typeHomeName h)))]}
       return []
     _ -> return [decl poolName]
 
--- | Declare a generated record: in its module's file when it is public,
+-- | Declare a generated record: in its package's file when it is public,
 -- else in the pool's private module (GEN-10), which 'privateModuleTree'
 -- writes once all are known.
 declareRecord :: TVar -> (MDoc -> MDoc) -> RustM [MDoc]
@@ -2473,13 +2468,13 @@ declareRecord gv decl = do
   let q = Map.findWithDefault (unTVar gv) gv names
       (path, leaf) = T.breakOnEnd "::" q
   if Map.member gv public
-    then declareOrKeep Nothing gv decl (pretty leaf)
+    then declareOrKeep gv decl (pretty leaf)
     else do
       CMS.modify $ \st -> st {rsPrivateDecls = rsPrivateDecls st <> [(fromMaybe path (T.stripSuffix "::" path), decl (pretty leaf))]}
       return []
 
 -- | The pool's private module tree, holding the generated records no
--- module's file holds (GEN-10).
+-- package's file holds (GEN-10).
 privateModuleTree :: RustM [MDoc]
 privateModuleTree = do
   decls <- CMS.gets rsPrivateDecls
@@ -2513,7 +2508,7 @@ recordImpls handle gd name params = do
         SerialClosure _ _ -> True
         _ -> not (isSerializable fa) || not (null (serialClosuresOutsideNodes fa))
       -- Names derived from the record are global to the crate, so they
-      -- carry its module path.
+      -- carry its package path.
       leaf = Map.findWithDefault (tvarIdentifier gv) gv homeKeys
       homeKeys = Map.map (\h -> encodeModulePath (typeHomePath h <> [typeHomeName h])) homesOf
       complain :: Text -> RustM ()
@@ -2689,7 +2684,7 @@ planRustPublic es = do
           [ Map.keysSet recDefs, Map.keysSet ddefs
           , Set.fromList [gv | (FV gv _, _, _) <- allVars], Set.fromList [gv | (FV gv _, _, _) <- allEnums] ]
       -- An unused type (GEN-6) is declared only where a sourced file can name
-      -- it, its module's file, and only when it can be written there.
+      -- it, its package's file, and only when it can be written there.
       writable gv = Set.notMember gv known && nameOk gv && spellableHome gv
       spellableHome gv = and [not (Set.member c rustUnspellable) && isIdentifier c | Just h <- [Map.lookup gv homes], c <- typeHomePath h]
       exRecs0 =
@@ -2770,7 +2765,7 @@ planRustPublic es = do
             <> " holds is spelled by none of its fields' Rust forms; give it a Rust form, `record Rust => "
             <> unTVar (gdVar gd) <> " = \"...\"`"
         | gd <- unnamed ]
-          <> [ "the generated Rust type for " <> unTVar gv <> " cannot be written: its module path would hold `" <> c
+          <> [ "the generated Rust type for " <> unTVar gv <> " cannot be written: its package path would hold `" <> c
             <> "`, which Rust cannot spell as a module name"
              | (gv, c) <- badWords ]
           <> [ "the generated Rust name " <> n <> " would name both " <> T.intercalate " and " (map unTVar gvs)
@@ -2813,31 +2808,31 @@ planRustPublic es = do
           | gv <- Set.toList eqLike ]
     }
   derives <- CMS.gets rsRecordDerives
-  -- The unused types placed in their modules' files are declared there
+  -- The unused types placed in their packages' files are declared there
   -- alone, with no marshalling.
-  let declareExtra :: TVar -> (MDoc -> MDoc) -> Maybe [Text] -> RustM ()
-      declareExtra gv decl keep = case Map.lookup gv homes of
+  let declareExtra :: TVar -> (MDoc -> MDoc) -> RustM ()
+      declareExtra gv decl = case Map.lookup gv homes of
         Just h | Set.member gv placed ->
-          CMS.modify $ \s -> s {rsPublicDecls = rsPublicDecls s <> [(gv, decl (pretty (typeHomeName h)), keep)]}
+          CMS.modify $ \s -> s {rsPublicDecls = rsPublicDecls s <> [(gv, decl (pretty (typeHomeName h)))]}
         _ -> return ()
   forM_ (Map.toList exRecs) $ \(gv, gd) -> do
     fields <- mapM (\(k, t) -> (,) (RP.rustFieldIdent k) <$> rustFieldType t) (gdFields gd)
     let params = map (pretty . nativeParam) (nativeParams gd)
         decl n = if selfRef gd then RP.printRustHandle n params fields else RP.printRustStruct n params (Map.findWithDefault [] gv derives) fields
-    declareExtra gv decl Nothing
+    declareExtra gv decl
   forM_ (Map.toList exDatas) $ \(gv, dd) -> do
     arms' <- mapM (\(c, ts) -> (,) c <$> mapM rustFieldType ts) (ddArms dd)
     let generics ps = RP.paramList (map (pretty . nativeParam) ps)
         armDecl n c = pretty (render n <> "_" <> c) <> generics (armDataParams dd c)
         decl n = RP.printRustVariant (n <> generics (nativeDataParams dd)) (armDecl n) (armDecl n) arms'
     when (Set.member gv placed && any (not . null . snd) arms') $ CMS.modify $ \s -> s {rsNeedsNode = True}
-    declareExtra gv decl Nothing
+    declareExtra gv decl
   forM_ (Map.toList exVars) $ \(gv, arms) -> do
     arms' <- mapM (\(c, ts) -> (,) c <$> mapM rustFieldType ts) arms
     when (Set.member gv placed && any (not . null . snd) arms') $ CMS.modify $ \s -> s {rsNeedsNode = True}
-    declareExtra gv (\n -> RP.printRustVariant n (RP.armTypeName n) (RP.armTypeName n) arms') Nothing
+    declareExtra gv (\n -> RP.printRustVariant n (RP.armTypeName n) (RP.armTypeName n) arms')
   forM_ (Map.toList exEnumCands) $ \(gv, ctors) ->
-    declareExtra gv (\n -> RP.printRustEnum n ctors) Nothing
+    declareExtra gv (\n -> RP.printRustEnum n ctors)
 
 -- | Whether a rendered Rust type names only what a crate of generated
 -- types can import (GEN-10): the standard library, the language's own and
@@ -2874,7 +2869,7 @@ rustPaths t = case T.uncons t of
 qualifiedRustName :: TypeHome -> Text
 qualifiedRustName h = "crate::mlc::types::" <> render (rustModPath (typeHomePath h)) <> "::" <> typeHomeName h
 
--- | A module path below @crate::mlc::types@, each keyword written as a raw
+-- | A package path below @crate::mlc::types@, each keyword written as a raw
 -- identifier.
 rustModPath :: [Text] -> MDoc
 rustModPath = pretty . T.intercalate "::" . map rustModIdent
@@ -2899,27 +2894,11 @@ rustUnspellable :: Set.Set Text
 rustUnspellable = Set.fromList ["crate", "self", "super", "Self"]
 
 -- | The files of the generated types set aside in 'rsPublicDecls', one per
--- module path, and the module tree that includes them at the crate root,
--- given the path from the pool's main file to the types directory.
-rustTypeFiles :: Map.Map TVar TypeHome -> Bool -> Bool -> [(TVar, MDoc, Maybe [Text])] -> ([([Text], Text)], [MDoc])
-rustTypeFiles homes needsHook needsNode decls = (files, [tree | needsHook || needsNode || not (null files)] <> aliases)
+-- package, and the module tree that includes them at the crate root.
+rustTypeFiles :: Map.Map TVar TypeHome -> Bool -> Bool -> [(TVar, MDoc)] -> ([([Text], Text)], [MDoc])
+rustTypeFiles homes needsHook needsNode decls = (files, [tree | needsHook || needsNode || not (null files)])
   where
-    byPath = Map.fromListWith (flip (<>)) [(typeHomePath h, [d]) | (gv, d, _) <- decls, Just h <- [Map.lookup gv homes]]
-    -- The `data` types of each file, which the crate root offered by their
-    -- own names before they had a file.
-    rootNames =
-      Map.fromListWith (flip (<>))
-        [ (typeHomePath h, typeHomeName h : [typeHomeName h <> "_" <> c | c <- arms])
-        | (gv, _, Just arms) <- decls
-        , Just h <- [Map.lookup gv homes]
-        ]
-    -- A glob over a module re-exporting only those types, so that the crate
-    -- root offers them as before while a sourced file's own item or `use`
-    -- of the same name takes precedence. Records are left out: a glob at
-    -- the root would shadow a prelude name (`Vec`, `Result`).
-    aliases =
-      [ "pub use crate::mlc::types::" <> rustModPath p <> "::__morloc_data::*;"
-      | p <- Map.keys rootNames ]
+    byPath = Map.fromListWith (flip (<>)) [(typeHomePath h, [d]) | (gv, d) <- decls, Just h <- [Map.lookup gv homes]]
     files =
       [ ( p
         , render . vsep $
@@ -2927,8 +2906,6 @@ rustTypeFiles homes needsHook needsNode decls = (files, [tree | needsHook || nee
             , "#[allow(unused_imports)]"
             , "use crate::*;"
             ] <> ds
-              <> [ "#[doc(hidden)] pub mod __morloc_data { pub use super::{" <> hsep (punctuate "," (map pretty ns)) <> "}; }"
-                 | Just ns <- [Map.lookup p rootNames] ]
               <> [""]
         )
       | (p, ds) <- Map.toList byPath

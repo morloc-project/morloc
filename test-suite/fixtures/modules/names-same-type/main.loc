@@ -1,0 +1,9 @@
+module main (f, g)
+import names-lib (mk, getx)
+record P where
+  z :: Str
+mkq :: Str -> P
+f :: Int -> Int
+f n = getx (mk n)
+g :: Str -> Str
+g s = .z (mkq s)

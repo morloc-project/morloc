@@ -29,14 +29,11 @@ and installing a clone of it at that commit give the same result.
   files without a lock, so a `morloc make` running during a forced
   reinstall may read part of the old or new tree. A shared lock taken by
   the frontend for the parse would close it.
-- **A setup script's effects survive a failed install.** [gap, 2026-11-19]
-  PKG-11. Rollback restores the module tree, exposures and record, but not
-  what a `setup` script did (pip installs, built libraries).
-- **A file's lack of a header is decided by a text scan.** [read,
-  2026-11-19] MOD-1. `keyFileModules` (Frontend/API.hs) treats a lone
-  `module main` as anonymous only when no line starts with `module`, so a
-  file that parses header-less but has such a line in a comment block is
-  read as named `main`.
+- **A setup script's effects outside the module survive a failed
+  install.** [gap, 2026-12-05] PKG-11. Rollback restores the module tree,
+  its record and its exposure directories, with the headers and libraries
+  a `setup` script built there, but not what the script changed elsewhere
+  (a pip install into the environment).
 - **C++ library headers are searched at a path the plane never has.**
   [read, 2026-11-15] CodeGenerator/Pools/CAbi/Members/Cpp.hs
   `getHeaderPaths` tries `<state>/src/<base>/<base>`; installed modules

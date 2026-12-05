@@ -17,6 +17,7 @@ text, and which (build-dir-relative) pool executables to dispatch to.
 module Morloc.CodeGenerator.Nexus
   ( generate
   , integerInRange
+  , usedWorkingTrees
   ) where
 
 import qualified Morloc.Env as Env
@@ -3026,10 +3027,14 @@ data ManifestInputs = ManifestInputs
   , miTmpdir              :: !(Maybe Path)
   , miEnvPrefix           :: !(Maybe FilePath)
   , miSourceHashes        :: !(Map.Map Lang [(FilePath, Word64)])
-  , miRebuild             :: !(Maybe RebuildRecipe)
-    -- ^ How to repeat an installed program's build
     -- ^ Per pool language that loads its sources at run time, each sourced
     -- file's absolute path and content hash (SRC-8).
+  , miRebuild             :: !(Maybe RebuildRecipe)
+    -- ^ How to repeat an installed program's build
+  , miWorkspace           :: !(Maybe Path)
+    -- ^ The workspace file the build read (PKG-20)
+  , miTrees               :: ![(Text, Path)]
+    -- ^ Each package the build read from its working tree, and the tree
   , miBuildParams         :: !Text
     -- ^ Fingerprint of the resolved build parameters (@-X lang:key=value@),
     -- recorded so a built program carries a record of how it was compiled.
@@ -3067,6 +3072,13 @@ data ManifestInputs = ManifestInputs
     -- @()@, so this is the only record of what a caller receives.
   }
 
+-- | The packages a build read from their working trees (PKG-19).
+usedWorkingTrees :: MorlocMonad [(Text, WorkingTree)]
+usedWorkingTrees = do
+  ws <- MM.gets stateWorkingSet
+  used <- MM.gets (Set.fromList . Map.elems . stateModulePackages)
+  return [(k, t) | (k, t) <- Map.toList ws, Set.member k used]
+
 buildManifest :: ManifestInputs -> Text
 buildManifest ManifestInputs{..} =
   jsonObj
@@ -3099,6 +3111,8 @@ buildManifest ManifestInputs{..} =
         , ("build_params", jsonStr miBuildParams)
         , ("rebuild", maybe "null" rebuildJson miRebuild)
         , ("env_prefix", maybe jsonNull (jsonStr . MT.pack) miEnvPrefix)
+        , ("workspace", maybe jsonNull (jsonStr . MT.pack) miWorkspace)
+        , ("trees", jsonArr [jsonObj [("package", jsonStr k), ("path", jsonStr (MT.pack p))] | (k, p) <- miTrees])
         ]
 
     rebuildJson :: RebuildRecipe -> Text
@@ -3640,6 +3654,8 @@ generate cs rASTs helperRASTs = do
 
   packerInstances <- Serial.findPackerInstances
   envPrefix <- MM.gets stateEnvPrefix
+  workspace <- MM.gets stateWorkspace
+  trees <- usedWorkingTrees
   recordTypes <- collectRecordTypes
   dataTypes <- collectDataTypes
 
@@ -3666,6 +3682,8 @@ generate cs rASTs helperRASTs = do
             , miEnvPrefix           = envPrefix
             , miSourceHashes        = sourceHashes
             , miRebuild             = rebuild
+            , miWorkspace           = workspace
+            , miTrees               = [(k, wtRoot t) | (k, t) <- trees]
             , miBuildParams         = buildParams
             , miRunLog              = runLog
             , miPackerInstances     = packerInstances

@@ -1,0 +1,7 @@
+module wfam-py.test (test)
+
+import weena/wfam.test (check)
+import weena/wfam-py (impl)
+
+test :: Int -> Int
+test x = check impl

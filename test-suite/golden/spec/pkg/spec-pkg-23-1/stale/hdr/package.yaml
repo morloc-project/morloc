@@ -1,0 +1,8 @@
+name: hdr
+library: golden
+version: 0.1.0
+expose:
+  cpp:
+    - hdr.hpp
+  py:
+    - hdrpy.py

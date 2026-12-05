@@ -469,21 +469,19 @@ renderRunLogTemplate = do
             , renderedBenchSummary = benchSummary
             }
 
--- | Static placeholder bindings for run-scope templates. Pulls the
--- entry-point module name from 'stateModuleName' and the program
--- version from the first entry of 'statePackageMeta'. Either may be
--- absent (no main module set yet, or no @package.yaml@), in which
--- case the placeholder renders as @\"?\"@.
+-- | Static placeholder bindings for run-scope templates: the program's
+-- name and its package's version. Either may be absent (no main module set
+-- yet, or no version in its @package.yaml@), in which case the placeholder
+-- renders as @\"?\"@.
 runScopeStaticBindings :: MorlocMonad [(Text, Text)]
 runScopeStaticBindings = do
   mModName <- MM.gets stateModuleName
-  pkgMeta <- MM.gets statePackageMeta
+  modName <- MM.getModuleName
+  version <- MM.gets stateProgramVersion
   let moduleTxt = case mModName of
-        Just (MV m) -> m
+        Just _ -> T.pack modName
         Nothing -> "?"
-      versionTxt = case pkgMeta of
-        (m : _) | not (T.null (packageVersion m)) -> packageVersion m
-        _ -> "?"
+      versionTxt = fromMaybe "?" version
   return $
     [ ("module", moduleTxt)
     , ("version", versionTxt)

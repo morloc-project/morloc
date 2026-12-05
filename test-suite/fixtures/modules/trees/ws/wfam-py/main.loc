@@ -1,0 +1,6 @@
+module wfam-py (impl)
+
+import weena/wfam (base)
+
+impl :: Int
+impl = base

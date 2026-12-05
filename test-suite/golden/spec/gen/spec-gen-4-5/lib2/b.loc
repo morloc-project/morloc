@@ -1,0 +1,7 @@
+module lib2.b (Pt)
+
+import root
+
+record Pt where
+  x :: Int
+  y :: Int

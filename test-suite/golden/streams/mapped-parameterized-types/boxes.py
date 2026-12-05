@@ -1,6 +1,6 @@
 # A Python form of a `data` type is not used: the value is an instance of
 # the type's generated class whatever the mapping says (GEN-12).
-from mlc_types._local.types import Box
+from mlc_types.local.main import Box
 
 
 def grow(b):

@@ -2,6 +2,16 @@
 
 Details and evidence: /work/plans/runtime-audit-2026-10-10/C-processes.md.
 
+- **Text a sourced Python function prints leaves in flush order, not
+  program order.** [reproduced, 2026-12-05] Spec gap: no item says in what
+  order text written by sourced functions in forked pool children reaches
+  the program's stdout. The Python pool forks a child per call; each child
+  keeps its own stdio buffer. In /work/tests sumtypes 07 (`./prog-cpp test
+  > f`, the unittest harness printing from Python), one child writes the
+  4259-byte block of test lines after another child writes the summary, so
+  the summary comes first; with `PYTHONUNBUFFERED=1` the order is right.
+  Leaves 02 and 04 show the same. The py program (one process) is in order.
+
 - **A revoke whose notice cannot be sent closes silently.** [read,
   2026-11-20] NET-7, NET-9. revoke (morloc-runtime/src/fork_pool.rs ~532)
   ignores the result of sending the not-run notice. A send cannot wait

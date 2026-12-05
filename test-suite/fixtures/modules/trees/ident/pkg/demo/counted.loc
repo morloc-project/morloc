@@ -1,0 +1,4 @@
+-- A header-less file whose names begin with the word "module" is still
+-- header-less (MOD-23).
+moduleCount :: Int
+moduleCount = 3

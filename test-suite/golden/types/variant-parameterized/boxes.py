@@ -1,4 +1,4 @@
-from mlc_types._local.types import Box, Pair, Rose
+from mlc_types.local.main import Box, Pair, Rose
 
 
 def py_full(x):

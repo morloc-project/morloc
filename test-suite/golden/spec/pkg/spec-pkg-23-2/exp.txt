@@ -1,0 +1,6 @@
+setup: exit 1
+1
+lib: exit 1
+1
+r: exit 1
+1

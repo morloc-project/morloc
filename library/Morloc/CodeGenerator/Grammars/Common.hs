@@ -1157,7 +1157,7 @@ recursiveRecord self fields = any (mentions . snd) fields
       _ -> False
 
 -- | The files of generated type definitions (GEN-6) as a directory tree
--- below the language's types directory: each module's file at its path
+-- below the language's types directory: each package's file at its path
 -- under @mlc/types@, with the given extension.
 typeFileTree :: String -> [([Text], Text)] -> [DirTree Code]
 typeFileTree ext files = [Dir "mlc" [Dir "types" (fileTree [(init p <> [last p <> MT.pack ext], t) | (p@(_ : _), t) <- files])]]

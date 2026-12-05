@@ -1,0 +1,20 @@
+-- GEN-6: a C++ and a Rust pool hold the generated types of the std package
+-- time, under mlc::types::std, beside the program's own; the generated
+-- code still reaches the language's std.
+module main (fmtLenCpp, totalCpp, fmtLenRust, totalRust)
+
+import root-cpp
+import root-rust
+import time (TimeParse)
+
+record Bag where
+  xs :: [Int]
+  label :: Str
+
+source Cpp from "f.hpp" ("fmtLen" as fmtLenCpp, "total" as totalCpp)
+source Rust from "f.rs" ("fmtLen" as fmtLenRust, "total" as totalRust)
+
+fmtLenCpp :: TimeParse -> Int
+totalCpp :: Bag -> Int
+fmtLenRust :: TimeParse -> Int
+totalRust :: Bag -> Int

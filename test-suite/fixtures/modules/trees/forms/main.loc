@@ -1,0 +1,6 @@
+module main (z)
+
+import .a (a)
+
+z :: Int
+z = a

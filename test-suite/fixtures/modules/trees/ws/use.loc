@@ -1,0 +1,6 @@
+module use (y)
+
+import weena/wfam-py (impl)
+
+y :: Int
+y = impl

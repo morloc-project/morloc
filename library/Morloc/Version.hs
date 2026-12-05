@@ -42,4 +42,4 @@ langSupportSchemaVersion = MT.pack "1.1"
 -- manager, "MAJOR.MINOR": a new user or ambient variable is a MINOR bump; a
 -- rename, removal or change of kind is a MAJOR bump.
 envVersion :: MT.Text
-envVersion = MT.pack "1.0"
+envVersion = MT.pack "1.1"

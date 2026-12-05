@@ -22,13 +22,10 @@ module Morloc.Frontend.TypeNames
   , reservedTypeNames
   , isReservedTypeName
   , homePath
-  , packageOf
   ) where
 
 import qualified Data.Set as Set
-import Morloc.Module (readPackageYamlIO)
-import System.Directory (doesFileExist, makeAbsolute)
-import System.FilePath (addTrailingPathSeparator, makeRelative, splitDirectories, takeDirectory)
+import Morloc.Module (moduleKey, parseModuleKey)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Morloc.Data.DAG as DAG
@@ -82,29 +79,33 @@ resolveTypeNames d = do
       qualifier m
         | length [k | k <- Map.keys d, bare k == bare m] > 1 = unMVar m
         | otherwise = bare m
-  srcMap <- MM.gets stateSourceMap
-  library <- MM.asks configLibrary
-  projectRoot <- MM.gets stateProjectRoot
-  packages <-
-    fmap Map.fromList $
-      mapM
-        (\(m, (ExprI i _, _)) -> MM.liftIO (packageOf library projectRoot (Map.lookup i srcMap >>= srcLocPath)) >>= either MM.throwRejected (return . (,) m))
-        (Map.toList d)
+  program <- MM.gets stateProgramPackage
+  -- The program's modules are its root module and the modules its keys
+  -- mark as its own; every other module belongs to the package its key
+  -- names (MOD-5).
+  let roots = DAG.roots d
+      ownModule m = m `elem` roots || "." `T.isPrefixOf` unMVar m
+  packages <- fmap Map.fromList . forM (Map.keys d) $ \m ->
+    if ownModule m
+      then return (m, program)
+      else case parseModuleKey (unMVar m) of
+        Right (mid, _) -> return (m, moduleKey mid)
+        Left _ -> MM.throwCompilerBug $ "the loaded module" <+> squotes (pretty m) <+> "has no package key"
+  let packageAt' m = Map.findWithDefault program m packages
   let homes =
         Map.fromList
-          [ (canonical m v, TypeHome (homePath (Map.findWithDefault Nothing m packages) m) n)
+          [ (canonical m v, TypeHome (homePath (packageAt' m)) n)
           | (m, (e, _)) <- Map.toList d
           , v@(TV n) <- localTypes e
           , not (isReservedTypeName n)
           ]
-  -- Two modules whose generated types share one module path (`geo-util`
-  -- and `geo_util`) and declare a type of one name would generate one name
-  -- for two types (GEN-5).
+  -- Two modules of one package that declare generated types of one name
+  -- would generate one name for two types (GEN-5).
   let namesAt =
         Map.fromListWith Set.union
-          [ ((homePath (Map.findWithDefault Nothing m packages) m, n), Set.singleton m)
+          [ ((homePath (packageAt' m), n), Set.singleton m)
           | (m, (e, _)) <- Map.toList d
-          , TV n <- localTypes e
+          , TV n <- generatedTypes e
           , not (isReservedTypeName n)
           ]
   case [(path, n, Set.toList ms) | ((path, n), ms) <- Map.toList namesAt, Set.size ms > 1] of
@@ -113,9 +114,9 @@ resolveTypeNames d = do
        in MM.throwRejected $
             "The public name" <+> pretty (T.intercalate "." (path <> [n]))
               <+> "would name both" <+> hsep (punctuate " and" (map named ms))
-              <> ", whose modules hold their generated types under one path; rename one of them"
+              <> ", which are declared in one package; rename one of them"
     [] -> return ()
-  MM.modify' $ \s -> s {stateTypeHomes = homes, stateModulePackages = Map.mapMaybe id packages}
+  MM.modify' $ \s -> s {stateTypeHomes = homes, stateModulePackages = packages}
   result <- DAG.synthesize (resolveModule canonical) rewriteEdge d
   case result of
     Nothing -> MM.throwCompilerBug "the module graph has a cycle after loading"
@@ -183,86 +184,29 @@ resolveModule canonical m e children = do
               <+> "and also declares a type of that name; remove the import or rename one of them"
       | otherwise = return ()
 
--- | A module's path below the generated-type prefix (GEN-4), given the key
--- of the package its file belongs to. Components split at @.@ and @-@
--- becomes @_@; installed names hold no @_@, so the mapping is one to one for
--- them. A stdlib module's path starts with its name; a module of library @l@
--- is placed under @_lib@ and @l@. A package's local submodule (@.lib.x@) is
--- placed under the package, so its path is the same while the package is
--- developed and once it is installed. A module of no library (a script, a
--- program's package, their local imports) goes under @_local@. No name
--- produces a component starting with @_@.
-homePath :: Maybe Text -> MVar -> [Text]
-homePath package (MV name) = case package of
-  Just p
-    | T.isPrefixOf "." name -> keyParts p <> parts (T.dropWhile (== '.') name)
-    -- the package's own module, built where it is developed, keyed by its
-    -- header: placed as it is once installed
-    | [l, pn] <- T.splitOn "/" p
-    , not ("/" `T.isInfixOf` name)
-    , T.takeWhile (/= '.') name == pn ->
-        keyParts (l <> "/" <> name)
-    | otherwise -> keyParts name
-  Nothing -> "_local" : parts (T.dropWhile (== '.') name)
-  where
-    parts = map (T.replace "-" "_") . filter (not . T.null) . T.splitOn "."
-    keyParts k = case T.splitOn "/" k of
-      [l, rest] -> ["_lib", T.replace "-" "_" l] <> parts rest
-      _ -> parts k
-
--- | The key of the package a module file belongs to (@name@ for stdlib,
--- else @library/name@): that of the nearest @package.yaml@ in its directory
--- or above it, searching no higher than the module plane (for an installed
--- module) or the project root (for any other). An installed package is
--- named by its place in the plane (PKG-3); any other by its @library@ and
--- @name@. Nothing when there is none, or it names no library and name. A
--- package.yaml that cannot be read is a refusal naming it.
-packageOf :: Path -> Maybe Path -> Maybe Path -> IO (Either MDoc (Maybe Text))
-packageOf _ _ Nothing = return (Right Nothing)
-packageOf library projectRoot (Just file0) = do
-  -- An implicit main module has no file of its own; it is the entry file,
-  -- in the project root.
-  file <- case (file0, projectRoot) of
-    ("", Just root) -> makeAbsolute (root </> "main.loc")
-    ("", Nothing) -> makeAbsolute "main.loc"
-    _ -> makeAbsolute file0
-  lib <- makeAbsolute library
-  root <- traverse makeAbsolute projectRoot
-  let limit
-        | addTrailingPathSeparator lib `isPrefixOf` file = Just lib
-        | otherwise = root
-      within dir = maybe False (\l -> addTrailingPathSeparator l `isPrefixOf` addTrailingPathSeparator dir) limit
-      go dir
-        | not (within dir) = return (Right Nothing)
-        | otherwise = do
-            let f = dir </> "package.yaml"
-            found <- doesFileExist f
-            if found
-              then do
-                let installed = case splitDirectories (makeRelative lib dir) of
-                      [l, n] | addTrailingPathSeparator lib `isPrefixOf` addTrailingPathSeparator dir -> Just (key (T.pack l) (T.pack n))
-                      _ -> Nothing
-                case installed of
-                  Just k -> return (Right (Just k))
-                  Nothing -> do
-                    meta <- readPackageYamlIO f
-                    return $ case meta of
-                      Left e -> Left e
-                      Right m
-                        | not (T.null (packageName m)), Just l <- packageLibrary m -> Right (Just (key l (packageName m)))
-                        | otherwise -> Right Nothing
-              else if takeDirectory dir == dir then return (Right Nothing) else go (takeDirectory dir)
-  go (takeDirectory file)
-  where
-    key l n
-      | l == "std" = n
-      | otherwise = l <> "/" <> n
+-- | A package's path below the generated-type prefix (GEN-4), given its key
+-- (@name@ for stdlib, else @library/name@): its library, then its name,
+-- with @-@ as @_@. Installed names hold no @_@, so the mapping is one to one
+-- for them.
+homePath :: Text -> [Text]
+homePath key = map (T.replace "-" "_") $ case T.splitOn "/" key of
+  [l, n] -> [l, n]
+  _ -> ["std", key]
 
 -- | The general types a module declares.
 localTypes :: ExprI -> [TVar]
 localTypes (ExprI _ (ModE _ es)) = concatMap localTypes es
 localTypes (ExprI _ (TypE (ExprTypeE Nothing v _ _ _ _))) = [v]
 localTypes _ = []
+
+-- | The general types a module declares that have generated definitions
+-- (GEN-1): records and @data@ types.
+generatedTypes :: ExprI -> [TVar]
+generatedTypes (ExprI _ (ModE _ es)) = concatMap generatedTypes es
+generatedTypes (ExprI _ (TypE (ExprTypeE Nothing v _ body _ kind)))
+  | kind == TypedefEnum = [v]
+  | NamU {} <- body = [v]
+generatedTypes _ = []
 
 -- | Type names a module imports through an include list, as the module
 -- writes them.

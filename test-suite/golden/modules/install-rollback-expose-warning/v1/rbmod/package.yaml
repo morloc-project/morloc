@@ -1,6 +1,0 @@
-name: rbmod
-library: golden
-version: 0.1.0
-expose:
-  py:
-    - x.py

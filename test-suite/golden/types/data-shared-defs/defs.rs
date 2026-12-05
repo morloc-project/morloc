@@ -1,7 +1,8 @@
 // The native half of the shared library. `Action` and `Level` carry no
-// per-language declaration, so the compiler emits them into this crate and
-// they are simply named here. The records are declared here because their
-// morloc declarations map them to these names.
+// per-language declaration, so the compiler generates them and they are
+// named by their package's path. The records are declared here because
+// their morloc declarations map them to these names.
+use crate::mlc::types::local::main::{Action, Level};
 #[derive(Clone)]
 pub struct Step {
     pub n: i64,

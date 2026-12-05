@@ -1,0 +1,4 @@
+module fam (Twice)
+
+class Twice a where
+  twiceOf :: a -> a

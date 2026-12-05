@@ -38,7 +38,9 @@ preamble:
   # import a plain sibling by bare name. Ahead of the standard library they
   # would answer any lazy `import ast` or `import json` made later in the
   # process with a user file that happens to share the name.
-  - 'sys.path = [os.path.expanduser("{{opt}}"), os.path.expanduser("{{lib}}"), os.path.expanduser("{{state}}/modules/python")] + sys.path'
+  # The exposed Python modules of the program's packages are staged in the
+  # build's expose directory, two levels above the pool (PKG-23).
+  - 'sys.path = [os.path.expanduser("{{opt}}"), os.path.expanduser("{{lib}}"), os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "expose", "python")] + sys.path'
   - "import importlib"
   - "import builtins as __morloc_builtins"
   # SHIM-5: the binding is named for the interpreter it was built for, so

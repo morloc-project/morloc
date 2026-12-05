@@ -1,0 +1,6 @@
+module main (f)
+
+import local/absent (localValue)
+
+f :: Int
+f = localValue

@@ -1,0 +1,11 @@
+-- GEN-4: a sourced file names the types of package local/geo by the
+-- package, whichever of its modules declares them.
+module main-py (score)
+
+import root-py
+import .lib.a (Pt)
+import .lib.b (Color)
+
+source Py from "f.py" ("score")
+
+score :: Pt -> Int

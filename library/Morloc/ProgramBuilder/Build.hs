@@ -19,6 +19,7 @@ module Morloc.ProgramBuilder.Build
   , resolveBuildDirs
   , ensureStagingDir
   , stagingPoolsDir
+  , stagedExposeDir
   , requireStrictToolchain
   , discardStagingDir
   , withStagingCleanup
@@ -155,6 +156,12 @@ stagingPoolsDir = do
     Nothing -> return Nothing
     Just staging -> Just . (</> "pools") <$> stagingDst staging
 
+-- | The build's @expose/@ directory in the staging tree (PKG-23). Pools
+-- compile with the staging tree as their working directory, so their
+-- flags name it by the relative path @expose@.
+stagedExposeDir :: MorlocMonad Path
+stagedExposeDir = (</> "expose") . snd <$> ensureStagingDir
+
 -- | Remove the staging directory, if one was created, and forget it. Called
 -- on every failure path so an aborted build never leaves a @.tmp.<pid>@ tree
 -- beside the program.
@@ -287,6 +294,7 @@ syncEnvDeps :: FilePath -> MorlocMonad ()
 syncEnvDeps projectRoot = do
   metas <- MM.gets statePackageMeta
   mKey <- MM.gets stateProgramKey
+  key <- bdKey <$> resolveBuildDirs
   isEval <- MM.gets stateEvalMode
   isInstall <- MM.gets stateInstall
   usesLangs <- MM.gets stateEnvSpecLangs
@@ -299,7 +307,7 @@ syncEnvDeps projectRoot = do
       -- is cached) when the world is already up to date.
       needsSync = declaresDeps || not (null usesLangs)
   case (mEnv, mKey) of
-    (Just envVal, Just key)
+    (Just envVal, Just _)
       | not (null envVal) && needsSync && not isEval ->
           runSync declaresDeps isInstall key projectRoot
     _ -> return ()

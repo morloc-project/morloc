@@ -34,7 +34,8 @@ import qualified Morloc.Data.Text as MT
 import Morloc.Frontend.Namespace
 import Morloc.Frontend.Parser (PState (..), emptyPState)
 import qualified Morloc.Frontend.Parser as Parser
-import Morloc.Frontend.Token (posSrcLoc)
+import qualified Morloc.Frontend.Lexer as Lexer
+import Morloc.Frontend.Token (Located (..), Token (TokModule), posSrcLoc)
 import qualified Morloc.Frontend.Typecheck as Typecheck
 import qualified Morloc.Frontend.Valuecheck as Valuecheck
 import qualified Morloc.LangRegistry as LR
@@ -96,24 +97,7 @@ parse f (Code code) = do
         }
     )
 
-  -- Compute project root from entry-point file path
-  let projectRoot = fmap MS.takeDirectory f
-
-  -- Resolve the main module's @hash-include@ patterns into a concrete
-  -- list of files. Their contents will be folded into every pool's
-  -- cache hash so that editing a foreign source file (or a runtime
-  -- data file the user explicitly lists) invalidates the cache. Scope
-  -- validation rejects absolute paths and @..@ traversals; the same
-  -- contract as @packageInclude@.
-  case moduleConfigHashInclude moduleConfig of
-    Just patterns | not (null patterns) -> do
-      MM.liftIO $ Install.validateIncludeScope patterns
-      case projectRoot of
-        Just root -> do
-          paths <- MM.liftIO $ Install.resolveIncludePatterns root patterns
-          MM.modify' (\st -> st {stateHashIncludePaths = paths})
-        Nothing -> return ()
-    _ -> return ()
+  let entryDir = fmap MS.takeDirectory f
 
   reg <- MM.gets stateLangRegistry
   let parserState =
@@ -121,18 +105,21 @@ parse f (Code code) = do
           { psModuleConfig = moduleConfig
           , psLangMap = langMap
           , psTypeKinds = Map.map LR.lreTypeKinds (LR.lrEntries reg)
-          , psProjectRoot = projectRoot
+          , psProjectRoot = entryDir
           }
 
-  -- store source text, project root, and load package metadata for the main file
-  case f of
+  -- The package that holds the entry file and the working trees this build
+  -- reads (PKG-19, PKG-20).
+  found <- case f of
     Just path -> do
-      MM.modify' (\st -> st
-        { stateSourceText = Map.insert path code (stateSourceText st)
-        , stateProjectRoot = projectRoot
-        })
-      Mod.loadModuleMetadata True path
-    Nothing -> return ()
+      config <- MM.ask
+      choice <- MM.gets stateWorkspaceChoice
+      isInstall <- MM.gets stateInstall
+      MM.modify' (\st -> st {stateSourceText = Map.insert path code (stateSourceText st)})
+      MM.liftIO (Mod.discoverWorkingSet config choice isInstall path) >>= either MM.throwRejected return
+    Nothing -> return (Mod.WorkingSet Nothing Nothing Map.empty Map.empty)
+  let holder = Mod.wsHolder found
+  MM.modify' (\st -> st {stateWorkingSet = Mod.wsTrees found, stateWorkspace = Mod.wsFile found})
 
   case Parser.readProgram Nothing f code parserState mempty of
     (Left (pos, e)) -> MM.throwRejectedSource (posSrcLoc pos) (pretty e)
@@ -142,11 +129,52 @@ parse f (Code code) = do
         "An eval input is one expression in one module, but this eval input declares"
           <+> hsep (punctuate "," (map pretty (Map.keys mainDag0)))
       rejectBareSiblingImports mainDag0
-      mainDag <- either MM.throwRejected return (keyEntrySiblings mainDag0)
-      forM_ [k | k <- Map.keys mainDag, Map.notMember k mainDag0] $ \k -> do
-        clash <- Mod.bareLocalMatch projectRoot (MV (lastComponent (unMVar k)))
+      mainDag1 <- either MM.throwRejected return (keyEntrySiblings mainDag0)
+      identity <- entryIdentity holder f code mainDag1
+      -- The program's root is the root of the package whose tree holds the
+      -- entry, else the entry's directory (MOD-6).
+      let projectRoot = case identity of
+            PackageEntry _ root _ -> Just root
+            StandaloneEntry _ -> entryDir
+          program = case identity of
+            PackageEntry k _ _ -> k
+            StandaloneEntry k -> k
+      MM.modify' (\st -> st {stateProjectRoot = projectRoot, stateProgramPackage = program})
+      -- The program's package.yaml: its package's, or the one beside an
+      -- entry that lies in no package.
+      rootMeta <- case projectRoot of
+        Just root | isJust f -> Just <$> Mod.loadPackageMetadata True root
+        _ -> return Nothing
+      MM.modify' (\st -> st {stateProgramVersion = mfilter (not . T.null) (packageVersion <$> rootMeta)})
+      resolveHashIncludes moduleConfig entryDir
+      -- A program that is a module of a package has its package's keys
+      -- (MOD-5): the entry its position, the file's other modules and its
+      -- local imports those of the package.
+      (mainDag, pkgs0, rw0) <- case identity of
+        PackageEntry k root key -> do
+          -- a header with no name gives the entry the file's local name
+          let anonymous = fmap (\p -> MV ("." <> T.pack (MS.takeBaseName p))) f
+              entryKeys0 = [x | x <- Map.keys mainDag1, not (Mod.isLocalImport x) || Just x == anonymous]
+              rekey x
+                | x `elem` entryKeys0 = key
+                | Mod.isLocalImport x = siblingKey (Just (MV k)) x
+                | otherwise = x
+              keyed = Map.fromList [(rekey x, (renameModE (rekey x) e, edges)) | (x, (e, edges)) <- Map.toList mainDag1]
+              (renamed, rws) =
+                foldl
+                  (\(dg, acc) x -> let (dg', r) = renameLocalImports (MV k) root x dg in (dg', acc <> r))
+                  (keyed, [])
+                  (Map.keys keyed)
+          forM_ f $ \path -> MM.liftIO (Mod.nestedPackageFile root path) >>= mapM_ (nestedRefusal key path k root)
+          return (renamed, Map.fromList [(x, (MV k, root)) | x <- Map.keys renamed], Map.fromList rws)
+        StandaloneEntry _ -> return (mainDag1, Map.empty, Map.empty)
+      let entryKey = case identity of
+            PackageEntry _ _ key -> Just key
+            StandaloneEntry _ -> Nothing
+      forM_ [x | x <- Map.keys mainDag, Map.notMember x mainDag0, Just x /= entryKey] $ \x -> do
+        clash <- Mod.bareLocalMatch projectRoot (MV (lastComponent (unMVar x)))
         forM_ clash $ \file -> MM.throwRejected $
-          "Module" <+> squotes (pretty k) <+> "declared in the entry file has the name of the local module"
+          "Module" <+> squotes (pretty x) <+> "declared in the entry file has the name of the local module"
             <+> pretty file
       -- capture module-level docs from the main module before imports overwrite them
       MM.modify' (\st -> st
@@ -156,15 +184,23 @@ parse f (Code code) = do
       entryPath <- case f of
         Just path -> Just <$> MM.liftIO (canonicalizePath path)
         Nothing -> return Nothing
-      let entryKeys = [k | k <- Map.keys mainDag, not (Mod.isLocalImport k)]
-      parseImports entryKeys entryPath mainDag mainState Map.empty Map.empty Map.empty
+      let entryKeys = case identity of
+            PackageEntry {} -> []
+            StandaloneEntry _ -> [x | x <- Map.keys mainDag, not (Mod.isLocalImport x)]
+          metas0 = case (identity, rootMeta) of
+            (PackageEntry k _ _, Just m) -> Map.singleton k m
+            _ -> Map.empty
+          walk = Walk entryKeys entryPath (Mod.wsPassedOver found)
+      joinTestDeps metas0 [] (Map.keys mainDag)
+      parseImports walk mainDag mainState Map.empty pkgs0 rw0 metas0
   where
     -- Resolve an import to a file path. Local (.dot) imports are project
     -- files and are never downloaded. A missing bare/namespaced import is
     -- auto-downloaded only when stateAutoInstall is set (make, unless
-    -- --offline), we are not in eval mode, and the importing module's
-    -- package holds no local module of that name (MOD-7: findModule then
-    -- names it rather than install a registry package in its place).
+    -- --offline), we are not in eval mode, its package is not read from a
+    -- working tree, and the importing module's package holds no local
+    -- module of that name (MOD-7: findModule then names it rather than
+    -- install a registry package in its place).
     resolveImport :: Maybe Path -> MVar -> MVar -> MorlocMonad Path
     resolveImport localRoot mainModule importedModule
       | Mod.isLocalImport importedModule =
@@ -177,29 +213,32 @@ parse f (Code code) = do
               autoInstall <- MM.gets stateAutoInstall
               evalMode <- MM.gets stateEvalMode
               local <- Mod.bareLocalMatch localRoot importedModule
-              when (autoInstall && not evalMode && isNothing local) $
+              -- a package read from its working tree is never installed (PKG-19)
+              tree <- Mod.workingTreeFor <$> MM.gets stateWorkingSet <*> pure importedModule
+              when (autoInstall && not evalMode && isNothing local && isNothing tree) $
                 Mod.autoInstallDep importedModule
               Mod.findModule localRoot mainModule importedModule
 
     -- descend recursively into imports
     --
     -- A module's local imports resolve from the root of its own package
-    -- (MOD-6): the entry file's directory for the program, the directory of
-    -- a package reached by a bare import for that package. In such a
-    -- package, a local import `.x` becomes the module `p.x` (p the package),
-    -- so two packages' local modules of one name stay distinct. @pkgs@ holds
-    -- each module's package, absent for the program's own modules; @rw@
-    -- holds each renamed import's package root and written name.
+    -- (MOD-6): the program's root for the program, the root of the package
+    -- a dotless import names for that package. In such a package, a local
+    -- import `.x` becomes the module `p.x` (p the package), so two
+    -- packages' local modules of one name stay distinct. @pkgs@ holds each
+    -- module's package and root, absent for the modules of a program that is
+    -- no package's; @rw@ holds each renamed import's package root and
+    -- written name; @metas@ holds each loaded package's package.yaml.
     parseImports ::
-      [MVar] ->
-      Maybe Path ->
+      Walk ->
       DAG MVar Import ExprI ->
       PState ->
       Map.Map Path MVar ->
       Map.Map MVar (MVar, Path) ->
       Map.Map MVar (Path, MVar) ->
+      Map.Map Text PackageMeta ->
       MorlocMonad (DAG MVar Import ExprI)
-    parseImports entryKeys entryPath d s m pkgs rw = case unimported of
+    parseImports walk d s m pkgs rw metas = case unimported of
       [] -> do
         -- transfer source positions from parser state into MorlocState
         MM.modify' (\st -> st
@@ -212,14 +251,21 @@ parse f (Code code) = do
         case psWarnings s of
           [] -> return ()
           ws -> MM.tell ws
-        -- MOD-5: the program's module keeps its header as its key, so no
-        -- import may name a module of that name
-        case [(a, v) | (a, v) <- MDD.edgelist d, v `elem` entryKeys] of
+        -- MOD-5: the module of a program that is no package's keeps its
+        -- header as its key, so no import may name a module of that name
+        case [(a, v) | (a, v) <- MDD.edgelist d, v `elem` walkEntryKeys walk] of
           (a, v) : _ -> MM.throwRejected $
             "Module" <+> squotes (pretty a) <+> "imports" <+> squotes (pretty v)
               <> ", which names an installed module, but the program's own module has that name;"
               <+> "rename the program's module"
           [] -> return ()
+        -- PKG-22: an install build names each workspace member it reads
+        -- from the plane instead of its tree
+        let imported = Set.fromList [Mod.moduleKey mid | MV key <- Map.keys d, Right (mid, _) <- [Mod.parseModuleKey key]]
+        forM_ (Map.toList (walkPassedOver walk)) $ \(k, dir) ->
+          when (Set.member k imported) . MM.say $
+            "note:" <+> squotes (pretty k) <+> "is read from its installed copy, not its working tree" <+> pretty dir
+              <> ": an installed program reads only its own package from a working tree"
         case MDD.findCycle d of
           Nothing -> return d
           Just cyc -> MM.throwRejected $
@@ -236,19 +282,22 @@ parse f (Code code) = do
         -- Every loaded module is reached from the entry file, so importing
         -- the entry file closes a cycle.
         canonPath <- MM.liftIO $ canonicalizePath importPath
-        when (Just canonPath == entryPath) . MM.throwRejected $
+        when (Just canonPath == walkEntryPath walk) . MM.throwRejected $
           "Import cycle: module" <+> pretty mainModule <+> "imports the entry file"
             <+> pretty importPath <+> "as" <+> pretty importedModule
 
         -- Load the <main>.yaml file associated with the main morloc package file
         moduleConfig <- Config.loadModuleConfig (Just importPath)
-        -- the package this module belongs to, absent for the program's own
-        let pkg = case Map.lookup importedModule rw of
-              Just _ -> Map.lookup mainModule pkgs
-              Nothing
-                | Mod.isLocalImport importedModule -> Map.lookup mainModule pkgs
-                | otherwise -> Just (importedModule, MS.takeDirectory importPath)
-            newState = s {psModuleConfig = moduleConfig, psOwnModule = isNothing pkg}
+        -- the package this module belongs to: the one its key names (MOD-5),
+        -- read from one place (PKG-18)
+        pkg <- case Map.lookup importedModule rw of
+          Just _ -> return (Map.lookup mainModule pkgs)
+          Nothing
+            | Mod.isLocalImport importedModule -> return (Map.lookup mainModule pkgs)
+            | otherwise -> fmap (\(k, root) -> (MV k, root)) <$> Mod.packageRootFor importedModule
+        workingSet <- MM.gets stateWorkingSet
+        let fromTree = maybe True (\(MV k, _) -> Map.member k workingSet) pkg
+            newState = s {psModuleConfig = moduleConfig, psOwnModule = fromTree}
 
         case Map.lookup canonPath m of
           Just other | other /= importedModule -> MM.throwRejected $
@@ -256,18 +305,29 @@ parse f (Code code) = do
               <+> "and" <+> squotes (pretty importedModule)
           _ -> return ()
 
-        Mod.loadModuleMetadata False importPath
+        -- a module's file lies in its own package's tree (PKG-19)
+        ownRoot <- case pkg of
+          Just (_, root) -> return (Just root)
+          Nothing -> MM.gets stateProjectRoot
+        forM_ ownRoot $ \root ->
+          MM.liftIO (Mod.nestedPackageFile root importPath)
+            >>= mapM_ (nestedRefusal importedModule importPath (maybe "the program" (unMVar . fst) pkg) root)
+
+        -- a package's metadata is read once, from its root
+        metas' <- case pkg of
+          Just (MV k, root) | Map.notMember k metas -> do
+            meta <- Mod.loadPackageMetadata False root
+            return (Map.insert k meta metas)
+          _ -> return metas
         (childPath, code') <- openLocalModule importPath
         case Parser.readProgram (Just importedModule) childPath code' newState mempty of
           (Left (pos, e)) -> MM.throwRejectedSource (posSrcLoc pos) (pretty e)
           (Right (fileDag, s')) -> do
-            siblingRoot <- case pkg of
-              Just (_, root) -> return (Just root)
-              Nothing -> MM.gets stateProjectRoot
-            keyed <- keyFileModules importPath code' importedModule (fst <$> pkg) siblingRoot fileDag
+            keyed <- keyFileModules importPath code' importedModule (fst <$> pkg) ownRoot fileDag
             d3 <- foldM (insertKeyed importPath) d keyed
             let keys = map fst keyed
-                (d4, renamed) = case pkg of
+            joinTestDeps metas' (Map.keys d) keys
+            let (d4, renamed) = case pkg of
                   Just (p, root) ->
                     foldl
                       (\(dg, acc) k -> let (dg', r) = renameLocalImports p root k dg in (dg', acc <> r))
@@ -276,13 +336,61 @@ parse f (Code code) = do
                   Nothing -> (d3, [])
                 pkgs' = maybe pkgs (\v -> foldl (\acc k -> Map.insert k v acc) pkgs keys) pkg
                 rw' = Map.union rw (Map.fromList renamed)
-            parseImports entryKeys entryPath d4 s' (Map.insert canonPath importedModule m) pkgs' rw'
+            parseImports walk d4 s' (Map.insert canonPath importedModule m) pkgs' rw' metas'
       where
         -- all modules that have already been parsed
         parsed = Map.keysSet d
         -- find all (module to module) edges in the graph where the imported
         -- module has not yet been parsed
         unimported = filter (\(_, importMod) -> not (Set.member importMod parsed)) (MDD.edgelist d)
+
+    -- PKG-21: a package's test dependencies join a build once it reaches the
+    -- package's test suite, before the suite's imports are installed, so
+    -- their pins and sources apply to those installs. They rank as an
+    -- imported package's, below the program's own pins.
+    joinTestDeps :: Map.Map Text PackageMeta -> [MVar] -> [MVar] -> MorlocMonad ()
+    joinTestDeps metas before new =
+      let joined =
+            [ td
+            | (k, meta) <- Map.toList metas
+            , Just td <- [packageTestDeps meta]
+            , any (isTestOf k) new
+            , not (any (isTestOf k) before)
+            ]
+       in MM.modify' (\st -> st {statePackageMeta = joined <> statePackageMeta st})
+
+    -- Whether a module key is package @k@'s test suite or a module below it.
+    isTestOf :: Text -> MVar -> Bool
+    isTestOf k (MV key) = case Mod.parseModuleKey key of
+      Right (mid, "test" : _) -> Mod.moduleKey mid == k
+      _ -> False
+
+    nestedRefusal :: MVar -> Path -> Text -> Path -> Path -> MorlocMonad ()
+    nestedRefusal key file owner root yaml =
+      MM.throwRejected $
+        "The module" <+> squotes (pretty key) <+> "of" <+> pretty owner <+> "is read from" <+> pretty file
+          <> ", which lies below" <+> pretty yaml <+> "inside the tree rooted at" <+> pretty root
+          <> "; a package's files do not lie below another package.yaml (a test suite's dependencies"
+          <+> "go under test-deps in the package's own package.yaml)"
+
+    resolveHashIncludes :: ModuleConfig -> Maybe Path -> MorlocMonad ()
+    resolveHashIncludes moduleConfig configDir =
+      -- Resolve the main module's @hash-include@ patterns, relative to the
+      -- directory of the config file that lists them, into a concrete
+      -- list of files. Their contents will be folded into every pool's
+      -- cache hash so that editing a foreign source file (or a runtime
+      -- data file the user explicitly lists) invalidates the cache. Scope
+      -- validation rejects absolute paths and @..@ traversals; the same
+      -- contract as @packageInclude@.
+      case moduleConfigHashInclude moduleConfig of
+        Just patterns | not (null patterns) -> do
+          MM.liftIO $ Install.validateIncludeScope patterns
+          case configDir of
+            Just dir -> do
+              paths <- MM.liftIO $ Install.resolveIncludePatterns dir patterns
+              MM.modify' (\st -> st {stateHashIncludePaths = paths})
+            Nothing -> return ()
+        _ -> return ()
 
     -- Give a package module's local imports their package-qualified names,
     -- returning each new name's package root and written name.
@@ -317,7 +425,7 @@ parse f (Code code) = do
           names n = n == keyPath || ("." <> n) `T.isSuffixOf` keyPath
           named = [e | e@(MV n, _) <- entries, names n]
           -- a header-less file is read as `module main`
-          headerless = not (any (T.isPrefixOf "module" . T.stripStart) (T.lines source))
+          headerless = not (declaresHeader source)
           anonymous = case entries of
             [e@(MV n, _)] | T.isPrefixOf "." n || (n == "main" && headerless) -> [e]
             _ -> []
@@ -389,6 +497,79 @@ lastComponent t = case T.split (\c -> c == '.' || c == '/') t of
 renameModE :: MVar -> ExprI -> ExprI
 renameModE k (ExprI i (ModE _ es)) = ExprI i (ModE k es)
 renameModE _ e = e
+
+-- | What the import walk keeps of the entry: the keys of a program that is
+-- no package's, the entry file, and the package whose tree holds an entry
+-- that does not name its position there.
+data Walk = Walk
+  { walkEntryKeys :: [MVar]
+  , walkEntryPath :: Maybe Path
+  , walkPassedOver :: Map.Map Text Path
+  }
+
+-- | An entry file is a module of the package whose tree holds it, with the
+-- package's key and root and its own key, or, in no package's tree, a
+-- program of its own (PKG-1, MOD-5).
+data EntryIdentity
+  = PackageEntry Text Path MVar
+  | StandaloneEntry Text
+
+-- | The identity of the entry file (MOD-23). An entry in the tree of a
+-- package is the module of its position there, and its header, if it names
+-- one, names that position, as an import of the position would (MOD-5). An
+-- entry in no package's tree is the package @local/<header>@, whose header
+-- is one name: a dotted one names a submodule.
+entryIdentity :: Maybe (Mod.ModuleId, Path) -> Maybe Path -> Text -> DAG MVar Import ExprI -> MorlocMonad EntryIdentity
+entryIdentity holder f source dag = do
+  let named = [n | MV n <- Map.keys dag, not ("." `T.isPrefixOf` n)]
+      headerless = not (declaresHeader source)
+      header = case named of
+        [n] | not headerless -> Just n
+        _ -> Nothing
+  case (holder, f) of
+    (Just (mid, root), Just path) -> do
+      file <- MM.liftIO (canonicalizePath path)
+      let name = Mod.midName mid
+          rel = MS.splitDirectories (MS.makeRelative root file)
+          position = case rel of
+            [x] | T.pack x `elem` ["main.loc", name <> ".loc"] -> Just []
+            xs@(_ : _) | Just stem <- T.stripSuffix ".loc" (T.pack (last xs)) ->
+              let p = map T.pack (init xs) <> [stem]
+               in Just (if last p == "main" then init p else p)
+            _ -> Nothing
+      case position of
+        Just pos | all Mod.validModuleName pos -> do
+          let keyPath = T.intercalate "." (name : pos)
+              key = Mod.moduleKey mid <> T.concat (map ("." <>) pos)
+          forM_ header $ \n ->
+            unless (n == keyPath || ("." <> n) `T.isSuffixOf` keyPath) . MM.throwRejected $
+              "The entry file" <+> pretty path <+> "lies in the tree of the package" <+> squotes (pretty (Mod.moduleKey mid))
+                <+> parens (pretty root) <> ", so it is the module of its position," <+> squotes (pretty key)
+                <> ", but its header names the module" <+> squotes (pretty n) <> ". Give it the header"
+                <+> squotes (pretty (last (name : pos))) <> ", a header with no name, or none;"
+                <+> "a program of its own lies outside every package's tree"
+          return (PackageEntry (Mod.moduleKey mid) root (MV key))
+        _ -> MM.throwRejected $
+          "The entry file" <+> pretty path <+> "lies in the tree of the package" <+> squotes (pretty (Mod.moduleKey mid))
+            <+> parens (pretty root) <> ", but its path there," <+> squotes (pretty (MS.joinPath rel))
+            <> ", names no module: each directory and the file's name, without .loc, is a module name"
+            <+> "(a lowercase letter, then lowercase letters, digits and dashes). Rename it,"
+            <+> "or move it out of the package's tree"
+    (_, path) -> case header of
+      Just n | "." `T.isInfixOf` n -> MM.throwRejected $
+        maybe "The entry" (\p -> "The entry file" <+> pretty p) path <+> "declares the module" <+> squotes (pretty n)
+          <> ", which names a submodule of the package" <+> squotes (pretty (T.takeWhile (/= '.') n))
+          <> ", but the file lies in no such package; give the program a name of its own without a dot"
+      _ -> return (StandaloneEntry (programKey header))
+  where
+    programKey header = Mod.localLibraryName <> "/" <> fromMaybe "main" header
+
+-- | Whether a file declares a module header; one without is read as
+-- @module main (*)@. A file reaches this only after it parsed, so it lexes.
+declaresHeader :: Text -> Bool
+declaresHeader source = case Lexer.lexMorlocUnlaid "" source of
+  Right (toks, _, _) -> any ((== TokModule) . locToken) toks
+  Left _ -> False
 
 -- | In the entry file, the module no sibling imports is the program; when
 -- several are imported by none, the one named @main@ is. Every other module

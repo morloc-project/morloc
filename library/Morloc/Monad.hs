@@ -712,14 +712,15 @@ getConcreteScope lang0 = do
 getGeneralScope :: MorlocMonad Scope
 getGeneralScope = gets stateGeneralTypedefs
 
-{- | Get the module name from state, falling back to "nexus" if unset.
-This is the canonical name for pool subdirectories and manifest references.
+{- | The program's name: its root module's name, without the library a
+package's module key starts with (MOD-23), so @golden/use@ is @use@; "nexus"
+when unset. It names pool subdirectories and manifest references.
 -}
 getModuleName :: MorlocMonad String
 getModuleName = do
   st <- get
   return $ case stateModuleName st of
-    Just (MV n) -> MT.unpack n
+    Just (MV n) -> MT.unpack (snd (MT.breakOnEnd "/" n))
     Nothing -> "nexus"
 
 {- | Get the output file name: the -o value if given, else the module name.

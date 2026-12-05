@@ -2,9 +2,9 @@
 #include <cstdint>
 #include <string>
 #include <vector>
-#include "mlc/types/_local/main.hpp"
+#include "mlc/types/local/main.hpp"
 
-using mlc::types::_local::main::Pair;
+using mlc::types::local::main::Pair;
 
 inline int64_t packDate(const std::string& s) { return std::stoll(s); }
 inline std::string unpackDate(int64_t d) { return std::to_string(d); }

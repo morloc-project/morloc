@@ -1,0 +1,13 @@
+-- A dotted import from outside its package resolves the module's own local
+-- imports from the package root (MOD-6): weena/deep.a reaches .b as
+-- weena/deep.b, the module weena/deep reaches through .a.
+module main (x, y)
+
+import weena/deep.a (av)
+import weena/deep (top)
+
+x :: Int
+x = av
+
+y :: Int
+y = top

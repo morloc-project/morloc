@@ -1,0 +1,9 @@
+2
+2
+own header linked
+101
+101
+101
+own header copied
+lone: exit 1
+1

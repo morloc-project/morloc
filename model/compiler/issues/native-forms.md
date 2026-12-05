@@ -39,3 +39,13 @@ its text). To be resolved together in the macro-expansion refactor.
   parameters, so `record Cpp => P n a = "PObj<$2>" n a` for a general
   `record P (n :: Nat) a` counts `n` as a type item and accepts `$2`, which
   codegen (kind args dropped) leaves unfilled. Affects type forms too.
+- **A C++ form is undeclared when no term of its file is used.**
+  [reproduced, 2026-12-04] Gap in NATIVE-1: no item says where a written
+  form's definition comes from. A C++ pool includes a sourced file only
+  when it uses a term sourced from it, so `record Cpp => (Sequence a s) =
+  "BioSequence<$1,$2>"` (bio-cpp/main.loc, defined in bio-cpp/bio.hpp) is
+  undeclared in a program that uses `NamedSeq` but no bio-cpp or
+  convert-cpp term: `'BioSequence' was not declared in this scope`. In a
+  copy of projects/mosm, `module v1 (cstatsCommand)` importing
+  `.lib.stat (cstatsCommand)` fails; exporting `convertCommand` too, which
+  calls `readFasta`, makes it build.

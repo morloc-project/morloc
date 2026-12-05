@@ -1,0 +1,26 @@
+-- Reads golden/hdr's exposed header and Python module, from whichever copy
+-- of golden/hdr the build reads (PKG-23): the working tree of a workspace
+-- member, else the installed copy. An installed program copies its own
+-- package's exposed files, and a program that does not import golden/hdr
+-- (lone/) cannot include its header. golden/hdr lists its header under two
+-- expose patterns, and it is staged once.
+module use (fromCpp, fromPy)
+
+import golden/hdr
+
+type Cpp => Int = "int"
+type Py => Int = "int"
+
+source Cpp from "use.hpp" ("useCpp")
+source Py from "use.py" ("usePy")
+
+useCpp :: Int -> Int
+usePy :: Int -> Int
+
+--' Add the C++ header's value
+fromCpp :: Int -> Int
+fromCpp x = useCpp x
+
+--' Add the Python module's value
+fromPy :: Int -> Int
+fromPy x = usePy x

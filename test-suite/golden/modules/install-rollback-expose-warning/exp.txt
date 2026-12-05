@@ -1,2 +1,0 @@
-forced install failed
-1

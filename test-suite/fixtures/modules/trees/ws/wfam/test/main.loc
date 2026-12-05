@@ -1,0 +1,6 @@
+module wfam.test (check)
+
+import weena/wfam (base)
+
+check :: Int -> Int
+check x = base

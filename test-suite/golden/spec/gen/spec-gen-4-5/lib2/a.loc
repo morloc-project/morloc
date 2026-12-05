@@ -1,0 +1,5 @@
+module lib2.a (Color)
+
+import root
+
+data Color = Red | Green

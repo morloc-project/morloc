@@ -2,11 +2,11 @@
 #include <memory>
 #include <optional>
 #include <vector>
-#include "mlc/types/_local/main.hpp"
+#include "mlc/types/local/main.hpp"
 
-using DNA_ = mlc::types::_local::main::DNA;
-using Pair_ = mlc::types::_local::main::Pair;
-using Box_ = mlc::types::_local::main::Box;
+using DNA_ = mlc::types::local::main::DNA;
+using Pair_ = mlc::types::local::main::Pair;
+using Box_ = mlc::types::local::main::Box;
 
 inline DNA_ tagOf(int x) { return static_cast<DNA_>(x); }
 
@@ -23,7 +23,7 @@ inline Pair_ pairOf(int x) {
 
 inline Box_ boxOf(int x) {
     Box_ b;
-    b.v = std::make_shared<const mlc::types::_local::main::Box_Full>(mlc::types::_local::main::Box_Full{static_cast<DNA_>(x)});
+    b.v = std::make_shared<const mlc::types::local::main::Box_Full>(mlc::types::local::main::Box_Full{static_cast<DNA_>(x)});
     return b;
 }
 

@@ -1,4 +1,4 @@
-use crate::mlc::types::_local::main::{Choice, R};
+use crate::mlc::types::local::main::{Choice, R};
 pub fn same<A: Clone>(x: &A) -> A { x.clone() }
 pub fn isPicked(r: &R<i64>) -> bool { let c: &Choice<i64> = &r.d; matches!(c, Choice::Pick(_)) }
 #[derive(Clone)]

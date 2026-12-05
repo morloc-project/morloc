@@ -1,0 +1,5 @@
+module lib.b (Color)
+
+import root
+
+data Color = Red | Green

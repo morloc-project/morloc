@@ -7,5 +7,5 @@ def py_pt_a(p):
 
 
 def py_flip(d):
-    from mlc_types._local.main import Dir
+    from mlc_types.local.main import Dir
     return Dir(1 - d.value)

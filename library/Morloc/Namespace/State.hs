@@ -42,6 +42,9 @@ module Morloc.Namespace.State
 
     -- * Package metadata
   , PackageMeta (..)
+  , WorkingTree (..)
+  , TreeReason (..)
+  , WorkspaceChoice (..)
   , MorlocDep (..)
   , mdepKey
   , defaultCppVersion
@@ -153,10 +156,10 @@ data WrapperFile = WrapperFile
   }
   deriving (Show, Eq)
 
--- | Where a type is declared (GEN-4): the declaring module as a path of
--- identifier components below the generated-type prefix (@["bio_seq",
--- "align"]@, or @["_local", ...]@ for a module that is not installed), and
--- the name the module declares the type under.
+-- | Where a type is declared (GEN-4): the declaring package as a path below
+-- the generated-type prefix, its library then its name (@["bio",
+-- "convert"]@, @["std", "time"]@, @["local", "main"]@), and the name the
+-- type is declared under.
 data TypeHome = TypeHome
   { typeHomePath :: [Text]
   , typeHomeName :: Text
@@ -189,8 +192,19 @@ data MorlocState = MorlocState
   -- ^ For each declared type, by its program-wide name, the module that
   -- declares it and the name it is declared under (GEN-4).
   , stateModulePackages :: Map.Map MVar Text
-  -- ^ The package each module of a package belongs to (GEN-4); a module of
-  -- no package is absent.
+  -- ^ The package each module belongs to (PKG-1, GEN-4).
+  , stateWorkingSet :: Map.Map Text WorkingTree
+  -- ^ The packages this build reads from their working trees, by key
+  -- (PKG-19).
+  , stateProgramPackage :: Text
+  -- ^ The package the program's own modules belong to (PKG-1).
+  , stateProgramVersion :: Maybe Text
+  -- ^ The version its package.yaml gives the program, if any.
+  , stateWorkspace :: Maybe Path
+  -- ^ The workspace file whose members this build reads (PKG-20).
+  , stateWorkspaceChoice :: Maybe WorkspaceChoice
+  -- ^ The workspace a command line chose; without one, $MORLOC_WORKSPACE
+  -- chooses, else the nearest file above the entry (PKG-20).
   , stateGeneratedClasses :: Map.Map Text (LR.ClassKind, TVar)
   -- ^ Each generated class (GEN-11), by its qualified name, which is also
   -- its record's concrete name: the class kind and the record.
@@ -881,6 +895,27 @@ mdepKey d
   | mdepLibrary d == "std" = mdepName d
   | otherwise = mdepLibrary d <> "/" <> mdepName d
 
+-- | A package's working tree in one build (PKG-19): its root, and why the
+-- build reads it.
+data WorkingTree = WorkingTree
+  { wtRoot :: !Path
+  , wtReason :: !TreeReason
+  }
+  deriving (Show, Eq)
+
+data TreeReason
+  = TreeHoldsEntry
+  | TreeMemberOf !Path
+  deriving (Show, Eq)
+
+-- | How a build chooses its workspace (PKG-20): the nearest file above the
+-- entry, none, or the file given.
+data WorkspaceChoice
+  = WorkspaceFound
+  | WorkspaceOff
+  | WorkspaceFile !Path
+  deriving (Show, Eq)
+
 data PackageMeta
   = PackageMeta
   { packageName :: !Text
@@ -951,6 +986,9 @@ data PackageMeta
   , packageCppLibs :: Map Text [Text]
   -- | The executables of each tool-deps entry (PKG-16), checked at build.
   , packageToolBins :: Map Text [Text]
+  -- | Dependencies of the package's test suite, its module @k.test@ and
+  -- those below it (PKG-21).
+  , packageTestDeps :: Maybe PackageMeta
   }
   deriving (Show, Ord, Eq)
 
@@ -1205,6 +1243,11 @@ instance Defaultable MorlocState where
       , stateGeneratedClasses = Map.empty
       , stateGeneratedData = Map.empty
       , stateModulePackages = Map.empty
+      , stateWorkingSet = Map.empty
+      , stateProgramPackage = "local/main"
+      , stateProgramVersion = Nothing
+      , stateWorkspace = Nothing
+      , stateWorkspaceChoice = Nothing
       , stateExportTypes = Map.empty
       , stateSources = GMap Map.empty Map.empty
       , stateAnnotations = Map.empty
@@ -1321,6 +1364,7 @@ instance Defaultable PackageMeta where
       , packageDepImports = Map.empty
       , packageCppLibs = Map.empty
       , packageToolBins = Map.empty
+      , packageTestDeps = Nothing
       }
 
 instance Defaultable ExposeSet where
@@ -1397,13 +1441,19 @@ instance FromJSON PackageMeta where
       <*> parseDepImports o
       <*> pure (Map.filter (not . null) cppLibs)
       <*> pure (Map.filter (not . null) toolBins)
+      <*> (o .:? "test-deps" >>= traverse testDeps)
     where
       packageKeys =
         [ "name", "library", "version", "homepage", "synopsis", "description", "category", "license"
         , "author", "maintainer", "github", "bug-reports", "cpp-version", "cxx-flags", "rust-deps"
         , "py-deps", "r-deps", "cpp-deps", "tool-deps", "local-deps", "lang-versions", "include"
-        , "morloc-version", "morloc-deps", "setup", "expose"
+        , "morloc-version", "morloc-deps", "setup", "expose", "test-deps"
         ]
+      testDeps v = case v of
+        Aeson.Object d -> do
+          LR.onlyKeys "test-deps" ["morloc-deps", "py-deps", "r-deps", "cpp-deps", "rust-deps", "tool-deps"] d
+          Aeson.parseJSON v
+        _ -> fail "test-deps is a mapping of dependency groups"
       regKeys = ["version", "source", "channel"]
       rustKeys = ["version", "source", "channel", "namespace"]
       cppKeys = ["version", "source", "channel", "namespace", "import", "libs"]
@@ -1478,6 +1528,11 @@ instance FromJSON PackageMeta where
         case (library, source) of
           (Nothing, Just _) ->
             fail $ "morloc-deps entry '" <> T.unpack name <> "' gives a source but no library"
+          (Just "local", _) ->
+            fail $
+              "morloc-deps entry '" <> T.unpack name
+                <> "' names the library local, which nothing can fetch; import local/"
+                <> T.unpack name <> " needs no entry"
           _ -> return (MorlocDep name (fromMaybe "std" library) source hash)
       -- A git-hash must be a quoted string. An unquoted, all-numeric hash is
       -- read by YAML as a number; coercing it back to text would silently drop

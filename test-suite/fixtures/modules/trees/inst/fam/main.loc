@@ -1,0 +1,4 @@
+module fam (Other)
+
+class Other a where
+  otherOf :: a -> a

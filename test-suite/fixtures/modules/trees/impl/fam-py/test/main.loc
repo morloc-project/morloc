@@ -1,0 +1,7 @@
+module fam-py.test (test)
+
+import weena/fam.test (check)
+import weena/fam-py (twice)
+
+test :: Int -> Int
+test x = check (twice x)

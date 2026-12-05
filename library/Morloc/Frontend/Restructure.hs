@@ -1894,7 +1894,7 @@ dataClassForms reg homes general scopes =
 
 
 -- | Give each record of a class kind (GEN-11) its class's qualified name as
--- its form: the language's class prefix, the declaring module's path and
+-- its form: the language's class prefix, the declaring package's path and
 -- the record's name. That name is also the record's schema hint, by which
 -- the runtime finds the class. Returns the classes, by qualified name.
 classForms ::
@@ -1936,14 +1936,14 @@ classForms reg homes scopes = (Map.mapWithKey rewrite scopes, classes, unqualifi
 -- so only the package declaring the record, or the package's
 -- implementation module for the language (@<package>-py@, M3), may choose
 -- one; a record of another package keeps the form its own package gives
--- it. The modules of no package (a script and its local imports) are one
--- package. A record may have one class kind in a language, whatever its
+-- it. The modules of no package (a script and its local imports) are the
+-- program's package (PKG-1). A record may have one class kind in a language, whatever its
 -- parameters.
 checkClassKindPlacement :: LR.LangRegistry -> Map MVar Text -> DAG MVar [AliasedSymbol] ExprI -> MorlocMonad ()
 checkClassKindPlacement reg packages fullDag = mapM_ check perModule >> mapM_ checkOne (Map.toList formsByRecord)
   where
     perModule = [(m, AST.findTypedefs e) | (m, (e, _)) <- Map.toList fullDag]
-    packageOf m = Map.findWithDefault "." m packages
+    packageOf m = Map.findWithDefault "" m packages
     declaringModule = Map.fromList [(v, m) | (m, (g, _)) <- perModule, v <- Map.keys g]
     classForms' lang = Map.keysSet . LR.classKindForms $
       maybe LR.noTypeKinds LR.lreTypeKinds (Map.lookup (langName lang) (LR.lrEntries reg))
@@ -1976,7 +1976,7 @@ checkClassKindPlacement reg packages fullDag = mapM_ check perModule >> mapM_ ch
         , Set.member f (classForms' lang)
         , Just d <- [Map.lookup v declaringModule]
         , packageOf m /= packageOf d
-        , packageOf d == "." || unMVar m /= packageOf d <> "-" <> langName lang
+        , unMVar m /= packageOf d <> "-" <> langName lang
         ]
 
 -- | Give every record without a form in a language the program uses that

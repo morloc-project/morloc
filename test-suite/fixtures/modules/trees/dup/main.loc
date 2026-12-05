@@ -1,0 +1,6 @@
+module main (e)
+
+import weena/dup (d)
+
+e :: Int
+e = d

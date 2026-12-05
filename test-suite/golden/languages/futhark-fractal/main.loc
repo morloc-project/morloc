@@ -1,4 +1,4 @@
-module main (interiorSum, exteriorSum)
+module futhark-fractal (interiorSum, exteriorSum)
 
 import root-cpp
 import root-py

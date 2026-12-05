@@ -2,6 +2,9 @@
 3
 --- make --install ---
 7
+--- make --install main.loc ---
+5
 --- hook.log ---
 sync --name hookprog --spec envspec.json --root <dir>
 sync --name hookprog --spec envspec.json --root <dir> --installed
+sync --name hookpkg --spec envspec.json --root <dir> --installed

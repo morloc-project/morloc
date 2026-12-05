@@ -8,8 +8,10 @@ import Data.List (isInfixOf, isPrefixOf, sort)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit
 
+import qualified Morloc.Data.Text as MT
 import qualified Morloc.Env as Env
 import Morloc.Module (setupScriptEnv)
+import Morloc.Version (envVersion)
 
 envTests :: TestTree
 envTests = testGroup "environment variables"
@@ -53,7 +55,7 @@ envTests = testGroup "environment variables"
       Env.environmentProblem [("_MORLOC_ENV_CONTRACT", "01")] @?= Nothing
       Env.environmentProblem [("_MORLOC_ENV", "")] @?= Nothing
       says ["_MORLOC_ENV_CONTRACT", "unset", "upgrade the manager"] [("_MORLOC_ENV", "e")]
-      says ["env_version 2", "1.0", "upgrade morloc"] [("_MORLOC_ENV", "e"), ("_MORLOC_ENV_CONTRACT", "2")]
+      says ["env_version 2", MT.unpack envVersion, "upgrade morloc"] [("_MORLOC_ENV", "e"), ("_MORLOC_ENV_CONTRACT", "2")]
       says ["env_version 0", "upgrade the manager"] [("_MORLOC_ENV_CONTRACT", "0")]
       says ["not a decimal integer"] [("_MORLOC_ENV_CONTRACT", "1.0")]
   , testCase "a boolean takes four words each way in any case, and empty is unset" $ do

@@ -76,15 +76,11 @@ data Namer = Namer
 -- | Drop each source the program's own modules shadow (SRC-9): a term the
 -- program sources in a language has no imported source in it. Every reader
 -- of a term's sources sees the result. The program's own modules are those
--- of the root module's package, or, for a script, the root module and its
--- local submodules.
+-- of the root module's package (PKG-1).
 shadowImportedSources :: MVar -> MorlocMonad ()
 shadowImportedSources root = do
   packages <- MM.gets stateModulePackages
-  let package m = Map.lookup m packages
-      own m = case package root of
-        Just p -> package m == Just p
-        Nothing -> m == root || MT.isPrefixOf "." (unMVar m)
+  let own m = Map.lookup m packages == Map.lookup root packages
       unshadowed srcs =
         let ownLangs = Set.fromList [srcLang src | (m, Idx _ src) <- srcs, own m]
          in [x | x@(m, Idx _ src) <- srcs, own m || Set.notMember (srcLang src) ownLangs]

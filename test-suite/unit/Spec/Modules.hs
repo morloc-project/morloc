@@ -7,8 +7,16 @@ module Spec.Modules
   ) where
 
 import Test.Tasty (TestTree, testGroup)
+import Test.Tasty.HUnit
 import Text.RawString.QQ
+import qualified Data.Map.Strict as DM
+import Morloc.Frontend.Namespace
+import Morloc.Module (globMatch, nestedPackageFile)
+import qualified System.Directory as SD
 import Spec.Common
+
+accepts :: String -> FilePath -> TestTree
+accepts name rel = acceptFixtureWhere name WorkspaceFound rel (const (return ()))
 
 modTests :: TestTree
 modTests =
@@ -25,6 +33,8 @@ modTests =
     , acceptFixture "spec-mod-5-4" "mod-5/both.loc"
     , rejectFixture "spec-mod-5-5" False "rename the program's module" "mod-5/selfname.loc"
     , acceptFixture "spec-mod-6-1" "mod-6/main.loc"
+    , acceptFixture "spec-mod-6-2" "mod-6b/main.loc"
+    , acceptFixture "spec-mod-6-3" "mod-6c/main.loc"
     , acceptFixture "spec-mod-7-1" "mod-7/system.loc"
     , acceptFixture "spec-mod-7-2" "mod-7/local.loc"
     , rejectFixture "spec-mod-7-3" False "import .mloc" "mod-7/missing.loc"
@@ -33,6 +43,99 @@ modTests =
     , acceptFixture "spec-mod-7-6" "mod-7b/plain.loc"
     , rejectFixture "spec-mod-7-7" False "failed to import module" "mod-7b/fallback.loc"
     , acceptFixture "spec-mod-7-8" "mod-7b/library.loc"
+    , rejectFixture "spec-mod-7-9" True "from its directory" "mod-7c/needlocal.loc"
+    , acceptFixture "spec-mod-7-10" "mod-7c/uselocal.loc"
+    , rejectFixture "spec-pkg-18-1" False "Import cycle" "pkg-18/self/main.loc"
+    , acceptFixture "spec-pkg-18-2" "pkg-18/other/main.loc"
+    , acceptFixture "spec-pkg-18-3" "state/library/weena/self/main.loc"
+    , rejectFixture "spec-pkg-18-4" False "two members are the package 'weena/dup'" "trees/dup/main.loc"
+    , accepts "spec-pkg-19-1" "trees/impl/fam-py/test/main.loc"
+    , accepts "spec-pkg-19-2" "trees/impl/fam-py/test/via.loc"
+    , rejectFixture "spec-pkg-19-3" False "lies below" "trees/carrier/pkg/run.loc"
+    , rejectFixtureIn "spec-pkg-19-4" True WorkspaceFound "because it holds the entry file" "trees/fresh/dep/missing.loc"
+    , accepts "spec-pkg-19-5" "trees/fresh/top/main.loc"
+    , testCase "spec-pkg-19-6" $ do
+        let root = "test-suite/fixtures/modules/trees/carrier/pkg"
+            file = root <> "/test/main.loc"
+        absRoot <- SD.makeAbsolute root
+        absFile <- SD.makeAbsolute file
+        a <- nestedPackageFile root absFile
+        b <- nestedPackageFile absRoot file
+        c <- nestedPackageFile ("./" <> root) file
+        assertBool "a relative root and an absolute file" (isJust a)
+        assertBool "an absolute root and a relative file" (isJust b)
+        assertBool "a dotted root" (isJust c)
+    , testCase "spec-pkg-22-1" $
+        runFixtureWith (\st -> st {stateInstall = True, stateWorkspaceChoice = Just WorkspaceFound}) "trees/inst/top/main.loc" >>= \case
+          (Right _, st) -> assertBool "a member was read from its tree" (DM.notMember "weena/fam" (stateWorkingSet st))
+          (Left e, _) -> assertFailure $ "expected acceptance, got: " <> show e
+    , rejectFixtureIn "spec-pkg-22-2" False WorkspaceFound "Twice" "trees/inst/top/main.loc"
+    , accepts "spec-pkg-20-1" "trees/ws/wfam-py/test/main.loc"
+    , accepts "spec-pkg-20-2" "trees/ws/use.loc"
+    , rejectFixtureIn "spec-pkg-20-3" False WorkspaceOff "failed to import module" "trees/ws/wfam-py/test/main.loc"
+    , rejectFixture "spec-pkg-20-4" False "is not a morloc package's" "trees/badmember/main.loc"
+    , rejectFixture "spec-pkg-20-5" False "is not known" "trees/badkey/main.loc"
+    , testCase "spec-pkg-20-8" $ do
+        assertBool "a set holds its members" (globMatch "[ab]*" "alpha")
+        assertBool "a set holds nothing else" (not (globMatch "[ab]*" "zeta"))
+        assertBool "a later ! is a member" (globMatch "[ab!]x" "!x")
+        assertBool "a later ! negates nothing" (not (globMatch "[ab!]*" "zeta"))
+        assertBool "a leading ! negates the set" (globMatch "[!ab]*" "zeta")
+        assertBool "a negated set refuses its members" (not (globMatch "[!ab]*" "alpha"))
+        assertBool "a range holds its span" (globMatch "v[0-9]" "v7")
+        assertBool "a hidden name needs a dot in the pattern" (not (globMatch "*" ".git"))
+    , acceptFixtureWhere "spec-pkg-20-6" (WorkspaceFile "test-suite/fixtures/modules/trees/ws/morloc-workspace.yaml") "trees/elsewhere/main.loc" (const (return ()))
+    , rejectFixture "spec-pkg-20-7" False "failed to import module" "trees/elsewhere/main.loc"
+    , acceptFixtureWhere "spec-pkg-21-1" WorkspaceFound "trees/tdeps/tpkg/test/main.loc" $ \st ->
+        assertBool "the test suite's dependencies join" (any (DM.member "pytest" . packagePyDeps) (statePackageMeta st))
+    , acceptFixtureWhere "spec-pkg-21-2" WorkspaceFound "trees/tdeps/tpkg/main.loc" $ \st ->
+        assertBool "a build without the suite has none of them" (not (any (DM.member "pytest" . packagePyDeps) (statePackageMeta st)))
+    , rejectFixture "spec-pkg-21-3" False "test-deps" "trees/tdeps/badkey/main.loc"
+    , acceptFixtureWhere "spec-mod-23-1" WorkspaceFound "trees/ident/pkg/demo/main.loc" $ \st -> do
+        stateProgramPackage st @?= "weena/pkg"
+        DM.lookup (MV "weena/pkg.helpers") (stateModulePackages st) @?= Just "weena/pkg"
+    , accepts "spec-mod-23-2" "trees/ident/pkg/demo/suffix.loc"
+    , acceptFixtureWhere "spec-mod-23-3" WorkspaceFound "trees/ident/pkg/demo/headerless.loc" $ \st ->
+        stateProgramPackage st @?= "weena/pkg"
+    , rejectFixture "spec-mod-23-4" False "the module of its position, 'weena/pkg.demo.standalone'" "trees/ident/pkg/demo/standalone.loc"
+    , rejectFixture "spec-mod-23-5" False "Give it the header 'rootmain'" "trees/ident/rootmain/main.loc"
+    , rejectFixture "spec-mod-23-6" False "names the module 'other.thing'" "trees/ident/pkg/demo/dotted.loc"
+    , rejectFixture "spec-mod-23-7" False "lies in no such package" "trees/ident/loose/dotted.loc"
+    , acceptFixtureWhere "spec-mod-23-8" WorkspaceFound "trees/ident/pkg/demo/counted.loc" $ \st ->
+        stateProgramPackage st @?= "weena/pkg"
+    , acceptFixtureWhere "spec-mod-23-9" WorkspaceFound "trees/anon/main.loc" $ \st -> do
+        stateProgramPackage st @?= "weena/anon"
+        DM.lookup (MV "weena/anon.util") (stateModulePackages st) @?= Just "weena/anon"
+    , rejectFixture "spec-mod-23-10" False "names no module" "trees/ident/pkg/Scratch.loc"
+    , rejectFixture "spec-mod-8-1" False "and each would be the same module" "trees/forms/main.loc"
+    , reject
+        "spec-gen-5-4"
+        [r|
+        module lib (P, mk)
+          record P where
+            x :: Int
+          mk :: Int -> P
+        module main (f)
+          import .lib (mk)
+          record P where
+            y :: Int
+          f :: Int -> Int
+          f x = x
+        |]
+    , accept
+        "spec-gen-5-5"
+        [r|
+        module lib (P, mk)
+          record P where
+            x :: Int
+          mk :: Int -> P
+        module main (f)
+          import .lib (mk)
+          record Q where
+            y :: Int
+          f :: Int -> Int
+          f x = x
+        |]
     , accept
         "spec-mod-14-1"
         [r|

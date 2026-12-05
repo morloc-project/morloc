@@ -20,14 +20,25 @@ module Morloc.Module
   ( findModule
   , newPackageYaml
   , readPackageYamlIO
+  , localLibraryName
+  , importNeedsSource
   , findLocalModuleAt
   , findBareModuleMaybe
+  , discoverWorkingSet
+  , WorkingSet (..)
+  , parseWorkspaceChoice
+  , globMatch
+  , packageRootFor
+  , nestedPackageFile
+  , treeReason
+  , workspaceFileName
+  , workingTreeFor
   , bareLocalMatch
   , isLocalImport
   , autoInstallDep
   , loadSnapshot
   , parseSnapshotLine
-  , loadModuleMetadata
+  , loadPackageMetadata
   , findMainLocFile
 
     -- * Module installation
@@ -65,8 +76,13 @@ module Morloc.Module
   , requirePlaneLayout
   , initPlaneLayout
 
-    -- * Exposed-resource cleanup (for symmetric uninstall)
+    -- * Exposed resources
   , wipeExposed
+  , ExposeDirs (..)
+  , exposeLayout
+  , exposeDirsFor
+  , exposedFiles
+  , readPackageMeta
 
     -- * Dependency-pin resolver (exported for testing)
   , PinEntry (..)
@@ -97,6 +113,7 @@ import Text.Parsec.Char (char, string, alphaNum, digit, satisfy)
 import Text.Parsec.Text ()
 
 import qualified Data.Aeson as Aeson
+import qualified Data.Aeson.Key as AK
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString.Lazy as BL
 import qualified Data.Char as DC
@@ -120,7 +137,7 @@ import qualified Morloc.System as MS
 import qualified Morloc.Version as Version
 import qualified Morloc.Version.Constraint as VC
 import System.Directory
-import System.Environment (getEnvironment)
+import System.Environment (getEnvironment, lookupEnv)
 import System.IO.Error (ioeGetErrorString, isAlreadyExistsError, isUserError)
 import System.Posix.Files (createLink)
 import System.Posix.Process (getProcessID)
@@ -160,6 +177,11 @@ data ModuleId = ModuleId {midLibrary :: !Text, midName :: !Text}
 
 stdlibLibrary :: Text
 stdlibLibrary = "std"
+
+-- | The library of a package that gives none, or says so (PKG-1). It has no
+-- origin (PKG-5): its packages are installed only from a directory.
+localLibraryName :: Text
+localLibraryName = "local"
 
 -- | The module key: @name@ for a stdlib module, else @library/name@ (MOD-5).
 moduleKey :: ModuleId -> Text
@@ -268,12 +290,36 @@ loadOrigins = do
           when (Map.member lib shippedOrigins) . MM.throwRejected $
             pretty f <+> "names the library" <+> squotes (pretty lib)
               <> ", whose origin ships with every environment and cannot be changed"
+          when (lib == localLibraryName) . MM.throwRejected $
+            pretty f <+> "names the library" <+> squotes (pretty lib) <> "," <+> localHasNoOrigin
           case parseOrigin o of
             Just origin -> return (lib, origin)
             Nothing -> MM.throwRejected $
               pretty f <+> "gives" <+> squotes (pretty o) <+> "for" <+> squotes (pretty lib)
                 <> "; an origin is host:owner, e.g. github:weena"
   return (Map.union shippedOrigins (Map.fromList recorded))
+
+-- | Whether others could not fetch an import of a locally installed package,
+-- given the package's morloc-deps entries (PKG-8): its library does not ship
+-- with the environment, is not @local@, and the entry gives no source.
+importNeedsSource :: Map.Map Text MorlocDep -> Text -> Bool
+importNeedsSource depEntries dep = case parseModuleKey dep of
+  Right (dmid, _) ->
+    Map.notMember (midLibrary dmid) shippedOrigins
+      && midLibrary dmid /= localLibraryName
+      && maybe True (isNothing . mdepSource) (Map.lookup dep depEntries)
+  Left _ -> False
+
+-- | A missing @local@ module, which nothing can fetch (MOD-7).
+localModuleMissing :: ModuleId -> MDoc
+localModuleMissing mid =
+  squotes (pretty (moduleKey mid)) <+> "is of the library" <+> squotes (pretty localLibraryName)
+    <> ", whose modules cannot be fetched; install it from its directory (morloc install ./<dir>)"
+
+-- | Why the library @local@ is refused wherever an origin is given (PKG-5).
+localHasNoOrigin :: MDoc
+localHasNoOrigin =
+  "which has no origin; its packages are installed only from a directory (morloc install ./<dir>)"
 
 -- | Record a library's origin (PKG-5), as `morloc library add` does: under
 -- the install lock, so no install records one at the same time.
@@ -291,6 +337,8 @@ writeOrigin lib origin = do
   config <- MM.ask
   unless (validModuleName lib) . MM.throwRejected $
     "library name" <+> squotes (pretty lib) <+> "is not of the form [a-z][a-z0-9-]*"
+  when (lib == localLibraryName) . MM.throwRejected $
+    "Library" <+> squotes (pretty lib) <+> "cannot be recorded:" <+> localHasNoOrigin
   origins <- loadOrigins
   case Map.lookup lib origins of
     Just o
@@ -524,6 +572,7 @@ runSetupScript config mid meta targetDir setupPath = do
         , (Env.varName Env.exposeCppDir, exposeCppDir dirs)
         , (Env.varName Env.exposePyDir, exposePyDir dirs)
         , (Env.varName Env.exposeRDir, exposeRDir dirs)
+        , (Env.varName Env.exposeLibDir, exposeLibDir dirs)
         ]
       mergedEnv = setupScriptEnv baseEnv extraEnv
       cp = (proc "bash" [setupPath])
@@ -531,6 +580,7 @@ runSetupScript config mid meta targetDir setupPath = do
         , cwd     = Just targetDir
         , env     = Just mergedEnv
         }
+  mapM_ (createDirectoryIfMissing True) [exposeCppDir dirs, exposePyDir dirs, exposeRDir dirs, exposeLibDir dirs]
   (_, _, _, ph) <- createProcess cp
   code <- waitForProcess ph
   case code of
@@ -542,28 +592,36 @@ runSetupScript config mid meta targetDir setupPath = do
         <> "' failed with exit code "
         <> show n
 
--- | Per-module exposed-resource destinations under $MORLOC_HOME. Python's
--- destination uses a hyphen-to-underscore transform so the module name
--- becomes a legal Python identifier (e.g. `tensor-cpp` -> `tensor_cpp`).
+-- | A package's exposed-resource directories. Python's uses a
+-- hyphen-to-underscore transform so the module name becomes a legal Python
+-- identifier (e.g. `tensor-cpp` -> `tensor_cpp`). The library directory
+-- holds only what a setup script builds there.
 data ExposeDirs = ExposeDirs
   { exposeCppDir :: !FilePath
   , exposePyDir  :: !FilePath
   , exposeRDir   :: !FilePath
+  , exposeLibDir :: !FilePath
   }
 
-exposeDirsFor :: Config.Config -> ModuleId -> ExposeDirs
-exposeDirsFor config (ModuleId lib name) =
+-- | The exposure directories of a package below a root: the environment's
+-- @modules/@ directory for an installed package, a build's @expose/@
+-- directory for the packages of one program (PKG-23).
+exposeLayout :: FilePath -> ModuleId -> ExposeDirs
+exposeLayout root (ModuleId lib name) =
   let modName = MT.unpack name
       libName = MT.unpack lib
   in ExposeDirs
-       -- Installed module resources are STATE: they live under the state root
-       -- (MORLOC_STATE/modules), NOT interleaved into the immutable runtime
-       -- lib/include trees. This is the un-nesting that lets a container mount
-       -- state without shadowing the baked runtime.
-       { exposeCppDir = Config.moduleDir config "include" </> libName </> modName
-       , exposePyDir  = Config.moduleDir config "python" </> "mlc_lib" </> pythonizeName libName </> pythonizeName modName
-       , exposeRDir   = Config.moduleDir config "R" </> libName </> modName
+       { exposeCppDir = root </> "include" </> libName </> modName
+       , exposePyDir  = root </> "python" </> "mlc_lib" </> pythonizeName libName </> pythonizeName modName
+       , exposeRDir   = root </> "R" </> libName </> modName
+       , exposeLibDir = root </> "lib" </> libName </> modName
        }
+
+-- | Installed module resources are state: they live under the state root
+-- (MORLOC_STATE/modules), not in the immutable runtime's lib and include
+-- trees, so a container can mount state without shadowing the runtime.
+exposeDirsFor :: Config.Config -> ModuleId -> ExposeDirs
+exposeDirsFor config = exposeLayout (Config.moduleDir config "")
 
 -- | Convert a module name to a Python-legal identifier: hyphens become
 -- underscores. Matches the documented downstream consumer pattern
@@ -577,19 +635,43 @@ pythonizeName = map (\c -> if c == '-' then '_' else c)
 -- and at uninstall time (so removed modules don't leave header / Python /
 -- R droppings on the system).
 wipeExposed :: Config.Config -> ModuleId -> IO ()
-wipeExposed config mid = do
-  let dirs = exposeDirsFor config mid
-  mapM_ wipeIfExists [exposeCppDir dirs, exposePyDir dirs, exposeRDir dirs]
-  where
-    wipeIfExists d = do
-      e <- doesDirectoryExist d
-      when e $ removeDirectoryRecursive d
-      -- a library directory left empty is removed with its last module
-      let parent = MS.takeDirectory d
-      parentExists <- doesDirectoryExist parent
-      when parentExists $ do
-        rest <- listDirectory parent
-        when (null rest) $ removeDirectory parent
+wipeExposed config mid = mapM_ wipeDir (exposedDirList (exposeDirsFor config mid))
+
+exposedDirList :: ExposeDirs -> [FilePath]
+exposedDirList dirs = [exposeCppDir dirs, exposePyDir dirs, exposeRDir dirs, exposeLibDir dirs]
+
+-- | Remove a directory, and its library directory when that is left empty.
+wipeDir :: FilePath -> IO ()
+wipeDir d = do
+  removePathForcibly d
+  let parent = MS.takeDirectory d
+  parentExists <- doesDirectoryExist parent
+  when parentExists $ do
+    rest <- listDirectory parent
+    when (null rest) $ removeDirectory parent
+
+-- | Where a module's exposure directory is kept while it is reinstalled.
+asideOf :: FilePath -> FilePath
+asideOf d = d ++ ".old"
+
+-- | Keep a module's exposure directories aside while it is reinstalled,
+-- so a failed install puts back what its setup script built (PKG-11).
+setAsideExposed :: Config.Config -> ModuleId -> IO ()
+setAsideExposed config mid = forM_ (exposedDirList (exposeDirsFor config mid)) $ \d -> do
+  removePathForcibly (asideOf d)
+  e <- doesDirectoryExist d
+  when e $ renameDirectory d (asideOf d)
+
+-- | Replace a module's exposure directories with the ones set aside.
+restoreExposed :: Config.Config -> ModuleId -> IO ()
+restoreExposed config mid = forM_ (exposedDirList (exposeDirsFor config mid)) $ \d -> do
+  removePathForcibly d
+  e <- doesDirectoryExist (asideOf d)
+  when e $ renameDirectory (asideOf d) d
+
+-- | Drop the exposure directories set aside, once an install is committed.
+dropAsideExposed :: Config.Config -> ModuleId -> IO ()
+dropAsideExposed config mid = mapM_ (wipeDir . asideOf) (exposedDirList (exposeDirsFor config mid))
 
 -- | Copy files declared in `expose` into per-language well-known
 -- directories under $MORLOC_HOME, namespaced by module. Pre-wipes any
@@ -604,12 +686,10 @@ runExpose ::
   -> IO ()
 runExpose config mid es targetDir = do
   let dirs = exposeDirsFor config mid
-      modName = MT.unpack (moduleKey mid)
   wipeExposed config mid
-  unless (null (exposeCpp es)) $
-    copyExposed targetDir (exposeCppDir dirs) modName "cpp" (exposeCpp es)
-  unless (null (exposePy es)) $
-    copyExposed targetDir (exposePyDir dirs) modName "py" (exposePy es)
+  files <- exposedFiles mid es targetDir
+  forM_ [(exposeCpp es, exposeCppDir), (exposePy es, exposePyDir), (exposeR es, exposeRDir)] $ \(pats, dirOf) ->
+    unless (null pats) $ createDirectoryIfMissing True (dirOf dirs)
   unless (null (exposeR es)) $ do
     -- R package names are global to a process (PKG-3)
     let rRoot = Config.moduleDir config "R"
@@ -621,28 +701,39 @@ runExpose config mid es targetDir = do
         "module '" <> modName <> "' exposes the R package '" <> MT.unpack (midName mid)
           <> "', which library '" <> l <> "' already exposes; R loads one package of a name"
       [] -> return ()
-    copyExposed targetDir (exposeRDir dirs) modName "r" (exposeR es)
+  forM_ files $ \(dstOf, srcAbs, rel) -> do
+    let dstAbs = dstOf dirs </> rel
+    createDirectoryIfMissing True (MS.takeDirectory dstAbs)
+    copyFile srcAbs dstAbs
   where
-    -- Resolve each pattern individually so a literal-no-match can be
-    -- distinguished from a glob-no-match. Literal misses are typos and
-    -- fail; glob and directory misses are silent here, unlike package
-    -- include patterns, which refuse any pattern that matches nothing.
-    copyExposed src dst modN lang pats = do
-      createDirectoryIfMissing True dst
-      forM_ pats $ \pat -> do
-        matched <- Install.resolveIncludePatterns src [pat]
+    modName = MT.unpack (moduleKey mid)
+
+-- | The files a package's @expose@ patterns match in its directory: for
+-- each, the exposure directory it goes to, its absolute path, and its path
+-- relative to the package. Each pattern is resolved on its own so a literal
+-- that matches nothing, a typo, is refused, while a glob or directory that
+-- matches nothing is not, unlike package include patterns.
+exposedFiles :: ModuleId -> ExposeSet -> FilePath -> IO [(ExposeDirs -> FilePath, FilePath, FilePath)]
+exposedFiles mid es src =
+  concat <$> sequence
+    [ resolve exposeCppDir "cpp" (exposeCpp es)
+    , resolve exposePyDir "py" (exposePy es)
+    , resolve exposeRDir "r" (exposeR es)
+    ]
+  where
+    -- a file two patterns match is exposed once
+    resolve dstOf lang pats = do
+      matched <- fmap concat . forM pats $ \pat -> do
+        found <- Install.resolveIncludePatterns src [pat]
         let pStr = MT.unpack pat
             isGlob = '*' `elem` pStr || "/" `MT.isSuffixOf` pat
-        case matched of
+        case found of
           [] | not isGlob ->
             ioError . userError $
-              "expose." <> lang <> " in module '" <> modN
+              "expose." <> lang <> " in module '" <> MT.unpack (moduleKey mid)
               <> "': listed path '" <> pStr <> "' matched no files"
-          _ -> forM_ matched $ \srcAbs -> do
-            let rel = MS.makeRelative src srcAbs
-                dstAbs = dst </> rel
-            createDirectoryIfMissing True (MS.takeDirectory dstAbs)
-            copyFile srcAbs dstAbs
+          _ -> return found
+      return [(dstOf, srcAbs, MS.makeRelative src srcAbs) | srcAbs <- Set.toList (Set.fromList matched)]
 
 -- | Is this a local (.dot-prefixed) import?
 isLocalImport :: MVar -> Bool
@@ -684,10 +775,10 @@ findLocalModuleAt currentModule root importModule = do
             [ MS.joinPath (root : init nameParts ++ [last nameParts ++ ".loc"])
             , MS.joinPath (root : nameParts ++ ["main.loc"])
             ]
-      existingPaths <- liftIO . fmap catMaybes . mapM getFile $ candidates
-      case existingPaths of
-        (x : _) -> return x
-        [] -> MM.throwRejected $
+      existing <- oneForm candidates
+      case existing of
+        Just x -> return x
+        Nothing -> MM.throwRejected $
           "Within module" <+> squotes (pretty currentModule)
             <> "," <+> "failed to import local module" <+> squotes (pretty importModule)
             <> "\nThe following paths were searched:\n"
@@ -698,24 +789,317 @@ findLocalModuleAt currentModule root importModule = do
 systemModulePaths :: Config.Config -> MVar -> [Path]
 systemModulePaths config (MV key) = case parseModuleKey key of
   Left _ -> []
-  Right (mid, sub) ->
-    let dir = moduleInstallDir config mid
-        subPath = map MT.unpack sub
-     in case subPath of
-          [] -> [dir </> "main.loc", dir </> (MT.unpack (midName mid) <> ".loc")]
-          _ ->
-            [ MS.joinPath (dir : init subPath <> [last subPath <> ".loc"])
-            , MS.joinPath (dir : subPath <> ["main.loc"])
-            ]
+  Right (mid, sub) -> packageFilePaths (moduleInstallDir config mid) mid sub
 
--- | The installed module an import key names, if present.
+-- | The files a module of a package rooted at @dir@ may be: the package's
+-- main module, or the submodule's file within it.
+packageFilePaths :: Path -> ModuleId -> [Text] -> [Path]
+packageFilePaths dir mid sub = case map MT.unpack sub of
+  [] -> [dir </> "main.loc", dir </> (MT.unpack (midName mid) <> ".loc")]
+  subPath ->
+    [ MS.joinPath (dir : init subPath <> [last subPath <> ".loc"])
+    , MS.joinPath (dir : subPath <> ["main.loc"])
+    ]
+
+-- | The working tree an import key's package is read from in this build
+-- (PKG-19), with the files the key may name in it.
+workingTreeFor :: Map.Map Text WorkingTree -> MVar -> Maybe (Text, WorkingTree, [Path])
+workingTreeFor ws (MV key) = case parseModuleKey key of
+  Right (mid, sub) | Just t <- Map.lookup (moduleKey mid) ws ->
+    Just (moduleKey mid, t, packageFilePaths (wtRoot t) mid sub)
+  _ -> Nothing
+
+-- | The one file a module's candidate files name (MOD-8): its file form or
+-- its directory form, and a load error when both exist.
+oneForm :: [Path] -> MorlocMonad (Maybe Path)
+oneForm candidates = do
+  found <- liftIO (catMaybes <$> mapM getFile candidates)
+  case found of
+    a : b : _ -> MM.throwRejected $
+      "Both" <+> pretty a <+> "and" <+> pretty b <+> "exist, and each would be the same module; remove one of them"
+    xs -> return (listToMaybe xs)
+
+-- | A package.yaml in a directory between a module's file and the root of
+-- its package (PKG-19): the file then lies in another package's tree.
+nestedPackageFile :: Path -> Path -> IO (Maybe Path)
+nestedPackageFile root0 file = do
+  root <- canonicalizePath root0
+  start <- canonicalizePath (MS.takeDirectory file)
+  let go dir
+        | dir == root = return Nothing
+        | not (MS.addTrailingPathSeparator root `isPrefixOf` MS.addTrailingPathSeparator dir) = return Nothing
+        | otherwise = do
+            let f = dir </> "package.yaml"
+            exists <- doesFileExist f
+            if exists then return (Just f) else go (MS.takeDirectory dir)
+  go start
+
+-- | Why a build reads a package from its working tree, for messages.
+treeReason :: WorkingTree -> MDoc
+treeReason t = case wtReason t of
+  TreeHoldsEntry -> "it holds the entry file"
+  TreeMemberOf ws -> "it is a member of the workspace" <+> pretty ws
+
+-- | The package rooted at @dir@, if one is (PKG-19): its package.yaml gives
+-- a name and the directory holds @main.loc@ or @<name>.loc@. Any other
+-- package.yaml is not a morloc package's. An accepted one is read strictly.
+packageRootAt :: Path -> IO (Either MDoc (Maybe ModuleId))
+packageRootAt dir = do
+  let f = dir </> "package.yaml"
+  exists <- doesFileExist f
+  if not exists
+    then return (Right Nothing)
+    else do
+      decoded <- Yaml.decodeFileEither f :: IO (Either Yaml.ParseException Aeson.Value)
+      case decoded of
+        Right (Aeson.Object o) | Just (Aeson.String name) <- KM.lookup "name" o -> do
+          hasMain <- or <$> mapM doesFileExist [dir </> "main.loc", dir </> (MT.unpack name <> ".loc")]
+          if not hasMain
+            then return (Right Nothing)
+            else do
+              strict <- readPackageYamlIO f
+              return $ do
+                meta <- strict
+                let lib = fromMaybe localLibraryName (packageLibrary meta)
+                unless (validModuleName name) . Left $
+                  pretty f <> ": the package name" <+> squotes (pretty name) <+> "is not of the form [a-z][a-z0-9-]*"
+                unless (validModuleName lib) . Left $
+                  pretty f <> ": the library name" <+> squotes (pretty lib) <+> "is not of the form [a-z][a-z0-9-]*"
+                return (Just (ModuleId lib name))
+        _ -> return (Right Nothing)
+
+-- | The innermost package whose tree holds @file@, with its root: the
+-- nearest package root above it, searched up to the filesystem root, or to
+-- the state root for a file under it.
+containingPackage :: Path -> Path -> IO (Either MDoc (Maybe (ModuleId, Path)))
+containingPackage stateRoot file = go (MS.takeDirectory file)
+  where
+    go dir
+      | dir == stateRoot = return (Right Nothing)
+      | otherwise = do
+          found <- packageRootAt dir
+          case found of
+            Left e -> return (Left e)
+            Right (Just mid) -> return (Right (Just (mid, dir)))
+            Right Nothing
+              | MS.takeDirectory dir == dir -> return (Right Nothing)
+              | otherwise -> go (MS.takeDirectory dir)
+
+-- | The file name of a workspace (PKG-20).
+workspaceFileName :: String
+workspaceFileName = "morloc-workspace.yaml"
+
+-- | The nearest workspace file in @dir@ or above it.
+findWorkspace :: Path -> IO (Maybe Path)
+findWorkspace dir = do
+  let f = dir </> workspaceFileName
+  exists <- doesFileExist f
+  if exists
+    then return (Just f)
+    else if MS.takeDirectory dir == dir then return Nothing else findWorkspace (MS.takeDirectory dir)
+
+-- | The packages a workspace file names (PKG-20). Each @members@ entry is
+-- a path relative to the file, whose components may be globs (@*@, @?@,
+-- @[...]@); every entry names at least one package. A directory a glob
+-- matches is a member when it holds a package.yaml, which must then be a
+-- package's; one named literally must be a package root.
+readWorkspace :: Path -> Path -> IO (Either MDoc [(ModuleId, Path)])
+readWorkspace stateRoot file = do
+  decoded <- Yaml.decodeFileEither file :: IO (Either Yaml.ParseException Aeson.Value)
+  case decoded of
+    Left e -> return (Left (pretty file <> ":" <+> pretty (Yaml.prettyPrintParseException e)))
+    Right (Aeson.Object o) -> case [k | k <- map AK.toText (KM.keys o), k `notElem` ["members", "exclude"]] of
+      k : _ -> return (refuse ("the key" <+> squotes (pretty k) <+> "is not known; a workspace has members and exclude"))
+      [] -> case (patterns "members" o, patterns "exclude" o) of
+        (Just (Just members), Just excludes) -> do
+          excluded <- Set.fromList . concat <$> mapM (fmap (map snd) . expand) (fromMaybe [] excludes)
+          results <- mapM (member excluded) members
+          return $ do
+            found <- concat <$> sequence results
+            case [ (k, ds) | (k, ds) <- Map.toList (Map.fromListWith (flip (<>)) [(moduleKey m, [d]) | (m, d) <- found]), length ds > 1 ] of
+              (k, ds) : _ -> refuse ("two members are the package" <+> squotes (pretty k) <> ":" <+> hsep (punctuate " and" (map pretty ds)))
+              [] -> Right found
+        (Just Nothing, _) -> return (refuse "members is required")
+        _ -> return (refuse "members and exclude are lists of paths")
+    Right _ -> return (refuse "a workspace file is a mapping with members and exclude")
+  where
+    base = MS.takeDirectory file
+    refuse d = Left (pretty file <> ":" <+> d)
+    patterns :: Text -> Aeson.Object -> Maybe (Maybe [Text])
+    patterns k o = case KM.lookup (AK.fromText k) o of
+      Nothing -> Just Nothing
+      Just (Aeson.Array xs) -> Just <$> mapM asText (foldr (:) [] xs)
+      Just _ -> Nothing
+    asText (Aeson.String t) = Just t
+    asText _ = Nothing
+    isGlob = MT.any (`elem` ("*?[" :: String))
+    -- the directories a pattern names, each with whether it was a literal
+    expand :: Text -> IO [(Bool, Path)]
+    expand pat = do
+      let (start, rest) = case MS.splitDirectories (MT.unpack pat) of
+            "/" : cs -> (["/"], cs)
+            cs -> ([base], cs)
+      dirs <- foldM step start rest
+      fmap catMaybes . forM dirs $ \d -> do
+        e <- doesDirectoryExist d
+        if e then Just . (,) (not (isGlob pat)) <$> canonicalizePath d else return Nothing
+      where
+        step ds c
+          | isGlob (MT.pack c) = fmap concat . forM ds $ \d -> do
+              e <- doesDirectoryExist d
+              entries <- if e then listDirectory d else return []
+              map (d </>) <$> filterM (doesDirectoryExist . (d </>)) [n | n <- entries, globMatch c n]
+          | otherwise = return (map (</> c) ds)
+    member :: Set.Set Path -> Text -> IO (Either MDoc [(ModuleId, Path)])
+    member excluded pat = do
+      dirs <- filter ((`Set.notMember` excluded) . snd) <$> expand pat
+      stateReal <- canonicalizePath stateRoot `catch` \(_ :: IOException) -> return stateRoot
+      results <- forM dirs $ \(literal, d) -> do
+        if MS.addTrailingPathSeparator stateReal `isPrefixOf` MS.addTrailingPathSeparator d
+          then return (refuse (squotes (pretty pat) <+> "names" <+> pretty d <> ", which is under the state root"))
+          else do
+            hasYaml <- doesFileExist (d </> "package.yaml")
+            root <- packageRootAt d
+            return $ case root of
+              Left e -> Left e
+              Right (Just m) -> Right [(m, d)]
+              Right Nothing
+                | hasYaml -> refuse $
+                    squotes (pretty pat) <+> "names" <+> pretty d <> ", whose package.yaml is not a morloc package's"
+                      <+> "(it gives no name, or there is no main.loc or <name>.loc beside it); list it under exclude"
+                | literal -> refuse (squotes (pretty pat) <+> "names" <+> pretty d <> ", which holds no package.yaml")
+                | otherwise -> Right []
+      return $ do
+        found <- concat <$> sequence results
+        when (null found) $ refuse ("the members entry" <+> squotes (pretty pat) <+> "names no package")
+        return found
+
+-- | Whether a glob component matches a directory entry: @*@ any run of
+-- characters, @?@ one character, @[...]@ one of a set; @*@ and @?@ do not
+-- match a leading dot.
+globMatch :: String -> String -> Bool
+globMatch pat name = not (hidden && not ("." `isPrefixOf` pat)) && go pat name
+  where
+    hidden = "." `isPrefixOf` name
+    go [] [] = True
+    go ('*' : ps) xs = any (go ps) (suffixes xs)
+    go ('?' : ps) (_ : xs) = go ps xs
+    go ('[' : ps) (x : xs) = case break (== ']') ps of
+      ('!' : set@(_ : _), _ : rest) -> not (inSet set x) && go rest xs
+      (set, _ : rest) | not (null set) -> inSet set x && go rest xs
+      _ -> x == '[' && go ps xs
+    go (p : ps) (x : xs) = p == x && go ps xs
+    go _ _ = False
+    suffixes xs = xs : case xs of
+      [] -> []
+      _ : rest -> suffixes rest
+    inSet (a : '-' : b : rest) x = (x >= a && x <= b) || inSet rest x
+    inSet (a : rest) x = x == a || inSet rest x
+    inSet [] _ = False
+
+-- | The workspace a value of --workspace or $MORLOC_WORKSPACE names:
+-- @off@ for none, a path for that file; unset or empty, the nearest.
+parseWorkspaceChoice :: Maybe String -> WorkspaceChoice
+parseWorkspaceChoice v = case v of
+  Nothing -> WorkspaceFound
+  Just "" -> WorkspaceFound
+  Just "off" -> WorkspaceOff
+  Just p -> WorkspaceFile p
+
+-- | What a build of an entry file reads (PKG-19, PKG-20).
+data WorkingSet = WorkingSet
+  { wsHolder :: Maybe (ModuleId, Path)
+  -- ^ the innermost package whose tree holds the entry, with its root
+  , wsFile :: Maybe Path
+  -- ^ the workspace file whose members the build reads
+  , wsTrees :: Map.Map Text WorkingTree
+  -- ^ each package read from its working tree
+  , wsPassedOver :: Map.Map Text Path
+  -- ^ the members an install build reads from the plane instead
+  }
+
+-- | What a build of the entry file reads. An entry under the state root,
+-- such as the installed copy a build of an installed package reads, has no
+-- working trees; an install build reads only the package that holds its
+-- entry from a tree.
+discoverWorkingSet ::
+  Config.Config -> Maybe WorkspaceChoice -> Bool -> Path ->
+  IO (Either MDoc WorkingSet)
+discoverWorkingSet config given isInstall entry = do
+  choice <- maybe (parseWorkspaceChoice <$> lookupEnv (Env.varName Env.workspace)) return given
+  file <- makeAbsolute entry >>= canonicalizePath
+  stateAbs <- makeAbsolute (Config.configState config)
+  stateRoot <- doesDirectoryExist stateAbs >>= \e -> if e then canonicalizePath stateAbs else return stateAbs
+  let inState = MS.addTrailingPathSeparator stateRoot `isPrefixOf` file
+  containing <- containingPackage stateRoot file
+  case containing of
+    Left e -> return (Left e)
+    Right holder
+      | inState -> return (Right (WorkingSet holder Nothing Map.empty Map.empty))
+      | otherwise -> do
+          let own = Map.fromList [(moduleKey m, WorkingTree d TreeHoldsEntry) | (m, d) <- maybeToList holder]
+          wsFile <- case choice of
+            WorkspaceOff -> return (Right Nothing)
+            WorkspaceFound -> Right <$> findWorkspace (MS.takeDirectory file)
+            WorkspaceFile p -> do
+              exists <- doesFileExist p
+              if exists
+                then Right . Just <$> (makeAbsolute p >>= canonicalizePath)
+                else return (Left ("the workspace file" <+> pretty p <+> "does not exist"))
+          case wsFile of
+            Left e -> return (Left e)
+            Right Nothing -> return (Right (WorkingSet holder Nothing own Map.empty))
+            Right (Just ws) -> do
+              members <- readWorkspace stateRoot ws
+              return $ do
+                ms <- members
+                let joined = Map.toList (Map.fromListWith (flip (<>)) ([(k, [t]) | (k, t) <- Map.toList own] <> [(moduleKey m, [WorkingTree d (TreeMemberOf ws)]) | (m, d) <- ms]))
+                trees <- forM joined $ \(k, ts) -> case nubOrdOn wtRoot ts of
+                  [_] -> Right (k, head ts)
+                  ds -> Left $
+                    "The package" <+> squotes (pretty k) <+> "has two working trees in this build,"
+                      <+> hsep (punctuate " and" (map (pretty . wtRoot) ds)) <> "; a build reads each package from one place"
+                -- an install build reads only the package that holds its
+                -- entry from a tree (PKG-22)
+                return $
+                  if isInstall
+                    then WorkingSet holder Nothing own (Map.fromList [(moduleKey m, d) | (m, d) <- ms, Map.notMember (moduleKey m) own])
+                    else WorkingSet holder (Just ws) (Map.fromList trees) Map.empty
+  where
+    nubOrdOn g = go Set.empty
+      where
+        go _ [] = []
+        go seen (x : xs)
+          | Set.member (g x) seen = go seen xs
+          | otherwise = x : go (Set.insert (g x) seen) xs
+
+-- | The package a module's key names and the directory its package is read
+-- from in this build: its working tree (PKG-19), else its place in the plane
+-- (PKG-3). Nothing for a key of the program's own modules.
+packageRootFor :: MVar -> MorlocMonad (Maybe (Text, Path))
+packageRootFor (MV key)
+  | "." `MT.isPrefixOf` key = return Nothing
+  | otherwise = case parseModuleKey key of
+      Left _ -> return Nothing
+      Right (mid, _) -> do
+        config <- MM.ask
+        ws <- MM.gets stateWorkingSet
+        let k = moduleKey mid
+        return (Just (k, maybe (moduleInstallDir config mid) wtRoot (Map.lookup k ws)))
+
+-- | The module an import key names, if present: in its package's working
+-- tree when the build reads that package from one (PKG-19), else installed.
 findBareModuleMaybe :: MVar -> MorlocMonad (Maybe Path)
 findBareModuleMaybe importModule = do
   config <- MM.ask
-  recorded <- liftIO $ hasRecord config importModule
-  if recorded
-    then listToMaybe <$> liftIO (catMaybes <$> mapM getFile (systemModulePaths config importModule))
-    else return Nothing
+  ws <- MM.gets stateWorkingSet
+  case workingTreeFor ws importModule of
+    Just (_, _, paths) -> oneForm paths
+    Nothing -> do
+      recorded <- liftIO $ hasRecord config importModule
+      if recorded
+        then oneForm (systemModulePaths config importModule)
+        else return Nothing
 
 -- | Whether the module an import key names has an fdb record: one without
 -- is not installed, whatever its directory holds.
@@ -732,17 +1116,34 @@ bareLocalMatch localRoot importModule@(MV importText) = do
   case localRoot of
     Just root | allowLocal, not ("/" `MT.isInfixOf` importText) -> do
       let namePath = splitModuleName importModule
-      listToMaybe . catMaybes <$> liftIO (mapM getFile
+      oneForm
         [ MS.joinPath (root : init namePath <> [last namePath <> ".loc"])
         , MS.joinPath (root : namePath <> ["main.loc"])
-        ])
+        ]
     _ -> return Nothing
+
+-- | Resolve a dotless import: to its package's working tree when the build
+-- reads the package from one (PKG-19), else to an installed module (MOD-7).
+findBareModule :: Maybe Path -> MVar -> MVar -> MorlocMonad Path
+findBareModule localRoot currentModule importModule = do
+  ws <- MM.gets stateWorkingSet
+  case workingTreeFor ws importModule of
+    Just (key, tree, paths) -> do
+      found <- oneForm paths
+      case found of
+        Just x -> return x
+        Nothing -> MM.throwRejected $
+          "Within module" <+> squotes (pretty currentModule) <> "," <+> "failed to import module"
+            <+> squotes (pretty importModule) <> ": this build reads the package" <+> squotes (pretty key)
+            <+> "from its working tree" <+> pretty (wtRoot tree) <+> "because" <+> treeReason tree
+            <> ", and the tree holds none of" <+> hsep (punctuate "," (map pretty paths))
+    Nothing -> findInstalledModule localRoot currentModule importModule
 
 -- | Resolve a dotless import to an installed module (MOD-7). A local module
 -- of the same name under @localRoot@ is never used; when no installed module
 -- exists, it is named in the error.
-findBareModule :: Maybe Path -> MVar -> MVar -> MorlocMonad Path
-findBareModule localRoot currentModule importModule = do
+findInstalledModule :: Maybe Path -> MVar -> MVar -> MorlocMonad Path
+findInstalledModule localRoot currentModule importModule = do
   config <- MM.ask
   mid <- case parseModuleKey (unMVar importModule) of
     Left e -> MM.throwRejected $ "Within module" <+> squotes (pretty currentModule) <> ":" <+> e
@@ -751,7 +1152,7 @@ findBareModule localRoot currentModule importModule = do
   recorded <- liftIO $ hasRecord config importModule
   existingSystem <-
     if recorded
-      then liftIO . fmap catMaybes . mapM getFile $ systemPaths
+      then maybeToList <$> oneForm systemPaths
       else return []
   local <- bareLocalMatch localRoot importModule
   case (existingSystem, local) of
@@ -775,7 +1176,9 @@ findBareModule localRoot currentModule importModule = do
           <> "\n"
           <> "The following paths were searched:\n"
             <+> indent 4 (vsep (map pretty systemPaths))
-          <> "\nMaybe try running: morloc install" <+> pretty (moduleKey mid)
+          <> if midLibrary mid == localLibraryName
+            then "\n" <> localModuleMissing mid
+            else "\nMaybe try running: morloc install" <+> pretty (moduleKey mid)
 
 {- | Install a missing module during `morloc make`. The environment's
 snapshot pin wins (PKG-7), then a pin of the root project (PKG-6), else the
@@ -788,6 +1191,10 @@ autoInstallDep importModule = do
   mid <- case parseModuleKey (unMVar importModule) of
     Left e -> MM.throwRejected e
     Right (m, _) -> return m
+  when (midLibrary mid == localLibraryName) . MM.throwRejected $ localModuleMissing mid
+  ws <- MM.gets stateWorkingSet
+  when (Map.member (moduleKey mid) ws) . MM.throwCompilerBug $
+    "a package this build reads from its working tree was to be installed:" <+> pretty (moduleKey mid)
   metas <- MM.gets statePackageMeta
   snapshot <- MM.gets stateSnapshot
   -- the root project's package is loaded first, so it is last, and its pins
@@ -903,21 +1310,18 @@ parseSnapshotLine ln =
       Right (mid, [])
         | midLibrary mid == stdlibLibrary, Just _ <- src ->
             Left ("a standard library line gives no source: " <> ln)
+        | midLibrary mid == localLibraryName ->
+            Left ("a snapshot holds no module of the library local, which cannot be fetched: " <> ln)
         | Map.notMember (midLibrary mid) shippedOrigins, Nothing <- src ->
             Left ("library " <> midLibrary mid <> " does not ship with the environment, so its line needs a source: " <> ln)
         | otherwise -> Right (moduleKey mid, hash, src)
 
-{- | Give a module path (e.g. "/your/path/foo.loc") find the package metadata.
-It currently only looks for a file named "package.yaml" in the same folder
-as the main "*.loc" file.
--}
-findModuleMetadata :: Path -> IO (Maybe Path)
-findModuleMetadata mainFile =
-  getFile $ MS.combine (MS.takeDirectory mainFile) "package.yaml"
-
-loadModuleMetadata :: Bool -> Path -> MorlocMonad ()
-loadModuleMetadata isRoot main = do
-  maybef <- liftIO $ findModuleMetadata main
+-- | Load the package.yaml of the package rooted at @dir@, the program's
+-- when @isRoot@, and return it; a directory without one has the default.
+-- A package's metadata is read once, from its root (PKG-18).
+loadPackageMetadata :: Bool -> Path -> MorlocMonad PackageMeta
+loadPackageMetadata isRoot dir = do
+  maybef <- liftIO $ getFile (dir </> "package.yaml")
   meta <-
     case maybef of
       (Just f) -> readPackageYaml f
@@ -948,6 +1352,7 @@ loadModuleMetadata isRoot main = do
     Right (Just warning) -> MM.say (pretty warning)
   state <- MM.get
   MM.put (appendMeta meta state)
+  return meta
   where
     appendMeta :: PackageMeta -> MorlocState -> MorlocState
     appendMeta m s = s {statePackageMeta = m : statePackageMeta s}
@@ -1100,6 +1505,8 @@ resolveRequest :: Map.Map Text Origin -> InstallRequest -> MorlocMonad (ModuleId
 resolveRequest origins req = case reqFrom req of
   FromOrigin -> case reqId req of
     Nothing -> MM.throwFailed "an install from an origin names no module"
+    Just mid
+      | midLibrary mid == localLibraryName -> MM.throwRejected (localModuleMissing mid)
     Just mid -> case Map.lookup (midLibrary mid) origins of
       Nothing -> MM.throwRejected $
         "Library" <+> squotes (pretty (midLibrary mid)) <+> "has no recorded origin, so"
@@ -1118,6 +1525,9 @@ resolveRequest origins req = case reqFrom req of
           pretty (renderOrigin origin) <+> "is the origin of several libraries ("
             <> hsep (punctuate "," (map pretty ls)) <> "); install the module as library/name"
     let mid = ModuleId lib repo
+    when (lib == localLibraryName) . MM.throwRejected $
+      squotes (pretty (moduleKey mid)) <+> "cannot be installed from" <+> pretty (renderOrigin origin <> "/" <> repo)
+        <> ": the library" <+> squotes (pretty lib) <> "," <+> localHasNoOrigin
     unless (validModuleName lib) . MM.throwRejected $
       "The library" <+> squotes (pretty lib) <+> "of" <+> pretty (renderOrigin origin <> "/" <> repo)
         <+> "is not of the form [a-z][a-z0-9-]*; record its library with 'morloc library add <library>"
@@ -1136,7 +1546,7 @@ resolveRequest origins req = case reqFrom req of
   FromLocal path -> do
     dir <- liftIO $ MS.makeAbsolute (MS.dropTrailingPathSeparator (MT.unpack path))
     meta <- readPackageMeta dir
-    lib <- localLibrary dir meta
+    lib <- localLibrary meta
     when (MT.null (packageName meta)) . MM.throwRejected $
       pretty (dir </> "package.yaml") <+> "gives no name; an installed package needs one (PKG-1)"
     let mid = ModuleId lib (packageName meta)
@@ -1180,34 +1590,14 @@ readPackageYamlIO f =
     convertPrefix = "Could not convert to expected type: "
     strip m = foldl (\t pre -> maybe t id (MT.stripPrefix pre t)) m [convertPrefix, "Error in $: "]
 
--- | The library of a local package. A package from before the field existed
--- that is a clone of a repository of a shipped library belongs to that
--- library (PKG-1).
-localLibrary :: Path -> PackageMeta -> MorlocMonad Text
-localLibrary dir meta = case packageLibrary meta of
+-- | The library of a local package: the one it gives, else @local@ (PKG-1).
+localLibrary :: PackageMeta -> MorlocMonad Text
+localLibrary meta = case packageLibrary meta of
   Just l -> do
     unless (validModuleName l) . MM.throwRejected $
       "library name" <+> squotes (pretty l) <+> "is not of the form [a-z][a-z0-9-]*"
     return l
-  Nothing -> do
-    url <- liftIO $
-      (MT.strip . MT.pack <$> readProcess "git" ["-C", dir, "remote", "get-url", "origin"] "")
-        `catch` \(_ :: IOException) -> return ""
-    case urlOrigin url >>= shippedLibraryOf of
-      Just l -> return l
-      Nothing -> MM.throwRejected $
-        pretty (dir </> "package.yaml") <+> "gives no library; add a line such as"
-          <+> squotes "library: <your-github-name>" <+> "(PKG-1)"
-  where
-    urlOrigin u =
-      let lowered = MT.toLower u
-          owner prefix = MT.takeWhile (/= '/') <$> MT.stripPrefix prefix lowered
-       in Origin RemoteGithub <$> (owner "https://github.com/" <|> owner "git@github.com:" <|> owner "ssh://git@github.com/")
-
--- | The shipped library whose origin this is, if any. A package with no
--- `library` from a shipped origin belongs to that library (PKG-1).
-shippedLibraryOf :: Origin -> Maybe Text
-shippedLibraryOf o = listToMaybe [l | (l, s) <- Map.toList shippedOrigins, sameOrigin s o]
+  Nothing -> return localLibraryName
 
 {- | Typecheck callback: takes a filepath, returns list of (name, type) exports.
 Passed in from the executable layer to avoid circular imports.
@@ -1301,35 +1691,46 @@ installRequest overwrite gitprot mayTypecheck userRequests inProgress pinMap dep
   config <- MM.ask
   snapshot0 <- MM.gets stateSnapshot
   req <- either MM.throwRejected return (snapshotRoute snapshot0 req0)
-  (mid, from) <- resolveRequest origins req
-  let key = moduleKey mid
-      targetDir = moduleInstallDir config mid
-  case reqId req of
-    Just m | m /= mid -> MM.throwRejected $
-      squotes (pretty (reqText req)) <+> "holds" <+> squotes (pretty key)
-        <> ", not" <+> squotes (pretty (moduleKey m))
-    _ -> return ()
-  if Set.member key inProgress
+  -- MOD-7: an installed `local` module is used as it is; nothing can fetch
+  -- one that is missing. A dependency the build reads from its working tree
+  -- is not installed (PKG-19).
+  ws <- MM.gets stateWorkingSet
+  skipped <- case (reqFrom req, reqId req) of
+    (_, Just m) | depth > 0, Map.member (moduleKey m) ws -> return True
+    (FromOrigin, Just m) | midLibrary m == localLibraryName -> liftIO (isInstalled config m)
+    _ -> return False
+  if skipped
     then return Map.empty
     else do
-      snapshot <- MM.gets stateSnapshot
-      -- Make the fetch honor the authoritative pin (snapshot, else package
-      -- pin) when the request gives no commit.
-      let effHash = case Map.lookup key snapshot of
-            Just (h, _) -> Just h
-            Nothing -> pinHash <$> Map.lookup key pinMap
-          source = either (\p -> ModuleSourceLocal p (reqRef req)) (pinSource effHash . ModuleSourceRemoteGit) from
-          -- PKG-5: an explicit install from an unrecorded owner records the
-          -- library; its dependencies, which may be in the same library,
-          -- see it at once
-          register = case reqFrom req of
-            FromRemote host owner _
-              | reason == ExplicitInstall
-              , isNothing (reqId req)
-              , Map.notMember (midLibrary mid) origins ->
-                  Map.singleton (midLibrary mid) (Origin host owner)
-            _ -> Map.empty
-      reconcileAndDispatch config source register mid targetDir
+      (mid, from) <- resolveRequest origins req
+      let key = moduleKey mid
+          targetDir = moduleInstallDir config mid
+      case reqId req of
+        Just m | m /= mid -> MM.throwRejected $
+          squotes (pretty (reqText req)) <+> "holds" <+> squotes (pretty key)
+            <> ", not" <+> squotes (pretty (moduleKey m))
+        _ -> return ()
+      if Set.member key inProgress
+        then return Map.empty
+        else do
+          snapshot <- MM.gets stateSnapshot
+          -- Make the fetch honor the authoritative pin (snapshot, else package
+          -- pin) when the request gives no commit.
+          let effHash = case Map.lookup key snapshot of
+                Just (h, _) -> Just h
+                Nothing -> pinHash <$> Map.lookup key pinMap
+              source = either (\p -> ModuleSourceLocal p (reqRef req)) (pinSource effHash . ModuleSourceRemoteGit) from
+              -- PKG-5: an explicit install from an unrecorded owner records the
+              -- library; its dependencies, which may be in the same library,
+              -- see it at once
+              register = case reqFrom req of
+                FromRemote host owner _
+                  | reason == ExplicitInstall
+                  , isNothing (reqId req)
+                  , Map.notMember (midLibrary mid) origins ->
+                      Map.singleton (midLibrary mid) (Origin host owner)
+                _ -> Map.empty
+          reconcileAndDispatch config source register mid targetDir
   where
     -- Reads any recorded installed_hash from fdb, compares to the expected
     -- hash from the resolver state, and upgrades DoNotOverwrite to
@@ -1433,13 +1834,16 @@ installRequest overwrite gitprot mayTypecheck userRequests inProgress pinMap dep
       meta <- case metaOrErr of
         Right m -> return m
         Left d -> liftIO (runCleanup tmpDir) >> MM.throwRejected d
-      let shippedFrom = case source of
-            ModuleSourceRemoteGit r -> shippedLibraryOf (Origin (gitRemoteSource r) (gitUsername r))
-            ModuleSourceLocal _ _ -> Just (midLibrary mid)
-          fetchedLibrary = case packageLibrary meta of
-            Just l -> Just l
-            Nothing -> shippedFrom
-          fetched = ModuleId <$> fetchedLibrary <*> (if MT.null (packageName meta) then Nothing else Just (packageName meta))
+      let fetchedLibrary = fromMaybe localLibraryName (packageLibrary meta)
+          fetched = if MT.null (packageName meta) then Nothing else Just (ModuleId fetchedLibrary (packageName meta))
+      case source of
+        ModuleSourceRemoteGit _
+          | fetchedLibrary == localLibraryName -> do
+              liftIO $ runCleanup tmpDir
+              moduleInstallError $
+                "the package fetched for" <+> squotes (pretty key) <+> "is of the library"
+                  <+> squotes (pretty localLibraryName) <> "," <+> localHasNoOrigin
+        _ -> return ()
       case fetched of
         Just f | f == mid -> return ()
         Just f -> do
@@ -1454,7 +1858,7 @@ installRequest overwrite gitprot mayTypecheck userRequests inProgress pinMap dep
         Nothing -> do
           liftIO $ runCleanup tmpDir
           moduleInstallError $
-            "the package.yaml of" <+> squotes (pretty key) <+> "does not give both its library and name (PKG-1)"
+            "the package.yaml of" <+> squotes (pretty key) <+> "gives no name (PKG-1)"
       liftIO $ validateModuleNameMatches name tmpDir `onException` runCleanup tmpDir
 
       -- Reject a module whose declared morloc-version excludes the running
@@ -1482,34 +1886,22 @@ installRequest overwrite gitprot mayTypecheck userRequests inProgress pinMap dep
             removePathForcibly recordPath
             removePathForcibly oldDir
             renameDirectory targetDir oldDir
+            setAsideExposed config mid
             return b
           else return Nothing
       liftIO $ renameDirectory tmpDir targetDir `onException` runCleanup tmpDir
 
       let rollback = liftIO $ do
             removePathForcibly targetDir
-            wipeExposed config mid
             restored <- doesDirectoryExist oldDir
-            when restored $ do
-              renameDirectory oldDir targetDir
-              let oldYaml = targetDir </> "package.yaml"
-              hasYaml <- doesFileExist oldYaml
-              oldMeta <-
-                if hasYaml
-                  then readPackageYamlIO oldYaml >>= \m -> case m of
-                    Right x -> return x
-                    Left d -> do
-                      TIO.hPutStrLn stderr . render $
-                        "warning: the restored module's exposed files were not restored:" <+> d
-                      return defaultValue
-                  else return defaultValue
-              runExpose config mid (packageExpose oldMeta) targetDir
-                `catch` \(e :: SomeException) ->
-                  TIO.hPutStrLn stderr . render $
-                    "warning: the restored module's exposed files were not restored:" <+> pretty (show e)
-              forM_ oldRecord $ \b -> do
-                BL.writeFile (recordPath ++ ".tmp") b
-                renameFile (recordPath ++ ".tmp") recordPath
+            if restored
+              then do
+                renameDirectory oldDir targetDir
+                restoreExposed config mid
+                forM_ oldRecord $ \b -> do
+                  BL.writeFile (recordPath ++ ".tmp") b
+                  renameFile (recordPath ++ ".tmp") recordPath
+              else wipeExposed config mid
 
       depRecorded <- withRollback rollback $ do
         -- Fold this package's morloc-deps into the resolver state.
@@ -1544,8 +1936,7 @@ installRequest overwrite gitprot mayTypecheck userRequests inProgress pinMap dep
           ModuleSourceLocal _ _ ->
             forM_ morlocDeps $ \dep -> case parseModuleKey dep of
               Right (dmid, _)
-                | Map.notMember (midLibrary dmid) shippedOrigins
-                , maybe True (isNothing . mdepSource) (Map.lookup dep depEntries) ->
+                | importNeedsSource depEntries dep ->
                     MM.say $
                       "warning:" <+> squotes (pretty key) <+> "imports" <+> squotes (pretty dep)
                         <> ", whose library does not ship with morloc and which has no morloc-deps source;"
@@ -1652,7 +2043,7 @@ installRequest overwrite gitprot mayTypecheck userRequests inProgress pinMap dep
           TIO.writeFile (recordPath ++ ".tmp") manifestJson
           renameFile (recordPath ++ ".tmp") recordPath
         return recorded
-      liftIO $ removePathForcibly oldDir
+      liftIO $ removePathForcibly oldDir >> dropAsideExposed config mid
       MM.say $ "Installed module" <+> squotes (pretty key)
       return (Map.union register depRecorded)
 
@@ -2157,6 +2548,9 @@ newPackageYaml :: String -> String
 newPackageYaml name =
   unlines
     [ "name: " ++ name
+    , "# A local package is installed only from its directory; give your GitHub"
+    , "# name as the library to share it."
+    , "library: local"
     , "version: 0.1.0"
     , "homepage: null"
     , "synopsis: null"

@@ -1,6 +1,6 @@
 # The generated DNA is an enum.Enum whose member values are the ordinals, so
 # a member is built back from an ordinal by calling the class.
-from mlc_types._local.main import DNA
+from mlc_types.local.main import DNA
 
 
 def complement(x):

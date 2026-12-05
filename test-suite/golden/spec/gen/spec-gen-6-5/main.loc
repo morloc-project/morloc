@@ -1,0 +1,17 @@
+-- GEN-6: a package named mlc, whose record holds a type of another package,
+-- builds in C++ and Rust.
+module mlc (yearCpp, yearRust)
+
+import root-cpp
+import root-rust
+import time (TimeParse)
+
+record Job where
+  parse :: TimeParse
+  n :: Int
+
+source Cpp from "f.hpp" ("year" as yearCpp)
+source Rust from "f.rs" ("year" as yearRust)
+
+yearCpp :: Job -> Int
+yearRust :: Job -> Int

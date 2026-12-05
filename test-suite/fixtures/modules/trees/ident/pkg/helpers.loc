@@ -1,0 +1,4 @@
+module helpers (h)
+
+h :: Int
+h = 1

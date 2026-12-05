@@ -26,7 +26,7 @@ import Morloc.Namespace.Prim
 import Morloc.Namespace.State
 import Morloc.Namespace.Type
 
-import Morloc.Data.Doc (pretty, render, (<+>), squotes)
+import Morloc.Data.Doc (hsep, pretty, punctuate, render, squotes, vsep, (<+>))
 import Morloc.Frontend.Typecheck (isPattern)
 import Morloc.Typecheck.Internal (mapTypeUChildren, prettyTypeU)
 import qualified Morloc.BaseTypes as BT
@@ -72,6 +72,7 @@ import qualified Morloc.Version
 import qualified Morloc.Monad as MM
 import Control.Monad.Except (catchError, throwError)
 import Morloc.ProgramBuilder.Build (buildProgram, discardStagingDir, withStagingCleanup)
+import Morloc.ProgramBuilder.Expose (stageExposures)
 
 -- | Typecheck an installed module's entry file, giving each exported name
 -- with its type. The state is left as it was. A rejection comes back with
@@ -326,10 +327,25 @@ resolveEnvPrefix =
   MM.liftIO SC.managedPrefix
     >>= either (MM.throwFailed . pretty) (\p -> MM.modify' (\s -> s {stateEnvPrefix = p}))
 
+-- | Name the working trees a build read packages from (PKG-19), other than
+-- the program's own package: the members of its workspace it used, and the
+-- package that holds an entry that is a program of its own.
+reportWorkingTrees :: MorlocMonad ()
+reportWorkingTrees = do
+  program <- MM.gets stateProgramPackage
+  workspace <- MM.gets stateWorkspace
+  shown <- filter ((/= program) . fst) <$> Nexus.usedWorkingTrees
+  unless (null shown) $ do
+    MM.say $
+      maybe mempty (\w -> "workspace" <+> pretty w <> ": ") workspace
+        <> "from working trees:" <+> hsep (punctuate "," (map (pretty . fst) shown))
+    MM.sayV $ vsep [pretty k <+> pretty (wtRoot t) | (k, t) <- shown]
+
 -- | Typecheck, realize and emit the nexus and every pool.
 emitProgram :: TranslateFn -> Maybe Path -> Code -> MorlocMonad (Script, Script, [WrapperFile], [Script])
 emitProgram translateFn path code =
   resolveEnvPrefix >> typecheck path code
+    >>= (\x -> reportWorkingTrees >> stageExposures >> return x)
     -- Evaluate applied lambdas. gASTs run in the pure nexus evaluator, which
     -- cannot hold a native closure, so let-bound lambdas are always inlined
     -- there; rASTs become pools, where a multiply-used lambda is kept as a

@@ -1,0 +1,6 @@
+module tpkg.test (u)
+
+import weena/tpkg (t)
+
+u :: Int
+u = t

@@ -1,0 +1,9 @@
+-- The run log's {version} is the program's package version, not that of a
+-- package it imports (root-py and its dependencies have versions of their
+-- own).
+module logver (one)
+
+import root-py
+
+one :: Int -> Int
+one x = x + 1

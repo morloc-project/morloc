@@ -63,8 +63,8 @@ modelCheck = testCase "model/check.sh passes" $ do
     ExitSuccess -> return ()
     ExitFailure _ -> assertFailure (out <> err)
 
--- | The frontend on a program under test-suite/fixtures/modules, with that
--- directory's library standing for the installed modules.
+-- | The frontend on a program under test-suite/fixtures/modules, with its
+-- state directory standing for the environment's.
 runFixture :: Bool -> FilePath -> IO (Either MorlocError [AnnoS (Indexed TypeU) Many Int])
 runFixture autoInstall rel = do
   root <- SD.makeAbsolute "test-suite/fixtures/modules"
@@ -72,9 +72,46 @@ runFixture autoInstall rel = do
   let path = root <> "/" <> rel
   code <- MT.pack <$> readFile path
   ((x, _), _) <-
-    MM.runMorlocMonad Nothing 0 config {configLibrary = root <> "/library", configState = root} defaultValue
-      (MM.modify (\st -> st {stateAutoInstall = autoInstall}) >> typecheckFrontend (Just path) (Code code))
+    MM.runMorlocMonad Nothing 0 config {configLibrary = root <> "/state/library", configState = root <> "/state"} defaultValue
+      (MM.modify (\st -> st {stateAutoInstall = autoInstall, stateWorkspaceChoice = Just WorkspaceFound}) >> typecheckFrontend (Just path) (Code code))
   return x
+
+-- | The frontend on a fixture program, with the workspace chosen, and the
+-- state it leaves.
+runFixtureIn :: Bool -> WorkspaceChoice -> FilePath -> IO (Either MorlocError [AnnoS (Indexed TypeU) Many Int], MorlocState)
+runFixtureIn autoInstall choice =
+  runFixtureWith (\s -> s {stateAutoInstall = autoInstall, stateWorkspaceChoice = Just choice})
+
+-- | The frontend on a fixture program in the state @f@ sets up, and the
+-- state it leaves.
+runFixtureWith :: (MorlocState -> MorlocState) -> FilePath -> IO (Either MorlocError [AnnoS (Indexed TypeU) Many Int], MorlocState)
+runFixtureWith f rel = do
+  root <- SD.makeAbsolute "test-suite/fixtures/modules"
+  config <- emptyConfig
+  let path = root <> "/" <> rel
+  code <- MT.pack <$> readFile path
+  ((x, _), st) <-
+    MM.runMorlocMonad Nothing 0 config {configLibrary = root <> "/state/library", configState = root <> "/state"} defaultValue
+      (MM.modify f >> typecheckFrontend (Just path) (Code code))
+  return (x, st)
+
+-- | A fixture program the frontend accepts, whose final state passes @check@.
+acceptFixtureWhere :: String -> WorkspaceChoice -> FilePath -> (MorlocState -> Assertion) -> TestTree
+acceptFixtureWhere name choice rel check =
+  testCase name $
+    runFixtureIn True choice rel >>= \case
+      (Right _, st) -> check st
+      (Left e, _) -> assertFailure $ "expected acceptance, got: " <> show e
+
+-- | A fixture program refused with @needle@ in the diagnostic.
+rejectFixtureIn :: String -> Bool -> WorkspaceChoice -> MT.Text -> FilePath -> TestTree
+rejectFixtureIn name autoInstall choice needle rel =
+  testCase name $
+    runFixtureIn autoInstall choice rel >>= \case
+      (Right _, _) -> assertFailure "expected rejection"
+      (Left (Rejected _ d), _) ->
+        assertBool ("diagnostic lacks " <> MT.unpack needle <> ": " <> MT.unpack (render d)) (needle `MT.isInfixOf` render d)
+      (Left e, _) -> assertFailure $ "expected a user error, got: " <> show e
 
 acceptFixture :: String -> FilePath -> TestTree
 acceptFixture name rel =

@@ -293,6 +293,7 @@ data MakeOptions = MakeOptions
   , moBuildParentDir :: Maybe Path
   , moOffline :: Bool
   , moRebuild :: Maybe RebuildRecipe
+  , moWorkspace :: Maybe String
   }
 
 -- | Safe defaults for paths that re-enter the make pipeline without the full
@@ -313,6 +314,7 @@ defaultMakeOptions =
     , moBuildParentDir = Nothing
     , moOffline = False
     , moRebuild = Nothing
+    , moWorkspace = Nothing
     }
 
 -- | Resolve build parameters by layering, lowest to highest: the build
@@ -352,6 +354,7 @@ applyMakeOptions mopts s =
     -- applyMakeOptions runs only on build paths (make / make --install /
     -- install --build); auto-install defaults on there unless --offline.
     , stateAutoInstall = not (moOffline mopts)
+    , stateWorkspaceChoice = Mod.parseWorkspaceChoice . Just <$> moWorkspace mopts
     }
 
 -- | Compile a morloc program and optionally install it.
@@ -490,6 +493,7 @@ cmdMakeWith args verbosity config buildConfig path code progKey = do
               , moBuildParentDir = makeBuildDir args
               , moOffline = makeOffline args
               , moRebuild = recipe
+              , moWorkspace = makeWorkspace args
               }
       if makeInstall args
         then
@@ -690,6 +694,7 @@ cmdTypecheck args _ config buildConfig = do
               -- tree; a typecheck never builds, so the tree is discarded
               -- whether or not the check passed.
               ( do
+                  chooseWorkspace (typecheckWorkspace args)
                   MM.modify (\st -> st {statePlacement = Just []})
                   pools <- Build.withStagingCleanup (M.typecheck path code >>= (generatePools . snd))
                   Build.discardStagingDir
@@ -706,11 +711,15 @@ cmdTypecheck args _ config buildConfig = do
               verbosity
               config
               buildConfig
-              (M.typecheckFrontend path code)
+              (chooseWorkspace (typecheckWorkspace args) >> M.typecheckFrontend path code)
               >>= reportWarnings
               |>> writeFrontendTypecheckOutput verbosity
           putDoc (result <> "\n")
           return passed
+
+-- | The workspace a --workspace value chooses (PKG-20).
+chooseWorkspace :: Maybe String -> MorlocMonad ()
+chooseWorkspace w = MM.modify (\st -> st {stateWorkspaceChoice = Mod.parseWorkspaceChoice . Just <$> w})
 
 reportWarnings :: ((a, [MT.Text]), MorlocState) -> IO ((a, [MT.Text]), MorlocState)
 reportWarnings r@((_, msgs), _) = MM.printWarnings msgs >> return r
@@ -754,7 +763,7 @@ cmdDump :: DumpCommand -> Int -> Config.Config -> BuildConfig -> IO Bool
 cmdDump args _ config buildConfig = do
   (path, code) <- readScript (dumpExpression args) (dumpScript args)
   let verbosity = dumpVerbose args
-  ((x, msgs), st) <- MM.runMorlocMonad Nothing verbosity config buildConfig (F.parse path code)
+  ((x, msgs), st) <- MM.runMorlocMonad Nothing verbosity config buildConfig (chooseWorkspace (dumpWorkspace args) >> F.parse path code)
   MM.printWarnings msgs
   case x of
     (Left e) -> do
@@ -807,7 +816,7 @@ cmdTypes :: TypesCommand -> Config.Config -> BuildConfig -> IO Bool
 cmdTypes args config buildConfig = do
   (path, code) <- readScript False (typesScript args)
   r@((result, _), _) <-
-    MM.runMorlocMonad Nothing (typesVerbose args) config buildConfig (M.emitPoolScripts translator path code)
+    MM.runMorlocMonad Nothing (typesVerbose args) config buildConfig (chooseWorkspace (typesWorkspace args) >> M.emitPoolScripts translator path code)
   case result of
     Left _ -> MM.writeMorlocReturn r
     Right pools -> do

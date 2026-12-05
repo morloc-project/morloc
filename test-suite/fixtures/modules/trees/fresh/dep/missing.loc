@@ -1,0 +1,6 @@
+module dep.missing (m)
+
+import weena/dep.absent (a)
+
+m :: Int
+m = a

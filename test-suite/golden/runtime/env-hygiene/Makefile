@@ -16,7 +16,7 @@ all:
 	_MORLOC_ENV=e _MORLOC_ENV_CONTRACT=1 ./nexus envOf _MORLOC_ENV_CONTRACT >> obs.txt 2>> obs.err
 	MORLOC_NO_SHM=1 morloc make -o nexus2 main.loc > make.out 2> make.err && echo UNEXPECTED >> obs.txt || echo OK >> obs.txt
 	grep -q "MORLOC_SHM=off" make.err && echo OK >> obs.txt || echo UNEXPECTED >> obs.txt
-	env -u _MORLOC_ENV_CONTRACT _MORLOC_ENV=e morloc versions | grep -q '"env_version":"1.0"' && echo OK >> obs.txt || echo UNEXPECTED >> obs.txt
+	env -u _MORLOC_ENV_CONTRACT _MORLOC_ENV=e morloc versions | grep -q '"env_version":"1.1"' && echo OK >> obs.txt || echo UNEXPECTED >> obs.txt
 
 clean:
 	rm -rf nexus nexus2 pools __pycache__ *.err *.out

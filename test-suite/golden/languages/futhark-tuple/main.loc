@@ -1,4 +1,4 @@
-module main (twSum, tTag, tScaled, tMat)
+module futhark-tuple (twSum, tTag, tScaled, tMat)
 
 import root
 import root-cpp

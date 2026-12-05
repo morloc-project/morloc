@@ -1,0 +1,4 @@
+module badkey (t)
+
+t :: Int
+t = 1

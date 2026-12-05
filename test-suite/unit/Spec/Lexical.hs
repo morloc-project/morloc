@@ -268,8 +268,9 @@ lexTests =
         g :: (Int, (Int, Int)) -> (Int, Int)
         g t = .(.0, .1.1) t
         |]
-    , accept
+    , rejectSaying
         "spec-lex-7-6"
+        "names a submodule of the package 'main'"
         [r|
         module main.sub (f)
         f :: Int -> Int

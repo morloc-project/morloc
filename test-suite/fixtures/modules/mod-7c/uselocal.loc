@@ -1,0 +1,6 @@
+module main (f)
+
+import local/present (localValue)
+
+f :: Int
+f = localValue

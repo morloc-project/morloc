@@ -1,0 +1,10 @@
+-- A test suite's imports are installed with the pins and sources of its
+-- package's test-deps (PKG-21): bob/mock is fetched from the source the
+-- test-deps give, here refused at an unreachable proxy, rather than refused
+-- for its library's lack of an origin.
+module tpkg.test (two)
+
+import bob/mock (mock)
+
+two :: Int
+two = 2

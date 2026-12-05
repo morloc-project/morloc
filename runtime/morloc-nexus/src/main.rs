@@ -403,6 +403,14 @@ fn main() {
         }
     }
 
+    // Canonicalize once; reused below to resolve relative pool exec paths
+    // and the build directory's staged libraries.
+    let abs_manifest = std::fs::canonicalize(&manifest_path).ok();
+    let manifest_dir = abs_manifest
+        .as_ref()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+
     // Propagate nexus + manifest absolute paths to pools. SLURM remote
     // dispatch (libmorloc.so::remote_call) needs _MORLOC_NEXUS_PATH to
     // wrap a sbatch invocation of `<nexus> --call-packet ...`. Both
@@ -428,20 +436,17 @@ fn main() {
                 .map(|v| std::env::split_paths(&v).collect())
                 .unwrap_or_default();
             // libmorloc + morloc-shipped libs live under the nexus's own prefix.
-            // A user-installed C++ library lives under the environment's shared
-            // module prefix, <state>/modules/lib. Natively state == the nexus
-            // prefix (so prefix/modules/lib is correct); in a container the state
-            // dir is mounted separately and MORLOC_STATE names it, so add that
-            // too. This runtime search path is what makes a user .so LOAD;
-            // resolving it from the running environment (rather than a baked
-            // rpath) keeps the pool relocatable.
+            // The shared libraries the program's packages provide are staged in
+            // the build directory's expose/lib (PKG-23). This runtime search path
+            // is what makes such a .so LOAD; resolving it from the build
+            // directory (rather than a baked rpath) keeps the pool relocatable.
             let mut dirs: Vec<std::path::PathBuf> = vec![
                 prefix.join("lib"),
                 prefix.join("share/morloc/lib"),
-                prefix.join("modules/lib"),
             ];
-            if let Some(state) = morloc_runtime_types::env::STATE.get() {
-                dirs.push(std::path::PathBuf::from(state).join("modules/lib"));
+            let staged = manifest_dir.join("expose").join("lib");
+            if staged.is_dir() {
+                dirs.push(staged);
             }
             for dir in dirs {
                 if !entries.contains(&dir) {
@@ -461,8 +466,6 @@ fn main() {
         #[cfg(target_os = "macos")]
         crate::process::set_startup_env("OBJC_DISABLE_INITIALIZE_FORK_SAFETY", "YES");
     }
-    // Canonicalize once; reused below to resolve relative pool exec paths.
-    let abs_manifest = std::fs::canonicalize(&manifest_path).ok();
     match &abs_manifest {
         Some(p) => crate::process::set_startup_env(morloc_runtime_types::env::MANIFEST_PATH.name, p),
         None => crate::process::set_startup_env(morloc_runtime_types::env::MANIFEST_PATH.name, &manifest_path),
@@ -529,10 +532,6 @@ fn main() {
     // caller's CWD; source imports in pools resolve via __file__-relative
     // paths (Python sys.path) or script-relative paths (R .morloc.source).
     {
-        let manifest_dir = abs_manifest
-            .as_ref()
-            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-            .unwrap_or_else(|| std::path::PathBuf::from("."));
         for pool in manifest.pools.iter_mut() {
             if let Some(last) = pool.exec.last_mut() {
                 if std::path::Path::new(last).is_relative() {

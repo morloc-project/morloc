@@ -110,7 +110,7 @@ import qualified Morloc.Monad as MM
 import qualified Morloc.Version as MV
 import Morloc.Quasi
 import qualified Morloc.System as MS
-import Morloc.ProgramBuilder.Build (stagingPoolsDir)
+import Morloc.ProgramBuilder.Build (stagedExposeDir, stagingPoolsDir)
 import qualified Morloc.TypeEval as TE
 
 -- HACK: repeating these here is hacky
@@ -293,7 +293,7 @@ instance {-# OVERLAPPABLE #-} (HasTypeF e) => HasCppType e where
         | T.any (== '$') x = do
             let typeTs = tyArgs ps
             ts' <- mapM f typeTs
-            -- A generated template in its module's header goes by its
+            -- A generated template in its package's header goes by its
             -- qualified name, any other by its identifier.
             public <- CMS.gets translatorPublic
             ddefs <- CMS.gets translatorDataDefs
@@ -312,7 +312,7 @@ instance {-# OVERLAPPABLE #-} (HasTypeF e) => HasCppType e where
       complainT :: Text -> CppTranslator ()
       complainT msg = CMS.modify $ \st -> st {translatorErrors = msg : translatorErrors st}
 
-      -- A generated type declared in its module's header goes by its
+      -- A generated type declared in its package's header goes by its
       -- qualified name (GEN-4); any other by the name given.
       publicOr :: TVar -> MDoc -> CppTranslator MDoc
       publicOr gv d = maybe d pretty . Map.lookup gv <$> CMS.gets translatorPublic
@@ -498,7 +498,7 @@ instance {-# OVERLAPPABLE #-} (HasTypeF e) => HasCppType e where
             msg
               | generated =
                   "the record " <> gv <> " refers to itself, and its C++ definition cannot be"
-                    <> " generated in its module's header; give it a C++ form, `record Cpp => "
+                    <> " generated in its package's header; give it a C++ form, `record Cpp => "
                     <> gv <> " = \"<struct-name>\"`, naming a struct you write"
               | otherwise =
                   "Recursive type alias `" <> gv <> "` has no concrete C++ mapping. "
@@ -590,7 +590,7 @@ data CppTranslatorState = CppTranslatorState
   , translatorTypeHomes :: Map.Map TVar TypeHome
   -- ^ The declaring module and name of every declared type (GEN-4).
   , translatorPublic :: Map.Map TVar Text
-  -- ^ The generated types this pool declares in their module's header,
+  -- ^ The generated types this pool declares in their package's header,
   -- each with its qualified name (GEN-6).
   , translatorHandles :: Map.Map TVar [(Key, TypeF)]
   -- ^ The generated records that refer to themselves, each a handle to its
@@ -626,7 +626,7 @@ data CppTranslatorState = CppTranslatorState
   -- ^ The generated records of the pool, each defined from its declaration
   -- (GEN-9).
   , translatorRecordNames :: Map.Map TVar Text
-  -- ^ The qualified C++ name of each: in its module's header, or in the
+  -- ^ The qualified C++ name of each: in its package's header, or in the
   -- pool (GEN-10).
   }
 
@@ -3433,7 +3433,7 @@ variantIsUserMapped gv cvText = do
 -- the standard library and other such types, so that the header compiles
 -- ahead of every sourced file. Any other generated type is declared in the
 -- pool under its pool-local name (GEN-10). Each header is returned with its
--- module path.
+-- package path.
 planPublicTypes :: [SerialManifold] -> CppTranslator [([Text], Text)]
 planPublicTypes es = do
   homes <- CMS.gets translatorTypeHomes
@@ -3449,14 +3449,14 @@ planPublicTypes es = do
       selfRef gd = recursiveRecord (gdVar gd) (gdFields gd)
       recDefs = Map.filter ((== "struct") . gdForm) defs
       recursive = Map.keysSet (Map.filter selfRef recDefs)
-      -- A record may be declared in its module's header when it has a
+      -- A record may be declared in its package's header when it has a
       -- module and each of its parameters is spelled by an identifier.
       recCands =
         Map.filterWithKey
           (\gv gd -> Map.member gv homes && all (isIdentifier . nativeParam) (nativeParams gd))
           recDefs
   ddefs <- CMS.gets translatorDataDefs
-  -- A generated template may be declared in its module's header when each
+  -- A generated template may be declared in its package's header when each
   -- of its parameters is spelled by an identifier.
   let dataCands = Map.filterWithKey (\gv dd -> Map.member gv homes && all (isIdentifier . nativeParam) (nativeDataParams dd)) ddefs
   allVarOccs <- filterM (\(FV gv (CV cv), _, _) -> not <$> variantIsUserMapped gv cv) (collectCppVariants es)
@@ -3468,7 +3468,7 @@ planPublicTypes es = do
           [ Map.keysSet recDefs, Map.keysSet ddefs
           , Set.fromList [gv | (FV gv _, _, _) <- allVarOccs], Set.fromList [gv | (FV gv _, _) <- enumOccs] ]
       -- An unused type (GEN-6) is declared only where a sourced file can name
-      -- it, its module's header, and only when it can be written there.
+      -- it, its package's header, and only when it can be written there.
       writable gv = Set.notMember gv known && Map.member gv homes && spellableHome gv
       spellableHome gv = and [not (Set.member c cppReservedComponents) && isIdentifier c | Just h <- [Map.lookup gv homes], c <- typeHomePath h]
       exRecs0 =
@@ -3505,9 +3505,9 @@ planPublicTypes es = do
       recCands' = recCands <> exRecs
       dataCands' = dataCands <> exDatas
       qualified gv = maybe (unTVar gv) (\h -> qualifiedCppName h) (Map.lookup gv homes)
-      -- A record not in its module's header is defined in the pool, after
+      -- A record not in its package's header is defined in the pool, after
       -- the sourced files, under a pool-private name (GEN-10).
-      -- One flat namespace per module, at global scope, so no name a field
+      -- One flat namespace per package, at global scope, so no name a field
       -- spells unqualified (`geom::Point`) resolves inside it.
       privateName gv = "::" <> maybe ("mlc_pool_::" <> tvarIdentifier gv) (\h -> "mlc_pool_" <> encodeModulePath (typeHomePath h) <> "::" <> typeHomeName h) (Map.lookup gv homes)
       install cands = do
@@ -3651,7 +3651,7 @@ planPublicTypes es = do
                 <> (if null handleGvs then [] else ["#if __has_include(<mlc_rec.hpp>)", "#include <mlc_rec.hpp>", "#endif"])
                 <> ["#include" <+> dquotes (pretty (cppHeaderPath p)) | p <- deps]
                 <> ["namespace mlc::types::" <> pretty (T.intercalate "::" path) <+> "{"]
-                <> decls
+                <> [pretty (rootQualify (Set.fromList ["std", "mlc"] <> Map.keysSet depRoots) (render (vsep decls)))]
                 <> ["}", ""]
       return (path, render body)
 
@@ -3661,7 +3661,7 @@ planPublicTypes es = do
     checkComponents homes gv =
       mapM_
         (\c -> complain ("the generated C++ type for " <> unTVar gv <> " cannot be written: its namespace would hold `"
-                          <> c <> "`, which is not an identifier, is a C++ keyword, or is a namespace the generated code names"))
+                          <> c <> "`, which is not an identifier or is a C++ keyword"))
         [c | Just h <- [Map.lookup gv homes], c <- typeHomePath h, Set.member c cppReservedComponents || not (isIdentifier c)]
     checkFields gd =
       mapM_
@@ -3673,7 +3673,7 @@ planPublicTypes es = do
         [(n, os) | (n, os) <- Map.toList (Map.fromListWith (flip (<>)) [(n, [o]) | (n, o) <- named]), length os > 1]
 
 -- | The generated records' names and definitions, the closure's unused ones
--- included under their public names, which only their modules' headers
+-- included under their public names, which only their packages' headers
 -- spell (GEN-6).
 recordsWithExtras :: CppTranslator (Map.Map TVar Text, Map.Map TVar GenDef)
 recordsWithExtras = do
@@ -3760,11 +3760,38 @@ cppStdHeaderOf =
   where
     fixedWidth = ["int8_t", "int16_t", "int32_t", "int64_t", "uint8_t", "uint16_t", "uint32_t", "uint64_t"]
 
--- | Words a generated namespace component may not be (GEN-5): C++
--- keywords, and the namespaces a generated header names without
--- qualification, which a namespace of that name would capture.
+-- | Words a generated namespace component may not be (GEN-5).
 cppReservedComponents :: Set.Set Text
-cppReservedComponents = Set.insert "std" (Set.insert "mlc" cppKeywords)
+cppReservedComponents = cppKeywords
+
+-- | Write each name under one of the given namespaces from the global scope
+-- (@std::string@ as @::std::string@), so that no namespace of a generated
+-- type's path, which may be named @std@ or @mlc@, captures it (GEN-6).
+-- Literals are left as they are.
+rootQualify :: Set.Set Text -> Text -> Text
+rootQualify roots = T.concat . go Nothing
+  where
+    go prev t = case T.uncons t of
+      Nothing -> []
+      Just (q, rest)
+        | q == '"' || (q == '\'' && maybe True (not . DC.isAlphaNum) prev) ->
+            let (lit, after) = literal q rest
+             in T.cons q lit : go (Just q) after
+      Just (c, _)
+        | DC.isAlpha c || c == '_'
+        , maybe True (\p -> not (DC.isAlphaNum p || p == '_' || p == ':')) prev ->
+            let (w, after) = T.span (\x -> DC.isAlphaNum x || x == '_') t
+                w' = if Set.member w roots && "::" `T.isPrefixOf` after then "::" <> w else w
+             in w' : go (snd <$> T.unsnoc w) after
+      Just (c, rest) -> T.singleton c : go (Just c) rest
+    literal q s = case T.uncons s of
+      Nothing -> ("", "")
+      Just ('\\', r) -> case T.uncons r of
+        Just (e, r') -> let (b, a) = literal q r' in (T.pack ['\\', e] <> b, a)
+        Nothing -> ("\\", "")
+      Just (c, r)
+        | c == q -> (T.singleton c, r)
+        | otherwise -> let (b, a) = literal q r in (T.cons c b, a)
 
 -- | C++ keywords, which no generated field may be (GEN-5).
 cppKeywords :: Set.Set Text
@@ -3786,7 +3813,7 @@ cppKeywords =
 -- for every generated record, returned apart so the signatures can precede
 -- every definition in the pool.
 -- | The generated records of the pool (GEN-9): the definition of each one
--- its module's header does not hold, in the pool after the sourced files
+-- its package's header does not hold, in the pool after the sourced files
 -- (GEN-10); the declaration of every record's marshalling node; and, late,
 -- the conversions of its fields (GEN-14) and the node's steps.
 generateRecords :: LowerConfig CppTranslatorM -> [SerialAST] -> CppTranslator ([MDoc], [MDoc], [MDoc])
@@ -4111,21 +4138,20 @@ handleFlagsAndPaths srcs = do
     $ stateSources state
 
   home <- MM.asks configHome
-  stateDir <- MM.asks configState
-  let -- Search the runtime include dir (home) and the environment's shared C++
-      -- module prefix (state/modules/include), where a user-installed library's
-      -- headers live.
-      mlcInclude = ["-I" <> MS.shellQuote (home <> "/include"), "-I" <> MS.shellQuote (stateDir <> "/modules/include")]
+  let -- Search the runtime include dir (home) and the headers the program's
+      -- packages expose, staged in the build's expose directory (PKG-23);
+      -- the pool compiles with the build directory as its working directory.
+      mlcInclude = ["-I" <> MS.shellQuote (home <> "/include"), "-I" <> MS.shellQuote "expose/include"]
       mlcPch = ["-include", "morloc_pch.hpp"]
       -- No runtime rpath to home/lib: the pool is relocatable and finds
       -- libmorloc via LD_LIBRARY_PATH exported by the nexus at launch, which
       -- guarantees it loads the same libmorloc the nexus resolved. The
-      -- state/modules/lib search dir covers a user library referenced by a
+      -- expose/lib search dir covers a package's library referenced by a
       -- `-l` from cxx-flags; its runtime load is likewise handled
       -- by the nexus LD_LIBRARY_PATH export, not a baked rpath.
       -- -rdynamic exports the pool's own symbols, so the crash handler's
       -- backtrace names generated manifolds rather than printing offsets.
-      mlcLib = ["-L" <> MS.shellQuote (home <> "/lib"), "-L" <> MS.shellQuote (stateDir <> "/modules/lib"), "-lmorloc", "-lcppmorloc", "-lpthread", "-rdynamic"]
+      mlcLib = ["-L" <> MS.shellQuote (home <> "/lib"), "-L" <> MS.shellQuote "expose/lib", "-lmorloc", "-lcppmorloc", "-lpthread", "-rdynamic"]
 
   return
     ( filter (isJust . srcPath) srcs'
@@ -4151,10 +4177,9 @@ cppModuleIncludeDirs reg = fmap catMaybes . mapM dirOf . filter isCpp
         -- compiled sources use.
         (".", base) -> do
           home <- MM.asks configHome
-          stateDir <- MM.asks configState
           found <-
             liftIO . fmap catMaybes . mapM getFile $
-              getHeaderPaths home stateDir base [".h", ".hpp", ".hxx"]
+              getHeaderPaths home base [".h", ".hpp", ".hxx"]
           case found of
             (x : _) -> Just . MS.takeDirectory <$> liftIO (MS.canonicalizePath x)
             [] -> return Nothing
@@ -4208,8 +4233,7 @@ flagAndPath reg src@Source {srcLang = srcL, srcPath = Just p} | LR.poolOf reg sr
     lookupHeader :: String -> MorlocMonad Path
     lookupHeader base = do
       home <- MM.asks configHome
-      state <- MM.asks configState
-      let allPaths = getHeaderPaths home state base [".h", ".hpp", ".hxx"]
+      let allPaths = getHeaderPaths home base [".h", ".hpp", ".hxx"]
       existingPaths <- liftIO . fmap catMaybes . mapM getFile $ allPaths
       case existingPaths of
         (x : _) -> liftIO $ MS.canonicalizePath x
@@ -4218,24 +4242,26 @@ flagAndPath reg src@Source {srcLang = srcL, srcPath = Just p} | LR.poolOf reg sr
     lookupLib :: String -> MorlocMonad [String]
     lookupLib base = do
       home <- MM.asks configHome
-      state <- MM.asks configState
+      exposeLib <- (</> "lib") <$> stagedExposeDir
       let libnamebase = filter DC.isAlphaNum (map DC.toLower base)
       let libname = P.sharedLibName P.hostPlatform libnamebase  -- lib<name>.so | .dylib
-      let allPaths = getLibraryPaths home state base libname
+      let allPaths = getLibraryPaths home exposeLib base libname
       existingPaths <- liftIO . fmap catMaybes . mapM getFile $ allPaths
-      moduleLibDir <- liftIO . MS.canonicalizePath $ MS.joinPath [state, "modules", "lib"]
+      exposeLibDir <- liftIO $ MS.canonicalizePath exposeLib
       case existingPaths of
         (libpath : _) -> do
           libdir <- liftIO . MS.canonicalizePath . MS.takeDirectory $ libpath
-          -- A lib in the shared module prefix is found at run time via the
-          -- nexus-exported LD_LIBRARY_PATH, so it needs no baked rpath -- and an
-          -- absolute rpath there would pin the pool to the build-time state
-          -- path, breaking relocation. A lib elsewhere (a module's own
-          -- state/src tree) is not on that export, so it keeps the rpath.
+          -- A lib a package exposes is staged in the build's expose/lib,
+          -- which the pool's flags search and the nexus puts on
+          -- LD_LIBRARY_PATH, so it needs no baked rpath -- an absolute rpath
+          -- would pin the pool to the staging path. A lib elsewhere is not on
+          -- that export, so it keeps the rpath.
           -- Comma form (`-Wl,-rpath,DIR`), accepted by both GNU ld and macOS ld64
           -- (which rejects the GNU `-Wl,-rpath=DIR` form).
-          let rpathFlags = ["-Wl,-rpath," <> MS.shellQuote libdir | libdir /= moduleLibDir]
-          return $ rpathFlags <> ["-L" <> MS.shellQuote libdir, "-l" <> libnamebase]
+          return $
+            if libdir == exposeLibDir
+              then ["-l" <> libnamebase]
+              else ["-Wl,-rpath," <> MS.shellQuote libdir, "-L" <> MS.shellQuote libdir, "-l" <> libnamebase]
         [] -> return []
 flagAndPath reg src@Source {srcLang = srcL, srcPath = Nothing} | LR.poolOf reg srcL == cppLang = return (src, [], Nothing)
 flagAndPath _ _ = MM.throwCompilerBug $ "flagAndPath should only be called for C++ functions"
@@ -4248,11 +4274,11 @@ getFile x = do
       then Just x
       else Nothing
 
--- `home` is the immutable runtime root (runtime headers/libs); `state` is the
--- mutable state root where installed module resources live
--- (state/modules/include/<mod>) and the plane source (state/src/<mod>).
-getHeaderPaths :: Path -> Path -> String -> [String] -> [Path]
-getHeaderPaths home state base exts = [path <> ext | path <- paths, ext <- exts]
+-- `home` is the immutable runtime root (runtime headers/libs). A package's
+-- exposed headers are namespaced by library and package (PKG-23), so a bare
+-- header name never names one.
+getHeaderPaths :: Path -> String -> [String] -> [Path]
+getHeaderPaths home base exts = [path <> ext | path <- paths, ext <- exts]
   where
     paths =
       map
@@ -4261,23 +4287,21 @@ getHeaderPaths home state base exts = [path <> ext | path <- paths, ext <- exts]
         , ["include", base]
         , [base, base]
         , [home, "include", base]
-        , [state, "modules", "include", base]
-        , [state, "src", base, base]
         , ["/usr/include", base]
         , ["/usr/local/include", base]
         ]
 
+-- | Candidate paths of a source's shared library; @exposeLib@ is the
+-- build's staged library directory (PKG-23).
 getLibraryPaths :: Path -> Path -> String -> String -> [Path]
-getLibraryPaths home state base sofile =
+getLibraryPaths home exposeLib base sofile =
   map
     MS.joinPath
     [ [sofile]
     , ["lib", sofile]
     , [base, sofile]
     , [home, "lib", sofile]
-    , [state, "modules", "lib", sofile]
-    , [state, "src", base, sofile]
-    , [state, "src", base, "lib", sofile]
+    , [exposeLib, sofile]
     ]
 
 -- | Whether a type holds a function value anywhere: a closure of any

@@ -1,0 +1,5 @@
+name: tpkg
+library: weena
+test-deps:
+  py-deps:
+    pytest: {}

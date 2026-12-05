@@ -1,6 +1,6 @@
 #pragma once
-#include "mlc/types/_local/main.hpp"
-namespace t = mlc::types::_local::main;
+#include "mlc/types/local/main.hpp"
+namespace t = mlc::types::local::main;
 inline int fb(const t::B& b) { return b.y; }
 inline int fe(t::E e) { return e == t::E::Green ? 1 : 0; }
 inline int fbox(const t::Wrap<int>&) { return 0; }

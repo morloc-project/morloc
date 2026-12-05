@@ -1,14 +1,17 @@
 --' A type name denotes the declaration in scope where it is written. The
 --' library's signatures name `Batch`, `P`, `Color`, `Shape` and `Tree`,
 --' which this module never imports, and this module declares different
---' types of those names. Both declarations of each pass through one C++
---' pool and one Rust pool, where each is a distinct generated type.
+--' types of those names. The library is a package of its own, a member of
+--' this directory's workspace, since two modules of one package may not
+--' declare generated types of one name (GEN-5). Both declarations of each
+--' pass through one C++ pool and one Rust pool, where each is a distinct
+--' generated type.
 module main (total, viaSink, field, own, both, colors, shapes, trees)
 
 import root-py
 import root-cpp
 import root-rust
-import .lib (mk, withSink, mkP, getx, red, circle, leafy, rank, area, isLeaf)
+import local/typelib (mk, withSink, mkP, getx, red, circle, leafy, rank, area, isLeaf)
 
 record P where
   z :: Str

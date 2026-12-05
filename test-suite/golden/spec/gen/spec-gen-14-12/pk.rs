@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicI64, Ordering};
-use crate::mlc::types::_local::main::R;
+use crate::mlc::types::local::main::R;
 
 static UNPACKS: AtomicI64 = AtomicI64::new(0);
 

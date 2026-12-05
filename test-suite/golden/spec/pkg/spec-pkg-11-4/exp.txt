@@ -1,0 +1,8 @@
+forced install failed
+x = 1
+// built by v1
+v1 lib
+rbmod
+rbmod
+rbmod
+rbmod

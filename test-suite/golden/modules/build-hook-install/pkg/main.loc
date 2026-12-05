@@ -1,0 +1,6 @@
+module hookpkg (sub)
+
+import root-py
+
+sub :: Int -> Int -> Int
+sub x y = x - y

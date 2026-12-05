@@ -2,7 +2,7 @@
 # uint8 array, not a list of enum members. Constructing one Python object per
 # base would defeat the purpose of the tier, so nothing here indexes the
 # buffer element by element; a single base is returned as its member.
-from mlc_types._local.main import DNA
+from mlc_types.local.main import DNA
 
 
 def byte_size(xs):

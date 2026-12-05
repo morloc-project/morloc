@@ -1,0 +1,4 @@
+name: badkey
+library: weena
+test-deps:
+  local-deps: {}

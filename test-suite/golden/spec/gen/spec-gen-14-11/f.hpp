@@ -1,8 +1,8 @@
 #pragma once
 #include <vector>
-#include "mlc/types/_local/main.hpp"
-using mlc::types::_local::main::Tree;
-using mlc::types::_local::main::Tree_fields;
+#include "mlc/types/local/main.hpp"
+using mlc::types::local::main::Tree;
+using mlc::types::local::main::Tree_fields;
 inline Tree mk(int n) {
   Tree_fields f;
   f.t = n / 10.0;

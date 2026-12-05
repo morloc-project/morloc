@@ -1,5 +1,5 @@
-import mlc_types._local.main as m
-from mlc_types._local.main import B, E, V, Wrap
+import mlc_types.local.main as m
+from mlc_types.local.main import B, E, V, Wrap
 
 
 def fa(a):
