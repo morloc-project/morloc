@@ -232,10 +232,12 @@ message st e = case e of
   _ -> MM.makeMorlocError st e
 
 install :: Int -> Maybe EType -> MorlocMonad ()
-install k et = MM.modify' $ \s -> case stateSignatures s of
-  GMap idmap sigmap -> case Map.lookup k sigmap of
-    Just (Monomorphic t) -> s {stateSignatures = GMap idmap (Map.insert k (Monomorphic t {termGeneral = et}) sigmap)}
-    _ -> s
+install k et = do
+  GMap idmap sigmap <- MM.gets stateSignatures
+  case Map.lookup k sigmap of
+    Just (Monomorphic t) ->
+      MM.modify' $ \s -> s {stateSignatures = GMap idmap (Map.insert k (Monomorphic t {termGeneral = et}) sigmap)}
+    _ -> MM.throwCompilerBug $ "term" <+> pretty k <+> "is generalized, but it is not a monomorphic term"
 
 -- | Run an action on a copy of the state, which is then restored: collecting
 -- and checking copy index-keyed state. A program's error is returned; a

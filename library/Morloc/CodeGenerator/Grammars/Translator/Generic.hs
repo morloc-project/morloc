@@ -105,13 +105,17 @@ translate lang srcs es = do
           , not (null ps)
           ]
   generatedData <- gets stateGeneratedData
+  dataDecls <-
+    sequence
+      [ maybe (MM.throwCompilerBug ("the generated `data` type" <+> pretty v <+> "has no declaration")) (return . (,) q . snd) (dataDeclOfName general v)
+      | Just p <- [classPrefix]
+      , (q, v) <- Map.toList generatedData
+      , (p <> ".") `MT.isPrefixOf` q
+      ]
   let datas =
         Map.fromList
           [ (q, if all (null . snd) ctors then EnumShape (map fst ctors) else VariantShape [(n, length fs) | (n, fs) <- ctors])
-          | Just p <- [classPrefix]
-          , (q, v) <- Map.toList generatedData
-          , (p <> ".") `MT.isPrefixOf` q
-          , Just (_, ctors) <- [dataDeclOfName general v]
+          | (q, ctors) <- dataDecls
           ]
   (declaredDefs, _) <- genDefs lang (Set.fromList [v | (q, (_, v)) <- Map.toList generated, Map.member q langClasses])
   let classOf = Map.fromList [(v, q) | (q, (_, v)) <- Map.toList generated, Map.member q langClasses]
@@ -119,6 +123,8 @@ translate lang srcs es = do
       byClass t = case t of
         NamF o (FV g c) ps rs -> NamF o (FV g (maybe c CV (Map.lookup g classOf))) (map (fmap byClass) ps) [(k, byClass x) | (k, x) <- rs]
         _ -> mapChildren byClass t
+      -- A record the language cannot declare on its own has no definition
+      -- here; a use of it is refused where its type is resolved.
       declared = Map.fromList [(q, [(k, byClass t) | (k, t) <- gdFields gd]) | (q, (_, v)) <- Map.toList generated, Map.member q langClasses, Just gd <- [Map.lookup v declaredDefs]]
   pyClasses <- either (MM.throwRejected . vsep . map pretty) return $
     pythonClasses langClasses parameterized datas (Set.fromList (ldKeywords desc)) declared es
@@ -296,16 +302,7 @@ debugLog d = do
 
 translateSource :: LangDescriptor -> Path -> MorlocMonad MDoc
 translateSource desc p = do
-  -- Reject early if the file is missing. The path is what the user
-  -- wrote in `from "..."`; it must exist somewhere the build can see.
-  -- Without this, a missing source surfaces as a confusing runtime
-  -- ImportError / module-not-found inside the pool.
-  exists <- liftIO $ Dir.doesFileExist p
-  isDir <- liftIO $ Dir.doesDirectoryExist p
-  unless exists . MM.throwRejected $
-    if isDir
-      then "Source path is a directory, not a file:" <+> pretty p
-      else "Source file not found:" <+> pretty p
+  MM.requireSourceFile p
   let p' = MT.stripPrefixIfPresent "./" (MT.pack p)
   if ldQualifiedImports desc
     then do

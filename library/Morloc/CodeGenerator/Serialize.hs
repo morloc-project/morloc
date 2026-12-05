@@ -1082,7 +1082,8 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
 
     renderStorageSchema :: Int -> TVar -> TypeF -> MorlocMonad Text
     renderStorageSchema m v a = do
-      ast <- Serial.makeSerialAST m lang (BT.handleStorageTypeF v a)
+      stored <- maybe (MM.throwCompilerBugAt m ("not a handle type:" <+> pretty v)) return (BT.handleStorageTypeF v a)
+      ast <- Serial.makeSerialAST m lang stored
       Serial.schemaOfHeld m lang ast
 
     -- The payload of a Try's Ok arm, or the type unchanged when it is not
@@ -1800,7 +1801,19 @@ refuseHostFunction m e = case e of
   MapOptionalN _ _ _ x -> refuseHostFunction m x
   IntrinsicN _ _ _ xs -> mapM_ (refuseHostFunction m) xs
   NativeToWireN _ _ x -> refuseHostFunction m x
-  _ -> return ()
+  ManN {} -> return ()
+  LoopN {} -> return ()
+  AppExeN {} -> return ()
+  PatN {} -> return ()
+  DeserializeN {} -> return ()
+  WireToNativeN {} -> return ()
+  ExeN {} -> return ()
+  LogN {} -> return ()
+  RealN {} -> return ()
+  IntN {} -> return ()
+  StrN {} -> return ()
+  EnumN {} -> return ()
+  NullN {} -> return ()
 
 refuseHostVar :: Int -> Int -> MorlocMonad ()
 refuseHostVar m i = do

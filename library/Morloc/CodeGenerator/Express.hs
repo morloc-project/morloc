@@ -43,8 +43,6 @@ import Morloc.CodeGenerator.IFile
   , bracketSliceSteps
   )
 import Morloc.CodeGenerator.Infer
-import Morloc.CodeGenerator.LanguageDescriptor (ldAllowStringNull, loadLangDescriptorFromText)
-import qualified Morloc.DataFiles as DF
 import qualified Morloc.Language as ML
 import Morloc.CodeGenerator.Namespace
 import Morloc.Data.Doc
@@ -476,30 +474,7 @@ cacheWrapExpr (PolyManifold l m form k inner) = do
     Just lbl ->
       PolyManifold l m form k (PolyCacheBody lbl m argsList inner')
     Nothing -> PolyManifold l m form k inner'
-cacheWrapExpr (PolyApp f args) =
-  PolyApp <$> cacheWrapExpr f <*> mapM cacheWrapExpr args
-cacheWrapExpr (PolyPat g app) = PolyPat g <$> mapM cacheWrapExpr app
-cacheWrapExpr (PolyCacheBody lbl m args body) =
-  PolyCacheBody lbl m args <$> cacheWrapExpr body
-cacheWrapExpr (PolyLet i e1 e2) =
-  PolyLet i <$> cacheWrapExpr e1 <*> cacheWrapExpr e2
-cacheWrapExpr (PolyReturn x) = PolyReturn <$> cacheWrapExpr x
-cacheWrapExpr (PolyIf c t' e) =
-  PolyIf <$> cacheWrapExpr c <*> cacheWrapExpr t' <*> cacheWrapExpr e
-cacheWrapExpr (PolyDoBlock ti x) = PolyDoBlock ti <$> cacheWrapExpr x
-cacheWrapExpr (PolyEval ti x) = PolyEval ti <$> cacheWrapExpr x
-cacheWrapExpr (PolyCoerce c ti x) = PolyCoerce c ti <$> cacheWrapExpr x
-cacheWrapExpr (PolyList v ts xs) = PolyList v ts <$> mapM cacheWrapExpr xs
-cacheWrapExpr (PolyTuple v xs) =
-  PolyTuple v <$> mapM (\(t, x) -> (,) t <$> cacheWrapExpr x) xs
-cacheWrapExpr (PolyRecord o v ps rs) =
-  PolyRecord o v ps <$>
-    mapM (\(k, (t, x)) -> (,) k . (,) t <$> cacheWrapExpr x) rs
-cacheWrapExpr (PolyIntrinsic ti intr xs) =
-  PolyIntrinsic ti intr <$> mapM cacheWrapExpr xs
-cacheWrapExpr (PolyRemoteInterface l ti is rf inner) =
-  PolyRemoteInterface l ti is rf <$> cacheWrapExpr inner
-cacheWrapExpr leaf = return leaf
+cacheWrapExpr e = mapPolySubExprsM cacheWrapExpr e
 
 -- | Walk a 'PolyHead' and wrap every 'PolyManifold' body in a
 -- 'PolyDebugWrap'. Gated entirely on 'stateDebugTrace' so a build
@@ -535,24 +510,7 @@ addDebugWraps (PolyHead lang midx args body) = do
 -- an enclosing 'PolyManifold' of the same midx.
 hasDebugWrapAt :: Int -> PolyExpr -> Bool
 hasDebugWrapAt m (PolyDebugWrap m' _ _) | m == m' = True
-hasDebugWrapAt m (PolyDebugWrap _ _ inner) = hasDebugWrapAt m inner
-hasDebugWrapAt m (PolyManifold _ _ _ _ inner) = hasDebugWrapAt m inner
-hasDebugWrapAt m (PolyCacheBody _ _ _ inner) = hasDebugWrapAt m inner
-hasDebugWrapAt m (PolyReturn e) = hasDebugWrapAt m e
-hasDebugWrapAt m (PolyLet _ e1 e2) = hasDebugWrapAt m e1 || hasDebugWrapAt m e2
-hasDebugWrapAt m (PolyApp h xs) = hasDebugWrapAt m h || any (hasDebugWrapAt m) xs
-hasDebugWrapAt m (PolyPat _ app) = any (hasDebugWrapAt m) app
-hasDebugWrapAt m (PolyDoBlock _ e) = hasDebugWrapAt m e
-hasDebugWrapAt m (PolyEval _ e) = hasDebugWrapAt m e
-hasDebugWrapAt m (PolyCoerce _ _ e) = hasDebugWrapAt m e
-hasDebugWrapAt m (PolyIf a b c) = hasDebugWrapAt m a || hasDebugWrapAt m b || hasDebugWrapAt m c
--- Kept symmetric with 'debugWrapExpr', which recurses into each of these.
-hasDebugWrapAt m (PolyList _ _ xs) = any (hasDebugWrapAt m) xs
-hasDebugWrapAt m (PolyTuple _ xs) = any (hasDebugWrapAt m . snd) xs
-hasDebugWrapAt m (PolyRecord _ _ _ rs) = any (hasDebugWrapAt m . snd . snd) rs
-hasDebugWrapAt m (PolyIntrinsic _ _ xs) = any (hasDebugWrapAt m) xs
-hasDebugWrapAt m (PolyRemoteInterface _ _ _ _ inner) = hasDebugWrapAt m inner
-hasDebugWrapAt _ _ = False
+hasDebugWrapAt m e = any (hasDebugWrapAt m) (polySubExprs e)
 
 -- | A wrap passes its body's value through the wire form, which a function
 -- made by host code does not have (HOST-9), so a body returning a function
@@ -578,32 +536,7 @@ debugWrapExpr (PolyManifold l m form k inner) = do
         Nothing -> return ()
       let argsList = collectArgs form
       return $ PolyManifold l m form k (PolyDebugWrap m argsList inner')
-debugWrapExpr (PolyApp head' args') =
-  PolyApp <$> debugWrapExpr head' <*> mapM debugWrapExpr args'
-debugWrapExpr (PolyPat g app) = PolyPat g <$> mapM debugWrapExpr app
-debugWrapExpr (PolyCacheBody lbl m args' body) =
-  PolyCacheBody lbl m args' <$> debugWrapExpr body
-debugWrapExpr (PolyDebugWrap m args' body) =
-  PolyDebugWrap m args' <$> debugWrapExpr body
-debugWrapExpr (PolyLet i e1 e2) =
-  PolyLet i <$> debugWrapExpr e1 <*> debugWrapExpr e2
-debugWrapExpr (PolyReturn x) = PolyReturn <$> debugWrapExpr x
-debugWrapExpr (PolyIf c t' e) =
-  PolyIf <$> debugWrapExpr c <*> debugWrapExpr t' <*> debugWrapExpr e
-debugWrapExpr (PolyDoBlock ti x) = PolyDoBlock ti <$> debugWrapExpr x
-debugWrapExpr (PolyEval ti x) = PolyEval ti <$> debugWrapExpr x
-debugWrapExpr (PolyCoerce c ti x) = PolyCoerce c ti <$> debugWrapExpr x
-debugWrapExpr (PolyList v ts xs) = PolyList v ts <$> mapM debugWrapExpr xs
-debugWrapExpr (PolyTuple v xs) =
-  PolyTuple v <$> mapM (\(t, x) -> (,) t <$> debugWrapExpr x) xs
-debugWrapExpr (PolyRecord o v ps rs) =
-  PolyRecord o v ps <$>
-    mapM (\(k, (t, x)) -> (,) k . (,) t <$> debugWrapExpr x) rs
-debugWrapExpr (PolyIntrinsic ti intr xs) =
-  PolyIntrinsic ti intr <$> mapM debugWrapExpr xs
-debugWrapExpr (PolyRemoteInterface l ti is rf inner) =
-  PolyRemoteInterface l ti is rf <$> debugWrapExpr inner
-debugWrapExpr leaf = return leaf
+debugWrapExpr e = mapPolySubExprsM debugWrapExpr e
 
 -- | The user-written sourced function a manifold body ends in a call of,
 -- looking through the returns, bindings and wrappers around that call.
@@ -1294,37 +1227,25 @@ dispatchListLit midx cidx lang userT userTV userArgs xs' = do
 -- check lives here rather than in the pool printer, which is pure and can only
 -- abort with a call stack naming the compiler instead of the program.
 --
--- The scan runs before the descriptor is consulted so that a program with no
--- NUL-bearing literal -- which is nearly all of them -- pays one 'T.any' per
--- literal and never reads a descriptor.
+-- The scan runs before the language registry is consulted, so a literal with
+-- no NUL costs one 'T.any'.
 checkStringNul :: Int -> Lang -> Text -> MorlocMonad ()
 checkStringNul idx lang s
   | not (T.any (== '\0') s) = return ()
-  | langAllowsStringNul lang = return ()
-  | otherwise =
-      MM.throwSourcedError idx $
-        "This string literal contains a NUL byte, which the"
-        <+> pretty (ML.langName lang)
-        <+> "pool cannot represent in its native string type."
-        <+> "Move the literal to a language that can (Python, C++, or the"
-        <+> "nexus itself), or remove the NUL byte."
-        <+> "See the allow_string_null field in the language's lang.yaml."
-
--- | Whether a language's native string type admits an embedded NUL, read from
--- the embedded lang.yaml registry. A language with no descriptor, or one whose
--- descriptor does not parse, is treated as permissive -- the same default the
--- descriptor itself carries, so an unreadable descriptor cannot turn into a
--- spurious rejection of the user's program.
-langAllowsStringNul :: Lang -> Bool
-langAllowsStringNul lang =
-  case lookup (T.unpack (ML.langName lang)) embeddedRegistry of
-    Just yamlText -> case loadLangDescriptorFromText yamlText of
-      Right desc -> ldAllowStringNull desc
-      Left _ -> True
-    Nothing -> True
-  where
-    embeddedRegistry =
-      [(n, DF.embededFileText ef) | (n, ef) <- DF.langRegistryFiles]
+  | otherwise = do
+      reg <- MM.gets stateLangRegistry
+      case LR.registryAllowStringNull reg (ML.langName lang) of
+        Nothing -> MM.throwCompilerBugAt idx $ "language" <+> squotes (pretty (ML.langName lang)) <+> "is not registered"
+        Just True -> return ()
+        Just False ->
+          MM.throwSourcedError idx $
+            "This string literal contains a NUL byte, which the"
+            <+> pretty (ML.langName lang)
+            <+> "pool cannot represent in its native string type."
+            <+> "Move the literal to a language that can ("
+            <> hsep (punctuate "," (map pretty (LR.registryNulLanguages reg) <> ["or the nexus itself"]))
+            <> "), or remove the NUL byte."
+            <+> "See the allow_string_null field in the language's lang.yaml."
 
 dispatchPrimLit ::
   Int ->                  -- midx

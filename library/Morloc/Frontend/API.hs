@@ -137,6 +137,10 @@ parse f (Code code) = do
   case Parser.readProgram Nothing f code parserState mempty of
     (Left (pos, e)) -> MM.throwRejectedSource (posSrcLoc pos) (pretty e)
     (Right (mainDag0, mainState)) -> do
+      evalMode <- MM.gets stateEvalMode
+      when (evalMode && Map.size mainDag0 > 1) . MM.throwRejected $
+        "An eval input is one expression in one module, but this eval input declares"
+          <+> hsep (punctuate "," (map pretty (Map.keys mainDag0)))
       rejectBareSiblingImports mainDag0
       mainDag <- either MM.throwRejected return (keyEntrySiblings mainDag0)
       forM_ [k | k <- Map.keys mainDag, Map.notMember k mainDag0] $ \k -> do

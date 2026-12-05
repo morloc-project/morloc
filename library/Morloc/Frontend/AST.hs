@@ -76,9 +76,9 @@ setExport export = f
     f (ExprI i (ModE m es)) = ExprI i (ModE m (map f es))
     f e = e
 
--- | Collect all 'Source' declarations from a module.
-findSources :: ExprI -> [Source]
-findSources (ExprI _ (SrcE ss)) = [ss]
+-- | Collect all 'Source' declarations from a module, each with its index.
+findSources :: ExprI -> [(Int, Source)]
+findSources (ExprI i (SrcE ss)) = [(i, ss)]
 findSources (ExprI _ (ModE _ es)) = concatMap findSources es
 findSources _ = []
 

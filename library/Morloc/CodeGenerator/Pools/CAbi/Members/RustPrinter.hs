@@ -231,7 +231,8 @@ printExpr (IIntrinsicIFileWalk sid mt pathExpr h runtimeArgs) =
 -- A Rust value is decoded into its declared type, so a literal already has
 -- the decoder's form.
 printExpr (IIntrinsicConform _ e) = printExpr e
-printExpr _ = error "RustPrinter: this intrinsic/expression is unsupported in Rust v1"
+printExpr (IForeignCall _ _ _) = error "morloc bug: a Rust foreign call reached printExpr; it is built as IRawExpr"
+printExpr (IRemoteCall _ _ _ _) = error "morloc bug: a Rust remote call reached printExpr; it is built as IRawExpr"
 
 -- | The serializer a manifold's result goes through; 'rustReply' recognizes it.
 putValueFn :: MDoc

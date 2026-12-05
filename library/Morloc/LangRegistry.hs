@@ -32,6 +32,7 @@ module Morloc.LangRegistry
   , registryIsCompiled
   , registryRunCommand
   , registryAllowStringNull
+  , registryNulLanguages
   , registryForkWorkers
   , registryMakeExtension
   , registryMakeSourcePoolName
@@ -242,6 +243,11 @@ registryRunCommand reg name = lreRunCommand <$> lookupLang name reg
 registryAllowStringNull :: LangRegistry -> Text -> Maybe Bool
 registryAllowStringNull reg name = lreAllowStringNull <$> lookupLang name reg
 
+-- | The pool languages whose native strings can hold a NUL byte. A hosted
+-- guest has no pool of its own.
+registryNulLanguages :: LangRegistry -> [Text]
+registryNulLanguages = Map.keys . Map.filter (\e -> lreAllowStringNull e && isNothing (lreHost e)) . lrEntries
+
 -- | True if the language's pool forks a worker per call (FOLD-9).
 registryForkWorkers :: LangRegistry -> Text -> Maybe Bool
 registryForkWorkers reg name = lreForkWorkers <$> lookupLang name reg
@@ -293,7 +299,7 @@ instance Aeson.FromJSON LangYamlMeta where
       <*> o .:? "run_command" .!= []
       <*> o .:? "serial_type" .!= "bytes"
       <*> o .:? "preamble" .!= []
-      <*> o .:? "allow_string_null" .!= True
+      <*> o .: "allow_string_null"
       <*> o .:? "fork_workers" .!= False
       <*> o .:? "host"
       <*> o .:? "generated_types" .!= noTypeKinds

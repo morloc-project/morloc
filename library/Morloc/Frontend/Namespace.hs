@@ -80,6 +80,7 @@ copyState oldIdx newIdx = do
       , stateHashIncludePaths = stateHashIncludePaths s
       , stateSourceMap = updateMap (stateSourceMap s)
       , stateSourceText = stateSourceText s
+      , stateSourceSites = stateSourceSites s
       , stateBuildConfig = stateBuildConfig s
       , stateLangParams = stateLangParams s
       , stateModuleName = stateModuleName s

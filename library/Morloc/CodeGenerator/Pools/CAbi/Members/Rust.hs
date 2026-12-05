@@ -2083,9 +2083,12 @@ makeClosureDispatch closureAsts closureTable es = do
   return (map fst results, Map.fromList (map snd results))
   where
     inTable (NativeManifold i _ _ _) = Map.member i closureTable
+    closureCaptureType :: Int -> Arg (Or TypeS TypeF) -> RustM TypeF
+    closureCaptureType i (Arg j o) =
+      maybe (error ("morloc bug: capture " <> show j <> " of closure " <> show i <> " has no native type")) return (orNativeType o)
     one (NativeManifold i _ form _) = do
-      let ctxTs = [t | Arg _ o <- manifoldContext form, Just t <- [orNativeType o]]
-          bndTs = [t | Arg _ t <- manifoldBound form]
+      ctxTs <- mapM (closureCaptureType i) (manifoldContext form)
+      let bndTs = [t | Arg _ t <- manifoldBound form]
           -- inTable guaranteed membership, so this key is present.
           (capScs, bndScs, resSc) = closureTable Map.! i
           (capAsts, bndAsts, resAst) = closureAsts Map.! i
@@ -4057,7 +4060,8 @@ rustLowerConfig mask makers pool userArms =
                   <> "::<" <> hcat (punctuate ", " (ts ++ restTs ++ [resT])) <> ">"
                   <> tupled ["&" <> acc, x]
           return (papplySteps step argTs f xs)
-        _ -> return f
+        _ | null xs -> return f
+          | otherwise -> error "morloc bug: a Rust partial application has no function result type"
     , lcForeignCall = \socketFile mid args ->
         let argList = "&[" <> hcat (punctuate ", " [a <+> "as *const u8" | a <- args]) <> "]"
          in [idoc|::rustmorloc::foreign_call(#{dquotes socketFile}, #{pretty mid}, #{argList})|]

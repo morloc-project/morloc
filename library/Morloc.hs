@@ -426,8 +426,9 @@ buildEmitted nexus envspec wrappers pools = do
 -- typeclasses, instances, or source foreign code. The check is fully
 -- recursive so a forbidden construct cannot hide inside a nested
 -- let/where/do block (the only grammatical path is a forced
--- expression). It walks only the root DAG node -- the user-written code
--- -- so imported modules (separate nodes) are never inspected.
+-- expression). It walks only the root DAG node -- the user-written code,
+-- which the parser holds to one module -- so imported modules (separate
+-- nodes) are never inspected.
 --
 -- In sandbox mode ('stateEvalSandbox' = Just), two further gates apply
 -- to the untrusted expression: no directly-written IO intrinsic (Gate 1)
@@ -438,9 +439,8 @@ checkEvalRestrictions :: DAG MVar Import ExprI -> MorlocMonad ()
 checkEvalRestrictions dag = do
   sandbox <- MM.gets stateEvalSandbox
   case DAG.roots dag of
-    [] -> return ()
-    (root : _) -> case Map.lookup root dag of
-      Nothing -> return ()
+    [root] -> case Map.lookup root dag of
+      Nothing -> MM.throwCompilerBug $ "eval DAG root" <+> squotes (pretty root) <+> "has no node"
       Just (ExprI _ (ModE _ body), edges) -> do
         mapM_ (AST.checkExprI (checkExpr sandbox)) body
         -- Gate 2: match on the resolved target MVar (the DAG child key),
@@ -449,7 +449,8 @@ checkEvalRestrictions dag = do
         -- facade may re-export terms drawn from non-listed modules. Inert
         -- (Maybe is Foldable) when not sandboxed.
         mapM_ (\allowed -> mapM_ (checkImport allowed) edges) sandbox
-      Just _ -> return ()
+      Just (ExprI i _, _) -> MM.throwCompilerBugAt i $ "eval DAG root" <+> squotes (pretty root) <+> "is not a module"
+    roots -> MM.throwCompilerBug $ "an eval DAG has one root, this one has" <+> pretty (length roots)
   where
     checkExpr :: Maybe (Set.Set MVar) -> ExprI -> MorlocMonad ()
     checkExpr _ (ExprI i (SrcE _)) =

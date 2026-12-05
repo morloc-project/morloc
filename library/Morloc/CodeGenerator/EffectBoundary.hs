@@ -793,7 +793,9 @@ adaptCallbackParams lang m hv ds (PolyManifold l mi (ManifoldPart ctx bnd) k bod
             Map.insert i (Idx m hostT) (Map.insert i' (Idx m t) (stateArgTypes st))}
           let bs' = [if j == i then Arg j (Just hostT) else a | a@(Arg j _) <- bs]
           return (bs', PolyLet i' adapted (substBndVar i i' t b))
-    adaptOne acc _ = return acc
+      | otherwise = return (bs, b)
+    adaptOne _ (_, Arg i Nothing) =
+      MM.throwCompilerBugAt m $ "parameter" <+> pretty i <+> "of a callback has no type, so whether it needs adapting is unknown"
 adaptCallbackParams _ _ _ _ e = return e
 
 -- | Which way a value crosses between morloc and a host. A host has no
@@ -1049,7 +1051,7 @@ adapt dir lang g hv@(HostView scope _ _ _ _) d t0 e
                     let dk = declField hv k d
                     x' <- adapt dir lang g (withinRecord name hv) dk ft x
                     return (k, (Idx i (hostType (withinRecord name hv) dk ft), x'))
-                  Nothing -> return (k, (Idx i ty, x))
+                  Nothing -> MM.throwCompilerBugAt g $ "field" <+> pretty k <+> "of a record literal is not in its type" <+> pretty name
               | (k, (Idx i ty, x)) <- rs ]
             return $ PolyRecord o v ps rs'
       PolyCoerce c@CoerceToOptional (Idx i ty) x

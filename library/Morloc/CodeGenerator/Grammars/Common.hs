@@ -1115,8 +1115,8 @@ collectRecordsWhere wanted e0@(SerialManifold i0 _ _ _ _) =
     serialExpr _ e = return $ foldlSE (<>) [] e
 
     seekRecs :: Int -> TypeF -> [(FVar, Int, [(Key, TypeF)])]
-    seekRecs m (NamF _ v@(FV _ (CV c)) _ rs) | wanted c = [(v, m, rs)] <> concatMap (seekRecs m . snd) rs
-    seekRecs m (NamF _ _ _ rs) = concatMap (seekRecs m . snd) rs
+    seekRecs m (NamF _ v@(FV _ (CV c)) ps rs) | wanted c = [(v, m, rs)] <> concatMap (seekRecs m) (tyArgs ps <> map snd rs)
+    seekRecs m (NamF _ _ ps rs) = concatMap (seekRecs m) (tyArgs ps <> map snd rs)
     seekRecs m (FunF ts t) = concatMap (seekRecs m) (t : ts)
     seekRecs m (AppF t ts) = concatMap (seekRecs m) (t : tyArgs ts)
     seekRecs _ (UnkF _) = []
@@ -1125,10 +1125,8 @@ collectRecordsWhere wanted e0@(SerialManifold i0 _ _ _ _) =
     -- A back-reference contributes nothing new: the record it names
     -- is already visited at the NamF site that introduced the cycle.
     seekRecs _ (RecF _ _) = []
-    -- An enum is a leaf: no fields, so no records beneath it.
-    seekRecs _ (EnumF _ _ _) = []
-    -- A variant's arms can hold records, so they are walked.
-    seekRecs d (VariantF _ _ as) = concatMap (concatMap (seekRecs d) . snd) as
+    seekRecs m (EnumF _ ps _) = concatMap (seekRecs m) (tyArgs ps)
+    seekRecs m (VariantF _ ps as) = concatMap (seekRecs m) (tyArgs ps <> concatMap snd as)
 
 
 -- | The record a type names, as itself, a back-reference to it, or a

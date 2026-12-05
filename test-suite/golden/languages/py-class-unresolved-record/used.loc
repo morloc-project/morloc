@@ -1,0 +1,15 @@
+-- The same record used by a Python function is refused at its use.
+module main (px)
+
+import root-py
+
+newtype Mat
+type Cpp => Mat = "std::vector<double>"
+
+record Pt where
+  m :: Mat
+  x :: Int
+record Py => Pt = dataclass
+
+source Py from "f.py" ("px")
+px :: Pt -> Int

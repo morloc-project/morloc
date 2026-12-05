@@ -105,6 +105,7 @@ module Morloc.CodeGenerator.Namespace
   , foldlNE
   , polySubExprs
   , mapPolySubExprs
+  , mapPolySubExprsM
   , foldlSA
   , foldlNA
 
@@ -170,7 +171,8 @@ module Morloc.CodeGenerator.Namespace
 
 import Morloc.CodeGenerator.Nominal
 import Data.Foldable (toList)
-import Control.Monad.Identity (runIdentity)
+import Control.Monad.Identity (Identity (..), runIdentity)
+import Data.Functor.Const (Const (..))
 import qualified Data.Char as Char
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -1025,56 +1027,46 @@ foldlNE f b (WireToNativeN_ _ _ _ _ xs) = foldl f b xs
 foldlNE f b (NativeToWireN_ _ _ x) = f b x
 foldlNE f b (LoopN_ _ starts body) = foldl f b (map snd starts <> loopBodyLeaves body)
 
--- | Direct 'PolyExpr' children, for structural traversal. 'PolyExpr' has no
--- fold/'MFunctor' instance (unlike 'SerialExpr'/'NativeExpr'), so this is the
--- one place enumerating every constructor's sub-expressions -- keep it in sync
--- when adding a 'PolyExpr' constructor or a structural walk will silently drop
--- the new node's children.
--- | Apply a function to each immediate subexpression.
+-- | Apply a function to each immediate subexpression. 'PolyExpr' has no
+-- fold or 'MFunctor' instance, so this match and 'polySubExprs' are the
+-- places that enumerate every constructor's sub-expressions; both are
+-- exhaustive, so a new constructor must be added here.
+mapPolySubExprsM :: Applicative m => (PolyExpr -> m PolyExpr) -> PolyExpr -> m PolyExpr
+mapPolySubExprsM f e = case e of
+  PolyManifold l m form k x -> PolyManifold l m form k <$> f x
+  PolyRemoteInterface l t is rf x -> PolyRemoteInterface l t is rf <$> f x
+  PolyLet i a b -> PolyLet i <$> f a <*> f b
+  PolyReturn x -> PolyReturn <$> f x
+  PolyApp h xs -> PolyApp <$> f h <*> traverse f xs
+  PolyPat g app -> PolyPat g <$> traverse f app
+  PolyCacheBody lbl m as x -> PolyCacheBody lbl m as <$> f x
+  PolyDebugWrap m as x -> PolyDebugWrap m as <$> f x
+  PolyList v ts xs -> PolyList v ts <$> traverse f xs
+  PolyTuple v xs -> PolyTuple v <$> traverse (\(t, x) -> (,) t <$> f x) xs
+  PolyRecord o v ps rs -> PolyRecord o v ps <$> traverse (\(k, (t, x)) -> (,) k . (,) t <$> f x) rs
+  PolyDoBlock t x -> PolyDoBlock t <$> f x
+  PolyEval t x -> PolyEval t <$> f x
+  PolyCoerce c t x -> PolyCoerce c t <$> f x
+  PolyIf a b c -> PolyIf <$> f a <*> f b <*> f c
+  PolyLoop t ids x -> PolyLoop t ids <$> f x
+  PolyLoopContinue xs -> PolyLoopContinue <$> traverse f xs
+  PolyIntrinsic t i xs -> PolyIntrinsic t i <$> traverse f xs
+  PolyVariant t n i xs -> PolyVariant t n i <$> traverse f xs
+  PolyBndVar {} -> pure e
+  PolyLetVar {} -> pure e
+  PolyExe {} -> pure e
+  PolyLog {} -> pure e
+  PolyReal {} -> pure e
+  PolyInt {} -> pure e
+  PolyStr {} -> pure e
+  PolyEnum {} -> pure e
+  PolyNull {} -> pure e
+
 mapPolySubExprs :: (PolyExpr -> PolyExpr) -> PolyExpr -> PolyExpr
-mapPolySubExprs f e = case e of
-  PolyManifold l m form k x -> PolyManifold l m form k (f x)
-  PolyRemoteInterface l t is rf x -> PolyRemoteInterface l t is rf (f x)
-  PolyLet i a b -> PolyLet i (f a) (f b)
-  PolyReturn x -> PolyReturn (f x)
-  PolyApp h xs -> PolyApp (f h) (map f xs)
-  PolyPat g app -> PolyPat g (fmap f app)
-  PolyCacheBody lbl m as x -> PolyCacheBody lbl m as (f x)
-  PolyDebugWrap m as x -> PolyDebugWrap m as (f x)
-  PolyList v ts xs -> PolyList v ts (map f xs)
-  PolyTuple v xs -> PolyTuple v [(t, f x) | (t, x) <- xs]
-  PolyRecord o v ps rs -> PolyRecord o v ps [(k, (t, f x)) | (k, (t, x)) <- rs]
-  PolyDoBlock t x -> PolyDoBlock t (f x)
-  PolyEval t x -> PolyEval t (f x)
-  PolyCoerce c t x -> PolyCoerce c t (f x)
-  PolyIf a b c -> PolyIf (f a) (f b) (f c)
-  PolyLoop t ids x -> PolyLoop t ids (f x)
-  PolyLoopContinue xs -> PolyLoopContinue (map f xs)
-  PolyIntrinsic t i xs -> PolyIntrinsic t i (map f xs)
-  PolyVariant t n i xs -> PolyVariant t n i (map f xs)
-  _ -> e
+mapPolySubExprs f = runIdentity . mapPolySubExprsM (Identity . f)
 
 polySubExprs :: PolyExpr -> [PolyExpr]
-polySubExprs (PolyManifold _ _ _ _ e) = [e]
-polySubExprs (PolyRemoteInterface _ _ _ _ e) = [e]
-polySubExprs (PolyLet _ a b) = [a, b]
-polySubExprs (PolyReturn e) = [e]
-polySubExprs (PolyApp h xs) = h : xs
-polySubExprs (PolyPat _ app) = toList app
-polySubExprs (PolyCacheBody _ _ _ e) = [e]
-polySubExprs (PolyDebugWrap _ _ e) = [e]
-polySubExprs (PolyList _ _ xs) = xs
-polySubExprs (PolyTuple _ xs) = map snd xs
-polySubExprs (PolyRecord _ _ _ rs) = map (snd . snd) rs
-polySubExprs (PolyDoBlock _ e) = [e]
-polySubExprs (PolyEval _ e) = [e]
-polySubExprs (PolyCoerce _ _ e) = [e]
-polySubExprs (PolyIf a b c) = [a, b, c]
-polySubExprs (PolyLoop _ _ e) = [e]
-polySubExprs (PolyLoopContinue xs) = xs
-polySubExprs (PolyIntrinsic _ _ xs) = xs
-polySubExprs (PolyVariant _ _ _ xs) = xs
-polySubExprs _ = []
+polySubExprs = getConst . mapPolySubExprsM (\x -> Const [x])
 
 data MonoidFold m a = MonoidFold
   { monoidSerialManifold :: SerialManifold_ (a, SerialExpr) -> m (a, SerialManifold)

@@ -42,6 +42,7 @@ import Morloc.Frontend.Namespace
 import qualified Morloc.BaseTypes as BT
 import qualified Morloc.Data.Text as MT
 import qualified Morloc.Monad as MM
+import Morloc.Data.Doc (pretty, (<+>))
 import qualified Morloc.TypeEval as TE
 
 -- | Insert a fail-fast guard after every discarded @Try@-typed statement.
@@ -132,16 +133,14 @@ autoRequire = go
     typeSofAnnoS (AnnoS (Idx _ t) _ _) = t
 
     -- Expand aliases before inspecting the head, so a `type MyOutcome =
-    -- Try Str A` fires too. An unresolvable type is left alone rather than
-    -- rejected: it cannot be shown to be a Try, and failing the build on a
-    -- type the evaluator cannot reduce would reject programs that compiled
-    -- before this pass existed.
+    -- Try Str A` fires too. Every type here has passed the typechecker, so
+    -- one the evaluator cannot reduce is a compiler fault.
     resolvedType :: Type -> MorlocMonad Type
     resolvedType t = do
       scope <- MM.getGeneralScope
-      return $ case TE.evaluateType scope (type2typeu t) of
-        Right t' -> typeOf t'
-        Left _ -> t
+      case TE.evaluateType scope (type2typeu t) of
+        Right t' -> return (typeOf t')
+        Left _ -> MM.throwCompilerBug $ "a typechecked type does not evaluate:" <+> pretty t
 
     -- The error and payload types of a Try, peeling any effect row.
     tryArms :: Type -> Maybe (Type, Type)

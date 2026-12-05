@@ -31,7 +31,6 @@ import Morloc.CodeGenerator.LambdaEval (reindexTree)
 import Morloc.Frontend.Namespace (newIndex)
 import Morloc.Frontend.Rename (displayName)
 import Morloc.CodeGenerator.Namespace
-import qualified Morloc.CodeGenerator.SystemConfig as MCS
 import Morloc.Data.Doc
 import Morloc.Data.Map (Map)
 import qualified Morloc.Data.Map as Map
@@ -204,10 +203,6 @@ realityCheck es = do
   -- Now dissolve remaining (non-recursive) VarS wrappers
   let gASTs = map removeVarS gASTs1
       rASTs = map (headInBody . removeVarS) rASTs1
-
-  -- check and configure the system
-  -- in the future, the results of this step may be used to winnow the build
-  MCS.configure rASTs
 
   return (gASTs, rASTs)
 

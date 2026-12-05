@@ -285,8 +285,7 @@ mlcKindOStream = 2
 --   * @IFile a@   -> @a@       (single value)
 --   * @IStream a@ -> @[a]@     (list-shaped)
 --   * @OStream a@ -> @[a]@     (list-shaped)
---   * anything else -> @a@     (identity fallback; unreachable at
---                              typechecked call sites)
+--   * anything else -> Nothing (not a handle)
 --
 -- This is the single source of truth for the "streams are list-shaped"
 -- invariant. Every codegen path that emits an on-wire schema for a
@@ -295,22 +294,22 @@ mlcKindOStream = 2
 --
 -- The runtime enforces the same invariant on the read side
 -- (@reject_non_list_stream_schema@ in @morloc-runtime/stream/open.rs@).
-handleStorageType :: TVar -> Type -> Type
+handleStorageType :: TVar -> Type -> Maybe Type
 handleStorageType v a
-  | v == ostreamVar || v == istreamVar = AppT (VarT list) [TyA a]
-  | v == ifileVar                      = a
-  | otherwise                          = a
+  | v == ostreamVar || v == istreamVar = Just (AppT (VarT list) [TyA a])
+  | v == ifileVar                      = Just a
+  | otherwise                          = Nothing
 
 -- | 'TypeF' twin of 'handleStorageType'. Same rule, different type
 -- representation. The 'CVar' slot on the synthesised list 'FVar' is
 -- empty because the pool-side @makeSerialAST@ will resolve the
 -- concrete language binding via the alias chain.
-handleStorageTypeF :: TVar -> TypeF -> TypeF
+handleStorageTypeF :: TVar -> TypeF -> Maybe TypeF
 handleStorageTypeF v a
   | v == ostreamVar || v == istreamVar =
-      AppF (VarF (FV list (CV ""))) [TyA a]
-  | v == ifileVar = a
-  | otherwise     = a
+      Just (AppF (VarF (FV list (CV ""))) [TyA a])
+  | v == ifileVar = Just a
+  | otherwise     = Nothing
 
 -- | Names for the PatternAccessible typeclass and its canonical string
 -- newtype. Instances of 'PatternAccessible w' provide

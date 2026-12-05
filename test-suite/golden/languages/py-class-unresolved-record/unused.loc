@@ -1,0 +1,16 @@
+-- A record whose Python class cannot be declared, because a field has a
+-- C++-only type, builds when no Python function uses it.
+module main (inc)
+
+import root-py
+
+newtype Mat
+type Cpp => Mat = "std::vector<double>"
+
+record Pt where
+  m :: Mat
+  x :: Int
+record Py => Pt = dataclass
+
+source Py from "f.py" ("inc")
+inc :: Int -> Int

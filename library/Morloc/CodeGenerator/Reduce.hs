@@ -60,7 +60,8 @@ reduceSerialExpr ver ts lang (DebugWrapS t mid args body) =
 reduceSerialExpr ver ts lang (LoopS t ids body) =
   LoopS t ids
     <$> trimapM (reduceNativeExpr ver ts lang) (reduceSerialExpr ver ts lang) (reduceSerialExpr ver ts lang) body
-reduceSerialExpr _ _ _ e = return e
+reduceSerialExpr _ _ _ e@(LetVarS {}) = return e
+reduceSerialExpr _ _ _ e@(BndVarS {}) = return e
 
 reduceSerialArg :: Text -> Text -> Lang -> SerialArg -> MorlocMonad SerialArg
 reduceSerialArg ver ts _ (SerialArgManifold sm) = SerialArgManifold <$> reduceManifold ver ts sm
@@ -105,6 +106,8 @@ reduceNativeExpr ver ts lang (ListN fv t es) =
   ListN fv t <$> mapM (reduceNativeExpr ver ts lang) es
 reduceNativeExpr ver ts lang (TupleN fv es) =
   TupleN fv <$> mapM (reduceNativeExpr ver ts lang) es
+reduceNativeExpr ver ts lang (VariantN t n i es) =
+  VariantN t n i <$> mapM (reduceNativeExpr ver ts lang) es
 reduceNativeExpr ver ts lang (RecordN o fv tps rs) =
   RecordN o fv tps <$> mapM (\(k, ne) -> (,) k <$> reduceNativeExpr ver ts lang ne) rs
 reduceNativeExpr ver ts lang (DoBlockN t ne) = DoBlockN t <$> reduceNativeExpr ver ts lang ne
@@ -122,8 +125,15 @@ reduceNativeExpr ver ts lang (LoopN t starts body) =
   LoopN t
     <$> mapM (\(i, e) -> (,) i <$> reduceNativeExpr ver ts lang e) starts
     <*> trimapM (reduceNativeExpr ver ts lang) (reduceSerialExpr ver ts lang) (reduceNativeExpr ver ts lang) body
--- leaf nodes
-reduceNativeExpr _ _ _ e = return e
+reduceNativeExpr _ _ _ e@(LetVarN {}) = return e
+reduceNativeExpr _ _ _ e@(BndVarN {}) = return e
+reduceNativeExpr _ _ _ e@(ExeN {}) = return e
+reduceNativeExpr _ _ _ e@(LogN {}) = return e
+reduceNativeExpr _ _ _ e@(RealN {}) = return e
+reduceNativeExpr _ _ _ e@(IntN {}) = return e
+reduceNativeExpr _ _ _ e@(StrN {}) = return e
+reduceNativeExpr _ _ _ e@(EnumN {}) = return e
+reduceNativeExpr _ _ _ e@(NullN {}) = return e
 
 reduceNativeArg :: Text -> Text -> Lang -> NativeArg -> MorlocMonad NativeArg
 reduceNativeArg ver ts _ (NativeArgManifold nm) = NativeArgManifold <$> reduceNativeManifold ver ts nm

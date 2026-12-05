@@ -651,15 +651,40 @@ serialSubtrees a = a : concatMap serialSubtrees (serialKids a)
 serialAstSources :: SerialAST -> [Source]
 serialAstSources s = concat [[val (typePackerForward p), val (typePackerReverse p)] | SerialPack _ (p, _) <- serialSubtrees s]
 
--- | The immediate sub-trees of a node.
+-- | The immediate sub-trees of a node's wire form. A handle's storage form
+-- and a closure's signature are not part of the value's wire form, so they
+-- are not children.
 serialKids :: SerialAST -> [SerialAST]
-serialKids (SerialPack _ (_, s)) = [s]
-serialKids (SerialList _ _ s) = [s]
-serialKids (SerialTuple _ ss) = ss
-serialKids (SerialObject _ _ _ rs) = map snd rs
-serialKids (SerialOptional _ s) = [s]
-serialKids (SerialVariant _ _ _ as) = concatMap snd as
-serialKids _ = []
+serialKids node = case node of
+  SerialPack _ (_, s) -> [s]
+  SerialList _ _ s -> [s]
+  SerialTuple _ ss -> ss
+  SerialObject _ _ _ rs -> map snd rs
+  SerialOptional _ s -> [s]
+  SerialVariant _ _ _ as -> concatMap snd as
+  SerialIFile {} -> []
+  SerialOStream {} -> []
+  SerialIStream {} -> []
+  SerialClosure {} -> []
+  SerialRec {} -> []
+  SerialEnum {} -> []
+  SerialUnknown {} -> []
+  SerialNull {} -> []
+  SerialReal {} -> []
+  SerialFloat32 {} -> []
+  SerialFloat64 {} -> []
+  SerialInt {} -> []
+  SerialInt8 {} -> []
+  SerialInt16 {} -> []
+  SerialInt32 {} -> []
+  SerialInt64 {} -> []
+  SerialUInt {} -> []
+  SerialUInt8 {} -> []
+  SerialUInt16 {} -> []
+  SerialUInt32 {} -> []
+  SerialUInt64 {} -> []
+  SerialBool {} -> []
+  SerialString {} -> []
 
 -- | Make a sub-tree of a serial AST self-contained, so it can be emitted
 -- as a schema of its own.
@@ -961,6 +986,7 @@ setSerialHead v ps s = case s of
           SerialList w d y -> SerialList w d (go y)
           SerialTuple w ys -> SerialTuple w (map go ys)
           SerialOptional w y -> SerialOptional w (go y)
+          SerialClosure as r -> SerialClosure (map go as) (go r)
           _ -> x
 
 -- | A declared column is checked against the block's Arrow type at every
@@ -1682,7 +1708,8 @@ makeSerialAST m lang t0 = do
 -- enclosing the handle: such a type would need its own schema inside itself.
 handleStorage :: Int -> Set.Set Type -> TVar -> Type -> MorlocMonad SerialAST
 handleStorage i anc v a = do
-  s <- generalTypeToSerialAST' i anc (BT.handleStorageType v a)
+  stored <- maybe (MM.throwCompilerBugAt i ("not a handle type:" <+> pretty v)) return (BT.handleStorageType v a)
+  s <- generalTypeToSerialAST' i anc stored
   case danglingRefs [] s of
     [] -> return s
     (n : _) -> MM.throwSourcedError i $

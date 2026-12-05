@@ -889,7 +889,7 @@ annotateGasts (x0@(AnnoS (Idx i gtype) _ _), docs) = do
           | v == MBT.istreamVar ->
               OpenX <$> type2schema handleT <*> pure MBT.mlcKindIStream <*> toNexusExpr path
           | v == MBT.ostreamVar ->
-              OpenOStreamX <$> type2schema (MBT.handleStorageType v elemT)
+              OpenOStreamX <$> (handleStorageOf iOpen (AppT (VarT v) [TyA elemT]) >>= type2schema)
                            <*> toNexusExpr path
           | otherwise ->
               MM.throwSourcedError iOpen $
@@ -918,9 +918,9 @@ annotateGasts (x0@(AnnoS (Idx i gtype) _ _), docs) = do
         <*> toNexusExpr levelE
         <*> toNexusExpr valE
         <*> toNexusExpr handleE)
-    toNexusExpr (AnnoS (Idx _ t) _ (IntrinsicS IntrAppend [pathE])) =
+    toNexusExpr (AnnoS (Idx ix t) _ (IntrinsicS IntrAppend [pathE])) =
       withTryResult t $ \inner ->
-        AppendX <$> type2schema (handleStorageOfResult inner) <*> toNexusExpr pathE
+        AppendX <$> (handleStorageOf ix inner >>= type2schema) <*> toNexusExpr pathE
     toNexusExpr (AnnoS (Idx _ t) _ (IntrinsicS IntrConcat [pathsE, destE])) =
       withTryResult t $ \_ -> ConcatX <$> toNexusExpr pathsE <*> toNexusExpr destE
     toNexusExpr (AnnoS (Idx _ t) _ (IntrinsicS IntrFlush [handle])) =
@@ -932,11 +932,11 @@ annotateGasts (x0@(AnnoS (Idx i gtype) _ _), docs) = do
     toNexusExpr (AnnoS (Idx ix t) _ (IntrinsicS IntrStdin _)) =
       Serial.checkReadDataType ix IntrStdin t >>
       withTryResult t (\inner ->
-        StdinX <$> type2schema (handleStorageOfResult inner))
-    toNexusExpr (AnnoS (Idx _ t) _ (IntrinsicS IntrStdout _)) =
-      StdoutX <$> type2schema (handleStorageOfResult t)
-    toNexusExpr (AnnoS (Idx _ t) _ (IntrinsicS IntrStderr _)) =
-      StderrX <$> type2schema (handleStorageOfResult t)
+        StdinX <$> (handleStorageOf ix inner >>= type2schema))
+    toNexusExpr (AnnoS (Idx ix t) _ (IntrinsicS IntrStdout _)) =
+      StdoutX <$> (handleStorageOf ix t >>= type2schema)
+    toNexusExpr (AnnoS (Idx ix t) _ (IntrinsicS IntrStderr _)) =
+      StderrX <$> (handleStorageOf ix t >>= type2schema)
     -- @ifile_walk: synthesised by Express.hs on pool-bound manifolds.
     -- Args: [pathExpr (Str lit), handle, runtime args...]. The nexus
     -- path normally constructs IFileWalkX directly from a pattern +
@@ -1055,11 +1055,12 @@ resolveNumericToLitX litIx t src = do
     NL.ResolvedReal NL.F64 r -> LitX F64X (MT.pack (showRealLit r))
 
 -- | Storage type of an intrinsic's `<IO> (Handle a)` result. Peels the
--- effect + handle head and delegates to 'MBT.handleStorageType'.
-handleStorageOfResult :: Type -> Type
-handleStorageOfResult t = case stripEffect t of
-  AppT (VarT v) (TyA a : _) -> MBT.handleStorageType v a
-  other -> other
+-- effect + handle head and delegates to 'MBT.handleStorageType'; a type
+-- that is not a handle is a compiler bug.
+handleStorageOf :: Int -> Type -> MorlocMonad Type
+handleStorageOf i t = case stripEffect t of
+  AppT (VarT v) (TyA a : _) | Just stored <- MBT.handleStorageType v a -> return stored
+  other -> MM.throwCompilerBugAt i ("not a handle type:" <+> pretty other)
 
 resolveCompileTimeIntrinsic :: Intrinsic -> MorlocMonad Text
 resolveCompileTimeIntrinsic IntrVersion = return $ MT.pack Morloc.Version.versionStr
@@ -3597,6 +3598,7 @@ generate cs rASTs helperRASTs = do
       then return (lang, [])
       else do
         let paths = Set.toAscList (Set.fromList [p | src <- allSources, srcLang src == lang, Just p <- [srcPath src]])
+        mapM_ MM.requireSourceFile paths
         hs <- liftIO (PoolHash.computeSourceHashes paths)
         case hs of
           Left e -> MM.throwRejected ("Cannot record the" <+> pretty (ML.langName lang) <+> "sources:" <+> pretty e)

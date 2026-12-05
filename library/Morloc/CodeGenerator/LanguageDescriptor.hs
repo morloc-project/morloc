@@ -379,7 +379,6 @@ instance Y.FromJSON LangDescriptor where
             . maybe id (setK "ldAllowStringNull") allowNullVal
             . maybe id (setK "ldSourceHooks") sourceHooksVal
             . ins "ldSourceHooks" (Y.Array mempty)
-            . ins "ldAllowStringNull" (Y.Bool True)
             . ins "ldLazyArgs" (Y.Bool False)
             . ins "ldForkCheck" (Y.String "")
             . ins "ldTableImportFn" Y.Null

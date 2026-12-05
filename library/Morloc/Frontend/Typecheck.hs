@@ -18,7 +18,7 @@ segregation in the code generator.
 module Morloc.Frontend.Typecheck (typecheck, typecheckRoot, isPattern, typecheckRootAt, validate, Checked, checkSigned, checkedTree, inferScheme, defaultedExport, checkedAt, chosenLengthsApplied, useConstraint, resolveTypes, evaluateAnnoSTypes, peakSExpr) where
 
 import Data.Foldable (toList)
-import Morloc.Data.Zip (indexed, zipExact, zipPrefix, zipSame, zipWithSame)
+import Morloc.Data.Zip (indexed, zipExact, zipPrefix, zipSame, zipSameNE, zipWithSame)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import qualified Data.List as List
 import qualified Data.List.NonEmpty as NE
@@ -1228,10 +1228,7 @@ synthE _ g0 (PatS fgidx fcidx ev (PatGet s bracketArgs@(_ : _) rcvArg)) = do
       (gSel, datType) <- selectorType gReady s
       gUnified <- subtype' fgidx datType expectedInner gSel
       rejectListSelectorTarget fgidx s (apply gUnified datType)
-      let retType = case selectorGetter datType s of
-            []  -> error "Illegal empty selection"
-            [t] -> t
-            ts  -> BT.tupleU ts
+      retType <- selectionType fgidx datType s
       (gArgChecked, bracketArgsChecked) <- typecheckBracketArgs gUnified bracketArgs bracketArgTypes
       let resolvedRetType = apply gArgChecked retType
           rcvFunInputType = if isIFile then rcvResolved else apply gArgChecked expectedInner
@@ -1258,10 +1255,7 @@ synthE _ g0 (PatS fgidx fcidx ev (PatGet s [] e0)) = do
   case (headTVar rcvResolved, rcvResolved) of
     (Just v, AppU _ (innerType : _)) | v == BT.ifileVar -> do
       (g1, structType) <- selectorType gsyn s
-      retType <- return $ case selectorGetter structType s of
-        [] -> error "Illegal empty selection"
-        [t] -> t
-        ts -> BT.tupleU ts
+      retType <- selectionType fgidx structType s
       g2 <- subtype' fgidx structType innerType g1
       rejectListSelectorTarget fgidx s (apply g2 innerType)
       let ft = FunU [rcvResolved] (apply g2 retType)
@@ -1269,10 +1263,7 @@ synthE _ g0 (PatS fgidx fcidx ev (PatGet s [] e0)) = do
     _ -> do
       rejectListSelectorTarget fgidx s rcvResolved
       (g1, datType) <- selectorType gsyn s
-      retType <- return $ case selectorGetter datType s of
-        [] -> error "Illegal empty selection"
-        [t] -> t
-        ts -> BT.tupleU ts
+      retType <- selectionType fgidx datType s
       let ft = FunU [datType] retType
       (g2, _, e') <- checkG g1 e0 datType
       rejectListSelectorTarget fgidx s (apply g2 datType)
@@ -1295,7 +1286,7 @@ synthE i g0 (PatS fgidx fcidx ev (PatSet s e0 es0)) = do
          (g', _, e') <- checkG g e (apply g slotT)
          return (g', e'))
       g3
-      (NE.zip es0 slots)
+      (zipSameNE es0 slots)
   let setTypes = map (apply g4) slotVars
       receiverType = apply g4 datType
       -- Built from the receiver, not the selector's structural type, to
@@ -2132,6 +2123,15 @@ synthArgs g (a:as) = do
   (g2, ts, as') <- synthArgs g1 as
   return (g2, t1:ts, a':as')
 
+-- | The type a selector reads from the structure 'selectorType' built for it:
+-- one selected type, or the tuple of several.
+selectionType :: Int -> TypeU -> Selector -> MorlocMonad TypeU
+selectionType i t s = case selectorGetter t s of
+  Left e -> MM.throwCompilerBugAt i e
+  Right [] -> MM.throwCompilerBugAt i "a selector selected nothing"
+  Right [x] -> return x
+  Right xs -> return (BT.tupleU xs)
+
 -- | Check intrinsic argument count and types
 checkIntrinsicArgs ::
   Int -> Gamma -> Intrinsic -> [TypeU] -> MorlocMonad Gamma
@@ -2181,7 +2181,12 @@ checkIntrinsicArgs i g intr argTypes = do
         (IntrVersion, []) -> return g
         (IntrCompiled, []) -> return g
         (IntrLang, []) -> return g
-        _ -> return g
+        (IntrTell, []) -> return g
+        (IntrTmpfile, []) -> return g
+        (IntrStdin, []) -> return g
+        (IntrStdout, []) -> return g
+        (IntrStderr, []) -> return g
+        _ -> MM.throwCompilerBugAt i $ "@" <> pretty (intrinsicName intr) <+> "reached the generic intrinsic rule with no argument check"
 
 -- | Synthesize an element of a list or tuple literal. A numeric literal is
 -- checked against a fresh variable instead, so a later element or argument
@@ -2797,7 +2802,7 @@ checkE i g0 e@(PatS fgidx fcidx ev (PatSet s e0 es0)) t = do
                  (g'', _, e'') <- checkG g e' (apply g slotT)
                  return (g'', e''))
               g4
-              (NE.zip es0 slots)
+              (zipSameNE es0 slots)
           let setTypes = map (apply g5) slotVars
               receiverType = apply g5 datType
               resultType =

@@ -248,6 +248,8 @@ data MorlocState = MorlocState
   -- Empty (default) when no @hash-include@ is set.
   , stateSourceMap :: Map Int SrcLoc
   , stateSourceText :: Map Path Text
+  , stateSourceSites :: Map Path Int
+  -- ^ The first `source` statement naming each file
   , stateBuildConfig :: BuildConfig
   , stateLangParams :: Map Text (Map Text Text)
   -- ^ Resolved per-language build parameters, keyed lang -> key -> value,
@@ -1222,6 +1224,7 @@ instance Defaultable MorlocState where
       , stateHashIncludePaths = []
       , stateSourceMap = Map.empty
       , stateSourceText = Map.empty
+      , stateSourceSites = Map.empty
       , stateBuildConfig = defaultValue
       , stateLangParams = Map.empty
       , stateModuleName = Nothing

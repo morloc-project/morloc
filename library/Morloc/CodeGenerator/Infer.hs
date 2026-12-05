@@ -104,7 +104,7 @@ inferConcreteType lang (Idx i t0) = do
     _ -> do
       concreteType <- inferConcreteTypeU lang (Idx i generalType)
       (_, gscope) <- getScope lang
-      inferConcreteTypeStructural lang i gscope generalType concreteType
+      placeAt i (inferConcreteTypeStructural lang i gscope generalType concreteType)
 
 -- | POLY-6: a variable nothing determined has no native form. The arguments
 -- of a `data` type are exempt here: one its fields use is checked when the
@@ -695,8 +695,16 @@ inferConcreteTypeWeave lang i gscope generalType concreteType = do
 inferConcreteTypeUniversal :: Lang -> Int -> Type -> MorlocMonad TypeF
 inferConcreteTypeUniversal lang i t@(type2typeu -> generalType) = do
   gscopeUni <- CMS.gets stateGeneralTypedefs
-  concreteType <- inferConcreteTypeUUniversal lang generalType
-  inferConcreteTypeUniversalStructural lang i gscopeUni t generalType concreteType
+  placeAt i $ do
+    concreteType <- inferConcreteTypeUUniversal lang generalType
+    inferConcreteTypeUniversalStructural lang i gscopeUni t generalType concreteType
+
+-- | Report a rejection that has no position at the given term.
+placeAt :: Int -> MorlocMonad a -> MorlocMonad a
+placeAt i act =
+  act `MM.catchError` \e -> case e of
+    Rejected Unplaced m -> MM.throwSourcedError i m
+    _ -> MM.throwError e
 
 -- | Structural walk over (general, concrete) in universal scope. Mirrors
 -- 'inferConcreteTypeStructural' but recurses via 'inferConcreteTypeUniversal'

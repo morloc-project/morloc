@@ -229,14 +229,15 @@ data Target = Definition | Method
 refTerm :: Spec -> Typed -> MorlocMonad (Maybe (Int, Target))
 -- The concrete index names the reference: an implementation's root keeps
 -- the index of the use it was expanded at as its general index.
-refTerm spec (AnnoS _ ci (VarS _ (Many _ []))) = do
+refTerm spec (AnnoS _ ci (VarS v (Many _ []))) = do
   k <- termOf ci
   GMap _ sigmap <- MM.gets stateSignatures
-  return $ case k of
+  case k of
+    Nothing -> MM.throwCompilerBugAt ci $ "the reference" <+> squotes (pretty v) <+> "has no implementation and names no term"
     Just k'
-      | Map.member k' (specDefs spec) -> Just (k', Definition)
-      | Just (Polymorphic {}) <- Map.lookup k' sigmap -> Just (k', Method)
-    _ -> Nothing
+      | Map.member k' (specDefs spec) -> return (Just (k', Definition))
+      | Just (Polymorphic {}) <- Map.lookup k' sigmap -> return (Just (k', Method))
+      | otherwise -> return Nothing
 refTerm _ _ = return Nothing
 
 -- | A type a definition can be elaborated at on its own: no unsolved
@@ -735,6 +736,10 @@ instantiate e0 = do
         LetBndS v -> return (LetBndS (Map.findWithDefault v v names))
         IntS i x -> (\i' -> IntS i' x) <$> freshIdx i
         RealS i x -> (\i' -> RealS i' x) <$> freshIdx i
+        PatS (Idx pg pt) pc ev app -> do
+          pg' <- freshIdx pg
+          pc' <- freshIdx pc
+          PatS (Idx pg' pt) pc' ev <$> traverse (go names) app
         _ -> mapExprSM (go names) e
       freshIdx i = do
         m <- liftIO (readIORef seen)

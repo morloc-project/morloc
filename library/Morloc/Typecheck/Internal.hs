@@ -2846,12 +2846,18 @@ weaveSelectors (s0 : ss0) = foldrM weavePair s0 ss0
     -- kind, so reaching this branch means a malformed selector.
     weavePair _ _ = MM.throwCompilerBug "Bad pattern, cannot merge bracket selectors with field selectors at the same position"
 
-selectorGetter :: TypeU -> Selector -> [TypeU]
-selectorGetter t SelectorEnd = [t]
-selectorGetter (ExistU _ _ (ks, _)) (SelectorKey x xs) =
-  concat [maybe [] (\t -> selectorGetter t s) (lookup (Key k) ks) | (k, s) <- (x : xs)]
-selectorGetter (ExistU _ (ts, _) _) (SelectorIdx x xs) =
-  concat [selectorGetter (ts !! i) s | (i, s) <- (x : xs)]
+selectorGetter :: TypeU -> Selector -> Either MDoc [TypeU]
+selectorGetter t SelectorEnd = Right [t]
+selectorGetter t0@(ExistU _ _ (ks, _)) (SelectorKey x xs) =
+  concat <$> sequence
+    [ maybe (Left ("the selected key" <+> pretty k <+> "is not in" <+> pretty t0)) (`selectorGetter` s) (lookup (Key k) ks)
+    | (k, s) <- (x : xs) ]
+selectorGetter t0@(ExistU _ (ts, _) _) (SelectorIdx x xs) =
+  concat <$> sequence
+    [ case drop i ts of
+        (t : _) | i >= 0 -> selectorGetter t s
+        _ -> Left ("the selected index" <+> pretty i <+> "is not in" <+> pretty t0)
+    | (i, s) <- (x : xs) ]
 -- Bracket-index on @Array a@ strips one Array layer and recurses on the
 -- element type. Receiver type is either @AppU list [a]@ (typical, from
 -- the desugar's @[a]@ syntax) or an existential whose first positional
@@ -2862,8 +2868,8 @@ selectorGetter (ExistU _ (elemT : _, _) _) (SelectorBracketIndex s) =
   selectorGetter elemT s
 -- Bracket-slice preserves the Array shape; the receiver type IS the
 -- result type.
-selectorGetter t SelectorBracketSlice = [t]
-selectorGetter _ _ = error "Unreachable"
+selectorGetter t SelectorBracketSlice = Right [t]
+selectorGetter t _ = Left ("the selector does not fit the shape" <+> pretty t)
 
 -- | Seat a setter's value types into the type it writes them into: walk
 -- the selector, replace the type at each written path with the value's

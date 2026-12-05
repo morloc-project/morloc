@@ -12,6 +12,7 @@ they expect: equal lengths (a difference is a compiler defect), a prefix
 -}
 module Morloc.Data.Zip
   ( zipSame
+  , zipSameNE
   , zipWithSame
   , zip3Same
   , zipWith3Same
@@ -33,6 +34,8 @@ module Morloc.Data.Zip
 
 import Data.Foldable (traverse_)
 import Data.List (zipWith4)
+import Data.List.NonEmpty (NonEmpty)
+import qualified Data.List.NonEmpty as NE
 import GHC.Stack (HasCallStack, withFrozenCallStack)
 
 -- | The lists are walked together, so an infinite one meets the end of a
@@ -49,6 +52,10 @@ sameLength xs ys r
 -- | Pair two lists that are equally long by construction.
 zipSame :: HasCallStack => [a] -> [b] -> [(a, b)]
 zipSame xs ys = withFrozenCallStack (sameLength xs ys (zip xs ys))
+
+-- | 'zipSame' for non-empty lists.
+zipSameNE :: HasCallStack => NonEmpty a -> NonEmpty b -> NonEmpty (a, b)
+zipSameNE xs ys = withFrozenCallStack (sameLength (NE.toList xs) (NE.toList ys) (NE.zip xs ys))
 
 zipWithSame :: HasCallStack => (a -> b -> c) -> [a] -> [b] -> [c]
 zipWithSame f xs ys = withFrozenCallStack (sameLength xs ys (zipWith f xs ys))

@@ -935,9 +935,12 @@ makeClosureDispatch closureTable es = do
     -- Only closures the schema pass kept (all-native captured context) get a
     -- dispatch wrapper; the rest are handled by the pre-existing serial path.
     inTable (NativeManifold i _ _ _) = Map.member i closureTable
+    closureCaptureType :: Int -> Arg (Or TypeS TypeF) -> CppTranslatorM TypeF
+    closureCaptureType i (Arg j o) =
+      maybe (error ("morloc bug: capture " <> show j <> " of closure " <> show i <> " has no native type")) return (orNativeType o)
     one (NativeManifold i _ form _) = do
-      let ctxTs = [t | Arg _ o <- manifoldContext form, Just t <- [orNativeType o]]
-          bndTs = [t | Arg _ t <- manifoldBound form]
+      ctxTs <- mapM (closureCaptureType i) (manifoldContext form)
+      let bndTs = [t | Arg _ t <- manifoldBound form]
           ctxNames = map (argNamer cppLocals) (typeMofRs (manifoldContext form))
           -- inTable already guaranteed membership, so this key is present.
           (capAsts, bndAsts, resAst) = closureTable Map.! i
@@ -1787,7 +1790,8 @@ cppLowerConfig (ClosureGen reifyThunks stageTable papplyHeads) =
               restPs = zipWithSame cppFnParam rins restTs
               step ts acc x = "mlc_apply1<" <> hsep (punctuate "," (resT : ts ++ restPs)) <> ">" <> tupled [acc, x]
           return (papplySteps step argPs f xs)
-        _ -> return f
+        _ | null xs -> return f
+          | otherwise -> error "morloc bug: a C++ partial application has no function result type"
     , lcForeignCall = \socketFile mid args ->
         let argList = [dquotes socketFile, pretty mid] <> args <> ["NULL"]
          in [idoc|foreign_call#{tupled argList}|]
@@ -4180,14 +4184,9 @@ flagAndPath reg src@Source {srcLang = srcL, srcPath = Just p} | LR.poolOf reg sr
       return (src {srcPath = Just header}, libFlags, Just (MS.takeDirectory header))
     (dir, base, _) -> do
       libFlags <- lookupLib base
+      MM.requireSourceFile p
       absDir <- liftIO $ MS.canonicalizePath dir
       absPath <- liftIO $ MS.canonicalizePath p
-      exists <- liftIO $ MS.doesFileExist absPath
-      isDir <- liftIO $ MS.doesDirectoryExist absPath
-      unless exists . MM.throwRejected $
-        if isDir
-          then "Source path is a directory, not a file:" <+> pretty absPath
-          else "Source file not found:" <+> pretty absPath
       incPath <- poolRelative absPath
       return (src {srcPath = Just incPath}, libFlags, Just absDir)
   where

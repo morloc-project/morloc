@@ -127,7 +127,7 @@ configTests =
     , testCase "a plugin language is reached by its aliases" $
         withDir "plugin-alias" $ \dir -> do
           SD.createDirectoryIfMissing True (dir </> "lang" </> "foo")
-          writeFile (dir </> "lang" </> "foo" </> "lang.yaml") "name: foo\nextension: foo\naliases: [FooScript]\n"
+          writeFile (dir </> "lang" </> "foo" </> "lang.yaml") "name: foo\nextension: foo\naliases: [FooScript]\nallow_string_null: true\n"
           ((r, _), _) <- MM.runMorlocMonad Nothing 0 cfg {configHome = dir} defaultValue API.buildLangMap'
           case r of
             Left e -> assertFailure (show e)
@@ -137,7 +137,7 @@ configTests =
     , testCase "a plugin that claims a built-in language name is refused" $
         withDir "plugin-builtin" $ \dir -> do
           SD.createDirectoryIfMissing True (dir </> "lang" </> "myr")
-          writeFile (dir </> "lang" </> "myr" </> "lang.yaml") "name: R\nextension: R\n"
+          writeFile (dir </> "lang" </> "myr" </> "lang.yaml") "name: R\nextension: R\nallow_string_null: true\n"
           ((r, _), _) <- MM.runMorlocMonad Nothing 0 cfg {configHome = dir} defaultValue API.buildLangMap'
           let r' = either (Left . show) Right r
           refusedNaming (dir </> "lang" </> "myr" </> "lang.yaml") r'
@@ -146,7 +146,7 @@ configTests =
         withDir "plugin-clash" $ \dir -> do
           forM_ ["ja", "jb"] $ \d -> do
             SD.createDirectoryIfMissing True (dir </> "lang" </> d)
-            writeFile (dir </> "lang" </> d </> "lang.yaml") ("name: " <> d <> "\nextension: " <> d <> "\naliases: [jl]\n")
+            writeFile (dir </> "lang" </> d </> "lang.yaml") ("name: " <> d <> "\nextension: " <> d <> "\naliases: [jl]\nallow_string_null: true\n")
           ((r, _), _) <- MM.runMorlocMonad Nothing 0 cfg {configHome = dir} defaultValue API.buildLangMap'
           let r' = either (Left . show) Right r
           refusedNaming (dir </> "lang" </> "ja" </> "lang.yaml") r'

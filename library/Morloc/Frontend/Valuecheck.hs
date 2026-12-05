@@ -122,9 +122,10 @@ checkRecursion specs termOf owners sites = go [] id
       VarS v alts ->
         mapM_ (\alt -> go (Member v (termOf c) alt here : open) id alt) alts
       CallS v
-        | not (Set.member v specs)
-        , (inner, target : _) <- break ((== v) . memberName) open ->
+        | Set.member v specs -> return ()
+        | (inner, target : _) <- break ((== v) . memberName) open ->
             checkCycle (target : reverse inner) here
+        | otherwise -> MM.throwCompilerBugAt c $ "the recursive call" <+> squotes (pretty v) <+> "is not under its definition"
       _ -> mapM_ (\(step, child) -> go open (step . here) child) (children node)
 
     -- the demand of each member on the next, and of the last on the first

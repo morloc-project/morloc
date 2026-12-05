@@ -34,6 +34,7 @@ module Morloc.Monad
   , logFileWith
   , readLang
   , registeredLang
+  , requireSourceFile
 
     -- * re-exports
   , module Control.Monad.Trans
@@ -636,6 +637,19 @@ registeredLang f lang = do
   case f reg (ML.langName lang) of
     Just x -> return x
     Nothing -> throwCompilerBug $ "language" <+> squotes (pretty (ML.langName lang)) <+> "is not registered"
+
+-- | A source file must exist when the program is built, rather than fail
+-- when its pool loads it. The error is placed at the first `source`
+-- statement naming the file.
+requireSourceFile :: Path -> MorlocMonad ()
+requireSourceFile p = do
+  exists <- liftIO (MS.doesFileExist p)
+  isDir <- liftIO (MS.doesDirectoryExist p)
+  site <- gets (Map.lookup p . stateSourceSites)
+  let msg
+        | isDir = "Source path is a directory, not a file:" <+> pretty p
+        | otherwise = "Source file not found:" <+> pretty p
+  unless exists $ maybe (throwRejected msg) (`throwSourcedError` msg) site
 
 {- | Return sources for constructing an object. These are used by `NamE NamObject`
 expressions. Sources here includes some that are not linked to signatures, such

@@ -1285,10 +1285,14 @@ collectTypes fullDag = do
   packages <- MM.gets stateModulePackages
   checkClassKindPlacement reg packages fullDag
   let declared = Map.unionsWith (Map.unionWith mergeEntries) (map snd found)
-      (concrete0, classes) =
+      (concrete0, classes, unqualified) =
         classForms reg homes . Map.map (completeRecords general) $
           withDefaultKinds reg general declared
-      (concrete, dataClasses, ignored) = dataClassForms reg homes general concrete0
+      (concrete, dataClasses, ignored, unplaced) = dataClassForms reg homes general concrete0
+  unless (null unqualified) . MM.throwCompilerBug $
+    "these records of a class kind have no recorded home or class prefix:" <+> hsep (map pretty unqualified)
+  unless (null unplaced) . MM.throwCompilerBug $
+    "these `data` types have no recorded home, or a newtype cycle reaches them:" <+> hsep (map pretty unplaced)
   mapM_
     ( \(lang, v) ->
         MM.warnAt (-1) $
@@ -1824,9 +1828,9 @@ dataClassForms ::
   Map TVar TypeHome ->
   Scope ->
   Map Lang Scope ->
-  (Map Lang Scope, Map Text TVar, [(Lang, TVar)])
+  (Map Lang Scope, Map Text TVar, [(Lang, TVar)], [TVar])
 dataClassForms reg homes general scopes =
-  (Map.mapWithKey add scopes, Map.fromList [(q, v) | (lang, _) <- Map.toList scopes, (v, q, _) <- datas lang], ignored)
+  (Map.mapWithKey add scopes, Map.fromList [(q, v) | (lang, _) <- Map.toList scopes, (v, q, _) <- datas lang], ignored, cyclic <> homeless)
   where
     kindsOf lang = maybe LR.noTypeKinds LR.lreTypeKinds (Map.lookup (langName lang) (LR.lrEntries reg))
     classLang lang = not (Map.null (LR.classKindForms (kindsOf lang)))
@@ -1850,18 +1854,26 @@ dataClassForms reg homes general scopes =
     newtypes lang =
       [ (v, q, ps)
       | (v, (ps, body, _, _, TypedefNewtype) : _) <- Map.toList general
-      , Just d <- [dataUnder (0 :: Int) body]
+      , Right (Just d) <- [dataUnder (Set.singleton v) body]
       , (d', q, _) <- datas lang
       , d' == d
       ]
-    dataUnder n t
-      | n > 16 = Nothing
-      | otherwise = case headOf t of
-          Just h -> case Map.findWithDefault [] h general of
-            (_, _, _, _, TypedefEnum) : _ -> Just h
-            (_, body, _, _, k) : _ | k `elem` [TypedefNewtype, TypedefAlias] -> dataUnder (n + 1) body
-            _ -> Nothing
-          Nothing -> Nothing
+    -- Newtype and alias cycles are refused before this pass.
+    cyclic = [v | (v, (_, body, _, _, TypedefNewtype) : _) <- Map.toList general, Left _ <- [dataUnder (Set.singleton v) body]]
+    homeless =
+      [ v
+      | any (\lang -> classLang lang && isJust (LR.tkPrefix (kindsOf lang))) (Map.keys scopes)
+      , (v, (_, _, _, _, TypedefEnum) : _) <- Map.toList general
+      , isNothing (homeOf v)
+      ]
+    dataUnder seen t = case headOf t of
+      Just h
+        | Set.member h seen -> Left h
+        | otherwise -> case Map.findWithDefault [] h general of
+            (_, _, _, _, TypedefEnum) : _ -> Right (Just h)
+            (_, body, _, _, k) : _ | k `elem` [TypedefNewtype, TypedefAlias] -> dataUnder (Set.insert h seen) body
+            _ -> Right Nothing
+      Nothing -> Right Nothing
     headOf t = case t of
       VarU h -> Just h
       AppU (VarU h) _ -> Just h
@@ -1889,9 +1901,17 @@ classForms ::
   LR.LangRegistry ->
   Map TVar TypeHome ->
   Map Lang Scope ->
-  (Map Lang Scope, Map Text (LR.ClassKind, TVar))
-classForms reg homes scopes = (Map.mapWithKey rewrite scopes, classes)
+  (Map Lang Scope, Map Text (LR.ClassKind, TVar), [TVar])
+classForms reg homes scopes = (Map.mapWithKey rewrite scopes, classes, unqualified)
   where
+    unqualified =
+      [ v
+      | (lang, scope) <- Map.toList scopes
+      , (v, entries) <- Map.toList scope
+      , (_, NamU _ (TV f) _ _, _, _, _) <- entries
+      , Map.member f (classOf lang)
+      , isNothing (qualified lang v)
+      ]
     kindsOf lang = maybe LR.noTypeKinds LR.lreTypeKinds (Map.lookup (langName lang) (LR.lrEntries reg))
     classOf = LR.classKindForms . kindsOf
     qualified lang v = do
@@ -2162,23 +2182,12 @@ refineKinds dag = do
     collectImplicitConstraints :: TypeU -> [Constraint]
     collectImplicitConstraints = go
       where
-        go (RecExtendU k _ (RecVarU v)) =
-          [CDisjoint (SetLitU [StrLitU k]) (KeysU (RecVarU v))]
+        go (RecExtendU k a (RecVarU v)) =
+          CDisjoint (SetLitU [StrLitU k]) (KeysU (RecVarU v)) : go a
         go (RecRestrictU r l) =
           [CSubset (ListToSetU l) (KeysU r)] ++ go r ++ go l
-        go (FunU ts t) = concatMap go (t : ts)
         go (AppU h ts) = go h ++ concatMap go ts
-        go (NamU _ _ ps rs) = concatMap go ps ++ concatMap (go . snd) rs
-        go (ForallU _ t) = go t
-        go (EffectU _ t) = go t
-        go (OptionalU t) = go t
-        go (RecExtendU _ a b) = go a ++ go b
-        go (RecUnionU a b) = go a ++ go b
-        go (RecDiffU a _) = go a
-        go (RecIntersectU a b) = go a ++ go b
-        go (RecDiffListU a b) = go a ++ go b
-        go (LabeledU _ t) = go t
-        go _ = []
+        go t = concatMap go (typeUChildren t)
 
     refineTypeKinds :: Map TVar [Kind] -> TypeU -> TypeU
     refineTypeKinds km t0 =
@@ -2319,8 +2328,13 @@ refineKinds dag = do
         go (RecUnionU a b) = Map.union (goRec a) (goRec b)
         go (RecDiffU a _) = goRec a
         go (RecIntersectU a b) = Map.union (goRec a) (goRec b)
-        go (LabeledU _ inner) = go inner
-        go _ = Map.empty
+        go (RecDiffListU a b) = Map.union (goRec a) (go b)
+        go (RecRestrictU a b) = Map.union (goRec a) (go b)
+        go (KeysU r) = goRec r
+        go (ProjectFieldU r f) = Map.union (goRec r) (goStr f)
+        go (RecSingletonU k v) = Map.union (goStr k) (go v)
+        go (AppU h args) = Map.unions (go h : map go args)
+        go t = Map.unions (map go (typeUChildren t))
 
         -- A type sitting in a known-kind slot. Variables get promoted to
         -- that kind; operator results inherit kindedness from their
@@ -2587,10 +2601,16 @@ collectSources fullDag = do
   where
     linkSources :: MVar -> ExprI -> MorlocMonad ExprI
     linkSources m e0 = do
-      let objSources = AST.findSources e0
+      let sites = AST.findSources e0
+          objSources = map snd sites
       let indices = AST.getIndices e0
       s <- MM.get
-      MM.put (s {stateSources = GMap.insertManyWith (<>) indices m objSources (stateSources s)})
+      MM.put
+        ( s
+            { stateSources = GMap.insertManyWith (<>) indices m objSources (stateSources s)
+            , stateSourceSites = Map.unionWith min (stateSourceSites s) (Map.fromListWith min [(p, i) | (i, Source {srcPath = Just p}) <- sites])
+            }
+        )
       return e0
 
 -- Rename a variable. For example:
