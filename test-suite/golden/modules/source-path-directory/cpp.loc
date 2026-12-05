@@ -1,0 +1,7 @@
+module cpp (g)
+
+import root-cpp
+
+source Cpp from "cpkg/x" ("g")
+
+g :: Int -> Int

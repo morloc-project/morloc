@@ -39,6 +39,7 @@ synthesizeTerminalActions ::
   DAG MVar [AliasedSymbol] ExprI -> MorlocMonad (DAG MVar [AliasedSymbol] ExprI)
 synthesizeTerminalActions dag = do
   visible <- visibleSigs dag
+  scope <- MM.getGeneralScope
   srcMap0 <- MM.gets stateSourceMap
   idx0 <- MM.gets stateCounter
   let ds0 = mkDState idx0 srcMap0
@@ -52,7 +53,7 @@ synthesizeTerminalActions dag = do
           , Desugar.dsParseSlots = Map.empty
           })
         let sigs = Map.findWithDefault Map.empty m visible
-        node' <- Desugar.injectTerminalActionsWithSigs sigs node
+        node' <- Desugar.injectTerminalActionsWithSigs scope sigs node
                    >>= Desugar.expandCollectE
         made <- State.gets (\st -> ModuleCommands
           { mcCompanions = Desugar.dsCompanions st

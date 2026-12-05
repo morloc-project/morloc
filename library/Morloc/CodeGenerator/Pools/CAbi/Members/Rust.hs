@@ -118,7 +118,7 @@ import qualified Morloc.Version as MV
 import Morloc.Quasi
 import System.Directory (findExecutable)
 import System.FilePath (takeDirectory)
-import Morloc.CodeGenerator.GenDefs (DataDef (..), Disagreement (..), Extras (..), GenDef (..), extraDefs, noExtras, typeNamesIn, carriedTemplateArgs, armDataParams, dataDefs, dataNamesIn, nativeDataParams, RecordUse, disagreements, inPoolSerialASTs, placeTypes, genDefs, nativeParam, nativeParams, paramOf, placeholders, recordUses, depNamespaces, nameRoot)
+import Morloc.CodeGenerator.GenDefs (DataDef (..), Disagreement (..), Extras (..), GenDef (..), extraDefs, noExtras, typeNamesIn, carriedTemplateArgs, armDataParams, dataDefs, dataNamesIn, nativeDataParams, RecordUse, disagreements, fieldDiffersText, inPoolSerialASTs, placeTypes, genDefs, nativeParam, nativeParams, paramOf, placeholders, recordUses, depNamespaces, nameRoot)
 
 -- | Duplicated here (as in Cpp.hs) to match binders/rust/lang.yaml. The
 -- second field is the source extension and must match lang.yaml's @extension@
@@ -2753,8 +2753,8 @@ planRustPublic es = do
       FieldDiffers k decl use -> do
         dr <- render <$> rustTypeOf decl
         ur <- render <$> rustTypeOf use
-        return ("the generated Rust type for " <> unTVar gv <> " cannot serve one of its uses: its field `" <> unKey k
-                 <> "` is `" <> ur <> "` there but `" <> dr <> "` in the definition; give " <> unTVar gv
+        return ("the generated Rust type for " <> unTVar gv <> " cannot serve one of its uses: " <> fieldDiffersText dr ur k decl use
+                 <> "; give " <> unTVar gv
                  <> " a Rust form, `record Rust => " <> unTVar gv <> " = \"...\"`")
       Unmatched e -> return ("the generated Rust type for " <> unTVar gv <> " cannot serve one of its uses: " <> e)
     CMS.modify $ \s -> s {rsErrors = msg : rsErrors s}

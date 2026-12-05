@@ -254,6 +254,16 @@ strmTests =
         foo = g
         |]
     , reject
+        "spec-strm-7-12"
+        [r|
+        module main (foo)
+        effect IO
+        newtype Tagged (s :: Str) a = a
+        p :: ([Tagged s Int] -> <IO> ()) -> <IO> ()
+        foo :: <IO> (Collect (Tagged s Int))
+        foo = @collect p
+        |]
+    , reject
         "spec-strm-4-14"
         [r|
         module main (foo)

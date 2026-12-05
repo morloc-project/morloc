@@ -27,6 +27,8 @@ import Morloc.CodeGenerator.DimContract (dimConstraints)
 import Morloc.System (shellQuote)
 import qualified Control.Monad.State as CMS
 import qualified Data.Aeson as Aeson
+import qualified Data.Aeson.Decoding.ByteString as AesonDec
+import qualified Data.Aeson.Decoding.Tokens as AesonTok
 import qualified Data.Aeson.Key as AesonKey
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString.Lazy as BSL
@@ -1602,7 +1604,12 @@ checkDefault loc ast defaultText =
       , "Default text:"
       , pretty (truncateForMsg defaultText)
       ]
-    Right value -> validateValueAgainstAST loc [] rootPath ast value
+    Right value -> do
+      let spelling = jsonSpelling defaultText
+      case jsRepeated spelling of
+        ((p, k) : _) -> MM.throwRejected $
+          loc <> ": default" <> pathAt p <> " gives the key `" <> pretty k <> "` more than once"
+        [] -> validateValueAgainstAST (Set.fromList (jsSpelled spelling)) loc [] rootPath ast value
 
 -- Recurse into the entries of an unrolled record group, matching them
 -- against the SerialObject's per-field parameters.
@@ -1682,20 +1689,76 @@ validateGroup loc r ast = case peelGroupAst ast of
 type RecEnv = [((TVar, [ArgF]), SerialAST)]
 
 -- | The "JSON path" within the default value at which validation is
--- currently happening, used to anchor mismatch diagnostics. Local to
--- this module; do NOT confuse with 'Morloc.Namespace.Prim.Path' (the
--- filesystem-path alias used elsewhere).
-type JsonPath = MDoc
+-- currently happening, innermost step first, used to anchor mismatch
+-- diagnostics. Local to this module; do NOT confuse with
+-- 'Morloc.Namespace.Prim.Path' (the filesystem-path alias used elsewhere).
+type JsonPath = [JsonStep]
+
+data JsonStep = JsonIndex Int | JsonKey Text
+  deriving (Eq, Ord)
+
+-- | Read the tokens of a JSON text: the paths of its numbers written with a
+-- fraction or an exponent, and of its objects that give a key twice. The
+-- runtime reads an integer only in plain integer form, so such a number is
+-- refused where an integer is expected; a repeated key is refused, since
+-- which of its values is read is not specified.
+data JsonSpelling = JsonSpelling
+  { jsSpelled :: [JsonPath]
+  , jsRepeated :: [(JsonPath, Text)]
+  }
+
+instance Semigroup JsonSpelling where
+  JsonSpelling a b <> JsonSpelling c d = JsonSpelling (a <> c) (b <> d)
+
+instance Monoid JsonSpelling where
+  mempty = JsonSpelling [] []
+
+jsonSpelling :: Text -> JsonSpelling
+jsonSpelling t = fst (tok [] (AesonDec.bsToTokens (TE.encodeUtf8 t)))
+  where
+    tok :: JsonPath -> AesonTok.Tokens k e -> (JsonSpelling, Maybe k)
+    tok _ (AesonTok.TkLit _ k) = (mempty, Just k)
+    tok _ (AesonTok.TkText _ k) = (mempty, Just k)
+    tok p (AesonTok.TkNumber n k) = case n of
+      AesonTok.NumInteger _ -> (mempty, Just k)
+      _ -> (JsonSpelling [p] [], Just k)
+    tok p (AesonTok.TkArrayOpen a) = arr p 0 a
+    tok p (AesonTok.TkRecordOpen r) = obj p Set.empty r
+    tok _ (AesonTok.TkErr _) = (mempty, Nothing)
+
+    arr :: JsonPath -> Int -> AesonTok.TkArray k e -> (JsonSpelling, Maybe k)
+    arr p i (AesonTok.TkItem ts) = case tok (JsonIndex i : p) ts of
+      (xs, Just rest) -> let (ys, k) = arr p (i + 1) rest in (xs <> ys, k)
+      (xs, Nothing) -> (xs, Nothing)
+    arr _ _ (AesonTok.TkArrayEnd k) = (mempty, Just k)
+    arr _ _ (AesonTok.TkArrayErr _) = (mempty, Nothing)
+
+    obj :: JsonPath -> Set Text -> AesonTok.TkRecord k e -> (JsonSpelling, Maybe k)
+    obj p seen (AesonTok.TkPair key ts) =
+      let name = AesonKey.toText key
+          again = JsonSpelling [] [(p, name) | Set.member name seen]
+       in case tok (JsonKey name : p) ts of
+            (xs, Just rest) -> let (ys, k) = obj p (Set.insert name seen) rest in (again <> xs <> ys, k)
+            (xs, Nothing) -> (again <> xs, Nothing)
+    obj _ _ (AesonTok.TkRecordEnd k) = (mempty, Just k)
+    obj _ _ (AesonTok.TkRecordErr _) = (mempty, Nothing)
 
 -- | Walk a JSON value against a SerialAST. Errors point at the path,
 -- the expected wire shape, and a (truncated) snippet of the offending
 -- value.
-validateValueAgainstAST :: MDoc -> RecEnv -> JsonPath -> SerialAST -> Aeson.Value -> MorlocMonad ()
-validateValueAgainstAST loc env0 path ast value = case (ast, value) of
+validateValueAgainstAST :: Set JsonPath -> MDoc -> RecEnv -> JsonPath -> SerialAST -> Aeson.Value -> MorlocMonad ()
+validateValueAgainstAST spelled loc env0 path ast value
+  | integerAst ast, Aeson.Number n <- value, DS.isInteger n, path `Set.member` spelled =
+      MM.throwRejected $ formatBlock
+        [ loc <> ": default" <> pathAt path <> " is an integer written with a"
+            <> " fraction or an exponent; write it in plain integer form."
+        , "Expected: " <> pretty (expectedJsonShape ast)
+        ]
+  | otherwise = case (ast, value) of
   -- SerialPack: newtype/alias is transparent for default validation;
   -- the user writes the JSON shape of the underlying packed type.
   (SerialPack _ (_, inner), _) ->
-    validateValueAgainstAST loc env path inner value
+    validateValueAgainstAST spelled loc env path inner value
 
   -- Primitives.
   (SerialNull _,    Aeson.Null)     -> return ()
@@ -1726,7 +1789,7 @@ validateValueAgainstAST loc env0 path ast value = case (ast, value) of
 
   -- Optional: null OR the inner type's value.
   (SerialOptional _ _,     Aeson.Null) -> return ()
-  (SerialOptional _ inner, v)          -> validateValueAgainstAST loc env path inner v
+  (SerialOptional _ inner, v)          -> validateValueAgainstAST spelled loc env path inner v
 
   -- A `data` value is written as its constructor name, matching what the
   -- runtime's JSON reader accepts. An enum is the bare name. A
@@ -1743,7 +1806,8 @@ validateValueAgainstAST loc env0 path ast value = case (ast, value) of
     , Just fieldAsts <- lookup (AesonKey.toText k) arms
     , Aeson.Array vs <- fieldsVal
     , Just pairs <- zipExact fieldAsts (V.toList vs) ->
-        mapM_ (uncurry (validateValueAgainstAST loc env path)) pairs
+        CM.forM_ (indexed pairs) $ \(j, (subAst, v)) ->
+          validateValueAgainstAST spelled loc env (JsonIndex j : JsonKey (AesonKey.toText k) : path) subAst v
 
   -- Lists: array, with an optional fixed-length constraint.
   (SerialList _ dim elemAst, Aeson.Array arr) -> do
@@ -1758,13 +1822,13 @@ validateValueAgainstAST loc env0 path ast value = case (ast, value) of
           ]
       _ -> return ()
     CM.forM_ (indexed (V.toList arr)) $ \(j, v) ->
-      validateValueAgainstAST loc env (path <> "[" <> pretty j <> "]") elemAst v
+      validateValueAgainstAST spelled loc env (JsonIndex j : path) elemAst v
 
   -- Tuples: array of exactly the right length.
   (SerialTuple _ subs, Aeson.Array arr)
     | Just pairs <- zipExact subs (V.toList arr) ->
         CM.forM_ (indexed pairs) $ \(j, (subAst, v)) ->
-          validateValueAgainstAST loc env (path <> "[" <> pretty j <> "]") subAst v
+          validateValueAgainstAST spelled loc env (JsonIndex j : path) subAst v
     | otherwise ->
         MM.throwRejected $ formatBlock
           [ loc <> ": default" <> pathAt path <> " is an array of length "
@@ -1784,8 +1848,8 @@ validateValueAgainstAST loc env0 path ast value = case (ast, value) of
     case missing of
       []  -> CM.forM_ fields $ \(k, fieldAst) ->
         case KM.lookup (AesonKey.fromText (unKey k)) obj of
-          Just fv -> validateValueAgainstAST loc env
-                       (path <> "." <> pretty (unKey k)) fieldAst fv
+          Just fv -> validateValueAgainstAST spelled loc env
+                       (JsonKey (unKey k) : path) fieldAst fv
           Nothing -> return ()
       ks  -> MM.throwRejected $ formatBlock
         [ loc <> ": default" <> pathAt path
@@ -1812,7 +1876,7 @@ validateValueAgainstAST loc env0 path ast value = case (ast, value) of
     env = maybe env0 (\k -> (k, ast) : env0) (Serial.serialOuterKey ast)
 
     backRef v ps = case [b | (d, b) <- env, Serial.backRefMatches d v ps] of
-      (bound : _) -> validateValueAgainstAST loc env path bound value
+      (bound : _) -> validateValueAgainstAST spelled loc env path bound value
       [] -> MM.throwCompilerBug $
         loc <> ": unbound back-reference `" <> pretty (unTVar v)
           <> "` reached default-value validator" <> pathAt path
@@ -1838,15 +1902,31 @@ typeMismatch loc path expectedAst value =
 -- suffix only appears once we've actually walked into a field or
 -- element.
 pathAt :: JsonPath -> MDoc
-pathAt p
-  | render p == "" = ""
-  | otherwise      = " at " <> p
+pathAt [] = ""
+pathAt p = " at " <> mconcat (map step (reverse p))
+  where
+    step (JsonIndex j) = "[" <> pretty j <> "]"
+    step (JsonKey k) = "." <> pretty k
 
 -- | The empty root JSON path. Centralised so the "no descent yet"
 -- sentinel is constructed in one place rather than as a stringly
 -- literal scattered across call sites.
 rootPath :: JsonPath
-rootPath = mempty
+rootPath = []
+
+integerAst :: SerialAST -> Bool
+integerAst a = case a of
+  SerialInt _    -> True
+  SerialInt8 _   -> True
+  SerialInt16 _  -> True
+  SerialInt32 _  -> True
+  SerialInt64 _  -> True
+  SerialUInt _   -> True
+  SerialUInt8 _  -> True
+  SerialUInt16 _ -> True
+  SerialUInt32 _ -> True
+  SerialUInt64 _ -> True
+  _              -> False
 
 -- | Lay out a validator diagnostic as one summary line followed by
 -- blank-separated detail blocks. Keeps Expected / Got on their own

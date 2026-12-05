@@ -1,0 +1,11 @@
+module a (runA)
+
+import root
+import root-cpp
+
+source Futhark from "k.fut" ("dbl" as k)
+
+k :: F32 -> F32
+
+runA :: F32 -> F32
+runA x = k x

@@ -1,0 +1,11 @@
+-- A length that moves into a value one level down at every depth lies at no
+-- fixed depth; the build refuses it.
+module shift (f)
+import root-py
+import vector-py
+record T a b c where
+  x :: a
+  kids :: [T b c c]
+record Py => T a b c = dict
+source Py from "src.py" ("roll" as f)
+f :: T Int Int (Vector n Int) -> Int

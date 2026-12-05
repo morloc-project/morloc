@@ -1,0 +1,13 @@
+-- A header value inside a recursive type lies at no fixed depth, even when
+-- it is a literal, since no decoder reads a header; the build refuses it.
+module header (f)
+
+import root-py
+
+newtype Hdr (n :: Nat) = (n@Int, [Int])
+
+type Tree a = (a, [Tree a])
+
+source Py from "src.py" ("roll" as f)
+
+f :: Tree (Hdr 3) -> Int

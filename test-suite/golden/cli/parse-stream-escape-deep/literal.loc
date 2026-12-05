@@ -1,0 +1,14 @@
+module literal (pass)
+
+import root-cpp
+
+source Cpp from "p.hpp" ("produceC")
+
+produceC :: Str -> ([Int] -> <IO> ()) -> <IO> ()
+
+--' Pass the stream on
+pass ::
+  --' @parse c=produceC
+  IStream Int ->
+  <IO> {s = IStream Int, n = Int}
+pass s = do {s = s, n = 1}

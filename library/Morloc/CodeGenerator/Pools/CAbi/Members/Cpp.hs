@@ -84,7 +84,7 @@ import Morloc.CodeGenerator.Infer (declaredDataNames)
 import Morloc.CodeGenerator.Ownership (CondLet (..), LentResult (..), LetMode (..), condKey, condLetsIn, LetPlan (..), OwnCaps (..), PoolPlan (..), byValueIndices, changedSlots, unchangedSlot, emptyPoolPlan, letMode, letPlan, letValue, nativeLets, planPool)
 import Morloc.CodeGenerator.OwnershipCheck (checkManifold)
 import System.Environment (lookupEnv)
-import Morloc.CodeGenerator.GenDefs (DataDef (..), Disagreement (..), Extras (..), GenDef (..), extraDefs, noExtras, typeNamesIn, carriedTemplateArgs, dataDefs, dataNamesIn, nativeDataParams, RecordUse, disagreements, inPoolSerialASTs, placeTypes, genDefs, nativeParam, nativeParams, recordUses, depNamespaces, nameRoot)
+import Morloc.CodeGenerator.GenDefs (DataDef (..), Disagreement (..), Extras (..), GenDef (..), extraDefs, noExtras, typeNamesIn, carriedTemplateArgs, dataDefs, dataNamesIn, nativeDataParams, RecordUse, disagreements, fieldDiffersText, inPoolSerialASTs, placeTypes, genDefs, nativeParam, nativeParams, recordUses, depNamespaces, nameRoot)
 import qualified Morloc.CodeGenerator.Platform as P
 import qualified Morloc.CodeGenerator.SystemConfig as SC
 import Morloc.CodeGenerator.Serial
@@ -3562,8 +3562,8 @@ planPublicTypes es = do
     FieldDiffers k decl use -> do
       dr <- render <$> cppTypeOf decl
       ur <- render <$> cppTypeOf use
-      complain ("the generated C++ type for " <> unTVar gv <> " cannot serve one of its uses: its field `" <> unKey k
-                 <> "` is `" <> ur <> "` there but `" <> dr <> "` in the definition; give " <> unTVar gv
+      complain ("the generated C++ type for " <> unTVar gv <> " cannot serve one of its uses: " <> fieldDiffersText dr ur k decl use
+                 <> "; give " <> unTVar gv
                  <> " a C++ form, `record Cpp => " <> unTVar gv <> " = \"...\"`")
     Unmatched e -> complain ("the generated C++ type for " <> unTVar gv <> " cannot serve one of its uses: " <> e)
   checkCollisions
@@ -4183,8 +4183,11 @@ flagAndPath reg src@Source {srcLang = srcL, srcPath = Just p} | LR.poolOf reg sr
       absDir <- liftIO $ MS.canonicalizePath dir
       absPath <- liftIO $ MS.canonicalizePath p
       exists <- liftIO $ MS.doesFileExist absPath
+      isDir <- liftIO $ MS.doesDirectoryExist absPath
       unless exists . MM.throwRejected $
-        "Source file not found:" <+> pretty absPath
+        if isDir
+          then "Source path is a directory, not a file:" <+> pretty absPath
+          else "Source file not found:" <+> pretty absPath
       incPath <- poolRelative absPath
       return (src {srcPath = Just incPath}, libFlags, Just absDir)
   where

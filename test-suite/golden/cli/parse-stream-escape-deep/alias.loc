@@ -1,0 +1,21 @@
+module inalias (pass)
+
+import root-cpp
+
+source Cpp from "p.hpp" ("produceC")
+
+produceC :: Str -> ([Int] -> <IO> ()) -> <IO> ()
+
+record R where
+  s :: IStream Int
+  n :: Int
+record Cpp => R = "R"
+
+type Rs = [R]
+
+--' Pass the stream on
+pass ::
+  --' @parse c=produceC
+  IStream Int ->
+  <IO> Rs
+pass s = do [{s = s, n = 1}]

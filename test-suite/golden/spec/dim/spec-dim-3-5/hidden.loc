@@ -1,0 +1,12 @@
+-- A header behind an alias inside a recursive type lies at no fixed depth;
+-- the build refuses it.
+module hidden (f)
+import root-py
+newtype Hdr (n :: Nat) = (n@Int, [Int])
+type H = Hdr 3
+record T where
+  h :: H
+  kids :: [T]
+record Py => T = dict
+source Py from "src.py" ("roll" as f)
+f :: T -> Int

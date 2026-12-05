@@ -633,16 +633,9 @@ writeEvalMeta fdbDir name expr = do
   now <- getCurrentTime
   let metaPath = fdbDir </> name ++ ".eval-meta"
       timestamp = formatTime defaultTimeLocale "%Y-%m-%dT%H:%M:%SZ" now
-      json = "{\"expression\":" ++ jsonEscape expr ++ ",\"timestamp\":\"" ++ timestamp ++ "\"}"
+      json = jsonObj [("expression", jsonStr (T.pack expr)), ("timestamp", jsonStr (T.pack timestamp))]
   createDirectoryIfMissing True fdbDir
-  writeFile metaPath json
-  where
-    jsonEscape s = "\"" ++ concatMap escChar s ++ "\""
-    escChar '"' = "\\\""
-    escChar '\\' = "\\\\"
-    escChar '\n' = "\\n"
-    escChar '\t' = "\\t"
-    escChar c = [c]
+  BS.writeFile metaPath (TE.encodeUtf8 json)
 
 -- | Preprocess eval input: replace top-level semicolons with newlines.
 -- Semicolons inside explicit brace blocks (depth > 0) are preserved.

@@ -1,0 +1,15 @@
+-- Two modules give one type different forms in one language; the program
+-- importing both is refused, not given whichever form was imported first.
+module main (a, b)
+
+import root-py
+import .pa (W, kindA)
+import .pb (kindB)
+
+--' Kind as seen by pa
+a :: W -> Str
+a x = kindA x
+
+--' Kind as seen by pb
+b :: W -> Str
+b x = kindB x

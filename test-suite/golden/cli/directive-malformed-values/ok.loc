@@ -1,0 +1,23 @@
+-- Directive values the build cannot read are refused rather than dropped:
+-- a flag spec that is not -x, --long or -x/--long, a boolean directive
+-- value other than true or false, and a directive above a definition
+-- with no signature to carry it, or `@parse` on a field of an unrolled
+-- record.
+module ok (f)
+
+type Py => Int = "int"
+type Py => List a = "list" a
+
+source Py from "lib.py" ("ident")
+
+ident :: a -> a
+
+--' Echo a list
+f ::
+  --' The values
+  --' @arg --xs
+  --' @many True
+  --' @default []
+  [Int] ->
+  [Int]
+f x = ident x

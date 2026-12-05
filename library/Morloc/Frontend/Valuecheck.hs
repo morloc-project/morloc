@@ -56,7 +56,11 @@ toE (AnnoS g _ (PatS fg _ _ app)) = AppP g (patE fg (patAppPattern app)) (map to
     patE i PatternBracketSlice = BracketSliceP i
 toE (AnnoS g _ (LetBndS v)) = BndP g v
 toE (AnnoS g _ (CallS v)) = BndP g v
-toE (AnnoS _ _ (LetS _ _ body)) = toE body
+-- A let is the application of a lambda over its body to its bound value,
+-- so both are checked and compared.
+toE (AnnoS g@(Idx i t) _ (LetS v bound body)) =
+  let bound' = toE bound
+   in AppP g (LamP (Idx i (FunT [typeOfE bound'] t)) [v] (toE body)) [bound']
 toE (AnnoS g _ (IfS c t e)) = IfP g (toE c) (toE t) (toE e)
 toE (AnnoS g _ (DoBlockS e)) = DoBlockP g (toE e)
 toE (AnnoS g _ (EvalS e)) = EvalP g (toE e)

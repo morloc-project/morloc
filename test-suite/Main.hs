@@ -126,6 +126,7 @@ unitTests =
   , withDocstringTests
   , parseDocstringTests
   , removedDirectiveTests
+  , stageableTypeTests
   , epilogueDocstringTests
   , streamIntrinsicTests
   , patternSelectorTests

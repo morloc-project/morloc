@@ -1,0 +1,10 @@
+-- A column count in an output length needs no run-time check, so it builds.
+module main (widths)
+
+import table-py
+import vector-py
+
+source Py from "src.py" ("widths")
+
+--' One weight per column
+widths :: Table n r -> Vector (Size r) Real

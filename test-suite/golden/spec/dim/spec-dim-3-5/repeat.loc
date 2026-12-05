@@ -1,0 +1,16 @@
+-- A label is checked however often one alias repeats on the way to Int.
+module repeat (roll, rollw)
+
+import root-py
+import vector-py
+
+type Id a = a
+type Wrap a = Id a
+
+source Py from "src.py" ("roll", "roll" as rollw)
+
+--' Sums over a window of an alias repeated twice
+roll :: w@(Id (Id Int)) -> Vector n Int -> Vector (n - w + 1) Int
+
+--' Sums over a window of an alias of an alias repeated twice
+rollw :: w@(Wrap (Wrap Int)) -> Vector n Int -> Vector (n - w + 1) Int

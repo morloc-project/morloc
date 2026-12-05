@@ -1,0 +1,17 @@
+module nested (f)
+
+type Py => I64 = "int"
+type Py => List a = "list" a
+
+source Py from "lib.py" ("ident")
+
+ident :: a -> a
+
+--' Echo a list of integers
+f ::
+  --' The numbers
+  --' @arg --xs
+  --' @default [1, 1E2]
+  [I64] ->
+  [I64]
+f x = ident x

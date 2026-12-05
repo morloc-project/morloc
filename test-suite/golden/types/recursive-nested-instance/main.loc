@@ -1,0 +1,15 @@
+-- A recursive record whose recursive field nests an instance of itself holds
+-- no dimension, so it builds, and the build ends.
+module main (f)
+
+import root-py
+
+record R a where
+  x :: a
+  kids :: [R (R Int)]
+record Py => R a = dict
+
+source Py from "src.py" ("count" as f)
+
+--' Count the children of the top node
+f :: R Int -> Int

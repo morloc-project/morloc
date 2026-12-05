@@ -23,6 +23,7 @@ module Morloc.Frontend.Desugar
   , ParseError (..)
   , showParseError
   , processArgDocLines
+  , isStageableType
   ) where
 
 import Morloc.Data.Zip (indexed, indexedFrom, mapIndexed, zipExact, zipPrefix, zipSame)
@@ -40,7 +41,7 @@ import Morloc.Frontend.Token hiding (startPos)
 import Morloc.Namespace.Expr
 import Morloc.Namespace.Prim
 import Morloc.Namespace.Type
-import Morloc.Typecheck.Internal (headerLabels, labelsIn, unlabelU)
+import Morloc.Typecheck.Internal (headerLabels, labelsIn, typeUChildren, unlabelU)
 import Morloc.TypeEval (typeUParts)
 import System.FilePath (combine, dropExtension, makeRelative, splitDirectories, takeDirectory)
 
@@ -302,6 +303,13 @@ captureDeclDocs pos name = do
       <> "Add a `" <> unEVar name <> " :: <type>` line and move the "
       <> "`--' @epilogue` block to that signature's docstring."
     [] -> return ()
+  case takeWhile (/= "epilogue") [k | DocDirective k _ <- map parseDocKV docs] of
+    ks | (k : _) <- [k | k <- ks, k `notElem` ["with", "render"], directiveKnown k] ->
+      dfail pos . T.unpack $
+        "`@" <> k <> "` describes a command's interface and requires an explicit "
+        <> "signature above the definition. Add a `" <> unEVar name
+        <> " :: <type>` line and move the docstring to it."
+    _ -> return ()
   let descLines = docLines vars
   case descLines of
     [] -> return ()
@@ -394,6 +402,12 @@ argDocDirectiveKeys =
   , "list.source", "list.form", "list.check.<kind>"
   , "with", "render", "parse", "mime", "epilogue"
   ]
+
+-- | Whether a docstring key names a directive of an argument or signature.
+directiveKnown :: Text -> Bool
+directiveKnown k = case T.splitOn "." k of
+  (h : _) -> h `elem` ["check", "list", "table"] || h `elem` argDocDirectiveKeys
+  [] -> False
 
 -- | Parse and lightly validate a media type (RFC 6838 `type/subtype`, e.g.
 -- `image/png`). The media type is authoritative metadata -- it drives how a
@@ -748,11 +762,8 @@ withinOneEdit a b = go (T.unpack (T.toLower a)) (T.unpack (T.toLower b))
                         _ -> False)
 
 -- | Parse a single CLI-option directive value into the
--- [`ArgDocVars`] slot, recording an error when the value matched a
--- recognized short-flag shape but used a forbidden character.
--- A completely unrecognized shape (e.g. `@arg foobar`) is silently
--- preserved as `Nothing` -- the user's intent is ambiguous and the
--- existing pipeline treats absence as the default.
+-- [`ArgDocVars`] slot, recording an error when the value is not a flag
+-- spec.
 applyCliOptDirective ::
   Text -> -- directive key, used in error messages
   Text -> -- raw value text
@@ -766,7 +777,10 @@ applyCliOptDirective k v = case parseCliOpt v of
               <> "are reserved for compiler-generated argument identifiers."
          in ([msg], Nothing)
     | otherwise -> ([], Just o)
-  CliOptShapeUnknown -> ([], Nothing)
+  CliOptShapeUnknown ->
+    ( [ "unrecognized flag spec in `@" <> k <> " " <> v <> "`; expected `-x`, "
+        <> "`--long` or `-x/--long`, e.g. `-m`, `--max-count` or `-m/--max-count`" ]
+    , Nothing )
   CliOptShortCharInvalid c ->
     let msg =
           "invalid short option character in `@" <> k <> " " <> v <> "`: "
@@ -774,7 +788,7 @@ applyCliOptDirective k v = case parseCliOpt v of
           <> "Short options must use a single ASCII letter "
           <> "(a-z, A-Z); digits are forbidden because they collide "
           <> "with negative number arguments (e.g. '-5'). Use a "
-          <> "letter, or the long form '--" <> k <> "'."
+          <> "letter, or a long form such as `--count`."
      in ([msg], Nothing)
 
 -- | Parse the docstring lines of one term, argument, or type. An
@@ -805,9 +819,9 @@ processArgDocLines = finalize . foldl step ([], [], defaultValue, Nothing)
         | otherwise -> (errs, ws, d {docLines = docLines d <> [v]})
       DocDirective k v -> case T.splitOn "." k of
         ["name"] -> (errs, ws, d {docName = Just v})
-        ["many"] -> (errs, ws, d {docMany = Just (flagValue v)})
-        ["stdin"] -> (errs, ws, d {docStdin = Just (flagValue v)})
-        ["unroll"] -> (errs, ws, d {docUnroll = Just (flagValue v)})
+        ["many"] -> boolCase errs ws d k v (\b -> d {docMany = Just b})
+        ["stdin"] -> boolCase errs ws d k v (\b -> d {docStdin = Just b})
+        ["unroll"] -> boolCase errs ws d k v (\b -> d {docUnroll = Just b})
         ["default"] -> (errs, ws, d {docDefault = Just v})
         ["metavar"] -> (errs, ws, d {docMetavar = Just v})
         ["arg"] ->
@@ -854,6 +868,12 @@ processArgDocLines = finalize . foldl step ([], [], defaultValue, Nothing)
           let w = unknownDirectiveWarning argDocDirectiveKeys k
            in (errs, ws <> w, d {docLines = docLines d <> [docDescLine line]})
 
+    boolCase errs ws d k v set = case flagValue v of
+      Just b -> (errs, ws, set b)
+      Nothing ->
+        ( errs <> ["in `@" <> k <> " " <> v <> "`: expected `true` or `false`, or no value for true"]
+        , ws, d )
+
     -- Parse one `with`/`render` directive into a WithSpec, appending it to
     -- docWith (or an error to errs).
     withCase errs ws d render kw v =
@@ -867,13 +887,16 @@ processArgDocLines = finalize . foldl step ([], [], defaultValue, Nothing)
       <> " <flag>=<handler> @stream` (the `@stream` modifier selects per-batch "
       <> "streaming; its absence means whole-list gather)."
 
-parseDocBool :: Text -> Bool
-parseDocBool v = v == "true" || v == "True"
-
 -- | Value of a boolean flag directive. A bare `@many` (no value) is True by
--- presence; `@many` and `@many false` parse their value.
-flagValue :: Text -> Bool
-flagValue v = T.null (T.strip v) || parseDocBool v
+-- presence; any value other than true or false is unreadable.
+flagValue :: Text -> Maybe Bool
+flagValue v = case T.strip v of
+  "" -> Just True
+  "true" -> Just True
+  "True" -> Just True
+  "false" -> Just False
+  "False" -> Just False
+  _ -> Nothing
 
 processModuleDocLines :: [Text] -> ([Text], [Text], [[Text]])
 processModuleDocLines lns = finalize (foldl step ([], Nothing, []) lns)
@@ -3814,14 +3837,14 @@ desugarProgram isImplicitMain cstNodes = do
 
 -- | Synthesize `--' @with` terminal-action commands for one module, given
 -- every term signature visible to it.
-injectTerminalActionsWithSigs :: Map.Map EVar TypeU -> ExprI -> D ExprI
-injectTerminalActionsWithSigs visibleSigs (ExprI i (ModE mv body)) = do
+injectTerminalActionsWithSigs :: Scope -> Map.Map EVar TypeU -> ExprI -> D ExprI
+injectTerminalActionsWithSigs scope visibleSigs (ExprI i (ModE mv body)) = do
   rejectReservedMlcpPrefix body
   validateStreamCommands visibleSigs body
   recordStreamElems visibleSigs body
-  body' <- expandWithBindings visibleSigs body >>= expandParseEntries visibleSigs
+  body' <- expandWithBindings scope visibleSigs body >>= expandParseEntries scope visibleSigs
   return (ExprI i (ModE mv body'))
-injectTerminalActionsWithSigs _ e = return e
+injectTerminalActionsWithSigs _ _ e = return e
 
 -- | The stdout-source rules (STRM-4, STRM-7, STRM-8), checked on the
 -- user's own code before any synthesis, with every visible signature.
@@ -4011,8 +4034,8 @@ recordStreamElems visibleSigs body = do
   State.modify $ \st ->
     st { dsStreamElems = Map.union found (dsStreamElems st) }
 
-expandWithBindings :: Map.Map EVar TypeU -> [ExprI] -> D [ExprI]
-expandWithBindings visibleSigs body =
+expandWithBindings :: Scope -> Map.Map EVar TypeU -> [ExprI] -> D [ExprI]
+expandWithBindings scope visibleSigs body =
   case collectWithSpecs body of
     [] -> return body
     specs -> do
@@ -4026,7 +4049,7 @@ expandWithBindings visibleSigs body =
       -- name -> its AssE node, so the synthesis can inspect/rewrite the
       -- parent body (needed for @collect streaming commands)
       let assMap = Map.fromList [ (n, e) | e@(ExprI _ (AssE n _ _)) <- body ]
-      synthesized <- concat <$> mapM (emitFor assMap visibleSigs) specs
+      synthesized <- concat <$> mapM (emitFor scope assMap visibleSigs) specs
       let mangleds = [ n | ExprI _ (AssE n _ _) <- synthesized ]
           made = Set.fromList mangleds
       mapM_ recordCompanions
@@ -4104,8 +4127,8 @@ collectWithSpecs = foldr pick []
         _ -> rest
     pick _ rest = rest
 
-emitFor :: Map.Map EVar ExprI -> Map.Map EVar TypeU -> (ExprI, EVar, [WithSpec]) -> D [ExprI]
-emitFor assMap sigMap (sigExprI, parentName, specs) = do
+emitFor :: Scope -> Map.Map EVar ExprI -> Map.Map EVar TypeU -> (ExprI, EVar, [WithSpec]) -> D [ExprI]
+emitFor scope assMap sigMap (sigExprI, parentName, specs) = do
   sp <- posOfExprI sigExprI
   pt <- maybe (dfail (startPos sp) "internal: a `@with` parent has no visible signature") return
           (Map.lookup parentName sigMap)
@@ -4130,7 +4153,7 @@ emitFor assMap sigMap (sigExprI, parentName, specs) = do
     _ -> do
       directs <- mapM (synthWithBinding sp parentName arity isEff) specs
       let valueT = valueTypeOf pt
-      if isStageableType valueT
+      if isStageableType scope valueT
         then do
           mapM_ (\w -> recordPlan w (Replayed KindValue)) specs
           replays <- mapM (synthValueReplay sp parentName pt valueT) specs
@@ -4158,19 +4181,34 @@ valueTypeOf = peel . snd . uncurryU . peel
     peel t = t
 
 -- | Whether a value can be staged to a file and read back by another
--- process: no functions, suspensions or handles anywhere in it.
-isStageableType :: TypeU -> Bool
-isStageableType t = case t of
-  FunU _ _ -> False
-  EffectU _ _ -> False
-  ForallU _ b -> isStageableType b
-  AppU (VarU v) ts -> v `notElem` handleVars && all isStageableType ts
-  AppU f ts -> isStageableType f && all isStageableType ts
-  VarU v -> v `notElem` handleVars
-  NamU _ _ ps rs -> all isStageableType ps && all (isStageableType . snd) rs
-  _ -> True
+-- process: no functions, suspensions or handles anywhere in it, including
+-- inside the types it names.
+isStageableType :: Scope -> TypeU -> Bool
+isStageableType scope = not . anyPartOf scope unstageable
   where
-    handleVars = [BT.ifileVar, BT.istreamVar, BT.ostreamVar, BT.collectVar]
+    unstageable t = case t of
+      FunU _ _ -> True
+      EffectU _ _ -> True
+      VarU v -> v `elem` [BT.ifileVar, BT.istreamVar, BT.ostreamVar, BT.collectVar]
+      _ -> False
+
+-- | Whether a part of a type satisfies a test, looking through the
+-- definitions the scope holds for every type name it reaches (aliases,
+-- newtypes, records). A name's arguments and its definition are both
+-- searched, so the answer does not depend on substitution.
+anyPartOf :: Scope -> (TypeU -> Bool) -> TypeU -> Bool
+anyPartOf scope p t0 = go Set.empty [t0]
+  where
+    go _ [] = False
+    go seen (t : rest)
+      | p t = True
+      | otherwise = case t of
+          VarU v
+            | Set.member v seen -> go seen rest
+            | otherwise -> go (Set.insert v seen)
+                ([b | (_, b, _, _, _) <- Map.findWithDefault [] v scope] <> rest)
+          AppU h ts -> go seen (h : ts <> rest)
+          _ -> go seen (typeUChildren t <> rest)
 
 -- | True iff every @collect of a streaming definition is in tail position
 -- of the body and every way the body can end is one of them, so each run
@@ -4535,8 +4573,9 @@ isConcreteType = go
     go (VarU (TV name)) = not (isTypeVariableName name)
     go (ForallU _ _) = False
     go ExistU {} = False
-    go (NatVarU _) = False
-    go (IntVarU _) = False
+    go (KVarU _) = False
+    go (ListVarU _) = False
+    go (SetVarU _) = False
     go (AppU f args) = go f && all go args
     go (FunU args ret) = all go args && go ret
     go (NamU _ _ ts es) = all go ts && all (go . snd) es
@@ -4544,7 +4583,13 @@ isConcreteType = go
     go (OptionalU inner) = go inner
     go (OpU _ args) = all go args
     go (LabeledU _ inner) = go inner
-    go _ = True
+    go (LitU (LRec fs)) = all (go . snd) fs
+    go (LitU (LList es)) = all go es
+    go (LitU (LSet es)) = all go es
+    go (LitU _) = True
+    go (VoidU _) = True
+    go ListVoidU = True
+    go SetVoidU = True
 
 -- | Deep-copy an expression with fresh ids (each synthesized command is
 -- typechecked independently of the parent), rewriting every @collect node's
@@ -4915,8 +4960,8 @@ data ParseArgKind
   | ParseStream Bool TypeU  -- ^ @IStream a@ (False) or @IFile [a]@ (True):
                             --   handler @Str -> ([a] -> <IO> ()) -> <IO> ()@
 
-expandParseEntries :: Map.Map EVar TypeU -> [ExprI] -> D [ExprI]
-expandParseEntries visibleSigs body =
+expandParseEntries :: Scope -> Map.Map EVar TypeU -> [ExprI] -> D [ExprI]
+expandParseEntries scope visibleSigs body =
   case [ (e, name, cmdDoc, argDocs) | e@(ExprI _ (SigE (Signature name _ et))) <- body
                                     , ArgDocSig cmdDoc argDocs _ <- [edocs et]
                                     , any (not . null . docParse) argDocs ] of
@@ -4958,7 +5003,7 @@ expandParseEntries visibleSigs body =
         [] -> return ()
       -- A streamed argument's channel is released when the command
       -- returns, so no stream may leave in its result.
-      when (any (== Just True) [isStreamed <$> k | k <- kinds] && mentionsIStream result) $
+      when (any (== Just True) [isStreamed <$> k | k <- kinds] && anyPartOf scope (== VarU BT.istreamVar) result) $
         dfail pos . T.unpack $
           "`" <> unEVar name <> "` reads a stream with `@parse` and returns a stream;"
           <> " a parsed stream cannot leave the command. Save it to a file with"
@@ -5000,14 +5045,6 @@ expandParseEntries visibleSigs body =
     isStagedFile (ParseStream True _) = True
     isStagedFile _ = False
 
-    mentionsIStream (AppU (VarU v) ts) = v == BT.istreamVar || any mentionsIStream ts
-    mentionsIStream (AppU t ts) = any mentionsIStream (t : ts)
-    mentionsIStream (FunU ts t) = any mentionsIStream (t : ts)
-    mentionsIStream (NamU _ _ ts rs) = any mentionsIStream (ts ++ map snd rs)
-    mentionsIStream (EffectU _ t) = mentionsIStream t
-    mentionsIStream (OptionalU t) = mentionsIStream t
-    mentionsIStream (ForallU _ t) = mentionsIStream t
-    mentionsIStream _ = False
 
 -- | Classify one argument of a `@parse` command. Nothing for an argument
 -- without formats.

@@ -589,6 +589,9 @@ resolveGrp loc recType@(NamT _ v _ _) arg argEntries = do
             (Right flag) -> return $ (k, Left flag)
             (Left _) -> MM.throwRejected $
               loc <> ", field " <> pretty (unKey k) <> ": non-optional field found in unrolled record"
+      | not (null (docParse r)) = MM.throwCompilerBug $
+          loc <> ", field " <> pretty (unKey k)
+            <> ": a field of an unrolled record carries `@parse`, which the frontend refuses"
       | otherwise = do
           opt <- resolveOpt (loc <> ", field " <> pretty (unKey k)) t r
           return (k, Right opt)

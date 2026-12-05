@@ -1,0 +1,9 @@
+module pb (W, kindB)
+
+import .base (W)
+
+type Py => W = "tuple"
+
+source Py from "p.py" ("kind" as kindB)
+
+kindB :: W -> Str

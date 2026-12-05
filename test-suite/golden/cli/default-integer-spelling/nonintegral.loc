@@ -1,0 +1,16 @@
+module nonintegral (f)
+
+type Py => I64 = "int"
+
+source Py from "lib.py" ("ident")
+
+ident :: a -> a
+
+--' Echo an integer
+f ::
+  --' The number
+  --' @arg --n
+  --' @default 1.5
+  I64 ->
+  I64
+f x = ident x

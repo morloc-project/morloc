@@ -53,7 +53,7 @@ output actions each configure that one output.
 
 ### STRM-7 `Collect a` is the output a streaming command writes
 Intent: ruled 2026-11-15
-Tests: spec-strm-7-1, spec-strm-7-2, spec-strm-7-3, spec-strm-7-4, spec-strm-7-5, spec-strm-7-6, spec-strm-7-7, spec-strm-7-8, spec-strm-7-9, spec-strm-7-10, spec-strm-7-11
+Tests: spec-strm-7-1, spec-strm-7-2, spec-strm-7-3, spec-strm-7-4, spec-strm-7-5, spec-strm-7-6, spec-strm-7-7, spec-strm-7-8, spec-strm-7-9, spec-strm-7-10, spec-strm-7-11, spec-strm-7-12
 Code: conforms 2026-11-18
 
 `@collect :: (([a] -> <IO,e> ()) -> <IO,e> ()) -> <IO,e> (Collect a)`.

@@ -54,11 +54,8 @@ but not started, so these boundaries have no items.
 - **Smaller items.** [read, 2026-11-30] A repeated docstring directive
   (`@default` twice) silently replaces the earlier one (Desugar.hs
   ~810-818). freshIdSpan records `Just ""` as the path of a synthesized
-  position while posSrcLoc maps an empty path to Nothing. Valuecheck toE
-  drops a let's bound expression (~59), so REAL-5 never compares
-  alternatives used only there (`bar = 1`, `bar = 2`, used as `let y = bar
-  in ...`, would be accepted; [read, 2026-12-04]); its substituteExpr
-  is not capture-avoiding (~489, no path found). collectRoot uses -1 as a
+  position while posSrcLoc maps an empty path to Nothing. Valuecheck's
+  substituteExpr is not capture-avoiding (~489, no path found). collectRoot uses -1 as a
   "no term" sentinel (Treeify.hs ~554). `error` on reachable-if-broken
   paths: Treeify.hs ~910, Valuecheck.hs ~472. Monad.hs getDocStrings
   (~662) is dead and partial. The FromJSON DepSource message lists `pkg`,

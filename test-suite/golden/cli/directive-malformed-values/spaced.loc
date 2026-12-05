@@ -1,0 +1,16 @@
+module spaced (f)
+
+type Py => Int = "int"
+type Py => List a = "list" a
+
+source Py from "lib.py" ("ident")
+
+ident :: a -> a
+
+--' Echo a value
+f ::
+  --' The value
+  --' @arg -m --max-count
+  Int ->
+  Int
+f x = ident x

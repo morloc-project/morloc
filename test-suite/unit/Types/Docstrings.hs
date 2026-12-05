@@ -9,6 +9,7 @@ module Types.Docstrings
   , parseDocstringTests
   , withDocstringTests
   , removedDirectiveTests
+  , stageableTypeTests
   ) where
 
 import Text.RawString.QQ
@@ -17,8 +18,34 @@ import qualified Data.Text as MT
 import Test.Tasty (TestTree, localOption, mkTimeout, testGroup)
 import Test.Tasty.HUnit
 import Types.Common
-import Morloc.Frontend.Desugar (processArgDocLines)
-import Morloc.Namespace.Type (ArgDocVars (..), SourceAtom (..))
+import qualified Data.Map as Map
+import Morloc.Frontend.Desugar (isStageableType, processArgDocLines)
+import Morloc.Namespace.Prim (Key (..), TVar (..), defaultValue)
+import Morloc.Namespace.Type
+
+-- | A value holding a function or a handle anywhere, including inside a
+-- type it names, cannot be staged to a file for a replayed action.
+stageableTypeTests :: TestTree
+stageableTypeTests =
+  testGroup "isStageableType"
+    [ testCase "an optional stream is not stageable" $
+        assertBool "?(IStream Int)" (not (isStageableType Map.empty (OptionalU stream)))
+    , testCase "a record holding a stream is not stageable" $
+        assertBool "R" (not (isStageableType scope (VarU (TV "R"))))
+    , testCase "a newtype over a stream is not stageable" $
+        assertBool "[S]" (not (isStageableType scope (AppU (VarU (TV "List")) [VarU (TV "S")])))
+    , testCase "a record of plain data is stageable" $
+        assertBool "P" (isStageableType scope (VarU (TV "P")))
+    ]
+  where
+    stream = AppU (VarU (TV "IStream")) [VarU (TV "Int")]
+    rec n fs = NamU NamRecord (TV n) [] [(Key k, t) | (k, t) <- fs]
+    entry t k = [([], t, ArgDocAlias defaultValue, False, k)]
+    scope = Map.fromList
+      [ (TV "R", entry (rec "R" [("s", stream), ("n", VarU (TV "Int"))]) TypedefAlias)
+      , (TV "S", entry stream TypedefNewtype)
+      , (TV "P", entry (rec "P" [("n", VarU (TV "Int"))]) TypedefAlias)
+      ]
 
 -- | `@literal` is gone; `@source inline` is its spelling. The old directive
 -- is an unrecognized one: it sets nothing and its line stays description.

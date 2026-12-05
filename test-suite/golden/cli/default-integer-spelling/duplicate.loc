@@ -1,0 +1,20 @@
+module duplicate (f)
+
+type Py => Int = "int"
+
+record P where
+  x :: Int
+record Py => P = dict
+
+source Py from "lib.py" ("ident")
+
+ident :: a -> a
+
+--' Echo a record
+f ::
+  --' The record
+  --' @arg --p
+  --' @default {"x": 1.0, "x": 2}
+  P ->
+  P
+f x = ident x

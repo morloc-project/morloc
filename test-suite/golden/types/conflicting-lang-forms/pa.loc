@@ -1,0 +1,9 @@
+module pa (W, kindA)
+
+import .base (W)
+
+type Py => W = "list"
+
+source Py from "p.py" ("kind" as kindA)
+
+kindA :: W -> Str

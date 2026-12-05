@@ -301,8 +301,11 @@ translateSource desc p = do
   -- Without this, a missing source surfaces as a confusing runtime
   -- ImportError / module-not-found inside the pool.
   exists <- liftIO $ Dir.doesFileExist p
+  isDir <- liftIO $ Dir.doesDirectoryExist p
   unless exists . MM.throwRejected $
-    "Source file not found:" <+> pretty p
+    if isDir
+      then "Source path is a directory, not a file:" <+> pretty p
+      else "Source file not found:" <+> pretty p
   let p' = MT.stripPrefixIfPresent "./" (MT.pack p)
   if ldQualifiedImports desc
     then do

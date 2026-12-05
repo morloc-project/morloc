@@ -1,0 +1,16 @@
+-- A recursive occurrence that repeats one argument and gives the length
+-- parameter a literal keeps the top length checked; the decoders check the
+-- literal lengths below it.
+module twoparam (top)
+
+import root-py
+import vector-py
+
+record Tree a (n :: Nat) where
+  v :: Vector n a
+  kids :: [Tree a 2]
+record Py => Tree a n = dict
+
+source Py from "src.py" ("top")
+
+top :: Tree Real n -> Vector n Real

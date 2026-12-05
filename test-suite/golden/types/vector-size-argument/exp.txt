@@ -1,0 +1,6 @@
+[1,2]
+OK
+2
+Error: failed to parse argument #0: Array length mismatch: expected 2, got 3
+2
+Error: dimension mismatch in 'countAlias': the length of argument #0 is 1, but its type requires 2

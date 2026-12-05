@@ -1,0 +1,16 @@
+module nodash (f)
+
+type Py => Int = "int"
+type Py => List a = "list" a
+
+source Py from "lib.py" ("ident")
+
+ident :: a -> a
+
+--' Echo a value
+f ::
+  --' The value
+  --' @arg max-count
+  Int ->
+  Int
+f x = ident x

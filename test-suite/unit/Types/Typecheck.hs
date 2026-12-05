@@ -945,6 +945,22 @@ unitValuecheckTests =
     testGroup
       "Valuechecker unit tests"
       [ valuecheckFail
+          "conflicting implementations used in a let binding fail"
+          [r|
+         module foo (x)
+           bar = 1
+           bar = 2
+           x = let y = bar in y
+      |]
+      , valuecheckFail
+          "conflicting implementations bound but unused in a let fail"
+          [r|
+         module foo (x)
+           bar = 1
+           bar = 2
+           x = let y = bar in 3
+      |]
+      , valuecheckFail
           "unequal primitives fail"
           -- primitives
           [r|

@@ -33,7 +33,3 @@ rendering.
   unit test uses `"lit_type":"str"`, which the compiler never emits.
   Candidate: typed records on both sides and a round-trip golden, with
   unknown-key tolerance gated on the manifest version.
-- **A hand-rolled JSON escape.** [read, 2026-12-04] executable/
-  Subcommands.hs writeEvalMeta (~631-645) escapes only `"`, `\`, newline
-  and tab, so an eval expression with `\r` or another control character
-  writes an invalid `.eval-meta`. Morloc.Data.Json.jsonStr exists.

@@ -148,3 +148,14 @@
   no Debug or PartialEq.** [read, 2026-11-20] Their arms and handles are
   shared nodes, which would need hand-written impls comparing through the
   node; GEN-8's derive rule leaves them at Clone.
+- [reproduced, 2026-12-04] Against GEN-9. A record with a stream field
+  and no C++ form is refused in a C++ pool: `record R where s :: IStream
+  Int; n :: Int`, returned by `pass path = do { Ok r <- @open path :: <IO>
+  (Try Str (IStream Int)); {s = r, n = sumC [1, 2]} }` with a C++ `sumC`,
+  says "the generated C++ type for R cannot serve one of its uses: its
+  field `s` is `uint64_t` (`uint64_t`) there but `uint64_t` (`(uint64_t
+  int)`) in the definition". GenDefs.checkUse compares the definition's
+  `IStream Int` with the use read back from the serial form, where the
+  handle has lost its element type. With `record Cpp => R = "R"` the
+  program builds. The Rust check (Rust.hs, same disagreements) is
+  presumably alike; not run.

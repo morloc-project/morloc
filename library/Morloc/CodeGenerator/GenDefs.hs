@@ -21,6 +21,7 @@ module Morloc.CodeGenerator.GenDefs
   , RecordUse
   , recordUses
   , disagreements
+  , fieldDiffersText
   , inPoolSerialASTs
   , depNamespaces
   , nameRoot
@@ -297,6 +298,18 @@ fieldKey = go . typeFKey . native
     arg (KTy t) = Just (KTy (go t))
     arg (KKind (KRow cols)) = Just (KKind (KRow [(c, go t) | (c, t) <- cols]))
     arg (KKind _) = Nothing
+
+-- | The message clause for a field whose use differs from its definition,
+-- given each side's native rendering. Where the native types read alike the
+-- morloc types say what differs.
+fieldDiffersText :: T.Text -> T.Text -> Key -> TypeF -> TypeF -> T.Text
+fieldDiffersText declNative useNative k decl use =
+  "its field `" <> unKey k <> "` is " <> shown useNative use <> " there but "
+    <> shown declNative decl <> " in the definition"
+  where
+    shown n t
+      | declNative == useNative = "`" <> n <> "` (`" <> render (pretty t) <> "`)"
+      | otherwise = "`" <> n <> "`"
 
 -- | Why a use is not an instance of its record's definition.
 data Disagreement

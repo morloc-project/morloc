@@ -736,20 +736,15 @@ mergeAliases tsMain (Just a@(ts1, t1, _, isTerminal1, kind1)) (Just b@(ts2, t2, 
       return (Just a)
   -- handle specialization
   | not nonspecialized = return $ selectSpecialization a b
-  -- Two fully-generic terminal alias bodies for the same nominal
-  -- type, with different concrete forms. This happens when distinct
-  -- modules each declare their own per-language override for the
-  -- newtype (e.g. table-py maps @Vector@ to a Python @list@ for
-  -- table operations, while vector-py maps it to @numpy.ndarray@).
-  -- The bodies are NOT subtype-comparable here -- they are concrete
-  -- forms in disjoint spaces -- so a per-language conflict is a
-  -- user's choice between competing definitions, not a type error.
-  -- Keep the first definition; the order is determined by import
-  -- order at scope-build time.
+  -- Two generic terminal alias bodies for one type that differ are two
+  -- forms in one language, which Restructure.checkConflictingForms refuses.
   | nonspecialized
   , isTerminal1 && isTerminal2
   , kind1 == TypedefAlias && kind2 == TypedefAlias =
-      return (Just a)
+      MM.throwCompilerBug $
+        "conflicting terminal forms reached alias merging:"
+          <> "\n  t1:" <+> pretty t1
+          <> "\n  t2:" <+> pretty t2
   | otherwise =
       MM.throwRejected $
         "Cannot merge conflicting type aliases:"

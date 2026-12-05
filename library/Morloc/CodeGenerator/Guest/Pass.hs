@@ -23,7 +23,6 @@ module Morloc.CodeGenerator.Guest.Pass
   ) where
 
 import Control.Monad.Writer (execWriter, tell)
-import Data.Functor.Identity (runIdentity)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
@@ -33,7 +32,7 @@ import System.Directory (canonicalizePath, createDirectoryIfMissing)
 import Morloc.CodeGenerator.Guest
 import Morloc.CodeGenerator.Guest.Futhark (FutharkEntry, futharkGuest, hostEntryTypes, resolveFutharkBuild)
 import Morloc.CodeGenerator.Namespace
-import Morloc.Data.Doc (pretty, render)
+import Morloc.Data.Doc (pretty, render, (<+>))
 import qualified Morloc.Data.GMap as GMap
 import qualified Morloc.Monad as MM
 import Morloc.ProgramBuilder.Build (ensureStagingDir)
@@ -73,12 +72,12 @@ lowerFuthark asts futSrcs = do
       hg = guestGlue futharkGuest products glueEntries
   MM.liftIO $ writeFile (hgHeader hg) (T.unpack (render (hgCode hg)))
   injectBuild products
-  let bindings = Map.fromList [(alias, (hgHeader hg, fn)) | (alias, fn) <- hgBindings hg]
+  let bindings = Map.fromList [(guestKey src, (hgHeader hg, fn)) | (src, fn) <- hgBindings hg]
   -- Rewrite the source table too, so downstream include-collection
   -- (metaSources / lookupConstructors) sees the C++ glue header rather than
   -- the raw .fut (which is compiled separately to kernels.o, not #included).
   MM.modify' $ \s -> s {stateSources = GMap.mapVals (map (rewriteFutSource bindings)) (stateSources s)}
-  return (map (rewriteSrc bindings) asts)
+  mapM (rewriteSrc bindings) asts
 
 -- Point a futhark Source at its generated glue (header path + function name),
 -- keeping srcLang = futhark. Since the lang is not flipped to cpp, the Source
@@ -86,13 +85,18 @@ lowerFuthark asts futSrcs = do
 -- so every store that holds futhark Sources must apply this rewrite or it will
 -- try to #include the raw .fut. Currently applied to both the call-site ASTs
 -- and stateSources.
-rewriteFutSource :: Map EVar (Path, SrcName) -> Source -> Source
+rewriteFutSource :: Map (Maybe Path, SrcName) (Path, SrcName) -> Source -> Source
 rewriteFutSource bindings src
   | langName (srcLang src) == futharkLangName =
-      case Map.lookup (srcAlias src) bindings of
+      case Map.lookup (guestKey src) bindings of
         Just (gluePath, glueFn) -> src {srcPath = Just gluePath, srcName = glueFn}
         Nothing -> src
   | otherwise = src
+
+-- | What identifies a guest function: its file and its name there. The
+-- alias is local to the module that sources it.
+guestKey :: Source -> (Maybe Path, SrcName)
+guestKey src = (srcPath src, srcName src)
 
 toGlueEntry :: (SourcedSig, FutharkEntry) -> GlueEntry FutharkEntry
 toGlueEntry (sig, entry) =
@@ -119,16 +123,19 @@ collectLang lang = go
 -- decideRemoteness), rather than being rewritten to a cpp source. The glue is
 -- C++, so the cpp translator emits an ordinary in-process call to it.
 rewriteSrc ::
-  Map EVar (Path, SrcName) ->
+  Map (Maybe Path, SrcName) (Path, SrcName) ->
   AnnoS (Indexed TypeU) Many Int ->
-  AnnoS (Indexed TypeU) Many Int
-rewriteSrc bindings = runIdentity . go
+  MorlocMonad (AnnoS (Indexed TypeU) Many Int)
+rewriteSrc bindings = go
   where
+    go :: AnnoS (Indexed TypeU) Many Int -> MorlocMonad (AnnoS (Indexed TypeU) Many Int)
     go (AnnoS g c e) = do
       e' <- case e of
         ExeS (SrcCall (Idx si src))
-          | langName (srcLang src) == futharkLangName ->
-              pure $ ExeS (SrcCall (Idx si (rewriteFutSource bindings src)))
+          | langName (srcLang src) == futharkLangName -> case Map.lookup (guestKey src) bindings of
+              Just _ -> pure $ ExeS (SrcCall (Idx si (rewriteFutSource bindings src)))
+              Nothing -> MM.throwCompilerBug $
+                "the Futhark call to" <+> pretty (srcName src) <+> "has no generated glue"
         _ -> mapExprSM go e
       pure (AnnoS g c e')
 
@@ -153,12 +160,9 @@ setupBuildDir guestName = do
   return dir
 
 dedupSources :: [(Source, TypeU)] -> MorlocMonad [GuestSource]
-dedupSources futSrcs =
-  mapM toGuestSource (nub [p | (src, _) <- futSrcs, Just p <- [srcPath src]])
-  where
-    toGuestSource p = do
-      absP <- MM.liftIO (canonicalizePath p)
-      return (GuestSource absP (guestLang futharkGuest))
+dedupSources futSrcs = do
+  paths <- MM.liftIO (mapM canonicalizePath [p | (src, _) <- futSrcs, Just p <- [srcPath src]])
+  return [GuestSource p (guestLang futharkGuest) | p <- nub paths]
 
 -- record the guest objects and link flags so the host pool build links them
 injectBuild :: BuildProducts -> MorlocMonad ()

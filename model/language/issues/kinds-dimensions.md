@@ -244,11 +244,10 @@
   `dotBox :: Box (Vector n Int) -> Vector n Int -> Int` sourced in Python
   returns `2` for `'{"Box":[[1,2,3]]}' '[1,2]'`, while the tuple version
   `(Vector n Int, Int)` is refused with "dimension mismatch".
-  DimContract.hs `lengths` (~355-396) has no `data` case, and its walker
-  stops silently after 8 expansions (`go 0 _ _ _ = []`), dropping any
-  binding deeper than that. A Packable carrier such as `Map Str (Vector n
-  Int)` probably drops the same way [speculative]. Both the missing case
-  and the fuel exhaustion should be errors, not silent passes.
+  DimContract.hs `lengths` has no `data` case: a type it cannot expand
+  binds nothing. A Packable carrier such as `Map Str (Vector n Int)`
+  probably drops the same way [speculative]. The missing case should be an
+  error, not a silent pass.
 - [reproduced, 2026-11-30] Widen the POLY-4/POLY-7 entry above to Type
   variables: `f x = g x where g :: a -> a; g y = "s"` is accepted and `f`
   is typed `Str -> Str`. Frontend/Typecheck.hs (~2471-2473) turns a `where`
@@ -274,20 +273,6 @@
   (~2127) and AST.mapTypeInExprI skip class declarations, so a class method
   signature over record extension never gets those constraints. Effect not
   probed.
-- [read, 2026-12-04] More DIM-3 checks dropped silently in DimContract.hs:
-  dimConstraints (~59-71) gives no contract to an export with neither a
-  signature nor an entry in stateExportTypes; intLabel's alias walk
-  (`integral 0 _ = False`, ~261) reads an Int behind more than 8 aliases
-  as not an integer, so a label binds nothing; `index v = maybe 0 ...`
-  (~192) makes an unknown variable slot 0; lengths reads a header argument
-  that is not a Nat expression as binding nothing (~383). Each should be a
-  compiler bug.
-- [read, 2026-12-04] Desugar.hs isConcreteType (`go _ = True`) counts
-  Str-, Rec-, List- and Set-kinded variables as concrete, so checkTopSig's
-  "streams a generic element type" refusal (~3841) skips them and
-  pinParentArgTypes (~4484) and finishReplay (~4333) inject annotations
-  holding a free kinded variable. Probe: `f :: Int -> <IO> (Collect
-  (Tagged (s ++ "x") Int))` should be refused.
 - [reproduced, 2026-12-04] Against DIM-10/POLY-7 (dimensions.md,
   polymorphism.md): /work/tests/tables/{01-genomics-variants,
   02-finance-orderbook, 04-linguistics-corpus, 05-epidemiology-outbreak}/
@@ -302,3 +287,25 @@
   a row literal against it. `ProjectField r "a"` is kinded Type
   (Namespace/Type.hs opKind), so a Nat position given it is refused, which
   is consistent only once such rows are refused too.
+- [reproduced, 2026-12-04] Spec gap in DIM-3: a length or header value
+  inside a recursive type (`record Tree (n :: Nat) where v :: Vector n Int;
+  kids :: [Tree n]`, `f :: Tree n -> Vector n Int`) lies at no fixed path,
+  which the `dims` binding paths cannot express. DimContract.lengths
+  refuses such a type at build ("In 'f': the dimensions of Tree n cannot be
+  checked: the type is recursive"). At a recursive occurrence it replaces
+  each argument by a stand-in of its kind that needs a check exactly when
+  the argument does, and walks that instance as any other type; it refuses
+  if anything below binds (a variable length, a header, a table row count,
+  literal or not) and accepts otherwise (spec-dim-3-5, spec-dim-3-6).
+  Deciding whether an argument needs a check walks that argument, which
+  can meet the argument again (`kids :: [R (R Int)]`); a repeat adds
+  nothing (types/recursive-nested-instance). Termination rests on these
+  guards and on earlier passes refusing polymorphic and mutual type
+  recursion; no checked argument covers every program [read]. Open: refuse
+  (as now), or give the run-time check a recursive path.
+- [reproduced, 2026-12-04] Gap in DIM-3: an argument length or header value
+  that counts the fields of a row known only at run time (`Table m r ->
+  Vector (Size r) Real`) is refused at build, since a `dims` binding cannot
+  name a Table's column count. A size of a row written out or named by an
+  alias is reduced and checked (types/vector-size-argument). Open: refuse
+  (as now), or bind `Size r` from a Table argument's columns.

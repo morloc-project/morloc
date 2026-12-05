@@ -1,0 +1,11 @@
+module b (runB)
+
+import root
+import root-cpp
+
+source Futhark from "k.fut" ("tri" as k)
+
+k :: F32 -> F32
+
+runB :: F32 -> F32
+runB x = k x
