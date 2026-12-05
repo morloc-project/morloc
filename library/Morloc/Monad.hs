@@ -21,6 +21,7 @@ wrappers, and an independent 'Index' monad for local re-indexing passes.
 module Morloc.Monad
   ( MorlocReturn
   , runMorlocMonad
+  , builtinLangRegistry
   , runMorlocStack
   , writeMorlocReturn
   , printWarnings
@@ -32,6 +33,7 @@ module Morloc.Monad
   , logFile
   , logFileWith
   , readLang
+  , registeredLang
 
     -- * re-exports
   , module Control.Monad.Trans
@@ -126,18 +128,21 @@ import qualified System.Process as SP
 runMorlocMonad ::
   Maybe Path -> Int -> Config -> BuildConfig -> MorlocMonad a -> IO (MorlocReturn a)
 runMorlocMonad outfile v config buildConfig ev = do
-  let langFiles = [(n, DF.embededFileText f) | (n, f) <- DF.langRegistryFiles]
-      languagesText = DF.embededFileText DF.languagesYaml
-      registry = case LR.buildDefaultRegistry langFiles languagesText of
-        Right r -> r
-        Left err -> error $ "Failed to build language registry: " ++ err
-      state0 = emptyState outfile v
+  registry <- either (\err -> ioError (userError ("Failed to build language registry: " ++ err))) return builtinLangRegistry
+  let state0 = emptyState outfile v
       state1 =
         state0
           { stateBuildConfig = buildConfig
           , stateLangRegistry = registry
           }
   runMorlocStack config state1 ev
+
+-- | The registry of the languages built into the compiler.
+builtinLangRegistry :: Either String LR.LangRegistry
+builtinLangRegistry =
+  LR.buildDefaultRegistry
+    [(n, DF.embededFileText f) | (n, f) <- DF.langRegistryFiles]
+    (DF.embededFileText DF.languagesYaml)
 
 -- | Run a 'MorlocMonad' action from a given config and state
 runMorlocStack :: Config -> MorlocState -> MorlocMonad a -> IO (MorlocReturn a)
@@ -622,6 +627,15 @@ readLang langStr = do
   case LR.lookupByAlias langStr reg of
     Just (name, entry) -> return (ML.makeLang name (LR.lreExtension entry))
     Nothing -> throwRejected $ "Unknown language" <> squotes (pretty langStr)
+
+-- | A property of a language the program uses, from the registry. Every such
+-- language was registered when its name was resolved.
+registeredLang :: HasCallStack => (LR.LangRegistry -> Text -> Maybe a) -> Lang -> MorlocMonad a
+registeredLang f lang = do
+  reg <- gets stateLangRegistry
+  case f reg (ML.langName lang) of
+    Just x -> return x
+    Nothing -> throwCompilerBug $ "language" <+> squotes (pretty (ML.langName lang)) <+> "is not registered"
 
 {- | Return sources for constructing an object. These are used by `NamE NamObject`
 expressions. Sources here includes some that are not linked to signatures, such

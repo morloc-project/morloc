@@ -321,7 +321,7 @@ checkSources cache = go
       rules <- case Map.lookup lang known of
         Just r -> return r
         Nothing -> do
-          r <- (>>= declaredSourceRules) <$> languageDescriptorText lang
+          r <- (>>= \(descPath, t) -> either (\e -> Left (descPath <> ": " <> e)) Right (declaredSourceRules t)) <$> languageDescriptorText lang
           liftIO (modifyIORef' cache (Map.insert lang r))
           return r
       SrcE <$> checkSource i rules src
@@ -364,16 +364,16 @@ checkSource i rules src = do
 
 -- | A language's lang.yaml: the embedded one, else a plugin's under the
 -- morloc home, as the code generator finds it.
-languageDescriptorText :: MT.Text -> MorlocMonad (Either String MT.Text)
+languageDescriptorText :: MT.Text -> MorlocMonad (Either String (String, MT.Text))
 languageDescriptorText lang =
   case lookup (MT.unpack lang) [(n, DF.embededFileText ef) | (n, ef) <- DF.langRegistryFiles] of
-    Just t -> return (Right t)
+    Just t -> return (Right ("the embedded lang.yaml of " <> MT.unpack lang, t))
     Nothing -> do
       home <- MM.asks MC.configHome
       let path = home </> "lang" </> MT.unpack lang </> "lang.yaml"
       found <- liftIO (doesFileExist path)
       if found
-        then Right . TE.decodeUtf8 <$> liftIO (BS.readFile path)
+        then Right . (,) path . TE.decodeUtf8 <$> liftIO (BS.readFile path)
         else return (Left ("no language descriptor at " <> path))
 
 -- | Two signature-level effect checks, run after 'MFL.link' has

@@ -1,0 +1,3 @@
+install refused
+1
+no launcher

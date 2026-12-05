@@ -143,7 +143,9 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
     -- from its home pool and is carried on as that packet; it is called
     -- where it can be.
     holds :: Int -> Type -> MorlocMonad Bool
-    holds ti ty = canHoldType (LR.registryIsCompiled reg (langName lang)) lang ti ty
+    holds ti ty = do
+      compiled <- MM.registeredLang LR.registryIsCompiled lang
+      canHoldType compiled lang ti ty
 
     contextArg ::
       Int ->
@@ -704,7 +706,8 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
       msch <- batchSchema m ltf
       entries <- MM.gets stateNativeRecEntries
       let crosses = maybe True (handleCrosses entries) (gatherHandles f)
-      if LR.registryForkWorkers reg (langName lang) && crosses
+      forks <- MM.registeredLang LR.registryForkWorkers lang
+      if forks && crosses
         then case msch of
           Just sch -> return $ IntrinsicN tf IntrFoldFile (Just sch) es
           Nothing ->

@@ -1326,14 +1326,17 @@ instance Defaultable ExposeSet where
 instance FromJSON Config where
   parseJSON =
     Aeson.withObject "object" $ \o -> do
+      forM_ ["source", "state"] $ \k ->
+        when (AKM.member (AK.fromText k) o) . fail $
+          "config key `" <> T.unpack k <> "` is not read: the module plane and state are under $MORLOC_STATE, else under home"
+      LR.onlyKeys "the config file" ["home", "tmpdir", "build-config", "lang_overrides"] o
       home' <- o .:? "home" .!= "~/.local/share/morloc"
-      source' <- o .:? "source" .!= "~/.local/share/morloc/src/morloc"
-      tmpdir' <- o .:? "tmpdir" .!= "~/.local/share/morloc/tmp"
-      buildConfig' <- o .:? "build-config" .!= "~/.local/share/morloc/build-config.yaml"
+      tmpdir' <- o .:? "tmpdir" .!= (home' <> "/tmp")
+      buildConfig' <- o .:? "build-config" .!= (home' <> "/.build-config.yaml")
       overrides <- o .:? "lang_overrides" .!= Map.empty
       -- configState defaults to home' here; the post-load resolver in
       -- Morloc.Config applies $MORLOC_STATE and re-derives configLibrary from it.
-      return $ Config home' home' source' tmpdir' buildConfig' overrides
+      return $ Config home' home' (home' <> "/src/morloc/plane") tmpdir' buildConfig' overrides
 
 instance FromJSON PackageMeta where
   parseJSON = Aeson.withObject "object" $ \o -> do
@@ -1345,6 +1348,18 @@ instance FromJSON PackageMeta where
           \(its link names under `libs`), a program under tool-deps, and a library the \
           \environment does not provide (a system or setup-built one) in cxx-flags"
       Nothing -> return ()
+    when (AKM.member "morloc-dependencies" o) $
+      fail "package.yaml key `morloc-dependencies` was renamed `morloc-deps`"
+    LR.onlyKeys "package.yaml" packageKeys o
+    forM_ [("py-deps", regKeys), ("r-deps", regKeys), ("rust-deps", rustKeys)] $ \(grp, known) -> do
+      entries <- o .:? AK.fromText grp .!= (Map.empty :: Map Text Aeson.Value)
+      forM_ (Map.toList entries) $ \(name, v) -> case v of
+        Aeson.Object d -> LR.onlyKeys ("the " <> T.unpack grp <> " entry " <> T.unpack name) known d
+        _ -> return ()
+    localEntries <- o .:? "local-deps" .!= (Map.empty :: Map Text (Map Text Aeson.Value))
+    forM_ (concatMap Map.toList (Map.elems localEntries)) $ \(name, v) -> case v of
+      Aeson.Object d -> LR.onlyKeys ("the local-deps entry " <> T.unpack name) ["path", "editable"] d
+      _ -> return ()
     cppEntries <- o .:? "cpp-deps" .!= Map.empty
     toolEntries <- o .:? "tool-deps" .!= Map.empty
     cppLibs <- Map.traverseWithKey (entryList "cpp-deps" cppKeys "libs" validLib) cppEntries
@@ -1380,6 +1395,14 @@ instance FromJSON PackageMeta where
       <*> pure (Map.filter (not . null) cppLibs)
       <*> pure (Map.filter (not . null) toolBins)
     where
+      packageKeys =
+        [ "name", "library", "version", "homepage", "synopsis", "description", "category", "license"
+        , "author", "maintainer", "github", "bug-reports", "cpp-version", "cxx-flags", "rust-deps"
+        , "py-deps", "r-deps", "cpp-deps", "tool-deps", "local-deps", "lang-versions", "include"
+        , "morloc-version", "morloc-deps", "setup", "expose"
+        ]
+      regKeys = ["version", "source", "channel"]
+      rustKeys = ["version", "source", "channel", "namespace"]
       cppKeys = ["version", "source", "channel", "namespace", "import", "libs"]
       toolKeys = ["version", "source", "channel", "bin"]
       -- The list under `listKey` of one entry (PKG-12, PKG-16), refusing a key
@@ -1444,6 +1467,7 @@ instance FromJSON PackageMeta where
       importList (Aeson.String i) = return [i]
       importList x = Aeson.parseJSON x
       parseMorlocDep = Aeson.withObject "morloc-dependency" $ \od -> do
+        LR.onlyKeys "a morloc-deps entry" ["name", "library", "source", "git-hash"] od
         name <- od Aeson..: "name"
         library <- od Aeson..:? "library"
         source <- od Aeson..:? "source"
@@ -1466,7 +1490,8 @@ instance FromJSON PackageMeta where
         mapM parseMorlocDep deps
 
 instance FromJSON ExposeSet where
-  parseJSON = Aeson.withObject "expose" $ \o ->
+  parseJSON = Aeson.withObject "expose" $ \o -> do
+    LR.onlyKeys "expose" ["cpp", "py", "r"] o
     ExposeSet
       <$> o .:? "cpp" .!= []
       <*> o .:? "py"  .!= []

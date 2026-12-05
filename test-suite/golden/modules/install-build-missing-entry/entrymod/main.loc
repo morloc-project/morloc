@@ -1,0 +1,4 @@
+module entrymod (one)
+
+one :: Int
+one = 1

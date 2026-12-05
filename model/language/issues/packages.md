@@ -22,10 +22,3 @@
   (~909-947) reads the package.yaml in that file's directory as an imported
   module's. The same reload appends the project's metadata to
   statePackageMeta again for every sibling import.
-- [read, 2026-12-04] GEN-4 and SRC-9 depend on a module's package, but
-  Frontend/TypeNames.hs packageOf (~219-251) reads a package.yaml that
-  fails to parse as no package (the loader reads only the yaml beside each
-  module's main file), moving its generated types under `_local`.
-- [read, 2026-12-04] Spec gap: `morloc install --build` of a module with
-  neither `main.loc` nor `<name>.loc` warns "skipping build" and exits 0
-  (executable/Subcommands.hs ~223-226); no executable is produced.

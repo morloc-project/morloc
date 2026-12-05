@@ -19,6 +19,7 @@ Handles all aspects of the morloc module system:
 module Morloc.Module
   ( findModule
   , newPackageYaml
+  , readPackageYamlIO
   , findLocalModuleAt
   , findBareModuleMaybe
   , bareLocalMatch
@@ -624,7 +625,8 @@ runExpose config mid es targetDir = do
   where
     -- Resolve each pattern individually so a literal-no-match can be
     -- distinguished from a glob-no-match. Literal misses are typos and
-    -- should fail loudly; glob misses are silent (matches packageInclude).
+    -- fail; glob and directory misses are silent here, unlike package
+    -- include patterns, which refuse any pattern that matches nothing.
     copyExposed src dst modN lang pats = do
       createDirectoryIfMissing True dst
       forM_ pats $ \pat -> do
@@ -1502,7 +1504,9 @@ installRequest overwrite gitprot mayTypecheck userRequests inProgress pinMap dep
                       return defaultValue
                   else return defaultValue
               runExpose config mid (packageExpose oldMeta) targetDir
-                `catch` \(_ :: SomeException) -> return ()
+                `catch` \(e :: SomeException) ->
+                  TIO.hPutStrLn stderr . render $
+                    "warning: the restored module's exposed files were not restored:" <+> pretty (show e)
               forM_ oldRecord $ \b -> do
                 BL.writeFile (recordPath ++ ".tmp") b
                 renameFile (recordPath ++ ".tmp") recordPath

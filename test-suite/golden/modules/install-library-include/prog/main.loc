@@ -1,0 +1,10 @@
+-- A program that imports a library whose package.yaml lists `include:`
+-- installs with `morloc make --install`: the library's patterns name its own
+-- files and are not applied to the program's root.
+module incprog (go)
+
+import golden/inclib (twice)
+
+--' Double a number
+go :: Int -> Int
+go x = twice x

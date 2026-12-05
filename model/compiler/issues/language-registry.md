@@ -13,21 +13,18 @@ Language.makeExecutableName's compiled list, Pool.memberFor). [read,
   the filesystem fallbacks in Treeify and Generic); if so, one loader in
   runMorlocMonad must build the registry from embedded and plugin files,
   fail on a malformed file, and every consumer must read only it.
-  Today `extendRegistry` (LangRegistry.hs:99) has no caller, so a plugin's
-  `preamble`, `run_command`, `is_compiled`, `allow_string_null`, `host`
-  and `aliases` fall back to defaults (a plugin pool runs as
-  `<langname> <pool>`; `allow_string_null: false` gets no NUL check at the
-  literal stage or the boundary); a malformed plugin lang.yaml is skipped
-  silently (API.hs `scanLangDir`), so the user sees "unknown language";
+  [read, 2026-12-05] A plugin's lang.yaml is now registered when its name
+  is resolved (Frontend/API.hs buildLangMap'), a malformed one is refused
+  naming the file, an unknown lang.yaml key is refused, a name or alias
+  that a built-in or another plugin already claims is refused naming both
+  lang.yaml files, and a registry lookup of an unregistered name is a
+  compiler bug. What remains:
   plugins hit "Unsupported language" in Serial.hs on passthrough types;
   descriptors are found by directory name in Treeify and Generic but by the
-  yaml `name:` in discovery, so the two can disagree. No spec item, docs or
-  test covers plugins. [read, 2026-12-04] The registry lookups default for
-  an unknown name (registryAllowStringNull True, registryIsCompiled
-  False, no run command), `poolOf` (~209) makes a guest whose `host:` is
-  not registered its own pool, and LangYamlMeta has no `onlyKeys`, so a
-  misspelled key in a lang.yaml is ignored.
-- **Dead registry functions.** Unused: registryMakeExecutablePoolName, registryMakeSourcePoolName,
+  yaml `name:` in discovery, so the two can disagree; `poolOf` (~209) makes
+  a guest whose `host:` is not registered its own pool. No spec item or
+  docs cover plugins; only unit tests of their discovery do.
+- **Dead registry functions.** Unused: registryMakeSourcePoolName,
   registryMakeExtension, registrySerialType, Monad.readLang.
 - [read, 2026-11-30] More language-name sites: 47 `case` on a language in
   17 files and about 70 literal language names in 22 files outside

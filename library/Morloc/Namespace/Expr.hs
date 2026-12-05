@@ -138,6 +138,7 @@ import Data.Text (Text)
 import GHC.Generics (Generic)
 import Morloc.Data.Doc
 import Morloc.Data.Zip (zipExact)
+import Morloc.LangRegistry (onlyKeys)
 import Morloc.Namespace.Prim
 import Morloc.Namespace.Type
 
@@ -1308,7 +1309,8 @@ instance Defaultable ManifoldConfig where
 -- derivation would require @labeled-groups@ even when the user only
 -- declares, say, @prologue@ and @epilogue@.
 instance FromJSON ModuleConfig where
-  parseJSON = Aeson.withObject "ModuleConfig" $ \o ->
+  parseJSON = Aeson.withObject "ModuleConfig" $ \o -> do
+    onlyKeys "the module config" ["default-group", "labeled-groups", "log-template", "benchmark-template", "prologue", "epilogue", "hash-include"] o
     ModuleConfig
       <$> o .:? "default-group"
       <*> o .:? "labeled-groups" .!= Map.empty
@@ -1319,29 +1321,36 @@ instance FromJSON ModuleConfig where
       <*> o .:? "hash-include"
 
 instance FromJSON ManifoldConfig where
-  parseJSON =
-    Aeson.genericParseJSON $
-      defaultOptions {fieldLabelModifier = stripPrefixAndKebabCase "manifoldConfig"}
+  parseJSON = Aeson.withObject "group" $ \o -> do
+    onlyKeys "a group" ["cache", "benchmark", "remote", "log", "label", "log-template"] o
+    ManifoldConfig
+      <$> o .:? "cache"
+      <*> o .:? "benchmark"
+      <*> o .:? "remote"
+      <*> o .:? "log"
+      <*> o .:? "label"
+      <*> o .:? "log-template"
+      <*> pure Nothing
 
 instance FromJSON LogTemplate where
   parseJSON =
     Aeson.genericParseJSON $
-      defaultOptions {fieldLabelModifier = stripPrefixAndKebabCase "logTemplate"}
+      defaultOptions {fieldLabelModifier = stripPrefixAndKebabCase "logTemplate", rejectUnknownFields = True}
 
 instance FromJSON BenchTemplate where
   parseJSON =
     Aeson.genericParseJSON $
-      defaultOptions {fieldLabelModifier = stripPrefixAndKebabCase "benchTemplate"}
+      defaultOptions {fieldLabelModifier = stripPrefixAndKebabCase "benchTemplate", rejectUnknownFields = True}
 
 instance FromJSON EpilogueTemplate where
   parseJSON =
     Aeson.genericParseJSON $
-      defaultOptions {fieldLabelModifier = stripPrefixAndKebabCase "epilogue"}
+      defaultOptions {fieldLabelModifier = stripPrefixAndKebabCase "epilogue", rejectUnknownFields = True}
 
 instance FromJSON RemoteResources where
   parseJSON =
     Aeson.genericParseJSON $
-      defaultOptions {fieldLabelModifier = stripPrefixAndKebabCase "remoteResources"}
+      defaultOptions {fieldLabelModifier = stripPrefixAndKebabCase "remoteResources", rejectUnknownFields = True}
 
 instance FromJSON BuildConfig where
   parseJSON =

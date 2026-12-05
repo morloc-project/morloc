@@ -3,3 +3,4 @@ mirrored
 main.loc at mirror root
 sibling not mirrored
 package not nested
+launcher in the sandbox home

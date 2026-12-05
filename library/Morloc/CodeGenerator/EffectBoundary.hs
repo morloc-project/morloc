@@ -1283,8 +1283,8 @@ intrinsicCallback lang m intr margT resT f = do
 -- dynamic language holds morloc values.
 hostRecords :: Lang -> Int -> [Type] -> MorlocMonad (Set.Set TVar)
 hostRecords lang g ts = do
-  reg <- MM.gets stateLangRegistry
-  if not (LR.registryIsCompiled reg (ML.langName lang))
+  compiled <- MM.registeredLang LR.registryIsCompiled lang
+  if not compiled
     then return Set.empty
     else do
       scope <- MM.getGeneralScope

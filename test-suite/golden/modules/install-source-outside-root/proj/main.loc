@@ -1,0 +1,11 @@
+-- A program built from another directory (`../proj/main.loc`) that sources a
+-- file beside its root, not under it, is refused at install: the install
+-- mirrors only the root, so the installed program could not read the file.
+module main (g)
+
+type Py => Int = "int"
+
+source Py from "../outside/x.py" ("g")
+
+--' Add one
+g :: Int -> Int

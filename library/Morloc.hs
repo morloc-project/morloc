@@ -415,7 +415,7 @@ buildEmitted nexus envspec wrappers pools = do
         sources <- MM.gets (concat . GMap.elems . stateSources)
         let sourcedFiles lang = Set.toAscList (Set.fromList [p | s <- sources, srcLang s == lang, Just p <- [srcPath s]])
             salt = buildSalt <> "|morloc:" <> T.pack Morloc.Version.versionStr
-        poolHashes <- MM.liftIO $ PoolHash.computePoolHashes salt hashIncludes sourcedFiles pools
+        poolHashes <- MM.liftIO (PoolHash.computePoolHashes salt hashIncludes sourcedFiles pools) >>= either (MM.throwRejected . ("Cannot hash the sourced files:" <+>) . pretty) return
         let nexusPatched = PoolHash.patchManifestPoolHashes poolHashes nexus
         -- The envspec Script carries no make commands; it is written to the
         -- build dir alongside manifest.json and the pool sources.

@@ -21,6 +21,7 @@ module Morloc.ProgramBuilder.Paths
   ( buildDirSuffix
   , buildDirName
   , buildMarker
+  , isMorlocBuildDir
   , installedManifestPath
   , installedProgramDir
   , resolveDatafileAgainstRoot
@@ -28,7 +29,7 @@ module Morloc.ProgramBuilder.Paths
 
 import Data.Text (Text)
 import qualified Data.Text as T
-import System.Directory (doesDirectoryExist)
+import System.Directory (doesDirectoryExist, doesFileExist)
 import System.FilePath (takeFileName, (</>))
 
 -- | Suffix appended to a program key to name its build directory.
@@ -44,6 +45,11 @@ buildDirName key = key <> buildDirSuffix
 -- rebuild and identifies stale build dirs to skip when mirroring sources.
 buildMarker :: FilePath
 buildMarker = ".morloc-build"
+
+-- | True for a morloc build directory: one holding the 'buildMarker'. A
+-- staging directory gets the marker when it is created.
+isMorlocBuildDir :: FilePath -> IO Bool
+isMorlocBuildDir dir = doesFileExist (dir </> buildMarker)
 
 -- | Given a program's root directory @exe/<name>@, the path to its
 -- @manifest.json@ inside the nested @<name>-build/@ tree. Used by every

@@ -41,15 +41,6 @@ and installing a clone of it at that commit give the same result.
   [read, 2026-11-15] CodeGenerator/Pools/CAbi/Members/Cpp.hs
   `getHeaderPaths` tries `<state>/src/<base>/<base>`; installed modules
   live at `<state>/src/morloc/plane/<library>/<name>`.
-- **Misspelled package.yaml keys are ignored.** [read, 2026-11-15] PKG-1.
-  The PackageMeta parser (Namespace/State.hs) ignores unknown keys, so
-  `libary: weena` installs as if no library were given and fails with
-  "gives no library" rather than naming the typo; `name` is not validated
-  where it is read. [read, 2026-12-04] Wider: `morloc_version` misspelled
-  skips the version gate; DepSpec, ExposeSet (State.hs ~715, ~1468), the
-  module yaml (ModuleConfig, Expr.hs ~1310-1349), ManifoldConfig and the
-  generic instances (`rejectUnknownFields` off) ignore unknown keys too,
-  while cpp-deps, tool-deps and `generated_types` use `onlyKeys`.
 - **Imports and module headers are read by a second, text-based scanner.**
   [read, 2026-11-30] Module.hs stripLocComments (~1763-1775) enters comment
   mode on a line starting with `{-` without checking for `-}` on the same
@@ -62,21 +53,3 @@ and installing a clone of it at that commit give the same result.
   resolution is also written five times (findLocalModuleAt ~674,
   systemModulePaths ~693, bareLocalMatch ~724, extractMorlocDeps.localFile
   ~1751, findMainLocFile ~1652); they agree today.
-- **A rollback's failure to restore exposed files is swallowed.** [read,
-  2026-12-04] PKG-11. Module.hs (~1504) catches every exception from
-  `runExpose` while restoring the old module, so headers or scripts may be
-  missing with no message (the yaml branch beside it warns).
-- **An unreadable program manifest counts as not stale.** [read,
-  2026-12-04] SRC-8. executable/Subcommands.hs findStalePrograms (~1229)
-  reads a manifest that fails to decode, or a `sources` entry of another
-  shape, as no stale sources, so `install --force` skips the rebuild,
-  reports success, and the program later refuses to run.
-- **Include problems are dropped.** [read, 2026-12-04]
-  ProgramBuilder/Install.hs copyIncludePattern (~256-290) ignores a
-  literal `include:` entry that names nothing (a typo'd data file), and
-  validateIncludeCoverage (~425-441) skips a sourced file outside the
-  package root, which is never mirrored.
-- **The reverse-dependency warning on uninstall is lost.** [read,
-  2026-12-04] executable/Subcommands.hs checkReverseDeps (~1433-1465)
-  swallows read and decode errors and compares a `lib/name` key against
-  bare dependency names, so it never matches a library module.

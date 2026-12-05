@@ -34,10 +34,12 @@ module Morloc.LangRegistry
   , registryAllowStringNull
   , registryForkWorkers
   , registryMakeExtension
-  , registryMakeExecutablePoolName
   , registryMakeSourcePoolName
   , parseLangYamlFile
   , parseLanguagesYaml
+  , parseLangYamlEntry
+  , langYamlMetaKeys
+  , onlyKeys
   ) where
 
 import Data.Aeson ((.!=), (.:), (.:?))
@@ -178,7 +180,7 @@ extendRegistry :: Text -> LangRegistryEntry -> [Text] -> LangRegistry -> LangReg
 extendRegistry name entry newAliases reg =
   reg
     { lrEntries = Map.insert name entry (lrEntries reg)
-    , lrAliases = Map.union (Map.fromList $ (name, name) : [(a, name) | a <- newAliases]) (lrAliases reg)
+    , lrAliases = Map.union (lrAliases reg) (Map.fromList $ (T.toLower name, name) : [(T.toLower a, name) | a <- newAliases])
     }
 
 lookupLang :: Text -> LangRegistry -> Maybe LangRegistryEntry
@@ -228,39 +230,26 @@ registrySerialType reg name = case Map.lookup name (lrEntries reg) of
   Just entry -> lreSerialType entry
   Nothing -> "bytes"
 
-registryIsCompiled :: LangRegistry -> Text -> Bool
-registryIsCompiled reg name = case Map.lookup name (lrEntries reg) of
-  Just entry -> lreIsCompiled entry
-  Nothing -> False
+registryIsCompiled :: LangRegistry -> Text -> Maybe Bool
+registryIsCompiled reg name = lreIsCompiled <$> lookupLang name reg
 
-registryRunCommand :: LangRegistry -> Text -> [Text]
-registryRunCommand reg name = case Map.lookup name (lrEntries reg) of
-  Just entry -> lreRunCommand entry
-  Nothing -> []
+registryRunCommand :: LangRegistry -> Text -> Maybe [Text]
+registryRunCommand reg name = lreRunCommand <$> lookupLang name reg
 
 -- | True if the language can carry a Str with interior NUL bytes. The
 -- runtime uses this to decide whether to scan inbound/outbound Str
--- payloads at every cross-pool boundary. Unknown languages default to
--- True (permissive) so adding a new language is opt-in for restriction.
-registryAllowStringNull :: LangRegistry -> Text -> Bool
-registryAllowStringNull reg name = case Map.lookup name (lrEntries reg) of
-  Just entry -> lreAllowStringNull entry
-  Nothing -> True
+-- payloads at every cross-pool boundary.
+registryAllowStringNull :: LangRegistry -> Text -> Maybe Bool
+registryAllowStringNull reg name = lreAllowStringNull <$> lookupLang name reg
 
 -- | True if the language's pool forks a worker per call (FOLD-9).
-registryForkWorkers :: LangRegistry -> Text -> Bool
-registryForkWorkers reg name = maybe False lreForkWorkers (Map.lookup name (lrEntries reg))
+registryForkWorkers :: LangRegistry -> Text -> Maybe Bool
+registryForkWorkers reg name = lreForkWorkers <$> lookupLang name reg
 
 registryMakeExtension :: LangRegistry -> Text -> String
 registryMakeExtension reg name = case Map.lookup name (lrEntries reg) of
   Just entry -> lreExtension entry
   Nothing -> T.unpack name
-
-registryMakeExecutablePoolName :: LangRegistry -> Text -> String -> String
-registryMakeExecutablePoolName reg name base =
-  if registryIsCompiled reg name
-    then base <> "-" <> T.unpack name <> ".out"
-    else base <> "." <> registryMakeExtension reg name
 
 registryMakeSourcePoolName :: LangRegistry -> Text -> String -> String
 registryMakeSourcePoolName reg name base =
@@ -283,8 +272,19 @@ data LangYamlMeta = LangYamlMeta
   }
   deriving (Show)
 
+-- | The keys of lang.yaml read here. The descriptor's own keys (@ld*@) are
+-- checked by 'Morloc.CodeGenerator.LanguageDescriptor'.
+langYamlMetaKeys :: [Text]
+langYamlMetaKeys =
+  [ "name", "extension", "aliases", "is_compiled", "run_command", "serial_type", "preamble"
+  , "allow_string_null", "fork_workers", "host", "generated_types", "build"
+  ]
+
 instance Aeson.FromJSON LangYamlMeta where
-  parseJSON = Aeson.withObject "LangYamlMeta" $ \o ->
+  parseJSON = Aeson.withObject "lang.yaml" $ \o -> do
+    case [k | k <- map AK.toText (KM.keys o), k `notElem` langYamlMetaKeys, not ("ld" `T.isPrefixOf` k)] of
+      [] -> return ()
+      ks -> fail $ "lang.yaml has unknown keys " <> show ks <> "; its keys are " <> show langYamlMetaKeys <> " and the descriptor's ld* keys"
     LangYamlMeta
       <$> o .: "name"
       <*> o .: "extension"
@@ -320,11 +320,16 @@ entryFromYaml ly =
 
 -- | Parse a lang.yaml file from the filesystem, returning (canonical name, extension)
 parseLangYamlFile :: FilePath -> IO (Either String (Text, String))
-parseLangYamlFile path = do
+parseLangYamlFile path = fmap (\(n, e, _) -> (n, lreExtension e)) <$> parseLangYamlEntry path
+
+-- | Parse a lang.yaml file from the filesystem into its registry entry:
+-- canonical name, entry and aliases.
+parseLangYamlEntry :: FilePath -> IO (Either String (Text, LangRegistryEntry, [Text]))
+parseLangYamlEntry path = do
   content <- TE.decodeUtf8 <$> BS.readFile path
-  case parseLangYaml ("file:" ++ path, content) of
-    Left err -> return (Left err)
-    Right meta -> return (Right (lymName meta, lymExtension meta))
+  return $ case parseLangYaml (path, content) of
+    Left err -> Left err
+    Right meta -> Right (lymName meta, entryFromYaml meta, lymAliases meta)
 
 parseLangYaml :: (String, Text) -> Either String LangYamlMeta
 parseLangYaml (name, content) =

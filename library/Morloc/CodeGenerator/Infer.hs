@@ -814,10 +814,10 @@ inheritedForm cscope gscope g = case g of
 hostConvention :: Lang -> MorlocMonad TypeF -> MorlocMonad TypeF
 hostConvention lang built = do
   t <- built
-  reg <- CMS.gets stateLangRegistry
+  compiled <- MM.registeredLang LR.registryIsCompiled lang
   return $! case t of
     NamF o v ps rs
-      | LR.registryIsCompiled reg (ML.langName lang) ->
+      | compiled ->
           NamF o v ps [(k, eager f) | (k, f) <- rs]
     _ -> t
   where

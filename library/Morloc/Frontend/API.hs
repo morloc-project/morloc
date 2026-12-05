@@ -14,6 +14,7 @@ top-level compiler driver ('Morloc').
 -}
 module Morloc.Frontend.API
   ( parse
+  , buildLangMap'
   , Parser.readType
   , Typecheck.typecheck
   , Typecheck.validate
@@ -432,33 +433,42 @@ registry (built-in languages) with filesystem-discovered plugins.
 -}
 buildLangMap' :: MorlocMonad (Map.Map T.Text Lang)
 buildLangMap' = do
-  -- Get the registry-based lang map (all built-in languages)
-  reg <- MM.gets stateLangRegistry
-  let registryMap = LR.buildLangMap reg
-
-  -- Discover additional plugin languages on the filesystem
+  -- Discover plugin languages on the filesystem
   home <- MM.asks configHome
   let langDir = home </> "lang"
   exists <- liftIO $ doesDirectoryExist langDir
-  pluginMap <-
+  plugins <-
     if not exists
-      then return Map.empty
+      then return []
       else do
-        dirs <- liftIO $ listDirectory langDir
-        results <- liftIO $ mapM (scanLangDir langDir) dirs
-        return $ Map.fromList [(n, lang) | Just (n, lang) <- results]
-
-  -- Registry entries take precedence over filesystem discoveries
-  return $ Map.union registryMap pluginMap
+        dirs <- liftIO $ sort <$> listDirectory langDir
+        concat <$> mapM (scanLangDir langDir) dirs
+  builtin <- either (MM.throwCompilerBug . pretty) return MM.builtinLangRegistry
+  either (MM.throwRejected . pretty) return (pluginClaims builtin plugins)
+  -- A name registered already is this plugin's, from an earlier scan.
+  MM.modify' $ \s ->
+    s {stateLangRegistry = foldl (\r (_, (n, e, as)) -> if Map.member n (LR.lrEntries r) then r else LR.extendRegistry n e as r) (stateLangRegistry s) plugins}
+  LR.buildLangMap <$> MM.gets stateLangRegistry
   where
-    scanLangDir :: FilePath -> String -> IO (Maybe (T.Text, Lang))
+    -- Each name or alias, case folded, names one language.
+    pluginClaims :: LR.LangRegistry -> [(FilePath, (T.Text, LR.LangRegistryEntry, [T.Text]))] -> Either String ()
+    pluginClaims builtin = go (Map.map (\n -> "the built-in language " <> T.unpack n) (Map.mapKeys T.toLower (LR.lrAliases builtin)))
+      where
+        go _ [] = Right ()
+        go owners ((path, (n, _, as)) : rest) =
+          case [(k, o) | k <- Set.toList (Set.fromList (map T.toLower (n : as))), Just o <- [Map.lookup k owners]] of
+            (k, o) : _ ->
+              Left (path <> " claims the language name '" <> T.unpack k <> "', which " <> o <> " already uses")
+            [] -> go (foldr (\k -> Map.insert (T.toLower k) path) owners (n : as)) rest
+
+    scanLangDir :: FilePath -> String -> MorlocMonad [(FilePath, (T.Text, LR.LangRegistryEntry, [T.Text]))]
     scanLangDir langDir dirName = do
       let descPath = langDir </> dirName </> "lang.yaml"
-      hasDesc <- doesFileExist descPath
+      hasDesc <- liftIO $ doesFileExist descPath
       if not hasDesc
-        then return Nothing
+        then return []
         else do
-          result <- LR.parseLangYamlFile descPath
+          result <- liftIO $ LR.parseLangYamlEntry descPath
           case result of
-            Left _ -> return Nothing
-            Right (name, ext) -> return $ Just (name, Lang name ext)
+            Left err -> MM.throwRejected (pretty err)
+            Right x -> return [(descPath, x)]

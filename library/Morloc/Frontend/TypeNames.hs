@@ -22,11 +22,11 @@ module Morloc.Frontend.TypeNames
   , reservedTypeNames
   , isReservedTypeName
   , homePath
+  , packageOf
   ) where
 
 import qualified Data.Set as Set
-import Control.Exception (SomeException, try)
-import qualified Data.Yaml.Config as YC
+import Morloc.Module (readPackageYamlIO)
 import System.Directory (doesFileExist, makeAbsolute)
 import System.FilePath (addTrailingPathSeparator, makeRelative, splitDirectories, takeDirectory)
 import Data.Text (Text)
@@ -86,9 +86,9 @@ resolveTypeNames d = do
   library <- MM.asks configLibrary
   projectRoot <- MM.gets stateProjectRoot
   packages <-
-    MM.liftIO . fmap Map.fromList $
+    fmap Map.fromList $
       mapM
-        (\(m, (ExprI i _, _)) -> (,) m <$> packageOf library projectRoot (Map.lookup i srcMap >>= srcLocPath))
+        (\(m, (ExprI i _, _)) -> MM.liftIO (packageOf library projectRoot (Map.lookup i srcMap >>= srcLocPath)) >>= either MM.throwRejected (return . (,) m))
         (Map.toList d)
   let homes =
         Map.fromList
@@ -215,9 +215,10 @@ homePath package (MV name) = case package of
 -- or above it, searching no higher than the module plane (for an installed
 -- module) or the project root (for any other). An installed package is
 -- named by its place in the plane (PKG-3); any other by its @library@ and
--- @name@. Nothing when there is none, or it names no library and name.
-packageOf :: Path -> Maybe Path -> Maybe Path -> IO (Maybe Text)
-packageOf _ _ Nothing = return Nothing
+-- @name@. Nothing when there is none, or it names no library and name. A
+-- package.yaml that cannot be read is a refusal naming it.
+packageOf :: Path -> Maybe Path -> Maybe Path -> IO (Either MDoc (Maybe Text))
+packageOf _ _ Nothing = return (Right Nothing)
 packageOf library projectRoot (Just file0) = do
   -- An implicit main module has no file of its own; it is the entry file,
   -- in the project root.
@@ -232,24 +233,25 @@ packageOf library projectRoot (Just file0) = do
         | otherwise = root
       within dir = maybe False (\l -> addTrailingPathSeparator l `isPrefixOf` addTrailingPathSeparator dir) limit
       go dir
-        | not (within dir) = return Nothing
+        | not (within dir) = return (Right Nothing)
         | otherwise = do
             let f = dir </> "package.yaml"
             found <- doesFileExist f
             if found
               then do
-                -- A package.yaml that cannot be read is reported where the
-                -- loader reads it; here it names no package.
-                meta <- try (YC.loadYamlSettings [f] [] YC.ignoreEnv) :: IO (Either SomeException PackageMeta)
                 let installed = case splitDirectories (makeRelative lib dir) of
                       [l, n] | addTrailingPathSeparator lib `isPrefixOf` addTrailingPathSeparator dir -> Just (key (T.pack l) (T.pack n))
                       _ -> Nothing
-                return $ case (installed, meta) of
-                  (Just k, _) -> Just k
-                  (Nothing, Right m)
-                    | not (T.null (packageName m)), Just l <- packageLibrary m -> Just (key l (packageName m))
-                  _ -> Nothing
-              else if takeDirectory dir == dir then return Nothing else go (takeDirectory dir)
+                case installed of
+                  Just k -> return (Right (Just k))
+                  Nothing -> do
+                    meta <- readPackageYamlIO f
+                    return $ case meta of
+                      Left e -> Left e
+                      Right m
+                        | not (T.null (packageName m)), Just l <- packageLibrary m -> Right (Just (key l (packageName m)))
+                        | otherwise -> Right Nothing
+              else if takeDirectory dir == dir then return (Right Nothing) else go (takeDirectory dir)
   go (takeDirectory file)
   where
     key l n

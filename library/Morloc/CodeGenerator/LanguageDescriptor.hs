@@ -42,6 +42,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.Yaml as Y
+import qualified Morloc.LangRegistry as LR
 import GHC.Generics (Generic)
 import qualified Text.Parsec as P
 
@@ -447,7 +448,8 @@ instance Y.FromJSON LangDescriptor where
             . ins "ldClosureTableEntry" (Y.String "")
             . ins "ldWireConverterScope" (Y.String "")
             $ obj
-    d <- Aeson.genericParseJSON Aeson.defaultOptions (Y.Object withDefaults)
+        descriptorOnly = foldr (KM.delete . AesonKey.fromText) withDefaults ("ldReservedNames" : LR.langYamlMetaKeys)
+    d <- Aeson.genericParseJSON Aeson.defaultOptions {Aeson.rejectUnknownFields = True} (Y.Object descriptorOnly)
     let check = ldForkCheck d
     if T.null check || T.count "$CALL" check == 1
       then return d
@@ -622,7 +624,7 @@ declaredSourceRules :: Text -> Either String SourceRules
 declaredSourceRules content = do
   v <- either (Left . Y.prettyPrintParseException) Right (Y.decodeEither' (TE.encodeUtf8 content))
   rules <-
-    AesonTypes.parseEither
+    either (\e -> Left (stripJsonPath e <> "; a language's lang.yaml gives ldNamePattern and ldOperatorPattern")) Right $ AesonTypes.parseEither
       ( Aeson.withObject "lang.yaml" $ \o ->
           SourceRules
             <$> o Aeson..: "ldNamePattern"
@@ -635,6 +637,7 @@ declaredSourceRules content = do
   mapM_ validPattern [("ldNamePattern", srNamePattern rules), ("ldOperatorPattern", srOperatorPattern rules)]
   return rules
   where
+    stripJsonPath e = maybe e T.unpack (T.stripPrefix "Error in $: " (T.pack e))
     validPattern (key, pat)
       | T.null pat = Left (key <> " is empty")
       | otherwise = either (\e -> Left (key <> ": " <> e)) (const (Right ())) (matchNamePattern pat "")

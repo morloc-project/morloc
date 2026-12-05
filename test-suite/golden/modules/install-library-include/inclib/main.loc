@@ -1,0 +1,7 @@
+module inclib (twice)
+
+type Py => Int = "int"
+
+source Py from "helper.py" ("twice")
+
+twice :: Int -> Int

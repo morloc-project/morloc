@@ -1,11 +1,12 @@
 # Declared environment dependencies
 
-- **Unknown package.yaml keys are ignored.** [read] Gap: no spec item for
-  package.yaml validation. `FromJSON PackageMeta`
-  (library/Morloc/Namespace/State.hs) reads only the keys it knows, so a
-  misspelled `tools-deps` or `py-dep`, or `tool-deps` read by a compiler
-  older than the key, drops the dependencies without a word and the
-  program fails later at run time.
+- **A sandboxed build still provisions the managed environment.** [read]
+  `morloc make` runs the build hook (`runSync` in
+  library/Morloc/ProgramBuilder/Build.hs, from `_MORLOC_BUILD_HOOK`, e.g.
+  /opt/morloc-runtime/mim sync) whenever `_MORLOC_ENV` is set and the
+  program uses a language, even when MORLOC_HOME and MORLOC_STATE point at a
+  scratch home. The hook syncs the environment's real dependency world, so
+  a build in a sandbox home is not isolated from dependency provisioning.
 
 - **A pin or snapshot cannot name a module outside the core org.** [read]
   Gap: no spec item says where a pinned module is fetched from. A pin is a
@@ -59,30 +60,15 @@ model/issues/LIST.md), checked against the code 2026-11-04 [read].
   (executable/UI.hs:611), which Subcommands.hs:137 turns into
   `loadMorlocConfig Nothing`, loading no file (Config.hs:115-120). So
   `lang_overrides` is unreachable without `--config`. The default is
-  named `$MORLOC_HOME/config` (Config.hs:49). [read, 2026-12-04] Also,
-  `--config` naming a file that does not exist falls back to defaults
-  silently (Config.hs ~122-131).
-- **Config keys default to literal `~` paths.** [read, 2026-12-04] Spec
-  gap: no item covers the config file. Namespace/State.hs FromJSON Config
-  (~1326-1336) defaults `home`, `source`, `tmpdir` to strings starting
-  with `~`, which nothing expands, so a config with only `lang_overrides`
-  puts builds under `./~/.local/share/morloc`. The `state` key is never
-  read, `source` is overwritten (Config.hs ~88), and removed
-  (`lang_python3`) or misspelled keys are ignored (a unit test pins this).
+  named `$MORLOC_HOME/config` (Config.hs:49). Needs a ruling: should the
+  home config be read without `--config`? No spec item covers the config
+  file.
 - **envspec `modules` is first-wins, the resolver closer-wins.**
   `dedupFst` in EnvSpec.hs:196 (defined :261) versus `addPin`
   (Module.hs:393).
 - **`install` writes wrappers and completions under `$MORLOC_HOME`.**
   Install.hs:70 (`bin`) and :108 (`completions`), and the uninstall side
   (Subcommands.hs:1290, :1319), use `configHome`, not the state root.
-- **A plugin language's lang.yaml that fails to parse is dropped
-  silently, and its record kinds are never read.** [read, 2026-11-15]
-  Gap in GEN-2 (a malformed descriptor is refused naming the file and
-  key). Frontend/API.hs buildLangMap' `scanLangDir` returns Nothing on
-  any parse error, so every `source Plug ...` then fails "unknown
-  language"; plugin languages get no registry entry, so their
-  `generated_types` are ignored (Frontend/API.hs psTypeKinds and
-  Restructure.hs withDefaultKinds read the built-in registry only).
 - **A build outside a managed environment checks only C++ headers and tool
   executables.** [reproduced, 2026-11-19] Gap: outside a managed environment
   nothing provisions declared dependencies (by design), and PKG-14/PKG-16

@@ -1,0 +1,4 @@
+module rbmod (hello)
+
+hello :: Int
+hello = 1

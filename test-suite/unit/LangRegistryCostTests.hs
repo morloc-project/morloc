@@ -23,11 +23,11 @@ langRegistryCostTests =
         files <- mapM (\l -> (,) l <$> TIO.readFile ("binders/" <> l <> "/lang.yaml")) ["py", "r", "cpp", "rust"]
         case LR.buildDefaultRegistry files "language_order: [cpp, py, r, rust]" of
           Left e -> assertFailure e
-          Right reg -> map (LR.registryForkWorkers reg . T.pack) ["py", "r", "cpp", "rust"] @?= [True, True, False, False]
+          Right reg -> map (LR.registryForkWorkers reg . T.pack) ["py", "r", "cpp", "rust"] @?= map Just [True, True, False, False]
     , testCase "a language that does not say forks no workers" $
         case LR.buildDefaultRegistry [("z", "name: z\nextension: z\n")] "language_order: [z]" of
           Left e -> assertFailure e
-          Right reg -> LR.registryForkWorkers reg "z" @?= False
+          Right reg -> LR.registryForkWorkers reg "z" @?= Just False
     ]
   where
     registry = LR.parseLanguagesYaml "language_order: [cpp, py, r]"

@@ -1,0 +1,6 @@
+module deps-b (two)
+
+import golden/deps-a (one)
+
+two :: Int
+two = one

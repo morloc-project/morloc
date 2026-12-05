@@ -10,9 +10,11 @@ How a term's sources are chosen.
   imported source of the same term, and the two stay ambiguous. Reproduce
   with a script importing a package-less sibling module by name; confirm
   how such a module resolves before fixing.
-- **Sourced files that cannot be hashed are left out of the SRC-8
-  record.** [read, 2026-12-04] Data/PoolHash.hs computeSourceHashes /
-  filesUnder (~117-138) drop a sourced path that does not exist at build
-  time and skip a symlinked directory entirely, so later edits under it
-  go undetected. Probe: `source Py from "pkg"` with pkg a symlink to a
-  directory; edit a file under the target; expect the SRC-8 refusal.
+- **The cache key skips a sourced path that names no file.** [read,
+  2026-12-05] Data/PoolHash.hs computePoolHashes hashes `filesUnder` each
+  sourced path, which yields nothing for a path that is not a file or
+  directory. That is the case for a C++ source named by a bare header name
+  (`source Cpp from "foo"`, resolved on the header search path by Cpp.hs
+  flagAndPath), so edits to such a header do not change the pool's cache
+  key. The SRC-8 record (computeSourceHashes) now refuses such a path; the
+  cache key needs the resolved path.

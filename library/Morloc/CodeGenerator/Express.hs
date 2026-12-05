@@ -252,8 +252,7 @@ addNativeRecEntries phs = do
     allHeld :: Lang -> [Arg None] -> MorlocMonad Bool
     allHeld lang as = do
       argTypes <- MM.gets stateArgTypes
-      reg <- MM.gets stateLangRegistry
-      let compiled = LR.registryIsCompiled reg (langName lang)
+      compiled <- MM.registeredLang LR.registryIsCompiled lang
       and <$> mapM
         (\(Arg i _) -> case Map.lookup i argTypes of
             Just (Idx ti ty) -> canHoldType compiled lang ti ty

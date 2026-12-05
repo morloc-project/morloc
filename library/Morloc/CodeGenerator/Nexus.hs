@@ -3008,10 +3008,9 @@ litSchemaStr IntX = "j"
 -- stays at one.
 data ManifestInputs = ManifestInputs
   { miConfig              :: !Config
-  , miRegistry            :: !LangRegistry
   , miProgramName         :: !String
   , miBuildTime           :: !Int
-  , miDaemonSets          :: ![(Lang, Socket)]
+  , miDaemonSets          :: ![(Lang, LR.LangRegistryEntry)]
   , miFData               :: ![FData]
   , miGasts               :: ![GastData]
   , miLangToPool          :: !(Lang -> Int)
@@ -3109,11 +3108,11 @@ buildManifest ManifestInputs{..} =
         , ("lang_params_env", maybe "null" (jsonStr . MT.pack) (rebuildLangParamsEnv r))
         ]
 
-    poolJson :: (Lang, Socket) -> Text
-    poolJson (lang, _) =
+    poolJson :: (Lang, LR.LangRegistryEntry) -> Text
+    poolJson (lang, entry) =
       jsonObj
         [ ("lang", jsonStr (ML.showLangName lang))
-        , ("exec", jsonStrArr (map MT.pack (makeExecArgs lang)))
+        , ("exec", jsonStrArr (map MT.pack (makeExecArgs lang entry)))
         , ("socket", jsonStr (ML.poolSocketName lang))
         -- Per-pool source fingerprint. The compiler emits a placeholder
         -- token here and overwrites it after the pool sources are
@@ -3129,17 +3128,17 @@ buildManifest ManifestInputs{..} =
             | (path, h) <- Map.findWithDefault [] lang miSourceHashes
             ])
         , ("allow_string_null",
-            jsonBool (LR.registryAllowStringNull miRegistry (ML.langName lang)))
+            jsonBool (LR.lreAllowStringNull entry))
         , ("metadata", metadataEmpty)
         ]
 
-    makeExecArgs :: Lang -> [String]
-    makeExecArgs lang =
+    makeExecArgs :: Lang -> LR.LangRegistryEntry -> [String]
+    makeExecArgs lang entry =
       let name = ML.langName lang
-          isCompiled = LR.registryIsCompiled miRegistry name
+          isCompiled = LR.lreIsCompiled entry
           -- An override names the interpreter; the language's own
           -- arguments to it are kept.
-          base = LR.registryRunCommand miRegistry name
+          base = LR.lreRunCommand entry
           runCmd = map MT.unpack $ case Map.lookup name (MC.configLangOverrides miConfig) of
             Just cmd -> cmd <> drop 1 base
             Nothing -> base
@@ -3594,12 +3593,14 @@ generate cs rASTs helperRASTs = do
             buildRoot </> rel
         | otherwise = path
   sourceHashes <- fmap Map.fromList . CM.forM daemonSets $ \(lang, _) ->
-    if LR.registryIsCompiled registry (ML.langName lang)
+    MM.registeredLang LR.registryIsCompiled lang >>= \compiled -> if compiled
       then return (lang, [])
       else do
         let paths = Set.toAscList (Set.fromList [p | src <- allSources, srcLang src == lang, Just p <- [srcPath src]])
         hs <- liftIO (PoolHash.computeSourceHashes paths)
-        return (lang, map (first installedCopy) hs)
+        case hs of
+          Left e -> MM.throwRejected ("Cannot record the" <+> pretty (ML.langName lang) <+> "sources:" <+> pretty e)
+          Right hs' -> return (lang, map (first installedCopy) hs')
   rebuild <- MM.gets stateRebuild
   runLog <- renderRunLogTemplate
   debugTrace <- MM.gets stateDebugTrace
@@ -3640,14 +3641,14 @@ generate cs rASTs helperRASTs = do
   recordTypes <- collectRecordTypes
   dataTypes <- collectDataTypes
 
+  poolEntries <- CM.forM daemonSets $ \(lang, _) -> (,) lang <$> MM.registeredLang (flip LR.lookupLang) lang
   let manifestJson =
         buildManifest
           ManifestInputs
             { miConfig              = config
-            , miRegistry            = registry
             , miProgramName         = programName
             , miBuildTime           = buildTime
-            , miDaemonSets          = daemonSets
+            , miDaemonSets          = poolEntries
             , miFData               = fdata
             , miGasts               = gasts
             , miLangToPool          = langToPoolIndex
