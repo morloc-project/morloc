@@ -167,7 +167,15 @@ parse f (Code code) = do
                   (Map.keys keyed)
           forM_ f $ \path -> MM.liftIO (Mod.nestedPackageFile root path) >>= mapM_ (nestedRefusal key path k root)
           return (renamed, Map.fromList [(x, (MV k, root)) | x <- Map.keys renamed], Map.fromList rws)
-        StandaloneEntry _ -> return (mainDag1, Map.empty, Map.empty)
+        StandaloneEntry _ -> do
+          -- a header with no name, like no header, makes the entry the
+          -- module main (MOD-23)
+          let anonymous = fmap (\p -> MV ("." <> T.pack (MS.takeBaseName p))) f
+              imported x = any (elem x . map fst . snd) (Map.elems mainDag1)
+              rekey x
+                | Just x == anonymous, Map.notMember (MV "main") mainDag1, not (imported x) = MV "main"
+                | otherwise = x
+          return (Map.fromList [(rekey x, (renameModE (rekey x) e, edges)) | (x, (e, edges)) <- Map.toList mainDag1], Map.empty, Map.empty)
       let entryKey = case identity of
             PackageEntry _ _ key -> Just key
             StandaloneEntry _ -> Nothing

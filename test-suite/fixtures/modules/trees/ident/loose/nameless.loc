@@ -1,0 +1,6 @@
+-- A header with no name, outside every package, is read as no header: the
+-- entry is the module main of the package local/main (MOD-23).
+module (run)
+
+run :: Int
+run = 1

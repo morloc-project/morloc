@@ -326,6 +326,19 @@ here touch locks and ownership: model first.
   reports in errmsg, so `@catch` holds it, instead of the reserved
   pipe-closed code `mlc_write` returns. Reachable when the path is a FIFO
   whose reader has gone.
+- **A closed stdout under a Python `@render ... @stream` handler reports
+  a pool death.** [reproduced 2026-12-03, v0.116.0] Violates LIFE-3 (141
+  and nothing on stderr). Repro:
+  web/morloc-studio/public/assets/home-examples/streams; build with
+  `morloc make -o reads main.loc`, write `./reads -f packet -z 3 -o
+  reads.dat simulate 10000000`, then `./reads score reads.dat -t | head
+  -3`. The status is 141, but stderr gets `pool 0 [py]: Pool process
+  exited with status 0`, `Error: run failed`, `the py pool ended during
+  the call (Connection closed by peer)` (once `(Recv error)`; once
+  preceded by `morloc: a stream write failed after its call returned: a
+  process died while using this stream`), on every run tried. At 2M and 200k reads it is clean, and `-f jsonl` over the same
+  10M-read file is clean, so the Python handler's pool exiting before its
+  reply is suspected; not narrowed further.
 - **A write of more than INT_MAX bytes fails on macOS.** [read
   2026-11-29] Gap: no item in model/runtime/ bounds one write call;
   utility.rs `write_all_to_fd` passes the whole remaining length to one

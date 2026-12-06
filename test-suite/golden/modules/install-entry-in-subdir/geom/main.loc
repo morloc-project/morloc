@@ -1,0 +1,7 @@
+module geom (twice)
+
+type Py => Int = "int"
+
+source Py from "geom.py" ("twice")
+
+twice :: Int -> Int

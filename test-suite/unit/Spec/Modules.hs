@@ -107,6 +107,9 @@ modTests =
         stateProgramPackage st @?= "weena/anon"
         DM.lookup (MV "weena/anon.util") (stateModulePackages st) @?= Just "weena/anon"
     , rejectFixture "spec-mod-23-10" False "names no module" "trees/ident/pkg/Scratch.loc"
+    , acceptFixtureWhere "spec-mod-23-11" WorkspaceFound "trees/ident/loose/nameless.loc" $ \st -> do
+        stateProgramPackage st @?= "local/main"
+        stateModuleName st @?= Just (MV "main")
     , rejectFixture "spec-mod-8-1" False "and each would be the same module" "trees/forms/main.loc"
     , reject
         "spec-gen-5-4"

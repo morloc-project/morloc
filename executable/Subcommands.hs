@@ -380,11 +380,12 @@ makeAndInstall path outfile code extraIncludes verbosity config buildConfig forc
           putStrLn "Error: install directory was not set during compilation"
           return False
         Just installDir -> do
+          -- The program's root: its package's root when the entry lies in a
+          -- package (MOD-23), else the entry's directory.
           let installName = takeFileName installDir
-              packageRoot = case fmap takeDirectory path of
-                Just ""  -> "."
-                Just d   -> d
-                Nothing  -> "."
+              packageRoot = case stateProjectRoot finalState of
+                Just d | not (null d) -> d
+                _ -> "."
           -- Atomic install: clean up installDir on any failure so the user
           -- is not left with partial state requiring --force on retry.
           installResult <- try (do

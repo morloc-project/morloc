@@ -263,7 +263,7 @@ part in MOD-12, and a module exporting `(*)` does not export it.
 
 ### MOD-23 An entry file in a package is a module of that package
 Intent: ruled 2026-12-05
-Tests: spec-mod-23-1, spec-mod-23-2, spec-mod-23-3, spec-mod-23-4, spec-mod-23-5, spec-mod-23-6, spec-mod-23-7, spec-mod-23-8, spec-mod-23-9, spec-mod-23-10
+Tests: spec-mod-23-1, spec-mod-23-2, spec-mod-23-3, spec-mod-23-4, spec-mod-23-5, spec-mod-23-6, spec-mod-23-7, spec-mod-23-8, spec-mod-23-9, spec-mod-23-10, spec-mod-23-11
 Code: conforms 2026-12-05
 
 An entry file inside package `k` (PKG-19) is the module of its position
@@ -274,8 +274,9 @@ as `k`'s (GEN-4). Its header, if it names a module, names that position, as
 `n.a.b` (`n` the package's name) or a dotted suffix of it (`a.b`, `b`), as
 the header of an imported file must (MOD-5); any other name is a load
 error, and so is a position that is not a module path. An entry file in no
-package is the package `local/<header>`, `local/main` without a header, and
-a dotted header there is a load error.
+package is the package `local/<header>`; without a header, or with one that
+gives no name, it is the module `main` of the package `local/main`. A dotted
+header there is a load error.
 
 Why: 2026-12-05, a package's suite in `test/main.loc` and its other
 entry files must reach the package's own modules as the package does; a

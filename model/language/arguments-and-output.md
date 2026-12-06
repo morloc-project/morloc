@@ -41,6 +41,10 @@ argument takes a bare constructor (`@default dot`). Either (a) a default is
 always the JSON of the value; or (b) a default is written as the argv token
 the argument would accept.
 
+Ruled 2026-12-05 under either reading: an integer in a default is written
+in plain integer form, as in source (LIT-2); `1e2` and `2.0` at an integer
+type are build errors (test default-integer-spelling).
+
 ## Tables
 
 ### CLI-13 `@form table` reads a headed table
