@@ -1,0 +1,6 @@
+module main (g)
+
+import root-py
+
+g :: Int -> Int
+g x = x

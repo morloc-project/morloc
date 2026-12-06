@@ -263,8 +263,8 @@ part in MOD-12, and a module exporting `(*)` does not export it.
 
 ### MOD-23 An entry file in a package is a module of that package
 Intent: ruled 2026-12-05
-Tests: spec-mod-23-1, spec-mod-23-2, spec-mod-23-3, spec-mod-23-4, spec-mod-23-5, spec-mod-23-6, spec-mod-23-7, spec-mod-23-8, spec-mod-23-9, spec-mod-23-10, spec-mod-23-11
-Code: conforms 2026-12-05
+Tests: spec-mod-23-1, spec-mod-23-2, spec-mod-23-3, spec-mod-23-4, spec-mod-23-5, spec-mod-23-6, spec-mod-23-7, spec-mod-23-8, spec-mod-23-9, spec-mod-23-10, spec-mod-23-11, spec-mod-23-12, spec-mod-23-13
+Code: conforms 2026-12-06
 
 An entry file inside package `k` (PKG-19) is the module of its position
 below `k`'s root: `main.loc` and `<name>.loc` are the package's own module,

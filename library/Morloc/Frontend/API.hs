@@ -150,7 +150,7 @@ parse f (Code code) = do
       -- A program that is a module of a package has its package's keys
       -- (MOD-5): the entry its position, the file's other modules and its
       -- local imports those of the package.
-      (mainDag, pkgs0, rw0) <- case identity of
+      (mainDag, pkgs0, rw0, entryKey) <- case identity of
         PackageEntry k root key -> do
           -- a header with no name gives the entry the file's local name
           let anonymous = fmap (\p -> MV ("." <> T.pack (MS.takeBaseName p))) f
@@ -166,19 +166,16 @@ parse f (Code code) = do
                   (keyed, [])
                   (Map.keys keyed)
           forM_ f $ \path -> MM.liftIO (Mod.nestedPackageFile root path) >>= mapM_ (nestedRefusal key path k root)
-          return (renamed, Map.fromList [(x, (MV k, root)) | x <- Map.keys renamed], Map.fromList rws)
+          return (renamed, Map.fromList [(x, (MV k, root)) | x <- Map.keys renamed], Map.fromList rws, Just key)
         StandaloneEntry _ -> do
           -- a header with no name, like no header, makes the entry the
           -- module main (MOD-23)
           let anonymous = fmap (\p -> MV ("." <> T.pack (MS.takeBaseName p))) f
               imported x = any (elem x . map fst . snd) (Map.elems mainDag1)
-              rekey x
-                | Just x == anonymous, Map.notMember (MV "main") mainDag1, not (imported x) = MV "main"
-                | otherwise = x
-          return (Map.fromList [(rekey x, (renameModE (rekey x) e, edges)) | (x, (e, edges)) <- Map.toList mainDag1], Map.empty, Map.empty)
-      let entryKey = case identity of
-            PackageEntry _ _ key -> Just key
-            StandaloneEntry _ -> Nothing
+              rekeyed x = Just x == anonymous && Map.notMember (MV "main") mainDag1 && not (imported x)
+              rekey x = if rekeyed x then MV "main" else x
+              entry = if any rekeyed (Map.keys mainDag1) then Just (MV "main") else Nothing
+          return (Map.fromList [(rekey x, (renameModE (rekey x) e, edges)) | (x, (e, edges)) <- Map.toList mainDag1], Map.empty, Map.empty, entry)
       forM_ [x | x <- Map.keys mainDag, Map.notMember x mainDag0, Just x /= entryKey] $ \x -> do
         clash <- Mod.bareLocalMatch projectRoot (MV (lastComponent (unMVar x)))
         forM_ clash $ \file -> MM.throwRejected $

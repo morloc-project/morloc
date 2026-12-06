@@ -1,0 +1,7 @@
+-- A package-less main.loc whose header gives no name is the module main.
+module (f)
+
+import root-py
+
+f :: Int -> Int
+f x = x + 1
