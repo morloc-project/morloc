@@ -63,3 +63,6 @@ morloc-runtime-types/src/packet.rs, FFI = morloc-runtime/src/packet_ffi.rs.
 - [read 2026-11-29] stdio_proto.rs `Spawn::decode` allocates each packet's
   claimed u64 length and loops over a u32 count before any bytes arrive; a
   peer of the nexus stdio socket can abort the nexus.
+- [read, 2026-12-06] packet_ffi.rs ~229 writes a schema's length as
+  `schema_len as u32`, truncating silently past 4 GiB (FMT-13 sets no
+  length limit). Needs a checked conversion.

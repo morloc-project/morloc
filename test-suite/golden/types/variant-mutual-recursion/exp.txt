@@ -21,4 +21,4 @@
 --- nestedViaPy ---
 {"Up":[{"Down":[{"Cons":["s",{"Up":[{"Cons":[1,"Nil"]}]}]}]}]}
 --- schema of L Str ---
-&1Lv43Nil04Cons2s^1L2Up1&3L#1v43Nil04Cons2j^3L#12Up1^3L#14Down1^1L4Down1^1L
+&11v43Nil04Cons2s^112Up1&12v43Nil04Cons2j^122Up1^124Down1^114Down1^11

@@ -634,7 +634,7 @@ fn type_object(
     // `Config`); fall back to rendering the parsed wire schema.
     let morloc = type_desc
         .map(|t| t.to_string())
-        .or_else(|| parsed.as_ref().map(|p| render_schema_type(p, None)));
+        .or_else(|| parsed.as_ref().map(|p| render_schema_type(p)));
     if let Some(t) = morloc {
         obj.insert("morloc".into(), Value::String(t));
     }

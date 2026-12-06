@@ -60,6 +60,9 @@ module Morloc.CodeGenerator.Serial
   , serialAstToGeneralSchema
   , encode64
   , closureWireSchema
+  , checkSchemaDepth
+  , schemaRootForm
+  , schemaTextWith
   , schemaOfHeld
   , WireShape (..)
   , WireScalar (..)
@@ -69,16 +72,16 @@ module Morloc.CodeGenerator.Serial
   ) where
 
 import Morloc.Data.Zip (zipSame, zipWithSame)
-import qualified Data.Char as C
 import Data.Functor.Identity (Identity (..))
 import GHC.Stack (HasCallStack, callStack)
 import qualified Data.Set as Set
-import qualified Data.ByteString as BS
 import qualified Data.Text as DT
-import qualified Data.Text.Encoding as DTE
 import qualified Morloc.BaseTypes as BT
 import Morloc.CodeGenerator.Infer
 import Morloc.CodeGenerator.Namespace
+import Morloc.CodeGenerator.SchemaText (SchemaGraph (..), SchemaNode (..), canonicalSchemaText, encode64, encodeKey, maxSchemaDepth)
+import Control.Monad.State.Strict (State, get, modify, put, runState)
+import qualified Data.IntMap.Strict as IntMap
 import Morloc.CodeGenerator.Nominal (KeyType (..), KeyArg (..), KeyKind (..), NomKey (..))
 import Morloc.Data.Doc
 import qualified Morloc.Data.Map as Map
@@ -378,34 +381,18 @@ serialAstHasString (SerialPrim _ PStr) = True
 serialAstHasString (SerialClosure captured _) = any serialAstHasString captured
 serialAstHasString s = any serialAstHasString (serialKids s)
 
-encode64 :: Int -> String
-encode64 i
-  | i < 0 = error "Negative size - not in this universe my dear"
-  | i < 10 = [C.chr (C.ord '0' + i)] -- 0-9
-  | i < 36 = [C.chr (C.ord 'a' + i - 10)]
-  | i < 62 = [C.chr (C.ord 'A' + i - 36)]
-  | i == 62 = "+"
-  | i == 63 = "/"
-  | otherwise = "=" <> (encode64 (mod i 64)) <> (encode64 (div i 64))
-
-encode64D :: Int -> MDoc
-encode64D i = pretty (encode64 i)
-
--- | Emit the schema string for a SerialAST.
---
--- A recursive type is written with two tokens:
---
---   * @&<klen><name>@ declares a named schema, prefixed to the node that
---     binds the type. The bytes that follow are the schema's body.
---   * @^<klen><name>@ is a back-reference ('SerialRef') to the declaration
---     of that name.
---
--- The name is the binding node's general type name, with a @#k@ suffix
--- when k enclosing container nodes carry the same name, so a nested
--- instance of a type declares apart from the outer one. The declaration
--- is written only when a back-reference below names it.
+-- | Emit the schema string for a SerialAST: its canonical text (FMT-12).
 serialAstToSchema :: ClosedAST -> MDoc
 serialAstToSchema = serialAstToSchemaWith addHint . unClosed
+
+-- | The hint the runtime reads a tree's root with (@\<list\>@, or empty),
+-- and whether the root is a list.
+schemaRootForm :: ClosedAST -> (DT.Text, Bool)
+schemaRootForm (ClosedAST ast) =
+  let SchemaGraph root ns = schemaGraph (render . addHint) ast
+   in case IntMap.lookup root ns of
+        Just n -> (nodeHint n, maybe False (DT.isPrefixOf "a") (headMay (nodePieces n)))
+        Nothing -> ("", False)
 
 -- | The same wire schema with every concrete-type hint omitted.
 --
@@ -419,92 +406,177 @@ serialAstToSchema = serialAstToSchemaWith addHint . unClosed
 serialAstToGeneralSchema :: ClosedAST -> MDoc
 serialAstToGeneralSchema = serialAstToSchemaWith (const "") . unClosed
 
--- | Shared schema emitter. How a concrete-type hint is rendered is the only
--- thing that differs between the concrete and general forms, so it is the
--- only parameter.
+-- | The one schema emitter. How a concrete-type hint is rendered is the
+-- only thing that differs between the concrete and general forms.
 serialAstToSchemaWith :: HasCallStack => (FVar -> MDoc) -> SerialAST -> MDoc
-serialAstToSchemaWith renderHint ast = emit [] Map.empty ast
+serialAstToSchemaWith renderHint ast = case schemaTextWith renderHint ast of
+  (t, d)
+    | d <= maxSchemaDepth -> pretty t
+    | otherwise -> error . DT.unpack . render $ MM.compilerBugMsg callStack
+        ("a wire schema nests" <+> pretty d <+> "levels, past the" <+> pretty maxSchemaDepth <+> "the runtime parses")
+
+-- | The canonical text of a tree, and the deepest level its parse reaches.
+schemaTextWith :: HasCallStack => (FVar -> MDoc) -> SerialAST -> (DT.Text, Int)
+schemaTextWith renderHint = canonicalSchemaText . schemaGraph (render . renderHint)
+
+-- | Refuse a type whose wire schema nests deeper than the runtime parses.
+checkSchemaDepth :: Int -> SerialAST -> MorlocMonad ()
+checkSchemaDepth i ast =
+  case [d | f <- [addHint, const ""], let (_, d) = schemaTextWith f ast, d > maxSchemaDepth] of
+    (d : _) -> MM.throwSourcedError i $
+      "This type's wire schema nests" <+> pretty d <+> "levels deep; the runtime reads at most"
+        <+> pretty maxSchemaDepth <> ", so it cannot be passed between processes, saved or loaded."
+    [] -> return ()
+
+data SchemaTok = STText DT.Text | STKid Int
+
+data GraphState = GraphState
+  { gsNext :: Int
+  , gsNodes :: IntMap.IntMap SchemaNode
+  , gsCopies :: [(Int, Int, [DT.Text])]
+  }
+
+-- | The graph of a closed tree: one node per wire node, a back-reference an
+-- edge to its binder's node. A node is labelled with the hint the runtime
+-- reads it with (FMT-12): a packer's hint reaches only the occurrence it
+-- packs, so a packed occurrence whose hint differs is a node of its own,
+-- with the same children, and a back-reference never carries it.
+schemaGraph :: HasCallStack => (FVar -> DT.Text) -> SerialAST -> SchemaGraph
+schemaGraph hint ast =
+  let (root, st) = runState (edge Map.empty ast) (GraphState 0 IntMap.empty [])
+      nodes = gsNodes st
+      copy m (c, i, packs) = case IntMap.lookup i nodes of
+        Just n -> IntMap.insert c n {nodeHint = readHint packs n} m
+        Nothing -> error . DT.unpack . render $ MM.compilerBugMsg callStack "a packed schema node has no target"
+   in SchemaGraph root (foldl copy nodes (gsCopies st))
   where
-    -- The general names of the enclosing container nodes, and the wire
-    -- name of each binder in scope.
-    emit :: [TVar] -> Map.Map RecId DT.Text -> SerialAST -> MDoc
-    emit ns env node = case node of
-      SerialPack v (_, s) -> renderHint v <> emit ns env s
-      SerialList b v@(FV name _) dim s ->
-        declare ns env node b name $ \ns' env' ->
-          renderHint v <> "a" <> encodeDim dim <> emit ns' env' s
-      SerialTuple b v@(FV name _) ss ->
-        declare ns env node b name $ \ns' env' ->
-          renderHint v <> "t" <> encode64D (length ss) <> foldl (<>) "" (map (emit ns' env') ss)
+    -- The runtime applies hints from the innermost out: a record keeps the
+    -- first it is given, anything else takes the outermost.
+    readHint packs n =
+      let applied = filter (not . DT.null) (nodeHint n : reverse packs)
+          isRecord = maybe False (DT.isPrefixOf "m") (headMay (nodePieces n))
+       in case (isRecord, applied) of
+            (_, []) -> ""
+            (True, h : _) -> h
+            (False, hs) -> last hs
+
+
+    edge :: Map.Map RecId Int -> SerialAST -> State GraphState Int
+    edge env node = case peel [] node of
+      -- A closure crosses as a tuple, which the runtime reads as any other.
+      (packs, SerialClosure _ _) -> edge env closureTuple >>= packed packs
+      (packs, SerialRef r (FV name _) _) -> case Map.lookup r env of
+        Just i -> packed packs i
+        Nothing -> error . DT.unpack . render $ MM.compilerBugMsg callStack
+          ("a wire schema refers back to" <+> squotes (pretty name) <+> "outside any declaration of it")
+      (packs, inner) -> do
+        i <- fresh
+        let env' = maybe env (\r -> Map.insert r i env) (serialBinder inner)
+        toks <- concat <$> mapM (part env') (tokens inner)
+        let (ps, ks) = fromToks toks
+            own = case inner of
+              SerialObject _ NamTable _ _ _ -> ""
+              _ -> maybe "" hint (nodeVar inner)
+        modify (\st -> st {gsNodes = IntMap.insert i (SchemaNode own ps ks (leafDepth inner)) (gsNodes st)})
+        packed packs i
+
+    peel packs (SerialPack v (_, s)) = peel (packs <> [hint v]) s
+    peel packs s = (packs, s)
+
+    packed [] i = return i
+    packed packs i = do
+      c <- fresh
+      modify (\st -> st {gsCopies = (c, i, packs) : gsCopies st})
+      return c
+
+    fresh = do
+      st <- get
+      put st {gsNext = gsNext st + 1}
+      return (gsNext st)
+
+    part _ (Left t) = return [STText t]
+    part env (Right s) = (\t -> [STKid t]) <$> edge env s
+
+    fromToks = go "" [] []
+      where
+        go cur ps ks [] = (reverse (cur : ps), reverse ks)
+        go cur ps ks (STText t : xs) = go (cur <> t) ps ks xs
+        go cur ps ks (STKid k : xs) = go "" (cur : ps) (k : ks) xs
+
+    count = encode64 . length
+
+    nodeVar n = case n of
+      SerialList _ v _ _ -> Just v
+      SerialTuple _ v _ -> Just v
+      SerialObject _ _ v _ _ -> Just v
+      SerialEnum v _ _ -> Just v
+      SerialVariant _ v _ _ _ -> Just v
+      SerialPrim v _ -> Just v
+      SerialIFile v _ -> Just v
+      SerialOStream v _ -> Just v
+      SerialIStream v _ -> Just v
+      SerialNull v -> Just v
+      SerialOptional v _ -> Just v
+      SerialUnknown v -> Just v
+      _ -> Nothing
+
+    leafDepth n = case n of
+      SerialIFile _ s -> 1 + snd (storage s)
+      SerialOStream _ s -> 1 + snd (storage s)
+      SerialIStream _ s -> 1 + snd (storage s)
+      _ -> 0
+
+    tokens :: SerialAST -> [Either DT.Text SerialAST]
+    tokens node = case node of
+      SerialList _ _ dim s -> [Left ("a" <> encodeDim dim), Right s]
+      SerialTuple _ _ ss -> Left ("t" <> count ss) : map Right ss
       -- Table primitive (Arrow IPC buffer). Open semantics: declared columns
       -- are a *lower bound*; the runtime accepts any Arrow buffer whose schema
       -- contains at least these columns of at least these types.
-      SerialObject _ NamTable _ _ [] -> "T"
-      SerialObject _ NamTable _ _ rs ->
-        "T:" <> encode64D (length rs) <> foldl (<>) "" (map (keypair ns env) rs)
-      SerialObject b _ v@(FV name _) _ rs ->
-        declare ns env node b name $ \ns' env' ->
-          renderHint v <> "m" <> encode64D (length rs)
-            <> foldl (<>) "" (map (keypair ns' env') rs)
-      SerialRef r (FV name _) _ -> case Map.lookup r env of
-        Just wire -> "^" <> encodeKey wire
-        Nothing -> error . DT.unpack . render $ MM.compilerBugMsg callStack
-          ("a wire schema refers back to" <+> squotes (pretty name) <+> "outside any declaration of it")
+      SerialObject _ NamTable _ _ [] -> [Left "T"]
+      SerialObject _ NamTable _ _ rs -> Left ("T:" <> count rs) : keyed rs
+      SerialObject _ _ _ _ rs -> Left ("m" <> count rs) : keyed rs
       -- `e <count> ( <klen><CtorName> )*`, with the type's own name carried
-      -- by the concrete-type hint exactly as a record's is -- `m` does not
-      -- spell out the record name either. Counts and key lengths use the
-      -- same encoding as `t` and `m`, so the escape covers the full
-      -- 256-constructor range.
-      SerialEnum v _ cs ->
-        renderHint v <> "e" <> encode64D (length cs)
-          <> foldl (<>) "" (map encodeKey cs)
+      -- by the concrete-type hint exactly as a record's is.
+      SerialEnum _ _ cs -> [Left ("e" <> count cs <> DT.concat (map encodeKey cs))]
       -- `v <count> ( <klen><ArmName> <arity> <schema>*arity )*`. The arity is
       -- written out rather than implied so a reader can skip an arm without
       -- understanding its field types.
-      SerialVariant b v@(FV name _) _ _ as ->
-        declare ns env node b name $ \ns' env' ->
-          renderHint v <> "v" <> encode64D (length as)
-            <> foldl (<>) "" [ encodeKey n <> encode64D (length fs)
-                                 <> foldl (<>) "" (map (emit ns' env') fs)
-                             | (n, fs) <- as ]
-      SerialPrim v p -> renderHint v <> primSchemaCode p
+      SerialVariant _ _ _ _ as ->
+        Left ("v" <> count as)
+          : concat [Left (encodeKey n <> count fs) : map Right fs | (n, fs) <- as]
+      SerialPrim _ p -> [Left (render (primSchemaCode p))]
       -- A handle names its file's schema as a counted, closed string, so a
       -- reopen can check the file against it.
-      SerialIFile v s -> renderHint v <> "F" <> storageSchema s
-      SerialOStream v s -> renderHint v <> "O" <> storageSchema s
-      SerialIStream v s -> renderHint v <> "I" <> storageSchema s
-      SerialClosure _ _ -> pretty closureWireSchema
-      SerialNull v -> renderHint v <> "z"
-      SerialOptional v s -> renderHint v <> "?" <> emit ns env s
-      SerialUnknown v -> renderHint v <> "*"
+      SerialIFile _ s -> [Left ("F" <> encodeKey (fst (storage s)))]
+      SerialOStream _ s -> [Left ("O" <> encodeKey (fst (storage s)))]
+      SerialIStream _ s -> [Left ("I" <> encodeKey (fst (storage s)))]
+      SerialNull _ -> [Left "z"]
+      SerialOptional _ s -> [Left "?", Right s]
+      SerialUnknown _ -> [Left "*"]
+      SerialClosure {} -> error . DT.unpack . render $ MM.compilerBugMsg callStack "a closure reached the schema node builder"
+      SerialPack {} -> error . DT.unpack . render $ MM.compilerBugMsg callStack "a packer reached the schema node builder"
+      SerialRef {} -> error . DT.unpack . render $ MM.compilerBugMsg callStack "a reference reached the schema node builder"
 
-    encodeDim (Just (NatLitK n)) = ":" <> pretty n
+    keyed rs = concat [[Left (encodeKey (unKey k)), Right s] | (k, s) <- rs]
+
+    encodeDim (Just (NatLitK n)) = ":" <> DT.pack (show n)
     encodeDim _ = ""
 
-    storageSchema :: SerialAST -> MDoc
-    storageSchema = encodeKey . render . serialAstToGeneralSchema . closedRoot
+    storage :: SerialAST -> (DT.Text, Int)
+    storage = schemaTextWith (const "") . unClosed . closedRoot
 
-    keypair ns env (k, s) = encodeKey (unKey k) <> emit ns env s
-
-    declare ns env node b name body =
-      let k = length (filter (== name) ns)
-          wire = if k == 0 then unTVar name else unTVar name <> "#" <> DT.pack (show k)
-          prefix = case b of
-            Just r | refersTo r node -> "&" <> encodeKey wire
-            _ -> ""
-      in prefix <> body (name : ns) (maybe env (\r -> Map.insert r wire env) b)
 
 -- | A function value crosses as (home language, manifold id, captured
 -- argument packets), whatever its signature.
 closureWireSchema :: DT.Text
-closureWireSchema = render . serialAstToGeneralSchema . ClosedAST $
+closureWireSchema = render . serialAstToGeneralSchema . ClosedAST $ closureTuple
+
+closureTuple :: SerialAST
+closureTuple =
   SerialTuple Nothing v [SerialPrim v PStr, SerialPrim v PInt, SerialList Nothing v Nothing (SerialList Nothing v Nothing (SerialPrim v PU8))]
   where
     v = FV (TV "") (CV "")
-
--- | The length prefix counts UTF-8 bytes: the runtime parser slices bytes.
-encodeKey :: DT.Text -> MDoc
-encodeKey k = (encode64D . BS.length . DTE.encodeUtf8 $ k) <> pretty k
 
 -- | What a value is, as the command line and the manifest see it.
 data WireShape
@@ -1131,6 +1203,7 @@ makeSerialAST m lang t0 = do
     [] -> return ()
     (n : _) -> MM.throwCompilerBug ("a wire schema refers back to" <+> squotes (pretty n) <+> "outside any declaration of it:" <+> pretty t0)
   let ast = canonicalRecIds built
+  checkSchemaDepth m ast
   checkNested m lang ast
   when (langName lang `notElem` ["cpp", "rust"] && any generatedObject (serialSubtrees ast)) $
     MM.throwCompilerBug ("a" <+> pretty lang <+> "record has the form of a record a compiled pool marshals itself")
@@ -1975,7 +2048,7 @@ generalTypeToSerialAST i t0 = do
         _ -> t0
   ast <- generalTypeToSerialAST' i [] t
   case unboundRefs ast of
-    [] -> return (canonicalRecIds ast)
+    [] -> checkSchemaDepth i ast >> return (canonicalRecIds ast)
     (n : _) -> MM.throwCompilerBugAt i ("a wire schema refers back to" <+> squotes (pretty n) <+> "outside any declaration of it:" <+> pretty t)
 
 -- The ancestors are the TYPES on the path above the one being

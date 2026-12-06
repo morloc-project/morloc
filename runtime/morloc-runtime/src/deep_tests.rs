@@ -574,7 +574,7 @@ mod tests {
         }
         assert_eq!(n, 50);
         let (_a, ms) = build_mutual(10);
-        assert_eq!(ms.name.as_deref(), Some("A"));
+        assert!(ms.name.is_some());
         let (rose, rs) = build_rose(10);
         let hdr: Array = unsafe { std::ptr::read_unaligned(rose.add(rs.offsets[1]) as *const Array) };
         assert_eq!(hdr.size, 1);

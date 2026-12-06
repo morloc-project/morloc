@@ -1352,6 +1352,7 @@ relptr_t abs2rel(absptr_t ptr, ERRMSG);
 
 Schema* parse_schema(const char* schema, ERRMSG);
 char* schema_to_string(const Schema* schema);
+char* render_schema(const Schema* schema, ERRMSG);
 void free_schema(Schema* schema);
 // Narrow a double to the nearest float: 0 on success, -1 when a finite value
 // lies beyond the float range (a plain C conversion is then undefined).

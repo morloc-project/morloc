@@ -167,15 +167,22 @@ pub(crate) unsafe fn return_ping(
 }
 
 /// Build metadata section: metadata header + schema string, padded to METADATA_BLOCK_ALIGNMENT.
-/// Returns (metadata_buffer, padded_length). Returns (null, 0) if schema is null.
+/// Returns (metadata_buffer, padded_length), or (null, 0) if schema is
+/// null; None, with the reason printed, when the schema has no text.
 ///
 /// # Safety
 /// `schema` must be null or a valid CSchema pointer.
-unsafe fn build_schema_metadata(schema: *const CSchema) -> (*mut u8, usize) {
+unsafe fn build_schema_metadata(schema: *const CSchema) -> Option<(*mut u8, usize)> {
     if schema.is_null() {
-        return (ptr::null_mut(), 0);
+        return Some((ptr::null_mut(), 0));
     }
-    build_schema_metadata_text(CSchema::converted(schema).text())
+    match CSchema::converted(schema).text() {
+        Ok(text) => Some(build_schema_metadata_text(text)),
+        Err(e) => {
+            eprintln!("morloc: a packet was not built: {e}");
+            None
+        }
+    }
 }
 
 /// The runtime's form of a schema, converted once per schema (INIT-3); a
@@ -195,8 +202,12 @@ pub(crate) unsafe fn rust_schema<'a>(schema: *const CSchema) -> std::borrow::Cow
 ///
 /// # Safety
 /// As [`rust_schema`].
-pub(crate) unsafe fn schema_text<'a>(schema: *const CSchema) -> Option<&'a str> {
-    (!schema.is_null()).then(|| CSchema::converted(schema).text())
+pub(crate) unsafe fn schema_text<'a>(schema: *const CSchema) -> Result<Option<&'a str>, MorlocError> {
+    if schema.is_null() {
+        Ok(None)
+    } else {
+        CSchema::converted(schema).text().map(Some)
+    }
 }
 
 unsafe fn build_schema_metadata_text(schema_str: &str) -> (*mut u8, usize) {
@@ -287,7 +298,7 @@ unsafe fn make_data_packet_with_schema(
     encr: u8,
     status: u8,
 ) -> *mut u8 {
-    let (metadata, metadata_length) = build_schema_metadata(schema);
+    let Some((metadata, metadata_length)) = build_schema_metadata(schema) else { return ptr::null_mut() };
     packet_with_metadata(data, data_length, metadata, metadata_length, src, fmt, cmpr, encr, status)
 }
 
@@ -354,7 +365,7 @@ unsafe fn reported_rptr_packet(relptr: RelPtr, schema: *const CSchema, format: u
 // SHM-13: the packet names the allocation the block at `relptr` holds now;
 // refused when no held block begins there.
 pub(crate) unsafe fn make_rptr_data_packet(relptr: RelPtr, schema: *const CSchema, format: u8) -> Result<*mut u8, MorlocError> {
-    make_rptr_data_packet_rs(relptr, schema_text(schema), format)
+    make_rptr_data_packet_rs(relptr, schema_text(schema)?, format)
 }
 
 // SHM-13: as make_rptr_data_packet.
@@ -459,7 +470,7 @@ pub(crate) unsafe fn make_program_file_packet(
 ) -> *mut u8 {
     if filename.is_null() { return ptr::null_mut(); }
     let bytes = CStr::from_ptr(filename).to_bytes();
-    let (metadata, metadata_length) = build_schema_metadata(schema);
+    let Some((metadata, metadata_length)) = build_schema_metadata(schema) else { return ptr::null_mut() };
     let existing: &[u8] = if metadata.is_null() { &[] } else { std::slice::from_raw_parts(metadata, metadata_length) };
     let meta = morloc_runtime_types::packet::append_metadata_entry(
         existing,
@@ -1092,7 +1103,7 @@ pub(crate) unsafe fn make_data_packet_with(
     schema: *const CSchema,
     whole: bool,
 ) -> Result<*mut u8, MorlocError> {
-    make_data_packet_with_rs(voidstar, relptr, schema, &rust_schema(schema), schema_text(schema), whole)
+    make_data_packet_with_rs(voidstar, relptr, schema, &rust_schema(schema), schema_text(schema)?, whole)
 }
 
 /// [`make_data_packet_with`] given `schema` already converted as `rs`.
@@ -1146,7 +1157,7 @@ pub(crate) unsafe fn make_inline_data_packet(
     errmsg: *mut *mut c_char,
 ) -> *mut u8 {
     wrap_c_call(errmsg, ptr::null_mut(), || {
-        make_inline_data_packet_rs(voidstar, &rust_schema(schema), schema_text(schema))
+        make_inline_data_packet_rs(voidstar, &rust_schema(schema), schema_text(schema)?)
     })
 }
 
@@ -2029,7 +2040,7 @@ mod print_tests {
         unsafe {
             let abs = crate::json::read_json_with_schema("[\"ab\",\"cde\"]", &rs).unwrap();
             let flat = crate::voidstar::flatten_to_buffer(abs, &rs).unwrap();
-            let mesg = make_inline_data_packet_rs(abs as *mut c_void, &rs, schema_text(cs)).unwrap();
+            let mesg = make_inline_data_packet_rs(abs as *mut c_void, &rs, schema_text(cs).unwrap()).unwrap();
             let mesg_size = morloc_packet_size_from_header(mesg as *const PacketHeader);
             assert_eq!(written(mesg, cs), std::slice::from_raw_parts(mesg, mesg_size));
 

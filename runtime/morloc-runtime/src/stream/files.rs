@@ -321,7 +321,7 @@ pub fn shared_view_data_to_stream(
     // are list-shaped so the OStream we open takes the same schema as
     // the input's on-disk value schema.
     let value_schema_str = with_process_local_slot(in_handle, |local, _slot| {
-        Ok(schema_to_string(&local.value_schema))
+        schema_to_string(&local.value_schema)
     })?;
 
     // Element count for the loop bound.

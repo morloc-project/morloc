@@ -262,7 +262,7 @@ pub(super) fn stream_payload_hint(handle: i64) -> Option<(u64, u64)> {
 pub(super) fn check_stream_schema(handle: i64, path: &str, requested: Option<&Schema>) -> Result<(), MorlocError> {
     let Some(requested) = requested else { return Ok(()) };
     let stored = shared_handle_schema_str(handle)?;
-    let wanted = morloc_runtime_types::schema::schema_to_string(requested);
+    let wanted = morloc_runtime_types::schema::schema_to_string(requested)?;
     if morloc_runtime_types::schema::schema_strings_compatible(&stored, &wanted) {
         Ok(())
     } else {

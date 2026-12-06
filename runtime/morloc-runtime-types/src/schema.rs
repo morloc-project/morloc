@@ -310,29 +310,109 @@ impl Schema {
 /// Example: `m24names1xi4` is a record {name: String, x: Sint32}.
 pub fn parse_schema(input: &str) -> Result<Schema, MorlocError> {
     let bytes = input.as_bytes();
-    let mut declared: Vec<String> = Vec::new();
-    let (schema, consumed) = parse_schema_r(bytes, 0, &mut declared, 0)?;
+    let mut declared = Decls::default();
+    let (mut schema, consumed) = parse_schema_r(bytes, 0, &mut declared, 0)?;
     if consumed != bytes.len() {
         return Err(MorlocError::Schema(format!(
             "trailing characters after schema at position {consumed}"
         )));
     }
+    drop_unreferenced_names(&mut schema);
+    close_declared_containers(&mut schema);
     Ok(schema)
+}
+
+/// Readers take the element schema of a list or optional on its own, so no
+/// list or optional stays declared with an element that refers back to it:
+/// the declaration moves into the element, the cycle entered one node later
+/// (`&11am11x^11` reads as `a&11m11xa^11`). A cycle of lists and optionals
+/// alone (`&11a^11`) has no other node to move it to and is unrolled once.
+fn close_declared_containers(schema: &mut Schema) {
+    if matches!(schema.serial_type, SerialType::Array | SerialType::Optional) {
+        if let Some(name) = schema.name.clone() {
+            if refers_to(&schema.parameters[0], &name) {
+                if containers_only_cycle(&schema.parameters[0], &name) {
+                    let element = reroot_under(schema, &schema.parameters[0]);
+                    schema.parameters[0] = element;
+                    schema.name = None;
+                    return;
+                }
+                let inner = schema.parameters[0].name.clone().unwrap_or_else(|| format!("{name}e"));
+                let mut wrapper = schema.clone();
+                wrapper.name = None;
+                wrapper.parameters = vec![make_recur_schema(inner.clone())];
+                let mut body = splice(&name, &wrapper, &schema.parameters[0]);
+                body.name = Some(inner.clone());
+                settle_recur_widths(&mut body, &inner);
+                schema.parameters[0] = body;
+                schema.name = None;
+            }
+        }
+    }
+    for p in &mut schema.parameters {
+        close_declared_containers(p);
+    }
+}
+
+/// A declaration nothing refers back to is no declaration.
+fn drop_unreferenced_names(s: &mut Schema) {
+    if s.serial_type != SerialType::Recur {
+        if let Some(n) = s.name.as_deref() {
+            if !s.parameters.iter().any(|p| refers_to(p, n)) {
+                s.name = None;
+            }
+        }
+    }
+    for p in &mut s.parameters {
+        drop_unreferenced_names(p);
+    }
+}
+
+/// True when the path from `s` down through lists and optionals reaches a
+/// back-reference to `name`.
+fn containers_only_cycle(s: &Schema, name: &str) -> bool {
+    match s.serial_type {
+        SerialType::Recur => s.name.as_deref() == Some(name),
+        SerialType::Array | SerialType::Optional => containers_only_cycle(&s.parameters[0], name),
+        SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Tuple | SerialType::Map | SerialType::Int | SerialType::Table | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum => false,
+    }
+}
+
+/// Give every back-reference to `name` the declaration's width; enclosing
+/// Tuple/Map widths depend on it, so repeat until the width settles.
+fn settle_recur_widths(body: &mut Schema, name: &str) {
+    for _ in 0..16 {
+        let prev = body.width;
+        patch_recur_widths_in(body, name, prev);
+        recalculate_container_widths(body);
+        if body.width == prev {
+            break;
+        }
+    }
 }
 
 /// Deepest nesting a schema string may have. Every walk over a schema
 /// recurses once per level, so the depth is bounded on the way in.
 pub const MAX_SCHEMA_DEPTH: usize = 128;
 
-/// `declared` holds the names of the enclosing `&` declarations, so a
-/// back-reference can name only an enclosing declaration.
+/// The enclosing `&` declarations, each with the name the parsed schema
+/// gives it: a number unique in the schema, so that a back-reference names
+/// one node however a walk reaches it.
+#[derive(Default)]
+struct Decls {
+    stack: Vec<(String, String)>,
+    next: usize,
+}
+
+/// `declared` holds the enclosing `&` declarations, so a back-reference can
+/// name only an enclosing declaration.
 ///
 /// The container arms are `#[inline(never)]` so that one nesting level
 /// costs this frame plus one arm's frame, not every arm's temporaries.
 fn parse_schema_r(
     bytes: &[u8],
     pos: usize,
-    declared: &mut Vec<String>,
+    declared: &mut Decls,
     depth: usize,
 ) -> Result<(Schema, usize), MorlocError> {
     if pos >= bytes.len() {
@@ -414,17 +494,17 @@ fn parse_stream_handle_arm(
     let (storage, end) = parse_named_key(bytes, cur).map_err(|e| {
         MorlocError::Schema(format!("a stream handle schema must name what its file stores: {e}"))
     })?;
-    let mut declared: Vec<String> = Vec::new();
-    let (parsed, used) = parse_schema_r(storage.as_bytes(), 0, &mut declared, depth + 1)?;
+    let mut declared = Decls::default();
+    let (_, used) = parse_schema_r(storage.as_bytes(), 0, &mut declared, depth + 1)?;
     if used != storage.len() {
         return Err(MorlocError::Schema(format!(
             "trailing characters in stream handle storage schema '{storage}'"
         )));
     }
-    Ok((make_stream_handle_schema(st, schema_to_string(&parsed)), end))
+    Ok((make_stream_handle_schema(st, storage), end))
 }
 
-/// The canonical schema a handle's file stores, or None for a schema that
+/// The schema a handle's file stores, as written, or None for a schema that
 /// is not a handle.
 pub fn handle_storage(schema: &Schema) -> Option<&str> {
     let is_handle = schema.serial_type == SerialType::IFile
@@ -438,7 +518,7 @@ pub fn handle_storage(schema: &Schema) -> Option<&str> {
 fn parse_hint_arm(
     bytes: &[u8],
     cur: usize,
-    declared: &mut Vec<String>,
+    declared: &mut Decls,
     depth: usize,
 ) -> Result<(Schema, usize), MorlocError> {
     let (hint, after_hint) = parse_hint(bytes, cur)?;
@@ -459,33 +539,50 @@ fn parse_hint_arm(
 fn parse_declaration_arm(
     bytes: &[u8],
     cur: usize,
-    declared: &mut Vec<String>,
+    declared: &mut Decls,
     depth: usize,
 ) -> Result<(Schema, usize), MorlocError> {
-    let (name, after_name) = parse_named_key(bytes, cur)?;
-    declared.push(name.clone());
+    let (written, after_name) = parse_named_key(bytes, cur)?;
+    declared.next += 1;
+    let unique = declared.next.to_string();
+    declared.stack.push((written.clone(), unique.clone()));
     let parsed = parse_schema_r(bytes, after_name, declared, depth + 1);
-    declared.pop();
+    declared.stack.pop();
     let (mut body, end) = parsed?;
+    if body.serial_type == SerialType::Recur {
+        return Err(MorlocError::Schema(format!(
+            "declaration '{written}' is only a back-reference"
+        )));
+    }
+    // A node declared twice keeps one name, which its back-references share.
+    let name = match body.name.clone() {
+        Some(inner) => {
+            rename_recur(&mut body, &unique, &inner);
+            inner
+        }
+        None => unique,
+    };
     // A back-reference reachable through tuple/record fields alone would put
     // the value inside itself. Arrays, optionals and variant payloads sit
     // behind a pointer.
     if reaches_inline_recur(&body, &name) {
         return Err(MorlocError::Schema(format!(
-            "declaration '{name}' contains itself inline (a back-reference \
+            "declaration '{written}' contains itself inline (a back-reference \
              reachable through tuple or record fields only)"
         )));
     }
-    // Enclosing Tuple/Map widths depend on the patched Recur widths; repeat
-    // until the declaration's width settles.
-    for _ in 0..16 {
-        let prev = body.width;
-        patch_recur_widths_in(&mut body, &name, prev);
-        recalculate_container_widths(&mut body);
-        if body.width == prev { break; }
-    }
+    settle_recur_widths(&mut body, &name);
     body.name = Some(name);
     Ok((body, end))
+}
+
+fn rename_recur(schema: &mut Schema, from: &str, to: &str) {
+    if schema.serial_type == SerialType::Recur && schema.name.as_deref() == Some(from) {
+        schema.name = Some(to.to_string());
+    }
+    for p in &mut schema.parameters {
+        rename_recur(p, from, to);
+    }
 }
 
 /// Back-reference: `^<klen><name>`, naming an enclosing declaration.
@@ -493,15 +590,15 @@ fn parse_declaration_arm(
 fn parse_back_reference_arm(
     bytes: &[u8],
     cur: usize,
-    declared: &mut Vec<String>,
+    declared: &mut Decls,
 ) -> Result<(Schema, usize), MorlocError> {
     let (name, after_name) = parse_named_key(bytes, cur)?;
-    if !declared.iter().any(|n| *n == name) {
-        return Err(MorlocError::Schema(format!(
+    match declared.stack.iter().rev().find(|(w, _)| *w == name) {
+        Some((_, unique)) => Ok((make_recur_schema(unique.clone()), after_name)),
+        None => Err(MorlocError::Schema(format!(
             "back-reference to undeclared name '{name}'"
-        )));
+        ))),
     }
-    Ok((make_recur_schema(name), after_name))
 }
 
 /// Array: optional dimension constraint (`:N` in decimal), then the child
@@ -510,7 +607,7 @@ fn parse_back_reference_arm(
 fn parse_array_arm(
     bytes: &[u8],
     mut cur: usize,
-    declared: &mut Vec<String>,
+    declared: &mut Decls,
     depth: usize,
 ) -> Result<(Schema, usize), MorlocError> {
     let expected_len = if cur < bytes.len() && bytes[cur] == b':' {
@@ -530,7 +627,7 @@ fn parse_array_arm(
 fn parse_optional_arm(
     bytes: &[u8],
     cur: usize,
-    declared: &mut Vec<String>,
+    declared: &mut Decls,
     depth: usize,
 ) -> Result<(Schema, usize), MorlocError> {
     let (child, end) = parse_schema_r(bytes, cur, declared, depth + 1)?;
@@ -542,7 +639,7 @@ fn parse_optional_arm(
 fn parse_tuple_arm(
     bytes: &[u8],
     cur: usize,
-    declared: &mut Vec<String>,
+    declared: &mut Decls,
     depth: usize,
 ) -> Result<(Schema, usize), MorlocError> {
     if cur >= bytes.len() {
@@ -579,7 +676,7 @@ fn read_prefixed_key(bytes: &[u8], p: usize, what: &str) -> Result<(String, usiz
 fn parse_map_arm(
     bytes: &[u8],
     cur: usize,
-    declared: &mut Vec<String>,
+    declared: &mut Decls,
     depth: usize,
 ) -> Result<(Schema, usize), MorlocError> {
     if cur >= bytes.len() {
@@ -625,7 +722,7 @@ fn parse_enum_arm(bytes: &[u8], cur: usize) -> Result<(Schema, usize), MorlocErr
 fn parse_variant_arm(
     bytes: &[u8],
     cur: usize,
-    declared: &mut Vec<String>,
+    declared: &mut Decls,
     depth: usize,
 ) -> Result<(Schema, usize), MorlocError> {
     let (n, mut p) = read_count(bytes, cur)?;
@@ -660,7 +757,7 @@ fn parse_variant_arm(
 fn parse_table_arm(
     bytes: &[u8],
     mut cur: usize,
-    declared: &mut Vec<String>,
+    declared: &mut Decls,
     depth: usize,
 ) -> Result<(Schema, usize), MorlocError> {
     if cur < bytes.len() && bytes[cur] == b':' {
@@ -1043,47 +1140,363 @@ fn calculate_tuple_layout(params: &[Schema]) -> (usize, Vec<usize>) {
     (width, offsets)
 }
 
-/// Render a schema back to its string representation.
-pub fn schema_to_string(schema: &Schema) -> String {
-    let mut buf = String::new();
-    schema_to_string_inner(schema, &mut buf);
-    buf
+/// The canonical text of a schema (FMT-12), without hints. A schema with a
+/// back-reference outside any declaration of it, or whose canonical text
+/// the parser would refuse, is an error.
+pub fn schema_to_string(schema: &Schema) -> Result<String, MorlocError> {
+    canonical_text(schema).map(|(text, _)| text)
 }
 
-/// Structural compatibility: equality, except that an array with no fixed
-/// length matches one of any length. Hints are ignored.
-pub fn schemas_compatible(a: &Schema, b: &Schema) -> bool {
-    if a.serial_type != b.serial_type
-        || a.size != b.size
-        || a.name != b.name
-        || a.parameters.len() != b.parameters.len()
-    {
-        return false;
-    }
-    if let (Some(sa), Some(sb)) = (handle_storage(a), handle_storage(b)) {
-        return schema_strings_compatible(sa, sb);
-    }
-    if a.keys != b.keys {
-        return false;
-    }
-    if a.serial_type == SerialType::Array {
-        if let (Some(la), Some(lb)) = (a.array_dim(), b.array_dim()) {
-            if la != lb {
-                return false;
+/// A node of a schema graph: its text interleaved with its children, one
+/// piece more than it has children, and the nesting depth its own text adds
+/// (a handle's stored schema).
+struct GraphNode {
+    pieces: Vec<String>,
+    kids: Vec<usize>,
+    depth: usize,
+}
+
+/// The graph of a schema: one node per node of the tree, a back-reference an
+/// edge to the declaration enclosing it.
+fn schema_graph(root: &Schema) -> Result<Vec<GraphNode>, MorlocError> {
+    fn add(s: &Schema, scope: &mut Vec<(String, usize)>, nodes: &mut Vec<GraphNode>, depth: usize) -> Result<usize, MorlocError> {
+        if s.serial_type == SerialType::Recur {
+            let name = s.name.as_deref().unwrap_or("");
+            return match scope.iter().rev().find(|(n, _)| n == name) {
+                Some((_, i)) => Ok(*i),
+                None => Err(MorlocError::Schema(format!(
+                    "a schema refers back to '{name}' outside any declaration of it"
+                ))),
+            };
+        }
+        let id = nodes.len();
+        nodes.push(GraphNode { pieces: Vec::new(), kids: Vec::new(), depth: 0 });
+        let declares = s.name.is_some();
+        if let Some(n) = &s.name {
+            scope.push((n.clone(), id));
+        }
+        let mut pieces = Vec::new();
+        let mut kids = Vec::new();
+        let mut cur = String::new();
+        let mut own_depth = 0;
+        let mut kid = |c: &Schema, cur: &mut String, scope: &mut Vec<(String, usize)>, nodes: &mut Vec<GraphNode>| -> Result<(), MorlocError> {
+            pieces.push(std::mem::take(cur));
+            kids.push(add(c, scope, nodes, depth + 1)?);
+            Ok(())
+        };
+        match s.serial_type {
+            SerialType::Array => {
+                cur.push('a');
+                if let Some(n) = s.array_dim() {
+                    cur.push(':');
+                    cur.push_str(&n.to_string());
+                }
+                kid(&s.parameters[0], &mut cur, scope, nodes)?;
+            }
+            SerialType::Optional => {
+                cur.push('?');
+                kid(&s.parameters[0], &mut cur, scope, nodes)?;
+            }
+            SerialType::Tuple => {
+                cur.push('t');
+                write_count(&mut cur, s.size);
+                for p in &s.parameters {
+                    kid(p, &mut cur, scope, nodes)?;
+                }
+            }
+            SerialType::Map | SerialType::Table => {
+                if s.serial_type == SerialType::Map {
+                    cur.push('m');
+                    write_count(&mut cur, s.size);
+                } else {
+                    cur.push('T');
+                    if s.size > 0 {
+                        cur.push(':');
+                        write_count(&mut cur, s.size);
+                    }
+                }
+                for (i, p) in s.parameters.iter().enumerate() {
+                    if let Some(key) = s.keys.get(i) {
+                        write_count(&mut cur, key.len());
+                        cur.push_str(key);
+                    }
+                    kid(p, &mut cur, scope, nodes)?;
+                }
+            }
+            SerialType::Variant => {
+                cur.push('v');
+                write_count(&mut cur, s.size);
+                for (i, arm) in s.parameters.iter().enumerate() {
+                    if let Some(key) = s.keys.get(i) {
+                        write_count(&mut cur, key.len());
+                        cur.push_str(key);
+                    }
+                    write_count(&mut cur, arm.size);
+                    for field in &arm.parameters {
+                        kid(field, &mut cur, scope, nodes)?;
+                    }
+                }
+            }
+            SerialType::IFile | SerialType::OStream | SerialType::IStream => {
+                let stored = handle_storage(s).unwrap_or("");
+                let (text, d) = canonical_text(&parse_schema(stored)?)?;
+                cur.push(if s.serial_type == SerialType::IFile {
+                    'F'
+                } else if s.serial_type == SerialType::OStream {
+                    'O'
+                } else {
+                    'I'
+                });
+                write_count(&mut cur, text.len());
+                cur.push_str(&text);
+                own_depth = d + 1;
+            }
+            SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Int | SerialType::Enum | SerialType::Recur => {
+                let leaf = Schema { name: None, ..s.clone() };
+                schema_to_string_inner(&leaf, &mut cur);
             }
         }
-    } else if a.offsets != b.offsets {
-        return false;
+        pieces.push(cur);
+        if declares {
+            scope.pop();
+        }
+        nodes[id] = GraphNode { pieces, kids, depth: own_depth };
+        Ok(id)
     }
-    a.parameters.iter().zip(b.parameters.iter())
-        .all(|(pa, pb)| schemas_compatible(pa, pb))
+    let mut nodes = Vec::new();
+    add(root, &mut Vec::new(), &mut nodes, 0)?;
+    Ok(nodes)
+}
+
+/// The class of each node in the coarsest partition where two nodes share a
+/// class only if their pieces are equal and their children, in order, share
+/// classes.
+fn minimal_classes(nodes: &[GraphNode]) -> Vec<usize> {
+    fn number<K: std::hash::Hash + Eq>(keys: Vec<K>) -> (Vec<usize>, usize) {
+        let mut table = std::collections::HashMap::new();
+        let classes = keys
+            .into_iter()
+            .map(|k| {
+                let n = table.len();
+                *table.entry(k).or_insert(n)
+            })
+            .collect();
+        (classes, table.len())
+    }
+    let (mut classes, mut count) = number(nodes.iter().map(|n| (&n.pieces, n.depth)).collect());
+    loop {
+        let keys = nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (classes[i], n.kids.iter().map(|k| classes[*k]).collect::<Vec<_>>()))
+            .collect();
+        let (next, next_count) = number(keys);
+        if next_count == count {
+            return classes;
+        }
+        classes = next;
+        count = next_count;
+    }
+}
+
+/// Most bytes the canonical text of one schema may take.
+const MAX_CANONICAL_BYTES: usize = 1 << 20;
+
+enum Tok {
+    Text(String),
+    Binder(usize),
+    Ref(usize),
+}
+
+/// The canonical text of a schema (FMT-12): the minimal graph printed depth
+/// first from the root, a node open on the path written as a back-reference
+/// and declared exactly where one names it, binders numbered in the order
+/// they are first declared. Also the deepest level its parse reaches, where
+/// a binder opens a level. An error when that is deeper than a schema may
+/// be, or the text longer than MAX_CANONICAL_BYTES.
+fn canonical_text(schema: &Schema) -> Result<(String, usize), MorlocError> {
+    let nodes = schema_graph(schema)?;
+    let classes = minimal_classes(&nodes);
+    let mut rep = vec![usize::MAX; nodes.len()];
+    for (i, c) in classes.iter().enumerate() {
+        if rep[*c] == usize::MAX {
+            rep[*c] = i;
+        }
+    }
+    let too_deep = || MorlocError::Schema(format!("schema nesting exceeds {MAX_SCHEMA_DEPTH} levels"));
+    struct Walk<'a> {
+        nodes: &'a [GraphNode],
+        classes: &'a [usize],
+        rep: &'a [usize],
+        open: Vec<bool>,
+        toks: Vec<Tok>,
+        bytes: usize,
+    }
+    impl Walk<'_> {
+        // The classes referred back to below, outside their own
+        // declarations, and the deepest level below, counted from this
+        // node's own level.
+        fn visit(&mut self, c: usize, path: usize) -> Option<(Vec<usize>, usize)> {
+            if path > MAX_SCHEMA_DEPTH || self.bytes > MAX_CANONICAL_BYTES {
+                return None;
+            }
+            if self.open[c] {
+                self.toks.push(Tok::Ref(c));
+                self.bytes += 4;
+                return Some((vec![c], 0));
+            }
+            self.open[c] = true;
+            let slot = self.toks.len();
+            self.toks.push(Tok::Text(String::new()));
+            let node = &self.nodes[self.rep[c]];
+            let mut refs = Vec::new();
+            let mut deepest = node.depth;
+            for (i, piece) in node.pieces.iter().enumerate() {
+                self.bytes += piece.len();
+                self.toks.push(Tok::Text(piece.clone()));
+                if let Some(k) = node.kids.get(i) {
+                    let (r, d) = self.visit(self.classes[*k], path + 1)?;
+                    refs.extend(r);
+                    deepest = deepest.max(d + 1);
+                }
+            }
+            self.open[c] = false;
+            if refs.contains(&c) {
+                self.toks[slot] = Tok::Binder(c);
+                refs.retain(|r| *r != c);
+                deepest += 1;
+            }
+            refs.sort_unstable();
+            refs.dedup();
+            Some((refs, deepest))
+        }
+    }
+    let mut walk = Walk {
+        nodes: &nodes,
+        classes: &classes,
+        rep: &rep,
+        open: vec![false; nodes.len()],
+        toks: Vec::new(),
+        bytes: 0,
+    };
+    let (_, depth) = walk.visit(classes[0], 0).ok_or_else(|| {
+        if walk.bytes > MAX_CANONICAL_BYTES {
+            MorlocError::Schema(format!("a schema's canonical text exceeds {MAX_CANONICAL_BYTES} bytes"))
+        } else {
+            too_deep()
+        }
+    })?;
+    if depth > MAX_SCHEMA_DEPTH {
+        return Err(too_deep());
+    }
+    let mut names: std::collections::HashMap<usize, String> = std::collections::HashMap::new();
+    let mut out = String::new();
+    for tok in walk.toks {
+        match tok {
+            Tok::Text(t) => out.push_str(&t),
+            Tok::Binder(c) => {
+                let next = names.len() + 1;
+                let name = names.entry(c).or_insert_with(|| next.to_string());
+                out.push('&');
+                write_count(&mut out, name.len());
+                out.push_str(name);
+            }
+            Tok::Ref(c) => {
+                let name = &names[&c];
+                out.push('^');
+                write_count(&mut out, name.len());
+                out.push_str(name);
+            }
+        }
+    }
+    Ok((out, depth))
+}
+
+/// Each back-reference in a tree with the declaration enclosing it.
+fn bind_refs(root: &Schema) -> std::collections::HashMap<*const Schema, *const Schema> {
+    fn go<'a>(s: &'a Schema, scope: &mut Vec<&'a Schema>, out: &mut std::collections::HashMap<*const Schema, *const Schema>) {
+        if s.serial_type == SerialType::Recur {
+            if let Some(d) = scope.iter().rev().find(|d| d.name == s.name) {
+                out.insert(s as *const Schema, *d as *const Schema);
+            }
+            return;
+        }
+        if s.name.is_some() {
+            scope.push(s);
+        }
+        for p in &s.parameters {
+            go(p, scope, out);
+        }
+        if s.name.is_some() {
+            scope.pop();
+        }
+    }
+    let mut out = std::collections::HashMap::new();
+    go(root, &mut Vec::new(), &mut out);
+    out
+}
+
+/// Two schemas are compatible when the trees they unfold to are equal,
+/// except that an array with no fixed length matches one of any length.
+/// Hints, binder names and where a cycle is cut do not count.
+pub fn schemas_compatible(a: &Schema, b: &Schema) -> bool {
+    let (ra, rb) = (bind_refs(a), bind_refs(b));
+    let mut seen = std::collections::HashSet::new();
+    let mut work: Vec<(&Schema, &Schema)> = vec![(a, b)];
+    while let Some((x, y)) = work.pop() {
+        let resolve = |s: &Schema, refs: &std::collections::HashMap<*const Schema, *const Schema>| -> Option<*const Schema> {
+            if s.serial_type == SerialType::Recur {
+                refs.get(&(s as *const Schema)).copied()
+            } else {
+                Some(s as *const Schema)
+            }
+        };
+        let (px, py) = match (resolve(x, &ra), resolve(y, &rb)) {
+            (Some(px), Some(py)) => (px, py),
+            _ => return false,
+        };
+        if !seen.insert((px, py)) {
+            continue;
+        }
+        // SAFETY: both pointers are nodes of the trees borrowed above.
+        let (x, y) = unsafe { (&*px, &*py) };
+        if x.serial_type != y.serial_type || x.size != y.size || x.parameters.len() != y.parameters.len() {
+            return false;
+        }
+        if let (Some(sx), Some(sy)) = (handle_storage(x), handle_storage(y)) {
+            if !schema_strings_compatible(sx, sy) {
+                return false;
+            }
+            continue;
+        }
+        if x.keys != y.keys {
+            return false;
+        }
+        if x.serial_type == SerialType::Array {
+            if let (Some(lx), Some(ly)) = (x.array_dim(), y.array_dim()) {
+                if lx != ly {
+                    return false;
+                }
+            }
+        } else if x.offsets != y.offsets {
+            return false;
+        }
+        work.extend(x.parameters.iter().zip(y.parameters.iter()));
+    }
+    true
 }
 
 /// Canonical form of a schema string: parsed and re-rendered, which drops
-/// `<hint>` prefixes. An unparseable string is returned unchanged.
+/// `<hint>` prefixes.
+pub fn canonical_schema_str(s: &str) -> Result<String, MorlocError> {
+    schema_to_string(&parse_schema(s)?)
+}
+
+/// [`canonical_schema_str`] for a message: an unparseable string is
+/// returned unchanged.
 pub fn canonicalize_schema_str(s: &str) -> String {
-    match parse_schema(s) {
-        Ok(parsed) => schema_to_string(&parsed),
+    match parse_schema(s).and_then(|parsed| schema_to_string(&parsed)) {
+        Ok(text) => text,
         Err(_) => s.to_string(),
     }
 }
@@ -1387,7 +1800,7 @@ mod tests {
         let cases = ["z", "b", "i4", "u8", "f8", "s", "ai4", "t2i4s", "?i4"];
         for case in cases {
             let schema = parse_schema(case).unwrap();
-            let rendered = schema_to_string(&schema);
+            let rendered = schema_to_string(&schema).unwrap();
             assert_eq!(rendered, case, "roundtrip failed for '{case}'");
         }
     }
@@ -1398,13 +1811,13 @@ mod tests {
         let schema = parse_schema(input).unwrap();
         assert_eq!(schema.serial_type, SerialType::Map);
         assert_eq!(schema.keys, vec!["name", "info"]);
-        let rendered = schema_to_string(&schema);
+        let rendered = schema_to_string(&schema).unwrap();
         assert_eq!(rendered, input);
     }
 
     // Recursive schemas: `&<klen><name>` declares, `^<klen><name>` refers
-    // back. The parser does not expand the cycle, so the form round-trips
-    // byte-for-byte.
+    // back. A parsed declaration is named by a number unique in the schema,
+    // and renders as canonical text (FMT-12).
 
     #[test]
     fn test_parse_recursive_tree_list() {
@@ -1413,12 +1826,12 @@ mod tests {
         assert_eq!(s.serial_type, SerialType::Map);
         assert_eq!(s.size, 2);
         assert_eq!(s.keys, vec!["value", "children"]);
-        assert_eq!(s.name.as_deref(), Some("Tree"));
+        assert_eq!(s.name.as_deref(), Some("1"));
         let children_arr = &s.parameters[1];
         assert_eq!(children_arr.serial_type, SerialType::Array);
         let elem = &children_arr.parameters[0];
         assert_eq!(elem.serial_type, SerialType::Recur);
-        assert_eq!(elem.name.as_deref(), Some("Tree"));
+        assert_eq!(elem.name.as_deref(), Some("1"));
     }
 
     #[test]
@@ -1428,20 +1841,18 @@ mod tests {
         let s = parse_schema("&2LLm24headj4tail?^2LL").unwrap();
         assert_eq!(s.serial_type, SerialType::Map);
         assert_eq!(s.keys, vec!["head", "tail"]);
-        assert_eq!(s.name.as_deref(), Some("LL"));
+        assert_eq!(s.name.as_deref(), Some("1"));
         let tail_opt = &s.parameters[1];
         assert_eq!(tail_opt.serial_type, SerialType::Optional);
         let inner = &tail_opt.parameters[0];
         assert_eq!(inner.serial_type, SerialType::Recur);
-        assert_eq!(inner.name.as_deref(), Some("LL"));
+        assert_eq!(inner.name.as_deref(), Some("1"));
     }
 
     #[test]
-    fn test_roundtrip_recursive_tree() {
-        let input = "&4Treem25valuej8childrena^4Tree";
-        let schema = parse_schema(input).unwrap();
-        let rendered = schema_to_string(&schema);
-        assert_eq!(rendered, input, "byte-exact round-trip");
+    fn test_recursive_tree_renders_canonically() {
+        let schema = parse_schema("&4Treem25valuej8childrena^4Tree").unwrap();
+        assert_eq!(schema_to_string(&schema).unwrap(), "&11m25valuej8childrena^11");
     }
 
     //   data Tree = Leaf | Node Tree Tree
@@ -1452,7 +1863,7 @@ mod tests {
         assert_eq!(s.serial_type, SerialType::Variant);
         assert_eq!(s.size, 2);
         assert_eq!(s.keys, vec!["Leaf", "Node"]);
-        assert_eq!(s.name.as_deref(), Some("Tree"));
+        assert_eq!(s.name.as_deref(), Some("1"));
         // Tag plus pointer, independent of what the arms hold.
         assert_eq!(s.width, 16);
         assert_eq!(s.alignment(), 8);
@@ -1467,7 +1878,7 @@ mod tests {
         assert_eq!(node.parameters.len(), 2);
         for field in &node.parameters {
             assert_eq!(field.serial_type, SerialType::Recur);
-            assert_eq!(field.name.as_deref(), Some("Tree"));
+            assert_eq!(field.name.as_deref(), Some("1"));
         }
     }
 
@@ -1483,10 +1894,9 @@ mod tests {
     }
 
     #[test]
-    fn test_roundtrip_recursive_variant() {
-        let input = "&4Treev24Leaf04Node2^4Tree^4Tree";
-        let schema = parse_schema(input).unwrap();
-        assert_eq!(schema_to_string(&schema), input, "byte-exact round-trip");
+    fn test_recursive_variant_renders_canonically() {
+        let schema = parse_schema("&4Treev24Leaf04Node2^4Tree^4Tree").unwrap();
+        assert_eq!(schema_to_string(&schema).unwrap(), "&11v24Leaf04Node2^11^11");
     }
 
     #[test]
@@ -1496,11 +1906,9 @@ mod tests {
     }
 
     #[test]
-    fn test_roundtrip_recursive_ll() {
-        let input = "&2LLm24headj4tail?^2LL";
-        let schema = parse_schema(input).unwrap();
-        let rendered = schema_to_string(&schema);
-        assert_eq!(rendered, input, "byte-exact round-trip");
+    fn test_recursive_ll_renders_canonically() {
+        let schema = parse_schema("&2LLm24headj4tail?^2LL").unwrap();
+        assert_eq!(schema_to_string(&schema).unwrap(), "&11m24headj4tail?^11");
     }
 
     #[test]
@@ -1590,7 +1998,8 @@ mod tests {
         );
         let s = parse_schema(&schema_str)
             .unwrap_or_else(|e| panic!("long recursive name failed to parse: {e:?}"));
-        assert_eq!(s.name.as_deref(), Some(name.as_str()));
+        assert_eq!(s.name.as_deref(), Some("1"));
+        assert_eq!(schema_to_string(&s).unwrap(), "&11m14next?^11");
     }
 
     #[test]
@@ -1600,7 +2009,7 @@ mod tests {
         for n in [63usize, 64, 256] {
             let schema_str = format!("t{}{}", hs_encode64(n), "i4".repeat(n));
             let s = parse_schema(&schema_str).unwrap();
-            let rendered = schema_to_string(&s);
+            let rendered = schema_to_string(&s).unwrap();
             assert_eq!(rendered, schema_str, "render of a {n}-field tuple");
             let reparsed = parse_schema(&rendered)
                 .unwrap_or_else(|e| panic!("rendered {n}-field tuple did not reparse: {e:?}"));
@@ -1687,7 +2096,7 @@ mod tests {
         for schema_str in ["v14Only0", "v36Circle1f84Rect2f8f83Dot0", "v24Leaf04Node2i4i4"] {
             let parsed = parse_schema(schema_str)
                 .unwrap_or_else(|e| panic!("{schema_str} failed to parse: {e:?}"));
-            assert_eq!(schema_to_string(&parsed), schema_str);
+            assert_eq!(schema_to_string(&parsed).unwrap(), schema_str);
         }
     }
 
@@ -1738,7 +2147,7 @@ mod tests {
         for schema_str in ["e1", "e41A1C1G1T", "e21Aa_long_constructor_name"] {
             let parsed = parse_schema(schema_str);
             if let Ok(p) = parsed {
-                assert_eq!(schema_to_string(&p), schema_str, "render of {schema_str}");
+                assert_eq!(schema_to_string(&p).unwrap(), schema_str, "render of {schema_str}");
             }
         }
     }
@@ -1757,7 +2166,7 @@ mod tests {
                 .unwrap_or_else(|e| panic!("enum of {n} constructors failed: {e:?}"));
             assert_eq!(s.keys.len(), n);
             assert_eq!(s.width, 1, "width stays one byte at {n} constructors");
-            assert_eq!(schema_to_string(&s), schema_str);
+            assert_eq!(schema_to_string(&s).unwrap(), schema_str);
         }
     }
 
@@ -1829,12 +2238,139 @@ mod tests {
         // the inner width (24, a Str plus a pointer), not the outer (16).
         let s = parse_schema("&2T7m21vi44next?&2T7m21vs4next?^2T7").unwrap();
         let inner_decl = &s.parameters[1].parameters[0];
-        assert_eq!(inner_decl.name.as_deref(), Some("T7"));
+        assert_eq!(inner_decl.name.as_deref(), Some("2"));
         assert_eq!(inner_decl.width, 24);
         let inner_recur = &inner_decl.parameters[1].parameters[0];
         assert_eq!(inner_recur.serial_type, SerialType::Recur);
         assert_eq!(inner_recur.width, 24);
         assert_eq!(s.width, 16);
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::*;
+
+    fn declared_names(s: &Schema, out: &mut Vec<String>) {
+        if s.serial_type != SerialType::Recur {
+            if let Some(n) = &s.name {
+                out.push(n.clone());
+            }
+        }
+        for p in &s.parameters {
+            declared_names(p, out);
+        }
+    }
+
+    #[test]
+    fn a_shadowed_name_is_parsed_as_two_names() {
+        // A walk that binds a back-reference on its dynamic stack finds the
+        // declaration the parser bound it to only if no two share a name.
+        let s = parse_schema("&1Xm21f?&1Lm21g?&1Xm11h?^1X1r?^1L1si4").unwrap();
+        let mut names = Vec::new();
+        declared_names(&s, &mut names);
+        let mut unique = names.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(names.len(), 2);
+        assert_eq!(unique.len(), 2, "{names:?}");
+    }
+
+    #[test]
+    fn a_node_declared_twice_keeps_every_back_reference() {
+        let s = parse_schema("&1A&1Bm21x?^1A1y?^1B").unwrap();
+        let name = s.name.clone();
+        for field in &s.parameters {
+            assert_eq!(field.parameters[0].name, name);
+            assert_eq!(field.parameters[0].width, s.width);
+        }
+        let text = schema_to_string(&s).unwrap();
+        assert_eq!(text, "&11m21x?^111y?^11");
+        assert!(parse_schema(&text).is_ok());
+    }
+
+    #[test]
+    fn a_list_elements_schema_is_closed_on_its_own() {
+        let s = parse_schema("&11am24kids^111vj").unwrap();
+        assert!(s.name.is_none());
+        let elem = &s.parameters[0];
+        assert_eq!(schema_to_string(elem).unwrap(), "&11m24kidsa^111vj");
+        assert_eq!(schema_to_string(&s).unwrap(), "&11am24kids^111vj");
+    }
+
+    // Every list and optional in the tree, with its path.
+    fn containers<'a>(s: &'a Schema, path: String, out: &mut Vec<(String, &'a Schema)>) {
+        if matches!(s.serial_type, SerialType::Array | SerialType::Optional) {
+            out.push((path.clone(), s));
+        }
+        for (i, p) in s.parameters.iter().enumerate() {
+            containers(p, format!("{path}.{i}"), out);
+        }
+    }
+
+    #[test]
+    fn every_declared_list_has_an_element_closed_on_its_own() {
+        // ([Tree], Int), Forest {trees :: [Tree]}, [[Tree]], ?Tree-like
+        // optionals, and a list of itself, with Tree = {kids :: [Tree], v :: Int}.
+        for text in [
+            "t2&11am24kids^111vji4",
+            "m15trees&11am14kids^11",
+            "a&11am24kids^111vj",
+            "t2&11?m14next^11j",
+            "m11x&11a^11",
+            "a&11a<list>a^11",
+            "&11?a^11",
+            "&11am21x^111y&12am11z^12",
+        ] {
+            let s = parse_schema(text).unwrap();
+            let mut found = Vec::new();
+            containers(&s, String::new(), &mut found);
+            for (path, c) in found {
+                if let Some(name) = c.name.as_deref().filter(|n| refers_to(&c.parameters[0], n)) {
+                    // Only a cycle of lists and optionals keeps a declaration.
+                    assert!(containers_only_cycle(&c.parameters[0], name), "{text} at {path}");
+                    continue;
+                }
+                if c.parameters[0].serial_type == SerialType::Recur {
+                    continue;
+                }
+                let elem = schema_to_string(&c.parameters[0]);
+                let closed = parse_schema(&format!("a{}", elem.as_ref().map_err(|e| format!("{text} at {path}: {e}")).unwrap())).unwrap();
+                assert!(schemas_compatible(&closed.parameters[0], &c.parameters[0]) || refers_outside(c), "{text} at {path}");
+            }
+            let again = parse_schema(&schema_to_string(&s).unwrap()).unwrap();
+            assert!(schemas_compatible(&again, &s), "{text} reparses as itself");
+        }
+    }
+
+    // True when the element refers to a declaration above the container,
+    // which no element-only reader can see.
+    fn refers_outside(c: &Schema) -> bool {
+        schema_to_string(&c.parameters[0]).is_err()
+    }
+
+    #[test]
+    fn a_back_reference_outside_its_declaration_is_not_rendered() {
+        let s = parse_schema("&11m24kidsa^111vj").unwrap();
+        let kids = &s.parameters[0];
+        assert!(schema_to_string(&kids.parameters[0]).is_err());
+        assert!(schema_to_string(kids).is_err());
+    }
+
+    #[test]
+    fn a_canonical_text_deeper_than_a_parse_is_refused() {
+        // A binder opens a level: `?`x126 then `&11a^11` puts `^11` at 128.
+        let text = format!("{}&11a^11", "?".repeat(MAX_SCHEMA_DEPTH - 2));
+        let s = parse_schema(&text).unwrap();
+        assert_eq!(schema_to_string(&s).unwrap(), text);
+        let deeper = make_optional_schema(s);
+        assert!(schema_to_string(&deeper).is_err());
+        assert!(parse_schema(&format!("?{text}")).is_err());
+    }
+
+    #[test]
+    fn a_declaration_of_only_a_back_reference_is_refused() {
+        assert!(parse_schema("&1Am11x?&1B^1A").is_err());
     }
 }
 
@@ -1871,4 +2407,107 @@ mod compat_tests {
         assert_eq!(s.parameters[0].width, 1);
     }
 
+}
+
+/// Canonical schema text (FMT-12), against the corpus the compiler's unit
+/// tests also read (test-suite/unit/SchemaHintTests.hs). The runtime renders
+/// without hints, so each text must canonicalize to the third column.
+#[cfg(test)]
+mod canonical_tests {
+    use super::*;
+
+    /// The accepted rows, and the texts of the refused ones.
+    fn corpus_rows() -> (Vec<(String, String, String)>, Vec<String>) {
+        let mut rows = Vec::new();
+        let mut refused = Vec::new();
+        for line in include_str!("../tests/schema-canonical.tsv").lines() {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let cols: Vec<&str> = line.split('\t').collect();
+            assert_eq!(cols.len(), 3, "malformed corpus row {line:?}");
+            if cols[1] == "refuse" || cols[2] == "refuse" {
+                assert_eq!((cols[1], cols[2]), ("refuse", "refuse"), "malformed corpus row {line:?}");
+                refused.push(cols[0].to_string());
+                continue;
+            }
+            let canonical = if cols[1] == "=" { cols[0] } else { cols[1] };
+            let general = if cols[2] == "=" { canonical } else { cols[2] };
+            rows.push((cols[0].to_string(), canonical.to_string(), general.to_string()));
+        }
+        assert!(rows.len() > 40, "corpus has only {} rows", rows.len());
+        assert!(refused.len() > 5, "corpus refuses only {} texts", refused.len());
+        (rows, refused)
+    }
+
+    fn corpus() -> Vec<(String, String, String)> {
+        corpus_rows().0
+    }
+
+    #[test]
+    fn every_refused_corpus_text_is_refused() {
+        for text in corpus_rows().1 {
+            assert!(parse_schema(&text).is_err(), "{text:?} parses");
+        }
+    }
+
+    #[test]
+    fn every_corpus_schema_renders_as_its_canonical_text() {
+        for (input, canonical, general) in corpus() {
+            for text in [&input, &canonical, &general] {
+                parse_schema(text).unwrap_or_else(|e| panic!("{text:?} does not parse: {e}"));
+                let got = canonical_schema_str(text).unwrap_or_else(|e| panic!("{text:?} does not render: {e}"));
+                assert_eq!(got, general, "canonical text of {text:?}");
+            }
+        }
+    }
+
+    fn declared_names<'a>(s: &'a Schema, out: &mut Vec<&'a str>) {
+        if s.serial_type != SerialType::Recur {
+            if let Some(n) = s.name.as_deref() {
+                out.push(n);
+            }
+        }
+        for p in &s.parameters {
+            declared_names(p, out);
+        }
+    }
+
+    #[test]
+    fn every_parsed_declaration_has_its_own_name() {
+        let mut texts: Vec<String> = corpus().into_iter().flat_map(|(a, b, c)| [a, b, c]).collect();
+        texts.push("&1Aa?&1Ba^1A".into());
+        texts.push("&1Aa&1Ba?^1A".into());
+        for text in texts {
+            let s = parse_schema(&text).unwrap();
+            let mut names = Vec::new();
+            declared_names(&s, &mut names);
+            let mut unique = names.clone();
+            unique.sort_unstable();
+            unique.dedup();
+            assert_eq!(unique.len(), names.len(), "{text:?} declares {names:?}");
+        }
+    }
+
+    #[test]
+    fn two_texts_of_one_type_are_compatible() {
+        for (input, canonical, general) in corpus() {
+            assert!(schema_strings_compatible(&input, &general), "{input:?} and {general:?}");
+            assert!(schema_strings_compatible(&general, &input), "{general:?} and {input:?}");
+            assert!(schema_strings_compatible(&canonical, &input), "{canonical:?} and {input:?}");
+        }
+    }
+
+    #[test]
+    fn texts_of_different_types_are_not_compatible() {
+        let rows = corpus();
+        for (i, (a, _, ga)) in rows.iter().enumerate() {
+            for (b, _, gb) in rows.iter().skip(i + 1) {
+                // An array of no fixed length matches one of any length.
+                if ga != gb && !ga.contains("a:") && !gb.contains("a:") {
+                    assert!(!schema_strings_compatible(a, b), "{a:?} and {b:?}");
+                }
+            }
+        }
+    }
 }

@@ -1,10 +1,10 @@
-alias &2Trm21vj4kidsa^2Tr
-newtyped &2Trm21vj4kidsa^2Tr
-aliasOfAlias &1Qa^1Q
-aliasOfApplied &2QPt2j?^2QP
-nested &9Containerm23val&bContainer#1m23valj3sub?^bContainer#13sub?^9Container
-overMap &1Mat2sa^1M
-overWrap &1Waa^1W
+alias &11m21vj4kidsa^11
+newtyped &11m21vj4kidsa^11
+aliasOfAlias &11a^11
+aliasOfApplied &11t2j?^11
+nested &11m23val&12m23valj3sub?^123sub?^11
+overMap &11at2sa^11
+overWrap &11a^11
 {"v":1,"kids":[{"v":2,"kids":[]}]}
 {"v":1,"kids":[{"v":2,"kids":[]}]}
 [[],[[]]]

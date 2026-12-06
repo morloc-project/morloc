@@ -374,7 +374,7 @@ pub fn write_place_bytes(
 
 pub(super) fn place_bytes(t: &mut Txn, src: *const u8, n: usize, flags: u32, bad: &mut Option<usize>) -> Result<*const u8, MorlocError> {
     let schema = &t.local.elem_schema;
-    let named = || morloc_runtime_types::schema::schema_to_string(schema);
+    let named = || morloc_runtime_types::schema::schema_to_string(schema).unwrap_or_else(|e| format!("({e})"));
     let shape = leaf_shape(schema)
         .ok_or_else(|| MorlocError::Other(format!("@write: an element of schema '{}' is not a leaf", named())))?;
     let valid_text = flags & morloc_runtime_types::MLC_PLACE_VALID_TEXT != 0;
@@ -450,7 +450,7 @@ pub(super) fn place_pieces(
     bad: &mut Option<(usize, usize)>,
 ) -> Result<*const u8, MorlocError> {
     let schema = &t.local.elem_schema;
-    let named = || morloc_runtime_types::schema::schema_to_string(schema);
+    let named = || morloc_runtime_types::schema::schema_to_string(schema).unwrap_or_else(|e| format!("({e})"));
     let (shape, head_align) = pieces_shape(schema)
         .ok_or_else(|| MorlocError::Other(format!("@write: an element of schema '{}' is not a list of leaves", named())))?;
     let valid_text = flags & morloc_runtime_types::MLC_PLACE_VALID_TEXT != 0;

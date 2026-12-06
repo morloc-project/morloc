@@ -971,7 +971,7 @@ mod tests {
             let r = check_pattern_against_schema(&parse_pattern(pattern).unwrap(), &input).unwrap();
             let tuple = if r.serial_type == SerialType::Array { &r.parameters[0] } else { &r };
             let canonical =
-                crate::schema::parse_schema(&crate::schema::schema_to_string(tuple)).unwrap();
+                crate::schema::parse_schema(&crate::schema::schema_to_string(tuple).unwrap()).unwrap();
             assert_eq!(
                 (tuple.width, &tuple.offsets),
                 (canonical.width, &canonical.offsets),
@@ -989,7 +989,7 @@ mod tests {
         for (schema, pattern, expected) in cases {
             let input = crate::schema::parse_schema(schema).unwrap();
             let r = check_pattern_against_schema(&parse_pattern(pattern).unwrap(), &input).unwrap();
-            assert_eq!(crate::schema::schema_to_string(&r), expected, "{schema} {pattern}");
+            assert_eq!(crate::schema::schema_to_string(&r).unwrap(), expected, "{schema} {pattern}");
         }
     }
 

@@ -300,7 +300,7 @@ pub(super) fn finish_dead_openers_of(path: &str) -> bool {
 
 pub(super) fn host_create(path: &str, schema_str: &str, opener: (u32, u64, u64)) -> Result<i64, HostOpenError> {
     let parsed_schema = ostream_schema(schema_str, "OStream open", path)?;
-    let header_bytes = morloc_runtime_types::packet::make_stream_header_block(&parsed_schema);
+    let header_bytes = morloc_runtime_types::packet::make_stream_header_block(&parsed_schema)?;
     let fd = open_for_custody(path, "@open OStream")?;
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
     let fd = if unsafe { libc::fstat(fd.raw(), &mut st) } == 0 && st.st_size == 0 {
@@ -465,7 +465,7 @@ pub(super) fn host_append(path: &str, expected_schema_str: &str, opener: (u32, u
     // never does. Canonicalize before comparing, and compare
     // structurally so a caller that skips normalization is still served.
     let requested_schema_str =
-        morloc_runtime_types::schema::canonicalize_schema_str(expected_schema_str);
+        morloc_runtime_types::schema::canonical_schema_str(expected_schema_str)?;
 
     // Lock before reading anything. The size, the choice between starting
     // the file and resuming it, and the truncation that acts on that choice
@@ -486,7 +486,7 @@ pub(super) fn host_append(path: &str, expected_schema_str: &str, opener: (u32, u
     if file_size == 0 {
         let parsed_schema = ostream_schema(&requested_schema_str, "@append", path)?;
         let header_bytes =
-            morloc_runtime_types::packet::make_stream_header_block(&parsed_schema);
+            morloc_runtime_types::packet::make_stream_header_block(&parsed_schema)?;
         return Ok(start_fresh(fd, path, &requested_schema_str, parsed_schema, header_bytes, opener)?);
     }
 

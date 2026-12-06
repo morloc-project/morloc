@@ -13,7 +13,7 @@ fn every_printed_schema_parses_and_reprints() {
         for (form, text) in [("concrete", concrete), ("general", general)] {
             let parsed = parse_schema(text)
                 .unwrap_or_else(|e| panic!("{form} schema {text:?} does not parse: {e}"));
-            assert_eq!(schema_to_string(&parsed), general, "{form} schema {text:?}");
+            assert_eq!(schema_to_string(&parsed).unwrap(), general, "{form} schema {text:?}");
         }
         n += 1;
     }

@@ -35,7 +35,8 @@ Intent: proposed
 Code: deviates (issues/values.md)
 
 The argument is not evaluated. `@typeof` gives the morloc type as written in
-a signature, never a language-native name.
+a signature, never a language-native name. `@schema` gives the type's hint-free
+canonical schema text (FMT-12), the same in every language.
 
 ### INTR-5 `@version`, `@compiled` and `@datafile` are fixed when the program is built
 Intent: proposed
@@ -69,7 +70,8 @@ use is a compile-time error.
 Intent: proposed
 Code: conforms 2026-10-21
 
-A value gives the same `@show` text and the same `@hash` in every language.
+A value gives the same `@show` text and the same `@hash` in every language,
+whichever text of its type's schema (FMT-12) it was read or written with.
 
 ### INTR-9 An intrinsic given more arguments than it takes applies its result to the rest
 Intent: proposed

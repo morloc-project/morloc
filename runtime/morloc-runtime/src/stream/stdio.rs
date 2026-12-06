@@ -97,8 +97,11 @@ pub(crate) fn open_stdio_in(kind: u8, stdio_kind: u8, schema_str: &str, mode: St
                 .into(),
         ));
     }
-    let schema_owned =
-        morloc_runtime_types::schema::canonicalize_schema_str(schema_str);
+    let schema_owned = if schema_str.is_empty() {
+        String::new()
+    } else {
+        morloc_runtime_types::schema::canonical_schema_str(schema_str)?
+    };
     let staged = stdout && mode == StdoutMode::Stage;
     let schema_str: &str = &schema_owned;
 
@@ -150,7 +153,7 @@ pub(crate) fn open_stdio_in(kind: u8, stdio_kind: u8, schema_str: &str, mode: St
     let stdio_body_start: u64 = if kind == MLC_KIND_OSTREAM {
         morloc_runtime_types::packet::make_stream_header_block(
             &value_schema_parsed,
-        ).len() as u64
+        )?.len() as u64
     } else {
         0
     };

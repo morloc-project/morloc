@@ -1,0 +1,50 @@
+-- Files of recursive types written by exports that call into Python and
+-- reopened by exports with no pool call. The pool and the nexus build the
+-- two schemas separately; both write canonical text (FMT-12), so the
+-- reopen accepts the file, and one whose binder is named by a letter.
+module main (writeP, readP, writeR, readR, writeT, readT)
+
+import root
+import root-py
+
+type Pat = [Pat]
+
+type Wrap a = [a]
+type R = Wrap [R]
+
+record Tree = Tree { v :: Int, kids :: [Tree] }
+newtype T2 = Tree
+type Py => T2 = "dict"
+
+writeP :: Str -> <IO> ()
+writeP path = do
+  Ok o <- @open path :: <IO> (Try Str (OStream Pat))
+  @write 0 o [idpy [[], [[]]]]
+  @close o
+
+readP :: Str -> <IO> Pat
+readP path = do
+  Ok f <- @open path :: <IO> (Try Str (IFile [Pat]))
+  .[0] f
+
+writeR :: Str -> <IO> ()
+writeR path = do
+  Ok o <- @open path :: <IO> (Try Str (OStream R))
+  @write 0 o [idpy [[[]]]]
+  @close o
+
+readR :: Str -> <IO> R
+readR path = do
+  Ok f <- @open path :: <IO> (Try Str (IFile [R]))
+  .[0] f
+
+writeT :: Str -> <IO> ()
+writeT path = do
+  Ok o <- @open path :: <IO> (Try Str (OStream T2))
+  @write 0 o [idpy {v = 1, kids = [{v = 2, kids = []}]}]
+  @close o
+
+readT :: Str -> <IO> T2
+readT path = do
+  Ok f <- @open path :: <IO> (Try Str (IFile [T2]))
+  .[0] f

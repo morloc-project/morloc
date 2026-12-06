@@ -4,6 +4,7 @@
 use std::ffi::{c_char, CStr, CString};
 use std::ptr;
 
+use crate::error::MorlocError;
 use crate::publish_once::PublishOnce;
 use crate::schema::{schema_to_string, Schema, SerialType};
 
@@ -37,13 +38,16 @@ pub struct CSchema {
 /// A schema as the runtime reads it, and as packet metadata writes it.
 pub struct Converted {
     pub schema: Schema,
-    text: PublishOnce<String>,
+    text: PublishOnce<Result<String, String>>,
 }
 
 impl Converted {
     /// The schema's text, built on first use (INIT-3).
-    pub fn text(&self) -> &str {
-        self.text.get_or_init(|| schema_to_string(&self.schema))
+    pub fn text(&self) -> Result<&str, MorlocError> {
+        match self.text.get_or_init(|| schema_to_string(&self.schema).map_err(|e| e.to_string())) {
+            Ok(t) => Ok(t),
+            Err(e) => Err(MorlocError::Schema(e.clone())),
+        }
     }
 }
 
@@ -262,9 +266,9 @@ mod layout_field_tests {
                 let a = CSchema::converted(cs) as *const Converted;
                 let b = CSchema::converted(cs) as *const Converted;
                 assert_eq!(a, b, "{s}: converted twice");
-                assert_eq!((*a).text(), schema_to_string(&rs), "{s}: text");
-                assert_eq!((*a).text().as_ptr(), (*b).text().as_ptr(), "{s}: text built twice");
-                assert_eq!(schema_to_string(&(*a).schema), schema_to_string(&rs), "{s}: schema");
+                assert_eq!((*a).text().unwrap(), schema_to_string(&rs).unwrap(), "{s}: text");
+                assert_eq!((*a).text().unwrap().as_ptr(), (*b).text().unwrap().as_ptr(), "{s}: text built twice");
+                assert_eq!(schema_to_string(&(*a).schema).unwrap(), schema_to_string(&rs).unwrap(), "{s}: schema");
                 CSchema::free(cs);
             }
         }

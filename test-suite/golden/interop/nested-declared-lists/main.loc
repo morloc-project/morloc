@@ -1,0 +1,48 @@
+-- Recursive records below the root, whose canonical schema text declares a
+-- list nested in a tuple or a record (`t2&11am24kids^111vji4`): passed
+-- through every language, written to a stream by Python and read back as
+-- an IFile and an IStream.
+module main (pair, forest, writePair, readPair, writeForest, readForest, streamForest)
+
+import root
+import root-py
+import root-r
+import root-cpp
+import root-rust
+
+record Tree = Tree { v :: Int, kids :: [Tree] }
+record Forest = Forest { trees :: [Tree] }
+
+pair :: ([Tree], Int) -> ([Tree], Int)
+pair x = idpy (idr (idcpp (idrust x)))
+
+forest :: Forest -> Forest
+forest x = idrust (idcpp (idr (idpy x)))
+
+writePair :: Str -> ([Tree], Int) -> <IO> ()
+writePair path x = do
+  Ok o <- @open path :: <IO> (Try Str (OStream ([Tree], Int)))
+  @write 0 o [idpy x, idr x, idcpp x, idrust x]
+  @close o
+
+readPair :: Str -> <IO> ([Tree], Int)
+readPair path = do
+  Ok f <- @open path :: <IO> (Try Str (IFile [([Tree], Int)]))
+  .[3] f
+
+writeForest :: Str -> Forest -> <IO> ()
+writeForest path x = do
+  Ok o <- @open path :: <IO> (Try Str (OStream Forest))
+  @write 0 o [idpy x, idrust x]
+  @close o
+
+readForest :: Str -> <IO> Forest
+readForest path = do
+  Ok f <- @open path :: <IO> (Try Str (IFile [Forest]))
+  .[1] f
+
+streamForest :: Str -> <IO> [Forest]
+streamForest path = do
+  Ok s <- @open path :: <IO> (Try Str (IStream Forest))
+  Ok xs <- @next s
+  idpy xs

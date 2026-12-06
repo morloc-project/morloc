@@ -913,7 +913,8 @@ pub fn finish_stage() -> Result<(), String> {
         let Some(schema) = schema else { return Ok(()) };
         let parsed = morloc_runtime_types::schema::parse_schema(&schema)
             .map_err(|e| e.to_string())?;
-        let header = morloc_runtime_types::packet::make_stream_header_block(&parsed);
+        let header = morloc_runtime_types::packet::make_stream_header_block(&parsed)
+            .map_err(|e| e.to_string())?;
         unsafe { br::write_bytes_to_fd(slot.fd, &header) }.map_err(|_| "writing the stage file")?;
         slot.bytes_out = header.len() as u64;
         slot.header_done = true;

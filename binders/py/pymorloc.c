@@ -3509,9 +3509,11 @@ static PyObject* pybinding__get_value(PyObject* self, PyObject* args){ MAYFAIL
         if (file_is_stream_packet(path)) {
             char* stream_err = NULL;
             PyObject* result = NULL;
-            char* list_schema = schema_to_string(schema);
+            char* list_schema = render_schema(schema, &stream_err);
             if (list_schema == NULL) {
-                PyINTERNAL_ABORT("stream ingest: schema_to_string returned NULL");
+                PyErr_SetString(PyExc_RuntimeError, stream_err ? stream_err : "stream ingest: the schema has no text");
+                free(stream_err);
+                return NULL;
             }
             int64_t handle = mlc_open_istream(list_schema, path, &stream_err);
             free(list_schema);

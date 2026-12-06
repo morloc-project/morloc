@@ -175,14 +175,15 @@ mod tests {
     fn a_field_that_refers_back_is_rerooted_under_its_record() {
         let node = parse_schema(CHAIN).unwrap();
         let next = &node.parameters[1];
-        assert!(refers_to(next, "Node"));
-        assert!(!refers_to(&node.parameters[0], "Node"));
+        let name = node.name.clone().unwrap();
+        assert!(refers_to(next, &name));
+        assert!(!refers_to(&node.parameters[0], &name));
         let rooted = reroot_under(&node, next);
         // The reference is now a declaration the field's own schema
         // contains, so the string parses on its own and round-trips.
-        let s = schema_to_string(&rooted);
-        assert_eq!(s, "?&4Nodem25labels4next?^4Node");
+        let s = schema_to_string(&rooted).unwrap();
+        assert_eq!(s, "&11?m25labels4next^11");
         let reparsed = parse_schema(&s).unwrap();
-        assert_eq!(schema_to_string(&reparsed), s);
+        assert_eq!(schema_to_string(&reparsed).unwrap(), s);
     }
 }

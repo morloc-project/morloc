@@ -22,18 +22,34 @@ use morloc_manifest::{Command, NamedType};
 
 /// Pretty-render a parsed `Schema` as a morloc-flavored type string,
 /// suitable for the field-type column in the schemas block.
-///
-/// `self_ref`, when set, is a `(short_name, full_name)` pair for the
-/// record currently being rendered. Any `Recur` back-reference whose
-/// short name matches `short_name` is expanded to `full_name` so the
-/// parameterization of the outer type (`Container Int`) surfaces on
-/// self-referential fields, rather than collapsing to the bare
-/// constructor name (`Container`). Parens are added when the
-/// parameterized name contains a space so the surrounding context
-/// (e.g. an `?` wrapper) binds correctly.
-pub(crate) fn render_schema_type(
-    s: &morloc_runtime_types::schema::Schema,
-    self_ref: Option<(&str, &str)>,
+pub(crate) fn render_schema_type(s: &morloc_runtime_types::schema::Schema) -> String {
+    render_type(s, &mut Vec::new())
+}
+
+/// A back-reference to a record prints as the record does; any other
+/// prints as `...`, inside the shape already printed around it.
+fn render_type<'a>(
+    s: &'a morloc_runtime_types::schema::Schema,
+    scope: &mut Vec<(&'a str, &'a morloc_runtime_types::schema::Schema)>,
+) -> String {
+    if s.serial_type == morloc_runtime_types::schema::SerialType::Recur {
+        let name = s.name.as_deref().unwrap_or("");
+        return match scope.iter().rev().find(|(n, _)| *n == name).map(|(_, d)| *d) {
+            Some(decl) if decl.serial_type == morloc_runtime_types::schema::SerialType::Map => render_node(decl, scope),
+            Some(_) | None => "...".into(),
+        };
+    }
+    let declared = s.name.as_deref().map(|n| scope.push((n, s))).is_some();
+    let out = render_node(s, scope);
+    if declared {
+        scope.pop();
+    }
+    out
+}
+
+fn render_node<'a>(
+    s: &'a morloc_runtime_types::schema::Schema,
+    scope: &mut Vec<(&'a str, &'a morloc_runtime_types::schema::Schema)>,
 ) -> String {
     use morloc_runtime_types::schema::SerialType::*;
     match s.serial_type {
@@ -66,7 +82,7 @@ pub(crate) fn render_schema_type(
             "[{}]",
             s.parameters
                 .first()
-                .map(|p| render_schema_type(p, self_ref))
+                .map(|p| render_type(p, scope))
                 .unwrap_or_else(|| "?".into())
         ),
         Tuple => {
@@ -76,7 +92,7 @@ pub(crate) fn render_schema_type(
             let inner: Vec<std::string::String> = s
                 .parameters
                 .iter()
-                .map(|p| render_schema_type(p, self_ref))
+                .map(|p| render_type(p, scope))
                 .collect();
             format!("({})", inner.join(", "))
         }
@@ -92,7 +108,7 @@ pub(crate) fn render_schema_type(
             let inner = s
                 .parameters
                 .first()
-                .map(|p| render_schema_type(p, self_ref))
+                .map(|p| render_type(p, scope))
                 .unwrap_or_else(|| "?".into());
             if inner.contains(' ') {
                 format!("?({})", inner)
@@ -115,29 +131,13 @@ pub(crate) fn render_schema_type(
                     .enumerate()
                     .map(|(i, p)| {
                         let key = s.keys.get(i).cloned().unwrap_or_default();
-                        format!("{}={}", key, render_schema_type(p, self_ref))
+                        format!("{}={}", key, render_type(p, scope))
                     })
                     .collect();
                 format!("Table {{{}}}", cols.join(", "))
             }
         }
-        // Recursive back-reference. Wire schemas carry only the bare
-        // constructor name here (parameter applications are not
-        // encoded), so substitute the outer record's full parameterized
-        // display name when the reference points back at it. A nested
-        // instantiation of the same type is declared as `Name#k` on the
-        // wire; the suffix only tells declarations apart and is not shown.
-        Recur => {
-            let raw = s.name.clone().unwrap_or_else(|| "?".into());
-            let raw = match raw.rfind('#') {
-                Some(i) if raw[i + 1..].bytes().all(|b| b.is_ascii_digit()) && i > 0 => raw[..i].to_string(),
-                _ => raw,
-            };
-            match self_ref {
-                Some((short, full)) if raw == short => full.into(),
-                _ => raw,
-            }
-        }
+        Recur => render_type(s, scope),
         // Cross-pool stream handles: surface as their user-facing morloc
         // type. The wire is a tagged union of path / handle; help text
         // shows only the type layer.
@@ -333,7 +333,24 @@ fn render_named(defs: &[&NamedType]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::as_argument;
+    use super::{as_argument, render_schema_type};
+    use morloc_runtime_types::schema::parse_schema;
+
+    #[test]
+    fn a_back_reference_prints_as_its_declaration() {
+        for (text, shown) in [
+            ("&11a^11", "[[...]]"),
+            ("a&11<Tree>m24kidsa^111vj", "[Tree]"),
+            ("&11?t2j^11", "?((Int, ?...))"),
+            ("t2&11?t2j^11j", "(?((Int, ?...)), Int)"),
+            ("&11m11x?^11", "{..}"),
+            ("<list>&11<list>a^11", "[[...]]"),
+            ("a&11m11xa^11", "[{..}]"),
+        ] {
+            let s = parse_schema(text).unwrap();
+            assert_eq!(render_schema_type(&s), shown, "{text}");
+        }
+    }
 
     #[test]
     fn applications_take_parentheses_in_argument_position() {

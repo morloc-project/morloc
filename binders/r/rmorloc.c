@@ -3866,9 +3866,12 @@ SEXP morloc_get_value(SEXP packet_r, SEXP schema_str_r, SEXP check_nul_r) { MAYF
         path[payload_len] = '\0';
         if (file_is_stream_packet(path)) {
             char* open_err = NULL;
-            char* list_schema = schema_to_string(schema);
+            char* list_schema = render_schema(schema, &open_err);
             if (list_schema == NULL) {
-                MORLOC_INTERNAL_ABORT("stream ingest: schema_to_string returned NULL");
+                char msg[512];
+                snprintf(msg, sizeof(msg), "stream ingest: %s", open_err ? open_err : "the schema has no text");
+                free(open_err);
+                MORLOC_ERROR("%s", msg);
             }
             int64_t handle = mlc_open_istream(list_schema, path, &open_err);
             free(list_schema);

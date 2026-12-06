@@ -974,7 +974,7 @@ mod tests {
     fn synthetic_packet(payload_len: usize) -> Vec<u8> {
         let payload: Vec<u8> = (0..payload_len).map(|i| (i & 0x07) as u8).collect();
         let schema = parse_schema("au1").unwrap();
-        let mut body = schema_to_string(&schema).into_bytes();
+        let mut body = schema_to_string(&schema).unwrap().into_bytes();
         body.push(0);
         let meta = crate::packet::append_metadata_entry(&[], METADATA_TYPE_SCHEMA_STRING, &body);
         let mut header = PacketHeader::data_mesg(PACKET_FORMAT_VOIDSTAR, payload.len() as u64);

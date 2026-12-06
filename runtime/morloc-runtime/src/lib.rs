@@ -22,6 +22,8 @@ mod leaf_props;
 #[cfg(test)]
 mod pins;
 #[cfg(test)]
+mod schema_meaning_tests;
+#[cfg(test)]
 mod json_text_paths;
 pub(crate) mod packet;
 pub(crate) mod buf_layout;

@@ -667,7 +667,7 @@ pub(crate) struct Writer {
     gen: u64,
     out: Out,
     durable: bool,
-    value_schema: morloc_runtime_types::schema::Schema,
+    schema_body: Result<Vec<u8>, String>,
     elem_schema: morloc_runtime_types::schema::Schema,
     cursor: u64,
     entries: Vec<morloc_runtime_types::packet::SubpacketEntry>,
@@ -704,9 +704,17 @@ pub(crate) struct WriterInit {
 
 impl Writer {
     pub(crate) fn new(i: WriterInit) -> Writer {
+        let schema_body = morloc_runtime_types::schema::schema_to_string(&i.value_schema)
+            .map(|t| {
+                let mut b = t.into_bytes();
+                b.push(0);
+                b
+            })
+            .map_err(|e| e.to_string());
         Writer {
+            schema_body,
             q: i.q, slot: i.slot, slot_idx: i.slot_idx, gen: i.gen, out: i.out, durable: i.durable,
-            value_schema: i.value_schema, elem_schema: i.elem_schema,
+            elem_schema: i.elem_schema,
             cursor: i.cursor, entries: i.entries, diag: i.diag,
             inflight: Default::default(),
             failed: false,
@@ -909,7 +917,11 @@ impl Writer {
     }
 
     fn emit(&mut self, prepared: crate::stream_format::PreparedPayload<'_>, item: &Item) {
-        let sub = match crate::stream_format::build_subpacket_bytes(&self.value_schema, prepared) {
+        let body = match &self.schema_body {
+            Ok(b) => b,
+            Err(e) => return self.fail(FAILED_IO, &e.clone()),
+        };
+        let sub = match crate::stream_format::build_subpacket_bytes(body, prepared) {
             Ok(s) => s,
             Err(e) => return self.fail(FAILED_IO, &e.to_string()),
         };

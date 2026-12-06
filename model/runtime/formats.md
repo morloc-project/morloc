@@ -136,6 +136,54 @@ is text by its own invariant: a sourced function that breaks it (with
 checks. JSON output of a body that is not text fails without naming it as
 read from outside.
 
+### FMT-12 A type has one canonical schema text
+Status: deviation
+
+A schema means the infinite tree it unfolds to. Two schema texts are one
+type exactly when their unfoldings are equal; binder names and where a
+cycle is cut do not count. The canonical text of a type depends only on
+that tree:
+
+- Minimal: the text is printed from the smallest equivalent graph (nodes
+  merged when their labels, keys and ordered children are equal, `<hint>`
+  prefixes included). Printing walks it depth first from the root; a node
+  already open on the current path is written as a back-reference `^`, and
+  a node is declared with `&` exactly where some back-reference names it.
+  Nothing is unrolled; a node not on a cycle is written in full wherever it
+  occurs.
+- Binders are numbered: the n-th distinct node declared, counting in the
+  order the walk first declares them from 1, is named by the decimal digits
+  of n (`&11a^11`). A node declared again in a sibling subtree keeps its
+  number.
+- A closure's argument and result schemas are each canonical on their own.
+- The hint-free canonical text of a type is the canonical text of its
+  tree with every `<hint>` dropped.
+
+Only the compiler writes schema text, and it writes only canonical text,
+for every schema a program uses (a stream's element `a` and its stored
+`[a]` both). The runtime parses schema text once, where it enters: a
+pool's compiled table at first use, or a file or packet header when read.
+Everywhere else it passes the parsed schema. A pool's table gives each
+schema as a pair, its hinted text for the pool and its hint-free text, and
+the parsed schema keeps the hint-free text. The runtime writes only text it
+was given, byte for byte: that hint-free text, or the header of a file it
+read; it never composes, rewrites or canonicalizes a schema. A schema a
+user gives on the command line (`--schema`) must mean the input's type, and
+the output keeps the input's header. Every comparison of two schemas (FMT-9,
+STRM-1, NOM-7) compares the parsed schemas by the types they mean, never
+their text, except that an array with no fixed length matches one of any
+length. A value appended to a file
+whose header means the value's type keeps the file's header.
+
+### FMT-13 A schema nests at most 128 levels
+Status: draft
+
+Depth is counted as the parser counts it: each node, binder, hint and a
+handle's stored schema adds a level. The compiler refuses, at the source of
+the type, any type whose canonical text, or the canonical text of any part
+of it rendered alone, is deeper. The runtime refuses deeper input text when
+it parses it. There is no limit on a schema's length.
+
 ### FMT-11 A data packet in format 1 is refused, naming MessagePack
 Status: implemented
 Checked by: a_msgpack_packet_is_refused_by_name

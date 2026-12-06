@@ -990,7 +990,11 @@ pub(crate) unsafe fn build_persistence_data_packet(
     };
     drop(blob);
 
-    let schema_str = crate::schema::schema_to_string(&rs);
+    let schema_str = match crate::packet_ffi::schema_text(schema) {
+        Ok(Some(t)) => t.to_string(),
+        Ok(None) => "z".to_string(),
+        Err(e) => { set_errmsg(errmsg, &e); return None; }
+    };
     let mut schema_body = schema_str.into_bytes();
     schema_body.push(0); // NUL-terminator matches decode_schema_entry
     let metadata = append_metadata_entry(

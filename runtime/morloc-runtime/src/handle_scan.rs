@@ -681,7 +681,7 @@ mod tests {
         let _shm = crate::own_test_registry();
         let dir = crate::test_support::TempDir::new("rewrite_test");
         let path = dir.join("values.idx");
-        let elem = morloc_runtime_types::schema::schema_to_string(&parse_schema("aj").unwrap());
+        let elem = morloc_runtime_types::schema::schema_to_string(&parse_schema("aj").unwrap()).unwrap();
         let out = crate::stream::open_ostream_with_schema(path.to_str().unwrap(), &elem).unwrap();
         crate::stream::close_handle(out).unwrap();
         let handle = crate::stream::open_ifile(path.to_str().unwrap()).unwrap();

@@ -103,7 +103,10 @@ unsafe fn build_voidstar_data_packet_parts(
 
     // Self-describing SCHEMA_STRING lets IFile / `morloc-nexus file`
     // read the payload schema straight from the packet metadata.
-    let schema_str = morloc_runtime_types::schema::schema_to_string(&schema_rs);
+    let schema_str = match crate::packet_ffi::schema_text(schema)? {
+        Some(t) => t.to_string(),
+        None => morloc_runtime_types::schema::schema_to_string(&schema_rs)?,
+    };
     let mut schema_body = schema_str.as_bytes().to_vec();
     schema_body.push(0); // NUL-terminator expected by decode_schema_entry
     let base_meta = crate::packet::append_metadata_entry(
@@ -1301,7 +1304,7 @@ pub(crate) unsafe fn mlc_stdio_build_stream_header(
         let schema = morloc_runtime_types::schema::parse_schema(&schema_str).map_err(|e| {
             MorlocError::Other(format!("mlc_stdio_build_stream_header: parse_schema({:?}): {}", schema_str, e))
         })?;
-        let bytes = morloc_runtime_types::packet::make_stream_header_block(&schema);
+        let bytes = morloc_runtime_types::packet::make_stream_header_block(&schema)?;
         let n = bytes.len();
         let dst = libc::malloc(n) as *mut u8;
         if dst.is_null() {
@@ -2118,7 +2121,7 @@ mod packet_emit_tests {
     fn flattened_packet(abs: crate::shm::AbsPtr, rs: &crate::schema::Schema, level: u8) -> Vec<u8> {
         let lvl = crate::compression::CompressionLevel::from_u8(level).unwrap();
         let raw = crate::voidstar::flatten_to_buffer(abs, rs).unwrap();
-        let mut schema_body = morloc_runtime_types::schema::schema_to_string(rs).into_bytes();
+        let mut schema_body = morloc_runtime_types::schema::schema_to_string(rs).unwrap().into_bytes();
         schema_body.push(0);
         let mut meta = crate::packet::append_metadata_entry(
             &[], crate::packet::METADATA_TYPE_SCHEMA_STRING, &schema_body,

@@ -165,3 +165,7 @@ C++ consumer, against a plain Rust reader.
   non-`Clone` one it clones only the reference and walks the borrow, which
   shows the copy is not needed. Seen in golden stream-packed-element's Rust
   sink (`pools/rust/src/main.rs`).
+- [read, 2026-12-06] Schema text is parsed per call on hot paths: a stdin
+  stream's slot schema on every `@next` (stdio_rpc.rs ~120-130), and the
+  daemon's manifest schemas on every request (daemon_ffi/dispatch.rs ~389,
+  ~405, ~568). FMT-12 (parse once where text enters).

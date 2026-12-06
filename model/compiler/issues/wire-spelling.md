@@ -30,30 +30,16 @@ value; each fails to build or fails the call.
   every export of nine golden groups found, besides hints and the entry
   above: a recursive alias over a Packable body (`type T = Map Str [T]`)
   is refused in a pool and builds call-free (the nexus lowers Map as its
-  alias body); the pool unrolls a recursive alias once or more before its
-  binder (`type Pat = [Pat]`: pool `a&3Pataa^3Pat`, nexus `&3Pata^3Pat`; same wire, schema text
-  grows with each recursive occurrence, `BTree` about tenfold); a table
-  row spelled by an alias (`Table 3 Schema`) is `T:3...` in the pool and
-  an unchecked `T` in the nexus; the pool's optional takes its inner
-  type's name (hints `<dict>?`, `<optional>?`). Applied, nested and
-  aliased `data` types agree. The nexus names the outer list or tuple of an
-  alias's body by the alias (`type T = Map Str [T]` is `&1Tat2sa^1T`; a
-  record or `data` body keeps its own name), the pool by the body; with `type Wrap a = [a]; type R = Wrap [R]` the pool writes
-  `aa&6List#2aaaa^6List#2` and the nexus `&1Raa^1R`, and a file one writes
-  is refused when the other reopens it (runtime/issues/ifile-access.md).
-  A pool also names a record by a newtype over it when the newtype has a
-  form in the pool's language (setSerialHead under `Map.member gv
-  cscope`), which the nexus cannot know: with `record Tree = Tree { v ::
-  Int, kids :: [Tree] }`, `newtype T2 = Tree` and `type Py => T2 =
-  "dict"`, the Python pool writes `&2T2...^2T2` and the call-free form is
-  `&4Tree...^4Tree`, so an `IFile [T2]` a sourced export writes is refused
-  by a call-free reopen (the release before the binder-id change refused
-  the IFile at build time, and its call-free form was dangling). Passing
-  T2 through Python and call-free works (golden
-  newtype-form-recursive-record). One builder needs one naming rule; its acceptance test: both give equal
-  general-schema text for every golden type, except an explicit
-  allow-list. The nexus `error "Cannot handle terminal types"` (~2088) is unreachable by reading
-  (the terminal flag is set only on per-language typedefs).
+  alias body); a table row spelled by an alias (`Table 3 Schema`) is
+  `T:3...` in the pool and an unchecked `T` in the nexus; the pool's
+  optional takes its inner type's name (hints `<dict>?`, `<optional>?`).
+  Differences in binder names and cut points no longer reach the schema
+  text, which is canonical (FMT-12), so a file one writes is read by the
+  other (golden ifile-reopen-canonical). Acceptance test for one builder:
+  pool and nexus give equal canonical text for every golden type, with no
+  allow-list. The nexus `error "Cannot handle terminal types"` (~2088) is
+  unreachable by reading (the terminal flag is set only on per-language
+  typedefs).
 - **Small spelling decisions made on text.** [read, 2026-11-30]
   Serialize.hs holdsNatively (~919-922) decides Python's representation by
   the rendered schema's prefix (`"a"`, `"<list>a"`); the `CV "struct"`

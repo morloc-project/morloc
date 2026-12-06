@@ -837,15 +837,13 @@ pub(crate) struct PreparedPayload<'a> {
 /// any transport (disk pwrite, RPC send-into-SHM). Format-only work -- no
 /// cursor, no diag, no I/O.
 pub(crate) fn build_subpacket_bytes<'a>(
-    value_schema: &morloc_runtime_types::schema::Schema,
+    schema_body: &[u8],
     prepared: PreparedPayload<'a>,
 ) -> Result<SubpacketBytes<'a>, MorlocError> {
     use morloc_runtime_types::packet::{
         PacketHeader, METADATA_TYPE_SCHEMA_STRING, METADATA_TYPE_FRAME_INDEX,
         METADATA_BLOCK_ALIGNMENT, PACKET_COMPRESSION_NONE, PACKET_COMPRESSION_ZSTD,
     };
-    use morloc_runtime_types::schema::schema_to_string;
-
     let uncompressed_len = prepared.uncompressed_len;
     let final_payload = prepared.bytes;
     let (compression_byte, frame_index_body) = match &prepared.frames {
@@ -855,11 +853,8 @@ pub(crate) fn build_subpacket_bytes<'a>(
             Some(crate::packet::encode_frame_index_entry(frames)),
         ),
     };
-    let value_schema_str = schema_to_string(value_schema);
-    let mut schema_body = value_schema_str.into_bytes();
-    schema_body.push(0);
     let base_meta = crate::packet::append_metadata_entry(
-        &[], METADATA_TYPE_SCHEMA_STRING, &schema_body,
+        &[], METADATA_TYPE_SCHEMA_STRING, schema_body,
     );
     let meta_unpadded = match &frame_index_body {
         Some(body) => crate::packet::append_metadata_entry(
@@ -1162,7 +1157,7 @@ pub(crate) mod index_tests {
             keys: Vec::new(),
             name: None,
         };
-        let schema_str = schema_to_string(&array_schema);
+        let schema_str = schema_to_string(&array_schema).unwrap();
         let schema_bytes = schema_str.as_bytes();
         let schema_len = schema_bytes.len() + 1; // null terminator
 
@@ -1212,7 +1207,7 @@ pub(crate) mod index_tests {
     pub(crate) fn list_schema(elem: &TSchema) -> TSchema {
         morloc_runtime_types::schema::parse_schema(&format!(
             "a{}",
-            morloc_runtime_types::schema::schema_to_string(elem),
+            morloc_runtime_types::schema::schema_to_string(elem).unwrap(),
         )).unwrap()
     }
 
@@ -1220,7 +1215,7 @@ pub(crate) mod index_tests {
         edit: impl FnOnce(&mut Vec<morloc_runtime_types::packet::SubpacketEntry>, &mut u64),
     ) -> Vec<u8> {
         let elem_schema = parse_schema("i8").unwrap();
-        let mut out = make_stream_header_block(&list_schema(&elem_schema));
+        let mut out = make_stream_header_block(&list_schema(&elem_schema)).unwrap();
         let mut entries = Vec::new();
         let mut element_count = 0u64;
         for values in [&[1i64, 2][..], &[3i64][..]] {

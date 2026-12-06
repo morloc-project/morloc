@@ -323,7 +323,7 @@ extern "C" {
     ) -> i32;
     pub fn write_rows_csv_to_buffer(
         data: *const c_void,
-        schema: *const c_void,
+        schema: *const CSchema,
         delimiter: u8,
         out_buf: *mut *mut u8,
         out_len: *mut usize,

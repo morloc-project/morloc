@@ -1,0 +1,98 @@
+# Each line: input, its canonical text (FMT-12), and the canonical text of the
+# same type without hints. '=' repeats the column before. A line whose second
+# and third columns are 'refuse' is a text both sides refuse (FMT-13). The
+# compiler's unit tests and the runtime's tests both read this file.
+# Types without recursion are their own canonical text.
+j	=	=
+b	=	=
+z	=	=
+s	=	=
+f8	=	=
+u1	=	=
+i4	=	=
+m24names1xi4	=	=
+aaf8	=	=
+a:3s	=	=
+t3sjaau1	=	=
+?m11xj	=	=
+e24Hell6Dunkel	=	=
+v26Circle1f85Empty0	=	=
+T	=	=
+T:25grünj1bs	=	=
+F3af8	=	=
+t3F3af8O2ajI2aj	=	=
+# One cycle, wherever it is cut and whatever its binder is called.
+&4Treem24kidsa^4Tree1vj	&11m24kidsa^111vj	=
+&5Bäumm24kidsa^5Bäum1vj	&11m24kidsa^111vj	=
+&1Tm25grünj1n?^1T	&11m25grünj1n?^11	=
+a&3Pataa^3Pat	&11a^11	=
+&3Pata^3Pat	&11a^11	=
+aa&6List#2aaaa^6List#2	&11a^11	=
+&1Raa^1R	&11a^11	=
+m11a?&1Tm11a?^1T	&11m11a?^11	=
+&3Seqv23Nil04Cons2j^3Seq	&11v23Nil04Cons2j^11	=
+&4Rosev14Rose2ja^4Rose	&11v14Rose2ja^11	=
+&4Nodev24Leaf06Branch3j^4Node^4Node	&11v24Leaf06Branch3j^11^11	=
+&1Mat2sa^1M	&11at2sa^11	=
+a:3&1La:3^1L	&11a:3^11	=
+a:3&1La^1L	a:3&11a^11	=
+T:21xj1y&1La^1L	T:21xj1y&11a^11	=
+# A list of a recursive record is cut at the list, the node the record holds.
+a&4Treem24kidsa^4Tree1vj	&11am24kids^111vj	=
+# Mutual recursion. The first node met again on a path is the one declared,
+# here the optional both records hold.
+&4AltAv25ALeaf05ANode2jv25BLeaf05BNode2j^4AltA	&11v25ALeaf05ANode2jv25BLeaf05BNode2j^11	=
+&1Am11x?m11x?^1A	&11m11x?^11	=
+&1Am21b?&1Bm11a?^1B1c?^1A	&11m21b&12?m11a^121c?^11	=
+# Nested instances of one declared type are distinct nodes.
+&2T7m25value&4T7#1m25valuej8childrena^4T7#18childrena^2T7	&11m25value&12m25valuej8childrena^128childrena^11	=
+&9Containerm23val&bContainer#1m23valj3sub?^bContainer#13sub?^9Container	&11m23val&12m23valj3sub?^123sub?^11	=
+# Siblings that hold one recursive type: a node declared again keeps its number.
+t2&4Treem24kidsa^4Tree1vj&4Treem24kidsa^4Tree1vj	t2&11m24kidsa^111vj&11m24kidsa^111vj	=
+t2&1Tm11a?^1Tm11a?&1Tm11a?^1T	t2&11m11a?^11&11m11a?^11	=
+t3&1Aa^1A&1Bm11x?^1B&1Aa^1A	t3&11a^11&12m11x?^12&11a^11	=
+# Shadowing: the inner X is another node from the outer X.
+&1Xm21f?&1Lm21g?&1Xm11h?^1L1r?^1X1si4	&11m21f&12?m21g?m11h^121r?^111si4	=
+# Double declaration: two binders on one node.
+&1A&1Bm11x?^1B	&11m11x?^11	=
+&1A&1Bm21x?^1A1y?^1B	&11m21x?^111y?^11	=
+# A binder nothing refers to is dropped.
+&1Rm11xj	m11xj	=
+# Hints: kept, and part of a node's label. A hint applies to the node it
+# precedes, a declared node included, so every back-reference to it reads
+# it; a record keeps its own hint under an outer one. A hint before a
+# back-reference is read by nothing and dropped.
+<dict>m11xj	=	m11xj
+<dict>&4Tree<Tree>m24kidsa^4Tree1vj	&11<Tree>m24kidsa^111vj	&11m24kidsa^111vj
+a&4Rose<list>aa^4Rose	&11a<list>a^11	&11a^11
+&4Rose<list>a^4Rose	&11<list>a^11	&11a^11
+<x>&4Rose<list>a^4Rose	&11<x>a^11	&11a^11
+&1La<x>^1L	&11a^11	=
+<numpy.ndarray>&1Ka<dict>m24kids^1K1vj	&11<numpy.ndarray>a<dict>m24kids^111vj	&11am24kids^111vj
+<numpy.ndarray>a&1T<dict>m24kidsa^1T1vj	<numpy.ndarray>a&11<dict>m24kidsa^111vj	&11am24kids^111vj
+# Two nodes that differ only in their hints merge once the hints are dropped.
+&1A<A>m11x?<B>m11x?^1A	&11<A>m11x?<B>m11x?^11	&11m11x?^11
+# A handle's stored schema is canonical on its own.
+Fda&3Pataa^3Pat	F7&11a^11	=
+t3F3af8O2ajIoa&4Treem24kidsa^4Tree1vj	t3F3af8O2ajIh&11am24kids^111vj	=
+F7&11a^11	=	=
+# Counts past 63 and binder numbers past 9 (FMT-7).
+&1Rm=013k00j3k01j3k02j3k03j3k04j3k05j3k06j3k07j3k08j3k09j3k10j3k11j3k12j3k13j3k14j3k15j3k16j3k17j3k18j3k19j3k20j3k21j3k22j3k23j3k24j3k25j3k26j3k27j3k28j3k29j3k30j3k31j3k32j3k33j3k34j3k35j3k36j3k37j3k38j3k39j3k40j3k41j3k42j3k43j3k44j3k45j3k46j3k47j3k48j3k49j3k50j3k51j3k52j3k53j3k54j3k55j3k56j3k57j3k58j3k59j3k60j3k61j3k62j3k63?^1R	&11m=013k00j3k01j3k02j3k03j3k04j3k05j3k06j3k07j3k08j3k09j3k10j3k11j3k12j3k13j3k14j3k15j3k16j3k17j3k18j3k19j3k20j3k21j3k22j3k23j3k24j3k25j3k26j3k27j3k28j3k29j3k30j3k31j3k32j3k33j3k34j3k35j3k36j3k37j3k38j3k39j3k40j3k41j3k42j3k43j3k44j3k45j3k46j3k47j3k48j3k49j3k50j3k51j3k52j3k53j3k54j3k55j3k56j3k57j3k58j3k59j3k60j3k61j3k62j3k63?^11	=
+ta&1Am12k0?^1A&1Am12k1?^1A&1Am12k2?^1A&1Am12k3?^1A&1Am12k4?^1A&1Am12k5?^1A&1Am12k6?^1A&1Am12k7?^1A&1Am12k8?^1A&1Am12k9?^1A	ta&11m12k0?^11&12m12k1?^12&13m12k2?^13&14m12k3?^14&15m12k4?^15&16m12k5?^16&17m12k6?^17&18m12k7?^18&19m12k8?^19&210m12k9?^210	=
+# A closure crosses as the tuple t3sjaau1 and merges with an equal tuple.
+&1Tm21ft3sjaau14next?m21ft3sjaau14next?^1T	&11m21ft3sjaau14next?^11	=
+# Depth (FMT-13): each node, binder, hint and handle storage opens a level;
+# 128 levels below the root are read, 129 are refused.
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaai4	=	=
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaai4	refuse	refuse
+??????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????&11a^11	=	=
+???????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????&11a^11	refuse	refuse
+????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????&11a?a^11	=	=
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa<h>i4	=	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaai4
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa<h>i4	refuse	refuse
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaF2i4	=	=
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaF2i4	refuse	refuse
+# A back-reference must name an enclosing declaration of a node.
+a^11	refuse	refuse
+t2&11m11x?^11^11	refuse	refuse
+&1Am11x?&1B^1A	refuse	refuse

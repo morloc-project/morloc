@@ -1341,7 +1341,7 @@ pub(crate) fn print_result_c(
             let rc = unsafe {
                 match config.output_format {
                     _ if rows_csv => write_rows_csv_to_buffer(
-                        ptr as *const std::ffi::c_void, schema as *const std::ffi::c_void,
+                        ptr as *const std::ffi::c_void, schema,
                         delimiter, &mut buf, &mut len, &mut err,
                     ),
                     OutputFormat::Arrow => write_arrow_ipc_to_buffer(

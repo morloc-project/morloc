@@ -1517,19 +1517,18 @@ unsafe fn morloc_eval_r(
 
         MorlocExpressionType::OpenOStream => {
             use crate::intrinsics::mlc_open_ostream;
-            use crate::ffi::schema_to_string;
             use morloc_runtime_types::stream_handle as sh;
             let open = (*expr).expr.open_expr;
             let path_expr = (*open).path;
             let path_result = morloc_eval_r(path_expr, ptr::null_mut(), 0, bndvars)?;
             let path_cstr = path_voidstar_to_cstr(path_result, "@open OStream")?;
-            let schema_cstr = schema_to_string(schema);
-            if schema_cstr.is_null() {
-                libc::free(path_cstr as *mut c_void);
-                return Err(MorlocError::Other(
-                    "@open OStream: schema_to_string returned NULL".into(),
-                ));
-            }
+            let schema_cstr = match crate::ffi::schema_cstring(schema) {
+                Ok(c) => c,
+                Err(e) => {
+                    libc::free(path_cstr as *mut c_void);
+                    return Err(e);
+                }
+            };
             let mut err: *mut c_char = ptr::null_mut();
             let handle = mlc_open_ostream(schema_cstr, path_cstr, &mut err);
             libc::free(path_cstr as *mut c_void);
@@ -1575,18 +1574,17 @@ unsafe fn morloc_eval_r(
 
         MorlocExpressionType::Append => {
             use crate::intrinsics::mlc_append;
-            use crate::ffi::schema_to_string;
             let open = (*expr).expr.open_expr;
             let path_expr = (*open).path;
             let path_result = morloc_eval_r(path_expr, ptr::null_mut(), 0, bndvars)?;
             let path_cstr = path_voidstar_to_cstr(path_result, "@append")?;
-            let schema_cstr = schema_to_string(schema);
-            if schema_cstr.is_null() {
-                libc::free(path_cstr as *mut c_void);
-                return Err(MorlocError::Other(
-                    "@append: schema_to_string returned NULL".into(),
-                ));
-            }
+            let schema_cstr = match crate::ffi::schema_cstring(schema) {
+                Ok(c) => c,
+                Err(e) => {
+                    libc::free(path_cstr as *mut c_void);
+                    return Err(e);
+                }
+            };
             let mut err: *mut c_char = ptr::null_mut();
             let handle = mlc_append(schema_cstr, path_cstr, &mut err);
             libc::free(path_cstr as *mut c_void);
@@ -1658,15 +1656,9 @@ unsafe fn morloc_eval_r(
             use crate::intrinsics::mlc_open_stdin;
             use crate::intrinsics::mlc_open_stdout;
             use crate::intrinsics::mlc_open_stderr;
-            use crate::ffi::schema_to_string;
             use morloc_runtime_types::stream_handle as sh;
             // No isatty gate on @stdin: a read failure surfaces at @next.
-            let schema_cstr = schema_to_string(schema);
-            if schema_cstr.is_null() {
-                return Err(MorlocError::Other(
-                    "@stdin/@stdout/@stderr: schema_to_string returned NULL".into(),
-                ));
-            }
+            let schema_cstr = crate::ffi::schema_cstring(schema)?;
             let mut err: *mut c_char = ptr::null_mut();
             let handle = match (*expr).etype {
                 MorlocExpressionType::Stdin  => mlc_open_stdin (schema_cstr, &mut err),

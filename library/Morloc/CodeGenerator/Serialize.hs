@@ -675,7 +675,7 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
       entries <- MM.gets stateNativeRecEntries
       let staysHere = maybe False (not . handleCrosses entries) (gatherHandles f)
       return $ case () of
-        _ | Serial.isSerializable ast && holdsNatively sch && staysHere -> IntrinsicN tf IntrGatherNative (Just sch) [f']
+        _ | Serial.isSerializable ast && holdsNatively ast && staysHere -> IntrinsicN tf IntrGatherNative (Just sch) [f']
           | Serial.isSerializable ast -> IntrinsicN tf IntrGather (Just sch) [f']
           | otherwise -> WireToNativeN tf ast IntrGather sch [f']
     nativeExpr m (MonoIntrinsic t@(Idx tidx _) IntrGatherPut [h, v]) = do
@@ -686,7 +686,7 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
       Serial.checkWriteDataType tidx IntrGatherPut (Serial.containsFunF vtf) (pretty (renderTypeFName vtf))
       ast <- Serial.makeSerialAST m lang vtf
       sch <- Serial.schemaOfHeld m lang ast
-      if Serial.isSerializable ast && holdsNatively sch
+      if Serial.isSerializable ast && holdsNatively ast
         then return $ IntrinsicN tf IntrGatherPutNative (Just sch) [h', v']
         else do
           wire <- packDataArg m v'
@@ -948,9 +948,11 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
     -- C++ and Rust hold a gather's batches by their static types; Python
     -- in a plain list, each batch given @load's form as it is put (NATIVE-9),
     -- so not a list whose own form is hinted (a numpy array).
-    holdsNatively :: Text -> Bool
-    holdsNatively sch = case langName lang of
-      "py" -> any (`T.isPrefixOf` sch) ["a", "<list>a"]
+    holdsNatively :: SerialAST -> Bool
+    holdsNatively ast = case langName lang of
+      "py" -> case Serial.schemaRootForm (Serial.closedRoot ast) of
+        (h, True) -> h `elem` ["", "<list>"]
+        _ -> False
       l -> l `elem` ["cpp", "rust"]
 
     -- The schema of a batch with a wire form; Nothing for one without.

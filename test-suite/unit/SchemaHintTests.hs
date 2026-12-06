@@ -19,6 +19,9 @@ import Test.Tasty.HUnit
 
 import Morloc.CodeGenerator.Namespace
 import Morloc.CodeGenerator.Serial
+import Morloc.CodeGenerator.SchemaText (SchemaGraph (..), SchemaNode (..), canonicalSchemaText, encodeKey, maxSchemaDepth)
+import qualified Data.IntMap.Strict as IntMap
+import qualified Data.ByteString.Char8 as BC
 import Morloc.Data.Doc (render)
 import Morloc.CodeGenerator.Grammars.Common (serialObjectsOfAST)
 import qualified Data.Set as Set
@@ -28,12 +31,14 @@ import Morloc.Namespace.Prim (Defaultable (..))
 import Morloc.Namespace.State (Config (..))
 import qualified System.Directory as SD
 import Control.Exception (finally)
+import Data.Maybe (listToMaybe)
 
 schemaHintTests :: TestTree
 schemaHintTests = testGroup "wire schema"
   [ wireShapeTests
   , keyTests
   , corpusTest
+  , canonicalTests
   , traversalTests
   , recursionTests
   , extractionTests
@@ -171,20 +176,20 @@ suspensionTests = testGroup "nexus suspensions"
 recursionTests :: TestTree
 recursionTests = testGroup "recursive schemas"
   [ testCase "a binder declares and its reference names it" $
-      general (tree "Tree") @?= "&4Treem24kidsa^4Tree1vj"
+      general (tree "Tree") @?= "&11m24kidsa^111vj"
   , testCase "a binder nothing refers to declares nothing" $
       general (obj (Just r0) "R" [("x", int)]) @?= "m11xj"
   , testCase "a nested instance of a name declares apart from the outer" $
       general (obj (Just r0) "T" [("a", obj (Just r1) "T" [("b", ref r0 "T"), ("c", ref r1 "T")])])
-        @?= "&1Tm11a&3T#1m21b^1T1c^3T#1"
-  , testCase "the suffix counts enclosing nodes of the name that declare nothing" $
+        @?= "&11m11a&12m21b^111c^12"
+  , testCase "an enclosing node of the same name that binds nothing is not declared" $
       general (obj Nothing "T" [("a", obj (Just r1) "T" [("b", ref r1 "T")])])
-        @?= "m11a&3T#1m11b^3T#1"
+        @?= "m11a&11m11b^11"
   , testCase "a reference names its binder, not the nearest node of its name" $
       general (obj (Just r0) "T" [("a", obj Nothing "T" [("b", ref r0 "T")])])
-        @?= "&1Tm11am11b^1T"
-  , testCase "a reference prints the binder's name, not its own" $
-      general (SerialList (Just r0) (fv "Pat") Nothing (ref r0 "Other")) @?= "&3Pata^3Pat"
+        @?= "&11m11am11b^11"
+  , testCase "a reference names its binder by number" $
+      general (SerialList (Just r0) (fv "Pat") Nothing (ref r0 "Other")) @?= "&11a^11"
   , testCase "one type built at two depths is one tree" $
       let inner d = obj (Just (RecId d)) "T" [("k", SerialList Nothing (fv "List") Nothing (ref (RecId d) "T"))]
           outer = canonicalRecIds (obj (Just r0) "G" [("t", inner 1), ("g", SerialOptional (fv "?") (ref r0 "G"))])
@@ -193,7 +198,7 @@ recursionTests = testGroup "recursive schemas"
             _ -> assertFailure "not a record"
   , testCase "a field taken out from under its binder is closed under it" $
       let v = SerialVariant (Just r0) (fv "N") [] False [("L", []), ("B", [int, ref r0 "N"])]
-       in map general (serialChildren (closedLayer v)) @?= ["j", "&1Nv21L01B2j^1N"]
+       in map general (serialChildren (closedLayer v)) @?= ["j", "&11v21L01B2j^11"]
   ]
   where
     r0 = RecId 0
@@ -387,3 +392,241 @@ gen depth s0 =
     gens n s = let (e, s') = gen (depth - 1) s
                    (es, s'') = gens (n - 1 :: Int) s'
                in (e : es, s'')
+
+-- | The shared corpus of schema texts and their canonical texts (FMT-12),
+-- also read by the canonical_tests of morloc-runtime-types/src/schema.rs.
+canonicalCorpusPath :: FilePath
+canonicalCorpusPath = "runtime/morloc-runtime-types/tests/schema-canonical.tsv"
+
+canonicalTests :: TestTree
+canonicalTests = testGroup "canonical schema text"
+  [ testCase "every corpus text prints as its canonical text" $ do
+      (rows, _) <- readCanonicalCorpus
+      assertBool "corpus is empty" (length rows > 40)
+      mapM_ check rows
+  , testCase "the corpus texts the runtime refuses are refused, the others read" $ do
+      (rows, refused) <- readCanonicalCorpus
+      assertBool "corpus refuses too few texts" (length refused > 5)
+      mapM_ (\(i, _, _) -> assertBool (T.unpack i <> " is refused") (accepted i)) rows
+      mapM_ (\i -> assertBool (T.unpack i <> " is read") (not (accepted i))) refused
+  , testCase "a binder is printed only where a reference names it" $
+      general (obj (Just r0) "R" [("x", int)]) @?= "m11xj"
+  , testCase "an unrolled cycle prints once" $
+      general (SerialList Nothing (fv "List") Nothing (SerialList (Just r0) (fv "Pat") Nothing (SerialList Nothing (fv "List") Nothing (SerialRef r0 (fv "Pat") []))))
+        @?= "&11a^11"
+  , testCase "a closure is the tuple it crosses as, and merges with an equal tuple" $
+      general
+        ( obj (Just r0) "T"
+            [ ("f", SerialTuple Nothing (fv "Tuple") [SerialPrim (fv "Str") PStr, int, u8s])
+            , ("next", SerialOptional (fv "?") (obj (Just (RecId 1)) "U"
+                [ ("f", SerialClosure [int] int)
+                , ("next", SerialOptional (fv "?") (SerialRef r0 (fv "T") [])) ])) ] )
+        @?= "&11m21ft3sjaau14next?^11"
+  , testCase "a schema nested as deep as the runtime reads is accepted" $
+      snd (schemaTextWith (const "") (lists maxSchemaDepth int)) @?= maxSchemaDepth
+  , testCase "a binder opens a level, as the runtime parses it" $
+      snd (schemaTextWith (const "") (iterate (SerialOptional (fv "Opt")) (SerialList (Just r0) (fv "L") Nothing (SerialRef r0 (fv "L") [])) !! (maxSchemaDepth - 1)))
+        @?= maxSchemaDepth + 1
+  , testCase "a hint opens a level, as the runtime parses it" $
+      snd (schemaTextWith (const "h") (lists maxSchemaDepth int)) @?= 2 * maxSchemaDepth + 1
+  , testCase "a record keeps its own hint under a packer's" $
+      concrete (SerialPack (hinted "Map" "dict") (packer, tree' (hinted "Tree" "Tree")))
+        @?= "&11<Tree>m24kidsa^111vj"
+  , testCase "a packer's hint reaches only the list it packs" $
+      concrete (SerialPack (hinted "Kids" "numpy.ndarray") (packer, SerialList Nothing (fv "List") Nothing (tree' (hinted "Tree" "dict"))))
+        @?= "<numpy.ndarray>a&11<dict>m24kidsa^111vj"
+  ]
+  where
+    r0 = RecId 0
+    int = SerialPrim (fv "Int") PInt
+    u8s = SerialList Nothing (fv "List") Nothing (SerialList Nothing (fv "List") Nothing (SerialPrim (fv "U8") PU8))
+    lists n x = iterate (SerialList Nothing (fv "List") Nothing) x !! n
+    obj b n fs = SerialObject b NamRecord (fv n) [] [(Key k, x) | (k, x) <- fs]
+    tree' v =
+      SerialObject (Just r0) NamRecord v []
+        [ (Key "kids", SerialList Nothing (fv "List") Nothing (SerialRef r0 v []))
+        , (Key "v", int) ]
+    packer = TypePacker (VarF (fv "P")) (VarF (fv "Q")) (Idx 0 src) (Idx 1 src)
+    src = Source (SrcName "f") (makeLang "py" "py") Nothing (EV "f") Nothing [] [] False False False
+    accepted input = case parseSchemaGraph True input of
+      Left _ -> False
+      Right g -> snd (canonicalSchemaText g) <= maxSchemaDepth
+    check (input, can, gen) = do
+      withHints <- either (assertFailure . ((T.unpack input <> ": ") <>)) return (parseSchemaGraph True input)
+      noHints <- either (assertFailure . ((T.unpack input <> ": ") <>)) return (parseSchemaGraph False input)
+      assertEqual (T.unpack input) can (fst (canonicalSchemaText withHints))
+      assertEqual (T.unpack input <> " without hints") gen (fst (canonicalSchemaText noHints))
+
+-- | The accepted rows, and the texts of the refused ones.
+readCanonicalCorpus :: IO ([(T.Text, T.Text, T.Text)], [T.Text])
+readCanonicalCorpus = do
+  bytes <- BS.readFile canonicalCorpusPath
+  let rows = [T.splitOn "\t" l | l <- T.lines (TE.decodeUtf8 bytes), not (T.null l), not ("#" `T.isPrefixOf` l)]
+  parsed <- mapM row rows
+  return ([r | Left r <- parsed], [i | Right i <- parsed])
+  where
+    row [i, "refuse", "refuse"] = return (Right i)
+    row [i, c, g]
+      | c /= "refuse" && g /= "refuse" = let c' = same i c in return (Left (i, c', same c' g))
+    row r = assertFailure ("malformed corpus row: " <> show r)
+    same prev x = if x == "=" then prev else x
+
+-- | A schema text as a graph, read as the runtime reads it: hints apply to
+-- the node they precede, a declared one included (a record keeps the
+-- innermost, any other node takes the outermost), and a hint before a
+-- back-reference is dropped.
+parseSchemaGraph :: Bool -> T.Text -> Either String SchemaGraph
+parseSchemaGraph keepHints input = do
+  (root, rest, (_, nodes, alias)) <- edge [] (TE.encodeUtf8 input) (0 :: Int, IntMap.empty, IntMap.empty)
+  unless' (BS.null rest) ("trailing text " <> show rest)
+  let find i = maybe i find (IntMap.lookup i alias)
+      nodes' = IntMap.map (\n -> n {nodeKids = map find (nodeKids n)}) nodes
+  return (SchemaGraph (find root) nodes')
+  where
+    unless' c e = if c then Right () else Left e
+    hintText h = if keepHints then h else ""
+
+    applyHints hs n =
+      let applied = filter (not . T.null) (nodeHint n : reverse hs)
+          isRecord = maybe False (T.isPrefixOf "m") (listToMaybe (nodePieces n))
+       in n {nodeHint = case (isRecord, applied) of
+                (_, []) -> ""
+                (True, h : _) -> h
+                (False, hs') -> last hs'}
+
+    edge env bs st = do
+      (hs, bs1) <- hints bs
+      case BC.uncons bs1 of
+        Just ('&', bs2) -> do
+          (name, bs3) <- key bs2
+          let (i, ns, al) = st
+          (t, bs4, (i', ns', al')) <- edge ((name, i) : env) bs3 (i + 1, ns, al)
+          unless' (t > i) ("a declaration of only a back-reference: " <> T.unpack name)
+          return (t, bs4, (i', IntMap.adjust (applyHints hs) t ns', IntMap.insert i t al'))
+        Just ('^', bs2) -> do
+          (name, bs3) <- key bs2
+          t <- maybe (Left ("unbound " <> T.unpack name)) Right (lookup name env)
+          return (t, bs3, st)
+        _ -> do
+          let (i, ns, al) = st
+          ((toks, d), bs2, (i', ns', al')) <- body env bs1 (i + 1, ns, al)
+          let (ps, ks) = build toks
+          return (i, bs2, (i', IntMap.insert i (applyHints hs (SchemaNode "" ps ks d)) ns', al'))
+
+    hints bs = case BC.uncons bs of
+      Just ('<', _) -> do
+        let n = closing bs 0 0
+        (more, rest) <- hints (BS.drop n bs)
+        return (hintText (TE.decodeUtf8 (BS.take n bs)) : more, rest)
+      _ -> Right ([], bs)
+    closing bs depth n
+      | n >= BS.length bs = n
+      | otherwise = case BC.index bs n of
+          '<' -> closing bs (depth + 1 :: Int) (n + 1)
+          '>' | depth == 1 -> n + 1
+              | otherwise -> closing bs (depth - 1) (n + 1)
+          _ -> closing bs depth (n + 1)
+
+    build = go "" [] []
+      where
+        go cur ps ks [] = (reverse (cur : ps), reverse ks)
+        go cur ps ks (Left t : xs) = go (cur <> t) ps ks xs
+        go cur ps ks (Right k : xs) = go "" (cur : ps) (k : ks) xs
+
+    kids _ 0 bs st = Right ([], bs, st)
+    kids env n bs st = do
+      (e, bs1, st1) <- edge env bs st
+      (es, bs2, st2) <- kids env (n - 1 :: Int) bs1 st1
+      return (Right e : es, bs2, st2)
+
+    keyed env n bs st
+      | n <= (0 :: Int) = Right ([], bs, st)
+      | otherwise = do
+          (k, bs1) <- key bs
+          (e, bs2, st1) <- edge env bs1 st
+          (es, bs3, st2) <- keyed env (n - 1) bs2 st1
+          return (Left (encodeKey k) : Right e : es, bs3, st2)
+
+    body env bs st = do
+      (toks, rest, st') <- body' env bs st
+      d <- case BC.uncons bs of
+        Just (c, r) | c `elem` ("FOI" :: String) -> do
+          (stored, _) <- key r
+          g <- parseSchemaGraph keepHints stored
+          return (1 + snd (canonicalSchemaText g))
+        _ -> return 0
+      return ((toks, d), rest, st')
+
+    body' env bs st = case BC.uncons bs of
+      Just (c, rest)
+        | c `elem` ("jbzs*" :: String) -> Right ([Left (T.singleton c)], rest, st)
+        | c `elem` ("iuf" :: String), Just (w, rest') <- BC.uncons rest -> Right ([Left (T.pack [c, w])], rest', st)
+        | c == 'a' -> do
+            let (dim, rest') = case BC.uncons rest of
+                  Just (':', r) -> let (ds, r') = BC.span (`elem` ['0' .. '9']) r in (":" <> TE.decodeUtf8 ds, r')
+                  _ -> ("", rest)
+            (es, rest'', st') <- kids env 1 rest' st
+            return (Left ("a" <> dim) : es, rest'', st')
+        | c == '?' -> do
+            (es, rest', st') <- kids env 1 rest st
+            return (Left "?" : es, rest', st')
+        | c == 't' -> do
+            (n, rest') <- count rest
+            (es, rest'', st') <- kids env n rest' st
+            return (Left ("t" <> encode64 n) : es, rest'', st')
+        | c == 'm' -> do
+            (n, rest') <- count rest
+            (es, rest'', st') <- keyed env n rest' st
+            return (Left ("m" <> encode64 n) : es, rest'', st')
+        | c == 'T' -> case BC.uncons rest of
+            Just (':', r) -> do
+              (n, rest') <- count r
+              (es, rest'', st') <- keyed env n rest' st
+              return (Left ("T:" <> encode64 n) : es, rest'', st')
+            _ -> Right ([Left "T"], rest, st)
+        | c == 'e' -> do
+            (n, rest') <- count rest
+            (ks, rest'') <- names n rest'
+            return ([Left ("e" <> encode64 n <> T.concat (map encodeKey ks))], rest'', st)
+        | c == 'v' -> do
+            (n, rest') <- count rest
+            (es, rest'', st') <- arms n rest' st
+            return (Left ("v" <> encode64 n) : es, rest'', st')
+        | c `elem` ("FOI" :: String) -> do
+            (stored, rest') <- key rest
+            g <- parseSchemaGraph keepHints stored
+            return ([Left (T.singleton c <> encodeKey (fst (canonicalSchemaText g)))], rest', st)
+      _ -> Left ("unknown schema text " <> show bs)
+      where
+        arms 0 r s0 = Right ([], r, s0)
+        arms n r s0 = do
+          (k, r1) <- key r
+          (a, r2) <- count r1
+          (es, r3, s1) <- kids env a r2 s0
+          (more, r4, s2) <- arms (n - 1 :: Int) r3 s1
+          return (Left (encodeKey k <> encode64 a) : es <> more, r4, s2)
+
+    names 0 bs = Right ([], bs)
+    names n bs = do
+      (k, bs1) <- key bs
+      (ks, bs2) <- names (n - 1 :: Int) bs1
+      return (k : ks, bs2)
+
+    key bs = do
+      (n, bs1) <- count bs
+      return (TE.decodeUtf8 (BS.take n bs1), BS.drop n bs1)
+
+    count bs = case BC.uncons bs of
+      Just ('=', r) -> do
+        (lo, r1) <- count r
+        (hi, r2) <- count r1
+        return (lo + 64 * hi, r2)
+      Just (c, r) -> (\d -> (d, r)) <$> digit c
+      Nothing -> Left "expected a count"
+    digit c
+      | c >= '0' && c <= '9' = Right (fromEnum c - fromEnum '0')
+      | c >= 'a' && c <= 'z' = Right (fromEnum c - fromEnum 'a' + 10)
+      | c >= 'A' && c <= 'Z' = Right (fromEnum c - fromEnum 'A' + 36)
+      | c == '+' = Right 62
+      | c == '/' = Right 63
+      | otherwise = Left ("bad count digit " <> show c)

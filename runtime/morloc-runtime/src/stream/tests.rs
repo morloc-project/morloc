@@ -47,7 +47,7 @@ fn arena_scope_exit_leaves_slot_blocks_owned() {
         crate::schema::SerialType::Uint32,
     );
     let schema_str =
-        morloc_runtime_types::schema::schema_to_string(&list_schema(&schema));
+        morloc_runtime_types::schema::schema_to_string(&list_schema(&schema)).unwrap();
 
     let handle = {
         let _arena = crate::eval_arena::enter().unwrap();
@@ -97,7 +97,7 @@ fn open_close_empty_stream_file() {
         crate::schema::SerialType::Uint32,
     );
     let schema_str =
-        morloc_runtime_types::schema::schema_to_string(&list_schema(&schema));
+        morloc_runtime_types::schema::schema_to_string(&list_schema(&schema)).unwrap();
     let out = open_ostream_with_schema(path.to_str().unwrap(), &schema_str)
         .unwrap();
     close_handle(out).unwrap();
@@ -148,7 +148,7 @@ fn concat_refuses_a_source_without_a_final_footer() {
     let a = dir.join("a.idx");
     let d = dir.join("d.idx");
     let elem = TSchema::primitive(TSerialType::Sint64);
-    let mut bytes = make_stream_header_block(&list_schema(&elem));
+    let mut bytes = make_stream_header_block(&list_schema(&elem)).unwrap();
     for values in [&[1i64, 2][..], &[3i64][..]] {
         bytes.extend_from_slice(&build_int_voidstar_subpacket(values));
     }
@@ -165,7 +165,7 @@ fn concat_refuses_a_source_without_a_final_footer() {
 
 fn write_int_stream_ending(path: &std::path::Path, subs: &[&[i64]], status: Option<u8>) {
     let elem = TSchema::primitive(TSerialType::Sint64);
-    let mut bytes = make_stream_header_block(&list_schema(&elem));
+    let mut bytes = make_stream_header_block(&list_schema(&elem)).unwrap();
     let mut entries = Vec::new();
     let mut total = 0u64;
     for values in subs {
@@ -2377,7 +2377,7 @@ fn build_str_voidstar_subpacket(values: &[&str]) -> Vec<u8> {
         keys: Vec::new(),
         name: None,
     };
-    let schema_str = schema_to_string(&array_schema);
+    let schema_str = schema_to_string(&array_schema).unwrap();
     let schema_bytes = schema_str.as_bytes();
     let schema_len = schema_bytes.len() + 1;
     let padded_meta_len = (8 + schema_len).div_ceil(morloc_runtime_types::packet::METADATA_BLOCK_ALIGNMENT) * morloc_runtime_types::packet::METADATA_BLOCK_ALIGNMENT;
@@ -2426,7 +2426,7 @@ fn build_stream_file_from(
     subs: Vec<Vec<u8>>,
     counts: &[u64],
 ) -> Vec<u8> {
-    let mut out = make_stream_header_block(value_schema);
+    let mut out = make_stream_header_block(value_schema).unwrap();
     let mut entries: Vec<morloc_runtime_types::packet::SubpacketEntry> = Vec::new();
     let mut element_count = 0u64;
     for (sub, &c) in subs.iter().zip(counts) {
@@ -2450,7 +2450,7 @@ fn build_stream_file(
     elem_schema: &TSchema,
     sub_values: &[&[i64]],
 ) -> Vec<u8> {
-    let mut out = make_stream_header_block(&list_schema(elem_schema));
+    let mut out = make_stream_header_block(&list_schema(elem_schema)).unwrap();
     let mut subpacket_entries: Vec<morloc_runtime_types::packet::SubpacketEntry> =
         Vec::with_capacity(sub_values.len());
     let mut element_count: u64 = 0;
@@ -4198,7 +4198,7 @@ fn unaligned_subpacket_reads_back() {
     let second = build_str_voidstar_subpacket(&["de", "", "fghij"]);
     let list = parse_schema("as").unwrap();
     let bytes = build_stream_file_from(&list, vec![first.clone(), second], &[1, 3]);
-    let second_at = make_stream_header_block(&list).len() + first.len();
+    let second_at = make_stream_header_block(&list).unwrap().len() + first.len();
     let second_meta = PacketHeader::from_bytes(
         bytes[second_at..second_at + PKT_HEADER_SIZE].try_into().unwrap(),
     ).unwrap().offset as usize;

@@ -1879,7 +1879,7 @@ unsafe fn check_packet_schema_matches(
     use morloc_runtime_types::packet::{
         decode_schema_entry, iter_metadata, METADATA_TYPE_SCHEMA_STRING,
     };
-    use morloc_runtime_types::schema::{schema_strings_compatible, schema_to_string};
+    use morloc_runtime_types::schema::schema_strings_compatible;
 
     let stored = iter_metadata(meta_bytes)
         .find_map(|(kind, data)| {
@@ -1900,8 +1900,7 @@ unsafe fn check_packet_schema_matches(
         )));
     };
 
-    let requested_rs = CSchema::to_rust(requested_schema);
-    let requested = schema_to_string(&requested_rs);
+    let requested = CSchema::converted(requested_schema).text()?;
 
     if !schema_strings_compatible(&stored, &requested) {
         let path_prefix = if path_hint.is_empty() {
@@ -3153,7 +3152,7 @@ unsafe fn packet_of(
     crate::intrinsics::wrap_c_call(errmsg, ptr::null_mut(), || {
         let relptr = shm::abs2rel(voidstar as *mut u8)?;
         let rs = crate::packet_ffi::rust_schema(schema);
-        let meta = crate::packet_ffi::schema_text(schema);
+        let meta = crate::packet_ffi::schema_text(schema)?;
         if !schema.is_null() && crate::arrow_ffi::is_arrow_table_schema(&rs) {
             crate::packet_ffi::make_rptr_data_packet_rs(relptr, meta, morloc_runtime_types::packet::PACKET_FORMAT_ARROW)
         } else {

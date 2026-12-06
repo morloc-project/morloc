@@ -7,9 +7,11 @@
 //! of a function to be compatible, so a drifted argument width, pointer
 //! constness or return type fails to compile. The Rust copies are compared
 //! at the level the calling convention sees -- arity and the class of each
-//! argument and result (a pointer, or an integer of a given width and
-//! signedness) -- since those crates name the runtime's structs as opaque
-//! `c_void` handles.
+//! argument and result (an integer of a given width and signedness, or a
+//! pointer with its number of levels) -- since those crates name most of the
+//! runtime's structs as opaque `c_void` handles. A pointer to `char` or to
+//! `Schema` is told apart from any other pointee, so a schema parameter
+//! cannot pass for a string one.
 
 #[cfg(test)]
 mod tests {
@@ -256,8 +258,21 @@ mod tests {
             .filter_map(|l| l.split(')').next())
             .collect();
         let class = |t: &str| -> String {
-            if t.contains('*') || fn_ptrs.contains(&t.trim()) {
-                return "ptr".into();
+            if fn_ptrs.contains(&t.trim()) {
+                return "ptr1:_".into();
+            }
+            if t.contains('*') {
+                let levels = t.matches('*').count();
+                let base: Vec<&str> = t
+                    .split(|c: char| c == '*' || c.is_whitespace())
+                    .filter(|w| !w.is_empty() && *w != "const" && *w != "struct")
+                    .collect();
+                let pointee = match base.as_slice() {
+                    ["char"] => "char",
+                    ["Schema"] => "Schema",
+                    _ => "_",
+                };
+                return format!("ptr{levels}:{pointee}");
             }
             let t = t.replace("const ", "").replace("struct ", "");
             let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -307,6 +322,16 @@ mod tests {
             out.insert(name.to_string(), sig);
         }
         out
+    }
+
+    #[test]
+    fn a_schema_pointer_is_not_a_string_pointer() {
+        let sig = |p: &str| abi_signatures(&format!("int64_t f({p} s, char** errmsg);")).remove("f").unwrap();
+        assert_ne!(sig("const char*"), sig("const Schema*"));
+        assert_ne!(sig("const char* const*"), sig("const Schema* const*"));
+        assert_ne!(sig("const Schema*"), sig("const Schema* const*"));
+        assert_eq!(sig("const Schema*"), sig("Schema*"));
+        assert_eq!(sig("const void*"), sig("uint8_t*"));
     }
 
     #[test]
