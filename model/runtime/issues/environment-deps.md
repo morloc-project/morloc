@@ -62,7 +62,7 @@ model/issues/LIST.md), checked against the code 2026-11-04 [read].
   `lang_overrides` is unreachable without `--config`. The default is
   named `$MORLOC_HOME/config` (Config.hs:49). Needs a ruling: should the
   home config be read without `--config`? No spec item covers the config
-  file.
+  file. Left as is 2026-12-06.
 - **envspec `modules` is first-wins, the resolver closer-wins.**
   `dedupFst` in EnvSpec.hs:196 (defined :261) versus `addPin`
   (Module.hs:393).

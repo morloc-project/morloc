@@ -23,7 +23,7 @@ Language.makeExecutableName's compiled list, Pool.memberFor). [read,
   descriptors are found by directory name in Treeify and Generic but by the
   yaml `name:` in discovery, so the two can disagree; `poolOf` (~209) makes
   a guest whose `host:` is not registered its own pool. No spec item or
-  docs cover plugins; only unit tests of their discovery do.
+  docs cover plugins; only unit tests of their discovery do. Left as is 2026-12-06.
 - **Dead registry functions.** Unused: registryMakeSourcePoolName,
   registryMakeExtension, registrySerialType, Monad.readLang.
 - [read, 2026-11-30] More language-name sites: 47 `case` on a language in

@@ -278,7 +278,7 @@
   02-finance-orderbook, 04-linguistics-corpus, 05-epidemiology-outbreak}/
   main.loc are refused by the current compiler with DIM-10 / POLY-7
   errors. Either the programs or the rules are out of date; needs a
-  ruling per program.
+  ruling per program. Deferred 2026-12-06 to a reconsideration of kinds.
 - [reproduced, 2026-12-04] Violates KIND-2 (a field must be of kind
   `Type`). A row field given a Nat literal is accepted: with `type Box
   (r :: Rec)`, both `f :: Box {a = 3} -> Int; f k = 1` and a use of `mk ::
@@ -302,10 +302,10 @@
   nothing (types/recursive-nested-instance). Termination rests on these
   guards and on earlier passes refusing polymorphic and mutual type
   recursion; no checked argument covers every program [read]. Open: refuse
-  (as now), or give the run-time check a recursive path.
+  (as now), or give the run-time check a recursive path. Deferred 2026-12-06 to a reconsideration of kinds; the refusal stays.
 - [reproduced, 2026-12-04] Gap in DIM-3: an argument length or header value
   that counts the fields of a row known only at run time (`Table m r ->
   Vector (Size r) Real`) is refused at build, since a `dims` binding cannot
   name a Table's column count. A size of a row written out or named by an
   alias is reduced and checked (types/vector-size-argument). Open: refuse
-  (as now), or bind `Size r` from a Table argument's columns.
+  (as now), or bind `Size r` from a Table argument's columns. Deferred 2026-12-06 as above.

@@ -228,7 +228,7 @@ literal and record gaps. Reproduced on 0.109.0 unless marked.
   but checks at each use). Telling an error genuine for every
   instantiation from one a use settles needs a rule. Until then, a
   definition used only by such an unused definition has its patterns
-  checked by neither.
+  checked by neither. Left as is 2026-12-06: no failing program known.
 - **A NUM-10 default that conflicts is dropped silently.** [read,
   2026-11-08, c3a7b3bb3] library/Morloc/Frontend/Typecheck.hs ~161:
   `defaultNumeric`'s `solveTo` discards a `Left` from `solveExist` and keeps
@@ -297,4 +297,4 @@ literal and record gaps. Reproduced on 0.109.0 unless marked.
   here; and if it did, `asRec` would make the constraint's `a` a row
   variable distinct from the signature's Type-kinded `a`. Open question:
   is `Keys a` with `a` of kind Type an error, or the keys of the record
-  `a` is solved to?
+  `a` is solved to? Deferred 2026-12-06 to a reconsideration of kinds.

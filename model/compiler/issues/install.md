@@ -9,7 +9,7 @@ and installing a clone of it at that commit give the same result.
   `copyAllFiltered` on the source, so uncommitted and untracked files are
   installed, and the record names the snapshot or pin hash although no
   commit was fetched (Module.hs `recordedHash`); recording nothing instead
-  would make every later install reinstall it.
+  would make every later install reinstall it. Left as is 2026-12-06.
 - **The two install filters differ.** [read, 2026-11-13]
   library/Morloc/ProgramBuilder/Install.hs: `copyAllFiltered` (local
   sources) drops morloc build directories, `cleanIgnoredFiles` (after a

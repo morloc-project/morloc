@@ -208,7 +208,7 @@
   variable they cannot be decided today (`Keys a`; issues/typecheck.md, the
   unsolved ground `Subset` entry). Ruling needed: refuse them (then CLS-5
   says so), or check them per instance once ground record constraints
-  are decided.
+  are decided. Deferred 2026-12-06 to a reconsideration of kinds; the refusal stays.
 - [read, 2026-12-04] CLS-5. A Member, Subset or Disjoint in an instance
   context (`instance (Subset ...) => HasX (R a)`) may never be checked:
   `resolve` takes `idContext` as givens (Link.hs checkSuperclasses,
@@ -232,4 +232,4 @@
   transparent, so the instance may be read as `Packable Str Int` (a
   primitive: exempt?) or as one whose head is not a newtype (refuse?), and
   an alias of a newtype (`type D v = Map Str v`) may be read as that
-  newtype. Ruling needed before the check is added.
+  newtype. Ruling needed before the check is added. Left as is 2026-12-06: no failing program known.
