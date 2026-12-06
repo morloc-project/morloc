@@ -1,0 +1,13 @@
+-- As pure.loc, with the export sourced in a Python pool.
+module main (f)
+
+import root-py
+
+source Py from "impl.py" ("ident" as identPy)
+identPy :: a -> a
+
+record Tree = Tree { v :: Int, kids :: [MaybeTree] }
+type MaybeTree = ?Tree
+
+f :: MaybeTree -> MaybeTree
+f x = identPy x

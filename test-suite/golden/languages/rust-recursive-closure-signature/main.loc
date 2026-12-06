@@ -1,0 +1,24 @@
+-- A `data` type whose arm holds a closure taking the type itself, built in
+-- Rust, relayed through Python and back, then applied. The closure's
+-- argument form refers back to the enclosing type, and the Rust pool
+-- registers it as a schema of its own, so it must carry the declaration.
+module main (run)
+
+import root-py
+import root-rust
+
+data Node = Node [Node] (Node -> Int)
+
+source Rust from "own.rs" ("size" as sizeR, "ident" as idR)
+source Py from "node.py" ("ident" as idA)
+
+sizeR :: Int -> Node -> Int
+idR :: a -> a
+idA :: a -> a
+
+apply :: Node -> Int
+apply n = match n
+  | (Node _ g) = g n
+
+run :: Int -> Int
+run k = apply (idR (idA (idR (Node [Node [] (sizeR 0)] (sizeR k)))))

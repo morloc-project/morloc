@@ -92,12 +92,14 @@ import Morloc.CodeGenerator.Serial
   , serialAstToNativeType
   , isSerializable
   , generatedObject
-  , serialSubtrees
+  , closedSubtrees
+  , typeKey
   , unpackedAsTypeF
   , wireSerialAstToType
   , containsFunT
   , containsEffectT
   , serialAstToSchema
+  , closedRoot
   , shallowType
   , isSerializable
   )
@@ -1003,20 +1005,20 @@ cppWithWire v ast k = do
 -- | A self-contained packet of a native value, as bytes.
 cppToBytes :: MDoc -> SerialAST -> CppTranslator MDoc
 cppToBytes v ast = do
-  sid <- cppRegisterSchema (render (serialAstToSchema ast))
+  sid <- cppRegisterSchema (render (serialAstToSchema (closedRoot ast)))
   cppWithWire v ast (\e -> "_mlc_reify_capture(" <> e <> ", mlc_schema_table[" <> pretty sid <> "])")
 
 -- | Serialize a native value by its wire form.
 cppEncode :: MDoc -> SerialAST -> CppTranslator MDoc
 cppEncode v ast = do
-  sid <- cppRegisterSchema (render (serialAstToSchema ast))
+  sid <- cppRegisterSchema (render (serialAstToSchema (closedRoot ast)))
   cppWithWire v ast (\e -> "_put_value(" <> e <> ", mlc_schema_table[" <> pretty sid <> "])")
 
 -- | Deserialize a packet by its wire form into a value of the given C++
 -- type: a closure is reflected into a proxy that calls back to its home.
 cppDecode :: MDoc -> MDoc -> SerialAST -> CppTranslator MDoc
 cppDecode pkt typeStr ast = do
-  sid <- cppRegisterSchema (render (serialAstToSchema ast))
+  sid <- cppRegisterSchema (render (serialAstToSchema (closedRoot ast)))
   case ast of
     SerialClosure ins out -> do
       let cloInit =
@@ -2047,7 +2049,7 @@ PROPAGATE_ERROR(errmsg)|]
     , lcReflectClosure = \pkt s ->
         case s of
           SerialClosure ins out -> do
-            tupSid <- cppRegisterSchema (render (serialAstToSchema s))
+            tupSid <- cppRegisterSchema (render (serialAstToSchema (closedRoot s)))
             let cloInit =
                   "_get_value<" <> pretty cppClosureWireTupleName <> ">(" <> pkt
                     <> ", mlc_schema_table[" <> pretty tupSid <> "])"
@@ -2318,14 +2320,14 @@ PROPAGATE_ERROR(errmsg)|]
 
     rawDoc :: SerialAST -> CppTranslator MDoc
     rawDoc s | cppIsLeaf s = cppTypeOf (unpackedAsTypeF (wireSerialAstToType cppClosureWireLeaf s))
-    rawDoc (SerialObject _ _ _ rs) = do
+    rawDoc (SerialObject _ _ _ _ rs) = do
       ds <- mapM (rawDoc . snd) rs
       return $ "std::tuple" <> encloseSep "<" ">" "," ds
     rawDoc (SerialPack _ (_, s)) = rawDoc s
-    rawDoc (SerialList v d e) = do
+    rawDoc (SerialList _ v d e) = do
       inner <- rawDoc e
       cppTypeOf (AppF (VarF v) (maybe [] (pure . KiA) d ++ [TyA (rendered inner)]))
-    rawDoc (SerialTuple v es) = do
+    rawDoc (SerialTuple _ v es) = do
       inners <- mapM rawDoc es
       cppTypeOf (AppF (VarF v) (map (TyA . rendered) inners))
     rawDoc (SerialOptional _ e) = do
@@ -2338,7 +2340,7 @@ PROPAGATE_ERROR(errmsg)|]
     cppIsLeaf s = isSerializable s && not (cppDivertsClosure s)
 
     cppDivertsClosure :: SerialAST -> Bool
-    cppDivertsClosure = not . null . serialClosuresOutsideNodes
+    cppDivertsClosure = hasClosureOutsideNodes
 
     rendered :: MDoc -> TypeF
     rendered d = VarF (FV (TV "raw") (CV (render d)))
@@ -2509,7 +2511,7 @@ cppCacheBody resSa lbl midx args bodyPool = do
       schemasVar = hp <> "csc_" <> suffix
       labelLit = dquotes (pretty lbl)
       n = length args
-      resSchema = render (serialAstToSchema resSa)
+      resSchema = render (serialAstToSchema (closedRoot resSa))
   -- Per-arg setup: serialize native bindings to packets, route serial
   -- bindings through by name; both feed the packets array.
   preparedArgs <- mapM (prepareCppCacheArg wrapIdx) (indexed args)
@@ -2684,7 +2686,7 @@ prepareCppCacheArg ::
   (Int, (Arg TypeM, SerialAST)) ->
   CppTranslator (MDoc, Text, [MDoc])
 prepareCppCacheArg wrapIdx (j, (a@(Arg _ tm), sa)) = do
-  let schemaStr = render (serialAstToSchema sa)
+  let schemaStr = render (serialAstToSchema (closedRoot sa))
   case tm of
     Native _ -> do
       -- The packet exists only to key and store the cache entry, so its
@@ -2783,7 +2785,7 @@ cppClosureProxyLambda cloInit ins out = do
       a0Type <- cppTypeOf (serialAstToNativeType a0)
       a0Bytes <- cppToBytes "__x" a0
       restSig <- closureCppSig (map serialAstToNativeType rest) (serialAstToNativeType out)
-      restSid <- cppRegisterSchema (render (serialAstToSchema (SerialClosure rest out)))
+      restSid <- cppRegisterSchema (render (serialAstToSchema (closedRoot (SerialClosure rest out))))
       restProxy <- cppClosureProxyLambda "__o" rest out
       return
         [ "__c.apply1 = [__origin](const" <+> a0Type <> "& __x) -> std::function<" <> pretty restSig <> "> {"
@@ -3822,7 +3824,7 @@ generateRecords cfg asts = do
   names <- CMS.gets translatorRecordNames
   public <- CMS.gets translatorPublic
   handles <- CMS.gets translatorHandles
-  let objects = unique [o | a <- asts, o <- generatedObjectsIn a]
+  let objects = nubOrdOn (typeKey Map.empty) [o | a <- asts, o <- generatedObjectsIn a]
   fieldModes <- concat <$> mapM objectConvs objects
   let convs = [(gv, rt, i, doc) | (gv, rt, i, _, _, Just doc) <- fieldModes]
       -- An instance of a template whose field converts at some instance
@@ -3848,7 +3850,7 @@ generateRecords cfg asts = do
             <> " a C++ form, `record Cpp => " <> unTVar gv <> " = \"...\"`"
         )
     | ((rt, _), docs@(((gv, k), _) : _)) <- Map.toList byKey
-    , length (unique [if isJust doc then Just fa else Nothing | (_, (fa, doc)) <- docs]) > 1
+    , length (unique [if isJust doc then Just (typeKey Map.empty fa) else Nothing | (_, (fa, doc)) <- docs]) > 1
     ]
   let specs = unique ([render doc | (_, _, _, doc) <- convs] <> noConvs)
       converting = Map.fromListWith Set.union [(gv, Set.singleton i) | (gv, _, i, _) <- convs]
@@ -3871,12 +3873,12 @@ generateRecords cfg asts = do
 
     -- Every generated record a value of this type holds, at any depth.
     generatedObjectsIn :: SerialAST -> [SerialAST]
-    generatedObjectsIn a = [o | o <- serialSubtrees a, generatedObject o]
+    generatedObjectsIn = closedSubtrees generatedObject
 
     -- The conversion of each field of one instance that is not written as
     -- it is held: a packed value or a closure outside any nested
     -- generated record, which converts itself.
-    objectConvs obj@(SerialObject _ (FV gv _) _ rs) = do
+    objectConvs obj@(SerialObject _ _ (FV gv _) _ rs) = do
       rt <- cppTypeOf (serialAstToNativeType obj)
       mapIndexedM (\i (k, fa) -> (\d -> (gv, rt, i, k, fa, d)) <$> fieldConv rt i fa) rs
     objectConvs _ = return []

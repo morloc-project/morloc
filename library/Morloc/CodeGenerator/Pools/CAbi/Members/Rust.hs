@@ -101,7 +101,7 @@ import Morloc.Build.CargoLock (mergeCargoLocks)
 import qualified Morloc.Build.Params as BP
 import qualified Morloc.Data.PoolHash as PH
 import qualified Morloc.CodeGenerator.Pools.CAbi.Members.RustPrinter as RP
-import Morloc.CodeGenerator.Serial (containsFunF, generatedObject, isSerializable, serialAstToSchema, serialAstToNativeType, serialAstToType, serialSubtrees, shallowType, unpackedAsTypeF, wireSerialAstToType)
+import Morloc.CodeGenerator.Serial (closeClosures, closedRoot, closedSubtrees, typeKey, containsFunF, generatedObject, isSerializable, serialAstToSchema, serialAstToNativeType, serialAstToType, serialSubtrees, shallowType, unpackedAsTypeF, wireSerialAstToType)
 import qualified Morloc.Frontend.Instances as FI
 import Morloc.Typecheck.Internal (unqualify)
 import Morloc.CodeGenerator.EffectBoundary (declaredFun, expandT)
@@ -605,7 +605,7 @@ rustClosureWireLeaf = VarF (FV (TV "Closure") (CV "::rustmorloc::ClosureOrigin")
 -- node returns False, and so does a list/optional OF records (@[R]@/@?R@) -- those
 -- fall through to the generic @Vec@/@Option@ codec plus the record's impl.
 rustDivertsClosure :: SerialAST -> Bool
-rustDivertsClosure = maybe False pathHasClosure . wirePath
+rustDivertsClosure = maybe False pathHasClosure . openWirePath
 
 -- | Whether a manifold parameter is passed as a shared reference. Mirrors the
 -- by-reference cases in 'rustArgOf'.
@@ -888,7 +888,7 @@ rustCacheBody resSa lbl midx args bodyPool = do
       resultVar = "__morloc_cr_" <> suffix
       bodyVar = "__morloc_cb_" <> suffix
       labelLit = dquotes (pretty lbl)
-      resSchema = render (serialAstToSchema resSa)
+      resSchema = render (serialAstToSchema (closedRoot resSa))
   preparedArgs <- mapM (prepareRustCacheArg wrapIdx) (indexed args)
   let argRefs = [r | (r, _, _) <- preparedArgs]
       argSchemas = [s | (_, s, _) <- preparedArgs]
@@ -927,7 +927,7 @@ rustCacheBody resSa lbl midx args bodyPool = do
 -- packet-pointer expression, the arg's schema, and any setup lines.
 prepareRustCacheArg :: Int -> (Int, (Arg TypeM, SerialAST)) -> RustM (MDoc, Text, [MDoc])
 prepareRustCacheArg wrapIdx (j, (a@(Arg i tm), sa)) = do
-  let schemaStr = render (serialAstToSchema sa)
+  let schemaStr = render (serialAstToSchema (closedRoot sa))
   case tm of
     Native tf -> do
       sid <- rustRegisterSchema schemaStr
@@ -1433,7 +1433,7 @@ rustIsLeaf s = isSerializable s && not (rustDivertsClosure s)
 rustRawType :: SerialAST -> RustM MDoc
 rustRawType s
   | rustIsLeaf s = rustTypeOf (unpackedAsTypeF (wireSerialAstToType rustClosureWireLeaf s))
-rustRawType (SerialObject _ (FV gv _) _ rs) = do
+rustRawType (SerialObject _ _ (FV gv _) _ rs) = do
   when (length rs > 8) $
     CMS.modify $ \st -> st {rsErrors = ("the record " <> unTVar gv <> " is rebuilt field by field where it crosses in Rust, which takes at most 8 fields; it has "
       <> T.pack (show (length rs))) : rsErrors st}
@@ -1442,10 +1442,10 @@ rustRawType (SerialObject _ (FV gv _) _ rs) = do
     [d] -> "(" <> d <> ",)"
     _ -> tupled ds
 rustRawType (SerialPack _ (_, s)) = rustRawType s
-rustRawType (SerialList v d e) = do
+rustRawType (SerialList _ v d e) = do
   inner <- rustRawType e
   rustTypeOf (AppF (VarF v) (maybe [] (pure . KiA) d ++ [TyA (rawTypeF inner)]))
-rustRawType (SerialTuple v es) = do
+rustRawType (SerialTuple _ v es) = do
   inners <- mapM rustRawType es
   rustTypeOf (AppF (VarF v) (map (TyA . rawTypeF) inners))
 rustRawType (SerialOptional _ e) = do
@@ -1487,17 +1487,23 @@ data WirePath
 -- | The positions of a wire form that differ from the native value, or
 -- 'Nothing' where the two coincide. A record is 'Nothing': it marshals
 -- through its own generated impl, which handles its own fields.
+-- Each closure on the path is closed, so its signature renders on its own.
 wirePath :: SerialAST -> Maybe WirePath
-wirePath ast@(SerialClosure _ _) = Just (AtClosure ast)
-wirePath (SerialPack _ (p, inner)) = Just (AtPack p (wirePath inner))
-wirePath (SerialList _ _ inner) = OverList <$> wirePath inner
-wirePath (SerialOptional _ inner) = OverOpt <$> wirePath inner
-wirePath (SerialTuple _ ss)
+wirePath = openWirePath . closeClosures
+
+-- | The same positions, with each closure as the tree has it. Closing does
+-- not change which positions differ.
+openWirePath :: SerialAST -> Maybe WirePath
+openWirePath ast@(SerialClosure _ _) = Just (AtClosure ast)
+openWirePath (SerialPack _ (p, inner)) = Just (AtPack p (openWirePath inner))
+openWirePath (SerialList _ _ _ inner) = OverList <$> openWirePath inner
+openWirePath (SerialOptional _ inner) = OverOpt <$> openWirePath inner
+openWirePath (SerialTuple _ _ ss)
   | all isNothing ps = Nothing
   | otherwise = Just (OverTuple ps)
   where
-    ps = map wirePath ss
-wirePath _ = Nothing
+    ps = map openWirePath ss
+openWirePath _ = Nothing
 
 -- | Whether a path holds a closure. Routing an aggregate through the
 -- structural reify/reflect is a question about CLOSURES only -- the generic
@@ -1587,7 +1593,7 @@ reifyInPlace = traverse renderReify . wirePath
 -- matter which position it arrived in.
 rustReflectClosure :: MDoc -> SerialAST -> RustM MDoc
 rustReflectClosure pkt ast@(SerialClosure _ _) = do
-  tupSid <- rustRegisterSchema (render (serialAstToSchema ast))
+  tupSid <- rustRegisterSchema (render (serialAstToSchema (closedRoot ast)))
   assemble <- rustReflectClosureAssembler ast
   return $ assemble ("::rustmorloc::get_value(" <> pkt <> ", " <> RP.schemaRef tupSid <> ")")
 rustReflectClosure _ _ = error "rustReflectClosure: expected SerialClosure"
@@ -1607,9 +1613,9 @@ rustReflectClosureAssembler (SerialClosure ins out) = do
     [] -> return Nothing
     (a0 : rest) -> do
       a0T <- rustTypeOf (serialAstToNativeType a0)
-      a0Sid <- rustRegisterSchema (render (serialAstToSchema a0))
+      a0Sid <- rustRegisterSchema (render (serialAstToSchema (closedRoot a0)))
       toWire <- reifyInPlace a0
-      restSid <- rustRegisterSchema (render (serialAstToSchema (SerialClosure rest out)))
+      restSid <- rustRegisterSchema (render (serialAstToSchema (closedRoot (SerialClosure rest out))))
       restArgTs <- mapM (rustTypeOf . serialAstToNativeType) rest
       restResT <- rustTypeOf (serialAstToNativeType out)
       restAssemble <- rustReflectClosureAssembler (SerialClosure rest out)
@@ -1637,8 +1643,8 @@ rustReflectClosureAssembler (SerialClosure ins out) = do
           ]
   argTs <- mapM (rustTypeOf . serialAstToNativeType) ins
   resT <- rustTypeOf (serialAstToNativeType out)
-  insSids <- mapM (\ast -> (,) ast <$> rustRegisterSchema (render (serialAstToSchema ast))) ins
-  resSid <- rustRegisterSchema (render (serialAstToSchema out))
+  insSids <- mapM (\ast -> (,) ast <$> rustRegisterSchema (render (serialAstToSchema (closedRoot ast)))) ins
+  resSid <- rustRegisterSchema (render (serialAstToSchema (closedRoot out)))
   resultDoc <- closureResultRead out "::rustmorloc::Packet::new(::rustmorloc::foreign_call(__morloc_sock, __morloc_c.1.1 as u32, &__morloc_pkts)).as_ptr()" resSid
   pushes <- sequence [closureArgPush i ast sid | (i, (ast, sid)) <- indexed insSids]
   let n = length ins
@@ -1795,7 +1801,7 @@ translate srcs es = do
   intrAsts <- inPoolSerialASTs rustLang es
   depRoots <- depNamespaces "rust"
   let poolAsts = concatMap allSerialASTs es <> intrAsts <> closureSerialASTs closureAsts
-      recordObjects = Map.map unique (Map.fromListWith (<>) [(g, [rs]) | a <- poolAsts, o@(SerialObject _ (FV g _) _ rs) <- serialSubtrees a, generatedObject o])
+      recordObjects = Map.map (nubOrdOn (map (typeKey Map.empty . snd))) (Map.fromListWith (<>) [(g, [rs]) | a <- poolAsts, SerialObject _ _ (FV g _) _ rs <- closedSubtrees generatedObject a])
   let st0 = defaultValue {rsRecordObjects = recordObjects, rsPoolAsts = poolAsts, rsDepNamespaces = depRoots, rsGenFailures = gfails, rsGenDefs = gdefs, rsExtras = extras, rsDataDefs = ddefs, rsDataNames = declaredDataNames generalScope, rsDataFailures = dfails, rsRecordUses = uses, rsTypeHomes = typeHomes, rsDebugInfo = debugInfo, rsLeaves = if debugMode then Set.empty else leafManifolds es, rsCScope = mergedRustScope, rsSrcTypeVarMask = srcTypeVarMask, rsSrcMakers = srcMakers, rsLogTemplates = logTemplates, rsStageTable = stageTable, rsPool = pool, rsNoMoves = noMoves}
       pool = if noMoves then emptyPoolPlan else planPool (rustCaps mergedRustScope) es
       ((code, typeFiles), stEnd) = CMS.runState (runReaderT (makeRustCode includeDocs closureAsts closureTable es) emptyOwnEnv) st0
@@ -2506,7 +2512,7 @@ recordImpls handle gd name params = do
       objects = Map.findWithDefault [] gv objectsOf
       converts fa = case fa of
         SerialClosure _ _ -> True
-        _ -> not (isSerializable fa) || not (null (serialClosuresOutsideNodes fa))
+        _ -> not (isSerializable fa) || hasClosureOutsideNodes fa
       -- Names derived from the record are global to the crate, so they
       -- carry its package path.
       leaf = Map.findWithDefault (tvarIdentifier gv) gv homeKeys
@@ -2536,7 +2542,7 @@ recordImpls handle gd name params = do
     -- One field: its marshalling, its where clauses (writing, reading),
     -- and the helpers and trait items it needs.
     field cfg converts leaf complain objects swappedParams i (k, declT) = do
-      let fas = unique [fa | rs <- objects, Just fa <- [lookup k rs]]
+      let fas = nubOrdOn (typeKey Map.empty) [fa | rs <- objects, Just fa <- [lookup k rs]]
           held = not (null (placeholders declT))
           fld = RP.rustFieldIdent k
       ty <- rustFieldType declT
@@ -2554,7 +2560,7 @@ recordImpls handle gd name params = do
         [] -> return ((fld, ty, width, Nothing), plainWheres, [])
         cs@(c : _)
           | not held -> do
-              when (length (unique cs) > 1) $
+              when (length (nubOrd (map (typeKey Map.empty) cs)) > 1) $
                 complain ("the field `" <> unKey k <> "` of the generated Rust type for " <> unTVar (gdVar gd) <> " converts two ways")
               nestedClosure c
               m <- marshal cfg (pretty leaf) i 0 c
@@ -2571,7 +2577,7 @@ recordImpls handle gd name params = do
                 [ complain ( "the generated Rust type " <> render name <> " is used at two morloc types that convert its field `"
                                <> unKey k <> "` differently, so one Rust type cannot hold both; give " <> unTVar (gdVar gd)
                                <> " a Rust form, `record Rust => " <> unTVar (gdVar gd) <> " = \"...\"`" )
-                | (_, g) <- Map.toList groups, length (unique [if converts fa then Just fa else Nothing | fa <- g]) > 1 ]
+                | (_, g) <- Map.toList groups, length (nubOrd [if converts fa then Just (typeKey Map.empty fa) else Nothing | fa <- g]) > 1 ]
               impls <- mapIndexedM
                 (\j (t, g) -> case g of
                     fa : _ | converts fa -> do
@@ -2588,7 +2594,7 @@ recordImpls handle gd name params = do
       where
         nestedClosure fa = case fa of
           SerialClosure _ _ -> return ()
-          _ | not (null (serialClosuresOutsideNodes fa)) ->
+          _ | hasClosureOutsideNodes fa ->
                 complain ("the field `" <> unKey k <> "` of the generated Rust type for " <> unTVar (gdVar gd)
                             <> " holds a function inside a container, which cannot cross into or out of a Rust pool yet; give "
                             <> unTVar (gdVar gd) <> " a Rust form, `record Rust => " <> unTVar (gdVar gd) <> " = \"...\"`")

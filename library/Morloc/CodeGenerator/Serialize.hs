@@ -599,7 +599,7 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
         else do
           ast <- Serial.makeSerialAST m lang fullTf
           return $ case ast of
-            SerialList _ _ e | scalarElement e -> builtLiteral ast fullTf lit
+            SerialList _ _ _ e | scalarElement e -> builtLiteral ast fullTf lit
             _ -> lit
     nativeExpr m (MonoTuple v rs) =
       TupleN
@@ -821,7 +821,7 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
     -- lists of compound values (an R list), which spec-native-9-2 checks.
     builtLiteral :: SerialAST -> TypeF -> NativeExpr -> NativeExpr
     builtLiteral ast tf lit =
-      IntrinsicN tf IntrConform (Just (render (Serial.serialAstToSchema ast))) [lit]
+      IntrinsicN tf IntrConform (Just (render (Serial.serialAstToSchema (Serial.closedRoot ast)))) [lit]
 
     scalarElement :: SerialAST -> Bool
     scalarElement e = case e of

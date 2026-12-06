@@ -617,7 +617,7 @@ genericLowerConfig desc srcNamer debugInfo traceInfo debugMode = cfg
         , lcReflectClosure = \pkt s ->
             case s of
               SerialClosure ins out ->
-                let tupleSchema = render (Serial.serialAstToSchema s)
+                let tupleSchema = render (Serial.serialAstToSchema (Serial.closedRoot s))
                     (argListDoc, resDoc) = reflectSchemas ins out
                  in return $
                       pool desc "mlc_reflect"
@@ -764,7 +764,7 @@ genericCacheBody desc cfg resSa lbl midx args bodyPool = do
       resultVar = hp <> "cache_result"
       labelLit = dquotes (pretty lbl)
   preparedArgs <- mapM (prepareCacheArg desc cfg) args
-  resSchemaId <- lcRegisterSchema cfg (render $ Serial.serialAstToSchema resSa)
+  resSchemaId <- lcRegisterSchema cfg (render $ Serial.serialAstToSchema (Serial.closedRoot resSa))
   let resSchemaRef = genericSchemaRef desc resSchemaId
       argRefs = [r | (r, _, _) <- preparedArgs]
       schemaRefs = [s | (_, s, _) <- preparedArgs]
@@ -916,7 +916,7 @@ prepareCacheArg ::
   (Arg TypeM, SerialAST) ->
   IndexM (MDoc, MDoc, [MDoc])
 prepareCacheArg desc cfg (a@(Arg _ tm), sa) = do
-  schemaId <- lcRegisterSchema cfg (render $ Serial.serialAstToSchema sa)
+  schemaId <- lcRegisterSchema cfg (render $ Serial.serialAstToSchema (Serial.closedRoot sa))
   let schemaRef = genericSchemaRef desc schemaId
   case tm of
     Native _ -> do
@@ -1836,9 +1836,7 @@ wireConverterName dir s = pretty ("mlc_wire_" <> dir <> "_" <> PH.hashText (MT.p
 -- | The wire forms whose codecs convert their values: those a closure
 -- captures, takes or returns, at any depth, that hold a packed value.
 wireCodecAsts :: [SerialAST] -> [SerialAST]
-wireCodecAsts roots = nubOrdOn show (filter needsWireConversion (concatMap codecs roots))
-  where
-    codecs s = s : concat [concatMap codecs (out : ins) | SerialClosure ins out <- Serial.serialSubtrees s]
+wireCodecAsts roots = nubOrdOn show (filter needsWireConversion (Serial.wireRoots roots))
 
 -- | Every wire form the program's manifolds serialize or deserialize.
 programSerialAsts :: [SerialManifold] -> [SerialAST]
@@ -1877,15 +1875,15 @@ codecDoc :: LangDescriptor -> SerialAST -> MDoc
 codecDoc desc s@(SerialClosure ins out) =
   pool desc "mlc_closure_codec"
     <> tupled
-      [ dquotes (pretty (render (Serial.serialAstToSchema s)))
+      [ dquotes (pretty (render (Serial.serialAstToSchema (Serial.closedRoot s))))
       , codecList desc (map (codecDoc desc) ins)
       , codecDoc desc out
       ]
 codecDoc desc s
   | needsWireConversion s =
       pool desc "mlc_wire_codec"
-        <> tupled [dquotes (pretty (render (Serial.serialAstToSchema s))), wireConverterName "to" s, wireConverterName "from" s]
-  | otherwise = dquotes (pretty (render (Serial.serialAstToSchema s)))
+        <> tupled [dquotes (pretty (render (Serial.serialAstToSchema (Serial.closedRoot s)))), wireConverterName "to" s, wireConverterName "from" s]
+  | otherwise = dquotes (pretty (render (Serial.serialAstToSchema (Serial.closedRoot s))))
 
 -- | A name the pool runtime defines, as generated code refers to it.
 pool :: LangDescriptor -> Text -> MDoc

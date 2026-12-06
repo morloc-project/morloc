@@ -126,3 +126,26 @@
   `[A-Za-z_][A-Za-z0-9_]*`, while Lexer.hs and the Grammar.hs field-name
   rule accept non-ASCII letters, so `.[:].<non-ASCII name>` on an IFile is
   refused at run time. Open: which grammar is meant; no item states it.
+- **A file written by a pool is refused when a call-free export reopens
+  it.** [reproduced, 2026-12-06] Spec gap (streams.md says nothing on
+  which schemas a reopen accepts). schemas_compatible
+  (runtime/morloc-runtime-types/src/schema.rs ~1055) compares each node's
+  name and shape, and the two wire builders spell one recursive type
+  differently (D4, compiler/issues/wire-spelling.md). With
+
+      type Wrap a = [a]
+      type R = Wrap [R]
+      type Pat = [Pat]
+      writeP path = do
+        Ok o <- @open path :: <IO> (Try Str (OStream Pat))
+        @write 0 o [idpy [[], [[]]]]
+        @close o
+      readP path = do
+        Ok f <- @open path :: <IO> (Try Str (IFile [Pat]))
+        .[0] f
+
+  (and writeR/readR alike over R, writing `[[[]]]`), the reads fail
+  "schema mismatch on 'p.dat': file has 'aa&3Pataa^3Pat', open requested
+  'a&3Pata^3Pat'" and "file has 'aaa&6List#3aaaa^6List#3', open requested
+  'a&1Raa^1R'". A recursive record named through an alias reopens
+  (golden ifile-recursive-alias).

@@ -1,0 +1,48 @@
+-- Exports with no language pool, so the nexus builds their wire forms, over
+-- names for recursive types: an alias and a newtype of a recursive record,
+-- an alias of a recursive alias, an alias of an applied recursive alias,
+-- a recursive record applied to an alias of itself, and recursive aliases
+-- over a packed type and over an alias of a list. Each name keeps the
+-- binder its back-references point at.
+module main (alias, newtyped, aliasOfAlias, aliasOfApplied, nested, overMap, overWrap)
+
+import map (Map)
+
+record Tr = Tr { v :: Int, kids :: [Tr] }
+type T2 = Tr
+newtype T3 = Tr
+
+type Pat = [Pat]
+type Q = Pat
+
+type Pair a = (a, ?(Pair a))
+type QP = Pair Int
+
+record Container a = Container { val :: a, sub :: ?(Container a) }
+type CI = Container Int
+
+alias :: T2 -> T2
+alias x = x
+
+newtyped :: T3 -> T3
+newtyped x = x
+
+aliasOfAlias :: Q -> Q
+aliasOfAlias x = x
+
+aliasOfApplied :: QP -> QP
+aliasOfApplied x = x
+
+nested :: Container CI -> Container CI
+nested x = x
+
+type M = Map Str [M]
+
+type Wrap a = [a]
+type W = Wrap [W]
+
+overMap :: M -> M
+overMap x = x
+
+overWrap :: W -> W
+overWrap x = x

@@ -81,6 +81,7 @@ module Morloc.Monad
   , throwUnificationError
   , throwCompilerBug
   , throwCompilerBugAt
+  , compilerBugMsg
 
     -- * naming helpers
   , getModuleName

@@ -36,6 +36,31 @@
   `type Pair a = (a, ?(Pair a))`, the unparameterised `type L0 = [(Int,
   L0)]`, and a call-free export of `L Int` (nexus schema `&1Lat2j^1L`) all
   build.
+- **A parameterised record holding a recursive alias at its parameter
+  never finishes building in a pool.** [reproduced, 2026-12-06] Violates
+  ALIAS-7. With `type Pair a = (a, ?(Pair a))` and `record R a = R { p ::
+  Pair a }`, a sourced Python export `f :: R Int -> R Int; f x = identPy x`
+  grows past 1 GiB in `morloc make` (killed by memguard), as does a C++ or
+  Rust one; the release before the binder-id change does the same. The
+  call-free export of `R Int` and a record at a fixed argument (`record R
+  = R { p :: Pair Int }`, Python and C++) build. Cause not narrowed beyond
+  pool code generation.
+- **A recursive tuple alias does not build in a Rust pool.** [reproduced,
+  2026-12-06] Violates ALIAS-7. `f :: Pair Int -> Pair Int; f x = idRust
+  x` with `type Pair a = (a, ?(Pair a))` fails rustc "cannot find type
+  `Pair`": the native type is spelled `(i64, Option<Pair>)`, naming a
+  type nothing declares; inside a record (`record R = R { p :: Pair Int
+  }`) the Rust pool refuses R ("cannot serve one of its uses"). Rust has
+  no recursive tuple type, so the alias needs a generated nominal type.
+- **A recursive alias whose recursion sits in a nested instance of a
+  parameterised record is refused with a message about List.**
+  [reproduced, 2026-12-06] Violates ALIAS-7 (and DIAG-1: the message names
+  neither the program's type nor a fix). With `record Rose a = Rose { val
+  :: a, kids :: [Rose a] }`, `type F = [Rose (Rose F)]` used by a sourced
+  Python export (`f :: F -> F; f x = idPy x`) fails "The py form of 'List'
+  takes no arguments, but 'List' has 1", located at the module's export
+  list; the same in C++ and R, and on the release before the binder-id
+  change. `type F = [Rose F]` builds and runs in Python.
 - ALIAS-14 is open, and the unit test "mutually recursive aliases are
   rejected" (`type A = [B]; type B = [A]`, test-suite/unit/Types/SumTypes.hs)
   asserts one answer. If the ruling makes such recursion legal under

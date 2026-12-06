@@ -1,0 +1,19 @@
+-- A recursive alias of a list whose cycle passes through a `data` type,
+-- relayed between Rust and C++. The `data` type's arm refers back to the
+-- list that encloses it.
+module main (runC)
+
+import root-cpp
+import root-rust
+
+data Box a = Box a
+type L = [(Int, Box L)]
+
+source Rust from "own.rs" ("ident" as idR)
+source Cpp from "own.hpp" ("ident" as idC)
+
+idR :: a -> a
+idC :: a -> a
+
+runC :: L -> L
+runC xs = idR (idC (idR xs))

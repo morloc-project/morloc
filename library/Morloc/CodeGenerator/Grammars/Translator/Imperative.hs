@@ -139,13 +139,13 @@ import Morloc.CodeGenerator.Grammars.Common
   , mergePoolDocs
   , nvarNamer
   , provideClosure
-  , serialClosuresOf
+  , hasClosure
   , StageEntry (..)
   , svarNamer
   )
 import Morloc.CodeGenerator.LogTemplate (RenderedTemplate (..))
 import Morloc.CodeGenerator.Namespace
-import Morloc.CodeGenerator.Serial (isSerializable, serialAstHasString, serialAstToSchema, serialAstToNativeType)
+import Morloc.CodeGenerator.Serial (closeClosures, closedRoot, isSerializable, serialAstHasString, serialAstToSchema, serialAstToNativeType)
 import Morloc.Data.Doc
 import Morloc.Monad (IndexState)
 
@@ -959,7 +959,7 @@ data LowerConfig m = LowerConfig
 -- aggregate as an opaque leaf -- otherwise the nested closure field is never
 -- routed through 'lcReifyClosure'/'lcReflectClosure'.
 containsClosure :: SerialAST -> Bool
-containsClosure = not . null . serialClosuresOf
+containsClosure = hasClosure
 
 -- | A node that serializes as an opaque leaf: serializable AND not
 -- diverted for in-place nested-closure handling by this backend.
@@ -974,16 +974,16 @@ expandSerialize :: (Monad m) => LowerConfig m -> MDoc -> SerialAST -> m (IExpr, 
 -- let the generic tuple codec serialize that tuple.
 expandSerialize cfg v0 s0@(SerialClosure _ _) = do
   reified <- lcReifyClosure cfg v0 s0
-  schemaId <- lcRegisterSchema cfg (render $ serialAstToSchema s0)
+  schemaId <- lcRegisterSchema cfg (render $ serialAstToSchema (closedRoot s0))
   return (ISerCall schemaId (IRawExpr (render reified)), [])
 expandSerialize cfg v0 s0 = do
   (stmts, vExpr) <- nativeToWire cfg v0 s0
-  schemaId <- lcRegisterSchema cfg (render $ serialAstToSchema s0)
+  schemaId <- lcRegisterSchema cfg (render $ serialAstToSchema (closedRoot s0))
   return (ISerCall schemaId vExpr, stmts)
 
 -- | A native value as its wire form: closures reified, packers unpacked.
 nativeToWire :: (Monad m) => LowerConfig m -> MDoc -> SerialAST -> m ([IStmt], IExpr)
-nativeToWire cfg = go
+nativeToWire cfg v0 = go v0 . closeClosures
   where
     go v s
       | isOpaqueLeaf cfg s = return ([], IRawExpr (render v))
@@ -1008,7 +1008,7 @@ nativeToWire cfg = go
         unpacker = lcUnpackerName cfg (val (typePackerReverse p))
         arg = if lcBorrowPackArg cfg (typePackerPacked p) then "&(" <> v <> ")" else v
         call = lcForkChecked cfg False (unpacker <> parens arg)
-    construct v lst@(SerialList _ _ s) = do
+    construct v lst@(SerialList _ _ _ s) = do
       idx <- lcNewIndex cfg
       resultType <- lcSerialAstType cfg lst
       let v' = render $ (helperVar cfg) idx
@@ -1016,14 +1016,14 @@ nativeToWire cfg = go
           (coll, elemOf) = lcWireListIter cfg v (pretty iterVar)
       (before, x) <- go elemOf s
       return ([IMapList v' resultType iterVar (IRawExpr (render coll)) before x], IVar v')
-    construct v tup@(SerialTuple _ ss) = do
+    construct v tup@(SerialTuple _ _ ss) = do
       results <- mapIndexedM (\i s -> go (lcTupleAccessor cfg i v) s) ss
       let (befores, exprs) = unzip results
       idx <- lcNewIndex cfg
       typeM <- lcSerialAstType cfg tup
       let v' = render $ (helperVar cfg) idx
       return (concat befores ++ [IAssign v' typeM (ITupleLit exprs)], IVar v')
-    construct v obj@(SerialObject namType fv _ rs) = do
+    construct v obj@(SerialObject _ namType fv _ rs) = do
       results <- mapM (\(key, s) -> lcRecordAccessor cfg namType fv v (pretty key) >>= (`go` s)) rs
       let (befores, exprs) = unzip results
       idx <- lcNewIndex cfg
@@ -1054,7 +1054,7 @@ nativeToWire cfg = go
         )
     -- A `data` value whose node does not convert its own arms is rebuilt
     -- arm by arm.
-    construct v var@(SerialVariant (FV _ cv) _ _ arms@(_ : _)) = do
+    construct v var@(SerialVariant _ (FV _ cv) _ _ arms@(_ : _)) = do
       ty <- nominalTypeDoc cfg (serialAstToNativeType var) cv
       resultType <- lcSerialAstType cfg var
       byVariantArm cfg resultType ty v arms $ \n i ss -> do
@@ -1067,7 +1067,7 @@ nativeToWire cfg = go
 -- @Table@ to some other library type and the language has a converter,
 -- wrap the deserialized value in it, naming the mapped type.
 tableImport :: LowerConfig m -> SerialAST -> IExpr -> IExpr
-tableImport cfg (SerialObject NamTable (FV _ (CV cv)) _ _) e
+tableImport cfg (SerialObject _ NamTable (FV _ (CV cv)) _ _) e
   | Just fn <- lcTableImportFn cfg
   , not (T.null cv) =
       ICall fn Nothing [[e, IRawExpr (render (dquotes (pretty cv)))]]
@@ -1084,7 +1084,7 @@ expandDeserialize cfg v0 s0@(SerialClosure _ _) = do
   return (IRawExpr (render reflected), [])
 expandDeserialize cfg v0 s0
   | isOpaqueLeaf cfg s0 = do
-      schemaId <- lcRegisterSchema cfg (render $ serialAstToSchema s0)
+      schemaId <- lcRegisterSchema cfg (render $ serialAstToSchema (closedRoot s0))
       desType <- lcDeserialAstType cfg s0
       let call = IDesCall schemaId desType (serialAstHasString s0) (IRawExpr (render v0))
       return (tableImport cfg s0 call, [])
@@ -1092,14 +1092,14 @@ expandDeserialize cfg v0 s0
       idx <- lcNewIndex cfg
       rawType <- lcRawDeserialAstType cfg s0
       let rawvar = render $ (helperVar cfg) idx
-      schemaId <- lcRegisterSchema cfg (render $ serialAstToSchema s0)
+      schemaId <- lcRegisterSchema cfg (render $ serialAstToSchema (closedRoot s0))
       (x, befores) <- wireToNative cfg ((helperVar cfg) idx) s0
       return (x, IAssign rawvar rawType (IDesCall schemaId rawType (serialAstHasString s0) (IRawExpr (render v0))) : befores)
 
 -- | A parsed wire value as its native form: closures reflected, packers
 -- applied.
 wireToNative :: (Monad m) => LowerConfig m -> MDoc -> SerialAST -> m (IExpr, [IStmt])
-wireToNative cfg = check
+wireToNative cfg v0 = check v0 . closeClosures
   where
     check v s
       | isOpaqueLeaf cfg s = return (IRawExpr (render v), [])
@@ -1120,20 +1120,20 @@ wireToNative cfg = check
                  then IRawExpr (render ("&(" <> lcPrintExpr cfg x <> ")"))
                  else x
       return (IRawExpr (render (lcForkChecked cfg False (lcPrintExpr cfg (IPack packer x')))), before)
-    construct v lst@(SerialList _ _ s) = do
+    construct v lst@(SerialList _ _ _ s) = do
       idx <- lcNewIndex cfg
       resultType <- lcDeserialAstType cfg lst
       let v' = render $ (helperVar cfg) idx
           iterVar = render $ pretty (lcLocalPrefix cfg) <> "i" <> pretty idx
       (x, before) <- check (pretty (lcLocalPrefix cfg) <> "i" <> pretty idx) s
       return (IVar v', [IMapList v' resultType iterVar (IRawExpr (render v)) before x])
-    construct v tup@(SerialTuple _ ss) = do
+    construct v tup@(SerialTuple _ _ ss) = do
       results <- mapIndexedM (\i s -> check (lcTupleAccessor cfg i v) s) ss
       let (exprs, befores) = unzip results
       typeM <- lcDeserialAstType cfg tup
       v' <- (render . (helperVar cfg)) <$> lcNewIndex cfg
       return (IVar v', concat befores ++ [IAssign v' typeM (ITupleLit exprs)])
-    construct v obj@(SerialObject namType fv _ rs) = do
+    construct v obj@(SerialObject _ namType fv _ rs) = do
       let accessor = lcDeserialRecordAccessor cfg
       results <- mapIndexedM (\i (k, s) -> check (accessor i k v) s) rs
       let (exprs, befores) = unzip results
@@ -1156,7 +1156,7 @@ wireToNative cfg = check
         )
     -- A `data` value whose node does not convert its own arms is rebuilt
     -- arm by arm.
-    construct v var@(SerialVariant (FV _ cv) _ _ arms@(_ : _)) = do
+    construct v var@(SerialVariant _ (FV _ cv) _ _ arms@(_ : _)) = do
       ty <- nominalTypeDoc cfg (serialAstToNativeType var) cv
       resultType <- lcDeserialAstType cfg var
       swap <$> byVariantArm cfg resultType ty v arms (\n i ss -> do
@@ -3789,7 +3789,7 @@ lowerNativeExprRaw cfg origExpr (MapOptionalN_ _ wireTf src (Low _ innerDocs)) =
 lowerNativeExprRaw cfg _ (WireToNativeN_ _ s IntrReplay schema [Low _ handleDocs, Low fnE fnDocs]) = do
   sid <- lcRegisterSchema cfg schema
   rawElem <- case s of
-    SerialList _ _ se -> lcRawDeserialAstType cfg se
+    SerialList _ _ _ se -> lcRawDeserialAstType cfg se
     _ -> error "morloc bug: a @replay frame is not a list"
   rawList <- lcRawDeserialAstType cfg s
   idx <- lcNewIndex cfg

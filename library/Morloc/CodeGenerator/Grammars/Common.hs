@@ -73,7 +73,8 @@ module Morloc.CodeGenerator.Grammars.Common
   , crossingClosures
   , serialClosuresOf
   , serialClosuresOutsideVariants
-  , serialClosuresOutsideNodes
+  , hasClosureOutsideNodes
+  , hasClosure
   , convertingVariants
   , fieldConverts
   , closureSerialASTs
@@ -105,7 +106,7 @@ import qualified Data.Set as Set
 import qualified Data.Sequence as Seq
 import Data.List.NonEmpty (NonEmpty)
 import Morloc.CodeGenerator.Namespace
-import Morloc.CodeGenerator.Serial (Unpacked, containsFunF, generatedObject, isSerializable, serialAstToNativeType, serialAstToType, makeSerialAST, makeWireSerialAST, serialAstToSchema, unpackedAsTypeF)
+import Morloc.CodeGenerator.Serial (Unpacked, closedLayer, containsFunF, generatedObject, isSerializable, serialAstToNativeType, serialAstToType, makeSerialAST, makeWireSerialAST, serialAstToSchema, closedRoot, unpackedAsTypeF, wireNodes)
 import Morloc.Data.Doc
 import Morloc.Data.Text (Text)
 import qualified Morloc.Data.Text as MT
@@ -1383,28 +1384,39 @@ serialClosuresOutsideVariants = closuresWithin False
 -- holds a packed value or a closure outside any record that converts itself
 -- (GEN-14).
 fieldConverts :: SerialAST -> Bool
-fieldConverts fa = not (isSerializable fa) || not (null (serialClosuresOutsideNodes fa))
+fieldConverts fa = not (isSerializable fa) || hasClosureOutsideNodes fa
 
 -- | The serial forms a pool's closures carry: captured, bound and result.
 closureSerialASTs :: Map.Map k ([SerialAST], [SerialAST], SerialAST) -> [SerialAST]
 closureSerialASTs t = [a | (cs, bs, r) <- Map.elems t, a <- cs <> bs <> [r]]
 
--- | The closures a value holds outside any node that converts its own
+-- | Whether a value holds a closure outside any node that converts its own
 -- fields: a `data` type's arms, and a generated record (GEN-14).
-serialClosuresOutsideNodes :: SerialAST -> [SerialAST]
-serialClosuresOutsideNodes = go
-  where
-    go s | generatedObject s = []
-    go (SerialVariant {}) = []
-    go c@(SerialClosure {}) = c : concatMap go (serialChildren c)
-    go s = concatMap go (serialChildren s)
+hasClosureOutsideNodes :: SerialAST -> Bool
+hasClosureOutsideNodes s = case s of
+  SerialClosure {} -> True
+  SerialVariant {} -> False
+  _ | generatedObject s -> False
+    | otherwise -> any hasClosureOutsideNodes (serialChildren s)
+
+-- | Whether a value holds a closure anywhere.
+hasClosure :: SerialAST -> Bool
+hasClosure s = case s of
+  SerialClosure {} -> True
+  _ -> any hasClosure (serialChildren s)
 
 closuresWithin :: Bool -> SerialAST -> [SerialAST]
-closuresWithin intoVariants = go
+closuresWithin intoVariants s = wireNodes descend isClosure [s]
   where
-    go c@(SerialClosure {}) = c : concatMap go (serialChildren c)
-    go (SerialVariant {}) | not intoVariants = []
-    go s = concatMap go (serialChildren s)
+    descend x = intoVariants || not (isVariant x)
+
+isClosure :: SerialAST -> Bool
+isClosure SerialClosure {} = True
+isClosure _ = False
+
+isVariant :: SerialAST -> Bool
+isVariant SerialVariant {} = True
+isVariant _ = False
 
 -- | Every 'SerialObject' (record) reachable at a (de)serialization site in the
 -- manifold, as (record FVar, fields). Retains the enclosing FVar and each field
@@ -1427,22 +1439,27 @@ variantWireArms ::
 variantWireArms renderType closureAsts es =
   Map.fromListWith (const id) <$> mapM keyed variants
   where
-    variants = [(sv, as) | sv@(SerialVariant _ _ _ as@(_ : _)) <- concatMap serialVariantsOfAST (wireASTs closureAsts es)]
+    variants = [(sv, as) | sv@(SerialVariant _ _ _ _ as@(_ : _)) <- serialVariantsOf (wireASTs closureAsts es)]
     keyed (sv, as) = (\n -> (render n, as)) <$> renderType (unpackedAsTypeF (serialAstToType sv))
 
 -- | The `data` types an occurrence of which has an arm field that does not
 -- write as it is held: a template of one is marshalled at each instance.
 convertingVariants :: Map.Map Int ([SerialAST], [SerialAST], SerialAST) -> [SerialManifold] -> Set.Set TVar
 convertingVariants closureAsts es =
-  Set.fromList [gv | SerialVariant (FV gv _) _ _ as <- concatMap serialVariantsOfAST (wireASTs closureAsts es), any (any fieldConverts . snd) as]
+  Set.fromList [gv | SerialVariant _ (FV gv _) _ _ as <- serialVariantsOf (wireASTs closureAsts es), any (any fieldConverts . snd) as]
 
 -- | Every serial form a pool writes or reads, its closures' included.
 wireASTs :: Map.Map Int ([SerialAST], [SerialAST], SerialAST) -> [SerialManifold] -> [SerialAST]
 wireASTs closureAsts es = concatMap allSerialASTs es <> concat [cs <> bs <> [r] | (cs, bs, r) <- Map.elems closureAsts]
 
-serialVariantsOfAST :: SerialAST -> [SerialAST]
-serialVariantsOfAST v@(SerialVariant _ _ _ (_ : _)) = v : concatMap serialVariantsOfAST (serialChildren v)
-serialVariantsOfAST s = concatMap serialVariantsOfAST (serialChildren s)
+-- | Every payload-bearing variant the wire forms reach, closure signatures
+-- included, each with its arms closed under it.
+serialVariantsOf :: [SerialAST] -> [SerialAST]
+serialVariantsOf roots = map closedLayer (wireNodes (const True) armed roots)
+  where
+    armed x = case x of
+      SerialVariant _ _ _ _ (_ : _) -> True
+      _ -> False
 
 allSerialASTs :: SerialManifold -> [SerialAST]
 allSerialASTs = runIdentity . surroundFoldSerialManifoldM defaultValue fw
@@ -1588,10 +1605,11 @@ collectPapplySites = runIdentity . surroundFoldSerialManifoldM defaultValue fw
 -- serializes directly -- is found here too, which is what a backend needs to
 -- know it must emit that record's marshalling.
 serialObjectsOfAST :: SerialAST -> [(FVar, [(Key, SerialAST)])]
-serialObjectsOfAST = go
-      where
-        go o@(SerialObject _ v _ rs) = (v, rs) : concatMap go (serialChildren o)
-        go s = concatMap go (serialChildren s)
+serialObjectsOfAST ast = [(v, rs) | SerialObject _ _ v _ rs <- map closedLayer (wireNodes (const True) isObject [ast])]
+  where
+    isObject x = case x of
+      SerialObject {} -> True
+      _ -> False
 
 -- | For each nested closure in the given manifolds, compute its serial wire
 -- schemas: the captured (context) arg schemas, the bound (remaining) arg
@@ -1638,7 +1656,7 @@ computeClosureSchemas lang sms =
 closureSchemaTexts :: ([SerialAST], [SerialAST], SerialAST) -> ([Text], [Text], Text)
 closureSchemaTexts (caps, bnds, res) = (map schemaText caps, map schemaText bnds, schemaText res)
   where
-    schemaText = render . serialAstToSchema
+    schemaText = render . serialAstToSchema . closedRoot
 
 -- | The native ('R'/'LR') type carried by a context arg, or 'Nothing' for a
 -- serial-only ('L') arg. Used by the closure passes to pull the captured

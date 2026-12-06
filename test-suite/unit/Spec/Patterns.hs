@@ -11,7 +11,7 @@ import Morloc (typecheckFrontend)
 import Morloc.Frontend.Namespace
 import Morloc.Data.Doc (render)
 import Morloc.Frontend.Typecheck (resolveTypes)
-import Morloc.CodeGenerator.Serial (generalTypeToSerialAST, serialAstToSchema)
+import Morloc.CodeGenerator.Serial (closedRoot, generalTypeToSerialAST, serialAstToSchema)
 import qualified Morloc.Monad as MM
 import qualified Data.Text as MT
 import Test.Tasty (TestTree, testGroup)
@@ -681,7 +681,7 @@ patternConformanceTests = testCase "spec-pat-9-1" $ do
         MM.runMorlocMonad Nothing 0 config defaultValue $ do
           es <- typecheckFrontend Nothing (Code (prelude ty <> "  h v = v\n"))
           case map resolveTypes es of
-            [AnnoS (Idx i (FunT [t] _)) _ _] -> render . serialAstToSchema <$> generalTypeToSerialAST i t
+            [AnnoS (Idx i (FunT [t] _)) _ _] -> render . serialAstToSchema . closedRoot <$> generalTypeToSerialAST i t
             _ -> return "?"
       let accepted = either (const "no") (const "yes") applied
           schemaOk = either (const False) (== schema) written

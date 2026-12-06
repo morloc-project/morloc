@@ -35,10 +35,10 @@ changes that remove each class are in /work/plans/gadt/type-audit.md. All
   on EffectU (~1078) erases it [read, 2026-12-04].
 - **Unknown type becomes passthrough.** Serialize.hs turns an UnkF argument
   into Passthrough (TC-3 is the upstream check).
-- **Recursive types.** Serial.hs isSerializable is True for SerialRec, for
+- **Recursive types.** Serial.hs isSerializable is True for SerialRef, for
   the back-reference SerialVariant (empty arm list) and for SerialUnknown,
   so a non-serializable recursive value can pass through as wire form.
-  SerialRec lowers to `RecF v`, dropping its type arguments, so a templated
+  SerialRef lowers to `RecF v`, dropping its type arguments, so a templated
   recursive mapping loses them. Rust.hs renders RecF from the CVar slot
   that Namespace.hs documents as unreliable (C++ looks the name up in
   cscope instead).

@@ -139,3 +139,13 @@ Generated code that a language's own tools refuse.
   the inner closure in its thin form, which cannot be reified. Probe: C++
   `f :: [Int -> Int] -> Int -> Int` partially applied to a list of C++
   closures, handed to a Python higher-order function.
+- **A generic Rust record whose converting field depends on a length is
+  refused at two lengths.** [reproduced, 2026-12-06] Spec gap (GEN-14 says
+  nothing on instances whose field forms differ only in schema text). With
+  `record R (n :: Nat) where xs :: Vector n (Map Str Int)` and a Rust
+  identity applied at `R 3` and at `R 4` (Python on either side), the build
+  fails "the field `xs` of the generated Rust type for R converts two
+  ways": the generated type has one field conversion, and the two instances'
+  field forms differ in their length (`a:3`, `a:4`). The release before the
+  binder-id change refuses it too. Open: whether one conversion may serve
+  forms that differ only in a length the conversion does not read.

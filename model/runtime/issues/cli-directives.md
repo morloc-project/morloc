@@ -76,3 +76,9 @@
   the same offset before either writes; the same holds for a forked child
   (SLOT-16 lets it write stdout). No spec item says what offsets a
   concurrent producer sees.
+- **`@unroll` on an optional record argument is ignored.** [reproduced,
+  2026-12-06] Spec gap (arguments-and-output.md says nothing on an
+  optional group). `run :: ?Opts -> Int` with `@unroll` on the argument
+  (or on the record) builds a positional `?Opts` argument and says
+  nothing. Nexus validateGroup and groupEntryShapes do not look through
+  an optional, so unrolling one would also skip the field checks.

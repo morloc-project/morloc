@@ -111,6 +111,10 @@ module Morloc.CodeGenerator.Namespace
 
     -- ** Serialization AST
   , SerialAST (..)
+  , RecId (..)
+  , serialBinder
+  , withBinder
+  , rewriteSerial
   , Prim (..)
   , primIntRange
   , primIsInteger
@@ -268,14 +272,17 @@ data SerialAST
   --   Nothing             -- no Nat slot (plain List a)
   --   Just (NatLitK n)    -- Nat slot with known value (Vector 10 a)
   --   Just NatVoidK       -- Nat slot, value unknown at this site (Vector n a)
-  | SerialList FVar (Maybe KArgF) SerialAST
-  | SerialTuple FVar [SerialAST]
+  --
+  -- A list, tuple, record or `data` node may bind a recursive type: the
+  -- first field is the id its back-references ('SerialRef') carry.
+  | SerialList (Maybe RecId) FVar (Maybe KArgF) SerialAST
+  | SerialTuple (Maybe RecId) FVar [SerialAST]
   | -- | Make a record, table, or object. The parameters indicate
     --   1) NamType - record/table/object
     --   2) FVar - telling the name of the object (e.g., "Person")
     --   3) [ArgF] - the arguments (used as parameters in C++ templates, e.g., map<int, map<int,string>>)
     --   4) [(FVar, SerialAST)] - entries with keys for concrete and general cases
-    SerialObject NamType FVar [ArgF] [(Key, SerialAST)]
+    SerialObject (Maybe RecId) NamType FVar [ArgF] [(Key, SerialAST)]
   | SerialPrim FVar Prim
   -- | Stream handles. The second field is the general (hint-free) form of
   -- what the handle's file stores: `a` for `IFile a`, `[a]` for the
@@ -291,18 +298,10 @@ data SerialAST
   | SerialClosure [SerialAST] SerialAST
   | SerialNull FVar
   | SerialOptional FVar SerialAST
-  | -- | Back-reference to an ancestor 'SerialObject' with this FVar in
-    -- the SerialAST tree. Emitted by guarded self-recursive records to
-    -- cut the cycle that would otherwise expand forever during
-    -- 'makeSerialAST''. Downstream wire-schema emission renders it as a
-    -- back-ref token; the runtime resolves it back to the ancestor's
-    -- Schema*.
-    --
-    -- The type arguments identify WHICH instantiation of the name is
-    -- meant when several nest on the path (an @L Int@ inside an @L Str@
-    -- may refer back to either); they are the arguments the ancestor was
-    -- built with, and a bare name carries none.
-    SerialRec FVar [ArgF]
+  | -- | A back-reference: the value of the nearest enclosing node that
+    -- binds this id. The name and arguments spell the reference's native
+    -- type; they play no part in finding the binder.
+    SerialRef RecId FVar [ArgF]
   | -- | A `data` type with argument-free constructors: one byte on the
     -- wire, tagged by the constructor's position in this list. The names
     -- travel in the schema so JSON renders the constructor rather than
@@ -314,12 +313,35 @@ data SerialAST
     -- as they do on 'SerialObject', so the native type this lowers to
     -- can instantiate a user's template. The flag says the value is
     -- marshalled by its own node, which converts the arms' fields (GEN-14).
-    SerialVariant FVar [ArgF] Bool [(T.Text, [SerialAST])]
+    SerialVariant (Maybe RecId) FVar [ArgF] Bool [(T.Text, [SerialAST])]
   | -- | depending on the language, this may or may not raise an error down the
     -- line, the parameter contains the variable name, which is useful only for
     -- source code comments.
     SerialUnknown FVar
   deriving (Ord, Eq, Show)
+
+-- | The binder of a recursive type in a wire form.
+newtype RecId = RecId Int
+  deriving (Eq, Ord, Show)
+
+-- | The id a node binds, if any.
+serialBinder :: SerialAST -> Maybe RecId
+serialBinder s = case s of
+  SerialList b _ _ _ -> b
+  SerialTuple b _ _ -> b
+  SerialObject b _ _ _ _ -> b
+  SerialVariant b _ _ _ _ -> b
+  _ -> Nothing
+
+-- | The node with its binder set, or Nothing for a node that cannot bind:
+-- only lists, tuples, records and `data` nodes declare on the wire.
+withBinder :: Maybe RecId -> SerialAST -> Maybe SerialAST
+withBinder b s = case s of
+  SerialList _ v d x -> Just (SerialList b v d x)
+  SerialTuple _ v xs -> Just (SerialTuple b v xs)
+  SerialObject _ o v ps rs | o /= NamTable -> Just (SerialObject b o v ps rs)
+  SerialVariant _ v ps c as -> Just (SerialVariant b v ps c as)
+  _ -> Nothing
 
 -- | The primitive leaves of a wire form.
 data Prim
@@ -357,24 +379,28 @@ primIsReal p = p == PReal || p == PF32 || p == PF64
 traverseSerial :: Applicative f => (SerialAST -> f SerialAST) -> SerialAST -> f SerialAST
 traverseSerial f s = case s of
   SerialPack v (p, x) -> (\x' -> SerialPack v (p, x')) <$> f x
-  SerialList v d x -> SerialList v d <$> f x
-  SerialTuple v xs -> SerialTuple v <$> traverse f xs
-  SerialObject o v ps rs -> SerialObject o v ps <$> traverse (traverse f) rs
+  SerialList b v d x -> SerialList b v d <$> f x
+  SerialTuple b v xs -> SerialTuple b v <$> traverse f xs
+  SerialObject b o v ps rs -> SerialObject b o v ps <$> traverse (traverse f) rs
   SerialOptional v x -> SerialOptional v <$> f x
-  SerialVariant v ps c as -> SerialVariant v ps c <$> traverse (traverse (traverse f)) as
+  SerialVariant b v ps c as -> SerialVariant b v ps c <$> traverse (traverse (traverse f)) as
   SerialClosure ins out -> SerialClosure <$> traverse f ins <*> f out
   SerialPrim {} -> pure s
   SerialIFile {} -> pure s
   SerialOStream {} -> pure s
   SerialIStream {} -> pure s
   SerialNull {} -> pure s
-  SerialRec {} -> pure s
+  SerialRef {} -> pure s
   SerialEnum {} -> pure s
   SerialUnknown {} -> pure s
 
 -- | The children 'traverseSerial' visits, in order.
 serialChildren :: SerialAST -> [SerialAST]
 serialChildren = getConst . traverseSerial (\x -> Const [x])
+
+-- | Rewrite every node, children first.
+rewriteSerial :: (SerialAST -> SerialAST) -> SerialAST -> SerialAST
+rewriteSerial f = f . runIdentity . traverseSerial (Identity . rewriteSerial f)
 
 
 instance Pretty SerialAST where
@@ -383,9 +409,9 @@ instance Pretty SerialAST where
       "SerialPack"
         <+> pretty v
         <+> braces (vsep [pretty packer, pretty s])
-  pretty (SerialList _ dim ef) = parens $ "SerialList" <+> maybe "-" pretty dim <+> pretty ef
-  pretty (SerialTuple _ efs) = parens $ "SerialTuple" <+> tupled (map pretty efs)
-  pretty (SerialObject o _ vs rs) =
+  pretty (SerialList _ _ dim ef) = parens $ "SerialList" <+> maybe "-" pretty dim <+> pretty ef
+  pretty (SerialTuple _ _ efs) = parens $ "SerialTuple" <+> tupled (map pretty efs)
+  pretty (SerialObject _ o _ vs rs) =
     parens $
       "SerialObject"
         <+> pretty o
@@ -398,9 +424,9 @@ instance Pretty SerialAST where
   pretty (SerialClosure ins out) = parens ("SerialClosure" <+> list (map pretty ins) <+> pretty out)
   pretty (SerialNull v) = parens ("SerialNull" <+> pretty v)
   pretty (SerialOptional v s) = parens ("SerialOptional" <+> pretty v <+> pretty s)
-  pretty (SerialRec v _) = parens ("SerialRec" <+> pretty v)
+  pretty (SerialRef (RecId r) v _) = parens ("SerialRef" <+> pretty r <+> pretty v)
   pretty (SerialEnum v _ ns) = parens ("SerialEnum" <+> pretty v <+> list (map pretty ns))
-  pretty (SerialVariant v _ _ as) =
+  pretty (SerialVariant _ v _ _ as) =
     parens ("SerialVariant" <+> pretty v <+> list [pretty n | (n, _) <- as])
   pretty (SerialUnknown v) = parens ("SerialUnknown" <+> pretty v)
 

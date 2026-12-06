@@ -352,10 +352,10 @@ findAllLangsSAnno = foldAnnoS (\(AnnoS _ (Idx _ lang) _) -> [lang])
 mediaSerialValid :: SerialAST -> Bool
 mediaSerialValid ast = case unwrapPack ast of
   SerialPrim _ PStr -> True
-  SerialList _ _ inner -> case unwrapPack inner of
+  SerialList _ _ _ inner -> case unwrapPack inner of
     SerialPrim _ PU8 -> True   -- Vector U8
     SerialPrim _ PStr -> True  -- [Str]
-    SerialList _ _ inner2 -> case unwrapPack inner2 of
+    SerialList _ _ _ inner2 -> case unwrapPack inner2 of
       SerialPrim _ PU8 -> True -- [Vector U8]
       _ -> False
     _ -> False
@@ -388,9 +388,9 @@ getFData (t, i, lang, doc, sockets) = do
   -- Serial.makeSerialAST as an unlocalized raw-TypeF dump.
   checkExportedHigherOrder i name' t
   (argAsts, returnAst) <- makeSerialASTs i lang t
-  let argSchemas    = map (render . Serial.serialAstToSchema) argAsts
-      returnSchema  = render (Serial.serialAstToSchema returnAst)
-      returnGeneral = render (Serial.serialAstToGeneralSchema returnAst)
+  let argSchemas    = map (render . Serial.serialAstToSchema . Serial.closedRoot) argAsts
+      returnSchema  = render (Serial.serialAstToSchema (Serial.closedRoot returnAst))
+      returnGeneral = render (Serial.serialAstToGeneralSchema (Serial.closedRoot returnAst))
   -- Validate wire-shape constraints and default values now that the
   -- SerialASTs are in hand. The rendered schema texts are reused
   -- here so the validator never re-renders.
@@ -553,9 +553,9 @@ annotateGasts (x0@(AnnoS (Idx i gtype) _ _), docs) = do
   checkExportedHigherOrder i gname gtype
 
   (retAst, argAsts) <- makeGastSerialASTs i gtype
-  let returnSchema  = render (Serial.serialAstToSchema retAst)
-      returnGeneral = render (Serial.serialAstToGeneralSchema retAst)
-      argSchemas    = map (render . Serial.serialAstToSchema) argAsts
+  let returnSchema  = render (Serial.serialAstToSchema (Serial.closedRoot retAst))
+      returnGeneral = render (Serial.serialAstToGeneralSchema (Serial.closedRoot retAst))
+      argSchemas    = map (render . Serial.serialAstToSchema . Serial.closedRoot) argAsts
   validateArgSpecs i (cmdDocArgs docs) argAsts argSchemas
   validateReturnMime i (cmdDocRetMime docs) retAst
   dims <- dimConstraints i
@@ -612,7 +612,7 @@ annotateGasts (x0@(AnnoS (Idx i gtype) _ _), docs) = do
       MM.throwSourcedError ri $ what <+> pretty rt <+> "needs its instance, which no language here can call"
 
     type2schema :: Type -> MorlocMonad Text
-    type2schema t = (render . Serial.serialAstToSchema) <$> generalTypeToSerialAST i t
+    type2schema t = (render . Serial.serialAstToSchema . Serial.closedRoot) <$> generalTypeToSerialAST i t
 
     -- Construct an IFileWalkX node for a unified IFile pattern walk.
     -- Used by every IFile-routing case in toNexusExpr (BracketSlice,
@@ -1297,7 +1297,7 @@ formListHint elemSchema mLSrc mLForm lcks =
 -- | The wire shape of each field of an unrolled record, keyed by field name.
 groupEntryShapes :: SerialAST -> [(Key, WireShape)]
 groupEntryShapes ast0 = case peelPack ast0 of
-    SerialObject _ _ _ kids -> [(k, wireShape child) | (k, child) <- kids]
+    SerialObject _ _ _ _ kids -> [(k, wireShape child) | (k, child) <- kids]
     _ -> []
   where
     peelPack (SerialPack _ (_, inner)) = peelPack inner
@@ -1542,9 +1542,9 @@ validateArgSpecs i cmdargs asts schemas = do
 -- table cells. An enum is a cell of a record list but not of a table.
 tableFormProblem :: SerialAST -> Maybe Text
 tableFormProblem ast = case ast of
-  SerialObject NamTable _ _ cols -> firstBad False cols
-  SerialList _ _ (SerialObject o _ _ fields) | o /= NamTable -> firstBad True fields
-  SerialList _ _ _ ->
+  SerialObject _ NamTable _ _ cols -> firstBad False cols
+  SerialList _ _ _ (SerialObject _ o _ _ fields) | o /= NamTable -> firstBad True fields
+  SerialList {} ->
     Just "`@form table` reads a list of records; this list's elements are not records"
   _ -> Just "`@form table` reads a `Table` or a list of records"
   where
@@ -1597,10 +1597,8 @@ checkDefault loc ast defaultText =
       case jsRepeated spelling of
         ((p, k) : _) -> MM.throwRejected $
           loc <> ": default" <> pathAt p <> " gives the key `" <> pretty k <> "` more than once"
-        [] -> validateValueAgainstAST (Set.fromList (jsSpelled spelling)) loc [] rootPath ast value
+        [] -> validateValueAgainstAST (Set.fromList (jsSpelled spelling)) loc (RecEnv Map.empty) rootPath ast value
 
--- Recurse into the entries of an unrolled record group, matching them
--- against the SerialObject's per-field parameters.
 -- | An unrolled `data` argument's arms must be the type's constructors as
 -- the wire knows them, in the same order and with the same field counts;
 -- the default, if any, must be a value of the type.
@@ -1614,6 +1612,10 @@ validateAlt loc r ast = do
   when (declared /= [(n, length fs) | (n, fs) <- wireArms]) $
     MM.throwCompilerBug $
       loc <> ": the constructors of the unrolled `data` disagree with its wire form"
+  case [n | (_, fs) <- altArmFieldAsts ast, f <- fs, n <- Serial.unboundRefs f] of
+    [] -> return ()
+    (n : _) -> MM.throwCompilerBug $
+      loc <> ": an arm field's wire schema refers back to" <+> squotes (pretty n) <+> "outside any declaration of it"
   CM.forM_ (altDocDefault r) (checkDefault loc ast)
 
 -- | The arms of the variant or enum an argument's serial AST is built on,
@@ -1621,7 +1623,7 @@ validateAlt loc r ast = do
 altVariantArms :: SerialAST -> Maybe [(Text, [SerialAST])]
 altVariantArms (SerialPack _ (_, inner)) = altVariantArms inner
 altVariantArms (SerialOptional _ inner) = altVariantArms inner
-altVariantArms (SerialVariant _ _ _ as) = Just as
+altVariantArms (SerialVariant _ _ _ _ as) = Just as
 altVariantArms (SerialEnum _ _ ns) = Just [(n, []) | n <- ns]
 altVariantArms _ = Nothing
 
@@ -1629,10 +1631,11 @@ altVariantArms _ = Nothing
 -- an arm's field may refer back to the type it belongs to, and the nexus
 -- reads a field's value on its own.
 altArmFieldSchemas :: SerialAST -> [(Text, [Text])]
-altArmFieldSchemas ast0 = case peelPack ast0 of
-    v@(SerialVariant _ _ _ as) ->
-      [ (n, [render (Serial.serialAstToSchema (Serial.rerootUnder v f)) | f <- fs])
-      | (n, fs) <- as ]
+altArmFieldSchemas ast = [(n, map (render . Serial.serialAstToSchema . Serial.closedRoot) fs) | (n, fs) <- altArmFieldAsts ast]
+
+altArmFieldAsts :: SerialAST -> [(Text, [SerialAST])]
+altArmFieldAsts ast0 = case peelPack ast0 of
+    v@(SerialVariant {}) | SerialVariant _ _ _ _ as <- Serial.closedLayer v -> as
     SerialEnum _ _ ns -> [(n, []) | n <- ns]
     _ -> []
   where
@@ -1640,19 +1643,22 @@ altArmFieldSchemas ast0 = case peelPack ast0 of
     peelPack (SerialOptional _ inner) = peelPack inner
     peelPack x = x
 
+-- Recurse into the entries of an unrolled record group, matching them
+-- against the SerialObject's per-field parameters.
 validateGroup :: MDoc -> RecDocSet -> SerialAST -> MorlocMonad ()
 validateGroup loc r ast = case peelGroupAst ast of
-  Just (SerialObject _ _ _ pairs) -> do
-    let asts = [(k, sub) | (k, sub) <- pairs]
-        entries = recDocEntries r
+  Just obj@(SerialObject {}) | SerialObject _ _ _ _ asts <- Serial.closedLayer obj -> do
+    let entries = recDocEntries r
     CM.forM_ entries $ \(k, entry) -> do
       let entryLoc = loc <> "/field " <> pretty (unKey k)
       case lookup k asts of
         Nothing -> MM.throwCompilerBug $
           entryLoc <> ": no schema field for unrolled record entry"
+        Just subAst | (n : _) <- Serial.unboundRefs subAst -> MM.throwCompilerBug $
+          entryLoc <> ": the field's wire schema refers back to" <+> squotes (pretty n) <+> "outside any declaration of it"
         Just subAst -> case entry of
           Right opt -> do
-            let subSchema = render (Serial.serialAstToSchema subAst)
+            let subSchema = render (Serial.serialAstToSchema (Serial.closedRoot subAst))
             checkManyWire entryLoc (argOptDocMany opt) subAst subSchema
             checkDefault entryLoc subAst (argOptDocDefault opt)
             when (argOptDocForm opt == Just FormTable) $ MM.throwRejected $
@@ -1660,7 +1666,7 @@ validateGroup loc r ast = case peelGroupAst ast of
             case Docstrings.validateCmdArg (wireShape subAst) subSchema (CmdArgOpt opt) of
               Right _ -> return ()
               Left e  -> MM.throwRejected $ entryLoc <> ": " <> pretty e
-          Left _flag -> return ()
+          Left _ -> return ()
   _ -> return ()
   where
     -- A group's AST may be wrapped in a SerialPack (newtype-over-record).
@@ -1671,10 +1677,9 @@ validateGroup loc r ast = case peelGroupAst ast of
 -- Default-value validation
 -- ----------------------------------------------------------------------
 
--- | Recursive-type env: the named nodes enclosing the value, innermost
--- first, with the arguments each was built at, so a back-reference
--- resolves as the wire schema's does (Serial.backRefMatches).
-type RecEnv = [((TVar, [ArgF]), SerialAST)]
+-- | Recursive-type env: the nearest enclosing node binding each id, with
+-- the env it was bound under.
+newtype RecEnv = RecEnv (Map.Map RecId (SerialAST, RecEnv))
 
 -- | The "JSON path" within the default value at which validation is
 -- currently happening, innermost step first, used to anchor mismatch
@@ -1775,9 +1780,9 @@ validateValueAgainstAST spelled loc env0 path ast value
   -- reporter, which names the whole legal set.
   (SerialEnum _ _ ctors, Aeson.String name)
     | name `elem` ctors -> return ()
-  (SerialVariant _ _ _ arms, Aeson.String name)
+  (SerialVariant _ _ _ _ arms, Aeson.String name)
     | Just [] <- lookup name arms -> return ()
-  (SerialVariant _ _ _ arms, Aeson.Object o)
+  (SerialVariant _ _ _ _ arms, Aeson.Object o)
     | [(k, fieldsVal)] <- KM.toList o
     , Just fieldAsts <- lookup (AesonKey.toText k) arms
     , Aeson.Array vs <- fieldsVal
@@ -1786,7 +1791,7 @@ validateValueAgainstAST spelled loc env0 path ast value
           validateValueAgainstAST spelled loc env (JsonIndex j : JsonKey (AesonKey.toText k) : path) subAst v
 
   -- Lists: array, with an optional fixed-length constraint.
-  (SerialList _ dim elemAst, Aeson.Array arr) -> do
+  (SerialList _ _ dim elemAst, Aeson.Array arr) -> do
     case dim of
       Just (NatLitK n) | fromIntegral (V.length arr) /= n ->
         MM.throwRejected $ formatBlock
@@ -1801,7 +1806,7 @@ validateValueAgainstAST spelled loc env0 path ast value
       validateValueAgainstAST spelled loc env (JsonIndex j : path) elemAst v
 
   -- Tuples: array of exactly the right length.
-  (SerialTuple _ subs, Aeson.Array arr)
+  (SerialTuple _ _ subs, Aeson.Array arr)
     | Just pairs <- zipExact subs (V.toList arr) ->
         CM.forM_ (indexed pairs) $ \(j, (subAst, v)) ->
           validateValueAgainstAST spelled loc env (JsonIndex j : path) subAst v
@@ -1818,7 +1823,7 @@ validateValueAgainstAST spelled loc env0 path ast value
   -- front so the diagnostic lists all of them at once (for a large
   -- record, a one-by-one report would force the user through many
   -- recompiles to discover the full set).
-  (SerialObject _ _ _ fields, Aeson.Object obj) -> do
+  (SerialObject _ _ _ _ fields, Aeson.Object obj) -> do
     let missing = [k | (k, _) <- fields
                      , not (KM.member (AesonKey.fromText (unKey k)) obj)]
     case missing of
@@ -1839,7 +1844,7 @@ validateValueAgainstAST spelled loc env0 path ast value
         ]
 
   -- Recursive back-reference: look up the binding, recurse.
-  (SerialRec (FV v _) ps, _) -> backRef v ps
+  (SerialRef r (FV v _) _, _) -> backRef r v
 
   -- SerialUnknown: opaque type, cannot validate; allow anything.
   (SerialUnknown _, _) -> return ()
@@ -1847,13 +1852,14 @@ validateValueAgainstAST spelled loc env0 path ast value
   -- Anything else is a type mismatch.
   _ -> typeMismatch loc path ast value
   where
-    -- Every named node binds its name for the values beneath it, whatever
-    -- kind of declaration it is.
-    env = maybe env0 (\k -> (k, ast) : env0) (Serial.serialOuterKey ast)
+    env = case (serialBinder ast, env0) of
+      (Just r, RecEnv m) -> RecEnv (Map.insert r (ast, env0) m)
+      (Nothing, _) -> env0
 
-    backRef v ps = case [b | (d, b) <- env, Serial.backRefMatches d v ps] of
-      (bound : _) -> validateValueAgainstAST spelled loc env path bound value
-      [] -> MM.throwCompilerBug $
+    backRef r v = case env of
+      RecEnv m | Just (bound, outer) <- Map.lookup r m ->
+        validateValueAgainstAST spelled loc outer path bound value
+      _ -> MM.throwCompilerBug $
         loc <> ": unbound back-reference `" <> pretty (unTVar v)
           <> "` reached default-value validator" <> pathAt path
 
@@ -1944,21 +1950,21 @@ expectedJsonShape = go
     -- vocabulary fits in the message, which is the point of carrying
     -- the names rather than the ordinals.
     go (SerialEnum _ _ ns)           = "one of " <> MT.intercalate ", " ns
-    go (SerialVariant _ _ _ as)        = "one of " <> MT.intercalate ", " (map fst as)
+    go (SerialVariant _ _ _ _ as)      = "one of " <> MT.intercalate ", " (map fst as)
     go (SerialIFile _ _)             = "IFile path (Str)"
     go (SerialOStream _ _)           = "OStream path (Str)"
     go (SerialIStream _ _)           = "IStream path (Str)"
     go (SerialClosure _ _)           = "function value"
     go (SerialOptional _ s)          = go s <> " | null"
-    go (SerialList _ Nothing s)      = "[" <> go s <> "]"
-    go (SerialList _ (Just (NatLitK n)) s) =
+    go (SerialList _ _ Nothing s)    = "[" <> go s <> "]"
+    go (SerialList _ _ (Just (NatLitK n)) s) =
       "[" <> go s <> "] of length " <> MT.pack (show n)
-    go (SerialList _ _ s)            = "[" <> go s <> "]"
-    go (SerialTuple _ ss)            =
+    go (SerialList _ _ _ s)          = "[" <> go s <> "]"
+    go (SerialTuple _ _ ss)          =
       "(" <> MT.intercalate ", " (map go ss) <> ")"
-    go (SerialObject _ _ _ fields)   =
+    go (SerialObject _ _ _ _ fields) =
       "{ " <> MT.intercalate ", " [unKey k <> ": " <> go v | (k, v) <- fields] <> " }"
-    go (SerialRec (FV (TV name) _) _) = name <> " (recursive)"
+    go (SerialRef _ (FV (TV name) _) _) = name <> " (recursive)"
     go (SerialUnknown _)             = "Unknown"
 
 -- | Numeric range description, used ONLY by 'rangeMismatch' to spell
@@ -3315,7 +3321,7 @@ buildManifest ManifestInputs{..} =
               entryShapes = case a of
                 CmdArgGrp _ -> groupEntryShapes ast
                 _ -> []
-              gen = render (Serial.serialAstToGeneralSchema ast)
+              gen = render (Serial.serialAstToGeneralSchema (Serial.closedRoot ast))
           in argToJson (Docstrings.argKey n a) (Just s) (Just gen) (Just (wireShape ast)) armSchemas entryShapes a
                : walk (nextPos n a) rest ss as
         walk _ (_ : _) _ _ =
@@ -3573,7 +3579,7 @@ generate cs rASTs helperRASTs = do
     let i = Map.findWithDefault 0 ev streamMids
         t = typeOf tu
     ast <- generalTypeToSerialAST i t
-    return (ev, (renderCliType t, render (Serial.serialAstToGeneralSchema ast)))
+    return (ev, (renderCliType t, render (Serial.serialAstToGeneralSchema (Serial.closedRoot ast))))
 
   -- The batch type is recorded from the command's signature before the
   -- resolution that argument and return types get, so its named types are

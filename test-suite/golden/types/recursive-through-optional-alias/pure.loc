@@ -1,0 +1,10 @@
+-- A record that recurs through an alias whose body is an optional of the
+-- record, exported with no pool, is refused as a mutual recursion with no
+-- `data` type to cut the cycle.
+module main (f)
+
+record Tree = Tree { v :: Int, kids :: [MaybeTree] }
+type MaybeTree = ?Tree
+
+f :: MaybeTree -> MaybeTree
+f x = x
