@@ -135,8 +135,8 @@ takeCases =
     , testCase "a take with no root" $
         bad (NativeLetN 10 (tup [IntN fv 0]) (rd 10))
     , testCase "a wrap reads its arguments" $ do
-        badMoving (NativeLetN 2 (IntN fv 0) (SerialLetN 7 (DebugWrapS ty 1 [(Arg 2 (Native ty), SerialInt fv)] (SerializeS (SerialInt fv) (tup [lastRd 2]))) (IntN fv 0)))
-        okMoving (NativeLetN 2 (IntN fv 0) (SerialLetN 7 (CacheBodyS ty (SerialInt fv) "c" 1 [(Arg 2 (Native ty), SerialInt fv)] (SerializeS (SerialInt fv) (tup [lastRd 2]))) (IntN fv 0)))
+        badMoving (NativeLetN 2 (IntN fv 0) (SerialLetN 7 (DebugWrapS ty 1 [(Arg 2 (Native ty), SerialPrim fv PInt)] (SerializeS (SerialPrim fv PInt) (tup [lastRd 2]))) (IntN fv 0)))
+        okMoving (NativeLetN 2 (IntN fv 0) (SerialLetN 7 (CacheBodyS ty (SerialPrim fv PInt) "c" 1 [(Arg 2 (Native ty), SerialPrim fv PInt)] (SerializeS (SerialPrim fv PInt) (tup [lastRd 2]))) (IntN fv 0)))
     -- a setter keeps its receiver
     , testCase "spec-own-1-24" $ do
         okMoving (NativeLetN 2 (IntN fv 0) (setK (lastRd 2)))

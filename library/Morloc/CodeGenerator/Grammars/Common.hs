@@ -1395,25 +1395,16 @@ serialClosuresOutsideNodes :: SerialAST -> [SerialAST]
 serialClosuresOutsideNodes = go
   where
     go s | generatedObject s = []
-    go c@(SerialClosure ins out) = c : concatMap go ins <> go out
-    go (SerialPack _ (_, s)) = go s
-    go (SerialList _ _ s) = go s
-    go (SerialTuple _ ss) = concatMap go ss
-    go (SerialObject _ _ _ rs) = concatMap (go . snd) rs
-    go (SerialOptional _ s) = go s
-    go _ = []
+    go (SerialVariant {}) = []
+    go c@(SerialClosure {}) = c : concatMap go (serialChildren c)
+    go s = concatMap go (serialChildren s)
 
 closuresWithin :: Bool -> SerialAST -> [SerialAST]
 closuresWithin intoVariants = go
   where
-    go c@(SerialClosure ins out) = c : concatMap go ins <> go out
-    go (SerialPack _ (_, s)) = go s
-    go (SerialList _ _ s) = go s
-    go (SerialTuple _ ss) = concatMap go ss
-    go (SerialObject _ _ _ rs) = concatMap (go . snd) rs
-    go (SerialOptional _ s) = go s
-    go (SerialVariant _ _ _ as) | intoVariants = concatMap (concatMap go . snd) as
-    go _ = []
+    go c@(SerialClosure {}) = c : concatMap go (serialChildren c)
+    go (SerialVariant {}) | not intoVariants = []
+    go s = concatMap go (serialChildren s)
 
 -- | Every 'SerialObject' (record) reachable at a (de)serialization site in the
 -- manifold, as (record FVar, fields). Retains the enclosing FVar and each field
@@ -1450,14 +1441,8 @@ wireASTs :: Map.Map Int ([SerialAST], [SerialAST], SerialAST) -> [SerialManifold
 wireASTs closureAsts es = concatMap allSerialASTs es <> concat [cs <> bs <> [r] | (cs, bs, r) <- Map.elems closureAsts]
 
 serialVariantsOfAST :: SerialAST -> [SerialAST]
-serialVariantsOfAST v@(SerialVariant _ _ _ as@(_ : _)) = v : concatMap (concatMap serialVariantsOfAST . snd) as
-serialVariantsOfAST (SerialClosure ins out) = concatMap serialVariantsOfAST (ins <> [out])
-serialVariantsOfAST (SerialObject _ _ _ rs) = concatMap (serialVariantsOfAST . snd) rs
-serialVariantsOfAST (SerialList _ _ s) = serialVariantsOfAST s
-serialVariantsOfAST (SerialTuple _ ss) = concatMap serialVariantsOfAST ss
-serialVariantsOfAST (SerialOptional _ s) = serialVariantsOfAST s
-serialVariantsOfAST (SerialPack _ (_, s)) = serialVariantsOfAST s
-serialVariantsOfAST _ = []
+serialVariantsOfAST v@(SerialVariant _ _ _ (_ : _)) = v : concatMap serialVariantsOfAST (serialChildren v)
+serialVariantsOfAST s = concatMap serialVariantsOfAST (serialChildren s)
 
 allSerialASTs :: SerialManifold -> [SerialAST]
 allSerialASTs = runIdentity . surroundFoldSerialManifoldM defaultValue fw
@@ -1605,14 +1590,8 @@ collectPapplySites = runIdentity . surroundFoldSerialManifoldM defaultValue fw
 serialObjectsOfAST :: SerialAST -> [(FVar, [(Key, SerialAST)])]
 serialObjectsOfAST = go
       where
-        go (SerialObject _ v _ rs) = (v, rs) : concatMap (go . snd) rs
-        go (SerialClosure ins out) = concatMap go ins <> go out
-        go (SerialList _ _ s) = go s
-        go (SerialTuple _ ss) = concatMap go ss
-        go (SerialOptional _ s) = go s
-        go (SerialPack _ (_, s)) = go s
-        go (SerialVariant _ _ _ as) = concatMap (concatMap go . snd) as
-        go _ = []
+        go o@(SerialObject _ v _ rs) = (v, rs) : concatMap go (serialChildren o)
+        go s = concatMap go (serialChildren s)
 
 -- | For each nested closure in the given manifolds, compute its serial wire
 -- schemas: the captured (context) arg schemas, the bound (remaining) arg

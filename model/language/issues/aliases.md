@@ -27,6 +27,15 @@
   beside it reduces one step and returns the written type. Reachable
   effect: printed types and CLI metadata of record values; codegen accepts
   either spelling (null-record-payload).
+- **A parameterised recursive alias headed by a list does not build in a
+  pool.** [reproduced, 2026-12-06] Violates ALIAS-7. `type K a = [K a]`
+  or `type L a = [(a, L a)]`, used at `K Int` / `L Int` in a sourced
+  Python or C++ export (`f :: L Int -> L Int; f x = identPy x`), fails
+  "Failed to infer concrete type for L Int: Could not reduce type in
+  broadest scope". The tuple-headed `type M a = (a, [M a])` and
+  `type Pair a = (a, ?(Pair a))`, the unparameterised `type L0 = [(Int,
+  L0)]`, and a call-free export of `L Int` (nexus schema `&1Lat2j^1L`) all
+  build.
 - ALIAS-14 is open, and the unit test "mutually recursive aliases are
   rejected" (`type A = [B]; type B = [A]`, test-suite/unit/Types/SumTypes.hs)
   asserts one answer. If the ruling makes such recursion legal under

@@ -29,6 +29,7 @@ module Morloc.CodeGenerator.NumericLiteral
   ) where
 
 import qualified Data.Scientific as DS
+import qualified Morloc.BaseTypes as BT
 import Morloc.CodeGenerator.Namespace
 import Morloc.Data.Doc
 import qualified Morloc.Monad as MM
@@ -40,10 +41,8 @@ data NumLitSrc
   = IntSrc  Integer
   | RealSrc RealLit
 
--- | Fixed-width integer targets. IVar/UVar are the variable-width
--- Int/UInt whose actual width depends on the backend (32-bit in R and
--- C++, unbounded in Python) -- bounds-checked against UInt max where
--- meaningful.
+-- | Integer targets. IVar is `Int`, the only unbounded one; UVar is
+-- `UInt`, which is 64-bit.
 data IntKind
   = I8 | I16 | I32 | I64 | IVar
   | U8 | U16 | U32 | U64 | UVar
@@ -70,51 +69,47 @@ resolveNumericLiteral
   -> SerialAST   -- ^ what the wire slot needs
   -> MorlocMonad ResolvedNumLit
 resolveNumericLiteral i src s = case (src, s) of
-  (IntSrc n, SerialInt8  _)   -> checkIntRange i "I8"   n (-128) 127                >> pure (ResolvedInt I8   n)
-  (IntSrc n, SerialInt16 _)   -> checkIntRange i "I16"  n (-32768) 32767            >> pure (ResolvedInt I16  n)
-  (IntSrc n, SerialInt32 _)   -> checkIntRange i "I32"  n (-2147483648) 2147483647  >> pure (ResolvedInt I32  n)
-  (IntSrc n, SerialInt64 _)   -> checkIntRange i "I64"  n (-9223372036854775808) 9223372036854775807
-                                                                                     >> pure (ResolvedInt I64  n)
-  (IntSrc n, SerialInt   _)   -> pure (ResolvedInt IVar n)
-  (IntSrc n, SerialUInt8  _)  -> checkIntRange i "U8"  n 0 255                     >> pure (ResolvedInt U8   n)
-  (IntSrc n, SerialUInt16 _)  -> checkIntRange i "U16" n 0 65535                   >> pure (ResolvedInt U16  n)
-  (IntSrc n, SerialUInt32 _)  -> checkIntRange i "U32" n 0 4294967295              >> pure (ResolvedInt U32  n)
-  (IntSrc n, SerialUInt64 _)  -> checkIntRange i "U64" n 0 18446744073709551615    >> pure (ResolvedInt U64  n)
-  (IntSrc n, SerialUInt   _)  -> checkIntRange i "UInt"   n 0 18446744073709551615    >> pure (ResolvedInt UVar n)
+  (IntSrc n, SerialPrim _ PInt) -> pure (ResolvedInt IVar n)
+  (IntSrc n, SerialPrim _ p)
+    | Just k <- intKind p, Just (lo, hi) <- primIntRange p ->
+        checkIntRange i (primName p) n lo hi >> pure (ResolvedInt k n)
 
   -- Integer promoted to real: bounds-check against the IEEE-754 max of
   -- the target width. fromInteger is total on Scientific (arbitrary
   -- precision); toRealFloat collapses out-of-range to infinity, which
   -- isInfinite detects.
-  (IntSrc n, SerialFloat32 _) -> promoteInt i F32 f32Bound n
-  (IntSrc n, SerialFloat64 _) -> promoteInt i F64 f64Bound n
-  (IntSrc n, SerialReal    _) -> promoteInt i F64 f64Bound n
+  (IntSrc n, SerialPrim _ PF32) -> promoteInt i F32 f32Bound n
+  (IntSrc n, SerialPrim _ PF64) -> promoteInt i F64 f64Bound n
+  (IntSrc n, SerialPrim _ PReal) -> promoteInt i F64 f64Bound n
 
-  (RealSrc r, SerialFloat32 _) -> checkRealRange i "F32" f32Bound r checkF32Overflow >> pure (ResolvedReal F32 r)
-  (RealSrc r, SerialFloat64 _) -> checkRealRange i "F64" f64Bound r checkF64Overflow >> pure (ResolvedReal F64 r)
-  (RealSrc r, SerialReal    _) -> checkRealRange i "F64" f64Bound r checkF64Overflow >> pure (ResolvedReal F64 r)
+  (RealSrc r, SerialPrim _ PF32) -> checkRealRange i "F32" f32Bound r checkF32Overflow >> pure (ResolvedReal F32 r)
+  (RealSrc r, SerialPrim _ PF64) -> checkRealRange i "F64" f64Bound r checkF64Overflow >> pure (ResolvedReal F64 r)
+  (RealSrc r, SerialPrim _ PReal) -> checkRealRange i "F64" f64Bound r checkF64Overflow >> pure (ResolvedReal F64 r)
 
   -- Real source at integer target is rejected at typecheck (RealS's
   -- checkE only accepts real base types); non-numeric SerialAST likewise
   -- should never reach codegen for a numeric literal.
-  (RealSrc _, _) | Just name <- integerSerialName s ->
+  (RealSrc _, SerialPrim _ p) | primIsInteger p ->
       MM.throwCompilerBugAt i $
-        "RealS reached codegen against" <+> name <+> "target; typecheck should have rejected"
+        "RealS reached codegen against" <+> primName p <+> "target; typecheck should have rejected"
   _ -> MM.throwCompilerBugAt i
          "numeric literal reached codegen at a non-numeric wire slot"
 
-integerSerialName :: SerialAST -> Maybe MDoc
-integerSerialName (SerialInt8   _) = Just "I8"
-integerSerialName (SerialInt16  _) = Just "I16"
-integerSerialName (SerialInt32  _) = Just "I32"
-integerSerialName (SerialInt64  _) = Just "I64"
-integerSerialName (SerialInt    _) = Just "Int"
-integerSerialName (SerialUInt8  _) = Just "U8"
-integerSerialName (SerialUInt16 _) = Just "U16"
-integerSerialName (SerialUInt32 _) = Just "U32"
-integerSerialName (SerialUInt64 _) = Just "U64"
-integerSerialName (SerialUInt   _) = Just "UInt"
-integerSerialName _                = Nothing
+primName :: Prim -> MDoc
+primName = pretty . unTVar . BT.primTVar
+
+intKind :: Prim -> Maybe IntKind
+intKind p = case p of
+  PI8 -> Just I8
+  PI16 -> Just I16
+  PI32 -> Just I32
+  PI64 -> Just I64
+  PU8 -> Just U8
+  PU16 -> Just U16
+  PU32 -> Just U32
+  PU64 -> Just U64
+  PUInt -> Just UVar
+  _ -> Nothing
 
 -- Integer promoted to a real target: report as an "Integer literal"
 -- overflow, not a "Float literal" one, so the diagnostic matches the

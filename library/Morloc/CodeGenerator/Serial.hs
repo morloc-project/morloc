@@ -41,7 +41,6 @@ module Morloc.CodeGenerator.Serial
   , serialAstSources
   , chooseSerializationCycle
   , isSerializable
-  , prettySerialOne
   , serialAstToType
   , serialAstToNativeType
   , shallowType
@@ -121,21 +120,7 @@ serialAstToTypeWith' onPack onClosure = go
     go (SerialRec v ps) = RecF v ps
     go (SerialEnum v ps ns) = EnumF v ps ns
     go (SerialVariant v ps _ as) = VariantF v ps [(n, map go fs) | (n, fs) <- as]
-    go (SerialReal x) = VarF x
-    go (SerialFloat32 x) = VarF x
-    go (SerialFloat64 x) = VarF x
-    go (SerialInt x) = VarF x
-    go (SerialInt8 x) = VarF x
-    go (SerialInt16 x) = VarF x
-    go (SerialInt32 x) = VarF x
-    go (SerialInt64 x) = VarF x
-    go (SerialUInt x) = VarF x
-    go (SerialUInt8 x) = VarF x
-    go (SerialUInt16 x) = VarF x
-    go (SerialUInt32 x) = VarF x
-    go (SerialUInt64 x) = VarF x
-    go (SerialBool x) = VarF x
-    go (SerialString x) = VarF x
+    go (SerialPrim x _) = VarF x
     go (SerialIFile x _) = VarF x
     go (SerialOStream x _) = VarF x
     go (SerialIStream x _) = VarF x
@@ -346,19 +331,13 @@ checkComparable i intr tdoc ast = case incomparable ast of
         <> "): the type holds" <+> what <> ". Write an Eq or Ord instance for it instead."
   where
     incomparable s0 = case s0 of
-      SerialPack _ (_, s) -> incomparable s
-      SerialList _ _ s -> incomparable s
-      SerialOptional _ s -> incomparable s
-      SerialTuple _ ss -> firstOf ss
       SerialObject NamTable _ _ _ -> Just "a table"
-      SerialObject _ _ _ rs -> firstOf (map snd rs)
-      SerialVariant _ _ _ arms -> firstOf (concatMap snd arms)
       SerialIFile {} -> Just "a file handle"
       SerialOStream {} -> Just "a stream"
       SerialIStream {} -> Just "a stream"
       SerialClosure {} -> Just "a function"
       SerialUnknown _ -> Just "a type the program leaves undetermined"
-      _ -> Nothing
+      _ -> firstOf (serialKids s0)
     firstOf = listToMaybe . mapMaybe incomparable
 
 -- | True when a function appears anywhere in a concrete type. A suspension
@@ -384,15 +363,9 @@ containsFunF _ = False
 -- a bare slot id, which holds no string bytes. A back-reference is excluded
 -- too: the declaration it refers to is walked where it stands.
 serialAstHasString :: SerialAST -> Bool
-serialAstHasString (SerialString _) = True
-serialAstHasString (SerialList _ _ s) = serialAstHasString s
-serialAstHasString (SerialTuple _ ss) = any serialAstHasString ss
-serialAstHasString (SerialObject _ _ _ rs) = any (serialAstHasString . snd) rs
-serialAstHasString (SerialPack _ (_, s)) = serialAstHasString s
-serialAstHasString (SerialOptional _ s) = serialAstHasString s
-serialAstHasString (SerialVariant _ _ _ arms) = any (any serialAstHasString . snd) arms
+serialAstHasString (SerialPrim _ PStr) = True
 serialAstHasString (SerialClosure captured _) = any serialAstHasString captured
-serialAstHasString _ = False
+serialAstHasString s = any serialAstHasString (serialKids s)
 
 encode64 :: Int -> String
 encode64 i
@@ -483,21 +456,7 @@ serialAstToSchemaWith renderHint ast = emit [] ast
           <> foldl (<>) "" [ encodeKey n <> encode64D (length fs)
                                <> foldl (<>) "" (map (emit p) fs)
                            | (n, fs) <- as ]
-    emit _ (SerialReal v) = renderHint v <> "f8" -- 64 bit float
-    emit _ (SerialFloat32 v) = renderHint v <> "f4"
-    emit _ (SerialFloat64 v) = renderHint v <> "f8"
-    emit _ (SerialInt v) = renderHint v <> "j"
-    emit _ (SerialInt8 v) = renderHint v <> "i1"
-    emit _ (SerialInt16 v) = renderHint v <> "i2"
-    emit _ (SerialInt32 v) = renderHint v <> "i4"
-    emit _ (SerialInt64 v) = renderHint v <> "i8"
-    emit _ (SerialUInt v) = renderHint v <> "u8"
-    emit _ (SerialUInt8 v) = renderHint v <> "u1"
-    emit _ (SerialUInt16 v) = renderHint v <> "u2"
-    emit _ (SerialUInt32 v) = renderHint v <> "u4"
-    emit _ (SerialUInt64 v) = renderHint v <> "u8"
-    emit _ (SerialBool v) = renderHint v <> "b"
-    emit _ (SerialString v) = renderHint v <> "s"
+    emit _ (SerialPrim v p) = renderHint v <> primSchemaCode p
     -- A handle names its file's schema as a counted, closed string, so a
     -- reopen can check the file against it.
     emit _ (SerialIFile v s) = renderHint v <> "F" <> storageSchema s
@@ -527,7 +486,7 @@ serialAstToSchemaWith renderHint ast = emit [] ast
 -- argument packets), whatever its signature.
 closureWireSchema :: DT.Text
 closureWireSchema = render . serialAstToGeneralSchema $
-  SerialTuple v [SerialString v, SerialInt v, SerialList v Nothing (SerialList v Nothing (SerialUInt8 v))]
+  SerialTuple v [SerialPrim v PStr, SerialPrim v PInt, SerialList v Nothing (SerialList v Nothing (SerialPrim v PU8))]
   where
     v = FV (TV "") (CV "")
 
@@ -558,23 +517,9 @@ wireShape (SerialList _ _ s) = WList (wireShape s)
 wireShape (SerialObject NamTable _ _ _) = WTable
 wireShape (SerialOptional _ s) = WOptional (wireShape s)
 wireShape (SerialEnum {}) = WEnum
-wireShape (SerialString _) = WStr
+wireShape (SerialPrim _ p) = primWireShape p
 wireShape (SerialIFile _ _) = WIFile
-wireShape (SerialBool _) = WScalar WBool
-wireShape (SerialInt _) = WScalar WBigInt
 wireShape (SerialNull _) = WScalar WNull
-wireShape (SerialInt8 _) = WScalar (WSInt 1)
-wireShape (SerialInt16 _) = WScalar (WSInt 2)
-wireShape (SerialInt32 _) = WScalar (WSInt 4)
-wireShape (SerialInt64 _) = WScalar (WSInt 8)
-wireShape (SerialUInt _) = WScalar (WUInt 8)
-wireShape (SerialUInt8 _) = WScalar (WUInt 1)
-wireShape (SerialUInt16 _) = WScalar (WUInt 2)
-wireShape (SerialUInt32 _) = WScalar (WUInt 4)
-wireShape (SerialUInt64 _) = WScalar (WUInt 8)
-wireShape (SerialFloat32 _) = WScalar (WFloat 4)
-wireShape (SerialFloat64 _) = WScalar (WFloat 8)
-wireShape (SerialReal _) = WScalar (WFloat 8)
 wireShape _ = WCompound
 
 isFixedWidthShape :: WireShape -> Bool
@@ -582,6 +527,43 @@ isFixedWidthShape (WScalar WBigInt) = False
 isFixedWidthShape (WScalar WNull) = False
 isFixedWidthShape (WScalar _) = True
 isFixedWidthShape _ = False
+
+primWireShape :: Prim -> WireShape
+primWireShape p = case p of
+  PBool -> WScalar WBool
+  PStr -> WStr
+  PReal -> WScalar (WFloat 8)
+  PF32 -> WScalar (WFloat 4)
+  PF64 -> WScalar (WFloat 8)
+  PInt -> WScalar WBigInt
+  PI8 -> WScalar (WSInt 1)
+  PI16 -> WScalar (WSInt 2)
+  PI32 -> WScalar (WSInt 4)
+  PI64 -> WScalar (WSInt 8)
+  PUInt -> WScalar (WUInt 8)
+  PU8 -> WScalar (WUInt 1)
+  PU16 -> WScalar (WUInt 2)
+  PU32 -> WScalar (WUInt 4)
+  PU64 -> WScalar (WUInt 8)
+
+-- | A primitive's token in the schema text.
+primSchemaCode :: Prim -> MDoc
+primSchemaCode p = case p of
+  PBool -> "b"
+  PStr -> "s"
+  PReal -> "f8"
+  PF32 -> "f4"
+  PF64 -> "f8"
+  PInt -> "j"
+  PI8 -> "i1"
+  PI16 -> "i2"
+  PI32 -> "i4"
+  PI64 -> "i8"
+  PUInt -> "u8"
+  PU8 -> "u1"
+  PU16 -> "u2"
+  PU32 -> "u4"
+  PU64 -> "u8"
 
 -- | The container nodes enclosing the node being emitted, innermost
 -- first: each entry is a node's type name, the arguments it was
@@ -639,9 +621,7 @@ refersFrom path wire n = case n of
   SerialObject NamTable _ _ _ -> refersTo path wire n
   SerialObject _ (FV name _) ps _ -> refersTo (pushDecl path name ps) wire n
   SerialVariant (FV name _) ps _ _ -> refersTo (pushDecl path name ps) wire n
-  SerialPack _ _ -> refersTo path wire n
-  SerialOptional _ _ -> refersTo path wire n
-  _ -> False
+  _ -> refersTo path wire n
 
 -- | A serial AST and every subtree under it ('serialKids').
 serialSubtrees :: SerialAST -> [SerialAST]
@@ -656,35 +636,8 @@ serialAstSources s = concat [[val (typePackerForward p), val (typePackerReverse 
 -- are not children.
 serialKids :: SerialAST -> [SerialAST]
 serialKids node = case node of
-  SerialPack _ (_, s) -> [s]
-  SerialList _ _ s -> [s]
-  SerialTuple _ ss -> ss
-  SerialObject _ _ _ rs -> map snd rs
-  SerialOptional _ s -> [s]
-  SerialVariant _ _ _ as -> concatMap snd as
-  SerialIFile {} -> []
-  SerialOStream {} -> []
-  SerialIStream {} -> []
   SerialClosure {} -> []
-  SerialRec {} -> []
-  SerialEnum {} -> []
-  SerialUnknown {} -> []
-  SerialNull {} -> []
-  SerialReal {} -> []
-  SerialFloat32 {} -> []
-  SerialFloat64 {} -> []
-  SerialInt {} -> []
-  SerialInt8 {} -> []
-  SerialInt16 {} -> []
-  SerialInt32 {} -> []
-  SerialInt64 {} -> []
-  SerialUInt {} -> []
-  SerialUInt8 {} -> []
-  SerialUInt16 {} -> []
-  SerialUInt32 {} -> []
-  SerialUInt64 {} -> []
-  SerialBool {} -> []
-  SerialString {} -> []
+  _ -> serialChildren node
 
 -- | Make a sub-tree of a serial AST self-contained, so it can be emitted
 -- as a schema of its own.
@@ -770,21 +723,7 @@ shallowType (SerialList v (Just d) s) = AppF (VarF v) [KiA d, TyA (shallowType s
 shallowType (SerialList v Nothing s) = AppF (VarF v) [TyA (shallowType s)]
 shallowType (SerialTuple v ss) = AppF (VarF v) $ map (TyA . shallowType) ss
 shallowType (SerialObject o n ps rs) = NamF o n ps (map (second shallowType) rs)
-shallowType (SerialReal x) = VarF x
-shallowType (SerialFloat32 x) = VarF x
-shallowType (SerialFloat64 x) = VarF x
-shallowType (SerialInt x) = VarF x
-shallowType (SerialInt8 x) = VarF x
-shallowType (SerialInt16 x) = VarF x
-shallowType (SerialInt32 x) = VarF x
-shallowType (SerialInt64 x) = VarF x
-shallowType (SerialUInt x) = VarF x
-shallowType (SerialUInt8 x) = VarF x
-shallowType (SerialUInt16 x) = VarF x
-shallowType (SerialUInt32 x) = VarF x
-shallowType (SerialUInt64 x) = VarF x
-shallowType (SerialBool x) = VarF x
-shallowType (SerialString x) = VarF x
+shallowType (SerialPrim x _) = VarF x
 shallowType (SerialIFile x _) = VarF x
 shallowType (SerialOStream x _) = VarF x
 shallowType (SerialIStream x _) = VarF x
@@ -942,21 +881,7 @@ setSerialHead v ps s = case s of
   SerialEnum _ _ ns -> SerialEnum v ps ns
   SerialVariant (FV g _) qs c as -> renameRefs g qs (SerialVariant v ps c as)
   SerialRec _ _ -> s
-  SerialReal _ -> SerialReal v
-  SerialFloat32 _ -> SerialFloat32 v
-  SerialFloat64 _ -> SerialFloat64 v
-  SerialInt _ -> SerialInt v
-  SerialInt8 _ -> SerialInt8 v
-  SerialInt16 _ -> SerialInt16 v
-  SerialInt32 _ -> SerialInt32 v
-  SerialInt64 _ -> SerialInt64 v
-  SerialUInt _ -> SerialUInt v
-  SerialUInt8 _ -> SerialUInt8 v
-  SerialUInt16 _ -> SerialUInt16 v
-  SerialUInt32 _ -> SerialUInt32 v
-  SerialUInt64 _ -> SerialUInt64 v
-  SerialBool _ -> SerialBool v
-  SerialString _ -> SerialString v
+  SerialPrim _ p -> SerialPrim v p
   SerialIFile _ s -> SerialIFile v s
   SerialOStream _ s -> SerialOStream v s
   SerialIStream _ s -> SerialIStream v s
@@ -1007,21 +932,7 @@ checkTableColumns m cols =
 -- primitive, a string, or an optional of one.
 isArrowColumn :: SerialAST -> Bool
 isArrowColumn (SerialOptional _ inner) = isArrowColumn inner
-isArrowColumn (SerialReal _) = True
-isArrowColumn (SerialFloat32 _) = True
-isArrowColumn (SerialFloat64 _) = True
-isArrowColumn (SerialInt _) = True
-isArrowColumn (SerialInt8 _) = True
-isArrowColumn (SerialInt16 _) = True
-isArrowColumn (SerialInt32 _) = True
-isArrowColumn (SerialInt64 _) = True
-isArrowColumn (SerialUInt _) = True
-isArrowColumn (SerialUInt8 _) = True
-isArrowColumn (SerialUInt16 _) = True
-isArrowColumn (SerialUInt32 _) = True
-isArrowColumn (SerialUInt64 _) = True
-isArrowColumn (SerialBool _) = True
-isArrowColumn (SerialString _) = True
+isArrowColumn (SerialPrim _ _) = True
 isArrowColumn _ = False
 
 -- | Nested tables are not supported yet: a table inside a list, tuple,
@@ -1207,21 +1118,7 @@ makeSerialAST m lang t0 = do
         dispatchVarF
           | BT.isTableU finalType = return $ SerialObject NamTable v [] []
           | finalType == BT.unitU = return $ SerialNull v
-          | finalType == BT.boolU = return $ SerialBool v
-          | finalType == BT.strU = return $ SerialString v
-          | finalType == BT.realU = return $ SerialReal v
-          | finalType == BT.f32U = return $ SerialFloat32 v
-          | finalType == BT.f64U = return $ SerialFloat64 v
-          | finalType == BT.intU = return $ SerialInt v
-          | finalType == BT.i8U = return $ SerialInt8 v
-          | finalType == BT.i16U = return $ SerialInt16 v
-          | finalType == BT.i32U = return $ SerialInt32 v
-          | finalType == BT.i64U = return $ SerialInt64 v
-          | finalType == BT.uintU = return $ SerialUInt v
-          | finalType == BT.u8U = return $ SerialUInt8 v
-          | finalType == BT.u16U = return $ SerialUInt16 v
-          | finalType == BT.u32U = return $ SerialUInt32 v
-          | finalType == BT.u64U = return $ SerialUInt64 v
+          | VarU tv <- finalType, Just p <- BT.primOfTVar tv = return $ SerialPrim v p
           -- A `data` type is nominal and closed; its constructor names
           -- come straight from the declaration.
           --
@@ -1945,21 +1842,7 @@ isSerializable (SerialPack _ _) = False
 isSerializable (SerialList _ _ x) = isSerializable x
 isSerializable (SerialTuple _ xs) = all isSerializable xs
 isSerializable (SerialObject _ _ _ rs) = all (isSerializable . snd) rs
-isSerializable (SerialReal _) = True
-isSerializable (SerialFloat32 _) = True
-isSerializable (SerialFloat64 _) = True
-isSerializable (SerialInt _) = True
-isSerializable (SerialInt8 _) = True
-isSerializable (SerialInt16 _) = True
-isSerializable (SerialInt32 _) = True
-isSerializable (SerialInt64 _) = True
-isSerializable (SerialUInt _) = True
-isSerializable (SerialUInt8 _) = True
-isSerializable (SerialUInt16 _) = True
-isSerializable (SerialUInt32 _) = True
-isSerializable (SerialUInt64 _) = True
-isSerializable (SerialBool _) = True
-isSerializable (SerialString _) = True
+isSerializable (SerialPrim _ _) = True
 isSerializable (SerialIFile _ _) = True
 isSerializable (SerialOStream _ _) = True
 isSerializable (SerialIStream _ _) = True
@@ -1973,41 +1856,6 @@ isSerializable (SerialEnum _ _ _) = True
 isSerializable (SerialVariant _ _ c as) = c || all (all isSerializable . snd) as
 -- A value of a type this language does not know stays in its serial form.
 isSerializable (SerialUnknown _) = True
-
-prettySerialOne :: SerialAST -> MDoc
-prettySerialOne (SerialPack _ _) = "SerialPack"
-prettySerialOne (SerialList v _ x) = "SerialList" <> angles (pretty v) <> parens (prettySerialOne x)
-prettySerialOne (SerialTuple v xs) = "SerialTuple" <> angles (pretty v) <> tupled (map prettySerialOne xs)
-prettySerialOne (SerialObject r _ _ rs) =
-  block 4 ("SerialObject@" <> viaShow r) $
-    vsep (map (\(k, v) -> parens (viaShow k) <> "=" <> prettySerialOne v) rs)
-prettySerialOne (SerialEnum v _ ns) =
-  "SerialEnum" <> angles (pretty v) <> tupled (map pretty ns)
-prettySerialOne (SerialVariant v _ _ as) =
-  "SerialVariant" <> angles (pretty v) <> tupled [pretty n | (n, _) <- as]
-prettySerialOne (SerialReal _) = "SerialReal"
-prettySerialOne (SerialFloat32 _) = "SerialFloat32"
-prettySerialOne (SerialFloat64 _) = "SerialFloat64"
-prettySerialOne (SerialInt _) = "SerialInt"
-prettySerialOne (SerialInt8 _) = "SerialInt8"
-prettySerialOne (SerialInt16 _) = "SerialInt16"
-prettySerialOne (SerialInt32 _) = "SerialInt32"
-prettySerialOne (SerialInt64 _) = "SerialInt64"
-prettySerialOne (SerialUInt _) = "SerialUInt"
-prettySerialOne (SerialUInt8 _) = "SerialUInt8"
-prettySerialOne (SerialUInt16 _) = "SerialUInt16"
-prettySerialOne (SerialUInt32 _) = "SerialUInt32"
-prettySerialOne (SerialUInt64 _) = "SerialUInt64"
-prettySerialOne (SerialBool _) = "SerialBool"
-prettySerialOne (SerialString _) = "SerialString"
-prettySerialOne (SerialIFile _ _) = "SerialIFile"
-prettySerialOne (SerialOStream _ _) = "SerialOStream"
-prettySerialOne (SerialIStream _ _) = "SerialIStream"
-prettySerialOne (SerialClosure _ _) = "SerialClosure"
-prettySerialOne (SerialNull _) = "SerialNull"
-prettySerialOne (SerialOptional _ x) = "SerialOptional" <> parens (prettySerialOne x)
-prettySerialOne (SerialRec v _) = "SerialRec" <> angles (pretty v)
-prettySerialOne (SerialUnknown _) = "SerialUnknown"
 
 -- | Build a SerialAST for a general (nexus-side) type. The Set
 -- parameter tracks alias names currently being expanded so a
@@ -2035,27 +1883,7 @@ generalTypeToSerialAST i t = generalTypeToSerialAST' i Set.empty t
 -- own reference to itself -- so it matches by name.
 generalTypeToSerialAST' :: Int -> Set.Set Type -> Type -> MorlocMonad SerialAST
 generalTypeToSerialAST' i anc (VarT v)
-  | v == BT.real = return $ SerialReal (FV v (CV ""))
-  -- Dispatch f32/f64 to the precision-specific SerialAST constructors,
-  -- not SerialReal. checkRealBounds (and any future bound check) keys off
-  -- this distinction to bound a literal against its target type's range
-  -- (Float32 max ~3.4e38 vs Float64 max ~1.8e308). Collapsing both to
-  -- SerialReal makes Float32 overflow checks silently fall through to
-  -- the Float64 path.
-  | v == BT.f32 = return $ SerialFloat32 (FV v (CV ""))
-  | v == BT.f64 = return $ SerialFloat64 (FV v (CV ""))
-  | v == BT.int = return $ SerialInt (FV v (CV ""))
-  | v == BT.uint = return $ SerialUInt (FV v (CV ""))
-  | v == BT.i8 = return $ SerialInt8 (FV v (CV ""))
-  | v == BT.i16 = return $ SerialInt16 (FV v (CV ""))
-  | v == BT.i32 = return $ SerialInt32 (FV v (CV ""))
-  | v == BT.i64 = return $ SerialInt64 (FV v (CV ""))
-  | v == BT.u8 = return $ SerialUInt8 (FV v (CV ""))
-  | v == BT.u16 = return $ SerialUInt16 (FV v (CV ""))
-  | v == BT.u32 = return $ SerialUInt32 (FV v (CV ""))
-  | v == BT.u64 = return $ SerialUInt64 (FV v (CV ""))
-  | v == BT.bool = return $ SerialBool (FV v (CV ""))
-  | v == BT.str = return $ SerialString (FV v (CV ""))
+  | Just p <- BT.primOfTVar v = return $ SerialPrim (FV v (CV "")) p
   | v == BT.unit = return $ SerialNull (FV v (CV ""))
   -- A kindless table declared without parameters is a terminal type; it
   -- lowers to the bare @T@ wire token rather than the alias-expansion

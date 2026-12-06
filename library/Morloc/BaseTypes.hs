@@ -31,6 +31,8 @@ module Morloc.BaseTypes
   , u64
   , bool
   , str
+  , primTVar
+  , primOfTVar
   , tuple
   , list
   , vector
@@ -90,7 +92,7 @@ module Morloc.BaseTypes
 
 import Data.Word (Word8)
 import Morloc.Data.Text (Text, pretty)
-import Morloc.CodeGenerator.Namespace (TypeF (..), TArg (..), FVar (..), CVar (..))
+import Morloc.CodeGenerator.Namespace (TypeF (..), TArg (..), FVar (..), CVar (..), Prim (..))
 import Morloc.Namespace.Prim (ClassName (..), TVar (..))
 import Morloc.Namespace.Type (Type (..), TypeU (..), emptyEffectSet)
 import Prelude hiding (log)
@@ -151,6 +153,29 @@ bool = TV "Bool"
 
 str :: TVar
 str = TV "Str"
+
+-- | The general type a primitive is.
+primTVar :: Prim -> TVar
+primTVar p = case p of
+  PBool -> bool
+  PStr -> str
+  PReal -> real
+  PF32 -> f32
+  PF64 -> f64
+  PInt -> int
+  PI8 -> i8
+  PI16 -> i16
+  PI32 -> i32
+  PI64 -> i64
+  PUInt -> uint
+  PU8 -> u8
+  PU16 -> u16
+  PU32 -> u32
+  PU64 -> u64
+
+-- | The primitive a general type name denotes, if any.
+primOfTVar :: TVar -> Maybe Prim
+primOfTVar v = lookup v [(primTVar p, p) | p <- [minBound .. maxBound]]
 
 -- | Sentinel stored in an @close@ intrinsic's schema slot when its argument is
 -- a @Str@ path rather than a stream handle. Codegen sees this marker and emits

@@ -66,9 +66,7 @@ changes that remove each class are in /work/plans/gadt/type-audit.md. All
     unflattened.
   - Codegen: Segment.hs monoHasRec (~172-191) and
     reindexRecShadows (~200-225) skip variants, so a recursion-bearing
-    shadow under a constructor argument is not reindexed; about 13
-    SerialAST walks in Serial.hs each repeat the 16 leaf constructors and
-    several end in a stopping default.
+    shadow under a constructor argument is not reindexed.
   - [read, 2026-12-04] More: Frontend/Typecheck.hs uncoveredEvalIdxs
     (~3299) skips lambdas (diagnostics only).
 - **Checks that pass when they cannot decide.** [read, 2026-11-30] Spec

@@ -627,8 +627,9 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
           -- reads the digits
           let digits = StrN <$> inferVar (Idx vIdx BT.str) <*> pure (T.pack (show x))
           case ast of
-            SerialInt64 _ -> builtLiteral ast tf <$> digits
-            SerialUInt64 _ -> builtLiteral ast tf <$> digits
+            SerialPrim _ PI64 -> builtLiteral ast tf <$> digits
+            SerialPrim _ PU64 -> builtLiteral ast tf <$> digits
+            SerialPrim _ PUInt -> builtLiteral ast tf <$> digits
             _ -> IntN <$> inferVar v <*> pure x
     nativeExpr _ (MonoStr v x) = StrN <$> inferVar v <*> pure x
     -- The complete type comes from the declaration, not from the arm being
@@ -815,7 +816,7 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
 
     -- An R literal takes the form the R decoder gives its type (NATIVE-9):
     -- the runtime builder decides it from the schema, as the decoder does.
-    -- A list of scalars and an I64/U64 scalar go through it; R's own literal
+    -- A list of scalars and an I64/U64/UInt scalar go through it; R's own literal
     -- syntax already gives the decoder's form for other scalars and for
     -- lists of compound values (an R list), which spec-native-9-2 checks.
     builtLiteral :: SerialAST -> TypeF -> NativeExpr -> NativeExpr
@@ -824,21 +825,7 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
 
     scalarElement :: SerialAST -> Bool
     scalarElement e = case e of
-      SerialReal _ -> True
-      SerialFloat32 _ -> True
-      SerialFloat64 _ -> True
-      SerialInt _ -> True
-      SerialInt8 _ -> True
-      SerialInt16 _ -> True
-      SerialInt32 _ -> True
-      SerialInt64 _ -> True
-      SerialUInt _ -> True
-      SerialUInt8 _ -> True
-      SerialUInt16 _ -> True
-      SerialUInt32 _ -> True
-      SerialUInt64 _ -> True
-      SerialBool _ -> True
-      SerialString _ -> True
+      SerialPrim {} -> True
       SerialEnum {} -> True
       _ -> False
 

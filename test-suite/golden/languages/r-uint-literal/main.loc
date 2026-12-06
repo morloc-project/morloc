@@ -1,0 +1,19 @@
+-- A UInt literal above 2^53 reaches R exactly, as a U64 one does.
+module main (big, bigU64)
+
+import root-r
+
+type R => UInt = "integer64"
+
+source R from "f.R" ("ident", "ident" as identU64)
+
+ident :: UInt -> UInt
+identU64 :: U64 -> U64
+
+--' Pass a large UInt literal to R
+big :: Int -> UInt
+big _ = ident 9007199254740993
+
+--' Pass a large U64 literal to R
+bigU64 :: Int -> U64
+bigU64 _ = identU64 9007199254740993

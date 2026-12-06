@@ -209,7 +209,7 @@ lastReadCases =
         serialMarks
           ( NativeLetS 10 (IntN fv 0) $
               NativeLetS 11 (tup [rd 10]) $
-                ReturnS (CacheBodyS ty (SerialInt fv) "c" 1 [(Arg 10 (Native ty), SerialInt fv)] (SerializeS (SerialInt fv) (rd 11)))
+                ReturnS (CacheBodyS ty (SerialPrim fv PInt) "c" 1 [(Arg 10 (Native ty), SerialPrim fv PInt)] (SerializeS (SerialPrim fv PInt) (rd 11)))
           )
           @?= [11]
     -- a do block a let's value holds through a conditional's arm holds what
@@ -316,7 +316,7 @@ poolCall ctx x =
   AppPoolS
     ty
     (PoolCall 1 (Socket (makeLang "py" "py") "pipe-py") ForeignCall [Arg i (Native ty) | i <- ctx])
-    [SerialArgExpr (SerializeS (SerialInt fv) x)]
+    [SerialArgExpr (SerializeS (SerialPrim fv PInt) x)]
 
 -- | The variables a native body marks, in the order they are written.
 nativeMarks :: NativeExpr -> [Int]

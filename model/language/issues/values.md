@@ -242,3 +242,14 @@ on 0.109.0 unless marked.
   (Serial.hs ~1595-1601, `FV (TV "Optional") (CV "optional")`), so a
   meaningless hint is emitted: `<optional>?<mlc_types._local.main.Color>
   e23Red5Green`. Runs today.
+- [reproduced, 2026-12-06] Violates NUM-5. An F32 `@default` that
+  overflows F32 builds: `g :: F32 -> F32` with `@arg --n` and `@default
+  1e100` builds, then every call without `--n` fails "value 1e100 out of
+  range for F32". The nexus default validator (Nexus.hs checkRealLike)
+  checks no float width; NumericLiteral's checkF32Overflow is the rule to
+  share.
+- [speculative, 2026-12-06] NATIVE-9. An R literal of a packed 64-bit type
+  (`newtype Big = UInt` with an R packer, `9007199254740993`) may arrive
+  rounded: Serialize.hs's R literal path reads digits only for a bare
+  I64/U64/UInt form, so a SerialPack falls to the double literal. Needs a
+  golden.

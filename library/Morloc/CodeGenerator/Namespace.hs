@@ -111,6 +111,12 @@ module Morloc.CodeGenerator.Namespace
 
     -- ** Serialization AST
   , SerialAST (..)
+  , Prim (..)
+  , primIntRange
+  , primIsInteger
+  , primIsReal
+  , traverseSerial
+  , serialChildren
   , TypePacker (..)
 
     -- ** Simple fold over expressions
@@ -270,21 +276,7 @@ data SerialAST
     --   3) [ArgF] - the arguments (used as parameters in C++ templates, e.g., map<int, map<int,string>>)
     --   4) [(FVar, SerialAST)] - entries with keys for concrete and general cases
     SerialObject NamType FVar [ArgF] [(Key, SerialAST)]
-  | SerialReal FVar
-  | SerialFloat32 FVar
-  | SerialFloat64 FVar
-  | SerialInt FVar
-  | SerialInt8 FVar
-  | SerialInt16 FVar
-  | SerialInt32 FVar
-  | SerialInt64 FVar
-  | SerialUInt FVar
-  | SerialUInt8 FVar
-  | SerialUInt16 FVar
-  | SerialUInt32 FVar
-  | SerialUInt64 FVar
-  | SerialBool FVar
-  | SerialString FVar
+  | SerialPrim FVar Prim
   -- | Stream handles. The second field is the general (hint-free) form of
   -- what the handle's file stores: `a` for `IFile a`, `[a]` for the
   -- streams. It is printed as a closed schema of its own and is never
@@ -329,6 +321,61 @@ data SerialAST
     SerialUnknown FVar
   deriving (Ord, Eq, Show)
 
+-- | The primitive leaves of a wire form.
+data Prim
+  = PBool | PStr | PReal | PF32 | PF64
+  | PInt | PI8 | PI16 | PI32 | PI64
+  | PUInt | PU8 | PU16 | PU32 | PU64
+  deriving (Eq, Ord, Show, Enum, Bounded)
+
+-- | The values a bounded integer primitive holds. `UInt` is 64-bit.
+primIntRange :: Prim -> Maybe (Integer, Integer)
+primIntRange p = case p of
+  PI8 -> Just (-128, 127)
+  PI16 -> Just (-32768, 32767)
+  PI32 -> Just (-2147483648, 2147483647)
+  PI64 -> Just (-9223372036854775808, 9223372036854775807)
+  PU8 -> Just (0, 255)
+  PU16 -> Just (0, 65535)
+  PU32 -> Just (0, 4294967295)
+  PU64 -> Just (0, 18446744073709551615)
+  PUInt -> primIntRange PU64
+  _ -> Nothing
+
+-- | Whether a primitive is an integer, of fixed width or not.
+primIsInteger :: Prim -> Bool
+primIsInteger p = p == PInt || primIntRange p /= Nothing
+
+-- | Whether a primitive is a floating-point number.
+primIsReal :: Prim -> Bool
+primIsReal p = p == PReal || p == PF32 || p == PF64
+
+-- | One layer of a wire form: apply an action to each child of a node.
+-- The children are a container's elements, fields and arm fields, a
+-- packed node's form, and a closure's argument and result forms. A stream
+-- handle's storage form is a closed schema of its own, not a child.
+traverseSerial :: Applicative f => (SerialAST -> f SerialAST) -> SerialAST -> f SerialAST
+traverseSerial f s = case s of
+  SerialPack v (p, x) -> (\x' -> SerialPack v (p, x')) <$> f x
+  SerialList v d x -> SerialList v d <$> f x
+  SerialTuple v xs -> SerialTuple v <$> traverse f xs
+  SerialObject o v ps rs -> SerialObject o v ps <$> traverse (traverse f) rs
+  SerialOptional v x -> SerialOptional v <$> f x
+  SerialVariant v ps c as -> SerialVariant v ps c <$> traverse (traverse (traverse f)) as
+  SerialClosure ins out -> SerialClosure <$> traverse f ins <*> f out
+  SerialPrim {} -> pure s
+  SerialIFile {} -> pure s
+  SerialOStream {} -> pure s
+  SerialIStream {} -> pure s
+  SerialNull {} -> pure s
+  SerialRec {} -> pure s
+  SerialEnum {} -> pure s
+  SerialUnknown {} -> pure s
+
+-- | The children 'traverseSerial' visits, in order.
+serialChildren :: SerialAST -> [SerialAST]
+serialChildren = getConst . traverseSerial (\x -> Const [x])
+
 
 instance Pretty SerialAST where
   pretty (SerialPack v (packer, s)) =
@@ -344,21 +391,7 @@ instance Pretty SerialAST where
         <+> pretty o
         <+> tupled (map pretty vs)
         <+> encloseSep "{" "}" "," [pretty k <+> "=" <+> pretty p | (k, p) <- rs]
-  pretty (SerialReal v) = parens ("SerialReal" <+> pretty v)
-  pretty (SerialFloat32 v) = parens ("SerialFloat32" <+> pretty v)
-  pretty (SerialFloat64 v) = parens ("SerialFloat64" <+> pretty v)
-  pretty (SerialInt v) = parens ("SerialInt" <+> pretty v)
-  pretty (SerialInt8 v) = parens ("SerialInt8" <+> pretty v)
-  pretty (SerialInt16 v) = parens ("SerialInt16" <+> pretty v)
-  pretty (SerialInt32 v) = parens ("SerialInt32" <+> pretty v)
-  pretty (SerialInt64 v) = parens ("SerialInt64" <+> pretty v)
-  pretty (SerialUInt v) = parens ("SerialUInt" <+> pretty v)
-  pretty (SerialUInt8 v) = parens ("SerialUInt8" <+> pretty v)
-  pretty (SerialUInt16 v) = parens ("SerialUInt16" <+> pretty v)
-  pretty (SerialUInt32 v) = parens ("SerialUInt32" <+> pretty v)
-  pretty (SerialUInt64 v) = parens ("SerialUInt64" <+> pretty v)
-  pretty (SerialBool v) = parens ("SerialBool" <+> pretty v)
-  pretty (SerialString v) = parens ("SerialString" <+> pretty v)
+  pretty (SerialPrim v p) = parens ("SerialPrim" <+> viaShow p <+> pretty v)
   pretty (SerialIFile v s) = parens ("SerialIFile" <+> pretty v <+> pretty s)
   pretty (SerialOStream v s) = parens ("SerialOStream" <+> pretty v <+> pretty s)
   pretty (SerialIStream v s) = parens ("SerialIStream" <+> pretty v <+> pretty s)

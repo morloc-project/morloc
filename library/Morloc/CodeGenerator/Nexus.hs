@@ -351,12 +351,12 @@ findAllLangsSAnno = foldAnnoS (\(AnnoS _ (Idx _ lang) _) -> [lang])
 -- shapes of @json.rs::write_voidstar_raw@.
 mediaSerialValid :: SerialAST -> Bool
 mediaSerialValid ast = case unwrapPack ast of
-  SerialString _ -> True
+  SerialPrim _ PStr -> True
   SerialList _ _ inner -> case unwrapPack inner of
-    SerialUInt8 _ -> True   -- Vector U8
-    SerialString _ -> True  -- [Str]
+    SerialPrim _ PU8 -> True   -- Vector U8
+    SerialPrim _ PStr -> True  -- [Str]
     SerialList _ _ inner2 -> case unwrapPack inner2 of
-      SerialUInt8 _ -> True -- [Vector U8]
+      SerialPrim _ PU8 -> True -- [Vector U8]
       _ -> False
     _ -> False
   _ -> False
@@ -1556,21 +1556,7 @@ tableFormProblem ast = case ast of
     cell enumOk (SerialOptional _ a) = scalar enumOk a
     cell enumOk a = scalar enumOk a
     scalar enumOk a = case a of
-      SerialString _  -> True
-      SerialBool _    -> True
-      SerialInt _     -> True
-      SerialInt8 _    -> True
-      SerialInt16 _   -> True
-      SerialInt32 _   -> True
-      SerialInt64 _   -> True
-      SerialUInt _    -> True
-      SerialUInt8 _   -> True
-      SerialUInt16 _  -> True
-      SerialUInt32 _  -> True
-      SerialUInt64 _  -> True
-      SerialReal _    -> True
-      SerialFloat32 _ -> True
-      SerialFloat64 _ -> True
+      SerialPrim {}   -> True
       SerialEnum {}   -> enumOk
       _               -> False
 
@@ -1764,30 +1750,18 @@ validateValueAgainstAST spelled loc env0 path ast value
 
   -- Primitives.
   (SerialNull _,    Aeson.Null)     -> return ()
-  (SerialBool _,    Aeson.Bool _)   -> return ()
-  (SerialString _,  Aeson.String _) -> return ()
+  (SerialPrim _ PBool, Aeson.Bool _)   -> return ()
+  (SerialPrim _ PStr,  Aeson.String _) -> return ()
   -- Stream-handle types at the JSON CLI boundary appear as the path
   -- string the receiving pool will re-open. Same wire shape as
-  -- SerialString.
+  -- a Str.
   (SerialIFile _ _,   Aeson.String _) -> return ()
   (SerialOStream _ _, Aeson.String _) -> return ()
   (SerialIStream _ _, Aeson.String _) -> return ()
-  (SerialReal _,    v)              -> checkRealLike   loc path ast v
-  (SerialFloat32 _, v)              -> checkRealLike   loc path ast v
-  (SerialFloat64 _, v)              -> checkRealLike   loc path ast v
-  (SerialInt _,     v)              -> checkInteger    loc path ast (Nothing, Nothing) v
-  (SerialInt8 _,    v)              -> checkBoundedInt loc path ast (-128, 127) v
-  (SerialInt16 _,   v)              -> checkBoundedInt loc path ast (-32768, 32767) v
-  (SerialInt32 _,   v)              -> checkBoundedInt loc path ast (-2147483648, 2147483647) v
-  (SerialInt64 _,   v)              -> checkBoundedInt loc path ast (-9223372036854775808, 9223372036854775807) v
-  -- UInt is bigint-capable, so the only constraint is "non-negative";
-  -- use checkInteger with min-only (Just 0, Nothing) instead of a
-  -- fictitious u64 upper bound.
-  (SerialUInt _,    v)              -> checkInteger    loc path ast (Just 0, Nothing) v
-  (SerialUInt8 _,   v)              -> checkBoundedInt loc path ast (0, 255) v
-  (SerialUInt16 _,  v)              -> checkBoundedInt loc path ast (0, 65535) v
-  (SerialUInt32 _,  v)              -> checkBoundedInt loc path ast (0, 4294967295) v
-  (SerialUInt64 _,  v)              -> checkBoundedInt loc path ast (0, 18446744073709551615) v
+  (SerialPrim _ p, v)
+    | primIsReal p -> checkRealLike loc path ast v
+    | Just (lo, hi) <- primIntRange p -> checkInteger loc path ast (Just lo, Just hi) v
+  (SerialPrim _ PInt, v) -> checkInteger loc path ast (Nothing, Nothing) v
 
   -- Optional: null OR the inner type's value.
   (SerialOptional _ _,     Aeson.Null) -> return ()
@@ -1918,17 +1892,8 @@ rootPath = []
 
 integerAst :: SerialAST -> Bool
 integerAst a = case a of
-  SerialInt _    -> True
-  SerialInt8 _   -> True
-  SerialInt16 _  -> True
-  SerialInt32 _  -> True
-  SerialInt64 _  -> True
-  SerialUInt _   -> True
-  SerialUInt8 _  -> True
-  SerialUInt16 _ -> True
-  SerialUInt32 _ -> True
-  SerialUInt64 _ -> True
-  _              -> False
+  SerialPrim _ p -> primIsInteger p
+  _ -> False
 
 -- | Lay out a validator diagnostic as one summary line followed by
 -- blank-separated detail blocks. Keeps Expected / Got on their own
@@ -1974,8 +1939,7 @@ expectedJsonShape = go
   where
     go (SerialPack _ (_, s))         = go s
     go (SerialNull _)                = "null"
-    go (SerialBool _)                = "Bool"
-    go (SerialString _)              = "Str"
+    go (SerialPrim _ p)              = unTVar (MBT.primTVar p)
     -- Name the legal set: for a closed constructor list the whole
     -- vocabulary fits in the message, which is the point of carrying
     -- the names rather than the ordinals.
@@ -1985,19 +1949,6 @@ expectedJsonShape = go
     go (SerialOStream _ _)           = "OStream path (Str)"
     go (SerialIStream _ _)           = "IStream path (Str)"
     go (SerialClosure _ _)           = "function value"
-    go (SerialReal _)                = "Real"
-    go (SerialFloat32 _)             = "F32"
-    go (SerialFloat64 _)             = "F64"
-    go (SerialInt _)                 = "Int"
-    go (SerialInt8 _)                = "I8"
-    go (SerialInt16 _)               = "I16"
-    go (SerialInt32 _)               = "I32"
-    go (SerialInt64 _)               = "I64"
-    go (SerialUInt _)                = "UInt"
-    go (SerialUInt8 _)               = "U8"
-    go (SerialUInt16 _)              = "U16"
-    go (SerialUInt32 _)              = "U32"
-    go (SerialUInt64 _)              = "U64"
     go (SerialOptional _ s)          = go s <> " | null"
     go (SerialList _ Nothing s)      = "[" <> go s <> "]"
     go (SerialList _ (Just (NatLitK n)) s) =
@@ -2014,22 +1965,16 @@ expectedJsonShape = go
 -- the legal bounds when the user's number falls outside the type's
 -- range. Only invoked from the integer arms of 'checkInteger', so
 -- non-numeric nodes here are a compiler bug, not a runtime case.
-expectedRange :: SerialAST -> Text
-expectedRange (SerialPack _ (_, s)) = expectedRange s
-expectedRange (SerialInt _)         = "any integer (BigInt)"
-expectedRange (SerialInt8 _)        = "Int8 in -128 .. 127"
-expectedRange (SerialInt16 _)       = "Int16 in -32768 .. 32767"
-expectedRange (SerialInt32 _)       = "Int32 in -2147483648 .. 2147483647"
-expectedRange (SerialInt64 _)       = "Int64 in -9223372036854775808 .. 9223372036854775807"
-expectedRange (SerialUInt _)        = "UInt >= 0 (BigInt)"
-expectedRange (SerialUInt8 _)       = "U8 in 0 .. 255"
-expectedRange (SerialUInt16 _)      = "U16 in 0 .. 65535"
-expectedRange (SerialUInt32 _)      = "U32 in 0 .. 4294967295"
-expectedRange (SerialUInt64 _)      = "U64 in 0 .. 18446744073709551615"
-expectedRange ast = error
-  $ "expectedRange: non-numeric SerialAST node reached the range reporter; "
-  <> "this indicates 'rangeMismatch' was called outside an integer arm. "
-  <> "Node shape: " <> MT.unpack (expectedJsonShape ast)
+expectedRange :: MDoc -> SerialAST -> MorlocMonad Text
+expectedRange loc (SerialPack _ (_, s)) = expectedRange loc s
+expectedRange _ (SerialPrim _ PInt) = return "any integer (BigInt)"
+expectedRange _ (SerialPrim _ p)
+  | Just (lo, hi) <- primIntRange p =
+      let name = unTVar (MBT.primTVar p)
+          label = if lo < 0 then "Int" <> MT.drop 1 name else name
+       in return $ label <> " in " <> MT.pack (show lo) <> " .. " <> MT.pack (show hi)
+expectedRange loc ast = MM.throwCompilerBug $
+  loc <> ": the range reporter was given a value that is not an integer:" <+> pretty (expectedJsonShape ast)
 
 -- | Accept a JSON Number OR one of the three special-string forms
 -- morloc uses on the wire for non-finite IEEE-754 values
@@ -2040,12 +1985,8 @@ checkRealLike _   _    _   (Aeson.String s)
   | s `elem` ["inf", "-inf", "nan"]         = return ()
 checkRealLike loc path ast v                = typeMismatch loc path ast v
 
--- | Integer check with optional bounds. Bounds are 'Maybe' on each
--- side independently so unbounded-low (e.g. SerialInt, no lower bound
--- because bigint) or unbounded-high (SerialUInt, no upper bound: only
--- non-negative) can be expressed without inventing a sentinel max.
--- Out-of-range values report against the SerialAST's
--- 'expectedJsonShape', which already spells the legal range.
+-- | Integer check with optional bounds; `Int` has none. An out-of-range
+-- value is reported by 'rangeMismatch'.
 checkInteger
   :: MDoc -> JsonPath -> SerialAST
   -> (Maybe Integer, Maybe Integer)  -- (lo, hi)
@@ -2059,22 +2000,17 @@ checkInteger loc path ast (mlo, mhi) (Aeson.Number n)
   | otherwise = typeMismatch loc path ast (Aeson.Number n)
 checkInteger loc path ast _ v = typeMismatch loc path ast v
 
--- | Bounded-integer convenience for sized types. Both bounds required.
-checkBoundedInt
-  :: MDoc -> JsonPath -> SerialAST -> (Integer, Integer) -> Aeson.Value -> MorlocMonad ()
-checkBoundedInt loc path ast (lo, hi) v =
-  checkInteger loc path ast (Just lo, Just hi) v
-
 -- | Range mismatch: the JSON IS a number, but its value falls outside
 -- the type's allowed range. Distinguished from 'typeMismatch' so the
 -- diagnostic says "out of range" rather than "wrong shape" and uses
 -- 'expectedRange' (which spells the legal numeric bounds) instead of
 -- 'expectedJsonShape'.
 rangeMismatch :: MDoc -> JsonPath -> SerialAST -> Aeson.Value -> MorlocMonad ()
-rangeMismatch loc path ast value =
+rangeMismatch loc path ast value = do
+  range <- expectedRange loc ast
   MM.throwRejected $ formatBlock
     [ loc <> ": default" <> pathAt path <> " is out of range."
-    , "Expected: " <> pretty (expectedRange ast)
+    , "Expected: " <> pretty range
     , "Got: " <> pretty (truncateForMsg (jsonGotDisplay value))
     ]
 
@@ -2282,12 +2218,7 @@ packedConstructors = Set.fromList . concatMap go
 
     go s = case s of
       SerialPack v (_, x) -> generalName v : go x
-      SerialList _ _ x -> go x
-      SerialTuple _ xs -> concatMap go xs
-      SerialObject _ _ _ entries -> concatMap (go . snd) entries
-      SerialClosure xs x -> concatMap go xs <> go x
-      SerialOptional _ x -> go x
-      _ -> []
+      _ -> concatMap go (serialChildren s)
 
 -- | What the glossary says about a `data` type: its type parameters, its
 -- own description and, per constructor in declaration order, the
