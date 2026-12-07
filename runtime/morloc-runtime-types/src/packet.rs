@@ -1611,7 +1611,6 @@ pub fn forward_scan_subpackets_capped(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::schema::Schema;
 
     fn arg(source: u8, payload: &[u8]) -> Vec<u8> {
         let h = PacketHeader::new(
@@ -1883,15 +1882,13 @@ mod tests {
     /// The list-shaped value schema `[a]` a stream header must carry (see
     /// make_stream_header_block); tests pass the bare element `a`. The `a`
     /// prefix is the Array schema-string form.
-    fn list_schema(elem: &Schema) -> std::sync::Arc<crate::schema::SchemaRoot> {
-        crate::schema::SchemaRoot::parse(&format!(
-            "a{}", crate::schema::schema_to_string(elem).unwrap()
-        )).unwrap()
+    fn list_schema(elem: &str) -> std::sync::Arc<crate::schema::SchemaRoot> {
+        crate::schema::SchemaRoot::parse(&format!("a{elem}")).unwrap()
     }
 
     /// Helper: build a complete stream file = header + sub-packets + footer + tail.
-    fn build_stream_file(schema: &Schema, schema_str: &str, n: u32) -> Vec<u8> {
-        let mut file = make_stream_header_block(&list_schema(schema)).unwrap();
+    fn build_stream_file(schema_str: &str, n: u32) -> Vec<u8> {
+        let mut file = make_stream_header_block(&list_schema(schema_str)).unwrap();
         for sp in build_subpackets(schema_str, n) {
             file.extend_from_slice(&sp);
         }
@@ -1919,8 +1916,7 @@ mod tests {
     // SLOT-28
     #[test]
     fn repair_keeps_every_complete_sub_packet_and_marks_the_footer_repaired() {
-        let schema = crate::schema::parse_schema("i8").unwrap();
-        let mut whole = make_stream_header_block(&list_schema(&schema)).unwrap();
+        let mut whole = make_stream_header_block(&list_schema("i8")).unwrap();
         for n in [2u64, 0, 1] {
             whole.extend_from_slice(&build_uncompressed_subpacket(n, n as usize * 8));
         }
@@ -1983,8 +1979,7 @@ mod tests {
 
     #[test]
     fn stream_file_roundtrip_with_footer() {
-        let schema = crate::schema::parse_schema("u4").unwrap();
-        let file = build_stream_file(&schema, "u4", 5);
+        let file = build_stream_file("u4", 5);
 
         let tail_off = file.len() - STREAM_TAIL_SIZE;
         let tail: &[u8; STREAM_TAIL_SIZE] = file[tail_off..].try_into().unwrap();
@@ -2006,7 +2001,7 @@ mod tests {
             .unwrap();
         // The header carries the list-shaped value schema `[u4]`, not the
         // bare element `u4`.
-        assert_eq!(recovered_schema, list_schema(&schema).text());
+        assert_eq!(recovered_schema, list_schema("u4").text());
 
         let ranges = enumerate_subpackets(&file);
         assert_eq!(ranges.len(), 5);
@@ -2022,8 +2017,7 @@ mod tests {
     #[test]
     fn stream_file_roundtrip_without_footer() {
         // No footer and no EOF tail.
-        let schema = crate::schema::parse_schema("u4").unwrap();
-        let mut file = make_stream_header_block(&list_schema(&schema)).unwrap();
+        let mut file = make_stream_header_block(&list_schema("u4")).unwrap();
         for sp in build_subpackets("u4", 3) {
             file.extend_from_slice(&sp);
         }
@@ -2042,14 +2036,12 @@ mod tests {
         // (sub-packets) can be concatenated under one of the headers
         // into a single valid stream containing all sub-packets in
         // order.
-        let schema = crate::schema::parse_schema("u4").unwrap();
-
-        let mut a = make_stream_header_block(&list_schema(&schema)).unwrap();
+        let mut a = make_stream_header_block(&list_schema("u4")).unwrap();
         for sp in build_subpackets("u4", 3) {
             a.extend_from_slice(&sp);
         }
 
-        let mut b = make_stream_header_block(&list_schema(&schema)).unwrap();
+        let mut b = make_stream_header_block(&list_schema("u4")).unwrap();
         for v in &[10u32, 11] {
             let pkt = make_mesg_data_packet(&v.to_le_bytes(), "u4");
             b.extend_from_slice(&pkt);

@@ -430,7 +430,7 @@ fn a_list_of_leaves_with_a_leaf_that_is_not_text_aborts_its_batch() {
         write_pieces(h, level, v, false, 0).map_err(|(e, _)| e).unwrap();
         let _ = shm::shfree(v);
         close_handle(h).unwrap();
-        let got = crate::stream::shared_load_stream_file_as_array(path.to_str().unwrap(), Some(&crate::test_support::root_of(&strs))).unwrap();
+        let got = crate::stream::shared_load_stream_file_as_array(path.to_str().unwrap(), Some(&crate::test_support::root("aas"))).unwrap();
         let json = crate::json::voidstar_to_json_string(got, &strs).unwrap();
         let _ = shm::shfree(got);
         assert_eq!(json, "[[\"one\",\"\"],[],[\"three\"]]", "{k}");
@@ -577,7 +577,7 @@ fn a_leaf_str_that_is_not_text_aborts_its_batch() {
     write_leaves(h, level, v, false, None).unwrap();
     let _ = shm::shfree(v);
     close_handle(h).unwrap();
-    let got = crate::stream::shared_load_stream_file_as_array(path.to_str().unwrap(), Some(&crate::test_support::root_of(&strs))).unwrap();
+    let got = crate::stream::shared_load_stream_file_as_array(path.to_str().unwrap(), Some(&crate::test_support::root("as"))).unwrap();
     let json = crate::json::voidstar_to_json_string(got, &strs).unwrap();
     let _ = shm::shfree(got);
     assert_eq!(json, "[\"one\",\"three\"]");

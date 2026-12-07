@@ -60,7 +60,7 @@ numeric array data 64-byte aligned.
 
 ### FMT-7 Schema counts and name lengths are base-64, low digit first
 Status: implemented
-Checked by: test_parse_long_record_key, test_parse_long_recursive_name, test_enum_at_the_count_boundary, test_malformed_count_is_rejected, test_render_wide_schema_roundtrips
+Checked by: test_parse_long_record_key, test_parse_long_recursive_name, test_enum_at_the_count_boundary, test_malformed_count_is_rejected, a_wide_tuple_parses
 Digits 0-9a-zA-Z+/; >= 64 written `=` <low digit> <rest>. Name lengths are
 BYTES.
 
@@ -73,7 +73,7 @@ index, final marker, status (0 closed, 1 paused, 2 failed, 3 repaired by
 
 ### FMT-9 A stream handle's schema names what its file stores
 Status: draft
-Tests: every_printed_schema_parses_and_reprints, golden spec-strm-1-1
+Tests: every_printed_schema_parses_and_means_its_hint_free_form, golden spec-strm-1-1
 `F`, `O` or `I`, then a count (FMT-7) and that many bytes: the canonical,
 closed schema of the file's contents, `a` for `IFile a` and `[a]` for
 `IStream a` and `OStream a`. Every point that makes a handle from a path or
@@ -159,15 +159,20 @@ that tree:
 - The hint-free canonical text of a type is the canonical text of its
   tree with every `<hint>` dropped.
 
-Only the compiler writes schema text, and it writes only canonical text,
-for every schema a program uses (a stream's element `a` and its stored
+Only the compiler writes schema text, with one exception below, and it
+writes only canonical text, for every schema a program uses (a stream's element `a` and its stored
 `[a]` both). The runtime parses schema text once, where it enters: a
 pool's compiled table at first use, or a file or packet header when read.
 Everywhere else it passes the parsed schema. A pool's table gives each
 schema as a pair, its hinted text for the pool and its hint-free text, and
 the parsed schema keeps the hint-free text. The runtime writes only text it
 was given, byte for byte: that hint-free text, or the header of a file it
-read; it never composes, rewrites or canonicalizes a schema. A schema a
+read; it never composes, rewrites or canonicalizes a schema, with one
+exception: a `morloc-nexus view --pattern` packet of a part of the input's
+type (an element, a field, a group) is written by the nexus with the
+runtime's one canonical writer, which is held to the compiler's corpus
+(`schema-canonical.tsv`) by test. A pattern result that means the input's
+type (a slice of a list) is written with the input's text. A schema a
 user gives on the command line (`--schema`) must mean the input's type, and
 the output keeps the input's header. Every comparison of two schemas (FMT-9,
 STRM-1, NOM-7) compares the parsed schemas by the types they mean, never

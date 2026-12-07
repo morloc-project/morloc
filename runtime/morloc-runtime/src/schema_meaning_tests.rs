@@ -212,8 +212,6 @@ fn every_walker_survives_the_deepest_closed_tree() {
             let depth = tree_depth(&s);
             deepest = deepest.max(depth);
             assert!(schemas_compatible(&s, &parse_schema(&text).unwrap()), "{text}");
-            let rendered = crate::schema::schema_to_string(&s).unwrap_or_else(|e| panic!("{text}: {e}"));
-            assert!(schemas_compatible(&s, &parse_schema(&rendered).unwrap()), "{text} renders as {rendered}");
             let cs = crate::cschema::CSchema::from_rust(&s);
             // SAFETY: cs was just built from s and is freed once, below.
             let back = unsafe { crate::cschema::CSchema::to_rust(cs) };
@@ -412,54 +410,17 @@ fn a_file_of_fixed_length_arrays_takes_no_open_length_arrays() {
     assert_eq!(std::fs::read(&a).unwrap(), before, "a refused append changed the file");
 }
 
-/// FMT-12: a schema given for a view must mean the input's type, and the
-/// output keeps the input's header.
+/// FMT-12: a view's output keeps the input's header.
 #[test]
-fn a_view_keeps_the_input_header_and_refuses_another_type() {
+fn a_view_keeps_the_input_header() {
     let _shm = crate::own_test_registry();
-    let dir = crate::test_support::TempDir::new("view_override");
+    let dir = crate::test_support::TempDir::new("view_header");
     let input = dir.join("in.idx");
     let file_text = "a&4Treem24kidsa^4Tree1vj";
     crate::test_support::write_stream(&input, file_text, 0, &["[{\"kids\":[],\"v\":1}]"]);
-    let i = input.to_str().unwrap();
-    for (name, schema) in [("plain.idx", None), ("same.idx", Some("&11am24kids^111vj"))] {
-        let out = dir.join(name);
-        crate::stream::shared_view_stream_to_stream(i, out.to_str().unwrap(), 0, schema).unwrap();
-        assert_eq!(count_in(&out, file_text), 2, "{name}: header and one sub-packet");
-    }
-    let out = dir.join("other.idx");
-    let e = crate::stream::shared_view_stream_to_stream(i, out.to_str().unwrap(), 0, Some("ai8")).unwrap_err();
-    assert!(e.to_string().contains("does not mean the type"), "{e}");
-    assert!(!out.exists(), "a refused view wrote its output");
-}
-
-/// FMT-12: the hint-free text the compiler pairs with each schema it emits
-/// is the text the runtime renders from that schema. Reads the pairs a
-/// build wrote to the directory MORLOC_TEST_SCHEMA_PAIRS names.
-#[test]
-#[ignore = "reads the schema pairs that golden builds wrote under MORLOC_TEST_SCHEMA_PAIRS"]
-fn the_compiler_hint_free_text_is_the_runtime_rendering() {
-    let dir = morloc_runtime_types::env::TEST_SCHEMA_PAIRS.get().expect("MORLOC_TEST_SCHEMA_PAIRS is not set");
-    let mut pairs = std::collections::BTreeSet::new();
-    for entry in std::fs::read_dir(&dir).unwrap() {
-        let text = std::fs::read_to_string(entry.unwrap().path()).unwrap();
-        for line in text.lines() {
-            let (hinted, general) = line.split_once('\t').unwrap_or_else(|| panic!("malformed pair {line:?}"));
-            pairs.insert((hinted.to_string(), general.to_string()));
-        }
-    }
-    assert!(pairs.len() > 100, "only {} pairs were written", pairs.len());
-    let mut wrong = Vec::new();
-    for (hinted, general) in &pairs {
-        for text in [hinted, general] {
-            match parse_schema(text).and_then(|s| crate::schema::schema_to_string(&s)) {
-                Ok(rendered) if rendered == *general => {}
-                Ok(rendered) => wrong.push(format!("{text}: the runtime renders {rendered}, the compiler {general}")),
-                Err(e) => wrong.push(format!("{text}: {e}")),
-            }
-        }
-    }
-    assert!(wrong.is_empty(), "{} of {} pairs differ:\n{}", wrong.len(), pairs.len(), wrong.join("\n"));
+    let out = dir.join("out.idx");
+    crate::stream::shared_view_stream_to_stream(input.to_str().unwrap(), out.to_str().unwrap(), 0).unwrap();
+    assert_eq!(count_in(&out, file_text), 2, "header and one sub-packet");
 }
 
 /// An open writes the hint-free text of the root it is given. A part of a
@@ -471,7 +432,7 @@ fn an_open_writes_the_text_of_its_root() {
     use std::ffi::CString;
     let _shm = crate::own_test_registry();
     let dir = crate::test_support::TempDir::new("open_roots");
-    let table = crate::cschema::schema_table(&[("a<dict>m24kinds2idj", Some("am24kinds2idj"))], false).unwrap();
+    let table = crate::cschema::schema_table(&[("a<dict>m24kinds2idj", Some("am24kinds2idj"))]).unwrap();
     let root = table[0] as *const CSchema;
     let path = dir.join("out.idx");
     let p = CString::new(path.to_str().unwrap()).unwrap();
@@ -505,7 +466,7 @@ fn open_a_part(open: Open) {
     }
     crate::panic_ffi::install(None);
     let _shm = crate::own_test_registry();
-    let table = crate::cschema::schema_table(&[("am24kinds2idj", None)], false).unwrap();
+    let table = crate::cschema::schema_table(&[("am24kinds2idj", None)]).unwrap();
     let part = unsafe { *(*table[0]).parameters } as *const CSchema;
     let mut err = std::ptr::null_mut();
     let _ = morloc_runtime_types::panic::catch(|| unsafe { open(part, c"/nonexistent/out.idx".as_ptr(), &mut err) });
@@ -544,7 +505,7 @@ fn a_part_passed_to_a_cache_store_ends_the_process() {
     let out = rerun_output(child_test!(child_stores_a_cache_entry_under_a_part), &[]);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(morloc_runtime_types::panic::PANIC_EXIT_STATUS), "{stderr}");
-    assert!(stderr.contains("morloc_cache_store: the schema is not a root"), "{stderr}");
+    assert!(stderr.contains("morloc_cache_store: ") && stderr.contains("internal error at morloc-runtime/src/cache.rs") && stderr.contains("part 0 of `am24kinds2idj`"), "{stderr}");
 }
 
 /// FMT-12: a cache entry carries the text of the root it was stored under.
@@ -580,7 +541,7 @@ fn child_stores_a_cache_entry_under_a_root() {
         return;
     }
     let _shm = crate::own_test_registry();
-    let table = crate::cschema::schema_table(&[("a<dict>m24kinds2idj", Some("am24kinds2idj"))], false).unwrap();
+    let table = crate::cschema::schema_table(&[("a<dict>m24kinds2idj", Some("am24kinds2idj"))]).unwrap();
     let root = table[0] as *const CSchema;
     unsafe {
         let v = crate::json::read_json_with_schema(r#"[{"kind":"a","id":1}]"#, CSchema::tree(root)).unwrap();
@@ -601,8 +562,9 @@ fn child_stores_a_cache_entry_under_a_root() {
     unsafe { libc::_exit(0) };
 }
 
-/// The debug trace runs inside a catch, so a schema it cannot print is a
-/// frame that failed to serialize, and the user's exception goes on.
+/// The debug trace runs inside a catch: a part's argument is noted in its
+/// entry as not recorded, a null one as failed, and the user's exception
+/// goes on.
 #[test]
 fn a_debug_frame_under_a_part_or_null_is_recorded_as_failed() {
     use crate::test_support::{child_test, rerun};
@@ -616,7 +578,7 @@ fn with_a_part(f: unsafe fn(*const crate::cschema::CSchema)) {
     }
     crate::panic_ffi::install(None);
     let _shm = crate::own_test_registry();
-    let table = crate::cschema::schema_table(&[("am24kinds2idj", None)], false).unwrap();
+    let table = crate::cschema::schema_table(&[("am24kinds2idj", None)]).unwrap();
     let part = unsafe { *(*table[0]).parameters } as *const CSchema;
     let _ = morloc_runtime_types::panic::catch(|| unsafe { f(part) });
     unsafe { libc::_exit(42) };
@@ -641,7 +603,7 @@ fn child_records_a_debug_frame_under_a_part() {
     }
     crate::panic_ffi::install(None);
     let _shm = crate::own_test_registry();
-    let table = crate::cschema::schema_table(&[("am24kinds2idj", None)], false).unwrap();
+    let table = crate::cschema::schema_table(&[("am24kinds2idj", None)]).unwrap();
     let part = unsafe { *(*table[0]).parameters } as *const CSchema;
     let packet = [0u8; 64];
     let packets = [packet.as_ptr(), packet.as_ptr()];
@@ -654,7 +616,8 @@ fn child_records_a_debug_frame_under_a_part() {
         libc::free(t as *mut libc::c_void);
         text
     };
-    assert!(trace.contains("arg[0] :: ? (serialize failed)") && trace.contains("arg[1] :: ? (serialize failed)"), "{trace}");
+    assert!(trace.contains("arg[0] :: ? (not recorded: ") && trace.contains("part 0 of `am24kinds2idj`"), "{trace}");
+    assert!(trace.contains("arg[1] :: ? (serialize failed)"), "{trace}");
     unsafe { libc::_exit(0) };
 }
 

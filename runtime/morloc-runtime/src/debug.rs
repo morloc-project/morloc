@@ -88,6 +88,8 @@ enum DumpStatus {
     WriteFailed,
     /// The arg could not be decoded, hashed or packed.
     SerializeFailed,
+    /// The arg's schema has no text to record, and why.
+    NoText(String),
 }
 
 struct ArgDump {
@@ -268,10 +270,16 @@ pub(crate) unsafe fn morloc_debug_record_frame(
     for i in 0..n {
         let packet = *packets.add(i);
         let root_schema = *schemas.add(i);
-        let root = if root_schema.is_null() { None } else { crate::cschema::CSchema::root(root_schema) };
-        let Some(root) = root else {
+        if root_schema.is_null() {
             args.push(ArgDump { schema: String::new(), hash: 0, status: DumpStatus::SerializeFailed });
             continue;
+        }
+        let root = match crate::cschema::CSchema::root(root_schema) {
+            Ok(root) => root,
+            Err(e) => {
+                args.push(ArgDump { schema: String::new(), hash: 0, status: DumpStatus::NoText(e.to_string()) });
+                continue;
+            }
         };
         let schema = root.text().to_string();
         let Some(arg) = decode_and_hash(packet, root_schema) else {
@@ -387,6 +395,9 @@ pub(crate) unsafe fn morloc_debug_drain_frames() -> *mut c_char {
                 )),
                 DumpStatus::SerializeFailed => out.push_str(&format!(
                     "    arg[{}] :: {} (serialize failed)\n", j, schema
+                )),
+                DumpStatus::NoText(why) => out.push_str(&format!(
+                    "    arg[{}] :: {} (not recorded: {})\n", j, schema, why
                 )),
             }
         }

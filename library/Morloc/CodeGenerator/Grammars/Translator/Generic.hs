@@ -173,7 +173,6 @@ translate lang srcs es = do
   labels <- collectLogLabels <$> gets stateManifoldConfig
   templates <- collectRenderedTemplates lang
   mapM_ MM.throwError schemaFault
-  dumpSchemaPairs (schemas <> closurePairs closureAsts)
   -- Keep the preamble (runtime bootstrap) at module top / parent load, and pass
   -- the user includes separately so interpreted pools can defer them past the
   -- worker fork (macOS fork-safety); see 'ipIncludes'.

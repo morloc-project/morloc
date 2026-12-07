@@ -784,7 +784,3 @@ pub(crate) fn root(text: &str) -> std::sync::Arc<morloc_runtime_types::schema::S
     morloc_runtime_types::schema::SchemaRoot::parse(text).unwrap_or_else(|e| panic!("{text:?}: {e}"))
 }
 
-/// The root of a tree built in a test, written as the runtime renders it.
-pub(crate) fn root_of(tree: &morloc_runtime_types::schema::Schema) -> std::sync::Arc<morloc_runtime_types::schema::SchemaRoot> {
-    root(&morloc_runtime_types::schema::schema_to_string(tree).unwrap())
-}

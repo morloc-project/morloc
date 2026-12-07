@@ -557,6 +557,9 @@ fn walk_step(schema: &Schema, step: &LinearStep) -> Result<Schema, WalkError> {
             other @ (SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum) => Err(WalkError::ExpectedIndexable { got: other }),
         },
         LinearStep::BracketSlice { .. } => match schema.serial_type {
+            SerialType::Array if schema.array_dim().is_some() && !schema.parameters.is_empty() => {
+                Ok(array_of(reroot_under(schema, &schema.parameters[0])))
+            }
             SerialType::Array => Ok(schema.clone()),
             other @ (SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum) => Err(WalkError::ExpectedSliceable { got: other }),
         },
@@ -916,6 +919,15 @@ mod tests {
     }
 
     #[test]
+    fn a_slice_of_a_fixed_length_array_has_no_fixed_length() {
+        use crate::schema::{parse_schema, schemas_equivalent};
+        for (input, want) in [("a:10i4", "ai4"), ("ai4", "ai4"), ("a:3a:2u1", "aa:2u1"), ("&1Aat2i4^1A", "&1Aat2i4^1A")] {
+            let r = check_pattern_against_schema(&parse_pattern(".[0:3]").unwrap(), &parse_schema(input).unwrap()).unwrap();
+            assert!(schemas_equivalent(&r, &parse_schema(want).unwrap()), "{input}: {r:?}");
+        }
+    }
+
+    #[test]
     fn check_bracket_index_returns_element() {
         let s = array_of(scalar(SerialType::Sint64));
         let p = parse_pattern(".[5]").unwrap();
@@ -961,18 +973,18 @@ mod tests {
     #[test]
     fn group_result_has_the_fmt6_layout() {
         let cases = [
-            ("at2i4s", ".[0:2].(.0;.1)"),
-            ("at2i4s", ".[0:2].(.1;.0)"),
-            ("at2u1i4", ".[0].(.0;.1)"),
-            ("at2f8i1", ".[0:2].(.1;.0)"),
-            ("am24names3agei4", ".[0:10].(.name;.age)"),
+            ("at2i4s", ".[0:2].(.0;.1)", "t2i4s"),
+            ("at2i4s", ".[0:2].(.1;.0)", "t2si4"),
+            ("at2u1i4", ".[0].(.0;.1)", "t2u1i4"),
+            ("at2f8i1", ".[0:2].(.1;.0)", "t2i1f8"),
+            ("am24names3agei4", ".[0:10].(.name;.age)", "t2si4"),
         ];
-        for (schema, pattern) in cases {
+        for (schema, pattern, expected) in cases {
             let input = crate::schema::parse_schema(schema).unwrap();
             let r = check_pattern_against_schema(&parse_pattern(pattern).unwrap(), &input).unwrap();
             let tuple = if r.serial_type == SerialType::Array { &r.parameters[0] } else { &r };
-            let canonical =
-                crate::schema::parse_schema(&crate::schema::schema_to_string(tuple).unwrap()).unwrap();
+            let canonical = crate::schema::parse_schema(expected).unwrap();
+            assert!(crate::schema::schemas_equivalent(tuple, &canonical), "{schema} {pattern}");
             assert_eq!(
                 (tuple.width, &tuple.offsets),
                 (canonical.width, &canonical.offsets),
@@ -990,7 +1002,7 @@ mod tests {
         for (schema, pattern, expected) in cases {
             let input = crate::schema::parse_schema(schema).unwrap();
             let r = check_pattern_against_schema(&parse_pattern(pattern).unwrap(), &input).unwrap();
-            assert_eq!(crate::schema::schema_to_string(&r).unwrap(), expected, "{schema} {pattern}");
+            assert!(crate::schema::schemas_equivalent(&r, &crate::schema::parse_schema(expected).unwrap()), "{schema} {pattern}");
         }
     }
 

@@ -52,7 +52,6 @@ module Morloc.Env
   , testShard
   , testGoldenSnapshot
   , testWriteSchemaCorpus
-  , testSchemaPairs
   ) where
 
 import Data.Char (isDigit, toLower)
@@ -100,7 +99,7 @@ exposePyDir = Var "MORLOC_EXPOSE_PY_DIR" KPath
 exposeRDir = Var "MORLOC_EXPOSE_R_DIR" KPath
 exposeLibDir = Var "MORLOC_EXPOSE_LIB_DIR" KPath
 
-testShadowElaborate, testCheckOwnership, testMoves, testSelect, testShard, testGoldenSnapshot, testWriteSchemaCorpus, testSchemaPairs :: Var
+testShadowElaborate, testCheckOwnership, testMoves, testSelect, testShard, testGoldenSnapshot, testWriteSchemaCorpus :: Var
 testShadowElaborate = Var "MORLOC_TEST_SHADOW_ELABORATE" KBool
 testCheckOwnership = Var "MORLOC_TEST_CHECK_OWNERSHIP" KBool
 testMoves = Var "MORLOC_TEST_MOVES" KBool
@@ -108,7 +107,6 @@ testSelect = Var "MORLOC_TEST_SELECT" KEnum
 testShard = Var "MORLOC_TEST_SHARD" KText
 testGoldenSnapshot = Var "MORLOC_TEST_GOLDEN_SNAPSHOT" KPath
 testWriteSchemaCorpus = Var "MORLOC_TEST_WRITE_SCHEMA_CORPUS" KBool
-testSchemaPairs = Var "MORLOC_TEST_SCHEMA_PAIRS" KPath
 
 allVars :: [Var]
 allVars =
@@ -116,7 +114,7 @@ allVars =
   , managedEnv, immutable, buildHook, bin, strictConda, initIncremental, initVerbose, envContract, progName, poolHash
   , moduleName, moduleLibrary, moduleVersion, moduleDir, planeDir, exposeCppDir, exposePyDir, exposeRDir, exposeLibDir
   , testShadowElaborate, testCheckOwnership, testMoves, testSelect, testShard, testGoldenSnapshot
-  , testWriteSchemaCorpus, testSchemaPairs
+  , testWriteSchemaCorpus
   ]
 
 -- | ENV-11: names morloc no longer reads, with what replaced each; the

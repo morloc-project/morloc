@@ -556,7 +556,7 @@ pub(crate) unsafe fn try_load_stream_packet_file(
         // from outside.
         SerialType::Array if crate::origin::names_stage_file(path) => {
             let requested = CSchema::converted(schema);
-            let named = || requested.text().map(str::to_string);
+            let named = || Ok(requested.name());
             let arr = crate::stream::shared_load_stream_file_as(&path_str, Some((requested.schema(), &named)))?;
             let mut inner_err: *mut c_char = ptr::null_mut();
             let pkt = argument_packet(arr as *mut c_void, schema, &mut inner_err);
@@ -1496,7 +1496,7 @@ unsafe fn try_list_with_config(
             }
         }
     } else {
-        let elem_c_schema = CSchema::from_rust(&rs.parameters[0]);
+        let elem_c_schema: *const CSchema = *(*schema).parameters;
         let mut p: Vec<(usize, String)> = Vec::with_capacity(lines.len());
         let mut elem_err: Option<MorlocError> = None;
         for (line_no, line) in lines.iter().enumerate() {
@@ -1582,7 +1582,6 @@ unsafe fn try_list_with_config(
                 }
             }
         }
-        CSchema::free(elem_c_schema);
         if let Some(e) = elem_err {
             set_errmsg(errmsg, &e);
             return ptr::null_mut();
@@ -1624,7 +1623,7 @@ unsafe fn try_list_with_config(
     // Name the first element the loader refuses.
     let whole = CStr::from_ptr(err).to_string_lossy().into_owned();
     libc::free(err as *mut c_void);
-    let located = first_refused_element(&parts, &rs.parameters[0]);
+    let located = first_refused_element(&parts, *(*schema).parameters);
     let e = match located {
         Some((line, msg)) => {
             let e = MorlocError::Other(format!("form: list: line {}: {}", line, msg));
@@ -1644,10 +1643,9 @@ unsafe fn try_list_with_config(
 /// The first element the loader refuses on its own, and its message.
 unsafe fn first_refused_element(
     parts: &[(usize, String)],
-    elem: &crate::schema::Schema,
+    elem_c: *const CSchema,
 ) -> Option<(usize, String)> {
     use crate::json_ffi::read_json_with_schema;
-    let elem_c = CSchema::from_rust(elem);
     let mut found = None;
     for (line, json) in parts {
         let c = match std::ffi::CString::new(json.as_str()) {
@@ -1667,7 +1665,6 @@ unsafe fn first_refused_element(
         found = Some((*line, msg));
         break;
     }
-    CSchema::free(elem_c);
     found
 }
 
@@ -1881,7 +1878,7 @@ unsafe fn check_packet_schema_matches(
     use morloc_runtime_types::packet::{
         decode_schema_entry, iter_metadata, METADATA_TYPE_SCHEMA_STRING,
     };
-    use morloc_runtime_types::schema::schema_strings_compatible;
+    use morloc_runtime_types::schema::{schemas_compatible, SchemaRoot};
 
     let stored = iter_metadata(meta_bytes)
         .find_map(|(kind, data)| {
@@ -1902,17 +1899,19 @@ unsafe fn check_packet_schema_matches(
         )));
     };
 
-    let requested = CSchema::converted(requested_schema).text()?;
+    let requested = CSchema::converted(requested_schema);
+    let stored_root = SchemaRoot::read_header(&stored, &if path_hint.is_empty() { "the packet".to_string() } else { format!("file '{path_hint}'") })?;
 
-    if !schema_strings_compatible(&stored, &requested) {
+    // FMT-12, NOM-7
+    if !schemas_compatible(stored_root.tree(), requested.schema()) {
         let path_prefix = if path_hint.is_empty() {
             String::new()
         } else {
             format!(" reading '{}'", path_hint)
         };
         return Err(MorlocError::UserThrow(format!(
-            "@load: schema mismatch{}: file has schema `{}`, requested `{}`",
-            path_prefix, stored, requested,
+            "@load: schema mismatch{}: file has schema `{}`, requested {}",
+            path_prefix, stored, requested.name(),
         )));
     }
     Ok(())
@@ -1962,7 +1961,7 @@ pub(crate) unsafe fn load_packet_file(
                 return crate::stream::shared_load_stream_file_as(&path_str, None).map(|p| p as *mut c_void);
             }
             let requested = CSchema::converted(schema);
-            let named = || requested.text().map(str::to_string);
+            let named = || Ok(requested.name());
             return crate::stream::shared_load_stream_file_as(&path_str, Some((requested.schema(), &named)))
                 .map(|p| p as *mut c_void);
         }
@@ -3820,7 +3819,7 @@ mod tests {
     /// lies wholly inside it.
     unsafe fn sent_in_one_block(arg: &morloc_manifest::call_args::CallArg, schema: &str) {
         let rs = crate::schema::parse_schema(schema).unwrap();
-        let cs = CSchema::from_rust(&rs);
+        let cs = CSchema::from_root(&crate::test_support::root(schema));
         let packet = call_arg_packet(arg, cs).unwrap();
         let block = crate::packet_ffi::packet_rptr_block(packet).unwrap().expect("a reference packet");
         assert!(crate::voidstar::within_its_block(block, &rs), "{schema}: the value spans several blocks");
@@ -3864,7 +3863,7 @@ mod tests {
         let _shm = crate::own_test_registry();
         let _arena = crate::eval_arena::enter().unwrap();
         let rs = crate::schema::parse_schema("af8").unwrap();
-        let cs = CSchema::from_rust(&rs);
+        let cs = CSchema::from_root(&crate::test_support::root("af8"));
         let n = 2 * crate::packet::inline_threshold() / 8 + 1;
         let json = format!("[{}]", vec!["1.5"; n].join(","));
         unsafe {
@@ -3947,8 +3946,7 @@ mod tests {
         let header = packet::PacketHeader::data_rptr(packet::PACKET_FORMAT_VOIDSTAR, 8);
         let mut bytes = header.to_bytes().to_vec();
         bytes.extend_from_slice(&0u64.to_le_bytes());
-        let schema = crate::schema::parse_schema("au1").unwrap();
-        let cschema = crate::cschema::CSchema::from_rust(&schema);
+        let cschema = crate::cschema::CSchema::from_root(&crate::test_support::root("au1"));
         let mut err: *mut c_char = ptr::null_mut();
         unsafe {
             let data = libc::malloc(bytes.len()) as *mut u8;
@@ -3965,8 +3963,7 @@ mod tests {
     }
 
     unsafe fn load_bytes(bytes: &[u8], schema: &str) -> Result<*mut c_void, String> {
-        let rs = crate::schema::parse_schema(schema).unwrap();
-        let cs = crate::cschema::CSchema::from_rust(&rs);
+        let cs = crate::cschema::CSchema::from_root(&crate::test_support::root(schema));
         let data = libc::malloc(bytes.len().max(1)) as *mut u8;
         ptr::copy_nonoverlapping(bytes.as_ptr(), data, bytes.len());
         let path = std::ffi::CString::new("x.pkt").unwrap();
@@ -4023,8 +4020,7 @@ mod tests {
             ("s", b"null", "\"null\""),
         ];
         for (schema_str, bytes, expected) in cases {
-            let schema = crate::schema::parse_schema(schema_str).unwrap();
-            let cschema = crate::cschema::CSchema::from_rust(&schema);
+            let cschema = crate::cschema::CSchema::from_root(&crate::test_support::root(schema_str));
             let mut err: *mut c_char = ptr::null_mut();
             unsafe {
                 let data = libc::malloc(bytes.len()) as *mut u8;
@@ -4208,7 +4204,7 @@ mod list_form_tests {
     /// `@form list` of inline text under a schema, as JSON or the error.
     unsafe fn read_list(schema: &str, input: &str) -> Result<String, String> {
         let rs = crate::schema::parse_schema(schema).unwrap();
-        let cs = CSchema::from_rust(&rs);
+        let cs = CSchema::from_root(&crate::test_support::root(schema));
         let buf = libc::malloc(input.len().max(1)) as *mut u8;
         std::ptr::copy_nonoverlapping(input.as_ptr(), buf, input.len());
         let mut err: *mut c_char = ptr::null_mut();

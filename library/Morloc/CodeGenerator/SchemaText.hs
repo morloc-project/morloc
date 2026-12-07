@@ -18,6 +18,7 @@ module Morloc.CodeGenerator.SchemaText
   ( SchemaNode (..)
   , SchemaGraph (..)
   , canonicalSchemaText
+  , parseSchemaGraph
   , WireSchema
   , wsConcrete
   , wsGeneral
@@ -29,6 +30,8 @@ module Morloc.CodeGenerator.SchemaText
   ) where
 
 import qualified Data.ByteString as BS
+import qualified Data.ByteString.Char8 as BC
+import Data.Maybe (listToMaybe)
 import qualified Data.Char as C
 import qualified Data.IntMap.Strict as IntMap
 import qualified Data.IntSet as IntSet
@@ -103,7 +106,17 @@ wireSchemaOfGraphs hinted general = do
   (g, dg) <- either (Left . WireBug) Right (canonicalSchemaText general)
   let d = max dc dg
   unless (d <= maxSchemaDepth) (Left (WireTooDeep d))
+  readsBackAs True c c
+  readsBackAs False c g
+  readsBackAs False g g
   return (WireSchema c g)
+  where
+    -- FMT-12: a written text is a fixpoint of reading and printing.
+    readsBackAs keep t want =
+      case parseSchemaGraph keep t >>= either (Left . T.unpack) (Right . fst) . canonicalSchemaText of
+        Right back | back == want -> Right ()
+        Right back -> Left (WireBug ("the schema text " <> t <> " reads back as " <> back <> ", not " <> want))
+        Left e -> Left (WireBug ("the schema text " <> t <> " does not read back: " <> T.pack e))
 
 look :: IntMap.IntMap a -> Int -> Either T.Text a
 look m i = maybe (Left ("a schema graph has no node " <> T.pack (show i))) Right (IntMap.lookup i m)
@@ -175,3 +188,168 @@ canonicalSchemaText (SchemaGraph root ns) = do
     interleave (p : ps) (k : ks) = p : k <> interleave ps ks
     interleave ps [] = ps
     interleave [] ks = concat ks
+
+-- | A schema text as a graph, read as the runtime reads it: hints apply to
+-- the node they precede, a declared one included (a record keeps the
+-- innermost, any other node takes the outermost), and a hint before a
+-- back-reference is dropped.
+parseSchemaGraph :: Bool -> T.Text -> Either String SchemaGraph
+parseSchemaGraph keepHints input = do
+  (root, rest, (_, nodes, alias)) <- edge [] (TE.encodeUtf8 input) (0 :: Int, IntMap.empty, IntMap.empty)
+  unless' (BS.null rest) ("trailing text " <> show rest)
+  let find i = maybe i find (IntMap.lookup i alias)
+      nodes' = IntMap.map (\n -> n {nodeKids = map find (nodeKids n)}) nodes
+  return (SchemaGraph (find root) nodes')
+  where
+    unless' c e = if c then Right () else Left e
+    hintText h = if keepHints then h else ""
+
+    applyHints hs n =
+      let applied = filter (not . T.null) (nodeHint n : reverse hs)
+          isRecord = maybe False (T.isPrefixOf "m") (listToMaybe (nodePieces n))
+       in n {nodeHint = case (isRecord, applied) of
+                (_, []) -> ""
+                (True, h : _) -> h
+                (False, hs') -> last hs'}
+
+    edge env bs st = do
+      (hs, bs1) <- hints bs
+      case BC.uncons bs1 of
+        Just ('&', bs2) -> do
+          (name, bs3) <- key bs2
+          let (i, ns, al) = st
+          (t, bs4, (i', ns', al')) <- edge ((name, i) : env) bs3 (i + 1, ns, al)
+          unless' (t > i) ("a declaration of only a back-reference: " <> T.unpack name)
+          return (t, bs4, (i', IntMap.adjust (applyHints hs) t ns', IntMap.insert i t al'))
+        Just ('^', bs2) -> do
+          (name, bs3) <- key bs2
+          t <- maybe (Left ("unbound " <> T.unpack name)) Right (lookup name env)
+          return (t, bs3, st)
+        _ -> do
+          let (i, ns, al) = st
+          ((toks, d), bs2, (i', ns', al')) <- body env bs1 (i + 1, ns, al)
+          let (ps, ks) = build toks
+          return (i, bs2, (i', IntMap.insert i (applyHints hs (SchemaNode "" ps ks d)) ns', al'))
+
+    hints bs = case BC.uncons bs of
+      Just ('<', _) -> do
+        let n = closing bs 0 0
+        (more, rest) <- hints (BS.drop n bs)
+        return (hintText (TE.decodeUtf8 (BS.take n bs)) : more, rest)
+      _ -> Right ([], bs)
+    closing bs depth n
+      | n >= BS.length bs = n
+      | otherwise = case BC.index bs n of
+          '<' -> closing bs (depth + 1 :: Int) (n + 1)
+          '>' | depth == 1 -> n + 1
+              | otherwise -> closing bs (depth - 1) (n + 1)
+          _ -> closing bs depth (n + 1)
+
+    build = go "" [] []
+      where
+        go cur ps ks [] = (reverse (cur : ps), reverse ks)
+        go cur ps ks (Left t : xs) = go (cur <> t) ps ks xs
+        go cur ps ks (Right k : xs) = go "" (cur : ps) (k : ks) xs
+
+    kids _ 0 bs st = Right ([], bs, st)
+    kids env n bs st = do
+      (e, bs1, st1) <- edge env bs st
+      (es, bs2, st2) <- kids env (n - 1 :: Int) bs1 st1
+      return (Right e : es, bs2, st2)
+
+    keyed env n bs st
+      | n <= (0 :: Int) = Right ([], bs, st)
+      | otherwise = do
+          (k, bs1) <- key bs
+          (e, bs2, st1) <- edge env bs1 st
+          (es, bs3, st2) <- keyed env (n - 1) bs2 st1
+          return (Left (encodeKey k) : Right e : es, bs3, st2)
+
+    body env bs st = do
+      (toks, rest, st') <- body' env bs st
+      d <- case BC.uncons bs of
+        Just (c, r) | c `elem` ("FOI" :: String) -> do
+          (stored, _) <- key r
+          g <- parseSchemaGraph keepHints stored
+          (_, d) <- either (Left . T.unpack) Right (canonicalSchemaText g)
+          return (1 + d)
+        _ -> return 0
+      return ((toks, d), rest, st')
+
+    body' env bs st = case BC.uncons bs of
+      Just (c, rest)
+        | c `elem` ("jbzs" :: String) -> Right ([Left (T.singleton c)], rest, st)
+        | c `elem` ("iu" :: String), Just (w, rest') <- BC.uncons rest, w `elem` ("1248" :: String) -> Right ([Left (T.pack [c, w])], rest', st)
+        | c == 'f', Just (w, rest') <- BC.uncons rest, w `elem` ("48" :: String) -> Right ([Left (T.pack [c, w])], rest', st)
+        | c == 'a' -> do
+            let (dim, rest') = case BC.uncons rest of
+                  Just (':', r) -> let (ds, r') = BC.span (`elem` ['0' .. '9']) r in (":" <> TE.decodeUtf8 ds, r')
+                  _ -> ("", rest)
+            unless' (dim /= ":") "expected a decimal dimension"
+            (es, rest'', st') <- kids env 1 rest' st
+            return (Left ("a" <> dim) : es, rest'', st')
+        | c == '?' -> do
+            (es, rest', st') <- kids env 1 rest st
+            return (Left "?" : es, rest', st')
+        | c == 't' -> do
+            (n, rest') <- count rest
+            (es, rest'', st') <- kids env n rest' st
+            return (Left ("t" <> encode64 n) : es, rest'', st')
+        | c == 'm' -> do
+            (n, rest') <- count rest
+            (es, rest'', st') <- keyed env n rest' st
+            return (Left ("m" <> encode64 n) : es, rest'', st')
+        | c == 'T' -> case BC.uncons rest of
+            Just (':', r) -> do
+              (n, rest') <- count r
+              (es, rest'', st') <- keyed env n rest' st
+              return (Left ("T:" <> encode64 n) : es, rest'', st')
+            _ -> Right ([Left "T"], rest, st)
+        | c == 'e' -> do
+            (n, rest') <- count rest
+            (ks, rest'') <- names n rest'
+            return ([Left ("e" <> encode64 n <> T.concat (map encodeKey ks))], rest'', st)
+        | c == 'v' -> do
+            (n, rest') <- count rest
+            (es, rest'', st') <- arms n rest' st
+            return (Left ("v" <> encode64 n) : es, rest'', st')
+        | c `elem` ("FOI" :: String) -> do
+            (stored, rest') <- key rest
+            g <- parseSchemaGraph keepHints stored
+            (t, _) <- either (Left . T.unpack) Right (canonicalSchemaText g)
+            return ([Left (T.singleton c <> encodeKey t)], rest', st)
+      _ -> Left ("unknown schema text " <> show bs)
+      where
+        arms 0 r s0 = Right ([], r, s0)
+        arms n r s0 = do
+          (k, r1) <- key r
+          (a, r2) <- count r1
+          (es, r3, s1) <- kids env a r2 s0
+          (more, r4, s2) <- arms (n - 1 :: Int) r3 s1
+          return (Left (encodeKey k <> encode64 a) : es <> more, r4, s2)
+
+    names 0 bs = Right ([], bs)
+    names n bs = do
+      (k, bs1) <- key bs
+      (ks, bs2) <- names (n - 1 :: Int) bs1
+      return (k : ks, bs2)
+
+    key bs = do
+      (n, bs1) <- count bs
+      unless' (BS.length bs1 >= n) "a key extends past the end"
+      return (TE.decodeUtf8 (BS.take n bs1), BS.drop n bs1)
+
+    count bs = case BC.uncons bs of
+      Just ('=', r) -> do
+        (lo, r1) <- count r
+        (hi, r2) <- count r1
+        return (lo + 64 * hi, r2)
+      Just (c, r) -> (\d -> (d, r)) <$> digit c
+      Nothing -> Left "expected a count"
+    digit c
+      | c >= '0' && c <= '9' = Right (fromEnum c - fromEnum '0')
+      | c >= 'a' && c <= 'z' = Right (fromEnum c - fromEnum 'a' + 10)
+      | c >= 'A' && c <= 'Z' = Right (fromEnum c - fromEnum 'A' + 36)
+      | c == '+' = Right 62
+      | c == '/' = Right 63
+      | otherwise = Left ("bad count digit " <> show c)

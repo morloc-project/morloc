@@ -2077,7 +2077,7 @@ mod tests {
     fn a_taken_value_is_kept_by_the_arena() {
         let _shm = crate::init_test_shm();
         let rs = parse_schema("ai8").unwrap();
-        let cs = CSchema::from_rust(&rs);
+        let cs = CSchema::from_root(&crate::test_support::root("ai8"));
         let mut dest = [0u8; 16];
         let g = crate::eval_arena::enter().unwrap();
         let kept = crate::json::read_json_with_schema("[1,2,3]", &rs).unwrap();
@@ -2107,7 +2107,7 @@ mod tests {
     fn a_value_taken_outside_an_arena_is_copied_and_freed() {
         let _shm = crate::init_test_shm();
         let rs = parse_schema("ai8").unwrap();
-        let cs = CSchema::from_rust(&rs);
+        let cs = CSchema::from_root(&crate::test_support::root("ai8"));
         let mut dest = [0xffu8; 16];
         let block = crate::json::read_json_with_schema("[5,6]", &rs).unwrap();
         unsafe { shm::shincref(block) }.unwrap();

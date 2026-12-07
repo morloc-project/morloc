@@ -190,7 +190,6 @@ pub fn shared_view_stream_to_stream(
     in_path: &str,
     out_path: &str,
     compression_level: u8,
-    schema_override: Option<&str>,
 ) -> Result<u64, MorlocError> {
     let compression_level = crate::compression::CompressionLevel::from_u8(compression_level)?;
     let in_handle = open_istream(in_path)?;
@@ -199,9 +198,6 @@ pub fn shared_view_stream_to_stream(
         e
     };
     let root = local_root(in_handle).map_err(close_in_on_err)?;
-    if let Some(text) = schema_override {
-        check_schema_override(in_path, &root, text).map_err(close_in_on_err)?;
-    }
 
     // FMT-12: the output keeps the input's header.
     let out_handle = open_ostream_with_schema(out_path, &root)
@@ -336,20 +332,6 @@ pub(super) fn compute_view_chunk_elems(elem_count: u64, file_size: u64) -> u64 {
     let per_elem = (file_size / elem_count).max(1);
     let raw = TARGET_CHUNK_BYTES / per_elem;
     raw.clamp(MIN_CHUNK, MAX_CHUNK)
-}
-
-// FMT-12: a schema given on the command line must mean the input's type.
-pub(crate) fn check_schema_override(in_path: &str, root: &SchemaRoot, text: &str) -> Result<(), MorlocError> {
-    let given = parse_schema(text)
-        .map_err(|e| MorlocError::Schema(format!("--schema '{text}' does not parse: {e}")))?;
-    if schemas_compatible(root.tree(), &given) {
-        Ok(())
-    } else {
-        Err(MorlocError::Schema(format!(
-            "--schema '{text}' does not mean the type of '{in_path}', whose schema is '{}'",
-            root.text()
-        )))
-    }
 }
 
 // FMT-12

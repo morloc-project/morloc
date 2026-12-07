@@ -1817,7 +1817,6 @@ translate srcs es = do
       ((code, typeFiles), stEnd) = CMS.runState (runReaderT (traverse (rustFaulting ([], [], "") . closureSchemaTexts) closureAsts >>= \closureTable -> makeRustCode includeDocs closureAsts closureTable es) emptyOwnEnv) st0
   mapM_ (MM.throwRejected . ("Rust pool:" <+>) . pretty) (rsErrors stEnd)
   mapM_ MM.throwError (reverse (rsSchemaFaults stEnd))
-  dumpSchemaPairs (CMS.evalState (runReaderT getRustSchemaTable emptyOwnEnv) stEnd <> closurePairs closureAsts)
   let privateNote = poolPrivateNote [unTVar gv | gv <- Map.keys (rsRecords stEnd), Map.notMember gv (rsPublic stEnd)]
 
   home <- MM.asks configHome

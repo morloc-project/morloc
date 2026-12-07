@@ -84,8 +84,6 @@ module Morloc.CodeGenerator.Grammars.Common
   , variantWireArms
   , computeClosureSchemas
   , closureSchemaTexts
-  , dumpSchemaPairs
-  , closurePairs
   , orNativeType
   , collectLogLabels
   , collectManifoldIds
@@ -108,17 +106,12 @@ import qualified Data.Set as Set
 import qualified Data.Sequence as Seq
 import Data.List.NonEmpty (NonEmpty)
 import Morloc.CodeGenerator.Namespace
-import Morloc.CodeGenerator.Serial (Unpacked, closedLayer, containsFunF, generatedObject, isSerializable, serialAstToNativeType, serialAstToType, makeSerialAST, makeWireSerialAST, wireSchemaOf, unpackedAsTypeF, wireNodes, wireRoots)
+import Morloc.CodeGenerator.Serial (Unpacked, closedLayer, containsFunF, generatedObject, isSerializable, serialAstToNativeType, serialAstToType, makeSerialAST, makeWireSerialAST, wireSchemaOf, unpackedAsTypeF, wireNodes)
 import Morloc.Data.Doc
 import Morloc.Data.Text (Text)
 import qualified Morloc.Data.Text as MT
 import Morloc.Monad (Identity, Index, newIndex, runIdentity, runIndexFrom)
 import qualified Morloc.Monad as MM
-import qualified Morloc.Env as Env
-import qualified Data.Text.IO as TIO
-import System.IO (hClose, openTempFile)
-import Control.Exception (IOException, try)
-import qualified System.Directory as SD
 
 -- Stores pieces of code made while building a pool
 data PoolDocs = PoolDocs
@@ -1664,35 +1657,6 @@ closureSchemaTexts :: ([SerialAST], [SerialAST], SerialAST) -> Either MorlocErro
 closureSchemaTexts (caps, bnds, res) = (,,) <$> mapM schemaText caps <*> mapM schemaText bnds <*> schemaText res
   where
     schemaText s = wsConcrete <$> wireSchemaOf s
-
--- | The schema pairs of the closure codecs: each closure's captured, bound
--- and result forms, and the signatures they reach.
-closurePairs :: Map.Map Int ([SerialAST], [SerialAST], SerialAST) -> [(Text, Maybe Text)]
-closurePairs t =
-  [ (wsConcrete ws, Just (wsGeneral ws))
-  | (caps, bnds, res) <- Map.elems t
-  , Right ws <- map wireSchemaOf (wireRoots (caps <> bnds <> [res]))
-  ]
-
--- | Write a pool's schema table, one hinted and hint-free text per line, to
--- a new file in the directory MORLOC_TEST_SCHEMA_PAIRS names, if any,
--- creating the directory.
-dumpSchemaPairs :: [(Text, Maybe Text)] -> MorlocMonad ()
-dumpSchemaPairs tbl = do
-  dir <- MM.liftIO (Env.lookupPath Env.testSchemaPairs)
-  case dir of
-    Nothing -> return ()
-    Just d -> do
-      written <- MM.liftIO . try $ do
-        SD.createDirectoryIfMissing True d
-        (_, h) <- openTempFile d "pairs"
-        TIO.hPutStr h (MT.unlines [c <> "\t" <> maybe c id g | (c, g) <- tbl])
-        hClose h
-      case written of
-        Right () -> return ()
-        Left e -> MM.throwRejected $
-          pretty (Env.varName Env.testSchemaPairs) <> ": cannot write schema pairs to"
-            <+> squotes (pretty d) <> ":" <+> pretty (show (e :: IOException))
 
 -- | The native ('R'/'LR') type carried by a context arg, or 'Nothing' for a
 -- serial-only ('L') arg. Used by the closure passes to pull the captured

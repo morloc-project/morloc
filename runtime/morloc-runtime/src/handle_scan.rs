@@ -653,10 +653,9 @@ mod tests {
     #[test]
     fn a_reference_packet_is_rewritten_from_the_value_it_names() {
         let _shm = crate::init_test_shm();
-        let schema = parse_schema("F2aj").unwrap();
         let block = crate::shm::shcalloc(1, sh::STREAM_HANDLE_FIELD_SIZE).unwrap();
         unsafe { sh::write_field(block, sh::TAG_HANDLE, 0x7777_0001) };
-        let cs = crate::cschema::CSchema::from_rust(&schema);
+        let cs = crate::cschema::CSchema::from_root(&crate::test_support::root("F2aj"));
         let rel = crate::shm::abs2rel(block).unwrap();
         let packet = unsafe { crate::packet_ffi::make_standard_data_packet(rel, cs) };
         let got = (!packet.is_null()).then(|| {
@@ -681,14 +680,12 @@ mod tests {
         let _shm = crate::own_test_registry();
         let dir = crate::test_support::TempDir::new("rewrite_test");
         let path = dir.join("values.idx");
-        let elem = morloc_runtime_types::schema::schema_to_string(&parse_schema("aj").unwrap()).unwrap();
-        let out = crate::stream::open_ostream_with_schema(path.to_str().unwrap(), &crate::test_support::root(&elem)).unwrap();
+        let out = crate::stream::open_ostream_with_schema(path.to_str().unwrap(), &crate::test_support::root("aj")).unwrap();
         crate::stream::close_handle(out).unwrap();
         let handle = crate::stream::open_ifile(path.to_str().unwrap()).unwrap();
-        let schema = parse_schema("F2aj").unwrap();
         let block = crate::shm::shcalloc(1, sh::STREAM_HANDLE_FIELD_SIZE).unwrap();
         unsafe { sh::write_field(block, sh::TAG_HANDLE, handle as u64) };
-        let cs = crate::cschema::CSchema::from_rust(&schema);
+        let cs = crate::cschema::CSchema::from_root(&crate::test_support::root("F2aj"));
         let packet = unsafe { crate::packet_ffi::make_standard_data_packet(crate::shm::abs2rel(block).unwrap(), cs) };
         let got = (!packet.is_null()).then(|| {
             let len = unsafe { crate::packet_ffi::morloc_packet_size(packet, std::ptr::null_mut()) };

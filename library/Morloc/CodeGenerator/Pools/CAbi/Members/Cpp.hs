@@ -805,7 +805,6 @@ translate srcs es = do
     case concatMap (checkOne pool) (translatorLowered stEnd) of
       [] -> return ()
       vs -> MM.throwCompilerBug ("C++ pool: ownership check failed (OWN-1):" <+> vsep (map pretty vs))
-  dumpSchemaPairs (CMS.evalState getCppSchemaTable stEnd <> closurePairs closureTable)
 
   -- The generated headers' directory is searched first, so that a stale
   -- copy of one in a source directory never shadows it.

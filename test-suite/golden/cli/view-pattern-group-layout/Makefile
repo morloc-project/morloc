@@ -34,9 +34,13 @@ all:
 	$(call run_case,rec.packet,.[0:2].(.name;.age))
 	$(call run_case,rec.packet,.[1].(.age;.name))
 	$(NEXUS) view ui.packet --pattern '.[0:2].(.1;.0)' -d -o ui-group.packet 2>> obs.err
+	$(NEXUS) file -F ui-group.packet | grep -oE 'schema="[^"]*"' >> obs.txt
 	$(call run_case,ui-group.packet,.[1])
+	$(NEXUS) view ui.packet --pattern '.[0].(.1;.0)' -f voidstar -o ui-one.voidstar 2>> obs.err
+	printf 'ui-one.voidstar: ' >> obs.txt
+	$(NEXUS) view ui-one.voidstar --schema t2i4u1 -f json >> obs.txt 2>> obs.err
 	$(call run_case,nest.packet,.[0:2].p.(.b;.a))
-	rm -f *.json *.packet *.stream
+	rm -f *.json *.packet *.stream *.voidstar
 
 clean:
-	rm -f *.err *.packet *.stream *.json
+	rm -f *.err *.packet *.stream *.json *.voidstar

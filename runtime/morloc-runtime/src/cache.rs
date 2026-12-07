@@ -959,9 +959,8 @@ pub(crate) unsafe fn build_persistence_data_packet(
     };
     drop(blob);
 
-    let schema_str = match crate::packet_ffi::schema_text(schema) {
-        Ok(Some(t)) => t.to_string(),
-        Ok(None) => "z".to_string(),
+    let schema_str = match crate::packet_ffi::root_text(schema) {
+        Ok(t) => t.to_string(),
         Err(e) => { set_errmsg(errmsg, &e); return None; }
     };
     let mut schema_body = schema_str.into_bytes();
@@ -1039,7 +1038,7 @@ mod hash_pointer_tests {
                 libc::free(err as *mut c_void);
                 assert!(msg.contains("schema"), "{msg}");
             };
-            let schema = crate::ffi::c_schema("i4").unwrap();
+            let schema = crate::ffi::c_root("i4").unwrap();
             let v = json::read_json_with_schema("7", CSchema::tree(schema)).unwrap();
             let mut err: *mut c_char = ptr::null_mut();
             assert!(crate::intrinsics::mlc_hash(v as *const c_void, ptr::null(), &mut err).is_null());

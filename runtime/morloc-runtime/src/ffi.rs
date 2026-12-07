@@ -198,11 +198,6 @@ pub(crate) unsafe fn parse_schema(
     }
 }
 
-/// A C schema for `text`, owned by the caller.
-pub(crate) fn c_schema(text: &str) -> Result<*mut CSchema, MorlocError> {
-    Ok(CSchema::from_rust(&schema::parse_schema(text)?))
-}
-
 /// The root of `text`, for a schema that is written (FMT-12).
 pub(crate) fn c_root(text: &str) -> Result<*mut CSchema, MorlocError> {
     Ok(CSchema::from_root(&schema::SchemaRoot::parse(text)?))
@@ -224,7 +219,7 @@ pub(crate) unsafe fn mlc_parse_schema_table(
     clear_errmsg(errmsg);
     match schema_table_entries(concrete, general, n).and_then(|e| {
         let pairs: Vec<(&str, Option<&str>)> = e.iter().map(|(c, g)| (*c, *g)).collect();
-        crate::cschema::schema_table(&pairs, crate::cschema::check_schema_text()?)
+        crate::cschema::schema_table(&pairs)
     }) {
         Ok(roots) => Box::leak(roots.into_boxed_slice()).as_ptr(),
         Err(e) => {
@@ -277,7 +272,7 @@ pub(crate) unsafe fn mlc_schema_text(schema: *const CSchema) -> *const c_char {
     if schema.is_null() {
         return ptr::null();
     }
-    match CSchema::root(schema) {
+    match (*schema).converted.get().and_then(|c| c.root()) {
         Some(root) => root.c_text().as_ptr(),
         None => ptr::null(),
     }
@@ -854,7 +849,7 @@ mod schema_table_tests {
             assert_eq!(CStr::from_ptr(super::mlc_schema_text(t[1])).to_str().unwrap(), "m11xi4");
             assert!(super::mlc_schema_text(*(*t[1]).parameters).is_null(), "a part has text");
             assert!(super::mlc_schema_text(ptr::null()).is_null());
-            let parsed = super::c_schema("i4").unwrap();
+            let parsed = crate::cschema::CSchema::from_rust(&crate::schema::parse_schema("i4").unwrap());
             assert!(super::mlc_schema_text(parsed).is_null(), "a mirror not built from a root has text");
             crate::cschema::CSchema::free(parsed);
         }

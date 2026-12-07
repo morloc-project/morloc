@@ -977,6 +977,7 @@ fn decode_base62(c: u8) -> Result<usize, MorlocError> {
     }
 }
 
+#[cfg(test)]
 fn encode_base62(n: usize) -> char {
     match n {
         0..=9 => (b'0' + n as u8) as char,
@@ -1037,6 +1038,7 @@ fn read_count(bytes: &[u8], pos: usize) -> Result<(usize, usize), MorlocError> {
 }
 
 /// Write a count or key length, mirroring `read_count`.
+#[cfg(test)]
 fn write_count(buf: &mut String, n: usize) {
     let mut rest = n;
     while rest >= 64 {
@@ -1249,279 +1251,6 @@ fn calculate_tuple_layout(params: &[Schema]) -> (usize, Vec<usize>) {
     (width, offsets)
 }
 
-/// The canonical text of a schema (FMT-12), without hints. A schema with a
-/// back-reference outside any declaration of it, or whose canonical text
-/// the parser would refuse, is an error.
-pub fn schema_to_string(schema: &Schema) -> Result<String, MorlocError> {
-    canonical_text(schema).map(|(text, _)| text)
-}
-
-/// A node of a schema graph: its text interleaved with its children, one
-/// piece more than it has children, and the nesting depth its own text adds
-/// (a handle's stored schema).
-struct GraphNode {
-    pieces: Vec<String>,
-    kids: Vec<usize>,
-    depth: usize,
-}
-
-/// The graph of a schema: one node per node of the tree, a back-reference an
-/// edge to the declaration enclosing it.
-fn schema_graph(root: &Schema) -> Result<Vec<GraphNode>, MorlocError> {
-    fn add(s: &Schema, scope: &mut Vec<(String, usize)>, nodes: &mut Vec<GraphNode>) -> Result<usize, MorlocError> {
-        if s.serial_type == SerialType::Recur {
-            let name = s.name.as_deref().unwrap_or("");
-            return match scope.iter().rev().find(|(n, _)| n == name) {
-                Some((_, i)) => Ok(*i),
-                None => Err(MorlocError::Schema(format!(
-                    "a schema refers back to '{name}' outside any declaration of it"
-                ))),
-            };
-        }
-        let id = nodes.len();
-        nodes.push(GraphNode { pieces: Vec::new(), kids: Vec::new(), depth: 0 });
-        let declares = s.name.is_some();
-        if let Some(n) = &s.name {
-            scope.push((n.clone(), id));
-        }
-        let mut pieces = Vec::new();
-        let mut kids = Vec::new();
-        let mut cur = String::new();
-        let mut own_depth = 0;
-        let mut kid = |c: &Schema, cur: &mut String, scope: &mut Vec<(String, usize)>, nodes: &mut Vec<GraphNode>| -> Result<(), MorlocError> {
-            pieces.push(std::mem::take(cur));
-            kids.push(add(c, scope, nodes)?);
-            Ok(())
-        };
-        match s.serial_type {
-            SerialType::Array => {
-                cur.push('a');
-                if let Some(n) = s.array_dim() {
-                    cur.push(':');
-                    cur.push_str(&n.to_string());
-                }
-                kid(&s.parameters[0], &mut cur, scope, nodes)?;
-            }
-            SerialType::Optional => {
-                cur.push('?');
-                kid(&s.parameters[0], &mut cur, scope, nodes)?;
-            }
-            SerialType::Tuple => {
-                cur.push('t');
-                write_count(&mut cur, s.size);
-                for p in &s.parameters {
-                    kid(p, &mut cur, scope, nodes)?;
-                }
-            }
-            SerialType::Map | SerialType::Table => {
-                if s.serial_type == SerialType::Map {
-                    cur.push('m');
-                    write_count(&mut cur, s.size);
-                } else {
-                    cur.push('T');
-                    if s.size > 0 {
-                        cur.push(':');
-                        write_count(&mut cur, s.size);
-                    }
-                }
-                for (i, p) in s.parameters.iter().enumerate() {
-                    if let Some(key) = s.keys.get(i) {
-                        write_count(&mut cur, key.len());
-                        cur.push_str(key);
-                    }
-                    kid(p, &mut cur, scope, nodes)?;
-                }
-            }
-            SerialType::Variant => {
-                cur.push('v');
-                write_count(&mut cur, s.size);
-                for (i, arm) in s.parameters.iter().enumerate() {
-                    if let Some(key) = s.keys.get(i) {
-                        write_count(&mut cur, key.len());
-                        cur.push_str(key);
-                    }
-                    write_count(&mut cur, arm.size);
-                    for field in &arm.parameters {
-                        kid(field, &mut cur, scope, nodes)?;
-                    }
-                }
-            }
-            SerialType::IFile | SerialType::OStream | SerialType::IStream => {
-                let stored = handle_storage(s)
-                    .ok_or_else(|| MorlocError::Schema("a stream handle schema names no storage".into()))?;
-                let (text, d) = canonical_text(stored.tree())?;
-                cur.push(if s.serial_type == SerialType::IFile {
-                    'F'
-                } else if s.serial_type == SerialType::OStream {
-                    'O'
-                } else {
-                    'I'
-                });
-                write_count(&mut cur, text.len());
-                cur.push_str(&text);
-                own_depth = d + 1;
-            }
-            SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Int | SerialType::Enum | SerialType::Recur => {
-                let leaf = Schema { name: None, ..s.clone() };
-                schema_to_string_inner(&leaf, &mut cur);
-            }
-        }
-        pieces.push(cur);
-        if declares {
-            scope.pop();
-        }
-        nodes[id] = GraphNode { pieces, kids, depth: own_depth };
-        Ok(id)
-    }
-    let mut nodes = Vec::new();
-    add(root, &mut Vec::new(), &mut nodes)?;
-    Ok(nodes)
-}
-
-/// The class of each node in the coarsest partition where two nodes share a
-/// class only if their pieces are equal and their children, in order, share
-/// classes.
-fn minimal_classes(nodes: &[GraphNode]) -> Vec<usize> {
-    fn number<K: std::hash::Hash + Eq>(keys: Vec<K>) -> (Vec<usize>, usize) {
-        let mut table = std::collections::HashMap::new();
-        let classes = keys
-            .into_iter()
-            .map(|k| {
-                let n = table.len();
-                *table.entry(k).or_insert(n)
-            })
-            .collect();
-        (classes, table.len())
-    }
-    let (mut classes, mut count) = number(nodes.iter().map(|n| (&n.pieces, n.depth)).collect());
-    loop {
-        let keys = nodes
-            .iter()
-            .enumerate()
-            .map(|(i, n)| (classes[i], n.kids.iter().map(|k| classes[*k]).collect::<Vec<_>>()))
-            .collect();
-        let (next, next_count) = number(keys);
-        if next_count == count {
-            return classes;
-        }
-        classes = next;
-        count = next_count;
-    }
-}
-
-/// Most bytes the canonical text of one schema may take.
-const MAX_CANONICAL_BYTES: usize = 1 << 20;
-
-enum Tok {
-    Text(String),
-    Binder(usize),
-    Ref(usize),
-}
-
-/// The canonical text of a schema (FMT-12): the minimal graph printed depth
-/// first from the root, a node open on the path written as a back-reference
-/// and declared exactly where one names it, binders numbered in the order
-/// they are first declared. Also the deepest level its parse reaches, where
-/// a binder opens a level. An error when that is deeper than a schema may
-/// be, or the text longer than MAX_CANONICAL_BYTES.
-fn canonical_text(schema: &Schema) -> Result<(String, usize), MorlocError> {
-    let nodes = schema_graph(schema)?;
-    let classes = minimal_classes(&nodes);
-    let mut rep = vec![usize::MAX; nodes.len()];
-    for (i, c) in classes.iter().enumerate() {
-        if rep[*c] == usize::MAX {
-            rep[*c] = i;
-        }
-    }
-    let too_deep = || MorlocError::Schema(format!("schema nesting exceeds {MAX_SCHEMA_DEPTH} levels"));
-    struct Walk<'a> {
-        nodes: &'a [GraphNode],
-        classes: &'a [usize],
-        rep: &'a [usize],
-        open: Vec<bool>,
-        toks: Vec<Tok>,
-        bytes: usize,
-    }
-    impl Walk<'_> {
-        // The classes referred back to below, outside their own
-        // declarations, and the deepest level below, counted from this
-        // node's own level.
-        fn visit(&mut self, c: usize, path: usize) -> Option<(Vec<usize>, usize)> {
-            if path > MAX_SCHEMA_DEPTH || self.bytes > MAX_CANONICAL_BYTES {
-                return None;
-            }
-            if self.open[c] {
-                self.toks.push(Tok::Ref(c));
-                self.bytes += 4;
-                return Some((vec![c], 0));
-            }
-            self.open[c] = true;
-            let slot = self.toks.len();
-            self.toks.push(Tok::Text(String::new()));
-            let node = &self.nodes[self.rep[c]];
-            let mut refs = Vec::new();
-            let mut deepest = node.depth;
-            for (i, piece) in node.pieces.iter().enumerate() {
-                self.bytes += piece.len();
-                self.toks.push(Tok::Text(piece.clone()));
-                if let Some(k) = node.kids.get(i) {
-                    let (r, d) = self.visit(self.classes[*k], path + 1)?;
-                    refs.extend(r);
-                    deepest = deepest.max(d + 1);
-                }
-            }
-            self.open[c] = false;
-            if refs.contains(&c) {
-                self.toks[slot] = Tok::Binder(c);
-                refs.retain(|r| *r != c);
-                deepest += 1;
-            }
-            refs.sort_unstable();
-            refs.dedup();
-            Some((refs, deepest))
-        }
-    }
-    let mut walk = Walk {
-        nodes: &nodes,
-        classes: &classes,
-        rep: &rep,
-        open: vec![false; nodes.len()],
-        toks: Vec::new(),
-        bytes: 0,
-    };
-    let (_, depth) = walk.visit(classes[0], 0).ok_or_else(|| {
-        if walk.bytes > MAX_CANONICAL_BYTES {
-            MorlocError::Schema(format!("a schema's canonical text exceeds {MAX_CANONICAL_BYTES} bytes"))
-        } else {
-            too_deep()
-        }
-    })?;
-    if depth > MAX_SCHEMA_DEPTH {
-        return Err(too_deep());
-    }
-    let mut names: std::collections::HashMap<usize, String> = std::collections::HashMap::new();
-    let mut out = String::new();
-    for tok in walk.toks {
-        match tok {
-            Tok::Text(t) => out.push_str(&t),
-            Tok::Binder(c) => {
-                let next = names.len() + 1;
-                let name = names.entry(c).or_insert_with(|| next.to_string());
-                out.push('&');
-                write_count(&mut out, name.len());
-                out.push_str(name);
-            }
-            Tok::Ref(c) => {
-                let name = &names[&c];
-                out.push('^');
-                write_count(&mut out, name.len());
-                out.push_str(name);
-            }
-        }
-    }
-    Ok((out, depth))
-}
-
 /// Each back-reference in a tree with the declaration enclosing it.
 fn bind_refs(root: &Schema) -> std::collections::HashMap<*const Schema, *const Schema> {
     fn go<'a>(s: &'a Schema, scope: &mut Vec<&'a Schema>, out: &mut std::collections::HashMap<*const Schema, *const Schema>) {
@@ -1609,154 +1338,6 @@ fn same_unfolding(a: &Schema, b: &Schema, equal_lengths: bool) -> bool {
     true
 }
 
-/// Canonical form of a schema string: parsed and re-rendered, which drops
-/// `<hint>` prefixes.
-pub fn canonical_schema_str(s: &str) -> Result<String, MorlocError> {
-    schema_to_string(&parse_schema(s)?)
-}
-
-/// [`canonical_schema_str`] for a message: an unparseable string is
-/// returned unchanged.
-pub fn canonicalize_schema_str(s: &str) -> String {
-    match parse_schema(s).and_then(|parsed| schema_to_string(&parsed)) {
-        Ok(text) => text,
-        Err(_) => s.to_string(),
-    }
-}
-
-/// `schemas_compatible` on two schema strings.
-pub fn schema_strings_compatible(stored: &str, requested: &str) -> bool {
-    if stored == requested {
-        return true;
-    }
-    match (parse_schema(stored), parse_schema(requested)) {
-        (Ok(a), Ok(b)) => schemas_compatible(&a, &b),
-        // Unparseable schemas are compatible only when identical.
-        _ => stored == requested,
-    }
-}
-
-fn schema_to_string_inner(schema: &Schema, buf: &mut String) {
-    // A non-Recur node with a name is a declaration site.
-    if schema.serial_type != SerialType::Recur {
-        if let Some(ref n) = schema.name {
-            buf.push('&');
-            write_count(buf, n.len());
-            buf.push_str(n);
-        }
-    }
-
-    match schema.serial_type {
-        SerialType::Nil => buf.push('z'),
-        SerialType::Bool => buf.push('b'),
-        SerialType::Sint8 => buf.push_str("i1"),
-        SerialType::Sint16 => buf.push_str("i2"),
-        SerialType::Sint32 => buf.push_str("i4"),
-        SerialType::Sint64 => buf.push_str("i8"),
-        SerialType::Uint8 => buf.push_str("u1"),
-        SerialType::Uint16 => buf.push_str("u2"),
-        SerialType::Uint32 => buf.push_str("u4"),
-        SerialType::Uint64 => buf.push_str("u8"),
-        SerialType::Float32 => buf.push_str("f4"),
-        SerialType::Float64 => buf.push_str("f8"),
-        SerialType::String => buf.push('s'),
-        SerialType::IFile | SerialType::OStream | SerialType::IStream => {
-            let code = if schema.serial_type == SerialType::IFile {
-                'F'
-            } else if schema.serial_type == SerialType::OStream {
-                'O'
-            } else {
-                'I'
-            };
-            buf.push(code);
-            let storage = schema.keys.first().map(String::as_str).unwrap_or("");
-            write_count(buf, storage.len());
-            buf.push_str(storage);
-        }
-        SerialType::Array => {
-            buf.push('a');
-            if let Some(expected) = schema.array_dim() {
-                buf.push(':');
-                buf.push_str(&expected.to_string());
-            }
-            schema_to_string_inner(&schema.parameters[0], buf);
-        }
-        SerialType::Tuple => {
-            buf.push('t');
-            write_count(buf, schema.size);
-            for p in &schema.parameters {
-                schema_to_string_inner(p, buf);
-            }
-        }
-        SerialType::Map => {
-            buf.push('m');
-            write_count(buf, schema.size);
-            for (i, p) in schema.parameters.iter().enumerate() {
-                if i < schema.keys.len() {
-                    let key = &schema.keys[i];
-                    write_count(buf, key.len());
-                    buf.push_str(key);
-                }
-                schema_to_string_inner(p, buf);
-            }
-        }
-        SerialType::Variant => {
-            buf.push('v');
-            write_count(buf, schema.size);
-            for (i, arm) in schema.parameters.iter().enumerate() {
-                if i < schema.keys.len() {
-                    let key = &schema.keys[i];
-                    write_count(buf, key.len());
-                    buf.push_str(key);
-                }
-                // The arm is a tuple of its fields; the fields are written
-                // out directly, with the tuple's size standing as the arity.
-                write_count(buf, arm.size);
-                for field in &arm.parameters {
-                    schema_to_string_inner(field, buf);
-                }
-            }
-        }
-        SerialType::Enum => {
-            buf.push('e');
-            write_count(buf, schema.size);
-            for key in &schema.keys {
-                write_count(buf, key.len());
-                buf.push_str(key);
-            }
-        }
-        SerialType::Int => {
-            buf.push('j');
-        }
-        SerialType::Optional => {
-            buf.push('?');
-            schema_to_string_inner(&schema.parameters[0], buf);
-        }
-        SerialType::Table => {
-            buf.push('T');
-            if schema.size > 0 {
-                buf.push(':');
-                write_count(buf, schema.size);
-                for (i, p) in schema.parameters.iter().enumerate() {
-                    if i < schema.keys.len() {
-                        let key = &schema.keys[i];
-                        write_count(buf, key.len());
-                        buf.push_str(key);
-                    }
-                    schema_to_string_inner(p, buf);
-                }
-            }
-        }
-        SerialType::Recur => {
-            buf.push('^');
-            if let Some(ref n) = schema.name {
-                write_count(buf, n.len());
-                buf.push_str(n);
-            }
-        }
-    }
-}
-
 /// Make a sub-schema self-contained by replacing every back-reference to
 /// `parent`'s declaration with `parent` itself. A field schema handed to a
 /// reader on its own has no enclosing declaration to resolve against; with
@@ -1782,6 +1363,12 @@ fn splice(name: &str, parent: &Schema, s: &Schema) -> Schema {
 pub fn refers_to(s: &Schema, name: &str) -> bool {
     (s.serial_type == SerialType::Recur && s.name.as_deref() == Some(name))
         || s.parameters.iter().any(|c| refers_to(c, name))
+}
+
+/// `schemas_compatible` on the parses of two texts.
+#[cfg(test)]
+fn texts_compatible(a: &str, b: &str) -> bool {
+    schemas_compatible(&parse_schema(a).unwrap(), &parse_schema(b).unwrap())
 }
 
 #[cfg(test)]
@@ -1875,57 +1462,33 @@ mod tests {
     }
 
     #[test]
-    fn canonicalize_drops_hints_and_is_idempotent() {
-        assert_eq!(canonicalize_schema_str("a<dict>m24kinds2idj"), "am24kinds2idj");
-        assert_eq!(canonicalize_schema_str("a<str>s"), "as");
-        assert_eq!(canonicalize_schema_str("<std::vector<$1>>ai4"), "ai4");
-        assert_eq!(canonicalize_schema_str("am24kinds2idj"), "am24kinds2idj");
-        let once = canonicalize_schema_str("a<dict>m21x<int>j1yj");
-        assert_eq!(canonicalize_schema_str(&once), once);
-        // dims survive; they are part of the type, not a hint
-        assert_eq!(canonicalize_schema_str("a:5j"), "a:5j");
-        // unparseable input is handed back untouched for the caller to report
-        assert_eq!(canonicalize_schema_str("not a schema"), "not a schema");
-    }
-
-    #[test]
     fn compatible_ignores_concrete_type_hints() {
-        assert!(schema_strings_compatible("am24kinds2idj", "a<dict>m24kinds2idj"));
-        assert!(schema_strings_compatible("a<dict>m24kinds2idj", "am24kinds2idj"));
+        assert!(texts_compatible("am24kinds2idj", "a<dict>m24kinds2idj"));
+        assert!(texts_compatible("a<dict>m24kinds2idj", "am24kinds2idj"));
         // Hints are not a record-only concern: `type Tag = Str` gets one too.
-        assert!(schema_strings_compatible("as", "a<str>s"));
+        assert!(texts_compatible("as", "a<str>s"));
         // Nested hints (the C++ container forms) parse and are ignored.
-        assert!(schema_strings_compatible("ai4", "<std::vector<$1>>ai4"));
+        assert!(texts_compatible("ai4", "<std::vector<$1>>ai4"));
         // A hint on an inner node, not just the outer one.
-        assert!(schema_strings_compatible("am21xj1yj", "a<dict>m21x<int>j1yj"));
+        assert!(texts_compatible("am21xj1yj", "a<dict>m21x<int>j1yj"));
     }
 
     // Ignoring hints must not make the check vacuous.
     #[test]
     fn compatible_rejects_genuinely_different_types() {
-        assert!(!schema_strings_compatible("am24kinds2idj", "a<dict>m25alphas4betaj"));
-        assert!(!schema_strings_compatible("aj", "as"));
-        assert!(!schema_strings_compatible("aj", "j"));
-        assert!(!schema_strings_compatible("t2js", "t2sj"));
-        assert!(!schema_strings_compatible("t2js", "t3jss"));
+        assert!(!texts_compatible("am24kinds2idj", "a<dict>m25alphas4betaj"));
+        assert!(!texts_compatible("aj", "as"));
+        assert!(!texts_compatible("aj", "j"));
+        assert!(!texts_compatible("t2js", "t2sj"));
+        assert!(!texts_compatible("t2js", "t3jss"));
     }
 
     // An array with no fixed length matches any fixed length.
     #[test]
     fn compatible_treats_array_length_zero_as_wildcard() {
-        assert!(schema_strings_compatible("a:5j", "aj"));
-        assert!(schema_strings_compatible("aj", "a:5j"));
-        assert!(!schema_strings_compatible("a:5j", "a:6j"));
-    }
-
-    #[test]
-    fn test_roundtrip() {
-        let cases = ["z", "b", "i4", "u8", "f8", "s", "ai4", "t2i4s", "?i4"];
-        for case in cases {
-            let schema = parse_schema(case).unwrap();
-            let rendered = schema_to_string(&schema).unwrap();
-            assert_eq!(rendered, case, "roundtrip failed for '{case}'");
-        }
+        assert!(texts_compatible("a:5j", "aj"));
+        assert!(texts_compatible("aj", "a:5j"));
+        assert!(!texts_compatible("a:5j", "a:6j"));
     }
 
     #[test]
@@ -1934,8 +1497,6 @@ mod tests {
         let schema = parse_schema(input).unwrap();
         assert_eq!(schema.serial_type, SerialType::Map);
         assert_eq!(schema.keys, vec!["name", "info"]);
-        let rendered = schema_to_string(&schema).unwrap();
-        assert_eq!(rendered, input);
     }
 
     // Recursive schemas: `&<klen><name>` declares, `^<klen><name>` refers
@@ -1970,12 +1531,6 @@ mod tests {
         let inner = &tail_opt.parameters[0];
         assert_eq!(inner.serial_type, SerialType::Recur);
         assert_eq!(inner.name.as_deref(), Some("1"));
-    }
-
-    #[test]
-    fn test_recursive_tree_renders_canonically() {
-        let schema = parse_schema("&4Treem25valuej8childrena^4Tree").unwrap();
-        assert_eq!(schema_to_string(&schema).unwrap(), "&11m25valuej8childrena^11");
     }
 
     //   data Tree = Leaf | Node Tree Tree
@@ -2017,21 +1572,9 @@ mod tests {
     }
 
     #[test]
-    fn test_recursive_variant_renders_canonically() {
-        let schema = parse_schema("&4Treev24Leaf04Node2^4Tree^4Tree").unwrap();
-        assert_eq!(schema_to_string(&schema).unwrap(), "&11v24Leaf04Node2^11^11");
-    }
-
-    #[test]
     fn test_recursive_variant_without_declaration_is_rejected() {
         let err = parse_schema("v24Leaf04Node2^4Tree^4Tree");
         assert!(err.is_err(), "dangling back-reference must be refused");
-    }
-
-    #[test]
-    fn test_recursive_ll_renders_canonically() {
-        let schema = parse_schema("&2LLm24headj4tail?^2LL").unwrap();
-        assert_eq!(schema_to_string(&schema).unwrap(), "&11m24headj4tail?^11");
     }
 
     #[test]
@@ -2122,21 +1665,14 @@ mod tests {
         let s = parse_schema(&schema_str)
             .unwrap_or_else(|e| panic!("long recursive name failed to parse: {e:?}"));
         assert_eq!(s.name.as_deref(), Some("1"));
-        assert_eq!(schema_to_string(&s).unwrap(), "&11m14next?^11");
     }
 
     #[test]
-    fn test_render_wide_schema_roundtrips() {
-        // Rendering must not silently emit a filler byte for a count it
-        // cannot fit in one digit; the result has to parse back.
+    fn a_wide_tuple_parses() {
         for n in [63usize, 64, 256] {
             let schema_str = format!("t{}{}", hs_encode64(n), "i4".repeat(n));
-            let s = parse_schema(&schema_str).unwrap();
-            let rendered = schema_to_string(&s).unwrap();
-            assert_eq!(rendered, schema_str, "render of a {n}-field tuple");
-            let reparsed = parse_schema(&rendered)
-                .unwrap_or_else(|e| panic!("rendered {n}-field tuple did not reparse: {e:?}"));
-            assert_eq!(reparsed.parameters.len(), n);
+            let s = parse_schema(&schema_str).unwrap_or_else(|e| panic!("{n}-field tuple: {e:?}"));
+            assert_eq!(s.parameters.len(), n);
         }
     }
 
@@ -2215,15 +1751,6 @@ mod tests {
     }
 
     #[test]
-    fn test_variant_roundtrips_through_render() {
-        for schema_str in ["v14Only0", "v36Circle1f84Rect2f8f83Dot0", "v24Leaf04Node2i4i4"] {
-            let parsed = parse_schema(schema_str)
-                .unwrap_or_else(|e| panic!("{schema_str} failed to parse: {e:?}"));
-            assert_eq!(schema_to_string(&parsed).unwrap(), schema_str);
-        }
-    }
-
-    #[test]
     fn test_variant_over_256_arms_is_rejected() {
         let n = 257usize;
         let mut schema_str = format!("v{}", hs_encode64(n));
@@ -2266,16 +1793,6 @@ mod tests {
     }
 
     #[test]
-    fn test_enum_roundtrips_through_render() {
-        for schema_str in ["e1", "e41A1C1G1T", "e21Aa_long_constructor_name"] {
-            let parsed = parse_schema(schema_str);
-            if let Ok(p) = parsed {
-                assert_eq!(schema_to_string(&p).unwrap(), schema_str, "render of {schema_str}");
-            }
-        }
-    }
-
-    #[test]
     fn test_enum_at_the_count_boundary() {
         // 64 constructors needs the escaped count; 256 is the cap.
         for n in [63usize, 64, 256] {
@@ -2289,7 +1806,6 @@ mod tests {
                 .unwrap_or_else(|e| panic!("enum of {n} constructors failed: {e:?}"));
             assert_eq!(s.keys.len(), n);
             assert_eq!(s.width, 1, "width stays one byte at {n} constructors");
-            assert_eq!(schema_to_string(&s).unwrap(), schema_str);
         }
     }
 
@@ -2407,9 +1923,7 @@ mod name_tests {
             assert_eq!(field.parameters[0].name, name);
             assert_eq!(field.parameters[0].width, s.width);
         }
-        let text = schema_to_string(&s).unwrap();
-        assert_eq!(text, "&11m21x?^111y?^11");
-        assert!(parse_schema(&text).is_ok());
+        assert!(schemas_equivalent(&s, &parse_schema("&11m21x?^111y?^11").unwrap()));
     }
 
     #[test]
@@ -2417,8 +1931,8 @@ mod name_tests {
         let s = parse_schema("&11am24kids^111vj").unwrap();
         assert!(s.name.is_none());
         let elem = &s.parameters[0];
-        assert_eq!(schema_to_string(elem).unwrap(), "&11m24kidsa^111vj");
-        assert_eq!(schema_to_string(&s).unwrap(), "&11am24kids^111vj");
+        assert!(closed(elem));
+        assert!(schemas_equivalent(elem, &parse_schema("&11m24kidsa^111vj").unwrap()));
     }
 
     // Every list and optional in the tree, with its path.
@@ -2457,37 +1971,35 @@ mod name_tests {
                 if c.parameters[0].serial_type == SerialType::Recur {
                     continue;
                 }
-                let elem = schema_to_string(&c.parameters[0]);
-                let closed = parse_schema(&format!("a{}", elem.as_ref().map_err(|e| format!("{text} at {path}: {e}")).unwrap())).unwrap();
-                assert!(schemas_compatible(&closed.parameters[0], &c.parameters[0]) || refers_outside(c), "{text} at {path}");
+                assert!(closed(&c.parameters[0]), "{text} at {path}");
             }
-            let again = parse_schema(&schema_to_string(&s).unwrap()).unwrap();
-            assert!(schemas_compatible(&again, &s), "{text} reparses as itself");
         }
     }
 
-    // True when the element refers to a declaration above the container,
-    // which no element-only reader can see.
-    fn refers_outside(c: &Schema) -> bool {
-        schema_to_string(&c.parameters[0]).is_err()
+    // True when every back-reference in `s` has its declaration inside `s`.
+    fn closed(s: &Schema) -> bool {
+        fn go<'a>(s: &'a Schema, scope: &mut Vec<&'a str>) -> bool {
+            if s.serial_type == SerialType::Recur {
+                return s.name.as_deref().is_some_and(|n| scope.contains(&n));
+            }
+            let declared = s.name.as_deref();
+            if let Some(n) = declared {
+                scope.push(n);
+            }
+            let ok = s.parameters.iter().all(|p| go(p, scope));
+            if declared.is_some() {
+                scope.pop();
+            }
+            ok
+        }
+        go(s, &mut Vec::new())
     }
 
     #[test]
-    fn a_back_reference_outside_its_declaration_is_not_rendered() {
-        let s = parse_schema("&11m24kidsa^111vj").unwrap();
-        let kids = &s.parameters[0];
-        assert!(schema_to_string(&kids.parameters[0]).is_err());
-        assert!(schema_to_string(kids).is_err());
-    }
-
-    #[test]
-    fn a_canonical_text_deeper_than_a_parse_is_refused() {
+    fn a_text_deeper_than_a_parse_reads_is_refused() {
         // A binder opens a level: `?`x126 then `&11a^11` puts `^11` at 128.
         let text = format!("{}&11a^11", "?".repeat(MAX_SCHEMA_DEPTH - 2));
-        let s = parse_schema(&text).unwrap();
-        assert_eq!(schema_to_string(&s).unwrap(), text);
-        let deeper = make_optional_schema(s);
-        assert!(schema_to_string(&deeper).is_err());
+        parse_schema(&text).unwrap();
         assert!(parse_schema(&format!("?{text}")).is_err());
     }
 
@@ -2616,17 +2128,6 @@ mod canonical_tests {
         }
     }
 
-    #[test]
-    fn every_corpus_schema_renders_as_its_canonical_text() {
-        for (input, canonical, general) in corpus() {
-            for text in [&input, &canonical, &general] {
-                parse_schema(text).unwrap_or_else(|e| panic!("{text:?} does not parse: {e}"));
-                let got = canonical_schema_str(text).unwrap_or_else(|e| panic!("{text:?} does not render: {e}"));
-                assert_eq!(got, general, "canonical text of {text:?}");
-            }
-        }
-    }
-
     fn declared_names<'a>(s: &'a Schema, out: &mut Vec<&'a str>) {
         if s.serial_type != SerialType::Recur {
             if let Some(n) = s.name.as_deref() {
@@ -2716,9 +2217,9 @@ mod canonical_tests {
     #[test]
     fn two_texts_of_one_type_are_compatible() {
         for (input, canonical, general) in corpus() {
-            assert!(schema_strings_compatible(&input, &general), "{input:?} and {general:?}");
-            assert!(schema_strings_compatible(&general, &input), "{general:?} and {input:?}");
-            assert!(schema_strings_compatible(&canonical, &input), "{canonical:?} and {input:?}");
+            assert!(texts_compatible(&input, &general), "{input:?} and {general:?}");
+            assert!(texts_compatible(&general, &input), "{general:?} and {input:?}");
+            assert!(texts_compatible(&canonical, &input), "{canonical:?} and {input:?}");
         }
     }
 
@@ -2729,7 +2230,7 @@ mod canonical_tests {
             for (b, _, gb) in rows.iter().skip(i + 1) {
                 // An array of no fixed length matches one of any length.
                 if ga != gb && !ga.contains("a:") && !gb.contains("a:") {
-                    assert!(!schema_strings_compatible(a, b), "{a:?} and {b:?}");
+                    assert!(!texts_compatible(a, b), "{a:?} and {b:?}");
                 }
             }
         }

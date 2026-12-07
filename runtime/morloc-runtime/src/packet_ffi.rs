@@ -168,7 +168,7 @@ pub(crate) unsafe fn return_ping(
 
 /// Build metadata section: metadata header + schema string, padded to METADATA_BLOCK_ALIGNMENT.
 /// Returns (metadata_buffer, padded_length), or (null, 0) if schema is
-/// null; None, with the reason printed, when the schema has no text.
+/// null; None, with the reason printed, when the schema is not a root.
 ///
 /// # Safety
 /// `schema` must be null or a valid CSchema pointer.
@@ -176,8 +176,8 @@ unsafe fn build_schema_metadata(schema: *const CSchema) -> Option<(*mut u8, usiz
     if schema.is_null() {
         return Some((ptr::null_mut(), 0));
     }
-    match CSchema::converted(schema).text() {
-        Ok(text) => Some(build_schema_metadata_text(text)),
+    match CSchema::root(schema) {
+        Ok(root) => Some(build_schema_metadata_text(root.text())),
         Err(e) => {
             eprintln!("morloc: a packet was not built: {e}");
             None
@@ -198,16 +198,34 @@ pub(crate) unsafe fn rust_schema<'a>(schema: *const CSchema) -> std::borrow::Cow
     }
 }
 
-/// The metadata text of a schema, or None for a null schema.
+/// The metadata text of a schema: its root's text (FMT-12), or None for a
+/// null schema.
 ///
 /// # Safety
 /// As [`rust_schema`].
+#[track_caller]
 pub(crate) unsafe fn schema_text<'a>(schema: *const CSchema) -> Result<Option<&'a str>, MorlocError> {
     if schema.is_null() {
         Ok(None)
     } else {
-        CSchema::converted(schema).text().map(Some)
+        CSchema::root(schema).map(|r| Some(r.text()))
     }
+}
+
+/// The text a data packet's header names: its root's (FMT-12). A null
+/// schema names no type, so a writer given one is a binding defect.
+///
+/// # Safety
+/// As [`rust_schema`].
+#[track_caller]
+pub(crate) unsafe fn root_text<'a>(schema: *const CSchema) -> Result<&'a str, MorlocError> {
+    if schema.is_null() {
+        let at = std::panic::Location::caller();
+        return Err(MorlocError::Schema(format!(
+            "internal error at {at}: a null schema has no text, and a data packet names its type"
+        )));
+    }
+    CSchema::root(schema).map(|r| r.text())
 }
 
 unsafe fn build_schema_metadata_text(schema_str: &str) -> (*mut u8, usize) {
@@ -1949,8 +1967,7 @@ mod schema_metadata_tests {
             let rptr = make_rptr_data_packet(rel, ptr::null(), PACKET_FORMAT_VOIDSTAR).expect("rptr");
             assert_eq!(metadata_length(rptr), 0);
 
-            let schema = crate::schema::Schema::primitive(crate::schema::SerialType::Uint8);
-            let cs = CSchema::from_rust(&schema);
+            let cs = CSchema::from_root(&crate::test_support::root("u1"));
             let with = make_inline_data_packet(abs as *mut c_void, cs, &mut errmsg);
             assert!(metadata_length(with) > 0);
             for p in [inline, auto, rptr, with] {
@@ -2032,11 +2049,26 @@ mod print_tests {
         reader.join().unwrap()
     }
 
+    /// FMT-12: a packet carries its root's text; a part of a schema has
+    /// none, and the refusal names it by its path in its root.
+    #[test]
+    fn a_packet_of_a_part_is_refused_naming_the_part() {
+        let _shm = crate::init_test_shm();
+        let cs = CSchema::from_root(&crate::test_support::root("t2asi4"));
+        unsafe {
+            let part = *(*cs).parameters;
+            let abs = crate::json::read_json_with_schema("[\"a\"]", CSchema::tree(part)).unwrap();
+            let e = make_data_packet_with(abs as *mut c_void, shm::abs2rel(abs).unwrap(), part, false).unwrap_err().to_string();
+            assert!(e.contains("part 0 of `t2asi4`"), "{e}");
+            CSchema::free(cs);
+        }
+    }
+
     #[test]
     fn a_data_packet_is_written_self_contained_and_failures_are_told_apart() {
         let _shm = crate::init_test_shm();
         let rs = crate::schema::parse_schema("as").unwrap();
-        let cs = CSchema::from_rust(&rs);
+        let cs = CSchema::from_root(&crate::test_support::root("as"));
         unsafe {
             let abs = crate::json::read_json_with_schema("[\"ab\",\"cde\"]", &rs).unwrap();
             let flat = crate::voidstar::flatten_to_buffer(abs, &rs).unwrap();
@@ -2119,8 +2151,7 @@ mod donation_tests {
         assert_eq!(unsafe { crate::shm::reference_count(abs) }, Some(1));
 
         let rel = crate::shm::abs2rel(abs).expect("relptr");
-        let schema = crate::schema::Schema::primitive(crate::schema::SerialType::Uint8);
-        let cs = CSchema::from_rust(&schema);
+        let cs = CSchema::from_root(&crate::test_support::root("u1"));
         let packet = unsafe { make_standard_data_packet(rel, cs) };
         assert!(!packet.is_null(), "expected an RPTR packet");
 
@@ -2161,8 +2192,7 @@ mod donation_tests {
         assert!(crate::test_support::exits_cleanly_in_a_forked_child(|| {
             let abs = crate::shm::shmalloc(64).expect("allocate");
             let rel = crate::shm::abs2rel(abs).expect("relptr");
-            let schema = crate::schema::Schema::primitive(crate::schema::SerialType::Uint8);
-            let cs = CSchema::from_rust(&schema);
+            let cs = CSchema::from_root(&crate::test_support::root("u1"));
             let packet = unsafe { make_standard_data_packet(rel, cs) };
             let mut ok = counted("allocated", 1);
             unsafe { donate_packet_reference(packet) }.expect("donate");
@@ -2185,8 +2215,7 @@ mod donation_tests {
         assert!(crate::test_support::exits_cleanly_in_a_forked_child(|| {
             let abs = crate::shm::shmalloc(64).expect("allocate");
             let rel = crate::shm::abs2rel(abs).expect("relptr");
-            let schema = crate::schema::Schema::primitive(crate::schema::SerialType::Uint8);
-            let cs = CSchema::from_rust(&schema);
+            let cs = CSchema::from_root(&crate::test_support::root("u1"));
             let packet = unsafe { make_standard_data_packet(rel, cs) };
             unsafe { donate_packet_reference(packet) }.expect("donate");
             unsafe { revoke_packet_reference(packet) };
@@ -2204,8 +2233,7 @@ mod donation_tests {
         let _shm = crate::own_test_registry();
         let abs = crate::shm::shmalloc(64).expect("allocate");
         let rel = crate::shm::abs2rel(abs).expect("relptr");
-        let schema = crate::schema::Schema::primitive(crate::schema::SerialType::Uint8);
-        let cs = CSchema::from_rust(&schema);
+        let cs = CSchema::from_root(&crate::test_support::root("u1"));
         let packet = unsafe { make_standard_data_packet(rel, cs) };
 
         unsafe { donate_packet_reference(packet) }.expect("donate");
@@ -2291,8 +2319,7 @@ mod auto_routing_tests {
     fn auto_route_source_for(n: usize) -> u8 {
         let _guard = TEST_CONFIG_LOCK.lock().unwrap();
         let _shm = ensure_shm();
-        let schema = byte_array_schema();
-        let cs = crate::cschema::CSchema::from_rust(&schema);
+        let cs = crate::cschema::CSchema::from_root(&crate::test_support::root("au1"));
         unsafe {
             let (abs, rel) = build_byte_array_voidstar(n);
             let mut errmsg: *mut c_char = ptr::null_mut();
@@ -2585,8 +2612,7 @@ mod generation_tests {
     fn a_packet_naming_a_reused_block_is_refused_every_time() {
         let _arena = crate::own_test_shm();
         let _fallback = crate::shm::tests::small_volume("gp");
-        let schema = crate::schema::Schema::primitive(crate::schema::SerialType::Uint8);
-        let cs = CSchema::from_rust(&schema);
+        let cs = CSchema::from_root(&crate::test_support::root("u1"));
         let abs = crate::shm::shmalloc(64).expect("allocate");
         let packet = unsafe { make_standard_data_packet(crate::shm::abs2rel(abs).unwrap(), cs) };
         let before = unsafe { rptr_payload(packet) };
@@ -2619,8 +2645,7 @@ mod generation_tests {
     #[test]
     fn a_packet_naming_a_released_block_is_refused_every_time() {
         let _shm = crate::own_test_registry();
-        let schema = crate::schema::Schema::primitive(crate::schema::SerialType::Uint8);
-        let cs = CSchema::from_rust(&schema);
+        let cs = CSchema::from_root(&crate::test_support::root("u1"));
         let abs = crate::shm::shmalloc(64).expect("allocate");
         let packet = unsafe { make_standard_data_packet(crate::shm::abs2rel(abs).unwrap(), cs) };
         crate::shm::shfree(abs).unwrap();
@@ -2643,8 +2668,7 @@ mod generation_tests {
     #[test]
     fn a_stale_reply_is_refused_when_inherited() {
         let _shm = crate::own_test_registry();
-        let schema = crate::schema::Schema::primitive(crate::schema::SerialType::Uint8);
-        let cs = CSchema::from_rust(&schema);
+        let cs = CSchema::from_root(&crate::test_support::root("u1"));
         let abs = crate::shm::shmalloc(64).expect("allocate");
         let packet = unsafe { make_standard_data_packet(crate::shm::abs2rel(abs).unwrap(), cs) };
         crate::shm::shfree(abs).unwrap();
@@ -2661,8 +2685,7 @@ mod generation_tests {
     #[test]
     fn a_tracked_release_finds_only_a_live_block() {
         let _shm = crate::own_test_registry();
-        let schema = crate::schema::Schema::primitive(crate::schema::SerialType::Uint8);
-        let cs = CSchema::from_rust(&schema);
+        let cs = CSchema::from_root(&crate::test_support::root("u1"));
         let abs = crate::shm::shmalloc(64).expect("allocate");
         let packet = unsafe { make_standard_data_packet(crate::shm::abs2rel(abs).unwrap(), cs) };
         assert!(!packet.is_null());
@@ -2690,8 +2713,7 @@ mod generation_tests {
     #[test]
     fn no_reference_packet_is_built_for_an_interior_address() {
         let _shm = crate::own_test_registry();
-        let schema = crate::schema::Schema::primitive(crate::schema::SerialType::Uint8);
-        let cs = CSchema::from_rust(&schema);
+        let cs = CSchema::from_root(&crate::test_support::root("u1"));
         let abs = crate::shm::shcalloc(1, 64).expect("allocate");
         let inner = crate::shm::abs2rel(unsafe { abs.add(16) }).unwrap();
         let standard = unsafe { make_standard_data_packet(inner, cs) };
@@ -2716,8 +2738,7 @@ mod generation_tests {
     #[test]
     fn an_unstamped_reference_packet_is_refused() {
         let _shm = crate::own_test_registry();
-        let schema = crate::schema::Schema::primitive(crate::schema::SerialType::Uint8);
-        let cs = CSchema::from_rust(&schema);
+        let cs = CSchema::from_root(&crate::test_support::root("u1"));
         let abs = crate::shm::shmalloc(64).expect("allocate");
         let packet = unsafe { make_standard_data_packet(crate::shm::abs2rel(abs).unwrap(), cs) };
         assert!(!packet.is_null());
@@ -2738,8 +2759,7 @@ mod generation_tests {
     #[test]
     fn a_packet_for_a_live_block_is_read() {
         let _shm = crate::own_test_registry();
-        let schema = crate::schema::Schema::primitive(crate::schema::SerialType::Uint8);
-        let cs = CSchema::from_rust(&schema);
+        let cs = CSchema::from_root(&crate::test_support::root("u1"));
         let abs = crate::shm::shmalloc(64).expect("allocate");
         let packet = unsafe { make_standard_data_packet(crate::shm::abs2rel(abs).unwrap(), cs) };
         let mut err: *mut c_char = ptr::null_mut();

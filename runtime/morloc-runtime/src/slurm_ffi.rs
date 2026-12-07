@@ -528,7 +528,7 @@ mod result_tests {
     /// which no writer would write.
     pub(super) unsafe fn packet_under(text: &str) -> Vec<u8> {
         use morloc_runtime_types::packet as pk;
-        let table = crate::cschema::schema_table(&[("i4", None)], false).unwrap();
+        let table = crate::cschema::schema_table(&[("i4", None)]).unwrap();
         let p = crate::packet_ffi::make_data_packet_from_flat(b"\0\0\0\0".as_ptr(), 4, table[0]);
         let mut h = *(p as *const pk::PacketHeader);
         let start = pk::PKT_HEADER_SIZE + h.offset as usize;

@@ -252,8 +252,6 @@ pub const TEST_SHARD: Var<Text> = text("MORLOC_TEST_SHARD", Test, "Golden shard 
 pub const TEST_LEVEL: Var<Text> = text("MORLOC_TEST_LEVEL", Test, "Depth of the stress and daemon suites");
 pub const TEST_GOLDEN_SNAPSHOT: Var<Path> = path("MORLOC_TEST_GOLDEN_SNAPSHOT", Test, "", "Directory golden test outputs are copied to");
 pub const TEST_WRITE_SCHEMA_CORPUS: Var<Flag> = flag("MORLOC_TEST_WRITE_SCHEMA_CORPUS", Test, false, "The schema hint test rewrites its corpus");
-pub const TEST_SCHEMA_PAIRS: Var<Path> = path("MORLOC_TEST_SCHEMA_PAIRS", Test, "", "Directory each pool's schema text pairs are written to");
-pub const TEST_CHECK_SCHEMA_TEXT: Var<Flag> = flag("MORLOC_TEST_CHECK_SCHEMA_TEXT", Test, false, "Writers check stored schema text against its rendering");
 pub const TEST_STRESS_LANGS: Var<Text> = text("MORLOC_TEST_STRESS_LANGS", Test, "Languages the stress suite runs");
 pub const TEST_STRESS_WORKLOADS: Var<Text> = text("MORLOC_TEST_STRESS_WORKLOADS", Test, "Workloads the stress suite runs");
 pub const TEST_MANAGER: Var<Path> = path("MORLOC_TEST_MANAGER", Test, "", "The mim executable the manager suite tests");
@@ -346,7 +344,7 @@ pub const TABLE: &[&dyn Entry] = &[
     &TEST_SHADOW_ELABORATE, &TEST_REQUIRE_NAMESPACES, &TEST_MUTATIONS, &TEST_LAYOUT_PROP_CASES,
     &TEST_LAYOUT_PROP_SEED, &TEST_BENCH_SCALE, &TEST_BENCH_ONLY, &TEST_BENCH_STREAM, &TEST_BENCH_SCHEMA,
     &TEST_BENCH_DEEP, &TEST_BUILD_PROBE, &TEST_SELECT, &TEST_SHARD, &TEST_LEVEL, &TEST_GOLDEN_SNAPSHOT,
-    &TEST_WRITE_SCHEMA_CORPUS, &TEST_SCHEMA_PAIRS, &TEST_CHECK_SCHEMA_TEXT, &TEST_STRESS_LANGS, &TEST_STRESS_WORKLOADS, &TEST_MANAGER, &TEST_PORT,
+    &TEST_WRITE_SCHEMA_CORPUS, &TEST_STRESS_LANGS, &TEST_STRESS_WORKLOADS, &TEST_MANAGER, &TEST_PORT,
     &TEST_AUTH_PORT,
 ];
 

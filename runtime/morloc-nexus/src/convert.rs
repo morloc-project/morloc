@@ -146,7 +146,6 @@ pub fn stream_to_stream(
             in_c.as_ptr(),
             out_c.as_ptr(),
             compression_level,
-            ptr::null(),
             &mut n,
             &mut errmsg,
         )

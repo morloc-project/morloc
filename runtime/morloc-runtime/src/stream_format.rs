@@ -1162,8 +1162,7 @@ pub(crate) mod index_tests {
         make_stream_header_block, StreamDiag as TStreamDiag, METADATA_HEADER_MAGIC, METADATA_TYPE_SCHEMA_STRING,
         PACKET_FORMAT_VOIDSTAR as VOIDSTAR,
     };
-    use morloc_runtime_types::schema::{schema_to_string, Schema as TSchema, SerialType as TSerialType};
-    use morloc_runtime_types::shm_types::{encode_relptr, Array as ShmArray};
+    use morloc_runtime_types::shm_types::encode_relptr;
 
     /// Build a single voidstar DATA sub-packet for `[i64]` containing
     /// `values`. The payload layout is:
@@ -1172,22 +1171,9 @@ pub(crate) mod index_tests {
     /// Metadata block carries the element-type schema string "ai8"
     /// (Array of Sint64).
     pub(crate) fn build_int_voidstar_subpacket(values: &[i64]) -> Vec<u8> {
-        // Element schema = Array Sint64. The metadata's schema string
-        // describes the sub-packet's payload type, which is [a].
-        let mut elem_inner = TSchema::primitive(TSerialType::Sint64);
-        elem_inner.width = 8;
-        let array_schema = TSchema {
-            serial_type: TSerialType::Array,
-            size: 1,
-            width: std::mem::size_of::<ShmArray>(),
-            offsets: Vec::new(),
-            hint: None,
-            parameters: vec![elem_inner],
-            keys: Vec::new(),
-            name: None,
-            storage: None,
-        };
-        let schema_str = schema_to_string(&array_schema).unwrap();
+        // The metadata's schema string describes the sub-packet's payload
+        // type, which is [a].
+        let schema_str = "ai8";
         let schema_bytes = schema_str.as_bytes();
         let schema_len = schema_bytes.len() + 1; // null terminator
 
@@ -1234,18 +1220,11 @@ pub(crate) mod index_tests {
     // (open_ostream/open_stdio enforce Array via reject_non_list_stream_schema);
     // tests must mirror that so the header is well-formed. The `a` prefix is
     // the Array schema-string form.
-    pub(crate) fn list_schema(elem: &TSchema) -> TSchema {
-        morloc_runtime_types::schema::parse_schema(&format!(
-            "a{}",
-            morloc_runtime_types::schema::schema_to_string(elem).unwrap(),
-        )).unwrap()
-    }
 
     pub(crate) fn stream_file_with_index(
         edit: impl FnOnce(&mut Vec<morloc_runtime_types::packet::SubpacketEntry>, &mut u64),
     ) -> Vec<u8> {
-        let elem_schema = morloc_runtime_types::schema::parse_schema("i8").unwrap();
-        let mut out = make_stream_header_block(&crate::test_support::root_of(&list_schema(&elem_schema))).unwrap();
+        let mut out = make_stream_header_block(&crate::test_support::root("ai8")).unwrap();
         let mut entries = Vec::new();
         let mut element_count = 0u64;
         for values in [&[1i64, 2][..], &[3i64][..]] {

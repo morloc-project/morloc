@@ -43,7 +43,9 @@ use morloc_runtime_types::packet::{
     packet_format_name,
 };
 use morloc_runtime_types::recoverable_lock::RecoverableLock;
-use morloc_runtime_types::schema::{parse_schema, schemas_compatible, schemas_equivalent, Schema, SchemaRoot, SerialType};
+use morloc_runtime_types::schema::{schemas_compatible, schemas_equivalent, Schema, SchemaRoot, SerialType};
+#[cfg(test)]
+use morloc_runtime_types::schema::parse_schema;
 use std::sync::Arc;
 use morloc_runtime_types::shm_types::{
     self as shm_types_crate, RelPtr,

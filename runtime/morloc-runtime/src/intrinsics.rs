@@ -98,15 +98,12 @@ unsafe fn build_voidstar_data_packet_parts(
     schema: *const CSchema,
     clvl: crate::compression::CompressionLevel,
 ) -> Result<VoidstarDataPacketParts, MorlocError> {
+    let schema_str = crate::packet_ffi::root_text(schema)?;
     let schema_rs = crate::cschema::CSchema::to_rust(schema);
     let abs = data as crate::shm::AbsPtr;
 
     // Self-describing SCHEMA_STRING lets IFile / `morloc-nexus file`
     // read the payload schema straight from the packet metadata.
-    let schema_str = match crate::packet_ffi::schema_text(schema)? {
-        Some(t) => t.to_string(),
-        None => morloc_runtime_types::schema::schema_to_string(&schema_rs)?,
-    };
     let mut schema_body = schema_str.as_bytes().to_vec();
     schema_body.push(0); // NUL-terminator expected by decode_schema_entry
     let base_meta = crate::packet::append_metadata_entry(
@@ -375,13 +372,15 @@ pub(crate) unsafe fn mlc_open_ostream(
 
 // FMT-12, PANIC-13: an open writes the text of the root it is given; only a
 // binding defect passes anything else.
+#[track_caller]
 pub(crate) unsafe fn root_arg<'a>(schema: *const CSchema, fn_name: &str) -> &'a std::sync::Arc<crate::schema::SchemaRoot> {
     if schema.is_null() {
         morloc_runtime_types::panic::fatal(&format!("{fn_name}: null schema"));
     }
-    CSchema::root(schema).unwrap_or_else(|| {
-        morloc_runtime_types::panic::fatal(&format!("{fn_name}: the schema is not a root, so it has no text to write"))
-    })
+    match CSchema::root(schema) {
+        Ok(root) => root,
+        Err(e) => morloc_runtime_types::panic::fatal(&format!("{fn_name}: {e}")),
+    }
 }
 /// Open a channel for values of the list schema `schema`: one handle,
 /// written by its producer as an OStream and read by any pool as an
@@ -1362,9 +1361,8 @@ pub(crate) unsafe fn mlc_stdio_slot_schema(
 }
 
 /// Convert a MORLOC_STREAM_PACKET file to another MORLOC_STREAM_PACKET
-/// file. Backs `morloc-nexus view -s` on stream input. `schema_override`
-/// may be null (use the input's stored element schema) or point to a
-/// UTF-8 schema string. `compression_level` in [0, 22] selects the
+/// file. Backs `morloc-nexus view -s` on stream input. The output keeps
+/// the input's header (FMT-12). `compression_level` in [0, 22] selects the
 /// output's per-sub-packet zstd level (0 = uncompressed).
 ///
 /// Writes the sub-packet count to `*out_subpackets` on success.
@@ -1373,7 +1371,6 @@ pub(crate) unsafe fn mlc_view_stream_to_stream(
     in_path: *const c_char,
     out_path: *const c_char,
     compression_level: u8,
-    schema_override: *const c_char,
     out_subpackets: *mut u64,
     errmsg: *mut *mut c_char,
 ) -> i32 {
@@ -1381,14 +1378,7 @@ pub(crate) unsafe fn mlc_view_stream_to_stream(
     wrap_c_call(errmsg, 1, || {
         let in_str = utf8_arg(in_path, FN, "in_path")?;
         let out_str = utf8_arg(out_path, FN, "out_path")?;
-        let schema_opt = if schema_override.is_null() {
-            None
-        } else {
-            Some(utf8_arg(schema_override, FN, "schema")?)
-        };
-        let n = crate::stream::shared_view_stream_to_stream(
-            in_str, out_str, compression_level, schema_opt,
-        )?;
+        let n = crate::stream::shared_view_stream_to_stream(in_str, out_str, compression_level)?;
         if !out_subpackets.is_null() {
             *out_subpackets = n;
         }
@@ -2105,8 +2095,8 @@ mod c_abi {
     }
 
     #[no_mangle]
-    pub unsafe extern "C" fn mlc_view_stream_to_stream(in_path: *const c_char, out_path: *const c_char, compression_level: u8, schema_override: *const c_char, out_subpackets: *mut u64, errmsg: *mut *mut c_char) -> i32 {
-        super::mlc_view_stream_to_stream(in_path, out_path, compression_level, schema_override, out_subpackets, errmsg)
+    pub unsafe extern "C" fn mlc_view_stream_to_stream(in_path: *const c_char, out_path: *const c_char, compression_level: u8, out_subpackets: *mut u64, errmsg: *mut *mut c_char) -> i32 {
+        super::mlc_view_stream_to_stream(in_path, out_path, compression_level, out_subpackets, errmsg)
     }
 
     #[no_mangle]
@@ -2137,11 +2127,36 @@ mod packet_emit_tests {
     use super::*;
     use crate::schema::parse_schema;
 
+    // FMT-12: a data packet's header carries its root's text; a writer
+    // given no schema refuses rather than naming a type.
+    #[test]
+    fn a_voidstar_packet_writer_refuses_a_null_schema() {
+        let _shm = crate::init_test_shm();
+        unsafe {
+            let (r, w) = { let mut fds = [0; 2]; assert_eq!(libc::pipe(fds.as_mut_ptr()), 0); (fds[0], fds[1]) };
+            let mut err: *mut c_char = ptr::null_mut();
+            let n = mlc_write_voidstar_data_packet_to_fd(ptr::null(), ptr::null(), 0, w, &mut err);
+            libc::close(r);
+            libc::close(w);
+            assert_eq!(n, -1);
+            assert!(!err.is_null());
+            let msg = CStr::from_ptr(err).to_string_lossy().into_owned();
+            libc::free(err as *mut c_void);
+            assert!(msg.contains("internal error at") && msg.contains("intrinsics.rs") && msg.contains("null schema"), "{msg}");
+            let path = std::ffi::CString::new("/nonexistent-dir-for-test/x.packet").unwrap();
+            let mut err: *mut c_char = ptr::null_mut();
+            assert_eq!(mlc_save_voidstar(ptr::null(), ptr::null(), 0, path.as_ptr(), &mut err), 1);
+            let msg = CStr::from_ptr(err).to_string_lossy().into_owned();
+            libc::free(err as *mut c_void);
+            assert!(msg.contains("null schema"), "{msg}");
+        }
+    }
+
     // The packet as built from a materialised flat form.
-    fn flattened_packet(abs: crate::shm::AbsPtr, rs: &crate::schema::Schema, level: u8) -> Vec<u8> {
+    fn flattened_packet(abs: crate::shm::AbsPtr, rs: &crate::schema::Schema, text: &str, level: u8) -> Vec<u8> {
         let lvl = crate::compression::CompressionLevel::from_u8(level).unwrap();
         let raw = crate::voidstar::flatten_to_buffer(abs, rs).unwrap();
-        let mut schema_body = morloc_runtime_types::schema::schema_to_string(rs).unwrap().into_bytes();
+        let mut schema_body = text.as_bytes().to_vec();
         schema_body.push(0);
         let mut meta = crate::packet::append_metadata_entry(
             &[], crate::packet::METADATA_TYPE_SCHEMA_STRING, &schema_body,
@@ -2207,7 +2222,7 @@ mod packet_emit_tests {
         for (json, sch) in cases() {
             let rs = parse_schema(sch).unwrap();
             let abs = crate::json::read_json_with_schema(&json, &rs).unwrap();
-            let cs = CSchema::from_rust(&rs);
+            let cs = CSchema::from_root(&crate::test_support::root(sch));
             for level in [0u8, 3] {
                 let path = dir.join(format!("v-{sch}-{level}.bin"));
                 let cpath = CString::new(path.to_str().unwrap()).unwrap();
@@ -2217,7 +2232,7 @@ mod packet_emit_tests {
                 };
                 assert_eq!(rc, 0, "save {sch} level {level}");
                 let got = std::fs::read(&path).unwrap();
-                assert!(got == flattened_packet(abs, &rs, level), "save {sch} level {level}: bytes differ");
+                assert!(got == flattened_packet(abs, &rs, sch, level), "save {sch} level {level}: bytes differ");
             }
         }
     }
@@ -2228,7 +2243,7 @@ mod packet_emit_tests {
         for (json, sch) in cases() {
             let rs = parse_schema(sch).unwrap();
             let abs = crate::json::read_json_with_schema(&json, &rs).unwrap();
-            let cs = CSchema::from_rust(&rs);
+            let cs = CSchema::from_root(&crate::test_support::root(sch));
             for level in [0u8, 3] {
                 let mut n = 0;
                 let got = read_pipe_while(|fd| {
@@ -2238,7 +2253,7 @@ mod packet_emit_tests {
                     };
                 });
                 assert_eq!(n, got.len() as i64, "{sch} level {level}: returned size");
-                assert!(got == flattened_packet(abs, &rs, level), "{sch} level {level}: bytes differ");
+                assert!(got == flattened_packet(abs, &rs, sch, level), "{sch} level {level}: bytes differ");
             }
         }
     }
@@ -2265,7 +2280,7 @@ mod packet_emit_tests {
         let rs = parse_schema("af8").unwrap();
         let json = format!("[{}]", vec!["1.5"; 100_000].join(","));
         let abs = crate::json::read_json_with_schema(&json, &rs).unwrap();
-        let cs = CSchema::from_rust(&rs);
+        let cs = CSchema::from_root(&crate::test_support::root("af8"));
         let mut fds = [0i32; 2];
         assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
         unsafe { libc::close(fds[0]) };

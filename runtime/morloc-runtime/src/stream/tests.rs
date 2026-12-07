@@ -43,11 +43,7 @@ fn arena_scope_exit_leaves_slot_blocks_owned() {
     let dir = TempDir::new("arena_slot_test");
     let path = dir.join("arena_slot.idx");
 
-    let schema = crate::schema::Schema::primitive(
-        crate::schema::SerialType::Uint32,
-    );
-    let schema_str =
-        morloc_runtime_types::schema::schema_to_string(&list_schema(&schema)).unwrap();
+    let schema_str = "au4";
 
     let handle = {
         let _arena = crate::eval_arena::enter().unwrap();
@@ -93,11 +89,7 @@ fn open_close_empty_stream_file() {
     // opens as an IFile; a footerless (header-only) file would
     // correctly be rejected, since random access needs the footer's
     // sub-packet index.
-    let schema = crate::schema::Schema::primitive(
-        crate::schema::SerialType::Uint32,
-    );
-    let schema_str =
-        morloc_runtime_types::schema::schema_to_string(&list_schema(&schema)).unwrap();
+    let schema_str = "au4";
     let out = open_ostream_with_schema(path.to_str().unwrap(), &crate::test_support::root(&schema_str))
         .unwrap();
     close_handle(out).unwrap();
@@ -114,14 +106,7 @@ fn open_close_empty_stream_file() {
     let _ = std::fs::remove_file(&path);
 }
 
-// A pool hands the runtime the schema string the compiler baked into
-// its dispatch table, which carries the language's concrete-type hint
-// (`a<dict>m...`). The stream header stores the hint-free form,
-// because every writer renders through `schema_to_string`. An append
-// must accept the pool's form: the two describe one wire type.
-//
-// The nexus's own evaluator normalizes before calling, so only the
-// pool path exercises this.
+// FMT-12
 #[test]
 fn concat_supports_in_place_append() {
     let _shm = crate::own_test_registry();
@@ -147,8 +132,7 @@ fn concat_refuses_a_source_without_a_final_footer() {
     let dir = TempDir::new("temp_footer");
     let a = dir.join("a.idx");
     let d = dir.join("d.idx");
-    let elem = TSchema::primitive(TSerialType::Sint64);
-    let mut bytes = make_stream_header_block(&crate::test_support::root_of(&list_schema(&elem))).unwrap();
+    let mut bytes = make_stream_header_block(&crate::test_support::root("ai8")).unwrap();
     for values in [&[1i64, 2][..], &[3i64][..]] {
         bytes.extend_from_slice(&build_int_voidstar_subpacket(values));
     }
@@ -164,8 +148,7 @@ fn concat_refuses_a_source_without_a_final_footer() {
 }
 
 fn write_int_stream_ending(path: &std::path::Path, subs: &[&[i64]], status: Option<u8>) {
-    let elem = TSchema::primitive(TSerialType::Sint64);
-    let mut bytes = make_stream_header_block(&crate::test_support::root_of(&list_schema(&elem))).unwrap();
+    let mut bytes = make_stream_header_block(&crate::test_support::root("ai8")).unwrap();
     let mut entries = Vec::new();
     let mut total = 0u64;
     for values in subs {
@@ -362,7 +345,7 @@ fn concat_preserves_dest_on_schema_mismatch() {
     std::fs::write(
         &other,
         build_stream_file(
-            &TSchema::primitive(TSerialType::Sint32),
+            "i4",
             &[&[3, 4]],
         ),
     )
@@ -449,8 +432,7 @@ fn a_closed_output_stream_leaves_no_reference_counted_to_its_process() {
 }
 
 fn write_int_stream(path: &std::path::Path, subs: &[&[i64]]) {
-    let elem = TSchema::primitive(TSerialType::Sint64);
-    std::fs::write(path, build_stream_file(&elem, subs)).unwrap();
+    std::fs::write(path, build_stream_file("i8", subs)).unwrap();
 }
 
 fn stream_len(path: &std::path::Path) -> u64 {
@@ -2352,11 +2334,8 @@ use morloc_runtime_types::packet::{
     METADATA_HEADER_MAGIC, METADATA_TYPE_SCHEMA_STRING,
     PACKET_FORMAT_VOIDSTAR as VOIDSTAR,
 };
-use morloc_runtime_types::schema::{
-    schema_to_string, Schema as TSchema, SerialType as TSerialType,
-};
 use morloc_runtime_types::shm_types::{encode_relptr, Array as ShmArray};
-use crate::stream_format::index_tests::{build_int_voidstar_subpacket, list_schema, stream_file_with_index};
+use crate::stream_format::index_tests::{build_int_voidstar_subpacket, stream_file_with_index};
 
 /// A sub-packet whose elements are Strings, so every element carries a
 /// sub-allocation below the list. The int builder above produces a value
@@ -2366,19 +2345,7 @@ use crate::stream_format::index_tests::{build_int_voidstar_subpacket, list_schem
 /// Payload layout, all offsets buffer-relative:
 ///   [outer Array] [n element Arrays] [concatenated bytes]
 fn build_str_voidstar_subpacket(values: &[&str]) -> Vec<u8> {
-    let elem_inner = TSchema::primitive(TSerialType::String);
-    let array_schema = TSchema {
-        serial_type: TSerialType::Array,
-        size: 1,
-        width: std::mem::size_of::<ShmArray>(),
-        offsets: Vec::new(),
-        hint: None,
-        parameters: vec![elem_inner],
-        keys: Vec::new(),
-        name: None,
-        storage: None,
-    };
-    let schema_str = schema_to_string(&array_schema).unwrap();
+    let schema_str = "as";
     let schema_bytes = schema_str.as_bytes();
     let schema_len = schema_bytes.len() + 1;
     let padded_meta_len = (8 + schema_len).div_ceil(morloc_runtime_types::packet::METADATA_BLOCK_ALIGNMENT) * morloc_runtime_types::packet::METADATA_BLOCK_ALIGNMENT;
@@ -2423,11 +2390,11 @@ fn build_str_voidstar_subpacket(values: &[&str]) -> Vec<u8> {
 
 /// Build a stream file from already-rendered sub-packets.
 fn build_stream_file_from(
-    value_schema: &TSchema,
+    value_schema: &str,
     subs: Vec<Vec<u8>>,
     counts: &[u64],
 ) -> Vec<u8> {
-    let mut out = make_stream_header_block(&crate::test_support::root_of(value_schema)).unwrap();
+    let mut out = make_stream_header_block(&crate::test_support::root(value_schema)).unwrap();
     let mut entries: Vec<morloc_runtime_types::packet::SubpacketEntry> = Vec::new();
     let mut element_count = 0u64;
     for (sub, &c) in subs.iter().zip(counts) {
@@ -2448,10 +2415,10 @@ fn build_stream_file_from(
 }
 
 fn build_stream_file(
-    elem_schema: &TSchema,
+    elem_schema: &str,
     sub_values: &[&[i64]],
 ) -> Vec<u8> {
-    let mut out = make_stream_header_block(&crate::test_support::root_of(&list_schema(elem_schema))).unwrap();
+    let mut out = make_stream_header_block(&crate::test_support::root(&format!("a{elem_schema}"))).unwrap();
     let mut subpacket_entries: Vec<morloc_runtime_types::packet::SubpacketEntry> =
         Vec::with_capacity(sub_values.len());
     let mut element_count: u64 = 0;
@@ -2552,13 +2519,13 @@ fn a_string_longer_than_its_payload_is_refused() {
         let at = PKT_HEADER_SIZE + meta + 16 + bad * 16;
         sub[at..at + 8].copy_from_slice(&(1u64 << 30).to_le_bytes());
         let path = dir.join(format!("overlong-{bad}.idx"));
-        std::fs::write(&path, build_stream_file_from(&list, vec![sub], &[3])).unwrap();
+        std::fs::write(&path, build_stream_file_from("as", vec![sub], &[3])).unwrap();
         let p = path.to_str().unwrap();
 
         let s = open_istream(p).unwrap();
         assert!(shared_next_frame(s).is_err(), "{bad}: @next accepted an overlong string");
         let _ = shared_discard_handle(s);
-        assert!(shared_load_stream_file_as_array(p, Some(&crate::test_support::root_of(&list))).is_err(), "{bad}: @load accepted it");
+        assert!(shared_load_stream_file_as_array(p, Some(&crate::test_support::root("as"))).is_err(), "{bad}: @load accepted it");
 
         let f = open_ifile(p).unwrap();
         let b = bad as i64;
@@ -2595,11 +2562,9 @@ fn a_value_handed_to_a_pool_is_one_block() {
     let strs: &[&str] = &[
         "alpha", "bravo", "charlie", "delta", "echo", "foxtrot",
     ];
-    let elem = TSchema::primitive(TSerialType::String);
-    let value_schema = list_schema(&elem);
     let path = dir.join("strs.idx");
     std::fs::write(&path, build_stream_file_from(
-        &value_schema,
+        "as",
         vec![
             build_str_voidstar_subpacket(&strs[..3]),
             build_str_voidstar_subpacket(&strs[3..]),
@@ -2672,10 +2637,9 @@ fn ifile_bracket_index_end_to_end() {
     let path = dir.join("ints.idx");
 
     // Stream-level schema is the ELEMENT type a = Sint64.
-    let elem_schema = TSchema::primitive(TSerialType::Sint64);
     let sub_a: &[i64] = &[10, 20, 30];
     let sub_b: &[i64] = &[40, 50];
-    let file_bytes = build_stream_file(&elem_schema, &[sub_a, sub_b]);
+    let file_bytes = build_stream_file("i8", &[sub_a, sub_b]);
     std::fs::write(&path, &file_bytes).unwrap();
 
     let handle = open_ifile(path.to_str().unwrap()).unwrap();
@@ -2723,10 +2687,9 @@ fn ifile_bracket_slice_end_to_end() {
     let dir = TempDir::new("stream_test_slice");
     let path = dir.join("ints-slice.idx");
 
-    let elem_schema = TSchema::primitive(TSerialType::Sint64);
     let sub_a: &[i64] = &[10, 20, 30, 40];
     let sub_b: &[i64] = &[50, 60, 70];
-    let file_bytes = build_stream_file(&elem_schema, &[sub_a, sub_b]);
+    let file_bytes = build_stream_file("i8", &[sub_a, sub_b]);
     std::fs::write(&path, &file_bytes).unwrap();
 
     let handle = open_ifile(path.to_str().unwrap()).unwrap();
@@ -2782,8 +2745,7 @@ fn ifile_bracket_slice_step_zero_is_error() {
     let _shm = crate::own_test_registry();
     let dir = TempDir::new("stream_test_step0");
     let path = dir.join("ints-step0.idx");
-    let elem_schema = TSchema::primitive(TSerialType::Sint64);
-    let bytes = build_stream_file(&elem_schema, &[&[1i64, 2, 3]]);
+    let bytes = build_stream_file("i8", &[&[1i64, 2, 3]]);
     std::fs::write(&path, &bytes).unwrap();
     let handle = open_ifile(path.to_str().unwrap()).unwrap();
     assert!(ifile_bracket_slice_with_tail(handle, None, None, Some(0), &[]).is_err());
@@ -2800,7 +2762,6 @@ fn ifile_cache_eviction_correct() {
     let _cache = crate::test_support::IFILE_CACHE_BYTES.set(256);
     let dir = TempDir::new("stream_test_cache");
     let path = dir.join("ints-cache.idx");
-    let elem_schema = TSchema::primitive(TSerialType::Sint64);
     // 4 sub-packets of 4 elements each. With a 256-byte cap and
     // ~80 bytes per cached sub-packet, only a few fit at a time.
     let sub_a: Vec<i64> = (0..4).collect();
@@ -2808,7 +2769,7 @@ fn ifile_cache_eviction_correct() {
     let sub_c: Vec<i64> = (8..12).collect();
     let sub_d: Vec<i64> = (12..16).collect();
     let bytes = build_stream_file(
-        &elem_schema,
+        "i8",
         &[&sub_a, &sub_b, &sub_c, &sub_d],
     );
     std::fs::write(&path, &bytes).unwrap();
@@ -4080,9 +4041,8 @@ fn ifile_group_pattern_returns_tuple() {
     let dir = TempDir::new("stream_test_group");
     let path = dir.join("ints-group.idx");
 
-    let elem_schema = TSchema::primitive(TSerialType::Sint64);
     let sub: &[i64] = &[10, 20, 30, 40, 50];
-    let bytes = build_stream_file(&elem_schema, &[sub]);
+    let bytes = build_stream_file("i8", &[sub]);
     std::fs::write(&path, &bytes).unwrap();
 
     let handle = open_ifile(path.to_str().unwrap()).unwrap();
@@ -4198,8 +4158,8 @@ fn unaligned_subpacket_reads_back() {
     let first = unpadded(build_str_voidstar_subpacket(&["abc"]), 16 + 16 + 3);
     let second = build_str_voidstar_subpacket(&["de", "", "fghij"]);
     let list = parse_schema("as").unwrap();
-    let bytes = build_stream_file_from(&list, vec![first.clone(), second], &[1, 3]);
-    let second_at = make_stream_header_block(&crate::test_support::root_of(&list)).unwrap().len() + first.len();
+    let bytes = build_stream_file_from("as", vec![first.clone(), second], &[1, 3]);
+    let second_at = make_stream_header_block(&crate::test_support::root("as")).unwrap().len() + first.len();
     let second_meta = PacketHeader::from_bytes(
         bytes[second_at..second_at + PKT_HEADER_SIZE].try_into().unwrap(),
     ).unwrap().offset as usize;
@@ -4219,7 +4179,7 @@ fn unaligned_subpacket_reads_back() {
     let _ = shared_discard_handle(r);
     assert_eq!(frames, vec![r#"["abc"]"#, r#"["de","","fghij"]"#]);
 
-    assert_eq!(render(shared_load_stream_file_as_array(path, Some(&crate::test_support::root_of(&list))).unwrap()), r#"["abc","de","","fghij"]"#);
+    assert_eq!(render(shared_load_stream_file_as_array(path, Some(&crate::test_support::root("as"))).unwrap()), r#"["abc","de","","fghij"]"#);
 
     let f = open_ifile(path).unwrap();
     let arg = crate::intrinsics::IFileWalkArg::opt;
@@ -4255,14 +4215,12 @@ fn loading_a_stream_file_as_another_type_is_refused() {
     let dir = TempDir::new("stream_test_retype");
     let path = dir.join("strs.stream");
     let path = path.to_str().unwrap();
-    let list = parse_schema("as").unwrap();
     let sub = build_str_voidstar_subpacket(&["ab", "cd"]);
-    std::fs::write(path, build_stream_file_from(&list, vec![sub], &[2])).unwrap();
+    std::fs::write(path, build_stream_file_from("as", vec![sub], &[2])).unwrap();
 
-    let reals = parse_schema("af8").unwrap();
-    let err = shared_load_stream_file_as_array(path, Some(&crate::test_support::root_of(&reals))).unwrap_err();
+    let err = shared_load_stream_file_as_array(path, Some(&crate::test_support::root("af8"))).unwrap_err();
     assert!(err.to_string().contains("schema mismatch"), "{err}");
-    let p = shared_load_stream_file_as_array(path, Some(&crate::test_support::root_of(&list))).unwrap();
+    let p = shared_load_stream_file_as_array(path, Some(&crate::test_support::root("as"))).unwrap();
     shm::shfree(p).unwrap();
 }
 

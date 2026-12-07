@@ -334,7 +334,7 @@ fn check_case(
     }
 
     // @load of the whole stream file.
-    match shared_load_stream_file_as_array(path, Some(&crate::test_support::root_of(list_schema))).and_then(|p| render_and_free(p, list_schema)) {
+    match shared_load_stream_file_as_array(path, Some(&crate::test_support::root(list_schema_str))).and_then(|p| render_and_free(p, list_schema)) {
         Ok(serde_json::Value::Array(xs)) if xs == expected => {}
         Ok(v) => bad.push(format!("{mode:?} @load: got {v}")),
         Err(e) => bad.push(format!("{mode:?} @load: error {e}")),
@@ -554,7 +554,7 @@ fn many_subpacket_round_trips() {
         if got != expected {
             failures.push(format!("{elem}: @next differs"));
         }
-        match shared_load_stream_file_as_array(path, Some(&crate::test_support::root_of(&list))).and_then(|p| render_and_free(p, &list)) {
+        match shared_load_stream_file_as_array(path, Some(&crate::test_support::root(&list_str))).and_then(|p| render_and_free(p, &list)) {
             Ok(serde_json::Value::Array(xs)) if xs == expected => {}
             other => failures.push(format!("{elem}: @load differs: {:?}", other.map(|_| ()))),
         }
@@ -710,7 +710,7 @@ fn a_batch_with_a_failing_element_leaves_no_trace() {
         let _ = shm::shfree(before);
         let _ = shm::shfree(after);
         let len = std::fs::metadata(path).unwrap().len() as usize;
-        (len, render_and_free(shared_load_stream_file_as_array(path, Some(&crate::test_support::root_of(&list))).unwrap(), &list).unwrap())
+        (len, render_and_free(shared_load_stream_file_as_array(path, Some(&crate::test_support::root("at2sF3ai8"))).unwrap(), &list).unwrap())
     };
     let reference = write(dir.join("ref.stream").to_str().unwrap(), None);
     let mut failures = Vec::new();
@@ -773,7 +773,7 @@ fn a_batch_with_a_failing_element_leaves_no_trace() {
         let _ = shm::shfree(after);
         r.unwrap();
         let len = std::fs::metadata(path).unwrap().len() as usize;
-        (len, render_and_free(shared_load_stream_file_as_array(path, Some(&crate::test_support::root_of(&list))).unwrap(), &list).unwrap())
+        (len, render_and_free(shared_load_stream_file_as_array(path, Some(&crate::test_support::root("at2sF3ai8"))).unwrap(), &list).unwrap())
     };
     let reference = staged(dir.join("staged-ref.stream").to_str().unwrap(), None);
     for k in [0usize, 12, n - 1] {
@@ -875,7 +875,7 @@ fn a_batch_failing_in_placement_is_absent_or_fails_the_stream() {
             match (r, closed) {
                 (Ok(()), Ok(())) => {
                     let len = std::fs::metadata(path).unwrap().len() as usize;
-                    Ok(Some((len, render_and_free(shared_load_stream_file_as_array(path, Some(&crate::test_support::root_of(&list))).unwrap(), &list).unwrap())))
+                    Ok(Some((len, render_and_free(shared_load_stream_file_as_array(path, Some(&crate::test_support::root(schema))).unwrap(), &list).unwrap())))
                 }
                 (Err(e), Err(_)) => {
                     if !e.to_string().contains("handed on") {
@@ -1285,7 +1285,7 @@ fn an_in_place_batch_that_fails_is_absent_or_fails_its_stream() {
             }
             match (r, closed, may_fail) {
                 (Ok(_), Ok(()), _) => {
-                    Ok(Some(render_and_free(shared_load_stream_file_as_array(path, Some(&crate::test_support::root_of(&list))).unwrap(), &list).unwrap()))
+                    Ok(Some(render_and_free(shared_load_stream_file_as_array(path, Some(&crate::test_support::root(schema))).unwrap(), &list).unwrap()))
                 }
                 (Err(e), Err(_), true) => {
                     if !e.to_string().contains("queued") {
@@ -1340,7 +1340,7 @@ fn strs_value(n: usize, len: usize, tag: usize) -> crate::shm_types::AbsPtr {
 
 fn read_back(path: &std::path::Path) -> serde_json::Value {
     let list = parse_schema("as").unwrap();
-    render_and_free(shared_load_stream_file_as_array(path.to_str().unwrap(), Some(&crate::test_support::root_of(&list))).unwrap(), &list).unwrap()
+    render_and_free(shared_load_stream_file_as_array(path.to_str().unwrap(), Some(&crate::test_support::root("as"))).unwrap(), &list).unwrap()
 }
 
 /// A thread with an in-place batch open does no other stream operation, so
@@ -1622,7 +1622,7 @@ fn in_place_runs_read_as_zero_and_mix_with_single_rooms() {
     assert_eq!(none_placed, 0);
     write_commit(std::ptr::null()).unwrap();
     close_handle(h).unwrap();
-    let got = render_and_free(shared_load_stream_file_as_array(path.to_str().unwrap(), Some(&crate::test_support::root_of(&list))).unwrap(), &list).unwrap();
+    let got = render_and_free(shared_load_stream_file_as_array(path.to_str().unwrap(), Some(&crate::test_support::root("ai4"))).unwrap(), &list).unwrap();
     let got: Vec<i64> = got.as_array().unwrap().iter().map(|v| v.as_i64().unwrap()).collect();
     let mut want = vec![16843009i64; 6000];
     want.extend(vec![0; 6000]);

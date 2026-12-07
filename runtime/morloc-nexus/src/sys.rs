@@ -122,7 +122,6 @@ extern "C" {
         in_path: *const c_char,
         out_path: *const c_char,
         compression_level: u8,
-        schema_override: *const c_char,
         out_subpackets: *mut u64,
         errmsg: *mut *mut c_char,
     ) -> i32;

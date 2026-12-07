@@ -62,7 +62,6 @@ import qualified Morloc.CodeGenerator.IFile as IFile
 import qualified Morloc.CodeGenerator.NumericLiteral as NL
 import qualified Morloc.CodeGenerator.Serial as Serial
 import Morloc.CodeGenerator.Serial (WireScalar (..), WireShape (..), wireShape, generalTypeToSerialAST)
-import Morloc.CodeGenerator.Grammars.Common (dumpSchemaPairs)
 import qualified Morloc.Config as MC
 import Morloc.Data.Doc (concatWith, hardline, indent, line, pretty, render, squotes, vcat, (<+>))
 import Morloc.Data.Json
@@ -3629,10 +3628,6 @@ generate cs rASTs helperRASTs = do
   recordTypes <- collectRecordTypes
   dataTypes <- collectDataTypes
 
-  dumpSchemaPairs $
-    [ (wsConcrete w, Just (wsGeneral w)) | w <- concatMap fdataArgSchemas fdata <> concatMap commandArgSchemas gasts ]
-      <> [ (fdataReturnSchema fd, Just (fdataReturnGeneralSchema fd)) | fd <- fdata ]
-      <> [ (commandReturnSchema g, Just (commandReturnGeneralSchema g)) | g <- gasts ]
   poolEntries <- CM.forM daemonSets $ \(lang, _) -> (,) lang <$> MM.registeredLang (flip LR.lookupLang) lang
   let manifestJson =
         buildManifest

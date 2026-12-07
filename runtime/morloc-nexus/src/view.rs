@@ -17,7 +17,9 @@ use morloc_runtime_types::packet::{PacketHeader, MLC_KIND_IFILE, PKT_HEADER_SIZE
 use morloc_runtime_types::pattern::{
     check_pattern_against_schema, parse_pattern, path_to_walker_input, EncodedArg,
 };
-use morloc_runtime_types::schema::SchemaRoot;
+use morloc_runtime_types::schema::{schemas_equivalent, SchemaRoot};
+
+mod canonical;
 use std::sync::Arc;
 
 use crate::cli::{OutputForm, ViewArgs};
@@ -335,9 +337,9 @@ fn stream_stdin_dispatch(
         );
         process::clean_exit(1);
     }
-    let elem_schema = value_schema.parameters[0].clone();
-    let elem_c_schema = CSchema::from_rust(&elem_schema);
     let value_c_schema = CSchema::from_root(&root);
+    // SAFETY: the value schema is a list, so its mirror has one child.
+    let elem_c_schema: *const CSchema = unsafe { *(*value_c_schema).parameters };
 
     // For -s output, open the destination OStream. `-o FILE` is
     // required; enforced by dispatch_packet_conversion elsewhere but
@@ -781,11 +783,14 @@ pub fn run(args: &ViewArgs) -> ! {
 ///   4. Open the input as an IFile via `mlc_open`; call
 ///      `mlc_ifile_walk` with the placeholder-form path + encoded
 ///      args; get back a voidstar of the result.
-///   5. Dispatch on output form. Text formats and DATA packet output
-///      go through `print_result_c` with a freshly-built CSchema
-///      matching the pattern's result schema. STREAM packet output
-///      (`-s`) rejects here; converting the pattern's voidstar back
-///      to a stream would need a temp DATA packet round-trip.
+///   5. Dispatch on output form. Text formats go through
+///      `print_result_c` with a freshly-built CSchema matching the
+///      pattern's result schema. DATA packet output carries the input's
+///      schema text when the result means the input's type, and otherwise
+///      the canonical text of the result's type. STREAM packet output
+///      (`-s`, or `-p` of a stream) rejects here; converting the
+///      pattern's voidstar back to a stream would need a temp DATA packet
+///      round-trip.
 fn dispatch_pattern(
     args: &ViewArgs,
     cls: &Classification,
@@ -822,14 +827,40 @@ fn dispatch_pattern(
 
     // Pattern + `-s` would need a voidstar -> stream writer that
     // doesn't exist; the pattern result is a single voidstar and
-    // print_result_c can only emit it as DATA or text.
-    if matches!(selection.packet_mode, Some(PacketMode::Stream)) {
+    // print_result_c can only emit it as DATA or text. `-p` of a stream
+    // input asks for the same.
+    let stream_out = match selection.packet_mode {
+        Some(PacketMode::Stream) => true,
+        Some(PacketMode::Preserve) => matches!(cls, Classification::MorlocStreamPacket { .. }),
+        _ => false,
+    };
+    if stream_out {
         eprintln!(
-            "Error: --pattern with -s is unsupported. Use -d for a \
+            "Error: --pattern with -s (or -p of a stream packet) is unsupported. Use -d for a \
              data-packet result, or omit -s/-d/-p for text output."
         );
         process::clean_exit(2);
     }
+
+    // FMT-12: a result that means the input's type is written with the
+    // input's text; a packet of any other result is written with the
+    // runtime's one canonical writer.
+    let result_root = if schemas_equivalent(&result_schema, input_schema) {
+        Some(input_root.clone())
+    } else if matches!(selection.form, OutputForm::Packet | OutputForm::Voidstar) {
+        let root = canonical::canonical_text(&result_schema)
+            .map_err(|e| morloc_runtime_types::error::MorlocError::Schema(e))
+            .and_then(|text| SchemaRoot::parse(&text));
+        match root {
+            Ok(r) => Some(r),
+            Err(e) => {
+                eprintln!("Error: the --pattern result's schema: {e}");
+                process::clean_exit(1);
+            }
+        }
+    } else {
+        None
+    };
 
     // Non-packet inputs can't be walked by `mlc_ifile_walk`; the
     // walker only accepts a real morloc packet on disk.
@@ -863,7 +894,10 @@ fn dispatch_pattern(
         &args.target,
         &placeholder_path,
         &arg_vec,
-        CSchema::from_rust(&result_schema),
+        match &result_root {
+            Some(root) => CSchema::from_root(root),
+            None => CSchema::from_rust(&result_schema),
+        },
     ) {
         Ok(l) => l,
         Err(e) => {
