@@ -1,0 +1,13 @@
+--' A C++ cache wrap whose call takes no argument from its caller
+module main (litC)
+
+import root-cpp
+
+source Cpp from "foo.hpp" ("addOne")
+
+--' Add one to an integer
+addOne :: Int -> Int
+
+--' Add one to a literal under a cache wrap
+litC :: Int
+litC = a@addOne 41

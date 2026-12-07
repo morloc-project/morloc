@@ -1350,6 +1350,8 @@ relptr_t abs2rel(absptr_t ptr, ERRMSG);
 // Section 12: Function declarations -- Schema
 // ========================================================================
 
+// A root that writes `schema` byte for byte; text holding language hints is
+// refused (FMT-12).
 Schema* parse_schema(const char* schema, ERRMSG);
 void free_schema(Schema* schema);
 // Parse a pool's compiled schema table: n roots, or NULL with errmsg set.
@@ -1614,13 +1616,13 @@ void morloc_cache_record_store(void);
 // argument's content (resolved through the schema so SHM-backed packets
 // hash their actual values, NEVER raw relptr bits). The seed chain
 // mixes in pool_hash (read once from _MORLOC_POOL_HASH) so source edits
-// invalidate cache entries. Each `arg_schemas[i]` must be a non-null,
-// well-formed schema string for `arg_packets[i]`; on any null or
-// unparseable schema the function returns 0 and sets *errmsg.
+// invalidate cache entries. Each `arg_schemas[i]` is the non-null schema
+// of `arg_packets[i]`; on a null schema the function returns 0 and sets
+// *errmsg.
 uint64_t morloc_cache_key_compute(
     uint32_t midx,
     const uint8_t* const* arg_packets,
-    const char* const* arg_schemas,
+    const Schema* const* arg_schemas,
     size_t n_args,
     ERRMSG
 );
@@ -1635,19 +1637,34 @@ uint8_t* morloc_cache_lookup(uint64_t key, const char* label, size_t* size_out, 
 
 // Store the value carried by a packet under <label>/<key>.packet,
 // materializing the packet to a self-contained form before writing so SHM-backed (PACKET_SOURCE_RPTR) and file-backed
-// (PACKET_SOURCE_FILE) payloads survive across processes. `schema_str`
-// must describe the packet payload; on schema-parse or
-// materialization failure the store fails and *errmsg is set. Atomic
-// write. Returns true on success. Does NOT call
-// morloc_cache_record_store().
+// (PACKET_SOURCE_FILE) payloads survive across processes. `schema` is
+// the root describing the packet payload, whose text the entry carries
+// (a part is a defect that ends the process); on materialization failure
+// the store fails and *errmsg is set. Atomic write. Returns true on
+// success. Does NOT call morloc_cache_record_store().
 bool morloc_cache_store(
     uint64_t key,
     const char* label,
     const uint8_t* data,
     size_t size,
-    const char* schema_str,
+    const Schema* schema,
     ERRMSG
 );
+
+// Debug trace (`morloc make --debug`). A manifold's catch block records its
+// args: `packets[i]` with the root `schemas[i]` of its type (a null or a
+// part is recorded as a failed serialize). Never throws.
+void morloc_debug_record_frame(
+    uint32_t midx,
+    const char* name,
+    const char* srcloc,
+    const char* lang,
+    const uint8_t* const* packets,
+    const Schema* const* schemas,
+    size_t n
+);
+char* morloc_debug_drain_frames(void);
+void morloc_debug_flush_dispatch(void);
 
 // ========================================================================
 // Section 21: Function declarations -- CLI / argument parsing

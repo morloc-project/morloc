@@ -356,9 +356,6 @@ rustSchemaId ast = case wireSchemaOf ast of
   Right ws -> rustRegisterSchema ws
   Left e -> rustFaulting 0 (Left e)
 
-rustSchemaText :: SerialAST -> RustM Text
-rustSchemaText ast = rustFaulting "" (wsConcrete <$> wireSchemaOf ast)
-
 getRustSchemaTable :: RustM [(Text, Maybe Text)]
 getRustSchemaTable = do
   m <- CMS.gets rsSchemas
@@ -897,7 +894,7 @@ rustCacheBody
   -> RustM PoolDocs
 rustCacheBody resSa lbl midx args bodyPool = do
   wrapIdx <- getCounter
-  resSchema <- rustSchemaText resSa
+  resSid <- rustSchemaId resSa
   let suffix = pretty wrapIdx
       keyVar = "__morloc_ck_" <> suffix
       cachedVar = "__morloc_cd_" <> suffix
@@ -909,7 +906,7 @@ rustCacheBody resSa lbl midx args bodyPool = do
       argSchemas = [s | (_, s, _) <- preparedArgs]
       argSetupLines = concatMap (\(_, _, ss) -> ss) preparedArgs
       packetsArr = "&[" <> hcat (punctuate ", " argRefs) <> "]"
-      schemasArr = "&[" <> hcat (punctuate ", " [dquotes (pretty (RP.rustEscape s)) | s <- argSchemas]) <> "]"
+      schemasArr = "&[" <> hcat (punctuate ", " (map RP.schemaRef argSchemas)) <> "]"
       keyStmt = "let" <+> keyVar <> ": u64 = ::rustmorloc::cache_key("
                   <> pretty midx <> ", " <> packetsArr <> ", " <> schemasArr <> ");"
       lookupStmt = "let" <+> cachedVar <> ": *mut u8 = ::rustmorloc::cache_lookup("
@@ -917,7 +914,7 @@ rustCacheBody resSa lbl midx args bodyPool = do
       missLines = poolPriorLines bodyPool
         ++ [ "let" <+> bodyVar <> ": *mut u8 =" <+> poolExpr bodyPool <> ";"
            , "::rustmorloc::cache_store(" <> keyVar <> ", " <> labelLit <> ", "
-               <> bodyVar <> ", " <> dquotes (pretty (RP.rustEscape resSchema)) <> ");"
+               <> bodyVar <> ", " <> RP.schemaRef resSid <> ");"
            , bodyVar
            ]
       ifStmt = vsep
@@ -939,13 +936,12 @@ rustCacheBody resSa lbl midx args bodyPool = do
 
 -- | Prepare one cache argument: a native arg is serialized to a packet via
 -- @put_value@; an already-serial arg passes through by name. Returns the
--- packet-pointer expression, the arg's schema, and any setup lines.
-prepareRustCacheArg :: Int -> (Int, (Arg TypeM, SerialAST)) -> RustM (MDoc, Text, [MDoc])
+-- packet-pointer expression, the arg's schema table id, and any setup lines.
+prepareRustCacheArg :: Int -> (Int, (Arg TypeM, SerialAST)) -> RustM (MDoc, Int, [MDoc])
 prepareRustCacheArg wrapIdx (j, (a@(Arg i tm), sa)) = do
-  schemaStr <- rustSchemaText sa
+  sid <- rustSchemaId sa
   case tm of
     Native tf -> do
-      sid <- rustSchemaId sa
       toWire <- reifyInPlace sa
       -- The cache-key value is only read, through a 'ToVoidstar' (&T)
       -- 'put_value' sink, so a borrowed arg is reborrowed ('rustReadPlace').
@@ -957,8 +953,8 @@ prepareRustCacheArg wrapIdx (j, (a@(Arg i tm), sa)) = do
           decl = "let" <+> argVar <> "_own = ::rustmorloc::Packet::new(" <> RP.putValueFn <> "(&("
                    <> maybe place ($ place) toWire <> "), " <> RP.schemaRef sid <> "));"
                    <+> "let" <+> argVar <> ": *const u8 =" <+> argVar <> "_own.as_ptr();"
-      return (argVar, schemaStr, [decl])
-    _ -> return ((argNamer rustLocals) a, schemaStr, [])
+      return (argVar, sid, [decl])
+    _ -> return ((argNamer rustLocals) a, sid, [])
 
 -- | Whether a manifold body places a function value in a container (a list,
 -- tuple, record or optional whose type holds a function anywhere). A stored

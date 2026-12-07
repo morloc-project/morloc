@@ -1987,21 +1987,6 @@ inline mlc_captured_t mlc_unreifiable() {
 
 
 
-// Debug-trace runtime hooks (defined in libmorloc). Declared here,
-// above the AUTO splice points, so codegen-emitted manifold bodies
-// see the prototype for morloc_debug_record_frame. drain/flush are
-// only called from the in-template handlers below, but the whole
-// trio is grouped here for cohesion.
-extern "C" char* morloc_debug_drain_frames();
-extern "C" void morloc_debug_flush_dispatch();
-extern "C" void morloc_debug_record_frame(
-    uint32_t midx,
-    const char* name,
-    const char* srcloc,
-    const char* lang,
-    const uint8_t** packets,
-    const char** schemas,
-    size_t n);
 
 
 

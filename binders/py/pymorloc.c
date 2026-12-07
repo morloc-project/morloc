@@ -346,15 +346,6 @@ static int py_schema_arg(PyObject* obj, void* out) {
     return 1;
 }
 
-// The text a table schema writes, or NULL with a Python error set.
-static const char* py_schema_text(const Schema* schema) {
-    const char* text = mlc_schema_text(schema);
-    if (text == NULL) {
-        PyErr_SetString(PyMorlocInternalError, "morloc internal error (Py pool): a schema object has no text");
-    }
-    return text;
-}
-
 // The tables schema_table has parsed, by their entries.
 static PyObject* schema_tables = NULL;
 
@@ -2874,16 +2865,11 @@ static PyObject* pybinding__cache_store(PyObject* self, PyObject* args) {
     if (!PyArg_ParseTuple(args, "Ksy*O&", &key, &label, &buf, py_schema_arg, &schema)) {
         return NULL;
     }
-    const char* schema_str = py_schema_text(schema);
-    if (schema_str == NULL) {
-        PyBuffer_Release(&buf);
-        return NULL;
-    }
     char* errmsg = NULL;
     bool ok = morloc_cache_store(
         (uint64_t)key, label,
         (const uint8_t*)buf.buf, (size_t)buf.len,
-        schema_str,
+        schema,
         &errmsg
     );
     PyBuffer_Release(&buf);
@@ -2923,10 +2909,10 @@ static PyObject* pybinding__cache_key_compute(PyObject* self, PyObject* args) {
         return NULL;
     }
 
-    // Parallel arrays of packet pointers and schema texts.
+    // Parallel arrays of packet pointers and schemas.
     Py_buffer* views = (Py_buffer*)calloc((size_t)n_args, sizeof(Py_buffer));
     const uint8_t** packet_ptrs = (const uint8_t**)calloc((size_t)n_args, sizeof(uint8_t*));
-    const char** schema_ptrs = (const char**)calloc((size_t)n_args, sizeof(char*));
+    const Schema** schema_ptrs = (const Schema**)calloc((size_t)n_args, sizeof(Schema*));
     if (!views || !packet_ptrs || !schema_ptrs) {
         free(views); free(packet_ptrs); free(schema_ptrs);
         PyErr_NoMemory();
@@ -2948,15 +2934,14 @@ static PyObject* pybinding__cache_key_compute(PyObject* self, PyObject* args) {
         packet_ptrs[i] = (const uint8_t*)views[i].buf;
 
         Schema* item_schema = NULL;
-        const char* schema_cstr = py_schema_arg(schema_item, &item_schema) ? py_schema_text(item_schema) : NULL;
-        if (!schema_cstr) {
+        if (!py_schema_arg(schema_item, &item_schema)) {
             for (Py_ssize_t j = 0; j < acquired; j++) {
                 PyBuffer_Release(&views[j]);
             }
             free(views); free(packet_ptrs); free(schema_ptrs);
             return NULL;
         }
-        schema_ptrs[i] = schema_cstr;
+        schema_ptrs[i] = item_schema;
     }
 
     char* errmsg = NULL;
@@ -3671,16 +3656,6 @@ static PyObject* pybinding__shm_tracker_flush(PyObject* self, PyObject* args) {
 // Debug-trace bindings -- forwarded straight to the Rust runtime in
 // libmorloc.so. The pool's run_job and per-manifold catch blocks call
 // these via the morloc Python module.
-extern void morloc_debug_record_frame(
-    uint32_t midx,
-    const char* name,
-    const char* srcloc,
-    const char* lang,
-    const uint8_t** packets,
-    const char** schemas,
-    size_t n);
-extern char* morloc_debug_drain_frames(void);
-extern void morloc_debug_flush_dispatch(void);
 
 // debug_record_frame(midx, name, srcloc, lang, packets_list, schemas_list) --
 // name, srcloc, and lang are per-manifold string metadata baked into
@@ -3715,7 +3690,7 @@ static PyObject* pybinding__debug_record_frame(PyObject* self, PyObject* args) {
         Py_RETURN_NONE;
     }
     const uint8_t** pkt_arr = (const uint8_t**)calloc((size_t)n_pkts, sizeof(uint8_t*));
-    const char** sch_arr = (const char**)calloc((size_t)n_pkts, sizeof(char*));
+    const Schema** sch_arr = (const Schema**)calloc((size_t)n_pkts, sizeof(Schema*));
     if (!pkt_arr || !sch_arr) {
         free(pkt_arr); free(sch_arr);
         PyErr_NoMemory();
@@ -3730,10 +3705,11 @@ static PyObject* pybinding__debug_record_frame(PyObject* self, PyObject* args) {
             PyErr_SetString(PyExc_TypeError, "packets must be bytes");
             return NULL;
         }
-        if (!py_schema_arg(s, &schema) || (sch_arr[i] = py_schema_text(schema)) == NULL) {
+        if (!py_schema_arg(s, &schema)) {
             free(pkt_arr); free(sch_arr);
             return NULL;
         }
+        sch_arr[i] = schema;
         pkt_arr[i] = (const uint8_t*)PyBytes_AsString(p);
     }
     morloc_debug_record_frame((uint32_t)midx_arg, name_arg, srcloc_arg,

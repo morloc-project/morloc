@@ -296,14 +296,18 @@ unsafe fn self_contained_arg(i: usize, packet: *const u8) -> Result<Vec<u8>, Mor
     }
     let mut err: *mut c_char = ptr::null_mut();
     let schema = crate::ffi::parse_schema(schema_str, &mut err);
-    if !err.is_null() { return Err(take_reason(err)); }
+    if !err.is_null() || schema.is_null() {
+        return Err(MorlocError::Packet(format!(
+            "argument {i} has schema '{}', which this build cannot read: {}",
+            CStr::from_ptr(schema_str).to_string_lossy(), take_reason(err))));
+    }
     let result = (|| {
-        let rs = crate::cschema::CSchema::to_rust(schema);
+        let rs = crate::cschema::CSchema::tree(schema);
         for (kind, name) in [
             (crate::handle_scan::StreamFieldKind::IStream, "IStream"),
             (crate::handle_scan::StreamFieldKind::OStream, "OStream"),
         ] {
-            if crate::handle_scan::schema_contains_kind(&rs, kind) {
+            if crate::handle_scan::schema_contains_kind(rs, kind) {
                 return Err(MorlocError::Other(format!(
                     "remote_call: argument {} contains {}, which cannot cross a nexus \
                      boundary; only IFile is supported in argument position for \
@@ -442,25 +446,35 @@ unsafe fn submit_and_wait(
             "result packet for SLURM job {} is malformed ({}); its stderr is {}", job, e, stderr))));
     }
 
-    // A job's IStream result would name a cursor in the job's own nexus,
-    // which is gone once the job ends. A packet without a readable schema
-    // (a failure) is passed on for its reader to report.
-    let schema_str = crate::packet_ffi::read_schema_from_packet_meta(packet.as_ptr()).unwrap_or(ptr::null_mut());
-    if !schema_str.is_null() {
-        let mut err: *mut c_char = ptr::null_mut();
-        let schema = crate::ffi::parse_schema(schema_str, &mut err);
-        if err.is_null() && !schema.is_null() {
-            let rs = crate::cschema::CSchema::to_rust(schema);
-            crate::ffi::free_schema(schema);
-            if crate::handle_scan::schema_contains_kind(&rs, crate::handle_scan::StreamFieldKind::IStream) {
-                return Err(MorlocError::Other(
-                    "remote_call: result contains IStream, which cannot be returned from a \
-                     cross-nexus call".into()).into());
-            }
-        }
-        if !err.is_null() { libc::free(err as *mut c_void); }
-    }
+    check_job_result(job, &packet).map_err(JobError::Job)?;
     Ok(packet)
+}
+
+/// A job's IStream result would name a cursor in the job's own nexus,
+/// which is gone once the job ends. A packet without a schema (a failure)
+/// is passed on for its reader to report; a schema that does not parse
+/// fails the call (FMT-12).
+unsafe fn check_job_result(job: u32, packet: &[u8]) -> Result<(), MorlocError> {
+    let schema_str = crate::packet_ffi::read_schema_from_packet_meta(packet.as_ptr()).unwrap_or(ptr::null_mut());
+    if schema_str.is_null() {
+        return Ok(());
+    }
+    let mut err: *mut c_char = ptr::null_mut();
+    let schema = crate::ffi::parse_schema(schema_str, &mut err);
+    if !err.is_null() || schema.is_null() {
+        return Err(MorlocError::Packet(format!(
+            "result packet for SLURM job {} has schema '{}', which this build cannot read: {}",
+            job, CStr::from_ptr(schema_str).to_string_lossy(), take_reason(err))));
+    }
+    let has_istream = crate::handle_scan::schema_contains_kind(
+        crate::cschema::CSchema::tree(schema), crate::handle_scan::StreamFieldKind::IStream);
+    crate::ffi::free_schema(schema);
+    if has_istream {
+        return Err(MorlocError::Other(
+            "remote_call: result contains IStream, which cannot be returned from a \
+             cross-nexus call".into()));
+    }
+    Ok(())
 }
 
 mod c_abi {
@@ -507,6 +521,33 @@ mod sbatch_output_tests {
 }
 
 #[cfg(test)]
+mod result_tests {
+    use super::*;
+
+    pub(super) unsafe fn packet_under(concrete: &str) -> Vec<u8> {
+        let table = crate::cschema::schema_table(&[(concrete, None)], false).unwrap();
+        let p = crate::packet_ffi::make_data_packet_from_flat(b"\0\0\0\0".as_ptr(), 4, table[0]);
+        let h = &*(p as *const morloc_runtime_types::packet::PacketHeader);
+        let n = morloc_runtime_types::packet::PKT_HEADER_SIZE + h.offset as usize + h.length as usize;
+        let bytes = std::slice::from_raw_parts(p, n).to_vec();
+        libc::free(p as *mut c_void);
+        bytes
+    }
+
+    // FMT-12
+    #[test]
+    fn a_result_whose_schema_cannot_be_read_fails_the_call() {
+        unsafe {
+            assert!(check_job_result(7, &packet_under("i4")).is_ok());
+            let e = check_job_result(7, &packet_under("<int>i4")).unwrap_err().to_string();
+            assert!(e.contains("SLURM job 7") && e.contains("<int>i4"), "{e}");
+            let e = check_job_result(7, &packet_under("I3ai4")).unwrap_err().to_string();
+            assert!(e.contains("IStream"), "{e}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod argument_tests {
     use super::*;
 
@@ -517,6 +558,9 @@ mod argument_tests {
             let r = self_contained_arg(2, packet);
             libc::free(packet as *mut c_void);
             assert_eq!(r.unwrap_err().to_string(), "packet error: argument 2 carries no schema");
+            let hinted = super::result_tests::packet_under("<int>i4");
+            let e = self_contained_arg(3, hinted.as_ptr()).unwrap_err().to_string();
+            assert!(e.contains("argument 3") && e.contains("<int>i4"), "{e}");
         }
     }
 }

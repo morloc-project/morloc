@@ -719,8 +719,8 @@ cppSchemaId ast = case wireSchemaOf ast of
   Right ws -> cppRegisterSchema ws
   Left e -> cppFaulting 0 (Left e)
 
-cppSchemaText :: SerialAST -> CppTranslator Text
-cppSchemaText ast = cppFaulting "" (wsConcrete <$> wireSchemaOf ast)
+cppTableEntry :: Int -> MDoc
+cppTableEntry sid = "mlc_schema_table[" <> pretty sid <> "]"
 
 getCppSchemaTable :: CppTranslator [(Text, Maybe Text)]
 getCppSchemaTable = do
@@ -2503,10 +2503,8 @@ isIdentifierExpr d = case T.uncons (render d) of
 -- | C++ cache wrap. Mirrors the Python/R generic version but emits
 -- C++ syntax and routes through the runtime's C ABI directly (the
 -- pool already links libmorloc.so). Native args are serialized via
--- '_put_value' to packets first; serial args pass through. Schema
--- strings are inlined as C string literals since each lcCacheBody
--- call happens once at codegen time -- no need to thread them
--- through a global table.
+-- '_put_value' to packets first; serial args pass through. Schemas
+-- are entries of the pool's table.
 cppCacheBody ::
   SerialAST ->
   Text ->
@@ -2516,7 +2514,7 @@ cppCacheBody ::
   CppTranslator PoolDocs
 cppCacheBody resSa lbl midx args bodyPool = do
   wrapIdx <- getCounter
-  resSchema <- cppSchemaText resSa
+  resSid <- cppSchemaId resSa
   let suffix = pretty wrapIdx
       hp = "__morloc_"
       keyVar = hp <> "ck_" <> suffix
@@ -2536,18 +2534,23 @@ cppCacheBody resSa lbl midx args bodyPool = do
   let argRefs = [r | (r, _, _) <- preparedArgs]
       argSchemas = [s | (_, s, _) <- preparedArgs]
       argSetupLines = concatMap (\(_, _, ss) -> ss) preparedArgs
-      packetsDecl = "const uint8_t*" <+> packetsVar
-        <> brackets (pretty n) <+> "=" <+>
-        encloseSep "{ " " }" ", " argRefs <> ";"
-      schemasDecl = "const char*" <+> schemasVar
-        <> brackets (pretty n) <+> "=" <+>
-        encloseSep "{ " " }" ", "
-          [dquotes (pretty (CP.cppEscapeString s)) | s <- argSchemas]
-        <> ";"
+      -- ISO C++ has no zero-length array, so a wrap with no arguments
+      -- passes nullptr.
+      (packetsExpr, schemasExpr, argDeclLines)
+        | n == 0 = ("nullptr" :: MDoc, "nullptr" :: MDoc, [])
+        | otherwise =
+            let packetsDecl = "const uint8_t*" <+> packetsVar
+                  <> brackets (pretty n) <+> "=" <+>
+                  encloseSep "{ " " }" ", " argRefs <> ";"
+                schemasDecl = "const Schema*" <+> schemasVar
+                  <> brackets (pretty n) <+> "=" <+>
+                  encloseSep "{ " " }" ", " (map cppTableEntry argSchemas)
+                  <> ";"
+             in (packetsVar, schemasVar, [packetsDecl, schemasDecl])
       errDecl = "char*" <+> errVar <+> "= nullptr;"
       keyStmt = vsep
         [ "uint64_t" <+> keyVar <+> "= morloc_cache_key_compute("
-            <> pretty midx <> ", " <> packetsVar <> ", " <> schemasVar
+            <> pretty midx <> ", " <> packetsExpr <> ", " <> schemasExpr
             <> ", " <> pretty n <> ", &" <> errVar <> ");"
         , "if (" <> errVar <> ") { PROPAGATE_ERROR(" <> errVar <> ") }"
         ]
@@ -2571,7 +2574,7 @@ cppCacheBody resSa lbl midx args bodyPool = do
            , "bool" <+> storeOkVar <+> "= morloc_cache_store("
                <> keyVar <> ", " <> labelLit <> ", " <> resultVar
                <> ", " <> storeSizeVar <> ", "
-               <> dquotes (pretty (CP.cppEscapeString resSchema))
+               <> cppTableEntry resSid
                <> ", &" <> errVar <> ");"
            , "if (!" <> storeOkVar <> ") {"
            , indent 4 $ vsep
@@ -2590,10 +2593,9 @@ cppCacheBody resSa lbl midx args bodyPool = do
         , "}"
         ]
       prior = argSetupLines
-        ++ [ errDecl
-           , packetsDecl
-           , schemasDecl
-           , keyStmt
+        ++ [errDecl]
+        ++ argDeclLines
+        ++ [ keyStmt
            , sizeDecl
            , lookupStmt
            , resultDecl
@@ -2614,9 +2616,6 @@ cppCacheBody resSa lbl midx args bodyPool = do
 -- via the same @_put_value@ path the cache wrap uses, then calls
 -- @morloc_debug_record_frame@ with the (mid, schema, packet bytes)
 -- tuples before re-throwing. Zero cost on the happy path.
---
--- Schema strings are inlined as C string literals (one-shot at
--- codegen, no need to pass through the schema table).
 cppDebugWrap ::
   Int ->
   [(Arg TypeM, SerialAST)] ->
@@ -2651,10 +2650,9 @@ cppDebugWrap midx args bodyPool = do
             let packetsDecl = "const uint8_t*" <+> packetsVar
                   <> brackets (pretty n) <+> "=" <+>
                   encloseSep "{ " " }" ", " argRefs <> ";"
-                schemasDecl = "const char*" <+> schemasVar
+                schemasDecl = "const Schema*" <+> schemasVar
                   <> brackets (pretty n) <+> "=" <+>
-                  encloseSep "{ " " }" ", "
-                    [dquotes (pretty (CP.cppEscapeString s)) | s <- argSchemas]
+                  encloseSep "{ " " }" ", " (map cppTableEntry argSchemas)
                   <> ";"
              in (packetsVar, schemasVar, [packetsDecl, schemasDecl])
       tryBody = poolPriorLines bodyPool
@@ -2697,14 +2695,13 @@ cppDebugWrap midx args bodyPool = do
 
 -- | Serialize a single C++ cache arg. Native bindings are routed
 -- through '_put_value' into a temporary packet; serial bindings
--- pass through by name. The returned schema text is the same schema
--- that the surrounding wrap will register and inline.
+-- pass through by name. Also returns the arg's schema table id.
 prepareCppCacheArg ::
   Int ->
   (Int, (Arg TypeM, SerialAST)) ->
-  CppTranslator (MDoc, Text, [MDoc])
+  CppTranslator (MDoc, Int, [MDoc])
 prepareCppCacheArg wrapIdx (j, (a@(Arg _ tm), sa)) = do
-  schemaStr <- cppSchemaText sa
+  sid <- cppSchemaId sa
   case tm of
     Native _ -> do
       -- The packet exists only to key and store the cache entry, so its
@@ -2713,8 +2710,8 @@ prepareCppCacheArg wrapIdx (j, (a@(Arg _ tm), sa)) = do
       let argVar = "__morloc_ca_" <> pretty wrapIdx <> "_" <> pretty j
           decl = "mlc::Packet" <+> argVar <> "_own(" <> enc <> ");"
             <+> "const uint8_t*" <+> argVar <+> "=" <+> argVar <> "_own.get();"
-      return (argVar, schemaStr, [decl])
-    _ -> return ((argNamer cppLocals) a, schemaStr, [])
+      return (argVar, sid, [decl])
+    _ -> return ((argNamer cppLocals) a, sid, [])
 
 -- reverse of serialize, parameters are the same
 deserialize :: MDoc -> MDoc -> SerialAST -> CppTranslator (MDoc, [MDoc])

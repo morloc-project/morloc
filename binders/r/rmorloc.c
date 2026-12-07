@@ -4313,25 +4313,6 @@ static void mlc_trace(const char* fmt, ...) {
 // {{{ serving a call
 
 
-// Drain the morloc debug-trace (if --debug was compiled in and any
-// frames were recorded). Returns a heap C string the caller must
-// free, or NULL when no trace is present.
-extern char* morloc_debug_drain_frames(void);
-
-// Reset per-dispatch debug-trace state (called at the start of every
-// run_job iteration so frames/dump counters don't leak between calls).
-extern void morloc_debug_flush_dispatch(void);
-
-// Record one frame to the per-thread debug-trace stack. Used by the
-// codegen-emitted try/catch wraps in pool.R.
-extern void morloc_debug_record_frame(
-    uint32_t midx,
-    const char* name,
-    const char* srcloc,
-    const char* lang,
-    const uint8_t** packets,
-    const char** schemas,
-    size_t n);
 
 // Normalize R's rendered error buffer into a bare message.
 //
@@ -4660,7 +4641,7 @@ SEXP morloc_cache_key_compute_r(SEXP midx_r, SEXP packets_r, SEXP schemas_r) {
     }
 
     const uint8_t** packet_ptrs = (const uint8_t**)R_alloc(n_args, sizeof(uint8_t*));
-    const char** schema_ptrs = (const char**)R_alloc(n_args, sizeof(char*));
+    const Schema** schema_ptrs = (const Schema**)R_alloc(n_args, sizeof(Schema*));
     for (R_xlen_t i = 0; i < n_args; i++) {
         SEXP p = VECTOR_ELT(packets_r, i);
         if (TYPEOF(p) != RAWSXP) {
@@ -4668,7 +4649,7 @@ SEXP morloc_cache_key_compute_r(SEXP midx_r, SEXP packets_r, SEXP schemas_r) {
                 (long long)i);
         }
         packet_ptrs[i] = (const uint8_t*)RAW(p);
-        schema_ptrs[i] = r_schema_text(VECTOR_ELT(schemas_r, i), "cache_key_compute");
+        schema_ptrs[i] = r_schema(VECTOR_ELT(schemas_r, i), "cache_key_compute");
     }
 
     char* errmsg = NULL;
@@ -4735,14 +4716,14 @@ SEXP morloc_debug_record_frame_r(SEXP midx_r, SEXP name_r, SEXP srcloc_r,
         return R_NilValue;
     }
     const uint8_t** packet_ptrs = (const uint8_t**)R_alloc(n_args, sizeof(uint8_t*));
-    const char** schema_ptrs = (const char**)R_alloc(n_args, sizeof(char*));
+    const Schema** schema_ptrs = (const Schema**)R_alloc(n_args, sizeof(Schema*));
     for (R_xlen_t i = 0; i < n_args; i++) {
         SEXP p = VECTOR_ELT(packets_r, i);
         if (TYPEOF(p) != RAWSXP) {
             MORLOC_ERROR("debug_record_frame: packet %lld must be raw", (long long)i);
         }
         packet_ptrs[i] = (const uint8_t*)RAW(p);
-        schema_ptrs[i] = r_schema_text(VECTOR_ELT(schemas_r, i), "debug_record_frame");
+        schema_ptrs[i] = r_schema(VECTOR_ELT(schemas_r, i), "debug_record_frame");
     }
     morloc_debug_record_frame((uint32_t)INTEGER(midx_r)[0], name_c, srcloc_c,
         lang_c, packet_ptrs, schema_ptrs, (size_t)n_args);
@@ -4783,7 +4764,7 @@ SEXP morloc_cache_store_r(SEXP key_r, SEXP label_r, SEXP packet_r, SEXP schema_r
         MORLOC_ERROR("cache_store: packet must be a raw vector");
     }
     const char* label = CHAR(STRING_ELT(label_r, 0));
-    const char* schema = r_schema_text(schema_r, "cache_store");
+    const Schema* schema = r_schema(schema_r, "cache_store");
     char* errmsg = NULL;
     bool ok = morloc_cache_store(
         key, label,

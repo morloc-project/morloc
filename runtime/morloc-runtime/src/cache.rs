@@ -15,8 +15,6 @@ use crate::schema::Schema;
 use crate::shm;
 use crate::walk::{self, Frame, Stack, Visit, Walker};
 
-use crate::ffi::parse_schema;
-use crate::ffi::free_schema;
 use crate::utility::write_atomic;
 use crate::utility::read_binary_file;
 use crate::packet_ffi::morloc_packet_size;
@@ -214,15 +212,11 @@ pub(crate) fn morloc_cache_record_store() {
 /// addressing puts a relptr inside the packet, and two equivalent
 /// values with different relptrs would hash differently.
 ///
-/// `arg_schemas[i]` must be a non-null, well-formed schema string for
-/// `arg_packets[i]`. If any schema is null, missing, or unparseable the
-/// function aborts (returns 0); silently falling back to byte hashing
-/// is unsafe -- it would let a SHM-backed cache miss masquerade as a
-/// "different input" forever.
+/// ANN-5
 pub(crate) unsafe fn morloc_cache_key_compute(
     midx: u32,
     arg_packets: *const *const u8,
-    arg_schemas: *const *const c_char,
+    arg_schemas: *const *const CSchema,
     n_args: usize,
     errmsg: *mut *mut c_char,
 ) -> u64 {
@@ -232,42 +226,29 @@ pub(crate) unsafe fn morloc_cache_key_compute(
 
     for i in 0..n_args {
         let packet = *arg_packets.add(i);
-        let schema_cstr = *arg_schemas.add(i);
+        let schema = *arg_schemas.add(i);
         if packet.is_null() {
             set_errmsg(errmsg, &MorlocError::Other(format!(
                 "cache_key_compute: arg {} packet pointer is NULL", i
             )));
             return 0;
         }
-        if schema_cstr.is_null() {
+        if schema.is_null() {
             set_errmsg(errmsg, &MorlocError::Other(format!(
-                "cache_key_compute: arg {} schema string is NULL", i
+                "cache_key_compute: arg {} schema is NULL", i
             )));
             return 0;
         }
 
         let mut perr: *mut c_char = ptr::null_mut();
-        let schema = parse_schema(schema_cstr, &mut perr);
-        if schema.is_null() {
-            if !perr.is_null() {
-                *errmsg = perr;
-            } else {
-                set_errmsg(errmsg, &MorlocError::Other(format!(
-                    "cache_key_compute: failed to parse schema for arg {}", i
-                )));
-            }
-            return 0;
-        }
-
         let mut arg_hash: u64 = 0;
         let ok = hash_morloc_packet(
             packet,
-            schema as *const CSchema,
+            schema,
             key,
             &mut arg_hash,
             &mut perr,
         );
-        free_schema(schema);
         if !ok {
             if !perr.is_null() {
                 *errmsg = perr;
@@ -444,10 +425,12 @@ pub(crate) unsafe fn morloc_cache_store(
     label: *const c_char,
     data: *const u8,
     size: usize,
-    schema_str: *const c_char,
+    schema: *const CSchema,
     errmsg: *mut *mut c_char,
 ) -> bool {
     clear_errmsg(errmsg);
+    // FMT-12
+    let root = crate::intrinsics::root_arg(schema, "morloc_cache_store");
 
     if data.is_null() || size == 0 {
         set_errmsg(errmsg, &MorlocError::Other(
@@ -455,31 +438,13 @@ pub(crate) unsafe fn morloc_cache_store(
         ));
         return false;
     }
-    if schema_str.is_null() {
-        set_errmsg(errmsg, &MorlocError::Other(
-            "cache_store: NULL schema string".into()
-        ));
-        return false;
-    }
 
     let mut err: *mut c_char = ptr::null_mut();
-
-    let schema = parse_schema(schema_str, &mut err);
-    if schema.is_null() {
-        if !err.is_null() { *errmsg = err; }
-        else {
-            set_errmsg(errmsg, &MorlocError::Other(
-                "cache_store: failed to parse schema".into()
-            ));
-        }
-        return false;
-    }
 
     // Materialize the packet into SHM voidstar so we can hash and
     // re-serialize it. This handles RPTR / FILE / MESG uniformly.
     let voidstar = get_morloc_data_packet_value(data, schema, &mut err);
     if voidstar.is_null() {
-        free_schema(schema);
         if !err.is_null() { *errmsg = err; }
         else {
             set_errmsg(errmsg, &MorlocError::Other(
@@ -489,12 +454,10 @@ pub(crate) unsafe fn morloc_cache_store(
         return false;
     }
 
-    let rs = CSchema::to_rust(schema);
     // Seed 0 is the shared default across the runtime.
-    let data_hash = match hash_voidstar_value(voidstar as *const u8, &rs, 0) {
+    let data_hash = match hash_voidstar_value(voidstar as *const u8, root.tree(), 0) {
         Ok(h) => h,
         Err(e) => {
-            free_schema(schema);
             set_errmsg(errmsg, &e);
             return false;
         }
@@ -502,7 +465,6 @@ pub(crate) unsafe fn morloc_cache_store(
 
     let dat_filename = resolve_data_filename(data_hash, &mut err);
     if dat_filename.is_null() {
-        free_schema(schema);
         if !err.is_null() { *errmsg = err; }
         return false;
     }
@@ -521,7 +483,6 @@ pub(crate) unsafe fn morloc_cache_store(
             Some(b) => b,
             None => {
                 libc::free(dat_filename as *mut c_void);
-                free_schema(schema);
                 if !err.is_null() { *errmsg = err; }
                 return false;
             }
@@ -534,7 +495,6 @@ pub(crate) unsafe fn morloc_cache_store(
         );
         if rc != 0 {
             libc::free(dat_filename as *mut c_void);
-            free_schema(schema);
             if !err.is_null() { *errmsg = err; }
             return false;
         }
@@ -542,7 +502,6 @@ pub(crate) unsafe fn morloc_cache_store(
 
     let pkt = crate::packet_ffi::make_data_indirection_packet(dat_filename, schema);
     libc::free(dat_filename as *mut c_void);
-    free_schema(schema);
     if pkt.is_null() {
         set_errmsg(errmsg, &MorlocError::Other(
             "cache_store: make_data_indirection_packet failed".into()
@@ -580,8 +539,11 @@ pub(crate) unsafe fn hash_voidstar(
     errmsg: *mut *mut c_char,
 ) -> u64 {
     clear_errmsg(errmsg);
-    let rs = CSchema::to_rust(schema);
-    match hash_voidstar_value(data as *const u8, &rs, seed) {
+    if schema.is_null() {
+        set_errmsg(errmsg, &MorlocError::Other("hash: the schema is NULL".into()));
+        return 0;
+    }
+    match hash_voidstar_value(data as *const u8, CSchema::tree(schema), seed) {
         Ok(h) => h,
         Err(e) => {
             set_errmsg(errmsg, &e);
@@ -867,6 +829,10 @@ pub(crate) unsafe fn hash_morloc_packet(
             *hash_out = crate::utility::mix(*hash_out, hash::xxh64_with_seed(arg_bytes, *hash_out));
         }
     } else if cmd_type == crate::packet::PACKET_TYPE_DATA {
+        if schema.is_null() {
+            set_errmsg(errmsg, &MorlocError::Other("hash: a data packet's schema is NULL".into()));
+            return false;
+        }
         let voidstar = get_morloc_data_packet_value(packet, schema, &mut err);
         if voidstar.is_null() {
             if !err.is_null() {
@@ -874,8 +840,7 @@ pub(crate) unsafe fn hash_morloc_packet(
             }
             return false;
         }
-        let rs = CSchema::to_rust(schema);
-        match hash_voidstar_value(voidstar, &rs, seed) {
+        match hash_voidstar_value(voidstar, CSchema::tree(schema), seed) {
             Ok(h) => *hash_out = h,
             Err(e) => {
                 set_errmsg(errmsg, &e);
@@ -953,11 +918,15 @@ pub(crate) unsafe fn build_persistence_data_packet(
         PACKET_FORMAT_VOIDSTAR, PacketHeader,
     };
 
-    let rs = CSchema::to_rust(schema);
+    if schema.is_null() {
+        set_errmsg(errmsg, &MorlocError::Other("persist: the schema is NULL".into()));
+        return None;
+    }
+    let rs = CSchema::tree(schema);
 
     let mut blob = match crate::voidstar::flatten_to_buffer(
         voidstar as crate::shm::AbsPtr,
-        &rs,
+        rs,
     ) {
         Ok(b) => b,
         Err(e) => { set_errmsg(errmsg, &e); return None; }
@@ -966,7 +935,7 @@ pub(crate) unsafe fn build_persistence_data_packet(
     // TAG_HANDLE -> TAG_PATH: slot ids don't survive across nexus
     // lifetimes. Guards against stdio-bound handles (rejected with a
     // typed error before any bytes reach disk).
-    let fields = match crate::handle_scan::collect_stream_fields(&blob, &rs) {
+    let fields = match crate::handle_scan::collect_stream_fields(&blob, rs) {
         Ok(f) => f,
         Err(e) => { set_errmsg(errmsg, &e); return None; }
     };
@@ -1058,6 +1027,37 @@ mod hash_pointer_tests {
         assert_eq!(check(PACKET_FORMAT_TEXT, "text.ind"), (false, false));
         assert_eq!(check(PACKET_FORMAT_VOIDSTAR, "voidstar.ind"), (false, false));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_null_schema_is_refused_by_every_hash_and_persist_entry() {
+        let _shm = crate::init_test_shm();
+        unsafe {
+            let refused = |err: *mut c_char| {
+                assert!(!err.is_null(), "no error was set");
+                let msg = CStr::from_ptr(err).to_string_lossy().into_owned();
+                libc::free(err as *mut c_void);
+                assert!(msg.contains("schema"), "{msg}");
+            };
+            let schema = crate::ffi::c_schema("i4").unwrap();
+            let v = json::read_json_with_schema("7", CSchema::tree(schema)).unwrap();
+            let mut err: *mut c_char = ptr::null_mut();
+            assert!(crate::intrinsics::mlc_hash(v as *const c_void, ptr::null(), &mut err).is_null());
+            refused(err);
+            let mut err: *mut c_char = ptr::null_mut();
+            assert_eq!(hash_voidstar(v as *const c_void, ptr::null(), 0, &mut err), 0);
+            refused(err);
+            let mut err: *mut c_char = ptr::null_mut();
+            assert!(build_persistence_data_packet(v as *const u8, ptr::null(), &mut err).is_none());
+            refused(err);
+            let mut err: *mut c_char = ptr::null_mut();
+            let packet = crate::cli::argument_packet(v as *mut c_void, schema, &mut err);
+            assert!(err.is_null());
+            let mut h = 0u64;
+            assert!(!hash_morloc_packet(packet, ptr::null(), 0, &mut h, &mut err));
+            refused(err);
+            CSchema::free(schema);
+        }
     }
 
     #[test]
@@ -1172,7 +1172,7 @@ mod c_abi {
     }
 
     #[no_mangle]
-    pub unsafe extern "C" fn morloc_cache_key_compute(midx: u32, arg_packets: *const *const u8, arg_schemas: *const *const c_char, n_args: usize, errmsg: *mut *mut c_char) -> u64 {
+    pub unsafe extern "C" fn morloc_cache_key_compute(midx: u32, arg_packets: *const *const u8, arg_schemas: *const *const CSchema, n_args: usize, errmsg: *mut *mut c_char) -> u64 {
         super::morloc_cache_key_compute(midx, arg_packets, arg_schemas, n_args, errmsg)
     }
 
@@ -1182,8 +1182,8 @@ mod c_abi {
     }
 
     #[no_mangle]
-    pub unsafe extern "C" fn morloc_cache_store(key: u64, label: *const c_char, data: *const u8, size: usize, schema_str: *const c_char, errmsg: *mut *mut c_char) -> bool {
-        super::morloc_cache_store(key, label, data, size, schema_str, errmsg)
+    pub unsafe extern "C" fn morloc_cache_store(key: u64, label: *const c_char, data: *const u8, size: usize, schema: *const CSchema, errmsg: *mut *mut c_char) -> bool {
+        super::morloc_cache_store(key, label, data, size, schema, errmsg)
     }
 
     #[no_mangle]

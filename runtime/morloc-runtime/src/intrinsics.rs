@@ -375,7 +375,7 @@ pub(crate) unsafe fn mlc_open_ostream(
 
 // FMT-12, PANIC-13: an open writes the text of the root it is given; only a
 // binding defect passes anything else.
-unsafe fn root_arg<'a>(schema: *const CSchema, fn_name: &str) -> &'a std::sync::Arc<crate::schema::SchemaRoot> {
+pub(crate) unsafe fn root_arg<'a>(schema: *const CSchema, fn_name: &str) -> &'a std::sync::Arc<crate::schema::SchemaRoot> {
     if schema.is_null() {
         morloc_runtime_types::panic::fatal(&format!("{fn_name}: null schema"));
     }

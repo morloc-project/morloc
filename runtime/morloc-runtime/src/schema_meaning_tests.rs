@@ -536,6 +536,128 @@ fn child_opens_a_part_as_an_ifile() {
     open_a_part(crate::intrinsics::mlc_open_ifile);
 }
 
+/// The cache store writes its root's text into the entry; a part has none,
+/// so passing one is a binding defect.
+#[test]
+fn a_part_passed_to_a_cache_store_ends_the_process() {
+    use crate::test_support::{child_test, rerun_output};
+    let out = rerun_output(child_test!(child_stores_a_cache_entry_under_a_part), &[]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(morloc_runtime_types::panic::PANIC_EXIT_STATUS), "{stderr}");
+    assert!(stderr.contains("morloc_cache_store: the schema is not a root"), "{stderr}");
+}
+
+/// FMT-12: a cache entry carries the text of the root it was stored under.
+#[test]
+fn a_cache_entry_carries_the_text_of_its_root() {
+    use crate::test_support::{child_test, rerun_output};
+    let dir = crate::test_support::TempDir::new("cache_root_text");
+    let out = rerun_output(
+        child_test!(child_stores_a_cache_entry_under_a_root),
+        &[(morloc_runtime_types::env::CACHE_BASE.name, dir.to_str().unwrap())],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    let mut files = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() { stack.push(p) } else { files.push(p) }
+        }
+    }
+    assert_eq!(files.len(), 2, "an indirection and its data file: {files:?}");
+    for f in &files {
+        assert_eq!(count_in(f, "am24kinds2idj"), 1, "{}", f.display());
+        assert_eq!(count_in(f, "<dict>"), 0, "{}", f.display());
+    }
+}
+
+#[test]
+#[ignore]
+fn child_stores_a_cache_entry_under_a_root() {
+    use crate::cschema::CSchema;
+    if !crate::test_support::is_test_child() {
+        return;
+    }
+    let _shm = crate::own_test_registry();
+    let table = crate::cschema::schema_table(&[("a<dict>m24kinds2idj", Some("am24kinds2idj"))], false).unwrap();
+    let root = table[0] as *const CSchema;
+    unsafe {
+        let v = crate::json::read_json_with_schema(r#"[{"kind":"a","id":1}]"#, CSchema::tree(root)).unwrap();
+        let mut err = std::ptr::null_mut();
+        let packet = crate::cli::argument_packet(v as *mut std::ffi::c_void, root, &mut err);
+        assert!(err.is_null());
+        let key = crate::cache::morloc_cache_key_compute(3, [packet as *const u8].as_ptr(), [root].as_ptr(), 1, &mut err);
+        assert!(err.is_null(), "{}", crate::error::take_reason(err));
+        let size = crate::packet_ffi::morloc_packet_size(packet, &mut err);
+        let ok = crate::cache::morloc_cache_store(key, c"label".as_ptr(), packet, size, root, &mut err);
+        assert!(ok, "{}", crate::error::take_reason(err));
+        let mut n = 0usize;
+        let hit = crate::cache::morloc_cache_lookup(key, c"label".as_ptr(), &mut n, &mut err);
+        assert!(!hit.is_null() && err.is_null());
+        let meta = crate::packet_ffi::read_schema_from_packet_meta(hit).unwrap();
+        assert_eq!(std::ffi::CStr::from_ptr(meta).to_str().unwrap(), "am24kinds2idj");
+    }
+    unsafe { libc::_exit(0) };
+}
+
+/// The debug trace runs inside a catch, so a schema it cannot print is a
+/// frame that failed to serialize, and the user's exception goes on.
+#[test]
+fn a_debug_frame_under_a_part_or_null_is_recorded_as_failed() {
+    use crate::test_support::{child_test, rerun};
+    assert_eq!(rerun(child_test!(child_records_a_debug_frame_under_a_part), &[]), 0);
+}
+
+fn with_a_part(f: unsafe fn(*const crate::cschema::CSchema)) {
+    use crate::cschema::CSchema;
+    if !crate::test_support::is_test_child() {
+        return;
+    }
+    crate::panic_ffi::install(None);
+    let _shm = crate::own_test_registry();
+    let table = crate::cschema::schema_table(&[("am24kinds2idj", None)], false).unwrap();
+    let part = unsafe { *(*table[0]).parameters } as *const CSchema;
+    let _ = morloc_runtime_types::panic::catch(|| unsafe { f(part) });
+    unsafe { libc::_exit(42) };
+}
+
+#[test]
+#[ignore]
+fn child_stores_a_cache_entry_under_a_part() {
+    with_a_part(|part| unsafe {
+        let packet = [0u8; 64];
+        let mut err = std::ptr::null_mut();
+        crate::cache::morloc_cache_store(1, c"label".as_ptr(), packet.as_ptr(), packet.len(), part, &mut err);
+    });
+}
+
+#[test]
+#[ignore]
+fn child_records_a_debug_frame_under_a_part() {
+    use crate::cschema::CSchema;
+    if !crate::test_support::is_test_child() {
+        return;
+    }
+    crate::panic_ffi::install(None);
+    let _shm = crate::own_test_registry();
+    let table = crate::cschema::schema_table(&[("am24kinds2idj", None)], false).unwrap();
+    let part = unsafe { *(*table[0]).parameters } as *const CSchema;
+    let packet = [0u8; 64];
+    let packets = [packet.as_ptr(), packet.as_ptr()];
+    let schemas = [part, std::ptr::null()];
+    let trace = unsafe {
+        crate::debug::morloc_debug_record_frame(1, std::ptr::null(), std::ptr::null(), std::ptr::null(), packets.as_ptr(), schemas.as_ptr(), 2);
+        let t = crate::debug::morloc_debug_drain_frames();
+        assert!(!t.is_null(), "no trace");
+        let text = std::ffi::CStr::from_ptr(t).to_string_lossy().into_owned();
+        libc::free(t as *mut libc::c_void);
+        text
+    };
+    assert!(trace.contains("arg[0] :: ? (serialize failed)") && trace.contains("arg[1] :: ? (serialize failed)"), "{trace}");
+    unsafe { libc::_exit(0) };
+}
+
 /// A path field in voidstar form, as a pool receives an IFile argument.
 fn path_field(path: &str) -> [u8; 16] {
     use morloc_runtime_types::stream_handle as sh;

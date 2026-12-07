@@ -247,7 +247,7 @@ unsafe fn dispatch_request(
         return fail(resp, DAEMON_ERROR_BAD_REQUEST, "Missing 'command' field in call request");
     }
 
-    use crate::ffi::parse_schema;
+    use crate::ffi::parse_manifest_schema;
     use crate::ffi::free_schema;
     use crate::cli::call_arg_packet;
     use crate::cli::make_call_packet;
@@ -386,7 +386,7 @@ unsafe fn dispatch_request(
             let evaluated = (|| -> Result<(), (i32, *mut c_char)> {
                 for i in 0..nargs {
                     let schema_str = arg_schema_strs.get(i).copied().unwrap_or(ptr::null_mut());
-                    *arg_schemas_arr.add(i) = checked(|e| parse_schema(schema_str, e)).map_err(internal)?;
+                    *arg_schemas_arr.add(i) = checked(|e| parse_manifest_schema(schema_str, e)).map_err(internal)?;
                     *arg_packets.add(i) = call_arg_packet(&args[i], *arg_schemas_arr.add(i))
                         .map_err(|m| bad_request(libc::strdup(CString::new(m).unwrap_or_default().as_ptr())))?;
                     *arg_voidstars.add(i) = checked(|e| get_morloc_data_packet_value(*arg_packets.add(i), *arg_schemas_arr.add(i), e))
@@ -402,7 +402,7 @@ unsafe fn dispatch_request(
                         DimsError::Internal(m) => internal(c_msg(m)),
                     })?;
                 }
-                let owned = OwnedSchema(checked(|e| parse_schema(cmd.ret.schema, e)).map_err(internal)?);
+                let owned = OwnedSchema(checked(|e| parse_manifest_schema(cmd.ret.schema, e)).map_err(internal)?);
                 let return_schema = owned.0;
                 let result_abs = checked(|e| morloc_eval(cmd.expr, return_schema, arg_voidstars, arg_schemas_arr, nargs, e))
                     .map_err(failed)?;
@@ -565,7 +565,7 @@ unsafe fn dispatch_request(
                         packetize_data_packet(resp, result_packet, compression);
                         libc::free(result_packet as *mut c_void);
                     } else {
-                        let return_schema = parse_schema(cmd.ret.schema, &mut err);
+                        let return_schema = parse_manifest_schema(cmd.ret.schema, &mut err);
                         if !err.is_null() {
                             fail_with(resp, DAEMON_ERROR_INTERNAL, err);
                             libc::free(result_packet as *mut c_void);

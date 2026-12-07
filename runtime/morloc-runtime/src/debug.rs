@@ -4,7 +4,7 @@
 //! generated body is wrapped in a try/catch (per-language). On any
 //! thrown exception the catch block calls
 //! [`morloc_debug_record_frame`] with the manifold's midx and a list of
-//! its args (each pre-serialized to a packet with a schema string).
+//! its args (each pre-serialized to a packet with its schema).
 //! This module:
 //!
 //! 1. Content-addresses each arg's value via xxh64.
@@ -162,13 +162,7 @@ fn inputs_dir() -> Option<PathBuf> {
 struct DecodedArg {
     hash: u64,
     voidstar: *const u8,
-    schema: *mut crate::cschema::CSchema,
-}
-
-impl Drop for DecodedArg {
-    fn drop(&mut self) {
-        unsafe { crate::ffi::free_schema(self.schema) };
-    }
+    schema: *const crate::cschema::CSchema,
 }
 
 impl DecodedArg {
@@ -184,33 +178,24 @@ impl DecodedArg {
 /// Decode one packet and hash its content structurally. Never throws.
 unsafe fn decode_and_hash(
     packet: *const u8,
-    schema_cstr: *const c_char,
+    schema: *const crate::cschema::CSchema,
 ) -> Option<DecodedArg> {
-    use crate::ffi::parse_schema;
-    use crate::ffi::free_schema;
     use crate::packet_ffi::get_morloc_data_packet_value;
     use crate::cache::hash_voidstar;
 
-    if packet.is_null() || schema_cstr.is_null() {
+    if packet.is_null() {
         return None;
     }
     let mut err: *mut c_char = ptr::null_mut();
-    let schema = parse_schema(schema_cstr, &mut err);
-    if schema.is_null() {
-        if !err.is_null() { libc::free(err as *mut c_void); }
-        return None;
-    }
     let voidstar = get_morloc_data_packet_value(packet, schema, &mut err);
     if voidstar.is_null() {
         if !err.is_null() { libc::free(err as *mut c_void); }
-        free_schema(schema);
         return None;
     }
     let mut hash_err: *mut c_char = ptr::null_mut();
     let hash = hash_voidstar(voidstar as *const c_void, schema, 0, &mut hash_err);
     if !hash_err.is_null() {
         libc::free(hash_err as *mut c_void);
-        free_schema(schema);
         return None;
     }
     Some(DecodedArg { hash, voidstar: voidstar as *const u8, schema })
@@ -250,14 +235,15 @@ fn dump_file(inputs: &std::path::Path, hash_val: u64) -> PathBuf {
 ///
 /// Safety: `packets` and `schemas` must each be an array of `n`
 /// pointers. Each `packets[i]` is a NUL-or-packet pointer; each
-/// `schemas[i]` is a NUL or NUL-terminated schema string.
+/// `schemas[i]` is the root of the arg's type; a null or a part is
+/// recorded as a failed serialize.
 pub(crate) unsafe fn morloc_debug_record_frame(
     midx: u32,
     name: *const c_char,
     srcloc: *const c_char,
     lang: *const c_char,
     packets: *const *const u8,
-    schemas: *const *const c_char,
+    schemas: *const *const crate::cschema::CSchema,
     n: usize,
 ) {
     // Recursion cap: drop everything for this fire when exceeded.
@@ -281,9 +267,14 @@ pub(crate) unsafe fn morloc_debug_record_frame(
     let mut args: Vec<ArgDump> = Vec::with_capacity(n);
     for i in 0..n {
         let packet = *packets.add(i);
-        let schema_cstr = *schemas.add(i);
-        let schema = cstr_to_string(schema_cstr);
-        let Some(arg) = decode_and_hash(packet, schema_cstr) else {
+        let root_schema = *schemas.add(i);
+        let root = if root_schema.is_null() { None } else { crate::cschema::CSchema::root(root_schema) };
+        let Some(root) = root else {
+            args.push(ArgDump { schema: String::new(), hash: 0, status: DumpStatus::SerializeFailed });
+            continue;
+        };
+        let schema = root.text().to_string();
+        let Some(arg) = decode_and_hash(packet, root_schema) else {
             args.push(ArgDump { schema, hash: 0, status: DumpStatus::SerializeFailed });
             continue;
         };
@@ -582,7 +573,7 @@ mod c_abi {
     use super::*;
 
     #[no_mangle]
-    pub unsafe extern "C" fn morloc_debug_record_frame(midx: u32, name: *const c_char, srcloc: *const c_char, lang: *const c_char, packets: *const *const u8, schemas: *const *const c_char, n: usize) {
+    pub unsafe extern "C" fn morloc_debug_record_frame(midx: u32, name: *const c_char, srcloc: *const c_char, lang: *const c_char, packets: *const *const u8, schemas: *const *const crate::cschema::CSchema, n: usize) {
         super::morloc_debug_record_frame(midx, name, srcloc, lang, packets, schemas, n)
     }
 

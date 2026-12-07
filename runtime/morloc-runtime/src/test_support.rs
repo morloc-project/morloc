@@ -685,6 +685,13 @@ fn run_child_with(mut cmd: std::process::Command, stderr: std::process::Stdio) -
 
 /// The exit code of `test` rerun as a child with `env` set, or -1 if a
 /// signal ended it. Its stderr goes to /dev/null.
+/// As `rerun`, with the child's output.
+pub(crate) fn rerun_output(test: &str, env: &[(&str, &str)]) -> std::process::Output {
+    let mut cmd = child_command(test);
+    cmd.envs(env.iter().copied());
+    run_child_with(cmd, std::process::Stdio::piped())
+}
+
 pub(crate) fn rerun(test: &str, env: &[(&str, &str)]) -> i32 {
     let mut cmd = child_command(test);
     cmd.envs(env.iter().copied());

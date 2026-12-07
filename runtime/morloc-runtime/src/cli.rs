@@ -3704,7 +3704,7 @@ pub(crate) unsafe fn make_call_packet(
             if s.is_null() {
                 return Err(DimsError::Input(format!("argument {} has no schema", i + 1)));
             }
-            let schema = crate::ffi::parse_schema(s, &mut err);
+            let schema = crate::ffi::parse_manifest_schema(s, &mut err);
             if !err.is_null() {
                 return Err(DimsError::Input(take(&mut err)));
             }

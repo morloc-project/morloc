@@ -190,12 +190,12 @@ extern "C" {
                        errmsg: *mut *mut c_char) -> *mut u8;
     // On-disk content-addressed result cache (the `a@fn` / @cache path).
     fn morloc_cache_key_compute(midx: u32, arg_packets: *const *const u8,
-                                arg_schemas: *const *const c_char, n_args: usize,
+                                arg_schemas: *const *const CSchema, n_args: usize,
                                 errmsg: *mut *mut c_char) -> u64;
     fn morloc_cache_lookup(key: u64, label: *const c_char, size_out: *mut usize,
                            errmsg: *mut *mut c_char) -> *mut u8;
     fn morloc_cache_store(key: u64, label: *const c_char, data: *const u8, size: usize,
-                          schema_str: *const c_char, errmsg: *mut *mut c_char) -> bool;
+                          schema: *const CSchema, errmsg: *mut *mut c_char) -> bool;
     fn morloc_cache_record_hit();
     fn morloc_cache_record_miss();
     fn morloc_cache_record_store();
@@ -3789,13 +3789,10 @@ pub unsafe fn remote_call(
 ///
 /// # Safety
 /// `packets` must be valid argument packets whose wire types match `schemas`.
-pub unsafe fn cache_key(mid: u32, packets: &[*const u8], schemas: &[&str]) -> u64 {
-    // Small per-call CString build of the arg schemas; negligible on a cache
-    // path (the recompute it guards dominates), so kept simple over c"" literals.
-    let schema_cs: Vec<CString> = schemas.iter().map(|s| cstr_arg(s, "@cache")).collect();
-    let ptrs: Vec<*const c_char> = schema_cs.iter().map(|c| c.as_ptr()).collect();
+pub unsafe fn cache_key(mid: u32, packets: &[*const u8], schemas: &[&CSchema]) -> u64 {
+    assert_eq!(packets.len(), schemas.len(), "@cache: one schema per packet");
     let mut err: *mut c_char = std::ptr::null_mut();
-    let key = morloc_cache_key_compute(mid, packets.as_ptr(), ptrs.as_ptr(), packets.len(), &mut err);
+    let key = morloc_cache_key_compute(mid, packets.as_ptr(), schemas.as_ptr() as *const *const CSchema, packets.len(), &mut err);
     check_err(err);
     key
 }
@@ -3823,13 +3820,12 @@ pub unsafe fn cache_lookup(key: u64, label: &str) -> *mut u8 {
 ///
 /// # Safety
 /// `data` must be a valid result packet whose wire type matches `schema`.
-pub unsafe fn cache_store(key: u64, label: &str, data: *const u8, schema: &str) {
+pub unsafe fn cache_store(key: u64, label: &str, data: *const u8, schema: &CSchema) {
     let label_c = cstr_arg(label, "@cache");
-    let schema_c = cstr_arg(schema, "@cache");
     let mut err: *mut c_char = std::ptr::null_mut();
     let size = morloc_packet_size(data, &mut err);
     check_err(err);
-    let ok = morloc_cache_store(key, label_c.as_ptr(), data, size, schema_c.as_ptr(), &mut err);
+    let ok = morloc_cache_store(key, label_c.as_ptr(), data, size, schema, &mut err);
     if !ok {
         morloc_throw(reason_or_abort(err, "@cache"));
     }

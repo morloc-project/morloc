@@ -182,6 +182,33 @@ pub(crate) unsafe fn parse_schema(
         set_errmsg(errmsg, &MorlocError::NullPointer);
         return ptr::null_mut();
     }
+    let text = match CStr::from_ptr(schema_str).to_str() {
+        Ok(t) => t,
+        Err(_) => {
+            set_errmsg(errmsg, &MorlocError::Other("schema text is not UTF-8".into()));
+            return ptr::null_mut();
+        }
+    };
+    match c_root(text) {
+        Ok(schema) => schema,
+        Err(e) => {
+            set_errmsg(errmsg, &e);
+            ptr::null_mut()
+        }
+    }
+}
+
+/// A mirror of manifest text (hinted or not) that renders when written,
+/// owned by the caller, or NULL with `errmsg` set.
+pub(crate) unsafe fn parse_manifest_schema(
+    schema_str: *const c_char,
+    errmsg: *mut *mut c_char,
+) -> *mut CSchema {
+    clear_errmsg(errmsg);
+    if schema_str.is_null() {
+        set_errmsg(errmsg, &MorlocError::NullPointer);
+        return ptr::null_mut();
+    }
     match c_schema(&CStr::from_ptr(schema_str).to_string_lossy()) {
         Ok(schema) => schema,
         Err(e) => {
@@ -850,6 +877,25 @@ mod schema_table_tests {
             let parsed = super::c_schema("i4").unwrap();
             assert!(super::mlc_schema_text(parsed).is_null(), "a mirror not built from a root has text");
             crate::cschema::CSchema::free(parsed);
+        }
+    }
+
+    // FMT-12
+    #[test]
+    fn the_c_parse_gives_a_root_that_writes_its_input_and_refuses_hints() {
+        unsafe {
+            let text = CString::new("&1Xam21vj4kids^1X").unwrap();
+            let mut err = ptr::null_mut();
+            let s = super::parse_schema(text.as_ptr(), &mut err);
+            assert!(!s.is_null() && err.is_null());
+            let t = super::mlc_schema_text(s);
+            assert!(!t.is_null(), "the parse is not a root");
+            assert_eq!(CStr::from_ptr(t).to_str().unwrap(), "&1Xam21vj4kids^1X");
+            crate::cschema::CSchema::free(s);
+            let hinted = CString::new("<int>i4").unwrap();
+            let s = super::parse_schema(hinted.as_ptr(), &mut err);
+            assert!(s.is_null() && !err.is_null(), "hinted text parsed");
+            libc::free(err as *mut libc::c_void);
         }
     }
 
