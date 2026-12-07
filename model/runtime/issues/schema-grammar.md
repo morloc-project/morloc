@@ -20,9 +20,8 @@ canonical_tests in schema.rs.
   runtime that only copies text; the runtime still renders): a closed part
   rendered alone can be deeper than its root and hits the compiler's pure
   `error` (Serial.hs serialAstToSchemaWith; Nexus altArmFieldSchemas,
-  validateGroup, Common.hs schemaText); C++ pool.cpp and rustmorloc
-  with_schema_str abort when schema_to_string returns NULL; the runtime
-  refuses canonical text over 1 MiB, which the compiler does not check.
+  validateGroup, Common.hs schemaText); the runtime refuses canonical
+  text over 1 MiB, which the compiler does not check.
   Removed by the schema-object refactor
   (/work/plans/haskell-audit-2026-11-30/a4a-schema-objects-design.md).
 

@@ -225,7 +225,7 @@ pub(super) fn stdio_local(generation: u64, root: Arc<SchemaRoot>, kind: u8) -> P
     ProcessLocalSlot::new(generation, root, elem_schema, 0)
 }
 
-pub(crate) fn stdio_kind_name(k: u8) -> &'static str {
+pub(super) fn stdio_kind_name(k: u8) -> &'static str {
     match k {
         STDIO_KIND_STDIN  => "stdin",
         STDIO_KIND_STDOUT => "stdout",

@@ -78,7 +78,7 @@ extern "C" {
         errmsg: *mut *mut c_char,
     ) -> *mut c_void;
     pub fn mlc_open(path: *const c_char, kind: u8, errmsg: *mut *mut c_char) -> i64;
-    pub fn mlc_open_ostream(schema_str: *const c_char, path: *const c_char, errmsg: *mut *mut c_char) -> i64;
+    pub fn mlc_open_ostream(schema: *const CSchema, path: *const c_char, errmsg: *mut *mut c_char) -> i64;
     pub fn mlc_rewrite_packet_for_persistence(
         packet: *const u8,
         packet_len: usize,

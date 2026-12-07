@@ -147,6 +147,37 @@ unsafe impl Send for ProcessLocalSlot {}
 pub(crate) struct HandleSlots {
     pub(super) idle: Vec<ProcessLocalSlot>,
     pub(super) cache_bytes: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    pub(super) root: Option<Arc<SchemaRoot>>,
+    pub(super) checked: Vec<(Arc<SchemaRoot>, bool)>,
+}
+
+// FMT-12
+pub(super) fn handle_matches(handle: i64, requested: &Arc<SchemaRoot>) -> Result<(bool, Arc<SchemaRoot>), MorlocError> {
+    let known = {
+        let guard = PROCESS_LOCAL_SLOTS.lock();
+        match guard.as_ref().and_then(|m| m.get(&handle)) {
+            None => None,
+            Some(slots) => {
+                let stored = slots.root.clone().or_else(|| slots.idle.first().map(|l| l.root.clone()));
+                if let (Some(stored), Some((_, ok))) = (&stored, slots.checked.iter().find(|(r, _)| Arc::ptr_eq(r, requested))) {
+                    return Ok((*ok, stored.clone()));
+                }
+                stored
+            }
+        }
+    };
+    let stored = match known {
+        Some(root) => root,
+        None => slot_root(handle, shared_handle_schema_str(handle)?.as_bytes())?,
+    };
+    let ok = Arc::ptr_eq(&stored, requested) || schemas_compatible(stored.tree(), requested.tree());
+    let mut guard = PROCESS_LOCAL_SLOTS.lock();
+    let slots = guard.get_or_insert_with(std::collections::HashMap::new).entry(handle).or_default();
+    slots.root.get_or_insert_with(|| stored.clone());
+    if slots.checked.len() < 8 {
+        slots.checked.push((requested.clone(), ok));
+    }
+    Ok((ok, stored))
 }
 
 pub(crate) static PROCESS_LOCAL_SLOTS: Held<Option<std::collections::HashMap<i64, HandleSlots>>> =
@@ -308,7 +339,7 @@ pub(super) fn install_process_local_slot(handle: i64, slot: ProcessLocalSlot) {
     let mut guard = PROCESS_LOCAL_SLOTS.lock();
     let map = guard.get_or_insert_with(std::collections::HashMap::new);
     let cache_bytes = slot.cache.handle_bytes.clone();
-    let replaced = map.insert(handle, HandleSlots { idle: vec![slot], cache_bytes });
+    let replaced = map.insert(handle, HandleSlots { idle: vec![slot], cache_bytes, ..Default::default() });
     drop(guard);
     drop(replaced);
 }

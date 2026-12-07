@@ -4,7 +4,7 @@
 //! Internally they call the Rust implementations and convert between
 //! Rust Result<T,E> and the C ERRMSG convention (char** last arg).
 
-use std::ffi::{c_char, c_void, CStr, CString};
+use std::ffi::{c_char, c_void, CStr};
 use std::ptr;
 
 use crate::error::{clear_errmsg, set_errmsg, MorlocError};
@@ -196,29 +196,9 @@ pub(crate) fn c_schema(text: &str) -> Result<*mut CSchema, MorlocError> {
     Ok(CSchema::from_rust(&schema::parse_schema(text)?))
 }
 
-pub(crate) unsafe fn schema_to_string(schema: *const CSchema) -> *mut c_char {
-    schema_cstring(schema).unwrap_or(ptr::null_mut())
-}
-
-/// The schema's text as a malloc'd C string.
-pub(crate) unsafe fn schema_cstring(schema: *const CSchema) -> Result<*mut c_char, MorlocError> {
-    if schema.is_null() {
-        return Err(MorlocError::NullPointer);
-    }
-    let cs = CString::new(CSchema::converted(schema).text()?)
-        .map_err(|_| MorlocError::Schema("a schema's text holds a NUL byte".into()))?;
-    Ok(crate::error::malloc_cstr(&cs))
-}
-
-pub(crate) unsafe fn render_schema(schema: *const CSchema, errmsg: *mut *mut c_char) -> *mut c_char {
-    clear_errmsg(errmsg);
-    match schema_cstring(schema) {
-        Ok(s) => s,
-        Err(e) => {
-            set_errmsg(errmsg, &e);
-            ptr::null_mut()
-        }
-    }
+/// The root of `text`, for a schema that is written (FMT-12).
+pub(crate) fn c_root(text: &str) -> Result<*mut CSchema, MorlocError> {
+    Ok(CSchema::from_root(&schema::SchemaRoot::parse(text)?))
 }
 
 pub(crate) unsafe fn free_schema(schema: *mut CSchema) {
@@ -744,16 +724,6 @@ mod c_abi {
     #[no_mangle]
     pub unsafe extern "C" fn parse_schema(schema_str: *const c_char, errmsg: *mut *mut c_char) -> *mut CSchema {
         super::parse_schema(schema_str, errmsg)
-    }
-
-    #[no_mangle]
-    pub unsafe extern "C" fn schema_to_string(schema: *const CSchema) -> *mut c_char {
-        super::schema_to_string(schema)
-    }
-
-    #[no_mangle]
-    pub unsafe extern "C" fn render_schema(schema: *const CSchema, errmsg: *mut *mut c_char) -> *mut c_char {
-        super::render_schema(schema, errmsg)
     }
 
     #[no_mangle]

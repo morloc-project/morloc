@@ -2345,10 +2345,7 @@ static void r_read_step(r_walk_t* w, const Schema* schema, const void* data, siz
             uint8_t kind = (schema->type == MORLOC_IFILE)   ? MLC_KIND_IFILE
                          : (schema->type == MORLOC_OSTREAM) ? MLC_KIND_OSTREAM
                          :                                    MLC_KIND_ISTREAM;
-            const char* storage = schema->keys ? schema->keys[0] : NULL;
-            int64_t handle = R_TRY(mlc_read_handle_voidstar,
-                                   data, space, kind,
-                                   storage, storage ? strlen(storage) : 0);
+            int64_t handle = R_TRY(mlc_read_handle_voidstar, data, space, kind, schema);
             obj = make_integer64_scalar(handle);
             break;
         }
@@ -3176,9 +3173,9 @@ SEXP morloc_mlc_open_ostream(SEXP schema_r, SEXP path_r) { MAYFAIL
     if (TYPEOF(path_r) != STRSXP || LENGTH(path_r) != 1) {
         error("mlc_open_ostream: path must be a single string");
     }
-    const char* schema_str = r_schema_text(schema_r, __func__);
+    Schema* schema = r_schema(schema_r, __func__);
     const char* path = CHAR(STRING_ELT(path_r, 0));
-    int64_t h = R_TRY(mlc_open_ostream, schema_str, path);
+    int64_t h = R_TRY(mlc_open_ostream, schema, path);
     return make_integer64_scalar(h);
 }
 
@@ -3186,9 +3183,9 @@ SEXP morloc_mlc_open_ifile(SEXP schema_r, SEXP path_r) { MAYFAIL
     if (TYPEOF(path_r) != STRSXP || LENGTH(path_r) != 1) {
         error("mlc_open_ifile: path must be a single string");
     }
-    const char* schema_str = r_schema_text(schema_r, __func__);
+    Schema* schema = r_schema(schema_r, __func__);
     const char* path = CHAR(STRING_ELT(path_r, 0));
-    int64_t h = R_TRY(mlc_open_ifile, schema_str, path);
+    int64_t h = R_TRY(mlc_open_ifile, schema, path);
     return make_integer64_scalar(h);
 }
 
@@ -3196,9 +3193,9 @@ SEXP morloc_mlc_open_istream(SEXP schema_r, SEXP path_r) { MAYFAIL
     if (TYPEOF(path_r) != STRSXP || LENGTH(path_r) != 1) {
         error("mlc_open_istream: path must be a single string");
     }
-    const char* schema_str = r_schema_text(schema_r, __func__);
+    Schema* schema = r_schema(schema_r, __func__);
     const char* path = CHAR(STRING_ELT(path_r, 0));
-    int64_t h = R_TRY(mlc_open_istream, schema_str, path);
+    int64_t h = R_TRY(mlc_open_istream, schema, path);
     return make_integer64_scalar(h);
 }
 
@@ -3206,20 +3203,20 @@ SEXP morloc_mlc_open_istream(SEXP schema_r, SEXP path_r) { MAYFAIL
 // Nexus owns fd 0/1/2; the runtime routes @next / @write through the
 // pool-nexus RPC socket.
 SEXP morloc_mlc_open_stdin(SEXP schema_r) { MAYFAIL
-    const char* schema_str = r_schema_text(schema_r, __func__);
-    int64_t h = R_TRY(mlc_open_stdin, schema_str);
+    Schema* schema = r_schema(schema_r, __func__);
+    int64_t h = R_TRY(mlc_open_stdin, schema);
     return make_integer64_scalar(h);
 }
 
 SEXP morloc_mlc_open_stdout(SEXP schema_r) { MAYFAIL
-    const char* schema_str = r_schema_text(schema_r, __func__);
-    int64_t h = R_TRY(mlc_open_stdout, schema_str);
+    Schema* schema = r_schema(schema_r, __func__);
+    int64_t h = R_TRY(mlc_open_stdout, schema);
     return make_integer64_scalar(h);
 }
 
 SEXP morloc_mlc_open_stderr(SEXP schema_r) { MAYFAIL
-    const char* schema_str = r_schema_text(schema_r, __func__);
-    int64_t h = R_TRY(mlc_open_stderr, schema_str);
+    Schema* schema = r_schema(schema_r, __func__);
+    int64_t h = R_TRY(mlc_open_stderr, schema);
     return make_integer64_scalar(h);
 }
 
@@ -3606,9 +3603,9 @@ SEXP morloc_mlc_append(SEXP schema_r, SEXP path_r) { MAYFAIL
     if (TYPEOF(path_r) != STRSXP || LENGTH(path_r) != 1) {
         error("mlc_append: path must be a single string");
     }
-    const char* schema_str = r_schema_text(schema_r, __func__);
+    Schema* schema = r_schema(schema_r, __func__);
     const char* path = CHAR(STRING_ELT(path_r, 0));
-    int64_t h = R_TRY(mlc_append, schema_str, path);
+    int64_t h = R_TRY(mlc_append, schema, path);
     return make_integer64_scalar(h);
 }
 
@@ -3645,7 +3642,7 @@ SEXP morloc_mlc_flush(SEXP handle_r) { MAYFAIL
 // mlc_open_channel(schema) -> handle. A channel is one handle for both ends:
 // a streamed @parse argument's producer writes it, its reader reads it.
 SEXP morloc_mlc_open_channel(SEXP schema_r) { MAYFAIL
-    int64_t h = R_TRY(mlc_open_channel, r_schema_text(schema_r, __func__));
+    int64_t h = R_TRY(mlc_open_channel, r_schema(schema_r, __func__));
     return make_integer64_scalar(h);
 }
 
@@ -3874,8 +3871,7 @@ SEXP morloc_get_value(SEXP packet_r, SEXP schema_r, SEXP check_nul_r) { MAYFAIL
         path[payload_len] = '\0';
         if (file_is_stream_packet(path)) {
             char* open_err = NULL;
-            const char* list_schema = r_schema_text(schema_r, __func__);
-            int64_t handle = mlc_open_istream(list_schema, path, &open_err);
+            int64_t handle = mlc_open_istream(r_schema(schema_r, __func__), path, &open_err);
             if (open_err) {
                 char msg[512];
                 snprintf(msg, sizeof(msg), "stream ingest: %s", open_err);

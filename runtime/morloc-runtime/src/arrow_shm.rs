@@ -1882,6 +1882,7 @@ mod tests {
                 parameters: vec![Schema::primitive(SerialType::String)],
                 keys: vec!["s".into()],
                 name: None,
+                storage: None,
             };
             let table = |bytes: &[u8], ends: Vec<i32>| {
                 let offsets = arrow_buffer::OffsetBuffer::new(arrow_buffer::ScalarBuffer::from(ends));
@@ -1919,6 +1920,7 @@ mod tests {
                 parameters: vec![Schema::primitive(SerialType::Sint64)],
                 keys: vec!["x".into()],
                 name: None,
+                storage: None,
             };
             let rel = write_batch(&batch, Some(&declared)).unwrap();
             let base = shm::rel2abs(rel).unwrap();
@@ -1950,6 +1952,7 @@ mod tests {
                 parameters: vec![Schema::primitive(SerialType::Sint64)],
                 keys: vec!["x".into()],
                 name: None,
+                storage: None,
             };
             let schema = Arc::new(ArrowSchema::new(vec![Field::new("x", DataType::Float64, false)]));
             let exact = RecordBatch::try_new(

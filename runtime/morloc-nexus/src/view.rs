@@ -360,11 +360,18 @@ fn stream_stdin_dispatch(
                 process::clean_exit(1);
             }
         };
-        let schema_c = std::ffi::CString::new(value_schema_str.clone()).unwrap();
-        let mut errmsg: *mut c_char = ptr::null_mut();
-        let h = unsafe {
-            mlc_open_ostream(schema_c.as_ptr(), out_c.as_ptr(), &mut errmsg)
+        // FMT-12: the output keeps the input's header.
+        let root = match morloc_runtime_types::schema::SchemaRoot::read_header(&value_schema_str, "the stdin stream") {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("Error: {}", e);
+                process::clean_exit(1);
+            }
         };
+        let root_c = CSchema::from_root(&root);
+        let mut errmsg: *mut c_char = ptr::null_mut();
+        let h = unsafe { mlc_open_ostream(root_c, out_c.as_ptr(), &mut errmsg) };
+        unsafe { CSchema::free(root_c) };
         if h < 0 {
             let msg = take_c_errmsg(errmsg)
                 .unwrap_or_else(|| "unknown error".to_string());

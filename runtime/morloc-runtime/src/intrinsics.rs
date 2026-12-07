@@ -342,8 +342,8 @@ pub(crate) unsafe fn mlc_read(
 //
 // Thin FFI shims around `crate::stream`. The kind byte selects which
 // concrete open routine to invoke. OStream is routed through the typed
-// entry point `mlc_open_ostream(schema_str, path)` because the writer
-// needs the element schema at open time.
+// entry point `mlc_open_ostream(schema, path)` because the writer
+// needs the list schema at open time.
 
 pub(crate) unsafe fn mlc_open(
     path: *const c_char,
@@ -356,38 +356,41 @@ pub(crate) unsafe fn mlc_open(
     })
 }
 
-/// `@open path :: <IO> (OStream T)` -- typed open. The codegen has the
-/// element schema string for T in hand at compile time and threads it
-/// through. The file is created or silently overwritten (`O_CREAT`,
+/// `@open path :: <IO> (OStream T)` -- typed open; `schema` is the root of
+/// `[T]` from the pool's table. The file is created or silently overwritten (`O_CREAT`,
 /// UNIX convention -- use `@append` for append semantics), a
 /// non-blocking exclusive flock is acquired to reject live concurrent
 /// writers, and the stream header is written with the schema metadata
 /// block.
 pub(crate) unsafe fn mlc_open_ostream(
-    schema_str: *const c_char,
+    schema: *const CSchema,
     path: *const c_char,
     errmsg: *mut *mut c_char,
 ) -> i64 {
     wrap_c_call(errmsg, -1, || {
-        if path.is_null() || schema_str.is_null() {
-            return Err(MorlocError::Other("mlc_open_ostream: null path or schema".into()));
-        }
-        let path_str = utf8_arg(path, "mlc_open_ostream", "path")?;
-        let root = crate::stream::stream_root("OStream open", path_str, utf8_arg(schema_str, "mlc_open_ostream", "schema")?)?;
-        crate::stream::open_ostream_with_schema(path_str, &root)
+        let root = root_arg(schema, "mlc_open_ostream");
+        crate::stream::open_ostream_with_schema(utf8_arg(path, "mlc_open_ostream", "path")?, root)
     })
 }
-/// Open a channel for values of the list schema `schema_str`: one handle,
+
+// FMT-12, PANIC-13: an open writes the text of the root it is given; only a
+// binding defect passes anything else.
+unsafe fn root_arg<'a>(schema: *const CSchema, fn_name: &str) -> &'a std::sync::Arc<crate::schema::SchemaRoot> {
+    if schema.is_null() {
+        morloc_runtime_types::panic::fatal(&format!("{fn_name}: null schema"));
+    }
+    CSchema::root(schema).unwrap_or_else(|| {
+        morloc_runtime_types::panic::fatal(&format!("{fn_name}: the schema is not a root, so it has no text to write"))
+    })
+}
+/// Open a channel for values of the list schema `schema`: one handle,
 /// written by its producer as an OStream and read by any pool as an
 /// IStream. Returns the handle, or -1 with `errmsg` set.
 pub(crate) unsafe fn mlc_open_channel(
-    schema_str: *const c_char,
+    schema: *const CSchema,
     errmsg: *mut *mut c_char,
 ) -> i64 {
-    wrap_c_call(errmsg, -1, || {
-        let text = utf8_arg(schema_str, "mlc_open_channel", "schema")?;
-        crate::stream::shared_open_channel(&crate::stream::stream_root("channel open", "<channel>", text)?)
-    })
+    wrap_c_call(errmsg, -1, || crate::stream::shared_open_channel(root_arg(schema, "mlc_open_channel")))
 }
 
 /// Settle a channel whose readers are done with it; see
@@ -411,41 +414,32 @@ pub(crate) unsafe fn mlc_settle(handle: i64, errmsg: *mut *mut c_char) -> bool {
     }
 }
 
-/// `@open path :: <IO> (IStream T)` -- typed open. Like `mlc_open_ostream`
-/// the codegen threads the element schema string for `T`. For a real file
+/// `@open path :: <IO> (IStream T)` -- typed open; `schema` is the root of
+/// `[T]`. For a real file
 /// the schema is read off disk; for the `/dev/stdin` sentinel the schema
 /// declares the opener's type to the nexus (which guards the incoming
 /// stream) and routes reads through the pool-nexus RPC channel.
 pub(crate) unsafe fn mlc_open_istream(
-    schema_str: *const c_char,
+    schema: *const CSchema,
     path: *const c_char,
     errmsg: *mut *mut c_char,
 ) -> i64 {
     wrap_c_call(errmsg, -1, || {
-        if path.is_null() || schema_str.is_null() {
-            return Err(MorlocError::Other("mlc_open_istream: null path or schema".into()));
-        }
-        let path_str = utf8_arg(path, "mlc_open_istream", "path")?;
-        let s_str = utf8_arg(schema_str, "mlc_open_istream", "schema")?;
-        crate::stream::open_dispatch_istream(path_str, &crate::stream::storage_root("IStream", path_str, s_str)?)
+        let root = root_arg(schema, "mlc_open_istream");
+        crate::stream::open_dispatch_istream(utf8_arg(path, "mlc_open_istream", "path")?, root)
     })
 }
 
-/// `@open path :: <IO> (IFile a)`: `schema_str` is the schema of `a`, which
+/// `@open path :: <IO> (IFile a)`: `schema` is the root of `a`, which
 /// the file's stored schema must match.
 pub(crate) unsafe fn mlc_open_ifile(
-    schema_str: *const c_char,
+    schema: *const CSchema,
     path: *const c_char,
     errmsg: *mut *mut c_char,
 ) -> i64 {
     wrap_c_call(errmsg, -1, || {
-        if path.is_null() || schema_str.is_null() {
-            return Err(MorlocError::Other("mlc_open_ifile: null path or schema".into()));
-        }
-        let (Ok(path_str), Ok(s_str)) = (CStr::from_ptr(path).to_str(), CStr::from_ptr(schema_str).to_str()) else {
-            return Err(MorlocError::Other("mlc_open_ifile: path or schema is not valid UTF-8".into()));
-        };
-        crate::stream::open_dispatch_ifile(path_str, &crate::stream::storage_root("IFile", path_str, s_str)?)
+        let root = root_arg(schema, "mlc_open_ifile");
+        crate::stream::open_dispatch_ifile(utf8_arg(path, "mlc_open_ifile", "path")?, root)
     })
 }
 
@@ -455,11 +449,11 @@ pub(crate) unsafe fn mlc_open_ifile(
 /// RPC socket. At most one `@stdin` per nexus (enforced via CAS on
 /// the registry's stdin claim slot).
 pub(crate) unsafe fn mlc_open_stdin(
-    schema_str: *const c_char,
+    schema: *const CSchema,
     errmsg: *mut *mut c_char,
 ) -> i64 {
     open_stdio_ffi(
-        schema_str,
+        schema,
         morloc_runtime_types::packet::MLC_KIND_ISTREAM,
         crate::stream::STDIO_KIND_STDIN,
         "mlc_open_stdin",
@@ -470,11 +464,11 @@ pub(crate) unsafe fn mlc_open_stdin(
 /// `@stdout :: <IO> OStream a` -- typed intrinsic. SLOT-16: the nexus
 /// writes fd 1. At most one `@stdout` per nexus.
 pub(crate) unsafe fn mlc_open_stdout(
-    schema_str: *const c_char,
+    schema: *const CSchema,
     errmsg: *mut *mut c_char,
 ) -> i64 {
     open_stdio_ffi(
-        schema_str,
+        schema,
         morloc_runtime_types::packet::MLC_KIND_OSTREAM,
         crate::stream::STDIO_KIND_STDOUT,
         "mlc_open_stdout",
@@ -496,11 +490,11 @@ pub(crate) unsafe fn mlc_reclaim_stdio_after_dispatch() {
 /// `@stderr :: <IO> OStream a` -- typed intrinsic. SLOT-16: the nexus
 /// writes fd 2. At most one `@stderr` per nexus.
 pub(crate) unsafe fn mlc_open_stderr(
-    schema_str: *const c_char,
+    schema: *const CSchema,
     errmsg: *mut *mut c_char,
 ) -> i64 {
     open_stdio_ffi(
-        schema_str,
+        schema,
         morloc_runtime_types::packet::MLC_KIND_OSTREAM,
         crate::stream::STDIO_KIND_STDERR,
         "mlc_open_stderr",
@@ -509,20 +503,16 @@ pub(crate) unsafe fn mlc_open_stderr(
 }
 
 /// Shared FFI shim behind the three `mlc_open_std{in,out,err}` entry
-/// points. Validates the schema string and dispatches to
+/// points. Takes the root and dispatches to
 /// `stream::open_stdio` with the appropriate kind pair.
 unsafe fn open_stdio_ffi(
-    schema_str: *const c_char,
+    schema: *const CSchema,
     kind: u8,
     stdio_kind: u8,
     fn_name: &str,
     errmsg: *mut *mut c_char,
 ) -> i64 {
-    wrap_c_call(errmsg, -1, || {
-        let text = utf8_arg(schema_str, fn_name, "schema")?;
-        let root = crate::stream::stream_root("open_stdio", crate::stream::stdio_kind_name(stdio_kind), text)?;
-        crate::stream::open_stdio(kind, stdio_kind, &root)
-    })
+    wrap_c_call(errmsg, -1, || crate::stream::open_stdio(kind, stdio_kind, root_arg(schema, fn_name)))
 }
 
 pub(crate) unsafe fn mlc_close(
@@ -922,22 +912,18 @@ pub(crate) unsafe fn mlc_tell(errmsg: *mut *mut c_char) -> u64 {
     wrap_c_call(errmsg, 0, crate::stream::stdout_element_count)
 }
 
-/// `@append schema_str path`: open an existing stream file for append.
+/// `@append schema path`: open an existing stream file for append.
 /// The schema must match the file's stored schema (mismatches error
 /// before any bytes are written). Returns a fresh OSTREAM handle whose
 /// cursor sits at the resume offset (end of the last complete sub-packet).
 pub(crate) unsafe fn mlc_append(
-    schema_str: *const c_char,
+    schema: *const CSchema,
     path: *const c_char,
     errmsg: *mut *mut c_char,
 ) -> i64 {
     wrap_c_call(errmsg, -1, || {
-        if path.is_null() || schema_str.is_null() {
-            return Err(MorlocError::Other("mlc_append: null path or schema".into()));
-        }
-        let path_str = utf8_arg(path, "mlc_append", "path")?;
-        let root = crate::stream::stream_root("@append", path_str, utf8_arg(schema_str, "mlc_append", "schema")?)?;
-        crate::stream::append_to_path(path_str, &root)
+        let root = root_arg(schema, "mlc_append");
+        crate::stream::append_to_path(utf8_arg(path, "mlc_append", "path")?, root)
     })
 }
 
@@ -1178,7 +1164,7 @@ pub(crate) unsafe fn mlc_read_stream_field(
     field_ptr: *const c_void,
     space: crate::voidstar::MorlocSpace,
     kind: u8,
-    storage: &str,
+    storage: &std::sync::Arc<crate::schema::SchemaRoot>,
     errmsg: *mut *mut c_char,
 ) -> i64 {
     use morloc_runtime_types::stream_handle as sh;
@@ -1246,28 +1232,52 @@ pub(crate) unsafe fn mlc_read_stream_field(
     })
 }
 
-/// Legacy entry point: reads a stream-handle field assumed to be in path
-/// form. Forwards to `mlc_read_stream_field`. The tag check in the new
-/// codec means a TAG_HANDLE field passed through this entry still works;
-/// the name "handle_voidstar" is historical.
+/// `mlc_read_stream_field` for a pool: `handle_node` is the node of the
+/// argument's schema that types the handle, and carries what its file
+/// stores (FMT-9).
 pub(crate) unsafe fn mlc_read_handle_voidstar(
     arr: *const c_void,
     space: crate::voidstar::MorlocSpace,
     kind: u8,
-    storage: *const c_char,
-    storage_len: usize,
+    handle_node: *const CSchema,
     errmsg: *mut *mut c_char,
 ) -> i64 {
     wrap_c_call(errmsg, -1, || {
-        let storage = if storage.is_null() {
-            ""
-        } else {
-            std::str::from_utf8(std::slice::from_raw_parts(storage as *const u8, storage_len)).map_err(|_| {
-                MorlocError::Other("mlc_read_handle_voidstar: storage schema is not valid UTF-8".into())
-            })?
-        };
+        if handle_node.is_null() {
+            return Err(MorlocError::Other("mlc_read_handle_voidstar: null handle schema".into()));
+        }
+        let storage = crate::stream::handle_storage_root(CSchema::tree(handle_node), handle_kind_label(kind), "<argument>")?;
         Ok(mlc_read_stream_field(arr, space, kind, storage, errmsg))
     })
+}
+
+/// `mlc_read_handle_voidstar` for the Rust binder, whose handle node holds
+/// what its file stores: `storage` is `Arc::as_ptr` of that `SchemaRoot`,
+/// which the caller keeps alive across the call.
+pub(crate) unsafe fn mlc_read_handle_root(
+    arr: *const c_void,
+    space: crate::voidstar::MorlocSpace,
+    kind: u8,
+    storage: *const c_void,
+    errmsg: *mut *mut c_char,
+) -> i64 {
+    wrap_c_call(errmsg, -1, || {
+        if storage.is_null() {
+            return Err(MorlocError::Other("mlc_read_handle_root: the handle schema names no storage".into()));
+        }
+        // SAFETY: `storage` came from `Arc::as_ptr` of a root the caller holds, so it
+        // stays valid for the call, and ManuallyDrop leaves the caller's count alone.
+        let root = std::mem::ManuallyDrop::new(std::sync::Arc::from_raw(storage as *const crate::schema::SchemaRoot));
+        Ok(mlc_read_stream_field(arr, space, kind, &root, errmsg))
+    })
+}
+
+fn handle_kind_label(kind: u8) -> &'static str {
+    match kind {
+        morloc_runtime_types::packet::MLC_KIND_IFILE => "IFile",
+        morloc_runtime_types::packet::MLC_KIND_ISTREAM => "IStream",
+        _ => "OStream",
+    }
 }
 
 /// Return the `STDIO_KIND_*` byte for a stdio-bound slot. Used by the
@@ -1879,13 +1889,13 @@ mod c_abi {
     }
 
     #[no_mangle]
-    pub unsafe extern "C" fn mlc_open_ostream(schema_str: *const c_char, path: *const c_char, errmsg: *mut *mut c_char) -> i64 {
-        super::mlc_open_ostream(schema_str, path, errmsg)
+    pub unsafe extern "C" fn mlc_open_ostream(schema: *const CSchema, path: *const c_char, errmsg: *mut *mut c_char) -> i64 {
+        super::mlc_open_ostream(schema, path, errmsg)
     }
 
     #[no_mangle]
-    pub unsafe extern "C" fn mlc_open_channel(schema_str: *const c_char, errmsg: *mut *mut c_char) -> i64 {
-        super::mlc_open_channel(schema_str, errmsg)
+    pub unsafe extern "C" fn mlc_open_channel(schema: *const CSchema, errmsg: *mut *mut c_char) -> i64 {
+        super::mlc_open_channel(schema, errmsg)
     }
 
     #[no_mangle]
@@ -1894,23 +1904,23 @@ mod c_abi {
     }
 
     #[no_mangle]
-    pub unsafe extern "C" fn mlc_open_istream(schema_str: *const c_char, path: *const c_char, errmsg: *mut *mut c_char) -> i64 {
-        super::mlc_open_istream(schema_str, path, errmsg)
+    pub unsafe extern "C" fn mlc_open_istream(schema: *const CSchema, path: *const c_char, errmsg: *mut *mut c_char) -> i64 {
+        super::mlc_open_istream(schema, path, errmsg)
     }
 
     #[no_mangle]
-    pub unsafe extern "C" fn mlc_open_ifile(schema_str: *const c_char, path: *const c_char, errmsg: *mut *mut c_char) -> i64 {
-        super::mlc_open_ifile(schema_str, path, errmsg)
+    pub unsafe extern "C" fn mlc_open_ifile(schema: *const CSchema, path: *const c_char, errmsg: *mut *mut c_char) -> i64 {
+        super::mlc_open_ifile(schema, path, errmsg)
     }
 
     #[no_mangle]
-    pub unsafe extern "C" fn mlc_open_stdin(schema_str: *const c_char, errmsg: *mut *mut c_char) -> i64 {
-        super::mlc_open_stdin(schema_str, errmsg)
+    pub unsafe extern "C" fn mlc_open_stdin(schema: *const CSchema, errmsg: *mut *mut c_char) -> i64 {
+        super::mlc_open_stdin(schema, errmsg)
     }
 
     #[no_mangle]
-    pub unsafe extern "C" fn mlc_open_stdout(schema_str: *const c_char, errmsg: *mut *mut c_char) -> i64 {
-        super::mlc_open_stdout(schema_str, errmsg)
+    pub unsafe extern "C" fn mlc_open_stdout(schema: *const CSchema, errmsg: *mut *mut c_char) -> i64 {
+        super::mlc_open_stdout(schema, errmsg)
     }
 
     #[no_mangle]
@@ -1919,8 +1929,8 @@ mod c_abi {
     }
 
     #[no_mangle]
-    pub unsafe extern "C" fn mlc_open_stderr(schema_str: *const c_char, errmsg: *mut *mut c_char) -> i64 {
-        super::mlc_open_stderr(schema_str, errmsg)
+    pub unsafe extern "C" fn mlc_open_stderr(schema: *const CSchema, errmsg: *mut *mut c_char) -> i64 {
+        super::mlc_open_stderr(schema, errmsg)
     }
 
     #[no_mangle]
@@ -2025,8 +2035,8 @@ mod c_abi {
     }
 
     #[no_mangle]
-    pub unsafe extern "C" fn mlc_append(schema_str: *const c_char, path: *const c_char, errmsg: *mut *mut c_char) -> i64 {
-        super::mlc_append(schema_str, path, errmsg)
+    pub unsafe extern "C" fn mlc_append(schema: *const CSchema, path: *const c_char, errmsg: *mut *mut c_char) -> i64 {
+        super::mlc_append(schema, path, errmsg)
     }
 
     #[no_mangle]
@@ -2070,8 +2080,13 @@ mod c_abi {
     }
 
     #[no_mangle]
-    pub unsafe extern "C" fn mlc_read_handle_voidstar(arr: *const c_void, space: crate::voidstar::MorlocSpace, kind: u8, storage: *const c_char, storage_len: usize, errmsg: *mut *mut c_char) -> i64 {
-        super::mlc_read_handle_voidstar(arr, space, kind, storage, storage_len, errmsg)
+    pub unsafe extern "C" fn mlc_read_handle_root(arr: *const c_void, space: crate::voidstar::MorlocSpace, kind: u8, storage: *const c_void, errmsg: *mut *mut c_char) -> i64 {
+        super::mlc_read_handle_root(arr, space, kind, storage, errmsg)
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn mlc_read_handle_voidstar(arr: *const c_void, space: crate::voidstar::MorlocSpace, kind: u8, handle_node: *const CSchema, errmsg: *mut *mut c_char) -> i64 {
+        super::mlc_read_handle_voidstar(arr, space, kind, handle_node, errmsg)
     }
 
     #[no_mangle]

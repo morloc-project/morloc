@@ -1351,8 +1351,6 @@ relptr_t abs2rel(absptr_t ptr, ERRMSG);
 // ========================================================================
 
 Schema* parse_schema(const char* schema, ERRMSG);
-char* schema_to_string(const Schema* schema);
-char* render_schema(const Schema* schema, ERRMSG);
 void free_schema(Schema* schema);
 // Parse a pool's compiled schema table: n roots, or NULL with errmsg set.
 // A root reads its tree from concrete[i] and writes general[i]. general[i]
@@ -1703,9 +1701,10 @@ int mlc_compare(const void* a, const void* b, const Schema* schema, ERRMSG);
 void* mlc_read(const char* json_str, const Schema* schema, ERRMSG);
 
 // -- Stream-handle intrinsics ---------------------------------------------
-// Open `path` as an IFile whose file must store `schema_str`. Returns the
-// handle, or -1 with errmsg set.
-int64_t mlc_open_ifile(const char* schema_str, const char* path, ERRMSG);
+// Open `path` as an IFile whose file must store `schema`. Returns the
+// handle, or -1 with errmsg set. Every schema a stream open takes is a
+// root, a compiled table entry, whose text a writer writes.
+int64_t mlc_open_ifile(const Schema* schema, const char* path, ERRMSG);
 // The status a pool exits with on a defect or an error nothing handled (PANIC-1).
 #define MORLOC_PANIC_EXIT_STATUS 70
 // A pool's defect exit calls this first: when `msg` says shared memory was
@@ -1765,11 +1764,10 @@ int64_t mlc_handle_path_len(int64_t handle, ERRMSG);
 // On the read side, `space` is where the field's path lives.
 int32_t mlc_write_handle_voidstar(int64_t handle, void* dest,
                                   void** cursor, ERRMSG);
-// `storage` (`storage_len` bytes) is the schema the handle's file must
-// store: the key of the handle's schema.
+// `handle_node` is the node of the argument's schema that types the
+// handle; what its file must store is read from it.
 int64_t mlc_read_handle_voidstar(const void* arr, morloc_space_t space,
-                                 uint8_t kind, const char* storage,
-                                 size_t storage_len, ERRMSG);
+                                 uint8_t kind, const Schema* handle_node, ERRMSG);
 
 // Batched IFile-array helpers. Each acquires the stream registry mutex
 // once and walks N handles, instead of N short critical sections through
@@ -1839,9 +1837,8 @@ void* mlc_stream_layout(int64_t handle, ERRMSG);
 
 // OStream: forward-only file writers.
 //
-// `mlc_open_ostream(schema_str, path)` is the typed-open path for
-// `@open path :: <IO> (OStream T)`. The codegen has the element schema
-// string for T in hand at compile time. The runtime creates the file
+// `mlc_open_ostream(schema, path)` is the typed-open path for
+// `@open path :: <IO> (OStream T)`; `schema` is the root of `[T]`. The runtime creates the file
 // (O_CREAT|O_EXCL), flock'-acquires it, writes the stream header with
 // the schema metadata block, and returns a fresh OSTREAM slot handle.
 //
@@ -1852,7 +1849,7 @@ void* mlc_stream_layout(int64_t handle, ERRMSG);
 // = uncompressed); the first @write fixes the level for the file's
 // lifetime, subsequent writes must match.
 //
-// `mlc_append(schema_str, path)` opens an existing OStream file for
+// `mlc_append(schema, path)` opens an existing OStream file for
 // append: forward-scans to find the last complete sub-packet, truncates
 // any partial trailing bytes, re-opens with append semantics, and
 // returns a fresh OSTREAM handle whose cursor sits at the resume offset.
@@ -1862,24 +1859,24 @@ void* mlc_stream_layout(int64_t handle, ERRMSG);
 // `mlc_concat(paths, n_paths, dest)` concatenates a sequence of stream
 // files via sendfile, exploiting the stream-packet concat invariant.
 // The dest file is created with a merged final footer.
-int64_t mlc_open_ostream(const char* schema_str, const char* path, ERRMSG);
-// `mlc_open_istream(schema_str, path)` is the typed-open path for
+int64_t mlc_open_ostream(const Schema* schema, const char* path, ERRMSG);
+// `mlc_open_istream(schema, path)` is the typed-open path for
 // `@open path :: <IO> (IStream T)`. Like the OStream entry the codegen
 // threads the element schema for T. A real file reads its schema off
 // disk; the `/dev/stdin` sentinel routes to the nexus stdin RPC channel,
 // declaring the schema so the nexus guards the incoming stream, and
 // rejecting an IFile open of stdin (a pipe is not seekable).
-int64_t mlc_open_istream(const char* schema_str, const char* path, ERRMSG);
-int64_t mlc_open_channel(const char* schema_str, ERRMSG);
+int64_t mlc_open_istream(const Schema* schema, const char* path, ERRMSG);
+int64_t mlc_open_channel(const Schema* schema, ERRMSG);
 bool mlc_settle(int64_t handle, ERRMSG);
 bool mlc_spawn(const char* socket_path, uint32_t mid, const uint8_t* const* args, size_t nargs, int64_t handle, ERRMSG);
 // @stdin / @stdout / @stderr intrinsics -- open implied. The nexus is the
 // sole owner of fd 0/1/2; these register slots that route mlc_next /
 // mlc_write through the pool-nexus RPC socket. At most one open per
 // stdio kind per nexus (enforced by CAS in the shared registry).
-int64_t mlc_open_stdin (const char* schema_str, ERRMSG);
-int64_t mlc_open_stdout(const char* schema_str, ERRMSG);
-int64_t mlc_open_stderr(const char* schema_str, ERRMSG);
+int64_t mlc_open_stdin (const Schema* schema, ERRMSG);
+int64_t mlc_open_stdout(const Schema* schema, ERRMSG);
+int64_t mlc_open_stderr(const Schema* schema, ERRMSG);
 // Reclaim any stdio singleton claim this pool dispatch left open (e.g. an
 // exception unwound past @close). Each pool language calls this after a
 // dispatch returns so a leaked claim does not wedge the next open. Cheap
@@ -1931,7 +1928,7 @@ int32_t mlc_write_place_pieces(const mlc_piece_t* pieces, uint64_t k, uint32_t f
                                const uint8_t** end, int64_t* bad_piece, int64_t* bad, ERRMSG);
 void mlc_write_abort(void);
 bool mlc_write_open(void);
-int64_t mlc_append(const char* schema_str, const char* path, ERRMSG);
+int64_t mlc_append(const Schema* schema, const char* path, ERRMSG);
 int32_t mlc_concat(const char* const* paths, size_t n_paths,
                    const char* dest, ERRMSG);
 // `mlc_flush(handle)` forces any elements buffered for an OStream to

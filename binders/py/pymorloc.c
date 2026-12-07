@@ -2469,10 +2469,7 @@ static int py_read_step(py_walk_t* w, const Schema* schema, const void* data, si
             uint8_t kind = (schema->type == MORLOC_IFILE)   ? MLC_KIND_IFILE
                          : (schema->type == MORLOC_OSTREAM) ? MLC_KIND_OSTREAM
                          :                                    MLC_KIND_ISTREAM;
-            const char* storage = schema->keys ? schema->keys[0] : NULL;
-            int64_t handle = PyTRY(mlc_read_handle_voidstar,
-                                   data, space, kind,
-                                   storage, storage ? strlen(storage) : 0);
+            int64_t handle = PyTRY(mlc_read_handle_voidstar, data, space, kind, schema);
             obj = PyLong_FromLongLong((long long)handle);
             if (!obj) {
                 PyINTERNAL_ABORT("Failed to wrap stream handle as PyLong");
@@ -3560,9 +3557,7 @@ static PyObject* pybinding__get_value(PyObject* self, PyObject* args){ MAYFAIL
         if (file_is_stream_packet(path)) {
             char* stream_err = NULL;
             PyObject* result = NULL;
-            const char* list_schema = py_schema_text(schema);
-            if (list_schema == NULL) return NULL;
-            int64_t handle = mlc_open_istream(list_schema, path, &stream_err);
+            int64_t handle = mlc_open_istream(schema, path, &stream_err);
             if (stream_err) goto stream_error;
             result = PyList_New(0);
             if (!result) goto stream_error;
@@ -4538,12 +4533,10 @@ static int32_t py_slice_decode(void* c, const void* data, morloc_space_t space){
 // and an exception set.
 static bool py_load_in_place(const Schema* schema, const char* path, PyObject** out){
     *out = NULL;
-    const char* schema_str = py_schema_text(schema);
-    if (schema_str == NULL) return true;
     char* errmsg = NULL;
     int64_t h;
     Py_BEGIN_ALLOW_THREADS
-    h = mlc_open_ifile(schema_str, path, &errmsg);
+    h = mlc_open_ifile(schema, path, &errmsg);
     Py_END_ALLOW_THREADS
     if (errmsg != NULL || h < 0) {
         free(errmsg);
@@ -4648,12 +4641,9 @@ error:
 // _mlc_open_ifile(schema, path) -> handle
 static PyObject* pybinding__mlc_open_ifile(PyObject* self, PyObject* args) { MAYFAIL
     Schema* schema = NULL;
-    const char* schema_str = NULL;
     const char* path;
     PARSE_ARGS_OR_ABORT(args, "O&s", py_schema_arg, &schema, &path);
-    schema_str = py_schema_text(schema);
-    if (schema_str == NULL) goto error;
-    int64_t handle = PyTRY(mlc_open_ifile, schema_str, path);
+    int64_t handle = PyTRY(mlc_open_ifile, schema, path);
     return PyLong_FromLongLong((long long)handle);
 error:
     return NULL;
@@ -4950,12 +4940,9 @@ error:
 // _mlc_open_ostream(schema, path) -> handle
 static PyObject* pybinding__mlc_open_ostream(PyObject* self, PyObject* args) { MAYFAIL
     Schema* schema = NULL;
-    const char* schema_str = NULL;
     const char* path;
     PARSE_ARGS_OR_ABORT(args, "O&s", py_schema_arg, &schema, &path);
-    schema_str = py_schema_text(schema);
-    if (schema_str == NULL) goto error;
-    int64_t h = PyTRY(mlc_open_ostream, schema_str, path);
+    int64_t h = PyTRY(mlc_open_ostream, schema, path);
     return PyLong_FromLongLong((long long)h);
 error:
     return NULL;
@@ -4964,13 +4951,10 @@ error:
 // _mlc_open_istream(schema, path) -> handle
 static PyObject* pybinding__mlc_open_istream(PyObject* self, PyObject* args) { MAYFAIL
     Schema* schema = NULL;
-    const char* schema_str = NULL;
     const char* path;
     PARSE_ARGS_OR_ABORT(args, "O&s", py_schema_arg, &schema, &path);
-    schema_str = py_schema_text(schema);
-    if (schema_str == NULL) goto error;
     int64_t h = 0;
-    PyTRY_NOGIL(h, mlc_open_istream, schema_str, path);
+    PyTRY_NOGIL(h, mlc_open_istream, schema, path);
     return PyLong_FromLongLong((long long)h);
 error:
     return NULL;
@@ -4982,12 +4966,9 @@ error:
 // SHM registry and route @next / @write through the pool-nexus RPC.
 static PyObject* pybinding__mlc_open_stdin(PyObject* self, PyObject* args) { MAYFAIL
     Schema* schema = NULL;
-    const char* schema_str = NULL;
     PARSE_ARGS_OR_ABORT(args, "O&", py_schema_arg, &schema);
-    schema_str = py_schema_text(schema);
-    if (schema_str == NULL) goto error;
     int64_t h = 0;
-    PyTRY_NOGIL(h, mlc_open_stdin, schema_str);
+    PyTRY_NOGIL(h, mlc_open_stdin, schema);
     return PyLong_FromLongLong((long long)h);
 error:
     return NULL;
@@ -4995,12 +4976,9 @@ error:
 
 static PyObject* pybinding__mlc_open_stdout(PyObject* self, PyObject* args) { MAYFAIL
     Schema* schema = NULL;
-    const char* schema_str = NULL;
     PARSE_ARGS_OR_ABORT(args, "O&", py_schema_arg, &schema);
-    schema_str = py_schema_text(schema);
-    if (schema_str == NULL) goto error;
     int64_t h = 0;
-    PyTRY_NOGIL(h, mlc_open_stdout, schema_str);
+    PyTRY_NOGIL(h, mlc_open_stdout, schema);
     return PyLong_FromLongLong((long long)h);
 error:
     return NULL;
@@ -5008,12 +4986,9 @@ error:
 
 static PyObject* pybinding__mlc_open_stderr(PyObject* self, PyObject* args) { MAYFAIL
     Schema* schema = NULL;
-    const char* schema_str = NULL;
     PARSE_ARGS_OR_ABORT(args, "O&", py_schema_arg, &schema);
-    schema_str = py_schema_text(schema);
-    if (schema_str == NULL) goto error;
     int64_t h = 0;
-    PyTRY_NOGIL(h, mlc_open_stderr, schema_str);
+    PyTRY_NOGIL(h, mlc_open_stderr, schema);
     return PyLong_FromLongLong((long long)h);
 error:
     return NULL;
@@ -5351,12 +5326,9 @@ error:
 // _mlc_append(schema, path) -> handle
 static PyObject* pybinding__mlc_append(PyObject* self, PyObject* args) { MAYFAIL
     Schema* schema = NULL;
-    const char* schema_str = NULL;
     const char* path;
     PARSE_ARGS_OR_ABORT(args, "O&s", py_schema_arg, &schema, &path);
-    schema_str = py_schema_text(schema);
-    if (schema_str == NULL) goto error;
-    int64_t h = PyTRY(mlc_append, schema_str, path);
+    int64_t h = PyTRY(mlc_append, schema, path);
     return PyLong_FromLongLong((long long)h);
 error:
     return NULL;
@@ -5408,11 +5380,8 @@ error:
 // ends: a streamed @parse argument's producer writes it, its reader reads it.
 static PyObject* pybinding__mlc_open_channel(PyObject* self, PyObject* args) { MAYFAIL
     Schema* schema = NULL;
-    const char* schema_str = NULL;
     PARSE_ARGS_OR_ABORT(args, "O&", py_schema_arg, &schema);
-    schema_str = py_schema_text(schema);
-    if (schema_str == NULL) goto error;
-    int64_t h = PyTRY(mlc_open_channel, schema_str);
+    int64_t h = PyTRY(mlc_open_channel, schema);
     return PyLong_FromLongLong((long long)h);
 error:
     return NULL;

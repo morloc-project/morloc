@@ -104,6 +104,8 @@ pub struct Schema {
     /// The declared name on the outer node of a `&<klen><name>` declaration,
     /// or the referenced name on a `Recur` node; otherwise `None`.
     pub name: Option<String>,
+    /// What the file of an `F`, `O` or `I` handle stores; `None` otherwise.
+    pub storage: Option<std::sync::Arc<SchemaRoot>>,
 }
 
 impl Schema {
@@ -171,6 +173,7 @@ impl Schema {
             parameters: Vec::new(),
             keys: Vec::new(),
             name: None,
+            storage: None,
         }
     }
 
@@ -392,9 +395,7 @@ impl SchemaRoot {
 }
 
 fn has_hints(s: &Schema) -> bool {
-    s.hint.is_some()
-        || s.parameters.iter().any(has_hints)
-        || handle_storage(s).is_some_and(|t| parse_schema(t).map_or(true, |st| has_hints(&st)))
+    s.hint.is_some() || s.parameters.iter().any(has_hints)
 }
 
 fn c_text(text: &str) -> Result<std::ffi::CString, MorlocError> {
@@ -544,11 +545,12 @@ fn make_string_schema() -> Schema {
         parameters: vec![Schema::primitive(SerialType::Uint8)],
         keys: Vec::new(),
         name: None,
+        storage: None,
     }
 }
 
 /// A handle's one key is the canonical schema of what its file stores.
-fn make_stream_handle_schema(st: SerialType, storage: String) -> Schema {
+fn make_stream_handle_schema(st: SerialType, storage: std::sync::Arc<SchemaRoot>) -> Schema {
     Schema {
         serial_type: st,
         size: 1,
@@ -556,13 +558,15 @@ fn make_stream_handle_schema(st: SerialType, storage: String) -> Schema {
         offsets: Vec::new(),
         hint: None,
         parameters: vec![Schema::primitive(SerialType::Uint8)],
-        keys: vec![storage],
+        keys: vec![storage.text().to_string()],
         name: None,
+        storage: Some(storage),
     }
 }
 
 /// `F`, `O` or `I`, then the counted schema the handle's file stores. That
-/// schema is closed: it is parsed on its own, with no enclosing declarations.
+/// schema is closed: it is parsed on its own, with no enclosing declarations,
+/// into the root a writer of the file writes (FMT-12).
 #[inline(never)]
 fn parse_stream_handle_arm(
     bytes: &[u8],
@@ -574,22 +578,27 @@ fn parse_stream_handle_arm(
         MorlocError::Schema(format!("a stream handle schema must name what its file stores: {e}"))
     })?;
     let mut declared = Decls::default();
-    let (_, used) = parse_schema_r(storage.as_bytes(), 0, &mut declared, depth + 1)?;
+    let (mut tree, used) = parse_schema_r(storage.as_bytes(), 0, &mut declared, depth + 1)?;
     if used != storage.len() {
         return Err(MorlocError::Schema(format!(
             "trailing characters in stream handle storage schema '{storage}'"
         )));
     }
-    Ok((make_stream_handle_schema(st, storage), end))
+    drop_unreferenced_names(&mut tree);
+    close_declared_containers(&mut tree);
+    if has_hints(&tree) {
+        return Err(MorlocError::Schema(format!(
+            "stream handle storage schema '{storage}' has language hints, and no writer writes hints"
+        )));
+    }
+    let root = std::sync::Arc::new(SchemaRoot { tree, text: c_text(&storage)? });
+    Ok((make_stream_handle_schema(st, root), end))
 }
 
-/// The schema a handle's file stores, as written, or None for a schema that
-/// is not a handle.
-pub fn handle_storage(schema: &Schema) -> Option<&str> {
-    let is_handle = schema.serial_type == SerialType::IFile
-        || schema.serial_type == SerialType::OStream
-        || schema.serial_type == SerialType::IStream;
-    if is_handle { schema.keys.first().map(String::as_str) } else { None }
+/// The root a handle's file stores, or None for a schema that is not a
+/// handle.
+pub fn handle_storage(schema: &Schema) -> Option<&std::sync::Arc<SchemaRoot>> {
+    schema.storage.as_ref()
 }
 
 /// Hint: `<...>` with nesting support, then the actual type.
@@ -1050,6 +1059,7 @@ fn make_array_schema_with_dim(expected_len: Option<usize>, child: Schema) -> Sch
         parameters: vec![child],
         keys: Vec::new(),
         name: None,
+        storage: None,
     }
 }
 
@@ -1065,6 +1075,7 @@ fn make_optional_schema(child: Schema) -> Schema {
         parameters: vec![child],
         keys: Vec::new(),
         name: None,
+        storage: None,
     }
 }
 
@@ -1080,6 +1091,7 @@ fn make_tuple_schema(params: Vec<Schema>) -> Schema {
         parameters: params,
         keys: Vec::new(),
         name: None,
+        storage: None,
     }
 }
 
@@ -1095,6 +1107,7 @@ fn make_map_schema(params: Vec<Schema>, keys: Vec<String>) -> Schema {
         parameters: params,
         keys,
         name: None,
+        storage: None,
     }
 }
 
@@ -1110,6 +1123,7 @@ fn make_enum_schema(keys: Vec<String>) -> Schema {
         parameters: Vec::new(),
         keys,
         name: None,
+        storage: None,
     }
 }
 
@@ -1125,6 +1139,7 @@ fn make_variant_schema(params: Vec<Schema>, keys: Vec<String>) -> Schema {
         parameters: params,
         keys,
         name: None,
+        storage: None,
     }
 }
 
@@ -1138,6 +1153,7 @@ fn make_table_schema(params: Vec<Schema>, keys: Vec<String>) -> Schema {
         parameters: params,
         keys,
         name: None,
+        storage: None,
     }
 }
 
@@ -1153,6 +1169,7 @@ fn make_recur_schema(name: String) -> Schema {
         parameters: Vec::new(),
         keys: Vec::new(),
         name: Some(name),
+        storage: None,
     }
 }
 
@@ -1317,8 +1334,9 @@ fn schema_graph(root: &Schema) -> Result<Vec<GraphNode>, MorlocError> {
                 }
             }
             SerialType::IFile | SerialType::OStream | SerialType::IStream => {
-                let stored = handle_storage(s).unwrap_or("");
-                let (text, d) = canonical_text(&parse_schema(stored)?)?;
+                let stored = handle_storage(s)
+                    .ok_or_else(|| MorlocError::Schema("a stream handle schema names no storage".into()))?;
+                let (text, d) = canonical_text(stored.tree())?;
                 cur.push(if s.serial_type == SerialType::IFile {
                     'F'
                 } else if s.serial_type == SerialType::OStream {
@@ -1552,13 +1570,11 @@ fn same_unfolding(a: &Schema, b: &Schema, equal_lengths: bool) -> bool {
         if x.serial_type != y.serial_type || x.size != y.size || x.parameters.len() != y.parameters.len() {
             return false;
         }
-        if let (Some(sx), Some(sy)) = (handle_storage(x), handle_storage(y)) {
-            let same = if equal_lengths {
-                matches!((parse_schema(sx), parse_schema(sy)), (Ok(p), Ok(q)) if schemas_equivalent(&p, &q))
-            } else {
-                schema_strings_compatible(sx, sy)
+        if matches!(x.serial_type, SerialType::IFile | SerialType::OStream | SerialType::IStream) {
+            let (Some(sx), Some(sy)) = (handle_storage(x), handle_storage(y)) else {
+                crate::panic::fatal("a stream handle schema has no storage root")
             };
-            if !same {
+            if !std::sync::Arc::ptr_eq(sx, sy) && !same_unfolding(sx.tree(), sy.tree(), equal_lengths) {
                 return false;
             }
             continue;
@@ -2465,6 +2481,48 @@ mod name_tests {
     #[test]
     fn a_declaration_of_only_a_back_reference_is_refused() {
         assert!(parse_schema("&1Am11x?&1B^1A").is_err());
+    }
+}
+
+#[cfg(test)]
+mod handle_storage_tests {
+    use super::*;
+
+    fn handle(kind: char, stored: &str) -> String {
+        let mut s = kind.to_string();
+        write_count(&mut s, stored.len());
+        s + stored
+    }
+
+    /// FMT-12: a handle's storage is parsed once, with the handle, into the
+    /// root a writer of its file writes.
+    #[test]
+    fn a_handle_carries_the_root_of_what_its_file_stores() {
+        for (kind, stored) in [('F', "ai4"), ('O', "a:3i4"), ('I', "&11am24kids^111vj"), ('F', "a&4Treem24kidsa^4Tree1vj")] {
+            let text = format!("t2{}s", handle(kind, stored));
+            let s = parse_schema(&text).unwrap();
+            let root = handle_storage(&s.parameters[0]).unwrap_or_else(|| panic!("{text}: no storage"));
+            assert_eq!(root.text(), stored);
+            assert!(schemas_equivalent(root.tree(), &parse_schema(stored).unwrap()), "{text}");
+        }
+        assert!(handle_storage(&parse_schema("ai4").unwrap()).is_none());
+    }
+
+    #[test]
+    fn a_handle_storage_with_hints_is_refused() {
+        let e = parse_schema(&handle('F', "a<int>i4")).unwrap_err().to_string();
+        assert!(e.contains("a<int>i4") && e.contains("hints"), "{e}");
+    }
+
+    /// FMT-12: two handles are one type when their storages mean one type,
+    /// however each is spelled.
+    #[test]
+    fn handles_compare_by_the_meaning_of_their_storage() {
+        let p = |kind, stored| parse_schema(&handle(kind, stored)).unwrap();
+        assert!(schemas_equivalent(&p('F', "a&4Treem24kidsa^4Tree1vj"), &p('F', "&11am24kids^111vj")));
+        assert!(!schemas_compatible(&p('F', "&11am24kids^111vj"), &p('F', "ai4")));
+        assert!(schemas_compatible(&p('F', "a:3i4"), &p('F', "ai4")));
+        assert!(!schemas_equivalent(&p('F', "a:3i4"), &p('F', "ai4")));
     }
 }
 

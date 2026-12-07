@@ -172,8 +172,3 @@ C++ consumer, against a plain Rust reader.
   slot's schema root per batch (stream/stdio_rpc.rs stdio_decode_packet,
   `CSchema::from_root`), because the packet reader takes a `CSchema`. No
   parse, but one allocation per node per batch. FMT-12.
-- [read, 2026-12-07] Every IFile/IStream open through
-  `mlc_read_handle_voidstar` or `open_typed` parses the handle's storage
-  text again (stream/open.rs `storage_root`) and walks the compare, once
-  per handle read. FMT-12 (parse once where text enters); goes when a
-  handle node carries its storage as a parsed root (schema-object step 3b).

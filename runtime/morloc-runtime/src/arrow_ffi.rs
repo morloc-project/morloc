@@ -632,6 +632,7 @@ pub fn maybe_optional(inner: Schema, nullable: bool) -> Schema {
         parameters: vec![inner],
         keys: Vec::new(),
         name: None,
+        storage: None,
     }
 }
 
@@ -674,6 +675,7 @@ fn merge_table_schema_with_json(rs: &Schema, value: &serde_json::Value) -> Resul
         parameters: params,
         keys,
         name: None,
+        storage: None,
     })
 }
 

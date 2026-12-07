@@ -462,27 +462,120 @@ fn the_compiler_hint_free_text_is_the_runtime_rendering() {
     assert!(wrong.is_empty(), "{} of {} pairs differ:\n{}", wrong.len(), pairs.len(), wrong.join("\n"));
 }
 
-/// A schema the C ABI opens cannot read is reported with the operation and
-/// the path; an empty one as a stream that is not a list.
+/// An open writes the hint-free text of the root it is given. A part of a
+/// type has no text to write, and only a binding defect passes one, so it
+/// ends the process even inside a catch scope.
 #[test]
-fn an_open_names_the_operation_and_path_of_a_schema_it_cannot_read() {
+fn an_open_writes_the_text_of_its_root() {
+    use crate::cschema::CSchema;
     use std::ffi::CString;
     let _shm = crate::own_test_registry();
-    let dir = crate::test_support::TempDir::new("open_schema_errors");
+    let dir = crate::test_support::TempDir::new("open_roots");
+    let table = crate::cschema::schema_table(&[("a<dict>m24kinds2idj", Some("am24kinds2idj"))], false).unwrap();
+    let root = table[0] as *const CSchema;
     let path = dir.join("out.idx");
     let p = CString::new(path.to_str().unwrap()).unwrap();
-    type Open = unsafe fn(*const std::ffi::c_char, *const std::ffi::c_char, *mut *mut std::ffi::c_char) -> i64;
-    let opens: [(&str, Open); 2] = [
-        ("OStream open", crate::intrinsics::mlc_open_ostream),
-        ("@append", crate::intrinsics::mlc_append),
-    ];
-    for (op, open) in opens {
-        for (text, wanted) in [("", "list-shaped"), ("a?q", "schema 'a?q': ")] {
-            let s = CString::new(text).unwrap();
-            let mut err = std::ptr::null_mut();
-            assert_eq!(unsafe { open(s.as_ptr(), p.as_ptr(), &mut err) }, -1, "{op} {text:?}");
-            let msg = unsafe { crate::error::take_reason(err) }.to_string();
-            assert!(msg.contains(op) && msg.contains(path.to_str().unwrap()) && msg.contains(wanted), "{op} {text:?}: {msg}");
-        }
+    let mut err = std::ptr::null_mut();
+    let h = unsafe { crate::intrinsics::mlc_open_ostream(root, p.as_ptr(), &mut err) };
+    assert!(h >= 0, "{}", unsafe { crate::error::take_reason(err) });
+    crate::stream::close_handle(h).unwrap();
+    assert_eq!(count_in(&path, "am24kinds2idj"), 1, "the header holds the root's text");
+    assert_eq!(count_in(&path, "<dict>"), 0, "a hint was written");
+}
+
+#[test]
+fn a_part_passed_to_an_open_ends_the_process() {
+    use crate::test_support::{child_test, rerun};
+    for (open, child) in [
+        ("mlc_open_ostream", child_test!(child_opens_a_part_for_writing)),
+        ("mlc_append", child_test!(child_opens_a_part_to_append)),
+        ("mlc_open_istream", child_test!(child_opens_a_part_for_reading)),
+        ("mlc_open_ifile", child_test!(child_opens_a_part_as_an_ifile)),
+    ] {
+        assert_eq!(rerun(child, &[]), morloc_runtime_types::panic::PANIC_EXIT_STATUS, "{open}");
     }
+}
+
+type Open = unsafe fn(*const crate::cschema::CSchema, *const std::ffi::c_char, *mut *mut std::ffi::c_char) -> i64;
+
+fn open_a_part(open: Open) {
+    use crate::cschema::CSchema;
+    if !crate::test_support::is_test_child() {
+        return;
+    }
+    crate::panic_ffi::install(None);
+    let _shm = crate::own_test_registry();
+    let table = crate::cschema::schema_table(&[("am24kinds2idj", None)], false).unwrap();
+    let part = unsafe { *(*table[0]).parameters } as *const CSchema;
+    let mut err = std::ptr::null_mut();
+    let _ = morloc_runtime_types::panic::catch(|| unsafe { open(part, c"/nonexistent/out.idx".as_ptr(), &mut err) });
+    unsafe { libc::_exit(42) };
+}
+
+#[test]
+#[ignore]
+fn child_opens_a_part_for_writing() {
+    open_a_part(crate::intrinsics::mlc_open_ostream);
+}
+
+#[test]
+#[ignore]
+fn child_opens_a_part_to_append() {
+    open_a_part(crate::intrinsics::mlc_append);
+}
+
+#[test]
+#[ignore]
+fn child_opens_a_part_for_reading() {
+    open_a_part(crate::intrinsics::mlc_open_istream);
+}
+
+#[test]
+#[ignore]
+fn child_opens_a_part_as_an_ifile() {
+    open_a_part(crate::intrinsics::mlc_open_ifile);
+}
+
+/// A path field in voidstar form, as a pool receives an IFile argument.
+fn path_field(path: &str) -> [u8; 16] {
+    use morloc_runtime_types::stream_handle as sh;
+    let block = crate::shm::shmalloc(sh::path_suballoc_size(path.len())).unwrap();
+    unsafe { sh::write_path_suballoc(block, path.as_bytes()) };
+    let mut field = [0u8; 16];
+    unsafe { sh::write_field(field.as_mut_ptr(), sh::TAG_PATH, sh::path_payload(crate::shm::abs2rel(block).unwrap())) };
+    field
+}
+
+/// FMT-9: a handle argument is opened against the storage its handle node
+/// carries; a handle passed on is checked against it by meaning.
+#[test]
+fn a_handle_argument_is_checked_against_the_storage_of_its_node() {
+    use crate::cschema::CSchema;
+    use morloc_runtime_types::packet::MLC_KIND_IFILE;
+    use morloc_runtime_types::stream_handle as sh;
+    let _shm = crate::own_test_registry();
+    let dir = crate::test_support::TempDir::new("handle_node");
+    let path = dir.join("ints.idx");
+    let p = path.to_str().unwrap();
+    crate::test_support::write_stream(&path, "ai4", 0, &["[1,2,3]"]);
+    let node = |text: &str| CSchema::from_root(&crate::test_support::root(text)) as *const CSchema;
+    let read = |field: &[u8; 16], node: *const CSchema| {
+        let mut err = std::ptr::null_mut();
+        let h = unsafe {
+            crate::intrinsics::mlc_read_handle_voidstar(field.as_ptr() as *const _, crate::voidstar::MorlocSpace::SHM, MLC_KIND_IFILE, node, &mut err)
+        };
+        if h < 0 { Err(unsafe { crate::error::take_reason(err) }.to_string()) } else { Ok(h) }
+    };
+    let by_path = path_field(p);
+    let h = read(&by_path, node("F3ai4")).unwrap();
+    assert_eq!(crate::stream::handle_length(h).unwrap(), 3);
+    let e = read(&by_path, node("F3ai8")).unwrap_err();
+    assert!(e.contains("schema mismatch") && e.contains(p), "{e}");
+
+    let mut by_handle = [0u8; 16];
+    unsafe { sh::write_field(by_handle.as_mut_ptr(), sh::TAG_HANDLE, sh::handle_payload(h)) };
+    assert_eq!(read(&by_handle, node("F3ai4")).unwrap(), h);
+    let e = read(&by_handle, node("F3ai8")).unwrap_err();
+    assert!(e.contains("a handle to 'ai4' was passed where 'ai8' is expected"), "{e}");
+    crate::stream::close_handle(h).unwrap();
 }

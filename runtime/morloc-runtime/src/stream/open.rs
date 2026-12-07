@@ -655,7 +655,7 @@ pub fn open_dispatch(path: &str, kind: u8) -> Result<i64, MorlocError> {
         MLC_KIND_ISTREAM => open_istream(path),
         MLC_KIND_OSTREAM => Err(MorlocError::Other(
             "mlc_open: OSTREAM requires the typed entry point \
-             mlc_open_ostream(schema_str, path) -- the codegen wires \
+             mlc_open_ostream(schema, path) -- the codegen wires \
              this automatically for `@open :: <IO> (OStream T)`".into(),
         )),
         _ => Err(MorlocError::Other(format!(
@@ -683,13 +683,9 @@ pub fn open_dispatch_ifile(path: &str, root: &Arc<SchemaRoot>) -> Result<i64, Mo
     check_stored_schema(handle, "IFile", path, root)
 }
 
-// FMT-9
-pub(crate) fn storage_root(what: &str, path: &str, storage: &str) -> Result<Arc<SchemaRoot>, MorlocError> {
-    if storage.is_empty() {
-        return Err(no_element_type(what, path));
-    }
-    SchemaRoot::parse(storage)
-        .map_err(|e| MorlocError::Schema(format!("@open {what} '{path}': schema '{storage}': {e}")))
+// FMT-9: what the file of the handle typed `handle` stores.
+pub(crate) fn handle_storage_root<'a>(handle: &'a Schema, what: &str, path: &str) -> Result<&'a Arc<SchemaRoot>, MorlocError> {
+    morloc_runtime_types::schema::handle_storage(handle).ok_or_else(|| no_element_type(what, path))
 }
 
 // FMT-12: the list schema `[a]` of a stream `op` opens on `target`.
@@ -702,11 +698,11 @@ pub(crate) fn stream_root(op: &str, target: &str, text: &str) -> Result<Arc<Sche
 }
 
 // FMT-9
-pub fn open_typed(path: &str, kind: u8, storage: &str) -> Result<i64, MorlocError> {
+pub fn open_typed(path: &str, kind: u8, storage: &Arc<SchemaRoot>) -> Result<i64, MorlocError> {
     if kind == MLC_KIND_IFILE {
-        open_dispatch_ifile(path, &storage_root("IFile", path, storage)?)
+        open_dispatch_ifile(path, storage)
     } else if kind == MLC_KIND_ISTREAM {
-        open_dispatch_istream(path, &storage_root("IStream", path, storage)?)
+        open_dispatch_istream(path, storage)
     } else {
         open_dispatch(path, kind)
     }
@@ -727,27 +723,6 @@ pub fn check_ifile_path(path: &str, root: &SchemaRoot) -> Result<(), MorlocError
         "@open IFile: schema mismatch on '{path}': file has '{}', open requested '{}'",
         stored.text(), root.text()
     )))
-}
-
-pub(super) fn schemas_match_cached(stored: &str, requested: &str) -> bool {
-    thread_local! {
-        static SEEN: std::cell::RefCell<Vec<(String, String, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
-    }
-    if stored == requested {
-        return true;
-    }
-    if let Some(hit) = SEEN.with(|s| s.borrow().iter().find(|(a, b, _)| a == stored && b == requested).map(|e| e.2)) {
-        return hit;
-    }
-    let ok = morloc_runtime_types::schema::schema_strings_compatible(stored, requested);
-    SEEN.with(|s| {
-        let mut s = s.borrow_mut();
-        if s.len() >= 16 {
-            s.clear();
-        }
-        s.push((stored.to_string(), requested.to_string(), ok));
-    });
-    ok
 }
 
 pub(super) fn no_element_type(what: &str, path: &str) -> MorlocError {
@@ -774,8 +749,8 @@ pub(super) fn check_stored_schema(handle: i64, what: &str, path: &str, requested
     )))
 }
 
-// FMT-9
-pub fn check_handle_type(handle: i64, kind: u8, storage: &str) -> Result<(), MorlocError> {
+// FMT-9, FMT-12
+pub fn check_handle_type(handle: i64, kind: u8, requested: &Arc<SchemaRoot>) -> Result<(), MorlocError> {
     let slot_kind = handle_kind(handle)?;
     let kind_ok = slot_kind == kind
         || (slot_kind == MLC_KIND_CHANNEL && (kind == MLC_KIND_ISTREAM || kind == MLC_KIND_OSTREAM));
@@ -785,13 +760,13 @@ pub fn check_handle_type(handle: i64, kind: u8, storage: &str) -> Result<(), Mor
             handle_kind_name(slot_kind), handle_kind_name(kind),
         )));
     }
-    let stored = shared_handle_schema_str(handle)?;
-    if schemas_match_cached(&stored, storage) {
+    let (ok, stored) = super::local::handle_matches(handle, requested)?;
+    if ok {
         Ok(())
     } else {
         Err(MorlocError::Other(format!(
-            "a handle to '{stored}' was passed where '{}' is expected",
-            morloc_runtime_types::schema::canonicalize_schema_str(storage)
+            "a handle to '{}' was passed where '{}' is expected",
+            stored.text(), requested.text()
         )))
     }
 }

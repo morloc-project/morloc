@@ -2376,6 +2376,7 @@ fn build_str_voidstar_subpacket(values: &[&str]) -> Vec<u8> {
         parameters: vec![elem_inner],
         keys: Vec::new(),
         name: None,
+        storage: None,
     };
     let schema_str = schema_to_string(&array_schema).unwrap();
     let schema_bytes = schema_str.as_bytes();

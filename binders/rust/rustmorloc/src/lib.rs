@@ -115,7 +115,7 @@ extern "C" {
     fn mlc_save_json(data: *const c_void, schema: *const CSchema, level: i64, path: *const c_char, errmsg: *mut *mut c_char) -> i32;
     fn mlc_save_voidstar(data: *const c_void, schema: *const CSchema, level: i64, path: *const c_char, errmsg: *mut *mut c_char) -> i32;
     fn mlc_load(path: *const c_char, schema: *const CSchema, errmsg: *mut *mut c_char) -> *mut c_void;
-    fn mlc_open_ifile(schema_str: *const c_char, path: *const c_char, errmsg: *mut *mut c_char) -> i64;
+    fn mlc_open_ifile(schema: *const CSchema, path: *const c_char, errmsg: *mut *mut c_char) -> i64;
     fn morloc_exit_if_shared_memory_lost(msg: *const c_char);
     fn mlc_close(handle: i64, errmsg: *mut *mut c_char) -> i32;
     fn mlc_unlink_tmp(path: *const c_char, errmsg: *mut *mut c_char) -> i32;
@@ -145,10 +145,10 @@ extern "C" {
     fn mlc_write_place_run(k: u64, reached: *const u8, slots: *mut *mut u8, placed: *mut u64, errmsg: *mut *mut c_char) -> i32;
     fn mlc_write_commit(reached: *const u8, errmsg: *mut *mut c_char) -> i32;
     fn mlc_write_abort();
-    fn mlc_append(schema_str: *const c_char, path: *const c_char, errmsg: *mut *mut c_char) -> i64;
+    fn mlc_append(schema: *const CSchema, path: *const c_char, errmsg: *mut *mut c_char) -> i64;
     fn mlc_concat(paths: *const *const c_char, n_paths: usize, dest: *const c_char, errmsg: *mut *mut c_char) -> i32;
     fn mlc_flush(handle: i64, errmsg: *mut *mut c_char) -> i32;
-    fn mlc_open_channel(schema_str: *const c_char, errmsg: *mut *mut c_char) -> i64;
+    fn mlc_open_channel(schema: *const CSchema, errmsg: *mut *mut c_char) -> i64;
     fn mlc_settle(handle: i64, errmsg: *mut *mut c_char) -> bool;
     fn mlc_spawn(socket_path: *const c_char, mid: u32, args: *const *const u8, nargs: usize, handle: i64, errmsg: *mut *mut c_char) -> bool;
     fn mlc_tell(errmsg: *mut *mut c_char) -> u64;
@@ -168,21 +168,18 @@ extern "C" {
     fn mlc_side_next(reader: *mut c_void, schema: *const CSchema, eof: *mut i32, errmsg: *mut *mut c_char) -> *mut c_void;
     fn mlc_side_reader_free(reader: *mut c_void);
     fn mlc_side_drop(id: i64);
-    fn mlc_open_ostream(schema_str: *const c_char, path: *const c_char, errmsg: *mut *mut c_char) -> i64;
-    fn mlc_open_istream(schema_str: *const c_char, path: *const c_char, errmsg: *mut *mut c_char) -> i64;
-    fn mlc_open_stdin(schema_str: *const c_char, errmsg: *mut *mut c_char) -> i64;
-    fn mlc_open_stdout(schema_str: *const c_char, errmsg: *mut *mut c_char) -> i64;
-    fn mlc_open_stderr(schema_str: *const c_char, errmsg: *mut *mut c_char) -> i64;
-    // Canonicalises a schema to the string the runtime keys/compares streams
-    // by (used by the open_*/append family). libc-malloc'd result.
-    fn schema_to_string(schema: *const CSchema) -> *mut c_char;
+    fn mlc_open_ostream(schema: *const CSchema, path: *const c_char, errmsg: *mut *mut c_char) -> i64;
+    fn mlc_open_istream(schema: *const CSchema, path: *const c_char, errmsg: *mut *mut c_char) -> i64;
+    fn mlc_open_stdin(schema: *const CSchema, errmsg: *mut *mut c_char) -> i64;
+    fn mlc_open_stdout(schema: *const CSchema, errmsg: *mut *mut c_char) -> i64;
+    fn mlc_open_stderr(schema: *const CSchema, errmsg: *mut *mut c_char) -> i64;
     // Cross-pool stream-handle wire codec. A handle (IFile/IStream/OStream) is a
     // bare u64 slot id in-pool, but crosses a boundary as a 16-byte tagged field
     // (TAG_HANDLE inline, or TAG_PATH + a path suballoc) so the receiving pool
     // can re-resolve the slot. These marshal that field; `cursor` advances past
     // any path suballoc; `space` is where a read's relptrs lead.
     fn mlc_write_handle_voidstar(handle: i64, dest: *mut c_void, cursor: *mut *mut c_void, errmsg: *mut *mut c_char) -> i32;
-    fn mlc_read_handle_voidstar(field: *const c_void, space: MorlocSpace, kind: u8, storage: *const c_char, storage_len: usize, errmsg: *mut *mut c_char) -> i64;
+    fn mlc_read_handle_root(field: *const c_void, space: MorlocSpace, kind: u8, storage: *const c_void, errmsg: *mut *mut c_char) -> i64;
     // Remote (SLURM/nexus-dispatched) call. Builds the remote packet, resolves
     // the `_remote` cache dir, rewrites args to self-contained form, and
     // dispatches to the nexus. Renamed via link_name so the wrapper below can
@@ -2412,17 +2409,16 @@ macro_rules! int_impl {
                     // which would read the tag byte at offset 0.
                     SerialType::IFile | SerialType::OStream | SerialType::IStream => {
                         let mut err: *mut c_char = std::ptr::null_mut();
-                        let storage = morloc_runtime_types::schema::handle_storage(schema).unwrap_or("");
-                        let handle = mlc_read_handle_voidstar(
+                        let storage = schema.storage.as_ref().map_or(std::ptr::null(), |r| std::sync::Arc::as_ptr(r) as *const c_void);
+                        let handle = mlc_read_handle_root(
                             data as *const c_void,
                             space,
                             handle_kind(schema.serial_type),
-                            storage.as_ptr() as *const c_char,
-                            storage.len(),
+                            storage,
                             &mut err,
                         );
                         if !err.is_null() || handle < 0 {
-                            morloc_throw(reason_or_abort(err, "mlc_read_handle_voidstar"));
+                            morloc_throw(reason_or_abort(err, "mlc_read_handle_root"));
                         }
                         handle as $t
                     }
@@ -4000,21 +3996,6 @@ unsafe fn read_voidstar<T: FromVoidstar>(
     result
 }
 
-/// Canonicalise `schema` to the string the runtime keys and compares streams
-/// by (so it is byte-identical to what other pools write), hand the borrowed C
-/// string to `f`, then free it. Mirrors the C++ helpers' `schema_to_string(..)
-/// .. free(s)` and, like them, forwards the libc-owned pointer directly rather
-/// than copying it into a Rust-owned buffer.
-unsafe fn with_schema_str<R>(schema: &CSchema, f: impl FnOnce(*const c_char) -> R) -> R {
-    let s = schema_to_string(schema);
-    if s.is_null() {
-        failed_without_reason("morloc IO: schema_to_string");
-    }
-    let r = f(s);
-    libc::free(s as *mut c_void);
-    r
-}
-
 /// @hash: content hash of a value as a hex string.
 pub unsafe fn hash<T: ToVoidstar>(value: &T, schema: &CSchema) -> String {
     let h = with_voidstar(value, schema, |vs, cs, err| mlc_hash(vs, cs, err));
@@ -4062,7 +4043,7 @@ pub unsafe fn load<T: FromVoidstar>(schema: &CSchema, path: &str) -> T {
     // slice; any other file, or one that does not open as an IFile, takes the
     // general load.
     if T::SEQ {
-        let h = with_schema_str(schema_c, |s| mlc_open_ifile(s, path_c.as_ptr(), &mut err));
+        let h = mlc_open_ifile(schema_c, path_c.as_ptr(), &mut err);
         if err.is_null() && h >= 0 {
             struct Opened(i64);
             impl Drop for Opened {
@@ -4100,7 +4081,7 @@ pub unsafe fn load<T: FromVoidstar>(schema: &CSchema, path: &str) -> T {
 pub unsafe fn open_ifile(schema: &CSchema, path: &str) -> u64 {
     let path_c = cstr_arg(path, "@open");
     let mut err: *mut c_char = std::ptr::null_mut();
-    let h = with_schema_str(schema, |s| mlc_open_ifile(s, path_c.as_ptr(), &mut err));
+    let h = mlc_open_ifile(schema, path_c.as_ptr(), &mut err);
     handle_or_throw(h, err, "@open")
 }
 
@@ -4398,7 +4379,7 @@ unsafe fn write_seq_in_place<T: ToVoidstar>((a, b): (&[T], &[T]), schema: &Schem
 pub unsafe fn append(schema: &CSchema, path: &str) -> u64 {
     let path_c = cstr_arg(path, "@append");
     let mut err: *mut c_char = std::ptr::null_mut();
-    let h = with_schema_str(schema, |s| mlc_append(s, path_c.as_ptr(), &mut err));
+    let h = mlc_append(schema, path_c.as_ptr(), &mut err);
     handle_or_throw(h, err, "@append")
 }
 
@@ -4926,7 +4907,7 @@ where
 pub unsafe fn open_ostream(schema: &CSchema, path: &str) -> u64 {
     let path_c = cstr_arg(path, "@open");
     let mut err: *mut c_char = std::ptr::null_mut();
-    let h = with_schema_str(schema, |s| mlc_open_ostream(s, path_c.as_ptr(), &mut err));
+    let h = mlc_open_ostream(schema, path_c.as_ptr(), &mut err);
     handle_or_throw(h, err, "@open")
 }
 
@@ -4934,7 +4915,7 @@ pub unsafe fn open_ostream(schema: &CSchema, path: &str) -> u64 {
 pub unsafe fn open_istream(schema: &CSchema, path: &str) -> u64 {
     let path_c = cstr_arg(path, "@open");
     let mut err: *mut c_char = std::ptr::null_mut();
-    let h = with_schema_str(schema, |s| mlc_open_istream(s, path_c.as_ptr(), &mut err));
+    let h = mlc_open_istream(schema, path_c.as_ptr(), &mut err);
     handle_or_throw(h, err, "@open")
 }
 
@@ -4942,7 +4923,7 @@ pub unsafe fn open_istream(schema: &CSchema, path: &str) -> u64 {
 /// producer and read by any pool.
 pub unsafe fn open_channel(schema: &CSchema) -> u64 {
     let mut err: *mut c_char = std::ptr::null_mut();
-    let h = with_schema_str(schema, |s| mlc_open_channel(s, &mut err));
+    let h = mlc_open_channel(schema, &mut err);
     handle_or_throw(h, err, "@channel")
 }
 
@@ -4978,21 +4959,21 @@ pub unsafe fn settle(handle: u64) {
 /// @stdin: open the process stdin as an IStream of the element schema.
 pub unsafe fn open_stdin(schema: &CSchema) -> u64 {
     let mut err: *mut c_char = std::ptr::null_mut();
-    let h = with_schema_str(schema, |s| mlc_open_stdin(s, &mut err));
+    let h = mlc_open_stdin(schema, &mut err);
     handle_or_throw(h, err, "@stdin")
 }
 
 /// @stdout: open the process stdout as an OStream of the element schema.
 pub unsafe fn open_stdout(schema: &CSchema) -> u64 {
     let mut err: *mut c_char = std::ptr::null_mut();
-    let h = with_schema_str(schema, |s| mlc_open_stdout(s, &mut err));
+    let h = mlc_open_stdout(schema, &mut err);
     handle_or_throw(h, err, "@stdout")
 }
 
 /// @stderr: open the process stderr as an OStream of the element schema.
 pub unsafe fn open_stderr(schema: &CSchema) -> u64 {
     let mut err: *mut c_char = std::ptr::null_mut();
-    let h = with_schema_str(schema, |s| mlc_open_stderr(s, &mut err));
+    let h = mlc_open_stderr(schema, &mut err);
     handle_or_throw(h, err, "@stderr")
 }
 

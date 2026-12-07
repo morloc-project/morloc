@@ -183,6 +183,8 @@ impl CSchema {
                 form: Form::View { root: root.clone(), node: schema },
                 text: PublishOnce::new(),
             });
+        } else if schema.storage.is_some() {
+            cs.converted.get_or_init(|| Converted { form: Form::Owned(schema.clone()), text: PublishOnce::new() });
         }
         Box::into_raw(cs)
     }
@@ -224,9 +226,16 @@ impl CSchema {
             return Schema::primitive(SerialType::Nil);
         }
         let cs = &*cs;
+        if let Some(converted) = cs.converted.get() {
+            return converted.schema().clone();
+        }
         // SAFETY: SerialType is #[repr(u32)] and cs.serial_type was set from a valid SerialType.
         let serial_type = SerialType::from_u32(cs.serial_type)
             .unwrap_or_else(|| panic!("C schema has unknown kind tag {}", cs.serial_type));
+        // FMT-12: `mirror` gives every handle node its converted form, which holds its storage.
+        if matches!(serial_type, SerialType::IFile | SerialType::OStream | SerialType::IStream) {
+            crate::panic::fatal("a stream handle schema node has no storage root");
+        }
 
         let offsets = if cs.offsets.is_null() || cs.size == 0 {
             Vec::new()
@@ -285,6 +294,7 @@ impl CSchema {
             parameters,
             keys,
             name,
+            storage: None,
         }
     }
 
@@ -356,6 +366,29 @@ mod layout_field_tests {
     use super::*;
     use crate::schema::{parse_schema, SchemaRoot};
     use std::sync::Arc;
+
+    /// FMT-12: a handle node's copy keeps the root of its storage rather
+    /// than parsing the storage text again.
+    #[test]
+    fn a_handle_copied_from_its_mirror_keeps_its_storage_root() {
+        let rs = parse_schema("t2F3ai4s").unwrap();
+        let stored = crate::schema::handle_storage(&rs.parameters[0]).unwrap();
+        let root = SchemaRoot::parse("t2F3ai4s").unwrap();
+        unsafe {
+            let owned = CSchema::from_rust(&rs);
+            let copy = CSchema::to_rust(owned);
+            assert!(Arc::ptr_eq(crate::schema::handle_storage(&copy.parameters[0]).unwrap(), stored));
+            let node = *(*owned).parameters;
+            let part = CSchema::to_rust(node);
+            assert!(Arc::ptr_eq(crate::schema::handle_storage(&part).unwrap(), stored));
+            CSchema::free(owned);
+            let viewed = CSchema::from_root(&root);
+            let part = CSchema::to_rust(*(*viewed).parameters);
+            let in_root = crate::schema::handle_storage(&root.tree().parameters[0]).unwrap();
+            assert!(Arc::ptr_eq(crate::schema::handle_storage(&part).unwrap(), in_root));
+            CSchema::free(viewed);
+        }
+    }
 
     #[test]
     fn a_schema_node_is_converted_once_and_freed_with_it() {

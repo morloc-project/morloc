@@ -261,6 +261,7 @@ impl Drop for Mapping {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn mmap_file_readonly(path: &str) -> Result<(AbsPtr, u64), MorlocError> {
     mmap_file_readonly_keep(path).map(|(_, ptr, size)| (ptr, size))
 }
@@ -1184,6 +1185,7 @@ pub(crate) mod index_tests {
             parameters: vec![elem_inner],
             keys: Vec::new(),
             name: None,
+            storage: None,
         };
         let schema_str = schema_to_string(&array_schema).unwrap();
         let schema_bytes = schema_str.as_bytes();

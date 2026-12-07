@@ -606,8 +606,7 @@ unsafe fn read_int_as_i64(
         | SerialType::Optional | SerialType::Table | SerialType::Recur | SerialType::Variant
         | SerialType::Enum => return Err(not_integer()),
     };
-    let rust_schema = CSchema::to_rust(schema);
-    let storage = morloc_runtime_types::schema::handle_storage(&rust_schema).unwrap_or("");
+    let storage = crate::stream::handle_storage_root(CSchema::tree(schema), "handle", "<bracket bound>")?;
     let mut err: *mut c_char = ptr::null_mut();
     let handle = crate::intrinsics::mlc_read_stream_field(
         ptr as *const std::ffi::c_void,
@@ -1323,17 +1322,14 @@ unsafe fn morloc_eval_r(
             use morloc_runtime_types::stream_handle as sh;
             let open = (*expr).expr.open_expr;
             let kind = (*open).kind;
-            let handle_schema = CSchema::to_rust((*expr).schema);
-            let storage = morloc_runtime_types::schema::handle_storage(&handle_schema)
-                .unwrap_or("")
-                .to_string();
+            let handle_schema = CSchema::tree((*expr).schema);
             let path_result = morloc_eval_r((*open).path, ptr::null_mut(), 0, bndvars)?;
             let path_cstr = path_voidstar_to_cstr(path_result, "@open")?;
             let path = CStr::from_ptr(path_cstr).to_string_lossy().into_owned();
             libc::free(path_cstr as *mut c_void);
             if kind == morloc_runtime_types::packet::MLC_KIND_IFILE {
-                crate::stream::storage_root("IFile", &path, &storage)
-                    .and_then(|root| crate::stream::check_ifile_path(&path, &root))
+                crate::stream::handle_storage_root(handle_schema, "IFile", &path)
+                    .and_then(|root| crate::stream::check_ifile_path(&path, root))
                     .map_err(|e| MorlocError::UserThrow(e.to_string()))?;
                 let block = shm::shmalloc(sh::path_suballoc_size(path.len()))?;
                 sh::write_path_suballoc(block, path.as_bytes());
@@ -1344,7 +1340,8 @@ unsafe fn morloc_eval_r(
                 let opened = if crate::stream::is_stdin_device(&path) {
                     crate::stream::open_dispatch(&path, kind)
                 } else {
-                    crate::stream::open_typed(&path, kind, &storage)
+                    crate::stream::handle_storage_root(handle_schema, "IStream", &path)
+                        .and_then(|root| crate::stream::open_typed(&path, kind, root))
                 };
                 let handle = opened.map_err(|e| MorlocError::UserThrow(e.to_string()))?;
                 sh::write_field(dest, sh::TAG_HANDLE, sh::handle_payload(handle));
@@ -1523,17 +1520,9 @@ unsafe fn morloc_eval_r(
             let path_expr = (*open).path;
             let path_result = morloc_eval_r(path_expr, ptr::null_mut(), 0, bndvars)?;
             let path_cstr = path_voidstar_to_cstr(path_result, "@open OStream")?;
-            let schema_cstr = match crate::ffi::schema_cstring(schema) {
-                Ok(c) => c,
-                Err(e) => {
-                    libc::free(path_cstr as *mut c_void);
-                    return Err(e);
-                }
-            };
             let mut err: *mut c_char = ptr::null_mut();
-            let handle = mlc_open_ostream(schema_cstr, path_cstr, &mut err);
+            let handle = mlc_open_ostream(schema, path_cstr, &mut err);
             libc::free(path_cstr as *mut c_void);
-            libc::free(schema_cstr as *mut c_void);
             if handle < 0 {
                 let msg = take_c_errmsg_or(err, "@open OStream: mlc_open_ostream returned -1 without errmsg");
                 return Err(MorlocError::UserThrow(msg));
@@ -1579,17 +1568,9 @@ unsafe fn morloc_eval_r(
             let path_expr = (*open).path;
             let path_result = morloc_eval_r(path_expr, ptr::null_mut(), 0, bndvars)?;
             let path_cstr = path_voidstar_to_cstr(path_result, "@append")?;
-            let schema_cstr = match crate::ffi::schema_cstring(schema) {
-                Ok(c) => c,
-                Err(e) => {
-                    libc::free(path_cstr as *mut c_void);
-                    return Err(e);
-                }
-            };
             let mut err: *mut c_char = ptr::null_mut();
-            let handle = mlc_append(schema_cstr, path_cstr, &mut err);
+            let handle = mlc_append(schema, path_cstr, &mut err);
             libc::free(path_cstr as *mut c_void);
-            libc::free(schema_cstr as *mut c_void);
             if handle < 0 {
                 let msg = take_c_errmsg_or(err, "@append: mlc_append returned -1 without errmsg");
                 return Err(MorlocError::UserThrow(msg));
@@ -1659,14 +1640,12 @@ unsafe fn morloc_eval_r(
             use crate::intrinsics::mlc_open_stderr;
             use morloc_runtime_types::stream_handle as sh;
             // No isatty gate on @stdin: a read failure surfaces at @next.
-            let schema_cstr = crate::ffi::schema_cstring(schema)?;
             let mut err: *mut c_char = ptr::null_mut();
             let handle = match (*expr).etype {
-                MorlocExpressionType::Stdin  => mlc_open_stdin (schema_cstr, &mut err),
-                MorlocExpressionType::Stdout => mlc_open_stdout(schema_cstr, &mut err),
-                _                            => mlc_open_stderr(schema_cstr, &mut err),
+                MorlocExpressionType::Stdin  => mlc_open_stdin (schema, &mut err),
+                MorlocExpressionType::Stdout => mlc_open_stdout(schema, &mut err),
+                _                            => mlc_open_stderr(schema, &mut err),
             };
-            libc::free(schema_cstr as *mut c_void);
             if handle < 0 {
                 let msg = take_c_errmsg_or(err, "mlc_open_std* returned -1 without errmsg");
                 return Err(MorlocError::UserThrow(msg));

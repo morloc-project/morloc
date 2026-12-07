@@ -442,12 +442,7 @@ T _get_value(const uint8_t* packet, Schema* schema){
             if (file_is_stream_packet(path)) {
                 if constexpr (is_std_vector<T>::value) {
                     char* open_err = nullptr;
-                    char* list_schema = schema_to_string(schema);
-                    if (list_schema == NULL) {
-                        MLC_INTERNAL_ABORT("stream ingest: schema_to_string returned NULL");
-                    }
-                    int64_t handle = mlc_open_istream(list_schema, path, &open_err);
-                    free(list_schema);
+                    int64_t handle = mlc_open_istream(schema, path, &open_err);
                     if (open_err) { PROPAGATE_ERROR(open_err); }
                     // Preallocate via the stream's element_count (from
                     // StreamDiag) so vector::insert never reallocates.
@@ -708,13 +703,8 @@ T _mlc_load(Schema* schema, const std::string& path) {
     // each sub-packet decoded where it lies (SLOT-25); any other file, or
     // one that does not open as an IFile, takes the general load below.
     if constexpr (is_std_vector<T>::value) {
-        char* s = schema_to_string(schema);
-        if (s == NULL) {
-            MLC_INTERNAL_ABORT("@load: schema_to_string returned NULL (invalid compile-time schema table entry)");
-        }
         char* open_err = NULL;
-        int64_t h = mlc_open_ifile(s, path.c_str(), &open_err);
-        free(s);
+        int64_t h = mlc_open_ifile(schema, path.c_str(), &open_err);
         if (open_err == NULL && h >= 0) {
             struct Opened {
                 int64_t h;
@@ -1003,75 +993,35 @@ inline int64_t _mlc_stream(int64_t ifile_handle) {
     return h;
 }
 
-// @open path :: <IO> (OStream T) -- typed open. The schema string for T
-// is baked into the codegen and passed alongside the path. We serialise
-// the parsed Schema back to its canonical string via libmorloc's
-// `schema_to_string` helper.
-inline int64_t _mlc_open_ostream(Schema* schema, const std::string& path) {
+// Stream opens take the table entry's root; the runtime writes its text.
+template <typename Open>
+inline int64_t _mlc_open_checked(Open open) {
     char* errmsg = NULL;
-    char* s = schema_to_string(schema);
-    if (s == NULL) {
-        MLC_INTERNAL_ABORT("_mlc_open_ostream: schema_to_string returned NULL (invalid compile-time schema table entry)");
-    }
-    int64_t h = mlc_open_ostream(s, path.c_str(), &errmsg);
-    free(s);
+    int64_t h = open(&errmsg);
     if (errmsg != NULL) { PROPAGATE_ERROR(errmsg) }
+    if (h < 0) MLC_INTERNAL_ABORT("a stream open failed without giving a reason");
     return h;
 }
-
-// Typed opens: the file must store what `schema` describes.
-inline int64_t _mlc_open_typed(
-    int64_t (*open)(const char*, const char*, char**),
-    Schema* schema, const std::string& path
-) {
-    char* errmsg = NULL;
-    char* s = schema_to_string(schema);
-    if (s == NULL) {
-        MLC_INTERNAL_ABORT("_mlc_open_typed: schema_to_string returned NULL (invalid compile-time schema table entry)");
-    }
-    int64_t h = open(s, path.c_str(), &errmsg);
-    free(s);
-    if (errmsg != NULL) { PROPAGATE_ERROR(errmsg) }
-    return h;
+inline int64_t _mlc_open_ostream(Schema* schema, const std::string& path) {
+    return _mlc_open_checked([&](char** e) { return mlc_open_ostream(schema, path.c_str(), e); });
 }
 inline int64_t _mlc_open_istream(Schema* schema, const std::string& path) {
-    return _mlc_open_typed(mlc_open_istream, schema, path);
+    return _mlc_open_checked([&](char** e) { return mlc_open_istream(schema, path.c_str(), e); });
 }
 inline int64_t _mlc_open_ifile(Schema* schema, const std::string& path) {
-    return _mlc_open_typed(mlc_open_ifile, schema, path);
+    return _mlc_open_checked([&](char** e) { return mlc_open_ifile(schema, path.c_str(), e); });
 }
 
-// @stdin / @stdout / @stderr: nullary intrinsics. Element schema is
-// rendered from the parsed Schema and passed to the runtime; the nexus
-// owns fd 0/1/2 and services @next / @write over the RPC socket.
+// @stdin / @stdout / @stderr: nullary intrinsics; the nexus owns fd 0/1/2
+// and services @next / @write over the RPC socket.
 inline int64_t _mlc_open_stdin(Schema* schema) {
-    char* errmsg = NULL;
-    char* s = schema_to_string(schema);
-    if (s == NULL) MLC_INTERNAL_ABORT("_mlc_open_stdin: schema_to_string returned NULL");
-    int64_t h = mlc_open_stdin(s, &errmsg);
-    free(s);
-    if (errmsg != NULL) { PROPAGATE_ERROR(errmsg) }
-    return h;
+    return _mlc_open_checked([&](char** e) { return mlc_open_stdin(schema, e); });
 }
-
 inline int64_t _mlc_open_stdout(Schema* schema) {
-    char* errmsg = NULL;
-    char* s = schema_to_string(schema);
-    if (s == NULL) MLC_INTERNAL_ABORT("_mlc_open_stdout: schema_to_string returned NULL");
-    int64_t h = mlc_open_stdout(s, &errmsg);
-    free(s);
-    if (errmsg != NULL) { PROPAGATE_ERROR(errmsg) }
-    return h;
+    return _mlc_open_checked([&](char** e) { return mlc_open_stdout(schema, e); });
 }
-
 inline int64_t _mlc_open_stderr(Schema* schema) {
-    char* errmsg = NULL;
-    char* s = schema_to_string(schema);
-    if (s == NULL) MLC_INTERNAL_ABORT("_mlc_open_stderr: schema_to_string returned NULL");
-    int64_t h = mlc_open_stderr(s, &errmsg);
-    free(s);
-    if (errmsg != NULL) { PROPAGATE_ERROR(errmsg) }
-    return h;
+    return _mlc_open_checked([&](char** e) { return mlc_open_stderr(schema, e); });
 }
 
 // The result of an mlc_write_* call: an errmsg is a recoverable error, the
@@ -1348,15 +1298,7 @@ inline void _mlc_sink_write(Schema* schema, int64_t level, const T& value, int64
 
 // @append: open existing file for append; schema must match.
 inline int64_t _mlc_append(Schema* schema, const std::string& path) {
-    char* errmsg = NULL;
-    char* s = schema_to_string(schema);
-    if (s == NULL) {
-        MLC_INTERNAL_ABORT("_mlc_append: schema_to_string returned NULL (invalid compile-time schema table entry)");
-    }
-    int64_t h = mlc_append(s, path.c_str(), &errmsg);
-    free(s);
-    if (errmsg != NULL) { PROPAGATE_ERROR(errmsg) }
-    return h;
+    return _mlc_open_checked([&](char** e) { return mlc_append(schema, path.c_str(), e); });
 }
 
 // @concat: byte-level concat of stream files via sendfile.
@@ -1903,13 +1845,7 @@ typedef std::vector<std::vector<uint8_t>> mlc_captured_t;
 // Streamed @parse argument: a channel is one handle for both ends. The
 // producer writes it as its OStream and the reader reads it as an IStream.
 inline int64_t _mlc_open_channel(Schema* schema) {
-    char* errmsg = NULL;
-    char* s = schema_to_string(schema);
-    if (s == NULL) MLC_INTERNAL_ABORT("_mlc_open_channel: schema_to_string returned NULL");
-    int64_t h = mlc_open_channel(s, &errmsg);
-    free(s);
-    if (errmsg != NULL) { PROPAGATE_ERROR(errmsg) }
-    return h;
+    return _mlc_open_checked([&](char** e) { return mlc_open_channel(schema, e); });
 }
 
 // Start the producer `f` on the channel as a separate dispatch in its home

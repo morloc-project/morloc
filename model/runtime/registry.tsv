@@ -400,7 +400,6 @@ morloc-runtime/stream/ifile_slice.rs::-::SLICE_RUN_PROBE	test-only
 morloc-runtime/shm/segment.rs::-::SEGMENTS_CLOSED	lazy		
 morloc-runtime/stream/registry.rs::-::REGISTRY_TORN_DOWN	lazy		
 morloc-runtime/stream/cache.rs::-::AheadJob.blocks	instance		
-morloc-runtime/stream/open.rs::schemas_match_cached::SEEN	thread		
 morloc-runtime/shm/volume.rs::-::EXITING	lazy		
 morloc-runtime/shm/alloc.rs::-::OUT_OF_SPACE	thread		
 morloc-runtime/fork_pool.rs::-::WORKER	fork-scoped		

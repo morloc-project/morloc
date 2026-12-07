@@ -30,7 +30,7 @@
 //! consumer needs them; otherwise the new JSON keys are silently
 //! ignored here, which is the correct forward-compatible behavior.
 
-use crate::ffi::c_schema;
+use crate::ffi::{c_root, c_schema};
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::ptr;
 
@@ -1397,13 +1397,10 @@ unsafe fn build_expr(je: &serde_json::Value) -> Result<*mut MorlocExpression, Mo
         }
 
         "open_ostream" => {
-            // OStream typed-open: schema + path. We keep the schema in
-            // expr.schema (the parsed CSchema) and the path expression in
-            // open_expr. The eval handler dispatches on kind == OSTREAM
-            // to mlc_open_ostream, deriving the schema string from the
-            // parsed schema via schema_to_string.
+            // OStream typed-open: the root it writes in expr.schema, the
+            // path expression in open_expr.
             let schema_str = je.get("schema").and_then(|v| v.as_str()).unwrap_or("");
-            let schema = c_schema(schema_str)?;
+            let schema = c_root(schema_str)?;
             let path = build_expr(je.get("path").unwrap_or(&serde_json::Value::Null))?;
             let oe = libc::calloc(1, std::mem::size_of::<MorlocOpenExpression>()) as *mut MorlocOpenExpression;
             (*oe).kind = 2; // MLC_KIND_OSTREAM
@@ -1447,7 +1444,7 @@ unsafe fn build_expr(je: &serde_json::Value) -> Result<*mut MorlocExpression, Mo
         "append" => {
             // Mirror of open_ostream: schema in expr.schema, path in open_expr.
             let schema_str = je.get("schema").and_then(|v| v.as_str()).unwrap_or("");
-            let schema = c_schema(schema_str)?;
+            let schema = c_root(schema_str)?;
             let path = build_expr(je.get("path").unwrap_or(&serde_json::Value::Null))?;
             let oe = libc::calloc(1, std::mem::size_of::<MorlocOpenExpression>()) as *mut MorlocOpenExpression;
             (*oe).kind = 2; // MLC_KIND_OSTREAM (append always opens as OSTREAM)
@@ -1486,7 +1483,7 @@ unsafe fn build_expr(je: &serde_json::Value) -> Result<*mut MorlocExpression, Mo
 
         "stdin" | "stdout" | "stderr" => {
             let schema_str = je.get("schema").and_then(|v| v.as_str()).unwrap_or("");
-            let schema = c_schema(schema_str)?;
+            let schema = c_root(schema_str)?;
             let expr = libc::calloc(1, std::mem::size_of::<MorlocExpression>()) as *mut MorlocExpression;
             (*expr).etype = match tag {
                 "stdin" => MorlocExpressionType::Stdin,

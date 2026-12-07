@@ -835,9 +835,7 @@ T mlc_leaf_read(const Schema* schema, const void* data, morloc_space_t space) {
                 uint8_t kind = (schema->type == MORLOC_IFILE)   ? MLC_KIND_IFILE
                              : (schema->type == MORLOC_OSTREAM) ? MLC_KIND_OSTREAM
                              :                                    MLC_KIND_ISTREAM;
-                const char* storage = schema->keys ? schema->keys[0] : NULL;
-                int64_t handle = mlc_read_handle_voidstar(
-                    data, space, kind, storage, storage ? strlen(storage) : 0, &err);
+                int64_t handle = mlc_read_handle_voidstar(data, space, kind, schema, &err);
                 if (err || handle < 0) {
                     if (err == NULL) mlc_runtime_defect("mlc_read_handle_voidstar failed without a reason");
                     std::string msg(err);

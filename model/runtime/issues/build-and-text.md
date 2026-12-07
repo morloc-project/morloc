@@ -178,6 +178,18 @@
   (malloc_cstr), but a CSchema is Box/CString/Vec. Manifest expression
   strings (manifest_ffi.rs ~815, ~1048, ~1277) are never freed (the nexus
   is short-lived).
+- **Rust-layout values crossing two runtime-type copies.** [read,
+  2026-12-07] Beside the entry above. libmorloc reads Rust-layout state
+  that rustmorloc's copy of morloc-runtime-types wrote: a CSchema's
+  `converted` (a `PublishOnce<Converted>` holding an `Arc<SchemaRoot>`),
+  read by `CSchema::root` and `CSchema::tree` in every open and schema
+  entry, and the `SchemaRoot` pointer (as `void*`) that `mlc_read_handle_root` takes
+  from the Rust pool. This is sound only if both copies give these types
+  one layout, which Rust guarantees only for one compiler and one set of
+  flags. LIFE-6's build id hashes the runtime source, not the rustc
+  version or profile, and the Rust pool is built when the program is
+  (rustc was upgraded once, around 2026-11-01, see below), so a pool built
+  after a toolchain change can run against a libmorloc of the old layout.
 - **`morloc init` rebuilds the runtime unless incremental, whatever `-f`
   says.** [read 2026-11-04, from mim's list] SystemConfig.hs:181 is
   `force == ForceOverwrite || not runtimeBuilt || not incremental`; the

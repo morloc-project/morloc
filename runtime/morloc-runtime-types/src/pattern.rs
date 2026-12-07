@@ -892,6 +892,7 @@ mod tests {
             parameters: vec![elem],
             keys: vec![],
             name: None,
+            storage: None,
         }
     }
 

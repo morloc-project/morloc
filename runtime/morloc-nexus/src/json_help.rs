@@ -1123,6 +1123,7 @@ mod tests {
             ],
             keys: vec!["name".into(), "age".into()],
             name: None,
+            storage: None,
         };
         let v = schema_to_json_schema(&s);
         assert_eq!(v["type"], "object");
@@ -1152,9 +1153,11 @@ mod tests {
                 parameters: vec![Schema::primitive(SerialType::Sint32)],
                 keys: vec![],
                 name: None,
+                storage: None,
             }],
             keys: vec!["x".into()],
             name: None,
+            storage: None,
         };
         let v = schema_to_json_schema(&s);
         assert_eq!(v["required"], json!([]));
@@ -1172,6 +1175,7 @@ mod tests {
             parameters: vec![],
             keys: vec![],
             name: Some("Tree".into()),
+            storage: None,
         };
         assert_eq!(schema_to_json_schema(&s), json!({ "type": "object" }));
     }
