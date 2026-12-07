@@ -194,7 +194,7 @@ pub(crate) unsafe fn rust_schema<'a>(schema: *const CSchema) -> std::borrow::Cow
     if schema.is_null() {
         std::borrow::Cow::Owned(CSchema::to_rust(schema))
     } else {
-        std::borrow::Cow::Borrowed(&CSchema::converted(schema).schema)
+        std::borrow::Cow::Borrowed(CSchema::tree(schema))
     }
 }
 

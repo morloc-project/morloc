@@ -6,7 +6,9 @@ use std::ptr;
 
 use crate::error::MorlocError;
 use crate::publish_once::PublishOnce;
-use crate::schema::{schema_to_string, Schema, SerialType};
+use std::sync::Arc;
+
+use crate::schema::{schema_to_string, Schema, SchemaRoot, SerialType};
 
 /// C-compatible Schema struct matching the C `Schema` layout.
 ///
@@ -37,22 +39,96 @@ pub struct CSchema {
 
 /// A schema as the runtime reads it, and as packet metadata writes it.
 pub struct Converted {
-    pub schema: Schema,
+    form: Form,
     text: PublishOnce<Result<String, String>>,
 }
 
+enum Form {
+    /// A copy of a mirror the runtime did not build from a root.
+    Owned(Schema),
+    /// A node of `root`'s tree.
+    View { root: Arc<SchemaRoot>, node: *const Schema },
+}
+
 impl Converted {
-    /// The schema's text, built on first use (INIT-3).
+    pub fn schema(&self) -> &Schema {
+        match &self.form {
+            Form::Owned(s) => s,
+            // SAFETY: `node` is a node of the tree of the `root` held beside it.
+            Form::View { node, .. } => unsafe { &**node },
+        }
+    }
+
+    /// The root this node is the top of, if any.
+    pub fn root(&self) -> Option<&Arc<SchemaRoot>> {
+        match &self.form {
+            Form::View { root, node } if std::ptr::eq(*node, root.tree()) => Some(root),
+            Form::View { .. } | Form::Owned(_) => None,
+        }
+    }
+
+    /// The text a writer writes for this schema: a root's stored text, or
+    /// for any other node its rendering, built on first use (INIT-3).
     pub fn text(&self) -> Result<&str, MorlocError> {
-        match self.text.get_or_init(|| schema_to_string(&self.schema).map_err(|e| e.to_string())) {
+        if let Some(root) = self.root() {
+            return Ok(root.text());
+        }
+        match self.text.get_or_init(|| schema_to_string(self.schema()).map_err(|e| e.to_string())) {
             Ok(t) => Ok(t),
             Err(e) => Err(MorlocError::Schema(e.clone())),
         }
     }
 }
 
+/// Parse a pool's compiled table: one root per `(concrete, general)`
+/// entry, each with its C mirror. With `check`, an entry whose written
+/// text is not the rendering of its tree is refused.
+pub fn schema_table(entries: &[(&str, Option<&str>)], check: bool) -> Result<Vec<*mut CSchema>, MorlocError> {
+    let mut out = Vec::with_capacity(entries.len());
+    for (i, (concrete, general)) in entries.iter().enumerate() {
+        match SchemaRoot::compiled(concrete, *general).and_then(|root| checked(root, check)) {
+            Ok(root) => out.push(CSchema::from_root(&root)),
+            Err(e) => {
+                // SAFETY: each pointer came from `from_root` above.
+                out.into_iter().for_each(|cs| unsafe { CSchema::free(cs) });
+                return Err(MorlocError::Schema(format!("schema table entry {i}: {e}")));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The release check's switch, read where a pool's table is built
+/// (FORK-11: the pool writes no environment, so the read races no writer).
+pub fn check_schema_text() -> Result<bool, MorlocError> {
+    crate::env::TEST_CHECK_SCHEMA_TEXT.get().map_err(|e| MorlocError::Schema(e.to_string()))
+}
+
+fn checked(root: Arc<SchemaRoot>, check: bool) -> Result<Arc<SchemaRoot>, MorlocError> {
+    if check {
+        let rendered = schema_to_string(root.tree())?;
+        if rendered != root.text() {
+            return Err(MorlocError::Schema(format!(
+                "stored schema text {:?} is not the rendering {rendered:?} of its tree",
+                root.text()
+            )));
+        }
+    }
+    Ok(root)
+}
+
 impl CSchema {
     pub fn from_rust(schema: &Schema) -> *mut CSchema {
+        CSchema::mirror(schema, None)
+    }
+
+    /// The C mirror of `root`, every node holding its view of the root's
+    /// tree.
+    pub fn from_root(root: &Arc<SchemaRoot>) -> *mut CSchema {
+        CSchema::mirror(root.tree(), Some(root))
+    }
+
+    fn mirror(schema: &Schema, root: Option<&Arc<SchemaRoot>>) -> *mut CSchema {
         let cs = Box::new(CSchema {
             serial_type: schema.serial_type as u32,
             size: schema.size,
@@ -75,7 +151,7 @@ impl CSchema {
                 let mut ptrs: Vec<*mut CSchema> = schema
                     .parameters
                     .iter()
-                    .map(|p| CSchema::from_rust(p))
+                    .map(|p| CSchema::mirror(p, root))
                     .collect();
                 let p = ptrs.as_mut_ptr();
                 std::mem::forget(ptrs);
@@ -102,6 +178,12 @@ impl CSchema {
             fixed_width: schema.is_fixed_width(),
             converted: PublishOnce::new(),
         });
+        if let Some(root) = root {
+            cs.converted.get_or_init(|| Converted {
+                form: Form::View { root: root.clone(), node: schema },
+                text: PublishOnce::new(),
+            });
+        }
         Box::into_raw(cs)
     }
 
@@ -112,7 +194,24 @@ impl CSchema {
     /// `cs` must be a valid, non-null pointer returned by `from_rust`, and
     /// the result must not be used after `cs` is freed.
     pub unsafe fn converted<'a>(cs: *const CSchema) -> &'a Converted {
-        (*cs).converted.get_or_init(|| Converted { schema: CSchema::to_rust(cs), text: PublishOnce::new() })
+        (*cs).converted.get_or_init(|| Converted { form: Form::Owned(CSchema::to_rust(cs)), text: PublishOnce::new() })
+    }
+
+    /// The runtime's tree of a schema node.
+    ///
+    /// # Safety
+    /// As for `converted`.
+    pub unsafe fn tree<'a>(cs: *const CSchema) -> &'a Schema {
+        CSchema::converted(cs).schema()
+    }
+
+    /// The root `cs` is the top of, or `None` for a part or a mirror not
+    /// built from a root.
+    ///
+    /// # Safety
+    /// As for `converted`.
+    pub unsafe fn root<'a>(cs: *const CSchema) -> Option<&'a Arc<SchemaRoot>> {
+        (*cs).converted.get().and_then(Converted::root)
     }
 
     /// Convert a C-allocated CSchema to a Rust Schema by deep-copying all data.
@@ -255,7 +354,8 @@ pub unsafe fn is_top_null(schema: *const CSchema, ptr: *const u8) -> bool {
 #[cfg(test)]
 mod layout_field_tests {
     use super::*;
-    use crate::schema::parse_schema;
+    use crate::schema::{parse_schema, SchemaRoot};
+    use std::sync::Arc;
 
     #[test]
     fn a_schema_node_is_converted_once_and_freed_with_it() {
@@ -268,9 +368,87 @@ mod layout_field_tests {
                 assert_eq!(a, b, "{s}: converted twice");
                 assert_eq!((*a).text().unwrap(), schema_to_string(&rs).unwrap(), "{s}: text");
                 assert_eq!((*a).text().unwrap().as_ptr(), (*b).text().unwrap().as_ptr(), "{s}: text built twice");
-                assert_eq!(schema_to_string(&(*a).schema).unwrap(), schema_to_string(&rs).unwrap(), "{s}: schema");
+                assert_eq!(schema_to_string((*a).schema()).unwrap(), schema_to_string(&rs).unwrap(), "{s}: schema");
                 CSchema::free(cs);
             }
+        }
+    }
+
+    /// A mirror of a root is built with every node's runtime form in place,
+    /// each a view into the root's one tree: nothing is converted or copied
+    /// on use, and only the mirror's top node has the root's text.
+    #[test]
+    fn a_root_mirror_views_the_root_tree_at_every_node() {
+        unsafe fn check(cs: *const CSchema, node: &Schema, s: &str) {
+            assert!((*cs).converted.get().is_some(), "{s}: a node is converted lazily");
+            assert!(std::ptr::eq(CSchema::tree(cs), node), "{s}: a node is not a view of the root tree");
+            assert!(CSchema::root(cs).is_none(), "{s}: a part has a root");
+            for (i, p) in node.parameters.iter().enumerate() {
+                check(*(*cs).parameters.add(i), p, s);
+            }
+        }
+        for (s, written) in [
+            ("i8", "i8"),
+            ("m24names1xi4", "m24names1xi4"),
+            ("<x>&4Rose<list>a^4Rose", "&11a^11"),
+            ("&4Treev24Leaf04Node3i8^4Tree^4Tree", "&4Treev24Leaf04Node3i8^4Tree^4Tree"),
+            ("aai8", "aai8"),
+        ] {
+            let root = SchemaRoot::compiled(s, Some(written)).unwrap();
+            let cs = CSchema::from_root(&root);
+            unsafe {
+                assert!((*cs).converted.get().is_some(), "{s}: the root is converted lazily");
+                assert!(std::ptr::eq(CSchema::tree(cs), root.tree()), "{s}: the root is not a view");
+                assert!(CSchema::root(cs).is_some_and(|r| Arc::ptr_eq(r, &root)), "{s}: no root");
+                assert_eq!(CSchema::converted(cs).text().unwrap(), written, "{s}: written text");
+                for (i, p) in root.tree().parameters.iter().enumerate() {
+                    check(*(*cs).parameters.add(i), p, s);
+                }
+                CSchema::free(cs);
+            }
+            assert_eq!(Arc::strong_count(&root), 1, "{s}: the mirror outlives its free");
+        }
+    }
+
+    #[test]
+    fn a_table_entry_writes_its_hint_free_text() {
+        let table = schema_table(&[("<x>&4Rose<list>a^4Rose", Some("&11a^11")), ("i4", None)], false).unwrap();
+        assert_eq!(table.len(), 2);
+        unsafe {
+            assert_eq!(CSchema::converted(table[0]).text().unwrap(), "&11a^11");
+            assert_eq!(CSchema::converted(table[1]).text().unwrap(), "i4");
+            assert_eq!((*table[0]).hint.is_null(), false, "the tree is the hinted one");
+            let again = CSchema::tree(table[0]) as *const Schema;
+            assert!(std::ptr::eq(CSchema::tree(table[0]), again));
+            for cs in table { CSchema::free(cs) }
+        }
+        assert!(schema_table(&[("i4", Some("i8"))], false).is_err());
+    }
+
+    /// With the release check, a table whose written text is not the
+    /// rendering of its tree is refused when it is built.
+    #[test]
+    fn the_text_check_refuses_a_table_whose_text_is_not_the_rendering() {
+        let entry = [("a&4Rose<list>aa^4Rose", Some("a&4Roseaa^4Rose"))];
+        let table = schema_table(&entry, false).unwrap();
+        unsafe {
+            assert_eq!(CSchema::converted(table[0]).text().unwrap(), "a&4Roseaa^4Rose");
+            CSchema::free(table[0]);
+        }
+        assert!(schema_table(&entry, true).is_err());
+        for cs in schema_table(&[("&11<list>a^11", Some("&11a^11"))], true).unwrap() {
+            unsafe { CSchema::free(cs) }
+        }
+    }
+
+    /// Asking a mirror not built from a root for its root converts nothing.
+    #[test]
+    fn a_mirror_not_built_from_a_root_has_no_root_and_stays_unconverted() {
+        let cs = CSchema::from_rust(&parse_schema("m11xi4").unwrap());
+        unsafe {
+            assert!(CSchema::root(cs).is_none());
+            assert!((*cs).converted.get().is_none(), "root() converted the mirror");
+            CSchema::free(cs);
         }
     }
 

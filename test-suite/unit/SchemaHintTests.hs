@@ -21,6 +21,7 @@ import qualified Test.QuickCheck as QC
 
 import Morloc.CodeGenerator.Namespace
 import Morloc.CodeGenerator.Serial
+import qualified Morloc.CodeGenerator.Pools.CAbi.Members.CppPrinter as CP
 import Morloc.CodeGenerator.SchemaText (SchemaGraph (..), SchemaNode (..), canonicalSchemaText, encodeKey, maxSchemaDepth)
 import qualified Data.IntMap.Strict as IntMap
 import qualified Data.ByteString.Char8 as BC
@@ -46,7 +47,33 @@ schemaHintTests = testGroup "wire schema"
   , extractionTests
   , suspensionTests
   , builderTests
+  , cppLiteralTests
   ]
+
+-- | Schema texts are printed into C++ pools as string literals; a hint or key
+-- holding a quote, backslash or control character must read back unchanged.
+cppLiteralTests :: TestTree
+cppLiteralTests = testGroup "C++ schema literals"
+  [ testCase "a text with quotes, backslashes and control characters reads back" $
+      mapM_ (\t -> cDecode (CP.cppEscapeString t) @?= Just t)
+        ["m11\"i4", "<a\\b>i4", "<std::array<char, '\"'>>s", "m11\ni4", "\t\0\DEL1", "<\x3b1>i4", "plain"]
+  , testProperty "every text reads back" $ \s -> cDecode (CP.cppEscapeString (T.pack s)) == Just (T.pack s)
+  ]
+  where
+    cDecode :: T.Text -> Maybe T.Text
+    cDecode = fmap T.pack . go . T.unpack
+      where
+        go [] = Just []
+        go ('"' : _) = Nothing
+        go ('\n' : _) = Nothing
+        go ('\\' : '\\' : r) = ('\\' :) <$> go r
+        go ('\\' : '"' : r) = ('"' :) <$> go r
+        go ('\\' : a : b : c : r)
+          | all (`elem` ['0' .. '7']) [a, b, c] = (toEnum (read ['0', 'o', a, b, c]) :) <$> go r
+        go ('\\' : _) = Nothing
+        go (c : r)
+          | fromEnum c < 32 || c == '\DEL' = Nothing
+          | otherwise = (c :) <$> go r
 
 -- | The schema builder is total, and its texts are canonical: each reads
 -- back, through the runtime's grammar, as the graph it was printed from.

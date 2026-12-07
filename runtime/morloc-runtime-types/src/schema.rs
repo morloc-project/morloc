@@ -322,6 +322,70 @@ pub fn parse_schema(input: &str) -> Result<Schema, MorlocError> {
     Ok(schema)
 }
 
+/// A parsed schema and the text a writer writes for it (FMT-12). Only a
+/// root has text; its parts are plain `Schema`s.
+#[derive(Debug)]
+pub struct SchemaRoot {
+    tree: Schema,
+    text: std::ffi::CString,
+}
+
+impl SchemaRoot {
+    /// Text read where it enters, such as a header: the root writes the
+    /// text it was parsed from, so text with hints is refused (FMT-12).
+    pub fn parse(text: &str) -> Result<std::sync::Arc<SchemaRoot>, MorlocError> {
+        let tree = parse_schema(text)?;
+        if has_hints(&tree) {
+            return Err(MorlocError::Schema(format!(
+                "schema text {text:?} has language hints, and no writer writes hints"
+            )));
+        }
+        Ok(std::sync::Arc::new(SchemaRoot { tree, text: c_text(text)? }))
+    }
+
+    /// A compiled table entry: the tree is read from `concrete`, whose hints
+    /// the language readers use, and the root writes `general`, the
+    /// hint-free text of the same type (`None` when it is `concrete`).
+    pub fn compiled(concrete: &str, general: Option<&str>) -> Result<std::sync::Arc<SchemaRoot>, MorlocError> {
+        let tree = parse_schema(concrete)?;
+        let text = match general {
+            None => concrete,
+            Some(g) => {
+                if !schemas_equivalent(&tree, &parse_schema(g)?) {
+                    return Err(MorlocError::Schema(format!(
+                        "the compiled schema {concrete:?} and its hint-free text {g:?} mean different types"
+                    )));
+                }
+                g
+            }
+        };
+        Ok(std::sync::Arc::new(SchemaRoot { tree, text: c_text(text)? }))
+    }
+
+    pub fn tree(&self) -> &Schema {
+        &self.tree
+    }
+
+    pub fn text(&self) -> &str {
+        // SAFETY: `text` was built from a `&str` by `c_text`.
+        unsafe { std::str::from_utf8_unchecked(self.text.to_bytes()) }
+    }
+
+    pub fn c_text(&self) -> &std::ffi::CStr {
+        &self.text
+    }
+}
+
+fn has_hints(s: &Schema) -> bool {
+    s.hint.is_some()
+        || s.parameters.iter().any(has_hints)
+        || handle_storage(s).is_some_and(|t| parse_schema(t).map_or(true, |st| has_hints(&st)))
+}
+
+fn c_text(text: &str) -> Result<std::ffi::CString, MorlocError> {
+    std::ffi::CString::new(text).map_err(|_| MorlocError::Schema(format!("schema text {text:?} holds a NUL byte")))
+}
+
 /// Readers take the element schema of a list or optional on its own, so no
 /// list or optional stays declared with an element that refers back to it:
 /// the declaration moves into the element, the cycle entered one node later
@@ -1440,6 +1504,16 @@ fn bind_refs(root: &Schema) -> std::collections::HashMap<*const Schema, *const S
 /// except that an array with no fixed length matches one of any length.
 /// Hints, binder names and where a cycle is cut do not count.
 pub fn schemas_compatible(a: &Schema, b: &Schema) -> bool {
+    same_unfolding(a, b, false)
+}
+
+/// Two schemas are equivalent when the trees they unfold to are equal,
+/// array lengths included: they describe one type, however each is spelled.
+pub fn schemas_equivalent(a: &Schema, b: &Schema) -> bool {
+    same_unfolding(a, b, true)
+}
+
+fn same_unfolding(a: &Schema, b: &Schema, equal_lengths: bool) -> bool {
     let (ra, rb) = (bind_refs(a), bind_refs(b));
     let mut seen = std::collections::HashSet::new();
     let mut work: Vec<(&Schema, &Schema)> = vec![(a, b)];
@@ -1464,7 +1538,12 @@ pub fn schemas_compatible(a: &Schema, b: &Schema) -> bool {
             return false;
         }
         if let (Some(sx), Some(sy)) = (handle_storage(x), handle_storage(y)) {
-            if !schema_strings_compatible(sx, sy) {
+            let same = if equal_lengths {
+                matches!((parse_schema(sx), parse_schema(sy)), (Ok(p), Ok(q)) if schemas_equivalent(&p, &q))
+            } else {
+                schema_strings_compatible(sx, sy)
+            };
+            if !same {
                 return false;
             }
             continue;
@@ -1473,10 +1552,10 @@ pub fn schemas_compatible(a: &Schema, b: &Schema) -> bool {
             return false;
         }
         if x.serial_type == SerialType::Array {
-            if let (Some(lx), Some(ly)) = (x.array_dim(), y.array_dim()) {
-                if lx != ly {
-                    return false;
-                }
+            match (x.array_dim(), y.array_dim()) {
+                (Some(lx), Some(ly)) if lx != ly => return false,
+                (Some(_), None) | (None, Some(_)) if equal_lengths => return false,
+                _ => {}
             }
         } else if x.offsets != y.offsets {
             return false;
@@ -2487,6 +2566,62 @@ mod canonical_tests {
             unique.dedup();
             assert_eq!(unique.len(), names.len(), "{text:?} declares {names:?}");
         }
+    }
+
+    /// A root parsed from text writes that text, so text with hints, which
+    /// no writer may write (FMT-12), is refused; a compiled entry reads
+    /// its hints and writes its hint-free text.
+    #[test]
+    fn a_parse_keeps_its_text() {
+        for (input, canonical, general) in corpus() {
+            for text in [&input, &canonical, &general] {
+                if text.contains('<') {
+                    assert!(SchemaRoot::parse(text).is_err(), "hinted {text:?} parses as a root");
+                } else {
+                    assert_eq!(SchemaRoot::parse(text).unwrap().text(), text.as_str(), "text of {text:?}");
+                }
+            }
+            let root = SchemaRoot::compiled(&canonical, Some(&general)).unwrap();
+            assert_eq!(root.text(), general, "compiled text of {canonical:?}");
+            assert!(schemas_compatible(root.tree(), &parse_schema(&input).unwrap()), "tree of {canonical:?}");
+            assert_eq!(SchemaRoot::compiled(&general, None).unwrap().text(), general);
+        }
+    }
+
+    #[test]
+    fn a_compiled_entry_is_refused_unless_both_texts_mean_one_type() {
+        for (concrete, general) in [
+            ("i4", "i8"),
+            ("<x>ai4", "ai8"),
+            ("m11xi4", "m11yi4"),
+            ("a:3i4", "ai4"),
+            ("ai4", "a:3i4"),
+            ("a:3i4", "a:4i4"),
+            ("F3ai4", "F5a:3i4"),
+        ] {
+            assert!(SchemaRoot::compiled(concrete, Some(general)).is_err(), "{concrete:?} with {general:?}");
+        }
+        for text in corpus_rows().1 {
+            assert!(SchemaRoot::compiled(&text, None).is_err(), "{text:?}");
+            assert!(SchemaRoot::compiled("i4", Some(&text)).is_err(), "general {text:?}");
+        }
+        assert!(SchemaRoot::parse("m11\0i4").is_err(), "a text holding NUL has no C form");
+    }
+
+    #[test]
+    fn equivalence_is_compatibility_with_equal_array_lengths() {
+        for (input, canonical, general) in corpus() {
+            let (a, g) = (parse_schema(&input).unwrap(), parse_schema(&general).unwrap());
+            assert!(schemas_equivalent(&a, &g) && schemas_equivalent(&g, &a), "{input:?} and {general:?}");
+            assert!(schemas_equivalent(&parse_schema(&canonical).unwrap(), &a), "{canonical:?} and {input:?}");
+        }
+        for (x, y) in [("a:3i4", "ai4"), ("F3ai4", "F5a:3i4"), ("m11xai4", "m11xa:2i4")] {
+            let (a, b) = (parse_schema(x).unwrap(), parse_schema(y).unwrap());
+            assert!(schemas_compatible(&a, &b), "{x:?} and {y:?} are not compatible");
+            assert!(!schemas_equivalent(&a, &b) && !schemas_equivalent(&b, &a), "{x:?} and {y:?} are equivalent");
+        }
+        let (a, b) = (parse_schema("a:3i4").unwrap(), parse_schema("a:4i4").unwrap());
+        assert!(!schemas_compatible(&a, &b) && !schemas_equivalent(&a, &b));
     }
 
     #[test]

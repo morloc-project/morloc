@@ -470,22 +470,19 @@ printProgram serialization signatures _extra prog =
     , printDispatch (ipLocalDispatch prog) (ipRemoteDispatch prog) (Map.keys (ipClosureTable prog))
     ]
   where
-    schemas = map fst (ipSchemaTable prog)
+    schemas = ipSchemaTable prog
+    rustStr t = dquotes (pretty (rustEscape t))
     schemaSection =
       vsep
-        [ "static __MORLOC_SCHEMA_STRS: &[&str] = &["
-        , indent 4 $ vsep [dquotes (pretty (rustEscape s)) <> "," | s <- schemas]
+        [ "static __MORLOC_SCHEMA_ENTRIES: &[::rustmorloc::SchemaEntry] = &["
+        , indent 4 $ vsep ["(" <> rustStr c <> ", " <> maybe "None" (\t -> "Some(" <> rustStr t <> ")") g <> ")," | (c, g) <- schemas]
         , "];"
-        , "static __MORLOC_SCHEMA_TABLE: ::std::sync::OnceLock<Vec<::rustmorloc::Schema>> = ::std::sync::OnceLock::new();"
+        , "static __MORLOC_SCHEMA_TABLE: ::std::sync::OnceLock<::rustmorloc::SchemaTable> = ::std::sync::OnceLock::new();"
         , "fn __morloc_init_schemas() {"
-        , indent 4 $ vsep
-            [ "let table: Vec<::rustmorloc::Schema> = __MORLOC_SCHEMA_STRS.iter()"
-            , indent 4 ".map(|s| ::rustmorloc::parse_schema(s).expect(\"morloc: invalid embedded schema\")).collect();"
-            , "let _ = __MORLOC_SCHEMA_TABLE.set(table);"
-            ]
+        , indent 4 "let _ = __MORLOC_SCHEMA_TABLE.set(::rustmorloc::schema_table(__MORLOC_SCHEMA_ENTRIES));"
         , "}"
         , "#[inline]"
-        , "fn __morloc_schema(id: usize) -> &'static ::rustmorloc::Schema {"
+        , "fn __morloc_schema(id: usize) -> &'static ::rustmorloc::CSchema {"
         , indent 4 "__MORLOC_SCHEMA_TABLE.get().and_then(|t| t.get(id)).unwrap_or_else(|| ::rustmorloc::morloc_infra_abort(\"a manifold asked for a schema the pool does not have\"))"
         , "}"
         ]

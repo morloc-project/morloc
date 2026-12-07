@@ -2542,7 +2542,7 @@ cppCacheBody resSa lbl midx args bodyPool = do
       schemasDecl = "const char*" <+> schemasVar
         <> brackets (pretty n) <+> "=" <+>
         encloseSep "{ " " }" ", "
-          [dquotes (pretty (cppEscapeString s)) | s <- argSchemas]
+          [dquotes (pretty (CP.cppEscapeString s)) | s <- argSchemas]
         <> ";"
       errDecl = "char*" <+> errVar <+> "= nullptr;"
       keyStmt = vsep
@@ -2571,7 +2571,7 @@ cppCacheBody resSa lbl midx args bodyPool = do
            , "bool" <+> storeOkVar <+> "= morloc_cache_store("
                <> keyVar <> ", " <> labelLit <> ", " <> resultVar
                <> ", " <> storeSizeVar <> ", "
-               <> dquotes (pretty (cppEscapeString resSchema))
+               <> dquotes (pretty (CP.cppEscapeString resSchema))
                <> ", &" <> errVar <> ");"
            , "if (!" <> storeOkVar <> ") {"
            , indent 4 $ vsep
@@ -2630,8 +2630,8 @@ cppDebugWrap midx args bodyPool = do
       -- as NULL and omits the field from the trace line. We still emit
       -- a string literal (not NULL) so the C++ argument type stays
       -- @const char*@ unconditionally.
-      nameLit = dquotes (pretty (cppEscapeString nameStr))
-      srclocLit = dquotes (pretty (cppEscapeString srclocStr))
+      nameLit = dquotes (pretty (CP.cppEscapeString nameStr))
+      srclocLit = dquotes (pretty (CP.cppEscapeString srclocStr))
       suffix = pretty wrapIdx
       hp = "__morloc_"
       resultVar = hp <> "dr_" <> suffix
@@ -2654,7 +2654,7 @@ cppDebugWrap midx args bodyPool = do
                 schemasDecl = "const char*" <+> schemasVar
                   <> brackets (pretty n) <+> "=" <+>
                   encloseSep "{ " " }" ", "
-                    [dquotes (pretty (cppEscapeString s)) | s <- argSchemas]
+                    [dquotes (pretty (CP.cppEscapeString s)) | s <- argSchemas]
                   <> ";"
              in (packetsVar, schemasVar, [packetsDecl, schemasDecl])
       tryBody = poolPriorLines bodyPool
@@ -2715,17 +2715,6 @@ prepareCppCacheArg wrapIdx (j, (a@(Arg _ tm), sa)) = do
             <+> "const uint8_t*" <+> argVar <+> "=" <+> argVar <> "_own.get();"
       return (argVar, schemaStr, [decl])
     _ -> return ((argNamer cppLocals) a, schemaStr, [])
-
--- | Escape a string for a C++ string literal. Conservative: only
--- handles characters the morloc schema serializer emits
--- (backslash, double-quote). Other ASCII passes through; non-ASCII
--- is not produced by the schema serializer.
-cppEscapeString :: Text -> Text
-cppEscapeString = T.concatMap esc
-  where
-    esc '\\' = "\\\\"
-    esc '"' = "\\\""
-    esc c = T.singleton c
 
 -- reverse of serialize, parameters are the same
 deserialize :: MDoc -> MDoc -> SerialAST -> CppTranslator (MDoc, [MDoc])

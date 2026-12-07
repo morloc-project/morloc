@@ -124,3 +124,8 @@
   2026-11-28] `custody::set_stdio_sink` is first-set-wins (custody.rs:625);
   eight write-behind stdout tests install `recording_sink` (stream/write_behind_tests.rs), so any other stdio test sees the recording sink or the
   test-socket path depending on test order. No failure known.
+- [observed once, 2026-12-07] `test-suite/run unit` run right after
+  `test-suite/run setup` (chained in one command) reported "failed: unit";
+  its output was not kept, and four later runs passed. Cause unknown. Keep
+  the output if it recurs.
+

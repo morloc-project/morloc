@@ -64,7 +64,7 @@ stress|zombies, SHM and temp leaks under repeated runs|setup|minutes|
 mcp|the nexus MCP server, all groups|setup, python3|minutes|
 errors|deliberately broken programs fail cleanly|setup|2 min|
 manager|mim serving path|mim, docker or podman|minutes|
-schema-pairs|goldens built with the schema pair dump, then the runtime rendering of each schema is checked against its hint-free text|setup, cargo|10 min|
+schema-pairs|goldens built with the schema pair dump (schema-pairs/G1,G2 picks groups), then the runtime rendering of each schema is checked against its hint-free text|setup, cargo|10 min|
 perf|performance model benchmarks (model/performance)|setup, quiet machine|1 hour|
 quick|model lint unit|||
 ci|what CI runs: shard 1 runs rust lint typecheck-bench concurrency daemon packet-io expose runtime-install recursion-depth, then every shard runs haskell|||
@@ -215,14 +215,29 @@ suite() {
         mcp) "$SUITES/mcp/run-tests.sh" ${EXTRA[@]+"${EXTRA[@]}"} ;;
         errors) "$SUITES/errors/run-tests.sh" ${EXTRA[@]+"${EXTRA[@]}"} ;;
         manager) "$SUITES/manager/run-tests.sh" ${EXTRA[@]+"${EXTRA[@]}"} ;;
-        schema-pairs)
+        schema-pairs|schema-pairs/*)
             # FMT-12: the hint-free text the compiler pairs with each schema
             # it emits is the runtime's rendering of that schema.
-            local pairs out rc
+            # schema-pairs/G1,G2 names the golden groups to build (default:
+            # interop, languages, streams).
+            local pairs out rc groups=() g sel=""
+            if [[ "$name" == schema-pairs/* ]]; then
+                IFS=, read -r -a groups <<< "${name#schema-pairs/}"
+                if [[ ${#groups[@]} -eq 0 ]]; then
+                    echo "schema-pairs/: name at least one golden group, e.g. schema-pairs/streams"
+                    return 2
+                fi
+            else
+                groups=(interop languages streams)
+            fi
+            for g in "${groups[@]}"; do
+                [[ "$g" =~ ^[a-z0-9-]+$ ]] || { echo "schema-pairs: bad group name '$g'"; return 2; }
+                sel="${sel:+$sel || }\$3 == \"$g\""
+            done
             pairs="$(mktemp -d)" || return 1
             out="$pairs/cargo.out"
             MORLOC_TEST_SCHEMA_PAIRS="$pairs/pairs" morloc_test golden \
-                '$2 == "golden" && ($3 == "interop" || $3 == "languages" || $3 == "streams")' &&
+                "\$2 == \"golden\" && ($sel)" &&
                 MORLOC_TEST_SCHEMA_PAIRS="$pairs/pairs" runtime_env in_session cargo test \
                     --manifest-path runtime/Cargo.toml -p morloc-runtime --lib -- --ignored --exact \
                     schema_meaning_tests::the_compiler_hint_free_text_is_the_runtime_rendering 2>&1 | tee "$out"

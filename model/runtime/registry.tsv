@@ -59,7 +59,8 @@ binders/r/rmorloc.c::r_gc_budget::budget	thread
 binders/r/rmorloc.c::r_gc_budget::budget_read	thread		
 library/Morloc/CodeGenerator/Guest/Futhark.hs::-::cur	fork-scoped		
 library/Morloc/CodeGenerator/Pools/CAbi/Members/CppPrinter.hs::-::mlc_empty	lazy		
-library/Morloc/CodeGenerator/Pools/CAbi/Members/RustPrinter.hs::-::__MORLOC_SCHEMA_STRS	startup		
+library/Morloc/CodeGenerator/Pools/CAbi/Members/RustPrinter.hs::-::__MORLOC_SCHEMA_ENTRIES	startup		
+library/Morloc/CodeGenerator/Pools/CAbi/Members/CppPrinter.hs::-::mlc_schema_table	startup		
 library/Morloc/CodeGenerator/Pools/CAbi/Members/RustPrinter.hs::-::__MORLOC_SCHEMA_TABLE	startup		
 morloc-runtime/arrow_shm.rs::-::COPIED_BYTES	counter		
 morloc-runtime/arrow_shm.rs::-::LIVE_VIEW_BYTES	counter		
@@ -302,8 +303,6 @@ morloc-runtime-types/process.rs::own_start_time::CACHED	fork-scoped
 morloc-runtime-types/process.rs::own_start_time::CACHED_GENERATION	fork-scoped		
 morloc-runtime-types/process.rs::own_start_time::CACHED_PID	fork-scoped		
 morloc-runtime-types/fork_generation.rs::-::GENERATION	counter		
-rustmorloc/lib.rs::-::CSCHEMA_CACHE	thread		
-rustmorloc/lib.rs::-::LIVE_CSCHEMAS	test-only		
 rustmorloc/lib.rs::-::TEST_BASE	thread		
 rustmorloc/lib.rs::-::READING_RUNTIME_VALUE	thread		
 rustmorloc/lib.rs::-::REPLY	thread		

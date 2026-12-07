@@ -434,7 +434,6 @@ static inline void* resolve_array_cpp(relptr_t relptr, size_t n, size_t width, m
     return p;
 }
 bool shfree_cpp(absptr_t ptr);
-Schema* parse_schema_cpp(const char* schema_ptr);
 void* shmalloc_cpp(size_t size);
 
 

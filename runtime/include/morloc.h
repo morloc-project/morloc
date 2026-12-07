@@ -1354,6 +1354,12 @@ Schema* parse_schema(const char* schema, ERRMSG);
 char* schema_to_string(const Schema* schema);
 char* render_schema(const Schema* schema, ERRMSG);
 void free_schema(Schema* schema);
+// Parse a pool's compiled schema table: n roots, or NULL with errmsg set.
+// A root reads its tree from concrete[i] and writes general[i]. general[i]
+// is NULL when it equals concrete[i]; a NULL general means every one does.
+Schema* const* mlc_parse_schema_table(const char* const* concrete, const char* const* general, size_t n, ERRMSG);
+// The text a root writes; NULL for a part.
+const char* mlc_schema_text(const Schema* schema);
 // Narrow a double to the nearest float: 0 on success, -1 when a finite value
 // lies beyond the float range (a plain C conversion is then undefined).
 int morloc_f32_from_f64(double v, float* out);

@@ -143,3 +143,9 @@
   `{"type":"integer"}`, so `--json-help` and MCP `inputSchema` accept 300
   for a `U8`, which the reader then refuses. Spec gap: no item says the
   advertised schema must match what the reader accepts.
+- **A `Str` argument file ending in a lone CR loses it.** [read 2026-12-07]
+  cli.rs ~2114-2115 strips one trailing `\n`, then one trailing `\r`
+  whether or not a `\n` was stripped, so a file whose content ends in `\r`
+  (no newline) reaches the command one byte short. Only a `\r` directly
+  before a stripped `\n` should go. Spec gap: CLI-1 does not state the
+  trailing-newline rule for raw `Str` file content.

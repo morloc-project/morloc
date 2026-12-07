@@ -29,9 +29,9 @@
 #[cfg(not(panic = "unwind"))]
 compile_error!("morloc needs panic = \"unwind\" (model/runtime/panic.md PANIC-8)");
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::ffi::{c_char, c_void, CString};
-use morloc_runtime_types::cschema::CSchema;
+pub use morloc_runtime_types::cschema::CSchema;
 use arrow_array::ffi::{from_ffi, to_ffi, FFI_ArrowArray, FFI_ArrowSchema};
 use arrow_array::{Array as _, RecordBatch, StructArray};
 use morloc_runtime_types::packet::{
@@ -49,7 +49,7 @@ use morloc_runtime_types::slots::{INT_WORD_OFFSET, VARIANT_PAYLOAD_OFFSET};
 
 // Re-export the schema surface a generated pool needs (also brings Schema/
 // SerialType into scope here), so a pool depends on rustmorloc alone.
-pub use morloc_runtime_types::schema::{parse_schema, Schema, SerialType};
+pub use morloc_runtime_types::schema::{parse_schema, Schema, SchemaRoot, SerialType};
 // The Arrow crates a table-typed pool needs, so a module can map `Table` to
 // `rustmorloc::arrow_array::RecordBatch` without declaring the crates itself.
 pub use arrow_array;
@@ -207,59 +207,60 @@ extern "C" {
 
 use morloc_runtime_types::abi::{IFileWalkArg, Resources};
 
-// The C-ABI functions take a `const Schema*` (C struct). We bridge our Rust
-// `Schema` to it via `morloc_runtime_types::cschema::CSchema`. Treated opaquely
-// at the extern boundary; the real layout lives in the rlib.
-// The C-ABI packet functions take an immutable, read-only CSchema tree. The
-// schema is fixed for the process lifetime (parsed once into the pool's schema
-// table), so its CSchema conversion is cached per schema -- keyed by the stable
-// &'static Schema address -- instead of being rebuilt and freed on every
-// dispatch. Built once per thread per schema and freed when the thread ends
-// (bounded per thread: one entry per distinct schema). A pool worker lives as
-// long as the pool, but a sourced function may spawn short-lived threads that
-// call manifolds, and a cache outliving those would grow with every call. This
-// removes a full CSchema-tree allocate + free from the per-manifold-call hot
-// path (put_value always; the get_value SHM path).
-struct CSchemaCache(RefCell<HashMap<usize, *mut CSchema>>);
+/// A pool's schema table: one root per compiled entry.
+pub struct SchemaTable(Vec<&'static CSchema>);
 
-impl Drop for CSchemaCache {
-    fn drop(&mut self) {
-        for (_key, cs) in self.0.borrow_mut().drain() {
-            #[cfg(test)]
-            {
-                let mut live = LIVE_CSCHEMAS.lock().unwrap();
-                if let Some(i) = live.iter().position(|k| *k == _key) {
-                    live.swap_remove(i);
-                }
-            }
-            unsafe { CSchema::free(cs) };
-        }
+// SAFETY: INIT-3: every node's runtime form is published before the table is.
+unsafe impl Sync for SchemaTable {}
+// SAFETY: INIT-3, as for Sync.
+unsafe impl Send for SchemaTable {}
+
+impl SchemaTable {
+    #[inline]
+    pub fn get(&self, id: usize) -> Option<&'static CSchema> {
+        self.0.get(id).copied()
     }
 }
 
-thread_local! {
-    static CSCHEMA_CACHE: CSchemaCache = CSchemaCache(RefCell::new(HashMap::new()));
+/// A compiled schema table entry: the hinted text, and the hint-free text
+/// when it differs.
+pub type SchemaEntry = (&'static str, Option<&'static str>);
+
+/// Parse a pool's schema table; a refused entry is a compiler and runtime
+/// mismatch, so the pool aborts.
+pub fn schema_table(entries: &[SchemaEntry]) -> SchemaTable {
+    let built = morloc_runtime_types::cschema::check_schema_text()
+        .and_then(|check| morloc_runtime_types::cschema::schema_table(entries, check));
+    match built {
+        // SAFETY: each mirror is a `Box` that `from_root` made.
+        Ok(t) => SchemaTable(t.into_iter().map(|cs| &*Box::leak(unsafe { Box::from_raw(cs) })).collect()),
+        Err(e) => morloc_infra_abort(format!("the pool's schema table was refused: {e}")),
+    }
 }
 
-// Schemas whose conversion a thread has cached and not yet freed, one entry
-// per cached conversion. Test-only bookkeeping for the cache's lifetime.
-#[cfg(test)]
-static LIVE_CSCHEMAS: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+/// A schema parsed from hint-free text, with its C mirror.
+pub struct ParsedSchema(*mut CSchema);
 
-#[inline]
-fn cschema_of(schema: &Schema) -> *mut CSchema {
-    let key = schema as *const Schema as usize;
-    CSCHEMA_CACHE.with(|c| {
-        *c.0.borrow_mut()
-            .entry(key)
-            .or_insert_with(|| {
-                #[cfg(test)]
-                LIVE_CSCHEMAS.lock().unwrap().push(key);
-                CSchema::from_rust(schema)
-            })
-    })
+impl ParsedSchema {
+    pub fn parse(text: &str) -> Result<ParsedSchema, morloc_runtime_types::error::MorlocError> {
+        Ok(ParsedSchema(CSchema::from_root(&SchemaRoot::parse(text)?)))
+    }
 }
 
+impl std::ops::Deref for ParsedSchema {
+    type Target = CSchema;
+    fn deref(&self) -> &CSchema {
+        // SAFETY: the private pointer is made by `from_root`.
+        unsafe { &*self.0 }
+    }
+}
+
+impl Drop for ParsedSchema {
+    fn drop(&mut self) {
+        // SAFETY: built by `from_root`.
+        unsafe { CSchema::free(self.0) }
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Error carrier for @throw (I2 typed panic payload). The pool host's dispatch
@@ -3405,7 +3406,7 @@ pub use fv::*;
 
 /// # Safety
 /// `schema` must describe `value`'s wire type.
-pub unsafe fn put_value<T: ToVoidstar>(value: &T, schema: &Schema) -> *mut u8 {
+pub unsafe fn put_value<T: ToVoidstar>(value: &T, schema: &CSchema) -> *mut u8 {
     put_value_as(value, schema, false)
 }
 
@@ -3417,7 +3418,7 @@ thread_local! {
 ///
 /// # Safety
 /// `schema` must describe `value`'s wire type.
-pub unsafe fn put_reply<T: ToVoidstar>(value: &T, schema: &Schema) -> *mut u8 {
+pub unsafe fn put_reply<T: ToVoidstar>(value: &T, schema: &CSchema) -> *mut u8 {
     let packet = put_value(value, schema);
     REPLY.with(|r| r.set(packet));
     packet
@@ -3430,12 +3431,14 @@ pub unsafe fn put_reply<T: ToVoidstar>(value: &T, schema: &Schema) -> *mut u8 {
 ///
 /// # Safety
 /// `schema` must describe `value`'s wire type.
-pub unsafe fn put_value_as<T: ToVoidstar>(value: &T, schema: &Schema, self_contained: bool) -> *mut u8 {
+pub unsafe fn put_value_as<T: ToVoidstar>(value: &T, schema: &CSchema, self_contained: bool) -> *mut u8 {
+    let schema_c: &CSchema = schema;
+    let schema: &Schema = CSchema::tree(schema_c);
     let _recur = RecurScope::enter(schema);
     if schema.serial_type == SerialType::Table {
-        return match arrow_put(value, schema) {
+        return match arrow_put(value, schema_c) {
             Ok(relptr) => {
-                let cs = cschema_of(schema);
+                let cs = schema_c;
                 let mut err: *mut c_char = std::ptr::null_mut();
                 let packet = if self_contained {
                     let block = rel2abs(relptr, &mut err);
@@ -3469,7 +3472,7 @@ pub unsafe fn put_value_as<T: ToVoidstar>(value: &T, schema: &Schema, self_conta
     let mut cursor = root.add(schema.width);
     write_converted(value, root, &mut cursor, schema, &mut converted); // panic -> guard shfree
     let relptr = abs2rel(root as *mut c_void, &mut err);
-    let cs = cschema_of(schema);
+    let cs = schema_c;
     let packet = if self_contained {
         make_inline_data_packet(root as *mut c_void, cs, &mut err)
     } else {
@@ -3490,12 +3493,11 @@ pub unsafe fn put_value_as<T: ToVoidstar>(value: &T, schema: &Schema, self_conta
 
 /// Lay a table out as a block of this pool's own, released with this
 /// dispatch, and return its reference. `Err` carries the C error string.
-unsafe fn arrow_put<T: ToVoidstar>(value: &T, schema: &Schema) -> Result<isize, *mut c_char> {
+unsafe fn arrow_put<T: ToVoidstar>(value: &T, cs: &CSchema) -> Result<isize, *mut c_char> {
     let (mut array, ffi_schema) = match value.arrow_export() {
         Some(pair) => pair,
         None => morloc_infra_abort("Table-typed value is not an Arrow record batch"),
     };
-    let cs = cschema_of(schema);
     let mut err: *mut c_char = std::ptr::null_mut();
     // Consumes `array`; its Drop is then a no-op.
     let relptr = arrow_to_shm_typed(&mut array, &ffi_schema, cs, &mut err);
@@ -3532,7 +3534,9 @@ pub unsafe fn dup_packet(packet: *const u8) -> *mut u8 {
 
 /// # Safety
 /// `packet` must be a valid data packet whose schema matches `schema`.
-pub unsafe fn get_value<T: FromVoidstar>(packet: *const u8, schema: &Schema) -> T {
+pub unsafe fn get_value<T: FromVoidstar>(packet: *const u8, schema: &CSchema) -> T {
+    let schema_c: &CSchema = schema;
+    let schema: &Schema = CSchema::tree(schema_c);
     let _recur = RecurScope::enter(schema);
     let source = *packet.add(PKT_SOURCE_OFF);
     let format = *packet.add(PKT_FORMAT_OFF);
@@ -3543,7 +3547,7 @@ pub unsafe fn get_value<T: FromVoidstar>(packet: *const u8, schema: &Schema) -> 
         // an argument names, a cached result read back, or a captured
         // value carried inline.
         let materialized = source != PKT_SOURCE_RPTR;
-        let cs = cschema_of(schema);
+        let cs = schema_c;
         let mut err: *mut c_char = std::ptr::null_mut();
         let block = get_morloc_data_packet_value(packet, cs, &mut err);
         if block.is_null() || !err.is_null() {
@@ -3602,7 +3606,7 @@ pub unsafe fn get_value<T: FromVoidstar>(packet: *const u8, schema: &Schema) -> 
     }
 
     // SHM path (RPTR, or an inline or file packet): resolve via the C ABI, base = null.
-    let cs = cschema_of(schema);
+    let cs = schema_c;
     let mut err: *mut c_char = std::ptr::null_mut();
     let voidstar = get_morloc_data_packet_value(packet, cs, &mut err);
     if voidstar.is_null() || !err.is_null() {
@@ -3642,7 +3646,7 @@ pub unsafe fn get_value<T: FromVoidstar>(packet: *const u8, schema: &Schema) -> 
 ///
 /// # Safety
 /// `schema` must describe `value`'s wire type.
-pub unsafe fn reify_capture<T: ToVoidstar>(value: &T, schema: &Schema) -> Vec<u8> {
+pub unsafe fn reify_capture<T: ToVoidstar>(value: &T, schema: &CSchema) -> Vec<u8> {
     let packet = put_value_as(value, schema, true);
     let offset = core::ptr::read_unaligned(packet.add(PKT_OFFSET_OFF) as *const u32) as usize;
     let length = core::ptr::read_unaligned(packet.add(PKT_LENGTH_OFF) as *const u64) as usize;
@@ -3842,7 +3846,7 @@ pub unsafe fn cache_store(key: u64, label: &str, data: *const u8, schema: &str) 
 // free the voidstar. Mirrors cppmorloc's `to_voidstar(...)` + `shfree` pattern.
 unsafe fn with_voidstar<T: ToVoidstar, R>(
     value: &T,
-    schema: &Schema,
+    schema: &CSchema,
     f: impl FnOnce(*mut c_void, *const CSchema, &mut *mut c_char) -> R,
 ) -> R {
     with_voidstar_sized(value, schema, None, Converted::default(), f)
@@ -3851,11 +3855,12 @@ unsafe fn with_voidstar<T: ToVoidstar, R>(
 /// `with_voidstar` for a value whose size may already be known.
 unsafe fn with_voidstar_sized<T: ToVoidstar, R>(
     value: &T,
-    schema: &Schema,
+    schema_c: &CSchema,
     known: Option<usize>,
     mut converted: Converted,
     f: impl FnOnce(*mut c_void, *const CSchema, &mut *mut c_char) -> R,
 ) -> R {
+    let schema: &Schema = CSchema::tree(schema_c);
     let _recur = RecurScope::enter(schema);
     let total = known.unwrap_or_else(|| size_converted(value, schema, &mut converted)).max(1);
     let mut err: *mut c_char = std::ptr::null_mut();
@@ -3869,7 +3874,7 @@ unsafe fn with_voidstar_sized<T: ToVoidstar, R>(
     if cursor as usize > root as usize + total {
         morloc_infra_abort("a value was written past the size computed for it");
     }
-    let r = f(root as *mut c_void, cschema_of(schema), &mut err);
+    let r = f(root as *mut c_void, schema_c, &mut err);
     drop(guard); // the C call has consumed the voidstar; free it now
     if !err.is_null() {
         morloc_throw(cstr_take(err));
@@ -3878,7 +3883,7 @@ unsafe fn with_voidstar_sized<T: ToVoidstar, R>(
 }
 
 /// @show: serialize a value to its JSON text representation.
-pub unsafe fn show<T: ToVoidstar>(value: &T, schema: &Schema) -> String {
+pub unsafe fn show<T: ToVoidstar>(value: &T, schema: &CSchema) -> String {
     let json = with_voidstar(value, schema, |vs, cs, err| mlc_show(vs, cs, err));
     let s = std::ffi::CStr::from_ptr(json).to_string_lossy().into_owned();
     libc::free(json as *mut c_void);
@@ -3887,7 +3892,7 @@ pub unsafe fn show<T: ToVoidstar>(value: &T, schema: &Schema) -> String {
 
 /// Decode a morloc packet held as bytes, as an argument packet is decoded.
 /// `@unpack` is synthesized for `@parse` commands only.
-pub unsafe fn unpack<T: FromVoidstar>(packet: &[u8], schema: &Schema) -> T {
+pub unsafe fn unpack<T: FromVoidstar>(packet: &[u8], schema: &CSchema) -> T {
     if packet.len() < PKT_HEADER_SIZE {
         morloc_throw("@unpack: packet is shorter than its header");
     }
@@ -3900,14 +3905,16 @@ pub unsafe fn unpack<T: FromVoidstar>(packet: &[u8], schema: &Schema) -> T {
 
 /// @read: parse JSON text into a typed value; a parse failure is a catchable
 /// morloc error (so `@catch` can recover it).
-pub unsafe fn read<T: FromVoidstar>(s: &str, schema: &Schema) -> T {
+pub unsafe fn read<T: FromVoidstar>(s: &str, schema: &CSchema) -> T {
+    let schema_c: &CSchema = schema;
+    let schema: &Schema = CSchema::tree(schema_c);
     let _recur = RecurScope::enter(schema);
     let json = match CString::new(s) {
         Ok(c) => c,
         Err(_) => morloc_throw("@read: input contains an interior NUL byte"),
     };
     let mut err: *mut c_char = std::ptr::null_mut();
-    let voidstar = mlc_read(json.as_ptr(), cschema_of(schema), &mut err);
+    let voidstar = mlc_read(json.as_ptr(), schema_c, &mut err);
     if !err.is_null() || voidstar.is_null() {
         morloc_throw(format!("@read: {}", reason_or_abort(err, "@read")));
     }
@@ -3998,8 +4005,8 @@ unsafe fn read_voidstar<T: FromVoidstar>(
 /// string to `f`, then free it. Mirrors the C++ helpers' `schema_to_string(..)
 /// .. free(s)` and, like them, forwards the libc-owned pointer directly rather
 /// than copying it into a Rust-owned buffer.
-unsafe fn with_schema_str<R>(schema: &Schema, f: impl FnOnce(*const c_char) -> R) -> R {
-    let s = schema_to_string(cschema_of(schema));
+unsafe fn with_schema_str<R>(schema: &CSchema, f: impl FnOnce(*const c_char) -> R) -> R {
+    let s = schema_to_string(schema);
     if s.is_null() {
         failed_without_reason("morloc IO: schema_to_string");
     }
@@ -4009,7 +4016,7 @@ unsafe fn with_schema_str<R>(schema: &Schema, f: impl FnOnce(*const c_char) -> R
 }
 
 /// @hash: content hash of a value as a hex string.
-pub unsafe fn hash<T: ToVoidstar>(value: &T, schema: &Schema) -> String {
+pub unsafe fn hash<T: ToVoidstar>(value: &T, schema: &CSchema) -> String {
     let h = with_voidstar(value, schema, |vs, cs, err| mlc_hash(vs, cs, err));
     if h.is_null() {
         failed_without_reason("@hash");
@@ -4018,12 +4025,12 @@ pub unsafe fn hash<T: ToVoidstar>(value: &T, schema: &Schema) -> String {
 }
 
 /// @eq / @le: -1, 0 or 1 as `a` orders before, with or after `b`.
-pub unsafe fn compare<T: ToVoidstar>(a: &T, b: &T, schema: &Schema) -> i32 {
+pub unsafe fn compare<T: ToVoidstar>(a: &T, b: &T, schema: &CSchema) -> i32 {
     with_voidstar(a, schema, |va, cs, _| with_voidstar(b, schema, |vb, _, err| mlc_compare(va, vb, cs, err)))
 }
 
 /// @savej: write a value to disk as JSON.
-pub unsafe fn save_json<T: ToVoidstar>(value: &T, schema: &Schema, level: i64, path: &str) {
+pub unsafe fn save_json<T: ToVoidstar>(value: &T, schema: &CSchema, level: i64, path: &str) {
     let path_c = cstr_arg(path, "@savej");
     let rc = with_voidstar(value, schema, |vs, cs, err| {
         mlc_save_json(vs, cs, level, path_c.as_ptr(), err)
@@ -4035,7 +4042,7 @@ pub unsafe fn save_json<T: ToVoidstar>(value: &T, schema: &Schema, level: i64, p
 
 /// @save: write a value to disk as a voidstar data packet. `level` is the
 /// compression level, range-checked by the runtime. Returns unit.
-pub unsafe fn save<T: ToVoidstar>(value: &T, schema: &Schema, level: i64, path: &str) {
+pub unsafe fn save<T: ToVoidstar>(value: &T, schema: &CSchema, level: i64, path: &str) {
     let path_c = cstr_arg(path, "@save");
     let rc = with_voidstar(value, schema, |vs, cs, err| {
         mlc_save_voidstar(vs, cs, level, path_c.as_ptr(), err)
@@ -4046,14 +4053,16 @@ pub unsafe fn save<T: ToVoidstar>(value: &T, schema: &Schema, level: i64, path: 
 }
 
 /// @load: read a saved packet from disk into a typed value.
-pub unsafe fn load<T: FromVoidstar>(schema: &Schema, path: &str) -> T {
+pub unsafe fn load<T: FromVoidstar>(schema: &CSchema, path: &str) -> T {
+    let schema_c: &CSchema = schema;
+    let schema: &Schema = CSchema::tree(schema_c);
     let path_c = cstr_arg(path, "@load");
     let mut err: *mut c_char = std::ptr::null_mut();
     // SLOT-25: a stream file of this list type is read as its whole IFile
     // slice; any other file, or one that does not open as an IFile, takes the
     // general load.
     if T::SEQ {
-        let h = with_schema_str(schema, |s| mlc_open_ifile(s, path_c.as_ptr(), &mut err));
+        let h = with_schema_str(schema_c, |s| mlc_open_ifile(s, path_c.as_ptr(), &mut err));
         if err.is_null() && h >= 0 {
             struct Opened(i64);
             impl Drop for Opened {
@@ -4083,12 +4092,12 @@ pub unsafe fn load<T: FromVoidstar>(schema: &Schema, path: &str) -> T {
             err = std::ptr::null_mut();
         }
     }
-    let voidstar = mlc_load(path_c.as_ptr(), cschema_of(schema), &mut err);
+    let voidstar = mlc_load(path_c.as_ptr(), schema_c, &mut err);
     read_voidstar(voidstar, err, schema, "@load")
 }
 
 /// @open (IFile): the file must store what `schema` describes.
-pub unsafe fn open_ifile(schema: &Schema, path: &str) -> u64 {
+pub unsafe fn open_ifile(schema: &CSchema, path: &str) -> u64 {
     let path_c = cstr_arg(path, "@open");
     let mut err: *mut c_char = std::ptr::null_mut();
     let h = with_schema_str(schema, |s| mlc_open_ifile(s, path_c.as_ptr(), &mut err));
@@ -4132,7 +4141,9 @@ pub unsafe fn ifile_length(handle: u64) -> i64 {
 
 /// @next: decode an IStream's current sub-packet as `[a]` where it lies and
 /// advance the cursor (SLOT-25); an empty list at the end.
-pub unsafe fn next<T: FromVoidstar>(schema: &Schema, handle: u64) -> T {
+pub unsafe fn next<T: FromVoidstar>(schema: &CSchema, handle: u64) -> T {
+    let schema_c: &CSchema = schema;
+    let schema: &Schema = CSchema::tree(schema_c);
     struct Decoded<'a, T> {
         schema: &'a Schema,
         value: Option<T>,
@@ -4175,7 +4186,7 @@ pub unsafe fn next<T: FromVoidstar>(schema: &Schema, handle: u64) -> T {
 /// @replay: call `f` on every frame (sub-packet) of the stream, in order,
 /// each as the list it holds. An empty frame is an empty list; only the end
 /// of the stream stops the loop.
-pub unsafe fn replay<E, F: Invoke1<Vec<E>, ()>>(schema: &Schema, handle: u64, f: F)
+pub unsafe fn replay<E, F: Invoke1<Vec<E>, ()>>(schema: &CSchema, handle: u64, f: F)
 where
     Vec<E>: FromVoidstar,
 {
@@ -4184,10 +4195,12 @@ where
 
 /// @replay whose function takes each frame by value, so the frame can be
 /// taken apart without a copy (a frame of a packed element is unpacked).
-pub unsafe fn replay_owned<E, F: Fn(Vec<E>)>(schema: &Schema, handle: u64, f: F)
+pub unsafe fn replay_owned<E, F: Fn(Vec<E>)>(schema: &CSchema, handle: u64, f: F)
 where
     Vec<E>: FromVoidstar,
 {
+    let schema_c: &CSchema = schema;
+    let schema: &Schema = CSchema::tree(schema_c);
     loop {
         let mut err: *mut c_char = std::ptr::null_mut();
         let mut eof: i32 = 0;
@@ -4202,7 +4215,9 @@ where
 }
 
 /// @streamLayout: per-sub-packet layout of an IFile as `[(U64,U64,U64)]`.
-pub unsafe fn stream_layout<T: FromVoidstar>(schema: &Schema, handle: u64) -> T {
+pub unsafe fn stream_layout<T: FromVoidstar>(schema: &CSchema, handle: u64) -> T {
+    let schema_c: &CSchema = schema;
+    let schema: &Schema = CSchema::tree(schema_c);
     let mut err: *mut c_char = std::ptr::null_mut();
     let voidstar = mlc_stream_layout(handle as i64, &mut err);
     read_runtime_voidstar(voidstar, err, schema, "@streamLayout")
@@ -4218,19 +4233,21 @@ pub unsafe fn stream(ifile_handle: u64) -> u64 {
 /// @write: emit one batch to an OStream handle, in place where the stream
 /// takes it (SLOT-37), else from a voidstar copy, which `mlc_write` copies
 /// synchronously.
-pub unsafe fn write<T: ToVoidstar>(schema: &Schema, level: i64, value: &T, handle: u64) {
+pub unsafe fn write<T: ToVoidstar>(schema: &CSchema, level: i64, value: &T, handle: u64) {
+    let schema_c: &CSchema = schema;
+    let schema: &Schema = CSchema::tree(schema_c);
     let (total, converted) = match value.write_in_place(schema, level, handle) {
         InPlace::Done => return,
         InPlace::Copy(total, converted) => (total, converted),
     };
-    let rc = with_voidstar_sized(value, schema, total, converted, |vs, _cs, err| {
+    let rc = with_voidstar_sized(value, schema_c, total, converted, |vs, _cs, err| {
         mlc_write(level, handle as i64, vs, err)
     });
     stream_result(rc, std::ptr::null_mut(), "@write");
 }
 
 /// SIDE-12, SLOT-35: a sink's write that panics fails its stream.
-pub unsafe fn sink_write<T: ToVoidstar>(schema: &Schema, level: i64, value: &T, handle: u64) {
+pub unsafe fn sink_write<T: ToVoidstar>(schema: &CSchema, level: i64, value: &T, handle: u64) {
     guarded_put(handle, || write(schema, level, value, handle))
 }
 
@@ -4378,7 +4395,7 @@ unsafe fn write_seq_in_place<T: ToVoidstar>((a, b): (&[T], &[T]), schema: &Schem
 }
 
 /// @append: open an existing stream file for append, returning a fresh handle.
-pub unsafe fn append(schema: &Schema, path: &str) -> u64 {
+pub unsafe fn append(schema: &CSchema, path: &str) -> u64 {
     let path_c = cstr_arg(path, "@append");
     let mut err: *mut c_char = std::ptr::null_mut();
     let h = with_schema_str(schema, |s| mlc_append(s, path_c.as_ptr(), &mut err));
@@ -4479,11 +4496,13 @@ unsafe fn side_take(h: u64) -> SideReader {
     SideReader(r)
 }
 
-unsafe fn side_each<L: FromVoidstar>(schema: &Schema, reader: &SideReader, mut each: impl FnMut(L)) {
+unsafe fn side_each<L: FromVoidstar>(schema: &CSchema, reader: &SideReader, mut each: impl FnMut(L)) {
+    let schema_c: &CSchema = schema;
+    let schema: &Schema = CSchema::tree(schema_c);
     loop {
         let mut err: *mut c_char = std::ptr::null_mut();
         let mut eof: i32 = 0;
-        let vs = mlc_side_next(reader.0, cschema_of(schema), &mut eof, &mut err);
+        let vs = mlc_side_next(reader.0, schema_c, &mut eof, &mut err);
         if eof != 0 && err.is_null() {
             break;
         }
@@ -4491,7 +4510,7 @@ unsafe fn side_each<L: FromVoidstar>(schema: &Schema, reader: &SideReader, mut e
     }
 }
 
-unsafe fn side_put<T: ToVoidstar>(schema: &Schema, h: u64, batch: &T) {
+unsafe fn side_put<T: ToVoidstar>(schema: &CSchema, h: u64, batch: &T) {
     let rc = with_voidstar(batch, schema, |vs, cs, err| mlc_side_put(h as i64, cs, vs, err));
     if rc != 0 {
         failed_without_reason("@gather");
@@ -4499,7 +4518,7 @@ unsafe fn side_put<T: ToVoidstar>(schema: &Schema, h: u64, batch: &T) {
 }
 
 /// SIDE-6
-pub unsafe fn gather_native<L: Batch + FromVoidstar + Send, F: Invoke1<u64, ()>>(schema: &Schema, f: F) -> L {
+pub unsafe fn gather_native<L: Batch + FromVoidstar + Send, F: Invoke1<u64, ()>>(schema: &CSchema, f: F) -> L {
     let mut list = GatherList::<L> { tag: std::any::TypeId::of::<L>(), batches: Vec::new() };
     let mut err: *mut c_char = std::ptr::null_mut();
     let h = mlc_side_new(&mut list as *mut GatherList<L> as *mut c_void, &mut err);
@@ -4662,11 +4681,11 @@ fn guarded_put(h: u64, put: impl FnOnce()) {
 }
 
 /// SIDE-4: a gather id puts to its record, a stream handle to its stream.
-pub unsafe fn gather_put<L: Batch + ToVoidstar + Send>(schema: &Schema, h: u64, batch: L) {
+pub unsafe fn gather_put<L: Batch + ToVoidstar + Send>(schema: &CSchema, h: u64, batch: L) {
     guarded_put(h, || gather_put_unguarded(schema, h, batch))
 }
 
-unsafe fn gather_put_unguarded<L: Batch + ToVoidstar + Send>(schema: &Schema, h: u64, batch: L) {
+unsafe fn gather_put_unguarded<L: Batch + ToVoidstar + Send>(schema: &CSchema, h: u64, batch: L) {
     if (h as i64) >= 0 {
         write(schema, 0, &batch, h);
         return;
@@ -4686,7 +4705,7 @@ unsafe fn gather_put_unguarded<L: Batch + ToVoidstar + Send>(schema: &Schema, h:
 }
 
 /// The handle is the stream.
-pub unsafe fn gather_file<L: FromVoidstar, F: Invoke1<u64, ()>>(schema: &Schema, f: F) -> L {
+pub unsafe fn gather_file<L: FromVoidstar, F: Invoke1<u64, ()>>(schema: &CSchema, f: F) -> L {
     let path = tmpfile();
     let o = open_ostream(schema, &path);
     { let _fork = ForkGuard::new(); f.invoke(&o) };
@@ -4798,7 +4817,7 @@ where
     acc.unwrap_or_else(|| init.clone())
 }
 
-pub unsafe fn fold<B, L, S, C, F>(schema: &Schema, init: &B, step: S, combine: C, f: F) -> B
+pub unsafe fn fold<B, L, S, C, F>(schema: &CSchema, init: &B, step: S, combine: C, f: F) -> B
 where
     B: Clone + Send + 'static,
     L: FromVoidstar,
@@ -4869,7 +4888,7 @@ where
 }
 
 /// FOLD-1, FOLD-9
-pub unsafe fn fold_put<B, L, S>(schema: &Schema, step: S, h: u64, batch: &L)
+pub unsafe fn fold_put<B, L, S>(schema: &CSchema, step: S, h: u64, batch: &L)
 where
     B: Clone + Send + 'static,
     L: ToVoidstar,
@@ -4904,7 +4923,7 @@ where
 }
 
 /// @open (OStream): open a file for writing with the element schema.
-pub unsafe fn open_ostream(schema: &Schema, path: &str) -> u64 {
+pub unsafe fn open_ostream(schema: &CSchema, path: &str) -> u64 {
     let path_c = cstr_arg(path, "@open");
     let mut err: *mut c_char = std::ptr::null_mut();
     let h = with_schema_str(schema, |s| mlc_open_ostream(s, path_c.as_ptr(), &mut err));
@@ -4912,7 +4931,7 @@ pub unsafe fn open_ostream(schema: &Schema, path: &str) -> u64 {
 }
 
 /// @open (IStream): open a file for streamed reading with the element schema.
-pub unsafe fn open_istream(schema: &Schema, path: &str) -> u64 {
+pub unsafe fn open_istream(schema: &CSchema, path: &str) -> u64 {
     let path_c = cstr_arg(path, "@open");
     let mut err: *mut c_char = std::ptr::null_mut();
     let h = with_schema_str(schema, |s| mlc_open_istream(s, path_c.as_ptr(), &mut err));
@@ -4921,7 +4940,7 @@ pub unsafe fn open_istream(schema: &Schema, path: &str) -> u64 {
 
 /// A channel for a streamed @parse argument: one handle, written by its
 /// producer and read by any pool.
-pub unsafe fn open_channel(schema: &Schema) -> u64 {
+pub unsafe fn open_channel(schema: &CSchema) -> u64 {
     let mut err: *mut c_char = std::ptr::null_mut();
     let h = with_schema_str(schema, |s| mlc_open_channel(s, &mut err));
     handle_or_throw(h, err, "@channel")
@@ -4930,7 +4949,7 @@ pub unsafe fn open_channel(schema: &Schema) -> u64 {
 /// Start the producer `f` on the channel as a separate dispatch in its home
 /// pool, without waiting for it. The channel travels as the producer's
 /// OStream argument, after its captured values.
-pub unsafe fn spawn<R>(f: &FnValue1<u64, R>, handle: u64, schema: &Schema) {
+pub unsafe fn spawn<R>(f: &FnValue1<u64, R>, handle: u64, schema: &CSchema) {
     let (home, mid, mut captured) = require_origin(reify(f));
     captured.push(reify_capture(&handle, schema));
     let ptrs: Vec<*const u8> = captured.iter().map(|c| c.as_ptr()).collect();
@@ -4957,21 +4976,21 @@ pub unsafe fn settle(handle: u64) {
 }
 
 /// @stdin: open the process stdin as an IStream of the element schema.
-pub unsafe fn open_stdin(schema: &Schema) -> u64 {
+pub unsafe fn open_stdin(schema: &CSchema) -> u64 {
     let mut err: *mut c_char = std::ptr::null_mut();
     let h = with_schema_str(schema, |s| mlc_open_stdin(s, &mut err));
     handle_or_throw(h, err, "@stdin")
 }
 
 /// @stdout: open the process stdout as an OStream of the element schema.
-pub unsafe fn open_stdout(schema: &Schema) -> u64 {
+pub unsafe fn open_stdout(schema: &CSchema) -> u64 {
     let mut err: *mut c_char = std::ptr::null_mut();
     let h = with_schema_str(schema, |s| mlc_open_stdout(s, &mut err));
     handle_or_throw(h, err, "@stdout")
 }
 
 /// @stderr: open the process stderr as an OStream of the element schema.
-pub unsafe fn open_stderr(schema: &Schema) -> u64 {
+pub unsafe fn open_stderr(schema: &CSchema) -> u64 {
     let mut err: *mut c_char = std::ptr::null_mut();
     let h = with_schema_str(schema, |s| mlc_open_stderr(s, &mut err));
     handle_or_throw(h, err, "@stderr")
@@ -4981,11 +5000,13 @@ pub unsafe fn open_stderr(schema: &Schema) -> u64 {
 /// chain; `args` are the runtime bracket bounds (optional ints, absent slots
 /// take the default). `T` is the materialised result type.
 pub unsafe fn ifile_walk<T: FromVoidstar>(
-    schema: &Schema,
+    schema: &CSchema,
     handle: u64,
     path: &str,
     args: &[Option<i64>],
 ) -> T {
+    let schema_c: &CSchema = schema;
+    let schema: &Schema = CSchema::tree(schema_c);
     let packed: Vec<IFileWalkArg> = args
         .iter()
         .map(|a| IFileWalkArg::opt(*a))
@@ -5720,29 +5741,6 @@ mod tests {
         assert!(big.is_err(), "u64 2^63 was written as an inline Int");
     }
 
-    /// A thread that ends frees the schema conversions it cached. A sourced
-    /// function may spawn short-lived threads that call manifolds, so a cache
-    /// outliving its thread would grow with every such call.
-    #[test]
-    fn cschema_cache_is_freed_when_its_thread_ends() {
-        let schema: &'static Schema = Box::leak(Box::new(parse_schema("i4").expect("parse schema")));
-        let key = schema as *const Schema as usize;
-        // Joined explicitly: a scope may end before its threads' locals are
-        // destroyed, and the assertion is about what those locals free.
-        let handles: Vec<_> = (0..4)
-            .map(|_| {
-                std::thread::spawn(move || {
-                    cschema_of(schema);
-                })
-            })
-            .collect();
-        for h in handles {
-            h.join().expect("thread");
-        }
-        let live = LIVE_CSCHEMAS.lock().unwrap().iter().filter(|k| **k == key).count();
-        assert_eq!(live, 0, "cached schema conversions outlived their threads");
-    }
-
     /// Write `value` as `schema_str` into a zeroed 16-byte slot guarded by
     /// sentinel bytes; returns the slot or the thrown message.
     unsafe fn write_slot<T: ToVoidstar>(schema_str: &str, value: T) -> Result<[u8; 32], String> {
@@ -5903,7 +5901,8 @@ mod tests {
         value: &T,
         compression: u8,
     ) -> T {
-        let schema = parse_schema(schema_str).expect("parse schema");
+        let schema_c = ParsedSchema::parse(schema_str).expect("parse schema");
+        let schema = CSchema::tree(&*schema_c).clone();
         let body = {
             let _recur = RecurScope::enter(&schema);
             let total = value.shm_size(&schema).max(1);
@@ -5931,7 +5930,7 @@ mod tests {
         // point the walk's base at its position inside the packet.
         let base = packet.as_ptr().add(PKT_HEADER_SIZE);
         TEST_BASE.with(|b| b.set(Some(base as usize)));
-        let out = get_value::<T>(packet.as_ptr(), &schema);
+        let out = get_value::<T>(packet.as_ptr(), &schema_c);
         TEST_BASE.with(|b| b.set(None));
         out
     }
