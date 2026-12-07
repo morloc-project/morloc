@@ -102,6 +102,7 @@ copyState oldIdx newIdx = do
       , stateLangRegistry = stateLangRegistry s
       , stateExportGroups = stateExportGroups s
       , stateManifoldLang = stateManifoldLang s
+      , stateWireChecked = stateWireChecked s
       , stateNativeRecEntries = stateNativeRecEntries s
       , stateRecursionTargets = stateRecursionTargets s
       , stateWhereOwner = stateWhereOwner s

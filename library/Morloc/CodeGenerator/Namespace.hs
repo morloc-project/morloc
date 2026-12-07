@@ -82,6 +82,11 @@ module Morloc.CodeGenerator.Namespace
   , NativeArg (..)
   , SerialExpr (..)
   , NativeExpr (..)
+  , IntrSlot (..)
+  , slotSchema
+  , WireSchema
+  , wsConcrete
+  , wsGeneral
   , VarRead (..)
   , LoopBody (..)
   , loopBodyBreaks
@@ -180,6 +185,7 @@ module Morloc.CodeGenerator.Namespace
   ) where
 
 import Morloc.CodeGenerator.Nominal
+import Morloc.CodeGenerator.SchemaText (WireSchema, wsConcrete, wsGeneral)
 import Data.Foldable (toList)
 import Control.Monad.Identity (Identity (..), runIdentity)
 import Data.Functor.Const (Const (..))
@@ -874,6 +880,20 @@ data SerialExpr
 data VarRead = KeptRead | LastRead
   deriving (Show, Eq, Ord)
 
+-- | What an intrinsic node knows at compile time: the wire schema of the
+-- value it reads or writes, the user-facing type name @typeof yields, or
+-- that a @close on a path unlinks a temporary file.
+data IntrSlot
+  = NoSlot
+  | SlotSchema WireSchema
+  | SlotTypeName Text
+  | SlotCloseTmp
+  deriving (Show, Eq, Ord)
+
+slotSchema :: IntrSlot -> Maybe WireSchema
+slotSchema (SlotSchema ws) = Just ws
+slotSchema _ = Nothing
+
 data NativeExpr
   = ManN NativeManifold
   | AppExeN TypeF ExecutableExpressionPool [NativeArg]
@@ -910,9 +930,7 @@ data NativeExpr
   | EvalN TypeF NativeExpr
   | CoerceN Coercion TypeF NativeExpr
   | IfN TypeF NativeExpr NativeExpr NativeExpr
-  | IntrinsicN TypeF Intrinsic (Maybe Text) [NativeExpr]
-  -- ^ The Maybe Text is the precomputed schema string for the data arg
-  -- (Nothing for compile-time intrinsics that are resolved by Reduce)
+  | IntrinsicN TypeF Intrinsic IntrSlot [NativeExpr]
   | MapOptionalN TypeF TypeF Source NativeExpr
   -- ^ Lift a source function through an Optional. First TypeF is the
   -- result type (the outer optional in user-facing form). Second TypeF
@@ -922,7 +940,7 @@ data NativeExpr
   -- that expandSerialize\/expandDeserialize do for SerialPack inside
   -- SerialOptional. Used by Serialize.hs to wrap intrinsic results
   -- (@load) whose user-facing optional type wraps a Packable inner.
-  | WireToNativeN TypeF SerialAST Intrinsic Text [NativeExpr]
+  | WireToNativeN TypeF SerialAST Intrinsic WireSchema [NativeExpr]
   -- ^ A runtime intrinsic that decodes a value (@read, @load, @unpack,
   -- @cellget), called with its schema and arguments, and the decoded value
   -- given its native form as a received argument is: decoded into the form
@@ -1366,9 +1384,9 @@ data NativeExpr_ nm se ne sr nr
   | EvalN_ TypeF ne
   | CoerceN_ Coercion TypeF ne
   | IfN_ TypeF ne ne ne
-  | IntrinsicN_ TypeF Intrinsic (Maybe Text) [ne]
+  | IntrinsicN_ TypeF Intrinsic IntrSlot [ne]
   | MapOptionalN_ TypeF TypeF Source ne
-  | WireToNativeN_ TypeF SerialAST Intrinsic Text [ne]
+  | WireToNativeN_ TypeF SerialAST Intrinsic WireSchema [ne]
   | NativeToWireN_ TypeF SerialAST ne
   | LoopN_ TypeF [(Int, ne)] (LoopBody ne se ne)
 

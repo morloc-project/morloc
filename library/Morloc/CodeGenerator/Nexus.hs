@@ -62,6 +62,7 @@ import qualified Morloc.CodeGenerator.IFile as IFile
 import qualified Morloc.CodeGenerator.NumericLiteral as NL
 import qualified Morloc.CodeGenerator.Serial as Serial
 import Morloc.CodeGenerator.Serial (WireScalar (..), WireShape (..), wireShape, generalTypeToSerialAST)
+import Morloc.CodeGenerator.Grammars.Common (dumpSchemaPairs)
 import qualified Morloc.Config as MC
 import Morloc.Data.Doc (concatWith, hardline, indent, line, pretty, render, squotes, vcat, (<+>))
 import Morloc.Data.Json
@@ -100,7 +101,7 @@ data FData = FData
   , fdataMid :: Int
   , fdataType :: Type
   , fdataSubSockets :: [Socket]
-  , fdataArgSchemas :: [Text]
+  , fdataArgSchemas :: [WireSchema]
   , fdataArgAsts :: [SerialAST]
     -- ^ Per-arg SerialAST, index-aligned with 'fdataArgSchemas'.
   , fdataReturnAst :: SerialAST
@@ -117,6 +118,27 @@ data FData = FData
   , fdataDims :: [Text]
   }
 
+-- | The arm field schemas of each argument of a command, as its final
+-- argument list (after inheritance) documents it: a sum-type argument's,
+-- else none. The lists are aligned, which 'generate' has checked.
+argArmSchemas :: [CmdArg] -> [SerialAST] -> MorlocMonad [[(Text, [Text])]]
+argArmSchemas args asts = mapM one (zipSame args asts)
+  where
+    one (CmdArgAlt _, ast) = altArmFieldSchemas ast
+    one _ = return []
+
+wireOf :: Int -> SerialAST -> MorlocMonad WireSchema
+wireOf i = MM.liftEither . Serial.wireSchema i
+
+-- | The wire schema of a tree 'generalTypeToSerialAST' built, which names
+-- no concrete type, so its two texts are one.
+generalWireOf :: Int -> SerialAST -> MorlocMonad WireSchema
+generalWireOf i ast = do
+  ws <- wireOf i ast
+  CM.unless (wsConcrete ws == wsGeneral ws) . MM.throwCompilerBugAt i $
+    "a general type's wire schema carries a concrete-type hint:" <+> pretty (wsConcrete ws)
+  return ws
+
 data GastData = GastData
   { commandName :: Text
     -- ^ CLI subcommand name (post `--' @name` rename if any).
@@ -132,7 +154,7 @@ data GastData = GastData
   , commandReturnGeneralSchema :: Text
     -- ^ Hint-stripped return schema. Same role as
     -- 'fdataReturnGeneralSchema'.
-  , commandArgSchemas :: [Text]
+  , commandArgSchemas :: [WireSchema]
   , commandArgAsts :: [SerialAST]
     -- ^ Per-arg SerialAST, index-aligned with 'commandArgSchemas'.
   , commandReturnAst :: SerialAST
@@ -388,13 +410,14 @@ getFData (t, i, lang, doc, sockets) = do
   -- Serial.makeSerialAST as an unlocalized raw-TypeF dump.
   checkExportedHigherOrder i name' t
   (argAsts, returnAst) <- makeSerialASTs i lang t
-  let argSchemas    = map (render . Serial.serialAstToSchema . Serial.closedRoot) argAsts
-      returnSchema  = render (Serial.serialAstToSchema (Serial.closedRoot returnAst))
-      returnGeneral = render (Serial.serialAstToGeneralSchema (Serial.closedRoot returnAst))
+  argWire0 <- mapM (wireOf i) argAsts
+  returnWire <- wireOf i returnAst
+  let returnSchema  = wsConcrete returnWire
+      returnGeneral = wsGeneral returnWire
   -- Validate wire-shape constraints and default values now that the
   -- SerialASTs are in hand. The rendered schema texts are reused
   -- here so the validator never re-renders.
-  validateArgSpecs i (cmdDocArgs doc) argAsts argSchemas
+  validateArgSpecs i (cmdDocArgs doc) argAsts (map wsConcrete argWire0)
   validateReturnMime i (cmdDocRetMime doc) returnAst
   dims <- dimConstraints i
   registry <- MM.gets stateLangRegistry
@@ -408,7 +431,7 @@ getFData (t, i, lang, doc, sockets) = do
       , fdataDims = dims
       , fdataType = t
       , fdataSubSockets = sockets
-      , fdataArgSchemas = argSchemas
+      , fdataArgSchemas = argWire0
       , fdataArgAsts = argAsts
       , fdataReturnAst = returnAst
       , fdataReturnSchema = returnSchema
@@ -553,10 +576,11 @@ annotateGasts (x0@(AnnoS (Idx i gtype) _ _), docs) = do
   checkExportedHigherOrder i gname gtype
 
   (retAst, argAsts) <- makeGastSerialASTs i gtype
-  let returnSchema  = render (Serial.serialAstToSchema (Serial.closedRoot retAst))
-      returnGeneral = render (Serial.serialAstToGeneralSchema (Serial.closedRoot retAst))
-      argSchemas    = map (render . Serial.serialAstToSchema . Serial.closedRoot) argAsts
-  validateArgSpecs i (cmdDocArgs docs) argAsts argSchemas
+  returnWire <- generalWireOf i retAst
+  argWire0 <- mapM (generalWireOf i) argAsts
+  let returnSchema  = wsConcrete returnWire
+      returnGeneral = wsGeneral returnWire
+  validateArgSpecs i (cmdDocArgs docs) argAsts (map wsConcrete argWire0)
   validateReturnMime i (cmdDocRetMime docs) retAst
   dims <- dimConstraints i
   expr <- toNexusExpr x0
@@ -572,7 +596,7 @@ annotateGasts (x0@(AnnoS (Idx i gtype) _ _), docs) = do
       , commandExpr = expr
       , commandReturnSchema = returnSchema
       , commandReturnGeneralSchema = returnGeneral
-      , commandArgSchemas = argSchemas
+      , commandArgSchemas = argWire0
       , commandArgAsts = argAsts
       , commandReturnAst = retAst
       }
@@ -612,7 +636,7 @@ annotateGasts (x0@(AnnoS (Idx i gtype) _ _), docs) = do
       MM.throwSourcedError ri $ what <+> pretty rt <+> "needs its instance, which no language here can call"
 
     type2schema :: Type -> MorlocMonad Text
-    type2schema t = (render . Serial.serialAstToSchema . Serial.closedRoot) <$> generalTypeToSerialAST i t
+    type2schema t = generalTypeToSerialAST i t >>= fmap wsConcrete . generalWireOf i
 
     -- Construct an IFileWalkX node for a unified IFile pattern walk.
     -- Used by every IFile-routing case in toNexusExpr (BracketSlice,
@@ -1630,8 +1654,8 @@ altVariantArms _ = Nothing
 -- | The wire schema of each field of each arm, each made self-contained:
 -- an arm's field may refer back to the type it belongs to, and the nexus
 -- reads a field's value on its own.
-altArmFieldSchemas :: SerialAST -> [(Text, [Text])]
-altArmFieldSchemas ast = [(n, map (render . Serial.serialAstToSchema . Serial.closedRoot) fs) | (n, fs) <- altArmFieldAsts ast]
+altArmFieldSchemas :: SerialAST -> MorlocMonad [(Text, [Text])]
+altArmFieldSchemas ast = mapM (\(n, fs) -> (,) n <$> mapM (fmap wsConcrete . MM.liftEither . Serial.wireSchemaOf) fs) (altArmFieldAsts ast)
 
 altArmFieldAsts :: SerialAST -> [(Text, [SerialAST])]
 altArmFieldAsts ast0 = case peelPack ast0 of
@@ -1658,7 +1682,7 @@ validateGroup loc r ast = case peelGroupAst ast of
           entryLoc <> ": the field's wire schema refers back to" <+> squotes (pretty n) <+> "outside any declaration of it"
         Just subAst -> case entry of
           Right opt -> do
-            let subSchema = render (Serial.serialAstToSchema (Serial.closedRoot subAst))
+            subSchema <- wsConcrete <$> MM.liftEither (Serial.wireSchemaOf subAst)
             checkManyWire entryLoc (argOptDocMany opt) subAst subSchema
             checkDefault entryLoc subAst (argOptDocDefault opt)
             when (argOptDocForm opt == Just FormTable) $ MM.throwRejected $
@@ -2951,6 +2975,8 @@ data ManifestInputs = ManifestInputs
   , miBuildTime           :: !Int
   , miDaemonSets          :: ![(Lang, LR.LangRegistryEntry)]
   , miFData               :: ![FData]
+  , miArgArms             :: !(Map.Map Text [[(Text, [Text])]])
+    -- ^ Each command's arm field schemas per argument, by term name
   , miGasts               :: ![GastData]
   , miLangToPool          :: !(Lang -> Int)
   , miIndexToGroup        :: !(Map.Map Int Text)
@@ -3180,7 +3206,7 @@ buildManifest ManifestInputs{..} =
         , ("needed_pools", jsonArr (map (jsonInt . miLangToPool . socketLang) (fdataSubSockets fd)))
         , ("desc", jsonStrArr (cmdDocDesc (fdataCmdDocSet fd)))
         , ("epilogues", jsonArr (map jsonStrArr (cmdDocEpilogues (fdataCmdDocSet fd))))
-        , ("args", argsJson (cmdDocArgs (fdataCmdDocSet fd)) (fdataArgSchemas fd) (fdataArgAsts fd))
+        , ("args", argsJson (cmdDocArgs (fdataCmdDocSet fd)) (fdataArgSchemas fd) (armsOf (fdataTermName fd)) (fdataArgAsts fd))
         , ("return", returnJson (fdataReturnSchema fd) (fdataReturnGeneralSchema fd) (fst (cmdDocRet (fdataCmdDocSet fd))) (snd (cmdDocRet (fdataCmdDocSet fd))) (cmdDocRetMime (fdataCmdDocSet fd)))
         , ("constraints", jsonArr (fdataDims fd))
         , ("internal", jsonBool (isInternalTerminalName (fdataTermName fd)))
@@ -3209,7 +3235,7 @@ buildManifest ManifestInputs{..} =
         , ("type", jsonStr "pure")
         , ("desc", jsonStrArr (cmdDocDesc (commandDocs g)))
         , ("epilogues", jsonArr (map jsonStrArr (cmdDocEpilogues (commandDocs g))))
-        , ("args", argsJson (cmdDocArgs (commandDocs g)) (commandArgSchemas g) (commandArgAsts g))
+        , ("args", argsJson (cmdDocArgs (commandDocs g)) (commandArgSchemas g) (armsOf (commandTermName g)) (commandArgAsts g))
         , ("return", returnJson (commandReturnSchema g) (commandReturnGeneralSchema g) (fst (cmdDocRet (commandDocs g))) (snd (cmdDocRet (commandDocs g))) (cmdDocRetMime (commandDocs g)))
         , ("expr", exprToJson (commandExpr g))
         , ("constraints", jsonArr (commandDims g))
@@ -3299,29 +3325,32 @@ buildManifest ManifestInputs{..} =
     -- @n@ counts the positionals seen so far, so a positional's published
     -- key is its 1-based place among them rather than its place among all
     -- arguments; options and flags do not occupy a numbered slot.
-    argsJson :: [CmdArg] -> [Text] -> [SerialAST] -> Text
-    argsJson docArgs schemas asts =
-      jsonArr (walk 1 docArgs schemas asts)
+    armsOf name = Map.findWithDefault [] name miArgArms
+
+    argsJson :: [CmdArg] -> [WireSchema] -> [[(Text, [Text])]] -> [SerialAST] -> Text
+    argsJson docArgs schemas arms asts =
+      jsonArr (walk 1 docArgs (zipSame schemas arms) asts)
       where
         nextPos n (CmdArgPos _) = n + 1
         nextPos n _ = n
 
-        walk :: Int -> [CmdArg] -> [Text] -> [SerialAST] -> [Text]
+        walk :: Int -> [CmdArg] -> [(WireSchema, [(Text, [Text])])] -> [SerialAST] -> [Text]
         walk _ [] _ _ = []
         -- Flags consume a schema slot but emit no `schema` field.
         walk n (a@(CmdArgFlag _) : rest) (_ : ss) (_ : as) =
           argToJson (Docstrings.argKey n a) Nothing Nothing Nothing [] [] a : walk (nextPos n a) rest ss as
-        walk n (a : rest) (s : ss) (ast : as) =
-          let armSchemas = case a of
+        walk n (a : rest) ((w, argArms) : ss) (ast : as) =
+          let s = wsConcrete w
+              armSchemas = case a of
                 CmdArgAlt _ ->
                   [ (Key (arm <> "/" <> MT.pack (show i)), fs)
-                  | (arm, fss) <- altArmFieldSchemas ast
+                  | (arm, fss) <- argArms
                   , (i, fs) <- indexed fss ]
                 _ -> []
               entryShapes = case a of
                 CmdArgGrp _ -> groupEntryShapes ast
                 _ -> []
-              gen = render (Serial.serialAstToGeneralSchema (Serial.closedRoot ast))
+              gen = wsGeneral w
           in argToJson (Docstrings.argKey n a) (Just s) (Just gen) (Just (wireShape ast)) armSchemas entryShapes a
                : walk (nextPos n a) rest ss as
         walk _ (_ : _) _ _ =
@@ -3439,7 +3468,7 @@ generate cs rASTs helperRASTs = do
 
   -- An inherited argument list must still align with the command's own
   -- wire forms, which the manifest pairs it with.
-  let aligned :: Text -> [CmdArg] -> [Text] -> [SerialAST] -> MorlocMonad ()
+  let aligned :: Text -> [CmdArg] -> [WireSchema] -> [SerialAST] -> MorlocMonad ()
       aligned name args schemas asts =
         CM.unless (length args == length schemas && length schemas == length asts) $
           MM.throwCompilerBug $
@@ -3450,6 +3479,9 @@ generate cs rASTs helperRASTs = do
     aligned (fdataTermName fd) (cmdDocArgs (fdataCmdDocSet fd)) (fdataArgSchemas fd) (fdataArgAsts fd)
   CM.forM_ gasts $ \g ->
     aligned (commandTermName g) (cmdDocArgs (commandDocs g)) (commandArgSchemas g) (commandArgAsts g)
+  argArms <- fmap Map.fromList . sequence $
+    [ (,) (fdataTermName fd) <$> argArmSchemas (cmdDocArgs (fdataCmdDocSet fd)) (fdataArgAsts fd) | fd <- fdata ]
+      <> [ (,) (commandTermName g) <$> argArmSchemas (cmdDocArgs (commandDocs g)) (commandArgAsts g) | g <- gasts ]
 
   -- Every action has a replay plan, and every planned replay entry was
   -- emitted.
@@ -3579,7 +3611,8 @@ generate cs rASTs helperRASTs = do
     let i = Map.findWithDefault 0 ev streamMids
         t = typeOf tu
     ast <- generalTypeToSerialAST i t
-    return (ev, (renderCliType t, render (Serial.serialAstToGeneralSchema (Serial.closedRoot ast))))
+    ws <- generalWireOf i ast
+    return (ev, (renderCliType t, wsGeneral ws))
 
   -- The batch type is recorded from the command's signature before the
   -- resolution that argument and return types get, so its named types are
@@ -3596,6 +3629,10 @@ generate cs rASTs helperRASTs = do
   recordTypes <- collectRecordTypes
   dataTypes <- collectDataTypes
 
+  dumpSchemaPairs $
+    [ (wsConcrete w, Just (wsGeneral w)) | w <- concatMap fdataArgSchemas fdata <> concatMap commandArgSchemas gasts ]
+      <> [ (fdataReturnSchema fd, Just (fdataReturnGeneralSchema fd)) | fd <- fdata ]
+      <> [ (commandReturnSchema g, Just (commandReturnGeneralSchema g)) | g <- gasts ]
   poolEntries <- CM.forM daemonSets $ \(lang, _) -> (,) lang <$> MM.registeredLang (flip LR.lookupLang) lang
   let manifestJson =
         buildManifest
@@ -3605,6 +3642,7 @@ generate cs rASTs helperRASTs = do
             , miBuildTime           = buildTime
             , miDaemonSets          = poolEntries
             , miFData               = fdata
+            , miArgArms             = argArms
             , miGasts               = gasts
             , miLangToPool          = langToPoolIndex
             , miIndexToGroup        = indexToGroup

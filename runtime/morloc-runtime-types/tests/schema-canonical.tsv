@@ -96,3 +96,17 @@ aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 a^11	refuse	refuse
 t2&11m11x?^11^11	refuse	refuse
 &1Am11x?&1B^1A	refuse	refuse
+# Every binder opens a level as parsed, whether or not anything refers to it.
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&1Ai4	refuse	refuse
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&1A&1Bm11x?^1A	refuse	refuse
+# Grammar: only the codes, widths and counts the parser reads.
+*	refuse	refuse
+i3	refuse	refuse
+u0	refuse	refuse
+f2	refuse	refuse
+a:i4	refuse	refuse
+m19xi4	refuse	refuse
+m11xi4j	refuse	refuse
+# A node may not hold itself through record or tuple fields alone.
+&1Am11x^1A	refuse	refuse
+&1At2j^1A	refuse	refuse

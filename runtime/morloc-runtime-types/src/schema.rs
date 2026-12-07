@@ -1159,7 +1159,7 @@ struct GraphNode {
 /// The graph of a schema: one node per node of the tree, a back-reference an
 /// edge to the declaration enclosing it.
 fn schema_graph(root: &Schema) -> Result<Vec<GraphNode>, MorlocError> {
-    fn add(s: &Schema, scope: &mut Vec<(String, usize)>, nodes: &mut Vec<GraphNode>, depth: usize) -> Result<usize, MorlocError> {
+    fn add(s: &Schema, scope: &mut Vec<(String, usize)>, nodes: &mut Vec<GraphNode>) -> Result<usize, MorlocError> {
         if s.serial_type == SerialType::Recur {
             let name = s.name.as_deref().unwrap_or("");
             return match scope.iter().rev().find(|(n, _)| n == name) {
@@ -1181,7 +1181,7 @@ fn schema_graph(root: &Schema) -> Result<Vec<GraphNode>, MorlocError> {
         let mut own_depth = 0;
         let mut kid = |c: &Schema, cur: &mut String, scope: &mut Vec<(String, usize)>, nodes: &mut Vec<GraphNode>| -> Result<(), MorlocError> {
             pieces.push(std::mem::take(cur));
-            kids.push(add(c, scope, nodes, depth + 1)?);
+            kids.push(add(c, scope, nodes)?);
             Ok(())
         };
         match s.serial_type {
@@ -1264,7 +1264,7 @@ fn schema_graph(root: &Schema) -> Result<Vec<GraphNode>, MorlocError> {
         Ok(id)
     }
     let mut nodes = Vec::new();
-    add(root, &mut Vec::new(), &mut nodes, 0)?;
+    add(root, &mut Vec::new(), &mut nodes)?;
     Ok(nodes)
 }
 

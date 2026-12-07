@@ -57,7 +57,7 @@ borrowCases =
           @?= [1]
     -- a part of a type that may not be borrowed is a value
     , testCase "spec-own-6-9" $
-        borrowsIf ((/= cheap) . typeFof) [(1, par 5)] (LoopNLet 10 (IntrinsicN cheap IntrCtorField Nothing [rd 1, StrN fv "Link", IntN fv 0]) (LoopNLet 11 (field 1) (cont [rd 11])))
+        borrowsIf ((/= cheap) . typeFof) [(1, par 5)] (LoopNLet 10 (IntrinsicN cheap IntrCtorField NoSlot [rd 1, StrN fv "Link", IntN fv 0]) (LoopNLet 11 (field 1) (cont [rd 11])))
           @?= [1, 11]
     -- an index bound twice is never a borrow, nor is a local replaced by it
     , testCase "spec-own-6-8" $
@@ -73,7 +73,7 @@ borrowCases =
           @?= []
     -- a match whose arm binds a type that may not be borrowed owns its value
     , testCase "spec-own-6-12" $
-        borrowsIf ((/= cheap) . typeFof) [(1, par 5)] (LoopNLet 10 (IfN ty (tag 1 "Link") (NativeLetN 11 (IntrinsicN cheap IntrCtorField Nothing [rd 1, StrN fv "Link", IntN fv 0]) (rd 11)) (rd 1)) (cont [rd 10]))
+        borrowsIf ((/= cheap) . typeFof) [(1, par 5)] (LoopNLet 10 (IfN ty (tag 1 "Link") (NativeLetN 11 (IntrinsicN cheap IntrCtorField NoSlot [rd 1, StrN fv "Link", IntN fv 0]) (rd 11)) (rd 1)) (cont [rd 10]))
           @?= []
     -- a conditional on anything but constructor tags owns its value
     , testCase "spec-own-6-13" $
@@ -87,7 +87,7 @@ borrowCases =
     -- a nested pattern: a test of both tags, bound to a local, then a field
     -- of a field
     , testCase "spec-own-6-16" $
-        borrows [(1, par 5)] (cont [IfN ty (NativeLetN 12 (IfN ty (tag 1 "Link") (IntrinsicN ty IntrTagTest Nothing [field 1, StrN fv "Link"]) (LogN fv False)) (rd 12)) (NativeLetN 11 (IntrinsicN ty IntrCtorField Nothing [field 1, StrN fv "Link", IntN fv 1]) (rd 11)) (rd 1)])
+        borrows [(1, par 5)] (cont [IfN ty (NativeLetN 12 (IfN ty (tag 1 "Link") (IntrinsicN ty IntrTagTest NoSlot [field 1, StrN fv "Link"]) (LogN fv False)) (rd 12)) (NativeLetN 11 (IntrinsicN ty IntrCtorField NoSlot [field 1, StrN fv "Link", IntN fv 1]) (rd 11)) (rd 1)])
           @?= [1, 11]
     -- a let in a serial body naming part of a borrow is a borrow, and so
     -- is one naming part of it
@@ -102,10 +102,10 @@ borrowCases =
     ]
   where
     par i = BndVarN ty i KeptRead
-    tag i n = IntrinsicN ty IntrTagTest Nothing [rd i, StrN fv n]
-    failed = IntrinsicN ty IntrThrow Nothing [StrN fv "no clause matched the argument"]
+    tag i n = IntrinsicN ty IntrTagTest NoSlot [rd i, StrN fv n]
+    failed = IntrinsicN ty IntrThrow NoSlot [StrN fv "no clause matched the argument"]
     cheap = VarF (FV (TV "i") (CV "i"))
-    field i = IntrinsicN ty IntrCtorField Nothing [rd i, StrN fv "Link", IntN fv 1]
+    field i = IntrinsicN ty IntrCtorField NoSlot [rd i, StrN fv "Link", IntN fv 1]
     borrows = borrowsIf (const True)
     borrowsIf ok starts b = Set.toList (loopBorrowLocals ok (Set.singleton 5) (RN (LoopN ty starts b)))
 

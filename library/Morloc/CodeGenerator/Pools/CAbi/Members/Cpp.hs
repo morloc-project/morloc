@@ -98,8 +98,7 @@ import Morloc.CodeGenerator.Serial
   , wireSerialAstToType
   , containsFunT
   , containsEffectT
-  , serialAstToSchema
-  , closedRoot
+  , wireSchemaOf
   , shallowType
   , isSerializable
   )
@@ -535,7 +534,8 @@ data CppTranslatorState = CppTranslatorState
   -- back-reference naming one of these is legitimate and renders as that
   -- name; the leak diagnostic is for recursive ALIASES, which have no
   -- generated form and would reach the pool as a bare morloc identifier.
-  , translatorSchemas :: Map.Map Text Int
+  , translatorSchemas :: Map.Map Text (Int, Text)
+  , translatorSchemaFaults :: [MorlocError]
   -- The merged C++ concrete scope (the same scope @pairEval@ consults).
   -- 'cppTypeOf' uses it as ground truth to distinguish two cases that
   -- otherwise produce identical-looking @FV gv (CV gv)@ FVars:
@@ -645,6 +645,7 @@ instance Defaultable CppTranslatorState where
       , translatorVariantNames = Set.empty
       , translatorDataNames = Set.empty
       , translatorSchemas = Map.empty
+      , translatorSchemaFaults = []
       , translatorCScope = Map.empty
       , translatorDebugInfo = \_ -> ("", "")
       , translatorTraceInfo = \_ -> Nothing
@@ -698,20 +699,33 @@ resetCounter = do
   s <- CMS.get
   CMS.put $ s {translatorCounter = 0}
 
-cppRegisterSchema :: Text -> CppTranslator Int
-cppRegisterSchema schema = do
+cppRegisterSchema :: WireSchema -> CppTranslator Int
+cppRegisterSchema ws = do
   s <- CMS.get
-  case Map.lookup schema (translatorSchemas s) of
-    Just sid -> return sid
+  case Map.lookup (wsConcrete ws) (translatorSchemas s) of
+    Just (sid, _) -> return sid
     Nothing -> do
       let sid = Map.size (translatorSchemas s)
-      CMS.put $ s {translatorSchemas = Map.insert schema sid (translatorSchemas s)}
+      CMS.put $ s {translatorSchemas = Map.insert (wsConcrete ws) (sid, wsGeneral ws) (translatorSchemas s)}
       return sid
 
-getCppSchemaTable :: CppTranslator [Text]
+-- | A value built from a schema, or the default with the fault recorded for
+-- 'translate' to raise.
+cppFaulting :: a -> Either MorlocError a -> CppTranslator a
+cppFaulting dflt = either (\e -> CMS.modify (\s -> s {translatorSchemaFaults = e : translatorSchemaFaults s}) >> return dflt) return
+
+cppSchemaId :: SerialAST -> CppTranslator Int
+cppSchemaId ast = case wireSchemaOf ast of
+  Right ws -> cppRegisterSchema ws
+  Left e -> cppFaulting 0 (Left e)
+
+cppSchemaText :: SerialAST -> CppTranslator Text
+cppSchemaText ast = cppFaulting "" (wsConcrete <$> wireSchemaOf ast)
+
+getCppSchemaTable :: CppTranslator [(Text, Maybe Text)]
 getCppSchemaTable = do
   m <- CMS.gets translatorSchemas
-  return $ map fst $ sortBy (comparing snd) $ Map.toList m
+  return [(c, if g == c then Nothing else Just g) | (c, (_, g)) <- sortBy (comparing (fst . snd)) (Map.toList m)]
 
 translate :: [Source] -> [SerialManifold] -> MorlocMonad Script
 translate srcs es = do
@@ -786,10 +800,12 @@ translate srcs es = do
       pool = if noMoves then emptyPoolPlan else planPool cppCaps es
       ((code, headers), stEnd) = CMS.runState (makeCppCode depGuards labels srcs' es universalScopeMap closureTable stageTable nativeEntries) translatorState
   mapM_ (MM.throwRejected . ("C++ pool:" <+>) . pretty) (translatorErrors stEnd)
+  mapM_ MM.throwError (reverse (translatorSchemaFaults stEnd))
   when checkOn $
     case concatMap (checkOne pool) (translatorLowered stEnd) of
       [] -> return ()
       vs -> MM.throwCompilerBug ("C++ pool: ownership check failed (OWN-1):" <+> vsep (map pretty vs))
+  dumpSchemaPairs (CMS.evalState getCppSchemaTable stEnd <> closurePairs closureTable)
 
   -- The generated headers' directory is searched first, so that a stale
   -- copy of one in a source directory never shadows it.
@@ -904,7 +920,8 @@ makeCppCode depGuards labels srcs es univeralScopeMap closureTable0 stageTable n
           ++ valueChecks
 
   -- build the program (translates each manifold tree)
-  program <- buildProgramM labels templates includeDocs [] es (translateSegment closureGen) getCppSchemaTable (Map.map closureSchemaTexts closureTable)
+  closureTexts <- traverse (cppFaulting ([], [], "") . closureSchemaTexts) closureTable
+  program <- buildProgramM labels templates includeDocs [] es (translateSegment closureGen) getCppSchemaTable closureTexts
 
   -- create and return complete pool script
   return (CP.printProgram serializationCode signatures closureWrappers program, headers)
@@ -1005,20 +1022,20 @@ cppWithWire v ast k = do
 -- | A self-contained packet of a native value, as bytes.
 cppToBytes :: MDoc -> SerialAST -> CppTranslator MDoc
 cppToBytes v ast = do
-  sid <- cppRegisterSchema (render (serialAstToSchema (closedRoot ast)))
+  sid <- cppSchemaId ast
   cppWithWire v ast (\e -> "_mlc_reify_capture(" <> e <> ", mlc_schema_table[" <> pretty sid <> "])")
 
 -- | Serialize a native value by its wire form.
 cppEncode :: MDoc -> SerialAST -> CppTranslator MDoc
 cppEncode v ast = do
-  sid <- cppRegisterSchema (render (serialAstToSchema (closedRoot ast)))
+  sid <- cppSchemaId ast
   cppWithWire v ast (\e -> "_put_value(" <> e <> ", mlc_schema_table[" <> pretty sid <> "])")
 
 -- | Deserialize a packet by its wire form into a value of the given C++
 -- type: a closure is reflected into a proxy that calls back to its home.
 cppDecode :: MDoc -> MDoc -> SerialAST -> CppTranslator MDoc
 cppDecode pkt typeStr ast = do
-  sid <- cppRegisterSchema (render (serialAstToSchema (closedRoot ast)))
+  sid <- cppSchemaId ast
   case ast of
     SerialClosure ins out -> do
       let cloInit =
@@ -2049,7 +2066,7 @@ PROPAGATE_ERROR(errmsg)|]
     , lcReflectClosure = \pkt s ->
         case s of
           SerialClosure ins out -> do
-            tupSid <- cppRegisterSchema (render (serialAstToSchema (closedRoot s)))
+            tupSid <- cppSchemaId s
             let cloInit =
                   "_get_value<" <> pretty cppClosureWireTupleName <> ">(" <> pkt
                     <> ", mlc_schema_table[" <> pretty tupSid <> "])"
@@ -2220,6 +2237,7 @@ PROPAGATE_ERROR(errmsg)|]
             return (if twin then dispatcher mname else mname)
     , lcMakeLambda = \_ sig _ -> makeLambda sig
     , lcRegisterSchema = cppRegisterSchema
+    , lcSchemaFault = \e -> cppFaulting () (Left e)
     , lcTableImportFn = Nothing
     }
   where
@@ -2498,6 +2516,7 @@ cppCacheBody ::
   CppTranslator PoolDocs
 cppCacheBody resSa lbl midx args bodyPool = do
   wrapIdx <- getCounter
+  resSchema <- cppSchemaText resSa
   let suffix = pretty wrapIdx
       hp = "__morloc_"
       keyVar = hp <> "ck_" <> suffix
@@ -2511,7 +2530,6 @@ cppCacheBody resSa lbl midx args bodyPool = do
       schemasVar = hp <> "csc_" <> suffix
       labelLit = dquotes (pretty lbl)
       n = length args
-      resSchema = render (serialAstToSchema (closedRoot resSa))
   -- Per-arg setup: serialize native bindings to packets, route serial
   -- bindings through by name; both feed the packets array.
   preparedArgs <- mapM (prepareCppCacheArg wrapIdx) (indexed args)
@@ -2686,7 +2704,7 @@ prepareCppCacheArg ::
   (Int, (Arg TypeM, SerialAST)) ->
   CppTranslator (MDoc, Text, [MDoc])
 prepareCppCacheArg wrapIdx (j, (a@(Arg _ tm), sa)) = do
-  let schemaStr = render (serialAstToSchema (closedRoot sa))
+  schemaStr <- cppSchemaText sa
   case tm of
     Native _ -> do
       -- The packet exists only to key and store the cache entry, so its
@@ -2785,7 +2803,7 @@ cppClosureProxyLambda cloInit ins out = do
       a0Type <- cppTypeOf (serialAstToNativeType a0)
       a0Bytes <- cppToBytes "__x" a0
       restSig <- closureCppSig (map serialAstToNativeType rest) (serialAstToNativeType out)
-      restSid <- cppRegisterSchema (render (serialAstToSchema (closedRoot (SerialClosure rest out))))
+      restSid <- cppSchemaId (SerialClosure rest out)
       restProxy <- cppClosureProxyLambda "__o" rest out
       return
         [ "__c.apply1 = [__origin](const" <+> a0Type <> "& __x) -> std::function<" <> pretty restSig <> "> {"

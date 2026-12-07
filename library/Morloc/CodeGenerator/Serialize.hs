@@ -598,9 +598,9 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
         then return lit
         else do
           ast <- Serial.makeSerialAST m lang fullTf
-          return $ case ast of
-            SerialList _ _ _ e | scalarElement e -> builtLiteral ast fullTf lit
-            _ -> lit
+          case ast of
+            SerialList _ _ _ e | scalarElement e -> builtLiteral m ast fullTf lit
+            _ -> return lit
     nativeExpr m (MonoTuple v rs) =
       TupleN
         <$> inferVar v
@@ -627,9 +627,9 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
           -- reads the digits
           let digits = StrN <$> inferVar (Idx vIdx BT.str) <*> pure (T.pack (show x))
           case ast of
-            SerialPrim _ PI64 -> builtLiteral ast tf <$> digits
-            SerialPrim _ PU64 -> builtLiteral ast tf <$> digits
-            SerialPrim _ PUInt -> builtLiteral ast tf <$> digits
+            SerialPrim _ PI64 -> digits >>= builtLiteral m ast tf
+            SerialPrim _ PU64 -> digits >>= builtLiteral m ast tf
+            SerialPrim _ PUInt -> digits >>= builtLiteral m ast tf
             _ -> IntN <$> inferVar v <*> pure x
     nativeExpr _ (MonoStr v x) = StrN <$> inferVar v <*> pure x
     -- The complete type comes from the declaration, not from the arm being
@@ -673,10 +673,11 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
       ast <- Serial.makeSerialAST m lang tf
       sch <- Serial.schemaOfHeld m lang ast
       entries <- MM.gets stateNativeRecEntries
+      native <- holdsNatively ast
       let staysHere = maybe False (not . handleCrosses entries) (gatherHandles f)
       return $ case () of
-        _ | Serial.isSerializable ast && holdsNatively ast && staysHere -> IntrinsicN tf IntrGatherNative (Just sch) [f']
-          | Serial.isSerializable ast -> IntrinsicN tf IntrGather (Just sch) [f']
+        _ | Serial.isSerializable ast && native && staysHere -> IntrinsicN tf IntrGatherNative (SlotSchema sch) [f']
+          | Serial.isSerializable ast -> IntrinsicN tf IntrGather (SlotSchema sch) [f']
           | otherwise -> WireToNativeN tf ast IntrGather sch [f']
     nativeExpr m (MonoIntrinsic t@(Idx tidx _) IntrGatherPut [h, v]) = do
       tf <- inferType t
@@ -686,15 +687,16 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
       Serial.checkWriteDataType tidx IntrGatherPut (Serial.containsFunF vtf) (pretty (renderTypeFName vtf))
       ast <- Serial.makeSerialAST m lang vtf
       sch <- Serial.schemaOfHeld m lang ast
-      if Serial.isSerializable ast && holdsNatively ast
-        then return $ IntrinsicN tf IntrGatherPutNative (Just sch) [h', v']
+      native <- holdsNatively ast
+      if Serial.isSerializable ast && native
+        then return $ IntrinsicN tf IntrGatherPutNative (SlotSchema sch) [h', v']
         else do
           wire <- packDataArg m v'
           case wire of
             [w] -> do
               wast <- Serial.makeSerialAST m lang (typeFof w)
               wsch <- Serial.schemaOfHeld m lang wast
-              return $ IntrinsicN tf IntrGatherPut (Just wsch) [h', w]
+              return $ IntrinsicN tf IntrGatherPut (SlotSchema wsch) [h', w]
             _ -> MM.throwCompilerBugAt tidx "@gatherput: the batch did not pack to one value"
     -- FOLD-9: a fold in a forking pool whose handle crosses pools steps its
     -- batches from a temp-file stream; every other fold holds its slots here.
@@ -710,12 +712,12 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
       forks <- MM.registeredLang LR.registryForkWorkers lang
       if forks && crosses
         then case msch of
-          Just sch -> return $ IntrinsicN tf IntrFoldFile (Just sch) es
+          Just sch -> return $ IntrinsicN tf IntrFoldFile (SlotSchema sch) es
           Nothing ->
             MM.throwSourcedError tidx $
               "A" <+> pretty (langName lang) <+> "fold fed from another pool keeps its batches in a file,"
                 <+> "but its batch type" <+> squotes (pretty (renderTypeFName ltf)) <+> "has no wire form here."
-        else return $ IntrinsicN tf IntrFold msch es
+        else return $ IntrinsicN tf IntrFold (maybe NoSlot SlotSchema msch) es
     -- SIDE-10: a batch with no wire form here carries no schema.
     nativeExpr m (MonoIntrinsic t@(Idx tidx _) IntrFoldPut [s', h, c]) = do
       tf <- inferType t
@@ -725,7 +727,7 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
           let ctf = typeFof c'
           Serial.checkWriteDataType tidx IntrFoldPut (Serial.containsFunF ctf) (pretty (renderTypeFName ctf))
           msch <- batchSchema m ctf
-          return $ IntrinsicN tf IntrFoldPut msch es
+          return $ IntrinsicN tf IntrFoldPut (maybe NoSlot SlotSchema msch) es
         _ -> MM.throwCompilerBugAt tidx "@foldput expects 3 args"
     -- Runtime intrinsics (save/load, streams, @try, ...). The C functions
     -- are eager; an intrinsic declared with a suspension result reaches
@@ -785,8 +787,8 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
               return $ if Serial.isSerializable ast then Nothing else Just ast
             _ -> return mAst
           packed <- case (mAst', msch) of
-                (Just ast, Just sch) -> return $ WireToNativeN payloadTf ast intr sch es''
-                (Just _, Nothing) | intr == IntrReplay -> MM.throwCompilerBug $
+                (Just ast, SlotSchema sch) -> return $ WireToNativeN payloadTf ast intr sch es''
+                (Just _, _) | intr == IntrReplay -> MM.throwCompilerBug $
                   "@" <> pretty (intrinsicName intr) <+> "needs a packer but has no schema"
                 _ -> return $ IntrinsicN (if intr == IntrTry then innerTf else payloadTf) intr msch es''
           -- Reuse @try rather than a bespoke wrap: converting a raised
@@ -796,7 +798,7 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
           -- packer that raises is caught like any other failure.
           let wrapped
                 | isFallible =
-                    IntrinsicN innerTf IntrTry Nothing [thunkifyForTry packed]
+                    IntrinsicN innerTf IntrTry NoSlot [thunkifyForTry packed]
                 | otherwise = packed
           return wrapped
     nativeExpr m (MonoIntrinsic t@(Idx tidx _) intr es) = do
@@ -811,7 +813,7 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
       msch <- intrinsicSchema m intr tf es''
       mAst <- resultSerialAst m intr tf
       return $ case (mAst, msch) of
-        (Just ast, Just sch) -> WireToNativeN tf ast intr sch es''
+        (Just ast, SlotSchema sch) -> WireToNativeN tf ast intr sch es''
         _ -> IntrinsicN tf intr msch es''
 
     -- An R literal takes the form the R decoder gives its type (NATIVE-9):
@@ -819,9 +821,10 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
     -- A list of scalars and an I64/U64/UInt scalar go through it; R's own literal
     -- syntax already gives the decoder's form for other scalars and for
     -- lists of compound values (an R list), which spec-native-9-2 checks.
-    builtLiteral :: SerialAST -> TypeF -> NativeExpr -> NativeExpr
-    builtLiteral ast tf lit =
-      IntrinsicN tf IntrConform (Just (render (Serial.serialAstToSchema (Serial.closedRoot ast)))) [lit]
+    builtLiteral :: Int -> SerialAST -> TypeF -> NativeExpr -> MorlocMonad NativeExpr
+    builtLiteral m ast tf lit = do
+      ws <- either MM.throwError return (Serial.wireSchema m ast)
+      return (IntrinsicN tf IntrConform (SlotSchema ws) [lit])
 
     scalarElement :: SerialAST -> Bool
     scalarElement e = case e of
@@ -948,15 +951,17 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
     -- C++ and Rust hold a gather's batches by their static types; Python
     -- in a plain list, each batch given @load's form as it is put (NATIVE-9),
     -- so not a list whose own form is hinted (a numpy array).
-    holdsNatively :: SerialAST -> Bool
+    holdsNatively :: SerialAST -> MorlocMonad Bool
     holdsNatively ast = case langName lang of
-      "py" -> case Serial.schemaRootForm (Serial.closedRoot ast) of
-        (h, True) -> h `elem` ["", "<list>"]
-        _ -> False
-      l -> l `elem` ["cpp", "rust"]
+      "py" -> do
+        form <- either MM.throwError return (Serial.schemaRootForm ast)
+        return $ case form of
+          (h, True) -> h `elem` ["", "<list>"]
+          _ -> False
+      l -> return (l `elem` ["cpp", "rust"])
 
     -- The schema of a batch with a wire form; Nothing for one without.
-    batchSchema :: Int -> TypeF -> MorlocMonad (Maybe Text)
+    batchSchema :: Int -> TypeF -> MorlocMonad (Maybe WireSchema)
     batchSchema m btf = do
       ast <- Serial.makeSerialAST m lang btf
       if Serial.isSerializable ast
@@ -964,44 +969,44 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
         else return Nothing
 
     -- Compute the schema string for runtime intrinsics
-    intrinsicSchema :: Int -> Intrinsic -> TypeF -> [NativeExpr] -> MorlocMonad (Maybe Text)
+    intrinsicSchema :: Int -> Intrinsic -> TypeF -> [NativeExpr] -> MorlocMonad IntrSlot
     -- @save's data is the third positional arg (after the level and path).
     intrinsicSchema m IntrSave _ (_levelArg : _pathArg : dataArg : _) = do
       ast <- Serial.makeSerialAST m lang (typeFof dataArg)
-      Just <$> Serial.schemaOfHeld m lang ast
+      SlotSchema <$> Serial.schemaOfHeld m lang ast
     -- @savej's data is the second positional arg (after the path).
     intrinsicSchema m intr _ (_pathArg : dataArg : _)
       | intr == IntrSaveJ = do
           ast <- Serial.makeSerialAST m lang (typeFof dataArg)
-          Just <$> Serial.schemaOfHeld m lang ast
+          SlotSchema <$> Serial.schemaOfHeld m lang ast
     intrinsicSchema m intr _ (dataArg:_)
       | intr `elem` [IntrHash, IntrShow, IntrSchema, IntrEq, IntrLe] = do
           ast <- Serial.makeSerialAST m lang (typeFof dataArg)
-          Just <$> Serial.schemaOfHeld m lang ast
+          SlotSchema <$> Serial.schemaOfHeld m lang ast
     intrinsicSchema _ IntrTypeof _ (dataArg:_) =
       -- @typeof yields the user-facing type name as a compile-time constant
       -- string. The string is stored in the Intrinsic node's schema slot and
       -- emitted as a literal by the translator; the argument is erased.
-      return . Just $ renderTypeFName (typeFof dataArg)
+      return . SlotTypeName $ renderTypeFName (typeFof dataArg)
     intrinsicSchema m IntrLoad tf _ = do
       -- For @load, the result type is Try Str a; the schema is for a.
       let dataType = stripTryF tf
       ast <- Serial.makeSerialAST m lang dataType
-      Just <$> Serial.schemaOfHeld m lang ast
+      SlotSchema <$> Serial.schemaOfHeld m lang ast
     intrinsicSchema m IntrRead tf _ = do
       -- For @read, the result type is Try Str a; the schema is for a.
       let dataType = stripTryF tf
       ast <- Serial.makeSerialAST m lang dataType
-      Just <$> Serial.schemaOfHeld m lang ast
+      SlotSchema <$> Serial.schemaOfHeld m lang ast
     -- @unpack's result is the decoded value itself, which may be any type,
     -- a user Try included, so nothing is stripped.
     intrinsicSchema m IntrUnpack tf _ = do
       ast <- Serial.makeSerialAST m lang tf
-      Just <$> Serial.schemaOfHeld m lang ast
+      SlotSchema <$> Serial.schemaOfHeld m lang ast
     -- @conform gives a literal the form the decoder gives this type.
     intrinsicSchema m IntrConform tf _ = do
       ast <- Serial.makeSerialAST m lang tf
-      Just <$> Serial.schemaOfHeld m lang ast
+      SlotSchema <$> Serial.schemaOfHeld m lang ast
     intrinsicSchema m IntrIFileWalk tf _ = do
       -- The schema describes the result type the walker materializes
       -- (the per-language wrapper deserializes the voidstar via
@@ -1010,66 +1015,66 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
       -- Either way, the result type carries the right shape.
       let dataType = stripTryF tf
       ast <- Serial.makeSerialAST m lang dataType
-      Just <$> Serial.schemaOfHeld m lang ast
+      SlotSchema <$> Serial.schemaOfHeld m lang ast
     intrinsicSchema m IntrNext tf _ = do
       -- @next yields the sub-packet as `[a]`; the list type is serialised so
       -- the per-language from_voidstar call materialises it correctly.
       let dataType = stripTryF tf
       ast <- Serial.makeSerialAST m lang dataType
-      Just <$> Serial.schemaOfHeld m lang ast
+      SlotSchema <$> Serial.schemaOfHeld m lang ast
     -- @replay reads the stream a sub-packet at a time, each as the list its
     -- storage schema describes.
     intrinsicSchema m IntrReplay _ (handleArg : _)
       | Just (v, a) <- unwrapHandleHead (typeFof handleArg) =
-          Just <$> renderStorageSchema m v a
+          SlotSchema <$> renderStorageSchema m v a
     -- @channel carries the storage schema of the stream it returns.
     intrinsicSchema m IntrChannel tf _
       | Just (v, a) <- unwrapHandleHead (stripTryF tf) =
-          Just <$> renderStorageSchema m v a
+          SlotSchema <$> renderStorageSchema m v a
     -- @spawn hands its producer the channel as that producer's OStream
     -- argument, encoded with the schema the producer decodes it by.
     intrinsicSchema m IntrSpawn _ [_, fnArg]
       | FunF [ostreamT] _ <- typeFof fnArg = do
           ast <- Serial.makeSerialAST m lang ostreamT
-          Just <$> Serial.schemaOfHeld m lang ast
+          SlotSchema <$> Serial.schemaOfHeld m lang ast
     intrinsicSchema m IntrStreamLayout tf _ = do
       -- @streamLayout yields `[(U64,U64,U64)]`; the list-of-triple type is
       -- serialised so the per-language from_voidstar call materialises it
       -- (an ordinary composite, as for @next).
       let dataType = stripTryF tf
       ast <- Serial.makeSerialAST m lang dataType
-      Just <$> Serial.schemaOfHeld m lang ast
+      SlotSchema <$> Serial.schemaOfHeld m lang ast
     -- @write's data arg (at index 2, after level Int and handle) carries `[a]`;
     -- schema describes that list type so to_voidstar produces the right
     -- voidstar layout for the runtime's flatten_to_buffer.
     intrinsicSchema m intr _ (_levelArg : _handleArg : dataArg : _)
       | isWrite intr = do
           ast <- Serial.makeSerialAST m lang (typeFof dataArg)
-          Just <$> Serial.schemaOfHeld m lang ast
+          SlotSchema <$> Serial.schemaOfHeld m lang ast
     -- @open names what the file stores: an OStream writes it into the
     -- header, and an IFile or IStream checks the file against it.
     intrinsicSchema m IntrOpen tf _ = case unwrapHandleHead tf of
-      Just (v, a) -> Just <$> renderStorageSchema m v a
-      Nothing -> return Nothing
+      Just (v, a) -> SlotSchema <$> renderStorageSchema m v a
+      Nothing -> return NoSlot
     intrinsicSchema m IntrAppend tf _ = case unwrapHandleHead tf of
-      Just (v, a) -> Just <$> renderStorageSchema m v a
-      Nothing     -> return Nothing
+      Just (v, a) -> SlotSchema <$> renderStorageSchema m v a
+      Nothing     -> return NoSlot
     intrinsicSchema m intr tf _
       | intr `elem` [IntrStdin, IntrStdout, IntrStderr] =
           case unwrapHandleHead tf of
-            Just (v, a) -> Just <$> renderStorageSchema m v a
-            Nothing     -> return Nothing
+            Just (v, a) -> SlotSchema <$> renderStorageSchema m v a
+            Nothing     -> return NoSlot
     -- @close on a Str path (not a handle) is a registered-temp-file unlink.
     -- Mark it so the translator emits mlc_unlink_tmp; handle closes carry no
     -- schema and fall through to the generic close.
     intrinsicSchema _ IntrClose _ (argNE : _)
-      | isStrHead (typeFof argNE) = return (Just BT.closeTmpUnlinkMarker)
+      | isStrHead (typeFof argNE) = return SlotCloseTmp
       where
         isStrHead (VarF (FV v _)) = v == BT.str
         isStrHead _ = False
-    intrinsicSchema _ _ _ _ = return Nothing
+    intrinsicSchema _ _ _ _ = return NoSlot
 
-    renderStorageSchema :: Int -> TVar -> TypeF -> MorlocMonad Text
+    renderStorageSchema :: Int -> TVar -> TypeF -> MorlocMonad WireSchema
     renderStorageSchema m v a = do
       stored <- maybe (MM.throwCompilerBugAt m ("not a handle type:" <+> pretty v)) return (BT.handleStorageTypeF v a)
       ast <- Serial.makeSerialAST m lang stored

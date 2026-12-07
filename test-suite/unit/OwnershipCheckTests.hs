@@ -83,7 +83,7 @@ takeCases =
         bad (NativeLetN 3 (DoBlockN ty (rd 1)) (NativeLetN 10 (field 1) (tup [rd 10, rd 3])))
     -- a reference to an element of a list is a reference into the list
     , testCase "spec-own-1-13" $
-        bad (NativeLetN 11 (IntrinsicN ty IntrListElem Nothing [rd 1, IntN fv 0]) (NativeLetN 10 (field 1) (tup [rd 10, rd 11])))
+        bad (NativeLetN 11 (IntrinsicN ty IntrListElem NoSlot [rd 1, IntN fv 0]) (NativeLetN 10 (field 1) (tup [rd 10, rd 11])))
     -- a let moved at its last read in a value being built is not read again
     , testCase "spec-own-1-15" $ do
         okMoving (NativeLetN 2 (IntN fv 0) (tup [lastRd 2]))
@@ -158,7 +158,7 @@ takeCases =
     ty = VarF fv
     rd i = LetVarN ty i KeptRead
     tup = TupleN (FV (TV "t") (CV "t"))
-    field i = IntrinsicN ty IntrCtorField Nothing [rd i, StrN fv "Link", IntN fv 1]
-    tag i = IntrinsicN ty IntrTagTest Nothing [rd i, StrN fv "Link"]
+    field i = IntrinsicN ty IntrCtorField NoSlot [rd i, StrN fv "Link", IntN fv 1]
+    tag i = IntrinsicN ty IntrTagTest NoSlot [rd i, StrN fv "Link"]
     setK r = PatN ty (PatSet (SelectorKey ("k", SelectorEnd) []) (NativeArgExpr r) (NativeArgExpr (IntN fv 2) :| []))
     loop starts body = LoopN ty starts body

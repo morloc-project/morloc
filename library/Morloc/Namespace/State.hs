@@ -311,6 +311,9 @@ data MorlocState = MorlocState
   -- ^ Map from group name to (description lines, member export indices)
   , stateManifoldLang :: Map Int Lang
   -- ^ Map from export manifold ID to its pool language
+  , stateWireChecked :: Set.Set (Text, Either Type TypeF)
+  -- ^ The types whose wire schemas passed the FMT-13 check, each with the
+  -- language whose serializers built its tree ("" for a general type).
   , stateNativeRecEntries :: Map Int Int
   -- ^ A recursive manifold that also has a native entry point, mapped to
   -- that entry's ID. The manifold itself is the pool's serial entry: it
@@ -1284,6 +1287,7 @@ instance Defaultable MorlocState where
       , stateLangRegistry = LR.emptyRegistry
       , stateExportGroups = Map.empty
       , stateManifoldLang = Map.empty
+      , stateWireChecked = Set.empty
       , stateNativeRecEntries = Map.empty
       , stateRecursionTargets = Map.empty
       , stateWhereOwner = Map.empty

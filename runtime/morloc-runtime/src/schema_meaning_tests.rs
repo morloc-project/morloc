@@ -13,7 +13,8 @@ fn corpus() -> Vec<(String, String, String)> {
         }
         let cols: Vec<&str> = line.split('\t').collect();
         assert_eq!(cols.len(), 3, "malformed corpus row {line:?}");
-        if cols[1] == "refuse" {
+        if cols[1] == "refuse" || cols[2] == "refuse" {
+            assert_eq!((cols[1], cols[2]), ("refuse", "refuse"), "malformed corpus row {line:?}");
             continue;
         }
         let canonical = if cols[1] == "=" { cols[0] } else { cols[1] };
@@ -211,6 +212,13 @@ fn every_walker_survives_the_deepest_closed_tree() {
             let depth = tree_depth(&s);
             deepest = deepest.max(depth);
             assert!(schemas_compatible(&s, &parse_schema(&text).unwrap()), "{text}");
+            let rendered = crate::schema::schema_to_string(&s).unwrap_or_else(|e| panic!("{text}: {e}"));
+            assert!(schemas_compatible(&s, &parse_schema(&rendered).unwrap()), "{text} renders as {rendered}");
+            let cs = crate::cschema::CSchema::from_rust(&s);
+            // SAFETY: cs was just built from s and is freed once, below.
+            let back = unsafe { crate::cschema::CSchema::to_rust(cs) };
+            unsafe { crate::cschema::CSchema::free(cs) };
+            assert!(schemas_compatible(&s, &back), "{text} through the C mirror");
             let Some(json) = sample(&s, 2) else { continue };
             let ptr = crate::json::read_json_with_schema(&json, &s).unwrap_or_else(|e| panic!("{text}: {e}"));
             crate::voidstar::flatten_to_buffer(ptr, &s).unwrap();
@@ -245,4 +253,33 @@ fn a_writer_copies_the_root_text() {
     let count = |needle: &str| bytes.windows(needle.len()).filter(|w| *w == needle.as_bytes()).count();
     assert_eq!(count(canonical), 0, "the writer rendered its own text");
     assert!(count(given) > batches.len(), "the given text appears {} times", count(given));
+}
+
+/// FMT-12: the hint-free text the compiler pairs with each schema it emits
+/// is the text the runtime renders from that schema. Reads the pairs a
+/// build wrote to the directory MORLOC_TEST_SCHEMA_PAIRS names.
+#[test]
+#[ignore = "reads the schema pairs that golden builds wrote under MORLOC_TEST_SCHEMA_PAIRS"]
+fn the_compiler_hint_free_text_is_the_runtime_rendering() {
+    let dir = morloc_runtime_types::env::TEST_SCHEMA_PAIRS.get().expect("MORLOC_TEST_SCHEMA_PAIRS is not set");
+    let mut pairs = std::collections::BTreeSet::new();
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let text = std::fs::read_to_string(entry.unwrap().path()).unwrap();
+        for line in text.lines() {
+            let (hinted, general) = line.split_once('\t').unwrap_or_else(|| panic!("malformed pair {line:?}"));
+            pairs.insert((hinted.to_string(), general.to_string()));
+        }
+    }
+    assert!(pairs.len() > 100, "only {} pairs were written", pairs.len());
+    let mut wrong = Vec::new();
+    for (hinted, general) in &pairs {
+        for text in [hinted, general] {
+            match parse_schema(text).and_then(|s| crate::schema::schema_to_string(&s)) {
+                Ok(rendered) if rendered == *general => {}
+                Ok(rendered) => wrong.push(format!("{text}: the runtime renders {rendered}, the compiler {general}")),
+                Err(e) => wrong.push(format!("{text}: {e}")),
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} of {} pairs differ:\n{}", wrong.len(), pairs.len(), wrong.join("\n"));
 }

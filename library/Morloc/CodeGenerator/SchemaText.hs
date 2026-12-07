@@ -18,6 +18,11 @@ module Morloc.CodeGenerator.SchemaText
   ( SchemaNode (..)
   , SchemaGraph (..)
   , canonicalSchemaText
+  , WireSchema
+  , wsConcrete
+  , wsGeneral
+  , WireFault (..)
+  , wireSchemaOfGraphs
   , maxSchemaDepth
   , encode64
   , encodeKey
@@ -31,8 +36,9 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
-import Control.Monad.State.Strict (State, evalState, get, put)
-import GHC.Stack (HasCallStack)
+import Control.Monad (unless)
+import Control.Monad.State.Strict (StateT, evalStateT, get, put)
+import Control.Monad.Trans.Class (lift)
 import Morloc.Data.Zip (zipPrefix)
 
 -- | A node's text: the hint it is read with, then pieces interleaved with
@@ -73,46 +79,72 @@ encode64 i
 encodeKey :: T.Text -> T.Text
 encodeKey k = encode64 (BS.length (TE.encodeUtf8 k)) <> k
 
-nodeOf :: HasCallStack => IntMap.IntMap a -> Int -> a
-nodeOf m i = case IntMap.lookup i m of
-  Just x -> x
-  Nothing -> error ("a schema graph has no node " <> show i)
+-- | The texts of one schema a program writes (FMT-12): canonical with the
+-- pool's hints, and canonical without them. Made only by
+-- 'wireSchemaOfGraphs', which checks both against FMT-13.
+data WireSchema = WireSchema
+  { wsConcrete :: !T.Text
+  , wsGeneral :: !T.Text
+  }
+  deriving (Eq, Ord, Show)
+
+-- | Why a graph has no wire schema.
+data WireFault
+  = -- | The graph is malformed: a builder broke an invariant.
+    WireBug T.Text
+  | -- | One of its texts nests this many levels, past 'maxSchemaDepth'.
+    WireTooDeep Int
+  deriving (Eq, Show)
+
+-- | The wire schema of a type, from its graph with hints and without.
+wireSchemaOfGraphs :: SchemaGraph -> SchemaGraph -> Either WireFault WireSchema
+wireSchemaOfGraphs hinted general = do
+  (c, dc) <- either (Left . WireBug) Right (canonicalSchemaText hinted)
+  (g, dg) <- either (Left . WireBug) Right (canonicalSchemaText general)
+  let d = max dc dg
+  unless (d <= maxSchemaDepth) (Left (WireTooDeep d))
+  return (WireSchema c g)
+
+look :: IntMap.IntMap a -> Int -> Either T.Text a
+look m i = maybe (Left ("a schema graph has no node " <> T.pack (show i))) Right (IntMap.lookup i m)
 
 -- | The class of each node in the coarsest partition where two nodes share a
 -- class only if their pieces are equal and their children, in order, share
 -- classes.
-minimalClasses :: IntMap.IntMap SchemaNode -> IntMap.IntMap Int
-minimalClasses ns = go (classify (\_ n -> Left (nodeHint n, nodePieces n, nodeDepth n)))
+minimalClasses :: IntMap.IntMap SchemaNode -> Either T.Text (IntMap.IntMap Int)
+minimalClasses ns = classify (\_ n -> Right (Left (nodeHint n, nodePieces n, nodeDepth n))) >>= go
   where
-    classify :: (Int -> SchemaNode -> Either (T.Text, [T.Text], Int) (Int, [Int])) -> IntMap.IntMap Int
-    classify key =
-      let keys = IntMap.mapWithKey key ns
-          table = Map.fromList (zipPrefix (Set.toList (Set.fromList (IntMap.elems keys))) [0 ..])
-       in fmap (\k -> maybe (error "a schema class is missing") id (Map.lookup k table)) keys
+    classify :: (Int -> SchemaNode -> Either T.Text (Either (T.Text, [T.Text], Int) (Int, [Int]))) -> Either T.Text (IntMap.IntMap Int)
+    classify key = do
+      keys <- IntMap.traverseWithKey key ns
+      let table = Map.fromList (zipPrefix (Set.toList (Set.fromList (IntMap.elems keys))) [0 ..])
+      traverse (\k -> maybe (Left "a schema class is missing") Right (Map.lookup k table)) keys
     count = Set.size . Set.fromList . IntMap.elems
-    go cls =
-      let cls' = classify (\i n -> Right (nodeOf cls i, map (nodeOf cls) (nodeKids n)))
-       in if count cls' == count cls then cls else go cls'
+    go cls = do
+      cls' <- classify (\i n -> (\c ks -> Right (c, ks)) <$> look cls i <*> traverse (look cls) (nodeKids n))
+      if count cls' == count cls then return cls else go cls'
 
 data Occ = ORef Int | ONode Int Bool SchemaNode [Occ]
 
 -- | The canonical text of a graph (FMT-12), and the deepest level its parse
--- reaches.
-canonicalSchemaText :: SchemaGraph -> (T.Text, Int)
-canonicalSchemaText (SchemaGraph root ns) =
-  (T.concat (evalState (render occ) (Map.empty, 1)), depth 0 occ)
+-- reaches; or why the graph is malformed.
+canonicalSchemaText :: SchemaGraph -> Either T.Text (T.Text, Int)
+canonicalSchemaText (SchemaGraph root ns) = do
+  cls <- minimalClasses ns
+  let reps = IntMap.fromListWith (\_ a -> a) [(c, n) | (i, c) <- IntMap.toList cls, Just n <- [IntMap.lookup i ns]]
+  c0 <- look cls root
+  (occ, _) <- unfold reps cls IntSet.empty c0
+  texts <- evalStateT (render occ) (Map.empty, 1)
+  return (T.concat texts, depth 0 occ)
   where
-    cls = minimalClasses ns
-    reps = IntMap.fromListWith (\_ a -> a) [(c, n) | (i, c) <- IntMap.toList cls, let n = nodeOf ns i]
-    (occ, _) = unfold IntSet.empty (nodeOf cls root)
-
-    unfold open c
-      | IntSet.member c open = (ORef c, IntSet.singleton c)
-      | otherwise =
-          let n = nodeOf reps c
-              (kids, refs) = unzip (map (unfold (IntSet.insert c open) . nodeOf cls) (nodeKids n))
-              below = IntSet.unions refs
-           in (ONode c (IntSet.member c below) n kids, IntSet.delete c below)
+    unfold reps cls open c
+      | IntSet.member c open = return (ORef c, IntSet.singleton c)
+      | otherwise = do
+          n <- look reps c
+          kidClasses <- traverse (look cls) (nodeKids n)
+          (kids, refs) <- unzip <$> traverse (unfold reps cls (IntSet.insert c open)) kidClasses
+          let below = IntSet.unions refs
+          return (ONode c (IntSet.member c below) n kids, IntSet.delete c below)
 
     depth :: Int -> Occ -> Int
     depth d (ORef _) = d
@@ -120,12 +152,12 @@ canonicalSchemaText (SchemaGraph root ns) =
       let d' = d + fromEnum declared + (if T.null (nodeHint n) then 0 else 1)
        in maximum ((d' + nodeDepth n) : map (depth (d' + 1)) kids)
 
-    render :: Occ -> State (Map.Map Int Int, Int) [T.Text]
+    render :: Occ -> StateT (Map.Map Int Int, Int) (Either T.Text) [T.Text]
     render (ORef c) = do
       (names, _) <- get
       case Map.lookup c names of
         Just n -> return ["^" <> encodeKey (T.pack (show n))]
-        Nothing -> error "a schema back-reference has no binder above it"
+        Nothing -> lift (Left "a schema back-reference has no binder above it")
     render (ONode c declared n kids) = do
       binder <-
         if declared

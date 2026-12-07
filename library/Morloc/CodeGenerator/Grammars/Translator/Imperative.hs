@@ -36,6 +36,7 @@ module Morloc.CodeGenerator.Grammars.Translator.Imperative
 
     -- * Lowering: serialize/deserialize expansion
   , expandSerialize
+  , schemaIdOf
   , expandDeserialize
   , containsClosure
   , nativeToWire
@@ -145,7 +146,7 @@ import Morloc.CodeGenerator.Grammars.Common
   )
 import Morloc.CodeGenerator.LogTemplate (RenderedTemplate (..))
 import Morloc.CodeGenerator.Namespace
-import Morloc.CodeGenerator.Serial (closeClosures, closedRoot, isSerializable, serialAstHasString, serialAstToSchema, serialAstToNativeType)
+import Morloc.CodeGenerator.Serial (closeClosures, isSerializable, serialAstHasString, serialAstToNativeType, wireSchemaOf)
 import Morloc.Data.Doc
 import Morloc.Monad (IndexState)
 
@@ -384,7 +385,9 @@ data IProgram = IProgram
   , ipManifolds :: [Text]
   , ipLocalDispatch :: [DispatchEntry]
   , ipRemoteDispatch :: [DispatchEntry]
-  , ipSchemaTable :: [Text]  -- ordered list of schema strings; index = schema ID
+  , ipSchemaTable :: [(Text, Maybe Text)]
+    -- ^ Each schema's hinted text and, where it differs, its hint-free
+    -- text; index = schema ID.
   , ipLogTemplates :: Map.Map Int RenderedTemplate
     -- ^ Per-labeled-midx pre-rendered log templates. See 'LogTemplate'.
   , ipClosureTable :: Map.Map Int ([Text], [Text], Text)
@@ -414,7 +417,7 @@ buildProgram ::
   [MDoc] ->  -- deferred user includes (py/r); empty for cpp/rust
   [MDoc] ->
   [SerialManifold] ->
-  [Text] ->
+  [(Text, Maybe Text)] ->
   Map.Map Int ([Text], [Text], Text) ->
   IProgram
 buildProgram labels templates sources includes manifolds es schemas closureTable =
@@ -456,7 +459,7 @@ buildProgramM ::
   [MDoc] ->  -- deferred user includes (empty for cpp/rust)
   [SerialManifold] ->
   (SerialManifold -> m MDoc) ->
-  m [Text] ->
+  m [(Text, Maybe Text)] ->
   Map.Map Int ([Text], [Text], Text) ->
   m IProgram
 buildProgramM labels templates sources includes es translateSeg getSchemas closureTable = do
@@ -944,13 +947,23 @@ data LowerConfig m = LowerConfig
   -- ^ Render a closure manifold's callable signature (e.g. C++ @int(int)@ for a
   -- @ManifoldPart@ that takes an int and returns an int). Empty for languages
   -- whose closures need no static signature.
-  , lcRegisterSchema :: Text -> m Int
-  -- ^ Register a schema string and return its unique ID (index into schema table)
+  , lcRegisterSchema :: WireSchema -> m Int
+  -- ^ Register a schema and return its unique ID (index into schema table)
+  , lcSchemaFault :: MorlocError -> m ()
+  -- ^ Record why a schema could not be built; the caller of the lowering
+  -- raises it when the lowering ends.
   , lcTableImportFn :: Maybe Text
   -- ^ A runtime helper that converts a received Arrow record batch into the
   -- language type a module maps @Table@ to, given that type's name. Nothing
   -- for languages with a single table type.
   }
+
+-- | The schema table ID of a tree's wire schema. A tree with none is
+-- recorded as a fault for the lowering's caller to raise.
+schemaIdOf :: (Monad m) => LowerConfig m -> SerialAST -> m Int
+schemaIdOf cfg s = case wireSchemaOf s of
+  Right ws -> lcRegisterSchema cfg ws
+  Left e -> lcSchemaFault cfg e >> return 0
 
 -- | True if a closure appears anywhere inside the AST. An aggregate is
 -- @isSerializable@ even when it holds a closure field (a closure reports
@@ -974,11 +987,11 @@ expandSerialize :: (Monad m) => LowerConfig m -> MDoc -> SerialAST -> m (IExpr, 
 -- let the generic tuple codec serialize that tuple.
 expandSerialize cfg v0 s0@(SerialClosure _ _) = do
   reified <- lcReifyClosure cfg v0 s0
-  schemaId <- lcRegisterSchema cfg (render $ serialAstToSchema (closedRoot s0))
+  schemaId <- schemaIdOf cfg s0
   return (ISerCall schemaId (IRawExpr (render reified)), [])
 expandSerialize cfg v0 s0 = do
   (stmts, vExpr) <- nativeToWire cfg v0 s0
-  schemaId <- lcRegisterSchema cfg (render $ serialAstToSchema (closedRoot s0))
+  schemaId <- schemaIdOf cfg s0
   return (ISerCall schemaId vExpr, stmts)
 
 -- | A native value as its wire form: closures reified, packers unpacked.
@@ -1084,7 +1097,7 @@ expandDeserialize cfg v0 s0@(SerialClosure _ _) = do
   return (IRawExpr (render reflected), [])
 expandDeserialize cfg v0 s0
   | isOpaqueLeaf cfg s0 = do
-      schemaId <- lcRegisterSchema cfg (render $ serialAstToSchema (closedRoot s0))
+      schemaId <- schemaIdOf cfg s0
       desType <- lcDeserialAstType cfg s0
       let call = IDesCall schemaId desType (serialAstHasString s0) (IRawExpr (render v0))
       return (tableImport cfg s0 call, [])
@@ -1092,7 +1105,7 @@ expandDeserialize cfg v0 s0
       idx <- lcNewIndex cfg
       rawType <- lcRawDeserialAstType cfg s0
       let rawvar = render $ (helperVar cfg) idx
-      schemaId <- lcRegisterSchema cfg (render $ serialAstToSchema (closedRoot s0))
+      schemaId <- schemaIdOf cfg s0
       (x, befores) <- wireToNative cfg ((helperVar cfg) idx) s0
       return (x, IAssign rawvar rawType (IDesCall schemaId rawType (serialAstHasString s0) (IRawExpr (render v0))) : befores)
 
@@ -3361,13 +3374,13 @@ lowerNativeExprRaw cfg origExpr (IfN_ _ (Low condE condDocs) (Low thenE thenDocs
     arm lent e d = do
       owned <- adaptOwnedElem cfg e d >>= keepArm e
       if lent then lcLentArm cfg origExpr e d owned else return owned
-lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrHash (Just schema) [Low dataE dataDocs]) = do
+lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrHash (SlotSchema schema) [Low dataE dataDocs]) = do
   sid <- lcRegisterSchema cfg schema
   -- The hashed value is only read, through a 'ToVoidstar' (&T) sink; see
   -- 'lcReadArg'.
   dataDocs' <- adaptReadElem cfg dataE dataDocs
   return $ dataDocs' {poolExpr = lcPrintExpr cfg (IIntrinsicHash sid (IRawExpr (render (poolExpr dataDocs'))))}
-lowerNativeExprRaw cfg _ (IntrinsicN_ _ intr (Just schema) [Low aE aDocs, Low bE bDocs])
+lowerNativeExprRaw cfg _ (IntrinsicN_ _ intr (SlotSchema schema) [Low aE aDocs, Low bE bDocs])
   | intr `elem` [IntrEq, IntrLe] = do
       sid <- lcRegisterSchema cfg schema
       -- both values are only read, as @hash's is
@@ -3378,7 +3391,7 @@ lowerNativeExprRaw cfg _ (IntrinsicN_ _ intr (Just schema) [Low aE aDocs, Low bE
 -- @save takes source args in (level, path, value) order; path-first
 -- (after the level) mirrors @savej. The runtime ABI is unchanged:
 -- IIntrinsicSave keeps (level, data, path).
-lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrSave (Just schema) [Low _ levelDocs, Low _ pathDocs, Low dataE dataDocs]) = do
+lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrSave (SlotSchema schema) [Low _ levelDocs, Low _ pathDocs, Low dataE dataDocs]) = do
   sid <- lcRegisterSchema cfg schema
   -- The saved value is only read, through a 'ToVoidstar' (&T) sink (see
   -- @hash above). level and path are scalar/Str, not value sinks.
@@ -3394,7 +3407,7 @@ lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrSave (Just schema) [Low _ levelDocs,
 -- The runtime ABI is unchanged: IIntrinsicSave keeps (level, data, path).
 -- JSON is not a packet format; codegen always passes a zero level
 -- expression so the printed call shape is uniform with @save.
-lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrSaveJ (Just schema) [Low _ pathDocs, Low dataE dataDocs]) = do
+lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrSaveJ (SlotSchema schema) [Low _ pathDocs, Low dataE dataDocs]) = do
   sid <- lcRegisterSchema cfg schema
   dataDocs' <- adaptReadElem cfg dataE dataDocs
   let fmt = SaveJson
@@ -3403,7 +3416,7 @@ lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrSaveJ (Just schema) [Low _ pathDocs,
                    (IRawExpr (render (poolExpr dataDocs')))
                    (IRawExpr (render (poolExpr pathDocs)))
    in return $ mergePoolDocs (const $ lcPrintExpr cfg saveExpr) [pathDocs, dataDocs']
-lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ IntrLoad (Just schema) [Low _ pathDocs]) = do
+lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ IntrLoad (SlotSchema schema) [Low _ pathDocs]) = do
   sid <- lcRegisterSchema cfg schema
   -- Post effect-migration, @load returns bare `T` (no OptionalF wrap).
   -- The pool-side shim `_mlc_load<T>` requires an explicit template
@@ -3412,22 +3425,22 @@ lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ IntrLoad (Just schema) [Low _ pat
   -- resolved type unconditionally.
   innerType <- lcTypeOf cfg (typeFof origExpr)
   return $ pathDocs {poolExpr = lcPrintExpr cfg (IIntrinsicLoad sid innerType (IRawExpr (render (poolExpr pathDocs))))}
-lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrShow (Just schema) [Low dataE dataDocs]) = do
+lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrShow (SlotSchema schema) [Low dataE dataDocs]) = do
   sid <- lcRegisterSchema cfg schema
   -- The shown value is only read, through a 'ToVoidstar' (&T) sink (see @hash
   -- above).
   dataDocs' <- adaptReadElem cfg dataE dataDocs
   return $ dataDocs' {poolExpr = lcPrintExpr cfg (IIntrinsicShow sid (IRawExpr (render (poolExpr dataDocs'))))}
-lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ IntrRead (Just schema) [Low _ strDocs]) = do
+lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ IntrRead (SlotSchema schema) [Low _ strDocs]) = do
   sid <- lcRegisterSchema cfg schema
   -- Same rationale as IntrLoad above: @read returns bare `T` now,
   -- pass the resolved type so `_mlc_read<T>` gets its template arg.
   innerType <- lcTypeOf cfg (typeFof origExpr)
   return $ strDocs {poolExpr = lcPrintExpr cfg (IIntrinsicRead sid innerType (IRawExpr (render (poolExpr strDocs))))}
-lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrConform (Just schema) [Low _ dataDocs]) = do
+lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrConform (SlotSchema schema) [Low _ dataDocs]) = do
   sid <- lcRegisterSchema cfg schema
   return $ dataDocs {poolExpr = lcPrintExpr cfg (IIntrinsicConform sid (IRawExpr (render (poolExpr dataDocs))))}
-lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ IntrUnpack (Just schema) [Low _ bytesDocs]) = do
+lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ IntrUnpack (SlotSchema schema) [Low _ bytesDocs]) = do
   sid <- lcRegisterSchema cfg schema
   innerType <- lcTypeOf cfg (typeFof origExpr)
   return $ bytesDocs {poolExpr = lcPrintExpr cfg (IIntrinsicUnpack sid innerType (IRawExpr (render (poolExpr bytesDocs))))}
@@ -3436,9 +3449,9 @@ lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ IntrUnpack (Just schema) [Low _ b
 -- into the Intrinsic node's schema slot by Serialize.hs. Emit it as a
 -- string literal and discard the data expression; the type of the
 -- argument is all that matters.
-lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrSchema (Just s) [Low _ dataDocs]) =
-  return $ dataDocs {poolExpr = lcPrintExpr cfg (IStrLit Nothing s)}
-lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrTypeof (Just s) [Low _ dataDocs]) =
+lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrSchema (SlotSchema s) [Low _ dataDocs]) =
+  return $ dataDocs {poolExpr = lcPrintExpr cfg (IStrLit Nothing (wsConcrete s))}
+lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrTypeof (SlotTypeName s) [Low _ dataDocs]) =
   return $ dataDocs {poolExpr = lcPrintExpr cfg (IStrLit Nothing s)}
 -- @open: every handle kind opens with the schema its file stores, which
 -- the runtime checks the file against (an OStream writes it instead).
@@ -3450,8 +3463,8 @@ lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ IntrOpen maySchema [Low _ pathDoc
       rawPath = IRawExpr (render (poolExpr pathDocs))
       openTyped mkExpr what = do
         schemaText <- case maySchema of
-          Just s  -> return s
-          Nothing -> error ("@open :: " ++ what ++ " a -- schema not synthesized (Serialize.hs bug)")
+          SlotSchema s -> return s
+          _ -> error ("@open :: " ++ what ++ " a -- schema not synthesized (Serialize.hs bug)")
         sid <- lcRegisterSchema cfg schemaText
         return pathDocs { poolExpr = lcPrintExpr cfg (mkExpr sid rawPath) }
   case headVar of
@@ -3466,7 +3479,7 @@ lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ IntrOpen maySchema [Low _ pathDoc
 -- file; a handle arg closes the stream/file handle.
 lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrClose maySchema [Low _ handleDocs]) =
   let raw = IRawExpr (render (poolExpr handleDocs))
-      node | maySchema == Just BT.closeTmpUnlinkMarker = IIntrinsicUnlinkTemp raw
+      node | maySchema == SlotCloseTmp = IIntrinsicUnlinkTemp raw
            | otherwise                                 = IIntrinsicClose raw
   in return $ handleDocs { poolExpr = lcPrintExpr cfg node }
 -- A constructor-pattern tag test. No schema and no runtime call: the whole
@@ -3536,7 +3549,7 @@ lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrFLength _ [Low _ handleDocs]) =
     }
 -- @next: IStream handle -> <IO> [a]. The wrapper deserialises the
 -- materialised voidstar payload into a typed list of the result.
-lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ IntrNext (Just schema) [Low _ handleDocs]) = do
+lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ IntrNext (SlotSchema schema) [Low _ handleDocs]) = do
   sid <- lcRegisterSchema cfg schema
   resultType <- lcTypeOf cfg (typeFof origExpr)
   return $ handleDocs
@@ -3547,7 +3560,7 @@ lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ IntrNext (Just schema) [Low _ han
 -- @streamLayout: IFile handle -> <IO> [(U64,U64,U64)]. The wrapper
 -- deserialises the materialised voidstar layout into a typed list of
 -- triples.
-lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ IntrStreamLayout (Just schema) [Low _ handleDocs]) = do
+lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ IntrStreamLayout (SlotSchema schema) [Low _ handleDocs]) = do
   sid <- lcRegisterSchema cfg schema
   resultType <- lcTypeOf cfg (typeFof origExpr)
   return $ handleDocs
@@ -3567,7 +3580,7 @@ lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrStream _ [Low _ handleDocs]) =
 -- (level, value, handle) to match the C ABI `mlc_write(level, handle,
 -- voidstar)` and the pool's `_mlc_write(schema, level, value, handle)`
 -- helper.
-lowerNativeExprRaw cfg _ (IntrinsicN_ _ intr (Just schema)
+lowerNativeExprRaw cfg _ (IntrinsicN_ _ intr (SlotSchema schema)
                                   [Low _ levelDocs, Low _ handleDocs, Low valueE valueDocs])
   | isWrite intr = do
   sid <- lcRegisterSchema cfg schema
@@ -3585,7 +3598,7 @@ lowerNativeExprRaw cfg _ (IntrinsicN_ _ intr (Just schema)
     }
 -- @append: open an existing stream file for append, returning a fresh
 -- OStream handle.
-lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrAppend (Just schema) [Low _ pathDocs]) = do
+lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrAppend (SlotSchema schema) [Low _ pathDocs]) = do
   sid <- lcRegisterSchema cfg schema
   return $ pathDocs
     { poolExpr = lcPrintExpr cfg
@@ -3602,10 +3615,10 @@ lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrConcat _ [Low _ pathsDocs, Low _ des
         , poolPriorLines = concatMap poolPriorLines allDocs
         , poolCompleteManifolds = concatMap poolCompleteManifolds allDocs
         }
-lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrChannel (Just schema) []) = do
+lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrChannel (SlotSchema schema) []) = do
   sid <- lcRegisterSchema cfg schema
   return $ defaultValue {poolExpr = lcPrintExpr cfg (IIntrinsicChannel sid)}
-lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrSpawn (Just schema) [Low _ handleDocs, Low _ fnDocs]) = do
+lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrSpawn (SlotSchema schema) [Low _ handleDocs, Low _ fnDocs]) = do
   sid <- lcRegisterSchema cfg schema
   let raw d = IRawExpr (render (poolExpr d))
   return $ mergePoolDocs (const $ lcPrintExpr cfg (IIntrinsicSpawn sid (raw handleDocs) (raw fnDocs))) [handleDocs, fnDocs]
@@ -3639,13 +3652,13 @@ lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrTell _ []) =
 -- @tmpfile: nullary; create + register a temp file, return its path.
 lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrTmpfile _ []) =
   return $ defaultValue { poolExpr = lcPrintExpr cfg IIntrinsicTmpfile }
-lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ intr (Just schema) [Low _ fnDocs])
+lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ intr (SlotSchema schema) [Low _ fnDocs])
   | intr `elem` [IntrGather, IntrGatherNative] = do
       sid <- lcRegisterSchema cfg schema
       listType <- lcTypeOf cfg (typeFof origExpr)
       let call = IIntrinsicGather (intr == IntrGatherNative) sid listType (IRawExpr (render (poolExpr fnDocs)))
       return $ fnDocs {poolExpr = lcPrintExpr cfg call}
-lowerNativeExprRaw cfg _ (IntrinsicN_ _ intr (Just schema) [Low _ handleDocs, Low valueE valueDocs])
+lowerNativeExprRaw cfg _ (IntrinsicN_ _ intr (SlotSchema schema) [Low _ handleDocs, Low valueE valueDocs])
   | intr `elem` [IntrGatherPut, IntrGatherPutNative] = do
       sid <- lcRegisterSchema cfg schema
       let native = intr == IntrGatherPutNative
@@ -3657,7 +3670,7 @@ lowerNativeExprRaw cfg _ (IntrinsicN_ _ intr (Just schema) [Low _ handleDocs, Lo
       return $ mergePoolDocs (const $ lcPrintExpr cfg putExpr) [handleDocs, valueDocs']
 lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ intr mschema [Low iniE iniDocs, Low stepE stepDocs, Low combE combDocs, Low _ fnDocs])
   | intr `elem` [IntrFold, IntrFoldFile] = do
-      msid <- traverse (lcRegisterSchema cfg) mschema
+      msid <- traverse (lcRegisterSchema cfg) (slotSchema mschema)
       accType <- lcTypeOf cfg (typeFof origExpr)
       batchType <- stepBatchType cfg stepE
       iniDocs' <- adaptReadElem cfg iniE iniDocs
@@ -3667,7 +3680,7 @@ lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ intr mschema [Low iniE iniDocs, L
           call = IIntrinsicFold (intr == IntrFoldFile) msid accType batchType (raw iniDocs') step comb (raw fnDocs)
       return $ mergePoolDocs (const $ lcPrintExpr cfg call) [iniDocs', stepDocs, combDocs, fnDocs]
 lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrFoldPut mschema [Low stepE stepDocs, Low _ handleDocs, Low batchE batchDocs]) = do
-  msid <- traverse (lcRegisterSchema cfg) mschema
+  msid <- traverse (lcRegisterSchema cfg) (slotSchema mschema)
   accType <- case typeFof stepE of
     FunF [b, _] _ -> lcTypeOf cfg b
     _ -> return Nothing
@@ -3677,7 +3690,7 @@ lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrFoldPut mschema [Low stepE stepDocs,
       step = IRawExpr (render (lcFoldStep cfg (foldFn cfg stepE) (poolExpr stepDocs)))
       putExpr = IIntrinsicFoldPut msid accType batchType step (raw handleDocs) (raw batchDocs')
   return $ mergePoolDocs (const $ lcPrintExpr cfg putExpr) [stepDocs, handleDocs, batchDocs']
-lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrReplay (Just schema)
+lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrReplay (SlotSchema schema)
                                   [Low handleE handleDocs, Low _ fnDocs]) = do
   sid <- lcRegisterSchema cfg schema
   elemType <- case typeFof handleE of
@@ -3715,15 +3728,15 @@ lowerNativeExprRaw cfg _ (IntrinsicN_ t IntrTry _ [Low _ bodyDocs])
 -- @stdin / @stdout / @stderr: nullary intrinsics. The runtime enforces
 -- singleton opens per stdio kind; codegen just emits the call with the
 -- element schema.
-lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrStdin (Just schema) []) = do
+lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrStdin (SlotSchema schema) []) = do
   sid <- lcRegisterSchema cfg schema
   return $ defaultValue
     { poolExpr = lcPrintExpr cfg (IIntrinsicStdin sid) }
-lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrStdout (Just schema) []) = do
+lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrStdout (SlotSchema schema) []) = do
   sid <- lcRegisterSchema cfg schema
   return $ defaultValue
     { poolExpr = lcPrintExpr cfg (IIntrinsicStdout sid) }
-lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrStderr (Just schema) []) = do
+lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrStderr (SlotSchema schema) []) = do
   sid <- lcRegisterSchema cfg schema
   return $ defaultValue
     { poolExpr = lcPrintExpr cfg (IIntrinsicStderr sid) }
@@ -3734,7 +3747,7 @@ lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrStderr (Just schema) []) = do
 -- The schema slot from Serialize.hs carries the result type's
 -- schema so the wrapper can convert the returned voidstar via
 -- from_voidstar<T>.
-lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ IntrIFileWalk (Just schema) (Low _ pathDocs : Low _ handleDocs : runtimeLows)) = do
+lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ IntrIFileWalk (SlotSchema schema) (Low _ pathDocs : Low _ handleDocs : runtimeLows)) = do
   sid <- lcRegisterSchema cfg schema
   resultType <- lcTypeOf cfg (typeFof origExpr)
   let runtimeDocs = map lowDocs runtimeLows

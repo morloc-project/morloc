@@ -54,7 +54,6 @@ module Morloc.BaseTypes
   , isTryHead
   , doDiscardPrefix
   , doGuardPrefix
-  , closeTmpUnlinkMarker
   , isIFileHead
   , mlcKindIFile
   , mlcKindIStream
@@ -176,13 +175,6 @@ primTVar p = case p of
 -- | The primitive a general type name denotes, if any.
 primOfTVar :: TVar -> Maybe Prim
 primOfTVar v = lookup v [(primTVar p, p) | p <- [minBound .. maxBound]]
-
--- | Sentinel stored in an @close@ intrinsic's schema slot when its argument is
--- a @Str@ path rather than a stream handle. Codegen sees this marker and emits
--- the registered-temp-file unlink (mlc_unlink_tmp) instead of a handle close.
--- Not a real schema; only ever compared, never parsed.
-closeTmpUnlinkMarker :: Text
-closeTmpUnlinkMarker = "@close-unlink-tmp"
 
 list :: TVar
 list = TV "List"

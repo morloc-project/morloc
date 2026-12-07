@@ -97,6 +97,8 @@ module Morloc.Monad
   , getIndex
   , setIndex
   , registerSchemaIndex
+  , recordSchemaFault
+  , getSchemaFault
   , getSchemaTable
   ) where
 
@@ -109,6 +111,7 @@ import Control.Monad.Trans
 import Control.Monad.Writer
 import qualified Control.Monad.Trans.Writer.CPS as SW
 import Data.Ord (comparing)
+import Morloc.CodeGenerator.SchemaText (WireSchema, wsConcrete, wsGeneral)
 import Data.Text (Text)
 import Morloc.Data.Doc
 import qualified Morloc.Data.GMap as GMap
@@ -748,16 +751,17 @@ getProgramKey = do
 
 data IndexState = IndexState
   { index :: !Int
-  , indexSchemas :: !(Map.Map Text Int)  -- schema string -> ID
+  , indexSchemas :: !(Map.Map Text (Int, Text))  -- hinted text -> (ID, hint-free text)
+  , indexFaults :: ![MorlocError]  -- schemas that could not be built, latest first
   }
 type Index a = StateT IndexState Identity a
 
 runIndex :: Int -> Index a -> a
-runIndex i x = evalState x (IndexState i Map.empty)
+runIndex i x = evalState x (IndexState i Map.empty [])
 
 -- | Run from index @i@, returning the next unused index.
 runIndexFrom :: Int -> Index a -> (a, Int)
-runIndexFrom i x = let (a, st) = runState x (IndexState i Map.empty) in (a, index st)
+runIndexFrom i x = let (a, st) = runState x (IndexState i Map.empty []) in (a, index st)
 
 newIndex :: Index Int
 newIndex = do
@@ -775,17 +779,26 @@ setIndex i = do
   put $! s {index = i}
   return ()
 
-registerSchemaIndex :: Text -> Index Int
-registerSchemaIndex schema = do
+registerSchemaIndex :: WireSchema -> Index Int
+registerSchemaIndex ws = do
   s <- get
-  case Map.lookup schema (indexSchemas s) of
-    Just sid -> return sid
+  case Map.lookup (wsConcrete ws) (indexSchemas s) of
+    Just (sid, _) -> return sid
     Nothing -> do
       let sid = Map.size (indexSchemas s)
-      put $! s {indexSchemas = Map.insert schema sid (indexSchemas s)}
+      put $! s {indexSchemas = Map.insert (wsConcrete ws) (sid, wsGeneral ws) (indexSchemas s)}
       return sid
 
-getSchemaTable :: Index [Text]
+recordSchemaFault :: MorlocError -> Index ()
+recordSchemaFault e = modify (\s -> s {indexFaults = e : indexFaults s})
+
+-- | The schema table, each entry its hinted text and, where it differs,
+-- its hint-free text.
+getSchemaTable :: Index [(Text, Maybe Text)]
 getSchemaTable = do
   m <- gets indexSchemas
-  return $ map fst $ sortBy (comparing snd) $ Map.toList m
+  return [(c, if g == c then Nothing else Just g) | (c, (_, g)) <- sortBy (comparing (fst . snd)) (Map.toList m)]
+
+-- | The first schema fault recorded, if any.
+getSchemaFault :: Index (Maybe MorlocError)
+getSchemaFault = gets (listToMaybe . reverse . indexFaults)

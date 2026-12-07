@@ -1,0 +1,31 @@
+-- An action on a command whose argument is an unrolled sum type reads the
+-- argument as the command does: each arm is an option, and a field is read
+-- by its own type.
+
+module main (area)
+
+import root-py
+
+data Size = Small | Large
+
+--' A shape to measure
+data Shape
+  --' a circle of some radius
+  = Circle Real
+  --' a square of a named size
+  | Square Size
+
+--' Twice a value
+doubled :: Real -> Real
+doubled x = 2.0 * x
+
+--' Measure a shape
+--' @with -d/--doubled=doubled
+area ::
+  --' the shape
+  --' @unroll
+  Shape ->
+  Real
+area | (Circle r) = 3.0 * r * r
+     | (Square Small) = 1.0
+     | (Square Large) = 4.0

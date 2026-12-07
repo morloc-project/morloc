@@ -368,7 +368,7 @@ printProgram serialization signatures closureWrappers prog =
     , printDispatch (ipLocalDispatch prog) (ipRemoteDispatch prog) (Map.keys (ipClosureTable prog))
     ]
   where
-    schemas = ipSchemaTable prog
+    schemas = map fst (ipSchemaTable prog)
     n = length schemas
     schemaTableDecl
       | n == 0 = "void _init_schemas() {}"

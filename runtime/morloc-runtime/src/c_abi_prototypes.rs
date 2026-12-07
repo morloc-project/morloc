@@ -247,7 +247,8 @@ mod tests {
     }
 
     /// Each function prototype in C `text`, as its result and argument
-    /// classes: `ptr` for any pointer, else the scalar's width and
+    /// classes: `ptr<levels>:<pointee>` for a pointer, where the pointee is
+    /// `char`, `Schema` or `_` for any other, else the scalar's width and
     /// signedness.
     fn abi_signatures(text: &str) -> HashMap<String, Vec<String>> {
         // Names of function-pointer typedefs, which pass as pointers.

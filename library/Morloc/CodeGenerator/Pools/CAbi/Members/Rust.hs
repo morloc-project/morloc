@@ -101,7 +101,7 @@ import Morloc.Build.CargoLock (mergeCargoLocks)
 import qualified Morloc.Build.Params as BP
 import qualified Morloc.Data.PoolHash as PH
 import qualified Morloc.CodeGenerator.Pools.CAbi.Members.RustPrinter as RP
-import Morloc.CodeGenerator.Serial (closeClosures, closedRoot, closedSubtrees, typeKey, containsFunF, generatedObject, isSerializable, serialAstToSchema, serialAstToNativeType, serialAstToType, serialSubtrees, shallowType, unpackedAsTypeF, wireSerialAstToType)
+import Morloc.CodeGenerator.Serial (closeClosures, closedSubtrees, typeKey, containsFunF, generatedObject, isSerializable, wireSchemaOf, serialAstToNativeType, serialAstToType, serialSubtrees, shallowType, unpackedAsTypeF, wireSerialAstToType)
 import qualified Morloc.Frontend.Instances as FI
 import Morloc.Typecheck.Internal (unqualify)
 import Morloc.CodeGenerator.EffectBoundary (declaredFun, expandT)
@@ -128,7 +128,8 @@ rustLang = ML.Lang "rust" "rs"
 
 data RustState = RustState
   { rsCounter :: Int
-  , rsSchemas :: Map.Map Text Int
+  , rsSchemas :: Map.Map Text (Int, Text)
+  , rsSchemaFaults :: [MorlocError]
   , rsLocalSet :: Set.Set Int
   , rsRemoteSet :: Set.Set Int
   , rsDebugInfo :: Int -> Maybe (Text, Text)
@@ -244,6 +245,7 @@ instance Defaultable RustState where
     RustState
       { rsCounter = 0
       , rsSchemas = Map.empty
+      , rsSchemaFaults = []
       , rsLocalSet = Set.empty
       , rsRemoteSet = Set.empty
       , rsDebugInfo = (\_ -> Nothing)
@@ -334,20 +336,33 @@ getCounter = do
 resetCounter :: RustM ()
 resetCounter = CMS.modify $ \s -> s {rsCounter = 0}
 
-rustRegisterSchema :: Text -> RustM Int
-rustRegisterSchema schema = do
+rustRegisterSchema :: WireSchema -> RustM Int
+rustRegisterSchema ws = do
   s <- CMS.get
-  case Map.lookup schema (rsSchemas s) of
-    Just sid -> return sid
+  case Map.lookup (wsConcrete ws) (rsSchemas s) of
+    Just (sid, _) -> return sid
     Nothing -> do
       let sid = Map.size (rsSchemas s)
-      CMS.put s {rsSchemas = Map.insert schema sid (rsSchemas s)}
+      CMS.put s {rsSchemas = Map.insert (wsConcrete ws) (sid, wsGeneral ws) (rsSchemas s)}
       return sid
 
-getRustSchemaTable :: RustM [Text]
+-- | A value built from a schema, or the default with the fault recorded for
+-- 'translate' to raise.
+rustFaulting :: a -> Either MorlocError a -> RustM a
+rustFaulting dflt = either (\e -> CMS.modify (\s -> s {rsSchemaFaults = e : rsSchemaFaults s}) >> return dflt) return
+
+rustSchemaId :: SerialAST -> RustM Int
+rustSchemaId ast = case wireSchemaOf ast of
+  Right ws -> rustRegisterSchema ws
+  Left e -> rustFaulting 0 (Left e)
+
+rustSchemaText :: SerialAST -> RustM Text
+rustSchemaText ast = rustFaulting "" (wsConcrete <$> wireSchemaOf ast)
+
+getRustSchemaTable :: RustM [(Text, Maybe Text)]
 getRustSchemaTable = do
   m <- CMS.gets rsSchemas
-  return $ map fst $ sortBy (comparing snd) $ Map.toList m
+  return [(c, if g == c then Nothing else Just g) | (c, (_, g)) <- sortBy (comparing (fst . snd)) (Map.toList m)]
 
 -- | Render a native (non-serialized) 'TypeF' to a Rust type string. The
 -- concrete name has already been resolved into the CVar slot by the Realize
@@ -882,13 +897,13 @@ rustCacheBody
   -> RustM PoolDocs
 rustCacheBody resSa lbl midx args bodyPool = do
   wrapIdx <- getCounter
+  resSchema <- rustSchemaText resSa
   let suffix = pretty wrapIdx
       keyVar = "__morloc_ck_" <> suffix
       cachedVar = "__morloc_cd_" <> suffix
       resultVar = "__morloc_cr_" <> suffix
       bodyVar = "__morloc_cb_" <> suffix
       labelLit = dquotes (pretty lbl)
-      resSchema = render (serialAstToSchema (closedRoot resSa))
   preparedArgs <- mapM (prepareRustCacheArg wrapIdx) (indexed args)
   let argRefs = [r | (r, _, _) <- preparedArgs]
       argSchemas = [s | (_, s, _) <- preparedArgs]
@@ -927,10 +942,10 @@ rustCacheBody resSa lbl midx args bodyPool = do
 -- packet-pointer expression, the arg's schema, and any setup lines.
 prepareRustCacheArg :: Int -> (Int, (Arg TypeM, SerialAST)) -> RustM (MDoc, Text, [MDoc])
 prepareRustCacheArg wrapIdx (j, (a@(Arg i tm), sa)) = do
-  let schemaStr = render (serialAstToSchema (closedRoot sa))
+  schemaStr <- rustSchemaText sa
   case tm of
     Native tf -> do
-      sid <- rustRegisterSchema schemaStr
+      sid <- rustSchemaId sa
       toWire <- reifyInPlace sa
       -- The cache-key value is only read, through a 'ToVoidstar' (&T)
       -- 'put_value' sink, so a borrowed arg is reborrowed ('rustReadPlace').
@@ -1593,7 +1608,7 @@ reifyInPlace = traverse renderReify . wirePath
 -- matter which position it arrived in.
 rustReflectClosure :: MDoc -> SerialAST -> RustM MDoc
 rustReflectClosure pkt ast@(SerialClosure _ _) = do
-  tupSid <- rustRegisterSchema (render (serialAstToSchema (closedRoot ast)))
+  tupSid <- rustSchemaId ast
   assemble <- rustReflectClosureAssembler ast
   return $ assemble ("::rustmorloc::get_value(" <> pkt <> ", " <> RP.schemaRef tupSid <> ")")
 rustReflectClosure _ _ = error "rustReflectClosure: expected SerialClosure"
@@ -1613,9 +1628,9 @@ rustReflectClosureAssembler (SerialClosure ins out) = do
     [] -> return Nothing
     (a0 : rest) -> do
       a0T <- rustTypeOf (serialAstToNativeType a0)
-      a0Sid <- rustRegisterSchema (render (serialAstToSchema (closedRoot a0)))
+      a0Sid <- rustSchemaId a0
       toWire <- reifyInPlace a0
-      restSid <- rustRegisterSchema (render (serialAstToSchema (closedRoot (SerialClosure rest out))))
+      restSid <- rustSchemaId (SerialClosure rest out)
       restArgTs <- mapM (rustTypeOf . serialAstToNativeType) rest
       restResT <- rustTypeOf (serialAstToNativeType out)
       restAssemble <- rustReflectClosureAssembler (SerialClosure rest out)
@@ -1643,8 +1658,8 @@ rustReflectClosureAssembler (SerialClosure ins out) = do
           ]
   argTs <- mapM (rustTypeOf . serialAstToNativeType) ins
   resT <- rustTypeOf (serialAstToNativeType out)
-  insSids <- mapM (\ast -> (,) ast <$> rustRegisterSchema (render (serialAstToSchema (closedRoot ast)))) ins
-  resSid <- rustRegisterSchema (render (serialAstToSchema (closedRoot out)))
+  insSids <- mapM (\ast -> (,) ast <$> rustSchemaId ast) ins
+  resSid <- rustSchemaId out
   resultDoc <- closureResultRead out "::rustmorloc::Packet::new(::rustmorloc::foreign_call(__morloc_sock, __morloc_c.1.1 as u32, &__morloc_pkts)).as_ptr()" resSid
   pushes <- sequence [closureArgPush i ast sid | (i, (ast, sid)) <- indexed insSids]
   let n = length ins
@@ -1786,7 +1801,6 @@ translate srcs es = do
   -- pool member; drives the reify path + home-pool dispatch wrappers for a
   -- closure this Rust pool produces and sends to another pool.
   closureAsts <- computeClosureSchemas rustLang es
-  let closureTable = Map.map closureSchemaTexts closureAsts
   logTemplates <- collectRenderedTemplates rustLang
   stageTable <- stageTableEntries
   typeHomes <- MM.gets stateTypeHomes
@@ -1804,8 +1818,10 @@ translate srcs es = do
       recordObjects = Map.map (nubOrdOn (map (typeKey Map.empty . snd))) (Map.fromListWith (<>) [(g, [rs]) | a <- poolAsts, SerialObject _ _ (FV g _) _ rs <- closedSubtrees generatedObject a])
   let st0 = defaultValue {rsRecordObjects = recordObjects, rsPoolAsts = poolAsts, rsDepNamespaces = depRoots, rsGenFailures = gfails, rsGenDefs = gdefs, rsExtras = extras, rsDataDefs = ddefs, rsDataNames = declaredDataNames generalScope, rsDataFailures = dfails, rsRecordUses = uses, rsTypeHomes = typeHomes, rsDebugInfo = debugInfo, rsLeaves = if debugMode then Set.empty else leafManifolds es, rsCScope = mergedRustScope, rsSrcTypeVarMask = srcTypeVarMask, rsSrcMakers = srcMakers, rsLogTemplates = logTemplates, rsStageTable = stageTable, rsPool = pool, rsNoMoves = noMoves}
       pool = if noMoves then emptyPoolPlan else planPool (rustCaps mergedRustScope) es
-      ((code, typeFiles), stEnd) = CMS.runState (runReaderT (makeRustCode includeDocs closureAsts closureTable es) emptyOwnEnv) st0
+      ((code, typeFiles), stEnd) = CMS.runState (runReaderT (traverse (rustFaulting ([], [], "") . closureSchemaTexts) closureAsts >>= \closureTable -> makeRustCode includeDocs closureAsts closureTable es) emptyOwnEnv) st0
   mapM_ (MM.throwRejected . ("Rust pool:" <+>) . pretty) (rsErrors stEnd)
+  mapM_ MM.throwError (reverse (rsSchemaFaults stEnd))
+  dumpSchemaPairs (CMS.evalState (runReaderT getRustSchemaTable emptyOwnEnv) stEnd <> closurePairs closureAsts)
   let privateNote = poolPrivateNote [unTVar gv | gv <- Map.keys (rsRecords stEnd), Map.notMember gv (rsPublic stEnd)]
 
   home <- MM.asks configHome
@@ -2095,10 +2111,10 @@ makeClosureDispatch closureAsts closureTable es = do
       ctxTs <- mapM (closureCaptureType i) (manifoldContext form)
       let bndTs = [t | Arg _ t <- manifoldBound form]
           -- inTable guaranteed membership, so this key is present.
-          (capScs, bndScs, resSc) = closureTable Map.! i
+          (capScs, _, _) = closureTable Map.! i
           (capAsts, bndAsts, resAst) = closureAsts Map.! i
-      argSids <- mapM rustRegisterSchema (capScs <> bndScs)
-      resSid <- rustRegisterSchema resSc
+      argSids <- mapM rustSchemaId (capAsts <> bndAsts)
+      resSid <- rustSchemaId resAst
       -- An argument holding a closure or a packed value at any depth arrives
       -- in its WIRE form and is rebuilt in place; the result is reduced to
       -- its wire form the same way.
@@ -4163,6 +4179,7 @@ rustLowerConfig mask makers pool userArms =
     -- trait object, the same spelling it has in every other position.
     , lcClosureSig = rustStoredType
     , lcRegisterSchema = rustRegisterSchema
+    , lcSchemaFault = \e -> rustFaulting () (Left e)
     , lcTableImportFn = Nothing
     }
 

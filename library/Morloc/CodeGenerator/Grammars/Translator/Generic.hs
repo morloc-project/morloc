@@ -47,6 +47,7 @@ import Morloc.CodeGenerator.Grammars.Translator.Imperative
   , defaultSerialize
   , nativeToWire
   , wireToNative
+  , schemaIdOf
   )
 import Morloc.CodeGenerator.Grammars.Translator.PseudoCode (pseudocodeSerialManifold)
 import Morloc.CodeGenerator.Grammars.Translator.PyClasses (DataShape (..), PyClasses (..), pyCtorRef, pythonClasses)
@@ -66,7 +67,7 @@ import qualified Morloc.LangRegistry as LR
 import qualified Morloc.Language as ML
 import qualified Morloc.Version as MV
 import qualified Morloc.Data.PoolHash as PH
-import Morloc.Monad (asks, gets, newIndex, runIndex, getSchemaTable, registerSchemaIndex)
+import Morloc.Monad (asks, gets, newIndex, runIndex, getSchemaTable, registerSchemaIndex, recordSchemaFault, getSchemaFault)
 import qualified Morloc.Monad as MM
 import Morloc.Quasi
 import qualified System.Directory as Dir
@@ -160,14 +161,17 @@ translate lang srcs es = do
   debugMode <- gets stateDebugTrace
   closureAsts <- computeClosureSchemas lang es
   let wireAsts = wireCodecAsts (concat [caps <> bnds <> [res] | (caps, bnds, res) <- Map.elems closureAsts] <> programSerialAsts es)
-      (mDocs, schemas) = runIndex 0 $ do
+      (mDocs, (schemas, schemaFault)) = runIndex 0 $ do
         docs <- mapM (translateSegment desc srcNamer debugInfo traceInfo debugMode) es
         convs <- mapM (wireConverter desc (genericLowerConfig desc srcNamer debugInfo traceInfo debugMode)) wireAsts
         tbl <- getSchemaTable
-        return ((docs, convs), tbl)
+        fault <- getSchemaFault
+        return ((docs, convs), (tbl, fault))
   labels <- collectLogLabels <$> gets stateManifoldConfig
   templates <- collectRenderedTemplates lang
-  let closureTable = Map.map (renderClosureCodecs desc) closureAsts
+  mapM_ MM.throwError schemaFault
+  closureTable <- MM.liftEither (traverse (renderClosureCodecs desc) closureAsts)
+  dumpSchemaPairs (schemas <> closurePairs closureAsts)
   -- Keep the preamble (runtime bootstrap) at module top / parent load, and pass
   -- the user includes separately so interpreted pools can defer them past the
   -- worker fork (macOS fork-safety); see 'ipIncludes'.
@@ -430,7 +434,10 @@ genericLowerConfig desc srcNamer debugInfo traceInfo debugMode = cfg
     -- Shared arg-schema list + result-schema doc for the two reflect hooks;
     -- mlc_reflect and mlc_reflect_from_tuple differ only in whether the wire
     -- tuple has already been parsed.
-    reflectSchemas ins out = (codecList desc (map (codecDoc desc) ins), codecDoc desc out)
+    reflectSchemas ins out = faulting ("", "") $ do
+      args <- mapM (codecDoc desc) ins
+      res <- codecDoc desc out
+      return (codecList desc args, res)
 
     cfg =
       LowerConfig
@@ -616,19 +623,19 @@ genericLowerConfig desc srcNamer debugInfo traceInfo debugMode = cfg
             return $ pool desc "mlc_reify" <> tupled [v, dquotes (pretty (ldName desc))]
         , lcReflectClosure = \pkt s ->
             case s of
-              SerialClosure ins out ->
-                let tupleSchema = render (Serial.serialAstToSchema (Serial.closedRoot s))
-                    (argListDoc, resDoc) = reflectSchemas ins out
-                 in return $
-                      pool desc "mlc_reflect"
-                        <> tupled [pkt, dquotes (pretty tupleSchema), argListDoc, resDoc]
+              SerialClosure ins out -> do
+                tupleSchema <- faulting "" (Serial.wsConcrete <$> Serial.wireSchemaOf s)
+                (argListDoc, resDoc) <- reflectSchemas ins out
+                return $
+                  pool desc "mlc_reflect"
+                    <> tupled [pkt, dquotes (pretty tupleSchema), argListDoc, resDoc]
               _ -> error "lcReflectClosure: expected SerialClosure"
         , lcReflectClosureParsed = \tup s ->
             case s of
-              SerialClosure ins out ->
-                let (argListDoc, resDoc) = reflectSchemas ins out
-                 in return $
-                      pool desc "mlc_reflect_from_tuple" <> tupled [tup, argListDoc, resDoc]
+              SerialClosure ins out -> do
+                (argListDoc, resDoc) <- reflectSchemas ins out
+                return $
+                  pool desc "mlc_reflect_from_tuple" <> tupled [tup, argListDoc, resDoc]
               _ -> error "lcReflectClosureParsed: expected SerialClosure"
         -- A language that supports producing crossing closures (a non-empty
         -- 'ldClosureRegisterEntry', i.e. Python and R) reifies/reflects a closure
@@ -705,6 +712,7 @@ genericLowerConfig desc srcNamer debugInfo traceInfo debugMode = cfg
                     , ("bind_context", bindContext)
                     ]
         , lcRegisterSchema = registerSchemaIndex
+        , lcSchemaFault = recordSchemaFault
         , lcTableImportFn = ldTableImportFn desc
         }
 
@@ -764,7 +772,7 @@ genericCacheBody desc cfg resSa lbl midx args bodyPool = do
       resultVar = hp <> "cache_result"
       labelLit = dquotes (pretty lbl)
   preparedArgs <- mapM (prepareCacheArg desc cfg) args
-  resSchemaId <- lcRegisterSchema cfg (render $ Serial.serialAstToSchema (Serial.closedRoot resSa))
+  resSchemaId <- schemaIdOf cfg resSa
   let resSchemaRef = genericSchemaRef desc resSchemaId
       argRefs = [r | (r, _, _) <- preparedArgs]
       schemaRefs = [s | (_, s, _) <- preparedArgs]
@@ -916,7 +924,7 @@ prepareCacheArg ::
   (Arg TypeM, SerialAST) ->
   IndexM (MDoc, MDoc, [MDoc])
 prepareCacheArg desc cfg (a@(Arg _ tm), sa) = do
-  schemaId <- lcRegisterSchema cfg (render $ Serial.serialAstToSchema (Serial.closedRoot sa))
+  schemaId <- schemaIdOf cfg sa
   let schemaRef = genericSchemaRef desc schemaId
   case tm of
     Native _ -> do
@@ -1654,7 +1662,7 @@ printProgram desc prog =
     schemaTableInit
       | null (ipSchemaTable prog) = mempty
       | otherwise =
-          let entries = [dquotes (pretty s) | s <- ipSchemaTable prog]
+          let entries = [dquotes (pretty c) | (c, _) <- ipSchemaTable prog]
               listExpr = case ldListStyle desc of
                 BracketList -> list entries
                 _ -> pretty (ldGenericListFn desc) <> tupled entries
@@ -1871,19 +1879,25 @@ wireConverter desc cfg s = do
             BraceBlock -> block 4 header (vsep body)
        in if T.null scope then defn else vsep [defn, pretty scope]
 
-codecDoc :: LangDescriptor -> SerialAST -> MDoc
-codecDoc desc s@(SerialClosure ins out) =
-  pool desc "mlc_closure_codec"
-    <> tupled
-      [ dquotes (pretty (render (Serial.serialAstToSchema (Serial.closedRoot s))))
-      , codecList desc (map (codecDoc desc) ins)
-      , codecDoc desc out
-      ]
+codecDoc :: LangDescriptor -> SerialAST -> Either MorlocError MDoc
+codecDoc desc s@(SerialClosure ins out) = do
+  sch <- schemaLit s
+  args <- mapM (codecDoc desc) ins
+  res <- codecDoc desc out
+  return (pool desc "mlc_closure_codec" <> tupled [sch, codecList desc args, res])
 codecDoc desc s
-  | needsWireConversion s =
-      pool desc "mlc_wire_codec"
-        <> tupled [dquotes (pretty (render (Serial.serialAstToSchema (Serial.closedRoot s)))), wireConverterName "to" s, wireConverterName "from" s]
-  | otherwise = dquotes (pretty (render (Serial.serialAstToSchema (Serial.closedRoot s))))
+  | needsWireConversion s = do
+      sch <- schemaLit s
+      return (pool desc "mlc_wire_codec" <> tupled [sch, wireConverterName "to" s, wireConverterName "from" s])
+  | otherwise = schemaLit s
+
+schemaLit :: SerialAST -> Either MorlocError MDoc
+schemaLit s = dquotes . pretty . Serial.wsConcrete <$> Serial.wireSchemaOf s
+
+-- | A value built from a schema, or the default with the fault recorded for
+-- the lowering's caller to raise.
+faulting :: a -> Either MorlocError a -> IndexM a
+faulting dflt = either (\e -> recordSchemaFault e >> return dflt) return
 
 -- | A name the pool runtime defines, as generated code refers to it.
 pool :: LangDescriptor -> Text -> MDoc
@@ -1897,7 +1911,10 @@ codecList desc xs = case ldListStyle desc of
 
 -- | The closure table entry of one manifold, rendered: captured codecs,
 -- bound codecs, result codec.
-renderClosureCodecs :: LangDescriptor -> ([SerialAST], [SerialAST], SerialAST) -> ([Text], [Text], Text)
-renderClosureCodecs desc (caps, bnds, res) =
-  (map (render . codecDoc desc) caps, map (render . codecDoc desc) bnds, render (codecDoc desc res))
+renderClosureCodecs :: LangDescriptor -> ([SerialAST], [SerialAST], SerialAST) -> Either MorlocError ([Text], [Text], Text)
+renderClosureCodecs desc (caps, bnds, res) = do
+  cs <- mapM (fmap render . codecDoc desc) caps
+  bs <- mapM (fmap render . codecDoc desc) bnds
+  r <- render <$> codecDoc desc res
+  return (cs, bs, r)
 

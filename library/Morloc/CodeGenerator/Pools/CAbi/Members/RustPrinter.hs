@@ -470,7 +470,7 @@ printProgram serialization signatures _extra prog =
     , printDispatch (ipLocalDispatch prog) (ipRemoteDispatch prog) (Map.keys (ipClosureTable prog))
     ]
   where
-    schemas = ipSchemaTable prog
+    schemas = map fst (ipSchemaTable prog)
     schemaSection =
       vsep
         [ "static __MORLOC_SCHEMA_STRS: &[&str] = &["
