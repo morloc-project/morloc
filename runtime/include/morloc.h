@@ -818,9 +818,11 @@ typedef struct {
 
 struct manifest_arg_s {
     manifest_arg_kind_t kind;
-    // Per-arg serialization schema. NULL for flags, and for group
-    // entries (the group's own schema covers them).
-    char* schema;
+    // The root a value of this arg is read and written with ("b" for a
+    // flag, including a flag entry of a group), built once at load. NULL
+    // only for an option entry of a group, which has no schema of its own
+    // (the group's schema covers it).
+    Schema* schema;
     char* type_desc;         // user-facing type name; NULL for flags
     char* metavar;
     bool quoted;
@@ -841,7 +843,7 @@ struct manifest_arg_s {
 };
 
 typedef struct {
-    char* schema;
+    Schema* schema;          // root of the return value, built once at load
     char* type_desc;
     char** desc;
     size_t n_desc;
@@ -1674,6 +1676,9 @@ argument_t* initialize_positional(char* value);
 argument_t* initialize_unrolled(size_t size, char* default_value, char** fields, char** default_fields);
 void free_argument_t(argument_t* arg);
 uint8_t* parse_cli_data_argument(uint8_t* dest, const argument_t* arg, const Schema* schema, ERRMSG);
+// One command-line token read as an argument of `schema` would be, as
+// JSON text the caller frees.
+char* cli_token_to_json(const char* token, const Schema* schema, ERRMSG);
 // Variadic-list assembly entry point (matches `--' @many` in the
 // nexus manifest). Parses N CLI argument_t's into a single packet
 // wrapping a morloc list whose element schema is the list schema's

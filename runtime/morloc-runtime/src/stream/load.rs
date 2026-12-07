@@ -37,7 +37,17 @@ pub(super) fn empty_shm_array() -> Result<AbsPtr, MorlocError> {
 /// fresh SHM blocks), the returned value is self-contained: the
 /// per-sub-packet chunk buffers are freed before returning and nothing in
 /// the result points back into them.
-pub fn shared_load_stream_file_as_array(path: &str, requested: Option<&Schema>) -> Result<AbsPtr, MorlocError> {
+pub fn shared_load_stream_file_as_array(path: &str, requested: Option<&Arc<SchemaRoot>>) -> Result<AbsPtr, MorlocError> {
+    let named = |r: &Arc<SchemaRoot>| -> Result<String, MorlocError> { Ok(r.text().to_string()) };
+    match requested {
+        Some(r) => shared_load_stream_file_as(path, Some((r.tree(), &|| named(r)))),
+        None => shared_load_stream_file_as(path, None),
+    }
+}
+
+/// As `shared_load_stream_file_as_array`, for a requested type given as a
+/// tree and a function naming it, called only to report a mismatch.
+pub fn shared_load_stream_file_as(path: &str, requested: Option<Requested<'_>>) -> Result<AbsPtr, MorlocError> {
     let handle = open_istream(path)?;
     let result = check_stream_schema(handle, path, requested).and_then(|()| collect_istream_into_array(handle));
     // The stream is fully consumed here; release the slot and munmap the
@@ -259,17 +269,20 @@ pub(super) fn stream_payload_hint(handle: i64) -> Option<(u64, u64)> {
     }).ok()
 }
 
-pub(super) fn check_stream_schema(handle: i64, path: &str, requested: Option<&Schema>) -> Result<(), MorlocError> {
-    let Some(requested) = requested else { return Ok(()) };
+/// A requested type: its tree and a function naming it.
+pub type Requested<'a> = (&'a Schema, &'a dyn Fn() -> Result<String, MorlocError>);
+
+pub(super) fn check_stream_schema(handle: i64, path: &str, requested: Option<Requested<'_>>) -> Result<(), MorlocError> {
+    let Some((tree, named)) = requested else { return Ok(()) };
     let stored = local_root(handle)?;
     // FMT-12, STRM-1
-    if schemas_compatible(stored.tree(), requested) {
+    if schemas_compatible(stored.tree(), tree) {
         Ok(())
     } else {
-        let wanted = morloc_runtime_types::schema::schema_to_string(requested)?;
         Err(MorlocError::UserThrow(format!(
-            "@load: schema mismatch reading '{path}': file has schema `{}`, requested `{wanted}`",
+            "@load: schema mismatch reading '{path}': file has schema `{}`, requested `{}`",
             stored.text(),
+            named()?,
         )))
     }
 }

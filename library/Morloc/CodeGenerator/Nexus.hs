@@ -1651,11 +1651,11 @@ altVariantArms (SerialVariant _ _ _ _ as) = Just as
 altVariantArms (SerialEnum _ _ ns) = Just [(n, []) | n <- ns]
 altVariantArms _ = Nothing
 
--- | The wire schema of each field of each arm, each made self-contained:
+-- | The hint-free wire schema of each field of each arm, each made self-contained:
 -- an arm's field may refer back to the type it belongs to, and the nexus
 -- reads a field's value on its own.
 altArmFieldSchemas :: SerialAST -> MorlocMonad [(Text, [Text])]
-altArmFieldSchemas ast = mapM (\(n, fs) -> (,) n <$> mapM (fmap wsConcrete . MM.liftEither . Serial.wireSchemaOf) fs) (altArmFieldAsts ast)
+altArmFieldSchemas ast = mapM (\(n, fs) -> (,) n <$> mapM (fmap wsGeneral . MM.liftEither . Serial.wireSchemaOf) fs) (altArmFieldAsts ast)
 
 altArmFieldAsts :: SerialAST -> [(Text, [SerialAST])]
 altArmFieldAsts ast0 = case peelPack ast0 of

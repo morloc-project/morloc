@@ -367,9 +367,22 @@ impl SchemaRoot {
     pub fn compiled(concrete: &str, general: Option<&str>) -> Result<std::sync::Arc<SchemaRoot>, MorlocError> {
         let tree = parse_schema(concrete)?;
         let text = match general {
-            None => concrete,
+            None => {
+                if has_hints(&tree) {
+                    return Err(MorlocError::Schema(format!(
+                        "the compiled schema {concrete:?} has language hints and no hint-free text"
+                    )));
+                }
+                concrete
+            }
             Some(g) => {
-                if !schemas_equivalent(&tree, &parse_schema(g)?) {
+                let written = parse_schema(g)?;
+                if has_hints(&written) {
+                    return Err(MorlocError::Schema(format!(
+                        "the hint-free text {g:?} of the compiled schema {concrete:?} has language hints"
+                    )));
+                }
+                if !schemas_equivalent(&tree, &written) {
                     return Err(MorlocError::Schema(format!(
                         "the compiled schema {concrete:?} and its hint-free text {g:?} mean different types"
                     )));
@@ -2679,6 +2692,9 @@ mod canonical_tests {
             assert!(SchemaRoot::compiled("i4", Some(&text)).is_err(), "general {text:?}");
         }
         assert!(SchemaRoot::parse("m11\0i4").is_err(), "a text holding NUL has no C form");
+        for (concrete, general) in [("<x>ai4", None), ("<x>ai4", Some("<x>ai4")), ("ai4", Some("a<int>i4"))] {
+            assert!(SchemaRoot::compiled(concrete, general).is_err(), "{concrete:?} writing hinted {general:?}");
+        }
     }
 
     #[test]

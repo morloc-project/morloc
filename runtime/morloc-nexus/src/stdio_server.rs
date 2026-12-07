@@ -11,7 +11,9 @@
 
 use std::io::Read;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+
+use morloc_runtime_types::schema::{schemas_equivalent, SchemaRoot};
 
 use morloc_runtime_types::packet::{PacketHeader, StreamDiag, SubpacketEntry, PKT_HEADER_SIZE};
 use morloc_runtime_types::stdio_proto::{
@@ -49,7 +51,13 @@ struct StdioSlot {
     pending: Vec<u64>,
     entries: Vec<SubpacketEntry>,
     diag: Option<StreamDiag>,
-    schema: Option<String>,
+    // The root of the stream's first open, which every later open must mean.
+    schema: Option<Arc<SchemaRoot>>,
+    // The handle last written or read through this slot and its root.
+    opened: Option<(i64, Arc<SchemaRoot>)>,
+    // The handle and schema entry of the last sub-packet found to mean
+    // that handle's type.
+    checked: Option<(i64, Vec<u8>)>,
 }
 
 impl StdioSlot {
@@ -58,7 +66,7 @@ impl StdioSlot {
             fd, header_done: false, json_open: false, json_any: false,
             pending_prefix: None, single_data: false, ended: false,
             bytes_out: 0, pending: Vec::new(), entries: Vec::new(),
-            diag: None, schema: None,
+            diag: None, schema: None, opened: None, checked: None,
         }
     }
 }
@@ -71,7 +79,7 @@ static STDERR_SLOT: Mutex<StdioSlot> = Mutex::new(StdioSlot::new(2));
 static STAGE_SLOT: Mutex<StdioSlot> = Mutex::new(StdioSlot::new(-1));
 /// The batch schema of the staged stream, for the header of a stream the
 /// command never opened.
-static STAGE_SCHEMA: Mutex<Option<String>> = Mutex::new(None);
+static STAGE_SCHEMA: Mutex<Option<Arc<SchemaRoot>>> = Mutex::new(None);
 /// Stdout closed downstream while the stage went on saving the stream; the
 /// run then ends with the broken-pipe status once staging completes.
 static STAGE_STDOUT_BROKEN: std::sync::atomic::AtomicBool =
@@ -96,7 +104,7 @@ fn stdout_route() -> StdoutRoute {
 
 /// Save the stdout stream to `fd` (see `stage`). `schema` is the batch
 /// schema, used when the command streams nothing.
-pub fn save_stdout_stream(fd: i32, schema: Option<String>) {
+pub fn save_stdout_stream(fd: i32, schema: Option<Arc<SchemaRoot>>) {
     if let Ok(mut g) = STAGE_SLOT.lock() {
         g.fd = fd;
     }
@@ -454,10 +462,8 @@ fn do_next(slot_id: i64) -> Reply {
     // T` ascription) is compared against the incoming stream/packet schema
     // so a wrong-typed pipe fails at the boundary instead of mis-decoding.
     if !slot.header_done {
-        let expected_schema = match unsafe {
-            crate::stdio_bridge::stdio_slot_schema(slot_id)
-        } {
-            Ok(s) => s,
+        let expected = match slot_root(&mut slot, slot_id) {
+            Ok(r) => r,
             Err(e) => return Reply::Err(format!("NEXT_STDIO schema lookup: {}", e)),
         };
         let mut hdr = [0u8; PKT_HEADER_SIZE];
@@ -492,7 +498,7 @@ fn do_next(slot_id: i64) -> Reply {
             if !morloc_runtime_types::net_limits::read_declared(&mut meta, header.offset as u64, |b| read_exact_fd(slot.fd, b)).unwrap_or(false) {
                 return Reply::Err("stdin: EOF inside stream metadata block".into());
             }
-            if let Err(e) = check_incoming_schema(&meta, &expected_schema, "stdin stream") {
+            if let Err(e) = check_incoming_schema(&meta, &expected, "stdin stream") {
                 return Reply::Err(e);
             }
             slot.header_done = true;
@@ -509,7 +515,7 @@ fn do_next(slot_id: i64) -> Reply {
             if !morloc_runtime_types::net_limits::read_declared(&mut prefix, meta_len as u64, |b| read_exact_fd(slot.fd, b)).unwrap_or(false) {
                 return Reply::Err("stdin: EOF inside data-packet metadata".into());
             }
-            if let Err(e) = check_incoming_schema(&prefix[PKT_HEADER_SIZE..], &expected_schema, "stdin data packet") {
+            if let Err(e) = check_incoming_schema(&prefix[PKT_HEADER_SIZE..], &expected, "stdin data packet") {
                 return Reply::Err(e);
             }
             slot.pending_prefix = Some(prefix);
@@ -530,11 +536,59 @@ fn do_next(slot_id: i64) -> Reply {
     }
 }
 
-/// Extract the `SCHEMA_STRING` from a packet's metadata block and compare
-/// it against the opener's declared schema. Empty declared schema (an
-/// untyped open) adopts the incoming schema without a check; otherwise a
-/// mismatch is a hard, boundary-level error.
-fn check_incoming_schema(meta: &[u8], expected_schema: &str, what: &str) -> Result<(), String> {
+/// The root of the stdio stream `slot_id`, its text read from the slot
+/// and parsed once per open (FMT-12).
+fn slot_root(slot: &mut StdioSlot, slot_id: i64) -> Result<Arc<SchemaRoot>, String> {
+    if let Some((id, root)) = &slot.opened {
+        if *id == slot_id {
+            return Ok(root.clone());
+        }
+    }
+    let text = unsafe { crate::stdio_bridge::stdio_slot_schema(slot_id) }?;
+    let root = SchemaRoot::parse(&text).map_err(|e| format!("the schema of stdio stream {slot_id}: {e}"))?;
+    slot.opened = Some((slot_id, root.clone()));
+    Ok(root)
+}
+
+/// Check that a data sub-packet written to stream `slot_id` means exactly
+/// the stream's type (FMT-12). A schema entry already found to is not
+/// parsed again.
+fn check_subpacket(slot: &mut StdioSlot, slot_id: i64, frame: crate::stdio_bridge::Frame<'_>) -> Result<(), String> {
+    let hdr = frame.header().ok_or("a stdout sub-packet is smaller than a packet header")?;
+    let header = PacketHeader::from_bytes(&hdr).map_err(|e| e.to_string())?;
+    let end = PKT_HEADER_SIZE + header.offset as usize;
+    let joined;
+    let meta = match frame.0.first() {
+        Some(first) if first.len() >= end => &first[PKT_HEADER_SIZE..end],
+        _ => {
+            joined = frame.joined();
+            joined.get(PKT_HEADER_SIZE..end).ok_or("a stdout sub-packet is shorter than its metadata")?
+        }
+    };
+    let entry = morloc_runtime_types::packet::iter_metadata(meta)
+        .find(|(kind, _)| *kind == morloc_runtime_types::packet::METADATA_TYPE_SCHEMA_STRING)
+        .map(|(_, data)| data)
+        .ok_or("a sub-packet written to stdout carries no schema")?;
+    if matches!(&slot.checked, Some((id, e)) if *id == slot_id && e.as_slice() == entry) {
+        return Ok(());
+    }
+    let root = slot_root(slot, slot_id)?;
+    let text = morloc_runtime_types::packet::decode_schema_entry(entry);
+    let incoming = SchemaRoot::read_header(&text, "a sub-packet written to stdout").map_err(|e| e.to_string())?;
+    if !schemas_equivalent(root.tree(), incoming.tree()) {
+        return Err(format!(
+            "a sub-packet of schema `{}` was written to a stdout stream of schema `{}`",
+            incoming.text(), root.text(),
+        ));
+    }
+    slot.checked = Some((slot_id, entry.to_vec()));
+    Ok(())
+}
+
+/// Read the `SCHEMA_STRING` of a packet's metadata block as a header and
+/// check that it means the opener's type (FMT-12); a mismatch is a
+/// boundary-level error.
+fn check_incoming_schema(meta: &[u8], expected: &Arc<SchemaRoot>, what: &str) -> Result<(), String> {
     use morloc_runtime_types::packet::{
         iter_metadata, decode_schema_entry, METADATA_TYPE_SCHEMA_STRING,
     };
@@ -548,20 +602,11 @@ fn check_incoming_schema(meta: &[u8], expected_schema: &str, what: &str) -> Resu
     let incoming = incoming.ok_or_else(|| {
         format!("{}: header carries no SCHEMA_STRING metadata", what)
     })?;
-    // An empty declared schema adopts the incoming one without a check. Current
-    // codegen always threads the `[a]` schema (@open :: IStream and @stdin
-    // both), so this branch is a defensive fallback, not a reachable path.
-    // Compare structurally, not by bytes. The opener's schema may carry
-    // `<hint>` prefixes (a pool passes the compiler's string) while the
-    // wire never does, and the two describe one type.
-    if !expected_schema.is_empty()
-        && !morloc_runtime_types::schema::schema_strings_compatible(
-            &incoming, expected_schema,
-        )
-    {
+    let incoming = SchemaRoot::read_header(&incoming, &format!("the {what}")).map_err(|e| e.to_string())?;
+    if !morloc_runtime_types::schema::schemas_compatible(incoming.tree(), expected.tree()) {
         return Err(format!(
             "{}-schema mismatch: opener declared `{}`, incoming carries `{}`",
-            what, expected_schema, incoming,
+            what, expected.text(), incoming.text(),
         ));
     }
     Ok(())
@@ -648,6 +693,11 @@ fn do_write(slot_id: i64, frame: crate::stdio_bridge::Frame<'_>) -> Reply {
     let is_footer = header.is_footer();
     let is_data = header.is_data();
     let daemon = DAEMON_MODE.load(std::sync::atomic::Ordering::Acquire);
+    if is_data {
+        if let Err(e) = check_subpacket(&mut slot, slot_id, frame) {
+            return Reply::Err(format!("stdio write: {e}"));
+        }
+    }
 
     let result: Result<(), br::WriteError> = (|| -> Result<(), br::WriteError> {
         match cfg.format {
@@ -674,25 +724,24 @@ fn do_write(slot_id: i64, frame: crate::stdio_bridge::Frame<'_>) -> Reply {
             }
             OutputFormat::Jsonl => {
                 if is_data {
-                    let bytes = frame.joined();
-                    let schema = br::subpacket_value_schema_str(&bytes)?;
-                    unsafe { br::emit_subpacket_jsonl(&bytes, &schema) }
+                    let root = slot_root(&mut slot, slot_id).map_err(br::WriteError::Other)?;
+                    unsafe { br::emit_subpacket_jsonl(&frame.joined(), &root) }
                 } else {
                     Ok(()) // footer: jsonl has no closing frame
                 }
             }
             OutputFormat::Raw => {
                 if is_data {
-                    unsafe { br::emit_subpacket_raw(frame, PKT_HEADER_SIZE + header.offset as usize) }
+                    let root = slot_root(&mut slot, slot_id).map_err(br::WriteError::Other)?;
+                    unsafe { br::emit_subpacket_raw(frame, PKT_HEADER_SIZE + header.offset as usize, &root) }
                 } else {
                     Ok(()) // footer: raw has no closing frame
                 }
             }
             OutputFormat::Json => {
                 if is_data {
-                    let bytes = frame.joined();
-                    let schema = br::subpacket_value_schema_str(&bytes)?;
-                    let inner = unsafe { br::subpacket_json_inner(&bytes, &schema) }?;
+                    let root = slot_root(&mut slot, slot_id).map_err(br::WriteError::Other)?;
+                    let inner = unsafe { br::subpacket_json_inner(&frame.joined(), &root) }?;
                     if !slot.json_open {
                         unsafe { br::write_bytes_to_fd(slot.fd, b"[") }?;
                         slot.json_open = true;
@@ -754,15 +803,16 @@ fn write_logical_packet(
     is_data: bool,
 ) -> Result<(), crate::stdio_bridge::WriteError> {
     use crate::stdio_bridge as br;
-    let schema = unsafe { br::stdio_slot_schema(slot_id) }.map_err(br::WriteError::Other)?;
+    let schema = slot_root(slot, slot_id).map_err(br::WriteError::Other)?;
     match &slot.schema {
         None => slot.schema = Some(schema),
+        // FMT-12: a file's contents all mean its header's type.
         Some(first) => {
-            if !morloc_runtime_types::schema::schema_strings_compatible(first, &schema) {
+            if !Arc::ptr_eq(first, &schema) && !schemas_equivalent(first.tree(), schema.tree()) {
                 return Err(br::WriteError::Other(format!(
                     "stdout is one stream per run, but it was opened as `{}` \
                      and again as `{}`; a packet stream carries one element type",
-                    first, schema,
+                    first.text(), schema.text(),
                 )));
             }
         }
@@ -791,6 +841,9 @@ fn stage_write(slot_id: i64, frame: crate::stdio_bridge::Frame<'_>) -> Result<()
     let hdr = frame.header().ok_or("frame smaller than a packet header")?;
     let header = PacketHeader::from_bytes(&hdr).map_err(|e| e.to_string())?;
     let mut slot = STAGE_SLOT.lock().map_err(|e| e.to_string())?;
+    if header.is_data() {
+        check_subpacket(&mut slot, slot_id, frame)?;
+    }
     write_logical_packet(&mut slot, slot_id, frame, header.is_footer(), header.is_data())
         .map_err(|e| match e {
             br::WriteError::BrokenPipe => "the stage file closed".to_string(),
@@ -909,10 +962,8 @@ pub fn finish_stage() -> Result<(), String> {
         return Ok(());
     }
     if !slot.header_done {
-        let schema = STAGE_SCHEMA.lock().map_err(|e| e.to_string())?.clone();
-        let Some(schema) = schema else { return Ok(()) };
-        let root = morloc_runtime_types::schema::SchemaRoot::parse(&schema)
-            .map_err(|e| format!("the stage file's stdout stream: schema '{schema}': {e}"))?;
+        let root = STAGE_SCHEMA.lock().map_err(|e| e.to_string())?.clone();
+        let Some(root) = root else { return Ok(()) };
         let header = morloc_runtime_types::packet::make_stream_header_block(&root)
             .map_err(|e| e.to_string())?;
         unsafe { br::write_bytes_to_fd(slot.fd, &header) }.map_err(|_| "writing the stage file")?;
@@ -1183,5 +1234,65 @@ mod end_tests {
         let got = read_one_subpacket_into_shm(&mut slot);
         unsafe { libc::close(r) };
         assert!(matches!(&got, Err(m) if m.contains("neither data nor a footer")), "{got:?}");
+    }
+
+    fn root(text: &str) -> Arc<SchemaRoot> {
+        SchemaRoot::parse(text).unwrap()
+    }
+
+    // FMT-12: a stdin header is read as a header, so one with language
+    // hints is refused, and one spelling the opener's type another way is
+    // accepted.
+    #[test]
+    fn a_stdin_header_is_read_by_meaning_and_refuses_hints() {
+        let meta = |text: &str| pk::append_metadata_entry(&[], pk::METADATA_TYPE_SCHEMA_STRING, format!("{text}\0").as_bytes());
+        let expected = root("a&1Xm11xi4");
+        let hinted = check_incoming_schema(&meta("a<x>m11xi4"), &expected, "stdin stream");
+        assert!(matches!(&hinted, Err(m) if m.contains("language hints")), "{hinted:?}");
+        assert_eq!(check_incoming_schema(&meta("am11xi4"), &expected, "stdin stream"), Ok(()));
+        let other = check_incoming_schema(&meta("as"), &expected, "stdin stream");
+        assert!(matches!(&other, Err(m) if m.contains("mismatch")), "{other:?}");
+    }
+
+    fn subpacket(text: &str) -> Vec<u8> {
+        let meta = pk::append_metadata_entry(&[], pk::METADATA_TYPE_SCHEMA_STRING, format!("{text}\0").as_bytes());
+        let mut h = pk::PacketHeader::stream();
+        h.offset = meta.len() as u32;
+        [h.to_bytes().as_slice(), &meta].concat()
+    }
+
+    // FMT-12: every sub-packet written to stdout means exactly the type of
+    // the stream it is written to.
+    #[test]
+    fn a_stdout_sub_packet_of_another_type_is_refused() {
+        let mut slot = StdioSlot::new(-1);
+        slot.opened = Some((7, root("aai4")));
+        let check = |slot: &mut StdioSlot, text: &str| {
+            let bytes = subpacket(text);
+            check_subpacket(slot, 7, crate::stdio_bridge::Frame(&[&bytes]))
+        };
+        assert_eq!(check(&mut slot, "aai4"), Ok(()));
+        assert_eq!(check(&mut slot, "aai4"), Ok(()));
+        let longer = check(&mut slot, "aa:3i4");
+        assert!(matches!(&longer, Err(m) if m.contains("aa:3i4") && m.contains("aai4")), "{longer:?}");
+        let hinted = check(&mut slot, "aa<x>i4");
+        assert!(matches!(&hinted, Err(m) if m.contains("language hints")), "{hinted:?}");
+        assert_eq!(check(&mut slot, "a&1Xai4"), Ok(()));
+        let split = subpacket("aa:3i4");
+        let (a, b) = split.split_at(40);
+        let got = check_subpacket(&mut slot, 7, crate::stdio_bridge::Frame(&[a, b]));
+        assert!(got.is_err(), "a sub-packet split across parts was not checked");
+    }
+
+    // FMT-12: every open of the run's stdout stream must mean the type of
+    // the first, array lengths included.
+    #[test]
+    fn a_second_stdout_open_of_another_length_is_refused() {
+        let mut slot = StdioSlot::new(-1);
+        slot.schema = Some(root("aa:3i4"));
+        slot.opened = Some((7, root("aai4")));
+        let hdr = pk::PacketHeader::stream().to_bytes();
+        let got = write_logical_packet(&mut slot, 7, crate::stdio_bridge::Frame(&[&hdr]), false, true);
+        assert!(matches!(&got, Err(crate::stdio_bridge::WriteError::Other(m)) if m.contains("again as `aai4`")), "{got:?}");
     }
 }

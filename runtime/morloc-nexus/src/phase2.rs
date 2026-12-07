@@ -5,7 +5,7 @@
 use clap::{Arg as ClapArg, ArgAction, ArgGroup, ArgMatches, Command as ClapCommand};
 
 use crate::dispatch::{preprocess_cli_value, ArgValue};
-use morloc_runtime_types::schema::{parse_schema, SerialType};
+use morloc_runtime_types::schema::{Schema, SerialType};
 use morloc_manifest::{Arg as ManifestArg, Command as ManifestCommand, Manifest, Return};
 
 /// Leak a string into a `&'static str` for clap's builder API.
@@ -637,11 +637,11 @@ fn build_command_args(
     for (i, marg) in mcmd.args.iter().enumerate() {
         let id: &'static str = leak(&format!("arg{}", i));
         match marg {
-            ManifestArg::Positional { many, stdin, schema, metavar, key, .. } => {
+            ManifestArg::Positional { many, stdin, metavar, key, .. } => {
                 // Hidden here and shown by `render_positional_block`. A
                 // `@stdin` positional may be omitted to read stdin, and a `?T`
                 // one to give null, as `--json-help` and MCP report them.
-                let optional = crate::json_help::schema_is_optional(schema.as_deref());
+                let optional = crate::json_help::schema_is_optional(marg.schema_root().map(|r| r.tree()));
                 let mut a = ClapArg::new(id)
                     .required(!stdin && !optional)
                     .index(pos_idx as usize)
@@ -668,9 +668,9 @@ fn build_command_args(
                 desc,
                 many,
                 format,
-                schema,
                 ..
             } => {
+                let schema = marg.schema_root().map(|r| r.tree());
                 let mut a = ClapArg::new(id).action(ArgAction::Set);
                 if let Some(l) = long_opt {
                     a = a.long(leak(l));
@@ -684,7 +684,7 @@ fn build_command_args(
                     a = a.value_name(leak(m));
                 }
                 if let Some(d) = default_val {
-                    let ctor_typed = crate::json_help::schema_constructor_line(schema.as_deref()).is_some();
+                    let ctor_typed = crate::json_help::schema_constructor_line(schema).is_some();
                     a = a.default_value(leak(&shown_default(d, ctor_typed)));
                 }
                 if *many {
@@ -697,7 +697,7 @@ fn build_command_args(
                     type_desc.as_deref(),
                     None,
                     format.as_deref(),
-                    crate::json_help::schema_constructor_line(schema.as_deref()),
+                    crate::json_help::schema_constructor_line(schema),
                 );
                 if let Some(l) = formats_line(marg.parse()) {
                     if !help.is_empty() {
@@ -763,9 +763,9 @@ fn build_command_args(
                 metavar,
                 type_desc,
                 desc,
-                schema,
                 ..
             } => {
+                let schema = marg.schema_root().map(|r| r.tree());
                 if let Some(go) = group_opt {
                     let opt_id: &'static str = leak(&format!("{}_grpopt", id));
                     let mut a = ClapArg::new(opt_id).action(ArgAction::Set);
@@ -793,10 +793,7 @@ fn build_command_args(
                 }
                 for (j, entry) in entries.iter().enumerate() {
                     let eid: &'static str = leak(&format!("{}_entry{}", id, j));
-                    let ctor_line = crate::json_help::group_entry_constructor_line(
-                        schema.as_deref(),
-                        &entry.key,
-                    );
+                    let ctor_line = crate::json_help::group_entry_constructor_line(schema, &entry.key);
                     cmd = add_group_entry_arg(cmd, eid, &entry.arg, ctor_line);
                 }
             }
@@ -1218,10 +1215,11 @@ fn extract_values(cmd: &ManifestCommand, matches: &ArgMatches) -> Vec<ArgValue> 
                     } else if let Some(vals) = matches.get_many::<String>(&aid) {
                         let mut fields_json: Vec<String> = Vec::with_capacity(arm.fields.len());
                         for (v, f) in vals.zip(arm.fields.iter()) {
-                            let js = match f.schema.as_deref() {
-                                Some(sch) => {
-                                    let tok = arm_field_token(v, sch);
-                                    match crate::dispatch::cli_token_to_json(&tok, sch) {
+                            let js = match f.root() {
+                                Some(root) => {
+                                    let root = crate::dispatch::manifest_root(&format!("--{}", arm.long), root);
+                                    let tok = arm_field_token(v, root.tree());
+                                    match crate::dispatch::cli_token_to_json(&tok, root) {
                                         Ok(js) => js,
                                         Err(e) => crate::runlog::die_with_error(&format!(
                                             "--{}: {}", arm.long, e
@@ -1347,21 +1345,20 @@ pub(crate) fn first_desc(desc: &[String]) -> &str {
 /// same type gets before it is parsed: a string field takes the token as
 /// the string itself, the way a `Str` positional is quoted, and a real
 /// field takes `inf`/`nan` spellings.
-fn arm_field_token(tok: &str, schema: &str) -> String {
-    let parsed = parse_schema(schema).ok();
-    if parsed.as_ref().is_some_and(crate::dispatch::is_float_scalar) {
+fn arm_field_token(tok: &str, s: &Schema) -> String {
+    if crate::dispatch::is_float_scalar(s) {
         if let Some(js) = crate::dispatch::maybe_float_special_to_json(tok) {
             return js;
         }
     }
-    let is_str = parsed.map_or(false, |s| match s.serial_type {
+    let is_str = match s.serial_type {
         SerialType::String => true,
         SerialType::Optional => s
             .parameters
             .first()
             .map_or(false, |p| p.serial_type == SerialType::String),
         SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum => false,
-    });
+    };
     if is_str {
         crate::dispatch::quoted(tok)
     } else {
@@ -1485,11 +1482,11 @@ fn render_positional_block(mcmd: &ManifestCommand) -> String {
         let prefix = format!("  {:<width$}  ", labels[i], width = label_width);
         let cont = " ".repeat(prefix.len());
         let (type_desc, desc, format_hint, schema, stdin) = match marg {
-            ManifestArg::Positional { type_desc, desc, format, schema, stdin, .. } => (
+            ManifestArg::Positional { type_desc, desc, format, stdin, .. } => (
                 type_desc.as_deref(),
                 desc.as_slice(),
                 format.as_deref(),
-                schema.as_deref(),
+                marg.schema_root().map(|r| r.tree()),
                 *stdin,
             ),
             _ => unreachable!("filtered to Positional only"),
@@ -1675,42 +1672,43 @@ mod tests {
     #[test]
     fn arg_help_names_a_data_types_constructors() {
         use crate::json_help::{group_entry_constructor_line, schema_constructor_line};
+        let p = |t: &str| morloc_runtime_types::schema::parse_schema(t).unwrap();
 
         let h = render_arg_help(
             &[],
             Some("Color"),
             None,
             None,
-            schema_constructor_line(Some("e33Red5Green4Blue")),
+            schema_constructor_line(Some(&p("e33Red5Green4Blue"))),
         );
         assert_eq!(h, "type: Color\nvalues: Red, Green, Blue");
 
         // Neither an optional nor a list changes which names are legal.
         assert_eq!(
-            schema_constructor_line(Some("ae33Red5Green4Blue")).as_deref(),
+            schema_constructor_line(Some(&p("ae33Red5Green4Blue"))).as_deref(),
             Some("values: Red, Green, Blue")
         );
         assert_eq!(
-            schema_constructor_line(Some("?e33Red5Green4Blue")).as_deref(),
+            schema_constructor_line(Some(&p("?e33Red5Green4Blue"))).as_deref(),
             Some("values: Red, Green, Blue")
         );
 
         assert_eq!(
-            schema_constructor_line(Some("v36Circle1f84Rect2f8f83Dot0")).as_deref(),
+            schema_constructor_line(Some(&p("v36Circle1f84Rect2f8f83Dot0"))).as_deref(),
             Some("constructors: Circle/1, Rect/2, Dot")
         );
 
         assert_eq!(
-            group_entry_constructor_line(Some("m14basee33Red5Green4Blue"), "base").as_deref(),
+            group_entry_constructor_line(Some(&p("m14basee33Red5Green4Blue")), "base").as_deref(),
             Some("values: Red, Green, Blue")
         );
         assert_eq!(
-            group_entry_constructor_line(Some("m14basee33Red5Green4Blue"), "missing"),
+            group_entry_constructor_line(Some(&p("m14basee33Red5Green4Blue")), "missing"),
             None
         );
 
         // A type with no constructor set adds no line.
-        let h = render_arg_help(&[], Some("Int"), None, None, schema_constructor_line(Some("i4")));
+        let h = render_arg_help(&[], Some("Int"), None, None, schema_constructor_line(Some(&p("i4"))));
         assert_eq!(h, "type: Int");
     }
 

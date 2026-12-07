@@ -2558,7 +2558,7 @@ fn a_string_longer_than_its_payload_is_refused() {
         let s = open_istream(p).unwrap();
         assert!(shared_next_frame(s).is_err(), "{bad}: @next accepted an overlong string");
         let _ = shared_discard_handle(s);
-        assert!(shared_load_stream_file_as_array(p, Some(&list)).is_err(), "{bad}: @load accepted it");
+        assert!(shared_load_stream_file_as_array(p, Some(&crate::test_support::root_of(&list))).is_err(), "{bad}: @load accepted it");
 
         let f = open_ifile(p).unwrap();
         let b = bad as i64;
@@ -4219,7 +4219,7 @@ fn unaligned_subpacket_reads_back() {
     let _ = shared_discard_handle(r);
     assert_eq!(frames, vec![r#"["abc"]"#, r#"["de","","fghij"]"#]);
 
-    assert_eq!(render(shared_load_stream_file_as_array(path, Some(&list)).unwrap()), r#"["abc","de","","fghij"]"#);
+    assert_eq!(render(shared_load_stream_file_as_array(path, Some(&crate::test_support::root_of(&list))).unwrap()), r#"["abc","de","","fghij"]"#);
 
     let f = open_ifile(path).unwrap();
     let arg = crate::intrinsics::IFileWalkArg::opt;
@@ -4260,9 +4260,9 @@ fn loading_a_stream_file_as_another_type_is_refused() {
     std::fs::write(path, build_stream_file_from(&list, vec![sub], &[2])).unwrap();
 
     let reals = parse_schema("af8").unwrap();
-    let err = shared_load_stream_file_as_array(path, Some(&reals)).unwrap_err();
+    let err = shared_load_stream_file_as_array(path, Some(&crate::test_support::root_of(&reals))).unwrap_err();
     assert!(err.to_string().contains("schema mismatch"), "{err}");
-    let p = shared_load_stream_file_as_array(path, Some(&list)).unwrap();
+    let p = shared_load_stream_file_as_array(path, Some(&crate::test_support::root_of(&list))).unwrap();
     shm::shfree(p).unwrap();
 }
 

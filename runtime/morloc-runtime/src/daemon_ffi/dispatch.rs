@@ -30,14 +30,6 @@ unsafe fn checked<T>(call: impl FnOnce(*mut *mut c_char) -> T) -> Result<T, *mut
     if err.is_null() { Ok(value) } else { Err(err) }
 }
 
-struct OwnedSchema(*mut CSchema);
-
-impl Drop for OwnedSchema {
-    fn drop(&mut self) {
-        unsafe { crate::ffi::free_schema(self.0) }
-    }
-}
-
 fn internal(e: *mut c_char) -> (i32, *mut c_char) {
     (DAEMON_ERROR_INTERNAL, e)
 }
@@ -247,8 +239,6 @@ unsafe fn dispatch_request(
         return fail(resp, DAEMON_ERROR_BAD_REQUEST, "Missing 'command' field in call request");
     }
 
-    use crate::ffi::parse_manifest_schema;
-    use crate::ffi::free_schema;
     use crate::cli::call_arg_packet;
     use crate::cli::make_call_packet;
     use crate::ipc_ffi::send_and_receive_over_socket;
@@ -260,7 +250,7 @@ unsafe fn dispatch_request(
 
     // The manifest is the canonical v2 C struct from manifest_ffi.rs.
     // No local mirror needed -- import the real type and walk it.
-    use crate::manifest_ffi::{Manifest as ManifestC, ManifestArgKind};
+    use crate::manifest_ffi::Manifest as ManifestC;
 
     let mv = manifest as *const ManifestC;
     let command_name = CStr::from_ptr((*request).command);
@@ -327,30 +317,18 @@ unsafe fn dispatch_request(
     if args.len() != cmd.n_args {
         return fail(resp, DAEMON_ERROR_INTERNAL, "the manifest's two views of the command disagree");
     }
+    // FMT-12: the manifest's roots, built once at load.
+    let arg_schemas: Vec<*mut CSchema> = (0..cmd.n_args).map(|i| (*cmd.args.add(i)).schema).collect();
+    if arg_schemas.iter().any(|s| s.is_null()) || cmd.ret.schema.is_null() {
+        return fail(resp, DAEMON_ERROR_INTERNAL, "a schema of the command is missing from the manifest");
+    }
+    let return_schema = cmd.ret.schema;
 
     if cmd.is_pure {
         // Pure command: evaluate expression tree
         let nargs = args.len();
 
-        // v2: schemas live on each ManifestArg. Walk cmd.args in
-        // declaration order, INCLUDING flags (they consume an arg
-        // slot in the parsed list and need a corresponding schema
-        // entry to keep alignment). For flags, fall back to the
-        // boolean schema "b".
-        static FLAG_SCHEMA: &[u8] = b"b\0";
-        let mut arg_schema_strs: Vec<*mut c_char> = Vec::with_capacity(nargs);
-        for i in 0..cmd.n_args {
-            let a = &*cmd.args.add(i);
-            let s = if a.kind == ManifestArgKind::Flag || a.schema.is_null() {
-                FLAG_SCHEMA.as_ptr() as *mut c_char
-            } else {
-                a.schema
-            };
-            arg_schema_strs.push(s);
-        }
-
-        let arg_schemas_arr =
-            libc::calloc(nargs, std::mem::size_of::<*mut CSchema>()) as *mut *mut CSchema;
+        let arg_schemas_arr = arg_schemas.as_ptr() as *mut *mut CSchema;
         let arg_packets =
             libc::calloc(nargs, std::mem::size_of::<*mut u8>()) as *mut *mut u8;
         let arg_voidstars =
@@ -385,8 +363,6 @@ unsafe fn dispatch_request(
         if !cleanup_and_fail {
             let evaluated = (|| -> Result<(), (i32, *mut c_char)> {
                 for i in 0..nargs {
-                    let schema_str = arg_schema_strs.get(i).copied().unwrap_or(ptr::null_mut());
-                    *arg_schemas_arr.add(i) = checked(|e| parse_manifest_schema(schema_str, e)).map_err(internal)?;
                     *arg_packets.add(i) = call_arg_packet(&args[i], *arg_schemas_arr.add(i))
                         .map_err(|m| bad_request(libc::strdup(CString::new(m).unwrap_or_default().as_ptr())))?;
                     *arg_voidstars.add(i) = checked(|e| get_morloc_data_packet_value(*arg_packets.add(i), *arg_schemas_arr.add(i), e))
@@ -402,8 +378,6 @@ unsafe fn dispatch_request(
                         DimsError::Internal(m) => internal(c_msg(m)),
                     })?;
                 }
-                let owned = OwnedSchema(checked(|e| parse_manifest_schema(cmd.ret.schema, e)).map_err(internal)?);
-                let return_schema = owned.0;
                 let result_abs = checked(|e| morloc_eval(cmd.expr, return_schema, arg_voidstars, arg_schemas_arr, nargs, e))
                     .map_err(failed)?;
                 if let Some(msg) = top_level_err(want_packet, result_abs as *const c_void, return_schema as *const CSchema) {
@@ -446,26 +420,15 @@ unsafe fn dispatch_request(
             }
         }
 
-        // Drop the arena guard explicitly here, before the libc cleanup
-        // loop below. This is the point at which all SHM blocks allocated
-        // for this request -- args, eval intermediates, result tree --
-        // are returned to the volume's free list. The libc cleanup that
-        // follows is independent (it frees the outer arrays for packets,
-        // schemas, and the voidstar pointer array).
         drop(arena_guard);
 
         // Cleanup
         for i in 0..nargs {
-            let s = *arg_schemas_arr.add(i);
-            if !s.is_null() {
-                free_schema(s);
-            }
             let p = *arg_packets.add(i);
             if !p.is_null() {
                 libc::free(p as *mut c_void);
             }
         }
-        libc::free(arg_schemas_arr as *mut c_void);
         libc::free(arg_packets as *mut c_void);
         libc::free(arg_voidstars as *mut c_void);
 
@@ -473,13 +436,6 @@ unsafe fn dispatch_request(
         crate::stream::set_current_call_id(prev_call_id);
         crate::stream::sweep_call(call_id);
     } else {
-        // Remote command: send call packet to pool. v2 stores schemas
-        // per-arg, but make_call_packet_from_cli wants a NULL-terminated
-        // flat array. ManifestCommand exposes a helper that materializes
-        // the flat view; the outer pointer array is owned by us and
-        // freed below, but the inner C strings remain owned by the
-        // ManifestArg objects.
-
         // NUL-in-Str guard. If the target pool's language does not
         // support embedded NULs (e.g. R), reject the call cleanly here
         // before any pool I/O. The JSON args text is scanned as it
@@ -519,13 +475,11 @@ unsafe fn dispatch_request(
                     break 'remote;
                 }
             };
-            let arg_schemas_flat = cmd.build_arg_schemas_array();
             use morloc_runtime_types::dims::DimsError;
             let call_packet = match crate::cli::dims_of(cmd) {
-                Ok(dims) => make_call_packet(cmd.mid, &args, arg_schemas_flat, dims.as_ref()),
+                Ok(dims) => make_call_packet(cmd.mid, &args, &arg_schemas, dims.as_ref()),
                 Err(e) => Err(DimsError::Internal(e)),
             };
-            libc::free(arg_schemas_flat as *mut c_void);
             if let Err(e) = &call_packet {
                 fail(resp, match e {
                     DimsError::Input(_) => DAEMON_ERROR_BAD_REQUEST,
@@ -565,11 +519,7 @@ unsafe fn dispatch_request(
                         packetize_data_packet(resp, result_packet, compression);
                         libc::free(result_packet as *mut c_void);
                     } else {
-                        let return_schema = parse_manifest_schema(cmd.ret.schema, &mut err);
-                        if !err.is_null() {
-                            fail_with(resp, DAEMON_ERROR_INTERNAL, err);
-                            libc::free(result_packet as *mut c_void);
-                        } else {
+                        {
                             let packet_value = get_morloc_data_packet_value(
                                 result_packet,
                                 return_schema as *const CSchema,
@@ -615,7 +565,6 @@ unsafe fn dispatch_request(
                                     (*resp).result_json = json;
                                 }
                             }
-                            free_schema(return_schema);
                             libc::free(result_packet as *mut c_void);
                         }
                     }

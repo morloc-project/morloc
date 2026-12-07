@@ -8,8 +8,9 @@
 use std::os::raw::{c_char, c_void};
 
 use morloc_runtime_types::cschema::CSchema;
-use morloc_runtime_types::schema::{parse_schema, SerialType};
-use morloc_runtime_types::packet::{read_schema_from_meta, PKT_HEADER_SIZE};
+use morloc_runtime_types::schema::{SchemaRoot, SerialType};
+use std::sync::Arc;
+use morloc_runtime_types::packet::PKT_HEADER_SIZE;
 
 use crate::sys::{
     abs2rel, mlc_materialize_own_subpacket_from_bytes, mlc_stdio_build_stream_header,
@@ -270,46 +271,32 @@ impl Drop for ShmVoidstar {
     }
 }
 
-/// Extract the `[T]` value schema string from a sub-packet's
-/// `SCHEMA_STRING` metadata.
-pub fn subpacket_value_schema_str(bytes: &[u8]) -> Result<String, String> {
-    match read_schema_from_meta(bytes) {
-        Ok(Some(s)) => Ok(s),
-        Ok(None) => Err("sub-packet carries no SCHEMA_STRING metadata".into()),
-        Err(e) => Err(format!("sub-packet schema parse: {}", e)),
-    }
-}
-
-/// Parse a `[T]` value schema string into the value + element `CSchema`
-/// pair needed by the renderers. Streams are list-shaped, so the value
-/// schema must be an `Array` with one parameter.
-fn build_value_and_elem_cschema(
-    value_schema_str: &str,
-) -> Result<(*mut CSchema, *mut CSchema), String> {
-    let value_schema = parse_schema(value_schema_str)
-        .map_err(|e| format!("value schema '{}': {}", value_schema_str, e))?;
+/// The value + element `CSchema` pair of the stream's `[T]` root needed
+/// by the renderers; the element is a child of the value. Streams are
+/// list-shaped, so the root must be an `Array` with one parameter.
+fn build_value_and_elem_cschema(root: &Arc<SchemaRoot>) -> Result<(*mut CSchema, *mut CSchema), String> {
+    let value_schema = root.tree();
     if value_schema.serial_type != SerialType::Array || value_schema.parameters.is_empty() {
         return Err(format!(
             "streamed stdout output requires list-shaped data, but the \
-             sub-packet schema '{}' is not a list",
-            value_schema_str,
+             stream schema '{}' is not a list",
+            root.text(),
         ));
     }
-    let elem_schema = value_schema.parameters[0].clone();
-    let value_c = CSchema::from_rust(&value_schema);
-    let elem_c = CSchema::from_rust(&elem_schema);
+    let value_c = CSchema::from_root(root);
+    // SAFETY: an Array mirror has its one parameter.
+    let elem_c = unsafe { *(*value_c).parameters };
     Ok((value_c, elem_c))
 }
 
 /// Materialise a sub-packet into an SHM voidstar guarded for cleanup,
-/// alongside the value/element `CSchema` pair. Frees both `CSchema`s and
-/// the voidstar when the returned guard/schemas are dropped by the
-/// caller via `free_cschemas`.
+/// alongside the value/element `CSchema` pair. The voidstar is freed when
+/// the guard drops and the pair by `free_cschemas` of the value.
 unsafe fn materialize(
     bytes: &[u8],
-    value_schema_str: &str,
+    root: &Arc<SchemaRoot>,
 ) -> Result<(ShmVoidstar, *mut CSchema, *mut CSchema), String> {
-    let (value_c, elem_c) = build_value_and_elem_cschema(value_schema_str)?;
+    let (value_c, elem_c) = build_value_and_elem_cschema(root)?;
     let mut err: *mut c_char = std::ptr::null_mut();
     let vs = mlc_materialize_own_subpacket_from_bytes(
         bytes.as_ptr(),
@@ -319,15 +306,13 @@ unsafe fn materialize(
     );
     if vs.is_null() {
         CSchema::free(value_c);
-        CSchema::free(elem_c);
         return Err(format!("materialise sub-packet: {}", take_err(err)));
     }
     Ok((ShmVoidstar(vs), value_c, elem_c))
 }
 
-unsafe fn free_cschemas(value_c: *mut CSchema, elem_c: *mut CSchema) {
+unsafe fn free_cschemas(value_c: *mut CSchema) {
     CSchema::free(value_c);
-    CSchema::free(elem_c);
 }
 
 /// Materialise a sub-packet and emit it via `render` (a `print_voidstar_*`
@@ -335,14 +320,14 @@ unsafe fn free_cschemas(value_c: *mut CSchema, elem_c: *mut CSchema) {
 /// emitters, which differ only in the renderer and the label.
 unsafe fn emit_subpacket_with(
     bytes: &[u8],
-    value_schema_str: &str,
+    root: &Arc<SchemaRoot>,
     what: &str,
     render: unsafe extern "C" fn(*const c_void, *const CSchema, *mut *mut c_char) -> i32,
 ) -> Result<(), WriteError> {
-    let (vs, value_c, elem_c) = materialize(bytes, value_schema_str)?;
+    let (vs, value_c, _) = materialize(bytes, root)?;
     let mut err: *mut c_char = std::ptr::null_mut();
     let rc = render(vs.0, value_c, &mut err);
-    free_cschemas(value_c, elem_c);
+    free_cschemas(value_c);
     drop(vs);
     // The print_voidstar_* renderers return PRINT_RESULT_PIPE_CLOSED on a
     // broken pipe (json_ffi), which must surface as BrokenPipe rather than
@@ -357,14 +342,14 @@ unsafe fn emit_subpacket_with(
 }
 
 /// Emit one sub-packet as JSON lines to fd 1 (constant memory).
-pub unsafe fn emit_subpacket_jsonl(bytes: &[u8], value_schema_str: &str) -> Result<(), WriteError> {
-    emit_subpacket_with(bytes, value_schema_str, "jsonl emit", print_voidstar_jsonl)
+pub unsafe fn emit_subpacket_jsonl(bytes: &[u8], root: &Arc<SchemaRoot>) -> Result<(), WriteError> {
+    emit_subpacket_with(bytes, root, "jsonl emit", print_voidstar_jsonl)
 }
 
 /// Emit one sub-packet of render results verbatim to fd 1 (the `-f raw`
 /// format for `render` handlers). `head_len` is the length of its header
 /// and metadata.
-pub unsafe fn emit_subpacket_raw(frame: Frame<'_>, head_len: usize) -> Result<(), WriteError> {
+pub unsafe fn emit_subpacket_raw(frame: Frame<'_>, head_len: usize, root: &Arc<SchemaRoot>) -> Result<(), WriteError> {
     use std::io::Write;
     let mut out = std::io::stdout().lock();
     if let Err(e) = out.flush() {
@@ -389,9 +374,7 @@ pub unsafe fn emit_subpacket_raw(frame: Frame<'_>, head_len: usize) -> Result<()
         morloc_runtime_types::RAW_PIPE_CLOSED => Err(WriteError::BrokenPipe),
         morloc_runtime_types::RAW_NOT_HANDLED => {
             drop(out);
-            let bytes = frame.joined();
-            let schema = subpacket_value_schema_str(&bytes)?;
-            emit_subpacket_with(&bytes, &schema, "raw emit", print_voidstar_raw_batches)
+            emit_subpacket_with(&frame.joined(), root, "raw emit", print_voidstar_raw_batches)
         }
         _ => Err(WriteError::Other(format!("raw emit: {}", take_err(err)))),
     }
@@ -438,11 +421,11 @@ fn json_array_body(s: &str) -> Result<std::ops::Range<usize>, String> {
 
 /// Render one sub-packet's `[T]` as JSON; empty `inner` for an empty
 /// sub-packet.
-pub unsafe fn subpacket_json_inner(bytes: &[u8], value_schema_str: &str) -> Result<JsonInner, String> {
-    let (vs, value_c, elem_c) = materialize(bytes, value_schema_str)?;
+pub unsafe fn subpacket_json_inner(bytes: &[u8], root: &Arc<SchemaRoot>) -> Result<JsonInner, String> {
+    let (vs, value_c, _) = materialize(bytes, root)?;
     let mut err: *mut c_char = std::ptr::null_mut();
     let s_ptr = voidstar_to_json_string(vs.0, value_c, &mut err);
-    free_cschemas(value_c, elem_c);
+    free_cschemas(value_c);
     drop(vs);
     if s_ptr.is_null() {
         return Err(format!("json render: {}", take_err(err)));

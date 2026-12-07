@@ -19,7 +19,7 @@
 //! `FILE.partial` then rename on success. If `-o` is unset the caller
 //! writes to a temp file and streams to stdout at the end.
 
-use std::ffi::{c_char, CString};
+use std::ffi::c_char;
 use std::path::{Path, PathBuf};
 use std::ptr;
 
@@ -134,19 +134,10 @@ pub fn stream_to_stream(
     in_path: &Path,
     out_path: &Path,
     compression_level: u8,
-    schema_override: Option<&str>,
 ) -> Result<u64, String> {
     let partial = partial_path(out_path);
     let in_c = path_to_cstring(in_path)?;
     let out_c = path_to_cstring(&partial)?;
-    let schema_c = schema_override
-        .map(|s| CString::new(s).map_err(|_| "schema contains NUL".to_string()))
-        .transpose()?;
-
-    let schema_ptr = schema_c
-        .as_ref()
-        .map(|c| c.as_ptr())
-        .unwrap_or(ptr::null());
 
     let mut n: u64 = 0;
     let mut errmsg: *mut c_char = ptr::null_mut();
@@ -155,7 +146,7 @@ pub fn stream_to_stream(
             in_c.as_ptr(),
             out_c.as_ptr(),
             compression_level,
-            schema_ptr,
+            ptr::null(),
             &mut n,
             &mut errmsg,
         )

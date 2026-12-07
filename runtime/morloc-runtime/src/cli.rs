@@ -555,7 +555,9 @@ pub(crate) unsafe fn try_load_stream_packet_file(
         // (FMT-10), since the pool would read the file it names as data
         // from outside.
         SerialType::Array if crate::origin::names_stage_file(path) => {
-            let arr = crate::stream::shared_load_stream_file_as_array(&path_str, Some(&rs))?;
+            let requested = CSchema::converted(schema);
+            let named = || requested.text().map(str::to_string);
+            let arr = crate::stream::shared_load_stream_file_as(&path_str, Some((requested.schema(), &named)))?;
             let mut inner_err: *mut c_char = ptr::null_mut();
             let pkt = argument_packet(arr as *mut c_void, schema, &mut inner_err);
             if pkt.is_null() {
@@ -1956,8 +1958,12 @@ pub(crate) unsafe fn load_packet_file(
     if let Some(h) = peek_packet_header_via_pread(path) {
         if h.is_stream() {
             let path_str = CStr::from_ptr(path).to_string_lossy().into_owned();
-            let requested = (!schema.is_null()).then(|| CSchema::to_rust(schema));
-            return crate::stream::shared_load_stream_file_as_array(&path_str, requested.as_ref())
+            if schema.is_null() {
+                return crate::stream::shared_load_stream_file_as(&path_str, None).map(|p| p as *mut c_void);
+            }
+            let requested = CSchema::converted(schema);
+            let named = || requested.text().map(str::to_string);
+            return crate::stream::shared_load_stream_file_as(&path_str, Some((requested.schema(), &named)))
                 .map(|p| p as *mut c_void);
         }
     }
@@ -2414,8 +2420,8 @@ unsafe fn parse_cli_data_argument_singular(
     // value itself; the classifier would otherwise read it as a file that
     // does not exist.
     let token = CStr::from_ptr(arg).to_string_lossy();
-    let rs = CSchema::to_rust(schema);
-    let classified = if crate::json::is_bare_ctor_token(&rs, &token) {
+    let rs = CSchema::tree(schema);
+    let classified = if crate::json::is_bare_ctor_token(rs, &token) {
         Classified { kind: ArgSource::Inline, effective: arg }
     } else {
         match classify_arg_source(arg) {
@@ -2655,7 +2661,32 @@ unsafe fn load_bundle_partial(
     Ok(out)
 }
 
-/// Read one command-line token as a value of `schema_str` and render it as
+/// Shared memory allocated while it lives is released when it drops: by
+/// its own arena, or by rolling back the thread's arena (SHM-14).
+enum ScratchScope {
+    Own(crate::eval_arena::ArenaGuard),
+    Inside(crate::eval_arena::ArenaCheckpoint),
+}
+
+impl ScratchScope {
+    fn open() -> Result<ScratchScope, MorlocError> {
+        Ok(if crate::eval_arena::is_active() {
+            ScratchScope::Inside(crate::eval_arena::checkpoint())
+        } else {
+            ScratchScope::Own(crate::eval_arena::enter()?)
+        })
+    }
+}
+
+impl Drop for ScratchScope {
+    fn drop(&mut self) {
+        if let ScratchScope::Inside(cp) = self {
+            crate::eval_arena::rollback_to(*cp);
+        }
+    }
+}
+
+/// Read one command-line token as a value of `schema` and render it as
 /// JSON. The token is read the way a single argument of that type is --
 /// through the source classifier, so a file, a bare constructor, a quoted
 /// string and a literal all resolve -- and the value is written back out as
@@ -2663,27 +2694,25 @@ unsafe fn load_bundle_partial(
 /// string and any error message are malloc'd; the caller frees them.
 pub(crate) unsafe fn cli_token_to_json(
     token: *const c_char,
-    schema_str: *const c_char,
+    schema: *const CSchema,
     errmsg: *mut *mut c_char,
 ) -> *mut c_char {
     clear_errmsg(errmsg);
-    if token.is_null() || schema_str.is_null() {
+    if token.is_null() || schema.is_null() {
         set_errmsg(errmsg, &MorlocError::NullPointer);
         return ptr::null_mut();
     }
-    let schema_text = CStr::from_ptr(schema_str).to_string_lossy();
-    let rs = match crate::schema::parse_schema(&schema_text) {
+    let _scope = match ScratchScope::open() {
         Ok(s) => s,
         Err(e) => { set_errmsg(errmsg, &e); return ptr::null_mut(); }
     };
-    let cs = CSchema::from_rust(&rs);
+    let rs = CSchema::tree(schema);
     let scratch = match shm::shcalloc(1, rs.width) {
         Ok(p) => p,
-        Err(e) => { CSchema::free(cs); set_errmsg(errmsg, &e); return ptr::null_mut(); }
+        Err(e) => { set_errmsg(errmsg, &e); return ptr::null_mut(); }
     };
     let mut err: *mut c_char = ptr::null_mut();
-    let loaded = parse_cli_data_argument_singular(scratch, token as *mut c_char, cs, &mut err);
-    CSchema::free(cs);
+    let loaded = parse_cli_data_argument_singular(scratch, token as *mut c_char, schema, &mut err);
     if !err.is_null() {
         *errmsg = err;
         return ptr::null_mut();
@@ -3680,12 +3709,12 @@ pub(crate) unsafe fn call_arg_packet(
     Ok(packet)
 }
 
-/// The call packet for command `mid` with the given arguments, one wire
-/// schema per argument.
+/// The call packet for command `mid` with the given arguments, one schema
+/// root per argument.
 pub(crate) unsafe fn make_call_packet(
     mid: u32,
     args: &[morloc_manifest::call_args::CallArg],
-    arg_schema_strs: *mut *mut c_char, // NULL-terminated
+    arg_schemas: &[*mut CSchema],
     dims: Option<&morloc_runtime_types::dims::Dims>,
 ) -> Result<*mut u8, morloc_runtime_types::dims::DimsError> {
     use morloc_runtime_types::dims::DimsError;
@@ -3696,19 +3725,15 @@ pub(crate) unsafe fn make_call_packet(
         *err = ptr::null_mut();
         msg
     };
-    let mut schemas: Vec<*mut CSchema> = Vec::with_capacity(args.len());
+    let schemas = arg_schemas;
     let mut packets: Vec<*const u8> = Vec::with_capacity(args.len());
     let result = (|| -> Result<*mut u8, DimsError> {
-        for (i, arg) in args.iter().enumerate() {
-            let s = *arg_schema_strs.add(i);
-            if s.is_null() {
-                return Err(DimsError::Input(format!("argument {} has no schema", i + 1)));
-            }
-            let schema = crate::ffi::parse_manifest_schema(s, &mut err);
-            if !err.is_null() {
-                return Err(DimsError::Input(take(&mut err)));
-            }
-            schemas.push(schema);
+        if schemas.len() != args.len() {
+            return Err(DimsError::Internal(format!(
+                "{} arguments and {} schemas", args.len(), schemas.len()
+            )));
+        }
+        for (i, (arg, &schema)) in args.iter().zip(schemas).enumerate() {
             let packet = call_arg_packet(arg, schema).map_err(|e| DimsError::Input(format!("argument {}: {}", i + 1, e)))?;
             packets.push(packet as *const u8);
         }
@@ -3733,7 +3758,6 @@ pub(crate) unsafe fn make_call_packet(
         Ok(call)
     })();
     for p in &packets { libc::free(*p as *mut c_void); }
-    for s in &schemas { CSchema::free(*s); }
     result
 }
 
@@ -3802,6 +3826,35 @@ mod tests {
         assert!(crate::voidstar::within_its_block(block, &rs), "{schema}: the value spans several blocks");
         libc::free(packet as *mut c_void);
         CSchema::free(cs);
+    }
+
+    /// SHM-7: reading a command-line token as JSON holds no shared memory
+    /// afterwards, whether it is read or refused, inside an arena or not.
+    #[test]
+    fn a_token_read_as_json_holds_no_shared_memory() {
+        let _shm = crate::own_test_registry();
+        let root = crate::test_support::root("t2asas");
+        let cs = CSchema::from_root(&root);
+        let held = || crate::shm::live_block_stats(&mut [0usize; 40]);
+        let read = |token: &str| unsafe {
+            let token = std::ffi::CString::new(token).unwrap();
+            let mut err: *mut c_char = ptr::null_mut();
+            let out = cli_token_to_json(token.as_ptr(), cs, &mut err);
+            let ok = !out.is_null();
+            libc::free(out as *mut c_void);
+            libc::free(err as *mut c_void);
+            ok
+        };
+        let before = held();
+        assert!(read("[[\"a\",\"bc\"],[\"long enough to be its own block\"]]"));
+        assert!(!read("[[\"a\"],3]"));
+        assert_eq!(held(), before, "outside an arena");
+        let arena = crate::eval_arena::enter().unwrap();
+        let inside = held();
+        assert!(read("[[\"a\",\"bc\"],[\"d\"]]"));
+        assert_eq!(held(), inside, "inside an arena");
+        drop(arena);
+        unsafe { CSchema::free(cs) };
     }
 
     /// SHM-15: an argument already in one block is sent by that block; one
@@ -4122,8 +4175,8 @@ mod c_abi {
     }
 
     #[no_mangle]
-    pub unsafe extern "C" fn cli_token_to_json(token: *const c_char, schema_str: *const c_char, errmsg: *mut *mut c_char) -> *mut c_char {
-        super::cli_token_to_json(token, schema_str, errmsg)
+    pub unsafe extern "C" fn cli_token_to_json(token: *const c_char, schema: *const CSchema, errmsg: *mut *mut c_char) -> *mut c_char {
+        super::cli_token_to_json(token, schema, errmsg)
     }
 
     #[no_mangle]

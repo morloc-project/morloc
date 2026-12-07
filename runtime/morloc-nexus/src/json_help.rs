@@ -23,7 +23,8 @@
 use serde_json::{json, Map, Value};
 
 use morloc_manifest::{Arg, Check, Command, FormAtom, Manifest, SourceAtom};
-use morloc_runtime_types::schema::{parse_schema, Schema, SerialType};
+use morloc_runtime_types::schema::{Schema, SchemaRoot, SerialType};
+use std::sync::Arc;
 
 use crate::schemas::render_schema_type;
 
@@ -189,8 +190,8 @@ fn with_null(mut v: Value) -> Value {
     v
 }
 
-/// True when a wire schema string denotes a top-level optional type.
-pub(crate) fn schema_is_optional(schema: Option<&str>) -> bool {
+/// True when a wire schema denotes a top-level optional type.
+pub(crate) fn schema_is_optional(schema: Option<&Schema>) -> bool {
     morloc_manifest::call_args::schema_is_optional(schema)
 }
 
@@ -219,8 +220,8 @@ fn group_field_required(entry: &morloc_manifest::GroupEntry, field: Option<&Sche
 /// An argument-free constructor IS the value, so those are listed as
 /// values. A payload-bearing one is a shape rather than a word, so those
 /// are listed as constructors, each with the number of fields it takes.
-pub(crate) fn schema_constructor_line(schema: Option<&str>) -> Option<String> {
-    constructor_line_of(&parse_schema(schema?).ok()?)
+pub(crate) fn schema_constructor_line(schema: Option<&Schema>) -> Option<String> {
+    constructor_line_of(schema?)
 }
 
 /// The same line for one field of a record the CLI destructured into
@@ -228,10 +229,10 @@ pub(crate) fn schema_constructor_line(schema: Option<&str>) -> Option<String> {
 /// reassembles the record, so the group's schema is the one the manifest
 /// records -- and the field's own schema is the parameter under its key.
 pub(crate) fn group_entry_constructor_line(
-    group_schema: Option<&str>,
+    group_schema: Option<&Schema>,
     key: &str,
 ) -> Option<String> {
-    let group = parse_schema(group_schema?).ok()?;
+    let group = group_schema?;
     let i = group.keys.iter().position(|k| k == key)?;
     constructor_line_of(group.parameters.get(i)?)
 }
@@ -339,16 +340,8 @@ fn named_type_glossary(m: &Manifest) -> Vec<Value> {
 /// stream batch when it streams, its return value otherwise.
 fn stream_or_return_type_object(cmd: &Command) -> Value {
     match &cmd.stream {
-        Some(st) => type_object(
-            non_empty(&st.schema),
-            non_empty(&st.schema),
-            non_empty(&st.type_desc),
-        ),
-        None => type_object(
-            non_empty(&cmd.ret.schema),
-            non_empty(&cmd.ret.general_schema),
-            non_empty(&cmd.ret.type_desc),
-        ),
+        Some(st) => type_object(st.schema_root(), non_empty(&st.type_desc)),
+        None => type_object(cmd.ret.schema_root(), non_empty(&cmd.ret.type_desc)),
     }
 }
 
@@ -384,8 +377,6 @@ fn command_to_json(cmd: &Command, manifest: &Manifest) -> Value {
         })
         .collect();
 
-    let ret_schema = non_empty(&cmd.ret.schema);
-    let ret_general = non_empty(&cmd.ret.general_schema);
     let ret_type = non_empty(&cmd.ret.type_desc);
 
     json!({
@@ -401,12 +392,8 @@ fn command_to_json(cmd: &Command, manifest: &Manifest) -> Value {
             // `()`; `type` below describes what actually reaches stdout.
             "streaming": cmd.stream.is_some(),
             "type": match &cmd.stream {
-                Some(st) => type_object(
-                    non_empty(&st.schema),
-                    non_empty(&st.schema),
-                    non_empty(&st.type_desc),
-                ),
-                None => type_object(ret_schema, ret_general, ret_type),
+                Some(st) => type_object(st.schema_root(), non_empty(&st.type_desc)),
+                None => type_object(cmd.ret.schema_root(), ret_type),
             },
         },
         "terminals": terminals,
@@ -433,7 +420,6 @@ fn arg_to_json(arg: &Arg, pos_index: usize) -> Value {
 fn arg_fields_json(arg: &Arg, pos_index: usize) -> Value {
     match arg {
         Arg::Positional {
-            schema,
             type_desc,
             metavar,
             quoted,
@@ -454,17 +440,13 @@ fn arg_fields_json(arg: &Arg, pos_index: usize) -> Value {
                 "role": "positional",
                 "position": pos_index,
                 "metavar": metavar,
-                "required": !schema_is_optional(schema.as_deref()) && !*stdin,
+                "required": !schema_is_optional(arg.schema_root().map(|r| r.tree())) && !*stdin,
                 "variadic": many,
                 "stdin": stdin,
                 "quoted": quoted,
                 "default": Value::Null,
                 "description": desc,
-                "type": type_object(
-                    schema.as_deref(),
-                    arg.general_schema_str(),
-                    type_desc.as_deref(),
-                ),
+                "type": type_object(arg.schema_root(), type_desc.as_deref()),
                 "named_type_kind": arg.kind_constraint(),
                 "input": input_object(
                     source, form, checks, list_source, list_form, list_checks,
@@ -473,7 +455,6 @@ fn arg_fields_json(arg: &Arg, pos_index: usize) -> Value {
             })
         }
         Arg::Optional {
-            schema,
             type_desc,
             metavar,
             quoted,
@@ -502,11 +483,7 @@ fn arg_fields_json(arg: &Arg, pos_index: usize) -> Value {
                 "long": long_opt,
                 "default": default_val,
                 "description": desc,
-                "type": type_object(
-                    schema.as_deref(),
-                    arg.general_schema_str(),
-                    type_desc.as_deref(),
-                ),
+                "type": type_object(arg.schema_root(), type_desc.as_deref()),
                 "named_type_kind": arg.kind_constraint(),
                 "input": input_object(
                     source, form, checks, list_source, list_form, list_checks,
@@ -537,7 +514,6 @@ fn arg_fields_json(arg: &Arg, pos_index: usize) -> Value {
             })
         }
         Arg::Group {
-            schema,
             type_desc,
             metavar,
             desc,
@@ -553,26 +529,21 @@ fn arg_fields_json(arg: &Arg, pos_index: usize) -> Value {
             let group_option = group_opt.as_ref().map(|g| {
                 json!({ "short": g.short_opt, "long": g.long_opt })
             });
-            let map = schema.as_deref().and_then(|s| parse_schema(s).ok());
-            let required = entries.iter().any(|e| group_field_required(e, group_field_schema(map.as_ref(), e)));
+            let map = arg.schema_root().map(|r| r.tree());
+            let required = entries.iter().any(|e| group_field_required(e, group_field_schema(map, e)));
             json!({
                 "name": name,
                 "role": "group",
                 "metavar": metavar,
                 "required": required,
                 "description": desc,
-                "type": type_object(
-                    schema.as_deref(),
-                    arg.general_schema_str(),
-                    type_desc.as_deref(),
-                ),
+                "type": type_object(arg.schema_root(), type_desc.as_deref()),
                 "named_type_kind": arg.kind_constraint(),
                 "group_option": group_option,
                 "entries": entries_json,
             })
         }
         Arg::Alt {
-            schema,
             type_desc,
             metavar,
             desc,
@@ -604,11 +575,7 @@ fn arg_fields_json(arg: &Arg, pos_index: usize) -> Value {
                 "required": required,
                 "default": default_val,
                 "description": desc,
-                "type": type_object(
-                    schema.as_deref(),
-                    arg.general_schema_str(),
-                    type_desc.as_deref(),
-                ),
+                "type": type_object(arg.schema_root(), type_desc.as_deref()),
                 "arms": arms_json,
             })
         }
@@ -623,13 +590,9 @@ fn arg_fields_json(arg: &Arg, pos_index: usize) -> Value {
 /// builds (`<dict>` for Python, `<Point>` with no binding declared), so
 /// publishing it would make the advertised data contract change when the
 /// implementation language changed and nothing observable did.
-fn type_object(
-    schema: Option<&str>,
-    general_schema: Option<&str>,
-    type_desc: Option<&str>,
-) -> Value {
+fn type_object(root: Option<&Arc<SchemaRoot>>, type_desc: Option<&str>) -> Value {
     let mut obj = Map::new();
-    let parsed = schema.and_then(|s| parse_schema(s).ok());
+    let parsed = root.map(|r| r.tree());
     // Prefer the manifest's user-facing type name (carries named types like
     // `Config`); fall back to rendering the parsed wire schema.
     let morloc = type_desc
@@ -638,10 +601,10 @@ fn type_object(
     if let Some(t) = morloc {
         obj.insert("morloc".into(), Value::String(t));
     }
-    if let Some(sc) = general_schema.or(schema) {
-        obj.insert("wire".into(), Value::String(sc.to_string()));
+    if let Some(r) = root {
+        obj.insert("wire".into(), Value::String(r.text().to_string()));
     }
-    if let Some(p) = parsed.as_ref() {
+    if let Some(p) = parsed {
         obj.insert("structure".into(), schema_to_json_schema(p));
     }
     Value::Object(obj)
@@ -747,10 +710,10 @@ fn schema_tree_excluded(s: &Schema) -> bool {
         || s.parameters.iter().any(schema_tree_excluded)
 }
 
-/// A schema that does not parse cannot be marshaled either, so its command
-/// is excluded.
-fn schema_str_excluded(schema: Option<&str>) -> bool {
-    schema.is_some_and(|s| parse_schema(s).map_or(true, |p| schema_tree_excluded(&p)))
+/// A return whose schema cannot be read cannot be marshaled either, so its
+/// command is excluded.
+fn return_excluded(ret: &morloc_manifest::Return) -> bool {
+    !ret.schema.is_empty() && ret.root().map_or(true, |r| schema_tree_excluded(r.tree()))
 }
 
 fn build_mcp_tools(m: &Manifest) -> Value {
@@ -801,11 +764,11 @@ fn command_to_tool_shape(cmd: &Command) -> Result<McpToolShape, String> {
     // A file-handle return means nothing to a client. A file-path argument is
     // served: it names a file on the server (IFACE-3).
     for arg in &cmd.args {
-        if arg.schema_str().is_some_and(|s| parse_schema(s).is_err()) {
+        if arg.schema_str().is_some() && arg.root().is_err() {
             return Err("argument has a schema that does not parse".into());
         }
     }
-    if schema_str_excluded(non_empty(&cmd.ret.schema)) {
+    if return_excluded(&cmd.ret) {
         return Err("return has a stream-handle type or a schema that does not parse".into());
     }
 
@@ -829,13 +792,13 @@ fn command_to_tool_shape(cmd: &Command) -> Result<McpToolShape, String> {
             required.push(Value::String(name.clone()));
         }
         match arg {
-            Arg::Positional { schema, many, desc, .. } => {
-                let mut prop = mcp_type(schema.as_deref(), *many);
+            Arg::Positional { many, desc, .. } => {
+                let mut prop = mcp_type(arg.schema_root(), *many);
                 set_description(&mut prop, &with_ctor_notes(cmd, arg.type_desc_str(), desc), None);
                 insert_prop(&mut props, &name, prop)?;
             }
-            Arg::Optional { schema, many, default_val, desc, .. } => {
-                let mut prop = mcp_type(schema.as_deref(), *many);
+            Arg::Optional { many, default_val, desc, .. } => {
+                let mut prop = mcp_type(arg.schema_root(), *many);
                 set_description(&mut prop, &with_ctor_notes(cmd, arg.type_desc_str(), desc), default_val.as_deref());
                 insert_prop(&mut props, &name, prop)?;
             }
@@ -844,14 +807,13 @@ fn command_to_tool_shape(cmd: &Command) -> Result<McpToolShape, String> {
                 set_description(&mut prop, desc, default_val.as_deref());
                 insert_prop(&mut props, &name, prop)?;
             }
-            Arg::Group { schema, group_opt, entries, desc, .. } => {
-                let parsed = schema.as_deref().and_then(|s| parse_schema(s).ok());
+            Arg::Group { group_opt, entries, desc, .. } => {
+                let parsed = arg.schema_root().map(|r| r.tree());
                 // The whole record under the group's name, when the command
                 // line takes it whole; each field under its own name always.
                 // A field is required only when nothing else can fill it.
                 if group_opt.is_some() {
                     let mut prop = parsed
-                        .as_ref()
                         .map(schema_to_json_schema)
                         .unwrap_or_else(|| json!({ "type": "object" }));
                     set_description(&mut prop, desc, None);
@@ -863,7 +825,7 @@ fn command_to_tool_shape(cmd: &Command) -> Result<McpToolShape, String> {
                     if group_opt.is_some() && !unambiguous.contains(&entry.key) {
                         continue;
                     }
-                    let field = group_field_schema(parsed.as_ref(), entry);
+                    let field = group_field_schema(parsed, entry);
                     let mut prop = if entry.arg.is_flag() {
                         json!({ "type": "boolean" })
                     } else {
@@ -879,8 +841,8 @@ fn command_to_tool_shape(cmd: &Command) -> Result<McpToolShape, String> {
             // An unrolled `data` is one property holding the whole value: a
             // model writes the constructor JSON directly, the arms being a
             // command-line convenience.
-            Arg::Alt { schema, default_val, desc, .. } => {
-                let mut prop = mcp_type(schema.as_deref(), false);
+            Arg::Alt { default_val, desc, .. } => {
+                let mut prop = mcp_type(arg.schema_root(), false);
                 set_description(&mut prop, &with_ctor_notes(cmd, arg.type_desc_str(), desc), default_val.as_deref());
                 insert_prop(&mut props, &name, prop)?;
             }
@@ -918,8 +880,8 @@ fn command_to_tool_shape(cmd: &Command) -> Result<McpToolShape, String> {
         insert_prop(&mut props, "_render", prop)?;
     }
 
-    let ret_parsed = parse_schema(&cmd.ret.schema).ok();
-    let returns_object = ret_parsed.as_ref().map(schema_returns_object).unwrap_or(false);
+    let ret_parsed = cmd.ret.schema_root().map(|r| r.tree());
+    let returns_object = ret_parsed.map(schema_returns_object).unwrap_or(false);
 
     let mut tool = Map::new();
     tool.insert("name".into(), Value::String(cmd.name.clone()));
@@ -939,7 +901,7 @@ fn command_to_tool_shape(cmd: &Command) -> Result<McpToolShape, String> {
     // command with output actions declares none: an action's result need not
     // match it.
     if returns_object && actions.is_empty() {
-        if let Some(ref parsed) = ret_parsed {
+        if let Some(parsed) = ret_parsed {
             tool.insert("outputSchema".into(), schema_to_json_schema(parsed));
         }
     }
@@ -998,10 +960,9 @@ fn describe_actions(shape: &mut McpToolShape, cmd: &Command, m: &Manifest) {
 
 /// JSON Schema type for a typed arg, wrapping in an array when variadic (but
 /// never double-wrapping an already-array schema).
-fn mcp_type(schema: Option<&str>, many: bool) -> Value {
-    let base = schema
-        .and_then(|s| parse_schema(s).ok())
-        .map(|p| schema_to_json_schema(&p))
+fn mcp_type(root: Option<&Arc<SchemaRoot>>, many: bool) -> Value {
+    let base = root
+        .map(|r| schema_to_json_schema(r.tree()))
         .unwrap_or_else(|| json!({}));
     if many {
         let is_array = base.get("type").and_then(|t| t.as_str()) == Some("array");
@@ -1077,6 +1038,7 @@ fn set_description(prop: &mut Value, desc: &[std::string::String], default: Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+    use morloc_runtime_types::schema::parse_schema;
 
     fn js(schema: &str) -> Value {
         schema_to_json_schema(&parse_schema(schema).unwrap())

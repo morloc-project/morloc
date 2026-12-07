@@ -82,3 +82,10 @@
   (or on the record) builds a positional `?Opts` argument and says
   nothing. Nexus validateGroup and groupEntryShapes do not look through
   an optional, so unrolling one would also skip the field checks.
+- **The nexus checks IFile paths only outside sums and recursive types.**
+  [read, 2026-12-07] Spec gap (streams.md says nothing of where an IFile
+  argument's path is checked): `json_ifile_paths` (morloc-nexus
+  dispatch.rs ~751) walks arrays, optionals, tuples and records but not
+  Variant or Recur, so an IFile inside a sum or recursive argument
+  skips the up-front check (`-` for stdin, a directory, a missing file)
+  and fails later, in the pool, with a different message.

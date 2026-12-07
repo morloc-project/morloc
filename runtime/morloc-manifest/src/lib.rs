@@ -49,13 +49,54 @@
 pub mod call_args;
 pub mod cli_value;
 use serde::Deserialize;
+use morloc_runtime_types::schema::SchemaRoot;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// Convenient alias for the `metadata` extension slot. Using
 /// `BTreeMap` (rather than `HashMap` or raw `serde_json::Value`) gives
 /// us (a) compile-time enforcement that metadata is always a JSON
 /// object, and (b) deterministic iteration order for stable diffs.
 pub type Metadata = BTreeMap<String, serde_json::Value>;
+
+/// A schema of the manifest, parsed the first time it is read and kept
+/// (FMT-12, INIT-3).
+#[derive(Default)]
+pub struct SchemaCell(morloc_runtime_types::publish_once::PublishOnce<Result<Arc<SchemaRoot>, String>>);
+
+impl SchemaCell {
+    /// The root of `concrete`, which writes `general`: the hint-free text
+    /// of the same type. Without `general`, `concrete` is the text, so it
+    /// must hold no hints.
+    pub fn get(&self, concrete: &str, general: Option<&str>) -> Result<&Arc<SchemaRoot>, String> {
+        self.0
+            .get_or_init(|| {
+                match general {
+                    Some(g) => SchemaRoot::compiled(concrete, Some(g)),
+                    None => SchemaRoot::parse(concrete),
+                }
+                .map_err(|e| format!("the manifest schema '{concrete}' cannot be read: {e}"))
+            })
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+}
+
+impl Clone for SchemaCell {
+    fn clone(&self) -> Self {
+        let cell = SchemaCell::default();
+        if let Some(v) = self.0.get() {
+            cell.0.get_or_init(|| v.clone());
+        }
+        cell
+    }
+}
+
+impl std::fmt::Debug for SchemaCell {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("SchemaCell").field(&self.0.get()).finish()
+    }
+}
 
 // -- Top-level manifest -------------------------------------------------------
 
@@ -596,6 +637,9 @@ pub struct Stream {
     /// [`Arg::general_schema_str`].
     #[serde(default)]
     pub schema: String,
+    /// This schema, read once (FMT-12).
+    #[serde(skip)]
+    pub root: SchemaCell,
 }
 
 /// Return-value descriptor. Structurally similar to a typed [`Arg`]
@@ -640,6 +684,9 @@ pub struct Return {
     /// type carries no media type.
     #[serde(default)]
     pub mime: Option<String>,
+    /// This schema, read once (FMT-12).
+    #[serde(skip)]
+    pub root: SchemaCell,
 }
 
 // -- Constraints --------------------------------------------------------------
@@ -890,6 +937,9 @@ pub enum Arg {
         /// command's `parse_entry`.
         #[serde(default)]
         parse: Option<ArgParse>,
+        /// This schema, read once (FMT-12).
+        #[serde(skip)]
+        root: SchemaCell,
     },
     /// An optional CLI argument with a long/short option name.
     #[serde(rename = "opt")]
@@ -969,6 +1019,9 @@ pub enum Arg {
         /// `@parse` formats. See the corresponding [`Arg::Positional`] field.
         #[serde(default)]
         parse: Option<ArgParse>,
+        /// This schema, read once (FMT-12).
+        #[serde(skip)]
+        root: SchemaCell,
     },
     /// A pure boolean flag toggle. Carries no type, schema, or
     /// constraints because it has no payload -- flipping the flag
@@ -1003,6 +1056,9 @@ pub enum Arg {
         /// **Reserved.** Per-flag metadata. Not read in v2.
         #[serde(default)]
         metadata: Metadata,
+        /// The `b` schema a flag's value is read with, read once (FMT-12).
+        #[serde(skip)]
+        root: SchemaCell,
     },
     /// A record-typed argument that has been "unrolled" into a flat
     /// collection of CLI flags/options, one per record field. The
@@ -1054,6 +1110,9 @@ pub enum Arg {
         /// **Reserved.** Per-group metadata. Not read in v2.
         #[serde(default)]
         metadata: Metadata,
+        /// This schema, read once (FMT-12).
+        #[serde(skip)]
+        root: SchemaCell,
     },
     /// A `data`-typed argument unrolled into one option per constructor.
     /// The options exclude one another: an argument-free constructor's is
@@ -1095,6 +1154,9 @@ pub enum Arg {
         /// **Reserved.** Not read in v2.
         #[serde(default)]
         metadata: Metadata,
+        /// This schema, read once (FMT-12).
+        #[serde(skip)]
+        root: SchemaCell,
     },
 }
 
@@ -1125,6 +1187,9 @@ pub struct AltField {
     /// back to the type it belongs to declares it.
     #[serde(default)]
     pub schema: Option<String>,
+    /// This schema, read once (FMT-12).
+    #[serde(skip)]
+    pub root: SchemaCell,
 }
 
 /// Nested CLI option that accepts the entire record (associated with
@@ -1360,6 +1425,29 @@ impl Arg {
         general.or_else(|| self.schema_str())
     }
 
+    /// The root a value of this argument is read and written with: its
+    /// schema's, or `b` for a flag. An option of a group has none.
+    pub fn root(&self) -> Result<&Arc<SchemaRoot>, String> {
+        match self {
+            Arg::Positional { root, schema, general_schema, .. }
+            | Arg::Optional { root, schema, general_schema, .. }
+            | Arg::Group { root, schema, general_schema, .. }
+            | Arg::Alt { root, schema, general_schema, .. } => match schema {
+                Some(c) => root.get(c, general_schema.as_deref()),
+                None => Err(format!("argument '{}' has no schema", self.key())),
+            },
+            Arg::Flag { root, .. } => root.get("b", None),
+        }
+    }
+
+    /// The root of this argument's schema, for a view of its type such as
+    /// help; None for an argument without a schema or whose schema cannot
+    /// be read, which [`Arg::root`] reports.
+    pub fn schema_root(&self) -> Option<&Arc<SchemaRoot>> {
+        self.schema_str()?;
+        self.root().ok()
+    }
+
     /// All constraints attached to this arg. Empty for flags. The
     /// caller is responsible for filtering by constraint type and
     /// silently ignoring unknown types (per the extensibility rules
@@ -1382,6 +1470,43 @@ impl Arg {
             .iter()
             .find(|c| c.ctype == "kind")
             .and_then(|c| c.value.as_ref().and_then(|v| v.as_str()))
+    }
+}
+
+impl Return {
+    /// The root the return value is read and written with.
+    pub fn root(&self) -> Result<&Arc<SchemaRoot>, String> {
+        self.root.get(&self.schema, Some(self.general_schema.as_str()).filter(|g| !g.is_empty()))
+    }
+
+    /// As [`Arg::schema_root`].
+    pub fn schema_root(&self) -> Option<&Arc<SchemaRoot>> {
+        if self.schema.is_empty() {
+            return None;
+        }
+        self.root().ok()
+    }
+}
+
+impl Stream {
+    /// The root of the batch's schema.
+    pub fn root(&self) -> Result<&Arc<SchemaRoot>, String> {
+        self.root.get(&self.schema, None)
+    }
+
+    /// As [`Arg::schema_root`].
+    pub fn schema_root(&self) -> Option<&Arc<SchemaRoot>> {
+        if self.schema.is_empty() {
+            return None;
+        }
+        self.root().ok()
+    }
+}
+
+impl AltField {
+    /// The root of the field's schema; None for a field without one.
+    pub fn root(&self) -> Option<Result<&Arc<SchemaRoot>, String>> {
+        self.schema.as_deref().map(|s| self.root.get(s, None))
     }
 }
 
@@ -1593,6 +1718,45 @@ mod tests {
             m.capabilities,
             vec!["log".to_string(), "debug_trace".to_string()]
         );
+    }
+
+    // FMT-12
+    #[test]
+    fn a_manifest_schema_is_read_once_and_writes_its_hint_free_text() {
+        let json = wrap(
+            r#"[
+                {
+                    "name": "f", "type": "remote", "mid": 1, "pool": 0, "needed_pools": [0],
+                    "args": [
+                        {"kind": "pos", "key": "_1", "schema": "a<dict>m21xi41ys", "general_schema": "am21xi41ys"},
+                        {"kind": "flag", "key": "v", "long": "v"},
+                        {"kind": "pos", "key": "_2", "schema": "a<dict>m21xi41ys"},
+                        {"kind": "alt", "key": "shape", "schema": "v14Rect1<dict>m11wf8",
+                         "general_schema": "v14Rect1m11wf8",
+                         "arms": [{"ctor": "Rect", "long": "rect",
+                                   "fields": [{"type": "W", "schema": "<dict>m11wf8"}, {"type": "Real", "schema": "f8"}]}]}
+                    ],
+                    "return": {"schema": "a<dict>m21xi41ys", "general_schema": "am21xi41ys"},
+                    "stream": {"type": "[Int]", "schema": "ai4"}
+                }
+            ]"#,
+        );
+        let m = parse_manifest(&json).unwrap();
+        let c = &m.commands[0];
+        let first = c.args[0].root().unwrap();
+        assert!(std::sync::Arc::ptr_eq(first, c.args[0].root().unwrap()));
+        assert_eq!(first.text(), "am21xi41ys");
+        assert!(first.tree().parameters[0].hint.is_some());
+        assert_eq!(c.args[1].root().unwrap().text(), "b");
+        let refused = c.args[2].root().unwrap_err();
+        assert!(refused.contains("a<dict>m21xi41ys") && refused.contains("hints"), "{refused}");
+        let ret = c.ret.root().unwrap();
+        assert!(std::sync::Arc::ptr_eq(ret, c.ret.root().unwrap()));
+        assert_eq!(ret.text(), "am21xi41ys");
+        assert_eq!(c.stream.as_ref().unwrap().root().unwrap().text(), "ai4");
+        let Arg::Alt { arms, .. } = &c.args[3] else { panic!("not an alt") };
+        assert!(arms[0].fields[0].root().unwrap().unwrap_err().contains("hints"));
+        assert_eq!(arms[0].fields[1].root().unwrap().unwrap().text(), "f8");
     }
 
     #[test]

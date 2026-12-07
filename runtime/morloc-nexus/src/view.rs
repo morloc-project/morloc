@@ -17,12 +17,13 @@ use morloc_runtime_types::packet::{PacketHeader, MLC_KIND_IFILE, PKT_HEADER_SIZE
 use morloc_runtime_types::pattern::{
     check_pattern_against_schema, parse_pattern, path_to_walker_input, EncodedArg,
 };
-use morloc_runtime_types::schema::{parse_schema, Schema};
+use morloc_runtime_types::schema::SchemaRoot;
+use std::sync::Arc;
 
 use crate::cli::{OutputForm, ViewArgs};
 use crate::dispatch::{print_result_c, NexusConfig};
 use crate::file::{classify_path, Classification, DataArg, DEFAULT_PROBE_BYTES};
-use crate::loader::load_with_parsed_schema;
+use crate::loader::load_with_root;
 use crate::process::{self, redirect_stdout_in_place, take_c_errmsg};
 
 use morloc_runtime_types::abi::IFileWalkArg;
@@ -312,14 +313,15 @@ fn stream_stdin_dispatch(
             process::clean_exit(1);
         }
     };
-    let value_schema = match parse_schema(&value_schema_str) {
-        Ok(s) => s,
+    // FMT-12: the header is read once; an output keeps it.
+    let root = match SchemaRoot::read_header(&value_schema_str, "the stdin stream") {
+        Ok(r) => r,
         Err(e) => {
-            eprintln!("Error: stdin stream value schema '{}': {}",
-                     value_schema_str, e);
+            eprintln!("Error: {}", e);
             process::clean_exit(1);
         }
     };
+    let value_schema = root.tree();
     // Enforce list-shape at the reader boundary: streams are only
     // supported for list-shaped data.
     if value_schema.serial_type
@@ -335,7 +337,7 @@ fn stream_stdin_dispatch(
     }
     let elem_schema = value_schema.parameters[0].clone();
     let elem_c_schema = CSchema::from_rust(&elem_schema);
-    let value_c_schema = CSchema::from_rust(&value_schema);
+    let value_c_schema = CSchema::from_root(&root);
 
     // For -s output, open the destination OStream. `-o FILE` is
     // required; enforced by dispatch_packet_conversion elsewhere but
@@ -357,14 +359,6 @@ fn stream_stdin_dispatch(
             Ok(c) => c,
             Err(_) => {
                 eprintln!("Error: output path contains NUL");
-                process::clean_exit(1);
-            }
-        };
-        // FMT-12: the output keeps the input's header.
-        let root = match morloc_runtime_types::schema::SchemaRoot::read_header(&value_schema_str, "the stdin stream") {
-            Ok(r) => r,
-            Err(e) => {
-                eprintln!("Error: {}", e);
                 process::clean_exit(1);
             }
         };
@@ -737,15 +731,15 @@ pub fn run(args: &ViewArgs) -> ! {
         }
     }
 
-    let schema_str = match resolve_schema_str(args, &cls) {
-        Ok(s) => s,
+    let root = match resolve_schema_root(args, &cls) {
+        Ok(r) => r,
         Err(e) => {
             eprintln!("Error: {}", e);
             process::clean_exit(1);
         }
     };
 
-    let loaded = match load_input_as_voidstar(args, &cls, &schema_str) {
+    let loaded = match load_input_as_voidstar(args, &cls, &root) {
         Ok(l) => l,
         Err(e) => {
             eprintln!("Error: {}", e);
@@ -808,27 +802,17 @@ fn dispatch_pattern(
         }
     };
 
-    // Resolve input schema string.
-    let input_schema_str = match resolve_schema_str(args, cls) {
-        Ok(s) => s,
+    let input_root = match resolve_schema_root(args, cls) {
+        Ok(r) => r,
         Err(e) => {
             eprintln!("Error: {}", e);
             process::clean_exit(1);
         }
     };
-    let input_schema = match parse_schema(&input_schema_str) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!(
-                "Error: failed to parse input schema '{}': {}",
-                input_schema_str, e,
-            );
-            process::clean_exit(1);
-        }
-    };
+    let input_schema = input_root.tree();
 
     // Type-check against the input schema.
-    let result_schema = match check_pattern_against_schema(&path, &input_schema) {
+    let result_schema = match check_pattern_against_schema(&path, input_schema) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("Error: {}", e);
@@ -879,7 +863,7 @@ fn dispatch_pattern(
         &args.target,
         &placeholder_path,
         &arg_vec,
-        &result_schema,
+        CSchema::from_rust(&result_schema),
     ) {
         Ok(l) => l,
         Err(e) => {
@@ -940,8 +924,9 @@ fn walk_ifile_to_loaded(
     target: &str,
     placeholder_path: &str,
     walker_args: &[IFileWalkArg],
-    result_schema: &Schema,
+    c_schema: *mut CSchema,
 ) -> Result<LoadedInput, String> {
+    let owned = crate::dispatch::CRoot(c_schema);
     let target_c = CString::new(target.to_string())
         .map_err(|_| "target path contains NUL".to_string())?;
     let path_c = CString::new(placeholder_path.to_string())
@@ -968,10 +953,9 @@ fn walk_ifile_to_loaded(
         let _ = unsafe { mlc_close(handle, &mut errmsg) };
         return Err(format!("pattern walk on '{}' failed: {}", target, msg));
     }
-    let c_schema = CSchema::from_rust(result_schema);
     Ok(LoadedInput {
         voidstar: voidstar as *mut u8,
-        c_schema,
+        c_schema: std::mem::ManuallyDrop::new(owned).0,
         packet_bytes: None,
         is_arrow: false,
     })
@@ -986,23 +970,18 @@ fn identity_slice_args() -> [IFileWalkArg; 3] {
 fn load_input_as_voidstar(
     args: &ViewArgs,
     cls: &Classification,
-    schema_str: &str,
+    root: &Arc<SchemaRoot>,
 ) -> Result<LoadedInput, String> {
     if matches!(cls, Classification::MorlocStreamPacket { .. }) {
-        let parsed = parse_schema(schema_str).map_err(|e| {
-            format!("failed to parse schema '{}': {}", schema_str, e)
-        })?;
         walk_ifile_to_loaded(
             &args.target,
             ".[:]",
             &identity_slice_args(),
-            &parsed,
+            CSchema::from_root(root),
         )
     } else {
-        let schema = parse_schema(schema_str)
-            .map_err(|e| format!("failed to parse schema '{}': {}", schema_str, e))?;
-        let is_arrow = schema.serial_type == morloc_runtime_types::schema::SerialType::Table;
-        let loaded = load_with_parsed_schema(&args.target, schema)?;
+        let is_arrow = root.tree().serial_type == morloc_runtime_types::schema::SerialType::Table;
+        let loaded = load_with_root(&args.target, root)?;
         let mut errmsg: *mut c_char = ptr::null_mut();
         let voidstar = unsafe {
             get_morloc_data_packet_value(
@@ -1048,6 +1027,12 @@ fn dispatch_packet_conversion(
         }
     };
     let in_path = Path::new(&args.target).to_owned();
+    if args.schema.is_some() {
+        if let Err(e) = resolve_schema_root(args, cls) {
+            eprintln!("Error: {}", e);
+            process::clean_exit(1);
+        }
+    }
 
     // Resolve `-p` (preserve) into a concrete stream/data mode from
     // the input classification.
@@ -1117,7 +1102,6 @@ fn dispatch_packet_conversion(
                 &in_path,
                 &out_path,
                 args.compression_level,
-                args.schema.as_deref(),
             )
             .map(|n| format!("wrote {} sub-packet(s)", n))
         }
@@ -1188,14 +1172,14 @@ fn stream_to_data_via_walker(
     _in_path: &Path,
     out_path: &Path,
 ) -> ! {
-    let schema_str = match resolve_schema_str(args, cls) {
-        Ok(s) => s,
+    let root = match resolve_schema_root(args, cls) {
+        Ok(r) => r,
         Err(e) => {
             eprintln!("Error: {}", e);
             process::clean_exit(1);
         }
     };
-    let loaded = match load_input_as_voidstar(args, cls, &schema_str) {
+    let loaded = match load_input_as_voidstar(args, cls, &root) {
         Ok(l) => l,
         Err(e) => {
             eprintln!("Error: {}", e);
@@ -1262,38 +1246,38 @@ fn classification_kind_name(cls: &Classification) -> &'static str {
     }
 }
 
-/// Resolve the schema string view will use to decode the input. Order:
-///  1. `--schema` flag.
-///  2. Schema embedded in a morloc-packet's metadata, already
-///     extracted by [`classify_path`] in `run`.
-///  3. Error directing the user to `--schema`.
-///
+/// The schema view decodes the input with: a morloc packet's header,
+/// which a `--schema` must mean the type of (FMT-12), else `--schema`.
 /// View does not implement schema-less passthrough -- every conversion
-/// goes through the typed loader so behavior matches `run`. Users who
-/// want a byte-identity copy already have `cp`.
-fn resolve_schema_str(args: &ViewArgs, cls: &Classification) -> Result<String, String> {
-    if let Some(s) = &args.schema {
-        parse_schema(s).map_err(|e| format!("failed to parse --schema '{}': {}", s, e))?;
-        return Ok(s.clone());
+/// goes through the typed loader so behavior matches `run`.
+fn resolve_schema_root(args: &ViewArgs, cls: &Classification) -> Result<Arc<SchemaRoot>, String> {
+    let given = args
+        .schema
+        .as_deref()
+        .map(|s| SchemaRoot::parse(s).map_err(|e| format!("--schema '{}': {}", s, e)))
+        .transpose()?;
+    let header = match cls {
+        Classification::MorlocDataPacket { arg: DataArg { schema: Some(s), .. }, .. }
+        | Classification::MorlocStreamPacket { schema: Some(s), .. } => Some(
+            SchemaRoot::read_header(s, &format!("file '{}'", args.target)).map_err(|e| e.to_string())?,
+        ),
+        _ => None,
+    };
+    match (header, given) {
+        (Some(h), Some(g)) if !morloc_runtime_types::schema::schemas_equivalent(h.tree(), g.tree()) => Err(format!(
+            "--schema '{}' does not mean the type of '{}', whose schema is '{}'",
+            g.text(),
+            args.target,
+            h.text()
+        )),
+        (Some(h), _) => Ok(h),
+        (None, Some(g)) => Ok(g),
+        (None, None) => Err(format!(
+            "no schema available for '{}'. \
+             Inputs without a morloc-packet header need an explicit --schema STRING.",
+            args.target
+        )),
     }
-    if let Classification::MorlocDataPacket {
-        arg: DataArg { schema: Some(s), .. },
-        ..
-    } = cls
-    {
-        return Ok(s.clone());
-    }
-    // Stream packets store the full value schema `[T]` in metadata --
-    // streams are list-shaped so the on-disk schema matches the wire
-    // data type exactly.
-    if let Classification::MorlocStreamPacket { schema: Some(s), .. } = cls {
-        return Ok(s.clone());
-    }
-    Err(format!(
-        "no schema available for '{}'. \
-         Inputs without a morloc-packet header need an explicit --schema STRING.",
-        args.target
-    ))
 }
 
 #[cfg(test)]
@@ -1313,6 +1297,24 @@ mod tests {
             force: false,
             pattern: None,
         }
+    }
+
+    // FMT-12: --schema must mean the header's type, array lengths included.
+    #[test]
+    fn a_schema_override_of_another_length_is_refused_both_ways() {
+        let data = |header: &str| Classification::MorlocDataPacket {
+            arg: crate::file::DataArg {
+                source: 0, format: 0, compression: 0, schema: Some(header.into()), payload_bytes: 0, metadata_bytes: 0,
+            },
+        };
+        let mut args = default_view_args();
+        for (header, given) in [("aai4", "aa:3i4"), ("aa:3i4", "aai4"), ("a:2i4", "a:3i4")] {
+            args.schema = Some(given.into());
+            let got = resolve_schema_root(&args, &data(header));
+            assert!(matches!(&got, Err(m) if m.contains("does not mean the type")), "{header} / {given}: {got:?}");
+        }
+        args.schema = Some("&1Xa:3i4".into());
+        assert_eq!(resolve_schema_root(&args, &data("a:3i4")).map(|r| r.text().to_string()), Ok("a:3i4".into()));
     }
 
     #[test]

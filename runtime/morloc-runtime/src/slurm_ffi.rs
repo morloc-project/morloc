@@ -524,14 +524,19 @@ mod sbatch_output_tests {
 mod result_tests {
     use super::*;
 
-    pub(super) unsafe fn packet_under(concrete: &str) -> Vec<u8> {
-        let table = crate::cschema::schema_table(&[(concrete, None)], false).unwrap();
+    /// A packet of four zero bytes whose header names the schema `text`,
+    /// which no writer would write.
+    pub(super) unsafe fn packet_under(text: &str) -> Vec<u8> {
+        use morloc_runtime_types::packet as pk;
+        let table = crate::cschema::schema_table(&[("i4", None)], false).unwrap();
         let p = crate::packet_ffi::make_data_packet_from_flat(b"\0\0\0\0".as_ptr(), 4, table[0]);
-        let h = &*(p as *const morloc_runtime_types::packet::PacketHeader);
-        let n = morloc_runtime_types::packet::PKT_HEADER_SIZE + h.offset as usize + h.length as usize;
-        let bytes = std::slice::from_raw_parts(p, n).to_vec();
+        let mut h = *(p as *const pk::PacketHeader);
+        let start = pk::PKT_HEADER_SIZE + h.offset as usize;
+        let payload = std::slice::from_raw_parts(p.add(start), h.length as usize).to_vec();
         libc::free(p as *mut c_void);
-        bytes
+        let meta = pk::append_metadata_entry(&[], pk::METADATA_TYPE_SCHEMA_STRING, format!("{text}\0").as_bytes());
+        h.offset = meta.len() as u32;
+        [h.to_bytes().as_slice(), &meta, &payload].concat()
     }
 
     // FMT-12

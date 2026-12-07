@@ -198,26 +198,6 @@ pub(crate) unsafe fn parse_schema(
     }
 }
 
-/// A mirror of manifest text (hinted or not) that renders when written,
-/// owned by the caller, or NULL with `errmsg` set.
-pub(crate) unsafe fn parse_manifest_schema(
-    schema_str: *const c_char,
-    errmsg: *mut *mut c_char,
-) -> *mut CSchema {
-    clear_errmsg(errmsg);
-    if schema_str.is_null() {
-        set_errmsg(errmsg, &MorlocError::NullPointer);
-        return ptr::null_mut();
-    }
-    match c_schema(&CStr::from_ptr(schema_str).to_string_lossy()) {
-        Ok(schema) => schema,
-        Err(e) => {
-            set_errmsg(errmsg, &e);
-            ptr::null_mut()
-        }
-    }
-}
-
 /// A C schema for `text`, owned by the caller.
 pub(crate) fn c_schema(text: &str) -> Result<*mut CSchema, MorlocError> {
     Ok(CSchema::from_rust(&schema::parse_schema(text)?))

@@ -31,17 +31,14 @@ pub enum CallArg {
 /// positional that may be read from stdin is required there (IFACE-3).
 pub fn required_off_cli(arg: &Arg) -> bool {
     match arg {
-        Arg::Positional { schema, stdin, .. } => *stdin || !schema_is_optional(schema.as_deref()),
+        Arg::Positional { stdin, .. } => *stdin || !schema_is_optional(arg.schema_root().map(|r| r.tree())),
         Arg::Alt { required, .. } => *required,
         Arg::Optional { .. } | Arg::Flag { .. } | Arg::Group { .. } => false,
     }
 }
 
-pub fn schema_is_optional(schema: Option<&str>) -> bool {
-    use morloc_runtime_types::schema::{parse_schema, SerialType};
-    schema
-        .and_then(|s| parse_schema(s).ok())
-        .is_some_and(|p| p.serial_type == SerialType::Optional)
+pub fn schema_is_optional(schema: Option<&morloc_runtime_types::schema::Schema>) -> bool {
+    schema.is_some_and(|p| p.serial_type == morloc_runtime_types::schema::SerialType::Optional)
 }
 
 /// The value of a flag left out: its declared default, false when none.
@@ -205,9 +202,7 @@ fn omitted(arg: &Arg) -> Result<CallArg, String> {
             unshaped(if flag_default(default_val.as_deref()) { "true" } else { "false" })
         }
         Arg::Optional { default_val: Some(d), .. } => {
-            let schema = arg.schema_str().unwrap_or("");
-            let is_float = morloc_runtime_types::schema::parse_schema(schema)
-                .is_ok_and(|s| cli_value::is_float_scalar(&s));
+            let is_float = cli_value::is_float_scalar(arg.root()?.tree());
             let raw = if is_float {
                 cli_value::maybe_float_special_to_json(d).unwrap_or_else(|| d.clone())
             } else {

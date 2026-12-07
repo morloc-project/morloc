@@ -762,7 +762,7 @@ fn main() {
                             process::clean_exit(1);
                         });
                         use std::os::unix::io::IntoRawFd;
-                        (file.into_raw_fd(), Some(stream.schema.clone()))
+                        (file.into_raw_fd(), Some(crate::dispatch::manifest_root("the stream schema", stream.root()).clone()))
                     }
                     None => (-1, None),
                 };

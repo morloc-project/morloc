@@ -374,25 +374,25 @@ pub fn write_place_bytes(
 
 pub(super) fn place_bytes(t: &mut Txn, src: *const u8, n: usize, flags: u32, bad: &mut Option<usize>) -> Result<*const u8, MorlocError> {
     let schema = &t.local.elem_schema;
-    let named = || morloc_runtime_types::schema::schema_to_string(schema).unwrap_or_else(|e| format!("({e})"));
+    let named = || t.local.root.text();
     let shape = leaf_shape(schema)
-        .ok_or_else(|| MorlocError::Other(format!("@write: an element of schema '{}' is not a leaf", named())))?;
+        .ok_or_else(|| MorlocError::Other(format!("@write: an element of a stream of schema '{}' is not a leaf", named())))?;
     let valid_text = flags & morloc_runtime_types::MLC_PLACE_VALID_TEXT != 0;
     if flags & !morloc_runtime_types::MLC_PLACE_VALID_TEXT != 0 {
-        return Err(MorlocError::Other(format!("@write: unknown leaf flags {flags:#x} for schema '{}'", named())));
+        return Err(MorlocError::Other(format!("@write: unknown leaf flags {flags:#x} for a stream of schema '{}'", named())));
     }
     if valid_text && !shape.text {
-        return Err(MorlocError::Other(format!("@write: an element of schema '{}' is not text", named())));
+        return Err(MorlocError::Other(format!("@write: an element of a stream of schema '{}' is not text", named())));
     }
     if src.is_null() && n > 0 {
-        return Err(MorlocError::Other(format!("@write: a leaf of schema '{}' has no bytes", named())));
+        return Err(MorlocError::Other(format!("@write: a leaf of a stream of schema '{}' has no bytes", named())));
     }
     if let Some(&len) = schema.offsets.first().filter(|_| schema.serial_type == SerialType::Array) {
         if n != len {
-            return Err(MorlocError::Other(format!("@write: a leaf of schema '{}' has length {n}, not {len}", named())));
+            return Err(MorlocError::Other(format!("@write: a leaf of a stream of schema '{}' has length {n}, not {len}", named())));
         }
     }
-    let too_big = || MorlocError::Other(format!("@write: a leaf of schema '{}' with {n} elements is too large", named()));
+    let too_big = || MorlocError::Other(format!("@write: a leaf of a stream of schema '{}' with {n} elements is too large", named()));
     let body = n.checked_mul(shape.elem).ok_or_else(too_big)?;
     let raw = if n == 0 { 0 } else { body.checked_add(shape.slack).ok_or_else(too_big)? };
     let flat_len = raw.checked_add(shape.width).ok_or_else(too_big)?;
@@ -450,32 +450,32 @@ pub(super) fn place_pieces(
     bad: &mut Option<(usize, usize)>,
 ) -> Result<*const u8, MorlocError> {
     let schema = &t.local.elem_schema;
-    let named = || morloc_runtime_types::schema::schema_to_string(schema).unwrap_or_else(|e| format!("({e})"));
+    let named = || t.local.root.text();
     let (shape, head_align) = pieces_shape(schema)
-        .ok_or_else(|| MorlocError::Other(format!("@write: an element of schema '{}' is not a list of leaves", named())))?;
+        .ok_or_else(|| MorlocError::Other(format!("@write: an element of a stream of schema '{}' is not a list of leaves", named())))?;
     let valid_text = flags & morloc_runtime_types::MLC_PLACE_VALID_TEXT != 0;
     if flags & !morloc_runtime_types::MLC_PLACE_VALID_TEXT != 0 {
-        return Err(MorlocError::Other(format!("@write: unknown leaf flags {flags:#x} for schema '{}'", named())));
+        return Err(MorlocError::Other(format!("@write: unknown leaf flags {flags:#x} for a stream of schema '{}'", named())));
     }
     if valid_text && !shape.text {
-        return Err(MorlocError::Other(format!("@write: an element of schema '{}' is not text", named())));
+        return Err(MorlocError::Other(format!("@write: an element of a stream of schema '{}' is not text", named())));
     }
     let k = pieces.len();
     if let Some(len) = fixed_len(schema) {
         if k != len {
-            return Err(MorlocError::Other(format!("@write: a list of schema '{}' has length {k}, not {len}", named())));
+            return Err(MorlocError::Other(format!("@write: a list in a stream of schema '{}' has length {k}, not {len}", named())));
         }
     }
     let inner_len = fixed_len(&schema.parameters[0]);
     let head = std::mem::size_of::<shm_types_crate::Array>();
-    let too_big = || MorlocError::Other(format!("@write: a list of schema '{}' with {k} leaves is too large", named()));
+    let too_big = || MorlocError::Other(format!("@write: a list in a stream of schema '{}' with {k} leaves is too large", named()));
     let mut raw = if k == 0 { 0 } else { k.checked_mul(head).and_then(|h| h.checked_add(head_align - 1)).ok_or_else(too_big)? };
     for (j, &(src, n)) in pieces.iter().enumerate() {
         if src.is_null() && n > 0 {
-            return Err(MorlocError::Other(format!("@write: leaf {j} has no bytes in a list of schema '{}'", named())));
+            return Err(MorlocError::Other(format!("@write: leaf {j} has no bytes in a list in a stream of schema '{}'", named())));
         }
         if let Some(len) = inner_len.filter(|&len| len != n) {
-            return Err(MorlocError::Other(format!("@write: leaf {j} has length {n}, not {len}, in a list of schema '{}'", named())));
+            return Err(MorlocError::Other(format!("@write: leaf {j} has length {n}, not {len}, in a list in a stream of schema '{}'", named())));
         }
         if n > 0 {
             let body = n.checked_mul(shape.elem).and_then(|b| b.checked_add(shape.slack)).ok_or_else(too_big)?;

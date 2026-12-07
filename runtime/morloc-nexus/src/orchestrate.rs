@@ -200,9 +200,8 @@ enum OutputShape {
 
 impl OutputShape {
     fn value_of(cmd: &ManifestCommand) -> OutputShape {
-        let is_table = morloc_runtime_types::schema::parse_schema(&cmd.ret.schema)
-            .map(|s| s.serial_type == morloc_runtime_types::schema::SerialType::Table)
-            .unwrap_or(false);
+        let is_table = crate::dispatch::manifest_root("the return schema", cmd.ret.root()).tree().serial_type
+            == morloc_runtime_types::schema::SerialType::Table;
         OutputShape::Value { is_table }
     }
 

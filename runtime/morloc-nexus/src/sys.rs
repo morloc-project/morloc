@@ -13,7 +13,7 @@ extern "C" {
     pub static MORLOC_COMPANION_NAMES: [AtomicPtr<c_char>; MAX_COMPANIONS];
     pub fn abs2rel(ptr: *mut c_void, errmsg: *mut *mut c_char) -> isize;
     pub fn build_manifest_expr(json_str: *const c_char, errmsg: *mut *mut c_char) -> *mut c_void;
-    pub fn cli_token_to_json(token: *const c_char, schema: *const c_char, errmsg: *mut *mut c_char) -> *mut c_char;
+    pub fn cli_token_to_json(token: *const c_char, schema: *const CSchema, errmsg: *mut *mut c_char) -> *mut c_char;
     pub fn daemon_dispatch(
         manifest: *mut c_void,
         request: *mut c_void,

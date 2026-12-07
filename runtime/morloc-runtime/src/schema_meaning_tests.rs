@@ -347,7 +347,7 @@ fn a_concatenation_carries_the_first_header_in_every_sub_packet() {
     assert_eq!(crate::stream::handle_length(h).unwrap(), 4);
     crate::stream::close_handle(h).unwrap();
     let list = parse_schema(second).unwrap();
-    let v = crate::stream::shared_load_stream_file_as_array(d.to_str().unwrap(), Some(&list)).unwrap();
+    let v = crate::stream::shared_load_stream_file_as_array(d.to_str().unwrap(), Some(&crate::test_support::root(second))).unwrap();
     let json = crate::json::voidstar_to_json_string(v, &list).unwrap();
     crate::shm::shfree(v).unwrap();
     let one = "{\"kids\":[],\"v\":1},{\"kids\":[{\"kids\":[],\"v\":2}],\"v\":3}";
@@ -382,7 +382,7 @@ fn a_concatenation_gives_the_header_to_a_sub_packet_without_one() {
     crate::stream::concat_files(&[a.to_str().unwrap(), b.to_str().unwrap()], d.to_str().unwrap()).unwrap();
     assert_eq!(count_in(&d, first), 5, "header and four sub-packets");
     let list = parse_schema(first).unwrap();
-    let v = crate::stream::shared_load_stream_file_as_array(d.to_str().unwrap(), Some(&list)).unwrap();
+    let v = crate::stream::shared_load_stream_file_as_array(d.to_str().unwrap(), Some(&crate::test_support::root(first))).unwrap();
     let json = crate::json::voidstar_to_json_string(v, &list).unwrap();
     crate::shm::shfree(v).unwrap();
     let one = "{\"kids\":[],\"v\":1},{\"kids\":[{\"kids\":[],\"v\":2}],\"v\":3}";
@@ -700,4 +700,19 @@ fn a_handle_argument_is_checked_against_the_storage_of_its_node() {
     let e = read(&by_handle, node("F3ai8")).unwrap_err();
     assert!(e.contains("a handle to 'ai4' was passed where 'ai8' is expected"), "{e}");
     crate::stream::close_handle(h).unwrap();
+}
+
+/// FMT-12: a @load of a stream file of another type names the requested
+/// root by its own text, not a rendering of its tree.
+#[test]
+fn a_load_of_another_type_names_the_requested_root_by_its_text() {
+    let _shm = crate::own_test_registry();
+    let dir = crate::test_support::TempDir::new("load_mismatch_text");
+    let path = dir.join("s.idx");
+    crate::test_support::write_stream(&path, "as", 0, &["[\"a\"]"]);
+    let requested = morloc_runtime_types::schema::SchemaRoot::compiled("a<x>m11xi4", Some("a&1Xm11xi4")).unwrap();
+    let e = crate::stream::shared_load_stream_file_as_array(path.to_str().unwrap(), Some(&requested))
+        .expect_err("a file of another type was loaded")
+        .to_string();
+    assert!(e.contains("requested `a&1Xm11xi4`") && e.contains("schema `as`"), "{e}");
 }

@@ -227,3 +227,10 @@ Changes here touch locks and ownership: model first.
   directory; another process can then create the tmpfs object of the same
   name, and readers attach to the tmpfs one. Numbered volumes are covered
   by the growth lock; companion segments (shm_companion.rs) are not.
+- **A `@many` argument holds a scratch block per element.** [read,
+  2026-12-07] SHM-7: `parse_cli_data_argument_list` (morloc-runtime
+  cli.rs ~3020) reads each element into a fresh `shcalloc` block, copies
+  its top-level bytes into the list, and never frees the block, so a
+  list of n elements keeps n blocks until the process or its arena ends.
+  The same shape leaked in `cli_token_to_json`, fixed by a scope that
+  rolls the thread's arena back (`ScratchScope`).

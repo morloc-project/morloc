@@ -538,6 +538,11 @@ impl<'ast> Visit<'ast> for Scan<'_, 'ast> {
             }
         });
     }
+    fn visit_item_enum(&mut self, en: &'ast syn::ItemEnum) {
+        let parts = en.variants.iter().flat_map(|v| v.fields.iter()).map(|f| f.ty.to_token_stream().to_string());
+        self.out.type_parts.entry(en.ident.to_string()).or_default().extend(parts);
+        syn::visit::visit_item_enum(self, en);
+    }
     fn visit_macro(&mut self, m: &'ast syn::Macro) {
         self.note_macro_tokens(&m.tokens.to_string());
     }
@@ -1420,6 +1425,42 @@ fn no_runtime_value_waits_for_another_thread_to_initialise_it() {
         waiting.is_empty(),
         "FORK-9: a fork while another thread initialises these leaves the child waiting forever; \
          use morloc_runtime_types::publish_once::PublishOnce (INIT-3):\n{}",
+        waiting.join("\n")
+    );
+}
+
+/// The manifest's values are shared with the daemon's threads behind raw
+/// pointers, which the static scan does not follow, so no type of the
+/// manifest crate may hold a cell that waits for its builder.
+#[test]
+fn no_manifest_type_waits_for_another_thread_to_initialise_it() {
+    const WAITING: [&str; 6] = ["OnceLock", "Once", "LazyLock", "OnceCell", "LazyCell", "Lazy"];
+    struct Fields(Vec<String>);
+    impl<'ast> syn::visit::Visit<'ast> for Fields {
+        fn visit_field(&mut self, f: &'ast syn::Field) {
+            self.0.push(f.ty.to_token_stream().to_string());
+            syn::visit::visit_field(self, f);
+        }
+        fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
+            if !has_test_attr(&m.attrs) {
+                syn::visit::visit_item_mod(self, m);
+            }
+        }
+    }
+    let mut waiting = Vec::new();
+    for path in walk(&crate_dir("morloc-manifest").join("src"), &["rs"], &[]) {
+        let file = syn::parse_file(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let mut fields = Fields(Vec::new());
+        syn::visit::Visit::visit_file(&mut fields, &file);
+        for ty in fields.0 {
+            if idents(&ty).iter().any(|w| WAITING.contains(w)) {
+                waiting.push(format!("{}: {ty}", path.display()));
+            }
+        }
+    }
+    assert!(
+        waiting.is_empty(),
+        "FORK-9: use morloc_runtime_types::publish_once::PublishOnce (INIT-3):\n{}",
         waiting.join("\n")
     );
 }

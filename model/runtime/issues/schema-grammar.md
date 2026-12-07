@@ -24,17 +24,3 @@ canonical_tests in schema.rs.
   text over 1 MiB, which the compiler does not check.
   Removed by the schema-object refactor
   (/work/plans/haskell-audit-2026-11-30/a4a-schema-objects-design.md).
-
-- [read, 2026-12-07] Violates FMT-12: the nexus accepts a stream on stdin
-  whose header holds language hints (morloc-nexus stdio_server.rs
-  `check_incoming_schema` ~557 parses it with `parse_schema` and compares
-  text), while the same bytes opened from a file as an IStream are
-  refused as written by an older build (`SchemaRoot::read_header`).
-  Schema-object step 4.
-- [read, 2026-12-07] Violates FMT-12 (a file's contents all mean the type
-  in its header): the nexus stdout stream compares a second open's schema
-  with the first by `schema_strings_compatible` (morloc-nexus
-  stdio_server.rs `write_logical_packet` ~761), so a second open as `ai4`
-  can write lists of any length under a header the first wrote as `a:3i4`.
-  Concat and @append compare with `schemas_equivalent`; this path should
-  too. Schema-object step 4.

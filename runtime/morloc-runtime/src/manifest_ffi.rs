@@ -478,10 +478,11 @@ pub struct ManifestGrpEntry {
 #[repr(C)]
 pub struct ManifestArg {
     pub kind: ManifestArgKind,
-    /// Per-arg morloc serialization schema. NULL for flags. Group
-    /// entries also have NULL here (the group's top-level schema
-    /// covers them).
-    pub schema: *mut c_char,
+    /// The root a value of this arg is read and written with (`b` for a
+    /// flag, including a flag entry of a group), built once at load
+    /// (FMT-12). NULL only for an option entry of a group, which has no
+    /// schema of its own (the group's schema covers it).
+    pub schema: *mut CSchema,
     /// User-facing type name. NULL for flags.
     pub type_desc: *mut c_char,
     pub metavar: *mut c_char,
@@ -510,7 +511,8 @@ pub struct ManifestArg {
 
 #[repr(C)]
 pub struct ManifestReturn {
-    pub schema: *mut c_char,
+    /// The root of the return value, built once at load (FMT-12).
+    pub schema: *mut CSchema,
     pub type_desc: *mut c_char,
     pub desc: *mut *mut c_char,
     pub n_desc: usize,
@@ -632,46 +634,6 @@ impl Manifest {
     }
 }
 
-impl ManifestCommand {
-    /// Build a transient NULL-terminated array of schema strings for
-    /// the command's args, in declaration order. The caller owns the
-    /// outer array allocation but NOT the inner C strings (they
-    /// remain owned by the ManifestArg objects). Use
-    /// `libc::free(arr as *mut c_void)` to release the outer array
-    /// when done.
-    ///
-    /// The array has one entry per arg INCLUDING flags. Flags have a
-    /// per-arg `schema` field of NULL on the v2 ManifestArg, but the
-    /// legacy callers (e.g. make_call_packet_from_cli) expect a slot
-    /// per arg position to keep index alignment with the parallel
-    /// args array; we substitute "b" (the boolean schema) for flags
-    /// so dispatch reads the flag value as a Bool, matching v1
-    /// behavior.
-    pub unsafe fn build_arg_schemas_array(&self) -> *mut *mut c_char {
-        let n = self.n_args;
-        let arr = libc::calloc(n + 1, std::mem::size_of::<*mut c_char>()) as *mut *mut c_char;
-        for i in 0..n {
-            let arg = &*self.args.add(i);
-            *arr.add(i) = if arg.kind == ManifestArgKind::Flag || arg.schema.is_null() {
-                // Flag schema fallback: use the static "b" string. This
-                // pointer is NOT freed by the caller (it's a global
-                // string literal), but since the caller only frees the
-                // OUTER array, this is fine. We use a per-call CString
-                // leak so each call has a distinct C-string buffer the
-                // caller doesn't try to free with the per-arg owners.
-                // Cleaner: we just point to the existing per-arg
-                // schema slot if non-null, else fall through. Most
-                // flag args won't be hit by legacy callers anyway.
-                static FLAG_SCHEMA: &[u8] = b"b\0";
-                FLAG_SCHEMA.as_ptr() as *mut c_char
-            } else {
-                arg.schema
-            };
-        }
-        *arr.add(n) = ptr::null_mut();
-        arr
-    }
-}
 
 // -- Helpers ------------------------------------------------------------------
 
@@ -1707,11 +1669,15 @@ unsafe fn populate_str_vec(src: &[String]) -> (*mut *mut c_char, usize) {
     (arr, n)
 }
 
-unsafe fn populate_arg(dst: *mut ManifestArg, src: &morloc_manifest::Arg) {
+unsafe fn populate_arg(dst: *mut ManifestArg, src: &morloc_manifest::Arg) -> Result<(), MorlocError> {
     use morloc_manifest::Arg;
+    (*dst).schema = match src {
+        Arg::Flag { .. } => arg_root(src)?,
+        _ if src.schema_str().is_some() => arg_root(src)?,
+        _ => ptr::null_mut(),
+    };
     match src {
         Arg::Positional {
-            schema,
             type_desc,
             metavar,
             quoted,
@@ -1720,7 +1686,6 @@ unsafe fn populate_arg(dst: *mut ManifestArg, src: &morloc_manifest::Arg) {
             ..
         } => {
             (*dst).kind = ManifestArgKind::Pos;
-            (*dst).schema = nullable_strdup(schema.as_deref());
             (*dst).type_desc = nullable_strdup(type_desc.as_deref());
             (*dst).metavar = nullable_strdup(metavar.as_deref());
             (*dst).quoted = *quoted;
@@ -1733,7 +1698,6 @@ unsafe fn populate_arg(dst: *mut ManifestArg, src: &morloc_manifest::Arg) {
             (*dst).metadata_json = c_strdup("{}");
         }
         Arg::Optional {
-            schema,
             type_desc,
             metavar,
             quoted,
@@ -1745,7 +1709,6 @@ unsafe fn populate_arg(dst: *mut ManifestArg, src: &morloc_manifest::Arg) {
             ..
         } => {
             (*dst).kind = ManifestArgKind::Opt;
-            (*dst).schema = nullable_strdup(schema.as_deref());
             (*dst).type_desc = nullable_strdup(type_desc.as_deref());
             (*dst).metavar = nullable_strdup(metavar.as_deref());
             (*dst).quoted = *quoted;
@@ -1793,7 +1756,6 @@ unsafe fn populate_arg(dst: *mut ManifestArg, src: &morloc_manifest::Arg) {
             (*dst).metadata_json = c_strdup("{}");
         }
         Arg::Group {
-            schema,
             type_desc,
             metavar,
             desc,
@@ -1803,7 +1765,6 @@ unsafe fn populate_arg(dst: *mut ManifestArg, src: &morloc_manifest::Arg) {
             ..
         } => {
             (*dst).kind = ManifestArgKind::Grp;
-            (*dst).schema = nullable_strdup(schema.as_deref());
             (*dst).type_desc = nullable_strdup(type_desc.as_deref());
             (*dst).metavar = nullable_strdup(metavar.as_deref());
             let (d, n) = populate_str_vec(desc);
@@ -1829,8 +1790,8 @@ unsafe fn populate_arg(dst: *mut ManifestArg, src: &morloc_manifest::Arg) {
                     ge_dst.key = c_strdup(&ge.key);
                     let sub_arg = libc::calloc(1, std::mem::size_of::<ManifestArg>())
                         as *mut ManifestArg;
-                    populate_arg(sub_arg, &ge.arg);
                     ge_dst.arg = sub_arg;
+                    populate_arg(sub_arg, &ge.arg)?;
                 }
             }
             let (cs, nc) = populate_constraints(constraints);
@@ -1842,14 +1803,12 @@ unsafe fn populate_arg(dst: *mut ManifestArg, src: &morloc_manifest::Arg) {
         // every other caller the argument is one value of its type's wire
         // form, which is what a positional is.
         Arg::Alt {
-            schema,
             type_desc,
             metavar,
             desc,
             ..
         } => {
             (*dst).kind = ManifestArgKind::Pos;
-            (*dst).schema = nullable_strdup(schema.as_deref());
             (*dst).type_desc = nullable_strdup(type_desc.as_deref());
             (*dst).metavar = nullable_strdup(metavar.as_deref());
             (*dst).quoted = false;
@@ -1859,10 +1818,16 @@ unsafe fn populate_arg(dst: *mut ManifestArg, src: &morloc_manifest::Arg) {
             (*dst).metadata_json = c_strdup("{}");
         }
     }
+    Ok(())
 }
 
-unsafe fn populate_return(dst: *mut ManifestReturn, src: &morloc_manifest::Return) {
-    (*dst).schema = c_strdup(&src.schema);
+/// The C mirror of an argument's root (FMT-12).
+unsafe fn arg_root(src: &morloc_manifest::Arg) -> Result<*mut CSchema, MorlocError> {
+    src.root().map(CSchema::from_root).map_err(MorlocError::Schema)
+}
+
+unsafe fn populate_return(dst: *mut ManifestReturn, src: &morloc_manifest::Return) -> Result<(), MorlocError> {
+    (*dst).schema = CSchema::from_root(src.root().map_err(MorlocError::Schema)?);
     (*dst).type_desc = c_strdup(&src.type_desc);
     let (d, n) = populate_str_vec(&src.desc);
     (*dst).desc = d;
@@ -1875,6 +1840,7 @@ unsafe fn populate_return(dst: *mut ManifestReturn, src: &morloc_manifest::Retur
         Some(m) => c_strdup(m),
         None => ptr::null_mut(),
     };
+    Ok(())
 }
 
 unsafe fn populate_terminal(dst: *mut ManifestTerminal, src: &morloc_manifest::Terminal) {
@@ -1928,11 +1894,11 @@ unsafe fn populate_command(dst: *mut ManifestCommand, src: &morloc_manifest::Com
             std::mem::size_of::<ManifestArg>(),
         ) as *mut ManifestArg;
         for (i, a) in src.args.iter().enumerate() {
-            populate_arg((*dst).args.add(i), a);
+            populate_arg((*dst).args.add(i), a)?;
         }
     }
 
-    populate_return(&mut (*dst).ret, &src.ret);
+    populate_return(&mut (*dst).ret, &src.ret)?;
 
     let (cs, nc) = populate_constraints(&src.constraints);
     (*dst).constraints = cs;
@@ -2178,7 +2144,7 @@ unsafe fn free_constraints(ptr: *mut ManifestConstraint, n: usize) {
 
 unsafe fn free_arg(arg: &ManifestArg) {
     if !arg.schema.is_null() {
-        libc::free(arg.schema as *mut c_void);
+        CSchema::free(arg.schema);
     }
     if !arg.type_desc.is_null() {
         libc::free(arg.type_desc as *mut c_void);
@@ -2220,7 +2186,7 @@ unsafe fn free_arg(arg: &ManifestArg) {
 
 unsafe fn free_return(ret: &ManifestReturn) {
     if !ret.schema.is_null() {
-        libc::free(ret.schema as *mut c_void);
+        CSchema::free(ret.schema);
     }
     if !ret.type_desc.is_null() {
         libc::free(ret.type_desc as *mut c_void);
@@ -2438,9 +2404,9 @@ pub(crate) unsafe fn manifest_to_discovery_json(manifest: *const Manifest) -> *m
                 json_write_key(jb, type_key);
                 json_write_string(jb, cmd.ret.type_desc);
             }
-            if !cmd.ret.schema.is_null() {
+            if let Some(root) = (!cmd.ret.schema.is_null()).then(|| CSchema::root(cmd.ret.schema)).flatten() {
                 json_write_key(jb, schema_key);
-                json_write_string(jb, cmd.ret.schema);
+                json_write_string(jb, root.c_text().as_ptr());
             }
             json_write_obj_end(jb);
         }
@@ -2470,9 +2436,9 @@ pub(crate) unsafe fn manifest_to_discovery_json(manifest: *const Manifest) -> *m
                 json_write_key(jb, type_key);
                 json_write_string(jb, arg.type_desc);
             }
-            if !arg.schema.is_null() {
+            if let Some(root) = (!arg.schema.is_null() && arg.kind != ManifestArgKind::Flag).then(|| CSchema::root(arg.schema)).flatten() {
                 json_write_key(jb, schema_key);
-                json_write_string(jb, arg.schema);
+                json_write_string(jb, root.c_text().as_ptr());
             }
             if !arg.default_val.is_null() {
                 json_write_key(jb, b"default\0".as_ptr() as *const c_char);
@@ -2596,6 +2562,61 @@ mod literal_tests {
         assert!(lit("i4", Some("twelve")).is_err());
         assert!(lit("f8", None).is_err(), "a missing value became a value");
         assert!(lit("u1", Some("200")).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod root_tests {
+    use super::*;
+
+    fn manifest(args: &str, ret: &str) -> String {
+        format!(
+            r#"{{"name": "main",
+                "build": {{"path": "/tmp/x", "time": 0, "morloc_version": "{}"}},
+                "pools": [{{"lang": "py", "exec": ["python3", "pool.py"], "socket": "sock-py", "metadata": {{}}}}],
+                "commands": [{{"name": "f", "type": "remote", "mid": 1, "pool": 0, "needed_pools": [0],
+                               "args": {args}, "return": {ret}}}],
+                "groups": [], "metadata": {{}}}}"#,
+            env!("CARGO_PKG_VERSION")
+        )
+    }
+
+    // FMT-12
+    #[test]
+    fn a_manifest_gives_each_schema_a_root_writing_its_hint_free_text() {
+        let text = manifest(
+            r#"[{"kind": "pos", "key": "_1", "schema": "a<dict>m21xi41ys", "general_schema": "am21xi41ys"},
+                {"kind": "flag", "key": "v", "long": "v"}]"#,
+            r#"{"schema": "<dict>m21xi41ys", "general_schema": "m21xi41ys"}"#,
+        );
+        let c = CString::new(text).unwrap();
+        let mut err: *mut c_char = ptr::null_mut();
+        unsafe {
+            let m = parse_manifest(c.as_ptr(), &mut err);
+            assert!(!m.is_null() && err.is_null());
+            let cmd = &*(*m).commands;
+            let text_of = |s: *mut CSchema| CSchema::root(s).expect("not a root").text().to_string();
+            assert_eq!(text_of((*cmd.args).schema), "am21xi41ys");
+            assert!(CSchema::tree((*cmd.args).schema).parameters[0].hint.is_some());
+            assert_eq!(text_of((*cmd.args.add(1)).schema), "b");
+            assert_eq!(text_of(cmd.ret.schema), "m21xi41ys");
+            free_manifest(m);
+        }
+    }
+
+    // FMT-12
+    #[test]
+    fn a_manifest_schema_with_hints_and_no_hint_free_text_is_refused() {
+        let text = manifest(r#"[]"#, r#"{"schema": "<dict>m21xi41ys"}"#);
+        let c = CString::new(text).unwrap();
+        let mut err: *mut c_char = ptr::null_mut();
+        unsafe {
+            let m = parse_manifest(c.as_ptr(), &mut err);
+            assert!(m.is_null() && !err.is_null());
+            let msg = CStr::from_ptr(err).to_string_lossy().into_owned();
+            libc::free(err as *mut c_void);
+            assert!(msg.contains("<dict>m21xi41ys") && msg.contains("hints"), "{msg}");
+        }
     }
 }
 

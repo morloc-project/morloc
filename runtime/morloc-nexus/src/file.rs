@@ -27,6 +27,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::ptr;
 
+use morloc_runtime_types::schema::SchemaRoot;
 use morloc_runtime_types::packet::{
     decode_footer_status, decode_schema_entry, decode_stream_tail, decode_subpacket_index,
     iter_metadata, packet_compression_name, packet_entrypoint_name, packet_format_name,
@@ -347,24 +348,24 @@ fn run_validate(
             return ValidationOutcome::Failed(format!("{why}; `morloc-nexus file --repair` keeps its complete batches"));
         }
     }
-    // Resolve a schema string: user-supplied wins, then a morloc-packet
-    // embedded schema, else fall back to structure-only.
-    let schema_str: Option<String> = match user_schema {
-        Some(s) => Some(s.to_string()),
+    // The schema to load with: user-supplied wins, then a morloc-packet
+    // header, else fall back to structure-only.
+    let root = match user_schema {
+        Some(s) => SchemaRoot::parse(s).map_err(|e| format!("--schema '{s}': {e}")),
         None => match cls {
             Classification::MorlocDataPacket {
                 arg: DataArg { schema: Some(s), .. },
                 ..
-            } => Some(s.clone()),
-            _ => None,
+            } => SchemaRoot::read_header(s, &format!("file '{path}'")).map_err(|e| e.to_string()),
+            _ => return ValidationOutcome::StructureOnly,
         },
     };
-
-    let Some(schema_str) = schema_str else {
-        return ValidationOutcome::StructureOnly;
+    let root = match root {
+        Ok(r) => r,
+        Err(e) => return ValidationOutcome::Failed(e),
     };
 
-    match loader::load_with_schema(path, &schema_str) {
+    match loader::load_with_root(path, &root) {
         Ok(handle) => {
             // Drop the loaded packet immediately; we only care that
             // the load succeeded.
