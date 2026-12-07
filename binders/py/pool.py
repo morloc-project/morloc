@@ -33,10 +33,10 @@ _MLC_POOL_SOCKET_PREFIX = "pipe-"
 # coordinator parent -- they are thread-free and the parent depends on them.
 # A wire codec is either a schema (an entry of the pool's schema table) or a
 # closure codec: the closure tuple's schema, the codecs of the closure's
-# arguments, and the codec of its result. A function whose result is a suspension (a closure
-# of no arguments) has a closure codec as its result codec, and so on
-# through any depth. Defined ahead of the generated closure table, which
-# is built from it.
+# arguments, and the codec of its result. A function whose result is a
+# suspension (a closure of no arguments) has a closure codec as its result
+# codec, and so on through any depth. Defined ahead of the generated
+# closure table, which is built from it.
 def _mlc_wrong_data_form(type_name, value):
     raise TypeError("Expected a value of the `data` type %s, but got %s" % (type_name, type(value).__name__))
 

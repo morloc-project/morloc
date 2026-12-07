@@ -307,7 +307,8 @@ static PyObject* PyMorlocPipeClosed = NULL;
 // -- Schema objects (FMT-12) ---------------------------------------------
 //
 // A pool's schema table, parsed once by schema_table, is a list of these.
-// Every binding that takes a schema takes one of them, never text.
+// Every binding that takes a schema takes one of them; fold_take and
+// side_put also take None, for a value with no wire form.
 
 typedef struct {
     PyObject_HEAD
@@ -337,7 +338,7 @@ static PyTypeObject PySchemaType = {
 // An "O&" converter: the parsed schema of a schema object.
 static int py_schema_arg(PyObject* obj, void* out) {
     if (!Py_IS_TYPE(obj, &PySchemaType)) {
-        PyErr_Format(PyExc_TypeError, "a schema must be a pymorloc.Schema from the pool's table, not %s",
+        PyErr_Format(PyMorlocInternalError, "a schema must be a pymorloc.Schema from the pool's table, not %s",
                      Py_TYPE(obj)->tp_name);
         return 0;
     }
@@ -354,16 +355,48 @@ static const char* py_schema_text(const Schema* schema) {
     return text;
 }
 
+// The tables schema_table has parsed, by their entries.
+static PyObject* schema_tables = NULL;
+
 // schema_table([(concrete, general or None), ...]) -> [Schema, ...]
+// The same entries give the same objects.
 static PyObject* pybinding__schema_table(PyObject* self, PyObject* args) {
     (void)self;
     PyObject* entries;
-    if (!PyArg_ParseTuple(args, "O!", &PyList_Type, &entries)) {
+    if (!PyArg_ParseTuple(args, "O", &entries)) {
+        return NULL;
+    }
+    if (!PyList_Check(entries)) {
+        PyErr_Format(PyMorlocInternalError, "a schema table must be a list, not %s", Py_TYPE(entries)->tp_name);
         return NULL;
     }
     Py_ssize_t n = PyList_GET_SIZE(entries);
+    for (Py_ssize_t i = 0; i < n; i++) {
+        PyObject* entry = PyList_GET_ITEM(entries, i);
+        PyObject* g = NULL;
+        if (!PyTuple_Check(entry) || PyTuple_GET_SIZE(entry) != 2
+            || !PyUnicode_Check(PyTuple_GET_ITEM(entry, 0))
+            || ((g = PyTuple_GET_ITEM(entry, 1)) != Py_None && !PyUnicode_Check(g))) {
+            PyErr_Format(PyMorlocInternalError, "schema table entry %zd is not a (str, str or None) pair", i);
+            return NULL;
+        }
+    }
+    if (schema_tables == NULL && (schema_tables = PyDict_New()) == NULL) {
+        return NULL;
+    }
+    PyObject* key = PyList_AsTuple(entries);
+    if (key == NULL) {
+        return NULL;
+    }
+    PyObject* cached = PyDict_GetItemWithError(schema_tables, key);
+    if (cached != NULL || PyErr_Occurred()) {
+        Py_DECREF(key);
+        return cached != NULL ? PySequence_List(cached) : NULL;
+    }
     const char** concrete = (const char**)calloc(n ? (size_t)n : 1, sizeof(char*));
     const char** general = (const char**)calloc(n ? (size_t)n : 1, sizeof(char*));
+    Schema* const* roots = NULL;
+    PyObject* objects = NULL;
     PyObject* result = NULL;
     if (concrete == NULL || general == NULL) {
         PyErr_NoMemory();
@@ -371,36 +404,35 @@ static PyObject* pybinding__schema_table(PyObject* self, PyObject* args) {
     }
     for (Py_ssize_t i = 0; i < n; i++) {
         PyObject* entry = PyList_GET_ITEM(entries, i);
-        PyObject* g = NULL;
-        if (!PyTuple_Check(entry) || PyTuple_GET_SIZE(entry) != 2
-            || !PyUnicode_Check(PyTuple_GET_ITEM(entry, 0))
-            || ((g = PyTuple_GET_ITEM(entry, 1)) != Py_None && !PyUnicode_Check(g))) {
-            PyErr_Format(PyExc_TypeError, "schema table entry %zd is not a (str, str or None) pair", i);
-            goto done;
-        }
+        PyObject* g = PyTuple_GET_ITEM(entry, 1);
         concrete[i] = PyUnicode_AsUTF8(PyTuple_GET_ITEM(entry, 0));
         general[i] = (g == Py_None) ? NULL : PyUnicode_AsUTF8(g);
         if (concrete[i] == NULL || (g != Py_None && general[i] == NULL)) goto done;
     }
     char* errmsg = NULL;
-    Schema* const* roots = mlc_parse_schema_table(concrete, general, (size_t)n, &errmsg);
+    roots = mlc_parse_schema_table(concrete, general, (size_t)n, &errmsg);
     if (errmsg != NULL) {
         PyErr_Format(PyMorlocInternalError, "morloc internal error (Py pool): the schema table: %s", errmsg);
         free(errmsg);
         goto done;
     }
-    result = PyList_New(n);
-    if (result == NULL) goto done;
+    objects = PyTuple_New(n);
+    if (objects == NULL) goto done;
     for (Py_ssize_t i = 0; i < n; i++) {
         PySchemaObject* obj = PyObject_New(PySchemaObject, &PySchemaType);
-        if (obj == NULL) {
-            Py_CLEAR(result);
-            goto done;
-        }
+        if (obj == NULL) goto done;
         obj->schema = roots[i];
-        PyList_SET_ITEM(result, i, (PyObject*)obj);
+        PyTuple_SET_ITEM(objects, i, (PyObject*)obj);
     }
+    if (PyDict_SetItem(schema_tables, key, objects) != 0) goto done;
+    roots = NULL;
+    result = PySequence_List(objects);
 done:
+    Py_XDECREF(objects);
+    if (roots != NULL) {
+        mlc_free_schema_table(roots, (size_t)n);
+    }
+    Py_DECREF(key);
     free(concrete);
     free(general);
     return result;
@@ -2878,24 +2910,23 @@ static PyObject* pybinding__cache_key_compute(PyObject* self, PyObject* args) {
         return NULL;
     }
     if (!PyList_Check(bytes_list) && !PyTuple_Check(bytes_list)) {
-        PyErr_SetString(PyExc_TypeError,
+        PyErr_SetString(PyMorlocInternalError,
             "cache_key_compute: first arg must be a list/tuple of packet bytes");
         return NULL;
     }
     if (!PyList_Check(schema_list) && !PyTuple_Check(schema_list)) {
-        PyErr_SetString(PyExc_TypeError,
+        PyErr_SetString(PyMorlocInternalError,
             "cache_key_compute: second arg must be a list/tuple of schema objects");
         return NULL;
     }
     Py_ssize_t n_args = PySequence_Fast_GET_SIZE(bytes_list);
     if (PySequence_Fast_GET_SIZE(schema_list) != n_args) {
-        PyErr_SetString(PyExc_ValueError,
+        PyErr_SetString(PyMorlocInternalError,
             "cache_key_compute: packet list and schema list must have equal length");
         return NULL;
     }
 
-    // Parallel arrays of packet pointers and schema texts. The views are
-    // held for the call so the byte pointers stay valid.
+    // Parallel arrays of packet pointers and schema texts.
     Py_buffer* views = (Py_buffer*)calloc((size_t)n_args, sizeof(Py_buffer));
     const uint8_t** packet_ptrs = (const uint8_t**)calloc((size_t)n_args, sizeof(uint8_t*));
     const char** schema_ptrs = (const char**)calloc((size_t)n_args, sizeof(char*));
@@ -3673,14 +3704,14 @@ static PyObject* pybinding__debug_record_frame(PyObject* self, PyObject* args) {
         return NULL;
     }
     if (!PyList_Check(packets_list) || !PyList_Check(schemas_list)) {
-        PyErr_SetString(PyExc_TypeError, "packets and schemas must be lists");
+        PyErr_SetString(PyMorlocInternalError, "debug_record_frame: packets and schemas must be lists");
         return NULL;
     }
     Py_ssize_t n_pkts = PyList_Size(packets_list);
     Py_ssize_t n_sch = PyList_Size(schemas_list);
     if (n_pkts != n_sch) {
-        PyErr_SetString(PyExc_ValueError,
-            "packets and schemas must have the same length");
+        PyErr_SetString(PyMorlocInternalError,
+            "debug_record_frame: packets and schemas must have the same length");
         return NULL;
     }
     if (n_pkts == 0) {

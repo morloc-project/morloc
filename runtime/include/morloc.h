@@ -1358,6 +1358,8 @@ void free_schema(Schema* schema);
 // A root reads its tree from concrete[i] and writes general[i]. general[i]
 // is NULL when it equals concrete[i]; a NULL general means every one does.
 Schema* const* mlc_parse_schema_table(const char* const* concrete, const char* const* general, size_t n, ERRMSG);
+// Free a table mlc_parse_schema_table returned, with its n roots.
+void mlc_free_schema_table(Schema* const* table, size_t n);
 // The text a root writes; NULL for a part.
 const char* mlc_schema_text(const Schema* schema);
 // Narrow a double to the nearest float: 0 on success, -1 when a finite value

@@ -30,6 +30,7 @@ binders/py/pymorloc.c::-::mlc_failure_message_fn	startup
 binders/py/pymorloc.c::-::recur_env_stack	thread		
 binders/py/pymorloc.c::-::PySchemaType	startup		
 binders/py/pymorloc.c::-::numpy_module	lazy		
+binders/py/pymorloc.c::-::schema_tables	lazy		
 binders/py/pymorloc.c::-::recur_env_depth	thread		
 binders/py/pymorloc.c::-::recur_env_cap	thread		
 binders/py/pymorloc.c::-::Methods	startup		
@@ -52,9 +53,9 @@ binders/r/rmorloc.c::-::r_frames	thread
 binders/r/rmorloc.c::-::r_frames_cap	thread		
 binders/r/rmorloc.c::-::r_later	thread		
 binders/r/rmorloc.c::-::r_later_cap	thread		
-binders/r/rmorloc.c::-::r_schemas	thread		
-binders/r/rmorloc.c::-::r_schemas_len	thread		
-binders/r/rmorloc.c::-::r_schemas_cap	thread		
+binders/r/rmorloc.c::-::r_schema_tag	startup		
+binders/r/rmorloc.c::-::r_schema_tables	lazy		
+binders/r/rmorloc.c::-::r_schema_tables_len	lazy		
 binders/r/rmorloc.c::-::daemon_creator_generation	fork-scoped		
 binders/r/rmorloc.c::r_gc_budget::budget	thread		
 binders/r/rmorloc.c::r_gc_budget::budget_read	thread		

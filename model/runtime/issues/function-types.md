@@ -34,3 +34,12 @@ How a function type's arrows group. APP-1 rules that `a -> (b -> c)` and
   `applyTo f x = weight (f x)`, fails at pool build with "too many arguments
   to function maker(int)": provideClosure puts every argument in the first
   group, as C++ has no declared-arity mask like Rust's HOST-8 IntoFnValue.
+- **A `@fold` whose accumulator is a function is a compiler error.**
+  [reproduced, 2026-12-07] With `stepR :: (Int -> Int) -> [I64] -> (Int ->
+  Int)`, `@fold=stepR @init=f` on a `<IO> (Collect I64)` export fails `morloc
+  make` with "Compiler bug at Serialize.hs:708: @fold: its step is not a
+  function of an accumulator and a batch": the step's type flattens to three
+  arguments (`FunF [acc, batch, Int] Int`), which IntrFold does not expect.
+  STRM-5 names no restriction on the accumulator's type. Wrapping the
+  function in a tuple builds and runs (golden streams/fold-closure-init-r).
+  Either accept a function accumulator or refuse it with a user error.

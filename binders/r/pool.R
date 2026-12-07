@@ -27,9 +27,9 @@ lockBinding(".__mlc_checked", globalenv())
 
 local({
 
-# A wire codec is either a schema string (a value) or a closure codec: the
-# closure tuple's schema, the codecs of the closure's arguments, and the
-# codec of its result, recursively. Defined ahead of the generated closure
+# A wire codec is either a schema (an entry of the pool's schema table) or a
+# closure codec: the closure tuple's schema, the codecs of the closure's
+# arguments, and the codec of its result, recursively. Defined ahead of the generated closure
 # table, which is built from it.
 mlc_closure_codec <- function(tuple_schema, arg_codecs, res_codec) {
   structure(list(tuple_schema = tuple_schema, arg_codecs = arg_codecs, res_codec = res_codec),
@@ -44,6 +44,13 @@ mlc_wire_codec <- function(schema, to_wire, from_wire) {
 }
 
 mlc_closure_table <- list()
+
+# The pool's schema table: (hinted, hint-free or NULL) text pairs, parsed once
+# into schema objects. The same entries give the same objects.
+morloc_schema_table <- function(entries) .Call("morloc_schema_table", entries)
+
+# The text a schema object writes.
+morloc_schema_text <- function(schema) .Call("morloc_schema_text", schema)
 
 # A generated manifold's function, by id.
 mlc_manifold <- function(mid) {

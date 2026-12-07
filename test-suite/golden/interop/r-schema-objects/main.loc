@@ -1,0 +1,46 @@
+--' Schema objects in an R pool
+--'
+--' An R pool parses its schema table once and passes schema objects.
+module main (viaCpp, viaR, probe, textSchema, textTable, pairTable)
+
+import root-cpp
+import root-r
+
+-- An R pool reads its schema table once, into schema objects, and every
+-- schema its generated code passes to the runtime is one of them: plain
+-- values, the closure tuple, the codecs of a closure that crosses to C++
+-- and of one that comes back from C++. `probe` inspects the running pool's
+-- own tables and the binding directly. A schema given as text, a malformed
+-- table entry and a pair of two types are binding misuse: each ends the pool.
+
+source R from "probe.R" ("probe", "addR", "applyR", "textSchema", "textTable", "pairTable")
+source Cpp from "src.hpp" ("addC", "applyC")
+
+--' Add two integers in R
+addR :: Int -> Int -> Int
+--' Apply a function in R
+applyR :: (Int -> Int) -> Int -> Int
+--' Add two integers in C++
+addC :: Int -> Int -> Int
+--' Apply a function in C++
+applyC :: (Int -> Int) -> Int -> Int
+
+--' Inspect the pool's schema table and the binding
+probe :: Int -> Str
+
+--' Pass a schema as text
+textSchema :: Int -> Int
+
+--' Build a table from a malformed entry
+textTable :: Int -> Int
+
+--' Build a table entry from two different types
+pairTable :: Int -> Int
+
+--' Apply an R closure in C++
+viaCpp :: Int -> Int -> Int
+viaCpp k x = applyC (addR k) x
+
+--' Apply a C++ closure in R
+viaR :: Int -> Int -> Int
+viaR k x = applyR (addC k) x

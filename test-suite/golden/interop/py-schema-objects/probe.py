@@ -42,11 +42,20 @@ def probe(n):
     codecs = [c for caps, bnds in pool.mlc_closure_table.values() for c in caps + bnds]
     schemas = [s for c in codecs for s in _codec_schemas(c)]
     out.append("closure codecs: %d, all table entries: %s" % (len(codecs), all(any(s is t for t in table) for s in schemas)))
-    [i4, rec] = pymorloc.schema_table([("i4", None), ("<dict>m11ai4", "m11ai4")])
+    entries = [("i4", None), ("<dict>m11ai4", "m11ai4")]
+    [i4, rec] = pymorloc.schema_table(entries)
+    again = pymorloc.schema_table(entries)
     out.append("str of a root: %s %s" % (str(i4), str(rec)))
+    out.append("one table per content: %s" % (again[0] is i4 and again[1] is rec))
     out.append("round trip: %s" % pymorloc.get_value(pymorloc.put_value(n, i4), i4))
     out.append("record round trip: %s" % pymorloc.get_value(pymorloc.put_value({"a": n}, rec), rec))
     out.append("text schema: %s" % _refuses(lambda: pymorloc.put_value(n, "i4")))
+    out.append("text schema to unpack: %s" % _refuses(lambda: pymorloc.mlc_unpack("i4", b"")))
+    out.append("text schema to cache_store: %s" % _refuses(lambda: pymorloc.cache_store(0, "x", b"", "i4")))
+    out.append("schema text list to cache_key_compute: %s" % _refuses(lambda: pymorloc.cache_key_compute(0, [b""], "i4")))
+    out.append("unequal lists to cache_key_compute: %s" % _refuses(lambda: pymorloc.cache_key_compute(0, [b""], [])))
+    out.append("schema text list to debug_record_frame: %s" % _refuses(lambda: pymorloc.debug_record_frame(0, "", "", "py", [], "i4")))
+    out.append("unequal lists to debug_record_frame: %s" % _refuses(lambda: pymorloc.debug_record_frame(0, "", "", "py", [b""], [])))
     out.append("text table entry: %s" % _refuses(lambda: pymorloc.schema_table(["i4"])))
     out.append("pair of two types: %s" % _refuses(lambda: pymorloc.schema_table([("i4", "f8")])))
     return "\n".join(out)

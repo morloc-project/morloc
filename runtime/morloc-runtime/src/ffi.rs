@@ -247,6 +247,15 @@ pub(crate) unsafe fn mlc_parse_schema_table(
     }
 }
 
+/// Free a table `mlc_parse_schema_table` returned, with its `n` roots.
+pub(crate) unsafe fn mlc_free_schema_table(table: *const *mut CSchema, n: usize) {
+    if table.is_null() {
+        return;
+    }
+    let roots: Box<[*mut CSchema]> = Box::from_raw(ptr::slice_from_raw_parts_mut(table as *mut *mut CSchema, n));
+    roots.iter().for_each(|cs| CSchema::free(*cs));
+}
+
 unsafe fn schema_table_entries<'a>(
     concrete: *const *const c_char,
     general: *const *const c_char,
@@ -763,6 +772,11 @@ mod c_abi {
     }
 
     #[no_mangle]
+    pub unsafe extern "C" fn mlc_free_schema_table(table: *const *mut CSchema, n: usize) {
+        super::mlc_free_schema_table(table, n)
+    }
+
+    #[no_mangle]
     pub unsafe extern "C" fn mlc_schema_text(schema: *const CSchema) -> *const c_char {
         super::mlc_schema_text(schema)
     }
@@ -879,6 +893,24 @@ mod schema_table_tests {
             assert!(!t.is_null() && err.is_null());
             assert_eq!(CStr::from_ptr(super::mlc_schema_text(*t)).to_str().unwrap(), "m11xi4");
             assert_eq!(CStr::from_ptr(super::mlc_schema_text(*t.add(1))).to_str().unwrap(), "ai8");
+        }
+    }
+
+    #[test]
+    fn a_table_no_caller_holds_is_freed() {
+        unsafe {
+            let c = [CString::new("<list>m11ai4").unwrap(), CString::new("ai8").unwrap()];
+            let g = [CString::new("m11ai4").unwrap()];
+            let cp: Vec<*const std::ffi::c_char> = c.iter().map(|s| s.as_ptr()).collect();
+            let gp = [g[0].as_ptr(), ptr::null()];
+            let mut err = ptr::null_mut();
+            let t = super::mlc_parse_schema_table(cp.as_ptr(), gp.as_ptr(), 2, &mut err);
+            assert!(!t.is_null() && err.is_null());
+            super::mlc_free_schema_table(t, 2);
+            let t = super::mlc_parse_schema_table(ptr::null(), ptr::null(), 0, &mut err);
+            assert!(!t.is_null() && err.is_null());
+            super::mlc_free_schema_table(t, 0);
+            super::mlc_free_schema_table(ptr::null(), 3);
         }
     }
 

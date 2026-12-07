@@ -75,7 +75,7 @@ import System.FilePath (addTrailingPathSeparator, dropExtension, isAbsolute, nor
 import Data.Char (isAsciiLower, isAsciiUpper, isDigit)
 import Data.List (stripPrefix)
 import Numeric (showHex)
-import GHC.Stack (callStack)
+import GHC.Stack (HasCallStack, callStack)
 
 -- | Simple template substitution: replace {{key}} with value
 substituteT :: Text -> [(Text, Text)] -> Text
@@ -742,9 +742,9 @@ genericRecordAccessor desc namType (CV constructor) record field
       DotAccess -> record <> "." <> field
       DollarAccess -> record <> "$" <> field
 
--- | Reference an entry of the per-pool 'mlc_schema_table' literal by
+-- | Reference an entry of the pool's schema table, 'mlc_schema_table', by
 -- the schema ID returned from 'lcRegisterSchema'. Adjusts the index
--- for languages whose container literals are 1-based.
+-- for languages whose containers are 1-based.
 genericSchemaRef :: LangDescriptor -> Int -> MDoc
 genericSchemaRef desc sid = case ldIndexStyle desc of
   ZeroBracket -> pool desc "mlc_schema_table" <> "[" <> pretty sid <> "]"
@@ -779,16 +779,11 @@ genericCacheBody desc cfg resSa lbl midx args bodyPool = do
       argRefs = [r | (r, _, _) <- preparedArgs]
       schemaRefs = [s | (_, s, _) <- preparedArgs]
       serializeStmts = concatMap (\(_, _, ss) -> ss) preparedArgs
-      -- Packets are heterogeneous (R: raw vectors must go through
-      -- list()); schemas are a homogeneous character vector (R: c()).
       genericList xs = case ldListStyle desc of
         BracketList -> list xs
         _ -> pretty (ldGenericListFn desc) <> tupled xs
-      atomicList xs = case ldListStyle desc of
-        BracketList -> list xs
-        _ -> pretty (ldAtomicListFn desc) <> tupled xs
       packetList = genericList argRefs
-      schemaList = atomicList schemaRefs
+      schemaList = genericList schemaRefs
       assignLine v rhs = v <+> assign <+> rhs
       midxLit = pretty midx <> pretty (ldIntLiteralSuffix desc)
       keyCompute = assignLine keyVar
@@ -869,11 +864,8 @@ genericDebugWrap desc cfg debugInfo midx args bodyPool = do
       genericList xs = case ldListStyle desc of
         BracketList -> list xs
         _ -> pretty (ldGenericListFn desc) <> tupled xs
-      atomicList xs = case ldListStyle desc of
-        BracketList -> list xs
-        _ -> pretty (ldAtomicListFn desc) <> tupled xs
       packetList = genericList argRefs
-      schemaList = atomicList schemaRefs
+      schemaList = genericList schemaRefs
       recordCall = intr <> "debug_record_frame"
         <> tupled [midxLit, nameLit, srclocLit, langLit, packetList, schemaList]
       catchStmts = catchSerializeStmts ++ [recordCall]
@@ -917,7 +909,7 @@ genericDebugWrap desc cfg debugInfo midx args bodyPool = do
     }
 
 -- | For a single cache arg produce: (the packet expression, the
--- schema-string expression, any supporting statements). Native args
+-- reference to its schema table entry, any supporting statements). Native args
 -- are serialized through 'lcSerialize' into a packet; serial args
 -- pass through by name.
 prepareCacheArg ::
@@ -1667,10 +1659,14 @@ printProgram desc prog =
           "mlc_schema_table = " <> langList [dquotes (pretty c) | (c, _) <- ipSchemaTable prog]
       | otherwise =
           "mlc_schema_table = " <> pretty (ldSchemaTableFn desc)
-            <> parens (langList [tupled [dquotes (pretty c), maybe (pretty (ldNullLiteral desc)) (dquotes . pretty) g] | (c, g) <- ipSchemaTable prog])
+            <> parens (langList [pair [dquotes (pretty c), maybe (pretty (ldNullLiteral desc)) (dquotes . pretty) g] | (c, g) <- ipSchemaTable prog])
 
     langList entries = case ldListStyle desc of
       BracketList -> list entries
+      _ -> pretty (ldGenericListFn desc) <> tupled entries
+
+    pair entries = case ldListStyle desc of
+      BracketList -> tupled entries
       _ -> pretty (ldGenericListFn desc) <> tupled entries
 
     templateDispatch = vsep [localD, remoteD, closureRegistrations]
@@ -1909,7 +1905,7 @@ closureSchemaId = 0
 
 -- | Register the closure tuple's schema as the table's first entry, in a
 -- language that produces crossing closures.
-registerClosureSchema :: LangDescriptor -> IndexM ()
+registerClosureSchema :: HasCallStack => LangDescriptor -> IndexM ()
 registerClosureSchema desc
   | T.null (ldClosureRegisterEntry desc) = return ()
   | otherwise = case Serial.wireSchemaOf Serial.closureTuple of

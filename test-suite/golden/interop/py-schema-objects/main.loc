@@ -16,6 +16,7 @@ addP :: Int -> Int -> Int
 applyP :: (Int -> Int) -> Int -> Int
 addC :: Int -> Int -> Int
 applyC :: (Int -> Int) -> Int -> Int
+--' Inspect the pool's schema table and the binding
 probe :: Int -> Str
 
 --' Apply a Python closure in C++
