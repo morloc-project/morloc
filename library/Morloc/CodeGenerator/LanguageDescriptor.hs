@@ -307,6 +307,10 @@ data LangDescriptor = LangDescriptor
     -- the pool's runtime code is defined in a scope of its own.
     -- Substitution: {{name}}. Example for R:
     -- @"environment({{name}}) <- globalenv()"@; empty for Python.
+  , ldSchemaTableFn :: !Text
+    -- ^ The runtime function that parses the pool's schema table once, given
+    -- a list of (hinted, hint-free or null) text pairs. Empty: the table is a
+    -- list of the hinted texts. Example for Python: @"morloc.schema_table"@.
   }
   deriving (Eq, Show, Generic)
 
@@ -446,6 +450,7 @@ instance Y.FromJSON LangDescriptor where
             . ins "ldClosureTableHeader" (Y.String "")
             . ins "ldClosureTableEntry" (Y.String "")
             . ins "ldWireConverterScope" (Y.String "")
+            . ins "ldSchemaTableFn" (Y.String "")
             $ obj
         descriptorOnly = foldr (KM.delete . AesonKey.fromText) withDefaults ("ldReservedNames" : LR.langYamlMetaKeys)
     d <- Aeson.genericParseJSON Aeson.defaultOptions {Aeson.rejectUnknownFields = True} (Y.Object descriptorOnly)
@@ -561,6 +566,7 @@ defaultLangDescriptor name ext =
     , ldClosureTableHeader = ""
     , ldClosureTableEntry = ""
     , ldWireConverterScope = ""
+    , ldSchemaTableFn = ""
     }
 
 -- | The identifier and operator patterns a lang.yaml declares

@@ -749,7 +749,8 @@ fn scan_c_text(text: &str) -> Vec<(String, String, Kind)> {
     for line in text.lines() {
         let at_col0 = !line.starts_with(char::is_whitespace);
         let trimmed = line.trim();
-        if at_col0 && line.contains('(') && !trimmed.ends_with(';') && !trimmed.starts_with('#') {
+        let comment = trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*');
+        if at_col0 && line.contains('(') && !trimmed.ends_with(';') && !trimmed.starts_with('#') && !comment {
             if let Some(name) = last_ident(line.split('(').next().unwrap()) {
                 scope = name;
             }
@@ -774,7 +775,7 @@ fn scan_c_text(text: &str) -> Vec<(String, String, Kind)> {
             && !starts(&[
                 "#", "//", "/*", "}", "using ", "typedef ", "extern ", "template ", "template<", "const ", "constexpr ",
                 "inline const ", "inline constexpr ",
-                "namespace ", "friend ", "return ",
+                "namespace ", "friend ", "return ", "concept ",
             ]);
         let head = trimmed.split(['=', ';', '[', '{']).next().unwrap();
         let name = match head.find('(') {
@@ -820,6 +821,12 @@ struct stat tagged_global;
 enum class opaque_enum : int;
 class derived_decl;
 static const int fork_hook_ = register_hook(nullptr, [] { plain_count++; });
+// a comment at column 0 that mentions a call (like this)
+int after_comment = 0;
+/* a block comment (with parentheses) */
+int after_block_comment = 0;
+template <class T>
+concept a_concept = requires(T t) { t.f(); };
 int a_function(int x) {
     static int local_count = 0;
     int not_global = 1;
@@ -830,6 +837,8 @@ int a_function(int x) {
     let mut found: Vec<(String, String)> = scan_c_text(fixture).into_iter().map(|(s, n, _)| (s, n)).collect();
     found.sort();
     let mut want: Vec<(String, String)> = [
+        ("-", "after_block_comment"),
+        ("-", "after_comment"),
         ("-", "braced_"),
         ("-", "inline_global"),
         ("-", "plain_count"),

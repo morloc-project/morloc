@@ -28,7 +28,8 @@ binders/py/pymorloc.c::-::PyMorlocInternalError	startup
 binders/py/pymorloc.c::-::PyMorlocPipeClosed	startup		
 binders/py/pymorloc.c::-::mlc_failure_message_fn	startup		
 binders/py/pymorloc.c::-::recur_env_stack	thread		
-binders/py/pymorloc.c::-::schema_cache	lazy		
+binders/py/pymorloc.c::-::PySchemaType	startup		
+binders/py/pymorloc.c::-::numpy_module	lazy		
 binders/py/pymorloc.c::-::recur_env_depth	thread		
 binders/py/pymorloc.c::-::recur_env_cap	thread		
 binders/py/pymorloc.c::-::Methods	startup		

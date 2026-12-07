@@ -1,0 +1,27 @@
+module main (viaCpp, viaPy, probe)
+
+import root-cpp
+import root-py
+
+-- A Python pool reads its schema table once, into schema objects, and every
+-- schema its generated code passes to the runtime is one of them: plain
+-- values, the closure tuple, the codecs of a closure that crosses to C++
+-- and of one that comes back from C++. A schema given as text is refused.
+-- `probe` inspects the running pool's own tables and the binding directly.
+
+source Py from "probe.py" ("probe", "addP", "applyP")
+source Cpp from "src.hpp" ("addC", "applyC")
+
+addP :: Int -> Int -> Int
+applyP :: (Int -> Int) -> Int -> Int
+addC :: Int -> Int -> Int
+applyC :: (Int -> Int) -> Int -> Int
+probe :: Int -> Str
+
+--' Apply a Python closure in C++
+viaCpp :: Int -> Int -> Int
+viaCpp k x = applyC (addP k) x
+
+--' Apply a C++ closure in Python
+viaPy :: Int -> Int -> Int
+viaPy k x = applyP (addC k) x

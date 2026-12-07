@@ -1,0 +1,11 @@
+7
+7
+table entries are schema objects: True
+closure tuple schema is a table entry: True
+closure codecs: 2, all table entries: True
+str of a root: i4 m11ai4
+round trip: 7
+record round trip: {'a': 7}
+text schema: refused (MorlocInternalError)
+text table entry: refused (TypeError)
+pair of two types: refused (MorlocInternalError)

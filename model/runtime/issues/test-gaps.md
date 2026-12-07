@@ -118,3 +118,15 @@ timing (from the 2026-11-12 audit of the output-path work).
   tree to explain it. Reproduce by adding `obs.txt` to the clean target of
   any passing golden. The harness could compare before cleaning, or refuse
   a clean that removes obs.txt.
+- **A debug-trace dump that fails is invisible.** [reproduced 2026-12-07]
+  Generic.hs `genericDebugWrap` wraps the catch-time dump in
+  `except Exception: pass` (R: `tryCatch(..., error = function(e) NULL)`),
+  so a binding that refuses the dump's arguments records no frames and
+  says nothing; only the frame counts in golden debug-trace-recursive
+  showed it (a Python pool passing schema objects to a binding that took
+  text). Spec gap: no item says what a failed dump reports.
+- [read, 2026-12-07] The registry scanner (source_rules.rs ~1289) still
+  hides every later global after a column-0 line that opens a scope closed
+  by `};` (a multi-line `concept X = requires(T t) {`), and reports a
+  column-0 `* text;` block-comment line as a global.
+

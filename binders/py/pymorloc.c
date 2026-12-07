@@ -296,8 +296,115 @@ static PyObject* PyMorlocPipeClosed = NULL;
 
 #define PARSE_ARGS_OR_ABORT(args, fmt, ...) \
     if (!PyArg_ParseTuple((args), (fmt), __VA_ARGS__)) { \
-        PyINTERNAL_ABORT("PyArg_ParseTuple failed"); \
+        char* why_ = get_prior_err(); \
+        PyErr_Format(PyMorlocInternalError, \
+                     "morloc internal error (Py pool, %s:%d in %s):\nPyArg_ParseTuple failed: %s\n", \
+                     __FILE__, __LINE__, __func__, why_ ? why_ : ""); \
+        free(why_); \
+        goto error; \
     }
+
+// -- Schema objects (FMT-12) ---------------------------------------------
+//
+// A pool's schema table, parsed once by schema_table, is a list of these.
+// Every binding that takes a schema takes one of them, never text.
+
+typedef struct {
+    PyObject_HEAD
+    Schema* schema;
+} PySchemaObject;
+
+static PyObject* py_schema_str(PyObject* self) {
+    const char* text = mlc_schema_text(((PySchemaObject*)self)->schema);
+    return PyUnicode_FromString(text != NULL ? text : "");
+}
+
+static PyObject* py_schema_repr(PyObject* self) {
+    const char* text = mlc_schema_text(((PySchemaObject*)self)->schema);
+    return PyUnicode_FromFormat("<pymorloc.Schema '%s'>", text != NULL ? text : "");
+}
+
+static PyTypeObject PySchemaType = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "pymorloc.Schema",
+    .tp_basicsize = sizeof(PySchemaObject),
+    .tp_flags = Py_TPFLAGS_DEFAULT,
+    .tp_doc = "A schema of the pool's table, parsed once",
+    .tp_str = py_schema_str,
+    .tp_repr = py_schema_repr,
+};
+
+// An "O&" converter: the parsed schema of a schema object.
+static int py_schema_arg(PyObject* obj, void* out) {
+    if (!Py_IS_TYPE(obj, &PySchemaType)) {
+        PyErr_Format(PyExc_TypeError, "a schema must be a pymorloc.Schema from the pool's table, not %s",
+                     Py_TYPE(obj)->tp_name);
+        return 0;
+    }
+    *(Schema**)out = ((PySchemaObject*)obj)->schema;
+    return 1;
+}
+
+// The text a table schema writes, or NULL with a Python error set.
+static const char* py_schema_text(const Schema* schema) {
+    const char* text = mlc_schema_text(schema);
+    if (text == NULL) {
+        PyErr_SetString(PyMorlocInternalError, "morloc internal error (Py pool): a schema object has no text");
+    }
+    return text;
+}
+
+// schema_table([(concrete, general or None), ...]) -> [Schema, ...]
+static PyObject* pybinding__schema_table(PyObject* self, PyObject* args) {
+    (void)self;
+    PyObject* entries;
+    if (!PyArg_ParseTuple(args, "O!", &PyList_Type, &entries)) {
+        return NULL;
+    }
+    Py_ssize_t n = PyList_GET_SIZE(entries);
+    const char** concrete = (const char**)calloc(n ? (size_t)n : 1, sizeof(char*));
+    const char** general = (const char**)calloc(n ? (size_t)n : 1, sizeof(char*));
+    PyObject* result = NULL;
+    if (concrete == NULL || general == NULL) {
+        PyErr_NoMemory();
+        goto done;
+    }
+    for (Py_ssize_t i = 0; i < n; i++) {
+        PyObject* entry = PyList_GET_ITEM(entries, i);
+        PyObject* g = NULL;
+        if (!PyTuple_Check(entry) || PyTuple_GET_SIZE(entry) != 2
+            || !PyUnicode_Check(PyTuple_GET_ITEM(entry, 0))
+            || ((g = PyTuple_GET_ITEM(entry, 1)) != Py_None && !PyUnicode_Check(g))) {
+            PyErr_Format(PyExc_TypeError, "schema table entry %zd is not a (str, str or None) pair", i);
+            goto done;
+        }
+        concrete[i] = PyUnicode_AsUTF8(PyTuple_GET_ITEM(entry, 0));
+        general[i] = (g == Py_None) ? NULL : PyUnicode_AsUTF8(g);
+        if (concrete[i] == NULL || (g != Py_None && general[i] == NULL)) goto done;
+    }
+    char* errmsg = NULL;
+    Schema* const* roots = mlc_parse_schema_table(concrete, general, (size_t)n, &errmsg);
+    if (errmsg != NULL) {
+        PyErr_Format(PyMorlocInternalError, "morloc internal error (Py pool): the schema table: %s", errmsg);
+        free(errmsg);
+        goto done;
+    }
+    result = PyList_New(n);
+    if (result == NULL) goto done;
+    for (Py_ssize_t i = 0; i < n; i++) {
+        PySchemaObject* obj = PyObject_New(PySchemaObject, &PySchemaType);
+        if (obj == NULL) {
+            Py_CLEAR(result);
+            goto done;
+        }
+        obj->schema = roots[i];
+        PyList_SET_ITEM(result, i, (PyObject*)obj);
+    }
+done:
+    free(concrete);
+    free(general);
+    return result;
+}
 
 #define PyTRACE(cond) \
     if(cond){ \
@@ -2734,8 +2841,13 @@ static PyObject* pybinding__cache_store(PyObject* self, PyObject* args) {
     unsigned long long key;
     const char* label;
     Py_buffer buf;
-    const char* schema_str;
-    if (!PyArg_ParseTuple(args, "Ksy*s", &key, &label, &buf, &schema_str)) {
+    Schema* schema;
+    if (!PyArg_ParseTuple(args, "Ksy*O&", &key, &label, &buf, py_schema_arg, &schema)) {
+        return NULL;
+    }
+    const char* schema_str = py_schema_text(schema);
+    if (schema_str == NULL) {
+        PyBuffer_Release(&buf);
         return NULL;
     }
     char* errmsg = NULL;
@@ -2772,7 +2884,7 @@ static PyObject* pybinding__cache_key_compute(PyObject* self, PyObject* args) {
     }
     if (!PyList_Check(schema_list) && !PyTuple_Check(schema_list)) {
         PyErr_SetString(PyExc_TypeError,
-            "cache_key_compute: second arg must be a list/tuple of schema strings");
+            "cache_key_compute: second arg must be a list/tuple of schema objects");
         return NULL;
     }
     Py_ssize_t n_args = PySequence_Fast_GET_SIZE(bytes_list);
@@ -2782,10 +2894,8 @@ static PyObject* pybinding__cache_key_compute(PyObject* self, PyObject* args) {
         return NULL;
     }
 
-    // Build parallel arrays of packet pointers + schema cstrings. Hold
-    // Py_buffer views for the lifetime of the call so the byte pointers
-    // stay live; schema cstrings are owned by their PyObjects in
-    // schema_list.
+    // Parallel arrays of packet pointers and schema texts. The views are
+    // held for the call so the byte pointers stay valid.
     Py_buffer* views = (Py_buffer*)calloc((size_t)n_args, sizeof(Py_buffer));
     const uint8_t** packet_ptrs = (const uint8_t**)calloc((size_t)n_args, sizeof(uint8_t*));
     const char** schema_ptrs = (const char**)calloc((size_t)n_args, sizeof(char*));
@@ -2809,7 +2919,8 @@ static PyObject* pybinding__cache_key_compute(PyObject* self, PyObject* args) {
         acquired++;
         packet_ptrs[i] = (const uint8_t*)views[i].buf;
 
-        const char* schema_cstr = PyUnicode_AsUTF8(schema_item);
+        Schema* item_schema = NULL;
+        const char* schema_cstr = py_schema_arg(schema_item, &item_schema) ? py_schema_text(item_schema) : NULL;
         if (!schema_cstr) {
             for (Py_ssize_t j = 0; j < acquired; j++) {
                 PyBuffer_Release(&views[j]);
@@ -3180,91 +3291,6 @@ static relptr_t py_export_arrow_to_shm(PyObject* obj, const Schema* schema, char
 }
 
 
-// Parsed schemas by schema string (registry.tsv: schema_cache). Generated
-// pools pass a fixed set of schema strings, so the table stays small.
-typedef struct {
-    char** keys;
-    Schema** schemas;
-    size_t cap;
-    size_t count;
-} schema_cache_t;
-static schema_cache_t schema_cache = {NULL, NULL, 0, 0};
-
-static size_t schema_cache_hash(const char* s){
-    uint64_t h = 1469598103934665603ULL;
-    for (; *s; s++) { h ^= (unsigned char)*s; h *= 1099511628211ULL; }
-    return (size_t)h;
-}
-
-static bool schema_cache_insert(char* key, Schema* schema){
-    size_t i = schema_cache_hash(key) & (schema_cache.cap - 1);
-    while (schema_cache.keys[i] != NULL) {
-        i = (i + 1) & (schema_cache.cap - 1);
-    }
-    schema_cache.keys[i] = key;
-    schema_cache.schemas[i] = schema;
-    schema_cache.count++;
-    return true;
-}
-
-static bool schema_cache_grow(void){
-    size_t old_cap = schema_cache.cap;
-    char** old_keys = schema_cache.keys;
-    Schema** old_schemas = schema_cache.schemas;
-    size_t cap = old_cap ? old_cap * 2 : 64;
-    char** keys = (char**)calloc(cap, sizeof(char*));
-    Schema** schemas = (Schema**)calloc(cap, sizeof(Schema*));
-    if (keys == NULL || schemas == NULL) {
-        free(keys);
-        free(schemas);
-        return false;
-    }
-    schema_cache.keys = keys;
-    schema_cache.schemas = schemas;
-    schema_cache.cap = cap;
-    schema_cache.count = 0;
-    for (size_t i = 0; i < old_cap; i++) {
-        if (old_keys[i] != NULL) {
-            schema_cache_insert(old_keys[i], old_schemas[i]);
-        }
-    }
-    free(old_keys);
-    free(old_schemas);
-    return true;
-}
-
-// The parsed form of `schema_str`, from schema_cache.
-static Schema* cached_schema(const char* schema_str, char** errmsg){
-    *errmsg = NULL;
-    if (schema_cache.cap > 0) {
-        size_t i = schema_cache_hash(schema_str) & (schema_cache.cap - 1);
-        while (schema_cache.keys[i] != NULL) {
-            if (strcmp(schema_cache.keys[i], schema_str) == 0) {
-                return schema_cache.schemas[i];
-            }
-            i = (i + 1) & (schema_cache.cap - 1);
-        }
-    }
-    Schema* schema = parse_schema(schema_str, errmsg);
-    if (*errmsg != NULL) {
-        free_schema(schema);
-        return NULL;
-    }
-    if (schema == NULL) {
-        *errmsg = strdup("a schema string parsed to nothing");
-        return NULL;
-    }
-    char* key = strdup(schema_str);
-    if (key == NULL || ((schema_cache.count + 1) * 2 > schema_cache.cap && !schema_cache_grow())) {
-        free(key);
-        free_schema(schema);
-        *errmsg = strdup("out of memory caching a schema");
-        return NULL;
-    }
-    schema_cache_insert(key, schema);
-    return schema;
-}
-
 // Transforms a value into a message ready for the socket. With the
 // optional third argument true the packet is self-contained -- the value
 // travels inside it rather than as a reference to a shared-memory block
@@ -3278,12 +3304,9 @@ static PyObject* pybinding__put_value(PyObject* self, PyObject* args){ MAYFAIL
     bool tracked = false;
 
     PyObject* obj;
-    const char* schema_str;
     int self_contained = 0;
 
-    PARSE_ARGS_OR_ABORT(args, "Os|p", &obj, &schema_str, &self_contained);
-
-    schema = PyTRY(cached_schema, schema_str);
+    PARSE_ARGS_OR_ABORT(args, "OO&|p", &obj, py_schema_arg, &schema, &self_contained);
 
     // Arrow dispatch: schema marker `T` (MORLOC_TABLE) routes through the
     // Arrow C Data Interface. The legacy `<arrow>` hint has been retired;
@@ -3380,9 +3403,8 @@ static PyObject* pybinding__get_value(PyObject* self, PyObject* args){ MAYFAIL
 
     const char* packet;
     size_t packet_size;
-    const char* schema_str;
 
-    PARSE_ARGS_OR_ABORT(args, "y#s", &packet, &packet_size, &schema_str);
+    PARSE_ARGS_OR_ABORT(args, "y#O&", &packet, &packet_size, py_schema_arg, &schema);
     if (!morloc_packet_fits((const uint8_t*)packet, packet_size)) {
         PyRAISE("a %zu-byte packet is shorter than its header claims", packet_size);
     }
@@ -3390,8 +3412,6 @@ static PyObject* pybinding__get_value(PyObject* self, PyObject* args){ MAYFAIL
     const morloc_packet_header_t* header = (const morloc_packet_header_t*)packet;
     uint8_t source = header->command.data.source;
     uint8_t format = header->command.data.format;
-
-    schema = PyTRY(cached_schema, schema_str);
 
     // Arrow dispatch: a table-typed value is a block. It arrives by
     // reference (an Arrow packet) or in a form the runtime materializes
@@ -3509,14 +3529,9 @@ static PyObject* pybinding__get_value(PyObject* self, PyObject* args){ MAYFAIL
         if (file_is_stream_packet(path)) {
             char* stream_err = NULL;
             PyObject* result = NULL;
-            char* list_schema = render_schema(schema, &stream_err);
-            if (list_schema == NULL) {
-                PyErr_SetString(PyExc_RuntimeError, stream_err ? stream_err : "stream ingest: the schema has no text");
-                free(stream_err);
-                return NULL;
-            }
+            const char* list_schema = py_schema_text(schema);
+            if (list_schema == NULL) return NULL;
             int64_t handle = mlc_open_istream(list_schema, path, &stream_err);
-            free(list_schema);
             if (stream_err) goto stream_error;
             result = PyList_New(0);
             if (!result) goto stream_error;
@@ -3683,14 +3698,17 @@ static PyObject* pybinding__debug_record_frame(PyObject* self, PyObject* args) {
     for (Py_ssize_t i = 0; i < n_pkts; i++) {
         PyObject* p = PyList_GetItem(packets_list, i);
         PyObject* s = PyList_GetItem(schemas_list, i);
-        if (!PyBytes_Check(p) || !PyUnicode_Check(s)) {
+        Schema* schema = NULL;
+        if (!PyBytes_Check(p)) {
             free(pkt_arr); free(sch_arr);
-            PyErr_SetString(PyExc_TypeError,
-                "packets must be bytes and schemas must be str");
+            PyErr_SetString(PyExc_TypeError, "packets must be bytes");
+            return NULL;
+        }
+        if (!py_schema_arg(s, &schema) || (sch_arr[i] = py_schema_text(schema)) == NULL) {
+            free(pkt_arr); free(sch_arr);
             return NULL;
         }
         pkt_arr[i] = (const uint8_t*)PyBytes_AsString(p);
-        sch_arr[i] = PyUnicode_AsUTF8(s);
     }
     morloc_debug_record_frame((uint32_t)midx_arg, name_arg, srcloc_arg,
                               lang_arg, pkt_arr, sch_arr, (size_t)n_pkts);
@@ -4115,15 +4133,12 @@ error:
 static PyObject* pybinding__mlc_compare(PyObject* self, PyObject* args) { MAYFAIL
     PyObject* a_obj;
     PyObject* b_obj;
-    const char* schema_str;
     Schema* schema = NULL;
     void* va = NULL;
     void* vb = NULL;
     int order = 0;
 
-    PARSE_ARGS_OR_ABORT(args, "OOs", &a_obj, &b_obj, &schema_str);
-
-    schema = PyTRY(parse_schema, schema_str);
+    PARSE_ARGS_OR_ABORT(args, "OOO&", &a_obj, &b_obj, py_schema_arg, &schema);
 
     va = to_voidstar(schema, a_obj);
     PyTRACE(va == NULL)
@@ -4140,7 +4155,6 @@ static PyObject* pybinding__mlc_compare(PyObject* self, PyObject* args) { MAYFAI
         shfree(vb, &shfree_errmsg);
         free(shfree_errmsg);
     }
-    free_schema(schema);
     return PyLong_FromLong(order);
 
 error:
@@ -4154,20 +4168,16 @@ error:
         shfree(vb, &shfree_errmsg);
         free(shfree_errmsg);
     }
-    free_schema(schema);
     return NULL;
 }
 
 static PyObject* pybinding__mlc_hash(PyObject* self, PyObject* args) { MAYFAIL
     PyObject* obj;
-    const char* schema_str;
     Schema* schema = NULL;
     void* voidstar = NULL;
     char* hex = NULL;
 
-    PARSE_ARGS_OR_ABORT(args, "Os", &obj, &schema_str);
-
-    schema = PyTRY(parse_schema, schema_str);
+    PARSE_ARGS_OR_ABORT(args, "OO&", &obj, py_schema_arg, &schema);
 
     voidstar = to_voidstar(schema, obj);
     PyTRACE(voidstar == NULL)
@@ -4179,7 +4189,6 @@ static PyObject* pybinding__mlc_hash(PyObject* self, PyObject* args) { MAYFAIL
         shfree(voidstar, &shfree_errmsg);
         free(shfree_errmsg);
     }
-    free_schema(schema);
 
     {
         PyObject* retval = PyUnicode_FromString(hex);
@@ -4193,14 +4202,12 @@ error:
         shfree(voidstar, &shfree_errmsg);
         free(shfree_errmsg);
     }
-    free_schema(schema);
     FREE(hex)
     return NULL;
 }
 
 static PyObject* pybinding__mlc_save_voidstar(PyObject* self, PyObject* args) { MAYFAIL
     PyObject* obj;
-    const char* schema_str;
     long long level_ll;
     const char* path;
     Schema* schema = NULL;
@@ -4208,9 +4215,7 @@ static PyObject* pybinding__mlc_save_voidstar(PyObject* self, PyObject* args) { 
 
     // Args: (value, schema, level, path). level is the zstd preset
     // (0 = uncompressed, 1-9 = increasing ratio).
-    PARSE_ARGS_OR_ABORT(args, "OsLs", &obj, &schema_str, &level_ll, &path);
-
-    schema = PyTRY(parse_schema, schema_str);
+    PARSE_ARGS_OR_ABORT(args, "OO&Ls", &obj, py_schema_arg, &schema, &level_ll, &path);
 
     voidstar = to_voidstar(schema, obj);
     PyTRACE(voidstar == NULL)
@@ -4222,7 +4227,6 @@ static PyObject* pybinding__mlc_save_voidstar(PyObject* self, PyObject* args) { 
         shfree(voidstar, &shfree_errmsg);
         free(shfree_errmsg);
     }
-    free_schema(schema);
     Py_RETURN_NONE;
 
 error:
@@ -4231,22 +4235,18 @@ error:
         shfree(voidstar, &shfree_errmsg);
         free(shfree_errmsg);
     }
-    free_schema(schema);
     return NULL;
 }
 
 static PyObject* pybinding__mlc_save_json(PyObject* self, PyObject* args) { MAYFAIL
     PyObject* obj;
-    const char* schema_str;
     long long level_ll;
     const char* path;
     Schema* schema = NULL;
     void* voidstar = NULL;
 
     // Args: (value, schema, level, path). level accepted for ABI uniformity.
-    PARSE_ARGS_OR_ABORT(args, "OsLs", &obj, &schema_str, &level_ll, &path);
-
-    schema = PyTRY(parse_schema, schema_str);
+    PARSE_ARGS_OR_ABORT(args, "OO&Ls", &obj, py_schema_arg, &schema, &level_ll, &path);
 
     voidstar = to_voidstar(schema, obj);
     PyTRACE(voidstar == NULL)
@@ -4258,7 +4258,6 @@ static PyObject* pybinding__mlc_save_json(PyObject* self, PyObject* args) { MAYF
         shfree(voidstar, &shfree_errmsg);
         free(shfree_errmsg);
     }
-    free_schema(schema);
     Py_RETURN_NONE;
 
 error:
@@ -4267,20 +4266,16 @@ error:
         shfree(voidstar, &shfree_errmsg);
         free(shfree_errmsg);
     }
-    free_schema(schema);
     return NULL;
 }
 
 static PyObject* pybinding__mlc_show(PyObject* self, PyObject* args) { MAYFAIL
     PyObject* obj;
-    const char* schema_str;
     Schema* schema = NULL;
     void* voidstar = NULL;
     char* json = NULL;
 
-    PARSE_ARGS_OR_ABORT(args, "Os", &obj, &schema_str);
-
-    schema = PyTRY(parse_schema, schema_str);
+    PARSE_ARGS_OR_ABORT(args, "OO&", &obj, py_schema_arg, &schema);
 
     voidstar = to_voidstar(schema, obj);
     PyTRACE(voidstar == NULL)
@@ -4292,7 +4287,6 @@ static PyObject* pybinding__mlc_show(PyObject* self, PyObject* args) { MAYFAIL
         shfree(voidstar, &shfree_errmsg);
         free(shfree_errmsg);
     }
-    free_schema(schema);
 
     {
         PyObject* retval = PyUnicode_FromString(json);
@@ -4306,7 +4300,6 @@ error:
         shfree(voidstar, &shfree_errmsg);
         free(shfree_errmsg);
     }
-    free_schema(schema);
     FREE(json)
     return NULL;
 }
@@ -4314,9 +4307,10 @@ error:
 // @unpack: decode a morloc packet held as bytes (or as a list of ints), as
 // an argument packet is decoded.
 static PyObject* pybinding__mlc_unpack(PyObject* self, PyObject* args) {
-    const char* schema_str;
+    PyObject* schema_obj;
     PyObject* data;
-    if (!PyArg_ParseTuple(args, "sO", &schema_str, &data)) {
+    Schema* schema = NULL;
+    if (!PyArg_ParseTuple(args, "OO", &schema_obj, &data) || !py_schema_arg(schema_obj, &schema)) {
         return NULL;
     }
     PyObject* packet = PyBytes_FromObject(data);
@@ -4334,7 +4328,7 @@ static PyObject* pybinding__mlc_unpack(PyObject* self, PyObject* args) {
         PyErr_SetString(PyExc_RuntimeError, "@unpack: the bytes are a reference into shared memory, not a value");
         return NULL;
     }
-    PyObject* inner = Py_BuildValue("(Os)", packet, schema_str);
+    PyObject* inner = Py_BuildValue("(OO)", packet, schema_obj);
     Py_DECREF(packet);
     if (inner == NULL) {
         return NULL;
@@ -4345,15 +4339,12 @@ static PyObject* pybinding__mlc_unpack(PyObject* self, PyObject* args) {
 }
 
 static PyObject* pybinding__mlc_read(PyObject* self, PyObject* args) { MAYFAIL
-    const char* schema_str;
     const char* json_str;
     Schema* schema = NULL;
     void* voidstar = NULL;
     char* read_err = NULL;
 
-    PARSE_ARGS_OR_ABORT(args, "ss", &schema_str, &json_str);
-
-    schema = PyTRY(parse_schema, schema_str);
+    PARSE_ARGS_OR_ABORT(args, "O&s", py_schema_arg, &schema, &json_str);
 
     voidstar = mlc_read(json_str, schema, &read_err);
 
@@ -4368,7 +4359,6 @@ static PyObject* pybinding__mlc_read(PyObject* self, PyObject* args) { MAYFAIL
             PyErr_Format(PyExc_RuntimeError, "@read: %s", read_err);
         }
         if (read_err != NULL) free(read_err);
-        free_schema(schema);
         return NULL;
     }
     if (read_err != NULL) { free(read_err); read_err = NULL; }
@@ -4383,7 +4373,6 @@ static PyObject* pybinding__mlc_read(PyObject* self, PyObject* args) { MAYFAIL
             shfree(voidstar, &shfree_errmsg);
             free(shfree_errmsg);
         }
-        free_schema(schema);
         if (obj == NULL) {
             return NULL;
         }
@@ -4396,7 +4385,6 @@ error:
         shfree(voidstar, &shfree_errmsg);
         free(shfree_errmsg);
     }
-    free_schema(schema);
     return NULL;
 }
 
@@ -4406,20 +4394,16 @@ error:
 // packer to build. Elements are checked as the encoder checks them.
 static PyObject* pybinding__mlc_conform(PyObject* self, PyObject* args) { MAYFAIL
     PyObject* obj;
-    const char* schema_str;
     Schema* schema = NULL;
     PyObject* items = NULL;
     PyObject* result = NULL;
     py_walk_t w;
     py_walk_init(&w, NULL);
 
-    PARSE_ARGS_OR_ABORT(args, "Os", &obj, &schema_str);
-
-    schema = PyTRY(parse_schema, schema_str);
+    PARSE_ARGS_OR_ABORT(args, "OO&", &obj, py_schema_arg, &schema);
 
     if (schema->type != MORLOC_ARRAY || schema->hint == NULL
         || strcmp(schema->hint, "numpy.ndarray") != 0) {
-        free_schema(schema);
         Py_INCREF(obj);
         return obj;
     }
@@ -4445,7 +4429,6 @@ static PyObject* pybinding__mlc_conform(PyObject* self, PyObject* args) { MAYFAI
         }
     }
     Py_DECREF(items);
-    free_schema(schema);
     py_walk_free(&w);
     PyArray_CLEARFLAGS((PyArrayObject*)result, NPY_ARRAY_WRITEABLE);
     return result;
@@ -4453,7 +4436,6 @@ static PyObject* pybinding__mlc_conform(PyObject* self, PyObject* args) { MAYFAI
 error:
     Py_XDECREF(items);
     Py_XDECREF(result);
-    free_schema(schema);
     py_walk_free(&w);
     return NULL;
 }
@@ -4521,10 +4503,12 @@ static int32_t py_slice_decode(void* c, const void* data, morloc_space_t space){
 
 // The list stored in the stream file at `path`, read as its whole IFile
 // slice. Returns false, with no exception set, when the file does not open
-// as an IFile of `schema_str`; otherwise true, with `*out` the list or NULL
+// as an IFile of `schema`; otherwise true, with `*out` the list or NULL
 // and an exception set.
-static bool py_load_in_place(const Schema* schema, const char* schema_str, const char* path, PyObject** out){
+static bool py_load_in_place(const Schema* schema, const char* path, PyObject** out){
     *out = NULL;
+    const char* schema_str = py_schema_text(schema);
+    if (schema_str == NULL) return true;
     char* errmsg = NULL;
     int64_t h;
     Py_BEGIN_ALLOW_THREADS
@@ -4570,19 +4554,16 @@ static bool py_load_in_place(const Schema* schema, const char* schema_str, const
 }
 
 static PyObject* pybinding__mlc_load(PyObject* self, PyObject* args) { MAYFAIL
-    const char* schema_str;
     const char* path;
     Schema* schema = NULL;
     void* voidstar = NULL;
     char* load_err = NULL;
 
-    PARSE_ARGS_OR_ABORT(args, "ss", &schema_str, &path);
-
-    schema = PyTRY(cached_schema, schema_str);
+    PARSE_ARGS_OR_ABORT(args, "O&s", py_schema_arg, &schema, &path);
 
     if (schema->type == MORLOC_ARRAY && schema->hint == NULL && !schema_has_view(schema, 64)) {
         PyObject* loaded = NULL;
-        if (py_load_in_place(schema, schema_str, path, &loaded)) {
+        if (py_load_in_place(schema, path, &loaded)) {
             return loaded;
         }
     }
@@ -4633,11 +4614,14 @@ error:
 
 // -- Stream-handle bindings ----------------------------------------------
 
-// _mlc_open_ifile(schema_str, path) -> handle
+// _mlc_open_ifile(schema, path) -> handle
 static PyObject* pybinding__mlc_open_ifile(PyObject* self, PyObject* args) { MAYFAIL
-    const char* schema_str;
+    Schema* schema = NULL;
+    const char* schema_str = NULL;
     const char* path;
-    PARSE_ARGS_OR_ABORT(args, "ss", &schema_str, &path);
+    PARSE_ARGS_OR_ABORT(args, "O&s", py_schema_arg, &schema, &path);
+    schema_str = py_schema_text(schema);
+    if (schema_str == NULL) goto error;
     int64_t handle = PyTRY(mlc_open_ifile, schema_str, path);
     return PyLong_FromLongLong((long long)handle);
 error:
@@ -4775,12 +4759,11 @@ error:
 }
 
 // @ifile_walk: unified IFile pattern walker. Python signature:
-//   mlc_ifile_walk(schema_str, handle, path, args)
+//   mlc_ifile_walk(schema, handle, path, args)
 // where `args` is a Python list of (None | int) values matching the
 // path's bracket steps. Field steps consume no args; bracket-index
 // consumes 1; bracket-slice consumes 3 (start, stop, step).
 static PyObject* pybinding__mlc_ifile_walk(PyObject* self, PyObject* args) { MAYFAIL
-    const char* schema_str;
     long long handle_ll;
     const char* path;
     PyObject* args_list;
@@ -4788,7 +4771,7 @@ static PyObject* pybinding__mlc_ifile_walk(PyObject* self, PyObject* args) { MAY
     void* voidstar = NULL;
     mlc_ifile_walk_arg* packed = NULL;
 
-    PARSE_ARGS_OR_ABORT(args, "sLsO", &schema_str, &handle_ll, &path, &args_list);
+    PARSE_ARGS_OR_ABORT(args, "O&LsO", py_schema_arg, &schema, &handle_ll, &path, &args_list);
     if (!PyList_Check(args_list)) {
         PyRAISE("mlc_ifile_walk: args must be a list");
     }
@@ -4812,7 +4795,6 @@ static PyObject* pybinding__mlc_ifile_walk(PyObject* self, PyObject* args) { MAY
             }
         }
     }
-    schema = PyTRY(parse_schema, schema_str);
     voidstar = PyTRY(mlc_ifile_walk,
                      (int64_t)handle_ll,
                      path,
@@ -4820,7 +4802,6 @@ static PyObject* pybinding__mlc_ifile_walk(PyObject* self, PyObject* args) { MAY
                      (uint64_t)n);
     free(packed); packed = NULL;
     if (voidstar == NULL) {
-        free_schema(schema);
         Py_RETURN_NONE;
     }
     {
@@ -4832,7 +4813,6 @@ static PyObject* pybinding__mlc_ifile_walk(PyObject* self, PyObject* args) { MAY
             shfree(voidstar, &shfree_errmsg);
             free(shfree_errmsg);
         }
-        free_schema(schema);
         if (obj == NULL) {
             return NULL;
         }
@@ -4845,7 +4825,6 @@ error:
         shfree(voidstar, &shfree_errmsg);
         free(shfree_errmsg);
     }
-    free_schema(schema);
     return NULL;
 }
 
@@ -4858,19 +4837,16 @@ error:
     return NULL;
 }
 
-// _mlc_next(schema_str, handle) -> Python list of materialised elements.
+// _mlc_next(schema, handle) -> Python list of materialised elements.
 // Mirrors _mlc_ifile_walk's shfree-deferred pattern so from_voidstar
 // can produce numpy views that outlive this call.
 static PyObject* pybinding__mlc_next(PyObject* self, PyObject* args) { MAYFAIL
-    const char* schema_str;
     long long handle_ll;
     Schema* schema = NULL;
     void* voidstar = NULL;
-    PARSE_ARGS_OR_ABORT(args, "sL", &schema_str, &handle_ll);
-    schema = PyTRY(parse_schema, schema_str);
+    PARSE_ARGS_OR_ABORT(args, "O&L", py_schema_arg, &schema, &handle_ll);
     PyTRY_NOGIL(voidstar, mlc_next, (int64_t)handle_ll);
     if (voidstar == NULL) {
-        free_schema(schema);
         Py_RETURN_NONE;
     }
     {
@@ -4882,7 +4858,6 @@ static PyObject* pybinding__mlc_next(PyObject* self, PyObject* args) { MAYFAIL
             shfree(voidstar, &shfree_errmsg);
             free(shfree_errmsg);
         }
-        free_schema(schema);
         if (obj == NULL) {
             return NULL;
         }
@@ -4894,23 +4869,19 @@ error:
         shfree(voidstar, &shfree_errmsg);
         free(shfree_errmsg);
     }
-    free_schema(schema);
     return NULL;
 }
 
-// _mlc_stream_layout(schema_str, handle) -> list of (element_offset,
+// _mlc_stream_layout(schema, handle) -> list of (element_offset,
 // element_count, uncompressed_size) tuples. Mirrors _mlc_next's
 // shfree-deferred pattern.
 static PyObject* pybinding__mlc_stream_layout(PyObject* self, PyObject* args) { MAYFAIL
-    const char* schema_str;
     long long handle_ll;
     Schema* schema = NULL;
     void* voidstar = NULL;
-    PARSE_ARGS_OR_ABORT(args, "sL", &schema_str, &handle_ll);
-    schema = PyTRY(parse_schema, schema_str);
+    PARSE_ARGS_OR_ABORT(args, "O&L", py_schema_arg, &schema, &handle_ll);
     voidstar = PyTRY(mlc_stream_layout, (int64_t)handle_ll);
     if (voidstar == NULL) {
-        free_schema(schema);
         Py_RETURN_NONE;
     }
     {
@@ -4922,7 +4893,6 @@ static PyObject* pybinding__mlc_stream_layout(PyObject* self, PyObject* args) { 
             shfree(voidstar, &shfree_errmsg);
             free(shfree_errmsg);
         }
-        free_schema(schema);
         if (obj == NULL) {
             return NULL;
         }
@@ -4934,7 +4904,6 @@ error:
         shfree(voidstar, &shfree_errmsg);
         free(shfree_errmsg);
     }
-    free_schema(schema);
     return NULL;
 }
 
@@ -4947,22 +4916,28 @@ error:
     return NULL;
 }
 
-// _mlc_open_ostream(schema_str, path) -> handle
+// _mlc_open_ostream(schema, path) -> handle
 static PyObject* pybinding__mlc_open_ostream(PyObject* self, PyObject* args) { MAYFAIL
-    const char* schema_str;
+    Schema* schema = NULL;
+    const char* schema_str = NULL;
     const char* path;
-    PARSE_ARGS_OR_ABORT(args, "ss", &schema_str, &path);
+    PARSE_ARGS_OR_ABORT(args, "O&s", py_schema_arg, &schema, &path);
+    schema_str = py_schema_text(schema);
+    if (schema_str == NULL) goto error;
     int64_t h = PyTRY(mlc_open_ostream, schema_str, path);
     return PyLong_FromLongLong((long long)h);
 error:
     return NULL;
 }
 
-// _mlc_open_istream(schema_str, path) -> handle
+// _mlc_open_istream(schema, path) -> handle
 static PyObject* pybinding__mlc_open_istream(PyObject* self, PyObject* args) { MAYFAIL
-    const char* schema_str;
+    Schema* schema = NULL;
+    const char* schema_str = NULL;
     const char* path;
-    PARSE_ARGS_OR_ABORT(args, "ss", &schema_str, &path);
+    PARSE_ARGS_OR_ABORT(args, "O&s", py_schema_arg, &schema, &path);
+    schema_str = py_schema_text(schema);
+    if (schema_str == NULL) goto error;
     int64_t h = 0;
     PyTRY_NOGIL(h, mlc_open_istream, schema_str, path);
     return PyLong_FromLongLong((long long)h);
@@ -4970,13 +4945,16 @@ error:
     return NULL;
 }
 
-// _mlc_open_stdin/stdout/stderr(schema_str) -> handle
+// _mlc_open_stdin/stdout/stderr(schema) -> handle
 // Nullary intrinsics that bind stdio to a typed stream handle. The
 // nexus is the sole owner of fd 0/1/2; these register a slot in the
 // SHM registry and route @next / @write through the pool-nexus RPC.
 static PyObject* pybinding__mlc_open_stdin(PyObject* self, PyObject* args) { MAYFAIL
-    const char* schema_str;
-    PARSE_ARGS_OR_ABORT(args, "s", &schema_str);
+    Schema* schema = NULL;
+    const char* schema_str = NULL;
+    PARSE_ARGS_OR_ABORT(args, "O&", py_schema_arg, &schema);
+    schema_str = py_schema_text(schema);
+    if (schema_str == NULL) goto error;
     int64_t h = 0;
     PyTRY_NOGIL(h, mlc_open_stdin, schema_str);
     return PyLong_FromLongLong((long long)h);
@@ -4985,8 +4963,11 @@ error:
 }
 
 static PyObject* pybinding__mlc_open_stdout(PyObject* self, PyObject* args) { MAYFAIL
-    const char* schema_str;
-    PARSE_ARGS_OR_ABORT(args, "s", &schema_str);
+    Schema* schema = NULL;
+    const char* schema_str = NULL;
+    PARSE_ARGS_OR_ABORT(args, "O&", py_schema_arg, &schema);
+    schema_str = py_schema_text(schema);
+    if (schema_str == NULL) goto error;
     int64_t h = 0;
     PyTRY_NOGIL(h, mlc_open_stdout, schema_str);
     return PyLong_FromLongLong((long long)h);
@@ -4995,8 +4976,11 @@ error:
 }
 
 static PyObject* pybinding__mlc_open_stderr(PyObject* self, PyObject* args) { MAYFAIL
-    const char* schema_str;
-    PARSE_ARGS_OR_ABORT(args, "s", &schema_str);
+    Schema* schema = NULL;
+    const char* schema_str = NULL;
+    PARSE_ARGS_OR_ABORT(args, "O&", py_schema_arg, &schema);
+    schema_str = py_schema_text(schema);
+    if (schema_str == NULL) goto error;
     int64_t h = 0;
     PyTRY_NOGIL(h, mlc_open_stderr, schema_str);
     return PyLong_FromLongLong((long long)h);
@@ -5286,24 +5270,20 @@ error:
     return -1;
 }
 
-// _mlc_write(schema_str, level, value_obj, handle) -> None
+// _mlc_write(schema, level, value_obj, handle) -> None
 // A list batch to an output file is written in place; any other value or
 // stream takes a voidstar copy, which the runtime lays out.
 static PyObject* pybinding__mlc_write(PyObject* self, PyObject* args) { MAYFAIL
-    const char* schema_str;
     long long level_ll;
     PyObject* value_obj;
     long long handle_ll;
     Schema* schema = NULL;
     void* voidstar = NULL;
-    PARSE_ARGS_OR_ABORT(args, "sLOL",
-            &schema_str, &level_ll, &value_obj, &handle_ll);
-    schema = PyTRY(parse_schema, schema_str);
+    PARSE_ARGS_OR_ABORT(args, "O&LOL", py_schema_arg, &schema, &level_ll, &value_obj, &handle_ll);
     if (schema->type == MORLOC_ARRAY && PyList_Check(value_obj)) {
         int placed = py_write_in_place(schema, level_ll, value_obj, (int64_t)handle_ll);
         if (placed < 0) goto error;
         if (placed == 1) {
-            free_schema(schema);
             Py_RETURN_NONE;
         }
     }
@@ -5327,7 +5307,6 @@ static PyObject* pybinding__mlc_write(PyObject* self, PyObject* args) { MAYFAIL
         shfree(voidstar, &shfree_errmsg);
         free(shfree_errmsg);
     }
-    free_schema(schema);
     Py_RETURN_NONE;
 error:
     if (voidstar) {
@@ -5335,15 +5314,17 @@ error:
         shfree(voidstar, &shfree_errmsg);
         free(shfree_errmsg);
     }
-    free_schema(schema);
     return NULL;
 }
 
-// _mlc_append(schema_str, path) -> handle
+// _mlc_append(schema, path) -> handle
 static PyObject* pybinding__mlc_append(PyObject* self, PyObject* args) { MAYFAIL
-    const char* schema_str;
+    Schema* schema = NULL;
+    const char* schema_str = NULL;
     const char* path;
-    PARSE_ARGS_OR_ABORT(args, "ss", &schema_str, &path);
+    PARSE_ARGS_OR_ABORT(args, "O&s", py_schema_arg, &schema, &path);
+    schema_str = py_schema_text(schema);
+    if (schema_str == NULL) goto error;
     int64_t h = PyTRY(mlc_append, schema_str, path);
     return PyLong_FromLongLong((long long)h);
 error:
@@ -5392,11 +5373,14 @@ error:
     return NULL;
 }
 
-// mlc_open_channel(schema_str) -> handle. A channel is one handle for both
+// mlc_open_channel(schema) -> handle. A channel is one handle for both
 // ends: a streamed @parse argument's producer writes it, its reader reads it.
 static PyObject* pybinding__mlc_open_channel(PyObject* self, PyObject* args) { MAYFAIL
-    const char* schema_str;
-    PARSE_ARGS_OR_ABORT(args, "s", &schema_str);
+    Schema* schema = NULL;
+    const char* schema_str = NULL;
+    PARSE_ARGS_OR_ABORT(args, "O&", py_schema_arg, &schema);
+    schema_str = py_schema_text(schema);
+    if (schema_str == NULL) goto error;
     int64_t h = PyTRY(mlc_open_channel, schema_str);
     return PyLong_FromLongLong((long long)h);
 error:
@@ -5519,12 +5503,10 @@ error:
 // (sub-packet) of the stream, in order, each as the list it holds. An empty
 // frame is an empty list; only the end of the stream stops the loop.
 static PyObject* pybinding__mlc_replay(PyObject* self, PyObject* args) { MAYFAIL
-    const char* schema_str;
     long long handle_ll;
     PyObject* fn;
     Schema* schema = NULL;
-    PARSE_ARGS_OR_ABORT(args, "sLO", &schema_str, &handle_ll, &fn);
-    schema = PyTRY(parse_schema, schema_str);
+    PARSE_ARGS_OR_ABORT(args, "O&LO", py_schema_arg, &schema, &handle_ll, &fn);
     while (1) {
         int32_t eof = 0;
         void* voidstar = PyTRY(mlc_next_frame, (int64_t)handle_ll, &eof);
@@ -5545,10 +5527,8 @@ static PyObject* pybinding__mlc_replay(PyObject* self, PyObject* args) { MAYFAIL
         if (r == NULL) goto error;
         Py_DECREF(r);
     }
-    free_schema(schema);
     Py_RETURN_NONE;
 error:
-    if (schema) free_schema(schema);
     return NULL;
 }
 
@@ -5696,19 +5676,20 @@ static PyObject* py_gather_form(const Schema* schema, PyObject* batch) {
 // to its record, a stream handle to its stream.
 static PyObject* py_gather_put(PyObject* self, PyObject* args) { MAYFAIL
     long long h_ll;
-    const char* schema_str;
+    PyObject* schema_obj;
+    Schema* schema = NULL;
     PyObject* batch;
     PyObject* formed = NULL;
     void* voidstar = NULL;
-    PARSE_ARGS_OR_ABORT(args, "LsO", &h_ll, &schema_str, &batch);
+    PARSE_ARGS_OR_ABORT(args, "LOO", &h_ll, &schema_obj, &batch);
+    if (!py_schema_arg(schema_obj, &schema)) goto error;
     if (h_ll >= 0) {
-        PyObject* wargs = Py_BuildValue("(sLOL)", schema_str, 0LL, batch, h_ll);
+        PyObject* wargs = Py_BuildValue("(OLOL)", schema_obj, 0LL, batch, h_ll);
         if (wargs == NULL) goto error;
         PyObject* written = pybinding__mlc_write(self, wargs);
         Py_DECREF(wargs);
         return written;
     }
-    Schema* schema = PyTRY(cached_schema, schema_str);
     int32_t r = PyTRY(mlc_side_route, (int64_t)h_ll);
     if (r == 1) {
         formed = py_gather_form(schema, batch);
@@ -5742,11 +5723,10 @@ error:
 // children sent added after the native ones, in order.
 static PyObject* pybinding__mlc_gather_take(PyObject* self, PyObject* args) { MAYFAIL
     long long h_ll;
-    const char* schema_str;
+    Schema* schema = NULL;
     PyObject* acc;
     void* reader = NULL;
-    PARSE_ARGS_OR_ABORT(args, "LsO!", &h_ll, &schema_str, &PyList_Type, &acc);
-    Schema* schema = PyTRY(cached_schema, schema_str);
+    PARSE_ARGS_OR_ABORT(args, "LO&O!", &h_ll, py_schema_arg, &schema, &PyList_Type, &acc);
     reader = PyTRY(mlc_side_take, (int64_t)h_ll);
     while (1) {
         int32_t eof = 0;
@@ -5908,11 +5888,7 @@ static PyObject* pybinding__mlc_fold_take(PyObject* self, PyObject* args) { MAYF
         Py_DECREF(out);
         return NULL;
     }
-    if (schema_obj != Py_None) {
-        const char* schema_str = PyUnicode_AsUTF8(schema_obj);
-        if (schema_str == NULL) goto error;
-        schema = PyTRY(cached_schema, schema_str);
-    }
+    if (schema_obj != Py_None && !py_schema_arg(schema_obj, &schema)) goto error;
     while (1) {
         int32_t eof = 0;
         void* voidstar = PyTRY(mlc_side_next, reader, schema, &eof);
@@ -5958,9 +5934,7 @@ static PyObject* pybinding__mlc_side_put(PyObject* self, PyObject* args) { MAYFA
     void* voidstar = NULL;
     PARSE_ARGS_OR_ABORT(args, "LOO", &id_ll, &schema_obj, &value_obj);
     if (schema_obj != Py_None) {
-        const char* schema_str = PyUnicode_AsUTF8(schema_obj);
-        if (schema_str == NULL) goto error;
-        schema = PyTRY(cached_schema, schema_str);
+        if (!py_schema_arg(schema_obj, &schema)) goto error;
         voidstar = to_voidstar(schema, value_obj);
         PyTRACE(voidstar == NULL)
     }
@@ -6011,6 +5985,7 @@ static PyMethodDef Methods[] = {
     {"debug_flush_dispatch", pybinding__debug_flush_dispatch, METH_NOARGS, "Reset per-dispatch debug state (recursion counters etc.)"},
     {"reclaim_stdio_after_dispatch", pybinding__reclaim_stdio_after_dispatch, METH_NOARGS, "Reclaim any stdio claim this dispatch left open"},
     {"foreign_call", pybinding__foreign_call, METH_VARARGS, "Send a call packet to a foreign pool"},
+    {"schema_table", pybinding__schema_table, METH_VARARGS, "Parse a pool's schema table once into schema objects"},
     {"get_value", pybinding__get_value, METH_VARARGS, "Convert a packet to a Python value"},
     {"put_value", pybinding__put_value, METH_VARARGS, "Convert a Python value to a packet"},
     {"is_ping", pybinding__is_ping, METH_VARARGS, "Packet is a ping"},
@@ -6126,6 +6101,16 @@ PyMODINIT_FUNC PyInit_pymorloc(void) {
     Py_INCREF(PyMorlocPipeClosed);
     if (PyModule_AddObject(m, "MorlocPipeClosed", PyMorlocPipeClosed) < 0) {
         Py_DECREF(PyMorlocPipeClosed);
+        Py_DECREF(m);
+        return NULL;
+    }
+    if (PyType_Ready(&PySchemaType) < 0) {
+        Py_DECREF(m);
+        return NULL;
+    }
+    Py_INCREF(&PySchemaType);
+    if (PyModule_AddObject(m, "Schema", (PyObject*)&PySchemaType) < 0) {
+        Py_DECREF(&PySchemaType);
         Py_DECREF(m);
         return NULL;
     }
