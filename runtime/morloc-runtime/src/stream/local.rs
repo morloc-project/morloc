@@ -39,13 +39,11 @@ pub struct ProcessLocalSlot {
     /// referenced by the cache.
     pub(crate) cache: crate::fork_policy::ForkLocal<Box<StreamCache>>,
 
-    /// Parsed value schema cached from the SHM slot's `schema_str`.
-    /// Each pool parses on first attach; the cost is a microsecond-
-    /// scale string parse that's done once per pool per handle.
-    pub value_schema: Schema,
+    // FMT-12
+    pub root: Arc<SchemaRoot>,
 
     /// Parsed element schema (for list-valued kinds, the schema of
-    /// one element). For non-list values this equals `value_schema`.
+    /// one element).
     pub elem_schema: Schema,
 
     /// IFile only: copy of the SHM slot's sub-packet entry array.
@@ -80,15 +78,15 @@ pub(super) fn fork_epoch() -> u64 {
 }
 
 impl ProcessLocalSlot {
-    pub(super) fn new(cached_generation: u64, value_schema: Schema, elem_schema: Schema, cache_cap: u64) -> Self {
+    pub(super) fn new(cached_generation: u64, root: Arc<SchemaRoot>, elem_schema: Schema, cache_cap: u64) -> Self {
         ProcessLocalSlot {
+            root,
             cached_generation,
             mmap_ptr: std::ptr::null_mut(),
             mmap_size: 0,
             pages_dropped: 0,
             map_file: None,
             cache: crate::fork_policy::ForkLocal::new(Box::new(StreamCache::new(cache_cap))),
-            value_schema,
             elem_schema,
             subpacket_entries_local: Vec::new(),
             subpacket_elem_cum: None,
@@ -388,21 +386,12 @@ pub(super) fn attach_process_local_slot(
                 handle, view.stdio_kind,
             )));
         }
-        let schema_str = std::str::from_utf8(&view.schema).map_err(|e| MorlocError::Other(format!(
-            "stream handle {:#x}: schema_str is not UTF-8: {}", handle, e,
-        )))?;
-        return Ok(stdio_local(cached_generation, stdio_value_schema(view.kind, schema_str)?, view.kind));
+        return Ok(stdio_local(cached_generation, slot_root(handle, &view.schema)?, view.kind));
     }
     let kind = view.kind;
     // A channel has no file: this process needs only its schemas.
     if kind == MLC_KIND_CHANNEL {
-        let schema_str = std::str::from_utf8(&view.schema).map_err(|e| MorlocError::Other(format!(
-            "stream handle {:#x}: channel schema is not valid UTF-8: {}", handle, e,
-        )))?;
-        let schema = parse_schema(schema_str).map_err(|e| MorlocError::Schema(format!(
-            "stream handle {:#x}: channel schema '{}': {}", handle, schema_str, e,
-        )))?;
-        return Ok(channel_local(cached_generation, &schema));
+        return Ok(channel_local(cached_generation, slot_root(handle, &view.schema)?));
     }
     if view.path.is_empty() {
         return Err(MorlocError::Other(format!(
@@ -417,6 +406,11 @@ pub(super) fn attach_process_local_slot(
             handle, e,
         ))
     })?;
+
+    let root = slot_root(handle, &view.schema)?;
+    if kind == MLC_KIND_ISTREAM || kind == MLC_KIND_OSTREAM {
+        reject_non_list_stream_schema(root.tree(), "stream slot attach", &format!("handle {:#x}", handle))?;
+    }
 
     // Open + mmap depending on kind.
     let (map_file, mmap_ptr, mmap_size) = match kind {
@@ -438,29 +432,6 @@ pub(super) fn attach_process_local_slot(
         }
     };
 
-    let schema_str = String::from_utf8(view.schema).map_err(|e| {
-        MorlocError::Other(format!(
-            "stream handle {:#x}: schema_str is not UTF-8: {}", handle, e,
-        ))
-    })?;
-    let parsed_schema = if schema_str.is_empty() {
-        Schema::primitive(SerialType::Nil)
-    } else {
-        let s = parse_schema(&schema_str).map_err(|e| {
-            MorlocError::Other(format!(
-                "stream handle {:#x}: unparseable schema '{}': {}",
-                handle, schema_str, e,
-            ))
-        })?;
-        // Streams (IStream / OStream) are list-shaped; IFile is a
-        // single-value container that may hold any shape (like a
-        // `Maybe a`). Only reject non-list on stream-kind attaches.
-        if kind == MLC_KIND_ISTREAM || kind == MLC_KIND_OSTREAM {
-            let target = format!("handle {:#x}", handle);
-            reject_non_list_stream_schema(&s, "stream slot attach", &target)?;
-        }
-        s
-    };
     let subpacket_entries_local = view.entries;
 
     // Detect DATA_PACKET shape (single sub-packet at offset 0, no
@@ -471,9 +442,8 @@ pub(super) fn attach_process_local_slot(
         && subpacket_entries_local.len() == 1
         && subpacket_entries_local[0].offset == 0;
 
-    let (value_schema, elem_schema) = derive_stream_schemas(&parsed_schema);
-
-    let mut local = ProcessLocalSlot::new(cached_generation, value_schema, elem_schema, read_cache_cap_env());
+    let elem_schema = stream_elem(root.tree());
+    let mut local = ProcessLocalSlot::new(cached_generation, root, elem_schema, read_cache_cap_env());
     local.mmap_ptr = mmap_ptr;
     local.mmap_size = mmap_size;
     local.map_file = map_file;
@@ -483,4 +453,14 @@ pub(super) fn attach_process_local_slot(
         local.origin = crate::origin::Origin::Program;
     }
     Ok(local)
+}
+
+// FMT-12: a slot holds text a root of this build wrote.
+pub(super) fn slot_root(handle: i64, bytes: &[u8]) -> Result<Arc<SchemaRoot>, MorlocError> {
+    let text = std::str::from_utf8(bytes).map_err(|e| MorlocError::Other(format!(
+        "stream handle {:#x}: schema_str is not UTF-8: {}", handle, e,
+    )))?;
+    SchemaRoot::parse(text).map_err(|e| MorlocError::Schema(format!(
+        "stream handle {:#x}: slot schema: {}", handle, e,
+    )))
 }

@@ -237,7 +237,7 @@ pub(super) fn queue_filled_block(
     let block = Unqueued(crate::shm::shmalloc(len.max(1))?);
     fill(block.0)?;
     // SAFETY: SLOT-20: `fill` defined all `len` bytes of the block.
-    debug_assert_portable(unsafe { std::slice::from_raw_parts(block.0 as *const u8, len) }, &local.value_schema)?;
+    debug_assert_portable(unsafe { std::slice::from_raw_parts(block.0 as *const u8, len) }, local.root.tree())?;
     let cap = write_buffer_capacity(slot)?;
     let level = batch.level;
     batch.hand_on(slot, elems, || {
@@ -635,7 +635,7 @@ pub(super) fn flush_write_buffer_at(
         }
         crate::write_behind::shift_records(dst, n as usize, (cap - n as usize) * w, data_used, elem)?;
     }
-    debug_assert_portable(unsafe { std::slice::from_raw_parts(dst as *const u8, len) }, &local.value_schema)?;
+    debug_assert_portable(unsafe { std::slice::from_raw_parts(dst as *const u8, len) }, local.root.tree())?;
     let arr = landing.relocate(&array_schema(elem), 0, crate::origin::Origin::Program)?;
     channel_push(g, arr)?;
     slot.write_buffer_index_count.set(0);
@@ -990,7 +990,7 @@ pub fn write_subpacket(
 
         // SLOT-35
         let _paths = if crate::handle_scan::holds_stream_fields(&local.elem_schema) {
-            Some(crate::handle_scan::resolve_batch_paths(payload_voidstar, &local.value_schema)?)
+            Some(crate::handle_scan::resolve_batch_paths(payload_voidstar, local.root.tree())?)
         } else {
             None
         };
@@ -1032,7 +1032,7 @@ pub(super) fn write_batch(
     let w = local.elem_schema.width;
     if slot.staged.get() != 0 {
         batch.seal(g, local)?;
-        let schema = &local.value_schema;
+        let schema = local.root.tree();
         let res = crate::recur::Resolver::new(schema);
         let total = crate::ffi::calc_voidstar_size_portable_with(payload_voidstar, schema, &res)?;
         let table = schema.serial_type == SerialType::Table;

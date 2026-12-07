@@ -12,7 +12,7 @@ use morloc_runtime_types::packet::{
     METADATA_TYPE_SUBPACKET_INDEX, PACKET_COMPRESSION_NONE,
     PACKET_FORMAT_VOIDSTAR, StreamDiag, STREAM_TAIL_SIZE, packet_format_name,
 };
-use morloc_runtime_types::schema::{parse_schema, Schema, SerialType};
+use morloc_runtime_types::schema::{Schema, SerialType};
 use morloc_runtime_types::shm_types::{self as shm_types_crate};
 use morloc_runtime_types::width;
 
@@ -25,8 +25,7 @@ use crate::stream::*;
 /// and `open_istream` since the on-disk format is identical for
 /// both kinds; only post-open access semantics differ.
 pub(crate) struct ParsedStreamFile {
-    pub(crate) schema_str: String,
-    pub(crate) value_schema: Schema,
+    pub(crate) root: std::sync::Arc<morloc_runtime_types::schema::SchemaRoot>,
     pub(crate) elem_schema: Schema,
     pub(crate) subpacket_entries: Vec<morloc_runtime_types::packet::SubpacketEntry>,
     pub(crate) element_count: u64,
@@ -98,8 +97,8 @@ pub(crate) fn parse_stream_file(
     let mut footer_status: Option<u8> = None;
     let mut footer_damaged = false;
     let mut scanned_end: Option<u64> = None;
-    let (schema_str, subpacket_entries, element_count, final_footer, body_start):
-        (String, Vec<morloc_runtime_types::packet::SubpacketEntry>, u64, bool, u64) = if is_data_packet {
+    let (root, subpacket_entries, element_count, final_footer, body_start):
+        (std::sync::Arc<morloc_runtime_types::schema::SchemaRoot>, Vec<morloc_runtime_types::packet::SubpacketEntry>, u64, bool, u64) = if is_data_packet {
         let (schema, entries, count) = open_data_packet(path, mmap_ptr, mmap_size)?;
         // DATA-packet files have no stream header; the whole file is a
         // single sub-packet that starts at offset 0. IStream's forward
@@ -111,6 +110,7 @@ pub(crate) fn parse_stream_file(
     } else if outer_header.is_stream() {
         let StreamHeader { schema: schema_str, body_start } =
             parse_stream_header(mmap_ptr, mmap_size)?;
+        let root = morloc_runtime_types::schema::SchemaRoot::read_header(&schema_str, &format!("file '{path}'"))?;
         // An empty stream (opened + closed with no writes) has its final
         // footer at body_start and no data sub-packets, so read_subpacket_format
         // returns None; only validate the format when a DATA sub-packet exists.
@@ -160,7 +160,7 @@ pub(crate) fn parse_stream_file(
                     (entries, scanned.element_count, false)
                 }
             };
-        (schema_str, subpacket_entries, element_count, final_footer, body_start)
+        (root, subpacket_entries, element_count, final_footer, body_start)
     } else {
         return Err(MorlocError::Packet(format!(
             "file '{}' is neither a STREAM_PACKET nor a DATA_PACKET (cmd_type = {})",
@@ -169,17 +169,13 @@ pub(crate) fn parse_stream_file(
         )));
     };
 
-    let parsed_schema = parse_schema(&schema_str).map_err(|e| {
-        MorlocError::Schema(format!(
-            "file '{}' has unparseable schema '{}': {}", path, schema_str, e
-        ))
-    })?;
+    let parsed_schema = root.tree();
     // STREAM_PACKET is always list-shaped; DATA_PACKET (IFile) may
     // hold any single value.
     if !is_data_packet {
-        reject_non_list_stream_schema(&parsed_schema, "STREAM_PACKET read", path)?;
+        reject_non_list_stream_schema(parsed_schema, "STREAM_PACKET read", path)?;
     }
-    let (value_schema, elem_schema) = derive_stream_schemas(&parsed_schema);
+    let elem_schema = stream_elem(parsed_schema);
     // Every footer, temp or final, follows the last complete sub-packet.
     // A file without one (its writer died mid-flush) is scanned forward.
     let data_end = if is_data_packet {
@@ -195,8 +191,7 @@ pub(crate) fn parse_stream_file(
     };
 
     Ok(ParsedStreamFile {
-        schema_str,
-        value_schema,
+        root,
         elem_schema,
         subpacket_entries,
         element_count,
@@ -327,10 +322,10 @@ pub(crate) struct StreamHeader {
 }
 
 /// Open a single DATA_PACKET file as a one-sub-packet IFile.
-/// Returns `(value_schema_str, subpacket_entries, element_count)`
+/// Returns `(root, subpacket_entries, element_count)`
 /// where `subpacket_entries` is a single-element vec `[SubpacketEntry
-/// { offset: 0, elem_count: <Array size> }]`. `value_schema_str` is
-/// the file's full payload schema string.
+/// { offset: 0, elem_count: <Array size> }]`. `root` is the file's full
+/// payload schema.
 ///
 /// For files whose payload is `[a]` (a list), element_count is the
 /// array's length and bracket access on the IFile is valid. For
@@ -345,7 +340,7 @@ pub(crate) fn open_data_packet(
     path: &str,
     mmap_ptr: AbsPtr,
     mmap_size: u64,
-) -> Result<(String, Vec<morloc_runtime_types::packet::SubpacketEntry>, u64), MorlocError> {
+) -> Result<(std::sync::Arc<morloc_runtime_types::schema::SchemaRoot>, Vec<morloc_runtime_types::packet::SubpacketEntry>, u64), MorlocError> {
     let header = header_at(mmap_ptr, mmap_size, 0)
         .ok_or_else(|| MorlocError::Packet("file too short for a packet header".into()))??;
     if !header.is_data() {
@@ -401,12 +396,8 @@ pub(crate) fn open_data_packet(
              `@open` (load does not require a self-describing schema).",
             path,
         )))?;
-    let value_schema = parse_schema(&value_schema_str).map_err(|e| {
-        MorlocError::Schema(format!(
-            "file '{}' has unparseable schema '{}': {}",
-            path, value_schema_str, e
-        ))
-    })?;
+    let root = morloc_runtime_types::schema::SchemaRoot::read_header(&value_schema_str, &format!("file '{path}'"))?;
+    let value_schema = root.tree();
     // element_count is meaningful only when the file's value is a
     // list -- it's the array's size. For non-list values it's 0 (no
     // "length" concept).
@@ -433,7 +424,7 @@ pub(crate) fn open_data_packet(
     // element count is the Array header's size field when the value is
     // list-shaped, 0 otherwise.
     Ok((
-        value_schema_str,
+        root,
         vec![morloc_runtime_types::packet::SubpacketEntry {
             offset: 0,
             elem_count: element_count,
@@ -831,6 +822,43 @@ pub(crate) struct PreparedPayload<'a> {
     pub(crate) uncompressed_len: usize,
 }
 
+/// The head (packet header and metadata block) of the sub-packet at `off`
+/// carrying `schema_body` (NUL included) as its schema text, and the length
+/// of the head it replaces; None when it already carries it.
+pub(crate) fn subpacket_head_with_schema(
+    mmap_ptr: AbsPtr,
+    size: u64,
+    off: u64,
+    schema_body: &[u8],
+) -> Result<Option<(Vec<u8>, u64)>, MorlocError> {
+    use morloc_runtime_types::packet::{append_metadata_entry, iter_metadata, METADATA_TYPE_SCHEMA_STRING};
+    let header = header_at(mmap_ptr, size, off)
+        .ok_or_else(|| MorlocError::Packet(format!("sub-packet at {off} runs past the end of the file")))??;
+    let head_len = PKT_HEADER_SIZE as u64 + { header.offset } as u64;
+    if off.checked_add(head_len).is_none_or(|end| end > size) {
+        return Err(MorlocError::Packet(format!("sub-packet at {off}: metadata runs past the end of the file")));
+    }
+    // SAFETY: the head lies inside the mapping (checked above).
+    let head = unsafe { std::slice::from_raw_parts((mmap_ptr as *const u8).add(off as usize), head_len as usize) };
+    let entries: Vec<(u8, &[u8])> = iter_metadata(&head[PKT_HEADER_SIZE..]).collect();
+    if entries.iter().any(|&(kind, data)| kind == METADATA_TYPE_SCHEMA_STRING && data == schema_body) {
+        return Ok(None);
+    }
+    let mut meta = append_metadata_entry(&[], METADATA_TYPE_SCHEMA_STRING, schema_body);
+    for (kind, data) in entries {
+        if kind != METADATA_TYPE_SCHEMA_STRING {
+            meta = append_metadata_entry(&meta, kind, data);
+        }
+    }
+    let mut out = head[..PKT_HEADER_SIZE].to_vec();
+    let at = std::mem::offset_of!(PacketHeader, offset);
+    let meta_len = u32::try_from(meta.len())
+        .map_err(|_| MorlocError::Packet(format!("sub-packet at {off}: metadata over 4 GiB")))?;
+    out[at..at + 4].copy_from_slice(&meta_len.to_le_bytes());
+    out.extend_from_slice(&meta);
+    Ok(Some((out, head_len)))
+}
+
 /// Assemble a `MORLOC_DATA_PACKET` around a prepared payload: build the
 /// SCHEMA_STRING (+ FRAME_INDEX when compressed) metadata block and
 /// prepend the 32-byte header. Returns the wire bytes ready to write to
@@ -1214,8 +1242,8 @@ pub(crate) mod index_tests {
     pub(crate) fn stream_file_with_index(
         edit: impl FnOnce(&mut Vec<morloc_runtime_types::packet::SubpacketEntry>, &mut u64),
     ) -> Vec<u8> {
-        let elem_schema = parse_schema("i8").unwrap();
-        let mut out = make_stream_header_block(&list_schema(&elem_schema)).unwrap();
+        let elem_schema = morloc_runtime_types::schema::parse_schema("i8").unwrap();
+        let mut out = make_stream_header_block(&crate::test_support::root_of(&list_schema(&elem_schema))).unwrap();
         let mut entries = Vec::new();
         let mut element_count = 0u64;
         for values in [&[1i64, 2][..], &[3i64][..]] {

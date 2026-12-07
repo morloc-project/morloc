@@ -93,7 +93,7 @@ pub(super) fn open_read_file(
     let (slot_idx, _, guard) = allocate_slot_cas()?;
     let (new_gen, ()) = publish_new(&guard, |pending| {
         let path_rel = pending.hold(shm_copy_bytes(path.as_bytes())?);
-        let schema_rel = pending.hold(shm_copy_bytes(parsed.schema_str.as_bytes())?);
+        let schema_rel = pending.hold(shm_copy_bytes(parsed.root.text().as_bytes())?);
         let idx_rel = if published.is_empty() {
             shm_types_crate::RELNULL
         } else {
@@ -103,7 +103,7 @@ pub(super) fn open_read_file(
             kind,
             file: identity,
             path: (pending.own(path_rel), path.len() as u32),
-            schema: (pending.own(schema_rel), parsed.schema_str.len() as u32),
+            schema: (pending.own(schema_rel), parsed.root.text().len() as u32),
             entries: (pending.own(idx_rel), published.len() as u64),
             body_start: parsed.body_start,
             cursor: if istream { parsed.body_start } else { 0 },
@@ -115,7 +115,7 @@ pub(super) fn open_read_file(
     })?;
 
     let (mmap_ptr, mmap_size) = mapping.into_raw();
-    let mut local = ProcessLocalSlot::new(new_gen, parsed.value_schema, parsed.elem_schema, read_cache_cap_env());
+    let mut local = ProcessLocalSlot::new(new_gen, parsed.root, parsed.elem_schema, read_cache_cap_env());
     local.mmap_ptr = mmap_ptr;
     local.mmap_size = mmap_size;
     local.map_file = map_file;
@@ -160,7 +160,7 @@ pub fn open_ifile(path: &str) -> Result<i64, MorlocError> {
 /// temp-footer files (writer in progress).
 pub fn open_istream(path: &str) -> Result<i64, MorlocError> {
     open_read_file(path, MLC_KIND_ISTREAM, |parsed, mmap_ptr, mmap_size| {
-        reject_non_list_stream_schema(&parsed.value_schema, "IStream open", path)?;
+        reject_non_list_stream_schema(parsed.root.tree(), "IStream open", path)?;
         unsafe {
             libc::madvise(mmap_ptr as *mut libc::c_void, mmap_size as usize, libc::MADV_SEQUENTIAL);
         }
@@ -174,15 +174,14 @@ pub fn open_istream(path: &str) -> Result<i64, MorlocError> {
 
 pub fn open_ostream_with_schema(
     path: &str,
-    schema_str: &str,
+    root: &Arc<SchemaRoot>,
 ) -> Result<i64, MorlocError> {
     reject_dev_stdio_path(path)?;
-    // Parse schema first so a malformed spec never destroys prior content.
-    ostream_schema(schema_str, "OStream open", path)?;
+    reject_non_list_stream_schema(root.tree(), "OStream open", path)?;
     crate::custody::open(
         morloc_runtime_types::stdio_proto::OPEN_CREATE,
         &absolute_path(path)?,
-        schema_str,
+        root,
     )
 }
 
@@ -193,20 +192,6 @@ pub(super) fn absolute_path(path: &str) -> Result<String, MorlocError> {
     abs.into_os_string().into_string().map_err(|_| MorlocError::Other(format!(
         "stream path '{}' is not valid UTF-8", path,
     )))
-}
-
-/// The value schema `[a]` of a written stream; empty is the bridge's
-/// placeholder.
-pub(super) fn ostream_schema(schema_str: &str, what: &str, path: &str) -> Result<Schema, MorlocError> {
-    let parsed = if schema_str.is_empty() {
-        Schema::primitive(SerialType::Nil)
-    } else {
-        parse_schema(schema_str).map_err(|e| MorlocError::Schema(format!(
-            "{}: unparseable schema '{}': {}", what, schema_str, e,
-        )))?
-    };
-    reject_non_list_stream_schema(&parsed, what, path)?;
-    Ok(parsed)
 }
 
 /// Where a custodian starts writing a file it has locked.
@@ -223,7 +208,7 @@ pub(super) struct Resume {
 pub(crate) fn host_open(
     mode: u8,
     path: &str,
-    schema_str: &str,
+    root: &Arc<SchemaRoot>,
     pid: u32,
     start: u64,
     call_id: u64,
@@ -234,8 +219,8 @@ pub(crate) fn host_open(
     let mut retried = false;
     loop {
         let res = match mode {
-            OPEN_CREATE => host_create(path, schema_str, opener),
-            OPEN_APPEND => host_append(path, schema_str, opener),
+            OPEN_CREATE => host_create(path, root, opener),
+            OPEN_APPEND => host_append(path, root, opener),
             other => return Err(MorlocError::Other(format!("unknown stream open mode {other}"))),
         };
         match res {
@@ -298,9 +283,9 @@ pub(super) fn finish_dead_openers_of(path: &str) -> bool {
     any
 }
 
-pub(super) fn host_create(path: &str, schema_str: &str, opener: (u32, u64, u64)) -> Result<i64, HostOpenError> {
-    let parsed_schema = ostream_schema(schema_str, "OStream open", path)?;
-    let header_bytes = morloc_runtime_types::packet::make_stream_header_block(&parsed_schema)?;
+pub(super) fn host_create(path: &str, root: &Arc<SchemaRoot>, opener: (u32, u64, u64)) -> Result<i64, HostOpenError> {
+    reject_non_list_stream_schema(root.tree(), "OStream open", path)?;
+    let header_bytes = morloc_runtime_types::packet::make_stream_header_block(root)?;
     let fd = open_for_custody(path, "@open OStream")?;
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
     let fd = if unsafe { libc::fstat(fd.raw(), &mut st) } == 0 && st.st_size == 0 {
@@ -308,14 +293,13 @@ pub(super) fn host_create(path: &str, schema_str: &str, opener: (u32, u64, u64))
     } else {
         replace_with_fresh_file(fd, path)?
     };
-    Ok(start_fresh(fd, path, schema_str, parsed_schema, header_bytes, opener)?)
+    Ok(start_fresh(fd, path, root, header_bytes, opener)?)
 }
 
 pub(super) fn start_fresh(
     fd: LockedFd,
     path: &str,
-    schema_str: &str,
-    parsed_schema: Schema,
+    root: &Arc<SchemaRoot>,
     header_bytes: Vec<u8>,
     opener: (u32, u64, u64),
 ) -> Result<i64, MorlocError> {
@@ -328,15 +312,14 @@ pub(super) fn start_fresh(
     crate::utility::write_all_to_fd(fd.raw(), &header_bytes).map_err(crate::stream_format::pipe_closed_as_io)?;
     let body_start = header_bytes.len() as u64;
     let resume = Resume { cursor: body_start, body_start, entries: Vec::new(), element_count: 0 };
-    start_custody(fd, path, schema_str, parsed_schema, resume, opener)
+    start_custody(fd, path, root, resume, opener)
 }
 
 /// Publish a slot for the locked file `fd` and start its custodian.
 pub(super) fn start_custody(
     fd: LockedFd,
     path: &str,
-    schema_str: &str,
-    parsed_schema: Schema,
+    root: &Arc<SchemaRoot>,
     resume: Resume,
     opener: (u32, u64, u64),
 ) -> Result<i64, MorlocError> {
@@ -344,7 +327,7 @@ pub(super) fn start_custody(
     let (slot_idx, slot, guard) = allocate_slot_cas_for(opener.0, opener.1, opener.2)?;
     let (new_gen, q) = publish_new(&guard, |pending| {
         let path_rel = pending.hold(shm_copy_bytes(path.as_bytes())?);
-        let schema_rel = pending.hold(shm_copy_bytes(schema_str.as_bytes())?);
+        let schema_rel = pending.hold(shm_copy_bytes(root.text().as_bytes())?);
         let buf_bytes = read_write_buffer_bytes_env();
         let buf_abs = crate::shm::shmalloc(first_write_buffer(buf_bytes))?;
         let buf_rel = pending.hold(crate::shm::abs2rel(buf_abs)?);
@@ -354,7 +337,7 @@ pub(super) fn start_custody(
             kind: MLC_KIND_OSTREAM,
             file: file_identity(fd.raw()),
             path: (pending.own(path_rel), path.len() as u32),
-            schema: (pending.own(schema_rel), schema_str.len() as u32),
+            schema: (pending.own(schema_rel), root.text().len() as u32),
             body_start: resume.body_start,
             cursor: resume.cursor,
             element_count: resume.element_count,
@@ -362,7 +345,7 @@ pub(super) fn start_custody(
             ..Default::default()
         }, q))
     })?;
-    let (value_schema, elem_schema) = derive_stream_schemas(&parsed_schema);
+    let elem_schema = stream_elem(root.tree());
     let raw = fd.raw();
     fd.hand_over();
     let mut diag = StreamDiag::new();
@@ -375,7 +358,7 @@ pub(super) fn start_custody(
         gen: new_gen,
         out: crate::custody::Out::File(raw),
         durable,
-        value_schema,
+        root: root.clone(),
         elem_schema,
         cursor: resume.cursor,
         entries: resume.entries,
@@ -410,13 +393,8 @@ pub(crate) fn host_adopt(handle: i64) -> Result<(), MorlocError> {
         Ok((copy_slot_bytes(s.schema_str.get(), s.schema_str_len.get() as usize)?, s.body_start.get()))
     })?
     .ok_or_else(|| MorlocError::Other(format!("stream handle {:#x} was closed", handle)))?;
-    let schema_str = String::from_utf8(schema).map_err(|_| MorlocError::Other("stream schema is not UTF-8".into()))?;
-    let parsed = if schema_str.is_empty() {
-        Schema::primitive(SerialType::Nil)
-    } else {
-        parse_schema(&schema_str).map_err(|e| MorlocError::Schema(e.to_string()))?
-    };
-    let (value_schema, elem_schema) = derive_stream_schemas(&parsed);
+    let root = slot_root(handle, &schema)?;
+    let elem_schema = stream_elem(root.tree());
     let q = {
         let _guard = SlotGuard::lock(slot)?;
         let q = slot_queue(slot)?;
@@ -436,7 +414,7 @@ pub(crate) fn host_adopt(handle: i64) -> Result<(), MorlocError> {
         gen,
         out: crate::custody::Out::Stdio,
         durable: true,
-        value_schema,
+        root,
         elem_schema,
         cursor: body_start,
         entries: Vec::new(),
@@ -449,24 +427,18 @@ pub(crate) fn host_adopt(handle: i64) -> Result<(), MorlocError> {
 /// sub-packet, or start it if empty or absent.
 pub fn append_to_path(
     path: &str,
-    expected_schema_str: &str,
+    root: &Arc<SchemaRoot>,
 ) -> Result<i64, MorlocError> {
     reject_dev_stdio_path(path)?;
+    reject_non_list_stream_schema(root.tree(), "@append", path)?;
     crate::custody::open(
         morloc_runtime_types::stdio_proto::OPEN_APPEND,
         &absolute_path(path)?,
-        expected_schema_str,
+        root,
     )
 }
 
-pub(super) fn host_append(path: &str, expected_schema_str: &str, opener: (u32, u64, u64)) -> Result<i64, HostOpenError> {
-    // The caller's string may carry `<hint>` prefixes (a pool passes the
-    // schema the compiler baked into its dispatch table); the header
-    // never does. Canonicalize before comparing, and compare
-    // structurally so a caller that skips normalization is still served.
-    let requested_schema_str =
-        morloc_runtime_types::schema::canonical_schema_str(expected_schema_str)?;
-
+pub(super) fn host_append(path: &str, requested: &Arc<SchemaRoot>, opener: (u32, u64, u64)) -> Result<i64, HostOpenError> {
     // Lock before reading anything. The size, the choice between starting
     // the file and resuming it, and the truncation that acts on that choice
     // all happen under one lock, so a writer that finishes in between
@@ -484,10 +456,9 @@ pub(super) fn host_append(path: &str, expected_schema_str: &str, opener: (u32, u
     // the open above, or a previous writer died before writing a header.
     // Either way this is where the log starts.
     if file_size == 0 {
-        let parsed_schema = ostream_schema(&requested_schema_str, "@append", path)?;
-        let header_bytes =
-            morloc_runtime_types::packet::make_stream_header_block(&parsed_schema)?;
-        return Ok(start_fresh(fd, path, &requested_schema_str, parsed_schema, header_bytes, opener)?);
+        reject_non_list_stream_schema(requested.tree(), "@append", path)?;
+        let header_bytes = morloc_runtime_types::packet::make_stream_header_block(requested)?;
+        return Ok(start_fresh(fd, path, requested, header_bytes, opener)?);
     }
 
     // Resume. The mapping is built on the locked descriptor rather than a
@@ -496,17 +467,16 @@ pub(super) fn host_append(path: &str, expected_schema_str: &str, opener: (u32, u
     let (mmap_ptr, mmap_size) = mmap_fd_readonly(fd.raw(), file_size, path)?;
     let mapping = crate::stream_format::Mapping::new(mmap_ptr, mmap_size);
     let parsed = parse_stream_file(path, mmap_ptr, mmap_size)?;
-    if !morloc_runtime_types::schema::schema_strings_compatible(
-        &parsed.schema_str, &requested_schema_str,
-    ) {
-        return Err(MorlocError::Other(format!(
-            "@append: schema mismatch on '{}': file has '{}', open requested '{}'",
-            path, parsed.schema_str, requested_schema_str
-        )).into());
-    }
     if parsed.is_data_packet {
         return Err(MorlocError::Other(format!(
             "@append: '{}' holds a single value (written by @save), not a stream", path,
+        )).into());
+    }
+    // FMT-12, STRM-1
+    if !schemas_equivalent(parsed.root.tree(), requested.tree()) {
+        return Err(MorlocError::Other(format!(
+            "@append: schema mismatch on '{}': file has '{}', open requested '{}'",
+            path, parsed.root.text(), requested.text()
         )).into());
     }
     // SLOT-30
@@ -519,14 +489,14 @@ pub(super) fn host_append(path: &str, expected_schema_str: &str, opener: (u32, u
     let walked = crate::stream_format::verified_index(path, &parsed, mmap_ptr, mmap_size)?;
     let (entries, element_count, resume_off) = (walked.entries, walked.element_count, walked.end);
     let body_start = parsed.body_start;
-    let schema_str = parsed.schema_str.clone();
-    let value_schema = parsed.value_schema.clone();
+    let root = parsed.root.clone();
     drop(mapping);
     if unsafe { libc::ftruncate(fd.raw(), resume_off as libc::off_t) } != 0 {
         return Err(MorlocError::Io(std::io::Error::last_os_error()).into());
     }
     let resume = Resume { cursor: resume_off, body_start, entries, element_count };
-    Ok(start_custody(fd, path, &schema_str, value_schema, resume, opener)?)
+    // FMT-12: the file keeps its header.
+    Ok(start_custody(fd, path, &root, resume, opener)?)
 }
 
 /// Generate a fresh `call_id`. Reads 8 bytes from `/dev/urandom` and
@@ -621,15 +591,12 @@ pub(crate) fn array_schema(elem: &Schema) -> Schema {
     Schema::array(elem.clone())
 }
 
-/// Split a parsed on-disk schema into (value, elem). Streams and IFile
-/// DATA_PACKETs both carry the full value schema on disk: for Array,
-/// elem is `parameters[0]`; for a single-value IFile (e.g. `IFile Int`),
-/// value and elem are the same.
-pub(crate) fn derive_stream_schemas(parsed: &Schema) -> (Schema, Schema) {
+// FMT-9: a stream stores `[a]`, an IFile `a`.
+pub(crate) fn stream_elem(parsed: &Schema) -> Schema {
     if parsed.serial_type == SerialType::Array && !parsed.parameters.is_empty() {
-        (parsed.clone(), parsed.parameters[0].clone())
+        parsed.parameters[0].clone()
     } else {
-        (parsed.clone(), parsed.clone())
+        parsed.clone()
     }
 }
 
@@ -699,56 +666,66 @@ pub fn open_dispatch(path: &str, kind: u8) -> Result<i64, MorlocError> {
 }
 
 // FMT-9
-pub fn open_dispatch_istream(path: &str, schema_str: &str) -> Result<i64, MorlocError> {
-    if schema_str.is_empty() {
-        return Err(no_element_type("IStream", path));
-    }
+pub fn open_dispatch_istream(path: &str, root: &Arc<SchemaRoot>) -> Result<i64, MorlocError> {
     if served_stdio_path(path) {
         return Err(served_stdio_error(path));
     }
     if is_stdin_device(path) {
-        return open_stdio(MLC_KIND_ISTREAM, STDIO_KIND_STDIN, schema_str);
+        return open_stdio(MLC_KIND_ISTREAM, STDIO_KIND_STDIN, root);
     }
     let handle = open_istream(path)?;
-    check_stored_schema(handle, "IStream", path, schema_str)
+    check_stored_schema(handle, "IStream", path, root)
 }
 
 // FMT-9
-pub fn open_dispatch_ifile(path: &str, schema_str: &str) -> Result<i64, MorlocError> {
-    if schema_str.is_empty() {
-        return Err(no_element_type("IFile", path));
-    }
+pub fn open_dispatch_ifile(path: &str, root: &Arc<SchemaRoot>) -> Result<i64, MorlocError> {
     let handle = open_dispatch(path, MLC_KIND_IFILE)?;
-    check_stored_schema(handle, "IFile", path, schema_str)
+    check_stored_schema(handle, "IFile", path, root)
+}
+
+// FMT-9
+pub(crate) fn storage_root(what: &str, path: &str, storage: &str) -> Result<Arc<SchemaRoot>, MorlocError> {
+    if storage.is_empty() {
+        return Err(no_element_type(what, path));
+    }
+    SchemaRoot::parse(storage)
+        .map_err(|e| MorlocError::Schema(format!("@open {what} '{path}': schema '{storage}': {e}")))
+}
+
+// FMT-12: the list schema `[a]` of a stream `op` opens on `target`.
+pub(crate) fn stream_root(op: &str, target: &str, text: &str) -> Result<Arc<SchemaRoot>, MorlocError> {
+    if text.is_empty() {
+        reject_non_list_stream_schema(&Schema::primitive(SerialType::Nil), op, target)?;
+    }
+    SchemaRoot::parse(text)
+        .map_err(|e| MorlocError::Schema(format!("{op} '{target}': schema '{text}': {e}")))
 }
 
 // FMT-9
 pub fn open_typed(path: &str, kind: u8, storage: &str) -> Result<i64, MorlocError> {
     if kind == MLC_KIND_IFILE {
-        open_dispatch_ifile(path, storage)
+        open_dispatch_ifile(path, &storage_root("IFile", path, storage)?)
     } else if kind == MLC_KIND_ISTREAM {
-        open_dispatch_istream(path, storage)
+        open_dispatch_istream(path, &storage_root("IStream", path, storage)?)
     } else {
         open_dispatch(path, kind)
     }
 }
 
 // FMT-9: the nexus holds an IFile by path; each reopen checks it again.
-pub fn check_ifile_path(path: &str, schema_str: &str) -> Result<(), MorlocError> {
-    if schema_str.is_empty() {
-        return Err(no_element_type("IFile", path));
-    }
+pub fn check_ifile_path(path: &str, root: &SchemaRoot) -> Result<(), MorlocError> {
     if served_stdio_path(path) || is_stdin_device(path) {
         return open_dispatch(path, MLC_KIND_IFILE).map(|_| ());
     }
     let stored = read_schema_from_file(path)
+        .and_then(|t| SchemaRoot::read_header(&t, &format!("file '{path}'")))
         .map_err(|e| MorlocError::UserThrow(format!("@open IFile '{path}': {e}")))?;
-    if morloc_runtime_types::schema::schema_strings_compatible(&stored, schema_str) {
+    if schemas_compatible(stored.tree(), root.tree()) {
         return Ok(());
     }
     Err(MorlocError::Other(format!(
-        "@open IFile: schema mismatch on '{path}': file has '{stored}', open requested '{}'",
-        morloc_runtime_types::schema::canonicalize_schema_str(schema_str)
+        "@open IFile: schema mismatch on '{path}': file has '{}', open requested '{}'",
+        stored.text(), root.text()
     )))
 }
 
@@ -779,21 +756,21 @@ pub(super) fn no_element_type(what: &str, path: &str) -> MorlocError {
     ))
 }
 
-pub(super) fn check_stored_schema(handle: i64, what: &str, path: &str, requested: &str) -> Result<i64, MorlocError> {
-    let stored = match shared_handle_schema_str(handle) {
+pub(super) fn check_stored_schema(handle: i64, what: &str, path: &str, requested: &SchemaRoot) -> Result<i64, MorlocError> {
+    let stored = match with_process_local_slot(handle, |local, _| Ok(local.root.clone())) {
         Ok(s) => s,
         Err(e) => {
             let _ = close_handle(handle);
             return Err(e);
         }
     };
-    if morloc_runtime_types::schema::schema_strings_compatible(&stored, requested) {
+    if schemas_compatible(stored.tree(), requested.tree()) {
         return Ok(handle);
     }
     let _ = close_handle(handle);
     Err(MorlocError::Other(format!(
-        "@open {what}: schema mismatch on '{path}': file has '{stored}', open requested '{}'",
-        morloc_runtime_types::schema::canonicalize_schema_str(requested)
+        "@open {what}: schema mismatch on '{path}': file has '{}', open requested '{}'",
+        stored.text(), requested.text()
     )))
 }
 

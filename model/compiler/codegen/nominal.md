@@ -86,5 +86,5 @@ it, and every later occurrence on the path is a back-reference to that
 binder, whatever declared type or spelling reached it. A back-reference
 names a declaration that encloses it. The runtime compares the types
 schemas mean when it reopens, loads, appends to or concatenates a stored
-file, so a file whose schema means the same type is read whichever build
-wrote it.
+file. A header with hints, which only an older build writes, is refused,
+not read.

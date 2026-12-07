@@ -29,7 +29,7 @@ fn read(h: i64) -> Result<Option<String>, MorlocError> {
 fn a_sink_put_that_raised_fails_its_channel_after_what_was_handed_on() {
     let _shm = crate::own_test_registry();
     assert!(crate::test_support::exits_cleanly_in_a_forked_child(|| {
-        let h = shared_open_channel("as").unwrap();
+        let h = shared_open_channel(&crate::test_support::root("as")).unwrap();
         write(h, r#"["a"]"#).unwrap();
         fail_written(h, "a put raised");
         let refused = write(h, r#"["b"]"#).is_err();
@@ -45,7 +45,7 @@ fn a_sink_put_that_raised_fails_its_channel_after_what_was_handed_on() {
 fn a_settled_channel_leaves_no_reference_counted_to_its_process() {
     let _shm = crate::own_test_registry();
     assert!(crate::test_support::exits_cleanly_in_a_forked_child(|| {
-        let h = shared_open_channel("as").unwrap();
+        let h = shared_open_channel(&crate::test_support::root("as")).unwrap();
         write(h, r#"["a"]"#).unwrap();
         write(h, r#"["b"]"#).unwrap();
         close_handle(h).unwrap();
@@ -62,7 +62,7 @@ fn a_settled_channel_leaves_no_reference_counted_to_its_process() {
 #[test]
 fn a_channel_delivers_batches_in_order_then_ends() {
     let _shm = crate::own_test_registry();
-    let h = shared_open_channel("as").unwrap();
+    let h = shared_open_channel(&crate::test_support::root("as")).unwrap();
     write(h, r#"["a","bc"]"#).unwrap();
     write(h, r#"["","d"]"#).unwrap();
     close_handle(h).unwrap();
@@ -75,7 +75,7 @@ fn a_channel_delivers_batches_in_order_then_ends() {
 #[test]
 fn a_failure_follows_the_queued_batches_and_settles_as_an_error_once_read() {
     let _shm = crate::own_test_registry();
-    let h = shared_open_channel("as").unwrap();
+    let h = shared_open_channel(&crate::test_support::root("as")).unwrap();
     write(h, r#"["x"]"#).unwrap();
     shared_channel_fail(h, "\u{1}0\u{1f}bad line 7\u{2}").unwrap();
     assert_eq!(read(h).unwrap().as_deref(), Some(r#"["x"]"#));
@@ -88,7 +88,7 @@ fn a_failure_follows_the_queued_batches_and_settles_as_an_error_once_read() {
 #[test]
 fn a_failure_nobody_read_is_not_an_error() {
     let _shm = crate::own_test_registry();
-    let h = shared_open_channel("as").unwrap();
+    let h = shared_open_channel(&crate::test_support::root("as")).unwrap();
     write(h, r#"["x"]"#).unwrap();
     shared_channel_fail(h, "bad line 9").unwrap();
     assert_eq!(read(h).unwrap().as_deref(), Some(r#"["x"]"#));
@@ -98,7 +98,7 @@ fn a_failure_nobody_read_is_not_an_error() {
 #[test]
 fn settling_early_stops_the_producer_at_its_next_write() {
     let _shm = crate::own_test_registry();
-    let h = shared_open_channel("as").unwrap();
+    let h = shared_open_channel(&crate::test_support::root("as")).unwrap();
     write(h, r#"["x"]"#).unwrap();
     shared_settle_channel(h).unwrap();
     assert!(write(h, r#"["y"]"#).is_err());
@@ -112,7 +112,7 @@ fn settling_early_stops_the_producer_at_its_next_write() {
 #[test]
 fn a_waiting_reader_wakes_when_a_batch_arrives() {
     let _shm = crate::own_test_registry();
-    let h = shared_open_channel("as").unwrap();
+    let h = shared_open_channel(&crate::test_support::root("as")).unwrap();
     let sent = std::sync::Arc::new(std::sync::Mutex::new(None::<std::time::Instant>));
     let s2 = sent.clone();
     let producer = std::thread::spawn(move || {
@@ -132,7 +132,7 @@ fn a_waiting_reader_wakes_when_a_batch_arrives() {
 #[test]
 fn a_full_channel_holds_its_producer_until_a_reader_takes_a_batch() {
     let _shm = crate::own_test_registry();
-    let h = shared_open_channel("as").unwrap();
+    let h = shared_open_channel(&crate::test_support::root("as")).unwrap();
     for _ in 0..channel_depth() {
         write(h, r#"["x"]"#).unwrap();
     }
@@ -157,7 +157,7 @@ fn a_full_channel_holds_its_producer_until_a_reader_takes_a_batch() {
 #[test]
 fn a_channel_has_no_path() {
     let _shm = crate::own_test_registry();
-    let h = shared_open_channel("as").unwrap();
+    let h = shared_open_channel(&crate::test_support::root("as")).unwrap();
     let e = crate::handle_scan::portable_path(h).unwrap_err().to_string();
     assert!(e.contains("cannot leave it"), "{e}");
     shared_settle_channel(h).unwrap();

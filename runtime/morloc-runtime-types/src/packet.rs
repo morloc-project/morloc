@@ -2,7 +2,6 @@
 //! pure parsers, and pure constructors.
 
 use crate::error::MorlocError;
-use crate::schema::Schema;
 
 pub const PACKET_MAGIC: u32 = 0x0707_f86d;
 pub const THIS_PLAIN: u16 = 0;
@@ -766,15 +765,14 @@ pub fn make_local_call_packet(midx: u32, arg_packets: &[Vec<u8>]) -> Vec<u8> {
 /// block carrying the list schema `[a]`. Sub-packets follow it, then
 /// optionally a FOOTER packet and the EOF tail.
 ///
-/// `schema` must be an Array schema.
-pub fn make_stream_header_block(schema: &Schema) -> Result<Vec<u8>, MorlocError> {
+/// `root` must be an Array schema; its text is written byte for byte (FMT-12).
+pub fn make_stream_header_block(root: &crate::schema::SchemaRoot) -> Result<Vec<u8>, MorlocError> {
     debug_assert!(
-        schema.serial_type == crate::schema::SerialType::Array,
+        root.tree().serial_type == crate::schema::SerialType::Array,
         "make_stream_header_block: non-Array schema {:?} (compiler bug)",
-        schema.serial_type,
+        root.tree().serial_type,
     );
-    let schema_str = crate::schema::schema_to_string(schema)?;
-    let schema_bytes = schema_str.as_bytes();
+    let schema_bytes = root.text().as_bytes();
     let schema_len = schema_bytes.len() + 1; // null terminator
 
     let meta_header_size = std::mem::size_of::<MetadataHeader>();
@@ -1613,6 +1611,7 @@ pub fn forward_scan_subpackets_capped(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::schema::Schema;
 
     fn arg(source: u8, payload: &[u8]) -> Vec<u8> {
         let h = PacketHeader::new(
@@ -1884,8 +1883,8 @@ mod tests {
     /// The list-shaped value schema `[a]` a stream header must carry (see
     /// make_stream_header_block); tests pass the bare element `a`. The `a`
     /// prefix is the Array schema-string form.
-    fn list_schema(elem: &Schema) -> Schema {
-        crate::schema::parse_schema(&format!(
+    fn list_schema(elem: &Schema) -> std::sync::Arc<crate::schema::SchemaRoot> {
+        crate::schema::SchemaRoot::parse(&format!(
             "a{}", crate::schema::schema_to_string(elem).unwrap()
         )).unwrap()
     }
@@ -2007,7 +2006,7 @@ mod tests {
             .unwrap();
         // The header carries the list-shaped value schema `[u4]`, not the
         // bare element `u4`.
-        assert_eq!(recovered_schema, crate::schema::schema_to_string(&list_schema(&schema)).unwrap());
+        assert_eq!(recovered_schema, list_schema(&schema).text());
 
         let ranges = enumerate_subpackets(&file);
         assert_eq!(ranges.len(), 5);

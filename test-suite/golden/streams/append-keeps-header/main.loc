@@ -1,0 +1,53 @@
+--' Appends keep a stream file's header (FMT-12)
+--'
+--' A file whose header spells its type in another, equivalent way is
+--' appended to from Python and from C++; the header stays as it was, every
+--' new sub-packet carries the same text, and both languages read it back.
+module main (writeP, appendPy, appendCpp, readPy, readCpp, nextCpp)
+
+import root-py
+import root-cpp
+
+record Tree where
+  v :: Int
+  kids :: [Tree]
+
+--' Write one batch of trees
+writeP :: Str -> <IO> ()
+writeP path = do
+  Ok o <- @open path :: <IO> (Try Str (OStream Tree))
+  @write 0 o [idpy {v = 1, kids = []}]
+  @close o
+
+--' Append one batch from Python
+appendPy :: Str -> <IO> ()
+appendPy path = do
+  Ok o <- @append path :: <IO> (Try Str (OStream Tree))
+  @write 0 o [idpy {v = 2, kids = [{v = 3, kids = []}]}]
+  @close o
+
+--' Append one batch from C++
+appendCpp :: Str -> <IO> ()
+appendCpp path = do
+  Ok o <- @append path :: <IO> (Try Str (OStream Tree))
+  @write 0 o [idcpp {v = 4, kids = []}]
+  @close o
+
+--' Read every pattern in Python
+readPy :: Str -> <IO> [Tree]
+readPy path = do
+  Ok f <- @open path :: <IO> (Try Str (IFile [Tree]))
+  idpy (.[:] f)
+
+--' Read every pattern in C++
+readCpp :: Str -> <IO> [Tree]
+readCpp path = do
+  Ok f <- @open path :: <IO> (Try Str (IFile [Tree]))
+  idcpp (.[:] f)
+
+--' Read the first batch in C++ as a stream
+nextCpp :: Str -> <IO> [Tree]
+nextCpp path = do
+  Ok s <- @open path :: <IO> (Try Str (IStream Tree))
+  Ok xs <- @next s
+  idcpp xs

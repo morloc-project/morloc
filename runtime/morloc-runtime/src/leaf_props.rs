@@ -186,7 +186,7 @@ fn leaf_identity(tag: &str) -> Vec<String> {
             let level = crate::compression::CompressionLevel::from_u8(level).unwrap();
             let write = |name: &str, leaves: bool, nowait: bool| -> Result<Vec<u8>, MorlocError> {
                 let path = dir.join(format!("{name}.stream"));
-                let h = open_ostream_with_schema(path.to_str().unwrap(), schema)?;
+                let h = open_ostream_with_schema(path.to_str().unwrap(), &crate::test_support::root(schema))?;
                 for b in &batches {
                     let v = read_json_with_schema(b, &list)?;
                     let w = if leaves {
@@ -259,7 +259,7 @@ fn earlier_stream(dir: &std::path::Path, tag: usize, failures: &mut Vec<String>)
     let level = crate::compression::CompressionLevel::NONE;
     let strs = parse_schema("as").unwrap();
     let a_path = dir.join(format!("a{tag}.stream"));
-    let a = open_ostream_with_schema(a_path.to_str().unwrap(), "as").unwrap();
+    let a = open_ostream_with_schema(a_path.to_str().unwrap(), &crate::test_support::root("as")).unwrap();
     let sentinel = |n: usize| serde_json::to_string(&"\u{a5}".repeat(n)).unwrap();
     let kept = format!("[{}]", [100, 1000, 3000, 5000, 2047].map(sentinel).join(","));
     let v = read_json_with_schema(&kept, &strs).unwrap();
@@ -331,7 +331,7 @@ fn pieces_identity(tag: &str) -> Vec<String> {
             let level = crate::compression::CompressionLevel::from_u8(level).unwrap();
             let write = |name: &str, pieces: bool, nowait: bool| -> Result<Vec<u8>, MorlocError> {
                 let path = dir.join(format!("{name}.stream"));
-                let h = open_ostream_with_schema(path.to_str().unwrap(), &schema)?;
+                let h = open_ostream_with_schema(path.to_str().unwrap(), &crate::test_support::root(&schema))?;
                 for b in &batches {
                     let v = read_json_with_schema(b, &list)?;
                     let w = if pieces {
@@ -406,7 +406,7 @@ fn a_list_of_leaves_with_a_leaf_that_is_not_text_aborts_its_batch() {
     for (k, (which, at, level)) in [(0usize, 0usize, 0u8), (4, 299_999, 0), (3, 2, 3), (2, 0, 0)].into_iter().enumerate() {
         let level = crate::compression::CompressionLevel::from_u8(level).unwrap();
         let path = dir.join(format!("s{k}.stream"));
-        let h = open_ostream_with_schema(path.to_str().unwrap(), "aas").unwrap();
+        let h = open_ostream_with_schema(path.to_str().unwrap(), &crate::test_support::root("aas")).unwrap();
         let v = read_json_with_schema("[[\"one\", \"\"], []]", &strs).unwrap();
         write_pieces(h, level, v, false, 0).map_err(|(e, _)| e).unwrap();
         let _ = shm::shfree(v);
@@ -457,7 +457,7 @@ fn a_list_of_leaves_write_refuses_what_is_not_one() {
     ];
     for (k, (schema, flags, pieces, want)) in cases.iter().enumerate() {
         let path = dir.join(format!("r{k}.stream"));
-        let h = open_ostream_with_schema(path.to_str().unwrap(), schema).unwrap();
+        let h = open_ostream_with_schema(path.to_str().unwrap(), &crate::test_support::root(schema)).unwrap();
         write_begin(h, level, false).unwrap();
         let mut bad = None;
         let e = write_place_pieces(pieces, *flags, std::ptr::null(), &mut bad).expect_err(schema).to_string();
@@ -506,7 +506,7 @@ fn child_later_stream_holds_no_earlier_byte() {
             if in_place {
                 crate::stream::PROBE_SLOT.with(|p| p.set(Some(a_slot)));
             }
-            let h = open_ostream_with_schema(path.to_str().unwrap(), schema).unwrap();
+            let h = open_ostream_with_schema(path.to_str().unwrap(), &crate::test_support::root(schema)).unwrap();
             if in_place && crate::stream::unpack_handle(h).1 != a_slot {
                 failures.push(format!("{schema}: the later stream took slot {} not {a_slot}", crate::stream::unpack_handle(h).1));
             }
@@ -551,7 +551,7 @@ fn a_leaf_str_that_is_not_text_aborts_its_batch() {
     let dir = crate::test_support::TempDir::new("leaf_not_text");
     let path = dir.join("s.stream");
     let level = crate::compression::CompressionLevel::NONE;
-    let h = open_ostream_with_schema(path.to_str().unwrap(), "as").unwrap();
+    let h = open_ostream_with_schema(path.to_str().unwrap(), &crate::test_support::root("as")).unwrap();
     let strs = parse_schema("as").unwrap();
     let bytes = parse_schema("aau1").unwrap();
     let v = read_json_with_schema("[\"one\"]", &strs).unwrap();
@@ -600,7 +600,7 @@ fn a_leaf_write_refuses_what_is_not_a_leaf_or_not_its_flags() {
     ];
     for (k, (schema, flags, null_src, want)) in cases.iter().enumerate() {
         let path = dir.join(format!("r{k}.stream"));
-        let h = open_ostream_with_schema(path.to_str().unwrap(), schema).unwrap();
+        let h = open_ostream_with_schema(path.to_str().unwrap(), &crate::test_support::root(schema)).unwrap();
         write_begin(h, level, false).unwrap();
         let src = if *null_src { std::ptr::null() } else { b"abcd".as_ptr() };
         let mut bad = None;

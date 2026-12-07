@@ -1,13 +1,9 @@
 use super::*;
 
-/// `@concat :: [Str] -> Str -> <IO> ()`: byte-level concat of N stream
-/// files into one. Exploits the stream-packet concat invariant: take
-/// src[0] from its stream header through its last sub-packet, then
-/// each subsequent src[i] from its FIRST sub-packet through its LAST
-/// sub-packet (dropping headers and footers). Finally write one final
-/// footer with the merged subpacket index over the dest's tail.
+/// `@concat :: [Str] -> Str -> <IO> ()`: the first source's header, the
+/// sub-packets of every source in order, and one final footer indexing
+/// them all. FMT-12: every sub-packet carries the first header's text.
 pub fn concat_files(paths: &[&str], dest: &str) -> Result<(), MorlocError> {
-    use std::ffi::CString;
     if paths.is_empty() {
         return Err(MorlocError::Other("@concat: paths list is empty".into()));
     }
@@ -22,30 +18,20 @@ pub fn concat_files(paths: &[&str], dest: &str) -> Result<(), MorlocError> {
     let mut dest_cursor: u64 = 0;
     let mut merged_entries: Vec<morloc_runtime_types::packet::SubpacketEntry> = Vec::new();
     let mut total_element_count: u64 = 0;
-    let mut reference_schema: Option<String> = None;
+    let mut reference_schema: Option<Arc<SchemaRoot>> = None;
     let mut any_repaired = false;
 
     for (i, &p) in paths.iter().enumerate() {
-        // The index is read through the mapping; the bulk copy below uses
-        // sendfile() on a separate fd.
-        let (mmap_ptr, mmap_size) = mmap_file_readonly(p)?;
+        let (src, mmap_ptr, mmap_size) = crate::stream_format::mmap_file_readonly_keep(p)?;
         let mapping = crate::stream_format::Mapping::new(mmap_ptr, mmap_size);
         let parsed = parse_stream_file(p, mmap_ptr, mmap_size)?;
-        match &reference_schema {
-            None => {
-                reference_schema = Some(parsed.schema_str.clone());
-            }
-            Some(ref_str)
-                if !morloc_runtime_types::schema::schema_strings_compatible(
-                    ref_str, &parsed.schema_str,
-                ) =>
-            {
-                return Err(MorlocError::Other(format!(
-                    "@concat: schema mismatch -- '{}' has '{}', earlier had '{}'",
-                    p, parsed.schema_str, ref_str
-                )));
-            }
-            _ => {}
+        let reference = reference_schema.get_or_insert_with(|| parsed.root.clone()).clone();
+        // FMT-12
+        if !schemas_equivalent(reference.tree(), parsed.root.tree()) {
+            return Err(MorlocError::Other(format!(
+                "@concat: schema mismatch -- '{}' has '{}', earlier had '{}'",
+                p, parsed.root.text(), reference.text()
+            )));
         }
         if parsed.is_data_packet {
             return Err(MorlocError::Packet(format!(
@@ -65,56 +51,25 @@ pub fn concat_files(paths: &[&str], dest: &str) -> Result<(), MorlocError> {
         any_repaired |= parsed.footer_status == Some(morloc_runtime_types::packet::FOOTER_STATUS_REPAIRED);
         let walked = crate::stream_format::verified_index(p, &parsed, mmap_ptr, mmap_size)?;
         let (entries, elements, body_end) = (walked.entries, walked.element_count, walked.end);
-
-        // Done with mmap (parsing complete); release it before sendfile.
-        drop(mapping);
-
-        // Reopen the source RDONLY for sendfile. The previous fd that
-        // mmap was built on was dropped in mmap_file_readonly; sendfile
-        // needs its own fd anyway.
-        let c_src = match CString::new(p) {
-            Ok(c) => c,
-            Err(e) => {
-                                return Err(MorlocError::Other(format!(
-                    "@concat: source path '{}' contains NUL: {}", p, e
-                )));
+        // FMT-12: every sub-packet carries the output header's text.
+        let schema_body = reference.c_text().to_bytes_with_nul();
+        let mut heads = Vec::new();
+        for entry in &entries {
+            if let Some(head) = crate::stream_format::subpacket_head_with_schema(mmap_ptr, mmap_size, entry.offset, schema_body)? {
+                heads.push((entry.offset, head));
             }
-        };
-        let src_fd = unsafe {
-            libc::open(c_src.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC, 0)
-        };
-        if src_fd < 0 {
-            let e = std::io::Error::last_os_error();
-                        return Err(MorlocError::Io(e));
         }
+        drop(mapping);
+        let src_fd = src.as_raw_fd();
 
         if i == 0 {
-            // Preserve the source's stream header verbatim so the
-            // merged file's schema metadata block matches.
-            if let Err(e) = sendfile_range(dest_fd, src_fd, 0, body_start, dest_cursor) {
-                unsafe { libc::close(src_fd); }
-                return Err(e);
-            }
+            sendfile_range(dest_fd, src_fd, 0, body_start, dest_cursor)?;
             dest_cursor += body_start;
         }
 
-        // Remap each source's entries into the dest cursor space.
-        for entry in &entries {
-            let delta = entry.offset - body_start;
-            merged_entries.push(morloc_runtime_types::packet::SubpacketEntry {
-                offset: dest_cursor + delta,
-                elem_count: entry.elem_count,
-            });
-        }
-        if body_end > body_start {
-            let body_len = body_end - body_start;
-            if let Err(e) = sendfile_range(dest_fd, src_fd, body_start, body_len, dest_cursor) {
-                unsafe { libc::close(src_fd); }
-                return Err(e);
-            }
-            dest_cursor += body_len;
-        }
-        unsafe { libc::close(src_fd); }
+        let (end, moved) = copy_body(dest_fd, src_fd, body_start, body_end, dest_cursor, &entries, &heads)?;
+        merged_entries.extend(moved);
+        dest_cursor = end;
         total_element_count = total_element_count.checked_add(elements).ok_or_else(|| {
             MorlocError::Other("@concat: the sources' element counts overflow".into())
         })?;
@@ -238,22 +193,18 @@ pub fn shared_view_stream_to_stream(
     schema_override: Option<&str>,
 ) -> Result<u64, MorlocError> {
     let compression_level = crate::compression::CompressionLevel::from_u8(compression_level)?;
-    // Determine the OStream's element schema. Prefer the caller's
-    // override; otherwise pull the stored element schema from the
-    // input file's stream header.
-    let schema_str = if let Some(s) = schema_override {
-        s.to_string()
-    } else {
-        read_schema_from_file(in_path)?
-    };
-
     let in_handle = open_istream(in_path)?;
     let close_in_on_err = |e: MorlocError| -> MorlocError {
         let _ = shared_discard_handle(in_handle);
         e
     };
+    let root = local_root(in_handle).map_err(close_in_on_err)?;
+    if let Some(text) = schema_override {
+        check_schema_override(in_path, &root, text).map_err(close_in_on_err)?;
+    }
 
-    let out_handle = open_ostream_with_schema(out_path, &schema_str)
+    // FMT-12: the output keeps the input's header.
+    let out_handle = open_ostream_with_schema(out_path, &root)
         .map_err(close_in_on_err)?;
 
     let cleanup = |e: MorlocError| -> MorlocError {
@@ -313,15 +264,10 @@ pub fn shared_view_data_to_stream(
     compression_level: u8,
 ) -> Result<u64, MorlocError> {
     let compression_level = crate::compression::CompressionLevel::from_u8(compression_level)?;
-    use morloc_runtime_types::schema::schema_to_string;
-
     let in_handle = open_ifile(in_path)?;
-
-    // Pull the value schema `[a]` from the process-local slot. Streams
-    // are list-shaped so the OStream we open takes the same schema as
-    // the input's on-disk value schema.
-    let value_schema_str = with_process_local_slot(in_handle, |local, _slot| {
-        schema_to_string(&local.value_schema)
+    let root = local_root(in_handle).map_err(|e| {
+        let _ = shared_discard_handle(in_handle);
+        e
     })?;
 
     // Element count for the loop bound.
@@ -333,7 +279,8 @@ pub fn shared_view_data_to_stream(
 
     let chunk_elems = compute_view_chunk_elems(elem_count, file_size);
 
-    let out_handle = open_ostream_with_schema(out_path, &value_schema_str)
+    // FMT-12: the output keeps the input's header.
+    let out_handle = open_ostream_with_schema(out_path, &root)
         .map_err(|e| {
             let _ = shared_discard_handle(in_handle);
             e
@@ -389,4 +336,54 @@ pub(super) fn compute_view_chunk_elems(elem_count: u64, file_size: u64) -> u64 {
     let per_elem = (file_size / elem_count).max(1);
     let raw = TARGET_CHUNK_BYTES / per_elem;
     raw.clamp(MIN_CHUNK, MAX_CHUNK)
+}
+
+// FMT-12: a schema given on the command line must mean the input's type.
+pub(crate) fn check_schema_override(in_path: &str, root: &SchemaRoot, text: &str) -> Result<(), MorlocError> {
+    let given = parse_schema(text)
+        .map_err(|e| MorlocError::Schema(format!("--schema '{text}' does not parse: {e}")))?;
+    if schemas_compatible(root.tree(), &given) {
+        Ok(())
+    } else {
+        Err(MorlocError::Schema(format!(
+            "--schema '{text}' does not mean the type of '{in_path}', whose schema is '{}'",
+            root.text()
+        )))
+    }
+}
+
+// FMT-12
+fn copy_body(
+    dest_fd: i32,
+    src_fd: i32,
+    start: u64,
+    end: u64,
+    at: u64,
+    entries: &[morloc_runtime_types::packet::SubpacketEntry],
+    heads: &[(u64, (Vec<u8>, u64))],
+) -> Result<(u64, Vec<morloc_runtime_types::packet::SubpacketEntry>), MorlocError> {
+    let mut src = start;
+    let mut dest = at;
+    let mut shift: i128 = at as i128 - start as i128;
+    let mut moved = Vec::with_capacity(entries.len());
+    let mut next = heads.iter().peekable();
+    for entry in entries {
+        let new_offset = (entry.offset as i128 + shift) as u64;
+        if let Some((_, (head, old_len))) = next.next_if(|(off, _)| *off == entry.offset) {
+            if entry.offset > src {
+                sendfile_range(dest_fd, src_fd, src, entry.offset - src, dest)?;
+                dest += entry.offset - src;
+            }
+            pwrite_all_fd(dest_fd, head, dest)?;
+            dest += head.len() as u64;
+            src = entry.offset + old_len;
+            shift += head.len() as i128 - *old_len as i128;
+        }
+        moved.push(morloc_runtime_types::packet::SubpacketEntry { offset: new_offset, elem_count: entry.elem_count });
+    }
+    if end > src {
+        sendfile_range(dest_fd, src_fd, src, end - src, dest)?;
+        dest += end - src;
+    }
+    Ok((dest, moved))
 }

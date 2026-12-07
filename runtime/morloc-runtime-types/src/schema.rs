@@ -343,6 +343,21 @@ impl SchemaRoot {
         Ok(std::sync::Arc::new(SchemaRoot { tree, text: c_text(text)? }))
     }
 
+    /// The schema text of a header read from `source` (e.g. `file 'x'`).
+    /// Only older builds wrote hints into headers; such a header is
+    /// refused by name.
+    pub fn read_header(text: &str, source: &str) -> Result<std::sync::Arc<SchemaRoot>, MorlocError> {
+        let tree = parse_schema(text)
+            .map_err(|e| MorlocError::Schema(format!("{source} has unparseable schema '{text}': {e}")))?;
+        if has_hints(&tree) {
+            return Err(MorlocError::Schema(format!(
+                "{source} has the schema '{text}', which holds language hints: an older build of morloc \
+                 wrote it, and this build does not read it. Regenerate the data from its source."
+            )));
+        }
+        Ok(std::sync::Arc::new(SchemaRoot { tree, text: c_text(text)? }))
+    }
+
     /// A compiled table entry: the tree is read from `concrete`, whose hints
     /// the language readers use, and the root writes `general`, the
     /// hint-free text of the same type (`None` when it is `concrete`).

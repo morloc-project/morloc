@@ -240,7 +240,6 @@ fn every_walker_survives_the_deepest_closed_tree() {
 /// FMT-12: a writer writes the text it was given, byte for byte, in the
 /// header and in every sub-packet, even when that text is not canonical.
 #[test]
-#[ignore = "FMT-12 is not implemented: stream writers re-render the schema"]
 fn a_writer_copies_the_root_text() {
     let _shm = crate::own_test_registry();
     let dir = crate::test_support::TempDir::new("writer_copies_text");
@@ -253,6 +252,185 @@ fn a_writer_copies_the_root_text() {
     let count = |needle: &str| bytes.windows(needle.len()).filter(|w| *w == needle.as_bytes()).count();
     assert_eq!(count(canonical), 0, "the writer rendered its own text");
     assert!(count(given) > batches.len(), "the given text appears {} times", count(given));
+}
+
+fn count_in(path: &std::path::Path, needle: &str) -> usize {
+    let bytes = std::fs::read(path).unwrap();
+    bytes.windows(needle.len()).filter(|w| *w == needle.as_bytes()).count()
+}
+
+/// FMT-12: a value appended to a file whose header means its type keeps the
+/// file's header, in the header and in every new sub-packet.
+#[test]
+fn an_append_keeps_the_files_header() {
+    let _shm = crate::own_test_registry();
+    let dir = crate::test_support::TempDir::new("append_keeps_header");
+    let path = dir.join("trees.idx");
+    let p = path.to_str().unwrap();
+    let file_text = "a&4Treem24kidsa^4Tree1vj";
+    let appended = "&11am24kids^111vj";
+    let batch = "[{\"kids\":[],\"v\":1}]";
+    crate::test_support::write_stream(&path, file_text, 0, &[batch]);
+    let header = std::fs::read(&path).unwrap()[..64].to_vec();
+
+    let root = crate::test_support::root(appended);
+    let h = crate::stream::append_to_path(p, &root).unwrap();
+    let level = crate::compression::CompressionLevel::from_u8(0).unwrap();
+    for _ in 0..2 {
+        crate::test_support::write_json_batch(h, root.tree(), batch, level);
+        crate::stream::shared_flush_buffer(h).unwrap();
+    }
+    crate::stream::close_handle(h).unwrap();
+
+    assert_eq!(std::fs::read(&path).unwrap()[..64], header[..], "the header changed");
+    assert_eq!(count_in(&path, appended), 0, "the appended value's text was written");
+    assert_eq!(count_in(&path, file_text), 4, "header and three sub-packets");
+}
+
+/// FMT-12: a header holding language hints was written by an older build;
+/// every reader refuses it, naming the file.
+#[test]
+fn a_header_with_hints_is_refused_naming_the_file() {
+    let _shm = crate::own_test_registry();
+    let dir = crate::test_support::TempDir::new("hinted_header");
+    let path = dir.join("old.idx");
+    let p = path.to_str().unwrap();
+    let plain = "am14wxyzi4";
+    let hinted = "a<d>m11xi4";
+    crate::test_support::write_stream(&path, plain, 0, &["[{\"wxyz\":1}]"]);
+    let bytes = std::fs::read(&path).unwrap();
+    let rewritten: Vec<u8> = {
+        let mut out = bytes.clone();
+        let mut i = 0;
+        while i + plain.len() <= out.len() {
+            if &out[i..i + plain.len()] == plain.as_bytes() {
+                out[i..i + plain.len()].copy_from_slice(hinted.as_bytes());
+                i += plain.len();
+            } else {
+                i += 1;
+            }
+        }
+        out
+    };
+    assert_ne!(rewritten, bytes);
+    std::fs::write(&path, &rewritten).unwrap();
+
+    let failures = [
+        ("IStream", crate::stream::open_istream(p).map(|_| ())),
+        ("IFile", crate::stream::open_ifile(p).map(|_| ())),
+        ("@append", crate::stream::append_to_path(p, &crate::test_support::root("am11xi4")).map(|_| ())),
+        ("IFile check", crate::stream::check_ifile_path(p, &crate::test_support::root("am11xi4"))),
+    ];
+    for (what, r) in failures {
+        let e = r.expect_err(what).to_string();
+        assert!(e.contains(p) && e.contains("older build"), "{what}: {e}");
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), rewritten, "a refused append changed the file");
+}
+
+/// FMT-12: a concatenation of files whose headers spell one type two ways
+/// carries the first header's text in every sub-packet.
+#[test]
+fn a_concatenation_carries_the_first_header_in_every_sub_packet() {
+    let _shm = crate::own_test_registry();
+    let dir = crate::test_support::TempDir::new("concat_spellings");
+    let (a, b, d) = (dir.join("a.idx"), dir.join("b.idx"), dir.join("d.idx"));
+    let first = "a&4Treem24kidsa^4Tree1vj";
+    let second = "&11am24kids^111vj";
+    let batches = ["[{\"kids\":[],\"v\":1}]", "[{\"kids\":[{\"kids\":[],\"v\":2}],\"v\":3}]"];
+    crate::test_support::write_stream(&a, first, 0, &batches);
+    crate::test_support::write_stream(&b, second, 3, &batches);
+    crate::stream::concat_files(&[a.to_str().unwrap(), b.to_str().unwrap()], d.to_str().unwrap()).unwrap();
+    assert_eq!(count_in(&d, second), 0, "a copied sub-packet kept its own spelling");
+    assert_eq!(count_in(&d, first), 5, "header and four sub-packets");
+    let h = crate::stream::open_ifile(d.to_str().unwrap()).unwrap();
+    assert_eq!(crate::stream::handle_length(h).unwrap(), 4);
+    crate::stream::close_handle(h).unwrap();
+    let list = parse_schema(second).unwrap();
+    let v = crate::stream::shared_load_stream_file_as_array(d.to_str().unwrap(), Some(&list)).unwrap();
+    let json = crate::json::voidstar_to_json_string(v, &list).unwrap();
+    crate::shm::shfree(v).unwrap();
+    let one = "{\"kids\":[],\"v\":1},{\"kids\":[{\"kids\":[],\"v\":2}],\"v\":3}";
+    assert_eq!(json, format!("[{one},{one}]"));
+}
+
+/// Rewrites the metadata entry around every copy of `text` after the first.
+fn edit_subpacket_schema_entries(path: &std::path::Path, text: &str, edit: impl Fn(&mut [u8])) {
+    let mut bytes = std::fs::read(path).unwrap();
+    let at: Vec<usize> = (0..=bytes.len() - text.len()).filter(|&i| &bytes[i..i + text.len()] == text.as_bytes()).collect();
+    assert!(at.len() > 1, "{text} has no sub-packet entries");
+    for &i in &at[1..] {
+        edit(&mut bytes[i - 8..i]);
+    }
+    std::fs::write(path, bytes).unwrap();
+}
+
+/// FMT-12: a concatenation gives the header's text to a sub-packet whose
+/// metadata holds none.
+#[test]
+fn a_concatenation_gives_the_header_to_a_sub_packet_without_one() {
+    let _shm = crate::own_test_registry();
+    let dir = crate::test_support::TempDir::new("concat_no_schema_entry");
+    let (a, b, d) = (dir.join("a.idx"), dir.join("b.idx"), dir.join("d.idx"));
+    let first = "a&4Treem24kidsa^4Tree1vj";
+    let second = "&11am24kids^111vj";
+    let batches = ["[{\"kids\":[],\"v\":1}]", "[{\"kids\":[{\"kids\":[],\"v\":2}],\"v\":3}]"];
+    crate::test_support::write_stream(&a, first, 0, &batches);
+    crate::test_support::write_stream(&b, second, 3, &batches);
+    edit_subpacket_schema_entries(&a, first, |e| e[..3].fill(0));
+    edit_subpacket_schema_entries(&b, second, |e| e[3] = morloc_runtime_types::packet::METADATA_TYPE_UNMARKED);
+    crate::stream::concat_files(&[a.to_str().unwrap(), b.to_str().unwrap()], d.to_str().unwrap()).unwrap();
+    assert_eq!(count_in(&d, first), 5, "header and four sub-packets");
+    let list = parse_schema(first).unwrap();
+    let v = crate::stream::shared_load_stream_file_as_array(d.to_str().unwrap(), Some(&list)).unwrap();
+    let json = crate::json::voidstar_to_json_string(v, &list).unwrap();
+    crate::shm::shfree(v).unwrap();
+    let one = "{\"kids\":[],\"v\":1},{\"kids\":[{\"kids\":[],\"v\":2}],\"v\":3}";
+    assert_eq!(json, format!("[{one},{one}]"));
+}
+
+/// FMT-12: everything in a file means the type its header names, so a file
+/// of fixed-length arrays takes no arrays of open length, by concatenation
+/// or by append.
+#[test]
+fn a_file_of_fixed_length_arrays_takes_no_open_length_arrays() {
+    let _shm = crate::own_test_registry();
+    let dir = crate::test_support::TempDir::new("fixed_length_writes");
+    let (a, b, d) = (dir.join("a.idx"), dir.join("b.idx"), dir.join("d.idx"));
+    crate::test_support::write_stream(&a, "aa:3i4", 0, &["[[1,2,3]]"]);
+    crate::test_support::write_stream(&b, "aai4", 0, &["[[1,2,3,4,5]]"]);
+    let before = std::fs::read(&a).unwrap();
+    for (x, y) in [(&a, &b), (&b, &a)] {
+        let e = crate::stream::concat_files(&[x.to_str().unwrap(), y.to_str().unwrap()], d.to_str().unwrap()).unwrap_err();
+        assert!(e.to_string().contains("schema mismatch"), "{e}");
+        assert!(!d.exists(), "a refused concatenation wrote its output");
+    }
+    for (path, text) in [(&a, "aai4"), (&b, "aa:3i4")] {
+        let e = crate::stream::append_to_path(path.to_str().unwrap(), &crate::test_support::root(text)).unwrap_err();
+        assert!(e.to_string().contains(path.to_str().unwrap()), "{e}");
+    }
+    assert_eq!(std::fs::read(&a).unwrap(), before, "a refused append changed the file");
+}
+
+/// FMT-12: a schema given for a view must mean the input's type, and the
+/// output keeps the input's header.
+#[test]
+fn a_view_keeps_the_input_header_and_refuses_another_type() {
+    let _shm = crate::own_test_registry();
+    let dir = crate::test_support::TempDir::new("view_override");
+    let input = dir.join("in.idx");
+    let file_text = "a&4Treem24kidsa^4Tree1vj";
+    crate::test_support::write_stream(&input, file_text, 0, &["[{\"kids\":[],\"v\":1}]"]);
+    let i = input.to_str().unwrap();
+    for (name, schema) in [("plain.idx", None), ("same.idx", Some("&11am24kids^111vj"))] {
+        let out = dir.join(name);
+        crate::stream::shared_view_stream_to_stream(i, out.to_str().unwrap(), 0, schema).unwrap();
+        assert_eq!(count_in(&out, file_text), 2, "{name}: header and one sub-packet");
+    }
+    let out = dir.join("other.idx");
+    let e = crate::stream::shared_view_stream_to_stream(i, out.to_str().unwrap(), 0, Some("ai8")).unwrap_err();
+    assert!(e.to_string().contains("does not mean the type"), "{e}");
+    assert!(!out.exists(), "a refused view wrote its output");
 }
 
 /// FMT-12: the hint-free text the compiler pairs with each schema it emits
@@ -282,4 +460,29 @@ fn the_compiler_hint_free_text_is_the_runtime_rendering() {
         }
     }
     assert!(wrong.is_empty(), "{} of {} pairs differ:\n{}", wrong.len(), pairs.len(), wrong.join("\n"));
+}
+
+/// A schema the C ABI opens cannot read is reported with the operation and
+/// the path; an empty one as a stream that is not a list.
+#[test]
+fn an_open_names_the_operation_and_path_of_a_schema_it_cannot_read() {
+    use std::ffi::CString;
+    let _shm = crate::own_test_registry();
+    let dir = crate::test_support::TempDir::new("open_schema_errors");
+    let path = dir.join("out.idx");
+    let p = CString::new(path.to_str().unwrap()).unwrap();
+    type Open = unsafe fn(*const std::ffi::c_char, *const std::ffi::c_char, *mut *mut std::ffi::c_char) -> i64;
+    let opens: [(&str, Open); 2] = [
+        ("OStream open", crate::intrinsics::mlc_open_ostream),
+        ("@append", crate::intrinsics::mlc_append),
+    ];
+    for (op, open) in opens {
+        for (text, wanted) in [("", "list-shaped"), ("a?q", "schema 'a?q': ")] {
+            let s = CString::new(text).unwrap();
+            let mut err = std::ptr::null_mut();
+            assert_eq!(unsafe { open(s.as_ptr(), p.as_ptr(), &mut err) }, -1, "{op} {text:?}");
+            let msg = unsafe { crate::error::take_reason(err) }.to_string();
+            assert!(msg.contains(op) && msg.contains(path.to_str().unwrap()) && msg.contains(wanted), "{op} {text:?}: {msg}");
+        }
+    }
 }

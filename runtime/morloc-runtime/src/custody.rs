@@ -667,7 +667,7 @@ pub(crate) struct Writer {
     gen: u64,
     out: Out,
     durable: bool,
-    schema_body: Result<Vec<u8>, String>,
+    schema_body: Vec<u8>,
     elem_schema: morloc_runtime_types::schema::Schema,
     cursor: u64,
     entries: Vec<morloc_runtime_types::packet::SubpacketEntry>,
@@ -695,7 +695,7 @@ pub(crate) struct WriterInit {
     pub gen: u64,
     pub out: Out,
     pub durable: bool,
-    pub value_schema: morloc_runtime_types::schema::Schema,
+    pub root: std::sync::Arc<morloc_runtime_types::schema::SchemaRoot>,
     pub elem_schema: morloc_runtime_types::schema::Schema,
     pub cursor: u64,
     pub entries: Vec<morloc_runtime_types::packet::SubpacketEntry>,
@@ -704,13 +704,8 @@ pub(crate) struct WriterInit {
 
 impl Writer {
     pub(crate) fn new(i: WriterInit) -> Writer {
-        let schema_body = morloc_runtime_types::schema::schema_to_string(&i.value_schema)
-            .map(|t| {
-                let mut b = t.into_bytes();
-                b.push(0);
-                b
-            })
-            .map_err(|e| e.to_string());
+        // FMT-12
+        let schema_body = i.root.c_text().to_bytes_with_nul().to_vec();
         Writer {
             schema_body,
             q: i.q, slot: i.slot, slot_idx: i.slot_idx, gen: i.gen, out: i.out, durable: i.durable,
@@ -917,11 +912,7 @@ impl Writer {
     }
 
     fn emit(&mut self, prepared: crate::stream_format::PreparedPayload<'_>, item: &Item) {
-        let body = match &self.schema_body {
-            Ok(b) => b,
-            Err(e) => return self.fail(FAILED_IO, &e.clone()),
-        };
-        let sub = match crate::stream_format::build_subpacket_bytes(body, prepared) {
+        let sub = match crate::stream_format::build_subpacket_bytes(&self.schema_body, prepared) {
             Ok(s) => s,
             Err(e) => return self.fail(FAILED_IO, &e.to_string()),
         };
@@ -1241,18 +1232,31 @@ pub fn host_finish_stdio(status: u8) {
 
 /// Open a file `OStream` for writing (`mode` from `stdio_proto`): in this
 /// process if it is the custodian, otherwise through the nexus.
-pub(crate) fn open(mode: u8, path: &str, schema_str: &str) -> Result<i64, MorlocError> {
+pub(crate) fn open(
+    mode: u8,
+    path: &str,
+    root: &std::sync::Arc<morloc_runtime_types::schema::SchemaRoot>,
+) -> Result<i64, MorlocError> {
     let pid = std::process::id();
     let start = morloc_runtime_types::process::own_start_time();
     let call_id = crate::stream::current_call_id_for_open();
     if is_host() {
-        return crate::stream::host_open(mode, path, schema_str, pid, start, call_id);
+        return crate::stream::host_open(mode, path, root, pid, start, call_id);
     }
     let req = morloc_runtime_types::stdio_proto::OpenStream {
-        mode, pid, start, call_id, path: path.as_bytes(), schema: schema_str.as_bytes(),
+        mode, pid, start, call_id, path: path.as_bytes(), schema: root.text().as_bytes(),
     }
     .encode();
     crate::stream::with_stdio_sock(|s| read_reply(s, &req, "@open"))
+}
+
+// SLOT-10: the opener's schema text crosses the process boundary and is parsed once here (FMT-12).
+fn host_open_bytes(mode: u8, path: &[u8], schema: &[u8], pid: u32, start: u64, call_id: u64) -> Result<i64, MorlocError> {
+    let path = std::str::from_utf8(path).map_err(|_| MorlocError::Other("a stream path is not UTF-8".into()))?;
+    let schema = std::str::from_utf8(schema).map_err(|_| MorlocError::Other("a stream schema is not UTF-8".into()))?;
+    let op = if mode == morloc_runtime_types::stdio_proto::OPEN_APPEND { "@append" } else { "OStream open" };
+    let root = crate::stream::stream_root(op, path, schema)?;
+    crate::stream::host_open(mode, path, &root, pid, start, call_id)
 }
 
 /// Have the custodian start writing a stdout or stderr stream this process
@@ -1307,17 +1311,10 @@ mod c_abi {
         call_id: u64,
         errmsg: *mut *mut c_char,
     ) -> i64 {
-        let text = |p: *const u8, n: usize| -> Result<String, crate::error::MorlocError> {
-            if n == 0 {
-                return Ok(String::new());
-            }
-            String::from_utf8(std::slice::from_raw_parts(p, n).to_vec())
-                .map_err(|_| crate::error::MorlocError::Other("a stream path or schema is not UTF-8".into()))
+        let text = |p: *const u8, n: usize| -> &[u8] {
+            if n == 0 { &[] } else { std::slice::from_raw_parts(p, n) }
         };
-        let res = text(path, path_len).and_then(|path| {
-            let schema = text(schema, schema_len)?;
-            crate::stream::host_open(mode, &path, &schema, pid, start, call_id)
-        });
+        let res = super::host_open_bytes(mode, text(path, path_len), text(schema, schema_len), pid, start, call_id);
         match res {
             Ok(h) => h,
             Err(e) => {
@@ -1390,14 +1387,7 @@ fn serve_test(mut s: std::os::unix::net::UnixStream) {
         let res: Result<i64, MorlocError> = match op[0] {
             OP_OPEN_STREAM => {
                 let Ok(r) = OpenStream::decode(&mut s) else { return };
-                crate::stream::host_open(
-                    r.mode,
-                    &String::from_utf8_lossy(&r.path),
-                    &String::from_utf8_lossy(&r.schema),
-                    r.pid,
-                    r.start,
-                    r.call_id,
-                )
+                host_open_bytes(r.mode, &r.path, &r.schema, r.pid, r.start, r.call_id)
             }
             OP_ADOPT_STREAM => {
                 let Ok(h) = read_handle(&mut s) else { return };

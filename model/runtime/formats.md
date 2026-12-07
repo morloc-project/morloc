@@ -171,9 +171,12 @@ read; it never composes, rewrites or canonicalizes a schema. A schema a
 user gives on the command line (`--schema`) must mean the input's type, and
 the output keeps the input's header. Every comparison of two schemas (FMT-9,
 STRM-1, NOM-7) compares the parsed schemas by the types they mean, never
-their text, except that an array with no fixed length matches one of any
-length. A value appended to a file
-whose header means the value's type keeps the file's header.
+their text. Where a reader takes data, an array with no fixed length
+matches one of any length. Everything a file holds means the type its
+header names, so a writer that adds to a file (an append, a
+concatenation) takes only data whose type is the header's, array lengths
+included. A value appended to a file whose header means the value's type
+keeps the file's header.
 
 ### FMT-13 A schema nests at most 128 levels
 Status: draft

@@ -1332,7 +1332,8 @@ unsafe fn morloc_eval_r(
             let path = CStr::from_ptr(path_cstr).to_string_lossy().into_owned();
             libc::free(path_cstr as *mut c_void);
             if kind == morloc_runtime_types::packet::MLC_KIND_IFILE {
-                crate::stream::check_ifile_path(&path, &storage)
+                crate::stream::storage_root("IFile", &path, &storage)
+                    .and_then(|root| crate::stream::check_ifile_path(&path, &root))
                     .map_err(|e| MorlocError::UserThrow(e.to_string()))?;
                 let block = shm::shmalloc(sh::path_suballoc_size(path.len()))?;
                 sh::write_path_suballoc(block, path.as_bytes());

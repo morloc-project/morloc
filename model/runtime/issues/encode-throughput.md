@@ -165,7 +165,15 @@ C++ consumer, against a plain Rust reader.
   non-`Clone` one it clones only the reference and walks the borrow, which
   shows the copy is not needed. Seen in golden stream-packed-element's Rust
   sink (`pools/rust/src/main.rs`).
-- [read, 2026-12-06] Schema text is parsed per call on hot paths: a stdin
-  stream's slot schema on every `@next` (stdio_rpc.rs ~120-130), and the
+- [read, 2026-12-06] Schema text is parsed per call on a hot path: the
   daemon's manifest schemas on every request (daemon_ffi/dispatch.rs ~389,
   ~405, ~568). FMT-12 (parse once where text enters).
+- [read, 2026-12-07] A stdin stream's `@next` builds a C mirror of the
+  slot's schema root per batch (stream/stdio_rpc.rs stdio_decode_packet,
+  `CSchema::from_root`), because the packet reader takes a `CSchema`. No
+  parse, but one allocation per node per batch. FMT-12.
+- [read, 2026-12-07] Every IFile/IStream open through
+  `mlc_read_handle_voidstar` or `open_typed` parses the handle's storage
+  text again (stream/open.rs `storage_root`) and walks the compare, once
+  per handle read. FMT-12 (parse once where text enters); goes when a
+  handle node carries its storage as a parsed root (schema-object step 3b).

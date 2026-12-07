@@ -73,21 +73,17 @@ pub(super) fn try_reclaim_stale_stdio_claim(
 /// header carries three `AtomicI64` claim slots. Second open of the
 /// same stdio kind returns a generation-mismatch-shaped error
 /// pointing at "already opened."
-pub fn open_stdio(kind: u8, stdio_kind: u8, schema_str: &str)
+pub fn open_stdio(kind: u8, stdio_kind: u8, root: &Arc<SchemaRoot>)
     -> Result<i64, MorlocError>
 {
-    open_stdio_in(kind, stdio_kind, schema_str, stdout_mode())
+    open_stdio_in(kind, stdio_kind, root, stdout_mode())
 }
 
-pub(crate) fn open_stdio_in(kind: u8, stdio_kind: u8, schema_str: &str, mode: StdoutMode)
+pub(crate) fn open_stdio_in(kind: u8, stdio_kind: u8, root: &Arc<SchemaRoot>, mode: StdoutMode)
     -> Result<i64, MorlocError>
 {
     use std::sync::atomic::Ordering;
 
-    // The declared schema is published to the nexus, which compares it
-    // against the schema on each incoming packet. A pool passes the
-    // compiler's hint-bearing string and the wire never carries hints,
-    // so store the canonical form.
     let stdout = kind == MLC_KIND_OSTREAM && stdio_kind == STDIO_KIND_STDOUT;
     // DAEMON-15
     if stdout && mode == StdoutMode::Refused {
@@ -97,13 +93,8 @@ pub(crate) fn open_stdio_in(kind: u8, stdio_kind: u8, schema_str: &str, mode: St
                 .into(),
         ));
     }
-    let schema_owned = if schema_str.is_empty() {
-        String::new()
-    } else {
-        morloc_runtime_types::schema::canonical_schema_str(schema_str)?
-    };
     let staged = stdout && mode == StdoutMode::Stage;
-    let schema_str: &str = &schema_owned;
+    let schema_str: &str = root.text();
 
     // Pool processes attach lazily; without this, the first stdio open
     // from a pool sees a null REGISTRY_BASE and stdio_claim_slot
@@ -136,24 +127,9 @@ pub(crate) fn open_stdio_in(kind: u8, stdio_kind: u8, schema_str: &str, mode: St
         )));
     }
 
-    // Pre-parse schema so the pool and the nexus (which parses the same
-    // string in mlc_stdio_build_stream_header) agree on the stream
-    // header's byte length. That length seeds body_start / cursor so
-    // the subpacket_entries we accumulate carry meaningful stream-
-    // position offsets (matches on-disk offsets for a naive `> file`
-    // redirect; still meaningful as a stream position on pipes).
-    // The schema string is the value schema `[a]` -- streams are
-    // list-shaped and the on-disk metadata must match the wire data.
-    let value_schema_parsed = stdio_value_schema(kind, schema_str)?;
-    if kind == MLC_KIND_OSTREAM && !schema_str.is_empty() {
-        reject_non_list_stream_schema(
-            &value_schema_parsed, "open_stdio", stdio_kind_name(stdio_kind),
-        )?;
-    }
     let stdio_body_start: u64 = if kind == MLC_KIND_OSTREAM {
-        morloc_runtime_types::packet::make_stream_header_block(
-            &value_schema_parsed,
-        )?.len() as u64
+        reject_non_list_stream_schema(root.tree(), "open_stdio", stdio_kind_name(stdio_kind))?;
+        morloc_runtime_types::packet::make_stream_header_block(root)?.len() as u64
     } else {
         0
     };
@@ -236,32 +212,20 @@ pub(crate) fn open_stdio_in(kind: u8, stdio_kind: u8, schema_str: &str, mode: St
         }
     }
 
-    install_process_local_slot(handle, stdio_local(new_gen, value_schema_parsed, kind));
+    install_process_local_slot(handle, stdio_local(new_gen, root.clone(), kind));
     Ok(handle)
 }
 
-pub(super) fn stdio_value_schema(kind: u8, schema_str: &str) -> Result<Schema, MorlocError> {
-    if schema_str.is_empty() {
-        Ok(Schema::primitive(SerialType::Nil))
-    } else if kind == MLC_KIND_OSTREAM {
-        parse_schema(schema_str).map_err(|e| MorlocError::Schema(format!(
-            "open_stdio: unparseable schema '{}': {}", schema_str, e,
-        )))
+pub(super) fn stdio_local(generation: u64, root: Arc<SchemaRoot>, kind: u8) -> ProcessLocalSlot {
+    let elem_schema = if kind == MLC_KIND_OSTREAM {
+        root.tree().parameters[0].clone()
     } else {
-        Ok(parse_schema(schema_str).unwrap_or_else(|_| Schema::primitive(SerialType::Nil)))
-    }
-}
-
-pub(super) fn stdio_local(generation: u64, value_schema: Schema, kind: u8) -> ProcessLocalSlot {
-    let elem_schema = if kind == MLC_KIND_OSTREAM && value_schema.serial_type != SerialType::Nil {
-        value_schema.parameters[0].clone()
-    } else {
-        value_schema.clone()
+        root.tree().clone()
     };
-    ProcessLocalSlot::new(generation, value_schema, elem_schema, 0)
+    ProcessLocalSlot::new(generation, root, elem_schema, 0)
 }
 
-pub(super) fn stdio_kind_name(k: u8) -> &'static str {
+pub(crate) fn stdio_kind_name(k: u8) -> &'static str {
     match k {
         STDIO_KIND_STDIN  => "stdin",
         STDIO_KIND_STDOUT => "stdout",

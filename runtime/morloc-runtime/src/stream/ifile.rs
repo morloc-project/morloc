@@ -87,13 +87,14 @@ pub(super) fn shared_ifile_general(
                 "IFile has no sub-packets (empty file?)".into(),
             ));
         }
-        let value_schema = local.value_schema.clone();
-        let schema = crate::stream_walk::infer_chain_schema(&value_schema, &steps)?;
+        let root = local.root.clone();
+        let value_schema = root.tree();
+        let schema = crate::stream_walk::infer_chain_schema(value_schema, &steps)?;
         let r = if value_schema.serial_type == SerialType::Array {
             let dst = shm::shcalloc(1, schema.width)?;
             let mut cursor = ArgsCursor::new(args);
             let mut parts: Vec<AbsPtr> = Vec::new();
-            let walked = walk_ifile_list(local, &value_schema, &steps, &mut cursor, dst, &schema, &mut parts)
+            let walked = walk_ifile_list(local, value_schema, &steps, &mut cursor, dst, &schema, &mut parts)
                 .and_then(|()| cursor.finish());
             one_block(dst, &schema, parts, walked)
         } else if local.subpacket_entries_local.len() != 1 {

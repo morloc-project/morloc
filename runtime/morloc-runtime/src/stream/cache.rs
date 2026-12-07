@@ -251,7 +251,7 @@ pub(super) fn materialize_subpacket(
     }
     let entry = local.subpacket_entries_local[sub_k];
     let (src, _on_disk_size) = materialize_subpacket_at_offset(local, entry.offset)?;
-    if local.value_schema.serial_type == SerialType::Array {
+    if local.root.tree().serial_type == SerialType::Array {
         // SLOT-30
         let held = width::u64_from_usize(src.records(local.elem_schema.width)?.0);
         if held != entry.elem_count {

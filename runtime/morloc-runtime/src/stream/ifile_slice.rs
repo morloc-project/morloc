@@ -245,7 +245,7 @@ pub fn shared_ifile_slice_with(
                 handle_kind_name(slot.kind.get()),
             )));
         }
-        if local.value_schema.serial_type != SerialType::Array {
+        if local.root.tree().serial_type != SerialType::Array {
             return Err(MorlocError::Other("bracket slice on an IFile that does not hold a list".into()));
         }
         let elem_schema = local.elem_schema.clone();

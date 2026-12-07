@@ -39,7 +39,7 @@ pub(super) fn empty_shm_array() -> Result<AbsPtr, MorlocError> {
 /// the result points back into them.
 pub fn shared_load_stream_file_as_array(path: &str, requested: Option<&Schema>) -> Result<AbsPtr, MorlocError> {
     let handle = open_istream(path)?;
-    let result = check_stream_schema(handle, path, requested).and_then(|()| collect_istream_into_array(handle, path));
+    let result = check_stream_schema(handle, path, requested).and_then(|()| collect_istream_into_array(handle));
     // The stream is fully consumed here; release the slot and munmap the
     // backing file regardless of success so the handle never leaks.
     let _ = shared_discard_handle(handle);
@@ -261,34 +261,33 @@ pub(super) fn stream_payload_hint(handle: i64) -> Option<(u64, u64)> {
 
 pub(super) fn check_stream_schema(handle: i64, path: &str, requested: Option<&Schema>) -> Result<(), MorlocError> {
     let Some(requested) = requested else { return Ok(()) };
-    let stored = shared_handle_schema_str(handle)?;
-    let wanted = morloc_runtime_types::schema::schema_to_string(requested)?;
-    if morloc_runtime_types::schema::schema_strings_compatible(&stored, &wanted) {
+    let stored = local_root(handle)?;
+    // FMT-12, STRM-1
+    if schemas_compatible(stored.tree(), requested) {
         Ok(())
     } else {
+        let wanted = morloc_runtime_types::schema::schema_to_string(requested)?;
         Err(MorlocError::UserThrow(format!(
-            "@load: schema mismatch reading '{path}': file has schema `{stored}`, requested `{wanted}`"
+            "@load: schema mismatch reading '{path}': file has schema `{}`, requested `{wanted}`",
+            stored.text(),
         )))
     }
+}
+
+pub(super) fn local_root(handle: i64) -> Result<Arc<SchemaRoot>, MorlocError> {
+    with_process_local_slot(handle, |local, _| Ok(local.root.clone()))
 }
 
 /// Drain every sub-packet of an open IStream `handle` into one combined
 /// SHM `Array<a>`. Split out from `shared_load_stream_file_as_array` so
 /// the handle cleanup runs on every exit path.
-pub(super) fn collect_istream_into_array(handle: i64, path: &str) -> Result<AbsPtr, MorlocError> {
+pub(super) fn collect_istream_into_array(handle: i64) -> Result<AbsPtr, MorlocError> {
     // The slot caches the file's full list schema `[a]`; its element
     // schema drives the per-element deep copy of each sub-packet chunk.
     // Using the file's own schema (not the caller's) is what keeps the
     // element width and layout consistent with the bytes the sub-packet
     // materialiser wrote.
-    let schema_str = shared_handle_schema_str(handle)?;
-    let parsed = parse_schema(&schema_str).map_err(|e| {
-        MorlocError::Schema(format!(
-            "@load: stream file '{}' has unparseable schema '{}': {}",
-            path, schema_str, e,
-        ))
-    })?;
-    let (_value_schema, elem_schema) = derive_stream_schemas(&parsed);
+    let elem_schema = with_process_local_slot(handle, |local, _| Ok(local.elem_schema.clone()))?;
     let elem_width = elem_schema.width;
 
     // Drain every sub-packet, holding each chunk alive until its bytes have

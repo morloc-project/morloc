@@ -911,9 +911,9 @@ pub fn finish_stage() -> Result<(), String> {
     if !slot.header_done {
         let schema = STAGE_SCHEMA.lock().map_err(|e| e.to_string())?.clone();
         let Some(schema) = schema else { return Ok(()) };
-        let parsed = morloc_runtime_types::schema::parse_schema(&schema)
-            .map_err(|e| e.to_string())?;
-        let header = morloc_runtime_types::packet::make_stream_header_block(&parsed)
+        let root = morloc_runtime_types::schema::SchemaRoot::parse(&schema)
+            .map_err(|e| format!("the stage file's stdout stream: schema '{schema}': {e}"))?;
+        let header = morloc_runtime_types::packet::make_stream_header_block(&root)
             .map_err(|e| e.to_string())?;
         unsafe { br::write_bytes_to_fd(slot.fd, &header) }.map_err(|_| "writing the stage file")?;
         slot.bytes_out = header.len() as u64;

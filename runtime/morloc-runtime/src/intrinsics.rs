@@ -373,8 +373,8 @@ pub(crate) unsafe fn mlc_open_ostream(
             return Err(MorlocError::Other("mlc_open_ostream: null path or schema".into()));
         }
         let path_str = utf8_arg(path, "mlc_open_ostream", "path")?;
-        let s_str = utf8_arg(schema_str, "mlc_open_ostream", "schema")?;
-        crate::stream::open_ostream_with_schema(path_str, s_str)
+        let root = crate::stream::stream_root("OStream open", path_str, utf8_arg(schema_str, "mlc_open_ostream", "schema")?)?;
+        crate::stream::open_ostream_with_schema(path_str, &root)
     })
 }
 /// Open a channel for values of the list schema `schema_str`: one handle,
@@ -384,7 +384,10 @@ pub(crate) unsafe fn mlc_open_channel(
     schema_str: *const c_char,
     errmsg: *mut *mut c_char,
 ) -> i64 {
-    wrap_c_call(errmsg, -1, || crate::stream::shared_open_channel(utf8_arg(schema_str, "mlc_open_channel", "schema")?))
+    wrap_c_call(errmsg, -1, || {
+        let text = utf8_arg(schema_str, "mlc_open_channel", "schema")?;
+        crate::stream::shared_open_channel(&crate::stream::stream_root("channel open", "<channel>", text)?)
+    })
 }
 
 /// Settle a channel whose readers are done with it; see
@@ -424,7 +427,7 @@ pub(crate) unsafe fn mlc_open_istream(
         }
         let path_str = utf8_arg(path, "mlc_open_istream", "path")?;
         let s_str = utf8_arg(schema_str, "mlc_open_istream", "schema")?;
-        crate::stream::open_dispatch_istream(path_str, s_str)
+        crate::stream::open_dispatch_istream(path_str, &crate::stream::storage_root("IStream", path_str, s_str)?)
     })
 }
 
@@ -442,7 +445,7 @@ pub(crate) unsafe fn mlc_open_ifile(
         let (Ok(path_str), Ok(s_str)) = (CStr::from_ptr(path).to_str(), CStr::from_ptr(schema_str).to_str()) else {
             return Err(MorlocError::Other("mlc_open_ifile: path or schema is not valid UTF-8".into()));
         };
-        crate::stream::open_dispatch_ifile(path_str, s_str)
+        crate::stream::open_dispatch_ifile(path_str, &crate::stream::storage_root("IFile", path_str, s_str)?)
     })
 }
 
@@ -515,7 +518,11 @@ unsafe fn open_stdio_ffi(
     fn_name: &str,
     errmsg: *mut *mut c_char,
 ) -> i64 {
-    wrap_c_call(errmsg, -1, || crate::stream::open_stdio(kind, stdio_kind, utf8_arg(schema_str, fn_name, "schema")?))
+    wrap_c_call(errmsg, -1, || {
+        let text = utf8_arg(schema_str, fn_name, "schema")?;
+        let root = crate::stream::stream_root("open_stdio", crate::stream::stdio_kind_name(stdio_kind), text)?;
+        crate::stream::open_stdio(kind, stdio_kind, &root)
+    })
 }
 
 pub(crate) unsafe fn mlc_close(
@@ -929,8 +936,8 @@ pub(crate) unsafe fn mlc_append(
             return Err(MorlocError::Other("mlc_append: null path or schema".into()));
         }
         let path_str = utf8_arg(path, "mlc_append", "path")?;
-        let s_str = utf8_arg(schema_str, "mlc_append", "schema")?;
-        crate::stream::append_to_path(path_str, s_str)
+        let root = crate::stream::stream_root("@append", path_str, utf8_arg(schema_str, "mlc_append", "schema")?)?;
+        crate::stream::append_to_path(path_str, &root)
     })
 }
 
@@ -1300,11 +1307,9 @@ pub(crate) unsafe fn mlc_stdio_build_stream_header(
     *buf_out = ptr::null_mut();
     *len_out = 0;
     wrap_c_call(errmsg, 1, || {
-        let schema_str = crate::stream::shared_handle_schema_str(handle)?;
-        let schema = morloc_runtime_types::schema::parse_schema(&schema_str).map_err(|e| {
-            MorlocError::Other(format!("mlc_stdio_build_stream_header: parse_schema({:?}): {}", schema_str, e))
-        })?;
-        let bytes = morloc_runtime_types::packet::make_stream_header_block(&schema)?;
+        let text = crate::stream::shared_handle_schema_str(handle)?;
+        let root = crate::stream::stream_root("mlc_stdio_build_stream_header", &format!("handle {handle:#x}"), &text)?;
+        let bytes = morloc_runtime_types::packet::make_stream_header_block(&root)?;
         let n = bytes.len();
         let dst = libc::malloc(n) as *mut u8;
         if dst.is_null() {
