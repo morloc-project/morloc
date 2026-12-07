@@ -1,0 +1,43 @@
+-- INTR-4: @lang is a constant: the language of the pool where its value is
+-- used, "morloc" outside any pool, however a `let`, `where` or top-level
+-- binding of it is placed.
+module main
+  ( langPy, langCpp, langR, langRust, langNexus, langPyInCpp, langShared, langWhere, langTop
+  )
+
+import root
+import root-py
+import root-cpp
+import root-r
+import root-rust
+
+langPy :: Str
+langPy = idpy @lang
+
+langCpp :: Str
+langCpp = idcpp @lang
+
+langR :: Str
+langR = idr @lang
+
+langRust :: Str
+langRust = idrust @lang
+
+langNexus :: Str
+langNexus = @lang
+
+langPyInCpp :: Str
+langPyInCpp = idcpp (idpy @lang)
+
+langShared :: (Str, Str)
+langShared = let s = @lang in (idpy s, idcpp s)
+
+langWhere :: (Str, Str)
+langWhere = (idpy l, idcpp l) where
+  l = @lang
+
+myLang :: Str
+myLang = @lang
+
+langTop :: (Str, Str)
+langTop = (idpy myLang, idcpp myLang)

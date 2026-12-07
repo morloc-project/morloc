@@ -87,4 +87,8 @@ binder, whatever declared type or spelling reached it. A back-reference
 names a declaration that encloses it. The runtime compares the types
 schemas mean when it reopens, loads, appends to or concatenates a stored
 file. A header with hints, which only an older build writes, is refused,
-not read.
+not read. The runtime's comparison is checked by its Rust tests
+two_texts_of_one_type_are_compatible,
+texts_of_different_types_are_not_compatible,
+compatible_rejects_genuinely_different_types and
+compatible_treats_array_length_zero_as_wildcard.

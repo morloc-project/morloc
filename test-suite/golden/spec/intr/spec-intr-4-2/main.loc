@@ -1,0 +1,78 @@
+-- INTR-4: the argument of @schema and @typeof is not evaluated. Each
+-- argument raises when it runs; each command prints its constant. In R an
+-- Int too large for R fails when it is read, so reading the argument of
+-- @schema there would fail the call. A binding used only as the argument is
+-- not computed; one with another use, or an <IO> step of a do-block, is.
+module main
+  ( schemaPy, typeofPy, schemaCpp, typeofCpp, schemaR, typeofR
+  , letCpp, wherePy, letNexus, whereNexus, letTypeofCpp
+  , bothPy, ioPy, lamPy
+  )
+
+import root
+import root-py
+import root-cpp
+import root-r
+
+source Py from "boom.py" ("boom" as boomPy)
+source Cpp from "boom.hpp" ("boom_cpp" as boomCpp)
+
+source Py from "boom.py" ("boom" as ioBoomPy)
+
+boomPy :: Int -> Int
+boomCpp :: Int -> Int
+ioBoomPy :: Int -> <IO> Int
+
+schemaPy :: Int -> Str
+schemaPy x = @schema (boomPy x)
+
+typeofPy :: Int -> Str
+typeofPy x = @typeof (boomPy x)
+
+schemaCpp :: Int -> Str
+schemaCpp x = @schema (boomCpp x)
+
+typeofCpp :: Int -> Str
+typeofCpp x = @typeof (boomCpp x)
+
+schemaR :: Int -> Str
+schemaR x = idr (@schema x)
+
+typeofR :: Int -> Str
+typeofR x = idr (@typeof x)
+
+letCpp :: Int -> Str
+letCpp x = let y = boomCpp x in idpy (@schema y)
+
+wherePy :: Int -> Str
+wherePy x = idcpp (@schema y) where
+  y = boomPy x
+
+letNexus :: Int -> Str
+letNexus x = let y = boomCpp x in @schema y
+
+whereNexus :: Int -> Str
+whereNexus x = @typeof y where
+  y = boomPy x
+
+letTypeofCpp :: Int -> Str
+letTypeofCpp x = let y = boomCpp x in idcpp (@typeof y)
+
+bothPy :: Int -> (Str, Int)
+bothPy x = let y = boomPy x in (idpy (@schema y), y)
+
+ioPy :: Int -> <IO> Str
+ioPy x = do
+  y <- ioBoomPy x
+  idpy (@schema y)
+
+runTwice :: Int -> <IO> Int
+runTwice z = do
+  w <- ioBoomPy z
+  ioBoomPy w
+
+lamPy :: Int -> Str
+lamPy x = let y = (boomPy x, \z -> do
+                    w <- ioBoomPy z
+                    runTwice w)
+           in idpy (@schema y)

@@ -1126,9 +1126,43 @@ fn every_raw_read_is_reviewed_against_its_framing() {
     }
 }
 
+/// The `#[test]` functions of every crate's integration tests (`tests/`).
+fn integration_test_names() -> HashSet<String> {
+    let mut names = HashSet::new();
+    for krate in CRATES {
+        let dir = crate_dir(krate).join("tests");
+        if !dir.is_dir() {
+            continue;
+        }
+        for f in walk(&dir, &["rs"], &[]) {
+            let text = std::fs::read_to_string(&f).unwrap();
+            let file = syn::parse_file(&text).unwrap_or_else(|e| panic!("{}: {e}", f.display()));
+            collect_tests(&file.items, &mut names);
+        }
+    }
+    names
+}
+
+fn collect_tests(items: &[syn::Item], names: &mut HashSet<String>) {
+    for item in items {
+        match item {
+            syn::Item::Fn(func) if func.attrs.iter().any(|a| a.path().is_ident("test")) => {
+                names.insert(func.sig.ident.to_string());
+            }
+            syn::Item::Mod(m) => {
+                if let Some((_, inner)) = &m.content {
+                    collect_tests(inner, names);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 #[test]
 fn model_items_are_checked() {
     let scan = scan_rust();
+    let integration = integration_test_names();
     let items = model_items();
     let golden_tests = golden_test_names(&repo_root().join("test-suite/golden"));
     let mut problems = Vec::new();
@@ -1149,7 +1183,7 @@ fn model_items_are_checked() {
                     } else if let Some(cfg) = check.strip_prefix("tla:") {
                         model_dir().join("tla").join(format!("{cfg}.cfg")).exists()
                     } else {
-                        scan.fn_names.contains(check)
+                        scan.fn_names.contains(check) || integration.contains(check)
                     };
                     if !exists {
                         problems.push(format!("{} ({at}) names {check}, which does not exist", item.id));

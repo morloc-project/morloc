@@ -46,9 +46,7 @@ import Data.Text (Text)
 import qualified Data.Text as MT
 import qualified Morloc.Build.Params as BP
 import qualified Data.Text.Encoding as TE
-import qualified Data.Time.Clock
 import qualified Data.Time.Clock.POSIX as Time
-import qualified Data.Time.Format
 import qualified Data.Vector as V
 import qualified Morloc.BaseTypes as MBT
 import qualified Morloc.CodeGenerator.Docstrings as Docstrings
@@ -61,7 +59,7 @@ import qualified Morloc.CodeGenerator.EnvSpec as ES
 import qualified Morloc.CodeGenerator.IFile as IFile
 import qualified Morloc.CodeGenerator.NumericLiteral as NL
 import qualified Morloc.CodeGenerator.Serial as Serial
-import Morloc.CodeGenerator.Serial (WireScalar (..), WireShape (..), wireShape, generalTypeToSerialAST)
+import Morloc.CodeGenerator.Serial (WireScalar (..), WireShape (..), wireShape, generalTypeToSerialAST, generalWireOf)
 import qualified Morloc.Config as MC
 import Morloc.Data.Doc (concatWith, hardline, indent, line, pretty, render, squotes, vcat, (<+>))
 import Morloc.Data.Json
@@ -129,14 +127,6 @@ argArmSchemas args asts = mapM one (zipSame args asts)
 wireOf :: Int -> SerialAST -> MorlocMonad WireSchema
 wireOf i = MM.liftEither . Serial.wireSchema i
 
--- | The wire schema of a tree 'generalTypeToSerialAST' built, which names
--- no concrete type, so its two texts are one.
-generalWireOf :: Int -> SerialAST -> MorlocMonad WireSchema
-generalWireOf i ast = do
-  ws <- wireOf i ast
-  CM.unless (wsConcrete ws == wsGeneral ws) . MM.throwCompilerBugAt i $
-    "a general type's wire schema carries a concrete-type hint:" <+> pretty (wsConcrete ws)
-  return ws
 
 data GastData = GastData
   { commandName :: Text
@@ -976,20 +966,9 @@ annotateGasts (x0@(AnnoS (Idx i gtype) _ _), docs) = do
         <*> toNexusExpr handle
         <*> pure pathText
         <*> mapM toNexusExpr runtimeArgs
-    -- @lang in a language-independent context is always "morloc"; the
-    -- nexus has no pool dispatch here.
+    -- INTR-4: @lang outside any pool.
     toNexusExpr (AnnoS (Idx _ t) _ (IntrinsicS IntrLang _)) =
       StrX <$> type2schema t <*> pure "morloc"
-    -- @schema arg: emit the hint-free schema of the argument's
-    -- general type. type2schema already produces the same string the
-    -- @save* / @load paths use, so the value is well-defined here.
-    toNexusExpr (AnnoS (Idx _ t) _ (IntrinsicS IntrSchema [AnnoS (Idx _ argT) _ _])) = do
-      s <- type2schema argT
-      StrX <$> type2schema t <*> pure s
-    -- @typeof arg: emit the user-facing general type name from the
-    -- argument's type annotation, matching what the user wrote.
-    toNexusExpr (AnnoS (Idx _ t) _ (IntrinsicS IntrTypeof [AnnoS (Idx _ argT) _ _])) =
-      StrX <$> type2schema t <*> pure (render (pretty argT))
     -- @datafile path: resolve a literal path string against the install
     -- directory, as the pool side does.
     toNexusExpr (AnnoS (Idx _ t) _ (IntrinsicS IntrDatafile [pathExpr])) = do
@@ -1038,9 +1017,8 @@ annotateGasts (x0@(AnnoS (Idx i gtype) _ _), docs) = do
             "a command with a streamed `@parse` argument currently requires"
               <+> "a command or parser that dispatches to a foreign pool;"
               <+> "involve a foreign function in either."
-    toNexusExpr (AnnoS (Idx _ t) _ (IntrinsicS intr _)) = do
-      v <- resolveCompileTimeIntrinsic intr
-      StrX <$> type2schema t <*> pure v
+    toNexusExpr (AnnoS (Idx ix _) _ (IntrinsicS intr _)) =
+      MM.throwCompilerBugAt ix $ "@" <> pretty (intrinsicName intr) <> " has no nexus-side handler"
     -- one used as a value is the lambda that calls it
     toNexusExpr (AnnoS (Idx _ (FunT ts r)) _ (CallS v)) = do
       args <- CM.forM ts $ \t -> do
@@ -1085,17 +1063,6 @@ handleStorageOf :: Int -> Type -> MorlocMonad Type
 handleStorageOf i t = case stripEffect t of
   AppT (VarT v) (TyA a : _) | Just stored <- MBT.handleStorageType v a -> return stored
   other -> MM.throwCompilerBugAt i ("not a handle type:" <+> pretty other)
-
-resolveCompileTimeIntrinsic :: Intrinsic -> MorlocMonad Text
-resolveCompileTimeIntrinsic IntrVersion = return $ MT.pack Morloc.Version.versionStr
-resolveCompileTimeIntrinsic IntrCompiled = do
-  now <- liftIO Data.Time.Clock.getCurrentTime
-  return . MT.pack $ Data.Time.Format.formatTime Data.Time.Format.defaultTimeLocale "%Y-%m-%dT%H:%M:%SZ" now
--- Any intrinsic reaching this point lacks a dedicated nexus case above.
--- That is a compiler bug, not a user error: every Intrinsic constructor
--- should be resolved either inline in toNexusExpr or here.
-resolveCompileTimeIntrinsic intr =
-  MM.throwCompilerBug $ "@" <> pretty (intrinsicName intr) <> " has no nexus-side handler"
 
 -- Resolve a literal @datafile path in the nexus against the source root,
 -- where data files are mirrored, as the pools do.

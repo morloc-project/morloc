@@ -126,3 +126,14 @@ These are the user's obligation; nothing checks them, and a fold that
 breaks one may answer differently with the thread split. A step may
 mutate its accumulator: every slot starts from its own copy of init
 (FOLD-6).
+
+### STRM-10 A file or stream holds data, never a function or suspension
+Intent: ruled 2026-12-07
+Tests: spec-strm-10-2
+Code: conforms 2026-12-07
+
+A handle type (`IFile a`, `IStream a`, `OStream a`) whose element holds a
+function or a suspension is refused where the type is formed: in a pool, in
+a command the nexus evaluates, and in `@schema`. A closure names a manifold
+of one build and means nothing in a file. See INTR-2 for what a reading
+intrinsic yields.

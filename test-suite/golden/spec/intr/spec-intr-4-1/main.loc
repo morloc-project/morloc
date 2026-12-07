@@ -1,0 +1,169 @@
+-- INTR-4: @schema gives the type's hint-free canonical schema text, the
+-- same in every language, for a record with C++ and Python forms and for a
+-- recursive record, of a function value and of a record holding one, of a
+-- suspension, of functions over an opaque type and over a type variable, and
+-- @typeof gives an alias argument's type as written
+-- in the signature, in every language. Each function evaluates its
+-- intrinsic in one pool.
+module main ( ptCpp, ptPy, ptR, ptRust, ptNexus
+            , treeCpp, treePy, treeR, treeRust, treeNexus
+            , intsCpp, intsPy, intsR, intsRust, intsNexus
+            , ptsCpp, ptsPy, ptsR, ptsRust, ptsNexus
+            , fnCpp, fnPy, fnR, fnRust, fnNexus
+            , opCpp, opPy, opR, opRust, opNexus
+            , suspCpp, suspPy, suspNexus, handleFnPy, handleFnNexus, genericPy
+            )
+
+import root
+import root-cpp
+import root-py
+import root-r
+import root-rust
+
+source Cpp from "types.hpp" ("pt_id" as ptId, "tree_id" as treeId, "same" as sameCpp)
+sameCpp :: a -> a
+ptId :: Pt -> Pt
+treeId :: Tree -> Tree
+
+record Pt where
+  name :: Str
+  x :: Real
+  ys :: [Int]
+
+record Cpp => Pt = "pt_t"
+record Py => Pt = dataclass
+
+record Tree where
+  value :: Int
+  children :: [Tree]
+
+record Cpp => Tree = "tree_t"
+record Py => Tree = dataclass
+
+ptCpp :: Pt -> Str
+ptCpp p = @schema (ptId p)
+
+ptPy :: Pt -> Str
+ptPy p = @schema (idpy p)
+
+ptR :: Pt -> Str
+ptR p = @schema (idr p)
+
+ptRust :: Pt -> Str
+ptRust p = @schema (idrust p)
+
+ptNexus :: Pt -> Str
+ptNexus p = @schema p
+
+treeCpp :: Tree -> Str
+treeCpp t = @schema (treeId t)
+
+treePy :: Tree -> Str
+treePy t = @schema (idpy t)
+
+treeR :: Tree -> Str
+treeR t = @schema (idr t)
+
+treeRust :: Tree -> Str
+treeRust t = @schema (idrust t)
+
+treeNexus :: Tree -> Str
+treeNexus t = @schema t
+
+type Ints = [Int]
+type Pts = [Pt]
+
+intsCpp :: Ints -> Str
+intsCpp xs = @typeof (sameCpp xs)
+
+intsPy :: Ints -> Str
+intsPy xs = @typeof (idpy xs)
+
+intsR :: Ints -> Str
+intsR xs = @typeof (idr xs)
+
+intsRust :: Ints -> Str
+intsRust xs = @typeof (idrust xs)
+
+intsNexus :: Ints -> Str
+intsNexus xs = @typeof xs
+
+ptsCpp :: Pts -> Str
+ptsCpp ps = @typeof (sameCpp ps)
+
+ptsPy :: Pts -> Str
+ptsPy ps = @typeof (idpy ps)
+
+ptsR :: Pts -> Str
+ptsR ps = @typeof (idr ps)
+
+ptsRust :: Pts -> Str
+ptsRust ps = @typeof (idrust ps)
+
+ptsNexus :: Pts -> Str
+ptsNexus ps = @typeof ps
+
+record Op where
+  name :: Str
+  f :: Int -> Int
+
+mkOp :: Int -> Op
+mkOp x = {name = "a", f = \y -> y + x}
+
+fnCpp :: Int -> Str
+fnCpp x = sameCpp (@schema (sameCpp (\y -> y + x)))
+
+fnPy :: Int -> Str
+fnPy x = idpy (@schema (idpy (\y -> y + x)))
+
+fnR :: Int -> Str
+fnR x = idr (@schema (idr (\y -> y + x)))
+
+fnRust :: Int -> Str
+fnRust x = idrust (@schema (idrust (\y -> y + x)))
+
+fnNexus :: Int -> Str
+fnNexus x = @schema (\y -> y + x)
+
+opCpp :: Int -> Str
+opCpp x = sameCpp (@schema (sameCpp (mkOp x)))
+
+opPy :: Int -> Str
+opPy x = idpy (@schema (idpy (mkOp x)))
+
+opR :: Int -> Str
+opR x = idr (@schema (idr (mkOp x)))
+
+opRust :: Int -> Str
+opRust x = idrust (@schema (idrust (mkOp x)))
+
+opNexus :: Int -> Str
+opNexus x = @schema (mkOp x)
+
+source Py from "gen.py" ("next_int" as nextInt, "open_handle" as openHandle)
+nextInt :: Int -> <IO> Int
+
+type Handle
+type Py => Handle = "object"
+openHandle :: Int -> Handle
+
+suspCpp :: Int -> Str
+suspCpp x = sameCpp (@schema (nextInt x))
+
+suspPy :: Int -> Str
+suspPy x = idpy (@schema (nextInt x))
+
+suspNexus :: Int -> Str
+suspNexus x = @schema (nextInt x)
+
+handleFnPy :: Int -> Str
+handleFnPy x = idpy (@schema (idpy (\y -> openHandle (y + x))))
+
+handleFnNexus :: Int -> Str
+handleFnNexus x = @schema openHandle
+
+schemaOfFn :: (a -> a) -> a -> Str
+schemaOfFn f x = idpy (@schema f)
+
+genericPy :: Int -> Str
+genericPy x = schemaOfFn (\y -> y + x) x

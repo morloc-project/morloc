@@ -75,11 +75,16 @@ Generated code that a language's own tools refuse.
   `"MyBox<$1>"`, used as `Box Color`, fails "Color not declared" / "cannot
   find type `Color`". Root fix: one shared child walk for the six `seek`
   collectors in Cpp.hs and Rust.hs (briefs/A5-B4.md).
-- **A C++ schema hint keeps a form's unfilled template.** [read
-  2026-11-04, speculative] For a templated form the pool's schema strings
-  hold `<std::tuple<$1,$2>>` rather than the filled native type
-  (Serial.hs near `evaluatedType`); harmless only if nothing reads the
-  hint's text.
+- **A C++ schema hint keeps a form's unfilled template.** [reproduced
+  2026-12-07] Violates FMT-12, whose hinted text names the value's native
+  type. For a templated form the pool's schema strings hold
+  `<std::tuple<$1,$2>>` rather than the filled native type (Serial.hs
+  `addHint` takes the form's raw text; near `evaluatedType`): golden
+  spec-intr-8-1's C++ pool table holds
+  `&11<alt_t<$1,$2>>m21xj4next<alt_t<$1,$2>>?...` for `Alt Int Str`, so
+  `Alt Int Str` and `Alt Str Int` carry one hint. Filling it needs the C++
+  type renderer (Cpp.hs), which Serial.hs does not have. When fixed, FMT-12
+  returns to implemented, checked by: a_parse_keeps_its_text, a_compiled_entry_is_refused_unless_both_texts_mean_one_type, two_texts_of_one_type_are_compatible, texts_of_different_types_are_not_compatible, a_part_has_no_text, a_table_entry_writes_its_text_as_given, a_writer_copies_the_root_text, every_printed_schema_parses_and_means_its_hint_free_form, a_value_hashes_the_same_under_every_spelling_of_its_type, every_corpus_text_is_written_as_its_hint_free_canonical_text, the_canonical_writer_has_one_caller, golden:append-keeps-header, golden:ifile-reopen-canonical, golden:view-patterns, golden:view-pattern-group-layout, golden:schema-text-recursive-types, golden:spec-intr-4-1.
 - **A record field named by a C++ or Rust keyword breaks the native build.**
   [reproduced 2026-11-02] A C++ "struct" record with a field `new` or
   `this` builds a pool g++ rejects ("expected unqualified-id before

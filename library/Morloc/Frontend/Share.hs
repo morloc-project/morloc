@@ -41,6 +41,7 @@ check's guard are never moved.
 -}
 module Morloc.Frontend.Share
   ( shareBindings
+  , sequencing
   ) where
 
 import qualified Data.Map as Map

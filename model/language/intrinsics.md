@@ -17,7 +17,7 @@ Code: conforms 2026-10-21
 
 The result type of `@load`, `@read`, `@next`, `@open` and `@stdin` contains
 no suspension and no function. If inference solves it to one, the build is
-rejected and asks for an annotation.
+rejected and asks for an annotation. A file or stream never holds one (STRM-10).
 
 ### INTR-3 What `@save` or `@savej` writes, `@load` reads back equal
 Intent: ruled 2026-10-22
@@ -30,18 +30,41 @@ as an argument file is, by its bytes and the expected type: unquoted text
 is a value of a text type, and at `?T` for such a type the token `null` is
 `Null`.
 
-### INTR-4 `@schema` and `@typeof` depend only on their argument's type
-Intent: proposed
-Code: deviates (issues/values.md)
+### INTR-4 `@schema`, `@typeof`, `@lang`, `@version` and `@compiled` are constants fixed at compile time
+Intent: ruled 2026-12-07
+Tests: spec-intr-4-1, spec-intr-4-2, spec-intr-4-3, spec-intr-4-4, spec-intr-4-5, spec-intr-4-6, spec-intr-4-7, spec-intr-4-8, spec-intr-4-9, spec-intr-4-10, spec-intr-4-11
+Code: deviates (issues/values.md, @typeof of an inferred type)
 
-The argument is not evaluated. `@typeof` gives the morloc type as written in
-a signature, never a language-native name. `@schema` gives the type's hint-free
-canonical schema text (FMT-12), the same in every language.
+None of them is a function, and none is computed when the program runs:
+each is a string fixed when the program is compiled. `@schema e` and
+`@typeof e` are fixed from the type of `e`, and `e` is never evaluated; a
+binding whose every use is such an argument is never computed. A do-block
+step `y <- e` still runs for its effect.
+
+`@typeof` gives the morloc type as written in a signature, never a
+language-native name. A generic type is a type: a variable nothing
+determines is named `a`, `b`, ... in order of first appearance (`@typeof []`
+is `[a]`). `@schema` gives the type's hint-free canonical schema text
+(FMT-12), the same in every language and in the nexus; a function or
+suspension is a closure, `t3sjaau1`, wherever it appears in the type, the
+root included. A schema is always fully resolved: `@schema` of a term whose
+type holds a variable nothing determines (`@schema []`, `@schema (\y -> y)`)
+is a compile-time error naming the term, and so is `@schema` of a type
+declared only by language forms, which has no language-independent wire
+form. `@lang` gives the language of the pool where
+its value is used, `"morloc"` outside any pool; a `let` bound to `@lang`
+means `@lang` written at each use. `@version` is the compiler's version and
+`@compiled` the time of compilation, each one value across the program.
 
 ### INTR-5 `@version`, `@compiled` and `@datafile` are fixed when the program is built
 Intent: proposed
+Tests: spec-intr-5-1
 Code: deviates (issues/values.md)
 
+`@version` and `@compiled` are constants of the compilation (INTR-4).
+`@version` is the compiler's version. `@compiled` is the UTC time,
+to the second (`YYYY-MM-DDTHH:MM:SSZ`), at which compilation started; every
+pool and the nexus of one program hold the same value.
 `@datafile p` is the installed location of data file `p`, or `p` unchanged
 when the program is not installed.
 
@@ -50,7 +73,8 @@ Intent: open
 Code: unaudited
 
 `@lang` is the canonical identifier of the language that evaluates it
-(`"morloc"` outside any pool), so a program's value can depend on which
+(`"morloc"` outside any pool), a constant fixed at compile time (INTR-4),
+so a program's value can depend on which
 implementation REAL picks. Either (a) allowed, and REAL's interchangeability
 excludes `@lang`; or (b) `@lang` is restricted to positions that cannot reach
 a result, such as logging.
@@ -68,7 +92,8 @@ use is a compile-time error.
 
 ### INTR-8 `@show` and `@hash` depend only on the wire value
 Intent: proposed
-Code: conforms 2026-10-21
+Tests: spec-intr-8-1
+Code: conforms 2026-12-07
 
 A value gives the same `@show` text and the same `@hash` in every language,
 whichever text of its type's schema (FMT-12) it was read or written with.

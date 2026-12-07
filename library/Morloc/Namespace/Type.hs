@@ -117,6 +117,7 @@ module Morloc.Namespace.Type
   , mkEffectU
   , mkEffectT
   , prettyEffectSet
+  , prettyTypeWith
 
     -- * Docstring related types
   , CliOpt (..)
@@ -2047,7 +2048,12 @@ instance Pretty KTerm where
     StrConcatT x y -> "(" <> pretty x <+> "+" <+> pretty y <> ")"
 
 instance Pretty Type where
-  pretty t0 = f True t0
+  pretty = prettyTypeWith False
+
+-- | 'pretty', with an anonymous record written as its fields when @fields@
+-- holds (it otherwise renders as its placeholder name).
+prettyTypeWith :: Bool -> Type -> Doc ann
+prettyTypeWith fields t0 = f True t0
     where
       f _ (UnkT v) = pretty v
       f _ (VarT v) = pretty v
@@ -2061,6 +2067,9 @@ instance Pretty Type where
       f True (EffectT effs t) =
         "<" <> hcat (punctuate "," (map pretty (Set.toList effs))) <> ">" <+> layer t
       f _ (OptionalT t) = "?" <> f False t
+      f _ (NamT _ n _ rs)
+        | fields && (n == TV "Record" || n == anonRecordVar) =
+            "{" <> hcat (punctuate ", " [pretty k <+> "::" <+> f True t | (k, t) <- rs]) <> "}"
       -- A named type without parameters is a single token and never needs
       -- parentheses, whatever position it sits in.
       f _ (NamT _ n [] _) = pretty n

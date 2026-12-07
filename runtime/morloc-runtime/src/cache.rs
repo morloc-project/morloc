@@ -79,9 +79,9 @@ unsafe fn resolve_data_dir(errmsg: *mut *mut c_char) -> *mut c_char {
     }
 }
 
-/// Resolve `<cache_base>/data/<data_hash:016x>.dat`.
+/// Resolve `<cache_base>/data/<content_hash:016x>.dat`.
 unsafe fn resolve_data_filename(
-    data_hash: u64,
+    content_hash: u64,
     errmsg: *mut *mut c_char,
 ) -> *mut c_char {
     let dir = resolve_data_dir(errmsg);
@@ -89,7 +89,7 @@ unsafe fn resolve_data_filename(
         return ptr::null_mut();
     }
     let mut err: *mut c_char = ptr::null_mut();
-    let filename = make_cache_filename(data_hash, dir, &mut err);
+    let filename = make_cache_filename(content_hash, dir, &mut err);
     libc::free(dir as *mut c_void);
     if filename.is_null() {
         if !err.is_null() { *errmsg = err; }
@@ -406,14 +406,9 @@ unsafe fn cache_entry_is_valid(
 ///       A `PACKET_TYPE_DATA` indirection packet
 ///       (source=FILE, format=DATA, compression=NONE) whose payload is
 ///       the path to the content file.
-///   `<cache_base>/data/<data_hash:016x>.dat`
+///   `<cache_base>/data/<content_hash:016x>.dat`
 ///       A full voidstar data packet (32-byte header + SCHEMA_STRING
 ///       metadata + optional zstd payload), content-addressed.
-///
-/// `data_hash = hash_voidstar(voidstar)` -- the schema-directed
-/// structural hash -- so equal values from different call sites (any
-/// label, any pool language) collapse onto one content file
-/// regardless of allocation history.
 ///
 /// Content ordering: content file is written first (via rename), then
 /// the indirection. A crash between the two leaves an orphan content
@@ -463,7 +458,8 @@ pub(crate) unsafe fn morloc_cache_store(
         }
     };
 
-    let dat_filename = resolve_data_filename(data_hash, &mut err);
+    let content_hash = hash::xxh64_with_seed(root.text().as_bytes(), data_hash);
+    let dat_filename = resolve_data_filename(content_hash, &mut err);
     if dat_filename.is_null() {
         if !err.is_null() { *errmsg = err; }
         return false;
@@ -565,16 +561,7 @@ pub(crate) fn hash_voidstar_value(
     Ok(w.h)
 }
 
-/// A left-to-right fold of the value into one register. Every node folds
-/// its SerialType tag into the register on its first visit, so structurally
-/// distinct schemas can never share a payload hash: without it,
-/// single-element wrappings collide -- `[[1.0, 2.0]]` as `[[Real]]` walks a
-/// 1-iteration outer loop into a fixed-width inner array of 16 bytes and
-/// returns `xxh64({1.0,2.0}, 0)`, exactly the hash `[Real]` produces for
-/// `[1.0, 2.0]`. Arrays additionally mix in their size so `[[a,b]]` and
-/// `[[a],[b]]` differ even when their flat element bytes and total counts
-/// match. A back-reference folds its own tag and then the declaration's,
-/// so the key of a recursive value depends on where the schema was cut.
+/// FMT-12
 ///
 /// The register threads through the children of a container in order, so
 /// a resumed visit continues from the register as the last child left it
@@ -616,10 +603,8 @@ impl<'r> Walker<()> for HashWalk<'r> {
         // `data` points at a value laid out as that schema describes, and
         // every read is within the bounds the schema and headers give.
         let written: &'r Schema = unsafe { &*f.schema };
+        // FMT-12: a back-reference folds only the node it resolves to.
         let s = if written.serial_type == SerialType::Recur {
-            if f.idx == 0 {
-                self.h = mix(self.h, SerialType::Recur as u64);
-            }
             self.res.resolve(written)?
         } else {
             written

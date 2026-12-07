@@ -92,6 +92,7 @@ copyState oldIdx newIdx = do
       , stateInstall = stateInstall s
       , stateInstallForce = stateInstallForce s
       , stateInstallDir = stateInstallDir s
+      , stateCompiledAt = stateCompiledAt s
       , stateBuildRoot = stateBuildRoot s
       , stateStagingDir = stateStagingDir s
       , stateProgramKey = stateProgramKey s

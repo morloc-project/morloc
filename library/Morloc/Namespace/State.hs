@@ -276,6 +276,8 @@ data MorlocState = MorlocState
   , stateInstallDir :: Maybe Path
   -- ^ The build dir @<root>/<key>-build@ (where manifest.json + pools land),
   -- for both make and install. See 'stateBuildRoot' for the root.
+  , stateCompiledAt :: Maybe Text
+  -- ^ The value of every @compiled in the program: when compilation started.
   , stateBuildRoot :: Maybe Path
   -- ^ The source/install ROOT: the working directory for make, or
   -- @exe/<key>@ (a mirror of the working directory) for install. Sources
@@ -1277,6 +1279,7 @@ instance Defaultable MorlocState where
       , stateInstall = False
       , stateInstallForce = False
       , stateInstallDir = Nothing
+      , stateCompiledAt = Nothing
       , stateBuildRoot = Nothing
       , stateStagingDir = Nothing
       , stateProgramKey = Nothing

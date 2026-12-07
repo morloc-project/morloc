@@ -170,10 +170,23 @@ on 0.109.0 unless marked.
   (scalar): a multi-limb `Int` arriving in R fails "does not fit in R's
   numeric type (max 2^53 ...)"; `[[Int]]_R` is R integer, as the
   single-limb branches (:2076-2081, :2225-2227) say.
-- **`@schema` and `@typeof` evaluate their argument.** [reproduced,
-  2026-10-21] Violates INTR-4. `schemaBoom x = @schema (boom x)` with a
-  raising Python `boom` fails "run failed / boom". features-intrinsics.asc:
-  449-450 says the argument is not evaluated. Repro: /work/plans/model-audit-2026-10-21/repro/E/intr/main.loc.
+- **`@typeof` of a type reached only through inference depends on order.**
+  [reproduced 2026-12-07] Spec gap in INTR-4 ("as written in a signature"
+  says nothing of a type no signature writes). With `type Ints = [Int]`,
+  `xs :: Ints` and `ys :: [Int]`, `@typeof [xs, ys]` is `"[Ints]"` and
+  `@typeof [ys, xs]` is `"[[Int]]"`: unification keeps whichever spelling
+  it met first. Candidate answers: expand every alias in such a type, or
+  keep the alias only where the argument's type is a signature's type
+  unchanged.
+- **`@typeof` of a constrained generic term is refused.** [reproduced
+  2026-12-07] `f x = @typeof map` fails at typecheck: "the use of 'map' at
+  type (c -> b) -> a c -> a b needs Functor (a): nothing fixes f in Functor
+  (a)". Violates INTR-4 (ruling 8: `@typeof` of a generic type is legal).
+  Instance resolution runs on the argument like any term; skipping it for
+  an argument that is never evaluated is not local to the fold (it is in the
+  typechecker's constraint solving). Open design question: the text should
+  probably show the constraint, e.g. `Functor c => (a -> b) -> c a -> c b`.
+  `@schema` of such a term stays refused (not concrete).
 - **INTR-5 says a program that is not installed sees `p` unchanged.**
   [reproduced, 2026-10-23] Pools and (since 2026-10-23) the nexus join a
   literal `@datafile` path with the program's source root, installed or

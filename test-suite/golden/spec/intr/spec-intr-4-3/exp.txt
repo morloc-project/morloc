@@ -1,0 +1,9 @@
+langPy "py"
+langCpp "cpp"
+langR "r"
+langRust "rust"
+langNexus "morloc"
+langPyInCpp "py"
+langShared ["py","cpp"]
+langWhere ["py","cpp"]
+langTop ["py","cpp"]

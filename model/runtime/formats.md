@@ -73,7 +73,7 @@ index, final marker, status (0 closed, 1 paused, 2 failed, 3 repaired by
 
 ### FMT-9 A stream handle's schema names what its file stores
 Status: draft
-Tests: every_printed_schema_parses_and_means_its_hint_free_form, golden spec-strm-1-1
+Tests: golden spec-strm-1-1
 `F`, `O` or `I`, then a count (FMT-7) and that many bytes: the canonical,
 closed schema of the file's contents, `a` for `IFile a` and `[a]` for
 `IStream a` and `OStream a`. Every point that makes a handle from a path or
@@ -158,6 +158,9 @@ that tree:
 - A closure's argument and result schemas are each canonical on their own.
 - The hint-free canonical text of a type is the canonical text of its
   tree with every `<hint>` dropped.
+- A `<hint>` names the native type a pool reads the node as. Deviation:
+  a C++ hint of a templated form keeps its unfilled template
+  (compiler/issues/codegen-limits.md).
 
 Only the compiler writes schema text, with one exception below, and it
 writes only canonical text, for every schema a program uses (a stream's element `a` and its stored
@@ -176,7 +179,9 @@ type (a slice of a list) is written with the input's text. A schema a
 user gives on the command line (`--schema`) must mean the input's type, and
 the output keeps the input's header. Every comparison of two schemas (FMT-9,
 STRM-1, NOM-7) compares the parsed schemas by the types they mean, never
-their text. Where a reader takes data, an array with no fixed length
+their text. A value's hash (`@hash`, INTR-8, and a cache key) is
+computed from the type its schema means, so it is the same under every
+text of that type. Where a reader takes data, an array with no fixed length
 matches one of any length. Everything a file holds means the type its
 header names, so a writer that adds to a file (an append, a
 concatenation) takes only data whose type is the header's, array lengths
@@ -184,7 +189,8 @@ included. A value appended to a file whose header means the value's type
 keeps the file's header.
 
 ### FMT-13 A schema nests at most 128 levels
-Status: draft
+Status: implemented
+Checked by: a_text_deeper_than_a_parse_reads_is_refused, test_nesting_depth_is_capped, every_refused_corpus_text_is_refused, every_walker_survives_the_deepest_closed_tree, golden:schema-depth-limit
 
 Depth is counted as the parser counts it: each node, binder, hint and a
 handle's stored schema adds a level. The compiler refuses, at the source of

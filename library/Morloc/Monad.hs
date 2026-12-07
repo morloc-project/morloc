@@ -117,6 +117,8 @@ import Morloc.Data.Doc
 import qualified Morloc.Data.GMap as GMap
 import qualified Morloc.Data.Map as Map
 import qualified Morloc.Data.Text as MT
+import Data.Time.Clock (getCurrentTime)
+import Data.Time.Format (defaultTimeLocale, formatTime)
 import qualified Morloc.DataFiles as DF
 import qualified Morloc.LangRegistry as LR
 import qualified Morloc.Language as ML
@@ -134,11 +136,13 @@ runMorlocMonad ::
   Maybe Path -> Int -> Config -> BuildConfig -> MorlocMonad a -> IO (MorlocReturn a)
 runMorlocMonad outfile v config buildConfig ev = do
   registry <- either (\err -> ioError (userError ("Failed to build language registry: " ++ err))) return builtinLangRegistry
+  started <- getCurrentTime
   let state0 = emptyState outfile v
       state1 =
         state0
           { stateBuildConfig = buildConfig
           , stateLangRegistry = registry
+          , stateCompiledAt = Just (MT.pack (formatTime defaultTimeLocale "%Y-%m-%dT%H:%M:%SZ" started))
           }
   runMorlocStack config state1 ev
 

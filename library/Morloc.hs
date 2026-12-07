@@ -36,6 +36,7 @@ import qualified Morloc.Data.Text as MT
 import qualified Morloc.Build.Params as BP
 import qualified Data.Set as Set
 
+import Morloc.CodeGenerator.Constant (foldConstants)
 import Morloc.CodeGenerator.Docstrings (processDocstrings)
 import Morloc.CodeGenerator.EffectBoundary (checkEffectBoundaries, insertEffectBoundaries)
 import Morloc.CodeGenerator.Emit (TranslateFn, checkManifoldIds, emit, pool)
@@ -156,6 +157,7 @@ typecheck path code =
     >>= mapM autoRequire
     -- check for value contradictions between implementations
     >>= mapM F.valuecheck
+    >>= mapM foldConstants
     -- evaluate each named value once, where its uses need it
     >>= mapM shareBindings
     >>= realityCheck

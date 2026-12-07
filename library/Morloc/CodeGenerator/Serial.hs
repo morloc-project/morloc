@@ -48,6 +48,8 @@ module Morloc.CodeGenerator.Serial
   , wsConcrete
   , wsGeneral
   , wireSchema
+  , generalWireOf
+  , generalSchemaText
   , wireSchemaOf
   , checkWireSchemas
   , wireParts
@@ -393,6 +395,23 @@ wireSchema i ast = case wireSchemaE ast of
   Left (WireTooDeep d) -> Left (Rejected (AtNode i) (tooDeepMsg d))
   Left (WireBug why) -> Left (Fault (Just (AtNode i)) (MM.compilerBugMsg callStack (pretty why)))
   Right ws -> Right ws
+
+-- | The wire schema of a tree 'generalTypeToSerialAST' built, which names
+-- no concrete type, so its two texts are one.
+generalWireOf :: Int -> SerialAST -> MorlocMonad WireSchema
+generalWireOf i ast = do
+  ws <- MM.liftEither (wireSchema i ast)
+  if wsConcrete ws == wsGeneral ws
+    then return ws
+    else MM.throwCompilerBugAt i $
+      "a general type's wire schema carries a concrete-type hint:" <+> pretty (wsConcrete ws)
+
+-- | The text of @schema: the hint-free canonical schema of a general type
+-- (INTR-4).
+generalSchemaText :: Int -> Type -> MorlocMonad DT.Text
+generalSchemaText i t = do
+  requireDetermined i t
+  wsGeneral <$> (generalAstOf i t >>= generalWireOf i)
 
 -- | The wire schema of a tree taken from a type whose wire schemas were all
 -- checked when it was built ('makeSerialAST'): any fault is a compiler bug.
@@ -1809,6 +1828,11 @@ descendInto i t anc body
 handleStorage :: Int -> Anc Type -> TVar -> Type -> MorlocMonad SerialAST
 handleStorage i anc v a = do
   stored <- maybe (MM.throwCompilerBugAt i ("not a handle type:" <+> pretty v)) return (BT.handleStorageType v a)
+  scope <- MM.getGeneralScope
+  when (containsFunTIn scope stored || containsEffectTIn scope stored) $
+    MM.throwSourcedError i $
+      "A file or stream holds data, never a function or suspension, but the element type of"
+        <+> pretty (AppT (VarT v) [TyA a]) <+> "holds one"
   s <- generalTypeToSerialAST' i anc stored
   case unboundRefs s of
     [] -> return (canonicalRecIds s)
@@ -2061,11 +2085,23 @@ generalTypeToSerialAST :: Int -> Type -> MorlocMonad SerialAST
 -- The nexus evaluator runs a suspension where it is written, so an
 -- expression of type <E> T produces a T. Only the root is a suspension the
 -- evaluator runs; one nested inside a value is a closure the evaluator
--- cannot hold, and the walk below refuses it.
+-- cannot hold, and is refused here, as is a function value.
 generalTypeToSerialAST i t0 = do
   let t = case t0 of
         EffectT _ inner -> inner
         _ -> t0
+  ast <- generalAstOf i t
+  scope <- MM.getGeneralScope
+  when (containsFunTIn scope t || containsEffectTIn scope t) $
+    MM.throwSourcedError i $
+      "A command evaluated without a language pool cannot hold a function or suspension (here in a value of type"
+        <+> pretty t0 <> "); only a command that calls into a language pool can"
+  return ast
+
+-- | The wire tree of a general type, a function or suspension crossing as
+-- a closure.
+generalAstOf :: Int -> Type -> MorlocMonad SerialAST
+generalAstOf i t = do
   ast <- generalTypeToSerialAST' i [] t
   case unboundRefs ast of
     [] -> let ast' = canonicalRecIds ast in checkWireSchemasOnce ("", Left t) i ast' >> return ast'
@@ -2110,13 +2146,12 @@ generalTypeToSerialAST' i anc (VarT v)
        Nothing
          | Just unfolded <- aliasOfData scope (VarT v) -> generalTypeToSerialAST' i anc unfolded
        Nothing -> case Map.lookup v scope of
-        (Just [(_, _, _, True, _)]) -> error "Cannot handle terminal types"
+        (Just [(_, _, _, True, _)]) -> noWireForm' i v
         (Just [([], t', _, False, _)]) ->
           nameAliasNode v <$> descendInto i (VarT v) anc (\anc' -> generalTypeToSerialAST' i anc' (typeOf t'))
         (Just [_]) -> MM.throwSourcedError i $
           "cannot serialize parameterised pure morloc type:" <+> pretty v
-        Nothing -> MM.throwSourcedError i $
-          "cannot serialize unknown type variable:" <+> pretty v
+        Nothing -> noWireForm' i v
         x -> MM.throwSourcedError i $
           "cannot serialize type" <+> pretty v
             <+> "-- unexpected scope shape" <+> pretty (show x)
@@ -2165,12 +2200,30 @@ generalTypeToSerialAST' i anc t0@(NamT o v ps rs)
       descendInto i t0 anc $ \anc' ->
         SerialObject Nothing o (FV v (CV "")) (map keyArgF ps)
           <$> mapM (secondM (generalTypeToSerialAST' i anc')) rs
-generalTypeToSerialAST' i _ t@(FunT _ _) = MM.throwSourcedError i $
-  "A command evaluated without a language pool cannot hold a function value (here of type"
-    <+> pretty t <> "); import a language so the command runs in a pool"
+-- A closure's wire form does not depend on its signature, so the signature
+-- is not walked: it may hold a type with no general wire form.
+generalTypeToSerialAST' _ _ (FunT _ _) = return closureLeaf
+generalTypeToSerialAST' _ _ (EffectT _ _) = return closureLeaf
 generalTypeToSerialAST' i _ (UnkT v) = undeterminedError i [v]
 generalTypeToSerialAST' i _ t = MM.throwSourcedError i $
   "cannot serialize type:" <+> pretty t
+
+-- | A name with no general body. One declared by language forms has no
+-- language-independent wire form: no Packable instance can exist for it,
+-- since an instance needs a general representation. Any other is a type
+-- variable.
+noWireForm' :: Int -> TVar -> MorlocMonad a
+noWireForm' i v = do
+  forms <- MM.gets stateConcreteTypedefs
+  MM.throwSourcedError i $
+    if any (Map.member v) (Map.elems forms)
+      then
+        "The type" <+> squotes (pretty v)
+          <+> "has no language-independent wire form: it is declared only by language forms"
+      else "The type variable" <+> squotes (pretty v) <+> "has no wire form here: nothing fixes it to a type"
+
+closureLeaf :: SerialAST
+closureLeaf = SerialClosure [] (SerialNull (FV BT.unit (CV "")))
 
 -- | A general type in the codegen-level form, with no concrete names: the
 -- arguments a nexus node and its back-references carry, which spell their
@@ -2237,6 +2290,7 @@ resolveAliasApp i anc t0 v ts = do
           -- Vector it sizes (DIM-8); the erased body has none left to fill.
           let resolved = typeOf (instantiateParams [(tv, argU arg) | (tv, arg) <- paramPairs params ts] body)
           nameAliasNode v <$> descendInto i t0 anc (\anc' -> generalTypeToSerialAST' i anc' resolved)
+        Nothing -> noWireForm' i v
         _ -> MM.throwSourcedError i $
           "cannot serialize type" <+> pretty (AppT (VarT v) ts)
             <+> "-- no per-language alias resolution for" <+> pretty v

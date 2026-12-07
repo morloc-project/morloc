@@ -60,3 +60,10 @@ but not started, so these boundaries have no items.
   paths: Treeify.hs ~910, Valuecheck.hs ~472. Monad.hs getDocStrings
   (~662) is dead and partial. The FromJSON DepSource message lists `pkg`,
   which parseDepSource rejects (State.hs ~700).
+- [reproduced, 2026-12-07] Building a nexus-only command that is a chain
+  of n independent lets (`let a1 = [x] in ... let an = [x] in @typeof x`)
+  takes 5.5 s at n=1000 and 46 s at n=2000; n=4000 passes 120 s. About
+  cubic. `morloc typecheck` takes 0.6 s at n=2000, so the cost is in a
+  pass after the frontend's typecheck (shareBindings, realization or
+  codegen; not narrowed). No performance item covers a let chain; TYCK-2
+  and CHAIN-1/2 are its nearest relatives (model/performance).

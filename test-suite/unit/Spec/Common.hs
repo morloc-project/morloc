@@ -140,6 +140,36 @@ rejectSaying name needle code =
       (Left e, st) | MM.isDefect st e -> assertFailure $ "expected a user error, got a compiler error: " <> show e
       (Left e, _) -> assertBool ("diagnostic lacks " <> MT.unpack needle <> ": " <> show e) (needle `MT.isInfixOf` MT.pack (show e))
 
+-- | The program typechecks through the whole of 'typecheck', and some
+-- string literal in its trees is @expected@: for an intrinsic folded there.
+typecheckGivesString :: String -> MT.Text -> MT.Text -> TestTree
+typecheckGivesString name expected code =
+  testCase name $ do
+    config <- emptyConfig
+    ((x, _), _) <- MM.runMorlocMonad Nothing 0 config defaultValue (typecheck Nothing (Code code))
+    case x of
+      Left e -> assertFailure $ "expected acceptance, got: " <> show e
+      Right (gs, rs) -> do
+        let strs = concatMap strings gs <> concatMap strings rs
+        assertBool ("no string literal " <> show expected <> " among " <> show strs) (expected `elem` strs)
+  where
+    strings :: AnnoS g One c -> [MT.Text]
+    strings (AnnoS _ _ e) = case e of
+      StrS s -> [s]
+      _ -> foldExprS (\y -> strings y) e
+
+-- | 'rejectSaying' through the whole of 'typecheck', which codegen runs:
+-- for a rule checked after the frontend.
+rejectTypecheckSaying :: String -> MT.Text -> MT.Text -> TestTree
+rejectTypecheckSaying name needle code =
+  testCase name $ do
+    config <- emptyConfig
+    ((x, _), st) <- MM.runMorlocMonad Nothing 0 config defaultValue (typecheck Nothing (Code code))
+    case x of
+      Right _ -> assertFailure "expected rejection"
+      Left e | MM.isDefect st e -> assertFailure $ "expected a user error, got a compiler error: " <> show e
+      Left e -> assertBool ("diagnostic lacks " <> MT.unpack needle <> ": " <> show e) (needle `MT.isInfixOf` MT.pack (show e))
+
 -- | Generic exports whose bodies, directly and through a signed term, apply
 -- the class to a literal, and a concrete use of one.
 sig5Literal :: MT.Text

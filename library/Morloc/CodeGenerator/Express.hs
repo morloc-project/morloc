@@ -1888,6 +1888,9 @@ expressPolyExpr _ parentLang pc (AnnoS (Idx midx t) (Idx cidx lang, args) (Intri
       listExpr <- expressPolyExprWrap lang (mkIdx listE listT) listE
       return $ PolyApp (PolyExe (Idx midx (FunT [funcT, listT] t)) (builtSrcCall mapSrc)) [funcExpr, listExpr]
   expressContainer pc (Idx midx parentLang) (Idx cidx lang) args e
+-- INTR-4: @lang is the language of the pool its literal lands in.
+expressPolyExpr fr parentLang pc (AnnoS g (Idx cidx _, args) (IntrinsicS IntrLang [])) =
+  expressPolyExpr fr parentLang pc (AnnoS g (Idx cidx parentLang, args) (StrS (langName parentLang)))
 expressPolyExpr _ parentLang pc (AnnoS (Idx midx t) (Idx cidx lang, args) (IntrinsicS intr xs)) = do
   xs' <- mapM (\x@(AnnoS (Idx xi xt) _ _) -> expressPolyExprWrap lang (Idx xi xt) x) xs
   let e = PolyIntrinsic (Idx cidx t) intr xs'

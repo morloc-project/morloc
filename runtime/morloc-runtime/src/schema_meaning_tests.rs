@@ -131,7 +131,6 @@ fn hash_of(json: &str, schema: &Schema) -> u64 {
 /// INTR-8: a value hashes the same under every spelling of its type, and
 /// an element of a list hashes as it does at the root.
 #[test]
-#[ignore = "INTR-8 is not implemented: the hash folds in where a cycle is cut"]
 fn a_value_hashes_the_same_under_every_spelling_of_its_type() {
     let _shm = crate::init_test_shm();
     let mut checked = 0;
@@ -678,4 +677,69 @@ fn a_load_of_another_type_names_the_requested_root_by_its_text() {
         .expect_err("a file of another type was loaded")
         .to_string();
     assert!(e.contains("requested `a&1Xm11xi4`") && e.contains("schema `as`"), "{e}");
+}
+
+/// INTR-8, FMT-12: two types may give equal values one hash, but each
+/// cache entry is read back under the type it was stored under.
+#[test]
+fn equal_hashes_of_two_types_keep_their_own_cache_entries() {
+    use crate::test_support::{child_test, rerun_output};
+    let dir = crate::test_support::TempDir::new("cache_two_types");
+    let out = rerun_output(
+        child_test!(child_stores_equal_hashes_of_two_types),
+        &[(morloc_runtime_types::env::CACHE_BASE.name, dir.to_str().unwrap())],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
+#[ignore]
+fn child_stores_equal_hashes_of_two_types() {
+    use crate::cschema::CSchema;
+    if !crate::test_support::is_test_child() {
+        return;
+    }
+    let _shm = crate::own_test_registry();
+    let pairs = [
+        ("&11m24headi84tail?^11", "m24headi84tail?m24headi84tail?i8", r#"{"head":1,"tail":{"head":2,"tail":null}}"#),
+        ("m11ai8", "m11bi8", r#"{"a":7}"#),
+    ];
+    let mut bad = Vec::new();
+    for (k, (first, second, json)) in pairs.iter().enumerate() {
+        let table = crate::cschema::schema_table(&[(first, None), (second, None)]).unwrap();
+        let json2 = if *first == "m11ai8" { r#"{"b":7}"# } else { json };
+        let mut hashes = Vec::new();
+        for (i, (root, text)) in [(table[0] as *const CSchema, json), (table[1] as *const CSchema, &json2)].into_iter().enumerate() {
+            unsafe {
+                let v = crate::json::read_json_with_schema(text, CSchema::tree(root)).unwrap();
+                hashes.push(crate::cache::hash_voidstar_value(v as *const u8, CSchema::tree(root), 0).unwrap());
+                let mut err = std::ptr::null_mut();
+                let packet = crate::cli::argument_packet(v as *mut std::ffi::c_void, root, &mut err);
+                assert!(err.is_null());
+                let size = crate::packet_ffi::morloc_packet_size(packet, &mut err);
+                let key = (10 * k + i) as u64;
+                let ok = crate::cache::morloc_cache_store(key, c"label".as_ptr(), packet, size, root, &mut err);
+                assert!(ok, "{}", crate::error::take_reason(err));
+            }
+        }
+        assert_eq!(hashes[0], hashes[1], "{first} and {second} were meant to share a hash");
+        unsafe {
+            let root = table[1] as *const CSchema;
+            let mut err = std::ptr::null_mut();
+            let mut n = 0usize;
+            let hit = crate::cache::morloc_cache_lookup((10 * k + 1) as u64, c"label".as_ptr(), &mut n, &mut err);
+            assert!(!hit.is_null() && err.is_null(), "{}", crate::error::take_reason(err));
+            let v = crate::packet_ffi::get_morloc_data_packet_value(hit, root, &mut err);
+            if v.is_null() {
+                bad.push(format!("{second} after {first}: refused: {}", crate::error::take_reason(err)));
+                continue;
+            }
+            let got = crate::json::voidstar_to_json_string(v as _, CSchema::tree(root)).unwrap();
+            if got != json2 {
+                bad.push(format!("{second} after {first}: read {got}, stored {json2}"));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+    unsafe { libc::_exit(0) };
 }

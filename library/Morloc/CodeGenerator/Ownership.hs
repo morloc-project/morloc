@@ -744,7 +744,7 @@ readsInPlace caps keeps y body = Set.notMember y kept && all ok (universe body)
       RLN (LoopNLet z rhs b) -> not (endsIn rhs) || partLet z rhs (RLN b)
       RN (PatN _ (PatGet sel [] (NativeArgExpr s))) | names s -> not (selectorHasBracket sel) && length (ungroup sel) == 1
       RN (PatN _ app) -> not (any (\a -> case a of NativeArgExpr x -> names x; _ -> False) (toList app))
-      RN (IntrinsicN _ intr _ xs) | any names xs -> intr `elem` [IntrCtorField, IntrListElem, IntrTagTest, IntrListLenTest, IntrShow, IntrHash, IntrEq, IntrLe, IntrSchema, IntrTypeof]
+      RN (IntrinsicN _ intr _ xs) | any names xs -> intr `elem` [IntrCtorField, IntrListElem, IntrTagTest, IntrListLenTest, IntrShow, IntrHash, IntrEq, IntrLe]
       RN (IfN _ _ a b) -> not (endsIn a || endsIn b)
       RN (AppExeN _ (PapplyP _) args) -> not (any names [x | NativeArgExpr x <- args])
       RN (CoerceN _ _ x) -> not (names x)

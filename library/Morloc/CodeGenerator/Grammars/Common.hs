@@ -1069,7 +1069,7 @@ intrinsicValueTypes = unique . runIdentity . foldWithSerialManifoldM fm
     nativeExpr _ e = return $ foldlNE (<>) [] e
     convertedToWire (NativeToWireN {}) = True
     convertedToWire _ = False
-    marshals intr = intr `notElem` [IntrVersion, IntrCompiled, IntrLang, IntrDatafile]
+    marshals intr = intr /= IntrDatafile
 
 -- | 'poolTypes', with a serialized value's type taken by the given
 -- projection.

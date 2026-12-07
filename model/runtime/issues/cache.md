@@ -50,11 +50,11 @@ There is no cache spec yet; these are gaps until one is written.
 - [read] Dead hit/miss counters with a false comment (cache.rs:209-253);
   `start.json` described in run.rs:20-21, never written (golden
   `workdir-basics` skipped).
-- [reproduced, 2026-12-06] Violates INTR-8: one value hashes differently
-  under two texts of its type's schema (where a cycle is cut, or a list
-  element vs the root): cache.rs ~657-660 mixes a Recur tag into the hash.
-  `a&4Treem24kidsa^4Tree1vj` vs `&11am24kids^111vj`; 54 corpus values hash
-  two ways (schema_meaning_tests.rs, ignored test
-  a_value_hashes_the_same_under_every_spelling_of_its_type). Equal values
-  then get different cache keys and @hash results.
-
+- [read, 2026-12-07] Gap: no spec item governs how a cached value's
+  content file (`<cache_base>/data/<hash>.dat`) is named. The code names it
+  by the value's hash (INTR-8) seeded into a hash of the root's hint-free
+  text (cache.rs `morloc_cache_store`), so values of two types that hash
+  alike keep separate files (test
+  equal_hashes_of_two_types_keep_their_own_cache_entries); nothing says
+  that is required, or whether one type's text spelled two ways may share
+  a file.

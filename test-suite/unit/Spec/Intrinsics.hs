@@ -14,7 +14,65 @@ intrTests :: TestTree
 intrTests =
   testGroup
     "INTR"
-    [ rejectSaying
+    [ typecheckGivesString
+        "spec-intr-4-4"
+        "[a]"
+        [r|
+        module main (f)
+        f :: Int -> Str
+        f x = @typeof []
+        |]
+    , typecheckGivesString
+        "spec-intr-4-5"
+        "?a"
+        [r|
+        module main (f)
+        f :: Int -> Str
+        f x = @typeof Null
+        |]
+    , typecheckGivesString
+        "spec-intr-4-10"
+        "({v :: [a], w :: Int}, [b])"
+        [r|
+        module main (f)
+        f :: Int -> Str
+        f x = @typeof ({v = [], w = 1}, [])
+        |]
+    , typecheckGivesString
+        "spec-intr-4-11"
+        "{v :: Int}"
+        [r|
+        module main (f)
+        f :: Int -> Str
+        f x = @typeof {v = x}
+        |]
+    , rejectTypecheckSaying
+        "spec-intr-4-6"
+        "not determined"
+        [r|
+        module main (f)
+        f :: Int -> Str
+        f x = @schema (\y -> y)
+        |]
+    , rejectTypecheckSaying
+        "spec-intr-4-7"
+        "not determined"
+        [r|
+        module main (f)
+        f :: Int -> Str
+        f x = @schema []
+        |]
+    , rejectTypecheckSaying
+        "spec-intr-4-8"
+        "no language-independent wire form"
+        [r|
+        module main (f)
+        type Handle
+        type Py => Handle = "object"
+        f :: Handle -> Str
+        f h = @schema h
+        |]
+    , rejectSaying
         "spec-intr-9-1"
         "non-functional"
         [r|

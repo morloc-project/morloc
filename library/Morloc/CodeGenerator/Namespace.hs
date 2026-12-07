@@ -83,6 +83,7 @@ module Morloc.CodeGenerator.Namespace
   , SerialExpr (..)
   , NativeExpr (..)
   , IntrSlot (..)
+  , typeofText
   , slotSchema
   , WireSchema
   , wsConcrete
@@ -198,6 +199,8 @@ import Morloc.Namespace.Prim
 import Morloc.Namespace.State
 import Morloc.Namespace.Type hiding (Unification (..))
 import Morloc.Namespace.TypeF
+import qualified Data.Map.Strict as Map
+import Morloc.Data.Zip (zipPrefix)
 
 -- | The key of an expanded or tied occurrence of a declared type (NOM-1):
 -- its name and the arguments it carries, which are its native ones on both
@@ -886,9 +889,57 @@ data VarRead = KeptRead | LastRead
 data IntrSlot
   = NoSlot
   | SlotSchema WireSchema
-  | SlotTypeName Text
   | SlotCloseTmp
   deriving (Show, Eq, Ord)
+
+-- | The text of @typeof: the argument's general type as written (INTR-4),
+-- an anonymous record with its fields, each variable nothing determined
+-- named a, b, ... in the order the text shows it.
+typeofText :: Type -> Text
+typeofText t = render (prettyTypeWith True (rename t))
+  where
+    names = Map.fromList (zipPrefix (nubOrd (shown t)) [TV n | n <- letters])
+    letters = [T.singleton c | c <- ['a' .. 'z']] <> ["t" <> T.pack (show k) | k <- [(1 :: Int) ..]]
+    anon n = n == TV "Record" || n == anonRecordVar
+    -- the variables in the order the printer writes them
+    shown x = case x of
+      UnkT v -> [v]
+      VarT _ -> []
+      FunT ts r -> concatMap shown ts <> shown r
+      AppT f as -> shown f <> concatMap shownArg as
+      NamT _ n ps rs
+        | anon n -> concatMap (shown . snd) rs
+        | otherwise -> concatMap shownArg ps
+      EffectT _ y -> shown y
+      OptionalT y -> shown y
+    shownArg (TyA a) = shown a
+    shownArg (KiA k) = shownK k
+    shownK k = case k of
+      KUnkT v -> [v]
+      NatAddT x y -> shownK x <> shownK y
+      NatMulT x y -> shownK x <> shownK y
+      NatSubT x y -> shownK x <> shownK y
+      NatDivT x y -> shownK x <> shownK y
+      StrConcatT x y -> shownK x <> shownK y
+      _ -> []
+    rename x = case x of
+      UnkT v -> VarT (Map.findWithDefault v v names)
+      VarT _ -> x
+      FunT ts r -> FunT (map rename ts) (rename r)
+      AppT f as -> AppT (rename f) (map renameArg as)
+      NamT o v ps rs -> NamT o v (map renameArg ps) [(k, rename y) | (k, y) <- rs]
+      EffectT e y -> EffectT e (rename y)
+      OptionalT y -> OptionalT (rename y)
+    renameArg (TyA a) = TyA (rename a)
+    renameArg (KiA k) = KiA (renameK k)
+    renameK k = case k of
+      KUnkT v -> KVarT (Map.findWithDefault v v names)
+      NatAddT x y -> NatAddT (renameK x) (renameK y)
+      NatMulT x y -> NatMulT (renameK x) (renameK y)
+      NatSubT x y -> NatSubT (renameK x) (renameK y)
+      NatDivT x y -> NatDivT (renameK x) (renameK y)
+      StrConcatT x y -> StrConcatT (renameK x) (renameK y)
+      _ -> k
 
 slotSchema :: IntrSlot -> Maybe WireSchema
 slotSchema (SlotSchema ws) = Just ws

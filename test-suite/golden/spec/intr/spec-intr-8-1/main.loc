@@ -1,0 +1,37 @@
+-- INTR-8: a value hashes the same in every language. `Alt a b` holds
+-- `Alt b a`, so its hint-free type cuts its cycle at every level, while
+-- the C++ form, which names both parameters, cuts it every second level.
+module main (hashCpp, hashPy, hashR, hashRust, hashNexus, hashElems)
+
+import root
+import root-cpp
+import root-py
+import root-r
+import root-rust
+
+record Alt a b where
+  x :: Int
+  next :: ?(Alt b a)
+
+record Cpp => Alt a b = "alt_t<$1,$2>" a b
+
+source Cpp from "types.hpp" ("alt_id" as altId)
+altId :: Alt Int Str -> Alt Int Str
+
+hashCpp :: Alt Int Str -> Str
+hashCpp a = @hash (altId a)
+
+hashPy :: Alt Int Str -> Str
+hashPy a = @hash (idpy a)
+
+hashR :: Alt Int Str -> Str
+hashR a = @hash (idr a)
+
+hashRust :: Alt Int Str -> Str
+hashRust a = @hash (idrust a)
+
+hashNexus :: Alt Int Str -> Str
+hashNexus a = @hash a
+
+hashElems :: [Alt Int Str] -> [Str]
+hashElems = map (\a -> @hash (altId a))

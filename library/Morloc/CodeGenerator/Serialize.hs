@@ -980,14 +980,12 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
           ast <- Serial.makeSerialAST m lang (typeFof dataArg)
           SlotSchema <$> Serial.schemaOfHeld m lang ast
     intrinsicSchema m intr _ (dataArg:_)
-      | intr `elem` [IntrHash, IntrShow, IntrSchema, IntrEq, IntrLe] = do
+      | intr `elem` [IntrHash, IntrShow, IntrEq, IntrLe] = do
           ast <- Serial.makeSerialAST m lang (typeFof dataArg)
           SlotSchema <$> Serial.schemaOfHeld m lang ast
-    intrinsicSchema _ IntrTypeof _ (dataArg:_) =
-      -- @typeof yields the user-facing type name as a compile-time constant
-      -- string. The string is stored in the Intrinsic node's schema slot and
-      -- emitted as a literal by the translator; the argument is erased.
-      return . SlotTypeName $ renderTypeFName (typeFof dataArg)
+    intrinsicSchema m intr _ _
+      | intr `elem` [IntrSchema, IntrTypeof, IntrVersion, IntrCompiled, IntrLang] =
+          MM.throwCompilerBugAt m (pretty (intrinsicName intr) <+> "reached a pool; it is a string literal by now")
     intrinsicSchema m IntrLoad tf _ = do
       -- For @load, the result type is Try Str a; the schema is for a.
       let dataType = stripTryF tf

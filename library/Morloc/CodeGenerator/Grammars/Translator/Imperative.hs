@@ -3444,15 +3444,6 @@ lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ IntrUnpack (SlotSchema schema) [L
   sid <- lcRegisterSchema cfg schema
   innerType <- lcTypeOf cfg (typeFof origExpr)
   return $ bytesDocs {poolExpr = lcPrintExpr cfg (IIntrinsicUnpack sid innerType (IRawExpr (render (poolExpr bytesDocs))))}
--- @schema and @typeof erase their argument: the result is a compile-time
--- constant string (the schema or user-facing type name), already resolved
--- into the Intrinsic node's schema slot by Serialize.hs. Emit it as a
--- string literal and discard the data expression; the type of the
--- argument is all that matters.
-lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrSchema (SlotSchema s) [Low _ dataDocs]) =
-  return $ dataDocs {poolExpr = lcPrintExpr cfg (IStrLit Nothing (wsConcrete s))}
-lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrTypeof (SlotTypeName s) [Low _ dataDocs]) =
-  return $ dataDocs {poolExpr = lcPrintExpr cfg (IStrLit Nothing s)}
 -- @open: every handle kind opens with the schema its file stores, which
 -- the runtime checks the file against (an OStream writes it instead).
 lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ IntrOpen maySchema [Low _ pathDocs]) = do

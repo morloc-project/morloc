@@ -490,8 +490,8 @@ data Intrinsic
   | IntrVersion   -- ^ @version :: Str               -- compiler version
   | IntrCompiled  -- ^ @compiled :: Str              -- compile timestamp
   | IntrLang      -- ^ @lang    :: Str               -- current pool language
-  | IntrSchema    -- ^ @schema  :: a -> Str          -- schema string
-  | IntrTypeof    -- ^ @typeof  :: a -> Str          -- concrete type name
+  | IntrSchema    -- ^ @schema  :: a -> Str          -- hint-free schema of the general type (INTR-4)
+  | IntrTypeof    -- ^ @typeof  :: a -> Str          -- general type as written (INTR-4)
   | IntrShow      -- ^ @show   :: a -> Str           -- serialize to JSON string
   | IntrRead      -- ^ @read   :: Str -> Try Str a   -- deserialize from JSON string; pure, so it composes in `map`
   | IntrDatafile  -- ^ @datafile :: Str -> Str       -- resolve installed data file path

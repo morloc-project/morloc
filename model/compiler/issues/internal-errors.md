@@ -49,3 +49,9 @@ belong to are in /work/plans/gadt/type-audit.md.
   ErrorCall/PatternMatchFail into a located compiler-bug report, a
   HasCallStack `impossible` helper, and a test that fails if the count of
   `error`/`head`/`fromJust` in library/ goes up.
+- [read, 2026-12-07] `@eq`/`@le` of a function in a command the nexus
+  evaluates reports the nexus policy ("cannot hold a function or
+  suspension") rather than INTR-7's own message, because
+  `generalTypeToSerialAST` refuses before `checkComparable` runs
+  (Nexus.hs, the comparability check). A shared builder's policy pre-empts
+  the caller's better diagnosis (DIAG-1).
