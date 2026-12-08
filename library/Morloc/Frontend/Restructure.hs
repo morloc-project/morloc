@@ -189,7 +189,7 @@ expandStructuralTypes :: DAG MVar e ExprI -> MorlocMonad (DAG MVar e ExprI)
 expandStructuralTypes d = do
   scope <- MM.getGeneralScope
   let expandEntry (ps, body, doc, terminal, kind) =
-        (map (fmap (expandStructuralAliases scope)) ps, expandStructuralAliases scope body, doc, terminal, kind)
+        (map (fmap (expandStructuralAliases scope)) ps, expandStructuralAliases scope body, fieldEncodings scope body doc, terminal, kind)
   MM.modify' $ \st -> st
     { stateGeneralTypedefs = Map.map (map expandEntry) (stateGeneralTypedefs st)
     , stateConcreteTypedefs = Map.map (Map.map (map expandEntry)) (stateConcreteTypedefs st)
@@ -253,10 +253,24 @@ expandStructuralTypes d = do
     -- the docstrings of the alias chain at a position, nearest first
     position :: Scope -> TypeU -> ArgDocVars -> ArgDocVars
     -- A media type is checked where it is declared and read from the type
-    -- later; one carried into a signature's docs would read as written there.
+    -- later; one carried into a signature's docs would read as written
+    -- there. An encoding is carried, since the expansion leaves no name to
+    -- read it from.
     position sc t dv = case structuralAliasHead sc t of
       Just _ -> (foldl inheritArgDocVars dv (chainDocs sc (Map.size sc) t)) { docMime = docMime dv }
       Nothing -> dv
+
+    -- WIRE-13: a field's encoding may come from an alias the expansion
+    -- removes, so it is carried onto the field's own docs first.
+    fieldEncodings :: Scope -> TypeU -> ArgDoc -> ArgDoc
+    fieldEncodings sc (NamU _ _ _ entries) (ArgDocRec r fs) =
+      ArgDocRec r [(k, carry (lookup k entries) d) | (k, d) <- fs]
+      where
+        carry (Just t) d
+          | Just _ <- structuralAliasHead sc t =
+              d { docEncoding = docEncoding d <|> listToMaybe (mapMaybe docEncoding (chainDocs sc (Map.size sc) t)) }
+        carry _ d = d
+    fieldEncodings _ _ doc = doc
 
     chainDocs sc n t = case TE.headName t of
       Just v

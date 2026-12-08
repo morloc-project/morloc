@@ -1,0 +1,13 @@
+--' A build error: `@encoding` on an argument of a function not exported
+module main (f)
+import root-py
+source Py from "same.py" ("same" as f, "same" as g)
+--' Not exported
+g ::
+  --' The bytes
+  --' @encoding base64
+  [U8] ->
+  [U8]
+--' Return bytes
+f :: [U8] -> [U8]
+f x = g x

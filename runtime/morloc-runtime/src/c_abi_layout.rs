@@ -930,7 +930,7 @@ mod tests {
             twin!(ManifestReturn, "manifest_return_t", [
                 schema => "schema", type_desc => "type_desc", desc => "desc", n_desc => "n_desc",
                 constraints => "constraints", n_constraints => "n_constraints", metadata_json => "metadata_json",
-                mime => "mime",
+                mime => "mime", writer_schema => "writer_schema",
             ]),
             twin!(ManifestCmdGroup, "manifest_cmd_group_t", [
                 name => "name", desc => "desc", n_desc => "n_desc", metadata_json => "metadata_json",

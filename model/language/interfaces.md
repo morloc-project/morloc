@@ -332,7 +332,9 @@ A value whose type carries `@mime` is delivered as its bytes with that
 media type on every command interface, the CLI included: a `@mime` `Str` is its
 text, unquoted, and a `@mime` byte vector its bytes. This holds for a
 command's own value and for an action's output, on stdout or in a file.
-On the CLI, `-f` or `-p` names another form instead.
+On the CLI, `-f` or `-p` names another form instead. `@encoding`
+(WIRE-13) is independent of it: a byte vector carrying both is its bytes by
+default and a base64 string when written as JSON.
 
 
 ### IFACE-25 An advertised input schema takes what the reader takes
@@ -345,4 +347,4 @@ JSON form the spec gives its type, such as both forms of a byte list
 (WIRE-12). As far as JSON Schema can say it, the schema refuses what the
 reader refuses: a sized integer carries its bounds and a `Vector n` its
 length, in either byte-list form. A result's schema admits the form the
-writer writes.
+writer writes, a base64 string where `@encoding` reaches (WIRE-13).

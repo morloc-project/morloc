@@ -148,6 +148,7 @@ module Morloc.Namespace.Type
   , isInternalTerminalName
   , ArgDoc (..)
   , ArgDocVars (..)
+  , JsonEncoding (..)
   , inheritArgDocVars
   , ExprTypeE (..)
 
@@ -914,10 +915,16 @@ data ArgDocVars = ArgDocVars
   , docWith :: [WithSpec]
   , docParse :: [ParseSpec]
   , docMime :: Maybe Text
+  , docEncoding :: Maybe JsonEncoding
+    -- ^ `@encoding`: the JSON form writers give a byte list (WIRE-13)
   , docEpilogues :: [[Text]]
     -- ^ `@epilogue` blocks: verbatim lines printed at the foot of the
     -- command's help, after its argument and return blocks
   }
+  deriving (Show, Ord, Eq)
+
+-- | A JSON form a writer may give a value in place of its default one.
+data JsonEncoding = EncodingBase64
   deriving (Show, Ord, Eq)
 
 -- | Docstring variables with each one unset in the first taken from the
@@ -945,6 +952,7 @@ inheritArgDocVars r1 r2 =
     , docWith = if null (docWith r1) then docWith r2 else docWith r1
     , docParse = docParse r1
     , docMime = docMime r1 <|> docMime r2
+    , docEncoding = docEncoding r1 <|> docEncoding r2
     , docEpilogues = if null (docEpilogues r1) then docEpilogues r2 else docEpilogues r1
     }
 
@@ -1013,6 +1021,7 @@ instance Defaultable ArgDocVars where
       , docWith = []
       , docParse = []
       , docMime = Nothing
+      , docEncoding = Nothing
       , docEpilogues = []
       }
 

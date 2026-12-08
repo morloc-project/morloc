@@ -1,0 +1,10 @@
+--' A build error: `@encoding` with a value other than base64
+module main (f)
+import root-py
+source Py from "same.py" ("same" as f)
+--' Return bytes
+f ::
+  [U8] ->
+  --' The bytes
+  --' @encoding hex
+  [U8]

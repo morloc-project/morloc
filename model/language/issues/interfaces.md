@@ -22,6 +22,17 @@ re-checked.
   IFACE-25 follows once IFACE-9 rules the non-finite form; the reader's
   extra spellings may be narrowed then.
 
+## Media types (IFACE-19)
+
+- **An action's output ignores its handler's `@mime`.** [read 2026-12-08]
+  IFACE-19 delivers a `@mime` value as its bytes, but an action's entries
+  (`mlcp_`, `mlcr_`) are synthesized without signatures, so their media
+  type is whatever inference leaves, not the handler's return docstring or
+  alias. `@encoding` takes an action's return from the handler's written
+  signature (CodeGenerator/Nexus.hs `inheritOutputOrigins`); `@mime` should
+  take it from the same place, once it is ruled that an action's output is
+  delivered as its handler's return says.
+
 ## Commands (IFACE-3, IFACE-16)
 
 - **The working directory a relative path resolves against is unstated

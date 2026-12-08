@@ -1,0 +1,11 @@
+--' A build error: `@encoding` on a constructor
+module main (f)
+import root-py
+source Py from "same.py" ("same" as f)
+data Mode
+  --' A mode
+  --' @encoding base64
+  = Fast
+  | Slow
+--' Return a mode
+f :: Mode -> Mode

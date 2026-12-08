@@ -16,7 +16,7 @@ use crate::sys::{
     abs2rel, mlc_materialize_own_subpacket_from_bytes, mlc_materialize_subpacket_from_bytes,
     mlc_stdio_build_stream_header,
     mlc_stdio_slot_kind, mlc_stdio_slot_schema, mlc_write_raw_subpacket, print_voidstar_jsonl,
-    print_voidstar_raw_batches, shfree, shmalloc, voidstar_to_json_string,
+    print_voidstar_raw_batches, shfree, shmalloc, voidstar_to_written_json,
 };
 
 fn take_err(errmsg: *mut c_char) -> String {
@@ -331,7 +331,7 @@ unsafe fn emit_subpacket_with(
     bytes: &[u8],
     root: &Arc<SchemaRoot>,
     what: &str,
-    render: unsafe extern "C" fn(*const c_void, *const CSchema, *mut *mut c_char) -> i32,
+    render: impl FnOnce(*const c_void, *const CSchema, *mut *mut c_char) -> i32,
 ) -> Result<(), WriteError> {
     let (vs, value_c, _) = materialize(bytes, root, Origin::Program)?;
     let mut err: *mut c_char = std::ptr::null_mut();
@@ -350,9 +350,11 @@ unsafe fn emit_subpacket_with(
     Ok(())
 }
 
-/// Emit one sub-packet as JSON lines to fd 1 (constant memory).
-pub unsafe fn emit_subpacket_jsonl(bytes: &[u8], root: &Arc<SchemaRoot>) -> Result<(), WriteError> {
-    emit_subpacket_with(bytes, root, "jsonl emit", print_voidstar_jsonl)
+/// Emit one sub-packet as JSON lines to fd 1 (constant memory), with the
+/// writer schema `writer` (WIRE-13) when there is one.
+pub unsafe fn emit_subpacket_jsonl(bytes: &[u8], root: &Arc<SchemaRoot>, writer: Option<&std::ffi::CStr>) -> Result<(), WriteError> {
+    let writer = writer.map_or(std::ptr::null(), |w| w.as_ptr());
+    emit_subpacket_with(bytes, root, "jsonl emit", |v, s, e| print_voidstar_jsonl(v, s, writer, e))
 }
 
 /// Emit one sub-packet of render results verbatim to fd 1 (the `-f raw`
@@ -383,7 +385,7 @@ pub unsafe fn emit_subpacket_raw(frame: Frame<'_>, head_len: usize, root: &Arc<S
         morloc_runtime_types::RAW_PIPE_CLOSED => Err(WriteError::BrokenPipe),
         morloc_runtime_types::RAW_NOT_HANDLED => {
             drop(out);
-            emit_subpacket_with(&frame.joined(), root, "raw emit", print_voidstar_raw_batches)
+            emit_subpacket_with(&frame.joined(), root, "raw emit", |v, s, e| print_voidstar_raw_batches(v, s, e))
         }
         _ => Err(WriteError::Other(format!("raw emit: {}", take_err(err)))),
     }
@@ -428,12 +430,12 @@ fn json_array_body(s: &str) -> Result<std::ops::Range<usize>, String> {
     Ok(start..start + body.len())
 }
 
-/// Render one sub-packet's `[T]` as JSON; empty `inner` for an empty
-/// sub-packet.
-pub unsafe fn subpacket_json_inner(bytes: &[u8], root: &Arc<SchemaRoot>, origin: Origin) -> Result<JsonInner, String> {
+/// Render one sub-packet's `[T]` as JSON, with the writer schema `writer`
+/// (WIRE-13) when there is one; empty `inner` for an empty sub-packet.
+pub unsafe fn subpacket_json_inner(bytes: &[u8], root: &Arc<SchemaRoot>, origin: Origin, writer: Option<&std::ffi::CStr>) -> Result<JsonInner, String> {
     let (vs, value_c, _) = materialize(bytes, root, origin)?;
     let mut err: *mut c_char = std::ptr::null_mut();
-    let s_ptr = voidstar_to_json_string(vs.0, value_c, &mut err);
+    let s_ptr = voidstar_to_written_json(vs.0, value_c, writer.map_or(std::ptr::null(), |w| w.as_ptr()), &mut err);
     free_cschemas(value_c);
     drop(vs);
     if s_ptr.is_null() {

@@ -69,6 +69,10 @@ module Morloc.CodeGenerator.Serial
   , closureTuple
   , schemaGraph
   , schemaRootForm
+  , WriterMark (..)
+  , WriterFault (..)
+  , writerSchemaText
+  , recordNames
   , schemaOfHeld
   , WireShape (..)
   , WireScalar (..)
@@ -471,6 +475,72 @@ wireParts = go Set.empty
       SerialOStream _ x -> Just x
       SerialIStream _ x -> Just x
       _ -> Nothing
+
+-- | Where a return's own `@encoding` reaches (WIRE-13): its value, or the
+-- elements of the list a stream writes, or nowhere.
+data WriterMark = MarkValue | MarkElements | MarkNone
+  deriving (Eq, Show)
+
+-- | Why a writer schema cannot be made.
+data WriterFault
+  = -- | An `@encoding` reaches a value that is not a byte list: the record
+    -- and field it is written on, or Nothing for the return itself.
+    WriterNotBytes (Maybe (TVar, Key))
+  | WriterFault WireFault
+  deriving (Eq, Show)
+
+-- | The names of the records in a tree.
+recordNames :: SerialAST -> [TVar]
+recordNames ast = Set.toList (Set.fromList [v | SerialObject _ k (FV v _) _ _ <- serialSubtrees ast, k /= NamTable])
+
+-- | The text JSON writers read a value's encodings from (WIRE-13): the
+-- general text with a @base64@ hint on each byte list an `@encoding`
+-- reaches, or Nothing when none reaches one. A field's encoding holds
+-- wherever its record occurs. The hint reads back only here, so no
+-- language's type can be taken for it.
+writerSchemaText :: WriterMark -> Map.Map TVar (Set.Set Key) -> SerialAST -> Either WriterFault (Maybe DT.Text)
+writerSchemaText mark fields ast = do
+  marked <- markRoot ast >>= walk
+  if marked == ast
+    then return Nothing
+    else do
+      graph <- either (Left . WriterFault . WireBug) Right (schemaGraph writerHint marked)
+      (t, d) <- either (Left . WriterFault . WireBug) Right (canonicalSchemaText graph)
+      if d > maxSchemaDepth then Left (WriterFault (WireTooDeep d)) else return (Just t)
+  where
+    marker = FV (TV "@encoding base64") (CV "@encoding base64")
+    writerHint v = if v == marker then "<base64>" else ""
+
+    markRoot a = case mark of
+      MarkNone -> Right a
+      MarkValue -> asBytes Nothing a
+      MarkElements -> case a of
+        SerialList r v d e -> SerialList r v d <$> asBytes Nothing e
+        _ -> Left (WriterNotBytes Nothing)
+
+    asBytes at a = case a of
+      SerialOptional v inner -> SerialOptional v <$> asBytes at inner
+      SerialPack v (p, inner) -> (\x -> SerialPack v (p, x)) <$> asBytes at inner
+      SerialList r _ d e | isByte e -> Right (SerialList r marker d e)
+      _ -> Left (WriterNotBytes at)
+
+    isByte e = case e of
+      SerialPrim _ PU8 -> True
+      SerialPack _ (_, inner) -> isByte inner
+      _ -> False
+
+    walk a = case a of
+      SerialObject r k fv@(FV v _) ps rs | k /= NamTable -> do
+        rs' <- mapM (\(key, x) -> walk x >>= \x' -> if Set.member key (Map.findWithDefault Set.empty v fields)
+                                                      then (,) key <$> asBytes (Just (v, key)) x'
+                                                      else Right (key, x')) rs
+        Right (SerialObject r k fv ps rs')
+      SerialList r v d e -> SerialList r v d <$> walk e
+      SerialTuple r v xs -> SerialTuple r v <$> mapM walk xs
+      SerialOptional v x -> SerialOptional v <$> walk x
+      SerialPack v (p, x) -> (\x' -> SerialPack v (p, x')) <$> walk x
+      SerialVariant r v ps own arms -> SerialVariant r v ps own <$> mapM (\(n, xs) -> (,) n <$> mapM walk xs) arms
+      _ -> Right a
 
 -- | The hint the runtime reads a tree's root with (@\<list\>@, or empty),
 -- and whether the root is a list.

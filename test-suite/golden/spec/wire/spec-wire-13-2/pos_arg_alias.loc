@@ -1,0 +1,13 @@
+--' Spec WIRE-13: an argument ignores an `@encoding` its alias carries
+--'
+--' `@encoding` is a build error off a byte list, on an argument or a
+--' function, on a declaration other than an alias, and with a value other
+--' than `base64`; an argument whose alias carries it reads as any other.
+module main (f)
+import root-py
+source Py from "same.py" ("same" as f)
+--' Bytes written as base64
+--' @encoding base64
+type B64 = [U8]
+--' An argument inherits the alias's encoding and ignores it
+f :: B64 -> [U8]

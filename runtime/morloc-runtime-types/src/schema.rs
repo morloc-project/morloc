@@ -417,6 +417,45 @@ impl SchemaRoot {
     }
 }
 
+/// The tree a JSON writer walks to write a value in the forms its
+/// `@encoding` directives chose (WIRE-13): the value's type with a `base64`
+/// hint on each byte list written as base64, and no other hint.
+#[derive(Debug)]
+pub struct WriterSchema {
+    tree: Schema,
+}
+
+impl WriterSchema {
+    /// Read `text` as a writer schema of values of type `of`.
+    pub fn parse(text: &str, of: &Schema) -> Result<WriterSchema, MorlocError> {
+        let tree = parse_schema(text)?;
+        if !writer_hints_only(&tree) {
+            return Err(MorlocError::Schema(format!(
+                "writer schema {text:?} has a hint other than `base64` on a byte list"
+            )));
+        }
+        if !schemas_equivalent(&tree, of) {
+            return Err(MorlocError::Schema(format!(
+                "writer schema {text:?} does not describe the value it is to write"
+            )));
+        }
+        Ok(WriterSchema { tree })
+    }
+
+    pub fn tree(&self) -> &Schema {
+        &self.tree
+    }
+}
+
+fn writer_hints_only(s: &Schema) -> bool {
+    let hint_ok = match s.hint.as_deref() {
+        None => true,
+        Some("base64") => s.is_byte_list(),
+        Some(_) => false,
+    };
+    hint_ok && s.parameters.iter().all(writer_hints_only)
+}
+
 fn has_hints(s: &Schema) -> bool {
     s.hint.is_some() || s.parameters.iter().any(has_hints)
 }
@@ -1383,6 +1422,33 @@ fn texts_compatible(a: &str, b: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_writer_schema_is_the_value_type_with_base64_on_byte_lists() {
+        let of = parse_schema("m21x<numpy>au11yau1").unwrap();
+        for t in ["m21x<base64>au11yau1", "m21x<base64>au11y<base64>au1", "m21xau11yau1"] {
+            assert!(WriterSchema::parse(t, &of).is_ok(), "{t}");
+        }
+        let wrong = [
+            "m21x<hex>au11yau1",
+            "m21x<numpy>au11yau1",
+            "m21xa<base64>u11yau1",
+            "m21xau21yau1",
+            "m21x<base64>au11zau1",
+            "m21x<base64>au11yau1u1",
+            "m2<base64>1xau11yau1",
+        ];
+        for t in wrong {
+            assert!(WriterSchema::parse(t, &of).is_err(), "{t}");
+        }
+        let fixed = parse_schema("a:3u1").unwrap();
+        assert!(WriterSchema::parse("<base64>a:3u1", &fixed).is_ok());
+        assert!(WriterSchema::parse("<base64>a:4u1", &fixed).is_err());
+        assert!(WriterSchema::parse("<base64>au1", &fixed).is_err());
+        let nested = parse_schema("?au1").unwrap();
+        assert!(WriterSchema::parse("?<base64>au1", &nested).is_ok());
+        assert!(WriterSchema::parse("<base64>?au1", &nested).is_err());
+    }
+
     #[test]
     fn from_u32_names_every_kind_and_nothing_else() {
         for &k in SerialType::ALL {

@@ -139,22 +139,24 @@ static DAEMON_MODE: std::sync::atomic::AtomicBool =
 /// the packet formats pass the bytes through so the footer's sub-packet
 /// index stays true. stderr is unaffected (it stays raw stream-packet
 /// framing).
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct RenderCfg {
     format: OutputFormat,
+    /// The writer schema (WIRE-13) of the stream's batches.
+    writer: Option<Arc<std::ffi::CString>>,
 }
 
 // Mutable (not OnceLock) because a `render` terminal flag is resolved AFTER
 // `start` runs, and must retarget streamed stdout to the raw format before the
 // pool begins streaming (which happens later still, during dispatch).
 static RENDER_CFG: Mutex<RenderCfg> =
-    Mutex::new(RenderCfg { format: OutputFormat::Json });
+    Mutex::new(RenderCfg { format: OutputFormat::Json, writer: None });
 
 fn render_cfg() -> RenderCfg {
     RENDER_CFG
         .lock()
-        .map(|g| *g)
-        .unwrap_or(RenderCfg { format: OutputFormat::Json })
+        .map(|g| g.clone())
+        .unwrap_or(RenderCfg { format: OutputFormat::Json, writer: None })
 }
 
 /// Retarget the streamed-stdout output format. Used by the dispatcher to
@@ -163,6 +165,18 @@ pub fn set_output_format(format: OutputFormat) {
     if let Ok(mut g) = RENDER_CFG.lock() {
         g.format = format;
     }
+}
+
+/// Write the stream's batches with the writer schema `writer` (WIRE-13).
+pub fn set_stream_writer(writer: Option<&str>) -> Result<(), String> {
+    let writer = match writer {
+        Some(w) => Some(Arc::new(std::ffi::CString::new(w).map_err(|_| "the stream's writer schema holds a NUL byte".to_string())?)),
+        None => None,
+    };
+    if let Ok(mut g) = RENDER_CFG.lock() {
+        g.writer = writer;
+    }
+    Ok(())
 }
 
 /// The format streamed stdout is written in now.
@@ -194,7 +208,7 @@ pub fn start(tmpdir: &str, output_format: OutputFormat, daemon: bool) {
     static INIT: Once = Once::new();
     INIT.call_once(|| {
         if let Ok(mut g) = RENDER_CFG.lock() {
-            *g = RenderCfg { format: output_format };
+            g.format = output_format;
         }
         NEXUS_PID.store(std::process::id() as i32, std::sync::atomic::Ordering::Release);
         set_daemon_mode(daemon);
@@ -700,8 +714,8 @@ fn do_write(slot_id: i64, frame: crate::stdio_bridge::Frame<'_>) -> Reply {
     }
 
     let result: Result<(), br::WriteError> = (|| -> Result<(), br::WriteError> {
-        // CLI-21: a stream's value is the list of its elements, so a stream
-        // of bytes is one byte list, one JSON-lines item.
+        // A stream's value is the list of its elements, so a stream of bytes
+        // is one byte list, one JSON-lines item (CLI-21).
         let one_item = matches!(cfg.format, OutputFormat::Jsonl)
             && slot_root(&mut slot, slot_id).map_err(br::WriteError::Other)?.tree().is_byte_list();
         match cfg.format {
@@ -729,7 +743,7 @@ fn do_write(slot_id: i64, frame: crate::stdio_bridge::Frame<'_>) -> Reply {
             OutputFormat::Jsonl if !one_item => {
                 if is_data {
                     let root = slot_root(&mut slot, slot_id).map_err(br::WriteError::Other)?;
-                    unsafe { br::emit_subpacket_jsonl(&frame.joined(), &root) }
+                    unsafe { br::emit_subpacket_jsonl(&frame.joined(), &root, cfg.writer.as_deref().map(|w| w.as_c_str())) }
                 } else {
                     Ok(()) // footer: jsonl has no closing frame
                 }
@@ -745,7 +759,7 @@ fn do_write(slot_id: i64, frame: crate::stdio_bridge::Frame<'_>) -> Reply {
             OutputFormat::Json | OutputFormat::Jsonl => {
                 if is_data {
                     let root = slot_root(&mut slot, slot_id).map_err(br::WriteError::Other)?;
-                    let inner = unsafe { br::subpacket_json_inner(&frame.joined(), &root, br::Origin::Program) }?;
+                    let inner = unsafe { br::subpacket_json_inner(&frame.joined(), &root, br::Origin::Program, cfg.writer.as_deref().map(|w| w.as_c_str())) }?;
                     if !slot.json_open {
                         unsafe { br::write_bytes_to_fd(slot.fd, b"[") }?;
                         slot.json_open = true;

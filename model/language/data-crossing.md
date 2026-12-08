@@ -126,3 +126,27 @@ bits are errors. JSON escapes are decoded before the base64, and a
 `Vector n U8` must decode to n bytes. The default writer writes the
 integer list. Base64 is written in the standard alphabet with padding, and
 binary table cells are written so.
+
+### WIRE-13 `@encoding base64` makes JSON writers write a byte list as base64
+Intent: ruled 2026-12-07
+Tests: spec-wire-13-1, spec-wire-13-2
+Code: conforms 2026-12-08
+
+`@encoding base64` makes every JSON writer of a command, on every
+interface, write a byte list as a base64 string (WIRE-12) where it reaches:
+the value of a return whose docstring or type alias (DOC-3) carries it,
+through an optional or an effect; each element of a stream whose return
+carries it; and a record field whose docstring or type alias carries it,
+wherever the record occurs in what a command writes, at every depth. A byte
+list it does not reach, including an element of a list returned under it,
+is written as the integer list. The JSON Schema of the command's output
+says which form each byte list takes. It is a build error where it reaches
+a value that is not a byte list, when written in an argument's or a
+function's docstring, on a constructor or on any declaration but a type
+alias, and with a value other than `base64`; an argument whose alias
+carries it ignores it. A command whose argument is read by `@parse` writes
+as it does without one. An action (`@with`) writes as its handler's return
+says, on a fresh run, on a saved output and with `@parse`. It never changes
+reading. It is independent of `@mime` (IFACE-19): `@mime` decides whether a
+value is delivered as bytes, and `@encoding` decides the JSON form of a
+byte list whenever one is written as JSON.

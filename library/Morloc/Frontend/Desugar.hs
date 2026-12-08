@@ -400,7 +400,7 @@ argDocDirectiveKeys =
   , "arg", "true", "false", "return"
   , "source", "form", "check.<kind>"
   , "list.source", "list.form", "list.check.<kind>"
-  , "with", "render", "parse", "mime", "epilogue"
+  , "with", "render", "parse", "mime", "encoding", "epilogue"
   ]
 
 -- | Whether a docstring key names a directive of an argument or signature.
@@ -862,6 +862,9 @@ processArgDocLines = finalize . foldl step ([], [], defaultValue, Nothing)
         ["mime"] -> case parseMediaType v of
           Right mt -> (errs, ws, d {docMime = Just mt})
           Left e   -> (errs <> ["in `@mime " <> v <> "`: " <> e], ws, d)
+        ["encoding"] -> case T.strip v of
+          "base64" -> (errs, ws, d {docEncoding = Just EncodingBase64})
+          _ -> (errs <> ["in `@encoding " <> v <> "`: the one encoding is `base64`"], ws, d)
         ("table" : _ : _) ->
           (errs <> ["`@" <> k <> "`: the `@table.` directives are reserved, and none is defined yet"], ws, d)
         _ ->
@@ -1088,6 +1091,7 @@ namTypeDocs declPos locEntries = do
   recDocs <- lookupDocsAt declPos
   recDocVars <- docLinesD declPos recDocs
   rejectDeclDirectivesHere declPos "a record declaration" recDocVars
+  rejectEncodingHere declPos "a record declaration" recDocVars
   fieldDocs <-
     mapM
       (\(loc, k, _) -> do
@@ -1108,6 +1112,7 @@ dataTypeDocs declPos ctors = do
   typeDocs <- lookupDocsAt declPos
   typeVars <- docLinesD declPos typeDocs
   rejectDeclDirectivesHere declPos "a data declaration" typeVars
+  rejectEncodingHere declPos "a data declaration" typeVars
   ctorDocs <-
     mapM
       (\(lead, tok, name, _) -> do
@@ -1151,6 +1156,7 @@ rejectDirectivesOnCtor pos name v =
       , ("with", not (null (docWith v)))
       , ("parse", not (null (docParse v)))
       , ("mime", isJust (docMime v))
+      , ("encoding", isJust (docEncoding v))
       , ("epilogue", not (null (docEpilogues v)))
       ]
 
@@ -1174,6 +1180,15 @@ rejectWithHere pos ctx v = do
 -- `@epilogue`, `@parse`) in a docstring that is not part of one.
 rejectDeclDirectivesHere :: Pos -> Text -> ArgDocVars -> D ()
 rejectDeclDirectivesHere pos ctx v = rejectWithHere pos ctx v >> rejectParseHere pos ctx v
+
+-- | `@encoding` reaches a byte list through a return, a record field or a
+-- type alias (WIRE-13); anywhere else it reaches none.
+rejectEncodingHere :: Pos -> Text -> ArgDocVars -> D ()
+rejectEncodingHere pos ctx v = case docEncoding v of
+  Nothing -> return ()
+  Just _ -> dfail pos . T.unpack $
+    "`@encoding` is not allowed on " <> ctx
+      <> "; it may only appear on a return, a record field or a type alias."
 
 -- | `@parse` describes how one command argument is read at the command line,
 -- so it belongs only in that argument's docstring.
@@ -3196,6 +3211,8 @@ desugarTopLevel (Loc sp (CSigE name sigType)) = do
   mapM_ (rejectWithHere (startPos sp) "an argument-level docstring") argDocs
   rejectParseHere (startPos sp) "a signature preamble" cmdDoc
   rejectParseHere (startPos sp) "a return value" (last argDocs)
+  rejectEncodingHere (startPos sp) "a function's docstring" cmdDoc
+  mapM_ (rejectEncodingHere (startPos sp) "an argument's docstring") (drop 1 (reverse argDocs))
   let t' = quantifyType t
       doc = ArgDocSig cmdDoc (init argDocs) (last argDocs)
       (labels, t'') = extractLabels t'
@@ -3597,6 +3614,7 @@ desugarTypeDef sp (CstNewtype (v, vs) t ders) = do
   docs <- lookupDocsAt (startPos sp)
   docVars <- if null docs then return defaultValue else docLinesD (startPos sp) docs
   rejectDeclDirectivesHere (startPos sp) "a newtype declaration" docVars
+  rejectEncodingHere (startPos sp) "a newtype declaration" docVars
   checkHeaderLabels (startPos sp) v vs t
   e <- freshExprSpan sp (TypE (ExprTypeE Nothing v vs t (ArgDocAlias docVars) TypedefNewtype))
   withPack <- newtypeDerives v vs (unlabelU t) ders
@@ -3613,6 +3631,7 @@ desugarTypeDef sp (CstTypeAliasForward (v, vs)) = do
   docs <- lookupDocsAt (startPos sp)
   docVars <- if null docs then return defaultValue else docLinesD (startPos sp) docs
   rejectDeclDirectivesHere (startPos sp) "a primitive type declaration" docVars
+  rejectEncodingHere (startPos sp) "a primitive type declaration" docVars
   e <- freshExprSpan sp (TypE (ExprTypeE Nothing v vs t (ArgDocAlias docVars) TypedefPrimitive))
   return [e]
 desugarTypeDef sp (CstDataDef (v, vs) ctors ders) = do
@@ -3757,6 +3776,8 @@ desugarSigItem (CstSigItem pos name sigType) = do
   cmdDoc <- docLinesD pos docs
   (cs, argDocs, t) <- desugarSigType pos sigType
   mapM_ (rejectDeclDirectivesHere pos "a class method signature") argDocs
+  rejectEncodingHere pos "a class method signature" cmdDoc
+  mapM_ (rejectEncodingHere pos "a class method signature") argDocs
   let wrappedT = quantifyType t
       (labels, wrappedT') = extractLabels wrappedT
       doc = ArgDocSig cmdDoc (init argDocs) (last argDocs)

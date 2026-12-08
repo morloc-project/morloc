@@ -161,7 +161,7 @@ treeify d
             -- Root the companions of every command the root exports. A
             -- companion already among the root's exports (a command the
             -- root defines itself) is rooted there.
-            (companions, replayPlans, streamElems, parseSlots) <- rootCompanions d k exports
+            (companions, replayPlans, streamElems, parseSlots, companionOf, actionSigs) <- rootCompanions d k exports
             let companionExports =
                   [ e | e@(_, m) <- companions, not (Set.member m exportedNames) ]
                 exports' = exports ++ companionExports
@@ -190,6 +190,8 @@ treeify d
                     , stateReplayPlans = replayPlans
                     , stateParseSlots = parseSlots
                     , stateStreamElems = Map.union streamElems (stateStreamElems s)
+                    , stateCompanionOf = Map.union companionOf (stateCompanionOf s)
+                    , stateActionSigs = Map.union actionSigs (stateActionSigs s)
                     }
               )
 
@@ -234,19 +236,23 @@ rootCompanions ::
     , Map.Map EVar ReplayPlan
     , Map.Map EVar TypeU
     , Map.Map EVar [Int]
+    , Map.Map EVar (EVar, CompanionRole)
+    , Map.Map (EVar, MT.Text) (EVar, EType)
     )
 rootCompanions d root exports = do
   made <- MM.gets stateModuleCommands
   found <- mapM (forExport made) exports
   return
-    ( concat [cs | (cs, _, _, _) <- found]
-    , Map.unions [ps | (_, ps, _, _) <- found]
-    , Map.unions [ss | (_, _, ss, _) <- found]
-    , Map.unions [ws | (_, _, _, ws) <- found]
+    ( concat [cs | (cs, _, _, _, _, _) <- found]
+    , Map.unions [ps | (_, ps, _, _, _, _) <- found]
+    , Map.unions [ss | (_, _, ss, _, _, _) <- found]
+    , Map.unions [ws | (_, _, _, ws, _, _) <- found]
+    , Map.unions [os | (_, _, _, _, os, _) <- found]
+    , Map.unions [as | (_, _, _, _, _, as) <- found]
     )
   where
     forExport made (_, v) = case definitionOf root v of
-      Nothing -> return ([], Map.empty, Map.empty, Map.empty)
+      Nothing -> return ([], Map.empty, Map.empty, Map.empty, Map.empty, Map.empty)
       Just (m, orig) -> do
         let mc = Map.lookup m made
             roles = maybe [] (Map.findWithDefault [] orig . mcCompanions) mc
@@ -254,7 +260,12 @@ rootCompanions d root exports = do
             streams = maybe Map.empty mcStreamElems mc
             exported = Map.fromList [(n, i) | (i, n) <- moduleExportTerms m]
         cs <- mapM (rootOne m orig v exported) roles
-        let renamed = (orig, v) : [(companionName orig r, companionName v r) | r <- roles]
+        -- A parse entry streams what the command or action it parses for
+        -- streams.
+        let streamOf (RoleParse Nothing) = orig
+            streamOf (RoleParse (Just long)) = companionName orig (RoleAction long)
+            streamOf r = companionName orig r
+            renamed = (orig, v) : [(streamOf r, companionName v r) | r <- roles]
         return
           ( cs
           , Map.fromList
@@ -265,6 +276,12 @@ rootCompanions d root exports = do
           , Map.fromList
               [ (new, t) | (old, new) <- renamed, Just t <- [Map.lookup old streams] ]
           , maybe Map.empty (Map.singleton v) (Map.lookup orig . mcParseSlots =<< mc)
+          , Map.fromList [(companionName v r, (v, r)) | r <- roles]
+          , Map.fromList
+              [ ((v, long), et)
+              | ((parent, long), et) <- maybe [] (Map.toList . mcActionSigs) mc
+              , parent == orig
+              ]
           )
 
     rootOne :: MVar -> EVar -> EVar -> Map.Map EVar Int -> CompanionRole -> MorlocMonad (Int, EVar)

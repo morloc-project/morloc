@@ -2138,6 +2138,9 @@ data CmdDocSet = CmdDocSet
     -- from a `@mime`-annotated return type alias; drives how output bytes are
     -- labeled downstream (MCP content blocks, HTTP Content-Type). Nothing when
     -- the return type carries no media type.
+  , cmdDocRetEncoding :: Maybe JsonEncoding
+    -- the JSON form writers give the return value (WIRE-13), from the
+    -- return's docstring or its type's alias chain
   , cmdDocTerminals :: [WithSpec]
     -- terminal-action declarations (`--' @with`) attached to this command.
     -- Empty for internal / synthesized entries and for commands without any

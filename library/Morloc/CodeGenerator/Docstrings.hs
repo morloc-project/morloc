@@ -28,6 +28,8 @@ module Morloc.CodeGenerator.Docstrings
   , validateArgShape
   , validateCmdArg
   , resolveNestedTypes
+  , fieldEncodings
+  , returnEncoding
   , shapeName
   , underOptional
   ) where
@@ -226,6 +228,7 @@ processArgDoc i (FunT ts t) (ArgDocSig cmddoc argdocs0 retdoc) = do
       , cmdDocArgs = cmdargs
       , cmdDocRet = (t', getReturnDesc retdoc' (docReturn cmddoc))
       , cmdDocRetMime = getReturnMime retdoc'
+      , cmdDocRetEncoding = docEncoding (argDocTop retdoc')
       , cmdDocTerminals = docWith cmddoc
       , cmdDocEpilogues = docEpilogues cmddoc
       }
@@ -241,6 +244,7 @@ processArgDoc i t (ArgDocSig cmddoc [] retdoc) = do
       , cmdDocArgs = []
       , cmdDocRet = (t', getReturnDesc retdoc' (docReturn cmddoc))
       , cmdDocRetMime = getReturnMime retdoc'
+      , cmdDocRetEncoding = docEncoding (argDocTop retdoc')
       , cmdDocTerminals = docWith cmddoc
       , cmdDocEpilogues = docEpilogues cmddoc
       }
@@ -260,6 +264,7 @@ processArgDoc i t (ArgDocAlias r) = do
       , cmdDocArgs = []
       , cmdDocRet = (t', [])
       , cmdDocRetMime = getReturnMime r'
+      , cmdDocRetEncoding = docEncoding (argDocTop r')
       , cmdDocTerminals = []
       , cmdDocEpilogues = docEpilogues r
       }
@@ -281,6 +286,7 @@ processArgDoc i t r = do
           , cmdDocArgs = cmdargs
           , cmdDocRet = (t', [])
           , cmdDocRetMime = Nothing
+          , cmdDocRetEncoding = Nothing
           , cmdDocTerminals = []
           , cmdDocEpilogues = []
           }
@@ -328,6 +334,33 @@ rejectAuthoredMime loc r = case docMime r of
     loc <> "docstring directive '@mime' can only be attached to a type"
       <> " definition, not to a function, argument, or return."
   Nothing -> return ()
+
+-- | The `@encoding` a signature's return carries, written on it or through
+-- its type's aliases.
+returnEncoding :: Int -> EType -> MorlocMonad (Maybe JsonEncoding)
+returnEncoding i et = case edocs et of
+  ArgDocSig _ _ retdoc -> do
+    let rt = case typeOf (etype et) of
+          FunT _ r -> r
+          r -> r
+    (_, d) <- reduceArgDoc i rt (ArgDocAlias retdoc)
+    return (docEncoding (argDocTop d))
+  _ -> return Nothing
+
+-- | The record fields JSON writers give another form (WIRE-13): each field
+-- whose docstring, or whose type's alias chain, carries `@encoding`.
+fieldEncodings :: Int -> TVar -> MorlocMonad [(Key, JsonEncoding)]
+fieldEncodings i v = do
+  scope <- MM.getGeneralScope
+  case Map.lookup v scope of
+    Just [(_, typeOf -> NamT _ _ _ fields, ArgDocRec _ rs, _, TypedefNewtype)] -> do
+      let fieldEncoding (k, t) (_, r) = do
+            (_, d) <- reduceArgDocFrom (Set.singleton v) i t (ArgDocAlias r)
+            return (k, docEncoding (argDocTop d))
+      encs <- zipWithSameM fieldEncoding fields rs
+      return [(k, e) | (k, Just e) <- encs]
+    Just (_ : _ : _) -> MM.throwRejected $ "Multiple definitions for record '" <> pretty (unTVar v) <> "'"
+    _ -> return []
 
 getReturnDesc :: ArgDoc -> Maybe Text -> [Text]
 getReturnDesc _ (Just ret) = [ret]
@@ -414,10 +447,31 @@ reduceArgDocFrom seen i (NamT o v ps (map snd -> ts)) (ArgDocRec arg rs) = do
         return ((k, t'), (k, argDocTop d))
   entries <- zipWithSameM reduceField ts rs
   return (NamT o v ps (map fst entries), ArgDocRec arg (map snd entries))
+-- An alias applied to types inherits as a bare alias does (DOC-3); its
+-- body, with the arguments in place, is reduced for the aliases it names.
+reduceArgDocFrom seen i t@(AppT (VarT v) _) (ArgDocAlias r)
+  | Set.member v seen = return (t, ArgDocAlias r)
+  | otherwise = do
+      scope <- MM.getGeneralScope
+      case (Map.lookup v scope, TE.expandHeadOnly scope (type2typeu t)) of
+        (Just [(_, _, ArgDocAlias parent, _, TypedefAlias)], Just body) -> do
+          case (docMime r, docMime parent) of
+            (Just a, Just b)
+              | a /= b -> MM.throwRejected $
+                  "Conflicting media types for type alias '" <> pretty (unTVar v)
+                    <> "': '" <> pretty a <> "' and '" <> pretty b <> "'"
+            _ -> return ()
+          (_, d) <- reduceArgDocFrom (Set.insert v seen) i (typeOf body) (ArgDocAlias (inheritArgDocVars r parent))
+          return (t, ArgDocAlias (argDocTop d))
+        _ -> return (t, ArgDocAlias r)
 -- An argument that may be omitted is documented as the type it holds.
 reduceArgDocFrom seen i (OptionalT t) arg = do
   (t', arg') <- reduceArgDocFrom seen i t arg
   return (OptionalT t', arg')
+-- An effectful value is documented as the value it gives.
+reduceArgDocFrom seen i (EffectT es t) arg = do
+  (t', arg') <- reduceArgDocFrom seen i t arg
+  return (EffectT es t', arg')
 reduceArgDocFrom _ _ t r = return (t, r)
 
 -- | The variables at the top of any docstring shape.

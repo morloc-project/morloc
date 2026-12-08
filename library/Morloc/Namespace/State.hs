@@ -241,6 +241,12 @@ data MorlocState = MorlocState
   -- ^ For each streaming command, the batch type it writes to standard
   -- output: @[a]@ for its @Collect a@ result (STRM-7), recorded before the
   -- result is erased to @()@.
+  , stateCompanionOf :: Map.Map EVar (EVar, CompanionRole)
+  -- ^ Each companion of a program command, by its name: the command and
+  -- what it does for it.
+  , stateActionSigs :: Map.Map (EVar, Text) (EVar, EType)
+  -- ^ Each action of a program command, by the command and its long flag:
+  -- the handler and its signature as written.
   , stateManifoldConfig :: Map Int ManifoldConfig
   , stateLogTemplate :: Maybe LogTemplate
   -- ^ Program-wide log message template from the main module's YAML
@@ -505,6 +511,9 @@ data ModuleCommands = ModuleCommands
   , mcParseSlots :: Map.Map EVar [Int]
   -- ^ keyed by command: the arguments its parse entry saves (see
   -- 'stateParseSlots')
+  , mcActionSigs :: Map.Map (EVar, Text) (EVar, EType)
+  -- ^ keyed by command and action long flag: the handler and its signature
+  -- as written
   }
   deriving (Show)
 
@@ -1261,6 +1270,8 @@ instance Defaultable MorlocState where
       , stateName = Map.empty
       , stateTermDocs = Map.empty
       , stateStreamElems = Map.empty
+      , stateCompanionOf = Map.empty
+      , stateActionSigs = Map.empty
       , stateModuleCommands = Map.empty
       , stateParseSlots = Map.empty
       , stateReplayPlans = Map.empty

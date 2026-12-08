@@ -1,0 +1,11 @@
+--' A build error: `@encoding` on a field of 16-bit integers
+module main (f)
+import root-py
+source Py from "same.py" ("same" as f)
+record Wide where
+  --' Not bytes
+  --' @encoding base64
+  xs :: [U16]
+record Py => Wide = dict
+--' Return a record
+f :: Wide -> Wide

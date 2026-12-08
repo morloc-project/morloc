@@ -1627,7 +1627,11 @@ readProgram _moduleName modulePath sourceCode pstate dag = do
     Right (result, finalState) -> do
       dag' <- insertModules filename (psSourceMap finalState) dag result
       return (attachGroupAnnotations tokens groupToks dag', finalState)
-    Left err ->
+    Left err
+      -- An error from desugaring a program that parses as written is its
+      -- own; reading the source another way would only hide it.
+      | parsesAsIs tokens pstate' -> Left (pePos err, showParseError filename err)
+      | otherwise ->
       -- Strategy 2: wrap in module, patch trailing expr as __expr__ assignment.
       let wrappedCode = "module main (*)\n" <> sourceCode
       in case lexMorloc filename wrappedCode of

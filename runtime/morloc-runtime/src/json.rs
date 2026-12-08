@@ -5,7 +5,7 @@
 #![deny(clippy::cast_possible_wrap, clippy::cast_sign_loss, clippy::cast_possible_truncation)]
 
 use crate::error::MorlocError;
-use crate::schema::{Schema, SerialType};
+use crate::schema::{Schema, SerialType, WriterSchema};
 use crate::shm::{self, AbsPtr, Array, RelPtr, RELNULL};
 use crate::walk::{self, Frame, Stack, Visit, Walker};
 use serde_json::value::RawValue;
@@ -1115,23 +1115,57 @@ const BUFWRITER_CAPACITY: usize = 64 * 1024;
 /// indentation; scalars ignore it.
 type Pretty = Option<usize>;
 
+/// The tree a JSON writer walks: the value's schema, giving every value its
+/// default form, or a writer schema of it, giving the forms its `@encoding`
+/// directives chose (WIRE-13).
+#[derive(Clone, Copy)]
+pub enum Form<'a> {
+    Default(&'a Schema),
+    Written(&'a WriterSchema),
+}
+
+impl<'a> Form<'a> {
+    /// The writer schema `writer` of values of `schema`, or the default form
+    /// when there is none.
+    pub fn of(schema: &'a Schema, writer: Option<&'a WriterSchema>) -> Form<'a> {
+        writer.map_or(Form::Default(schema), Form::Written)
+    }
+
+    fn tree(self) -> &'a Schema {
+        match self {
+            Form::Default(s) => s,
+            Form::Written(w) => w.tree(),
+        }
+    }
+
+    fn encoded(self) -> bool {
+        matches!(self, Form::Written(_))
+    }
+}
+
 /// The value as indented JSON.
 #[cfg(test)]
 pub(crate) fn pretty_json_string(ptr: AbsPtr, schema: &Schema) -> Result<String, MorlocError> {
     let mut buf: Vec<u8> = Vec::new();
-    to_json(ptr, schema, &mut buf, Some(0))?;
+    to_json(ptr, Form::Default(schema), &mut buf, Some(0))?;
     Ok(String::from_utf8(buf).expect("JSON output is UTF-8"))
 }
 
-/// Streaming JSON writer: emits into `w` without building the output.
-pub fn write_json(ptr: AbsPtr, schema: &Schema, w: &mut dyn Write) -> Result<(), MorlocError> {
-    to_json(ptr, schema, w, None)
+/// Streaming JSON writer: emits into `w`, in the forms `form` gives,
+/// without building the output.
+pub fn write_json_as(ptr: AbsPtr, form: Form, w: &mut dyn Write) -> Result<(), MorlocError> {
+    to_json(ptr, form, w, None)
 }
 
 /// The value as an owned JSON String.
 pub fn voidstar_to_json_string(ptr: AbsPtr, schema: &Schema) -> Result<String, MorlocError> {
+    voidstar_to_json_string_as(ptr, Form::Default(schema))
+}
+
+/// `voidstar_to_json_string` in the forms `form` gives.
+pub fn voidstar_to_json_string_as(ptr: AbsPtr, form: Form) -> Result<String, MorlocError> {
     let mut buf: Vec<u8> = Vec::new();
-    write_json(ptr, schema, &mut buf)?;
+    write_json_as(ptr, form, &mut buf)?;
     String::from_utf8(buf).map_err(|e| err(&format!("json utf8: {}", e)))
 }
 
@@ -1153,12 +1187,13 @@ pub unsafe fn is_top_null(ptr: AbsPtr, schema: &Schema) -> bool {
     }
 }
 
+/// The value as JSON on stdout, in the forms `form` gives.
 ///
 /// # Safety
 ///
-/// `ptr` must point to a live voidstar value of `schema`.
-pub unsafe fn print_voidstar(ptr: AbsPtr, schema: &Schema, keep_null: bool) -> Result<(), MorlocError> {
-    write_to_stdout(ptr, schema, keep_null, None)
+/// `ptr` must point to a live voidstar value of `form`'s schema.
+pub unsafe fn print_voidstar_as(ptr: AbsPtr, form: Form, keep_null: bool) -> Result<(), MorlocError> {
+    write_to_stdout(ptr, form, keep_null, None)
 }
 
 /// JSON-lines: one element per line. Streams element-by-element so
@@ -1172,17 +1207,18 @@ pub unsafe fn print_voidstar(ptr: AbsPtr, schema: &Schema, keep_null: bool) -> R
 ///
 /// # Safety
 ///
-/// `ptr` must point to a live voidstar value of `schema`.
-pub unsafe fn print_voidstar_jsonl(ptr: AbsPtr, schema: &Schema) -> Result<(), MorlocError> {
+/// `ptr` must point to a live voidstar value of `form`'s schema.
+pub unsafe fn print_voidstar_jsonl_as(ptr: AbsPtr, form: Form) -> Result<(), MorlocError> {
     let mut w = io::BufWriter::with_capacity(BUFWRITER_CAPACITY, io::stdout().lock());
-    unsafe { write_jsonl(ptr, schema, &mut w) }?;
+    unsafe { write_jsonl(ptr, form, &mut w) }?;
     map_io(w.flush())
 }
 
 /// # Safety
 ///
-/// `ptr` must point to a live voidstar value of `schema`.
-unsafe fn write_jsonl(ptr: AbsPtr, schema: &Schema, w: &mut dyn Write) -> Result<(), MorlocError> {
+/// `ptr` must point to a live voidstar value of `form`'s schema.
+unsafe fn write_jsonl(ptr: AbsPtr, form: Form, w: &mut dyn Write) -> Result<(), MorlocError> {
+    let schema = form.tree();
     match schema.serial_type {
         SerialType::Array if !schema.is_byte_list() => {
             let r = unsafe { ShmReader::new(ptr) };
@@ -1196,13 +1232,13 @@ unsafe fn write_jsonl(ptr: AbsPtr, schema: &Schema, w: &mut dyn Write) -> Result
             // back-reference inside an element still resolves.
             let res = crate::recur::Resolver::new(schema);
             for i in 0..arr.size {
-                to_json_under(&res, unsafe { data.add(i * es.width) }, es, w, None)?;
+                to_json_under(&res, unsafe { data.add(i * es.width) }, es, form.encoded(), w, None)?;
                 map_io(w.write_all(b"\n"))?;
             }
             Ok(())
         }
         SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum => {
-            to_json(ptr, schema, w, None)?;
+            to_json(ptr, form, w, None)?;
             map_io(w.write_all(b"\n"))
         }
     }
@@ -1334,8 +1370,9 @@ pub fn voidstar_raw_to_bytes(ptr: AbsPtr, schema: &Schema) -> Result<Vec<u8>, Mo
 
 /// # Safety
 ///
-/// `ptr` must point to a live voidstar value of `schema`.
-pub unsafe fn pretty_print_voidstar(ptr: AbsPtr, schema: &Schema, keep_null: bool) -> Result<(), MorlocError> {
+/// `ptr` must point to a live voidstar value of `form`'s schema.
+pub unsafe fn pretty_print_voidstar_as(ptr: AbsPtr, form: Form, keep_null: bool) -> Result<(), MorlocError> {
+    let schema = form.tree();
     // A top-level String prints as its unescaped body.
     if let SerialType::String = schema.serial_type {
         if !keep_null && is_top_null(ptr, schema) { return Ok(()); }
@@ -1344,16 +1381,16 @@ pub unsafe fn pretty_print_voidstar(ptr: AbsPtr, schema: &Schema, keep_null: boo
         map_io(w.write_all(b"\n"))?;
         return map_io(w.flush());
     }
-    write_to_stdout(ptr, schema, keep_null, Some(0))
+    write_to_stdout(ptr, form, keep_null, Some(0))
 }
 
-fn write_to_stdout(ptr: AbsPtr, schema: &Schema, keep_null: bool, pretty: Pretty)
+fn write_to_stdout(ptr: AbsPtr, form: Form, keep_null: bool, pretty: Pretty)
     -> Result<(), MorlocError>
 {
     // SAFETY: forwarded from this function's own contract.
-    if !keep_null && unsafe { is_top_null(ptr, schema) } { return Ok(()); }
+    if !keep_null && unsafe { is_top_null(ptr, form.tree()) } { return Ok(()); }
     let mut w = io::BufWriter::with_capacity(BUFWRITER_CAPACITY, io::stdout().lock());
-    to_json(ptr, schema, &mut w, pretty)?;
+    to_json(ptr, form, &mut w, pretty)?;
     map_io(w.write_all(b"\n"))?;
     map_io(w.flush())
 }
@@ -1370,9 +1407,10 @@ fn map_io<T>(r: io::Result<T>) -> Result<T, MorlocError> {
 }
 
 /// Write the value at `ptr` as JSON.
-fn to_json(ptr: AbsPtr, schema: &Schema, w: &mut dyn Write, pretty: Pretty) -> Result<(), MorlocError> {
+fn to_json(ptr: AbsPtr, form: Form, w: &mut dyn Write, pretty: Pretty) -> Result<(), MorlocError> {
+    let schema = form.tree();
     let res = crate::recur::Resolver::new(schema);
-    to_json_under(&res, ptr, schema, w, pretty)
+    to_json_under(&res, ptr, schema, form.encoded(), w, pretty)
 }
 
 /// Write the value at `ptr`, whose schema is a node of the tree `res`
@@ -1381,10 +1419,11 @@ fn to_json_under<'r>(
     res: &crate::recur::Resolver<'r>,
     ptr: AbsPtr,
     schema: &'r Schema,
+    encoded: bool,
     w: &mut dyn Write,
     pretty: Pretty,
 ) -> Result<(), MorlocError> {
-    let mut jw = JsonWalk { res, w };
+    let mut jw = JsonWalk { res, w, encoded };
     let mut st = Stack::new();
     st.enter(schema, ptr, pretty);
     walk::run(&mut jw, &mut st)
@@ -1397,6 +1436,8 @@ fn to_json_under<'r>(
 struct JsonWalk<'a, 'r> {
     res: &'a crate::recur::Resolver<'r>,
     w: &'a mut dyn Write,
+    /// The tree is a writer schema, whose hints choose forms (WIRE-13).
+    encoded: bool,
 }
 
 impl<'a, 'r> JsonWalk<'a, 'r> {
@@ -1441,6 +1482,21 @@ impl<'a, 'r> JsonWalk<'a, 'r> {
     }
 }
 
+/// Write `bytes` as a JSON string of padded standard base64 (WIRE-12).
+fn write_base64(w: &mut dyn Write, bytes: &[u8]) -> Result<(), MorlocError> {
+    use base64::Engine;
+    const CHUNK: usize = 3 * 16 * 1024;
+    let mut buf = [0u8; CHUNK / 3 * 4];
+    map_io(w.write_all(b"\""))?;
+    for chunk in bytes.chunks(CHUNK) {
+        let n = base64::engine::general_purpose::STANDARD
+            .encode_slice(chunk, &mut buf)
+            .map_err(|e| err(&format!("base64: {e}")))?;
+        map_io(w.write_all(&buf[..n]))?;
+    }
+    map_io(w.write_all(b"\""))
+}
+
 /// The depth children of a container at `pretty` print at.
 fn child_pretty(pretty: Pretty) -> Pretty {
     pretty.map(|d| d + 1)
@@ -1455,6 +1511,7 @@ impl<'a, 'r> Walker<Pretty> for JsonWalk<'a, 'r> {
         };
         let r = unsafe { ShmReader::new(f.data as *mut u8) };
         match s.serial_type {
+            SerialType::Array if self.encoded && s.hint.as_deref() == Some("base64") => false,
             SerialType::Array => {
                 let arr = r.read_array(0);
                 !(arr.size == 0 || arr.data == RELNULL)
@@ -1584,6 +1641,16 @@ impl<'a, 'r> Walker<Pretty> for JsonWalk<'a, 'r> {
                         "json stream-handle: unsupported tag {}", tag,
                     )));
                 }
+            }
+            SerialType::Array if self.encoded && schema.hint.as_deref() == Some("base64") => {
+                let arr = r.read_array(0);
+                let bytes: &[u8] = if arr.size == 0 || arr.data == RELNULL {
+                    &[]
+                } else {
+                    // SAFETY: a byte list's body is `size` bytes in shared memory.
+                    unsafe { std::slice::from_raw_parts(shm::rel2abs(arr.data)?, arr.size) }
+                };
+                write_base64(w, bytes)?;
             }
             SerialType::Array => {
                 let arr = r.read_array(0);
@@ -2090,13 +2157,61 @@ mod tests {
             let schema = parse_schema(schema_str).unwrap();
             let ptr = read_json_with_schema(json, &schema).unwrap();
             let mut buf = Vec::new();
-            unsafe { write_jsonl(ptr, &schema, &mut buf) }.unwrap();
+            unsafe { write_jsonl(ptr, Form::Default(&schema), &mut buf) }.unwrap();
             String::from_utf8(buf).unwrap()
         };
         assert_eq!(lines("au1", "[1,2,3]"), "[1,2,3]\n");
         assert_eq!(lines("a:2u1", "[1,2]"), "[1,2]\n");
         assert_eq!(lines("aau1", "[[1],[2,3]]"), "[1]\n[2,3]\n");
         assert_eq!(lines("au2", "[1,2]"), "1\n2\n");
+    }
+
+    /// WIRE-13: a writer schema writes its marked byte lists as padded
+    /// standard base64 and every other value as the default writer does;
+    /// only a writer schema's hints choose a form.
+    #[test]
+    fn a_writer_schema_writes_its_marked_byte_lists_as_base64() {
+        let _shm = setup();
+        let written = |schema_str: &str, writer: &str, json: &str| {
+            let schema = parse_schema(schema_str).unwrap();
+            let ws = WriterSchema::parse(writer, &schema).unwrap();
+            let ptr = read_json_with_schema(json, &schema).unwrap();
+            let flat = voidstar_to_json_string_as(ptr, Form::Written(&ws)).unwrap();
+            let mut lines = Vec::new();
+            unsafe { write_jsonl(ptr, Form::Written(&ws), &mut lines) }.unwrap();
+            let mut pretty = Vec::new();
+            to_json(ptr, Form::Written(&ws), &mut pretty, Some(0)).unwrap();
+            (flat, String::from_utf8(lines).unwrap(), String::from_utf8(pretty).unwrap())
+        };
+        let (flat, lines, pretty) = written("au1", "<base64>au1", "[104,105]");
+        assert_eq!(flat, r#""aGk=""#);
+        assert_eq!(lines, "\"aGk=\"\n");
+        assert_eq!(pretty, r#""aGk=""#);
+        assert_eq!(written("au1", "<base64>au1", "[]").0, r#""""#);
+        assert_eq!(written("a:3u1", "<base64>a:3u1", "[255,254,253]").0, r#""//79""#);
+        assert_eq!(written("?au1", "?<base64>au1", "[1]").0, r#""AQ==""#);
+        assert_eq!(written("?au1", "?<base64>au1", "null").0, "null");
+        assert_eq!(
+            written("m21x<numpy>au11yau1", "m21x<base64>au11yau1", r#"{"x":[1,2,3],"y":[1,2,3]}"#).0,
+            r#"{"x":"AQID","y":[1,2,3]}"#
+        );
+        assert_eq!(
+            written("aau1", "a<base64>au1", "[[1],[2,3]]").1,
+            "\"AQ==\"\n\"AgM=\"\n"
+        );
+        assert_eq!(
+            written("&11m21b<base64>au11na^11", "&11m21b<base64>au11na^11", r#"{"b":[1],"n":[{"b":[2],"n":[]}]}"#).0,
+            r#"{"b":"AQ==","n":[{"b":"Ag==","n":[]}]}"#
+        );
+        let big: Vec<u8> = (0..200_000u32).map(|i| (i * 7 % 251) as u8).collect();
+        let json = serde_json::to_string(&big).unwrap();
+        use base64::Engine;
+        let want = format!("\"{}\"", base64::engine::general_purpose::STANDARD.encode(&big));
+        assert_eq!(written("au1", "<base64>au1", &json).0, want);
+
+        let hinted = parse_schema("<base64>au1").unwrap();
+        let ptr = read_json_with_schema("[1,2]", &hinted).unwrap();
+        assert_eq!(voidstar_to_json_string(ptr, &hinted).unwrap(), "[1,2]");
     }
 
     /// WIRE-12: malformed base64 is refused rather than guessed at.
@@ -2289,7 +2404,7 @@ mod tests {
         let expected = voidstar_to_json_string(p, &s).unwrap();
 
         let mut sink: Vec<u8> = Vec::new();
-        write_json(p, &s, &mut sink).unwrap();
+        write_json_as(p, Form::Default(&s), &mut sink).unwrap();
         assert_eq!(String::from_utf8(sink).unwrap(), expected);
     }
 
@@ -2299,7 +2414,7 @@ mod tests {
         let s = parse_schema("ai4").unwrap();
         let p = read_json_with_schema("[1,2,3,4,5]", &s).unwrap();
         let mut sink = PipeAfter { remaining: 0, written: Vec::new() };
-        let r = write_json(p, &s, &mut sink);
+        let r = write_json_as(p, Form::Default(&s), &mut sink);
         assert!(
             matches!(r, Err(MorlocError::PipeClosed)),
             "expected PipeClosed, got {:?}", r,
@@ -2313,7 +2428,7 @@ mod tests {
         let s = parse_schema("ai4").unwrap();
         let p = read_json_with_schema("[100,200,300,400,500,600]", &s).unwrap();
         let mut sink = PipeAfter { remaining: 4, written: Vec::new() };
-        let r = write_json(p, &s, &mut sink);
+        let r = write_json_as(p, Form::Default(&s), &mut sink);
         assert!(
             matches!(r, Err(MorlocError::PipeClosed)),
             "expected PipeClosed after partial write, got {:?}", r,

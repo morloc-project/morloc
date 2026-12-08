@@ -244,7 +244,7 @@ unsafe fn dispatch_request(
     use crate::ipc_ffi::send_and_receive_over_socket;
     use crate::packet_ffi::get_morloc_data_packet_error_message;
     use crate::packet_ffi::get_morloc_data_packet_value;
-    use crate::json_ffi::voidstar_to_json_string;
+    use crate::json_ffi::voidstar_to_written_json;
     use crate::arrow_ffi::arrow_to_json_string;
     use crate::eval_ffi::morloc_eval;
 
@@ -406,7 +406,7 @@ unsafe fn dispatch_request(
                         if returns_table {
                             arrow_to_json_string(result_abs as *const c_void, e)
                         } else {
-                            voidstar_to_json_string(result_abs as *const c_void, return_schema as *const CSchema, e)
+                            voidstar_to_written_json(result_abs as *const c_void, return_schema as *const CSchema, cmd.ret.writer_schema, e)
                         }
                     })
                     .map_err(internal)?;
@@ -552,9 +552,10 @@ unsafe fn dispatch_request(
                                 let json = if returns_table {
                                     arrow_to_json_string(packet_value as *const c_void, &mut err)
                                 } else {
-                                    voidstar_to_json_string(
+                                    voidstar_to_written_json(
                                         packet_value as *const c_void,
                                         return_schema as *const CSchema,
+                                        cmd.ret.writer_schema,
                                         &mut err,
                                     )
                                 };

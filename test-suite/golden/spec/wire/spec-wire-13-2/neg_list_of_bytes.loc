@@ -1,0 +1,10 @@
+--' A build error: `@encoding` on a list of byte lists
+module main (f)
+import root-py
+source Py from "same.py" ("same" as f)
+--' Return byte lists
+f ::
+  [[U8]] ->
+  --' A list of byte lists is not a byte list
+  --' @encoding base64
+  [[U8]]

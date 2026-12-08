@@ -23,7 +23,7 @@
 use serde_json::{json, Map, Value};
 
 use morloc_manifest::{Arg, Check, Command, FormAtom, Manifest, SourceAtom};
-use morloc_runtime_types::schema::{Schema, SchemaRoot, SerialType};
+use morloc_runtime_types::schema::{Schema, SchemaRoot, SerialType, WriterSchema};
 use std::sync::Arc;
 
 use crate::schemas::render_schema_type;
@@ -91,6 +91,9 @@ pub(crate) fn base64_pattern(n: Option<usize>) -> String {
 pub(crate) enum Dir {
     Input,
     Output,
+    /// Output read from a writer schema (WIRE-13), whose `base64` hints
+    /// say which byte lists are written as base64.
+    Written,
 }
 
 /// The JSON Schema of an argument's value.
@@ -101,6 +104,83 @@ fn schema_to_json_schema(s: &Schema) -> Value {
 /// Convert a parsed wire [`Schema`] into a JSON Schema value. Sibling to
 /// [`crate::schemas::render_schema_type`]; walks the same tree.
 fn json_schema(s: &Schema, dir: Dir) -> Value {
+    match (s.serial_type, s.name.as_deref()) {
+        (SerialType::Recur, Some(n)) => json!({ "$ref": format!("#{}", anchor_name(n)) }),
+        (_, Some(n)) => {
+            let mut v = json_schema_node(s, dir);
+            if let Value::Object(m) = &mut v {
+                m.insert("$anchor".into(), Value::String(anchor_name(n)));
+            }
+            v
+        }
+        _ => json_schema_node(s, dir),
+    }
+}
+
+/// A JSON Schema anchor for a recursive declaration's name.
+fn anchor_name(n: &str) -> std::string::String {
+    let body: std::string::String = n
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+        .collect();
+    format!("r{body}")
+}
+
+/// `json_schema` as a whole schema resource, its anchors scoped.
+fn schema_resource(s: &Schema, dir: Dir) -> Value {
+    let mut v = json_schema(s, dir);
+    scope_anchors(&mut v);
+    v
+}
+
+/// Give every `$anchor` in a schema resource a name of its own, and each
+/// `$ref` the name of the nearest enclosing anchor it names. Declarations
+/// from different schemas reuse names, and a recursive reference only ever
+/// refers to an enclosing declaration. Keywords whose values are instances
+/// are not schemas and are left alone.
+fn scope_anchors(v: &mut Value) {
+    fn walk(v: &mut Value, scopes: &mut Vec<(std::string::String, std::string::String)>, n: &mut usize) {
+        match v {
+            Value::Object(m) => {
+                let declared = match m.get("$anchor") {
+                    Some(Value::String(a)) => Some(a.clone()),
+                    _ => None,
+                };
+                if let Some(a) = &declared {
+                    *n += 1;
+                    let fresh = format!("{a}_{n}");
+                    m.insert("$anchor".into(), Value::String(fresh.clone()));
+                    scopes.push((a.clone(), fresh));
+                }
+                if let Some(Value::String(r)) = m.get_mut("$ref") {
+                    if let Some(target) = r.strip_prefix('#') {
+                        if let Some((_, fresh)) = scopes.iter().rev().find(|(a, _)| a == target) {
+                            *r = format!("#{fresh}");
+                        }
+                    }
+                }
+                for (k, child) in m.iter_mut() {
+                    match (k.as_str(), child) {
+                        ("$anchor" | "$ref" | "default" | "const" | "enum" | "examples", _) => {}
+                        // the keys of a schema map are names, its values schemas
+                        ("properties" | "patternProperties" | "$defs", Value::Object(fields)) => {
+                            fields.values_mut().for_each(|f| walk(f, scopes, n))
+                        }
+                        (_, child) => walk(child, scopes, n),
+                    }
+                }
+                if declared.is_some() {
+                    scopes.pop();
+                }
+            }
+            Value::Array(xs) => xs.iter_mut().for_each(|x| walk(x, scopes, n)),
+            _ => {}
+        }
+    }
+    walk(v, &mut Vec::new(), &mut 0);
+}
+
+fn json_schema_node(s: &Schema, dir: Dir) -> Value {
     use SerialType::*;
     let sub = |p: &Schema| json_schema(p, dir);
     match s.serial_type {
@@ -140,7 +220,9 @@ fn json_schema(s: &Schema, dir: Dir) -> Value {
                 list["maxItems"] = json!(n);
             }
             let bytes = s.parameters.first().is_some_and(|e| e.serial_type == Uint8);
-            if bytes && dir == Dir::Input {
+            if bytes && dir == Dir::Written && s.hint.as_deref() == Some("base64") {
+                json!({ "type": "string", "contentEncoding": "base64" })
+            } else if bytes && dir == Dir::Input {
                 let b64 = json!({
                     "type": "string",
                     "contentEncoding": "base64",
@@ -189,9 +271,9 @@ fn json_schema(s: &Schema, dir: Dir) -> Value {
                 .unwrap_or_else(|| json!({}));
             with_null(inner)
         }
-        // Back-reference into a recursive record: do not expand (would not
-        // terminate). Surface the object shape without its fields.
-        Recur => json!({ "type": "object" }),
+        // A back-reference has a name, so `json_schema` refers to its
+        // declaration; one without is not read from any schema text.
+        Recur => json!({}),
         // Stream handles surface as their path/handle string form.
         IFile | OStream | IStream => json!({ "type": "string" }),
     }
@@ -239,7 +321,8 @@ fn with_null(mut v: Value) -> Value {
                 }
                 m.insert("type".into(), Value::Array(arr));
             }
-            _ => {}
+            _ if m.is_empty() => {}
+            _ => return json!({ "anyOf": [v, { "type": "null" }] }),
         }
     }
     v
@@ -395,8 +478,8 @@ fn named_type_glossary(m: &Manifest) -> Vec<Value> {
 /// stream batch when it streams, its return value otherwise.
 fn stream_or_return_type_object(cmd: &Command) -> Value {
     match &cmd.stream {
-        Some(st) => type_object(st.schema_root(), non_empty(&st.type_desc), Dir::Output),
-        None => type_object(cmd.ret.schema_root(), non_empty(&cmd.ret.type_desc), Dir::Output),
+        Some(st) => output_type_object(st.schema_root(), non_empty(&st.type_desc), st.writer.as_deref()),
+        None => output_type_object(cmd.ret.schema_root(), non_empty(&cmd.ret.type_desc), cmd.ret.writer.as_deref()),
     }
 }
 
@@ -447,8 +530,8 @@ fn command_to_json(cmd: &Command, manifest: &Manifest) -> Value {
             // `()`; `type` below describes what actually reaches stdout.
             "streaming": cmd.stream.is_some(),
             "type": match &cmd.stream {
-                Some(st) => type_object(st.schema_root(), non_empty(&st.type_desc), Dir::Output),
-                None => type_object(cmd.ret.schema_root(), ret_type, Dir::Output),
+                Some(st) => output_type_object(st.schema_root(), non_empty(&st.type_desc), st.writer.as_deref()),
+                None => output_type_object(cmd.ret.schema_root(), ret_type, cmd.ret.writer.as_deref()),
             },
         },
         "terminals": terminals,
@@ -637,6 +720,16 @@ fn arg_fields_json(arg: &Arg, pos_index: usize) -> Value {
     }
 }
 
+/// The `type` object of what a command writes, from its writer schema
+/// (WIRE-13) when it has one.
+fn output_type_object(root: Option<&Arc<SchemaRoot>>, type_desc: Option<&str>, writer: Option<&WriterSchema>) -> Value {
+    let mut obj = type_object(root, type_desc, Dir::Output);
+    if let (Some(w), Value::Object(o)) = (writer, &mut obj) {
+        o.insert("structure".into(), schema_resource(w.tree(), Dir::Written));
+    }
+    obj
+}
+
 /// Build the `type` object: morloc type string, compact wire schema, and the
 /// structured JSON Schema. Any component with no data is omitted.
 ///
@@ -660,7 +753,7 @@ fn type_object(root: Option<&Arc<SchemaRoot>>, type_desc: Option<&str>, dir: Dir
         obj.insert("wire".into(), Value::String(r.text().to_string()));
     }
     if let Some(p) = parsed {
-        obj.insert("structure".into(), json_schema(p, dir));
+        obj.insert("structure".into(), schema_resource(p, dir));
     }
     Value::Object(obj)
 }
@@ -943,12 +1036,16 @@ fn command_to_tool_shape(cmd: &Command) -> Result<McpToolShape, String> {
     tool.insert("description".into(), Value::String(cmd.desc.join("\n")));
     tool.insert(
         "inputSchema".into(),
-        json!({
-            "type": "object",
-            "properties": Value::Object(props),
-            "required": required,
-            "additionalProperties": false
-        }),
+        {
+            let mut input = json!({
+                "type": "object",
+                "properties": Value::Object(props),
+                "required": required,
+                "additionalProperties": false
+            });
+            scope_anchors(&mut input);
+            input
+        },
     );
     // Output schema: emit ONLY for object (Map/record) returns. MCP
     // `structuredContent` must be a JSON object, so a scalar/array
@@ -957,7 +1054,11 @@ fn command_to_tool_shape(cmd: &Command) -> Result<McpToolShape, String> {
     // match it.
     if returns_object && actions.is_empty() {
         if let Some(parsed) = ret_parsed {
-            tool.insert("outputSchema".into(), json_schema(parsed, Dir::Output));
+            let out = match cmd.ret.writer.as_deref() {
+                Some(w) => schema_resource(w.tree(), Dir::Written),
+                None => schema_resource(parsed, Dir::Output),
+            };
+            tool.insert("outputSchema".into(), out);
         }
     }
 
@@ -1155,6 +1256,28 @@ mod tests {
         );
     }
 
+    /// WIRE-13: an output read from a writer schema is a base64 string at
+    /// each marked byte list and the default form everywhere else; a
+    /// language hint on the value's own schema marks nothing.
+    #[test]
+    fn a_written_output_is_base64_where_its_writer_schema_says() {
+        let bytes = json!({ "type": "integer", "minimum": 0, "maximum": 255 });
+        let of = parse_schema("m21x<base64>au11yau1").unwrap();
+        let ws = WriterSchema::parse("m21x<base64>au11yau1", &of).unwrap();
+        assert_eq!(
+            json_schema(&parse_schema("<base64>au1").unwrap(), Dir::Written),
+            json!({ "type": "string", "contentEncoding": "base64" })
+        );
+        assert_eq!(
+            json_schema(&parse_schema("<base64>au1").unwrap(), Dir::Output),
+            json!({ "type": "array", "items": bytes })
+        );
+        let x = &json_schema(ws.tree(), Dir::Written)["properties"]["x"];
+        assert_eq!(x, &json!({ "type": "string", "contentEncoding": "base64" }));
+        let y = &json_schema(ws.tree(), Dir::Written)["properties"]["y"];
+        assert_eq!(y, &json!({ "type": "array", "items": bytes }));
+    }
+
     #[test]
     fn array_schema() {
         assert_eq!(
@@ -1230,19 +1353,44 @@ mod tests {
     }
 
     #[test]
-    fn recur_does_not_infinite_loop() {
-        let s = Schema {
-            serial_type: SerialType::Recur,
-            size: 0,
-            width: 0,
-            offsets: vec![],
-            hint: None,
-            parameters: vec![],
-            keys: vec![],
-            name: Some("Tree".into()),
-            storage: None,
-        };
-        assert_eq!(schema_to_json_schema(&s), json!({ "type": "object" }));
+    fn a_recursive_type_refers_back_to_its_declaration() {
+        let tree = parse_schema("&4Treem25valuej8childrena^4Tree").unwrap();
+        let v = schema_resource(&tree, Dir::Input);
+        let anchor = v["$anchor"].as_str().unwrap().to_string();
+        assert_eq!(v["properties"]["children"]["items"], json!({ "$ref": format!("#{anchor}") }));
+        let list = parse_schema("&2LLm24headj4tail?^2LL").unwrap();
+        let v = schema_resource(&list, Dir::Input);
+        let anchor = v["$anchor"].as_str().unwrap().to_string();
+        assert_eq!(
+            v["properties"]["tail"],
+            json!({ "anyOf": [{ "$ref": format!("#{anchor}") }, { "type": "null" }] })
+        );
+    }
+
+    #[test]
+    fn two_recursive_types_in_one_resource_keep_their_own_anchors() {
+        let a = json_schema(&parse_schema("&1Am11xa^1A").unwrap(), Dir::Input);
+        let b = json_schema(&parse_schema("&1Bm11ya^1B").unwrap(), Dir::Input);
+        let mut v = json!({ "properties": { "a": a, "b": b, "c": { "default": { "$anchor": "r1" } } } });
+        let mut named = json_schema(&parse_schema("&4Nodem24names7default?^4Node").unwrap(), Dir::Input);
+        scope_anchors(&mut named);
+        assert_eq!(
+            named["properties"]["default"]["anyOf"][0]["$ref"],
+            json!(format!("#{}", named["$anchor"].as_str().unwrap()))
+        );
+        scope_anchors(&mut v);
+        let pa = &v["properties"]["a"];
+        let pb = &v["properties"]["b"];
+        assert_ne!(pa["$anchor"], pb["$anchor"]);
+        assert_eq!(pa["properties"]["x"]["items"]["$ref"], json!(format!("#{}", pa["$anchor"].as_str().unwrap())));
+        assert_eq!(pb["properties"]["y"]["items"]["$ref"], json!(format!("#{}", pb["$anchor"].as_str().unwrap())));
+        assert_eq!(v["properties"]["c"]["default"], json!({ "$anchor": "r1" }));
+    }
+
+    #[test]
+    fn an_optional_variant_admits_null() {
+        let v = json_schema(&parse_schema("?v36Circle1f84Rect2f8f83Dot0").unwrap(), Dir::Input);
+        assert_eq!(v["anyOf"][1], json!({ "type": "null" }), "{v}");
     }
 
     // -- MCP tool shape ------------------------------------------------------

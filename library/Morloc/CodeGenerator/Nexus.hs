@@ -60,6 +60,7 @@ import qualified Morloc.CodeGenerator.EnvSpec as ES
 import qualified Morloc.CodeGenerator.IFile as IFile
 import qualified Morloc.CodeGenerator.NumericLiteral as NL
 import qualified Morloc.CodeGenerator.Serial as Serial
+import Morloc.CodeGenerator.SchemaText (WireFault (..), maxSchemaDepth)
 import Morloc.CodeGenerator.Serial (WireScalar (..), WireShape (..), wireShape, generalTypeToSerialAST, generalWireOf)
 import qualified Morloc.Config as MC
 import Morloc.Data.Doc (concatWith, hardline, indent, line, pretty, render, squotes, vcat, (<+>))
@@ -224,6 +225,51 @@ inheritParentArgDocs parentMap x =
   case Map.lookup (termNameOf x) parentMap of
     Just slice -> setDocSet (applyParentSlice slice (docSetOf x)) x
     Nothing    -> x
+
+-- | Where what a command writes is described: a program command's own
+-- signature, or the signature of an action's handler. A command's parse
+-- entry writes what the command writes; an action's entries, fresh, replayed
+-- or parsed, write what its handler returns.
+data OutputOrigin = FromCommand EVar | FromAction EVar Text
+
+originOf :: Map.Map EVar (EVar, CompanionRole) -> EVar -> OutputOrigin
+originOf companions ev = case Map.lookup ev companions of
+  Nothing -> FromCommand ev
+  Just (c, RoleParse Nothing) -> FromCommand c
+  Just (c, RoleParse (Just long)) -> FromAction c long
+  Just (c, RoleAction long) -> FromAction c long
+  Just (c, RoleReplay long) -> FromAction c long
+
+-- | Give every command the return encoding (WIRE-13) of its origin, and a
+-- parse entry its command's media type.
+inheritOutputOrigins :: HasCmdDocSet a => [FData] -> [GastData] -> [a] -> MorlocMonad [a]
+inheritOutputOrigins fdata gasts xs = do
+  companions <- MM.gets stateCompanionOf
+  actionSigs <- MM.gets stateActionSigs
+  let commands = Map.fromList $ [(termNameOf x, (fdataMid x, docSetOf x)) | x <- fdata]
+                              <> [(termNameOf x, (commandMid x, docSetOf x)) | x <- gasts]
+      inherit x = do
+        let ev = termNameOf x
+            ds = docSetOf x
+        case originOf companions ev of
+          FromCommand c
+            | c == ev -> do
+                when (isInternalTerminalName (unEVar ev)) $
+                  MM.throwCompilerBug ("the internal command" <+> pretty ev <+> "has no origin")
+                return x
+            | otherwise -> case Map.lookup c commands of
+                Just (_, cds) -> return $ setDocSet ds
+                  { cmdDocRetMime = cmdDocRetMime cds
+                  , cmdDocRetEncoding = cmdDocRetEncoding cds
+                  } x
+                Nothing -> MM.throwCompilerBug ("the command" <+> pretty c <+> "of" <+> pretty ev <+> "is missing")
+          FromAction c long -> case Map.lookup c commands of
+            Nothing -> MM.throwCompilerBug ("the command" <+> pretty c <+> "of" <+> pretty ev <+> "is missing")
+            Just (i, _) -> do
+              -- an unsigned handler's return carries no docstring (DOC-3)
+              enc <- maybe (return Nothing) (Docstrings.returnEncoding i . snd) (Map.lookup (c, long) actionSigs)
+              return $ setDocSet ds {cmdDocRetEncoding = enc} x
+  mapM inherit xs
 
 -- | Overlay a parent's slice onto an internal command's own
 -- 'CmdDocSet': parent arg specs replace the internal's defaults;
@@ -3067,7 +3113,10 @@ data ManifestInputs = ManifestInputs
   , miParseSlots          :: !(Map.Map EVar [Int])
     -- ^ Each terminal action's replay entry, by name: its kind, or why it
     -- has none.
-  , miStreamElems         :: !(Map.Map EVar (Text, Text))
+  , miStreamElems         :: !(Map.Map EVar (Text, Text, Maybe Text))
+  , miReturnWriters       :: !(Map.Map EVar Text)
+    -- ^ Each command's return writer schema (WIRE-13), when an `@encoding`
+    -- reaches its value; a stream's is the third member of its entry.
   , miStreamTypes         :: !(Map.Map EVar Type)
     -- ^ The batch a streaming command writes. Its help shows this in place of
     -- the @()@ the function returns, so the glossary is built from it too.
@@ -3076,6 +3125,33 @@ data ManifestInputs = ManifestInputs
     -- that type's general wire schema. A streaming command returns
     -- @()@, so this is the only record of what a caller receives.
   }
+
+-- | The writer schema of a value a command writes (WIRE-13), when an
+-- `@encoding` reaches it; an `@encoding` on what is not a byte list is
+-- refused here.
+-- | The writer schema of a value at index i. A misplaced `@encoding` on what
+-- a command writes is reported at the index and as the text `site` gives.
+writerSchemaFor :: Int -> (Int, MDoc) -> Serial.WriterMark -> SerialAST -> MorlocMonad (Maybe Text)
+writerSchemaFor i (si, site) mark ast = do
+  fields <- fmap Map.fromList . CM.forM (Serial.recordNames ast) $ \v ->
+    (,) v . Set.fromList . map fst <$> Docstrings.fieldEncodings i v
+  case Serial.writerSchemaText mark fields ast of
+    Right w -> return w
+    Left (Serial.WriterNotBytes Nothing)
+      | mark == Serial.MarkElements -> MM.throwSourcedError si $
+          "`@encoding base64` is on" <+> site <> ", a stream whose elements are not byte lists;"
+            <+> "a stream is written in batches, so only its elements can be base64"
+      | otherwise -> MM.throwSourcedError si $
+          "`@encoding base64` is on" <+> site <> ", whose value is not a byte list;"
+            <+> "it applies to `[U8]` and `Vector n U8`, or to an optional of one"
+    Left (Serial.WriterNotBytes (Just (v, Key k))) -> MM.throwSourcedError i $
+      "`@encoding base64` is on field" <+> squotes (pretty k) <+> "of record"
+        <+> squotes (pretty v) <> ", which is not a byte list;"
+        <+> "it applies to `[U8]` and `Vector n U8`, or to an optional of one"
+    Left (Serial.WriterFault (WireTooDeep d)) -> MM.throwSourcedError i $
+      "With the hints `@encoding` adds, this type's schema nests" <+> pretty d
+        <+> "levels deep; the runtime reads at most" <+> pretty maxSchemaDepth
+    Left (Serial.WriterFault (WireBug why)) -> MM.throwCompilerBugAt i (pretty why)
 
 -- | The packages a build read from their working trees (PKG-19).
 usedWorkingTrees :: MorlocMonad [(Text, WorkingTree)]
@@ -3215,11 +3291,12 @@ buildManifest ManifestInputs{..} =
     streamField :: Text -> [(Text, Text)]
     streamField termName = case Map.lookup (EV termName) miStreamElems of
       Nothing -> []
-      Just (tstr, schema) ->
-        [ ("stream", jsonObj
+      Just (tstr, schema, writer) ->
+        [ ("stream", jsonObj $
             [ ("type", jsonStr tstr)
             , ("schema", jsonStr schema)
-            ])
+            ]
+            <> [("writer_schema", jsonStr w) | Just w <- [writer]])
         ]
 
     -- The entry the nexus dispatches to when an argument is read by one of
@@ -3249,7 +3326,7 @@ buildManifest ManifestInputs{..} =
         , ("desc", jsonStrArr (cmdDocDesc (fdataCmdDocSet fd)))
         , ("epilogues", jsonArr (map jsonStrArr (cmdDocEpilogues (fdataCmdDocSet fd))))
         , ("args", argsJson (cmdDocArgs (fdataCmdDocSet fd)) (fdataArgSchemas fd) (armsOf (fdataTermName fd)) (fdataArgAsts fd))
-        , ("return", returnJson (fdataReturnSchema fd) (fdataReturnGeneralSchema fd) (fst (cmdDocRet (fdataCmdDocSet fd))) (snd (cmdDocRet (fdataCmdDocSet fd))) (cmdDocRetMime (fdataCmdDocSet fd)))
+        , ("return", returnJson (fdataReturnSchema fd) (fdataReturnGeneralSchema fd) (fst (cmdDocRet (fdataCmdDocSet fd))) (snd (cmdDocRet (fdataCmdDocSet fd))) (cmdDocRetMime (fdataCmdDocSet fd)) (Map.lookup (EV (fdataTermName fd)) miReturnWriters))
         , ("constraints", jsonArr (fdataDims fd))
         , ("internal", jsonBool (isInternalTerminalName (fdataTermName fd)))
         -- Terminals array must use the ORIGINAL term name so the
@@ -3278,7 +3355,7 @@ buildManifest ManifestInputs{..} =
         , ("desc", jsonStrArr (cmdDocDesc (commandDocs g)))
         , ("epilogues", jsonArr (map jsonStrArr (cmdDocEpilogues (commandDocs g))))
         , ("args", argsJson (cmdDocArgs (commandDocs g)) (commandArgSchemas g) (armsOf (commandTermName g)) (commandArgAsts g))
-        , ("return", returnJson (commandReturnSchema g) (commandReturnGeneralSchema g) (fst (cmdDocRet (commandDocs g))) (snd (cmdDocRet (commandDocs g))) (cmdDocRetMime (commandDocs g)))
+        , ("return", returnJson (commandReturnSchema g) (commandReturnGeneralSchema g) (fst (cmdDocRet (commandDocs g))) (snd (cmdDocRet (commandDocs g))) (cmdDocRetMime (commandDocs g)) (Map.lookup (EV (commandTermName g)) miReturnWriters))
         , ("expr", exprToJson (commandExpr g))
         , ("constraints", jsonArr (commandDims g))
         , ("internal", jsonBool (isInternalTerminalName (commandTermName g)))
@@ -3407,8 +3484,8 @@ buildManifest ManifestInputs{..} =
     -- caller receives rather than the name the signature used. The
     -- 'returnTypeOnly' peel below is still needed for the doc-set
     -- branches that carry a whole function type.
-    returnJson :: Text -> Text -> Type -> [Text] -> Maybe Text -> Text
-    returnJson schema generalSchema t desc mmime =
+    returnJson :: Text -> Text -> Type -> [Text] -> Maybe Text -> Maybe Text -> Text
+    returnJson schema generalSchema t desc mmime mwriter =
       let retT = stripThunks (returnTypeOnly t)
       in jsonObj $
         [ ("schema", jsonStr schema)
@@ -3419,6 +3496,7 @@ buildManifest ManifestInputs{..} =
         , ("metadata", metadataEmpty)
         ]
         <> maybe [] (\m -> [("mime", jsonStr m)]) mmime
+        <> maybe [] (\w -> [("writer_schema", jsonStr w)]) mwriter
 
     -- Extract the return type from a function type; pass other types
     -- through unchanged.
@@ -3505,8 +3583,10 @@ generate cs rASTs helperRASTs = do
   -- the wrong wire format.
   let parentArgMap = buildTerminalParentArgMap fdataRaw gastsRaw
       replayEntries = Map.keysSet replayPlans
-      fdata = map (stageReplayArgs replayEntries . inheritParentArgDocs parentArgMap) fdataRaw
-      gasts = map (stageReplayArgs replayEntries . inheritParentArgDocs parentArgMap) gastsRaw
+      fdata0 = map (stageReplayArgs replayEntries . inheritParentArgDocs parentArgMap) fdataRaw
+      gasts0 = map (stageReplayArgs replayEntries . inheritParentArgDocs parentArgMap) gastsRaw
+  fdata <- inheritOutputOrigins fdataRaw gastsRaw fdata0
+  gasts <- inheritOutputOrigins fdataRaw gastsRaw gasts0
 
   -- An inherited argument list must still align with the command's own
   -- wire forms, which the manifest pairs it with.
@@ -3649,12 +3729,36 @@ generate cs rASTs helperRASTs = do
   let streamMids =
         Map.fromList $ [ (EV (fdataTermName fd), fdataMid fd) | fd <- fdata ]
                     <> [ (EV (commandTermName g), commandMid g) | g <- gasts ]
+  let commandDocSets =
+        Map.fromList $ [ (EV (fdataTermName fd), fdataCmdDocSet fd) | fd <- fdata ]
+                    <> [ (EV (commandTermName g), commandDocs g) | g <- gasts ]
+      encodes ev = maybe False (isJust . cmdDocRetEncoding) (Map.lookup ev commandDocSets)
+  companions <- MM.gets stateCompanionOf
+  actionSigs <- MM.gets stateActionSigs
+  let returnSite ev i = case originOf companions ev of
+        FromAction c long
+          | Just (h, _) <- Map.lookup (c, long) actionSigs ->
+              ( Map.findWithDefault i c streamMids
+              , "the return of" <+> squotes (pretty h) <> ", the handler of"
+                  <+> squotes ("--" <> pretty long) <+> "of" <+> squotes (pretty c)
+              )
+        _ -> (i, "a return")
   streamElems <- fmap Map.fromList . CM.forM (Map.toList streamElemTypes) $ \(ev, tu) -> do
     let i = Map.findWithDefault 0 ev streamMids
         t = typeOf tu
     ast <- generalTypeToSerialAST i t
     ws <- generalWireOf i ast
-    return (ev, (renderCliType t, wsGeneral ws))
+    writer <- writerSchemaFor i (returnSite ev i) (if encodes ev then Serial.MarkElements else Serial.MarkNone) ast
+    return (ev, (renderCliType t, wsGeneral ws, writer))
+  returnWriters <- fmap (Map.fromList . catMaybes) . CM.forM
+    ( [ (EV (fdataTermName fd), fdataMid fd, fdataReturnAst fd, fdataArgAsts fd) | fd <- fdata ]
+   <> [ (EV (commandTermName g), commandMid g, commandReturnAst g, commandArgAsts g) | g <- gasts ] )
+    $ \(ev, i, retAst, argAsts) -> do
+      mapM_ (writerSchemaFor i (i, "an argument") Serial.MarkNone) argAsts
+      let mark
+            | Map.member ev streamElemTypes || not (encodes ev) = Serial.MarkNone
+            | otherwise = Serial.MarkValue
+      fmap ((,) ev) <$> writerSchemaFor i (returnSite ev i) mark retAst
 
   -- The batch type is recorded from the command's signature before the
   -- resolution that argument and return types get, so its named types are
@@ -3705,6 +3809,7 @@ generate cs rASTs helperRASTs = do
             , miCapabilities        = capabilities
             , miTermDocs            = termDocs
             , miStreamElems         = streamElems
+            , miReturnWriters       = returnWriters
             , miStreamTypes         = streamTypes
             , miReplayPlans         = stateReplayPlans st
             , miParseSlots          = stateParseSlots st

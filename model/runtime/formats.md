@@ -188,6 +188,14 @@ concatenation) takes only data whose type is the header's, array lengths
 included. A value appended to a file whose header means the value's type
 keeps the file's header.
 
+A command's writer schema (WIRE-13) is the one other text the runtime
+parses: the hint-free canonical text of what the command writes, with a
+`<base64>` hint on each byte list a JSON writer writes as base64. The
+manifest reader refuses one that means another type than the value's
+schema or that holds any other hint. It is read only by JSON writers and
+the output's JSON Schema, which honor its hints and no other schema's, and
+it is never compared, written or used to read data.
+
 ### FMT-13 A schema nests at most 128 levels
 Status: implemented
 Checked by: a_text_deeper_than_a_parse_reads_is_refused, test_nesting_depth_is_capped, every_refused_corpus_text_is_refused, every_walker_survives_the_deepest_closed_tree, golden:schema-depth-limit

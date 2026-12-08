@@ -254,6 +254,7 @@ extern "C" {
     pub fn pretty_print_voidstar(
         voidstar: *const c_void,
         schema: *const CSchema,
+        writer: *const c_char,
         keep_null: bool,
         errmsg: *mut *mut c_char,
     ) -> i32;
@@ -264,10 +265,11 @@ extern "C" {
     pub fn print_voidstar(
         voidstar: *const c_void,
         schema: *const CSchema,
+        writer: *const c_char,
         keep_null: bool,
         errmsg: *mut *mut c_char,
     ) -> i32;
-    pub fn print_voidstar_jsonl(data: *const c_void, schema: *const CSchema, errmsg: *mut *mut c_char) -> i32;
+    pub fn print_voidstar_jsonl(data: *const c_void, schema: *const CSchema, writer: *const c_char, errmsg: *mut *mut c_char) -> i32;
     pub fn print_voidstar_raw(data: *const c_void, schema: *const CSchema, errmsg: *mut *mut c_char) -> i32;
     pub fn print_voidstar_raw_batches(data: *const c_void, schema: *const CSchema, errmsg: *mut *mut c_char) -> i32;
     pub fn read_binary_file(filename: *const c_char, file_size: *mut usize, errmsg: *mut *mut c_char) -> *mut u8;
@@ -296,9 +298,10 @@ extern "C" {
     pub fn shm_set_fallback_dir(dir: *const c_char);
     pub fn shmalloc(size: usize, errmsg: *mut *mut c_char) -> *mut c_void;
     pub fn stream_registry_init(errmsg: *mut *mut c_char) -> usize;
-    pub fn voidstar_to_json_string(
+    pub fn voidstar_to_written_json(
         voidstar: *const c_void,
         schema: *const CSchema,
+        writer: *const c_char,
         errmsg: *mut *mut c_char,
     ) -> *mut c_char;
     pub fn write_arrow_ipc_to_buffer(

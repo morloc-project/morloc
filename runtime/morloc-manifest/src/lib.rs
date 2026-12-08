@@ -49,7 +49,7 @@
 pub mod call_args;
 pub mod cli_value;
 use serde::Deserialize;
-use morloc_runtime_types::schema::SchemaRoot;
+use morloc_runtime_types::schema::{SchemaRoot, WriterSchema};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -637,6 +637,13 @@ pub struct Stream {
     /// [`Arg::general_schema_str`].
     #[serde(default)]
     pub schema: String,
+    /// The writer schema (WIRE-13) a JSON writer writes a batch's elements
+    /// with, when an `@encoding` reaches them.
+    #[serde(default)]
+    pub writer_schema: Option<String>,
+    /// `writer_schema`, read when the manifest is.
+    #[serde(skip)]
+    pub writer: Option<Arc<WriterSchema>>,
     /// This schema, read once (FMT-12).
     #[serde(skip)]
     pub root: SchemaCell,
@@ -684,6 +691,13 @@ pub struct Return {
     /// type carries no media type.
     #[serde(default)]
     pub mime: Option<String>,
+    /// The writer schema (WIRE-13) a JSON writer writes the value with, when
+    /// an `@encoding` reaches it.
+    #[serde(default)]
+    pub writer_schema: Option<String>,
+    /// `writer_schema`, read when the manifest is.
+    #[serde(skip)]
+    pub writer: Option<Arc<WriterSchema>>,
     /// This schema, read once (FMT-12).
     #[serde(skip)]
     pub root: SchemaCell,
@@ -1269,7 +1283,7 @@ pub fn read_manifest_payload(path: &str) -> Result<String, String> {
 /// "rebuild with the current compiler" error rather than silently
 /// misinterpreting the manifest.
 pub fn parse_manifest(payload: &str) -> Result<Manifest, String> {
-    let m: Manifest = serde_json::from_str(payload)
+    let mut m: Manifest = serde_json::from_str(payload)
         .map_err(|e| format!("Failed to parse manifest JSON: {}", e))?;
     let crate_version = env!("CARGO_PKG_VERSION");
     if m.build.morloc_version != crate_version {
@@ -1278,7 +1292,25 @@ pub fn parse_manifest(payload: &str) -> Result<Manifest, String> {
             m.build.morloc_version, crate_version
         ));
     }
+    for cmd in &mut m.commands {
+        if let Some(text) = &cmd.ret.writer_schema {
+            let w = read_writer(text, cmd.ret.root()?, &cmd.name)?;
+            cmd.ret.writer = Some(w);
+        }
+        if let Some(st) = &mut cmd.stream {
+            if let Some(text) = &st.writer_schema {
+                let w = read_writer(text, st.root()?, &cmd.name)?;
+                st.writer = Some(w);
+            }
+        }
+    }
     Ok(m)
+}
+
+fn read_writer(text: &str, root: &Arc<SchemaRoot>, cmd: &str) -> Result<Arc<WriterSchema>, String> {
+    WriterSchema::parse(text, root.tree())
+        .map(Arc::new)
+        .map_err(|e| format!("command '{cmd}' has a writer schema that cannot be read: {e}"))
 }
 
 // -- Arg accessors ------------------------------------------------------------

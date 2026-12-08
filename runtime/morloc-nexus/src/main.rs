@@ -693,6 +693,7 @@ fn main() {
             } else {
                 apply_value_form(&mut config, &manifest.commands[idx], format_explicit);
             }
+            apply_stream_writer(&manifest.commands[idx]);
             // FMT-10: the last input of this hidden command, which is not a
             // user interface, is the output the stage saved, read as the
             // program's own when it lies where a stage saves it; the
@@ -771,6 +772,7 @@ fn main() {
             let (idx, values) =
                 parse_arg::redirect(&manifest, parsed.parent_index, parsed.values);
             apply_value_form(&mut config, &manifest.commands[idx], format_explicit);
+            apply_stream_writer(&manifest.commands[idx]);
             dispatch::dispatch_command_parsed(
                 values,
                 &config,
@@ -796,6 +798,7 @@ fn main() {
         if !parsed.render {
             apply_value_form(&mut config, cmd, format_explicit);
         }
+        apply_stream_writer(cmd);
         dispatch::dispatch_command_parsed(
             values,
             &config,
@@ -842,6 +845,15 @@ fn set_render_output(config: &mut dispatch::NexusConfig, kind: manifest::ActionK
 fn apply_value_form(config: &mut dispatch::NexusConfig, cmd: &manifest::Command, format_explicit: bool) {
     if !format_explicit && !config.print_flag && cmd.ret.mime.is_some() {
         set_render_output(config, manifest::ActionKind::Value);
+    }
+}
+
+/// A stream's batches are written with its writer schema (WIRE-13),
+/// whatever form the command's value takes.
+fn apply_stream_writer(cmd: &manifest::Command) {
+    if let Err(e) = stdio_server::set_stream_writer(cmd.stream.as_ref().and_then(|s| s.writer_schema.as_deref())) {
+        eprintln!("Error: {}", e);
+        process::clean_exit(1);
     }
 }
 

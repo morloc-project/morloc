@@ -40,14 +40,44 @@ pub(crate) unsafe fn read_json_with_schema(
     }
 }
 
+/// The writer schema (WIRE-13) whose text is `writer`, of values of `rs`;
+/// None when `writer` is null.
+unsafe fn writer_of(writer: *const c_char, rs: &crate::schema::Schema) -> Result<Option<crate::schema::WriterSchema>, MorlocError> {
+    if writer.is_null() {
+        return Ok(None);
+    }
+    let text = CStr::from_ptr(writer)
+        .to_str()
+        .map_err(|_| MorlocError::Schema("a writer schema is not UTF-8".into()))?;
+    crate::schema::WriterSchema::parse(text, rs).map(Some)
+}
+
 pub(crate) unsafe fn voidstar_to_json_string(
     data: *const c_void,
     schema: *const CSchema,
     errmsg: *mut *mut c_char,
 ) -> *mut c_char {
+    voidstar_to_written_json(data, schema, ptr::null(), errmsg)
+}
+
+/// `voidstar_to_json_string` in the forms the writer schema `writer`
+/// (WIRE-13) gives, or the default forms when it is null.
+pub(crate) unsafe fn voidstar_to_written_json(
+    data: *const c_void,
+    schema: *const CSchema,
+    writer: *const c_char,
+    errmsg: *mut *mut c_char,
+) -> *mut c_char {
     clear_errmsg(errmsg);
     let rs = crate::packet_ffi::rust_schema(schema);
-    match crate::json::voidstar_to_json_string(data as *mut u8, &rs) {
+    let ws = match writer_of(writer, &rs) {
+        Ok(ws) => ws,
+        Err(e) => {
+            set_errmsg(errmsg, &e);
+            return ptr::null_mut();
+        }
+    };
+    match crate::json::voidstar_to_json_string_as(data as *mut u8, crate::json::Form::of(&rs, ws.as_ref())) {
         Ok(s) => {
             match CString::new(s) {
                 Ok(cs) => crate::error::malloc_cstr(&cs),
@@ -108,19 +138,21 @@ use morloc_runtime_types::{PRINT_RESULT_OK, PRINT_RESULT_ERR, PRINT_RESULT_PIPE_
 pub(crate) unsafe fn print_voidstar(
     data: *const c_void,
     schema: *const CSchema,
+    writer: *const c_char,
     keep_null: bool,
     errmsg: *mut *mut c_char,
 ) -> i32 {
-    print_dispatch(data, schema, keep_null, errmsg, crate::json::print_voidstar)
+    print_dispatch(data, schema, writer, errmsg, |p, form| crate::json::print_voidstar_as(p, form, keep_null))
 }
 
 pub(crate) unsafe fn pretty_print_voidstar(
     data: *const c_void,
     schema: *const CSchema,
+    writer: *const c_char,
     keep_null: bool,
     errmsg: *mut *mut c_char,
 ) -> i32 {
-    print_dispatch(data, schema, keep_null, errmsg, crate::json::pretty_print_voidstar)
+    print_dispatch(data, schema, writer, errmsg, |p, form| crate::json::pretty_print_voidstar_as(p, form, keep_null))
 }
 
 /// Emit `data` as JSON-lines (one element per line for list schemas,
@@ -129,15 +161,10 @@ pub(crate) unsafe fn pretty_print_voidstar(
 pub(crate) unsafe fn print_voidstar_jsonl(
     data: *const c_void,
     schema: *const CSchema,
+    writer: *const c_char,
     errmsg: *mut *mut c_char,
 ) -> i32 {
-    clear_errmsg(errmsg);
-    let rs = crate::packet_ffi::rust_schema(schema);
-    match crate::json::print_voidstar_jsonl(data as *mut u8, &rs) {
-        Ok(()) => PRINT_RESULT_OK,
-        Err(MorlocError::PipeClosed) => PRINT_RESULT_PIPE_CLOSED,
-        Err(e) => { set_errmsg(errmsg, &e); PRINT_RESULT_ERR }
-    }
+    print_dispatch(data, schema, writer, errmsg, |p, form| crate::json::print_voidstar_jsonl_as(p, form))
 }
 
 use morloc_runtime_types::{RAW_FAILED, RAW_NOT_HANDLED, RAW_PIPE_CLOSED, RAW_WRITTEN};
@@ -349,14 +376,17 @@ pub(crate) unsafe fn print_voidstar_raw_batches(
 unsafe fn print_dispatch(
     data: *const c_void,
     schema: *const CSchema,
-    keep_null: bool,
+    writer: *const c_char,
     errmsg: *mut *mut c_char,
-    write: unsafe fn(*mut u8, &crate::schema::Schema, bool) -> Result<(), MorlocError>,
+    write: impl FnOnce(*mut u8, crate::json::Form) -> Result<(), MorlocError>,
 ) -> i32 {
     clear_errmsg(errmsg);
     let rs = crate::packet_ffi::rust_schema(schema);
-    // SAFETY: the C caller passes a live value of `schema`.
-    match unsafe { write(data as *mut u8, &rs, keep_null) } {
+    let ws = match writer_of(writer, &rs) {
+        Ok(ws) => ws,
+        Err(e) => { set_errmsg(errmsg, &e); return PRINT_RESULT_ERR; }
+    };
+    match write(data as *mut u8, crate::json::Form::of(&rs, ws.as_ref())) {
         Ok(()) => PRINT_RESULT_OK,
         Err(MorlocError::PipeClosed) => PRINT_RESULT_PIPE_CLOSED,
         Err(e) => { set_errmsg(errmsg, &e); PRINT_RESULT_ERR }
@@ -470,23 +500,28 @@ mod c_abi {
     }
 
     #[no_mangle]
+    pub unsafe extern "C" fn voidstar_to_written_json(data: *const c_void, schema: *const CSchema, writer: *const c_char, errmsg: *mut *mut c_char) -> *mut c_char {
+        super::voidstar_to_written_json(data, schema, writer, errmsg)
+    }
+
+    #[no_mangle]
     pub unsafe extern "C" fn voidstar_to_raw_bytes(data: *const c_void, schema: *const CSchema, out_len: *mut usize, errmsg: *mut *mut c_char) -> *mut u8 {
         super::voidstar_to_raw_bytes(data, schema, out_len, errmsg)
     }
 
     #[no_mangle]
-    pub unsafe extern "C" fn print_voidstar(data: *const c_void, schema: *const CSchema, keep_null: bool, errmsg: *mut *mut c_char) -> i32 {
-        super::print_voidstar(data, schema, keep_null, errmsg)
+    pub unsafe extern "C" fn print_voidstar(data: *const c_void, schema: *const CSchema, writer: *const c_char, keep_null: bool, errmsg: *mut *mut c_char) -> i32 {
+        super::print_voidstar(data, schema, writer, keep_null, errmsg)
     }
 
     #[no_mangle]
-    pub unsafe extern "C" fn pretty_print_voidstar(data: *const c_void, schema: *const CSchema, keep_null: bool, errmsg: *mut *mut c_char) -> i32 {
-        super::pretty_print_voidstar(data, schema, keep_null, errmsg)
+    pub unsafe extern "C" fn pretty_print_voidstar(data: *const c_void, schema: *const CSchema, writer: *const c_char, keep_null: bool, errmsg: *mut *mut c_char) -> i32 {
+        super::pretty_print_voidstar(data, schema, writer, keep_null, errmsg)
     }
 
     #[no_mangle]
-    pub unsafe extern "C" fn print_voidstar_jsonl(data: *const c_void, schema: *const CSchema, errmsg: *mut *mut c_char) -> i32 {
-        super::print_voidstar_jsonl(data, schema, errmsg)
+    pub unsafe extern "C" fn print_voidstar_jsonl(data: *const c_void, schema: *const CSchema, writer: *const c_char, errmsg: *mut *mut c_char) -> i32 {
+        super::print_voidstar_jsonl(data, schema, writer, errmsg)
     }
 
     #[no_mangle]

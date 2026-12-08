@@ -661,7 +661,7 @@ fn run_remote_command(
     // (a reference, or a file a cached result was read back from).
     let is_arrow = return_schema.serial_type == morloc_runtime_types::schema::SerialType::Table;
 
-    print_result_c(result_ptr, c_schema, &full_packet, is_arrow, config);
+    print_result_c(result_ptr, c_schema, cmd.ret.writer_schema.as_deref(), &full_packet, is_arrow, config);
 
     unsafe {
         let mut ferr: *mut std::ffi::c_char = std::ptr::null_mut();
@@ -1080,9 +1080,11 @@ fn die_on_top_level_err(
 }
 
 /// Print a result in the configured output format.
+/// `writer` is the writer schema (WIRE-13) JSON output is written with.
 pub(crate) fn print_result_c(
     ptr: *mut u8,
     schema: *const morloc_runtime_types::cschema::CSchema,
+    writer: Option<&str>,
     full_packet: &[u8],
     is_arrow: bool,
     config: &NexusConfig,
@@ -1109,6 +1111,14 @@ pub(crate) fn print_result_c(
     }
 
     let mut errmsg: *mut std::ffi::c_char = std::ptr::null_mut();
+    let writer_c = match writer.map(std::ffi::CString::new).transpose() {
+        Ok(w) => w,
+        Err(_) => {
+            eprintln!("Error: the manifest's writer schema holds a NUL byte");
+            process::clean_exit(1);
+        }
+    };
+    let writer = writer_c.as_ref().map_or(std::ptr::null(), |w| w.as_ptr());
 
     match config.output_format {
         OutputFormat::Json => {
@@ -1133,9 +1143,9 @@ pub(crate) fn print_result_c(
             } else {
                 let rc = unsafe {
                     if config.print_flag {
-                        pretty_print_voidstar(ptr as *const std::ffi::c_void, schema, config.keep_null, &mut errmsg)
+                        pretty_print_voidstar(ptr as *const std::ffi::c_void, schema, writer, config.keep_null, &mut errmsg)
                     } else {
-                        print_voidstar(ptr as *const std::ffi::c_void, schema, config.keep_null, &mut errmsg)
+                        print_voidstar(ptr as *const std::ffi::c_void, schema, writer, config.keep_null, &mut errmsg)
                     }
                 };
                 match rc {
@@ -1268,7 +1278,7 @@ pub(crate) fn print_result_c(
                 return;
             }
             use crate::sys::print_voidstar_jsonl;
-            let rc = unsafe { print_voidstar_jsonl(ptr as *const std::ffi::c_void, schema, &mut errmsg) };
+            let rc = unsafe { print_voidstar_jsonl(ptr as *const std::ffi::c_void, schema, writer, &mut errmsg) };
             match rc {
                 PRINT_RESULT_OK => {}
                 PRINT_RESULT_PIPE_CLOSED => process::exit_broken_pipe(),
@@ -1562,7 +1572,7 @@ fn run_pure_command(cmd: &Command, args: &[ArgValue], config: &NexusConfig, mani
     }
 
     die_on_top_level_err(result_ptr, c_return_schema);
-    print_result_c(result_ptr, c_return_schema, &pkt_bytes, false, config);
+    print_result_c(result_ptr, c_return_schema, cmd.ret.writer_schema.as_deref(), &pkt_bytes, false, config);
 
     for cs in &c_arg_schemas {
         unsafe { morloc_runtime_types::cschema::CSchema::free(*cs as *mut morloc_runtime_types::cschema::CSchema) };

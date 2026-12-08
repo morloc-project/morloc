@@ -1,0 +1,152 @@
+--' Spec WIRE-13: `@encoding base64` makes JSON writers write base64
+--'
+--' `@encoding base64` makes every JSON writer write a byte list as base64
+--' where it reaches: a return's value, through an optional, an alias and an
+--' effect, and a record field wherever its record occurs, at every depth of
+--' a recursive one, also when an argument is read by `@parse`; an action
+--' writes as its handler's return says. Every other byte list keeps the
+--' integer list, and the output's JSON Schema says which form each takes.
+module main (pyBytes, cppBytes, maybeBytes, aliasBytes, effBytes, parsedBytes, fixedBytes, blob, cppBlob, tree, streamBytes, streamParsed, withBytes, listBytes, maybeAlias, optField, appliedBytes)
+
+import root-py
+import root-cpp
+import vector-py
+
+source Py from "enc.py" ("same" as effBytes, "read_bytes" as readBytes, "same" as parsedBytes, "same" as pyBytes, "maybe" as maybeBytes, "same" as aliasBytes, "same4" as fixedBytes, "blob", "tree", "same" as listBytes, "same" as encSame, "same" as withBytes, "maybe" as maybeAlias, "opt" as optField, "count" as countAll, "same" as appliedBytes)
+source Cpp from "enc.hpp" ("same" as cppBytes, "blob" as cppBlob)
+
+--' Bytes written as base64
+--' @encoding base64
+type B64 = [U8]
+
+--' Bytes or nothing, written as base64
+--' @encoding base64
+type MaybeB64 = ?[U8]
+
+--' A list written as base64 when it holds bytes
+--' @encoding base64
+type Bs a = [a]
+
+--' A record whose field takes its encoding from an optional alias
+record Opt where
+  o :: MaybeB64
+  p :: Bs U8
+record Py => Opt = dict
+
+--' A blob with one base64 field
+record Blob where
+  --' Written as base64
+  --' @encoding base64
+  packed :: [U8]
+  plain :: [U8]
+record Py => Blob = dict
+record Cpp => Blob = "blob_t"
+
+--' A tree of named byte lists
+record Tree where
+  label :: B64
+  kids :: [Tree]
+record Py => Tree = dict
+
+--' Return bytes from Python as base64
+pyBytes ::
+  [U8] ->
+  --' The bytes
+  --' @encoding base64
+  [U8]
+
+--' Return bytes from C++ as base64
+cppBytes ::
+  [U8] ->
+  --' The bytes
+  --' @encoding base64
+  [U8]
+
+--' Return bytes, or nothing, as base64
+maybeBytes ::
+  Bool ->
+  --' The bytes, if any
+  --' @encoding base64
+  ?[U8]
+
+--' Return bytes as an alias that is base64
+aliasBytes :: [U8] -> B64
+
+--' Return bytes as an effect of an alias that is base64
+effBytes :: [U8] -> <IO> B64
+
+--' Read bytes from a file
+readBytes :: Str -> <IO> [U8]
+
+--' Return bytes given in a file read by a format
+parsedBytes ::
+  --' The bytes
+  --' @parse bin=readBytes .bin
+  [U8] ->
+  --' The bytes
+  --' @encoding base64
+  [U8]
+
+--' Return four bytes as base64
+fixedBytes ::
+  Vector 4 U8 ->
+  --' The bytes
+  --' @encoding base64
+  Vector 4 U8
+
+--' Make a blob in Python
+blob :: [U8] -> Blob
+
+--' Make a blob in C++
+cppBlob :: [U8] -> Blob
+
+--' Make a tree two deep
+tree :: [U8] -> Tree
+
+--' A list of alias values is a list, so its elements stay integer lists
+listBytes :: [B64] -> [B64]
+
+--' Stream byte lists as base64
+--' @render --count=countAll
+streamBytes ::
+  --' Each element
+  --' @encoding base64
+  <IO> (Collect [U8])
+streamBytes = @stdout (\o -> do
+  @write 0 o [[104, 105], []]
+  @flush o
+  @write 0 o [[1, 2, 3]])
+
+--' Stream byte lists from a parsed seed as base64
+streamParsed ::
+  --' The seed
+  --' @parse bin=readBytes .bin
+  [U8] ->
+  --' Each element
+  --' @encoding base64
+  <IO> (Collect [U8])
+streamParsed xs = @stdout (\o -> do
+  @write 0 o [xs, [1]])
+
+--' Return bytes unchanged, as base64
+encSame ::
+  [U8] ->
+  --' The bytes
+  --' @encoding base64
+  [U8]
+
+--' Return bytes; the action writes them as base64
+--' @with --enc=encSame
+withBytes :: [U8] -> [U8]
+
+--' Maybe bytes, through an optional alias
+maybeAlias :: Bool -> MaybeB64
+
+--' A record with an optional base64 field
+optField :: Bool -> Opt
+
+--' Count the byte lists
+countAll :: [[U8]] -> Str
+
+--' Bytes, through an alias with a parameter
+appliedBytes :: [U8] -> Bs U8

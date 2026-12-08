@@ -379,8 +379,8 @@ fn stream_stdin_dispatch(
         None
     };
 
-    // CLI-21: a stream's value is the list of its elements, so a stream of
-    // bytes is one byte list, one JSON-lines item, written as it arrives.
+    // A stream's value is the list of its elements, so a stream of bytes is
+    // one byte list, one JSON-lines item, written as it arrives (CLI-21).
     let one_item = matches!(selection.form, OutputForm::Jsonl) && value_schema.is_byte_list();
     let mut item_open = false;
     let mut item_any = false;
@@ -470,7 +470,7 @@ fn stream_stdin_dispatch(
         }
 
         if one_item {
-            let inner = match unsafe { crate::stdio_bridge::subpacket_json_inner(&full, &root, crate::stdio_bridge::Origin::Outside) } {
+            let inner = match unsafe { crate::stdio_bridge::subpacket_json_inner(&full, &root, crate::stdio_bridge::Origin::Outside, None) } {
                 Ok(i) => i,
                 Err(e) => {
                     eprintln!("Error: jsonl emit: {}", e);
@@ -518,7 +518,7 @@ fn stream_stdin_dispatch(
         match (selection.form, ostream_handle) {
             (OutputForm::Jsonl, None) => {
                 let rc = unsafe {
-                    print_voidstar_jsonl(sub_vs.ptr(), value_c_schema, &mut errmsg)
+                    print_voidstar_jsonl(sub_vs.ptr(), value_c_schema, std::ptr::null(), &mut errmsg)
                 };
                 if rc != 0 {
                     let msg = take_c_errmsg(errmsg)
@@ -809,6 +809,7 @@ pub fn run(args: &ViewArgs) -> ! {
     print_result_c(
         loaded.voidstar,
         loaded.c_schema,
+        None,
         packet_slice,
         loaded.is_arrow,
         &config,
@@ -965,6 +966,7 @@ fn dispatch_pattern(
     print_result_c(
         loaded.voidstar,
         loaded.c_schema,
+        None,
         &[],
         false,
         &config,

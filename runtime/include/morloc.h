@@ -853,6 +853,9 @@ typedef struct {
     // Media type (RFC 6838, e.g. "image/png") from a `@mime` return
     // type; NULL when untyped.
     char* mime;
+    // The writer schema (WIRE-13) of the value; NULL when no `@encoding`
+    // reaches it.
+    char* writer_schema;
 } manifest_return_t;
 
 typedef struct {
@@ -1446,11 +1449,14 @@ void* read_voidstar_binary(const uint8_t* blob, size_t blob_size, const Schema* 
 // Returns: 0 = ok, 1 = error (see errmsg), 2 = downstream pipe closed
 // (BrokenPipe on write). On 2, errmsg is NOT set; caller should exit with
 // 141 (128 + SIGPIPE) to match conventional CLI behavior.
-int32_t print_voidstar(const void* voidstar, const Schema* schema, bool keep_null, ERRMSG);
-int32_t pretty_print_voidstar(const void* voidstar, const Schema* schema, bool keep_null, ERRMSG);
+// `writer` is a writer schema (WIRE-13) of `schema`, or NULL for the
+// default forms.
+int32_t print_voidstar(const void* voidstar, const Schema* schema, const char* writer, bool keep_null, ERRMSG);
+int32_t pretty_print_voidstar(const void* voidstar, const Schema* schema, const char* writer, bool keep_null, ERRMSG);
 int32_t print_arrow_as_json(const void* data, ERRMSG);
 int32_t print_arrow_as_table(const void* data, ERRMSG);
 char* voidstar_to_json_string(const void* voidstar, const Schema* schema, ERRMSG);
+char* voidstar_to_written_json(const void* voidstar, const Schema* schema, const char* writer, ERRMSG);
 
 // ========================================================================
 // Section 16: Function declarations -- Daemon / socket communication

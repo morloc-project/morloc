@@ -523,6 +523,9 @@ pub struct ManifestReturn {
     /// `@mime` return type; null when untyped. Lets the daemon set an HTTP
     /// `Content-Type` and return raw bytes instead of JSON.
     pub mime: *mut c_char,
+    /// The writer schema (WIRE-13) JSON writers write the value with; null
+    /// when no `@encoding` reaches it.
+    pub writer_schema: *mut c_char,
 }
 
 #[repr(C)]
@@ -1840,6 +1843,14 @@ unsafe fn populate_return(dst: *mut ManifestReturn, src: &morloc_manifest::Retur
         Some(m) => c_strdup(m),
         None => ptr::null_mut(),
     };
+    (*dst).writer_schema = match &src.writer_schema {
+        Some(w) => {
+            let root = src.root().map_err(MorlocError::Schema)?;
+            crate::schema::WriterSchema::parse(w, root.tree())?;
+            c_strdup(w)
+        }
+        None => ptr::null_mut(),
+    };
     Ok(())
 }
 
@@ -2198,6 +2209,9 @@ unsafe fn free_return(ret: &ManifestReturn) {
     }
     if !ret.mime.is_null() {
         libc::free(ret.mime as *mut c_void);
+    }
+    if !ret.writer_schema.is_null() {
+        libc::free(ret.writer_schema as *mut c_void);
     }
 }
 
