@@ -150,3 +150,23 @@ says, on a fresh run, on a saved output and with `@parse`. It never changes
 reading. It is independent of `@mime` (IFACE-19): `@mime` decides whether a
 value is delivered as bytes, and `@encoding` decides the JSON form of a
 byte list whenever one is written as JSON.
+
+### WIRE-14 An alphabet sequence is one JSON string
+Intent: ruled 2026-12-07
+Code: deviates (../runtime/issues/value-encoding.md)
+
+At a list of an alphabet type, JSON is one string, the byte b written as
+the character U+00b; a single value is a one-character string. A reader
+refuses a character above U+00FF, one that is not a symbol, a constructor
+name, a JSON array, and a string of the wrong length for a `Vector n`.
+`-f raw` writes a sequence as its bytes.
+
+### WIRE-15 An alphabet byte from outside the program is a symbol
+Intent: ruled 2026-12-07
+Code: deviates (../runtime/issues/value-encoding.md)
+
+A byte read at an alphabet from outside the program (JSON, argv, a file, a
+packet, an IFile read), or written from a native form that can hold a
+non-member, is refused unless it is a symbol, with an error naming the
+byte. A value one pool writes in shared memory for another is not checked
+again.

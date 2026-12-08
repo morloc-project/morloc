@@ -66,6 +66,11 @@ fn leaf(s: &Schema, buf: &mut String) {
                 write_key(buf, key);
             }
         }
+        SerialType::Alphabet => {
+            buf.push('A');
+            write_count(buf, s.alphabet_symbols().count());
+            buf.push_str(&s.alphabet_spelling());
+        }
         SerialType::Array
         | SerialType::Optional
         | SerialType::Tuple
@@ -183,6 +188,7 @@ fn graph(root: &Schema) -> Result<Vec<Node>, String> {
             | SerialType::String
             | SerialType::Int
             | SerialType::Enum
+            | SerialType::Alphabet
             | SerialType::Recur => leaf(s, &mut cur),
         }
         pieces.push(cur);
@@ -380,6 +386,19 @@ mod tests {
             assert!(schemas_equivalent(&back, &part), "{pattern}: {text:?}");
             assert_eq!(canonical_text(&back).unwrap(), text, "{pattern}");
         }
+    }
+
+    // FMT-14
+    #[test]
+    fn an_alphabet_is_written_as_its_sorted_symbols() {
+        for text in ["A4ACGT", "A2%2DA", "A1%00", "A1%FF", "aA4ACGT", "?a:3A2%0Aa", "m11xA3%229%5C"] {
+            let tree = parse_schema(text).unwrap();
+            assert_eq!(canonical_text(&tree).unwrap(), text);
+        }
+        assert_eq!(canonical_text(&parse_schema("<dna>aA4ACGT").unwrap()).unwrap(), "aA4ACGT");
+        let every: String = (0u8..=255).map(|b| if b.is_ascii_alphanumeric() { char::from(b).to_string() } else { format!("%{b:02X}") }).collect();
+        let text = format!("A=04{every}");
+        assert_eq!(canonical_text(&parse_schema(&text).unwrap()).unwrap(), text);
     }
 
     // The one writer has one caller: view's packet output of a pattern.

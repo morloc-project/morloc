@@ -768,7 +768,7 @@ impl<'r> Walker<()> for HashWalk<'r> {
                 | SerialType::Uint64
                 | SerialType::Float32
                 | SerialType::Float64
-                | SerialType::Enum => {
+                | SerialType::Enum | SerialType::Alphabet => {
                     self.fold(std::slice::from_raw_parts(data, s.width));
                 }
             }

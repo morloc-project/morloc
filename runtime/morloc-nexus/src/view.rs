@@ -381,7 +381,8 @@ fn stream_stdin_dispatch(
 
     // A stream's value is the list of its elements, so a stream of bytes is
     // one byte list, one JSON-lines item, written as it arrives (CLI-21).
-    let one_item = matches!(selection.form, OutputForm::Jsonl) && value_schema.is_byte_list();
+    let one_item = matches!(selection.form, OutputForm::Jsonl) && value_schema.is_one_item_sequence();
+    let framing = crate::stdio_bridge::Framing::of(value_schema);
     let mut item_open = false;
     let mut item_any = false;
     let emit = |bytes: &[u8]| {
@@ -438,7 +439,11 @@ fn stream_stdin_dispatch(
                 process::clean_exit(1);
             }
             if one_item {
-                emit(if item_open { b"]\n" } else { b"[]\n" });
+                if !item_open {
+                    emit(framing.open);
+                }
+                emit(framing.close);
+                emit(b"\n");
             }
             break;
         }
@@ -480,12 +485,12 @@ fn stream_stdin_dispatch(
             let body = inner.inner();
             let mut out = Vec::with_capacity(body.len() + 1);
             if !item_open {
-                out.push(b'[');
+                out.extend_from_slice(framing.open);
                 item_open = true;
             }
             if !body.is_empty() {
                 if item_any {
-                    out.push(b',');
+                    out.extend_from_slice(framing.sep);
                 }
                 out.extend_from_slice(body);
                 item_any = true;

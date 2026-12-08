@@ -49,7 +49,7 @@
 pub mod call_args;
 pub mod cli_value;
 use serde::Deserialize;
-use morloc_runtime_types::schema::{SchemaRoot, WriterSchema};
+use morloc_runtime_types::schema::{Schema, SchemaRoot, WriterSchema};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -1232,6 +1232,13 @@ pub struct GroupEntry {
     pub arg: Arg,
 }
 
+impl GroupEntry {
+    /// This entry's field in `record`, the schema of its group.
+    pub fn field<'s>(&self, record: &'s Schema) -> Option<&'s Schema> {
+        record.keys.iter().position(|k| k == &self.key).and_then(|i| record.parameters.get(i))
+    }
+}
+
 /// CLI command group -- purely organizational metadata used to bucket
 /// related subcommands together in the help output.
 #[derive(Debug, Deserialize)]
@@ -1293,6 +1300,7 @@ pub fn parse_manifest(payload: &str) -> Result<Manifest, String> {
         ));
     }
     for cmd in &mut m.commands {
+        check_symbol_args(cmd)?;
         if let Some(text) = &cmd.ret.writer_schema {
             let w = read_writer(text, cmd.ret.root()?, &cmd.name)?;
             cmd.ret.writer = Some(w);
@@ -1305,6 +1313,58 @@ pub fn parse_manifest(payload: &str) -> Result<Manifest, String> {
         }
     }
     Ok(m)
+}
+
+/// Refuses an argument whose reading at a symbol position is not CLI-22's:
+/// a `@many` alphabet sequence, a symbol token given a `@form`, a default
+/// that is not JSON, or symbol lines read from anywhere but inline.
+fn check_symbol_args(cmd: &Command) -> Result<(), String> {
+    let mut args: Vec<(&Arg, &Schema)> = Vec::new();
+    for arg in &cmd.args {
+        match arg {
+            Arg::Positional { .. } | Arg::Optional { .. } => {
+                if let Some(r) = arg.schema_root() {
+                    args.push((arg, r.tree()));
+                }
+            }
+            Arg::Group { entries, .. } => {
+                if let Some(r) = arg.schema_root() {
+                    args.extend(entries.iter().filter_map(|e| Some((&e.arg, e.field(r.tree())?))));
+                }
+            }
+            Arg::Flag { .. } | Arg::Alt { .. } => {}
+        }
+    }
+    for (arg, value) in args {
+        let refuse = |why: &str| Err(format!("command '{}' argument '{}': {why}", cmd.name, arg.key()));
+        let (Arg::Positional { form, list_source, checks, .. } | Arg::Optional { form, list_source, checks, .. }) = arg else {
+            continue;
+        };
+        if arg.is_many() && cli_value::symbol_alphabet(value).is_some() {
+            return refuse("@many does not apply to an alphabet sequence, which is one item");
+        }
+        if arg.reads_symbols(value) {
+            if *form != FormAtom::Auto {
+                return refuse("a token of symbols takes no @form");
+            }
+            if !checks.is_empty() {
+                return refuse("a token of symbols takes no @check");
+            }
+            if let Some(d) = arg.default_val() {
+                if serde_json::from_str::<serde_json::Value>(d).is_err() {
+                    return refuse("the default of a symbol argument must be JSON");
+                }
+            }
+        }
+        let element = value.parameters.first().filter(|_| value.serial_type == morloc_runtime_types::schema::SerialType::Array);
+        if *form == FormAtom::List
+            && *list_source != SourceAtom::Inline
+            && element.is_some_and(|e| cli_value::symbol_alphabet(e).is_some())
+        {
+            return refuse("a line of symbols is read only inline");
+        }
+    }
+    Ok(())
 }
 
 fn read_writer(text: &str, root: &Arc<SchemaRoot>, cmd: &str) -> Result<Arc<WriterSchema>, String> {
@@ -1377,6 +1437,28 @@ impl Arg {
         match self {
             Arg::Positional { many, .. } | Arg::Optional { many, .. } => *many,
             _ => false,
+        }
+    }
+
+    /// The schema one command-line token of this argument is read at, where
+    /// `value` is the schema of the argument's value: a `@many` list's
+    /// element, or the value itself.
+    pub fn token_schema<'s>(&self, value: &'s Schema) -> &'s Schema {
+        if self.is_many() {
+            value.parameters.first().unwrap_or(value)
+        } else {
+            value
+        }
+    }
+
+    /// Whether a command-line token of this argument, whose value has the
+    /// schema `value`, is its symbols (CLI-22).
+    pub fn reads_symbols(&self, value: &Schema) -> bool {
+        match self {
+            Arg::Positional { source, .. } | Arg::Optional { source, .. } => {
+                *source == SourceAtom::Auto && cli_value::symbol_alphabet(self.token_schema(value)).is_some()
+            }
+            Arg::Flag { .. } | Arg::Group { .. } | Arg::Alt { .. } => false,
         }
     }
 
@@ -1569,6 +1651,51 @@ mod tests {
             }}"#,
             v, commands_json
         )
+    }
+
+    /// CLI-22: a symbol argument's reading is fixed when the manifest is
+    /// read; one that cannot be read as symbols is refused.
+    #[test]
+    fn a_symbol_argument_that_cannot_be_its_symbols_is_refused() {
+        let cmd = |arg: &str| {
+            wrap(&format!(
+                r#"[{{"name": "c", "type": "remote", "mid": 1, "pool": 0, "needed_pools": [0], "desc": [],
+                    "args": [{arg}],
+                    "return": {{"schema": "s", "type": "Str", "desc": [], "constraints": [], "metadata": {{}}}},
+                    "constraints": [], "metadata": {{}}, "group": null}}]"#
+            ))
+        };
+        let opt = |schema: &str, extra: &str| {
+            cmd(&format!(
+                r#"{{"kind": "opt", "key": "s", "schema": "{schema}", "type": "T", "metavar": "S", "quoted": false,
+                    "long": "s", "desc": [], "constraints": [], "metadata": {{}}{extra}}}"#
+            ))
+        };
+        let refused = |json: String, why: &str| {
+            let e = parse_manifest(&json).err().unwrap_or_else(|| panic!("accepted: {json}"));
+            assert!(e.contains(why), "{e}");
+        };
+        assert!(parse_manifest(&opt("aA4ACGT", r#", "default": "\"AC\"""#)).is_ok());
+        assert!(parse_manifest(&opt("aaA4ACGT", r#", "many": true"#)).is_ok());
+        assert!(parse_manifest(&opt("aaA4ACGT", r#", "form": "list""#)).is_ok());
+        assert!(parse_manifest(&opt("aA4ACGT", r#", "source": "file", "form": "bytes""#)).is_ok());
+        refused(opt("aA4ACGT", r#", "many": true"#), "@many");
+        refused(opt("aA4ACGT", r#", "form": "bytes""#), "@form");
+        refused(opt("aA4ACGT", r#", "checks": [{"kind": "path", "value": "r"}]"#), "@check");
+        refused(opt("?aA4ACGT", r#", "default": "AC""#), "JSON");
+        refused(opt("aaA4ACGT", r#", "form": "list", "list_source": "auto""#), "inline");
+        let group = |entry: &str| {
+            cmd(&format!(
+                r#"{{"kind": "grp", "key": "g", "schema": "m21saA4ACGT1ni4", "type": "G", "metavar": "G", "desc": [],
+                    "group_opt": null, "entries": [
+                        {{"key": "n", "arg": {{"kind": "opt", "key": "n", "type": "Int", "metavar": "N", "quoted": false, "long": "n", "default": "5", "desc": [], "constraints": [], "metadata": {{}}}}}},
+                        {{"key": "s", "arg": {{"kind": "opt", "key": "s", "type": "[DNA]", "metavar": "S", "quoted": false, "long": "s", "desc": [], "constraints": [], "metadata": {{}}{entry}}}}}
+                    ], "constraints": [], "metadata": {{}}}}"#
+            ))
+        };
+        assert!(parse_manifest(&group("")).is_ok());
+        refused(group(r#", "default": "GATTACA""#), "JSON");
+        refused(group(r#", "form": "bytes""#), "@form");
     }
 
     // PKG-17

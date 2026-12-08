@@ -198,7 +198,7 @@ pub(super) fn slice_strided_deep(
     }
     let out_schema = array_schema(proj_schema);
     // SAFETY: SLOT-38: `parts` lists every block the copies took and the bank they were written into.
-    unsafe { voidstar::consolidate(arr_ptr, &out_schema, &parts) }.and_then(|p| require_text(p, &out_schema, local.origin))
+    unsafe { voidstar::consolidate(arr_ptr, &out_schema, &parts) }.and_then(|p| require_checked(p, &out_schema, local.origin))
 }
 
 #[cfg(test)]

@@ -1,5 +1,13 @@
 # Flaky tests
 
+- **A closed pipe reader's fd is reused by another test.** [reproduced once,
+  2026-12-08; read] packet_ffi.rs `a_closed_reader_is_reported_without_an_error_message`
+  closes the pipe's read end and expects the next write to report
+  `PACKET_TO_FD_PIPE_CLOSED`. In the parallel `cargo test` run another
+  thread can be given the same fd number in between, so the write
+  succeeds (assert at packet_ffi.rs:2123). Five isolated runs passed. The
+  test needs a check that does not depend on fd numbers staying free, or
+  serialization with the fd-opening tests.
 - **Sweeper test spawn fails.** [reproduced once, 1 in ~7 runs] Spec gap:
   no item covers spawning a process group. `cargo test --workspace` on
   2026-10-10 failed

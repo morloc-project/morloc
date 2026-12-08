@@ -44,6 +44,9 @@ serial_types! {
     IFile = 21,     // Random-access stream-file handle (read-only).
     OStream = 22,   // Sequential stream-file writer handle.
     IStream = 23,   // Sequential stream-file reader handle.
+    Alphabet = 24,  // A `data` type whose constructors are spelled by byte
+                    // symbols (FMT-14). One byte: the symbol itself. The
+                    // symbol set is a 256-bit bitmap in `offsets`.
     Variant = 26,   // A `data` type with at least one constructor that takes
                     // arguments. Sixteen bytes: a tag byte, padding, and a
                     // relative pointer to the payload.
@@ -84,6 +87,23 @@ const SCHEMA_OSTREAM: u8 = b'O';
 const SCHEMA_ISTREAM: u8 = b'I';
 const SCHEMA_ENUM: u8 = b'e';
 const SCHEMA_VARIANT: u8 = b'v';
+const SCHEMA_ALPHABET: u8 = b'A';
+
+/// Words in an alphabet's symbol bitmap.
+pub const ALPHABET_WORDS: usize = 4;
+
+/// The symbols of an alphabet as its 256-bit bitmap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SymbolSet([usize; ALPHABET_WORDS]);
+
+impl SymbolSet {
+    /// Whether `b` is a symbol.
+    #[inline]
+    pub fn has(&self, b: u8) -> bool {
+        (self.0[usize::from(b >> 6)] >> (b & 63)) & 1 == 1
+    }
+}
+const _: () = assert!(usize::BITS == 64, "an alphabet's bitmap is four 64-bit words");
 
 /// Recursive schema definition, mirroring the C Schema struct.
 #[derive(Debug, Clone)]
@@ -131,6 +151,14 @@ impl Schema {
             && self.parameters.first().is_some_and(|e| e.serial_type == SerialType::Uint8)
     }
 
+    /// A sequence `-f jsonl` writes on one line, as `@form list` reads one
+    /// item (CLI-21): a byte list or an alphabet sequence.
+    pub fn is_one_item_sequence(&self) -> bool {
+        self.is_byte_list()
+            || (self.serial_type == SerialType::Array
+                && self.parameters.first().is_some_and(|e| e.serial_type == SerialType::Alphabet))
+    }
+
     /// An array of `n` elements against this schema's fixed length, if any
     /// (DIM-3): every decoder of input checks it.
     pub fn check_len(&self, n: usize) -> Result<(), crate::error::MorlocError> {
@@ -161,7 +189,7 @@ impl Schema {
         use crate::shm_types as shm;
         let width = match serial_type {
             SerialType::Nil => 0,
-            SerialType::Bool | SerialType::Sint8 | SerialType::Uint8 | SerialType::Enum => 1,
+            SerialType::Bool | SerialType::Sint8 | SerialType::Uint8 | SerialType::Enum | SerialType::Alphabet => 1,
             SerialType::Sint16 | SerialType::Uint16 => 2,
             SerialType::Sint32 | SerialType::Uint32 | SerialType::Float32 => 4,
             SerialType::Sint64 | SerialType::Uint64 | SerialType::Float64 => 8,
@@ -205,7 +233,7 @@ impl Schema {
             SerialType::Tuple | SerialType::Map => {
                 self.parameters.iter().all(|p| p.is_fixed_width())
             }
-            SerialType::Enum => true,
+            SerialType::Enum | SerialType::Alphabet => true,
             SerialType::Optional => false,
             SerialType::Recur => false,
             SerialType::String | SerialType::Array | SerialType::Int | SerialType::Table | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant => false,
@@ -219,7 +247,7 @@ impl Schema {
         match self.serial_type {
             SerialType::String => true,
             SerialType::Array => self.parameters.first().map_or(false, |e| e.is_fixed_width()),
-            SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum => false,
+            SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum | SerialType::Alphabet => false,
         }
     }
 
@@ -227,7 +255,7 @@ impl Schema {
     pub fn alignment(&self) -> usize {
         match self.serial_type {
             SerialType::Nil => 1,
-            SerialType::Bool | SerialType::Sint8 | SerialType::Uint8 | SerialType::Enum => 1,
+            SerialType::Bool | SerialType::Sint8 | SerialType::Uint8 | SerialType::Enum | SerialType::Alphabet => 1,
             SerialType::Sint16 | SerialType::Uint16 => 2,
             SerialType::Sint32 | SerialType::Uint32 | SerialType::Float32 => 4,
             SerialType::Sint64 | SerialType::Uint64 | SerialType::Float64 => 8,
@@ -266,7 +294,7 @@ impl Schema {
                 debug_assert!(false, "tail_align: {kind:?} needs its pointee");
                 1
             }
-            (SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::Tuple | SerialType::Map | SerialType::Table | SerialType::Recur | SerialType::Enum, _) => 1,
+            (SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::Tuple | SerialType::Map | SerialType::Table | SerialType::Recur | SerialType::Enum | SerialType::Alphabet, _) => 1,
         }
     }
 
@@ -285,16 +313,17 @@ impl Schema {
             SerialType::Nil | SerialType::Bool | SerialType::String | SerialType::Array | SerialType::Tuple
             | SerialType::Map | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur
             | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Enum
-            | SerialType::Variant => false,
+            | SerialType::Variant | SerialType::Alphabet => false,
         }
     }
 
     /// Alignment of an Array's element data buffer: 64 bytes for primitive
-    /// numerics, otherwise the natural alignment.
+    /// numerics and alphabets, which share a byte vector's layout,
+    /// otherwise the natural alignment.
     pub fn array_data_alignment(&self) -> usize {
         const MORLOC_ARRAY_DATA_ALIGN: usize = 64;
         let natural = self.alignment();
-        if self.is_primitive_numeric() {
+        if self.is_primitive_numeric() || self.serial_type == SerialType::Alphabet {
             std::cmp::max(MORLOC_ARRAY_DATA_ALIGN, natural)
         } else {
             natural
@@ -516,7 +545,7 @@ fn containers_only_cycle(s: &Schema, name: &str) -> bool {
     match s.serial_type {
         SerialType::Recur => s.name.as_deref() == Some(name),
         SerialType::Array | SerialType::Optional => containers_only_cycle(&s.parameters[0], name),
-        SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Tuple | SerialType::Map | SerialType::Int | SerialType::Table | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum => false,
+        SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Tuple | SerialType::Map | SerialType::Int | SerialType::Table | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum | SerialType::Alphabet => false,
     }
 }
 
@@ -588,6 +617,7 @@ fn parse_schema_r(
         SCHEMA_TUPLE => parse_tuple_arm(bytes, cur, declared, depth),
         SCHEMA_MAP => parse_map_arm(bytes, cur, declared, depth),
         SCHEMA_ENUM => parse_enum_arm(bytes, cur),
+        SCHEMA_ALPHABET => parse_alphabet_arm(bytes, cur),
         SCHEMA_VARIANT => parse_variant_arm(bytes, cur, declared, depth),
         SCHEMA_TABLE => parse_table_arm(bytes, cur, declared, depth),
         _ => Err(MorlocError::Schema(format!(
@@ -863,6 +893,120 @@ fn parse_enum_arm(bytes: &[u8], cur: usize) -> Result<(Schema, usize), MorlocErr
         )));
     }
     Ok((make_enum_schema(keys), p))
+}
+
+/// Alphabet: count, then the symbols in strictly ascending byte order, each
+/// a literal `[0-9A-Za-z]` or `%XX` with uppercase hex for any other byte.
+fn parse_alphabet_arm(bytes: &[u8], cur: usize) -> Result<(Schema, usize), MorlocError> {
+    let (n, mut p) = read_count(bytes, cur)?;
+    if n == 0 || n > 256 {
+        return Err(MorlocError::Schema(format!(
+            "an alphabet has 1 to 256 symbols, not {n}"
+        )));
+    }
+    let mut bits = [0usize; ALPHABET_WORDS];
+    let mut last: Option<u8> = None;
+    for _ in 0..n {
+        let (b, np) = read_alphabet_symbol(bytes, p)?;
+        if last.map_or(false, |l| b <= l) {
+            return Err(MorlocError::Schema(
+                "an alphabet's symbols are written once each, in ascending byte order".into(),
+            ));
+        }
+        bits[(b >> 6) as usize] |= 1usize << (b & 63);
+        last = Some(b);
+        p = np;
+    }
+    Ok((make_alphabet_schema(bits), p))
+}
+
+fn read_alphabet_symbol(bytes: &[u8], p: usize) -> Result<(u8, usize), MorlocError> {
+    let hex = |c: u8| match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'A'..=b'F' => Some(c - b'A' + 10),
+        _ => None,
+    };
+    match bytes.get(p) {
+        Some(&c) if c.is_ascii_alphanumeric() => Ok((c, p + 1)),
+        Some(b'%') => match (bytes.get(p + 1).copied().and_then(hex), bytes.get(p + 2).copied().and_then(hex)) {
+            (Some(h), Some(l)) => {
+                let b = h * 16 + l;
+                if b.is_ascii_alphanumeric() {
+                    Err(MorlocError::Schema(format!(
+                        "the alphabet symbol '{}' is written as itself, not %{:02X}",
+                        b as char, b
+                    )))
+                } else {
+                    Ok((b, p + 3))
+                }
+            }
+            _ => Err(MorlocError::Schema(
+                "an escaped alphabet symbol is % and two uppercase hex digits".into(),
+            )),
+        },
+        _ => Err(MorlocError::Schema("expected an alphabet symbol".into())),
+    }
+}
+
+/// An Alphabet schema over the symbols set in `bits`.
+pub fn make_alphabet_schema(bits: [usize; ALPHABET_WORDS]) -> Schema {
+    Schema {
+        serial_type: SerialType::Alphabet,
+        size: 0,
+        width: 1,
+        offsets: bits.to_vec(),
+        hint: None,
+        parameters: Vec::new(),
+        keys: Vec::new(),
+        name: None,
+        storage: None,
+    }
+}
+
+impl Schema {
+    /// Whether `b` is a symbol of this Alphabet schema.
+    #[inline]
+    pub fn alphabet_has(&self, b: u8) -> bool {
+        self.offsets
+            .get((b >> 6) as usize)
+            .map_or(false, |w| w & (1usize << (b & 63)) != 0)
+    }
+
+    /// The symbols of this Alphabet schema, in ascending order.
+    pub fn alphabet_symbols(&self) -> impl Iterator<Item = u8> + '_ {
+        (0u8..=255).filter(move |b| self.alphabet_has(*b))
+    }
+
+    /// The symbols of this Alphabet schema as schema text writes them
+    /// after the count (FMT-14).
+    pub fn alphabet_spelling(&self) -> String {
+        let mut out = String::new();
+        for b in self.alphabet_symbols() {
+            if b.is_ascii_alphanumeric() {
+                out.push(char::from(b));
+            } else {
+                out.push_str(&format!("%{b:02X}"));
+            }
+        }
+        out
+    }
+
+    /// The symbols of this Alphabet schema as a person reads them:
+    /// printable ASCII as itself, any other byte as `\xHH`.
+    pub fn alphabet_shown(&self) -> Vec<String> {
+        self.alphabet_symbols()
+            .map(|b| if b.is_ascii_graphic() { char::from(b).to_string() } else { format!("\\x{b:02X}") })
+            .collect()
+    }
+
+    /// The symbol set of this Alphabet schema, for testing many bytes.
+    pub fn alphabet_set(&self) -> SymbolSet {
+        let mut words = [0usize; ALPHABET_WORDS];
+        for (w, o) in words.iter_mut().zip(&self.offsets) {
+            *w = *o;
+        }
+        SymbolSet(words)
+    }
 }
 
 /// Variant: count, then N (key_len + name + arity + arity schemas). Each
@@ -1247,9 +1391,9 @@ fn reaches_inline_recur(schema: &Schema, name: &str) -> bool {
         SerialType::Tuple | SerialType::Map => schema.parameters.iter().any(|p| match p.serial_type {
             SerialType::Recur => p.name.as_deref() == Some(name),
             _ if p.name.as_deref() == Some(name) => false,
-            SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum => reaches_inline_recur(p, name),
+            SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum | SerialType::Alphabet => reaches_inline_recur(p, name),
         }),
-        SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Array | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum => false,
+        SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Array | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum | SerialType::Alphabet => false,
     }
 }
 
@@ -1265,7 +1409,7 @@ fn patch_recur_widths_in(schema: &mut Schema, name: &str, width: usize) {
                 }
             }
             _ if p.name.as_deref() == Some(name) => {}
-            SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum => patch_recur_widths_in(p, name, width),
+            SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum | SerialType::Alphabet => patch_recur_widths_in(p, name, width),
         }
     }
 }
@@ -1422,6 +1566,39 @@ fn texts_compatible(a: &str, b: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_alphabet_schema_holds_its_symbols() {
+        let s = parse_schema("A4ACGT").unwrap();
+        assert_eq!(s.serial_type, SerialType::Alphabet);
+        assert_eq!((s.size, s.width, s.alignment()), (0, 1, 1));
+        assert_eq!(s.alphabet_symbols().collect::<Vec<u8>>(), b"ACGT".to_vec());
+        assert!(!s.alphabet_has(b'N'));
+        for (text, syms) in [("A2%2DA", vec![b'-', b'A']), ("A1%00", vec![0]), ("A1%FF", vec![255])] {
+            assert_eq!(parse_schema(text).unwrap().alphabet_symbols().collect::<Vec<u8>>(), syms, "{text}");
+        }
+        let all: String = std::iter::once("A=04".to_string())
+            .chain((0u8..=255).map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }))
+            .collect();
+        assert_eq!(parse_schema(&all).unwrap().alphabet_symbols().count(), 256);
+    }
+
+    #[test]
+    fn an_alphabet_schema_is_canonical_or_refused() {
+        for text in ["A2CA", "A2AA", "A1%41", "A1%2d", "A1%4", "A0", "A3AC", "A1-", "A1"] {
+            assert!(parse_schema(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn an_alphabet_array_has_the_layout_of_a_byte_array() {
+        let a = parse_schema("aA4ACGT").unwrap();
+        let b = parse_schema("au1").unwrap();
+        assert_eq!(a.width, b.width);
+        assert_eq!(a.alignment(), b.alignment());
+        assert_eq!(a.parameters[0].array_data_alignment(), b.parameters[0].array_data_alignment());
+        assert_eq!(a.array_data_is_flat(), b.array_data_is_flat());
+    }
+
     #[test]
     fn a_writer_schema_is_the_value_type_with_base64_on_byte_lists() {
         let of = parse_schema("m21x<numpy>au11yau1").unwrap();

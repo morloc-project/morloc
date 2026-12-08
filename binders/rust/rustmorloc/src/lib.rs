@@ -226,7 +226,7 @@ pub type SchemaEntry = (&'static str, Option<&'static str>);
 /// Parse a pool's schema table; a refused entry is a compiler and runtime
 /// mismatch, so the pool aborts.
 pub fn schema_table(entries: &[SchemaEntry]) -> SchemaTable {
-    match morloc_runtime_types::cschema::schema_table(entries) {
+    match morloc_runtime_types::cschema::schema_table(entries, |_| Ok(())) {
         // SAFETY: each mirror is a `Box` that `from_root` made.
         Ok(t) => SchemaTable(t.into_iter().map(|cs| &*Box::leak(unsafe { Box::from_raw(cs) })).collect()),
         Err(e) => morloc_infra_abort(format!("the pool's schema table was refused: {e}")),
@@ -2320,7 +2320,7 @@ fn handle_kind(t: SerialType) -> u8 {
         SerialType::IFile => 0,
         SerialType::IStream => 1,
         SerialType::OStream => 2,
-        SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::Variant | SerialType::Enum => 0,
+        SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::Variant | SerialType::Enum | SerialType::Alphabet => 0,
     }
 }
 
@@ -2385,7 +2385,7 @@ macro_rules! int_impl {
                     | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64
                     | SerialType::String | SerialType::Array | SerialType::Tuple | SerialType::Map
                     | SerialType::Optional | SerialType::Table | SerialType::Recur | SerialType::Variant
-                    | SerialType::Enum => write_int(schema, dest, *self as i128),
+                    | SerialType::Enum | SerialType::Alphabet => write_int(schema, dest, *self as i128),
                 }
             }
             #[inline]
@@ -2420,7 +2420,7 @@ macro_rules! int_impl {
                         }
                         handle as $t
                     }
-                    SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::Variant | SerialType::Enum => read_int(schema, data) as $t,
+                    SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::Variant | SerialType::Enum | SerialType::Alphabet => read_int(schema, data) as $t,
                 }
             }
             #[inline]
@@ -2449,6 +2449,10 @@ unsafe fn write_int(schema: &Schema, dest: *mut u8, v: i128) {
         SerialType::Enum => match morloc_runtime_types::width::arm_tag(v, schema.size) {
             Some(tag) => core::ptr::write_unaligned(dest, tag),
             None => morloc_throw(format!("{v} is not a valid Enum value")),
+        },
+        SerialType::Alphabet => match u8::try_from(v).ok().filter(|&b| schema.alphabet_has(b)) {
+            Some(b) => core::ptr::write_unaligned(dest, b),
+            None => morloc_throw(format!("{v} is not a symbol of its alphabet")),
         },
         SerialType::Bool => morloc_throw(format!("{v} is not a valid Bool value")),
         other @ (SerialType::Nil | SerialType::Float32 | SerialType::Float64 | SerialType::String
@@ -2481,7 +2485,7 @@ unsafe fn read_int(schema: &Schema, data: *const u8) -> i128 {
             }
             if size == 0 { 0 } else { core::ptr::read_unaligned(data.add(INT_WORD_OFFSET) as *const i64) as i128 }
         }
-        SerialType::Enum => core::ptr::read_unaligned(data) as i128,
+        SerialType::Enum | SerialType::Alphabet => i128::from(core::ptr::read_unaligned::<u8>(data)),
         SerialType::Nil | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant => {
             morloc_throw(format!("cannot read an integer where the schema holds {:?}", schema.serial_type))
         }
@@ -2505,7 +2509,7 @@ macro_rules! float_impl {
                     | SerialType::Uint32 | SerialType::Uint64 | SerialType::String | SerialType::Array
                     | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Int
                     | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream
-                    | SerialType::IStream | SerialType::Variant | SerialType::Enum => morloc_throw(format!(
+                    | SerialType::IStream | SerialType::Variant | SerialType::Enum | SerialType::Alphabet => morloc_throw(format!(
                         "cannot write a float where the schema holds {:?}", schema.serial_type
                     )),
                 }
@@ -2531,7 +2535,7 @@ macro_rules! float_impl {
                     | SerialType::Uint32 | SerialType::Uint64 | SerialType::String | SerialType::Array
                     | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Int
                     | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream
-                    | SerialType::IStream | SerialType::Variant | SerialType::Enum => morloc_throw(format!(
+                    | SerialType::IStream | SerialType::Variant | SerialType::Enum | SerialType::Alphabet => morloc_throw(format!(
                         "cannot read a float where the schema holds {:?}", schema.serial_type
                     )),
                 }

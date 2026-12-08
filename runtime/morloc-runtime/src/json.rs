@@ -105,6 +105,8 @@ impl ShmReader {
 pub fn bare_ctor_names(schema: &Schema) -> Option<Vec<&str>> {
     match schema.serial_type {
         SerialType::Enum => Some(schema.keys.iter().map(|k| k.as_str()).collect()),
+        // A symbol is never a bare word: its token is always the symbols.
+        SerialType::Alphabet => None,
         SerialType::Variant => Some(
             schema
                 .keys
@@ -284,6 +286,58 @@ fn is_byte_element(es: &Schema) -> bool {
     es.serial_type == SerialType::Uint8
 }
 
+/// The symbols the JSON string `span` (quotes included) spells for the
+/// alphabet `es` (WIRE-14): each character is the byte of its code point,
+/// at most U+00FF, and must be a symbol.
+fn decode_symbol_span(span: &str, es: &Schema) -> Result<Vec<u8>, MorlocError> {
+    let inner = &span[1..span.len() - 1];
+    let unescaped;
+    let text = if inner.bytes().any(|b| b == b'\\' || b < 0x20) {
+        unescaped = serde_json::from_str::<String>(span)
+            .map_err(|e| err(&format!("JSON string error: {}", e)))?;
+        unescaped.as_str()
+    } else {
+        inner
+    };
+    let bytes: Vec<u8> = if text.is_ascii() {
+        text.as_bytes().to_vec()
+    } else {
+        text.chars()
+            .map(|c| {
+                u8::try_from(u32::from(c)).map_err(|_| {
+                    err(&format!("the character U+{:04X} is above U+00FF, so it is no alphabet symbol", u32::from(c)))
+                })
+            })
+            .collect::<Result<_, _>>()?
+    };
+    let set = es.alphabet_set();
+    match bytes.iter().find(|&&b| !set.has(b)) {
+        Some(&b) => Err(width::alphabet_symbol_error(b)),
+        None => Ok(bytes),
+    }
+}
+
+/// The bytes a JSON string spells at a sequence of `es`, or None when a
+/// sequence of `es` is never a string.
+fn string_sequence_bytes(span: &str, es: &Schema) -> Option<Result<Vec<u8>, MorlocError>> {
+    if es.serial_type == SerialType::Alphabet {
+        Some(decode_symbol_span(span, es))
+    } else if is_byte_element(es) {
+        Some(decode_base64_span(span))
+    } else {
+        None
+    }
+}
+
+/// An alphabet sequence is written as a JSON string, never as an array.
+fn refuse_symbol_array(es: &Schema, span: &str) -> Result<(), MorlocError> {
+    if es.serial_type == SerialType::Alphabet {
+        Err(err(&format!("expected a string of alphabet symbols, got {}", truncate_for_msg(span))))
+    } else {
+        Ok(())
+    }
+}
+
 /// The bytes the JSON string `span` (quotes included) spells in base64
 /// (WIRE-12): either alphabet, padded or not, after JSON escapes.
 fn decode_base64_span(span: &str) -> Result<Vec<u8>, MorlocError> {
@@ -334,8 +388,9 @@ fn load_value(
         (SerialType::Array, None) => {
             lx.skip_ws();
             let es = schema.parameters.first().ok_or_else(|| err("array has no element type"))?;
-            if lx.peek() == Some(b'"') && is_byte_element(es) {
-                let bytes = decode_base64_span(lx.value_span()?)?;
+            if lx.peek() == Some(b'"') && (is_byte_element(es) || es.serial_type == SerialType::Alphabet) {
+                let span = lx.value_span()?;
+                let bytes = string_sequence_bytes(span, es).unwrap_or_else(|| Err(err("not a string sequence")))?;
                 schema.check_len(bytes.len())?;
                 let hdr = std::mem::size_of::<Array>();
                 let w = alloc(None, hdr + bytes.len())?;
@@ -349,6 +404,7 @@ fn load_value(
                 w.write_bytes(hdr, &bytes);
                 return Ok(w.as_ptr());
             }
+            refuse_symbol_array(es, text)?;
             if lx.peek() != Some(b'[') {
                 return Err(err(&format!("expected JSON array, got {}", truncate_for_msg(text))));
             }
@@ -630,6 +686,17 @@ fn write_leaf(
             w.write_val::<u8>(0, width::arm_tag(tag, schema.size).ok_or_else(|| err("enum tag out of range"))?);
             Ok(w.as_ptr())
         }
+        // A symbol reads as a one-character string (WIRE-14).
+        SerialType::Alphabet => {
+            let t = text.trim();
+            if !(t.len() >= 2 && t.starts_with('"') && t.ends_with('"')) {
+                return Err(err(&format!("expected a one-character string, got {}", truncate_for_msg(t))));
+            }
+            match decode_symbol_span(t, schema)?[..] {
+                [b] => { let w = alloc(dest, 1)?; w.write_val::<u8>(0, b); Ok(w.as_ptr()) }
+                _ => Err(err(&format!("expected one alphabet symbol, got {}", truncate_for_msg(t)))),
+            }
+        }
         SerialType::Uint16 => { let w = alloc(dest, 2)?; w.write_val::<u16>(0, parse_int::<u16>(text)?); Ok(w.as_ptr()) }
         SerialType::Uint32 => { let w = alloc(dest, 4)?; w.write_val::<u32>(0, parse_int::<u32>(text)?); Ok(w.as_ptr()) }
         SerialType::Uint64 => { let w = alloc(dest, 8)?; w.write_val::<u64>(0, parse_int::<u64>(text)?); Ok(w.as_ptr()) }
@@ -839,8 +906,9 @@ impl<'a, 'r, 't> Walker<u64> for LoadWalk<'a, 'r, 't> {
             SerialType::Array => {
                 let es = schema.parameters.first().ok_or_else(|| err("array has no element type"))?;
                 let ew = es.width;
-                if f.idx == 0 && self.lx.peek() == Some(b'"') && is_byte_element(es) {
-                    let bytes = decode_base64_span(self.lx.value_span()?)?;
+                if f.idx == 0 && self.lx.peek() == Some(b'"') && (is_byte_element(es) || es.serial_type == SerialType::Alphabet) {
+                    let span = self.lx.value_span()?;
+                    let bytes = string_sequence_bytes(span, es).unwrap_or_else(|| Err(err("not a string sequence")))?;
                     schema.check_len(bytes.len())?;
                     let data = self.array_data(&f, bytes.len(), ew)?;
                     if !bytes.is_empty() {
@@ -850,8 +918,9 @@ impl<'a, 'r, 't> Walker<u64> for LoadWalk<'a, 'r, 't> {
                     return Ok(());
                 }
                 let n = if f.idx == 0 {
-                    if self.lx.peek() != Some(b'[') {
+                    if self.lx.peek() != Some(b'[') || es.serial_type == SerialType::Alphabet {
                         let span = self.lx.value_span()?;
+                        refuse_symbol_array(es, span)?;
                         return Err(err(&format!("expected JSON array, got {}", truncate_for_msg(span))));
                     }
                     let n = self.lx.open(b'[')?;
@@ -1098,7 +1167,7 @@ impl<'a, 'r, 't> Walker<u64> for LoadWalk<'a, 'r, 't> {
                 Err(err("Cannot load a Table from generic JSON; use the Arrow CSV/JSON reader path"))
             }
             SerialType::Recur => unreachable!("a back-reference resolves before it is stepped"),
-            SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Int | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Enum => {
+            SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Int | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Enum | SerialType::Alphabet => {
                 let span = self.lx.value_span()?;
                 write_leaf(span, schema, Some(slot), &mut self.parts)?;
                 Ok(())
@@ -1183,7 +1252,7 @@ pub unsafe fn is_top_null(ptr: AbsPtr, schema: &Schema) -> bool {
             let r = unsafe { ShmReader::new(ptr) };
             r.read_val::<RelPtr>(0) == RELNULL
         }
-        SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum => false,
+        SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum | SerialType::Alphabet => false,
     }
 }
 
@@ -1220,7 +1289,7 @@ pub unsafe fn print_voidstar_jsonl_as(ptr: AbsPtr, form: Form) -> Result<(), Mor
 unsafe fn write_jsonl(ptr: AbsPtr, form: Form, w: &mut dyn Write) -> Result<(), MorlocError> {
     let schema = form.tree();
     match schema.serial_type {
-        SerialType::Array if !schema.is_byte_list() => {
+        SerialType::Array if !schema.is_one_item_sequence() => {
             let r = unsafe { ShmReader::new(ptr) };
             let arr = r.read_array(0);
             if arr.size == 0 || arr.data == RELNULL {
@@ -1237,7 +1306,7 @@ unsafe fn write_jsonl(ptr: AbsPtr, form: Form, w: &mut dyn Write) -> Result<(), 
             }
             Ok(())
         }
-        SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum => {
+        SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum | SerialType::Alphabet => {
             to_json(ptr, form, w, None)?;
             map_io(w.write_all(b"\n"))
         }
@@ -1267,8 +1336,8 @@ fn write_voidstar_raw<W: io::Write>(
     schema: &Schema,
 ) -> Result<(), MorlocError> {
     let shape = raw_shape(schema).ok_or_else(|| {
-        err("-f raw requires Str, [Str], Vector U8, or [Vector U8] output \
-             (a `render` handler's bytes)")
+        err("-f raw requires Str, [Str], Vector U8, [Vector U8], or an alphabet \
+             sequence or a list of them (a `render` handler's bytes)")
     })?;
     let r = unsafe { ShmReader::new(ptr) };
     match shape {
@@ -1322,7 +1391,8 @@ fn write_voidstar_raw_batches<W: io::Write>(
 pub(crate) enum RawShape {
     /// `Str`: one body.
     Body,
-    /// `[U8]` / `Vector U8`: the array's bytes are the body.
+    /// `[U8]`, `Vector U8` or an alphabet sequence: the array's bytes are
+    /// the body.
     Bytes,
     /// `[Str]` / `[Vector U8]`: each element's body in turn.
     Bodies,
@@ -1331,9 +1401,7 @@ pub(crate) enum RawShape {
 /// The raw shape of a value of `schema`, or `None` when raw output cannot
 /// carry it.
 pub(crate) fn raw_shape(schema: &Schema) -> Option<RawShape> {
-    let is_bytes = |s: &Schema| {
-        s.serial_type == SerialType::Array && s.parameters.first().is_some_and(|e| e.serial_type == SerialType::Uint8)
-    };
+    let is_bytes = |s: &Schema| s.is_one_item_sequence();
     if schema.serial_type == SerialType::String {
         return Some(RawShape::Body);
     }
@@ -1482,6 +1550,18 @@ impl<'a, 'r> JsonWalk<'a, 'r> {
     }
 }
 
+/// Write alphabet symbols as one JSON string, each byte the code point of
+/// the same number (WIRE-14).
+fn write_symbols(w: &mut dyn Write, bytes: &[u8]) -> Result<(), MorlocError> {
+    match std::str::from_utf8(bytes) {
+        Ok(text) if text.is_ascii() => map_io(write_json_string(w, text)),
+        _ => {
+            let text: String = bytes.iter().map(|&b| char::from(b)).collect();
+            map_io(write_json_string(w, &text))
+        }
+    }
+}
+
 /// Write `bytes` as a JSON string of padded standard base64 (WIRE-12).
 fn write_base64(w: &mut dyn Write, bytes: &[u8]) -> Result<(), MorlocError> {
     use base64::Engine;
@@ -1512,6 +1592,7 @@ impl<'a, 'r> Walker<Pretty> for JsonWalk<'a, 'r> {
         let r = unsafe { ShmReader::new(f.data as *mut u8) };
         match s.serial_type {
             SerialType::Array if self.encoded && s.hint.as_deref() == Some("base64") => false,
+            SerialType::Array if s.parameters.first().is_some_and(|e| e.serial_type == SerialType::Alphabet) => false,
             SerialType::Array => {
                 let arr = r.read_array(0);
                 !(arr.size == 0 || arr.data == RELNULL)
@@ -1521,7 +1602,7 @@ impl<'a, 'r> Walker<Pretty> for JsonWalk<'a, 'r> {
                 let tag = r.read_u8(0) as usize;
                 s.parameters.get(tag).map_or(false, |arm| arm.size != 0)
             }
-            SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Enum => false,
+            SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Enum | SerialType::Alphabet => false,
         }
     }
 
@@ -1531,7 +1612,7 @@ impl<'a, 'r> Walker<Pretty> for JsonWalk<'a, 'r> {
             SerialType::Array | SerialType::Tuple => self.close(b']', f.x),
             SerialType::Map => self.close(b'}', f.x),
             SerialType::Variant => map_io(self.w.write_all(b"}")),
-            SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Enum => Ok(()),
+            SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Enum | SerialType::Alphabet => Ok(()),
         }
     }
 
@@ -1586,6 +1667,7 @@ impl<'a, 'r> Walker<Pretty> for JsonWalk<'a, 'r> {
                 })?;
                 map_io(write_json_string(w, name))?
             }
+            SerialType::Alphabet => write_symbols(w, &[r.read_u8(0)])?,
             SerialType::Uint16 => map_io(write!(w, "{}", r.read_val::<u16>(0)))?,
             SerialType::Uint32 => map_io(write!(w, "{}", r.read_val::<u32>(0)))?,
             SerialType::Uint64 => map_io(write!(w, "{}", r.read_val::<u64>(0)))?,
@@ -1641,6 +1723,16 @@ impl<'a, 'r> Walker<Pretty> for JsonWalk<'a, 'r> {
                         "json stream-handle: unsupported tag {}", tag,
                     )));
                 }
+            }
+            SerialType::Array if schema.parameters.first().is_some_and(|e| e.serial_type == SerialType::Alphabet) => {
+                let arr = r.read_array(0);
+                let bytes: &[u8] = if arr.size == 0 || arr.data == RELNULL {
+                    &[]
+                } else {
+                    // SAFETY: an alphabet sequence's body is `size` bytes in shared memory.
+                    unsafe { std::slice::from_raw_parts(shm::rel2abs(arr.data)?, arr.size) }
+                };
+                write_symbols(w, bytes)?;
             }
             SerialType::Array if self.encoded && schema.hint.as_deref() == Some("base64") => {
                 let arr = r.read_array(0);
@@ -2237,6 +2329,102 @@ mod tests {
             let schema = parse_schema(schema_str).unwrap();
             assert!(read_json_with_schema(json, &schema).is_err(), "{schema_str} {json} was accepted");
         }
+    }
+
+    /// WIRE-14: an alphabet sequence is one JSON string, each character
+    /// the byte of its code point, and a single symbol a one-character
+    /// string, at every position; it writes back the same.
+    #[test]
+    fn an_alphabet_reads_and_writes_as_a_string() {
+        let _shm = setup();
+        let cases: &[(&str, &str, &str)] = &[
+            ("aA4ACGT", r#""GATTACA""#, r#""GATTACA""#),
+            ("aA4ACGT", r#""""#, r#""""#),
+            ("aA4ACGT", r#""GAT""#, r#""GAT""#),
+            ("A4ACGT", r#""G""#, r#""G""#),
+            ("a:3A4ACGT", r#""ACG""#, r#""ACG""#),
+            ("?aA4ACGT", "null", "null"),
+            ("?aA4ACGT", r#""TT""#, r#""TT""#),
+            ("?A4ACGT", r#""T""#, r#""T""#),
+            ("aaA4ACGT", r#"["AC","","G"]"#, r#"["AC","","G"]"#),
+            ("m11sA4ACGT", r#"{"s":"A"}"#, r#"{"s":"A"}"#),
+            ("m21saA4ACGT1nai4", r#"{"s":"CAT","n":[1]}"#, r#"{"s":"CAT","n":[1]}"#),
+            ("aA5%00%22%5C%E9%FF", r#""\u0000\"\\\u00e9\u00ff""#, "\"\\u0000\\\"\\\\\u{e9}\u{ff}\""),
+            ("aA2%0Aa", "\"a\\na\"", "\"a\\na\""),
+        ];
+        for (schema_str, json, want) in cases {
+            let schema = parse_schema(schema_str).unwrap();
+            let p = read_json_with_schema(json, &schema).unwrap_or_else(|e| panic!("{schema_str} {json}: {e}"));
+            assert_eq!(voidstar_to_json_string(p, &schema).unwrap(), *want, "{schema_str} {json}");
+            crate::shm::shfree(p).unwrap();
+        }
+        let schema = parse_schema("aA5%00%22%5C%E9%FF").unwrap();
+        let p = read_json_with_schema("\"\u{e9}\u{ff}\"", &schema).unwrap();
+        let arr = unsafe { &*(p as *const crate::shm::Array) };
+        let bytes = unsafe { std::slice::from_raw_parts(crate::shm::rel2abs(arr.data).unwrap(), arr.size) };
+        assert_eq!(bytes, [0xE9, 0xFF]);
+        crate::shm::shfree(p).unwrap();
+    }
+
+    /// WIRE-14: an alphabet value is refused when a character is above
+    /// U+00FF or not a symbol, when it is a JSON array or a constructor
+    /// name, and when its length is wrong.
+    #[test]
+    fn an_alphabet_refuses_what_is_not_its_symbols() {
+        let _shm = setup();
+        let cases: &[(&str, &str)] = &[
+            ("aA4ACGT", r#""ACN""#),
+            ("aA2%09A", "\"A\tA\""),
+            ("aA4ACGT", r#""acgt""#),
+            ("aA4ACGT", "\"A\u{100}\""),
+            ("aA4ACGT", r#""A\u0100""#),
+            ("aA4ACGT", r#"["A","C"]"#),
+            ("aA4ACGT", "[65]"),
+            ("aA4ACGT", "65"),
+            ("A4ACGT", r#""AC""#),
+            ("A4ACGT", r#""""#),
+            ("A4ACGT", r#""N""#),
+            ("A4ACGT", "65"),
+            ("A4ACGT", "A"),
+            ("a:3A4ACGT", r#""AC""#),
+            ("aaA4ACGT", r#"["AC","AN"]"#),
+            ("m11sA4ACGT", r#"{"s":"AA"}"#),
+            ("aA1%E9", "\"\u{e8}\""),
+        ];
+        for (schema_str, json) in cases {
+            let schema = parse_schema(schema_str).unwrap();
+            assert!(read_json_with_schema(json, &schema).is_err(), "{schema_str} {json} was accepted");
+        }
+    }
+
+    /// `-f raw` writes an alphabet sequence as its bytes.
+    #[test]
+    fn an_alphabet_sequence_is_raw_bytes() {
+        let _shm = setup();
+        let raw = |schema_str: &str, json: &str| {
+            let schema = parse_schema(schema_str).unwrap();
+            let ptr = read_json_with_schema(json, &schema).unwrap();
+            let bytes = voidstar_raw_to_bytes(ptr, &schema).unwrap();
+            crate::shm::shfree(ptr).unwrap();
+            bytes
+        };
+        assert_eq!(raw("aA3%00A%FF", r#""A\u0000\u00ff""#), [b'A', 0, 0xFF]);
+        assert_eq!(raw("aaA2AC", r#"["AC","CA"]"#), *b"ACCA");
+    }
+
+    /// CLI-21: an alphabet sequence is one JSON-lines item.
+    #[test]
+    fn an_alphabet_sequence_is_one_jsonl_item() {
+        let _shm = setup();
+        let lines = |schema_str: &str, json: &str| {
+            let schema = parse_schema(schema_str).unwrap();
+            let ptr = read_json_with_schema(json, &schema).unwrap();
+            let mut buf = Vec::new();
+            unsafe { write_jsonl(ptr, Form::Default(&schema), &mut buf) }.unwrap();
+            String::from_utf8(buf).unwrap()
+        };
+        assert_eq!(lines("aA4ACGT", r#""ACGT""#), "\"ACGT\"\n");
+        assert_eq!(lines("aaA4ACGT", r#"["A","CG"]"#), "\"A\"\n\"CG\"\n");
     }
 
     // Record `{m :: i4, n :: i4}` -- schema encoding `m21mi41ni4`.

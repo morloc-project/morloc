@@ -175,6 +175,30 @@ or sliced by a pattern.
 
 ## Output
 
+### CLI-22 A token at an alphabet position is its symbols
+Intent: ruled 2026-12-07
+Code: deviates (../runtime/issues/value-encoding.md)
+
+An argument of `@source` auto whose value, or `@many` element, is an
+alphabet value or sequence (through one optional) is a symbol position.
+Its argv token is read as text, each code point becoming one byte; it is
+never a path or stdin, unless it selects one of the argument's `@parse`
+formats (after `morloc:` it is again symbols). An option's value may begin
+with `-`; a positional token spelled only by the command's short flags is
+those flags, and needs a `--` before it. At an optional, `null` is null
+unless the optional holds a sequence whose alphabet has all of `n`, `u` and
+`l`. A symbol position takes no `@form`, its default is JSON, and `@many`
+on an alphabet sequence itself is refused, as on a byte list (CLI-21); the
+compiler and the nexus both refuse these.
+
+A file an argument reads (`@source file`, `@stdin`, `@form bytes`) at an
+alphabet value or sequence holds the raw symbols, one trailing newline
+dropped unless a newline is a symbol; a packet is read as a packet. A file
+read by any other means (`@load`, a file packet) is read as its format
+says. A `@form list` line at an alphabet element is text like a token: the
+symbols, a trailing carriage return dropped unless it is a symbol, or a
+JSON string when `"` is not a symbol; such lines are read only inline.
+
 ### CLI-5 A command writes its result to stdout in the `-f` form
 Intent: proposed
 Code: deviates (../runtime/issues/nexus-cli.md)

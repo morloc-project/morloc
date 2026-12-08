@@ -1198,6 +1198,7 @@ static void r_size_step(r_walk_t* w, const Schema* schema, SEXP obj, size_t idx)
         }
 
         case MORLOC_TABLE:
+        case MORLOC_ALPHABET:
         case MORLOC_RECUR:
         default:
             MORLOC_ERROR("Unhandled schema type %d in get_size_inner", (int)schema->type);
@@ -1494,6 +1495,7 @@ static int r_write_atomic(const Schema* es, char* start, SEXP obj, size_t n) {
         case MORLOC_MAP:
         case MORLOC_OPTIONAL:
         case MORLOC_TABLE:
+        case MORLOC_ALPHABET:
         case MORLOC_RECUR:
         case MORLOC_IFILE:
         case MORLOC_OSTREAM:
@@ -1989,6 +1991,7 @@ static void r_write_step(r_walk_t* w, const Schema* schema, void* dest, SEXP obj
             break;
 
         case MORLOC_TABLE:
+        case MORLOC_ALPHABET:
         case MORLOC_RECUR:
         default:
             MORLOC_ERROR("Unhandled schema type %d in to_voidstar_inner", (int)schema->type);
@@ -2110,6 +2113,7 @@ static r_array_form_t r_array_form(const Schema* array_schema, const Schema* ele
         case MORLOC_MAP:
         case MORLOC_OPTIONAL:
         case MORLOC_TABLE:
+        case MORLOC_ALPHABET:
         case MORLOC_RECUR:
         case MORLOC_IFILE:
         case MORLOC_OSTREAM:
@@ -2232,6 +2236,7 @@ static SEXP r_atomic_from_bytes(r_array_form_t form, const Schema* element_schem
         case MORLOC_MAP:
         case MORLOC_OPTIONAL:
         case MORLOC_TABLE:
+        case MORLOC_ALPHABET:
         case MORLOC_RECUR:
         case MORLOC_IFILE:
         case MORLOC_OSTREAM:
@@ -2544,6 +2549,7 @@ static void r_read_step(r_walk_t* w, const Schema* schema, const void* data, siz
             return;
         }
         case MORLOC_TABLE:
+        case MORLOC_ALPHABET:
         case MORLOC_RECUR:
         default:
             MORLOC_ERROR("Unsupported schema type %d in from_voidstar", (int)schema->type);

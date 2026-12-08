@@ -1,5 +1,19 @@
 # Schemas, voidstar and codecs
 
+- **Alphabet types are read by the runtime but declared by nothing.**
+  [read 2026-12-08] Gap: WIRE-14, WIRE-15 and CLI-22 hold in the Rust
+  runtime, nexus and Rust binding, but the compiler parses no alphabet
+  declaration and emits no `A` schema, and the C bindings refuse any schema
+  table holding one (ffi.rs `refuse_alphabets`), so no program reaches them.
+  The `--` or `=` spelling of a `@many` token beginning with `-` is
+  unspecified. A symbol token `@` before the command name is taken for the
+  nexus/command separator (nexus cli.rs `split_run_argv_at_separator`).
+  An `@unroll` variant arm with any symbol field lets every field of the
+  arm take a token beginning with `-` (phase2.rs, the arm's
+  `allow_hyphen_values`). `@form table` refuses an alphabet sequence
+  column, which `@form list` rows accept. The NUL prescan of argument JSON (dispatch.rs) is
+  schema-blind and must become the value-level check before the C bindings
+  accept an alphabet with a NUL symbol.
 - **R type map says U64 is numeric; the R codec gives integer64.** [read
   2026-10-16] root-r main.loc `type R => U64 = "numeric"` while rmorloc.c
   decodes U64 as bit64 integer64. Code generated from the map writes a U64
@@ -79,13 +93,6 @@
   same offsets. `test_enum_roundtrips_through_render` skips any case that
   does not parse (`if let Ok`), so its `e1` and
   `e21Aa_long_constructor_name` cases test nothing.
-- **An enum tag read through an IFile is not checked.** [read 2026-11-04]
-  Violates WIRE-10. Uncompressed, aligned IFile sub-packets are served from
-  the mapping (stream/cache.rs `SubpacketSrc::File`); the bracket and slice paths
-  (`ifile_bracket_index_against_slot`, `slice_runs`/`copy_runs`, which
-  call `adjust_records_within` with no check) never reach the landing
-  check, so an IFile `[DNA]` with a tag of 4 reaches the language. A scalar
-  enum argument is also never read from a file (nexus-cli.md).
 - **Safe Rust functions dereference raw pointers.** [read, 2026-11-02]
   json.rs `write_json`, `voidstar_to_json_string`, `print_voidstar_raw` and
   `voidstar_raw_to_bytes` are safe `pub fn`s that dereference an `AbsPtr`

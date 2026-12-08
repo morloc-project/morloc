@@ -160,6 +160,9 @@ typedef enum {
     MORLOC_IFILE    = 21, // Random-access stream-file handle (read-only).
     MORLOC_OSTREAM  = 22, // Sequential stream-file writer handle.
     MORLOC_ISTREAM  = 23, // Sequential stream-file reader handle.
+    MORLOC_ALPHABET = 24, // A `data` type whose constructors are spelled by
+                          // byte (FMT-14). One byte: the symbol itself. The
+                          // symbol set is a 256-bit bitmap in Schema.offsets.
     MORLOC_ENUM     = 25, // A `data` type whose constructors take no
                           // arguments. One byte: the constructor's 0-based
                           // position in the declaration IS the wire tag.

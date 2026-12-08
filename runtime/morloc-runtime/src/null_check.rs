@@ -331,7 +331,7 @@ unsafe fn walk_c(
                 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16
                 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64
                 | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::IFile
-                | SerialType::OStream | SerialType::IStream | SerialType::Enum,
+                | SerialType::OStream | SerialType::IStream | SerialType::Enum | SerialType::Alphabet,
             )
             | None => {}
         }

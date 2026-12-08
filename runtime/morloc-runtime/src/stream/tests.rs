@@ -3258,7 +3258,7 @@ fn oracle_slice(h: i64, start: Option<i64>, stop: Option<i64>, step: Option<i64>
         let slice = slice::Slice::new(*cum.last().unwrap_or(&0u64), start, stop, step)?;
         if let (Some((lo, hi)), true) = (slice.unit_range(), tail.is_empty()) {
             let schema = array_schema(&local.elem_schema);
-            return slice_runs(local, &unit_runs(&cum, lo, hi)).and_then(|p| require_text(p, &schema, local.origin));
+            return slice_runs(local, &unit_runs(&cum, lo, hi)).and_then(|p| require_checked(p, &schema, local.origin));
         }
         let plan: Vec<(usize, u64)> = slice
             .indices()
@@ -3279,7 +3279,7 @@ fn oracle_slice(h: i64, start: Option<i64>, stop: Option<i64>, step: Option<i64>
             let r = oracle_bulk_pack_str(local, &plan, &mut materialised, elem_width, proj_offset);
             materialised.clear();
             shm::shfree(arr_ptr).unwrap();
-            return r.and_then(|p| require_text(p, &array_schema(&proj_schema), local.origin));
+            return r.and_then(|p| require_checked(p, &array_schema(&proj_schema), local.origin));
         }
         let out_w = proj_schema.width;
         let buf_ptr = shm::shcalloc(n_out, out_w)?;
@@ -3305,7 +3305,7 @@ fn oracle_slice(h: i64, start: Option<i64>, stop: Option<i64>, step: Option<i64>
         arr.size = n_out;
         arr.data = shm::abs2rel(buf_ptr)?;
         let out_schema = array_schema(&proj_schema);
-        unsafe { voidstar::consolidate(arr_ptr, &out_schema, &parts) }.and_then(|p| require_text(p, &out_schema, local.origin))
+        unsafe { voidstar::consolidate(arr_ptr, &out_schema, &parts) }.and_then(|p| require_checked(p, &out_schema, local.origin))
     })
 }
 
@@ -4236,4 +4236,69 @@ fn append_to_a_saved_value_of_another_type_says_it_holds_a_single_value() {
         assert!(e.contains("holds a single value"), "{list}: {e}");
     }
     assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+fn fixed_list_subpacket(list_schema: &str, width: usize, bytes: &[u8]) -> Vec<u8> {
+    use morloc_runtime_types::packet::{METADATA_BLOCK_ALIGNMENT, METADATA_HEADER_MAGIC, METADATA_TYPE_SCHEMA_STRING};
+    let schema_len = list_schema.len() + 1;
+    let meta_len = (8 + schema_len).div_ceil(METADATA_BLOCK_ALIGNMENT) * METADATA_BLOCK_ALIGNMENT;
+    let mut payload = vec![0u8; 64 + bytes.len()];
+    payload[0..8].copy_from_slice(&((bytes.len() / width) as u64).to_le_bytes());
+    payload[8..16].copy_from_slice(&(encode_relptr(0, 64) as i64).to_le_bytes());
+    payload[64..].copy_from_slice(bytes);
+    let mut hdr = PacketHeader::data_mesg(VOIDSTAR, payload.len() as u64);
+    hdr.offset = meta_len as u32;
+    let mut packet = hdr.to_bytes().to_vec();
+    let mut meta = vec![0u8; meta_len];
+    meta[0..3].copy_from_slice(&METADATA_HEADER_MAGIC);
+    meta[3] = METADATA_TYPE_SCHEMA_STRING;
+    meta[4..8].copy_from_slice(&(schema_len as u32).to_le_bytes());
+    meta[8..8 + list_schema.len()].copy_from_slice(list_schema.as_bytes());
+    packet.extend_from_slice(&meta);
+    packet.extend_from_slice(&payload);
+    packet
+}
+
+// WIRE-10, WIRE-15
+#[test]
+fn an_ifile_byte_that_names_nothing_is_refused() {
+    let _shm = crate::own_test_registry();
+    let dir = TempDir::new("ifile-tags");
+    let arg = crate::intrinsics::IFileWalkArg::opt;
+    for (list, bytes, good) in [
+        ("ae21A1B", [0u8, 4, 1], r#"["A"]"#),
+        ("aA4ACGT", [b'A', b'N', b'C'], r#""A""#),
+    ] {
+        let path = dir.join(format!("{}.idx", &list[1..2]));
+        std::fs::write(&path, build_stream_file_from(list, vec![fixed_list_subpacket(list, 1, &bytes)], &[3])).unwrap();
+        let f = open_ifile(path.to_str().unwrap()).unwrap();
+        assert!(ifile_bracket_index(f, 1).is_err(), "{list}: bracket index");
+        assert!(ifile_bracket_slice_with_tail(f, Some(0), Some(3), None, &[]).is_err(), "{list}: bracket slice");
+        assert!(ifile_bracket_slice_with_tail(f, Some(1), Some(3), Some(2), &[]).is_err(), "{list}: stepped slice");
+        assert!(ifile_bracket_slice_with_tail(f, None, None, Some(-1), &[]).is_err(), "{list}: reversed slice");
+        assert!(ifile_walk(f, ".[:]", &[arg(Some(1)), arg(Some(2)), arg(None)]).is_err(), "{list}: walk slice");
+        let ok = ifile_bracket_slice_with_tail(f, Some(0), Some(1), None, &[]).unwrap();
+        let schema = parse_schema(list).unwrap();
+        assert_eq!(crate::json::voidstar_to_json_string(ok, &schema).unwrap(), good, "{list}");
+        shm::shfree(ok).unwrap();
+        let one = ifile_bracket_index(f, 0).unwrap();
+        shm::shfree(one).unwrap();
+        close_handle(f).unwrap();
+    }
+    for list in ["am21ke21A1B1ss", "am21kA2AB1ss"] {
+        let tag_b = if list.contains("A2AB") { b'B' } else { 1 };
+        let bad = if list.contains("A2AB") { b'N' } else { 4 };
+        let mut recs = vec![0u8; 3 * 24];
+        for (i, t) in [tag_b, bad, tag_b].into_iter().enumerate() {
+            recs[i * 24] = t;
+        }
+        let path = dir.join(format!("rec-{}.idx", list.len()));
+        std::fs::write(&path, build_stream_file_from(list, vec![fixed_list_subpacket(list, 24, &recs)], &[3])).unwrap();
+        let f = open_ifile(path.to_str().unwrap()).unwrap();
+        assert!(ifile_bracket_slice_with_tail(f, Some(1), Some(3), Some(2), &[]).is_err(), "{list}: stepped records");
+        assert!(ifile_walk(f, ".[:].k", &[arg(Some(0)), arg(Some(3)), arg(None)]).is_err(), "{list}: field of records");
+        let ok = ifile_walk(f, ".[:].k", &[arg(Some(0)), arg(Some(1)), arg(None)]).unwrap();
+        shm::shfree(ok).unwrap();
+        close_handle(f).unwrap();
+    }
 }

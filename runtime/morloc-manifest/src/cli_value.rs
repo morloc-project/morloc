@@ -61,6 +61,37 @@ pub fn is_float_scalar(schema: &Schema) -> bool {
     s.serial_type == SerialType::Float32 || s.serial_type == SerialType::Float64
 }
 
+/// The alphabet whose symbols an argv token at `schema` spells, or `None`:
+/// an alphabet value or a list of one, looking through one optional
+/// (CLI-22).
+pub fn symbol_alphabet(schema: &Schema) -> Option<&Schema> {
+    let s = if schema.serial_type == SerialType::Optional { schema.parameters.first()? } else { schema };
+    match s.serial_type {
+        SerialType::Alphabet => Some(s),
+        SerialType::Array => s.parameters.first().filter(|e| e.serial_type == SerialType::Alphabet),
+        SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32
+        | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64
+        | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Tuple | SerialType::Map
+        | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::IFile
+        | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum => None,
+    }
+}
+
+/// The JSON an argv token at `schema` stands for when the token is the
+/// symbols themselves (CLI-22): the token as a JSON string, never a path
+/// or stdin. At an optional, `null` is null unless the optional holds a
+/// sequence and every one of `n`, `u` and `l` is a symbol. `None` when
+/// `schema` is no symbol position.
+pub fn symbol_token_json(tok: &str, schema: &Schema) -> Option<String> {
+    let alphabet = symbol_alphabet(schema)?;
+    let sequence = schema.parameters.first().is_some_and(|p| p.serial_type == SerialType::Array);
+    let null_is_symbols = sequence && b"nul".iter().all(|&b| alphabet.alphabet_has(b));
+    if schema.serial_type == SerialType::Optional && tok == "null" && !null_is_symbols {
+        return Some("null".to_string());
+    }
+    Some(json_text::json_string(tok))
+}
+
 /// A list whose elements satisfy [`is_float_scalar`].
 pub fn is_float_list(schema: &Schema) -> bool {
     schema.serial_type == SerialType::Array && schema.parameters.first().is_some_and(is_float_scalar)
@@ -136,6 +167,19 @@ pub fn form_atom_name(atom: FormAtom) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_alphabet_token_is_its_symbols() {
+        let p = |t: &str| morloc_runtime_types::schema::parse_schema(t).unwrap();
+        assert_eq!(symbol_token_json("-AC", &p("aA4ACGT")).as_deref(), Some("\"-AC\""));
+        assert_eq!(symbol_token_json("G", &p("A4ACGT")).as_deref(), Some("\"G\""));
+        assert_eq!(symbol_token_json("null", &p("?aA4ACGT")).as_deref(), Some("null"));
+        assert_eq!(symbol_token_json("null", &p("?aA3lnu")).as_deref(), Some("\"null\""));
+        assert_eq!(symbol_token_json("null", &p("?A3lnu")).as_deref(), Some("null"));
+        assert_eq!(symbol_token_json("null", &p("aA4ACGT")).as_deref(), Some("\"null\""));
+        assert_eq!(symbol_token_json("x", &p("au1")), None);
+        assert_eq!(symbol_token_json("x", &p("aaA4ACGT")), None);
+    }
 
     #[test]
     fn every_shape_code_names_one_atom() {

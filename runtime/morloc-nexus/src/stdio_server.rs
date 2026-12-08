@@ -717,7 +717,7 @@ fn do_write(slot_id: i64, frame: crate::stdio_bridge::Frame<'_>) -> Reply {
         // A stream's value is the list of its elements, so a stream of bytes
         // is one byte list, one JSON-lines item (CLI-21).
         let one_item = matches!(cfg.format, OutputFormat::Jsonl)
-            && slot_root(&mut slot, slot_id).map_err(br::WriteError::Other)?.tree().is_byte_list();
+            && slot_root(&mut slot, slot_id).map_err(br::WriteError::Other)?.tree().is_one_item_sequence();
         match cfg.format {
             // A daemon call's stream is self-contained: every frame passes
             // through byte-for-byte, including the pool's own footer, and
@@ -760,14 +760,15 @@ fn do_write(slot_id: i64, frame: crate::stdio_bridge::Frame<'_>) -> Reply {
                 if is_data {
                     let root = slot_root(&mut slot, slot_id).map_err(br::WriteError::Other)?;
                     let inner = unsafe { br::subpacket_json_inner(&frame.joined(), &root, br::Origin::Program, cfg.writer.as_deref().map(|w| w.as_c_str())) }?;
+                    let framing = br::Framing::of(root.tree());
                     if !slot.json_open {
-                        unsafe { br::write_bytes_to_fd(slot.fd, b"[") }?;
+                        unsafe { br::write_bytes_to_fd(slot.fd, framing.open) }?;
                         slot.json_open = true;
                     }
                     let inner = inner.inner();
                     if !inner.is_empty() {
                         if slot.json_any {
-                            unsafe { br::write_bytes_to_fd(slot.fd, b",") }?;
+                            unsafe { br::write_bytes_to_fd(slot.fd, framing.sep) }?;
                         }
                         unsafe { br::write_bytes_to_fd(slot.fd, inner) }?;
                         slot.json_any = true;
@@ -777,12 +778,14 @@ fn do_write(slot_id: i64, frame: crate::stdio_bridge::Frame<'_>) -> Reply {
                     // Each `@stdout` stream is one JSON array, closed when the
                     // stream closes: anything the command prints afterwards
                     // then follows the array instead of landing inside it.
+                    let framing = br::Framing::of(slot_root(&mut slot, slot_id).map_err(br::WriteError::Other)?.tree());
                     if !slot.json_open {
-                        unsafe { br::write_bytes_to_fd(slot.fd, b"[") }?;
+                        unsafe { br::write_bytes_to_fd(slot.fd, framing.open) }?;
                     }
                     slot.json_open = false;
                     slot.json_any = false;
-                    unsafe { br::write_bytes_to_fd(slot.fd, b"]\n") }
+                    unsafe { br::write_bytes_to_fd(slot.fd, framing.close) }?;
+                    unsafe { br::write_bytes_to_fd(slot.fd, b"\n") }
                 } else {
                     Ok(())
                 }

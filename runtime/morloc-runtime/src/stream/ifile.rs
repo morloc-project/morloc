@@ -106,7 +106,7 @@ pub(super) fn shared_ifile_general(
             let src = materialize_subpacket(local, 0)?;
             walk_into_fresh(&value_schema, &schema, &src, &steps, args)
         };
-        r.and_then(|p| require_text(p, &schema, local.origin))
+        r.and_then(|p| require_checked(p, &schema, local.origin))
     })
 }
 
@@ -244,7 +244,7 @@ pub(super) fn ifile_bracket_index_against_slot(
     let src = cache_get_or_materialize(local, sub_k)?;
     let result = ifile_extract_element(&local.elem_schema, &src, local_idx);
     src.release();
-    result.and_then(|p| require_text(p, &local.elem_schema, local.origin))
+    result.and_then(|p| require_checked(p, &local.elem_schema, local.origin))
 }
 
 pub(super) fn cache_hit(local: &mut ProcessLocalSlot, sub_k: usize) -> Result<Option<SubpacketSrc>, MorlocError> {
@@ -259,10 +259,10 @@ pub(super) fn cache_hit(local: &mut ProcessLocalSlot, sub_k: usize) -> Result<Op
     Ok(None)
 }
 
-// FMT-10
-pub(super) fn require_text(p: AbsPtr, schema: &Schema, origin: crate::origin::Origin) -> Result<AbsPtr, MorlocError> {
+// FMT-10, WIRE-10, WIRE-15
+pub(super) fn require_checked(p: AbsPtr, schema: &Schema, origin: crate::origin::Origin) -> Result<AbsPtr, MorlocError> {
     let Some(origin) = origin.checked() else { return Ok(p) };
-    if !voidstar::schema_holds(schema, SerialType::String) {
+    if ![SerialType::String, SerialType::Enum, SerialType::Alphabet].iter().any(|&k| voidstar::schema_holds(schema, k)) {
         return Ok(p);
     }
     // SAFETY: FMT-10: `p` is the live SHM block of `schema` just built.
@@ -342,7 +342,7 @@ pub(super) fn ifile_bracket_slice_against_slot(
     };
     if let Some(runs) = runs {
         let schema = array_schema(&local.elem_schema);
-        return slice_runs(local, &runs).and_then(|p| require_text(p, &schema, local.origin));
+        return slice_runs(local, &runs).and_then(|p| require_checked(p, &schema, local.origin));
     }
 
     let (proj_offset, proj_schema) = navigate_static_field_offset(&local.elem_schema, tail_steps)?;
@@ -360,10 +360,11 @@ pub(super) fn ifile_bracket_slice_against_slot(
     }
     let cut = StridedCut { elem_width: local.elem_schema.width, proj_offset, step, n_out };
     if proj_schema.is_fixed_width() {
-        return slice_strided_flat(local, &runs, &cut, proj_schema.width);
+        return slice_strided_flat(local, &runs, &cut, proj_schema.width)
+            .and_then(|p| require_checked(p, &array_schema(&proj_schema), local.origin));
     }
     if proj_schema.serial_type == SerialType::String {
-        return slice_bulk_pack_str(local, &runs, &cut).and_then(|p| require_text(p, &array_schema(&proj_schema), local.origin));
+        return slice_bulk_pack_str(local, &runs, &cut).and_then(|p| require_checked(p, &array_schema(&proj_schema), local.origin));
     }
     slice_strided_deep(local, &runs, &cut, &proj_schema)
 }

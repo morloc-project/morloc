@@ -76,6 +76,11 @@ fn sample_node<'a>(s: &'a Schema, env: &mut Vec<&'a Schema>, fuel: usize, budget
         SerialType::Float32 | SerialType::Float64 => "1.5".into(),
         SerialType::String => "\"s\"".into(),
         SerialType::Enum => format!("{:?}", s.keys.first()?),
+        SerialType::Alphabet => serde_json::to_string(&char::from(s.alphabet_symbols().next()?).to_string()).ok()?,
+        SerialType::Array if s.parameters[0].serial_type == SerialType::Alphabet => {
+            let c = char::from(s.parameters[0].alphabet_symbols().next()?);
+            serde_json::to_string(&std::iter::repeat(c).take(s.offsets.first().copied().unwrap_or(1)).collect::<String>()).ok()?
+        }
         SerialType::Array => {
             let n = match s.offsets.first() {
                 Some(&n) => n,
@@ -431,7 +436,7 @@ fn an_open_writes_the_text_of_its_root() {
     use std::ffi::CString;
     let _shm = crate::own_test_registry();
     let dir = crate::test_support::TempDir::new("open_roots");
-    let table = crate::cschema::schema_table(&[("a<dict>m24kinds2idj", Some("am24kinds2idj"))]).unwrap();
+    let table = crate::cschema::schema_table(&[("a<dict>m24kinds2idj", Some("am24kinds2idj"))], |_| Ok(())).unwrap();
     let root = table[0] as *const CSchema;
     let path = dir.join("out.idx");
     let p = CString::new(path.to_str().unwrap()).unwrap();
@@ -465,7 +470,7 @@ fn open_a_part(open: Open) {
     }
     crate::panic_ffi::install(None);
     let _shm = crate::own_test_registry();
-    let table = crate::cschema::schema_table(&[("am24kinds2idj", None)]).unwrap();
+    let table = crate::cschema::schema_table(&[("am24kinds2idj", None)], |_| Ok(())).unwrap();
     let part = unsafe { *(*table[0]).parameters } as *const CSchema;
     let mut err = std::ptr::null_mut();
     let _ = morloc_runtime_types::panic::catch(|| unsafe { open(part, c"/nonexistent/out.idx".as_ptr(), &mut err) });
@@ -540,7 +545,7 @@ fn child_stores_a_cache_entry_under_a_root() {
         return;
     }
     let _shm = crate::own_test_registry();
-    let table = crate::cschema::schema_table(&[("a<dict>m24kinds2idj", Some("am24kinds2idj"))]).unwrap();
+    let table = crate::cschema::schema_table(&[("a<dict>m24kinds2idj", Some("am24kinds2idj"))], |_| Ok(())).unwrap();
     let root = table[0] as *const CSchema;
     unsafe {
         let v = crate::json::read_json_with_schema(r#"[{"kind":"a","id":1}]"#, CSchema::tree(root)).unwrap();
@@ -577,7 +582,7 @@ fn with_a_part(f: unsafe fn(*const crate::cschema::CSchema)) {
     }
     crate::panic_ffi::install(None);
     let _shm = crate::own_test_registry();
-    let table = crate::cschema::schema_table(&[("am24kinds2idj", None)]).unwrap();
+    let table = crate::cschema::schema_table(&[("am24kinds2idj", None)], |_| Ok(())).unwrap();
     let part = unsafe { *(*table[0]).parameters } as *const CSchema;
     let _ = morloc_runtime_types::panic::catch(|| unsafe { f(part) });
     unsafe { libc::_exit(42) };
@@ -602,7 +607,7 @@ fn child_records_a_debug_frame_under_a_part() {
     }
     crate::panic_ffi::install(None);
     let _shm = crate::own_test_registry();
-    let table = crate::cschema::schema_table(&[("am24kinds2idj", None)]).unwrap();
+    let table = crate::cschema::schema_table(&[("am24kinds2idj", None)], |_| Ok(())).unwrap();
     let part = unsafe { *(*table[0]).parameters } as *const CSchema;
     let packet = [0u8; 64];
     let packets = [packet.as_ptr(), packet.as_ptr()];
@@ -706,7 +711,7 @@ fn child_stores_equal_hashes_of_two_types() {
     ];
     let mut bad = Vec::new();
     for (k, (first, second, json)) in pairs.iter().enumerate() {
-        let table = crate::cschema::schema_table(&[(first, None), (second, None)]).unwrap();
+        let table = crate::cschema::schema_table(&[(first, None), (second, None)], |_| Ok(())).unwrap();
         let json2 = if *first == "m11ai8" { r#"{"b":7}"# } else { json };
         let mut hashes = Vec::new();
         for (i, (root, text)) in [(table[0] as *const CSchema, json), (table[1] as *const CSchema, &json2)].into_iter().enumerate() {

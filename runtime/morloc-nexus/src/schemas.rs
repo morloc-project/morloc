@@ -58,6 +58,7 @@ fn render_node<'a>(
         // Show the constructor set: it is the useful thing to know
         // about the type and it always fits, being closed.
         Enum => s.keys.join(" | "),
+        Alphabet => s.alphabet_shown().iter().map(|c| format!("'{c}'")).collect::<Vec<_>>().join(" | "),
         // Show each arm with its field count, which is what distinguishes
         // the arms from an enum's bare names.
         Variant => s

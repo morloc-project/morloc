@@ -207,6 +207,19 @@ pub(crate) unsafe fn free_schema(schema: *mut CSchema) {
     CSchema::free(schema);
 }
 
+/// Refuses a schema holding an alphabet, which the C bindings do not read.
+fn refuse_alphabets(s: &schema::Schema) -> Result<(), MorlocError> {
+    fn holds(s: &schema::Schema) -> bool {
+        s.serial_type == schema::SerialType::Alphabet
+            || s.parameters.iter().any(holds)
+            || schema::handle_storage(s).is_some_and(|r| holds(r.tree()))
+    }
+    if holds(s) {
+        return Err(MorlocError::Other("the schema holds an alphabet, which this language does not support".into()));
+    }
+    Ok(())
+}
+
 /// A pool's compiled schema table: `n` roots, or NULL with `errmsg` set.
 /// `general[i]` is NULL when it is `concrete[i]`; a NULL `general` means
 /// every entry's is.
@@ -219,7 +232,7 @@ pub(crate) unsafe fn mlc_parse_schema_table(
     clear_errmsg(errmsg);
     match schema_table_entries(concrete, general, n).and_then(|e| {
         let pairs: Vec<(&str, Option<&str>)> = e.iter().map(|(c, g)| (*c, *g)).collect();
-        crate::cschema::schema_table(&pairs)
+        crate::cschema::schema_table(&pairs, refuse_alphabets)
     }) {
         Ok(roots) => Box::leak(roots.into_boxed_slice()).as_ptr(),
         Err(e) => {
@@ -605,7 +618,7 @@ impl<'a, 'r> crate::walk::Walker<bool> for SizeWalk<'a, 'r> {
                     let own = crate::arrow_shm::block_size(data as *const crate::arrow_shm::ArrowShmHeader)?;
                     self.add(own - slot);
                 }
-                SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::Recur | SerialType::Enum => self.add(s.width - slot),
+                SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::Recur | SerialType::Enum | SerialType::Alphabet => self.add(s.width - slot),
             }
         }
         Ok(())
@@ -902,6 +915,16 @@ mod schema_table_tests {
             assert!(!t.is_null() && err.is_null());
             super::mlc_free_schema_table(t, 0);
             super::mlc_free_schema_table(ptr::null(), 3);
+        }
+    }
+
+    #[test]
+    fn a_table_holding_an_alphabet_is_refused_for_the_c_bindings() {
+        unsafe {
+            for text in ["A4ACGT", "aA4ACGT", "m11x?aA2AC", "&1Xm21hA1G1ta^1X", "F7aA4ACGT"] {
+                let e = table(&[("i4", None), (text, None)]).unwrap_err();
+                assert!(e.contains("alphabet"), "{text}: {e}");
+            }
         }
     }
 

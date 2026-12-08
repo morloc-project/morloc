@@ -127,7 +127,7 @@ impl<'r> Walker<*const u8> for CmpWalk<'r> {
             match s.serial_type {
                 SerialType::Nil => {}
                 SerialType::Bool => self.decide(st, (read::<u8>(a) != 0).cmp(&(read::<u8>(b) != 0))),
-                SerialType::Enum | SerialType::Uint8 => self.decide(st, read::<u8>(a).cmp(&read::<u8>(b))),
+                SerialType::Enum | SerialType::Alphabet | SerialType::Uint8 => self.decide(st, read::<u8>(a).cmp(&read::<u8>(b))),
                 SerialType::Sint8 => self.decide(st, read::<i8>(a).cmp(&read::<i8>(b))),
                 SerialType::Sint16 => self.decide(st, read::<i16>(a).cmp(&read::<i16>(b))),
                 SerialType::Sint32 => self.decide(st, read::<i32>(a).cmp(&read::<i32>(b))),

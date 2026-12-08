@@ -415,6 +415,45 @@ impl Drop for JsonInner {
     }
 }
 
+/// How the JSON of a stream's frames joins into the JSON of its value: a
+/// list's elements inside one array, an alphabet sequence's symbols inside
+/// one string (WIRE-14).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Framing {
+    pub open: &'static [u8],
+    pub sep: &'static [u8],
+    pub close: &'static [u8],
+}
+
+impl Framing {
+    /// The framing of a stream whose value has the schema `value`.
+    pub fn of(value: &morloc_runtime_types::schema::Schema) -> Framing {
+        use morloc_runtime_types::schema::SerialType;
+        let symbols = value.serial_type == SerialType::Array
+            && value.parameters.first().is_some_and(|e| e.serial_type == SerialType::Alphabet);
+        if symbols {
+            Framing { open: b"\"", sep: b"", close: b"\"" }
+        } else {
+            Framing { open: b"[", sep: b",", close: b"]" }
+        }
+    }
+}
+
+/// The byte range of a rendered frame's body: the text between the outer
+/// brackets of an array, whitespace-trimmed, or between the quotes of a
+/// string when `framing` joins strings.
+fn json_frame_body(s: &str, framing: Framing) -> Result<std::ops::Range<usize>, String> {
+    let trimmed = s.trim();
+    if framing.open == b"\"" {
+        if !(trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"')) {
+            return Err(format!("streamed JSON sub-packet did not render as a string (got `{}`)", trimmed));
+        }
+        let start = trimmed.as_ptr() as usize - s.as_ptr() as usize + 1;
+        return Ok(start..start + trimmed.len() - 2);
+    }
+    json_array_body(s)
+}
+
 /// The byte range of a rendered JSON array's element body: the text
 /// between its outer brackets, whitespace-trimmed.
 fn json_array_body(s: &str) -> Result<std::ops::Range<usize>, String> {
@@ -433,6 +472,7 @@ fn json_array_body(s: &str) -> Result<std::ops::Range<usize>, String> {
 /// Render one sub-packet's `[T]` as JSON, with the writer schema `writer`
 /// (WIRE-13) when there is one; empty `inner` for an empty sub-packet.
 pub unsafe fn subpacket_json_inner(bytes: &[u8], root: &Arc<SchemaRoot>, origin: Origin, writer: Option<&std::ffi::CStr>) -> Result<JsonInner, String> {
+    let framing = Framing::of(root.tree());
     let (vs, value_c, _) = materialize(bytes, root, origin)?;
     let mut err: *mut c_char = std::ptr::null_mut();
     let s_ptr = voidstar_to_written_json(vs.0, value_c, writer.map_or(std::ptr::null(), |w| w.as_ptr()), &mut err);
@@ -445,8 +485,27 @@ pub unsafe fn subpacket_json_inner(bytes: &[u8], root: &Arc<SchemaRoot>, origin:
     let s = std::ffi::CStr::from_ptr(s_ptr)
         .to_str()
         .map_err(|e| format!("json render: output is not valid UTF-8 (byte {})", e.valid_up_to()))?;
-    out.body = json_array_body(s)?;
+    out.body = json_frame_body(s, framing)?;
     Ok(out)
+}
+
+#[cfg(test)]
+mod framing_tests {
+    use super::{json_frame_body, Framing};
+    use morloc_runtime_types::schema::parse_schema;
+
+    #[test]
+    fn a_symbol_stream_joins_its_frames_in_one_string() {
+        let text = Framing::of(&parse_schema("aA4ACGT").unwrap());
+        let list = Framing::of(&parse_schema("ai4").unwrap());
+        assert_eq!(Framing::of(&parse_schema("aaA4ACGT").unwrap()), list);
+        let s = r#"  "AC\u0000"  "#;
+        assert_eq!(&s[json_frame_body(s, text).unwrap()], r#"AC\u0000"#);
+        let empty = "\"\"";
+        assert_eq!(&empty[json_frame_body(empty, text).unwrap()], "");
+        assert!(json_frame_body("[1]", text).is_err());
+        assert!(json_frame_body(r#""AQ==""#, list).is_err());
+    }
 }
 
 #[cfg(test)]

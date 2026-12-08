@@ -604,7 +604,7 @@ unsafe fn read_int_as_i64(
         SerialType::Nil | SerialType::Bool | SerialType::Float32 | SerialType::Float64
         | SerialType::String | SerialType::Array | SerialType::Tuple | SerialType::Map
         | SerialType::Optional | SerialType::Table | SerialType::Recur | SerialType::Variant
-        | SerialType::Enum => return Err(not_integer()),
+        | SerialType::Enum | SerialType::Alphabet => return Err(not_integer()),
     };
     let storage = crate::stream::handle_storage_root(CSchema::tree(schema), "handle", "<bracket bound>")?;
     let mut err: *mut c_char = ptr::null_mut();

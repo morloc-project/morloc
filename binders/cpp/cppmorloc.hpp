@@ -785,7 +785,7 @@ void mlc_leaf_write(void* dest, W& w, const Schema* schema, const T& data) {
                 *(uint8_t*)dest = static_cast<uint8_t>(data);
                 break;
             case MORLOC_NIL: case MORLOC_STRING: case MORLOC_ARRAY: case MORLOC_TUPLE:
-            case MORLOC_MAP: case MORLOC_OPTIONAL: case MORLOC_TABLE: case MORLOC_RECUR:
+            case MORLOC_MAP: case MORLOC_OPTIONAL: case MORLOC_TABLE: case MORLOC_RECUR: case MORLOC_ALPHABET:
             case MORLOC_VARIANT:
                 throw std::runtime_error("cannot write a number where the schema holds a non-numeric type");
         }
@@ -902,7 +902,7 @@ T mlc_leaf_read(const Schema* schema, const void* data, morloc_space_t space) {
             case MORLOC_BOOL: return static_cast<T>(*(const uint8_t*)data == 1);
             case MORLOC_ENUM: return static_cast<T>(*(const uint8_t*)data);
             case MORLOC_NIL: case MORLOC_STRING: case MORLOC_ARRAY: case MORLOC_TUPLE:
-            case MORLOC_MAP: case MORLOC_OPTIONAL: case MORLOC_TABLE: case MORLOC_RECUR:
+            case MORLOC_MAP: case MORLOC_OPTIONAL: case MORLOC_TABLE: case MORLOC_RECUR: case MORLOC_ALPHABET:
             case MORLOC_VARIANT:
                 break;
         }
@@ -1010,7 +1010,7 @@ bool mlc_read_leaf_run(const Schema* elem, const char* start, size_t n, std::vec
                 return true;
             case MORLOC_NIL: case MORLOC_BOOL: case MORLOC_STRING: case MORLOC_ARRAY:
             case MORLOC_TUPLE: case MORLOC_MAP: case MORLOC_OPTIONAL: case MORLOC_TABLE:
-            case MORLOC_RECUR: case MORLOC_IFILE: case MORLOC_OSTREAM: case MORLOC_ISTREAM:
+            case MORLOC_RECUR: case MORLOC_ALPHABET: case MORLOC_IFILE: case MORLOC_OSTREAM: case MORLOC_ISTREAM:
             case MORLOC_ENUM: case MORLOC_VARIANT:
             default:
                 return false;
@@ -1076,7 +1076,7 @@ bool mlc_write_leaf_run(const Schema* elem, char* start, const std::vector<ElemT
                 return true;
             case MORLOC_NIL: case MORLOC_BOOL: case MORLOC_FLOAT32: case MORLOC_STRING:
             case MORLOC_ARRAY: case MORLOC_TUPLE: case MORLOC_MAP: case MORLOC_OPTIONAL:
-            case MORLOC_TABLE: case MORLOC_RECUR: case MORLOC_IFILE: case MORLOC_OSTREAM:
+            case MORLOC_TABLE: case MORLOC_RECUR: case MORLOC_ALPHABET: case MORLOC_IFILE: case MORLOC_OSTREAM:
             case MORLOC_ISTREAM: case MORLOC_ENUM: case MORLOC_VARIANT:
             default:
                 return false;

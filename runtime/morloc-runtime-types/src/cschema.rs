@@ -121,6 +121,7 @@ fn describe(s: &Schema) -> String {
         SerialType::Table => format!("table {{{}}}", fields(s)),
         SerialType::Variant => format!("variant {{{}}}", fields(s)),
         SerialType::Enum => format!("enum {{{}}}", s.keys.join(", ")),
+        SerialType::Alphabet => format!("alphabet of {} symbols", s.alphabet_symbols().count()),
         SerialType::IFile | SerialType::OStream | SerialType::IStream => {
             let elem = crate::schema::handle_storage(s).map(|r| describe(r.tree())).unwrap_or_default();
             format!("{:?} of {elem}", s.serial_type)
@@ -142,10 +143,13 @@ fn path_to(tree: &Schema, node: *const Schema) -> Option<Vec<String>> {
 
 /// Parse a pool's compiled table: one root per `(concrete, general)`
 /// entry, each with its C mirror.
-pub fn schema_table(entries: &[(&str, Option<&str>)]) -> Result<Vec<*mut CSchema>, MorlocError> {
+pub fn schema_table(
+    entries: &[(&str, Option<&str>)],
+    admit: impl Fn(&Schema) -> Result<(), MorlocError>,
+) -> Result<Vec<*mut CSchema>, MorlocError> {
     let mut out = Vec::with_capacity(entries.len());
     for (i, (concrete, general)) in entries.iter().enumerate() {
-        match SchemaRoot::compiled(concrete, *general) {
+        match SchemaRoot::compiled(concrete, *general).and_then(|r| admit(r.tree()).map(|()| r)) {
             Ok(root) => out.push(CSchema::from_root(&root)),
             Err(e) => {
                 // SAFETY: each pointer came from `from_root` above.
@@ -283,13 +287,14 @@ impl CSchema {
             crate::panic::fatal("a stream handle schema node has no storage root");
         }
 
-        let offsets = if cs.offsets.is_null() || cs.size == 0 {
+        let offsets = if cs.offsets.is_null() {
             Vec::new()
         } else {
             let n = match serial_type {
                 SerialType::Tuple | SerialType::Map => cs.size,
                 // An array has one offset iff it has a fixed length.
                 SerialType::Array => 1,
+                SerialType::Alphabet => crate::schema::ALPHABET_WORDS,
                 SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum => 0,
             };
             if n > 0 {
@@ -359,6 +364,7 @@ impl CSchema {
                 SerialType::Tuple | SerialType::Map => cs.size,
                 // An array has one offset iff it has a fixed length.
                 SerialType::Array => 1,
+                SerialType::Alphabet => crate::schema::ALPHABET_WORDS,
                 SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum => 0,
             };
             if n > 0 { let _ = Vec::from_raw_parts(cs.offsets, n, n); }
@@ -401,7 +407,7 @@ pub unsafe fn is_top_null(schema: *const CSchema, ptr: *const u8) -> bool {
             | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String
             | SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Int
             | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream
-            | SerialType::IStream | SerialType::Enum | SerialType::Variant,
+            | SerialType::IStream | SerialType::Enum | SerialType::Variant | SerialType::Alphabet,
         )
         | None => false,
     }
@@ -433,6 +439,31 @@ mod layout_field_tests {
             let in_root = crate::schema::handle_storage(&root.tree().parameters[0]).unwrap();
             assert!(Arc::ptr_eq(crate::schema::handle_storage(&part).unwrap(), in_root));
             CSchema::free(viewed);
+        }
+    }
+
+    #[test]
+    fn an_alphabet_keeps_its_symbols_across_the_c_schema() {
+        for text in ["A4ACGT", "aA2%00%FF", "t2A1%2Du1"] {
+            let rs = parse_schema(text).unwrap();
+            unsafe {
+                let owned = CSchema::from_rust(&rs);
+                let back = CSchema::to_rust(owned);
+                assert!(crate::schema::schemas_equivalent(&rs, &back), "{text}");
+                let syms = |s: &Schema| -> Vec<Vec<u8>> {
+                    let mut out = Vec::new();
+                    let mut stack = vec![s.clone()];
+                    while let Some(n) = stack.pop() {
+                        if n.serial_type == SerialType::Alphabet {
+                            out.push(n.alphabet_symbols().collect());
+                        }
+                        stack.extend(n.parameters.iter().cloned());
+                    }
+                    out
+                };
+                assert_eq!(syms(&rs), syms(&back), "{text}");
+                CSchema::free(owned);
+            }
         }
     }
 
@@ -489,7 +520,7 @@ mod layout_field_tests {
 
     #[test]
     fn a_table_entry_writes_its_hint_free_text() {
-        let table = schema_table(&[("<x>&4Rose<list>a^4Rose", Some("&11a^11")), ("i4", None)]).unwrap();
+        let table = schema_table(&[("<x>&4Rose<list>a^4Rose", Some("&11a^11")), ("i4", None)], |_| Ok(())).unwrap();
         assert_eq!(table.len(), 2);
         unsafe {
             assert_eq!(CSchema::root(table[0]).unwrap().text(), "&11a^11");
@@ -499,13 +530,13 @@ mod layout_field_tests {
             assert!(std::ptr::eq(CSchema::tree(table[0]), again));
             for cs in table { CSchema::free(cs) }
         }
-        assert!(schema_table(&[("i4", Some("i8"))]).is_err());
+        assert!(schema_table(&[("i4", Some("i8"))], |_| Ok(())).is_err());
     }
 
     /// A table entry writes the text it was given, canonical or not.
     #[test]
     fn a_table_entry_writes_its_text_as_given() {
-        let table = schema_table(&[("a&4Rose<list>aa^4Rose", Some("a&4Roseaa^4Rose"))]).unwrap();
+        let table = schema_table(&[("a&4Rose<list>aa^4Rose", Some("a&4Roseaa^4Rose"))], |_| Ok(())).unwrap();
         unsafe {
             assert_eq!(CSchema::root(table[0]).unwrap().text(), "a&4Roseaa^4Rose");
             CSchema::free(table[0]);

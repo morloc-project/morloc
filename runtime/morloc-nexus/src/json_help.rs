@@ -180,6 +180,23 @@ fn scope_anchors(v: &mut Value) {
     walk(v, &mut Vec::new(), &mut 0);
 }
 
+/// The regular expression a string of the symbols of the alphabet `a`
+/// matches: one character class, each symbol as itself or as `\u00XX`.
+fn symbol_pattern(a: &Schema) -> std::string::String {
+    let mut class = std::string::String::new();
+    for b in a.alphabet_symbols() {
+        match b {
+            b']' | b'\\' | b'^' | b'-' => {
+                class.push('\\');
+                class.push(char::from(b));
+            }
+            _ if b.is_ascii_graphic() => class.push(char::from(b)),
+            _ => class.push_str(&format!("\\u{:04X}", b)),
+        }
+    }
+    format!("^[{class}]*$")
+}
+
 fn json_schema_node(s: &Schema, dir: Dir) -> Value {
     use SerialType::*;
     let sub = |p: &Schema| json_schema(p, dir);
@@ -203,6 +220,12 @@ fn json_schema_node(s: &Schema, dir: Dir) -> Value {
         // a free string. This is what carrying the names in the wire
         // schema buys.
         Enum => json!({ "type": "string", "enum": s.keys }),
+        // A symbol is a one-character string, its code point the byte
+        // (WIRE-14).
+        Alphabet => {
+            let symbols: Vec<std::string::String> = s.alphabet_symbols().map(|b| char::from(b).to_string()).collect();
+            json!({ "type": "string", "enum": symbols })
+        }
         // Externally tagged: either a bare constructor name (an arm with
         // no fields) or a one-key object whose key is the name.
         Variant => json!({
@@ -212,6 +235,14 @@ fn json_schema_node(s: &Schema, dir: Dir) -> Value {
                   "propertyNames": { "enum": s.keys } }
             ]
         }),
+        Array if s.parameters.first().is_some_and(|e| e.serial_type == Alphabet) => {
+            let mut text = json!({ "type": "string", "pattern": symbol_pattern(&s.parameters[0]) });
+            if let Some(n) = s.array_dim() {
+                text["minLength"] = json!(n);
+                text["maxLength"] = json!(n);
+            }
+            text
+        }
         Array => {
             let items = s.parameters.first().map(sub).unwrap_or_else(|| json!({}));
             let mut list = json!({ "type": "array", "items": items });
@@ -335,7 +366,7 @@ pub(crate) fn schema_is_optional(schema: Option<&Schema>) -> bool {
 
 /// A record field's wire schema in its record's schema.
 fn group_field_schema<'a>(map: Option<&'a Schema>, entry: &morloc_manifest::GroupEntry) -> Option<&'a Schema> {
-    map.and_then(|m| m.keys.iter().position(|k| k == &entry.key).and_then(|i| m.parameters.get(i)))
+    map.and_then(|m| entry.field(m))
 }
 
 /// True when a record field must be given: it has no default and may not
@@ -378,6 +409,7 @@ pub(crate) fn group_entry_constructor_line(
 fn constructor_line_of(s: &Schema) -> Option<String> {
     match s.serial_type {
         SerialType::Enum => Some(format!("values: {}", s.keys.join(", "))),
+        SerialType::Alphabet => Some(format!("symbols: {}", s.alphabet_shown().concat())),
         SerialType::Variant => Some(format!(
             "constructors: {}",
             s.keys
@@ -1227,6 +1259,21 @@ mod tests {
             "^(?:(?:[A-Za-z0-9+/]{4}){1}[A-Za-z0-9+/][AQgw](?:==)?|(?:[A-Za-z0-9_-]{4}){1}[A-Za-z0-9_-][AQgw](?:==)?)$"
         );
         assert_eq!(base64_pattern(Some(0)), "^(?:(?:[A-Za-z0-9+/]{4}){0}|(?:[A-Za-z0-9_-]{4}){0})$");
+    }
+
+    /// WIRE-14: an alphabet sequence is a string of its symbols, each
+    /// awkward symbol escaped in the pattern's class; a single symbol is
+    /// one of the one-character strings.
+    #[test]
+    fn an_alphabet_is_a_string_of_its_symbols() {
+        assert_eq!(js("aA4ACGT"), json!({ "type": "string", "pattern": "^[ACGT]*$" }));
+        assert_eq!(js("a:3A4ACGT"), json!({ "type": "string", "pattern": "^[ACGT]*$", "minLength": 3, "maxLength": 3 }));
+        assert_eq!(js("A2AC"), json!({ "type": "string", "enum": ["A", "C"] }));
+        assert_eq!(
+            js("aA8%00%0A%2D%5C%5D%5Ea%FF"),
+            json!({ "type": "string", "pattern": "^[\\u0000\\u000A\\-\\\\\\]\\^a\\u00FF]*$" })
+        );
+        assert_eq!(json_schema(&parse_schema("aA2AC").unwrap(), Dir::Output), js("aA2AC"));
     }
 
     /// WIRE-12: a byte list is read from an integer list or a base64

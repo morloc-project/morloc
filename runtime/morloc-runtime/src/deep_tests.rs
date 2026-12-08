@@ -189,6 +189,12 @@ pub fn count_ll(root: AbsPtr, schema: &Schema) -> usize {
 use crate::schema::SerialType;
 
 impl crate::test_support::Rng {
+    /// `n` random symbols of the alphabet `a`, as the JSON text spells them.
+    fn symbols(&mut self, a: &Schema, n: usize) -> String {
+        let syms: Vec<u8> = a.alphabet_symbols().collect();
+        (0..n).map(|_| char::from(syms[self.below(syms.len() as u64) as usize])).collect()
+    }
+
     /// A JSON value of schema `s`, whose recursive references name `root`.
     pub fn value(&mut self, s: &Schema, root: &Schema, depth: usize) -> String {
         match s.serial_type {
@@ -209,6 +215,11 @@ impl crate::test_support::Rng {
                 format!("\"{}\"", words[self.below(words.len() as u64) as usize])
             }
             SerialType::Enum => format!("\"{}\"", s.keys[self.below(s.keys.len() as u64) as usize]),
+            SerialType::Alphabet => serde_json::to_string(&self.symbols(s, 1)).unwrap(),
+            SerialType::Array if s.parameters[0].serial_type == SerialType::Alphabet => {
+                let n = s.array_dim().unwrap_or_else(|| self.below(5) as usize);
+                serde_json::to_string(&self.symbols(&s.parameters[0], n)).unwrap()
+            }
             SerialType::Array => {
                 let n = if depth > 6 { 0 } else { self.below(4) };
                 let items: Vec<String> = (0..n).map(|_| self.value(&s.parameters[0], root, depth + 1)).collect();

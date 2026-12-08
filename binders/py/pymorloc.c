@@ -600,6 +600,7 @@ static int schema_to_npy_type(morloc_serial_type type) {
         case MORLOC_OPTIONAL:
         case MORLOC_INT:
         case MORLOC_TABLE:
+        case MORLOC_ALPHABET:
         case MORLOC_RECUR:
         case MORLOC_IFILE:
         case MORLOC_OSTREAM:
@@ -650,6 +651,7 @@ static byte_elem_t byte_elem_kind(morloc_serial_type type) {
         case MORLOC_OPTIONAL:
         case MORLOC_INT:
         case MORLOC_TABLE:
+        case MORLOC_ALPHABET:
         case MORLOC_RECUR:
         case MORLOC_IFILE:
         case MORLOC_OSTREAM:
@@ -1595,6 +1597,7 @@ static int py_size_step(py_walk_t* w, const Schema* schema, PyObject* obj, size_
                         case MORLOC_OPTIONAL:
                         case MORLOC_INT:
                         case MORLOC_TABLE:
+                        case MORLOC_ALPHABET:
                         case MORLOC_RECUR:
                         case MORLOC_VARIANT:
                         default:
@@ -1758,6 +1761,7 @@ static int py_size_step(py_walk_t* w, const Schema* schema, PyObject* obj, size_
         }
 
         case MORLOC_TABLE:
+        case MORLOC_ALPHABET:
         case MORLOC_RECUR:
         default:
             PyRAISE("Unsupported schema type %d in calc_required_size", (int)schema->type);
@@ -2277,6 +2281,7 @@ static int py_write_step(py_walk_t* w, const Schema* schema, void* dest, PyObjec
             break;
 
         case MORLOC_TABLE:
+        case MORLOC_ALPHABET:
         case MORLOC_RECUR:
         default:
             PyRAISE("Unsupported schema type %d in to_voidstar_inner", (int)schema->type);
@@ -2829,6 +2834,7 @@ static int py_read_step(py_walk_t* w, const Schema* schema, const void* data, si
             return py_read_child(w, schema->parameters[0], inner_abs, slot_kind, parent, slot, key);
         }
         case MORLOC_TABLE:
+        case MORLOC_ALPHABET:
         case MORLOC_RECUR:
         default:
             PyRAISE("Unsupported schema type %d in from_voidstar", (int)schema->type);
@@ -4561,6 +4567,7 @@ static bool schema_has_view(const Schema* schema, int depth){
         case MORLOC_OPTIONAL:
         case MORLOC_INT:
         case MORLOC_TABLE:
+        case MORLOC_ALPHABET:
         case MORLOC_RECUR:
         case MORLOC_IFILE:
         case MORLOC_OSTREAM:
@@ -5173,6 +5180,7 @@ static int py_format_holds(const char* format, Py_ssize_t itemsize, morloc_seria
         case MORLOC_OPTIONAL:
         case MORLOC_INT:
         case MORLOC_TABLE:
+        case MORLOC_ALPHABET:
         case MORLOC_RECUR:
         case MORLOC_IFILE:
         case MORLOC_OSTREAM:
@@ -5731,6 +5739,7 @@ static int py_exact(const Schema* schema, PyObject* x, int depth) {
         case MORLOC_OPTIONAL:
             return x == Py_None || py_exact(schema->parameters[0], x, depth + 1);
         case MORLOC_TABLE:
+        case MORLOC_ALPHABET:
         case MORLOC_RECUR:
         case MORLOC_IFILE:
         case MORLOC_OSTREAM:

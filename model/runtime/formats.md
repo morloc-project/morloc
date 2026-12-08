@@ -206,6 +206,15 @@ the type, any type whose canonical text, or the canonical text of any part
 of it rendered alone, is deeper. The runtime refuses deeper input text when
 it parses it. There is no limit on a schema's length.
 
+### FMT-14 An alphabet's schema text lists its symbols in ascending byte order
+Status: implemented
+Checked by: an_alphabet_schema_holds_its_symbols, an_alphabet_schema_is_canonical_or_refused, an_alphabet_array_has_the_layout_of_a_byte_array, an_alphabet_keeps_its_symbols_across_the_c_schema, an_alphabet_is_written_as_its_sorted_symbols
+
+An alphabet is `A<count><symbols>`, 1 to 256 symbols, strictly ascending,
+each of `[0-9A-Za-z]` written as itself and every other byte as `%` and two
+uppercase hex digits; any other spelling is refused. A value is its
+symbol's byte, and a list of them has the layout of a byte list.
+
 ### FMT-11 A data packet in format 1 is refused, naming MessagePack
 Status: implemented
 Checked by: a_msgpack_packet_is_refused_by_name
