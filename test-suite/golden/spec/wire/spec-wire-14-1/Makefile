@@ -5,6 +5,7 @@ all:
 	./nexus taggedR '{"label":"x","odd":"\u0000a"}' 2>> obs.err >> obs.txt
 	./nexus taggedR '{"label":"x\u0000","odd":"a"}' 2>> obs.err >> obs.txt || echo "NUL in an R string refused" >> obs.txt
 	./nexus seqCpp GATTACA 2>> obs.err >> obs.txt
+	./nexus seqCpp GATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATC 2>> obs.err >> obs.txt
 	./nexus vecCpp CCGA 2>> obs.err >> obs.txt
 	./nexus oneCpp T 2>> obs.err >> obs.txt
 	./nexus --keep-null maybeCpp null 2>> obs.err >> obs.txt

@@ -2331,14 +2331,68 @@ unsafe fn copy_array_out<T>(xs: &[T], dst: *mut u8) {
     core::ptr::copy_nonoverlapping(xs.as_ptr() as *const u8, dst, std::mem::size_of_val(xs));
 }
 
-/// One copy of `n` `T`s from a possibly misaligned `src`. Valid for any `T`
-/// for which every bit pattern is a value.
+/// One copy of `n` `T`s from a possibly misaligned `src`. Valid when every
+/// `T`-sized run of the source bytes is a value of `T`: for any `T` if every
+/// bit pattern is a value, otherwise only after the bytes are checked.
 #[inline]
 unsafe fn copy_array_in<T>(src: *const u8, n: usize) -> Vec<T> {
     let mut v = Vec::<T>::with_capacity(n);
     core::ptr::copy_nonoverlapping(src, v.as_mut_ptr() as *mut u8, n * std::mem::size_of::<T>());
     v.set_len(n);
     v
+}
+
+/// Whether a fieldless enum `T` may cross as its bytes at `elem`: one byte
+/// wide, and each constructor's discriminant equal to its wire tag. `tags`
+/// pairs each constructor's wire tag with the discriminant `T` gives it.
+fn byte_enum_crosses_as_bytes<T>(elem: &Schema, tags: &[(u8, u8)]) -> bool {
+    std::mem::size_of::<T>() == 1
+        && elem.width == 1
+        && (elem.serial_type == SerialType::Enum || elem.serial_type == SerialType::Alphabet)
+        && tags.iter().all(|&(t, d)| t == d)
+}
+
+/// `ToVoidstar::write_array` for a generated fieldless enum.
+///
+/// # Safety
+/// As for `ToVoidstar::write_array`.
+pub unsafe fn byte_enum_write_array<T: Copy>(xs: &[T], elem: &Schema, dst: *mut u8, tags: &[(u8, u8)]) -> bool {
+    if !byte_enum_crosses_as_bytes::<T>(elem, tags) {
+        return false;
+    }
+    copy_array_out(xs, dst);
+    true
+}
+
+/// `FromVoidstar::read_array` for a generated fieldless enum: one pass
+/// checking every byte is a tag of `T`, then one copy. A byte that is not
+/// gives None, leaving the element-by-element read to refuse it.
+///
+/// # Safety
+/// As for `FromVoidstar::read_array`.
+pub unsafe fn byte_enum_read_array<T: Copy>(elem: &Schema, src: *const u8, n: usize, tags: &[(u8, u8)]) -> Option<Vec<T>> {
+    if !byte_enum_crosses_as_bytes::<T>(elem, tags) {
+        return None;
+    }
+    let mut ok = [0u8; 256];
+    for &(t, _) in tags {
+        ok[usize::from(t)] = 1;
+    }
+    let bytes = core::slice::from_raw_parts(src, n);
+    let mut acc = [1u8; 8];
+    let mut chunks = bytes.chunks_exact(8);
+    for c in &mut chunks {
+        for k in 0..8 {
+            acc[k] &= ok[usize::from(c[k])];
+        }
+    }
+    for &b in chunks.remainder() {
+        acc[0] &= ok[usize::from(b)];
+    }
+    if acc.iter().any(|&a| a == 0) {
+        return None;
+    }
+    Some(copy_array_in::<T>(src, n))
 }
 
 #[inline]
@@ -6013,6 +6067,44 @@ mod tests {
                 }
             }
         };
+    }
+
+    #[repr(u8)]
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Dna { A = 65, C = 67, G = 71, T = 84 }
+    const DNA_TAGS: &[(u8, u8)] = &[(65, Dna::A as u8), (67, Dna::C as u8), (71, Dna::G as u8), (84, Dna::T as u8)];
+
+    /// A bulk read of an alphabet sequence copies a valid run and declines
+    /// one holding a non-member anywhere, at lengths either side of the
+    /// check's unrolling.
+    #[test]
+    fn a_bulk_alphabet_read_declines_any_non_member() {
+        let s = parse_schema("A4ACGT").unwrap();
+        for n in [1usize, 7, 8, 9, 63, 64, 65, 1000] {
+            let good: Vec<u8> = (0..n).map(|i| b"ACGT"[i % 4]).collect();
+            let v = unsafe { byte_enum_read_array::<Dna>(&s, good.as_ptr(), n, DNA_TAGS) }.expect("a valid run");
+            assert_eq!(v.iter().map(|&d| d as u8).collect::<Vec<_>>(), good);
+            let mut back = vec![0u8; n];
+            assert!(unsafe { byte_enum_write_array(&v, &s, back.as_mut_ptr(), DNA_TAGS) });
+            assert_eq!(back, good);
+            for at in [0, n / 2, n - 1] {
+                let mut bad = good.clone();
+                bad[at] = b'N';
+                assert!(unsafe { byte_enum_read_array::<Dna>(&s, bad.as_ptr(), n, DNA_TAGS) }.is_none(), "n={n} at={at}");
+            }
+        }
+    }
+
+    /// The bulk path is declined when a discriminant is not its wire tag,
+    /// or the element is not a one-byte enum or alphabet.
+    #[test]
+    fn a_bulk_enum_path_needs_discriminants_equal_to_tags() {
+        let s = parse_schema("A4ACGT").unwrap();
+        let xs = b"ACGT";
+        let skewed: &[(u8, u8)] = &[(65, 0), (67, 1), (71, 2), (84, 3)];
+        assert!(unsafe { byte_enum_read_array::<Dna>(&s, xs.as_ptr(), 4, skewed) }.is_none());
+        let u8s = parse_schema("u1").unwrap();
+        assert!(unsafe { byte_enum_read_array::<Dna>(&u8s, xs.as_ptr(), 4, DNA_TAGS) }.is_none());
     }
 
     /// `try_into_inner` gives the value of a box with one handle and returns

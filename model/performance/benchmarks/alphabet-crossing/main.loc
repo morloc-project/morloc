@@ -1,0 +1,27 @@
+module main (u8RsCpp, dnaRsCpp, u8CppRs, dnaCppRs)
+
+import root-cpp
+import root-rust
+
+source Rust from "f.rs" ("mk" as mkRs, "len" as lenRs)
+source Cpp from "f.hpp" ("mk" as mkCpp, "len" as lenCpp)
+
+data DNA = A 'A' | C 'C' | G 'G' | T 'T'
+
+mkRs :: I64 -> a -> [a]
+lenRs :: [a] -> I64
+mkCpp :: I64 -> a -> [a]
+lenCpp :: [a] -> I64
+
+-- <kind><From><To> n: build n elements in <From>, count them in <To>.
+u8RsCpp :: I64 -> I64
+u8RsCpp n = lenCpp (mkRs n (65 :: U8))
+
+dnaRsCpp :: I64 -> I64
+dnaRsCpp n = lenCpp (mkRs n A)
+
+u8CppRs :: I64 -> I64
+u8CppRs n = lenRs (mkCpp n (65 :: U8))
+
+dnaCppRs :: I64 -> I64
+dnaCppRs n = lenRs (mkCpp n A)

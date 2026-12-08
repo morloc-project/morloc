@@ -954,6 +954,11 @@ printVariantImpls params name armRef arms3 = vsep [toImpl, "", fromImpl]
 printEnumImpls :: MDoc -> EnumArms -> MDoc
 printEnumImpls name arms = vsep [toImpl, "", fromImpl]
   where
+    -- Pairs each wire tag with the type's discriminant for it. They are
+    -- equal for a generated enum, but a user-mapped one may number its
+    -- variants otherwise, and the bulk path is taken only where they agree.
+    tagTable =
+      "&[" <> hcat (punctuate ", " [tupled [pretty i, "Self::" <> pretty c <+> "as u8"] | (c, i) <- armTags arms]) <> "]"
     toImpl =
       vsep
         [ "impl ::rustmorloc::ToVoidstar for" <+> name <+> "{"
@@ -965,6 +970,9 @@ printEnumImpls name arms = vsep [toImpl, "", fromImpl]
             , "unsafe fn write(&self, dest: *mut u8, _cursor: &mut *mut u8, _schema: &::rustmorloc::Schema) {"
             , indent 4 "*dest = *self as u8;"
             , "}"
+            , "unsafe fn write_array(xs: &[Self], elem: &::rustmorloc::Schema, dst: *mut u8) -> bool {"
+            , indent 4 ("::rustmorloc::byte_enum_write_array(xs, elem, dst," <+> tagTable <> ")")
+            , "}"
             ]
         , "}"
         ]
@@ -973,6 +981,9 @@ printEnumImpls name arms = vsep [toImpl, "", fromImpl]
         [ "impl ::rustmorloc::FromVoidstar for" <+> name <+> "{"
         , indent 4 $ vsep
             [ "const IS_LEAF: bool = true;"
+            , "unsafe fn read_array(elem: &::rustmorloc::Schema, src: *const u8, n: usize) -> Option<Vec<Self>> {"
+            , indent 4 ("::rustmorloc::byte_enum_read_array(elem, src, n," <+> tagTable <> ")")
+            , "}"
             , "unsafe fn read(_schema: &::rustmorloc::Schema, data: *const u8, _space: ::rustmorloc::MorlocSpace) -> Self {"
             , indent 4 $ vsep
                 [ "match *data {"

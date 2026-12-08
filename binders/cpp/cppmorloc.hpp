@@ -957,6 +957,42 @@ inline uint64_t mlc_bits_to_bytes(uint64_t bits) {
     return ((((y & lo7) + lo7) | y) >> 7) & 0x0101010101010101ull;
 }
 
+template<typename T, bool = std::is_enum_v<T>>
+struct mlc_is_unsigned_byte_enum : std::false_type {};
+template<typename T>
+struct mlc_is_unsigned_byte_enum<T, true>
+    : std::bool_constant<sizeof(T) == 1 && std::is_unsigned_v<std::underlying_type_t<T>>> {};
+
+// Whether the bytes of a run of `n` one-byte `data` values may cross in
+// one copy: true when every one is a tag of the enum or a symbol of the
+// alphabet `elem` (WIRE-15), an exception naming the first that is not.
+// False for any other element and for a short run, which the per-element
+// path handles.
+inline bool mlc_check_byte_run(const Schema* elem, const uint8_t* bytes, size_t n, bool reading) {
+    if (n < 64) return false;
+    uint8_t ok[256];
+    if (elem->type == MORLOC_ALPHABET) {
+        for (int b = 0; b < 256; b++) ok[b] = morloc_alphabet_has(elem, (uint8_t)b) ? 1 : 0;
+    } else if (elem->type == MORLOC_ENUM) {
+        for (int b = 0; b < 256; b++) ok[b] = (size_t)b < elem->size ? 1 : 0;
+    } else {
+        return false;
+    }
+    uint8_t all = 1;
+    for (size_t i = 0; i < n; i++) all &= ok[bytes[i]];
+    if (!all) {
+        for (size_t i = 0; i < n; i++) {
+            if (!ok[bytes[i]]) {
+                throw std::runtime_error(std::string(elem->type == MORLOC_ALPHABET
+                    ? (reading ? "a byte read is not a symbol of its alphabet" : "a value is not a symbol of its alphabet")
+                    : "an enum tag names no constructor of its type")
+                    + " (element " + std::to_string(i) + ", byte " + std::to_string(bytes[i]) + ")");
+            }
+        }
+    }
+    return true;
+}
+
 // Read `n` leaves of `elem` at stride `elem->width` into `out` (already of
 // size n) with one type dispatch for the whole run. False when the element
 // type has no such loop; the caller then reads each leaf. An element a loop
@@ -1029,6 +1065,10 @@ bool mlc_read_leaf_run(const Schema* elem, const char* start, size_t n, std::vec
             default:
                 return false;
         }
+    } else if constexpr (mlc_is_unsigned_byte_enum<ElemT>::value) {
+        if (width != 1 || !mlc_check_byte_run(elem, (const uint8_t*)start, n, true)) return false;
+        if (n > 0) std::memcpy(out.data(), start, n);
+        return true;
     } else {
         return false;
     }
@@ -1095,6 +1135,10 @@ bool mlc_write_leaf_run(const Schema* elem, char* start, const std::vector<ElemT
             default:
                 return false;
         }
+    } else if constexpr (mlc_is_unsigned_byte_enum<ElemT>::value) {
+        if (width != 1 || !mlc_check_byte_run(elem, (const uint8_t*)(all.data() + from), n, false)) return false;
+        if (n > 0) std::memcpy(start, all.data() + from, n);
+        return true;
     } else {
         return false;
     }
