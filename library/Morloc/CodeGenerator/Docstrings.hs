@@ -1091,9 +1091,6 @@ data ArgShape
   | AsListBytes BytesVariant
       -- ^ Fixed-width-scalar array with `@form bytes`/`bytes-only`/
       --   `packet`. Always file-borne.
-  | AsListInlineBytes InlineBytesVariant
-      -- ^ `[UInt8]` with `@source inline + form: bytes`/`bytes-only`.
-      --   The ASCII byte-sequence shortcut.
   | AsListLines ListPipeline
       -- ^ `@form list` with per-line dispatch.
   | AsTable
@@ -1119,6 +1116,11 @@ shapeName WTable = "Table"
 shapeName WCompound = "a tuple, record or constructor"
 shapeName (WOptional s) = "an optional " <> shapeName s
 
+-- | A list of `U8`: one item, read whole (CLI-21).
+isByteList :: WireShape -> Bool
+isByteList (WList (WScalar (WUInt 1))) = True
+isByteList _ = False
+
 -- | Optional types take the rules of what they hold.
 underOptional :: WireShape -> WireShape
 underOptional (WOptional s) = s
@@ -1141,6 +1143,9 @@ validateMany shape schema docs = do
     then Left $ "`@many` requires a list-typed argument (wire schema"
               <> " starting with `a`); got `" <> schema <> "`."
     else do
+      when' (isByteList (underOptional shape)) $
+        "`@many` reads several items, but a byte list (wire schema `" <> schema
+          <> "`) is one item (CLI-21); take `[[U8]]` for several byte lists."
       let banIf b name = if b then Left (name <> " is not allowed with `@many`.") else Right ()
       banIf (docSource docs /= Nothing)      "`@source`"
       banIf (docForm docs /= Nothing)        "`@form`"
@@ -1189,8 +1194,8 @@ validateStr docs = do
     (_, (_:_:_))                        -> Left
       "multiple `@check.*` fields on one argument are not supported in v1."
 
--- | List arguments: a JSON / file default, a bytes-family form, the
--- ASCII inline shortcut on `[UInt8]`, or `@form list`.
+-- | List arguments: a JSON / file default, a bytes-family form, or
+-- `@form list`.
 validateList :: Text -> WireShape -> ArgDocVars -> Either Text ArgShape
 validateList schema elemS docs = do
   when' (not (null (docChecks docs))) $
@@ -1207,8 +1212,11 @@ validateList schema elemS docs = do
     (Just SourceInline, Just FormList) -> Left
       "`@source inline` is contradictory with `@form list`; splitting a single argv string on newlines is not meaningful. Use `@source file` (or omit `@source`)."
     (_, Just FormTable) -> tableArm docs
-    (_, Just FormList) ->
-      AsListLines <$> validateLinesPipeline elemS docs
+    (_, Just FormList)
+      | isByteList (WList elemS) -> Left $
+          "`@form list` reads one item per line, but a byte list (wire schema `" <> schema
+            <> "`) is one item (CLI-21); take `[[U8]]` for one byte list per line."
+      | otherwise -> AsListLines <$> validateLinesPipeline elemS docs
     (mSrc, Just FormBytes)     -> bytesArm elemS mSrc Bytes docs
     (mSrc, Just FormBytesOnly) -> bytesArm elemS mSrc BytesOnly docs
     (mSrc, Just FormPacket)    -> bytesArm elemS mSrc Packet docs
@@ -1223,10 +1231,8 @@ bytesArm elemS mSrc variant docs = do
   when' (hasAnyListField docs) $
     "`@list.*` fields are only meaningful when `@form list` is set."
   case (mSrc, variant) of
-    (Just SourceInline, Bytes)     ->
-      requireUInt8 elemS *> Right (AsListInlineBytes IbBytes)
-    (Just SourceInline, BytesOnly) ->
-      requireUInt8 elemS *> Right (AsListInlineBytes IbBytesOnly)
+    (Just SourceInline, Bytes)     -> Left inlineBytes
+    (Just SourceInline, BytesOnly) -> Left inlineBytes
     (Just SourceInline, Packet)    -> Left
       "`@source inline` is not compatible with `@form packet`; packets are always file-borne."
     (_, _) ->
@@ -1237,12 +1243,11 @@ bytesArm elemS mSrc variant docs = do
           <> " to be a fixed-width scalar (Bool, sized Int/UInt, sized Float)."
           <> " The elements here are " <> shapeName elemS <> "."
   where
-    requireUInt8 es =
-      if es == WScalar (WUInt 1)
-        then Right ()
-        else Left $
-          "`@source inline + @form " <> showVariant variant <> "` is only"
-          <> " allowed on `[UInt8]`; the elements here are " <> shapeName es <> "."
+    inlineBytes =
+      "`@source inline` with `@form " <> showVariant variant <> "` is not supported:"
+        <> " `@form " <> showVariant variant <> "` reads a file's bytes. Give a byte list"
+        <> " on the command line as a JSON list or a base64 string (WIRE-12), or take"
+        <> " `Str` for text."
 
 showVariant :: BytesVariant -> Text
 showVariant Bytes      = "bytes"
@@ -1271,9 +1276,9 @@ validateLinesPipeline elemS docs =
     (_,                 Just FormPacket,    _)              -> Left
       "`@list.form packet` requires `@list.source file`."
     (_,                 Just FormBytes,     _)              -> Left
-      "`@list.form bytes` requires `@list.source file` (or `@list.source inline` on inner `[UInt8]`)."
+      "`@list.form bytes` requires `@list.source file`."
     (_,                 Just FormBytesOnly, _)              -> Left
-      "`@list.form bytes-only` requires `@list.source file` (or `@list.source inline` on inner `[UInt8]`)."
+      "`@list.form bytes-only` requires `@list.source file`."
     _ -> Left "unsupported `@list.*` combination."
   where
     defaultPipeline _ _ = Right LpInlineBare

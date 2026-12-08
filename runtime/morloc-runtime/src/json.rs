@@ -270,6 +270,45 @@ pub fn load_record_fields_from_json(
     Ok(out)
 }
 
+const B64_READ: base64::engine::GeneralPurposeConfig = base64::engine::GeneralPurposeConfig::new()
+    .with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent)
+    .with_decode_allow_trailing_bits(false);
+const B64_STANDARD: base64::engine::GeneralPurpose =
+    base64::engine::GeneralPurpose::new(&base64::alphabet::STANDARD, B64_READ);
+const B64_URL_SAFE: base64::engine::GeneralPurpose =
+    base64::engine::GeneralPurpose::new(&base64::alphabet::URL_SAFE, B64_READ);
+
+/// Whether a byte list at this element type may be spelled as a base64
+/// string (WIRE-12).
+fn is_byte_element(es: &Schema) -> bool {
+    es.serial_type == SerialType::Uint8
+}
+
+/// The bytes the JSON string `span` (quotes included) spells in base64
+/// (WIRE-12): either alphabet, padded or not, after JSON escapes.
+fn decode_base64_span(span: &str) -> Result<Vec<u8>, MorlocError> {
+    use base64::Engine;
+    let inner = &span[1..span.len() - 1];
+    let unescaped;
+    let text = if inner.contains('\\') {
+        unescaped = serde_json::from_str::<String>(span)
+            .map_err(|e| err(&format!("JSON string error: {}", e)))?;
+        unescaped.as_str()
+    } else {
+        inner
+    };
+    let engine = if text.bytes().any(|b| b == b'-' || b == b'_') { &B64_URL_SAFE } else { &B64_STANDARD };
+    if text.ends_with('=') && text.len() % 4 != 0 {
+        return Err(err(&format!(
+            "expected a list of bytes or a base64 string (its padding is incomplete), got {}",
+            truncate_for_msg(span)
+        )));
+    }
+    engine
+        .decode(text)
+        .map_err(|e| err(&format!("expected a list of bytes or a base64 string ({}), got {}", e, truncate_for_msg(span))))
+}
+
 fn alloc(dest: Option<AbsPtr>, size: usize) -> Result<ShmWriter, MorlocError> {
     let ptr = match dest { Some(p) => p, None => shm::shmalloc(size)? };
     // SAFETY: ptr from shmalloc or caller-provided valid SHM of sufficient size
@@ -294,11 +333,26 @@ fn load_value(
     let root = match (schema.serial_type, dest) {
         (SerialType::Array, None) => {
             lx.skip_ws();
+            let es = schema.parameters.first().ok_or_else(|| err("array has no element type"))?;
+            if lx.peek() == Some(b'"') && is_byte_element(es) {
+                let bytes = decode_base64_span(lx.value_span()?)?;
+                schema.check_len(bytes.len())?;
+                let hdr = std::mem::size_of::<Array>();
+                let w = alloc(None, hdr + bytes.len())?;
+                let data_rel = if bytes.is_empty() {
+                    RELNULL
+                } else {
+                    // SAFETY: the block holds the header and then the bytes.
+                    shm::abs2rel(unsafe { w.as_ptr().add(hdr) })?
+                };
+                w.write_array_header(0, bytes.len(), data_rel);
+                w.write_bytes(hdr, &bytes);
+                return Ok(w.as_ptr());
+            }
             if lx.peek() != Some(b'[') {
                 return Err(err(&format!("expected JSON array, got {}", truncate_for_msg(text))));
             }
             let n = lx.counts[lx.next_container];
-            let es = schema.parameters.first().ok_or_else(|| err("array has no element type"))?;
             let hdr = std::mem::size_of::<Array>();
             let w = alloc(None, hdr + n * es.width)?;
             w.zero(0, hdr + n * es.width);
@@ -785,6 +839,16 @@ impl<'a, 'r, 't> Walker<u64> for LoadWalk<'a, 'r, 't> {
             SerialType::Array => {
                 let es = schema.parameters.first().ok_or_else(|| err("array has no element type"))?;
                 let ew = es.width;
+                if f.idx == 0 && self.lx.peek() == Some(b'"') && is_byte_element(es) {
+                    let bytes = decode_base64_span(self.lx.value_span()?)?;
+                    schema.check_len(bytes.len())?;
+                    let data = self.array_data(&f, bytes.len(), ew)?;
+                    if !bytes.is_empty() {
+                        // SAFETY: array_data gave a region of bytes.len() * ew bytes, and ew is 1.
+                        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), data, bytes.len()) };
+                    }
+                    return Ok(());
+                }
                 let n = if f.idx == 0 {
                     if self.lx.peek() != Some(b'[') {
                         let span = self.lx.value_span()?;
@@ -1101,6 +1165,7 @@ pub unsafe fn print_voidstar(ptr: AbsPtr, schema: &Schema, keep_null: bool) -> R
 /// peak memory is one element's JSON body, not the whole list.
 ///
 /// * `Array<T>` schema: iterate elements and emit each as JSON + `\n`.
+/// * A byte list is one item (CLI-21), like a `Str`.
 /// * Non-list schemas: emit the whole value on one line (equivalent
 ///   to `-f json` with a trailing newline). `-f jsonl` on a scalar
 ///   still parses as valid JSON-lines (one line, one value).
@@ -1110,12 +1175,20 @@ pub unsafe fn print_voidstar(ptr: AbsPtr, schema: &Schema, keep_null: bool) -> R
 /// `ptr` must point to a live voidstar value of `schema`.
 pub unsafe fn print_voidstar_jsonl(ptr: AbsPtr, schema: &Schema) -> Result<(), MorlocError> {
     let mut w = io::BufWriter::with_capacity(BUFWRITER_CAPACITY, io::stdout().lock());
+    unsafe { write_jsonl(ptr, schema, &mut w) }?;
+    map_io(w.flush())
+}
+
+/// # Safety
+///
+/// `ptr` must point to a live voidstar value of `schema`.
+unsafe fn write_jsonl(ptr: AbsPtr, schema: &Schema, w: &mut dyn Write) -> Result<(), MorlocError> {
     match schema.serial_type {
-        SerialType::Array => {
+        SerialType::Array if !schema.is_byte_list() => {
             let r = unsafe { ShmReader::new(ptr) };
             let arr = r.read_array(0);
             if arr.size == 0 || arr.data == RELNULL {
-                return map_io(w.flush());
+                return Ok(());
             }
             let es = &schema.parameters[0];
             let data = shm::rel2abs(arr.data)?;
@@ -1123,15 +1196,14 @@ pub unsafe fn print_voidstar_jsonl(ptr: AbsPtr, schema: &Schema) -> Result<(), M
             // back-reference inside an element still resolves.
             let res = crate::recur::Resolver::new(schema);
             for i in 0..arr.size {
-                to_json_under(&res, unsafe { data.add(i * es.width) }, es, &mut w, None)?;
+                to_json_under(&res, unsafe { data.add(i * es.width) }, es, w, None)?;
                 map_io(w.write_all(b"\n"))?;
             }
-            map_io(w.flush())
+            Ok(())
         }
-        SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum => {
-            to_json(ptr, schema, &mut w, None)?;
-            map_io(w.write_all(b"\n"))?;
-            map_io(w.flush())
+        SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum => {
+            to_json(ptr, schema, w, None)?;
+            map_io(w.write_all(b"\n"))
         }
     }
 }
@@ -1980,6 +2052,77 @@ mod tests {
     #[test] fn test_array()   { let _shm = setup(); let s = parse_schema("ai4").unwrap(); let p = read_json_with_schema("[1,2,3]", &s).unwrap(); assert_eq!(voidstar_to_json_string(p, &s).unwrap(), "[1,2,3]"); }
     #[test] fn test_opt_some(){ let _shm = setup(); let s = parse_schema("?i4").unwrap(); let p = read_json_with_schema("5", &s).unwrap(); assert_eq!(voidstar_to_json_string(p, &s).unwrap(), "5"); }
     #[test] fn test_opt_null(){ let _shm = setup(); let s = parse_schema("?i4").unwrap(); let p = read_json_with_schema("null", &s).unwrap(); assert_eq!(voidstar_to_json_string(p, &s).unwrap(), "null"); }
+
+    /// WIRE-12: a byte list is read from an integer list or a base64
+    /// string, in either alphabet, padded or not, at every position.
+    #[test]
+    fn a_byte_list_reads_from_base64() {
+        let _shm = setup();
+        let cases: &[(&str, &str, &str)] = &[
+            ("au1", r#""aGk=""#, "[104,105]"),
+            ("au1", r#""aGk""#, "[104,105]"),
+            ("au1", r#""+/8=""#, "[251,255]"),
+            ("au1", r#""-_8=""#, "[251,255]"),
+            ("au1", r#""-_8""#, "[251,255]"),
+            ("au1", r#""""#, "[]"),
+            ("au1", r#""+\/8=""#, "[251,255]"),
+            ("au1", r#""aGk=""#, "[104,105]"),
+            ("au1", "[104,105]", "[104,105]"),
+            ("a:4u1", r#""AQIDBA==""#, "[1,2,3,4]"),
+            ("m15bytesau1", r#"{"bytes":"aGk="}"#, r#"{"bytes":[104,105]}"#),
+            ("?au1", r#""aGk=""#, "[104,105]"),
+            ("aau1", r#"["aGk=",[1,2],""]"#, "[[104,105],[1,2],[]]"),
+        ];
+        for (schema_str, json, want) in cases {
+            let schema = parse_schema(schema_str).unwrap();
+            let p = read_json_with_schema(json, &schema).unwrap_or_else(|e| panic!("{schema_str} {json}: {e}"));
+            assert_eq!(voidstar_to_json_string(p, &schema).unwrap(), *want, "{schema_str} {json}");
+            crate::shm::shfree(p).unwrap();
+        }
+    }
+
+    /// CLI-21: a byte list is one JSON-lines item; a list of byte lists is
+    /// one per line.
+    #[test]
+    fn a_byte_list_is_one_jsonl_item() {
+        let _shm = setup();
+        let lines = |schema_str: &str, json: &str| {
+            let schema = parse_schema(schema_str).unwrap();
+            let ptr = read_json_with_schema(json, &schema).unwrap();
+            let mut buf = Vec::new();
+            unsafe { write_jsonl(ptr, &schema, &mut buf) }.unwrap();
+            String::from_utf8(buf).unwrap()
+        };
+        assert_eq!(lines("au1", "[1,2,3]"), "[1,2,3]\n");
+        assert_eq!(lines("a:2u1", "[1,2]"), "[1,2]\n");
+        assert_eq!(lines("aau1", "[[1],[2,3]]"), "[1]\n[2,3]\n");
+        assert_eq!(lines("au2", "[1,2]"), "1\n2\n");
+    }
+
+    /// WIRE-12: malformed base64 is refused rather than guessed at.
+    #[test]
+    fn malformed_base64_is_refused() {
+        let _shm = setup();
+        let cases: &[(&str, &str)] = &[
+            ("au1", r#""aG k=""#),
+            ("au1", r#""aGk=\n""#),
+            ("au1", r#""QR==""#),
+            ("au1", r#""+_8=""#),
+            ("au1", r#""a===""#),
+            ("au1", r#""aGk==""#),
+            ("au1", r#""a""#),
+            ("au1", r#""aG=""#),
+            ("au1", r#""AQ=""#),
+            ("a:4u1", r#""AQID""#),
+            ("aau1", r#"["aGk=","QR=="]"#),
+            ("ai4", r#""aGk=""#),
+            ("au2", r#""aGk=""#),
+        ];
+        for (schema_str, json) in cases {
+            let schema = parse_schema(schema_str).unwrap();
+            assert!(read_json_with_schema(json, &schema).is_err(), "{schema_str} {json} was accepted");
+        }
+    }
 
     // Record `{m :: i4, n :: i4}` -- schema encoding `m21mi41ni4`.
     fn rec2_schema() -> Schema { parse_schema("m21mi41ni4").unwrap() }

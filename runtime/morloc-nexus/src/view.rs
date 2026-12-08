@@ -379,6 +379,23 @@ fn stream_stdin_dispatch(
         None
     };
 
+    // CLI-21: a stream's value is the list of its elements, so a stream of
+    // bytes is one byte list, one JSON-lines item, written as it arrives.
+    let one_item = matches!(selection.form, OutputForm::Jsonl) && value_schema.is_byte_list();
+    let mut item_open = false;
+    let mut item_any = false;
+    let emit = |bytes: &[u8]| {
+        use std::io::Write;
+        let mut out = std::io::stdout().lock();
+        if let Err(e) = out.write_all(bytes).and_then(|()| out.flush()) {
+            if e.kind() == std::io::ErrorKind::BrokenPipe {
+                process::exit_broken_pipe();
+            }
+            eprintln!("Error: jsonl emit: {}", e);
+            process::clean_exit(1);
+        }
+    };
+
     // Sub-packet loop.
     let mut hdr_buf = [0u8; PKT_HEADER_SIZE];
     loop {
@@ -420,6 +437,9 @@ fn stream_stdin_dispatch(
                 eprintln!("Error: {e}");
                 process::clean_exit(1);
             }
+            if one_item {
+                emit(if item_open { b"]\n" } else { b"[]\n" });
+            }
             break;
         }
         if !sub_hdr.is_data() {
@@ -447,6 +467,31 @@ fn stream_stdin_dispatch(
                 eprintln!("Error: sub-packet body read: {}", e);
                 process::clean_exit(1);
             }
+        }
+
+        if one_item {
+            let inner = match unsafe { crate::stdio_bridge::subpacket_json_inner(&full, &root, crate::stdio_bridge::Origin::Outside) } {
+                Ok(i) => i,
+                Err(e) => {
+                    eprintln!("Error: jsonl emit: {}", e);
+                    process::clean_exit(1);
+                }
+            };
+            let body = inner.inner();
+            let mut out = Vec::with_capacity(body.len() + 1);
+            if !item_open {
+                out.push(b'[');
+                item_open = true;
+            }
+            if !body.is_empty() {
+                if item_any {
+                    out.push(b',');
+                }
+                out.extend_from_slice(body);
+                item_any = true;
+            }
+            emit(&out);
+            continue;
         }
 
         // Materialise into an SHM Array<T> voidstar. The guard shfrees

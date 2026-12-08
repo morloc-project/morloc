@@ -124,6 +124,13 @@ impl Schema {
         }
     }
 
+    /// A list read and written as one item (CLI-21): `-f jsonl` writes it on
+    /// one line, and `@form list` reads one per line, never its elements.
+    pub fn is_byte_list(&self) -> bool {
+        self.serial_type == SerialType::Array
+            && self.parameters.first().is_some_and(|e| e.serial_type == SerialType::Uint8)
+    }
+
     /// An array of `n` elements against this schema's fixed length, if any
     /// (DIM-3): every decoder of input checks it.
     pub fn check_len(&self, n: usize) -> Result<(), crate::error::MorlocError> {

@@ -263,14 +263,6 @@ here touch locks and ownership: model first.
   while the closer lived. Every Rust stop path found (`stop_before_unmap`,
   test `host_stop`) unmaps or releases afterwards; the C callers of
   `morloc_custody_stop_all` are not traced.
-- **A `-f json` stdout stream left open at the end of a run exits 0.**
-  [read 2026-11-20, code review] SLOT-40 covers only packet output:
-  `end_stdout` (morloc-nexus stdio_server.rs) checks for an unfinished
-  stream only for the packet and voidstar formats and returns `Ok` for
-  every other, so a JSON stream whose footer never arrived (`json_open`
-  still set) leaves `[1,2` on stdout and the run exits 0, where the packet
-  run fails. Test `a_stdout_stream_still_open_at_the_end_is_failed` uses
-  packet output only.
 - **SLOT-10 has no check that a failed open of a written stream leaves the
   slot free.** [read 2026-11-29] `start_custody` (stream/open.rs) takes the
   queue inside the `publish_new` rollback; no test reaches a failed lookup,

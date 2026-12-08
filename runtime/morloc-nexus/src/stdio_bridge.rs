@@ -13,7 +13,8 @@ use std::sync::Arc;
 use morloc_runtime_types::packet::PKT_HEADER_SIZE;
 
 use crate::sys::{
-    abs2rel, mlc_materialize_own_subpacket_from_bytes, mlc_stdio_build_stream_header,
+    abs2rel, mlc_materialize_own_subpacket_from_bytes, mlc_materialize_subpacket_from_bytes,
+    mlc_stdio_build_stream_header,
     mlc_stdio_slot_kind, mlc_stdio_slot_schema, mlc_write_raw_subpacket, print_voidstar_jsonl,
     print_voidstar_raw_batches, shfree, shmalloc, voidstar_to_json_string,
 };
@@ -292,18 +293,26 @@ fn build_value_and_elem_cschema(root: &Arc<SchemaRoot>) -> Result<(*mut CSchema,
 /// Materialise a sub-packet into an SHM voidstar guarded for cleanup,
 /// alongside the value/element `CSchema` pair. The voidstar is freed when
 /// the guard drops and the pair by `free_cschemas` of the value.
+/// Who wrote a sub-packet: this program's pools, or something outside it,
+/// whose data is checked as input (DIM-3).
+#[derive(Clone, Copy)]
+pub enum Origin {
+    Program,
+    Outside,
+}
+
 unsafe fn materialize(
     bytes: &[u8],
     root: &Arc<SchemaRoot>,
+    origin: Origin,
 ) -> Result<(ShmVoidstar, *mut CSchema, *mut CSchema), String> {
     let (value_c, elem_c) = build_value_and_elem_cschema(root)?;
     let mut err: *mut c_char = std::ptr::null_mut();
-    let vs = mlc_materialize_own_subpacket_from_bytes(
-        bytes.as_ptr(),
-        bytes.len() as u64,
-        elem_c,
-        &mut err,
-    );
+    let load = match origin {
+        Origin::Program => mlc_materialize_own_subpacket_from_bytes,
+        Origin::Outside => mlc_materialize_subpacket_from_bytes,
+    };
+    let vs = load(bytes.as_ptr(), bytes.len() as u64, elem_c, &mut err);
     if vs.is_null() {
         CSchema::free(value_c);
         return Err(format!("materialise sub-packet: {}", take_err(err)));
@@ -324,7 +333,7 @@ unsafe fn emit_subpacket_with(
     what: &str,
     render: unsafe extern "C" fn(*const c_void, *const CSchema, *mut *mut c_char) -> i32,
 ) -> Result<(), WriteError> {
-    let (vs, value_c, _) = materialize(bytes, root)?;
+    let (vs, value_c, _) = materialize(bytes, root, Origin::Program)?;
     let mut err: *mut c_char = std::ptr::null_mut();
     let rc = render(vs.0, value_c, &mut err);
     free_cschemas(value_c);
@@ -421,8 +430,8 @@ fn json_array_body(s: &str) -> Result<std::ops::Range<usize>, String> {
 
 /// Render one sub-packet's `[T]` as JSON; empty `inner` for an empty
 /// sub-packet.
-pub unsafe fn subpacket_json_inner(bytes: &[u8], root: &Arc<SchemaRoot>) -> Result<JsonInner, String> {
-    let (vs, value_c, _) = materialize(bytes, root)?;
+pub unsafe fn subpacket_json_inner(bytes: &[u8], root: &Arc<SchemaRoot>, origin: Origin) -> Result<JsonInner, String> {
+    let (vs, value_c, _) = materialize(bytes, root, origin)?;
     let mut err: *mut c_char = std::ptr::null_mut();
     let s_ptr = voidstar_to_json_string(vs.0, value_c, &mut err);
     free_cschemas(value_c);

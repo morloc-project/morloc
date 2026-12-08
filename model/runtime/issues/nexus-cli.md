@@ -132,17 +132,6 @@
   still refuse a pattern that does not fit rather than read past it.
 
 
-- **A raw `@form list` line starting with `[` is parsed as JSON.** [read
-  2026-12-06] cli.rs ~1293: for byte-array elements, a line starting with
-  `[` is parsed as JSON and any other line is taken as raw bytes, so a raw
-  line such as `[ACGT]` errors instead of reading as its bytes. Spec gap:
-  CLI-1 does not say how a line is classified when JSON and raw lines can
-  both appear.
-- **JSON Schema integers carry no bounds.** [read 2026-12-06]
-  json_help.rs:75 maps `U8`..`U64` and `I8`..`I64` to an unbounded
-  `{"type":"integer"}`, so `--json-help` and MCP `inputSchema` accept 300
-  for a `U8`, which the reader then refuses. Spec gap: no item says the
-  advertised schema must match what the reader accepts.
 - **A `Str` argument file ending in a lone CR loses it.** [read 2026-12-07]
   cli.rs ~2114-2115 strips one trailing `\n`, then one trailing `\r`
   whether or not a `\n` was stripped, so a file whose content ends in `\r`

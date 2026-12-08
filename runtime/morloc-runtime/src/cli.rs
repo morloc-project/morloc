@@ -1280,7 +1280,6 @@ fn inline_list_parts(
     lines: &[&str],
     text: &str,
     elem: &crate::schema::Schema,
-    au1: bool,
     rows: bool,
 ) -> Result<Vec<(usize, String)>, (usize, MorlocError)> {
     let first = lines.iter().position(|l| !l.trim().is_empty());
@@ -1292,14 +1291,9 @@ fn inline_list_parts(
     let mut out = Vec::with_capacity(lines.len());
     if json_lines {
         for (i, line) in lines.iter().enumerate() {
-            let v = if au1 && !line.trim_start().starts_with('[') {
-                let bytes: Vec<String> = line.as_bytes().iter().map(|b| b.to_string()).collect();
-                format!("[{}]", bytes.join(","))
-            } else {
-                cell_json(line, elem).map_err(|_| {
-                    (i + 1, MorlocError::Other(format!("form: list: line {}: {}", i + 1, not_one_value(line, elem))))
-                })?
-            };
+            let v = cell_json(line, elem).map_err(|_| {
+                (i + 1, MorlocError::Other(format!("form: list: line {}: {}", i + 1, not_one_value(line, elem))))
+            })?;
             out.push((i + 1, v));
         }
         return Ok(out);
@@ -1472,17 +1466,8 @@ unsafe fn try_list_with_config(
         }
     }
 
-    // When the element type is `au1` (Vec<UInt8>), each line whose bytes
-    // are not JSON-shaped is treated as the raw element bytes: the line
-    // `hello` becomes `[104,101,108,108,111]`. The schema unambiguously
-    // identifies this case; the user doesn't need to write a separate
-    // `@list.form bytes`.
-    let is_au1_element = elem_serial == SerialType::Array
-        && !rs.parameters[0].parameters.is_empty()
-        && rs.parameters[0].parameters[0].serial_type == SerialType::Uint8;
-
     let parts: Vec<(usize, String)> = if list_cfg.source == SourceAtom::Inline {
-        match inline_list_parts(&lines, text, &rs.parameters[0], is_au1_element, rows_allowed) {
+        match inline_list_parts(&lines, text, &rs.parameters[0], rows_allowed) {
             Ok(p) => p,
             Err((line, e)) => {
                 let first = lines.iter().position(|l| !l.trim().is_empty()).map(|i| i + 1);

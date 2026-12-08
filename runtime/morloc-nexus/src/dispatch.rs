@@ -15,8 +15,8 @@ use crate::process::{self, PoolSocket};
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum OutputFormat {
     Json,
-    /// JSON-lines: one line per list element (per row of a table); a
-    /// scalar is one line.
+    /// JSON-lines: one line per list element (per row of a table), and a
+    /// byte list or a scalar on one line (CLI-21).
     Jsonl,
     VoidStar,
     Packet,
@@ -387,15 +387,6 @@ pub fn preprocess_cli_value(
         }
     }
     if quoted_flag { quoted(&v) } else { v }
-}
-
-/// `morloc_manifest::cli_value::shape_argv` for argument `i`, ending the
-/// run on a malformed token.
-pub fn apply_shape_to_argv(raw: String, shape: Option<&ArgShape>, i: usize) -> String {
-    match morloc_manifest::cli_value::shape_argv(raw, shape) {
-        Ok(text) => text,
-        Err(e) => crate::runlog::die_with_error(&format!("argument #{}: {}", i, e)),
-    }
 }
 
 /// The parsed CLI value of one manifest arg slot.
@@ -958,16 +949,8 @@ fn build_arg_packet(
 
                 let grp_val_keep: Option<std::ffi::CString> =
                     grp_val.as_ref().map(|s| std::ffi::CString::new(s.as_str()).unwrap());
-                let fields_keep: Vec<Option<std::ffi::CString>> = fields.iter().enumerate()
-                    .map(|(k, f)| f.as_ref().map(|s| {
-                        let shape_ref = entry_shapes.get(k).and_then(|o| o.as_ref());
-                        let processed = if shape_ref.map(|sh| sh.is_default()).unwrap_or(true) {
-                            s.clone()
-                        } else {
-                            apply_shape_to_argv(s.clone(), shape_ref, i)
-                        };
-                        std::ffi::CString::new(processed).unwrap()
-                    }))
+                let fields_keep: Vec<Option<std::ffi::CString>> = fields.iter()
+                    .map(|f| f.as_ref().map(|s| std::ffi::CString::new(s.as_str()).unwrap()))
                     .collect();
                 let defaults_keep: Vec<Option<std::ffi::CString>> = defaults.iter()
                     .map(|d| d.as_ref().map(|s| std::ffi::CString::new(s.as_str()).unwrap()))
@@ -1036,8 +1019,7 @@ fn build_arg_packet(
                 } else {
                     raw_str
                 };
-                let json_str = apply_shape_to_argv(raw_str, shape.as_ref(), i);
-                let json_c = std::ffi::CString::new(json_str.as_str()).unwrap();
+                let json_c = std::ffi::CString::new(raw_str.as_str()).unwrap();
                 let c_arg = unsafe {
                     initialize_positional(json_c.as_ptr() as *mut std::ffi::c_char)
                 };
@@ -1286,13 +1268,7 @@ pub(crate) fn print_result_c(
                 return;
             }
             use crate::sys::print_voidstar_jsonl;
-            let rc = unsafe {
-                print_voidstar_jsonl(
-                    ptr as *const std::ffi::c_void,
-                    schema,
-                    &mut errmsg,
-                )
-            };
+            let rc = unsafe { print_voidstar_jsonl(ptr as *const std::ffi::c_void, schema, &mut errmsg) };
             match rc {
                 PRINT_RESULT_OK => {}
                 PRINT_RESULT_PIPE_CLOSED => process::exit_broken_pipe(),
@@ -1493,8 +1469,7 @@ fn run_pure_command(cmd: &Command, args: &[ArgValue], config: &NexusConfig, mani
                 } else {
                     raw_str
                 };
-                let json_str = apply_shape_to_argv(raw_str, shape.as_ref(), i);
-                let json_c = std::ffi::CString::new(json_str.as_str()).unwrap();
+                let json_c = std::ffi::CString::new(raw_str.as_str()).unwrap();
                 let c_arg = unsafe {
                     initialize_positional(json_c.as_ptr() as *mut std::ffi::c_char)
                 };

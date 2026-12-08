@@ -37,13 +37,6 @@ impl<'a> ArgShape<'a> {
         }
     }
 
-    /// `@source inline` with a bytes form: the token's escapes are decoded
-    /// and it is sent as a JSON list of bytes, unshaped.
-    pub fn is_inline_bytes(&self) -> bool {
-        self.source == SourceAtom::Inline
-            && (self.form == FormAtom::Bytes || self.form == FormAtom::BytesOnly)
-    }
-
     pub fn is_default(&self) -> bool {
         self.source == SourceAtom::Auto
             && self.form == FormAtom::Auto
@@ -83,64 +76,10 @@ pub fn maybe_float_special_to_json(argv: &str) -> Option<String> {
     Some(json.to_string())
 }
 
-/// Decode inline byte-string escapes; other characters become their UTF-8
-/// bytes. Recognized escapes (errors on anything else):
-///   `\\`  literal backslash
-///   `\n`  byte 0x0A
-///   `\t`  byte 0x09
-///   `\r`  byte 0x0D
-///   `\0`  byte 0x00
-///   `\xNN` byte with the given two-digit hex value
-pub fn process_inline_bytes_escapes(argv: &str) -> Result<Vec<u8>, String> {
-    let mut out: Vec<u8> = Vec::with_capacity(argv.len());
-    let mut chars = argv.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c != '\\' {
-            let mut buf = [0u8; 4];
-            let s = c.encode_utf8(&mut buf);
-            out.extend_from_slice(s.as_bytes());
-            continue;
-        }
-        match chars.next() {
-            Some('\\') => out.push(b'\\'),
-            Some('n') => out.push(b'\n'),
-            Some('t') => out.push(b'\t'),
-            Some('r') => out.push(b'\r'),
-            Some('0') => out.push(0),
-            Some('x') => {
-                let h1 = chars
-                    .next()
-                    .ok_or_else(|| "incomplete `\\x` escape: needs two hex digits".to_string())?;
-                let h2 = chars
-                    .next()
-                    .ok_or_else(|| "incomplete `\\x` escape: needs two hex digits".to_string())?;
-                if !h1.is_ascii_hexdigit() || !h2.is_ascii_hexdigit() {
-                    return Err(format!(
-                        "invalid `\\x` escape: `\\x{}{}` must be two hex digits",
-                        h1, h2
-                    ));
-                }
-                let byte = (h1.to_digit(16).unwrap() as u8) * 16
-                    + (h2.to_digit(16).unwrap() as u8);
-                out.push(byte);
-            }
-            Some(other) => {
-                return Err(format!(
-                    "unrecognized escape: `\\{}`; supported: \\\\ \\n \\t \\r \\0 \\xNN",
-                    other
-                ));
-            }
-            None => return Err("trailing backslash with no escape character".to_string()),
-        }
-    }
-    Ok(out)
-}
-
 /// The `(source_code, form_code)` pair for the runtime's shaped parser, or
-/// `None` when the value is parsed unshaped: a default shape, or inline
-/// bytes, which `shape_argv` has already written as JSON.
+/// `None` when the value is parsed unshaped, under a default shape.
 pub fn shaped_dispatch_codes(shape: &ArgShape) -> Option<(u8, u8)> {
-    if shape.is_default() || shape.is_inline_bytes() {
+    if shape.is_default() {
         return None;
     }
     Some((shape.source as u8, shape.form as u8))
@@ -194,22 +133,6 @@ pub fn form_atom_name(atom: FormAtom) -> &'static str {
     }
 }
 
-/// The text the runtime parses for `raw` under `shape`: `raw` itself, or for
-/// `@source inline` with a bytes form, its escapes decoded and written as a
-/// JSON list of bytes.
-pub fn shape_argv(raw: String, shape: Option<&ArgShape>) -> Result<String, String> {
-    let shape = match shape {
-        Some(s) if !s.is_default() => s,
-        _ => return Ok(raw),
-    };
-    if shape.is_inline_bytes() {
-        let bytes = process_inline_bytes_escapes(&raw)?;
-        let parts: Vec<String> = bytes.iter().map(|b| b.to_string()).collect();
-        return Ok(format!("[{}]", parts.join(",")));
-    }
-    Ok(raw)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,16 +158,6 @@ mod tests {
     }
 
     #[test]
-    fn inline_byte_escapes_decode_and_malformed_ones_are_refused() {
-        assert_eq!(process_inline_bytes_escapes("a\\n\\x41\\0").unwrap(), vec![b'a', b'\n', 0x41, 0]);
-        assert_eq!(process_inline_bytes_escapes("\u{e9}").unwrap(), "\u{e9}".as_bytes());
-        assert!(process_inline_bytes_escapes("\\").is_err());
-        assert!(process_inline_bytes_escapes("\\q").is_err());
-        assert!(process_inline_bytes_escapes("\\x4").is_err());
-        assert!(process_inline_bytes_escapes("\\xzz").is_err());
-    }
-
-    #[test]
     fn schemas_and_float_specials_are_read_as_the_command_line_reads_them() {
         use morloc_runtime_types::schema::parse_schema;
         let p = |s: &str| parse_schema(s).unwrap();
@@ -262,21 +175,6 @@ mod tests {
         assert!(!is_float_list(&p("f8")));
         assert_eq!(maybe_float_special_to_json("\\-inf").as_deref(), Some("\"-inf\""));
         assert_eq!(maybe_float_special_to_json("1.5"), None);
-    }
-
-    #[test]
-    fn an_inline_bytes_shape_sends_a_json_list_and_no_shape_codes() {
-        let shape = ArgShape {
-            source: SourceAtom::Inline,
-            form: FormAtom::Bytes,
-            checks: &[],
-            list_source: SourceAtom::Inline,
-            list_form: FormAtom::Auto,
-            list_checks: &[],
-        };
-        assert_eq!(shape_argv("AC\\x00".into(), Some(&shape)).unwrap(), "[65,67,0]");
-        assert_eq!(shaped_dispatch_codes(&shape), None);
-        assert_eq!(shape_argv("raw".into(), None).unwrap(), "raw");
     }
 }
 

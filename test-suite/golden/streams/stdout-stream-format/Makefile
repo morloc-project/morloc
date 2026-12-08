@@ -44,6 +44,11 @@ all:
 	@echo "=== jsonl equivalence (empty) ===" >> obs.txt
 	@if cmp -s rej.out sej.out; then echo MATCH >> obs.txt; else echo DIFFER >> obs.txt; diff rej.out sej.out >> obs.txt; fi || true
 
+	./nexus -f jsonl @ returnBytes > rbj.out 2>> obs.err
+	./nexus -f jsonl @ streamBytes > sbj.out 2>> obs.err
+	@echo "=== jsonl equivalence (bytes) ===" >> obs.txt
+	@if cmp -s rbj.out sbj.out; then echo MATCH >> obs.txt; else echo DIFFER >> obs.txt; diff rbj.out sbj.out >> obs.txt; fi || true
+
 	# Concrete value: the empty stream must render as an empty JSON array.
 	@echo "=== streamEmpty json ===" >> obs.txt
 	./nexus -f json @ streamEmpty 2>> obs.err >> obs.txt

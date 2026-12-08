@@ -17,6 +17,7 @@ text, and which (build-dir-relative) pool executables to dispatch to.
 module Morloc.CodeGenerator.Nexus
   ( generate
   , integerInRange
+  , base64Length
   , usedWorkingTrees
   ) where
 
@@ -1213,7 +1214,7 @@ renderFormatHint mschema many mSrc mForm cks mLSrc mLForm lcks
         WEnum   -> Nothing
         WStr    -> strFormatHint mSrc cks
         WIFile  -> Just "path to a morloc data or stream file"
-        WList e -> listFormatHint e mSrc mForm cks mLSrc mLForm lcks
+        WList e -> listFormatHint e mForm cks mLSrc mLForm lcks
         _       -> Nothing
 
 -- | Format hint for `Str` arguments. Always produces a hint: `Str` is
@@ -1240,36 +1241,31 @@ pathCheckHint p = case MT.unpack p of
   _    -> "must satisfy path mode `" <> p <> "`"
 
 -- | Format hint for a list argument. Considers the outer
--- `@form` / `@source` / `@check.*` first, then per-element overrides.
-listFormatHint :: WireShape -> Maybe SourceAtom -> Maybe FormAtom -> [Check]
+-- `@form` / `@check.*` first, then per-element overrides.
+listFormatHint :: WireShape -> Maybe FormAtom -> [Check]
                -> Maybe SourceAtom -> Maybe FormAtom -> [Check]
                -> Maybe Text
-listFormatHint elemSchema mSrc mForm _cks mLSrc mLForm lcks =
+listFormatHint elemSchema mForm _cks mLSrc mLForm lcks =
   case mForm of
     Just FormList ->
       Just (formListHint elemSchema mLSrc mLForm lcks)
     Just FormBytes ->
-      Just (bytesHint elemSchema mSrc Hybrid)
+      Just (bytesHint elemSchema Hybrid)
     Just FormBytesOnly ->
-      Just (bytesHint elemSchema mSrc Raw)
+      Just (bytesHint elemSchema Raw)
     Just FormPacket ->
-      Just (bytesHint elemSchema mSrc Packet)
+      Just (bytesHint elemSchema Packet)
     _ -> Nothing
 
 -- | Internal enum for the three bytes-family display variants.
 data BytesVariant = Hybrid | Raw | Packet
 
 -- | Format hint for `@form bytes` / `bytes-only` / `packet`.
--- The inline-bytes shortcut (`@source inline + form: bytes/bytes-only`
--- on `[UInt8]`) is its own case.
-bytesHint :: WireShape -> Maybe SourceAtom -> BytesVariant -> Text
-bytesHint elemSchema mSrc variant
-  | mSrc == Just SourceInline && elemSchema == WScalar (WUInt 1) =
-      "literal byte sequence with escapes allowed"
-  | otherwise = case variant of
-      Hybrid -> "path to readable file (morloc packet or " <> packedDescr elemSchema <> ")"
-      Raw    -> "path to readable " <> packedDescr elemSchema
-      Packet -> "path to morloc packet"
+bytesHint :: WireShape -> BytesVariant -> Text
+bytesHint elemSchema variant = case variant of
+  Hybrid -> "path to readable file (morloc packet or " <> packedDescr elemSchema <> ")"
+  Raw    -> "path to readable " <> packedDescr elemSchema
+  Packet -> "path to morloc packet"
 
 -- | A short phrase describing the binary layout of a fixed-width scalar.
 packedDescr :: WireShape -> Text
@@ -1621,6 +1617,40 @@ checkDefault loc ast defaultText =
           loc <> ": default" <> pathAt p <> " gives the key `" <> pretty k <> "` more than once"
         [] -> validateValueAgainstAST (Set.fromList (jsSpelled spelling)) loc (RecEnv Map.empty) rootPath ast value
 
+-- | Whether a list of this element is a byte list on the wire.
+wireByte :: SerialAST -> Bool
+wireByte (SerialPrim _ PU8) = True
+wireByte (SerialPack _ (_, inner)) = wireByte inner
+wireByte _ = False
+
+-- | The number of bytes a base64 string decodes to, as the runtime reads
+-- it (WIRE-12): the standard or URL-safe alphabet, not both; padded or
+-- not, but padding complete; no whitespace; unused bits zero.
+base64Length :: Text -> Either Text Int
+base64Length s = do
+  let body = MT.takeWhile (/= '=') s
+      pad = MT.length s - MT.length body
+      urlSafe = MT.any (`elem` ("-_" :: String)) body
+      alphabet = ['A' .. 'Z'] <> ['a' .. 'z'] <> ['0' .. '9'] <> (if urlSafe then "-_" else "+/")
+      sextet c = maybe 0 id (List.elemIndex c alphabet)
+      n = MT.length body
+  CM.unless (MT.all (`elem` alphabet) body) $
+    Left "it holds a character outside the base64 alphabet"
+  CM.unless (MT.all (== '=') (MT.drop n s)) $
+    Left "`=` appears before its end"
+  CM.when (pad > 0 && (pad > 2 || MT.length s `mod` 4 /= 0)) $
+    Left "its padding is incomplete or too long"
+  CM.when (n `mod` 4 == 1) $
+    Left "its length is not a whole number of bytes"
+  let lastBits = if n == 0 then 0 else sextet (MT.last body)
+      unused = case n `mod` 4 of
+        2 -> lastBits `mod` 16
+        3 -> lastBits `mod` 4
+        _ -> 0
+  CM.unless (unused == 0) $
+    Left "its last character has unused bits set"
+  return (n * 3 `div` 4)
+
 -- | An unrolled `data` argument's arms must be the type's constructors as
 -- the wire knows them, in the same order and with the same field counts;
 -- the default, if any, must be a value of the type.
@@ -1811,6 +1841,20 @@ validateValueAgainstAST spelled loc env0 path ast value
     , Just pairs <- zipExact fieldAsts (V.toList vs) ->
         CM.forM_ (indexed pairs) $ \(j, (subAst, v)) ->
           validateValueAgainstAST spelled loc env (JsonIndex j : JsonKey (AesonKey.toText k) : path) subAst v
+
+  -- A byte list may also be a base64 string (WIRE-12).
+  (SerialList _ _ dim elemAst, Aeson.String s) | wireByte elemAst ->
+    case base64Length s of
+      Left msg -> MM.throwRejected $ formatBlock
+        [ loc <> ": default" <> pathAt path <> " is not a base64 string: " <> pretty msg
+        , "Expected: " <> pretty (expectedJsonShape ast)
+        ]
+      Right len -> case dim of
+        Just (NatLitK n) | fromIntegral len /= n ->
+          MM.throwRejected $
+            loc <> ": default" <> pathAt path <> " decodes to " <> pretty len
+              <> " bytes, expected " <> pretty n <> "."
+        _ -> return ()
 
   -- Lists: array, with an optional fixed-length constraint.
   (SerialList _ _ dim elemAst, Aeson.Array arr) -> do

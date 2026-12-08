@@ -710,7 +710,7 @@ reader on another machine, or after the tree has ended, cannot.
 
 ### SLOT-40 A run's packet output ends in a final footer whatever its outcome
 Status: implemented
-Checked by: a_stdout_stream_still_open_at_the_end_is_failed, golden:stream-end-states
+Checked by: a_stdout_stream_still_open_at_the_end_is_failed, a_json_stdout_stream_still_open_at_the_end_is_failed, golden:stream-end-states
 
 Standard output in the packet or voidstar form ends in a final footer
 over its complete sub-packets: CLOSED when the run succeeds, FAILED when
@@ -720,6 +720,9 @@ footer that cannot be written fails the run. A run killed by a signal
 it cannot handle (SIGKILL) writes no footer: IFile, `--validate` and a
 pipe reader refuse it (SLOT-29), and an IStream of such a file is SLOT-31's
 open case.
+A stream written as one JSON array (`-f json`, or `-f jsonl` for a
+stream of bytes, CLI-21) still open when the run ends fails the run, its
+array left unfinished.
 `-o FILE` writes to a file beside FILE and renames it onto FILE only when
 the run succeeds; a failed run leaves FILE as it was. A device or a pipe
 named by `-o` is written in place. A text form (json, jsonl, csv) has no

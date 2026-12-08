@@ -1,11 +1,12 @@
 {- |
 Module      : DefaultRangeTests
-Description : Range checks of integral defaults against sized types
+Description : Checks of `@default` values against their wire types
 -}
 module DefaultRangeTests (defaultRangeTests) where
 
 import qualified Data.Scientific as DS
-import Morloc.CodeGenerator.Nexus (integerInRange)
+import qualified Data.Text as T
+import Morloc.CodeGenerator.Nexus (base64Length, integerInRange)
 import Test.Tasty (TestTree, localOption, mkTimeout, testGroup)
 import Test.Tasty.HUnit
 
@@ -45,4 +46,10 @@ defaultRangeTests =
           integerInRange (Just 0, Nothing) (DS.scientific 1 maxBound) @?= True
       , testCase "an unbounded type takes any integer" $
           integerInRange (Nothing, Nothing) (read "1e1000000000") @?= True
+      , testCase "a base64 default gives its decoded length (WIRE-12)" $
+          map (base64Length . T.pack) ["aGk=", "aGk", "+/8=", "-_8", "", "AQIDBA=="]
+            @?= map Right [2, 2, 2, 2, 0, 4]
+      , testCase "malformed base64 defaults are refused (WIRE-12)" $
+          [t | t <- ["aG k=", "QR==", "+_8=", "a===", "aGk==", "a", "aG="], Right _ <- [base64Length (T.pack t)]]
+            @?= []
       ]

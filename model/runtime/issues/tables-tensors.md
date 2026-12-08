@@ -38,12 +38,3 @@ CSV input to a `Table` argument (reader: arrow_ipc_reader.rs
   refuses table elements in place, so the copy path is the only route.
   Not reproduced: whether codegen ever gives a Rust pool an `OStream Table`
   write is unchecked. SLOT-35 / TAB gap.
-
-- **Binary table cells print as bare hex strings in JSON.** [read
-  2026-12-06] arrow_ffi.rs `json_cell` (~285-321) prints `Binary` and
-  `LargeBinary` cells as `"9f86..."`, and `FixedSizeBinary` and the view
-  types fall to the default arm (Arrow's formatter text, quoted). Every
-  other JSON writer spells a byte array as an integer list, and no reader
-  accepts a bare string there, so this output does not read back as the
-  same type. Spec gap: no item fixes the JSON spelling of bytes (a design
-  in progress uses an integer list or a tagged object such as `{"hex":...}`).

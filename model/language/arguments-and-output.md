@@ -23,6 +23,9 @@ Code: deviates (issues/programs.md)
 each take one value, and the `@list.` forms do the same per element. No field
 takes an OR chain, and `auto` cannot be written. A combination the wire type
 does not allow is a build error at the docstring line that wrote it.
+`@form bytes` and `@form bytes-only` read a file's bytes; with
+`@source inline` they are a build error, since a byte list on the command
+line is JSON (WIRE-12).
 
 ### CLI-3 At most one argument per command reads standard input
 Intent: proposed
@@ -155,6 +158,20 @@ the cell and the type it is not, and is reported before the command runs.
 A `Table` is read by the pool that holds it, so only its header is checked
 before the command runs; a cell error reaches the caller through the pool's
 failure (the deviation).
+
+### CLI-21 A byte list is one item
+Intent: ruled 2026-12-07
+Tests: spec-cli-21-1
+Code: conforms 2026-12-08
+
+A `[U8]` or `Vector n U8` is one item, like a `Str`. `@form list` and
+`@many` take a list of them, `[[U8]]`, and on a byte list itself are build
+errors. Every `@form list` line is a JSON value. `-f jsonl` writes a value
+as `@form list` reads it: one line per element of a list, and a byte list
+on one line. Which lines are written depends on the value's type alone: a
+stream's value is the list of its elements, so a stream of `U8` is one
+line whether it is written as it runs, viewed from a file or from stdin,
+or sliced by a pattern.
 
 ## Output
 

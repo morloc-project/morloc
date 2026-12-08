@@ -98,3 +98,31 @@ wherever the enum sits (alone, in a list, record, optional or nested
 list). Unlike a `Bool` byte (WIRE-8), such a tag has no value in any
 language: R drops it, and a Rust or C++ enum with it is undefined. Only
 values that hold an enum pay for the check.
+
+### WIRE-11 JSON reads back without the writer's directives
+Intent: ruled 2026-12-07
+Tests: spec-wire-11-1
+Code: conforms 2026-12-08
+
+Given the schema, a morloc program reads JSON written by any morloc
+program without knowledge of the other program's docstring directives.
+Where a type has more than one JSON form, every reader accepts every form
+at every position the type occurs; a directive chooses only what a writer
+writes, and `@savej` and every writer in a pool write the default form. A
+table's JSON is read against its declared columns (TAB). `@render` output
+is not morloc data: it is a rewrite of a value into another form, and
+nothing reads it back.
+
+### WIRE-12 A byte list is an integer list or a base64 string in JSON
+Intent: ruled 2026-12-07
+Tests: spec-wire-12-1
+Code: conforms 2026-12-08
+
+At a `[U8]` or `Vector n U8` (wire `au1`, `a:<n>u1`), a JSON reader accepts
+a list of integers 0 to 255, or an RFC 4648 base64 string in the standard
+or the URL-safe alphabet, padded or not. Whitespace, characters of both
+alphabets in one string, incomplete or excess padding, and nonzero unused
+bits are errors. JSON escapes are decoded before the base64, and a
+`Vector n U8` must decode to n bytes. The default writer writes the
+integer list. Base64 is written in the standard alphabet with padding, and
+binary table cells are written so.

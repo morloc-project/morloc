@@ -700,6 +700,10 @@ fn do_write(slot_id: i64, frame: crate::stdio_bridge::Frame<'_>) -> Reply {
     }
 
     let result: Result<(), br::WriteError> = (|| -> Result<(), br::WriteError> {
+        // CLI-21: a stream's value is the list of its elements, so a stream
+        // of bytes is one byte list, one JSON-lines item.
+        let one_item = matches!(cfg.format, OutputFormat::Jsonl)
+            && slot_root(&mut slot, slot_id).map_err(br::WriteError::Other)?.tree().is_byte_list();
         match cfg.format {
             // A daemon call's stream is self-contained: every frame passes
             // through byte-for-byte, including the pool's own footer, and
@@ -722,7 +726,7 @@ fn do_write(slot_id: i64, frame: crate::stdio_bridge::Frame<'_>) -> Reply {
             OutputFormat::Packet | OutputFormat::VoidStar => {
                 write_logical_packet(&mut slot, slot_id, frame, is_footer, is_data)
             }
-            OutputFormat::Jsonl => {
+            OutputFormat::Jsonl if !one_item => {
                 if is_data {
                     let root = slot_root(&mut slot, slot_id).map_err(br::WriteError::Other)?;
                     unsafe { br::emit_subpacket_jsonl(&frame.joined(), &root) }
@@ -738,10 +742,10 @@ fn do_write(slot_id: i64, frame: crate::stdio_bridge::Frame<'_>) -> Reply {
                     Ok(()) // footer: raw has no closing frame
                 }
             }
-            OutputFormat::Json => {
+            OutputFormat::Json | OutputFormat::Jsonl => {
                 if is_data {
                     let root = slot_root(&mut slot, slot_id).map_err(br::WriteError::Other)?;
-                    let inner = unsafe { br::subpacket_json_inner(&frame.joined(), &root) }?;
+                    let inner = unsafe { br::subpacket_json_inner(&frame.joined(), &root, br::Origin::Program) }?;
                     if !slot.json_open {
                         unsafe { br::write_bytes_to_fd(slot.fd, b"[") }?;
                         slot.json_open = true;
@@ -939,7 +943,12 @@ fn end_stdout(status: u8) -> bool {
     };
     let result = match render_cfg().format {
         OutputFormat::Packet | OutputFormat::VoidStar => finish_logical_packet(&mut slot, status),
-        _ => Ok(()),
+        OutputFormat::Json | OutputFormat::Jsonl => finish_json(&slot),
+        OutputFormat::Raw
+        | OutputFormat::Arrow
+        | OutputFormat::Parquet
+        | OutputFormat::Csv
+        | OutputFormat::Tsv => Ok(()),
     };
     slot.ended = true;
     match result {
@@ -951,6 +960,17 @@ fn end_stdout(status: u8) -> bool {
         // The broken pipe sets the run's own status (141).
         Err(br::WriteError::BrokenPipe) => true,
     }
+}
+
+/// SLOT-40: a JSON array on stdout still open at the end of a run, its
+/// stream never closed, fails the run rather than passing as a value.
+fn finish_json(slot: &StdioSlot) -> Result<(), crate::stdio_bridge::WriteError> {
+    if slot.json_open {
+        return Err(crate::stdio_bridge::WriteError::Other(
+            "the stdout stream was never closed, so its JSON array is unfinished".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Complete the saved stdout stream of a stage. A command that streamed
@@ -1219,6 +1239,18 @@ mod end_tests {
             .find(|(k, _)| *k == pk::METADATA_TYPE_FOOTER_STATUS)
             .map(|(_, d)| pk::decode_footer_status(d));
         assert_eq!(status, Some(pk::FOOTER_STATUS_FAILED));
+    }
+
+    // SLOT-40: a JSON stdout stream still open at the end fails the run.
+    #[test]
+    fn a_json_stdout_stream_still_open_at_the_end_is_failed() {
+        let (r, w) = pipe();
+        let mut slot = StdioSlot::new(w);
+        assert!(finish_json(&slot).is_ok());
+        slot.json_open = true;
+        assert!(finish_json(&slot).is_err(), "the run was not failed");
+        unsafe { libc::close(w) };
+        unsafe { libc::close(r) };
     }
 
     // SLOT-29: a piped stream holds data sub-packets and ends at its footer;

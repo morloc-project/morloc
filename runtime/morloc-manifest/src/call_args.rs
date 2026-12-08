@@ -208,17 +208,14 @@ fn omitted(arg: &Arg) -> Result<CallArg, String> {
             } else {
                 d.clone()
             };
-            let shape = ArgShape::from_arg(arg);
-            let text = cli_value::shape_argv(raw, shape.as_ref())
-                .map_err(|e| format!("the default of '{}': {}", arg.key(), e))?;
-            let shape = shape.as_ref().and_then(|sh| {
+            let shape = ArgShape::from_arg(arg).as_ref().and_then(|sh| {
                 cli_value::shaped_dispatch_codes(sh).map(|(source, form)| Shape {
                     source,
                     form,
                     list_config: cli_value::build_list_config_json(sh),
                 })
             });
-            CallArg::Value { text, shape, supplied: false }
+            CallArg::Value { text: raw, shape, supplied: false }
         }
         Arg::Alt { default_val: Some(d), .. } => unshaped(d),
         _ => unshaped("null"),
@@ -391,8 +388,8 @@ mod tests {
     }
 
     #[test]
-    fn a_default_the_program_cannot_read_is_not_the_callers_fault() {
-        let c = cmd(r#"{"kind":"opt","key":"dna","schema":"au1","long":"dna","default":"\\q","source":"inline","form":"bytes"}"#);
+    fn a_schema_that_does_not_parse_fails_the_default_not_the_caller() {
+        let c = cmd(r#"{"kind":"opt","key":"dna","schema":"zz","long":"dna","default":"1"}"#);
         assert!(matches!(resolve(&c, None), Err(ResolveError::Default(_))));
     }
 }

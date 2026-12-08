@@ -282,11 +282,11 @@ pub(crate) fn arrow_copied_bytes() -> u64 {
 
 // -- Printers ----------------------------------------------------------------
 
-fn hex(bytes: &[u8], out: &mut String) {
+/// A binary cell as a padded standard base64 string (WIRE-12).
+fn base64_cell(bytes: &[u8], out: &mut String) {
+    use base64::Engine;
     out.push('"');
-    for b in bytes {
-        out.push_str(&format!("{:02x}", b));
-    }
+    base64::engine::general_purpose::STANDARD.encode_string(bytes, out);
     out.push('"');
 }
 
@@ -317,8 +317,10 @@ pub(crate) fn json_cell(col: &dyn Array, i: usize, out: &mut String) {
         DataType::Float64 => out.push_str(FloatText::json(col.as_primitive::<Float64Type>().value(i), false).as_str()),
         DataType::Utf8 => push_json_string(out, col.as_string::<i32>().value(i)),
         DataType::LargeUtf8 => push_json_string(out, col.as_string::<i64>().value(i)),
-        DataType::Binary => hex(col.as_binary::<i32>().value(i), out),
-        DataType::LargeBinary => hex(col.as_binary::<i64>().value(i), out),
+        DataType::Binary => base64_cell(col.as_binary::<i32>().value(i), out),
+        DataType::LargeBinary => base64_cell(col.as_binary::<i64>().value(i), out),
+        DataType::FixedSizeBinary(_) => base64_cell(col.as_fixed_size_binary().value(i), out),
+        DataType::BinaryView => base64_cell(col.as_binary_view().value(i), out),
         DataType::List(_) => {
             let inner = col.as_list::<i32>().value(i);
             json_seq(inner.as_ref(), out);
@@ -941,6 +943,35 @@ fn json_column(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// WIRE-12: a binary cell is written as padded standard base64.
+    #[test]
+    fn binary_cells_print_as_base64() {
+        use arrow_array::{BinaryArray, FixedSizeBinaryArray, LargeBinaryArray};
+        let vals: [&[u8]; 3] = [b"hi", b"", &[251, 255]];
+        let want = ["\"aGk=\"", "\"\"", "\"+/8=\""];
+        let small = BinaryArray::from(vals.to_vec());
+        let large = LargeBinaryArray::from(vals.to_vec());
+        for (i, w) in want.iter().enumerate() {
+            for col in [&small as &dyn Array, &large as &dyn Array] {
+                let mut out = String::new();
+                json_cell(col, i, &mut out);
+                assert_eq!(out, *w, "{:?} cell {}", col.data_type(), i);
+            }
+        }
+        let view = arrow_array::BinaryViewArray::from(vals.to_vec());
+        for (i, w) in want.iter().enumerate() {
+            let mut out = String::new();
+            json_cell(&view, i, &mut out);
+            assert_eq!(out, *w, "view cell {}", i);
+        }
+        let fixed = FixedSizeBinaryArray::try_from_iter([b"hi", &[251, 255]].into_iter()).unwrap();
+        for (i, w) in ["\"aGk=\"", "\"+/8=\""].iter().enumerate() {
+            let mut out = String::new();
+            json_cell(&fixed, i, &mut out);
+            assert_eq!(out, *w, "fixed cell {}", i);
+        }
+    }
 
     fn table(cols: &[(&str, SerialType)]) -> Schema {
         Schema::table(

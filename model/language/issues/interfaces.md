@@ -14,6 +14,13 @@ re-checked.
   until it is ruled. Open with it: a failed check is bad-request; a
   supplied `IFile` that does not exist is bad-request; a default file that
   does not exist is a call failure.
+- **A float's JSON Schema omits its non-finite form.** [read 2026-12-08]
+  The writer writes non-finite floats as "nan", "inf" and "-inf", and the
+  reader takes those and any spelling Rust's float parser accepts, quoted
+  numbers too, but json_help.rs gives `Real`, `F32` and `F64` as
+  `{"type":"number"}`, so an MCP `outputSchema` refuses a NaN result.
+  IFACE-25 follows once IFACE-9 rules the non-finite form; the reader's
+  extra spellings may be narrowed then.
 
 ## Commands (IFACE-3, IFACE-16)
 

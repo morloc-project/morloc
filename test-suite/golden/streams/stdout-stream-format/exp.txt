@@ -14,6 +14,8 @@ MATCH
 MATCH
 === jsonl equivalence (empty) ===
 MATCH
+=== jsonl equivalence (bytes) ===
+MATCH
 === streamEmpty json ===
 []
 === streamInts jsonl line count ===

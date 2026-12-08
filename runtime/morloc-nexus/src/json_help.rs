@@ -66,16 +66,55 @@ fn build_mcp_config(m: &Manifest, nexus: &str, manifest: &str) -> Value {
 // Wire schema -> JSON Schema
 // ---------------------------------------------------------------------------
 
+/// The base64 strings a byte list is read from (WIRE-12): one alphabet,
+/// padding complete or absent, unused bits zero; for a `Vector n U8`,
+/// exactly the strings of n bytes.
+pub(crate) fn base64_pattern(n: Option<usize>) -> String {
+    let arm = |c: &str| match n {
+        None => format!("(?:{c}{{4}})*(?:{c}[AQgw](?:==)?|{c}{{2}}[AEIMQUYcgkosw048]=?)?"),
+        Some(n) => {
+            let groups = format!("(?:{c}{{4}}){{{}}}", n / 3);
+            match n % 3 {
+                0 => groups,
+                1 => format!("{groups}{c}[AQgw](?:==)?"),
+                _ => format!("{groups}{c}{{2}}[AEIMQUYcgkosw048]=?"),
+            }
+        }
+    };
+    format!("^(?:{}|{})$", arm("[A-Za-z0-9+/]"), arm("[A-Za-z0-9_-]"))
+}
+
+/// Whether a JSON Schema describes what a reader accepts or what a writer
+/// writes: where a type has more than one JSON form (WIRE-11), a reader
+/// takes them all and a writer writes one.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Dir {
+    Input,
+    Output,
+}
+
+/// The JSON Schema of an argument's value.
+fn schema_to_json_schema(s: &Schema) -> Value {
+    json_schema(s, Dir::Input)
+}
+
 /// Convert a parsed wire [`Schema`] into a JSON Schema value. Sibling to
 /// [`crate::schemas::render_schema_type`]; walks the same tree.
-fn schema_to_json_schema(s: &Schema) -> Value {
+fn json_schema(s: &Schema, dir: Dir) -> Value {
     use SerialType::*;
+    let sub = |p: &Schema| json_schema(p, dir);
     match s.serial_type {
         Nil => json!({ "type": "null" }),
         Bool => json!({ "type": "boolean" }),
-        Sint8 | Sint16 | Sint32 | Sint64 | Uint8 | Uint16 | Uint32 | Uint64 | Int => {
-            json!({ "type": "integer" })
-        }
+        Sint8 => json!({ "type": "integer", "minimum": i8::MIN, "maximum": i8::MAX }),
+        Sint16 => json!({ "type": "integer", "minimum": i16::MIN, "maximum": i16::MAX }),
+        Sint32 => json!({ "type": "integer", "minimum": i32::MIN, "maximum": i32::MAX }),
+        Sint64 => json!({ "type": "integer", "minimum": i64::MIN, "maximum": i64::MAX }),
+        Uint8 => json!({ "type": "integer", "minimum": 0, "maximum": u8::MAX }),
+        Uint16 => json!({ "type": "integer", "minimum": 0, "maximum": u16::MAX }),
+        Uint32 => json!({ "type": "integer", "minimum": 0, "maximum": u32::MAX }),
+        Uint64 => json!({ "type": "integer", "minimum": 0, "maximum": u64::MAX }),
+        Int => json!({ "type": "integer" }),
         Float32 | Float64 => json!({ "type": "number" }),
         String => json!({ "type": "string" }),
         // A closed constructor set becomes a JSON-Schema enum, so a
@@ -94,16 +133,26 @@ fn schema_to_json_schema(s: &Schema) -> Value {
             ]
         }),
         Array => {
-            let items = s
-                .parameters
-                .first()
-                .map(schema_to_json_schema)
-                .unwrap_or_else(|| json!({}));
-            json!({ "type": "array", "items": items })
+            let items = s.parameters.first().map(sub).unwrap_or_else(|| json!({}));
+            let mut list = json!({ "type": "array", "items": items });
+            if let Some(n) = s.array_dim() {
+                list["minItems"] = json!(n);
+                list["maxItems"] = json!(n);
+            }
+            let bytes = s.parameters.first().is_some_and(|e| e.serial_type == Uint8);
+            if bytes && dir == Dir::Input {
+                let b64 = json!({
+                    "type": "string",
+                    "contentEncoding": "base64",
+                    "pattern": base64_pattern(s.array_dim()),
+                });
+                json!({ "anyOf": [list, b64] })
+            } else {
+                list
+            }
         }
         Tuple => {
-            let prefix: Vec<Value> =
-                s.parameters.iter().map(schema_to_json_schema).collect();
+            let prefix: Vec<Value> = s.parameters.iter().map(sub).collect();
             let n = prefix.len();
             json!({
                 "type": "array",
@@ -112,7 +161,7 @@ fn schema_to_json_schema(s: &Schema) -> Value {
                 "maxItems": n
             })
         }
-        Map => object_schema(&s.keys, &s.parameters),
+        Map => object_schema(&s.keys, &s.parameters, dir),
         Table => {
             // Each column's wire schema is an Array; peel one layer so the row
             // object shows the element type, mirroring how the user wrote it.
@@ -127,7 +176,7 @@ fn schema_to_json_schema(s: &Schema) -> Value {
                     }
                 })
                 .collect();
-            json!({ "type": "array", "items": object_schema(&s.keys, &cols) })
+            json!({ "type": "array", "items": object_schema(&s.keys, &cols, dir) })
         }
         Optional => {
             // Nullability is expressed both by the parent dropping this from
@@ -136,7 +185,7 @@ fn schema_to_json_schema(s: &Schema) -> Value {
             let inner = s
                 .parameters
                 .first()
-                .map(schema_to_json_schema)
+                .map(sub)
                 .unwrap_or_else(|| json!({}));
             with_null(inner)
         }
@@ -150,7 +199,7 @@ fn schema_to_json_schema(s: &Schema) -> Value {
 
 /// Build a JSON Schema object from parallel key/field-schema slices. A field
 /// is required unless its own schema is `Optional`.
-fn object_schema(keys: &[std::string::String], fields: &[Schema]) -> Value {
+fn object_schema(keys: &[std::string::String], fields: &[Schema], dir: Dir) -> Value {
     let mut props = Map::new();
     let mut required: Vec<Value> = Vec::new();
     for (i, field) in fields.iter().enumerate() {
@@ -161,7 +210,7 @@ fn object_schema(keys: &[std::string::String], fields: &[Schema]) -> Value {
         if field.serial_type != SerialType::Optional {
             required.push(Value::String(key.clone()));
         }
-        props.insert(key, schema_to_json_schema(field));
+        props.insert(key, json_schema(field, dir));
     }
     json!({
         "type": "object",
@@ -171,9 +220,15 @@ fn object_schema(keys: &[std::string::String], fields: &[Schema]) -> Value {
     })
 }
 
-/// Union `"null"` into an object schema's `type` field.
+/// Union `"null"` into an object schema's `type` field, or its `anyOf`.
 fn with_null(mut v: Value) -> Value {
     if let Value::Object(ref mut m) = v {
+        if let Some(Value::Array(arms)) = m.get_mut("anyOf") {
+            if !arms.iter().any(|a| a == &json!({ "type": "null" })) {
+                arms.push(json!({ "type": "null" }));
+            }
+            return v;
+        }
         match m.get("type").cloned() {
             Some(Value::String(t)) => {
                 m.insert("type".into(), json!([t, "null"]));
@@ -340,8 +395,8 @@ fn named_type_glossary(m: &Manifest) -> Vec<Value> {
 /// stream batch when it streams, its return value otherwise.
 fn stream_or_return_type_object(cmd: &Command) -> Value {
     match &cmd.stream {
-        Some(st) => type_object(st.schema_root(), non_empty(&st.type_desc)),
-        None => type_object(cmd.ret.schema_root(), non_empty(&cmd.ret.type_desc)),
+        Some(st) => type_object(st.schema_root(), non_empty(&st.type_desc), Dir::Output),
+        None => type_object(cmd.ret.schema_root(), non_empty(&cmd.ret.type_desc), Dir::Output),
     }
 }
 
@@ -392,8 +447,8 @@ fn command_to_json(cmd: &Command, manifest: &Manifest) -> Value {
             // `()`; `type` below describes what actually reaches stdout.
             "streaming": cmd.stream.is_some(),
             "type": match &cmd.stream {
-                Some(st) => type_object(st.schema_root(), non_empty(&st.type_desc)),
-                None => type_object(cmd.ret.schema_root(), ret_type),
+                Some(st) => type_object(st.schema_root(), non_empty(&st.type_desc), Dir::Output),
+                None => type_object(cmd.ret.schema_root(), ret_type, Dir::Output),
             },
         },
         "terminals": terminals,
@@ -446,7 +501,7 @@ fn arg_fields_json(arg: &Arg, pos_index: usize) -> Value {
                 "quoted": quoted,
                 "default": Value::Null,
                 "description": desc,
-                "type": type_object(arg.schema_root(), type_desc.as_deref()),
+                "type": type_object(arg.schema_root(), type_desc.as_deref(), Dir::Input),
                 "named_type_kind": arg.kind_constraint(),
                 "input": input_object(
                     source, form, checks, list_source, list_form, list_checks,
@@ -483,7 +538,7 @@ fn arg_fields_json(arg: &Arg, pos_index: usize) -> Value {
                 "long": long_opt,
                 "default": default_val,
                 "description": desc,
-                "type": type_object(arg.schema_root(), type_desc.as_deref()),
+                "type": type_object(arg.schema_root(), type_desc.as_deref(), Dir::Input),
                 "named_type_kind": arg.kind_constraint(),
                 "input": input_object(
                     source, form, checks, list_source, list_form, list_checks,
@@ -537,7 +592,7 @@ fn arg_fields_json(arg: &Arg, pos_index: usize) -> Value {
                 "metavar": metavar,
                 "required": required,
                 "description": desc,
-                "type": type_object(arg.schema_root(), type_desc.as_deref()),
+                "type": type_object(arg.schema_root(), type_desc.as_deref(), Dir::Input),
                 "named_type_kind": arg.kind_constraint(),
                 "group_option": group_option,
                 "entries": entries_json,
@@ -575,7 +630,7 @@ fn arg_fields_json(arg: &Arg, pos_index: usize) -> Value {
                 "required": required,
                 "default": default_val,
                 "description": desc,
-                "type": type_object(arg.schema_root(), type_desc.as_deref()),
+                "type": type_object(arg.schema_root(), type_desc.as_deref(), Dir::Input),
                 "arms": arms_json,
             })
         }
@@ -590,7 +645,7 @@ fn arg_fields_json(arg: &Arg, pos_index: usize) -> Value {
 /// builds (`<dict>` for Python, `<Point>` with no binding declared), so
 /// publishing it would make the advertised data contract change when the
 /// implementation language changed and nothing observable did.
-fn type_object(root: Option<&Arc<SchemaRoot>>, type_desc: Option<&str>) -> Value {
+fn type_object(root: Option<&Arc<SchemaRoot>>, type_desc: Option<&str>, dir: Dir) -> Value {
     let mut obj = Map::new();
     let parsed = root.map(|r| r.tree());
     // Prefer the manifest's user-facing type name (carries named types like
@@ -605,7 +660,7 @@ fn type_object(root: Option<&Arc<SchemaRoot>>, type_desc: Option<&str>) -> Value
         obj.insert("wire".into(), Value::String(r.text().to_string()));
     }
     if let Some(p) = parsed {
-        obj.insert("structure".into(), schema_to_json_schema(p));
+        obj.insert("structure".into(), json_schema(p, dir));
     }
     Value::Object(obj)
 }
@@ -902,7 +957,7 @@ fn command_to_tool_shape(cmd: &Command) -> Result<McpToolShape, String> {
     // match it.
     if returns_object && actions.is_empty() {
         if let Some(parsed) = ret_parsed {
-            tool.insert("outputSchema".into(), schema_to_json_schema(parsed));
+            tool.insert("outputSchema".into(), json_schema(parsed, Dir::Output));
         }
     }
 
@@ -1048,15 +1103,63 @@ mod tests {
     fn scalar_schemas() {
         assert_eq!(js("s"), json!({ "type": "string" }));
         assert_eq!(js("b"), json!({ "type": "boolean" }));
-        assert_eq!(js("i4"), json!({ "type": "integer" }));
+        assert_eq!(js("i4"), json!({ "type": "integer", "minimum": i32::MIN, "maximum": i32::MAX }));
         assert_eq!(js("f8"), json!({ "type": "number" }));
+    }
+
+    /// A fixed-width integer advertises exactly the values the reader takes.
+    #[test]
+    fn fixed_width_integers_carry_their_bounds() {
+        assert_eq!(js("u1"), json!({ "type": "integer", "minimum": 0, "maximum": 255 }));
+        assert_eq!(js("i1"), json!({ "type": "integer", "minimum": -128, "maximum": 127 }));
+        assert_eq!(js("u8"), json!({ "type": "integer", "minimum": 0, "maximum": u64::MAX }));
+        assert_eq!(js("i8"), json!({ "type": "integer", "minimum": i64::MIN, "maximum": i64::MAX }));
+        assert_eq!(js("j"), json!({ "type": "integer" }));
+    }
+
+    /// A `Vector n U8`'s pattern repeats a whole number of groups, then the
+    /// tail its remainder needs.
+    #[test]
+    fn a_fixed_byte_list_pattern_counts_its_bytes() {
+        assert_eq!(
+            base64_pattern(Some(4)),
+            "^(?:(?:[A-Za-z0-9+/]{4}){1}[A-Za-z0-9+/][AQgw](?:==)?|(?:[A-Za-z0-9_-]{4}){1}[A-Za-z0-9_-][AQgw](?:==)?)$"
+        );
+        assert_eq!(base64_pattern(Some(0)), "^(?:(?:[A-Za-z0-9+/]{4}){0}|(?:[A-Za-z0-9_-]{4}){0})$");
+    }
+
+    /// WIRE-12: a byte list is read from an integer list or a base64
+    /// string; a writer writes the integer list.
+    #[test]
+    fn a_byte_list_input_takes_either_form() {
+        let bytes = json!({ "type": "integer", "minimum": 0, "maximum": 255 });
+        let b64 = json!({ "type": "string", "contentEncoding": "base64", "pattern": base64_pattern(None) });
+        assert_eq!(
+            js("au1"),
+            json!({ "anyOf": [{ "type": "array", "items": bytes }, b64] })
+        );
+        assert_eq!(
+            js("a:4u1"),
+            json!({ "anyOf": [
+                { "type": "array", "items": bytes, "minItems": 4, "maxItems": 4 },
+                { "type": "string", "contentEncoding": "base64", "pattern": base64_pattern(Some(4)) }
+            ] })
+        );
+        assert_eq!(
+            js("?au1"),
+            json!({ "anyOf": [{ "type": "array", "items": bytes }, b64, { "type": "null" }] })
+        );
+        assert_eq!(
+            json_schema(&parse_schema("au1").unwrap(), Dir::Output),
+            json!({ "type": "array", "items": bytes })
+        );
     }
 
     #[test]
     fn array_schema() {
         assert_eq!(
             js("ai4"),
-            json!({ "type": "array", "items": { "type": "integer" } })
+            json!({ "type": "array", "items": { "type": "integer", "minimum": i32::MIN, "maximum": i32::MAX } })
         );
     }
 
@@ -1090,7 +1193,7 @@ mod tests {
         let v = schema_to_json_schema(&s);
         assert_eq!(v["type"], "object");
         assert_eq!(v["properties"]["name"], json!({ "type": "string" }));
-        assert_eq!(v["properties"]["age"], json!({ "type": "integer" }));
+        assert_eq!(v["properties"]["age"], json!({ "type": "integer", "minimum": i32::MIN, "maximum": i32::MAX }));
         let req = v["required"].as_array().unwrap();
         assert!(req.contains(&Value::String("name".into())));
         assert!(req.contains(&Value::String("age".into())));
