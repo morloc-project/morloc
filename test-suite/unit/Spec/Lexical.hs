@@ -7,11 +7,12 @@ module Spec.Lexical
   ) where
 
 import qualified Data.Text as T
+import Data.List (isInfixOf)
 import Data.Word (Word8)
 import Morloc.Frontend.Lexer (lexMorlocUnlaid)
 import Morloc.Frontend.Token (Located (..), Token (..))
 import Test.Tasty (TestTree, testGroup)
-import Test.Tasty.HUnit (assertFailure, testCase, (@?=))
+import Test.Tasty.HUnit (assertBool, assertFailure, testCase, (@?=))
 import Text.RawString.QQ
 import Spec.Common
 
@@ -312,10 +313,21 @@ charLiteralTests =
           [ ("'A'", 65), ("'\\x41'", 65), ("'\\xff'", 255), ("'\\0'", 0), ("'\\''", 39)
           , ("'\\\\'", 92), ("'\\n'", 10), ("'\\r'", 13), ("'\\t'", 9), ("'\233'", 233), ("'\"'", 34)
           ]
-    , testCase "spec-lit-7-2" $
+    , testCase "spec-lit-7-2" $ do
         mapM_
           (\src -> either (const (return ())) (\ts -> assertFailure (src <> " lexed as " <> show ts)) (tokensOf src))
           ["'\20013'", "'AB'", "''", "'\\x4'", "'\\q'", "'\n'", "'a'b", "'12'", "c = '\\x41"]
+        mapM_
+          (\(src, why) -> case tokensOf src of
+              Left e -> assertBool (src <> ": " <> e) (why `isInfixOf` e)
+              Right ts -> assertFailure (src <> " lexed as " <> show ts))
+          [ ("'\\q'", "escape is one of")
+          , ("'\\x4'", "escape is one of")
+          , ("'\\x41B'", "holds one character")
+          , ("'\\nA'", "holds one character")
+          , ("c = '\\x41", "missing its closing quote")
+          , ("'AB'", "holds one character")
+          ]
     , testCase "spec-lit-7-3" $ do
         filter isTick <$> tokensOf "['z]" @?= Right [TokTickName "z"]
         any isStr <$> tokensOf "s = '''x'''" @?= Right True

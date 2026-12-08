@@ -1390,12 +1390,10 @@ charLiteral input = case input of
 charLiteralFault :: String -> Maybe String
 charLiteralFault input = case input of
   '\'' : _ -> Just "a character literal holds one character"
-  '\\' : _ : more
-    | '\'' `elem` takeWhile (/= '\n') more -> Just "a character literal holds one character"
-  '\\' : 'x' : h1 : h2 : _
-    | isHexDigit h1 && isHexDigit h2 -> Just unclosed
-  '\\' : e : _
-    | e `elem` ("0nrt\\'" :: String) -> Just unclosed
+  '\\' : 'x' : h1 : h2 : more
+    | isHexDigit h1 && isHexDigit h2 -> Just (afterEscape more)
+  '\\' : e : more
+    | e `elem` ("0nrt\\'" :: String) -> Just (afterEscape more)
   '\\' : _ -> Just "a character literal escape is one of \\xHH \\0 \\n \\r \\t \\\\ \\'"
   c : '\'' : _ | ord c > 0xFF -> Just "a character literal is at most U+00FF"
   c : more
@@ -1404,3 +1402,6 @@ charLiteralFault input = case input of
   _ -> Nothing
   where
     unclosed = "a character literal is missing its closing quote"
+    afterEscape more
+      | '\'' `elem` takeWhile (/= '\n') more = "a character literal holds one character"
+      | otherwise = unclosed
