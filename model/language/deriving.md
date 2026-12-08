@@ -4,19 +4,20 @@
 
 ### DERIV-1 A deriving clause declares instances
 Intent: ruled 2026-10-18
-Tests: spec-deriv-1-1, spec-deriv-1-2, spec-deriv-1-3
+Tests: spec-deriv-1-1, spec-deriv-1-2, spec-deriv-1-3, spec-deriv-1-4, spec-deriv-1-5, spec-deriv-1-6, spec-deriv-1-7, spec-deriv-1-8, spec-deriv-1-9, spec-deriv-1-10, spec-deriv-1-11, spec-deriv-1-12
 Code: conforms 2026-10-18
 
 `newtype N vs = T deriving (C, ...)`, `data D vs = ... deriving (C, ...)`
 and `record R vs deriving (C, ...) where ...` declare an instance of each
 class named for the declared type. The classes are `Eq`, `Ord`, `Show` and
-`Hashable` (DERIV-2), and for a newtype also `Packable` (NEWT-8); any other
-is an error, and so is a class that is not in scope where the type is
-declared.
+`Hashable` (DERIV-2), for a newtype also `Packable` (NEWT-8), and for a
+`data` type whose constructors take no arguments also `TotalInto U8`, the
+one class written applied to a type, and to `U8` by that name; any other is an error, and so is a
+class that is not in scope where the type is declared.
 
 ### DERIV-2 Derived instances act on the wire value
 Intent: ruled 2026-10-18
-Tests: spec-deriv-2-1, spec-deriv-2-2, spec-deriv-2-3, spec-deriv-2-4, spec-deriv-2-5
+Tests: spec-deriv-2-1, spec-deriv-2-2, spec-deriv-2-3, spec-deriv-2-4, spec-deriv-2-5, spec-deriv-2-6, spec-deriv-2-7, spec-deriv-2-8, spec-deriv-2-9
 Code: conforms 2026-10-18
 
 A derived `==` is `@eq`, `<=` is `@le` (INTR-7), `show` is `@show` and
@@ -24,7 +25,9 @@ A derived `==` is `@eq`, `<=` is `@le` (INTR-7), `show` is `@show` and
 is the negation of `@eq`, `>=` is `@le` with its arguments swapped, and
 `<` and `>` hold when `@le` holds one way and not the other. The
 instances of the type's components are not used, so the result is the same
-in every language and needs no instance for the type's parameters.
+in every language and needs no instance for the type's parameters. A
+derived `into :: D -> U8` is the byte a value of `D` is stored as, its
+constructor's 0-based position in the declaration.
 
 ### DERIV-3 The order of wire values
 Intent: ruled 2026-10-18

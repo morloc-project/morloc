@@ -1693,6 +1693,7 @@ cppLowerConfig (ClosureGen reifyThunks stageTable papplyHeads) =
         "mlc::arm(std::get<" <> pretty tag <> ">" <> parens (parens subj <> ".v") <> ")->f" <> pretty i
     , lcEnumTagTest = \ty _ n _ subj ->
         parens (subj <+> "==" <+> ty <> "::" <> pretty n)
+    , lcEnumWireByte = \_ _ subj -> "static_cast<uint8_t>" <> parens subj
     , lcListLenTest = \subj n -> parens (parens subj <> ".size() ==" <+> pretty n)
     -- OWN-5: an element of a list read for the last time is moved out
     , lcListElem = \how subj i -> case how of

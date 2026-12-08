@@ -545,6 +545,7 @@ linkLocalTerms m0 s0 e0 = linkLocal Set.empty s0 (toCondensedState s0) e0
               c' | Just ms <- derivedComparisons c' -> map (EV . fst) ms
               "Show" -> [EV "show"]
               "Hashable" -> [EV "hash"]
+              "TotalInto" -> [EV "into"]
               _ -> []
             isCompilerClass (Just (_, Typeclass _ _ vs sigs, _)) =
               length vs == length ts

@@ -620,6 +620,10 @@ data LowerConfig m = LowerConfig
   -- Only ever emitted under a passing tag test, and unreachable from
   -- surface syntax -- a getter aimed at a `data` type is rejected, because
   -- which fields exist depends on the constructor.
+  , lcEnumWireByte :: MDoc -> [Text] -> MDoc -> MDoc
+  -- ^ The wire byte of an argument-free constructor's value
+  -- ('IntrWireByte'), as the language's U8: the enum's rendered type, every
+  -- constructor in declaration order, and the subject.
   , lcEnumTagTest :: MDoc -> [Text] -> Text -> Int -> MDoc -> MDoc
   -- ^ Test whether an argument-free constructor's value carries a given
   -- tag ('IntrTagTest'): the enum's rendered type, every constructor
@@ -3754,6 +3758,12 @@ lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ IntrIFileWalk (SlotSchema schema)
     , poolPriorLines = concatMap poolPriorLines allDocs
     , poolCompleteManifolds = concatMap poolCompleteManifolds allDocs
     }
+lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrWireByte _ [Low subjectE subjectDocs]) =
+  case typeFof subjectE of
+    t@(EnumF (FV _ cv) _ names) -> do
+      ty <- nominalTypeDoc cfg t cv
+      return $ mergePoolDocs (const (lcEnumWireByte cfg ty names (poolExpr subjectDocs))) [subjectDocs]
+    t -> error $ "wire byte of a type that is not an enumeration: " <> show (pretty t)
 lowerNativeExprRaw _ _ (IntrinsicN_ _ intr _ _) =
   error $ "Runtime intrinsic @" <> show intr <> " reached code generation without schema"
 -- Lift a source function through an Optional. Mirrors how

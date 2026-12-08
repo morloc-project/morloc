@@ -1,0 +1,30 @@
+-- Spec DERIV-2: a derived `into` gives a value of a `data` type whose
+-- constructors take no arguments as its wire byte, the constructor's
+-- 0-based index.
+module main (pooled, listed, pure, viaStr, viaFac)
+
+import root-r
+
+source R from "base.R" ("mkStr", "mkFac")
+
+data Base = BA | BC | BG | BT
+  deriving (TotalInto U8)
+
+pooled :: [U8]
+pooled = [into (idr BA), into (idr BG), into (idr BT)]
+
+listed :: [Base] -> [U8]
+listed xs = map into (idr xs)
+
+pure :: Base -> U8
+pure x = into x
+
+-- an R value of a `data` type may be a label or a factor of any levels
+mkStr :: Str -> Base
+mkFac :: Str -> Base
+
+viaStr :: Str -> U8
+viaStr s = into (mkStr s)
+
+viaFac :: Str -> U8
+viaFac s = into (mkFac s)

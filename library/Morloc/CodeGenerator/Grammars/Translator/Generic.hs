@@ -500,6 +500,12 @@ genericLowerConfig desc srcNamer debugInfo traceInfo debugMode = cfg
               -- plus one; the wire index is what the compiler carries.
               then subj <> "[[2]][[" <> pretty (i + 1) <> "]]"
               else parens subj <> ".f" <> pretty i
+        -- An R value is found by its label, whatever its levels; a Python
+        -- member's value is its tag, and a uint8 element is its own.
+        , lcEnumWireByte = \_ names subj ->
+            if ldEnumLitByName desc
+              then parens ("match" <> tupled ["as.character" <> parens subj, "c" <> tupled (map (dquotes . pretty) names)] <+> "- 1L")
+              else parens ("lambda __mlc_v: int(getattr(__mlc_v, \"value\", __mlc_v))") <> parens subj
         -- An R enum value is a factor, and R matches a factor to a
         -- character by label -- so comparing against the bare name runs the
         -- same test the factor-to-factor form would, without building a

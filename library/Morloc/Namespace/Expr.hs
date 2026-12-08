@@ -516,6 +516,10 @@ data Intrinsic
                   -- host adapter ('Morloc.CodeGenerator.EffectBoundary'),
                   -- which rebuilds an optional holding a function value in
                   -- the convention of the side it crosses to. NOT user-facing.
+  | IntrWireByte  -- ^ internal @D -> U8@ for a nullary `data` D: the byte a
+                  -- value is stored as on the wire, its constructor's 0-based
+                  -- index. Emitted only in derived @TotalInto D U8@ bodies
+                  -- (DERIV-2). NOT user-facing.
   | IntrNewtypeUnwrap -- ^ implicit @N vs -> T@ representation cast, emitted
                   -- only in derived @unpack@ bodies (NEWT-7). NOT user-facing;
                   -- the typechecker replaces it with a 'CoerceNewtype'.
@@ -759,6 +763,7 @@ intrinsicSig IntrFSchema = IntrSig "fschema" (Just 1) True True
 intrinsicSig IntrMap = IntrSig "map" (Just 2) False False
 intrinsicSig IntrMapOptional = IntrSig "mapoptional" (Just 2) False False
 intrinsicSig IntrTagTest = IntrSig "tagtest" (Just 2) False False
+intrinsicSig IntrWireByte = IntrSig "wirebyte" (Just 1) False False
 intrinsicSig IntrNewtypeUnwrap = IntrSig "unwrap" (Just 1) False False
 intrinsicSig IntrNewtypeWrap = IntrSig "wrap" (Just 1) False False
 intrinsicSig IntrCtorField = IntrSig "ctorfield" (Just 3) False False
@@ -830,6 +835,7 @@ data InternalApp e
   | CtorField e e Text e Int
   | ListLenTest e e Int
   | ListElem e e
+  | WireByte e
 
 -- | What an intrinsic application is, as an internal intrinsic.
 data InternalView e
@@ -853,6 +859,9 @@ viewInternal intr args = case intr of
     _ -> Malformed
   IntrListElem -> case args of
     [s, k@(AnnoS _ _ (IntS _ i))] | i >= 0 -> Internal (ListElem s k)
+    _ -> Malformed
+  IntrWireByte -> case args of
+    [s] -> Internal (WireByte s)
     _ -> Malformed
   _ -> NotInternal
 

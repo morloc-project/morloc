@@ -3985,6 +3985,10 @@ rustLowerConfig mask makers pool userArms =
         FieldCopy -> rustArmField ty n ("&" <> parens subj) ("__morloc_lb." <> pretty i <> ".clone()")
     , lcEnumTagTest = \ty _ n _ subj ->
         parens (subj <+> "==" <+> "<" <> ty <> ">::" <> pretty n)
+    , lcEnumWireByte = \ty names subj ->
+        parens ("match" <+> subj <+> braces (hsep
+          [ "<" <> ty <> ">::" <> pretty n <+> "=>" <+> pretty i <> "u8,"
+          | (i, n) <- indexed names ]))
     , lcListLenTest = \subj n -> parens (parens subj <> ".len() ==" <+> pretty n)
     -- Indexing yields a place, not a value: an element read in place is a
     -- reference into it, one taken (OWN-5) is removed from the list, and any

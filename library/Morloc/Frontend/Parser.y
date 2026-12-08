@@ -441,17 +441,25 @@ rep_open :: { () }
   : {- empty -}                       {% State.modify (\st -> st { psInRep = True }) }
 
 -- The classes a declaration derives (DERIV-1).
-opt_deriving :: { [(Located, Text)] }
+opt_deriving :: { [(Located, Text, [TypeU])] }
   : {- empty -}                       { [] }
   | deriving_clause                   { $1 }
 
-deriving_clause :: { [(Located, Text)] }
-  : 'deriving' qual_upper             { [($2, getName $2)] }
+deriving_clause :: { [(Located, Text, [TypeU])] }
+  : 'deriving' deriving_entry         { [$2] }
   | 'deriving' '(' deriving_list ')'  { $3 }
 
-deriving_list :: { [(Located, Text)] }
-  : qual_upper                        { [($1, getName $1)] }
-  | deriving_list ',' qual_upper      { $1 ++ [($3, getName $3)] }
+deriving_list :: { [(Located, Text, [TypeU])] }
+  : deriving_entry                    { [$1] }
+  | deriving_list ',' deriving_entry  { $1 ++ [$3] }
+
+-- A class, applied to the types after the derived type (`TotalInto U8`).
+deriving_entry :: { (Located, Text, [TypeU]) }
+  : qual_upper deriving_args          { ($1, getName $1, $2) }
+
+deriving_args :: { [TypeU] }
+  : {- empty -}                       { [] }
+  | deriving_args atom_type           { $1 ++ [$2] }
 
 -- A capitalized name, bare or qualified by a namespace (`M.T`, MOD-20).
 qual_upper :: { Located }

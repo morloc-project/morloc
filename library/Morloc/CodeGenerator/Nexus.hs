@@ -928,6 +928,25 @@ annotateGasts (x0@(AnnoS (Idx i gtype) _ _), docs) = do
             idx <- toNexusExpr idxE
             subj <- toNexusExpr subjE
             return (AppX sch (PatX sch PatternBracketIndex) [idx, subj])
+          -- the byte is the constructor's tag, found by testing each tag
+          -- of the subject, bound once
+          WireByte subjE@(AnnoS (Idx _ st) _ _) -> do
+            scope <- MM.gets stateGeneralTypedefs
+            n <- case TE.enumCtors scope (TE.whnf scope (type2typeu st)) of
+              Just ns@(_ : _) -> return (length ns)
+              _ -> MM.throwCompilerBugAt ix "a wire byte of a type that is not an enumeration"
+            sch <- type2schema t
+            subjSch <- type2schema st
+            boolSch <- type2schema (VarT MBT.bool)
+            subj <- toNexusExpr subjE
+            let var = "__mlc_wirebyte" <> MT.pack (show ix)
+                ref = BndX subjSch var
+                lit k = LitX U8X (MT.pack (show k))
+                arm k = (if k == 0 then [(var, subj)] else [], TagTestX boolSch ref k, lit k)
+            return $
+              if n == 1
+                then LetsX sch [(var, subj)] (lit (0 :: Int))
+                else CondX sch (map arm [0 .. n - 2]) (lit (n - 1))
     toNexusExpr (AnnoS (Idx _ t) _ (IntrinsicS IntrShow [arg])) =
       ShowX <$> type2schema t <*> toNexusExpr arg
     toNexusExpr (AnnoS (Idx ix t) _ (IntrinsicS IntrRead [arg])) =

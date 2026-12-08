@@ -1,0 +1,18 @@
+-- Spec DERIV-2: a derived `into` gives a value of a `data` type whose
+-- constructors take no arguments as its wire byte, the constructor's
+-- 0-based index.
+module main (pooled, listed, pure)
+
+import root-py
+
+data Base = BA | BC | BG | BT
+  deriving (TotalInto U8)
+
+pooled :: [U8]
+pooled = [into (idpy BA), into (idpy BG), into (idpy BT)]
+
+listed :: [Base] -> [U8]
+listed xs = map into (idpy xs)
+
+pure :: Base -> U8
+pure x = into x

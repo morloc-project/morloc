@@ -3475,20 +3475,41 @@ derivedPackable sp v vs t withPack = do
 declHead :: TVar -> [Either (TVar, Kind) TypeU] -> TypeU
 declHead v vs = if null vs then VarU v else AppU (VarU v) (map (either (VarU . fst) id) vs)
 
--- | The instances a @deriving@ clause names other than Packable: each
--- method acts on the wire value (DERIV-2).
-derivedWireInstances :: Span -> TVar -> [Either (TVar, Kind) TypeU] -> [(Located, Text)] -> D [ExprI]
-derivedWireInstances sp v vs ders = concat <$> mapM one ders
+-- | The instances a declaration's @deriving@ clause asks for (DERIV-1,
+-- DERIV-2). @nullary@ says the declaration is a `data` whose constructors
+-- take no arguments, the only kind that derives @TotalInto U8@.
+derivedWireInstances :: Span -> Bool -> TVar -> [Either (TVar, Kind) TypeU] -> [(Located, Text, [TypeU])] -> D [ExprI]
+derivedWireInstances sp nullary v vs ders = concat <$> mapM one ders
   where
     -- a class may be written under a namespace (`M.Show`); the instance
     -- keeps the written name, which name resolution checks
-    one (tok, cls) = case derivedClassBase cls of
-      "Packable" -> return []
-      base
+    one (tok, cls, args) = case (derivedClassBase cls, args) of
+      ("TotalInto", [t])
+        | t /= BT.u8U ->
+            dfail (locPos tok) "'TotalInto' is derivable only into U8, written as U8"
+        | not nullary ->
+            dfail (locPos tok) $
+              "'" ++ T.unpack (unTVar v)
+                ++ "' cannot derive 'TotalInto U8': only a data type whose constructors take no arguments can"
+        | otherwise -> instInto cls
+      ("TotalInto", _) ->
+        dfail (locPos tok) "'TotalInto' is derived with one type argument, as 'TotalInto U8'"
+      (_, _ : _) ->
+        dfail (locPos tok) $ "'" ++ T.unpack cls ++ "' is derived without type arguments; only 'TotalInto U8' takes one"
+      ("Packable", []) -> return []
+      (base, [])
         | Just methods <- derivedComparisons base -> inst cls [(m, wire w) | (m, w) <- methods]
-      "Show" -> inst1 cls "show" IntrShow
-      "Hashable" -> inst1 cls "hash" IntrHash
+      ("Show", []) -> inst1 cls "show" IntrShow
+      ("Hashable", []) -> inst1 cls "hash" IntrHash
       _ -> notDerivable tok cls
+
+    instInto cls = do
+      p <- freshIrrefLamParam sp
+      x <- freshExprSpan sp (VarE defaultValue p)
+      lam <- freshExprSpan sp (IntrinsicE IntrWireByte [x]) >>= mkLam sp [p]
+      ass <- freshExprSpan sp (AssE (EV "into") lam [])
+      i <- freshExprSpan sp (IstE Derived (ClassName cls) [] [quantifyType (declHead v vs), BT.u8U] [ass])
+      return [i]
 
     -- each use of a parameter is a node of its own
     wire (WireCall intr swap) x y = do
@@ -3526,10 +3547,10 @@ derivedClassBase = snd . T.breakOnEnd "."
 -- | Whether a newtype's @deriving@ clause asks for @pack@. Packable is
 -- derivable only when the representation determines every parameter
 -- (NEWT-8): each occurs in it outside Nat arithmetic and type functions.
-newtypeDerives :: TVar -> [Either (TVar, Kind) TypeU] -> TypeU -> [(Located, Text)] -> D Bool
+newtypeDerives :: TVar -> [Either (TVar, Kind) TypeU] -> TypeU -> [(Located, Text, [TypeU])] -> D Bool
 newtypeDerives v vs t ders = or <$> mapM one ders
   where
-    one (tok, cls) | derivedClassBase cls == "Packable" =
+    one (tok, cls, []) | derivedClassBase cls == "Packable" =
           case [p | Left (p, _) <- vs, not (Set.member p (determinedVars t))] of
             [] -> return True
             ps ->
@@ -3619,7 +3640,7 @@ desugarTypeDef sp (CstNewtype (v, vs) t ders) = do
   e <- freshExprSpan sp (TypE (ExprTypeE Nothing v vs t (ArgDocAlias docVars) TypedefNewtype))
   withPack <- newtypeDerives v vs (unlabelU t) ders
   derived <- derivedPackable sp v vs (unlabelU t) withPack
-  wire <- derivedWireInstances sp v vs ders
+  wire <- derivedWireInstances sp False v vs ders
   return (e : derived <> wire)
 desugarTypeDef sp (CstTypeAliasForward (v, vs)) = do
   -- A bare @type Foo@ (no RHS) is a built-in primitive declaration:
@@ -3635,8 +3656,8 @@ desugarTypeDef sp (CstTypeAliasForward (v, vs)) = do
   e <- freshExprSpan sp (TypE (ExprTypeE Nothing v vs t (ArgDocAlias docVars) TypedefPrimitive))
   return [e]
 desugarTypeDef sp (CstDataDef (v, vs) ctors ders) = do
-  mapM_ (\(tok, _) -> dfail (locPos tok) "only a newtype may derive Packable") [d | d@(_, c) <- ders, derivedClassBase c == "Packable"]
-  wire <- derivedWireInstances sp v vs ders
+  mapM_ (\tok -> dfail (locPos tok) "only a newtype may derive Packable") [tok | (tok, c, _) <- ders, derivedClassBase c == "Packable"]
+  wire <- derivedWireInstances sp (all (\(_, _, _, fs) -> null fs) ctors) v vs ders
   -- A `data` declaration: a closed set of named alternatives.
   --
   -- The ordinal IS the wire tag, so declaration order is part of the type's
@@ -3703,8 +3724,8 @@ desugarTypeDef sp (CstDataDef (v, vs) ctors ders) = do
       return [sig, ass]
 
 desugarTypeDef sp (CstNamTypeWhere nt (v, vs) locEntries ders) = do
-  mapM_ (\(tok, _) -> dfail (locPos tok) "only a newtype may derive Packable") [d | d@(_, c) <- ders, derivedClassBase c == "Packable"]
-  wire <- derivedWireInstances sp v vs ders
+  mapM_ (\tok -> dfail (locPos tok) "only a newtype may derive Packable") [tok | (tok, c, _) <- ders, derivedClassBase c == "Packable"]
+  wire <- derivedWireInstances sp False v vs ders
   -- A record / object / table declaration. These types are always
   -- nominal and own their per-language form; they behave structurally
   -- like newtypes (no typeclass inheritance, opaque to reduction). The

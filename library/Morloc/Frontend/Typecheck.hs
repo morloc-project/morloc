@@ -1821,6 +1821,9 @@ synthE i g (IntrinsicS intr args)
         (g2, _, subjectE') <- checkG g1 subjectE (BT.listU a)
         (g3, _, idxE') <- synthG g2 idxE
         return (g3, apply g3 a, IntrinsicS intr [subjectE', idxE'])
+      WireByte subjectE -> do
+        (g1, _, subjectE') <- synthG g subjectE
+        return (g1, BT.u8U, IntrinsicS intr [subjectE'])
 -- IntrWrite: @Int -> OStream a -> [a] -> <IO> Try Str ()@. The handle is
 -- checked before the list, so that in @write 0 (o :: OStream UInt64) [1]@
 -- the literal can be a UInt64 rather than synthesize Int.
@@ -2052,6 +2055,7 @@ intrinsicType IntrSave = Just (EffectU ioEffectSet (BT.tryU BT.strU BT.unitU))
 intrinsicType IntrSaveJ = Just (EffectU ioEffectSet (BT.tryU BT.strU BT.unitU))
 intrinsicType IntrLoad = Nothing
 intrinsicType IntrHash = Just (BT.strU)
+intrinsicType IntrWireByte = Just BT.u8U
 intrinsicType IntrEq = Nothing
 intrinsicType IntrLe = Nothing
 intrinsicType IntrVersion = Just (BT.strU)
@@ -2149,6 +2153,7 @@ checkIntrinsicArgs i g intr argTypes = do
         (IntrSaveJ, [pathT, _]) -> subtype' i pathT BT.strU g
         (IntrLoad, [pathT]) -> subtype' i pathT BT.strU g
         (IntrHash, [_]) -> return g
+        (IntrWireByte, [_]) -> return g
         (IntrSchema, [_]) -> return g
         (IntrTypeof, [_]) -> return g
         (IntrShow, [_]) -> return g
