@@ -1,0 +1,92 @@
+-- A type has one wire form whether a pool or the nexus reads it
+-- (INTR-4, FMT-12). Each pair below is one type, read by a Python pool
+-- (sourced) and by the nexus (call-free); the outputs must agree. The
+-- compiler also checks, for every exported type, that the two write the
+-- same hint-free schema.
+module main
+  ( rec, recG
+  , pid, pidG
+  , rid, ridG
+  , wid, widG
+  , tid, tidG
+  , mbox, mboxG
+  , mkBoxes, boxes
+  , vbox, vboxG
+  )
+
+import root-py
+import vector-py
+import map-py (Map)
+
+-- A recursive alias applied only to a kind argument.
+type R (n :: Nat) = (Int, [R n])
+
+-- A record that refers to itself through an alias of its argument.
+type Id a = a
+record P a = P { val :: a, sub :: ?(P (Id a)) }
+
+-- A recursive alias that refers to itself through an alias of its argument.
+type R2 a = (a, [R2 (Id a)])
+
+-- A recursive alias whose body is an alias application.
+type W a = Id (a, [W (Id a)])
+
+-- A `data` type that refers to itself through an alias of its argument.
+data T a = L a | N (T (Id a))
+
+-- An applied `data` type, in a Packable type and in a handle.
+data Box a = Box a | Empty
+
+-- A `data` type whose arm is sized by its Nat parameter (DIM-8).
+data VBox (n :: Nat) = VBox (Vector n Int)
+
+source Py from "foo.py"
+  ( "ident" as rec
+  , "ident" as pid
+  , "ident" as rid
+  , "ident" as wid
+  , "ident" as tid
+  , "ident" as mbox
+  , "describe" as boxes
+  , "ident" as vbox
+  )
+
+rec :: R 3 -> R 3
+
+recG :: R 3 -> R 3
+recG x = x
+
+pid :: P Int -> P Int
+
+pidG :: P Int -> P Int
+pidG x = x
+
+rid :: R2 Int -> R2 Int
+
+ridG :: R2 Int -> R2 Int
+ridG x = x
+
+wid :: W Int -> W Int
+
+widG :: W Int -> W Int
+widG x = x
+
+tid :: T Int -> T Int
+
+tidG :: T Int -> T Int
+tidG x = x
+
+mbox :: Map Str (Box Int) -> Map Str (Box Int)
+
+mboxG :: Map Str (Box Int) -> Map Str (Box Int)
+mboxG x = x
+
+mkBoxes :: Int -> [Box Int]
+mkBoxes x = [Box x, Empty]
+
+boxes :: IFile [Box Int] -> Str
+
+vbox :: VBox 3 -> VBox 3
+
+vboxG :: VBox 3 -> VBox 3
+vboxG x = x

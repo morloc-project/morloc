@@ -38,6 +38,22 @@ A `data` type may refer to itself, and several `data` types may refer to
 each other. A cycle of type definitions made only of aliases and records is
 a compile error.
 
+### SUM-7 A recursive `data` type or record reaches finitely many instances of itself
+Intent: ruled 2026-12-08
+Tests: spec-sum-7-1, spec-sum-7-2, spec-sum-7-3, spec-sum-7-4, spec-sum-7-5
+Code: conforms 2026-12-08
+
+Following the occurrences of the `data` types and records on a cycle,
+starting from any instance and comparing after unfolding aliases (ALIAS-1),
+reaches finitely many instances. A declaration whose self-references grow
+without bound is an error naming the occurrence that grows, since such a
+type has no finite schema. Legal: `data T a = L a | N (T (Id a))` with
+`type Id a = a`, `data T a b = L a | N (T b a)`, `data L a = E | Up (L
+Int) | Down (L Str)`, `record R a` with a field `?(R (R Int))`. Errors:
+`data T a = L a | N (T [a])`, `data T a b = L a | N (T (a, b) b)`. This is
+ALIAS-4's concern applied to `data` types and records, which unlike
+aliases may also recur at other instances that close.
+
 ### SUM-5 Comparison follows declaration order, in every language
 Intent: proposed
 Code: conforms 2026-11-25

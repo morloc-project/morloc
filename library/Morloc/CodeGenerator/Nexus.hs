@@ -398,9 +398,11 @@ getFData (t, i, lang, doc, sockets) = do
   -- it, higher-order arguments slip through and fall out of
   -- Serial.makeSerialAST as an unlocalized raw-TypeF dump.
   checkExportedHigherOrder i name' t
-  (argAsts, returnAst) <- makeSerialASTs i lang t
-  argWire0 <- mapM (wireOf i) argAsts
-  returnWire <- wireOf i returnAst
+  (argHosted, returnHosted) <- makeSerialASTs i lang t
+  let argAsts = map snd argHosted
+      returnAst = snd returnHosted
+  argWire0 <- mapM (checkOneWire i lang) argHosted
+  returnWire <- checkOneWire i lang returnHosted
   let returnSchema  = wsConcrete returnWire
       returnGeneral = wsGeneral returnWire
   -- Validate wire-shape constraints and default values now that the
@@ -443,12 +445,42 @@ getFData (t, i, lang, doc, sockets) = do
 -- root of the result is run for it, so both cross the boundary as their
 -- result type. A suspension below the root has no such form
 -- ('checkExportedHigherOrder' rejects it before this runs).
-makeSerialASTs :: Int -> Lang -> Type -> MorlocMonad ([SerialAST], SerialAST)
+makeSerialASTs :: Int -> Lang -> Type -> MorlocMonad ([(Type, SerialAST)], (Type, SerialAST))
 makeSerialASTs mid lang t0 = do
-  let host t = hostRootAt mid t >>= makeSerialAST mid lang
+  let host t = do
+        rt <- hostRootAt mid t
+        ast <- makeSerialAST mid lang rt
+        return (rt, ast)
   case t0 of
     FunT ts t -> (,) <$> mapM host ts <*> host t
     t -> (,) [] <$> host t
+
+-- | INTR-4, FMT-12: a command's value has one wire form, whether a pool
+-- or the nexus reads it. A pool's tree and the nexus's for the same type
+-- must give one hint-free text; a difference is a compiler bug. Gives
+-- the pool's wire schema.
+checkOneWire :: Int -> Lang -> (Type, SerialAST) -> MorlocMonad WireSchema
+checkOneWire mid lang (t, ast) = do
+  poolWire <- wireOf mid ast
+  let poolText = wsGeneral poolWire
+  nexusText <-
+    (Right <$> (Serial.generalAstOf mid t >>= fmap wsGeneral . generalWireOf mid))
+      `MM.catchError` (return . Left)
+  case nexusText of
+    Right txt | txt == poolText -> return poolWire
+    Right txt ->
+      MM.throwCompilerBugAt mid $
+        "the" <+> pretty lang <+> "pool and the nexus write" <+> pretty t
+          <+> "differently:" <+> pretty poolText <+> "and" <+> pretty txt
+    Left e ->
+      MM.throwCompilerBugAt mid $
+        "the" <+> pretty lang <+> "pool writes" <+> pretty t <+> "as" <+> pretty poolText
+          <> ", but the nexus has no wire form for it:" <+> errorBody e
+  where
+    errorBody e = case e of
+      Rejected _ msg -> msg
+      EnvFailed msg -> msg
+      Fault _ msg -> msg
 
 -- | The type a value has on the host side of the program boundary: the
 -- result of a root suspension, the value itself otherwise. The boundary

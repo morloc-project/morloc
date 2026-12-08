@@ -76,3 +76,11 @@
 - [speculative] Desugar.hs expandParseEntries (~4869): a `@parse` command
   whose return type is a function alias flattening to more parameters than
   there are argument docs may fail with an internal error. Not run.
+- [reproduced] A record that refers to itself through an alias of its
+  argument makes concrete inference blow up with nesting. With `type Id a
+  = a; record P a = P { val :: a, sub :: ?(P (Id a)) }` and a sourced
+  Python `f :: P (P Int) -> P (P Int)`, `morloc make` takes about 45 s
+  (`P Int`: 0.3 s; without `Id`: 0.4 s at either depth). The time is in
+  TypeEval.pairEval (Infer.inferConcreteTypeU), whose concrete result for
+  `P (P Int)` renders to about 14 million characters, built once per
+  argument and result in the export check and again in serialization.

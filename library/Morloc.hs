@@ -371,7 +371,9 @@ emitProgram translateFn path code =
         -- generic tree here is recorded too, so that a use of it can be
         -- reported as undetermined.
         exportIds <- Set.fromList <$> MM.gets stateExports
-        let isConcreteExport (AnnoS (Idx _ t) _ _, _) = not (containsUnk t)
+        gscope <- MM.getGeneralScope
+        -- A variable no native form needs (POLY-6) leaves a tree concrete.
+        let isConcreteExport (AnnoS (Idx _ t) _ _, _) = not (containsUnk t) || null (Infer.needed gscope (type2typeu t))
             (concreteGASTs, genericGASTs) = partition isConcreteExport gASTs
             (concreteRASTs, genericRASTs) = partition isConcreteExport rASTs
             generic =

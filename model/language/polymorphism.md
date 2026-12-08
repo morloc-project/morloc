@@ -121,7 +121,7 @@ and exports is skipped, as a generic export is (SIG-5).
 
 ### POLY-6 An undetermined type variable is a located error
 Intent: ruled 2026-10-09
-Tests: spec-poly-6-1, spec-poly-6-2, spec-poly-6-3, spec-poly-6-4, spec-poly-6-5, spec-poly-6-6, spec-poly-6-7
+Tests: spec-poly-6-1, spec-poly-6-2, spec-poly-6-3, spec-poly-6-4, spec-poly-6-5, spec-poly-6-6, spec-poly-6-7, spec-poly-6-8
 Code: conforms 2026-10-16
 
 A type variable that nothing in the program determines, and that a native

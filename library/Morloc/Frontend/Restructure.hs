@@ -500,6 +500,29 @@ checkMutualRecursion d = do
   mapM_ (rejectGrowing defs aliases) sccs
   return d
   where
+    -- Whether following one self-reference, on its own, reaches ever
+    -- larger instances (@T [a] b@ in @T a b@, not @T b a@).
+    growsAlone :: [TVar] -> [TypeU] -> Bool
+    growsAlone ps as0 = go Set.empty (map VarU ps)
+      where
+        go seen xs
+          | Set.member xs seen = False
+          | Set.size seen >= 256 || sum (map typeSize xs) > 256 = True
+          | otherwise = go (Set.insert xs seen) (map (TE.parsubAll (zipSame ps xs)) as0)
+        typeSize t = 1 + sum (map typeSize (typeUChildren t)) :: Int
+
+    -- Unfold the given aliases throughout a type, at most @n@ deep.
+    unfoldWith :: Map TVar ([TVar], TypeU) -> Int -> TypeU -> TypeU
+    unfoldWith _ 0 t = t
+    unfoldWith as n t = case TE.flattenApp t of
+      AppU (VarU h) args
+        | Just (params, b) <- Map.lookup h as
+        , length params == length args ->
+            unfoldWith as (n - 1) (TE.parsubAll (zipSame params (map (unfoldWith as n) args)) b)
+      VarU h
+        | Just ([], b) <- Map.lookup h as -> unfoldWith as (n - 1) b
+      t' -> mapTypeUChildren (unfoldWith as n) t'
+
     -- A cycle of type definitions whose instances keep growing as they are
     -- followed (`Nest [a]` in `record Nest a`) has no finite expansion, and
     -- its values no finite wire form.
@@ -510,12 +533,21 @@ checkMutualRecursion d = do
       MorlocMonad ()
     rejectGrowing defs aliases (Graph.CyclicSCC xs) =
       let general = [(i, v) | (i, Nothing, v, _) <- xs]
-          members = Map.fromList [(v, d) | (i, v) <- general, Just d <- [Map.lookup i defs]]
-       in case [(i, v, t) | (i, v) <- take 1 general, Just t <- [TE.growingInstance members (Map.withoutKeys aliases (Map.keysSet members)) v]] of
-            (i, v, t) : _ ->
-              MM.throwSourcedError i $
-                "The type" <+> squotes (pretty v) <+> "reaches" <+> squotes (pretty t)
-                  <> ", a larger instance at every nesting, so its values have no finite wire form."
+          members = Map.fromList [(v, def) | (i, v) <- general, Just def <- [Map.lookup i defs]]
+          others = Map.withoutKeys aliases (Map.keysSet members)
+       in case [(i, v, t) | (i, v) <- take 1 general, Just t <- [TE.growingInstance members others v]] of
+            (i, v, _) : _ ->
+              MM.throwSourcedError i $ case Map.lookup v members of
+                Just (ps, body)
+                  | (args : _) <- [as | (w, as) <- typeApplications (unfoldWith others 64 body), w == v, length as == length ps, growsAlone ps as] ->
+                      "The type" <+> squotes (pretty v) <+> "refers to itself as"
+                        <+> squotes (pretty (AppU (VarU v) args))
+                        <> ", a larger instance at every nesting, so its values have no finite wire form."
+                        <+> "A recursive type must refer to itself at its own parameters"
+                        <+> parens (hsep (map pretty ps)) <> ", in any order."
+                _ ->
+                  "The type" <+> squotes (pretty v) <+> "reaches a larger instance at every nesting,"
+                    <+> "so its values have no finite wire form."
             [] -> return ()
     rejectGrowing _ _ _ = return ()
 

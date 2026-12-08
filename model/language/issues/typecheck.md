@@ -77,13 +77,6 @@ literal and record gaps. Reproduced on 0.109.0 unless marked.
   `subtypeEffRows` open <: open with distinct tails (Typecheck/Internal.hs)
   requires the left labels to be a subset of the right labels, where the
   surplus could be taken by the right tail. Not reproduced.
-- **A tree skipped as generic for a variable no representation needs.**
-  [speculative] Morloc.hs skips any tree whose type `containsUnk`; a call
-  into one reports POLY-6 only when `Infer.needed` finds a variable. A
-  helper whose only undetermined variable is one POLY-6 exempts (a phantom
-  `data` argument, an erased dimension) would still be skipped, and its
-  caller would get the unlocated "Cannot resolve recursive call". Such a
-  tree should be generated, not skipped.
 - **A pure branch fixes the row of an unsigned function's callback.**
   [reproduced] Violates EFF-8. `pick3 b f ? b = do () : f 1` with no
   signature, used as `pick3 True pyLog` (`pyLog :: Int -> <IO> ()`), fails

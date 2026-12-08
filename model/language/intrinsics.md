@@ -32,7 +32,7 @@ is a value of a text type, and at `?T` for such a type the token `null` is
 
 ### INTR-4 `@schema`, `@typeof`, `@lang`, `@version` and `@compiled` are constants fixed at compile time
 Intent: ruled 2026-12-07
-Tests: spec-intr-4-1, spec-intr-4-2, spec-intr-4-3, spec-intr-4-4, spec-intr-4-5, spec-intr-4-6, spec-intr-4-7, spec-intr-4-8, spec-intr-4-9, spec-intr-4-10, spec-intr-4-11
+Tests: spec-intr-4-1, spec-intr-4-2, spec-intr-4-3, spec-intr-4-4, spec-intr-4-5, spec-intr-4-6, spec-intr-4-7, spec-intr-4-8, spec-intr-4-9, spec-intr-4-10, spec-intr-4-11, spec-intr-4-12, spec-intr-4-13, spec-intr-4-14, spec-intr-4-15, spec-intr-4-16, spec-intr-4-17, spec-intr-4-18
 Code: deviates (issues/values.md, @typeof of an inferred type)
 
 None of them is a function, and none is computed when the program runs:

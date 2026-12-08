@@ -35,13 +35,6 @@ Plan: /work/plans/nominal-types/PLAN.md, phase A stages P1-P4.
   from patternSetter's `NamF` branch, so it cannot fire. Not reproduced:
   a probe would be a record update (`{label = ...}`) on a field reached
   through a recursive record's back-reference, in Python or R.
-- **unweaveTypeF drops the arguments of `data` types.** [read,
-  2026-11-16] Serial.hs `unweaveTypeF` maps `EnumF` and `VariantF` to a
-  bare `VarU` of the name, discarding their arguments. The off-path `RecF`
-  unfold and the `data` storage re-inference (Serial.hs makeSerialAST')
-  therefore re-infer `Choice Int` as `Choice`. So does Packable instance
-  matching (resolveP), so an instance whose head is `Choice Int` is tested
-  against `Choice` and may be missed or wrongly chosen. Not reproduced.
 - **The `data` non-termination bound counts every instantiation on the
   path.** [read, 2026-11-16] Infer.hs inferVariantArms refuses at 64
   ancestors (`Set.size anc >= 64`), counting distinct `data`

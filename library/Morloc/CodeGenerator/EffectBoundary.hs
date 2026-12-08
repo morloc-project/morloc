@@ -73,7 +73,7 @@ import qualified Morloc.LangRegistry as LR
 import qualified Morloc.Language as ML
 import qualified Morloc.Frontend.Instances as FI
 import Morloc.CodeGenerator.Infer (requireDetermined)
-import Morloc.Typecheck.Internal (emptyGamma, functorMapMethod, prettyConstraint, unqualify)
+import Morloc.Typecheck.Internal (emptyGamma, expandTransparentAliases, functorMapMethod, prettyConstraint, unqualify)
 import Morloc.CodeGenerator.Serial (PackerInstance (..), findPackerInstances, selectPackerInstance)
 
 -- | The calling convention imposed by the surrounding boundary.
@@ -1309,11 +1309,12 @@ refuseCrossing lang g t why = MM.throwSourcedError g $
     <+> pretty lang <+> "function: it holds a function whose result is an effect,"
     <+> "and" <+> why <> "."
 
--- | How a type is known on the path from an outer type to it: as written,
--- and by name if it is a record. A type that recurs through an alias
--- (@type Pat = [Pat]@) or a record meets one of its keys again below itself.
+-- | How a type is known on the path from an outer type to it: with its
+-- transparent aliases expanded, and by name if it is a record. A type that
+-- recurs through an alias (@type Pat = [Pat]@, or @type R a = (a, [R (Id
+-- a)])@, ALIAS-1) or a record meets one of its keys again below itself.
 typeKeys :: Scope -> Type -> [Type]
-typeKeys scope t = t : case expandT scope t of
+typeKeys scope t = typeOf (expandTransparentAliases scope (type2typeu t)) : case expandT scope t of
   NamT _ v _ _ -> [VarT v]
   _ -> []
 

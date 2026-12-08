@@ -1,0 +1,18 @@
+-- Spec SUM-7: a recursive `data` type refers to itself at its own
+-- parameters, compared after unfolding aliases. `T (Id a)` is `T a`, so
+-- `T` is legal. The Python pool (sourced) and the nexus (call-free) read
+-- the same value; the compiler checks that both write `T Int` with one
+-- hint-free schema.
+module main (tid, tidG)
+
+import root-py
+
+type Id a = a
+data T a = L a | N (T (Id a))
+
+source Py from "foo.py" ("ident" as tid)
+
+tid :: T Int -> T Int
+
+tidG :: T Int -> T Int
+tidG x = x
