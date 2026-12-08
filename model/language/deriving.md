@@ -17,7 +17,7 @@ class that is not in scope where the type is declared.
 
 ### DERIV-2 Derived instances act on the wire value
 Intent: ruled 2026-10-18
-Tests: spec-deriv-2-1, spec-deriv-2-2, spec-deriv-2-3, spec-deriv-2-4, spec-deriv-2-5, spec-deriv-2-6, spec-deriv-2-7, spec-deriv-2-8, spec-deriv-2-9
+Tests: spec-deriv-2-1, spec-deriv-2-2, spec-deriv-2-3, spec-deriv-2-4, spec-deriv-2-5, spec-deriv-2-6, spec-deriv-2-7, spec-deriv-2-8, spec-deriv-2-9, spec-deriv-2-10
 Code: conforms 2026-10-18
 
 A derived `==` is `@eq`, `<=` is `@le` (INTR-7), `show` is `@show` and
@@ -27,7 +27,8 @@ is the negation of `@eq`, `>=` is `@le` with its arguments swapped, and
 instances of the type's components are not used, so the result is the same
 in every language and needs no instance for the type's parameters. A
 derived `into :: D -> U8` is the byte a value of `D` is stored as, its
-constructor's 0-based position in the declaration.
+constructor's 0-based position in the declaration, or for an alphabet its
+symbol (SUM-8).
 
 ### DERIV-3 The order of wire values
 Intent: ruled 2026-10-18
