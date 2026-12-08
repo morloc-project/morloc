@@ -1738,12 +1738,14 @@ fn is_numeric_serial(t: &crate::schema::SerialType) -> bool {
 /// number) eligible for `@form bytes` / `@form bytes-only`.
 fn is_fixed_width_scalar(elem: &crate::schema::SerialType) -> bool {
     use crate::schema::SerialType::*;
-    matches!(elem,
+    match elem {
         Bool
         | Sint8 | Sint16 | Sint32 | Sint64
         | Uint8 | Uint16 | Uint32 | Uint64
-        | Float32 | Float64
-    )
+        | Float32 | Float64 => true,
+        Nil | String | Array | Tuple | Map | Optional | Int | Table | Recur
+        | IFile | OStream | IStream | Enum | Variant => false,
+    }
 }
 
 fn fixed_width_scalar_name(elem: &crate::schema::SerialType) -> &'static str {

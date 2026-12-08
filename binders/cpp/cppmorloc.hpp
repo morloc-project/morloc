@@ -28,6 +28,11 @@
 #include "morloc.h"
 #include "mlc_rec.hpp"
 
+// Every switch over a serial type names each kind, so a new kind cannot
+// fall into a default written before it existed.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic error "-Wswitch-enum"
+
 extern "C" const char* mlc_frame_enter(const char* frame);
 extern "C" void mlc_frame_leave(const char* prev);
 extern "C" const char* mlc_current_frame(size_t* len);
@@ -1003,6 +1008,10 @@ bool mlc_read_leaf_run(const Schema* elem, const char* start, size_t n, std::vec
                     out[i] = fits ? static_cast<ElemT>(val) : mlc_leaf_read<ElemT>(elem, slot, space);
                 }
                 return true;
+            case MORLOC_NIL: case MORLOC_BOOL: case MORLOC_STRING: case MORLOC_ARRAY:
+            case MORLOC_TUPLE: case MORLOC_MAP: case MORLOC_OPTIONAL: case MORLOC_TABLE:
+            case MORLOC_RECUR: case MORLOC_IFILE: case MORLOC_OSTREAM: case MORLOC_ISTREAM:
+            case MORLOC_ENUM: case MORLOC_VARIANT:
             default:
                 return false;
         }
@@ -1065,6 +1074,10 @@ bool mlc_write_leaf_run(const Schema* elem, char* start, const std::vector<ElemT
                     std::memcpy(start + i * width, fields, sizeof fields);
                 }
                 return true;
+            case MORLOC_NIL: case MORLOC_BOOL: case MORLOC_FLOAT32: case MORLOC_STRING:
+            case MORLOC_ARRAY: case MORLOC_TUPLE: case MORLOC_MAP: case MORLOC_OPTIONAL:
+            case MORLOC_TABLE: case MORLOC_RECUR: case MORLOC_IFILE: case MORLOC_OSTREAM:
+            case MORLOC_ISTREAM: case MORLOC_ENUM: case MORLOC_VARIANT:
             default:
                 return false;
         }
@@ -1940,5 +1953,7 @@ struct MlcNode {
         }
     }
 };
+
+#pragma GCC diagnostic pop
 
 #endif

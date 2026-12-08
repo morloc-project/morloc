@@ -15,6 +15,10 @@
 #include <numpy/arrayobject.h>
 #include <unistd.h>
 
+// Every switch over a serial type names each kind, so a new kind cannot
+// fall into a default written before it existed.
+#pragma GCC diagnostic error "-Wswitch-enum"
+
 // {{{ shm view owners
 //
 // A numpy array read out of shared memory can be a view onto the block
@@ -588,6 +592,19 @@ static int schema_to_npy_type(morloc_serial_type type) {
         case MORLOC_UINT64:  return NPY_UINT64;
         case MORLOC_FLOAT32: return NPY_FLOAT32;
         case MORLOC_FLOAT64: return NPY_FLOAT64;
+        case MORLOC_NIL:
+        case MORLOC_STRING:
+        case MORLOC_ARRAY:
+        case MORLOC_TUPLE:
+        case MORLOC_MAP:
+        case MORLOC_OPTIONAL:
+        case MORLOC_INT:
+        case MORLOC_TABLE:
+        case MORLOC_RECUR:
+        case MORLOC_IFILE:
+        case MORLOC_OSTREAM:
+        case MORLOC_ISTREAM:
+        case MORLOC_VARIANT:
         default:             return -1;
     }
 }
@@ -598,6 +615,49 @@ static int schema_to_npy_type(morloc_serial_type type) {
 static int numpy_type_of(const Schema* element_schema) {
     int t = schema_to_npy_type(element_schema->type);
     return t < 0 ? NPY_OBJECT : t;
+}
+
+// The kinds whose wire form is one byte, by what that byte may hold.
+typedef enum {
+    BYTE_ELEM_NONE, // not a one-byte kind
+    BYTE_ELEM_ANY,  // every byte is a value
+    BYTE_ELEM_BOOL, // 0 or 1
+    BYTE_ELEM_TAG   // below the schema's constructor count
+} byte_elem_t;
+
+static byte_elem_t byte_elem_kind(morloc_serial_type type) {
+    switch (type) {
+        case MORLOC_UINT8:
+        case MORLOC_SINT8:
+            return BYTE_ELEM_ANY;
+        case MORLOC_BOOL:
+            return BYTE_ELEM_BOOL;
+        case MORLOC_ENUM:
+            return BYTE_ELEM_TAG;
+        case MORLOC_NIL:
+        case MORLOC_SINT16:
+        case MORLOC_SINT32:
+        case MORLOC_SINT64:
+        case MORLOC_UINT16:
+        case MORLOC_UINT32:
+        case MORLOC_UINT64:
+        case MORLOC_FLOAT32:
+        case MORLOC_FLOAT64:
+        case MORLOC_STRING:
+        case MORLOC_ARRAY:
+        case MORLOC_TUPLE:
+        case MORLOC_MAP:
+        case MORLOC_OPTIONAL:
+        case MORLOC_INT:
+        case MORLOC_TABLE:
+        case MORLOC_RECUR:
+        case MORLOC_IFILE:
+        case MORLOC_OSTREAM:
+        case MORLOC_ISTREAM:
+        case MORLOC_VARIANT:
+            return BYTE_ELEM_NONE;
+    }
+    return BYTE_ELEM_NONE;
 }
 
 // How a numpy array becomes the data of a list of `elem`.
@@ -643,7 +703,8 @@ static int numpy_route(PyArrayObject* arr, const Schema* elem, npy_route_t* rout
     PyArray_Descr* want = PyArray_DescrFromType(t);
     char want_kind = want->kind;
     Py_DECREF(want);
-    bool widen = elem->type != MORLOC_BOOL && elem->type != MORLOC_ENUM
+    byte_elem_t bk = byte_elem_kind(elem->type);
+    bool widen = (bk == BYTE_ELEM_NONE || bk == BYTE_ELEM_ANY)
         && npy_widens_exactly(PyArray_DESCR(arr)->kind, (int)PyArray_ITEMSIZE(arr),
                               want_kind, (int)elem->width);
     *route = widen ? NPY_ROUTE_CAST : NPY_ROUTE_EACH;
@@ -653,17 +714,29 @@ static int numpy_route(PyArrayObject* arr, const Schema* elem, npy_route_t* rout
 // Reject bytes that are not valid values of a one-byte element type: a
 // bool must be 0 or 1, an enum tag must name one of its constructors.
 static int check_byte_elements(const Schema* elem, const unsigned char* bytes, size_t n) {
-    // Every byte is a valid U8 or I8, so only Bool and enum need a pass.
-    if (elem->type != MORLOC_BOOL && elem->type != MORLOC_ENUM) {
-        return 0;
+    size_t limit;
+    const char* what;
+    switch (byte_elem_kind(elem->type)) {
+        case BYTE_ELEM_NONE:
+        case BYTE_ELEM_ANY:
+            return 0;
+        case BYTE_ELEM_BOOL:
+            limit = 2;
+            what = "bool (0 or 1)";
+            break;
+        case BYTE_ELEM_TAG:
+            limit = elem->size;
+            what = "constructor tag";
+            break;
+        default:
+            PyErr_Format(PyExc_RuntimeError, "unknown byte element kind for schema type %d", (int)elem->type);
+            return -1;
     }
-    size_t limit = elem->type == MORLOC_BOOL ? 2 : elem->size;
     for (size_t i = 0; i < n; i++) {
         if (bytes[i] >= limit) {
             PyErr_Format(PyExc_ValueError,
                 "element %zu has byte value %u, which is not a valid %s",
-                i, (unsigned)bytes[i],
-                elem->type == MORLOC_BOOL ? "bool (0 or 1)" : "constructor tag");
+                i, (unsigned)bytes[i], what);
             return -1;
         }
     }
@@ -673,9 +746,7 @@ static int check_byte_elements(const Schema* elem, const unsigned char* bytes, s
 // Whether bytes / bytearray can stand for a list of `elem`: only when each
 // element is one byte, so the byte count is the element count.
 static bool bytes_fit_elements(const Schema* elem) {
-    return elem->width == 1
-        && (elem->type == MORLOC_UINT8 || elem->type == MORLOC_SINT8
-            || elem->type == MORLOC_BOOL || elem->type == MORLOC_ENUM);
+    return elem->width == 1 && byte_elem_kind(elem->type) != BYTE_ELEM_NONE;
 }
 
 // -- Marshalling walks ------------------------------------------------------
@@ -1517,6 +1588,15 @@ static int py_size_step(py_walk_t* w, const Schema* schema, PyObject* obj, size_
                             w->total += (ssize_t)(list_size * element_width) + (ssize_t)paths_total;
                             return 0;
                         }
+                        case MORLOC_STRING:
+                        case MORLOC_ARRAY:
+                        case MORLOC_TUPLE:
+                        case MORLOC_MAP:
+                        case MORLOC_OPTIONAL:
+                        case MORLOC_INT:
+                        case MORLOC_TABLE:
+                        case MORLOC_RECUR:
+                        case MORLOC_VARIANT:
                         default:
                             if (!per_element) {
                                 for (Py_ssize_t i = 0; i < list_size; i++) {
@@ -1677,6 +1757,8 @@ static int py_size_step(py_walk_t* w, const Schema* schema, PyObject* obj, size_
             return py_size_child(w, inner, obj, 0);
         }
 
+        case MORLOC_TABLE:
+        case MORLOC_RECUR:
         default:
             PyRAISE("Unsupported schema type %d in calc_required_size", (int)schema->type);
     }
@@ -2194,6 +2276,8 @@ static int py_write_step(py_walk_t* w, const Schema* schema, void* dest, PyObjec
             }
             break;
 
+        case MORLOC_TABLE:
+        case MORLOC_RECUR:
         default:
             PyRAISE("Unsupported schema type %d in to_voidstar_inner", (int)schema->type);
     }
@@ -2744,6 +2828,8 @@ static int py_read_step(py_walk_t* w, const Schema* schema, const void* data, si
             const void* inner_abs = PyTRY_READ(resolve_region, relptr, inner->width, space);
             return py_read_child(w, schema->parameters[0], inner_abs, slot_kind, parent, slot, key);
         }
+        case MORLOC_TABLE:
+        case MORLOC_RECUR:
         default:
             PyRAISE("Unsupported schema type %d in from_voidstar", (int)schema->type);
     }
@@ -4452,9 +4538,35 @@ static bool schema_has_view(const Schema* schema, int depth){
     if (schema->hint != NULL && strcmp(schema->hint, "numpy.ndarray") == 0) {
         return true;
     }
-    // An enum's size counts constructors and it has no parameters.
-    if (schema->type == MORLOC_ENUM) {
-        return false;
+    switch (schema->type) {
+        // An enum's size counts constructors and it has no parameters.
+        case MORLOC_ENUM:
+            return false;
+        case MORLOC_NIL:
+        case MORLOC_BOOL:
+        case MORLOC_SINT8:
+        case MORLOC_SINT16:
+        case MORLOC_SINT32:
+        case MORLOC_SINT64:
+        case MORLOC_UINT8:
+        case MORLOC_UINT16:
+        case MORLOC_UINT32:
+        case MORLOC_UINT64:
+        case MORLOC_FLOAT32:
+        case MORLOC_FLOAT64:
+        case MORLOC_STRING:
+        case MORLOC_ARRAY:
+        case MORLOC_TUPLE:
+        case MORLOC_MAP:
+        case MORLOC_OPTIONAL:
+        case MORLOC_INT:
+        case MORLOC_TABLE:
+        case MORLOC_RECUR:
+        case MORLOC_IFILE:
+        case MORLOC_OSTREAM:
+        case MORLOC_ISTREAM:
+        case MORLOC_VARIANT:
+            break;
     }
     for (size_t i = 0; i < schema->size; i++) {
         if (schema_has_view(schema->parameters[i], depth - 1)) {
@@ -5052,6 +5164,21 @@ static int py_format_holds(const char* format, Py_ssize_t itemsize, morloc_seria
         case MORLOC_UINT64: return is_unsigned && itemsize == 8;
         case MORLOC_FLOAT32: return c == 'f' && itemsize == 4;
         case MORLOC_FLOAT64: return c == 'd' && itemsize == 8;
+        case MORLOC_NIL:
+        case MORLOC_BOOL:
+        case MORLOC_STRING:
+        case MORLOC_ARRAY:
+        case MORLOC_TUPLE:
+        case MORLOC_MAP:
+        case MORLOC_OPTIONAL:
+        case MORLOC_INT:
+        case MORLOC_TABLE:
+        case MORLOC_RECUR:
+        case MORLOC_IFILE:
+        case MORLOC_OSTREAM:
+        case MORLOC_ISTREAM:
+        case MORLOC_ENUM:
+        case MORLOC_VARIANT:
         default: return 0;
     }
 }
@@ -5603,6 +5730,13 @@ static int py_exact(const Schema* schema, PyObject* x, int depth) {
         }
         case MORLOC_OPTIONAL:
             return x == Py_None || py_exact(schema->parameters[0], x, depth + 1);
+        case MORLOC_TABLE:
+        case MORLOC_RECUR:
+        case MORLOC_IFILE:
+        case MORLOC_OSTREAM:
+        case MORLOC_ISTREAM:
+        case MORLOC_ENUM:
+        case MORLOC_VARIANT:
         default:
             return 0;
     }

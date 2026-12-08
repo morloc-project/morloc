@@ -12,6 +12,10 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <langinfo.h>
+
+// Every switch over a serial type names each kind, so a new kind cannot
+// fall into a default written before it existed.
+#pragma GCC diagnostic error "-Wswitch-enum"
 #include <strings.h>
 #include <stdarg.h>
 #include <limits.h>
@@ -1193,6 +1197,8 @@ static void r_size_step(r_walk_t* w, const Schema* schema, SEXP obj, size_t idx)
             return;
         }
 
+        case MORLOC_TABLE:
+        case MORLOC_RECUR:
         default:
             MORLOC_ERROR("Unhandled schema type %d in get_size_inner", (int)schema->type);
             break;
@@ -1480,6 +1486,20 @@ static int r_write_atomic(const Schema* es, char* start, SEXP obj, size_t n) {
         case MORLOC_INT:     R_ATOMIC_LOOP(r_store_bigint)
         case MORLOC_FLOAT32: R_ATOMIC_LOOP(r_store_float)
         case MORLOC_FLOAT64: R_ATOMIC_LOOP(r_store_double)
+        case MORLOC_NIL:
+        case MORLOC_BOOL:
+        case MORLOC_STRING:
+        case MORLOC_ARRAY:
+        case MORLOC_TUPLE:
+        case MORLOC_MAP:
+        case MORLOC_OPTIONAL:
+        case MORLOC_TABLE:
+        case MORLOC_RECUR:
+        case MORLOC_IFILE:
+        case MORLOC_OSTREAM:
+        case MORLOC_ISTREAM:
+        case MORLOC_ENUM:
+        case MORLOC_VARIANT:
         default:
             return 0;
     }
@@ -1968,6 +1988,8 @@ static void r_write_step(r_walk_t* w, const Schema* schema, void* dest, SEXP obj
             }
             break;
 
+        case MORLOC_TABLE:
+        case MORLOC_RECUR:
         default:
             MORLOC_ERROR("Unhandled schema type %d in to_voidstar_inner", (int)schema->type);
             break;
@@ -2082,6 +2104,17 @@ static r_array_form_t r_array_form(const Schema* array_schema, const Schema* ele
             return (array_schema->hint != NULL && strcmp(array_schema->hint, "vector") == 0)
                 ? RF_RAW : RF_FACTOR;
         case MORLOC_STRING:  return RF_CHARACTER;
+        case MORLOC_NIL:
+        case MORLOC_ARRAY:
+        case MORLOC_TUPLE:
+        case MORLOC_MAP:
+        case MORLOC_OPTIONAL:
+        case MORLOC_TABLE:
+        case MORLOC_RECUR:
+        case MORLOC_IFILE:
+        case MORLOC_OSTREAM:
+        case MORLOC_ISTREAM:
+        case MORLOC_VARIANT:
         default:             return RF_LIST;
     }
 }
@@ -2192,6 +2225,18 @@ static SEXP r_atomic_from_bytes(r_array_form_t form, const Schema* element_schem
             }
             break;
         }
+        case MORLOC_NIL:
+        case MORLOC_STRING:
+        case MORLOC_ARRAY:
+        case MORLOC_TUPLE:
+        case MORLOC_MAP:
+        case MORLOC_OPTIONAL:
+        case MORLOC_TABLE:
+        case MORLOC_RECUR:
+        case MORLOC_IFILE:
+        case MORLOC_OSTREAM:
+        case MORLOC_ISTREAM:
+        case MORLOC_VARIANT:
         default:
             MORLOC_INTERNAL_ABORT("r_atomic_from_bytes: no atomic form for this element type");
     }
@@ -2498,6 +2543,8 @@ static void r_read_step(r_walk_t* w, const Schema* schema, const void* data, siz
             r_read_child(w, schema->parameters[0], inner_abs, slot_kind, parent, slot);
             return;
         }
+        case MORLOC_TABLE:
+        case MORLOC_RECUR:
         default:
             MORLOC_ERROR("Unsupported schema type %d in from_voidstar", (int)schema->type);
     }

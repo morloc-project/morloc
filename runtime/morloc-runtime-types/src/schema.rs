@@ -271,12 +271,15 @@ impl Schema {
 
     /// True if this schema is a primitive numeric type.
     pub fn is_primitive_numeric(&self) -> bool {
-        matches!(
-            self.serial_type,
+        match self.serial_type {
             SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64
-                | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64
-                | SerialType::Float32 | SerialType::Float64
-        )
+            | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64
+            | SerialType::Float32 | SerialType::Float64 => true,
+            SerialType::Nil | SerialType::Bool | SerialType::String | SerialType::Array | SerialType::Tuple
+            | SerialType::Map | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur
+            | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Enum
+            | SerialType::Variant => false,
+        }
     }
 
     /// Alignment of an Array's element data buffer: 64 bytes for primitive
