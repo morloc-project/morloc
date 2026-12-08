@@ -149,3 +149,14 @@
   (no newline) reaches the command one byte short. Only a `\r` directly
   before a stripped `\n` should go. Spec gap: CLI-1 does not state the
   trailing-newline rule for raw `Str` file content.
+- **A bare `-` reads stdin even where `-` is a legal value.** [read
+  2026-12-07] cli.rs `classify_arg_source` (~150-158) returns Stdin for
+  `-` or `/dev/stdin` before anything else, for every argument without
+  `@source`, so `./prog echo -` meant as the one-character `Str` "-" reads
+  standard input instead. The terminal guard (parse_arg.rs ~126) stops an
+  interactive hang, but an open non-terminal stdin (ssh without -n, a
+  supervisor, a pipe never closed) blocks forever. Likewise a token naming
+  an existing file is read as that file. User ruling (2026-12-07): stdin
+  must never substitute for `-` where `-` can be a value. Spec gap: CLI-1
+  and CLI-3 do not say when a bare `-` is stdin; needs a ruling on whether
+  bare `-` stays the stdin shorthand outside `@stdin`/`@source file`.
