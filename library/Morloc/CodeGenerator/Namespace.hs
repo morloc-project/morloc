@@ -312,10 +312,10 @@ data SerialAST
     -- type; they play no part in finding the binder.
     SerialRef RecId FVar [ArgF]
   | -- | A `data` type with argument-free constructors: one byte on the
-    -- wire, tagged by the constructor's position in this list. The names
-    -- travel in the schema so JSON renders the constructor rather than
-    -- the ordinal and the runtime can reject an out-of-range tag.
-    SerialEnum FVar [ArgF] [T.Text]
+    -- wire, each arm's tag. A plain enumeration's names travel in the
+    -- schema so JSON renders the constructor rather than the ordinal and
+    -- the runtime can reject an out-of-range tag; an alphabet's symbols do.
+    SerialEnum FVar [ArgF] EnumArms
   | -- | A `data` type with payload-bearing arms. Sixteen bytes on the
     -- wire -- a tag and a pointer -- with each arm's fields serialized
     -- as the tuple the pointer leads to. The type arguments ride along
@@ -434,7 +434,7 @@ instance Pretty SerialAST where
   pretty (SerialNull v) = parens ("SerialNull" <+> pretty v)
   pretty (SerialOptional v s) = parens ("SerialOptional" <+> pretty v <+> pretty s)
   pretty (SerialRef (RecId r) v _) = parens ("SerialRef" <+> pretty r <+> pretty v)
-  pretty (SerialEnum v _ ns) = parens ("SerialEnum" <+> pretty v <+> list (map pretty ns))
+  pretty (SerialEnum v _ ns) = parens ("SerialEnum" <+> pretty v <+> list (map pretty (armNames ns)))
   pretty (SerialVariant _ v _ _ as) =
     parens ("SerialVariant" <+> pretty v <+> list [pretty n | (n, _) <- as])
   pretty (SerialUnknown v) = parens ("SerialUnknown" <+> pretty v)
@@ -1946,7 +1946,7 @@ instance Pretty TypeF where
   pretty (RecF v []) = "^" <> pretty v
   pretty (RecF v ps) = "^" <> pretty v <> angles (hsep (map pretty ps))
   pretty (EnumF v ps ns) =
-    pretty v <+> hsep (map pretty ps) <+> encloseSep "{" "}" " | " (map pretty ns)
+    pretty v <+> hsep (map pretty ps) <+> encloseSep "{" "}" " | " (map pretty (armNames ns))
   pretty (VariantF v ps as) =
     pretty v <+> hsep (map pretty ps)
       <+> encloseSep "{" "}" " | " [pretty n <+> hsep (map pretty ts) | (n, ts) <- as]

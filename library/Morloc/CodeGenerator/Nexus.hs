@@ -619,14 +619,14 @@ checkExportedHigherOrder i name t = do
               , "closure."
               ]
 
--- | A constructor's tag: its position in its type's declaration order,
--- read off the subject's own type. The typechecker has already resolved
--- the name against that type, so a miss here is a compiler bug.
+-- | A constructor's wire tag, read off the subject's own type. The
+-- typechecker has already resolved the name against that type, so a miss
+-- here is a compiler bug.
 nexusCtorTag :: AnnoS (Indexed Type) One () -> Text -> MorlocMonad Int
 nexusCtorTag (AnnoS (Idx i t) _ _) n = do
   scope <- MM.gets stateGeneralTypedefs
-  case TE.enumCtors scope (TE.whnf scope (type2typeu t)) of
-    Just names | Just k <- List.elemIndex n names -> return k
+  case TE.ctorTag scope (TE.whnf scope (type2typeu t)) n of
+    Just k -> return k
     _ -> MM.throwCompilerBugAt i $
       "no tag for constructor" <+> squotes (pretty n)
 
@@ -831,10 +831,12 @@ annotateGasts (x0@(AnnoS (Idx i gtype) _ _), docs) = do
     -- form, and emitting a one-byte literal for it would leave the payload
     -- relptr to be read from whatever follows. Express.hs makes the same
     -- distinction for the pool path.
-    toNexusExpr (AnnoS (Idx _ t) _ (ConS tv _ ordinal xs)) = do
+    toNexusExpr (AnnoS (Idx ix t) _ (ConS tv n ordinal xs)) = do
       scope <- MM.gets stateGeneralTypedefs
       if TE.dataIsEnum scope (TE.whnf scope (VarU tv))
-        then EnumX <$> type2schema t <*> pure ordinal
+        then case TE.ctorTag scope (TE.whnf scope (VarU tv)) n of
+          Just tag -> EnumX <$> type2schema t <*> pure tag
+          Nothing -> MM.throwCompilerBugAt ix $ "no tag for constructor" <+> squotes (pretty n)
         else do
           sch <- type2schema t
           fields <- mapM toNexusExpr xs
@@ -932,8 +934,8 @@ annotateGasts (x0@(AnnoS (Idx i gtype) _ _), docs) = do
           -- of the subject, bound once
           WireByte subjE@(AnnoS (Idx _ st) _ _) -> do
             scope <- MM.gets stateGeneralTypedefs
-            n <- case TE.enumCtors scope (TE.whnf scope (type2typeu st)) of
-              Just ns@(_ : _) -> return (length ns)
+            (final, tested) <- case reverse . map snd . armTags <$> TE.enumArms scope (TE.whnf scope (type2typeu st)) of
+              Just (k : rest) -> return (k, reverse rest)
               _ -> MM.throwCompilerBugAt ix "a wire byte of a type that is not an enumeration"
             sch <- type2schema t
             subjSch <- type2schema st
@@ -942,11 +944,10 @@ annotateGasts (x0@(AnnoS (Idx i gtype) _ _), docs) = do
             let var = "__mlc_wirebyte" <> MT.pack (show ix)
                 ref = BndX subjSch var
                 lit k = LitX U8X (MT.pack (show k))
-                arm k = (if k == 0 then [(var, subj)] else [], TagTestX boolSch ref k, lit k)
-            return $
-              if n == 1
-                then LetsX sch [(var, subj)] (lit (0 :: Int))
-                else CondX sch (map arm [0 .. n - 2]) (lit (n - 1))
+                arm (i, k) = (if i == (0 :: Int) then [(var, subj)] else [], TagTestX boolSch ref k, lit k)
+            return $ case tested of
+              [] -> LetsX sch [(var, subj)] (lit final)
+              _ -> CondX sch (map arm (indexed tested)) (lit final)
     toNexusExpr (AnnoS (Idx _ t) _ (IntrinsicS IntrShow [arg])) =
       ShowX <$> type2schema t <*> toNexusExpr arg
     toNexusExpr (AnnoS (Idx ix t) _ (IntrinsicS IntrRead [arg])) =
@@ -1339,6 +1340,7 @@ packedDescr (WScalar (WSInt n)) = "packed int" <> MT.pack (show (8 * n))
 packedDescr (WScalar (WUInt n)) = "packed uint" <> MT.pack (show (8 * n))
 packedDescr (WScalar (WFloat n)) = "packed f" <> MT.pack (show (8 * n))
 packedDescr (WScalar WBool) = "packed booleans (0/1)"
+packedDescr (WAlphabet _) = "raw symbols"
 packedDescr _ = "packed bytes"
 
 -- | Format hint for `@form list`: file with newline-delimited
@@ -1367,6 +1369,8 @@ formListHint elemSchema mLSrc mLForm lcks =
       WStr      -> "path to text file with one string per line"
       WIFile    -> "path to text file with one file path per line"
       WEnum     -> "path to text file with one constructor name per line"
+      WAlphabet _ -> "path to text file with one symbol per line"
+      WList (WAlphabet _) -> "path to text file with one string of symbols per line"
       WScalar _ -> "path to text file with one value per line"
       WList _   -> "path to text file with one JSON array per line"
       _         -> "path to file with one row per line: JSON, or cells without a header"
@@ -1640,7 +1644,8 @@ tableFormProblem ast = case ast of
     cell enumOk a = scalar enumOk a
     scalar enumOk a = case a of
       SerialPrim {}   -> True
-      SerialEnum {}   -> enumOk
+      SerialEnum _ _ (EnumTags _) -> enumOk
+      SerialEnum _ _ (EnumSymbols _) -> False
       _               -> False
 
 -- | CLI-3: an `@stdin` argument is a `Str`.
@@ -1723,6 +1728,8 @@ validateAlt :: MDoc -> AltDocSet -> SerialAST -> MorlocMonad ()
 validateAlt loc r ast = do
   wireArms <- case altVariantArms ast of
     Just as -> return as
+    Nothing | isAlphabet ast -> MM.throwRejected $
+      loc <> ": `@unroll` does not apply to an alphabet, which is read as its symbols (CLI-22)"
     Nothing -> MM.throwRejected $
       loc <> ": `@unroll` needs a `data`-typed argument, but the wire form is not one"
   let declared = [(altArmCtor a, length (altArmFields a)) | a <- altDocArms r]
@@ -1735,14 +1742,34 @@ validateAlt loc r ast = do
       loc <> ": an arm field's wire schema refers back to" <+> squotes (pretty n) <+> "outside any declaration of it"
   CM.forM_ (altDocDefault r) (checkDefault loc ast)
 
+-- | Whether a character is a symbol of an alphabet: its code point is the
+-- byte (WIRE-14).
+alphabetElem :: SerialAST -> Bool
+alphabetElem (SerialEnum _ _ (EnumSymbols _)) = True
+alphabetElem _ = False
+
+isSymbol :: [(Text, Word8)] -> Char -> Bool
+isSymbol ss c = fromEnum c <= 255 && toEnum (fromEnum c) `elem` map snd ss
+
+-- | An alphabet's symbols as a JSON string would spell them.
+symbolSet :: [(Text, Word8)] -> Text
+symbolSet ss = TE.decodeUtf8 (BSL.toStrict (Aeson.encode (MT.pack [toEnum (fromIntegral b) | (_, b) <- ss])))
+
 -- | The arms of the variant or enum an argument's serial AST is built on,
 -- looking through the optional an omittable argument wraps it in.
 altVariantArms :: SerialAST -> Maybe [(Text, [SerialAST])]
 altVariantArms (SerialPack _ (_, inner)) = altVariantArms inner
 altVariantArms (SerialOptional _ inner) = altVariantArms inner
 altVariantArms (SerialVariant _ _ _ _ as) = Just as
-altVariantArms (SerialEnum _ _ ns) = Just [(n, []) | n <- ns]
+altVariantArms (SerialEnum _ _ (EnumTags ns)) = Just [(n, []) | n <- ns]
+altVariantArms (SerialEnum _ _ (EnumSymbols _)) = Nothing
 altVariantArms _ = Nothing
+
+isAlphabet :: SerialAST -> Bool
+isAlphabet (SerialPack _ (_, inner)) = isAlphabet inner
+isAlphabet (SerialOptional _ inner) = isAlphabet inner
+isAlphabet (SerialEnum _ _ (EnumSymbols _)) = True
+isAlphabet _ = False
 
 -- | The hint-free wire schema of each field of each arm, each made self-contained:
 -- an arm's field may refer back to the type it belongs to, and the nexus
@@ -1753,7 +1780,7 @@ altArmFieldSchemas ast = mapM (\(n, fs) -> (,) n <$> mapM (fmap wsGeneral . MM.l
 altArmFieldAsts :: SerialAST -> [(Text, [SerialAST])]
 altArmFieldAsts ast0 = case peelPack ast0 of
     v@(SerialVariant {}) | SerialVariant _ _ _ _ as <- Serial.closedLayer v -> as
-    SerialEnum _ _ ns -> [(n, []) | n <- ns]
+    SerialEnum _ _ (EnumTags ns) -> [(n, []) | n <- ns]
     _ -> []
   where
     peelPack (SerialPack _ (_, inner)) = peelPack inner
@@ -1895,8 +1922,17 @@ validateValueAgainstAST spelled loc env0 path ast value
   -- whose value lists the arm's fields; an arm taking no arguments is
   -- still spelled bare. An unlisted name falls through to the mismatch
   -- reporter, which names the whole legal set.
-  (SerialEnum _ _ ctors, Aeson.String name)
+  (SerialEnum _ _ (EnumTags ctors), Aeson.String name)
     | name `elem` ctors -> return ()
+  -- An alphabet value is a one-character string, a sequence a string of its
+  -- symbols, each character the byte of its code point (WIRE-14).
+  (SerialEnum _ _ (EnumSymbols ss), Aeson.String s)
+    | [c] <- MT.unpack s, isSymbol ss c -> return ()
+  (SerialList _ _ dim (SerialEnum _ _ (EnumSymbols ss)), Aeson.String s)
+    | MT.all (isSymbol ss) s
+    , case dim of
+        Just (NatLitK n) -> n == fromIntegral (MT.length s)
+        _ -> True -> return ()
   (SerialVariant _ _ _ _ arms, Aeson.String name)
     | Just [] <- lookup name arms -> return ()
   (SerialVariant _ _ _ _ arms, Aeson.Object o)
@@ -1921,8 +1957,9 @@ validateValueAgainstAST spelled loc env0 path ast value
               <> " bytes, expected " <> pretty n <> "."
         _ -> return ()
 
-  -- Lists: array, with an optional fixed-length constraint.
-  (SerialList _ _ dim elemAst, Aeson.Array arr) -> do
+  -- Lists: array, with an optional fixed-length constraint. An alphabet
+  -- sequence is only ever a string (WIRE-14).
+  (SerialList _ _ dim elemAst, Aeson.Array arr) | not (alphabetElem elemAst) -> do
     case dim of
       Just (NatLitK n) | fromIntegral (V.length arr) /= n ->
         MM.throwRejected $ formatBlock
@@ -2080,7 +2117,9 @@ expectedJsonShape = go
     -- Name the legal set: for a closed constructor list the whole
     -- vocabulary fits in the message, which is the point of carrying
     -- the names rather than the ordinals.
-    go (SerialEnum _ _ ns)           = "one of " <> MT.intercalate ", " ns
+    go (SerialEnum _ _ (EnumTags ns)) = "one of " <> MT.intercalate ", " ns
+    go (SerialEnum _ _ (EnumSymbols ss)) = "one symbol of " <> symbolSet ss
+    go (SerialList _ _ _ (SerialEnum _ _ (EnumSymbols ss))) = "a string of the symbols " <> symbolSet ss
     go (SerialVariant _ _ _ _ as)      = "one of " <> MT.intercalate ", " (map fst as)
     go (SerialIFile _ _)             = "IFile path (Str)"
     go (SerialOStream _ _)           = "OStream path (Str)"

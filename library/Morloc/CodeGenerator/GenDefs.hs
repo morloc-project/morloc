@@ -203,7 +203,7 @@ data Extras = Extras
   , exData :: Map.Map TVar DataDef
   -- ^ those whose native form is a template
   , exVariants :: Map.Map TVar [(T.Text, [TypeF])]
-  , exEnums :: Map.Map TVar [T.Text]
+  , exEnums :: Map.Map TVar EnumArms
   }
 
 noExtras :: Extras

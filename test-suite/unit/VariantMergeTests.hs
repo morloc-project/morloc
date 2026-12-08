@@ -6,6 +6,7 @@ Description : Unit tests for merging the occurrences of a `data` type
 module VariantMergeTests (variantMergeTests) where
 
 import Morloc.CodeGenerator.Grammars.Common (mergeEnumOccurrences, mergeVariantOccurrences)
+import Morloc.Namespace.Type (EnumArms (..))
 import qualified Data.Text as T
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit
@@ -60,9 +61,9 @@ variantMergeTests =
             assertBool "shows the second spelling" (T.isInfixOf "int, std::vector<Tree>, Tree" msg)
           Right _ -> assertFailure "two spellings of one arm merged silently"
     , testCase "enum occurrences listing the same constructors merge" $
-        mergeEnumOccurrences "Color" [["Red", "Green"], ["Red", "Green"]] @?= Right ["Red", "Green"]
+        mergeEnumOccurrences "Color" [EnumTags ["Red", "Green"], EnumTags ["Red", "Green"]] @?= Right (Just (EnumTags ["Red", "Green"]))
     , testCase "enum occurrences listing different constructors fail" $
-        case mergeEnumOccurrences "Color" [["Red", "Green"], ["Red", "Blue"]] of
+        case mergeEnumOccurrences "Color" [EnumTags ["Red", "Green"], EnumTags ["Red", "Blue"]] of
           Left msg -> assertBool "names both lists" (T.isInfixOf "Red, Green" msg && T.isInfixOf "Red, Blue" msg)
           Right ns -> assertFailure ("merged to " <> show ns)
     ]

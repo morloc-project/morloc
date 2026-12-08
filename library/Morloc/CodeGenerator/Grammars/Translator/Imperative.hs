@@ -589,10 +589,9 @@ data LowerConfig m = LowerConfig
   -- Each backend constructs one its own way -- a Rust or C++ enum arm takes
   -- its fields positionally, a Python dataclass is called by name, an R S3
   -- value is a classed list -- so there is no shared spelling to default to.
-  , lcEnumLit :: MDoc -> [Text] -> Text -> Int -> MDoc
+  , lcEnumLit :: MDoc -> EnumArms -> Text -> Int -> MDoc
   -- ^ Render a `data` constructor as a value in this language: the enum's
-  -- rendered type, every constructor in declaration order, the
-  -- constructor's own name, and its 0-based tag.
+  -- rendered type, its arms, the constructor's own name, and its wire tag.
   --
   -- All four are needed because the backends disagree about what an enum
   -- value IS. C++ and Rust name it (@DNA::A@). Python receives the tag as a
@@ -620,14 +619,14 @@ data LowerConfig m = LowerConfig
   -- Only ever emitted under a passing tag test, and unreachable from
   -- surface syntax -- a getter aimed at a `data` type is rejected, because
   -- which fields exist depends on the constructor.
-  , lcEnumWireByte :: MDoc -> [Text] -> MDoc -> MDoc
+  , lcEnumWireByte :: MDoc -> EnumArms -> MDoc -> MDoc
   -- ^ The wire byte of an argument-free constructor's value
-  -- ('IntrWireByte'), as the language's U8: the enum's rendered type, every
-  -- constructor in declaration order, and the subject.
-  , lcEnumTagTest :: MDoc -> [Text] -> Text -> Int -> MDoc -> MDoc
+  -- ('IntrWireByte'), as the language's U8: the enum's rendered type, its
+  -- arms, and the subject.
+  , lcEnumTagTest :: MDoc -> EnumArms -> Text -> Int -> MDoc -> MDoc
   -- ^ Test whether an argument-free constructor's value carries a given
-  -- tag ('IntrTagTest'): the enum's rendered type, every constructor
-  -- in declaration order, the constructor under test, its 0-based tag, and
+  -- tag ('IntrTagTest'): the enum's rendered type, its arms, the
+  -- constructor under test, its wire tag (an alphabet's symbol byte), and
   -- the subject.
   --
   -- Sibling of 'lcVariantTagTest', and takes the same arguments for the
@@ -3312,10 +3311,10 @@ lowerNativeExprRaw cfg _ (IntN_ (FV _ cv) v) = return $ defaultValue {poolExpr =
 lowerNativeExprRaw cfg _ (StrN_ (FV _ cv) v) =
   let hint = if cv == CV "" then Nothing else Just (unCVar cv)
   in return $ defaultValue {poolExpr = lcPrintExpr cfg (IStrLit hint v)}
-lowerNativeExprRaw cfg _ (EnumN_ t n i)
+lowerNativeExprRaw cfg _ (EnumN_ t n _)
   | EnumF (FV _ cv) _ names <- t = do
       ty <- nominalTypeDoc cfg t cv
-      return $ defaultValue {poolExpr = lcEnumLit cfg ty names n i}
+      return $ defaultValue {poolExpr = lcEnumLit cfg ty names n (enumArmTag n names)}
   | otherwise = error $ "constructor literal carries a non-enum type: " <> show (pretty t)
 -- A constructor's fields are stored positions exactly as a tuple's are: an
 -- argument a borrowed variable supplies is cloned into its slot, so one
@@ -3494,7 +3493,7 @@ lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrTagTest _ [Low subjectE subjectDocs,
     t@(EnumF (FV _ cv) _ names) -> do
       ty <- nominalTypeDoc cfg t cv
       return $ mergePoolDocs
-        (const (lcEnumTagTest cfg ty names n (armIndex n names)
+        (const (lcEnumTagTest cfg ty names n (enumArmTag n names)
                   (poolExpr subjectDocs)))
         [subjectDocs]
     t -> error $ "tag test on a type that is not a `data`: " <> show (pretty t)
@@ -4011,8 +4010,15 @@ defaultDeserialize cfg v s = do
 
 type IndexM = CMS.StateT IndexState Identity
 
--- | A constructor's position in its type's declaration order, which is its
--- wire tag.
+-- | An argument-free constructor's wire tag: its position, or an
+-- alphabet's symbol. A miss is a compiler bug, as for 'armIndex'.
+enumArmTag :: Text -> EnumArms -> Int
+enumArmTag n arms = case enumTagOf arms n of
+  Just i -> i
+  Nothing -> error ("compiler bug: no tag for constructor " <> show n)
+
+-- | A constructor's position in its type's declaration order, which is a
+-- payload-bearing type's wire tag.
 --
 -- The typechecker resolved this name against the type's own table before
 -- codegen ran, so a miss is a compiler bug. Saying so beats returning a

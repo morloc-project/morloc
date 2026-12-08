@@ -1,0 +1,11 @@
+"-A-C"
+"-"
+"AC"
+"-AC"
+"GATTACA"
+"T"
+"BB\n"
+null
+"TAG"
+["GA","TT"]
+file token refused

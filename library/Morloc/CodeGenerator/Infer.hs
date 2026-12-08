@@ -284,6 +284,11 @@ inferConcreteTypeStructural' lang i gscope g c = case (g, c) of
     concreteHeadName (VarU (TV n)) = Just n
     concreteHeadName _ = Nothing
 
+-- | The arms of a `data` type whose constructors take no arguments, named
+-- in declaration order: an alphabet's carry their symbols.
+enumArmsOf :: Scope -> TVar -> [MT.Text] -> EnumArms
+enumArmsOf scope v names = maybe (EnumTags names) EnumSymbols (dataSymbolsOfName scope v)
+
 -- | Expand a `data` type's arms to the target language, with the type
 -- pushed onto the ancestor set for the duration.
 inferVariantArms
@@ -312,7 +317,7 @@ inferVariantArms lang i gscope vG vC targs = do
   -- argument is @?X@) ends at a back-edge rather than expanding forever.
   ps <- withVariantAncestor (vG, targs) (resolveArgs lang i (vG, targs))
   if all (null . snd) arms
-    then return $ EnumF (FV vG (CV vC)) ps (map fst arms)
+    then return $ EnumF (FV vG (CV vC)) ps (enumArmsOf gscope vG (map fst arms))
     else do
         cscope <- fst <$> getScope lang
         anc <- CMS.gets stateVariantAncestors
@@ -1045,7 +1050,7 @@ weave gscope erased = w
     w _ (VarU v1) (VarU (TV v2)) = return $ case T.dataHead gscope (T.whnf gscope (VarU v1)) of
       Just (n, _, ctors)
         -- Every constructor argument-free: the one-byte form.
-        | all (null . snd) ctors -> EnumF (FV n (CV v2)) [] (map fst ctors)
+        | all (null . snd) ctors -> EnumF (FV n (CV v2)) [] (enumArmsOf gscope n (map fst ctors))
         -- Otherwise a tagged pointer. The arms are NOT expanded here: a
         -- field's concrete form is a per-language question and this walk
         -- has only the general scope, so weaving a field against itself
@@ -1256,7 +1261,7 @@ inferGeneralType i t0 = do
           let inst = instantiateParams (zipSame params args)
           ps <- argsAt (shallowAt True scope) scope v args
           if all (null . snd) ctors
-            then return (EnumF (named v) ps (map fst ctors))
+            then return (EnumF (named v) ps (enumArmsOf scope v (map fst ctors)))
             else VariantF (named v) ps <$> mapM (\(n, fs) -> (,) n <$> mapM (shallow scope . inst) fs) ctors
     _ -> shallow scope u0
   where

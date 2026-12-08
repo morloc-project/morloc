@@ -65,7 +65,7 @@ import qualified Data.Text as T
 import Text.Printf (printf)
 import Morloc.CodeGenerator.Grammars.Common (DispatchEntry (..))
 import Morloc.CodeGenerator.Grammars.Translator.Imperative
-import Morloc.CodeGenerator.Namespace (Intrinsic (..), MDoc, RealLit (..), Key (..), SaveFormat (..))
+import Morloc.CodeGenerator.Namespace (EnumArms (..), armTags, Intrinsic (..), MDoc, RealLit (..), Key (..), SaveFormat (..))
 import Morloc.Data.Doc
 import Morloc.DataFiles as DF
 
@@ -554,20 +554,21 @@ rustRecordValue handle name fields
 -- | Emit the definition of a pool-owned @data@ type.
 --
 -- @repr(u8)@ with explicit discriminants is what makes the wire tag and the
--- native value the same byte: the constructor's declaration ordinal IS its
--- tag, so no translation table is needed on either side.
+-- native value the same byte, so no translation table is needed on either
+-- side.
 --
 -- @PartialOrd@/@Ord@ derive over the variant order, which is the same
--- declaration order every other backend compares in. Without them a
+-- declaration order every other backend compares in (an alphabet's is its
+-- byte order). Without them a
 -- comparison that compiles when the realizer puts it in a Python pool
 -- fails to compile when it puts it in a Rust one.
-printRustEnum :: MDoc -> [T.Text] -> MDoc
-printRustEnum name ctors =
+printRustEnum :: MDoc -> EnumArms -> MDoc
+printRustEnum name arms =
   vsep
     [ "#[repr(u8)]"
     , "#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]"
     , "pub enum" <+> name <+> "{"
-    , indent 4 (vsep [pretty c <+> "=" <+> pretty i <> "," | (i, c) <- indexed ctors])
+    , indent 4 (vsep [pretty c <+> "=" <+> pretty i <> "," | (c, i) <- armTags arms])
     , "}"
     ]
 
@@ -950,8 +951,8 @@ printVariantImpls params name armRef arms3 = vsep [toImpl, "", fromImpl]
 -- The value is one byte and fixed-width, so @shm_size@ is the schema width
 -- and @write@ is a single store -- no cursor advance, because there is no
 -- out-of-line payload.
-printEnumImpls :: MDoc -> [T.Text] -> MDoc
-printEnumImpls name ctors = vsep [toImpl, "", fromImpl]
+printEnumImpls :: MDoc -> EnumArms -> MDoc
+printEnumImpls name arms = vsep [toImpl, "", fromImpl]
   where
     toImpl =
       vsep
@@ -976,7 +977,7 @@ printEnumImpls name ctors = vsep [toImpl, "", fromImpl]
             , indent 4 $ vsep
                 [ "match *data {"
                 , indent 4 $ vsep
-                    ( [pretty i <+> "=>" <+> "Self::" <> pretty c <> "," | (i, c) <- indexed ctors]
+                    ( [pretty i <+> "=>" <+> "Self::" <> pretty c <> "," | (c, i) <- armTags arms]
                         ++ [ -- The runtime range-checks every tag at the wire
                              -- boundary, so reaching this arm means the value
                              -- and its schema disagree: a bug, not bad input.

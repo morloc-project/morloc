@@ -43,7 +43,7 @@ data PyClasses = PyClasses
 
 -- | A `data` type's constructors (GEN-12): those of an enumeration, or each
 -- constructor with its number of fields.
-data DataShape = EnumShape [Text] | VariantShape [(Text, Int)]
+data DataShape = EnumShape EnumArms | VariantShape [(Text, Int)]
 
 -- | A constructor's attribute name on its type's class: its own name, with
 -- a trailing underscore when it is a Python keyword (`None_`), as PEP 8
@@ -169,7 +169,7 @@ pythonClasses classes parameterized datas0 keywords declared es
            | c <- Map.keys (Map.intersection used datas)
            ]
     ctorsOf c = case Map.lookup c datas of
-      Just (EnumShape ns) -> ns
+      Just (EnumShape ns) -> armNames ns
       Just (VariantShape as) -> map fst as
       Nothing -> []
 
@@ -239,7 +239,7 @@ pythonClasses classes parameterized datas0 keywords declared es
        in [ ""
           , ""
           , d <> " = enum.Enum(" <> quoted d <> ", ["
-              <> T.intercalate ", " ["(" <> quoted (pyCtorName keywords n) <> ", " <> T.pack (show i) <> ")" | (i, n) <- indexedFrom 0 ns]
+              <> T.intercalate ", " ["(" <> quoted (pyCtorName keywords n) <> ", " <> T.pack (show i) <> ")" | (n, i) <- armTags ns]
               <> "], module=__name__, qualname=" <> quoted d <> ")"
           ]
     dataDef (c, VariantShape as) =
@@ -273,8 +273,14 @@ pythonClasses classes parameterized datas0 keywords declared es
            | c <- Map.keys usedByPool
            ]
         -- Each constructor in tag order: an enumeration's members, or a
-        -- class (fields) or an instance (none) per constructor.
-        <> [ "morloc.register_data(\"" <> c <> "\", " <> (case d of EnumShape _ -> "0"; VariantShape _ -> "1")
+        -- class (fields) or an instance (none) per constructor. An
+        -- alphabet never crosses into a Python pool (Serial.hs
+        -- 'alphabetPool'), so its class is not registered.
+        <> [ "morloc.register_data(\"" <> c <> "\", " <> kind
                <> ", (" <> T.concat [pyCtorRef keywords c n <> ", " | n <- ctorsOf c] <> "))"
            | (c, d) <- Map.toList datas
+           , kind <- case d of
+               EnumShape (EnumTags _) -> ["0"]
+               EnumShape (EnumSymbols _) -> []
+               VariantShape _ -> ["1"]
            ]

@@ -18,6 +18,8 @@ import qualified Data.Scientific as DS
 import Data.List (sortBy, foldl')
 import qualified Data.List as List
 import Data.Maybe (fromMaybe, listToMaybe)
+import Data.Either (partitionEithers)
+import Data.Word (Word8)
 import Control.Monad (foldM)
 import Morloc.Typecheck.Internal (typeUChildren)
 import qualified Control.Monad.State.Strict as State
@@ -151,7 +153,7 @@ import qualified Morloc.BaseTypes as BT
   INTERPCLOSE { Located _ TokInterpClose _ }
   INTRINSIC  { Located _ (TokIntrinsic _) _ }
   TICKNAME   { Located _ (TokTickName _) _ }
-  CHAR       { Located _ (TokChar _) _ }
+  CHAR       { Located _ (TokChar $$) _ }
   BACKTICK   { Located _ (TokBacktickName _) _ }
   ';'        { Located _ TokSemicolon _ }
   '%inline'  { Located _ TokPragmaInline _ }
@@ -396,9 +398,9 @@ typedef_decl :: { Loc CstDecl }
   -- A `data` declaration: a closed set of constructors, each with zero or
   -- more argument types.
   | 'data' UPPER typedef_params data_ctors opt_deriving
-      { at $1 (CTypE (CstDataDef (TV (getName $2), $3) $4 $5)) }
+      {% fmap (at $1 . CTypE) (dataDecl $2 $3 $4 $5) }
   | 'data' '(' UPPER typedef_params ')' data_ctors opt_deriving
-      { at $1 (CTypE (CstDataDef (TV (getName $3), $4) $6 $7)) }
+      {% fmap (at $1 . CTypE) (dataDecl $3 $4 $6 $7) }
   -- Bind the type to a native form the target language already has, the
   -- same way `type Lang => X = "..."` does.
   | 'data' UPPER '=>' form_typedef_term '=' concrete_rhs
@@ -466,12 +468,14 @@ qual_upper :: { Located }
   : UPPER                             { $1 }
   | UPPER NSDOT UPPER                 { qualify $1 $3 }
 
-data_ctors :: { [(Located, Located, Text, [TypeU])] }
+data_ctors :: { [(Located, Located, Text, Either Word8 [TypeU])] }
   : '=' data_ctor                 { [withLead $1 $2] }
   | data_ctors '|' data_ctor      { $1 ++ [withLead $2 $3] }
 
-data_ctor :: { (Located, Text, [TypeU]) }
-  : UPPER data_ctor_args          { ($1, getName $1, $2) }
+-- A constructor with field types, or an alphabet's symbol (SUM-8).
+data_ctor :: { (Located, Text, Either Word8 [TypeU]) }
+  : UPPER data_ctor_args          { ($1, getName $1, Right $2) }
+  | UPPER CHAR                    { ($1, getName $1, Left $2) }
 
 data_ctor_args :: { [TypeU] }
   : {- empty -}                            { [] }
@@ -1841,8 +1845,30 @@ attachGroupAnnotations tokens groupToks dag =
     symText (CtorSymbol _ (EV n)) = n
 
 -- | Pair a constructor with the token that introduces it.
-withLead :: Located -> (Located, Text, [TypeU]) -> (Located, Located, Text, [TypeU])
+withLead :: Located -> (Located, Text, a) -> (Located, Located, Text, a)
 withLead lead (tok, name, args) = (lead, tok, name, args)
+
+
+-- | A `data` declaration: an alphabet when every constructor is a name and
+-- a character literal, an ordinary `data` type when none is (SUM-8).
+dataDecl
+  :: Located
+  -> [Either (TVar, Kind) TypeU]
+  -> [(Located, Located, Text, Either Word8 [TypeU])]
+  -> [(Located, Text, [TypeU])]
+  -> P CstTypeDef
+dataDecl name params ctors ders =
+  case partitionEithers [either (Left . (,) c) (Right . (,) c) x | c@(_, _, _, x) <- ctors] of
+    ([], fielded) -> return (CstDataDef (TV (getName name), params) [(l, t, n, fs) | ((l, t, n, _), fs) <- fielded] ders)
+    (symbols, [])
+      | null params -> return (CstAlphabetDef (TV (getName name)) [(l, t, n, b) | ((l, t, n, _), b) <- symbols] ders)
+      | otherwise -> parseFail name "an alphabet takes no type parameters"
+    (_, ((_, t, _, _), _) : _) -> parseFail t "an alphabet's constructors are each a name and a character literal; this one is not"
+
+parseFail :: Located -> String -> P a
+parseFail tok msg = do
+  srcLines <- State.gets psSourceLines
+  State.lift (Left (ParseError (locPos tok) msg [] srcLines False))
 
 parseGroupHeaders :: [Located] -> [(T.Text, [T.Text], Pos)]
 parseGroupHeaders = foldl' accum [] . map extractLine

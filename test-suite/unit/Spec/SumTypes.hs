@@ -67,4 +67,70 @@ sumTests =
         f :: T Int Str -> R Int Str -> Int
         f x y = 1
         |]
+    , accept
+        "spec-sum-8-1"
+        [r|
+        data DNA = T 'T' | A 'A' | G 'G' | C 'C'
+        comp :: DNA -> DNA
+        comp | A = T
+             | T = A
+             | C = G
+             | G = C
+        |]
+    , accept
+        "spec-sum-8-2"
+        [r|
+        data Odd = Nul '\0' | Quote '"' | Slash '\\' | Tick '\'' | Top '\xff' | E '\xe9'
+        f :: Odd -> Odd
+        f x = x
+        |]
+    , rejectSaying
+        "spec-sum-8-3"
+        "a name and a character literal"
+        [r|
+        data DNA = A 'A' | C | G 'G'
+        f :: DNA -> DNA
+        f x = x
+        |]
+    , rejectSaying
+        "spec-sum-8-4"
+        "Symbol 'A' is declared twice in alphabet 'DNA'"
+        [r|
+        data DNA = A 'A' | C 'C' | Other 'A'
+        f :: DNA -> DNA
+        f x = x
+        |]
+    , rejectSaying
+        "spec-sum-8-5"
+        "takes no type parameters"
+        [r|
+        data DNA a = A 'A' | C 'C'
+        f :: DNA Int -> DNA Int
+        f x = x
+        |]
+    , rejectSaying
+        "spec-sum-8-6"
+        "only a newtype may derive Packable"
+        [r|
+        data DNA = A 'A' | C 'C' deriving (Packable)
+        f :: DNA -> DNA
+        f x = x
+        |]
+    , rejectSaying
+        "spec-sum-8-7"
+        "a name and a character literal"
+        [r|
+        data DNA = A 'A' | C Int
+        f :: DNA -> DNA
+        f x = x
+        |]
+    , rejectSaying
+        "spec-sum-8-10"
+        "already declared by another"
+        [r|
+        data DNA = A 'A' | C 'C'
+        data RNA = A 'A' | U 'U'
+        f :: DNA -> DNA
+        f x = x
+        |]
     ]

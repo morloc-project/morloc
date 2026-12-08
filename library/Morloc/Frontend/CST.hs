@@ -35,6 +35,7 @@ module Morloc.Frontend.CST
   , spanOf
   ) where
 
+import Data.Word (Word8)
 import Data.Text (Text)
 import Morloc.Frontend.Token (Located (..), Pos (..))
 import Morloc.Namespace.Expr (Associativity (..), Import (..), RealLit (..))
@@ -173,6 +174,10 @@ data CstTypeDef
   -- ^ Each constructor: the `=` or `|` introducing it (where its docstring
   -- attaches), its own token, its name, and its field types; then the
   -- classes of its @deriving@ clause.
+  | CstAlphabetDef TVar [(Located, Located, Text, Word8)] [(Located, Text, [TypeU])]
+  -- ^ A `data` declaration whose every constructor is a name and a
+  -- character literal (SUM-8): as 'CstDataDef', each constructor carrying
+  -- its symbol's byte in place of field types.
   deriving (Show, Eq)
 
 data CstClassHead

@@ -87,6 +87,8 @@ import Data.Functor.Identity (Identity (..))
 import GHC.Stack (HasCallStack, callStack)
 import qualified Data.Set as Set
 import qualified Data.Text as DT
+import Text.Printf (printf)
+import Data.Word (Word8)
 import qualified Morloc.BaseTypes as BT
 import Morloc.CodeGenerator.Infer
 import Morloc.CodeGenerator.Namespace
@@ -632,6 +634,10 @@ schemaGraph hint ast = do
         go cur ps ks (STText t : xs) = go (cur <> t) ps ks xs
         go cur ps ks (STKid k : xs) = go "" (cur : ps) (k : ks) xs
 
+    alphabetSymbol b
+      | isAsciiAlphaNum b = DT.singleton (toEnum (fromIntegral b))
+      | otherwise = DT.pack (printf "%%%02X" (fromIntegral b :: Int))
+    isAsciiAlphaNum b = (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x5a) || (b >= 0x61 && b <= 0x7a)
     count = encode64 . length
 
     nodeVar n = case n of
@@ -668,7 +674,9 @@ schemaGraph hint ast = do
       SerialObject _ _ _ _ rs -> return (Left ("m" <> count rs) : keyed rs)
       -- `e <count> ( <klen><CtorName> )*`, with the type's own name carried
       -- by the concrete-type hint exactly as a record's is.
-      SerialEnum _ _ cs -> return [Left ("e" <> count cs <> DT.concat (map encodeKey cs))]
+      SerialEnum _ _ (EnumTags cs) -> return [Left ("e" <> count cs <> DT.concat (map encodeKey cs))]
+      -- `A <count> <symbol>*` in byte order (FMT-14).
+      SerialEnum _ _ (EnumSymbols ss) -> return [Left ("A" <> count ss <> DT.concat (map (alphabetSymbol . snd) ss))]
       -- `v <count> ( <klen><ArmName> <arity> <schema>*arity )*`. The arity is
       -- written out rather than implied so a reader can skip an arm without
       -- understanding its field types.
@@ -716,6 +724,8 @@ data WireShape
   | WStr
   | WIFile
   | WEnum
+  -- | An alphabet value, with its symbols.
+  | WAlphabet [Word8]
   | WList WireShape
   | WTable
   -- | Tuples, records, variants, stream handles and functions.
@@ -732,7 +742,8 @@ wireShape (SerialPack _ (_, s)) = wireShape s
 wireShape (SerialList _ _ _ s) = WList (wireShape s)
 wireShape (SerialObject _ NamTable _ _ _) = WTable
 wireShape (SerialOptional _ s) = WOptional (wireShape s)
-wireShape (SerialEnum {}) = WEnum
+wireShape (SerialEnum _ _ (EnumTags _)) = WEnum
+wireShape (SerialEnum _ _ (EnumSymbols ss)) = WAlphabet (map snd ss)
 wireShape (SerialPrim _ p) = primWireShape p
 wireShape (SerialIFile _ _) = WIFile
 wireShape (SerialNull _) = WScalar WNull
@@ -742,6 +753,7 @@ isFixedWidthShape :: WireShape -> Bool
 isFixedWidthShape (WScalar WBigInt) = False
 isFixedWidthShape (WScalar WNull) = False
 isFixedWidthShape (WScalar _) = True
+isFixedWidthShape (WAlphabet _) = True
 isFixedWidthShape _ = False
 
 primWireShape :: Prim -> WireShape
@@ -1300,6 +1312,10 @@ schemaOfHeld m lang ast = case unpack ast of
 -- native types, or the nexus, which holds only the wire form.
 data WireTarget = ForPool Lang | ForNexus
 
+-- | Whether a pool's language binding reads alphabet values (FMT-14).
+alphabetPool :: Lang -> Bool
+alphabetPool lang = langName lang == "rust"
+
 -- | The serial form of a value a pool holds.
 makeSerialAST :: Int -> Lang -> TypeF -> MorlocMonad SerialAST
 makeSerialAST m lang = toWire (ForPool lang) m
@@ -1413,10 +1429,16 @@ buildWire target m anc0 t0 = do
           (Just langRegistry) -> return $ CV (lreSerialType langRegistry)
         return $ SerialUnknown (FV gv serialType)
     -- The constructor table is the wire form: take the declaration's.
-    makeSerialAST' gscope _ _ (EnumF v@(FV gv _) ps ns) =
-      return . SerialEnum v ps $ case TE.enumCtors gscope (TE.whnf gscope (VarU gv)) of
-        Just declared -> declared
-        Nothing -> ns
+    makeSerialAST' gscope _ _ (EnumF v@(FV gv _) ps ns) = do
+      let arms = case TE.enumArms gscope (TE.whnf gscope (VarU gv)) of
+            Just declared -> declared
+            Nothing -> ns
+      case (target, arms) of
+        (ForPool lang, EnumSymbols _) | not (alphabetPool lang) ->
+          MM.throwSourcedError m $
+            "the alphabet" <+> squotes (pretty gv) <+> "cannot yet cross into a pool of language"
+              <+> squotes (pretty (langName lang)) <> "; only Rust pools and the nexus read alphabets"
+        _ -> return (SerialEnum v ps arms)
     -- Cycle detection at the VariantF entry, as for NamF. A constructor
     -- field naming the type being lowered is the self-referential back-edge,
     -- and it is representable precisely because the payload sits behind a
@@ -1470,8 +1492,10 @@ buildWire target m anc0 t0 = do
           -- By name: an alias of a `data` type is lowered by the alias
           -- branch below, which keeps the `data` type's name on the binder
           -- its fields refer back to.
-          | Just ctors <- dataCtorsOfName gscope gv
-          , all (null . snd) ctors = return $ SerialEnum v [] (map fst ctors)
+          | Just (_, ctors) <- dataDeclOfName gscope gv
+          , all (null . snd) ctors =
+              makeSerialAST' gscope typepackers anc
+                (EnumF v [] (maybe (EnumTags (map fst ctors)) EnumSymbols (dataSymbolsOfName gscope gv)))
           -- A payload-bearing `data` reached by name. Its arms are absent
           -- from the type because the walk that produced it is pure and
           -- cannot resolve a field's per-language form, so they are built

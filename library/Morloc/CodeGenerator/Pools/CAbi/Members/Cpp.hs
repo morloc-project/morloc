@@ -3218,7 +3218,7 @@ cppValueChecks es = do
       return $ if isScalarCppType ty || T.isInfixOf "\"" name then [] else valueOf ty (pretty name) : fields <> movable
 
 -- | Every occurrence of an argument-free @data@ type in this pool.
-collectCppEnums :: [SerialManifold] -> [(FVar, [Text])]
+collectCppEnums :: [SerialManifold] -> [(FVar, EnumArms)]
 collectCppEnums =
   concatMap (runIdentity . foldWithSerialManifoldM fm)
   where
@@ -3228,7 +3228,7 @@ collectCppEnums =
     se _ (SerializeS_ s xs) = return $ seek (unpackedAsTypeF (serialAstToType s)) <> xs
     se _ e = return $ foldlSE (<>) [] e
 
-    seek :: TypeF -> [(FVar, [Text])]
+    seek :: TypeF -> [(FVar, EnumArms)]
     seek (EnumF v _ ns) = [(v, ns)]
     seek (VariantF _ _ as) = concatMap (concatMap seek . snd) as
     seek (NamF _ _ _ rs) = concatMap (seek . snd) rs
@@ -3251,7 +3251,8 @@ generateCppEnums es = do
       case (unmapped, gvs) of
         ([], _) -> return []
         (_, [gv]) -> case mergeEnumOccurrences cvText (map snd (Set.toList occs)) of
-          Right ctors -> do
+          Right Nothing -> return []
+          Right (Just ctors) -> do
             public <- CMS.gets translatorPublic
             return [CP.printCppEnumDecl (pretty (nativeTypeName cvText)) ctors | not (Map.member gv public)]
           Left msg -> failWith msg

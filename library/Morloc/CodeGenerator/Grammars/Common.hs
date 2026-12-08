@@ -1210,17 +1210,19 @@ mergeVariantOccurrences name occs = case occs of
               <> c <> ": (" <> spell rx <> ") and (" <> spell ry <> ")"
     spell = MT.intercalate ", "
 
--- | The constructor list of one argument-free `data` type, from its
--- occurrences in a pool, each of which lists the declared constructors in
--- declaration order (a constructor's position is its wire tag).
-mergeEnumOccurrences :: Text -> [[Text]] -> Either Text [Text]
-mergeEnumOccurrences _ [] = Right []
+-- | The arms of one argument-free `data` type, from its occurrences in a
+-- pool, each of which lists the declared arms with their wire tags.
+mergeEnumOccurrences :: Text -> [EnumArms] -> Either Text (Maybe EnumArms)
+mergeEnumOccurrences _ [] = Right Nothing
 mergeEnumOccurrences name (o : os) = case filter (/= o) os of
-  [] -> Right o
+  [] -> Right (Just o)
   (other : _) ->
     Left $
       "the `data` type " <> name <> " has occurrences listing different constructors: ("
-        <> MT.intercalate ", " o <> ") and (" <> MT.intercalate ", " other <> ")"
+        <> spellArms o <> ") and (" <> spellArms other <> ")"
+  where
+    spellArms (EnumTags ns) = MT.intercalate ", " ns
+    spellArms (EnumSymbols ss) = MT.intercalate ", " [n <> " " <> MT.pack (show b) | (n, b) <- ss]
 
 
 -- | Collect every manifold ID reachable from the given top-level segments.

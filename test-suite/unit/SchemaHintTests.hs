@@ -34,6 +34,7 @@ import Morloc.Namespace.State (Config (..))
 import qualified System.Directory as SD
 import Control.Exception (finally)
 import Data.Char (isDigit)
+import Data.Word (Word8)
 
 schemaHintTests :: TestTree
 schemaHintTests = testGroup "wire schema"
@@ -386,9 +387,12 @@ traversalTests = testGroup "traverseSerial"
       , ("istream", SerialIStream (fv "IStream") stored, [])
       , ("null", leaf, [])
       , ("rec", SerialRef (RecId 0) (fv "R") [], [])
-      , ("enum", SerialEnum (fv "E") [] ["X"], [])
+      , ("enum", SerialEnum (fv "E") [] (EnumTags ["X"]), [])
       , ("unknown", SerialUnknown (fv "U"), [])
       ]
+
+alpha :: [Word8] -> SerialAST
+alpha bs = SerialEnum (fv "Abc") [] (EnumSymbols [(T.pack ("S" <> show b), b) | b <- bs])
 
 wireShapeTests :: TestTree
 wireShapeTests = testGroup "wireShape"
@@ -401,7 +405,13 @@ wireShapeTests = testGroup "wireShape"
   , testCase "a recursive record" $
       wireShape (tree "Tree") @?= WCompound
   , testCase "an enum" $
-      wireShape (SerialEnum (fv "Ton") [] ["Hell", "Dunkel"]) @?= WEnum
+      wireShape (SerialEnum (fv "Ton") [] (EnumTags ["Hell", "Dunkel"])) @?= WEnum
+  , testCase "an alphabet and its sequence" $
+      map wireShape [SerialEnum (fv "DNA") [] (EnumSymbols [("A", 65), ("C", 67)]), SerialList Nothing (fv "List") Nothing (SerialEnum (fv "DNA") [] (EnumSymbols [("A", 65)]))]
+        @?= [WAlphabet [65, 67], WList (WAlphabet [65])]
+  , testCase "an alphabet's schema text" $
+      map (either (Left . show) (Right . wsGeneral) . wireSchemaOf . alpha) [[65, 67, 71, 84], [45, 65], [0, 255], [37, 48, 97]]
+        @?= map Right ["A4ACGT", "A2%2DA", "A2%00%FF", "A3%250a"]
   , testCase "a table" $
       wireShape (SerialObject Nothing NamTable (fv "Table") [] [(Key "x", SerialPrim (fv "Int") PInt)]) @?= WTable
   , testCase "fixed width excludes Int and Null" $
@@ -448,7 +458,7 @@ handWritten =
   , SerialOptional (hinted "Opt" "std::optional<$1>") (SerialPrim (hinted "Q" "units::q<double>") PReal)
   , SerialList Nothing (fv "List") (Just (NatLitK 0)) (SerialPrim (fv "I8") PI8)
   , SerialList Nothing (fv "List") (Just NatVoidK) (SerialPrim (fv "U8") PU8)
-  , SerialEnum (fv "Ton") [] ["Hell", "Mittelgro\223", "\26085\26412"]
+  , SerialEnum (fv "Ton") [] (EnumTags ["Hell", "Mittelgro\223", "\26085\26412"])
   , SerialVariant Nothing (fv "Shape") [] False
       [ ("Circle", [SerialPrim (fv "Real") PReal])
       , ("Rect\937", [SerialPrim (fv "Real") PReal, SerialPrim (fv "Real") PReal])
@@ -485,7 +495,7 @@ hints = [fv "T", hinted "Vec" "std::vector<$1>", hinted "Map" "std::map<$1,$2>",
 
 gen :: Int -> Int -> (SerialAST, Int)
 gen depth s0 =
-  let (k, s1) = pick (if depth <= 0 then 12 else 18) s0
+  let (k, s1) = pick (if depth <= 0 then 12 else 19) s0
   in case k of
     0 -> (SerialPrim (fv "Bool") PBool, s1)
     1 -> (SerialPrim (fv "Int") PInt, s1)
@@ -498,7 +508,7 @@ gen depth s0 =
     8 -> (SerialPrim (fv "UInt") PUInt, s1)
     9 | depth <= 0 -> (SerialIFile (fv "IFile") (SerialList Nothing (fv "List") Nothing (SerialPrim (fv "Int") PInt)), s1)
       | otherwise -> let (e, s2) = gen (depth - 1) s1 in (SerialIFile (fv "IFile") e, s2)
-    10 -> let (n, s2) = pick (length keys) s1 in (SerialEnum (fv "E") [] (take (n + 1) keys), s2)
+    10 -> let (n, s2) = pick (length keys) s1 in (SerialEnum (fv "E") [] (EnumTags (take (n + 1) keys)), s2)
     11 -> (SerialPrim (fv "I16") PI16, s1)
     12 -> let (h, s2) = pick (length hints) s1
               (d, s3) = pick 3 s2
@@ -515,8 +525,13 @@ gen depth s0 =
     16 -> let (n, s2) = pick 3 s1
               (es, s3) = gens n s2
           in (SerialVariant Nothing (fv "V") [] False [("A", es), ("Ctor\252", [])], s3)
+    17 -> let (n, s2) = pick (length alphabets) s1
+              syms = alphabets !! n
+          in (SerialEnum (fv "Abc") [] (EnumSymbols [(T.pack ("S" <> show b), b) | b <- syms]), s2)
     _ -> let (h, s2) = pick (length hints) s1 in (SerialPrim (hints !! h) PF64, s2)
   where
+    -- Literal and %XX symbols, the ends of the byte range, and every byte.
+    alphabets = [[65, 67, 71, 84], [0, 45, 65], [10, 34, 92, 255], [0 .. 255]]
     gens 0 s = ([], s)
     gens n s = let (e, s') = gen (depth - 1) s
                    (es, s'') = gens (n - 1 :: Int) s'

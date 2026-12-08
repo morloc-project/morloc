@@ -1,0 +1,13 @@
+neg_01_py_pool.loc 1 1
+neg_02_cpp_pool.loc 1 1
+neg_03_form_list.loc 1 1
+neg_04_many.loc 1 1
+neg_05_check.loc 1 1
+neg_06_form_bytes_inline.loc 1 1
+neg_07_unroll.loc 1 1
+neg_08_native.loc 1 1
+neg_09_newline_lines.loc 1 1
+neg_10_stdin.loc 1 1
+neg_11_native_cpp.loc 1 1
+neg_12_default_array.loc 1 1
+neg_13_form_bytes_single.loc 1 1

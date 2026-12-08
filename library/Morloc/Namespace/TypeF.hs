@@ -39,15 +39,14 @@ data TypeF
   -- resolved arguments; a serial back-reference projects to it.
   | RecF FVar [ArgF]
   -- | A `data` type whose constructors take no arguments: the type's
-  -- name, the type arguments it is applied to, and its constructor names
-  -- in declaration order. Position in that list is the wire tag, so the
-  -- order is part of the type's wire contract.
+  -- name, the type arguments it is applied to, and its arms in
+  -- declaration order with their wire tags.
   --
   -- The arguments are carried for the same reason 'NamF' carries its
   -- parameters: a user's per-language form may be a template, and the
   -- template is instantiated with them. A type the compiler generates
   -- has a monomorphic name per instantiation and leaves them unread.
-  | EnumF FVar [ArgF] [T.Text]
+  | EnumF FVar [ArgF] EnumArms
   -- | A `data` type with at least one payload-bearing constructor: the
   -- type's name, its type arguments, and each arm's name with its field
   -- types. Position in the list is the wire tag.

@@ -398,7 +398,7 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
         varOf (BndVarN _ j _) = Just (True, j)
         varOf _ = Nothing
 
-    typeCtors (EnumF _ _ cs) = cs
+    typeCtors (EnumF _ _ cs) = armNames cs
     typeCtors _ = []
 
     dropLastTest (IfN _ _ t (IntrinsicN _ IntrNoMatch _ _)) = t

@@ -177,6 +177,7 @@ or sliced by a pattern.
 
 ### CLI-22 A token at an alphabet position is its symbols
 Intent: ruled 2026-12-07
+Tests: spec-cli-22-1
 Code: deviates (../runtime/issues/value-encoding.md)
 
 An argument of `@source` auto whose value, or `@many` element, is an

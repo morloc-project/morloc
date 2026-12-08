@@ -309,6 +309,13 @@ parseSchemaGraph keepHints input = do
             (n, rest') <- count rest
             (ks, rest'') <- names n rest'
             return ([Left ("e" <> encode64 n <> T.concat (map encodeKey ks))], rest'', st)
+        -- `A <count> <symbol>*`, symbols ascending, each [0-9A-Za-z] or
+        -- uppercase %XX (FMT-14).
+        | c == 'A' -> do
+            (n, rest') <- count rest
+            unless' (n >= 1 && n <= 256) "an alphabet has 1 to 256 symbols"
+            (syms, rest'') <- symbols n Nothing rest'
+            return ([Left ("A" <> encode64 n <> syms)], rest'', st)
         | c == 'v' -> do
             (n, rest') <- count rest
             (es, rest'', st') <- arms n rest' st
@@ -320,6 +327,23 @@ parseSchemaGraph keepHints input = do
             return ([Left (T.singleton c <> encodeKey t)], rest', st)
       _ -> Left ("unknown schema text " <> show bs)
       where
+        symbols :: Int -> Maybe Int -> BS.ByteString -> Either String (T.Text, BS.ByteString)
+        symbols 0 _ r = Right ("", r)
+        symbols n lastB r = do
+          (b, txt, r1) <- case BC.uncons r of
+            Just (x, r') | isAsciiAlphaNum x -> Right (fromEnum x, T.singleton x, r')
+            Just ('%', r') | BS.length r' >= 2
+                           , [h, l] <- BC.unpack (BS.take 2 r')
+                           , all (`elem` ("0123456789ABCDEF" :: String)) [h, l] ->
+                let v = C.digitToInt h * 16 + C.digitToInt l
+                 in if isAsciiAlphaNum (toEnum v)
+                      then Left "an alphanumeric alphabet symbol is written as itself"
+                      else Right (v, T.pack ['%', h, l], BS.drop 2 r')
+            _ -> Left "expected an alphabet symbol"
+          unless' (maybe True (< b) lastB) "an alphabet's symbols are ascending"
+          (more, r2) <- symbols (n - 1) (Just b) r1
+          return (txt <> more, r2)
+        isAsciiAlphaNum x = C.isAscii x && C.isAlphaNum x
         arms 0 r s0 = Right ([], r, s0)
         arms n r s0 = do
           (k, r1) <- key r

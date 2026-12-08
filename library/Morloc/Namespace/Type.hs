@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE DeriveTraversable #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE PatternSynonyms #-}
@@ -195,7 +196,17 @@ module Morloc.Namespace.Type
   , paramPairs
   , instantiateParams
   , dataBodyCtors
+  , DataBody (..)
+  , dataBody
+  , dataSymbolsOfName
+  , EnumArms (..)
+  , armNames
+  , armTags
+  , enumTagOf
+  , armsOfBody
   ) where
+
+import Data.Word (Word8)
 
 import Morloc.Data.Zip (indexed, zipExact, zipSame)
 import qualified Data.List as DL
@@ -376,14 +387,73 @@ instantiateParams pairs t =
       named = foldl (\acc (p, _, h) -> substituteTVar p (tvar h) acc) t held
    in foldl (\acc (_, a, h) -> substituteTVar h a acc) named held
 
--- | Decode a `data` declaration's body: a list of constructors, each a list
--- of its name followed by its argument types.
-dataBodyCtors :: TypeU -> Maybe [(Text, [TypeU])]
-dataBodyCtors (LitU (LList xs)) = mapM oneCtor xs
+-- | A `data` declaration's body: constructors with their argument types,
+-- or an alphabet's constructors with their symbols in byte order (SUM-8).
+data DataBody
+  = DataCtors [(Text, [TypeU])]
+  | DataAlphabet [(Text, Word8)]
+  deriving (Show, Eq)
+
+-- | Decode a `data` declaration's body. An ordinary body is a list of
+-- constructors, each a list of its name followed by its argument types; an
+-- alphabet's is a set of its symbols, each a list of its byte and its
+-- constructor's name.
+dataBody :: TypeU -> Maybe DataBody
+dataBody (LitU (LList xs)) = DataCtors <$> mapM oneCtor xs
   where
     oneCtor (LitU (LList (LitU (LStr n) : args))) = Just (n, args)
     oneCtor _ = Nothing
-dataBodyCtors _ = Nothing
+dataBody (LitU (LSet xs)) = DataAlphabet . DL.sortOn snd <$> mapM oneSym xs
+  where
+    oneSym (LitU (LList [LitU (LNat b), LitU (LStr n)])) | b >= 0 && b <= 255 = Just (n, fromIntegral b)
+    oneSym _ = Nothing
+dataBody _ = Nothing
+
+-- | A body's constructors as the type system sees them: an alphabet's take
+-- no arguments.
+dataBodyCtors :: TypeU -> Maybe [(Text, [TypeU])]
+dataBodyCtors t = dataBody t >>= \case
+  DataCtors cs -> Just cs
+  DataAlphabet ss -> Just [(n, []) | (n, _) <- ss]
+
+-- | An alphabet's constructors and symbols, or Nothing if the name is not
+-- an alphabet.
+dataSymbolsOfName :: Scope -> TVar -> Maybe [(Text, Word8)]
+dataSymbolsOfName scope v = do
+  entries <- Map.lookup v scope
+  listToMaybe
+    [ ss
+    | (_, body, _, _, TypedefEnum) <- entries
+    , Just (DataAlphabet ss) <- [dataBody body]
+    ]
+
+-- | The arms of a type whose constructors take no arguments, each with its
+-- wire tag: a plain enumeration's tag is its position, an alphabet's its
+-- symbol (FMT-14).
+data EnumArms
+  = EnumTags [Text]
+  | EnumSymbols [(Text, Word8)]
+  deriving (Show, Ord, Eq)
+
+armNames :: EnumArms -> [Text]
+armNames (EnumTags ns) = ns
+armNames (EnumSymbols ss) = map fst ss
+
+-- | Each arm's name with its wire tag, in tag order: declaration order, or
+-- an alphabet's byte order.
+armTags :: EnumArms -> [(Text, Int)]
+armTags (EnumTags ns) = [(n, i) | (i, n) <- indexed ns]
+armTags (EnumSymbols ss) = [(n, fromIntegral b) | (n, b) <- ss]
+
+enumTagOf :: EnumArms -> Text -> Maybe Int
+enumTagOf arms n = lookup n (armTags arms)
+
+-- | The arms of a body whose constructors take no arguments.
+armsOfBody :: DataBody -> Maybe EnumArms
+armsOfBody (DataCtors cs)
+  | all (null . snd) cs = Just (EnumTags (map fst cs))
+  | otherwise = Nothing
+armsOfBody (DataAlphabet ss) = Just (EnumSymbols ss)
 
 -- | Flavors of named (keyed) types
 data NamType

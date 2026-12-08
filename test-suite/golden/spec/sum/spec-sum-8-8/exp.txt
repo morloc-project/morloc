@@ -1,0 +1,19 @@
+"CTAATGT"
+[84,71,67,65]
+false
+true
+false
+true
+"GATC"
+"GCA"
+vec GC refused
+comp GAUC refused
+ { " n a m e " : " r " , " b a s
+ e s " : " \ u 0 0 0 0 \ " \ \ a
+ 303 277 " } \n
+odd array refused
+odd b refused
+null
+"CAT"
+"ACGT"
+44

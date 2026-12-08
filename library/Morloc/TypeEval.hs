@@ -43,11 +43,13 @@ module Morloc.TypeEval
   , dataCtorsOf
   , dataParams
   , dataIsEnum
-  , enumCtors
+  , enumArms
+  , ctorTag
   ) where
 
 import Morloc.Data.Zip (indexed, zipExact, zipSame)
 import Data.Either (isLeft)
+import qualified Data.List as DL
 import qualified Data.Set as Set
 import Morloc.Data.Doc
 import qualified Morloc.Data.Map as Map
@@ -1131,7 +1133,21 @@ dataCtors scope t = (\(_, _, cs) -> cs) <$> dataHead scope t
 dataIsEnum :: Scope -> Whnf -> Bool
 dataIsEnum scope t = maybe False (all (null . snd)) (dataCtors scope t)
 
--- | The constructor names of the `data` type at the head, in declaration
--- order. A constructor's position here is its wire tag.
-enumCtors :: Scope -> Whnf -> Maybe [MT.Text]
-enumCtors scope t = map fst <$> dataCtors scope t
+-- | The wire tag of a constructor of the `data` type at the head: its
+-- position in declaration order, or an alphabet's symbol.
+ctorTag :: Scope -> Whnf -> MT.Text -> Maybe Int
+ctorTag scope t n = case enumArms scope t of
+  Just arms -> enumTagOf arms n
+  Nothing -> dataCtors scope t >>= DL.elemIndex n . map fst
+
+-- | The arms, with their wire tags, of the `data` type at the head when its
+-- constructors take no arguments.
+enumArms :: Scope -> Whnf -> Maybe EnumArms
+enumArms scope t = do
+  (v, _, _) <- dataHead scope t
+  entries <- Map.lookup v scope
+  listToMaybe
+    [ arms
+    | (_, body, _, _, TypedefEnum) <- entries
+    , Just arms <- [dataBody body >>= armsOfBody]
+    ]

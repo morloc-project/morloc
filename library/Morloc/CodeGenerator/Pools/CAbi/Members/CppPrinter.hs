@@ -56,7 +56,7 @@ import Numeric (showOct)
 import qualified Data.Map as Map
 import Morloc.CodeGenerator.Grammars.Common (DispatchEntry (..), manNamer)
 import Morloc.CodeGenerator.Grammars.Translator.Imperative
-import Morloc.CodeGenerator.Namespace (Intrinsic (..), MDoc, RealLit (..), SaveFormat (..))
+import Morloc.CodeGenerator.Namespace (EnumArms (..), armTags, Intrinsic (..), MDoc, RealLit (..), SaveFormat (..))
 import Morloc.Data.Doc
 import Morloc.DataFiles as DF
 import Morloc.Quasi
@@ -472,11 +472,11 @@ memberHeader params = printTemplateHeader params <> line
 -- value and the wire tag the same byte, so a constructor's declaration
 -- ordinal needs no translation. Marshalling comes from the generic
 -- one-byte path; only the declaration is emitted here.
-printCppEnumDecl :: MDoc -> [Text] -> MDoc
-printCppEnumDecl name ctors =
+printCppEnumDecl :: MDoc -> EnumArms -> MDoc
+printCppEnumDecl name arms =
   vsep
     [ "enum class" <+> name <+> ": uint8_t {"
-    , indent 4 (vsep [pretty c <+> "=" <+> pretty i <> "," | (i, c) <- indexed ctors])
+    , indent 4 (vsep [pretty c <+> "=" <+> pretty i <> "," | (c, i) <- armTags arms])
     , "};"
     ]
 

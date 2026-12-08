@@ -42,6 +42,7 @@ import qualified Morloc.BaseTypes as MBT
 import Morloc.CodeGenerator.Namespace
 import Morloc.CodeGenerator.Serial (WireScalar (..), WireShape (..), isFixedWidthShape)
 import Morloc.Data.Doc
+import Data.Word (Word8)
 import qualified Morloc.Data.GMap as GMap
 import qualified Morloc.Data.Text as MT
 import qualified Morloc.Monad as MM
@@ -1165,14 +1166,16 @@ shapeName (WScalar (WFloat n)) = "F" <> MT.show' (8 * n)
 shapeName WStr = "Str"
 shapeName WIFile = "IFile"
 shapeName WEnum = "an enum"
+shapeName (WAlphabet _) = "an alphabet symbol"
 shapeName (WList s) = "a list of " <> shapeName s
 shapeName WTable = "Table"
 shapeName WCompound = "a tuple, record or constructor"
 shapeName (WOptional s) = "an optional " <> shapeName s
 
--- | A list of `U8`: one item, read whole (CLI-21).
+-- | A list of `U8`, or an alphabet sequence: one item, read whole (CLI-21).
 isByteList :: WireShape -> Bool
 isByteList (WList (WScalar (WUInt 1))) = True
+isByteList (WList (WAlphabet _)) = True
 isByteList _ = False
 
 -- | Optional types take the rules of what they hold.
@@ -1188,6 +1191,8 @@ validateArgShape shape schema many docs
   | otherwise = case underOptional shape of
       WScalar _ -> validateScalarPrim schema docs
       WStr      -> validateStr docs
+      WAlphabet _ -> validateSymbols schema False docs
+      WList (WAlphabet _) -> validateSymbols schema True docs
       WList e   -> validateList schema e docs
       _         -> validateOtherCompound shape schema docs
 
@@ -1198,8 +1203,8 @@ validateMany shape schema docs = do
               <> " starting with `a`); got `" <> schema <> "`."
     else do
       when' (isByteList (underOptional shape)) $
-        "`@many` reads several items, but a byte list (wire schema `" <> schema
-          <> "`) is one item (CLI-21); take `[[U8]]` for several byte lists."
+        "`@many` reads several items, but a byte list or alphabet sequence (wire schema `" <> schema
+          <> "`) is one item (CLI-21); take a list of them for several."
       let banIf b name = if b then Left (name <> " is not allowed with `@many`.") else Right ()
       banIf (docSource docs /= Nothing)      "`@source`"
       banIf (docForm docs /= Nothing)        "`@form`"
@@ -1208,6 +1213,37 @@ validateMany shape schema docs = do
       banIf (docListForm docs /= Nothing)    "`@list.form`"
       banIf (not (null (docListChecks docs))) "`@list.check.*`"
       Right AsListMany
+
+-- | An alphabet value or sequence (CLI-22). Its token is its symbols; a file
+-- it reads holds the raw symbols. A symbol position takes no `@form` and no
+-- `@check`; a sequence read from a file may take a bytes-family `@form`.
+validateSymbols :: Text -> Bool -> ArgDocVars -> Either Text ArgShape
+validateSymbols schema isSeq docs = do
+  when' (not (null (docChecks docs))) $
+    "`@check.*` does not apply to an alphabet argument (wire schema `" <> schema <> "`)."
+  when' (hasAnyListField docs) $
+    "`@list.*` fields do not apply to an alphabet argument (wire schema `" <> schema <> "`)."
+  case (docSource docs, docForm docs) of
+    (_, Nothing) -> Right (if isSeq then AsListDefault else AsOtherCompound)
+    (Just SourceFile, Just FormBytes) | isSeq -> Right (AsListBytes Bytes)
+    (Just SourceFile, Just FormBytesOnly) | isSeq -> Right (AsListBytes BytesOnly)
+    (Just SourceFile, Just FormPacket) -> Right (AsListBytes Packet)
+    (Just SourceFile, Just _) | not isSeq -> Left $
+      "a single alphabet value is read from a file of its raw symbol by `@source file` alone;"
+        <> " `@form bytes` is for an alphabet sequence (wire schema `" <> schema <> "`)."
+    (_, Just FormList) | isSeq -> Left $
+      "`@form list` reads one item per line, but an alphabet sequence (wire schema `" <> schema
+        <> "`) is one item (CLI-21); take a list of sequences for one sequence per line."
+    (_, Just _) -> Left $
+      "a token of symbols takes no `@form` (CLI-22); a file of raw symbols is read with `@source file`"
+        <> " (wire schema `" <> schema <> "`)."
+
+-- | The symbols of a `@form list` line that is an alphabet value or sequence.
+lineSymbols :: WireShape -> Maybe [Word8]
+lineSymbols s = case underOptional s of
+  WAlphabet syms -> Just syms
+  WList (WAlphabet syms) -> Just syms
+  _ -> Nothing
 
 -- | Non-Str scalars accept no shape modifiers.
 validateScalarPrim :: Text -> ArgDocVars -> Either Text ArgShape
@@ -1270,6 +1306,14 @@ validateList schema elemS docs = do
       | isByteList (WList elemS) -> Left $
           "`@form list` reads one item per line, but a byte list (wire schema `" <> schema
             <> "`) is one item (CLI-21); take `[[U8]]` for one byte list per line."
+      | Just syms <- lineSymbols elemS -> do
+          when' (10 `elem` syms) $
+            "`@form list` splits on newlines, but the alphabet of `" <> schema
+              <> "` has a newline as a symbol."
+          when' (maybe False (/= SourceInline) (docListSource docs) || docListForm docs /= Nothing
+                   || not (null (docListChecks docs))) $
+            "a line of symbols is read only inline; it takes no `@list.*` directive (CLI-22)."
+          Right (AsListLines LpInlineBare)
       | otherwise -> AsListLines <$> validateLinesPipeline elemS docs
     (mSrc, Just FormBytes)     -> bytesArm elemS mSrc Bytes docs
     (mSrc, Just FormBytesOnly) -> bytesArm elemS mSrc BytesOnly docs

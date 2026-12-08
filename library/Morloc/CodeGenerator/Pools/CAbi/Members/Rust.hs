@@ -2223,7 +2223,7 @@ bodyName (NamU _ (TV n) _ _) = Just n
 bodyName _ = Nothing
 
 -- | Every argument-free @data@ type used in these manifolds, unmerged.
-collectRustEnums :: [SerialManifold] -> [(FVar, [ArgF], [Text])]
+collectRustEnums :: [SerialManifold] -> [(FVar, [ArgF], EnumArms)]
 collectRustEnums = concatMap (runIdentity . foldWithSerialManifoldM fm)
   where
     fm = defaultValue {opFoldWithNativeExprM = ne, opFoldWithSerialExprM = se}
@@ -2232,7 +2232,7 @@ collectRustEnums = concatMap (runIdentity . foldWithSerialManifoldM fm)
     se _ (SerializeS_ s xs) = return $ seek (unpackedAsTypeF (serialAstToType s)) <> xs
     se _ e = return $ foldlSE (<>) [] e
 
-    seek :: TypeF -> [(FVar, [ArgF], [Text])]
+    seek :: TypeF -> [(FVar, [ArgF], EnumArms)]
     seek (EnumF v@(FV gv _) ps ns) = (v, ps, ns) : concatMap seek (tyArgs ps)
     seek (VariantF (FV _ _) ps as) = concatMap seek (tyArgs ps) <> concatMap (concatMap seek . snd) as
     seek (NamF _ _ _ rs) = concatMap (seek . snd) rs
@@ -2437,7 +2437,8 @@ generateRustEnums es = do
     merged (name, occs@((v, ps, _) : _)) =
       case nubOrd [gv | (FV gv _, _, _) <- occs] of
         [_] -> case mergeEnumOccurrences name (nubOrd [ns | (_, _, ns) <- occs]) of
-          Right ctors -> makeOne (v, ps, ctors)
+          Right (Just ctors) -> makeOne (v, ps, ctors)
+          Right Nothing -> return []
           Left msg -> failWith msg
         gvs -> failWith $ "the `data` types " <> MT.intercalate ", " (map unTVar gvs) <> " share the Rust name " <> name
     merged (_, []) = return []
@@ -3985,10 +3986,10 @@ rustLowerConfig mask makers pool userArms =
         FieldCopy -> rustArmField ty n ("&" <> parens subj) ("__morloc_lb." <> pretty i <> ".clone()")
     , lcEnumTagTest = \ty _ n _ subj ->
         parens (subj <+> "==" <+> "<" <> ty <> ">::" <> pretty n)
-    , lcEnumWireByte = \ty names subj ->
+    , lcEnumWireByte = \ty arms subj ->
         parens ("match" <+> subj <+> braces (hsep
           [ "<" <> ty <> ">::" <> pretty n <+> "=>" <+> pretty i <> "u8,"
-          | (i, n) <- indexed names ]))
+          | (n, i) <- armTags arms ]))
     , lcListLenTest = \subj n -> parens (parens subj <> ".len() ==" <+> pretty n)
     -- Indexing yields a place, not a value: an element read in place is a
     -- reference into it, one taken (OWN-5) is removed from the list, and any

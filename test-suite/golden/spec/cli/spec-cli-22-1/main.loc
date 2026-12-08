@@ -1,0 +1,48 @@
+-- Spec CLI-22: a token at an alphabet position is its symbols; a file read
+-- there holds the raw symbols, one trailing newline dropped unless a newline
+-- is a symbol.
+module main (tok, opt, file, fileOne, fileNl, maybe, lines)
+
+import root-rust
+
+data Dash = D '-' | A 'A' | C 'C'
+data Nl = N '\n' | B 'B'
+data DNA = Ad 'A' | Cd 'C' | Gd 'G' | Td 'T'
+
+tok :: [Dash] -> [Dash]
+tok x = idrust x
+
+opt ::
+  --' bases
+  --' @arg --bases
+  --' @default "AC"
+  [Dash] ->
+  [Dash]
+opt x = idrust x
+
+file ::
+  --' @source file
+  [DNA] ->
+  [DNA]
+file x = idrust x
+
+fileOne ::
+  --' @source file
+  DNA ->
+  DNA
+fileOne x = idrust x
+
+fileNl ::
+  --' @source file
+  [Nl] ->
+  [Nl]
+fileNl x = idrust x
+
+maybe :: ?[DNA] -> ?[DNA]
+maybe x = idrust x
+
+lines ::
+  --' @form list
+  [[DNA]] ->
+  [[DNA]]
+lines x = idrust x

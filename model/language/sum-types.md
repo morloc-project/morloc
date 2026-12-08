@@ -59,7 +59,8 @@ Intent: proposed
 Code: conforms 2026-11-25
 
 `==` compares constructors, then fields. `<` orders constructors by their
-position in the declaration, then the fields of equal constructors in order.
+position in the declaration, then the fields of equal constructors in order;
+an alphabet's constructors are in byte order (SUM-8).
 The result does not depend on the language the comparison runs in. Open
 (user, 2026-11-18): drop the derived `<` from sum types altogether; an
 enum's relation to integers is a language's affair, not part of what a sum
@@ -74,3 +75,17 @@ a pattern does not: the scrutinee needs a type from a signature. Should a
 constructor pattern fix the scrutinee's type the same way? Candidates:
 (a) yes, symmetric with expressions; (b) no, and the compiler's rejection
 asks for a signature.
+
+### SUM-8 An alphabet's constructors are its symbols
+Intent: ruled 2026-12-07
+Tests: spec-sum-8-1, spec-sum-8-2, spec-sum-8-3, spec-sum-8-4, spec-sum-8-5, spec-sum-8-6, spec-sum-8-7, spec-sum-8-8, spec-sum-8-9, spec-sum-8-10
+Code: deviates (../runtime/issues/value-encoding.md)
+
+In `data D = C1 'x1' | ... | Cn 'xn'`, where every constructor is a name and
+a character literal (LIT-7), `D` is an alphabet: each constructor is its
+symbol's byte, and a value is stored as that byte (FMT-14). The
+constructors are ordered by their symbols, whatever order they are written
+in. It is an error for some constructors and not others to be so written,
+for `D` to take type parameters, for a symbol to appear twice, for `D` to
+derive `Packable`, and for a language to give `D` a native form of its
+own. A value is read and written as its symbols (WIRE-14, CLI-22).

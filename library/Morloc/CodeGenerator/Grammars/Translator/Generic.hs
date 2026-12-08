@@ -109,15 +109,17 @@ translate lang srcs es = do
   generatedData <- gets stateGeneratedData
   dataDecls <-
     sequence
-      [ maybe (MM.throwCompilerBug ("the generated `data` type" <+> pretty v <+> "has no declaration")) (return . (,) q . snd) (dataDeclOfName general v)
+      [ maybe (MM.throwCompilerBug ("the generated `data` type" <+> pretty v <+> "has no declaration")) (\(_, ctors) -> return (q, v, ctors)) (dataDeclOfName general v)
       | Just p <- [classPrefix]
       , (q, v) <- Map.toList generatedData
       , (p <> ".") `MT.isPrefixOf` q
       ]
   let datas =
         Map.fromList
-          [ (q, if all (null . snd) ctors then EnumShape (map fst ctors) else VariantShape [(n, length fs) | (n, fs) <- ctors])
-          | (q, ctors) <- dataDecls
+          [ (q, if all (null . snd) ctors
+                  then EnumShape (maybe (EnumTags (map fst ctors)) EnumSymbols (dataSymbolsOfName general v))
+                  else VariantShape [(n, length fs) | (n, fs) <- ctors])
+          | (q, v, ctors) <- dataDecls
           ]
   (declaredDefs, _) <- genDefs lang (Set.fromList [v | (q, (_, v)) <- Map.toList generated, Map.member q langClasses])
   let classOf = Map.fromList [(v, q) | (q, (_, v)) <- Map.toList generated, Map.member q langClasses]
@@ -469,7 +471,11 @@ genericLowerConfig desc srcNamer debugInfo traceInfo debugMode = cfg
             if ldEnumLitByName desc
               then "list" <> tupled [dquotes (pretty n), "list" <> tupled xs]
               else if null xs then ctorRef ty n else ctorRef ty n <> tupled xs
-        , lcEnumLit = \ty names n i ->
+        , lcEnumLit = \ty arms n i -> case arms of
+          -- An R alphabet value is its symbol's raw byte (NATIVE-8).
+          EnumSymbols _ | ldEnumLitByName desc -> "as.raw" <> parens (pretty i)
+          EnumSymbols _ -> ctorRef ty n
+          EnumTags names ->
             if ldEnumLitByName desc
               -- An R enum value is an ordered factor: its whole level set
               -- plus a code into it. A literal has to be built the same
@@ -502,17 +508,21 @@ genericLowerConfig desc srcNamer debugInfo traceInfo debugMode = cfg
               else parens subj <> ".f" <> pretty i
         -- An R value is found by its label, whatever its levels; a Python
         -- member's value is its tag, and a uint8 element is its own.
-        , lcEnumWireByte = \_ names subj ->
-            if ldEnumLitByName desc
-              then parens ("match" <> tupled ["as.character" <> parens subj, "c" <> tupled (map (dquotes . pretty) names)] <+> "- 1L")
-              else parens ("lambda __mlc_v: int(getattr(__mlc_v, \"value\", __mlc_v))") <> parens subj
+        , lcEnumWireByte = \_ arms subj -> case arms of
+          _ | not (ldEnumLitByName desc) ->
+                parens ("lambda __mlc_v: int(getattr(__mlc_v, \"value\", __mlc_v))") <> parens subj
+          EnumSymbols _ -> "as.integer" <> parens subj
+          EnumTags names ->
+            parens ("match" <> tupled ["as.character" <> parens subj, "c" <> tupled (map (dquotes . pretty) names)] <+> "- 1L")
         -- An R enum value is a factor, and R matches a factor to a
         -- character by label -- so comparing against the bare name runs the
         -- same test the factor-to-factor form would, without building a
         -- level set to run it against.
-        , lcEnumTagTest = \ty _ n i subj ->
+        , lcEnumTagTest = \ty arms n i subj ->
             if ldEnumLitByName desc
-              then parens (subj <+> "==" <+> dquotes (pretty n))
+              then case arms of
+                EnumSymbols _ -> parens (subj <+> "==" <+> "as.raw" <> parens (pretty i))
+                EnumTags _ -> parens (subj <+> "==" <+> dquotes (pretty n))
               -- A member, or the uint8 an element of a Vector of the
               -- enumeration is read as (NATIVE-7); a member never equals an
               -- int.

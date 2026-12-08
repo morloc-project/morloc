@@ -1352,6 +1352,13 @@ collectTypes fullDag = do
   checkConflictingForms modules Nothing general
   checkReservedDeclarations general
   mapM_ (\(lang, sc) -> checkConflictingForms modules (Just lang) sc) (Map.toList concrete)
+  -- An alphabet's native form is the generated one, its values its symbols
+  -- (SUM-8): no language may declare one of its own.
+  case [(lang, v) | (lang, sc) <- Map.toList declared, v <- Map.keys sc, isJust (dataSymbolsOfName general v)] of
+    [] -> return ()
+    ((lang, v) : _) -> MM.throwRejected $
+      "the alphabet" <+> squotes (pretty v) <+> "is given a" <+> pretty lang
+        <+> "form of its own; an alphabet takes the generated one (SUM-8)"
   MM.modify' $ \s -> s {stateGeneralTypedefs = general, stateConcreteTypedefs = concrete, stateNewtypeHeaders = headers}
 
 -- | Why a form's list cannot be read (NATIVE-1): every later pass pairs a
