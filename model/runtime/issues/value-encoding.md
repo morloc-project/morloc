@@ -1,24 +1,23 @@
 # Schemas, voidstar and codecs
 
-- **Alphabets reach only Rust pools and the nexus.** [read 2026-12-08]
-  Gap: SUM-8, WIRE-14, WIRE-15 and CLI-22 hold for the nexus and Rust
-  pools. The compiler refuses an alphabet crossing into a Python, R or C++
-  pool (Serial.hs `alphabetPool`), since the C bindings refuse any schema
-  table holding one (ffi.rs `refuse_alphabets`). The NUL prescan of
-  argument JSON (dispatch.rs) is schema-blind and must become the
-  value-level check before the C bindings accept an alphabet with a NUL
-  symbol. `@form bytes` and `bytes-only` at a single alphabet value are
-  refused at build (CLI-22 lists `@form bytes` for a value): the nexus
+- **Alphabet argument forms the build refuses.** [read 2026-12-08]
+  Deviates from CLI-22, which lists `@stdin` and `@form bytes` among the
+  raw reads at an alphabet value or sequence. `@form bytes` and
+  `bytes-only` at a single alphabet value are refused at build: the nexus
   reads those forms only into a list; `@source file` alone reads the raw
   symbol. `@stdin` on an alphabet sequence is refused at build: the nexus
   passes an omitted `@stdin` positional as the path `/dev/stdin`, which a
-  symbol position reads as symbols. The `--` or `=` spelling of a `@many`
-  token beginning with `-` is unspecified. A symbol token `@` before the
-  command name is taken for the nexus/command separator (nexus cli.rs
-  `split_run_argv_at_separator`). An `@unroll` variant arm with any symbol
-  field lets every field of the arm take a token beginning with `-`
-  (phase2.rs, the arm's `allow_hyphen_values`). `@form table` refuses an
+  symbol position reads as symbols. Gaps: the `--` or `=` spelling of a
+  `@many` token beginning with `-` is unspecified; a symbol token `@`
+  before the command name is taken for the nexus/command separator (nexus
+  cli.rs `split_run_argv_at_separator`); an `@unroll` variant arm with any
+  symbol field lets every field of the arm take a token beginning with `-`
+  (phase2.rs, the arm's `allow_hyphen_values`); `@form table` refuses an
   alphabet column, which `@form list` rows accept.
+- **No `-f raw` form.** [reproduced 2026-12-08] Violates WIRE-14 ("`-f
+  raw` writes a sequence as its bytes"): the nexus's `-f` takes json,
+  jsonl, voidstar, packet, arrow, parquet, csv and tsv only, and refuses
+  `raw`. A sequence's bytes reach stdout only through `@mime` or `@render`.
 - **R type map says U64 is numeric; the R codec gives integer64.** [read
   2026-10-16] root-r main.loc `type R => U64 = "numeric"` while rmorloc.c
   decodes U64 as bit64 integer64. Code generated from the map writes a U64

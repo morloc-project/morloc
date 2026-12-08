@@ -236,8 +236,9 @@ fn bool_text(key: &str, v: &RawValue) -> Result<String, String> {
 /// Where the first NUL inside a string of the call's arguments is, as
 /// `args[i]` and a path into the value. A supplied argument is JSON and must
 /// scan; a default may be a bare word, which cannot hold a NUL, and is
-/// skipped when it does not scan, as on the command line.
-pub fn first_null(args: &[CallArg]) -> Result<Option<String>, String> {
+/// skipped when it does not scan, as on the command line. An argument of
+/// `cmd` that may hold a NUL symbol is skipped (`holds_nul_symbol`).
+pub fn first_null(cmd: &Command, args: &[CallArg]) -> Result<Option<String>, String> {
     use morloc_runtime_types::null_check::first_null_in_json_text;
     let scan = |text: &str, strict: bool| match first_null_in_json_text(text) {
         Ok(p) => Ok(p),
@@ -245,6 +246,11 @@ pub fn first_null(args: &[CallArg]) -> Result<Option<String>, String> {
         Err(e) => Err(e),
     };
     for (i, arg) in args.iter().enumerate() {
+        if cmd.args.get(i).and_then(|a| a.schema_root()).is_some_and(|r| {
+            morloc_runtime_types::null_check::holds_nul_symbol(r.tree())
+        }) {
+            continue;
+        }
         let found = match arg {
             CallArg::Value { text, supplied, .. } => scan(text, *supplied)?,
             CallArg::Group { bundle, fields, defaults } => {
@@ -379,12 +385,21 @@ mod tests {
 
     #[test]
     fn a_nul_is_found_in_what_was_given_and_a_bare_default_is_skipped() {
+        let none = cmd("");
         let given = vec![value("\"a\\u0000\"", true)];
-        assert!(first_null(&given).unwrap().unwrap().starts_with("args[0]"));
-        assert_eq!(first_null(&[value("plain words", false)]), Ok(None));
-        assert!(first_null(&[value("plain words", true)]).is_err());
+        assert!(first_null(&none, &given).unwrap().unwrap().starts_with("args[0]"));
+        assert_eq!(first_null(&none, &[value("plain words", false)]), Ok(None));
+        assert!(first_null(&none, &[value("plain words", true)]).is_err());
         let group = CallArg::Group { bundle: None, fields: vec![Some("\"\\u0000\"".into())], defaults: vec![None] };
-        assert!(first_null(&[value("1", true), group]).unwrap().unwrap().starts_with("args[1]"));
+        assert!(first_null(&none, &[value("1", true), group]).unwrap().unwrap().starts_with("args[1]"));
+    }
+
+    #[test]
+    fn a_nul_symbol_of_an_alphabet_is_not_a_nul_in_a_string() {
+        let c = cmd(r#"{"kind":"pos","key":"_1","schema":"aA2%00a"},{"kind":"pos","key":"_2","schema":"s"}"#);
+        let alpha = value("\"\\u0000a\"", true);
+        assert_eq!(first_null(&c, &[alpha.clone(), value("\"b\"", true)]), Ok(None));
+        assert!(first_null(&c, &[alpha, value("\"\\u0000\"", true)]).unwrap().unwrap().starts_with("args[1]"));
     }
 
     #[test]

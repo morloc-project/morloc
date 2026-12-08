@@ -1,0 +1,7 @@
+cpp non-member refused
+"ACG"
+raw non-member refused
+"ACG"
+bytes non-member refused
+"AC"
+numpy non-member refused

@@ -153,6 +153,7 @@ byte list whenever one is written as JSON.
 
 ### WIRE-14 An alphabet sequence is one JSON string
 Intent: ruled 2026-12-07
+Tests: spec-wire-14-1
 Code: deviates (../runtime/issues/value-encoding.md)
 
 At a list of an alphabet type, JSON is one string, the byte b written as
@@ -163,7 +164,8 @@ name, a JSON array, and a string of the wrong length for a `Vector n`.
 
 ### WIRE-15 An alphabet byte from outside the program is a symbol
 Intent: ruled 2026-12-07
-Code: deviates (../runtime/issues/value-encoding.md)
+Tests: spec-wire-15-1
+Code: conforms 2026-12-08
 
 A byte read at an alphabet from outside the program (JSON, argv, a file, a
 packet, an IFile read), or written from a native form that can hold a

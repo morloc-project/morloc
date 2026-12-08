@@ -202,6 +202,15 @@ pub fn first_null_in_json_text(text: &str) -> Result<Option<String>, String> {
     }
 }
 
+/// Whether a value of `s` may hold an alphabet with NUL as a symbol. Such
+/// a NUL is not a NUL in a string, so the JSON prescans skip the argument
+/// and leave its strings to the pool's value-level check.
+pub fn holds_nul_symbol(s: &crate::schema::Schema) -> bool {
+    (s.serial_type == crate::schema::SerialType::Alphabet && s.alphabet_has(0))
+        || s.parameters.iter().any(holds_nul_symbol)
+        || crate::schema::handle_storage(s).is_some_and(|r| holds_nul_symbol(r.tree()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::first_null_in_json_text;

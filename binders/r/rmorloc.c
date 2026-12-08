@@ -1171,6 +1171,7 @@ static void r_size_step(r_walk_t* w, const Schema* schema, SEXP obj, size_t idx)
         case MORLOC_FLOAT32:
         case MORLOC_FLOAT64:
         case MORLOC_ENUM:
+        case MORLOC_ALPHABET:
             w->total += (ssize_t)schema->width;
             return;
         case MORLOC_INT:
@@ -1198,7 +1199,6 @@ static void r_size_step(r_walk_t* w, const Schema* schema, SEXP obj, size_t idx)
         }
 
         case MORLOC_TABLE:
-        case MORLOC_ALPHABET:
         case MORLOC_RECUR:
         default:
             MORLOC_ERROR("Unhandled schema type %d in get_size_inner", (int)schema->type);
@@ -1608,6 +1608,18 @@ static void r_write_step(r_walk_t* w, const Schema* schema, void* dest, SEXP obj
             *(uint8_t*)dest = (uint8_t)tag;
             break;
         }
+        // An alphabet value is a raw(1) holding its symbol (FMT-14); any
+        // other byte is refused (WIRE-15).
+        case MORLOC_ALPHABET:
+            if (TYPEOF(obj) != RAWSXP || LENGTH(obj) != 1) {
+                MORLOC_ERROR("Expected a raw value of length 1 for an alphabet value, but got %s of length %d",
+                             type2char(TYPEOF(obj)), (int)Rf_length(obj));
+            }
+            if (!morloc_alphabet_has(schema, RAW(obj)[0])) {
+                MORLOC_ERROR("byte %u is not a symbol of its alphabet", (unsigned)RAW(obj)[0]);
+            }
+            *(uint8_t*)dest = RAW(obj)[0];
+            break;
         case MORLOC_UINT16:
             HANDLE_UINT_TYPE(uint16_t, UINT16_MAX);
             break;
@@ -1714,6 +1726,13 @@ static void r_write_step(r_walk_t* w, const Schema* schema, void* dest, SEXP obj
                 r_write_child(w, elem, start + idx * elem->width, VECTOR_ELT(obj, idx));
                 break;
             }
+            // An alphabet sequence is a raw vector of its symbols (FMT-14),
+            // or a list of raw(1) values.
+            if (r_resolve(schema->parameters[0])->type == MORLOC_ALPHABET
+                && TYPEOF(obj) != RAWSXP && TYPEOF(obj) != VECSXP && TYPEOF(obj) != NILSXP) {
+                MORLOC_ERROR("Expected a raw vector for an alphabet sequence, but got %s",
+                             type2char(TYPEOF(obj)));
+            }
             array->size = (size_t)length(obj);
             if(array->size == 0){
                 array->data = r_empty_rel(w);
@@ -1813,6 +1832,13 @@ static void r_write_step(r_walk_t* w, const Schema* schema, void* dest, SEXP obj
                             if ((size_t)RAW(obj)[i] >= element_schema->size) {
                                 MORLOC_ERROR("enum tag %d is out of range; the type has %zu constructors",
                                              (int)RAW(obj)[i], element_schema->size);
+                            }
+                        }
+                    } else if (element_schema->type == MORLOC_ALPHABET) {
+                        for (size_t i = 0; i < array->size; i++) {
+                            if (!morloc_alphabet_has(element_schema, RAW(obj)[i])) {
+                                MORLOC_ERROR("element %zu has byte value %u, which is not a symbol of its alphabet",
+                                             i, (unsigned)RAW(obj)[i]);
                             }
                         }
                     } else if (element_schema->type != MORLOC_UINT8) {
@@ -1991,7 +2017,6 @@ static void r_write_step(r_walk_t* w, const Schema* schema, void* dest, SEXP obj
             break;
 
         case MORLOC_TABLE:
-        case MORLOC_ALPHABET:
         case MORLOC_RECUR:
         default:
             MORLOC_ERROR("Unhandled schema type %d in to_voidstar_inner", (int)schema->type);
@@ -2103,6 +2128,7 @@ static r_array_form_t r_array_form(const Schema* array_schema, const Schema* ele
         case MORLOC_SINT64:
         case MORLOC_UINT64:  return RF_INT64;
         case MORLOC_UINT8:   return RF_RAW;
+        case MORLOC_ALPHABET: return RF_RAW;
         case MORLOC_ENUM:
             return (array_schema->hint != NULL && strcmp(array_schema->hint, "vector") == 0)
                 ? RF_RAW : RF_FACTOR;
@@ -2113,7 +2139,6 @@ static r_array_form_t r_array_form(const Schema* array_schema, const Schema* ele
         case MORLOC_MAP:
         case MORLOC_OPTIONAL:
         case MORLOC_TABLE:
-        case MORLOC_ALPHABET:
         case MORLOC_RECUR:
         case MORLOC_IFILE:
         case MORLOC_OSTREAM:
@@ -2180,6 +2205,16 @@ static SEXP r_atomic_from_bytes(r_array_form_t form, const Schema* element_schem
             obj = PROTECT(allocVector(RAWSXP, n));
             if (n > 0) memcpy(RAW(obj), start, n);
             break;
+        case MORLOC_ALPHABET:
+            for (size_t i = 0; i < n; i++) {
+                if (!morloc_alphabet_has(element_schema, ((const uint8_t*)start)[i])) {
+                    MORLOC_ERROR("byte %u at index %zu is not a symbol of its alphabet",
+                                 (unsigned)((const uint8_t*)start)[i], i);
+                }
+            }
+            obj = PROTECT(allocVector(RAWSXP, n));
+            if (n > 0) memcpy(RAW(obj), start, n);
+            break;
         // A factor's storage is 1-based codes; the raw form holds the tags
         // and names the constructors in a levels attribute.
         case MORLOC_ENUM:
@@ -2236,7 +2271,6 @@ static SEXP r_atomic_from_bytes(r_array_form_t form, const Schema* element_schem
         case MORLOC_MAP:
         case MORLOC_OPTIONAL:
         case MORLOC_TABLE:
-        case MORLOC_ALPHABET:
         case MORLOC_RECUR:
         case MORLOC_IFILE:
         case MORLOC_OSTREAM:
@@ -2337,6 +2371,12 @@ static void r_read_step(r_walk_t* w, const Schema* schema, const void* data, siz
             obj = PROTECT(ScalarInteger((int)(*(uint8_t*)data) + 1));
             attach_factor_levels(obj, schema);
             UNPROTECT(1);
+            break;
+        case MORLOC_ALPHABET:
+            if (!morloc_alphabet_has(schema, *(const uint8_t*)data)) {
+                MORLOC_ERROR("byte %u is not a symbol of its alphabet", (unsigned)*(const uint8_t*)data);
+            }
+            obj = ScalarRaw(*(const uint8_t*)data);
             break;
         case MORLOC_UINT16:
             obj = ScalarInteger((int)(*(uint16_t*)data));
@@ -2549,7 +2589,6 @@ static void r_read_step(r_walk_t* w, const Schema* schema, const void* data, siz
             return;
         }
         case MORLOC_TABLE:
-        case MORLOC_ALPHABET:
         case MORLOC_RECUR:
         default:
             MORLOC_ERROR("Unsupported schema type %d in from_voidstar", (int)schema->type);

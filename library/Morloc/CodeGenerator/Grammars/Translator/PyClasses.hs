@@ -272,15 +272,11 @@ pythonClasses classes parameterized datas0 keywords declared es
         <> [ "morloc.register_class(\"" <> c <> "\", " <> c <> ", " <> (if kindOf c == LR.PydanticKind then "1" else "0") <> ")"
            | c <- Map.keys usedByPool
            ]
-        -- Each constructor in tag order: an enumeration's members, or a
-        -- class (fields) or an instance (none) per constructor. An
-        -- alphabet never crosses into a Python pool (Serial.hs
-        -- 'alphabetPool'), so its class is not registered.
-        <> [ "morloc.register_data(\"" <> c <> "\", " <> kind
+        -- Each constructor in tag order: an enumeration's members, an
+        -- alphabet's members (valued by their symbols), or a class (fields)
+        -- or an instance (none) per constructor.
+        <> [ "morloc.register_data(\"" <> c <> "\", "
+               <> (case d of EnumShape (EnumTags _) -> "0"; VariantShape _ -> "1"; EnumShape (EnumSymbols _) -> "2")
                <> ", (" <> T.concat [pyCtorRef keywords c n <> ", " | n <- ctorsOf c] <> "))"
            | (c, d) <- Map.toList datas
-           , kind <- case d of
-               EnumShape (EnumTags _) -> ["0"]
-               EnumShape (EnumSymbols _) -> []
-               VariantShape _ -> ["1"]
            ]

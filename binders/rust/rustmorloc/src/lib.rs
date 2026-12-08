@@ -226,7 +226,7 @@ pub type SchemaEntry = (&'static str, Option<&'static str>);
 /// Parse a pool's schema table; a refused entry is a compiler and runtime
 /// mismatch, so the pool aborts.
 pub fn schema_table(entries: &[SchemaEntry]) -> SchemaTable {
-    match morloc_runtime_types::cschema::schema_table(entries, |_| Ok(())) {
+    match morloc_runtime_types::cschema::schema_table(entries) {
         // SAFETY: each mirror is a `Box` that `from_root` made.
         Ok(t) => SchemaTable(t.into_iter().map(|cs| &*Box::leak(unsafe { Box::from_raw(cs) })).collect()),
         Err(e) => morloc_infra_abort(format!("the pool's schema table was refused: {e}")),

@@ -143,13 +143,10 @@ fn path_to(tree: &Schema, node: *const Schema) -> Option<Vec<String>> {
 
 /// Parse a pool's compiled table: one root per `(concrete, general)`
 /// entry, each with its C mirror.
-pub fn schema_table(
-    entries: &[(&str, Option<&str>)],
-    admit: impl Fn(&Schema) -> Result<(), MorlocError>,
-) -> Result<Vec<*mut CSchema>, MorlocError> {
+pub fn schema_table(entries: &[(&str, Option<&str>)]) -> Result<Vec<*mut CSchema>, MorlocError> {
     let mut out = Vec::with_capacity(entries.len());
     for (i, (concrete, general)) in entries.iter().enumerate() {
-        match SchemaRoot::compiled(concrete, *general).and_then(|r| admit(r.tree()).map(|()| r)) {
+        match SchemaRoot::compiled(concrete, *general) {
             Ok(root) => out.push(CSchema::from_root(&root)),
             Err(e) => {
                 // SAFETY: each pointer came from `from_root` above.
@@ -520,7 +517,7 @@ mod layout_field_tests {
 
     #[test]
     fn a_table_entry_writes_its_hint_free_text() {
-        let table = schema_table(&[("<x>&4Rose<list>a^4Rose", Some("&11a^11")), ("i4", None)], |_| Ok(())).unwrap();
+        let table = schema_table(&[("<x>&4Rose<list>a^4Rose", Some("&11a^11")), ("i4", None)]).unwrap();
         assert_eq!(table.len(), 2);
         unsafe {
             assert_eq!(CSchema::root(table[0]).unwrap().text(), "&11a^11");
@@ -530,13 +527,13 @@ mod layout_field_tests {
             assert!(std::ptr::eq(CSchema::tree(table[0]), again));
             for cs in table { CSchema::free(cs) }
         }
-        assert!(schema_table(&[("i4", Some("i8"))], |_| Ok(())).is_err());
+        assert!(schema_table(&[("i4", Some("i8"))]).is_err());
     }
 
     /// A table entry writes the text it was given, canonical or not.
     #[test]
     fn a_table_entry_writes_its_text_as_given() {
-        let table = schema_table(&[("a&4Rose<list>aa^4Rose", Some("a&4Roseaa^4Rose"))], |_| Ok(())).unwrap();
+        let table = schema_table(&[("a&4Rose<list>aa^4Rose", Some("a&4Roseaa^4Rose"))]).unwrap();
         unsafe {
             assert_eq!(CSchema::root(table[0]).unwrap().text(), "a&4Roseaa^4Rose");
             CSchema::free(table[0]);

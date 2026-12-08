@@ -448,7 +448,7 @@ unsafe fn dispatch_request(
             || crate::null_check::env_skip_null_check();
         if !skip && !target_pool.allow_string_null {
             let lang = CStr::from_ptr(target_pool.lang).to_string_lossy();
-            let rejection = match morloc_manifest::call_args::first_null(&args) {
+            let rejection = match morloc_manifest::call_args::first_null(call_cmd, &args) {
                 Ok(None) => None,
                 Ok(Some(p)) => Some(format!(
                     "{} does not support embedded NUL bytes in strings (at {})",

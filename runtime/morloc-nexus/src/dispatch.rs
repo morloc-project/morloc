@@ -301,6 +301,11 @@ pub fn dispatch_command_parsed(
             || morloc_runtime_types::null_check::env_skip_null_check();
         if !skip && !target_pool.allow_string_null {
             for (i, av) in parsed_args.iter().enumerate() {
+                if cmd.args.get(i).and_then(|a| a.schema_root()).is_some_and(|r| {
+                    morloc_runtime_types::null_check::holds_nul_symbol(r.tree())
+                }) {
+                    continue;
+                }
                 let payload = match av {
                     ArgValue::Value(s) => Some(s.as_str()),
                     ArgValue::Embed { value, .. } | ArgValue::AsParent { value, .. } => match value.as_ref() {

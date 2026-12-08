@@ -79,7 +79,7 @@ asks for a signature.
 ### SUM-8 An alphabet's constructors are its symbols
 Intent: ruled 2026-12-07
 Tests: spec-sum-8-1, spec-sum-8-2, spec-sum-8-3, spec-sum-8-4, spec-sum-8-5, spec-sum-8-6, spec-sum-8-7, spec-sum-8-8, spec-sum-8-9, spec-sum-8-10
-Code: deviates (../runtime/issues/value-encoding.md)
+Code: conforms 2026-12-08
 
 In `data D = C1 'x1' | ... | Cn 'xn'`, where every constructor is a name and
 a character literal (LIT-7), `D` is an alphabet: each constructor is its

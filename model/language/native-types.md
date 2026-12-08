@@ -80,7 +80,8 @@ builds it, the native form a value of that type received from another
 language has. In Python a `Vector n T` literal has the numpy dtype of a
 received one. In R a literal over a list of scalars is the atomic vector the
 decoder builds for the element type: `raw` for `U8`, `integer64` for `I64`,
-`logical` for `Bool`, `character` for `Str`, a factor for a nullary `data`.
+`logical` for `Bool`, `character` for `Str`, a factor for a nullary `data`,
+`raw` for an alphabet (SUM-8).
 Its elements are checked as values sent to another language are.
 
 ### NATIVE-9 One native form per type
@@ -97,7 +98,8 @@ taken apart as a T that L sends is: the same class, attributes, element
 storage and element checks. The form is a function of T's schema, hints
 included, and of nothing else. In Python a numpy array a literal builds or
 a pool receives is read-only. In R a `Vector n U8` and a `Vector n D` (D a nullary
-`data`) are `raw`, and a `[D]` is a factor.
+`data`) are `raw`, and a `[D]` is a factor; an alphabet's value and every
+list of them are `raw`.
 
 ### NATIVE-10 A Packable instance gives a language both methods or neither
 Intent: ruled 2026-10-28

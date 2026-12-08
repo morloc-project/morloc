@@ -1,0 +1,31 @@
+-- Spec WIRE-15: an alphabet byte a language writes is refused unless it is
+-- a symbol, whatever native form holds it.
+module main (badBytesPy, badNumpyPy, badRawR, corruptCpp)
+
+import root-py
+import root-r
+import root-cpp
+import root-rust
+
+source Cpp from "lib.hpp" ("corrupt")
+source R from "lib.R" ("bad_raw")
+source Py from "lib.py" ("bad_bytes", "bad_numpy")
+
+data DNA = A 'A' | C 'C' | G 'G' | T 'T'
+
+corrupt :: [DNA] -> [DNA]
+bad_raw :: Int -> [DNA]
+bad_bytes :: Int -> [DNA]
+bad_numpy :: Int -> [DNA]
+
+corruptCpp :: [DNA] -> [DNA]
+corruptCpp xs = idrust (corrupt xs)
+
+badRawR :: Int -> [DNA]
+badRawR n = idrust (bad_raw n)
+
+badBytesPy :: Int -> [DNA]
+badBytesPy n = idrust (bad_bytes n)
+
+badNumpyPy :: Int -> [DNA]
+badNumpyPy n = idrust (bad_numpy n)

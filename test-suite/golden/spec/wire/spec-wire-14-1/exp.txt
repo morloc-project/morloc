@@ -1,0 +1,34 @@
+{"label":"x","odd":"\u0000a"}
+NUL in an R string refused
+"GATTACA"
+"CCGA"
+"T"
+null
+"G"
+{"name":"r3","bases":"TA"}
+"\u0000\"\\aÿ"
+4
+"CTAATGT"
+4
+"CTAATGT"
+4
+"CTAATGT"
+"GATTACA"
+"TTGA"
+"C"
+null
+"A"
+{"name":"r2","bases":"GG"}
+"\u0000\"\\aÿ"
+3
+"GATTACA"
+"ACGT"
+short vector refused
+"G"
+null
+"T"
+{"name":"r1","bases":"CAT"}
+"\u0000\"\\aÿ"
+"0123456789abcdefgh"
+3
+"TTAG"

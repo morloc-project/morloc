@@ -228,7 +228,8 @@ Code: conforms 2026-11-18
 
 A `data` type whose constructors take no arguments is an `enum.Enum`
 subclass named for the type, with one member per constructor, named for it,
-whose value is its tag (its position in the declaration): `Base.A`. Any
+whose value is its tag (its position in the declaration; for an alphabet,
+its symbol's byte): `Base.A`. Any
 other `data` type `D` is a class `D` whose constructors are attributes of
 it: a constructor `C` with fields is a frozen, slotted dataclass `D.C`,
 subclass of `D`, with positional fields `f0 ... fn`; one with no fields is
@@ -288,3 +289,16 @@ written type of that name.
 
 Why: converting in the node copies nothing the field does not need, and
 converting once is what makes the size of a write the size written.
+
+### GEN-15 An alphabet's native form is its symbols
+Intent: proposed
+Code: conforms 2026-12-08
+
+A value of an alphabet (SUM-8) is held as its symbol's byte. In Rust it is
+a `#[repr(u8)]` enum, and in C++ an `enum class D : uint8_t`, each
+constructor's discriminant its symbol. In Python it is a member of the
+type's `enum.Enum` (GEN-12), a `[D]` a list of members and a `Vector n D`
+a numpy `uint8` array of the symbols. In R it is a `raw` of length one, and
+every list of them a `raw` vector. A value a language writes that is not a
+symbol is refused (WIRE-15); in Python a `bytes`, `bytearray` or numpy array
+of `uint8` may stand for a `[D]`.

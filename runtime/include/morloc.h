@@ -235,6 +235,12 @@ typedef struct Schema {
     void* converted;        // the runtime's own forms of this schema; opaque
 } Schema;
 
+// FMT-14: whether byte `b` is a symbol of the alphabet `s`, whose offsets
+// hold the 256-bit symbol set as four 64-bit words.
+static inline bool morloc_alphabet_has(const Schema* s, uint8_t b) {
+    return ((uint64_t)s->offsets[b >> 6] >> (b & 63)) & 1;
+}
+
 // Variable-length array in voidstar representation.
 typedef struct Array {
     size_t size;

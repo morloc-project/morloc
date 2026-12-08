@@ -1312,10 +1312,6 @@ schemaOfHeld m lang ast = case unpack ast of
 -- native types, or the nexus, which holds only the wire form.
 data WireTarget = ForPool Lang | ForNexus
 
--- | Whether a pool's language binding reads alphabet values (FMT-14).
-alphabetPool :: Lang -> Bool
-alphabetPool lang = langName lang == "rust"
-
 -- | The serial form of a value a pool holds.
 makeSerialAST :: Int -> Lang -> TypeF -> MorlocMonad SerialAST
 makeSerialAST m lang = toWire (ForPool lang) m
@@ -1433,12 +1429,7 @@ buildWire target m anc0 t0 = do
       let arms = case TE.enumArms gscope (TE.whnf gscope (VarU gv)) of
             Just declared -> declared
             Nothing -> ns
-      case (target, arms) of
-        (ForPool lang, EnumSymbols _) | not (alphabetPool lang) ->
-          MM.throwSourcedError m $
-            "the alphabet" <+> squotes (pretty gv) <+> "cannot yet cross into a pool of language"
-              <+> squotes (pretty (langName lang)) <> "; only Rust pools and the nexus read alphabets"
-        _ -> return (SerialEnum v ps arms)
+      return (SerialEnum v ps arms)
     -- Cycle detection at the VariantF entry, as for NamF. A constructor
     -- field naming the type being lowered is the self-referential back-edge,
     -- and it is representable precisely because the payload sits behind a

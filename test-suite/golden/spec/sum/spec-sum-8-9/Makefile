@@ -1,7 +1,5 @@
 all:
 	rm -f obs.txt *.err
-	rm -rf nexus nexus-build; morloc make -o nexus neg_01_py_pool.loc > /dev/null 2> neg_01_py_pool.err; echo "neg_01_py_pool.loc $$? $$(grep -c -F 'cross into a pool of language' neg_01_py_pool.err)" >> obs.txt
-	rm -rf nexus nexus-build; morloc make -o nexus neg_02_cpp_pool.loc > /dev/null 2> neg_02_cpp_pool.err; echo "neg_02_cpp_pool.loc $$? $$(grep -c -F 'cross into a pool of language' neg_02_cpp_pool.err)" >> obs.txt
 	rm -rf nexus nexus-build; morloc make -o nexus neg_03_form_list.loc > /dev/null 2> neg_03_form_list.err; echo "neg_03_form_list.loc $$? $$(grep -c -F 'is one item' neg_03_form_list.err)" >> obs.txt
 	rm -rf nexus nexus-build; morloc make -o nexus neg_04_many.loc > /dev/null 2> neg_04_many.err; echo "neg_04_many.loc $$? $$(grep -c -F 'is one item' neg_04_many.err)" >> obs.txt
 	rm -rf nexus nexus-build; morloc make -o nexus neg_05_check.loc > /dev/null 2> neg_05_check.err; echo "neg_05_check.loc $$? $$(grep -c -F 'does not apply to an alphabet' neg_05_check.err)" >> obs.txt

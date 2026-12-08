@@ -587,6 +587,8 @@ static int schema_to_npy_type(morloc_serial_type type) {
         case MORLOC_UINT8:   return NPY_UINT8;
         // An enum is a tag byte, so it maps to uint8 like any other.
         case MORLOC_ENUM:    return NPY_UINT8;
+        // An alphabet value is its symbol's byte (FMT-14).
+        case MORLOC_ALPHABET: return NPY_UINT8;
         case MORLOC_UINT16:  return NPY_UINT16;
         case MORLOC_UINT32:  return NPY_UINT32;
         case MORLOC_UINT64:  return NPY_UINT64;
@@ -600,7 +602,6 @@ static int schema_to_npy_type(morloc_serial_type type) {
         case MORLOC_OPTIONAL:
         case MORLOC_INT:
         case MORLOC_TABLE:
-        case MORLOC_ALPHABET:
         case MORLOC_RECUR:
         case MORLOC_IFILE:
         case MORLOC_OSTREAM:
@@ -623,7 +624,8 @@ typedef enum {
     BYTE_ELEM_NONE, // not a one-byte kind
     BYTE_ELEM_ANY,  // every byte is a value
     BYTE_ELEM_BOOL, // 0 or 1
-    BYTE_ELEM_TAG   // below the schema's constructor count
+    BYTE_ELEM_TAG,  // below the schema's constructor count
+    BYTE_ELEM_SYM   // a symbol of the schema's alphabet (FMT-14)
 } byte_elem_t;
 
 static byte_elem_t byte_elem_kind(morloc_serial_type type) {
@@ -635,6 +637,8 @@ static byte_elem_t byte_elem_kind(morloc_serial_type type) {
             return BYTE_ELEM_BOOL;
         case MORLOC_ENUM:
             return BYTE_ELEM_TAG;
+        case MORLOC_ALPHABET:
+            return BYTE_ELEM_SYM;
         case MORLOC_NIL:
         case MORLOC_SINT16:
         case MORLOC_SINT32:
@@ -651,7 +655,6 @@ static byte_elem_t byte_elem_kind(morloc_serial_type type) {
         case MORLOC_OPTIONAL:
         case MORLOC_INT:
         case MORLOC_TABLE:
-        case MORLOC_ALPHABET:
         case MORLOC_RECUR:
         case MORLOC_IFILE:
         case MORLOC_OSTREAM:
@@ -730,6 +733,17 @@ static int check_byte_elements(const Schema* elem, const unsigned char* bytes, s
             limit = elem->size;
             what = "constructor tag";
             break;
+        case BYTE_ELEM_SYM:
+            // WIRE-15
+            for (size_t i = 0; i < n; i++) {
+                if (!morloc_alphabet_has(elem, bytes[i])) {
+                    PyErr_Format(PyExc_ValueError,
+                        "element %zu has byte value %u, which is not a symbol of its alphabet",
+                        i, (unsigned)bytes[i]);
+                    return -1;
+                }
+            }
+            return 0;
         default:
             PyErr_Format(PyExc_RuntimeError, "unknown byte element kind for schema type %d", (int)elem->type);
             return -1;
@@ -901,8 +915,10 @@ static PyObject* py_class_registry = NULL;
 // qualified class name: an enumeration's members, or per constructor its
 // class and, for one with fields, each field's slot offset.
 typedef struct py_data {
-    int kind;               // 0 an enum.Enum, 1 a class per constructor
+    int kind;               // 0 an enum.Enum, 1 a class per constructor, 2 an alphabet's enum.Enum
     size_t n;
+    uint8_t symbols[256];   // an alphabet's members' bytes, in tag order
+    int16_t by_symbol[256]; // an alphabet's member position by byte, -1 for a non-symbol
     PyObject** items;       // members, or classes (fields) and instances (none)
     PyTypeObject** types;   // each constructor's class
     size_t* nfields;
@@ -926,7 +942,24 @@ static py_data_t* py_data_of(py_walk_t* w, const Schema* schema) {
     }
     py_data_t* d = (py_data_t*)PyCapsule_GetPointer(cap, NULL);
     if (d == NULL) return NULL;
-    if (d->n != schema->size) {
+    if (schema->type == MORLOC_ALPHABET) {
+        bool same = d->kind == 2;
+        size_t count = 0;
+        for (size_t b = 0; same && b < 256; b++) {
+            bool sym = morloc_alphabet_has(schema, (uint8_t)b);
+            count += sym;
+            same = sym == (d->by_symbol[b] >= 0);
+        }
+        if (!same || count != d->n) {
+            PyErr_Format(PyMorlocInternalError, "the alphabet %s has registered members other than its schema's symbols",
+                         schema->hint);
+            return NULL;
+        }
+    } else if (d->kind == 2) {
+        PyErr_Format(PyMorlocInternalError, "the `data` type %s is registered as an alphabet, but its schema is not one",
+                     schema->hint);
+        return NULL;
+    } else if (d->n != schema->size) {
         PyErr_Format(PyMorlocInternalError, "the `data` type %s has %zu registered constructors, its schema %zu",
                      schema->hint, d->n, schema->size);
         return NULL;
@@ -944,20 +977,21 @@ static py_data_t* py_data_of(py_walk_t* w, const Schema* schema) {
 static ssize_t py_data_tag(py_data_t* d, const Schema* schema, PyObject* obj) {
     if (d->n > 16) {
         // Many constructors: read the tag the member or class carries.
-        PyObject* t = d->kind == 0 ? PyObject_GetAttrString(obj, "_value_")
+        PyObject* t = d->kind != 1 ? PyObject_GetAttrString(obj, "_value_")
                                    : PyObject_GetAttrString((PyObject*)Py_TYPE(obj), "_mlc_tag");
         if (t != NULL) {
             long tag = PyLong_Check(t) ? PyLong_AsLong(t) : -1;
             Py_DECREF(t);
+            if (d->kind == 2) tag = (tag >= 0 && tag < 256) ? d->by_symbol[tag] : -1;
             if (tag >= 0 && (size_t)tag < d->n
-                && (d->kind == 0 ? obj == d->items[tag] : Py_TYPE(obj) == d->types[tag])) {
+                && (d->kind != 1 ? obj == d->items[tag] : Py_TYPE(obj) == d->types[tag])) {
                 return (ssize_t)tag;
             }
         }
         PyErr_Clear();
     } else {
         for (size_t i = 0; i < d->n; i++) {
-            if (d->kind == 0 ? obj == d->items[i] : Py_TYPE(obj) == d->types[i]) return (ssize_t)i;
+            if (d->kind != 1 ? obj == d->items[i] : Py_TYPE(obj) == d->types[i]) return (ssize_t)i;
         }
     }
     PyErr_Format(PyExc_TypeError, "Expected a value of the `data` type %s, but got %s",
@@ -997,7 +1031,7 @@ static PyObject* pybinding__register_data(PyObject* self, PyObject* args) {
     int kind;
     PyObject* items;
     if (!PyArg_ParseTuple(args, "siO!", &hint, &kind, &PyTuple_Type, &items)) return NULL;
-    if (kind != 0 && kind != 1) {
+    if (kind != 0 && kind != 1 && kind != 2) {
         PyErr_Format(PyExc_ValueError, "register_data: unknown kind %d", kind);
         return NULL;
     }
@@ -1006,6 +1040,12 @@ static PyObject* pybinding__register_data(PyObject* self, PyObject* args) {
     if (d == NULL) return PyErr_NoMemory();
     d->kind = kind;
     d->n = n;
+    for (size_t b = 0; b < 256; b++) d->by_symbol[b] = -1;
+    if (kind == 2 && n > 256) {
+        PyErr_Format(PyExc_ValueError, "register_data: the alphabet %s has %zu members", hint, n);
+        free(d);
+        return NULL;
+    }
     d->items = (PyObject**)calloc(n ? n : 1, sizeof(PyObject*));
     d->types = (PyTypeObject**)calloc(n ? n : 1, sizeof(PyTypeObject*));
     d->nfields = (size_t*)calloc(n ? n : 1, sizeof(size_t));
@@ -1048,6 +1088,19 @@ static PyObject* pybinding__register_data(PyObject* self, PyObject* args) {
             }
         } else {
             d->types[i] = Py_TYPE(item);
+        }
+        if (kind == 2) {
+            PyObject* v = PyObject_GetAttrString(item, "_value_");
+            long b = (v != NULL && PyLong_Check(v)) ? PyLong_AsLong(v) : -1;
+            Py_XDECREF(v);
+            if (b < 0 || b > 255 || d->by_symbol[b] != -1) {
+                PyErr_Clear();
+                PyErr_Format(PyExc_ValueError, "register_data: member %zu of the alphabet %s is not a distinct byte", i, hint);
+                py_data_free(d);
+                return NULL;
+            }
+            d->symbols[i] = (uint8_t)b;
+            d->by_symbol[b] = (int16_t)i;
         }
     }
     if (py_data_registry == NULL) {
@@ -1478,6 +1531,7 @@ static int py_size_step(py_walk_t* w, const Schema* schema, PyObject* obj, size_
         case MORLOC_FLOAT32:
         case MORLOC_FLOAT64:
         case MORLOC_ENUM:
+        case MORLOC_ALPHABET:
             w->total += (ssize_t)schema->width;
             return 0;
         case MORLOC_INT: {
@@ -1561,6 +1615,7 @@ static int py_size_step(py_walk_t* w, const Schema* schema, PyObject* obj, size_
                         case MORLOC_FLOAT32:
                         case MORLOC_FLOAT64:
                         case MORLOC_ENUM:
+                        case MORLOC_ALPHABET:
                             w->total += (ssize_t)(list_size * element_width);
                             return 0;
                         case MORLOC_IFILE:
@@ -1597,7 +1652,6 @@ static int py_size_step(py_walk_t* w, const Schema* schema, PyObject* obj, size_
                         case MORLOC_OPTIONAL:
                         case MORLOC_INT:
                         case MORLOC_TABLE:
-                        case MORLOC_ALPHABET:
                         case MORLOC_RECUR:
                         case MORLOC_VARIANT:
                         default:
@@ -1637,7 +1691,7 @@ static int py_size_step(py_walk_t* w, const Schema* schema, PyObject* obj, size_
                 } else if (PyBytes_Check(obj) || PyByteArray_Check(obj)) {
                     if (schema->type == MORLOC_ARRAY && !bytes_fit_elements(element_schema)) {
                         PyRAISE("bytes can stand for a list only of one-byte elements "
-                                "(U8, I8, Bool or an enum)");
+                                "(U8, I8, Bool, an enum or an alphabet)");
                     }
                     w->total += (ssize_t)(PyBytes_Check(obj) ? PyBytes_GET_SIZE(obj)
                                                              : PyByteArray_GET_SIZE(obj));
@@ -1761,7 +1815,6 @@ static int py_size_step(py_walk_t* w, const Schema* schema, PyObject* obj, size_
         }
 
         case MORLOC_TABLE:
-        case MORLOC_ALPHABET:
         case MORLOC_RECUR:
         default:
             PyRAISE("Unsupported schema type %d in calc_required_size", (int)schema->type);
@@ -1893,6 +1946,16 @@ static int py_write_step(py_walk_t* w, const Schema* schema, void* dest, PyObjec
             ssize_t tag = py_data_tag(ed, schema, obj);
             if (tag < 0) goto error;
             *(uint8_t*)dest = (uint8_t)tag;
+            break;
+        }
+        case MORLOC_ALPHABET: {
+            // A member of the alphabet's enum.Enum, written as its symbol
+            // (FMT-14).
+            py_data_t* ad = py_data_of(w, schema);
+            if (ad == NULL) goto error;
+            ssize_t at = py_data_tag(ad, schema, obj);
+            if (at < 0) goto error;
+            *(uint8_t*)dest = ad->symbols[at];
             break;
         }
         case MORLOC_UINT16:
@@ -2050,7 +2113,7 @@ static int py_write_step(py_walk_t* w, const Schema* schema, void* dest, PyObjec
                     if (schema->type == MORLOC_ARRAY) {
                         if (!bytes_fit_elements(element_schema)) {
                             PyRAISE("bytes can stand for a list only of one-byte elements "
-                                    "(U8, I8, Bool or an enum)");
+                                    "(U8, I8, Bool, an enum or an alphabet)");
                         }
                         if (check_byte_elements(element_schema, (const unsigned char*)mutable_data, (size_t)size) != 0) {
                             goto error;
@@ -2281,7 +2344,6 @@ static int py_write_step(py_walk_t* w, const Schema* schema, void* dest, PyObjec
             break;
 
         case MORLOC_TABLE:
-        case MORLOC_ALPHABET:
         case MORLOC_RECUR:
         default:
             PyRAISE("Unsupported schema type %d in to_voidstar_inner", (int)schema->type);
@@ -2509,6 +2571,19 @@ static int py_read_step(py_walk_t* w, const Schema* schema, const void* data, si
             Py_INCREF(obj);
             break;
         }
+        case MORLOC_ALPHABET: {
+            py_data_t* ad = py_data_of(w, schema);
+            if (ad == NULL) goto error;
+            uint8_t sym = *(const uint8_t*)data;
+            if (ad->by_symbol[sym] < 0) {
+                PyErr_Format(reading_runtime_value ? PyMorlocInternalError : PyExc_RuntimeError,
+                    "byte %u is not a symbol of the alphabet %s", (unsigned)sym, schema->hint);
+                goto error;
+            }
+            obj = ad->items[ad->by_symbol[sym]];
+            Py_INCREF(obj);
+            break;
+        }
         case MORLOC_UINT16:
             obj = PyLong_FromUnsignedLong(*(uint16_t*)data);
             break;
@@ -2608,6 +2683,22 @@ static int py_read_step(py_walk_t* w, const Schema* schema, const void* data, si
             if (array->size != 0) {
                 absptr = PyTRY_READ(resolve_array, array->data, array->size, width, space);
             }
+            // WIRE-15: every native form of an alphabet sequence holds only
+            // symbols, including the views and copies below.
+            if (element_schema->type == MORLOC_ALPHABET && array->size != 0
+                && check_byte_elements(element_schema, (const unsigned char*)absptr, array->size) != 0) {
+                if (reading_runtime_value) {
+                    PyObject *etype, *evalue, *etb;
+                    PyErr_Fetch(&etype, &evalue, &etb);
+                    PyObject* msg = evalue ? PyObject_Str(evalue) : NULL;
+                    PyErr_Format(PyMorlocInternalError, "%s", msg ? PyUnicode_AsUTF8(msg) : "a non-symbol in an alphabet sequence");
+                    Py_XDECREF(msg);
+                    Py_XDECREF(etype);
+                    Py_XDECREF(evalue);
+                    Py_XDECREF(etb);
+                }
+                goto error;
+            }
             // The "numpy.ndarray" hint is authoritative: the user wants a
             // NumPy array, regardless of element type. For fixed-width
             // primitive elements we use the natural dtype (zero-copy / fast
@@ -2690,7 +2781,7 @@ static int py_read_step(py_walk_t* w, const Schema* schema, const void* data, si
                 if (!bytes_fit_elements(element_schema)) {
                     PyErr_SetString(PyExc_TypeError,
                         "a list mapped to bytearray must have one-byte elements "
-                        "(U8, I8, Bool or an enum)");
+                        "(U8, I8, Bool, an enum or an alphabet)");
                     goto error;
                 }
                 obj = PyByteArray_FromStringAndSize((const char*)absptr, array->size);
@@ -2834,7 +2925,6 @@ static int py_read_step(py_walk_t* w, const Schema* schema, const void* data, si
             return py_read_child(w, schema->parameters[0], inner_abs, slot_kind, parent, slot, key);
         }
         case MORLOC_TABLE:
-        case MORLOC_ALPHABET:
         case MORLOC_RECUR:
         default:
             PyRAISE("Unsupported schema type %d in from_voidstar", (int)schema->type);

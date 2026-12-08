@@ -1,5 +1,14 @@
 # Flaky tests
 
+- **A Nat decision property failed once.** [reproduced once, 2026-12-08]
+  Possibly violates DIM-7. NatDecideTests.hs `prop_int_holds_sound`
+  ("with Int variables, a holds verdict is satisfied") failed in one
+  `test-suite/run unit` run; its counterexample and seed were not kept.
+  Five reruns and one run of 20000 cases passed. Either the decision
+  procedure answers holds for an unsatisfied constraint on rare inputs, or
+  the property's generator or evaluator is wrong there. Next step: run it
+  with a large `--quickcheck-tests` and varying `--quickcheck-replay`
+  seeds until it fails, and keep the shrunk counterexample.
 - **A closed pipe reader's fd is reused by another test.** [reproduced once,
   2026-12-08; read] packet_ffi.rs `a_closed_reader_is_reported_without_an_error_message`
   closes the pipe's read end and expects the next write to report

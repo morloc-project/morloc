@@ -728,6 +728,13 @@ void mlc_leaf_write(void* dest, W& w, const Schema* schema, const T& data) {
                 throw std::runtime_error("an enum tag names no constructor of its type");
             }
             *((uint8_t*)dest) = static_cast<uint8_t>(tag);
+        } else if (schema->type == MORLOC_ALPHABET) {
+            // WIRE-15: an alphabet value is its symbol (FMT-14).
+            long long sym = static_cast<long long>(static_cast<std::underlying_type_t<T>>(data));
+            if (!(sym >= 0 && sym <= 255 && morloc_alphabet_has(schema, static_cast<uint8_t>(sym)))) {
+                throw std::runtime_error("a value is not a symbol of its alphabet");
+            }
+            *((uint8_t*)dest) = static_cast<uint8_t>(sym);
         } else {
             mlc_leaf_write(dest, w, schema, static_cast<std::underlying_type_t<T>>(data));
         }
@@ -829,6 +836,13 @@ T mlc_leaf_read(const Schema* schema, const void* data, morloc_space_t space) {
                 throw std::runtime_error("an enum tag names no constructor of its type");
             }
             return static_cast<T>(tag);
+        }
+        if (schema->type == MORLOC_ALPHABET) {
+            uint8_t sym = *(const uint8_t*)data;
+            if (!morloc_alphabet_has(schema, sym)) {
+                throw std::runtime_error("a byte read is not a symbol of its alphabet");
+            }
+            return static_cast<T>(sym);
         }
         return static_cast<T>(mlc_leaf_read<std::underlying_type_t<T>>(schema, data, space));
     } else {
