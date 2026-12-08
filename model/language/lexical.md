@@ -13,12 +13,14 @@ begins with `--` (OP-1).
 
 ### LEX-2 The case of a name's first character fixes its class
 Intent: proposed
-Code: conforms 2026-10-21
+Tests: spec-lex-2-1
+Code: conforms 2026-12-08
 
 A name starts with a letter or `_` and continues with letters, digits, `_`
 and `'`. Lowercase or `_` first: a term or a type variable. Uppercase
 first: a type, a constructor, a class or a kind. A lone `_` is a wildcard.
-`'name` is a tick name, used only in type-level label lists.
+`'name` is a tick name, used only in type-level label lists; its name has
+no `'`, and a closing quote makes it a character literal (LIT-7).
 
 ### LEX-3 Keywords are reserved
 Intent: proposed

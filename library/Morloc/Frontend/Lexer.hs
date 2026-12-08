@@ -22,12 +22,13 @@ module Morloc.Frontend.Lexer
   ) where
 
 import Morloc.Data.Zip (mapIndexed, zipSame)
-import Data.Char (isAlpha, isAlphaNum, isDigit, isHexDigit, isLower, isOctDigit, isUpper)
+import Data.Char (digitToInt, isAlpha, isAlphaNum, isDigit, isHexDigit, isLower, isOctDigit, isUpper, ord)
 import Data.List (find)
 import Data.Maybe (fromMaybe)
 import qualified Data.Map.Strict as Map
 import Data.Scientific (Scientific)
 import Data.Text (Text)
+import Data.Word (Word8)
 import qualified Data.Text as T
 import Morloc.Frontend.Token
 
@@ -168,6 +169,7 @@ rejectGluedDots = go Nothing Nothing HeaderNone False []
       TokString _ -> True
       TokStringEnd _ -> True
       TokTickName _ -> True
+      TokChar _ -> True
       TokBacktickName _ -> True
       TokTrue -> True
       TokFalse -> True
@@ -316,17 +318,27 @@ lexOne st@(LexState input pos toks _) = case input of
                       , lsTokens = Located pos (TokBacktickName name) fullTxt : toks
                       }
           _ -> Left (LexError pos "unterminated backtick-quoted name")
+  -- A character literal (LIT-7), after the triple quote and before the
+  -- tick name it would otherwise begin.
+  '\'' : rest
+    | Just (_, _, c : _) <- charLiteral rest
+    , isAlphaNum c || c == '_' || c == '\'' ->
+        Left (LexError pos "a character literal holds one character")
+    | Just (b, body, after) <- charLiteral rest ->
+        Right st { lsInput = after, lsPos = advanceCol pos (2 + length body)
+                 , lsTokens = Located pos (TokChar b) (T.pack ('\'' : body ++ "'")) : toks }
+    | Just why <- charLiteralFault rest -> Left (LexError pos why)
   -- Tick-prefix type-level Str literal: 'identifier (e.g. 'x, 'col_name).
-  -- Must come AFTER triple-quote check so that '''abc''' lexes as a
-  -- multiline string rather than a tick-name followed by operators.
-  -- The identifier follows the same character set as regular morloc
-  -- identifiers (alpha/digit/underscore/prime).
+  -- The identifier is a morloc identifier without primes, so that 'AB'
+  -- is a malformed character literal rather than a tick name.
   '\'' : c : rest | isAlpha c || c == '_' ->
-    let (word, rest') = span (\x -> isAlphaNum x || x == '\'' || x == '_') (c : rest)
+    let (word, rest') = span (\x -> isAlphaNum x || x == '_') (c : rest)
         name = T.pack word
         len = 1 + length word
-     in Right st { lsInput = rest', lsPos = advanceCol pos len
-                 , lsTokens = Located pos (TokTickName name) (T.cons '\'' name) : toks }
+     in case rest' of
+          '\'' : _ -> Left (LexError pos "a character literal holds one character")
+          _ -> Right st { lsInput = rest', lsPos = advanceCol pos len
+                        , lsTokens = Located pos (TokTickName name) (T.cons '\'' name) : toks }
   -- Double-quoted strings (with interpolation support)
   '"' : rest -> lexStringLit pos (Quote "\"" False) rest st
   -- Numbers: try hex, octal, binary first, then decimal/float
@@ -788,6 +800,7 @@ isOperandFinishing TokStringEnd{} = True
 isOperandFinishing TokLowerName{} = True
 isOperandFinishing TokUpperName{} = True
 isOperandFinishing TokTickName{} = True
+isOperandFinishing TokChar{} = True
 isOperandFinishing TokIntrinsic{} = True
 isOperandFinishing TokRParen = True
 isOperandFinishing TokRBracket = True
@@ -1355,3 +1368,39 @@ insertLayoutWith forced toks = beginTopLevel toks
             (Located pp _ _ : _) -> pp
             [] -> Pos 1 1 ""
        in Located p TokVRBrace "" : closingBraces cs rest
+
+-- | The byte a character literal denotes, its text between the quotes, and
+-- the input after its closing quote (LIT-7).
+charLiteral :: String -> Maybe (Word8, String, String)
+charLiteral input = case input of
+  '\\' : 'x' : h1 : h2 : '\'' : after
+    | isHexDigit h1 && isHexDigit h2 ->
+        Just (fromIntegral (16 * digitToInt h1 + digitToInt h2), ['\\', 'x', h1, h2], after)
+  '\\' : e : '\'' : after
+    | Just b <- lookup e escapes -> Just (b, ['\\', e], after)
+  c : '\'' : after
+    | c `notElem` ("\'\\\n" :: String) && ord c <= 0xFF -> Just (fromIntegral (ord c), [c], after)
+  _ -> Nothing
+  where
+    escapes = [('0', 0), ('n', 10), ('r', 13), ('t', 9), ('\\', 92), ('\'', 39)]
+
+-- | Why a quote that opens no character literal is an error, if it is one:
+-- an escape or a character the literal cannot hold. A quote before a
+-- name is a tick name, and before a third quote a string.
+charLiteralFault :: String -> Maybe String
+charLiteralFault input = case input of
+  '\'' : _ -> Just "a character literal holds one character"
+  '\\' : _ : more
+    | '\'' `elem` takeWhile (/= '\n') more -> Just "a character literal holds one character"
+  '\\' : 'x' : h1 : h2 : _
+    | isHexDigit h1 && isHexDigit h2 -> Just unclosed
+  '\\' : e : _
+    | e `elem` ("0nrt\\'" :: String) -> Just unclosed
+  '\\' : _ -> Just "a character literal escape is one of \\xHH \\0 \\n \\r \\t \\\\ \\'"
+  c : '\'' : _ | ord c > 0xFF -> Just "a character literal is at most U+00FF"
+  c : more
+    | not (isAlpha c || c == '_' || c == '\n')
+    , '\'' `elem` takeWhile (/= '\n') more -> Just "a character literal holds one character"
+  _ -> Nothing
+  where
+    unclosed = "a character literal is missing its closing quote"

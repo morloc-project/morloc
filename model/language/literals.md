@@ -60,3 +60,17 @@ Code: conforms 2026-10-21
 `(e1, ..., en)` with n >= 2 a tuple of arity n, `()` the unit value. A record
 literal `{k1 = e1, ...}` names every field of its record exactly once, in any
 order, and its record type comes from context.
+
+### LIT-7 A character literal is one byte
+Intent: ruled 2026-12-07
+Tests: spec-lit-7-1, spec-lit-7-2, spec-lit-7-3
+Code: conforms 2026-12-08
+
+`'c'` is one character other than `'`, `\` and a newline, or one of the
+escapes `\xHH \0 \n \r \t \\ \'`, where `\xHH` takes exactly two hex
+digits. Its code point must be at most U+00FF, and the literal is that
+byte. It is not an expression. Anything else between single quotes,
+or a literal directly followed by a name character or a quote, is a
+lexical error; a quote directly after a name belongs to the name (LEX-2). A quote that opens no character literal keeps its other
+meanings: a triple quote opens a string (LIT-5), and a quote before a name
+is a tick name (LEX-2).

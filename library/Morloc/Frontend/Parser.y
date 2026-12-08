@@ -151,6 +151,7 @@ import qualified Morloc.BaseTypes as BT
   INTERPCLOSE { Located _ TokInterpClose _ }
   INTRINSIC  { Located _ (TokIntrinsic _) _ }
   TICKNAME   { Located _ (TokTickName _) _ }
+  CHAR       { Located _ (TokChar _) _ }
   BACKTICK   { Located _ (TokBacktickName _) _ }
   ';'        { Located _ TokSemicolon _ }
   '%inline'  { Located _ TokPragmaInline _ }
