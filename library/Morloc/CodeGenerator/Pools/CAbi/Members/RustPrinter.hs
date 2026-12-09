@@ -570,6 +570,26 @@ printRustEnum name arms =
     , "pub enum" <+> name <+> "{"
     , indent 4 (vsep [pretty c <+> "=" <+> pretty i <> "," | (c, i) <- armTags arms])
     , "}"
+    , "impl" <+> name <+> "{"
+    , indent 4 $ vsep
+        [ "/// A sequence of values as the bytes it is stored as, without a copy."
+        , "pub fn as_bytes(xs: &[Self]) -> &[u8] {"
+        , indent 4 "unsafe { ::core::slice::from_raw_parts(xs.as_ptr() as *const u8, xs.len()) }"
+        , "}"
+        , "/// Bytes as a sequence of values, without a copy; Err gives the"
+        , "/// position of the first byte that is no value's."
+        , "pub fn from_bytes(bs: &[u8]) -> Result<&[Self], usize> {"
+        , indent 4 $ vsep
+            [ "match bs.iter().position(|b| !matches!(*b," <+> hsep (punctuate " |" [pretty i | (_, i) <- armTags arms]) <> ")) {"
+            , indent 4 $ vsep
+                [ "Some(i) => Err(i),"
+                , "None => Ok(unsafe { ::core::slice::from_raw_parts(bs.as_ptr() as *const Self, bs.len()) }),"
+                ]
+            , "}"
+            ]
+        , "}"
+        ]
+    , "}"
     ]
 
 -- | Emit a Rust @enum@ for a payload-bearing @data@ type, with one

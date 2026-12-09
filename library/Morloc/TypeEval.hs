@@ -48,7 +48,6 @@ module Morloc.TypeEval
   ) where
 
 import Morloc.Data.Zip (indexed, zipExact, zipSame)
-import Data.Either (isLeft)
 import qualified Data.List as DL
 import qualified Data.Set as Set
 import Morloc.Data.Doc

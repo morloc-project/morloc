@@ -21,7 +21,6 @@ import Data.Foldable (toList)
 import Morloc.Data.Zip (indexed, zipExact, zipPrefix, zipSame, zipSameNE, zipWithSame)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import qualified Data.List as List
-import qualified Data.List.NonEmpty as NE
 import Data.Text (Text)
 import qualified Data.Text as MT
 import qualified Morloc.BaseTypes as BT

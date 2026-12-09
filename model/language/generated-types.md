@@ -292,11 +292,14 @@ converting once is what makes the size of a write the size written.
 
 ### GEN-15 An alphabet's native form is its symbols
 Intent: proposed
+Tests: spec-gen-15-1
 Code: conforms 2026-12-08
 
 A value of an alphabet (SUM-8) is held as its symbol's byte. In Rust it is
 a `#[repr(u8)]` enum, and in C++ an `enum class D : uint8_t`, each
-constructor's discriminant its symbol. In Python it is a member of the
+constructor's discriminant its symbol. A Rust `D` has `D::as_bytes(&[D]) ->
+&[u8]` and `D::from_bytes(&[u8]) -> Result<&[D], usize>`, the second giving
+the position of the first byte that is not a symbol; neither copies. In Python it is a member of the
 type's `enum.Enum` (GEN-12), a `[D]` a list of members and a `Vector n D`
 a numpy `uint8` array of the symbols. In R it is a `raw` of length one, and
 every list of them a `raw` vector. A value a language writes that is not a

@@ -106,7 +106,7 @@ import qualified Data.Set as Set
 import qualified Data.Sequence as Seq
 import Data.List.NonEmpty (NonEmpty)
 import Morloc.CodeGenerator.Namespace
-import Morloc.CodeGenerator.Serial (Unpacked, closedLayer, containsFunF, generatedObject, isSerializable, serialAstToNativeType, serialAstToType, makeSerialAST, makeWireSerialAST, wireSchemaOf, unpackedAsTypeF, wireNodes)
+import Morloc.CodeGenerator.Serial (Unpacked, closedLayer, containsFunF, generatedObject, isSerializable, serialAstToNativeType, serialAstToType, makeWireSerialAST, wireSchemaOf, unpackedAsTypeF, wireNodes)
 import Morloc.Data.Doc
 import Morloc.Data.Text (Text)
 import qualified Morloc.Data.Text as MT
