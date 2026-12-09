@@ -838,11 +838,8 @@ T mlc_leaf_read(const Schema* schema, const void* data, morloc_space_t space) {
             return static_cast<T>(tag);
         }
         if (schema->type == MORLOC_ALPHABET) {
-            uint8_t sym = *(const uint8_t*)data;
-            if (!morloc_alphabet_has(schema, sym)) {
-                throw std::runtime_error("a byte read is not a symbol of its alphabet");
-            }
-            return static_cast<T>(sym);
+            // WIRE-15
+            return static_cast<T>(*(const uint8_t*)data);
         }
         return static_cast<T>(mlc_leaf_read<std::underlying_type_t<T>>(schema, data, space));
     } else {
@@ -968,7 +965,7 @@ struct mlc_is_unsigned_byte_enum<T, true>
 // alphabet `elem` (WIRE-15), an exception naming the first that is not.
 // False for any other element and for a short run, which the per-element
 // path handles.
-inline bool mlc_check_byte_run(const Schema* elem, const uint8_t* bytes, size_t n, bool reading) {
+inline bool mlc_check_byte_run(const Schema* elem, const uint8_t* bytes, size_t n) {
     if (n < 64) return false;
     uint8_t ok[256];
     if (elem->type == MORLOC_ALPHABET) {
@@ -984,7 +981,7 @@ inline bool mlc_check_byte_run(const Schema* elem, const uint8_t* bytes, size_t 
         for (size_t i = 0; i < n; i++) {
             if (!ok[bytes[i]]) {
                 throw std::runtime_error(std::string(elem->type == MORLOC_ALPHABET
-                    ? (reading ? "a byte read is not a symbol of its alphabet" : "a value is not a symbol of its alphabet")
+                    ? "a value is not a symbol of its alphabet"
                     : "an enum tag names no constructor of its type")
                     + " (element " + std::to_string(i) + ", byte " + std::to_string(bytes[i]) + ")");
             }
@@ -1066,7 +1063,9 @@ bool mlc_read_leaf_run(const Schema* elem, const char* start, size_t n, std::vec
                 return false;
         }
     } else if constexpr (mlc_is_unsigned_byte_enum<ElemT>::value) {
-        if (width != 1 || !mlc_check_byte_run(elem, (const uint8_t*)start, n, true)) return false;
+        if (width != 1) return false;
+        // WIRE-15
+        if (elem->type != MORLOC_ALPHABET && !mlc_check_byte_run(elem, (const uint8_t*)start, n)) return false;
         if (n > 0) std::memcpy(out.data(), start, n);
         return true;
     } else {
@@ -1136,7 +1135,7 @@ bool mlc_write_leaf_run(const Schema* elem, char* start, const std::vector<ElemT
                 return false;
         }
     } else if constexpr (mlc_is_unsigned_byte_enum<ElemT>::value) {
-        if (width != 1 || !mlc_check_byte_run(elem, (const uint8_t*)(all.data() + from), n, false)) return false;
+        if (width != 1 || !mlc_check_byte_run(elem, (const uint8_t*)(all.data() + from), n)) return false;
         if (n > 0) std::memcpy(start, all.data() + from, n);
         return true;
     } else {
