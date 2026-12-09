@@ -1,0 +1,10 @@
+module main (total)
+
+import root-py
+
+--' Sum the numbers
+total ::
+  --' Numbers
+  --' @stdin
+  [Int] -> Int
+total xs = sum xs

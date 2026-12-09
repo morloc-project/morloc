@@ -29,8 +29,10 @@ pub enum OutputFormat {
     /// Comma-separated values: a table, or a list of records (CLI-17).
     Csv,
     /// Verbatim bytes: string or byte-vector bodies with no framing or JSON
-    /// quoting.
+    /// quoting, as a `@render` handler or `@mime` value is written.
     Raw,
+    /// `-f raw`: a value `Schema::is_raw_value` admits, as its bytes (CLI-5).
+    RawValue,
 }
 
 #[derive(Debug, Clone)]
@@ -462,6 +464,20 @@ impl Drop for CRoot {
     fn drop(&mut self) {
         // SAFETY: the mirror is owned by this value and freed only here.
         unsafe { CSchema::free(self.0) }
+    }
+}
+
+const RAW_VALUE_TYPES: &str = "-f raw writes a Str, a list of fixed-width integers or an alphabet sequence";
+
+/// Why `-f raw` cannot write a result of `schema`, or None when it can
+/// (CLI-5); `streamed`, what the command streams, is refused.
+pub(crate) fn raw_form_refusal(schema: &Schema, type_desc: &str, streamed: Option<&str>) -> Option<String> {
+    if let Some(streamed) = streamed {
+        Some(format!("-f raw writes one value; this command streams `{streamed}`"))
+    } else if schema.is_raw_value() {
+        None
+    } else {
+        Some(format!("{RAW_VALUE_TYPES}, not `{type_desc}`"))
     }
 }
 
@@ -1295,7 +1311,13 @@ pub(crate) fn print_result_c(
                 }
             }
         }
-        OutputFormat::Raw => {
+        OutputFormat::Raw | OutputFormat::RawValue => {
+            if config.output_format == OutputFormat::RawValue
+                && !unsafe { morloc_runtime_types::cschema::CSchema::to_rust(schema) }.is_raw_value()
+            {
+                eprintln!("Error: {}", RAW_VALUE_TYPES);
+                process::clean_exit(1);
+            }
             if !config.keep_null
                 && unsafe { morloc_runtime_types::is_top_null(schema, ptr) }
             {
@@ -1603,6 +1625,18 @@ pub(crate) fn reply_is_peer_died(packet: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn raw_form_takes_strings_fixed_width_integer_lists_and_alphabet_sequences() {
+        use morloc_runtime_types::schema::parse_schema;
+        for ok in ["au1", "a:3u1", "aA4ACGT", "?au1", "?aA2AC", "s", "?s", "ai1", "au2", "ai4", "a:4u8", "?ai8"] {
+            assert_eq!(super::raw_form_refusal(&parse_schema(ok).unwrap(), "T", None), None, "{ok}");
+        }
+        for bad in ["aau1", "A4ACGT", "u1", "af8", "ab", "aas", "as", "j", "aj"] {
+            assert!(super::raw_form_refusal(&parse_schema(bad).unwrap(), "T", None).is_some(), "{bad}");
+        }
+        assert!(super::raw_form_refusal(&parse_schema("au1").unwrap(), "T", Some("[U8]")).is_some());
+    }
+
     use super::*;
 
     #[test]

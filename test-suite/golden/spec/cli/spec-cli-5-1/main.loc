@@ -1,0 +1,55 @@
+-- Spec CLI-5: `-f raw` writes a Str, a list of fixed-width integers or an
+-- alphabet sequence as its bytes, with nothing added, and is an error at
+-- any other result type and on a command that streams.
+module main (bytes, fixed, dna, maybeDna, text, ints, shorts, maybeWords, reals, nested, streamed)
+
+import root-py
+import root-cpp
+import vector-py
+
+data DNA = A 'A' | C 'C' | G 'G' | T 'T' | Nl '\n'
+
+bytes :: [U8] -> [U8]
+bytes xs = xs
+
+fixed :: Vector 3 U8 -> Vector 3 U8
+fixed xs = xs
+
+dna :: [DNA] -> [DNA]
+dna xs = idcpp xs
+
+maybeDna :: ?[DNA] -> ?[DNA]
+maybeDna x = x
+
+text :: Str -> Str
+text s = s
+
+ints :: [Int] -> [Int]
+ints xs = xs
+
+shorts :: [I16] -> [I16]
+shorts xs = idcpp xs
+
+maybeWords :: ?[U32] -> ?[U32]
+maybeWords xs = xs
+
+reals :: [F64] -> [F64]
+reals xs = xs
+
+--' Send two byte batches to a sink
+produce :: ([U8] -> <IO> ()) -> <IO> ()
+produce sink = do
+  _ <- sink (idcpp [65, 66])
+  sink (idcpp [67])
+
+nested :: [[U8]] -> [[U8]]
+nested xs = xs
+
+--' Every byte as one list
+gathered :: [U8] -> [U8]
+gathered xs = xs
+
+--' Stream byte batches
+--' @with --all=gathered
+streamed :: Int -> <IO> (Collect U8)
+streamed n = @collect produce

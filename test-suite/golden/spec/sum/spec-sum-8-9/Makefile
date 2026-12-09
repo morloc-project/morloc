@@ -7,7 +7,7 @@ all:
 	rm -rf nexus nexus-build; morloc make -o nexus neg_07_unroll.loc > /dev/null 2> neg_07_unroll.err; echo "neg_07_unroll.loc $$? $$(grep -c -F 'does not apply to an alphabet' neg_07_unroll.err)" >> obs.txt
 	rm -rf nexus nexus-build; morloc make -o nexus neg_08_native.loc > /dev/null 2> neg_08_native.err; echo "neg_08_native.loc $$? $$(grep -c -F 'form of its own' neg_08_native.err)" >> obs.txt
 	rm -rf nexus nexus-build; morloc make -o nexus neg_09_newline_lines.loc > /dev/null 2> neg_09_newline_lines.err; echo "neg_09_newline_lines.loc $$? $$(grep -c -F 'has a newline as a symbol' neg_09_newline_lines.err)" >> obs.txt
-	rm -rf nexus nexus-build; morloc make -o nexus neg_10_stdin.loc > /dev/null 2> neg_10_stdin.err; echo "neg_10_stdin.loc $$? $$(grep -c -F 'only for a `Str` argument' neg_10_stdin.err)" >> obs.txt
+	rm -rf nexus nexus-build; morloc make -o nexus neg_10_stdin.loc > /dev/null 2> neg_10_stdin.err; echo "neg_10_stdin.loc $$? $$(grep -c -F 'only for a `Str` or an alphabet sequence' neg_10_stdin.err)" >> obs.txt
 	rm -rf nexus nexus-build; morloc make -o nexus neg_11_native_cpp.loc > /dev/null 2> neg_11_native_cpp.err; echo "neg_11_native_cpp.loc $$? $$(grep -c -F 'form of its own' neg_11_native_cpp.err)" >> obs.txt
 	rm -rf nexus nexus-build; morloc make -o nexus neg_12_default_array.loc > /dev/null 2> neg_12_default_array.err; echo "neg_12_default_array.loc $$? $$(grep -c -F 'has the wrong shape' neg_12_default_array.err)" >> obs.txt
 	rm -rf nexus nexus-build; morloc make -o nexus neg_13_form_bytes_single.loc > /dev/null 2> neg_13_form_bytes_single.err; echo "neg_13_form_bytes_single.loc $$? $$(grep -c -F 'is for an alphabet sequence' neg_13_form_bytes_single.err)" >> obs.txt

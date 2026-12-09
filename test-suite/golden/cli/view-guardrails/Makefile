@@ -6,6 +6,7 @@ NEXUS := $(MHOME)/bin/morloc-nexus
 #   * Stream -> data size gate (`-d` on stream).
 #   * Binary-to-tty refusal (`-f voidstar` piped through a fake tty).
 #   * CLI mutex / -f-vs-packet-flag / -p-on-non-packet errors.
+#   * A failed view leaves its `-o` file untouched.
 #   * A stdin sub-packet whose declared length is past the input, or
 #     overflows, is refused without allocating it (exit 1).
 # Each refusal is checked twice: bare (exit 1 + refusal message) and
@@ -80,6 +81,13 @@ all:
 	printf 'mutex -p raw json msg: '  >> obs.txt
 	grep -oE 'preserve-packet requires' tmp.err | head -n 1 >> obs.txt 2>> obs.err
 	rm -f tmp.err
+
+	for args in "missing.packet" "data.packet -f csv"; do \
+	  printf 'keep\n' > kept.txt; \
+	  $(NEXUS) view $$args -o kept.txt 2>/dev/null; \
+	  printf 'failed -o exit %s: ' "$$?" >> obs.txt; cat kept.txt >> obs.txt; \
+	done
+	rm -f kept.txt
 
 clean:
 	rm -rf prog pools __pycache__ *.err

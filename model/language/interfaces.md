@@ -325,12 +325,14 @@ application's token; a probe that reveals nothing costs nothing to open.
 
 ### IFACE-19 A `@mime` value is its bytes on every command interface
 Intent: ruled 2026-10-12
-Tests: spec-iface-19-1
+Tests: spec-iface-19-1, spec-iface-19-2
 Code: conforms 2026-10-12
 
 A value whose type carries `@mime` is delivered as its bytes with that
 media type on every command interface, the CLI included: a `@mime` `Str` is its
-text, unquoted, and a `@mime` byte vector its bytes. This holds for a
+text, unquoted, a `@mime` byte vector its bytes, and a `@mime` alphabet
+sequence its symbols' bytes (WIRE-14); a list of these is their bytes in
+order. This holds for a
 command's own value and for an action's output, on stdout or in a file.
 On the CLI, `-f` or `-p` names another form instead. `@encoding`
 (WIRE-13) is independent of it: a byte vector carrying both is its bytes by

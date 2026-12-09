@@ -194,7 +194,7 @@ pub(crate) fn format_name(f: OutputFormat) -> &'static str {
         OutputFormat::Parquet => "parquet",
         OutputFormat::Csv => "csv",
         OutputFormat::Tsv => "tsv",
-        OutputFormat::Raw => "raw",
+        OutputFormat::Raw | OutputFormat::RawValue => "raw",
     }
 }
 
@@ -756,6 +756,7 @@ fn do_write(slot_id: i64, frame: crate::stdio_bridge::Frame<'_>) -> Reply {
                     Ok(()) // footer: raw has no closing frame
                 }
             }
+            OutputFormat::RawValue => Err(br::WriteError::Other("-f raw writes one value, not a stream".into())),
             OutputFormat::Json | OutputFormat::Jsonl => {
                 if is_data {
                     let root = slot_root(&mut slot, slot_id).map_err(br::WriteError::Other)?;
@@ -962,6 +963,7 @@ fn end_stdout(status: u8) -> bool {
         OutputFormat::Packet | OutputFormat::VoidStar => finish_logical_packet(&mut slot, status),
         OutputFormat::Json | OutputFormat::Jsonl => finish_json(&slot),
         OutputFormat::Raw
+        | OutputFormat::RawValue
         | OutputFormat::Arrow
         | OutputFormat::Parquet
         | OutputFormat::Csv

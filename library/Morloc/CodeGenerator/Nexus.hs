@@ -408,6 +408,9 @@ findAllLangsSAnno = foldAnnoS (\(AnnoS _ (Idx _ lang) _) -> [lang])
 -- packer-transparent) so it can't drift from the alias name; mirrors the accepted
 -- shapes of @json.rs::write_voidstar_raw@.
 mediaSerialValid :: SerialAST -> Bool
+mediaSerialValid ast
+  | WList (WAlphabet _) <- wireShape ast = True
+  | WList (WList (WAlphabet _)) <- wireShape ast = True
 mediaSerialValid ast = case unwrapPack ast of
   SerialPrim _ PStr -> True
   SerialList _ _ _ inner -> case unwrapPack inner of
@@ -433,10 +436,10 @@ validateReturnMime i (Just mime) ast
   | otherwise = MM.throwSourcedError i $
       "The @mime type (" <> pretty mime <> ") is on a return that does not"
       <> " serialize as raw bytes or text; @mime requires the type to reduce to"
-      <> " Str or Vector U8 (or a list thereof)."
+      <> " Str, Vector U8 or an alphabet sequence (or a list thereof)."
 
 getFData :: (Type, Int, Lang, CmdDocSet, [Socket]) -> MorlocMonad FData
-getFData (t, i, lang, doc, sockets) = do
+getFData (t, i, lang, doc0, sockets) = do
   mayName <- MM.metaName i
   name' <- case mayName of
     Just n -> return n
@@ -455,6 +458,7 @@ getFData (t, i, lang, doc, sockets) = do
   -- Validate wire-shape constraints and default values now that the
   -- SerialASTs are in hand. The rendered schema texts are reused
   -- here so the validator never re-renders.
+  let doc = doc0 { cmdDocArgs = stdinArgs (cmdDocArgs doc0) argAsts }
   validateArgSpecs i (cmdDocArgs doc) argAsts (map wsConcrete argWire0)
   validateReturnMime i (cmdDocRetMime doc) returnAst
   dims <- dimConstraints i
@@ -635,7 +639,7 @@ nexusCtorTag (AnnoS (Idx i t) _ _) n = do
 -- ======================================================================
 
 annotateGasts :: (AnnoS (Indexed Type) One (), CmdDocSet) -> MorlocMonad GastData
-annotateGasts (x0@(AnnoS (Idx i gtype) _ _), docs) = do
+annotateGasts (x0@(AnnoS (Idx i gtype) _ _), docs0) = do
   mayName <- MM.metaName i
   gname <- case mayName of
     Nothing -> MM.throwSourcedError i $ "No name found for call-free function"
@@ -648,6 +652,7 @@ annotateGasts (x0@(AnnoS (Idx i gtype) _ _), docs) = do
   argWire0 <- mapM (generalWireOf i) argAsts
   let returnSchema  = wsConcrete returnWire
       returnGeneral = wsGeneral returnWire
+  let docs = docs0 { cmdDocArgs = stdinArgs (cmdDocArgs docs0) argAsts }
   validateArgSpecs i (cmdDocArgs docs) argAsts (map wsConcrete argWire0)
   validateReturnMime i (cmdDocRetMime docs) retAst
   dims <- dimConstraints i
@@ -1593,7 +1598,7 @@ validateArgSpecs i cmdargs asts schemas = do
       let argLoc = loc <> "argument #" <> pretty n
       case arg of
         CmdArgPos r -> do
-          checkStdinWire argLoc (argPosDocStdin r) ast
+          checkStdinWire argLoc r ast
           checkManyWire argLoc (argPosDocMany r) ast schemaText
           checkArgShape argLoc ast schemaText arg
           checkTableForm argLoc (argPosDocForm r) ast
@@ -1648,13 +1653,34 @@ tableFormProblem ast = case ast of
       SerialEnum _ _ (EnumSymbols _) -> False
       _               -> False
 
--- | CLI-3: an `@stdin` argument is a `Str`.
-checkStdinWire :: MDoc -> Bool -> SerialAST -> MorlocMonad ()
-checkStdinWire loc True ast
-  | wireShape ast /= WStr = MM.throwRejected $
-      loc <> ": `@stdin` is only for a `Str` argument; this one is"
+-- | CLI-3: an `@stdin` argument names a file, `-` or nothing for stdin. A
+-- `Str` is that path, read as `@check.path r`; an alphabet sequence is the
+-- file's symbols, read as `@source file` (CLI-22).
+stdinArgs :: [CmdArg] -> [SerialAST] -> [CmdArg]
+stdinArgs args asts = maybe args (map (uncurry stdinArg)) (zipExact args asts)
+  where
+    stdinArg (CmdArgPos r) ast
+      | argPosDocStdin r = CmdArgPos $ case wireShape ast of
+          WList (WAlphabet _) | isNothing (argPosDocSource r) -> r {argPosDocSource = Just SourceFile}
+          WStr | not (any isPathCheck (argPosDocChecks r)) ->
+            r {argPosDocChecks = argPosDocChecks r <> [CheckPath (PathPerm "r")]}
+          _ -> r
+    stdinArg a _ = a
+    isPathCheck (CheckPath _) = True
+
+-- | CLI-3: an `@stdin` argument is a `Str` or an alphabet sequence, and an
+-- alphabet sequence there is read from its file, never inline.
+checkStdinWire :: MDoc -> ArgPosDocSet -> SerialAST -> MorlocMonad ()
+checkStdinWire loc r ast
+  | not (argPosDocStdin r) = return ()
+  | WStr <- wireShape ast = return ()
+  | WList (WAlphabet _) <- wireShape ast, argPosDocSource r == Just SourceFile = return ()
+  | WList (WAlphabet _) <- wireShape ast = MM.throwRejected $
+      loc <> ": an `@stdin` alphabet sequence is read from a file or stdin, never inline;"
+        <+> "drop its `@source`."
+  | otherwise = MM.throwRejected $
+      loc <> ": `@stdin` is only for a `Str` or an alphabet sequence argument; this one is"
         <+> pretty (Docstrings.shapeName (wireShape ast)) <> "."
-checkStdinWire _ _ _ = return ()
 
 -- | `@many` requires an array wire type.
 checkManyWire :: MDoc -> Bool -> SerialAST -> Text -> MorlocMonad ()

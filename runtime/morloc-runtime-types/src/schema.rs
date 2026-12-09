@@ -151,6 +151,34 @@ impl Schema {
             && self.parameters.first().is_some_and(|e| e.serial_type == SerialType::Uint8)
     }
 
+    /// A list of fixed-width integers, `[I8]` to `[U64]`.
+    pub fn is_fixed_int_list(&self) -> bool {
+        self.serial_type == SerialType::Array
+            && self.parameters.first().is_some_and(|e| match e.serial_type {
+                SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64
+                | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 => true,
+                SerialType::Nil | SerialType::Bool | SerialType::Float32 | SerialType::Float64
+                | SerialType::String | SerialType::Array | SerialType::Tuple | SerialType::Map
+                | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur
+                | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant
+                | SerialType::Enum | SerialType::Alphabet => false,
+            })
+    }
+
+    /// A value `-f raw` writes as its bytes (CLI-5): a `Str`, a list of
+    /// fixed-width integers or an alphabet sequence, or an optional of one.
+    pub fn is_raw_value(&self) -> bool {
+        let value = if self.serial_type == SerialType::Optional {
+            match self.parameters.first() {
+                Some(inner) => inner,
+                None => return false,
+            }
+        } else {
+            self
+        };
+        value.serial_type == SerialType::String || value.is_fixed_int_list() || value.is_one_item_sequence()
+    }
+
     /// A sequence `-f jsonl` writes on one line, as `@form list` reads one
     /// item (CLI-21): a byte list or an alphabet sequence.
     pub fn is_one_item_sequence(&self) -> bool {

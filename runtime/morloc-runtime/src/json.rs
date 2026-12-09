@@ -1323,21 +1323,43 @@ fn write_raw_body<W: io::Write>(r: &ShmReader, w: &mut W) -> Result<(), MorlocEr
     Ok(())
 }
 
-/// Write a `-f raw` value's content bytes to `w`. Supported shapes:
+/// Write a raw value's content bytes to `w`. Supported shapes:
 ///   * `Str`         -- the body, unquoted (whole-list textual render)
 ///   * `[Str]`       -- concatenated bodies (streaming textual render)
-///   * `Vector U8`   -- the raw bytes (whole-list binary render)
+///   * `Vector U8`   -- the raw bytes, also an alphabet sequence's symbols
 ///   * `[Vector U8]` -- concatenated byte blocks (streaming binary render)
-/// Any other shape is a clear error. Does NOT flush -- the caller flushes
-/// (stdout) or owns the buffer (`Vec`).
+///   * `[I8]`..`[U64]` -- the elements' bytes, little-endian, back to back
+///   * `?T`          -- `T`'s bytes when present, nothing when absent
+/// Any other shape is an error. `-f raw` takes what `Schema::is_raw_value`
+/// admits (CLI-5); the lists of bodies are `@render` results. Does not flush:
+/// the caller flushes (stdout) or owns the buffer (`Vec`).
 fn write_voidstar_raw<W: io::Write>(
     w: &mut W,
     ptr: AbsPtr,
     schema: &Schema,
 ) -> Result<(), MorlocError> {
+    if schema.serial_type == SerialType::Optional {
+        let inner = schema.parameters.first().ok_or_else(|| err("optional has no inner type"))?;
+        let rel = unsafe { ShmReader::new(ptr) }.read_val::<RelPtr>(0);
+        if rel == RELNULL {
+            return Ok(());
+        }
+        return write_voidstar_raw(w, shm::rel2abs(rel)?, inner);
+    }
+    if schema.is_fixed_int_list() {
+        #[cfg(target_endian = "big")]
+        compile_error!("CLI-5 writes fixed-width integers little-endian");
+        let width = schema.parameters[0].width;
+        let arr = unsafe { ShmReader::new(ptr) }.read_array(0);
+        if arr.size > 0 && arr.data != RELNULL {
+            let dr = unsafe { ShmReader::new(shm::rel2abs(arr.data)?) };
+            map_io(w.write_all(dr.read_bytes(0, arr.size * width)))?;
+        }
+        return Ok(());
+    }
     let shape = raw_shape(schema).ok_or_else(|| {
-        err("-f raw requires Str, [Str], Vector U8, [Vector U8], or an alphabet \
-             sequence or a list of them (a `render` handler's bytes)")
+        err("raw output requires Str, [Str], Vector U8, [Vector U8], an alphabet \
+             sequence or a list of them, or an optional of one of these")
     })?;
     let r = unsafe { ShmReader::new(ptr) };
     match shape {
@@ -2410,6 +2432,33 @@ mod tests {
         };
         assert_eq!(raw("aA3%00A%FF", r#""A\u0000\u00ff""#), [b'A', 0, 0xFF]);
         assert_eq!(raw("aaA2AC", r#"["AC","CA"]"#), *b"ACCA");
+    }
+
+    /// CLI-5: `-f raw` writes a list of fixed-width integers as its elements'
+    /// little-endian bytes, a string as its bytes, and an optional as its
+    /// value or nothing.
+    #[test]
+    fn integer_lists_and_strings_are_raw_bytes() {
+        let _shm = setup();
+        let raw = |schema_str: &str, json: &str| {
+            let schema = parse_schema(schema_str).unwrap();
+            let ptr = read_json_with_schema(json, &schema).unwrap();
+            let bytes = voidstar_raw_to_bytes(ptr, &schema);
+            crate::shm::shfree(ptr).unwrap();
+            bytes
+        };
+        assert_eq!(raw("ai1", "[-1, 2]").unwrap(), [0xFF, 2]);
+        assert_eq!(raw("ai2", "[1, -1]").unwrap(), [1, 0, 0xFF, 0xFF]);
+        assert_eq!(raw("au4", "[258]").unwrap(), [2, 1, 0, 0]);
+        assert_eq!(raw("ai8", "[-2]").unwrap(), [0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
+        assert_eq!(raw("a:2u2", "[1, 2]").unwrap(), [1, 0, 2, 0]);
+        assert_eq!(raw("ai4", "[]").unwrap(), Vec::<u8>::new());
+        assert_eq!(raw("s", r#""h\u00e9""#).unwrap(), [b'h', 0xC3, 0xA9]);
+        assert_eq!(raw("?au2", "[7]").unwrap(), [7, 0]);
+        assert_eq!(raw("?au2", "null").unwrap(), Vec::<u8>::new());
+        for (schema_str, json) in [("af8", "[1.0]"), ("ab", "[true]"), ("aai4", "[[1]]"), ("j", "1"), ("i4", "1")] {
+            assert!(raw(schema_str, json).is_err(), "{schema_str}");
+        }
     }
 
     /// CLI-21: an alphabet sequence is one JSON-lines item.

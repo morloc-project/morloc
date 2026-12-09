@@ -154,7 +154,7 @@ byte list whenever one is written as JSON.
 ### WIRE-14 An alphabet sequence is one JSON string
 Intent: ruled 2026-12-07
 Tests: spec-wire-14-1
-Code: deviates (../runtime/issues/value-encoding.md)
+Code: conforms 2026-12-09
 
 At a list of an alphabet type, JSON is one string, the byte b written as
 the character U+00b; a single value is a one-character string. A reader

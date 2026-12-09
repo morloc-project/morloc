@@ -1,0 +1,14 @@
+-- Spec CLI-3: an `@stdin` alphabet sequence is read from the file its token
+-- names, from stdin when the token is `-` or absent, and never inline.
+module main (count)
+
+import root-py
+
+data DNA = A 'A' | C 'C' | G 'G' | T 'T'
+
+--' Count the bases
+count ::
+  --' Bases
+  --' @stdin
+  [DNA] -> Int
+count xs = length xs

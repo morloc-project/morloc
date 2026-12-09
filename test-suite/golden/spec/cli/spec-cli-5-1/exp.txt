@@ -1,0 +1,20 @@
+ 68 69 00 0a
+ 68 69 0a
+GATTACA|
+GAT|
+|
+|
+ 68 c3 a9
+ 01 00 ff ff 00 01
+ 01 00 00 00 ff ff ff ff
+|
+[Int] refused
+[F64] refused
+[65,66,67]
+stream refused
+ABC|
+ABC|
+tee of a stream refused
+view [[U8]] refused
+AB|
+ABC|

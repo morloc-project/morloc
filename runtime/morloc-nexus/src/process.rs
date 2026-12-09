@@ -782,7 +782,10 @@ pub fn redirect_stdout_to(path: Option<&str>) {
     let target = crate::phase2::resolve_target(path);
     let open_path = match crate::orchestrate::plan_write(&target) {
         Ok(crate::orchestrate::Write::Staged { temp, dest }) => {
-            let _ = OUTPUT_FILE.set((temp.clone(), dest));
+            if OUTPUT_FILE.set((temp.clone(), dest)).is_err() {
+                eprintln!("Error: stdout is already redirected to an output file");
+                clean_exit(1);
+            }
             temp
         }
         Ok(crate::orchestrate::Write::Direct { path }) => path,
@@ -794,7 +797,7 @@ pub fn redirect_stdout_to(path: Option<&str>) {
     redirect_stdout_in_place(Some(open_path.as_str()));
 }
 
-pub fn redirect_stdout_in_place(path: Option<&str>) {
+fn redirect_stdout_in_place(path: Option<&str>) {
     let Some(path) = path else { return };
     use std::os::unix::io::AsRawFd;
     match std::fs::File::create(path) {

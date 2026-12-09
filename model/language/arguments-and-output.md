@@ -29,11 +29,14 @@ line is JSON (WIRE-12).
 
 ### CLI-3 At most one argument per command reads standard input
 Intent: proposed
+Tests: spec-cli-3-1
 Code: deviates (issues/programs.md)
 
-A second `-` in one run is a run-time error. An `@stdin` argument is a `Str`,
-the last positional, and at most one per command; anything else is a build
-error.
+A second `-` in one run is a run-time error. An `@stdin` argument is a `Str`
+or an alphabet sequence, the last positional, and at most one per command;
+anything else is a build error. Its token names a file, and `-` or no token
+names stdin: a `Str` is that path, and an alphabet sequence is the file's
+symbols (CLI-22), never the token's.
 
 ### CLI-4 What `@default` is written in
 Intent: open
@@ -176,9 +179,9 @@ or sliced by a pattern.
 ## Output
 
 ### CLI-22 A token at an alphabet position is its symbols
-Intent: ruled 2026-12-07
+Intent: ruled 2026-12-09
 Tests: spec-cli-22-1
-Code: deviates (../runtime/issues/value-encoding.md)
+Code: conforms 2026-12-09
 
 An argument of `@source` auto whose value, or `@many` element, is an
 alphabet value or sequence (through one optional) is a symbol position.
@@ -192,8 +195,8 @@ unless the optional holds a sequence whose alphabet has all of `n`, `u` and
 on an alphabet sequence itself is refused, as on a byte list (CLI-21); the
 compiler and the nexus both refuse these.
 
-A file an argument reads (`@source file`, `@stdin`, `@form bytes`) at an
-alphabet value or sequence holds the raw symbols, one trailing newline
+A file an argument reads (`@source file` at an alphabet value or sequence,
+`@stdin` or `@form bytes` at a sequence) holds the raw symbols, one trailing newline
 dropped unless a newline is a symbol; a packet is read as a packet. A file
 read by any other means (`@load`, a file packet) is read as its format
 says. A `@form list` line at an alphabet element is text like a token: the
@@ -202,12 +205,20 @@ JSON string when `"` is not a symbol; such lines are read only inline.
 
 ### CLI-5 A command writes its result to stdout in the `-f` form
 Intent: proposed
+Tests: spec-cli-5-1
 Code: deviates (../runtime/issues/nexus-cli.md)
 
 A `-f` form the result type cannot produce is an error, never an
 approximation. In JSON, a top-level `()` or `Null` prints nothing unless
 `--keep-null` is given; binary forms always write the value, and a `null`
-inside a value is always written.
+inside a value is always written. `-f raw` writes a value as its bytes with
+nothing added: a `Str` as its UTF-8 bytes, a list or `Vector n` of
+fixed-width integers (`I8` to `U64`) as its elements' bytes back to back,
+little-endian, and an alphabet sequence as its symbols (WIRE-14); an
+absent optional writes nothing. It is an error at any other result type
+and on a command that streams. Byte order is little-endian on every
+platform morloc builds for; FMT-6 does not yet fix it
+(../runtime/issues/value-encoding.md).
 
 ## Output actions
 
@@ -239,14 +250,15 @@ At most one action per command is `@default`; a second is a build error.
 
 ### CLI-8 A `@render` action writes its handler's bytes verbatim
 Intent: proposed
-Tests: spec-cli-8-1
+Tests: spec-cli-8-1, spec-cli-8-2
 Code: deviates model/runtime/issues/cli-directives.md (return type unchecked)
 
-The handler returns `Str`, `[Str]`, `Vector U8` or `[Vector U8]`, and its
+The handler returns `Str`, `Vector U8` or an alphabet sequence, or a list of
+one of these, and its
 bytes are written without quoting or escaping; a list's bytes are its
 elements' bytes in order, with nothing between them. Under `@stream` the
 handler applies to each batch and each result's bytes are written in batch
-order, with nothing between batches, so a handler of any of the four return
+order, with nothing between batches, so a handler of any of these return
 types streams. Any other return type is a build error at the directive.
 
 ### CLI-9 `-f` on a run whose stdout is a `@render` action

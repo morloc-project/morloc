@@ -26,7 +26,7 @@ use crate::cli::{OutputForm, ViewArgs};
 use crate::dispatch::{print_result_c, NexusConfig};
 use crate::file::{classify_path, Classification, DataArg, DEFAULT_PROBE_BYTES};
 use crate::loader::load_with_root;
-use crate::process::{self, redirect_stdout_in_place, take_c_errmsg};
+use crate::process::{self, take_c_errmsg};
 
 use morloc_runtime_types::abi::IFileWalkArg;
 
@@ -129,6 +129,7 @@ fn output_form_is_binary(f: OutputForm) -> bool {
             | OutputForm::Packet
             | OutputForm::Arrow
             | OutputForm::Parquet
+            | OutputForm::Raw
     )
 }
 
@@ -149,6 +150,7 @@ fn output_form_name(f: OutputForm) -> &'static str {
         OutputForm::Parquet => "parquet",
         OutputForm::Csv => "csv",
         OutputForm::Tsv => "tsv",
+        OutputForm::Raw => "raw",
     }
 }
 
@@ -674,8 +676,6 @@ fn drain_stdin_to_temp_with_prefix(
 /// truncation/oversize gate), resolves the schema, loads via the
 /// shared loader, and hands a voidstar to [`print_result_c`].
 pub fn run(args: &ViewArgs) -> ! {
-    redirect_stdout_in_place(args.output_path.as_deref());
-
     let selection = match resolve_output_selection(args) {
         Ok(s) => s,
         Err(e) => {
@@ -683,6 +683,11 @@ pub fn run(args: &ViewArgs) -> ! {
             process::clean_exit(1);
         }
     };
+    // A packet conversion writes its `-o` file itself; every other output
+    // is stdout, staged onto the file (SLOT-40).
+    if selection.packet_mode.is_none() || args.pattern.is_some() {
+        process::redirect_stdout_to(args.output_path.as_deref());
+    }
 
     // `-` reads the input from stdin. If the incoming bytes are a
     // MORLOC_STREAM_PACKET, iterate sub-packets on-the-fly so text-
@@ -956,8 +961,6 @@ fn dispatch_pattern(
             process::clean_exit(1);
         }
     };
-
-    redirect_stdout_in_place(args.output_path.as_deref());
 
     let config = NexusConfig {
         output_format: selection.form.to_internal(),

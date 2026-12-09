@@ -823,14 +823,6 @@ resolvePos :: Type -> ArgDocVars -> MorlocMonad ArgPosDocSet
 resolvePos t r = do
   let many = docMany r == Just True
       stdin = docStdin r == Just True
-      -- A stdin positional reads a path (or the stdin sentinel); it is a
-      -- readable file, so imply `@check.path r` when the user gave no explicit
-      -- path check. An explicit user check wins. The Str-shape requirement is
-      -- enforced by the check.path validation.
-      hasPathCheck = any isPathCheck (docChecks r)
-      checks
-        | stdin && not hasPathCheck = docChecks r <> [CheckPath (PathPerm "r")]
-        | otherwise = docChecks r
   -- The @name validity/uniqueness check runs centrally in
   -- `validatePositionalNames` (over the whole arg list), so every positional
   -- construction path is covered, not just this one.
@@ -844,14 +836,12 @@ resolvePos t r = do
       , argPosDocStdin = stdin
       , argPosDocSource = docSource r
       , argPosDocForm = docForm r
-      , argPosDocChecks = checks
+      , argPosDocChecks = docChecks r
       , argPosDocListSource = docListSource r
       , argPosDocListForm = docListForm r
       , argPosDocListChecks = docListChecks r
       , argPosDocParse = docParse r
       }
-  where
-    isPathCheck (CheckPath _) = True
 
 -- Validate that within a function's argument list, at most one
 -- positional carries `@many`, and it is the LAST positional

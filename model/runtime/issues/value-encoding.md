@@ -1,23 +1,14 @@
 # Schemas, voidstar and codecs
 
-- **Alphabet argument forms the build refuses.** [read 2026-12-08]
-  Deviates from CLI-22, which lists `@stdin` and `@form bytes` among the
-  raw reads at an alphabet value or sequence. `@form bytes` and
-  `bytes-only` at a single alphabet value are refused at build: the nexus
-  reads those forms only into a list; `@source file` alone reads the raw
-  symbol. `@stdin` on an alphabet sequence is refused at build: the nexus
-  passes an omitted `@stdin` positional as the path `/dev/stdin`, which a
-  symbol position reads as symbols. Gaps: the `--` or `=` spelling of a
-  `@many` token beginning with `-` is unspecified; a symbol token `@`
-  before the command name is taken for the nexus/command separator (nexus
-  cli.rs `split_run_argv_at_separator`); an `@unroll` variant arm with any
-  symbol field lets every field of the arm take a token beginning with `-`
-  (phase2.rs, the arm's `allow_hyphen_values`); `@form table` refuses an
-  alphabet column, which `@form list` rows accept.
-- **No `-f raw` form.** [reproduced 2026-12-08] Violates WIRE-14 ("`-f
-  raw` writes a sequence as its bytes"): the nexus's `-f` takes json,
-  jsonl, voidstar, packet, arrow, parquet, csv and tsv only, and refuses
-  `raw`. A sequence's bytes reach stdout only through `@mime` or `@render`.
+- **`@form table` refuses an alphabet column.** [read 2026-12-08] Gap
+  in CLI-13: a CSV, Arrow or Parquet cell of an alphabet type is refused
+  at build (Nexus.hs `tableFormProblem`), while `@form list` rows accept
+  one.
+- **An `@unroll` arm with a symbol field lets every field take a
+  `-`-led token.** [read 2026-12-08] Gap in CLI-22, which lets only a
+  symbol position's value begin with `-`: the arm's flags are built with
+  `allow_hyphen_values` (nexus phase2.rs), so a non-symbol field of the
+  same arm also takes `-x` as its value rather than refusing it as a flag.
 - **R type map says U64 is numeric; the R codec gives integer64.** [read
   2026-10-16] root-r main.loc `type R => U64 = "numeric"` while rmorloc.c
   decodes U64 as bit64 integer64. Code generated from the map writes a U64

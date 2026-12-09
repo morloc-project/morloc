@@ -194,15 +194,17 @@ pub fn run(
 enum OutputShape {
     /// A stream of batches, transcoded frame by frame.
     Stream,
-    /// One value; `is_table` when it is a Table.
-    Value { is_table: bool },
+    /// One value; `is_table` when it is a Table, `is_bytes` when `-f raw`
+    /// can write it (CLI-5).
+    Value { is_table: bool, is_bytes: bool },
 }
 
 impl OutputShape {
     fn value_of(cmd: &ManifestCommand) -> OutputShape {
-        let is_table = crate::dispatch::manifest_root("the return schema", cmd.ret.root()).tree().serial_type
-            == morloc_runtime_types::schema::SerialType::Table;
-        OutputShape::Value { is_table }
+        let schema = crate::dispatch::manifest_root("the return schema", cmd.ret.root()).tree();
+        let is_table = schema.serial_type == morloc_runtime_types::schema::SerialType::Table;
+        let is_bytes = schema.is_raw_value();
+        OutputShape::Value { is_table, is_bytes }
     }
 
     /// Whether this output can be written in `format`: the same rules the
@@ -210,10 +212,13 @@ impl OutputShape {
     fn accepts(&self, format: OutputFormat) -> Result<(), &'static str> {
         use OutputFormat::*;
         match (self, format) {
-            (OutputShape::Stream, Json | Jsonl | Packet | VoidStar | Raw) => Ok(()),
-            (OutputShape::Stream, _) => Err("is a stream, which -f writes only as json, jsonl or packet"),
-            (OutputShape::Value { is_table: false }, Arrow | Parquet | Csv | Tsv) => {
+            (OutputShape::Stream, Json | Jsonl | Packet | VoidStar) => Ok(()),
+            (OutputShape::Stream, _) => Err("is a stream, which -f writes only as json, jsonl, packet or voidstar"),
+            (OutputShape::Value { is_table: false, .. }, Arrow | Parquet | Csv | Tsv) => {
                 Err("is not a Table, which arrow, parquet, csv and tsv need")
+            }
+            (OutputShape::Value { is_bytes: false, .. }, RawValue) => {
+                Err("is not a Str, a list of fixed-width integers or an alphabet sequence, which raw needs")
             }
             (OutputShape::Value { .. }, _) => Ok(()),
         }

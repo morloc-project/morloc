@@ -691,7 +691,7 @@ fn main() {
             if let Some(t) = term.filter(|t| t.render) {
                 set_render_output(&mut config, t.kind);
             } else {
-                apply_value_form(&mut config, &manifest.commands[idx], format_explicit);
+                apply_value_form(&mut config, &manifest.commands[idx], &manifest.commands[idx], format_explicit);
             }
             apply_stream_writer(&manifest.commands[idx]);
             // FMT-10: the last input of this hidden command, which is not a
@@ -771,7 +771,7 @@ fn main() {
             }
             let (idx, values) =
                 parse_arg::redirect(&manifest, parsed.parent_index, parsed.values);
-            apply_value_form(&mut config, &manifest.commands[idx], format_explicit);
+            apply_value_form(&mut config, &manifest.commands[idx], parent, format_explicit);
             apply_stream_writer(&manifest.commands[idx]);
             dispatch::dispatch_command_parsed(
                 values,
@@ -796,7 +796,7 @@ fn main() {
         let (cmd_index, values) = parse_arg::redirect(&manifest, parsed.cmd_index, parsed.values);
         let cmd = &manifest.commands[cmd_index];
         if !parsed.render {
-            apply_value_form(&mut config, cmd, format_explicit);
+            apply_value_form(&mut config, cmd, &manifest.commands[parsed.parent_index], format_explicit);
         }
         apply_stream_writer(cmd);
         dispatch::dispatch_command_parsed(
@@ -842,9 +842,25 @@ fn set_render_output(config: &mut dispatch::NexusConfig, kind: manifest::ActionK
 
 /// A value whose type carries `@mime` is written as its bytes, as on every
 /// other interface, unless `-f` or `-p` asks for another form.
-fn apply_value_form(config: &mut dispatch::NexusConfig, cmd: &manifest::Command, format_explicit: bool) {
+/// `parent` is the command the user named, which `cmd` may be an action of.
+fn apply_value_form(
+    config: &mut dispatch::NexusConfig,
+    cmd: &manifest::Command,
+    parent: &manifest::Command,
+    format_explicit: bool,
+) {
     if !format_explicit && !config.print_flag && cmd.ret.mime.is_some() {
         set_render_output(config, manifest::ActionKind::Value);
+    }
+    if format_explicit && config.output_format == dispatch::OutputFormat::RawValue && stage::stdout_on() {
+        let streams = cmd.stream.is_some()
+            || (std::ptr::eq(cmd, parent) && parent.terminals.iter().any(|t| t.kind.of_streaming_command()));
+        let streamed = streams.then(|| cmd.stream.as_ref().map_or("a stream", |s| s.type_desc.as_str()));
+        let root = dispatch::manifest_root("the return schema", cmd.ret.root());
+        if let Some(why) = dispatch::raw_form_refusal(root.tree(), &cmd.ret.type_desc, streamed) {
+            eprintln!("Error: {}", why);
+            process::clean_exit(1);
+        }
     }
 }
 
