@@ -19,13 +19,14 @@ module Morloc.CodeGenerator.Serialize
   ) where
 
 import Data.Foldable (toList)
-import Morloc.Data.Zip (zip3Same, zipExact, zipPrefix, zipSame, zipWithSameM)
+import Morloc.Data.Zip (zip3Same, zipExact, zipPrefix, zipSame)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Morloc.BaseTypes as BT
 import Morloc.CodeGenerator.ValueArgs (argKinds)
 import Morloc.CodeGenerator.Infer
 import Morloc.CodeGenerator.Namespace
+import Morloc.CodeGenerator.LetSyntax
 import qualified Morloc.CodeGenerator.Serial as Serial
 import qualified Morloc.Config as MC
 import Morloc.Data.Doc
@@ -232,7 +233,7 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
         Serialized -> SerialLetS i <$> serialExpr m1 e1' <*> serialExpr m e2
         Unserialized -> do
           ne1 <- nativeExpr m1 e1'
-          NativeLetS i ne1 <$> serialExpr m e2
+          nativeLetS i ne1 <$> serialExpr m e2
     serialExpr _ (MonoLetVar t i) = do
       t' <- inferHeld t
       return $ LetVarS (Just t') i
@@ -305,7 +306,7 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
                 Serialized -> LoopSLet i <$> serialExpr m1 e1' <*> go e2
                 Unserialized -> do
                   ne1 <- nativeExpr m1 e1'
-                  LoopNLet i ne1 <$> go e2
+                  loopNLet i ne1 <$> go e2
         -- Any other leaf is a base case.
         go e = LoopBase <$> base e
 
@@ -341,7 +342,7 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
     ownManifold :: Int -> ManifoldForm (Or TypeS TypeF) TypeF -> MonoExpr -> MorlocMonad NativeExpr
     ownManifold m form' e = do
       ne <- nativeExpr m e
-      return . ManN $ NativeManifold m lang form' ne
+      return . ManN $ nativeManifold m lang form' ne
 
     nativeIfWith :: Int -> MonoExpr -> MonoExpr -> MonoExpr -> MorlocMonad NativeExpr
     nativeIfWith m cond thenE elseE = do
@@ -387,7 +388,7 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
 
     -- The subject's type and the constructors tested, of a cascade of tag
     -- tests of one variable that ends in IntrNoMatch.
-    tagChain e0 = go Nothing [] e0
+    tagChain = go Nothing []
       where
         go subj acc (IfN _ (IntrinsicN _ IntrTagTest _ [s, StrN _ n]) _ rest)
           | Just j <- varOf s, maybe True ((== j) . fst) subj =
@@ -470,8 +471,8 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
       fresh <- mapM (const MM.getCounter) ids
       let rename b (i, i') = renameSlot i i' (trimap (renameNE i i') (renameSE i i') (renameNE i i') b)
           body1 = foldl rename body0 (zipSame ids fresh)
-          starts = [(i', BndVarN tf i KeptRead) | (i, i', tf) <- zip3Same ids fresh carried]
-      return (LoopN t' starts body1)
+          starts = [(i', bndVarN tf i KeptRead) | (i, i', tf) <- zip3Same ids fresh carried]
+      return (loopN t' starts body1)
     nativeExpr _ (MonoLoopContinue {}) = error "morloc bug: MonoLoopContinue in native position"
     nativeExpr m (MonoLet i e1 e2) =
       let (m1, e1') = unwrapLetDef m e1
@@ -482,8 +483,8 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
             Unserialized -> do
               ne1 <- nativeExpr m1 e1'
               ne2 <- nativeExpr m e2
-              return $ NativeLetN i ne1 ne2
-    nativeExpr _ (MonoLetVar t i) = LetVarN <$> inferType t <*> pure i <*> pure KeptRead
+              return $ nativeLetN i ne1 ne2
+    nativeExpr _ (MonoLetVar t i) = letVarN <$> inferType t <*> pure i <*> pure KeptRead
     nativeExpr m (MonoReturn e) = ReturnN <$> nativeExpr m e
     -- Recursive call. The Express-time 'crossLang' mark was decided relative to
     -- the recursion's TEXTUAL parent pool, but segmentation can relocate a
@@ -575,9 +576,9 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
     nativeExpr _ (MonoBndVar (A _) _) = error "MonoBndVar must have a type if used in native context"
     nativeExpr _ (MonoBndVar (B _) i) =
       case Map.lookup i typemap of
-        (Just (Right t)) -> BndVarN <$> inferType t <*> pure i <*> pure KeptRead
+        (Just (Right t)) -> bndVarN <$> inferType t <*> pure i <*> pure KeptRead
         _ -> error "No type found"
-    nativeExpr _ (MonoBndVar (C t) i) = BndVarN <$> inferType t <*> pure i <*> pure KeptRead
+    nativeExpr _ (MonoBndVar (C t) i) = bndVarN <$> inferType t <*> pure i <*> pure KeptRead
     -- Resolve the head FVar via the FULL applied type so that
     -- parametrised typedefs (e.g. R's @type Vector n Bool = "logical"@
     -- vs @type Vector n a = "list"@) pick the rule that matches the
@@ -1364,14 +1365,14 @@ instance IsSerializable SerialExpr where
     DebugWrapS t m args (SerialLetS i se inner)
   serialLet i se body = SerialLetS i se body
   nativeLet i ne (CacheBodyS t resSa lbl m args inner) =
-    CacheBodyS t resSa lbl m args (NativeLetS i ne inner)
+    CacheBodyS t resSa lbl m args (nativeLetS i ne inner)
   nativeLet i ne (DebugWrapS t m args inner) =
-    DebugWrapS t m args (NativeLetS i ne inner)
-  nativeLet i ne body = NativeLetS i ne body
+    DebugWrapS t m args (nativeLetS i ne inner)
+  nativeLet i ne body = nativeLetS i ne body
 
 instance IsSerializable NativeExpr where
   serialLet = SerialLetN
-  nativeLet = NativeLetN
+  nativeLet = nativeLetN
 
 type D a = (Map.Map Int Request, a)
 
@@ -1448,7 +1449,7 @@ wireSerial lang sm0@(SerialManifold m0 _ _ _ _) = foldSerialManifoldM fm sm0 |>>
         isFunF _ = False
 
     wireNativeManifold :: NativeManifold_ (D NativeExpr) -> MorlocMonad (D NativeManifold)
-    wireNativeManifold (NativeManifold_ m _ form (req, e)) = do
+    wireNativeManifold (NativeManifold_ m _ _ form (req, e)) = do
       -- A closure captures values, never packets: a capture is part of the
       -- closure's wire form (reified with it, handed back to its body by the
       -- home pool's dispatch), and only a native value has one. A recursion's
@@ -1460,7 +1461,7 @@ wireSerial lang sm0@(SerialManifold m0 _ _ _ _) = foldSerialManifoldM fm sm0 |>>
           form' = afirst (specialize req) form0
           req' = Map.map fst (manifoldToMap form')
       e' <- letWrap m form' req e
-      return (req', NativeManifold m lang form' e')
+      return (req', nativeManifold m lang form' e')
       where
         nativeCapture (LR _ t) = R t
         nativeCapture (L (SerialS t)) = R t
@@ -1483,28 +1484,28 @@ wireSerial lang sm0@(SerialManifold m0 _ _ _ _) = foldSerialManifoldM fm sm0 |>>
       let req' = Map.unionWith (<>) req1 req2
       e' <- case Map.lookup i req2 of
         (Just NativeContent) -> case typeSof se1 of
-          (SerialS tf) -> NativeLetS i <$> naturalizeN "a" m0 lang tf se1 <*> pure se2
-          (FunctionS _ (SerialS tf)) -> NativeLetS i <$> naturalizeN "a" m0 lang tf se1 <*> pure se2
+          (SerialS tf) -> nativeLetS i <$> naturalizeN "a" m0 lang tf se1 <*> pure se2
+          (FunctionS _ (SerialS tf)) -> nativeLetS i <$> naturalizeN "a" m0 lang tf se1 <*> pure se2
           _ -> error "Unuseable let definition"
         (Just NativeAndSerialContent) -> case typeSof se1 of
           (SerialS tf) -> do
             ne1 <- naturalizeN "a" m0 lang tf (LetVarS (Just tf) i)
-            return $ SerialLetS i se1 (NativeLetS i ne1 se2)
+            return $ SerialLetS i se1 (nativeLetS i ne1 se2)
           (FunctionS _ (SerialS tf)) -> do
             ne1 <- naturalizeN "a" m0 lang tf (LetVarS (Just tf) i)
-            return $ SerialLetS i se1 (NativeLetS i ne1 se2)
+            return $ SerialLetS i se1 (nativeLetS i ne1 se2)
           _ -> error "Unuseable let definition"
         _ -> return $ SerialLetS i se1 se2
       return (req', e')
-    wireSerialExpr (NativeLetS_ i (req1, ne1) (req2, se2)) = do
+    wireSerialExpr (NativeLetS_ i _ (req1, ne1) (req2, se2)) = do
       let req' = Map.unionWith (<>) req1 req2
       e' <- case Map.lookup i req2 of
         (Just SerialContent) -> SerialLetS i <$> serializeS "b" m0 (typeFof ne1) ne1 <*> pure se2
         (Just NativeAndSerialContent) -> do
           let tf = typeFof ne1
-          sv <- serializeS "b" m0 tf (LetVarN tf i KeptRead)
-          return $ NativeLetS i ne1 (SerialLetS i sv se2)
-        _ -> return $ NativeLetS i ne1 se2
+          sv <- serializeS "b" m0 tf (letVarN tf i KeptRead)
+          return $ nativeLetS i ne1 (SerialLetS i sv se2)
+        _ -> return $ nativeLetS i ne1 se2
       return (req', e')
     -- Native-loop reconciliation. The default 'monoidSerialExpr' rebuilds a
     -- 'LoopS' body verbatim, skipping the serial<->native wiring the other cases
@@ -1559,7 +1560,7 @@ wireSerial lang sm0@(SerialManifold m0 _ _ _ _) = foldSerialManifoldM fm sm0 |>>
         foldlM
           ( \b i ->
               let tf = carriedTM Map.! i
-               in (\se -> LoopSLet i se b) <$> serializeS "loop-reserialize" m0 tf (BndVarN tf i KeptRead)
+               in (\se -> LoopSLet i se b) <$> serializeS "loop-reserialize" m0 tf (bndVarN tf i KeptRead)
           )
           body'
           serialUsed
@@ -1601,18 +1602,18 @@ wireSerial lang sm0@(SerialManifold m0 _ _ _ _) = foldSerialManifoldM fm sm0 |>>
             (Just SerialContent) | not (isFunF (typeFof ne)) ->
               (\se -> LoopSLet i se b') <$> serializeS "loop-nat-to-ser" m0 (typeFof ne) ne
             (Just NativeAndSerialContent) | not (isFunF (typeFof ne)) -> do
-              sv <- serializeS "loop-nat-to-ser" m0 (typeFof ne) (LetVarN (typeFof ne) i KeptRead)
-              return (LoopNLet i ne (LoopSLet i sv b'))
-            _ -> return (LoopNLet i ne b')
+              sv <- serializeS "loop-nat-to-ser" m0 (typeFof ne) (letVarN (typeFof ne) i KeptRead)
+              return (loopNLet i ne (LoopSLet i sv b'))
+            _ -> return (loopNLet i ne b')
           return (Map.unionWith (<>) rn rb, leaf)
         wireLoopBody (LoopSLet i (rs, se) b) = do
           (rb, b') <- wireLoopBody b
           leaf <- case (Map.lookup i rb, serialInner (typeSof se)) of
             (Just NativeContent, Just tf) ->
-              (\ne1 -> LoopNLet i ne1 b') <$> naturalizeN "loop-nat" m0 lang tf se
+              (\ne1 -> loopNLet i ne1 b') <$> naturalizeN "loop-nat" m0 lang tf se
             (Just NativeAndSerialContent, Just tf) -> do
               ne1 <- naturalizeN "loop-nat" m0 lang tf (LetVarS (Just tf) i)
-              return (LoopSLet i se (LoopNLet i ne1 b'))
+              return (LoopSLet i se (loopNLet i ne1 b'))
             _ -> return (LoopSLet i se b')
           return (Map.unionWith (<>) rs rb, leaf)
         wireLoopBody (LoopBase (rb, x)) = return (rb, LoopBase x)
@@ -1622,8 +1623,8 @@ wireSerial lang sm0@(SerialManifold m0 _ _ _ _) = foldSerialManifoldM fm sm0 |>>
     wireNativeExpr ::
       NativeExpr_ (D NativeManifold) (D SerialExpr) (D NativeExpr) (D SerialArg) (D NativeArg) ->
       MorlocMonad (D NativeExpr)
-    wireNativeExpr (LetVarN_ t i r) = return (Map.singleton i NativeContent, LetVarN t i r)
-    wireNativeExpr (BndVarN_ t i r) = return (Map.singleton i NativeContent, BndVarN t i r)
+    wireNativeExpr (LetVarN_ t i r o) = return (Map.singleton i NativeContent, LetVarON t i r o)
+    wireNativeExpr (BndVarN_ t i r o) = return (Map.singleton i NativeContent, BndVarON t i r o)
     -- A function value applied through its index is a native use of that
     -- variable: a closure that arrived as a packet (a parameter of function
     -- type, reflected from another pool) must be deserialized before the
@@ -1636,38 +1637,38 @@ wireSerial lang sm0@(SerialManifold m0 _ _ _ _) = foldSerialManifoldM fm sm0 |>>
       let req' = Map.unionWith (<>) req1 req2
       e' <- case Map.lookup i req2 of
         (Just NativeContent) -> case typeSof se1 of
-          (SerialS tf) -> NativeLetN i <$> naturalizeN "a" m0 lang tf se1 <*> pure ne2
-          (FunctionS _ (SerialS tf)) -> NativeLetN i <$> naturalizeN "a" m0 lang tf se1 <*> pure ne2
+          (SerialS tf) -> nativeLetN i <$> naturalizeN "a" m0 lang tf se1 <*> pure ne2
+          (FunctionS _ (SerialS tf)) -> nativeLetN i <$> naturalizeN "a" m0 lang tf se1 <*> pure ne2
           _ -> error "Unuseable let definition"
         (Just NativeAndSerialContent) -> case typeSof se1 of
           (SerialS tf) -> do
             ne1 <- naturalizeN "a" m0 lang tf (LetVarS (Just tf) i)
-            return $ SerialLetN i se1 (NativeLetN i ne1 ne2)
+            return $ SerialLetN i se1 (nativeLetN i ne1 ne2)
           (FunctionS _ (SerialS tf)) -> do
             ne1 <- naturalizeN "a" m0 lang tf (LetVarS (Just tf) i)
-            return $ SerialLetN i se1 (NativeLetN i ne1 ne2)
+            return $ SerialLetN i se1 (nativeLetN i ne1 ne2)
           _ -> error "Unuseable let definition"
         _ -> return $ SerialLetN i se1 ne2
       return (req', e')
-    wireNativeExpr (NativeLetN_ i (req1, ne1) (req2, ne2)) = do
+    wireNativeExpr (NativeLetN_ i _ (req1, ne1) (req2, ne2)) = do
       let req' = Map.unionWith (<>) req1 req2
       e' <- case Map.lookup i req2 of
         (Just SerialContent) -> SerialLetN i <$> serializeS "b" m0 (typeFof ne1) ne1 <*> pure ne2
         (Just NativeAndSerialContent) -> do
           let tf = typeFof ne1
-          sv <- serializeS "b" m0 tf (LetVarN tf i KeptRead)
-          return $ NativeLetN i ne1 (SerialLetN i sv ne2)
-        _ -> return $ NativeLetN i ne1 ne2
+          sv <- serializeS "b" m0 tf (letVarN tf i KeptRead)
+          return $ nativeLetN i ne1 (SerialLetN i sv ne2)
+        _ -> return $ nativeLetN i ne1 ne2
       return (req', e')
     -- A native loop's carried locals are bound by the loop itself, so they
     -- leave the request map here; what the loop asks of the enclosing scope
     -- is what its initializers read.
-    wireNativeExpr (LoopN_ t starts body) = do
+    wireNativeExpr (LoopN_ t _ starts body) = do
       let fresh = map fst starts
       (mergedReq, body') <- wireLoop body
       let initReq = Map.unionsWith (<>) (map (fst . snd) starts)
           req' = Map.unionWith (<>) initReq (foldr Map.delete mergedReq fresh)
-      return (req', LoopN t (map (second snd) starts) body')
+      return (req', loopN t (map (second snd) starts) body')
     wireNativeExpr e = monoidNativeExpr defs e
 
     specialize :: Map.Map Int Request -> Int -> Or TypeS TypeF -> Or TypeS TypeF
@@ -1696,8 +1697,8 @@ wireSerial lang sm0@(SerialManifold m0 _ _ _ _) = foldSerialManifoldM fm sm0 |>>
 
         wrapAsNeeded :: (IsSerializable e) => e -> (Int, Request) -> MorlocMonad e
         wrapAsNeeded e (i, req) = case (req, Map.lookup i formMap) of
-          (SerialContent, Just (NativeContent, Just t)) -> serialLet i <$> serializeS "wan 1" m t (BndVarN t i KeptRead) <*> pure e
-          (NativeAndSerialContent, Just (NativeContent, Just t)) -> serialLet i <$> serializeS "wan 2" m t (BndVarN t i KeptRead) <*> pure e
+          (SerialContent, Just (NativeContent, Just t)) -> serialLet i <$> serializeS "wan 1" m t (bndVarN t i KeptRead) <*> pure e
+          (NativeAndSerialContent, Just (NativeContent, Just t)) -> serialLet i <$> serializeS "wan 2" m t (bndVarN t i KeptRead) <*> pure e
           (NativeContent, Just (SerialContent, Just t)) -> nativeLet i <$> naturalizeN "wan 3" m lang t (BndVarS (Just t) i) <*> pure e
           (NativeAndSerialContent, Just (SerialContent, Just t)) -> nativeLet i <$> naturalizeN "wan 4" m lang t (BndVarS (Just t) i) <*> pure e
           _ -> return e

@@ -20,14 +20,16 @@ include paths, struct generation, and template instantiation.
 -}
 module Morloc.CodeGenerator.Pools.CAbi.Members.Cpp
   ( translate
+  , cppBindLets
+  , cppSegment
   , cppLang
+  , Lowered (..)
+  , checkOne
   ) where
 
 import qualified Morloc.Env as Env
-import Morloc.Data.Zip (indexed, indexedFrom, mapIndexedM, zipExact, zipSame, zipWithSame)
+import Morloc.Data.Zip (indexed, mapIndexedM, zipExact, zipSame, zipWithSame)
 import Data.Foldable (toList)
-import qualified Data.List as List
-import Data.Char (isUpper)
 import Control.Monad.Identity (Identity, runIdentity)
 import qualified Control.Monad.State as CMS
 import qualified Morloc.CodeGenerator.Pools.CAbi.Members.CppPrinter as CP
@@ -43,6 +45,7 @@ import Morloc.CodeGenerator.Grammars.Translator.Imperative
   (
   Low (..)
   , FieldRead (..)
+  , ThunkCapture (..)
   , LowN
   , LowS
   , loopBodyDocs
@@ -50,7 +53,6 @@ import Morloc.CodeGenerator.Grammars.Translator.Imperative
   , armIndex
   , infixOperator
   , papplySteps
-  , containsClosure
   , IExpr (..)
   , IType (..)
   , IOwnership (..)
@@ -81,9 +83,11 @@ import qualified Morloc.DataFiles as DF
 import qualified Morloc.LangRegistry as LR
 import Morloc.CodeGenerator.Namespace
 import Morloc.CodeGenerator.Infer (declaredDataNames)
-import Morloc.CodeGenerator.Ownership (CondLet (..), LentResult (..), LetMode (..), condKey, condLetsIn, LetPlan (..), OwnCaps (..), PoolPlan (..), byValueIndices, changedSlots, unchangedSlot, emptyPoolPlan, letMode, letPlan, letValue, nativeLets, planPool)
-import Morloc.CodeGenerator.OwnershipCheck (checkManifold)
-import System.Environment (lookupEnv)
+import Morloc.CodeGenerator.Forms (FormCaps (..), SegmentForms (..), annotateModes, emittedForms, callArgOwn, callTakes, demoteRefCalls, formModes, formResult, lentCallFaults, modesOf, ownedParams, segmentForms, twinPositions)
+import Morloc.CodeGenerator.LetBind (bindSlots, slotModes, bindLets, boundMode, letBinds, letModes)
+import Morloc.CodeGenerator.Ownership (armLend, armValue, unrenderedArm, condLends, condLentResults, leafLends, CondLet (..), LentResult (..), condKey, condLetsIn, LetPlan (..), OwnCaps (..), PoolPlan (..), byValueIndices, lendable, changedSlots, unchangedSlot, emptyPoolPlan, letMode, letPlan, letValue, planPool)
+import Morloc.CodeGenerator.OwnershipCheck (checkLastReads, checkLastReadsIn, checkManifold, checkNativeBody, checkOwnMoves)
+import Morloc.CodeGenerator.ReadOwn (decideTransfers, holdingViolations, movedBuilds, readTransfer, transferOrFail, validateBound, validateDecided)
 import Morloc.CodeGenerator.GenDefs (DataDef (..), Disagreement (..), Extras (..), GenDef (..), extraDefs, noExtras, typeNamesIn, carriedTemplateArgs, dataDefs, dataNamesIn, nativeDataParams, RecordUse, disagreements, fieldDiffersText, inPoolSerialASTs, placeTypes, genDefs, nativeParam, nativeParams, recordUses, depNamespaces, nameRoot)
 import qualified Morloc.CodeGenerator.Platform as P
 import qualified Morloc.CodeGenerator.SystemConfig as SC
@@ -108,6 +112,7 @@ import qualified Morloc.Data.Map as Map
 import qualified Morloc.Data.Text as MT
 import qualified Morloc.Language as ML
 import qualified Morloc.Monad as MM
+import GHC.Stack (callStack)
 import qualified Morloc.Version as MV
 import Morloc.Quasi
 import qualified Morloc.System as MS
@@ -157,9 +162,9 @@ cppUnitResult e = case typeFof e of
 armOwnsResult :: NativeExpr -> Bool
 armOwnsResult = go Set.empty
   where
-    go bound (NativeLetN i _ body) = go (Set.insert i bound) body
+    go bound (NativeLetBN i _ _ body) = go (Set.insert i bound) body
     go bound (SerialLetN _ _ body) = go bound body
-    go bound (LetVarN _ j _) = Set.member j bound
+    go bound (LetVarON _ j _ _) = Set.member j bound
     go _ _ = False
 
 serialType :: MDoc
@@ -215,22 +220,29 @@ cppFnParamM (Native tf) t = cppFnParam tf t
 cppFnParamM (Function _ _) t = "const" <+> t <> "&"
 cppFnParamM _ t = t
 
--- | The capture list of a do-block thunk ('lcMakeDoBlock'). By value: a
--- thunk may outlive the frame that built it.
-thunkCapture :: Text
-thunkCapture = "[=]"
+-- | A do-block thunk with the given capture.
+cppDoBlock :: ThunkCapture -> TypeF -> [MDoc] -> MDoc -> MDoc
+cppDoBlock c t stmts expr = case (isUnit, stmts) of
+  (True, []) -> cap <> "(){" <> expr <> "; return mlc::Unit{};}"
+  (True, _) -> cap <> "(){" <> nest 4 (line <> vsep (stmts <> [expr <> ";", "return mlc::Unit{};"])) <> line <> "}"
+  (False, []) -> cap <> "(){return " <> expr <> ";}"
+  (False, _) -> cap <> "(){" <> nest 4 (line <> vsep (stmts <> ["return " <> expr <> ";"])) <> line <> "}"
+  where
+    isUnit = case t of
+      VarF (FV tv _) -> tv == TV "Unit"
+      _ -> False
+    cap = case c of
+      CaptureCopy -> "[=]"
+      CaptureRef -> "[&]"
 
--- | A thunk written inline as the body argument of '_mlc_try' captures by
--- reference: '_mlc_try' calls it once, before it returns, and nothing else
--- can hold the temporary, so a by-value capture only copies each captured
--- value (a whole batch, for a @write). A thunk bound to a name may be
--- stored or shared, so it keeps its by-value capture. The thunk arrives
--- rendered; its lines are re-joined verbatim, which is sound because
--- generated C++ never breaks a line inside a string literal.
-tryThunkByReference :: MDoc -> MDoc
-tryThunkByReference thunk = case T.stripPrefix (thunkCapture <> "(") (render thunk) of
-  Just rest -> concatWith (\a b -> a <> hardline <> b) (map pretty (T.splitOn "\n" ("[&](" <> rest)))
-  Nothing -> thunk
+-- | A document laid out as it is alone, wherever it is placed.
+asRendered :: MDoc -> MDoc
+asRendered d = concatWith (\a b -> a <> hardline <> b) (map pretty (T.splitOn "\n" (render d)))
+
+-- | The thunk '_mlc_try' runs: a do-block written inline as its argument
+-- captures by reference; any other thunk is as it was built.
+tryThunk :: Maybe (TypeF, [MDoc], MDoc) -> MDoc -> MDoc
+tryThunk inline thunk = maybe thunk (\(t, stmts, x) -> asRendered (cppDoBlock CaptureRef t stmts x)) inline
 
 -- Render a concrete type name with template arguments. If the name
 -- contains `$N` placeholders (positional macros, e.g. "container_t<$1>"),
@@ -284,7 +296,63 @@ instance HasCppType NativeManifold where
   cppArgOf s r = cppArgOf s $ fmap typeMof r
 
 instance {-# OVERLAPPABLE #-} (HasTypeF e) => HasCppType e where
-  cppTypeOf = f . typeFof
+  cppTypeOf e = do
+    sc <- cppTypeScope
+    let (d, errs) = cppTypeText sc (typeFof e)
+    unless (null errs) $ CMS.modify (\st -> st {translatorErrors = reverse errs <> translatorErrors st})
+    return d
+
+  cppArgOf s (Arg i t) = do
+    t' <- cppTypeOf (typeFof t)
+    return $ setCallSemantics s t' <+> (nvarNamer cppLocals) i
+
+-- | The translator state a C++ type's spelling reads: the pool's type
+-- names and its concrete mappings.
+data CppTypeScope = CppTypeScope
+  { ctsPublic :: Map.Map TVar Text
+  , ctsDataDefs :: Map.Map TVar DataDef
+  , ctsCScope :: Scope
+  , ctsVariantNames :: Set.Set TVar
+  , ctsDataNames :: Set.Set TVar
+  , ctsHandles :: Map.Map TVar [(Key, TypeF)]
+  , ctsRecordNames :: Map.Map TVar Text
+  , ctsRecords :: Map.Map TVar GenDef
+  , ctsGenDefs :: Map.Map TVar GenDef
+  , ctsGenFailures :: Map.Map TVar Text
+  }
+
+cppTypeScope :: CppTranslator CppTypeScope
+cppTypeScope = do
+  st <- CMS.get
+  (names, records) <- recordsWithExtras
+  return
+    CppTypeScope
+      { ctsPublic = translatorPublic st
+      , ctsDataDefs = translatorDataDefs st
+      , ctsCScope = translatorCScope st
+      , ctsVariantNames = translatorVariantNames st
+      , ctsDataNames = translatorDataNames st
+      , ctsHandles = translatorHandles st
+      , ctsRecordNames = names
+      , ctsRecords = records
+      , ctsGenDefs = translatorGenDefs st
+      , ctsGenFailures = translatorGenFailures st
+      }
+
+-- | Whether a value of a type is not worth moving or referencing: its C++
+-- spelling is a scalar or the unit.
+cppCheapType :: CppTypeScope -> TypeF -> Bool
+cppCheapType sc t = isScalarCppType d || render d == "mlc::Unit"
+  where
+    d = fst (cppTypeText sc t)
+
+-- | Whether a type's C++ spelling is a scalar ('isScalarCppType').
+cppScalarType :: CppTypeScope -> TypeF -> Bool
+cppScalarType sc = isScalarCppType . fst . cppTypeText sc
+
+-- | A type's C++ spelling, and the errors met spelling it, oldest first.
+cppTypeText :: CppTypeScope -> TypeF -> (MDoc, [Text])
+cppTypeText sc t0 = fmap reverse (CMS.runState (f t0) [])
     where
       -- A `data` type's name is its template instantiated with this
       -- occurrence's arguments when the user gave it one (`MyBox<$1>`), and
@@ -296,8 +364,8 @@ instance {-# OVERLAPPABLE #-} (HasTypeF e) => HasCppType e where
             ts' <- mapM f typeTs
             -- A generated template in its package's header goes by its
             -- qualified name, any other by its identifier.
-            public <- CMS.gets translatorPublic
-            ddefs <- CMS.gets translatorDataDefs
+            public <- return (ctsPublic sc)
+            ddefs <- return (ctsDataDefs sc)
             let (h, rest) = T.breakOn "<" x
                 x' = case Map.lookup gv public of
                   Just q -> q <> rest
@@ -307,16 +375,16 @@ instance {-# OVERLAPPABLE #-} (HasTypeF e) => HasCppType e where
         -- A generated template's instance named by its arguments
         -- ('Infer.instanceName') is its own type.
         | otherwise = do
-            ddefs <- CMS.gets translatorDataDefs
+            ddefs <- return (ctsDataDefs sc)
             if Map.member gv ddefs then return (pretty (nativeTypeName x)) else publicOr gv (pretty (nativeTypeName x))
 
-      complainT :: Text -> CppTranslator ()
-      complainT msg = CMS.modify $ \st -> st {translatorErrors = msg : translatorErrors st}
+      complainT :: Text -> CMS.State [Text] ()
+      complainT msg = CMS.modify (msg :)
 
       -- A generated type declared in its package's header goes by its
       -- qualified name (GEN-4); any other by the name given.
-      publicOr :: TVar -> MDoc -> CppTranslator MDoc
-      publicOr gv d = maybe d pretty . Map.lookup gv <$> CMS.gets translatorPublic
+      publicOr :: TVar -> MDoc -> CMS.State [Text] MDoc
+      publicOr gv d = maybe d pretty . Map.lookup gv <$> return (ctsPublic sc)
 
       f (UnkF (FV _ x)) = return $ pretty (nativeTypeName (unCVar x))
       -- An enum lowers to its concrete name; the `enum class X : uint8_t`
@@ -349,7 +417,7 @@ instance {-# OVERLAPPABLE #-} (HasTypeF e) => HasCppType e where
         -- A `data` type this pool DECLARES defaults its concrete name to
         -- its own, which is the same shape a bnd-protect leak produces.
         -- The generated-type set is what separates them.
-        declared <- CMS.gets translatorVariantNames
+        declared <- return (ctsVariantNames sc)
         if legit || Set.member gv declared
           then publicOr gv (pretty (nativeTypeName cvText))
           else leakError gvText
@@ -371,7 +439,7 @@ instance {-# OVERLAPPABLE #-} (HasTypeF e) => HasCppType e where
             ts' <- mapM f typeTs
             return . pretty $ expandMacro cvText (map render ts')
           else do
-            declaredApp <- CMS.gets translatorVariantNames
+            declaredApp <- return (ctsVariantNames sc)
             if Set.member gv declaredApp then return (pretty (nativeTypeName cvText)) else leakError gvText
       f (AppF t ts) = do
         -- $N in the CV template indexes type args only (NATIVE-1).
@@ -383,8 +451,8 @@ instance {-# OVERLAPPABLE #-} (HasTypeF e) => HasCppType e where
       -- which are native at both levels: the unpacked view keeps a
       -- generated record native (GEN-14).
       f (NamF _ (FV gc (CV "struct")) ps _) = do
-        (names, records) <- recordsWithExtras
-        defs <- CMS.gets translatorGenDefs
+        (names, records) <- return (ctsRecordNames sc, ctsRecords sc)
+        defs <- return (ctsGenDefs sc)
         let q = pretty (Map.findWithDefault (unTVar gc) gc names)
         case Map.lookup gc records of
           Just gd
@@ -396,7 +464,7 @@ instance {-# OVERLAPPABLE #-} (HasTypeF e) => HasCppType e where
                   return q
           Nothing -> do
             -- A record refused in planning has said why.
-            fails <- CMS.gets translatorGenFailures
+            fails <- return (ctsGenFailures sc)
             unless (Map.member gc defs) $
               complainT ("the record " <> unTVar gc <> " has no C++ definition: "
                 <> Map.findWithDefault "its declaration could not be resolved in C++" gc fails)
@@ -407,27 +475,27 @@ instance {-# OVERLAPPABLE #-} (HasTypeF e) => HasCppType e where
       -- A back-reference to a generated record names its definition at
       -- its arguments.
       f (RecF (FV gv (CV "struct")) ps) = do
-        (names, records) <- recordsWithExtras
+        (names, records) <- return (ctsRecordNames sc, ctsRecords sc)
         case Map.lookup gv names of
           Just name -> case Map.lookup gv records of
             Just gd | not (null (nativeParams gd)) -> case carriedTemplateArgs gd ps of
               Just args -> (pretty name <>) . CP.printRecordTemplate <$> mapM f args
               Nothing -> do
-                CMS.modify $ \s -> s {translatorErrors = ("a reference to the record " <> unTVar gv <> " carries no arguments to spell it at") : translatorErrors s}
+                complainT ("a reference to the record " <> unTVar gv <> " carries no arguments to spell it at")
                 return (pretty name)
             _ -> return (pretty name)
           Nothing -> do
-            fails <- CMS.gets translatorGenFailures
-            CMS.modify $ \s -> s {translatorErrors = ("the record " <> unTVar gv <> " has no C++ definition: "
-              <> Map.findWithDefault "its declaration could not be resolved in C++" gv fails) : translatorErrors s}
+            fails <- return (ctsGenFailures sc)
+            complainT ("the record " <> unTVar gv <> " has no C++ definition: "
+              <> Map.findWithDefault "its declaration could not be resolved in C++" gv fails)
             return (pretty (tvarIdentifier gv))
       -- A reference resolved through the concrete scope: a user-mapped
       -- record is its form at the reference's arguments, as an occurrence
       -- of it is spelled. A record or alias with no C++ mapping is
       -- 'leakError'.
       f (RecF (FV gv (CV x)) ps) = do
-        cscope <- CMS.gets translatorCScope
-        dataNames <- CMS.gets translatorDataNames
+        cscope <- return (ctsCScope sc)
+        dataNames <- return (ctsDataNames sc)
         if Set.member gv dataNames then dataTypeName gv x ps else case Map.lookup gv cscope of
           -- A generated record's entry names no type ("struct"); its
           -- back-reference is the refusal above.
@@ -451,8 +519,8 @@ instance {-# OVERLAPPABLE #-} (HasTypeF e) => HasCppType e where
       -- known and inline storage is leaner.
       f (OptionalF t@(RecF (FV gv _) _)) = do
         t' <- f t
-        handles <- CMS.gets translatorHandles
-        dataNames <- CMS.gets translatorDataNames
+        handles <- return (ctsHandles sc)
+        dataNames <- return (ctsDataNames sc)
         -- A handle is complete, so its optional is the ordinary one; so is
         -- a `data` type's, which is a tagged pointer.
         return $ if Map.member gv handles || Set.member gv dataNames
@@ -468,7 +536,7 @@ instance {-# OVERLAPPABLE #-} (HasTypeF e) => HasCppType e where
       -- outer name matches; a pairEval bnd-protect leak has no such
       -- entry (or one whose body's name differs from cvText).
       cscopeMatches gv cvText = do
-        cscope <- CMS.gets translatorCScope
+        cscope <- return (ctsCScope sc)
         return $ case Map.lookup gv cscope of
           Just entries -> any (\(_, body, _, _, _) -> bodyCV body == Just cvText) entries
           Nothing -> False
@@ -491,9 +559,9 @@ instance {-# OVERLAPPABLE #-} (HasTypeF e) => HasCppType e where
       -- cscope confirms no legitimate mapping) and from the RecF rule
       -- (where the back-reference's TVar has no cscope entry).
       -- Recorded as a pool error, reported before any C++ is written.
-      leakError :: Text -> CppTranslator MDoc
+      leakError :: Text -> CMS.State [Text] MDoc
       leakError gv = do
-        cscope <- CMS.gets translatorCScope
+        cscope <- return (ctsCScope sc)
         let entries = Map.findWithDefault [] (TV gv) cscope
             generated = any (\(_, body, _, _, _) -> bodyCV body == Just "struct") entries
             msg
@@ -507,12 +575,9 @@ instance {-# OVERLAPPABLE #-} (HasTypeF e) => HasCppType e where
                     <> "(for tuple/list aliases mapped to a user-provided struct template) or "
                     <> "`record Cpp => " <> gv <> " = \"<struct-name>\"` "
                     <> "(for records), where the template/struct names a user-provided C++ type."
-        CMS.modify $ \st -> st {translatorErrors = msg : translatorErrors st}
+        complainT msg
         return (pretty (tvarIdentifier (TV gv)))
 
-  cppArgOf s (Arg i t) = do
-    t' <- cppTypeOf (typeFof t)
-    return $ setCallSemantics s t' <+> (nvarNamer cppLocals) i
 
 data CppTranslatorState = CppTranslatorState
   { translatorCounter :: Int
@@ -560,10 +625,6 @@ data CppTranslatorState = CppTranslatorState
   -- traceback in 'cppDebugWrap', and no manifold pushes a frame line.
   , translatorPool :: PoolPlan
   , translatorNoMoves :: Bool
-  , translatorTwin :: Maybe Int
-  -- ^ the manifold whose by-value form is being lowered (OWN-7)
-  , translatorTwinDone :: Set.Set Int
-  -- ^ the manifolds whose by-value form is emitted
   , translatorOwningSigs :: Map.Map Int MDoc
   -- ^ the call signatures of the closures with a by-value form, which a
   -- let holding one as a std::function wraps in mlc::owning (CPP-7)
@@ -574,21 +635,16 @@ data CppTranslatorState = CppTranslatorState
   -- a manifold and two manifolds may share one.
   , translatorCurrentRoot :: Int
   -- ^ The top-level manifold being lowered (see 'translatorPool').
-  , translatorMoves :: Set.Set Int
-  -- ^ The owned lets of the segment being lowered (OWN-2).
-  , translatorParamMoves :: Set.Set Int
-  -- ^ The parameters the segment's native manifolds take by value (OWN-7).
-  , translatorLets :: Set.Set Int
-  -- ^ Every let index of the segment being lowered.
-  , translatorBuilds :: Set.Set (Int, Int)
-  -- ^ The (manifold, local) pairs whose building is the local's last read.
-  , translatorMovedBuilds :: Set.Set (Int, Int)
-  -- ^ The pairs among them the segment's code moves.
-  , translatorLowered :: [(SerialManifold, [(Int, NativeExpr, LetMode)], Set.Set Int, Set.Set (Int, Int))]
-  -- ^ Each segment as lowered, last reads marked, with its let modes, the
-  -- lets and parameters a last read moves, and the (manifold, local) pairs
-  -- its code moves into a manifold as it is built.
+  , translatorLowered :: [Lowered]
+  , translatorUndecided :: [Text]
   , translatorErrors :: [Text]
+  , translatorCheapFaults :: [Text]
+  -- ^ where a pure cheapness test and the rendered type disagree
+  , translatorCheckCheap :: Bool
+  -- ^ MORLOC_TEST_CPP_CHEAP_CHECK
+  , translatorCheapScope :: Maybe CppTypeScope
+  -- ^ the type scope once the public types are planned, kept to check
+  -- 'cppCheapType' against each rendered cheapness test
   , translatorTypeHomes :: Map.Map TVar TypeHome
   -- ^ The declaring module and name of every declared type (GEN-4).
   , translatorPublic :: Map.Map TVar Text
@@ -597,17 +653,6 @@ data CppTranslatorState = CppTranslatorState
   , translatorHandles :: Map.Map TVar [(Key, TypeF)]
   -- ^ The generated records that refer to themselves, each a handle to its
   -- shared fields (GEN-1, CPP-6), with its fields.
-  , translatorLetDefs :: Map.Map Int NativeExpr
-  -- ^ the native lets of the segment being lowered bound only once
-  , translatorOwnedVars :: Set.Set Int
-  -- ^ the segment's by-value parameters and the loop slots it owns
-  , translatorBorrowedSlots :: Set.Set Int
-  -- ^ the loop slots that refer to what they start from
-  , translatorLentParams :: Set.Set Int
-  -- ^ the parameters the segment's manifolds take by reference
-  , translatorScopedTakes :: Set.Set Int
-  -- ^ the projection lets whose subject the manifold they are in owns: a
-  -- let, a loop slot it owns or a parameter it takes by value
   , translatorGenDefs :: Map.Map TVar GenDef
   -- ^ Each generated record's definition from its declaration (GEN-9).
   , translatorExtras :: Extras
@@ -653,25 +698,17 @@ instance Defaultable CppTranslatorState where
       , translatorDebugMode = False
       , translatorPool = emptyPoolPlan
       , translatorNoMoves = False
-      , translatorTwin = Nothing
-      , translatorTwinDone = Set.empty
       , translatorOwningSigs = Map.empty
       , translatorCurrentRoot = 0
-      , translatorMoves = Set.empty
-      , translatorParamMoves = Set.empty
-      , translatorLets = Set.empty
-      , translatorBuilds = Set.empty
-      , translatorMovedBuilds = Set.empty
       , translatorLowered = []
+      , translatorUndecided = []
       , translatorErrors = []
+      , translatorCheapFaults = []
+      , translatorCheckCheap = False
+      , translatorCheapScope = Nothing
       , translatorTypeHomes = Map.empty
       , translatorPublic = Map.empty
       , translatorHandles = Map.empty
-      , translatorLetDefs = Map.empty
-      , translatorOwnedVars = Set.empty
-      , translatorBorrowedSlots = Set.empty
-      , translatorLentParams = Set.empty
-      , translatorScopedTakes = Set.empty
       , translatorGenDefs = Map.empty
       , translatorExtras = noExtras
       , translatorDataDefs = Map.empty
@@ -752,8 +789,8 @@ translate srcs es = do
   -- `-I/abs/src` because the `src/` prefix was duplicated.
   (srcs', cxxFlags, includeDirs) <- handleFlagsAndPaths srcs
 
-  checkOn <- liftIO (Env.lookupFlag Env.testCheckOwnership False)
   noMoves <- not <$> liftIO (Env.lookupFlag Env.testMoves True)
+  checkCheap <- liftIO (Env.lookupFlag Env.testCppCheapCheck False)
   labels <- collectLogLabels <$> MM.gets stateManifoldConfig
   templates <- collectRenderedTemplates cppLang
 
@@ -787,6 +824,7 @@ translate srcs es = do
         , translatorDebugMode = debugMode
         , translatorPool = pool
         , translatorNoMoves = noMoves
+        , translatorCheckCheap = checkCheap
         , translatorTypeHomes = typeHomes
         , translatorGenDefs = gdefs
         , translatorDataDefs = ddefs
@@ -800,11 +838,16 @@ translate srcs es = do
       pool = if noMoves then emptyPoolPlan else planPool cppCaps es
       ((code, headers), stEnd) = CMS.runState (makeCppCode depGuards labels srcs' es universalScopeMap closureTable stageTable nativeEntries) translatorState
   mapM_ (MM.throwRejected . ("C++ pool:" <+>) . pretty) (translatorErrors stEnd)
+  case reverse (translatorCheapFaults stEnd) of
+    [] -> return ()
+    fs -> MM.throwCompilerBug ("C++ pool: a cheapness test disagrees with the rendered type:" <+> vsep (map pretty fs))
+  case translatorUndecided stEnd of
+    [] -> return ()
+    us -> MM.throwCompilerBug ("C++ pool: decisions left unset before lowering:" <+> vsep (map pretty us))
   mapM_ MM.throwError (reverse (translatorSchemaFaults stEnd))
-  when checkOn $
-    case concatMap (checkOne pool) (translatorLowered stEnd) of
-      [] -> return ()
-      vs -> MM.throwCompilerBug ("C++ pool: ownership check failed (OWN-1):" <+> vsep (map pretty vs))
+  case concatMap (checkOne pool) (translatorLowered stEnd) of
+    [] -> return ()
+    vs -> MM.throwCompilerBug ("C++ pool: ownership check failed (OWN-1, OWN-2):" <+> vsep (map pretty vs))
 
   -- The generated headers' directory is searched first, so that a stale
   -- copy of one in a source directory never shadows it.
@@ -865,6 +908,10 @@ makeCppCode depGuards labels srcs es univeralScopeMap closureTable0 stageTable n
   CMS.modify $ \st -> st
     { translatorVariantNames = Set.fromList [gv | (FV gv _, _, _) <- collectCppVariants es] }
   headers <- planPublicTypes es
+  checkCheap <- CMS.gets translatorCheckCheap
+  when checkCheap $ do
+    sc <- cppTypeScope
+    CMS.modify (\st -> st {translatorCheapScope = Just sc})
   -- OWN-8: a scalar is passed and returned by value (CPP-1), so it is
   -- never lent.
   pp0 <- CMS.gets translatorPool
@@ -945,18 +992,18 @@ closureCppSig ins out = do
 -- closure wire form. The thunk is keyed by manifold name so 'lcMakeLambda' can
 -- splice it into that closure's 'MorlocClosure' constructor.
 makeClosureDispatch ::
-  Map.Map Int ([SerialAST], [SerialAST], SerialAST) -> [SerialManifold] -> CppTranslator ([MDoc], Map.Map Text (MDoc, MDoc))
+  Map.Map Int ([SerialAST], [SerialAST], SerialAST) -> [SerialManifold] -> CppTranslator ([MDoc], Map.Map Int (MDoc, MDoc))
 makeClosureDispatch closureTable es = do
   results <- mapM one (filter inTable (concatMap collectClosureManifolds es))
   return (map fst results, Map.fromList (map snd results))
   where
     -- Only closures the schema pass kept (all-native captured context) get a
     -- dispatch wrapper; the rest are handled by the pre-existing serial path.
-    inTable (NativeManifold i _ _ _) = Map.member i closureTable
+    inTable (NativeManifoldM i _ _ _ _) = Map.member i closureTable
     closureCaptureType :: Int -> Arg (Or TypeS TypeF) -> CppTranslatorM TypeF
     closureCaptureType i (Arg j o) =
       maybe (error ("morloc bug: capture " <> show j <> " of closure " <> show i <> " has no native type")) return (orNativeType o)
-    one (NativeManifold i _ form _) = do
+    one (NativeManifoldM i _ _ form _) = do
       ctxTs <- mapM (closureCaptureType i) (manifoldContext form)
       let bndTs = [t | Arg _ t <- manifoldBound form]
           ctxNames = map (argNamer cppLocals) (typeMofRs (manifoldContext form))
@@ -980,7 +1027,7 @@ makeClosureDispatch closureTable es = do
             [idoc|uint8_t* mlc_closure_dispatch_#{pretty i}(const uint8_t** args) {
     return #{putRes};
 }|]
-      return (dispatchDoc, (render (manNamer i), (reifier, bndSchemas)))
+      return (dispatchDoc, (i, (reifier, bndSchemas)))
 
 -- The reify thunk stored inside a 'MorlocClosure'. When the closure crosses a
 -- language boundary it serializes each captured native value (by value, so the
@@ -1129,40 +1176,40 @@ makeSignature nativeEntries = foldWithSerialManifoldM fm
         }
 
     serialManifold (SerialManifold m _ form _ _) folded = do
-      own <- manifoldSignature m serialType form
+      own <- manifoldSignature m serialType form Nothing
       return (foldlSM (<>) own folded)
 
     -- The declared type is the body's, as the definition's is: a manifold
     -- that takes all of its arguments returns a value, not a callable.
-    nativeManifold (NativeManifold m _ form body) folded
+    nativeManifold (NativeManifoldM m _ _ form body) folded
       | Set.member m nativeEntries = do
-          typestr <- cppTypeOf (typeMof body) >>= cppResultType m
-          own <- manifoldSignature m ("inline" <+> typestr) form
+          caps <- cppFormCaps
+          pp <- CMS.gets translatorPool
+          let args = typeMofForm form
+              forms = FormRef : [FormByValue | not (null (twinPositions caps pp m args))]
+              modes = [modesOf "C++" m (formModes caps pp tag m args) | tag <- forms]
+              rmode = case modes of
+                ((_, _, r) : _) -> r
+                [] -> ResultOwned
+          typestr <- cppResultType rmode <$> cppTypeOf (typeMof body)
+          own <- manifoldSignature m ("inline" <+> typestr) form (Just [ps | (_, ps, _) <- modes])
           return (foldlNM (<>) own folded)
       | otherwise = return (foldlNM (<>) [] folded)
 
+    -- One declaration per form (OWN-7): the by-value form is declared for a
+    -- call from any segment.
     manifoldSignature ::
-      (HasTypeM t) => Int -> MDoc -> ManifoldForm (Or TypeS TypeF) t -> CppTranslator [MDoc]
-    manifoldSignature i typestr form = do
+      (HasTypeM t) => Int -> MDoc -> ManifoldForm (Or TypeS TypeF) t -> Maybe [[ParamMode]] -> CppTranslator [MDoc]
+    manifoldSignature i typestr form modes = do
       s <- CMS.get
       if Set.member i (translatorSignatureSet s)
         then return []
         else do
           let formArgs = typeMofForm form
-
-          args <- mapIndexedM (cppParamOf i) formArgs
           CMS.put (s {translatorSignatureSet = Set.insert i (translatorSignatureSet s)})
-          -- the by-value form, for a call from any segment (OWN-7)
-          positions <- filterM (\(j, Arg _ t) -> cppTwinPosition i j (typeMof t)) (indexed formArgs)
-          twin <-
-            if null positions
-              then return []
-              else do
-                CMS.modify (\st -> st {translatorTwin = Just i})
-                targs <- mapIndexedM (cppParamOf i) formArgs
-                CMS.modify (\st -> st {translatorTwin = Nothing})
-                return [typestr <+> manNamer i <> tupled targs <> ";"]
-          return ((typestr <+> manNamer i <> tupled args <> ";") : twin)
+          forM (fromMaybe [map (const ParamBorrow) formArgs] modes) $ \ps -> do
+            args <- cppParamDocs ps formArgs
+            return (typestr <+> manNamer i <> tupled args <> ";")
 
 tupleKey :: Int -> MDoc -> MDoc
 tupleKey i v = [idoc|std::get<#{pretty i}>(#{v})|]
@@ -1170,87 +1217,135 @@ tupleKey i v = [idoc|std::get<#{pretty i}>(#{v})|]
 recordAccess :: MDoc -> MDoc -> MDoc
 recordAccess record field = record <> "." <> field
 
--- | The ownership check (OWN-1) of one marked top-level manifold, given how
--- the pool binds each of its lets.
-checkOne :: PoolPlan -> (SerialManifold, [(Int, NativeExpr, LetMode)], Set.Set Int, Set.Set (Int, Int)) -> [Text]
-checkOne pp (sm, modes, moves, moved) =
-  clashes <> missing <> checkManifold mode (ocTagAfterTake cppCaps) moves (keptPositions pp) moved sm
-  where
-    byIndex = Map.fromListWith (<>) [(i, [m]) | (i, _, m) <- modes]
-    clashes = ["let n" <> MT.show' i <> " is bound in more than one mode" | (i, ms) <- Map.toList byIndex, length (List.nub ms) > 1]
-    missing = ["let n" <> MT.show' i <> " has no recorded mode" | i <- Set.toList (Set.fromList (map fst (nativeLets sm))), Map.notMember i byIndex]
-    mode i _ = case Map.lookup i byIndex of
-      Just (m : _) -> m
-      _ -> LetCopy
+-- | A form of a segment as lowered, for the ownership check.
+data Lowered = Lowered
+  { lowBody :: SerialManifold
+  -- ^ the segment, its lets bound and its last reads marked
+  , lowAliases :: Map.Map Int [Int]
+  , lowTwin :: Maybe Int
+  -- ^ the manifold whose by-value form this is, the only one it emits
+  , lowArgOwn :: CallArg -> ArgOwn
+  -- ^ how a call hands over an argument
+  }
 
--- | How let @i@ with right-hand side @rhs@ binds in C++: 'letMode', except
--- that a scalar is always copied, as a reference to one saves nothing.
-cppLetMode :: Int -> NativeExpr -> CppTranslatorM LetMode
-cppLetMode i rhs = do
-  pp <- CMS.gets translatorPool
-  root <- CMS.gets translatorCurrentRoot
-  handles <- CMS.gets translatorHandles
-  defs <- CMS.gets translatorLetDefs
-  case letMode pp root i rhs of
-    -- a let bound once naming a reference is a reference too (OWN-2): a
-    -- let bound to one, a borrowed loop slot or a borrowed parameter
-    LetCopy
-      | Map.member i defs, Just j <- varIndex (letValue rhs), Just jrhs <- Map.lookup j defs -> do
-          jmode <- cppLetMode j jrhs
-          return (if jmode == LetBorrow then LetBorrow else LetCopy)
-      | Map.member i defs, Just j <- varIndex (letValue rhs) -> do
-          st <- CMS.get
-          let lent = Set.member j (translatorBorrowedSlots st) || Set.member j (translatorLentParams st)
-          return (if lent then LetBorrow else LetCopy)
-      | otherwise -> return LetCopy
-    mode -> do
-      typestr <- cppTypeOf (typeFof rhs)
-      case () of
-        _ | isScalarCppType typestr -> return LetCopy
-          | LetTake <- mode, PatN _ (PatGet _ [] (NativeArgExpr v)) <- rhs -> do
-              owned <- ownsVar i v
-              -- a handle's fields are behind a shared pointer
-              let handle = maybe False (`Map.member` handles) (recordNameOf (typeFof v))
-              return (if owned && not handle then LetTake else LetBorrow)
-          | LetTake <- mode, IntrinsicN _ IntrListElem _ (v : _) <- rhs -> do
-              owned <- ownsVar i v
-              return (if owned then LetTake else LetBorrow)
-          | LetTake <- mode, IntrinsicN _ IntrCtorField _ (v : _) <- rhs -> do
-              owned <- ownsVar i v
-              return (if owned then LetTake else LetBorrow)
-          -- a field of an element of a list the frame owns (OWN-5)
-          | LetBorrow <- mode
-          , IntrinsicN _ IntrCtorField _ (IntrinsicN _ IntrListElem _ (v : _) : _) <- rhs
-          , Set.member (root, i) (ppTakes pp) -> do
-              owned <- ownsVar i v
-              return (if owned then LetTake else LetBorrow)
-          | otherwise -> return mode
+-- | The ownership check (OWN-1, OWN-2) of what one form of a bound and
+-- marked segment emits: the whole segment, or the body of the manifold
+-- whose by-value form it is.
+checkOne :: PoolPlan -> Lowered -> [Text]
+checkOne pp low = case lowTwin low of
+  Nothing ->
+    checkOwnMoves (const True) sm
+      <> holdingViolations "C++" cppRefParam (const True) sm
+      <> checkLastReads (lowAliases low) (built (const True)) sm
+      <> checkManifold tagOk (callTakes pp (lowArgOwn low)) (built (const True)) sm
+  Just m -> case [nm | nm@(NativeManifoldM m' _ _ _ _) <- nativeManifoldsUnder (RSM sm), m' == m] of
+    (nm : _) ->
+      checkOwnMoves (== m) sm
+        <> holdingViolations "C++" cppRefParam (== m) sm
+        <> checkLastReadsIn (lowAliases low) (built (== m)) m sm
+        <> checkNativeBody tagOk (callTakes pp (lowArgOwn low)) (built (== m)) nm
+    [] -> ["manifold " <> MT.show' m <> " has a by-value form but is not in its segment"]
   where
-    -- A move out of a value the frame does not own would copy it.
+    sm = lowBody low
+    tagOk = ocTagAfterTake cppCaps
+    built inBody = movedBuilds inBody sm
+
+-- | What binding a segment's lets depends on besides the pool plan: its
+-- top-level manifold, the parameters its manifolds take by value, the loop
+-- slots that refer to what they start from, the parameters taken by
+-- reference, and the projection lets whose subject the manifold they are in
+-- owns (a let, a loop slot it owns or a parameter it takes by value).
+data CppSegment = CppSegment
+  { csRoot :: Int
+  , csByValue :: Map.Map Int (Set.Set Int)
+  , csParams :: Set.Set Int
+  , csBorrowed :: Set.Set Int
+  , csLent :: Set.Set Int
+  , csScoped :: Set.Set Int
+  }
+
+cppSegment :: PoolPlan -> SerialManifold -> CppSegment
+cppSegment pp m0@(SerialManifold root _ _ _ _) =
+  CppSegment
+    { csRoot = root
+    , csByValue = byValue
+    , csParams = params
+    , csBorrowed = borrowed
+    , csLent = Set.fromList [i | NativeManifoldM _ _ _ form _ <- nativeManifoldsUnder (RSM m0), Arg i _ <- typeMofForm form] `Set.difference` params
+    , csScoped = scopedTakes (byValueIndices pp) borrowed (RSM m0)
+    }
+  where
+    byValue = Map.fromListWith Set.intersection [(m, byValueIndices pp m form) | NativeManifoldM m _ _ form _ <- nativeManifoldsUnder (RSM m0), Map.member m (ppByValue pp)]
+    params = Set.unions (Map.elems byValue) `Set.difference` loopSlots (RSM m0)
+    borrowed = borrowedSlots params (RSM m0)
+
+-- | Bind every native let of a segment as C++ does: 'letMode', except that
+-- a scalar (@scalar@) is always copied, as a reference to one saves
+-- nothing; a let bound once naming a reference is a reference too (OWN-2);
+-- and a take out of a value the frame does not own, or a field of a
+-- handle (@handle@), is a reference, as a move out of it would copy it.
+cppBindLets :: (TypeF -> Bool) -> (TypeF -> Bool) -> PoolPlan -> CppSegment -> SerialManifold -> SerialManifold
+cppBindLets scalar handle pp seg m0 = bindLets (const modeOf) m0
+  where
+    lets = [(i, rhs) | (i, rhs, _) <- letBinds m0]
+    once = Map.keysSet (Map.filter (== (1 :: Int)) (Map.fromListWith (+) [(i, 1) | (i, _) <- lets]))
+    defs = Map.fromList [d | d@(i, _) <- lets, Set.member i once]
+    root = csRoot seg
+    modeOf i rhs = case letMode pp root i rhs of
+      -- a let bound to one, a borrowed loop slot or a borrowed parameter
+      LetCopy
+        | Map.member i defs, Just j <- varIndex (letValue rhs), Just jrhs <- Map.lookup j defs ->
+            if modeOf j jrhs == LetBorrow then LetBorrow else LetCopy
+        | Map.member i defs, Just j <- varIndex (letValue rhs) ->
+            if Set.member j (csBorrowed seg) || Set.member j (csLent seg) then LetBorrow else LetCopy
+        | otherwise -> LetCopy
+      mode
+        | scalar (typeFof rhs) -> LetCopy
+        | LetTake _ <- mode, PatN _ (PatGet _ [] (NativeArgExpr v)) <- rhs ->
+            if ownsVar i v && not (handle (typeFof v)) then mode else LetBorrow
+        | LetTake _ <- mode, IntrinsicN _ IntrListElem _ (v : _) <- rhs -> takeIf (ownsVar i v)
+        | LetTake _ <- mode, IntrinsicN _ IntrCtorField _ (v : _) <- rhs -> takeIf (ownsVar i v)
+        -- a field of an element of a list the frame owns (OWN-5)
+        | LetBorrow <- mode
+        , IntrinsicN _ IntrCtorField _ (IntrinsicN _ IntrListElem _ (v : _) : _) <- rhs
+        , Set.member (root, i) (ppTakes pp) ->
+            takeIf (ownsVar i v)
+        | otherwise -> mode
+    takeIf owned = if owned then LetTake TakeOne else LetBorrow
     -- the subject of let @k@ is owned in the manifold the let is in
-    ownsVar k v = do
-      scoped <- CMS.gets translatorScopedTakes
-      case varIndex v of
-        Just j | Set.member k scoped -> owned j
-        _ -> return False
-    owned j = do
-      defs <- CMS.gets translatorLetDefs
-      case Map.lookup j defs of
-        Just jrhs -> ownsMode <$> cppLetMode j jrhs
-        Nothing -> return True
-    ownsMode LetBorrow = False
-    ownsMode (LetLent _) = False
-    ownsMode _ = True
-
--- | A kept element (OWN-2).
-cppKeepElem :: NativeExpr -> MDoc -> CppTranslatorM MDoc
-cppKeepElem e x = fromMaybe x <$> cppKeptLet e x
+    ownsVar k v = case varIndex v of
+      Just j | Set.member k (csScoped seg) -> case Map.lookup j defs of
+        Just jrhs -> owns (modeOf j jrhs)
+        Nothing -> True
+      _ -> False
+    owns LetBorrow = False
+    owns (LetLent _ _) = False
+    owns _ = True
 
 -- | Whether a value of a type is not worth moving: a scalar or the unit.
 cppNoMove :: TypeF -> CppTranslatorM Bool
 cppNoMove t = do
   typestr <- cppTypeOf t
-  return (isScalarCppType typestr || render typestr == "mlc::Unit")
+  let cheap = isScalarCppType typestr || render typestr == "mlc::Unit"
+  checkCheapness "cppCheapType" cppCheapType t cheap
+  return cheap
+
+-- | Under MORLOC_TEST_CPP_CHEAP_CHECK, record an error where a pure
+-- cheapness test over the planned type scope disagrees with the test of
+-- the rendered type.
+checkCheapness :: Text -> (CppTypeScope -> TypeF -> Bool) -> TypeF -> Bool -> CppTranslatorM ()
+checkCheapness name pureTest t rendered = do
+  frozen <- CMS.gets translatorCheapScope
+  case frozen of
+    Just sc
+      | pureTest sc t /= rendered ->
+          CMS.modify $ \st -> st
+            { translatorCheapFaults =
+                (name <> " says " <> MT.show' (not rendered) <> " but the rendered type "
+                  <> render (fst (cppTypeText sc t)) <> " says " <> MT.show' rendered <> ": " <> MT.show' t)
+                  : translatorCheapFaults st
+            }
+    _ -> return ()
 
 -- | The value a native loop ends with (OWN-2): one of its carried locals at
 -- its last read is moved.
@@ -1258,96 +1353,49 @@ cppKeepSlot :: [Int] -> NativeExpr -> MDoc -> CppTranslatorM MDoc
 cppKeepSlot ids e x = do
   pp <- CMS.gets translatorPool
   case [lr | lr <- Map.elems (ppLent pp), Set.null (lrIfs lr), lrSlots lr == ids] of
-    (lr : _) | Just v <- varIx e -> do
-      lends <- cppLendsLeaf lr v
-      if lends then return ("mlc::lent(" <> (nvarNamer cppLocals) v <> ")") else kept
+    (lr : _) | Just v <- varIx e, leafLends lr e -> return ("mlc::lent(" <> (nvarNamer cppLocals) v <> ")")
     _ -> kept
   where
-    varIx (LetVarN _ j _) = Just j
-    varIx (BndVarN _ j _) = Just j
+    varIx (LetVarON _ j _ _) = Just j
+    varIx (BndVarON _ j _ _) = Just j
     varIx _ = Nothing
-    kept = case e of
-      LetVarN t j LastRead -> slot t j
-      BndVarN t j LastRead -> slot t j
-      _ -> return x
-    slot t j
-      | j `elem` ids && render x == render ((nvarNamer cppLocals) j) = do
-          cheap <- cppNoMove t
-          return (if cheap then x else "std::move(" <> x <> ")")
-      | otherwise = cppKeepElem e x
+    kept = return (fromMaybe x (readTransfer e >>= \o -> cppMove o x))
 
--- | Whether a base leaf naming local @v@ returns it lent (OWN-8): the plan
--- names it, and as this form binds it, it is the loop's slot that refers to
--- the parameter or a reference to a part of it bound in the loop.
-cppLendsLeaf :: LentResult -> Int -> CppTranslatorM Bool
-cppLendsLeaf lr = reaches Set.empty
-  where
-    reaches seen j
-      | Set.notMember j (lrLeaves lr) || Set.member j seen = return False
-      | j `elem` lrSlots lr = Set.member j <$> CMS.gets translatorBorrowedSlots
-      | otherwise = do
-          defs <- CMS.gets translatorLetDefs
-          case Map.lookup j defs of
-            Just rhs -> do
-              mode <- cppLetMode j rhs
-              case (mode, baseOf rhs) of
-                (LetBorrow, Just k) -> reaches (Set.insert j seen) k
-                _ -> return False
-            Nothing -> return False
-    baseOf e = case e of
-      LetVarN _ j _ -> Just j
-      BndVarN _ j _ -> Just j
-      IntrinsicN _ IntrCtorField _ (s : _) -> baseOf s
-      IntrinsicN _ IntrListElem _ (s : _) -> baseOf s
-      PatN _ (PatGet _ [] (NativeArgExpr s)) -> baseOf s
-      _ -> Nothing
-
--- | Whether loop let @i@ is a part some base leaf returns lent (OWN-8).
-cppLentPart :: Int -> CppTranslatorM Bool
-cppLentPart i = do
+-- | Whether loop let @i@ is a part some base leaf returns lent (OWN-8): a
+-- reference the plan names.
+cppLentPart :: Int -> Bind -> CppTranslatorM Bool
+cppLentPart i bd = do
   pp <- CMS.gets translatorPool
   case [lr | lr <- Map.elems (ppLent pp), Set.null (lrIfs lr), Set.member i (lrLeaves lr), i `notElem` lrSlots lr] of
-    (lr : _) -> cppLendsLeaf lr i
+    (_ : _) -> return (boundMode "C++" i bd == LetBorrow)
     [] -> return False
 
 -- | A let bound to a call whose result is lent or owned, read where it lies
--- (OWN-8): the result held whole, and the let a reference into it.
-cppLentLet :: Bool -> MDoc -> MDoc -> [MDoc]
-cppLentLet cond name x = case T.stripPrefix "mlc::own(" (render x) >>= T.stripSuffix ")" of
+-- (OWN-8), or to such a conditional (OWN-10): the result held whole, and the
+-- let a reference into it.
+cppLentLet :: LentFrom -> MDoc -> PoolDocs -> [MDoc]
+cppLentLet from name d = case poolLent d of
   Just call ->
-    [ "auto" <+> name <> "_lent =" <+> pretty call <> ";"
+    [ "auto" <+> name <> "_lent =" <+> call <> ";"
     , "const auto&" <+> name <+> "=" <+> name <> "_lent.get();"
     ]
-  -- a conditional rendered owned (OWN-10)
-  Nothing
-    | cond ->
-        [ "auto" <+> name <> "_lent =" <+> x <> ";"
-        , "const auto&" <+> name <+> "=" <+> name <> "_lent;"
-        ]
-  Nothing -> error ("morloc bug: OWN-8 let " <> show (render name) <> " is not bound to a call that lends its result: " <> show (render x))
-
--- | Whether let @i@ of the current manifold is bound to a conditional read
--- where it lies (OWN-10).
-cppIsCondLet :: Int -> CppTranslatorM Bool
-cppIsCondLet i = do
-  pp <- CMS.gets translatorPool
-  root <- CMS.gets translatorCurrentRoot
-  return (Map.member (root, i) (ppCondLets pp))
+  Nothing -> error (T.unpack (render (MM.compilerBugMsg callStack (ownRule from <> ": let" <+> name <+> "is bound to a value lent or owned, but its right-hand side is not rendered lent:" <+> poolExpr d))))
+  where
+    ownRule f = case f of
+      LentCall -> "OWN-8"
+      LentCond -> "OWN-10"
 
 -- | Whether a conditional's value is lent or owned (OWN-10).
 cppLentIf :: NativeExpr -> CppTranslatorM Bool
 cppLentIf e@IfN {} = do
   pp <- CMS.gets translatorPool
   root <- CMS.gets translatorCurrentRoot
-  let k = condKey e
-  return $
-    any (Set.member k . clIfs) (condLetsIn pp root)
-      || any (Set.member k . lrIfs) (Map.elems (ppLent pp))
+  return (condLends pp root (const True) (condKey e))
 cppLentIf _ = return False
 
--- | An arm of a conditional whose value is lent or owned (OWN-10): a part
--- the plan names, as this member binds it a reference, lent; an inner such
--- conditional passed on; any other value owned.
+-- | An arm of a conditional whose value is lent or owned (OWN-10): a local
+-- the arm lends ('armLend') lent; an inner such conditional passed on; any
+-- other value owned.
 cppLentArm :: NativeExpr -> NativeExpr -> PoolDocs -> PoolDocs -> CppTranslatorM PoolDocs
 cppLentArm ifE armE raw owned
   | isNativeThrow armE = return owned
@@ -1356,78 +1404,26 @@ cppLentArm ifE armE raw owned
       root <- CMS.gets translatorCurrentRoot
       let k = condKey ifE
           cls = [cl | cl <- condLetsIn pp root, Set.member k (clIfs cl)]
-          lrs = [lr | lr <- Map.elems (ppLent pp), Set.member k (lrIfs lr)]
+          lrs = condLentResults pp (const True) k
       innerLent <- case armValue armE of
         v@IfN {} -> cppLentIf v
         _ -> return False
-      lends <- case armValue armE of
-        LetVarN _ v _ -> (||) <$> lendsVar cls v <*> lendsParam lrs v
-        BndVarN _ v _ -> (||) <$> lendsVar cls v <*> lendsParam lrs v
-        _ -> return False
-      let ownedExpr = cppMoved (cppUnitResult ifE) (armOwnsResult armE) (poolExpr owned)
+      let lends = isJust (armLend (const False) cls (Set.unions (map lrLeaves lrs)) (armValue armE))
+          ownedExpr = cppMoved (cppUnitResult ifE) (armOwnsResult armE) (poolExpr owned)
       return $ case () of
-        _ | innerLent, Just x <- T.stripPrefix "mlc::own(" (render (poolExpr raw)) >>= T.stripSuffix ")" -> raw {poolExpr = pretty x}
-          | lends -> raw {poolExpr = "mlc::lent(" <> poolExpr raw <> ")"}
-          | otherwise -> owned {poolExpr = ownedExpr}
-  where
-    armValue e = case e of
-      NativeLetN i r@IfN {} (LetVarN _ j _) | i == j -> armValue r
-      NativeLetN _ _ b -> armValue b
-      _ -> e
-    -- OWN-8: the parameter, or a part of it bound by reference, where this
-    -- form takes the parameter by reference
-    lendsParam lrs v = case lrs of
-      (lr : _) | Set.member v (lrLeaves lr) -> do
-        lentParams <- CMS.gets translatorLentParams
-        let params = Set.fromList (map snd (lrParams lr)) `Set.intersection` lentParams
-        if Set.member v params then return True else paramRef lr params v
-      _ -> return False
-    paramRef lr params v = do
-      defs <- CMS.gets translatorLetDefs
-      case Map.lookup v defs of
-        Just rhs -> do
-          mode <- cppLetMode v rhs
-          case (mode, baseOf rhs) of
-            (LetBorrow, Just b)
-              | Set.member b params -> return True
-              | Set.member b (lrParts lr) -> paramRef lr params b
-            _ -> return False
-        Nothing -> return False
-    lendsVar cls v
-      | any (\cl -> Set.member v (clSources cl) && Set.member v (clLeaves cl)) cls = return True
-      | otherwise = case [cl | cl <- cls, Set.member v (clParts cl)] of
-          [] -> return False
-          (cl : _) -> partRef cl v
-    -- a part let bound by reference, through parts bound by reference
-    partRef cl v = do
-      defs <- CMS.gets translatorLetDefs
-      case Map.lookup v defs of
-        Just rhs -> do
-          mode <- cppLetMode v rhs
-          case (mode, baseOf rhs) of
-            (LetBorrow, Just b)
-              | Set.member b (clParts cl) -> partRef cl b
-              | otherwise -> return True
-            _ -> return False
-        Nothing -> return False
-    baseOf e = case e of
-      LetVarN _ j _ -> Just j
-      BndVarN _ j _ -> Just j
-      IntrinsicN _ IntrCtorField _ (x : _) -> baseOf x
-      IntrinsicN _ IntrListElem _ (x : _) -> baseOf x
-      PatN _ (PatGet _ [] (NativeArgExpr x)) -> baseOf x
-      _ -> Nothing
+        _ | innerLent -> setPoolExpr (fromMaybe (unrenderedArm ifE) (poolLent raw)) raw
+          | lends -> (setPoolExpr ("mlc::lent(" <> poolExpr raw <> ")") raw)
+          | otherwise -> (setPoolExpr (ownedExpr) owned)
 
 -- | The value a manifold whose result is lent or owned returns (OWN-8): a
 -- conditional's lent-or-owned value as it is.
-cppLentReturn :: Int -> MDoc -> CppTranslatorM MDoc
-cppLentReturn m x = do
+cppLentReturn :: Int -> Maybe Modes -> Maybe MDoc -> MDoc -> CppTranslatorM MDoc
+cppLentReturn m md lent x = do
   pp <- CMS.gets translatorPool
-  return $ case Map.lookup m (ppLent pp) of
-    Just lr
-      | not (Set.null (lrIfs lr))
-      , Just inner <- T.stripPrefix "mlc::own(std::move(*" (render x) >>= T.stripSuffix "))" ->
-          "std::move(*" <> pretty inner <> ")"
+  return $ case (cppResultOf m md, Map.lookup m (ppLent pp), lent) of
+    (ResultLent {}, Just lr, lent')
+      | not (Set.null (lrIfs lr)) ->
+          fromMaybe (error (T.unpack (render (MM.compilerBugMsg callStack ("OWN-10: manifold m" <> pretty m <+> "returns a conditional lent or owned, but its body is not rendered lent:" <+> x))))) lent'
     _ -> x
 
 -- | Whether let @i@ is a part a conditional read where it lies may lend
@@ -1440,40 +1436,31 @@ cppCondPart i = do
 
 -- | The type a call of manifold @m@ returns, given its value's type: lent
 -- or owned for a manifold that may lend its result (OWN-8).
-cppResultType :: Int -> MDoc -> CppTranslatorM MDoc
-cppResultType m t = do
-  pp <- CMS.gets translatorPool
-  return (if Map.member m (ppLent pp) then "mlc::lent_or<" <> t <> ">" else t)
+cppResultType :: ResultMode -> MDoc -> MDoc
+cppResultType ResultLent {} t = "mlc::lent_or<" <> t <> ">"
+cppResultType ResultOwned t = t
 
--- | The move of a kept let (OWN-2), when its lowered form is the let itself.
-cppKeptLet :: NativeExpr -> MDoc -> CppTranslatorM (Maybe MDoc)
-cppKeptLet (LetVarN t i LastRead) x
-  | render x == render ((nvarNamer cppLocals) i) = do
-      moves <- CMS.gets translatorMoves
-      -- a loop slot the loop owns, at its last read (OWN-2)
-      slots <- (\st -> translatorOwnedVars st `Set.difference` translatorParamMoves st) <$> CMS.get
-      if Set.member i moves || Set.member i slots
-        then do
-          cheap <- cppNoMove t
-          return (if cheap then Nothing else Just ("std::move(" <> x <> ")"))
-        else return Nothing
-cppKeptLet (BndVarN t i LastRead) x
-  | render x == render ((nvarNamer cppLocals) i) = do
-      params <- CMS.gets translatorParamMoves
-      owned <- CMS.gets translatorOwnedVars
-      if Set.member i params || Set.member i owned
-        then do
-          cheap <- cppNoMove t
-          return (if cheap then Nothing else Just ("std::move(" <> x <> ")"))
-        else return Nothing
-cppKeptLet _ _ = return Nothing
+-- | The result mode of manifold @m@ of the given modes (a serial
+-- manifold's own result).
+cppResultOf :: Int -> Maybe Modes -> ResultMode
+cppResultOf m = maybe ResultOwned (\md -> let (_, _, r) = modesOf "C++" m md in r)
 
--- | An argument of a call of native manifold @m@: one it takes by value is
--- kept (OWN-7).
-cppKeepCallArg :: Int -> Int -> NativeExpr -> MDoc -> CppTranslatorM MDoc
-cppKeepCallArg m j e x = do
-  pp <- CMS.gets translatorPool
-  if Set.member j (keptPositions pp m) then cppKeepElem e x else return x
+-- | What a C++ manifold may take by value (OWN-7): a native value worth
+-- moving, not a function value. Its by-value form returns its result as the
+-- by-reference form does.
+cppFormCaps :: CppTranslatorM FormCaps
+cppFormCaps = do
+  sc <- cppTypeScope
+  let moves (Native tf) = not (isFunctionValue tf) && not (cppCheapType sc tf)
+      moves _ = False
+  return FormCaps {fcMoves = moves, fcByValueLends = True, fcPartialTwins = True}
+
+-- | A read rendered as @x@ moved, where its decision moves it (OWN-2,
+-- OWN-3, OWN-7).
+cppMove :: Transfer -> MDoc -> Maybe MDoc
+cppMove o x = case transferOrFail "C++" o of
+  TMove -> Just ("std::move(" <> x <> ")")
+  _ -> Nothing
 
 -- | The positions where manifold @m@ takes or may take its argument by
 -- value: a call moves an argument there wherever it may (OWN-7), so a
@@ -1482,58 +1469,19 @@ cppKeepCallArg m j e x = do
 keptPositions :: PoolPlan -> Int -> Set.Set Int
 keptPositions pp m = Map.findWithDefault Set.empty m (ppByValue pp) <> Map.findWithDefault Set.empty m (ppTwoForm pp)
 
--- | Whether building manifold @m@ moves local @i@ of type @t@ into it: the
--- building is its last read and it is an owned let or by-value parameter
--- worth moving (OWN-3). A move is recorded for the ownership check.
-cppMovesInto :: Int -> Int -> TypeF -> CppTranslatorM Bool
-cppMovesInto m i t = do
-  st <- CMS.get
-  let owned
-        | Set.member i (translatorLets st) = Set.member i (translatorMoves st)
-        | otherwise = Set.member i (translatorParamMoves st)
-  if Set.member (m, i) (translatorBuilds st) && owned
-    then do
-      cheap <- cppNoMove t
-      unless cheap $ CMS.modify (\s -> s {translatorMovedBuilds = Set.insert (m, i) (translatorMovedBuilds s)})
-      return (not cheap)
-    else return False
+-- | A parameter as its mode declares it: by value, as an rvalue reference
+-- the by-value form takes (OWN-7), or as 'chooseCallSemantics' says.
+cppParamOf :: ParamMode -> Arg TypeM -> CppTranslator MDoc
+cppParamOf mode r@(Arg _ t) = cppArgOf sem r
+  where
+    sem = case mode of
+      ParamBorrow -> chooseCallSemantics t
+      ParamCopy -> Copy
+      ParamTake -> Taken
+      ParamTakeKept -> Taken
 
--- | Context argument @j@, local @i@, of a fully applied call of manifold @m@:
--- moved into a parameter it takes by value (OWN-7).
-cppKeepContextArg :: Int -> Int -> Int -> TypeF -> MDoc -> CppTranslatorM MDoc
-cppKeepContextArg m j i t x = do
-  pp <- CMS.gets translatorPool
-  if Set.member j (keptPositions pp m) && not (isFunctionValue t) && render x == render ((nvarNamer cppLocals) i)
-    then do
-      moves <- cppMovesInto m i t
-      return (if moves then "std::move(" <> x <> ")" else x)
-    else return x
-
--- | The parameter at position @j@ of manifold @m@: one it takes by value is
--- declared as a value, and one its by-value form takes as an rvalue
--- reference (OWN-7).
-cppParamOf :: Int -> Int -> Arg TypeM -> CppTranslator MDoc
-cppParamOf m j r@(Arg _ t) = do
-  pp <- CMS.gets translatorPool
-  twin <- CMS.gets translatorTwin
-  taken <- cppTwinPosition m j t
-  byValue <- case t of
-    Native tf
-      | Set.member j (Map.findWithDefault Set.empty m (ppByValue pp))
-      , not (isFunctionValue tf) -> not <$> cppNoMove tf
-    _ -> return False
-  cppArgOf (if twin == Just m && taken then Taken else if byValue then Copy else chooseCallSemantics t) r
-
--- | Whether parameter @j@ of manifold @m@ is one its by-value form takes
--- (OWN-7): kept on some evaluations, and worth moving.
-cppTwinPosition :: Int -> Int -> TypeM -> CppTranslatorM Bool
-cppTwinPosition m j t = do
-  pp <- CMS.gets translatorPool
-  case t of
-    Native tf
-      | Set.member j (Map.findWithDefault Set.empty m (ppTwoForm pp))
-      , not (isFunctionValue tf) -> not <$> cppNoMove tf
-    _ -> return False
+cppParamDocs :: [ParamMode] -> [Arg TypeM] -> CppTranslator [MDoc]
+cppParamDocs ps args = mapM (uncurry cppParamOf) (zipSame ps args)
 
 isFunctionValue :: TypeF -> Bool
 isFunctionValue FunF {} = True
@@ -1558,10 +1506,10 @@ cppWalkLoopBody setResult = go
       let changed = changedSlots [(i, o, d) | (i, Low o d) <- xs]
           slots = map fst xs
           fromSlot e = case e of
-            LetVarN _ j _ -> j `elem` slots
-            BndVarN _ j _ -> j `elem` slots
+            LetVarON _ j _ _ -> j `elem` slots
+            BndVarON _ j _ _ -> j `elem` slots
             _ -> False
-      moved <- mapM (\(_, cd, oe) -> cppKeptLet oe (poolExpr cd)) changed
+      let moved = [readTransfer oe >>= \o -> cppMove o (poolExpr cd) | (_, cd, oe) <- changed]
       let viaTemp = [(i, maybe (poolExpr cd) id m) | ((i, cd, oe), m) <- zipSame changed moved, isNothing m || fromSlot oe]
           direct = [(i, x) | ((i, _, oe), Just x) <- zipSame changed moved, not (fromSlot oe)]
       tmpVars <- map (helperNamer cppLocals) <$> mapM (const getCounter) viaTemp
@@ -1570,14 +1518,13 @@ cppWalkLoopBody setResult = go
           reassigns = zipWithSame (\(i, _) tv -> (nvarNamer cppLocals) i <+> "= std::move(" <> tv <> ");") viaTemp tmpVars
           moves = [(nvarNamer cppLocals) i <+> "=" <+> x <> ";" | (i, x) <- direct]
       return $ priors <> tmpAssigns <> reassigns <> moves
-    go (LoopNLet i (Low r neDocs) b) = do
-      mode <- cppLetMode i r
-      cond <- cppIsCondLet i
+    go (LoopNLetB i bd (Low r neDocs) b) = do
+      let mode = boundMode "C++" i bd
       -- A function value keeps its own type; a std::function would allocate.
       typestr <- if isFunctionValue (typeFof r) then return "auto" else cppTypeOf (typeFof r)
       let decl = if mode == LetBorrow then "const" <+> typestr <> "&" else typestr
           letLine
-            | LetLent _ <- mode = cppLentLet cond ((nvarNamer cppLocals) i) (poolExpr neDocs)
+            | LetLent from _ <- mode = cppLentLet from ((nvarNamer cppLocals) i) neDocs
             | render typestr == "mlc::Unit" && isIdentifierExpr (poolExpr neDocs) = [typestr <+> (nvarNamer cppLocals) i <> "{};"]
             | render typestr == "mlc::Unit" = [poolExpr neDocs <> ";", typestr <+> (nvarNamer cppLocals) i <> "{};"]
             | otherwise = [decl <+> (nvarNamer cppLocals) i <+> "=" <+> poolExpr neDocs <> ";"]
@@ -1598,7 +1545,7 @@ cppWalkLoopBody setResult = go
 -- | What lowering a closure needs: per crossing closure manifold name, its
 -- reify thunk and its bound arguments' schemas; the stage table; and the
 -- signatures of the function values this pool partially applies.
-data ClosureGen = ClosureGen (Map.Map Text (MDoc, MDoc)) (Map.Map Int StageEntry) (Set.Set Text)
+data ClosureGen = ClosureGen (Map.Map Int (MDoc, MDoc)) (Map.Map Int StageEntry) (Set.Set Text)
 
 -- | A constructor field a let takes ('consumableProjectionLets') out of its
 -- subject's arm (OWN-5, CPP-6).
@@ -1656,11 +1603,11 @@ cppLowerConfig (ClosureGen reifyThunks stageTable papplyHeads) =
     , lcSourcedArg = \_ _ _ x -> x
     , lcConstArg = cppConstArg
     , lcOwnership = \_ -> return Owned
+    , lcLendable = lendable cppCaps
     , lcArgManifoldOwnership = \_ -> return Owned
     , lcBindCallArgs = False
     , lcOwnArg = \_ _ x -> x
     , lcReadArg = \_ x -> x
-    , lcWithCallerScope = id
     -- `?T` is `std::optional<T>` at every value position where sizeof(T) is
     -- known (cppmorloc.hpp), which is exactly where a value-level
     -- CoerceToOptional lands (record fields use `wrap_field`, not this). The
@@ -1777,25 +1724,21 @@ cppLowerConfig (ClosureGen reifyThunks stageTable papplyHeads) =
               Just (FV g _) | Map.member g handles -> cppHandleOf t (map snd rs)
               _ -> t <> encloseSep "{" "}" "," (map wrapField rs)
           }
-    , lcKeepCallArg = cppKeepCallArg
+    , lcMoveRead = cppMove
+    , lcKeptPositions = \m -> (`keptPositions` m) <$> CMS.gets translatorPool
     , lcTwinCall = \_ _ -> return Nothing
     -- OWN-8: both forms of a manifold that may lend its result return it
     -- lent or owned; a call that is not a let reading it in place owns it.
-    , lcLentCall = \m _ x -> do
-        pp <- CMS.gets translatorPool
-        return (if Map.member m (ppLent pp) then "mlc::own(" <> x <> ")" else x)
-    , lcBuildOwnership = \_ _ own -> return own
-    , lcKeepClosureArg = cppKeptLet
-    , lcKeepSourcedArg = cppKeptLet
+    , lcCallResult = \m tag -> formResult <$> cppFormCaps <*> CMS.gets translatorPool <*> pure tag <*> pure m
+    , lcOwnLent = \x -> "mlc::own(" <> x <> ")"
+    , lcContextOwnership = \_ _ -> Owned
     -- CPP-1: a parameter that takes no rvalue (a `T&` template deducing a
     -- const reference) is given the value as before. Each local is a
     -- parameter of the lambda, so the test depends on it and fails softly.
     , lcMoveWhereAccepted = \vs moved asIs ->
         "[&](" <> hsep (punctuate "," ["auto&" <+> v | v <- vs]) <> ") { if constexpr (requires { " <> moved
           <> "; }) return " <> moved <> "; else return " <> asIs <> "; }" <> tupled vs
-    , lcKeepContextArg = cppKeepContextArg
     , lcKeepSlot = cppKeepSlot
-    , lcKeepElem = cppKeepElem
     , lcStoreField = \_ v -> return v
     , lcApplyClosure = \callee args -> callee <> tupled args
     , lcPapply = \t argTypes f xs -> case t of
@@ -1841,18 +1784,20 @@ PROPAGATE_ERROR(errmsg)|]
         typestr <- case mt of
           (Just t) -> cppTypeOf t
           Nothing -> return serialType
-        binding <- maybe (return LetCopy) (cppLetMode letIndex) mrhs
+        let binding = maybe LetCopy (boundMode "C++" letIndex . snd) mrhs
+        -- MORLOC_TEST_CPP_CHEAP_CHECK: the let was bound by 'cppScalarType'
+        when (isJust mt) $
+          mapM_ (\(rhs, _) -> checkCheapness "cppScalarType" cppScalarType (typeFof rhs) (isScalarCppType typestr)) mrhs
         taken <- case (binding, mrhs) of
-          (LetTake, Just rhs) -> Just <$> cppTakeLet letIndex rhs (poolExpr e1)
+          (LetTake _, Just (rhs, _)) -> Just <$> cppTakeLet letIndex rhs (poolExpr e1)
           _ -> return Nothing
-        let e1' = maybe e1 (\x -> e1 {poolExpr = x}) taken
-        cond <- cppIsCondLet letIndex
+        let e1' = maybe e1 (\x -> (setPoolExpr (x) e1)) taken
         case binding of
-          LetLent _ ->
+          LetLent from _ ->
             return $
               e2
                 { poolCompleteManifolds = poolCompleteManifolds e1 <> poolCompleteManifolds e2
-                , poolPriorLines = poolPriorLines e1 <> cppLentLet cond (namer letIndex) (poolExpr e1) <> poolPriorLines e2
+                , poolPriorLines = poolPriorLines e1 <> cppLentLet from (namer letIndex) e1 <> poolPriorLines e2
                 , poolPriorExprs = poolPriorExprs e1 <> poolPriorExprs e2
                 , poolReturnFlag = poolReturnFlag e1 || poolReturnFlag e2
                 , poolChain = Nothing
@@ -1865,12 +1810,12 @@ PROPAGATE_ERROR(errmsg)|]
     -- returned by name, so it is elided, moved or copied as it would be
     -- without the pop: a returned local is returned as it is, and any other
     -- result first initializes a local of the return type.
-    , lcFrameReturn = \callIndex manifoldType byName e -> do
+    , lcFrameReturn = \callIndex md manifoldType byName e -> do
         state <- CMS.get
         case entryFrameLit state callIndex of
           Nothing -> return Nothing
           Just _ -> do
-            rt <- returnType manifoldType >>= cppResultType callIndex
+            rt <- cppResultType (cppResultOf callIndex md) <$> returnType manifoldType
             let pop = "mlc::frame_pop();"
             return . Just $ case () of
               _ | render rt == "void" -> vsep [e <> ";", pop, "return;"]
@@ -1878,38 +1823,37 @@ PROPAGATE_ERROR(errmsg)|]
                 | otherwise -> vsep [rt <+> "_mlc_r =" <+> e <> ";", pop, "return(_mlc_r);"]
     , lcDupPacket = \e -> "_dup_packet(" <> e <> ")"
     , lcOwnedArg = \e -> "mlc::Packet(" <> e <> ").get()"
-    , lcLoopBorrow = \_ _ -> return Nothing
+    , lcLoopBorrow = \_ _ _ -> return Nothing
     -- A consumable projection takes its payload, as 'makeLet' does for a
     -- let outside a loop.
-    , lcLoopLetRhs = \i orhs d -> do
-        mode <- cppLetMode i orhs
-        lentPart <- cppLentPart i
-        case () of
-          _ | mode == LetTake -> (\x -> d {poolExpr = x}) <$> cppTakeLet i orhs (poolExpr d)
-            -- OWN-8: a part a base leaf returns lent must be a place in the
-            -- loop's parameter, so a temporary does not build
-            | lentPart -> return d {poolExpr = "mlc::place(" <> poolExpr d <> ")"}
+    , lcLoopLetRhs = \i bd orhs d -> do
+        lentPart <- cppLentPart i bd
+        case boundMode "C++" i bd of
+          LetTake _ -> (\x -> (setPoolExpr (x) d)) <$> cppTakeLet i orhs (poolExpr d)
+          -- OWN-8: a part a base leaf returns lent must be a place in the
+          -- loop's parameter, so a temporary does not build
+          _ | lentPart -> return (setPoolExpr ("mlc::place(" <> poolExpr d <> ")") d)
             | otherwise -> return d
     -- OWN-10: a part a conditional may lend must be a place, so a temporary
     -- does not build
-    , lcLetRhs = \i rhs d -> do
+    , lcLetRhs = \i bd rhs d -> do
         part <- cppCondPart i
-        mode <- if part then cppLetMode i rhs else return LetCopy
+        let mode = if part then boundMode "C++" i bd else LetCopy
         owning <- case rhs of
-          ManN (NativeManifold m _ form _) | isClosureForm form -> Map.lookup m <$> CMS.gets translatorOwningSigs
+          ManN (NativeManifoldM m _ _ form _) | isClosureForm form -> Map.lookup m <$> CMS.gets translatorOwningSigs
           _ -> return Nothing
         return $ case owning of
           -- CPP-7: a let holds a function value as a std::function, whose
           -- target mlc::give finds to reach the by-value form (OWN-7).
-          Just sig -> d {poolExpr = "mlc::owning<" <> sig <> ">(" <> poolExpr d <> ")"}
+          Just sig -> (setPoolExpr ("mlc::owning<" <> sig <> ">(" <> poolExpr d <> ")") d)
           Nothing
-            | mode == LetBorrow -> d {poolExpr = "mlc::place(" <> poolExpr d <> ")"}
+            | mode == LetBorrow -> (setPoolExpr ("mlc::place(" <> poolExpr d <> ")") d)
             | otherwise -> d
     , lcLentIf = cppLentIf
     , lcLentArm = cppLentArm
     , lcLentReturn = cppLentReturn
     , lcOwnPacketDecl = \v e -> Just ("mlc::Packet" <+> v <> "(" <> e <> ");", v <> ".get()")
-    , lcMakeLoop = \res carried body -> do
+    , lcMakeLoop = \res slots carried body -> do
         -- Tail-loop. Walk the 'LoopBody' tree into C++ control flow. The
         -- loop-carried vars are native locals ('nvarNamer id'), non-const,
         -- reassigned in place: the manifold's deserialized parameters in a
@@ -1921,13 +1865,13 @@ PROPAGATE_ERROR(errmsg)|]
         -- defined; a native one is an optional, since the value's type need
         -- not be default-constructible.
         resultIdx <- getCounter
-        borrowedSlots <- CMS.gets translatorBorrowedSlots
-        let resultVar = (helperNamer cppLocals) resultIdx
+        let modes = Map.fromList (slotModes "C++" slots carried)
+            resultVar = (helperNamer cppLocals) resultIdx
             ids = map fst carried
             -- A slot no step changes that starts from a name refers to it:
             -- nothing in the loop moves what it names (OWN-3).
             slotDecl i
-              | Set.member i borrowedSlots = "const auto&"
+              | Map.lookup i modes == Just SlotBorrowed = "const auto&"
               | otherwise = "auto"
             initLines = concat [poolPriorLines d <> [slotDecl i <+> (nvarNamer cppLocals) i <+> "=" <+> poolExpr d <> ";"] | (i, Just d) <- carried]
         (resultDecl, setResult, resultExpr) <- case res of
@@ -1949,15 +1893,16 @@ PROPAGATE_ERROR(errmsg)|]
           , poolPriorLines = initLines <> [resultDecl, whileDoc]
           , poolPriorExprs = concatMap poolPriorExprs leaves
           , poolReturnFlag = True
-          , poolBorrowedLocal = Nothing
+          , poolLent = Nothing
+          , poolThunk = Nothing
           , poolChain = Nothing
           }
     , lcShortCircuit = \isAnd a b -> a <+> (if isAnd then "&&" else "||") <+> b
-    , lcChainLadder = \isAnd flag first rungs ->
+    , lcChainLadder = \isAnd flag firstRung rungs ->
         let undecided = if isAnd then flag else "!" <> flag
             rung (stmts, e) =
               vsep ["if" <+> parens undecided <+> "{", indent 4 (vsep (stmts <> [flag <+> "=" <+> e <> ";"])), "}"]
-         in vsep (("bool" <+> flag <+> "=" <+> first <> ";") : map rung rungs)
+         in vsep (("bool" <+> flag <+> "=" <+> firstRung <> ";") : map rung rungs)
     -- A chain of guards as one flat block (EMIT-5): a block run once, left
     -- by the first arm whose test holds. An arm is an expression; a loop's
     -- own exits are written only by the loop walkers, over a 'LoopBody'.
@@ -1974,7 +1919,7 @@ PROPAGATE_ERROR(errmsg)|]
                 <> concat [pre <> [taken c armE d] | (pre, c, armE, d) <- toList rungs]
                 <> arm (Just eE) eD
             (decl, result)
-              | lent = ("std::optional<mlc::lent_or<" <> typeStr <> ">>" <+> v <> ";", "mlc::own(std::move(*" <> v <> "))")
+              | lent = ("std::optional<mlc::lent_or<" <> typeStr <> ">>" <+> v <> ";", "std::move(*" <> v <> ")")
               | otherwise = (typeStr <+> v <> ";", cppMoved unit True v)
         return (result, vsep [decl, "do {", indent 4 (vsep body), "} while (false);"])
     , lcMakeIf = \origExpr condDocs thenDocs elseDocs -> do
@@ -1991,7 +1936,7 @@ PROPAGATE_ERROR(errmsg)|]
             thenBlock = arm thenE thenDocs
             elseBlock = arm elseE elseDocs
             (decl, result)
-              | lent = ("std::optional<mlc::lent_or<" <> typeStr <> ">>" <+> v <> ";", "mlc::own(std::move(*" <> v <> "))")
+              | lent = ("std::optional<mlc::lent_or<" <> typeStr <> ">>" <+> v <> ";", "std::move(*" <> v <> ")")
               | otherwise = (typeStr <+> v <> ";", cppMoved unit True v)
             ifStmt = vsep
               [ decl
@@ -2007,7 +1952,8 @@ PROPAGATE_ERROR(errmsg)|]
           , poolPriorLines = poolPriorLines condDocs <> [ifStmt]
           , poolPriorExprs = poolPriorExprs condDocs <> poolPriorExprs thenDocs <> poolPriorExprs elseDocs
           , poolReturnFlag = poolReturnFlag condDocs || poolReturnFlag thenDocs || poolReturnFlag elseDocs
-          , poolBorrowedLocal = Nothing
+          , poolLent = Nothing
+          , poolThunk = Nothing
           , poolChain = Nothing
           }
     , lcMakeCallback = \param mt stmts expr ->
@@ -2016,22 +1962,7 @@ PROPAGATE_ERROR(errmsg)|]
           , "[&](const" <+> maybe "auto" renderIType mt <> "&" <+> param <> ")" <+> "{"
               <> nest 4 (line <> vsep (stmts ++ ["return" <+> expr <> ";"])) <> line <> "}"
           )
-    , lcMakeDoBlock = \t stmts expr ->
-        let isUnit = case t of
-              VarF (FV tv _) -> tv == TV "Unit"
-              _ -> False
-            cap = pretty thunkCapture
-        in return . (,) [] $ case (isUnit, stmts) of
-          -- Capture by copy: cross-language RPC receiver-manifolds wrap
-          -- their deserialized result in a DoBlockN thunk that outlives
-          -- the manifold's stack frame. Reference captures ([&]) would
-          -- dangle by the time the outer caller invokes the thunk;
-          -- captures by value ([=]) copy the parameters (pointers, ints,
-          -- copyable structs) and remain valid.
-          (True, []) -> cap <> "(){" <> expr <> "; return mlc::Unit{};}"
-          (True, _) -> cap <> "(){" <> nest 4 (line <> vsep (stmts <> [expr <> ";", "return mlc::Unit{};"])) <> line <> "}"
-          (False, []) -> cap <> "(){return " <> expr <> ";}"
-          (False, _) -> cap <> "(){" <> nest 4 (line <> vsep (stmts <> ["return " <> expr <> ";"])) <> line <> "}"
+    , lcMakeDoBlock = \c t stmts expr -> return ([], cppDoBlock c t stmts expr)
     -- The Ok arm's parameter is declared as the payload type, so a body
     -- whose native result merely converts to it (a handle intrinsic answers
     -- int64_t where the handle type is uint64_t) converts at the call, where
@@ -2046,14 +1977,14 @@ PROPAGATE_ERROR(errmsg)|]
     -- records that copy is the whole payload. 'std::forward' rather than
     -- 'std::move' so the untyped fallback ('auto&&', a forwarding
     -- reference) stays correct on its own terms.
-    , lcMakeTry = \thunk okT okWrap errWrap ->
+    , lcMakeTry = \inline thunk okT okWrap errWrap ->
         "_mlc_try" <> tupled
-          [ tryThunkByReference thunk
+          [ tryThunk inline thunk
           , "[](" <> maybe "auto&&" (<> "&&") okT <+> "mlcTryV) { return"
               <+> okWrap "std::forward<decltype(mlcTryV)>(mlcTryV)" <> "; }"
           , "[](std::string&& mlcTryM) { return" <+> errWrap "std::move(mlcTryM)" <> "; }"
           ]
-    , lcSerialize = \v s -> serialize v s
+    , lcSerialize = serialize
     , lcDeserialize = \t v s -> do
         typestr <- cppTypeOf t
         deserialize v typestr s
@@ -2080,47 +2011,38 @@ PROPAGATE_ERROR(errmsg)|]
           _ -> error "lcReflectClosureParsed: expected SerialClosure"
     -- A variant's generated marshaller converts its own closures.
     , lcDivertNestedClosure = cppDivertsClosure
-    , lcMakeFunction = \callIndex mname args manifoldType priorLines body headForm isClosure -> do
+    , lcMakeFunction = \callIndex md mname args manifoldType priorLines body headForm isClosure -> do
         state <- CMS.get
-        let twin = translatorTwin state == Just callIndex
+        let (tag, pmodes, rmode) = case md of
+              Just m' -> modesOf "C++" callIndex m'
+              Nothing -> (FormRef, map (const ParamBorrow) args, ResultOwned)
+            twin = tag == FormByValue
             alreadyDone = case headForm of
-              _ | twin -> Set.member callIndex (translatorTwinDone state)
+              _ | twin -> False
               (Just HeadManifoldFormRemoteWorker) -> Set.member callIndex (translatorRemoteManifoldSet state)
               _ -> Set.member callIndex (translatorLocalManifoldSet state)
         if alreadyDone
           then return Nothing
           else do
             case headForm of
-              _ | twin ->
-                CMS.modify
-                  (\s -> s {translatorTwinDone = Set.insert callIndex (translatorTwinDone s)})
+              _ | twin -> return ()
               (Just HeadManifoldFormRemoteWorker) ->
                 CMS.modify
                   (\s -> s {translatorRemoteManifoldSet = Set.insert callIndex (translatorRemoteManifoldSet s)})
               _ ->
                 CMS.modify
                   (\s -> s {translatorLocalManifoldSet = Set.insert callIndex (translatorLocalManifoldSet s)})
-            returnTypeStr <- returnType manifoldType >>= cppResultType callIndex
-            typedArgs0 <- mapIndexedM (cppParamOf callIndex) args
-            -- The by-value form owns what it is given: each such parameter
-            -- moves into a local the body names, released when the call
-            -- returns whether or not it is kept (OWN-7).
+            returnTypeStr <- cppResultType rmode <$> returnType manifoldType
+            typedArgs0 <- cppParamDocs pmodes args
+            -- OWN-7
             owned <-
-              if twin
-                then fmap concat . sequence $
-                  [ do
-                      taken <- cppTwinPosition callIndex j t
-                      pp <- CMS.gets translatorPool
-                      let always = Set.member j (Map.findWithDefault Set.empty callIndex (ppKeptAlways pp))
-                      if taken && not always
-                        then do
-                          ty <- cppTypeOf t
-                          let v = (nvarNamer cppLocals) i
-                          return [(j, ty <> "&&" <+> v <> "_given", ty <+> v <+> "= std::move(" <> v <> "_given);")]
-                        else return []
-                  | (j, Arg i t) <- indexed args
-                  ]
-                else return []
+              sequence
+                [ do
+                    ty <- cppTypeOf t
+                    let v = (nvarNamer cppLocals) i
+                    return (j, ty <> "&&" <+> v <> "_given", ty <+> v <+> "= std::move(" <> v <> "_given);")
+                | (j, (ParamTake, Arg i t)) <- indexed (zipSame pmodes args)
+                ]
             let typedArgs = [maybe a (\(_, d, _) -> d) (lookup j [(k, x) | x@(k, _, _) <- owned]) | (j, a) <- indexed typedArgs0]
                 takeLines = [l | (_, _, l) <- owned]
                 priorLines' = takeLines <> priorLines
@@ -2228,60 +2150,54 @@ PROPAGATE_ERROR(errmsg)|]
     -- An unapplied manifold is its function, unless it is staged or can
     -- cross, which takes the closure form
     , lcManifoldName = manNamer
-    , lcMakePass = \_ sig _ mname args ->
-        if isJust (stageOf mname) || Map.member (render mname) reifyThunks
-          then makeLambda sig mname [] args
+    , lcMakePass = \m sig _ mname args ->
+        if isJust (stageOf m) || Map.member m reifyThunks
+          then makeLambda m sig mname [] args
           else do
-            twin <- hasTwin mname args
-            when twin (noteOwning mname sig)
+            twin <- hasTwin m args
+            when twin (noteOwning m sig)
             return (if twin then dispatcher mname else mname)
-    , lcMakeLambda = \_ sig _ -> makeLambda sig
+    , lcMakeLambda = \m sig _ -> makeLambda m sig
     , lcRegisterSchema = cppRegisterSchema
     , lcSchemaFault = \e -> cppFaulting () (Left e)
     , lcTableImportFn = Nothing
     }
   where
-    stageOf mname = manifoldIdOf mname >>= (`Map.lookup` stageTable)
+    stageOf m = Map.lookup m stageTable
 
     -- Whether the manifold named has a by-value form (OWN-7): its two
     -- forms are an overload set, which std::bind cannot name.
-    hasTwin :: MDoc -> [Arg TypeM] -> CppTranslatorM Bool
-    hasTwin mname args = case manifoldIdOf mname of
-      Just m -> do
-        pp <- CMS.gets translatorPool
-        if Map.member m (ppTwoForm pp)
-          then or <$> mapM (\(j, Arg _ t) -> cppTwinPosition m j t) (indexed args)
-          else return False
-      Nothing -> return False
+    hasTwin :: Int -> [Arg TypeM] -> CppTranslatorM Bool
+    hasTwin m args = do
+      pp <- CMS.gets translatorPool
+      caps <- cppFormCaps
+      return (not (null (twinPositions caps pp m args)))
 
-    noteOwning :: MDoc -> MDoc -> CppTranslatorM ()
-    noteOwning mname sig = case manifoldIdOf mname of
-      Just m -> CMS.modify (\st -> st {translatorOwningSigs = Map.insert m sig (translatorOwningSigs st)})
-      Nothing -> return ()
+    noteOwning :: Int -> MDoc -> CppTranslatorM ()
+    noteOwning m sig = CMS.modify (\st -> st {translatorOwningSigs = Map.insert m sig (translatorOwningSigs st)})
 
     dispatcher :: MDoc -> MDoc
     dispatcher mname =
       "[](auto&&... mlcA) -> decltype(" <> mname <> "(std::forward<decltype(mlcA)>(mlcA)...)) { return "
         <> mname <> "(std::forward<decltype(mlcA)>(mlcA)...); }"
 
-    makeLambda :: MDoc -> MDoc -> [Arg TypeM] -> [Arg TypeM] -> CppTranslatorM MDoc
-    makeLambda sig mname contextArgs boundArgs = do
-     twin <- hasTwin mname (contextArgs ++ boundArgs)
+    makeLambda :: Int -> MDoc -> MDoc -> [(Arg TypeM, Transfer)] -> [Arg TypeM] -> CppTranslatorM MDoc
+    makeLambda m sig mname contextOwned boundArgs = do
+     let contextArgs = map fst contextOwned
+     twin <- hasTwin m (contextArgs ++ boundArgs)
      let callee = if twin then dispatcher mname else mname
          ctxNames = map (argNamer cppLocals) contextArgs
          vs' = take (length boundArgs) (map (\j -> "std::placeholders::_" <> viaShow j) ([1 ..] :: [Int]))
          bindArgs = cat (punctuate "," (callee : (ctxNames ++ vs')))
-         -- manNamer is "m<mid>"; the closure's home-pool dispatch mid is the
-         -- name minus its leading "m".
-         midDoc = pretty (MT.drop 1 (render mname))
-         stage = stageOf mname
-     case (Map.lookup (render mname) reifyThunks, stage) of
+         midDoc = pretty m
+         stage = stageOf m
+     case (Map.lookup m reifyThunks, stage) of
             -- A staged closure: applied to the arguments before its stage
             -- point, it runs its stage entry (bound to the same captured
             -- values) once and becomes the closure the stage returns.
             (thunk, Just (StageEntry nctx k smid))
               | nctx == length contextArgs -> do
-                  stageTwin <- hasTwin (manNamer smid) (contextArgs ++ take k boundArgs)
+                  stageTwin <- hasTwin smid (contextArgs ++ take k boundArgs)
                   let (reifier, schemas) = fromMaybe ("mlc_unreifiable", "std::vector<mlc_arg_encoder>{}") thunk
                       stageCallee = if stageTwin then dispatcher (manNamer smid) else manNamer smid
                       stageArgs = cat (punctuate "," (stageCallee : (ctxNames ++ take k vs')))
@@ -2306,10 +2222,10 @@ PROPAGATE_ERROR(errmsg)|]
             -- as std::bind does, so a by-value form takes an rvalue (OWN-7).
             -- The other forms name their captures twice.
             (Nothing, Nothing) -> do
-              ctxDocs <- mapM capture contextArgs
+              ctxDocs <- mapM capture contextOwned
               -- A crossing, pap or staged closure is not wrapped: reify
               -- finds it by its own target type.
-              when twin (noteOwning mname sig)
+              when twin (noteOwning m sig)
               let caps = ["mlcC" <> viaShow j | j <- [0 .. length contextArgs - 1]]
                   params = ["mlcA" <> viaShow j | j <- [0 .. length boundArgs - 1]]
                   captureList = cat (punctuate "," [c <+> "=" <+> d | (c, d) <- zipSame caps ctxDocs])
@@ -2318,11 +2234,8 @@ PROPAGATE_ERROR(errmsg)|]
                   call = callee <> tupled (caps ++ forwarded)
               return [idoc|[#{captureList}](#{paramList}) -> decltype(auto) { return #{call}; }|]
       where
-        capture a@(Arg i (Native tf))
-          | Just m <- readMay (T.unpack (MT.drop 1 (render mname))), not (isFunctionValue tf) = do
-              moves <- cppMovesInto m i tf
-              return (if moves then "std::move(" <> (argNamer cppLocals) a <> ")" else (argNamer cppLocals) a)
-        capture a = return ((argNamer cppLocals) a)
+        capture (a@(Arg _ (Native _)), o) = return (fromMaybe ((argNamer cppLocals) a) (cppMove o ((argNamer cppLocals) a)))
+        capture (a, _) = return ((argNamer cppLocals) a)
 
     -- The wire-side type of a value being taken apart for sending or rebuilt
     -- after receiving: a record that is taken apart or rebuilt (it holds a
@@ -2387,7 +2300,7 @@ PROPAGATE_ERROR(errmsg)|]
                   <+> [idoc|#{typestr} #{namer letIndex}{};|]
             -- A field/index projection rooted at a live variable: bind by
             -- const-reference so the projected sub-value is not copied out of
-            -- its container (see 'isBorrowableProjection'). The referent (the
+            -- its container. The referent (the
             -- root variable) outlives the alias because lets flatten in scope
             -- order. INVARIANT: anything that escapes the frame must COPY this
             -- alias's referent, not hold a reference to it -- today std::bind
@@ -2395,7 +2308,7 @@ PROPAGATE_ERROR(errmsg)|]
             -- a '[&]' capture is only ever an immediately invoked lambda: the
             -- loop IIFE, the fork check around a call of user code
             -- ('lcForkChecked'), and an inline @try thunk
-            -- ('tryThunkByReference'), which '_mlc_try' calls before returning. A by-reference
+            -- ('tryThunk'), which '_mlc_try' calls before returning. A by-reference
             -- capture that escaped would dangle. A binding that takes its
             -- referent is a separate decision and a far narrower one
             -- ('consumableProjectionLets'): nothing else may use the referent
@@ -2408,18 +2321,14 @@ PROPAGATE_ERROR(errmsg)|]
             | otherwise =
                 [idoc|#{typestr} #{namer letIndex} = #{poolExpr p1};|]
           rs = poolPriorLines p1 <> [letAssignment] <> poolPriorLines p2
-          letName = render (namer letIndex)
-          byReference = binding == LetBorrow && not (isScalarCppType typestr)
-          borrowedLocal
-            | render (poolExpr p2) == letName = if byReference then Just letName else Nothing
-            | otherwise = poolBorrowedLocal p2
        in PoolDocs
             { poolCompleteManifolds = poolCompleteManifolds p1 <> poolCompleteManifolds p2
             , poolExpr = poolExpr p2
             , poolPriorLines = rs
             , poolPriorExprs = poolPriorExprs p1 <> poolPriorExprs p2
             , poolReturnFlag = poolReturnFlag p1 || poolReturnFlag p2
-            , poolBorrowedLocal = borrowedLocal
+            , poolLent = poolLent p2
+            , poolThunk = Nothing
             , poolChain = Nothing
             }
 
@@ -2467,13 +2376,13 @@ translateSource ::
   MDoc
 translateSource path = "#include" <+> (dquotes . pretty) path
 
-serialize :: MDoc -> SerialAST -> CppTranslator PoolDocs
-serialize v0 s = do
+serialize :: Maybe NativeExpr -> MDoc -> SerialAST -> CppTranslator PoolDocs
+serialize origE v0 s = do
   -- A C++ source function or runtime call declared to yield '()' returns
   -- void, so a call in value position is run for its effect and the unit
   -- value is supplied beside it.
   let v = case s of
-        SerialNull _ | isCallExpr v0 -> "([&](){" <+> v0 <> "; return mlc::Unit{}; }())"
+        SerialNull _ | maybe False cppUnitCall origE -> "([&](){" <+> v0 <> "; return mlc::Unit{}; }())"
         _ -> v0
   (expr, stmts) <- expandSerialize (cppLowerConfig (ClosureGen Map.empty Map.empty Set.empty)) v s
   return $
@@ -2483,16 +2392,23 @@ serialize v0 s = do
       , poolPriorLines = map CP.printStmt stmts
       , poolPriorExprs = []
       , poolReturnFlag = False
-      , poolBorrowedLocal = Nothing
+      , poolLent = Nothing
+      , poolThunk = Nothing
       , poolChain = Nothing
       }
 
--- | Whether a rendered expression is a call (rather than a variable, a
--- literal, or an already-parenthesized expression).
-isCallExpr :: MDoc -> Bool
-isCallExpr d =
-  let t = render d
-   in T.isSuffixOf ")" t && not (T.isPrefixOf "(" t) && not (T.isPrefixOf "mlc::Unit" t)
+-- | Whether a unit value is the result of a call, which in C++ may
+-- return void: not a projection, nor a call that supplies the unit itself
+-- (a @close, a closure rebuilt in place and applied in its own block).
+cppUnitCall :: NativeExpr -> Bool
+cppUnitCall e = case e of
+  AppExeN {} -> True
+  ManN {} -> True
+  EvalN _ DeserializeN {} -> False
+  EvalN {} -> True
+  IntrinsicN _ i _ _ -> i `notElem` [IntrClose, IntrCtorField, IntrListElem, IntrNewtypeUnwrap]
+  WireToNativeN {} -> True
+  _ -> False
 
 -- | Whether a rendered expression is a bare C++ identifier.
 isIdentifierExpr :: MDoc -> Bool
@@ -2607,7 +2523,8 @@ cppCacheBody resSa lbl midx args bodyPool = do
     , poolCompleteManifolds = poolCompleteManifolds bodyPool
     , poolPriorExprs = poolPriorExprs bodyPool
     , poolReturnFlag = poolReturnFlag bodyPool
-    , poolBorrowedLocal = Nothing
+    , poolLent = Nothing
+    , poolThunk = Nothing
     , poolChain = Nothing
     }
 
@@ -2689,7 +2606,8 @@ cppDebugWrap midx args bodyPool = do
     , poolCompleteManifolds = poolCompleteManifolds bodyPool
     , poolPriorExprs = poolPriorExprs bodyPool
     , poolReturnFlag = poolReturnFlag bodyPool
-    , poolBorrowedLocal = Nothing
+    , poolLent = Nothing
+    , poolThunk = Nothing
     , poolChain = Nothing
     }
 
@@ -2857,10 +2775,10 @@ scopedTakes :: (Int -> ManifoldForm (Or TypeS TypeF) TypeF -> Set.Set Int) -> Se
 scopedTakes byValue lentSlots = go Set.empty
   where
     go own n = case n of
-      RNM (NativeManifold m _ form _) ->
+      RNM (NativeManifoldM m _ _ form _) ->
         Set.unions (map (go (byValue m form)) (rnodeChildren n))
       RSM _ -> Set.unions (map (go Set.empty) (rnodeChildren n))
-      RN (LoopN _ starts _) ->
+      RN (LoopNS _ _ starts _) ->
         let own' = own <> (Set.fromList (map fst starts) `Set.difference` lentSlots)
          in Set.unions (map (go own') (rnodeChildren n))
       RS (LoopS _ ids _) ->
@@ -2887,21 +2805,21 @@ borrowedSlots :: Set.Set Int -> RNode -> Set.Set Int
 borrowedSlots byValue = go Set.empty
   where
     go lent n = case n of
-      RNM (NativeManifold _ _ form _) ->
+      RNM (NativeManifoldM _ _ _ form _) ->
         let ps = Set.fromList [i | Arg i _ <- typeMofForm form] `Set.difference` byValue
          in Set.unions (map (go ps) (rnodeChildren n))
-      RN (LoopN _ starts body) ->
+      RN (LoopNS _ _ starts body) ->
         Set.fromList [i | (i, start) <- starts, startsFrom lent start, all (unchanged i) (continuesOf body)]
           <> Set.unions (map (go lent) (rnodeChildren n))
       _ -> Set.unions (map (go lent) (rnodeChildren n))
-    startsFrom lent (LetVarN _ j _) = Set.member j lent
-    startsFrom lent (BndVarN _ j _) = Set.member j lent
+    startsFrom lent (LetVarON _ j _ _) = Set.member j lent
+    startsFrom lent (BndVarON _ j _ _) = Set.member j lent
     startsFrom _ _ = False
     unchanged i xs = maybe True (unchangedSlot i) (lookup i xs)
     continuesOf :: LoopBody NativeExpr SerialExpr b -> [[(Int, NativeExpr)]]
     continuesOf b = case b of
       LoopIf _ t f -> continuesOf t <> continuesOf f
-      LoopNLet _ _ r -> continuesOf r
+      LoopNLetB _ _ _ r -> continuesOf r
       LoopSLet _ _ r -> continuesOf r
       LoopBase _ -> []
       LoopContinue xs -> [xs]
@@ -2917,81 +2835,170 @@ translateSegment :: ClosureGen -> SerialManifold -> CppTranslator MDoc
 translateSegment closureGen m0 = do
   resetCounter
   pp <- CMS.gets translatorPool
+  prep <- cppPrepInputs closureGen
   before <- CMS.gets translatorLocalManifoldSet
-  prepared <- prepareSegment m0
-  e <- foldWithSerialManifoldM (defaultFoldRules cfg) (preparedBody prepared)
-  recordLowered prepared
-  after <- CMS.gets translatorLocalManifoldSet
-  let defined = after `Set.difference` before
-      twins =
-        Map.elems $
-          Map.fromList
-            [ (m, nm)
-            | nm@(NativeManifold m _ _ _) <- nativeManifoldsUnder (RSM m0)
-            , Set.member m defined
-            , Map.member m (ppTwoForm pp)
-            ]
-  forms <- mapM (byValueForm pp) twins
-  return $ vsep (concatMap fst forms ++ [renderPoolDocs e] ++ concatMap snd forms)
+  let forms = segmentForms (cpCaps prep) pp m0 (\pp' twin -> cppPrepare prep pp' twin m0)
+      emitted = emittedForms before forms
+  case concatMap preparedBound emitted <> concatMap decided emitted of
+    [] -> do
+      installSegment (sfRef forms)
+      e <- foldWithSerialManifoldM (defaultFoldRules cfg) (preparedBody (sfRef forms))
+      recordLowered (sfRef forms)
+      docs <- mapM byValueForm (drop 1 emitted)
+      return $ vsep (concatMap fst docs ++ [renderPoolDocs e] ++ concatMap snd docs)
+    undecided -> do
+      CMS.modify (\st -> st {translatorUndecided = translatorUndecided st <> undecided})
+      return mempty
   where
     cfg = cppLowerConfig closureGen
-    -- The by-value form of a manifold (OWN-7): the segment planned again
-    -- with the parameters it keeps on some evaluations taken by value, and
-    -- only that manifold lowered. It is an overload of the same name, so a
-    -- call selects it exactly when every such argument is an rvalue.
-    byValueForm pp (NativeManifold m _ form body) = do
-      positions <- filterM (\(j, Arg _ t) -> cppTwinPosition m j t) (indexed (typeMofForm form))
-      if null positions
-        then return ([], [])
-        else do
-          let pp' = pp {ppByValue = Map.insertWith Set.union m (Set.fromList (map fst positions)) (ppByValue pp)}
-          CMS.modify (\st -> st {translatorPool = pp', translatorTwin = Just m})
-          prepared <- prepareSegment m0
-          docs <- case [nm | nm@(NativeManifold m' _ _ _) <- nativeManifoldsUnder (RSM (preparedBody prepared)), m' == m] of
-            (nm : _) -> foldWithNativeManifoldM (defaultFoldRules cfg) nm
-            [] -> error "morloc bug: a by-value form whose manifold is not in its segment"
-          recordLowered prepared
-          typestr <- cppTypeOf (typeMof body) >>= cppResultType m
-          args <- mapIndexedM (cppParamOf m) (typeMofForm form)
-          CMS.modify (\st -> st {translatorPool = pp, translatorTwin = Nothing})
-          return ([typestr <+> manNamer m <> tupled args <> ";"], poolCompleteManifolds docs)
+    -- reached only once every form is bound, so that a bound form's
+    -- transfers are decided
+    decided p = validateDecided "C++" (preparedBody p) <> lentCallFaults "C++" (preparedPlan p) (preparedArgOwn p) (preparedBody p)
+    -- The by-value form of a manifold (OWN-7), only that manifold lowered.
+    -- It is an overload of the same name, so a call selects it exactly when
+    -- every argument it takes is an rvalue.
+    byValueForm prepared = do
+      installSegment prepared
+      nm <- case [nm | nm@(NativeManifoldM m' _ _ _ _) <- nativeManifoldsUnder (RSM (preparedBody prepared)), Just m' == preparedTwin prepared] of
+        (nm : _) -> return nm
+        [] -> error "morloc bug: a by-value form whose manifold is not in its segment"
+      docs <- surroundFoldNativeManifoldM defaultValue (defaultFoldRules cfg) nm
+      recordLowered prepared
+      let NativeManifoldM m _ md form body = nm
+          (_, pmodes, rmode) = modesOf "C++" m md
+      typestr <- cppResultType rmode <$> cppTypeOf (typeMof body)
+      args <- cppParamDocs pmodes (typeMofForm form)
+      return ([typestr <+> manNamer m <> tupled args <> ";"], poolCompleteManifolds docs)
 
--- | A segment ready to lower: its lets' modes, its last reads marked, and
--- the translator state its lowering reads set.
-data PreparedSegment = PreparedSegment
-  { preparedBody :: SerialManifold
-  , preparedModes :: [(Int, NativeExpr, LetMode)]
-  , preparedMoves :: Set.Set Int
+-- | What preparing a segment reads of the translator: what a manifold may
+-- take by value, which types are scalars and handles, and whether moves
+-- are off.
+data CppPrep = CppPrep
+  { cpCaps :: FormCaps
+  , cpScalar :: TypeF -> Bool
+  , cpHandle :: TypeF -> Bool
+  , cpCheap :: TypeF -> Bool
+  , cpLambda :: Int -> Bool
+  -- ^ whether a closure of manifold @m@ is a lambda holding its captures
+  , cpNoMoves :: Bool
   }
 
-prepareSegment :: SerialManifold -> CppTranslator PreparedSegment
-prepareSegment m0@(SerialManifold root _ _ _ _) = do
-  let lets = nativeLets m0
-      once = Map.keysSet (Map.filter (== (1 :: Int)) (Map.fromListWith (+) [(i, 1) | (i, _) <- lets]))
-  pp <- CMS.gets translatorPool
-  let byValue = Map.fromListWith Set.intersection [(m, byValueIndices pp m form) | NativeManifold m _ form _ <- nativeManifoldsUnder (RSM m0), Map.member m (ppByValue pp)]
-      params = Set.unions (Map.elems byValue) `Set.difference` loopSlots (RSM m0)
-  let borrowed = borrowedSlots params (RSM m0)
-      lent = Set.fromList [i | NativeManifold _ _ form _ <- nativeManifoldsUnder (RSM m0), Arg i _ <- typeMofForm form] `Set.difference` params
-  let scoped = scopedTakes (\m form -> byValueIndices pp m form) borrowed (RSM m0)
-  CMS.modify (\st -> st {translatorLentParams = lent, translatorScopedTakes = scoped, translatorCurrentRoot = root, translatorLetDefs = Map.fromList [d | d@(i, _) <- lets, Set.member i once], translatorOwnedVars = params <> (loopSlots (RSM m0) `Set.difference` borrowed), translatorBorrowedSlots = borrowed})
-  modes <- mapM (\(i, rhs) -> (\m -> (i, rhs, m)) <$> cppLetMode i rhs) lets
-  let plan = letPlan modes
-      held = lpHeld plan
-      seeds m = Set.toList (Map.findWithDefault Set.empty m byValue `Set.intersection` params)
-      m0' = paramReads seeds m0
+cppPrepInputs :: ClosureGen -> CppTranslatorM CppPrep
+cppPrepInputs (ClosureGen reifyThunks stageTable _) = do
+  caps <- cppFormCaps
+  sc <- cppTypeScope
+  handles <- CMS.gets translatorHandles
   noMoves <- CMS.gets translatorNoMoves
-  let m1 = if noMoves then m0' else markLastReadsSeeded (lpAliases plan) held seeds m0'
-      builds = if noMoves then Set.empty else lastBuilds (lpAliases plan) held seeds [m0']
-      moves = lpOwned plan
-  CMS.modify (\st -> st {translatorMoves = moves, translatorParamMoves = params, translatorLets = Set.fromList [i | (i, _, _) <- modes], translatorBuilds = builds, translatorMovedBuilds = Set.empty})
-  return (PreparedSegment m1 modes (moves <> params))
+  return
+    CppPrep
+      { cpCaps = caps
+      , cpScalar = cppScalarType sc
+      , cpHandle = \t -> maybe False (`Map.member` handles) (recordNameOf t)
+      , cpCheap = cppCheapType sc
+      , cpLambda = \m -> Map.notMember m reifyThunks && Map.notMember m stageTable
+      , cpNoMoves = noMoves
+      }
+
+-- | One form of a segment ready to lower: its lets bound, its last reads
+-- marked, its manifolds' modes set, and what its lowering reads of the
+-- translator.
+data PreparedSegment = PreparedSegment
+  { preparedBody :: SerialManifold
+  , preparedTwin :: Maybe Int
+  , preparedAliases :: Map.Map Int [Int]
+  , preparedSegmentInfo :: CppSegment
+  , preparedArgOwn :: CallArg -> ArgOwn
+  , preparedBound :: [Text]
+  , preparedPlan :: PoolPlan
+  }
+
+-- | The decision at each read and context argument of a prepared form: a
+-- last read of a local its manifold holds as a value, of a type worth
+-- moving, moves (OWN-2), and so does a carried slot a native loop ends with
+-- at its last read; a local held as a reference is lent; a context argument
+-- moves into a parameter its manifold takes by value when the building is
+-- its last read in a manifold that holds it as a value (OWN-3, OWN-7).
+cppOwnReads :: (TypeF -> Bool) -> (Int -> Bool) -> PoolPlan -> Set.Set (Int, Int) -> SerialManifold -> SerialManifold
+cppOwnReads cheap lambda pp builds = decideTransfers "C++" cppRefParam decide built
+  where
+    decide _ _ h t _ r
+      | h == HRef = TLend
+      | r == LastRead, not (cheap t) = TMove
+      | otherwise = TKeep
+    built _ held (NativeManifoldM m _ _ form _) = case form of
+      ManifoldFull rs -> [ctx held m (Set.member j (keptPositions pp m)) a | (j, a) <- indexed (typeMofRs rs)]
+      ManifoldPart rs _ -> map (ctx held m (lambda m)) (typeMofRs rs)
+      ManifoldPass _ -> []
+    ctx held m takes (Arg i (Native tf))
+      | held i == HRef = TLend
+      | takes
+      , not (isFunctionValue tf)
+      , Set.member (m, i) builds
+      , not (cheap tf) =
+          TMove
+    ctx held _ _ (Arg i (Function _ _))
+      | held i == HRef = TLend
+    ctx _ _ _ _ = TKeep
+
+-- | Whether a C++ parameter taken by reference is a reference: every
+-- native or function parameter ('chooseCallSemantics').
+cppRefParam :: TypeM -> Bool
+cppRefParam t = case chooseCallSemantics t of
+  Reference -> True
+  _ -> False
+
+-- | Form @twin@ (the by-value form of that manifold, or the by-reference
+-- form) of a segment under plan @pp@: its lets bound, its manifolds' modes
+-- and loop slots set, its last reads marked from the parameters each
+-- manifold takes as its own, then the transfer at every read.
+cppPrepare :: CppPrep -> PoolPlan -> Maybe Int -> SerialManifold -> PreparedSegment
+cppPrepare prep pp twin m0 =
+  PreparedSegment
+    { preparedBody = demoteRefCalls pp argOwn (cppOwnReads (cpCheap prep) (cpLambda prep) pp builds m2)
+    , preparedTwin = twin
+    , preparedAliases = lpAliases plan
+    , preparedSegmentInfo = seg
+    , preparedArgOwn = argOwn
+    , preparedBound = validateBound "C++" m1
+    , preparedPlan = pp
+    }
+  where
+    seg = cppSegment pp m0
+    argOwn = callArgOwn cppOwn
+    -- a call takes its by-value overload only where every argument there is
+    -- an rvalue
+    cppOwn (Native t) o
+      | o == TMove || cpCheap prep t = AOwned
+    cppOwn _ _ = ANotOwned
+    bound = cppBindLets (cpScalar prep) (cpHandle prep) pp seg m0
+    modes = letModes bound
+    borrowed = csBorrowed seg
+    slotOf _ i = if Set.member i borrowed then SlotBorrowed else SlotOwned
+    m1 = bindSlots slotOf (annotateModes (cpCaps prep) pp twin bound)
+    owned = ownedParams m1
+    seeds m = Set.toList (Map.findWithDefault Set.empty m owned)
+    m1' = paramReads seeds m1
+    plan = letPlan modes
+    held = lpHeld plan
+    noMoves = cpNoMoves prep
+    m2 = if noMoves then m1' else markLastReadsSeeded (lpAliases plan) held seeds m1'
+    builds = if noMoves then Set.empty else lastBuilds (lpAliases plan) held seeds [m1']
+
+-- | Set what lowering a prepared form reads of the translator.
+installSegment :: PreparedSegment -> CppTranslatorM ()
+installSegment p = do
+  let seg = preparedSegmentInfo p
+  CMS.modify $ \st ->
+    st
+      { translatorCurrentRoot = csRoot seg
+      }
 
 -- | Keep a lowered segment for the ownership check.
 recordLowered :: PreparedSegment -> CppTranslator ()
 recordLowered prepared = do
-  moved <- CMS.gets translatorMovedBuilds
-  CMS.modify (\st -> st {translatorLowered = (preparedBody prepared, preparedModes prepared, preparedMoves prepared, moved) : translatorLowered st})
+  st0 <- CMS.get
+  let lowered = Lowered (preparedBody prepared) (preparedAliases prepared) (preparedTwin prepared) (preparedArgOwn prepared)
+  CMS.put st0 {translatorLowered = lowered : translatorLowered st0}
 
 -- handle string interpolation
 -- | A pattern call, given its result type and its receiver's type.
@@ -3051,10 +3058,10 @@ setterOf dead state0 t0 s0 m0 xs0 =
     accessRecord t d k = cppField handles (Just t) d k
     -- An unchanged field is copied into the aggregate init, or moved out of
     -- a receiver nothing reads again (OWN-2).
-    finalizeSet _ v
+    finalizeSet at _ v
       -- OWN-5: an unchanged field of the receiver's own node is taken from
       -- it whole; a field below it is moved.
-      | dead, Just k <- T.stripPrefix (render m0 <> "->") (render v), isIdentifier k =
+      | dead, [Right k] <- at, isHandle t0 =
           "mlc::take_field(" <> m0 <> ".p, [](auto& f) -> auto& { return f." <> pretty k <> "; })"
       | dead = "std::move(" <> v <> ")"
       | otherwise = v
@@ -3063,7 +3070,7 @@ setterOf dead state0 t0 s0 m0 xs0 =
 -- read (OWN-2): its unchanged fields are moved out.
 cppTakeSetter :: NativeExpr -> TypeF -> Selector -> [MDoc] -> CppTranslatorM (Maybe MDoc)
 cppTakeSetter recv t sel (m : xs) = do
-  kept <- isJust <$> cppKeptLet recv m
+  let kept = isJust (readTransfer recv >>= \o -> cppMove o m)
   state <- CMS.get
   return (if kept then Just (setterOf True state t sel m xs) else Nothing)
 cppTakeSetter _ _ _ [] = return Nothing
@@ -3527,11 +3534,6 @@ planPublicTypes es = do
               Map.fromList [(gv, gdFields gd) | (gv, gd) <- Map.toList recDefs, Set.member gv recursive]
           }
         return (Set.fromList (Map.elems names))
-      fieldTypes gv
-        | Just gd <- Map.lookup gv recDefs = map snd (gdFields gd)
-        | Just arms <- Map.lookup gv varCands = concatMap snd arms
-        | Just dd <- Map.lookup gv ddefs = concatMap snd (ddArms dd)
-        | otherwise = []
       -- Every occurrence of a variant must render the same arms for the
       -- header to declare them; one that does not stays in the pool, whose
       -- merge reports the conflict.
@@ -3541,13 +3543,13 @@ planPublicTypes es = do
       -- Which types the header holds follows from the declarations alone
       -- (GEN-10).
       generated = Set.unions [Map.keysSet recDefs, Set.fromList [gv | (FV gv _, _, _) <- allVarOccs], Set.fromList [gv | (FV gv _, _) <- enumOccs], extraNames]
-      fieldsOf drop' =
+      fieldsByType drop' =
         Map.fromList $
           [(gv, map snd (gdFields gd)) | (gv, gd) <- Map.toList recCands']
             <> [(gv, concatMap snd arms) | (gv, arms) <- Map.toList varCands, Set.notMember gv drop']
             <> [(gv, concatMap snd (ddArms dd)) | (gv, dd) <- Map.toList dataCands']
             <> [(gv, []) | gv <- Map.keys enumCands]
-      place drop' = placeTypes (headerSafe (Map.keysSet depRoots) Set.empty) generated (fieldsOf drop')
+      place drop' = placeTypes (headerSafe (Map.keysSet depRoots) Set.empty) generated (fieldsByType drop')
   _ <- install (place Set.empty)
   -- Every occurrence of a variant must render the same arms for the header
   -- to declare them; one that does not stays in the pool, whose merge
@@ -3588,9 +3590,9 @@ planPublicTypes es = do
       pathOf = Map.fromList [(qualified gv, typeHomePath h) | gv <- Set.toList public, Just h <- [Map.lookup gv homes]]
   handles <- CMS.gets translatorHandles
   templates <- (<> exRecs) <$> CMS.gets translatorRecords
-  mapM (header homes recCands' templates varCands enumCands pathOf handles exDatas) (Map.toList byPath)
+  mapM (header homes templates varCands enumCands pathOf handles exDatas) (Map.toList byPath)
   where
-    header homes recCands templates varCands enumCands pathOf handles exDatas (path, gvs) = do
+    header homes templates varCands enumCands pathOf handles exDatas (path, gvs) = do
       depRoots <- CMS.gets translatorDepNamespaces
       let leaf gv = pretty (maybe (unTVar gv) typeHomeName (Map.lookup gv homes))
           enums = [CP.printCppEnumDecl (leaf gv) ns | gv <- gvs, Just ns <- [Map.lookup gv enumCands]]
@@ -3605,11 +3607,11 @@ planPublicTypes es = do
       -- A record that refers to itself is a handle to its fields (CPP-6).
       let structOf gv = if Map.member gv handles then leaf gv <> "_fields" else leaf gv
       let paramsOf gv = [pretty (nativeParam p) | Just gd <- [Map.lookup gv templates], p <- nativeParams gd]
-          fieldsOf gv = gdFields <$> Map.lookup gv templates
+          templateFields gv = gdFields <$> Map.lookup gv templates
       records <- sequence
         [ (\fields -> (gv, CP.printStructTypedef (paramsOf gv) (structOf gv) (Map.notMember gv handles) fields, map snd fields))
             <$> mapM (\(k, t) -> (,) (pretty k) <$> cppTypeOf t) fs
-        | gv <- gvs, Just fs <- [fieldsOf gv] ]
+        | gv <- gvs, Just fs <- [templateFields gv] ]
       let recNames = Map.fromList [(qualifiedCppName h, gv) | (gv, _, _) <- records, Just h <- [Map.lookup gv homes]]
           -- A record holds the records its fields name by value, so those
           -- are declared first.
@@ -3907,12 +3909,12 @@ generateRecords cfg asts = do
     privateDecls gds = do
       names <- CMS.gets translatorRecordNames
       handles <- CMS.gets translatorHandles
-      let split gd =
+      let splitName gd =
             let q = Map.findWithDefault (unTVar (gdVar gd)) (gdVar gd) names
                 (ns, leaf) = T.breakOnEnd "::" (fromMaybe q (T.stripPrefix "::" q))
              in (fromMaybe ns (T.stripSuffix "::" ns), leaf)
-          inNs gd doc = let (ns, _) = split gd in vsep ["namespace" <+> pretty ns <+> "{", doc, "}"]
-          leafOf gd = pretty (snd (split gd))
+          inNs gd doc = let (ns, _) = splitName gd in vsep ["namespace" <+> pretty ns <+> "{", doc, "}"]
+          leafOf gd = pretty (snd (splitName gd))
           handle gd = Map.member (gdVar gd) handles
           structOf gd = if handle gd then leafOf gd <> "_fields" else leafOf gd
           params gd = map (pretty . nativeParam) (nativeParams gd)

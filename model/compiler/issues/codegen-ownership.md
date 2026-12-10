@@ -36,12 +36,6 @@ same name sees what was taken.
   the let with the same index in the other. That is wrong only if the
   twins' let indices differ; no golden showed it, and the ownership check
   reported nothing. C++ moves (OWN-2) are planned per segment.
-- **The C++ OWN-1 check runs only under `MORLOC_TEST_CHECK_OWNERSHIP`.**
-  [read, 2026-10-21] Against compiler/README.md (fail loudly).
-  Pools/CAbi/Members/Cpp.hs:734 reads the variable; only
-  GoldenMakefileTests.hs sets it, so a user build compiles a C++ pool that
-  reads a moved-from value. Rust relies on rustc, whose error does not
-  name OWN-1. Cost of enabling it by default is unmeasured.
 - **A same-pool serial call's result is never released.** [read, 2026-10-24]
   `isCallResult` (Translator/Imperative.hs) excludes `AppRecS` on the
   premise that a callee may return an argument packet as it is. In C++ and
@@ -53,18 +47,10 @@ same name sees what was taken.
   flush. Needs a reproduction (a same-pool serial recursion in C++ whose
   callee returns an argument) before changing who releases it.
 
-- **The ownership check trusts the last-read marks.** [reproduced,
-  2026-11-21, by a planted bug] `MORLOC_TEST_CHECK_OWNERSHIP` checks the takes
-  and moves a member decided against evaluation order, given which reads
-  are marked as last reads; it does not check that a rendered move sits at
-  one. A C++ member changed to move an owned let at any read in a keeping
-  position built cleanly under the check, and the runtime payload checks of
-  golden own7-matrix-cpp caught it (15 cases read a moved payload). A check
-  that recomputes last reads, or that reads the moves from the rendered
-  code, would close the gap.
 - **How a let binds is decided in three layers.** [read, 2026-11-30]
-  Ownership.hs letMode (~809-829) is overridden by cppLetMode (Cpp.hs
-  ~1152-1205) and rustLetMode (Rust.hs ~3477-3483); C++ adds a take
+  Ownership.hs letMode is refined by each member's binding pass
+  (cppBindLets in Cpp.hs, rustBindLets in Rust.hs), which sets the Bind
+  of every native let before lowering; C++ adds a take
   letMode calls a borrow (a constructor field of a list element), Rust
   turns every borrow outside its refs into a copy. What a projection or
   take subject is, is computed about six times with different answers
@@ -75,13 +61,18 @@ same name sees what was taken.
   a list element, all takes the members produce, so the afterTake filter
   on owned parts can miss them and a reference into a by-value parameter
   or list could outlive a take of its root (OWN-1) [speculative].
-- **The OWN-8/OWN-10 lend decision is made per member.** [read,
-  2026-11-30] cppLentArm/rustLentArm (Cpp.hs ~1315, Rust.hs ~3580), lentIf
-  (~1302/~3546), keepSlot (~1221/~3512), lentReturn (~1387/~3565) decide the
-  same thing by different rules, and both recover an inner decision by
-  stripping their own rendered output (`mlc::own(` at Cpp.hs ~1280, ~1333,
-  ~1393; `Cow::into_owned(` at Rust.hs ~3573, ~3597, ~3619). No test
-  compares the two plans.
+- **A lent conditional is found by its key.** [read, 2026-12-10] Whether
+  a conditional's value is lent or owned (Ownership.hs condLends) looks up
+  condKey, the let indices inside it, in the plan's clIfs and lrIfs,
+  across every manifold of the pool, so it relies on let indices being
+  unique in the pool. validateDecided checks this within a segment (a
+  manifold reached twice counted once); across segments nothing does. The let's Bind (LetLent LentCond)
+  is itself plan output (letMode), and covers neither a nested arm
+  conditional nor a manifold body, so it cannot replace the lookup. C++
+  counts every form's lent results (const True), Rust only those of the
+  forms that return them lent (rustLendsIn); these agree only because C++
+  by-value forms also lend (fcByValueLends), which no test ties to the
+  C++ lookup.
 - **planPool is a set of rule comprehensions with three fixpoints.**
   [read, 2026-11-30] Ownership.hs (~163-470): OWN-5/6/7/8/10 and COPY-7 are
   separate passes over the tree, settled by settle, settleTwo and
@@ -101,24 +92,54 @@ same name sees what was taken.
   ManN, so a do block passed to a call whose result is let-bound (a C++
   source storing the callable) does not hold the locals it reads, and a
   later move of one passes the check.
-- **Marking and the check disagree on what a `do` block holds.** [read,
-  2026-12-08] Gap in OWN-3. `heldReads` (Translator/Imperative.hs ~1786)
-  collects a bound `do` block's names with `namedIn`, which counts a
-  `LocalCallP` or `PapplyP` as a read; OwnershipCheck.hs heldBy (~314)
-  uses `namesIn`, which does not. A `do` block that only calls a local
-  function holds it for marking but not for the check. Needs a golden.
 - **Nested constructor fields are keyed by different ends of the chain.**
   [read, speculative, 2026-12-08] Gap in OWN-5. For `x.f0.f1` built from
   nested `IntrCtorField`, `consumableProjectionLets.fieldOf`
   (Imperative.hs ~1448) keys the take by the outermost field, while
   `rootField` (~1451) and OwnershipCheck.hs ctorField (~292) key it by the
   field applied to `x`. The sibling and double-take tests can then disagree
-  on whether two takes touch the same field. Needs a reproduction.
+  on whether two takes touch the same field. No reproduction yet: goldens
+  own-char-matchers-cpp/-rust (nestFreshTwice, nestInner, holdFresh,
+  holdPair, 2026-12-10) give correct values; C++ takes `c` of
+  `Outer (Inner a b) c` beside borrowed `a`, `b`, and a field of a list
+  element, keyed by its field index alone, is never taken.
 - **What a projection of a variable is, is decided by about 21 matchers.**
   [read, 2026-12-08] Extends "How a let binds is decided in three layers".
-  Known disagreements: `isBorrowableProjection` (Imperative.hs ~1326)
-  rejects a list element, `letMode.isPlace` (Ownership.hs ~817) accepts
-  one; `deepVar` (Ownership.hs ~777) accepts a `PatGet` with patterns,
+  The planner and checker now read every projection through
+  Projection.hs (one matcher, `outerStep`); the per-site predicates over
+  its steps still disagree as below (full list in tier2-B-impl-log.md,
+  M0-A). The members' own matchers in Cpp.hs and Rust.hs are unchanged.
+  Known disagreements: `borrowableStep` (Imperative.hs ~1305, through
+  `borrowableRoot`) rejects a list element (`StepElem`), a getter with
+  bracket bounds and a selector with more than one leaf, while
+  `letMode.isPlace` (Ownership.hs ~807) accepts a list element; `deepVar` (Ownership.hs ~777) accepts a `PatGet` with patterns,
   every other matcher requires none; `projectionOf` (Imperative.hs ~2358)
   accepts a `LetVarN` subject only, letMode's take also a `BndVarN`;
-  `borrowPartOf` (~2287) needs exactly `[s, IntN k]`, others `(s : _)`.
+  every site now faults on an intrinsic of another arity.
+  Characterized 2026-12-10 by goldens own-char-matchers-cpp/-rust and
+  own-char-refused-take-cpp/-rust: every shape gives the right value in
+  both languages, a part read after its root is passed on by value
+  included (dRec ... dListParam). The languages differ only in cost: Rust copies
+  where C++ reorders a take after a later read of the root (tagRoot: Rust
+  1, C++ 0) and where C++ takes a nested field of a let built by a
+  conditional (nestFreshTwice: Rust 4, C++ 3); C++ copies a data arm's
+  payload of such a let where Rust takes it (condOnce: C++ 1, Rust 0).
+- **Two C++ moves are not read from the IR.** [read, 2026-12-10] OWN-2.
+  `checkOwnMoves` (OwnershipCheck.hs) checks every read's `Transfer`, which
+  is every `std::move` of a read; the getter take in `cppTakeLet` and the
+  by-value parameter rebinding (Cpp.hs ~2145) move without one. A later
+  change that moves at an unmarked read there builds cleanly.
+- **A lent result's loop is found by its slot ids, not its manifold.**
+  [read, speculative] OWN-8. `rustLentLoop`, `cppKeepSlot`, `cppLentPart`
+  and the C++ loop result type (Members/Rust.hs, Members/Cpp.hs) pick the
+  pool plan's `LentResult` whose `lrSlots` equal the loop's carried slots,
+  over every manifold of the pool, rather than the one of the manifold the
+  loop is the body of. Slot indices come from a fresh counter, so two loops
+  should not share them; nothing checks it. If two did, a loop could lend
+  (or not) as another manifold's plan says.
+- **A by-value plan gives every manifold of the segment the twin's
+  parameters.** [read, 2026-12-10] OWN-7. Under a by-value plan,
+  `cppPrepare`'s segment-wide `params` gains the twin's parameter indices
+  for every manifold in the segment, not only the twin. Only the twin's
+  body is emitted and checked from such a form, so no wrong output is
+  known; the set should be per manifold.

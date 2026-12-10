@@ -14,14 +14,22 @@ module Morloc.CodeGenerator.Ownership
   , CondLet (..)
   , condKey
   , condLetsIn
+  , ArmLend (..)
+  , condLends
+  , condLentResults
+  , armLend
+  , armValue
+  , unrenderedArm
+  , leafLends
   , emptyPoolPlan
   , byValueIndices
+  , lendable
   , planPool
   , letValue
   , ManifoldPlan (..)
   , planSerialManifold
   , planNativeManifold
-  , LetMode (..)
+  , planNativeManifoldWith
   , letMode
   , unchangedSlot
   , changedSlots
@@ -31,8 +39,11 @@ module Morloc.CodeGenerator.Ownership
   ) where
 
 import Morloc.Data.Zip (indexed)
+import GHC.Stack (callStack)
+import Morloc.Data.Doc (pretty, render, (<+>))
+import qualified Morloc.Data.Text as MT
+import Morloc.Monad (compilerBugMsg)
 import Data.Foldable (asum, toList)
-import Control.Monad.Identity (Identity, runIdentity)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Morloc.CodeGenerator.Grammars.Translator.Imperative
@@ -44,13 +55,14 @@ import Morloc.CodeGenerator.Grammars.Translator.Imperative
   , consumableProjectionLets
   , consumedParams
   , borrowableRoot
-  , isBorrowableProjection
   , loopBorrowLocalsExcept
   , ownedPartLets
   , usesIndex
   , nativeManifoldsUnder
   )
 import Morloc.CodeGenerator.Namespace
+import Morloc.CodeGenerator.LetSyntax
+import Morloc.CodeGenerator.Projection
 import Morloc.CodeGenerator.Grammars.Common (capturesNothing, foldFnPositions)
 
 -- | What a language's representation decides about ownership.
@@ -136,6 +148,67 @@ condKey e = go (RN e)
       RSM _ -> Set.empty
       _ -> maybe Set.empty (\(i, _, _) -> Set.singleton i) (rnodeLet n) <> foldMap go (rnodeChildren n)
 
+-- | The lent results (OWN-8) whose value is the conditional with key @k@,
+-- of the manifolds whose form being lowered returns them lent or owned.
+condLentResults :: PoolPlan -> (Int -> Bool) -> Set.Set Int -> [LentResult]
+condLentResults pp lentIn k = [lr | (m, lr) <- Map.toList (ppLent pp), Set.member k (lrIfs lr), lentIn m]
+
+-- | Whether the conditional with key @k@, in top-level manifold @root@, has
+-- a value lent or owned (OWN-8, OWN-10): a conditional let's, or a lent
+-- result's.
+condLends :: PoolPlan -> Int -> (Int -> Bool) -> Set.Set Int -> Bool
+condLends pp root lentIn k =
+  any (Set.member k . clIfs) (condLetsIn pp root) || not (null (condLentResults pp lentIn k))
+
+-- | How an arm of a conditional whose value is lent or owned lends the
+-- local it reads (OWN-8, OWN-10): a reference it holds, or the whole of a
+-- local it holds as a value, read where it lies.
+data ArmLend = LendsRef | LendsPlace
+  deriving (Eq, Show)
+
+-- | The lend of an arm whose value is @e@, given the conditional lets
+-- whose value the conditional is, the locals the lent results it is the
+-- value of may return lent, and whether a value of a type is not worth
+-- lending: a leaf the plan names read as a reference is lent as it is
+-- held, and a whole source read where it lies is lent in place, unless the
+-- conditional is also a manifold's result, which a local of the manifold
+-- would not outlive.
+armLend :: (TypeF -> Bool) -> [CondLet] -> Set.Set Int -> NativeExpr -> Maybe ArmLend
+armLend cheap cls lent e = case e of
+  LetVarON t v _ o -> pick t v o
+  BndVarON t v _ o -> pick t v o
+  _ -> Nothing
+  where
+    leaves = Set.unions (lent : map clLeaves cls)
+    pick t v o
+      | Set.member v leaves, o == TLend = Just LendsRef
+      | Set.null lent
+      , any (\cl -> Set.member v (clSources cl) && Set.member v (clLeaves cl)) cls
+      , o == TKeep
+      , not (cheap t) =
+          Just LendsPlace
+      | otherwise = Nothing
+
+-- | The value of an arm, past the lets before it.
+-- | The compiler bug of an arm of a conditional lent or owned (OWN-10)
+-- whose own lent conditional is not rendered lent.
+unrenderedArm :: NativeExpr -> a
+unrenderedArm ifE = error (MT.unpack (render (compilerBugMsg callStack (pretty (MT.pack "OWN-10: an arm of the conditional over lets") <+> pretty (Set.toList (condKey ifE)) <+> pretty (MT.pack "is a conditional lent or owned, but it is not rendered lent")))))
+
+armValue :: NativeExpr -> NativeExpr
+armValue e = case e of
+  NativeLetBN i _ r@IfN {} (LetVarON _ j _ _) | i == j -> armValue r
+  NativeLetBN _ _ _ b -> armValue b
+  _ -> e
+
+-- | Whether a base leaf @e@ of a loop returns its value lent (OWN-8): it
+-- reads, as a reference, a local the plan says the loop may return lent.
+leafLends :: LentResult -> NativeExpr -> Bool
+leafLends lr e = case e of
+  LetVarON _ v _ TLend -> Set.member v (lrLeaves lr)
+  BndVarON _ v _ TLend -> Set.member v (lrLeaves lr)
+  _ -> False
+
 -- | The conditional lets of top-level manifold @root@.
 condLetsIn :: PoolPlan -> Int -> [CondLet]
 condLetsIn pp root = [cl | ((r, _), cl) <- Map.toList (ppCondLets pp), r == root]
@@ -184,14 +257,14 @@ planPool caps sms =
         | sm@(SerialManifold root _ _ _ _) <- sms
         , scope <- [n | n <- universe (RSM sm), isManifold n]
         , let lets = [(i, rhs) | n <- within scope, Just (i, RN rhs, _) <- [rnodeLet n]]
-              here = Set.fromList (map fst lets)
+              inScope = Set.fromList (map fst lets)
               bases = Map.fromList [(i, b) | (i, rhs) <- lets, Just b <- [baseVar rhs]]
               up seen i = case Map.lookup i bases of
                 Just j | Set.notMember j seen -> up (Set.insert j seen) j
                 _ -> seen
               chain i = up (Set.singleton i) i
               lentFrom = [(y, a) | ((r, y), cl) <- Map.toList condLets, r == root, a <- Set.toList (clSources cl)] <> [(y, a) | ((r, y), (_, as)) <- Map.toList lentLets, r == root, a <- Set.toList as]
-              sources = Set.unions [chain a | (y, a) <- lentFrom, Set.member y here]
+              sources = Set.unions [chain a | (y, a) <- lentFrom, Set.member y inScope]
         , not (Set.null sources)
         , (z, _) <- lets
         , Set.member (root, z) takes0
@@ -239,7 +312,7 @@ planPool caps sms =
       ]
     unReturn e = case e of
       ReturnN x -> unReturn x
-      NativeLetN i r b -> NativeLetN i r (unReturn b)
+      NativeLetBN i bd r b -> NativeLetBN i bd r (unReturn b)
       _ -> e
     loopLent =
         [ (m, LentResult [(j, i)] rt (map fst starts) leaves Set.empty Set.empty)
@@ -373,11 +446,11 @@ planPool caps sms =
     -- closure's captured value, or a parameter neither kept nor in a second
     -- form. A let or a top-level manifold's argument may be moved.
     cannotGive two (Just (NativeManifold c _ form _), i) =
-      case [(k, isFull form || Set.member i free) | (k, Arg i' _) <- indexed (typeMofForm form), i' == i] of
+      case [(k, isFull form || Set.member i bound0) | (k, Arg i' _) <- indexed (typeMofForm form), i' == i] of
         [(k, bound)] -> not bound || not (Set.member k (Map.findWithDefault Set.empty c byValue <> Map.findWithDefault Set.empty c two))
         _ -> False
       where
-        free = Set.fromList [v | Arg v _ <- manifoldBound form]
+        bound0 = Set.fromList [v | Arg v _ <- manifoldBound form]
     cannotGive _ (Nothing, _) = False
     -- Each call of a fully applied manifold with the manifold it is in and
     -- the local it passes at each position.
@@ -400,7 +473,7 @@ planPool caps sms =
             ManifoldFull _ -> not (Set.member m asValues)
             _ -> given && Set.notMember m fullOccurs
         , let args = typeMofForm form
-              free = Set.fromList [i | Arg i _ <- manifoldBound form]
+              boundIds = Set.fromList [i | Arg i _ <- manifoldBound form]
               own = Map.findWithDefault Set.empty m byValue
               keeps c = Map.findWithDefault Set.empty c byValue <> Map.findWithDefault Set.empty c known
               kept = keptSomewhere keeps body <> (if given then givenToSources body else Set.empty)
@@ -413,7 +486,7 @@ planPool caps sms =
                   , not (isFunT tf)
                   , Set.notMember j own
                   , Set.notMember (m, j) blocked
-                  , isFull form || Set.member i free
+                  , isFull form || Set.member i boundIds
                   , not (Set.null (Set.intersection kept (flowsFrom sources i)))
                   ]
         ]
@@ -462,11 +535,11 @@ planPool caps sms =
     -- caller holds, and one occurring more than once takes by value only
     -- what every occurrence does (OWN-7).
     asValues = Set.unions (map (valueIds . RSM) sms)
-    valueIds n = here n <> Set.unions (map valueIds (rnodeChildren n))
+    valueIds n = notFullIds n <> Set.unions (map valueIds (rnodeChildren n))
       where
-        here (RNM (NativeManifold m _ form _)) | notFull form = Set.singleton m
-        here (RSM (SerialManifold m _ form _ _)) | notFull form = Set.singleton m
-        here _ = Set.empty
+        notFullIds (RNM (NativeManifold m _ form _)) | notFull form = Set.singleton m
+        notFullIds (RSM (SerialManifold m _ form _ _)) | notFull form = Set.singleton m
+        notFullIds _ = Set.empty
     notFull ManifoldFull {} = False
     notFull _ = True
 
@@ -569,11 +642,9 @@ letSources n = maybe [] (\(i, rhs, _) -> [(i, sourcesOf rhs)]) (rnodeLet n) <> c
     sourcesOf (RN e) = from e
     sourcesOf _ = Set.empty
     from e = case e of
+      _ | Just (st, x) <- outerStep e -> if stepHasNoBounds st then from x else Set.empty
       LetVarN _ j _ -> Set.singleton j
       BndVarN _ j _ -> Set.singleton j
-      IntrinsicN _ IntrCtorField _ (x : _) -> from x
-      IntrinsicN _ IntrListElem _ (x : _) -> from x
-      PatN _ (PatGet _ [] (NativeArgExpr x)) -> from x
       NativeLetN _ _ b -> from b
       IfN _ _ a b -> from a <> from b
       CoerceN _ _ x -> from x
@@ -619,10 +690,7 @@ lentLeaves caps p starts lb = if hit then known else Set.empty
       lendable caps e && not (isOptional (typeFof e)) && case e of
         LetVarN _ v _ -> Set.member v ks
         BndVarN _ v _ -> Set.member v ks
-        IntrinsicN _ IntrCtorField _ (s : _) -> base ks s
-        IntrinsicN _ IntrListElem _ (s : _) -> base ks s
-        PatN _ (PatGet sel [] (NativeArgExpr s)) ->
-          not (selectorHasBracket sel) && length (ungroup sel) == 1 && base ks s
+        _ | Just (st, s) <- outerStep e, isPlaceStep st -> base ks s
         _ -> False
     base ks s = maybe False (`Set.member` ks) (varIx s) || placeIn ks s
     isOptional OptionalF {} = True
@@ -656,8 +724,8 @@ condTree caps keeps whole t top = do
     else Nothing
   where
     dropWhole ws e = case e of
-      NativeLetN i r@IfN {} b@(LetVarN _ j _) | i == j -> NativeLetN i (dropWhole ws r) b
-      NativeLetN i r b -> NativeLetN i r (dropWhole ws b)
+      NativeLetBN i bd r@IfN {} b@(LetVarN _ j _) | i == j -> NativeLetBN i bd (dropWhole ws r) b
+      NativeLetBN i bd r b -> NativeLetBN i bd r (dropWhole ws b)
       IfN ty c a b -> IfN ty c (dropWhole ws a) (dropWhole ws b)
       _ | Just v <- varIx e, Set.member v ws -> NullN (typeFof e)
       _ -> e
@@ -675,11 +743,8 @@ condTree caps keeps whole t top = do
       _ -> fresh
     fresh = Just ([], Set.empty, Set.empty, Set.empty)
     part env e
-      | lendable caps e, not (isOptional (typeFof e)) = case e of
-          IntrinsicN _ IntrCtorField _ (s : _) -> base env s
-          IntrinsicN _ IntrListElem _ (s : _) -> base env s
-          PatN _ (PatGet sel [] (NativeArgExpr s))
-            | not (selectorHasBracket sel), length (ungroup sel) == 1 -> base env s
+      | lendable caps e, not (isOptional (typeFof e)) = case outerStep e of
+          Just (st, s) | isPlaceStep st -> base env s
           _ -> Nothing
       | otherwise = Nothing
     base env s = case varIx s of
@@ -742,7 +807,10 @@ readsInPlace caps keeps y body = Set.notMember y kept && all ok (universe body)
       RSM (SerialManifold _ _ form _ _) -> notCaptured form
       RN (NativeLetN z rhs b) -> not (endsIn rhs) || partLet z rhs (RN b)
       RLN (LoopNLet z rhs b) -> not (endsIn rhs) || partLet z rhs (RLN b)
-      RN (PatN _ (PatGet sel [] (NativeArgExpr s))) | names s -> not (selectorHasBracket sel) && length (ungroup sel) == 1
+      RN e
+        | Just (st@(Step (StepGet _ []) _), s) <- outerStep e
+        , names s ->
+            isJust (stepGetPath st)
       RN (PatN _ app) -> not (any (\a -> case a of NativeArgExpr x -> names x; _ -> False) (toList app))
       RN (IntrinsicN _ intr _ xs) | any names xs -> intr `elem` [IntrCtorField, IntrListElem, IntrTagTest, IntrListLenTest, IntrWireByte, IntrShow, IntrHash, IntrEq, IntrLe]
       RN (IfN _ _ a b) -> not (endsIn a || endsIn b)
@@ -758,10 +826,8 @@ readsInPlace caps keeps y body = Set.notMember y kept && all ok (universe body)
     partLet z rhs b =
       ocCheap caps (typeFof rhs)
         || (isPart rhs && readsInPlace caps keeps z b)
-    isPart e = lendable caps e && case e of
-      IntrinsicN _ IntrCtorField _ (s : _) -> names s
-      IntrinsicN _ IntrListElem _ (s : _) -> names s
-      PatN _ (PatGet sel [] (NativeArgExpr s)) -> not (selectorHasBracket sel) && length (ungroup sel) == 1 && names s
+    isPart e = lendable caps e && case outerStep e of
+      Just (st, s) | isPlaceStep st -> names s
       _ -> False
     isFull ManifoldFull {} = True
     isFull _ = False
@@ -777,9 +843,7 @@ deepVar :: NativeExpr -> Maybe Int
 deepVar e = case e of
   LetVarN _ j _ -> Just j
   BndVarN _ j _ -> Just j
-  IntrinsicN _ IntrCtorField _ (x : _) -> deepVar x
-  IntrinsicN _ IntrListElem _ (x : _) -> deepVar x
-  PatN _ (PatGet _ _ (NativeArgExpr x)) -> deepVar x
+  _ | Just (_, x) <- outerStep e -> deepVar x
   CoerceN _ _ x -> deepVar x
   _ -> Nothing
 
@@ -795,33 +859,25 @@ byValueIndices pp m form =
   where
     positions = Map.findWithDefault Set.empty m (ppByValue pp)
 
--- | How a native let binds its right-hand side: a copy, a reference to a
--- projection out of a live value, the projected payload taken (OWN-5), or
--- a call's or a conditional's value lent from one of the given locals or
--- owned (OWN-8, OWN-10).
-data LetMode = LetCopy | LetBorrow | LetTake | LetLent (Set.Set Int)
-  deriving (Eq, Show)
-
 -- | The mode of let @i@ in top-level manifold @root@ with right-hand side
 -- @rhs@ (OWN-5, OWN-6). A take is a payload projection the pool plan
 -- takes; a borrow is any projection of a variable, through fields and list
 -- elements.
 letMode :: PoolPlan -> Int -> Int -> NativeExpr -> LetMode
 letMode pp root i rhs
-  | Just (_, as) <- Map.lookup (root, i) (ppLentLets pp) = LetLent as
-  | Just cl <- Map.lookup (root, i) (ppCondLets pp) = LetLent (clSources cl)
-  | IntrinsicN _ IntrCtorField _ (LetVarN {} : _) <- rhs, Set.member (root, i) (ppTakes pp) = LetTake
-  | IntrinsicN _ IntrCtorField _ (BndVarN {} : _) <- rhs, Set.member (root, i) (ppTakes pp) = LetTake
-  | PatN _ (PatGet _ [] (NativeArgExpr _)) <- rhs, Set.member (root, i) (ppTakes pp) = LetTake
-  | IntrinsicN _ IntrListElem _ (_ : _) <- rhs, Set.member (root, i) (ppTakes pp) = LetTake
+  | Just (_, as) <- Map.lookup (root, i) (ppLentLets pp) = LetLent LentCall as
+  | Just cl <- Map.lookup (root, i) (ppCondLets pp) = LetLent LentCond (clSources cl)
+  | takeShape, Set.member (root, i) (ppTakes pp) = LetTake TakeOne
   | isPlace rhs = LetBorrow
   | otherwise = LetCopy
   where
-    isPlace e = case e of
-      IntrinsicN _ IntrListElem _ (s : _) -> borrowableRoot s || isPlace s
-      IntrinsicN _ IntrCtorField _ (s : _) -> borrowableRoot s || isPlace s
-      PatN _ (PatGet sel [] (NativeArgExpr s)) ->
-        not (selectorHasBracket sel) && length (ungroup sel) == 1 && (borrowableRoot s || isPlace s)
+    takeShape = case outerStep rhs of
+      Just (Step (StepCtor {}) _, s) -> isJust (varIx s)
+      Just (Step (StepGet _ []) _, _) -> True
+      Just (Step (StepElem _) _, _) -> True
+      _ -> False
+    isPlace e = case outerStep e of
+      Just (st, s) | isPlaceStep st -> borrowableRoot s || isPlace s
       _ -> False
 
 -- | What last-read marking and the move check need to know about a
@@ -842,7 +898,7 @@ letPlan lets =
     { lpAliases =
         Map.fromList
           ( [(i, [r]) | (i, rhs, LetBorrow) <- lets, not (Set.member i reused), Just r <- [baseVar rhs]]
-              <> [(i, Set.toList rs) | (i, _, LetLent rs) <- lets, not (Set.member i reused)]
+              <> [(i, Set.toList rs) | (i, _, LetLent _ rs) <- lets, not (Set.member i reused)]
           )
     , lpOwned = Set.fromList [i | (i, _, mode) <- lets, owns mode, not (Set.member i reused)]
     , lpHeld = Set.fromList ([i | i <- Set.toList reused] <> [r | (i, rhs, LetBorrow) <- lets, Set.member i reused, Just r <- [baseVar rhs]])
@@ -850,7 +906,7 @@ letPlan lets =
   where
     reused = Map.keysSet (Map.filter (> (1 :: Int)) (Map.fromListWith (+) [(i, 1) | (i, _, _) <- lets]))
     owns LetBorrow = False
-    owns (LetLent _) = False
+    owns (LetLent _ _) = False
     owns _ = True
 
 -- | The variable at the base of a projection a let may refer into.
@@ -859,9 +915,7 @@ baseVar e = case e of
   NativeLetN _ _ b -> baseVar b
   LetVarN _ j _ -> Just j
   BndVarN _ j _ -> Just j
-  IntrinsicN _ IntrCtorField _ (x : _) -> baseVar x
-  IntrinsicN _ IntrListElem _ (x : _) -> baseVar x
-  PatN _ (PatGet _ [] (NativeArgExpr x)) -> baseVar x
+  _ | Just (st, x) <- outerStep e, stepHasNoBounds st -> baseVar x
   _ -> Nothing
 
 -- | Every native let under a manifold, with its right-hand side, nested
@@ -891,8 +945,6 @@ data ManifoldPlan = ManifoldPlan
   { mpBorrowed :: Set.Set Int
   -- ^ indices that hold a reference: borrowed parameters and the locals that
   -- borrow from them (OWN-6)
-  , mpShared :: Set.Set Int
-  -- ^ indices read at more than one point (OWN-2)
   , mpCarried :: Set.Set Int
   -- ^ the loop-carried indices of a native-loop manifold
   , mpOwnedParts :: Map.Map Int Int
@@ -901,29 +953,22 @@ data ManifoldPlan = ManifoldPlan
   }
 
 planSerialManifold :: OwnCaps -> PoolPlan -> SerialManifold -> ManifoldPlan
-planSerialManifold caps pp sm@(SerialManifold _ _ form _ e) =
+planSerialManifold caps pp sm@(SerialManifold _ _ form _ _) =
   (borrowPlan caps pp (borrowedIndicesOfForm caps form) (RSM sm))
-    { mpShared = sharedOf (runIdentity (foldSerialExprM varUseCountOps e)) `Set.union` carried `Set.union` lentArgsUnder pp (RSM sm)
-    , mpCarried = carried
+    { mpCarried = carried
     }
   where
     carried = loopCarriedIdsSM sm
 
 planNativeManifold :: OwnCaps -> PoolPlan -> NativeManifold -> ManifoldPlan
-planNativeManifold caps pp nm@(NativeManifold m _ form e) =
-  (borrowPlan caps pp borrowed (RNM nm))
-    { mpShared = sharedOf (runIdentity (foldNativeExprM varUseCountOps e)) `Set.union` lentArgsUnder pp (RNM nm)
-    }
-  where
-    borrowed = borrowedIndicesOfForm caps form `Set.difference` byValueIndices pp m form
+planNativeManifold caps pp nm@(NativeManifold m _ form _) = planNativeManifoldWith caps pp (byValueIndices pp m form) nm
 
--- | The locals a let under a node reads in place a result may be lent
--- from: each is read again wherever the let is (OWN-2, OWN-8).
-lentArgsUnder :: PoolPlan -> RNode -> Set.Set Int
-lentArgsUnder pp n = Set.unions [a | m <- universe n, Just (i, _, _) <- [rnodeLet m], Just a <- [Map.lookup i byLet]]
+-- | 'planNativeManifold' given the parameters the manifold takes by value.
+planNativeManifoldWith :: OwnCaps -> PoolPlan -> Set.Set Int -> NativeManifold -> ManifoldPlan
+planNativeManifoldWith caps pp byValue nm@(NativeManifold _ _ form _) =
+  borrowPlan caps pp borrowed (RNM nm)
   where
-    byLet = Map.fromList ([(i, as) | ((_, i), (_, as)) <- Map.toList (ppLentLets pp)] <> [(i, clSources cl) | ((_, i), cl) <- Map.toList (ppCondLets pp)])
-    universe x = x : concatMap universe (rnodeChildren x)
+    borrowed = borrowedIndicesOfForm caps form `Set.difference` byValue
 
 -- | The borrows of a manifold given its borrowed parameters: the locals
 -- that borrow from them (OWN-6), the lets that refer into a value the
@@ -932,7 +977,6 @@ borrowPlan :: OwnCaps -> PoolPlan -> Set.Set Int -> RNode -> ManifoldPlan
 borrowPlan caps pp borrowed n =
   ManifoldPlan
     { mpBorrowed = refs
-    , mpShared = Set.empty
     , mpCarried = Set.empty
     , mpOwnedParts = Map.filter (`Set.notMember` refs) owned
     }
@@ -943,12 +987,9 @@ borrowPlan caps pp borrowed n =
     takes = [(j, body) | m <- universe n, Just (i, RN rhs, body) <- [rnodeLet m], Set.member i taken, Just j <- [takeSubject rhs]]
     afterTake i j (j', body) = j == j' && (usesIndex i body || i `elem` boundIn body)
     boundIn m = maybe [] (\(i, _, _) -> [i]) (rnodeLet m) <> concatMap boundIn (rnodeChildren m)
-    takeSubject rhs = case rhs of
-      IntrinsicN _ IntrCtorField _ (LetVarN _ j _ : _) -> Just j
-      PatN _ (PatGet _ [] (NativeArgExpr x)) -> case x of
-        LetVarN _ j _ -> Just j
-        BndVarN _ j _ -> Just j
-        _ -> Nothing
+    takeSubject rhs = case outerStep rhs of
+      Just (Step (StepCtor {}) _, LetVarN _ j _) -> Just j
+      Just (Step (StepGet _ []) _, x) -> varIx x
       _ -> Nothing
     universe m = m : concatMap universe (rnodeChildren m)
     lentLets = Set.fromList [i | m <- universe n, Just (i, _, _) <- [rnodeLet m], Set.member i lentIds]
@@ -974,15 +1015,9 @@ borrowPlan caps pp borrowed n =
     chainUp seen i = case Map.lookup i bases of
       Just j | Set.notMember j seen -> chainUp (Set.insert j seen) j
       _ -> seen
-    isPart e = case e of
-      IntrinsicN _ IntrCtorField _ (s : _) -> varOrPart s
-      IntrinsicN _ IntrListElem _ (s : _) -> varOrPart s
-      PatN _ (PatGet sel [] (NativeArgExpr s)) -> not (selectorHasBracket sel) && length (ungroup sel) == 1 && varOrPart s
-      _ -> False
-    varOrPart s = case s of
-      LetVarN {} -> True
-      BndVarN {} -> True
-      _ -> isPart s
+    isPart e = case projection e of
+      Just p -> not (null (projSteps p)) && all isPlaceStep (projSteps p)
+      Nothing -> False
     within top = top : concatMap go (rnodeChildren top)
       where
         go m = case m of
@@ -1001,36 +1036,6 @@ borrowPlan caps pp borrowed n =
         go seen (Just j) | Set.notMember j seen = j : go (Set.insert j seen) (Map.lookup j bases)
         go _ _ = []
     bases = Map.fromList [(i, j) | m <- universe n, Just (i, RN rhs, _) <- [rnodeLet m], Just j <- [baseVar rhs]]
-
--- | Per-index variable-use counts over a manifold (OWN-2). Every read
--- counts, borrows included; the two arms of an 'IfN' count as their larger
--- arm, since one runs; a read in a closure body counts as two. A nested manifold counts as one use of each of its
--- context args, the call or capture that hands them over; its body reads are
--- its own scope's (OWN-3).
-varUseCountOps :: FoldManifoldM Identity (Map.Map Int Int) (Map.Map Int Int) (Map.Map Int Int) (Map.Map Int Int) (Map.Map Int Int) (Map.Map Int Int)
-varUseCountOps =
-  FoldManifoldM
-    { opSerialManifoldM = \(SerialManifold_ _ _ form _ _) -> return (ctxOf form)
-    , opNativeManifoldM = \(NativeManifold_ _ _ form _) -> return (ctxOf form)
-    , opSerialExprM = \node -> return (foldlSE add mempty node)
-    , opNativeExprM = \node -> return $ case node of
-        BndVarN_ _ i _ -> Map.singleton i 1
-        LetVarN_ _ i _ -> Map.singleton i 1
-        IfN_ _ c t f -> c `add` Map.unionWith max t f
-        -- A suspension or @try body is a closure that may run more than
-        -- once, so what it reads is never moved out of the manifold.
-        DoBlockN_ _ inner -> Map.map (* 2) inner
-        IntrinsicN_ _ IntrTry _ xs -> Map.map (* 2) (foldl add mempty xs)
-        _ -> foldlNE add mempty node
-    , opSerialArgM = \node -> return (foldlSA add mempty node)
-    , opNativeArgM = \node -> return (foldlNA add mempty node)
-    }
-  where
-    add = Map.unionWith (+)
-    ctxOf form = Map.fromList [(i, 1) | Arg i _ <- manifoldContext form]
-
-sharedOf :: Map.Map Int Int -> Set.Set Int
-sharedOf = Map.keysSet . Map.filter (>= 2)
 
 -- | The bound-variable indices that are borrowed parameters of a manifold:
 -- its native parameters of a type that is not cheap to copy, and its

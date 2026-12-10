@@ -46,9 +46,7 @@ import qualified Morloc.System as MS
 import qualified System.Directory as SD
 import System.Environment (getEnvironment, getExecutablePath)
 import System.Exit (ExitCode (..))
-import System.FilePath (takeDirectory, takeFileName, (</>))
-import Control.Monad (filterM)
-import Data.Maybe (isJust)
+import System.FilePath (takeDirectory, takeFileName)
 import System.IO.Error (ioeGetFileName, isDoesNotExistError)
 import System.Process (CreateProcess (env), callProcess, createProcess, getCurrentPid, proc, waitForProcess)
 
@@ -198,6 +196,10 @@ buildProgram (manifest, wrappers, pools) = do
   mProjectRoot <- MM.gets stateProjectRoot
   projectRoot <- liftIO $ SD.makeAbsolute (fromMaybe "." mProjectRoot)
 
+  emitOnly <- liftIO (Env.lookupFlag Env.testEmitOnly False)
+  when (isInstall && emitOnly) . MM.throwRejected $
+    "MORLOC_TEST_EMIT_ONLY writes pool sources without compiling them, so it cannot install a program."
+
   ( do
       -- Install-mode guard: refuse to clobber a populated install root without
       -- --force, so a failed reinstall can never destroy an existing program
@@ -211,7 +213,7 @@ buildProgram (manifest, wrappers, pools) = do
               <> ". Use --force to overwrite."
       (staging, dst) <- ensureStagingDir
       liftIO $ SD.setCurrentDirectory dst
-      buildAll projectRoot (manifest : pools)
+      buildAll emitOnly projectRoot (manifest : pools)
       liftIO $ SD.setCurrentDirectory origDir
       liftIO $ swapIn staging swapTarget
       MM.modify' (\s -> s {stateStagingDir = Nothing})
@@ -221,8 +223,9 @@ buildProgram (manifest, wrappers, pools) = do
       throwError e
 
   -- Launcher wrappers land at their absolute targets (the root: CWD for make,
-  -- exe/<key> for install) and are made executable.
-  liftIO $ mapM_ writeWrapper wrappers
+  -- exe/<key> for install) and are made executable. Under
+  -- MORLOC_TEST_EMIT_ONLY no pool is compiled and no launcher is written.
+  unless emitOnly . liftIO $ mapM_ writeWrapper wrappers
   where
     -- Land every pool's source files on disk BEFORE running any make
     -- commands. If one pool's compile fails, the other pools' sources
@@ -232,8 +235,10 @@ buildProgram (manifest, wrappers, pools) = do
     -- declared dependencies (a no-op outside a managed environment), so the
     -- pool compiles find the required headers/libraries/interpreters.
     -- The toolchain checks run once each, before any pool compiles.
-    buildAll projectRoot ss = do
+    buildAll emitOnly projectRoot ss = do
       mapM_ writeScript ss
+      unless emitOnly (compileAll projectRoot ss)
+    compileAll projectRoot ss = do
       syncEnvDeps projectRoot
       requireInstalledRuntime (Set.toList (Set.fromList (map scriptLang ss)))
       checkToolBins

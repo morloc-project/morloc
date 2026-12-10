@@ -55,6 +55,10 @@ import SystemConfigTests (systemConfigTests)
 import Types
 import LastReadTests (lastReadTests)
 import OwnershipCheckTests (ownershipCheckTests)
+import LetBindTests (letBindTests)
+import FormsTests (formsTests)
+import ReadOwnTests (readOwnTests)
+import ProjectionTests (projectionTests)
 import VersionConstraintTests (versionConstraintTests)
 
 unitTests :: [TestTree]
@@ -63,7 +67,11 @@ unitTests =
   , instanceResolveTests
   , unitTypeTests
   , lastReadTests
+  , projectionTests
   , ownershipCheckTests
+  , letBindTests
+  , formsTests
+  , readOwnTests
   , recSolverTests
   , listSolverTests
   , abiTests

@@ -1,0 +1,53 @@
+-- A newtype unwrapped as the argument of a call that may keep it (OWN-7):
+-- the argument is the wrapped value itself, so the call takes the by-value
+-- form only where that value is read for the last time. Each export reads
+-- the value again after the call; the counts are the links counted, then
+-- the links copied.
+module main (unwrapKept, unwrapParam, unwrapBuild)
+
+import root-rust
+
+data Chain = End | Link Int Chain
+
+data Rust => Chain = "Chain"
+
+newtype Ch = Chain
+
+source Rust from "chain.rs" ("clones")
+
+clones :: Int -> (Int, Int)
+
+build :: Int -> Chain -> Chain
+build n acc
+  ? n == 0 = acc
+  : build (n - 1) (Link n acc)
+
+count :: Int -> Chain -> Int
+count | acc (Link _ rest) = count (acc + 1) rest
+      | acc _ = acc
+
+keepIf :: Bool -> Chain -> Chain
+keepIf b c
+  ? b = Link 0 c
+  : End
+
+--' Links of a kept, unwrapped chain and of the chain, then copies
+unwrapKept :: Ch -> (Int, Int)
+unwrapKept w = clones (depth 1 (unpack w) + count 0 (unpack w))
+
+--' Links of a kept, unwrapped chain and of the chain
+reads :: Ch -> Int
+reads w = depth 1 (unpack w) + count 0 (unpack w)
+
+--' The same, through a function that takes the newtype
+unwrapParam :: Ch -> Int
+unwrapParam w = reads w
+
+depth :: Int -> Chain -> Int
+depth k c
+  ? k == 0 = count 0 c
+  : 1 + depth (k - 1) (build 1 c)
+
+--' Links of a chain built onto an unwrapped one and of it, then copies
+unwrapBuild :: Ch -> (Int, Int)
+unwrapBuild w = clones (count 0 (build 1 (unpack w)) + count 0 (unpack w))

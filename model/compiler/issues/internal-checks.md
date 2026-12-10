@@ -24,12 +24,14 @@ changes that remove each class are in /work/plans/gadt/type-audit.md. All
   fallback faults when an application has more arguments than variable
   parameters; Serial.hs appliedTypeToSerialAST calls it unguarded.
   TypeEval.hs dataCtorsOf is given no arguments for a bare head.
-- **Intrinsic arguments of an impossible shape.** Ownership.hs (:574-575
-  and alike): an intrinsic argument pattern `(x : _)` falls through to
-  Nothing; the same pattern
-  is in baseVar, deepVar, lentLeaves, condTree.part, readsInPlace.isPart
-  and borrowPlan.isPart, and OwnershipCheck.hs projectionBase/projectionRoot
-  (~223-244) end in `_ -> Nothing`.
+- **Intrinsic arguments of an impossible shape.** The planner and checker
+  read projections through Projection.outerStep, which faults on any other
+  arity of IntrCtorField or IntrListElem. The member matchers still accept
+  `(x : _)` and fall through: Cpp.hs (cppTakeLet's take clauses, its
+  baseOf helpers, the element-take subject ~2987) and Rust.hs (lends,
+  plainField/innerField, fieldRoot, fieldTypes); phase 3 of the ownership
+  work deletes them. LambdaEval.hs endsInPart and partOf match
+  `IntrinsicS IntrCtorField (r : _)` on the typed AST.
 - **Effect variables dropped.** Namespace/Type.hs resolveEffectSet turns an
   unsolved effect variable into no effect when casting to Type, and argOf
   on EffectU (~1078) erases it [read, 2026-12-04].

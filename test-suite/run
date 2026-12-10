@@ -53,6 +53,7 @@ rust|cargo test over runtime and the Rust binding|libmorloc (setup)|5-8 min|shar
 model|spec format and test citations (model/check.sh)|python3|seconds|in unit
 tla|TLA+ models (model/runtime/tla/check.sh)|java 11+|10 min|
 lint|portability lint of shell and make files|python3|seconds|shard 1
+pool-sources|C++/Rust pool sources of the goldens, unbuilt: -- emit OUT (-p selects goldens), or -- diff A B|setup, python3|minutes|
 typecheck-bench|typecheck stress programs under a time limit (perf typechecking --check)|setup|1 min|shard 1
 concurrency|bidirectional callbacks between pools|setup|1 min|shard 1
 daemon|nexus daemon, router, HTTP/TCP/socket, SHM leaks|setup|1-2 min|shard 1
@@ -198,6 +199,10 @@ suite() {
         model) bash model/check.sh ;;
         tla) bash model/runtime/tla/check.sh ${EXTRA[@]+"${EXTRA[@]}"} ;;
         lint) python3 "$TS/tools/portability-lint.py" ;;
+        pool-sources)
+            local emit_pat=()
+            [[ -n "$PATTERN" && "${EXTRA[0]:-}" == emit ]] && emit_pat=(-p "$PATTERN")
+            "$TS/tools/pool-sources" ${EXTRA[@]+"${EXTRA[@]}"} ${JOBS:+-j "$JOBS"} ${emit_pat[@]+"${emit_pat[@]}"} ;;
         typecheck-bench) runtime_env python3 "$ROOT/model/performance/benchmarks/perf.py" typechecking --check ;;
         concurrency) runtime_env "$SUITES/concurrency/run-tests.sh" ${EXTRA[@]+"${EXTRA[@]}"} ;;
         daemon) runtime_env "$SUITES/daemon/run-tests.sh" ${EXTRA[@]+"${EXTRA[@]}"} ;;

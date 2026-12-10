@@ -1,0 +1,33 @@
+-- A part taken out of a let and kept twice in one step. Each export prints
+-- its value and the payload copies made in the run, counted as
+-- large allocations mkL did not make. keptTwice keeps the part twice; keptTwiceRead
+-- also reads the root after.
+module main (keptTwice, keptTwiceRead)
+
+import root
+import root-cpp
+
+source Cpp from "own-char.hpp"
+  ("mkL", "keyL", "keyV", "mkPair", "keyP", "two", "census", "applyF", "add2", "keepAny")
+
+record Pair where
+  a :: Int
+  b :: [Int]
+record Cpp => Pair = "Pair"
+
+mkL :: Int -> [Int]
+keyL :: [Int] -> Int
+keyV :: [Int] -> Int
+mkPair :: Int -> Pair
+keyP :: Pair -> Int
+two :: ([Int], [Int]) -> Int
+census :: Int -> (Int, Int)
+applyF :: (Int -> Int) -> Int -> Int
+add2 :: [Int] -> Int -> Int
+keepAny :: a -> Int
+
+keptTwice :: Int -> (Int, Int)
+keptTwice n = census (two (let p = mkPair n in let xs = .b p in (xs, xs)))
+
+keptTwiceRead :: Int -> (Int, Int)
+keptTwiceRead n = census (let p = mkPair n in let xs = .b p in two (xs, xs) + keyP p)

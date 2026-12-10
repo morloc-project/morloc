@@ -31,7 +31,7 @@ out of scope.
 
 ### OWN-2 A move happens only at a last read
 Intent: ruled 2026-10-17
-Tests: spec-own-2-1, spec-own-2-2, spec-own-2-3, spec-own-2-4, spec-own-2-5, spec-own-2-6, spec-own-2-7, spec-own-2-8, spec-own-2-9, spec-own-2-10, spec-own-2-11, spec-own-2-12, spec-own-2-13, spec-own-2-14, spec-own-2-15, spec-own-2-16, spec-own-2-17, spec-own-2-18, spec-own-2-19
+Tests: spec-own-2-1, spec-own-2-2, spec-own-2-3, spec-own-2-4, spec-own-2-5, spec-own-2-6, spec-own-2-7, spec-own-2-8, spec-own-2-9, spec-own-2-10, spec-own-2-11, spec-own-2-12, spec-own-2-13, spec-own-2-14, spec-own-2-15, spec-own-2-16, spec-own-2-17, spec-own-2-18, spec-own-2-19, spec-own-2-20
 Code: conforms 2026-10-18
 
 A read may move a value it owns only if no later read on its path reads
@@ -203,7 +203,8 @@ function takes or may take by value), captured or bound by another let.
 Such a let is a read of every local it may be lent from wherever it is
 read (OWN-2), so no such local moves while the let is read, a part of the
 let is a reference, not a take (OWN-5), and no part of such a local is
-taken in the manifold the let is in. Any other call takes the result
+taken in the manifold the let is in. The call takes the by-reference form
+(OWN-7), even when the let is never read. Any other call takes the result
 owned, copying a lent result only, as the by-reference form copied it
 before. MORLOC_TEST_MOVES=off builds without this form.
 
@@ -301,6 +302,18 @@ the manifold the let is in no part of one is taken (OWN-5), as for an
 OWN-8 let, and in Rust a part of one is bound by reference. A let that
 binds such a conditional only to return it is that conditional.
 MORLOC_TEST_MOVES=off builds without this form.
+
+### OWN-12 A segment's root borrows what it is given
+Intent: proposed
+Tests: spec-own-12-1
+Code: conforms 2026-12-10
+
+The root of a segment, the manifold its dispatcher calls, holds each native
+parameter as the dispatcher lends it, as a first form holds a parameter it
+takes by reference (OWN-7): the dispatcher owns the value and releases it
+after the root returns, so no read in the root moves it, and a sink that
+keeps it copies it. A value the root deserializes itself is its own, and
+OWN-2 moves it as any local.
 
 ## Copies these items leave
 

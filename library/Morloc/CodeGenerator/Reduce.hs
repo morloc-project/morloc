@@ -15,6 +15,7 @@ module Morloc.CodeGenerator.Reduce (reduce) where
 import Data.Text (Text)
 import Control.Monad.State (gets)
 import Morloc.CodeGenerator.Namespace
+import Morloc.CodeGenerator.LetSyntax
 import Morloc.Monad (throwCompilerBug)
 import Morloc.ProgramBuilder.Paths (resolveDatafileAgainstRoot)
 
@@ -36,8 +37,8 @@ reduceSerialExpr (AppForeignRecS t i sock args) =
 reduceSerialExpr (ReturnS se) = ReturnS <$> reduceSerialExpr se
 reduceSerialExpr (SerialLetS i e1 e2) =
   SerialLetS i <$> reduceSerialExpr e1 <*> reduceSerialExpr e2
-reduceSerialExpr (NativeLetS i ne se) =
-  NativeLetS i <$> reduceNativeExpr ne <*> reduceSerialExpr se
+reduceSerialExpr (NativeLetBS i bd ne se) =
+  NativeLetBS i bd <$> reduceNativeExpr ne <*> reduceSerialExpr se
 reduceSerialExpr (SerializeS ast ne) =
   SerializeS ast <$> reduceNativeExpr ne
 reduceSerialExpr (CacheBodyS t resSa lbl mid args body) =
@@ -57,8 +58,8 @@ reduceSerialArg (SerialArgManifold sm) = SerialArgManifold <$> reduceManifold sm
 reduceSerialArg (SerialArgExpr se) = SerialArgExpr <$> reduceSerialExpr se
 
 reduceNativeManifold :: NativeManifold -> MorlocMonad NativeManifold
-reduceNativeManifold (NativeManifold m lang form ne) =
-  NativeManifold m lang form <$> reduceNativeExpr ne
+reduceNativeManifold (NativeManifoldM m lang md form ne) =
+  NativeManifoldM m lang md form <$> reduceNativeExpr ne
 
 reduceNativeExpr :: NativeExpr -> MorlocMonad NativeExpr
 -- @datafile: resolve relative path to installed data file location
@@ -83,8 +84,8 @@ reduceNativeExpr (PatN t app) =
 reduceNativeExpr (ReturnN ne) = ReturnN <$> reduceNativeExpr ne
 reduceNativeExpr (SerialLetN i se ne) =
   SerialLetN i <$> reduceSerialExpr se <*> reduceNativeExpr ne
-reduceNativeExpr (NativeLetN i ne1 ne2) =
-  NativeLetN i <$> reduceNativeExpr ne1 <*> reduceNativeExpr ne2
+reduceNativeExpr (NativeLetBN i bd ne1 ne2) =
+  NativeLetBN i bd <$> reduceNativeExpr ne1 <*> reduceNativeExpr ne2
 reduceNativeExpr (DeserializeN t ast se) =
   DeserializeN t ast <$> reduceSerialExpr se
 reduceNativeExpr (ListN fv t es) =
@@ -106,8 +107,8 @@ reduceNativeExpr (WireToNativeN t s intr sch nes) =
   WireToNativeN t s intr sch <$> mapM reduceNativeExpr nes
 reduceNativeExpr (NativeToWireN t s ne) =
   NativeToWireN t s <$> reduceNativeExpr ne
-reduceNativeExpr (LoopN t starts body) =
-  LoopN t
+reduceNativeExpr (LoopNS t sl starts body) =
+  LoopNS t sl
     <$> mapM (\(i, e) -> (,) i <$> reduceNativeExpr e) starts
     <*> trimapM reduceNativeExpr reduceSerialExpr reduceNativeExpr body
 reduceNativeExpr e@(LetVarN {}) = return e

@@ -11,6 +11,15 @@ Generated `data` arms are shared nodes in both languages (a generated Rust
 arm type over `Arc`, C++ `shared_ptr`), so a copy of a `data` value is O(1); lists, strings, tuples,
 records and user-mapped types copy deeply.
 
+- **A call with a projection at a by-value position takes the
+  by-reference form.** [read, speculative impact, 2026-12-10] OWN-7.
+  `callForm` (Forms.hs) leaves a call undecided when an argument at a
+  position only the by-value form takes is a getter, constructor field or
+  list element (`AUnknown`: its ownership is decided only when lowered), and
+  `rustTwinCall` and `callTakes` then use the by-reference form, which may
+  copy inside the callee what the caller could have moved. No golden reaches
+  it (0 undecided calls over the corpus). Open: a projection read mode in the
+  IR, so `callArgOwn` decides it.
 - **A function returns a copy of what it was lent where OWN-8 does not
   apply.** [read, 2026-11-22] OWN-8 removes the copies of a callee whose
   body is a tail loop or a conditional returning lent parameters or parts
@@ -55,13 +64,6 @@ records and user-mapped types copy deeply.
   pass returning both would do. `heldReads` is recomputed per nested
   root and `stepReads` walks the owned list per step (quadratic in a
   spine's lets); not measured against g++/rustc time.
-- **A C++ optional read with `require` at its last read is copied.**
-  [reproduced 2026-11-22, golden cpp-copy-shapes entryOpt: 1] `keyp
-  (require x)` on an owned optional at its last read binds
-  `Pay n = morloc_require(std::as_const(x))`: the optional is lent, so
-  the value it lends is copied into the owned let. Moving the optional at
-  its last read (root-cpp's `require` takes a temporary by value and moves
-  its content out) would copy nothing.
 - **A gather sink copies its batch into the suspension it returns.**
   [reproduced, stage 6 prototype] A C++ closure takes its parameters by
   reference (OWN-7), so the sink of a whole-list gather copies the batch
@@ -75,7 +77,10 @@ records and user-mapped types copy deeply.
   `[=]` do-block thunk copies. A setter on a loop-carried record copies
   every unchanged field each iteration, as the carried local is not among
   the lets a setter may take (`setLoop (.(.k = j) r) (j - 1)` emits
-  `{n4.xs, n5}`: 100 copies over 100 steps, 2026-10-19).
+  `{n4.xs, n5}`: 100 copies over 100 steps, 2026-10-19). A do block
+  calling a function value copies the function's captures, and passing the
+  function to a by-value `std::function` parameter copies them again
+  (golden own-char-matchers-cpp doParam 3, doLambda 1; Rust 0).
 - **Closure and wire paths copy what they only serialize.** [read] Rust:
   a staged closure that can cross copies each argument before its stage
   point twice per application, into the level's shared holder and into
@@ -147,3 +152,19 @@ time (an associated const) so `Option<T>` fields lend.
   move would do: OWN-2 moves by neither read of a step, so no read is the
   move even when the value dies there. Binding one owner's copy ahead of the
   step (EVAL-2) would let the other move.
+- **A part of a dying list literal is copied, never taken.** [reproduced
+  2026-12-10, C++ and Rust alike, golden own-char-matchers-cpp/-rust] An
+  element of a let-bound list literal, or a constructor field of one, that
+  is kept is copied out of the list although nothing reads the list after:
+  listFresh 1 copy, holdFresh 2, holdPair 2, where 0 would do. OWN-5
+  takes a list element only through `getterOf`, and a field of a list
+  element is keyed by its field index alone.
+- **A bracket getter's let copies the element before its uses copy it
+  again.** [reproduced 2026-12-10, C++ and Rust alike, golden
+  own-char-matchers-cpp/-rust getLet, getParam] `let y = .[1] xs in two (y,
+  y)` makes 3 copies: `morloc_at` returns the element by value, then each
+  tuple slot copies `y`. A borrow of the element would leave 2, a copy and
+  a move 1. `letMode.isPlace` and `borrowableStep` (Imperative.hs ~1305)
+  reject a selector with a bracket: its index is a bracket bound, and
+  `borrowableStep` accepts a getter only with no bounds. `deepVar`
+  accepts it.

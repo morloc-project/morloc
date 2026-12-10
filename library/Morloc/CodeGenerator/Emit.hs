@@ -62,7 +62,7 @@ checkManifoldIds reg ms =
       defaultValue
         { opFoldWithSerialManifoldM = \m full@(SerialManifold_ i lang _ hf _) ->
             return ((emittedId i hf, lang, show m) : foldlSM mappend mempty full)
-        , opFoldWithNativeManifoldM = \m full@(NativeManifold_ i lang _ _) ->
+        , opFoldWithNativeManifoldM = \m full@(NativeManifold_ i lang _ _ _) ->
             return (((i, False), lang, show m) : foldlNM mappend mempty full)
         }
 
@@ -108,7 +108,7 @@ checkDistinctParameters ms =
       defaultValue
         { opFoldWithSerialManifoldM = \_ folded@(SerialManifold_ i _ form _ _) ->
             return ((i, formIds form) : foldlSM mappend mempty folded)
-        , opFoldWithNativeManifoldM = \_ folded@(NativeManifold_ i _ form _) ->
+        , opFoldWithNativeManifoldM = \_ folded@(NativeManifold_ i _ _ form _) ->
             return ((i, formIds form) : foldlNM mappend mempty folded)
         }
     formIds :: ManifoldForm a b -> [Int]
@@ -138,7 +138,7 @@ findSources ms = unique <$> concatMapM (foldSerialManifoldM fm) ms
     serialExprSrcs (SerializeS_ s xs) = return $ serialAstSources s <> xs
     serialExprSrcs e = return $ foldlSE (<>) [] e
 
-    nativeManifoldSrcs (NativeManifold_ m lang _ e) = (<>) e <$> lookupConstructors lang m
+    nativeManifoldSrcs (NativeManifold_ m lang _ _ e) = (<>) e <$> lookupConstructors lang m
     nativeSerialSrcs (SerialManifold_ m lang _ _ e) = (<>) e <$> lookupConstructors lang m
 
     lookupConstructors :: Lang -> Int -> MorlocMonad [Source]

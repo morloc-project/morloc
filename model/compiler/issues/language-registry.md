@@ -32,7 +32,7 @@ Language.makeExecutableName's compiled list, Pool.memberFor). [read,
   (~471), Express.hs (~1208, ~1218, and ~1316, which re-parses lang.yaml on
   every call), SystemConfig.hs (~632-660) and Pool.memberFor (equality with
   cppLang/rustLang). LowerConfig has 88 fields, many of them decision hooks
-  (lcLentIf, lcKeepCallArg, lcTwinCall, lcBuildOwnership) rather than
+  (lcLentIf, lcTwinCall, lcKeptPositions) rather than
   spellings. "Pass by value" scalars differ: Cpp.hs isScalarCppType (~184)
   vs Rust.hs rustIsCopy/copyScalars (~515, ~536), which omits usize, isize,
   char, i128 and u128, so a by-value Rust parameter of those types gets a

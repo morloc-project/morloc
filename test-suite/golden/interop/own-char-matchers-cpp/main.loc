@@ -1,0 +1,192 @@
+-- The projection shapes listed below, one per export. Each export prints
+-- its value and the payload copies made in the run, counted as
+-- large allocations mkL did not make, so a wrong value and a changed copy count both
+-- fail. own-char-matchers-rust holds the same shapes.
+--
+--   listFresh                   list element of a dying list literal kept once
+--   holdParam                   constructor field of a list element, a parameter
+--   holdFresh holdPair          the same of a let-bound list literal, one and
+--                               two fields
+--   getLet getParam getParamOnce  bracket getter (a PatGet with patterns)
+--   nestParam nestTwice         nested constructor fields of a parameter
+--   nestFresh nestFreshTwice nestInner  the same of a let built by a conditional
+--   doLocal doParam doLambda    a do block calling a local function, the
+--                               function then passed on, the block run again
+--   dRec ... dListParam         a part borrowed while its root is passed on by
+--                               value, the part read after: a record, a list,
+--                               a data arm (let and parameter), a field of a
+--                               list element, a nested field, a bracket
+--                               getter, a tuple
+--
+-- Helper functions are called through map so that they stay manifolds with
+-- a bound parameter rather than being inlined at a literal.
+module main
+  ( listFresh, holdParam, holdFresh, holdPair, getLet, getParam, getParamOnce
+  , nestParam, nestTwice, nestFresh, nestFreshTwice, nestInner, doLocal, doParam, doLambda
+  , dRec, dList, dRes, dParamRes, dHold, dNest, dBracket, dTuple, dListParam
+  )
+
+import root
+import root-cpp
+
+source Cpp from "own-char.hpp"
+  ("mkL", "keyL", "keyV", "mkPair", "keyP", "two", "census", "applyF", "add2", "keepAny")
+
+record Pair where
+  a :: Int
+  b :: [Int]
+record Cpp => Pair = "Pair"
+
+mkL :: Int -> [Int]
+keyL :: [Int] -> Int
+keyV :: [Int] -> Int
+mkPair :: Int -> Pair
+keyP :: Pair -> Int
+two :: ([Int], [Int]) -> Int
+census :: Int -> (Int, Int)
+applyF :: (Int -> Int) -> Int -> Int
+add2 :: [Int] -> Int -> Int
+keepAny :: a -> Int
+
+data Holder = Hold [Int]
+data Two = Two [Int] [Int]
+data Inner = Inner [Int] [Int]
+data Outer = Outer Inner [Int] | NoOuter
+data Res = Bad Str | Good [Int]
+
+res :: Int -> Res
+res k = ? k > 0 = Good (mkL k) : Bad "none"
+
+listFresh :: Int -> (Int, Int)
+listFresh n = census (match [mkL n, mkL (n + 1)] | [a, b] = keyV a + keyL b | _ = 0)
+
+hTwice :: [Holder] -> Int
+hTwice hs = match hs | [Hold a, Hold b] = two (a, a) + keyV b | _ = 0
+
+holdParam :: Int -> (Int, Int)
+holdParam n = census (sum (map hTwice [[Hold (mkL n), Hold (mkL (n + 1))], []]))
+
+holdFresh :: Int -> (Int, Int)
+holdFresh n = census (
+  let hs = [Hold (mkL n), Hold (mkL (n + 1))]
+  in match hs | [Hold a, Hold b] = 10 * keyV a + keyV b | _ = 0)
+
+holdPair :: Int -> (Int, Int)
+holdPair n = census (
+  let ts = [Two (mkL n) (mkL (n + 1)), Two (mkL (n + 2)) (mkL (n + 3))]
+  in match ts
+     | [Two a b, Two c d] = 1000 * keyV a + 100 * keyV d + 10 * keyL b + keyL c
+     | _ = 0)
+
+getLet :: Int -> (Int, Int)
+getLet n = census (let xss = [mkL n, mkL (n + 1)] in let y = .[1] xss in two (y, y))
+
+gTwice :: Int -> [[Int]] -> Int
+gTwice i xss = ? i < length xss = (let y = .[i] xss in two (y, y)) : 0
+
+gOnce :: Int -> [[Int]] -> Int
+gOnce i xss = ? i < length xss = (let y = .[i] xss in keyV y + length xss) : 0
+
+getParam :: Int -> (Int, Int)
+getParam n = census (sum (map (gTwice 1) [[mkL n, mkL (n + 1)], []]))
+
+getParamOnce :: Int -> (Int, Int)
+getParamOnce n = census (sum (map (gOnce 0) [[mkL n, mkL (n + 1)], []]))
+
+nest :: Int -> Outer
+nest n = ? n > 0 = Outer (Inner (mkL n) (mkL (n + 1))) (mkL (n + 2)) : NoOuter
+
+oAll :: Outer -> Int
+oAll o = match o | (Outer (Inner a b) c) = 10000 * keyV a + 100 * keyV b + keyV c | NoOuter = 0
+
+oTwice :: Outer -> Int
+oTwice o = match o | (Outer (Inner a b) c) = two (a, b) + two (a, c) | NoOuter = 0
+
+nestParam :: Int -> (Int, Int)
+nestParam n = census (sum (map oAll [nest n, nest 0]))
+
+nestTwice :: Int -> (Int, Int)
+nestTwice n = census (sum (map oTwice [nest n, nest 0]))
+
+nestFresh :: Int -> (Int, Int)
+nestFresh n = census (match (nest n)
+  | (Outer (Inner a b) c) = 10000 * keyV a + 100 * keyV b + keyV c
+  | NoOuter = 0)
+
+nestFreshTwice :: Int -> (Int, Int)
+nestFreshTwice n = census (match (nest n) | (Outer (Inner a b) c) = two (a, b) + two (a, c) | NoOuter = 0)
+
+nestInner :: Int -> (Int, Int)
+nestInner n = census (match (nest n) | (Outer i c) = (match i | (Inner a b) = two (a, b)) + keyV c | NoOuter = 0)
+
+doLocal :: Int -> <IO> (Int, Int)
+doLocal n = do
+  let d = (do f 1)
+  a <- d
+  let z = applyF f 2
+  b <- d
+  census (a + b + z)
+  where
+    xs = mkL n
+    f k = keyL xs + k
+
+runDo :: (Int -> Int) -> <IO> Int
+runDo f = do
+  let d = (do f 1)
+  a <- d
+  let z = applyF f 2
+  b <- d
+  a + b + z
+
+doParam :: Int -> <IO> (Int, Int)
+doParam n = do
+  x <- runDo (\k -> keyL xs + k)
+  y <- runDo (\k -> k)
+  census (x + y)
+  where
+    xs = mkL n
+
+doLambda :: Int -> <IO> (Int, Int)
+doLambda n = do
+  let xs = mkL n
+  let g = (\k -> keyL xs + k)
+  let d = (do g 1)
+  a <- d
+  let z = applyF g 2
+  b <- d
+  census (a + b + z)
+
+dRec :: Int -> (Int, Int)
+dRec n = census (let p = mkPair n in let xs = .b p in add2 xs (keepAny p))
+
+dList :: Int -> (Int, Int)
+dList n = census (let xss = [mkL n, mkL (n + 1)] in match xss | [a, b] = add2 a (keepAny xss) | _ = 0)
+
+dRes :: Int -> (Int, Int)
+dRes n = census (let r = res n in match r | (Good v) = add2 v (keepAny r) | (Bad _) = 0)
+
+pRes :: Res -> Int
+pRes r = match r | (Good v) = add2 v (keepAny r) | (Bad _) = 0
+
+dParamRes :: Int -> (Int, Int)
+dParamRes n = census (sum (map pRes [res n, res 0]))
+
+dHold :: Int -> (Int, Int)
+dHold n = census (
+  let hs = [Hold (mkL n), Hold (mkL (n + 1))]
+  in match hs | [Hold a, Hold b] = add2 a (keepAny hs) | _ = 0)
+
+dNest :: Int -> (Int, Int)
+dNest n = census (let o = nest n in match o | (Outer (Inner a b) c) = add2 a (keepAny o) | NoOuter = 0)
+
+dBracket :: Int -> (Int, Int)
+dBracket n = census (let xss = [mkL n, mkL (n + 1)] in let y = .[1] xss in add2 y (keepAny xss))
+
+dTuple :: Int -> (Int, Int)
+dTuple n = census (let t = (mkL n, n) in let y = .0 t in add2 y (keepAny t))
+
+pList :: [[Int]] -> Int
+pList xss = match xss | [a, b] = add2 a (keepAny xss) | _ = 0
+
+dListParam :: Int -> (Int, Int)
+dListParam n = census (sum (map pList [[mkL n, mkL (n + 1)], []]))

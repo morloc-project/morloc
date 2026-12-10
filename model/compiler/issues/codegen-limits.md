@@ -11,6 +11,10 @@ Generated code that a language's own tools refuse.
   cheaper check must still see any rewrite of the docs' expression, or a
   rewritten chain would be reused; a version tag set by the code that
   builds a chain is not enough, since record updates elsewhere keep it.
+  The shape of the IR is not enough either [read, 2026-12-10]: in 14
+  goldens an arm conditional's docs are rewritten after the chain is
+  built (a lent arm unwrapped, a Rust arm cloned), so the docs of an IfN
+  no longer hold its chain.
 - [speculative, 2026-11-03] A chain of guards, or of `&&`/`||`, is
   written as one block (pools: Imperative.hs `guardChain`, `shortCircuit`)
   or one manifest node (nexus: Nexus.hs `guardArms`, `shortChain`) only

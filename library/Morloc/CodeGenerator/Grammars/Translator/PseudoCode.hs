@@ -26,6 +26,7 @@ import Morloc.Data.Zip (zipWithSame)
 import qualified Control.Monad.Identity as MI
 import Morloc.CodeGenerator.Grammars.Common
 import Morloc.CodeGenerator.Namespace
+import Morloc.CodeGenerator.LetSyntax
 import Morloc.Data.Doc
 
 prettyFoldManifold ::
@@ -45,7 +46,7 @@ prettyFoldManifold =
       return $ pseudoManifold (makeFunction "SerialManifold") makeLambda m form (Just headForm) x
 
     makeNativeManifold :: (Monad m) => NativeManifold -> NativeManifold_ PoolDocs -> m PoolDocs
-    makeNativeManifold _ (NativeManifold_ m _ form x) =
+    makeNativeManifold _ (NativeManifold_ m _ _ form x) =
       return $ pseudoManifold (makeFunction "NativeManifold") makeLambda m form Nothing x
 
     makeSerialExpr ::
@@ -64,15 +65,15 @@ prettyFoldManifold =
         makeForeignRecCall xs' =
           "__foreign_rec_call__" <> tupled [dquotes socketFile, dquotes (pretty mid), list xs']
     makeSerialExpr _ (CacheBodyS_ _ _ lbl mid _ body) =
-      return $ body {poolExpr = "__cache<" <> pretty lbl <> ":" <> pretty mid <> ">" <> parens (poolExpr body)}
+      return $ (setPoolExpr ("__cache<" <> pretty lbl <> ":" <> pretty mid <> ">" <> parens (poolExpr body)) body)
     makeSerialExpr _ (DebugWrapS_ _ mid _ body) =
-      return $ body {poolExpr = "__debug<" <> pretty mid <> ">" <> parens (poolExpr body)}
-    makeSerialExpr _ (ReturnS_ x) = return $ x {poolExpr = "ReturnS(" <> poolExpr x <> ")"}
+      return $ (setPoolExpr ("__debug<" <> pretty mid <> ">" <> parens (poolExpr body)) body)
+    makeSerialExpr _ (ReturnS_ x) = return $ (setPoolExpr ("ReturnS(" <> poolExpr x <> ")") x)
     makeSerialExpr _ (SerialLetS_ i e1 e2) = return $ makeLet letNamerS "SerialLetS" i e1 e2
-    makeSerialExpr _ (NativeLetS_ i e1 e2) = return $ makeLet letNamerN "NativeLetS" i e1 e2
+    makeSerialExpr _ (NativeLetS_ i _ e1 e2) = return $ makeLet letNamerN "NativeLetS" i e1 e2
     makeSerialExpr _ (LetVarS_ _ i) = return $ defaultValue {poolExpr = letNamerS i}
     makeSerialExpr _ (BndVarS_ _ i) = return $ defaultValue {poolExpr = bndNamerS i}
-    makeSerialExpr _ (SerializeS_ _ e) = return $ e {poolExpr = "SerializeS" <> parens (poolExpr e)}
+    makeSerialExpr _ (SerializeS_ _ e) = return $ (setPoolExpr ("SerializeS" <> parens (poolExpr e)) e)
     makeSerialExpr _ (LoopS_ _ ids body) =
       return $ mergePoolDocs
         (const ("loop" <> list (map pretty ids) <+> braces (prettyLB body)))
@@ -99,15 +100,15 @@ prettyFoldManifold =
       return $ mergePoolDocs ((<>) (manNamer mid) . tupled) xs
     makeNativeExpr _ (ManN_ call) = return call
     makeNativeExpr _ (ReturnN_ x) =
-      return $ x {poolExpr = "ReturnN(" <> poolExpr x <> ")"}
+      return $ (setPoolExpr ("ReturnN(" <> poolExpr x <> ")") x)
     makeNativeExpr _ (SerialLetN_ i x1 x2) = return $ makeLet letNamerS "SerialLetN" i x1 x2
-    makeNativeExpr _ (NativeLetN_ i x1 x2) = return $ makeLet letNamerN "NativeLetN" i x1 x2
-    makeNativeExpr _ (LetVarN_ _ i _) = return $ defaultValue {poolExpr = letNamerN i}
-    makeNativeExpr _ (BndVarN_ _ i _) = return $ defaultValue {poolExpr = bndNamerN i}
-    makeNativeExpr _ (DeserializeN_ _ _ e) = return $ e {poolExpr = "DeserializeN" <> parens (poolExpr e)}
+    makeNativeExpr _ (NativeLetN_ i _ x1 x2) = return $ makeLet letNamerN "NativeLetN" i x1 x2
+    makeNativeExpr _ (LetVarN_ _ i _ _) = return $ defaultValue {poolExpr = letNamerN i}
+    makeNativeExpr _ (BndVarN_ _ i _ _) = return $ defaultValue {poolExpr = bndNamerN i}
+    makeNativeExpr _ (DeserializeN_ _ _ e) = return $ (setPoolExpr ("DeserializeN" <> parens (poolExpr e)) e)
     makeNativeExpr _ (WireToNativeN_ _ _ intr _ es) =
       return $ (mergePoolDocs (const "") es) {poolExpr = "WireToNativeN" <> parens (pretty (intrinsicName intr) <> tupled (map poolExpr es))}
-    makeNativeExpr _ (NativeToWireN_ _ _ e) = return $ e {poolExpr = "NativeToWireN" <> parens (poolExpr e)}
+    makeNativeExpr _ (NativeToWireN_ _ _ e) = return $ (setPoolExpr ("NativeToWireN" <> parens (poolExpr e)) e)
     makeNativeExpr _ (ExeN_ _ (SrcCallP _ src)) = return $ defaultValue {poolExpr = pretty (srcName src)}
     makeNativeExpr _ (ExeN_ _ (LocalCallP idx)) = return $ defaultValue {poolExpr = letNamerN idx}
     makeNativeExpr _ (ExeN_ _ (PapplyP idx)) = return $ defaultValue {poolExpr = letNamerN idx}
@@ -165,7 +166,8 @@ prettyFoldManifold =
             , poolPriorLines = rs
             , poolPriorExprs = poolPriorExprs p1 <> poolPriorExprs p2
             , poolReturnFlag = poolReturnFlag p1 || poolReturnFlag p2
-            , poolBorrowedLocal = Nothing
+            , poolLent = Nothing
+            , poolThunk = Nothing
             , poolChain = Nothing
             }
 
@@ -195,7 +197,7 @@ pseudoManifold ::
   PoolDocs ->
   PoolDocs
 pseudoManifold makeFunc makeLam m form headForm bodyPool =
-  let PoolDocs completeManifolds body priorLines priorExprs _ _ _ = bodyPool
+  let PoolDocs completeManifolds body priorLines priorExprs _ _ _ _ = bodyPool
       args = typeMofForm form
       mname = manNamer m
       newManifold = makeFunc mname args priorLines body headForm
@@ -213,7 +215,8 @@ pseudoManifold makeFunc makeLam m form headForm bodyPool =
         , poolPriorLines = []
         , poolPriorExprs = priorExprs
         , poolReturnFlag = False
-        , poolBorrowedLocal = Nothing
+        , poolLent = Nothing
+        , poolThunk = Nothing
         , poolChain = Nothing
         }
 

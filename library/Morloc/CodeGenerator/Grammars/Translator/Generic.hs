@@ -19,11 +19,10 @@ module Morloc.CodeGenerator.Grammars.Translator.Generic
   , manifoldName
   ) where
 
-import Morloc.Data.Zip (zipSame, zipWithSame)
+import Morloc.Data.Zip (zipWithSame)
 import Data.Foldable (toList)
 import Data.Text (Text)
 import qualified Data.Text as T
-import qualified Data.Text.Encoding as TE
 import Morloc.CodeGenerator.Grammars.Common
 import Morloc.CodeGenerator.Grammars.Translator.Imperative
   (
@@ -57,6 +56,7 @@ import Morloc.CodeGenerator.LanguageDescriptor
 import qualified Morloc.CodeGenerator.Serial as Serial
 import Morloc.CodeGenerator.LogTemplate (RenderedTemplate (..), collectRenderedTemplates)
 import Morloc.CodeGenerator.Namespace
+import Morloc.CodeGenerator.LetSyntax
 import qualified Data.Map.Strict as Map
 import qualified Morloc.Build.Params as BP
 import qualified Morloc.Config as MC
@@ -73,7 +73,6 @@ import Morloc.Quasi
 import qualified System.Directory as Dir
 import System.FilePath (addTrailingPathSeparator, dropExtension, isAbsolute, normalise, splitDirectories, takeBaseName, takeDirectory)
 import Data.Char (isAsciiLower, isAsciiUpper, isDigit)
-import Data.List (stripPrefix)
 import Numeric (showHex)
 import GHC.Stack (HasCallStack, callStack)
 
@@ -231,11 +230,11 @@ sourceHookCommands lang desc srcs = do
     | path <- paths
     , hook <- ldSourceHooks desc
     , cmd <- case hook of
-        HookRemove pat -> [SysRemoveMatching (T.unpack (fill id path pat))]
-        HookCheck c -> [SysRun (Code (fill shellQuote path c)) | checkOn]
+        HookRemove pat -> [SysRemoveMatching (T.unpack (fillPath id path pat))]
+        HookCheck c -> [SysRun (Code (fillPath shellQuote path c)) | checkOn]
     ]
   where
-    fill q path t =
+    fillPath q path t =
       substituteT
         t
         [ ("path", q (T.pack path))
@@ -458,11 +457,11 @@ genericLowerConfig desc srcNamer debugInfo traceInfo debugMode = cfg
         , lcSourcedArg = \_ _ _ x -> x
         , lcConstArg = \_ _ x -> x
         , lcOwnership = \_ -> return Owned
+        , lcLendable = const False
         , lcArgManifoldOwnership = \_ -> return Owned
         , lcBindCallArgs = ldLazyArgs desc
         , lcOwnArg = \_ _ x -> x
         , lcReadArg = \_ x -> x
-        , lcWithCallerScope = id
         -- A Python constructor is an attribute of its type's generated
         -- class (GEN-12): a class to call, or the one value of a
         -- constructor with no fields. R builds a list of the constructor's
@@ -577,16 +576,14 @@ genericLowerConfig desc srcNamer debugInfo traceInfo debugMode = cfg
                 { poolExpr = genericRecordCtor desc cname [(pretty k, v) | (k, v) <- rs]
                 }
         , lcTakeSetter = \_ _ _ _ -> return Nothing
-        , lcKeepContextArg = \_ _ _ _ v -> return v
-        , lcKeepCallArg = \_ _ _ v -> return v
+        , lcMoveRead = \_ _ -> Nothing
+        , lcKeptPositions = \_ -> return Set.empty
         , lcTwinCall = \_ _ -> return Nothing
-        , lcLentCall = \_ _ x -> return x
-        , lcBuildOwnership = \_ _ own -> return own
-        , lcKeepClosureArg = \_ _ -> return Nothing
-        , lcKeepSourcedArg = \_ _ -> return Nothing
+        , lcCallResult = \_ _ -> return ResultOwned
+        , lcOwnLent = id
+        , lcContextOwnership = \_ _ -> Owned
         , lcMoveWhereAccepted = \_ _ x -> x
         , lcKeepSlot = \_ _ v -> return v
-        , lcKeepElem = \_ v -> return v
         , lcStoreField = \_ v -> return v
         , lcApplyClosure = \callee args -> callee <> tupled args
         , lcPapply = \_ _ callee args ->
@@ -610,31 +607,31 @@ genericLowerConfig desc srcNamer debugInfo traceInfo debugMode = cfg
         , lcMakeIfLadder = genericMakeIfLadder desc cfg
         , lcLentIf = \_ -> return False
         , lcLentArm = \_ _ _ d -> return d
-        , lcLentReturn = \_ x -> return x
+        , lcLentReturn = \_ _ _ x -> return x
         , lcShortCircuit = \isAnd a b ->
             a <+> pretty (if isAnd then ldAndOp desc else ldOrOp desc) <+> b
         , lcChainLadder = genericChainLadder desc
-        , lcMakeLoop = genericMakeLoop desc cfg
+        , lcMakeLoop = \res _ -> genericMakeLoop desc cfg res
         , lcMakeLet = \namer i _ _ e1 e2 -> return $ genericMakeLet desc namer i e1 e2
         , lcReleaseStmt = \v -> pretty (ldReleasePacketFn desc) <> "(" <> pretty v <> ")"
         -- The packet buffer is the language's to manage, so there is
         -- nothing to hold back.
         , lcReleaseBorrowedStmt = \v -> pretty (ldReleasePacketFn desc) <> "(" <> pretty v <> ")"
         , lcReturn = \e -> pretty $ substituteT (ldReturnTemplate desc) [("expr", render e)]
-        , lcFrameReturn = \_ _ _ _ -> return Nothing
+        , lcFrameReturn = \_ _ _ _ _ -> return Nothing
         , lcDupPacket = id
         , lcOwnedArg = \e -> if T.null (ldOwnedArgFn desc) then e else pretty (ldOwnedArgFn desc) <> "(" <> e <> ")"
-        , lcLoopBorrow = \_ _ -> return Nothing
-        , lcLoopLetRhs = \_ _ d -> return d
-        , lcLetRhs = \_ _ d -> return d
+        , lcLoopBorrow = \_ _ _ -> return Nothing
+        , lcLoopLetRhs = \_ _ _ d -> return d
+        , lcLetRhs = \_ _ _ d -> return d
         , lcOwnPacketDecl = \v e ->
             if T.null (ldOwnedArgFn desc)
               then Nothing
               else Just (v <+> pretty (ldAssignOp desc) <+> pretty (ldOwnedArgFn desc) <> "(" <> e <> ")", v)
         , lcMakeCallback = genericMakeCallback desc cfg
-        , lcMakeDoBlock = genericMakeDoBlock desc cfg
+        , lcMakeDoBlock = \_ -> genericMakeDoBlock desc cfg
         , lcMakeTry = genericMakeTry desc
-        , lcSerialize = defaultSerialize cfg
+        , lcSerialize = \_ -> defaultSerialize cfg
         , lcDeserialize = \_ -> defaultDeserialize cfg
         , lcReifyClosure = \v _ ->
             return $ pool desc "mlc_reify" <> tupled [v, dquotes (pretty (ldName desc))]
@@ -660,7 +657,7 @@ genericLowerConfig desc srcNamer debugInfo traceInfo debugMode = cfg
         -- engine -- its dict/list records are structural, so all shapes divert.
         , lcDivertNestedClosure =
             \s -> not (T.null (ldClosureRegisterEntry desc)) && containsClosure s
-        , lcMakeFunction = \m mname args _ priorLines body headForm _ ->
+        , lcMakeFunction = \m _ mname args _ priorLines body headForm _ ->
             let makeExt (Just HeadManifoldFormRemoteWorker) = "_remote"
                 makeExt _ = ""
                 fullName = render (mname <> makeExt headForm)
@@ -694,7 +691,7 @@ genericLowerConfig desc srcNamer debugInfo traceInfo debugMode = cfg
               substituteT (ldPassTemplate desc)
                 [("fn", render mname), ("mid", T.pack (show m))]
         , lcMakeLambda = \m _sig _ mname contextArgs boundArgs ->
-            let ctxNames = map (argNamer (ldManifoldPrefix desc)) contextArgs
+            let ctxNames = map (argNamer (ldManifoldPrefix desc) . fst) contextArgs
                 bndNames = map (argNamer (ldManifoldPrefix desc)) boundArgs
                 tmpl = ldPartialTemplate desc
                 fnText = render mname
@@ -840,7 +837,8 @@ genericCacheBody desc cfg resSa lbl midx args bodyPool = do
     , poolCompleteManifolds = poolCompleteManifolds bodyPool
     , poolPriorExprs = poolPriorExprs bodyPool
     , poolReturnFlag = poolReturnFlag bodyPool
-    , poolBorrowedLocal = Nothing
+    , poolLent = Nothing
+    , poolThunk = Nothing
     }
 
 -- | Debug-trace wrap. Wraps the manifold body in a per-language
@@ -920,7 +918,8 @@ genericDebugWrap desc cfg debugInfo midx args bodyPool = do
     , poolCompleteManifolds = poolCompleteManifolds bodyPool
     , poolPriorExprs = poolPriorExprs bodyPool
     , poolReturnFlag = poolReturnFlag bodyPool
-    , poolBorrowedLocal = Nothing
+    , poolLent = Nothing
+    , poolThunk = Nothing
     }
 
 -- | For a single cache arg produce: (the packet expression, the
@@ -938,7 +937,7 @@ prepareCacheArg desc cfg (a@(Arg _ tm), sa) = do
   case tm of
     Native _ -> do
       -- The packet exists only to key and store the cache entry.
-      pd <- lcSerialize cfg ((argNamer (ldManifoldPrefix desc)) a) sa
+      pd <- lcSerialize cfg Nothing ((argNamer (ldManifoldPrefix desc)) a) sa
       return (lcOwnedArg cfg (poolExpr pd), schemaRef, poolPriorLines pd)
     _ -> return ((argNamer (ldManifoldPrefix desc)) a, schemaRef, [])
 
@@ -990,7 +989,7 @@ renderIfBlock desc g body = case ldBlockStyle desc of
 
 -- | A chain's ladder (EMIT-4): one flag, and a flat block per rung.
 genericChainLadder :: LangDescriptor -> Bool -> MDoc -> MDoc -> [([MDoc], MDoc)] -> MDoc
-genericChainLadder desc isAnd flag first rungs = vsep ((flag <+> assign <+> first) : map rung rungs)
+genericChainLadder desc isAnd flag firstRung rungs = vsep ((flag <+> assign <+> firstRung) : map rung rungs)
   where
     assign = pretty (ldAssignOp desc)
     undecided = if isAnd then flag else pretty (ldNotOp desc) <+> flag
@@ -1054,7 +1053,8 @@ genericMakeIf desc cfg _ condDocs thenDocs elseDocs = do
       , poolPriorLines = poolPriorLines condDocs <> [ifStmt]
       , poolPriorExprs = poolPriorExprs condDocs <> poolPriorExprs thenDocs <> poolPriorExprs elseDocs
       , poolReturnFlag = poolReturnFlag condDocs || poolReturnFlag thenDocs || poolReturnFlag elseDocs
-      , poolBorrowedLocal = Nothing
+      , poolLent = Nothing
+      , poolThunk = Nothing
       , poolChain = Nothing
       }
 
@@ -1091,7 +1091,8 @@ genericMakeLoop desc cfg _ carried body0 = do
       , poolPriorLines = initLines <> [resultDecl, whileDoc]
       , poolPriorExprs = concatMap poolPriorExprs leaves
       , poolReturnFlag = True
-      , poolBorrowedLocal = Nothing
+      , poolLent = Nothing
+      , poolThunk = Nothing
       , poolChain = Nothing
       }
   where
@@ -1171,8 +1172,8 @@ namedLocalDef desc cfg args stmts expr = do
 -- not accept in an identifier. Expression-shaped on purpose: a statement form would need a
 -- declared result variable, which Python and R cannot spell in an
 -- expression position and C++ would need the result type for.
-genericMakeTry :: LangDescriptor -> MDoc -> Maybe MDoc -> (MDoc -> MDoc) -> (MDoc -> MDoc) -> MDoc
-genericMakeTry desc thunk _ okWrap errWrap =
+genericMakeTry :: LangDescriptor -> Maybe (TypeF, [MDoc], MDoc) -> MDoc -> Maybe MDoc -> (MDoc -> MDoc) -> (MDoc -> MDoc) -> MDoc
+genericMakeTry desc _ thunk _ okWrap errWrap =
   pretty (ldIntrinsicPrefix desc) <> "mlc_try"
     <> tupled [thunk, lam "mlcTryV" (okWrap "mlcTryV"), lam "mlcTryM" (errWrap "mlcTryM")]
   where
@@ -1189,7 +1190,8 @@ genericMakeLet desc namer i p1 p2 =
         , poolPriorLines = rs
         , poolPriorExprs = poolPriorExprs p1 <> poolPriorExprs p2
         , poolReturnFlag = poolReturnFlag p1 || poolReturnFlag p2
-        , poolBorrowedLocal = Nothing
+        , poolLent = Nothing
+        , poolThunk = Nothing
         , poolChain = Nothing
         }
 
@@ -1760,7 +1762,7 @@ genericEvalPattern desc t0 _ (PatSet s0 m0 xs0) =
   where
     -- dynamically-typed members copy by value at the runtime level, so an
     -- unchanged leaf needs no explicit clone
-    finalizeSet _ v = v
+    finalizeSet _ _ v = v
 
     makeTuple _ xs = case ldTupleConstructor desc of
       "" -> tupled xs
