@@ -8,9 +8,7 @@ true
 "GCA"
 vec GC refused
 comp GAUC refused
- { " n a m e " : " r " , " b a s
- e s " : " \ u 0 0 0 0 \ " \ \ a
- 303 277 " } \n
+7b226e616d65223a2272222c226261736573223a225c75303030305c225c5c61c3bf227d0a
 odd array refused
 odd b refused
 null

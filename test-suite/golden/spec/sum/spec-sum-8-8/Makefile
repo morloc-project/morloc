@@ -11,7 +11,7 @@ all:
 	./nexus vec GCA 2>> obs.err >> obs.txt
 	./nexus vec GC 2>> obs.err >> obs.txt || echo "vec GC refused" >> obs.txt
 	./nexus comp GAUC 2>> obs.err >> obs.txt || echo "comp GAUC refused" >> obs.txt
-	./nexus odd '{"name":"r","bases":"\u0000\"\\a\u00ff"}' 2>> obs.err | od -An -c | tr -s ' ' >> obs.txt
+	./nexus odd '{"name":"r","bases":"\u0000\"\\a\u00ff"}' 2>> obs.err | od -An -v -tx1 | tr -d ' \n' >> obs.txt; echo >> obs.txt
 	./nexus odd '{"name":"r","bases":["a"]}' 2>> obs.err >> obs.txt || echo "odd array refused" >> obs.txt
 	./nexus odd '{"name":"r","bases":"b"}' 2>> obs.err >> obs.txt || echo "odd b refused" >> obs.txt
 	./nexus --keep-null maybe null 2>> obs.err >> obs.txt
