@@ -1,0 +1,57 @@
+# encoding 2026-12-08 09:03 load=5.34 load_max=5.34 morloc=0.116.0 commit=c1481dc18+dirty cpu=AMD Ryzen 5 7535U with Radeon Graphics cores=12
+item	param	value	unit	note
+ENC-2	Ints.json.bytes	5	B	per element
+ENC-2	Ints.voidstar.bytes	16	B	per element
+ENC-2	Ints.packet.bytes	16	B	per element
+ENC-2	U64s.json.bytes	5	B	per element
+ENC-2	U64s.voidstar.bytes	8	B	per element
+ENC-2	U64s.packet.bytes	8	B	per element
+ENC-2	Reals.json.bytes	5	B	per element
+ENC-2	Reals.voidstar.bytes	8	B	per element
+ENC-2	Reals.packet.bytes	8	B	per element
+ENC-2	Bools.json.bytes	5.5	B	per element
+ENC-2	Bools.voidstar.bytes	1	B	per element
+ENC-2	Bools.packet.bytes	1	B	per element
+ENC-2	Strs.json.bytes	11	B	per element
+ENC-2	Strs.voidstar.bytes	24	B	per element
+ENC-2	Strs.packet.bytes	24	B	per element
+ENC-3	out:U64s.json.c	19.3313	ms	r2=0.9989
+ENC-3	out:U64s.json.b	48.4138	ns	r2=0.9989 per element
+ENC-1	in:U64s.json.c	16.3945	ms	r2=0.9995
+ENC-1	in:U64s.json.b	63.4091	ns	r2=0.9995 per element
+ENC-3	out:U64s.voidstar.c	21.0895	ms	r2=0.9983
+ENC-3	out:U64s.voidstar.b	20.2596	ns	r2=0.9983 per element
+ENC-3	out:U64s.packet.c	19.0947	ms	r2=0.9991
+ENC-3	out:U64s.packet.b	20.5782	ns	r2=0.9991 per element
+ENC-1	in:U64s.packet.c	18.9155	ms	r2=0.9975
+ENC-1	in:U64s.packet.b	13.4144	ns	r2=0.9975 per element
+ENC-3	out:Reals.json.c	17.875	ms	r2=0.9998
+ENC-3	out:Reals.json.b	91.7166	ns	r2=0.9998 per element
+ENC-1	in:Reals.json.c	17.2649	ms	r2=0.9997
+ENC-1	in:Reals.json.b	76.5938	ns	r2=0.9997 per element
+ENC-3	out:Reals.voidstar.c	19.9298	ms	r2=0.9985
+ENC-3	out:Reals.voidstar.b	20.5828	ns	r2=0.9985 per element
+ENC-3	out:Reals.packet.c	18.4139	ms	r2=0.9989
+ENC-3	out:Reals.packet.b	21.3209	ns	r2=0.9989 per element
+ENC-1	in:Reals.packet.c	18.6763	ms	r2=0.9974
+ENC-1	in:Reals.packet.b	13.6957	ns	r2=0.9974 per element
+ENC-3	out:Bools.json.c	20.0189	ms	r2=0.9998
+ENC-3	out:Bools.json.b	21.1648	ns	r2=0.9998 per element
+ENC-1	in:Bools.json.c	19.2833	ms	r2=1.0000
+ENC-1	in:Bools.json.b	41.1337	ns	r2=1.0000 per element
+ENC-3	out:Bools.voidstar.c	19.422	ms	r2=0.9949
+ENC-3	out:Bools.voidstar.b	3.02164	ns	r2=0.9949 per element
+ENC-3	out:Bools.packet.c	19.9024	ms	r2=0.9856
+ENC-3	out:Bools.packet.b	2.75581	ns	r2=0.9856 per element
+ENC-1	in:Bools.packet.c	19.0199	ms	r2=0.9756
+ENC-1	in:Bools.packet.b	1.17915	ns	r2=0.9756 per element
+ENC-3	out:Strs.json.c	29.8314	ms	r2=0.9959
+ENC-3	out:Strs.json.b	97.441	ns	r2=0.9959 per element
+ENC-1	in:Strs.json.c	19.4092	ms	r2=0.9982
+ENC-1	in:Strs.json.b	265.492	ns	r2=0.9982 per element
+ENC-3	out:Strs.voidstar.c	26.5343	ms	r2=0.9990
+ENC-3	out:Strs.voidstar.b	124.119	ns	r2=0.9990 per element
+ENC-3	out:Strs.packet.c	26.8856	ms	r2=0.9977
+ENC-3	out:Strs.packet.b	120.296	ns	r2=0.9977 per element
+ENC-1	in:Strs.packet.c	26.6336	ms	r2=0.9839
+ENC-1	in:Strs.packet.b	51.201	ns	r2=0.9839 per element

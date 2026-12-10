@@ -101,3 +101,24 @@ same name sees what was taken.
   ManN, so a do block passed to a call whose result is let-bound (a C++
   source storing the callable) does not hold the locals it reads, and a
   later move of one passes the check.
+- **Marking and the check disagree on what a `do` block holds.** [read,
+  2026-12-08] Gap in OWN-3. `heldReads` (Translator/Imperative.hs ~1786)
+  collects a bound `do` block's names with `namedIn`, which counts a
+  `LocalCallP` or `PapplyP` as a read; OwnershipCheck.hs heldBy (~314)
+  uses `namesIn`, which does not. A `do` block that only calls a local
+  function holds it for marking but not for the check. Needs a golden.
+- **Nested constructor fields are keyed by different ends of the chain.**
+  [read, speculative, 2026-12-08] Gap in OWN-5. For `x.f0.f1` built from
+  nested `IntrCtorField`, `consumableProjectionLets.fieldOf`
+  (Imperative.hs ~1448) keys the take by the outermost field, while
+  `rootField` (~1451) and OwnershipCheck.hs ctorField (~292) key it by the
+  field applied to `x`. The sibling and double-take tests can then disagree
+  on whether two takes touch the same field. Needs a reproduction.
+- **What a projection of a variable is, is decided by about 21 matchers.**
+  [read, 2026-12-08] Extends "How a let binds is decided in three layers".
+  Known disagreements: `isBorrowableProjection` (Imperative.hs ~1326)
+  rejects a list element, `letMode.isPlace` (Ownership.hs ~817) accepts
+  one; `deepVar` (Ownership.hs ~777) accepts a `PatGet` with patterns,
+  every other matcher requires none; `projectionOf` (Imperative.hs ~2358)
+  accepts a `LetVarN` subject only, letMode's take also a `BndVarN`;
+  `borrowPartOf` (~2287) needs exactly `[s, IntN k]`, others `(s : _)`.

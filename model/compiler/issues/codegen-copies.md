@@ -139,3 +139,11 @@ time (an associated const) so `Option<T>` fields lend.
   forms are emitted for every such manifold; mosm's pool.cpp grows from
   343 KB to 426 KB (48 forms). Cost, not copies; a demand signal (a source
   marked as taking its argument) would prune them and needs a ruling.
+- **A value kept twice in one step is copied for every owner.** [reproduced
+  2026-12-08, C++ and Rust alike] The copies OWN-2 leaves allow one copy
+  per extra owner. `let p = mkPair n; xs = .b p in (xs, xs)` takes `xs` out
+  of `p`, then builds the tuple from two copies (C++ `std::make_tuple(n4306,
+  n4306)`, Rust `(n4306.clone(), n4306.clone())`), where one copy and one
+  move would do: OWN-2 moves by neither read of a step, so no read is the
+  move even when the value dies there. Binding one owner's copy ahead of the
+  step (EVAL-2) would let the other move.
