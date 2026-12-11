@@ -44,18 +44,40 @@ same name sees what was taken.
   flush. Needs a reproduction (a same-pool serial recursion in C++ whose
   callee returns an argument) before changing who releases it.
 
-- **What a take subject is, is computed about six times.** [read,
-  2026-11-30] Each let's binding is decided by one function,
-  Ownership.letBinding (letMode refined by a member's BindCaps), but what
-  a projection or take subject is, is still computed with different
-  answers (Imperative.hs getterOf, letMode, borrowPlan.takeSubject,
-  Ownership.takeSubjectOf, baseVar/deepVar/varIx/letSources,
-  OwnershipCheck projectionBase/projectionRoot/ctorField/getterField).
-  takeSubject misses a constructor field of a bound parameter, a list
-  element and a field of a list element, all takes letBinding produces
-  for C++, so the afterTake filter on owned parts can miss them and a
-  reference into a by-value parameter or list could outlive a take of its
-  root (OWN-1) [speculative].
+- **A take's shape is still matched outside the planner.** [read,
+  2026-12-11] OWN-5. The planner and the binding read every take through
+  Projection.takeShapeOf and the planner's capabilities through
+  Ownership.canTake; the Rust member still matches its own shape
+  (rustBindCaps `takes`, rustTakeOne: a constructor field of a `data` let),
+  and letBinding checks ocTakesElems for a field of an element apart from
+  canTake. borrowPlan (run for Rust only) counts a planned take only of a
+  shape Rust may take (a field, a constructor field of a let) and compares
+  takes by subject equality: before C++ goes through borrowPlan it must
+  count C++'s shapes, and afterTake must become overlap-aware (one place a
+  prefix of the other, or the arm released), or a sibling borrow read
+  after an in-place CPP-6 take is demoted to a copy.
+- **A part lent through a conditional is not an alias of its source.**
+  [read, 2026-12-11] OWN-10, OWN-5. A let bound LetLent LentCond holds a
+  value that may lie in one of clSources, but its right-hand side is a
+  conditional, so Projection.aliasRootOf names nothing and refersInto
+  (Imperative.hs) leaves the let out of the subject's aliases; moveWalk
+  then does not count its reads as reads of the subject. Takes of a part
+  of such a source are kept out only by `takes0 \ (lentParts <>
+  sourceParts)` in planPool (Ownership.hs). No reproduction; a take
+  planned by another path would not see the lent reads.
+- **A decided borrow does not carry its place.** [read, 2026-12-11]
+  OWN-6. Bind records LetBorrow without the Place, so each member re-derives
+  the reference it renders: rustLoopBorrow through borrowPartOf, with a
+  located error for a shape it cannot render (Rust.hs ~3962), and C++
+  through the projection's own printing. Storing the place in the decision
+  would delete the rematch and the error.
+- **readsInPlace does not check a let in a serial loop body.** [read,
+  speculative, 2026-12-11] OWN-8. Its `ok` (Ownership.hs) tests the
+  native let forms RN NativeLetN and RLN LoopNLet for binding the local,
+  but not RLS LoopNLet, a native let in a serial loop's body, which falls
+  to `_ -> True`; a let there bound to the local or a part of it would not
+  stop the local being lent. No reproduction: it needs a serial loop under
+  a native manifold whose parameter is lent.
 - **A lent conditional is found by its key.** [read, 2026-12-10] OWN-10.
   Forms.bindConds sets each conditional's CondMode by looking up condKey,
   the let indices inside it, in the clIfs of the segment's conditional
@@ -93,30 +115,23 @@ same name sees what was taken.
   and over-reports a field of a list element
   (OwnershipCheck.hs ctorField ~290-293) and a tag test on a bound
   parameter.
-- **Nested constructor fields are keyed by different ends of the chain.**
-  [read, speculative, 2026-12-08] Gap in OWN-5. For `x.f0.f1` built from
-  nested `IntrCtorField`, `consumableProjectionLets.fieldOf`
-  (Imperative.hs ~1448) keys the take by the outermost field, while
-  `rootField` (~1451) and OwnershipCheck.hs ctorField (~292) key it by the
-  field applied to `x`. The sibling and double-take tests can then disagree
-  on whether two takes touch the same field. No reproduction yet: goldens
-  own-char-matchers-cpp/-rust (nestFreshTwice, nestInner, holdFresh,
-  holdPair, 2026-12-10) give correct values; C++ takes `c` of
-  `Outer (Inner a b) c` beside borrowed `a`, `b`, and a field of a list
-  element, keyed by its field index alone, is never taken.
-- **What a projection of a variable is, is decided by about 21 matchers.**
-  [read, 2026-12-08] Extends "What a take subject is, is computed about six times".
-  The planner and checker now read every projection through
-  Projection.hs (one matcher, `outerStep`); the per-site predicates over
-  its steps still disagree as below (full list in tier2-B-impl-log.md,
-  M0-A). The members' own matchers in Cpp.hs and Rust.hs are unchanged.
-  Known disagreements: `borrowableStep` (Imperative.hs ~1305, through
-  `borrowableRoot`) rejects a list element (`StepElem`), a getter with
-  bracket bounds and a selector with more than one leaf, while
-  `letMode.isPlace` (Ownership.hs ~807) accepts a list element; `deepVar` (Ownership.hs ~777) accepts a `PatGet` with patterns,
-  every other matcher requires none; `projectionOf` (Imperative.hs ~2358)
-  accepts a `LetVarN` subject only, letMode's take also a `BndVarN`;
-  every site now faults on an intrinsic of another arity.
+- **A projection is still matched outside the three queries.** [read,
+  2026-12-11] Projection.hs answers which variable an expression reads
+  (readRootOf), which it may refer into (aliasRootOf, aliasRootsOf through
+  conditionals and coercions) and which exact part it is (placeOf); the
+  planner, the binding and the checker ask only these. Matchers left:
+  Imperative takenSubject (constructor and element steps over a moved
+  read), namesArg (looks through a newtype coercion), readsInPlace's getter
+  clause and its part test (an outer place step over a read of the local;
+Ownership.hs), the tree of borrowPartOf (a field of a conditional
+  or a let, not a place; only its getter leaf uses placeOf), Sinks
+  projectionAt, and the members' own printing matchers. Two alias notions
+  remain on purpose: the planner's aliasRootOf names the let a value ends
+  in (refersInto and letSources close over every let, so a take let inside
+  a right-hand side keeps its value its own: normalizing past it raised a
+  copy in recursion-loop-tuple-crosspool), and the checker's
+  aliasRootPastLets reads past those lets, since it binds them only inside
+  the right-hand side.
   Characterized 2026-12-10 by goldens own-char-matchers-cpp/-rust and
   own-char-refused-take-cpp/-rust: every shape gives the right value in
   both languages, a part read after its root is passed on by value

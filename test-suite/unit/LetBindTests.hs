@@ -20,7 +20,7 @@ import Morloc.CodeGenerator.Forms (bindConds)
 import Morloc.CodeGenerator.LetBind (Enclosing (..), bindLets, enclosedLets, letBinds, letModes, unboundLets)
 import Morloc.CodeGenerator.LetSyntax
 import Morloc.CodeGenerator.Namespace
-import Morloc.CodeGenerator.Ownership (BindCaps (..), CondLet (..), FieldTakes (..), LetPlan (..), OwnCaps (..), PoolPlan (..), RefModel (..), emptyPoolPlan, letPlan, freshBase, manifoldSigs, nativeLets, planPool)
+import Morloc.CodeGenerator.Ownership (BindCaps (..), CondLet (..), FieldTakes (..), LetPlan (..), OwnCaps (..), PoolPlan (..), RefModel (..), emptyPoolPlan, letPlan, freshBase, manifoldSigs, nativeLets, planPool, readsInPlace)
 import Morloc.CodeGenerator.OwnershipCheck (checkNative)
 import Morloc.CodeGenerator.Pools.CAbi.Members.Cpp (CppTypeScope (..), cppBindCaps, cppMemberCapsOf)
 import Morloc.CodeGenerator.Grammars.Translator.Imperative (RNode (..), moveWalk, refersInto, rnodeChildren)
@@ -31,7 +31,7 @@ import Morloc.CodeGenerator.TakeGroups (TakeModel (..), takeGroups)
 import Morloc.Language (makeLang)
 
 letBindTests :: TestTree
-letBindTests = testGroup "native let bindings" [cppCases, rustCases, capCases, orderCases, takeGroupCases, unsetCases, checkCases, settleCases]
+letBindTests = testGroup "native let bindings" [cppCases, rustCases, capCases, borrowTakeCases, inPlaceCases, orderCases, takeGroupCases, unsetCases, checkCases, settleCases]
 
 cppCases :: TestTree
 cppCases =
@@ -590,6 +590,65 @@ capCases =
             )
             (ReturnS (LetVarS Nothing 0))
         )
+
+-- | Which planned takes demote a Rust borrow of a part read after them.
+borrowTakeCases :: TestTree
+borrowTakeCases =
+  testGroup
+    "takes a borrow plan sees"
+    [ testCase "a planned field take of the part's value demotes the part to a copy" $
+        rustMode (plan [(1, 17)]) @?= LetCopy
+    , testCase "a planned element take, which Rust never performs, leaves the part borrowed" $
+        rustMode (plan [(1, 16)]) @?= LetBorrow
+    , testCase "a take planned for another manifold's let of the same index leaves the part borrowed" $
+        rustMode (plan [(2, 17)]) @?= LetBorrow
+    , testCase "a let another manifold's plan lends under the same index is no reference here" $
+        modeOf 19 (bdBody (bindSegment (rustBindCaps rcaps) emptyPoolPlan {ppLentLets = Map.singleton (2, 19) (3, Set.singleton 5)} mempty sm)) @?= LetCopy
+    , testCase "a planned field take in a serial manifold nested in the segment demotes the part to a copy" $
+        nestedMode (plan [(1, 17)]) 14 @?= LetCopy
+    , testCase "a let naming a let the segment's plan lends is a reference also in a serial manifold nested in the segment" $
+        [modeOf 22 (bdBody (bindSegment (rustBindCaps rcaps) lent19 mempty s)) | s <- [lentSeg, lentNested]] @?= [LetBorrow, LetBorrow]
+    ]
+  where
+    rcaps = OwnCaps {ocCheap = const False, ocTagAfterTake = False, ocLends = const True, ocSharedTakes = False, ocTakesElems = False, ocGivesToSources = False}
+    plan ks = emptyPoolPlan {ppTakes = Set.fromList ks}
+    rustMode pp = modeOf 14 (bdBody (bindSegment (rustBindCaps rcaps) pp mempty sm))
+    nestedMode pp i = modeOf i (bdBody (bindSegment (rustBindCaps rcaps) pp mempty nested))
+    nested = SerialManifold 1 rs (ManifoldFull []) HeadManifoldFormLocalRoot (ManS (bodyAt 7))
+    rs = makeLang "rust" "rs"
+    bodyAt m = case sm of SerialManifold _ _ form hf body -> SerialManifold m rs form hf body
+    lent19 = emptyPoolPlan {ppLentLets = Map.singleton (1, 19) (3, Set.singleton 5)}
+    lentSeg = segment [(5, tup [IntN fv 1]), (19, tup [rd 5]), (22, rd 19), (21, tup [rd 22, rd 19])]
+    lentNested = case lentSeg of
+      SerialManifold _ _ form hf body -> SerialManifold 1 rs (ManifoldFull []) HeadManifoldFormLocalRoot (ManS (SerialManifold 7 rs form hf body))
+    getOf k s = PatN ty (PatGet (SelectorKey (k, SelectorEnd) []) [] (NativeArgExpr s))
+    sm =
+      segment
+        [ (5, tup [IntN fv 1])
+        , (14, getOf "k" (rd 5))
+        , (16, IntrinsicN ty IntrListElem NoSlot [rd 5, IntN fv 0])
+        , (17, getOf "j" (rd 5))
+        , (19, tup [rd 14, rd 5])
+        ]
+
+-- | Which parts of a local a let may bind while the local is read in place
+-- (OWN-8).
+inPlaceCases :: TestTree
+inPlaceCases =
+  testGroup
+    "reads in place"
+    [ testCase "a constructor field of the local bound by a let and shown is read in place" $
+        inPlace (field 4) @?= True
+    , testCase "a part read through a bracket is not read in place" $
+        inPlace (firstOf (IntrinsicN ty IntrCtorField NoSlot [bracket (rd 4), StrN fv "Ok", IntN fv 0])) @?= False
+    , testCase "a constructor field read through a coercion is not read in place" $
+        inPlace (IntrinsicN ty IntrCtorField NoSlot [CoerceN CoerceToOptional ty (rd 4), StrN fv "Ok", IntN fv 0]) @?= False
+    ]
+  where
+    rcaps = OwnCaps {ocCheap = const False, ocTagAfterTake = False, ocLends = const True, ocSharedTakes = False, ocTakesElems = False, ocGivesToSources = False}
+    inPlace rhs = readsInPlace rcaps (const Set.empty) 4 (RN (nativeLetN 7 rhs (IntrinsicN ty IntrShow NoSlot [rd 7])))
+    firstOf s = PatN ty (PatGet (SelectorIdx (0, SelectorEnd) []) [] (NativeArgExpr s))
+    bracket s = PatN ty (PatGet (SelectorBracketIndex SelectorEnd) [NativeArgExpr (IntN fv 0)] (NativeArgExpr s))
 
 -- | The binding of the only let @i@ of a segment.
 modeOf :: Int -> SerialManifold -> LetMode

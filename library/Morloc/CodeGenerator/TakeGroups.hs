@@ -38,7 +38,7 @@ takeGroups (TakeModel caps generated) pp seeds moded@(SerialManifold root _ _ _ 
   where
     lentSources = Set.unions [as | (i, rhs) <- nativeLetsUnder (RSM moded), LetLent _ as <- [letMode pp root i rhs]]
     owns nm@(NativeManifoldM m _ _ _ _) =
-      let borrowed = mpBorrowed (planNativeManifold caps pp nm)
+      let borrowed = mpBorrowed (planNativeManifold caps pp root nm)
           lets = Set.fromList (map fst (nativeLetsUnder (RNM nm)))
        in \boundOnce t ->
             Set.notMember t borrowed

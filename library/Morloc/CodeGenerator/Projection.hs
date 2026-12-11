@@ -1,4 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE PatternSynonyms #-}
 
 {- |
 Module      : Morloc.CodeGenerator.Projection
@@ -7,27 +8,40 @@ Description : The one view of a projection of a variable
 A projection reads a part of a value in place: a getter, a field of a
 constructor's arm, or an element of a list, applied to a variable or to
 another projection. The planner, the marking and the checker read the
-three node shapes through 'outerStep'.
+three node shapes through 'outerStep', and ask three questions of an
+expression: which variable it reads ('readRootOf', for liveness), which
+variables it may refer into ('aliasRootOf', 'aliasRootsOf'), and which
+exact part of a variable it is ('placeOf'), from which follow the parts a
+let may take ('takeShapeOf').
 -}
 module Morloc.CodeGenerator.Projection
   ( Step (..)
   , StepKind (..)
   , RootKind (..)
-  , Projection (..)
   , outerStep
   , projectionSteps
-  , projection
   , stepGetPath
   , stepHasNoBounds
-  , isPlaceStep
-  , isCtorStep
-  , ctorFieldOf
+  , PStep (..)
+  , placeStep
+  , Place (..)
+  , placeOf
+  , TakeShape (..)
+  , takeShapeOf
+  , rootCtorField
+  , readRootOf
+  , aliasRootOf
+  , aliasRootsOf
+  , aliasRootPastLets
   ) where
 
 import qualified Data.Text as T
 import Data.Text (Text)
+import Data.List.NonEmpty (NonEmpty (..), nonEmpty)
+import qualified Data.Set as Set
 import GHC.Stack (HasCallStack, callStack)
 import Morloc.CodeGenerator.Namespace
+import Morloc.CodeGenerator.LetSyntax (pattern NativeLetN, pattern LetVarN, pattern BndVarN, pattern IfN)
 import Morloc.Data.Doc (pretty, render, (<+>))
 import Morloc.Monad (compilerBugMsg)
 
@@ -50,14 +64,6 @@ data Step = Step
 
 data RootKind = RootLet | RootBound
   deriving (Show, Eq)
-
--- | A variable and the steps read out of it, from the variable outward.
-data Projection = Projection
-  { projRoot :: Int
-  , projRootKind :: RootKind
-  , projSteps :: [Step]
-  }
-  deriving (Show)
 
 -- | The step an expression takes, and the expression it takes it from. A
 -- constructor field or list element whose arguments are not the ones it
@@ -87,14 +93,6 @@ projectionSteps = go []
       Just (st, s) -> go (st : acc) s
       Nothing -> (e, acc)
 
--- | The projection an expression is, when its base is a variable. A
--- variable is a projection with no steps.
-projection :: HasCallStack => NativeExpr -> Maybe Projection
-projection e = case projectionSteps e of
-  (LetVarON _ j _ _, steps) -> Just (Projection j RootLet steps)
-  (BndVarON _ j _ _, steps) -> Just (Projection j RootBound steps)
-  _ -> Nothing
-
 -- | The one path a getter with no bracket reads.
 stepGetPath :: Step -> Maybe [Either Int Text]
 stepGetPath st = case stepKind st of
@@ -110,20 +108,119 @@ stepHasNoBounds st = case stepKind st of
   StepGet _ bounds -> null bounds
   _ -> True
 
--- | A constructor field, a list element, or a getter of one path with no
--- bracket.
-isPlaceStep :: Step -> Bool
-isPlaceStep st = case stepKind st of
-  StepGet {} -> isJust (stepGetPath st)
-  _ -> True
+-- | One step of a place.
+data PStep
+  = PField [Either Int Text]
+  -- ^ one field of a tuple or record, by its path
+  | PCtor Text Integer
+  -- ^ a field of a constructor's arm: the arm and the field
+  | PElem Integer
+  -- ^ a list element at a constant index
+  deriving (Show, Eq)
 
-isCtorStep :: Step -> Bool
-isCtorStep st = case stepKind st of
-  StepCtor {} -> True
-  _ -> False
+-- | The place step a step is: a constructor field, a list element, or a
+-- getter of one path with no bracket.
+placeStep :: Step -> Maybe PStep
+placeStep st = case stepKind st of
+  StepCtor n i -> Just (PCtor n i)
+  StepElem i -> Just (PElem i)
+  StepGet {} -> PField <$> stepGetPath st
 
--- | The field a constructor-field step reads.
-ctorFieldOf :: Step -> Maybe Integer
-ctorFieldOf st = case stepKind st of
-  StepCtor _ k -> Just k
+-- | An exact part of a variable: the variable, its kind and type, and the
+-- steps from it outward, each with the expression that takes it.
+data Place = Place
+  { plRoot :: Int
+  , plRootKind :: RootKind
+  , plRootType :: TypeF
+  , plPath :: NonEmpty (PStep, NativeExpr)
+  }
+
+-- | The place an expression reads in place, when it is one: a variable
+-- read through at least one step, every step a constructor field, a
+-- list element, or a getter of one path with no bracket. A getter of more
+-- than one path builds a new value, and a slice is never a place.
+placeOf :: HasCallStack => NativeExpr -> Maybe Place
+placeOf e = case projectionSteps e of
+  (LetVarON t j _ _, steps) -> build j RootLet t steps
+  (BndVarON t j _ _, steps) -> build j RootBound t steps
   _ -> Nothing
+  where
+    build j k t steps = Place j k t <$> (nonEmpty =<< traverse (\st -> (\p -> (p, stepNode st)) <$> placeStep st) steps)
+
+-- | The parts a let may take out of its subject (OWN-5).
+data TakeShape
+  = TakeField [Either Int Text]
+  -- ^ one field of a tuple or record
+  | TakeCtor RootKind Text Integer
+  -- ^ a field of an arm of the variable, and the variable's kind
+  | TakeElem Integer
+  -- ^ an element of a list
+  | TakeElemCtor Integer Text Integer
+  -- ^ a field of an arm of an element of a list
+  deriving (Show, Eq)
+
+takeShapeOf :: Place -> Maybe TakeShape
+takeShapeOf p = case plPath p of
+  (PField k, _) :| [] -> Just (TakeField k)
+  (PCtor n f, _) :| [] -> Just (TakeCtor (plRootKind p) n f)
+  (PElem i, _) :| [] -> Just (TakeElem i)
+  (PElem i, _) :| [(PCtor n f, _)] -> Just (TakeElemCtor i n f)
+  _ -> Nothing
+
+-- | The field of its root's arm a place of constructor fields reads,
+-- however deep.
+rootCtorField :: Place -> Maybe Integer
+rootCtorField p = case plPath p of
+  (PCtor _ f, _) :| rest | all (isCtor . fst) rest -> Just f
+  _ -> Nothing
+  where
+    isCtor PCtor {} = True
+    isCtor _ = False
+
+-- | The variable an expression reads, through any step and any coercion:
+-- a read of the variable for liveness.
+readRootOf :: HasCallStack => NativeExpr -> Maybe Int
+readRootOf e = case e of
+  LetVarN _ j _ -> Just j
+  BndVarN _ j _ -> Just j
+  _ | Just (_, x) <- outerStep e -> readRootOf x
+  CoerceN _ _ x -> readRootOf x
+  _ -> Nothing
+
+-- | The variable an expression may refer into: through every step with no
+-- bracket bounds, and through the lets it binds for itself to the variable
+-- its value is, which may be one of those lets. A let bound to a part of
+-- another value names that value in turn, so a closure over every let finds
+-- each value an expression may refer into. Every place has its root here.
+aliasRootOf :: HasCallStack => NativeExpr -> Maybe Int
+aliasRootOf e = case e of
+  NativeLetN _ _ b -> aliasRootOf b
+  LetVarN _ j _ -> Just j
+  BndVarN _ j _ -> Just j
+  _ | Just (st, x) <- outerStep e, stepHasNoBounds st -> aliasRootOf x
+  _ -> Nothing
+
+-- | 'aliasRootOf' past the lets an expression binds for itself: a let
+-- whose value is its own variable refers into what its right-hand side
+-- refers into.
+aliasRootPastLets :: HasCallStack => NativeExpr -> Maybe Int
+aliasRootPastLets e = case e of
+  NativeLetN i r b -> case aliasRootPastLets b of
+    Just j | j == i -> aliasRootPastLets r
+    x -> x
+  LetVarN _ j _ -> Just j
+  BndVarN _ j _ -> Just j
+  _ | Just (st, x) <- outerStep e, stepHasNoBounds st -> aliasRootPastLets x
+  _ -> Nothing
+
+-- | The variables a value may be or refer into: 'aliasRootOf', also
+-- through either arm of a conditional and a coercion.
+aliasRootsOf :: HasCallStack => NativeExpr -> Set.Set Int
+aliasRootsOf e = case e of
+  _ | Just (st, x) <- outerStep e -> if stepHasNoBounds st then aliasRootsOf x else Set.empty
+  LetVarN _ j _ -> Set.singleton j
+  BndVarN _ j _ -> Set.singleton j
+  NativeLetN _ _ b -> aliasRootsOf b
+  IfN _ _ a b -> aliasRootsOf a <> aliasRootsOf b
+  CoerceN _ _ x -> aliasRootsOf x
+  _ -> Set.empty

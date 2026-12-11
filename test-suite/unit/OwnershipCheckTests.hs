@@ -20,6 +20,8 @@ import Morloc.CodeGenerator.LetBind (bindLetsN)
 import qualified Data.Text as T
 import Morloc.CodeGenerator.OwnershipCheck (CheckCaps (..), checkForm, checkLastReadsNative, checkNative, checkOwnMoves)
 import Morloc.Language (makeLang)
+import Morloc.CodeGenerator.Projection (RootKind (..), TakeShape (..))
+import Morloc.CodeGenerator.Grammars.Translator.Imperative (TakenPart (..), takenPartOf)
 
 -- | A loop continue whose values fill the carried slots 1, 2, ... in order.
 cont :: [ne] -> LoopBody ne se b
@@ -114,6 +116,16 @@ takeCases =
         bad (nativeLetN 10 (getK "k" 1) (tup [rd 10, rd 1]))
         bad (nativeLetN 10 (getK "k" 1) (tup [rd 10, getK "k" 1]))
         ok (nativeLetN 10 (getK "k" 1) (tup [rd 10, getK "j" 1]))
+    -- a take of a field of a list element is a take of the whole list, as
+    -- the planner keys it ('takenPartOf')
+    , testCase "an element field take" $ do
+        bad (nativeLetN 10 (elemField 1 0 1) (tup [rd 10, elemField 1 0 0]))
+        bad (nativeLetN 10 (elemField 1 0 1) (tup [rd 10, elemField 1 1 1]))
+        bad (nativeLetN 10 (elemField 1 0 1) (tup [rd 10, rd 1]))
+        takenPartOf (TakeElemCtor 0 "Link" 1) @?= Nothing
+        takenPartOf (TakeElem 0) @?= Nothing
+        takenPartOf (TakeCtor RootLet "Link" 1) @?= Just (CtorPart 1)
+        takenPartOf (TakeField [Right "k"]) @?= Just (GetterPart [Right "k"])
     -- a tag test after a take reads only the tag, where the member allows it
     , testCase "spec-own-1-3" $ do
         ok (nativeLetN 10 (field 1) (tup [rd 10, tag 1]))
@@ -250,6 +262,7 @@ takeCases =
     tup = TupleN (FV (TV "t") (CV "t"))
     field i = IntrinsicN ty IntrCtorField NoSlot [rd i, StrN fv "Link", IntN fv 1]
     fieldK i k = IntrinsicN ty IntrCtorField NoSlot [rd i, StrN fv "Link", IntN fv k]
+    elemField i j k = IntrinsicN ty IntrCtorField NoSlot [IntrinsicN ty IntrListElem NoSlot [rd i, IntN fv j], StrN fv "Link", IntN fv k]
     tag i = IntrinsicN ty IntrTagTest NoSlot [rd i, StrN fv "Link"]
     setK r = PatN ty (PatSet (SelectorKey ("k", SelectorEnd) []) (NativeArgExpr r) (NativeArgExpr (IntN fv 2) :| []))
     loop starts body = loopN ty starts body

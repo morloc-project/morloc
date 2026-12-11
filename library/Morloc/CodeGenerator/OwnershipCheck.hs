@@ -27,6 +27,7 @@ module Morloc.CodeGenerator.OwnershipCheck
   ) where
 
 import Data.Foldable (toList)
+import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.Text (Text)
@@ -309,27 +310,9 @@ moveVar env s i =
       later = ["n" <> num i <> " is moved while a do block bound by a let holds it" | Set.member i (stHeld s)]
    in r {rSt = (rSt r) {stMoved = Set.insert i (stMoved (rSt r))}, rMoves = Set.insert i (rMoves r), rViol = later <> rViol r}
 
--- | The variable at the base of a projection, without following aliases.
-projectionBase :: NativeExpr -> Maybe Int
-projectionBase e = case e of
-  NativeLetN i r b -> case projectionBase b of
-    Just j | j == i -> projectionBase r
-    x -> x
-  LetVarN _ i _ -> Just i
-  BndVarN _ i _ -> Just i
-  _ | Just (st, x) <- outerStep e, stepHasNoBounds st -> projectionBase x
-  _ -> Nothing
-
 -- | The variable a projection reads from, through aliases.
 projectionRoot :: Env -> NativeExpr -> Maybe Int
-projectionRoot env e = case e of
-  NativeLetN i r b -> case projectionBase b of
-    Just j | j == i -> projectionRoot env r
-    _ -> projectionRoot env b
-  LetVarN _ i _ -> Just (rootOf env i)
-  BndVarN _ i _ -> Just (rootOf env i)
-  _ | Just (st, x) <- outerStep e, stepHasNoBounds st -> projectionRoot env x
-  _ -> Nothing
+projectionRoot env e = rootOf env <$> aliasRootPastLets e
 
 -- | A native let: its right-hand side, then its body with the binding in
 -- place. A take records its root as taken. A binding to a projection that
@@ -361,7 +344,7 @@ bindLet env s i bd rhs body =
         (LetLent _ as, _) | (a : others) <- Set.toList as ->
           body env {envAlias = Map.insert i (rootOf env a) (envAlias env), envBorrow = Map.insert i a (envBorrow env), envAlso = Map.insert i others (envAlso env), envField = Map.delete i (envField env)} rebound
         (LetBorrow, Just root)
-          | Just base <- projectionBase rhs ->
+          | Just base <- aliasRootPastLets rhs ->
               body (fielded env {envAlias = Map.insert i root (envAlias env), envBorrow = Map.insert i base (envBorrow env)}) rebound
         _ | Just j <- movedIn -> case Map.lookup j (envAlias env) of
           Just root -> body unaliased {envAlias = Map.insert i root (envAlias env)} rebound
@@ -375,17 +358,16 @@ bindLet env s i bd rhs body =
       BindUnset -> (LetCopy, ["let n" <> num i <> " has no binding decision"])
     -- the field of its root the right-hand side reads, through nested
     -- constructor fields
-    field = case outerStep value of
-      Just (Step (StepCtor {}) _, _) -> Left <$> ctorField
-      _ -> Right <$> getterField value
+    field = case placeOf value of
+      Just p
+        | Just f <- rootCtorField p -> Just (Left (fromIntegral f))
+        | (PField k, _) :| [] <- plPath p -> Just (Right k)
+      _ -> Nothing
     -- the projection a chain of lets ends in, as 'projectionRoot' reads it
     value = chainValue rhs
     chainValue x = case x of
       NativeLetN j r (LetVarN _ k _) | j == k -> chainValue r
       _ -> x
-    ctorField = case projection value of
-      Just (Projection _ _ steps@(st : _)) | all isCtorStep steps -> fromIntegral <$> ctorFieldOf st
-      _ -> Nothing
     fielded e = e {envField = maybe (Map.delete i (envField e)) (\f -> Map.insert i f (envField e)) field}
     rhsR = walkN env s rhs
     t = (rSt rhsR) {stHeld = stHeld (rSt rhsR) <> Set.fromList [v | j <- Set.toList (heldBy rhs), v <- j : reach env (envAlias env) j]}
@@ -400,12 +382,6 @@ bindLet env s i bd rhs body =
 heldBy :: NativeExpr -> Set.Set Int
 heldBy = heldBlocks (\n -> case n of RN x -> namesIn x; _ -> Set.empty)
 
-
--- | The one field a getter of a variable reads.
-getterField :: NativeExpr -> Maybe [Either Int Text]
-getterField e = case projection e of
-  Just (Projection _ _ [st]) -> stepGetPath st
-  _ -> Nothing
 
 -- | 'bindLet' for a body with nothing to report but its result.
 bindLet_ :: Env -> St -> Int -> Bind -> NativeExpr -> (Env -> St -> Eval) -> Eval
@@ -425,13 +401,12 @@ walkN env s e = case e of
     | envTagAfterTake env -> step s ((\s' -> refRead env s' i) : map (\x s' -> walkN env s' x) rest)
   -- another field of an arm a field was taken from (CPP-6)
   _
-    | Just (Projection i _ [Step (StepCtor _ f) _]) <- projection e
+    | Just (Place i _ _ ((PCtor _ f, _) :| [])) <- placeOf e
     , Just fs <- Map.lookup (rootOf env i) (stFields s)
     , Set.notMember (Left (fromIntegral f)) fs ->
         refRead env s i
   -- another field of a tuple or record a field was taken from (OWN-5)
-    | Just k <- getterField e
-    , Just (Projection i _ _) <- projection e
+    | Just (Place i _ _ ((PField k, _) :| [])) <- placeOf e
     , Just fs <- Map.lookup (rootOf env i) (stFields s)
     , Set.notMember (Right k) fs ->
         refRead env s i

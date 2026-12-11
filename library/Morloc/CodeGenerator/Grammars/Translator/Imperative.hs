@@ -77,6 +77,8 @@ module Morloc.CodeGenerator.Grammars.Translator.Imperative
   , markLastReadsInNative
   , namedIn
   , moveWalk
+  , TakenPart (..)
+  , takenPartOf
   , refersInto
   , loopBorrowLocals
   , loopBorrowLocalsExcept
@@ -1323,13 +1325,10 @@ lowerSerialExprRaw cfg _ (SerializeS_ s (Low origE e)) = do
 -- | A projection root that a reference may point into: a variable, or another
 -- projection of one.
 borrowableRoot :: NativeExpr -> Bool
-borrowableRoot e = maybe False (all borrowableStep . projSteps) (projection e)
-
-borrowableStep :: Step -> Bool
-borrowableStep st = case stepKind st of
-  StepCtor {} -> True
-  StepGet sel [] -> length (ungroup sel) == 1
-  _ -> False
+borrowableRoot e = isJust (varIndex e) || maybe False (all (notAnElem . fst) . plPath) (placeOf e)
+  where
+    notAnElem PElem {} = False
+    notAnElem _ = True
 
 -- | The let indices whose constructor-payload projection may TAKE the payload
 -- out of its subject rather than copy it or alias it.
@@ -1381,8 +1380,8 @@ borrowableStep st = case stepKind st of
 -- A let index that two projections in one scan share is never a candidate:
 -- the decision is keyed by the index, so it would also reach the projection
 -- the conditions were not checked for.
-consumableProjectionLets :: Bool -> Bool -> (Int -> Set.Set Int) -> (Int -> Bool) -> [SerialManifold] -> (Set.Set (Int, Int), Set.Set (Int, Int))
-consumableProjectionLets tagAfterMove sharedTakes byValue lends sms = (fresh <> parts, releases)
+consumableProjectionLets :: Bool -> (TakeShape -> Bool) -> (Int -> Set.Set Int) -> (Int -> Bool) -> [SerialManifold] -> (Set.Set (Int, Int), Set.Set (Int, Int))
+consumableProjectionLets tagAfterMove canTake byValue lends sms = (fresh <> parts, releases)
   where
   fresh = Set.fromList
     [ (root, letIdx)
@@ -1403,20 +1402,26 @@ consumableProjectionLets tagAfterMove sharedTakes byValue lends sms = (fresh <> 
             defs = csAllDefs scan
       , (letIdx, subjIdx) <- csGetters scan
       , Map.lookup letIdx projected == Just 1
-      , let field = fieldOf =<< lookup letIdx defs
-            key = keyOf =<< lookup letIdx defs
+      , let shape = takeShapeOf =<< placeOf =<< lookup letIdx defs
+            field = case shape of
+              Just (TakeCtor _ _ f) -> Just f
+              Just (TakeElemCtor _ _ f) -> Just f
+              _ -> Nothing
+            key = case shape of
+              Just (TakeField k) -> Just k
+              _ -> Nothing
             -- the lets reading another field of the same arm, or, where a
             -- member's take leaves the other fields readable, of the same
             -- tuple or record (OWN-5)
             siblings =
               [i | (i, rhs) <- defs, i /= letIdx, Just f <- [rootField subjIdx rhs], Just f /= field]
-                <> [i | tagAfterMove, Just _ <- [key], (i, rhs) <- defs, Just g <- [keyOf rhs], Just g /= key, (varIndex =<< getterSubjectOf rhs) == Just subjIdx]
-            part = maybe (GetterPart <$> key) (Just . CtorPart) field
+                <> [i | tagAfterMove, Just _ <- [key], (i, rhs) <- defs, Just (g, j) <- [getterOfVar rhs], Just g /= key, j == subjIdx]
+            part = takenPartOf =<< shape
             names others = refersInto [d | d@(i, _) <- defs, i /= letIdx, i `notElem` others] subjIdx
             walk others = isJust (moveWalk False byValue lends (names others) (if null others then Nothing else part) subjIdx letIdx False (RS body))
             -- after a release nothing may read the arm, another field included
             walkReleased others = isJust (moveWalk False byValue lends (names others) Nothing subjIdx letIdx False (RS body))
-      , sharedTakes || field == Nothing
+      , maybe True canTake shape
       , walk siblings
       -- a field read from an arm another value may share is taken only
       -- where it is kept: a take of a shared arm copies, a borrow does not
@@ -1436,31 +1441,35 @@ consumableProjectionLets tagAfterMove sharedTakes byValue lends sms = (fresh <> 
       , all (\i -> at i < at letIdx) taken
       ]
   -- each manifold's lets in the order they are bound
-  orders = Map.fromList [(root, Map.fromList (zip (bound (RS body)) [0 :: Int ..])) | SerialManifold root _ _ _ body <- sms]
+  orders = Map.fromList [(root, Map.fromList [(b, i) | (i, b) <- indexed (bound (RS body))]) | SerialManifold root _ _ _ body <- sms]
   bound n = maybe [] (\(i, _, _) -> [i]) (rnodeLet n) <> concatMap bound (rnodeChildren n)
   isFresh subj scan = maybe False buildsFreshValue (Map.lookup subj (csDefs scan))
-  fieldOf rhs = fromIntegral <$> (ctorFieldOf . fst =<< outerStep rhs)
   -- the field of the subject's arm a projection, however nested, reads
-  rootField subj rhs = case projection rhs of
-    Just (Projection root _ steps@(st : _))
-      | root == subj
-      , all isCtorStep steps ->
-          fromIntegral <$> ctorFieldOf st
+  rootField subj rhs = case placeOf rhs of
+    Just p | plRoot p == subj -> rootCtorField p
     _ -> Nothing
-  keyOf rhs = fst <$> getterKey rhs
-  getterSubjectOf rhs = snd <$> getterKey rhs
+
+-- | The one field a getter of a single field of a variable reads, and the
+-- variable.
+getterOfVar :: NativeExpr -> Maybe ([Either Int Text], Int)
+getterOfVar e = case placeOf e of
+  Just (Place j _ _ ((PField k, _) :| [])) -> Just (k, j)
+  _ -> Nothing
 
 -- | The part of its subject a projection let takes (OWN-5): a constructor
 -- field of an arm, or one field of a tuple or record.
 data TakenPart = CtorPart Int | GetterPart [Either Int Text]
-  deriving (Eq)
+  deriving (Eq, Show)
 
--- | The one field a getter of a single field reads, and its subject.
-getterKey :: NativeExpr -> Maybe ([Either Int Text], NativeExpr)
-getterKey e = do
-  (st, v) <- outerStep e
-  k <- stepGetPath st
-  return (k, v)
+-- | The part of its subject a take of a shape takes, where it leaves the
+-- rest of the subject readable. A list element, or a field of one, is a
+-- take of the whole list, as the ownership check keys it.
+takenPartOf :: TakeShape -> Maybe TakenPart
+takenPartOf shape = case shape of
+  TakeField k -> Just (GetterPart k)
+  TakeCtor _ _ f -> Just (CtorPart (fromIntegral f))
+  TakeElem _ -> Nothing
+  TakeElemCtor {} -> Nothing
 
 -- | Whether local @i@ is read somewhere under a node where its value is
 -- kept: an element of a value being built, a loop's start or next value, a
@@ -1506,16 +1515,8 @@ refersInto :: [(Int, NativeExpr)] -> Int -> Set.Set Int
 refersInto defs = grow . Set.singleton
   where
     grow s =
-      let s' = s <> Set.fromList [i | (i, rhs) <- defs, Just j <- [base rhs], Set.member j s]
+      let s' = s <> Set.fromList [i | (i, rhs) <- defs, Just j <- [aliasRootOf rhs], Set.member j s]
        in if Set.size s' == Set.size s then s else grow s'
-    base e = case projectionSteps e of
-      (b, steps)
-        | all stepHasNoBounds steps -> case b of
-            LetVarN _ j _ -> Just j
-            BndVarN _ j _ -> Just j
-            NativeLetN _ _ x -> base x
-            _ -> Nothing
-      _ -> Nothing
 
 -- | Every native local named or called under an expression, the context
 -- arguments of the manifolds under it included.
@@ -1658,13 +1659,12 @@ moveWalk :: Bool -> (Int -> Set.Set Int) -> (Int -> Bool) -> Set.Set Int -> Mayb
 moveWalk tagAfterMove byValue lends names field subj k moved n = case n of
   RN e
     | Just (CtorPart f) <- field
-    , Just (st, v) <- outerStep e
-    , Just i <- ctorFieldOf st
+    , Just (Place j _ _ ((PCtor _ i, _) :| [])) <- placeOf e
     , fromIntegral i /= f
-    , varIndex v == Just subj ->
+    , j == subj ->
         Just moved
   RN e
-    | Just (GetterPart g) <- field, Just (g', v) <- getterKey e, g' /= g, varIndex v == Just subj -> Just moved
+    | Just (GetterPart g) <- field, Just (g', j) <- getterOfVar e, g' /= g, j == subj -> Just moved
   RN (IntrinsicN _ IntrTagTest _ (LetVarN _ j _ : rest))
     | tagAfterMove && j == subj -> foldM walk moved (map RN rest)
   RN (LetVarN _ j _) | Set.member j names -> if moved then Nothing else Just moved
@@ -2334,9 +2334,9 @@ borrowPartOf mayBorrow = go
       | Just (st, s) <- outerStep e = case stepKind st of
           StepCtor n k -> (\p -> BorrowCtorField (typeFof s) p n k) <$> go env s
           StepElem k -> (`BorrowElem` k) <$> go env s
-          StepGet sel []
-            | [path] <- ungroup sel -> (`BorrowField` path) <$> var env s
-          _ -> BorrowVar <$> var env e
+          StepGet {}
+            | Just (path, j) <- getterOfVar e, env j -> Just (BorrowField j path)
+          _ -> Nothing
       | otherwise = case e of
           IfN _ c a b
             | Just t <- test env c -> BorrowIf t <$> go env a <*> go env b
@@ -2403,8 +2403,8 @@ buildsFreshValue _ = False
 -- candidate: its subject is an alias, and an alias says nothing about who
 -- else holds the payload.
 projectionOf :: Int -> NativeExpr -> [(Int, Int)]
-projectionOf letIdx e = case projection e of
-  Just (Projection subjIdx RootLet [Step (StepCtor {}) _]) -> [(letIdx, subjIdx)]
+projectionOf letIdx e = case placeOf e of
+  Just p | Just (TakeCtor RootLet _ _) <- takeShapeOf p -> [(letIdx, plRoot p)]
   _ -> []
 
 scanUse :: Int -> ConsumeScan
@@ -2416,21 +2416,11 @@ scanDef i rhs = mempty {csDefs = Map.singleton i rhs, csAllDefs = [(i, rhs)]}
 scanLet :: Int -> NativeExpr -> ConsumeScan
 scanLet i rhs = scanDef i rhs <> mempty {csProjections = projectionOf i rhs, csGetters = getterOf i rhs}
 
--- | A getter of one tuple or record field of a variable, or an element of a
--- list variable, as @(this let, the variable)@. Tuples, records and lists
--- hold their parts by value, so a part of a value the frame owns is unique
--- to it.
+-- | A part of a variable a let may take ('takeShapeOf'), as @(this let,
+-- the variable)@. Tuples, records and lists hold their parts by value, so a
+-- part of a value the frame owns is unique to it.
 getterOf :: Int -> NativeExpr -> [(Int, Int)]
-getterOf letIdx e = case projection e of
-  Just (Projection subjIdx _ steps) | accepted steps -> [(letIdx, subjIdx)]
-  _ -> []
-  where
-    accepted steps = case map stepKind steps of
-      [StepGet {}] -> all (isJust . stepGetPath) steps
-      [StepElem _] -> True
-      [StepElem _, StepCtor {}] -> True
-      [StepCtor {}] -> True
-      _ -> False
+getterOf letIdx e = [(letIdx, plRoot p) | Just p <- [placeOf e], isJust (takeShapeOf p)]
 
 scanSM :: SerialManifold -> ConsumeScan
 scanSM (SerialManifold _ _ form _ e) = scanContext form <> scanSE e
