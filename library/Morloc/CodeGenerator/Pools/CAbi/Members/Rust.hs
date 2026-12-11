@@ -96,6 +96,7 @@ import Morloc.CodeGenerator.LetBind (Enclosing (..), slotModes, boundMode)
 import GHC.Stack (HasCallStack, callStack)
 import Morloc.CodeGenerator.Sinks (Sink (..), SinkCaps, callSink, planSinkCaps)
 import Morloc.CodeGenerator.ReadOwn (Holdings, holdingOf, localHoldings, transferOrFail)
+import Morloc.CodeGenerator.SegmentShape (poolSegments)
 import Morloc.CodeGenerator.Prepare (BindStage (..), MemberCaps (..), SegmentLower (..), bindSegment, lowerSegment)
 import Morloc.CodeGenerator.TakeGroups (TakeModel (..))
 import Morloc.Build.CargoLock (mergeCargoLocks)
@@ -133,6 +134,7 @@ data RustState = RustState
   , rsSchemaFaults :: [MorlocError]
   , rsOwnViolations :: [Text]
   , rsUndecided :: [Text]
+  , rsShapeFaults :: [Text]
   , rsLocalSet :: Set.Set Int
   , rsRemoteSet :: Set.Set Int
   , rsDebugInfo :: Int -> Maybe (Text, Text)
@@ -236,6 +238,7 @@ instance Defaultable RustState where
       , rsSchemaFaults = []
       , rsOwnViolations = []
       , rsUndecided = []
+      , rsShapeFaults = []
       , rsLocalSet = Set.empty
       , rsRemoteSet = Set.empty
       , rsDebugInfo = (\_ -> Nothing)
@@ -1734,6 +1737,7 @@ translate srcs es = do
   let rustScope = fromMaybe Map.empty (Map.lookup rustLang universalScopeMap)
       mergedRustScope = Map.union rustScope generalScope
 
+  segs <- either (MM.throwCompilerBug . ("Rust pool: a segment fails its shape check:" <+>) . vsep . map pretty) return (poolSegments "Rust" es)
   srcTypeVarMask <- buildSrcTypeVarMask
   srcMakers <- buildSrcMakers
   -- Per closure-manifold wire schemas (captured/bound/result), shared with every
@@ -1756,9 +1760,12 @@ translate srcs es = do
   let poolAsts = concatMap allSerialASTs es <> intrAsts <> closureSerialASTs closureAsts
       recordObjects = Map.map (nubOrdOn (map (typeKey Map.empty . snd))) (Map.fromListWith (<>) [(g, [rs]) | a <- poolAsts, SerialObject _ _ (FV g _) _ rs <- closedSubtrees generatedObject a])
   let st0 = defaultValue {rsRecordObjects = recordObjects, rsPoolAsts = poolAsts, rsDepNamespaces = depRoots, rsGenFailures = gfails, rsGenDefs = gdefs, rsExtras = extras, rsDataDefs = ddefs, rsDataNames = declaredDataNames generalScope, rsDataFailures = dfails, rsRecordUses = uses, rsTypeHomes = typeHomes, rsDebugInfo = debugInfo, rsLeaves = if debugMode then Set.empty else leafManifolds es, rsCScope = mergedRustScope, rsSrcTypeVarMask = srcTypeVarMask, rsSrcMakers = srcMakers, rsLogTemplates = logTemplates, rsStageTable = stageTable, rsPool = pool, rsNoMoves = noMoves}
-      pool = if noMoves then emptyPoolPlan else planPool (rustCaps mergedRustScope) es
+      pool = if noMoves then emptyPoolPlan else planPool (rustCaps mergedRustScope) segs
       ((code, typeFiles), stEnd) = CMS.runState (runReaderT (traverse (rustFaulting ([], [], "") . closureSchemaTexts) closureAsts >>= \closureTable -> makeRustCode includeDocs closureAsts closureTable es) emptyOwnEnv) st0
   mapM_ (MM.throwRejected . ("Rust pool:" <+>) . pretty) (rsErrors stEnd)
+  case rsShapeFaults stEnd of
+    [] -> return ()
+    fs -> MM.throwCompilerBug ("Rust pool: a form of a segment fails its shape check:" <+> vsep (map pretty fs))
   case rsUndecided stEnd of
     [] -> return ()
     us -> MM.throwCompilerBug ("Rust pool: decisions left unset before lowering:" <+> vsep (map pretty us))
@@ -3124,6 +3131,7 @@ translateSegment m00 = do
         , slFaults = \es -> CMS.modify (\st -> st {rsSchemaFaults = es <> rsSchemaFaults st})
         , slViolations = \vs -> CMS.modify (\st -> st {rsOwnViolations = rsOwnViolations st <> vs})
         , slUndecided = \us -> CMS.modify (\st -> st {rsUndecided = rsUndecided st <> us})
+        , slShape = \fs -> CMS.modify (\st -> st {rsShapeFaults = rsShapeFaults st <> fs})
         }
   return $ case lowered of
     Just (e, docs) -> vsep (e : concat docs)
@@ -3132,8 +3140,8 @@ translateSegment m00 = do
 -- | EVAL-2, OWN-2: in a call whose arguments include several calls that
 -- read one non-Copy local, each such call but the last is bound to a let
 -- ahead of the call, in written order. A let it adds takes an index of at
--- least @base@ that no other let of the segment takes, each manifold site
--- its own range.
+-- least @base@ that no other let of the segment takes, each manifold its
+-- own range.
 orderCallArgs :: Int -> SerialManifold -> SerialManifold
 orderCallArgs base sm = snd (CMS.evalState (surroundFoldSerialManifoldM around fold sm) g0)
   where

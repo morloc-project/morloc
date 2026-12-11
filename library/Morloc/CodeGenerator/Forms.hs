@@ -47,7 +47,7 @@ import GHC.Stack (HasCallStack, callStack)
 import Morloc.CodeGenerator.Grammars.Translator.Imperative (RNode (..), argBaseRead, nativeManifoldsUnder, rnodeChildren, zipModes)
 import Morloc.CodeGenerator.Namespace
 import Morloc.CodeGenerator.LetBind (Enclosing (..))
-import Morloc.CodeGenerator.Ownership (CondLet (..), LentResult (..), ManifoldSig (..), PoolPlan (..), byValueOf, condLetsIn, keptAlwaysOf, lentLoopOf, lentOf, plannedCondKey, sigOf, twoFormOf)
+import Morloc.CodeGenerator.Ownership (CondLet (..), LentResult (..), ManifoldSig (..), PoolPlan (..), SegmentPlan, spPool, byValueOf, condLetsIn, keptAlwaysOf, lentLoopOf, lentOf, plannedCondKey, sigOf, twoFormOf)
 import Morloc.Data.Doc (pretty, render, (<+>))
 import Morloc.Data.Zip (indexed, zipSame)
 import Morloc.Monad (compilerBugMsg)
@@ -346,12 +346,12 @@ lentLoopIn lang pp enc ids = case enc of
     | resultModeOf lang m md /= ResultOwned -> lentLoopOf pp m ids
   _ -> Nothing
 
--- | Set whether each conditional of segment @root@ of a @lang@ form has a
+-- | Set whether each conditional of a segment of a @lang@ form has a
 -- value lent or owned (OWN-8, OWN-10): the value of a conditional let of
 -- the segment, or the lent result of the manifold whose body it is, where
 -- that manifold's form returns its result lent.
-bindConds :: (HasCallStack) => Text -> PoolPlan -> Int -> SerialManifold -> SerialManifold
-bindConds lang pp root = mmap (defaultValue {mapSerialManifold = onSM, mapNativeManifold = onNM})
+bindConds :: (HasCallStack) => Text -> SegmentPlan -> SerialManifold -> SerialManifold
+bindConds lang sp = mmap (defaultValue {mapSerialManifold = onSM, mapNativeManifold = onNM})
   where
     onSM (SerialManifold m l form hf e) = SerialManifold m l form hf (within Nothing e)
     onNM (NativeManifoldM m l md form e) = NativeManifoldM m l md form (within (Just (m, md)) e)
@@ -371,8 +371,9 @@ bindConds lang pp root = mmap (defaultValue {mapSerialManifold = onSM, mapNative
               , cdPlaces = Set.unions [Set.intersection (clSources cl) (clLeaves cl) | cl <- cls]
               }
       where
+        pp = spPool sp
         k = plannedCondKey pp e
-        cls = [cl | cl <- condLetsIn pp root, Set.member k (clIfs cl)]
+        cls = [cl | cl <- condLetsIn sp, Set.member k (clIfs cl)]
         lrs = case enc of
           Just (m, md)
             | Just lr <- lentOf pp m

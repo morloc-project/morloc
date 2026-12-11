@@ -280,14 +280,14 @@ lastReadCases =
     -- the same, where lets refer into the values they are bound to
     , testProperty "spec-own-1-14" $
         forAll ((,) <$> genBody <*> genAliases) $ \(b, aliases) ->
-          let b' = case markLastReadsWith aliases Set.empty (loop carriedVars b) of
+          let b' = case markLastReadsWith aliases (loop carriedVars b) of
                 LoopN _ _ m -> m
                 _ -> b
            in all (pathSoundWith aliases) (paths b')
     -- every mark is a last read by the ownership check's own liveness
     , testProperty "marks agree with the checker's liveness" $
         forAll ((,) <$> genBody <*> genAliases) $ \(b, aliases) ->
-          let marked' = markLastReadsWith aliases Set.empty (loop carriedVars b)
+          let marked' = markLastReadsWith aliases (loop carriedVars b)
            in counterexample (show (checkLastReadsNative (fmap pure aliases) Set.empty marked')) $
                 null (checkLastReadsNative (fmap pure aliases) Set.empty marked')
     ]
@@ -373,7 +373,7 @@ blockMarks = marked . markLastReads
 
 -- | 'marks' with locals that refer into other values.
 marksWith :: Map.Map Int Int -> NativeExpr -> [[Int]]
-marksWith aliases e = case markLastReadsWith aliases Set.empty e of
+marksWith aliases e = case markLastReadsWith aliases e of
   LoopN _ _ b -> steps b
   _ -> []
   where

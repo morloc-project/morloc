@@ -36,6 +36,7 @@ import Morloc.CodeGenerator.Forms (contextMarks, withContextTransfers, zipModes)
 import Morloc.CodeGenerator.Grammars.Translator.Imperative (RNode (..), readTransfer, rnodeChildren)
 import Morloc.CodeGenerator.LetBind (Enclosing (..), boundMode)
 import Morloc.CodeGenerator.Namespace
+import Morloc.CodeGenerator.SegmentShape (nativeArg, shapeFaults, validateWith)
 import Morloc.CodeGenerator.Sinks (Sink (..), SinkCaps, contextSinks, mapReadsAt, mapReadsAtS)
 import Morloc.Data.Doc (pretty, render, (<+>))
 import Morloc.Data.Zip (zipSame)
@@ -148,54 +149,6 @@ decideTransfers lang refParam caps decide built = mmap (defaultValue {mapSerialM
 contextLocals :: NativeManifold -> [Int]
 contextLocals (NativeManifoldM _ _ _ form _) = [i | Arg i t <- typeMofRs (manifoldContext form), nativeArg t]
 
--- | Every local index a manifold's own body binds more than once, with
--- how many times.
-duplicateLocals :: Enclosing -> [(Int, Int)]
-duplicateLocals enc = Map.toList (Map.filter (> 1) (Map.fromListWith (+) [(i, 1 :: Int) | i <- params <> concatMap go (rnodeChildren top)]))
-  where
-    (top, params) = case enc of
-      InSerial sm@(SerialManifold _ _ form _ _) -> (RSM sm, [i | Arg i t <- typeMofForm form, nativeArg t])
-      InNative nm@(NativeManifoldM _ _ _ form _) -> (RNM nm, [i | Arg i t <- typeMofForm form, nativeArg t])
-    go n = case n of
-      RSM _ -> []
-      RNM _ -> []
-      _ -> here n <> concatMap go (rnodeChildren n)
-    here n = case n of
-      RN (NativeLetBN i _ _ _) -> [i]
-      RS (NativeLetBS i _ _ _) -> [i]
-      RLS (LoopNLetB i _ _ _) -> [i]
-      RLN (LoopNLetB i _ _ _) -> [i]
-      RN (LoopNS _ _ starts _) -> map fst starts
-      _ -> []
-
--- | The manifolds binding each let index of a segment, one entry per
--- binding; a manifold reached more than once is counted once.
-segmentLets :: SerialManifold -> Map.Map Int [Int]
-segmentLets sm@(SerialManifold r _ _ _ _) = Map.fromListWith (flip (<>)) [(i, [m]) | (i, m) <- snd (go r (Set.singleton r) (RSM sm))]
-  where
-    go m seen n = foldl' (step m) (seen, here m n) (rnodeChildren n)
-    step m (seen, acc) c = case manifoldOf c of
-      Just k
-        | Set.member k seen -> (seen, acc)
-        | otherwise -> fmap (acc <>) (go k (Set.insert k seen) c)
-      Nothing -> fmap (acc <>) (go m seen c)
-    manifoldOf c = case c of
-      RSM (SerialManifold k _ _ _ _) -> Just k
-      RNM (NativeManifoldM k _ _ _ _) -> Just k
-      _ -> Nothing
-    here m n = case n of
-      RN (NativeLetBN i _ _ _) -> [(i, m)]
-      RS (NativeLetBS i _ _ _) -> [(i, m)]
-      RLS (LoopNLetB i _ _ _) -> [(i, m)]
-      RLN (LoopNLetB i _ _ _) -> [(i, m)]
-      _ -> []
-
-nativeArg :: TypeM -> Bool
-nativeArg t = case t of
-  Native _ -> True
-  Function _ _ -> True
-  _ -> False
-
 -- | The reads and context arguments, in the manifolds @inBody@ accepts,
 -- whose transfer disagrees with how their manifold holds the local: a
 -- local held one way, 'TLend' exactly where it is held as a reference, and
@@ -249,9 +202,8 @@ unsetReads sm = go (RSM sm)
 
 -- | Every decision binding leaves unset in a segment, before reads are
 -- marked and transfers decided: a let's binding, a native manifold's modes
--- (one per parameter), and a native loop's slot modes; and every local
--- index bound more than once, in a manifold or in the segment, and a serial
--- manifold under the root that takes native context arguments.
+-- (one per parameter), and a native loop's slot modes; and the segment's
+-- shape faults ('shapeFaults').
 validateBound :: Text -> SerialManifold -> [Text]
 validateBound lang sm = shapeFaults lang sm <> validateWith lang bound sm
   where
@@ -311,35 +263,3 @@ decideForms lang body finish faults ref twins = case concatMap (validateDecided 
     forms = ref : twins
     finished = [(f, finish f (body f)) | f <- forms]
     decided (f, b) = (f, Decided b)
-
--- | The problems a check names at each node of a segment, located by the
--- manifold enclosing it, with, for 'validateBound', the segment's shape.
-validateWith :: Text -> ((Maybe Int -> Text -> Text) -> Maybe Int -> RNode -> [Text]) -> SerialManifold -> [Text]
-validateWith lang check sm = go Nothing (RSM sm)
-  where
-    go m n = check at m n <> concatMap (go (enclosing m n)) (rnodeChildren n)
-    enclosing m n = case n of
-      RSM (SerialManifold i _ _ _ _) -> Just i
-      RNM (NativeManifoldM i _ _ _ _) -> Just i
-      _ -> m
-    at m what = lang <> maybe "" (\i -> " manifold m" <> MT.show' i) m <> ": " <> what
-
--- | The shape faults of a segment: let indices bound more than once, and a
--- nested serial manifold with native context arguments.
-shapeFaults :: Text -> SerialManifold -> [Text]
-shapeFaults lang sm = sharedLets <> validateWith lang dups sm
-  where
-    sharedLets =
-      [ lang <> ": let n" <> MT.show' i <> " is bound in more than one place, in manifolds " <> MT.show' ms
-      | (i, ms) <- Map.toList (segmentLets sm), length ms > 1
-      ]
-    dups at _ n = case n of
-      RSM s@(SerialManifold i _ form _ _) -> twice at (Just i) (InSerial s) <> nestedSerial at i form
-      RNM nm@(NativeManifoldM i _ _ _ _) -> twice at (Just i) (InNative nm)
-      _ -> []
-    nestedSerial at i form =
-      [ at (Just i) "is a serial manifold under its segment's root with native context arguments (OWN-12)"
-      | i /= root, any (\(Arg _ t) -> nativeArg t) (typeMofRs (manifoldContext form))
-      ]
-    root = let SerialManifold r _ _ _ _ = sm in r
-    twice at m enc = [at m ("n" <> MT.show' i <> " names " <> MT.show' k <> " locals") | (i, k) <- duplicateLocals enc]

@@ -83,7 +83,8 @@ import Morloc.CodeGenerator.Namespace
 import Morloc.CodeGenerator.Infer (declaredDataNames)
 import Morloc.CodeGenerator.Forms (ArgOwnRules (..), FormCaps (..), callArgOwn, callForm, formModes, formResult, modesOf, paramModesOf, twinPositions)
 import Morloc.CodeGenerator.LetBind (slotModes, boundMode)
-import Morloc.CodeGenerator.Ownership (BindCaps (..), RefModel (..), armLend, armValue, unrenderedArm, condLendOf, condParts, leafLendsIn, CondLet (..), LentResult (..), ManifoldSig (..), OwnCaps (..), PoolPlan (..), lentOf, twoFormOf, lentResults, lendable, changedSlots, emptyPoolPlan, planPool)
+import Morloc.CodeGenerator.Ownership (BindCaps (..), RefModel (..), SegmentLets (..), armLend, armValue, unrenderedArm, condLendOf, condParts, leafLendsIn, CondLet (..), LentResult (..), ManifoldSig (..), OwnCaps (..), PoolPlan (..), lentOf, twoFormOf, lentResults, lendable, changedSlots, emptyPoolPlan, planPool)
+import Morloc.CodeGenerator.SegmentShape (poolSegments)
 import Morloc.CodeGenerator.Prepare (BindStage (..), MemberCaps (..), Prepared (..), SegmentLower (..), bindSegment, lowerSegment)
 import Morloc.CodeGenerator.Sinks (SinkCaps, planSinkCaps)
 import Morloc.CodeGenerator.ReadOwn (readTransfer, transferOrFail)
@@ -636,6 +637,7 @@ data CppTranslatorState = CppTranslatorState
   -- lend (OWN-10)
   , translatorOwnViolations :: [Text]
   , translatorUndecided :: [Text]
+  , translatorShapeFaults :: [Text]
   , translatorErrors :: [Text]
   , translatorCheapFaults :: [Text]
   -- ^ where a pure cheapness test and the rendered type disagree
@@ -705,6 +707,7 @@ instance Defaultable CppTranslatorState where
       , translatorCondParts = Set.empty
       , translatorOwnViolations = []
       , translatorUndecided = []
+      , translatorShapeFaults = []
       , translatorErrors = []
       , translatorCheapFaults = []
       , translatorCheckCheap = False
@@ -818,6 +821,7 @@ translate srcs es = do
   depRoots <- depNamespaces "cpp"
   depGuards <- dependencyHeaderGuards
   gscope <- MM.getGeneralScope
+  segs <- either (MM.throwCompilerBug . ("C++ pool: a segment fails its shape check:" <+>) . vsep . map pretty) return (poolSegments "C++" es)
   let translatorState = defaultValue
         { translatorEffectLabels = effectMap
         , translatorDataNames = declaredDataNames gscope
@@ -842,12 +846,15 @@ translate srcs es = do
         , translatorRecordUses = uses
         , translatorExtras = extras
         }
-      pool = if noMoves then emptyPoolPlan else planPool cppCaps es
+      pool = if noMoves then emptyPoolPlan else planPool cppCaps segs
       ((code, headers), stEnd) = CMS.runState (makeCppCode depGuards labels srcs' es universalScopeMap closureTable stageTable nativeEntries) translatorState
   mapM_ (MM.throwRejected . ("C++ pool:" <+>) . pretty) (translatorErrors stEnd)
   case reverse (translatorCheapFaults stEnd) of
     [] -> return ()
     fs -> MM.throwCompilerBug ("C++ pool: a cheapness test disagrees with the rendered type:" <+> vsep (map pretty fs))
+  case translatorShapeFaults stEnd of
+    [] -> return ()
+    fs -> MM.throwCompilerBug ("C++ pool: a form of a segment fails its shape check:" <+> vsep (map pretty fs))
   case translatorUndecided stEnd of
     [] -> return ()
     us -> MM.throwCompilerBug ("C++ pool: decisions left unset before lowering:" <+> vsep (map pretty us))
@@ -923,12 +930,13 @@ makeCppCode depGuards labels srcs es univeralScopeMap closureTable0 stageTable n
   -- never lent.
   pp0 <- CMS.gets translatorPool
   lentOk <- Set.fromList . map fst <$> filterM (\(_, lr) -> not <$> cppNoMove (lrType lr)) (lentResults pp0)
-  condOk <- Map.fromList <$> filterM (\(_, cl) -> not <$> cppNoMove (clType cl)) (Map.toList (ppCondLets pp0))
+  segments <- traverse (\sl -> do
+    condOk <- Map.fromList <$> filterM (\(_, cl) -> not <$> cppNoMove (clType cl)) (Map.toList (sgCondLets sl))
+    return sl {sgLentLets = Map.filter (\(m, _) -> Set.member m lentOk) (sgLentLets sl), sgCondLets = condOk}) (ppSegments pp0)
   CMS.modify $ \st -> st
     { translatorPool = pp0
         { ppSigs = Map.mapWithKey (\m sig -> if Set.member m lentOk then sig else sig {msLent = Nothing}) (ppSigs pp0)
-        , ppLentLets = Map.filter (\(m, _) -> Set.member m lentOk) (ppLentLets pp0)
-        , ppCondLets = condOk
+        , ppSegments = segments
         }
     }
   templates <- CMS.gets translatorLogTemplates
@@ -2671,6 +2679,7 @@ translateSegment closureGen m0 = do
         , slFaults = \es -> CMS.modify (\st -> st {translatorSchemaFaults = es <> translatorSchemaFaults st})
         , slViolations = \vs -> CMS.modify (\st -> st {translatorOwnViolations = translatorOwnViolations st <> vs})
         , slUndecided = \us -> CMS.modify (\st -> st {translatorUndecided = translatorUndecided st <> us})
+        , slShape = \fs -> CMS.modify (\st -> st {translatorShapeFaults = translatorShapeFaults st <> fs})
         }
   return $ case lowered of
     Just (e, docs) -> vsep (concatMap fst docs ++ [e] ++ concatMap snd docs)
@@ -2802,10 +2811,9 @@ cppRefParam t = case chooseCallSemantics t of
 -- | Set what lowering a prepared form reads of the translator.
 installSegment :: Prepared -> CppTranslatorM ()
 installSegment p = do
-  let SerialManifold root _ _ _ _ = prBody p
   CMS.modify $ \st ->
     st
-      { translatorCondParts = condParts (prPlan p) root
+      { translatorCondParts = condParts (prSegment p)
       }
 
 -- handle string interpolation

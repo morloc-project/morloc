@@ -40,13 +40,6 @@ pool reg es =
   | (lang, segments) <- groupSort (map (\x@(SerialManifold i lang _ hf _) -> (LR.poolOf reg lang, (emittedId i hf, x))) es)
   ]
 
--- | A manifold's name in its pool: its id, and whether it is the job-side
--- entry of a remote call, which is emitted with a suffix beside the local
--- manifold of the same id.
-emittedId :: Int -> HeadManifoldForm -> (Int, Bool)
-emittedId i HeadManifoldFormRemoteWorker = (i, True)
-emittedId i _ = (i, False)
-
 -- | A pool defines each manifold, nested ones included, under its emitted
 -- name, and 'pool' keeps one segment per name, so two different manifolds
 -- with one name in one pool would leave a caller running the other.

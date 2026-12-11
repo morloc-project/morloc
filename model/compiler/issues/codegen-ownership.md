@@ -24,15 +24,6 @@ same name sees what was taken.
   (2026-10-19) and gains nothing where the let is returned: the return
   then moves instead of eliding; the helper itself would have to be the
   returned variable.
-- **A function's local and remote-worker segments share one plan key.**
-  [read, speculative impact] A C++ or Rust pool can hold two segments for
-  one manifold id, the local one and its remote-worker twin
-  (`emittedId`, library/Morloc/CodeGenerator/Emit.hs). The pool plan keys
-  payload takes (OWN-5) by manifold id and let index
-  (`consumableProjectionLets`), so a take found in one twin also applies to
-  the let with the same index in the other. That is wrong only if the
-  twins' let indices differ; no golden showed it, and the ownership check
-  reported nothing. C++ moves (OWN-2) are planned per segment.
 - **A same-pool serial call's result is never released.** [read, 2026-10-24]
   `isCallResult` (Translator/Imperative.hs) excludes `AppRecS` on the
   premise that a callee may return an argument packet as it is. In C++ and
@@ -98,11 +89,6 @@ same name sees what was taken.
   the same key as a registered outer one, and would then render lent as
   well. The planner should mark the conditionals condTree visits instead
   of matching keys. No reproduction yet.
-- **A part a conditional lends is found in every manifold's plan.** [read,
-  2026-12-10] OWN-10. cppCondPart (Members/Cpp.hs) renders a borrowed let
-  as mlc::place when its index is in the clParts of the segment's
-  conditional lets or in the lrParts of any lent result in the pool, so it
-  relies on let indices being unique in the pool, as the key lookup does.
 - **planPool is a set of rule comprehensions with three fixpoints.**
   [read, 2026-11-30] Ownership.hs (~163-470): OWN-5/6/7/8/10 and COPY-7 are
   separate passes over the tree, settled by settle, settleTwo and
@@ -140,3 +126,16 @@ Ownership.hs), the tree of borrowPartOf (a field of a conditional
   1, C++ 0) and where C++ takes a nested field of a let built by a
   conditional (nestFreshTwice: Rust 4, C++ 3); C++ copies a data arm's
   payload of such a let where Rust takes it (condOnce: C++ 1, Rust 0).
+- **A serial read counts as a use of the native let of its index.** [read,
+  speculative impact, 2026-12-11] OWN-2, OWN-5. usesIndex
+  (Translator/Imperative.hs) treats `RS (LetVarS _ j)` and `RS (BndVarS _
+  j)` as reads of native local j, but serial let s<j> is another variable:
+  the segment-shape probe of the golden corpus found serial and native lets
+  sharing an index in 614 segments (s<i> = serialize n<i>) and serial lets
+  reusing an index across the manifolds of one segment. Every question
+  usesIndex answers (borrowPlan afterTake, ownedPartLets, TakeGroups
+  throughFresh, the closure-let drop in lowerSerialExprRaw) then sees a read
+  that is not one. loopBorrowLocalsExcept and ownedPartLets count a serial
+  loop's carried ids with the native lets (`reused`), so a native let
+  sharing such an id is never a borrow. No reproduction; the effect of
+  each answer is not explored.

@@ -59,6 +59,14 @@
   foo 2`) sleeps forever with its pools alive and idle. The same deletion
   hits any morloc program the user runs during the suite. Scope the
   cleanup and the counts to the test's own run (its pids or workDir).
+  Seen again 2026-12-11 [read, timing]: a bare `stack build` runs both
+  test suites (stack.yaml `test: true`); its integration SHM group ran
+  while a `test-suite/run haskell` golden run reached
+  types/vector-comprehensive, whose nexus failed in shinit with "cannot
+  record shared-memory object ... at '/tmp/morloc.XXXXXX/...shm': No such
+  file or directory". The nexus's own startup sweep (process.rs
+  cleanup_stale_shm, DAEMON-13) removes a run dir only when its owner
+  record names a dead process, and reading found no other deleter.
 - **A nexus whose run directory is deleted waits forever.** [observed
   once, under the deletion above] The nexus sat in `hrtimer_nanosleep`
   for 55 minutes while its Python pools polled. Which wait it was is not

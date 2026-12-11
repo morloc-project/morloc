@@ -29,7 +29,7 @@ import GHC.Stack (HasCallStack, callStack)
 import qualified Data.Map as Map
 import Data.Text (Text)
 import qualified Data.Text as T
-import Morloc.CodeGenerator.Grammars.Translator.Imperative (RNode (..), rnodeChildren)
+import Morloc.CodeGenerator.RNode (RNode (..), rnodeChildren)
 import Morloc.CodeGenerator.Namespace
 import qualified Morloc.Data.Text as MT
 import Morloc.Data.Doc (pretty, render, (<+>))

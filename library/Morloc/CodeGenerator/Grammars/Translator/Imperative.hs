@@ -162,6 +162,8 @@ import Morloc.CodeGenerator.LogTemplate (RenderedTemplate (..))
 import Morloc.CodeGenerator.Namespace
 import Morloc.CodeGenerator.LetSyntax
 import Morloc.CodeGenerator.Projection
+import Morloc.CodeGenerator.RNode
+import Morloc.CodeGenerator.SegmentShape (Segment, segmentBody)
 import Morloc.CodeGenerator.Serial (closeClosures, isSerializable, serialAstHasString, serialAstToNativeType, wireSchemaOf)
 import Morloc.Data.Doc
 import Morloc.Monad (IndexState, compilerBugMsg)
@@ -1340,8 +1342,9 @@ borrowableRoot e = isJust (varIndex e) || maybe False (all (notAnElem . fst) . p
 -- name's uses therefore proves nothing. This pass fires only where uniqueness
 -- is a fact about how the subject was BUILT:
 --
---   * the subject is a frame-local let, never a parameter -- see the
---     invariant on 'borrowableRoot';
+--   * the subject is a let of the projection's own manifold, never a
+--     parameter, nor a local of an enclosing manifold a closure names by
+--     the same index -- see the invariant on 'borrowableRoot';
 --   * the subject's own right-hand side constructs a fresh value: a @\@try@
 --     result or a constructor literal, each of which allocates its payload on
 --     the spot and hands back the only reference to it;
@@ -1368,47 +1371,36 @@ borrowableRoot e = isJust (varIndex e) || maybe False (all (notAnElem . fst) . p
 -- subject or a let that refers into or copies it. In a loop body the subject
 -- is bound in that body or is a carried slot. A member renders the take as a
 -- move, which leaves a subject it does not own unchanged.
--- A let index names one binding within a manifold, not within a pool: two
--- manifolds routinely bind the same index to different values. So each
--- top-level manifold -- with every manifold nested in it -- is scanned as one
--- body, and a decision is keyed by that manifold's id as well as the let's
--- index; the translator asks with the id of the manifold it is lowering. A
--- scan merges the uses of any index two of its nested manifolds share, which
--- can only make a candidate look more used than it is -- costing a copy,
--- never permitting a take.
---
--- A let index that two projections in one scan share is never a candidate:
--- the decision is keyed by the index, so it would also reach the projection
--- the conditions were not checked for.
-consumableProjectionLets :: Bool -> (TakeShape -> Bool) -> (Int -> Set.Set Int) -> (Int -> Bool) -> [SerialManifold] -> (Set.Set (Int, Int), Set.Set (Int, Int))
-consumableProjectionLets tagAfterMove canTake byValue lends sms = (fresh <> parts, releases)
+-- The segment is scanned as one body, its nested manifolds included; a
+-- 'Segment' binds each let index once.
+consumableProjectionLets :: Bool -> (TakeShape -> Bool) -> (Int -> Set.Set Int) -> (Int -> Bool) -> Segment -> (Set.Set Int, Set.Set Int)
+consumableProjectionLets tagAfterMove canTake byValue lends seg = (fresh <> parts, releases)
   where
+  sm@(SerialManifold _ _ _ _ body) = segmentBody seg
+  scan = scanSM sm
+  defs = Map.toList (csDefs scan)
+  owners = letOwners sm
+  -- the subject is a let of the projection's own manifold, built fresh
+  isFresh subj letIdx =
+    maybe False buildsFreshValue (Map.lookup subj (csDefs scan))
+      && Map.lookup subj owners == Map.lookup letIdx owners
   fresh = Set.fromList
-    [ (root, letIdx)
-    | sm@(SerialManifold root _ _ _ body) <- sms
-    , let scan = scanSM sm
-          projected = Map.fromListWith (+) [(l, 1 :: Int) | (l, _) <- csProjections scan]
-    , (letIdx, subjIdx) <- csProjections scan
-    , Map.lookup letIdx projected == Just 1
-    , maybe False buildsFreshValue (Map.lookup subjIdx (csDefs scan))
+    [ letIdx
+    | (letIdx, subjIdx) <- csProjections scan
+    , isFresh subjIdx letIdx
     , Map.findWithDefault 0 subjIdx (csUses scan) == 1
     , isJust (moveWalk tagAfterMove (const Set.empty) lends (Set.singleton subjIdx) Nothing subjIdx letIdx False (RS body))
     ]
+  order = Map.fromList [(b, i) | (i, b) <- indexed (bound (RS body))]
   candidates =
-      [ (root, letIdx, field, walkReleased, siblings)
-      | sm@(SerialManifold root _ _ _ body) <- sms
-      , let scan = scanSM sm
-            projected = Map.fromListWith (+) [(l, 1 :: Int) | (l, _) <- csGetters scan]
-            defs = csAllDefs scan
-      , (letIdx, subjIdx) <- csGetters scan
-      , Map.lookup letIdx projected == Just 1
-      , let shape = takeShapeOf =<< placeOf =<< lookup letIdx defs
-            field = case shape of
-              Just (TakeCtor _ _ f) -> Just f
-              Just (TakeElemCtor _ _ f) -> Just f
+      [ (letIdx, field, walkReleased, siblings)
+      | (letIdx, subjIdx, shape) <- csGetters scan
+      , let field = case shape of
+              TakeCtor _ _ f -> Just f
+              TakeElemCtor _ _ f -> Just f
               _ -> Nothing
             key = case shape of
-              Just (TakeField k) -> Just k
+              TakeField k -> Just k
               _ -> Nothing
             -- the lets reading another field of the same arm, or, where a
             -- member's take leaves the other fields readable, of the same
@@ -1416,34 +1408,30 @@ consumableProjectionLets tagAfterMove canTake byValue lends sms = (fresh <> part
             siblings =
               [i | (i, rhs) <- defs, i /= letIdx, Just f <- [rootField subjIdx rhs], Just f /= field]
                 <> [i | tagAfterMove, Just _ <- [key], (i, rhs) <- defs, Just (g, j) <- [getterOfVar rhs], Just g /= key, j == subjIdx]
-            part = takenPartOf =<< shape
+            part = takenPartOf shape
             names others = refersInto [d | d@(i, _) <- defs, i /= letIdx, i `notElem` others] subjIdx
             walk others = isJust (moveWalk False byValue lends (names others) (if null others then Nothing else part) subjIdx letIdx False (RS body))
             -- after a release nothing may read the arm, another field included
             walkReleased others = isJust (moveWalk False byValue lends (names others) Nothing subjIdx letIdx False (RS body))
-      , maybe True canTake shape
+      , canTake shape
       , walk siblings
       -- a field read from an arm another value may share is taken only
       -- where it is kept: a take of a shared arm copies, a borrow does not
-      , field == Nothing || isFresh subjIdx scan || keptIn byValue letIdx (RS body)
+      , field == Nothing || isFresh subjIdx letIdx || keptIn byValue letIdx (RS body)
       ]
-  parts = Set.fromList [(root, letIdx) | (root, letIdx, _, _, _) <- candidates]
+  parts = Set.fromList [letIdx | (letIdx, _, _, _) <- candidates]
   -- a take after which nothing names the value, but the other fields taken
   -- out of it, may release its arm
   releases =
     Set.fromList
-      [ (root, letIdx)
-      | (root, letIdx, Just _, walk, siblings) <- candidates
-      , let taken = [i | i <- siblings, Set.member (root, i) parts]
-            order = Map.findWithDefault Map.empty root orders
+      [ letIdx
+      | (letIdx, Just _, walk, siblings) <- candidates
+      , let taken = [i | i <- siblings, Set.member i parts]
             at i = Map.findWithDefault (-1) i order
       , walk taken
       , all (\i -> at i < at letIdx) taken
       ]
-  -- each manifold's lets in the order they are bound
-  orders = Map.fromList [(root, Map.fromList [(b, i) | (i, b) <- indexed (bound (RS body))]) | SerialManifold root _ _ _ body <- sms]
   bound n = maybe [] (\(i, _, _) -> [i]) (rnodeLet n) <> concatMap bound (rnodeChildren n)
-  isFresh subj scan = maybe False buildsFreshValue (Map.lookup subj (csDefs scan))
   -- the field of the subject's arm a projection, however nested, reads
   rootField subj rhs = case placeOf rhs of
     Just p | plRoot p == subj -> rootCtorField p
@@ -1522,91 +1510,6 @@ refersInto defs = grow . Set.singleton
 -- arguments of the manifolds under it included.
 namesIn :: NativeExpr -> Set.Set Int
 namesIn = namedIn . RN
-
--- | A node of the IR, for walks that cross between its kinds.
-data RNode
-  = RS SerialExpr
-  | RN NativeExpr
-  | RSM SerialManifold
-  | RNM NativeManifold
-  | RLS (LoopBody NativeExpr SerialExpr SerialExpr)
-  | RLN (LoopBody NativeExpr SerialExpr NativeExpr)
-  | RUse Int
-  -- ^ a read of a local with no expression of its own: an argument a cache
-  -- or debug wrap serializes, or a context argument of a pool call
-
--- | A node's children, in the order the generated code evaluates them.
-rnodeChildren :: RNode -> [RNode]
-rnodeChildren (RSM (SerialManifold _ _ _ _ e)) = [RS e]
-rnodeChildren (RNM (NativeManifold _ _ _ e)) = [RN e]
-rnodeChildren (RS e) = case e of
-  ManS sm -> [RSM sm]
-  AppPoolS _ (PoolCall _ _ _ ctx) args -> map serialArg args <> [RUse i | Arg i _ <- ctx]
-  AppRecS _ _ es -> map RS es
-  AppForeignRecS _ _ _ es -> map RS es
-  CacheBodyS _ _ _ _ args x -> [RUse i | (Arg i _, _) <- args] <> [RS x]
-  DebugWrapS _ _ args x -> RS x : [RUse i | (Arg i _, _) <- args]
-  ReturnS x -> [RS x]
-  SerialLetS _ a b -> [RS a, RS b]
-  NativeLetS _ a b -> [RN a, RS b]
-  LetVarS _ _ -> []
-  BndVarS _ _ -> []
-  SerializeS _ x -> [RN x]
-  LoopS _ _ body -> [RLS body]
-  where
-    serialArg (SerialArgManifold sm) = RSM sm
-    serialArg (SerialArgExpr x) = RS x
-rnodeChildren (RN e) = case e of
-  ManN nm -> [RNM nm]
-  AppExeN _ _ args -> map nativeArg args
-  PatN _ app -> map nativeArg (toList app)
-  ReturnN x -> [RN x]
-  SerialLetN _ a b -> [RS a, RN b]
-  NativeLetN _ a b -> [RN a, RN b]
-  LetVarN _ _ _ -> []
-  BndVarN _ _ _ -> []
-  DeserializeN _ _ x -> [RS x]
-  ExeN _ _ -> []
-  ListN _ _ xs -> map RN xs
-  TupleN _ xs -> map RN xs
-  RecordN _ _ _ kvs -> map (RN . snd) kvs
-  LogN _ _ -> []
-  RealN _ _ -> []
-  IntN _ _ -> []
-  StrN _ _ -> []
-  EnumN _ _ _ -> []
-  VariantN _ _ _ xs -> map RN xs
-  NullN _ -> []
-  DoBlockN _ x -> [RN x]
-  EvalN _ x -> [RN x]
-  CoerceN _ _ x -> [RN x]
-  IfN _ c t f -> [RN c, RN t, RN f]
-  IntrinsicN _ _ _ xs -> map RN xs
-  MapOptionalN _ _ _ x -> [RN x]
-  WireToNativeN _ _ _ _ xs -> map RN xs
-  NativeToWireN _ _ x -> [RN x]
-  LoopN _ starts body -> map (RN . snd) starts <> [RLN body]
-  where
-    nativeArg (NativeArgManifold nm) = RNM nm
-    nativeArg (NativeArgExpr x) = RN x
-rnodeChildren (RLS b) = loopChildren RS RLS b
-rnodeChildren (RLN b) = loopChildren RN RLN b
-rnodeChildren (RUse _) = []
-
-loopChildren :: (b -> RNode) -> (LoopBody NativeExpr SerialExpr b -> RNode) -> LoopBody NativeExpr SerialExpr b -> [RNode]
-loopChildren _ wrap (LoopIf c t f) = [RN c, wrap t, wrap f]
-loopChildren _ wrap (LoopNLet _ a b) = [RN a, wrap b]
-loopChildren _ wrap (LoopSLet _ a b) = [RS a, wrap b]
-loopChildren base _ (LoopBase x) = [base x]
-loopChildren _ _ (LoopContinue xs) = map (RN . snd) xs
-
--- | The native variable a let binds, its right-hand side and its body.
-rnodeLet :: RNode -> Maybe (Int, RNode, RNode)
-rnodeLet (RN (NativeLetN i a b)) = Just (i, RN a, RN b)
-rnodeLet (RS (NativeLetS i a b)) = Just (i, RN a, RS b)
-rnodeLet (RLS (LoopNLet i a b)) = Just (i, RN a, RLS b)
-rnodeLet (RLN (LoopNLet i a b)) = Just (i, RN a, RLN b)
-rnodeLet _ = Nothing
 
 -- | One more than every variable index under a node.
 freshIndexAfter :: RNode -> Int
@@ -1736,21 +1639,20 @@ introduces byValue i n = rnodeBinds i n || here n || any (introduces byValue i) 
 -- | Mark the last reads of the values a native loop owns, carried or bound
 -- in the iteration (OWN-2, OWN-3, OWN-4).
 markLastReads :: (MFunctor a) => a -> a
-markLastReads = markLastReadsWith Map.empty Set.empty
+markLastReads = markLastReadsWith Map.empty
 
 -- | 'markLastReads' where a local may refer into another value: @aliases@
--- maps such a local to the value it refers into (OWN-2), and no read of a
--- value in @held@ is marked.
-markLastReadsWith :: (MFunctor a) => Map.Map Int Int -> Set.Set Int -> a -> a
-markLastReadsWith aliases held = markLastReadsSeeded (fmap pure aliases) held (const [])
+-- maps such a local to the value it refers into (OWN-2).
+markLastReadsWith :: (MFunctor a) => Map.Map Int Int -> a -> a
+markLastReadsWith aliases = markLastReadsSeeded (fmap pure aliases) (const [])
 
 -- | 'markLastReadsWith' where native manifold @m@ also owns the parameters
 -- @params m@ (OWN-7).
-markLastReadsSeeded :: (MFunctor a) => Map.Map Int [Int] -> Set.Set Int -> (Int -> [Int]) -> a -> a
-markLastReadsSeeded aliases held params =
+markLastReadsSeeded :: (MFunctor a) => Map.Map Int [Int] -> (Int -> [Int]) -> a -> a
+markLastReadsSeeded aliases params =
   mmap (defaultValue {mapSerialExpr = onS, mapNativeExpr = onN, mapSerialManifold = onSM, mapNativeManifold = onNM})
   where
-    mk = markers aliases held params
+    mk = markers aliases params
     onS (LoopS t ids b) = LoopS t ids (mkLoopS mk ids b)
     onS e = e
     onN (LoopNS t sl starts b) = LoopNS t sl starts (mkLoopN mk (map fst starts) b)
@@ -1769,8 +1671,8 @@ data Markers = Markers
   -- ^ a @do@ block's body (OWN-3)
   }
 
-markers :: Map.Map Int [Int] -> Set.Set Int -> (Int -> [Int]) -> Markers
-markers aliases held params =
+markers :: Map.Map Int [Int] -> (Int -> [Int]) -> Markers
+markers aliases params =
   Markers
     { mkNative = \m e ->
         let en = env (RN e)
@@ -1782,7 +1684,7 @@ markers aliases held params =
     }
   where
     names = namesOf aliases
-    env n = let e = markEnv names aliases n in e {meHeld = meHeld e <> held}
+    env = markEnv names aliases
 
 -- | What marking a body needs: the locals whose reads are reads of a value,
 -- and the values a @do@ block bound by a let reads, which none of their
@@ -2354,38 +2256,30 @@ borrowPartOf mayBorrow = go
     isEnum EnumF {} = True
     isEnum _ = False
 
--- | What 'consumableProjectionLets' gathers in one pass: every native let's
--- right-hand side, every payload projection paired with the index it reads
--- from, and the uses of each index that could observe a payload.
+-- | What 'consumableProjectionLets' gathers in one pass over a 'Segment':
+-- every native let's right-hand side, every payload projection paired with
+-- the index it reads from, and the uses of each index that could observe a
+-- payload. 'csDefs' is keyed by bare index, which names one let of a
+-- 'Segment' ('Morloc.CodeGenerator.SegmentShape').
 data ConsumeScan = ConsumeScan
   { csDefs :: Map.Map Int NativeExpr
   , csProjections :: [(Int, Int)]
   , csUses :: Map.Map Int Int
-  , csGetters :: [(Int, Int)]
-  -- ^ getter lets of a tuple or record field, with the index read
-  , csAllDefs :: [(Int, NativeExpr)]
-  -- ^ every native let, colliding indices included
+  , csGetters :: [(Int, Int, TakeShape)]
+  -- ^ the lets that may take a part of a variable, with the variable and
+  -- the take's shape
   }
 
 instance Semigroup ConsumeScan where
   a <> b =
     ConsumeScan
-      -- Two bindings on one index cannot both be described, and whichever was
-      -- kept would describe the other. Drop both: an index with no definition
-      -- is never a candidate.
-      (dropColliding (csDefs a) (csDefs b))
+      (Map.union (csDefs a) (csDefs b))
       (csProjections a <> csProjections b)
       (Map.unionWith (+) (csUses a) (csUses b))
       (csGetters a <> csGetters b)
-      (csAllDefs a <> csAllDefs b)
 
 instance Monoid ConsumeScan where
-  mempty = ConsumeScan mempty mempty mempty mempty mempty
-
--- | The union of two definition maps with every key they share removed.
-dropColliding :: Map.Map Int NativeExpr -> Map.Map Int NativeExpr -> Map.Map Int NativeExpr
-dropColliding a b =
-  Map.union (Map.difference a b) (Map.difference b a)
+  mempty = ConsumeScan mempty mempty mempty mempty
 
 -- | A right-hand side that allocates its own payload and yields the only
 -- reference to it.
@@ -2397,6 +2291,16 @@ buildsFreshValue (VariantN _ _ _ _) = True
 buildsFreshValue (NativeLetN _ _ body) = buildsFreshValue body
 buildsFreshValue (SerialLetN _ _ body) = buildsFreshValue body
 buildsFreshValue _ = False
+
+-- | The manifold, serial or native, whose own body binds each native let.
+letOwners :: SerialManifold -> Map.Map Int (Either Int Int)
+letOwners sm@(SerialManifold r _ _ _ _) = Map.fromList (go (Left r) (RSM sm))
+  where
+    go m n = [(i, m) | Just (i, _, _) <- [rnodeLet n]] <> concatMap (\c -> go (owner m c) c) (rnodeChildren n)
+    owner m c = case c of
+      RSM (SerialManifold k _ _ _ _) -> Left k
+      RNM (NativeManifoldM k _ _ _ _) -> Right k
+      _ -> m
 
 -- | A payload projection whose subject is named directly, as @(this let, the
 -- index it reads)@. A projection through another projection is not a
@@ -2411,16 +2315,16 @@ scanUse :: Int -> ConsumeScan
 scanUse i = mempty {csUses = Map.singleton i 1}
 
 scanDef :: Int -> NativeExpr -> ConsumeScan
-scanDef i rhs = mempty {csDefs = Map.singleton i rhs, csAllDefs = [(i, rhs)]}
+scanDef i rhs = mempty {csDefs = Map.singleton i rhs}
 
 scanLet :: Int -> NativeExpr -> ConsumeScan
 scanLet i rhs = scanDef i rhs <> mempty {csProjections = projectionOf i rhs, csGetters = getterOf i rhs}
 
 -- | A part of a variable a let may take ('takeShapeOf'), as @(this let,
--- the variable)@. Tuples, records and lists hold their parts by value, so a
--- part of a value the frame owns is unique to it.
-getterOf :: Int -> NativeExpr -> [(Int, Int)]
-getterOf letIdx e = [(letIdx, plRoot p) | Just p <- [placeOf e], isJust (takeShapeOf p)]
+-- the variable, the shape)@. Tuples, records and lists hold their parts by
+-- value, so a part of a value the frame owns is unique to it.
+getterOf :: Int -> NativeExpr -> [(Int, Int, TakeShape)]
+getterOf letIdx e = [(letIdx, plRoot p, shape) | Just p <- [placeOf e], Just shape <- [takeShapeOf p]]
 
 scanSM :: SerialManifold -> ConsumeScan
 scanSM (SerialManifold _ _ form _ e) = scanContext form <> scanSE e
@@ -2476,7 +2380,7 @@ scanLoop slots scanB lbody =
       local subj = Map.member subj (csDefs inner)
    in inner
         { csProjections = [p | p@(_, subj) <- csProjections inner, local subj]
-        , csGetters = [p | p@(_, subj) <- csGetters inner, local subj || subj `elem` slots]
+        , csGetters = [p | p@(_, subj, _) <- csGetters inner, local subj || subj `elem` slots]
         }
   where
     go (LoopIf e t f) = scanNE e <> eitherArm (go t) (go f)
@@ -2529,11 +2433,10 @@ scanNE (NativeToWireN _ _ e) = scanNE e
 eitherArm :: ConsumeScan -> ConsumeScan -> ConsumeScan
 eitherArm a b =
   ConsumeScan
-    (dropColliding (csDefs a) (csDefs b))
+    (Map.union (csDefs a) (csDefs b))
     (csProjections a <> csProjections b)
     (Map.unionWith max (csUses a) (csUses b))
     (csGetters a <> csGetters b)
-    (csAllDefs a <> csAllDefs b)
 
 scanArm :: NativeExpr -> ConsumeScan
 scanArm e

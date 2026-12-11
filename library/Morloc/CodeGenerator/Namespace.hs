@@ -55,6 +55,7 @@ module Morloc.CodeGenerator.Namespace
   , ArgGeneral (..)
   , ManifoldForm (..)
   , HeadManifoldForm (..)
+  , emittedId
   , ManifoldKind (..)
   , manifoldContext
   , manifoldBound
@@ -652,6 +653,13 @@ data HeadManifoldForm
   | HeadManifoldFormRemoteWorker
   | HeadManifoldFormLocalForeign
   deriving (Show, Eq)
+
+-- | A manifold's name in its pool: its id, and whether it is the job-side
+-- entry of a remote call, which is emitted with a suffix beside the local
+-- manifold of the same id.
+emittedId :: Int -> HeadManifoldForm -> (Int, Bool)
+emittedId i HeadManifoldFormRemoteWorker = (i, True)
+emittedId i _ = (i, False)
 
 -- | Whether a manifold's identity must survive downstream optimization
 -- passes. 'Preserved' manifolds carry observability hooks (logging, caching,

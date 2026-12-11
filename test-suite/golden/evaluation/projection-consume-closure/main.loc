@@ -1,0 +1,52 @@
+-- A closure that matches a value its caller just built reads the field on
+-- every call, so it never takes the payload: the caller's fresh let is not
+-- the closure's own (consumableProjectionLets). Each function maps the
+-- closure over three elements, so a taken field would leave the later
+-- calls an empty vector. The last two lines count the takes in the
+-- generated Rust and C++.
+module main (tryCpp, tryRust, litCpp, litRust, condCpp, condRust)
+
+import root-rust
+import root-cpp
+
+data Two = Two [U8] [U8]
+
+mkRust :: U64 -> [U8]
+lenRust :: [U8] -> U64
+addRust :: U64 -> U64 -> U64
+source Rust from "h.rs" ("mk" as mkRust, "len" as lenRust, "add" as addRust)
+
+mkCpp :: U64 -> [U8]
+lenCpp :: [U8] -> U64
+addCpp :: U64 -> U64 -> U64
+source Cpp from "h.hpp" ("mk" as mkCpp, "len" as lenCpp, "add" as addCpp)
+
+tryCpp :: U64 -> [U64]
+tryCpp n =
+  let t = @try (mkCpp n)
+  in map (\k -> match t | (Ok v) = addCpp k (lenCpp v) | (Err _) = 0) [1, 2, 3]
+
+tryRust :: U64 -> [U64]
+tryRust n =
+  let t = @try (mkRust n)
+  in map (\k -> match t | (Ok v) = addRust k (lenRust v) | (Err _) = 0) [1, 2, 3]
+
+litCpp :: U64 -> [U64]
+litCpp n =
+  let t = Two (mkCpp n) (mkCpp (addCpp n 1))
+  in map (\k -> match t | (Two a b) = addCpp k (lenCpp a)) [1, 2, 3]
+
+litRust :: U64 -> [U64]
+litRust n =
+  let t = Two (mkRust n) (mkRust (addRust n 1))
+  in map (\k -> match t | (Two a b) = addRust k (lenRust a)) [1, 2, 3]
+
+condCpp :: U64 -> [U64]
+condCpp n =
+  let t = ? n > 0 = Two (mkCpp n) (mkCpp (addCpp n 1)) : Two (mkCpp 0) (mkCpp 0)
+  in map (\k -> match t | (Two a b) = addCpp k (lenCpp a)) [1, 2, 3]
+
+condRust :: U64 -> [U64]
+condRust n =
+  let t = ? n > 0 = Two (mkRust n) (mkRust (addRust n 1)) : Two (mkRust 0) (mkRust 0)
+  in map (\k -> match t | (Two a b) = addRust k (lenRust a)) [1, 2, 3]

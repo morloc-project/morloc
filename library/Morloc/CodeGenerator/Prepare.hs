@@ -32,8 +32,9 @@ import Morloc.CodeGenerator.Forms (FormCaps (..), SegmentForms (..), annotateMod
 import Morloc.CodeGenerator.Grammars.Translator.Imperative (RNode (..), markLastReadsSeeded, nativeManifoldsUnder, paramReads)
 import Morloc.CodeGenerator.LetBind (Enclosing, bindDrift, bindLets, bindSlots, enclosedLets, letModes)
 import Morloc.CodeGenerator.Namespace
-import Morloc.CodeGenerator.Ownership (BindCaps, FieldTakes, LetPlan (..), ManifoldBinding (..), PoolPlan, letBinding, letPlan, twoFormOf)
+import Morloc.CodeGenerator.Ownership (BindCaps, FieldTakes, LetPlan (..), ManifoldBinding (..), PoolPlan, SegmentPlan, letBinding, letPlan, segmentPlan, spPool, twoFormOf)
 import Morloc.CodeGenerator.OwnershipCheck (CheckCaps (..), checkForm)
+import Morloc.CodeGenerator.SegmentShape (Segment, resegment, segmentBody, segmentOf)
 import Morloc.CodeGenerator.ReadOwn (decideForms, decideTransfers, decidedBody, validateBound)
 import Morloc.CodeGenerator.Sinks (SinkCaps, movesAt)
 import Morloc.CodeGenerator.TakeGroups (TakeModel (..), takeGroups)
@@ -68,17 +69,18 @@ data Binding = Binding
   , bdConflicts :: [Int]
   }
 
--- | A segment bound by 'letBinding' under @bc@, plan @pp@ and field takes
--- @takes@.
-bindSegment :: BindCaps -> PoolPlan -> FieldTakes -> SerialManifold -> Binding
-bindSegment bc pp takes sm =
+-- | A segment bound by 'letBinding' under @bc@, its plan @sp@ and field
+-- takes @takes@.
+bindSegment :: BindCaps -> SegmentPlan -> FieldTakes -> Segment -> Binding
+bindSegment bc sp takes seg =
   Binding
     { bdBody = bindLets (\enc -> let d = mbDecide (bind enc) in \i rhs -> either id id (d i rhs)) sm
     , bdSlot = \enc -> let refs = mbRefs (bind enc) in \i -> if Set.member i refs then SlotBorrowed else SlotOwned
     , bdConflicts = [i | (enc, lets) <- enclosedLets sm, let d = mbDecide (bind enc), (i, rhs) <- lets, Left _ <- [d i rhs]]
     }
   where
-    bind = letBinding bc pp takes sm
+    sm = segmentBody seg
+    bind = letBinding bc sp takes seg
 
 -- | When a member binds lets. 'BindBeforeModes' binds the segment as given,
 -- before modes are annotated or reads marked, so it is not run again; its
@@ -86,18 +88,18 @@ bindSegment bc pp takes sm =
 -- 'TakeModel' (OWN-5) and is given the plan, the take groups and the
 -- annotated, grouped segment with its parameter reads written.
 data BindStage
-  = BindBeforeModes (PoolPlan -> SerialManifold -> Binding)
-  | BindAfterParamReads TakeModel (PoolPlan -> FieldTakes -> SerialManifold -> Binding)
+  = BindBeforeModes (SegmentPlan -> Segment -> Binding)
+  | BindAfterParamReads TakeModel (SegmentPlan -> FieldTakes -> Segment -> Binding)
 
 -- | One form of a segment: its body with every transfer decided, the
--- manifold whose by-value form it is, its plan, what binding left unset
+-- manifold whose by-value form it is, its segment's plan, what binding left unset
 -- ('validateBound'), the binding's conflicts, and, for a member that binds
 -- after its parameter reads, where binding the decided body again would
 -- bind a let or set a loop's slots otherwise ('bindDrift').
 data Prepared = Prepared
   { prBody :: SerialManifold
   , prTwin :: Maybe Int
-  , prPlan :: PoolPlan
+  , prSegment :: SegmentPlan
   , prBound :: [Text]
   , prConflicts :: [Int]
   , prDrift :: [Text]
@@ -110,42 +112,50 @@ data Prepared = Prepared
 -- moves are off) and the transfer at every read decided. A binding after
 -- parameter reads is run again on the decided body, which must bind every
 -- let and set every slot as the first run did. 'lowerSegment' demotes the calls that cannot
--- take their by-value form once the decisions are validated.
-prepareForm :: MemberCaps -> PoolPlan -> Maybe Int -> SerialManifold -> Prepared
-prepareForm mc pp twin m0@(SerialManifold root _ _ _ _) =
-  Prepared
-    { prBody = decided
-    , prTwin = twin
-    , prPlan = pp
-    , prBound = validateBound lang bound
-    , prConflicts = bdConflicts binding
-    , prDrift = maybe [] (\r -> bindDrift lang decided (slotted (r decided))) rebind
-    }
+-- take their by-value form once the decisions are validated. A form whose
+-- bound, annotated, grouped or decided body is no 'Segment' is the faults
+-- 'resegment' names.
+prepareForm :: MemberCaps -> PoolPlan -> Maybe Int -> Segment -> Either [Text] Prepared
+prepareForm mc pp twin seg = do
+  (binding, bound, withReads, seeds, rebind) <- case mcBind mc of
+    BindBeforeModes bind -> do
+      let b = bind sp seg
+      m1 <- segmentBody <$> resegment lang seg (settle b {bdBody = annotated (bdBody b)})
+      let s = seedsIn m1
+      Right (b, m1, paramReads s m1, s, Nothing)
+    BindAfterParamReads model bind -> do
+      let moded = annotated m0
+          s = seedsIn moded
+      (grouped, groups) <-
+        if mcNoMoves mc
+          then Right (moded, mempty)
+          else takeGroups model sp s <$> resegment lang seg moded
+      withParams <- resegment lang seg (paramReads s grouped)
+      let b = bind sp groups withParams
+          m1 = settle b
+      Right (b, m1, m1, s, Just (bind sp groups))
+  let plan = letPlan (letModes (bdBody binding))
+      marked
+        | mcNoMoves mc = withReads
+        | otherwise = markLastReadsSeeded (lpAliases plan) seeds withReads
+      decided = decideReads mc pp marked
+  decidedSeg <- resegment lang seg decided
+  Right
+    Prepared
+      { prBody = decided
+      , prTwin = twin
+      , prSegment = sp
+      , prBound = validateBound lang bound
+      , prConflicts = bdConflicts binding
+      , prDrift = maybe [] (\r -> bindDrift lang decided (slotted (r decidedSeg))) rebind
+      }
   where
+    m0 = segmentBody seg
+    sp = segmentPlan pp seg
     lang = mcLang mc
     annotated = annotateModes (mcForms mc) pp twin
     slotted b = bindSlots (bdSlot b) (lentLoopIn lang pp) (bdBody b)
-    settle b = bindConds lang pp root (slotted b)
-    (binding, bound, withReads, seeds, rebind) = case mcBind mc of
-      BindBeforeModes bind ->
-        let b = bind pp m0
-            m1 = settle b {bdBody = annotated (bdBody b)}
-            s = seedsIn m1
-         in (b, m1, paramReads s m1, s, Nothing)
-      BindAfterParamReads model bind ->
-        let moded = annotated m0
-            s = seedsIn moded
-            (grouped, groups)
-              | mcNoMoves mc = (moded, mempty)
-              | otherwise = takeGroups model pp s moded
-            b = bind pp groups (paramReads s grouped)
-            m1 = settle b
-         in (b, m1, m1, s, Just (bind pp groups))
-    plan = letPlan (letModes (bdBody binding))
-    marked
-      | mcNoMoves mc = withReads
-      | otherwise = markLastReadsSeeded (lpAliases plan) (lpHeld plan) seeds withReads
-    decided = decideReads mc pp marked
+    settle b = bindConds lang sp (slotted b)
 
 -- | The parameters each native manifold of a segment owns, by manifold.
 seedsIn :: SerialManifold -> Int -> [Int]
@@ -188,22 +198,28 @@ memberCheckCaps mc pp =
 
 -- | What a member does with a segment's forms: lower the by-reference form,
 -- lower the by-value form of one manifold, and record faults, ownership
--- check violations and decisions left unset.
+-- check violations, decisions left unset and shape faults ('segmentOf',
+-- 'resegment').
 data SegmentLower m a b = SegmentLower
   { slRef :: Prepared -> SerialManifold -> m a
   , slTwin :: Prepared -> NativeManifold -> m b
   , slFaults :: [MorlocError] -> m ()
   , slViolations :: [Text] -> m ()
   , slUndecided :: [Text] -> m ()
+  , slShape :: [Text] -> m ()
   }
 
 -- | Lower a segment in every form its pool emits, given the manifolds an
 -- earlier segment already defined: each form prepared and decided, then
 -- the by-reference form lowered and each by-value form after it, each
--- checked (OWN-1, OWN-2). Nothing where a decision is left unset.
+-- checked (OWN-1, OWN-2). Nothing where the segment is no 'Segment' or a
+-- decision is left unset.
 lowerSegment :: (Monad m) => MemberCaps -> PoolPlan -> Set.Set Int -> SerialManifold -> SegmentLower m a b -> m (Maybe (a, [b]))
-lowerSegment mc pp before m0 sl =
-  case (concatMap prBound emitted, decided) of
+lowerSegment mc pp before m0 sl = case segmentOf lang m0 >>= prepared of
+  Left faults -> do
+    slShape sl faults
+    return Nothing
+  Right (refForm, twinForms) -> case (concatMap prBound emitted, decideForms lang prBody demote lentFaults refForm twinForms) of
     ([], Right ((ref, dRef), twins)) -> do
       recordForced (slFaults sl) (map (takeConflict lang) (nubOrd (concatMap prConflicts emitted)) <> map driftFault (nubOrd (concatMap prDrift emitted)))
       a <- slRef sl ref (decidedBody dRef)
@@ -213,16 +229,20 @@ lowerSegment mc pp before m0 sl =
     (bound, faults) -> do
       slUndecided sl (bound <> either id (const []) faults)
       return Nothing
+    where
+      emitted = refForm : twinForms
   where
     lang = mcLang mc
-    forms = segmentForms (mcForms mc) pp m0 (\pp' twin -> prepareForm mc pp' twin m0)
-    emitted = emittedForms before forms
-    decided = decideForms lang prBody demote lentFaults (sfRef forms) (drop 1 emitted)
-    demote p = demoteRefCalls (prPlan p) (mcArgOwn mc)
+    prepared seg =
+      let forms = segmentForms (mcForms mc) pp m0 (\pp' twin -> prepareForm mc pp' twin seg)
+       in case (sfRef forms, partitionEithers (drop 1 (emittedForms before forms))) of
+            (Right r, ([], ts)) -> Right (r, ts)
+            (r, (ls, _)) -> Left (either id (const []) r <> concat ls)
+    demote p = demoteRefCalls (spPool (prSegment p)) (mcArgOwn mc)
     lentFaults p
       | fcByValueLends (mcForms mc) = const []
-      | otherwise = lentCallFaults lang (prPlan p) (mcArgOwn mc)
-    check p d = checkForm (memberCheckCaps mc (prPlan p)) (prTwin p) (decidedBody d)
+      | otherwise = lentCallFaults lang (spPool (prSegment p)) (mcArgOwn mc)
+    check p d = checkForm (memberCheckCaps mc (spPool (prSegment p))) (prTwin p) (decidedBody d)
     twinForm (p, d) = do
       b <- case [nm | nm@(NativeManifoldM m _ _ form _) <- nativeManifoldsUnder (RSM (decidedBody d)), Just m == prTwin p, twinOf form] of
         (nm : _) -> slTwin sl p nm

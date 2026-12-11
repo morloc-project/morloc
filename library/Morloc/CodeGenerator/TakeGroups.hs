@@ -19,31 +19,34 @@ import qualified Data.Set as Set
 import Data.Text (Text)
 import Morloc.CodeGenerator.Grammars.Translator.Imperative (RNode (..), freshIndexAfter, keptIn, loopSlots, moveWalk, nativeManifoldsUnder, refersInto, rnodeChildren, rnodeLet, usesIndex, varIndex)
 import Morloc.CodeGenerator.Namespace
-import Morloc.CodeGenerator.Ownership (FieldTakes (..), ManifoldPlan (..), OwnCaps (..), PoolPlan (..), byValueOf, freshBase, lentOf, letMode, nativeLets, planNativeManifold, twoFormOf)
+import Morloc.CodeGenerator.SegmentShape (Segment, segmentBody)
+import Morloc.CodeGenerator.Ownership (FieldTakes (..), ManifoldPlan (..), OwnCaps (..), SegmentPlan, byValueOf, freshBase, lentOf, letMode, planNativeManifold, spPool, twoFormOf)
 
 -- | How a member whose take consumes the subject groups takes (OWN-5): its
 -- ownership caps and the `data` types the compiler generates.
 data TakeModel = TakeModel OwnCaps (TypeF -> Bool)
 
--- | The take groups of an annotated segment under plan @pp@, given the
+-- | The take groups of an annotated segment under its plan @sp@, given the
 -- parameters each manifold owns (@seeds@): the segment with each grouped
 -- run's lets normalized, and its field takes. A run
 -- groups only fields of a local its manifold owns, that no conditional or
 -- call lends and no loop carries, and only where the planner's take walk
 -- ('moveWalk') finds nothing naming the local after the run and no closure
 -- or @do@ block naming it (OWN-3).
-takeGroups :: TakeModel -> PoolPlan -> (Int -> [Int]) -> SerialManifold -> (SerialManifold, FieldTakes)
-takeGroups (TakeModel caps generated) pp seeds moded@(SerialManifold root _ _ _ _) =
+takeGroups :: TakeModel -> SegmentPlan -> (Int -> [Int]) -> Segment -> (SerialManifold, FieldTakes)
+takeGroups (TakeModel caps generated) sp seeds seg =
   fieldTakeGroups (freshBase pp) owns (ocCheap caps) generated keeps (isJust . lentOf pp) moded
   where
-    lentSources = Set.unions [as | (i, rhs) <- nativeLetsUnder (RSM moded), LetLent _ as <- [letMode pp root i rhs]]
+    pp = spPool sp
+    moded = segmentBody seg
+    lentSources = Set.unions [as | (i, rhs) <- nativeLetsUnder (RSM moded), LetLent _ as <- [letMode sp i rhs]]
     owns nm@(NativeManifoldM m _ _ _ _) =
-      let borrowed = mpBorrowed (planNativeManifold caps pp root nm)
+      let borrowed = mpBorrowed (planNativeManifold caps sp nm)
           lets = Set.fromList (map fst (nativeLetsUnder (RNM nm)))
-       in \boundOnce t ->
+       in \t ->
             Set.notMember t borrowed
               && Set.notMember t lentSources
-              && (t `elem` seeds m || (Set.member t lets && boundOnce t))
+              && (t `elem` seeds m || Set.member t lets)
               && Set.notMember t slots
     slots = loopSlots (RSM moded)
     keeps c = byValueOf pp c <> twoFormOf pp c
@@ -57,22 +60,17 @@ takeGroups (TakeModel caps generated) pp seeds moded@(SerialManifold root _ _ _ 
 -- alone. Returns the segment and its field takes. A fresh let's index is at
 -- least @base@; @lends m@ is whether manifold
 -- @m@ may lend its result (OWN-8).
-fieldTakeGroups :: Int -> (NativeManifold -> (Int -> Bool) -> Int -> Bool) -> (TypeF -> Bool) -> (TypeF -> Bool) -> (Int -> Set.Set Int) -> (Int -> Bool) -> SerialManifold -> (SerialManifold, FieldTakes)
+fieldTakeGroups :: Int -> (NativeManifold -> Int -> Bool) -> (TypeF -> Bool) -> (TypeF -> Bool) -> (Int -> Set.Set Int) -> (Int -> Bool) -> SerialManifold -> (SerialManifold, FieldTakes)
 fieldTakeGroups base owns isCheap generated keeps lends sm = (sm', foldMap snd (Map.elems rewritten))
   where
     natives = nativeManifoldsUnder (RSM sm)
-    sites = Map.fromListWith (+) [(m, 1 :: Int) | NativeManifoldM m _ _ _ _ <- natives]
-    single (NativeManifoldM m _ _ _ _) = Map.lookup m sites == Just 1
-    bindCounts = Map.fromListWith (+) [(i, 1 :: Int) | (i, _) <- nativeLets sm]
-    boundOnce i = Map.lookup i bindCounts == Just 1
     g0 = max base (freshIndexAfter (RSM sm))
     bases = Map.fromList (snd (mapAccumL (\k (NativeManifoldM m _ _ _ e) -> (k + length (nativeLetsUnder (RN e)), (m, k))) g0 natives))
     rewritten =
       Map.fromList
         [ (m, (e', gs))
         | nm@(NativeManifoldM m _ _ _ e) <- natives
-        , single nm
-        , let scope = RunScope (owns nm boundOnce) (nativeLetsUnder (RN e))
+        , let scope = RunScope (owns nm) (nativeLetsUnder (RN e))
               (e', (_, gs)) = CMS.runState (rewrite scope id e) (Map.findWithDefault g0 m bases, mempty)
         ]
     outermost = defaultValue {gateNativeManifold = const False}
@@ -124,7 +122,6 @@ fieldTakeGroups base owns isCheap generated keeps lends sm = (sm', foldMap snd (
       guard (generated tf)
       guard (length members >= 2)
       guard (length (nubOrd [f | (_, f, _) <- members]) == length members)
-      guard (all (\(j, _, _) -> boundOnce j || j >= g0) members)
       guard (all accepted members)
       guard (isJust (moveWalk False keeps lends names Nothing t k False (RN e')))
       return (TakeGroup t tf arm [(j, f) | (j, f, _) <- members])
@@ -140,7 +137,6 @@ fieldTakeGroups base owns isCheap generated keeps lends sm = (sm', foldMap snd (
         , f' == f
         , IntrinsicN _ _ _ (v : _) <- [rhs]
         , generated (typeFof v)
-        , boundOnce j
         , keptIn keeps j (RN e')
         ]
 

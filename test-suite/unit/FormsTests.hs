@@ -20,7 +20,8 @@ import Morloc.CodeGenerator.LetSyntax
 import Morloc.CodeGenerator.Namespace
 import Morloc.CodeGenerator.Sinks (SinkCaps (..))
 import Morloc.CodeGenerator.ReadOwn (decideTransfers, validateBound, validateDecided)
-import Morloc.CodeGenerator.Ownership (CondLet (..), LentResult (..), ManifoldSig (..), PoolPlan (..), byValueMap, emptyPoolPlan, manifoldSigs, twoFormOf)
+import Morloc.CodeGenerator.Ownership (CondLet (..), LentResult (..), ManifoldSig (..), PoolPlan (..), SegmentLets (..), byValueMap, emptyPoolPlan, manifoldSigs, segmentPlan, twoFormOf)
+import Morloc.CodeGenerator.SegmentShape (segmentOf)
 import Morloc.Language (makeLang)
 import Morloc.Data.Zip (zipSame)
 import Morloc.CodeGenerator.Pools.CAbi.Members.Cpp (CppGetScope (..), cppArgRules)
@@ -195,8 +196,10 @@ condCases =
     body = ifN ty (letVarN ty 1 KeptRead) (nativeLetN 11 (letVarN ty 1 KeptRead) (letVarN ty 11 KeptRead)) (letVarN ty 1 KeptRead)
     seg2 r = SerialManifold 1 lang (ManifoldFull []) HeadManifoldFormLocalRoot (nativeLetS 30 (ManN (NativeManifoldM 2 lang (Modes FormRef [] r []) (ManifoldFull []) body)) (ReturnS (LetVarS Nothing 0)))
     lentPlan m = emptyPoolPlan {ppSigs = manifoldSigs Map.empty Map.empty Map.empty (Map.singleton m (LentResult [] ty [] (Set.singleton 11) (Set.singleton (Set.singleton 11)) Set.empty))}
-    condPlan = emptyPoolPlan {ppCondLets = Map.singleton (1, 30) (CondLet (Set.singleton 1) ty (Set.singleton (Set.singleton 11)) (Set.fromList [1, 11]) Set.empty)}
-    modesIn r plan = found (RSM (bindConds "C++" plan 1 (seg2 r)))
+    condPlan = emptyPoolPlan {ppSegments = Map.singleton (1, False) mempty {sgCondLets = Map.singleton 30 (CondLet (Set.singleton 1) ty (Set.singleton (Set.singleton 11)) (Set.fromList [1, 11]) Set.empty)}}
+    modesIn r plan = case segmentOf "C++" (seg2 r) of
+      Right s -> found (RSM (bindConds "C++" (segmentPlan plan s) (seg2 r)))
+      Left fs -> error (show fs)
     found n = case n of
       RN (IfNC _ cm _ _ _) -> cm : concatMap found (rnodeChildren n)
       _ -> concatMap found (rnodeChildren n)
@@ -291,11 +294,11 @@ callCases =
         validateDecided "C++" (SerialManifold 1 lang (ManifoldFull []) HeadManifoldFormLocalRoot (NativeLetBS 20 (Bind LetCopy) (ManN (NativeManifoldM 2 lang (Modes FormRef [] ResultOwned []) (ManifoldFull []) (moved 14))) (ReturnS (LetVarS Nothing 0)))) @?= []
     , testCase "a let index bound in both branches of a manifold is reported" $
         validateDecided "C++" (dupRoot (TKeep, TKeep))
-          @?= ["C++: let n30 is bound in more than one place, in manifolds [2,2]", "C++ manifold m2: n30 names 2 locals"]
+          @?= ["C++ manifold m2: n30 names 2 locals"]
     , testCase "a let index bound in two manifolds of a segment is reported" $
-        validateDecided "C++" (segRoot 20 (ManN (inner 20))) @?= ["C++: let n20 is bound in more than one place, in manifolds [1,2]"]
-    , testCase "a manifold reached twice in a segment binds its lets once" $
-        validateDecided "C++" (segRoot 21 (NativeLetBN 22 (Bind LetCopy) (ManN (inner 23)) (ManN (inner 23)))) @?= []
+        validateDecided "C++" (segRoot 20 (ManN (inner 20))) @?= ["C++: local n20 is bound in more than one place, in manifolds s1, m2"]
+    , testCase "a manifold reached twice in a segment is reported" $
+        validateDecided "C++" (segRoot 21 (NativeLetBN 22 (Bind LetCopy) (ManN (inner 23)) (ManN (inner 23)))) @?= ["C++: manifold m2 is reached at more than one site in one segment"]
     , testCase "deciding a manifold that binds an index twice leaves its reads unset" $
         [o | LetVarON _ 30 _ o <- readsOf (decideTransfers "C++" (const False) (SinkCaps (\_ _ -> Set.empty) (const True) (const False)) (\_ _ _ _ _ _ _ -> TMove) (\_ _ _ _ -> []) (dupRoot (TUnset, TUnset)))]
           @?= [TUnset, TUnset]
