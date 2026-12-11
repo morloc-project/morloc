@@ -19,26 +19,11 @@ import qualified Data.Set as Set
 import Data.Text (Text)
 import Morloc.CodeGenerator.Grammars.Translator.Imperative (RNode (..), freshIndexAfter, keptIn, loopSlots, moveWalk, nativeManifoldsUnder, refersInto, rnodeChildren, rnodeLet, usesIndex, varIndex)
 import Morloc.CodeGenerator.Namespace
-import Morloc.CodeGenerator.Ownership (ManifoldPlan (..), OwnCaps (..), PoolPlan (..), byValueOf, freshBase, lentOf, letMode, nativeLets, planNativeManifold, twoFormOf)
+import Morloc.CodeGenerator.Ownership (FieldTakes (..), ManifoldPlan (..), OwnCaps (..), PoolPlan (..), byValueOf, freshBase, lentOf, letMode, nativeLets, planNativeManifold, twoFormOf)
 
 -- | How a member whose take consumes the subject groups takes (OWN-5): its
 -- ownership caps and the `data` types the compiler generates.
 data TakeModel = TakeModel OwnCaps (TypeF -> Bool)
-
--- | The field takes a member makes (OWN-5): the groups, each under its
--- first let, and the lets of a kept field taken alone out of a fresh let
--- a group binds.
-data FieldTakes = FieldTakes
-  { ftGroups :: Map.Map Int TakeGroup
-  , ftAlone :: Set.Set Int
-  }
-  deriving (Show, Eq)
-
-instance Semigroup FieldTakes where
-  FieldTakes a b <> FieldTakes c d = FieldTakes (a <> c) (b <> d)
-
-instance Monoid FieldTakes where
-  mempty = FieldTakes Map.empty Set.empty
 
 -- | The take groups of an annotated segment under plan @pp@, given the
 -- parameters each manifold owns (@seeds@): the segment with each grouped

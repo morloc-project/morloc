@@ -15,6 +15,7 @@ module Morloc.CodeGenerator.LetBind
   , bindLetsN
   , letBinds
   , enclosedLets
+  , ownLets
   , letModes
   , unboundLets
   , boundMode
@@ -82,19 +83,23 @@ letBinds sm = go (RSM sm)
 -- | Every manifold under a segment with the native lets of its own body,
 -- nested manifolds aside: what 'bindLets' gives @decide@.
 enclosedLets :: SerialManifold -> [(Enclosing, [(Int, NativeExpr)])]
-enclosedLets sm = manifold (RSM sm)
+enclosedLets sm = [(enc, ownLets enc) | enc <- go (RSM sm)]
   where
-    manifold n = case n of
-      RSM s@(SerialManifold _ _ _ _ e) -> body (InSerial s) [RS e]
-      RNM nm@(NativeManifoldM _ _ _ _ e) -> body (InNative nm) [RN e]
-      _ -> concatMap manifold (rnodeChildren n)
-    body enc ns =
-      let (lets, nested) = foldMap within ns
-       in (enc, lets) : nested
+    go n = case n of
+      RSM s -> InSerial s : concatMap go (rnodeChildren n)
+      RNM nm -> InNative nm : concatMap go (rnodeChildren n)
+      _ -> concatMap go (rnodeChildren n)
+
+-- | The native lets of a manifold's own body, nested manifolds aside.
+ownLets :: Enclosing -> [(Int, NativeExpr)]
+ownLets enc = case enc of
+  InSerial (SerialManifold _ _ _ _ e) -> within (RS e)
+  InNative (NativeManifoldM _ _ _ _ e) -> within (RN e)
+  where
     within n = case n of
-      RSM _ -> ([], manifold n)
-      RNM _ -> ([], manifold n)
-      _ -> ([(i, rhs) | (i, rhs, _) <- letHere n], []) <> foldMap within (rnodeChildren n)
+      RSM _ -> []
+      RNM _ -> []
+      _ -> [(i, rhs) | (i, rhs, _) <- letHere n] <> concatMap within (rnodeChildren n)
 
 letHere :: RNode -> [(Int, NativeExpr, Bind)]
 letHere n = case n of

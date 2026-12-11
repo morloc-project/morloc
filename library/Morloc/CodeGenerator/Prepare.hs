@@ -16,6 +16,7 @@ module Morloc.CodeGenerator.Prepare
   ( MemberCaps (..)
   , BindStage (..)
   , Binding (..)
+  , bindSegment
   , Prepared (..)
   , prepareForm
   , memberCheckCaps
@@ -29,13 +30,13 @@ import Data.Text (Text)
 import GHC.Stack (HasCallStack, callStack)
 import Morloc.CodeGenerator.Forms (FormCaps (..), SegmentForms (..), annotateModes, bindConds, demoteRefCalls, emittedForms, lentCallFaults, lentLoopIn, ownedParams, segmentForms)
 import Morloc.CodeGenerator.Grammars.Translator.Imperative (RNode (..), markLastReadsSeeded, nativeManifoldsUnder, paramReads)
-import Morloc.CodeGenerator.LetBind (Enclosing, bindDrift, bindSlots, letModes)
+import Morloc.CodeGenerator.LetBind (Enclosing, bindDrift, bindLets, bindSlots, enclosedLets, letModes)
 import Morloc.CodeGenerator.Namespace
-import Morloc.CodeGenerator.Ownership (LetPlan (..), PoolPlan, letPlan, twoFormOf)
+import Morloc.CodeGenerator.Ownership (BindCaps, FieldTakes, LetPlan (..), ManifoldBinding (..), PoolPlan, letBinding, letPlan, twoFormOf)
 import Morloc.CodeGenerator.OwnershipCheck (CheckCaps (..), checkForm)
 import Morloc.CodeGenerator.ReadOwn (decideForms, decideTransfers, decidedBody, validateBound)
 import Morloc.CodeGenerator.Sinks (SinkCaps, movesAt)
-import Morloc.CodeGenerator.TakeGroups (FieldTakes, TakeModel (..), takeGroups)
+import Morloc.CodeGenerator.TakeGroups (TakeModel (..), takeGroups)
 import Morloc.Data.Doc (pretty, (<+>))
 import Morloc.Data.Zip (zipWithSame)
 import Morloc.Monad (compilerBugMsg)
@@ -66,6 +67,18 @@ data Binding = Binding
   , bdSlot :: Enclosing -> Int -> SlotMode
   , bdConflicts :: [Int]
   }
+
+-- | A segment bound by 'letBinding' under @bc@, plan @pp@ and field takes
+-- @takes@.
+bindSegment :: BindCaps -> PoolPlan -> FieldTakes -> SerialManifold -> Binding
+bindSegment bc pp takes sm =
+  Binding
+    { bdBody = bindLets (\enc -> let d = mbDecide (bind enc) in \i rhs -> either id id (d i rhs)) sm
+    , bdSlot = \enc -> let refs = mbRefs (bind enc) in \i -> if Set.member i refs then SlotBorrowed else SlotOwned
+    , bdConflicts = [i | (enc, lets) <- enclosedLets sm, let d = mbDecide (bind enc), (i, rhs) <- lets, Left _ <- [d i rhs]]
+    }
+  where
+    bind = letBinding bc pp takes sm
 
 -- | When a member binds lets. 'BindBeforeModes' binds the segment as given,
 -- before modes are annotated or reads marked, so it is not run again; its

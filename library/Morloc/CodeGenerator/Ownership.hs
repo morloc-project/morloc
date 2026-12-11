@@ -44,6 +44,7 @@ module Morloc.CodeGenerator.Ownership
   , loopCarriedIdsSM
   , planNativeManifold
   , planNativeManifoldWith
+  , borrowedIn
   , letMode
   , armRelease
   , unchangedSlot
@@ -51,6 +52,12 @@ module Morloc.CodeGenerator.Ownership
   , LetPlan (..)
   , letPlan
   , nativeLets
+  , FieldTakes (..)
+  , takeMembers
+  , BindCaps (..)
+  , RefModel (..)
+  , ManifoldBinding (..)
+  , letBinding
   ) where
 
 import Morloc.Data.Zip (indexed)
@@ -59,6 +66,7 @@ import Morloc.Data.Doc (pretty, render, (<+>))
 import qualified Morloc.Data.Text as MT
 import Morloc.Monad (compilerBugMsg)
 import Data.Foldable (asum, toList)
+import qualified Data.Map.Lazy as LazyMap
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Morloc.CodeGenerator.Grammars.Translator.Imperative
@@ -78,6 +86,7 @@ import Morloc.CodeGenerator.Grammars.Translator.Imperative
   )
 import Morloc.CodeGenerator.Namespace
 import Morloc.CodeGenerator.LetSyntax
+import Morloc.CodeGenerator.LetBind (Enclosing (..), enclosedLets, ownLets)
 import Morloc.CodeGenerator.Projection
 import Morloc.CodeGenerator.Grammars.Common (capturesNothing, foldFnPositions)
 
@@ -1033,6 +1042,12 @@ planSerialManifold caps pp sm@(SerialManifold _ _ form _ _) =
 planNativeManifold :: OwnCaps -> PoolPlan -> NativeManifold -> ManifoldPlan
 planNativeManifold caps pp nm@(NativeManifold m _ form _) = planNativeManifoldWith caps pp (byValueIndices pp m form) nm
 
+-- | The borrows of a manifold's plan (OWN-6).
+borrowedIn :: OwnCaps -> PoolPlan -> Enclosing -> Set.Set Int
+borrowedIn caps pp enc = case enc of
+  InSerial sm -> mpBorrowed (planSerialManifold caps pp sm)
+  InNative nm -> mpBorrowed (planNativeManifold caps pp nm)
+
 -- | 'planNativeManifold' given the parameters the manifold takes by value.
 planNativeManifoldWith :: OwnCaps -> PoolPlan -> Set.Set Int -> NativeManifold -> ManifoldPlan
 planNativeManifoldWith caps pp byValue nm@(NativeManifold _ _ form _) =
@@ -1131,3 +1146,191 @@ loopCarriedIdsSM (SerialManifold _ _ _ _ se) = go se
     go (CacheBodyS _ _ _ _ _ x) = go x
     go (DebugWrapS _ _ _ x) = go x
     go _ = Set.empty
+
+-- | The field takes a member makes (OWN-5): the groups, each under its
+-- first let, and the lets of a kept field taken alone out of a fresh let
+-- a group binds.
+data FieldTakes = FieldTakes
+  { ftGroups :: Map.Map Int TakeGroup
+  , ftAlone :: Set.Set Int
+  }
+  deriving (Show, Eq)
+
+instance Semigroup FieldTakes where
+  FieldTakes a b <> FieldTakes c d = FieldTakes (a <> c) (b <> d)
+
+instance Monoid FieldTakes where
+  mempty = FieldTakes Map.empty Set.empty
+
+-- | The lets a group of @takes@ takes with its first let.
+takeMembers :: FieldTakes -> Set.Set Int
+takeMembers takes = ftAlone takes <> Set.fromList [i | g <- Map.elems (ftGroups takes), (i, _) <- tgMembers g]
+
+-- | What a member's representation decides about binding a let.
+data BindCaps = BindCaps
+  { bcOwn :: OwnCaps
+  , bcCopies :: TypeF -> Bool
+  -- ^ a type a let always copies
+  , bcTakes :: NativeExpr -> Bool
+  -- ^ whether the member can take the part a planned take projects
+  , bcHandle :: TypeF -> Bool
+  -- ^ a type whose getter fields are borrowed rather than taken
+  , bcRefs :: RefModel
+  }
+
+-- | Which locals a member holds as references (OWN-6).
+data RefModel
+  = RefsOfPlan
+  -- ^ 'refsIn'
+  | RefsOfPlaces
+  -- ^ 'placeRefs', and the projections the plan neither copies nor takes
+
+-- | The borrows of a manifold's plan, less the group members a native
+-- manifold binds (OWN-5, OWN-6).
+refsIn :: OwnCaps -> PoolPlan -> Set.Set Int -> Enclosing -> Set.Set Int
+refsIn caps pp members enc = case enc of
+  InSerial _ -> borrowedIn caps pp enc
+  InNative _ -> borrowedIn caps pp enc `Set.difference` Set.intersection members (Set.fromList (map fst (ownLets enc)))
+
+-- | The by-reference parameters of a manifold, and the slots of its own
+-- loops that start from one and that no continue changes (OWN-3, OWN-7).
+placeRefs :: OwnCaps -> PoolPlan -> Enclosing -> Set.Set Int
+placeRefs caps pp enc = params <> Set.unions (map slots (rnodeChildren (enclosingNode enc)))
+  where
+    params = case enc of
+      InNative (NativeManifoldM m _ _ form _) -> Set.fromList [i | Arg i _ <- typeMofForm form] `Set.difference` byValueIndices pp m form
+      InSerial (SerialManifold _ _ form _ _) -> borrowedIndicesOfForm caps form
+    slots n = case n of
+      RNM _ -> Set.empty
+      RSM _ -> Set.empty
+      RN (LoopNS _ _ starts body) ->
+        Set.fromList
+          [ i
+          | (i, start) <- starts
+          , maybe False (`Set.member` params) (varIx start)
+          , all (maybe True (unchangedSlot i) . lookup i) (continuesOf body)
+          ]
+          <> Set.unions (map slots (rnodeChildren n))
+      _ -> Set.unions (map slots (rnodeChildren n))
+
+continuesOf :: LoopBody NativeExpr SerialExpr b -> [[(Int, NativeExpr)]]
+continuesOf b = case b of
+  LoopIf _ t f -> continuesOf t <> continuesOf f
+  LoopNLetB _ _ _ r -> continuesOf r
+  LoopSLet _ _ r -> continuesOf r
+  LoopBase _ -> []
+  LoopContinue xs -> [xs]
+
+-- | The projection lets of a manifold's own body whose subject is a let or
+-- loop slot of that body (not in @lent@) or a by-value parameter (OWN-5,
+-- OWN-7).
+ownedProjections :: PoolPlan -> Set.Set Int -> Enclosing -> Set.Set Int
+ownedProjections pp lent enc = Set.unions (map (go own0) (rnodeChildren (enclosingNode enc)))
+  where
+    own0 = case enc of
+      InNative (NativeManifoldM m _ _ form _) -> byValueIndices pp m form
+      InSerial _ -> Set.empty
+    go own n = case n of
+      RNM _ -> Set.empty
+      RSM _ -> Set.empty
+      RN (LoopNS _ _ starts _) ->
+        let own' = own <> (Set.fromList (map fst starts) `Set.difference` lent)
+         in Set.unions (map (go own') (rnodeChildren n))
+      RS (LoopS _ ids _) ->
+        Set.unions (map (go (own <> Set.fromList ids)) (rnodeChildren n))
+      _ -> case rnodeLet n of
+        Just (k, rhs, body) ->
+          let here = [k | RN e <- [rhs], Just v <- [takeSubjectOf e], Just j <- [varIx v], Set.member j own]
+           in Set.fromList here <> go own rhs <> go (Set.insert k own) body
+        Nothing -> Set.unions (map (go own) (rnodeChildren n))
+
+-- | The value a take let projects a part of: a getter's receiver, a list
+-- element's list, or a constructor field's subject (OWN-5).
+takeSubjectOf :: NativeExpr -> Maybe NativeExpr
+takeSubjectOf e = case e of
+  PatN _ (PatGet _ [] (NativeArgExpr v)) -> Just v
+  IntrinsicN _ IntrListElem _ (v : _) -> Just v
+  IntrinsicN _ IntrCtorField _ (IntrinsicN _ IntrListElem _ (v : _) : _) -> Just v
+  IntrinsicN _ IntrCtorField _ (v : _) -> Just v
+  _ -> Nothing
+
+-- | How a member binds the lets of one manifold: the locals it holds as
+-- references, and the decision for a let, 'Left' for a compiler bug.
+data ManifoldBinding = ManifoldBinding
+  { mbRefs :: Set.Set Int
+  , mbDecide :: Int -> NativeExpr -> Either LetMode LetMode
+  }
+
+-- | How the lets of each manifold of a segment bind (OWN-5, OWN-6).
+letBinding :: BindCaps -> PoolPlan -> FieldTakes -> SerialManifold -> Enclosing -> ManifoldBinding
+letBinding bc pp takes m0@(SerialManifold root _ _ _ _) = bindingOf
+  where
+    members = takeMembers takes
+    segLets = enclosedLets m0
+    encs = map fst segLets
+    once = Map.keysSet (Map.filter (== (1 :: Int)) (Map.fromListWith (+) [(i, 1) | (_, lets) <- segLets, (i, _) <- lets]))
+    sites = Map.fromListWith (+) [(enclosingKey e, 1 :: Int) | e <- encs]
+    cached = Map.fromList [(k, build e) | e <- encs, let k = enclosingKey e, Map.lookup k sites == Just 1]
+    bindingOf enc = fromMaybe (build enc) (Map.lookup (enclosingKey enc) cached)
+    build enc = ManifoldBinding refs decideHere
+      where
+        refs = case bcRefs bc of
+          RefsOfPlan -> refsIn (bcOwn bc) pp members enc
+          RefsOfPlaces -> placeRefs (bcOwn bc) pp enc
+        scoped = ownedProjections pp refs enc
+        rhss = Map.fromListWith (flip (<>)) [(i, [rhs]) | (i, rhs) <- ownLets enc]
+        here = LazyMap.fromList [(i, decide i rhs) | (i, [rhs]) <- Map.toList rhss]
+        decideHere i rhs = fromMaybe (decide i rhs) (Map.lookup i here)
+        bound j = either id id <$> Map.lookup j here
+        ownsAll = LazyMap.fromList [(j, not (any (lends . either id id . decideHere j) rs)) | (j, rs) <- Map.toList rhss]
+        decide i rhs
+          | Set.member i (ftAlone takes) = taken (TakeOne ReleaseArm)
+          | Just g <- Map.lookup i (ftGroups takes) = taken (TakeFirst g)
+          | Set.member i members = taken TakeMember
+          | bcCopies bc (typeFof rhs), planned /= LetCopy = Right LetCopy
+          | LetLent {} <- planned = Right planned
+          | LetTake t <- planned, bcTakes bc rhs, owned = taken t
+          | planned == LetBorrow, elemField, owned = taken (TakeOne (armRelease pp root i))
+          | isRef = Right LetBorrow
+          | otherwise = Right LetCopy
+          where
+            planned = letMode pp root i rhs
+            isRef = case bcRefs bc of
+              RefsOfPlan -> Set.member i refs
+              RefsOfPlaces -> case planned of
+                LetBorrow -> True
+                LetTake _ -> True
+                _ -> Set.member i once && maybe False (\j -> maybe (Set.member j refs) (== LetBorrow) (bound j)) (varIx (letValue rhs))
+            owned = case takeSubjectOf rhs of
+              Just v
+                | Just j <- varIx v
+                , not (getter && bcHandle bc (typeFof v)) ->
+                    case bcRefs bc of
+                      RefsOfPlan -> Set.notMember j refs
+                      RefsOfPlaces -> Set.member i scoped && subjectOwned j
+              _ -> False
+            subjectOwned j = fromMaybe (Set.notMember j refs) (Map.lookup j ownsAll)
+            getter = case rhs of
+              PatN _ (PatGet _ [] _) -> True
+              _ -> False
+            elemField = case rhs of
+              IntrinsicN _ IntrCtorField _ (IntrinsicN _ IntrListElem _ _ : _) -> ocTakesElems (bcOwn bc) && Set.member (root, i) (ppTakes pp)
+              _ -> False
+            taken t = case (planned, bcRefs bc) of
+              (LetLent {}, _) -> Left planned
+              (_, RefsOfPlan) | Set.member i refs -> Left LetBorrow
+              _ -> Right (LetTake t)
+        lends LetBorrow = True
+        lends (LetLent _ _) = True
+        lends _ = False
+
+enclosingNode :: Enclosing -> RNode
+enclosingNode enc = case enc of
+  InSerial sm -> RSM sm
+  InNative nm -> RNM nm
+
+-- | A manifold's identity within a segment: its kind and index.
+enclosingKey :: Enclosing -> Either Int Int
+enclosingKey enc = case enc of
+  InSerial (SerialManifold m _ _ _ _) -> Left m
+  InNative (NativeManifoldM m _ _ _ _) -> Right m

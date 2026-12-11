@@ -44,20 +44,18 @@ same name sees what was taken.
   flush. Needs a reproduction (a same-pool serial recursion in C++ whose
   callee returns an argument) before changing who releases it.
 
-- **How a let binds is decided in three layers.** [read, 2026-11-30]
-  Ownership.hs letMode is refined by each member's binding pass
-  (cppBindLets in Cpp.hs, rustBindLets in Rust.hs), which sets the Bind
-  of every native let before lowering; C++ adds a take
-  letMode calls a borrow (a constructor field of a list element), Rust
-  turns every borrow outside its refs into a copy. What a projection or
-  take subject is, is computed about six times with different answers
-  (Imperative.hs getterOf ~2343-2362, letMode, borrowPlan.takeSubject
-  ~977-984, baseVar/deepVar/varIx/letSources, OwnershipCheck
-  projectionBase/projectionRoot/ctorField/getterField). takeSubject misses
-  a constructor field of a bound parameter, a list element and a field of
-  a list element, all takes the members produce, so the afterTake filter
-  on owned parts can miss them and a reference into a by-value parameter
-  or list could outlive a take of its root (OWN-1) [speculative].
+- **What a take subject is, is computed about six times.** [read,
+  2026-11-30] Each let's binding is decided by one function,
+  Ownership.letBinding (letMode refined by a member's BindCaps), but what
+  a projection or take subject is, is still computed with different
+  answers (Imperative.hs getterOf, letMode, borrowPlan.takeSubject,
+  Ownership.takeSubjectOf, baseVar/deepVar/varIx/letSources,
+  OwnershipCheck projectionBase/projectionRoot/ctorField/getterField).
+  takeSubject misses a constructor field of a bound parameter, a list
+  element and a field of a list element, all takes letBinding produces
+  for C++, so the afterTake filter on owned parts can miss them and a
+  reference into a by-value parameter or list could outlive a take of its
+  root (OWN-1) [speculative].
 - **A lent conditional is found by its key.** [read, 2026-12-10] OWN-10.
   Forms.bindConds sets each conditional's CondMode by looking up condKey,
   the let indices inside it, in the clIfs of the segment's conditional
@@ -107,7 +105,7 @@ same name sees what was taken.
   `Outer (Inner a b) c` beside borrowed `a`, `b`, and a field of a list
   element, keyed by its field index alone, is never taken.
 - **What a projection of a variable is, is decided by about 21 matchers.**
-  [read, 2026-12-08] Extends "How a let binds is decided in three layers".
+  [read, 2026-12-08] Extends "What a take subject is, is computed about six times".
   The planner and checker now read every projection through
   Projection.hs (one matcher, `outerStep`); the per-site predicates over
   its steps still disagree as below (full list in tier2-B-impl-log.md,
@@ -127,9 +125,3 @@ same name sees what was taken.
   1, C++ 0) and where C++ takes a nested field of a let built by a
   conditional (nestFreshTwice: Rust 4, C++ 3); C++ copies a data arm's
   payload of such a let where Rust takes it (condOnce: C++ 1, Rust 0).
-- **A by-value plan gives every manifold of the segment the twin's
-  parameters.** [read, 2026-12-10] OWN-7. Under a by-value plan,
-  `cppSegment`'s segment-wide `params` gains the twin's parameter indices
-  for every manifold in the segment, not only the twin. Only the twin's
-  body is emitted and checked from such a form, so no wrong output is
-  known; the set should be per manifold.

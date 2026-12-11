@@ -20,8 +20,7 @@ include paths, struct generation, and template instantiation.
 -}
 module Morloc.CodeGenerator.Pools.CAbi.Members.Cpp
   ( translate
-  , cppBindLets
-  , cppSegment
+  , cppBindCaps
   , cppLang
   , cppPartOwn
   , cppArgRules
@@ -63,14 +62,11 @@ import Morloc.CodeGenerator.Grammars.Translator.Imperative
   , FoldFn (..)
   , buildProgramM
   , defaultFoldRules
-  , loopSlots
   , nativeManifoldsUnder
   , RNode (..)
-  , rnodeChildren
   , varIndex
   , nativeArgTypeF
   , projectionRead
-  , rnodeLet
   , expandDeserialize
   , expandSerialize
   , nativeToWire
@@ -86,9 +82,9 @@ import qualified Morloc.LangRegistry as LR
 import Morloc.CodeGenerator.Namespace
 import Morloc.CodeGenerator.Infer (declaredDataNames)
 import Morloc.CodeGenerator.Forms (ArgOwnRules (..), FormCaps (..), callArgOwn, callForm, formModes, formResult, modesOf, paramModesOf, twinPositions)
-import Morloc.CodeGenerator.LetBind (slotModes, bindLets, boundMode, letBinds)
-import Morloc.CodeGenerator.Ownership (armLend, armValue, unrenderedArm, condLendOf, condParts, leafLendsIn, CondLet (..), LentResult (..), ManifoldSig (..), OwnCaps (..), PoolPlan (..), byValueIndices, lentOf, twoFormOf, lentResults, sigOf, lendable, changedSlots, unchangedSlot, emptyPoolPlan, letMode, letValue, planPool, armRelease)
-import Morloc.CodeGenerator.Prepare (Binding (..), BindStage (..), MemberCaps (..), Prepared (..), SegmentLower (..), lowerSegment)
+import Morloc.CodeGenerator.LetBind (slotModes, boundMode)
+import Morloc.CodeGenerator.Ownership (BindCaps (..), RefModel (..), armLend, armValue, unrenderedArm, condLendOf, condParts, leafLendsIn, CondLet (..), LentResult (..), ManifoldSig (..), OwnCaps (..), PoolPlan (..), lentOf, twoFormOf, lentResults, lendable, changedSlots, emptyPoolPlan, planPool)
+import Morloc.CodeGenerator.Prepare (BindStage (..), MemberCaps (..), Prepared (..), SegmentLower (..), bindSegment, lowerSegment)
 import Morloc.CodeGenerator.Sinks (SinkCaps, planSinkCaps)
 import Morloc.CodeGenerator.ReadOwn (readTransfer, transferOrFail)
 import Morloc.CodeGenerator.GenDefs (DataDef (..), Disagreement (..), Extras (..), GenDef (..), extraDefs, noExtras, typeNamesIn, carriedTemplateArgs, dataDefs, dataNamesIn, nativeDataParams, RecordUse, disagreements, fieldDiffersText, inPoolSerialASTs, placeTypes, genDefs, instantiate, nativeParam, nativeParams, paramOf, recordUses, depNamespaces, nameRoot)
@@ -1228,78 +1224,6 @@ tupleKey i v = [idoc|std::get<#{pretty i}>(#{v})|]
 
 recordAccess :: MDoc -> MDoc -> MDoc
 recordAccess record field = record <> "." <> field
-
--- | What binding a segment's lets depends on besides the pool plan: its
--- top-level manifold, the parameters its manifolds take by value, the loop
--- slots that refer to what they start from, the parameters taken by
--- reference, and the projection lets whose subject the manifold they are in
--- owns (a let, a loop slot it owns or a parameter it takes by value).
-data CppSegment = CppSegment
-  { csRoot :: Int
-  , csByValue :: Map.Map Int (Set.Set Int)
-  , csParams :: Set.Set Int
-  , csBorrowed :: Set.Set Int
-  , csLent :: Set.Set Int
-  , csScoped :: Set.Set Int
-  }
-
-cppSegment :: PoolPlan -> SerialManifold -> CppSegment
-cppSegment pp m0@(SerialManifold root _ _ _ _) =
-  CppSegment
-    { csRoot = root
-    , csByValue = byValue
-    , csParams = params
-    , csBorrowed = borrowed
-    , csLent = Set.fromList [i | NativeManifoldM _ _ _ form _ <- nativeManifoldsUnder (RSM m0), Arg i _ <- typeMofForm form] `Set.difference` params
-    , csScoped = scopedTakes (byValueIndices pp) borrowed (RSM m0)
-    }
-  where
-    byValue = Map.fromListWith Set.intersection [(m, byValueIndices pp m form) | NativeManifoldM m _ _ form _ <- nativeManifoldsUnder (RSM m0), isJust (msByValue (sigOf pp m))]
-    params = Set.unions (Map.elems byValue) `Set.difference` loopSlots (RSM m0)
-    borrowed = borrowedSlots params (RSM m0)
-
--- | Bind every native let of a segment as C++ does: 'letMode', except that
--- a scalar (@scalar@) is always copied, as a reference to one saves
--- nothing; a let bound once naming a reference is a reference too (OWN-2);
--- and a take out of a value the frame does not own, or a field of a
--- handle (@handle@), is a reference, as a move out of it would copy it.
-cppBindLets :: (TypeF -> Bool) -> (TypeF -> Bool) -> PoolPlan -> CppSegment -> SerialManifold -> SerialManifold
-cppBindLets scalar handle pp seg m0 = bindLets (const modeOf) m0
-  where
-    lets = [(i, rhs) | (i, rhs, _) <- letBinds m0]
-    once = Map.keysSet (Map.filter (== (1 :: Int)) (Map.fromListWith (+) [(i, 1) | (i, _) <- lets]))
-    defs = Map.fromList [d | d@(i, _) <- lets, Set.member i once]
-    root = csRoot seg
-    modeOf i rhs = case letMode pp root i rhs of
-      -- a let bound to one, a borrowed loop slot or a borrowed parameter
-      LetCopy
-        | Map.member i defs, Just j <- varIndex (letValue rhs), Just jrhs <- Map.lookup j defs ->
-            if modeOf j jrhs == LetBorrow then LetBorrow else LetCopy
-        | Map.member i defs, Just j <- varIndex (letValue rhs) ->
-            if Set.member j (csBorrowed seg) || Set.member j (csLent seg) then LetBorrow else LetCopy
-        | otherwise -> LetCopy
-      mode
-        | scalar (typeFof rhs) -> LetCopy
-        | LetTake _ <- mode, PatN _ (PatGet _ [] (NativeArgExpr v)) <- rhs ->
-            if ownsVar i v && not (handle (typeFof v)) then mode else LetBorrow
-        | LetTake _ <- mode, IntrinsicN _ IntrListElem _ (v : _) <- rhs -> takeIf i (ownsVar i v)
-        | LetTake _ <- mode, IntrinsicN _ IntrCtorField _ (v : _) <- rhs -> takeIf i (ownsVar i v)
-        -- a field of an element of a list the frame owns (OWN-5)
-        | LetBorrow <- mode
-        , IntrinsicN _ IntrCtorField _ (IntrinsicN _ IntrListElem _ (v : _) : _) <- rhs
-        , Set.member (root, i) (ppTakes pp) ->
-            takeIf i (ownsVar i v)
-        | otherwise -> mode
-    takeIf i owned = if owned then LetTake (TakeOne (armRelease pp root i)) else LetBorrow
-    -- the subject of let @k@ is owned in the manifold the let is in
-    ownsVar k v = case varIndex v of
-      Just j | Set.member k (csScoped seg) -> case Map.lookup j defs of
-        Just jrhs -> owns (modeOf j jrhs)
-        Nothing -> True
-      _ -> False
-    owns LetBorrow = False
-    owns (LetLent _ _) = False
-    owns _ = True
 
 -- | Whether a value of a type is not worth moving: a scalar or the unit.
 cppNoMove :: TypeF -> CppTranslatorM Bool
@@ -2724,64 +2648,6 @@ stageLookupDoc tbl =
     , "}"
     ]
 
--- | The lets projecting a part of a variable that the manifold the let is
--- in owns: a let or loop slot of that manifold (but a slot in @lentSlots@),
--- or a parameter it takes by value (@byValue m form@). A nested manifold
--- names its caller's variables by the same indices, so ownership is a
--- question about one manifold, never about an index (OWN-5, OWN-7).
-scopedTakes :: (Int -> ManifoldForm (Or TypeS TypeF) TypeF -> Set.Set Int) -> Set.Set Int -> RNode -> Set.Set Int
-scopedTakes byValue lentSlots = go Set.empty
-  where
-    go own n = case n of
-      RNM (NativeManifoldM m _ _ form _) ->
-        Set.unions (map (go (byValue m form)) (rnodeChildren n))
-      RSM _ -> Set.unions (map (go Set.empty) (rnodeChildren n))
-      RN (LoopNS _ _ starts _) ->
-        let own' = own <> (Set.fromList (map fst starts) `Set.difference` lentSlots)
-         in Set.unions (map (go own') (rnodeChildren n))
-      RS (LoopS _ ids _) ->
-        Set.unions (map (go (own <> Set.fromList ids)) (rnodeChildren n))
-      _ -> case rnodeLet n of
-        Just (k, rhs, body) ->
-          let here = [k | Just j <- [subjectOf rhs], Set.member j own]
-           in Set.fromList here <> go own rhs <> go (Set.insert k own) body
-        Nothing -> Set.unions (map (go own) (rnodeChildren n))
-    subjectOf (RN e) = case e of
-      PatN _ (PatGet _ [] (NativeArgExpr v)) -> varIndex v
-      IntrinsicN _ IntrListElem _ (v : _) -> varIndex v
-      IntrinsicN _ IntrCtorField _ (IntrinsicN _ IntrListElem _ (v : _) : _) -> varIndex v
-      IntrinsicN _ IntrCtorField _ (v : _) -> varIndex v
-      _ -> Nothing
-    subjectOf _ = Nothing
-
--- | The slots of the loops under a node that refer to what they start
--- from: no continue changes them, and they start from a parameter of the
--- enclosing manifold that it takes by reference (not in @byValue@), so the
--- loop has only a reference to it. Nothing in a loop moves what it names
--- (OWN-3).
-borrowedSlots :: Set.Set Int -> RNode -> Set.Set Int
-borrowedSlots byValue = go Set.empty
-  where
-    go lent n = case n of
-      RNM (NativeManifoldM _ _ _ form _) ->
-        let ps = Set.fromList [i | Arg i _ <- typeMofForm form] `Set.difference` byValue
-         in Set.unions (map (go ps) (rnodeChildren n))
-      RN (LoopNS _ _ starts body) ->
-        Set.fromList [i | (i, start) <- starts, startsFrom lent start, all (unchanged i) (continuesOf body)]
-          <> Set.unions (map (go lent) (rnodeChildren n))
-      _ -> Set.unions (map (go lent) (rnodeChildren n))
-    startsFrom lent (LetVarON _ j _ _) = Set.member j lent
-    startsFrom lent (BndVarON _ j _ _) = Set.member j lent
-    startsFrom _ _ = False
-    unchanged i xs = maybe True (unchangedSlot i) (lookup i xs)
-    continuesOf :: LoopBody NativeExpr SerialExpr b -> [[(Int, NativeExpr)]]
-    continuesOf b = case b of
-      LoopIf _ t f -> continuesOf t <> continuesOf f
-      LoopNLetB _ _ _ r -> continuesOf r
-      LoopSLet _ _ r -> continuesOf r
-      LoopBase _ -> []
-      LoopContinue xs -> [xs]
-
 -- | The type a value of a 'TypeM' has in the pool.
 typeMToF :: TypeM -> TypeF
 typeMToF (Native t) = t
@@ -2840,11 +2706,21 @@ cppMemberCapsOf sc lambda noMoves =
     , mcSinks = \pp -> cppSinkCaps pp lambda
     , mcArgOwn = cppArgOwnOf sc
     , mcNoMoves = noMoves
-    , mcBind = BindBeforeModes (cppBinding (cppScalarType sc) handle)
+    , mcBind = BindBeforeModes (\pp -> bindSegment (cppBindCaps sc) pp mempty)
     }
   where
     cheap = cppCheapType sc
-    handle t = maybe False (`Map.member` ctsHandles sc) (recordNameOf t)
+
+-- | The C++ binding caps (OWN-5, OWN-6, CPP-6).
+cppBindCaps :: CppTypeScope -> BindCaps
+cppBindCaps sc =
+  BindCaps
+    { bcOwn = cppCaps
+    , bcCopies = cppScalarType sc
+    , bcTakes = const True
+    , bcHandle = \t -> maybe False (`Map.member` ctsHandles sc) (recordNameOf t)
+    , bcRefs = RefsOfPlaces
+    }
 
 -- | How a C++ call hands over an argument (OWN-7).
 cppArgOwnOf :: CppTypeScope -> CallArg -> ArgOwn
@@ -2915,18 +2791,6 @@ cppProbeHelpers =
     , "    if constexpr (!std::is_same_v<A, mlc_form_val>) mlc_form_overclaimed<M>();"
     , "}"
     ]
-
--- | A segment bound as 'cppBindLets' binds it, a loop slot borrowed where
--- it refers to what it starts from ('borrowedSlots').
-cppBinding :: (TypeF -> Bool) -> (TypeF -> Bool) -> PoolPlan -> SerialManifold -> Binding
-cppBinding scalar handle pp m0 =
-  Binding
-    { bdBody = cppBindLets scalar handle pp seg m0
-    , bdSlot = \_ i -> if Set.member i (csBorrowed seg) then SlotBorrowed else SlotOwned
-    , bdConflicts = []
-    }
-  where
-    seg = cppSegment pp m0
 
 -- | Whether a C++ parameter taken by reference is a reference: every
 -- native or function parameter ('chooseCallSemantics').

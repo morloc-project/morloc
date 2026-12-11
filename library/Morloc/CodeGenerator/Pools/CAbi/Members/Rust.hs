@@ -27,10 +27,8 @@ custom-packer fields crossing a boundary are not yet implemented.
 -}
 module Morloc.CodeGenerator.Pools.CAbi.Members.Rust
   ( translate
-  , rustBindLets
   , orderCallArgs
-  , rustBinding
-  , rustTakeConflicts
+  , rustBindCaps
   , rustArgOwn
   , rustLang
   , RustProfile (..)
@@ -94,12 +92,12 @@ import Morloc.CodeGenerator.Namespace
 import Morloc.CodeGenerator.Infer (declaredDataNames)
 import Morloc.CodeGenerator.Ownership
 import Morloc.CodeGenerator.Forms (ArgOwnRules (..), FormCaps (..), callArgOwn, callForm, formResult, modesOf, resultModeOf)
-import Morloc.CodeGenerator.LetBind (Enclosing (..), slotModes, bindLets, boundMode, enclosedLets)
+import Morloc.CodeGenerator.LetBind (Enclosing (..), slotModes, boundMode)
 import GHC.Stack (HasCallStack, callStack)
 import Morloc.CodeGenerator.Sinks (Sink (..), SinkCaps, callSink, planSinkCaps)
 import Morloc.CodeGenerator.ReadOwn (Holdings, holdingOf, localHoldings, transferOrFail)
-import Morloc.CodeGenerator.Prepare (Binding (..), BindStage (..), MemberCaps (..), SegmentLower (..), lowerSegment)
-import Morloc.CodeGenerator.TakeGroups (FieldTakes (..), TakeModel (..))
+import Morloc.CodeGenerator.Prepare (BindStage (..), MemberCaps (..), SegmentLower (..), bindSegment, lowerSegment)
+import Morloc.CodeGenerator.TakeGroups (TakeModel (..))
 import Morloc.Build.CargoLock (mergeCargoLocks)
 import qualified Morloc.Build.Params as BP
 import qualified Morloc.Data.PoolHash as PH
@@ -3194,59 +3192,6 @@ fieldTypes e = case e of
   IntrinsicN ft IntrCtorField _ (x : _) -> ft : typeFof x : fieldTypes x
   _ -> []
 
--- | Bind every native let of a segment as Rust does: 'letMode', where a
--- let the enclosing manifold borrows ('rustBorrowedIn') is a reference and
--- any other projection a copy; a field let of a group of @takes@ (members
--- @members@) is taken with its group, and a let it takes alone is taken
--- alone; and a constructor field of a local
--- the enclosing manifold does not borrow is taken where the pool plan
--- takes it (OWN-5). A let that would be taken but is a reference or lent
--- is bound as one, and 'rustTakeConflicts' lists it.
-rustBindLets :: OwnCaps -> PoolPlan -> Int -> FieldTakes -> Set.Set Int -> SerialManifold -> SerialManifold
-rustBindLets caps pp root takes members = bindLets (\enc -> let decide = rustLetDecision caps pp root takes members enc in \i rhs -> either id id (decide i rhs))
-
--- | The lets 'rustBindLets' would take but binds as a reference or lent:
--- each one is a compiler bug.
-rustTakeConflicts :: OwnCaps -> PoolPlan -> Int -> FieldTakes -> Set.Set Int -> SerialManifold -> [Int]
-rustTakeConflicts caps pp root takes members sm =
-  [ i
-  | (enc, lets) <- enclosedLets sm
-  , let decide = rustLetDecision caps pp root takes members enc
-  , (i, rhs) <- lets
-  , Left _ <- [decide i rhs]
-  ]
-
--- | The binding of a let in manifold @enc@: 'Right' the decision, or 'Left'
--- the reference or lent binding of a let that would be taken.
-rustLetDecision :: OwnCaps -> PoolPlan -> Int -> FieldTakes -> Set.Set Int -> Enclosing -> Int -> NativeExpr -> Either LetMode LetMode
-rustLetDecision caps pp root (FieldTakes groups alone) members enc = bindOne
-  where
-    borrowed = rustBorrowedIn caps pp members enc
-    bindOne i rhs
-      | Set.member i alone = taken (TakeOne ReleaseArm)
-      | Just g <- Map.lookup i groups = taken (TakeFirst g)
-      | Set.member i members = taken TakeMember
-      | IntrinsicN _ IntrCtorField _ [LetVarON (VariantF {}) subj _ _, StrN _ _, IntN _ _] <- rhs
-      , LetTake t@(TakeOne _) <- planned
-      , Set.notMember subj borrowed =
-          taken t
-      | LetLent {} <- planned = Right planned
-      | Set.member i borrowed = Right LetBorrow
-      | otherwise = Right LetCopy
-      where
-        planned = letMode pp root i rhs
-        taken t = case planned of
-          LetLent {} -> Left planned
-          _ | Set.member i borrowed -> Left LetBorrow
-            | otherwise -> Right (LetTake t)
-
--- | The locals the manifold a let or loop is in holds as references
--- (OWN-6): the borrows of its plan, less the field lets taken with a group.
-rustBorrowedIn :: OwnCaps -> PoolPlan -> Set.Set Int -> Enclosing -> Set.Set Int
-rustBorrowedIn caps pp members enc = case enc of
-  InSerial sm -> mpBorrowed (planSerialManifold caps pp sm)
-  InNative nm -> mpBorrowed (planNativeManifold caps pp nm) `Set.difference` members
-
 -- | The Rust member's preparation capabilities (OWN-3, OWN-7).
 rustMemberCaps :: SerialManifold -> RustM MemberCaps
 rustMemberCaps m0x = do
@@ -3267,27 +3212,28 @@ rustMemberCaps m0x = do
       , mcSinks = rustSinkCaps
       , mcArgOwn = argOwn
       , mcNoMoves = noMoves
-      , mcBind = BindAfterParamReads (TakeModel caps (`Set.member` generated)) (rustBinding caps)
+      , mcBind = BindAfterParamReads (TakeModel caps (`Set.member` generated)) (bindSegment (rustBindCaps caps))
       }
+
+-- | The Rust binding caps (OWN-5, OWN-6); 'rustTakeOne' prints the takes.
+rustBindCaps :: OwnCaps -> BindCaps
+rustBindCaps caps =
+  BindCaps
+    { bcOwn = caps
+    , bcCopies = const False
+    , bcTakes = takes
+    , bcHandle = const False
+    , bcRefs = RefsOfPlan
+    }
+  where
+    takes e = case e of
+      IntrinsicN _ IntrCtorField _ [LetVarON (VariantF {}) _ _ _, StrN _ _, IntN _ _] -> True
+      _ -> False
 
 -- | What a Rust manifold may take by value: anything its plan names. Its
 -- by-value form returns its result owned (OWN-8).
 rustFormCaps :: FormCaps
 rustFormCaps = FormCaps {fcMoves = const True, fcByValueLends = False, fcPartialTwins = False}
-
--- | The Rust binding of a grouped segment with its parameter reads
--- written: the lets bound by 'rustBindLets', the field lets of each group
--- of @takes@ taken together, and the loop slots the manifold they are in
--- borrows.
-rustBinding :: OwnCaps -> PoolPlan -> FieldTakes -> SerialManifold -> Binding
-rustBinding caps pp takes sm@(SerialManifold root _ _ _ _) =
-  Binding
-    { bdBody = rustBindLets caps pp root takes members sm
-    , bdSlot = \enc -> let borrowed = rustBorrowedIn caps pp members enc in \i -> if Set.member i borrowed then SlotBorrowed else SlotOwned
-    , bdConflicts = rustTakeConflicts caps pp root takes members sm
-    }
-  where
-    members = ftAlone takes <> Set.fromList [i | g <- Map.elems (ftGroups takes), (i, _) <- tgMembers g]
 
 -- | The sinks of a Rust form under plan @pp@: every closure holds its
 -- captures, and a sourced operator that is not a comparison takes its

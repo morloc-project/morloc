@@ -6,30 +6,32 @@ Description : How the C++ and Rust binding passes bind each native let
 -}
 module LetBindTests (letBindTests) where
 
+import Control.Exception (evaluate)
 import qualified Control.Monad.State.Strict as CMS
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as T
+import System.Timeout (timeout)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit
 
 import Morloc.CodeGenerator.Forms (bindConds)
-import Morloc.CodeGenerator.LetBind (bindLets, letBinds, unboundLets)
+import Morloc.CodeGenerator.LetBind (Enclosing (..), bindLets, enclosedLets, letBinds, letModes, unboundLets)
 import Morloc.CodeGenerator.LetSyntax
 import Morloc.CodeGenerator.Namespace
-import Morloc.CodeGenerator.Ownership (CondLet (..), OwnCaps (..), PoolPlan (..), emptyPoolPlan, freshBase, manifoldSigs, nativeLets, planPool)
+import Morloc.CodeGenerator.Ownership (BindCaps (..), CondLet (..), FieldTakes (..), LetPlan (..), OwnCaps (..), PoolPlan (..), RefModel (..), emptyPoolPlan, letPlan, freshBase, manifoldSigs, nativeLets, planPool)
 import Morloc.CodeGenerator.OwnershipCheck (checkNative)
-import Morloc.CodeGenerator.Pools.CAbi.Members.Cpp (CppTypeScope (..), cppBindLets, cppMemberCapsOf, cppSegment)
+import Morloc.CodeGenerator.Pools.CAbi.Members.Cpp (CppTypeScope (..), cppBindCaps, cppMemberCapsOf)
 import Morloc.CodeGenerator.Grammars.Translator.Imperative (RNode (..), moveWalk, refersInto, rnodeChildren)
-import Morloc.CodeGenerator.Prepare (Binding (..), BindStage (..), MemberCaps (..), Prepared (..), SegmentLower (..), lowerSegment, memberCheckCaps, prepareForm)
+import Morloc.CodeGenerator.Prepare (Binding (..), BindStage (..), MemberCaps (..), Prepared (..), SegmentLower (..), bindSegment, lowerSegment, memberCheckCaps, prepareForm)
 import Morloc.CodeGenerator.OwnershipCheck (checkForm)
-import Morloc.CodeGenerator.Pools.CAbi.Members.Rust (orderCallArgs, rustBindLets, rustBinding, rustTakeConflicts)
-import Morloc.CodeGenerator.TakeGroups (FieldTakes (..), TakeModel (..), takeGroups)
+import Morloc.CodeGenerator.Pools.CAbi.Members.Rust (orderCallArgs, rustBindCaps)
+import Morloc.CodeGenerator.TakeGroups (TakeModel (..), takeGroups)
 import Morloc.Language (makeLang)
 
 letBindTests :: TestTree
-letBindTests = testGroup "native let bindings" [cppCases, rustCases, orderCases, takeGroupCases, unsetCases, checkCases, settleCases]
+letBindTests = testGroup "native let bindings" [cppCases, rustCases, capCases, orderCases, takeGroupCases, unsetCases, checkCases, settleCases]
 
 cppCases :: TestTree
 cppCases =
@@ -45,9 +47,82 @@ cppCases =
     , testCase "a conditional's lent value is read in place" $ mode 17 @?= LetLent LentCond (Set.singleton 10)
     , testCase "every let is bound" $ unboundLets bound @?= []
     , testCase "a take the plan releases carries the release" $
-        modeOf 14 (cppBindLets (== intT) (const False) released (cppSegment released sm) sm) @?= LetTake (TakeOne ReleaseArm)
+        modeOf 14 (cppBind released sm) @?= LetTake (TakeOne ReleaseArm)
+    , testCase "a let naming a parameter is a reference only where its own manifold takes it by reference" $
+        [(i, b) | (i, _, b) <- letBinds (cppBind byValue3 twoAliases), i `elem` [20, 21]]
+          @?= [(20, Bind LetBorrow), (21, Bind LetCopy)]
+    , testCase "a loop slot is a reference only where its own manifold takes its start by reference" $
+        [slot enc 40 | (enc@(InNative _), _) <- enclosedLets twoLoops] @?= [SlotBorrowed, SlotOwned]
+    , testCase "a let naming a parameter its manifold takes by reference is a reference, whatever the caller binds there" $
+        modeOf 20 (cppBind emptyPoolPlan callerCopy) @?= LetBorrow
+    , testCase "a part of a parameter is taken only where its own manifold takes the parameter by value" $
+        [b | (20, _, b) <- letBinds (cppBind byValue3 {ppTakes = Set.singleton (1, 20)} (twoManifolds partOf10 partOf10))]
+          @?= [Bind LetBorrow, Bind (LetTake (TakeOne KeepArm))]
+    , testCase "a part of a let bound in two arms, each owned, is taken" $
+        modeOf 20 (cppBind emptyPoolPlan {ppTakes = Set.singleton (1, 20)} twoArms) @?= LetTake (TakeOne KeepArm)
+    , testCase "a loop slot starting from a let that is not a parameter is owned" $ do
+        [bdSlot (bindSegment cppBC emptyPoolPlan mempty partLoop) enc 40 | (enc@(InNative _), _) <- enclosedLets partLoop] @?= [SlotOwned]
+        [bdSlot (bindSegment cppBC lent9 mempty partLoop) enc 40 | (enc@(InNative _), _) <- enclosedLets partLoop] @?= [SlotOwned]
+    , testCase "a let naming a loop slot the manifold owns is a copy" $
+        modeOf 41 (cppBind lent9 partLoop) @?= LetCopy
+    , testCase "a let bound in two manifolds to a parameter is a copy in both, and no manifold holds the parameter" $ do
+        let body = cppBind byValue3 (twoManifolds nineOf10 nineOf10)
+        [b | (9, _, b) <- letBinds body] @?= [Bind LetCopy, Bind LetCopy]
+        Set.member 10 (lpHeld (letPlan (letModes body))) @?= False
+    , testCase "a chain of parts rebound in two arms at every depth binds in time linear in its depth" $ do
+        let chainBinds = letBinds (cppBind chainPlan chain)
+        r <- timeout 10000000 (evaluate (length (show chainBinds)))
+        assertBool "timed out" (isJust r)
+        [b | (i, _, b) <- chainBinds, i == 100 + chainDepth] @?= replicate 2 (Bind (LetTake (TakeOne KeepArm)))
     ]
   where
+    nineOf10 = nativeLetN 9 (bndVarN ty 10 KeptRead) (rd 9)
+    chainDepth = 40
+    chainPlan = emptyPoolPlan {ppTakes = Set.fromList [(1, 100 + t) | t <- [1 .. chainDepth]]}
+    -- let 100 + t is a field of let 100 + t - 1, bound in both arms of a conditional
+    chain = native1 (nativeLetN 5 (tup [IntN fv 0]) (nativeLetN 100 (tup [IntN fv 1]) (chainAt 1)))
+    chainAt t
+      | t > chainDepth = rd 5
+      | otherwise =
+          ifN ty (rd 5)
+            (nativeLetN (100 + t) (field (99 + t)) (chainAt (t + 1)))
+            (nativeLetN (100 + t) (field (99 + t)) (rd (100 + t)))
+    partOf10 = nativeLetN 20 (IntrinsicN ty IntrCtorField NoSlot [bndVarN variantT 10 KeptRead, StrN fv "A", IntN fv 1]) (rd 20)
+    -- let 9 is bound in both arms of a conditional, each time to a tuple
+    twoArms =
+      native1
+        ( nativeLetN 5 (tup [IntN fv 0])
+            ( ifN ty (rd 5)
+                (nativeLetN 9 (tup [IntN fv 1]) (nativeLetN 20 (IntrinsicN ty IntrCtorField NoSlot [rdV 9, StrN fv "A", IntN fv 1]) (rd 20)))
+                (nativeLetN 9 (tup [IntN fv 2]) (rd 9))
+            )
+        )
+    lent9 = emptyPoolPlan {ppLentLets = Map.singleton (1, 9) (2, Set.singleton 8)}
+    -- slot 40 starts from let 9, a field of let 8
+    partLoop =
+      native1
+        ( nativeLetN 8 (tup [IntN fv 1])
+            (nativeLetN 9 (field 8) (loopN ty [(40, rd 9)] (LoopBase (nativeLetN 41 (rd 40) (rd 41)))))
+        )
+    native1 body =
+      SerialManifold 1 (makeLang "cpp" "cpp") (ManifoldFull []) HeadManifoldFormLocalRoot
+        (nativeLetS 30 (ManN (nativeManifold 2 (makeLang "cpp" "cpp") (ManifoldFull []) body)) (ReturnS (LetVarS Nothing 0)))
+    -- the caller binds 10; manifold 2 has a parameter 10
+    callerCopy =
+      SerialManifold 1 (makeLang "cpp" "cpp") (ManifoldFull []) HeadManifoldFormLocalRoot
+        ( nativeLetS 10 (tup [IntN fv 1])
+            (nativeLetS 30 (ManN (paramOf 2 (nativeLetN 20 (bndVarN ty 10 KeptRead) (rd 20)))) (ReturnS (LetVarS Nothing 0)))
+        )
+    byValue3 = emptyPoolPlan {ppSigs = manifoldSigs (Map.singleton 3 (Set.singleton 0)) Map.empty Map.empty Map.empty}
+    -- manifolds 2 and 3 both have a parameter 10
+    twoManifolds a b =
+      SerialManifold 1 (makeLang "cpp" "cpp") (ManifoldFull []) HeadManifoldFormLocalRoot
+        (nativeLetS 30 (ManN (paramOf 2 a)) (nativeLetS 31 (ManN (paramOf 3 b)) (ReturnS (LetVarS Nothing 0))))
+    paramOf m = nativeManifold m (makeLang "cpp" "cpp") (ManifoldFull [Arg 10 (R ty)])
+    twoAliases = twoManifolds (nativeLetN 20 (bndVarN ty 10 KeptRead) (rd 20)) (nativeLetN 21 (bndVarN ty 10 KeptRead) (rd 21))
+    twoLoops = twoManifolds loop loop
+    loop = loopN ty [(40, bndVarN ty 10 KeptRead)] (LoopBase (rd 40))
+    slot = bdSlot (bindSegment cppBC byValue3 mempty twoLoops)
     released = pp {ppReleases = Set.singleton (1, 14)}
     pp =
       emptyPoolPlan
@@ -66,7 +141,7 @@ cppCases =
         , (16, tup [rd 10])
         , (17, ifN ty (rd 10) (rd 10) (rd 10))
         ]
-    bound = cppBindLets (== intT) (const False) pp (cppSegment pp sm) sm
+    bound = cppBind pp sm
     mode i = modeOf i bound
 
 rustCases :: TestTree
@@ -80,17 +155,23 @@ rustCases =
     , testCase "a let is a reference only where its own manifold borrows" $
         [b | (20, _, b) <- letBinds perManifold] @?= [Bind LetBorrow, Bind LetCopy]
     , testCase "no let of a manifold with take groups is taken and borrowed" $
-        rustTakeConflicts caps pp 1 takes members sm @?= []
+        bdConflicts (bindSegment (rustBindCaps caps) pp takes sm) @?= []
     , testCase "a take of a reference is listed as a conflict and bound as a reference" $ do
         let conflictGroups = FieldTakes (Map.singleton 20 (TakeGroup 10 variantT "A" [(21, 1)])) Set.empty
-        rustTakeConflicts caps byValue3 1 conflictGroups (Set.singleton 21) twoManifolds @?= [20]
-        [b | (20, _, b) <- letBinds (rustBindLets caps byValue3 1 conflictGroups (Set.singleton 21) twoManifolds)]
+        bdConflicts (bindSegment (rustBindCaps caps) byValue3 conflictGroups twoManifolds) @?= [20]
+        [b | (20, _, b) <- letBinds (bdBody (bindSegment (rustBindCaps caps) byValue3 conflictGroups twoManifolds))]
           @?= [Bind LetBorrow, Bind (LetTake (TakeFirst (TakeGroup 10 variantT "A" [(21, 1)])))]
+    , testCase "a group take of a let a serial manifold's plan borrows is listed as a conflict" $ do
+        let serialGroup = FieldTakes (Map.singleton 21 (TakeGroup 10 variantT "A" [(22, 2)])) Set.empty
+        bdConflicts (bindSegment (rustBindCaps caps) emptyPoolPlan serialGroup serialParts) @?= [21, 22]
     ]
   where
+    serialParts =
+      SerialManifold 1 (makeLang "rust" "rs") (ManifoldFull [Arg 10 (R variantT)]) HeadManifoldFormLocalRoot
+        (nativeLetS 21 (partOf10 1) (nativeLetS 22 (partOf10 2) (ReturnS (LetVarS Nothing 0))))
+    partOf10 k = IntrinsicN ty IntrCtorField NoSlot [bndVarN variantT 10 KeptRead, StrN fv "A", IntN fv k]
     takeGroup = TakeGroup 9 variantT "A" [(10, 1), (11, 2)]
     takes = FieldTakes (Map.singleton 10 takeGroup) Set.empty
-    members = Set.fromList [10, 11]
     pp = emptyPoolPlan {ppTakes = Set.singleton (1, 12)}
     -- in a native manifold, where the group's lets are no references
     sm =
@@ -113,10 +194,10 @@ rustCases =
             )
             (ReturnS (LetVarS Nothing 0))
         )
-    mode i = modeOf i (rustBindLets caps pp 1 takes members sm)
+    mode i = modeOf i (bdBody (bindSegment (rustBindCaps caps) pp takes sm))
     -- let n20 in manifold 2, a part of parameter 10 it takes by reference,
     -- and in manifold 3, a part of parameter 11 it takes by value
-    perManifold = rustBindLets caps byValue3 1 mempty Set.empty twoManifolds
+    perManifold = bdBody (bindSegment (rustBindCaps caps) byValue3 mempty twoManifolds)
     byValue3 = emptyPoolPlan {ppSigs = manifoldSigs (Map.singleton 3 (Set.singleton 0)) Map.empty Map.empty Map.empty}
     twoManifolds =
       SerialManifold 1 (makeLang "rust" "rs") (ManifoldFull []) HeadManifoldFormLocalRoot
@@ -240,9 +321,8 @@ takeGroupCases =
         map fst (nativeLets grouped) @?= [30, 9, 11, 31, 10]
     , testCase "a kept field read through a nested read's let is taken from it" $ do
         let (grouped, takes) = takeGroups model emptyPoolPlan (const []) nestedKept
-            members = ftAlone takes <> Set.fromList [i | g <- Map.elems (ftGroups takes), (i, _) <- tgMembers g]
         takes @?= FieldTakes (Map.singleton 11 (TakeGroup 9 variantT "A" [(11, 2), (31, 1)])) (Set.singleton 10)
-        modeOf 10 (rustBindLets caps emptyPoolPlan 1 takes members grouped) @?= LetTake (TakeOne ReleaseArm)
+        modeOf 10 (bdBody (bindSegment (rustBindCaps caps) emptyPoolPlan takes grouped)) @?= LetTake (TakeOne ReleaseArm)
     , testCase "a field read through a nested read's let and not kept is not taken" $
         Map.keys (snd (consuming nested)) @?= [11]
     , testCase "a run that starts with a nested field read is grouped" $ do
@@ -390,7 +470,7 @@ settleCases =
     scope = CppTypeScope Map.empty Map.empty Map.empty Set.empty Set.empty Map.empty Map.empty Map.empty Map.empty Map.empty
     cppCaps = cppMemberCapsOf scope (const True) False
     ocaps = OwnCaps {ocCheap = const False, ocTagAfterTake = False, ocLends = const True, ocSharedTakes = False, ocTakesElems = False, ocGivesToSources = False}
-    rustMember = cppCaps {mcLang = "Rust", mcBind = BindAfterParamReads (TakeModel ocaps (const True)) (rustBinding ocaps)}
+    rustMember = cppCaps {mcLang = "Rust", mcBind = BindAfterParamReads (TakeModel ocaps (const True)) (bindSegment (rustBindCaps ocaps))}
     rustSeg = native (makeLang "rust" "rs") [(9, tup [IntN fv 1]), (10, IntrinsicN ty IntrCtorField NoSlot [rdV 9, StrN fv "A", IntN fv 1]), (11, field 10)] (rd 11)
     -- a let is a reference where its right-hand side reads a value for the
     -- last time, nested manifolds aside, and a copy otherwise
@@ -424,6 +504,93 @@ settleCases =
             (ReturnS (LetVarS Nothing 0))
         )
 
+-- | Each binding cap's effect through 'letBinding': one segment bound by
+-- both members, and by C++ with one cap changed.
+capCases :: TestTree
+capCases =
+  testGroup
+    "binding caps"
+    [ testCase "C++ copies a scalar a plan takes; Rust takes it" $ do
+        cppMode 12 @?= LetCopy
+        rustMode 12 @?= LetTake (TakeOne KeepArm)
+    , testCase "C++ takes any planned take; Rust takes only an enum arm's field" $ do
+        cppMode 13 @?= LetTake (TakeOne KeepArm)
+        rustMode 13 @?= LetCopy
+    , testCase "C++ borrows a planned getter take of a handle's field" $ do
+        cppMode 15 @?= LetBorrow
+        modeOf 15 (bdBody (bindSegment cppBC {bcHandle = const False} pp mempty sm)) @?= LetTake (TakeOne KeepArm)
+    , testCase "C++ takes a planned field of a list element (ocTakesElems); Rust copies it" $ do
+        cppMode 16 @?= LetTake (TakeOne KeepArm)
+        rustMode 16 @?= LetCopy
+        modeOf 16 (bdBody (bindSegment cppBC {bcOwn = (bcOwn cppBC) {ocTakesElems = False}} pp mempty sm)) @?= LetBorrow
+    , testCase "a planned take out of a reference is a reference in both members" $ do
+        cppMode 18 @?= LetBorrow
+        rustMode 18 @?= LetBorrow
+    , testCase "a place outside the borrow plan is a reference in C++ and a copy in Rust" $ do
+        cppMode 14 @?= LetBorrow
+        rustMode 14 @?= LetCopy
+        modeOf 14 (bdBody (bindSegment cppBC {bcRefs = RefsOfPlan} pp mempty sm)) @?= LetCopy
+    , testCase "Rust does not take out of a let its plan borrows, where another manifold binds the let too" $
+        [b | (20, _, b) <- letBinds (bdBody (bindSegment (rustBindCaps rcaps) aliasPlan mempty aliasSeg))] @?= [Bind LetBorrow, Bind (LetTake (TakeOne KeepArm))]
+    , testCase "C++ copies a parameter into a let another manifold binds too, and takes out of the copy" $
+        [(i, b) | (i, _, b) <- letBinds (cppBind aliasPlan (twoBinders cpp (bndVarN variantT))), i `elem` [9, 20]]
+          @?= concat (replicate 2 [(9, Bind LetCopy), (20, Bind (LetTake (TakeOne KeepArm)))])
+    , testCase "C++ does not take out of a projection it binds as a reference, where another manifold binds the let too" $
+        [(i, b) | (i, _, b) <- letBinds (cppBind aliasPlan (twoBinders cpp projection)), i `elem` [9, 20]]
+          @?= [(i, Bind LetBorrow) | _ <- [2, 3 :: Int], i <- [9, 20]]
+    , testCase "a slot a continue gives another value is owned in C++, which cannot reseat a reference, and borrowed in Rust" $ do
+        [bdSlot (bindSegment cppBC emptyPoolPlan mempty loopSeg) enc 40 | (enc@(InNative _), _) <- enclosedLets loopSeg] @?= [SlotOwned]
+        [bdSlot (bindSegment (rustBindCaps rcaps) emptyPoolPlan mempty loopSeg) enc 40 | (enc@(InNative _), _) <- enclosedLets loopSeg] @?= [SlotBorrowed]
+    ]
+  where
+    rcaps = OwnCaps {ocCheap = const False, ocTagAfterTake = False, ocLends = const True, ocSharedTakes = False, ocTakesElems = False, ocGivesToSources = False}
+    cppMode i = modeOf i (bdBody (bindSegment cppBC pp mempty sm))
+    rustMode i = modeOf i (bdBody (bindSegment (rustBindCaps rcaps) pp mempty sm))
+    pp = emptyPoolPlan {ppTakes = Set.fromList [(1, i) | i <- [12, 13, 15, 16, 18]]}
+    sm =
+      segment
+        [ (8, tup [IntN fv 1])
+        , (14, field 8)
+        , (9, tup [IntN fv 1])
+        , (12, IntrinsicN intT IntrCtorField NoSlot [rdV 9, StrN fv "A", IntN fv 1])
+        , (7, tup [IntN fv 1])
+        , (13, getOf (rd 7))
+        , (6, tup [IntN fv 1])
+        , (15, getOf (letVarN handleT 6 KeptRead))
+        , (5, tup [IntN fv 1])
+        , (16, IntrinsicN ty IntrCtorField NoSlot [IntrinsicN ty IntrListElem NoSlot [rd 5, IntN fv 0], StrN fv "A", IntN fv 1])
+        , (4, tup [IntN fv 1])
+        , (17, field 4)
+        , (18, IntrinsicN ty IntrCtorField NoSlot [rdV 17, StrN fv "A", IntN fv 1])
+        , (19, tup [rd 17, rd 4])
+        ]
+    -- manifold 3's parameter is by value; let 20 is a planned take
+    aliasPlan = emptyPoolPlan {ppTakes = Set.singleton (1, 20), ppSigs = manifoldSigs (Map.singleton 3 (Set.singleton 0)) Map.empty Map.empty Map.empty}
+    aliasSeg = twoBinders (makeLang "rust" "rs") (bndVarN variantT)
+    -- manifolds 2 and 3 each bind n9 from their parameter and n20 to a field
+    -- of n9
+    twoBinders lang nine =
+      SerialManifold 1 lang (ManifoldFull []) HeadManifoldFormLocalRoot
+        (nativeLetS 30 (ManN (binder lang nine 2 10)) (nativeLetS 31 (ManN (binder lang nine 3 11)) (ReturnS (LetVarS Nothing 0))))
+    binder lang nine m p =
+      nativeManifold m lang (ManifoldFull [Arg p (R variantT)])
+        (nativeLetN 9 (nine p KeptRead) (nativeLetN 20 (IntrinsicN ty IntrCtorField NoSlot [rdV 9, StrN fv "A", IntN fv 1]) (rd 20)))
+    cpp = makeLang "cpp" "cpp"
+    projection p r = IntrinsicN variantT IntrCtorField NoSlot [bndVarN variantT p r, StrN fv "A", IntN fv 1]
+    getOf s = PatN ty (PatGet (SelectorKey ("k", SelectorEnd) []) [] (NativeArgExpr s))
+    -- manifold 2's loop starts slot 40 from parameter 10, and its continue
+    -- sets the slot to a field of itself
+    loopSeg =
+      SerialManifold 1 (makeLang "cpp" "cpp") (ManifoldFull []) HeadManifoldFormLocalRoot
+        ( nativeLetS 30
+            ( ManN
+                ( nativeManifold 2 (makeLang "cpp" "cpp") (ManifoldFull [Arg 10 (R ty)])
+                    (loopN ty [(40, bndVarN ty 10 KeptRead)] (LoopIf (rd 40) (LoopBase (rd 40)) (LoopContinue [(40, field 40)])))
+                )
+            )
+            (ReturnS (LetVarS Nothing 0))
+        )
+
 -- | The binding of the only let @i@ of a segment.
 modeOf :: Int -> SerialManifold -> LetMode
 modeOf i sm = case [b | (j, _, b) <- letBinds sm, j == i] of
@@ -439,6 +606,18 @@ field i = IntrinsicN ty IntrCtorField NoSlot [rd i, StrN fv "A", IntN fv 1]
 
 ty :: TypeF
 ty = VarF fv
+
+-- | A record whose C++ form is a handle.
+handleT :: TypeF
+handleT = VarF (FV (TV "H") (CV "H"))
+
+-- | The C++ binding caps of a pool whose only handle is 'handleT'.
+cppBC :: BindCaps
+cppBC = cppBindCaps (CppTypeScope Map.empty Map.empty Map.empty Set.empty Set.empty (Map.singleton (TV "H") []) Map.empty Map.empty Map.empty Map.empty)
+
+-- | A segment bound by the C++ caps.
+cppBind :: PoolPlan -> SerialManifold -> SerialManifold
+cppBind pp sm = bdBody (bindSegment cppBC pp mempty sm)
 
 intT :: TypeF
 intT = VarF (FV (TV "Int") (CV "int"))
