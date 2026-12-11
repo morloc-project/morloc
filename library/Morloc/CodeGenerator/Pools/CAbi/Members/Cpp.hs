@@ -23,7 +23,11 @@ module Morloc.CodeGenerator.Pools.CAbi.Members.Cpp
   , cppBindLets
   , cppSegment
   , cppLang
-  , cppCheckCaps
+  , cppPartOwn
+  , cppArgRules
+  , CppGetScope (..)
+  , CppTypeScope (..)
+  , cppMemberCapsOf
   ) where
 
 import qualified Morloc.Env as Env
@@ -59,13 +63,13 @@ import Morloc.CodeGenerator.Grammars.Translator.Imperative
   , FoldFn (..)
   , buildProgramM
   , defaultFoldRules
-  , markLastReadsSeeded
-  , paramReads
   , loopSlots
   , nativeManifoldsUnder
   , RNode (..)
   , rnodeChildren
   , varIndex
+  , nativeArgTypeF
+  , projectionRead
   , rnodeLet
   , expandDeserialize
   , expandSerialize
@@ -81,13 +85,13 @@ import qualified Morloc.DataFiles as DF
 import qualified Morloc.LangRegistry as LR
 import Morloc.CodeGenerator.Namespace
 import Morloc.CodeGenerator.Infer (declaredDataNames)
-import Morloc.CodeGenerator.Forms (FormCaps (..), SegmentForms (..), annotateModes, emittedForms, callArgOwn, demoteRefCalls, formModes, formResult, lentCallFaults, lentLoopIn, bindConds, modesOf, ownedParams, segmentForms, twinPositions)
-import Morloc.CodeGenerator.LetBind (bindSlots, slotModes, bindLets, boundMode, letBinds, letModes)
-import Morloc.CodeGenerator.Ownership (armLend, armValue, unrenderedArm, condLendOf, condParts, leafLendsIn, CondLet (..), LentResult (..), LetPlan (..), ManifoldSig (..), OwnCaps (..), PoolPlan (..), byValueIndices, lentOf, lentResults, sigOf, twoFormOf, lendable, changedSlots, unchangedSlot, emptyPoolPlan, letMode, letPlan, letValue, planPool, armRelease)
-import Morloc.CodeGenerator.OwnershipCheck (CheckCaps (..), checkForm)
-import Morloc.CodeGenerator.Sinks (SinkCaps, movesAt, planSinkCaps)
-import Morloc.CodeGenerator.ReadOwn (decideTransfers, readTransfer, transferOrFail, validateBound, validateDecided)
-import Morloc.CodeGenerator.GenDefs (DataDef (..), Disagreement (..), Extras (..), GenDef (..), extraDefs, noExtras, typeNamesIn, carriedTemplateArgs, dataDefs, dataNamesIn, nativeDataParams, RecordUse, disagreements, fieldDiffersText, inPoolSerialASTs, placeTypes, genDefs, nativeParam, nativeParams, recordUses, depNamespaces, nameRoot)
+import Morloc.CodeGenerator.Forms (ArgOwnRules (..), FormCaps (..), callArgOwn, callForm, formModes, formResult, modesOf, paramModesOf, twinPositions)
+import Morloc.CodeGenerator.LetBind (slotModes, bindLets, boundMode, letBinds)
+import Morloc.CodeGenerator.Ownership (armLend, armValue, unrenderedArm, condLendOf, condParts, leafLendsIn, CondLet (..), LentResult (..), ManifoldSig (..), OwnCaps (..), PoolPlan (..), byValueIndices, lentOf, twoFormOf, lentResults, sigOf, lendable, changedSlots, unchangedSlot, emptyPoolPlan, letMode, letValue, planPool, armRelease)
+import Morloc.CodeGenerator.Prepare (Binding (..), BindStage (..), MemberCaps (..), Prepared (..), SegmentLower (..), lowerSegment)
+import Morloc.CodeGenerator.Sinks (SinkCaps, planSinkCaps)
+import Morloc.CodeGenerator.ReadOwn (readTransfer, transferOrFail)
+import Morloc.CodeGenerator.GenDefs (DataDef (..), Disagreement (..), Extras (..), GenDef (..), extraDefs, noExtras, typeNamesIn, carriedTemplateArgs, dataDefs, dataNamesIn, nativeDataParams, RecordUse, disagreements, fieldDiffersText, inPoolSerialASTs, placeTypes, genDefs, instantiate, nativeParam, nativeParams, paramOf, recordUses, depNamespaces, nameRoot)
 import qualified Morloc.CodeGenerator.Platform as P
 import qualified Morloc.CodeGenerator.SystemConfig as SC
 import Morloc.CodeGenerator.Serial
@@ -521,13 +525,9 @@ cppTypeText sc t0 = fmap reverse (CMS.runState (f t0) [])
       -- known and inline storage is leaner.
       f (OptionalF t@(RecF (FV gv _) _)) = do
         t' <- f t
-        handles <- return (ctsHandles sc)
-        dataNames <- return (ctsDataNames sc)
-        -- A handle is complete, so its optional is the ordinary one; so is
-        -- a `data` type's, which is a tagged pointer.
-        return $ if Map.member gv handles || Set.member gv dataNames
-          then "std::optional<" <> t' <> ">"
-          else "std::shared_ptr<const " <> t' <> ">"
+        return $ if pointerOptional (ctsHandles sc) (ctsDataNames sc) gv
+          then "std::shared_ptr<const " <> t' <> ">"
+          else "std::optional<" <> t' <> ">"
       f (OptionalF t) = do
         t' <- f t
         return $ "std::optional<" <> t' <> ">"
@@ -645,6 +645,10 @@ data CppTranslatorState = CppTranslatorState
   -- ^ where a pure cheapness test and the rendered type disagree
   , translatorCheckCheap :: Bool
   -- ^ MORLOC_TEST_CPP_CHEAP_CHECK
+  , translatorFormProbe :: Bool
+  -- ^ MORLOC_TEST_CPP_FORM_PROBE
+  , translatorProbed :: Set.Set Int
+  -- ^ the manifolds whose calls the form probe checks ('cppFormProbes')
   , translatorCheapScope :: Maybe CppTypeScope
   -- ^ the type scope once the public types are planned, kept to check
   -- 'cppCheapType' against each rendered cheapness test
@@ -708,6 +712,8 @@ instance Defaultable CppTranslatorState where
       , translatorErrors = []
       , translatorCheapFaults = []
       , translatorCheckCheap = False
+      , translatorFormProbe = False
+      , translatorProbed = Set.empty
       , translatorCheapScope = Nothing
       , translatorTypeHomes = Map.empty
       , translatorPublic = Map.empty
@@ -794,6 +800,7 @@ translate srcs es = do
 
   noMoves <- not <$> liftIO (Env.lookupFlag Env.testMoves True)
   checkCheap <- liftIO (Env.lookupFlag Env.testCppCheapCheck False)
+  formProbe <- liftIO (Env.lookupFlag Env.testCppFormProbe False)
   labels <- collectLogLabels <$> MM.gets stateManifoldConfig
   templates <- collectRenderedTemplates cppLang
 
@@ -828,6 +835,7 @@ translate srcs es = do
         , translatorPool = pool
         , translatorNoMoves = noMoves
         , translatorCheckCheap = checkCheap
+        , translatorFormProbe = formProbe
         , translatorTypeHomes = typeHomes
         , translatorGenDefs = gdefs
         , translatorDataDefs = ddefs
@@ -938,7 +946,8 @@ makeCppCode depGuards labels srcs es univeralScopeMap closureTable0 stageTable n
           <> ["#include" <+> dquotes (pretty (cppHeaderPath p)) | (p, _) <- headers]
           <> map translateSource (unique . mapMaybe srcPath $ srcs)
 
-  signatures0 <- concat <$> mapM (makeSignature nativeEntries) es
+  probes <- cppFormProbes es
+  signatures0 <- (probes <>) . concat <$> mapM (makeSignature nativeEntries) es
 
   -- Only closures that cross a boundary get reify thunks and dispatch wrappers.
   closureTable <- crossingClosures closureCppSig stageTable es closureTable0
@@ -1220,18 +1229,6 @@ tupleKey i v = [idoc|std::get<#{pretty i}>(#{v})|]
 recordAccess :: MDoc -> MDoc -> MDoc
 recordAccess record field = record <> "." <> field
 
--- | The ownership check's view of the C++ member, where a call hands over
--- each argument as @argOwn@ says (OWN-7).
-cppCheckCaps :: PoolPlan -> (CallArg -> ArgOwn) -> CheckCaps
-cppCheckCaps pp argOwn =
-  CheckCaps
-    { ccLang = "C++"
-    , ccTagAfterTake = ocTagAfterTake cppCaps
-    , ccRefParam = cppRefParam
-    , ccTwoForm = twoFormOf pp
-    , ccArgOwn = argOwn
-    }
-
 -- | What binding a segment's lets depends on besides the pool plan: its
 -- top-level manifold, the parameters its manifolds take by value, the loop
 -- slots that refer to what they start from, the parameters taken by
@@ -1412,11 +1409,13 @@ cppResultOf m = maybe ResultOwned (\md -> let (_, _, r) = modesOf "C++" m md in 
 -- moving, not a function value. Its by-value form returns its result as the
 -- by-reference form does.
 cppFormCaps :: CppTranslatorM FormCaps
-cppFormCaps = do
-  sc <- cppTypeScope
-  let moves (Native tf) = not (isFunctionValue tf) && not (cppCheapType sc tf)
-      moves _ = False
-  return FormCaps {fcMoves = moves, fcByValueLends = True, fcPartialTwins = True}
+cppFormCaps = cppFormCapsOf <$> cppTypeScope
+
+cppFormCapsOf :: CppTypeScope -> FormCaps
+cppFormCapsOf sc = FormCaps {fcMoves = moves, fcByValueLends = True, fcPartialTwins = True}
+  where
+    moves (Native tf) = not (isFunctionValue tf) && not (cppCheapType sc tf)
+    moves _ = False
 
 -- | A read rendered as @x@ moved, where its decision moves it (OWN-2,
 -- OWN-3, OWN-7).
@@ -1602,9 +1601,9 @@ cppLowerConfig (ClosureGen reifyThunks stageTable papplyHeads) =
     , lcEnumWireByte = \_ _ subj -> "static_cast<uint8_t>" <> parens subj
     , lcListLenTest = \subj n -> parens (parens subj <> ".size() ==" <+> pretty n)
     -- OWN-5: an element of a list read for the last time is moved out
-    , lcListElem = \how subj i -> case how of
-        FieldTake -> "std::move(" <> parens subj <> "[" <> pretty i <> "])"
-        _ -> parens subj <> "[" <> pretty i <> "]"
+    , lcListElem = \how subj i ->
+        let x = parens subj <> "[" <> pretty i <> "]"
+         in if cppElemMoved how then "std::move(" <> x <> ")" else x
     , lcCoerceOptional = \x -> "std::make_optional(" <> x <> ")"
     , lcTypeOf = \t -> Just . toIType <$> cppTypeOf t
     , lcSerialAstType = serializeTypeOf
@@ -1685,6 +1684,7 @@ cppLowerConfig (ClosureGen reifyThunks stageTable papplyHeads) =
           }
     , lcMoveRead = cppMove
     , lcTwinCall = \_ _ -> return Nothing
+    , lcFormProbe = cppFormProbe
     -- OWN-8: both forms of a manifold that may lend its result return it
     -- lent or owned; a call that is not a let reading it in place owns it.
     , lcCallResult = \m tag -> formResult <$> cppFormCaps <*> CMS.gets translatorPool <*> pure tag <*> pure m
@@ -2793,106 +2793,140 @@ translateSegment :: ClosureGen -> SerialManifold -> CppTranslator MDoc
 translateSegment closureGen m0 = do
   resetCounter
   pp <- CMS.gets translatorPool
-  prep <- cppPrepInputs closureGen
+  mc <- cppMemberCaps closureGen
   before <- CMS.gets translatorLocalManifoldSet
-  let forms = segmentForms (cpCaps prep) pp m0 (\pp' twin -> cppPrepare prep pp' twin m0)
-      emitted = emittedForms before forms
-  case concatMap preparedBound emitted <> concatMap decided emitted of
-    [] -> do
-      installSegment (sfRef forms)
-      e <- foldWithSerialManifoldM (defaultFoldRules cfg) (preparedBody (sfRef forms))
-      recordLowered (sfRef forms)
-      docs <- mapM byValueForm (drop 1 emitted)
-      return $ vsep (concatMap fst docs ++ [renderPoolDocs e] ++ concatMap snd docs)
-    undecided -> do
-      CMS.modify (\st -> st {translatorUndecided = translatorUndecided st <> undecided})
-      return mempty
+  lowered <-
+    lowerSegment mc pp before m0
+      SegmentLower
+        { slRef = \p body -> do
+            installSegment p
+            renderPoolDocs <$> foldWithSerialManifoldM (defaultFoldRules cfg) body
+        , slTwin = byValueForm
+        , slFaults = \es -> CMS.modify (\st -> st {translatorSchemaFaults = es <> translatorSchemaFaults st})
+        , slViolations = \vs -> CMS.modify (\st -> st {translatorOwnViolations = translatorOwnViolations st <> vs})
+        , slUndecided = \us -> CMS.modify (\st -> st {translatorUndecided = translatorUndecided st <> us})
+        }
+  return $ case lowered of
+    Just (e, docs) -> vsep (concatMap fst docs ++ [e] ++ concatMap snd docs)
+    Nothing -> mempty
   where
     cfg = cppLowerConfig closureGen
-    -- reached only once every form is bound, so that a bound form's
-    -- transfers are decided
-    decided p = validateDecided "C++" (preparedBody p) <> lentCallFaults "C++" (preparedPlan p) (preparedArgOwn p) (preparedBody p)
     -- The by-value form of a manifold (OWN-7), only that manifold lowered.
-    -- It is an overload of the same name, so a call selects it exactly when
-    -- every argument it takes is an rvalue.
-    byValueForm prepared = do
+    byValueForm prepared nm@(NativeManifoldM m _ md form body) = do
       installSegment prepared
-      nm <- case [nm | nm@(NativeManifoldM m' _ _ _ _) <- nativeManifoldsUnder (RSM (preparedBody prepared)), Just m' == preparedTwin prepared] of
-        (nm : _) -> return nm
-        [] -> error "morloc bug: a by-value form whose manifold is not in its segment"
       docs <- surroundFoldNativeManifoldM defaultValue (defaultFoldRules cfg) nm
-      recordLowered prepared
-      let NativeManifoldM m _ md form body = nm
-          (_, pmodes, rmode) = modesOf "C++" m md
+      let (_, pmodes, rmode) = modesOf "C++" m md
       typestr <- cppResultType rmode <$> cppTypeOf (typeMof body)
       args <- cppParamDocs pmodes (typeMofForm form)
       return ([typestr <+> manNamer m <> tupled args <> ";"], poolCompleteManifolds docs)
 
--- | What preparing a segment reads of the translator: what a manifold may
--- take by value, which types are scalars and handles, and whether moves
--- are off.
-data CppPrep = CppPrep
-  { cpCaps :: FormCaps
-  , cpScalar :: TypeF -> Bool
-  , cpHandle :: TypeF -> Bool
-  , cpCheap :: TypeF -> Bool
-  , cpLambda :: Int -> Bool
-  -- ^ whether a closure of manifold @m@ is a lambda holding its captures
-  , cpNoMoves :: Bool
-  }
-
-cppPrepInputs :: ClosureGen -> CppTranslatorM CppPrep
-cppPrepInputs (ClosureGen reifyThunks stageTable _) = do
-  caps <- cppFormCaps
+-- | The C++ member's preparation capabilities (OWN-3, OWN-7, CPP-1).
+cppMemberCaps :: ClosureGen -> CppTranslatorM MemberCaps
+cppMemberCaps (ClosureGen reifyThunks stageTable _) = do
   sc <- cppTypeScope
-  handles <- CMS.gets translatorHandles
   noMoves <- CMS.gets translatorNoMoves
-  return
-    CppPrep
-      { cpCaps = caps
-      , cpScalar = cppScalarType sc
-      , cpHandle = \t -> maybe False (`Map.member` handles) (recordNameOf t)
-      , cpCheap = cppCheapType sc
-      , cpLambda = \m -> Map.notMember m reifyThunks && Map.notMember m stageTable
-      , cpNoMoves = noMoves
-      }
+  return (cppMemberCapsOf sc (\m -> Map.notMember m reifyThunks && Map.notMember m stageTable) noMoves)
 
--- | One form of a segment ready to lower: its lets bound, its last reads
--- marked, its manifolds' modes set, and what its lowering reads of the
--- translator.
-data PreparedSegment = PreparedSegment
-  { preparedBody :: SerialManifold
-  , preparedTwin :: Maybe Int
-  , preparedSegmentInfo :: CppSegment
-  , preparedArgOwn :: CallArg -> ArgOwn
-  , preparedBound :: [Text]
-  , preparedPlan :: PoolPlan
-  }
-
--- | The decision at each read and context argument of a prepared form: a
--- last read of a local its manifold holds as a value, of a type worth
--- moving, moves (OWN-2), and so does a carried slot a native loop ends with
--- at its last read; a local held as a reference is lent; a context argument
--- moves into a parameter its manifold takes by value when the building is
--- its last read in a manifold that holds it as a value (OWN-3, OWN-7).
-cppOwnReads :: (TypeF -> Bool) -> SinkCaps -> SerialManifold -> SerialManifold
-cppOwnReads cheap caps = decideTransfers "C++" cppRefParam caps decide built
+-- | 'cppMemberCaps' given the pool's types, whether a closure of manifold
+-- @m@ holds its captures, and whether moves are off.
+cppMemberCapsOf :: CppTypeScope -> (Int -> Bool) -> Bool -> MemberCaps
+cppMemberCapsOf sc lambda noMoves =
+  MemberCaps
+    { mcLang = "C++"
+    , mcForms = cppFormCapsOf sc
+    , mcTagAfterTake = ocTagAfterTake cppCaps
+    , mcRefParam = cppRefParam
+    , mcCheap = cheap
+    , mcSinks = \pp -> cppSinkCaps pp lambda
+    , mcArgOwn = cppArgOwnOf sc
+    , mcNoMoves = noMoves
+    , mcBind = BindBeforeModes (cppBinding (cppScalarType sc) handle)
+    }
   where
-    decide _ _ h t _ r s
-      | h == HRef = TLend
-      | movesAt s, r == LastRead, not (cheap t) = TMove
-      | otherwise = TKeep
-    built _ held (NativeManifoldM _ _ _ form _) at = zipWithSame (ctx held) at (typeMofRs (manifoldContext form))
-    ctx held (s, r) (Arg i (Native tf))
-      | held i == HRef = TLend
-      | movesAt s
-      , not (isFunctionValue tf)
-      , r == LastRead
-      , not (cheap tf) =
-          TMove
-    ctx held _ (Arg i (Function _ _))
-      | held i == HRef = TLend
-    ctx _ _ _ = TKeep
+    cheap = cppCheapType sc
+    handle t = maybe False (`Map.member` ctsHandles sc) (recordNameOf t)
+
+-- | How a C++ call hands over an argument (OWN-7).
+cppArgOwnOf :: CppTypeScope -> CallArg -> ArgOwn
+cppArgOwnOf sc = callArgOwn (cppArgRules (cppGetScope sc) own)
+  where
+    own (Native t) o
+      | o == TMove || cppCheapType sc t = AOwned
+    own _ _ = ANotOwned
+
+-- | Under MORLOC_TEST_CPP_FORM_PROBE, the declarations that check each
+-- call's form (OWN-7): for every manifold with a by-value form, an
+-- overload pair with its forms' parameters, returning the form's tag,
+-- which no code calls.
+cppFormProbes :: [SerialManifold] -> CppTranslator [MDoc]
+cppFormProbes es = do
+  on <- CMS.gets translatorFormProbe
+  caps <- cppFormCaps
+  pp <- CMS.gets translatorPool
+  let twins =
+        Map.fromList
+          [ (m, args)
+          | on
+          , e <- es
+          , NativeManifoldM m _ _ form _ <- nativeManifoldsUnder (RSM e)
+          , fcPartialTwins caps || isFullForm form
+          , let args = typeMofForm form
+          , not (null (twinPositions caps pp m args))
+          ]
+  CMS.modify (\st -> st {translatorProbed = Map.keysSet twins})
+  decls <- forM (Map.toList twins) $ \(m, args) ->
+    forM [(FormRef, "mlc_form_ref"), (FormByValue, "mlc_form_val")] $ \(tag, ret) -> do
+      ps <- cppParamDocs (paramModesOf "C++" m (formModes caps pp tag m args)) args
+      return (ret <+> cppProbeName m <> tupled ps <> ";")
+  return (if on then cppProbeHelpers : concat decls else [])
+  where
+    isFullForm form = case form of
+      ManifoldFull _ -> True
+      _ -> False
+
+-- | A call wrapped in a check of the overload g++ selects for it: one
+-- whose IR form is 'CallRef' fails to compile where g++ selects the
+-- by-value form; one whose IR form is 'CallByValue' warns where g++
+-- selects the by-reference form (OWN-7).
+cppFormProbe :: Int -> [CallArg] -> CppTranslatorM ([MDoc] -> MDoc -> MDoc)
+cppFormProbe m args = do
+  probed <- CMS.gets translatorProbed
+  pp <- CMS.gets translatorPool
+  own <- cppArgOwnOf <$> cppTypeScope
+  let check = case callForm (twoFormOf pp m) (map own args) of
+        CallRef -> "mlc_form_expect"
+        CallByValue -> "mlc_form_seen"
+      wrap as c = parens (check <> "<" <> pretty m <> ", decltype(" <> cppProbeName m <> tupled as <> ")>()," <+> c)
+  return (if Set.member m probed then wrap else \_ c -> c)
+
+cppProbeName :: Int -> MDoc
+cppProbeName m = "mlc_probe_m" <> pretty m
+
+cppProbeHelpers :: MDoc
+cppProbeHelpers =
+  vsep
+    [ "struct mlc_form_ref {};"
+    , "struct mlc_form_val {};"
+    , "template<int M, class A> constexpr void mlc_form_expect() {"
+    , "    static_assert(std::is_same_v<A, mlc_form_ref>, \"MORLOC_TEST_CPP_FORM_PROBE: g++ selects the by-value form of a call the IR calls by reference (OWN-7)\");"
+    , "}"
+    , "template<int M> [[deprecated(\"MORLOC_TEST_CPP_FORM_PROBE: g++ selects the by-reference form of a call the IR calls by value\")]] constexpr void mlc_form_overclaimed() {}"
+    , "template<int M, class A> constexpr void mlc_form_seen() {"
+    , "    if constexpr (!std::is_same_v<A, mlc_form_val>) mlc_form_overclaimed<M>();"
+    , "}"
+    ]
+
+-- | A segment bound as 'cppBindLets' binds it, a loop slot borrowed where
+-- it refers to what it starts from ('borrowedSlots').
+cppBinding :: (TypeF -> Bool) -> (TypeF -> Bool) -> PoolPlan -> SerialManifold -> Binding
+cppBinding scalar handle pp m0 =
+  Binding
+    { bdBody = cppBindLets scalar handle pp seg m0
+    , bdSlot = \_ i -> if Set.member i (csBorrowed seg) then SlotBorrowed else SlotOwned
+    , bdConflicts = []
+    }
+  where
+    seg = cppSegment pp m0
 
 -- | Whether a C++ parameter taken by reference is a reference: every
 -- native or function parameter ('chooseCallSemantics').
@@ -2901,55 +2935,14 @@ cppRefParam t = case chooseCallSemantics t of
   Reference -> True
   _ -> False
 
--- | Form @twin@ (the by-value form of that manifold, or the by-reference
--- form) of a segment under plan @pp@: its lets bound, its manifolds' modes
--- and loop slots set, its last reads marked from the parameters each
--- manifold takes as its own, then the transfer at every read.
-cppPrepare :: CppPrep -> PoolPlan -> Maybe Int -> SerialManifold -> PreparedSegment
-cppPrepare prep pp twin m0 =
-  PreparedSegment
-    { preparedBody = demoteRefCalls pp argOwn (cppOwnReads (cpCheap prep) (cppSinkCaps pp (cpLambda prep)) m2)
-    , preparedTwin = twin
-    , preparedSegmentInfo = seg
-    , preparedArgOwn = argOwn
-    , preparedBound = validateBound "C++" m1
-    , preparedPlan = pp
-    }
-  where
-    seg = cppSegment pp m0
-    argOwn = callArgOwn cppOwn
-    -- a call takes its by-value overload only where every argument there is
-    -- an rvalue
-    cppOwn (Native t) o
-      | o == TMove || cpCheap prep t = AOwned
-    cppOwn _ _ = ANotOwned
-    bound = cppBindLets (cpScalar prep) (cpHandle prep) pp seg m0
-    modes = letModes bound
-    borrowed = csBorrowed seg
-    slotOf _ i = if Set.member i borrowed then SlotBorrowed else SlotOwned
-    m1 = bindConds "C++" pp (csRoot seg) (bindSlots slotOf (lentLoopIn "C++" pp) (annotateModes (cpCaps prep) pp twin bound))
-    owned = ownedParams m1
-    seeds m = Set.toList (Map.findWithDefault Set.empty m owned)
-    m1' = paramReads seeds m1
-    plan = letPlan modes
-    held = lpHeld plan
-    noMoves = cpNoMoves prep
-    m2 = if noMoves then m1' else markLastReadsSeeded (lpAliases plan) held seeds m1'
-
 -- | Set what lowering a prepared form reads of the translator.
-installSegment :: PreparedSegment -> CppTranslatorM ()
+installSegment :: Prepared -> CppTranslatorM ()
 installSegment p = do
-  let seg = preparedSegmentInfo p
+  let SerialManifold root _ _ _ _ = prBody p
   CMS.modify $ \st ->
     st
-      { translatorCondParts = condParts (preparedPlan p) (csRoot seg)
+      { translatorCondParts = condParts (prPlan p) root
       }
-
--- | Check a lowered form of a segment (OWN-1, OWN-2).
-recordLowered :: PreparedSegment -> CppTranslator ()
-recordLowered p = do
-  let caps = cppCheckCaps (preparedPlan p) (preparedArgOwn p)
-  CMS.modify (\st -> st {translatorOwnViolations = translatorOwnViolations st <> checkForm caps (preparedTwin p) (preparedBody p)})
 
 -- handle string interpolation
 -- | A pattern call, given its result type and its receiver's type.
@@ -2960,17 +2953,8 @@ evaluatePattern _ _ _ (PatText s xs) = "interweave_strings" <> tupled [fragments
     insertions = encloseSep "{" "}" ", " (map fst xs)
 
 -- handle getters
-evaluatePattern state _ rt (PatGet (ungroup -> [ss]) [] m) =
-  readSelector (translatorHandles state) rt m ss
-evaluatePattern state t rt (PatGet (ungroup -> sss) [] m) =
-  CMS.evalState (cppTypeOf t) state <> encloseSep "{" "}" "," (map (readSelector (translatorHandles state) rt m) sss)
--- PatternStruct with bracket steps inside the Selector. App args are
--- [bracket_bounds..., receiver]. Walk the Selector recursively,
--- emitting C++ source for each step: `.field`, `std::get<N>(...)`,
--- `morloc_at(idx, value)`, `morloc_slice(...)`. Multi-sibling groups
--- emit `std::make_tuple(...)`.
-evaluatePattern state _ rt (PatGet s bracketArgs receiver) =
-  fst (fst (walkCppSelectorBrackets (translatorHandles state) (receiver, rt) bracketArgs s))
+evaluatePattern state t rt (PatGet s bounds receiver) =
+  cppGetDoc (cppGetter (cppGetScope (CMS.evalState cppTypeScope state)) (CMS.evalState (cppTypeOf t) state) s bounds (CppGet receiver rt False))
 evaluatePattern state0 t0 _ (PatSet s0 m0 xs0) = setterOf False state0 t0 s0 m0 (toList xs0)
 -- C++ bracket index: List and Vector both use std::vector<T> on the wire,
 -- so the same morloc_at helper works for both. Args: [index, receiver].
@@ -3029,46 +3013,120 @@ cppTakeSetter _ _ _ [] = return Nothing
 readField :: MDoc -> MDoc
 readField access = "mlc::read_field(" <> access <> ")"
 
--- | A getter's steps from a receiver of the given type. A `?T` field may be
--- stored as a pointer (CPP-6), so a field read that may be one goes through
--- @mlc::read_field@, which gives the std::optional every other `?T` value
--- is and returns any other field as is.
-readSelector :: Map.Map TVar [(Key, TypeF)] -> Maybe TypeF -> MDoc -> [Either Int Text] -> MDoc
-readSelector _ _ d [] = d
-readSelector handles t d (Right k : rs) =
-  let ft = t >>= fieldsOf handles >>= lookup (Key k)
-      access = cppField handles t d k
-      value = case ft of
-        Just (OptionalF _) -> readField access
-        Nothing -> readField access
-        _ -> access
-   in readSelector handles ft value rs
-readSelector handles t d (Left i : rs) =
-  let et = case t of
-        Just (AppF _ (tyArgs -> ts)) | i < length ts -> Just (ts !! i)
-        _ -> Nothing
-   in readSelector handles et ("std::get<" <> pretty i <> ">" <> parens d) rs
+-- | Whether a `?T` whose @T@ is a back-reference to record @gv@ is stored
+-- as a pointer (CPP-6): a handle is complete, so its optional is the
+-- ordinary one; so is a `data` type's, which is a tagged pointer.
+pointerOptional :: Map.Map TVar a -> Set.Set TVar -> TVar -> Bool
+pointerOptional handles dataNames gv = not (Map.member gv handles || Set.member gv dataNames)
 
+-- | What printing a getter reads of a pool's types: its handles with their
+-- fields, its `data` types, and each record's type parameters and declared
+-- fields.
+data CppGetScope = CppGetScope
+  { cgHandles :: Map.Map TVar [(Key, TypeF)]
+  , cgDataNames :: Set.Set TVar
+  , cgDeclared :: Map.Map TVar ([TVar], [(Key, TypeF)])
+  }
 
--- | Walk a 'Selector' that may contain bracket steps, emitting C++
--- source code per step. Threads the bracket runtime args through
--- bracket steps in DFS order; returns the produced expression and
--- the remaining (unconsumed) bracket args. Multi-sibling groups
--- emit @std::make_tuple(...)@. See 'walkSelectorBrackets'.
-walkCppSelectorBrackets :: Map.Map TVar [(Key, TypeF)] -> (MDoc, Maybe TypeF) -> [MDoc] -> Selector -> ((MDoc, Maybe TypeF), [MDoc])
-walkCppSelectorBrackets handles =
-  walkSelectorBrackets
-    (\(rcv, t) k -> (readField (cppField handles t rcv k), t >>= fieldOf k))
-    (\(rcv, t) i -> ("std::get<" <> pretty i <> ">" <> parens rcv, t >>= elemOf i))
-    (\idx (rcv, t) -> ("morloc_at" <> tupled [idx, rcv], t >>= listElem))
-    (\start stop step (rcv, t) -> ("morloc_slice" <> tupled [start, stop, step, rcv], t))
-    (\results -> ("std::make_tuple" <> tupled (map fst results), Nothing))
+cppGetScope :: CppTypeScope -> CppGetScope
+cppGetScope sc = CppGetScope (ctsHandles sc) (ctsDataNames sc) (Map.map declared (ctsRecords sc))
   where
-    fieldOf k t = fieldsOf handles t >>= lookup (Key k)
-    elemOf i (AppF _ (tyArgs -> ts)) | i >= 0 && i < length ts = Just (ts !! i)
-    elemOf _ _ = Nothing
+    declared gd = ([p | (p, KindType) <- gdParams gd], gdFields gd)
+
+-- | A getter's value as C++ prints it: its text, its type where known, and
+-- whether it may be an rvalue (OWN-7).
+data CppGet = CppGet MDoc (Maybe TypeF) Bool
+
+cppGetDoc :: CppGet -> MDoc
+cppGetDoc (CppGet d _ _) = d
+
+cppGetRvalue :: CppGet -> Bool
+cppGetRvalue (CppGet _ _ r) = r
+
+-- | Field @k@ of a getter's value (OWN-7, CPP-6).
+cppGetField :: CppGetScope -> Bool -> CppGet -> Text -> CppGet
+cppGetField gs wrap (CppGet d t r) k = CppGet doc ft (builds || (r && not handle))
+  where
+    handles = cgHandles gs
+    handle = behindHandle handles t
+    ft = t >>= fieldsOf handles >>= lookup (Key k)
+    access = fieldAccess handle d k
+    viaRead = wrap || case ft of
+      Just (OptionalF _) -> True
+      Just _ -> False
+      Nothing -> True
+    doc = if viaRead then readField access else access
+    declared = do
+      (ps, fs) <- t >>= recordNameOf >>= (`Map.lookup` cgDeclared gs)
+      dt <- lookup (Key k) fs
+      args <- t >>= carriedArgs >>= zipExact ps
+      return (instantiate (Map.fromList args) dt)
+    carriedArgs x = case x of
+      NamF _ _ ps _ -> Just (tyArgs ps)
+      RecF _ ps -> Just (tyArgs ps)
+      _ -> Nothing
+    stored = case declared of
+      Just dt | isNothing (paramOf dt) -> Just dt
+      _ -> ft
+    builds = viaRead && case stored of
+      Just (OptionalF (RecF (FV gv _) _)) -> pointerOptional handles (cgDataNames gs) gv
+      Just _ -> False
+      Nothing -> True
+
+-- | Element @i@ of a getter's tuple value, in the value category of the
+-- tuple.
+cppGetElem :: CppGet -> Int -> CppGet
+cppGetElem (CppGet d t r) i = CppGet ("std::get<" <> pretty i <> ">" <> parens d) (t >>= elemOf) r
+  where
+    elemOf (AppF _ (tyArgs -> ts)) | i >= 0 && i < length ts = Just (ts !! i)
+    elemOf _ = Nothing
+
+-- | A getter of receiver @recv@ given its bracket bounds, as
+-- 'evaluatePattern' prints it; @tdoc@ names the type several paths with no
+-- bracket build. Several paths, @morloc_at@ and @morloc_slice@ each build a
+-- value; a bracket getter reads every field through @mlc::read_field@.
+cppGetter :: CppGetScope -> MDoc -> Selector -> [MDoc] -> CppGet -> CppGet
+cppGetter gs tdoc sel [] recv = case ungroup sel of
+  [path] -> foldl step recv path
+  paths -> CppGet (tdoc <> encloseSep "{" "}" "," (map (cppGetDoc . foldl step recv) paths)) Nothing True
+  where
+    step g (Right k) = cppGetField gs False g k
+    step g (Left i) = cppGetElem g i
+cppGetter gs _ sel bounds recv =
+  fst $
+    walkSelectorBrackets
+      (cppGetField gs True)
+      cppGetElem
+      (\idx (CppGet rcv t _) -> CppGet ("morloc_at" <> tupled [idx, rcv]) (t >>= listElem) True)
+      (\start stop step (CppGet rcv t _) -> CppGet ("morloc_slice" <> tupled [start, stop, step, rcv]) t True)
+      (\results -> CppGet ("std::make_tuple" <> tupled (map cppGetDoc results)) Nothing True)
+      recv
+      bounds
+      sel
+  where
     listElem (AppF _ (tyArgs -> [a])) = Just a
     listElem _ = Nothing
+
+-- | Whether a C++ list element read is moved out of its list (OWN-5);
+-- any other is a place in it.
+cppElemMoved :: FieldRead -> Bool
+cppElemMoved how = how == FieldTake
+
+-- | The C++ rules of 'callArgOwn' given the rule for reads (OWN-7).
+cppArgRules :: CppGetScope -> (TypeM -> Transfer -> ArgOwn) -> ArgOwnRules
+cppArgRules gs readOwn = ArgOwnRules readOwn (cppPartOwn gs) AOwned AOwned
+
+-- | How a C++ call hands over a part of a value (OWN-7).
+cppPartOwn :: CppGetScope -> NativeExpr -> ArgOwn
+cppPartOwn gs e = case e of
+  IntrinsicN _ IntrCtorField _ _ -> ANotOwned
+  IntrinsicN _ IntrListElem _ _ -> owned (cppElemMoved (projectionRead (lendable cppCaps) e))
+  PatN _ (PatGet sel bounds recv) ->
+    owned (cppGetRvalue (cppGetter gs mempty sel (map (const mempty) bounds) (CppGet mempty (Just (nativeArgTypeF recv)) (recvOwn recv == AOwned))))
+  _ -> AOwned
+  where
+    owned b = if b then AOwned else ANotOwned
+    recvOwn r = callArgOwn (cppArgRules gs (\_ _ -> ANotOwned)) (CallExpr r)
 
 -- | The fields of a record type, a back-reference to a handle included.
 fieldsOf :: Map.Map TVar [(Key, TypeF)] -> TypeF -> Maybe [(Key, TypeF)]
@@ -3078,9 +3136,15 @@ fieldsOf handles t = recordNameOf t >>= (`Map.lookup` handles)
 -- | A field of a value of the given type: a handle's fields are behind its
 -- pointer.
 cppField :: Map.Map TVar [(Key, TypeF)] -> Maybe TypeF -> MDoc -> Text -> MDoc
-cppField handles t d k = case t >>= recordNameOf of
-  Just g | Map.member g handles -> d <> "->" <> pretty k
-  _ -> d <> "." <> pretty k
+cppField handles t = fieldAccess (behindHandle handles t)
+
+-- | Whether a value of the given type is a handle, whose fields are behind
+-- its pointer.
+behindHandle :: Map.Map TVar a -> Maybe TypeF -> Bool
+behindHandle handles t = maybe False (`Map.member` handles) (t >>= recordNameOf)
+
+fieldAccess :: Bool -> MDoc -> Text -> MDoc
+fieldAccess handle d k = if handle then d <> "->" <> pretty k else d <> "." <> pretty k
 
 -- | A handle built in pool code, its node from the pool's allocator
 -- (CPP-6, STATE-8).

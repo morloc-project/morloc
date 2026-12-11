@@ -917,9 +917,8 @@ data Transfer = TUnset | TMove | TKeep | TLend
 data Holding = HValue | HRef
   deriving (Show, Eq, Ord)
 
--- | An argument's ownership at a call (OWN-7); 'AUnknown' where only its
--- lowering decides it.
-data ArgOwn = AOwned | ANotOwned | AUnknown
+-- | An argument's ownership at a call (OWN-7).
+data ArgOwn = AOwned | ANotOwned
   deriving (Show, Eq, Ord)
 
 -- | Which form of a native manifold a call uses (OWN-7).

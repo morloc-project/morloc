@@ -578,6 +578,7 @@ genericLowerConfig desc srcNamer debugInfo traceInfo debugMode = cfg
         , lcTakeSetter = \_ _ _ _ -> return Nothing
         , lcMoveRead = \_ _ -> Nothing
         , lcTwinCall = \_ _ -> return Nothing
+        , lcFormProbe = \_ _ -> return (\_ c -> c)
         , lcCallResult = \_ _ -> return ResultOwned
         , lcOwnLent = id
         , lcContextOwnership = \_ _ -> Owned

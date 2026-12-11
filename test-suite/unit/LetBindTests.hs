@@ -17,7 +17,8 @@ import Morloc.CodeGenerator.LetSyntax
 import Morloc.CodeGenerator.Namespace
 import Morloc.CodeGenerator.Ownership (CondLet (..), OwnCaps (..), PoolPlan (..), emptyPoolPlan, manifoldSigs)
 import Morloc.CodeGenerator.OwnershipCheck (checkNative)
-import Morloc.CodeGenerator.Pools.CAbi.Members.Cpp (cppBindLets, cppCheckCaps, cppSegment)
+import Morloc.CodeGenerator.Pools.CAbi.Members.Cpp (CppTypeScope (..), cppBindLets, cppMemberCapsOf, cppSegment)
+import Morloc.CodeGenerator.Prepare (memberCheckCaps)
 import Morloc.CodeGenerator.OwnershipCheck (checkForm)
 import Morloc.CodeGenerator.Pools.CAbi.Members.Rust (rustBindLets, rustTakeConflicts)
 import Morloc.Language (makeLang)
@@ -147,7 +148,8 @@ checkCases =
         checkForm caps (Just 2) (twin [23]) @?= ["manifold 2: let n23 has no binding decision"]
     ]
   where
-    caps = cppCheckCaps emptyPoolPlan (const AOwned)
+    caps = memberCheckCaps (cppMemberCapsOf scope (const True) False) emptyPoolPlan
+    scope = CppTypeScope Map.empty Map.empty Map.empty Set.empty Set.empty Map.empty Map.empty Map.empty Map.empty Map.empty
     rdc i = LetVarON ty i KeptRead TKeep
     cpp = makeLang "cpp" "cpp"
     let_ bd i rhs = NativeLetBN i bd rhs

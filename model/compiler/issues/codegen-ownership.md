@@ -20,10 +20,7 @@ same name sees what was taken.
   (`T n5 = std::move(helper0)`), so each level of a recursion returning a
   value moves it twice, where a native conditional return moves it at most
   once (the default constructor it needs is in codegen-limits.md). Seen in
-  golden:spec-emit-3-1 (`up 3`: 8 moves). An arm whose value is a
-  borrowed `const T&` local is "moved" too (`helper0 = std::move(n54)`),
-  which copies while reading as a move, since `armOwnsResult` counts a
-  borrowed let as owned. Binding the let as `T&&` to the helper was tried
+  golden:spec-emit-3-1 (`up 3`: 8 moves). Binding the let as `T&&` to the helper was tried
   (2026-10-19) and gains nothing where the let is returned: the return
   then moves instead of eliding; the helper itself would have to be the
   returned variable.
@@ -132,7 +129,7 @@ same name sees what was taken.
   payload of such a let where Rust takes it (condOnce: C++ 1, Rust 0).
 - **A by-value plan gives every manifold of the segment the twin's
   parameters.** [read, 2026-12-10] OWN-7. Under a by-value plan,
-  `cppPrepare`'s segment-wide `params` gains the twin's parameter indices
+  `cppSegment`'s segment-wide `params` gains the twin's parameter indices
   for every manifold in the segment, not only the twin. Only the twin's
   body is emitted and checked from such a form, so no wrong output is
   known; the set should be per manifold.

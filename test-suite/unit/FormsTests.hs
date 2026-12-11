@@ -23,6 +23,8 @@ import Morloc.CodeGenerator.ReadOwn (decideTransfers, validateBound, validateDec
 import Morloc.CodeGenerator.Ownership (CondLet (..), LentResult (..), ManifoldSig (..), PoolPlan (..), byValueMap, emptyPoolPlan, manifoldSigs, twoFormOf)
 import Morloc.Language (makeLang)
 import Morloc.Data.Zip (zipSame)
+import Morloc.CodeGenerator.Pools.CAbi.Members.Cpp (CppGetScope (..), cppArgRules)
+import Morloc.CodeGenerator.Pools.CAbi.Members.Rust (rustArgOwn)
 
 formsTests :: TestTree
 formsTests = testGroup "manifold forms" [paramCases, resultCases, formCases, unsetCases, slotCases, condCases, callCases]
@@ -45,7 +47,7 @@ paramCases =
     , testCase "its plan takes them by value" $
         byValueMap (byValuePlan caps pp 2 args) @?= Map.singleton 2 (Set.fromList [0, 1, 2, 3])
     , testCase "a call missing a by-value position is by reference" $
-        callForm (Set.fromList [2, 3, 4]) [AOwned, AOwned, AOwned] @?= Just CallRef
+        callForm (Set.fromList [2, 3, 4]) [AOwned, AOwned, AOwned] @?= CallRef
     ]
   where
     params tag = paramModesOf "C++" 2 (formModes caps pp tag 2 args)
@@ -204,14 +206,61 @@ callCases =
   testGroup
     "call forms"
     [ testCase "a call whose by-value positions are all owned uses the by-value form" $
-        callForm ps [ANotOwned, ANotOwned, AOwned, AOwned, AOwned] @?= Just CallByValue
-    , testCase "one unowned by-value position makes the call by reference" $ do
-        callForm ps [AOwned, AOwned, AOwned, ANotOwned, AOwned] @?= Just CallRef
-        callForm ps [AOwned, AOwned, AUnknown, ANotOwned, AOwned] @?= Just CallRef
-    , testCase "an unknown argument at a by-value position leaves the form undecided" $
-        callForm ps [AOwned, AOwned, AUnknown, AOwned, AOwned] @?= Nothing
+        callForm ps [ANotOwned, ANotOwned, AOwned, AOwned, AOwned] @?= CallByValue
+    , testCase "one unowned by-value position makes the call by reference" $
+        callForm ps [AOwned, AOwned, AOwned, ANotOwned, AOwned] @?= CallRef
     , testCase "a manifold with one form is called by reference" $
-        callForm Set.empty [AOwned] @?= Just CallRef
+        callForm Set.empty [AOwned] @?= CallRef
+    , testCase "a part of a value is owned as its member prints it" $ do
+        [callArgOwn (ArgOwnRules (\_ _ -> AOwned) (const ANotOwned) AOwned AOwned) (CallExpr (NativeArgExpr p)) | p <- parts] @?= [ANotOwned, ANotOwned, ANotOwned]
+        [callArgOwn (ArgOwnRules (\_ _ -> ANotOwned) (const AOwned) ANotOwned ANotOwned) (CallExpr (NativeArgExpr p)) | p <- parts] @?= [AOwned, AOwned, AOwned]
+    , testCase "a C++ list element is owned only where it is moved out" $ do
+        cppPart (elemOf recT (LetVarON (listT recT) 15 LastRead TMove)) @?= AOwned
+        cppPart (elemOf recT (LetVarON (listT recT) 15 LastRead TKeep)) @?= ANotOwned
+    , testCase "a C++ constructor field is a place, even of a moved value" $
+        cppPart (ctorOf (moved 15)) @?= ANotOwned
+    , testCase "a C++ getter is owned where it is an rvalue" $ do
+        cppPart (getOf (key "k") (LetVarON recT 15 LastRead TMove)) @?= ANotOwned
+        cppPart (getOf (key "k") (elemOf recT (LetVarON (listT recT) 15 LastRead TMove))) @?= AOwned
+        cppPart (getOf (key "k") (elemOf handleT (LetVarON (listT handleT) 15 LastRead TMove))) @?= ANotOwned
+        cppPart (getOf (key "o") (LetVarON recT 15 LastRead TKeep)) @?= AOwned
+        cppPart (getOf (SelectorKey ("k", SelectorEnd) [("o", SelectorEnd)]) (LetVarON recT 15 LastRead TKeep)) @?= AOwned
+    , testCase "a C++ getter of a pointer-stored ?T is owned whatever the type in hand calls the record" $ do
+        cppPart (getOf (key "o") (LetVarON expandedT 15 LastRead TKeep)) @?= AOwned
+        cppPart (getOf (key "o") (LetVarON (RecF recV []) 15 LastRead TKeep)) @?= AOwned
+        cppPart (getOf (key "q") (LetVarON expandedT 15 LastRead TKeep)) @?= ANotOwned
+    , testCase "a C++ getter whose field type is unknown is owned" $
+        cppPart (getOf (key "z") (LetVarON (RecF (FV (TV "U") (CV "U")) []) 15 LastRead TKeep)) @?= AOwned
+    , testCase "a C++ getter of a generic field is decided at the receiver's arguments" $ do
+        cppPart (getOf (key "val") (LetVarON (nodeT ty) 15 LastRead TKeep)) @?= ANotOwned
+        cppPart (getOf (key "val") (LetVarON (RecF nodeV [TyA ty]) 15 LastRead TKeep)) @?= ANotOwned
+        cppPart (getOf (key "val") (LetVarON (RecF nodeV [TyA (OptionalF ty)]) 15 LastRead TKeep)) @?= ANotOwned
+        cppPart (getOf (key "val") (LetVarON (nodeT (OptionalF recT)) 15 LastRead TKeep)) @?= ANotOwned
+        cppPart (getOf (key "val") (LetVarON (nodeT (OptionalF (RecF recV []))) 15 LastRead TKeep)) @?= AOwned
+        cppPart (getOf (key "val") (LetVarON (RecF nodeV [TyA (OptionalF (RecF recV []))]) 15 LastRead TKeep)) @?= AOwned
+        cppPart (getOf (key "next") (LetVarON (nodeT ty) 15 LastRead TKeep)) @?= AOwned
+        cppPart (getOf (key "val") (LetVarON (RecF nodeV []) 15 LastRead TKeep)) @?= AOwned
+    , testCase "spec-own-7-6" $ do
+        [cppPart x | x <- certain] @?= map (const ANotOwned) certain
+        [cppPart x | x <- opaque] @?= map (const AOwned) opaque
+        [rustPart x | x <- wrapped] @?= map (const ANotOwned) wrapped
+    , testCase "spec-own-7-7" $ do
+        twinReads cppOwn wrapLet @?= [TMove, TMove, TMove, TMove]
+        twinReads own wrapLet @?= [TMove, TMove, TKeep, TKeep]
+        twinReads cppOwn (LetVarON ty 12 KeptRead TKeep) @?= [TMove, TMove, TKeep, TKeep]
+    , testCase "a C++ bracket getter is owned where it reads a built element" $ do
+        cppPart (bracketOf atK (LetVarON (listT recT) 15 LastRead TKeep)) @?= AOwned
+        cppPart (bracketOf atK (LetVarON (listT handleT) 15 LastRead TKeep)) @?= ANotOwned
+        cppPart (bracketOf (SelectorKey ("o", SelectorBracketIndex SelectorEnd) []) (LetVarON recT 15 LastRead TKeep)) @?= AOwned
+        cppPart (bracketOf (SelectorKey ("k", SelectorEnd) [("o", SelectorBracketIndex SelectorEnd)]) (LetVarON recT 15 LastRead TKeep)) @?= AOwned
+    , testCase "a Rust bracket getter is owned" $
+        rustPart (bracketOf atK (LetVarON (listT recT) 15 KeptRead TKeep)) @?= AOwned
+    , testCase "a Rust part is owned where its lowering gives an owned value" $ do
+        rustPart (ctorOf (LetVarON ty 15 LastRead TLend)) @?= ANotOwned
+        rustPart (ctorOf (moved 15)) @?= AOwned
+        rustArgOwn Set.empty (const False) (CallExpr (NativeArgExpr (ctorOf (LetVarON ty 15 KeptRead TKeep)))) @?= AOwned
+        rustPart (getOf (key "k") (LetVarON recT 15 LastRead TMove)) @?= AOwned
+        rustPart (getOf (key "k") (LetVarON recT 15 KeptRead TKeep)) @?= ANotOwned
     , testCase "a by-reference call keeps what only the by-value form would move" $
         built [TMove, TMove, TMove, TKeep, TMove] @?= [TMove, TMove, TKeep, TKeep, TKeep]
     , testCase "a by-reference call that moves a by-value position is reported" $ do
@@ -264,6 +313,45 @@ callCases =
     ]
   where
     ps = Set.fromList [2, 3, 4]
+    parts = [getOf (key "k") (moved 15), ctorOf (moved 15), elemOf ty (moved 15)]
+    key k = SelectorKey (k, SelectorEnd) []
+    getOf sel s = PatN ty (PatGet sel [] (NativeArgExpr s))
+    ctorOf s = IntrinsicN ty IntrCtorField NoSlot [s, StrN fvA "Ok", IntN fvA 0]
+    elemOf t s = IntrinsicN t IntrListElem NoSlot [s, IntN fvA 0]
+    fvA = FV (TV "a") (CV "a")
+    recV = FV (TV "R") (CV "R")
+    recT = NamF NamRecord recV [] [(Key "k", ty), (Key "o", OptionalF (RecF recV []))]
+    handleT = RecF (FV (TV "H") (CV "H")) []
+    listT t = AppF (VarF (FV (TV "List") (CV "std::vector"))) [TyA t]
+    -- R declares o a back-reference, stored as a pointer; the type in hand
+    -- may spell R expanded
+    expandedT = NamF NamRecord recV [] [(Key "k", ty), (Key "o", OptionalF (NamF NamRecord recV [] [(Key "k", ty)])), (Key "q", OptionalF ty)]
+    bracketOf sel s = PatN ty (PatGet sel [NativeArgExpr (IntN fvA 0)] (NativeArgExpr s))
+    atK = SelectorBracketIndex (SelectorKey ("k", SelectorEnd) [])
+    getScope =
+      CppGetScope
+        { cgHandles = Map.singleton (TV "H") [(Key "k", ty)]
+        , cgDataNames = Set.empty
+        , cgDeclared =
+            Map.fromList
+              [ (TV "R", ([], [(Key "k", ty), (Key "o", OptionalF (RecF recV [])), (Key "q", OptionalF ty)]))
+              , (TV "H", ([], [(Key "k", ty)]))
+              , (TV "Node", ([TV "a"], [(Key "val", paramA), (Key "next", OptionalF (RecF nodeV [TyA paramA]))]))
+              ]
+        }
+    -- record Node a = Node {val :: a, next :: ?(Node a)}
+    nodeV = FV (TV "Node") (CV "struct")
+    paramA = VarF (FV (TV "&a") (CV "a"))
+    nodeT a = NamF NamRecord nodeV [TyA a] [(Key "val", a), (Key "next", OptionalF (RecF nodeV [TyA a]))]
+    cppRules = cppArgRules getScope (\_ o -> if o == TMove then AOwned else ANotOwned)
+    cppOwn = callArgOwn cppRules
+    cppPart e = cppOwn (CallExpr (NativeArgExpr e))
+    certain = [LetVarON ty 15 KeptRead TKeep, ctorOf (moved 15), elemOf ty (LetVarON (listT ty) 15 LastRead TKeep), getOf (key "k") (LetVarON recT 15 KeptRead TKeep)]
+    wrapLet = NativeLetBN 16 (Bind LetCopy) (moved 17) (moved 16)
+    wrapped = [wrapLet, ReturnN (moved 15), CoerceN (CoerceNewtype Wrap (VarU (TV "a"))) ty (moved 15), SerialLetN 16 (LetVarS Nothing 0) (moved 15)]
+    opaque = wrapped <> [StrN fvA "s", AppExeN ty (RecCallP 3 Nothing) [], getOf (key "z") (LetVarON (RecF (FV (TV "U") (CV "U")) []) 15 KeptRead TKeep)]
+    twinReads o x = [t | LetVarON _ i _ t <- readsOf (demoteRefCalls pp o (segRoot 20 (AppExeN ty (RecCallP 2 Nothing) [NativeArgExpr e | e <- [moved 10, moved 11, x, moved 13, moved 14]]))), i `elem` [10, 11, 13, 14]]
+    rustPart e = rustArgOwn Set.empty (const True) (CallExpr (NativeArgExpr e))
     dupRoot (o1, o2) =
       SerialManifold 1 lang (ManifoldFull []) HeadManifoldFormLocalRoot
         (NativeLetBS 20 (Bind LetCopy)
@@ -284,7 +372,7 @@ callCases =
     universe n = n : concatMap universe (rnodeChildren n)
     moved i = LetVarON intT i KeptRead TMove
     letWrapped o = NativeLetBN 16 (Bind LetCopy) (letVarN intT 14 KeptRead) (LetVarON intT 15 KeptRead o)
-    own = callArgOwn (\_ o -> if o == TMove then AOwned else ANotOwned)
+    own = callArgOwn (ArgOwnRules (\_ o -> if o == TMove then AOwned else ANotOwned) (const AOwned) ANotOwned AOwned)
     built ts = concat [map snd os | NativeManifoldM 2 _ (Modes _ _ _ os) _ _ <- nativeManifoldsUnder (RSM (demoteRefCalls pp own (root ts)))]
     root ts = SerialManifold 1 lang (ManifoldFull []) HeadManifoldFormLocalRoot (nativeLetS 20 (ManN (two ts)) (ReturnS (LetVarS Nothing 0)))
     two ts = NativeManifoldM 2 lang (Modes FormRef (map (const ParamBorrow) args) ResultOwned [(LastRead, o) | o <- ts]) (ManifoldFull [Arg i (R t) | Arg i (Native t) <- args]) (letVarN intT 14 KeptRead)

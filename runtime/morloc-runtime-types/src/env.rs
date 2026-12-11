@@ -235,6 +235,8 @@ pub const TEST_MOVES: Var<Flag> = flag("MORLOC_TEST_MOVES", Test, true, "Generat
 pub const TEST_EMIT_ONLY: Var<Flag> = flag("MORLOC_TEST_EMIT_ONLY", Test, false, "morloc make writes the pool sources and compiles none");
 pub const TEST_CPP_CHEAP_CHECK: Var<Flag> =
     flag("MORLOC_TEST_CPP_CHEAP_CHECK", Test, false, "C++ pools check the pure cheapness test against rendering");
+pub const TEST_CPP_FORM_PROBE: Var<Flag> =
+    flag("MORLOC_TEST_CPP_FORM_PROBE", Test, false, "C++ pools check each call's form against g++'s choice");
 pub const TEST_SELF_CALL: Var<Flag> = flag("MORLOC_TEST_SELF_CALL", Test, true, "Off makes a pool's call to its own socket fail");
 pub const TEST_ARROW_BORROW: Var<Flag> = flag("MORLOC_TEST_ARROW_BORROW", Test, true, "Tables in shared memory are borrowed, not copied");
 pub const TEST_SHADOW_ELABORATE: Var<Flag> = flag("MORLOC_TEST_SHADOW_ELABORATE", Test, false, "The compiler runs the shadow elaborator");
@@ -343,7 +345,7 @@ pub const TABLE: &[&dyn Entry] = &[
     &NEXUS_PATH, &MANIFEST_PATH, &NEXUS_STDIO_SOCK, &STDOUT, &CODE_CHECKS, &PROGRAM_UTF8_CHECK, &LIFELINE,
     &BUILD_ID, &POOL_HASH, &BENCH_RECORDS, &RUN_DIR, &RUN_PARENT_PID, &PROG_NAME, &INIT_VERBOSE, &ENV,
     &IMMUTABLE, &BUILD_HOOK, &BIN, &STRICT_CONDA, &INIT_INCREMENTAL, &ENV_STORE, &PIXI, &PIXI_DIR, &ENV_CONTRACT,
-    &TEST_CHILD, &TEST_MOVES, &TEST_EMIT_ONLY, &TEST_CPP_CHEAP_CHECK, &TEST_SELF_CALL, &TEST_ARROW_BORROW,
+    &TEST_CHILD, &TEST_MOVES, &TEST_EMIT_ONLY, &TEST_CPP_CHEAP_CHECK, &TEST_CPP_FORM_PROBE, &TEST_SELF_CALL, &TEST_ARROW_BORROW,
     &TEST_SHADOW_ELABORATE, &TEST_REQUIRE_NAMESPACES, &TEST_MUTATIONS, &TEST_LAYOUT_PROP_CASES,
     &TEST_LAYOUT_PROP_SEED, &TEST_BENCH_SCALE, &TEST_BENCH_ONLY, &TEST_BENCH_STREAM, &TEST_BENCH_SCHEMA,
     &TEST_BENCH_DEEP, &TEST_BUILD_PROBE, &TEST_SELECT, &TEST_SHARD, &TEST_LEVEL, &TEST_GOLDEN_SNAPSHOT,

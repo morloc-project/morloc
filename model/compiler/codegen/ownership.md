@@ -127,7 +127,7 @@ replaces with a value it builds is owned, and starts from a copy.
 ### OWN-7 A function that keeps an argument takes it from its caller
 Intent: ruled 2026-11-21
 Why: amended from one form, where a parameter kept on one branch stayed a reference
-Tests: spec-own-7-1, spec-own-7-2, spec-own-7-3, spec-own-7-4, spec-own-7-5
+Tests: spec-own-7-1, spec-own-7-2, spec-own-7-3, spec-own-7-4, spec-own-7-5, spec-own-7-6, spec-own-7-7
 Code: conforms 2026-11-23
 
 A fully applied manifold takes a parameter by value instead of by
@@ -171,6 +171,16 @@ a position at which every call passes a parameter its caller takes by
 reference in every form (a captured value, or one it neither keeps nor
 gives on) is not one of the form's. The analyses of OWN-5, OWN-8 and OWN-10
 see only the second forms of the paragraphs above.
+
+In C++ (amended 2026-12-11, tentative), g++ selects a call's form by
+overload resolution, and the form the compiler records for the call
+predicts that choice: a call recorded by value may take the by-value form,
+and a call recorded by reference takes the by-reference form. The
+prediction records an argument as not movable only where it is certainly
+an lvalue, so it errs only toward by value; where it errs, the moves it
+keeps are casts that the by-reference overload binds as references, and
+nothing more is copied. `MORLOC_TEST_CPP_FORM_PROBE` checks each call
+recorded by reference against g++'s choice.
 
 ### OWN-8 A function that returns what it was lent returns it lent
 Intent: open

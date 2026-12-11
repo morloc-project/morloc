@@ -22,6 +22,9 @@ module Morloc.CodeGenerator.ReadOwn
   , unsetReads
   , validateBound
   , validateDecided
+  , Decided
+  , decidedBody
+  , decideForms
   ) where
 
 import qualified Data.Map as Map
@@ -282,6 +285,32 @@ validateDecided lang sm = validateBound lang sm <> validateWith lang decided sm
       RNM (NativeManifoldM i _ (Modes _ _ _ ts) form _) ->
         [at (Just i) ("has context transfers " <> MT.show' (map snd ts)) | length ts /= length (typeMofRs (manifoldContext form)) || TUnset `elem` map snd ts]
       _ -> []
+
+-- | A segment in which 'validateDecided' names nothing, so every decision
+-- a printer reads is set. Only 'decideForms' builds one.
+newtype Decided = Decided SerialManifold
+
+decidedBody :: Decided -> SerialManifold
+decidedBody (Decided sm) = sm
+
+-- | The forms of a segment, the by-reference form first, each as
+-- 'Decided' with @finish@ applied to its body; or the faults
+-- 'validateDecided' names in the bodies, form by form, and where there are
+-- none, those @faults@ names in the finished bodies. @finish@ may read
+-- every decision, so it is given only bodies 'validateDecided' passes; it
+-- must set no decision to unset.
+decideForms :: Text -> (a -> SerialManifold) -> (a -> SerialManifold -> SerialManifold) -> (a -> SerialManifold -> [Text]) -> a -> [a] -> Either [Text] ((a, Decided), [(a, Decided)])
+decideForms lang body finish faults ref twins = case concatMap (validateDecided lang . body) forms of
+  [] -> case concatMap (uncurry faults) finished of
+    [] -> case finished of
+      (r : ts) -> Right (decided r, map decided ts)
+      [] -> Left []
+    es -> Left es
+  es -> Left es
+  where
+    forms = ref : twins
+    finished = [(f, finish f (body f)) | f <- forms]
+    decided (f, b) = (f, Decided b)
 
 -- | The problems a check names at each node of a segment, located by the
 -- manifold enclosing it, with, for 'validateBound', the segment's shape.

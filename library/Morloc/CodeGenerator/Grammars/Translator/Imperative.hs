@@ -90,6 +90,7 @@ module Morloc.CodeGenerator.Grammars.Translator.Imperative
   , consumedParams
   , nativeManifoldsUnder
   , contextTransfers
+  , zipModes
   , argBaseRead
   , RNode (..)
   , rnodeChildren
@@ -715,6 +716,10 @@ data LowerConfig m = LowerConfig
   -- ^ The name of manifold @m@'s by-value form, for a call with these
   -- arguments, when the call uses it (OWN-7); Nothing calls the manifold by
   -- its own name.
+  , lcFormProbe :: Int -> [CallArg] -> m ([MDoc] -> MDoc -> MDoc)
+  -- ^ A call of manifold @m@ with these arguments, given its printed
+  -- arguments and its text, as a test mode checks its form (OWN-7); the
+  -- text unchanged outside one.
   , lcCallResult :: Int -> FormTag -> m ResultMode
   -- ^ How form @tag@ of manifold @m@ returns its result (OWN-8)
   , lcOwnLent :: MDoc -> MDoc
@@ -1981,12 +1986,20 @@ lastReadMap v = defaultValue {mapNativeExpr = mark, mapNativeManifold = build}
     mark (BndVarON t j _ o) | j == v = BndVarON t j LastRead o
     mark e = e
     -- building a manifold reads its context arguments (OWN-3)
-    build (NativeManifoldM m l (Modes tag ps r cs) form e)
-      | length cs == length ctx =
-          NativeManifoldM m l (Modes tag ps r [if j == v then (LastRead, o) else (k, o) | (Arg j _, (k, o)) <- zipSame ctx cs]) form e
-      where
-        ctx = typeMofRs (manifoldContext form)
+    build nm@(NativeManifoldM m l (Modes tag ps r _) form e) =
+      NativeManifoldM m l (Modes tag ps r [if j == v then (LastRead, o) else (k, o) | (Arg j _, (k, o)) <- zipModes nm]) form e
     build nm = nm
+
+-- | The context arguments of a native manifold in the order of 'typeMofRs',
+-- each with its mark and transfer; none for a manifold with no modes.
+zipModes :: (HasCallStack) => NativeManifold -> [(Arg TypeM, (VarRead, Transfer))]
+zipModes (NativeManifoldM m _ md form _) = case md of
+  ModesUnset -> []
+  Modes _ _ _ cs
+    | length cs == length args -> zipSame args cs
+    | otherwise -> error (T.unpack (render (compilerBugMsg callStack ("manifold m" <> pretty m <+> "has" <+> pretty (length cs) <+> "context entries for" <+> pretty (length args) <+> "context arguments"))))
+  where
+    args = typeMofRs (manifoldContext form)
 
 -- | Whether a projection's subject is taken (OWN-5): a local whose read
 -- moves it, or a constructor field or list element taken out of one, a
@@ -3185,9 +3198,11 @@ lowerNativeExprRaw cfg _ (AppExeN_ _ (RecCallP mid _) xs0) = do
   xs <- map keepArg <$> bindCallArgs cfg xs0
   owns <- argOwnerships cfg xs
   twin <- lcTwinCall cfg mid [CallExpr (laOrig la) | la <- xs]
+  probe <- lcFormProbe cfg mid [CallExpr (laOrig la) | la <- xs]
   let name = fromMaybe (lcManifoldName cfg mid) twin
       site = maybe ManifoldArg (const TwinArg) twin mid
-  let merged = mergePoolDocs (\es -> name <> tupled [lcSourcedArg cfg (site j) own t e | (j, (own, t, e)) <- indexed (zip3Same owns (map laType xs) es)]) (map laDocs xs)
+      call es = let as = [lcSourcedArg cfg (site j) own t e | (j, (own, t, e)) <- indexed (zip3Same owns (map laType xs) es)] in probe as (name <> tupled as)
+  let merged = mergePoolDocs call (map laDocs xs)
   lent <- isLent <$> lcCallResult cfg mid (maybe FormRef (const FormByValue) twin)
   return (lentValue cfg lent merged)
   where
@@ -3975,19 +3990,21 @@ lowerManifold cfg m md form headForm bodyType returnsLocal bodyPool = do
                 [ case t of
                     Native _ -> (lcContextOwnership cfg t o, t, fromMaybe ((argName cfg) a) (lcMoveRead cfg o ((argName cfg) a)))
                     _ -> (Owned, t, (argName cfg) a)
-                | (a@(Arg _ t), o) <- zipSame (typeMofRs rs) (contextTransfers md (typeMofRs rs))
+                | (a@(Arg _ t), o) <- contextTransfers md (typeMofRs rs)
                 ]
-          twin <- lcTwinCall cfg m [CallContext t o | (Arg _ t, o) <- zipSame (typeMofRs rs) (contextTransfers md (typeMofRs rs))]
+          twin <- lcTwinCall cfg m [CallContext t o | (Arg _ t, o) <- contextTransfers md (typeMofRs rs)]
+          probe <- lcFormProbe cfg m [CallContext t o | (Arg _ t, o) <- contextTransfers md (typeMofRs rs)]
           let site = maybe ManifoldArg (const TwinArg) twin m
+              as = [lcSourcedArg cfg (site j) own t x | (j, (own, t, x)) <- indexed callArgs]
           lent <- isLent <$> lcCallResult cfg m (maybe FormRef (const FormByValue) twin)
-          return (lent, fromMaybe mname twin <> tupled [lcSourcedArg cfg (site j) own t x | (j, (own, t, x)) <- indexed callArgs])
+          return (lent, probe as (fromMaybe mname twin <> tupled as))
         (ManifoldPart rs vs) -> do
           -- The closure's callable signature is result(bound...) -- only the
           -- REMAINING parameters, never the captured context args. Build it
           -- from the bound args and the body's type.
           let sigType = Function [typeMof t | Arg _ t <- vs] bodyType
           sig <- lcClosureSig cfg sigType
-          (,) False <$> lcMakeLambda cfg m sig sigType mname (zipSame (typeMofRs rs) (contextTransfers md (typeMofRs rs))) [Arg i (typeMof t) | Arg i t <- vs]
+          (,) False <$> lcMakeLambda cfg m sig sigType mname (contextTransfers md (typeMofRs rs)) [Arg i (typeMof t) | Arg i t <- vs]
   return . lentValue cfg callLent $
     PoolDocs
       { poolCompleteManifolds = completeManifolds <> maybeToList maybeNewManifold
@@ -4011,16 +4028,16 @@ isLent :: ResultMode -> Bool
 isLent ResultLent {} = True
 isLent ResultOwned = False
 
--- | The decision at each context argument of a manifold: a native
--- manifold's own, one per argument, or unset where its pool decides none;
--- a segment's root keeps each (OWN-12).
-contextTransfers :: HasCallStack => Maybe Modes -> [Arg TypeM] -> [Transfer]
+-- | Each context argument of a manifold with its decision: a native
+-- manifold's own, or unset where its pool decides none; a segment's root
+-- keeps each (OWN-12).
+contextTransfers :: HasCallStack => Maybe Modes -> [Arg TypeM] -> [(Arg TypeM, Transfer)]
 contextTransfers md args = case md of
   Just (Modes _ _ _ os)
-    | length os == length args -> map snd os
+    | length os == length args -> zipSame args (map snd os)
     | otherwise -> error (T.unpack (render (compilerBugMsg callStack ("a native manifold has" <+> pretty (length os) <+> "context decisions for" <+> pretty (length args) <+> "context arguments" <> "; unreachable after validateDecided"))))
-  Just ModesUnset -> [TUnset | _ <- args]
-  Nothing -> [TKeep | _ <- args]
+  Just ModesUnset -> [(a, TUnset) | a <- args]
+  Nothing -> [(a, TKeep) | a <- args]
 
 -- | Bundle all six fold callbacks into a single FoldWithManifoldM record.
 defaultFoldRules ::

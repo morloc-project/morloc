@@ -1,0 +1,218 @@
+{-# LANGUAGE OverloadedStrings #-}
+
+{- |
+Module      : Morloc.CodeGenerator.Prepare
+Description : Prepare, decide, lower and check the forms of a C++ or Rust segment
+
+A segment of a C++ or Rust pool is lowered in each of its forms (OWN-7).
+'prepareForm' takes one form from the serial manifold tree to one whose
+every decision a printer reads is set: its manifolds' modes, its lets'
+bindings, its loops' slots, its conditionals, its last reads and the
+transfer at every read. 'lowerSegment' prepares every form a pool emits,
+validates them, lowers each with the member's action and checks the result
+(OWN-1, OWN-2). 'MemberCaps' holds what a member decides its own way.
+-}
+module Morloc.CodeGenerator.Prepare
+  ( MemberCaps (..)
+  , BindStage (..)
+  , Binding (..)
+  , Prepared (..)
+  , prepareForm
+  , memberCheckCaps
+  , SegmentLower (..)
+  , lowerSegment
+  ) where
+
+import qualified Data.Map as Map
+import qualified Data.Set as Set
+import Data.Text (Text)
+import GHC.Stack (HasCallStack, callStack)
+import Morloc.CodeGenerator.Forms (FormCaps (..), SegmentForms (..), annotateModes, bindConds, demoteRefCalls, emittedForms, lentCallFaults, lentLoopIn, ownedParams, segmentForms)
+import Morloc.CodeGenerator.Grammars.Translator.Imperative (RNode (..), markLastReadsSeeded, nativeManifoldsUnder, paramReads)
+import Morloc.CodeGenerator.LetBind (Enclosing, bindSlots, letModes)
+import Morloc.CodeGenerator.Namespace
+import Morloc.CodeGenerator.Ownership (LetPlan (..), PoolPlan, letPlan, twoFormOf)
+import Morloc.CodeGenerator.OwnershipCheck (CheckCaps (..), checkForm)
+import Morloc.CodeGenerator.ReadOwn (decideForms, decideTransfers, decidedBody, validateBound)
+import Morloc.CodeGenerator.Sinks (SinkCaps, movesAt)
+import Morloc.Data.Doc (pretty, (<+>))
+import Morloc.Data.Zip (zipWithSame)
+import Morloc.Monad (compilerBugMsg)
+
+-- | What a member decides its own way: its name; what its manifolds take by
+-- value ('FormCaps'); whether a tag test may follow a take
+-- ('Morloc.CodeGenerator.Ownership.ocTagAfterTake'); which parameters it
+-- takes by reference; the types whose reads never move; the sinks of a
+-- form under a plan; how a call hands over each argument (OWN-7); whether
+-- moves are off; and how it binds lets.
+data MemberCaps = MemberCaps
+  { mcLang :: Text
+  , mcForms :: FormCaps
+  , mcTagAfterTake :: Bool
+  , mcRefParam :: TypeM -> Bool
+  , mcCheap :: TypeF -> Bool
+  , mcSinks :: PoolPlan -> SinkCaps
+  , mcArgOwn :: CallArg -> ArgOwn
+  , mcNoMoves :: Bool
+  , mcBind :: BindStage
+  }
+
+-- | A segment with its lets bound, the mode of each loop slot of the
+-- manifold a loop is in, and the lets the member would take but binds by
+-- reference, each a compiler bug.
+data Binding = Binding
+  { bdBody :: SerialManifold
+  , bdSlot :: Enclosing -> Int -> SlotMode
+  , bdConflicts :: [Int]
+  }
+
+-- | When a member binds lets. 'BindBeforeModes' binds the segment as given,
+-- before modes are annotated; its parameter reads are written last.
+-- 'BindAfterParamReads' is given the plan, the parameters each manifold
+-- owns and the annotated segment, and gives the segment to write parameter
+-- reads into and the binding of the result.
+data BindStage
+  = BindBeforeModes (PoolPlan -> SerialManifold -> Binding)
+  | BindAfterParamReads (PoolPlan -> (Int -> [Int]) -> SerialManifold -> (SerialManifold, SerialManifold -> Binding))
+
+-- | One form of a segment: its body with every transfer decided, the
+-- manifold whose by-value form it is, its plan, what binding left unset
+-- ('validateBound'), and the binding's conflicts.
+data Prepared = Prepared
+  { prBody :: SerialManifold
+  , prTwin :: Maybe Int
+  , prPlan :: PoolPlan
+  , prBound :: [Text]
+  , prConflicts :: [Int]
+  }
+
+-- | Form @twin@ (the by-value form of that manifold, or the by-reference
+-- form) of a segment under plan @pp@: modes annotated, lets bound, slots and
+-- conditionals set, the reads of owned parameters written as such, last
+-- reads marked (unless moves are off) and the transfer at every read
+-- decided. 'lowerSegment' demotes the calls that cannot take their by-value
+-- form once the decisions are validated.
+prepareForm :: MemberCaps -> PoolPlan -> Maybe Int -> SerialManifold -> Prepared
+prepareForm mc pp twin m0@(SerialManifold root _ _ _ _) =
+  Prepared
+    { prBody = decideReads mc pp marked
+    , prTwin = twin
+    , prPlan = pp
+    , prBound = validateBound lang bound
+    , prConflicts = bdConflicts binding
+    }
+  where
+    lang = mcLang mc
+    annotated = annotateModes (mcForms mc) pp twin
+    settle b = bindConds lang pp root (bindSlots (bdSlot b) (lentLoopIn lang pp) (bdBody b))
+    (binding, bound, withReads, seeds) = case mcBind mc of
+      BindBeforeModes bind ->
+        let b = bind pp m0
+            m1 = settle b {bdBody = annotated (bdBody b)}
+            s = seedsIn m1
+         in (b, m1, paramReads s m1, s)
+      BindAfterParamReads bind ->
+        let moded = annotated m0
+            s = seedsIn moded
+            (pre, bindRead) = bind pp s moded
+            b = bindRead (paramReads s pre)
+            m1 = settle b
+         in (b, m1, m1, s)
+    plan = letPlan (letModes (bdBody binding))
+    marked
+      | mcNoMoves mc = withReads
+      | otherwise = markLastReadsSeeded (lpAliases plan) (lpHeld plan) seeds withReads
+
+-- | The parameters each native manifold of a segment owns, by manifold.
+seedsIn :: SerialManifold -> Int -> [Int]
+seedsIn sm = \m -> Set.toList (Map.findWithDefault Set.empty m owned)
+  where
+    owned = ownedParams sm
+
+-- | The transfer at every read and context argument of a form (OWN-2,
+-- OWN-3, OWN-6, OWN-7).
+decideReads :: MemberCaps -> PoolPlan -> SerialManifold -> SerialManifold
+decideReads mc pp = decideTransfers (mcLang mc) (mcRefParam mc) (mcSinks mc pp) decide built
+  where
+    cheap = mcCheap mc
+    moves = fcMoves (mcForms mc)
+    decide _ _ h t _ r s
+      | h == HRef = TLend
+      | movesAt s, r == LastRead, not (cheap t) = TMove
+      | otherwise = TKeep
+    built _ held (NativeManifoldM _ _ _ form _) at = zipWithSame (ctx held) at (typeMofRs (manifoldContext form))
+    ctx held (s, r) (Arg i t) = case t of
+      Native tf -> transfer (moves t && not (cheap tf))
+      Function _ _ -> transfer (moves t)
+      _ -> TKeep
+      where
+        transfer mv
+          | held i == HRef = TLend
+          | mv, movesAt s, r == LastRead = TMove
+          | otherwise = TKeep
+
+-- | The ownership check's view of a member under plan @pp@.
+memberCheckCaps :: MemberCaps -> PoolPlan -> CheckCaps
+memberCheckCaps mc pp =
+  CheckCaps
+    { ccLang = mcLang mc
+    , ccTagAfterTake = mcTagAfterTake mc
+    , ccRefParam = mcRefParam mc
+    , ccTwoForm = twoFormOf pp
+    , ccArgOwn = mcArgOwn mc
+    }
+
+-- | What a member does with a segment's forms: lower the by-reference form,
+-- lower the by-value form of one manifold, and record faults, ownership
+-- check violations and decisions left unset.
+data SegmentLower m a b = SegmentLower
+  { slRef :: Prepared -> SerialManifold -> m a
+  , slTwin :: Prepared -> NativeManifold -> m b
+  , slFaults :: [MorlocError] -> m ()
+  , slViolations :: [Text] -> m ()
+  , slUndecided :: [Text] -> m ()
+  }
+
+-- | Lower a segment in every form its pool emits, given the manifolds an
+-- earlier segment already defined: each form prepared and decided, then
+-- the by-reference form lowered and each by-value form after it, each
+-- checked (OWN-1, OWN-2). Nothing where a decision is left unset.
+lowerSegment :: (Monad m) => MemberCaps -> PoolPlan -> Set.Set Int -> SerialManifold -> SegmentLower m a b -> m (Maybe (a, [b]))
+lowerSegment mc pp before m0 sl =
+  case (concatMap prBound emitted, decided) of
+    ([], Right ((ref, dRef), twins)) -> do
+      recordForced (slFaults sl) (map (takeConflict lang) (nubOrd (concatMap prConflicts emitted)))
+      a <- slRef sl ref (decidedBody dRef)
+      recordForced (slViolations sl) (check ref dRef)
+      bs <- mapM twinForm twins
+      return (Just (a, bs))
+    (bound, faults) -> do
+      slUndecided sl (bound <> either id (const []) faults)
+      return Nothing
+  where
+    lang = mcLang mc
+    forms = segmentForms (mcForms mc) pp m0 (\pp' twin -> prepareForm mc pp' twin m0)
+    emitted = emittedForms before forms
+    decided = decideForms lang prBody demote lentFaults (sfRef forms) (drop 1 emitted)
+    demote p = demoteRefCalls (prPlan p) (mcArgOwn mc)
+    lentFaults p
+      | fcByValueLends (mcForms mc) = const []
+      | otherwise = lentCallFaults lang (prPlan p) (mcArgOwn mc)
+    check p d = checkForm (memberCheckCaps mc (prPlan p)) (prTwin p) (decidedBody d)
+    twinForm (p, d) = do
+      b <- case [nm | nm@(NativeManifoldM m _ _ form _) <- nativeManifoldsUnder (RSM (decidedBody d)), Just m == prTwin p, twinOf form] of
+        (nm : _) -> slTwin sl p nm
+        [] -> error "morloc bug: a by-value form whose manifold is not in its segment"
+      recordForced (slViolations sl) (check p d)
+      return b
+    twinOf form = fcPartialTwins (mcForms mc) || case form of
+      ManifoldFull _ -> True
+      _ -> False
+
+-- | Record a list, each element evaluated first, unless it is empty.
+recordForced :: (Monad m) => ([x] -> m ()) -> [x] -> m ()
+recordForced f xs = foldr seq () xs `seq` unless (null xs) (f xs)
+
+-- | A let the plan takes but its form binds by reference.
+takeConflict :: (HasCallStack) => Text -> Int -> MorlocError
+takeConflict lang i = Fault Nothing (compilerBugMsg callStack (pretty lang <+> "let n" <> pretty i <+> "is taken but bound by reference"))

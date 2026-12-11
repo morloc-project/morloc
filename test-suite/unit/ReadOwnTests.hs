@@ -31,7 +31,7 @@ readOwnTests =
     , testCase "a read is decided in the manifold whose body it is in" $
         readsOf decided @?= [(12, TKeep), (10, TLend), (11, TMove), (10, TKeep), (12, TKeep)]
     , testCase "a nested manifold's context is decided by the manifold that builds it" $
-        contextTransfers (Just (modesOf3 decided)) [Arg 10 (Native ty0), Arg 11 (Native ty0)] @?= [TMove, TKeep]
+        map snd (contextTransfers (Just (modesOf3 decided)) [Arg 10 (Native ty0), Arg 11 (Native ty0)]) @?= [TMove, TKeep]
     , testCase "a context argument keeps its mark when it is decided" $
         contextMarks (modesOf3 decided) @?= [LastRead, LastRead]
     , testCase "a local's holding follows its parameter mode or binding" $

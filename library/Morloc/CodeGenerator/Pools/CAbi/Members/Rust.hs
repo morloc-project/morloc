@@ -29,6 +29,7 @@ module Morloc.CodeGenerator.Pools.CAbi.Members.Rust
   ( translate
   , rustBindLets
   , rustTakeConflicts
+  , rustArgOwn
   , rustLang
   , RustProfile (..)
   , resolveRustProfile
@@ -77,8 +78,6 @@ import Morloc.CodeGenerator.Grammars.Translator.Imperative
   , LowerConfig (..)
   , FoldFn (..)
   , buildProgramM
-  , markLastReadsSeeded
-  , paramReads
   , loopSlots
   , BorrowPart (..)
   , BorrowTest (..)
@@ -99,12 +98,12 @@ import Morloc.CodeGenerator.Grammars.Translator.Imperative
 import Morloc.CodeGenerator.Namespace
 import Morloc.CodeGenerator.Infer (declaredDataNames)
 import Morloc.CodeGenerator.Ownership
-import Morloc.CodeGenerator.Forms (FormCaps (..), SegmentForms (..), annotateModes, emittedForms, callArgOwn, callForm, demoteRefCalls, formResult, lentCallFaults, lentLoopIn, bindConds, modesOf, ownedParams, resultModeOf, segmentForms)
-import Morloc.CodeGenerator.LetBind (Enclosing (..), bindSlots, slotModes, bindLets, boundMode, enclosedLets, letModes)
+import Morloc.CodeGenerator.Forms (ArgOwnRules (..), FormCaps (..), callArgOwn, callForm, formResult, modesOf, resultModeOf)
+import Morloc.CodeGenerator.LetBind (Enclosing (..), slotModes, bindLets, boundMode, enclosedLets)
 import GHC.Stack (HasCallStack, callStack)
-import Morloc.CodeGenerator.Sinks (Sink (..), SinkCaps, callSink, movesAt, planSinkCaps)
-import Morloc.CodeGenerator.ReadOwn (Holdings, decideTransfers, holdingOf, localHoldings, transferOrFail, validateBound, validateDecided)
-import Morloc.CodeGenerator.OwnershipCheck (CheckCaps (..), checkForm)
+import Morloc.CodeGenerator.Sinks (Sink (..), SinkCaps, callSink, planSinkCaps)
+import Morloc.CodeGenerator.ReadOwn (Holdings, holdingOf, localHoldings, transferOrFail)
+import Morloc.CodeGenerator.Prepare (Binding (..), BindStage (..), MemberCaps (..), SegmentLower (..), lowerSegment)
 import Morloc.Build.CargoLock (mergeCargoLocks)
 import qualified Morloc.Build.Params as BP
 import qualified Morloc.Data.PoolHash as PH
@@ -283,7 +282,7 @@ instance Defaultable RustState where
 
 -- | The representation of locals where a manifold body is lowered, set by
 -- 'local' at each manifold boundary. Ownership decisions are in the IR
--- ('rustOwnReads').
+-- ('Morloc.CodeGenerator.Prepare.prepareForm').
 data OwnEnv = OwnEnv
   { oeLoopCarried :: Set.Set Int
   -- ^ The loop-carried variable indices of a native-loop manifold. Each is an
@@ -3113,37 +3112,28 @@ translateSegment :: SerialManifold -> RustM MDoc
 translateSegment m00 = do
   resetCounter
   pp <- CMS.gets rsPool
-  noMoves <- CMS.gets rsNoMoves
   mask <- CMS.gets rsSrcTypeVarMask
   makers <- CMS.gets rsSrcMakers
   userArms <- CMS.gets rsUserArms
   cscope <- CMS.gets rsCScope
   let cfg = rustLowerConfig mask makers pp userArms cscope
       ordered = orderCallArgs m00
-  prep <- rustPrepInputs ordered
+  mc <- rustMemberCaps ordered
   before <- CMS.gets rsLocalSet
-  let forms = segmentForms rustFormCaps pp ordered (\pp' twin -> rustPrepare prep pp' twin ordered)
-      emitted = if noMoves then [sfRef forms] else emittedForms before forms
-      decided p = validateDecided "Rust" (rpBody p) <> lentCallFaults "Rust" (rpPlan p) rustArgOwn (rpBody p)
-  case concatMap rpBound emitted <> concatMap decided emitted of
-    [] -> do
-      CMS.modify (\st -> st {rsSchemaFaults = map takeConflict (nubOrd (concatMap rpConflicts emitted)) <> rsSchemaFaults st})
-      e <- surroundFoldSerialManifoldM rustSurround (defaultFoldRules cfg) (rpBody (sfRef forms))
-      docs <- mapM (byValueForm cfg) (drop 1 emitted)
-      CMS.modify (\st -> st {rsOwnViolations = rsOwnViolations st <> concatMap rustOwnCheck emitted})
-      return $ vsep (renderPoolDocs e : concat docs)
-    undecided -> do
-      CMS.modify (\st -> st {rsUndecided = rsUndecided st <> undecided})
-      return mempty
-  where
-    -- The by-value form of a manifold (OWN-7), only that manifold lowered.
-    -- Calls are rendered by the by-reference form's plan, so each call
-    -- chooses its form ('rustTwinCall').
-    byValueForm cfg prepared = do
-      docs <- case [nm | nm@(NativeManifoldM m' _ _ (ManifoldFull _) _) <- nativeManifoldsUnder (RSM (rpBody prepared)), Just m' == rpTwin prepared] of
-        (nm : _) -> surroundFoldNativeManifoldM rustSurround (defaultFoldRules cfg) nm
-        [] -> error "morloc bug: a by-value form whose manifold is not in its segment"
-      return (poolCompleteManifolds docs)
+  -- A by-value form's calls are rendered by the by-reference form's plan,
+  -- so each call chooses its form ('rustTwinCall').
+  lowered <-
+    lowerSegment mc pp before ordered
+      SegmentLower
+        { slRef = \_ body -> renderPoolDocs <$> surroundFoldSerialManifoldM rustSurround (defaultFoldRules cfg) body
+        , slTwin = \_ nm -> poolCompleteManifolds <$> surroundFoldNativeManifoldM rustSurround (defaultFoldRules cfg) nm
+        , slFaults = \es -> CMS.modify (\st -> st {rsSchemaFaults = es <> rsSchemaFaults st})
+        , slViolations = \vs -> CMS.modify (\st -> st {rsOwnViolations = rsOwnViolations st <> vs})
+        , slUndecided = \us -> CMS.modify (\st -> st {rsUndecided = rsUndecided st <> us})
+        }
+  return $ case lowered of
+    Just (e, docs) -> vsep (e : concat docs)
+    Nothing -> mempty
 
 -- | EVAL-2, OWN-2: in a call whose arguments include several calls that
 -- read one non-Copy local, each such call but the last is bound to a let
@@ -3418,111 +3408,62 @@ rustBorrowedIn caps pp members enc = case enc of
   InSerial sm -> mpBorrowed (planSerialManifold caps pp sm)
   InNative nm -> mpBorrowed (planNativeManifold caps pp nm) `Set.difference` members
 
--- | What preparing a segment reads of the translator: the ownership caps,
--- whether moves are off, and the generated `data` types of its lets.
-data RustPrep = RustPrep
-  { rpCaps :: OwnCaps
-  , rpNoMoves :: Bool
-  , rpGenerated :: Set.Set TypeF
-  }
-
-rustPrepInputs :: SerialManifold -> RustM RustPrep
-rustPrepInputs m0x = do
+-- | The Rust member's preparation capabilities (OWN-3, OWN-7).
+rustMemberCaps :: SerialManifold -> RustM MemberCaps
+rustMemberCaps m0x = do
   cscope <- CMS.gets rsCScope
   noMoves <- CMS.gets rsNoMoves
   userArms <- CMS.gets rsUserArms
   let variants = Set.fromList [t | (_, rhs) <- nativeLets m0x, t@(VariantF {}) <- fieldTypes rhs]
   generated <- Set.fromList . map fst . filter snd <$> mapM (\t -> do ty <- rustTypeOf t; return (t, isNothing (Map.lookup (render ty) userArms))) (Set.toList variants)
-  return RustPrep {rpCaps = rustCaps cscope, rpNoMoves = noMoves, rpGenerated = generated}
+  argOwn <- rustArgOwnM
+  let caps = rustCaps cscope
+  return
+    MemberCaps
+      { mcLang = "Rust"
+      , mcForms = rustFormCaps
+      , mcTagAfterTake = ocTagAfterTake caps
+      , mcRefParam = rustArgIsRef
+      , mcCheap = rustIsCopy
+      , mcSinks = rustSinkCaps
+      , mcArgOwn = argOwn
+      , mcNoMoves = noMoves
+      , mcBind = BindAfterParamReads (rustBinding caps noMoves (`Set.member` generated))
+      }
 
 -- | What a Rust manifold may take by value: anything its plan names. Its
 -- by-value form returns its result owned (OWN-8).
 rustFormCaps :: FormCaps
 rustFormCaps = FormCaps {fcMoves = const True, fcByValueLends = False, fcPartialTwins = False}
 
--- | One form of a segment ready to lower: its lets bound, its last reads
--- marked and its manifolds' modes set; the field lets taken with a group,
--- and the builds that are a local's last read (OWN-2, OWN-3).
-data RustPrepared = RustPrepared
-  { rpBody :: SerialManifold
-  , rpTwin :: Maybe Int
-  , rpConflicts :: [Int]
-  , rpBound :: [Text]
-  , rpPlan :: PoolPlan
-  }
-
--- | The ownership check (OWN-1, OWN-2) of what one prepared form emits: the
--- whole segment, or the body of the manifold whose by-value form it is.
-rustOwnCheck :: RustPrepared -> [Text]
-rustOwnCheck p = checkForm caps (rpTwin p) (rpBody p)
+-- | The Rust binding of an annotated segment given the parameters each
+-- manifold owns (@seeds@): the field lets of a local its manifold owns,
+-- of a generated `data` type (@generated@), grouped to be taken together
+-- ('fieldTakeGroups'), unless moves are off; then, once parameter reads
+-- are written, the lets bound by 'rustBindLets' and the loop slots the
+-- manifold they are in borrows.
+rustBinding :: OwnCaps -> Bool -> (TypeF -> Bool) -> PoolPlan -> (Int -> [Int]) -> SerialManifold -> (SerialManifold, SerialManifold -> Binding)
+rustBinding caps noMoves generated pp seeds moded@(SerialManifold root _ _ _ _) = (grouped, bind)
   where
-    caps =
-      CheckCaps
-        { ccLang = "Rust"
-        , ccTagAfterTake = False
-        , ccRefParam = rustArgIsRef
-        , ccTwoForm = twoFormOf (rpPlan p)
-        , ccArgOwn = rustArgOwn
-        }
-
--- | Form @twin@ (the by-value form of that manifold, or the by-reference
--- form) of a segment under plan @pp@.
-rustPrepare :: RustPrep -> PoolPlan -> Maybe Int -> SerialManifold -> RustPrepared
-rustPrepare prep pp twin m0x@(SerialManifold root _ _ _ _) =
-  RustPrepared
-    { rpBody = demoteRefCalls pp rustArgOwn $ rustOwnReads (rustSinkCaps pp) (if noMoves then m1 else markLastReadsSeeded (lpAliases plan) (lpHeld plan) seeds m1)
-    , rpTwin = twin
-    , rpConflicts = rustTakeConflicts caps pp root groups members m0r
-    , rpBound = validateBound "Rust" m1
-    , rpPlan = pp
-    }
-  where
-    noMoves = rpNoMoves prep
-    caps = rpCaps prep
-    generated = rpGenerated prep
-    moded = annotateModes rustFormCaps pp twin m0x
-    owned = ownedParams moded
-    seeds m = Set.toList (Map.findWithDefault Set.empty m owned)
-    condSources = Set.unions [as | (i, rhs) <- nativeLetsUnder (RSM m0x), LetLent LentCond as <- [letMode pp root i rhs]]
+    condSources = Set.unions [as | (i, rhs) <- nativeLetsUnder (RSM moded), LetLent LentCond as <- [letMode pp root i rhs]]
     owns nm@(NativeManifoldM m _ _ _ e) t =
       Set.notMember t (mpBorrowed (planNativeManifold caps pp nm))
         && Set.notMember t condSources
         && (t `elem` seeds m || t `elem` map fst (nativeLetsUnder (RN e)))
-        && Set.notMember t (loopSlots (RSM m0x))
+        && Set.notMember t slots
         && not (any (\b -> Set.member t (namedIn (RN b))) (doBlocksUnder (RN e)))
+    slots = loopSlots (RSM moded)
     keeps c = byValueOf pp c <> twoFormOf pp c
-    (m00, groups)
+    (grouped, groups)
       | noMoves = (moded, Map.empty)
-      | otherwise = fieldTakeGroups owns (`Set.member` generated) keeps moded
+      | otherwise = fieldTakeGroups owns generated keeps moded
     members = Set.fromList [i | g <- Map.elems groups, (i, _) <- tgMembers g]
-    m0r = paramReads seeds m00
-    m0' = rustBindLets caps pp root groups members m0r
-    m1 = bindConds "Rust" pp root (bindSlots slotOf (lentLoopIn "Rust" pp) m0')
-    slotOf enc = let borrowed = rustBorrowedIn caps pp members enc in \i -> if Set.member i borrowed then SlotBorrowed else SlotOwned
-    plan = letPlan (letModes m0')
-
--- | The transfer at every read and context argument of a form (OWN-2,
--- OWN-3, OWN-6): a local its manifold holds as a reference is lent; a last
--- read of a local held as a value moves unless its type is 'Copy'; any
--- other read copies. A context argument is read in the manifold that builds
--- it, and moves only where the build is its last read.
-rustOwnReads :: SinkCaps -> SerialManifold -> SerialManifold
-rustOwnReads caps = decideTransfers "Rust" rustArgIsRef caps decide built
-  where
-    decide _ _ h t _ r s
-      | h == HRef = TLend
-      | movesAt s, r == LastRead, not (rustIsCopy t) = TMove
-      | otherwise = TKeep
-    built _ held (NativeManifoldM _ _ _ form _) at = zipWithSame (ctx held) at (typeMofRs (manifoldContext form))
-    ctx held (s, r) (Arg i t) = case t of
-      Native tf -> transfer (rustIsCopy tf)
-      Function _ _ -> transfer False
-      _ -> TKeep
-      where
-        transfer copy
-          | held i == HRef = TLend
-          | movesAt s, r == LastRead, not copy = TMove
-          | otherwise = TKeep
+    bind sm =
+      Binding
+        { bdBody = rustBindLets caps pp root groups members sm
+        , bdSlot = \enc -> let borrowed = rustBorrowedIn caps pp members enc in \i -> if Set.member i borrowed then SlotBorrowed else SlotOwned
+        , bdConflicts = rustTakeConflicts caps pp root groups members sm
+        }
 
 -- | The sinks of a Rust form under plan @pp@: every closure holds its
 -- captures, and a sourced operator that is not a comparison takes its
@@ -3533,10 +3474,6 @@ rustSinkCaps pp = planSinkCaps pp (const True) given
     given src = case lookup (unSrcName (srcName src)) rustOperatorShims of
       Just (_, _, True) -> False
       _ -> True
-
--- | A let the plan takes but its form binds by reference.
-takeConflict :: (HasCallStack) => Int -> MorlocError
-takeConflict i = Fault Nothing (MM.compilerBugMsg callStack ("Rust let n" <> pretty i <+> "is taken but bound by reference"))
 
 -- | OWN-8: a result lent from a parameter or owned.
 rustCow :: MDoc -> MDoc
@@ -3626,24 +3563,31 @@ rustLentLet from name t d = case poolLent d of
       LentCond -> "OWN-10"
 
 -- | The by-value form of manifold @m@, for a call that hands over owned
--- every argument it takes by value only there (OWN-7); a call with an
--- argument decided only when lowered uses the by-reference form.
+-- every argument it takes by value only there (OWN-7).
 rustTwinCall :: Int -> [CallArg] -> RustM (Maybe MDoc)
 rustTwinCall m args = do
   pp <- CMS.gets rsPool
   noMoves <- CMS.gets rsNoMoves
-  let twin = not noMoves && callForm (twoFormOf pp m) (map rustArgOwn args) == Just CallByValue
+  argOwn <- rustArgOwnM
+  let twin = not noMoves && callForm (twoFormOf pp m) (map argOwn args) == CallByValue
   return (if twin then Just (RP.rustManifoldName m <> "_v") else Nothing)
 
--- | How a Rust call hands over an argument: a read as its transfer says (a
--- 'Copy' value always owned).
-rustArgOwn :: CallArg -> ArgOwn
-rustArgOwn = callArgOwn own
+-- | How a Rust call hands over an argument (OWN-7).
+rustArgOwn :: Set.Set TVar -> (NativeExpr -> Bool) -> CallArg -> ArgOwn
+rustArgOwn handles lend = callArgOwn (ArgOwnRules own part ANotOwned AOwned)
   where
     own (Native t) o
       | o == TMove || rustIsCopy t = AOwned
       | otherwise = ANotOwned
     own _ _ = AOwned
+    part e = if ownerPure handles lend e == Owned then AOwned else ANotOwned
+
+-- | 'rustArgOwn' with what 'rustOwnership' reads of the translator.
+rustArgOwnM :: RustM (CallArg -> ArgOwn)
+rustArgOwnM = do
+  h <- CMS.gets rsHandles
+  cscope <- CMS.gets rsCScope
+  return (rustArgOwn h (lendable (rustCaps cscope)))
 
 -- | Local (filesystem-path) Rust crates declared in @local-deps: {rust: ...}@,
 -- resolved to absolute paths for the generated pool @Cargo.toml@ (@crate = { path
@@ -4034,6 +3978,7 @@ rustLowerConfig mask makers pool userArms cscope =
     , lcTakeSetter = rustTakeSetter
     , lcMoveRead = \_ _ -> Nothing
     , lcTwinCall = rustTwinCall
+    , lcFormProbe = \_ _ -> return (\_ c -> c)
     , lcCallResult = \m tag -> return (formResult rustFormCaps pool tag m)
     , lcOwnLent = \x -> "::std::borrow::Cow::into_owned(" <> x <> ")"
     , lcContextOwnership = rustReadOwnership

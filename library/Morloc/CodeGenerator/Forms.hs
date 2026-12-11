@@ -21,6 +21,7 @@ module Morloc.CodeGenerator.Forms
   , formResult
   , twinPositions
   , callForm
+  , ArgOwnRules (..)
   , callArgOwn
   , demoteRefCalls
   , refCallMoves
@@ -43,7 +44,7 @@ import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as T
 import GHC.Stack (HasCallStack, callStack)
-import Morloc.CodeGenerator.Grammars.Translator.Imperative (RNode (..), argBaseRead, nativeManifoldsUnder, rnodeChildren)
+import Morloc.CodeGenerator.Grammars.Translator.Imperative (RNode (..), argBaseRead, nativeManifoldsUnder, rnodeChildren, zipModes)
 import Morloc.CodeGenerator.Namespace
 import Morloc.CodeGenerator.LetBind (Enclosing (..))
 import Morloc.CodeGenerator.Ownership (CondLet (..), LentResult (..), ManifoldSig (..), PoolPlan (..), byValueOf, condKey, condLetsIn, keptAlwaysOf, lentLoopOf, lentOf, sigOf, twoFormOf)
@@ -163,17 +164,6 @@ contextMarks md = case md of
   Modes _ _ _ cs -> map fst cs
   ModesUnset -> error (T.unpack (render (compilerBugMsg callStack "the context marks of a manifold with no modes")))
 
--- | The context arguments of a native manifold in the order of 'typeMofRs',
--- each with its mark and transfer; none for a manifold with no modes.
-zipModes :: (HasCallStack) => NativeManifold -> [(Arg TypeM, (VarRead, Transfer))]
-zipModes (NativeManifoldM m _ md form _) = case md of
-  ModesUnset -> []
-  Modes _ _ _ cs
-    | length cs == length args -> zipSame args cs
-    | otherwise -> error (T.unpack (render (compilerBugMsg callStack ("manifold m" <> pretty m <+> "has" <+> pretty (length cs) <+> "context entries for" <+> pretty (length args) <+> "context arguments"))))
-  where
-    args = typeMofRs (manifoldContext form)
-
 -- | The modes of a native manifold of a C++ or Rust pool, which every such
 -- manifold has once its form is annotated.
 modesOf :: (HasCallStack) => Text -> Int -> Modes -> (FormTag, [ParamMode], ResultMode)
@@ -191,34 +181,45 @@ resultModeOf lang m md = let (_, _, r) = modesOf lang m md in r
 
 -- | The form a call of a manifold with by-value positions @ps@ uses, given
 -- each argument's ownership in order (OWN-7): by value iff every position
--- in @ps@ is owned; Nothing where an unknown argument could decide it.
-callForm :: Set.Set Int -> [ArgOwn] -> Maybe CallForm
+-- in @ps@ is owned.
+callForm :: Set.Set Int -> [ArgOwn] -> CallForm
 callForm ps args
-  | Set.null ps || length at < Set.size ps || ANotOwned `elem` at = Just CallRef
-  | AUnknown `elem` at = Nothing
-  | otherwise = Just CallByValue
+  | Set.null ps || length at < Set.size ps || ANotOwned `elem` at = CallRef
+  | otherwise = CallByValue
   where
     at = [a | (j, a) <- indexed args, Set.member j ps]
 
--- | How a call hands over an argument, given how it hands over a read of
--- a local of a type with a transfer: a call result is owned, and a part of
--- a value ('AUnknown') is decided only when it is lowered.
-callArgOwn :: (TypeM -> Transfer -> ArgOwn) -> CallArg -> ArgOwn
-callArgOwn readOwn a = case a of
-  CallContext t o -> readOwn t o
+-- | A member's answer, for each shape of call argument, to whether the
+-- call hands it over owned (OWN-7).
+data ArgOwnRules = ArgOwnRules
+  { aoRead :: TypeM -> Transfer -> ArgOwn
+  -- ^ a read of a local of a type, given its transfer
+  , aoPart :: NativeExpr -> ArgOwn
+  -- ^ a getter, a constructor field or a list element
+  , aoWrapped :: ArgOwn
+  -- ^ a native let, coercion, return or serial let
+  , aoOther :: ArgOwn
+  -- ^ any other expression
+  }
+
+-- | How a call hands over an argument, by the member's rules for its
+-- shape; a call result is owned.
+callArgOwn :: ArgOwnRules -> CallArg -> ArgOwn
+callArgOwn rules a = case a of
+  CallContext t o -> aoRead rules t o
   CallExpr (NativeArgManifold _) -> AOwned
   CallExpr (NativeArgExpr e) -> expr e
   where
     expr e = case e of
-      _ | Just (t, o, _) <- argBaseRead e -> readOwn (Native t) o
-      NativeLetBN {} -> ANotOwned
-      CoerceN {} -> ANotOwned
-      ReturnN _ -> ANotOwned
-      SerialLetN {} -> ANotOwned
-      PatN _ (PatGet _ [] _) -> AUnknown
-      IntrinsicN _ IntrCtorField _ (_ : _) -> AUnknown
-      IntrinsicN _ IntrListElem _ (_ : _) -> AUnknown
-      _ -> AOwned
+      _ | Just (t, o, _) <- argBaseRead e -> aoRead rules (Native t) o
+      NativeLetBN {} -> aoWrapped rules
+      CoerceN {} -> aoWrapped rules
+      ReturnN _ -> aoWrapped rules
+      SerialLetN {} -> aoWrapped rules
+      PatN _ (PatGet {}) -> aoPart rules e
+      IntrinsicN _ IntrCtorField _ (_ : _) -> aoPart rules e
+      IntrinsicN _ IntrListElem _ (_ : _) -> aoPart rules e
+      _ -> aoOther rules
 
 -- | The moves 'demoteRefCalls' leaves at a position only the by-value form
 -- takes, @twoForm m@, of a call of manifold @m@ whose form is 'CallRef',
@@ -239,7 +240,7 @@ refCallMoves twoForm own inBody sm = go Nothing (RSM sm)
             built m nm
       _ -> []
     here _ _ = []
-    byRef c args = callForm (twoForm c) (map own args) == Just CallRef
+    byRef c args = callForm (twoForm c) (map own args) == CallRef
     built m (NativeManifoldM c _ (Modes _ _ _ ts) _ _) = call m c [o | (j, (_, o)) <- indexed ts, Set.member j (twoForm c)]
     built _ _ = []
     call m c os = ["manifold " <> T.pack (show m) <> ": a call of manifold " <> T.pack (show c) <> " by reference moves an argument only its by-value form takes (OWN-7)" | TMove `elem` os]
@@ -252,7 +253,7 @@ demoteRefCalls :: PoolPlan -> (CallArg -> ArgOwn) -> SerialManifold -> SerialMan
 demoteRefCalls pp own = mmap (defaultValue {mapNativeManifold = onNM, mapNativeExpr = onNE, mapSerialExpr = onSE})
   where
     twin m = twoFormOf pp m
-    byRef m args = callForm (twin m) (map own args) == Just CallRef
+    byRef m args = callForm (twin m) (map own args) == CallRef
     keep ps j o = if Set.member j ps && o == TMove then TKeep else o
     onNM nm@(NativeManifoldM _ _ (Modes {}) (ManifoldFull _) _)
       | byRef (idOfNM nm) [CallContext t o | (Arg _ t, (_, o)) <- zipModes nm] =
@@ -305,7 +306,7 @@ lentCallFaults lang pp own sm = concatMap here (universe (RSM sm))
     check i bd rhs = case bd of
       Bind (LetLent LentCall _)
         | Just (m, args) <- callOf rhs
-        , callForm (twin m) (map own args) /= Just CallRef ->
+        , callForm (twin m) (map own args) /= CallRef ->
             [lang <> ": let n" <> T.pack (show i) <> " is lent from a call of m" <> T.pack (show m) <> " that does not take the by-reference form (OWN-8)"]
       _ -> []
     twin m = twoFormOf pp m
