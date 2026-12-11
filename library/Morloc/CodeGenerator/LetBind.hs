@@ -119,22 +119,22 @@ boundMode lang i BindUnset =
 
 -- | Every native loop's slots under a segment set as @decide@ says, given
 -- the manifold the loop is in and the slot.
-bindSlots :: (Enclosing -> Int -> SlotMode) -> SerialManifold -> SerialManifold
-bindSlots decide = mmap (defaultValue {mapSerialManifold = onSM, mapNativeManifold = onNM})
+bindSlots :: (Enclosing -> Int -> SlotMode) -> (Enclosing -> [Int] -> Maybe LentLoop) -> SerialManifold -> SerialManifold
+bindSlots decide lent = mmap (defaultValue {mapSerialManifold = onSM, mapNativeManifold = onNM})
   where
-    onSM sm@(SerialManifold m l form hf e) = SerialManifold m l form hf (within (decide (InSerial sm)) e)
-    onNM nm@(NativeManifoldM m l md form e) = NativeManifoldM m l md form (within (decide (InNative nm)) e)
-    within :: (MFunctor a) => (Int -> SlotMode) -> a -> a
-    within g = mgatedMap gate (defaultValue {mapNativeExpr = slotN g})
+    onSM sm@(SerialManifold m l form hf e) = SerialManifold m l form hf (within (InSerial sm) e)
+    onNM nm@(NativeManifoldM m l md form e) = NativeManifoldM m l md form (within (InNative nm) e)
+    within :: (MFunctor a) => Enclosing -> a -> a
+    within enc = mgatedMap gate (defaultValue {mapNativeExpr = slotN enc})
     gate = defaultValue {gateNativeManifold = const False, gateSerialManifold = const False}
-    slotN g e = case e of
-      LoopNS t _ starts b -> LoopNS t (Slots [g i | (i, _) <- starts]) starts b
+    slotN enc e = case e of
+      LoopNS t _ starts b -> let ids = map fst starts in LoopNS t (Slots (map (decide enc) ids) (lent enc ids)) starts b
       _ -> e
 
 -- | The mode of each carried slot of a native loop of a @lang@ pool, which
 -- every such loop has once its segment is bound.
 slotModes :: (HasCallStack) => Text -> Slots -> [(Int, a)] -> [(Int, SlotMode)]
-slotModes _ (Slots ms) starts
+slotModes _ (Slots ms _) starts
   | length ms == length starts = [(i, m) | ((i, _), m) <- zipSame starts ms]
 slotModes lang sl starts =
   error (T.unpack (render (compilerBugMsg callStack (pretty lang <+> "loop over" <+> pretty (map fst starts) <+> "has slot modes" <+> pretty (show sl) <> "; unreachable after validateBound"))))
@@ -145,5 +145,5 @@ slotModesIn sm = Map.fromList (go (RSM sm))
   where
     go n = here n <> concatMap go (rnodeChildren n)
     here n = case n of
-      RN (LoopNS _ (Slots ms) starts _) -> [(i, m) | ((i, _), m) <- zipSame starts ms]
+      RN (LoopNS _ (Slots ms _) starts _) -> [(i, m) | ((i, _), m) <- zipSame starts ms]
       _ -> []

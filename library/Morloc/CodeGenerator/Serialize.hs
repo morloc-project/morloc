@@ -367,7 +367,7 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
       let ifType = case (thenNe, elseNe) of
             (NullN _, _) -> typeFof elseNe
             _ -> typeFof thenNe
-      return $ IfN ifType condNe thenNe elseNe
+      return $ ifN ifType condNe thenNe elseNe
 
     -- CPP-9: under --unsafe-skip-enum-check and outside --debug, a C++
     -- cascade that tests an enum variable against every constructor of its
@@ -403,7 +403,7 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
     typeCtors _ = []
 
     dropLastTest (IfN _ _ t (IntrinsicN _ IntrNoMatch _ _)) = t
-    dropLastTest (IfN ty c t rest) = IfN ty c t (dropLastTest rest)
+    dropLastTest (IfNC ty cm c t rest) = IfNC ty cm c t (dropLastTest rest)
     dropLastTest e = e
 
     nativeExpr ::

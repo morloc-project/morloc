@@ -17,7 +17,8 @@ import Morloc.CodeGenerator.LetSyntax
 import Morloc.Data.Zip (indexedFrom)
 import Morloc.CodeGenerator.Ownership (changedSlots)
 import Morloc.CodeGenerator.LetBind (bindLetsN)
-import Morloc.CodeGenerator.OwnershipCheck (checkLastReadsNative, checkNative, checkOwnMoves)
+import qualified Data.Text as T
+import Morloc.CodeGenerator.OwnershipCheck (CheckCaps (..), checkForm, checkLastReadsNative, checkNative, checkOwnMoves)
 import Morloc.Language (makeLang)
 
 -- | A loop continue whose values fill the carried slots 1, 2, ... in order.
@@ -52,9 +53,9 @@ markCases =
     [ testCase "the only read of a let" $
         ok (nativeLetN 2 int (tup [lastRd 2]))
     , testCase "a read in either arm" $
-        ok (nativeLetN 2 int (IfN ty (IntN fv 1) (tup [lastRd 2]) (lastRd 2)))
+        ok (nativeLetN 2 int (ifN ty (IntN fv 1) (tup [lastRd 2]) (lastRd 2)))
     , testCase "a test read by no arm" $
-        ok (nativeLetN 2 int (IfN ty (lastRd 2) (IntN fv 1) (IntN fv 2)))
+        ok (nativeLetN 2 int (ifN ty (lastRd 2) (IntN fv 1) (IntN fv 2)))
     , testCase "a read before the local is bound again" $
         ok (nativeLetN 2 int (nativeLetN 3 (tup [lastRd 2]) (nativeLetN 2 int (rd 2))))
     , testCase "a loop slot read by a continue" $
@@ -62,7 +63,7 @@ markCases =
     , testCase "a read followed by another" $
         bad Map.empty (nativeLetN 2 int (nativeLetN 3 (tup [lastRd 2]) (rd 2)))
     , testCase "a read in the test of a conditional whose arm reads again" $
-        bad Map.empty (nativeLetN 2 int (IfN ty (lastRd 2) (rd 2) (IntN fv 2)))
+        bad Map.empty (nativeLetN 2 int (ifN ty (lastRd 2) (rd 2) (IntN fv 2)))
     , testCase "two reads in one step" $
         bad Map.empty (nativeLetN 2 int (tup [lastRd 2, rd 2]))
     , testCase "a later read of a reference into the value" $
@@ -84,8 +85,11 @@ markCases =
         checkOwnMoves (const True) (seg [rd 2]) @?= ["manifold 1: a read of n2 has no ownership decision"]
     , testCase "a read outside the manifolds checked" $
         checkOwnMoves (== 5) (seg [rd 2]) @?= []
+    , testCase "the check of a form reports a move at a read not marked last" $
+        assertBool "a move at a kept read" (any (T.isInfixOf "not marked as its last") (checkForm caps Nothing (seg [LetVarON ty 3 KeptRead TMove])))
     ]
   where
+    caps = CheckCaps "C++" True (const True) (const Set.empty) (const AOwned)
     seg xs = SerialManifold 1 (makeLang "cpp" "cpp") (ManifoldFull []) HeadManifoldFormLocalRoot (SerializeS (SerialPrim fv PInt) (tup xs))
     ok e = checkLastReadsNative Map.empty Set.empty e @?= []
     bad aliases e = assertBool "a marked read that is not a last read" (not (null (checkLastReadsNative aliases Set.empty e)))
@@ -104,13 +108,19 @@ takeCases =
     -- a read of a value after its payload was taken
     [ testCase "spec-own-1-2" $
         bad (nativeLetN 10 (field 1) (tup [rd 10, rd 1]))
+    -- a getter take out of a record leaves its other keys readable, not the
+    -- record or the key taken (OWN-5)
+    , testCase "a getter take" $ do
+        bad (nativeLetN 10 (getK "k" 1) (tup [rd 10, rd 1]))
+        bad (nativeLetN 10 (getK "k" 1) (tup [rd 10, getK "k" 1]))
+        ok (nativeLetN 10 (getK "k" 1) (tup [rd 10, getK "j" 1]))
     -- a tag test after a take reads only the tag, where the member allows it
     , testCase "spec-own-1-3" $ do
         ok (nativeLetN 10 (field 1) (tup [rd 10, tag 1]))
         assertBool "no tag test after a take" (not (null (checkNative False (bindLetsN mode (nativeLetN 10 (field 1) (tup [rd 10, tag 1]))))))
     -- the arm that does not take may read the value
     , testCase "spec-own-1-4" $
-        ok (IfN ty (rd 2) (nativeLetN 10 (field 1) (rd 10)) (rd 1))
+        ok (ifN ty (rd 2) (nativeLetN 10 (field 1) (rd 10)) (rd 1))
     -- a take and a read in one step, whose parts run in either order
     , testCase "spec-own-1-5" $
         bad (tup [nativeLetN 10 (field 1) (rd 10), rd 1])
@@ -197,13 +207,26 @@ takeCases =
         bad (nativeLetN 10 (tup [IntN fv 0]) (rd 10))
     , testCase "a wrap reads its arguments" $ do
         badMoving (nativeLetN 2 (IntN fv 0) (SerialLetN 7 (DebugWrapS ty 1 [(Arg 2 (Native ty), SerialPrim fv PInt)] (SerializeS (SerialPrim fv PInt) (tup [lastRd 2]))) (IntN fv 0)))
+        okMoving (SerialLetN 7 (DebugWrapS ty 1 [(Arg 2 (Serial ty), SerialPrim fv PInt)] (nativeLetS 2 (IntN fv 0) (SerializeS (SerialPrim fv PInt) (tup [lastRd 2])))) (IntN fv 0))
         okMoving (nativeLetN 2 (IntN fv 0) (SerialLetN 7 (CacheBodyS ty (SerialPrim fv PInt) "c" 1 [(Arg 2 (Native ty), SerialPrim fv PInt)] (SerializeS (SerialPrim fv PInt) (tup [lastRd 2]))) (IntN fv 0)))
     -- a setter keeps its receiver
     , testCase "spec-own-1-24" $ do
         okMoving (nativeLetN 2 (IntN fv 0) (setK (lastRd 2)))
         badMoving (nativeLetN 2 (IntN fv 0) (nativeLetN 3 (setK (lastRd 2)) (rd 2)))
+    -- a read whose decision moves it is a move wherever it sits
+    , testCase "a move given to a sourced call" $ do
+        okMoving (nativeLetN 3 (call [lastRd 2]) (rd 3))
+        badMoving (nativeLetN 11 (field 2) (nativeLetN 3 (call [lastRd 2]) (rd 11)))
+        badMoving (nativeLetN 3 (call [lastRd 2]) (rd 2))
+    , testCase "a context argument moved as its manifold is built" $ do
+        ok (nativeLetN 3 (ManN (built TMove)) (rd 3))
+        bad (nativeLetN 3 (ManN (built TMove)) (rd 2))
+        ok (nativeLetN 3 (ManN (built TKeep)) (rd 2))
     ]
   where
+    getK k i = PatN ty (PatGet (SelectorKey (k, SelectorEnd) []) [] (NativeArgExpr (rd i)))
+    call xs = AppExeN ty (SrcCallP (Written 0) (Source (SrcName "f") (makeLang "cpp" "cpp") Nothing (EV "f") Nothing [] [] False False False)) (map NativeArgExpr xs)
+    built o = NativeManifoldM 40 (makeLang "cpp" "cpp") (Modes FormRef [] ResultOwned [(LastRead, o)]) (ManifoldFull [Arg 2 (R ty)]) (IntN fv 0)
     ok e = checkNative True (bindLetsN mode e) @?= []
     okMoving e = checkNative True (moving (bindLetsN mode e)) @?= []
     badMoving e = assertBool "a read sees a moved local" (not (null (checkNative True (moving (bindLetsN mode e)))))
@@ -216,7 +239,7 @@ takeCases =
     lastRd i = letVarN ty i LastRead
     bad e = assertBool "a read sees a taken payload" (not (null (checkNative True (bindLetsN mode e))))
     mode i _
-      | i == 10 = LetTake TakeOne
+      | i == 10 = LetTake (TakeOne KeepArm)
       | i == 11 = LetBorrow
       | i == 30 = LetLent LentCall (Set.fromList [1, 2])
       | i == 31 = LetLent LentCall (Set.singleton 1)

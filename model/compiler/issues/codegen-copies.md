@@ -16,7 +16,7 @@ records and user-mapped types copy deeply.
   `callForm` (Forms.hs) leaves a call undecided when an argument at a
   position only the by-value form takes is a getter, constructor field or
   list element (`AUnknown`: its ownership is decided only when lowered), and
-  `rustTwinCall` and `callTakes` then use the by-reference form, which may
+  `rustTwinCall` and `demoteRefCalls` then use the by-reference form, which may
   copy inside the callee what the caller could have moved. No golden reaches
   it (0 undecided calls over the corpus). Open: a projection read mode in the
   IR, so `callArgOwn` decides it.
@@ -59,9 +59,7 @@ records and user-mapped types copy deeply.
   Fix shape: every weave site is a spine root and every let form weave
   emits is a spine node (not a fallback spine for unreached lets, which
   would hide grammar gaps; assert in a test that every let is visited).
-  Cost: marking walks each body twice per segment, once to mark and once
-  in `lastBuilds` to collect builds, which returns the same captures; one
-  pass returning both would do. `heldReads` is recomputed per nested
+  Cost: `heldReads` is recomputed per nested
   root and `stepReads` walks the owned list per step (quadratic in a
   spine's lets); not measured against g++/rustc time.
 - **A gather sink copies its batch into the suspension it returns.**

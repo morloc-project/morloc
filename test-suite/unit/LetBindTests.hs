@@ -15,9 +15,10 @@ import Test.Tasty.HUnit
 import Morloc.CodeGenerator.LetBind (letBinds, unboundLets)
 import Morloc.CodeGenerator.LetSyntax
 import Morloc.CodeGenerator.Namespace
-import Morloc.CodeGenerator.Ownership (CondLet (..), OwnCaps (..), PoolPlan (..), emptyPoolPlan)
+import Morloc.CodeGenerator.Ownership (CondLet (..), OwnCaps (..), PoolPlan (..), emptyPoolPlan, manifoldSigs)
 import Morloc.CodeGenerator.OwnershipCheck (checkNative)
-import Morloc.CodeGenerator.Pools.CAbi.Members.Cpp (Lowered (..), checkOne, cppBindLets, cppSegment)
+import Morloc.CodeGenerator.Pools.CAbi.Members.Cpp (cppBindLets, cppCheckCaps, cppSegment)
+import Morloc.CodeGenerator.OwnershipCheck (checkForm)
 import Morloc.CodeGenerator.Pools.CAbi.Members.Rust (rustBindLets, rustTakeConflicts)
 import Morloc.Language (makeLang)
 
@@ -32,13 +33,16 @@ cppCases =
     , testCase "a field of a live value is a reference" $ mode 11 @?= LetBorrow
     , testCase "a let bound once naming a reference is a reference" $ mode 12 @?= LetBorrow
     , testCase "a scalar part is copied" $ mode 13 @?= LetCopy
-    , testCase "a planned take out of an owned value takes" $ mode 14 @?= LetTake TakeOne
+    , testCase "a planned take out of an owned value takes" $ mode 14 @?= LetTake (TakeOne KeepArm)
     , testCase "a planned take out of a reference is a reference" $ mode 15 @?= LetBorrow
     , testCase "a call's lent result is read in place" $ mode 16 @?= LetLent LentCall (Set.singleton 10)
     , testCase "a conditional's lent value is read in place" $ mode 17 @?= LetLent LentCond (Set.singleton 10)
     , testCase "every let is bound" $ unboundLets bound @?= []
+    , testCase "a take the plan releases carries the release" $
+        modeOf 14 (cppBindLets (== intT) (const False) released (cppSegment released sm) sm) @?= LetTake (TakeOne ReleaseArm)
     ]
   where
+    released = pp {ppReleases = Set.singleton (1, 14)}
     pp =
       emptyPoolPlan
         { ppTakes = Set.fromList [(1, 14), (1, 15)]
@@ -54,7 +58,7 @@ cppCases =
         , (14, IntrinsicN ty IntrCtorField NoSlot [rdV 10, StrN fv "A", IntN fv 2])
         , (15, field 11)
         , (16, tup [rd 10])
-        , (17, IfN ty (rd 10) (rd 10) (rd 10))
+        , (17, ifN ty (rd 10) (rd 10) (rd 10))
         ]
     bound = cppBindLets (== intT) (const False) pp (cppSegment pp sm) sm
     mode i = modeOf i bound
@@ -65,7 +69,7 @@ rustCases =
     "Rust"
     [ testCase "the first let of a take group takes the group" $ mode 10 @?= LetTake (TakeFirst takeGroup)
     , testCase "another let of a take group is taken with it" $ mode 11 @?= LetTake TakeMember
-    , testCase "a planned take of a field of an unborrowed local takes" $ mode 12 @?= LetTake TakeOne
+    , testCase "a planned take of a field of an unborrowed local takes" $ mode 12 @?= LetTake (TakeOne KeepArm)
     , testCase "a part the manifold does not borrow is copied" $ mode 14 @?= LetCopy
     , testCase "a let is a reference only where its own manifold borrows" $
         [b | (20, _, b) <- letBinds perManifold] @?= [Bind LetBorrow, Bind LetCopy]
@@ -107,7 +111,7 @@ rustCases =
     -- let n20 in manifold 2, a part of parameter 10 it takes by reference,
     -- and in manifold 3, a part of parameter 11 it takes by value
     perManifold = rustBindLets caps byValue3 1 Map.empty Set.empty twoManifolds
-    byValue3 = emptyPoolPlan {ppByValue = Map.singleton 3 (Set.singleton 0)}
+    byValue3 = emptyPoolPlan {ppSigs = manifoldSigs (Map.singleton 3 (Set.singleton 0)) Map.empty Map.empty Map.empty}
     twoManifolds =
       SerialManifold 1 (makeLang "rust" "rs") (ManifoldFull []) HeadManifoldFormLocalRoot
         (nativeLetS 30 (ManN (partOf 2 10)) (nativeLetS 31 (ManN (partOf 3 11)) (ReturnS (LetVarS Nothing 0))))
@@ -133,17 +137,17 @@ checkCases =
   testGroup
     "C++ ownership check"
     [ testCase "an unbound let is reported once" $
-        checkOne emptyPoolPlan (lowered Nothing (twin []))
+        checkForm caps Nothing (twin [])
           @?= [ "manifold 1: nested manifold 2: nested manifold 4: let n22 has no binding decision"
               , "manifold 1: nested manifold 3: let n20 has no binding decision"
               ]
     , testCase "a by-value form is checked in its own body only" $
-        checkOne emptyPoolPlan (lowered (Just 2) (twin [])) @?= []
+        checkForm caps (Just 2) (twin []) @?= []
     , testCase "a by-value form's own body is checked" $
-        checkOne emptyPoolPlan (lowered (Just 2) (twin [23])) @?= ["manifold 2: let n23 has no binding decision"]
+        checkForm caps (Just 2) (twin [23]) @?= ["manifold 2: let n23 has no binding decision"]
     ]
   where
-    lowered tw sm = Lowered sm Map.empty tw (const AOwned)
+    caps = cppCheckCaps emptyPoolPlan (const AOwned)
     rdc i = LetVarON ty i KeptRead TKeep
     cpp = makeLang "cpp" "cpp"
     let_ bd i rhs = NativeLetBN i bd rhs

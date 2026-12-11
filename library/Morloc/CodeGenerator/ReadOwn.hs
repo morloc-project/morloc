@@ -20,7 +20,6 @@ module Morloc.CodeGenerator.ReadOwn
   , readTransfer
   , transferOrFail
   , unsetReads
-  , movedBuilds
   , validateBound
   , validateDecided
   ) where
@@ -30,10 +29,11 @@ import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as T
 import GHC.Stack (HasCallStack, callStack)
-import Morloc.CodeGenerator.Forms (withContextTransfers)
+import Morloc.CodeGenerator.Forms (contextMarks, withContextTransfers, zipModes)
 import Morloc.CodeGenerator.Grammars.Translator.Imperative (RNode (..), readTransfer, rnodeChildren)
 import Morloc.CodeGenerator.LetBind (Enclosing (..), boundMode)
 import Morloc.CodeGenerator.Namespace
+import Morloc.CodeGenerator.Sinks (Sink (..), SinkCaps, contextSinks, mapReadsAt, mapReadsAtS)
 import Morloc.Data.Doc (pretty, render, (<+>))
 import Morloc.Data.Zip (zipSame)
 import Morloc.Monad (compilerBugMsg)
@@ -79,7 +79,7 @@ localsOf lang refParam enc = params <> concatMap go (rnodeChildren top)
       RLS (LoopNLetB i bd _ _) -> [(i, bindHolding i bd)]
       RLN (LoopNLetB i bd _ _) -> [(i, bindHolding i bd)]
       RN (LoopNS _ sl starts _) -> case sl of
-        Slots ms
+        Slots ms _
           | length ms == length starts ->
               [(i, Just (if sm == SlotBorrowed then HRef else HValue)) | ((i, _), sm) <- zipSame starts ms]
         _ -> [(i, Nothing) | (i, _) <- starts]
@@ -100,39 +100,46 @@ holdingOf hs i = case Set.toList (Map.findWithDefault Set.empty i hs) of
 
 -- | Every read under a segment decided as @decide enc@ says, given the
 -- manifold whose body it is in (nested manifolds aside), what it names,
--- how the manifold holds it, its type, its local and its mark; and the
--- context arguments of every native manifold as @built enc@ says, given the
--- manifold whose body builds it and how that manifold holds each local.
--- Each is applied to a manifold once, so a member may share work across
--- the reads of one manifold. A read of a local the manifold does not hold
--- one way is a located compiler bug if @decide@ asks how it is held.
+-- how the manifold holds it, its type, its local, its mark and its sink;
+-- and the context arguments of every native manifold as @built enc@ says,
+-- given the manifold whose body builds it, how that manifold holds each
+-- local, and the sink and mark of each context argument. Each is applied to a
+-- manifold once, so a member may share work across the reads of one
+-- manifold. A read of a local the manifold does not hold one way is a
+-- located compiler bug if @decide@ asks how it is held.
 decideTransfers ::
   Text ->
   (TypeM -> Bool) ->
-  (Enclosing -> Local -> Holding -> TypeF -> Int -> VarRead -> Transfer) ->
-  (Enclosing -> (Int -> Holding) -> NativeManifold -> [Transfer]) ->
+  SinkCaps ->
+  (Enclosing -> Local -> Holding -> TypeF -> Int -> VarRead -> Sink -> Transfer) ->
+  (Enclosing -> (Int -> Holding) -> NativeManifold -> [(Sink, VarRead)] -> [Transfer]) ->
   SerialManifold ->
   SerialManifold
-decideTransfers lang refParam decide built = mmap (defaultValue {mapSerialManifold = onSM, mapNativeManifold = onNM})
+decideTransfers lang refParam caps decide built = mmap (defaultValue {mapSerialManifold = onSM, mapNativeManifold = onNM})
   where
-    onSM sm@(SerialManifold m l form hf e) = SerialManifold m l form hf (within (InSerial sm) e)
-    onNM nm@(NativeManifoldM m l md form e) = NativeManifoldM m l md form (within (InNative nm) e)
-    within :: (MFunctor a) => Enclosing -> a -> a
-    within enc x =
+    onSM sm@(SerialManifold m l form hf e) =
+      let (rd, b) = within (InSerial sm)
+       in SerialManifold m l form hf (mapReadsAtS caps rd b e)
+    onNM nm@(NativeManifoldM m l md form e) =
+      let (rd, b) = within (InNative nm)
+       in NativeManifoldM m l md form (mapReadsAt caps rd b SKeep e)
+    within enc =
       let hs = localHoldings lang refParam enc
           single = Map.mapMaybe (\h -> case Set.toList h of [one] -> Just one; _ -> Nothing) hs
           dec = decide enc
-          d local t i r = maybe TUnset (\h -> dec local h t i r) (Map.lookup i single)
-          b nm
-            | all (`Map.member` single) (contextLocals nm) = Just (built enc (\i -> Map.findWithDefault HValue i single) nm)
-            | otherwise = Nothing
-       in mgatedMap gate (defaultValue {mapNativeExpr = readN d, mapNativeManifold = build b}) x
-    gate = defaultValue {gateNativeManifold = const False, gateSerialManifold = const False}
-    readN d e = case e of
-      LetVarON t i r _ -> LetVarON t i r (d LetLocal t i r)
-      BndVarON t i r _ -> BndVarON t i r (d BoundLocal t i r)
-      _ -> e
-    build b nm@(NativeManifoldM m l md form e) = NativeManifoldM m l (maybe md (`withContextTransfers` md) (b nm)) form e
+          d local t i r s = maybe TUnset (\h -> dec local h t i r s) (Map.lookup i single)
+          readN s e = case e of
+            LetVarON t i r _ -> LetVarON t i r (d LetLocal t i r s)
+            BndVarON t i r _ -> BndVarON t i r (d BoundLocal t i r s)
+            _ -> e
+          build nm@(NativeManifoldM m l md form e)
+            | all (`Map.member` single) (contextLocals nm) =
+                NativeManifoldM m l (withContextTransfers (built enc (\i -> Map.findWithDefault HValue i single) nm (zipSame (contextSinks caps nm) (marksOf nm))) md) form e
+            | otherwise = nm
+          marksOf nm@(NativeManifoldM _ _ md _ _) = case md of
+            ModesUnset -> contextMarks md
+            Modes {} -> [k | (_, (k, _)) <- zipModes nm]
+       in (readN, build)
 
 -- | The locals a native manifold takes as context arguments.
 contextLocals :: NativeManifold -> [Int]
@@ -210,10 +217,7 @@ holdingViolations lang refParam inBody sm = go (RSM sm)
     check m hs unbound n = case n of
       RN (LetVarON _ i _ t) -> verdict m hs unbound i t
       RN (BndVarON _ i _ t) -> verdict m hs unbound i t
-      RNM (NativeManifoldM _ _ (Modes _ _ _ ts) form _) | length ts == length ctx ->
-        concat [verdict m hs unbound i t | (Arg i ty, t) <- zipSame ctx ts, nativeArg ty]
-        where
-          ctx = typeMofRs (manifoldContext form)
+      RNM nm -> concat [verdict m hs unbound i t | (Arg i ty, (_, t)) <- zipModes nm, nativeArg ty]
       _ -> []
     verdict m hs unbound i t = case holdingOf hs i of
       Nothing | Set.member i unbound -> []
@@ -240,24 +244,6 @@ unsetReads sm = go (RSM sm)
       RN (BndVarON _ i _ TUnset) -> [i]
       _ -> []
 
--- | The (manifold, local) pairs of a segment where building the manifold
--- moves the local into it, within the manifolds @inBody@ accepts as the
--- manifold whose body builds it.
-movedBuilds :: (Int -> Bool) -> SerialManifold -> Set.Set (Int, Int)
-movedBuilds inBody sm = go Nothing (RSM sm)
-  where
-    go enc n = here enc n <> Set.unions (map (go (encOf enc n)) (rnodeChildren n))
-    encOf enc n = case n of
-      RSM (SerialManifold m _ _ _ _) -> Just m
-      RNM (NativeManifoldM m _ _ _ _) -> Just m
-      _ -> enc
-    here enc n = case n of
-      RNM (NativeManifoldM m _ (Modes _ _ _ os) form _)
-        | maybe False inBody enc ->
-            Set.fromList [(m, i) | (Arg i _, TMove) <- zipSame (typeMofRs (manifoldContext form)) os]
-      _ -> Set.empty
-
-
 -- | Every decision binding leaves unset in a segment, before reads are
 -- marked and transfers decided: a let's binding, a native manifold's modes
 -- (one per parameter), and a native loop's slot modes; and every local
@@ -272,7 +258,7 @@ validateBound lang sm = shapeFaults lang sm <> validateWith lang bound sm
       RLN (LoopNLetB i BindUnset _ _) -> unbound at m i
       RLS (LoopNLetB i BindUnset _ _) -> unbound at m i
       RN (LoopNS _ sl starts _) -> case sl of
-        Slots ms | length ms == length starts -> []
+        Slots ms _ | length ms == length starts -> []
         _ -> [at m ("the loop over " <> MT.show' (map fst starts) <> " has slot modes " <> MT.show' sl)]
       RNM (NativeManifoldM i _ md form _) -> case md of
         ModesUnset -> [at (Just i) "has no modes"]
@@ -287,11 +273,14 @@ validateBound lang sm = shapeFaults lang sm <> validateWith lang bound sm
 validateDecided :: Text -> SerialManifold -> [Text]
 validateDecided lang sm = validateBound lang sm <> validateWith lang decided sm
   where
+    condLets e = Set.fromList [i | RN (NativeLetBN i _ _ _) <- universe (RN e)]
+    universe n = n : concatMap universe (rnodeChildren n)
     decided at m n = case n of
       RN (LetVarON _ i _ TUnset) -> [at m ("a read of n" <> MT.show' i <> " has no transfer")]
       RN (BndVarON _ i _ TUnset) -> [at m ("a read of n" <> MT.show' i <> " has no transfer")]
+      RN e@(IfNC _ CondUnset _ _ _) -> [at m ("the conditional over lets " <> MT.show' (Set.toList (condLets e)) <> " is not planned lent or owned")]
       RNM (NativeManifoldM i _ (Modes _ _ _ ts) form _) ->
-        [at (Just i) ("has context transfers " <> MT.show' ts) | length ts /= length (typeMofRs (manifoldContext form)) || TUnset `elem` ts]
+        [at (Just i) ("has context transfers " <> MT.show' (map snd ts)) | length ts /= length (typeMofRs (manifoldContext form)) || TUnset `elem` map snd ts]
       _ -> []
 
 -- | The problems a check names at each node of a segment, located by the
@@ -325,4 +314,3 @@ shapeFaults lang sm = sharedLets <> validateWith lang dups sm
       ]
     root = let SerialManifold r _ _ _ _ = sm in r
     twice at m enc = [at m ("n" <> MT.show' i <> " names " <> MT.show' k <> " locals") | (i, k) <- duplicateLocals enc]
-

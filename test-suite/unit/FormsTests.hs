@@ -9,6 +9,7 @@ module FormsTests (formsTests) where
 import Control.Exception (ErrorCall (..), evaluate, try)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
+import qualified Data.Text as T
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit
 
@@ -17,12 +18,14 @@ import Morloc.CodeGenerator.Grammars.Translator.Imperative (RNode (..), argBaseR
 import Morloc.CodeGenerator.LetBind (Enclosing (..), bindSlots, slotModes, slotModesIn)
 import Morloc.CodeGenerator.LetSyntax
 import Morloc.CodeGenerator.Namespace
+import Morloc.CodeGenerator.Sinks (SinkCaps (..))
 import Morloc.CodeGenerator.ReadOwn (decideTransfers, validateBound, validateDecided)
-import Morloc.CodeGenerator.Ownership (LentResult (..), PoolPlan (..), emptyPoolPlan)
+import Morloc.CodeGenerator.Ownership (CondLet (..), LentResult (..), ManifoldSig (..), PoolPlan (..), byValueMap, emptyPoolPlan, manifoldSigs, twoFormOf)
 import Morloc.Language (makeLang)
+import Morloc.Data.Zip (zipSame)
 
 formsTests :: TestTree
-formsTests = testGroup "manifold forms" [paramCases, resultCases, formCases, unsetCases, slotCases, callCases]
+formsTests = testGroup "manifold forms" [paramCases, resultCases, formCases, unsetCases, slotCases, condCases, callCases]
 
 -- Manifold 2 takes positions 0 and 1 by value, keeps 2 and 3 on some
 -- evaluations (3 on every one), and position 4 holds a value not worth
@@ -36,16 +39,13 @@ paramCases =
     , testCase "the by-value form takes its second form's parameters" $
         params FormByValue @?= [ParamCopy, ParamCopy, ParamTake, ParamTakeKept, ParamBorrow]
     , testCase "a value not worth moving is never copied or taken" $
-        paramModesOf "C++" 2 (formModes caps (pp {ppByValue = Map.singleton 2 (Set.singleton 4)}) FormRef 2 args) !! 4 @?= ParamBorrow
+        paramModesOf "C++" 2 (formModes caps (pp {ppSigs = Map.adjust (\s -> s {msByValue = Just (Set.singleton 4)}) 2 (ppSigs pp)}) FormRef 2 args) !! 4 @?= ParamBorrow
     , testCase "the by-value form takes the positions worth moving" $
         twinPositions caps pp 2 args @?= [2, 3]
     , testCase "its plan takes them by value" $
-        ppByValue (byValuePlan caps pp 2 args) @?= Map.singleton 2 (Set.fromList [0, 1, 2, 3])
+        byValueMap (byValuePlan caps pp 2 args) @?= Map.singleton 2 (Set.fromList [0, 1, 2, 3])
     , testCase "a call missing a by-value position is by reference" $
         callForm (Set.fromList [2, 3, 4]) [AOwned, AOwned, AOwned] @?= Just CallRef
-    , testCase "a call takes the twin positions only in the by-value form" $ do
-        callTakes pp (const AOwned) 2 [] @?= Set.fromList [0, 1]
-        callTakes pp (const AOwned) 2 (replicate 5 (NativeArgExpr (letVarN intT 14 KeptRead))) @?= Set.fromList [0, 1, 2, 3, 4]
     ]
   where
     params tag = paramModesOf "C++" 2 (formModes caps pp tag 2 args)
@@ -67,7 +67,7 @@ resultCases =
           @?= [ResultLent [2], ResultLent [2], ResultLent [2], ResultOwned]
     ]
   where
-    lent = pp {ppLent = Map.singleton 2 (LentResult [(2, 12)] ty [] Set.empty Set.empty Set.empty)}
+    lent = pp {ppSigs = Map.adjust (\s -> s {msLent = Just (LentResult [(2, 12)] ty [] Set.empty Set.empty Set.empty)}) 2 (ppSigs pp)}
     result c tag = resultModeOf "C++" 2 (formModes c lent tag 2 args)
 
 formCases :: TestTree
@@ -79,7 +79,7 @@ formCases =
     , testCase "each form is prepared under its own plan" $ do
         snd (sfRef forms) @?= Nothing
         fmap snd (Map.lookup 2 (sfByValue forms)) @?= Just (Just 2)
-        fmap (ppByValue . fst) (Map.lookup 2 (sfByValue forms)) @?= Just (Map.singleton 2 (Set.fromList [0, 1, 2, 3]))
+        fmap (byValueMap . fst) (Map.lookup 2 (sfByValue forms)) @?= Just (Map.singleton 2 (Set.fromList [0, 1, 2, 3]))
     , testCase "every manifold of an annotated form has its modes" $
         [m | NativeManifoldM m _ ModesUnset _ _ <- nativeManifoldsUnder (RSM (annotateModes caps pp (Just 2) seg))] @?= []
     , testCase "the by-value manifold is annotated in its by-value form" $
@@ -109,9 +109,12 @@ caps = FormCaps {fcMoves = moves, fcByValueLends = True, fcPartialTwins = True}
 pp :: PoolPlan
 pp =
   emptyPoolPlan
-    { ppByValue = Map.singleton 2 (Set.fromList [0, 1])
-    , ppTwoForm = Map.fromList [(2, Set.fromList [2, 3, 4]), (3, Set.singleton 0)]
-    , ppKeptAlways = Map.singleton 2 (Set.singleton 3)
+    { ppSigs =
+        manifoldSigs
+          (Map.singleton 2 (Set.fromList [0, 1]))
+          (Map.fromList [(2, Set.fromList [2, 3, 4]), (3, Set.singleton 0)])
+          (Map.singleton 2 (Set.singleton 3))
+          Map.empty
     }
 
 args :: [Arg TypeM]
@@ -139,9 +142,15 @@ slotCases =
   testGroup
     "loop slots"
     [ testCase "every native loop's slots are set, per enclosing manifold" $
-        slotModesIn (bindSlots decide loops) @?= Map.fromList [(40, SlotBorrowed), (41, SlotOwned), (50, SlotOwned)]
+        slotModesIn (bindSlots decide (const (const Nothing)) loops) @?= Map.fromList [(40, SlotBorrowed), (41, SlotOwned), (50, SlotOwned)]
+    , testCase "a loop lends as the plan of the manifold it is in says" $ do
+        lentLoops (lentPlan 2) @?= [([40, 41], Just (LentLoop 2 (Set.singleton 40))), ([50], Nothing)]
+        -- manifold 3's lent result names manifold 2's slots: neither loop lends
+        lentLoops (lentPlan 3) @?= [([40, 41], Nothing), ([50], Nothing)]
+    , testCase "a loop does not lend in a form that returns its manifold's result owned" $
+        lentLoopsOf ResultOwned (lentPlan 2) @?= [([40, 41], Nothing), ([50], Nothing)]
     , testCase "a loop's slot modes in the order of its starts" $
-        slotModes "Rust" (Slots [SlotOwned, SlotBorrowed]) [(40, ()), (41, ())] @?= [(40, SlotOwned), (41, SlotBorrowed)]
+        slotModes "Rust" (Slots [SlotOwned, SlotBorrowed] Nothing) [(40, ()), (41, ())] @?= [(40, SlotOwned), (41, SlotBorrowed)]
     , testCase "a loop with no slot modes is a compiler bug" $ do
         r <- try (evaluate (length (slotModes "C++" SlotsUnset [(40, ())])))
         case r of
@@ -153,11 +162,42 @@ slotCases =
     -- 3's loop owns slot 50
     decide (InNative (NativeManifoldM 2 _ _ _ _)) 40 = SlotBorrowed
     decide _ _ = SlotOwned
+    lentPlan m = emptyPoolPlan {ppSigs = manifoldSigs Map.empty Map.empty Map.empty (Map.singleton m (LentResult [] ty [40, 41] (Set.singleton 40) Set.empty Set.empty))}
+    lentLoops = lentLoopsOf (ResultLent [])
+    lentLoopsOf r plan = found (RSM (bindSlots decide (lentLoopIn "C++" plan) (loopsWith r)))
+    found n = case n of
+      RN (LoopNS _ (Slots _ ll) starts _) -> (map fst starts, ll) : concatMap found (rnodeChildren n)
+      _ -> concatMap found (rnodeChildren n)
     loop ids = loopN ty [(i, letVarN ty 14 KeptRead) | i <- ids] (LoopBase (letVarN ty 14 KeptRead))
-    loops =
+    loops = loopsWith ResultOwned
+    loopsWith r =
       SerialManifold 1 lang (ManifoldFull []) HeadManifoldFormLocalRoot
-        (nativeLetS 30 (ManN (nativeManifold 2 lang (ManifoldFull []) (loop [40, 41])))
-          (nativeLetS 31 (ManN (nativeManifold 3 lang (ManifoldFull []) (loop [50]))) (ReturnS (LetVarS Nothing 0))))
+        (nativeLetS 30 (ManN (NativeManifoldM 2 lang (Modes FormRef [] r []) (ManifoldFull []) (loop [40, 41])))
+          (nativeLetS 31 (ManN (NativeManifoldM 3 lang (Modes FormRef [] r []) (ManifoldFull []) (loop [50]))) (ReturnS (LetVarS Nothing 0))))
+
+condCases :: TestTree
+condCases =
+  testGroup
+    "conditional modes"
+    [ testCase "a manifold's conditional result is lent where its form returns it lent" $ do
+        modesIn (ResultLent []) (lentPlan 2) @?= [CondLent (CondLend (Set.singleton 11) (Set.singleton 11) Set.empty)]
+        modesIn ResultOwned (lentPlan 2) @?= [CondOwned]
+    , testCase "another manifold's lent result does not make a conditional lent" $
+        modesIn (ResultLent []) (lentPlan 3) @?= [CondOwned]
+    , testCase "a conditional let's value is lent, its whole sources in place" $
+        modesIn ResultOwned condPlan @?= [CondLent (CondLend (Set.fromList [1, 11]) Set.empty (Set.singleton 1))]
+    , testCase "a conditional the plan did not reach is reported" $
+        assertBool "no report" (any ("is not planned lent or owned" `T.isInfixOf`) (validateDecided "C++" (seg2 ResultOwned)))
+    ]
+  where
+    body = ifN ty (letVarN ty 1 KeptRead) (nativeLetN 11 (letVarN ty 1 KeptRead) (letVarN ty 11 KeptRead)) (letVarN ty 1 KeptRead)
+    seg2 r = SerialManifold 1 lang (ManifoldFull []) HeadManifoldFormLocalRoot (nativeLetS 30 (ManN (NativeManifoldM 2 lang (Modes FormRef [] r []) (ManifoldFull []) body)) (ReturnS (LetVarS Nothing 0)))
+    lentPlan m = emptyPoolPlan {ppSigs = manifoldSigs Map.empty Map.empty Map.empty (Map.singleton m (LentResult [] ty [] (Set.singleton 11) (Set.singleton (Set.singleton 11)) Set.empty))}
+    condPlan = emptyPoolPlan {ppCondLets = Map.singleton (1, 30) (CondLet (Set.singleton 1) ty (Set.singleton (Set.singleton 11)) (Set.fromList [1, 11]) Set.empty)}
+    modesIn r plan = found (RSM (bindConds "C++" plan 1 (seg2 r)))
+    found n = case n of
+      RN (IfNC _ cm _ _ _) -> cm : concatMap found (rnodeChildren n)
+      _ -> concatMap found (rnodeChildren n)
 
 callCases :: TestTree
 callCases =
@@ -174,6 +214,16 @@ callCases =
         callForm Set.empty [AOwned] @?= Just CallRef
     , testCase "a by-reference call keeps what only the by-value form would move" $
         built [TMove, TMove, TMove, TKeep, TMove] @?= [TMove, TMove, TKeep, TKeep, TKeep]
+    , testCase "a by-reference call that moves a by-value position is reported" $ do
+        length (refCallMoves twoForm own (const True) (root [TMove, TMove, TMove, TKeep, TMove])) @?= 1
+        refCallMoves twoForm own (const True) (demoteRefCalls pp own (root [TMove, TMove, TMove, TKeep, TMove])) @?= []
+        refCallMoves twoForm own (const True) (root [TMove, TKeep, TMove, TMove, TMove]) @?= []
+        length (refCallMoves twoForm own (const True) (callRoot [TMove, TMove, TMove, TKeep, TMove])) @?= 1
+        refCallMoves twoForm own (const True) (demoteRefCalls pp own (callRoot [TMove, TMove, TMove, TKeep, TMove])) @?= []
+        -- a let lent from a call that is not by reference is lentCallFaults'
+        length (lentCallFaults "C++" pp own lentRoot) @?= 1
+        refCallMoves twoForm own (const True) (demoteRefCalls pp own lentRoot) @?= []
+        refCallMoves twoForm own (/= 1) (root [TMove, TMove, TMove, TKeep, TMove]) @?= []
     , testCase "a by-value call keeps its moves" $
         built [TMove, TKeep, TMove, TMove, TMove] @?= [TMove, TKeep, TMove, TMove, TMove]
     , testCase "a moved read argument is owned, and demoting it keeps it" $ do
@@ -198,12 +248,12 @@ callCases =
     , testCase "a manifold reached twice in a segment binds its lets once" $
         validateDecided "C++" (segRoot 21 (NativeLetBN 22 (Bind LetCopy) (ManN (inner 23)) (ManN (inner 23)))) @?= []
     , testCase "deciding a manifold that binds an index twice leaves its reads unset" $
-        [o | LetVarON _ 30 _ o <- readsOf (decideTransfers "C++" (const False) (\_ _ _ _ _ _ -> TMove) (\_ _ _ -> []) (dupRoot (TUnset, TUnset)))]
+        [o | LetVarON _ 30 _ o <- readsOf (decideTransfers "C++" (const False) (SinkCaps (\_ _ -> Set.empty) (const True) (const False)) (\_ _ _ _ _ _ _ -> TMove) (\_ _ _ _ -> []) (dupRoot (TUnset, TUnset)))]
           @?= [TUnset, TUnset]
     , testCase "binding validation names unset modes, before reads are marked or decided" $ do
         validateBound "C++" unsetRoot @?= ["C++ manifold m1: let n20 has no binding decision", "C++ manifold m2: has no modes"]
         ownedParams unsetRoot @?= Map.empty
-        [o | LetVarON _ _ _ o <- readsOf (decideTransfers "C++" (const False) (\_ _ _ _ _ _ -> TMove) (\_ _ _ -> []) unsetRoot)] @?= [TUnset]
+        [o | LetVarON _ _ _ o <- readsOf (decideTransfers "C++" (const False) (SinkCaps (\_ _ -> Set.empty) (const True) (const False)) (\_ _ _ _ _ _ _ -> TMove) (\_ _ _ _ -> []) unsetRoot)] @?= [TUnset]
     , testCase "a let lent from a call takes the call's by-reference form" $ do
         lentCallFaults "C++" pp own lentRoot @?= ["C++: let n30 is lent from a call of m2 that does not take the by-reference form (OWN-8)"]
         lentCallFaults "C++" pp own (demoteRefCalls pp own lentRoot) @?= []
@@ -218,7 +268,7 @@ callCases =
       SerialManifold 1 lang (ManifoldFull []) HeadManifoldFormLocalRoot
         (NativeLetBS 20 (Bind LetCopy)
           (ManN (NativeManifoldM 2 lang (Modes FormRef [ParamBorrow] ResultOwned []) (ManifoldPass [Arg 14 intT])
-            (IfN intT (LetVarON intT 14 KeptRead TKeep)
+            (IfNC intT CondOwned (LetVarON intT 14 KeptRead TKeep)
               (NativeLetBN 30 (Bind LetCopy) (LetVarON intT 14 KeptRead TKeep) (LetVarON intT 30 KeptRead o1))
               (NativeLetBN 30 (Bind LetBorrow) (LetVarON intT 14 KeptRead TKeep) (LetVarON intT 30 KeptRead o2)))))
           (ReturnS (LetVarS Nothing 0)))
@@ -228,11 +278,13 @@ callCases =
     lentRoot =
       SerialManifold 1 lang (ManifoldFull []) HeadManifoldFormLocalRoot
         (NativeLetBS 30 (Bind (LetLent LentCall (Set.singleton 14))) (AppExeN ty (RecCallP 2 Nothing) [NativeArgExpr (moved i) | i <- [10 .. 14]]) (ReturnS (LetVarS Nothing 0)))
+    twoForm = twoFormOf pp
+    callRoot ts = segRoot 20 (AppExeN ty (RecCallP 2 Nothing) [NativeArgExpr (LetVarON intT i KeptRead o) | (i, o) <- zipSame [10 .. 14] ts])
     readsOf sm = [e | RN e@(LetVarON {}) <- universe (RSM sm)]
     universe n = n : concatMap universe (rnodeChildren n)
     moved i = LetVarON intT i KeptRead TMove
     letWrapped o = NativeLetBN 16 (Bind LetCopy) (letVarN intT 14 KeptRead) (LetVarON intT 15 KeptRead o)
     own = callArgOwn (\_ o -> if o == TMove then AOwned else ANotOwned)
-    built ts = concat [os | NativeManifoldM 2 _ (Modes _ _ _ os) _ _ <- nativeManifoldsUnder (RSM (demoteRefCalls pp own (root ts)))]
+    built ts = concat [map snd os | NativeManifoldM 2 _ (Modes _ _ _ os) _ _ <- nativeManifoldsUnder (RSM (demoteRefCalls pp own (root ts)))]
     root ts = SerialManifold 1 lang (ManifoldFull []) HeadManifoldFormLocalRoot (nativeLetS 20 (ManN (two ts)) (ReturnS (LetVarS Nothing 0)))
-    two ts = NativeManifoldM 2 lang (Modes FormRef (map (const ParamBorrow) args) ResultOwned ts) (ManifoldFull [Arg i (R t) | Arg i (Native t) <- args]) (letVarN intT 14 KeptRead)
+    two ts = NativeManifoldM 2 lang (Modes FormRef (map (const ParamBorrow) args) ResultOwned [(LastRead, o) | o <- ts]) (ManifoldFull [Arg i (R t) | Arg i (Native t) <- args]) (letVarN intT 14 KeptRead)

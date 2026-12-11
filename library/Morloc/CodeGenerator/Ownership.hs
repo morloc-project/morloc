@@ -10,17 +10,28 @@ renders from the plans.
 module Morloc.CodeGenerator.Ownership
   ( OwnCaps (..)
   , PoolPlan (..)
+  , ManifoldSig (..)
+  , sigOf
+  , manifoldSigs
+  , byValueOf
+  , twoFormOf
+  , keptAlwaysOf
+  , lentOf
+  , lentResults
+  , byValueMap
   , LentResult (..)
   , CondLet (..)
   , condKey
   , condLetsIn
   , ArmLend (..)
-  , condLends
-  , condLentResults
   , armLend
+  , condLendOf
+  , condParts
   , armValue
   , unrenderedArm
   , leafLends
+  , leafLendsIn
+  , lentLoopOf
   , emptyPoolPlan
   , byValueIndices
   , lendable
@@ -28,9 +39,11 @@ module Morloc.CodeGenerator.Ownership
   , letValue
   , ManifoldPlan (..)
   , planSerialManifold
+  , loopCarriedIdsSM
   , planNativeManifold
   , planNativeManifoldWith
   , letMode
+  , armRelease
   , unchangedSlot
   , changedSlots
   , LetPlan (..)
@@ -92,30 +105,69 @@ data OwnCaps = OwnCaps
 lendable :: OwnCaps -> NativeExpr -> Bool
 lendable caps e = not (ocCheap caps (typeFof e)) && ocLends caps e
 
+-- | What the plan says of one native manifold's signature.
+data ManifoldSig = ManifoldSig
+  { msByValue :: Maybe (Set.Set Int)
+  -- ^ of a fully applied native manifold, the parameter positions it takes
+  -- by value (OWN-7); also a fold's step and combine the fold alone calls
+  -- (COPY-7)
+  , msTwoForm :: Set.Set Int
+  -- ^ the positions of the parameters it keeps, or keeps a part of, on
+  -- some evaluations but takes by reference: a member may give it a second
+  -- form taking them by value, for a call that may move every one of them
+  -- (OWN-7); of a closure, only bound parameters
+  , msKeptAlways :: Set.Set Int
+  -- ^ the positions of 'msTwoForm' its body keeps whole on every
+  -- evaluation, so the by-value form drops none of them (OWN-7)
+  , msLent :: Maybe LentResult
+  -- ^ a result its by-reference form returns lent from a parameter or
+  -- owned (OWN-8)
+  }
+  deriving (Show, Eq)
+
+noSig :: ManifoldSig
+noSig = ManifoldSig Nothing Set.empty Set.empty Nothing
+
+-- | The signature of manifold @m@.
+sigOf :: PoolPlan -> Int -> ManifoldSig
+sigOf pp m = Map.findWithDefault noSig m (ppSigs pp)
+
+-- | The signatures of the manifolds the four maps name: by-value positions,
+-- positions only a second form takes, those kept always, and lent results.
+manifoldSigs :: Map.Map Int (Set.Set Int) -> Map.Map Int (Set.Set Int) -> Map.Map Int (Set.Set Int) -> Map.Map Int LentResult -> Map.Map Int ManifoldSig
+manifoldSigs byValue twoForm keptAlways lent =
+  Map.fromList
+    [ (m, ManifoldSig (Map.lookup m byValue) (at twoForm) (at keptAlways) (Map.lookup m lent))
+    | m <- Set.toList (Set.unions [Map.keysSet byValue, Map.keysSet twoForm, Map.keysSet keptAlways, Map.keysSet lent])
+    , let at xs = Map.findWithDefault Set.empty m xs
+    ]
+
+byValueOf, twoFormOf, keptAlwaysOf :: PoolPlan -> Int -> Set.Set Int
+byValueOf pp = fromMaybe Set.empty . msByValue . sigOf pp
+twoFormOf pp = msTwoForm . sigOf pp
+keptAlwaysOf pp = msKeptAlways . sigOf pp
+
+lentOf :: PoolPlan -> Int -> Maybe LentResult
+lentOf pp = msLent . sigOf pp
+
+-- | Every manifold's lent result (OWN-8).
+lentResults :: PoolPlan -> [(Int, LentResult)]
+lentResults pp = [(m, lr) | (m, ManifoldSig {msLent = Just lr}) <- Map.toList (ppSigs pp)]
+
+-- | The by-value positions of every fully applied manifold the plan names.
+byValueMap :: PoolPlan -> Map.Map Int (Set.Set Int)
+byValueMap pp = Map.mapMaybe msByValue (ppSigs pp)
+
 -- | The decisions that span a pool's manifolds.
 data PoolPlan = PoolPlan
   { ppTakes :: Set.Set (Int, Int)
   -- ^ (top-level manifold, let index) pairs whose payload projection takes
   -- the payload (OWN-5)
-  , ppByValue :: Map.Map Int (Set.Set Int)
-  -- ^ per fully applied native manifold, the parameter positions it takes by
-  -- value (OWN-7); also a fold's step and combine the fold alone calls
-  -- (COPY-7)
+  , ppSigs :: Map.Map Int ManifoldSig
+  -- ^ how each native manifold takes its parameters and returns its result
   , ppReleases :: Set.Set (Int, Int)
   -- ^ the takes of a constructor field after which nothing names the value,
   -- which release its arm (CPP-6)
-  , ppKeptAlways :: Map.Map Int (Set.Set Int)
-  -- ^ per manifold with two forms, the positions of 'ppTwoForm' its body
-  -- keeps whole on every evaluation, so the by-value form drops none of
-  -- them (OWN-7)
-  , ppTwoForm :: Map.Map Int (Set.Set Int)
-  -- ^ per native manifold, the positions of the parameters it keeps, or
-  -- keeps a part of, on some evaluations but takes by reference: a member
-  -- may give it a second form taking them by value, for a call that may
-  -- move every one of them (OWN-7); of a closure, only bound parameters
-  , ppLent :: Map.Map Int LentResult
-  -- ^ the manifolds whose by-reference form returns a result lent from a
-  -- parameter or owned (OWN-8)
   , ppLentLets :: Map.Map (Int, Int) (Int, Set.Set Int)
   -- ^ (top-level manifold, let index) of the lets bound to a call of such a
   -- manifold that read the result where it lies, each with the manifold
@@ -148,42 +200,27 @@ condKey e = go (RN e)
       RSM _ -> Set.empty
       _ -> maybe Set.empty (\(i, _, _) -> Set.singleton i) (rnodeLet n) <> foldMap go (rnodeChildren n)
 
--- | The lent results (OWN-8) whose value is the conditional with key @k@,
--- of the manifolds whose form being lowered returns them lent or owned.
-condLentResults :: PoolPlan -> (Int -> Bool) -> Set.Set Int -> [LentResult]
-condLentResults pp lentIn k = [lr | (m, lr) <- Map.toList (ppLent pp), Set.member k (lrIfs lr), lentIn m]
-
--- | Whether the conditional with key @k@, in top-level manifold @root@, has
--- a value lent or owned (OWN-8, OWN-10): a conditional let's, or a lent
--- result's.
-condLends :: PoolPlan -> Int -> (Int -> Bool) -> Set.Set Int -> Bool
-condLends pp root lentIn k =
-  any (Set.member k . clIfs) (condLetsIn pp root) || not (null (condLentResults pp lentIn k))
-
 -- | How an arm of a conditional whose value is lent or owned lends the
 -- local it reads (OWN-8, OWN-10): a reference it holds, or the whole of a
 -- local it holds as a value, read where it lies.
 data ArmLend = LendsRef | LendsPlace
   deriving (Eq, Show)
 
--- | The lend of an arm whose value is @e@, given the conditional lets
--- whose value the conditional is, the locals the lent results it is the
--- value of may return lent, and whether a value of a type is not worth
--- lending: a leaf the plan names read as a reference is lent as it is
--- held, and a whole source read where it lies is lent in place, unless the
--- conditional is also a manifold's result, which a local of the manifold
--- would not outlive.
-armLend :: (TypeF -> Bool) -> [CondLet] -> Set.Set Int -> NativeExpr -> Maybe ArmLend
-armLend cheap cls lent e = case e of
+-- | The lend of an arm whose value is @e@, given what its conditional
+-- lends and whether a value of a type is not worth lending: a leaf read as
+-- a reference is lent as it is held, and a whole source read where it lies
+-- is lent in place, unless the conditional is also a manifold's result,
+-- which a local of the manifold would not outlive.
+armLend :: (TypeF -> Bool) -> CondLend -> NativeExpr -> Maybe ArmLend
+armLend cheap cd e = case e of
   LetVarON t v _ o -> pick t v o
   BndVarON t v _ o -> pick t v o
   _ -> Nothing
   where
-    leaves = Set.unions (lent : map clLeaves cls)
     pick t v o
-      | Set.member v leaves, o == TLend = Just LendsRef
-      | Set.null lent
-      , any (\cl -> Set.member v (clSources cl) && Set.member v (clLeaves cl)) cls
+      | Set.member v (cdLeaves cd), o == TLend = Just LendsRef
+      | Set.null (cdResultLeaves cd)
+      , Set.member v (cdPlaces cd)
       , o == TKeep
       , not (cheap t) =
           Just LendsPlace
@@ -204,10 +241,32 @@ armValue e = case e of
 -- | Whether a base leaf @e@ of a loop returns its value lent (OWN-8): it
 -- reads, as a reference, a local the plan says the loop may return lent.
 leafLends :: LentResult -> NativeExpr -> Bool
-leafLends lr e = case e of
-  LetVarON _ v _ TLend -> Set.member v (lrLeaves lr)
-  BndVarON _ v _ TLend -> Set.member v (lrLeaves lr)
+leafLends = leafLendsIn . lrLeaves
+
+-- | Whether a leaf is a read lent from one of @leaves@.
+leafLendsIn :: Set.Set Int -> NativeExpr -> Bool
+leafLendsIn leaves e = case e of
+  LetVarON _ v _ TLend -> Set.member v leaves
+  BndVarON _ v _ TLend -> Set.member v leaves
   _ -> False
+
+-- | The lent shape of a loop over @ids@ that is the body of manifold @m@
+-- (OWN-8).
+lentLoopOf :: PoolPlan -> Int -> [Int] -> Maybe LentLoop
+lentLoopOf pp m ids = case lentOf pp m of
+  Just lr | Set.null (lrIfs lr), lrSlots lr == ids -> Just (LentLoop m (lrLeaves lr))
+  _ -> Nothing
+
+-- | What a conditional whose value is lent or owned lends (OWN-8, OWN-10).
+condLendOf :: NativeExpr -> Maybe CondLend
+condLendOf e = case e of
+  IfNC _ (CondLent cd) _ _ _ -> Just cd
+  _ -> Nothing
+
+-- | The lets of segment @root@ of a part a conditional may lend (OWN-10):
+-- a conditional let's, or any lent result's.
+condParts :: PoolPlan -> Int -> Set.Set Int
+condParts pp root = Set.unions (map clParts (condLetsIn pp root) <> map (lrParts . snd) (lentResults pp))
 
 -- | The conditional lets of top-level manifold @root@.
 condLetsIn :: PoolPlan -> Int -> [CondLet]
@@ -231,17 +290,14 @@ data LentResult = LentResult
   deriving (Eq, Show)
 
 emptyPoolPlan :: PoolPlan
-emptyPoolPlan = PoolPlan {ppTakes = Set.empty, ppReleases = Set.empty, ppByValue = Map.empty, ppTwoForm = Map.empty, ppKeptAlways = Map.empty, ppLent = Map.empty, ppLentLets = Map.empty, ppCondLets = Map.empty}
+emptyPoolPlan = PoolPlan {ppTakes = Set.empty, ppReleases = Set.empty, ppSigs = Map.empty, ppLentLets = Map.empty, ppCondLets = Map.empty}
 
 planPool :: OwnCaps -> [SerialManifold] -> PoolPlan
 planPool caps sms =
   PoolPlan
     { ppTakes = takes
     , ppReleases = releases
-    , ppByValue = byValue
-    , ppTwoForm = twoForm
-    , ppKeptAlways = keptAlways
-    , ppLent = lent
+    , ppSigs = manifoldSigs byValue twoForm keptAlways lent
     , ppLentLets = lentLets
     , ppCondLets = condLets
     }
@@ -726,7 +782,7 @@ condTree caps keeps whole t top = do
     dropWhole ws e = case e of
       NativeLetBN i bd r@IfN {} b@(LetVarN _ j _) | i == j -> NativeLetBN i bd (dropWhole ws r) b
       NativeLetBN i bd r b -> NativeLetBN i bd r (dropWhole ws b)
-      IfN ty c a b -> IfN ty c (dropWhole ws a) (dropWhole ws b)
+      IfNC ty cm c a b -> IfNC ty cm c (dropWhole ws a) (dropWhole ws b)
       _ | Just v <- varIx e, Set.member v ws -> NullN (typeFof e)
       _ -> e
     arm env e = case e of
@@ -857,7 +913,12 @@ byValueIndices :: PoolPlan -> Int -> ManifoldForm (Or TypeS TypeF) TypeF -> Set.
 byValueIndices pp m form =
   Set.fromList [i | (j, Arg i _) <- indexed (typeMofForm form), Set.member j positions]
   where
-    positions = Map.findWithDefault Set.empty m (ppByValue pp)
+    positions = byValueOf pp m
+
+-- | Whether the take at let @i@ in top-level manifold @root@ releases its
+-- arm (CPP-6).
+armRelease :: PoolPlan -> Int -> Int -> ArmRelease
+armRelease pp root i = if Set.member (root, i) (ppReleases pp) then ReleaseArm else KeepArm
 
 -- | The mode of let @i@ in top-level manifold @root@ with right-hand side
 -- @rhs@ (OWN-5, OWN-6). A take is a payload projection the pool plan
@@ -867,7 +928,7 @@ letMode :: PoolPlan -> Int -> Int -> NativeExpr -> LetMode
 letMode pp root i rhs
   | Just (_, as) <- Map.lookup (root, i) (ppLentLets pp) = LetLent LentCall as
   | Just cl <- Map.lookup (root, i) (ppCondLets pp) = LetLent LentCond (clSources cl)
-  | takeShape, Set.member (root, i) (ppTakes pp) = LetTake TakeOne
+  | takeShape, Set.member (root, i) (ppTakes pp) = LetTake (TakeOne (armRelease pp root i))
   | isPlace rhs = LetBorrow
   | otherwise = LetCopy
   where
@@ -945,20 +1006,11 @@ data ManifoldPlan = ManifoldPlan
   { mpBorrowed :: Set.Set Int
   -- ^ indices that hold a reference: borrowed parameters and the locals that
   -- borrow from them (OWN-6)
-  , mpCarried :: Set.Set Int
-  -- ^ the loop-carried indices of a native-loop manifold
-  , mpOwnedParts :: Map.Map Int Int
-  -- ^ the borrowed locals that refer into a value the manifold owns, each
-  -- with that value ('ownedPartLets')
   }
 
 planSerialManifold :: OwnCaps -> PoolPlan -> SerialManifold -> ManifoldPlan
 planSerialManifold caps pp sm@(SerialManifold _ _ form _ _) =
-  (borrowPlan caps pp (borrowedIndicesOfForm caps form) (RSM sm))
-    { mpCarried = carried
-    }
-  where
-    carried = loopCarriedIdsSM sm
+  borrowPlan caps pp (borrowedIndicesOfForm caps form) (RSM sm)
 
 planNativeManifold :: OwnCaps -> PoolPlan -> NativeManifold -> ManifoldPlan
 planNativeManifold caps pp nm@(NativeManifold m _ form _) = planNativeManifoldWith caps pp (byValueIndices pp m form) nm
@@ -977,8 +1029,6 @@ borrowPlan :: OwnCaps -> PoolPlan -> Set.Set Int -> RNode -> ManifoldPlan
 borrowPlan caps pp borrowed n =
   ManifoldPlan
     { mpBorrowed = refs
-    , mpCarried = Set.empty
-    , mpOwnedParts = Map.filter (`Set.notMember` refs) owned
     }
   where
     -- A part lent from a value a take later empties is read before it.

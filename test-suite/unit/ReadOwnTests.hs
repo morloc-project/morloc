@@ -14,10 +14,12 @@ import Test.Tasty.HUnit
 
 import Morloc.CodeGenerator.Grammars.Translator.Imperative (RNode (..), contextTransfers, nativeReturnsLocal, rnodeChildren, serialReadOf, serialReturnsLocal)
 import Morloc.CodeGenerator.LetBind (Enclosing (..))
-import Morloc.CodeGenerator.Ownership (ArmLend (..), CondLet (..), LentResult (..), armLend, leafLends)
+import Morloc.CodeGenerator.Ownership (ArmLend (..), LentResult (..), armLend, leafLends)
 import Morloc.CodeGenerator.LetSyntax
 import Morloc.CodeGenerator.Namespace
 import Morloc.CodeGenerator.ReadOwn
+import Morloc.CodeGenerator.Forms (contextMarks)
+import Morloc.CodeGenerator.Sinks (SinkCaps (..))
 import Morloc.Language (makeLang)
 
 readOwnTests :: TestTree
@@ -30,9 +32,8 @@ readOwnTests =
         readsOf decided @?= [(12, TKeep), (10, TLend), (11, TMove), (10, TKeep), (12, TKeep)]
     , testCase "a nested manifold's context is decided by the manifold that builds it" $
         contextTransfers (Just (modesOf3 decided)) [Arg 10 (Native ty0), Arg 11 (Native ty0)] @?= [TMove, TKeep]
-    , testCase "the builds that move a local" $ do
-        movedBuilds (const True) decided @?= Set.singleton (3, 10)
-        movedBuilds (== 3) decided @?= Set.empty
+    , testCase "a context argument keeps its mark when it is decided" $
+        contextMarks (modesOf3 decided) @?= [LastRead, LastRead]
     , testCase "a local's holding follows its parameter mode or binding" $
         [(i, holdingOf (localHoldings "C++" (const True) (InNative (held [])) ) i) | i <- [20 .. 24]]
           @?= [(20, Just HRef), (21, Just HValue), (22, Just HRef), (23, Just HRef), (24, Just HValue)]
@@ -62,15 +63,17 @@ readOwnTests =
         nativeReturnsLocal (NativeLetBN 5 (Bind LetBorrow) (IntN fvA 1) (ReturnN (letVarN ty0 5 LastRead))) @?= False
         nativeReturnsLocal (ReturnN (bndVarN ty0 5 LastRead)) @?= False
     , testCase "an arm lends a reference the plan names, or a whole source kept in place" $ do
-        let cl = CondLet (Set.singleton 3) ty0 Set.empty (Set.fromList [2, 3]) Set.empty
+        let cl = CondLend (Set.fromList [2, 3]) Set.empty (Set.singleton 3)
+            result = CondLend (Set.singleton 4) (Set.singleton 4) Set.empty
             rd i o = LetVarON ty0 i KeptRead o
-        armLend (const False) [cl] Set.empty (rd 2 TLend) @?= Just LendsRef
-        armLend (const False) [cl] Set.empty (rd 2 TKeep) @?= Nothing
-        armLend (const False) [cl] Set.empty (rd 3 TKeep) @?= Just LendsPlace
-        armLend (const True) [cl] Set.empty (rd 3 TKeep) @?= Nothing
-        armLend (const False) [cl] Set.empty (rd 3 TMove) @?= Nothing
-        armLend (const False) [] (Set.singleton 4) (rd 4 TLend) @?= Just LendsRef
-        armLend (const False) [cl] Set.empty (IntN fvA 1) @?= Nothing
+        armLend (const False) cl (rd 2 TLend) @?= Just LendsRef
+        armLend (const False) cl (rd 2 TKeep) @?= Nothing
+        armLend (const False) cl (rd 3 TKeep) @?= Just LendsPlace
+        armLend (const True) cl (rd 3 TKeep) @?= Nothing
+        armLend (const False) cl (rd 3 TMove) @?= Nothing
+        armLend (const False) result (rd 4 TLend) @?= Just LendsRef
+        armLend (const False) cl {cdResultLeaves = Set.singleton 4} (rd 3 TKeep) @?= Nothing
+        armLend (const False) cl (IntN fvA 1) @?= Nothing
     , testCase "a loop's base leaf is lent where it reads a named local as a reference" $ do
         let lr = LentResult [(0, 1)] ty0 [1] (Set.fromList [1, 6]) Set.empty Set.empty
         leafLends lr (LetVarON ty0 6 LastRead TLend) @?= True
@@ -83,27 +86,29 @@ readOwnTests =
           Right o -> assertFailure ("decided " <> show o)
     ]
   where
-    decided = decideTransfers "C++" (const True) decide built segment
+    decided = decideTransfers "C++" (const True) noSinks decide built segment
     -- reads in manifold 3 are references; in manifold 2 a bound read moves
     -- and a let's read is kept
-    decide enc local _ _ _ _
+    decide enc local _ _ _ _ _
       | encId enc == 3 = TLend
       | local == BoundLocal = TMove
       | otherwise = TKeep
-    built enc _ (NativeManifoldM m _ _ _ _)
+    built enc _ (NativeManifoldM m _ _ _ _) _
       | encId enc == 2 && m == 3 = [TMove, TKeep]
       | otherwise = []
+    noSinks = SinkCaps (\_ _ -> Set.empty) (const True) (const False)
     encId (InNative (NativeManifoldM m _ _ _ _)) = m
     encId (InSerial (SerialManifold m _ _ _ _)) = m
     ty0 = VarF fvA
     fvA = FV (TV "a") (CV "a")
     modesOf3 sm = head ([md | RNM (NativeManifoldM 3 _ md _ _) <- nodes (RSM sm)] <> [ModesUnset])
 
--- | Manifold 5 borrows parameter 20 and takes 21, binds 22 by borrow, 23
+-- | Manifold 5, built in a root that binds its context arguments, borrows
+-- parameter 20 and takes 21, binds 22 by borrow, 23
 -- lent and 24 by copy, and reads each local as given.
 held :: [(Int, Transfer)] -> NativeManifold
 held rs =
-  NativeManifoldM 5 cpp (Modes FormRef [ParamBorrow, ParamTake] ResultOwned []) (ManifoldFull [Arg 20 (R ty), Arg 21 (R ty)]) $
+  NativeManifoldM 5 cpp (Modes FormRef [ParamBorrow, ParamTake] ResultOwned [(KeptRead, TKeep), (KeptRead, TKeep)]) (ManifoldFull [Arg 20 (R ty), Arg 21 (R ty)]) $
     NativeLetBN 22 (Bind LetBorrow) (IntN fv 0) $
       NativeLetBN 23 (Bind (LetLent LentCall Set.empty)) (IntN fv 0) $
         NativeLetBN 24 (Bind LetCopy) (IntN fv 0) (TupleN fv [LetVarON ty i KeptRead t | (i, t) <- rs])
@@ -116,8 +121,8 @@ held rs =
 -- 20 as a function value with the given transfer.
 capturing :: Transfer -> NativeManifold
 capturing o =
-  NativeManifoldM 5 cpp (Modes FormRef [ParamBorrow] ResultOwned []) (ManifoldFull [Arg 20 (R ty)]) $
-    ManN (NativeManifoldM 6 cpp (Modes FormRef [ParamBorrow] ResultOwned [o]) (ManifoldFull [Arg 20 (R (FunF [ty] ty))]) (IntN fv 0))
+  NativeManifoldM 5 cpp (Modes FormRef [ParamBorrow] ResultOwned [(KeptRead, TKeep)]) (ManifoldFull [Arg 20 (R ty)]) $
+    ManN (NativeManifoldM 6 cpp (Modes FormRef [ParamBorrow] ResultOwned [(LastRead, o)]) (ManifoldFull [Arg 20 (R (FunF [ty] ty))]) (IntN fv 0))
   where
     cpp = makeLang "cpp" "cpp"
     fv = FV (TV "a") (CV "a")
@@ -128,7 +133,9 @@ rootWith :: SerialManifold
 rootWith = SerialManifold 1 (makeLang "cpp" "cpp") (ManifoldFull [Arg 40 (R (VarF (FV (TV "a") (CV "a"))))]) HeadManifoldFormLocalRoot (ReturnS (LetVarS Nothing 0))
 
 root :: NativeManifold -> SerialManifold
-root nm = SerialManifold 1 (makeLang "cpp" "cpp") (ManifoldFull []) HeadManifoldFormLocalRoot (NativeLetBS 30 (Bind LetCopy) (ManN nm) (ReturnS (LetVarS Nothing 0)))
+root nm@(NativeManifoldM _ _ _ form _) =
+  SerialManifold 1 (makeLang "cpp" "cpp") (ManifoldFull []) HeadManifoldFormLocalRoot $
+    foldr (\i b -> NativeLetBS i (Bind LetCopy) (IntN (FV (TV "a") (CV "a")) 0) b) (NativeLetBS 30 (Bind LetCopy) (ManN nm) (ReturnS (LetVarS Nothing 0))) [i | Arg i _ <- manifoldContext form]
 
 -- | Manifold 2, in a serial root, takes parameter 11, binds local 10 and
 -- loops on slot 12, and builds manifold 3, which reads 10 and captures 10 and parameter 11.
@@ -139,9 +146,9 @@ segment =
   where
     two =
       NativeManifoldM 2 cpp (Modes FormRef [ParamTake] ResultOwned []) (ManifoldPass [Arg 11 ty]) $
-        NativeLetBN 12 (Bind LetCopy) (LoopNS ty (Slots [SlotOwned]) [(12, IntN fv 0)] (LoopBase (letVarN ty 12 KeptRead))) $
+        NativeLetBN 12 (Bind LetCopy) (LoopNS ty (Slots [SlotOwned] Nothing) [(12, IntN fv 0)] (LoopBase (letVarN ty 12 KeptRead))) $
           NativeLetBN 10 (Bind LetCopy) (IntN fv 0) (TupleN fv [ManN three, bndVarN ty 11 LastRead, rd 10, rd 12])
-    three = NativeManifoldM 3 cpp (Modes FormRef [ParamBorrow, ParamBorrow] ResultOwned [TUnset, TUnset]) (ManifoldFull [Arg 10 (R ty), Arg 11 (R ty)]) (rd 10)
+    three = NativeManifoldM 3 cpp (Modes FormRef [ParamBorrow, ParamBorrow] ResultOwned [(LastRead, TUnset), (LastRead, TUnset)]) (ManifoldFull [Arg 10 (R ty), Arg 11 (R ty)]) (rd 10)
     rd i = letVarN ty i KeptRead
     cpp = makeLang "cpp" "cpp"
     fv = FV (TV "a") (CV "a")

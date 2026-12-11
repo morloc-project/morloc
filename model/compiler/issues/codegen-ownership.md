@@ -61,18 +61,31 @@ same name sees what was taken.
   a list element, all takes the members produce, so the afterTake filter
   on owned parts can miss them and a reference into a by-value parameter
   or list could outlive a take of its root (OWN-1) [speculative].
-- **A lent conditional is found by its key.** [read, 2026-12-10] Whether
-  a conditional's value is lent or owned (Ownership.hs condLends) looks up
-  condKey, the let indices inside it, in the plan's clIfs and lrIfs,
-  across every manifold of the pool, so it relies on let indices being
-  unique in the pool. validateDecided checks this within a segment (a
-  manifold reached twice counted once); across segments nothing does. The let's Bind (LetLent LentCond)
-  is itself plan output (letMode), and covers neither a nested arm
-  conditional nor a manifold body, so it cannot replace the lookup. C++
-  counts every form's lent results (const True), Rust only those of the
-  forms that return them lent (rustLendsIn); these agree only because C++
-  by-value forms also lend (fcByValueLends), which no test ties to the
-  C++ lookup.
+- **A lent conditional is found by its key.** [read, 2026-12-10] OWN-10.
+  Forms.bindConds sets each conditional's CondMode by looking up condKey,
+  the let indices inside it, in the clIfs of the segment's conditional
+  lets and the lrIfs of the manifold the conditional is in. A key is
+  therefore unique only within a segment; validateDecided checks this
+  per segment, not across segments.
+- **The C++ by-value parameter rebind is not read from the IR.** [read,
+  2026-12-10] OWN-2, OWN-7. A ParamTake parameter is printed as `T&&
+  v_given` with the prologue `T v = std::move(v_given);` (Members/Cpp.hs,
+  the `owned` list of the manifold prologue). The move carries no
+  Transfer, so checkOwnMoves never sees it; `v_given` is a name only the
+  prologue prints, so a later change that reads it again would build
+  unchecked.
+- **A conditional's key can name another conditional of its manifold.**
+  [speculative, 2026-12-10] OWN-10. condKey is the set of lets inside a
+  conditional. A conditional nested in another's condition or in a let's
+  right-hand side, whose outer arms bind no lets of their own, can have
+  the same key as a registered outer one, and would then render lent as
+  well. The planner should mark the conditionals condTree visits instead
+  of matching keys. No reproduction yet.
+- **A part a conditional lends is found in every manifold's plan.** [read,
+  2026-12-10] OWN-10. cppCondPart (Members/Cpp.hs) renders a borrowed let
+  as mlc::place when its index is in the clParts of the segment's
+  conditional lets or in the lrParts of any lent result in the pool, so it
+  relies on let indices being unique in the pool, as the key lookup does.
 - **planPool is a set of rule comprehensions with three fixpoints.**
   [read, 2026-11-30] Ownership.hs (~163-470): OWN-5/6/7/8/10 and COPY-7 are
   separate passes over the tree, settled by settle, settleTwo and
@@ -81,17 +94,10 @@ same name sees what was taken.
   argued. Liveness is recomputed by neededAfter, readsInPlace, keptUnder
   and keptOnEveryPath, each over its own subset of nodes (keptUnder misses
   serial lets, patterns and loops; keptOnEveryPath ignores an if's
-  condition). The checker reads the planner's envByValue and
-  envMovedBuilds as well as its last-read marks, checks a nested manifold
-  from an empty state, and over-reports a field of a list element
+  condition). The checker checks a nested manifold from an empty state,
+  and over-reports a field of a list element
   (OwnershipCheck.hs ctorField ~290-293) and a tag test on a bound
   parameter.
-- **OWN-3: a suspension reached through a call is not held.** [read,
-  2026-12-04] OwnershipCheck.hs heldBy (~309-319) stops at AppExeN and
-  IntrinsicN arguments, MapOptionalN, ReturnN, EvalN, PatN, LoopN and
-  ManN, so a do block passed to a call whose result is let-bound (a C++
-  source storing the callable) does not hold the locals it reads, and a
-  later move of one passes the check.
 - **Nested constructor fields are keyed by different ends of the chain.**
   [read, speculative, 2026-12-08] Gap in OWN-5. For `x.f0.f1` built from
   nested `IntrCtorField`, `consumableProjectionLets.fieldOf`
@@ -124,19 +130,6 @@ same name sees what was taken.
   1, C++ 0) and where C++ takes a nested field of a let built by a
   conditional (nestFreshTwice: Rust 4, C++ 3); C++ copies a data arm's
   payload of such a let where Rust takes it (condOnce: C++ 1, Rust 0).
-- **Two C++ moves are not read from the IR.** [read, 2026-12-10] OWN-2.
-  `checkOwnMoves` (OwnershipCheck.hs) checks every read's `Transfer`, which
-  is every `std::move` of a read; the getter take in `cppTakeLet` and the
-  by-value parameter rebinding (Cpp.hs ~2145) move without one. A later
-  change that moves at an unmarked read there builds cleanly.
-- **A lent result's loop is found by its slot ids, not its manifold.**
-  [read, speculative] OWN-8. `rustLentLoop`, `cppKeepSlot`, `cppLentPart`
-  and the C++ loop result type (Members/Rust.hs, Members/Cpp.hs) pick the
-  pool plan's `LentResult` whose `lrSlots` equal the loop's carried slots,
-  over every manifold of the pool, rather than the one of the manifold the
-  loop is the body of. Slot indices come from a fresh counter, so two loops
-  should not share them; nothing checks it. If two did, a loop could lend
-  (or not) as another manifold's plan says.
 - **A by-value plan gives every manifold of the segment the twin's
   parameters.** [read, 2026-12-10] OWN-7. Under a by-value plan,
   `cppPrepare`'s segment-wide `params` gains the twin's parameter indices

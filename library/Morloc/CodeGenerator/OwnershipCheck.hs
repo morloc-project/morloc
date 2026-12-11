@@ -11,11 +11,13 @@ body, a conditional runs one arm, the parts of one step run in an
 unspecified order, a loop's back edge rebinds its carried slots, and a
 nested manifold or @do@ block is a scope of its own. It takes the decisions
 as given -- which lets take their payload and which bind a reference -- and
-reports every read that could see a taken payload. Rust takes are left to
-rustc, which rejects a read of a moved value.
+reports every read that could see a taken payload or a moved local. Every
+read whose decision moves it is a move, wherever it sits.
 -}
 module Morloc.CodeGenerator.OwnershipCheck
-  ( checkManifold
+  ( CheckCaps (..)
+  , checkForm
+  , checkManifold
   , checkNativeBody
   , checkNative
   , checkLastReads
@@ -25,12 +27,15 @@ module Morloc.CodeGenerator.OwnershipCheck
   ) where
 
 import Data.Foldable (toList)
-import Morloc.Data.Zip (indexed)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as T
-import Morloc.CodeGenerator.Grammars.Translator.Imperative (RNode (..), namesIn, rnodeChildren)
+import Morloc.CodeGenerator.Forms (refCallMoves, zipModes)
+import Morloc.CodeGenerator.Grammars.Translator.Imperative (RNode (..), heldBlocks, namesIn, nativeManifoldsUnder, rnodeChildren)
+import Morloc.CodeGenerator.LetBind (letModes)
+import Morloc.CodeGenerator.Ownership (LetPlan (..), letPlan)
+import Morloc.CodeGenerator.ReadOwn (holdingViolations)
 import Morloc.CodeGenerator.Liveness (Site (..), Use (..), manifoldUses, manifoldUsesIn, nativeUses)
 import Morloc.CodeGenerator.Namespace
 import Morloc.CodeGenerator.LetSyntax
@@ -89,55 +94,70 @@ data Env = Env
   , envAlso :: Map.Map Int [Int]
   -- ^ the lent lets that may refer into more than one local, to the locals
   -- besides the one in 'envAlias' and 'envBorrow' (OWN-10)
-  , envByValue :: Int -> [NativeArg] -> Set.Set Int
-  -- ^ the argument positions a call of a native manifold with these
-  -- arguments takes by value (OWN-7)
-  , envMovedBuilds :: Set.Set (Int, Int)
-  -- ^ the (manifold, local) pairs moved into a manifold as it is built
   , envField :: Map.Map Int Part
   -- ^ the locals bound to a field of their root, and which
   , envNested :: Bool
   -- ^ whether the bodies of nested manifolds are checked
   }
 
--- | The violations in a top-level manifold's tree, where a read whose
--- decision moves it is moved in a keeping position, and a call of native
--- manifold @m@ with arguments @args@ takes those at @byValue m args@ by
--- value.
-checkManifold :: Bool -> (Int -> [NativeArg] -> Set.Set Int) -> Set.Set (Int, Int) -> SerialManifold -> [Text]
-checkManifold tagOk byValue built (SerialManifold m _ _ _ e) =
-  map (\v -> "manifold " <> num m <> ": " <> v) (rViol (walkS (Env tagOk Map.empty Map.empty Map.empty byValue built Map.empty True) start e))
+-- | What the check of a member's forms needs of the member: its name, whether
+-- a tag test may read a value whose payload was taken
+-- ('Morloc.CodeGenerator.Ownership.ocTagAfterTake'), which parameters it
+-- takes by reference, the argument positions only the by-value form of a
+-- native manifold takes ('twoFormOf'), and how a call hands over each
+-- argument (OWN-7).
+data CheckCaps = CheckCaps
+  { ccLang :: Text
+  , ccTagAfterTake :: Bool
+  , ccRefParam :: TypeM -> Bool
+  , ccTwoForm :: Int -> Set.Set Int
+  , ccArgOwn :: CallArg -> ArgOwn
+  }
+
+-- | The ownership check (OWN-1, OWN-2, OWN-3, OWN-7) of one bound, marked
+-- and decided form of a segment: the whole segment, or with @Just m@ the
+-- body of manifold @m@, whose by-value form it is. A local refers into
+-- what its let's binding says ('letPlan').
+checkForm :: CheckCaps -> Maybe Int -> SerialManifold -> [Text]
+checkForm caps twin sm =
+  checkOwnMoves inBody sm
+    <> holdingViolations (ccLang caps) (ccRefParam caps) inBody sm
+    <> refCallMoves (ccTwoForm caps) (ccArgOwn caps) inBody sm
+    <> case twin of
+      Nothing -> checkLastReads aliases sm <> checkManifold (ccTagAfterTake caps) sm
+      Just m -> case [nm | nm@(NativeManifoldM m' _ _ _ _) <- nativeManifoldsUnder (RSM sm), m' == m] of
+        (nm : _) -> checkLastReadsIn aliases m sm <> checkNativeBody (ccTagAfterTake caps) nm
+        [] -> ["manifold " <> num m <> " has a by-value form but is not in its segment"]
+  where
+    inBody = maybe (const True) (==) twin
+    aliases = lpAliases (letPlan (letModes sm))
+
+-- | The violations in a top-level manifold's tree.
+checkManifold :: Bool -> SerialManifold -> [Text]
+checkManifold tagOk (SerialManifold m _ _ _ e) =
+  map (\v -> "manifold " <> num m <> ": " <> v) (rViol (walkS (Env tagOk Map.empty Map.empty Map.empty Map.empty True) start e))
 
 -- | 'checkManifold' over the body of native manifold @m@ alone: a manifold
 -- nested in it is checked as it is built, not its body.
-checkNativeBody :: Bool -> (Int -> [NativeArg] -> Set.Set Int) -> Set.Set (Int, Int) -> NativeManifold -> [Text]
-checkNativeBody tagOk byValue built (NativeManifold m _ _ e) =
-  map (\v -> "manifold " <> num m <> ": " <> v) (rViol (walkN (Env tagOk Map.empty Map.empty Map.empty byValue built Map.empty False) start e))
+checkNativeBody :: Bool -> NativeManifold -> [Text]
+checkNativeBody tagOk (NativeManifold m _ _ e) =
+  map (\v -> "manifold " <> num m <> ": " <> v) (rViol (walkN (Env tagOk Map.empty Map.empty Map.empty Map.empty False) start e))
 
 -- | The violations in a native expression evaluated from scratch.
 checkNative :: Bool -> NativeExpr -> [Text]
-checkNative tagOk e = rViol (walkN (Env tagOk Map.empty Map.empty Map.empty (\_ _ -> Set.empty) Set.empty Map.empty True) start e)
+checkNative tagOk e = rViol (walkN (Env tagOk Map.empty Map.empty Map.empty Map.empty True) start e)
 
--- | The moves of a top-level manifold that are not at a last read (OWN-2),
+-- | The marks of a top-level manifold that are not at a last read (OWN-2),
 -- by 'Morloc.CodeGenerator.Liveness', where a local in @aliases@ refers into
 -- the values it maps to: every read marked as a last read, and every
--- (manifold, local) pair in @moved@, a local moved into the manifold as it
--- is built.
-checkLastReads :: Map.Map Int [Int] -> Set.Set (Int, Int) -> SerialManifold -> [Text]
-checkLastReads aliases moved sm@(SerialManifold top _ _ _ _) = lastReadsOf top (manifoldUses aliases sm) moved
+-- context argument whose building is marked as its last read.
+checkLastReads :: Map.Map Int [Int] -> SerialManifold -> [Text]
+checkLastReads aliases sm = staleMarks (manifoldUses aliases sm)
 
 -- | 'checkLastReads' over the reads in the body of manifold @m@ of a
--- top-level manifold, where @moved@ are the locals moved into a manifold as
--- the body builds it.
-checkLastReadsIn :: Map.Map Int [Int] -> Set.Set (Int, Int) -> Int -> SerialManifold -> [Text]
-checkLastReadsIn aliases moved m sm = lastReadsOf m (manifoldUsesIn aliases m sm) moved
-
-lastReadsOf :: Int -> [Use] -> Set.Set (Int, Int) -> [Text]
-lastReadsOf top uses moved = staleMarks uses <> concatMap build (Set.toList moved)
-  where
-    build (m, i) = case [u | u <- uses, useOf u == i, useSite u == AtBuild m] of
-      [] -> ["manifold " <> num top <> ": n" <> num i <> " is moved into manifold " <> num m <> " as it is built, but no building of it reads n" <> num i <> " (OWN-3)"]
-      us -> ["manifold " <> num (useIn u) <> ": n" <> num i <> " is moved into manifold " <> num m <> " as it is built, which is not its last read: " <> why | u <- us, Just why <- [useNotLast u]]
+-- top-level manifold.
+checkLastReadsIn :: Map.Map Int [Int] -> Int -> SerialManifold -> [Text]
+checkLastReadsIn aliases m sm = staleMarks (manifoldUsesIn aliases m sm)
 
 -- | 'checkLastReads' over a native expression whose free locals @own@ are
 -- bound once around it.
@@ -161,6 +181,8 @@ checkOwnMoves inBody sm = go Nothing (RSM sm)
       LetVarON _ i r o -> verdict m i r o
       BndVarON _ i r o -> verdict m i r o
       _ -> []
+    here (Just m) (RNM nm)
+      | inBody m = concat [verdict m i r o | (Arg i _, (r, o)) <- zipModes nm]
     here _ _ = []
     verdict m i r o = case o of
       TUnset -> ["manifold " <> num m <> ": a read of n" <> num i <> " has no ownership decision"]
@@ -173,6 +195,9 @@ staleMarks uses =
   [ "manifold " <> num m <> ": n" <> num i <> " is marked as its last read, but " <> why
   | Use m i (AtVar LastRead) (Just why) <- uses
   ]
+    <> [ "manifold " <> num m <> ": n" <> num i <> " is marked as its last read as manifold " <> num b <> " is built, but " <> why
+       | Use m i (AtBuild b LastRead) (Just why) <- uses
+       ]
 
 start :: St
 start = St Set.empty Set.empty Set.empty Set.empty Map.empty
@@ -277,16 +302,12 @@ refRead env s i =
         , rViol = ["n" <> num i <> " is read after n" <> num v <> " was moved" | v <- take 1 [v | v <- chain, Set.member v (stMoved s)]]
         }
 
--- | A part of a value being built, or a value a loop passes on: a read
--- whose decision moves it there moves it.
-keepPart :: Env -> St -> NativeExpr -> Eval
-keepPart env s x = case x of
-  BndVarON t i r TMove -> keepPart env s (LetVarON t i r TMove)
-  LetVarON _ i _ TMove ->
-    let r = readVar env s i
-        later = ["n" <> num i <> " is moved while a do block bound by a let holds it" | Set.member i (stHeld s)]
-     in r {rSt = (rSt r) {stMoved = Set.insert i (stMoved (rSt r))}, rMoves = Set.insert i (rMoves r), rViol = later <> rViol r}
-  _ -> walkN env s x
+-- | A read that moves local @i@.
+moveVar :: Env -> St -> Int -> Eval
+moveVar env s i =
+  let r = readVar env s i
+      later = ["n" <> num i <> " is moved while a do block bound by a let holds it" | Set.member i (stHeld s)]
+   in r {rSt = (rSt r) {stMoved = Set.insert i (stMoved (rSt r))}, rMoves = Set.insert i (rMoves r), rViol = later <> rViol r}
 
 -- | The variable at the base of a projection, without following aliases.
 projectionBase :: NativeExpr -> Maybe Int
@@ -366,7 +387,7 @@ bindLet env s i bd rhs body =
       Just (Projection _ _ steps@(st : _)) | all isCtorStep steps -> fromIntegral <$> ctorFieldOf st
       _ -> Nothing
     fielded e = e {envField = maybe (Map.delete i (envField e)) (\f -> Map.insert i f (envField e)) field}
-    rhsR = keepValue env s rhs
+    rhsR = walkN env s rhs
     t = (rSt rhsR) {stHeld = stHeld (rSt rhsR) <> Set.fromList [v | j <- Set.toList (heldBy rhs), v <- j : reach env (envAlias env) j]}
     -- the local the right-hand side ends in, when it was moved there
     movedIn = case valueOf rhs of
@@ -375,27 +396,10 @@ bindLet env s i bd rhs body =
     valueOf (NativeLetN _ _ v) = valueOf v
     valueOf v = v
 
--- | The locals a @do@ block in a let's value reads: the value itself, a
--- conditional's arm, the value a chain of lets ends in, or a part of a value
--- being built.
+-- | The locals the @do@ blocks a let's value may hold read ('heldBlocks').
 heldBy :: NativeExpr -> Set.Set Int
-heldBy e = case e of
-  DoBlockN _ x -> namesIn x
-  IfN _ _ a b -> heldBy a <> heldBy b
-  NativeLetN _ _ b -> heldBy b
-  TupleN _ xs -> foldMap heldBy xs
-  RecordN _ _ _ kvs -> foldMap (heldBy . snd) kvs
-  VariantN _ _ _ xs -> foldMap heldBy xs
-  ListN _ _ xs -> foldMap heldBy xs
-  CoerceN _ _ x -> heldBy x
-  _ -> Set.empty
+heldBy = heldBlocks (\n -> case n of RN x -> namesIn x; _ -> Set.empty)
 
-
--- | A let's right-hand side: the value it ends in is kept (OWN-2).
-keepValue :: Env -> St -> NativeExpr -> Eval
-keepValue env s e = case e of
-  NativeLetBN j bd rhs body -> bindLet_ env s j bd rhs (\env' s' -> keepValue env' s' body)
-  _ -> keepPart env s e
 
 -- | The one field a getter of a variable reads.
 getterField :: NativeExpr -> Maybe [Either Int Text]
@@ -409,6 +413,8 @@ bindLet_ env s i bd rhs body = fst (bindLet env s i bd rhs (\env' s' -> (body en
 
 walkN :: Env -> St -> NativeExpr -> Eval
 walkN env s e = case e of
+  LetVarON _ i _ TMove -> moveVar env s i
+  BndVarON _ i _ TMove -> moveVar env s i
   LetVarN _ i _ -> readVar env s i
   BndVarN _ i _ -> readVar env s i
   NativeLetBN i bd rhs body -> bindLet_ env s i bd rhs (\env' s' -> walkN env' s' body)
@@ -429,31 +435,24 @@ walkN env s e = case e of
     , Just fs <- Map.lookup (rootOf env i) (stFields s)
     , Set.notMember (Right k) fs ->
         refRead env s i
-  AppExeN _ (RecCallP mid _) args -> step s [arg j a | (j, a) <- indexed args]
-    where
-      arg j (NativeArgExpr x) | Set.member j (envByValue env mid args) = \s' -> keepPart env s' x
-      arg _ a = \s' -> walkArg env s' a
-  -- a setter keeps its receiver
-  PatN _ (PatSet _ (NativeArgExpr recv) vals) ->
-    step s ((\s' -> keepPart env s' recv) : map (\a s' -> walkArg env s' a) (toList vals))
   PatN _ app -> step s (map (\a s' -> walkArg env s' a) (toList app))
   AppExeN _ _ args -> step s (map (\a s' -> walkArg env s' a) args)
   ReturnN x -> walkN env s x
   DeserializeN _ _ x -> walkS env s x
-  ListN _ _ xs -> keeps xs
-  TupleN _ xs -> keeps xs
-  RecordN _ _ _ kvs -> keeps (map snd kvs)
-  VariantN _ _ _ xs -> keeps xs
+  ListN _ _ xs -> parts xs
+  TupleN _ xs -> parts xs
+  RecordN _ _ _ kvs -> parts (map snd kvs)
+  VariantN _ _ _ xs -> parts xs
   IntrinsicN _ _ _ xs -> parts xs
   DoBlockN _ x -> region (walkN env s x)
   EvalN _ x -> walkN env s x
-  CoerceN _ _ x -> keepPart env s x
+  CoerceN _ _ x -> walkN env s x
   MapOptionalN _ _ _ x -> walkN env s x
   WireToNativeN _ _ _ _ xs -> parts xs
   NativeToWireN _ _ x -> walkN env s x
   ManN nm -> nativeFrame env s nm
   LoopN _ starts body ->
-    keeps (map snd starts) `andThen` \s' -> loop env s' (map fst starts) body endValue
+    parts (map snd starts) `andThen` \s' -> loop env s' (map fst starts) body walkN
   ExeN {} -> done s
   LogN {} -> done s
   RealN {} -> done s
@@ -463,49 +462,34 @@ walkN env s e = case e of
   NullN {} -> done s
   where
     parts xs = step s (map (\x s' -> walkN env s' x) xs)
-    keeps xs = step s (map (\x s' -> keepPart env s' x) xs)
-
--- | The value a native loop ends with: a read whose decision moves it is
--- moved.
-endValue :: Env -> St -> NativeExpr -> Eval
-endValue env s x = case x of
-  LetVarON _ j _ TMove -> movedOut j
-  BndVarON _ j _ TMove -> movedOut j
-  _ -> walkN env s x
-  where
-    movedOut j =
-      let r = readVar env s j
-          held = ["n" <> num j <> " is moved while a do block bound by a let holds it" | Set.member j (stHeld s)]
-       in r {rSt = (rSt r) {stMoved = Set.insert j (stMoved (rSt r))}, rMoves = Set.insert j (rMoves r), rViol = held <> rViol r}
 
 walkArg :: Env -> St -> NativeArg -> Eval
 walkArg env s (NativeArgExpr x) = walkN env s x
 walkArg env s (NativeArgManifold nm) = nativeFrame env s nm
 
 nativeFrame :: Env -> St -> NativeManifold -> Eval
-nativeFrame env s (NativeManifold m _ form body) =
-  frame env s m form (nested env (walkN env {envAlias = Map.empty, envBorrow = Map.empty, envAlso = Map.empty} start body))
+nativeFrame env s nm@(NativeManifoldM m _ _ form body) =
+  frame env s m form moved (nested env (walkN env {envAlias = Map.empty, envBorrow = Map.empty, envAlso = Map.empty} start body))
+  where
+    moved = Set.fromList [i | (Arg i _, (_, TMove)) <- zipModes nm]
 
 serialFrame :: Env -> St -> SerialManifold -> Eval
 serialFrame env s (SerialManifold m _ form _ body) =
-  frame env s m form (nested env (walkS env {envAlias = Map.empty, envBorrow = Map.empty, envAlso = Map.empty} start body))
+  frame env s m form Set.empty (nested env (walkS env {envAlias = Map.empty, envBorrow = Map.empty, envAlso = Map.empty} start body))
 
 -- | The violations in a nested manifold's body, where those are checked.
 nested :: Env -> Eval -> [Text]
 nested env r = if envNested env then rViol r else []
 
 -- | A nested manifold: building it reads its context arguments here, and its
--- body is a frame of its own. One that is not called on the spot is a value
--- that may run later, so it captures what it reads.
-frame :: Env -> St -> Int -> ManifoldForm a b -> [Text] -> Eval
-frame env s m form inner =
+-- body is a frame of its own, moving the locals in @moved@ into it (OWN-3,
+-- OWN-7). One that is not called on the spot is a value that may run
+-- later, so it captures what it reads.
+frame :: Env -> St -> Int -> ManifoldForm a b -> Set.Set Int -> [Text] -> Eval
+frame env s m form moved inner =
   let ctx = step s [arg i | Arg i _ <- manifoldContext form]
-      -- a local moved into the manifold as it is built (OWN-3, OWN-7)
       arg i s'
-        | Set.member (m, i) (envMovedBuilds env) =
-            let r = readVar env s' i
-                held = ["n" <> num i <> " is moved while a do block bound by a let holds it" | Set.member i (stHeld s')]
-             in r {rSt = (rSt r) {stMoved = Set.insert i (stMoved (rSt r))}, rMoves = Set.insert i (rMoves r), rViol = held <> rViol r}
+        | Set.member i moved = moveVar env s' i
         | otherwise = readVar env s' i
       later = case form of
         ManifoldFull _ -> Set.empty
@@ -540,7 +524,9 @@ walkS env s e = case e of
   AppRecS _ _ xs -> step s (map (\x s' -> walkS env s' x) xs)
   AppForeignRecS _ _ _ xs -> step s (map (\x s' -> walkS env s' x) xs)
   CacheBodyS _ _ _ _ args x -> step s [\s' -> readVar env s' i | (Arg i _, _) <- args] `andThen` \s' -> walkS env s' x
-  DebugWrapS _ _ args x -> walkS env s x `andThen` \s' -> step s' [\s'' -> readVar env s'' i | (Arg i _, _) <- args]
+  DebugWrapS _ _ args x ->
+    let r = walkS env s x
+     in r `andThen` \s' -> step (forget (rBound r) s') [\s'' -> readVar env s'' i | (Arg i _, _) <- args]
   ManS sm -> serialFrame env s sm
   LoopS _ ids body -> loop env s ids body (\env' s' b -> walkS env' s' b)
   LetVarS {} -> done s
@@ -573,5 +559,5 @@ loop env entry ids body base = go entry
          in (rs `andThen` const rk, bk)
       LoopBase x -> (base env' s x, start)
       LoopContinue xs ->
-        let r = step s (map (\(_, x) s' -> keepPart env' s' x) xs)
+        let r = step s (map (\(_, x) s' -> walkN env' s' x) xs)
          in (r, forget (Set.fromList ids) (rSt r))

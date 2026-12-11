@@ -58,7 +58,7 @@ suspension, are not reordered. Amended 2026-11-21 (tentative).
 
 ### OWN-3 A read that may run more than once never moves
 Intent: ruled 2026-10-18
-Tests: spec-own-3-1, spec-own-3-2, spec-own-3-3, spec-own-3-4, spec-own-3-5
+Tests: spec-own-3-1, spec-own-3-2, spec-own-3-3, spec-own-3-4, spec-own-3-5, spec-own-3-6
 Code: conforms 2026-11-09
 
 A read inside a lambda, a nested loop, a separate manifold or a `do` block

@@ -99,8 +99,8 @@ reduceNativeExpr (RecordN o fv tps rs) =
 reduceNativeExpr (DoBlockN t ne) = DoBlockN t <$> reduceNativeExpr ne
 reduceNativeExpr (EvalN t ne) = EvalN t <$> reduceNativeExpr ne
 reduceNativeExpr (CoerceN c t ne) = CoerceN c t <$> reduceNativeExpr ne
-reduceNativeExpr (IfN t c th el) =
-  IfN t <$> reduceNativeExpr c <*> reduceNativeExpr th <*> reduceNativeExpr el
+reduceNativeExpr (IfNC t cm c th el) =
+  IfNC t cm <$> reduceNativeExpr c <*> reduceNativeExpr th <*> reduceNativeExpr el
 reduceNativeExpr (MapOptionalN t wt src ne) =
   MapOptionalN t wt src <$> reduceNativeExpr ne
 reduceNativeExpr (WireToNativeN t s intr sch nes) =

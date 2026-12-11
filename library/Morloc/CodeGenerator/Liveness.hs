@@ -20,14 +20,16 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as T
-import Morloc.CodeGenerator.Grammars.Translator.Imperative (RNode (..), rnodeChildren, rnodeLet)
+import Morloc.CodeGenerator.Grammars.Translator.Imperative (RNode (..), heldBlocks, rnodeChildren, rnodeLet)
 import Morloc.CodeGenerator.Namespace
 import Morloc.CodeGenerator.LetSyntax
+import Morloc.CodeGenerator.Forms (zipModes)
 import Morloc.Data.Zip (zip3Prefix)
 
 -- | Where a local is read: a variable node with its mark, the building of
--- manifold @m@, or an argument a wrap or pool call reads.
-data Site = AtVar VarRead | AtBuild Int | AtArg
+-- manifold @m@ with the context argument's mark, or an argument a wrap or
+-- pool call reads.
+data Site = AtVar VarRead | AtBuild Int VarRead | AtArg
   deriving (Show, Eq)
 
 -- | One read: the manifold it is in, the local, where, and why it is not
@@ -108,8 +110,9 @@ go sc n = case n of
     andThen
       (Walk (foldMap (expand sc) ids) (const []))
       (region sc "it is read in a loop body, which may run more than once (OWN-3)" (Set.fromList ids) (RLS body))
-  RNM (NativeManifold m _ form body) ->
-    let built = step [var sc i (AtBuild m) | Arg i _ <- manifoldContext form]
+  RNM nm@(NativeManifoldM m _ _ form body) ->
+    let marks = Map.fromListWith max [(i, k) | (Arg i _, (k, _)) <- zipModes nm]
+        built = step [var sc i (AtBuild m (Map.findWithDefault KeptRead i marks)) | Arg i _ <- manifoldContext form]
         inner = manifoldBody m form (RN body)
      in Walk (wReads built <> wReads inner) (\later -> wUses built (wReads inner <> later) <> wUses inner Set.empty)
   RSM (SerialManifold m _ form _ body) ->
@@ -182,9 +185,8 @@ region sc why binders body =
   let inner = go sc {scOwn = binders, scHeld = heldIn (scAliases sc) body, scOutside = why} body
    in Walk (wReads inner `Set.difference` binders) (\_ -> wUses inner Set.empty)
 
--- | The values read by the @do@ blocks that the lets of a body may hold:
--- a block that is a let's value, an arm of it, the value a chain of lets
--- ends in, or a part of a value it builds. Bodies of their own are left out.
+-- | The values read by the @do@ blocks that the lets of a body may hold
+-- ('heldBlocks'). Bodies of their own are left out.
 heldIn :: Map.Map Int [Int] -> RNode -> Set.Set Int
 heldIn aliases = foldMap (expand (Body 0 aliases Set.empty Set.empty "")) . Set.toList . within
   where
@@ -199,16 +201,7 @@ heldIn aliases = foldMap (expand (Body 0 aliases Set.empty Set.empty "")) . Set.
       RLS (LoopIf _ a b) -> [RLS a, RLS b]
       RLN (LoopIf _ a b) -> [RLN a, RLN b]
       _ -> rnodeChildren n
-    blocks (RN e) = case e of
-      DoBlockN _ x -> namesUnder (RN x)
-      IfN _ _ a b -> blocks (RN a) <> blocks (RN b)
-      NativeLetN _ _ b -> blocks (RN b)
-      TupleN _ xs -> foldMap (blocks . RN) xs
-      RecordN _ _ _ kvs -> foldMap (blocks . RN . snd) kvs
-      VariantN _ _ _ xs -> foldMap (blocks . RN) xs
-      ListN _ _ xs -> foldMap (blocks . RN) xs
-      CoerceN _ _ x -> blocks (RN x)
-      _ -> Set.empty
+    blocks (RN e) = heldBlocks namesUnder e
     blocks _ = Set.empty
 
 -- | Every local named anywhere under a node.

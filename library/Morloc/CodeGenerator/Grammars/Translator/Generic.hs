@@ -577,7 +577,6 @@ genericLowerConfig desc srcNamer debugInfo traceInfo debugMode = cfg
                 }
         , lcTakeSetter = \_ _ _ _ -> return Nothing
         , lcMoveRead = \_ _ -> Nothing
-        , lcKeptPositions = \_ -> return Set.empty
         , lcTwinCall = \_ _ -> return Nothing
         , lcCallResult = \_ _ -> return ResultOwned
         , lcOwnLent = id
@@ -622,7 +621,7 @@ genericLowerConfig desc srcNamer debugInfo traceInfo debugMode = cfg
         , lcDupPacket = id
         , lcOwnedArg = \e -> if T.null (ldOwnedArgFn desc) then e else pretty (ldOwnedArgFn desc) <> "(" <> e <> ")"
         , lcLoopBorrow = \_ _ _ -> return Nothing
-        , lcLoopLetRhs = \_ _ _ d -> return d
+        , lcLoopLetRhs = \_ _ _ _ d -> return d
         , lcLetRhs = \_ _ _ d -> return d
         , lcOwnPacketDecl = \v e ->
             if T.null (ldOwnedArgFn desc)

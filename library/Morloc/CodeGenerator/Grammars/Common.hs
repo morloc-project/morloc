@@ -441,7 +441,7 @@ readsKeeps = runIdentity . foldNativeExprM ops
             RecordN_ _ _ _ kvs -> held (map snd kvs)
             VariantN_ _ _ _ xs -> held xs
             AppExeN_ _ _ xs -> held xs
-            IfN_ _ c a b -> c <> held [a, b]
+            IfN_ _ _ c a b -> c <> held [a, b]
             NativeLetN_ _ _ a b -> (a <> b) {rkVar = rkVar b}
             CoerceN_ _ _ x -> x
             _ -> foldlNE (<>) mempty node
@@ -607,7 +607,7 @@ renameNEWith merged old new = go where
   go (DoBlockN t ne) = DoBlockN t (go ne)
   go (EvalN t ne) = EvalN t (go ne)
   go (CoerceN c t ne) = CoerceN c t (go ne)
-  go (IfN t c th el) = IfN t (go c) (go th) (go el)
+  go (IfNC t cm c th el) = IfNC t cm (go c) (go th) (go el)
   go (IntrinsicN t intr msch nes) = IntrinsicN t intr msch (map go nes)
   go (MapOptionalN t wt src ne) = MapOptionalN t wt src (go ne)
   go (WireToNativeN t s intr sch nes) = WireToNativeN t s intr sch (map go nes)
@@ -748,7 +748,7 @@ argsBoundN a e0 = case e0 of
   DoBlockN t e -> DoBlockN t (go e)
   EvalN t e -> EvalN t (go e)
   CoerceN c t e -> CoerceN c t (go e)
-  IfN t c x y -> IfN t (go c) (go x) (go y)
+  IfNC t cm c x y -> IfNC t cm (go c) (go x) (go y)
   IntrinsicN t intr msch es -> IntrinsicN t intr msch (map go es)
   MapOptionalN t wt src e -> MapOptionalN t wt src (go e)
   WireToNativeN t s intr sch es -> WireToNativeN t s intr sch (map go es)
@@ -815,7 +815,7 @@ wrapArgForms = goSM Map.empty
       DoBlockN t e -> DoBlockN t (goN env e)
       EvalN t e -> EvalN t (goN env e)
       CoerceN c t e -> CoerceN c t (goN env e)
-      IfN t c x y -> IfN t (goN env c) (goN env x) (goN env y)
+      IfNC t cm c x y -> IfNC t cm (goN env c) (goN env x) (goN env y)
       IntrinsicN t intr msch es -> IntrinsicN t intr msch (map (goN env) es)
       MapOptionalN t wt src e -> MapOptionalN t wt src (goN env e)
       WireToNativeN t s intr sch es -> WireToNativeN t s intr sch (map (goN env) es)
@@ -994,11 +994,11 @@ invertSerialManifold next sm0 =
     -- a part that binds a value only to return it is that value, so the
     -- translator can write the language's own operator. Elsewhere the let
     -- stays: a projection bound by one may be moved rather than copied.
-    invertNativeExprM (IfN_ t (D condNe condLets) (D thenNe thenLets) (D elseNe elseLets)) =
+    invertNativeExprM (IfN_ t _ (D condNe condLets) (D thenNe thenLets) (D elseNe elseLets)) =
       let c = weave (D condNe condLets)
           a = weave (D thenNe thenLets)
           b = weave (D elseNe elseLets)
-       in atomize (if isLit a || isLit b then IfN t (part c) (part a) (part b) else IfN t c a b) []
+       in atomize (if isLit a || isLit b then ifN t (part c) (part a) (part b) else ifN t c a b) []
       where
         isLit LogN {} = True
         isLit _ = False

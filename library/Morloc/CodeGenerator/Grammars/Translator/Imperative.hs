@@ -73,7 +73,6 @@ module Morloc.CodeGenerator.Grammars.Translator.Imperative
   , markLastReads
   , markLastReadsWith
   , markLastReadsSeeded
-  , lastBuilds
   , markLastReadsInBody
   , markLastReadsInNative
   , namedIn
@@ -94,6 +93,7 @@ module Morloc.CodeGenerator.Grammars.Translator.Imperative
   , argBaseRead
   , RNode (..)
   , rnodeChildren
+  , heldBlocks
   , namesIn
   , rnodeLet
   , rnodeNames
@@ -711,9 +711,6 @@ data LowerConfig m = LowerConfig
   -- ^ A read rendered as given, where a sink keeps it: the moved read when
   -- its decision moves it (OWN-2, OWN-3, OWN-7); Nothing where the member
   -- renders it as it is.
-  , lcKeptPositions :: Int -> m (Set.Set Int)
-  -- ^ The argument positions where a call of native manifold @m@ keeps its
-  -- argument (OWN-7).
   , lcTwinCall :: Int -> [CallArg] -> m (Maybe MDoc)
   -- ^ The name of manifold @m@'s by-value form, for a call with these
   -- arguments, when the call uses it (OWN-7); Nothing calls the manifold by
@@ -729,9 +726,9 @@ data LowerConfig m = LowerConfig
   -- ^ A sourced call given the moved arguments where the callee accepts
   -- them, and the call with every argument as it is otherwise: the locals
   -- that move, the call with them moved, the call without.
-  , lcKeepSlot :: [Int] -> NativeExpr -> MDoc -> m MDoc
-  -- ^ Adapt the value a native loop ends with, given the loop's carried
-  -- locals and the value's original (OWN-2).
+  , lcKeepSlot :: Slots -> NativeExpr -> MDoc -> m MDoc
+  -- ^ Adapt the value a native loop ends with, given the loop's 'Slots'
+  -- and the value's original (OWN-2).
   , lcStoreField :: TypeF -> MDoc -> m MDoc
   -- ^ Adapt a value to its stored representation inside an aggregate (given the
   -- element/field type). Applied to record fields AND list/tuple elements.
@@ -803,7 +800,7 @@ data LowerConfig m = LowerConfig
   -- kind of local it is, and the expression it is bound to, started from
   -- or replaced by, rendered as a borrow.
   -- 'Nothing' when the local holds a value.
-  , lcLoopLetRhs :: Int -> Bind -> NativeExpr -> PoolDocs -> m PoolDocs
+  , lcLoopLetRhs :: Slots -> Int -> Bind -> NativeExpr -> PoolDocs -> m PoolDocs
   -- ^ The right-hand side of a native let in a loop body, given the let's
   -- index, binding and original expression. A loop let is emitted by the member's
   -- loop walker rather than 'lcMakeLet', so a member that binds some lets by
@@ -1693,21 +1690,21 @@ markLastReadsSeeded aliases held params =
   mmap (defaultValue {mapSerialExpr = onS, mapNativeExpr = onN, mapSerialManifold = onSM, mapNativeManifold = onNM})
   where
     mk = markers aliases held params
-    onS e@(LoopS t ids b) = maybe e (LoopS t ids . fst) (mkLoopS mk ids b)
+    onS (LoopS t ids b) = LoopS t ids (mkLoopS mk ids b)
     onS e = e
-    onN e@(LoopNS t sl starts b) = maybe e (LoopNS t sl starts . fst) (mkLoopN mk (map fst starts) b)
-    onN (DoBlockN t b) = DoBlockN t (fst (mkBlock mk b))
+    onN (LoopNS t sl starts b) = LoopNS t sl starts (mkLoopN mk (map fst starts) b)
+    onN (DoBlockN t b) = DoBlockN t (mkBlock mk b)
     onN e = e
-    onSM (SerialManifold m l f h e) = SerialManifold m l f h (fst (mkSerial mk e))
-    onNM (NativeManifoldM m l md f e) = NativeManifoldM m l md f (fst (mkNative mk m e))
+    onSM (SerialManifold m l f h e) = SerialManifold m l f h (mkSerial mk e)
+    onNM (NativeManifoldM m l md f e) = NativeManifoldM m l md f (mkNative mk m e)
 
--- | How one body is marked, for 'markLastReadsSeeded' and 'lastBuilds' alike.
+-- | How one body is marked, for 'markLastReadsSeeded'.
 data Markers = Markers
-  { mkNative :: Int -> NativeExpr -> (NativeExpr, [(Int, Int)])
-  , mkSerial :: SerialExpr -> (SerialExpr, [(Int, Int)])
-  , mkLoopN :: [Int] -> LoopBody NativeExpr SerialExpr NativeExpr -> Maybe (LoopBody NativeExpr SerialExpr NativeExpr, [(Int, Int)])
-  , mkLoopS :: [Int] -> LoopBody NativeExpr SerialExpr SerialExpr -> Maybe (LoopBody NativeExpr SerialExpr SerialExpr, [(Int, Int)])
-  , mkBlock :: NativeExpr -> (NativeExpr, [(Int, Int)])
+  { mkNative :: Int -> NativeExpr -> NativeExpr
+  , mkSerial :: SerialExpr -> SerialExpr
+  , mkLoopN :: [Int] -> LoopBody NativeExpr SerialExpr NativeExpr -> LoopBody NativeExpr SerialExpr NativeExpr
+  , mkLoopS :: [Int] -> LoopBody NativeExpr SerialExpr SerialExpr -> LoopBody NativeExpr SerialExpr SerialExpr
+  , mkBlock :: NativeExpr -> NativeExpr
   -- ^ a @do@ block's body (OWN-3)
   }
 
@@ -1716,35 +1713,15 @@ markers aliases held params =
   Markers
     { mkNative = \m e ->
         let en = env (RN e)
-            (e', (_, caps)) = markSpineN en (filter (`Set.notMember` meHeld en) (params m)) [] e
-         in (e', caps)
-    , mkSerial = \e -> let (e', (_, caps)) = markSpineS (env (RS e)) [] e in (e', caps)
-    , mkLoopN = \ids b -> Just (markLoopBody (env (RLN b)) RN ids b)
-    , mkLoopS = \ids b -> Just (markLoopBody (env (RLS b)) RS ids b)
-    , mkBlock = \e -> let (e', (_, caps)) = markSpineN (env (RN e)) [] [] e in (e', caps)
+         in fst (markSpineN en (filter (`Set.notMember` meHeld en) (params m)) [] e)
+    , mkSerial = \e -> fst (markSpineS (env (RS e)) [] e)
+    , mkLoopN = \ids b -> markLoopBody (env (RLN b)) RN ids b
+    , mkLoopS = \ids b -> markLoopBody (env (RLS b)) RS ids b
+    , mkBlock = \e -> fst (markSpineN (env (RN e)) [] [] e)
     }
   where
     names = namesOf aliases
     env n = let e = markEnv names aliases n in e {meHeld = meHeld e <> held}
-
--- | The (manifold, value) pairs under some segments whose building is the
--- value's last read at every place the manifold is built (OWN-3), marked as
--- 'markLastReadsSeeded' marks them.
-lastBuilds :: Map.Map Int [Int] -> Set.Set Int -> (Int -> [Int]) -> [SerialManifold] -> Set.Set (Int, Int)
-lastBuilds aliases held params sms =
-  Set.fromList [mv | (mv, k) <- Map.toList found, Just k == Map.lookup (fst mv) sites]
-  where
-    mk = markers aliases held params
-    found = Map.fromListWith (+) [(mv, 1 :: Int) | sm <- sms, mv <- concatMap bodyBuilds (nodes (RSM sm))]
-    sites = Map.fromListWith (+) [(m, 1 :: Int) | sm <- sms, RNM (NativeManifold m _ _ _) <- nodes (RSM sm)]
-    nodes n = n : concatMap nodes (rnodeChildren n)
-    bodyBuilds n = case n of
-      RNM (NativeManifold m _ _ e) -> snd (mkNative mk m e)
-      RSM (SerialManifold _ _ _ _ e) -> snd (mkSerial mk e)
-      RN (LoopN _ starts b) -> maybe [] snd (mkLoopN mk (map fst starts) b)
-      RS (LoopS _ ids b) -> maybe [] snd (mkLoopS mk ids b)
-      RN (DoBlockN _ b) -> snd (mkBlock mk b)
-      _ -> []
 
 -- | What marking a body needs: the locals whose reads are reads of a value,
 -- and the values a @do@ block bound by a let reads, which none of their
@@ -1757,9 +1734,24 @@ data MarkEnv = MarkEnv
 markEnv :: (Int -> [Int]) -> Map.Map Int [Int] -> RNode -> MarkEnv
 markEnv names aliases n = MarkEnv names (Set.fromList [t | j <- Set.toList (heldReads n), t <- j : aliasChain aliases j])
 
--- | The variables read in the @do@ blocks a let binds under a node, a block
--- the let's value holds through a conditional's arm, a nested let or a
--- container included.
+-- | What the @do@ blocks under a let's value read, by @names@: a block the
+-- value may hold through any expression around it, such as a call that
+-- may keep what it is given (OWN-3). A block in a manifold of its own is
+-- left out.
+heldBlocks :: (RNode -> Set.Set Int) -> NativeExpr -> Set.Set Int
+heldBlocks names = go . RN
+  where
+    go n = case n of
+      RN (DoBlockN _ x) -> names (RN x)
+      -- OWN-3
+      RN (EvalN {}) -> Set.empty
+      RN (IntrinsicN _ IntrTry _ _) -> Set.empty
+      RNM _ -> Set.empty
+      RSM _ -> Set.empty
+      _ -> foldMap go (rnodeChildren n)
+
+-- | The variables read in the @do@ blocks a let binds under a node
+-- ('heldBlocks').
 heldReads :: RNode -> Set.Set Int
 heldReads n = here n <> Set.unions (map heldReads (rnodeChildren n))
   where
@@ -1769,16 +1761,7 @@ heldReads n = here n <> Set.unions (map heldReads (rnodeChildren n))
       RLN (LoopNLet _ rhs _) -> blocks rhs
       RLS (LoopNLet _ rhs _) -> blocks rhs
       _ -> Set.empty
-    blocks e = case e of
-      DoBlockN _ x -> namedIn (RN x)
-      IfN _ _ a b -> blocks a <> blocks b
-      NativeLetN _ _ b -> blocks b
-      TupleN _ xs -> foldMap blocks xs
-      RecordN _ _ _ kvs -> foldMap (blocks . snd) kvs
-      VariantN _ _ _ xs -> foldMap blocks xs
-      ListN _ _ xs -> foldMap blocks xs
-      CoerceN _ _ x -> blocks x
-      _ -> Set.empty
+    blocks = heldBlocks namedIn
 
 -- | Every native variable named under a node, the context arguments of the
 -- manifolds under it included.
@@ -1806,9 +1789,8 @@ markLastReadsInNative :: NativeExpr -> NativeExpr
 markLastReadsInNative e = fst (markSpineN (markEnv (namesOf Map.empty) Map.empty (RN e)) [] [] e)
 
 -- | What marking a body found besides its marks: the reads of owned values
--- it makes, and the (manifold, value) pairs whose building is the value's
--- last read (OWN-3).
-type Found = (Map.Map Int Int, [(Int, Int)])
+-- it makes.
+type Found = Map.Map Int Int
 
 -- | A let binding @i@ to a right-hand side, over a body the continuation
 -- marks: @i@ is owned in the body unless a @do@ block holds it. The
@@ -1816,10 +1798,10 @@ type Found = (Map.Map Int Int, [(Int, Int)])
 markLet :: MarkEnv -> [Int] -> Int -> (Map.Map Int Int -> (x, Found)) -> ([Int] -> (b, Found)) -> ((x, b), Found)
 markLet env owned i rhs body =
   let owned' = if Set.member i (meHeld env) then owned else i : owned
-      (body', (after, cb)) = body owned'
+      (body', after) = body owned'
       rest = Map.delete i after
-      (rhs', (here, cr)) = rhs rest
-   in ((rhs', body'), (Map.unionWith (+) here rest, cr <> cb))
+      (rhs', here) = rhs rest
+   in ((rhs', body'), Map.unionWith (+) here rest)
 
 -- | Mark the last reads of the native lets of a body along its spine of
 -- lets and conditionals, every right-hand side a spine of its own: a step is
@@ -1832,20 +1814,18 @@ markSpineN env owned later e = case e of
     let ((rhs', body'), r) = markLet env owned i (\rest -> markSpineN env owned (rest : later) rhs) (\o -> markSpineN env o later body)
      in (NativeLetBN i bd rhs' body', r)
   SerialLetN i rhs body ->
-    let (body', (after, cb)) = markSpineN env owned later body
+    let (body', after) = markSpineN env owned later body
         here = stepReads env owned (RS rhs)
-        (rhs', cr) = markStep here (after : later) rhs
-     in (SerialLetN i rhs' body', (Map.unionWith (+) here after, cr <> cb))
-  IfN t c a b ->
-    let (a', (ma, ca)) = markSpineN env owned later a
-        (b', (mb, cb)) = markSpineN env owned later b
+     in (SerialLetN i (markStep here (after : later) rhs) body', Map.unionWith (+) here after)
+  IfNC t cm c a b ->
+    let (a', ma) = markSpineN env owned later a
+        (b', mb) = markSpineN env owned later b
         arms = Map.unionWith max ma mb
-        (c', (here, cc)) = markSpineN env owned (arms : later) c
-     in (IfN t c' a' b', (Map.unionWith (+) here arms, cc <> ca <> cb))
+        (c', here) = markSpineN env owned (arms : later) c
+     in (IfNC t cm c' a' b', Map.unionWith (+) here arms)
   _ ->
     let here = stepReads env owned (RN e)
-        (e', ce) = markStep here later e
-     in (e', (here, ce))
+     in (markStep here later e, here)
 
 markSpineS :: MarkEnv -> [Int] -> SerialExpr -> (SerialExpr, Found)
 markSpineS env owned e = case e of
@@ -1853,23 +1833,21 @@ markSpineS env owned e = case e of
     let ((rhs', body'), r) = markLet env owned i (\rest -> markSpineN env owned [rest] rhs) (\o -> markSpineS env o body)
      in (NativeLetBS i bd rhs' body', r)
   SerialLetS i rhs body ->
-    let (body', (after, cb)) = markSpineS env owned body
+    let (body', after) = markSpineS env owned body
         here = stepReads env owned (RS rhs)
-        (rhs', cr) = markStep here [after] rhs
-     in (SerialLetS i rhs' body', (Map.unionWith (+) here after, cr <> cb))
+     in (SerialLetS i (markStep here [after] rhs) body', Map.unionWith (+) here after)
   ReturnS x -> let (x', r) = markSpineS env owned x in (ReturnS x', r)
   SerializeS ast x -> let (x', r) = markSpineN env owned [] x in (SerializeS ast x', r)
   DebugWrapS t m args x ->
     let argReads = argReadsOf env owned args
-        (x', (bodyReads, caps)) = markSpineS env (filter (`Map.notMember` argReads) owned) x
-     in (DebugWrapS t m args x', (Map.unionWith (+) bodyReads argReads, caps))
+        (x', bodyReads) = markSpineS env (filter (`Map.notMember` argReads) owned) x
+     in (DebugWrapS t m args x', Map.unionWith (+) bodyReads argReads)
   CacheBodyS t ast lbl m args x ->
-    let (x', (bodyReads, caps)) = markSpineS env owned x
-     in (CacheBodyS t ast lbl m args x', (Map.unionWith (+) bodyReads (argReadsOf env owned args), caps))
+    let (x', bodyReads) = markSpineS env owned x
+     in (CacheBodyS t ast lbl m args x', Map.unionWith (+) bodyReads (argReadsOf env owned args))
   _ ->
     let here = stepReads env owned (RS e)
-        (e', ce) = markStep here [] e
-     in (e', (here, ce))
+     in (markStep here [] e, here)
 
 -- | The owned values the arguments of a cache or debug wrap read.
 argReadsOf :: MarkEnv -> [Int] -> [(Arg a, b)] -> Map.Map Int Int
@@ -1885,27 +1863,13 @@ stepReads env owned n = Map.fromList [(v, k) | v <- owned, let k = sum [Map.find
     counts = readCounts n
 
 -- | Mark, in a step, the reads of the values it reads once and nothing reads
--- after it, and find the manifolds the step builds whose building is such a
--- read.
-markStep :: (LastReadIn a) => Map.Map Int Int -> [Map.Map Int Int] -> a -> (a, [(Int, Int)])
-markStep here later x =
-  let vs = lastReadsOf here later
-   in (foldr lastReadIn x vs, [(m, v) | (m, ctx) <- builtIn (asNode x), v <- ctx, v `elem` vs])
+-- after it, the building of a manifold that reads one included (OWN-3).
+markStep :: (LastReadIn a) => Map.Map Int Int -> [Map.Map Int Int] -> a -> a
+markStep here later x = foldr lastReadIn x (lastReadsOf here later)
 
 -- | The values a step reads once and nothing reads after it.
 lastReadsOf :: Map.Map Int Int -> [Map.Map Int Int] -> [Int]
 lastReadsOf here later = [v | (v, 1) <- Map.toList here, all (Map.notMember v) later]
-
--- | The native manifolds a step builds, with the locals each reads to be
--- built: none inside a body that may run more than once.
-builtIn :: RNode -> [(Int, [Int])]
-builtIn n = case n of
-  RNM (NativeManifold m _ f _) -> [(m, [i | Arg i _ <- manifoldContext f])]
-  RSM _ -> []
-  RN (DoBlockN _ _) -> []
-  RN (LoopN _ starts _) -> concatMap (builtIn . RN . snd) starts
-  RS (LoopS {}) -> []
-  _ -> concatMap builtIn (rnodeChildren n)
 
 -- | The locals whose reads are reads of a value: the value and every local
 -- whose chain of aliases passes through it. Built once per alias map.
@@ -1931,31 +1895,28 @@ markLoopBody ::
   (b -> RNode) ->
   [Int] ->
   LoopBody NativeExpr SerialExpr b ->
-  (LoopBody NativeExpr SerialExpr b, [(Int, Int)])
-markLoopBody env baseNode carried b0 = let (b', (_, caps)) = go (filter (`Set.notMember` meHeld env) carried) b0 in (b', caps)
+  LoopBody NativeExpr SerialExpr b
+markLoopBody env baseNode carried b0 = fst (go (filter (`Set.notMember` meHeld env) carried) b0)
   where
     go owned (LoopBase x) =
       let here = stepReads env owned (baseNode x)
-          (x', cx) = markStep here [] x
-       in (LoopBase x', (here, cx))
+       in (LoopBase (markStep here [] x), here)
     go owned (LoopContinue xs) =
       let total = Map.unionsWith (+) (map (stepReads env owned . RN . snd) xs)
-          marked = [((i, x'), c) | (i, x) <- xs, let (x', c) = markStep total [] x]
-       in (LoopContinue (map fst marked), (total, concatMap snd marked))
+       in (LoopContinue [(i, markStep total [] x) | (i, x) <- xs], total)
     go owned (LoopNLetB i bd x b) =
       let ((x', b'), r) = markLet env owned i (\rest -> markSpineN env owned [rest] x) (\o -> go o b)
        in (LoopNLetB i bd x' b', r)
     go owned (LoopSLet i x b) =
-      let (b', (after, cb)) = go owned b
+      let (b', after) = go owned b
           here = stepReads env owned (RS x)
-          (x', cx) = markStep here [after] x
-       in (LoopSLet i x' b', (Map.unionWith (+) here after, cx <> cb))
+       in (LoopSLet i (markStep here [after] x) b', Map.unionWith (+) here after)
     -- A guard moves nothing it is given (OWN-4), only the lets it binds.
     go owned (LoopIf g t e) =
-      let (t', (mt, ct)) = go owned t
-          (e', (me, ce)) = go owned e
-          (g', (_, cg)) = markSpineN env [] [] g
-       in (LoopIf g' t' e', (Map.unionWith (+) (stepReads env owned (RN g)) (Map.unionWith max mt me), cg <> ct <> ce))
+      let (t', mt) = go owned t
+          (e', me) = go owned e
+          (g', _) = markSpineN env [] [] g
+       in (LoopIf g' t' e', Map.unionWith (+) (stepReads env owned (RN g)) (Map.unionWith max mt me))
 
 -- | How many times each native variable is read under a node, where a read
 -- that may run more than once counts as two.
@@ -1993,15 +1954,12 @@ readCounts n = case n of
 -- closures, manifolds and nested loops alone.
 class LastReadIn a where
   lastReadIn :: Int -> a -> a
-  asNode :: a -> RNode
 
 instance LastReadIn NativeExpr where
   lastReadIn v = mgatedMap lastReadGate (lastReadMap v)
-  asNode = RN
 
 instance LastReadIn SerialExpr where
   lastReadIn v = mgatedMap lastReadGate (lastReadMap v)
-  asNode = RS
 
 lastReadGate :: GateMap
 lastReadGate =
@@ -2017,11 +1975,18 @@ lastReadGate =
     }
 
 lastReadMap :: Int -> ManifoldMap
-lastReadMap v = defaultValue {mapNativeExpr = mark}
+lastReadMap v = defaultValue {mapNativeExpr = mark, mapNativeManifold = build}
   where
     mark (LetVarON t j _ o) | j == v = LetVarON t j LastRead o
     mark (BndVarON t j _ o) | j == v = BndVarON t j LastRead o
     mark e = e
+    -- building a manifold reads its context arguments (OWN-3)
+    build (NativeManifoldM m l (Modes tag ps r cs) form e)
+      | length cs == length ctx =
+          NativeManifoldM m l (Modes tag ps r [if j == v then (LastRead, o) else (k, o) | (Arg j _, (k, o)) <- zipSame ctx cs]) form e
+      where
+        ctx = typeMofRs (manifoldContext form)
+    build nm = nm
 
 -- | Whether a projection's subject is taken (OWN-5): a local whose read
 -- moves it, or a constructor field or list element taken out of one, a
@@ -2608,12 +2573,15 @@ adaptLoopBodyOwned ::
   m (LoopBody LowN LowS PoolDocs)
 adaptLoopBodyOwned cfg slot adaptBase baseVars body = go body
   where
+    loopSlots = case slot of
+      LoopSlotLocal s _ -> s
+      _ -> SlotsUnset
     go (LoopIf c t e) = LoopIf c <$> go t <*> go e
     go (LoopNLetB i bd (Low orhs rhs) b) = do
       rhs' <-
         if lentBind bd
           then return rhs
-          else loopBorrowOr cfg i (LoopLetLocal bd) orhs rhs (adaptOwnedElem cfg orhs rhs >>= keepRhs cfg orhs >>= lcLoopLetRhs cfg i bd orhs)
+          else loopBorrowOr cfg i (LoopLetLocal bd) orhs rhs (adaptOwnedElem cfg orhs rhs >>= keepRhs cfg orhs >>= lcLoopLetRhs cfg loopSlots i bd orhs)
       LoopNLetB i bd (Low orhs rhs') <$> go b
     go (LoopSLet i rhs@(Low orhs _) b) = do
       rhs' <- ownLoopPacket i rhs
@@ -3214,9 +3182,7 @@ lowerNativeExprRaw cfg _ (AppExeN_ t (PapplyP idx) xs0) = do
   call <- lcPapply cfg t argTypes ((nvar cfg) idx) es
   return $ forkChecked cfg False id call (map laDocs xs)
 lowerNativeExprRaw cfg _ (AppExeN_ _ (RecCallP mid _) xs0) = do
-  xs1 <- bindCallArgs cfg xs0
-  kept <- lcKeptPositions cfg mid
-  let xs = [if Set.member j kept then keepArg la else la | (j, la) <- indexed xs1]
+  xs <- map keepArg <$> bindCallArgs cfg xs0
   owns <- argOwnerships cfg xs
   twin <- lcTwinCall cfg mid [CallExpr (laOrig la) | la <- xs]
   let name = fromMaybe (lcManifoldName cfg mid) twin
@@ -3414,7 +3380,7 @@ lowerNativeExprRaw cfg _ (CoerceN_ CoerceToOptional _ (Low innerE x)) = do
 lowerNativeExprRaw _ _ (CoerceN_ (CoerceNewtype _ _) _ (Low _ x)) = return x
 -- The two arms feed the conditional's owned result sink, so adapt each to an
 -- owned value (like every other owned sink); the condition is not a sink.
-lowerNativeExprRaw cfg origExpr (IfN_ _ (Low condE condDocs) (Low thenE thenDocs) (Low elseE elseDocs)) = do
+lowerNativeExprRaw cfg origExpr (IfN_ _ _ (Low condE condDocs) (Low thenE thenDocs) (Low elseE elseDocs)) = do
   -- An arm's value is the conditional's value, kept on that arm's path (OWN-2).
   lent <- lcLentIf cfg origExpr
   thenDocs' <- arm lent thenE thenDocs
@@ -3819,8 +3785,7 @@ lowerNativeExprRaw _ _ (IntrinsicN_ _ intr _ _) =
 lowerNativeExprRaw cfg _ (LoopN_ t slots starts body) = do
   let slot = LoopSlotLocal slots (map fst starts)
   starts' <- mapM (\(i, Low oe d) -> (,) i . Just <$> loopBorrowOr cfg i slot oe d (adaptOwnedElem cfg oe d >>= keepOne cfg oe)) starts
-  let ids = map fst starts
-      keepBase (Low ob d) = adaptOwnedElem cfg ob d >>= \d' -> (\v -> (setPoolExpr (v) d')) <$> lcKeepSlot cfg ids ob (poolExpr d')
+  let keepBase (Low ob d) = adaptOwnedElem cfg ob d >>= \d' -> (\v -> (setPoolExpr (v) d')) <$> lcKeepSlot cfg slots ob (poolExpr d')
   body' <- adaptLoopBodyOwned cfg slot keepBase (runIdentity . foldNativeExprM serialVarsOf) body
   lcMakeLoop cfg (LoopResultNative t) slots starts' body'
 lowerNativeExprRaw cfg origExpr (MapOptionalN_ _ wireTf src (Low _ innerDocs)) = do
@@ -4052,7 +4017,7 @@ isLent ResultOwned = False
 contextTransfers :: HasCallStack => Maybe Modes -> [Arg TypeM] -> [Transfer]
 contextTransfers md args = case md of
   Just (Modes _ _ _ os)
-    | length os == length args -> os
+    | length os == length args -> map snd os
     | otherwise -> error (T.unpack (render (compilerBugMsg callStack ("a native manifold has" <+> pretty (length os) <+> "context decisions for" <+> pretty (length args) <+> "context arguments" <> "; unreachable after validateDecided"))))
   Just ModesUnset -> [TUnset | _ <- args]
   Nothing -> [TKeep | _ <- args]

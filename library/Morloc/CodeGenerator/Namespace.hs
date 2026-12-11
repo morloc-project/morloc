@@ -82,6 +82,9 @@ module Morloc.CodeGenerator.Namespace
   , ParamMode (..)
   , ResultMode (..)
   , Slots (..)
+  , CondMode (..)
+  , CondLend (..)
+  , LentLoop (..)
   , SlotMode (..)
   , SerialManifold (..)
   , SerialArg (..)
@@ -104,6 +107,7 @@ module Morloc.CodeGenerator.Namespace
   , LetMode (..)
   , LentFrom (..)
   , Take (..)
+  , ArmRelease (..)
   , TakeGroup (..)
   , LoopBody (..)
   , loopBodyBreaks
@@ -942,7 +946,12 @@ data LentFrom = LentCall | LentCond
 
 -- | A take (OWN-5) of one field, or of a 'TakeGroup': at its first let, or
 -- at another let of it.
-data Take = TakeOne | TakeFirst TakeGroup | TakeMember
+data Take = TakeOne ArmRelease | TakeFirst TakeGroup | TakeMember
+  deriving (Show, Eq)
+
+-- | Whether a take of a constructor field releases its arm: after it
+-- nothing names the value (CPP-6).
+data ArmRelease = KeepArm | ReleaseArm
   deriving (Show, Eq)
 
 -- | Field lets taken out of one arm of a `data` value together (OWN-5):
@@ -956,10 +965,10 @@ data TakeGroup = TakeGroup
   deriving (Show, Eq)
 
 -- | The form of a native manifold, the mode of each parameter in order, the
--- mode of its result (OWN-7, OWN-8), and the decision at each context
--- argument as the manifold is built, in the order of 'typeMofRs' (OWN-3,
--- OWN-7).
-data Modes = ModesUnset | Modes FormTag [ParamMode] ResultMode [Transfer]
+-- mode of its result (OWN-7, OWN-8), and, at each context argument as the
+-- manifold is built, in the order of 'typeMofRs', whether the build is the
+-- local's last read and the decision there (OWN-3, OWN-7).
+data Modes = ModesUnset | Modes FormTag [ParamMode] ResultMode [(VarRead, Transfer)]
   deriving (Show, Eq)
 
 -- | A native manifold's by-reference or by-value form (OWN-7).
@@ -967,7 +976,7 @@ data FormTag = FormRef | FormByValue
   deriving (Show, Eq, Ord)
 
 -- | How a form takes a parameter (OWN-7); 'ParamTakeKept' is a taken one
--- the plan's @ppKeptAlways@ names.
+-- the plan's @msKeptAlways@ names.
 data ParamMode = ParamBorrow | ParamCopy | ParamTake | ParamTakeKept
   deriving (Show, Eq)
 
@@ -976,9 +985,35 @@ data ParamMode = ParamBorrow | ParamCopy | ParamTake | ParamTakeKept
 data ResultMode = ResultOwned | ResultLent [Int]
   deriving (Show, Eq)
 
+-- | Whether a conditional's value is lent or owned (OWN-8, OWN-10):
+-- 'CondUnset' until a C++ or Rust member's plan sets it.
+data CondMode = CondUnset | CondOwned | CondLent CondLend
+  deriving (Show, Eq)
+
+-- | What the arms of a conditional whose value is lent or owned may lend:
+-- every local an arm may return as a reference, those a manifold's lent
+-- result names, and the sources an arm may lend whole, read where they lie.
+data CondLend = CondLend
+  { cdLeaves :: Set.Set Int
+  , cdResultLeaves :: Set.Set Int
+  , cdPlaces :: Set.Set Int
+  }
+  deriving (Show, Eq)
+
 -- | How each carried slot of a native loop holds its value, in the order of
--- the loop's starts ('SlotsUnset' until a C++ or Rust member sets them).
-data Slots = SlotsUnset | Slots [SlotMode]
+-- the loop's starts, and whether the loop is the body of a manifold that
+-- may return its result lent ('SlotsUnset' until a C++ or Rust member sets
+-- them).
+data Slots = SlotsUnset | Slots [SlotMode] (Maybe LentLoop)
+  deriving (Show, Eq)
+
+-- | The manifold whose by-reference form a loop is the body of, returning
+-- its result lent (OWN-8), and the locals of the loop a base leaf may
+-- return lent.
+data LentLoop = LentLoop
+  { llManifold :: Int
+  , llLeaves :: Set.Set Int
+  }
   deriving (Show, Eq)
 
 -- | How a carried slot holds its value (OWN-6).
@@ -1082,7 +1117,7 @@ data NativeExpr
   | DoBlockN TypeF NativeExpr
   | EvalN TypeF NativeExpr
   | CoerceN Coercion TypeF NativeExpr
-  | IfN TypeF NativeExpr NativeExpr NativeExpr
+  | IfNC TypeF CondMode NativeExpr NativeExpr NativeExpr
   | IntrinsicN TypeF Intrinsic IntrSlot [NativeExpr]
   | MapOptionalN TypeF TypeF Source NativeExpr
   -- ^ Lift a source function through an Optional. First TypeF is the
@@ -1250,7 +1285,7 @@ foldlNE _ b (NullN_ _) = b
 foldlNE f b (DoBlockN_ _ x) = f b x
 foldlNE f b (EvalN_ _ x) = f b x
 foldlNE f b (CoerceN_ _ _ x) = f b x
-foldlNE f b (IfN_ _ c t e) = foldl f b [c, t, e]
+foldlNE f b (IfN_ _ _ c t e) = foldl f b [c, t, e]
 foldlNE f b (IntrinsicN_ _ _ _ xs) = foldl f b xs
 foldlNE f b (MapOptionalN_ _ _ _ x) = f b x
 foldlNE f b (WireToNativeN_ _ _ _ _ xs) = foldl f b xs
@@ -1378,8 +1413,8 @@ makeMonoidFoldDefault mempty' mappend' =
     monoidNativeExpr' (DoBlockN_ t (a, ne)) = return (a, DoBlockN t ne)
     monoidNativeExpr' (EvalN_ t (a, ne)) = return (a, EvalN t ne)
     monoidNativeExpr' (CoerceN_ c t (a, ne)) = return (a, CoerceN c t ne)
-    monoidNativeExpr' (IfN_ t (a1, c) (a2, thenE) (a3, elseE)) =
-      return (foldl mappend' mempty' [a1, a2, a3], IfN t c thenE elseE)
+    monoidNativeExpr' (IfN_ t cm (a1, c) (a2, thenE) (a3, elseE)) =
+      return (foldl mappend' mempty' [a1, a2, a3], IfNC t cm c thenE elseE)
     monoidNativeExpr' (IntrinsicN_ t intr msch (unzip -> (reqs, es))) =
       return (foldl mappend' mempty' reqs, IntrinsicN t intr msch es)
     monoidNativeExpr' (MapOptionalN_ t wt src (a, ne)) = return (a, MapOptionalN t wt src ne)
@@ -1536,7 +1571,7 @@ data NativeExpr_ nm se ne sr nr
   | DoBlockN_ TypeF ne
   | EvalN_ TypeF ne
   | CoerceN_ Coercion TypeF ne
-  | IfN_ TypeF ne ne ne
+  | IfN_ TypeF CondMode ne ne ne
   | IntrinsicN_ TypeF Intrinsic IntrSlot [ne]
   | MapOptionalN_ TypeF TypeF Source ne
   | WireToNativeN_ TypeF SerialAST Intrinsic WireSchema [ne]
@@ -1756,11 +1791,11 @@ surroundFoldNativeExprM sfm fm = surroundNativeExprM sfm f
     f full@(CoerceN c t ne) = do
       ne' <- surroundFoldNativeExprM sfm fm ne
       opFoldWithNativeExprM fm full (CoerceN_ c t ne')
-    f full@(IfN t cond thenE elseE) = do
+    f full@(IfNC t cm cond thenE elseE) = do
       cond' <- surroundFoldNativeExprM sfm fm cond
       thenE' <- surroundFoldNativeExprM sfm fm thenE
       elseE' <- surroundFoldNativeExprM sfm fm elseE
-      opFoldWithNativeExprM fm full (IfN_ t cond' thenE' elseE')
+      opFoldWithNativeExprM fm full (IfN_ t cm cond' thenE' elseE')
     f full@(IntrinsicN t intr msch nes) = do
       nes' <- mapM (surroundFoldNativeExprM sfm fm) nes
       opFoldWithNativeExprM fm full (IntrinsicN_ t intr msch nes')
@@ -1810,7 +1845,7 @@ instance HasTypeF NativeExpr where
   typeFof (DoBlockN t _) = t
   typeFof (EvalN t _) = t
   typeFof (CoerceN _ t _) = t
-  typeFof (IfN t _ _ _) = t
+  typeFof (IfNC t _ _ _ _) = t
   typeFof (IntrinsicN t _ _ _) = t
   typeFof (MapOptionalN t _ _ _) = t
   typeFof (WireToNativeN t _ _ _ _) = t
@@ -2026,7 +2061,7 @@ instance MFunctor NativeExpr where
         (DoBlockN t ne) -> mapNativeExpr f $ DoBlockN t (mgatedMap g f ne)
         (EvalN t ne) -> mapNativeExpr f $ EvalN t (mgatedMap g f ne)
         (CoerceN c t ne) -> mapNativeExpr f $ CoerceN c t (mgatedMap g f ne)
-        (IfN t c thenE elseE) -> mapNativeExpr f $ IfN t (mgatedMap g f c) (mgatedMap g f thenE) (mgatedMap g f elseE)
+        (IfNC t cm c thenE elseE) -> mapNativeExpr f $ IfNC t cm (mgatedMap g f c) (mgatedMap g f thenE) (mgatedMap g f elseE)
         (IntrinsicN t intr msch nes) -> mapNativeExpr f $ IntrinsicN t intr msch (map (mgatedMap g f) nes)
         (MapOptionalN t wt src ne) -> mapNativeExpr f $ MapOptionalN t wt src (mgatedMap g f ne)
         (WireToNativeN t s intr sch nes) -> mapNativeExpr f $ WireToNativeN t s intr sch (map (mgatedMap g f) nes)

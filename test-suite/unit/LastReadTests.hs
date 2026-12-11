@@ -14,7 +14,8 @@ import Test.Tasty.QuickCheck (testProperty)
 
 import qualified Data.Set as Set
 import Morloc.CodeGenerator.Grammars.Common (D (..), sealLoop)
-import Morloc.CodeGenerator.Grammars.Translator.Imperative (RNode (..), loopBorrowLocals, markLastReads, markLastReadsInBody, markLastReadsInNative, markLastReadsWith, namesIn, usesIndex)
+import Morloc.CodeGenerator.Forms (contextMarks)
+import Morloc.CodeGenerator.Grammars.Translator.Imperative (RNode (..), rnodeChildren, loopBorrowLocals, markLastReads, markLastReadsInBody, markLastReadsInNative, markLastReadsWith, namesIn, usesIndex)
 import Morloc.CodeGenerator.Namespace
 import Morloc.CodeGenerator.LetSyntax
 import Morloc.CodeGenerator.OwnershipCheck (checkLastReadsNative)
@@ -67,19 +68,19 @@ borrowCases =
           @?= []
     -- a local bound to a match whose every arm is a part, or fails, is a borrow
     , testCase "spec-own-6-10" $
-        borrows [(1, par 5)] (loopNLet 10 (IfN ty (tag 1 "End") (rd 1) (IfN ty (tag 1 "Link") (nativeLetN 11 (field 1) (rd 11)) failed)) (cont [rd 10]))
+        borrows [(1, par 5)] (loopNLet 10 (ifN ty (tag 1 "End") (rd 1) (ifN ty (tag 1 "Link") (nativeLetN 11 (field 1) (rd 11)) failed)) (cont [rd 10]))
           @?= [1, 10, 11]
     -- a match with an arm that builds a value owns its value
     , testCase "spec-own-6-11" $
-        borrows [(1, par 5)] (loopNLet 10 (IfN ty (tag 1 "End") (tup [rd 1]) (field 1)) (cont [rd 10]))
+        borrows [(1, par 5)] (loopNLet 10 (ifN ty (tag 1 "End") (tup [rd 1]) (field 1)) (cont [rd 10]))
           @?= []
     -- a match whose arm binds a type that may not be borrowed owns its value
     , testCase "spec-own-6-12" $
-        borrowsIf ((/= cheap) . typeFof) [(1, par 5)] (loopNLet 10 (IfN ty (tag 1 "Link") (nativeLetN 11 (IntrinsicN cheap IntrCtorField NoSlot [rd 1, StrN fv "Link", IntN fv 0]) (rd 11)) (rd 1)) (cont [rd 10]))
+        borrowsIf ((/= cheap) . typeFof) [(1, par 5)] (loopNLet 10 (ifN ty (tag 1 "Link") (nativeLetN 11 (IntrinsicN cheap IntrCtorField NoSlot [rd 1, StrN fv "Link", IntN fv 0]) (rd 11)) (rd 1)) (cont [rd 10]))
           @?= []
     -- a conditional on anything but constructor tags owns its value
     , testCase "spec-own-6-13" $
-        borrows [(1, par 5)] (loopNLet 10 (IfN ty (rd 2) (field 1) (rd 1)) (cont [rd 10]))
+        borrows [(1, par 5)] (loopNLet 10 (ifN ty (rd 2) (field 1) (rd 1)) (cont [rd 10]))
           @?= []
     -- a let outside a loop naming part of a borrow is a borrow, and so is
     -- one naming part of it
@@ -89,7 +90,7 @@ borrowCases =
     -- a nested pattern: a test of both tags, bound to a local, then a field
     -- of a field
     , testCase "spec-own-6-16" $
-        borrows [(1, par 5)] (cont [IfN ty (nativeLetN 12 (IfN ty (tag 1 "Link") (IntrinsicN ty IntrTagTest NoSlot [field 1, StrN fv "Link"]) (LogN fv False)) (rd 12)) (nativeLetN 11 (IntrinsicN ty IntrCtorField NoSlot [field 1, StrN fv "Link", IntN fv 1]) (rd 11)) (rd 1)])
+        borrows [(1, par 5)] (cont [ifN ty (nativeLetN 12 (ifN ty (tag 1 "Link") (IntrinsicN ty IntrTagTest NoSlot [field 1, StrN fv "Link"]) (LogN fv False)) (rd 12)) (nativeLetN 11 (IntrinsicN ty IntrCtorField NoSlot [field 1, StrN fv "Link", IntN fv 1]) (rd 11)) (rd 1)])
           @?= [1, 11]
     -- a let in a serial body naming part of a borrow is a borrow, and so
     -- is one naming part of it
@@ -165,22 +166,22 @@ lastReadCases =
     -- a conditional's reads are counted along its paths: one read in each
     -- arm is the last read in each
     , testCase "spec-own-2-12" $ do
-        bodyMarks (lets [IntN fv 0, IfN ty (rd 2) (rd 10) (tup [rd 10, IntN fv 1])])
+        bodyMarks (lets [IntN fv 0, ifN ty (rd 2) (rd 10) (tup [rd 10, IntN fv 1])])
           @?= [[], [10, 10]]
-        bodyMarks (lets [IntN fv 0, IfN ty (rd 2) (rd 10) (tup [rd 10, rd 10])])
+        bodyMarks (lets [IntN fv 0, ifN ty (rd 2) (rd 10) (tup [rd 10, rd 10])])
           @?= [[], [10]]
     -- a conditional bound by a let marks each arm as a body of its own, its
     -- lets included
     , testCase "spec-own-2-13" $
-        bodyMarks (lets [IntN fv 0, IfN ty (rd 2) (nativeLetN 20 (rd 10) (tup [rd 20, rd 10])) (rd 10)])
+        bodyMarks (lets [IntN fv 0, ifN ty (rd 2) (nativeLetN 20 (rd 10) (tup [rd 20, rd 10])) (rd 10)])
           @?= [[], [20, 10, 10]]
     -- a read after a let-bound conditional keeps the reads in its arms
     , testCase "spec-own-2-14" $
-        bodyMarks (lets [IntN fv 0, IfN ty (rd 2) (nativeLetN 20 (rd 10) (tup [rd 20, rd 10])) (rd 10), tup [rd 10]])
+        bodyMarks (lets [IntN fv 0, ifN ty (rd 2) (nativeLetN 20 (rd 10) (tup [rd 20, rd 10])) (rd 10), tup [rd 10]])
           @?= [[], [20], [10]]
     -- the same in a loop body
     , testCase "spec-own-2-15" $
-        marks (loop [1] (loopNLet 10 (IfN ty (rd 2) (nativeLetN 20 (rd 1) (tup [rd 20])) (rd 1)) (LoopBase (tup [rd 10, rd 1]))))
+        marks (loop [1] (loopNLet 10 (ifN ty (rd 2) (nativeLetN 20 (rd 1) (tup [rd 20])) (rd 1)) (LoopBase (tup [rd 10, rd 1]))))
           @?= [[20], [10, 1]]
     -- and in a native manifold's body, where a let's right-hand side that is
     -- a body of lets marks its own lets
@@ -213,6 +214,10 @@ lastReadCases =
     , testCase "the names under an expression include the local functions it calls or names" $
         namesIn (tup [AppExeN ty (LocalCallP 1) [], AppExeN ty (PapplyP 2) [], ExeN ty (LocalCallP 3), ExeN ty (PapplyP 4)])
           @?= Set.fromList [1, 2, 3, 4]
+    , testCase "building a manifold at a local's last read marks its context argument" $ do
+        buildMarks (lets [IntN fv 0, ManN (built [10]), tup [rd 11]]) @?= [[LastRead]]
+        buildMarks (lets [IntN fv 0, ManN (built [10]), tup [rd 10, rd 11]]) @?= [[KeptRead]]
+        buildMarks (lets [IntN fv 0, tup [ManN (built [10]), rd 10]]) @?= [[KeptRead]]
     , testCase "a pool call reads its context arguments" $
         serialMarks (nativeLetS 10 (IntN fv 0) (ReturnS (poolCall [10] (rd 10))))
           @?= []
@@ -228,13 +233,23 @@ lastReadCases =
     -- a do block a let's value holds through a conditional's arm holds what
     -- it reads
     , testCase "spec-own-3-3" $
-        bodyMarks (lets [IntN fv 0, IfN ty (rd 2) (DoBlockN ty (rd 10)) (DoBlockN ty (IntN fv 1)), tup [rd 10, rd 11]])
+        bodyMarks (lets [IntN fv 0, ifN ty (rd 2) (DoBlockN ty (rd 10)) (DoBlockN ty (IntN fv 1)), tup [rd 10, rd 11]])
           @?= [[], [], [11]]
     -- a value a do block bound by a let reads is never moved, before the
     -- block or after it
     , testCase "spec-own-3-2" $
         bodyMarks (lets [IntN fv 0, DoBlockN ty (rd 10), tup [rd 10, rd 11]])
           @?= [[], [], [11]]
+    -- and so does a block a let's value may hold through a call it is given
+    , testCase "spec-own-3-6" $
+        bodyMarks (lets [IntN fv 0, AppExeN ty (LocalCallP 2) [NativeArgExpr (DoBlockN ty (rd 10))], tup [rd 10, rd 11]])
+          @?= [[], [], [11]]
+    -- a block run on the spot holds nothing once it returns
+    , testCase "a block a let runs on the spot is not held" $ do
+        bodyMarks (lets [IntN fv 0, IntrinsicN ty IntrTry NoSlot [DoBlockN ty (rd 10)], tup [rd 10, rd 11]])
+          @?= [[], [], [10, 11]]
+        bodyMarks (lets [IntN fv 0, EvalN ty (DoBlockN ty (rd 10)), tup [rd 10, rd 11]])
+          @?= [[], [], [10, 11]]
     -- a let a do block binds is marked within the block; what the block
     -- reads from outside is not, nor a read in a block nested in it, nor
     -- a read in a block a let inside it binds
@@ -317,6 +332,16 @@ sealed :: LoopBody NativeExpr SerialExpr NativeExpr -> ([Int], [Bool])
 sealed (LoopNLet i _ k) = let (is, vs) = sealed k in (i : is, vs)
 sealed (LoopContinue xs) = ([], [case x of NativeLetBN {} -> True; _ -> False | (_, x) <- xs])
 sealed _ = ([], [])
+
+-- | A native manifold built from the context arguments @ctx@, none marked.
+built :: [Int] -> NativeManifold
+built ctx = NativeManifoldM 30 (makeLang "cpp" "cpp") (Modes FormRef [] ResultOwned [(KeptRead, TUnset) | _ <- ctx]) (ManifoldFull [Arg i (R ty) | i <- ctx]) (IntN fv 0)
+
+-- | The context marks of each native manifold a serial body builds.
+buildMarks :: SerialExpr -> [[VarRead]]
+buildMarks e = [contextMarks md | RNM (NativeManifoldM _ _ md _ _) <- universe (RS (markLastReadsInBody e))]
+  where
+    universe n = n : concatMap universe (rnodeChildren n)
 
 -- | The variables the native expressions of a serial body mark.
 serialMarks :: SerialExpr -> [Int]
@@ -453,7 +478,7 @@ genSpine base depth
   | otherwise =
       frequency
         [ (1, genExprWith (inner base))
-        , (2, IfN ty <$> genExprWith (inner base) <*> genSpine (base + 10) (depth - 1) <*> genSpine (base + 20) (depth - 1))
+        , (2, ifN ty <$> genExprWith (inner base) <*> genSpine (base + 10) (depth - 1) <*> genSpine (base + 20) (depth - 1))
         , (2, nativeLetN base <$> genExprWith (inner base) <*> genSpine (base + 1) (depth - 1))
         ]
   where
