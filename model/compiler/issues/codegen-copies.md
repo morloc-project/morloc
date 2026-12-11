@@ -11,15 +11,16 @@ Generated `data` arms are shared nodes in both languages (a generated Rust
 arm type over `Arc`, C++ `shared_ptr`), so a copy of a `data` value is O(1); lists, strings, tuples,
 records and user-mapped types copy deeply.
 
-- **A call with a projection at a by-value position takes the
-  by-reference form.** [read, speculative impact, 2026-12-10] OWN-7.
-  `callForm` (Forms.hs) leaves a call undecided when an argument at a
-  position only the by-value form takes is a getter, constructor field or
-  list element (`AUnknown`: its ownership is decided only when lowered), and
-  `rustTwinCall` and `demoteRefCalls` then use the by-reference form, which may
-  copy inside the callee what the caller could have moved. No golden reaches
-  it (0 undecided calls over the corpus). Open: a projection read mode in the
-  IR, so `callArgOwn` decides it.
+- **A Rust match bound by a let in an exported function is not grouped.**
+  [reproduced, 2026-12-11] OWN-5. With take-group-rust's `Tree`, `build`
+  and `score`, `swapNone n = census (let t = build n Leaf in let r =
+  (match t | (Node (Node _ a) b) = Node (Node Leaf b) a | _ = Leaf) in
+  score r)` prints `[12,2]`: both kept fields are cloned, where the same
+  match as the body of a function of its own (`score (swapPlain n)`)
+  prints `[12,0]`. Not grouped at 58b08a59d either (its emitted swapNone
+  is identical). Cause, read: the reader `score r` is copied into each arm
+  (OWN-10), so the run lies in the exported serial manifold's own body,
+  and fieldTakeGroups (TakeGroups.hs) rewrites only native manifolds.
 - **A function returns a copy of what it was lent where OWN-8 does not
   apply.** [read, 2026-11-22] OWN-8 removes the copies of a callee whose
   body is a tail loop or a conditional returning lent parameters or parts

@@ -47,7 +47,7 @@ import GHC.Stack (HasCallStack, callStack)
 import Morloc.CodeGenerator.Grammars.Translator.Imperative (RNode (..), argBaseRead, nativeManifoldsUnder, rnodeChildren, zipModes)
 import Morloc.CodeGenerator.Namespace
 import Morloc.CodeGenerator.LetBind (Enclosing (..))
-import Morloc.CodeGenerator.Ownership (CondLet (..), LentResult (..), ManifoldSig (..), PoolPlan (..), byValueOf, condKey, condLetsIn, keptAlwaysOf, lentLoopOf, lentOf, sigOf, twoFormOf)
+import Morloc.CodeGenerator.Ownership (CondLet (..), LentResult (..), ManifoldSig (..), PoolPlan (..), byValueOf, condLetsIn, keptAlwaysOf, lentLoopOf, lentOf, plannedCondKey, sigOf, twoFormOf)
 import Morloc.Data.Doc (pretty, render, (<+>))
 import Morloc.Data.Zip (indexed, zipSame)
 import Morloc.Monad (compilerBugMsg)
@@ -371,7 +371,7 @@ bindConds lang pp root = mmap (defaultValue {mapSerialManifold = onSM, mapNative
               , cdPlaces = Set.unions [Set.intersection (clSources cl) (clLeaves cl) | cl <- cls]
               }
       where
-        k = condKey e
+        k = plannedCondKey pp e
         cls = [cl | cl <- condLetsIn pp root, Set.member k (clIfs cl)]
         lrs = case enc of
           Just (m, md)

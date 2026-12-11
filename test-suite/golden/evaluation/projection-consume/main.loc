@@ -21,9 +21,11 @@
 -- value and the error message), also when the match yields the vector
 -- itself (unwrapVecCpp), with the error message intact when the Err arm
 -- runs (failRustUnwrap, failCppUnwrap), when the other arm names the
--- subject (otherArmCpp), and in a tail loop (loopUnwrapCpp). The last line counts the moves
--- in the generated Rust and the next in the generated C++, so a projection
--- that could move but copies shows.
+-- subject (otherArmCpp), and in a tail loop (loopUnwrapCpp). In otherArmCpp
+-- the Err arm names the subject only in a call made on the spot that returns
+-- plain data, so the Ok arm takes its field too. The last two lines count
+-- the moves in the generated Rust and C++, so a projection that could move
+-- but copies shows.
 module main
   ( onceRust, twiceRust, pairRust, loopRust
   , userRust, secondMatchRust, showAfterRust, tryBodyRust, unwrapRust, failRustUnwrap

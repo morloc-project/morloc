@@ -76,6 +76,8 @@ module Morloc.CodeGenerator.Grammars.Translator.Imperative
   , markLastReadsInBody
   , markLastReadsInNative
   , namedIn
+  , moveWalk
+  , refersInto
   , loopBorrowLocals
   , loopBorrowLocalsExcept
   , ownedPartLets
@@ -97,6 +99,7 @@ module Morloc.CodeGenerator.Grammars.Translator.Imperative
   , heldBlocks
   , namesIn
   , rnodeLet
+  , freshIndexAfter
   , rnodeNames
   , rnodeBinds
   , aliasChain
@@ -1378,8 +1381,8 @@ borrowableStep st = case stepKind st of
 -- A let index that two projections in one scan share is never a candidate:
 -- the decision is keyed by the index, so it would also reach the projection
 -- the conditions were not checked for.
-consumableProjectionLets :: Bool -> Bool -> (Int -> Set.Set Int) -> [SerialManifold] -> (Set.Set (Int, Int), Set.Set (Int, Int))
-consumableProjectionLets tagAfterMove sharedTakes byValue sms = (fresh <> parts, releases)
+consumableProjectionLets :: Bool -> Bool -> (Int -> Set.Set Int) -> (Int -> Bool) -> [SerialManifold] -> (Set.Set (Int, Int), Set.Set (Int, Int))
+consumableProjectionLets tagAfterMove sharedTakes byValue lends sms = (fresh <> parts, releases)
   where
   fresh = Set.fromList
     [ (root, letIdx)
@@ -1390,7 +1393,7 @@ consumableProjectionLets tagAfterMove sharedTakes byValue sms = (fresh <> parts,
     , Map.lookup letIdx projected == Just 1
     , maybe False buildsFreshValue (Map.lookup subjIdx (csDefs scan))
     , Map.findWithDefault 0 subjIdx (csUses scan) == 1
-    , isJust (moveWalk tagAfterMove (const Set.empty) (Set.singleton subjIdx) Nothing subjIdx letIdx False (RS body))
+    , isJust (moveWalk tagAfterMove (const Set.empty) lends (Set.singleton subjIdx) Nothing subjIdx letIdx False (RS body))
     ]
   candidates =
       [ (root, letIdx, field, walkReleased, siblings)
@@ -1410,9 +1413,9 @@ consumableProjectionLets tagAfterMove sharedTakes byValue sms = (fresh <> parts,
                 <> [i | tagAfterMove, Just _ <- [key], (i, rhs) <- defs, Just g <- [keyOf rhs], Just g /= key, (varIndex =<< getterSubjectOf rhs) == Just subjIdx]
             part = maybe (GetterPart <$> key) (Just . CtorPart) field
             names others = refersInto [d | d@(i, _) <- defs, i /= letIdx, i `notElem` others] subjIdx
-            walk others = isJust (moveWalk False byValue (names others) (if null others then Nothing else part) subjIdx letIdx False (RS body))
+            walk others = isJust (moveWalk False byValue lends (names others) (if null others then Nothing else part) subjIdx letIdx False (RS body))
             -- after a release nothing may read the arm, another field included
-            walkReleased others = isJust (moveWalk False byValue (names others) Nothing subjIdx letIdx False (RS body))
+            walkReleased others = isJust (moveWalk False byValue lends (names others) Nothing subjIdx letIdx False (RS body))
       , sharedTakes || field == Nothing
       , walk siblings
       -- a field read from an arm another value may share is taken only
@@ -1604,6 +1607,27 @@ rnodeLet (RLS (LoopNLet i a b)) = Just (i, RN a, RLS b)
 rnodeLet (RLN (LoopNLet i a b)) = Just (i, RN a, RLN b)
 rnodeLet _ = Nothing
 
+-- | One more than every variable index under a node.
+freshIndexAfter :: RNode -> Int
+freshIndexAfter n0 = 1 + maximum (0 : concatMap here (nodes n0))
+  where
+    nodes n = n : concatMap nodes (rnodeChildren n)
+    here n = maybe [] (\(i, _, _) -> [i]) (rnodeLet n) <> case n of
+      RN (LetVarON _ i _ _) -> [i]
+      RN (BndVarON _ i _ _) -> [i]
+      RN (SerialLetN i _ _) -> [i]
+      RN (LoopNS _ _ starts _) -> map fst starts
+      RS (SerialLetS i _ _) -> [i]
+      RS (LetVarS _ i) -> [i]
+      RS (BndVarS _ i) -> [i]
+      RS (LoopS _ ids _) -> ids
+      RLS (LoopSLet i _ _) -> [i]
+      RLN (LoopSLet i _ _) -> [i]
+      RNM (NativeManifoldM _ _ _ f _) -> formIds f
+      RSM (SerialManifold _ _ f _ _) -> formIds f
+      _ -> []
+    formIds f = [i | Arg i _ <- manifoldContext f] <> [i | Arg i _ <- manifoldBound f]
+
 -- | Whether a node names native variable @i@: a reference, or a manifold that
 -- captures it.
 rnodeNames :: Int -> RNode -> Bool
@@ -1623,11 +1647,15 @@ rnodeBinds i n = maybe False (\(j, _, _) -> i == j) (rnodeLet n) || any (rnodeBi
 -- | Walk a node in evaluation order, knowing whether subject @subj@ has been
 -- moved by projection let @k@: the state after it, or Nothing when the
 -- subject is named after the move, or moved from inside a closure that did
--- not bind it. With @tagAfterMove@, a tag test may read the subject after
--- the move; with @field@ (the part let @k@ takes), so may a projection of
--- another of its arm's fields, or a getter of another field.
-moveWalk :: Bool -> (Int -> Set.Set Int) -> Set.Set Int -> Maybe TakenPart -> Int -> Int -> Bool -> RNode -> Maybe Bool
-moveWalk tagAfterMove byValue names field subj k moved n = case n of
+-- not bind it. A nested manifold called on the spot whose result cannot
+-- hold what it reads (owned data, not lent: @lends m@ or its modes say
+-- whether manifold @m@ may lend its result; OWN-8) reads its context
+-- arguments where it is called (OWN-3); any other names what it captures.
+-- With @tagAfterMove@, a tag test may read the subject after the move; with
+-- @field@ (the part let @k@ takes), so may a projection of another of its
+-- arm's fields, or a getter of another field.
+moveWalk :: Bool -> (Int -> Set.Set Int) -> (Int -> Bool) -> Set.Set Int -> Maybe TakenPart -> Int -> Int -> Bool -> RNode -> Maybe Bool
+moveWalk tagAfterMove byValue lends names field subj k moved n = case n of
   RN e
     | Just (CtorPart f) <- field
     , Just (st, v) <- outerStep e
@@ -1638,7 +1666,7 @@ moveWalk tagAfterMove byValue names field subj k moved n = case n of
   RN e
     | Just (GetterPart g) <- field, Just (g', v) <- getterKey e, g' /= g, varIndex v == Just subj -> Just moved
   RN (IntrinsicN _ IntrTagTest _ (LetVarN _ j _ : rest))
-    | tagAfterMove && j == subj -> foldM (moveWalk tagAfterMove byValue names field subj k) moved (map RN rest)
+    | tagAfterMove && j == subj -> foldM walk moved (map RN rest)
   RN (LetVarN _ j _) | Set.member j names -> if moved then Nothing else Just moved
   RN (BndVarN _ j _) | Set.member j names -> if moved then Nothing else Just moved
   RUse j | Set.member j names -> if moved then Nothing else Just moved
@@ -1646,24 +1674,52 @@ moveWalk tagAfterMove byValue names field subj k moved n = case n of
   RLS (LoopIf c t f) -> branch (RN c) (RLS t) (RLS f)
   RLN (LoopIf c t f) -> branch (RN c) (RLN t) (RLN f)
   RN (DoBlockN _ _) -> closure
+  RNM nm@(NativeManifoldM m _ md (ManifoldFull ctx) _)
+    | not (rnodeBinds k n)
+    , not (lends m)
+    , ownedResult md
+    , not (holdsCode (typeFof nm)) ->
+        foldM walk moved [RUse i | Arg i _ <- ctx]
   RNM _ -> closure
   RSM _ -> closure
   _ -> case rnodeLet n of
     Just (i, rhs, body)
-      | i == k -> moveWalk tagAfterMove byValue names field subj k moved rhs >> moveWalk tagAfterMove byValue names field subj k True body
-      | i == subj -> moveWalk tagAfterMove byValue names field subj k moved rhs >> moveWalk tagAfterMove byValue names field subj k False body
-      | otherwise -> moveWalk tagAfterMove byValue names field subj k moved rhs >>= \m -> moveWalk tagAfterMove byValue names field subj k m body
-    Nothing -> foldM (moveWalk tagAfterMove byValue names field subj k) moved (rnodeChildren n)
+      | i == k -> walk moved rhs >> walk True body
+      | i == subj -> walk moved rhs >> walk False body
+      | otherwise -> walk moved rhs >>= \m -> walk m body
+    Nothing -> foldM walk moved (rnodeChildren n)
   where
+    walk = moveWalk tagAfterMove byValue lends names field subj k
+    ownedResult md = case md of
+      Modes _ _ ResultOwned _ -> True
+      Modes _ _ (ResultLent _) _ -> False
+      ModesUnset -> True
     branch c t f = do
-      m <- moveWalk tagAfterMove byValue names field subj k moved c
-      mt <- moveWalk tagAfterMove byValue names field subj k m t
-      mf <- moveWalk tagAfterMove byValue names field subj k m f
+      m <- walk moved c
+      mt <- walk m t
+      mf <- walk m f
       return (mt || mf)
     closure
-      | rnodeBinds k n = if introduces byValue subj n then foldM (moveWalk tagAfterMove byValue names field subj k) moved (rnodeChildren n) else Nothing
+      | rnodeBinds k n = if introduces byValue subj n then foldM walk moved (rnodeChildren n) else Nothing
       | any (`rnodeNames` n) (Set.toList names) = Nothing
       | otherwise = Just moved
+
+-- | Whether a value of a type may hold a function or a suspension, either
+-- of which may capture what built it. An unknown type, or a reference to a
+-- type that does not enclose it, may.
+holdsCode :: TypeF -> Bool
+holdsCode = go Set.empty
+  where
+    go seen t = case t of
+      FunF _ _ -> True
+      UnkF _ -> True
+      VarF _ -> False
+      AppF h as -> go seen h || any (go seen) (tyArgs as)
+      NamF _ v ps fs -> let seen' = Set.insert v seen in any (go seen') (tyArgs ps <> map snd fs)
+      RecF v as -> Set.notMember v seen || any (go seen) (tyArgs as)
+      EnumF _ as _ -> any (go seen) (tyArgs as)
+      VariantF v as arms -> let seen' = Set.insert v seen in any (go seen') (tyArgs as <> concatMap snd arms)
+      OptionalF x -> go seen x
 
 -- | Whether a node gives native variable @i@ a value of its own each time it
 -- runs: a let under it, a loop's carried slot, or a parameter a native

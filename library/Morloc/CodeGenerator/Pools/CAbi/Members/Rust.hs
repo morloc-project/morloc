@@ -28,6 +28,8 @@ custom-packer fields crossing a boundary are not yet implemented.
 module Morloc.CodeGenerator.Pools.CAbi.Members.Rust
   ( translate
   , rustBindLets
+  , orderCallArgs
+  , rustBinding
   , rustTakeConflicts
   , rustArgOwn
   , rustLang
@@ -66,26 +68,19 @@ import Morloc.CodeGenerator.Grammars.Translator.Imperative
   , LoopResult (..)
   , LoopLocal (..)
   , RNode (..)
-  , rnodeChildren
-  , rnodeLet
-  , keptIn
-  , usesIndex
-  , namedIn
-  , nativeManifoldsUnder
+  , freshIndexAfter
   , infixOperator
   , ArgSite (..)
   , IOwnership (..)
   , LowerConfig (..)
   , FoldFn (..)
   , buildProgramM
-  , loopSlots
   , BorrowPart (..)
   , BorrowTest (..)
   , FieldRead (..)
   , isLastRead
   , projectionRead
   , borrowPartOf
-  , varIndex
   , IExpr (IStrLit)
   , papplySteps
   , defaultDeserialize
@@ -104,6 +99,7 @@ import GHC.Stack (HasCallStack, callStack)
 import Morloc.CodeGenerator.Sinks (Sink (..), SinkCaps, callSink, planSinkCaps)
 import Morloc.CodeGenerator.ReadOwn (Holdings, holdingOf, localHoldings, transferOrFail)
 import Morloc.CodeGenerator.Prepare (Binding (..), BindStage (..), MemberCaps (..), SegmentLower (..), lowerSegment)
+import Morloc.CodeGenerator.TakeGroups (FieldTakes (..), TakeModel (..))
 import Morloc.Build.CargoLock (mergeCargoLocks)
 import qualified Morloc.Build.Params as BP
 import qualified Morloc.Data.PoolHash as PH
@@ -3117,7 +3113,7 @@ translateSegment m00 = do
   userArms <- CMS.gets rsUserArms
   cscope <- CMS.gets rsCScope
   let cfg = rustLowerConfig mask makers pp userArms cscope
-      ordered = orderCallArgs m00
+      ordered = orderCallArgs (freshBase pp) m00
   mc <- rustMemberCaps ordered
   before <- CMS.gets rsLocalSet
   -- A by-value form's calls are rendered by the by-reference form's plan,
@@ -3137,13 +3133,31 @@ translateSegment m00 = do
 
 -- | EVAL-2, OWN-2: in a call whose arguments include several calls that
 -- read one non-Copy local, each such call but the last is bound to a let
--- ahead of the call, in written order.
-orderCallArgs :: SerialManifold -> SerialManifold
-orderCallArgs sm = mmap (defaultValue {mapNativeManifold = onNM}) sm
+-- ahead of the call, in written order. A let it adds takes an index of at
+-- least @base@ that no other let of the segment takes, each manifold site
+-- its own range.
+orderCallArgs :: Int -> SerialManifold -> SerialManifold
+orderCallArgs base sm = snd (CMS.evalState (surroundFoldSerialManifoldM around fold sm) g0)
   where
-    g0 = freshIndexAfter (RSM sm)
-    onNM nm@(NativeManifoldM m l md f e) =
-      NativeManifoldM m l md f (CMS.evalState (spine e) (max g0 (freshIndexAfter (RNM nm))))
+    g0 = max base (freshIndexAfter (RSM sm))
+    hoists e = CMS.execState (spine e) 0
+    rebuild = makeMonoidFoldDefault () (\_ _ -> ())
+    fold =
+      FoldWithManifoldM
+        { opFoldWithSerialManifoldM = const (monoidSerialManifold rebuild)
+        , opFoldWithNativeManifoldM = const (monoidNativeManifold rebuild)
+        , opFoldWithSerialExprM = const (monoidSerialExpr rebuild)
+        , opFoldWithNativeExprM = const (monoidNativeExpr rebuild)
+        , opFoldWithSerialArgM = const (monoidSerialArg rebuild)
+        , opFoldWithNativeArgM = const (monoidNativeArg rebuild)
+        }
+    around = defaultValue {surroundNativeManifoldM = site}
+    site :: (NativeManifold -> CMS.State Int ((), NativeManifold)) -> NativeManifold -> CMS.State Int ((), NativeManifold)
+    site f nm@(NativeManifoldM _ _ _ _ e0) = do
+      k <- CMS.get
+      CMS.put (k + hoists e0)
+      (u, NativeManifoldM m l md fo e) <- f nm
+      return (u, NativeManifoldM m l md fo (CMS.evalState (spine e) k))
     spine :: NativeExpr -> CMS.State Int NativeExpr
     spine e = case e of
       NativeLetBN i bd rhs body -> NativeLetBN i bd <$> spine rhs <*> spine body
@@ -3174,217 +3188,42 @@ orderCallArgs sm = mmap (defaultValue {mapNativeManifold = onNM}) sm
       return ([(k, ManN nm)], NativeArgExpr (LetVarON (typeFof nm) k KeptRead TUnset))
     bindArg a = return ([], a)
 
--- | One more than every variable index under a node.
-freshIndexAfter :: RNode -> Int
-freshIndexAfter n0 = 1 + maximum (0 : concatMap here (nodes n0))
-  where
-    nodes n = n : concatMap nodes (rnodeChildren n)
-    here n = maybe [] (\(i, _, _) -> [i]) (rnodeLet n) <> case n of
-      RN (LetVarON _ i _ _) -> [i]
-      RN (BndVarON _ i _ _) -> [i]
-      RN (SerialLetN i _ _) -> [i]
-      RN (LoopNS _ _ starts _) -> map fst starts
-      RS (SerialLetS i _ _) -> [i]
-      RS (LetVarS _ i) -> [i]
-      RS (BndVarS _ i) -> [i]
-      RS (LoopS _ ids _) -> ids
-      RLS (LoopSLet i _ _) -> [i]
-      RLN (LoopSLet i _ _) -> [i]
-      RNM (NativeManifoldM _ _ _ f _) -> formIds f
-      RSM (SerialManifold _ _ f _ _) -> formIds f
-      _ -> []
-    formIds f = [i | Arg i _ <- manifoldContext f] <> [i | Arg i _ <- manifoldBound f]
-
--- | OWN-5: a run of consecutive lets binding fields of one arm of a
--- generated `data` value that @owns@ allows, where nothing after the run
--- names the value or a let referring into it and each field is kept or of
--- a Copy or generated `data` type, is one take at its first let; a field a
--- nested pattern reads gets a let of its own. Returns the segment and the
--- runs, each under its first let.
-fieldTakeGroups :: (NativeManifold -> Int -> Bool) -> (TypeF -> Bool) -> (Int -> Set.Set Int) -> SerialManifold -> (SerialManifold, Map.Map Int TakeGroup)
-fieldTakeGroups owns generated keeps sm = (sm', groups)
-  where
-    natives = nativeManifoldsUnder (RSM sm)
-    sites = Map.fromListWith (+) [(m, 1 :: Int) | NativeManifoldM m _ _ _ _ <- natives]
-    single (NativeManifoldM m _ _ _ _) = Map.lookup m sites == Just 1
-    bindCounts = Map.fromListWith (+) [(i, 1 :: Int) | (i, _) <- nativeLets sm]
-    boundOnce i = Map.lookup i bindCounts == Just 1
-    g0 = freshIndexAfter (RSM sm)
-    bases = Map.fromList (snd (mapAccumL (\k (NativeManifoldM m _ _ _ e) -> (k + length (nativeLetsUnder (RN e)), (m, k))) g0 natives))
-    sm' = mmap (defaultValue {mapNativeManifold = onNM}) sm
-    onNM nm@(NativeManifoldM m l md f e)
-      | single nm = NativeManifoldM m l md f (CMS.evalState (rewrite nm [] e) (Map.findWithDefault g0 m bases))
-      | otherwise = nm
-    groups = Map.fromList [(i, g) | nm@(NativeManifoldM _ _ _ _ e) <- nativeManifoldsUnder (RSM sm'), single nm, (i, g) <- found nm [] e]
-
-    rewrite :: NativeManifold -> [RNode] -> NativeExpr -> CMS.State Int NativeExpr
-    rewrite nm later e = case e of
-      NativeLetBN i bd rhs body
-        | Just (t, _, arm, _, _) <- fieldRoot rhs
-        , owns nm t -> do
-            let (run, rest) = runOf t arm e
-            k0 <- CMS.get
-            let (normal, k1) = CMS.runState (normalize run) k0
-            case normal of
-              Just lets
-                | Just _ <- validRun (lets <> filter ((`notElem` map fst lets) . fst) (nativeLetsUnder (RNM nm))) later t arm lets rest -> do
-                    CMS.put k1
-                    rest' <- rewrite nm later rest
-                    return (foldr (\(j, r) acc -> NativeLetBN j BindUnset r acc) rest' lets)
-              _ -> NativeLetBN i bd <$> rewrite nm (RN body : later) rhs <*> rewrite nm later body
-        | otherwise -> NativeLetBN i bd <$> rewrite nm (RN body : later) rhs <*> rewrite nm later body
-      IfNC t cm c a b -> IfNC t cm c <$> rewrite nm later a <*> rewrite nm later b
-      _ -> return e
-
-    found :: NativeManifold -> [RNode] -> NativeExpr -> [(Int, TakeGroup)]
-    found nm later e = case e of
-      NativeLetBN i _ rhs body
-        | Just (t, _, arm, _, _) <- fieldRoot rhs
-        , owns nm t
-        , (run, rest) <- runOf t arm e
-        , Just g <- validRun (nativeLetsUnder (RNM nm)) later t arm run rest ->
-            (i, g) : found nm later rest
-        | otherwise -> found nm (RN body : later) rhs <> found nm later body
-      IfNC _ _ _ a b -> found nm later a <> found nm later b
-      _ -> []
-
-    -- every let of the run binds a field or reads one through a let of
-    -- the run, and the value is not read after it
-    validRun allLets later t arm lets rest = do
-      tf <- case [st | (_, rhs) <- lets, Just (t', st, _, _, _) <- [fieldRoot rhs], t' == t] of
-        (st : _) -> Just st
-        [] -> Nothing
-      let members = [(j, k, ft) | (j, rhs) <- lets, Just (t', arm', k, ft) <- [plainField rhs], t' == t, arm' == arm]
-          memberIds = [j | (j, _, _) <- members]
-          others = [rhs | (j, rhs) <- lets, j `notElem` memberIds]
-          after j = RN (foldr (\(i, r) acc -> NativeLetBN i BindUnset r acc) rest (drop 1 (dropWhile ((/= j) . fst) lets)))
-          refs = aliasesOf (Set.fromList memberIds) t allLets
-          cheap ft = rustIsCopy ft || generated ft
-          accepted (j, _, ft) = cheap ft || any (keptIn keeps j) (after j : later)
-      guard (generated tf)
-      guard (length members >= 2)
-      guard (length (nubOrd [k | (_, k, _) <- members]) == length members)
-      guard (all (\(j, _, _) -> boundOnce j || j >= g0) members)
-      guard (not (any (\o -> any (\x -> usesIndex x (RN o)) (Set.toList refs)) others))
-      guard (not (any (\n -> any (`usesIndex` n) (Set.toList refs)) (RN rest : later)))
-      guard (all accepted members)
-      return (TakeGroup t tf arm [(j, k) | (j, k, _) <- members])
-
-    runOf t arm (NativeLetBN i _ rhs body)
-      | Just (t', _, arm', _, _) <- fieldRoot rhs
-      , t' == t
-      , arm' == arm =
-          let (r, rest) = runOf t arm body in ((i, rhs) : r, rest)
-    runOf _ _ e = ([], e)
-
-    normalize :: [(Int, NativeExpr)] -> CMS.State Int (Maybe [(Int, NativeExpr)])
-    normalize = go Map.empty
-      where
-        go :: Map.Map Int Int -> [(Int, NativeExpr)] -> CMS.State Int (Maybe [(Int, NativeExpr)])
-        go _ [] = return (Just [])
-        go seen ((i, rhs) : rest) = case plainField rhs of
-          Just (_, _, k, _)
-            | Map.member k seen -> return Nothing
-            | otherwise -> fmap ((i, rhs) :) <$> go (Map.insert k i seen) rest
-          Nothing -> case innerField rhs of
-            Nothing -> return Nothing
-            Just inner@(IntrinsicN ft _ _ [_, _, IntN _ k0]) -> do
-              let k = fromIntegral k0
-              case Map.lookup k seen of
-                Just f -> fmap ((i, replaceInner (LetVarON ft f KeptRead TUnset) rhs) :) <$> go seen rest
-                Nothing -> do
-                  f <- CMS.get
-                  CMS.put (f + 1)
-                  fmap ([(f, inner), (i, replaceInner (LetVarON ft f KeptRead TUnset) rhs)] <>) <$> go (Map.insert k f seen) rest
-            Just _ -> return Nothing
-
-    plainField e = case e of
-      IntrinsicN ft IntrCtorField _ [v, StrN _ arm, IntN _ k] | Just t <- varIndex v -> Just (t, arm, fromIntegral k :: Int, ft)
-      _ -> Nothing
-    innerField e = case e of
-      IntrinsicN _ IntrCtorField _ (x : _) | Just _ <- plainField x -> Just x
-      IntrinsicN _ IntrCtorField _ (x : _) -> innerField x
-      _ -> Nothing
-    replaceInner v e = case e of
-      IntrinsicN ft IntrCtorField s (x : xs)
-        | Just _ <- plainField x -> IntrinsicN ft IntrCtorField s (v : xs)
-        | otherwise -> IntrinsicN ft IntrCtorField s (replaceInner v x : xs)
-      _ -> e
-
--- | The subject, its type, the arm, the field and the field's type of the
--- innermost field read of a chain of constructor field reads.
-fieldRoot :: NativeExpr -> Maybe (Int, TypeF, Text, Int, TypeF)
-fieldRoot e = case e of
-  IntrinsicN ft IntrCtorField _ [v, StrN _ arm, IntN _ k] | Just t <- varIndex v -> Just (t, typeFof v, arm, fromIntegral k, ft)
-  IntrinsicN _ IntrCtorField _ (x : _) -> fieldRoot x
-  _ -> Nothing
-
 -- | The types of the values and fields a chain of field reads reads.
 fieldTypes :: NativeExpr -> [TypeF]
 fieldTypes e = case e of
   IntrinsicN ft IntrCtorField _ (x : _) -> ft : typeFof x : fieldTypes x
   _ -> []
 
--- | A value and the lets, other than @skip@, that refer into it.
-aliasesOf :: Set.Set Int -> Int -> [(Int, NativeExpr)] -> Set.Set Int
-aliasesOf skip t lets = grow (Set.singleton t)
-  where
-    grow s =
-      let s' = s <> Set.fromList [i | (i, rhs) <- lets, Set.notMember i skip, Just j <- [baseOf rhs], Set.member j s]
-       in if Set.size s' == Set.size s then s else grow s'
-    baseOf x = case x of
-      LetVarON _ j _ _ -> Just j
-      BndVarON _ j _ _ -> Just j
-      IntrinsicN _ IntrCtorField _ (y : _) -> baseOf y
-      IntrinsicN _ IntrListElem _ (y : _) -> baseOf y
-      PatN _ (PatGet _ [] (NativeArgExpr y)) -> baseOf y
-      NativeLetBN _ _ _ y -> baseOf y
-      _ -> Nothing
-
--- | Every native let under a node, with its right-hand side.
-nativeLetsUnder :: RNode -> [(Int, NativeExpr)]
-nativeLetsUnder n = here <> concatMap nativeLetsUnder (rnodeChildren n)
-  where
-    here = case rnodeLet n of
-      Just (i, RN rhs, _) -> [(i, rhs)]
-      _ -> []
-
--- | The bodies of the @do@ blocks under a node.
-doBlocksUnder :: RNode -> [NativeExpr]
-doBlocksUnder n = here <> concatMap doBlocksUnder (rnodeChildren n)
-  where
-    here = case n of
-      RN (DoBlockN _ b) -> [b]
-      _ -> []
-
 -- | Bind every native let of a segment as Rust does: 'letMode', where a
 -- let the enclosing manifold borrows ('rustBorrowedIn') is a reference and
--- any other projection a copy; a field let of a group of @groups@ (members
--- @members@) is taken with its group; and a constructor field of a local
+-- any other projection a copy; a field let of a group of @takes@ (members
+-- @members@) is taken with its group, and a let it takes alone is taken
+-- alone; and a constructor field of a local
 -- the enclosing manifold does not borrow is taken where the pool plan
 -- takes it (OWN-5). A let that would be taken but is a reference or lent
 -- is bound as one, and 'rustTakeConflicts' lists it.
-rustBindLets :: OwnCaps -> PoolPlan -> Int -> Map.Map Int TakeGroup -> Set.Set Int -> SerialManifold -> SerialManifold
-rustBindLets caps pp root groups members = bindLets (\enc -> let decide = rustLetDecision caps pp root groups members enc in \i rhs -> either id id (decide i rhs))
+rustBindLets :: OwnCaps -> PoolPlan -> Int -> FieldTakes -> Set.Set Int -> SerialManifold -> SerialManifold
+rustBindLets caps pp root takes members = bindLets (\enc -> let decide = rustLetDecision caps pp root takes members enc in \i rhs -> either id id (decide i rhs))
 
 -- | The lets 'rustBindLets' would take but binds as a reference or lent:
 -- each one is a compiler bug.
-rustTakeConflicts :: OwnCaps -> PoolPlan -> Int -> Map.Map Int TakeGroup -> Set.Set Int -> SerialManifold -> [Int]
-rustTakeConflicts caps pp root groups members sm =
+rustTakeConflicts :: OwnCaps -> PoolPlan -> Int -> FieldTakes -> Set.Set Int -> SerialManifold -> [Int]
+rustTakeConflicts caps pp root takes members sm =
   [ i
   | (enc, lets) <- enclosedLets sm
-  , let decide = rustLetDecision caps pp root groups members enc
+  , let decide = rustLetDecision caps pp root takes members enc
   , (i, rhs) <- lets
   , Left _ <- [decide i rhs]
   ]
 
 -- | The binding of a let in manifold @enc@: 'Right' the decision, or 'Left'
 -- the reference or lent binding of a let that would be taken.
-rustLetDecision :: OwnCaps -> PoolPlan -> Int -> Map.Map Int TakeGroup -> Set.Set Int -> Enclosing -> Int -> NativeExpr -> Either LetMode LetMode
-rustLetDecision caps pp root groups members enc = bindOne
+rustLetDecision :: OwnCaps -> PoolPlan -> Int -> FieldTakes -> Set.Set Int -> Enclosing -> Int -> NativeExpr -> Either LetMode LetMode
+rustLetDecision caps pp root (FieldTakes groups alone) members enc = bindOne
   where
     borrowed = rustBorrowedIn caps pp members enc
     bindOne i rhs
+      | Set.member i alone = taken (TakeOne ReleaseArm)
       | Just g <- Map.lookup i groups = taken (TakeFirst g)
       | Set.member i members = taken TakeMember
       | IntrinsicN _ IntrCtorField _ [LetVarON (VariantF {}) subj _ _, StrN _ _, IntN _ _] <- rhs
@@ -3428,7 +3267,7 @@ rustMemberCaps m0x = do
       , mcSinks = rustSinkCaps
       , mcArgOwn = argOwn
       , mcNoMoves = noMoves
-      , mcBind = BindAfterParamReads (rustBinding caps noMoves (`Set.member` generated))
+      , mcBind = BindAfterParamReads (TakeModel caps (`Set.member` generated)) (rustBinding caps)
       }
 
 -- | What a Rust manifold may take by value: anything its plan names. Its
@@ -3436,34 +3275,19 @@ rustMemberCaps m0x = do
 rustFormCaps :: FormCaps
 rustFormCaps = FormCaps {fcMoves = const True, fcByValueLends = False, fcPartialTwins = False}
 
--- | The Rust binding of an annotated segment given the parameters each
--- manifold owns (@seeds@): the field lets of a local its manifold owns,
--- of a generated `data` type (@generated@), grouped to be taken together
--- ('fieldTakeGroups'), unless moves are off; then, once parameter reads
--- are written, the lets bound by 'rustBindLets' and the loop slots the
--- manifold they are in borrows.
-rustBinding :: OwnCaps -> Bool -> (TypeF -> Bool) -> PoolPlan -> (Int -> [Int]) -> SerialManifold -> (SerialManifold, SerialManifold -> Binding)
-rustBinding caps noMoves generated pp seeds moded@(SerialManifold root _ _ _ _) = (grouped, bind)
+-- | The Rust binding of a grouped segment with its parameter reads
+-- written: the lets bound by 'rustBindLets', the field lets of each group
+-- of @takes@ taken together, and the loop slots the manifold they are in
+-- borrows.
+rustBinding :: OwnCaps -> PoolPlan -> FieldTakes -> SerialManifold -> Binding
+rustBinding caps pp takes sm@(SerialManifold root _ _ _ _) =
+  Binding
+    { bdBody = rustBindLets caps pp root takes members sm
+    , bdSlot = \enc -> let borrowed = rustBorrowedIn caps pp members enc in \i -> if Set.member i borrowed then SlotBorrowed else SlotOwned
+    , bdConflicts = rustTakeConflicts caps pp root takes members sm
+    }
   where
-    condSources = Set.unions [as | (i, rhs) <- nativeLetsUnder (RSM moded), LetLent LentCond as <- [letMode pp root i rhs]]
-    owns nm@(NativeManifoldM m _ _ _ e) t =
-      Set.notMember t (mpBorrowed (planNativeManifold caps pp nm))
-        && Set.notMember t condSources
-        && (t `elem` seeds m || t `elem` map fst (nativeLetsUnder (RN e)))
-        && Set.notMember t slots
-        && not (any (\b -> Set.member t (namedIn (RN b))) (doBlocksUnder (RN e)))
-    slots = loopSlots (RSM moded)
-    keeps c = byValueOf pp c <> twoFormOf pp c
-    (grouped, groups)
-      | noMoves = (moded, Map.empty)
-      | otherwise = fieldTakeGroups owns generated keeps moded
-    members = Set.fromList [i | g <- Map.elems groups, (i, _) <- tgMembers g]
-    bind sm =
-      Binding
-        { bdBody = rustBindLets caps pp root groups members sm
-        , bdSlot = \enc -> let borrowed = rustBorrowedIn caps pp members enc in \i -> if Set.member i borrowed then SlotBorrowed else SlotOwned
-        , bdConflicts = rustTakeConflicts caps pp root groups members sm
-        }
+    members = ftAlone takes <> Set.fromList [i | g <- Map.elems (ftGroups takes), (i, _) <- tgMembers g]
 
 -- | The sinks of a Rust form under plan @pp@: every closure holds its
 -- captures, and a sourced operator that is not a comparison takes its

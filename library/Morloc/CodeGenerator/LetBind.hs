@@ -21,6 +21,7 @@ module Morloc.CodeGenerator.LetBind
   , bindSlots
   , slotModes
   , slotModesIn
+  , bindDrift
   ) where
 
 import GHC.Stack (HasCallStack, callStack)
@@ -29,6 +30,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import Morloc.CodeGenerator.Grammars.Translator.Imperative (RNode (..), rnodeChildren)
 import Morloc.CodeGenerator.Namespace
+import qualified Morloc.Data.Text as MT
 import Morloc.Data.Doc (pretty, render, (<+>))
 import Morloc.Data.Zip (zipSame)
 import Morloc.Monad (compilerBugMsg)
@@ -146,4 +148,37 @@ slotModesIn sm = Map.fromList (go (RSM sm))
     go n = here n <> concatMap go (rnodeChildren n)
     here n = case n of
       RN (LoopNS _ (Slots ms _) starts _) -> [(i, m) | ((i, _), m) <- zipSame starts ms]
+      _ -> []
+
+-- | Where segment @new@ binds a let or sets a loop's slots other than
+-- segment @old@ of the same shape does, each located by the manifold it is
+-- in, for a @lang@ pool.
+bindDrift :: Text -> SerialManifold -> SerialManifold -> [Text]
+bindDrift lang old new
+  | length o /= length n = [lang <> ": the rebound segment has other lets or loops than the bound one"]
+  | otherwise = concat [differ a b | (a, b) <- zipSame o n]
+  where
+    o = bindDecisions old
+    n = bindDecisions new
+    differ (m, a) (_, b)
+      | a == b = []
+      | otherwise = [lang <> maybe "" (\k -> " manifold m" <> MT.show' k) m <> ": " <> what a b]
+    what a b = case (a, b) of
+      (Left (i, x), Left (j, y)) | i == j -> "let n" <> MT.show' i <> " is bound " <> MT.show' x <> " but rebinds " <> MT.show' y
+      (Right (is, x), Right (js, y)) | is == js -> "the loop over " <> MT.show' is <> " has slots " <> MT.show' x <> " but rebinds " <> MT.show' y
+      _ -> "the rebound segment has other lets or loops than the bound one"
+
+-- | Every let's binding and every native loop's slots under a segment, in
+-- one order, with the manifold each is in.
+bindDecisions :: SerialManifold -> [(Maybe Int, Either (Int, Bind) ([Int], Slots))]
+bindDecisions sm = go Nothing (RSM sm)
+  where
+    go m n =
+      let m' = case n of
+            RSM (SerialManifold k _ _ _ _) -> Just k
+            RNM (NativeManifoldM k _ _ _ _) -> Just k
+            _ -> m
+       in [(m', Left (i, bd)) | (i, _, bd) <- letHere n] <> slotsHere m' n <> concatMap (go m') (rnodeChildren n)
+    slotsHere m n = case n of
+      RN (LoopNS _ sl starts _) -> [(m, Right (map fst starts, sl))]
       _ -> []

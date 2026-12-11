@@ -22,6 +22,8 @@ module Morloc.CodeGenerator.Ownership
   , LentResult (..)
   , CondLet (..)
   , condKey
+  , plannedCondKey
+  , freshBase
   , condLetsIn
   , ArmLend (..)
   , armLend
@@ -62,6 +64,7 @@ import qualified Data.Set as Set
 import Morloc.CodeGenerator.Grammars.Translator.Imperative
   ( RNode (..)
   , rnodeChildren
+  , freshIndexAfter
   , rnodeLet
   , rnodeNames
   , rnodeBinds
@@ -175,6 +178,10 @@ data PoolPlan = PoolPlan
   , ppCondLets :: Map.Map (Int, Int) CondLet
   -- ^ (top-level manifold, let index) of the lets bound to a conditional
   -- that may choose a part of a live local, read where it lies (OWN-10)
+  , ppFresh :: Maybe Int
+  -- ^ one more than every variable index of the planned segments, the first
+  -- index a let added to a segment may take; Nothing in a plan built from
+  -- no segments
   }
 
 -- | A let bound to a conditional read where it lies (OWN-10): the locals an
@@ -199,6 +206,16 @@ condKey e = go (RN e)
       RNM _ -> Set.empty
       RSM _ -> Set.empty
       _ -> maybe Set.empty (\(i, _, _) -> Set.singleton i) (rnodeLet n) <> foldMap go (rnodeChildren n)
+
+-- | The key of a conditional as its pool's plan has it: 'condKey' without
+-- the lets added to the segment after planning, which take indices of at
+-- least 'ppFresh'.
+plannedCondKey :: PoolPlan -> NativeExpr -> Set.Set Int
+plannedCondKey pp = maybe id (\k -> Set.filter (< k)) (ppFresh pp) . condKey
+
+-- | The first index a let added to a segment after planning may take.
+freshBase :: PoolPlan -> Int
+freshBase = fromMaybe 0 . ppFresh
 
 -- | How an arm of a conditional whose value is lent or owned lends the
 -- local it reads (OWN-8, OWN-10): a reference it holds, or the whole of a
@@ -290,7 +307,7 @@ data LentResult = LentResult
   deriving (Eq, Show)
 
 emptyPoolPlan :: PoolPlan
-emptyPoolPlan = PoolPlan {ppTakes = Set.empty, ppReleases = Set.empty, ppSigs = Map.empty, ppLentLets = Map.empty, ppCondLets = Map.empty}
+emptyPoolPlan = PoolPlan {ppTakes = Set.empty, ppReleases = Set.empty, ppSigs = Map.empty, ppLentLets = Map.empty, ppCondLets = Map.empty, ppFresh = Nothing}
 
 planPool :: OwnCaps -> [SerialManifold] -> PoolPlan
 planPool caps sms =
@@ -300,6 +317,7 @@ planPool caps sms =
     , ppSigs = manifoldSigs byValue twoForm keptAlways lent
     , ppLentLets = lentLets
     , ppCondLets = condLets
+    , ppFresh = Just (maximum (0 : map (freshIndexAfter . RSM) sms))
     }
   where
     -- A part of a result read in place is a reference into it, not a take;
@@ -478,7 +496,7 @@ planPool caps sms =
           , let keeps c = Map.findWithDefault Set.empty c byValue <> Map.findWithDefault Set.empty c twoCore
                 always = keptOnEveryPath keeps body
           ]
-    (takes0, releases0) = consumableProjectionLets (ocTagAfterTake caps) (ocSharedTakes caps) (\m -> Map.findWithDefault Set.empty m byValue <> Map.findWithDefault Set.empty m twoCore) sms
+    (takes0, releases0) = consumableProjectionLets (ocTagAfterTake caps) (ocSharedTakes caps) (\m -> Map.findWithDefault Set.empty m byValue <> Map.findWithDefault Set.empty m twoCore) (`Map.member` lent) sms
     -- The second forms the lent, conditional and take analyses see; the
     -- forms a sourced call or a closure's bound parameter adds (OWN-7,
     -- CPP-1) are only emitted and selected by calls.
