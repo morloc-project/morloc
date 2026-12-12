@@ -25,7 +25,8 @@ import Morloc.CodeGenerator.Grammars.Translator.Imperative (ProjectionTakes (..)
 import Morloc.CodeGenerator.Prepare (Binding (..), BindStage (..), MemberCaps (..), Prepared (..), SegmentLower (..), bindSegment, lowerSegment, memberCheckCaps, prepareForm)
 import Morloc.CodeGenerator.OwnershipCheck (checkForm)
 import Morloc.CodeGenerator.Projection (Place (..), placeOf)
-import Morloc.CodeGenerator.Pools.CAbi.Members.Rust (orderCallArgs, rustBindCaps)
+import Morloc.CodeGenerator.CallOrder (orderCallArgs, orderSegments)
+import Morloc.CodeGenerator.Pools.CAbi.Members.Rust (rustBindCaps)
 import Morloc.CodeGenerator.ReadOwn (validateBound)
 import Morloc.CodeGenerator.TakeGroups (TakeModel (..), takeGroups)
 import Morloc.CodeGenerator.SegmentShape (Segment, poolSegments, resegment, segmentBody, segmentOf)
@@ -395,27 +396,95 @@ orderCases =
   testGroup
     "call argument order"
     [ testCase "sibling manifolds bind their hoisted lets under distinct indices" $ do
-        let fresh = filter (`notElem` map fst (nativeLets siblings)) (map fst (nativeLets (orderCallArgs 0 siblings)))
+        let fresh = filter (`notElem` map fst (nativeLets siblings)) (map fst (nativeLets (orderCallArgs (const False) 0 siblings)))
         length fresh @?= 2
         length (Set.fromList fresh) @?= 2
     , testCase "a let hoisted into an arm of a lent conditional keeps it lent" $ do
         let pp = planPool caps [seg lentArm]
-            ordered = orderCallArgs (freshBase pp) lentArm
+            ordered = either (error . show) (map segmentBody) (orderSegments "test" (const False) [seg lentArm])
+            ppo = planPool caps (map seg ordered)
         condLetKeys pp @?= Map.singleton 1 [17]
-        assertBool "no hoist" (length (nativeLets ordered) > length (nativeLets lentArm))
-        condModes (conds pp ordered) @?= condModes (conds pp lentArm)
-        assertBool "not lent" (all isLent (condModes (conds pp ordered)))
+        condLetKeys ppo @?= Map.singleton 1 [17]
+        assertBool "no hoist" (sum (map (length . nativeLets) ordered) > length (nativeLets lentArm))
+        map (condModes . conds ppo) ordered @?= [condModes (conds pp lentArm)]
+        assertBool "not lent" (all (all isLent . condModes . conds ppo) ordered)
     , testCase "a function's local and remote-worker segments are planned apart" $ do
         let remote = SerialManifold 1 rust (ManifoldFull []) HeadManifoldFormRemoteWorker (nativeLetS 30 (ManN (nativeManifold 2 rust (ManifoldFull []) (nativeLetN 17 (tup [IntN fv 1]) (rd 17)))) (ReturnS (LetVarS Nothing 0)))
             pp = planPool caps [seg lentArm, seg remote]
         length (condLetsIn (segmentPlan pp (seg lentArm))) @?= 1
         condLetsIn (segmentPlan pp (seg remote)) @?= []
     , testCase "a hoisted let's index is at least the base" $
-        assertBool "" (all (>= 100) (filter (`notElem` map fst (nativeLets siblings)) (map fst (nativeLets (orderCallArgs 100 siblings)))))
+        assertBool "" (all (>= 100) (filter (`notElem` map fst (nativeLets siblings)) (map fst (nativeLets (orderCallArgs (const False) 100 siblings)))))
+    , testCase "each reading call but the last is bound ahead of the call, in written order" $
+        case nativeBody 2 (orderCallArgs (const False) 0 (inNative [reader 10, reader 20, reader 30])) of
+          Just (NativeLetBN k1 _ (ManN (NativeManifoldM 10 _ _ _ _)) (NativeLetBN k2 _ (ManN (NativeManifoldM 20 _ _ _ _)) (AppExeN _ _ [NativeArgExpr (LetVarON _ j1 _ _), NativeArgExpr (LetVarON _ j2 _ _), NativeArgManifold (NativeManifoldM 30 _ _ _ _)]))) ->
+            (j1, j2) @?= (k1, k2)
+          other -> assertFailure ("not hoisted in written order: " <> show other)
+    , testCase "a call in a serial manifold's let is ordered" $
+        hoists (const False) (inSerial [reader 10, reader 20]) @?= 1
+    , testCase "a pool's segments are ordered before its plan, which sees the added lets" $
+        case orderSegments "C++" (const False) [seg (inSerialAt cppL [readerAt cppL 10, readerAt cppL 20])] of
+          Right [o] -> do
+            length (nativeLets (segmentBody o)) @?= 3
+            assertBool "every let is below the plan's fresh base" (all ((< freshBase (planPool caps [o])) . fst) (nativeLets (segmentBody o)))
+          other -> assertFailure ("not one ordered segment: " <> show (fmap (map segmentBody) other))
+    , testCase "calls that read only a cheap local are left alone" $
+        hoists (== ty) (inNative [reader 10, reader 20]) @?= 0
+    , testCase "no call is ordered when a sourced call lies unbound between bound reading calls" $
+        shape (inNative [reader 10, srcArg [NativeArgExpr (rd 5)], reader 20, reader 30]) @?= Just ([], ["m10", "other", "m20", "m30"])
+    , testCase "no call is ordered when a call given a function value lies between bound reading calls" $
+        shape (inNative [reader 10, srcArg [NativeArgExpr (ExeN (FunF [ty] ty) (LocalCallP 5)), NativeArgExpr (rd 6)], reader 20, reader 30])
+          @?= Just ([], ["m10", "other", "m20", "m30"])
+    , testCase "a call into another language after the last reading call stays in the call" $
+        shape (inNative [reader 10, reader 20, NativeArgExpr (AppExeN ty (RecCallP 50 (Just cppL)) [])])
+          @?= Just (["m10"], ["v", "m20", "other"])
+    , testCase "no call is ordered when a manifold call that reads nothing shared lies between bound reading calls" $
+        shape (inNative [reader 10, NativeArgManifold (nativeManifold 40 rust (ManifoldFull []) (SerialLetN 50 (LetVarS Nothing 3) (rd 50))), reader 20, reader 30])
+          @?= Just ([], ["m10", "m40", "m20", "m30"])
+    , testCase "no call is ordered when a forced suspension lies between bound reading calls" $
+        shape (inNative [reader 10, NativeArgExpr (EvalN ty (rd 5)), reader 20, reader 30]) @?= Just ([], ["m10", "other", "m20", "m30"])
+    , testCase "no call is ordered when a tuple and a call reading what it keeps lie between bound reading calls" $
+        shape (inNative [reader 10, NativeArgExpr (tup [rd 5, IntN fv 1]), srcArg [NativeArgExpr (rd 5)], reader 20, reader 30])
+          @?= Just ([], ["m10", "other", "other", "m20", "m30"])
+    , testCase "a tuple of locals between bound reading calls stays in the call" $
+        shape (inNative [reader 10, NativeArgExpr (tup [rd 5, IntN fv 1]), reader 20, reader 30])
+          @?= Just (["m10", "m20"], ["v", "other", "v", "m30"])
+    , testCase "a lambda before the reading calls stays in the call, the readers are bound" $
+        shape (inNative [lambda, reader 10, reader 20, reader 30]) @?= Just (["m10", "m20"], ["m60", "v", "v", "m30"])
+    , testCase "a pure argument before the last reading call stays in the call" $
+        shape (inNative [reader 10, NativeArgExpr (rd 5), reader 20, reader 30]) @?= Just (["m10", "m20"], ["v", "v5", "v", "m30"])
+    , testCase "no call is ordered when an argument before the last reading call cannot be bound" $
+        hoists (const False) (inNative [reader 10, NativeArgExpr (SerialLetN 50 (LetVarS Nothing 3) (rd 50)), reader 20, reader 30]) @?= 0
     ]
   where
+    cppL = makeLang "cpp" "cpp"
+    readerAt l m = NativeArgManifold (nativeManifold m l (ManifoldFull [Arg 9 (R ty)]) (rd 9))
+    inNative args =
+      SerialManifold 1 rust (ManifoldFull []) HeadManifoldFormLocalRoot
+        (nativeLetS 30 (ManN (nativeManifold 2 rust (ManifoldFull []) (nativeLetN 9 (tup [IntN fv 1]) (AppExeN ty (RecCallP 7 Nothing) args)))) (ReturnS (LetVarS Nothing 0)))
+    inSerial = inSerialAt rust
+    inSerialAt l args =
+      SerialManifold 1 l (ManifoldFull []) HeadManifoldFormLocalRoot
+        (nativeLetS 9 (tup [IntN fv 1]) (nativeLetS 30 (AppExeN ty (RecCallP 7 Nothing) args) (ReturnS (LetVarS Nothing 0))))
+    hoists cheap sm = length (nativeLets (orderCallArgs cheap 0 sm)) - length (nativeLets sm)
+    nativeBody m sm = case [e | RN (ManN (NativeManifoldM m' _ _ _ e)) <- rnodes (RSM sm), m' == m] of
+      (NativeLetBN 9 _ _ e : _) -> Just e
+      _ -> Nothing
+    rnodes n = n : concatMap rnodes (rnodeChildren n)
+    shape sm = fmap (peel []) (nativeBody 2 (orderCallArgs (const False) 0 sm))
+    peel ks (NativeLetBN k _ rhs body) = peel (ks <> [(k, rhs)]) body
+    peel ks (AppExeN _ _ args) = (map (rhsTag . snd) ks, map (argTag (map fst ks)) args)
+    peel ks _ = (map (rhsTag . snd) ks, ["not a call"])
+    rhsTag (ManN (NativeManifoldM m _ _ _ _)) = "m" <> show m
+    rhsTag (AppExeN _ (SrcCallP _ _) _) = "src"
+    rhsTag _ = "other"
+    argTag ks (NativeArgExpr (LetVarON _ j _ _)) = if j `elem` ks then "v" else "v" <> show j
+    argTag _ (NativeArgManifold (NativeManifoldM m _ _ _ _)) = "m" <> show m
+    argTag _ _ = "other"
+    srcArg = NativeArgExpr . AppExeN ty (SrcCallP (Written 0) (Source (SrcName "f") rust Nothing (EV "f") Nothing [] [] False False False))
     rust = makeLang "rust" "rs"
     reader m = NativeArgManifold (nativeManifold m rust (ManifoldFull [Arg 9 (R ty)]) (rd 9))
+    lambda = NativeArgManifold (nativeManifold 60 rust (ManifoldPass [Arg 61 ty]) (AppExeN ty (RecCallP 7 Nothing) [NativeArgExpr (rd 61)]))
     caller m = ManN (nativeManifold m rust (ManifoldFull []) (AppExeN ty (RecCallP 7 Nothing) [reader (m + 10), reader (m + 20)]))
     lentArm =
       SerialManifold 1 rust (ManifoldFull []) HeadManifoldFormLocalRoot

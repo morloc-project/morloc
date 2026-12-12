@@ -156,3 +156,14 @@ Ownership.hs), the tree of borrowPartOf (a field of a conditional
   () in match t | (A _ u) = f u` lowers in C++ to `std::vector<int> n =
   mkL(...)` followed by `f(mlc::Unit{})`: the vector is computed and held,
   unread, until the manifold returns.
+- **The print-time part order does not see a call into another language
+  made inside a part.** [read 2026-12-12, not reproduced] OWN-2 (the
+  2026-11-21 amendment keeps the order of parts that call into another
+  language or force a suspension). `orderedDeps` (Grammars/Common.hs)
+  keeps the order only when a part depends on a let bound across languages
+  or holds an `EvalN`; a part that calls a function value (`LocalCallP`,
+  `PapplyP`, a sourced higher-order function given a function-typed local)
+  or a native manifold whose body calls into another language (a lambda
+  given to a sourced function) is reordered like pure work. The call-order
+  pass (CallOrder.hs) avoids the question by binding every argument with a
+  call or effect, up to the last one it binds, to a let in written order.

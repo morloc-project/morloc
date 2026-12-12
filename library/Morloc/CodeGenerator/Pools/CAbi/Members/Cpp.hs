@@ -88,6 +88,7 @@ import Morloc.CodeGenerator.Forms (ArgOwnRules (..), FormCaps (..), callArgOwn, 
 import Morloc.CodeGenerator.LetBind (slotModes, boundMode)
 import Morloc.CodeGenerator.Ownership (BindCaps (..), RefModel (..), armLend, armValue, unrenderedArm, condLendOf, condParts, leafLendsIn, LentResult (..), OwnCaps (..), PoolPlan (..), lentOf, twoFormOf, lendable, changedSlots, emptyPoolPlan, planPool)
 import Morloc.CodeGenerator.SegmentShape (Segment, poolSegments, segmentBody)
+import Morloc.CodeGenerator.CallOrder (orderSegments)
 import Morloc.CodeGenerator.Prepare (BindStage (..), MemberCaps (..), Prepared (..), SegmentLower (..), bindSegment, lowerSegment)
 import Morloc.CodeGenerator.Sinks (SinkCaps, planSinkCaps)
 import Morloc.CodeGenerator.ReadOwn (readTransfer, transferOrFail)
@@ -915,15 +916,22 @@ makeCppCode ::
   Map.Map Int StageEntry ->
   Set.Set Int ->
   CppTranslator (MDoc, [([Text], Text)])
-makeCppCode depGuards labels srcs es segs univeralScopeMap closureTable0 stageTable nativeEntries = do
+makeCppCode depGuards labels srcs es0 segs0 univeralScopeMap closureTable0 stageTable nativeEntries = do
   -- Seeded before any type is rendered: 'cppTypeOf' consults it to tell a
   -- back-reference into a generated `data` type from an unmapped alias.
   CMS.modify $ \st -> st
-    { translatorVariantNames = Set.fromList [gv | (FV gv _, _, _) <- collectCppVariants es] }
-  headers <- planPublicTypes es
+    { translatorVariantNames = Set.fromList [gv | (FV gv _, _, _) <- collectCppVariants es0] }
+  headers <- planPublicTypes es0
   sc <- cppTypeScope
   checkCheap <- CMS.gets translatorCheckCheap
   noMoves <- CMS.gets translatorNoMoves
+  segs <-
+    if noMoves
+      then return segs0
+      else case orderSegments "C++" (cppCheapType sc) segs0 of
+        Right ordered -> return ordered
+        Left fs -> CMS.modify (\st -> st {translatorShapeFaults = translatorShapeFaults st <> fs}) >> return segs0
+  let es = map segmentBody segs
   CMS.modify $ \st -> st
     { translatorCheapScope = if checkCheap then Just sc else Nothing
     , translatorPool = if noMoves then emptyPoolPlan else planPool (cppCapsOf sc) segs

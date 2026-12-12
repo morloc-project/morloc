@@ -165,6 +165,37 @@ time (an associated const) so `Option<T>` fields lend.
   each arm's let is copied on its own; a let that stays outside would
   need the moves of both arms intersected. A demand signal on a source (it takes its argument) would let the
   give count; see the entry on sourced-sink forms above.
+- **A Rust manifold parameter given whole to a sourced call has no
+  by-value form.** [reproduced 2026-12-12, golden call-order-census-rust
+  labeled and three, 1 copy each; the C++ twin has 0] OWN-7 (the
+  2026-11-23 amendment gives such a parameter a second form in C++ only;
+  the spec says nothing for Rust). Rust's `OwnCaps` sets
+  `ocGivesToSources = False`, so in `a@keyL ys + b@keyV ys` the call
+  ordering binds `m_a(ys)` ahead and leaves `ys`'s last read at `m_b`,
+  but `m_b` takes `&Chain` and `key_v(c: Chain)` clones it. A Rust second
+  form would give the parameter to the source by value (RUST-5).
+- **Call ordering binds a keeping call written first ahead of the reading
+  call.** [reproduced 2026-12-12, goldens call-order-census-cpp and -rust
+  keeperFirst, 1 copy each; optimal is 0, so a fix lowers the expected
+  count] OWN-2 has a keeping part run after the parts that read the same
+  local. In `b@keyV ys + a@keyL ys`, CallOrder.hs binds the reading calls
+  it hoists in written order, so `m_b(ys)` is bound first and copies `ys`
+  for the `m_a(ys)` read that follows. The count equals the count with no
+  ordering pass at all. A fix would bind the reader ahead of the keeper,
+  which EVAL-2 allows when both calls are pure. The pass does not reorder
+  calls, so it cannot make this change today.
+- **A call's last read that is a plain local or a sourced call is never
+  ordered.** [reproduced 2026-12-12, goldens call-order-census-cpp and
+  -rust plainLast and plainLastCall, 1 copy each; optimal is 0, so a fix
+  lowers the expected count] CallOrder.hs hoists a reading manifold call
+  only when a later manifold call reads the same local. In `plusKey
+  (a@keyL ys) ys` the last read is the local itself. C++ prints
+  `plusKey(m_a(ys), as_const(ys))` and copies `ys` into the by-value
+  parameter (OWN-2). In `add2 (a@keyL ys) (keyV ys)`, an earlier stage
+  binds the sourced `keyV ys` to a let ahead of the call, so the keeping
+  read runs first and copies. A fix would treat a plain local, or a
+  sourced call that keeps it, as the last read, and bind the reading
+  manifold calls ahead of it.
 - **A bracket getter's let copies the element before its uses copy it
   again.** [reproduced 2026-12-10, C++ and Rust alike, golden
   own-char-matchers-cpp/-rust getLet, getParam] `let y = .[1] xs in two (y,

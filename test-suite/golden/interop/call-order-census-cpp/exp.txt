@@ -1,0 +1,20 @@
+--- labeled ---
+[200,0]
+--- three ---
+[300,0]
+--- foreign ---
+[301,0]
+--- trailing ---
+[301,0]
+--- tupleKeep ---
+[202,0]
+--- lambdaFirst ---
+[300,0]
+--- effectBetween ---
+[300,1]
+--- keeperFirst ---
+[200,1]
+--- plainLast ---
+[200,1]
+--- plainLastCall ---
+[200,1]

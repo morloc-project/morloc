@@ -1,0 +1,107 @@
+--' Copies made by two calls in one step that read one value
+--'
+--' Each export prints its value and the payload copies made in the run,
+--' counted as clones of a payload. call-order-census-cpp
+--' holds the same shapes.
+--'
+--' labeled: two labeled calls read one payload, the second keeps it; the
+--' first is bound ahead of the step, so the second has the last read
+--' (OWN-2). The counts are a baseline: a count that drops is progress.
+--' three: the same as a call of three arguments, the middle one pure.
+--' foreign: the same with a call into Python between the two calls; the
+--' first call alone is bound ahead of the step.
+--' trailing: the same with the call into Python after the two calls.
+--' tupleKeep: a tuple that keeps a second payload and a call that reads it,
+--' after the first call; only the first call is bound, so the tuple takes
+--' the payload after the read (OWN-2).
+--' lambdaFirst: a lambda before three calls; building it calls nothing, so
+--' the first two calls are bound and the lambda stays in the call.
+--' effectBetween: a labeled call that counts the payload reads made before
+--' it, between reading calls; nothing is bound, written order is kept
+--' (value 1000 * reads seen + 300).
+--' keeperFirst: the keeping call written first; it is bound ahead of the
+--' reading one, so it copies (codegen-copies.md).
+--' plainLast: a call and a plain read of the list; never ordered
+--' (codegen-copies.md).
+--' plainLastCall: a call and a sourced call keeping the list; never ordered
+--' (codegen-copies.md).
+module main
+  (labeled, three, foreign, trailing, tupleKeep, lambdaFirst, effectBetween, keeperFirst, plainLast, plainLastCall)
+
+import root
+import root-rust
+import root-py
+
+source Rust from "order.rs"
+  ( "mk_l" as mkL, "key_l" as keyL, "key_v" as keyV, "add3", "add2", "sum_t" as sumT
+  , "app3", "seen", "seen4", "plus_key" as plusKey, "census" )
+data Chain = End | Link Int Chain
+data Rust => Chain = "Chain"
+
+source Py from "order.py" ("py_inc" as pyInc)
+
+--' Build a payload of the given key
+mkL :: Int -> Chain
+--' The key of a payload, read by reference
+keyL :: Chain -> Int
+--' The key of a payload, taken by value
+keyV :: Chain -> Int
+--' The sum of three numbers
+add3 :: Int -> Int -> Int -> Int
+--' The sum of a number, a pair's number, and two numbers
+sumT :: Int -> (Chain, Int) -> Int -> Int -> Int
+--' The sum of two numbers
+add2 :: Int -> Int -> Int
+--' A function applied to three numbers
+app3 :: (Int -> Int -> Int -> Int) -> Int -> Int -> Int -> Int
+--' The payload reads made so far, plus a number
+seen :: Int -> Int
+--' Thousands of the second number plus the other three
+seen4 :: Int -> Int -> Int -> Int -> Int
+--' A number plus the key of a payload taken by value
+plusKey :: Int -> Chain -> Int
+--' The value and the copies made so far
+census :: Int -> (Int, Int)
+--' One more than a number, in Python
+pyInc :: Int -> Int
+
+--' Two labeled calls read one payload, the second keeps it
+labeled :: Int -> (Int, Int)
+labeled n = census (let ys = mkL n in a@keyL ys + b@keyV ys)
+
+--' Two labeled calls around a pure argument read one payload
+three :: Int -> (Int, Int)
+three n = census (let ys = mkL n in add3 (a@keyL ys) n (b@keyV ys))
+
+--' The same with a call into Python among the arguments
+foreign :: Int -> (Int, Int)
+foreign n = census (let ys = mkL n in add3 (a@keyL ys) (pyInc n) (b@keyV ys))
+
+--' The same with a call into Python after the two calls
+trailing :: Int -> (Int, Int)
+trailing n = census (let ys = mkL n in add3 (a@keyL ys) (b@keyV ys) (pyInc n))
+
+
+--' A tuple keeping a payload and a call reading it, after the first call
+tupleKeep :: Int -> (Int, Int)
+tupleKeep n = census (let ys = mkL n in let c = mkL 1 in sumT (a@keyL ys) (c, 1) (keyL c) (b@keyV ys))
+
+--' A lambda before three calls reading one list
+lambdaFirst :: Int -> (Int, Int)
+lambdaFirst n = census (let ys = mkL n in app3 (\p q r -> add3 p q r) (a@keyL ys) (x@keyL ys) (b@keyV ys))
+
+--' A call counting reads between calls reading one list
+effectBetween :: Int -> (Int, Int)
+effectBetween n = census (let ys = mkL n in seen4 (a@keyL ys) (s@seen 0) (x@keyL ys) (b@keyV ys))
+
+--' The keeping call written before the reading one
+keeperFirst :: Int -> (Int, Int)
+keeperFirst n = census (let ys = mkL n in b@keyV ys + a@keyL ys)
+
+--' A call reading a list, then the list itself
+plainLast :: Int -> (Int, Int)
+plainLast n = census (let ys = mkL n in plusKey (a@keyL ys) ys)
+
+--' A call reading a list, then a sourced call keeping it
+plainLastCall :: Int -> (Int, Int)
+plainLastCall n = census (let ys = mkL n in add2 (a@keyL ys) (keyV ys))

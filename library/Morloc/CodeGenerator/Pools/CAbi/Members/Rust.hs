@@ -27,7 +27,6 @@ custom-packer fields crossing a boundary are not yet implemented.
 -}
 module Morloc.CodeGenerator.Pools.CAbi.Members.Rust
   ( translate
-  , orderCallArgs
   , rustBindCaps
   , rustArgOwn
   , rustLang
@@ -65,8 +64,6 @@ import Morloc.CodeGenerator.Grammars.Translator.Imperative
   , loopBodyDocs
   , LoopResult (..)
   , LoopLocal (..)
-  , RNode (..)
-  , freshIndexAfter
   , infixOperator
   , ArgSite (..)
   , IOwnership (..)
@@ -96,7 +93,8 @@ import Morloc.CodeGenerator.LetBind (Enclosing (..), slotModes, boundMode)
 import GHC.Stack (HasCallStack, callStack)
 import Morloc.CodeGenerator.Sinks (Sink (..), SinkCaps, callSink, planSinkCaps)
 import Morloc.CodeGenerator.ReadOwn (Holdings, holdingOf, localHoldings, transferOrFail)
-import Morloc.CodeGenerator.SegmentShape (poolSegments)
+import Morloc.CodeGenerator.SegmentShape (poolSegments, segmentBody)
+import Morloc.CodeGenerator.CallOrder (orderSegments)
 import Morloc.CodeGenerator.Prepare (BindStage (..), MemberCaps (..), SegmentLower (..), bindSegment, lowerSegment)
 import Morloc.CodeGenerator.TakeGroups (TakeModel (..))
 import Morloc.Build.CargoLock (mergeCargoLocks)
@@ -1715,9 +1713,15 @@ fromSourceSignatures f0 = do
       [(srcName s, f qs t') | (_, isrc) <- srcs, let s = val isrc, srcLang s == rustLang]
 
 translate :: [Source] -> [SerialManifold] -> MorlocMonad Script
-translate srcs es = do
+translate srcs es0 = do
   -- MORLOC_TEST_MOVES=off: the oracle the copy and move tests compare against
   noMoves <- not <$> liftIO (Env.lookupFlag Env.testMoves True)
+  segs0 <- either (MM.throwCompilerBug . ("Rust pool: a segment fails its shape check:" <+>) . vsep . map pretty) return (poolSegments "Rust" es0)
+  segs <-
+    if noMoves
+      then return segs0
+      else either (MM.throwCompilerBug . ("Rust pool: an ordered segment fails its shape check:" <+>) . vsep . map pretty) return (orderSegments "Rust" rustIsCopy segs0)
+  let es = map segmentBody segs
   let rustSrcs = mapMaybe srcPath [s | s <- srcs, srcLang s == rustLang]
   absSrcs <- unique <$> liftIO (mapM MS.canonicalizePath rustSrcs)
   localCrateDirs <- Map.elems <$> rustLocalDeps
@@ -1737,7 +1741,6 @@ translate srcs es = do
   let rustScope = fromMaybe Map.empty (Map.lookup rustLang universalScopeMap)
       mergedRustScope = Map.union rustScope generalScope
 
-  segs <- either (MM.throwCompilerBug . ("Rust pool: a segment fails its shape check:" <+>) . vsep . map pretty) return (poolSegments "Rust" es)
   srcTypeVarMask <- buildSrcTypeVarMask
   srcMakers <- buildSrcMakers
   -- Per closure-manifold wire schemas (captured/bound/result), shared with every
@@ -3110,7 +3113,7 @@ userMapsVariantIn cscope gv cvText = case Map.lookup gv cscope of
   Nothing -> False
 
 translateSegment :: SerialManifold -> RustM MDoc
-translateSegment m00 = do
+translateSegment m0 = do
   resetCounter
   pp <- CMS.gets rsPool
   mask <- CMS.gets rsSrcTypeVarMask
@@ -3118,13 +3121,12 @@ translateSegment m00 = do
   userArms <- CMS.gets rsUserArms
   cscope <- CMS.gets rsCScope
   let cfg = rustLowerConfig mask makers pp userArms cscope
-      ordered = orderCallArgs (freshBase pp) m00
-  mc <- rustMemberCaps ordered
+  mc <- rustMemberCaps m0
   before <- CMS.gets rsLocalSet
   -- A by-value form's calls are rendered by the by-reference form's plan,
   -- so each call chooses its form ('rustTwinCall').
   lowered <-
-    lowerSegment mc pp before ordered
+    lowerSegment mc pp before m0
       SegmentLower
         { slRef = \_ body -> renderPoolDocs <$> surroundFoldSerialManifoldM rustSurround (defaultFoldRules cfg) body
         , slTwin = \_ nm -> poolCompleteManifolds <$> surroundFoldNativeManifoldM rustSurround (defaultFoldRules cfg) nm
@@ -3136,63 +3138,6 @@ translateSegment m00 = do
   return $ case lowered of
     Just (e, docs) -> vsep (e : concat docs)
     Nothing -> mempty
-
--- | EVAL-2, OWN-2: in a call whose arguments include several calls that
--- read one non-Copy local, each such call but the last is bound to a let
--- ahead of the call, in written order. A let it adds takes an index of at
--- least @base@ that no other let of the segment takes, each manifold its
--- own range.
-orderCallArgs :: Int -> SerialManifold -> SerialManifold
-orderCallArgs base sm = snd (CMS.evalState (surroundFoldSerialManifoldM around fold sm) g0)
-  where
-    g0 = max base (freshIndexAfter (RSM sm))
-    hoists e = CMS.execState (spine e) 0
-    rebuild = makeMonoidFoldDefault () (\_ _ -> ())
-    fold =
-      FoldWithManifoldM
-        { opFoldWithSerialManifoldM = const (monoidSerialManifold rebuild)
-        , opFoldWithNativeManifoldM = const (monoidNativeManifold rebuild)
-        , opFoldWithSerialExprM = const (monoidSerialExpr rebuild)
-        , opFoldWithNativeExprM = const (monoidNativeExpr rebuild)
-        , opFoldWithSerialArgM = const (monoidSerialArg rebuild)
-        , opFoldWithNativeArgM = const (monoidNativeArg rebuild)
-        }
-    around = defaultValue {surroundNativeManifoldM = site}
-    site :: (NativeManifold -> CMS.State Int ((), NativeManifold)) -> NativeManifold -> CMS.State Int ((), NativeManifold)
-    site f nm@(NativeManifoldM _ _ _ _ e0) = do
-      k <- CMS.get
-      CMS.put (k + hoists e0)
-      (u, NativeManifoldM m l md fo e) <- f nm
-      return (u, NativeManifoldM m l md fo (CMS.evalState (spine e) k))
-    spine :: NativeExpr -> CMS.State Int NativeExpr
-    spine e = case e of
-      NativeLetBN i bd rhs body -> NativeLetBN i bd <$> spine rhs <*> spine body
-      IfNC t cm c a b -> IfNC t cm c <$> spine a <*> spine b
-      ReturnN x -> do
-        (binds, x') <- order x
-        return (foldr (\(k, r) acc -> NativeLetBN k BindUnset r acc) (ReturnN x') binds)
-      _ -> do
-        (binds, e') <- order e
-        return (foldr (\(k, r) acc -> NativeLetBN k BindUnset r acc) e' binds)
-    order :: NativeExpr -> CMS.State Int ([(Int, NativeExpr)], NativeExpr)
-    order e@(AppExeN t exe args) =
-      let argReads = map callReads args
-          hoisted = [pos | (pos, Just vs) <- indexed argReads, any (\v -> any (maybe False (elem v)) (drop (pos + 1) argReads)) vs]
-       in if null hoisted
-            then return ([], e)
-            else do
-              lowered <- mapM (\(pos, a) -> if pos `elem` hoisted then bindArg a else return ([], a)) (indexed args)
-              return (concatMap fst lowered, AppExeN t exe (map snd lowered))
-    order e = return ([], e)
-    callReads (NativeArgManifold (NativeManifoldM _ _ _ (ManifoldFull rs) _)) =
-      Just [i | Arg i (Native tf) <- typeMofRs rs, not (rustIsCopy tf), not (isFunctionTypeF tf)]
-    callReads _ = Nothing
-    bindArg :: NativeArg -> CMS.State Int ([(Int, NativeExpr)], NativeArg)
-    bindArg (NativeArgManifold nm) | not (isFunctionTypeF (typeFof nm)) = do
-      k <- CMS.get
-      CMS.put (k + 1)
-      return ([(k, ManN nm)], NativeArgExpr (LetVarON (typeFof nm) k KeptRead TUnset))
-    bindArg a = return ([], a)
 
 -- | The types of the values and fields a chain of field reads reads.
 fieldTypes :: NativeExpr -> [TypeF]
