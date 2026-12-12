@@ -20,7 +20,7 @@ import Morloc.CodeGenerator.LetSyntax
 import Morloc.CodeGenerator.Namespace
 import Morloc.CodeGenerator.Sinks (SinkCaps (..))
 import Morloc.CodeGenerator.ReadOwn (decideTransfers, validateBound, validateDecided)
-import Morloc.CodeGenerator.Ownership (CondLet (..), LentResult (..), ManifoldSig (..), PoolPlan (..), SegmentLets (..), byValueMap, emptyPoolPlan, manifoldSigs, segmentPlan, twoFormOf)
+import Morloc.CodeGenerator.Ownership (CondLet (..), LentResult (..), ManifoldSig (..), OwnCaps (..), PoolPlan (..), SegmentLets (..), byValueMap, emptyPoolPlan, manifoldSigs, segmentPlan, twoFormOf)
 import Morloc.CodeGenerator.SegmentShape (segmentOf)
 import Morloc.Language (makeLang)
 import Morloc.Data.Zip (zipSame)
@@ -341,6 +341,7 @@ callCases =
               , (TV "H", ([], [(Key "k", ty)]))
               , (TV "Node", ([TV "a"], [(Key "val", paramA), (Key "next", OptionalF (RecF nodeV [TyA paramA]))]))
               ]
+        , cgCaps = OwnCaps {ocCheap = const False, ocTagAfterTake = True, ocLends = const True, ocSharedTakes = True, ocTakesElems = True, ocGivesToSources = True}
         }
     -- record Node a = Node {val :: a, next :: ?(Node a)}
     nodeV = FV (TV "Node") (CV "struct")

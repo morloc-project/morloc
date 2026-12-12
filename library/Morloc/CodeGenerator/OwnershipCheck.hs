@@ -325,13 +325,14 @@ bindLet env s i bd rhs body =
   let rebound = forget (Set.singleton i) t
       unaliased = env {envAlias = Map.delete i (envAlias env), envBorrow = Map.delete i (envBorrow env), envAlso = Map.delete i (envAlso env)}
       (b, x) = case (mode, projectionRoot env rhs) of
-        (LetTake _, Just root) ->
+        (LetTake tk, Just root) ->
           let fields = Map.findWithDefault Set.empty root (stFields t)
               problems =
                 ["the payload of n" <> num root <> " is taken twice" | Set.member root (stTaken t) || maybe False (`Set.member` fields) field]
                   <> ["the payload of n" <> num root <> " is taken after a body that may run later captured it" | Set.member root (stCaptured t)]
-              -- a constructor field leaves the arm's other fields readable (CPP-6)
+              -- CPP-6
               after = case field of
+                Just _ | tk == TakeOne ReleaseArm -> rebound {stMoved = Set.insert root (stMoved rebound)}
                 Just f -> rebound {stFields = Map.insertWith (<>) root (Set.singleton f) (stFields rebound)}
                 Nothing -> rebound {stTaken = Set.insert root (stTaken rebound)}
               (b', x') = body unaliased after
@@ -411,7 +412,9 @@ walkN env s e = case e of
     , Set.notMember (Right k) fs ->
         refRead env s i
   PatN _ app -> step s (map (\a s' -> walkArg env s' a) (toList app))
-  AppExeN _ _ args -> step s (map (\a s' -> walkArg env s' a) args)
+  AppExeN _ exe args
+    | Just j <- localCallee exe -> step s (map (\a s' -> walkArg env s' a) args) `andThen` \s' -> readVar env s' j
+    | otherwise -> step s (map (\a s' -> walkArg env s' a) args)
   ReturnN x -> walkN env s x
   DeserializeN _ _ x -> walkS env s x
   ListN _ _ xs -> parts xs
@@ -428,7 +431,9 @@ walkN env s e = case e of
   ManN nm -> nativeFrame env s nm
   LoopN _ starts body ->
     parts (map snd starts) `andThen` \s' -> loop env s' (map fst starts) body walkN
-  ExeN {} -> done s
+  ExeN _ exe
+    | Just j <- localCallee exe -> readVar env s j
+    | otherwise -> done s
   LogN {} -> done s
   RealN {} -> done s
   IntN {} -> done s
@@ -436,6 +441,10 @@ walkN env s e = case e of
   EnumN {} -> done s
   NullN {} -> done s
   where
+    localCallee exe = case exe of
+      LocalCallP j -> Just j
+      PapplyP j -> Just j
+      _ -> Nothing
     parts xs = step s (map (\x s' -> walkN env s' x) xs)
 
 walkArg :: Env -> St -> NativeArg -> Eval
@@ -483,7 +492,7 @@ region r =
   let outside = (rTakes r <> rMoves r) `Set.difference` rBound r
       st = rSt r
    in r
-        { rSt = St (stTaken st `Set.difference` rTakes r) (stCaptured st <> (rReads r `Set.difference` rBound r)) (stMoved st `Set.difference` rMoves r) (stHeld st) (Map.withoutKeys (stFields st) (rTakes r))
+        { rSt = St (stTaken st `Set.difference` rTakes r) (stCaptured st <> (rReads r `Set.difference` rBound r)) (stMoved st `Set.difference` (rMoves r <> rTakes r)) (stHeld st) (Map.withoutKeys (stFields st) (rTakes r))
         , rTakes = Set.empty
         , rMoves = Set.empty
         , rViol = rViol r <> ["n" <> num v <> " is taken or moved in a body that may run more than once" | v <- Set.toList outside]

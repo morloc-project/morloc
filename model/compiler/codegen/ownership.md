@@ -150,8 +150,8 @@ nothing copies nothing, and a copy happens only where the caller still
 needs its value. In C++ the forms are overloads of one name, `const T&` and
 `T&&`, so the call's arguments select the form; the second moves each such
 parameter into a local when it starts, so what it does not keep is
-released when it returns. A scalar or function-valued parameter has one
-form. A field of a C++ `data` arm is taken only from a value the manifold
+released when it returns. A parameter whose copy costs nothing (in C++ a
+scalar or the unit) or that is function-valued has one form. A field of a C++ `data` arm is taken only from a value the manifold
 the take is in owns, and only as CPP-6 allows. A closure's first form takes
 its parameters by reference, since its signature is shared by every caller;
 the step of a fold that captures nothing is the exception, taking its
@@ -301,8 +301,8 @@ it only where the local is named after the let, in the same step, or in a
 body that may run again; elsewhere it owns it, as a move there copies
 nothing. The arms may lend from more than one local. Nothing in the
 conditional keeps such a local or a part of one, no let in it takes a
-payload (OWN-5), and the let's type is not one a copy of costs nothing (a
-C++ scalar, CPP-1), a function or an optional. An arm lends a part only
+payload (OWN-5) whose copy costs something, and the let's type is not one a copy of costs nothing (in
+C++ a scalar, CPP-1, or the unit), a function or an optional. An arm lends a part only
 where the member binds it as a reference into the local, in C++ through
 `mlc::place`; any other arm is owned. Besides the reads OWN-8 lists, the
 let may be the argument an OWN-8 manifold may lend its result from, when

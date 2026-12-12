@@ -68,7 +68,9 @@ module Morloc.CodeGenerator.Grammars.Translator.Imperative
   , FieldRead (..)
 
     -- * Ownership of a projected value
-  , consumableProjectionLets
+  , ProjectionTakes (..)
+  , projectionTakes
+  , ptFinalTakes
   , armIndex
   , markLastReads
   , markLastReadsWith
@@ -816,7 +818,7 @@ data LowerConfig m = LowerConfig
   -- ^ The right-hand side of a native let in a loop body, given the let's
   -- index, binding and original expression. A loop let is emitted by the member's
   -- loop walker rather than 'lcMakeLet', so a member that binds some lets by
-  -- taking their value (see 'consumableProjectionLets') applies it here.
+  -- taking their value (see 'projectionTakes') applies it here.
   , lcLetRhs :: Int -> Bind -> NativeExpr -> PoolDocs -> m PoolDocs
   -- ^ As 'lcLoopLetRhs', for a native let outside a loop: a member may
   -- rewrite the lowered right-hand side here, before 'lcMakeLet' binds it.
@@ -1332,8 +1334,28 @@ borrowableRoot e = isJust (varIndex e) || maybe False (all (notAnElem . fst) . p
     notAnElem PElem {} = False
     notAnElem _ = True
 
--- | The let indices whose constructor-payload projection may TAKE the payload
--- out of its subject rather than copy it or alias it.
+-- | The takes of a segment's projection lets, before the plan has
+-- decided which lets read in place (OWN-5, OWN-8, OWN-10).
+data ProjectionTakes = ProjectionTakes
+  { ptTakes :: Set.Set Int
+  -- ^ the takes that own the part they take
+  , ptCheap :: Set.Set Int
+  -- ^ the cheap fields of an arm another value may share, each a take only
+  -- where it releases the arm
+  , ptReleases :: Set.Set Int -> Map.Map Int (Set.Set Int) -> Set.Set Int
+  -- ^ the takes that release their arm (CPP-6), given the takes that are
+  -- not takes after all and the lets read in place, each with the locals
+  -- it may be lent from
+  }
+
+-- | The takes of a plan: the owning takes still taken, and the cheap takes
+-- that release.
+ptFinalTakes :: ProjectionTakes -> Set.Set Int -> Set.Set Int
+ptFinalTakes pt rs = Set.unions [ptTakes pt, Set.intersection (ptCheap pt) rs]
+
+-- | The takes of a segment's projection lets: the let indices whose
+-- constructor-payload projection may TAKE the payload out of its subject
+-- rather than copy it or alias it.
 --
 -- Taking a payload is not, in general, an operation on a frame-local. A
 -- generated @data@ value holds its constructor's fields behind a shared
@@ -1373,8 +1395,8 @@ borrowableRoot e = isJust (varIndex e) || maybe False (all (notAnElem . fst) . p
 -- move, which leaves a subject it does not own unchanged.
 -- The segment is scanned as one body, its nested manifolds included; a
 -- 'Segment' binds each let index once.
-consumableProjectionLets :: Bool -> (TakeShape -> Bool) -> (Int -> Set.Set Int) -> (Int -> Bool) -> Segment -> (Set.Set Int, Set.Set Int)
-consumableProjectionLets tagAfterMove canTake byValue lends seg = (fresh <> parts, releases)
+projectionTakes :: Bool -> (TakeShape -> Bool) -> (TypeF -> Bool) -> (Int -> Set.Set Int) -> (Int -> Bool) -> Segment -> ProjectionTakes
+projectionTakes tagAfterMove canTake cheap byValue lends seg = ProjectionTakes (fresh <> owningParts) (cheapParts `Set.difference` fresh) releases
   where
   sm@(SerialManifold _ _ _ _ body) = segmentBody seg
   scan = scanSM sm
@@ -1393,7 +1415,7 @@ consumableProjectionLets tagAfterMove canTake byValue lends seg = (fresh <> part
     ]
   order = Map.fromList [(b, i) | (i, b) <- indexed (bound (RS body))]
   candidates =
-      [ (letIdx, field, walkReleased, siblings)
+      [ (letIdx, subjIdx, field, siblings, owning)
       | (letIdx, subjIdx, shape) <- csGetters scan
       , let field = case shape of
               TakeCtor _ _ f -> Just f
@@ -1411,26 +1433,35 @@ consumableProjectionLets tagAfterMove canTake byValue lends seg = (fresh <> part
             part = takenPartOf shape
             names others = refersInto [d | d@(i, _) <- defs, i /= letIdx, i `notElem` others] subjIdx
             walk others = isJust (moveWalk False byValue lends (names others) (if null others then Nothing else part) subjIdx letIdx False (RS body))
-            -- after a release nothing may read the arm, another field included
-            walkReleased others = isJust (moveWalk False byValue lends (names others) Nothing subjIdx letIdx False (RS body))
+            owning = field == Nothing || isFresh subjIdx letIdx || keptIn byValue letIdx (RS body)
       , canTake shape
       , walk siblings
-      -- a field read from an arm another value may share is taken only
-      -- where it is kept: a take of a shared arm copies, a borrow does not
-      , field == Nothing || isFresh subjIdx letIdx || keptIn byValue letIdx (RS body)
+      -- OWN-5
+      , owning || maybe False (cheap . typeFof) (Map.lookup letIdx (csDefs scan))
       ]
-  parts = Set.fromList [letIdx | (letIdx, _, _, _) <- candidates]
-  -- a take after which nothing names the value, but the other fields taken
-  -- out of it, may release its arm
-  releases =
+  parts = Set.fromList [letIdx | (letIdx, _, _, _, _) <- candidates]
+  owningParts = Set.fromList [letIdx | (letIdx, _, _, _, True) <- candidates]
+  -- OWN-5
+  cheapParts = Set.fromList [letIdx | (letIdx, _, _, _, False) <- candidates]
+  isCheap i = maybe False (cheap . typeFof) (Map.lookup i (csDefs scan))
+  -- OWN-5, OWN-10, CPP-6: the field takes that release their arm, given
+  -- the dropped takes and the lets read in place with their lending locals.
+  releases dropped inPlace =
     Set.fromList
       [ letIdx
-      | (letIdx, Just _, walk, siblings) <- candidates
-      , let taken = [i | i <- siblings, Set.member i parts]
+      | (letIdx, subjIdx, Just _, siblings, _) <- candidates
+      , Set.notMember letIdx dropped
+      , let taken = [i | i <- siblings, Set.member i parts, Set.notMember i dropped || isCheap i]
             at i = Map.findWithDefault (-1) i order
-      , walk taken
+            into = refersInto [d | d@(i, _) <- defs, i /= letIdx, i `notElem` taken] subjIdx
+            names = lentInto letIdx into
+      , isJust (moveWalk False byValue lends names Nothing subjIdx letIdx False (RS body))
       , all (\i -> at i < at letIdx) taken
       ]
+    where
+      lentInto k s =
+        let s' = s <> Set.unions [refersInto defs y | (y, from) <- Map.toList inPlace, not (Set.null (Set.intersection from s)), Map.lookup y owners == Map.lookup k owners]
+         in if Set.size s' == Set.size s then s else lentInto k s'
   bound n = maybe [] (\(i, _, _) -> [i]) (rnodeLet n) <> concatMap bound (rnodeChildren n)
   -- the field of the subject's arm a projection, however nested, reads
   rootField subj rhs = case placeOf rhs of
@@ -1540,9 +1571,14 @@ rnodeNames i n = here n || any (rnodeNames i) (rnodeChildren n)
     here (RN (LetVarN _ j _)) = i == j
     here (RN (BndVarN _ j _)) = i == j
     here (RUse j) = i == j
+    here (RN (AppExeN _ exe _)) = calls exe
+    here (RN (ExeN _ exe)) = calls exe
     here (RSM (SerialManifold _ _ form _ _)) = any (\(Arg j _) -> j == i) (manifoldContext form)
     here (RNM (NativeManifold _ _ form _)) = any (\(Arg j _) -> j == i) (manifoldContext form)
     here _ = False
+    calls (LocalCallP j) = j == i
+    calls (PapplyP j) = j == i
+    calls _ = False
 
 -- | Whether a let binding native variable @i@ lies under a node.
 rnodeBinds :: Int -> RNode -> Bool
@@ -1573,6 +1609,8 @@ moveWalk tagAfterMove byValue lends names field subj k moved n = case n of
   RN (LetVarN _ j _) | Set.member j names -> if moved then Nothing else Just moved
   RN (BndVarN _ j _) | Set.member j names -> if moved then Nothing else Just moved
   RUse j | Set.member j names -> if moved then Nothing else Just moved
+  RN (AppExeN _ exe _) | calls exe -> foldM walk moved (rnodeChildren n) >>= \m -> if m then Nothing else Just m
+  RN (ExeN _ exe) | calls exe -> if moved then Nothing else Just moved
   RN (IfN _ c t f) -> branch (RN c) (RN t) (RN f)
   RLS (LoopIf c t f) -> branch (RN c) (RLS t) (RLS f)
   RLN (LoopIf c t f) -> branch (RN c) (RLN t) (RLN f)
@@ -1593,6 +1631,10 @@ moveWalk tagAfterMove byValue lends names field subj k moved n = case n of
     Nothing -> foldM walk moved (rnodeChildren n)
   where
     walk = moveWalk tagAfterMove byValue lends names field subj k
+    calls exe = case exe of
+      LocalCallP j -> Set.member j names
+      PapplyP j -> Set.member j names
+      _ -> False
     ownedResult md = case md of
       Modes _ _ ResultOwned _ -> True
       Modes _ _ (ResultLent _) _ -> False
@@ -2256,7 +2298,7 @@ borrowPartOf mayBorrow = go
     isEnum EnumF {} = True
     isEnum _ = False
 
--- | What 'consumableProjectionLets' gathers in one pass over a 'Segment':
+-- | What 'projectionTakes' gathers in one pass over a 'Segment':
 -- every native let's right-hand side, every payload projection paired with
 -- the index it reads from, and the uses of each index that could observe a
 -- payload. 'csDefs' is keyed by bare index, which names one let of a

@@ -1,6 +1,6 @@
 -- A closure that matches a value its caller just built reads the field on
 -- every call, so it never takes the payload: the caller's fresh let is not
--- the closure's own (consumableProjectionLets). Each function maps the
+-- the closure's own (projectionTakes). Each function maps the
 -- closure over three elements, so a taken field would leave the later
 -- calls an empty vector. The last two lines count the takes in the
 -- generated Rust and C++.

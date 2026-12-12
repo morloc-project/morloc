@@ -27,6 +27,8 @@ module Morloc.CodeGenerator.Pools.CAbi.Members.Cpp
   , CppGetScope (..)
   , CppTypeScope (..)
   , cppMemberCapsOf
+  , cheapFaults
+  , cppCheapType
   ) where
 
 import qualified Morloc.Env as Env
@@ -64,6 +66,7 @@ import Morloc.CodeGenerator.Grammars.Translator.Imperative
   , defaultFoldRules
   , nativeManifoldsUnder
   , RNode (..)
+  , rnodeChildren
   , varIndex
   , nativeArgTypeF
   , projectionRead
@@ -83,8 +86,8 @@ import Morloc.CodeGenerator.Namespace
 import Morloc.CodeGenerator.Infer (declaredDataNames)
 import Morloc.CodeGenerator.Forms (ArgOwnRules (..), FormCaps (..), callArgOwn, callForm, formModes, formResult, modesOf, paramModesOf, twinPositions)
 import Morloc.CodeGenerator.LetBind (slotModes, boundMode)
-import Morloc.CodeGenerator.Ownership (BindCaps (..), RefModel (..), SegmentLets (..), armLend, armValue, unrenderedArm, condLendOf, condParts, leafLendsIn, CondLet (..), LentResult (..), ManifoldSig (..), OwnCaps (..), PoolPlan (..), lentOf, twoFormOf, lentResults, lendable, changedSlots, emptyPoolPlan, planPool)
-import Morloc.CodeGenerator.SegmentShape (poolSegments)
+import Morloc.CodeGenerator.Ownership (BindCaps (..), RefModel (..), armLend, armValue, unrenderedArm, condLendOf, condParts, leafLendsIn, LentResult (..), OwnCaps (..), PoolPlan (..), lentOf, twoFormOf, lendable, changedSlots, emptyPoolPlan, planPool)
+import Morloc.CodeGenerator.SegmentShape (Segment, poolSegments, segmentBody)
 import Morloc.CodeGenerator.Prepare (BindStage (..), MemberCaps (..), Prepared (..), SegmentLower (..), bindSegment, lowerSegment)
 import Morloc.CodeGenerator.Sinks (SinkCaps, planSinkCaps)
 import Morloc.CodeGenerator.ReadOwn (readTransfer, transferOrFail)
@@ -263,10 +266,9 @@ renderTemplatedType name argDocs
   | T.any (== '$') name = pretty $ expandMacro name (map render argDocs)
   | otherwise = pretty name <> CP.printRecordTemplate argDocs
 
--- | No type is cheap enough to copy rather than reference; a tag test may
--- read a value a field was taken from, since the payload stays in its arm.
-cppCaps :: OwnCaps
-cppCaps = OwnCaps {ocCheap = const False, ocTagAfterTake = True, ocLends = const True, ocSharedTakes = True, ocTakesElems = True, ocGivesToSources = True}
+-- | The C++ ownership caps given the pool's types (OWN-5, CPP-6).
+cppCapsOf :: CppTypeScope -> OwnCaps
+cppCapsOf sc = OwnCaps {ocCheap = cppCheapType sc, ocTagAfterTake = True, ocLends = const True, ocSharedTakes = True, ocTakesElems = True, ocGivesToSources = True}
 
 chooseCallSemantics :: TypeM -> CallSemantics
 chooseCallSemantics Passthrough = ConstPtr -- const uint8_t* packet
@@ -343,15 +345,13 @@ cppTypeScope = do
       }
 
 -- | Whether a value of a type is not worth moving or referencing: its C++
--- spelling is a scalar or the unit.
+-- spelling is a scalar or the unit, whose copy is free.
 cppCheapType :: CppTypeScope -> TypeF -> Bool
-cppCheapType sc t = isScalarCppType d || render d == "mlc::Unit"
-  where
-    d = fst (cppTypeText sc t)
+cppCheapType sc = cppCheapText . fst . cppTypeText sc
 
--- | Whether a type's C++ spelling is a scalar ('isScalarCppType').
-cppScalarType :: CppTypeScope -> TypeF -> Bool
-cppScalarType sc = isScalarCppType . fst . cppTypeText sc
+-- | 'cppCheapType' of a rendered type.
+cppCheapText :: MDoc -> Bool
+cppCheapText d = isScalarCppType d || render d == "mlc::Unit"
 
 -- | A type's C++ spelling, and the errors met spelling it, oldest first.
 cppTypeText :: CppTypeScope -> TypeF -> (MDoc, [Text])
@@ -832,7 +832,6 @@ translate srcs es = do
         , translatorTraceInfo = traceInfo
         , translatorLeaves = leafManifolds es
         , translatorDebugMode = debugMode
-        , translatorPool = pool
         , translatorNoMoves = noMoves
         , translatorCheckCheap = checkCheap
         , translatorFormProbe = formProbe
@@ -846,8 +845,7 @@ translate srcs es = do
         , translatorRecordUses = uses
         , translatorExtras = extras
         }
-      pool = if noMoves then emptyPoolPlan else planPool cppCaps segs
-      ((code, headers), stEnd) = CMS.runState (makeCppCode depGuards labels srcs' es universalScopeMap closureTable stageTable nativeEntries) translatorState
+      ((code, headers), stEnd) = CMS.runState (makeCppCode depGuards labels srcs' es segs universalScopeMap closureTable stageTable nativeEntries) translatorState
   mapM_ (MM.throwRejected . ("C++ pool:" <+>) . pretty) (translatorErrors stEnd)
   case reverse (translatorCheapFaults stEnd) of
     [] -> return ()
@@ -911,33 +909,24 @@ makeCppCode ::
   Map.Map Int Text ->
   [Source] ->
   [SerialManifold] ->
+  [Segment] ->
   Map.Map Lang Scope ->
   Map.Map Int ([SerialAST], [SerialAST], SerialAST) ->
   Map.Map Int StageEntry ->
   Set.Set Int ->
   CppTranslator (MDoc, [([Text], Text)])
-makeCppCode depGuards labels srcs es univeralScopeMap closureTable0 stageTable nativeEntries = do
+makeCppCode depGuards labels srcs es segs univeralScopeMap closureTable0 stageTable nativeEntries = do
   -- Seeded before any type is rendered: 'cppTypeOf' consults it to tell a
   -- back-reference into a generated `data` type from an unmapped alias.
   CMS.modify $ \st -> st
     { translatorVariantNames = Set.fromList [gv | (FV gv _, _, _) <- collectCppVariants es] }
   headers <- planPublicTypes es
+  sc <- cppTypeScope
   checkCheap <- CMS.gets translatorCheckCheap
-  when checkCheap $ do
-    sc <- cppTypeScope
-    CMS.modify (\st -> st {translatorCheapScope = Just sc})
-  -- OWN-8: a scalar is passed and returned by value (CPP-1), so it is
-  -- never lent.
-  pp0 <- CMS.gets translatorPool
-  lentOk <- Set.fromList . map fst <$> filterM (\(_, lr) -> not <$> cppNoMove (lrType lr)) (lentResults pp0)
-  segments <- traverse (\sl -> do
-    condOk <- Map.fromList <$> filterM (\(_, cl) -> not <$> cppNoMove (clType cl)) (Map.toList (sgCondLets sl))
-    return sl {sgLentLets = Map.filter (\(m, _) -> Set.member m lentOk) (sgLentLets sl), sgCondLets = condOk}) (ppSegments pp0)
+  noMoves <- CMS.gets translatorNoMoves
   CMS.modify $ \st -> st
-    { translatorPool = pp0
-        { ppSigs = Map.mapWithKey (\m sig -> if Set.member m lentOk then sig else sig {msLent = Nothing}) (ppSigs pp0)
-        , ppSegments = segments
-        }
+    { translatorCheapScope = if checkCheap then Just sc else Nothing
+    , translatorPool = if noMoves then emptyPoolPlan else planPool (cppCapsOf sc) segs
     }
   templates <- CMS.gets translatorLogTemplates
   (srcFwds, srcSerial, srcDeserial) <- generateSourcedSerializers univeralScopeMap es
@@ -960,9 +949,9 @@ makeCppCode depGuards labels srcs es univeralScopeMap closureTable0 stageTable n
   let closureGen = ClosureGen reifyThunks stageTable papplyHeads
 
   intrAsts <- CMS.gets translatorIntrinsicAsts
-  (autoDecl, autoFwds, autoLate) <- generateRecords (cppLowerConfig closureGen) (concatMap allSerialASTs es <> intrAsts <> closureSerialASTs closureTable0)
+  (autoDecl, autoFwds, autoLate) <- generateRecords (cppLowerConfig sc closureGen) (concatMap allSerialASTs es <> intrAsts <> closureSerialASTs closureTable0)
   (varWrappers, varArms, varFwds, varSerial, varLate) <-
-    generateCppVariants (cppLowerConfig closureGen) closureTable0 es
+    generateCppVariants (cppLowerConfig sc closureGen) closureTable0 es
   -- Converting marshallers follow the template's closure machinery.
   let signatures = stageLookupDoc stageTable : varLate <> autoLate <> signatures0
   enumDecl <- generateCppEnums es
@@ -983,7 +972,10 @@ makeCppCode depGuards labels srcs es univeralScopeMap closureTable0 stageTable n
 
   -- build the program (translates each manifold tree)
   closureTexts <- traverse (cppFaulting ([], [], "") . closureSchemaTexts) closureTable
-  program <- buildProgramM labels templates includeDocs [] es (translateSegment closureGen) getCppSchemaTable closureTexts
+  program <- buildProgramM labels templates includeDocs [] es (translateSegment sc closureGen) getCppSchemaTable closureTexts
+  when checkCheap $ do
+    final <- cppTypeScope
+    CMS.modify (\st -> st {translatorCheapFaults = reverse (cheapFaults "cppCheapType" cppCheapType sc final (planTypes segs)) <> translatorCheapFaults st})
 
   -- create and return complete pool script
   return (CP.printProgram serializationCode signatures closureWrappers program, headers)
@@ -1068,7 +1060,8 @@ closureReifyThunk names asts
 -- compute it and the wire expression.
 cppWireOf :: MDoc -> SerialAST -> CppTranslator ([MDoc], MDoc)
 cppWireOf v ast = do
-  (stmts, e) <- nativeToWire (cppLowerConfig (ClosureGen Map.empty Map.empty Set.empty)) v ast
+  sc <- cppTypeScope
+  (stmts, e) <- nativeToWire (cppLowerConfig sc (ClosureGen Map.empty Map.empty Set.empty)) v ast
   return (map CP.printStmt stmts, CP.printExpr e)
 
 -- | An expression of the wire value of @v@ handed to @k@, with the
@@ -1233,14 +1226,6 @@ tupleKey i v = [idoc|std::get<#{pretty i}>(#{v})|]
 recordAccess :: MDoc -> MDoc -> MDoc
 recordAccess record field = record <> "." <> field
 
--- | Whether a value of a type is not worth moving: a scalar or the unit.
-cppNoMove :: TypeF -> CppTranslatorM Bool
-cppNoMove t = do
-  typestr <- cppTypeOf t
-  let cheap = isScalarCppType typestr || render typestr == "mlc::Unit"
-  checkCheapness "cppCheapType" cppCheapType t cheap
-  return cheap
-
 -- | Under MORLOC_TEST_CPP_CHEAP_CHECK, record an error where a pure
 -- cheapness test over the planned type scope disagrees with the test of
 -- the rendered type.
@@ -1250,13 +1235,36 @@ checkCheapness name pureTest t rendered = do
   case frozen of
     Just sc
       | pureTest sc t /= rendered ->
-          CMS.modify $ \st -> st
-            { translatorCheapFaults =
-                (name <> " says " <> MT.show' (not rendered) <> " but the rendered type "
-                  <> render (fst (cppTypeText sc t)) <> " says " <> MT.show' rendered <> ": " <> MT.show' t)
-                  : translatorCheapFaults st
-            }
+          CMS.modify $ \st -> st {translatorCheapFaults = cheapFault name sc t rendered : translatorCheapFaults st}
     _ -> return ()
+
+cheapFault :: Text -> CppTypeScope -> TypeF -> Bool -> Text
+cheapFault name sc t rendered =
+  name <> " says " <> MT.show' (not rendered) <> " but the rendered type "
+    <> render (fst (cppTypeText sc t)) <> " says " <> MT.show' rendered <> ": " <> MT.show' t
+
+-- | The types among @ts@ whose cheapness by @pureTest@ over the scope the
+-- pool was planned with differs from that of their spelling in the final
+-- scope, as faults.
+cheapFaults :: Text -> (CppTypeScope -> TypeF -> Bool) -> CppTypeScope -> CppTypeScope -> [TypeF] -> [Text]
+cheapFaults name pureTest planned final ts =
+  [ cheapFault name final t rendered
+  | t <- ts
+  , let rendered = cppCheapText (fst (cppTypeText final t))
+  , pureTest planned t /= rendered
+  ]
+
+-- | Every type the pool's plan may test for cheapness: of each native
+-- expression and native manifold, and of each native parameter.
+planTypes :: [Segment] -> [TypeF]
+planTypes segs = Set.toList (Set.fromList (concatMap (go . RSM . segmentBody) segs))
+  where
+    go n = here n <> concatMap go (rnodeChildren n)
+    here n = case n of
+      RN e -> [typeFof e]
+      RNM nm@(NativeManifoldM _ _ _ form _) -> typeFof nm : [t | Arg _ (Native t) <- typeMofForm form]
+      RSM (SerialManifold _ _ form _ _) -> [t | Arg _ (Native t) <- typeMofForm form]
+      _ -> []
 
 -- | The value a native loop ends with (OWN-2): one of its carried locals at
 -- its last read is moved.
@@ -1440,8 +1448,8 @@ cppWalkLoopBody setResult = go
 -- signatures of the function values this pool partially applies.
 data ClosureGen = ClosureGen (Map.Map Int (MDoc, MDoc)) (Map.Map Int StageEntry) (Set.Set Text)
 
--- | A constructor field a let takes ('consumableProjectionLets') out of its
--- subject's arm (OWN-5, CPP-6).
+-- | A constructor field a let takes ('projectionTakes', 'settleLets') out of
+-- its subject's arm (OWN-5, CPP-6).
 cppTakeField :: Bool -> NativeExpr -> MDoc
 cppTakeField release (IntrinsicN _ IntrCtorField _ [v, StrN _ n, IntN _ i])
   | Just subj <- subject v
@@ -1472,8 +1480,8 @@ cppConstArg operands _ x
     isScalar (Serial (VarF (FV _ (CV c)))) = isScalarCppType (pretty c)
     isScalar _ = False
 
-cppLowerConfig :: ClosureGen -> LowerConfig CppTranslatorM
-cppLowerConfig (ClosureGen reifyThunks stageTable papplyHeads) =
+cppLowerConfig :: CppTypeScope -> ClosureGen -> LowerConfig CppTranslatorM
+cppLowerConfig sc (ClosureGen reifyThunks stageTable papplyHeads) =
   LowerConfig
     { lcLocalPrefix = cppLocals
     , lcSrcName = \src -> pretty (srcName src)
@@ -1493,7 +1501,7 @@ cppLowerConfig (ClosureGen reifyThunks stageTable papplyHeads) =
     , lcSourcedArg = \_ _ _ x -> x
     , lcConstArg = cppConstArg
     , lcOwnership = \_ -> return Owned
-    , lcLendable = lendable cppCaps
+    , lcLendable = lendable (cppCapsOf sc)
     , lcArgManifoldOwnership = \_ -> return Owned
     , lcBindCallArgs = False
     , lcOwnArg = \_ _ x -> x
@@ -1675,9 +1683,9 @@ PROPAGATE_ERROR(errmsg)|]
           (Just t) -> cppTypeOf t
           Nothing -> return serialType
         let binding = maybe LetCopy (boundMode "C++" letIndex . snd) mrhs
-        -- MORLOC_TEST_CPP_CHEAP_CHECK: the let was bound by 'cppScalarType'
+        -- MORLOC_TEST_CPP_CHEAP_CHECK: the let was bound by 'cppCheapType'
         when (isJust mt) $
-          mapM_ (\(rhs, _) -> checkCheapness "cppScalarType" cppScalarType (typeFof rhs) (isScalarCppType typestr)) mrhs
+          mapM_ (\(rhs, _) -> checkCheapness "cppCheapType" cppCheapType (typeFof rhs) (cppCheapText typestr)) mrhs
         taken <- case (binding, mrhs) of
           (LetTake t, Just (rhs, _)) -> return (Just (cppTakeLet t rhs (poolExpr e1)))
           _ -> return Nothing
@@ -2200,13 +2208,12 @@ PROPAGATE_ERROR(errmsg)|]
             -- ('lcForkChecked'), and an inline @try thunk
             -- ('tryThunk'), which '_mlc_try' calls before returning. A by-reference
             -- capture that escaped would dangle. A binding that takes its
-            -- referent is a separate decision and a far narrower one
-            -- ('consumableProjectionLets'): nothing else may use the referent
-            -- on the path that runs it, so it cannot strand an alias.
-            -- Scalars are excluded ('isScalarCppType'): borrowing an int/double
-            -- saves nothing, so keep the cheap by-value copy for them. A take
+            -- referent is a separate decision (OWN-5: 'projectionTakes',
+            -- 'settleLets').
+            -- Cheap types are excluded ('cppCheapText'): borrowing an int or a
+            -- unit saves nothing, so keep the by-value copy for them. A take
             -- ('cppTakeField') arrives here as an ordinary right-hand side.
-            | binding == LetBorrow && not (isScalarCppType typestr) =
+            | binding == LetBorrow && not (cppCheapText typestr) =
                 [idoc|const #{typestr}& #{namer letIndex} = #{poolExpr p1};|]
             | otherwise =
                 [idoc|#{typestr} #{namer letIndex} = #{poolExpr p1};|]
@@ -2274,7 +2281,8 @@ serialize origE v0 s = do
   let v = case s of
         SerialNull _ | maybe False cppUnitCall origE -> "([&](){" <+> v0 <> "; return mlc::Unit{}; }())"
         _ -> v0
-  (expr, stmts) <- expandSerialize (cppLowerConfig (ClosureGen Map.empty Map.empty Set.empty)) v s
+  sc <- cppTypeScope
+  (expr, stmts) <- expandSerialize (cppLowerConfig sc (ClosureGen Map.empty Map.empty Set.empty)) v s
   return $
     PoolDocs
       { poolCompleteManifolds = []
@@ -2524,7 +2532,8 @@ prepareCppCacheArg wrapIdx (j, (a@(Arg _ tm), sa)) = do
 -- reverse of serialize, parameters are the same
 deserialize :: MDoc -> MDoc -> SerialAST -> CppTranslator (MDoc, [MDoc])
 deserialize varname0 typestr0 s0 = do
-  (expr, stmts) <- expandDeserialize (cppLowerConfig (ClosureGen Map.empty Map.empty Set.empty)) varname0 s0
+  sc <- cppTypeScope
+  (expr, stmts) <- expandDeserialize (cppLowerConfig sc (ClosureGen Map.empty Map.empty Set.empty)) varname0 s0
   -- The statements' result and the local holding it are temporaries that
   -- only this expression names, so each is moved on.
   let rendered = case expr of
@@ -2663,11 +2672,13 @@ typeMToF (Serial t) = t
 typeMToF (Function ins out) = FunF (map typeMToF ins) (typeMToF out)
 typeMToF Passthrough = error "unreachable: a passthrough value is never a native argument"
 
-translateSegment :: ClosureGen -> SerialManifold -> CppTranslator MDoc
-translateSegment closureGen m0 = do
+-- | A segment lowered with the type scope its pool was planned with.
+translateSegment :: CppTypeScope -> ClosureGen -> SerialManifold -> CppTranslator MDoc
+translateSegment sc closureGen m0 = do
   resetCounter
   pp <- CMS.gets translatorPool
-  mc <- cppMemberCaps closureGen
+  mc <- cppMemberCaps sc closureGen
+  let cfg = cppLowerConfig sc closureGen
   before <- CMS.gets translatorLocalManifoldSet
   lowered <-
     lowerSegment mc pp before m0
@@ -2675,7 +2686,7 @@ translateSegment closureGen m0 = do
         { slRef = \p body -> do
             installSegment p
             renderPoolDocs <$> foldWithSerialManifoldM (defaultFoldRules cfg) body
-        , slTwin = byValueForm
+        , slTwin = byValueForm cfg
         , slFaults = \es -> CMS.modify (\st -> st {translatorSchemaFaults = es <> translatorSchemaFaults st})
         , slViolations = \vs -> CMS.modify (\st -> st {translatorOwnViolations = translatorOwnViolations st <> vs})
         , slUndecided = \us -> CMS.modify (\st -> st {translatorUndecided = translatorUndecided st <> us})
@@ -2685,9 +2696,8 @@ translateSegment closureGen m0 = do
     Just (e, docs) -> vsep (concatMap fst docs ++ [e] ++ concatMap snd docs)
     Nothing -> mempty
   where
-    cfg = cppLowerConfig closureGen
     -- The by-value form of a manifold (OWN-7), only that manifold lowered.
-    byValueForm prepared nm@(NativeManifoldM m _ md form body) = do
+    byValueForm cfg prepared nm@(NativeManifoldM m _ md form body) = do
       installSegment prepared
       docs <- surroundFoldNativeManifoldM defaultValue (defaultFoldRules cfg) nm
       let (_, pmodes, rmode) = modesOf "C++" m md
@@ -2696,9 +2706,8 @@ translateSegment closureGen m0 = do
       return ([typestr <+> manNamer m <> tupled args <> ";"], poolCompleteManifolds docs)
 
 -- | The C++ member's preparation capabilities (OWN-3, OWN-7, CPP-1).
-cppMemberCaps :: ClosureGen -> CppTranslatorM MemberCaps
-cppMemberCaps (ClosureGen reifyThunks stageTable _) = do
-  sc <- cppTypeScope
+cppMemberCaps :: CppTypeScope -> ClosureGen -> CppTranslatorM MemberCaps
+cppMemberCaps sc (ClosureGen reifyThunks stageTable _) = do
   noMoves <- CMS.gets translatorNoMoves
   return (cppMemberCapsOf sc (\m -> Map.notMember m reifyThunks && Map.notMember m stageTable) noMoves)
 
@@ -2709,7 +2718,7 @@ cppMemberCapsOf sc lambda noMoves =
   MemberCaps
     { mcLang = "C++"
     , mcForms = cppFormCapsOf sc
-    , mcTagAfterTake = ocTagAfterTake cppCaps
+    , mcTagAfterTake = ocTagAfterTake (cppCapsOf sc)
     , mcRefParam = cppRefParam
     , mcCheap = cheap
     , mcSinks = \pp -> cppSinkCaps pp lambda
@@ -2724,8 +2733,8 @@ cppMemberCapsOf sc lambda noMoves =
 cppBindCaps :: CppTypeScope -> BindCaps
 cppBindCaps sc =
   BindCaps
-    { bcOwn = cppCaps
-    , bcCopies = cppScalarType sc
+    { bcOwn = cppCapsOf sc
+    , bcCopies = cppCheapType sc
     , bcTakes = const True
     , bcHandle = \t -> maybe False (`Map.member` ctsHandles sc) (recordNameOf t)
     , bcRefs = RefsOfPlaces
@@ -2898,10 +2907,11 @@ data CppGetScope = CppGetScope
   { cgHandles :: Map.Map TVar [(Key, TypeF)]
   , cgDataNames :: Set.Set TVar
   , cgDeclared :: Map.Map TVar ([TVar], [(Key, TypeF)])
+  , cgCaps :: OwnCaps
   }
 
 cppGetScope :: CppTypeScope -> CppGetScope
-cppGetScope sc = CppGetScope (ctsHandles sc) (ctsDataNames sc) (Map.map declared (ctsRecords sc))
+cppGetScope sc = CppGetScope (ctsHandles sc) (ctsDataNames sc) (Map.map declared (ctsRecords sc)) (cppCapsOf sc)
   where
     declared gd = ([p | (p, KindType) <- gdParams gd], gdFields gd)
 
@@ -2992,7 +3002,7 @@ cppArgRules gs readOwn = ArgOwnRules readOwn (cppPartOwn gs) AOwned AOwned
 cppPartOwn :: CppGetScope -> NativeExpr -> ArgOwn
 cppPartOwn gs e = case e of
   IntrinsicN _ IntrCtorField _ _ -> ANotOwned
-  IntrinsicN _ IntrListElem _ _ -> owned (cppElemMoved (projectionRead (lendable cppCaps) e))
+  IntrinsicN _ IntrListElem _ _ -> owned (cppElemMoved (projectionRead (lendable (cgCaps gs)) e))
   PatN _ (PatGet sel bounds recv) ->
     owned (cppGetRvalue (cppGetter gs mempty sel (map (const mempty) bounds) (CppGet mempty (Just (nativeArgTypeF recv)) (recvOwn recv == AOwned))))
   _ -> AOwned

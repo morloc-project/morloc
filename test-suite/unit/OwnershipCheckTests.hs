@@ -230,6 +230,19 @@ takeCases =
         okMoving (nativeLetN 3 (call [lastRd 2]) (rd 3))
         badMoving (nativeLetN 11 (field 2) (nativeLetN 3 (call [lastRd 2]) (rd 11)))
         badMoving (nativeLetN 3 (call [lastRd 2]) (rd 2))
+    -- CPP-6
+    , testCase "a release take" $ do
+        ok (nativeLetN 11 (fieldK 1 0) (nativeLetN 10 (field 1) (tup [rd 10, rd 11])))
+        bad (nativeLetN 11 (fieldK 1 0) (nativeLetN 14 (field 1) (tup [rd 14, rd 11])))
+        bad (nativeLetN 14 (field 1) (tup [rd 14, fieldK 1 0]))
+        bad (nativeLetN 14 (field 1) (tup [rd 14, rd 1]))
+        ok (nativeLetN 13 (fieldK 1 0) (nativeLetN 14 (field 1) (tup [rd 14, rd 13])))
+        ok (nativeLetN 2 (rd 1) (nativeLetN 14 (field 1) (tup [rd 14, rd 2])))
+    , testCase "a call of a local function value is a read after its arguments" $ do
+        ok (nativeLetN 11 (fieldK 1 0) (AppExeN ty (LocalCallP 11) [NativeArgExpr (nativeLetN 10 (field 1) (rd 10))]))
+        bad (nativeLetN 11 (fieldK 1 0) (AppExeN ty (LocalCallP 11) [NativeArgExpr (nativeLetN 14 (field 1) (rd 14))]))
+        bad (nativeLetN 11 (fieldK 1 0) (AppExeN ty (PapplyP 11) [NativeArgExpr (nativeLetN 14 (field 1) (rd 14))]))
+        bad (nativeLetN 11 (fieldK 1 0) (nativeLetN 14 (field 1) (tup [rd 14, ExeN ty (LocalCallP 11)])))
     , testCase "a context argument moved as its manifold is built" $ do
         ok (nativeLetN 3 (ManN (built TMove)) (rd 3))
         bad (nativeLetN 3 (ManN (built TMove)) (rd 2))
@@ -253,6 +266,7 @@ takeCases =
     mode i _
       | i == 10 = LetTake (TakeOne KeepArm)
       | i == 11 = LetBorrow
+      | i == 14 = LetTake (TakeOne ReleaseArm)
       | i == 30 = LetLent LentCall (Set.fromList [1, 2])
       | i == 31 = LetLent LentCall (Set.singleton 1)
       | otherwise = LetCopy

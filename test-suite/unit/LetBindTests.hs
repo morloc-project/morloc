@@ -18,21 +18,23 @@ import Morloc.CodeGenerator.Forms (bindConds)
 import Morloc.CodeGenerator.LetBind (Enclosing (..), bindLets, enclosedLets, letBinds, unboundLets)
 import Morloc.CodeGenerator.LetSyntax
 import Morloc.CodeGenerator.Namespace
-import Morloc.CodeGenerator.Ownership (BindCaps (..), CondLet (..), FieldTakes (..), LentResult (..), OwnCaps (..), PoolPlan (..), RefModel (..), SegmentLets (..), condLetsIn, condParts, emptyPoolPlan, freshBase, manifoldSigs, nativeLets, planPool, readsInPlace, segmentPlan)
+import Morloc.CodeGenerator.Ownership (BindCaps (..), CondLet (..), FieldTakes (..), LentResult (..), OwnCaps (..), PoolPlan (..), RefModel (..), SegmentLets (..), condLetsIn, settleLets, condParts, emptyPoolPlan, freshBase, manifoldSigs, nativeLets, planPool, readsInPlace, segmentPlan)
 import Morloc.CodeGenerator.OwnershipCheck (checkNative)
-import Morloc.CodeGenerator.Pools.CAbi.Members.Cpp (CppTypeScope (..), cppBindCaps, cppMemberCapsOf)
-import Morloc.CodeGenerator.Grammars.Translator.Imperative (RNode (..), consumableProjectionLets, moveWalk, refersInto, rnodeChildren)
+import Morloc.CodeGenerator.Pools.CAbi.Members.Cpp (CppTypeScope (..), cheapFaults, cppBindCaps, cppCheapType, cppMemberCapsOf)
+import Morloc.CodeGenerator.Grammars.Translator.Imperative (ProjectionTakes (..), RNode (..), projectionTakes, moveWalk, refersInto, rnodeChildren, rnodeNames)
 import Morloc.CodeGenerator.Prepare (Binding (..), BindStage (..), MemberCaps (..), Prepared (..), SegmentLower (..), bindSegment, lowerSegment, memberCheckCaps, prepareForm)
 import Morloc.CodeGenerator.OwnershipCheck (checkForm)
+import Morloc.CodeGenerator.Projection (Place (..), placeOf)
 import Morloc.CodeGenerator.Pools.CAbi.Members.Rust (orderCallArgs, rustBindCaps)
 import Morloc.CodeGenerator.ReadOwn (validateBound)
 import Morloc.CodeGenerator.TakeGroups (TakeModel (..), takeGroups)
 import Morloc.CodeGenerator.SegmentShape (Segment, poolSegments, resegment, segmentBody, segmentOf)
 import Morloc.Data.Zip (zipSame)
 import Morloc.Language (makeLang)
+import qualified Morloc.BaseTypes as BT
 
 letBindTests :: TestTree
-letBindTests = testGroup "native let bindings" [shapeCases, consumeCases, cppCases, rustCases, capCases, borrowTakeCases, inPlaceCases, orderCases, takeGroupCases, unsetCases, checkCases, settleCases]
+letBindTests = testGroup "native let bindings" [shapeCases, consumeCases, cppCases, rustCases, capCases, borrowTakeCases, inPlaceCases, orderCases, takeGroupCases, unsetCases, checkCases, settleCases, releaseCases]
 
 -- | The shape a segment must have before it is planned: each native let
 -- and loop slot index bound once, nested manifolds included, and one body
@@ -167,10 +169,72 @@ consumeCases =
         taken (inCaller (nativeLetN 6 (AppExeN ty (RecCallP 9 Nothing) [NativeArgManifold (closure (ManifoldPart [Arg 5 (R variantT)] [Arg 8 ty]))]) (rd 6))) @?= Set.empty
     , testCase "a nested manifold does not take a field of its caller's fresh let" $
         taken (inCaller (nativeLetN 6 (ManN (closure (ManifoldFull [Arg 5 (R variantT)]))) (rd 6))) @?= Set.empty
+    , testCase "a field of a shared arm only read is taken where its copy costs nothing (OWN-5)" $ do
+        takenCheap (aliasRead intT) @?= Set.singleton 7
+        takenCheap (aliasRead ty) @?= Set.empty
+    , testCase "a take does not release an arm a field read before it is still called through" $ do
+        releasedCheap (calledAfter (\x -> AppExeN ty (RecCallP 9 Nothing) [NativeArgExpr x])) @?= Set.singleton 7
+        releasedCheap (calledAfter (\x -> AppExeN ty (LocalCallP 6) [NativeArgExpr x])) @?= Set.empty
+    , testCase "a take inside an argument does not release an arm the call then reads through a field" $ do
+        releasedCheap (calledAround (RecCallP 9 Nothing)) @?= Set.singleton 7
+        releasedCheap (calledAround (LocalCallP 6)) @?= Set.empty
+        releasedCheap (calledAround (PapplyP 6)) @?= Set.empty
+    , testCase "a cheap field of a shared arm that does not release it is no take of the plan" $ do
+        takenCheap (cheapThenField intT) @?= Set.empty
+        releasedCheap (cheapThenField intT) @?= Set.empty
+    , testCase "a call of a local function value or its partial application names it" $
+        map (rnodeNames 6 . RN) [AppExeN ty (LocalCallP 6) [], ExeN ty (LocalCallP 6), AppExeN ty (PapplyP 6) [], AppExeN ty (LocalCallP 5) []]
+          @?= [True, True, True, False]
     ]
   where
     cpp = makeLang "cpp" "cpp"
-    taken sm = fst (consumableProjectionLets False (const True) (const Set.empty) (const False) (seg sm))
+    settled cheap sm = settleLets (projectionTakes False (const True) cheap (const Set.empty) (const False) (seg sm)) Set.empty Map.empty Map.empty
+    taken = sgTakes . settled (const False)
+    takenCheap = sgTakes . settled (== intT)
+    releasedCheap = sgReleases . settled (== intT)
+    -- let 6 binds field 0 of let 5, an alias of a fresh let 4, and let 7
+    -- field 1; @end@ ends the body with let 7 passed to a call
+    calledAfter end =
+      SerialManifold 1 cpp (ManifoldFull []) HeadManifoldFormLocalRoot
+        (nativeLetS 30 (ManN (nativeManifold 2 cpp (ManifoldFull [])
+          (nativeLetN 4 (VariantN variantT "A" 0 [tup [IntN fv 1], tup [IntN fv 2], tup [IntN fv 3]])
+            (nativeLetN 5 (rdV 4)
+              (nativeLetN 6 (IntrinsicN ty IntrCtorField NoSlot [rdV 5, StrN fv "A", IntN fv 0])
+                (nativeLetN 7 (IntrinsicN intT IntrCtorField NoSlot [rdV 5, StrN fv "A", IntN fv 1])
+                  (end (letVarN intT 7 KeptRead))))))))
+          (ReturnS (LetVarS Nothing 0)))
+    -- let 6 binds field 0 of let 5, an alias of a fresh let 4; @exe@ is
+    -- called on an argument that binds let 7 to field 1
+    calledAround exe =
+      SerialManifold 1 cpp (ManifoldFull []) HeadManifoldFormLocalRoot
+        (nativeLetS 30 (ManN (nativeManifold 2 cpp (ManifoldFull [])
+          (nativeLetN 4 (VariantN variantT "A" 0 [tup [IntN fv 1], tup [IntN fv 2], tup [IntN fv 3]])
+            (nativeLetN 5 (rdV 4)
+              (nativeLetN 6 (IntrinsicN ty IntrCtorField NoSlot [rdV 5, StrN fv "A", IntN fv 0])
+                (AppExeN ty exe
+                  [NativeArgExpr (nativeLetN 7 (IntrinsicN intT IntrCtorField NoSlot [rdV 5, StrN fv "A", IntN fv 1]) (letVarN intT 7 KeptRead))]))))))
+          (ReturnS (LetVarS Nothing 0)))
+    -- let 6 binds cheap field 1 of let 5, an alias of a fresh let 4, then
+    -- let 7 field 0, both only read
+    cheapThenField t =
+      SerialManifold 1 cpp (ManifoldFull []) HeadManifoldFormLocalRoot
+        (nativeLetS 30 (ManN (nativeManifold 2 cpp (ManifoldFull [])
+          (nativeLetN 4 (VariantN variantT "A" 0 [tup [IntN fv 1], tup [IntN fv 2], tup [IntN fv 3]])
+            (nativeLetN 5 (rdV 4)
+              (nativeLetN 6 (IntrinsicN t IntrCtorField NoSlot [rdV 5, StrN fv "A", IntN fv 1])
+                (nativeLetN 7 (IntrinsicN ty IntrCtorField NoSlot [rdV 5, StrN fv "A", IntN fv 0])
+                  (AppExeN ty (RecCallP 9 Nothing) [NativeArgExpr (letVarN t 6 KeptRead), NativeArgExpr (letVarN ty 7 KeptRead)])))))))
+          (ReturnS (LetVarS Nothing 0)))
+    -- let 5 aliases a fresh let 4; let 7 reads a field of it that a call
+    -- only reads
+    aliasRead t =
+      SerialManifold 1 cpp (ManifoldFull []) HeadManifoldFormLocalRoot
+        (nativeLetS 30 (ManN (nativeManifold 2 cpp (ManifoldFull [])
+          (nativeLetN 4 (VariantN variantT "A" 0 [tup [IntN fv 1], tup [IntN fv 2], tup [IntN fv 3]])
+            (nativeLetN 5 (rdV 4)
+              (nativeLetN 7 (IntrinsicN t IntrCtorField NoSlot [rdV 5, StrN fv "A", IntN fv 0])
+                (AppExeN ty (RecCallP 9 Nothing) [NativeArgExpr (letVarN t 7 KeptRead)]))))))
+          (ReturnS (LetVarS Nothing 0)))
     fieldOf i = IntrinsicN ty IntrCtorField NoSlot [rdV i, StrN fv "A", IntN fv 0]
     inCaller body =
       SerialManifold 1 cpp (ManifoldFull []) HeadManifoldFormLocalRoot
@@ -631,6 +695,99 @@ settleCases =
             (ReturnS (LetVarS Nothing 0))
         )
 
+-- | Releases as a segment's final takes justify them (OWN-5, OWN-10, CPP-6).
+releaseCases :: TestTree
+releaseCases =
+  testGroup
+    "releases from the final takes"
+    [ testCase "a conditional read in place that holds a cheap take of the arm it lends from does not release it" $ do
+        let l = planned (condHolding True)
+        (Map.keys (sgCondLets l), sgTakes l, sgReleases l) @?= ([17], Set.empty, Set.empty)
+    , testCase "a conditional holding a take that is no copy of a scalar is not read in place" $
+        Map.keys (sgCondLets (planned (condHolding False))) @?= []
+    , testCase "a conditional read after a release, lent from a sibling field, leaves the arm unreleased" $ do
+        let l = planned (condAfter True)
+        (Map.keys (sgCondLets l), sgTakes l, sgReleases l) @?= ([17], Set.empty, Set.empty)
+    , testCase "a sibling field still taken lets the take release" $
+        sgReleases (planned (condAfter False)) @?= Set.singleton 7
+    , testCase "a release derived from the takes that remain names the lets read in place" $ do
+        let pt = projectionTakes True (const True) (== intT) (const Set.empty) (const False) (seg (condAfter False))
+            cl = CondLet (Set.singleton 6) ty Set.empty (Set.singleton 6) Set.empty
+        ptReleases pt Set.empty Map.empty @?= Set.singleton 7
+        ptReleases pt (Set.singleton 6) Map.empty @?= Set.empty
+        sgReleases (settleLets pt (Set.singleton 6) Map.empty (Map.singleton 17 cl)) @?= Set.empty
+        sgReleases (settleLets pt Set.empty Map.empty (Map.singleton 17 cl)) @?= Set.singleton 7
+        sgReleases (settleLets pt (Set.singleton 6) (Map.singleton 17 (2, Set.singleton 6)) Map.empty) @?= Set.empty
+        sgReleases (settleLets pt (Set.singleton 7) Map.empty Map.empty) @?= Set.empty
+    , testCase "a cheap take that no longer releases is no take" $ do
+        let pt = projectionTakes True (const True) (== intT) keeps10 (const False) (seg sharedKept)
+            settled = settleLets pt (Set.singleton 6) Map.empty Map.empty
+        (ptTakes pt, ptCheap pt) @?= (Set.singleton 6, Set.singleton 7)
+        sgReleases (settleLets pt Set.empty Map.empty Map.empty) @?= Set.singleton 7
+        sgTakes (settleLets pt Set.empty Map.empty Map.empty) @?= Set.fromList [6, 7]
+        (sgTakes settled, sgReleases settled) @?= (Set.empty, Set.empty)
+    , testCase "each release of a planned fixture is a take, and no let read in place lends from its arm" $
+        mapM_ (\(name, sm) -> assertEqual name [] (unjustified (planned sm) sm)) corpus
+    ]
+  where
+    cpp = makeLang "cpp" "cpp"
+    planned sm = Map.findWithDefault mempty (1, False) (ppSegments (planPool (bcOwn cppBC) [seg sm]))
+    fieldK t j k = IntrinsicN t IntrCtorField NoSlot [rdV j, StrN fv "A", IntN fv k]
+    within subj lets end =
+      SerialManifold 1 cpp (ManifoldFull []) HeadManifoldFormLocalRoot
+        (nativeLetS 30 (ManN (nativeManifold 2 cpp (ManifoldFull []) (foldr (uncurry nativeLetN) end ((4, subj) : lets)))) (ReturnS (LetVarS Nothing 0)))
+    fresh4 = VariantN variantT "A" 0 [tup [IntN fv 1], tup [IntN fv 2], tup [IntN fv 3]]
+    -- let 6 binds field 0 of let 4 before the conditional let 17, one arm of
+    -- which binds let 7 to the Int field 1 and is let 6
+    condHolding cheapField =
+      within fresh4
+        [ (6, fieldK ty 4 0)
+        , (3, tup [IntN fv 9])
+        , (8, LogN fv True)
+        , (17, ifN ty (rd 8) (nativeLetN 7 (fieldK (if cheapField then intT else ty) 4 1) (rd 6)) (rd 3))
+        ]
+        (nativeLetN 20 (IntrinsicN ty IntrShow NoSlot [rd 17]) (AppExeN ty (RecCallP 9 Nothing) [NativeArgExpr (rd 20), NativeArgExpr (rd 6)]))
+    -- let 6 binds field 0 of let 4, let 7 its Int field 1; let 17, a
+    -- conditional that may be let 6, is read after let 7 where @lent@
+    condAfter lent =
+      within fresh4
+        [ (6, fieldK ty 4 0)
+        , (3, tup [IntN fv 9])
+        , (8, LogN fv True)
+        , (7, fieldK intT 4 1)
+        , (17, if lent then ifN ty (rd 8) (nativeLetN 21 (IntN fv 0) (rd 6)) (rd 3) else AppExeN ty (RecCallP 9 Nothing) [NativeArgExpr (rd 6)])
+        ]
+        (nativeLetN 20 (IntrinsicN ty IntrShow NoSlot [rd 17]) (AppExeN ty (RecCallP 9 Nothing) [NativeArgExpr (rd 20), NativeArgExpr (rd 6), NativeArgExpr (letVarN intT 7 KeptRead)]))
+    keeps10 c = if c == 10 then Set.singleton 0 else Set.empty
+    -- let 6 binds field 0 of let 5, an alias of let 4, which call 10 keeps,
+    -- and let 7 its Int field 1
+    sharedKept =
+      within fresh4
+        [ (5, rdV 4)
+        , (6, fieldK ty 5 0)
+        , (7, fieldK intT 5 1)
+        ]
+        (AppExeN ty (RecCallP 10 Nothing) [NativeArgExpr (rd 6), NativeArgExpr (letVarN intT 7 KeptRead)])
+    corpus =
+      [ ("condHolding", condHolding True)
+      , ("condHoldingKeep", condHolding False)
+      , ("condAfter", condAfter True)
+      , ("condAfterCall", condAfter False)
+      , ("sharedKept", sharedKept)
+      ]
+    unjustified l sm =
+      [ (r, "not a take") | r <- Set.toList (sgReleases l), Set.notMember r (sgTakes l) ]
+        <> [ (r, "lent from its arm")
+           | r <- Set.toList (sgReleases l)
+           , Just rhs <- [lookup r defs]
+           , Just p <- [placeOf rhs]
+           , let into = refersInto [d | d@(i, _) <- defs, i /= r, Set.notMember i (sgTakes l)] (plRoot p)
+           , from <- Map.elems (Map.map snd (sgLentLets l)) <> map clSources (Map.elems (sgCondLets l))
+           , not (Set.null (Set.intersection from into))
+           ]
+      where
+        defs = nativeLets sm
+
 -- | Each binding cap's effect through 'letBinding': one segment bound by
 -- both members, and by C++ with one cap changed.
 capCases :: TestTree
@@ -640,6 +797,16 @@ capCases =
     [ testCase "C++ copies a scalar a plan takes; Rust takes it" $ do
         cppMode 12 @?= LetCopy
         rustMode 12 @?= LetTake (TakeOne KeepArm)
+    , testCase "C++ takes a cheap field a plan takes and releases, so the arm is released (OWN-5)" $ do
+        modeOf 12 (bdBody (bindWith cppBC (onSegment 1 (\l -> l {sgReleases = Set.singleton 12}) pp) mempty sm)) @?= LetTake (TakeOne ReleaseArm)
+        modeOf 12 (bdBody (bindWith cppBC (onSegment 1 (\l -> l {sgReleases = Set.singleton 12}) pp) mempty unitSm)) @?= LetTake (TakeOne ReleaseArm)
+        modeOf 12 (bdBody (bindWith cppBC pp mempty unitSm)) @?= LetCopy
+    , testCase "C++ holds one test of cheap types, scalars and the unit, for copies and the plan" $ do
+        map (bcCopies cppBC) [intT, unitT, ty] @?= [True, True, False]
+        map (ocCheap (bcOwn cppBC)) [intT, unitT, ty] @?= [True, True, False]
+    , testCase "the C++ cheapness check names a type whose test disagrees with its spelling" $ do
+        cheapFaults "cppCheapType" cppCheapType emptyScope emptyScope [intT, unitT, ty] @?= []
+        length (cheapFaults "notCheap" (\_ _ -> False) emptyScope emptyScope [intT, unitT, ty]) @?= 2
     , testCase "C++ takes any planned take; Rust takes only an enum arm's field" $ do
         cppMode 13 @?= LetTake (TakeOne KeepArm)
         rustMode 13 @?= LetCopy
@@ -683,6 +850,7 @@ capCases =
         , (18, IntrinsicN ty IntrCtorField NoSlot [rdV 17, StrN fv "A", IntN fv 1])
         , (19, tup [rd 17, rd 4])
         ]
+    unitSm = segment [(9, tup [IntN fv 1]), (12, IntrinsicN unitT IntrCtorField NoSlot [rdV 9, StrN fv "A", IntN fv 1]), (19, tup [rd 12])]
     getOf s = PatN ty (PatGet (SelectorKey ("k", SelectorEnd) []) [] (NativeArgExpr s))
     -- manifold 2's loop starts slot 40 from parameter 10, and its continue
     -- sets the slot to a field of itself
@@ -776,6 +944,9 @@ ty = VarF fv
 handleT :: TypeF
 handleT = VarF (FV (TV "H") (CV "H"))
 
+emptyScope :: CppTypeScope
+emptyScope = CppTypeScope Map.empty Map.empty Map.empty Set.empty Set.empty Map.empty Map.empty Map.empty Map.empty Map.empty
+
 -- | The C++ binding caps of a pool whose only handle is 'handleT'.
 cppBC :: BindCaps
 cppBC = cppBindCaps (CppTypeScope Map.empty Map.empty Map.empty Set.empty Set.empty (Map.singleton (TV "H") []) Map.empty Map.empty Map.empty Map.empty)
@@ -822,6 +993,9 @@ prepared = either (error . T.unpack . T.unlines) id
 
 intT :: TypeF
 intT = VarF (FV (TV "Int") (CV "int"))
+
+unitT :: TypeF
+unitT = VarF (FV BT.unit (CV "mlc::Unit"))
 
 variantT :: TypeF
 variantT = VariantF (FV (TV "V") (CV "V")) [] [("A" :: Text, [ty, ty, ty])]

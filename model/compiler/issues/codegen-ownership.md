@@ -5,7 +5,7 @@ same name sees what was taken.
 
 - **Deciding a take walks the manifold once per candidate.** [read] Cost,
   not correctness; gap in the ownership rules (no spec item says when a
-  projection may take). `consumableProjectionLets`
+  projection may take). `projectionTakes`
   (library/Morloc/CodeGenerator/Grammars/Translator/Imperative.hs) counts
   uses and then runs `moveWalk` for each surviving candidate over the
   whole top-level body, and at every nested manifold or do-block the walk
@@ -139,3 +139,20 @@ Ownership.hs), the tree of borrowPartOf (a field of a conditional
   loop's carried ids with the native lets (`reused`), so a native let
   sharing such an id is never a borrow. No reproduction; the effect of
   each answer is not explored.
+- **A field of one arm counts a field of another arm as a sibling.**
+  [reproduced] Memory held, not correctness (OWN-5: the rest of the value
+  is released). `projectionTakes` finds a take's siblings by
+  `rootCtorField`, which names the field index and not the arm, so in
+  `match s | (C _ i) = i | (D k) = k` over `data S = C [Int] Int | D Int`
+  the take of `k` (D, field 0) is a sibling of the take of `i` (C, field
+  1) and comes after it, so `i`'s take keeps its arm and the C++ let is a
+  plain `mlc::arm(...)->f1` read: the `[Int]` lives until the subject goes
+  out of scope. With `(D _) = 0` the C arm is released (golden
+  own5-cheap-release, intEnd). Fields of different arms are never on one
+  path, so they are not siblings.
+- **A folded match on a constructor literal holds the fields it does not
+  read.** [reproduced] Memory held (OWN-5 gap: nothing says when the
+  unread fields of a value never built are released). `let t = A (mkL n)
+  () in match t | (A _ u) = f u` lowers in C++ to `std::vector<int> n =
+  mkL(...)` followed by `f(mlc::Unit{})`: the vector is computed and held,
+  unread, until the manifold returns.

@@ -73,13 +73,10 @@ records and user-mapped types copy deeply.
 - **Some captures copy a dead owned value.** [reproduced] A C++ closure that
   may cross a pool (a `MorlocClosure`, pap or staged form) copies its
   captures, since its reify thunk or stage call names them again, and a
-  `[=]` do-block thunk copies. A setter on a loop-carried record copies
-  every unchanged field each iteration, as the carried local is not among
-  the lets a setter may take (`setLoop (.(.k = j) r) (j - 1)` emits
-  `{n4.xs, n5}`: 100 copies over 100 steps, 2026-10-19). A do block
-  calling a function value copies the function's captures, and passing the
-  function to a by-value `std::function` parameter copies them again
-  (golden own-char-matchers-cpp doParam 3, doLambda 1; Rust 0).
+  `[=]` do-block thunk copies. A do block calling a function value copies
+  the function's captures, and passing the function to a by-value
+  `std::function` parameter copies them again (golden own-char-matchers-cpp
+  doParam 3, doLambda 1; Rust 0).
 - **Closure and wire paths copy what they only serialize.** [read] Rust:
   a staged closure that can cross copies each argument before its stage
   point twice per application, into the level's shared holder and into

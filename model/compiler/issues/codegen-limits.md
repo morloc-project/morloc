@@ -158,3 +158,11 @@ Generated code that a language's own tools refuse.
   field forms differ in their length (`a:3`, `a:4`). The release before the
   binder-id change refuses it too. Open: whether one conversion may serve
   forms that differ only in a length the conversion does not read.
+- [reproduced, 2026-12-11] A Rust `()` literal where the expected type is
+  an alias of the unit (`type U = ()`, then `liveV ()` with `liveV :: U ->
+  Int`, or `A ()` for `data T = A U | B Int`) is printed `<()>::None` and
+  the pool does not compile (ALIAS-1: the alias is the unit). Imperative.hs
+  `lowerNativeExprRaw` of `NullN_` tests `isUnitTypeF`, which matches only
+  `VarF` named `Unit`, so the alias's `NullN_` falls to `INullLit`. A bare
+  `()` argument at a `()` parameter builds. C++ is unaffected (`T{}`
+  spells both).

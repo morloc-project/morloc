@@ -1,0 +1,58 @@
+--' A record setter on a loop-carried record copies nothing in C++
+--'
+--' `mkL k` builds a list of 20000 + k ints and `census` counts the large
+--' allocations no builder made, so each copy of the carried record's list
+--' is one count. Each export prints 1000 times the key of the final list
+--' plus its `k`, then the copies.
+module main (setLoop, setLoopFn, setLoopRead)
+
+import root
+import root-cpp
+
+source Cpp from "counted.hpp" ("mkL", "keyL", "census")
+
+mkL :: Int -> [Int]
+keyL :: [Int] -> Int
+census :: Int -> (Int, Int)
+
+record R where
+  xs :: [Int]
+  k :: Int
+
+--' Print the final list key and k, then the copies
+result :: R -> (Int, Int)
+result r = census (1000 * keyL (.xs r) + .k r)
+
+--' Set the key of a carried record in each step
+setL :: R -> Int -> R
+setL r j
+  ? j == 0 = r
+  : setL (.(.k = j) r) (j - 1)
+
+--' The setter written in the loop step
+setLoop :: Int -> (Int, Int)
+setLoop n = result (setL {xs = mkL 1, k = 0} n)
+
+--' Set the key of a record
+setK :: Int -> R -> R
+setK j r = .(.k = j) r
+
+--' Set the key through a function in each step
+setLF :: R -> Int -> R
+setLF r j
+  ? j == 0 = r
+  : setLF (setK j r) (j - 1)
+
+--' The setter in a function the step calls
+setLoopFn :: Int -> (Int, Int)
+setLoopFn n = result (setLF {xs = mkL 1, k = 0} n)
+
+--' Set the key from the record being set in each step
+setLR :: R -> Int -> R
+setLR r j
+  ? j == 0 = r
+  : setLR (.(.k = .k r + keyL (.xs r)) r) (j - 1)
+
+--' The new value read from the record being set
+setLoopRead :: Int -> (Int, Int)
+setLoopRead n = result (setLR {xs = mkL 1, k = 0} n)

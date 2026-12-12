@@ -26,6 +26,7 @@ module Morloc.CodeGenerator.Ownership
   , freshBase
   , condLetsIn
   , SegmentLets (..)
+  , settleLets
   , SegmentPlan
   , spPool
   , segmentPlan
@@ -81,7 +82,9 @@ import Morloc.CodeGenerator.Grammars.Translator.Imperative
   , rnodeLet
   , rnodeNames
   , rnodeBinds
-  , consumableProjectionLets
+  , ProjectionTakes (..)
+  , projectionTakes
+  , ptFinalTakes
   , consumedParams
   , loopBorrowLocalsExcept
   , ownedPartLets
@@ -209,6 +212,20 @@ instance Semigroup SegmentLets where
 
 instance Monoid SegmentLets where
   mempty = SegmentLets Set.empty Set.empty Map.empty Map.empty
+
+-- | A segment's let decisions (OWN-5, OWN-10, CPP-6): its takes less the
+-- dropped ones, the releases 'ptReleases' derives from those and the lets
+-- read in place, and the lets read in place.
+settleLets :: ProjectionTakes -> Set.Set Int -> Map.Map Int (Int, Set.Set Int) -> Map.Map Int CondLet -> SegmentLets
+settleLets pt dropped lentLets condLets =
+  SegmentLets
+    { sgTakes = ptFinalTakes pt rs `Set.difference` dropped
+    , sgReleases = rs
+    , sgLentLets = lentLets
+    , sgCondLets = condLets
+    }
+  where
+    rs = ptReleases pt dropped (Map.map snd lentLets <> Map.map clSources condLets)
 
 -- | The plan of one segment: its pool's plan, its own let decisions, and
 -- the lets of a part the lent results of its native manifolds may lend
@@ -450,15 +467,12 @@ planPool caps segs =
     sms = map segmentBody segs
     -- The let decisions of one segment.
     segmentLets seg =
-      SegmentLets
-        { sgTakes = takes0 `Set.difference` (lentParts <> sourceParts)
-        , sgReleases = releases0 `Set.difference` (lentParts <> sourceParts)
-        , sgLentLets = lentLets
-        , sgCondLets = condLets
-        }
+      settleLets pt (lentParts <> sourceParts) lentLets condLets
       where
         gsms = [segmentBody seg]
-        (takes0, releases0) = consumableProjectionLets (ocTagAfterTake caps) (canTake caps) keepsAll (`Map.member` lent) seg
+        pt = projectionTakes (ocTagAfterTake caps) (canTake caps) (ocCheap caps) keepsAll (`Map.member` lent) seg
+        takes0 = ptTakes pt <> ptCheap pt
+        releases0 = ptReleases pt Set.empty Map.empty
         -- A part of a result read in place is a reference into it, not a take;
         -- nor is a part of a local a result or a conditional's value may be lent
         -- from (OWN-8, OWN-10), which the let's reads read.
@@ -508,13 +522,15 @@ planPool caps segs =
             , Set.notMember y vs
             , readsInPlace caps keepsAll y body
             ]
+        -- OWN-10
+        cheapLets = Set.fromList [i | sm <- gsms, n <- universe (RSM sm), Just (i, RN rhs, _) <- [rnodeLet n], ocCheap caps (typeFof rhs)]
         -- OWN-10: a let bound to a conditional whose every arm is a local,
         -- a part of one, or a fresh value, read in place.
         condLets =
           Map.fromList
             [ (y, cl)
             | sm <- gsms
-            , let taken = takes0 <> releases0
+            , let taken = (ptTakes pt <> releases0) `Set.difference` cheapLets
             , n <- universe (RSM sm)
             , Just (y, RN rhs@(IfN t _ _ _), body) <- [rnodeLet n]
             , Map.notMember y lentLets
@@ -1279,13 +1295,15 @@ letBinding bc sp takes seg = bindingOf
           | Set.member i (ftAlone takes) = taken (TakeOne ReleaseArm)
           | Just g <- Map.lookup i (ftGroups takes) = taken (TakeFirst g)
           | Set.member i members = taken TakeMember
+          | bcCopies bc (typeFof rhs), LetTake t@(TakeOne ReleaseArm) <- planned, takeable = taken t
           | bcCopies bc (typeFof rhs), planned /= LetCopy = Right LetCopy
           | LetLent {} <- planned = Right planned
-          | LetTake t <- planned, bcTakes bc rhs, elemsOk, owned = taken t
+          | LetTake t <- planned, takeable = taken t
           | isRef = Right LetBorrow
           | otherwise = Right LetCopy
           where
             planned = letMode sp i rhs
+            takeable = bcTakes bc rhs && elemsOk && owned
             isRef = case bcRefs bc of
               RefsOfPlan -> Set.member i refs
               RefsOfPlaces -> case planned of

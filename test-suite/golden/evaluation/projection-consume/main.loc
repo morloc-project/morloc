@@ -1,6 +1,6 @@
 -- A constructor field read from a value the frame just built may take the
 -- payload instead of copying it, but only when nothing else can read that
--- payload (consumableProjectionLets). Rust and C++ pools: a `@try` result
+-- payload (projectionTakes). Rust and C++ pools: a `@try` result
 -- projected once (taken), a subject matched twice (copied), a two-field arm
 -- (copied), and a projection inside a tail loop, where the subject is built
 -- again on every iteration. Each must compile and give the same values.
