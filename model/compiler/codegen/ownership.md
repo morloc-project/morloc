@@ -31,7 +31,7 @@ out of scope.
 
 ### OWN-2 A move happens only at a last read
 Intent: ruled 2026-10-17
-Tests: spec-own-2-1, spec-own-2-2, spec-own-2-3, spec-own-2-4, spec-own-2-5, spec-own-2-6, spec-own-2-7, spec-own-2-8, spec-own-2-9, spec-own-2-10, spec-own-2-11, spec-own-2-12, spec-own-2-13, spec-own-2-14, spec-own-2-15, spec-own-2-16, spec-own-2-17, spec-own-2-18, spec-own-2-19, spec-own-2-20
+Tests: spec-own-2-1, spec-own-2-2, spec-own-2-3, spec-own-2-4, spec-own-2-5, spec-own-2-6, spec-own-2-7, spec-own-2-8, spec-own-2-9, spec-own-2-10, spec-own-2-11, spec-own-2-12, spec-own-2-13, spec-own-2-14, spec-own-2-15, spec-own-2-16, spec-own-2-17, spec-own-2-18, spec-own-2-19, spec-own-2-20, spec-own-2-21
 Code: conforms 2026-10-18
 
 A read may move a value it owns only if no later read on its path reads
@@ -55,6 +55,18 @@ comes first and `holdP` takes `c`. A part that names a local which refers
 into the value counts as reading it, so no reference is read after the
 value moves. Parts that call into another language, or that force a
 suspension, are not reordered. Amended 2026-11-21 (tentative).
+
+A single local is such a part too (amended 2026-12-11, tentative): a
+value one step keeps more than once, each time where a copy of it is
+held (an element of a value the step builds, or an argument a manifold
+takes by value in every form), and that nothing reads after the step,
+may have all but one of those reads copied ahead of the step, each copy
+bound to a let of its own. The step's remaining read is then its last
+and moves it, so the step makes one copy fewer. Where one of the reads
+gives the value to a callee that may take it (CPP-1, RUST-5), that read
+is the one left. No copy is made ahead of a step that reads the value in
+any other way, through a local that refers into it, inside a closure,
+loop or `do` block (OWN-3), or that a loop or `do` block repeats.
 
 ### OWN-3 A read that may run more than once never moves
 Intent: ruled 2026-10-18

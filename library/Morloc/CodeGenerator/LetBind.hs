@@ -157,14 +157,15 @@ slotModesIn sm = Map.fromList (go (RSM sm))
 
 -- | Where segment @new@ binds a let or sets a loop's slots other than
 -- segment @old@ of the same shape does, each located by the manifold it is
--- in, for a @lang@ pool.
-bindDrift :: Text -> SerialManifold -> SerialManifold -> [Text]
-bindDrift lang old new
+-- in, for a @lang@ pool. The lets @exempt@ names are left out of both.
+bindDrift :: Text -> (Int -> Bool) -> SerialManifold -> SerialManifold -> [Text]
+bindDrift lang exempt old new
   | length o /= length n = [lang <> ": the rebound segment has other lets or loops than the bound one"]
   | otherwise = concat [differ a b | (a, b) <- zipSame o n]
   where
-    o = bindDecisions old
-    n = bindDecisions new
+    o = decisions old
+    n = decisions new
+    decisions sm = [d | d@(_, x) <- bindDecisions sm, either (not . exempt . fst) (const True) x]
     differ (m, a) (_, b)
       | a == b = []
       | otherwise = [lang <> maybe "" (\k -> " manifold m" <> MT.show' k) m <> ": " <> what a b]

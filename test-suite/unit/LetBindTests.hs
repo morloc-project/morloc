@@ -642,6 +642,12 @@ settleCases =
         prDrift form @?= []
     , testCase "a binding that reads last reads is reported where it changes" $
         prDrift (prepared (prepareForm planted emptyPoolPlan Nothing (seg plantedSeg))) @?= [drift]
+    , testCase "a binding is checked on the form with a kept value's copies bound" $
+        prDrift (prepared (prepareForm planted emptyPoolPlan Nothing (seg keptSeg))) @?= [drift]
+    , testCase "the lets a kept value's copies are bound to are left out of the check" $ do
+        let form = prepared (prepareForm plantedVar emptyPoolPlan Nothing (seg keptSeg))
+        [i | RN (NativeLetBN i _ (LetVarON _ 10 _ _) _) <- universeR (RSM (prBody form))] @?= [34]
+        prDrift form @?= []
     , testCase "a decided form that is no segment is a shape fault, not a drift" $
         either id (const []) (prepareForm doubled emptyPoolPlan Nothing (seg plantedSeg))
           @?= ["C++: local n10 is bound in more than one place, in manifolds m3, m2"]
@@ -672,6 +678,11 @@ settleCases =
       RNM _ -> False
       _ -> any lastRead (rnodeChildren n)
     plantedSeg = native (makeLang "cpp" "cpp") [(10, tup [IntN fv 1]), (11, tup [rd 10])] (rd 11)
+    -- let 10 kept twice in let 11, copied in manifold 2's range of fresh indices
+    keptSeg = native (makeLang "cpp" "cpp") [(10, tup [IntN fv 1]), (11, tup [rd 10, rd 10])] (rd 11)
+    -- a let is a reference where its right-hand side is a local, and a copy otherwise
+    plantedVar = cppCaps {mcBind = BindAfterParamReads (TakeModel ocaps (const True)) (\_ _ -> varBinding . segmentBody)}
+    varBinding sm = Binding (bindLets (\_ _ rhs -> case rhs of LetVarON {} -> LetBorrow; _ -> LetCopy) sm) (\_ _ -> SlotOwned) []
     -- manifold 3 takes its parameter by value and reads it last in a field let
     paramPlan = emptyPoolPlan {ppSigs = manifoldSigs (Map.singleton 3 (Set.singleton 0)) Map.empty Map.empty Map.empty}
     paramSeg =

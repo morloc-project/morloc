@@ -44,6 +44,16 @@ inline int two(const std::tuple<std::vector<int>, std::vector<int>>& t) {
     return 10 * keyL(std::get<0>(t)) + keyL(std::get<1>(t));
 }
 
+inline int three(const std::tuple<std::vector<int>, std::vector<int>, std::vector<int>>& t) {
+    return 100 * keyL(std::get<0>(t)) + 10 * keyL(std::get<1>(t)) + keyL(std::get<2>(t));
+}
+
+inline int keyLs(const std::vector<std::vector<int>>& xs) {
+    int k = 0;
+    for (const auto& x : xs) k = 10 * k + keyL(x);
+    return k;
+}
+
 inline int add2(const std::vector<int>& a, int k) { return 100 * keyL(a) + k; }
 
 template <class T> int keepAny(T t) { T u = std::move(t); (void)u; return 1; }

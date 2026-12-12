@@ -50,6 +50,10 @@ pub fn key_p(p: &Pair) -> i64 { 1000 * p.a + key_l(&p.b) }
 
 pub fn two(t: &(Chain, Chain)) -> i64 { 10 * key_l(&t.0) + key_l(&t.1) }
 
+pub fn three(t: &(Chain, Chain, Chain)) -> i64 { 100 * key_l(&t.0) + 10 * key_l(&t.1) + key_l(&t.2) }
+
+pub fn key_ls(xs: &Vec<Chain>) -> i64 { xs.iter().fold(0, |k, x| 10 * k + key_l(x)) }
+
 pub fn add2(a: &Chain, k: i64) -> i64 { 100 * key_l(a) + k }
 
 pub fn keep_any<T>(t: T) -> i64 { drop(t); 1 }

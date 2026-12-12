@@ -75,6 +75,11 @@ module Morloc.CodeGenerator.Grammars.Translator.Imperative
   , markLastReads
   , markLastReadsWith
   , markLastReadsSeeded
+  , MarkEnv (..)
+  , markEnv
+  , argReadsOf
+  , namesOf
+  , stepReads
   , markLastReadsInBody
   , markLastReadsInNative
   , namedIn

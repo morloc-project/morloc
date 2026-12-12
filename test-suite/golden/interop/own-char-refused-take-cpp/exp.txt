@@ -3,7 +3,7 @@
 --- recOnce ---
 [6,0]
 --- recTwice ---
-[33,2]
+[33,1]
 --- recRoot ---
 [3006,1]
 --- tagRead ---
@@ -11,7 +11,7 @@
 --- tagOnce ---
 [6,0]
 --- tagTwice ---
-[33,2]
+[33,1]
 --- tagRoot ---
 [6,0]
 --- condRead ---
@@ -19,7 +19,7 @@
 --- condOnce ---
 [6,1]
 --- condTwice ---
-[33,2]
+[33,1]
 --- condRoot ---
 [9,1]
 --- sharedRead ---

@@ -1,4 +1,10 @@
 --- keptTwice ---
-[33,2]
+[33,1]
 --- keptTwiceRead ---
 [3036,2]
+--- keptThrice ---
+[333,2]
+--- keptList ---
+[33,1]
+--- keptOnce ---
+[36,1]

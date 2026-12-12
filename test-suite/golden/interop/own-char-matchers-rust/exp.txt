@@ -7,9 +7,9 @@
 --- holdPair ---
 [3645,2]
 --- getLet ---
-[44,3]
+[44,2]
 --- getParam ---
-[44,3]
+[44,2]
 --- getParamOnce ---
 [5,1]
 --- nestParam ---

@@ -15,6 +15,7 @@ module Morloc.CodeGenerator.Sinks
   , planSinkCaps
   , movesAt
   , callSink
+  , appSink
   , contextSinks
   , mapReadsAt
   , mapReadsAtS

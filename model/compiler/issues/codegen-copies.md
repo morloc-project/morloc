@@ -140,14 +140,6 @@ time (an associated const) so `Option<T>` fields lend.
   forms are emitted for every such manifold; mosm's pool.cpp grows from
   343 KB to 426 KB (48 forms). Cost, not copies; a demand signal (a source
   marked as taking its argument) would prune them and needs a ruling.
-- **A value kept twice in one step is copied for every owner.** [reproduced
-  2026-12-08, C++ and Rust alike] The copies OWN-2 leaves allow one copy
-  per extra owner. `let p = mkPair n; xs = .b p in (xs, xs)` takes `xs` out
-  of `p`, then builds the tuple from two copies (C++ `std::make_tuple(n4306,
-  n4306)`, Rust `(n4306.clone(), n4306.clone())`), where one copy and one
-  move would do: OWN-2 moves by neither read of a step, so no read is the
-  move even when the value dies there. Binding one owner's copy ahead of the
-  step (EVAL-2) would let the other move.
 - **A part of a dying list literal is copied, never taken.** [reproduced
   2026-12-10, C++ and Rust alike, golden own-char-matchers-cpp/-rust] An
   element of a let-bound list literal, or a constructor field of one, that
@@ -158,9 +150,8 @@ time (an associated const) so `Option<T>` fields lend.
 - **A bracket getter's let copies the element before its uses copy it
   again.** [reproduced 2026-12-10, C++ and Rust alike, golden
   own-char-matchers-cpp/-rust getLet, getParam] `let y = .[1] xs in two (y,
-  y)` makes 3 copies: `morloc_at` returns the element by value, then each
-  tuple slot copies `y`. A borrow of the element would leave 2, a copy and
-  a move 1. `letMode.isPlace` and `borrowableStep` (Imperative.hs ~1305)
-  reject a selector with a bracket: its index is a bracket bound, and
-  `borrowableStep` accepts a getter only with no bounds. `deepVar`
-  accepts it.
+  y)` makes 2 copies: `morloc_at` returns the element by value, then one
+  tuple slot copies `y` and the other moves it (OWN-2). A borrow of the
+  element would still leave 2; a take of it from a dying list, 1. `placeOf` and the alias roots
+  (Projection.hs, `stepHasNoBounds`) reject a selector with a bracket:
+  its index is a bracket bound.

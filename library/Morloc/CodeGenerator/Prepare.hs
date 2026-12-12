@@ -30,9 +30,10 @@ import Data.Text (Text)
 import GHC.Stack (HasCallStack, callStack)
 import Morloc.CodeGenerator.Forms (FormCaps (..), SegmentForms (..), annotateModes, bindConds, demoteRefCalls, emittedForms, lentCallFaults, lentLoopIn, ownedParams, segmentForms)
 import Morloc.CodeGenerator.Grammars.Translator.Imperative (RNode (..), markLastReadsSeeded, nativeManifoldsUnder, paramReads)
+import Morloc.CodeGenerator.KeptCopies (Hoisted (..), KeptCaps (..), hoistKeptCopies)
 import Morloc.CodeGenerator.LetBind (Enclosing, bindDrift, bindLets, bindSlots, enclosedLets, letModes)
 import Morloc.CodeGenerator.Namespace
-import Morloc.CodeGenerator.Ownership (BindCaps, FieldTakes, LetPlan (..), ManifoldBinding (..), PoolPlan, SegmentPlan, letBinding, letPlan, segmentPlan, spPool, twoFormOf)
+import Morloc.CodeGenerator.Ownership (BindCaps, FieldTakes, LetPlan (..), ManifoldBinding (..), PoolPlan, SegmentPlan, freshBase, letBinding, letPlan, segmentPlan, spPool, twoFormOf)
 import Morloc.CodeGenerator.OwnershipCheck (CheckCaps (..), checkForm)
 import Morloc.CodeGenerator.SegmentShape (Segment, resegment, segmentBody, segmentOf)
 import Morloc.CodeGenerator.ReadOwn (decideForms, decideTransfers, decidedBody, validateBound)
@@ -95,7 +96,8 @@ data BindStage
 -- manifold whose by-value form it is, its segment's plan, what binding left unset
 -- ('validateBound'), the binding's conflicts, and, for a member that binds
 -- after its parameter reads, where binding the decided body again would
--- bind a let or set a loop's slots otherwise ('bindDrift').
+-- bind a let or set a loop's slots otherwise ('bindDrift'), leaving out
+-- the lets 'hoistKeptCopies' binds.
 data Prepared = Prepared
   { prBody :: SerialManifold
   , prTwin :: Maybe Int
@@ -135,19 +137,25 @@ prepareForm mc pp twin seg = do
           m1 = settle b
       Right (b, m1, m1, s, Just (bind sp groups))
   let plan = letPlan (letModes (bdBody binding))
+      mark = markLastReadsSeeded (lpAliases plan) seeds
       marked
         | mcNoMoves mc = withReads
-        | otherwise = markLastReadsSeeded (lpAliases plan) seeds withReads
+        | otherwise = mark withReads
       decided = decideReads mc pp marked
-  decidedSeg <- resegment lang seg decided
+      hoisted
+        | mcNoMoves mc = Nothing
+        | otherwise = hoistKeptCopies (KeptCaps (mcSinks mc pp) (mcCheap mc) (lpAliases plan) seeds) (freshBase pp) decided
+      emitted = maybe decided (decideReads mc pp . mark . hoBody) hoisted
+      copies = maybe Set.empty hoCopies hoisted
+  emittedSeg <- resegment lang seg emitted
   Right
     Prepared
-      { prBody = decided
+      { prBody = emitted
       , prTwin = twin
       , prSegment = sp
       , prBound = validateBound lang bound
       , prConflicts = bdConflicts binding
-      , prDrift = maybe [] (\r -> bindDrift lang decided (slotted (r decidedSeg))) rebind
+      , prDrift = maybe [] (\r -> bindDrift lang (`Set.member` copies) emitted (slotted (r emittedSeg))) rebind
       }
   where
     m0 = segmentBody seg

@@ -1,14 +1,17 @@
--- A part taken out of a let and kept twice in one step. Each export prints
--- its value and the payload copies made in the run, counted as
--- large allocations mkL did not make. keptTwice keeps the part twice; keptTwiceRead
--- also reads the root after.
-module main (keptTwice, keptTwiceRead)
+--' A part taken out of a let and kept more than once in one step
+
+-- Each export prints its value and the payload copies made in the run,
+-- counted as large allocations mkL did not make. keptTwice keeps the part twice; keptTwiceRead
+-- also reads the root after; keptThrice keeps it three times; keptList keeps
+-- it twice in a list; keptOnce keeps it twice in one step and reads it
+-- again in an earlier step.
+module main (keptTwice, keptTwiceRead, keptThrice, keptList, keptOnce)
 
 import root
 import root-cpp
 
 source Cpp from "own-char.hpp"
-  ("mkL", "keyL", "keyV", "mkPair", "keyP", "two", "census", "applyF", "add2", "keepAny")
+  ("mkL", "keyL", "keyV", "mkPair", "keyP", "two", "census", "applyF", "add2", "keepAny", "three", "keyLs")
 
 record Pair where
   a :: Int
@@ -25,9 +28,27 @@ census :: Int -> (Int, Int)
 applyF :: (Int -> Int) -> Int -> Int
 add2 :: [Int] -> Int -> Int
 keepAny :: a -> Int
+--' Key a triple of lists, one digit per list
+three :: ([Int], [Int], [Int]) -> Int
+--' Key a list of lists, one digit per list
+keyLs :: [[Int]] -> Int
 
+--' Keep a part twice in one tuple
 keptTwice :: Int -> (Int, Int)
 keptTwice n = census (two (let p = mkPair n in let xs = .b p in (xs, xs)))
 
+--' Keep a part twice, then read its root
 keptTwiceRead :: Int -> (Int, Int)
 keptTwiceRead n = census (let p = mkPair n in let xs = .b p in two (xs, xs) + keyP p)
+
+--' Keep a part three times in one tuple
+keptThrice :: Int -> (Int, Int)
+keptThrice n = census (three (let p = mkPair n in let xs = .b p in (xs, xs, xs)))
+
+--' Keep a part twice in one list
+keptList :: Int -> (Int, Int)
+keptList n = census (keyLs (let p = mkPair n in let xs = .b p in [xs, xs]))
+
+--' Keep a part twice and read it in an earlier step
+keptOnce :: Int -> (Int, Int)
+keptOnce n = census (let p = mkPair n in let xs = .b p in two (xs, xs) + keyL xs)

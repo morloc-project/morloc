@@ -58,6 +58,7 @@ import OwnershipCheckTests (ownershipCheckTests)
 import LetBindTests (letBindTests)
 import FormsTests (formsTests)
 import ReadOwnTests (readOwnTests)
+import KeptCopiesTests (keptCopiesTests)
 import SinksTests (sinksTests)
 import ProjectionTests (projectionTests)
 import VersionConstraintTests (versionConstraintTests)
@@ -73,6 +74,7 @@ unitTests =
   , letBindTests
   , formsTests
   , readOwnTests
+  , keptCopiesTests
   , sinksTests
   , recSolverTests
   , listSolverTests
