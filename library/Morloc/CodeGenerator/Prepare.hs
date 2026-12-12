@@ -22,6 +22,7 @@ module Morloc.CodeGenerator.Prepare
   , memberCheckCaps
   , SegmentLower (..)
   , lowerSegment
+  , contextTransfer
   ) where
 
 import qualified Data.Map as Map
@@ -38,7 +39,7 @@ import Morloc.CodeGenerator.PartCopies (PartCaps (..), PartCopied (..), copyBloc
 import Morloc.CodeGenerator.OwnershipCheck (CheckCaps (..), checkForm)
 import Morloc.CodeGenerator.SegmentShape (Segment, resegment, segmentBody, segmentOf)
 import Morloc.CodeGenerator.ReadOwn (decideForms, decideTransfers, decidedBody, validateBound)
-import Morloc.CodeGenerator.Sinks (SinkCaps, movesAt)
+import Morloc.CodeGenerator.Sinks (Sink (..), SinkCaps, movesAt)
 import Morloc.CodeGenerator.TakeGroups (TakeModel (..), takeGroups)
 import Morloc.Data.Doc (pretty, (<+>))
 import Morloc.Data.Zip (zipWithSame)
@@ -185,21 +186,28 @@ decideReads :: MemberCaps -> PoolPlan -> SerialManifold -> SerialManifold
 decideReads mc pp = decideTransfers (mcLang mc) (mcRefParam mc) (mcSinks mc pp) decide built
   where
     cheap = mcCheap mc
-    moves = fcMoves (mcForms mc)
     decide _ _ h t _ r s
       | h == HRef = TLend
       | movesAt s, r == LastRead, not (cheap t) = TMove
       | otherwise = TKeep
-    built _ held (NativeManifoldM _ _ _ form _) at = zipWithSame (ctx held) at (typeMofRs (manifoldContext form))
-    ctx held (s, r) (Arg i t) = case t of
-      Native tf -> transfer (moves t && not (cheap tf))
-      Function _ _ -> transfer (moves t)
-      _ -> TKeep
-      where
-        transfer mv
-          | held i == HRef = TLend
-          | mv, movesAt s, r == LastRead = TMove
-          | otherwise = TKeep
+    built _ held (NativeManifoldM _ _ _ form _) at =
+      zipWithSame (\sr a@(Arg i _) -> contextTransfer (mcForms mc) cheap (held i) sr a) at (typeMofRs (manifoldContext form))
+
+-- | The transfer of a native manifold's context argument as it is built,
+-- given how the builder holds it and its sink and mark: an argument a
+-- by-value form takes, or a capture of a closure that holds its captures
+-- (OWN-3: a capture is read once, at the build, whatever a form may take).
+contextTransfer :: FormCaps -> (TypeF -> Bool) -> Holding -> (Sink, VarRead) -> Arg TypeM -> Transfer
+contextTransfer forms cheap h (s, r) (Arg _ t) = case t of
+  Native tf -> transfer (takes && not (cheap tf))
+  Function _ _ -> transfer takes
+  _ -> TKeep
+  where
+    takes = s == SCapture || fcMoves forms t
+    transfer mv
+      | h == HRef = TLend
+      | mv, movesAt s, r == LastRead = TMove
+      | otherwise = TKeep
 
 -- | The ownership check's view of a member under plan @pp@.
 memberCheckCaps :: MemberCaps -> PoolPlan -> CheckCaps

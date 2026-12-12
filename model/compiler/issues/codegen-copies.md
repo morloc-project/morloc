@@ -72,11 +72,34 @@ records and user-mapped types copy deeply.
   capture held in shared storage, would remove one or both.
 - **Some captures copy a dead owned value.** [reproduced] A C++ closure that
   may cross a pool (a `MorlocClosure`, pap or staged form) copies its
-  captures, since its reify thunk or stage call names them again, and a
-  `[=]` do-block thunk copies. A do block calling a function value copies
-  the function's captures, and passing the function to a by-value
-  `std::function` parameter copies them again (golden own-char-matchers-cpp
-  doParam 3, doLambda 1; Rust 0).
+  captures, since its reify thunk or stage call names them again.
+- **A C++ `[=]` do-block thunk copies an owned value dead after it.**
+  [read, 2026-12-12] Reads inside a do block are never last reads (OWN-3),
+  so a thunk copies every non-cheap value it reads, even an owned one that
+  nothing reads after the block: `let v = mkL n in keep (do keyL v)`
+  deep-copies v (Cpp.hs `cppDoBlock`, CaptureCopy). Moving it in at the
+  build, as a closure capture does, would remove the copy.
+- **A closure built for every element of a list copies its payload each
+  time.** [reproduced, 2026-12-12] In golden do-capture-census-cpp and
+  -rust loopBuilt, `map (\i -> applyR (\k -> g k + i) 1) [1, 2, 3]` with
+  `g` a closure over a payload makes 3 payload copies in both languages,
+  one per element, where the closure could be shared (a Rust `Arc`, a C++
+  reference while the inner closure runs in the frame). The value is
+  correct: no build takes `g`, since a later element reads it (OWN-3).
+- **A C++ do block copies a borrowed value it captures.** [reproduced,
+  2026-12-12] A closure that holds its captures moves a local at its last
+  read (OWN-3), but a parameter the manifold borrows is copied into it,
+  even where the block is bound by a let and only run in the frame, so a
+  reference would do (OWN-3 allows a `do` block to refer to what it reads).
+  A C++ `std::function` copy is deep; a Rust closure is an `Arc`. Golden
+  do-capture-census-cpp once 1 and own-char-matchers-cpp doParam 2 (the
+  other copy there is a borrowed function passed to a by-value
+  `std::function` parameter); Rust 0. Fix shape: a by-reference capture
+  where the let's every read runs the block in the frame, no read of a
+  captured local moves while the let lives, and the block reaches no
+  sourced call, store or return; it needs an escape test over the IR and a
+  matching rule in the ownership check. doLambda's 1 is not this: its
+  function is read by a by-value parameter between the block's runs.
 - **Closure and wire paths copy what they only serialize.** [read] Rust:
   a staged closure that can cross copies each argument before its stage
   point twice per application, into the level's shared holder and into

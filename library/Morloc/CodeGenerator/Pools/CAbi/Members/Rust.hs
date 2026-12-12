@@ -92,7 +92,7 @@ import Morloc.CodeGenerator.Forms (ArgOwnRules (..), FormCaps (..), callArgOwn, 
 import Morloc.CodeGenerator.LetBind (Enclosing (..), slotModes, boundMode)
 import GHC.Stack (HasCallStack, callStack)
 import Morloc.CodeGenerator.Sinks (Sink (..), SinkCaps, callSink, planSinkCaps)
-import Morloc.CodeGenerator.ReadOwn (Holdings, holdingOf, localHoldings, transferOrFail)
+import Morloc.CodeGenerator.ReadOwn (Holdings, captureTakes, holdingOf, localHoldings, transferOrFail)
 import Morloc.CodeGenerator.SegmentShape (poolSegments, segmentBody)
 import Morloc.CodeGenerator.CallOrder (orderSegments)
 import Morloc.CodeGenerator.Prepare (BindStage (..), MemberCaps (..), SegmentLower (..), bindSegment, lowerSegment)
@@ -1347,10 +1347,7 @@ isPacketCapture (Serial _) = True
 isPacketCapture Passthrough = True
 isPacketCapture _ = False
 
--- | Copy one captured value into the tuple the closure owns: an 'Arc' clone
--- for a function value, a clone for a non-'Copy' value unless building the
--- closure is its last read in a frame that owns it (OWN-3), and a 'Copy'
--- scalar as it is.
+-- | One captured value of the tuple the closure owns (OWN-3).
 capInit :: Transfer -> Arg TypeM -> RustM MDoc
 capInit o a@(Arg i t) = do
   phs <- asks oeParentHoldings
@@ -1363,7 +1360,7 @@ capInit o a@(Arg i t) = do
   return $
     if isPacketCapture t
       then "::rustmorloc::PacketRef::new(" <> name <> ")"
-      else if rustArgIsRef t && transferOrFail "Rust" o /= TMove then deref <> ".clone()" else deref
+      else if rustArgIsRef t && not (captureTakes "Rust" t o) then deref <> ".clone()" else deref
 
 -- | How a proxy hands one of its arguments to the wire: a value is put as it
 -- is; a closure is reified first (its wire form is its origin tuple).

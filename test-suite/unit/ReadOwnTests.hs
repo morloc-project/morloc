@@ -47,6 +47,14 @@ readOwnTests =
         map (T.isInfixOf "but read") (holdingViolations "C++" (const True) (const True) (root (held [(24, TLend)]))) @?= [True]
     , testCase "a function-valued context argument is checked against its holding" $
         map (T.isInfixOf "holds a reference") (holdingViolations "C++" (const True) (const True) (root (capturing TMove))) @?= [True]
+    , testCase "a closure takes a native or function capture whose read moves" $
+        [ captureTakes "C++" t o
+        | t <- [Native ty0, Function [Native ty0] (Native ty0)]
+        , o <- [TMove, TKeep, TLend]
+        ]
+          @?= [True, False, False, True, False, False]
+    , testCase "a closure never takes a serialized capture" $
+        map (captureTakes "C++" (Serial ty0)) [TMove, TUnset] @?= [False, False]
     , testCase "a manifold the check is not asked about is skipped" $
         holdingViolations "C++" (const True) (/= 5) (root (held [(20, TMove)])) @?= []
     , testCase "spec-own-12-1" $

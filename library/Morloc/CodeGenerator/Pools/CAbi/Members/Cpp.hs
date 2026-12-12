@@ -91,7 +91,7 @@ import Morloc.CodeGenerator.SegmentShape (Segment, poolSegments, segmentBody)
 import Morloc.CodeGenerator.CallOrder (orderSegments)
 import Morloc.CodeGenerator.Prepare (BindStage (..), MemberCaps (..), Prepared (..), SegmentLower (..), bindSegment, lowerSegment)
 import Morloc.CodeGenerator.Sinks (SinkCaps, planSinkCaps)
-import Morloc.CodeGenerator.ReadOwn (readTransfer, transferOrFail)
+import Morloc.CodeGenerator.ReadOwn (captureTakes, readTransfer, transferOrFail)
 import Morloc.CodeGenerator.GenDefs (DataDef (..), Disagreement (..), Extras (..), GenDef (..), extraDefs, noExtras, typeNamesIn, carriedTemplateArgs, dataDefs, dataNamesIn, nativeDataParams, RecordUse, disagreements, fieldDiffersText, inPoolSerialASTs, placeTypes, genDefs, instantiate, nativeParam, nativeParams, paramOf, recordUses, depNamespaces, nameRoot)
 import qualified Morloc.CodeGenerator.Platform as P
 import qualified Morloc.CodeGenerator.SystemConfig as SC
@@ -2121,8 +2121,8 @@ PROPAGATE_ERROR(errmsg)|]
                   return [idoc|mlc_pap_sig<#{sig}>::make(std::bind(#{bindArgs}), #{midDoc}, #{reifyThunk}, "cpp", #{schemas})|]
               | otherwise ->
                   return [idoc|MorlocClosure<#{sig}>{ std::bind(#{bindArgs}), #{midDoc}, #{reifyThunk} }|]
-            -- A closure that never crosses: a lambda holding copies of its
-            -- captures (OWN-3), whose own type lets a higher-order call
+            -- A closure that never crosses: a lambda holding its captures
+            -- (OWN-3), whose own type lets a higher-order call
             -- inline the manifold, where a std::bind of a function pointer
             -- is called through the pointer. It forwards what it is given,
             -- as std::bind does, so a by-value form takes an rvalue (OWN-7).
@@ -2140,8 +2140,11 @@ PROPAGATE_ERROR(errmsg)|]
                   call = callee <> tupled (caps ++ forwarded)
               return [idoc|[#{captureList}](#{paramList}) -> decltype(auto) { return #{call}; }|]
       where
-        capture (a@(Arg _ (Native _)), o) = return (fromMaybe ((argNamer cppLocals) a) (cppMove o ((argNamer cppLocals) a)))
-        capture (a, _) = return ((argNamer cppLocals) a)
+        capture (a@(Arg _ t), o)
+          | captureTakes "C++" t o = return ("std::move(" <> name <> ")")
+          | otherwise = return name
+          where
+            name = (argNamer cppLocals) a
 
     -- The wire-side type of a value being taken apart for sending or rebuilt
     -- after receiving: a record that is taken apart or rebuilt (it holds a

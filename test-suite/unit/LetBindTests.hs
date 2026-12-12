@@ -22,7 +22,8 @@ import Morloc.CodeGenerator.Ownership (BindCaps (..), CondLet (..), FieldTakes (
 import Morloc.CodeGenerator.OwnershipCheck (checkNative)
 import Morloc.CodeGenerator.Pools.CAbi.Members.Cpp (CppTypeScope (..), cheapFaults, cppBindCaps, cppCheapType, cppMemberCapsOf)
 import Morloc.CodeGenerator.Grammars.Translator.Imperative (ProjectionTakes (..), RNode (..), projectionTakes, moveWalk, refersInto, rnodeChildren, rnodeNames)
-import Morloc.CodeGenerator.Prepare (Binding (..), BindStage (..), MemberCaps (..), Prepared (..), SegmentLower (..), bindSegment, lowerSegment, memberCheckCaps, prepareForm)
+import Morloc.CodeGenerator.Prepare (Binding (..), BindStage (..), MemberCaps (..), Prepared (..), SegmentLower (..), bindSegment, contextTransfer, lowerSegment, memberCheckCaps, prepareForm)
+import Morloc.CodeGenerator.Sinks (Sink (..))
 import Morloc.CodeGenerator.OwnershipCheck (checkForm)
 import Morloc.CodeGenerator.Projection (Place (..), placeOf)
 import Morloc.CodeGenerator.CallOrder (orderCallArgs, orderSegments)
@@ -898,6 +899,13 @@ capCases =
     , testCase "the C++ cheapness check names a type whose test disagrees with its spelling" $ do
         cheapFaults "cppCheapType" cppCheapType emptyScope emptyScope [intT, unitT, ty] @?= []
         length (cheapFaults "notCheap" (\_ _ -> False) emptyScope emptyScope [intT, unitT, ty]) @?= 2
+    , testCase "a C++ closure capture moves a function value at its last read (OWN-3)" $ do
+        let at sr = contextTransfer (mcForms cppMember) (mcCheap cppMember) HValue sr (Arg 1 fnT)
+        map at [(SCapture, LastRead), (SCapture, KeptRead), (SKeep, LastRead)] @?= [TMove, TKeep, TKeep]
+        contextTransfer (mcForms cppMember) (mcCheap cppMember) HRef (SCapture, LastRead) (Arg 1 fnT) @?= TLend
+    , testCase "a C++ closure capture moves a value at its last read, not a scalar" $
+        [contextTransfer (mcForms cppMember) (mcCheap cppMember) HValue (SCapture, LastRead) (Arg 1 (Native t)) | t <- [ty, intT]]
+          @?= [TMove, TKeep]
     , testCase "C++ takes any planned take; Rust takes only an enum arm's field" $ do
         cppMode 13 @?= LetTake (TakeOne KeepArm)
         rustMode 13 @?= LetCopy
@@ -921,6 +929,8 @@ capCases =
     ]
   where
     rcaps = OwnCaps {ocCheap = const False, ocTagAfterTake = False, ocLends = const True, ocSharedTakes = False, ocTakesElems = False, ocGivesToSources = False}
+    cppMember = cppMemberCapsOf emptyScope (const True) False
+    fnT = Function [Native intT] (Native intT)
     cppMode i = modeOf i (bdBody (bindWith cppBC pp mempty sm))
     rustMode i = modeOf i (bdBody (bindWith (rustBindCaps rcaps) pp mempty sm))
     pp = takesAt [(1, i) | i <- [12, 13, 15, 16, 18]] emptyPoolPlan

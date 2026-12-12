@@ -19,6 +19,7 @@ module Morloc.CodeGenerator.ReadOwn
   , decideTransfers
   , readTransfer
   , transferOrFail
+  , captureTakes
   , unsetReads
   , validateBound
   , validateDecided
@@ -189,6 +190,17 @@ holdingViolations lang refParam inBody sm = go (RSM sm)
 transferOrFail :: (HasCallStack) => Text -> Transfer -> Transfer
 transferOrFail lang TUnset = error (T.unpack (render (compilerBugMsg callStack (pretty lang <+> "read has no ownership decision" <> "; unreachable after validateDecided"))))
 transferOrFail _ o = o
+
+-- | Whether a closure's capture takes its value at the build (OWN-3): a
+-- native or function value whose read there moves. Any other capture holds
+-- a copy, or is a serialized pointer.
+captureTakes :: HasCallStack => Text -> TypeM -> Transfer -> Bool
+captureTakes lang t o = case t of
+  Native _ -> moves
+  Function _ _ -> moves
+  _ -> False
+  where
+    moves = transferOrFail (lang <> " closure capture") o == TMove
 
 -- | The locals of the reads under a segment with no decision.
 unsetReads :: SerialManifold -> [Int]
