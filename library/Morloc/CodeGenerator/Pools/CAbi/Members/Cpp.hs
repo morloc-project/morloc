@@ -2721,6 +2721,7 @@ cppMemberCapsOf sc lambda noMoves =
     , mcTagAfterTake = ocTagAfterTake (cppCapsOf sc)
     , mcRefParam = cppRefParam
     , mcCheap = cheap
+    , mcShallow = cppShallowType sc
     , mcSinks = \pp -> cppSinkCaps pp lambda
     , mcArgOwn = cppArgOwnOf sc
     , mcNoMoves = noMoves
@@ -2729,6 +2730,20 @@ cppMemberCapsOf sc lambda noMoves =
   where
     cheap = cppCheapType sc
 
+-- | The types whose copy shares what they hold (OWN-6, CPP-6).
+cppShallowType :: CppTypeScope -> TypeF -> Bool
+cppShallowType sc t = case t of
+  VariantF {} -> True
+  EnumF {} -> True
+  OptionalF {} -> True
+  RecF {} -> True
+  FunF {} -> True
+  _ -> cppHandleType sc t || maybe False (`Set.member` ctsDataNames sc) (recordNameOf t)
+
+-- | Whether a type is a self-referential record (CPP-6).
+cppHandleType :: CppTypeScope -> TypeF -> Bool
+cppHandleType sc t = maybe False (`Map.member` ctsHandles sc) (recordNameOf t)
+
 -- | The C++ binding caps (OWN-5, OWN-6, CPP-6).
 cppBindCaps :: CppTypeScope -> BindCaps
 cppBindCaps sc =
@@ -2736,7 +2751,7 @@ cppBindCaps sc =
     { bcOwn = cppCapsOf sc
     , bcCopies = cppCheapType sc
     , bcTakes = const True
-    , bcHandle = \t -> maybe False (`Map.member` ctsHandles sc) (recordNameOf t)
+    , bcHandle = cppHandleType sc
     , bcRefs = RefsOfPlaces
     }
 

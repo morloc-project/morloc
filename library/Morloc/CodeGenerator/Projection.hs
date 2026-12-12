@@ -24,6 +24,9 @@ module Morloc.CodeGenerator.Projection
   , stepHasNoBounds
   , PStep (..)
   , placeStep
+  , PKey (..)
+  , pathKeys
+  , pathsOverlap
   , Place (..)
   , placeOf
   , TakeShape (..)
@@ -125,6 +128,32 @@ placeStep st = case stepKind st of
   StepCtor n i -> Just (PCtor n i)
   StepElem i -> Just (PElem i)
   StepGet {} -> PField <$> stepGetPath st
+
+-- | One key of a path: a field of a tuple or record, a field of a
+-- constructor's arm, or a list element.
+data PKey
+  = KField (Either Int Text)
+  | KCtor Text Integer
+  | KElem Integer
+  deriving (Show, Eq, Ord)
+
+-- | The keys a path reads, one per field, so that a getter of a field of a
+-- field and two getters in turn have the same keys.
+pathKeys :: [PStep] -> [PKey]
+pathKeys = concatMap keys
+  where
+    keys st = case st of
+      PField ks -> map KField ks
+      PCtor n i -> [KCtor n i]
+      PElem i -> [KElem i]
+
+-- | Whether two paths from one root may reach a common part: the keys of
+-- one are a prefix of the keys of the other.
+pathsOverlap :: [PStep] -> [PStep] -> Bool
+pathsOverlap a b = ka `isPrefixOf` kb || kb `isPrefixOf` ka
+  where
+    ka = pathKeys a
+    kb = pathKeys b
 
 -- | An exact part of a variable: the variable, its kind and type, and the
 -- steps from it outward, each with the expression that takes it.

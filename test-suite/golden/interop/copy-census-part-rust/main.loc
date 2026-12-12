@@ -1,0 +1,149 @@
+-- A part of a value bound by a let while the value is later kept whole.
+-- Each export prints its value and the payload copies made in the run,
+-- counted as clones of a payload. copy-census-part-cpp
+-- holds the same shapes.
+--
+--   partRec partList partTuple partNested partParam
+--                     a record, list, tuple or nested tuple part borrowed
+--                     while the root is kept, the part read after: the
+--                     part is copied and the root moves (partParam in its
+--                     by-value form, which map does not call)
+--   partGive          a record field borrowed while the record is given to
+--                     a sourced function, which may take it by reference
+--   shallowRoot shallowStep
+--                     the same where the root, or a value on the path to
+--                     the part, is a `data` value whose copy shares it
+--   partKept          the part kept and the root only read
+--   condOne condBoth  the root kept in one arm, or in both
+--   condLate          the root kept in one arm of a conditional after the
+--                     part's let, the part read after the conditional
+--   handleRoot        a field of a self-referential record borrowed while
+--                     the record is kept: copying the record shares its
+--                     fields, so the field stays borrowed
+--   deadBorrow        two fields borrowed, one read only before the record
+--                     is kept: only the field read after it is copied
+--' Part copies made so that a value kept whole can move
+module main
+  ( partRec, partList, partTuple, partNested, partParam
+  , partGive, shallowRoot, shallowStep, partKept, condOne, condBoth, condLate
+  , handleRoot, deadBorrow
+  )
+
+import root
+import root-rust
+
+source Rust from "part-copy.rs"
+  ( "mk_l" as mkL, "key_l" as keyL, "mk_pair" as mkPair, "key_p" as keyP, "add2", "census", "held", "keep_given" as keepGive )
+
+record Pair where
+  b :: Chain
+  c :: Chain
+record Rust => Pair = "Pair"
+
+record Tree where
+  label :: Chain
+  kids :: [Tree]
+
+--' Build a payload of the given key
+mkL :: Int -> Chain
+--' The key of a payload
+keyL :: Chain -> Int
+--' Build a pair of payloads
+mkPair :: Int -> Pair
+--' The keys of a pair
+keyP :: Pair -> Int
+--' Combine a payload's key with a number
+add2 :: Chain -> Int -> Int
+--' The value and the copies made so far
+census :: Int -> (Int, Int)
+--' The number held beside a value
+held :: (a, Int) -> Int
+
+--' Hold a value in a tuple
+keepAny :: a -> Int
+keepAny x = held (x, 1)
+
+--' Take a pair and drop it
+keepGive :: Pair -> Int
+
+data Chain = End | Link Int Chain
+data Rust => Chain = "Chain"
+
+data Holder = Hold Chain
+data Res = Bad Str | Good Chain
+
+--' A data value holding a payload when the key is positive
+res :: Int -> Res
+res k = ? k > 0 = Good (mkL k) : Bad "none"
+
+--' A record field borrowed while the record is kept
+partRec :: Int -> (Int, Int)
+partRec n = census (let p = mkPair n in let xs = .b p in add2 xs (keepAny p))
+
+--' A list element borrowed while the list is kept
+partList :: Int -> (Int, Int)
+partList n = census (let xss = [mkL n, mkL (n + 1)] in match xss | [a, _] = add2 a (keepAny xss) | _ = 0)
+
+--' A tuple field borrowed while the tuple is kept
+partTuple :: Int -> (Int, Int)
+partTuple n = census (let t = (mkL n, mkL (n + 1)) in let y = .0 t in add2 y (keepAny t))
+
+--' A field of a field borrowed while the outer tuple is kept
+partNested :: Int -> (Int, Int)
+partNested n = census (let t = ((mkL n, mkL (n + 1)), mkL (n + 2)) in let y = .0.0 t in add2 y (keepAny t))
+
+--' The first element's key, the list kept
+pList :: [Chain] -> Int
+pList xss = match xss | [a, _] = add2 a (keepAny xss) | _ = 0
+
+--' A list element of a parameter borrowed while the list is kept
+partParam :: Int -> (Int, Int)
+partParam n = census (sum (map pList [[mkL n, mkL (n + 1)], []]))
+
+--' A record field borrowed while the record is given away
+partGive :: Int -> (Int, Int)
+partGive n = census (let p = mkPair n in let xs = .b p in add2 xs (keepGive p))
+
+--' A field of a data value borrowed while the value is kept
+shallowRoot :: Int -> (Int, Int)
+shallowRoot n = census (let r = res n in match r | (Good v) = add2 v (keepAny r) | (Bad _) = 0)
+
+--' A field of a data element borrowed while the list is kept
+shallowStep :: Int -> (Int, Int)
+shallowStep n = census (
+  let hs = [Hold (mkL n), Hold (mkL (n + 1))]
+  in match hs | [Hold a, _] = add2 a (keepAny hs) | _ = 0)
+
+--' A record field kept while the record is only read
+partKept :: Int -> (Int, Int)
+partKept n = census (let p = mkPair n in let xs = .b p in keyP p + keepAny xs)
+
+--' A record field borrowed while one arm keeps the record
+condOne :: Int -> (Int, Int)
+condOne n = census (let p = mkPair n in let xs = .b p in ? n > 0 = add2 xs (keepAny p) : keyL xs)
+
+--' A record field borrowed while both arms keep the record
+condBoth :: Int -> (Int, Int)
+condBoth n = census (let p = mkPair n in let xs = .b p in ? n > 0 = add2 xs (keepAny p) : add2 xs (keepAny p) + 1)
+
+--' A record field borrowed before a conditional one arm of which keeps the record
+condLate :: Int -> (Int, Int)
+condLate n = census (let p = mkPair n in let xs = .b p in (? n > 0 = keepAny p : keyP p) + keyL xs)
+
+--' A tree of one node labeled with a payload
+mkTree :: Int -> Tree
+mkTree n = {label = mkL n, kids = []}
+
+--' A field of a self-referential record borrowed while the record is kept
+handleRoot :: Int -> (Int, Int)
+handleRoot n = census (let t = mkTree n in let xs = .label t in add2 xs (keepAny t))
+
+--' A field borrowed while the record is kept, another read only before
+deadBorrow :: Int -> (Int, Int)
+deadBorrow n = census (
+  let p = mkPair n
+  in let xs = .b p
+  in let ys = .c p
+  in let z = keyL ys
+  in let k = keepAny p
+  in add2 xs (k + z))

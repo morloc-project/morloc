@@ -59,6 +59,7 @@ import LetBindTests (letBindTests)
 import FormsTests (formsTests)
 import ReadOwnTests (readOwnTests)
 import KeptCopiesTests (keptCopiesTests)
+import PartCopiesTests (partCopiesTests)
 import SinksTests (sinksTests)
 import ProjectionTests (projectionTests)
 import VersionConstraintTests (versionConstraintTests)
@@ -75,6 +76,7 @@ unitTests =
   , formsTests
   , readOwnTests
   , keptCopiesTests
+  , partCopiesTests
   , sinksTests
   , recSolverTests
   , listSolverTests

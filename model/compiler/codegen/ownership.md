@@ -102,7 +102,7 @@ branch may still read it.
 
 ### OWN-5 Projecting from a moved value moves the field
 Intent: ruled 2026-10-17
-Tests: spec-own-5-1, spec-own-5-2, spec-own-5-3, spec-own-5-4
+Tests: spec-own-5-1, spec-own-5-2, spec-own-5-3, spec-own-5-4, spec-own-5-5
 Code: conforms 2026-10-17
 
 When a constructor field, a record field or a tuple field is read from a
@@ -110,7 +110,8 @@ value at that value's last read, the field is moved out instead of copied,
 and the rest of the value is released. So is a part read from a part moved out this
 way, and in Rust a list element read from a list at its last read; in C++
 a constructor field of such an element is taken from its arm in place,
-and another field of the value a field was taken from may still be read. This holds for a native type with its own
+and another field of the value a field was taken from may still be read
+(a part holding the taken field, or held in it, is not another field). This holds for a native type with its own
 destructor, as EVAL-7 allows: the value's own destructor does not run, and
 each field is released as its own value. A Rust struct mapped to a record
 therefore holds exactly the record's fields; a program whose struct holds
@@ -120,8 +121,8 @@ for all but one of those reads.
 
 ### OWN-6 A loop that only walks what it was lent borrows it
 Intent: ruled 2026-10-17
-Tests: spec-own-6-1, spec-own-6-2, spec-own-6-3, spec-own-6-4, spec-own-6-5, spec-own-6-6, spec-own-6-7, spec-own-6-8, spec-own-6-9, spec-own-6-10, spec-own-6-11, spec-own-6-12, spec-own-6-13, spec-own-6-14, spec-own-6-15, spec-own-6-16, spec-own-6-17, spec-own-6-18, spec-own-6-19
-Code: conforms 2026-10-17
+Tests: spec-own-6-1, spec-own-6-2, spec-own-6-3, spec-own-6-4, spec-own-6-5, spec-own-6-6, spec-own-6-7, spec-own-6-8, spec-own-6-9, spec-own-6-10, spec-own-6-11, spec-own-6-12, spec-own-6-13, spec-own-6-14, spec-own-6-15, spec-own-6-16, spec-own-6-17, spec-own-6-18, spec-own-6-19, spec-own-6-20
+Code: conforms 2026-12-12
 
 A value a tail loop carries is a borrow, not a copy, when it starts from a
 value the loop's manifold borrows and every iteration replaces it with that
@@ -135,6 +136,32 @@ value that is not taken there is read in place, and copied only where a
 value is kept. Walking a borrowed structure then
 copies none of it, however deep it is. A carried value that some iteration
 replaces with a value it builds is owned, and starts from a copy.
+
+A let bound to a part of a local the frame holds is a copy instead
+(amended 2026-12-11, tentative) where the borrow is what keeps a later
+read that copies the whole local from being its last: the part is copied
+at the let, and that read moves the local (OWN-2). Such a read is an
+element of a value built, an argument a manifold takes by value in every
+form, a capture of a closure that holds its captures, or a setter's
+receiver or new value; a whole argument of a sourced call is not, since
+the callee may take it by reference (CPP-1, RUST-5). Each such read is
+decided on its own. The lets copied for it are every let that refers into
+the local directly and is read, itself or through a local that refers
+into it, in the read's step or after it. This is done only where the read
+lies on each such let's body outside every conditional's arm; where every
+other local read there that refers into the local does so only through
+one of those lets; where the read would be the local's last were those
+lets copies; where no value on the path from the local to a part, the
+local included, is one whose copy shares what it holds (a `data` value,
+an optional, a back-reference, a function value or a self-referential
+record); where the parts are disjoint (no one's keys, a field of a field
+counted as two keys, are a prefix of another's); and where the parts'
+copies allocate less than the local's would, which parts holding between
+them every field of the local that allocates do not (a list's own storage
+is in no part). Otherwise each of those lets stays a borrow, so the local
+is copied as before and no read makes more copies. A let a lent result or
+a conditional's value may lend from or lend a part of (OWN-8, OWN-10)
+stays a borrow.
 
 ### OWN-7 A function that keeps an argument takes it from its caller
 Intent: ruled 2026-11-21

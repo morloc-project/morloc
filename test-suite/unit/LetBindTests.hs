@@ -648,6 +648,10 @@ settleCases =
         let form = prepared (prepareForm plantedVar emptyPoolPlan Nothing (seg keptSeg))
         [i | RN (NativeLetBN i _ (LetVarON _ 10 _ _) _) <- universeR (RSM (prBody form))] @?= [34]
         prDrift form @?= []
+    , testCase "the lets a part copy rebinds are left out of the check" $ do
+        let form = prepared (prepareForm placeBorrow emptyPoolPlan Nothing (seg partSeg))
+        [i | RN (NativeLetBN i (Bind LetCopy) PatN {} _) <- universeR (RSM (prBody form))] @?= [11]
+        prDrift form @?= []
     , testCase "a decided form that is no segment is a shape fault, not a drift" $
         either id (const []) (prepareForm doubled emptyPoolPlan Nothing (seg plantedSeg))
           @?= ["C++: local n10 is bound in more than one place, in manifolds m3, m2"]
@@ -697,6 +701,13 @@ settleCases =
         ]
         (rd 40)
     armOf j k = IntrinsicN ty IntrCtorField NoSlot [rdV j, StrN fv "A", IntN fv k]
+    -- a let is a reference where its right-hand side is a place
+    placeBorrow = cppCaps {mcBind = BindAfterParamReads (TakeModel ocaps (const True)) (\_ _ -> placeBinding . segmentBody)}
+    placeBinding sm = Binding (bindLets (\_ _ rhs -> if isJust (placeOf rhs) then LetBorrow else LetCopy) sm) (\_ _ -> SlotOwned) []
+    -- let 11 borrows a field of let 10, which a tuple then holds
+    partSeg = native (makeLang "cpp" "cpp") [(10, TupleN pairV [IntN fv 1, IntN fv 2]), (11, PatN ty (PatGet (SelectorIdx (0, SelectorEnd) []) [] (NativeArgExpr (letVarN (AppF (VarF pairV) [TyA ty, TyA ty]) 10 KeptRead)))), (12, tup [rd 10])] (sourced [rd 11, rd 12])
+    pairV = FV (TV "Tuple2") (CV "std::tuple")
+    sourced xs = AppExeN ty (SrcCallP (Written 0) (Source (SrcName "f") (makeLang "cpp" "cpp") Nothing (EV "f") Nothing [] [] False False False)) (map NativeArgExpr xs)
     universeR n = n : concatMap universeR (rnodeChildren n)
     drift = "C++ manifold m2: let n11 is bound Bind LetCopy but rebinds Bind LetBorrow"
     native lang lets end =

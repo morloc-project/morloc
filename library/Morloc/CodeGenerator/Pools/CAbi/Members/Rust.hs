@@ -3206,6 +3206,8 @@ rustMemberCaps m0x = do
   cscope <- CMS.gets rsCScope
   noMoves <- CMS.gets rsNoMoves
   userArms <- CMS.gets rsUserArms
+  handles <- CMS.gets rsHandles
+  dataNames <- CMS.gets rsDataNames
   let variants = Set.fromList [t | (_, rhs) <- nativeLets m0x, t@(VariantF {}) <- fieldTypes rhs]
   generated <- Set.fromList . map fst . filter snd <$> mapM (\t -> do ty <- rustTypeOf t; return (t, isNothing (Map.lookup (render ty) userArms))) (Set.toList variants)
   argOwn <- rustArgOwnM
@@ -3217,11 +3219,22 @@ rustMemberCaps m0x = do
       , mcTagAfterTake = ocTagAfterTake caps
       , mcRefParam = rustArgIsRef
       , mcCheap = rustIsCopy
+      , mcShallow = rustShallowType handles dataNames
       , mcSinks = rustSinkCaps
       , mcArgOwn = argOwn
       , mcNoMoves = noMoves
       , mcBind = BindAfterParamReads (TakeModel caps (`Set.member` generated)) (bindSegment (rustBindCaps caps))
       }
+
+-- | The types whose copy shares what they hold (OWN-6, GEN-1, RUST-4).
+rustShallowType :: Set.Set TVar -> Set.Set TVar -> TypeF -> Bool
+rustShallowType handles dataNames t = case t of
+  VariantF {} -> True
+  EnumF {} -> True
+  OptionalF {} -> True
+  RecF {} -> True
+  FunF {} -> True
+  _ -> isHandleType handles t || maybe False (`Set.member` dataNames) (recordNameOf t)
 
 -- | The Rust binding caps (OWN-5, OWN-6); 'rustTakeOne' prints the takes.
 rustBindCaps :: OwnCaps -> BindCaps

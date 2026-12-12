@@ -33,7 +33,8 @@ import Morloc.CodeGenerator.Grammars.Translator.Imperative (RNode (..), markLast
 import Morloc.CodeGenerator.KeptCopies (Hoisted (..), KeptCaps (..), hoistKeptCopies)
 import Morloc.CodeGenerator.LetBind (Enclosing, bindDrift, bindLets, bindSlots, enclosedLets, letModes)
 import Morloc.CodeGenerator.Namespace
-import Morloc.CodeGenerator.Ownership (BindCaps, FieldTakes, LetPlan (..), ManifoldBinding (..), PoolPlan, SegmentPlan, freshBase, letBinding, letPlan, segmentPlan, spPool, twoFormOf)
+import Morloc.CodeGenerator.Ownership (BindCaps, FieldTakes, LetPlan (..), ManifoldBinding (..), PoolPlan, SegmentPlan, freshBase, lendingLets, letBinding, letPlan, segmentPlan, spPool, twoFormOf)
+import Morloc.CodeGenerator.PartCopies (PartCaps (..), PartCopied (..), copyBlockingParts)
 import Morloc.CodeGenerator.OwnershipCheck (CheckCaps (..), checkForm)
 import Morloc.CodeGenerator.SegmentShape (Segment, resegment, segmentBody, segmentOf)
 import Morloc.CodeGenerator.ReadOwn (decideForms, decideTransfers, decidedBody, validateBound)
@@ -46,15 +47,17 @@ import Morloc.Monad (compilerBugMsg)
 -- | What a member decides its own way: its name; what its manifolds take by
 -- value ('FormCaps'); whether a tag test may follow a take
 -- ('Morloc.CodeGenerator.Ownership.ocTagAfterTake'); which parameters it
--- takes by reference; the types whose reads never move; the sinks of a
--- form under a plan; how a call hands over each argument (OWN-7); whether
--- moves are off; and how it binds lets.
+-- takes by reference; the types whose reads never move; the types whose
+-- copy shares what they hold; the sinks of a form under a plan; how a call
+-- hands over each argument (OWN-7); whether moves are off; and how it binds
+-- lets.
 data MemberCaps = MemberCaps
   { mcLang :: Text
   , mcForms :: FormCaps
   , mcTagAfterTake :: Bool
   , mcRefParam :: TypeM -> Bool
   , mcCheap :: TypeF -> Bool
+  , mcShallow :: TypeF -> Bool
   , mcSinks :: PoolPlan -> SinkCaps
   , mcArgOwn :: CallArg -> ArgOwn
   , mcNoMoves :: Bool
@@ -97,7 +100,7 @@ data BindStage
 -- ('validateBound'), the binding's conflicts, and, for a member that binds
 -- after its parameter reads, where binding the decided body again would
 -- bind a let or set a loop's slots otherwise ('bindDrift'), leaving out
--- the lets 'hoistKeptCopies' binds.
+-- the lets 'copyBlockingParts' rebinds and 'hoistKeptCopies' binds.
 data Prepared = Prepared
   { prBody :: SerialManifold
   , prTwin :: Maybe Int
@@ -136,17 +139,22 @@ prepareForm mc pp twin seg = do
       let b = bind sp groups withParams
           m1 = settle b
       Right (b, m1, m1, s, Just (bind sp groups))
-  let plan = letPlan (letModes (bdBody binding))
-      mark = markLastReadsSeeded (lpAliases plan) seeds
+  let aliasesOf = lpAliases . letPlan . letModes
+      markAs f = markLastReadsSeeded (aliasesOf f) seeds f
       marked
         | mcNoMoves mc = withReads
-        | otherwise = mark withReads
+        | otherwise = markAs withReads
       decided = decideReads mc pp marked
+      redecide = decideReads mc pp . markAs
+      parted
+        | mcNoMoves mc = Nothing
+        | otherwise = copyBlockingParts (PartCaps (mcSinks mc pp) (mcCheap mc) (mcShallow mc) (lendingLets sp) seeds aliasesOf redecide) decided
+      decided' = maybe decided pcBody parted
       hoisted
         | mcNoMoves mc = Nothing
-        | otherwise = hoistKeptCopies (KeptCaps (mcSinks mc pp) (mcCheap mc) (lpAliases plan) seeds) (freshBase pp) decided
-      emitted = maybe decided (decideReads mc pp . mark . hoBody) hoisted
-      copies = maybe Set.empty hoCopies hoisted
+        | otherwise = hoistKeptCopies (KeptCaps (mcSinks mc pp) (mcCheap mc) (aliasesOf decided') seeds) (freshBase pp) decided'
+      emitted = maybe decided' (redecide . hoBody) hoisted
+      copies = maybe Set.empty hoCopies hoisted <> maybe Set.empty pcLets parted
   emittedSeg <- resegment lang seg emitted
   Right
     Prepared

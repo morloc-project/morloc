@@ -34,6 +34,7 @@ module Morloc.CodeGenerator.Ownership
   , armLend
   , condLendOf
   , condParts
+  , lendingLets
   , armValue
   , unrenderedArm
   , leafLends
@@ -345,6 +346,21 @@ condLendOf e = case e of
 -- conditional let's, or the lent result's of a native manifold in it.
 condParts :: SegmentPlan -> Set.Set Int
 condParts sp = Set.unions (spLentParts sp : map clParts (condLetsIn sp))
+
+-- | The lets of a segment a lent result or a conditional's value may lend
+-- from or lend a part of, and the lets that hold such a value (OWN-8,
+-- OWN-10).
+lendingLets :: SegmentPlan -> Set.Set Int
+lendingLets sp =
+  Set.unions
+    [ condParts sp
+    , Map.keysSet (sgCondLets lets)
+    , Map.keysSet (sgLentLets lets)
+    , Set.unions (map clSources (Map.elems (sgCondLets lets)))
+    , Set.unions (map snd (Map.elems (sgLentLets lets)))
+    ]
+  where
+    lets = spLets sp
 
 -- | The conditional lets of a segment.
 condLetsIn :: SegmentPlan -> [CondLet]

@@ -147,6 +147,24 @@ time (an associated const) so `Option<T>` fields lend.
   listFresh 1 copy, holdFresh 2, holdPair 2, where 0 would do. OWN-5
   takes a list element only through `getterOf`, and a field of a list
   element is keyed by its field index alone.
+- **A root given to a sourced call while a part of it is borrowed is copied
+  whole.** [reproduced 2026-12-12, goldens own-char-matchers-cpp dRec 1,
+  dList 2, dTuple 1, dListParam 2, and copy-census-part-cpp/-rust partGive
+  2] OWN-6's part copy (PartCopies.hs) copies a borrowed part so that its
+  root moves only where the root's read would otherwise copy it whole: an
+  element of a value built, a by-value manifold argument, a held capture,
+  a setter's receiver. A whole argument of a sourced call is a give, and
+  CPP-1 and RUST-5 let the callee take it by reference, so a part copy
+  there could add a copy where none was made; the root is copied at the
+  give instead (in C++ only where the callee takes `T`). Also left, cost
+  only: two overlapping parts of one root, and a root kept inside a
+  conditional that stays after the part's let, in one arm or in both
+  (`let xs = .b p in (? c = keepAny p : keepAny p + 1) + keyL xs`): the
+  rule reads only the let's body outside every conditional's arm. Where
+  the lowering sinks the let into each arm (copy-census-part condBoth)
+  each arm's let is copied on its own; a let that stays outside would
+  need the moves of both arms intersected. A demand signal on a source (it takes its argument) would let the
+  give count; see the entry on sourced-sink forms above.
 - **A bracket getter's let copies the element before its uses copy it
   again.** [reproduced 2026-12-10, C++ and Rust alike, golden
   own-char-matchers-cpp/-rust getLet, getParam] `let y = .[1] xs in two (y,

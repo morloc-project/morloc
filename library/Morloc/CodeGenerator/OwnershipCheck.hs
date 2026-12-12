@@ -62,6 +62,12 @@ data St = St
 -- or the key of a tuple or record getter.
 type Part = Either Int [Either Int Text]
 
+-- | Whether two parts of one root may share storage.
+partsOverlap :: Part -> Part -> Bool
+partsOverlap a b = case (a, b) of
+  (Right p, Right q) -> pathsOverlap [PField p] [PField q]
+  _ -> a == b
+
 -- | Either of two states, or both.
 joinSt :: St -> St -> St
 joinSt a b = St (stTaken a <> stTaken b) (stCaptured a <> stCaptured b) (stMoved a <> stMoved b) (stHeld a <> stHeld b) (Map.unionWith (<>) (stFields a) (stFields b))
@@ -289,7 +295,7 @@ readVar env s i = (refRead env s i) {rReads = Set.fromList every, rViol = taken 
           <> [ "n" <> num i <> " is read after a field of n" <> num v <> " was taken"
              | (l, v) <- zip chain (drop 1 chain)
              , Just fs <- [Map.lookup v (stFields s)]
-             , maybe True (`Set.member` fs) (Map.lookup l (envField env))
+             , maybe True (\f -> any (partsOverlap f) fs) (Map.lookup l (envField env))
              ]
           <> ["n" <> num i <> " is read after a field of n" <> num v <> " was taken" | v <- every, v `notElem` chain, Map.member v (stFields s)]
 
@@ -328,7 +334,7 @@ bindLet env s i bd rhs body =
         (LetTake tk, Just root) ->
           let fields = Map.findWithDefault Set.empty root (stFields t)
               problems =
-                ["the payload of n" <> num root <> " is taken twice" | Set.member root (stTaken t) || maybe False (`Set.member` fields) field]
+                ["the payload of n" <> num root <> " is taken twice" | Set.member root (stTaken t) || maybe False (\f -> any (partsOverlap f) fields) field]
                   <> ["the payload of n" <> num root <> " is taken after a body that may run later captured it" | Set.member root (stCaptured t)]
               -- CPP-6
               after = case field of
@@ -404,12 +410,12 @@ walkN env s e = case e of
   _
     | Just (Place i _ _ ((PCtor _ f, _) :| [])) <- placeOf e
     , Just fs <- Map.lookup (rootOf env i) (stFields s)
-    , Set.notMember (Left (fromIntegral f)) fs ->
+    , not (any (partsOverlap (Left (fromIntegral f))) fs) ->
         refRead env s i
   -- another field of a tuple or record a field was taken from (OWN-5)
     | Just (Place i _ _ ((PField k, _) :| [])) <- placeOf e
     , Just fs <- Map.lookup (rootOf env i) (stFields s)
-    , Set.notMember (Right k) fs ->
+    , not (any (partsOverlap (Right k)) fs) ->
         refRead env s i
   PatN _ app -> step s (map (\a s' -> walkArg env s' a) (toList app))
   AppExeN _ exe args

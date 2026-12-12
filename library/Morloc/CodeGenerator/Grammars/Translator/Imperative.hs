@@ -112,6 +112,7 @@ module Morloc.CodeGenerator.Grammars.Translator.Imperative
   , rnodeNames
   , rnodeBinds
   , aliasChain
+  , readCounts
   , isLastRead
   , takenSubject
   , projectionRead
@@ -1434,7 +1435,7 @@ projectionTakes tagAfterMove canTake cheap byValue lends seg = ProjectionTakes (
             -- tuple or record (OWN-5)
             siblings =
               [i | (i, rhs) <- defs, i /= letIdx, Just f <- [rootField subjIdx rhs], Just f /= field]
-                <> [i | tagAfterMove, Just _ <- [key], (i, rhs) <- defs, Just (g, j) <- [getterOfVar rhs], Just g /= key, j == subjIdx]
+                <> [i | tagAfterMove, Just k <- [key], (i, rhs) <- defs, Just (g, j) <- [getterOfVar rhs], not (pathsOverlap [PField g] [PField k]), j == subjIdx]
             part = takenPartOf shape
             names others = refersInto [d | d@(i, _) <- defs, i /= letIdx, i `notElem` others] subjIdx
             walk others = isJust (moveWalk False byValue lends (names others) (if null others then Nothing else part) subjIdx letIdx False (RS body))
@@ -1608,7 +1609,7 @@ moveWalk tagAfterMove byValue lends names field subj k moved n = case n of
     , j == subj ->
         Just moved
   RN e
-    | Just (GetterPart g) <- field, Just (g', j) <- getterOfVar e, g' /= g, j == subj -> Just moved
+    | Just (GetterPart g) <- field, Just (g', j) <- getterOfVar e, not (pathsOverlap [PField g'] [PField g]), j == subj -> Just moved
   RN (IntrinsicN _ IntrTagTest _ (LetVarN _ j _ : rest))
     | tagAfterMove && j == subj -> foldM walk moved (map RN rest)
   RN (LetVarN _ j _) | Set.member j names -> if moved then Nothing else Just moved

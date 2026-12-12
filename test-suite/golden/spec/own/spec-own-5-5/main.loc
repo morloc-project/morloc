@@ -1,0 +1,34 @@
+-- A field taken from a record at its last read while a let reads a field
+-- of that field: the two parts overlap, so neither is taken from under
+-- the other.
+--
+--   outerFirst  `.a r` bound before `.a.b r`
+--   innerFirst  `.a.b r` bound before `.a r`
+--' A field taken while a let reads a field of that field
+module main (outerFirst, innerFirst)
+
+import root
+import root-cpp
+
+source Cpp from "nested.hpp" ("ident")
+
+record Inner where
+  b :: Str
+  c :: Str
+record Cpp => Inner = "Inner"
+
+record Outer where
+  a :: Inner
+  z :: Str
+record Cpp => Outer = "Outer"
+
+--' A copy of a value
+ident :: a -> a
+
+--' A field and a field of that field, the field bound first
+outerFirst :: Outer -> (Inner, Str)
+outerFirst r0 = let r = ident r0 in let x = .a r in let y = .a.b r in (x, y)
+
+--' A field of a field and the field, the deeper one bound first
+innerFirst :: Outer -> (Str, Inner)
+innerFirst r0 = let r = ident r0 in let y = .a.b r in let x = .a r in (y, x)
