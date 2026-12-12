@@ -7,7 +7,7 @@ all:
 	    else echo "$$f $$v rejected" >> obs.txt; fi; \
 	  done; \
 	done
-	grep -c "out of range for F32" obs.err >> obs.txt
+	grep -cE "out of range for F32|in the range of F32" obs.err >> obs.txt
 	rm -f run.out
 
 clean:

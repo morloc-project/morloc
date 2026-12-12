@@ -804,7 +804,7 @@ pub(crate) unsafe fn get_morloc_data_packet_value_from(
                 };
                 match crate::cli::load_packet_file(filename_cstr.as_ptr(), schema) {
                     Ok(p) => p as *mut u8,
-                    Err(e) => { set_errmsg(errmsg, &e); ptr::null_mut() }
+                    Err(e) => { set_errmsg(errmsg, &e.humanized()); ptr::null_mut() }
                 }
             } else {
                 set_errmsg(errmsg, &MorlocError::Packet(

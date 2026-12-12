@@ -5,28 +5,51 @@
 --- Vector 0 given 0 ---
 0
 --- Vector 0 given 1 ---
-Error: failed to parse argument #0: Array length mismatch: expected 0, got 1
+Error: vecLen0: argument 1 is not a valid Vector 0 Int
+  expected a list of exactly 0 items, got a list of 1 item
 --- nested, right shape ---
 2
 --- nested, short inner ---
-Error: failed to parse argument #0: Array length mismatch: expected 3, got 2
+Error: nestedLen: argument 1 is not a valid Vector 2 (Vector 3 Int)
+  at .[1]: expected a list of exactly 3 items, got a list of 2 items
+    [[1,2,3],[4,5]]
+             ^
 --- pool, computed length, short ---
-Error: failed to parse argument #0: Array length mismatch: expected 4, got 3
+Error: poolSq: argument 1 is not a valid Vector (2 * 2) Int
+  expected a list of exactly 4 items, got a list of 3 items
 --- pool, alias with computed length, short ---
-Error: failed to parse argument #0: Array length mismatch: expected 4, got 3
+Error: poolSqAlias: argument 1 is not a valid Vector (2 * 2) Int
+  expected a list of exactly 4 items, got a list of 3 items
 --- nexus, alias, right shape ---
 [[1,2,3],[4,5,6]]
 --- nexus, alias, short inner ---
-Error: failed to parse argument #0: Array length mismatch: expected 3, got 1
+Error: gastAlias: argument 1 is not a valid Vector 2 (Vector 3 Int)
+  at .[0]: expected a list of exactly 3 items, got a list of 1 item
+    [[1],[2]]
+     ^
 --- nexus, newtype of Vector, long ---
-Error: failed to parse argument #0: Array length mismatch: expected 2, got 3
+Error: gastNew: argument 1 is not a valid NV 2 Int
+  expected a list of exactly 2 items, got a list of 3 items
 --- nexus, list of Vector, long element ---
-Error: failed to parse argument #0: Array length mismatch: expected 2, got 3
+Error: gastList: argument 1 is not a valid [Vector 2 Int]
+  at .[1]: expected a list of exactly 2 items, got a list of 3 items
+    [[1,2],[1,2,3]]
+           ^
 --- nexus, record field, long ---
-Error: failed to parse argument #0: Array length mismatch: expected 2, got 3
+Error: gastRec: argument 1 is not a valid R
+  at .xs: expected a list of exactly 2 items, got a list of 3 items
+    {"xs":[1,2,3]}
+          ^
 --- nexus, variable outer, short inner ---
-Error: failed to parse argument #0: Array length mismatch: expected 3, got 2
+Error: gastOuterVar: argument 1 is not a valid Vector (Vector 3 Int)
+  at .[0]: expected a list of exactly 3 items, got a list of 2 items
+    [[1,2]]
+     ^
 --- nexus, alias with computed length, short ---
-Error: failed to parse argument #0: Array length mismatch: expected 4, got 3
+Error: gastSq: argument 1 is not a valid Vector (2 * 2) Int
+  expected a list of exactly 4 items, got a list of 3 items
 --- nexus, Matrix data long ---
-Error: failed to parse argument #0: Array length mismatch: expected 6, got 7
+Error: gastMat: argument 1 is not a valid Matrix 2 3 Int
+  at .[1]: expected a list of exactly 6 items, got a list of 7 items
+    [[2,3],[1,2,3,4,5,6,7]]
+           ^

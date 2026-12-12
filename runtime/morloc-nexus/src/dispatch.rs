@@ -441,7 +441,7 @@ pub fn cli_token_to_json(token: &str, root: &std::sync::Arc<SchemaRoot>) -> Resu
             } else {
                 let m = std::ffi::CStr::from_ptr(errmsg).to_string_lossy().into_owned();
                 free(errmsg as *mut std::ffi::c_void);
-                m
+                morloc_runtime_types::input_report::humanize(&m)
             };
             return Err(msg);
         }
@@ -538,7 +538,7 @@ fn run_remote_command(
 
     let mut arg_packets: Vec<(*mut u8, usize)> = Vec::new();
     for (i, (arg_val, arg_def)) in args.iter().zip(cmd.args.iter()).enumerate() {
-        let c_pkt = build_arg_packet(i, arg_val, arg_def, manifest);
+        let c_pkt = build_arg_packet(cmd, i, arg_val, arg_def, manifest);
         let mut errmsg: *mut std::ffi::c_char = std::ptr::null_mut();
         let pkt_size = unsafe { morloc_packet_size(c_pkt, &mut errmsg) };
         if !link_ifile_arg(i, arg_val, arg_def) {
@@ -820,6 +820,77 @@ fn save_parent_packet(arg: usize, pkt: *mut u8) {
 /// Check a command's dimension relations (DIM-3) on its argument
 /// packets, decoding only the arguments the relations read. The decoded
 /// copies are released with the arena they were made in.
+/// How argument `i` of `cmd` is named in an error: its position among the
+/// positionals, from 1 as `-h` numbers them, with its metavar; or its flag.
+pub(crate) fn arg_label(cmd: &Command, i: usize) -> String {
+    use crate::manifest::Arg;
+    let Some(arg) = cmd.args.get(i) else {
+        return format!("argument {}", i + 1);
+    };
+    let shown = |m: Option<&str>| m.map(str::trim).filter(|m| !m.is_empty()).map(String::from);
+    match arg {
+        Arg::Positional { metavar, .. } => {
+            let n = cmd.args[..i].iter().filter(|a| matches!(a, Arg::Positional { .. })).count() + 1;
+            match shown(metavar.as_deref()) {
+                Some(m) => format!("argument {} {}", n, m),
+                None => format!("argument {}", n),
+            }
+        }
+        Arg::Group { group_opt, key, .. } => match group_opt.as_ref().and_then(|g| g.long_opt.as_deref()) {
+            Some(l) => format!("--{}", l),
+            None => format!("the {} options", key),
+        },
+        Arg::Alt { key, .. } => format!("the {} options", key),
+        other => match (other.long_opt_str(), other.short_opt_char()) {
+            (Some(l), _) => format!("--{}", l),
+            (None, Some(c)) => format!("-{}", c),
+            (None, None) => format!("argument '{}'", other.key()),
+        },
+    }
+}
+
+/// The error for argument `i` of `cmd`, which could not be read from what
+/// the user gave: a located report (CLI-23) under a headline naming the
+/// command, the argument and its type, or `msg` as the reader wrote it.
+pub(crate) fn arg_error(cmd: &Command, i: usize, msg: &str) -> String {
+    use morloc_runtime_types::input_report::InputReport;
+    let mut label = arg_label(cmd, i);
+    let Some(mut r) = InputReport::decode(msg) else {
+        return format!("failed to parse {}: {}", label, msg);
+    };
+    let mut ty = cmd.args.get(i).and_then(|a| a.type_desc_str()).map(String::from);
+    // A record read field by field is reported as the field's own option.
+    // A `@many` field's text was joined from separate tokens, so it is not
+    // shown as written.
+    if let Some(crate::manifest::Arg::Group { entries, .. }) = cmd.args.get(i) {
+        for e in entries {
+            let field = format!("field '{}'", e.key);
+            let rest = if r.source == field {
+                Some(String::new())
+            } else {
+                r.source.strip_suffix(&format!(" of {}", field)).map(String::from)
+            };
+            let Some(rest) = rest else { continue };
+            let flag = e.arg.long_opt_str().map(|l| format!("--{}", l))
+                .or_else(|| e.arg.short_opt_char().map(|c| format!("-{}", c)));
+            if let Some(flag) = flag {
+                label = flag;
+                ty = e.arg.type_desc_str().map(String::from);
+                r.source = rest;
+            }
+            if e.arg.is_many() {
+                r.excerpt.clear();
+            }
+            break;
+        }
+    }
+    let head = match ty.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+        Some(t) => format!("{}: {} is not a valid {}", cmd.name, label, t),
+        None => format!("{}: {} is not valid", cmd.name, label),
+    };
+    format!("{}\n{}", head, r.block(2))
+}
+
 fn check_dims_of_packets(cmd: &Command, packets: &[(*mut u8, usize)]) {
     use crate::sys::{get_morloc_data_packet_value, morloc_eval_arena_enter, morloc_eval_arena_exit};
     let d = match crate::dims::of(cmd) {
@@ -858,7 +929,7 @@ fn check_dims_of_packets(cmd: &Command, packets: &[(*mut u8, usize)]) {
         drop(c_schema);
         if v.is_null() {
             let msg = process::take_c_errmsg(e).unwrap_or_else(|| "unknown error".into());
-            failure = Some(format!("failed to parse argument #{}: {}", i, msg));
+            failure = Some(arg_error(cmd, i, &msg));
             continue;
         }
         ptrs[i] = v;
@@ -882,6 +953,7 @@ fn check_dims_of_packets(cmd: &Command, packets: &[(*mut u8, usize)]) {
 /// Build argument `i`'s packet from its CLI value, reading the value as
 /// `arg_def` describes. Exits with a diagnostic when the value cannot be read.
 fn build_arg_packet(
+    cmd: &Command,
     i: usize,
     arg_val: &ArgValue,
     arg_def: &crate::manifest::Arg,
@@ -895,14 +967,14 @@ fn build_arg_packet(
     // shape, and saved at the parent's position for an action to refer to.
     if let ArgValue::AsParent { value, parent, arg } = arg_val {
         let parent_def = &manifest.commands[*parent].args[*arg];
-        let pkt = build_arg_packet(i, value, parent_def, manifest);
+        let pkt = build_arg_packet(cmd, i, value, parent_def, manifest);
         if !link_ifile_arg(*arg, value, parent_def) {
             save_parent_packet(*arg, pkt);
         }
         return pkt;
     }
     if let Err(msg) = check_ifile_arg(arg_val, arg_def) {
-        crate::runlog::die_with_error(&format!("failed to parse argument #{}: {}", i, msg));
+        crate::runlog::die_with_error(&arg_error(cmd, i, &msg));
     }
         let root = manifest_root(&format!("argument #{}", i), arg_def.root());
         let schema = root.tree();
@@ -928,14 +1000,14 @@ fn build_arg_packet(
                 // Loaded as the parent command loads it; its packet travels
                 // as a `[U8]` for the entry to decode.
                 let parent_def = &manifest.commands[*parent].args[*arg];
-                let inner = build_arg_packet(i, value, parent_def, manifest);
+                let inner = build_arg_packet(cmd, i, value, parent_def, manifest);
                 if !link_ifile_arg(*arg, value, parent_def) {
                     save_parent_packet(*arg, inner);
                 }
                 let mut size_err: *mut std::ffi::c_char = std::ptr::null_mut();
                 let size = unsafe { morloc_packet_size(inner, &mut size_err) };
                 if let Some(msg) = process::take_c_errmsg(size_err) {
-                    crate::runlog::die_with_error(&format!("failed to parse argument #{}: {}", i, msg));
+                    crate::runlog::die_with_error(&arg_error(cmd, i, &msg));
                 }
                 let flat = morloc_runtime_types::shm_types::flat_byte_array(unsafe { std::slice::from_raw_parts(inner, size) });
                 unsafe { libc::free(inner as *mut std::ffi::c_void) };
@@ -1057,7 +1129,7 @@ fn build_arg_packet(
         if c_pkt.is_null() {
             let msg = process::take_c_errmsg(errmsg)
                 .unwrap_or_else(|| "unknown error".into());
-            crate::runlog::die_with_error(&format!("failed to parse argument #{}: {}", i, msg));
+            crate::runlog::die_with_error(&arg_error(cmd, i, &msg));
         }
 
     c_pkt
@@ -1462,7 +1534,7 @@ fn run_pure_command(cmd: &Command, args: &[ArgValue], config: &NexusConfig, mani
 
     for (i, (arg_val, arg_def)) in args.iter().zip(cmd.args.iter()).enumerate() {
         if let Err(msg) = check_ifile_arg(arg_val, arg_def) {
-            crate::runlog::die_with_error(&format!("failed to parse argument #{}: {}", i, msg));
+            crate::runlog::die_with_error(&arg_error(cmd, i, &msg));
         }
         let root = manifest_root(&format!("argument #{}", i), arg_def.root());
         let schema = root.tree();
@@ -1492,7 +1564,7 @@ fn run_pure_command(cmd: &Command, args: &[ArgValue], config: &NexusConfig, mani
                     initialize_positional, free_argument_t, parse_cli_data_argument_list,
                 )
             },
-            ArgValue::Group { .. } => build_arg_packet(i, arg_val, arg_def, manifest),
+            ArgValue::Group { .. } => build_arg_packet(cmd, i, arg_val, arg_def, manifest),
             _ => {
                 let (raw_str, shape) = match arg_val {
                     ArgValue::Value(s) => (s.clone(), ArgShape::from_arg(arg_def)),
@@ -1521,7 +1593,7 @@ fn run_pure_command(cmd: &Command, args: &[ArgValue], config: &NexusConfig, mani
 
         if c_pkt.is_null() {
             let msg = process::take_c_errmsg(errmsg).unwrap_or_else(|| "unknown error".into());
-            crate::runlog::die_with_error(&format!("failed to parse argument #{}: {}", i, msg));
+            crate::runlog::die_with_error(&arg_error(cmd, i, &msg));
         }
 
         if crate::stage::active() {
@@ -1535,8 +1607,7 @@ fn run_pure_command(cmd: &Command, args: &[ArgValue], config: &NexusConfig, mani
         unsafe { libc::free(c_pkt as *mut std::ffi::c_void) };
         if voidstar.is_null() {
             let msg = process::take_c_errmsg(errmsg).unwrap_or_else(|| "unknown error".into());
-            eprintln!("Error: failed to extract argument #{}: {}", i, msg);
-            process::clean_exit(1);
+            crate::runlog::die_with_error(&arg_error(cmd, i, &msg));
         }
 
         c_arg_schemas.push(c_schema);

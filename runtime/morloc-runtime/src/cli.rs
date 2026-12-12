@@ -91,7 +91,10 @@ unsafe fn wrap_errmsg_with(err: *mut c_char, ctx: &str) -> MorlocError {
     }
     let inner = CStr::from_ptr(err).to_string_lossy().into_owned();
     libc::free(err as *mut c_void);
-    MorlocError::Other(format!("{}: {}", ctx, inner))
+    match morloc_runtime_types::input_report::InputReport::decode(&inner) {
+        Some(r) => MorlocError::Input(Box::new(r.within(ctx))),
+        None => MorlocError::Other(format!("{}: {}", ctx, inner)),
+    }
 }
 
 /// Wrap a C errmsg with `ctx` and write the result to `errmsg`.
@@ -179,6 +182,27 @@ pub unsafe fn classify_arg_source(arg: *const c_char) -> Result<Classified, Morl
          always a literal, set `@source inline`.",
         arg_str
     )))
+}
+
+/// [`classify_arg_source`] for an argument read as `schema`: a token that
+/// is neither JSON nor an existing file is reported as a value of the
+/// wrong shape (CLI-23).
+unsafe fn classify_for(arg: *const c_char, schema: &crate::schema::Schema) -> Result<Classified, MorlocError> {
+    classify_arg_source(arg).map_err(|e| {
+        let token = CStr::from_ptr(arg).to_string_lossy();
+        if token.trim().is_empty() || arg_looks_like_file_path(&token) || is_json_literal_shape(&token) {
+            return e;
+        }
+        let found = crate::json_locate::found_at(&token, 0).desc;
+        MorlocError::Input(Box::new(morloc_runtime_types::input_report::InputReport {
+            message: format!(
+                "expected {}, written as JSON or as the path of a file, got {} (no file has that name)",
+                crate::json_locate::describe(schema),
+                found
+            ),
+            ..Default::default()
+        }))
+    })
 }
 
 #[repr(C)]
@@ -1193,6 +1217,19 @@ fn not_one_value(text: &str, s: &crate::schema::Schema) -> String {
     }
 }
 
+/// A `@form list` line that is not one value of the element type.
+fn list_line_error(line_no: usize, line: &str, elem: &crate::schema::Schema) -> MorlocError {
+    let t = line.trim();
+    let found = crate::json_locate::found_at(t, 0).desc;
+    MorlocError::Input(Box::new(morloc_runtime_types::input_report::InputReport {
+        source: format!("line {} of the list", line_no),
+        path: String::new(),
+        location: String::new(),
+        message: format!("expected {}, got {}", crate::json_locate::describe(elem), found),
+        excerpt: String::new(),
+    }))
+}
+
 /// How the rows of a tuple or record `@form list` are split.
 #[derive(Clone, Copy)]
 enum RowDelim {
@@ -1300,9 +1337,7 @@ fn inline_list_parts(
     let mut out = Vec::with_capacity(lines.len());
     if json_lines {
         for (i, line) in lines.iter().enumerate() {
-            let v = cell_json(line, elem).map_err(|_| {
-                (i + 1, MorlocError::Other(format!("form: list: line {}: {}", i + 1, not_one_value(line, elem))))
-            })?;
+            let v = cell_json(line, elem).map_err(|_| (i + 1, list_line_error(i + 1, line, elem)))?;
             out.push((i + 1, v));
         }
         return Ok(out);
@@ -1562,11 +1597,10 @@ unsafe fn try_list_with_config(
                     libc::free(line_err as *mut c_void);
                     s
                 };
-                elem_err = Some(MorlocError::Other(format!(
-                    "form: list: element {}: {}",
-                    line_no + 1,
-                    m
-                )));
+                elem_err = Some(match morloc_runtime_types::input_report::InputReport::decode(&m) {
+                    Some(r) => MorlocError::Input(Box::new(r.within(&format!("line {} of the list", line_no + 1)))),
+                    None => MorlocError::Other(format!("form: list: element {}: {}", line_no + 1, m)),
+                });
                 break;
             }
             match crate::json::voidstar_to_json_string(
@@ -2330,7 +2364,7 @@ unsafe fn load_morloc_data_file_from(
             return ptr::null_mut();
         }
         *json_buf.add(data_size) = 0;
-        let result = read_json_with_schema(ptr::null_mut(), json_buf as *mut c_char, schema, &mut err);
+        let result = crate::json_ffi::read_json_user_text(ptr::null_mut(), json_buf as *mut c_char, schema, &mut err);
         if !err.is_null() {
             libc::free(json_buf as *mut c_void);
             *errmsg = err;
@@ -2461,7 +2495,7 @@ unsafe fn load_morloc_data_file_from(
             return ptr::null_mut();
         }
         *json_buf.add(data_size) = 0;
-        let result = read_json_with_schema(ptr::null_mut(), json_buf as *mut c_char, schema, &mut err);
+        let result = crate::json_ffi::read_json_user_text(ptr::null_mut(), json_buf as *mut c_char, schema, &mut err);
         libc::free(json_buf as *mut c_void);
         if err.is_null() && !result.is_null() {
             return result as *mut c_void;
@@ -2469,7 +2503,15 @@ unsafe fn load_morloc_data_file_from(
         let json_reason = if err.is_null() {
             "not a value of the requested type".to_string()
         } else {
-            take_reason(err).to_string()
+            match take_reason(err) {
+                // Text that reads as JSON up to a located fault is JSON
+                // with a mistake, not some other format.
+                r @ MorlocError::Input(_) => {
+                    set_errmsg(errmsg, &r);
+                    return ptr::null_mut();
+                }
+                r => r.to_string(),
+            }
         };
         set_errmsg(errmsg, &MorlocError::Other(format!(
             "{named} is neither a morloc packet nor JSON ({json_reason})"
@@ -2497,7 +2539,7 @@ unsafe fn parse_cli_data_argument_singular(
     let classified = if crate::json::is_bare_ctor_token(rs, &token) {
         Classified { kind: ArgSource::Inline, effective: arg }
     } else {
-        match classify_arg_source(arg) {
+        match classify_for(arg, rs) {
             Ok(c) => c,
             Err(e) => { set_errmsg(errmsg, &e); return ptr::null_mut(); }
         }
@@ -2531,7 +2573,6 @@ unsafe fn parse_cli_data_argument_classified(
 ) -> *mut u8 {
     clear_errmsg(errmsg);
 
-    use crate::json_ffi::read_json_with_schema;
     use crate::utility::read_binary_fd;
 
     let rs = CSchema::to_rust(schema);
@@ -2593,7 +2634,7 @@ unsafe fn parse_cli_data_argument_classified(
                 Err(e) => { set_errmsg(errmsg, &e); ptr::null_mut() }
             };
         }
-        dest = read_json_with_schema(dest, effective as *mut c_char, schema, &mut err);
+        dest = crate::json_ffi::read_json_user_text(dest, effective as *mut c_char, schema, &mut err);
         if !err.is_null() {
             *errmsg = err;
             return ptr::null_mut();
@@ -3096,7 +3137,7 @@ pub(crate) unsafe fn parse_cli_data_argument_list(
         let mut err: *mut c_char = ptr::null_mut();
         let loaded = parse_cli_data_argument_singular(scratch, val, elem_cs, &mut err);
         if !err.is_null() {
-            wrap_and_set_errmsg(err, &format!("element {}", i), errmsg);
+            wrap_and_set_errmsg(err, &format!("value {}", i + 1), errmsg);
             return ptr::null_mut();
         }
         if loaded.is_null() {
@@ -3154,11 +3195,12 @@ unsafe fn read_path_into_libc(path: *const c_char) -> Result<(*mut u8, usize), S
 
 unsafe fn read_argv_bytes(
     arg: *mut c_char,
+    schema: Option<&crate::schema::Schema>,
     errmsg: *mut *mut c_char,
 ) -> Option<(*mut u8, usize, ArgSource)> {
     use crate::utility::read_binary_fd;
 
-    let classified = match classify_arg_source(arg) {
+    let classified = match schema.map_or_else(|| classify_arg_source(arg), |s| classify_for(arg, s)) {
         Ok(c) => c,
         Err(e) => {
             set_errmsg(errmsg, &e);
@@ -3338,7 +3380,7 @@ unsafe fn dispatch_shape_core(
         let classified = match source {
             SourceAtom::Inline => Classified { kind: ArgSource::Inline, effective: arg_value },
             SourceAtom::File => Classified { kind: ArgSource::File, effective: arg_value },
-            SourceAtom::Auto => match classify_arg_source(arg_value) {
+            SourceAtom::Auto => match classify_for(arg_value, CSchema::tree(schema)) {
                 Ok(c) => c,
                 Err(e) => { set_errmsg(errmsg, &e); return ptr::null_mut(); }
             },
@@ -3376,7 +3418,7 @@ unsafe fn dispatch_shape_core(
             }
         }
     } else {
-        match read_argv_bytes(arg_value, errmsg) {
+        match read_argv_bytes(arg_value, (!schema.is_null()).then(|| CSchema::tree(schema)), errmsg) {
             Some(b) => b,
             None => return ptr::null_mut(),
         }
@@ -3399,7 +3441,6 @@ unsafe fn dispatch_shape_core(
             *data
         };
         if first_byte == b'[' {
-            use crate::json_ffi::read_json_with_schema;
             // Ensure NUL-termination for the C parser. `read_argv_bytes`
             // returned an exact-length libc allocation without a
             // sentinel; grow by one and write `\0` at the end.
@@ -3421,7 +3462,7 @@ unsafe fn dispatch_shape_core(
             }
             *terminated.add(data_size) = 0;
             let mut json_err: *mut c_char = ptr::null_mut();
-            let voidstar = read_json_with_schema(
+            let voidstar = crate::json_ffi::read_json_user_text(
                 ptr::null_mut(),
                 terminated as *mut c_char,
                 schema,
@@ -3443,18 +3484,25 @@ unsafe fn dispatch_shape_core(
             }
             return voidstar as *mut c_void;
         }
+        let found = if data.is_null() {
+            "nothing".to_string()
+        } else {
+            let t = String::from_utf8_lossy(std::slice::from_raw_parts(data, data_size)).into_owned();
+            crate::json_locate::found_at(t.trim(), 0).desc
+        };
         if !data.is_null() {
             libc::free(data as *mut c_void);
         }
-        set_errmsg(
-            errmsg,
-            &MorlocError::Other(
-                "form: list: inline argv is not a JSON array (must start with `[`). \
-                 Pass a path to a file with one element per line, `-` for stdin, \
-                 or an inline JSON array like '[1,2,3]'."
-                    .into(),
+        set_errmsg(errmsg, &MorlocError::Input(Box::new(morloc_runtime_types::input_report::InputReport {
+            source: String::new(),
+            path: String::new(),
+            location: String::new(),
+            message: format!(
+                "expected a list, written as JSON, as the path of a file with one item per line, or - for stdin; got {}",
+                found
             ),
-        );
+            excerpt: String::new(),
+        })));
         return ptr::null_mut();
     }
 
@@ -3469,10 +3517,23 @@ unsafe fn dispatch_shape_core(
     };
 
     if voidstar.is_null() {
-        if !atom_err.is_null() {
-            *errmsg = atom_err;
-        } else {
+        if atom_err.is_null() {
             set_errmsg(errmsg, &MorlocError::Other("shape dispatch returned null".into()));
+            return ptr::null_mut();
+        }
+        let whole = match source_kind {
+            ArgSource::File => Some(format!("file '{}'", CStr::from_ptr(arg_value).to_string_lossy())),
+            ArgSource::Stdin => Some("stdin".to_string()),
+            ArgSource::Inline => None,
+        };
+        let msg = CStr::from_ptr(atom_err).to_string_lossy().into_owned();
+        match (whole, morloc_runtime_types::input_report::InputReport::decode(&msg)) {
+            (Some(whole), Some(mut r)) if form == FormAtom::List && r.source.ends_with(" of the list") => {
+                libc::free(atom_err as *mut c_void);
+                r.source = format!("{} of {}", r.source.trim_end_matches(" of the list"), whole);
+                set_errmsg(errmsg, &MorlocError::Input(Box::new(r)));
+            }
+            _ => *errmsg = atom_err,
         }
         return ptr::null_mut();
     }
@@ -3782,6 +3843,15 @@ pub(crate) unsafe fn call_arg_packet(
     Ok(packet)
 }
 
+/// The one-line error for call argument `i` (from 0) that could not be
+/// read: a located report (CLI-23) as its summary, without the excerpt.
+pub(crate) fn call_arg_error(i: usize, msg: &str) -> String {
+    match morloc_runtime_types::input_report::InputReport::decode(msg) {
+        Some(r) => format!("argument {} is not valid: {}", i + 1, r.summary()),
+        None => format!("argument {}: {}", i + 1, msg),
+    }
+}
+
 /// The call packet for command `mid` with the given arguments, one schema
 /// root per argument.
 pub(crate) unsafe fn make_call_packet(
@@ -3807,7 +3877,7 @@ pub(crate) unsafe fn make_call_packet(
             )));
         }
         for (i, (arg, &schema)) in args.iter().zip(schemas).enumerate() {
-            let packet = call_arg_packet(arg, schema).map_err(|e| DimsError::Input(format!("argument {}: {}", i + 1, e)))?;
+            let packet = call_arg_packet(arg, schema).map_err(|e| DimsError::Input(call_arg_error(i, &e)))?;
             packets.push(packet as *const u8);
         }
         if let Some(d) = dims {
@@ -3816,7 +3886,7 @@ pub(crate) unsafe fn make_call_packet(
                 if i < packets.len() && values[i].is_null() {
                     let v = crate::packet_ffi::get_morloc_data_packet_value(packets[i], schemas[i], &mut err);
                     if !err.is_null() {
-                        return Err(DimsError::Input(format!("argument {}: {}", i + 1, take(&mut err))));
+                        return Err(DimsError::Input(call_arg_error(i, &take(&mut err))));
                     }
                     values[i] = v;
                 }
@@ -4258,7 +4328,7 @@ mod tests {
                 reset_stdin_claim();
                 let mut err: *mut c_char = ptr::null_mut();
                 let arg = std::ffi::CString::new("-").unwrap();
-                let got = read_argv_bytes(arg.as_ptr() as *mut c_char, &mut err);
+                let got = read_argv_bytes(arg.as_ptr() as *mut c_char, None, &mut err);
                 let read_ok = matches!(got, Some((_, 3, ArgSource::Stdin)));
                 let fd0_open = libc::fcntl(0, libc::F_GETFD) != -1;
                 libc::_exit(if !read_ok { 2 } else if !fd0_open { 1 } else { 0 });

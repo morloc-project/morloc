@@ -162,6 +162,23 @@ A `Table` is read by the pool that holds it, so only its header is checked
 before the command runs; a cell error reaches the caller through the pool's
 failure (the deviation).
 
+### CLI-23 A JSON argument error names where it is
+Intent: proposed
+Tests: spec-cli-23-1, spec-cli-23-2
+Code: conforms 2026-12-12
+
+A rejected JSON argument is reported before the command runs, and the
+report names the command, the argument (a positional by its 1-based
+position among positionals, an option by its flag) and the argument's
+declared type. It names what was expected and the text found there. When
+the text is the user's, written verbatim on the command line, in a file or
+on stdin, it also names the path to the offending value from the
+argument's root, in jq syntax, and shows that text with the value marked;
+a file or stdin adds the line and column. Text the program generated from
+the user's input is never shown as theirs: the report names the input it
+came from, or omits the path. An internal failure while reading an
+argument is not reported as a fault in the argument.
+
 ### CLI-21 A byte list is one item
 Intent: ruled 2026-12-07
 Tests: spec-cli-21-1

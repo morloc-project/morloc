@@ -8,6 +8,7 @@ use crate::error::MorlocError;
 use crate::schema::{Schema, SerialType, WriterSchema};
 use crate::shm::{self, AbsPtr, Array, RelPtr, RELNULL};
 use crate::walk::{self, Frame, Stack, Visit, Walker};
+use crate::json_locate::{self, TextKind};
 use serde_json::value::RawValue;
 use std::io::{self, Write};
 use std::str::FromStr;
@@ -140,7 +141,78 @@ pub fn read_json_with_schema(json_str: &str, schema: &Schema) -> Result<AbsPtr, 
     read_json_with_schema_dest(None, json_str, schema)
 }
 
+/// Read text the program generated; a rejection quotes none of it.
 pub fn read_json_with_schema_dest(
+    dest: Option<AbsPtr>, json_str: &str, schema: &Schema,
+) -> Result<AbsPtr, MorlocError> {
+    read_json_text(dest, json_str, schema, TextKind::Generated)
+}
+
+/// Read `json_str` as a value of `schema`, into `dest` or a fresh block.
+/// A rejection is rendered against the text as `kind` allows (CLI-23).
+pub fn read_json_text(
+    dest: Option<AbsPtr>, json_str: &str, schema: &Schema, kind: TextKind,
+) -> Result<AbsPtr, MorlocError> {
+    read_json_located(dest, json_str, schema).map_err(|e| json_locate::render(json_str, schema, e, kind))
+}
+
+/// The leading JSON whitespace of `text`, in bytes.
+fn leading_ws(text: &str) -> usize {
+    text.bytes().take_while(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r')).count()
+}
+
+/// The byte offset in `text` of serde's line and column for `e`.
+fn serde_offset(text: &str, e: &serde_json::Error) -> usize {
+    if e.classify() == serde_json::error::Category::Eof {
+        return text.len();
+    }
+    let line_start = if e.line() <= 1 {
+        0
+    } else {
+        text.match_indices('\n').nth(e.line() - 2).map_or(text.len(), |(i, _)| i + 1)
+    };
+    let at = (line_start + e.column().saturating_sub(1)).min(text.len());
+    // serde points at the last byte it read; a bare word is marked from
+    // its start.
+    let s = text.as_bytes();
+    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80;
+    let mut i = at;
+    while i > line_start && i <= s.len() && s.get(i).map_or(false, |&b| word(b)) && word(s[i - 1]) {
+        i -= 1;
+    }
+    i
+}
+
+/// serde's message without its position.
+fn serde_reason(e: &serde_json::Error) -> String {
+    let m = e.to_string();
+    match m.rfind(" at line ") {
+        Some(i) => m[..i].to_string(),
+        None => m,
+    }
+}
+
+/// A syntax error in `text`: at a bare word where a value belongs, what
+/// the schema expects there; otherwise serde's reason.
+fn syntax_error(text: &str, schema: &Schema, e: &serde_json::Error) -> MorlocError {
+    let at = serde_offset(text, e);
+    let word = text[at..]
+        .chars()
+        .next()
+        .map_or(false, |c| c.is_alphanumeric() || c == '_');
+    if word && e.classify() == serde_json::error::Category::Syntax {
+        if let Some(node) = json_locate::node_at(text, at, schema) {
+            return MorlocError::input_got(at, format!("expected {}", json_locate::describe(node)));
+        }
+    }
+    if e.classify() == serde_json::error::Category::Eof {
+        return MorlocError::input_at(at, format!("not valid JSON: {}", serde_reason(e)));
+    }
+    MorlocError::input_got(at, format!("not valid JSON: {}", serde_reason(e)))
+}
+
+/// Read `json_str`; an input error holds an offset into `json_str`.
+fn read_json_located(
     dest: Option<AbsPtr>, json_str: &str, schema: &Schema,
 ) -> Result<AbsPtr, MorlocError> {
     // RawValue keeps each leaf's text, so an Int beyond i64/u64 is not read as f64.
@@ -152,27 +224,34 @@ pub fn read_json_with_schema_dest(
             // own. Quoting it on the retry is unambiguous BECAUSE the first
             // attempt already succeeded for every JSON literal: `null`,
             // numbers and quoted strings all parse, so only a bare word
+            // reaches here.
+            let base = leading_ws(json_str);
             let token = json_str.trim();
             let word_shaped = !token.is_empty()
                 && token.chars().all(|c| c.is_alphanumeric() || c == '_');
             if let Some(names) = bare_ctor_names(schema).filter(|_| word_shaped) {
                 let name = match_ctor_name(&names, token).ok_or_else(|| {
-                    MorlocError::Serialization(format!(
-                        "'{}' is not a constructor of this type; expected one of {}",
-                        token,
-                        names.join(", ")
-                    ))
+                    MorlocError::input_got(base, format!("expected one of {}", names.join(", ")))
                 })?;
-                serde_json::from_str(&json_text::json_string(name)).map_err(|e2| {
-                    MorlocError::Serialization(format!("JSON parse error: {}", e2))
-                })?
-            } else {
-                return Err(MorlocError::Serialization(format!("JSON parse error: {}", e)));
+                let quoted = json_text::json_string(name);
+                let rv: Box<RawValue> = serde_json::from_str(&quoted)
+                    .map_err(|e2| MorlocError::Serialization(format!("JSON parse error: {}", e2)))?;
+                let res = crate::recur::Resolver::new(schema);
+                return load_value(&res, rv.get(), schema, dest).map_err(|e| match e {
+                    MorlocError::InputAt(mut a) => {
+                        a.offset = base;
+                        MorlocError::InputAt(a)
+                    }
+                    e => e,
+                });
             }
+            return Err(syntax_error(json_str, schema, &e));
         }
     };
+    let base = leading_ws(json_str);
+    debug_assert!(json_str[base..].starts_with(rv.get()));
     let res = crate::recur::Resolver::new(schema);
-    load_value(&res, rv.get(), schema, dest)
+    load_value(&res, rv.get(), schema, dest).map_err(|e| e.rebased(base))
 }
 
 /// Partial-record loader for the CLI dispatcher.
@@ -193,11 +272,19 @@ pub fn load_record_fields_from_json(
     json_str: &str,
     schema: &Schema,
 ) -> Result<Vec<Option<AbsPtr>>, MorlocError> {
+    load_record_fields_located(json_str, schema)
+        .map_err(|e| json_locate::render(json_str, schema, e, TextKind::Verbatim))
+}
+
+fn load_record_fields_located(
+    json_str: &str,
+    schema: &Schema,
+) -> Result<Vec<Option<AbsPtr>>, MorlocError> {
     if !matches!(schema.serial_type, SerialType::Map) {
         return Err(err("load_record_fields_from_json requires a record (Map) schema"));
     }
-    let rv: Box<RawValue> = serde_json::from_str(json_str)
-        .map_err(|e| MorlocError::Serialization(format!("JSON parse error: {}", e)))?;
+    let rv: Box<RawValue> = serde_json::from_str(json_str).map_err(|e| syntax_error(json_str, schema, &e))?;
+    let base = leading_ws(json_str);
     let text = rv.get();
     let n = schema.parameters.len();
     let mut out: Vec<Option<AbsPtr>> = vec![None; n];
@@ -211,64 +298,72 @@ pub fn load_record_fields_from_json(
         let abs = shm::shmalloc(fs.width)?;
         // SAFETY: abs is freshly allocated with fs.width bytes.
         unsafe { std::ptr::write_bytes(abs, 0, fs.width) };
-        let mut w = LoadWalk { res: &res, lx, seen: Vec::new(), free: Vec::new(), parts: Vec::new() };
+        let mut w = LoadWalk::new(&res, lx);
         let mut st = Stack::new();
         st.enter(fs, abs, 0);
         walk::run(&mut w, &mut st)?;
         Ok(abs)
     };
-    match lx.peek() {
-        Some(b'{') => {
-            lx.pos += 1;
-            lx.next_container += 1;
-            let mut first = true;
-            loop {
-                lx.skip_ws();
-                if lx.peek() == Some(b'}') {
-                    lx.pos += 1;
-                    break;
+    let fill = |lx: &mut Lexer, out: &mut Vec<Option<AbsPtr>>| -> Result<(), MorlocError> {
+        match lx.peek() {
+            Some(b'{') => {
+                lx.pos += 1;
+                lx.next_container += 1;
+                let mut first = true;
+                loop {
+                    lx.skip_ws();
+                    if lx.peek() == Some(b'}') {
+                        lx.pos += 1;
+                        break;
+                    }
+                    if !first {
+                        lx.expect(b',')?;
+                    }
+                    first = false;
+                    let kpos = lx.pos_after_ws();
+                    let key = lx.key()?;
+                    let i = schema.keys.iter().position(|k| *k == key).ok_or_else(|| {
+                        MorlocError::input_at(
+                            kpos,
+                            format!("'{}' is not a field of this record; its fields are {}", key, schema.keys.join(", ")),
+                        )
+                    })?;
+                    if out[i].is_some() {
+                        return Err(MorlocError::input_at(kpos, format!("field '{}' is given twice", key)));
+                    }
+                    out[i] = Some(load_field(lx, i)?);
                 }
-                if !first {
-                    lx.expect(b',')?;
+            }
+            Some(b'[') => {
+                let start = lx.pos;
+                lx.pos += 1;
+                let given = lx.counts[lx.next_container];
+                lx.next_container += 1;
+                if given != n {
+                    return Err(MorlocError::input_got(
+                        start,
+                        format!(
+                            "expected {} (as a list, exactly {} items in field order)",
+                            json_locate::describe(schema),
+                            n
+                        ),
+                    ));
                 }
-                first = false;
-                let key = lx.key()?;
-                let i = schema
-                    .keys
-                    .iter()
-                    .position(|k| *k == key)
-                    .ok_or_else(|| err(&format!("unknown field '{}' in record bundle", key)))?;
-                if out[i].is_some() {
-                    return Err(err(&format!("field '{}' given twice in record bundle", key)));
+                for (i, slot) in out.iter_mut().enumerate() {
+                    if i > 0 {
+                        lx.expect(b',')?;
+                    }
+                    *slot = Some(load_field(lx, i)?);
                 }
-                out[i] = Some(load_field(&mut lx, i)?);
+                lx.expect(b']')?;
+            }
+            _ => {
+                return Err(MorlocError::input_got(lx.pos, format!("expected {}", json_locate::describe(schema))));
             }
         }
-        Some(b'[') => {
-            lx.pos += 1;
-            let given = lx.counts[lx.next_container];
-            lx.next_container += 1;
-            if given != n {
-                return Err(err(&format!(
-                    "record array form must have exactly {} fields (one per schema field, in declaration order), got {}",
-                    n, given
-                )));
-            }
-            for i in 0..n {
-                if i > 0 {
-                    lx.expect(b',')?;
-                }
-                out[i] = Some(load_field(&mut lx, i)?);
-            }
-            lx.expect(b']')?;
-        }
-        _ => {
-            return Err(err(&format!(
-                "record source must be a JSON object {{...}} or array [...], got {}",
-                truncate_for_msg(text.trim_start())
-            )));
-        }
-    }
+        Ok(())
+    };
+    fill(&mut lx, &mut out).map_err(|e| e.rebased(base))?;
     Ok(out)
 }
 
@@ -294,7 +389,7 @@ fn decode_symbol_span(span: &str, es: &Schema) -> Result<Vec<u8>, MorlocError> {
     let unescaped;
     let text = if inner.bytes().any(|b| b == b'\\' || b < 0x20) {
         unescaped = serde_json::from_str::<String>(span)
-            .map_err(|e| err(&format!("JSON string error: {}", e)))?;
+            .map_err(|e| err(&format!("bad string escape: {}", e)))?;
         unescaped.as_str()
     } else {
         inner
@@ -305,7 +400,7 @@ fn decode_symbol_span(span: &str, es: &Schema) -> Result<Vec<u8>, MorlocError> {
         text.chars()
             .map(|c| {
                 u8::try_from(u32::from(c)).map_err(|_| {
-                    err(&format!("the character U+{:04X} is above U+00FF, so it is no alphabet symbol", u32::from(c)))
+                    err(&format!("the character U+{:04X} is above U+00FF, so it is no symbol", u32::from(c)))
                 })
             })
             .collect::<Result<_, _>>()?
@@ -329,12 +424,47 @@ fn string_sequence_bytes(span: &str, es: &Schema) -> Option<Result<Vec<u8>, Morl
     }
 }
 
-/// An alphabet sequence is written as a JSON string, never as an array.
-fn refuse_symbol_array(es: &Schema, span: &str) -> Result<(), MorlocError> {
-    if es.serial_type == SerialType::Alphabet {
-        Err(err(&format!("expected a string of alphabet symbols, got {}", truncate_for_msg(span))))
-    } else {
-        Ok(())
+/// The string `span` read as a sequence of `es` under the array `schema`,
+/// its length checked; a rejection is an input error at the string.
+fn string_sequence_checked(span: &str, schema: &Schema, es: &Schema) -> Result<Vec<u8>, MorlocError> {
+    let bytes = string_sequence_bytes(span, es)
+        .unwrap_or_else(|| Err(MorlocError::Schema("not a string sequence".into())))
+        .map_err(|e| detail_error(schema, e))?;
+    schema.check_len(bytes.len()).map_err(|_| expected_error(schema))?;
+    Ok(bytes)
+}
+
+/// The input error `expected <what schema reads>, got <token>`, at the
+/// token the raising code is reading.
+fn expected_error(schema: &Schema) -> MorlocError {
+    MorlocError::input_got(0, format!("expected {}", json_locate::describe(schema)))
+}
+
+/// A rejection with a specific detail, `expected <what>, (<detail>), got
+/// <token>`; internal failures pass unchanged.
+fn detail_error(schema: &Schema, e: MorlocError) -> MorlocError {
+    match e {
+        MorlocError::Serialization(m) | MorlocError::Other(m) => {
+            MorlocError::input_got(0, format!("expected {} ({})", json_locate::describe(schema), m))
+        }
+        e => e,
+    }
+}
+
+/// A rejected leaf as an input error at its token; internal failures pass
+/// unchanged.
+fn leaf_error(schema: &Schema, e: MorlocError) -> MorlocError {
+    match (schema.serial_type, e) {
+        (SerialType::IFile | SerialType::OStream | SerialType::IStream, MorlocError::Other(m)) => {
+            MorlocError::input_at(0, m)
+        }
+        (SerialType::Float32 | SerialType::Float64, MorlocError::Serialization(m)) if m.contains("out of range") => {
+            let name = if schema.serial_type == SerialType::Float32 { "F32" } else { "F64" };
+            MorlocError::input_got(0, format!("expected a number in the range of {}", name))
+        }
+        (SerialType::Alphabet, e @ MorlocError::Serialization(_)) => detail_error(schema, e),
+        (_, MorlocError::Serialization(_) | MorlocError::Other(_)) => expected_error(schema),
+        (_, e) => e,
     }
 }
 
@@ -346,21 +476,16 @@ fn decode_base64_span(span: &str) -> Result<Vec<u8>, MorlocError> {
     let unescaped;
     let text = if inner.contains('\\') {
         unescaped = serde_json::from_str::<String>(span)
-            .map_err(|e| err(&format!("JSON string error: {}", e)))?;
+            .map_err(|e| err(&format!("bad string escape: {}", e)))?;
         unescaped.as_str()
     } else {
         inner
     };
     let engine = if text.bytes().any(|b| b == b'-' || b == b'_') { &B64_URL_SAFE } else { &B64_STANDARD };
     if text.ends_with('=') && text.len() % 4 != 0 {
-        return Err(err(&format!(
-            "expected a list of bytes or a base64 string (its padding is incomplete), got {}",
-            truncate_for_msg(span)
-        )));
+        return Err(err("its base64 padding is incomplete"));
     }
-    engine
-        .decode(text)
-        .map_err(|e| err(&format!("expected a list of bytes or a base64 string ({}), got {}", e, truncate_for_msg(span))))
+    engine.decode(text).map_err(|e| err(&format!("not base64: {}", e)))
 }
 
 fn alloc(dest: Option<AbsPtr>, size: usize) -> Result<ShmWriter, MorlocError> {
@@ -390,8 +515,7 @@ fn load_value(
             let es = schema.parameters.first().ok_or_else(|| err("array has no element type"))?;
             if lx.peek() == Some(b'"') && (is_byte_element(es) || es.serial_type == SerialType::Alphabet) {
                 let span = lx.value_span()?;
-                let bytes = string_sequence_bytes(span, es).unwrap_or_else(|| Err(err("not a string sequence")))?;
-                schema.check_len(bytes.len())?;
+                let bytes = string_sequence_checked(span, schema, es)?;
                 let hdr = std::mem::size_of::<Array>();
                 let w = alloc(None, hdr + bytes.len())?;
                 let data_rel = if bytes.is_empty() {
@@ -404,9 +528,8 @@ fn load_value(
                 w.write_bytes(hdr, &bytes);
                 return Ok(w.as_ptr());
             }
-            refuse_symbol_array(es, text)?;
-            if lx.peek() != Some(b'[') {
-                return Err(err(&format!("expected JSON array, got {}", truncate_for_msg(text))));
+            if lx.peek() != Some(b'[') || es.serial_type == SerialType::Alphabet {
+                return Err(expected_error(schema));
             }
             let n = lx.counts[lx.next_container];
             let hdr = std::mem::size_of::<Array>();
@@ -429,7 +552,7 @@ fn load_value(
                     for p in parts {
                         let _ = shm::shfree(p);
                     }
-                    return Err(e);
+                    return Err(leaf_error(schema, e));
                 }
             };
             if parts.is_empty() || dest.is_some() {
@@ -440,7 +563,7 @@ fn load_value(
             return unsafe { crate::voidstar::consolidate(leaf, schema, &parts) };
         }
     };
-    let mut w = LoadWalk { res, lx: &mut lx, seen: Vec::new(), free: Vec::new(), parts: Vec::new() };
+    let mut w = LoadWalk::new(res, &mut lx);
     let mut st = Stack::new();
     let single_block = dest.is_none() && schema.serial_type == SerialType::Array;
     st.enter(schema, root, if single_block { 1 } else { 0 });
@@ -668,14 +791,16 @@ fn write_leaf(
         // names.
         SerialType::Enum => {
             let t = text.trim();
-            let name = t.strip_prefix('"').and_then(|x| x.strip_suffix('"')).ok_or_else(|| {
-                err(&format!(
+            let name: String = if t.starts_with('"') {
+                serde_json::from_str(t).map_err(|e| err(&format!("bad string: {}", e)))?
+            } else {
+                return Err(err(&format!(
                     "expected one of {}, got {}",
                     schema.keys.join(", "),
                     truncate_for_msg(t)
-                ))
-            })?;
-            let tag = schema.keys.iter().position(|k| k == name).ok_or_else(|| {
+                )));
+            };
+            let tag = schema.keys.iter().position(|k| *k == name).ok_or_else(|| {
                 err(&format!(
                     "'{}' is not a constructor of this type; expected one of {}",
                     name,
@@ -683,7 +808,7 @@ fn write_leaf(
                 ))
             })?;
             let w = alloc(dest, 1)?;
-            w.write_val::<u8>(0, width::arm_tag(tag, schema.size).ok_or_else(|| err("enum tag out of range"))?);
+            w.write_val::<u8>(0, width::arm_tag(tag, schema.size).ok_or_else(|| MorlocError::Schema("enum tag out of range".into()))?);
             Ok(w.as_ptr())
         }
         // A symbol reads as a one-character string (WIRE-14).
@@ -807,7 +932,7 @@ fn write_leaf(
             Ok(w.as_ptr())
         }
 
-        other @ (SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Table | SerialType::Recur | SerialType::Variant) => Err(err(&format!("{other:?} is not a leaf type"))),
+        other @ (SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Table | SerialType::Recur | SerialType::Variant) => Err(MorlocError::Schema(format!("{other:?} is not a leaf type"))),
     }
 }
 
@@ -824,6 +949,9 @@ struct LoadWalk<'a, 'r, 't> {
     /// field; a frame's `x` names its set. Sets are reused once a record
     /// closes.
     seen: Vec<Vec<u64>>,
+    /// The keys each open object-form record skipped as not its fields,
+    /// under the same id as its seen set.
+    unknown: Vec<Vec<String>>,
     free: Vec<usize>,
     /// Every block taken for a part of the value below its root. The
     /// loader cannot size its result before parsing it, so it builds the
@@ -833,6 +961,10 @@ struct LoadWalk<'a, 'r, 't> {
 }
 
 impl<'a, 'r, 't> LoadWalk<'a, 'r, 't> {
+    fn new(res: &'a crate::recur::Resolver<'r>, lx: &'a mut Lexer<'t>) -> Self {
+        LoadWalk { res, lx, seen: Vec::new(), unknown: Vec::new(), free: Vec::new(), parts: Vec::new() }
+    }
+
     /// A cleared set for a record of `n` fields.
     fn seen_set(&mut self, n: usize) -> usize {
         let words = (n + 63) / 64;
@@ -840,10 +972,12 @@ impl<'a, 'r, 't> LoadWalk<'a, 'r, 't> {
             Some(id) => {
                 self.seen[id].clear();
                 self.seen[id].resize(words, 0);
+                self.unknown[id].clear();
                 id
             }
             None => {
                 self.seen.push(vec![0u64; words]);
+                self.unknown.push(Vec::new());
                 self.seen.len() - 1
             }
         }
@@ -902,14 +1036,16 @@ impl<'a, 'r, 't> Walker<u64> for LoadWalk<'a, 'r, 't> {
         // `data` is a slot of the node's width laid out by the parent.
         let schema: &'r Schema = self.res.resolve(unsafe { &*f.schema })?;
         let slot = f.data as *mut u8;
+        // Where this value's text starts: a rejection of the value as a
+        // whole is reported here. A resumed frame has read past it.
+        let start = self.lx.pos_after_ws();
         match schema.serial_type {
             SerialType::Array => {
                 let es = schema.parameters.first().ok_or_else(|| err("array has no element type"))?;
                 let ew = es.width;
                 if f.idx == 0 && self.lx.peek() == Some(b'"') && (is_byte_element(es) || es.serial_type == SerialType::Alphabet) {
                     let span = self.lx.value_span()?;
-                    let bytes = string_sequence_bytes(span, es).unwrap_or_else(|| Err(err("not a string sequence")))?;
-                    schema.check_len(bytes.len())?;
+                    let bytes = string_sequence_checked(span, schema, es).map_err(|e| e.rebased(start))?;
                     let data = self.array_data(&f, bytes.len(), ew)?;
                     if !bytes.is_empty() {
                         // SAFETY: array_data gave a region of bytes.len() * ew bytes, and ew is 1.
@@ -919,12 +1055,10 @@ impl<'a, 'r, 't> Walker<u64> for LoadWalk<'a, 'r, 't> {
                 }
                 let n = if f.idx == 0 {
                     if self.lx.peek() != Some(b'[') || es.serial_type == SerialType::Alphabet {
-                        let span = self.lx.value_span()?;
-                        refuse_symbol_array(es, span)?;
-                        return Err(err(&format!("expected JSON array, got {}", truncate_for_msg(span))));
+                        return Err(expected_error(schema).rebased(start));
                     }
                     let n = self.lx.open(b'[')?;
-                    schema.check_len(n)?;
+                    schema.check_len(n).map_err(|_| expected_error(schema).rebased(start))?;
                     n
                 } else {
                     unsafe { (*(f.data as *const Array)).size }
@@ -949,12 +1083,11 @@ impl<'a, 'r, 't> Walker<u64> for LoadWalk<'a, 'r, 't> {
                 let n = schema.parameters.len();
                 if f.idx == 0 {
                     if self.lx.peek() != Some(b'[') {
-                        let span = self.lx.value_span()?;
-                        return Err(err(&format!("expected JSON array, got {}", truncate_for_msg(span))));
+                        return Err(expected_error(schema).rebased(start));
                     }
                     let given = self.lx.open(b'[')?;
                     if given != n {
-                        return Err(err(&format!("expected {} fields, got {}", n, given)));
+                        return Err(expected_error(schema).rebased(start));
                     }
                 }
                 for i in f.idx..n {
@@ -994,19 +1127,19 @@ impl<'a, 'r, 't> Walker<u64> for LoadWalk<'a, 'r, 't> {
                         Some(b'[') => {
                             let given = self.lx.open(b'[')?;
                             if given != n {
-                                return Err(err(&format!(
-                                    "record array form must have exactly {} fields (one per schema field, in declaration order), got {}",
-                                    n, given
-                                )));
+                                return Err(MorlocError::input_got(
+                                    start,
+                                    format!(
+                                        "expected {} (as a list, exactly {} items in field order)",
+                                        json_locate::describe(schema),
+                                        n
+                                    ),
+                                ));
                             }
                             x = u64::MAX;
                         }
                         _ => {
-                            let span = self.lx.value_span()?;
-                            return Err(err(&format!(
-                                "record source must be a JSON object {{...}} or array [...], got {}",
-                                truncate_for_msg(span)
-                            )));
+                            return Err(expected_error(schema).rebased(start));
                         }
                     }
                 }
@@ -1026,24 +1159,27 @@ impl<'a, 'r, 't> Walker<u64> for LoadWalk<'a, 'r, 't> {
                 }
                 let id = width::usize_from_u64(x);
                 let mut members = f.idx;
-                loop {
+                let close = loop {
                     if self.lx.peek() == Some(b'}') {
+                        let close = self.lx.pos;
                         self.lx.pos += 1;
-                        break;
+                        break close;
                     }
                     if members > 0 {
                         self.lx.expect(b',')?;
                     }
+                    let kpos = self.lx.pos_after_ws();
                     let key = self.lx.key()?;
                     members += 1;
                     match schema.keys.iter().position(|k| *k == key) {
                         None => {
+                            self.unknown[id].push(key);
                             self.lx.skip_value()?;
                         }
                         Some(i) => {
                             let (word, bit) = (i / 64, 1u64 << (i % 64));
                             if self.seen[id][word] & bit != 0 {
-                                return Err(err(&format!("field '{}' given twice in record", key)));
+                                return Err(MorlocError::input_at(kpos, format!("field '{}' is given twice", key)));
                             }
                             self.seen[id][word] |= bit;
                             let sub = unsafe { slot.add(schema.offsets[i]) };
@@ -1056,10 +1192,10 @@ impl<'a, 'r, 't> Walker<u64> for LoadWalk<'a, 'r, 't> {
                             }
                         }
                     }
-                }
+                };
                 for (i, key) in schema.keys.iter().enumerate() {
                     if self.seen[id][i / 64] & (1u64 << (i % 64)) == 0 {
-                        return Err(err(&format!("missing required field '{}' in record", key)));
+                        return Err(MorlocError::input_at(close, missing_field(key, &self.unknown[id])));
                     }
                 }
                 self.free.push(id);
@@ -1076,7 +1212,7 @@ impl<'a, 'r, 't> Walker<u64> for LoadWalk<'a, 'r, 't> {
                 if self.lx.peek() == Some(b'n') {
                     let span = self.lx.value_span()?;
                     if !is_null(span) {
-                        return Err(err(&format!("expected a value or null, got {}", truncate_for_msg(span))));
+                        return Err(expected_error(schema).rebased(start));
                     }
                     w.write_val::<RelPtr>(0, RELNULL);
                     return Ok(());
@@ -1095,40 +1231,45 @@ impl<'a, 'r, 't> Walker<u64> for LoadWalk<'a, 'r, 't> {
                 if f.idx > 0 {
                     // The payload has been read; the object closes here.
                     if self.lx.peek() == Some(b',') {
-                        return Err(err("a variant object must have exactly one key, the constructor name"));
+                        return Err(MorlocError::input_at(
+                            self.lx.pos,
+                            "a variant object must have exactly one key, the constructor name",
+                        ));
                     }
                     return self.lx.expect(b'}');
                 }
                 let w = unsafe { ShmWriter::new(slot, VARIANT_SLOT_WIDTH) };
-                let (name, has_payload) = match self.lx.peek() {
+                let (name, has_payload, name_at) = match self.lx.peek() {
                     Some(b'"') => {
                         let span = self.lx.value_span()?;
-                        (span[1..span.len() - 1].to_string(), false)
+                        let name: String = serde_json::from_str(span).map_err(|_| expected_error(schema).rebased(start))?;
+                        (name, false, start)
                     }
                     Some(b'{') => {
                         let members = self.lx.open(b'{')?;
                         if members != 1 {
-                            return Err(err("a variant object must have exactly one key, the constructor name"));
+                            return Err(MorlocError::input_got(
+                                start,
+                                format!(
+                                    "expected {} (an object has exactly one key, the constructor name)",
+                                    json_locate::describe(schema)
+                                ),
+                            ));
                         }
-                        (self.lx.key()?, true)
+                        let at = self.lx.pos_after_ws();
+                        (self.lx.key()?, true, at)
                     }
                     _ => {
-                        let span = self.lx.value_span()?;
-                        return Err(err(&format!(
-                            "expected a tagged variant object, got {}",
-                            truncate_for_msg(span)
-                        )));
+                        return Err(expected_error(schema).rebased(start));
                     }
                 };
-                let tag = schema.keys.iter().position(|k| *k == name).ok_or_else(|| {
-                    err(&format!(
-                        "'{}' is not a constructor of this type; expected one of {}",
-                        name,
-                        schema.keys.join(", ")
-                    ))
-                })?;
+                let tag = schema
+                    .keys
+                    .iter()
+                    .position(|k| *k == name)
+                    .ok_or_else(|| expected_error(schema).rebased(name_at))?;
                 let arm = &schema.parameters[tag];
-                w.write_val::<u8>(0, width::arm_tag(tag, schema.size).ok_or_else(|| err("variant tag out of range"))?);
+                w.write_val::<u8>(0, width::arm_tag(tag, schema.size).ok_or_else(|| MorlocError::Schema("variant tag out of range".into()))?);
                 // The seven bytes between the tag and the payload pointer
                 // are written explicitly so a variant's bytes are fully
                 // determined by its value, rather than by whatever the
@@ -1146,10 +1287,10 @@ impl<'a, 'r, 't> Walker<u64> for LoadWalk<'a, 'r, 't> {
                     return Ok(());
                 }
                 if !has_payload {
-                    return Err(err(&format!(
-                        "constructor '{name}' takes {} fields but was given none",
-                        arm.size
-                    )));
+                    return Err(MorlocError::input_at(
+                        start,
+                        format!("constructor '{name}' takes {} fields but was given none", arm.size),
+                    ));
                 }
                 let payload = shm::shmalloc(arm.width)?;
                 self.parts.push(payload);
@@ -1169,7 +1310,7 @@ impl<'a, 'r, 't> Walker<u64> for LoadWalk<'a, 'r, 't> {
             SerialType::Recur => unreachable!("a back-reference resolves before it is stepped"),
             SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Int | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Enum | SerialType::Alphabet => {
                 let span = self.lx.value_span()?;
-                write_leaf(span, schema, Some(slot), &mut self.parts)?;
+                write_leaf(span, schema, Some(slot), &mut self.parts).map_err(|e| leaf_error(schema, e).rebased(start))?;
                 Ok(())
             }
         }
@@ -1872,6 +2013,20 @@ fn write_indent(w: &mut dyn Write, depth: usize) -> Result<(), MorlocError> {
 
 fn err(msg: &str) -> MorlocError { MorlocError::Serialization(msg.into()) }
 
+/// Why a record is short of `key`, naming the keys it skipped as not
+/// fields, which are usually that field misspelled.
+fn missing_field(key: &str, skipped: &[String]) -> String {
+    match skipped {
+        [] => format!("missing field '{}'", key),
+        [one] => format!("missing field '{}' (the key '{}' is not a field)", key, one),
+        many => format!(
+            "missing field '{}' (the keys {} are not fields)",
+            key,
+            many.iter().map(|k| format!("'{}'", k)).collect::<Vec<_>>().join(", ")
+        ),
+    }
+}
+
 fn is_null(text: &str) -> bool { text.trim() == "null" }
 
 pub(crate) fn truncate_for_msg(s: &str) -> String {
@@ -2544,7 +2699,7 @@ mod tests {
         let s = rec2_schema();
         let r = read_json_with_schema("{\"m\":1}", &s);
         let msg = r.err().expect("missing field must error").to_string();
-        assert!(msg.contains("missing required field 'n'"), "got: {}", msg);
+        assert!(msg.contains("missing field 'n'"), "got: {}", msg);
     }
 
     #[test]
@@ -2553,7 +2708,7 @@ mod tests {
         let s = rec2_schema();
         let r = read_json_with_schema("[1]", &s);
         let msg = r.err().expect("short array must error").to_string();
-        assert!(msg.contains("exactly 2 fields"), "got: {}", msg);
+        assert!(msg.contains("exactly 2 items"), "got: {}", msg);
     }
 
     #[test]
@@ -2582,7 +2737,7 @@ mod tests {
         let s = rec2_schema();
         let r = load_record_fields_from_json("{\"m\":7,\"oops\":1}", &s);
         let msg = r.err().expect("unknown key must error").to_string();
-        assert!(msg.contains("unknown field 'oops'"), "got: {}", msg);
+        assert!(msg.contains("'oops' is not a field"), "got: {}", msg);
     }
 
     #[test]
@@ -2591,7 +2746,7 @@ mod tests {
         let s = rec2_schema();
         let r = load_record_fields_from_json("[1]", &s);
         let msg = r.err().expect("short array must error").to_string();
-        assert!(msg.contains("exactly 2 fields"), "got: {}", msg);
+        assert!(msg.contains("exactly 2 items"), "got: {}", msg);
 
         let v = load_record_fields_from_json("[1,2]", &s).unwrap();
         assert!(v.iter().all(|x| x.is_some()));
@@ -2779,4 +2934,145 @@ mod tests {
             crate::shm::shfree(p).unwrap();
         }
     }
+
+    /// The report a rejected value of user text gives (CLI-23).
+    fn report(text: &str, schema: &str) -> morloc_runtime_types::input_report::InputReport {
+        let _shm = setup();
+        let s = parse_schema(schema).unwrap();
+        match read_json_text(None, text, &s, TextKind::Verbatim) {
+            Err(MorlocError::Input(r)) => *r,
+            Err(e) => panic!("not an input report: {e}"),
+            Ok(_) => panic!("{text} was accepted as {schema}"),
+        }
+    }
+
+    #[test]
+    fn input_report_names_path_expected_and_found() {
+        let r = report("ggg", "j");
+        assert_eq!((r.path.as_str(), r.message.as_str()), ("", "expected an integer, got the bare word ggg"));
+        assert_eq!(r.excerpt, "", "a whole-input value is quoted in the message alone");
+
+        let t = r#"[[1,[1.0,2]],[2,[3,"x"]]]"#;
+        let r = report(t, "at2jaf8");
+        assert_eq!(r.path, ".[1][1][1]");
+        assert_eq!(r.message, "expected a number, got the string \"x\"");
+        assert_eq!(r.excerpt, format!("{}\n{}^^^", t, " ".repeat(t.find("\"x\"").unwrap())));
+        assert_eq!(r.location, "");
+
+        let r = report("[[1,[1.0,2]],[2,[3,abc]]]", "at2jaf8");
+        assert_eq!((r.path.as_str(), r.message.as_str()), (".[1][1][1]", "expected a number, got the bare word abc"));
+
+        let r = report("[1,300]", "au1");
+        assert_eq!((r.path.as_str(), r.message.as_str()), (".[1]", "expected an integer from 0 to 255, got the number 300"));
+
+        let r = report("3.5", "j");
+        assert_eq!(r.message, "expected an integer, got the number 3.5");
+    }
+
+    #[test]
+    fn input_report_syntax_errors_are_marked() {
+        let t = "[[1,[1.0,2]],[2,[3,4]]";
+        let r = report(t, "at2jaf8");
+        assert!(r.message.starts_with("not valid JSON: EOF while parsing a list"), "{}", r.message);
+        assert_eq!(r.path, "", "the end of the input names no member");
+        assert_eq!(r.excerpt, format!("{}\n{}^", t, " ".repeat(t.len())));
+        let r = report("[1,2,]", "aj");
+        assert!(r.message.starts_with("not valid JSON"), "{}", r.message);
+        let r = report("{'a': 1}", "m11aj");
+        assert!(r.message.starts_with("not valid JSON"), "{}", r.message);
+    }
+
+    #[test]
+    fn input_report_offsets_are_in_the_users_text() {
+        let t = "  \n [1, \"x\"]";
+        let r = report(t, "aj");
+        assert_eq!(r.path, ".[1]");
+        assert_eq!(r.location, "line 2, column 6");
+        assert_eq!(r.excerpt, " [1, \"x\"]\n     ^^^");
+
+        let t = "{\r\n \"a\": [1,\r\n  true]\r\n}\r\n";
+        let r = report(t, "m11aaj");
+        assert_eq!((r.path.as_str(), r.location.as_str()), (".a[1]", "line 3, column 3"));
+
+        let t = "[\"\u{e9}\u{e9}\", 5]";
+        let r = report(t, "as");
+        assert_eq!(r.path, ".[1]");
+        assert_eq!(r.excerpt, format!("{}\n{}^", t, " ".repeat(7)));
+    }
+
+    #[test]
+    fn input_report_records() {
+        let rec = "m34names4agesaj4tagsat2sb";
+        let r = report(r#"{"name":"a","agse":[1],"tags":[]}"#, rec);
+        assert_eq!(r.path, "");
+        assert!(r.message.contains("'ages'") && r.message.contains("'agse'"), "{}", r.message);
+
+        let r = report(r#"{"name":"a","ages":[1],"ages":[2],"tags":[]}"#, rec);
+        assert!(r.message.contains("'ages' is given twice"), "{}", r.message);
+
+        let r = report(r#"["a",[1],[["t",1]]]"#, rec);
+        assert_eq!(r.path, ".[2][0][1] (field tags)");
+        assert_eq!(r.message, "expected true or false, got the number 1");
+
+        let r = report(r#"["a",[1]]"#, rec);
+        assert!(r.message.contains("exactly 3 items") && r.message.contains("a list of 2 items"), "{}", r.message);
+
+        let r = report(r#"{"inner":{"x":1}}"#, "m15innerm21xj1yj");
+        assert_eq!(r.path, ".inner");
+        assert!(r.message.contains("'y'"), "{}", r.message);
+    }
+
+    #[test]
+    fn input_report_missing_field_after_a_recursive_child() {
+        let ll = "&2LLm24heads4tail?^2LL";
+        let r = report(r#"{"tail":{"head":"b","tail":null}}"#, ll);
+        assert_eq!(r.path, "");
+        assert!(r.message.contains("'head'"), "{}", r.message);
+        let r = report(r#"{"head":"a","tail":{"tail":{"head":"c","tail":null}}}"#, ll);
+        assert_eq!(r.path, ".tail");
+        assert!(r.message.contains("'head'"), "{}", r.message);
+        let r = report(r#"{"head":"a","tail":{"head":"b","tail":{"head":7,"tail":null}}}"#, ll);
+        assert_eq!(r.path, ".tail.tail.head");
+        assert_eq!(r.message, "expected a string, got the number 7");
+    }
+
+    #[test]
+    fn input_report_enums_bytes_and_tuples() {
+        let r = report("Purple", "e33Red5Green4Blue");
+        assert_eq!(r.message, "expected one of Red, Green, Blue, got the bare word Purple");
+        let r = report(r#"["Red","Purple"]"#, "ae33Red5Green4Blue");
+        assert_eq!((r.path.as_str(), r.message.as_str()), (".[1]", "expected one of Red, Green, Blue, got the string \"Purple\""));
+
+        let r = report(r#""ab=""#, "au1");
+        assert!(r.message.contains("base64") && r.message.contains("padding"), "{}", r.message);
+
+        let r = report("[1,[2,3,4]]", "t2jt2jj");
+        assert_eq!((r.path.as_str(), r.message.as_str()), (".[1]", "expected a list of 2 items, got a list of 3 items"));
+    }
+
+    #[test]
+    fn an_enum_name_may_be_spelled_with_escapes() {
+        let _shm = setup();
+        let s = parse_schema("e33Red5Green4Blue").unwrap();
+        assert!(read_json_with_schema("\"\\u0052ed\"", &s).is_ok());
+    }
+
+    #[test]
+    fn generated_text_gives_a_plain_message() {
+        let _shm = setup();
+        let s = parse_schema("aj").unwrap();
+        match read_json_with_schema(r#"[1,"x"]"#, &s) {
+            Err(MorlocError::Other(m)) => assert_eq!(m, "expected an integer, got the string \"x\""),
+            other => panic!("{:?}", other.map(|_| ())),
+        }
+    }
+
+    #[test]
+    fn an_internal_failure_is_not_an_input_report() {
+        let _shm = setup();
+        let s = parse_schema("T").unwrap();
+        let e = read_json_text(None, "[1]", &s, TextKind::Verbatim).map(|_| ()).unwrap_err();
+        assert!(!matches!(e, MorlocError::Input(_) | MorlocError::InputAt(_)), "{e}");
+    }
+
 }

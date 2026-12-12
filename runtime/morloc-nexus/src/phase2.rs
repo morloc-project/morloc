@@ -1096,15 +1096,20 @@ fn token_value(
 /// The JSON list a `@many` record field's tokens stand for. A string element
 /// is taken as written; any other element must be a JSON value of its type,
 /// since a record field is read as one value and has no per-element source.
-fn many_field_json(tokens: &[String], literal: bool, key: &str) -> String {
-    let items: Vec<String> = tokens.iter().map(|t| {
+fn many_field_json(tokens: &[String], literal: bool, cmd: &str, entry: &morloc_manifest::GroupEntry) -> String {
+    let items: Vec<String> = tokens.iter().enumerate().map(|(i, t)| {
         if literal {
             return crate::dispatch::quoted(t);
         }
         let t = morloc_manifest::cli_value::maybe_float_special_to_json(t).unwrap_or_else(|| t.clone());
         if serde_json::from_str::<serde_json::Value>(&t).is_err() {
+            let flag = entry.arg.long_opt_str().map(|l| format!("--{}", l))
+                .or_else(|| entry.arg.short_opt_char().map(|c| format!("-{}", c)))
+                .unwrap_or_else(|| format!("the {} option", entry.key));
+            let ty = entry.arg.type_desc_str().unwrap_or("list");
             crate::runlog::die_with_error(&format!(
-                "record entry '{}': '{}' is not a value of the element type", key, t));
+                "{}: {} is not a valid {}\n  value {} is not JSON: {}",
+                cmd, flag, ty, i + 1, t));
         }
         t
     }).collect();
@@ -1254,7 +1259,7 @@ fn extract_values(cmd: &ManifestCommand, matches: &ArgMatches) -> Vec<ArgValue> 
                                     .unwrap_or_default();
                                 toks.iter().for_each(|t| crate::parse_arg::note_unparsed_token(t));
                                 Some(many_symbol_json(&toks, &entry.arg, field)
-                                    .unwrap_or_else(|| many_field_json(&toks, *q, &entry.key)))
+                                    .unwrap_or_else(|| many_field_json(&toks, *q, &cmd.name, entry)))
                             } else if from_cli {
                                 matches.get_one::<String>(&eid).cloned().map(|v| {
                                     symbol_json(&v, &entry.arg, field).unwrap_or_else(|| {
@@ -1291,16 +1296,24 @@ fn extract_values(cmd: &ManifestCommand, matches: &ArgMatches) -> Vec<ArgValue> 
                         }
                     } else if let Some(vals) = matches.get_many::<String>(&aid) {
                         let mut fields_json: Vec<String> = Vec::with_capacity(arm.fields.len());
-                        for (v, f) in vals.zip(arm.fields.iter()) {
+                        for (k, (v, f)) in vals.zip(arm.fields.iter()).enumerate() {
                             let js = match f.root() {
                                 Some(root) => {
                                     let root = crate::dispatch::manifest_root(&format!("--{}", arm.long), root);
                                     let tok = arm_field_token(v, root.tree());
                                     match crate::dispatch::cli_token_to_json(&tok, root) {
                                         Ok(js) => js,
-                                        Err(e) => crate::runlog::die_with_error(&format!(
-                                            "--{}: {}", arm.long, e
-                                        )),
+                                        Err(e) => {
+                                            let which = if arm.fields.len() > 1 {
+                                                format!("value {} of --{}", k + 1, arm.long)
+                                            } else {
+                                                format!("--{}", arm.long)
+                                            };
+                                            let ty = f.type_desc.as_deref().unwrap_or("value");
+                                            crate::runlog::die_with_error(&format!(
+                                                "{}: {} is not a valid {}\n  {}", cmd.name, which, ty, e
+                                            ))
+                                        }
                                     }
                                 }
                                 None => v.clone(),

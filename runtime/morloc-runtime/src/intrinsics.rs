@@ -35,7 +35,7 @@ where
     match f() {
         Ok(v) => v,
         Err(e) => {
-            set_errmsg(errmsg, &e);
+            set_errmsg(errmsg, &e.humanized());
             sentinel
         }
     }

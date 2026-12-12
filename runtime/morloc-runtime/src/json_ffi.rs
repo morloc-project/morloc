@@ -8,10 +8,33 @@ use crate::cschema::CSchema;
 use crate::error::{clear_errmsg, set_errmsg, MorlocError};
 use morloc_runtime_types::json_text::push_json_string;
 
+/// Read JSON text the program generated; a rejection quotes none of it
+/// (CLI-23).
 pub(crate) unsafe fn read_json_with_schema(
     dest: *mut u8,
     json_str: *mut c_char,
     schema: *const CSchema,
+    errmsg: *mut *mut c_char,
+) -> *mut u8 {
+    read_json_as(dest, json_str, schema, crate::json_locate::TextKind::Generated, errmsg)
+}
+
+/// Read JSON text the user wrote, verbatim; a rejection names the path to
+/// the bad value and marks it in the text (CLI-23).
+pub(crate) unsafe fn read_json_user_text(
+    dest: *mut u8,
+    json_str: *mut c_char,
+    schema: *const CSchema,
+    errmsg: *mut *mut c_char,
+) -> *mut u8 {
+    read_json_as(dest, json_str, schema, crate::json_locate::TextKind::Verbatim, errmsg)
+}
+
+unsafe fn read_json_as(
+    dest: *mut u8,
+    json_str: *mut c_char,
+    schema: *const CSchema,
+    kind: crate::json_locate::TextKind,
     errmsg: *mut *mut c_char,
 ) -> *mut u8 {
     clear_errmsg(errmsg);
@@ -31,7 +54,7 @@ pub(crate) unsafe fn read_json_with_schema(
     };
 
     let dest_opt = if dest.is_null() { None } else { Some(dest) };
-    match crate::json::read_json_with_schema_dest(dest_opt, &json, &rs) {
+    match crate::json::read_json_text(dest_opt, json, &rs, kind) {
         Ok(ptr) => ptr,
         Err(e) => {
             set_errmsg(errmsg, &e);

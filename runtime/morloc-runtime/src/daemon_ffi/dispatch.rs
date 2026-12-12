@@ -364,6 +364,7 @@ unsafe fn dispatch_request(
             let evaluated = (|| -> Result<(), (i32, *mut c_char)> {
                 for i in 0..nargs {
                     *arg_packets.add(i) = call_arg_packet(&args[i], *arg_schemas_arr.add(i))
+                        .map_err(|m| crate::cli::call_arg_error(i, &m))
                         .map_err(|m| bad_request(libc::strdup(CString::new(m).unwrap_or_default().as_ptr())))?;
                     *arg_voidstars.add(i) = checked(|e| get_morloc_data_packet_value(*arg_packets.add(i), *arg_schemas_arr.add(i), e))
                         .map_err(bad_request)?;
