@@ -103,24 +103,6 @@ on 0.109.0 unless marked.
   which compares fields with Python `==` and type. Fix in root-py: compare
   class records field by field like dicts (not done: root-py had another
   session's uncommitted edits on master, 2026-11-15).
-- **Out-of-range list index gives a wrong value in C++ and R.**
-  [reproduced, 2026-10-21] Violates COLL-3 (same result in every language);
-  every COLL-4 candidate excludes a silent wrong value. With a pool-computed
-  list (`ir xs = (.[5] (incR xs)) + 1.0`): R prints `"nan"` for `[1,2,3]`,
-  `"NA"` for a `[Str]`, and `.[-5]` on 3 elements gives the wrong element
-  (R drop-index); an `[Int]` fails "Cannot pack NA or NaN into MORLOC_INT".
-  C++ `.[5]` on 3 elements returns garbage (`1`); `.[-1]` on `[]` is
-  SIGSEGV. Python and the nexus raise "index out of range"; Rust throws.
-  Cause: root-cpp core.hpp:73-78 `morloc_at` has no bound check; root-r
-  R/core.R:224-234 adds `length(xs)` and indexes `xs[i + 1]`. Repro:
-  /work/plans/model-audit-2026-10-21/repro/C/coll/i-r.loc, /work/plans/model-audit-2026-10-21/repro/C/num/get-cpp.loc.
-- **The C++ `Deque` overload of `morloc_at` wraps no negative index and
-  checks no bound.** [read, 2026-11-14] Latent COLL-3 violation. root-cpp
-  core.hpp:591-593 returns `xs[*oi]`, so index -1 reads `xs[-1]`
-  (undefined behaviour), where the vector overload (:73-78) wraps
-  negatives. No program reaches it today: no stdlib module declares
-  `Indexable Deque` (only `Indexable List`, root-cpp main.loc:196-197).
-  Fix it with the vector overload, or delete it.
 - **`size` of a `Str` counts code points in Python and R, bytes in C++ and
   Rust.** [reproduced, 2026-10-21] Violates BASE-5, ruled 2026-11-08: a
   `Str` is text and its length is in characters (bytes belong in

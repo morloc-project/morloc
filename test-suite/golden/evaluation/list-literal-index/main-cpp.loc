@@ -6,7 +6,8 @@
 --' tReread   the list read again after the match
 --' tRefail   the list read again, with a failing element: it is built
 --' tMulti    a match whose other arms read past the list's end
-module main (tPick, tDrop, tShort, tReread, tRefail, tMulti)
+--' tOut      a bracket getter past the end of a let-bound list: it fails
+module main (tPick, tDrop, tShort, tReread, tRefail, tMulti, tOut)
 
 import root-cpp
 
@@ -38,3 +39,7 @@ tRefail n = let xs = [n + 1, boom n] in match xs | [a, _] = a + length xs | _ = 
 --' The first element plus 100, the second failing and unread
 tMulti :: Int -> Int
 tMulti n = let xs = [n + 1, boom n] in match xs | [a] = a | [a, _] = a + 100 | [_, _, c] = c | _ = 0
+
+--' An index past the end of a let-bound list
+tOut :: Int -> Int
+tOut n = let xs = [n + 1, n + 2] in .[5] xs

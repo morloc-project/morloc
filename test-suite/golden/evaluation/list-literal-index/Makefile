@@ -1,4 +1,3 @@
-# C++ runs no tOut: morloc_at has no bound check (model/language/issues/values.md, "Out-of-range list index gives a wrong value in C++ and R")
 all:
 	rm -f *.err obs.txt
 	morloc make -o npy main-py.loc 2>> build.err
@@ -29,6 +28,8 @@ all:
 	./ncpp tRefail 3 >> obs.txt 2>> obs.err || echo failed >> obs.txt
 	echo "--- cpp tMulti 3 ---" >> obs.txt
 	./ncpp tMulti 3 >> obs.txt 2>> obs.err || echo failed >> obs.txt
+	echo "--- cpp tOut 3 ---" >> obs.txt
+	./ncpp tOut 3 >> obs.txt 2>> obs.err || echo failed >> obs.txt
 	morloc make -o nrust main-rust.loc 2>> build.err
 	echo "--- rust tPick 3 ---" >> obs.txt
 	./nrust tPick 3 >> obs.txt 2>> obs.err || echo failed >> obs.txt
@@ -57,6 +58,8 @@ all:
 	./nr tRefail 3 >> obs.txt 2>> obs.err || echo failed >> obs.txt
 	echo "--- r tMulti 3 ---" >> obs.txt
 	./nr tMulti 3 >> obs.txt 2>> obs.err || echo failed >> obs.txt
+	echo "--- r tOut 3 ---" >> obs.txt
+	./nr tOut 3 >> obs.txt 2>> obs.err || echo failed >> obs.txt
 
 clean:
 	rm -rf npy ncpp nrust nr pools __pycache__

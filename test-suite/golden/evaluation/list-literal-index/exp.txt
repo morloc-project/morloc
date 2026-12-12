@@ -24,6 +24,8 @@ failed
 failed
 --- cpp tMulti 3 ---
 104
+--- cpp tOut 3 ---
+failed
 --- rust tPick 3 ---
 13
 --- rust tDrop 3 ---
@@ -50,3 +52,5 @@ failed
 failed
 --- r tMulti 3 ---
 104
+--- r tOut 3 ---
+failed

@@ -24,16 +24,16 @@ sub-range. A negative index counts from the end, out-of-range slice bounds
 are clamped, and a slice of a `[T]` is a `[T]`. The result is the same in
 every language.
 
-### COLL-4 An index out of range
-Intent: open
-Code: unaudited
+### COLL-4 An index out of range is a recoverable failure
+Intent: ruled 2026-12-12
+Code: conforms 2026-12-12
+Tests: spec-coll-4-1
 
-What does `.[i] xs` mean when `i` is outside `xs`? Candidates:
-
-- (a) a recoverable failure that `@try` catches (see failure.md);
-- (b) a `Try` or `?T` result, which changes the type of `.[i]`;
-- (c) whatever the realizing language does, which breaks COLL-3's promise
-  that the result does not depend on the language.
+`.[i] xs` with `i` outside `xs`, counting a negative `i` from the end, is a
+recoverable failure that `@try` catches (FAIL-4), in every language. The
+wording of its message may differ by language.
+Rejected: a `Try` or `?T` result, which would change the type of `.[i]`, and
+whatever the realizing language does, which would break COLL-3.
 
 ### COLL-5 A map with a repeated key
 Intent: open
