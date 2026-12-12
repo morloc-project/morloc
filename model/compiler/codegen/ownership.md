@@ -299,33 +299,42 @@ same language as the let and the conditional:
   the value, runs before that let (OWN-2).
 EVAL-3 holds: each copy of the reader runs on its own path.
 
-### OWN-11 A constructor built only to be matched is never built
+### OWN-11 A constructor or list literal built only to be matched is never built
 Intent: proposed
-Tests: spec-own-11-1
-Code: conforms 2026-11-22
+Tests: spec-own-11-1, spec-own-11-2
+Code: conforms 2026-12-12
 
-A constructor literal that a match reads gives no value two owners. The
-pool tree is rewritten before code generation, in the language of the
-literal, the match and the helper:
+A constructor or list literal that a match reads gives no value two
+owners. The pool tree is rewritten before code generation, in the language
+of the literal, the match and the helper:
 - a tag test or field read of a constructor literal, or of a let bound to
   one (directly or through another let naming it), is the answer it must
   give, and a conditional on a known answer is the arm it chooses. The
   fields of a let-bound literal that are not variables or scalar literals
-  are bound to lets of their own where the literal was (EVAL-1, EVAL-3), so
-  each is computed once and a field nothing reads is computed as it was
-  when the literal was built (EVAL-5 is open); the literal's let goes once
-  nothing reads it. A guard of the chosen arm
-  runs; a nested pattern the literal does not settle keeps its tag test;
-  a match on a let read otherwise has only its tag tests answered;
-- a call of a self-recursive helper that passes such a literal at a
+  are bound to lets of their own where the literal was (EVAL-1, EVAL-3),
+  so each is computed once and a field nothing reads is still computed
+  where the literal was (EVAL-5 is open for this case), unlike a list
+  element below; the literal's let goes once nothing reads it. A guard of
+  the chosen arm runs; a nested pattern the literal does not settle keeps
+  its tag test; a match on a let read otherwise has only its tag tests
+  answered;
+- a list literal is read the same way (ruled 2026-12-11): a length test of
+  one, or of a let bound to one, is its answer, and a constant-index read
+  within its length is that element. Its elements that are not variables
+  or scalar literals are bound to lets as a constructor's fields are, but
+  an element nothing reads is dropped unevaluated, a failure in it
+  included (EVAL-5, note of 2026-12-11). An index past its end is not
+  rewritten, so it fails as it did; a let read otherwise has only its
+  length tests answered;
+- a call of a self-recursive helper that passes a constructor literal at a
   parameter the helper tag-tests calls a copy of the helper taking the
   literal's fields in that parameter's place, with the literal reduced in
   its body as above: one step, since the copy calls the helper. The copy
   keeps the helper's name and definition in a failure's trace (DIAG-5),
   and is not made where it would still hold the literal. No copy is made
   for a labeled call, a helper holding a label, a staged helper, a
-  mutually recursive one, a call in the helper itself, or a helper of
-  more than 64 nodes, and at most 16 per helper.
+  mutually recursive one, a call in the helper itself, or a helper of more
+  than 64 nodes, and at most 16 per helper.
 Effects are untouched: a suspension is not split and a forced effect is
 never moved.
 

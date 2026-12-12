@@ -1,0 +1,46 @@
+--' A constant-index read of a list literal, in one language
+--'
+--' tPick     the element a list pattern binds
+--' tDrop     an element nothing reads fails, and is not computed
+--' tShort    a pattern of another length, with a failing element
+--' tReread   the list read again after the match
+--' tRefail   the list read again, with a failing element: it is built
+--' tMulti    a match whose other arms read past the list's end
+--' tOut      a bracket getter past the end of a folded let's list: it
+--'           lowers to the Indexable call, not the fold, and fails
+module main (tPick, tDrop, tShort, tReread, tRefail, tMulti, tOut)
+
+import root-rust
+
+source Rust from "boom.rs" ("boom")
+
+--' Fail, naming the value
+boom :: Int -> Int
+
+--' The second of two computed elements
+tPick :: Int -> Int
+tPick n = match [n + 1, n + 10] | [_, b] = b | _ = 0
+
+--' The first element, the second failing
+tDrop :: Int -> Int
+tDrop n = let xs = [n + 1, boom n] in match xs | [a, _] = a | _ = 0
+
+--' The fallback of a three-element pattern on two elements
+tShort :: Int -> Int
+tShort n = match [n + 1, boom n] | [a, _, _] = a | _ = 0 - 1
+
+--' The first element plus the list's length
+tReread :: Int -> Int
+tReread n = let xs = [n + 1, n + 2] in match xs | [a, _] = a + length xs | _ = 0
+
+--' The first element plus the length of a list holding a failure
+tRefail :: Int -> Int
+tRefail n = let xs = [n + 1, boom n] in match xs | [a, _] = a + length xs | _ = 0
+
+--' The first element plus 100, the second failing and unread
+tMulti :: Int -> Int
+tMulti n = let xs = [n + 1, boom n] in match xs | [a] = a | [a, _] = a + 100 | [_, _, c] = c | _ = 0
+
+--' An index past the end of a let-bound list literal
+tOut :: Int -> Int
+tOut n = let xs = [n + 1, n + 2] in .[5] xs

@@ -17,6 +17,7 @@ module Morloc.CodeGenerator.LambdaEval
   , reducePoolLambdas
   , finishPoolLambdas
   , unfoldKnownCalls
+  , foldKnownCons
   , applyNexusLambdas
   , reindexTree
   ) where
@@ -1174,17 +1175,21 @@ boundIn (AnnoS _ _ x) = case x of
   LamS ws b -> Set.fromList ws <> boundIn b
   _ -> foldExprS boundIn x
 
--- | A constructor a name is known to hold: its language, name and fields,
--- or no fields where only its tag may be answered.
-data KnownCon = KnownCon Lang MT.Text (Maybe [PoolTree])
+-- | A constructor or list literal a name is known to hold: its language,
+-- shape and fields, or no fields where only its tag or length may be
+-- answered.
+data KnownCon = KnownCon Lang KnownShape (Maybe [PoolTree])
 
--- | OWN-11: a tag test or field read of a constructor literal, or of a let
--- bound to one, is the answer it must give, and a conditional on a known
--- condition is its chosen arm. A let-bound constructor's fields that are
--- not atoms are bound to lets of their own where the constructor was
--- (EVAL-1, EVAL-3), and the constructor's let is dropped once nothing
--- reads it. Pool path only; every read, the constructor and its fields in
--- one language.
+data KnownShape = KnownCtor MT.Text | KnownList Int
+
+-- | OWN-11: a tag test or field read of a constructor literal, a length
+-- test or constant-index read of a list literal, or one of these of a let
+-- bound to such a literal, is the answer it must give, and a conditional
+-- on a known condition is its chosen arm. A let-bound literal's fields
+-- that are not atoms are bound to lets of their own where the literal was
+-- (EVAL-1, EVAL-3); a list element nothing reads is dropped. The literal's
+-- let is dropped once nothing reads it. Pool path only; every read, the
+-- literal and its fields in one language.
 foldKnownCons :: PoolTree -> MorlocMonad PoolTree
 foldKnownCons = go Map.empty
   where
@@ -1196,12 +1201,27 @@ foldKnownCons = go Map.empty
       IntrinsicS IntrTagTest [s, nm@(AnnoS _ _ (StrS name))] -> do
         s' <- go env s
         return $ case known env s' of
-          Just (_, KnownCon l cn _) | l == langOfAnno c -> AnnoS g c (LogS (cn == name))
+          Just (_, KnownCon l (KnownCtor cn) _) | l == langOfAnno c -> AnnoS g c (LogS (cn == name))
           _ -> AnnoS g c (IntrinsicS IntrTagTest [s', nm])
+      IntrinsicS IntrListLenTest [s, k@(AnnoS _ _ (IntS _ n))] -> do
+        s' <- go env s
+        return $ case known env s' of
+          Just (_, KnownCon l (KnownList len) _) | l == langOfAnno c -> AnnoS g c (LogS (toInteger len == n))
+          _ -> AnnoS g c (IntrinsicS IntrListLenTest [s', k])
+      IntrinsicS IntrListElem [s, ix@(AnnoS _ _ (IntS _ i))] -> do
+        s' <- go env s
+        case known env s' of
+          Just (shared, KnownCon l (KnownList _) (Just fs))
+            | l == langOfAnno c
+            , i >= 0
+            , (f : _) <- drop (fromInteger i) fs
+            , langOfAnno (annOf f) == l ->
+                if shared then reindexTree f else return f
+          _ -> return (AnnoS g c (IntrinsicS IntrListElem [s', ix]))
       IntrinsicS IntrCtorField [s, nm@(AnnoS _ _ (StrS name)), ix@(AnnoS _ _ (IntS _ i))] -> do
         s' <- go env s
         case known env s' of
-          Just (shared, KnownCon l cn (Just fs))
+          Just (shared, KnownCon l (KnownCtor cn) (Just fs))
             | l == langOfAnno c
             , cn == name
             , (f : _) <- drop (fromInteger i) fs
@@ -1217,10 +1237,12 @@ foldKnownCons = go Map.empty
           _ -> AnnoS g c <$> (IfS cond' <$> go env a <*> go env b)
       _ -> AnnoS g c <$> mapExprSM (go env) e
 
-    -- the constructor a subject is known to be, and whether its fields are
-    -- shared by several reads
+    -- the constructor or list a subject is known to be, and whether its
+    -- fields are shared by several reads
     known _ s@(AnnoS _ sc (ConS _ n _ xs))
-      | isValue s = Just (False, KnownCon (langOfAnno sc) n (Just xs))
+      | isValue s = Just (False, KnownCon (langOfAnno sc) (KnownCtor n) (Just xs))
+    known _ s@(AnnoS _ sc (LstS xs))
+      | isValue s = Just (False, KnownCon (langOfAnno sc) (KnownList (length xs)) (Just xs))
     known env (AnnoS _ _ (BndS w)) = (,) True <$> Map.lookup w env
     known env (AnnoS _ _ (LetBndS w)) = (,) True <$> Map.lookup w env
     known _ _ = Nothing
@@ -1228,37 +1250,42 @@ foldKnownCons = go Map.empty
     letKnown env g@(Idx gi t) c v e1' e2 = case floatLets e1' of
       -- let v = (let y = a in b) in e2 is let y = a in let v = b in e2,
       -- where e2 does not name y
-      (lets@(_ : _), core@(AnnoS _ _ (ConS {})))
-        | all (\(_, _, y, _) -> countRefs y e2 == 0) lets -> do
+      (lets@(_ : _), core)
+        | Just _ <- literal core
+        , all (\(_, _, y, _) -> countRefs y e2 == 0) lets -> do
             inner <- letKnown (foldr (\(_, _, y, _) -> unbind y) env lets) g c v core e2
             foldrM (\(_, yc, y, a) body -> do
                       ix <- newIndex gi
                       return (AnnoS (Idx ix t) yc (LetS y a body)))
                    inner lets
       _ -> case e1' of
-        AnnoS gc cc (ConS tv n k xs)
-          | l <- langOfAnno c
+        AnnoS gc cc _
+          | Just (shape, xs, rebuild) <- literal e1'
+          , l <- langOfAnno c
           , langOfAnno cc == l
           , all (\x -> langOfAnno (annOf x) == l && not (hasEval x)) xs ->
-              if foldable l v e2
+              if foldable l shape v e2
                 then do
                   pieces <- mapM atomize xs
                   let atoms = map snd pieces
-                  e2' <- go (Map.insert v (KnownCon l n (Just atoms)) (unbind v env)) e2
+                  e2' <- go (Map.insert v (KnownCon l shape (Just atoms)) (unbind v env)) e2
                   let body =
                         if countRefs v e2' == 0
                           then e2'
-                          else AnnoS g c (LetS v (AnnoS gc cc (ConS tv n k atoms)) e2')
+                          else AnnoS g c (LetS v (AnnoS gc cc (rebuild atoms)) e2')
+                      dropped rhs = case shape of
+                        KnownList _ -> True
+                        KnownCtor _ -> isValue rhs
                   foldrM (\(w, rhs) b ->
-                            if isValue rhs && countRefs w b == 0
+                            if dropped rhs && countRefs w b == 0
                               then return b
                               else do
                                 ix <- newIndex gi
                                 letKnown env (Idx ix t) c w rhs b)
                          body (concatMap fst pieces)
-                -- other reads remain: only the tag is known
+                -- other reads remain: only the tag or length is known
                 else do
-                  e2' <- go (Map.insert v (KnownCon l n Nothing) (unbind v env)) e2
+                  e2' <- go (Map.insert v (KnownCon l shape Nothing) (unbind v env)) e2
                   return $
                     if countRefs v e2' == 0 && isValue e1'
                       then e2'
@@ -1270,6 +1297,10 @@ foldKnownCons = go Map.empty
         alias kc = do
           e2' <- go (Map.insert v kc (unbind v env)) e2
           return (if countRefs v e2' == 0 then e2' else AnnoS g c (LetS v e1' e2'))
+
+    literal (AnnoS _ _ (ConS tv n k xs)) = Just (KnownCtor n, xs, ConS tv n k)
+    literal (AnnoS _ _ (LstS xs)) = Just (KnownList (length xs), xs, LstS)
+    literal _ = Nothing
 
     floatLets (AnnoS yg yc (LetS y a b)) = let (ls, core) = floatLets b in ((yg, yc, y, a) : ls, core)
     floatLets x = ([], x)
@@ -1302,19 +1333,23 @@ foldKnownCons = go Map.empty
       LetBndS u -> u == w
       _ -> getAny (foldExprS (Any . names w) x)
 
-    -- every reference to v in e is the subject of a tag test or field read
-    -- in language l, or names an alias whose references all are
-    foldable l v e = let n = countRefs v e in n > 0 && n == readsOf l v e
-    readsOf l v (AnnoS _ c x) = case x of
-      IntrinsicS IntrTagTest [s, AnnoS _ _ (StrS _)]
+    -- every reference to v in e is the subject of a read of its shape in
+    -- language l, or names an alias whose references all are
+    foldable l shape v e = let n = countRefs v e in n > 0 && n == readsOf l shape v e
+    readsOf l shape v (AnnoS _ c x) = case (shape, x) of
+      (KnownCtor _, IntrinsicS IntrTagTest [s, AnnoS _ _ (StrS _)])
         | isRef v s, langOfAnno c == l -> 1
-      IntrinsicS IntrCtorField (s : rest@[AnnoS _ _ (StrS _), AnnoS _ _ (IntS _ _)])
-        | isRef v s, langOfAnno c == l -> 1 + sum (map (readsOf l v) rest)
-      LamS vs _ | v `elem` vs -> 0
-      LetS w a b
-        | isRef v a -> (if foldable l w b then 1 else 0) + (if w == v then 0 else readsOf l v b)
-        | w == v -> readsOf l v a
-      _ -> getSum (foldExprS (Sum . readsOf l v) x)
+      (KnownCtor _, IntrinsicS IntrCtorField (s : rest@[AnnoS _ _ (StrS _), AnnoS _ _ (IntS _ _)]))
+        | isRef v s, langOfAnno c == l -> 1 + sum (map (readsOf l shape v) rest)
+      (KnownList _, IntrinsicS IntrListLenTest [s, AnnoS _ _ (IntS _ _)])
+        | isRef v s, langOfAnno c == l -> 1
+      (KnownList _, IntrinsicS IntrListElem [s, AnnoS _ _ (IntS _ _)])
+        | isRef v s, langOfAnno c == l -> 1
+      (_, LamS vs _) | v `elem` vs -> 0
+      (_, LetS w a b)
+        | isRef v a -> (if foldable l shape w b then 1 else 0) + (if w == v then 0 else readsOf l shape v b)
+        | w == v -> readsOf l shape v a
+      _ -> getSum (foldExprS (Sum . readsOf l shape v) x)
     isRef v (AnnoS _ _ (BndS w)) = v == w
     isRef v (AnnoS _ _ (LetBndS w)) = v == w
     isRef _ _ = False

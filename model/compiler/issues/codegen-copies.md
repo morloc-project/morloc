@@ -163,13 +163,14 @@ time (an associated const) so `Option<T>` fields lend.
   forms are emitted for every such manifold; mosm's pool.cpp grows from
   343 KB to 426 KB (48 forms). Cost, not copies; a demand signal (a source
   marked as taking its argument) would prune them and needs a ruling.
-- **A part of a dying list literal is copied, never taken.** [reproduced
-  2026-12-10, C++ and Rust alike, golden own-char-matchers-cpp/-rust] An
-  element of a let-bound list literal, or a constructor field of one, that
-  is kept is copied out of the list although nothing reads the list after:
-  listFresh 1 copy, holdFresh 2, holdPair 2, where 0 would do. OWN-5
-  takes a list element only through `getterOf`, and a field of a list
-  element is keyed by its field index alone.
+- **An element of a dying list matched by a list pattern is copied, never
+  taken.** [reproduced 2026-12-12, C++] In `match (mkList n) | [a, b] =
+  keyV a + keyL b | _ = 0`, with `mkList` a source returning a list and
+  `keyV` taking its argument by value, the list is read nowhere after, yet
+  the pattern binds `a` as `const std::vector<int>&` into the list and
+  `keyV` gets `std::as_const` of it: 1 copy (census, own-char-matchers
+  probe), where 0 would do (OWN-5). A let-bound list literal of the same
+  shape folds (OWN-11) and copies nothing. Rust unprobed.
 - **A root given to a sourced call while a part of it is borrowed is copied
   whole.** [reproduced 2026-12-12, goldens own-char-matchers-cpp dRec 1,
   dList 2, dTuple 1, dListParam 2, and copy-census-part-cpp/-rust partGive

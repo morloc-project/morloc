@@ -60,6 +60,7 @@ import FormsTests (formsTests)
 import ReadOwnTests (readOwnTests)
 import KeptCopiesTests (keptCopiesTests)
 import PartCopiesTests (partCopiesTests)
+import KnownConsTests (knownConsTests)
 import SinksTests (sinksTests)
 import ProjectionTests (projectionTests)
 import VersionConstraintTests (versionConstraintTests)
@@ -77,6 +78,7 @@ unitTests =
   , readOwnTests
   , keptCopiesTests
   , partCopiesTests
+  , knownConsTests
   , sinksTests
   , recSolverTests
   , listSolverTests
