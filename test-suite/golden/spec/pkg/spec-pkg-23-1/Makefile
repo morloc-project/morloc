@@ -23,7 +23,7 @@ all:
 	$(SANDBOX)/home/bin/use fromCpp 1 >> obs.txt 2>> obs.err
 	f=$(STATE)/exe/use/use-build/expose/include/golden/use/use.hpp; test -f $$f && ! test -L $$f && echo "own header copied" >> obs.txt
 	(cd lone && $(M) make -o lone main.loc) 2> lone.err; echo "lone: exit $$?" >> obs.txt
-	grep -c "golden/hdr/hdr.hpp: No such file" lone.err >> obs.txt
+	grep -cE "golden/hdr/hdr.hpp(: No such file|' file not found)" lone.err >> obs.txt
 	cat lone.err >> build.err
 
 clean:
