@@ -1,0 +1,11 @@
+-- @open at a file of functions, in a command the nexus evaluates: INTR-2
+-- refuses a reading intrinsic whose result holds a function, before any
+-- handle storage is formed (STRM-10 is the backstop).
+module main (f)
+
+import root
+
+f :: Str -> <IO> Int
+f p = do
+  _ <- (@open p :: <IO> (Try Str (IFile (Int -> Int))))
+  do 1

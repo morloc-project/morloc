@@ -1,0 +1,14 @@
+-- A Python function whose result is a file of functions cannot cross to
+-- another pool: HOST-9 refuses a function made by host code leaving its
+-- pool, before any handle storage is formed (STRM-10 is the backstop).
+module main (f)
+
+import root
+import root-py
+import root-r
+
+source Py from "h.py" ("open_fns" as openFns)
+openFns :: Str -> IFile (Int -> Int)
+
+f :: Str -> Int
+f p = idr (const 1 (idr (openFns p)))
