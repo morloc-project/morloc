@@ -49,6 +49,7 @@ import Morloc.CodeGenerator.Grammars.Translator.Imperative
   , schemaIdOf
   )
 import Morloc.CodeGenerator.Grammars.Translator.PseudoCode (pseudocodeSerialManifold)
+import qualified Morloc.CodeGenerator.Stubs as Stubs
 import Morloc.CodeGenerator.Grammars.Translator.PyClasses (DataShape (..), PyClasses (..), pyCtorRef, pythonClasses)
 import Morloc.CodeGenerator.GenDefs (GenDef (..), genDefs)
 import qualified Data.Set as Set
@@ -143,6 +144,21 @@ translate lang srcs es = do
       (translateSource desc)
       (nubOrdOn normalise . mapMaybe srcPath $ srcs)
   let includeDocs = map pretty (pcLoad pyClasses) <> sourceDocs
+      dataOf =
+        Map.fromList
+          [ (v, q)
+          | Just p <- [classPrefix]
+          , (q, v) <- Map.toList generatedData
+          , (p <> ".") `MT.isPrefixOf` q
+          ]
+      publicOf gv = maybe (Map.lookup gv dataOf) Just (Map.lookup gv classOf)
+  Stubs.writeStubs
+    lang
+    Stubs.noNative
+      { Stubs.nvPublic = publicOf
+      , Stubs.nvSpell = Stubs.dynamicSpell lang publicOf
+      , Stubs.nvPyKind = \gv -> Map.lookup gv classOf >>= \q -> classKindName <$> Map.lookup q langClasses
+      }
 
   debugLog (vsep (map pseudocodeSerialManifold es) <> "\n")
 

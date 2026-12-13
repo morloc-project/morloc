@@ -58,6 +58,8 @@ import qualified Morloc.Frontend.API as F
 import Morloc.Module (OverwriteProtocol (..), findMainLocFile)
 import qualified Morloc.Module as Mod
 import qualified Morloc.Monad as MM
+import qualified Morloc.CodeGenerator.Stubs as Stubs
+import qualified Morloc.Language as ML
 import qualified Morloc.System as MS
 import Morloc.Namespace.Expr
 import Morloc.Namespace.Prim
@@ -117,6 +119,7 @@ runMorloc args = do
     (CmdVersions g) -> cmdVersions g
     (CmdLibrary g) -> cmdLibrary g config buildConfig
     (CmdTypes g) -> cmdTypes g config buildConfig
+    (CmdStubs g) -> cmdStubs g config buildConfig
   case runPassed of
     True -> exitSuccess
     False -> exitFailure
@@ -138,6 +141,7 @@ getConfig (CmdEnvspec g) = getConfig' (envspecConfig g) (envspecVanilla g)
 getConfig (CmdVersions _) = getConfig' "" False
 getConfig (CmdLibrary _) = getConfig' "" False
 getConfig (CmdTypes g) = getConfig' (typesConfig g) (typesVanilla g)
+getConfig (CmdStubs g) = getConfig' (stubsConfig g) (stubsVanilla g)
 
 getConfig' :: String -> Bool -> IO Config.Config
 getConfig' _ True = Config.loadMorlocConfig Nothing
@@ -160,6 +164,7 @@ getVerbosity (CmdEnvspec _) = 0
 getVerbosity (CmdVersions _) = 0
 getVerbosity (CmdLibrary _) = 0
 getVerbosity (CmdTypes g) = typesVerbose g
+getVerbosity (CmdStubs g) = stubsVerbose g
 
 readScript :: Bool -> String -> IO (Maybe Path, Code)
 readScript True code = return (Nothing, Code (MT.pack code))
@@ -813,6 +818,94 @@ cmdLangSupport _ =
 -- | Write a program's generated type definitions under a directory, one
 -- subdirectory per language, for programs outside morloc (GEN-13). The Rust
 -- subdirectory is a crate of its own.
+-- | Write a stub for each source file the program's build would require and
+-- that does not exist (SRC-10). A file is never overwritten, and only files
+-- under the program's directory or a workspace working tree are written.
+cmdStubs :: StubsCommand -> Config.Config -> BuildConfig -> IO Bool
+cmdStubs args config buildConfig = do
+  (path, code) <- readScript False (stubsScript args)
+  printTarget <- traverse MS.canonicalizePath (stubsPrint args)
+  progRoot <- MS.canonicalizePath (maybe "." MS.takeDirectory path)
+  r@((result, _), st) <-
+    MM.runMorlocMonad Nothing (stubsVerbose args) config buildConfig $ do
+      chooseWorkspace (stubsWorkspace args)
+      MM.modify (\s -> s {stateStubs = Just defaultValue {stubForce = printTarget, stubForceAll = isJust (stubsOut args), stubRoots = [progRoot]}})
+      _ <- M.emitPoolScripts translator path code
+      unusedMissingSources
+  case (result, stateStubs st) of
+    (Right unused, Just stubs) -> do
+      progDir <- MS.canonicalizePath (maybe "." MS.takeDirectory path)
+      let langOk f = maybe True (== MT.unpack (ML.langName (stubLang f))) (stubsLang args)
+          files = [(p, f) | (p, f) <- Map.toList (stubFiles stubs), langOk f]
+      absFiles <- mapM (\(p, f) -> (\a -> (a, f)) <$> MS.canonicalizePath p) files
+      ok <- case printTarget of
+        Just target -> case lookup target absFiles of
+          Just f -> TIO.putStr (stubText f) >> return True
+          Nothing -> do
+            hPutStrLn stderr $ "Error: '" <> maybe "" id (stubsPrint args) <> "' is not a source file of this program in a language morloc writes stubs for"
+            return False
+        Nothing -> writeStubFiles args progDir (stateWorkspace st) (map wtRoot (Map.elems (stateWorkingSet st))) absFiles
+      when (printTarget == Nothing) $ do
+        mapM_ (\n -> TIO.hPutStrLn stderr ("note: " <> n)) (stubNotes stubs)
+        mapM_ (\n -> TIO.hPutStrLn stderr ("note: " <> n)) unused
+        let written = Set.fromList (Map.keys (stubFiles stubs))
+        let unstubbed = [p | p <- Set.toList (stubMissing stubs), Set.notMember p written]
+        mapM_
+          (\p -> hPutStrLn stderr ("note: " <> p <> ": missing, but no source in it has a signature, or its language has no stubs; no stub"))
+          unstubbed
+        when (null files && null unstubbed && null unused) $
+          hPutStrLn stderr "No stubs to write: every source file this program's build uses exists."
+      (&&) ok <$> MM.writeMorlocReturn r
+    _ -> MM.writeMorlocReturn r
+
+-- | The missing source files of the program that its build does not use,
+-- which get no stub.
+unusedMissingSources :: MorlocMonad [MT.Text]
+unusedMissingSources = do
+  sigs <- Stubs.sourceSignatures
+  recorded <- maybe Set.empty stubMissing <$> MM.gets stateStubs
+  let paths = Set.toList . Set.fromList $
+        [ p
+        | s <- sigs
+        , let src = Stubs.ssSource s
+        , Just p <- [MS.normalise <$> srcPath src]
+        , not (null (MS.takeExtension p))
+        , Set.notMember p recorded
+        ]
+  missing <- filterM (fmap not . liftIO . MS.doesPathExist) paths
+  return [MT.pack p <> ": missing, but not used by this program; no stub" | p <- missing]
+
+-- | Write the stubs, or list them under --dry-run, never over a file.
+writeStubFiles :: StubsCommand -> FilePath -> Maybe FilePath -> [FilePath] -> [(FilePath, StubFile)] -> IO Bool
+writeStubFiles args progDir workspace trees files = do
+  let root = maybe progDir id workspace
+      under dir p = MS.makeRelative dir p /= p || dir == p
+      writable p = any (`under` p) (progDir : trees)
+      dest p = case stubsOut args of
+        Nothing -> Right p
+        Just out
+          | under root p -> Right (out MS.</> MS.makeRelative root p)
+          | otherwise -> Left ("lies outside the program's root " <> root)
+      planned = [(p, f, if writable p then dest p else Left "lies outside the program's directory and its workspace") | (p, f) <- files]
+      counts = Map.fromListWith (+) [(d, 1 :: Int) | (_, _, Right d) <- planned]
+  results <- forM planned $ \(p, f, d) -> case d of
+    Left why -> hPutStrLn stderr ("skipped " <> p <> ": " <> why) >> return False
+    Right d'
+      | Map.findWithDefault 0 d' counts > 1 -> hPutStrLn stderr ("skipped " <> p <> ": another stub would be written to " <> d') >> return False
+      | otherwise -> do
+          exists <- MS.doesPathExist d'
+          if exists
+            then hPutStrLn stderr ("skipped " <> d' <> ": the file exists") >> return True
+            else
+              if stubsDryRun args
+                then putStrLn ("would write " <> d') >> return True
+                else do
+                  MS.createDirectoryIfMissing True (MS.takeDirectory d')
+                  TIO.writeFile d' (stubText f)
+                  putStrLn ("wrote " <> d')
+                  return True
+  return (and results)
+
 cmdTypes :: TypesCommand -> Config.Config -> BuildConfig -> IO Bool
 cmdTypes args config buildConfig = do
   (path, code) <- readScript False (typesScript args)

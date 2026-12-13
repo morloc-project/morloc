@@ -86,6 +86,7 @@ import Morloc.CodeGenerator.Grammars.Translator.Imperative
   , wireToNative
   )
 import Morloc.CodeGenerator.Namespace
+import qualified Morloc.CodeGenerator.Stubs as Stubs
 import Morloc.CodeGenerator.Infer (declaredDataNames)
 import Morloc.CodeGenerator.Ownership
 import Morloc.CodeGenerator.Forms (ArgOwnRules (..), FormCaps (..), callArgOwn, callForm, formResult, modesOf, resultModeOf)
@@ -102,8 +103,6 @@ import qualified Morloc.Build.Params as BP
 import qualified Morloc.Data.PoolHash as PH
 import qualified Morloc.CodeGenerator.Pools.CAbi.Members.RustPrinter as RP
 import Morloc.CodeGenerator.Serial (closeClosures, closedSubtrees, typeKey, containsFunF, generatedObject, isSerializable, wireSchemaOf, serialAstToNativeType, serialAstToType, serialSubtrees, shallowType, unpackedAsTypeF, wireSerialAstToType)
-import qualified Morloc.Frontend.Instances as FI
-import Morloc.Typecheck.Internal (unqualify)
 import Morloc.CodeGenerator.EffectBoundary (declaredFun, expandT)
 import Morloc.Data.Doc
 import qualified Morloc.Data.Map as Map
@@ -1690,24 +1689,28 @@ buildSrcMakers = Set.fromList . map fst . filter snd <$> fromSourceSignatures (\
 -- through the general scope, and the type variables it quantifies.
 fromSourceSignatures :: (Scope -> Set.Set TVar -> Type -> a) -> MorlocMonad [(SrcName, a)]
 fromSourceSignatures f0 = do
-  GMap _ sigmap <- MM.gets stateSignatures
-  env <- MM.gets stateInstances
+  sigs <- Stubs.sourceSignatures
   scope <- MM.getGeneralScope
-  let f qs t = f0 scope qs (typeOf t)
-  return . concatMap (fromSig f env) . Map.elems $ sigmap
-  where
-    fromSig f _ (Monomorphic (TermTypes (Just et) srcs _)) =
-      let (qs, t') = unqualify (etype et)
-       in entries f (Set.fromList qs) t' srcs
-    fromSig _ _ (Monomorphic (TermTypes Nothing _ _)) = []
-    fromSig f env (Polymorphic cls methodEV classET) =
-      let cvars = maybe [] snd (Map.lookup methodEV (ieMethods env))
-          (fs, t') = unqualify (etype classET)
-          qs = Set.fromList (fs <> cvars)
-       in concat [entries f qs t' (FI.mtSources m) | m <- FI.methodTerms env cls methodEV]
+  return
+    [ (srcName src, f0 scope (Set.fromList (Stubs.ssVars s)) (Stubs.ssType s))
+    | s <- sigs
+    , let src = Stubs.ssSource s
+    , srcLang src == rustLang
+    ]
 
-    entries f qs t' srcs =
-      [(srcName s, f qs t') | (_, isrc) <- srcs, let s = val isrc, srcLang s == rustLang]
+-- | What the Rust pool knows of its types, for spelling stubs (SRC-10).
+rustStubNative :: RustState -> Stubs.StubNative
+rustStubNative st =
+  Stubs.noNative
+    { Stubs.nvSpell = \t -> render (CMS.evalState (runReaderT (rustTypeOf t) emptyOwnEnv) st)
+    , Stubs.nvPublic = \gv -> Map.lookup gv (rsPublic st)
+    , Stubs.nvPoolOnly = \gv ->
+        (Map.member gv (rsRecords st) || Map.member gv (rsDataDefs st))
+          && Map.notMember gv (rsPublic st)
+    , Stubs.nvHandle = \gv -> Set.member gv (rsHandles st)
+    , Stubs.nvByValue = rustIsCopy
+    , Stubs.nvGenericMask = \n -> Map.lookup n (rsSrcTypeVarMask st)
+    }
 
 translate :: [Source] -> [SerialManifold] -> MorlocMonad Script
 translate srcs es0 = do
@@ -1720,6 +1723,7 @@ translate srcs es0 = do
       else either (MM.throwCompilerBug . ("Rust pool: an ordered segment fails its shape check:" <+>) . vsep . map pretty) return (orderSegments "Rust" rustIsCopy segs0)
   let es = map segmentBody segs
   let rustSrcs = mapMaybe srcPath [s | s <- srcs, srcLang s == rustLang]
+  mapM_ MM.requireSourceFile rustSrcs
   absSrcs <- unique <$> liftIO (mapM MS.canonicalizePath rustSrcs)
   localCrateDirs <- Map.elems <$> rustLocalDeps
   let userDirs = unique (map takeDirectory absSrcs ++ localCrateDirs)
@@ -1763,6 +1767,7 @@ translate srcs es0 = do
       pool = if noMoves then emptyPoolPlan else planPool (rustCaps mergedRustScope) segs
       ((code, typeFiles), stEnd) = CMS.runState (runReaderT (traverse (rustFaulting ([], [], "") . closureSchemaTexts) closureAsts >>= \closureTable -> makeRustCode includeDocs closureAsts closureTable es) emptyOwnEnv) st0
   mapM_ (MM.throwRejected . ("Rust pool:" <+>) . pretty) (rsErrors stEnd)
+  Stubs.writeStubs rustLang (rustStubNative stEnd)
   case rsShapeFaults stEnd of
     [] -> return ()
     fs -> MM.throwCompilerBug ("Rust pool: a form of a segment fails its shape check:" <+> vsep (map pretty fs))

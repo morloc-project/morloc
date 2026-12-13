@@ -117,3 +117,47 @@ an implementation of it, anywhere in the program: the imported modules'
 own uses of the term call the program's implementation too. So a root
 module that gains a function does not break a program that implemented it. Two imported modules sourcing one
 term in one language remain ambiguous.
+
+### SRC-10 `morloc stubs` writes the missing source files of a program
+Intent: proposed
+Tests: spec-src-10-1, spec-src-10-2, spec-src-10-3
+Code: conforms 2026-12-13
+
+`morloc stubs FILE.loc` writes, for each source file the program's `morloc
+make` demands and that does not exist, a file declaring every name the
+program sources from it in that language, with a body that fails when
+called, naming the function and the file. It never overwrites a file: an
+existing file is skipped with a note. It writes only under the entry
+program's directory or a workspace working tree (PKG-19, PKG-20), never under
+the library home. `-o DIR` writes a stub for every such source file, whether
+or not it exists, under `DIR` at its path relative to that root; a path
+outside the root, and two sources that land on one output path, are refused.
+`--lang L` writes one language, `--dry-run` writes nothing and lists what it
+would write, and `--print PATH` writes the declarations expected of `PATH`
+to stdout whether or not it exists. Two spellings of one path are one file.
+
+A declaration is spelled as the pool spells the types (GEN-4, GEN-6), in the
+form CPP-1, RUST-1, RUST-5, CPP-7 and HOST-8 accept: a C++ parameter is `T`
+for a scalar and `const T&` otherwise, a function parameter a template
+`const F&`; a C++ type variable that only a function argument's result
+fixes defaults to that result's type; a qualified C++ name is declared in
+its namespace; a Rust parameter is `T` for a `Copy` type and `&T`, `&str` or
+`&[A]` otherwise, `&A` for a type variable or class variable, and a generic
+`F: Fn(&A..) -> B` for a function; a returned Rust function is an `impl Fn`.
+The effect on the result of the source, and of every function it takes or
+returns, is absorbed into the call (HOST-5); `rsize` splits the declaration
+into call groups (HOST-3). Instances of one class method that source one
+name are one declaration: generic over the class variables, or at the
+instance's types when one instance uses it. Declarations of one name whose
+code is identical are one. A Python or R declaration takes the arguments the
+pool applies, untyped when its type has no form in the language. A source
+with no file, an operator source, a source with no signature, a C++ or Rust
+type with no form in the language or declared only inside the pool (GEN-10),
+one name at several types the language cannot declare under one name, and a
+guest language are skipped with a note. No type is defined by a stub: a
+mapped type is named, and its definition is the user's.
+
+Each stub carries, as comments, the language's rules for sourced code, the
+morloc definition and native form of every type it names, and for each
+declaration its docstrings, morloc signature, argument and return types,
+and examples, so that the body can be written from the file alone.

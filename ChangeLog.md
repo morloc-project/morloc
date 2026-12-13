@@ -10,6 +10,12 @@ New features
    fields of `T`, and `hiding (...)` leaves some out
    (`data DNAX = ..DNA | N 'N'`). Included members keep their docstrings
    and directives, so one option record can be narrowed per command
+ * `morloc stubs` writes the source files a program lacks: one declaration
+   per sourced function, in the form the pool calls, with a body that fails
+   when called. The comments carry the docstrings, the morloc signature and
+   the native form of every type used. It never overwrites a file; `-o DIR`
+   writes every stub under another directory, and `--print PATH` shows the
+   declarations expected of one file
 
 Changed
  * A constructor pattern whose name belongs to one type fixes the type of

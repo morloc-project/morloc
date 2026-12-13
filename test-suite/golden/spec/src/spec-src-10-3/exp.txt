@@ -1,0 +1,23 @@
+would write lib/a.py
+would write lib/b.R
+would write lib/c.hpp
+--- dry-run wrote nothing
+keep.hpp
+main.loc
+--- -o out --lang py
+wrote out/lib/a.py
+w/out/lib/a.py
+--- -o out again
+wrote out/keep.hpp
+wrote out/lib/b.R
+wrote out/lib/c.hpp
+--- in place
+wrote lib/a.py
+wrote lib/b.R
+wrote lib/c.hpp
+unused.py: missing, but no source in it has a signature, or its language has no stubs; no stub
+keep.hpp unchanged
+--- in place again
+--- print an existing file
+inline int cppKeep(int x0) {
+refused

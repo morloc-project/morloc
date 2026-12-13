@@ -116,6 +116,7 @@ import Data.Text (Text)
 import Morloc.Data.Doc
 import qualified Morloc.Data.GMap as GMap
 import qualified Morloc.Data.Map as Map
+import qualified Data.Set as Set
 import qualified Morloc.Data.Text as MT
 import Data.Time.Clock (getCurrentTime)
 import Data.Time.Format (defaultTimeLocale, formatTime)
@@ -654,10 +655,23 @@ requireSourceFile p = do
   exists <- liftIO (MS.doesFileExist p)
   isDir <- liftIO (MS.doesDirectoryExist p)
   site <- gets (Map.lookup p . stateSourceSites)
+  stubs <- gets stateStubs
   let msg
         | isDir = "Source path is a directory, not a file:" <+> pretty p
         | otherwise = "Source file not found:" <+> pretty p
-  unless exists $ maybe (throwRejected msg) (`throwSourcedError` msg) site
+  forced <- case stubs of
+    Just st | exists && stubForceAll st -> do
+      cp <- liftIO (MS.canonicalizePath p)
+      trees <- gets (map wtRoot . Map.elems . stateWorkingSet)
+      treeRoots <- liftIO (mapM MS.canonicalizePath trees)
+      return (any (\d -> MS.addTrailingPathSeparator d `isPrefixOf` cp) (stubRoots st <> treeRoots))
+    Just st | exists, Just target <- stubForce st -> (== target) <$> liftIO (MS.canonicalizePath p)
+    _ -> return False
+  case stubs of
+    Just st
+      | (not exists || forced) && not isDir ->
+          modify (\s -> s {stateStubs = Just st {stubMissing = Set.insert (MS.normalise p) (stubMissing st)}})
+    _ -> unless exists $ maybe (throwRejected msg) (`throwSourcedError` msg) site
 
 {- | Return sources for constructing an object. These are used by `NamE NamObject`
 expressions. Sources here includes some that are not linked to signatures, such

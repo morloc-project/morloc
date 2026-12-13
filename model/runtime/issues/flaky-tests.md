@@ -135,6 +135,10 @@
   Complexity group timed out (1 s and 10 s budgets, and the deep
   singly-used-parameter chain at k=4000, then at 20 s). Each passes alone.
   Same cause as the entry above: a wall-clock bound measures load.
+  Again 2026-12-13 in a plain `test-suite/run unit`: "long non-tuple
+  composition chain stays linear" (1 s) and "many uses of a shared
+  constructor name stay linear" (3 s) timed out; alone they take 0.9 s and
+  2.7 s, so even unloaded they sit at 90% of their budgets.
 - **A panic in a bare-forked test child is not caught.** [read
   2026-11-29] These children run test code with no `catch_unwind`:
   stream_bench.rs `in_child`, par_pool.rs ~966, ~1143, ~1344 and

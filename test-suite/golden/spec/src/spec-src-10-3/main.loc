@@ -1,0 +1,23 @@
+-- morloc stubs never overwrites, mirrors paths under -o, filters by --lang,
+-- lists with --dry-run, prints an existing file's stubs with --print, and
+-- notes what it cannot stub (SRC-10)
+module main (shout, rlen, cpp1, cpp2, cppKeep)
+
+import root-cpp
+import root-py
+import root-r
+
+source Py from "lib/a.py" ("shout")
+source R from "lib/b.R" ("rlen")
+source Cpp from "keep.hpp" ("cppKeep")
+source Cpp from "lib/c.hpp" ("cpp1", "cpp2")
+source Py from "unused.py" ("nothing")
+
+--' Upper-case a string
+shout :: Str -> Str
+
+rlen :: Str -> Int
+
+cpp1 :: Int -> Int
+cpp2 :: Real -> Real
+cppKeep :: Int -> Int

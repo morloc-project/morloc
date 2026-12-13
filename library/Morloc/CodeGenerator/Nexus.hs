@@ -42,6 +42,7 @@ import Data.Set (Set)
 import qualified Data.List as List
 import qualified System.Directory as SD
 import System.FilePath (addTrailingPathSeparator)
+import qualified System.FilePath as FP
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as MT
@@ -3788,7 +3789,8 @@ generate cs rASTs helperRASTs = do
       else do
         let paths = Set.toAscList (Set.fromList [p | src <- allSources, srcLang src == lang, Just p <- [srcPath src]])
         mapM_ MM.requireSourceFile paths
-        hs <- liftIO (PoolHash.computeSourceHashes paths)
+        missing <- maybe Set.empty stubMissing <$> MM.gets stateStubs
+        hs <- liftIO (PoolHash.computeSourceHashes (filter ((`Set.notMember` missing) . FP.normalise) paths))
         case hs of
           Left e -> MM.throwRejected ("Cannot record the" <+> pretty (ML.langName lang) <+> "sources:" <+> pretty e)
           Right hs' -> return (lang, map (first installedCopy) hs')

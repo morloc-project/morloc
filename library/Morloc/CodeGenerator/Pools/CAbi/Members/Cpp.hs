@@ -83,6 +83,7 @@ import qualified Morloc.Build.Params as BP
 import qualified Morloc.DataFiles as DF
 import qualified Morloc.LangRegistry as LR
 import Morloc.CodeGenerator.Namespace
+import qualified Morloc.CodeGenerator.Stubs as Stubs
 import Morloc.CodeGenerator.Infer (declaredDataNames)
 import Morloc.CodeGenerator.Forms (ArgOwnRules (..), FormCaps (..), callArgOwn, callForm, formModes, formResult, modesOf, paramModesOf, twinPositions)
 import Morloc.CodeGenerator.LetBind (slotModes, boundMode)
@@ -193,6 +194,23 @@ setCallSemantics Reference typestr
   | otherwise = "const" <+> typestr <> "&"
 setCallSemantics ConstPtr typestr = "const" <+> typestr
 setCallSemantics Taken typestr = typestr <> "&&"
+
+-- | What the C++ pool knows of its types, for spelling stubs (SRC-10).
+cppStubNative :: CppTranslatorState -> Stubs.StubNative
+cppStubNative st =
+  Stubs.noNative
+    { Stubs.nvSpell = spell
+    , Stubs.nvPublic = \gv -> Map.lookup gv (translatorPublic st)
+    , Stubs.nvPoolOnly = \gv ->
+        (Map.member gv (translatorRecords st) || Map.member gv (translatorDataDefs st))
+          && Map.notMember gv (translatorPublic st)
+    , Stubs.nvHandle = \gv -> Map.member gv (translatorHandles st)
+    , Stubs.nvByValue = \t -> case t of
+        EnumF {} -> True
+        _ -> isScalarCppType (pretty (spell t))
+    }
+  where
+    spell t = MT.unwords (MT.words (render (CMS.evalState (cppTypeOf t) st)))
 
 -- | Cheap-to-copy scalar C++ types: a copy is a register move.
 isScalarCppType :: MDoc -> Bool
@@ -848,6 +866,12 @@ translate srcs es = do
         }
       ((code, headers), stEnd) = CMS.runState (makeCppCode depGuards labels srcs' es segs universalScopeMap closureTable stageTable nativeEntries) translatorState
   mapM_ (MM.throwRejected . ("C++ pool:" <+>) . pretty) (translatorErrors stEnd)
+  do
+    libDir <- MM.asks configLibrary
+    allSrcs <- MM.gets (concat . GMap.elems . stateSources)
+    let installed p = MS.addTrailingPathSeparator libDir `isPrefixOf` p
+        libHeaders = unique [p | s <- allSrcs, srcLang s == cppLang, Just p <- [srcPath s], installed p, MS.takeExtension p `elem` [".h", ".hpp", ".hxx"]]
+    Stubs.writeStubs cppLang (cppStubNative stEnd) {Stubs.nvHeaders = libHeaders}
   case reverse (translatorCheapFaults stEnd) of
     [] -> return ()
     fs -> MM.throwCompilerBug ("C++ pool: a cheapness test disagrees with the rendered type:" <+> vsep (map pretty fs))

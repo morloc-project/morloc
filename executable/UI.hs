@@ -17,6 +17,7 @@ module UI
   , InstallCommand (..)
   , TypecheckCommand (..)
   , TypesCommand (..)
+  , StubsCommand (..)
   , DumpCommand (..)
   , ListCommand (..)
   , ListKind (..)
@@ -64,6 +65,7 @@ data CliCommand
   | CmdVersions VersionsCommand
   | CmdLibrary LibraryCommand
   | CmdTypes TypesCommand
+  | CmdStubs StubsCommand
 
 cliParser :: Parser CliCommand
 cliParser =
@@ -83,6 +85,7 @@ cliParser =
         <> versionsSubcommand
         <> librarySubcommand
         <> typesSubcommand
+        <> stubsSubcommand
     )
 
 data MakeCommand = MakeCommand
@@ -424,6 +427,38 @@ typesSubcommand =
   command
     "types"
     (info (CmdTypes <$> makeTypesParser) (progDesc "Write a program's generated type definitions for use outside morloc"))
+
+-- | @stubs@ writes the source files a program lacks (SRC-10).
+data StubsCommand = StubsCommand
+  { stubsConfig :: String
+  , stubsVanilla :: Bool
+  , stubsVerbose :: Int
+  , stubsOut :: Maybe String
+  , stubsLang :: Maybe String
+  , stubsDryRun :: Bool
+  , stubsPrint :: Maybe String
+  , stubsWorkspace :: Maybe String
+  , stubsScript :: String
+  }
+
+makeStubsParser :: Parser StubsCommand
+makeStubsParser =
+  StubsCommand
+    <$> optConfig
+    <*> optVanilla
+    <*> optVerbose
+    <*> optional (strOption (long "out" <> short 'o' <> metavar "DIR" <> help "Write the stubs under DIR, at their paths relative to the program's root"))
+    <*> optional (strOption (long "lang" <> metavar "LANG" <> help "Write only this language's stubs (cpp, rust, py or r)"))
+    <*> switch (long "dry-run" <> help "List the files that would be written and write nothing")
+    <*> optional (strOption (long "print" <> metavar "PATH" <> help "Print the declarations expected of the source file PATH, whether or not it exists, and write nothing"))
+    <*> optWorkspace
+    <*> optScript
+
+stubsSubcommand :: Mod CommandFields CliCommand
+stubsSubcommand =
+  command
+    "stubs"
+    (info (CmdStubs <$> makeStubsParser) (progDesc "Write stub files for the source files a program lacks"))
 
 data DumpCommand = DumpCommand
   { dumpConfig :: String

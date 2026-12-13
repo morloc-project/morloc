@@ -100,6 +100,7 @@ copyState oldIdx newIdx = do
       , stateStagingDir = stateStagingDir s
       , stateProgramKey = stateProgramKey s
       , stateWrapperSpecs = stateWrapperSpecs s
+      , stateStubs = stateStubs s
       , stateRebuild = stateRebuild s
       , stateBuildParentDir = stateBuildParentDir s
       , stateEffects = stateEffects s

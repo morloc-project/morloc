@@ -18,6 +18,17 @@
   gains a rule rejecting inline record types at the signature, and the
   manual's pattern chapter and existing programs using them must change.
 
+- **A record named `Rec` with a Python class kind is an internal error.**
+  [reproduced, 2026-12-13, 0.116.0] Violates GEN-11 or GEN-5 (whichever
+  rules the name). `import root-py; record Rec where name :: Str; record
+  Py => Rec = dataclass; source Py from "r.py" ("f"); f :: Rec -> Rec`
+  fails `morloc typecheck` with "Compiler bug at
+  library/Morloc/Frontend/Restructure.hs:1424: these records of a class
+  kind have no recorded home or class prefix: Rec". The same record with
+  another name builds, and without the `dataclass` line it builds and runs.
+  `Rec` is also the name of a builtin kind (Namespace/Prim.hs,
+  Frontend/TypeNames.hs). Either the name is refused with a located
+  error, or it works.
 - **Closure fields of a templated Rust record share one wire schema across
   instantiations.** [read] Rust.hs `generateRustStructs` harvests each
   record's crossing closure fields keyed by (general record name, field), so

@@ -1,0 +1,379 @@
+cls.rs
+f.hpp
+f.rs
+gen.hpp
+gen.rs
+main.loc
+s.hpp
+shapes.py
+stub: mapc in gen.hpp is not implemented
+stub: mapr in gen.rs is not implemented
+stub: describe_u64 in cls.rs is not implemented
+stub: describe_i64 in cls.rs is not implemented
+stub: add_n in gen.rs is not implemented
+stub: depth in gen.hpp is not implemented
+stub: baseName in gen.hpp is not implemented
+stub: py_shape in shapes.py is not implemented
+stub: py_rec in shapes.py is not implemented
+stub: pair_up in gen.rs is not implemented
+stub: show_any in s.hpp is not implemented
+stub: show_any in s.hpp is not implemented
+stub: make_adder in f.rs is not implemented
+stub: make_adder_c in f.hpp is not implemented
+stub: curried_add in f.rs is not implemented
+stub: geo::twice in f.hpp is not implemented
+=== cls.rs
+// Stubs written by `morloc stubs` for the functions this program sources
+// from cls.rs. Replace each body with the function's code; the
+// comments give what it must compute and the types it is given.
+//
+// Rules for this file (morloc specification items in brackets):
+//   - Never take &mut and never change an argument; a parameter of a type
+//     variable is &A even for a Copy type [RUST-1].
+//   - Return an owned value that borrows from no argument [RUST-2].
+//   - A parameter is T or &T (&str for a Str, &[A] for a list) [RUST-5].
+//   - A function argument is any F: Fn(&A..) -> B [HOST-8].
+//   - This file is pasted into the pool crate's root: write no `use` and no
+//     inner attribute, and name each generated type by its full path [GEN-6].
+
+
+// Describe a value
+//
+// morloc: the method describe of class Describe, at this instance's types:
+//   describe :: U64 -> Str
+// This declaration serves the instances:
+//   Describe U64  (morloc name describe)
+// A parameter of a class variable is a reference even for a Copy type [RUST-1].
+// Arguments:
+//   x0 :: U64  [Rust: u64]
+// Returns :: Str  [Rust: String]
+#[allow(unused_variables)]
+pub fn describe_u64(x0: &u64) -> String {
+    todo!("stub: describe_u64 in cls.rs is not implemented")
+}
+
+// Describe a value
+//
+// morloc: the method describe of class Describe, at this instance's types:
+//   describe :: Int -> Str
+// This declaration serves the instances:
+//   Describe Int  (morloc name describe)
+// A parameter of a class variable is a reference even for a Copy type [RUST-1].
+// Arguments:
+//   x0 :: Int  [Rust: i64]
+// Returns :: Str  [Rust: String]
+#[allow(unused_variables)]
+pub fn describe_i64(x0: &i64) -> String {
+    todo!("stub: describe_i64 in cls.rs is not implemented")
+}
+=== gen.hpp
+// Stubs written by `morloc stubs` for the functions this program sources
+// from gen.hpp. Replace each body with the function's code; the
+// comments give what it must compute and the types it is given.
+//
+// Rules for this file (morloc specification items in brackets):
+//   - Never change an argument: take each as T or const T&, never T& [CPP-1].
+//   - Return a value that owns its data, never a reference, pointer or view
+//     into an argument [CPP-2].
+//   - An argument may be read by several threads at once [CPP-5].
+//   - A `data` value's arms are shared and never changed; to change one,
+//     build a new arm [CPP-6].
+//   - The generated types below are included by the pool before this file;
+//     name each by its full path [GEN-4, GEN-6].
+//   - morloc Int is C++ int, 32 bits [NUM-1].
+#pragma once
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <tuple>
+#include <variant>
+#include <vector>
+#include "mlccpptypes/prelude.hpp"
+#include "core.hpp"
+#include <mlc/types/local/main.hpp>
+
+// Types used below
+// ----------------
+//
+// Chain: A singly linked chain of values
+//   morloc: record Chain where
+//     v :: Int  -- This link's value
+//     next :: ?Chain  -- The rest of the chain
+//   C++: ::mlc::types::local::main::Chain, a handle to shared fields that never change [CPP-6]:
+//     struct ::mlc::types::local::main::Chain_fields { int v; std::optional<::mlc::types::local::main::Chain> next; };
+//     read x->field for a value x; build ::mlc::types::local::main::Chain(::mlc::types::local::main::Chain_fields{...}) or ::mlc::types::local::main::Chain{{...}}
+//
+// Base: A nucleotide
+//   morloc: data Base = A | C | G | T
+//   C++: enum class ::mlc::types::local::main::Base : uint8_t { A, C, G, T };
+//     taken by value; write ::mlc::types::local::main::Base::A
+
+// mapc: no description given
+//
+// morloc: mapc :: (a -> b) -> [a] -> [b]
+// Arguments:
+//   x0 :: a -> b  [C++: std::function<B(std::conditional_t<std::is_scalar_v<A>, A, const A&>)>]
+//   x1 :: [a]  [C++: std::vector<A>]
+// Returns :: [b]  [C++: std::vector<B>]
+template <typename A, typename F0, typename B = std::decay_t<std::invoke_result_t<const F0&, const A&>>>
+inline std::vector<B> mapc(const F0& x0, const std::vector<A>& x1) {
+    throw std::runtime_error("stub: mapc in gen.hpp is not implemented");
+}
+
+// Pick the first value, or a default
+//
+// morloc: firstOr :: a -> [a] -> a
+// Arguments:
+//   x0 :: a  [C++: A]
+//   x1 :: [a]  [C++: std::vector<A>]
+// Returns :: a  [C++: A]
+template <typename A>
+inline A firstOr(const A& x0, const std::vector<A>& x1) {
+    throw std::runtime_error("stub: firstOr in gen.hpp is not implemented");
+}
+
+// Length of a chain
+//
+// morloc: depth :: Chain -> Int
+// Arguments:
+//   chain :: Chain  [C++: ::mlc::types::local::main::Chain]
+// Returns :: Int  [C++: int]
+inline int depth(const ::mlc::types::local::main::Chain& chain) {
+    throw std::runtime_error("stub: depth in gen.hpp is not implemented");
+}
+
+// baseName: no description given
+//
+// morloc: baseName :: Base -> Str
+// Arguments:
+//   base :: Base  [C++: ::mlc::types::local::main::Base]
+// Returns :: Str  [C++: std::string]
+inline std::string baseName(::mlc::types::local::main::Base base) {
+    throw std::runtime_error("stub: baseName in gen.hpp is not implemented");
+}
+=== gen.rs
+// Stubs written by `morloc stubs` for the functions this program sources
+// from gen.rs. Replace each body with the function's code; the
+// comments give what it must compute and the types it is given.
+//
+// Rules for this file (morloc specification items in brackets):
+//   - Never take &mut and never change an argument; a parameter of a type
+//     variable is &A even for a Copy type [RUST-1].
+//   - Return an owned value that borrows from no argument [RUST-2].
+//   - A parameter is T or &T (&str for a Str, &[A] for a list) [RUST-5].
+//   - A function argument is any F: Fn(&A..) -> B [HOST-8].
+//   - This file is pasted into the pool crate's root: write no `use` and no
+//     inner attribute, and name each generated type by its full path [GEN-6].
+//   - morloc Int is Rust i64 [NUM-1].
+
+
+// mapr: no description given
+//
+// morloc: mapr :: (a -> b) -> [a] -> [b]
+// Arguments:
+//   x0 :: a -> b
+//   x1 :: [a]  [Rust: Vec<A>]
+// Returns :: [b]  [Rust: Vec<B>]
+#[allow(unused_variables)]
+pub fn mapr<A, B, F0: Fn(&A) -> B>(x0: F0, x1: &[A]) -> Vec<B> {
+    todo!("stub: mapr in gen.rs is not implemented")
+}
+
+// A function that adds n
+//
+// morloc: adder :: Int -> Int -> Int
+// Arguments:
+//   x0 :: Int  [Rust: i64]
+//   x1 :: Int  [Rust: i64]
+// Returns :: Int  [Rust: i64]
+#[allow(unused_variables)]
+pub fn add_n(x0: i64, x1: i64) -> i64 {
+    todo!("stub: add_n in gen.rs is not implemented")
+}
+
+// pair_up: no description given
+//
+// morloc: pairUp :: (Int, ?Str) -> [(Int, ?Str)]
+// Arguments:
+//   x0 :: (Int, ?Str)  [Rust: (i64, ::std::option::Option<String>)]
+// Returns :: [(Int, ?Str)]  [Rust: Vec<(i64, ::std::option::Option<String>)>]
+#[allow(unused_variables)]
+pub fn pair_up(x0: &(i64, ::std::option::Option<String>)) -> Vec<(i64, ::std::option::Option<String>)> {
+    todo!("stub: pair_up in gen.rs is not implemented")
+}
+=== shapes.py
+# Stubs written by `morloc stubs` for the functions this program sources
+# from shapes.py. Replace each body with the function's code; the
+# comments give what it must compute and the types it is given.
+#
+# Rules for this file (morloc specification items in brackets):
+#   - Never change an argument in place: copy it first [PY-1].
+#   - A result may share objects with the arguments [PY-2].
+from mlc_types.local.main import Item, Shape
+
+# Types used below
+# ----------------
+#
+# Shape
+#   morloc: data Shape = Circle Real | Rect Real Real
+#   Python: class mlc_types.local.main.Shape; constructor C is Shape.C(f0, ...) [GEN-12]
+#     Shape.Circle(f0), Shape.Rect(f0, f1)
+#     a value is an instance of exactly its constructor's class: test isinstance(x, Shape.C), read x.f0, x.f1
+#
+# Item
+#   morloc: record Item where
+#     name :: Str
+#     size :: Int
+#   Python: class mlc_types.local.main.Item (dataclass), fields name, size
+#     read p.field or p["field"]; build Item(field=..., ...) [GEN-11]
+
+# py_shape: no description given
+#
+# morloc: pyShape :: Shape -> Shape
+# Arguments:
+#   shape :: Shape  [Python: Shape]
+# Returns :: Shape  [Python: Shape]
+def py_shape(shape):
+    raise NotImplementedError("stub: py_shape in shapes.py is not implemented")
+
+# py_rec: no description given
+#
+# morloc: pyRec :: Item -> Item
+# Arguments:
+#   item :: Item  [Python: Item]
+# Returns :: Item  [Python: Item]
+def py_rec(item):
+    raise NotImplementedError("stub: py_rec in shapes.py is not implemented")
+=== s.hpp
+// Stubs written by `morloc stubs` for the functions this program sources
+// from s.hpp. Replace each body with the function's code; the
+// comments give what it must compute and the types it is given.
+//
+// Rules for this file (morloc specification items in brackets):
+//   - Never change an argument: take each as T or const T&, never T& [CPP-1].
+//   - Return a value that owns its data, never a reference, pointer or view
+//     into an argument [CPP-2].
+//   - An argument may be read by several threads at once [CPP-5].
+//   - A `data` value's arms are shared and never changed; to change one,
+//     build a new arm [CPP-6].
+//   - The generated types below are included by the pool before this file;
+//     name each by its full path [GEN-4, GEN-6].
+#pragma once
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <tuple>
+#include <variant>
+#include <vector>
+#include "mlccpptypes/prelude.hpp"
+#include "core.hpp"
+
+
+// show_any: no description given
+//
+// morloc: the method show2 of class Show2, whose signature is
+//   show2 :: a -> Str
+// This declaration serves the instances:
+//   Show2 Int  (morloc name show2)
+//   Show2 Real  (morloc name show2)
+// Arguments:
+//   x0 :: a  [C++: A]
+// Returns :: Str  [C++: std::string]
+template <typename A>
+inline std::string show_any(const A& x0) {
+    throw std::runtime_error("stub: show_any in s.hpp is not implemented");
+}
+=== f.rs
+// Stubs written by `morloc stubs` for the functions this program sources
+// from f.rs. Replace each body with the function's code; the
+// comments give what it must compute and the types it is given.
+//
+// Rules for this file (morloc specification items in brackets):
+//   - Never take &mut and never change an argument; a parameter of a type
+//     variable is &A even for a Copy type [RUST-1].
+//   - Return an owned value that borrows from no argument [RUST-2].
+//   - A parameter is T or &T (&str for a Str, &[A] for a list) [RUST-5].
+//   - A function argument is any F: Fn(&A..) -> B [HOST-8].
+//   - This file is pasted into the pool crate's root: write no `use` and no
+//     inner attribute, and name each generated type by its full path [GEN-6].
+//   - morloc Int is Rust i64 [NUM-1].
+
+
+// make_adder: no description given
+//
+// morloc: make_adder :: Int -> <IO> (Int -> Int)
+// Arguments:
+//   x0 :: Int  [Rust: i64]
+// Returns :: <IO> (Int -> Int)
+#[allow(unused_variables)]
+pub fn make_adder(x0: i64) -> impl Fn(&i64) -> i64 + Send + Sync + 'static {
+    move |_: &i64| todo!("stub: make_adder in f.rs is not implemented")
+}
+
+// curried_add: no description given
+//
+// morloc: curriedAdd :: Int -> Int -> Int
+// It is called in argument groups of 1, then the rest: it returns a function of the next group [HOST-3].
+// Arguments:
+//   x0 :: Int  [Rust: i64]
+// Returns :: Int -> Int
+#[allow(unused_variables)]
+pub fn curried_add(x0: i64) -> impl Fn(&i64) -> i64 + Send + Sync + 'static {
+    move |_: &i64| todo!("stub: curried_add in f.rs is not implemented")
+}
+=== f.hpp
+// Stubs written by `morloc stubs` for the functions this program sources
+// from f.hpp. Replace each body with the function's code; the
+// comments give what it must compute and the types it is given.
+//
+// Rules for this file (morloc specification items in brackets):
+//   - Never change an argument: take each as T or const T&, never T& [CPP-1].
+//   - Return a value that owns its data, never a reference, pointer or view
+//     into an argument [CPP-2].
+//   - An argument may be read by several threads at once [CPP-5].
+//   - A `data` value's arms are shared and never changed; to change one,
+//     build a new arm [CPP-6].
+//   - The generated types below are included by the pool before this file;
+//     name each by its full path [GEN-4, GEN-6].
+//   - morloc Int is C++ int, 32 bits [NUM-1].
+#pragma once
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <tuple>
+#include <variant>
+#include <vector>
+#include "mlccpptypes/prelude.hpp"
+#include "core.hpp"
+
+
+// make_adder_c: no description given
+//
+// morloc: make_adder_c :: Int -> <IO> (Int -> Int)
+// Arguments:
+//   x0 :: Int  [C++: int]
+// Returns :: <IO> (Int -> Int)  [C++: std::function<int(int)>]
+inline std::function<int(int)> make_adder_c(int x0) {
+    throw std::runtime_error("stub: make_adder_c in f.hpp is not implemented");
+}
+
+// geo::twice: no description given
+//
+// morloc: twiceNs :: Int -> Int
+// Arguments:
+//   x0 :: Int  [C++: int]
+// Returns :: Int  [C++: int]
+namespace geo {
+inline int twice(int x0) {
+    throw std::runtime_error("stub: geo::twice in f.hpp is not implemented");
+}
+}

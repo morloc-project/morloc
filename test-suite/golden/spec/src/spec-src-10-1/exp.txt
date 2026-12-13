@@ -1,0 +1,226 @@
+geo.R
+geo.hpp
+geo.py
+geo.rs
+main.loc
+stub: area in geo.hpp is not implemented
+stub: labelOf in geo.rs is not implemented
+stub: scale in geo.hpp is not implemented
+stub: mapc in geo.hpp is not implemented
+stub: mapr in geo.rs is not implemented
+stub: shout in geo.py is not implemented
+stub: rlen in geo.R is not implemented
+stub: total in geo.py is not implemented
+stub: shapeName in geo.rs is not implemented
+=== geo.hpp
+// Stubs written by `morloc stubs` for the functions this program sources
+// from geo.hpp. Replace each body with the function's code; the
+// comments give what it must compute and the types it is given.
+//
+// Rules for this file (morloc specification items in brackets):
+//   - Never change an argument: take each as T or const T&, never T& [CPP-1].
+//   - Return a value that owns its data, never a reference, pointer or view
+//     into an argument [CPP-2].
+//   - An argument may be read by several threads at once [CPP-5].
+//   - A `data` value's arms are shared and never changed; to change one,
+//     build a new arm [CPP-6].
+//   - The generated types below are included by the pool before this file;
+//     name each by its full path [GEN-4, GEN-6].
+#pragma once
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <tuple>
+#include <variant>
+#include <vector>
+#include "mlccpptypes/prelude.hpp"
+#include "core.hpp"
+#include <mlc/types/local/main.hpp>
+
+// Types used below
+// ----------------
+//
+// Shape: A plane figure
+//   morloc: data Shape = Circle Real | Rect Real Real
+//     Circle: A circle by its radius
+//     Rect: A rectangle by width and height
+//   C++: struct ::mlc::types::local::main::Shape { std::variant<std::shared_ptr<const ::mlc::types::local::main::Shape_Circle>, std::shared_ptr<const ::mlc::types::local::main::Shape_Rect>> v; };
+//     struct ::mlc::types::local::main::Shape_Circle { double f0; };
+//     struct ::mlc::types::local::main::Shape_Rect { double f0; double f1; };
+//     x.v.index() is the constructor's position in the declaration: 0 Circle, 1 Rect
+//     read std::get<0>(x.v)->f0 for Circle; std::get<1>(x.v)->f0 .. f1 for Rect
+//     build ::mlc::types::local::main::Shape{std::make_shared<::mlc::types::local::main::Shape_C>(::mlc::types::local::main::Shape_C{...})} for constructor C [CPP-6]
+//
+// Meters: Length in meters
+//   morloc: type Meters = Real
+//
+// Pt: A labeled point
+//   morloc: record Pt where
+//     x :: Real  -- Horizontal position
+//     y :: Real  -- Vertical position
+//     label :: Str  -- Display name
+//   C++: struct ::mlc::types::local::main::Pt { double x; double y; std::string label; };
+//     build ::mlc::types::local::main::Pt{...}, fields in declaration order
+
+// Area of a shape
+//
+// Uses pi = 3.14159.
+//
+// morloc: area :: Shape -> Real
+// Arguments:
+//   shape :: Shape  [C++: ::mlc::types::local::main::Shape]
+// Returns :: Real  [C++: double]
+inline double area(const ::mlc::types::local::main::Shape& shape) {
+    throw std::runtime_error("stub: area in geo.hpp is not implemented");
+}
+
+// Scale a point by a factor
+//
+// morloc: scale :: Meters -> Pt -> Pt
+// Arguments:
+//   meters :: Meters  [C++: double]
+//       Factor to multiply by
+//   pt :: Pt  [C++: ::mlc::types::local::main::Pt]
+//       The point to scale
+// Returns :: Pt  [C++: ::mlc::types::local::main::Pt]
+inline ::mlc::types::local::main::Pt scale(double meters, const ::mlc::types::local::main::Pt& pt) {
+    throw std::runtime_error("stub: scale in geo.hpp is not implemented");
+}
+
+// Apply a function to each element
+//
+// morloc: mapc :: (a -> b) -> [a] -> [b]
+// Arguments:
+//   x0 :: a -> b  [C++: std::function<B(std::conditional_t<std::is_scalar_v<A>, A, const A&>)>]
+//   x1 :: [a]  [C++: std::vector<A>]
+// Returns :: [b]  [C++: std::vector<B>]
+template <typename A, typename F0, typename B = std::decay_t<std::invoke_result_t<const F0&, const A&>>>
+inline std::vector<B> mapc(const F0& x0, const std::vector<A>& x1) {
+    throw std::runtime_error("stub: mapc in geo.hpp is not implemented");
+}
+=== geo.rs
+// Stubs written by `morloc stubs` for the functions this program sources
+// from geo.rs. Replace each body with the function's code; the
+// comments give what it must compute and the types it is given.
+//
+// Rules for this file (morloc specification items in brackets):
+//   - Never take &mut and never change an argument; a parameter of a type
+//     variable is &A even for a Copy type [RUST-1].
+//   - Return an owned value that borrows from no argument [RUST-2].
+//   - A parameter is T or &T (&str for a Str, &[A] for a list) [RUST-5].
+//   - A function argument is any F: Fn(&A..) -> B [HOST-8].
+//   - This file is pasted into the pool crate's root: write no `use` and no
+//     inner attribute, and name each generated type by its full path [GEN-6].
+
+// Types used below
+// ----------------
+//
+// Pt: A labeled point
+//   morloc: record Pt where
+//     x :: Real  -- Horizontal position
+//     y :: Real  -- Vertical position
+//     label :: Str  -- Display name
+//   Rust: pub struct crate::mlc::types::local::main::Pt { pub x: f64, pub y: f64, pub label: String }
+//     derives Clone, Debug, PartialEq, Default
+//
+// Shape: A plane figure
+//   morloc: data Shape = Circle Real | Rect Real Real
+//     Circle: A circle by its radius
+//     Rect: A rectangle by width and height
+//   Rust: pub enum crate::mlc::types::local::main::Shape { Circle(crate::mlc::types::local::main::Shape_Circle), Rect(crate::mlc::types::local::main::Shape_Rect), }
+//     crate::mlc::types::local::main::Shape_Circle is crate::mlc::Node<(f64,)>
+//     crate::mlc::types::local::main::Shape_Rect is crate::mlc::Node<(f64, f64,)>
+//     an arm derefs to its tuple of fields: match x { crate::mlc::types::local::main::Shape::Circle(a) => .., crate::mlc::types::local::main::Shape::Rect(a) => .. }, then a.0, a.1
+//     build crate::mlc::types::local::main::Shape::C(crate::mlc::types::local::main::Shape_C::new((..))) or (..).into() for constructor C [GEN-6]
+
+// The label of a point
+//
+// morloc: labelOf :: Pt -> Str
+// Arguments:
+//   pt :: Pt  [Rust: crate::mlc::types::local::main::Pt]
+// Returns :: Str  [Rust: String]
+#[allow(unused_variables)]
+pub fn labelOf(pt: &crate::mlc::types::local::main::Pt) -> String {
+    todo!("stub: labelOf in geo.rs is not implemented")
+}
+
+// mapr: no description given
+//
+// morloc: mapr :: (a -> b) -> [a] -> [b]
+// Arguments:
+//   x0 :: a -> b
+//   x1 :: [a]  [Rust: Vec<A>]
+// Returns :: [b]  [Rust: Vec<B>]
+#[allow(unused_variables)]
+pub fn mapr<A, B, F0: Fn(&A) -> B>(x0: F0, x1: &[A]) -> Vec<B> {
+    todo!("stub: mapr in geo.rs is not implemented")
+}
+
+// Name of a shape
+//
+// morloc: shapeName :: Shape -> Str
+// Arguments:
+//   shape :: Shape  [Rust: crate::mlc::types::local::main::Shape]
+// Returns :: Str  [Rust: String]
+#[allow(unused_variables)]
+pub fn shapeName(shape: &crate::mlc::types::local::main::Shape) -> String {
+    todo!("stub: shapeName in geo.rs is not implemented")
+}
+=== geo.py
+# Stubs written by `morloc stubs` for the functions this program sources
+# from geo.py. Replace each body with the function's code; the
+# comments give what it must compute and the types it is given.
+#
+# Rules for this file (morloc specification items in brackets):
+#   - Never change an argument in place: copy it first [PY-1].
+#   - A result may share objects with the arguments [PY-2].
+
+# Types used below
+# ----------------
+#
+# Pt: A labeled point
+#   morloc: record Pt where
+#     x :: Real  -- Horizontal position
+#     y :: Real  -- Vertical position
+#     label :: Str  -- Display name
+#   Python: a dict with keys "x", "y", "label"
+
+# Upper-case a string
+#
+# morloc: shout :: Str -> Str
+# Arguments:
+#   x0 :: Str  [Python: str]
+# Returns :: Str  [Python: str]
+def shout(x0):
+    raise NotImplementedError("stub: shout in geo.py is not implemented")
+
+# Sum of the coordinates of points
+#
+# morloc: total :: [Pt] -> Real
+# Arguments:
+#   x0 :: [Pt]  [Python: list[dict]]
+# Returns :: Real  [Python: float]
+def total(x0):
+    raise NotImplementedError("stub: total in geo.py is not implemented")
+=== geo.R
+# Stubs written by `morloc stubs` for the functions this program sources
+# from geo.R. Replace each body with the function's code; the
+# comments give what it must compute and the types it is given.
+#
+# Rules for this file (morloc specification items in brackets):
+#   - Never change an argument by reference (environments, R6, data.table
+#     `:=`) [RLANG-1].
+
+
+# Length of a string
+#
+# morloc: rlen :: Str -> Int
+# Arguments:
+#   x0 :: Str  [R: character]
+# Returns :: Int  [R: integer]
+`rlen` <- function(x0) {
+  stop("stub: rlen in geo.R is not implemented")
+}

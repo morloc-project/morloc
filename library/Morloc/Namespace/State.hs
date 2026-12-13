@@ -84,6 +84,8 @@ module Morloc.Namespace.State
     -- * System
   , SysCommand (..)
   , RebuildRecipe (..)
+  , StubState (..)
+  , StubFile (..)
   , PoolToolchain (..)
   , Script (..)
 
@@ -302,6 +304,9 @@ data MorlocState = MorlocState
   -- Set to @--name@ if given, else the source-file basename. @Nothing@ falls
   -- back to the outfile/module name (this is how eval reuses its @--save@ name).
   , stateWrapperSpecs :: Maybe [WrapperSpec]
+  , stateStubs :: Maybe StubState
+  -- ^ Set by @morloc stubs@ (SRC-10): missing source files are recorded
+  -- instead of refused, and each pool adds the stubs it spells
   , stateRebuild :: Maybe RebuildRecipe
     -- ^ How to repeat this build, recorded in an installed program's manifest
     -- so a reinstall that changes its sources can rebuild it
@@ -1226,6 +1231,34 @@ data RebuildRecipe = RebuildRecipe
   }
   deriving (Show, Eq)
 
+-- | What @morloc stubs@ gathers while the program is emitted (SRC-10).
+data StubState = StubState
+  { stubMissing :: Set.Set Path
+  -- ^ source files a build would require that do not exist
+  , stubFiles :: Map Path StubFile
+  -- ^ the stub written for each missing file, by its path as sourced
+  , stubNotes :: [Text]
+  -- ^ sources left without a stub, each with the reason
+  , stubForce :: Maybe Path
+  -- ^ a source file, by its canonical path, stubbed even though it exists
+  , stubForceAll :: Bool
+  -- ^ stub every source file the build requires below 'stubRoots' or a
+  -- working tree, whether or not it exists
+  , stubRoots :: [Path]
+  -- ^ canonical directories whose source files may be stubbed
+  }
+  deriving (Show, Eq)
+
+instance Defaultable StubState where
+  defaultValue = StubState Set.empty Map.empty [] Nothing False []
+
+-- | A stub file: its language and its declarations, in order.
+data StubFile = StubFile
+  { stubLang :: Lang
+  , stubText :: Text
+  }
+  deriving (Show, Eq)
+
 data SysCommand
   = SysRun Code
   | -- | Delete every file matching a path whose last component may hold @*@
@@ -1313,6 +1346,7 @@ instance Defaultable MorlocState where
       , stateStagingDir = Nothing
       , stateProgramKey = Nothing
       , stateWrapperSpecs = Nothing
+      , stateStubs = Nothing
       , stateRebuild = Nothing
       , stateBuildParentDir = Nothing
       , stateEffects = Map.empty

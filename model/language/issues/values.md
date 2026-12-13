@@ -3,6 +3,13 @@
 Values that are wrong, dropped or unsupported in some language. Reproduced
 on 0.109.0 unless marked.
 
+- **The R form of a `data` value has no item.** [read, 2026-12-13] Spec gap
+  in sum-types.md and generated-types.md: GEN-11 and GEN-12 give the Python
+  forms, but nothing states how R holds a value of a `data` type with
+  payloads. The binding reads a two-element list whose first element is the
+  constructor's name (`binders/r/rmorloc.c` `variant_tag_of`); what the
+  second element holds, and how sourced R code builds one, is unruled.
+  `morloc stubs` (SRC-10) therefore gives R only the morloc definition.
 - **Native form dropped silently.** [reproduced] Violates NEWT-4.
   `import root-py; newtype Path = Str; type Py => Path = "pathlib.Path";
   source Py from "native.py" ("kind" as pathKind); pathKind :: Path -> Str`
