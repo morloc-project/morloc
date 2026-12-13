@@ -42,7 +42,7 @@ inline int add2(const std::vector<int>& a, int k) { return 100 * keyL(a) + k; }
 
 template <class T> int held(const std::tuple<T, int>& t) { return std::get<1>(t); }
 
-inline int keepGive(Pair p) { Pair q = std::move(p); (void)q; return 1; }
+inline int keepGive(Pair p) { Pair q = std::move(p); escape(q.b); escape(q.c); return 1; }
 
 // The value it is given, then the payload copies made so far.
 inline std::tuple<int, int> census(int v) {
