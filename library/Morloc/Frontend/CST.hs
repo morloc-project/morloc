@@ -20,6 +20,7 @@ module Morloc.Frontend.CST
   , CstExport (..)
   , CstSigType (..)
   , CstTypeDef (..)
+  , DataEntry (..)
   , CstClassHead (..)
   , CstSigItem (..)
   , CstSrcItem (..)
@@ -174,10 +175,22 @@ data CstTypeDef
   -- ^ Each constructor: the `=` or `|` introducing it (where its docstring
   -- attaches), its own token, its name, and its field types; then the
   -- classes of its @deriving@ clause.
+  | CstDataCompose (TVar, [Either (TVar, Kind) TypeU]) [DataEntry] [(Located, Text, [TypeU])]
+  -- ^ A `data` declaration that includes other types (COMP-1). Whether it
+  -- is an alphabet is known only once its inclusions are expanded.
   | CstAlphabetDef TVar [(Located, Located, Text, Word8)] [(Located, Text, [TypeU])]
   -- ^ A `data` declaration whose every constructor is a name and a
   -- character literal (SUM-8): as 'CstDataDef', each constructor carrying
   -- its symbol's byte in place of field types.
+  deriving (Show, Eq)
+
+-- | An entry of a `data` declaration: a constructor (the `=` or `|` before
+-- it, its token, its name, and its symbol or field types), or an inclusion
+-- (the `..` token, the included type applied to its arguments, and the
+-- constructor names it hides).
+data DataEntry
+  = DataMember Located Located Text (Either Word8 [TypeU])
+  | DataInclude Located TypeU [Text]
   deriving (Show, Eq)
 
 data CstClassHead

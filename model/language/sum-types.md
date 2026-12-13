@@ -10,17 +10,28 @@ Code: conforms 2026-10-21
 the constructors `C1 ... Cn`. Each `Ci` is a curried term of type
 `Ti1 -> ... -> D a1 ... ak` and partially applies like any function.
 Fields are positional and unnamed; matching is the only way to read them.
+A declaration has at least one constructor once its inclusions are
+expanded (COMP-2).
 
-### SUM-2 A constructor determines its type
-Intent: proposed
-Tests: spec-sum-2-1, spec-sum-2-2
-Code: conforms 2026-10-21
+### SUM-2 A constructor takes its type from its name or its context
+Intent: ruled 2026-12-12
+Tests: spec-sum-2-1, spec-sum-2-2, spec-sum-2-3, spec-sum-2-4, spec-sum-2-5, spec-sum-2-6, spec-sum-2-7, spec-sum-2-8, spec-sum-2-9, spec-sum-2-10, spec-sum-2-11, spec-sum-2-12, spec-sum-2-13, spec-sum-2-14, spec-sum-2-15, spec-sum-2-16, spec-sum-2-17
+Code: conforms 2026-12-12
 
-A constructor name belongs to one `data` type, so a constructor in an
-expression fixes the type without a signature. Two `data` types in one scope
-may not share a constructor name, and two constructors of one type may not
-differ only in letter case. Constructors are exported and imported with
-their type, and a namespaced import qualifies them (MOD-20).
+A constructor name may belong to several `data` types in scope. A name
+that belongs to one fixes the type without a signature. A name that
+belongs to several takes its type from the top-level definition it is used
+in: by the end of that definition's inference its result type must be one
+of them, fixed by the signature, an annotation `(X :: B)` or unification;
+literal defaulting and instance selection do not fix it. Otherwise the use
+is an error naming the candidate types. Two constructors of one type may
+not share a name or differ only in letter case. Same-named types (MOD-17)
+whose constructors share a name cannot both be in scope. Constructors are
+exported and imported with their type, and a namespaced import qualifies
+them (MOD-20).
+
+Why: ruled 2026-12-12; shared names let one type extend another
+(composition.md) and let unrelated types use natural names.
 
 ### SUM-3 A match over a `data` type is exhaustive
 Intent: proposed
@@ -67,14 +78,14 @@ enum's relation to integers is a language's affair, not part of what a sum
 type is.
 
 ### SUM-6 A constructor pattern and the scrutinee's type
-Intent: open
-Code: unaudited
+Intent: ruled 2026-12-12
+Tests: spec-sum-6-1, spec-sum-6-2, spec-sum-6-3, spec-sum-6-4
+Code: conforms 2026-12-12
 
-A constructor in an expression fixes its type (SUM-2), but a constructor in
-a pattern does not: the scrutinee needs a type from a signature. Should a
-constructor pattern fix the scrutinee's type the same way? Candidates:
-(a) yes, symmetric with expressions; (b) no, and the compiler's rejection
-asks for a signature.
+A constructor pattern is checked against the scrutinee's type as known at
+the end of the top-level definition. A pattern whose constructor name
+belongs to one type fixes the scrutinee's type, as the constructor does in
+an expression (SUM-2); one whose name belongs to several does not.
 
 ### SUM-8 An alphabet's constructors are its symbols
 Intent: ruled 2026-12-07

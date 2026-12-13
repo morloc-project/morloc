@@ -20,6 +20,7 @@ import qualified Data.List as List
 import Data.Maybe (fromMaybe, listToMaybe)
 import Data.Either (partitionEithers)
 import Data.Word (Word8)
+import Data.Char (isLower, isUpper)
 import Control.Monad (foldM)
 import Morloc.Typecheck.Internal (typeUChildren)
 import qualified Control.Monad.State.Strict as State
@@ -468,9 +469,17 @@ qual_upper :: { Located }
   : UPPER                             { $1 }
   | UPPER NSDOT UPPER                 { qualify $1 $3 }
 
-data_ctors :: { [(Located, Located, Text, Either Word8 [TypeU])] }
-  : '=' data_ctor                 { [withLead $1 $2] }
-  | data_ctors '|' data_ctor      { $1 ++ [withLead $2 $3] }
+data_ctors :: { [DataEntry] }
+  : '=' data_entry                { [$2 $1] }
+  | data_ctors '|' data_entry     { $1 ++ [$3 $2] }
+
+-- A constructor, or `..T args` with an optional `hiding (C, ...)`
+-- (COMP-1, COMP-2). The hiding list parses as two more arguments, the
+-- word and a tuple, and is taken apart in 'inclusion'.
+data_entry :: { Located -> DataEntry }
+  : data_ctor                     { \lead -> let (tok, n, x) = $1 in DataMember lead tok n x }
+  | OPERATOR qual_upper data_ctor_args
+      {% fmap const (inclusion $1 $2 $3) }
 
 -- A constructor with field types, or an alphabet's symbol (SUM-8).
 data_ctor :: { (Located, Text, Either Word8 [TypeU]) }
@@ -525,6 +534,9 @@ typedef_params :: { [Either (TVar, Kind) TypeU] }
 
 nam_entry_loc :: { (Located, Key, TypeU) }
   : LOWER '::' type          { ($1, Key (getName $1), $3) }
+  -- `..T args [hiding (f, ...)]` stands for the fields of T (COMP-1)
+  | OPERATOR qual_upper data_ctor_args
+      {% inclusionParts isLower "field" $1 $2 $3 >>= \(t, hs) -> return ($1, Key "..", encodeFieldInclusion t hs) }
 
 nam_entry_list_loc :: { [(Located, Key, TypeU)] }
   : nam_entry_loc                              { [$1] }
@@ -1428,6 +1440,7 @@ checkRecordTypeKeys _ = go Set.empty
   where
     go :: Set.Set Key -> [(Located, Key, TypeU)] -> P ()
     go _ [] = return ()
+    go seen ((_, Key "..", _) : rest) = go seen rest
     go seen ((tok, k, _) : rest)
       | Set.member k seen = do
           srcLines <- State.gets psSourceLines
@@ -1854,16 +1867,48 @@ withLead lead (tok, name, args) = (lead, tok, name, args)
 dataDecl
   :: Located
   -> [Either (TVar, Kind) TypeU]
-  -> [(Located, Located, Text, Either Word8 [TypeU])]
+  -> [DataEntry]
   -> [(Located, Text, [TypeU])]
   -> P CstTypeDef
-dataDecl name params ctors ders =
-  case partitionEithers [either (Left . (,) c) (Right . (,) c) x | c@(_, _, _, x) <- ctors] of
+dataDecl name params entries ders
+  | or [True | DataInclude {} <- entries] =
+      return (CstDataCompose (TV (getName name), params) entries ders)
+  | otherwise = case partitionEithers [either (Left . (,) c) (Right . (,) c) x | c@(_, _, _, x) <- ctors] of
     ([], fielded) -> return (CstDataDef (TV (getName name), params) [(l, t, n, fs) | ((l, t, n, _), fs) <- fielded] ders)
     (symbols, [])
       | null params -> return (CstAlphabetDef (TV (getName name)) [(l, t, n, b) | ((l, t, n, _), b) <- symbols] ders)
       | otherwise -> parseFail name "an alphabet takes no type parameters"
     (_, ((_, t, _, _), _) : _) -> parseFail t "an alphabet's constructors are each a name and a character literal; this one is not"
+  where
+    ctors = [(l, t, n, x) | DataMember l t n x <- entries]
+
+-- | An inclusion `..T args [hiding (C, ...)]` in a `data` declaration
+-- (COMP-1, COMP-2).
+inclusion :: Located -> Located -> [TypeU] -> P DataEntry
+inclusion op name args = uncurry (DataInclude op) <$> inclusionParts isUpper "constructor" op name args
+
+-- | The included type, applied to its arguments, and the member names an
+-- inclusion hides. The hiding list parses as two more arguments, the word
+-- and a tuple (or one name), which are taken apart here.
+inclusionParts :: (Char -> Bool) -> String -> Located -> Located -> [TypeU] -> P (TypeU, [Text])
+inclusionParts nameCase what op name args
+  | getOp op /= ".." = parseFail op ("unexpected " ++ showToken (locToken op))
+  | otherwise = case break (== VarU (TV "hiding")) args of
+      (targs, []) -> return (applied targs, [])
+      (targs, [_, names]) -> case hidden names of
+        Just ns -> return (applied targs, ns)
+        Nothing -> hidingFail
+      _ -> hidingFail
+  where
+    hidingFail = parseFail op ("'hiding' takes a parenthesized list of " ++ what ++ " names, as in 'hiding (a, b)'")
+    t = VarU (TV (getName name))
+    applied [] = t
+    applied xs = AppU t xs
+    memberName (VarU (TV n)) | maybe False (nameCase . fst) (T.uncons n) = Just n
+    memberName _ = Nothing
+    hidden x@(VarU _) = (: []) <$> memberName x
+    hidden (AppU (VarU (TV tup)) xs) | isTupleName tup = mapM memberName xs
+    hidden _ = Nothing
 
 parseFail :: Located -> String -> P a
 parseFail tok msg = do

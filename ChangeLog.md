@@ -1,3 +1,21 @@
+Unreleased
+----------
+
+New features
+ * Several `data` types may share a constructor name (`data Boolean = T | F`
+   beside `data DNA = A 'A' | ... | T 'T'`). A shared name takes its type
+   from the signature, an annotation or the values it meets, and is an
+   error naming the candidate types otherwise
+ * `..T` in a `data` or record declaration includes the constructors or
+   fields of `T`, and `hiding (...)` leaves some out
+   (`data DNAX = ..DNA | N 'N'`). Included members keep their docstrings
+   and directives, so one option record can be narrowed per command
+
+Changed
+ * A constructor pattern whose name belongs to one type fixes the type of
+   the value it matches, so a match over it needs no signature
+ * A value annotated with `T` is accepted where `?T` is expected
+
 0.116.0 [2026-12-02]
 --------------------
 

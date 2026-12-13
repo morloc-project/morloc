@@ -1,0 +1,22 @@
+Rate a level
+
+Usage: ./nexus <nexus_options> @ <command_options>
+
+General Options:
+  -h, --help  Print help; -hh adds details and examples, -hhh adds schemas
+              (nexus options: -h @)
+
+Positional arguments:
+  1:  How loud a sound is, past the usual scale
+      type: LevelX
+      values: Low, High, Extreme
+
+Return: Int
+
+Data Types:
+  LevelX
+    How loud a sound is, past the usual scale
+    Low      Barely heard
+    High     Painful
+    Extreme  Damaging
+4

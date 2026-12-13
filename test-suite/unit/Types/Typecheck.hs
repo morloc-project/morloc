@@ -1687,6 +1687,13 @@ complexityRegressionTests =
             "long non-tuple composition chain stays linear"
             (deepIdComposition 200)
             int
+      , -- Each use of a shared constructor name is settled in one walk of
+        -- the definition per pass, not one walk per use.
+        localOption (mkTimeout 3000000) $
+          assertGeneralType
+            "many uses of a shared constructor name stay linear"
+            (sharedCtorList 4000)
+            (lst (VarU (TV "LX")))
       , -- The companion positive case: a long chain that *does* destructure
         -- tuples still typechecks promptly, confirming the gate admits the
         -- scan when destructuring receivers are present.

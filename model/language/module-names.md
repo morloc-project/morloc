@@ -26,7 +26,7 @@ Exporting a name the module has no definition for is a load error.
 
 ### MOD-3 `(*)` exports every term defined in the module, imported ones included
 Intent: ruled 2026-10-04
-Tests: spec-mod-3-1
+Tests: spec-mod-3-1, spec-mod-3-2, spec-mod-3-3
 Code: conforms 2026-10-07
 
 A term is defined in a module if it is declared there or imported into it
@@ -114,6 +114,7 @@ had no effect.
 
 ### MOD-9 Selectors limit what an import brings into scope
 Intent: proposed
+Tests: spec-mod-9-1
 Code: conforms 2026-10-21
 
 Without a selector, `import m` brings every term `m` exports into scope.
@@ -139,8 +140,8 @@ visible transitively? If `a` imports `b` and `b` imports `c`, does `a` see
 
 ### MOD-12 One term name imported from two modules
 Intent: ruled 2026-11-20
-Tests: spec-mod-12-1, spec-mod-12-2
-Code: conforms 2026-11-20
+Tests: spec-mod-12-1, spec-mod-12-2, spec-mod-12-3
+Code: conforms 2026-12-12
 
 Two imported terms with different signatures cannot both be imported
 unqualified under the same name: the importing module is refused, whether
@@ -148,7 +149,8 @@ or not it uses the name. Import one of them under a namespace
 (`import map as Map`), select names (`import map (Map)`) or hide the name
 (`import map hiding (lookup)`). Imports of one term, as from a
 module and its language implementations (`root`, `root-py`), are not a
-clash.
+clash, and neither are constructors of different types that share a name
+(SUM-2).
 
 ### MOD-13 A `source` path resolves against the file that names it
 Intent: proposed
@@ -243,8 +245,8 @@ cannot name such a term.
 
 ### MOD-22 `hiding` imports everything but the names listed
 Intent: ruled 2026-11-29
-Tests: spec-mod-22-1, spec-mod-22-2, spec-mod-22-3, spec-mod-22-4, spec-mod-22-5, spec-mod-22-6, spec-mod-22-7, spec-mod-22-8, spec-mod-22-9, spec-mod-22-10, spec-mod-22-11, spec-mod-22-12, spec-mod-22-13, spec-mod-22-14, spec-mod-22-15, spec-mod-22-16, spec-mod-22-17, spec-mod-22-18, spec-mod-22-19
-Code: conforms 2026-11-30
+Tests: spec-mod-22-1, spec-mod-22-2, spec-mod-22-3, spec-mod-22-4, spec-mod-22-5, spec-mod-22-6, spec-mod-22-7, spec-mod-22-8, spec-mod-22-9, spec-mod-22-10, spec-mod-22-11, spec-mod-22-12, spec-mod-22-13, spec-mod-22-14, spec-mod-22-15, spec-mod-22-16, spec-mod-22-17, spec-mod-22-18, spec-mod-22-19, spec-mod-22-20, spec-mod-22-21, spec-mod-22-22, spec-mod-22-23
+Code: conforms 2026-12-12
 
 `import m hiding (a, T, C)` and `import m as M hiding (a, T, C)` import
 what the same import without `hiding` would, except the names listed:
@@ -252,7 +254,8 @@ under `import m as M hiding (a)`, `M.a` is not in scope, as `a` is not
 under `import m hiding (a)`.
 The list names terms, operators, types, constructors and classes, bare
 and without `as`. Hiding a type hides its constructors; hiding a
-constructor hides only it. Hiding a class hides its methods, and its
+constructor name hides every constructor of that name `m` exports, and
+nothing else. Hiding a class hides its methods, and its
 instances still arrive (MOD-11). Hiding a method alone, a name `m` does
 not export, an empty list, or a `hiding` list on an import that also has
 a selector, is a load error. A hidden name is not imported: it takes no

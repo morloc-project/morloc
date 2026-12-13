@@ -72,6 +72,7 @@ copyState oldIdx newIdx = do
       , stateOutfile = stateOutfile s
       , stateExports = updateList (stateExports s)
       , stateName = updateMap (stateName s)
+      , stateCtorChoices = updateMap (stateCtorChoices s)
       , stateTermDocs = stateTermDocs s
       , stateStreamElems = stateStreamElems s
       , stateCompanionOf = stateCompanionOf s

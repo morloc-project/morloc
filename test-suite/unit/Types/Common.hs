@@ -388,6 +388,7 @@ listToGamma gs =
     , gammaAssumedConstraints = Nothing
     , gammaUnfolded = Set.empty
     , gammaPendingNumLits = []
+    , gammaPendingCtors = []
     , gammaRigid = Nothing
     , gammaRigidNats = Set.empty
     , gammaRigidSlots = Set.empty
@@ -627,6 +628,16 @@ deepIdComposition k =
     <> "id :: a -> a\n"
     <> "(.) :: (b -> c) -> (a -> b) -> a -> c\n"
     <> "r = (" <> MT.intercalate " . " (replicate k "id") <> ") 42\n"
+
+-- | A list of @k@ uses of a constructor name two types share, which takes
+-- its type from the signature.
+sharedCtorList :: Int -> MT.Text
+sharedCtorList k =
+  "module main (r)\n"
+    <> "data L = Low | Mid | High\n"
+    <> "data LX = ..L | Extreme\n"
+    <> "r :: [LX]\n"
+    <> "r = [" <> MT.intercalate ", " (replicate k "Low") <> "]\n"
 
 -- | @map (\\(k, v) -> (k, dbl v)) . ... @ applied to @[(Str, Int)]@, @k@
 -- compositions deep. Exercises a long chain in which every stage

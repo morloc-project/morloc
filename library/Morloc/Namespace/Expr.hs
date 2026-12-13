@@ -1193,6 +1193,11 @@ data ExprS g f c
   -- the node's value is that value. Written by Treeify from 'IntrShape';
   -- typed, then erased: only a pretyped tree can hold one.
   | ShapeS !(PreTyped f) PatShape (AnnoS g f c)
+  -- | A use of a constructor name several types share (SUM-2), with each
+  -- candidate's term index, signature and implementations. Written by
+  -- Treeify; replaced by the chosen candidate when typing settles the
+  -- use's type, so only a pretyped tree can hold one.
+  | ChoiceS !(PreTyped f) EVar [(Int, Maybe EType, [AnnoS Int ManyPoly Int])]
 
 -- | The shape a destructuring pattern demands of its value: anything, or the
 -- form of the (sub)pattern at this index.
@@ -1404,6 +1409,7 @@ mapExprSM f (PatS g c ev app) = do
   PatS g' c' ev <$> traverse f app
 mapExprSM f (LamS vs x) = LamS vs <$> f x
 mapExprSM f (ShapeS w sh r) = ShapeS w sh <$> f r
+mapExprSM _ (ChoiceS w v cs) = return (ChoiceS w v cs)
 mapExprSM f (LstS xs) = LstS <$> mapM f xs
 mapExprSM f (TupS xs) = TupS <$> mapM f xs
 mapExprSM f (NamS rs) = NamS <$> mapM (secondM f) rs
@@ -1470,6 +1476,7 @@ mapExprSC f = mapExprS (\(AnnoS gi ci e) -> AnnoS gi (f ci) (mapExprSC f e))
 foldExprS :: (Foldable f, Monoid m) => (AnnoS g f c -> m) -> ExprS g f c -> m
 foldExprS f (VarS _ xs)       = foldMap f xs
 foldExprS f (ShapeS _ _ r)    = f r
+foldExprS _ (ChoiceS {})      = mempty
 foldExprS f (AppS x xs)       = f x <> foldMap f xs
 foldExprS f (PatS _ _ _ app)  = foldMap f app
 foldExprS f (LamS _ x)        = f x
@@ -1682,6 +1689,7 @@ instance (Foldable f) => Pretty (ExprS a f b) where
   pretty (AppS e es) = "(AppS" <+> list (map pretty (e : es)) <> ")"
   pretty (PatS _ _ _ app) = "(PatS" <+> pretty (patAppPattern app) <+> list (map pretty (toList app)) <> ")"
   pretty (ShapeS _ _ r) = "(ShapeS" <+> pretty r <> ")"
+  pretty (ChoiceS _ v cs) = "(ChoiceS" <+> pretty v <+> list [pretty k | (k, _, _) <- cs] <> ")"
   pretty (VarS v res) = "(VarS" <+> pretty v <+> "=" <+> list (map pretty (toList res)) <> ")"
   pretty (LamS vs e) = "(LamS" <+> list (map pretty vs) <+> "->" <+> pretty e <> ")"
   pretty (LstS es) = "(LstS" <+> list (map pretty es) <> ")"

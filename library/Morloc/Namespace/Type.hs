@@ -198,6 +198,11 @@ module Morloc.Namespace.Type
   , dataBodyCtors
   , DataBody (..)
   , dataBody
+  , DataPart (..)
+  , encodeParts
+  , decodeParts
+  , encodeFieldInclusion
+  , decodeFieldInclusion
   , dataSymbolsOfName
   , EnumArms (..)
   , armNames
@@ -408,6 +413,54 @@ dataBody (LitU (LSet xs)) = DataAlphabet . DL.sortOn snd <$> mapM oneSym xs
     oneSym (LitU (LList [LitU (LNat b), LitU (LStr n)])) | b >= 0 && b <= 255 = Just (n, fromIntegral b)
     oneSym _ = Nothing
 dataBody _ = Nothing
+
+-- | One entry of a `data` declaration that includes other types (COMP-1),
+-- before the inclusions are expanded: a constructor with its argument
+-- types, an alphabet's constructor with its symbol, or an inclusion of a
+-- type applied to its arguments, with the names it hides and, once imports
+-- are resolved, the names of the constructors it brings.
+data DataPart
+  = PartCtor Text [TypeU]
+  | PartSymbol Text Word8
+  | PartInclude TypeU [Text] [Text]
+  deriving (Show, Eq)
+
+-- | The body of a `data` declaration whose inclusions are not yet expanded.
+-- Its head is not a type name, so name resolution rewrites only the types
+-- inside it, and 'dataBody' reads it as no body.
+encodeParts :: [DataPart] -> TypeU
+encodeParts ps = AppU (VarU (TV "..")) [LitU (LList (map part ps))]
+  where
+    strs = LitU . LList . map (LitU . LStr)
+    part (PartCtor n args) = LitU (LList (LitU (LStr n) : args))
+    part (PartSymbol n b) = LitU (LList [LitU (LNat (fromIntegral b)), LitU (LStr n)])
+    part (PartInclude t hidden names) = LitU (LList [VarU (TV ".."), t, strs hidden, strs names])
+
+decodeParts :: TypeU -> Maybe [DataPart]
+decodeParts (AppU (VarU (TV "..")) [LitU (LList xs)]) = mapM part xs
+  where
+    str (LitU (LStr n)) = Just n
+    str _ = Nothing
+    strs (LitU (LList ns)) = mapM str ns
+    strs _ = Nothing
+    part (LitU (LList [VarU (TV ".."), t, hidden, names])) = PartInclude t <$> strs hidden <*> strs names
+    part (LitU (LList [LitU (LNat b), LitU (LStr n)])) | b >= 0 && b <= 255 = Just (PartSymbol n (fromIntegral b))
+    part (LitU (LList (LitU (LStr n) : args))) = Just (PartCtor n args)
+    part _ = Nothing
+decodeParts _ = Nothing
+
+-- | A record field entry that stands for the fields of another record
+-- (COMP-1), before it is expanded: the included type applied to its
+-- arguments, and the fields it hides. Its key is `..`.
+encodeFieldInclusion :: TypeU -> [Text] -> TypeU
+encodeFieldInclusion t hidden = AppU (VarU (TV "..")) [t, LitU (LList (map (LitU . LStr) hidden))]
+
+decodeFieldInclusion :: TypeU -> Maybe (TypeU, [Text])
+decodeFieldInclusion (AppU (VarU (TV "..")) [t, LitU (LList hs)]) = (,) t <$> mapM str hs
+  where
+    str (LitU (LStr n)) = Just n
+    str _ = Nothing
+decodeFieldInclusion _ = Nothing
 
 -- | A body's constructors as the type system sees them: an alphabet's take
 -- no arguments.

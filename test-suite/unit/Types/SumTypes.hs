@@ -287,15 +287,17 @@ sumTypeTests =
         f x = x
           |]
 
-      , -- The uniqueness rule, which is what buys the inference above.
+      , -- A name two types share fixes no type by itself (SUM-2).
         exprTestBad
-          "a constructor colliding with another type's constructor is rejected"
+          "a use of a shared constructor name with no type to take is rejected"
           [r|
         module main (f)
         data DNA = A | C | G | T
         data Other = A | B
+        konst :: a -> b -> a
+        konst x y = x
         f :: DNA -> DNA
-        f x = x
+        f x = konst x A
           |]
 
       , exprTestBad

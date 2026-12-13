@@ -1,0 +1,17 @@
+--- dnaPy ---
+"GATTACAN"
+--- codes ---
+[84,65,71,67,78]
+--- levelCpp ---
+["High","Extreme","Low"]
+--- levelTags ---
+[0,1,2,3]
+--- purineR ---
+"GAAG"
+purineR GAT refused
+--- exprRust ---
+{"Add":[{"Neg":[{"Lit":[5]}]},{"Lit":[2]}]}
+--- resultPy ---
+[{"Ok":[3]},{"Err":["no"]},"Pending"]
+--- sumExpr ---
+-3

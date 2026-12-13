@@ -41,10 +41,12 @@ free variables, is `m + n == n + m`? Candidates: (a) equal when they
 normalize to the same polynomial; (b) equal only when syntactically
 identical after reducing ground parts.
 
-### TEQ-6 Two record declarations with the same fields
-Intent: open
-Code: unaudited
+### TEQ-6 Two record declarations with the same fields are different types
+Intent: ruled 2026-12-12
+Tests: spec-teq-6-1
+Code: conforms 2026-12-13
 
-Given `record A = A { x :: Int }` and `record B = B { x :: Int }`, is
-`A == B`? Candidates: (a) no, records are nominal; (b) yes, a record is its
-schema, and the name is an alias for it.
+Given `record A = A { x :: Int }` and `record B = B { x :: Int }`, `A` and
+`B` are different types: a record declaration is nominal, as a `data`
+declaration is. A record type written inline, without a declaration, is
+structural.

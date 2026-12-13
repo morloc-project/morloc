@@ -21,6 +21,7 @@ module Morloc.Frontend.Restructure (restructure) where
 import Morloc.Data.Zip (indexed, zipPrefix, zipSame, zipWithPrefix, zipWithSame)
 import qualified Control.Monad.State.Strict as St
 import qualified Data.Graph as Graph
+import qualified Data.List as List
 import Data.Set (Set)
 import qualified Data.Set as Set
 import Data.Text (Text)
@@ -39,6 +40,7 @@ import qualified Morloc.TypeEval as TE
 import Morloc.Frontend.Rename (renameLocals)
 import Morloc.Frontend.TerminalActions (synthesizeTerminalActions)
 import Morloc.Frontend.TypeNames (isReservedTypeName, resolveTypeNames)
+import Morloc.Frontend.Composition (expandInclusions, includedHead)
 import Morloc.Typecheck.Internal (expandStructuralAliases, expandTransparentAliases, isSubtypeOf2, mapTypeUChildren, unlabelU, headerLabels, structuralAliasHead, structuralAliasesIn, traverseTypeUChildren, typeUChildren, typeUToNatExpr, natPositions, natPositionExpr)
 import qualified Morloc.Typecheck.NatDecide as ND
 import qualified Morloc.Typecheck.NatSolver as NS
@@ -60,6 +62,7 @@ restructure s = do
     >>= handleBinops -- resolve binary operators
     >>= DAG.mapNodeM shortCircuitForms -- `&&` and `||` become conditionals
     >>= resolveTypeNames -- every type name to the declaration it denotes
+    >>= expandInclusions -- `..T` in a `data` declaration (COMP-1)
     >>= checkForSelfRecursion -- bare self-recursion is rejected; guarded forms pass
     >>= checkMutualRecursion -- typedef cycles no `data` cuts are rejected
     >>= inferAliasParamKinds
@@ -632,8 +635,9 @@ resolveImports d0 =
     -- Collect all exported terms from a module (including those imported
     -- without qualification. Then update the ExpE term
     resolveExports :: MVar -> ExprI -> [(MVar, Import, ExprI)] -> MorlocMonad ExprI
-    resolveExports m e children = do
-      let allLocalSymbols = findSymbols e -- Set Symbol
+    resolveExports m e0 children = do
+      let e = inclusionNames e0 children
+          allLocalSymbols = findSymbols e -- Set Symbol
           export = AST.findExport e -- Export
       allImportedSymbols <-
         Set.unions <$> mapM (\(_, imp', expr') -> filterImports m imp' (AST.findExport expr')) children
@@ -642,7 +646,12 @@ resolveImports d0 =
 
       case export of
         ExportAll -> do
-          exports <- mapM (addIndex e) (Set.toList allSymbols) |>> Set.fromList
+          -- a constructor goes with its type, not as a command of its own;
+          -- one imported by name, without its type, goes as a term (MOD-3)
+          let withType = Set.fromList [c | CtorSymbol _ c <- Set.toList allSymbols]
+              ownTerm (TermSymbol c) = not (Set.member c withType)
+              ownTerm _ = True
+          exports <- mapM (addIndex e) (filter ownTerm (Set.toList allSymbols)) |>> Set.fromList
           return $ AST.setExport (ExportMany exports []) e
         (ExportMany ungroupedExports groups) ->
           let allExplicit = Set.unions (ungroupedExports : [exportGroupMembers g | g <- groups])
@@ -665,21 +674,73 @@ resolveImports d0 =
                       <+> "does not export the following terms or types:"
                       <+> list (map pretty (Set.toList missing))
 
+    -- The names of the constructors each inclusion brings (COMP-1), so that
+    -- they follow the including type through exports and imports. An
+    -- imported type's are those its exporter carries with it; a local one's
+    -- are read from its declaration, which may itself include others.
+    -- Anything not found here is reported when the inclusion is expanded.
+    inclusionNames :: ExprI -> [(MVar, Import, ExprI)] -> ExprI
+    inclusionNames (ExprI i (ModE mv es)) children = ExprI i (ModE mv (map fill es))
+      where
+        imported :: Map TVar [Text]
+        imported = Map.fromList
+          [ (alias, [ctorWrittenName c | (_, CtorSymbol t c) <- Set.toList allExps, t == orig])
+          | (_, imp, childX) <- children
+          , ExportMany exps gs <- [AST.findExport childX]
+          , let allExps = Set.unions (exps : [exportGroupMembers g | g <- gs])
+          , Right arrivals <- [importArrivals imp (ExportMany exps gs)]
+          , (AliasedType orig alias, _) <- arrivals
+          ]
+
+        local :: Map TVar [DataPart]
+        local = Map.fromList
+          [ (v, parts)
+          | ExprI _ (TypE (ExprTypeE Nothing v _ body _ TypedefEnum)) <- es
+          , Just parts <- [bodyParts body]
+          ]
+
+        bodyParts body = case decodeParts body of
+          Just ps -> Just ps
+          Nothing -> map (\(n, args) -> PartCtor n args) <$> dataBodyCtors body
+
+        -- a cycle of local inclusions stops at the depth of the module
+        namesOf :: Int -> TVar -> Maybe [Text]
+        namesOf depth v
+          | depth > Map.size local = Nothing
+          | Just parts <- Map.lookup v local = Just (concatMap (partNames depth) parts)
+          | otherwise = Map.lookup v imported
+
+        partNames _ (PartCtor n _) = [n]
+        partNames _ (PartSymbol n _) = [n]
+        partNames depth (PartInclude t hidden _) =
+          filter (`notElem` hidden) (fromMaybe [] (includedHead t >>= namesOf (depth + 1)))
+
+        fill (ExprI j (TypE (ExprTypeE Nothing v ps body doc TypedefEnum)))
+          | Just parts <- decodeParts body =
+              let named (PartInclude t hidden _) = PartInclude t hidden (partNames 0 (PartInclude t hidden []))
+                  named p = p
+               in ExprI j (TypE (ExprTypeE Nothing v ps (encodeParts (map named parts)) doc TypedefEnum))
+        fill x = x
+    inclusionNames x _ = x
+
     -- An UPPER name in an export list parses as a type. Reclassify it as a
     -- class when a class of that name is in scope, or as a term when only a
     -- term of that name is -- which is how a `data` constructor is named
     -- explicitly, since constructors are the one kind of term spelled
     -- uppercase.
     resolveExplicitSymbols :: Set Symbol -> Set (Int, Symbol) -> Set (Int, Symbol)
-    resolveExplicitSymbols ss sis = Set.map f sis
+    resolveExplicitSymbols ss sis = Set.fromList (concatMap f (Set.toList sis))
       where
-        f :: (Int, Symbol) -> (Int, Symbol)
+        f :: (Int, Symbol) -> [(Int, Symbol)]
         f (i, TypeSymbol (TV x))
-          | (ClassSymbol (ClassName x)) `Set.member` ss = (i, ClassSymbol (ClassName x))
+          | (ClassSymbol (ClassName x)) `Set.member` ss = [(i, ClassSymbol (ClassName x))]
           | not (TypeSymbol (TV x) `Set.member` ss)
-          , TermSymbol (EV x) `Set.member` ss = (i, TermSymbol (EV x))
-          | otherwise = (i, TypeSymbol (TV x))
-        f x = x
+          , TermSymbol (EV x) `Set.member` ss = [(i, TermSymbol (EV x))]
+          | not (TypeSymbol (TV x) `Set.member` ss)
+          , ctors@(_ : _) <- [c | TermSymbol c <- Set.toList ss, isCtorTermName c, ctorUserName c == EV x] =
+              [(i, TermSymbol c) | c <- ctors]
+          | otherwise = [(i, TypeSymbol (TV x))]
+        f x = [x]
 
     -- A `data` type carries its constructors: exporting the type exports
     -- the association, which is what an importer turns into the constructor
@@ -749,16 +810,17 @@ resolveImports d0 =
         hidden = map unSymbol (importExclude imp)
         hiddenSet = Set.fromList hidden
         hiddenTypes = Set.fromList [t | (_, TypeSymbol t@(TV n)) <- Set.toList allExps, Set.member n hiddenSet]
-        hiddenCtor t c = Set.member t hiddenTypes || Set.member (ctorBaseName c) hiddenSet
+        hiddenCtor t c = Set.member t hiddenTypes || Set.member (ctorWrittenName c) hiddenSet
         hiddenCtorNames = Set.fromList [ctorBaseName c | (_, CtorSymbol t c) <- Set.toList allExps, hiddenCtor t c]
         exportedNames = Set.fromList (map (exportedName . snd) (Set.toList allExps))
 
-        exportedName (CtorSymbol _ c) = ctorBaseName c
+        exportedName (CtorSymbol _ c) = ctorWrittenName c
+        exportedName (TermSymbol c) = termWrittenName c
         exportedName sym = unSymbol sym
 
         keep (TypeSymbol (TV n)) = not (Set.member n hiddenSet)
         keep (ClassSymbol (ClassName n)) = not (Set.member n hiddenSet)
-        keep (TermSymbol (EV n)) = not (Set.member n hiddenSet || Set.member n hiddenCtorNames)
+        keep (TermSymbol c@(EV n)) = not (Set.member (termWrittenName c) hiddenSet || Set.member n hiddenCtorNames)
         keep (CtorSymbol t c) = not (hiddenCtor t c)
 
         everything :: Symbol -> [(AliasedSymbol, [Symbol])]
@@ -777,14 +839,14 @@ resolveImports d0 =
         -- An UPPER item names a type, else a class, else a constructor.
         selectItem :: AliasedSymbol -> Either Text [(AliasedSymbol, [Symbol])]
         selectItem (AliasedTerm (EV name) alias) = case Map.lookup name termExps of
-          Just orig -> Right [(AliasedTerm orig alias, [TermSymbol alias])]
+          Just origs -> Right [(AliasedTerm orig alias', [TermSymbol alias']) | orig <- origs, let alias' = keyedAs orig alias]
           Nothing -> Left name
         selectItem (AliasedType (TV name) alias) = case Map.lookup name typeExps of
           Just (TypeSymbol t) ->
             Right ((AliasedType (TV name) alias, [TypeSymbol alias]) : [carried alias c | c <- ctorsOf allExps t])
           Just (ClassSymbol cls) -> Right [(AliasedClass cls cls, [ClassSymbol cls])]
           _ -> case Map.lookup name termExps of
-            Just orig -> Right [(AliasedTerm orig (EV (unTVar alias)), [TermSymbol (EV (unTVar alias))])]
+            Just origs -> Right [(AliasedTerm orig alias', [TermSymbol alias']) | orig <- origs, let alias' = keyedAs orig (EV (unTVar alias))]
             Nothing -> Left name
         selectItem (AliasedClass (ClassName name) _) = case Map.lookup name typeExps of
           Just (ClassSymbol cls) -> Right [(AliasedClass cls cls, [ClassSymbol cls])]
@@ -805,11 +867,11 @@ resolveImports d0 =
     -- entry maps the name an importer writes to the spelling the exporter
     -- knows the term by, which differ for a constructor the exporter itself
     -- imported under a namespace.
-    exportMapsOf :: Set (Int, Symbol) -> (Map Text EVar, Map Text Symbol)
+    exportMapsOf :: Set (Int, Symbol) -> (Map Text [EVar], Map Text Symbol)
     exportMapsOf exps =
-      ( Map.fromList $
-          [(ctorBaseName c, c) | (_, CtorSymbol _ c) <- Set.toList exps]
-            ++ [(unEVar c, c) | (_, TermSymbol c) <- Set.toList exps]
+      ( Map.map List.nub . Map.fromListWith (flip (++)) $
+          [(ctorWrittenName c, [c]) | (_, CtorSymbol _ c) <- Set.toList exps]
+            ++ [(termWrittenName c, [c]) | (_, TermSymbol c) <- Set.toList exps]
       , Map.fromList $
           [(unSymbol s, s) | (_, s@(TypeSymbol _)) <- Set.toList exps]
             ++ [(unSymbol s, s) | (_, s@(ClassSymbol _)) <- Set.toList exps]
@@ -825,6 +887,22 @@ resolveImports d0 =
     -- importer's own to add.
     ctorBaseName :: EVar -> Text
     ctorBaseName (EV c) = snd (T.breakOnEnd "." c)
+
+    -- The name a user writes for a constructor in an import list.
+    ctorWrittenName :: EVar -> Text
+    ctorWrittenName = unEVar . ctorUserName . EV . ctorBaseName
+
+    -- The name a user writes for an exported term.
+    termWrittenName :: EVar -> Text
+    termWrittenName c
+      | isCtorTermName c = ctorWrittenName c
+      | otherwise = unEVar c
+
+    -- A constructor imported under another name keeps its type key.
+    keyedAs :: EVar -> EVar -> EVar
+    keyedAs orig@(EV o) (EV a)
+      | isCtorTermName orig = EV (a <> T.dropWhile (/= '%') o)
+      | otherwise = EV a
 
     filterImports ::
       MVar ->
@@ -902,8 +980,16 @@ resolveImports d0 =
     -- so they can follow the type through an export or import list. The
     -- constructor terms themselves come from the signatures and bindings
     -- the declaration desugared into.
-    findSymbols (ExprI _ (TypE (ExprTypeE Nothing v _ body _ TypedefEnum))) =
-      Set.fromList $ TypeSymbol v : [CtorSymbol v (EV c) | Just cs <- [dataBodyCtors body], (c, _) <- cs]
+    findSymbols (ExprI _ (TypE (ExprTypeE Nothing v _ body _ TypedefEnum)))
+      | Just parts <- decodeParts body =
+          Set.fromList $
+            TypeSymbol v : concat [[CtorSymbol v (ctorTermName v c), TermSymbol (ctorTermName v c)] | c <- concatMap partNames parts]
+      | otherwise =
+          Set.fromList $ TypeSymbol v : [CtorSymbol v (ctorTermName v c) | Just cs <- [dataBodyCtors body], (c, _) <- cs]
+      where
+        partNames (PartCtor n _) = [n]
+        partNames (PartSymbol n _) = [n]
+        partNames (PartInclude _ _ ns) = ns
     -- a language form of a type declared elsewhere declares nothing new
     findSymbols (ExprI _ (TypE (ExprTypeE (Just _) (TV v) _ _ _ _))) | T.isInfixOf "." v = Set.empty
     findSymbols (ExprI _ (TypE (ExprTypeE _ v _ _ _ _))) = Set.singleton $ TypeSymbol v

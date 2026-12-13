@@ -36,6 +36,9 @@ module Morloc.Namespace.Prim
     -- ** Newtypes
   , MVar (..)
   , EVar (..)
+  , ctorTermName
+  , ctorUserName
+  , isCtorTermName
   , TVar (..)
   , tvarIdentifier
   , nativeTypeName
@@ -164,6 +167,25 @@ newtype MVar = MV {unMVar :: Text} deriving (Show, Eq, Ord)
 
 -- | Term\/expression variable name
 newtype EVar = EV {unEVar :: Text} deriving (Show, Eq, Ord)
+
+-- | The term a constructor of a `data` type is bound to: its name keyed by
+-- its type, so that two types may share a constructor name (SUM-2). Any
+-- namespace prefix stays in front.
+ctorTermName :: TVar -> Text -> EVar
+ctorTermName (TV t) c = EV (c <> "%" <> t)
+
+-- | The name a constructor term is written as: 'ctorTermName' undone.
+ctorUserName :: EVar -> EVar
+ctorUserName v@(EV x)
+  | isCtorTermName v = EV (fst (DT.breakOn "%" x))
+  | otherwise = v
+
+-- | Whether a term is a constructor's ('ctorTermName'). An operator never
+-- starts with a letter, so a namespaced operator holding @%@ is not one.
+isCtorTermName :: EVar -> Bool
+isCtorTermName (EV x) =
+  let base = snd (DT.breakOnEnd "." (fst (DT.breakOn "%" x)))
+   in DT.isInfixOf "%" x && maybe False (isUpper . fst) (DT.uncons base)
 
 -- | Type variable name
 newtype TVar = TV {unTVar :: Text} deriving (Show, Eq, Ord)

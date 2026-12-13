@@ -73,6 +73,7 @@ module Morloc.Namespace.State
   , GammaIndex (..)
   , ConstVal (..)
   , NumLitKind (..)
+  , PendingCtor (..)
 
     -- * Data files
   , NexusSource (..)
@@ -335,6 +336,10 @@ data MorlocState = MorlocState
   -- | The term that owns each where-bound term (both by term identity, the
   -- inner key of 'stateSignatures').
   , stateWhereOwner :: Map Int Int
+  -- | A use of a constructor name several types share (SUM-2): the index
+  -- the use was written at, and the terms it may be. A copy of the use
+  -- keeps the written index, where the choice is also recorded.
+  , stateCtorChoices :: Map Int (Int, [Int])
   -- | The clauses of each pattern match, by the name its receiver is bound
   -- to ('Morloc.Frontend.PatternCheck')
   , stateMatchSites :: Map Text MatchSite
@@ -1128,6 +1133,9 @@ data Gamma = Gamma
   -- numeric-literal polymorphism in argument positions like
   -- @fold (+) 0 (xs :: Vector n Int8)@.
   , gammaPendingNumLits :: [(Int, TVar, NumLitKind)]
+  -- | What a use of a constructor name several types share (SUM-2) leaves
+  -- until the type it needs is known, newest first.
+  , gammaPendingCtors :: [PendingCtor]
   -- | Reverse index of receiver existentials that carry positional
   -- (tuple) field-slot constraints through a solved structural alias
   -- (a @_pattern_@ getter or @set_slot_@ setter). Populated at the
@@ -1180,6 +1188,16 @@ data ConstVal
 -- from float-like literals (with decimal point, default @Real@). Used by
 -- @gammaPendingNumLits@ so that an unresolved existential gets the
 -- right default at end-of-typecheck.
+-- | A use of a shared constructor name (SUM-2) waiting for its type: a
+-- reference, typed as the existential; a pattern's tag test on a subject
+-- of the type, with the types the name may denote; or a pattern's read of
+-- a field, typed as the last type.
+data PendingCtor
+  = PendingChoice Int TypeU
+  | PendingTag Int [TVar] TypeU Text
+  | PendingField Int TypeU Text Int TypeU
+  deriving (Show)
+
 data NumLitKind
   = IntDefault
   | RealDefault
@@ -1305,6 +1323,7 @@ instance Defaultable MorlocState where
       , stateNativeRecEntries = Map.empty
       , stateRecursionTargets = Map.empty
       , stateWhereOwner = Map.empty
+      , stateCtorChoices = Map.empty
       , stateMatchSites = Map.empty
       , stateConstantOrigin = Map.empty
       , stateHoldCache = Map.empty

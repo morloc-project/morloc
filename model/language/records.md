@@ -7,8 +7,9 @@ Intent: proposed
 Code: conforms 2026-10-21
 
 `record R = R { f1 :: T1, ..., fn :: Tn }`, or the equivalent `where` form,
-declares a type `R` with exactly the fields `f1 ... fn`. Field names are
-unique within the declaration.
+declares a type `R` with exactly the fields `f1 ... fn`, at least one once
+its inclusions are expanded (COMP-2). Field names are unique within the
+declaration; different records may share a field name.
 
 ### REC-2 A record literal binds every declared field by name exactly once
 Intent: proposed

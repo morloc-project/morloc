@@ -30,6 +30,8 @@ import Spec.Patterns
 import Spec.Records
 import Spec.Collections
 import Spec.SumTypes
+import Spec.Composition
+import Spec.Subtyping
 import Spec.BaseTypes
 import Spec.Signatures
 import Spec.Lexical
@@ -76,6 +78,8 @@ specTests =
     , localOption (mkTimeout 2000000) collTests
     , localOption (mkTimeout 2000000) strmTests
     , localOption (mkTimeout 2000000) sumTests
+    , localOption (mkTimeout 2000000) compTests
+    , localOption (mkTimeout 2000000) subTests
     , localOption (mkTimeout 2000000) lexTests
     , localOption (mkTimeout 2000000) sigTests
     , localOption (mkTimeout 2000000) baseTests

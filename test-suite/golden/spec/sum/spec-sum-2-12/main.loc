@@ -1,0 +1,19 @@
+-- SUM-2: a module that exports everything may declare two types sharing a
+-- constructor name; a constructor goes with its type and is not a command.
+
+module main (*)
+
+import root-py
+
+data A = X | Y
+data B = X | Z
+
+--' Name an A
+nameA :: A -> Str
+nameA | X = "x"
+      | Y = "y"
+
+--' Name a B
+nameB :: B -> Str
+nameB | X = "bx"
+      | Z = "bz"

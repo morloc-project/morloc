@@ -1,0 +1,4 @@
+module main (y)
+import .m (Tree)
+y :: Int
+y = (\x -> 1) Leaf

@@ -155,8 +155,18 @@ treeify d
 
             -- find all term exports (ungrouped + grouped)
             let allSymbols = Set.unions (symbols : [exportGroupMembers g | g <- groups])
-                exports = [(i, v) | (i, TermSymbol v) <- Set.toList allSymbols]
-                exportedNames = Set.fromList [v | (_, v) <- exports]
+                exports = [(i, ctorUserName v) | (i, TermSymbol v) <- Set.toList allSymbols]
+            -- a command names one term (SUM-2)
+            case [ (i, n, ts)
+                 | (n, its@((i, _) : _ : _)) <- Map.toList (Map.fromListWith (flip (<>)) [(ctorUserName v, [(i, v)]) | (i, TermSymbol v) <- Set.toList allSymbols, isCtorTermName v])
+                 , let ts = [MT.drop 1 (snd (MT.breakOn "%" (unEVar v))) | (_, v) <- its]
+                 ] of
+              (i, n, ts) : _ ->
+                MM.throwSourcedError i $
+                  squotes (pretty n) <+> "is a constructor of" <+> hsep (punctuate "," (map (squotes . pretty) ts))
+                    <> "; a command names one term, so a constructor name that several types share is not exported as a command"
+              [] -> return ()
+            let exportedNames = Set.fromList [v | (_, v) <- exports]
 
             -- Root the companions of every command the root exports. A
             -- companion already among the root's exports (a command the
@@ -755,64 +765,77 @@ collectExprS namer0 (ExprI gi0 e0) = f namer0 e0
         "collectExprS VarE"
           <> "\n  gi:" <+> pretty gi0
           <> "\n  v:" <+> pretty v
-      sigs@(GMap idmap _) <- MM.gets stateSignatures
-      let termId = Map.lookup gi0 idmap
-      case (termId, GMap.lookup gi0 sigs) of
-        -- Shallow collection: a class method is left as its instances'
-        -- types. For specialization it is elaborated at the use's type; a
-        -- use of a method inside its own expansion is not a back-edge, since
-        -- it may resolve to another instance. Validation checks a method use as an
-        -- obligation and never reads its instances' bodies (they are
-        -- checked where the use is elaborated), so it never expands one.
-        (Just k, GMapJust (Polymorphic cls clsName t))
-          | Nothing <- Map.lookup v (namerMap namer)
-          , isNothing (namerShallowOnly namer) || k /= namerShallow namer || Map.member k (namerExpanding namer)
-          , Set.notMember k (namerInline namer) || Map.member k (namerExpanding namer) -> do
-              env <- MM.gets stateInstances
-              return (namer, VarS v (PolymorphicExpr cls clsName t [(mtKey x, mtType x, []) | x <- FI.methodTerms env cls clsName]))
-        -- A reference to a term that is being expanded is a recursive
-        -- back-edge. It is recognized by the term's identity, not its name:
-        -- two unrelated terms may share a name.
-        (Just k, _)
-          | Just token <- Map.lookup k (namerExpanding namer)
-          , Nothing <- Map.lookup v (namerMap namer) -> do
-              MM.sayVVV $ "collectExprS: recursive call to" <+> pretty v
-              return (namer {namerRecursive = Set.insert k (namerRecursive namer)}, CallS token)
-        -- Checking a definition against its signature: another signed
-        -- top-level term is referenced by its signature, not expanded (it is
-        -- checked against its signature on its own).
-        (Just k, GMapJust (Monomorphic t))
-          | namerShallow namer /= k
-          , maybe True (Set.member k) (namerShallowOnly namer)
-          , Just _ <- termGeneral t
-          , not (MT.isInfixOf "`" (unEVar v)) ->
-              return (namer, VarS v (MonomorphicExpr (termGeneral t) []))
-        -- A monomorphic term will have a type if it is linked to any source
-        -- since sources require signatures. But if it associated only with a
-        -- declaration, then it will have no type.
-        (Just k, GMapJust (Monomorphic t)) -> do
-          MM.sayVVV $ "  monomorphic term" <+> pretty v <> ":" <+> maybe "?" pretty (termGeneral t)
-          (namer', es) <- expanding k namer (\n -> implsToAnnoS gi0 n (map snd (termConcrete t)) (termDecl t))
-          v' <- nameIfRecursive namer' k
-          return (namer', VarS v' (MonomorphicExpr (termGeneral t) es))
-        -- A polymorphic term should always have a type.
-        (Just k, GMapJust (Polymorphic cls clsName t)) -> do
-          env <- MM.gets stateInstances
-          let ts = FI.methodTerms env cls clsName
-              typed n' x = second ((,,) (mtKey x) (mtType x)) <$> implsToAnnoS gi0 n' (map snd (mtSources x)) (map snd (mtBodies x))
-          MM.sayVVV $ "  polymorphic term" <+> pretty v <> ":" <+> list (map (pretty . mtType) ts)
-          (namer', ess) <- expanding k namer (\n -> statefulMapM typed n ts)
-          v' <- nameIfRecursive namer' k
-          return (namer', VarS v' (PolymorphicExpr cls clsName t ess))
-        -- Terms not associated with TermTypes objects must be lambda-bound or let-bound
-        -- These terms will be renamed for uniqueness
-        _ -> do
-          MM.sayVVV $ "bound term" <+> pretty v
-          case Map.lookup v (namerMap namer) of
-            (Just (v', LambdaBound)) -> return (namer, BndS v')
-            (Just (v', LetBound)) -> return (namer, LetBndS v')
-            Nothing -> MM.throwSourcedError gi0 $ "Undefined term in namer map:" <+> pretty v
+      sigs@(GMap idmap sigmap) <- MM.gets stateSignatures
+      choices <- MM.gets stateCtorChoices
+      -- A name several types give a constructor (SUM-2) is left as its
+      -- candidates until typing chooses one; once chosen, the use is linked.
+      case (Map.lookup gi0 idmap, Map.lookup gi0 choices) of
+        (Nothing, Just (_, ks)) -> do
+          (namer', cands) <- statefulMapM (\n k -> candidate n k (Map.lookup k sigmap)) namer ks
+          return (namer', ChoiceS PreTyped v cands)
+        (termId, _) -> byTerm namer termId (GMap.lookup gi0 sigs)
       where
+        candidate n k (Just t@(Monomorphic _)) =
+          byTerm n (Just k) (GMapJust t) >>= \r -> case r of
+            (n', VarS _ (MonomorphicExpr et es)) -> return (n', (k, et, es))
+            _ -> MM.throwCompilerBugAt gi0 $ "the constructor term" <+> pretty k <+> "of" <+> squotes (pretty v) <+> "did not collect as a term"
+        candidate _ k _ = MM.throwCompilerBugAt gi0 $ "the constructor term" <+> pretty k <+> "of" <+> squotes (pretty v) <+> "is not a monomorphic term"
+
+        byTerm nm termId entry = case (termId, entry) of
+            -- Shallow collection: a class method is left as its instances'
+            -- types. For specialization it is elaborated at the use's type; a
+            -- use of a method inside its own expansion is not a back-edge, since
+            -- it may resolve to another instance. Validation checks a method use as an
+            -- obligation and never reads its instances' bodies (they are
+            -- checked where the use is elaborated), so it never expands one.
+            (Just k, GMapJust (Polymorphic cls clsName t))
+              | Nothing <- Map.lookup v (namerMap nm)
+              , isNothing (namerShallowOnly nm) || k /= namerShallow nm || Map.member k (namerExpanding nm)
+              , Set.notMember k (namerInline nm) || Map.member k (namerExpanding nm) -> do
+                  env <- MM.gets stateInstances
+                  return (nm, VarS v (PolymorphicExpr cls clsName t [(mtKey x, mtType x, []) | x <- FI.methodTerms env cls clsName]))
+            -- A reference to a term that is being expanded is a recursive
+            -- back-edge. It is recognized by the term's identity, not its name:
+            -- two unrelated terms may share a name.
+            (Just k, _)
+              | Just token <- Map.lookup k (namerExpanding nm)
+              , Nothing <- Map.lookup v (namerMap nm) -> do
+                  MM.sayVVV $ "collectExprS: recursive call to" <+> pretty v
+                  return (nm {namerRecursive = Set.insert k (namerRecursive nm)}, CallS token)
+            -- Checking a definition against its signature: another signed
+            -- top-level term is referenced by its signature, not expanded (it is
+            -- checked against its signature on its own).
+            (Just k, GMapJust (Monomorphic t))
+              | namerShallow nm /= k
+              , maybe True (Set.member k) (namerShallowOnly nm)
+              , Just _ <- termGeneral t
+              , not (MT.isInfixOf "`" (unEVar v)) ->
+                  return (nm, VarS v (MonomorphicExpr (termGeneral t) []))
+            -- A monomorphic term will have a type if it is linked to any source
+            -- since sources require signatures. But if it associated only with a
+            -- declaration, then it will have no type.
+            (Just k, GMapJust (Monomorphic t)) -> do
+              MM.sayVVV $ "  monomorphic term" <+> pretty v <> ":" <+> maybe "?" pretty (termGeneral t)
+              (nm', es) <- expanding k nm (\n -> implsToAnnoS gi0 n (map snd (termConcrete t)) (termDecl t))
+              v' <- nameIfRecursive nm' k
+              return (nm', VarS v' (MonomorphicExpr (termGeneral t) es))
+            -- A polymorphic term should always have a type.
+            (Just k, GMapJust (Polymorphic cls clsName t)) -> do
+              env <- MM.gets stateInstances
+              let ts = FI.methodTerms env cls clsName
+                  typed n' x = second ((,,) (mtKey x) (mtType x)) <$> implsToAnnoS gi0 n' (map snd (mtSources x)) (map snd (mtBodies x))
+              MM.sayVVV $ "  polymorphic term" <+> pretty v <> ":" <+> list (map (pretty . mtType) ts)
+              (nm', ess) <- expanding k nm (\n -> statefulMapM typed n ts)
+              v' <- nameIfRecursive nm' k
+              return (nm', VarS v' (PolymorphicExpr cls clsName t ess))
+            -- Terms not associated with TermTypes objects must be lambda-bound or let-bound
+            -- These terms will be renamed for uniqueness
+            _ -> do
+              MM.sayVVV $ "bound term" <+> pretty v
+              case Map.lookup v (namerMap nm) of
+                (Just (v', LambdaBound)) -> return (nm, BndS v')
+                (Just (v', LetBound)) -> return (nm, LetBndS v')
+                Nothing -> MM.throwSourcedError gi0 $ "Undefined term in nm map:" <+> pretty v
         -- Expand term k's alternatives with k marked as in progress, so a
         -- reference back to it becomes a 'CallS'. On return, k's own mark
         -- in 'namerRecursive' is kept only long enough to name its 'VarS'.

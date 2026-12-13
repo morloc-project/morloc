@@ -24,6 +24,9 @@ module Morloc.Frontend.Desugar
   , showParseError
   , processArgDocLines
   , isStageableType
+  , ctorTerms
+  , posOfExprI
+  , dfail
   ) where
 
 import Morloc.Data.Zip (indexed, indexedFrom, mapIndexed, zipExact, zipPrefix, zipSame)
@@ -3421,44 +3424,6 @@ isVacuousAlias v vs = go
     go (OptionalU t) = go t
     go _ = False
 
--- | Reject a `data` constructor whose name another `data` declaration in
--- this module has already taken.
---
--- Constructor names are globally unique, and that is what lets the
--- typechecker read `Red` and know it means `Color` without an annotation or
--- an ambiguity search. Nothing else enforces it: morloc deliberately allows
--- one term name to have several realizations, so the ordinary
--- duplicate-binding machinery treats two constructors named `A` as two
--- implementations of one term rather than as a clash.
---
--- Duplicates WITHIN one declaration are reported by 'desugarTypeDef' with a
--- message that names the type, so they are collapsed here first and only
--- cross-declaration collisions reach this check.
---
--- The rule is deliberately the strict direction: relaxing it later (scoped
--- or qualified constructors) is easy, and tightening it after code depends
--- on shadowing is not.
-checkCtorUniqueness :: [Loc CstDecl] -> D ()
-checkCtorUniqueness body =
-  case firstRepeatedName (concatMap declCtors body) of
-    Nothing -> return ()
-    Just (name, pos) ->
-      dfail pos $
-        "Constructor '" ++ T.unpack name ++ "' is already declared by another \
-        \`data` type; constructor names must be unique"
-  where
-    declCtors (Loc _ (CTypE (CstDataDef _ ctors _))) =
-      dedupeByName [(name, locPos tok) | (_, tok, name, _) <- ctors]
-    declCtors (Loc _ (CTypE (CstAlphabetDef _ syms _))) =
-      dedupeByName [(name, locPos tok) | (_, tok, name, _) <- syms]
-    declCtors _ = []
-    dedupeByName = go Set.empty
-      where
-        go _ [] = []
-        go seen (x@(n, _) : xs)
-          | Set.member n seen = go seen xs
-          | otherwise = x : go (Set.insert n seen) xs
-
 -- | The Packable instance of a newtype with a representation: @unpack@
 -- always (NEWT-7) and @pack@ when the declaration derives Packable
 -- (NEWT-8), both representation casts.
@@ -3662,6 +3627,18 @@ desugarTypeDef sp (CstTypeAliasForward (v, vs)) = do
   return [e]
 desugarTypeDef sp (CstDataDef (v, vs) ctors ders) =
   desugarData sp v vs ctors ders (DataCtors [(name, args) | (_, _, name, args) <- ctors])
+-- A declaration that includes other types is expanded once every type it
+-- may name is loaded (Morloc.Frontend.Composition); its constructor terms
+-- are made there.
+desugarTypeDef sp (CstDataCompose (v, vs) entries ders) = do
+  mapM_ (\tok -> dfail (locPos tok) "only a newtype may derive Packable") [tok | (tok, c, _) <- ders, derivedClassBase c == "Packable"]
+  wire <- derivedWireInstances sp True v vs ders
+  doc <- dataTypeDocs (startPos sp) [(l, t, n, []) | DataMember l t n _ <- entries]
+  let part (DataMember _ _ n (Left b)) = PartSymbol n b
+      part (DataMember _ _ n (Right args)) = PartCtor n args
+      part (DataInclude _ t hidden) = PartInclude t hidden []
+  typeDecl <- freshExprSpan sp (TypE (ExprTypeE Nothing v vs (encodeParts (map part entries)) doc TypedefEnum))
+  return (typeDecl : wire)
 -- An alphabet's constructors are ordered by their symbols (SUM-8).
 desugarTypeDef sp (CstAlphabetDef v syms ders) = do
   case firstRepeatedName [(T.pack (symbolLiteral b), locPos tok) | (_, tok, _, b) <- syms] of
@@ -3695,6 +3672,8 @@ desugarTypeDef sp (CstNamTypeLegacy maybeLangTok nt (v, vs) (conName, isTerminal
   -- terminate at the native form, so we keep TypedefAlias there).
   (lang, conName') <- case maybeLangTok of
     Nothing -> return (Nothing, conName)
+    Just tok | any (\(_, k, _) -> k == Key "..") locEntries ->
+      dfail (locPos tok) "a language form of a record lists its fields; it cannot include another record"
     Just tok -> do
       l <- parseLang tok
       -- An object's string names its class; `struct` is the one string
@@ -3785,29 +3764,30 @@ desugarData sp v vs ctors ders dataDecl = do
         [] -> VarU v
         _ -> AppU (VarU v) (map (either (VarU . fst) id) vs)
   typeDecl <- freshExprSpan sp (TypE (ExprTypeE Nothing v vs body doc TypedefEnum))
-  -- Each constructor becomes an ordinary top-level term. Making them real
-  -- bindings is what gives uniqueness its teeth: a name already bound
-  -- collides through the existing duplicate-binding check.
-  ctorDecls <- concatMapM (mkCtor sp v resultT) (indexed entries)
+  -- Each constructor becomes an ordinary top-level term, keyed by its type
+  -- so that types may share a constructor name (SUM-2).
+  ctorDecls <- concatMapM (ctorTerms sp v v resultT) (indexed entries)
   return (typeDecl : ctorDecls <> wire)
-  where
-    -- A constructor that takes arguments is a FUNCTION into its type, so it
-    -- is bound to a lambda that builds the value; one that takes none is
-    -- bound to the value itself.
-    mkCtor :: Span -> TVar -> TypeU -> (Int, (Text, [TypeU])) -> D [ExprI]
-    mkCtor sp' tv resultT (ordinal, (name, argTs)) = do
+
+-- | The signature and binding of a constructor: its term is keyed by the
+-- type's written name, and it builds a value of the type as resolved. A
+-- constructor that takes arguments is a FUNCTION into its type, so it is
+-- bound to a lambda that builds the value; one that takes none is bound to
+-- the value itself.
+ctorTerms :: Span -> TVar -> TVar -> TypeU -> (Int, (Text, [TypeU])) -> D [ExprI]
+ctorTerms sp' written tv resultT (ordinal, (name, argTs)) = do
       let sigT = if null argTs then resultT else FunU argTs resultT
           et = EType (quantifyType sigT) Set.empty
                  (ArgDocSig defaultValue (map (const defaultValue) argTs) defaultValue)
                  Map.empty
-      sig <- freshExprSpan sp' (SigE (Signature (EV name) Nothing et))
+      sig <- freshExprSpan sp' (SigE (Signature (ctorTermName written name) Nothing et))
       params <- mapM (const (freshIrrefLamParam sp')) argTs
       argRefs <- mapM (\p -> freshExprSpan sp' (VarE defaultValue p)) params
       built <- freshExprSpan sp' (ConE tv name ordinal argRefs)
       body <- if null params
                 then return built
                 else freshExprSpan sp' (LamE params built)
-      ass <- freshExprSpan sp' (AssE (EV name) body [])
+      ass <- freshExprSpan sp' (AssE (ctorTermName written name) body [])
       return [sig, ass]
 
 
@@ -3881,9 +3861,7 @@ desugarModuleBody body = do
     { dsNamespaces = Set.fromList
         [ unEVar ns | Loc _ (CImpE (Import _ _ _ (Just ns))) <- body ]
     }
-  bodyExprs <- concatMapM desugarTopLevel body
-  checkCtorUniqueness body
-  return bodyExprs
+  concatMapM desugarTopLevel body
 
 {- | Desugar a list of CST nodes into ExprI nodes.
 Handles implicit main wrapping for bare declarations.

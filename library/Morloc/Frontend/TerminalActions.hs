@@ -16,6 +16,7 @@ aliases are expanded in the scope of the module that declared them.
 -}
 module Morloc.Frontend.TerminalActions
   ( synthesizeTerminalActions
+  , runAfterLoad
   ) where
 
 import qualified Control.Monad.State.Strict as State
@@ -84,6 +85,25 @@ synthesizeTerminalActions dag = do
         [] -> return ()
         ws -> MM.tell ws
       return (Map.fromList (map fst results))
+
+-- | Run desugaring code once the program is loaded, drawing indices from
+-- the compiler's counter.
+runAfterLoad :: Desugar.D a -> MorlocMonad a
+runAfterLoad act = do
+  srcMap0 <- MM.gets stateSourceMap
+  idx0 <- MM.gets stateCounter
+  case State.runStateT act (mkDState idx0 srcMap0) of
+    Left err -> do
+      srcText <- MM.gets stateSourceText
+      let file = posFile (Desugar.pePos err)
+          err' = case Map.lookup file srcText of
+            Just txt | null (Desugar.peSourceLines err) -> err {Desugar.peSourceLines = T.lines txt}
+            _ -> err
+      MM.throwRejectedSource (posSrcLoc (Desugar.pePos err')) . pretty $ Desugar.showParseError file err'
+    Right (x, dsFinal) -> do
+      MM.setCounter (Desugar.dsExpIndex dsFinal)
+      MM.modify' (\st -> st {stateSourceMap = Desugar.dsSourceMap dsFinal})
+      return x
 
 -- | Each action's handler and its signature as written, by the command
 -- and the action's long flag.

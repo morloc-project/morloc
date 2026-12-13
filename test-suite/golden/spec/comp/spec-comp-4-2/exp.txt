@@ -1,0 +1,50 @@
+--- quick -h ---
+Align reads quickly
+
+Usage: ./nexus <nexus_options> quick <command_options>
+
+General Options:
+  -h, --help  Print help; -hh adds details and examples, -hhh adds schemas
+              (nexus options: -h @)
+
+Optional arguments:
+      --threads <Int>  Number of worker threads
+                       type: Int [default: 4]
+      --format <Str>   Output format
+                       type: Str
+                       format: literal string [default: "sam"]
+
+Positional arguments:
+  1:  type: Str
+      format: literal string
+
+Return: Str
+--- batch -h ---
+Align reads in batch
+
+Usage: ./nexus <nexus_options> batch <command_options>
+
+General Options:
+  -h, --help  Print help; -hh adds details and examples, -hhh adds schemas
+              (nexus options: -h @)
+
+Optional arguments:
+      --gap-open <Int>  Gap opening penalty
+                        type: Int [default: 10]
+      --format <Str>    Output format
+                        type: Str
+                        format: literal string [default: "sam"]
+      --threads <Int>   Number of worker threads
+                        type: Int [default: 32]
+
+Positional arguments:
+  1:  type: Str
+      format: literal string
+
+Return: Str
+--- runs ---
+"r1 sam 4"
+"r1 bam 2"
+"r2 sam 32 10"
+"r2 sam 32 7"
+quick --gap-open refused

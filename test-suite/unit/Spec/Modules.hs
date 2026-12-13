@@ -298,7 +298,7 @@ modTests =
         |]
     , rejectSaying
         "spec-mod-20-4"
-        "Cannot compare types"
+        "is a constructor of 'Shade', not of 'Color'"
         [r|
         module a (Color)
           data Color = Red | Green
@@ -642,6 +642,98 @@ modTests =
           import .mid
           h :: Int -> Int
           h x = f x
+        |]
+    , rejectNaming
+        "spec-mod-22-20"
+        ["T"]
+        []
+        [r|
+        module a (DNA, Boolean)
+          data Boolean = T | F
+          data DNA = A | C | G | T
+        module main (h)
+          import .a hiding (T)
+          h :: Boolean
+          h = T
+        |]
+    , accept
+        "spec-mod-22-21"
+        [r|
+        module a (DNA, Boolean)
+          data Boolean = T | F
+          data DNA = A | C | G | T
+        module main (h)
+          import .a hiding (T)
+          h :: Boolean
+          h = F
+        |]
+    , accept
+        "spec-mod-3-2"
+        [r|
+        module base (Color, name)
+          data Color = Red | Blue
+          name :: Color -> Int
+          name x = 1
+        module mid (*)
+          import .base (Red, name)
+        module main (h)
+          import .mid
+          h :: Int
+          h = name Red
+        |]
+    , rejectFixture "spec-mod-3-3" False "Leaf" "mod-3-3/main.loc"
+    , accept
+        "spec-mod-9-1"
+        [r|
+        module a (X, f)
+          data A = X | Y
+          f :: A -> Int
+          f x = 1
+        module main (h)
+          import .a (X, f)
+          h :: Int
+          h = f X
+        |]
+    , rejectNaming
+        "spec-mod-22-22"
+        ["X"]
+        []
+        [r|
+        module a (X, Y, f)
+          data A = X | Y
+          f :: A -> Int
+          f x = 1
+        module main (h)
+          import .a hiding (X)
+          h :: Int
+          h = f X
+        |]
+    , accept
+        "spec-mod-22-23"
+        [r|
+        module a (X, Y, f)
+          data A = X | Y
+          f :: A -> Int
+          f x = 1
+        module main (h)
+          import .a hiding (X)
+          h :: Int
+          h = f Y
+        |]
+    , accept
+        "spec-mod-12-3"
+        [r|
+        module a (Boolean)
+          data Boolean = T | F
+        module b (DNA)
+          data DNA = A | C | G | T
+        module main (h, k)
+          import .a
+          import .b
+          h :: Boolean
+          h = T
+          k :: DNA
+          k = T
         |]
     , reject
         "spec-rec-4-1"

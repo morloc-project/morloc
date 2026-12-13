@@ -28,6 +28,7 @@ Code: conforms 2026-10-21
 
 ### SUB-4 The only value coercion is into an optional
 Intent: proposed
+Tests: spec-sub-4-1, spec-sub-4-2, spec-sub-4-3
 Code: conforms 2026-10-21
 
 `T <: ?T` (OPT-3). No other implicit conversion exists between distinct

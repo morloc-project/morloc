@@ -1,0 +1,34 @@
+module main (boxPy, boxCpp, boxR, boxRust)
+
+import root-py
+import root-cpp
+import root-r
+import root-rust
+
+source Py from "ident.py" ("ident" as pyId)
+source Cpp from "ident.hpp" ("ident" as cppId)
+source R from "ident.R" ("ident" as rId)
+source Rust from "ident.rs" ("ident" as rustId)
+pyId :: a -> a
+cppId :: a -> a
+rId :: a -> a
+rustId :: a -> a
+
+data Box = B Int
+data Box2 = B Int | E
+
+-- the shared constructor B, applied where ?Box is expected
+mk :: Int -> ?Box
+mk n = B n
+
+boxPy :: Int -> ?Box
+boxPy n = pyId (mk n)
+
+boxCpp :: Int -> ?Box
+boxCpp n = cppId (mk n)
+
+boxR :: Int -> ?Box
+boxR n = rId (mk n)
+
+boxRust :: Int -> ?Box
+boxRust n = rustId (mk n)

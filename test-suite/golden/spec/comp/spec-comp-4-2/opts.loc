@@ -1,0 +1,16 @@
+module opts (AlignOpts)
+
+--' Alignment settings
+record AlignOpts where
+  --' Number of worker threads
+  --' @arg --threads
+  --' @default 4
+  threads :: Int
+  --' Gap opening penalty
+  --' @arg --gap-open
+  --' @default 10
+  gapOpen :: Int
+  --' Output format
+  --' @arg --format
+  --' @default "sam"
+  format :: Str
