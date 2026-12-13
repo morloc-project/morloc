@@ -2,7 +2,7 @@ all:
 	rm -rf *.err obs.txt w
 	mkdir w && cp main.loc w/
 	cd w && morloc stubs main.loc 2> ../build.err > /dev/null
-	ls w >> obs.txt
+	ls w | LC_ALL=C sort >> obs.txt
 	cd w && morloc make -o prog main.loc 2>> ../build.err
 	cd w && ./prog area '{"Circle":[1.0]}' 2>&1 | grep -o 'stub: .*' >> ../obs.txt
 	cd w && ./prog labelOf '{"x":1,"y":2,"label":"a"}' 2>&1 | grep -o 'stub: .*' >> ../obs.txt

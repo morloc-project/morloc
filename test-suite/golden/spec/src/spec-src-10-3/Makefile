@@ -3,10 +3,10 @@ all:
 	mkdir w && cp main.loc keep.hpp w/
 	cd w && morloc stubs main.loc --dry-run 2> ../build.err | sed "s|$$PWD/||" >> ../obs.txt
 	echo "--- dry-run wrote nothing" >> obs.txt
-	ls w >> obs.txt
+	ls w | LC_ALL=C sort >> obs.txt
 	echo "--- -o out --lang py" >> obs.txt
 	cd w && morloc stubs main.loc -o out --lang py 2>> ../build.err >> ../obs.txt
-	find w/out -type f | sort >> obs.txt
+	find w/out -type f | LC_ALL=C sort >> obs.txt
 	echo "--- -o out again" >> obs.txt
 	cd w && morloc stubs main.loc -o out 2>> ../build.err | sed "s|$$PWD/||" >> ../obs.txt
 	echo "--- in place" >> obs.txt
