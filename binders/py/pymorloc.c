@@ -15,6 +15,10 @@
 #include <numpy/arrayobject.h>
 #include <unistd.h>
 
+// Every switch over a serial type names each kind, so a new kind cannot
+// fall into a default written before it existed.
+#pragma GCC diagnostic error "-Wswitch-enum"
+
 // {{{ shm view owners
 //
 // A numpy array read out of shared memory can be a view onto the block
@@ -296,8 +300,138 @@ static PyObject* PyMorlocPipeClosed = NULL;
 
 #define PARSE_ARGS_OR_ABORT(args, fmt, ...) \
     if (!PyArg_ParseTuple((args), (fmt), __VA_ARGS__)) { \
-        PyINTERNAL_ABORT("PyArg_ParseTuple failed"); \
+        char* why_ = get_prior_err(); \
+        PyErr_Format(PyMorlocInternalError, \
+                     "morloc internal error (Py pool, %s:%d in %s):\nPyArg_ParseTuple failed: %s\n", \
+                     __FILE__, __LINE__, __func__, why_ ? why_ : ""); \
+        free(why_); \
+        goto error; \
     }
+
+// -- Schema objects (FMT-12) ---------------------------------------------
+//
+// A pool's schema table, parsed once by schema_table, is a list of these.
+// Every binding that takes a schema takes one of them; fold_take and
+// side_put also take None, for a value with no wire form.
+
+typedef struct {
+    PyObject_HEAD
+    Schema* schema;
+} PySchemaObject;
+
+static PyObject* py_schema_str(PyObject* self) {
+    const char* text = mlc_schema_text(((PySchemaObject*)self)->schema);
+    return PyUnicode_FromString(text != NULL ? text : "");
+}
+
+static PyObject* py_schema_repr(PyObject* self) {
+    const char* text = mlc_schema_text(((PySchemaObject*)self)->schema);
+    return PyUnicode_FromFormat("<pymorloc.Schema '%s'>", text != NULL ? text : "");
+}
+
+static PyTypeObject PySchemaType = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "pymorloc.Schema",
+    .tp_basicsize = sizeof(PySchemaObject),
+    .tp_flags = Py_TPFLAGS_DEFAULT,
+    .tp_doc = "A schema of the pool's table, parsed once",
+    .tp_str = py_schema_str,
+    .tp_repr = py_schema_repr,
+};
+
+// An "O&" converter: the parsed schema of a schema object.
+static int py_schema_arg(PyObject* obj, void* out) {
+    if (!Py_IS_TYPE(obj, &PySchemaType)) {
+        PyErr_Format(PyMorlocInternalError, "a schema must be a pymorloc.Schema from the pool's table, not %s",
+                     Py_TYPE(obj)->tp_name);
+        return 0;
+    }
+    *(Schema**)out = ((PySchemaObject*)obj)->schema;
+    return 1;
+}
+
+// The tables schema_table has parsed, by their entries.
+static PyObject* schema_tables = NULL;
+
+// schema_table([(concrete, general or None), ...]) -> [Schema, ...]
+// The same entries give the same objects.
+static PyObject* pybinding__schema_table(PyObject* self, PyObject* args) {
+    (void)self;
+    PyObject* entries;
+    if (!PyArg_ParseTuple(args, "O", &entries)) {
+        return NULL;
+    }
+    if (!PyList_Check(entries)) {
+        PyErr_Format(PyMorlocInternalError, "a schema table must be a list, not %s", Py_TYPE(entries)->tp_name);
+        return NULL;
+    }
+    Py_ssize_t n = PyList_GET_SIZE(entries);
+    for (Py_ssize_t i = 0; i < n; i++) {
+        PyObject* entry = PyList_GET_ITEM(entries, i);
+        PyObject* g = NULL;
+        if (!PyTuple_Check(entry) || PyTuple_GET_SIZE(entry) != 2
+            || !PyUnicode_Check(PyTuple_GET_ITEM(entry, 0))
+            || ((g = PyTuple_GET_ITEM(entry, 1)) != Py_None && !PyUnicode_Check(g))) {
+            PyErr_Format(PyMorlocInternalError, "schema table entry %zd is not a (str, str or None) pair", i);
+            return NULL;
+        }
+    }
+    if (schema_tables == NULL && (schema_tables = PyDict_New()) == NULL) {
+        return NULL;
+    }
+    PyObject* key = PyList_AsTuple(entries);
+    if (key == NULL) {
+        return NULL;
+    }
+    PyObject* cached = PyDict_GetItemWithError(schema_tables, key);
+    if (cached != NULL || PyErr_Occurred()) {
+        Py_DECREF(key);
+        return cached != NULL ? PySequence_List(cached) : NULL;
+    }
+    const char** concrete = (const char**)calloc(n ? (size_t)n : 1, sizeof(char*));
+    const char** general = (const char**)calloc(n ? (size_t)n : 1, sizeof(char*));
+    Schema* const* roots = NULL;
+    PyObject* objects = NULL;
+    PyObject* result = NULL;
+    if (concrete == NULL || general == NULL) {
+        PyErr_NoMemory();
+        goto done;
+    }
+    for (Py_ssize_t i = 0; i < n; i++) {
+        PyObject* entry = PyList_GET_ITEM(entries, i);
+        PyObject* g = PyTuple_GET_ITEM(entry, 1);
+        concrete[i] = PyUnicode_AsUTF8(PyTuple_GET_ITEM(entry, 0));
+        general[i] = (g == Py_None) ? NULL : PyUnicode_AsUTF8(g);
+        if (concrete[i] == NULL || (g != Py_None && general[i] == NULL)) goto done;
+    }
+    char* errmsg = NULL;
+    roots = mlc_parse_schema_table(concrete, general, (size_t)n, &errmsg);
+    if (errmsg != NULL) {
+        PyErr_Format(PyMorlocInternalError, "morloc internal error (Py pool): the schema table: %s", errmsg);
+        free(errmsg);
+        goto done;
+    }
+    objects = PyTuple_New(n);
+    if (objects == NULL) goto done;
+    for (Py_ssize_t i = 0; i < n; i++) {
+        PySchemaObject* obj = PyObject_New(PySchemaObject, &PySchemaType);
+        if (obj == NULL) goto done;
+        obj->schema = roots[i];
+        PyTuple_SET_ITEM(objects, i, (PyObject*)obj);
+    }
+    if (PyDict_SetItem(schema_tables, key, objects) != 0) goto done;
+    roots = NULL;
+    result = PySequence_List(objects);
+done:
+    Py_XDECREF(objects);
+    if (roots != NULL) {
+        mlc_free_schema_table(roots, (size_t)n);
+    }
+    Py_DECREF(key);
+    free(concrete);
+    free(general);
+    return result;
+}
 
 #define PyTRACE(cond) \
     if(cond){ \
@@ -453,11 +587,26 @@ static int schema_to_npy_type(morloc_serial_type type) {
         case MORLOC_UINT8:   return NPY_UINT8;
         // An enum is a tag byte, so it maps to uint8 like any other.
         case MORLOC_ENUM:    return NPY_UINT8;
+        // An alphabet value is its symbol's byte (FMT-14).
+        case MORLOC_ALPHABET: return NPY_UINT8;
         case MORLOC_UINT16:  return NPY_UINT16;
         case MORLOC_UINT32:  return NPY_UINT32;
         case MORLOC_UINT64:  return NPY_UINT64;
         case MORLOC_FLOAT32: return NPY_FLOAT32;
         case MORLOC_FLOAT64: return NPY_FLOAT64;
+        case MORLOC_NIL:
+        case MORLOC_STRING:
+        case MORLOC_ARRAY:
+        case MORLOC_TUPLE:
+        case MORLOC_MAP:
+        case MORLOC_OPTIONAL:
+        case MORLOC_INT:
+        case MORLOC_TABLE:
+        case MORLOC_RECUR:
+        case MORLOC_IFILE:
+        case MORLOC_OSTREAM:
+        case MORLOC_ISTREAM:
+        case MORLOC_VARIANT:
         default:             return -1;
     }
 }
@@ -468,6 +617,52 @@ static int schema_to_npy_type(morloc_serial_type type) {
 static int numpy_type_of(const Schema* element_schema) {
     int t = schema_to_npy_type(element_schema->type);
     return t < 0 ? NPY_OBJECT : t;
+}
+
+// The kinds whose wire form is one byte, by what that byte may hold.
+typedef enum {
+    BYTE_ELEM_NONE, // not a one-byte kind
+    BYTE_ELEM_ANY,  // every byte is a value
+    BYTE_ELEM_BOOL, // 0 or 1
+    BYTE_ELEM_TAG,  // below the schema's constructor count
+    BYTE_ELEM_SYM   // a symbol of the schema's alphabet (FMT-14)
+} byte_elem_t;
+
+static byte_elem_t byte_elem_kind(morloc_serial_type type) {
+    switch (type) {
+        case MORLOC_UINT8:
+        case MORLOC_SINT8:
+            return BYTE_ELEM_ANY;
+        case MORLOC_BOOL:
+            return BYTE_ELEM_BOOL;
+        case MORLOC_ENUM:
+            return BYTE_ELEM_TAG;
+        case MORLOC_ALPHABET:
+            return BYTE_ELEM_SYM;
+        case MORLOC_NIL:
+        case MORLOC_SINT16:
+        case MORLOC_SINT32:
+        case MORLOC_SINT64:
+        case MORLOC_UINT16:
+        case MORLOC_UINT32:
+        case MORLOC_UINT64:
+        case MORLOC_FLOAT32:
+        case MORLOC_FLOAT64:
+        case MORLOC_STRING:
+        case MORLOC_ARRAY:
+        case MORLOC_TUPLE:
+        case MORLOC_MAP:
+        case MORLOC_OPTIONAL:
+        case MORLOC_INT:
+        case MORLOC_TABLE:
+        case MORLOC_RECUR:
+        case MORLOC_IFILE:
+        case MORLOC_OSTREAM:
+        case MORLOC_ISTREAM:
+        case MORLOC_VARIANT:
+            return BYTE_ELEM_NONE;
+    }
+    return BYTE_ELEM_NONE;
 }
 
 // How a numpy array becomes the data of a list of `elem`.
@@ -513,7 +708,8 @@ static int numpy_route(PyArrayObject* arr, const Schema* elem, npy_route_t* rout
     PyArray_Descr* want = PyArray_DescrFromType(t);
     char want_kind = want->kind;
     Py_DECREF(want);
-    bool widen = elem->type != MORLOC_BOOL && elem->type != MORLOC_ENUM
+    byte_elem_t bk = byte_elem_kind(elem->type);
+    bool widen = (bk == BYTE_ELEM_NONE || bk == BYTE_ELEM_ANY)
         && npy_widens_exactly(PyArray_DESCR(arr)->kind, (int)PyArray_ITEMSIZE(arr),
                               want_kind, (int)elem->width);
     *route = widen ? NPY_ROUTE_CAST : NPY_ROUTE_EACH;
@@ -523,17 +719,40 @@ static int numpy_route(PyArrayObject* arr, const Schema* elem, npy_route_t* rout
 // Reject bytes that are not valid values of a one-byte element type: a
 // bool must be 0 or 1, an enum tag must name one of its constructors.
 static int check_byte_elements(const Schema* elem, const unsigned char* bytes, size_t n) {
-    // Every byte is a valid U8 or I8, so only Bool and enum need a pass.
-    if (elem->type != MORLOC_BOOL && elem->type != MORLOC_ENUM) {
-        return 0;
+    size_t limit;
+    const char* what;
+    switch (byte_elem_kind(elem->type)) {
+        case BYTE_ELEM_NONE:
+        case BYTE_ELEM_ANY:
+            return 0;
+        case BYTE_ELEM_BOOL:
+            limit = 2;
+            what = "bool (0 or 1)";
+            break;
+        case BYTE_ELEM_TAG:
+            limit = elem->size;
+            what = "constructor tag";
+            break;
+        case BYTE_ELEM_SYM:
+            // WIRE-15
+            for (size_t i = 0; i < n; i++) {
+                if (!morloc_alphabet_has(elem, bytes[i])) {
+                    PyErr_Format(PyExc_ValueError,
+                        "element %zu has byte value %u, which is not a symbol of its alphabet",
+                        i, (unsigned)bytes[i]);
+                    return -1;
+                }
+            }
+            return 0;
+        default:
+            PyErr_Format(PyExc_RuntimeError, "unknown byte element kind for schema type %d", (int)elem->type);
+            return -1;
     }
-    size_t limit = elem->type == MORLOC_BOOL ? 2 : elem->size;
     for (size_t i = 0; i < n; i++) {
         if (bytes[i] >= limit) {
             PyErr_Format(PyExc_ValueError,
                 "element %zu has byte value %u, which is not a valid %s",
-                i, (unsigned)bytes[i],
-                elem->type == MORLOC_BOOL ? "bool (0 or 1)" : "constructor tag");
+                i, (unsigned)bytes[i], what);
             return -1;
         }
     }
@@ -543,9 +762,7 @@ static int check_byte_elements(const Schema* elem, const unsigned char* bytes, s
 // Whether bytes / bytearray can stand for a list of `elem`: only when each
 // element is one byte, so the byte count is the element count.
 static bool bytes_fit_elements(const Schema* elem) {
-    return elem->width == 1
-        && (elem->type == MORLOC_UINT8 || elem->type == MORLOC_SINT8
-            || elem->type == MORLOC_BOOL || elem->type == MORLOC_ENUM);
+    return elem->width == 1 && byte_elem_kind(elem->type) != BYTE_ELEM_NONE;
 }
 
 // -- Marshalling walks ------------------------------------------------------
@@ -698,8 +915,10 @@ static PyObject* py_class_registry = NULL;
 // qualified class name: an enumeration's members, or per constructor its
 // class and, for one with fields, each field's slot offset.
 typedef struct py_data {
-    int kind;               // 0 an enum.Enum, 1 a class per constructor
+    int kind;               // 0 an enum.Enum, 1 a class per constructor, 2 an alphabet's enum.Enum
     size_t n;
+    uint8_t symbols[256];   // an alphabet's members' bytes, in tag order
+    int16_t by_symbol[256]; // an alphabet's member position by byte, -1 for a non-symbol
     PyObject** items;       // members, or classes (fields) and instances (none)
     PyTypeObject** types;   // each constructor's class
     size_t* nfields;
@@ -723,7 +942,24 @@ static py_data_t* py_data_of(py_walk_t* w, const Schema* schema) {
     }
     py_data_t* d = (py_data_t*)PyCapsule_GetPointer(cap, NULL);
     if (d == NULL) return NULL;
-    if (d->n != schema->size) {
+    if (schema->type == MORLOC_ALPHABET) {
+        bool same = d->kind == 2;
+        size_t count = 0;
+        for (size_t b = 0; same && b < 256; b++) {
+            bool sym = morloc_alphabet_has(schema, (uint8_t)b);
+            count += sym;
+            same = sym == (d->by_symbol[b] >= 0);
+        }
+        if (!same || count != d->n) {
+            PyErr_Format(PyMorlocInternalError, "the alphabet %s has registered members other than its schema's symbols",
+                         schema->hint);
+            return NULL;
+        }
+    } else if (d->kind == 2) {
+        PyErr_Format(PyMorlocInternalError, "the `data` type %s is registered as an alphabet, but its schema is not one",
+                     schema->hint);
+        return NULL;
+    } else if (d->n != schema->size) {
         PyErr_Format(PyMorlocInternalError, "the `data` type %s has %zu registered constructors, its schema %zu",
                      schema->hint, d->n, schema->size);
         return NULL;
@@ -741,20 +977,21 @@ static py_data_t* py_data_of(py_walk_t* w, const Schema* schema) {
 static ssize_t py_data_tag(py_data_t* d, const Schema* schema, PyObject* obj) {
     if (d->n > 16) {
         // Many constructors: read the tag the member or class carries.
-        PyObject* t = d->kind == 0 ? PyObject_GetAttrString(obj, "_value_")
+        PyObject* t = d->kind != 1 ? PyObject_GetAttrString(obj, "_value_")
                                    : PyObject_GetAttrString((PyObject*)Py_TYPE(obj), "_mlc_tag");
         if (t != NULL) {
             long tag = PyLong_Check(t) ? PyLong_AsLong(t) : -1;
             Py_DECREF(t);
+            if (d->kind == 2) tag = (tag >= 0 && tag < 256) ? d->by_symbol[tag] : -1;
             if (tag >= 0 && (size_t)tag < d->n
-                && (d->kind == 0 ? obj == d->items[tag] : Py_TYPE(obj) == d->types[tag])) {
+                && (d->kind != 1 ? obj == d->items[tag] : Py_TYPE(obj) == d->types[tag])) {
                 return (ssize_t)tag;
             }
         }
         PyErr_Clear();
     } else {
         for (size_t i = 0; i < d->n; i++) {
-            if (d->kind == 0 ? obj == d->items[i] : Py_TYPE(obj) == d->types[i]) return (ssize_t)i;
+            if (d->kind != 1 ? obj == d->items[i] : Py_TYPE(obj) == d->types[i]) return (ssize_t)i;
         }
     }
     PyErr_Format(PyExc_TypeError, "Expected a value of the `data` type %s, but got %s",
@@ -794,7 +1031,7 @@ static PyObject* pybinding__register_data(PyObject* self, PyObject* args) {
     int kind;
     PyObject* items;
     if (!PyArg_ParseTuple(args, "siO!", &hint, &kind, &PyTuple_Type, &items)) return NULL;
-    if (kind != 0 && kind != 1) {
+    if (kind != 0 && kind != 1 && kind != 2) {
         PyErr_Format(PyExc_ValueError, "register_data: unknown kind %d", kind);
         return NULL;
     }
@@ -803,6 +1040,12 @@ static PyObject* pybinding__register_data(PyObject* self, PyObject* args) {
     if (d == NULL) return PyErr_NoMemory();
     d->kind = kind;
     d->n = n;
+    for (size_t b = 0; b < 256; b++) d->by_symbol[b] = -1;
+    if (kind == 2 && n > 256) {
+        PyErr_Format(PyExc_ValueError, "register_data: the alphabet %s has %zu members", hint, n);
+        free(d);
+        return NULL;
+    }
     d->items = (PyObject**)calloc(n ? n : 1, sizeof(PyObject*));
     d->types = (PyTypeObject**)calloc(n ? n : 1, sizeof(PyTypeObject*));
     d->nfields = (size_t*)calloc(n ? n : 1, sizeof(size_t));
@@ -845,6 +1088,19 @@ static PyObject* pybinding__register_data(PyObject* self, PyObject* args) {
             }
         } else {
             d->types[i] = Py_TYPE(item);
+        }
+        if (kind == 2) {
+            PyObject* v = PyObject_GetAttrString(item, "_value_");
+            long b = (v != NULL && PyLong_Check(v)) ? PyLong_AsLong(v) : -1;
+            Py_XDECREF(v);
+            if (b < 0 || b > 255 || d->by_symbol[b] != -1) {
+                PyErr_Clear();
+                PyErr_Format(PyExc_ValueError, "register_data: member %zu of the alphabet %s is not a distinct byte", i, hint);
+                py_data_free(d);
+                return NULL;
+            }
+            d->symbols[i] = (uint8_t)b;
+            d->by_symbol[b] = (int16_t)i;
         }
     }
     if (py_data_registry == NULL) {
@@ -1275,6 +1531,7 @@ static int py_size_step(py_walk_t* w, const Schema* schema, PyObject* obj, size_
         case MORLOC_FLOAT32:
         case MORLOC_FLOAT64:
         case MORLOC_ENUM:
+        case MORLOC_ALPHABET:
             w->total += (ssize_t)schema->width;
             return 0;
         case MORLOC_INT: {
@@ -1358,6 +1615,7 @@ static int py_size_step(py_walk_t* w, const Schema* schema, PyObject* obj, size_
                         case MORLOC_FLOAT32:
                         case MORLOC_FLOAT64:
                         case MORLOC_ENUM:
+                        case MORLOC_ALPHABET:
                             w->total += (ssize_t)(list_size * element_width);
                             return 0;
                         case MORLOC_IFILE:
@@ -1387,6 +1645,15 @@ static int py_size_step(py_walk_t* w, const Schema* schema, PyObject* obj, size_
                             w->total += (ssize_t)(list_size * element_width) + (ssize_t)paths_total;
                             return 0;
                         }
+                        case MORLOC_STRING:
+                        case MORLOC_ARRAY:
+                        case MORLOC_TUPLE:
+                        case MORLOC_MAP:
+                        case MORLOC_OPTIONAL:
+                        case MORLOC_INT:
+                        case MORLOC_TABLE:
+                        case MORLOC_RECUR:
+                        case MORLOC_VARIANT:
                         default:
                             if (!per_element) {
                                 for (Py_ssize_t i = 0; i < list_size; i++) {
@@ -1424,7 +1691,7 @@ static int py_size_step(py_walk_t* w, const Schema* schema, PyObject* obj, size_
                 } else if (PyBytes_Check(obj) || PyByteArray_Check(obj)) {
                     if (schema->type == MORLOC_ARRAY && !bytes_fit_elements(element_schema)) {
                         PyRAISE("bytes can stand for a list only of one-byte elements "
-                                "(U8, I8, Bool or an enum)");
+                                "(U8, I8, Bool, an enum or an alphabet)");
                     }
                     w->total += (ssize_t)(PyBytes_Check(obj) ? PyBytes_GET_SIZE(obj)
                                                              : PyByteArray_GET_SIZE(obj));
@@ -1547,6 +1814,8 @@ static int py_size_step(py_walk_t* w, const Schema* schema, PyObject* obj, size_
             return py_size_child(w, inner, obj, 0);
         }
 
+        case MORLOC_TABLE:
+        case MORLOC_RECUR:
         default:
             PyRAISE("Unsupported schema type %d in calc_required_size", (int)schema->type);
     }
@@ -1677,6 +1946,16 @@ static int py_write_step(py_walk_t* w, const Schema* schema, void* dest, PyObjec
             ssize_t tag = py_data_tag(ed, schema, obj);
             if (tag < 0) goto error;
             *(uint8_t*)dest = (uint8_t)tag;
+            break;
+        }
+        case MORLOC_ALPHABET: {
+            // A member of the alphabet's enum.Enum, written as its symbol
+            // (FMT-14).
+            py_data_t* ad = py_data_of(w, schema);
+            if (ad == NULL) goto error;
+            ssize_t at = py_data_tag(ad, schema, obj);
+            if (at < 0) goto error;
+            *(uint8_t*)dest = ad->symbols[at];
             break;
         }
         case MORLOC_UINT16:
@@ -1834,7 +2113,7 @@ static int py_write_step(py_walk_t* w, const Schema* schema, void* dest, PyObjec
                     if (schema->type == MORLOC_ARRAY) {
                         if (!bytes_fit_elements(element_schema)) {
                             PyRAISE("bytes can stand for a list only of one-byte elements "
-                                    "(U8, I8, Bool or an enum)");
+                                    "(U8, I8, Bool, an enum or an alphabet)");
                         }
                         if (check_byte_elements(element_schema, (const unsigned char*)mutable_data, (size_t)size) != 0) {
                             goto error;
@@ -2064,6 +2343,8 @@ static int py_write_step(py_walk_t* w, const Schema* schema, void* dest, PyObjec
             }
             break;
 
+        case MORLOC_TABLE:
+        case MORLOC_RECUR:
         default:
             PyRAISE("Unsupported schema type %d in to_voidstar_inner", (int)schema->type);
     }
@@ -2290,6 +2571,19 @@ static int py_read_step(py_walk_t* w, const Schema* schema, const void* data, si
             Py_INCREF(obj);
             break;
         }
+        case MORLOC_ALPHABET: {
+            py_data_t* ad = py_data_of(w, schema);
+            if (ad == NULL) goto error;
+            uint8_t sym = *(const uint8_t*)data;
+            if (ad->by_symbol[sym] < 0) {
+                PyErr_Format(reading_runtime_value ? PyMorlocInternalError : PyExc_RuntimeError,
+                    "byte %u is not a symbol of the alphabet %s", (unsigned)sym, schema->hint);
+                goto error;
+            }
+            obj = ad->items[ad->by_symbol[sym]];
+            Py_INCREF(obj);
+            break;
+        }
         case MORLOC_UINT16:
             obj = PyLong_FromUnsignedLong(*(uint16_t*)data);
             break;
@@ -2330,10 +2624,7 @@ static int py_read_step(py_walk_t* w, const Schema* schema, const void* data, si
             uint8_t kind = (schema->type == MORLOC_IFILE)   ? MLC_KIND_IFILE
                          : (schema->type == MORLOC_OSTREAM) ? MLC_KIND_OSTREAM
                          :                                    MLC_KIND_ISTREAM;
-            const char* storage = schema->keys ? schema->keys[0] : NULL;
-            int64_t handle = PyTRY(mlc_read_handle_voidstar,
-                                   data, space, kind,
-                                   storage, storage ? strlen(storage) : 0);
+            int64_t handle = PyTRY(mlc_read_handle_voidstar, data, space, kind, schema);
             obj = PyLong_FromLongLong((long long)handle);
             if (!obj) {
                 PyINTERNAL_ABORT("Failed to wrap stream handle as PyLong");
@@ -2391,6 +2682,22 @@ static int py_read_step(py_walk_t* w, const Schema* schema, const void* data, si
             void* absptr = NULL;
             if (array->size != 0) {
                 absptr = PyTRY_READ(resolve_array, array->data, array->size, width, space);
+            }
+            // WIRE-15: every native form of an alphabet sequence holds only
+            // symbols, including the views and copies below.
+            if (element_schema->type == MORLOC_ALPHABET && array->size != 0
+                && check_byte_elements(element_schema, (const unsigned char*)absptr, array->size) != 0) {
+                if (reading_runtime_value) {
+                    PyObject *etype, *evalue, *etb;
+                    PyErr_Fetch(&etype, &evalue, &etb);
+                    PyObject* msg = evalue ? PyObject_Str(evalue) : NULL;
+                    PyErr_Format(PyMorlocInternalError, "%s", msg ? PyUnicode_AsUTF8(msg) : "a non-symbol in an alphabet sequence");
+                    Py_XDECREF(msg);
+                    Py_XDECREF(etype);
+                    Py_XDECREF(evalue);
+                    Py_XDECREF(etb);
+                }
+                goto error;
             }
             // The "numpy.ndarray" hint is authoritative: the user wants a
             // NumPy array, regardless of element type. For fixed-width
@@ -2474,7 +2781,7 @@ static int py_read_step(py_walk_t* w, const Schema* schema, const void* data, si
                 if (!bytes_fit_elements(element_schema)) {
                     PyErr_SetString(PyExc_TypeError,
                         "a list mapped to bytearray must have one-byte elements "
-                        "(U8, I8, Bool or an enum)");
+                        "(U8, I8, Bool, an enum or an alphabet)");
                     goto error;
                 }
                 obj = PyByteArray_FromStringAndSize((const char*)absptr, array->size);
@@ -2617,6 +2924,8 @@ static int py_read_step(py_walk_t* w, const Schema* schema, const void* data, si
             const void* inner_abs = PyTRY_READ(resolve_region, relptr, inner->width, space);
             return py_read_child(w, schema->parameters[0], inner_abs, slot_kind, parent, slot, key);
         }
+        case MORLOC_TABLE:
+        case MORLOC_RECUR:
         default:
             PyRAISE("Unsupported schema type %d in from_voidstar", (int)schema->type);
     }
@@ -2734,15 +3043,15 @@ static PyObject* pybinding__cache_store(PyObject* self, PyObject* args) {
     unsigned long long key;
     const char* label;
     Py_buffer buf;
-    const char* schema_str;
-    if (!PyArg_ParseTuple(args, "Ksy*s", &key, &label, &buf, &schema_str)) {
+    Schema* schema;
+    if (!PyArg_ParseTuple(args, "Ksy*O&", &key, &label, &buf, py_schema_arg, &schema)) {
         return NULL;
     }
     char* errmsg = NULL;
     bool ok = morloc_cache_store(
         (uint64_t)key, label,
         (const uint8_t*)buf.buf, (size_t)buf.len,
-        schema_str,
+        schema,
         &errmsg
     );
     PyBuffer_Release(&buf);
@@ -2766,29 +3075,26 @@ static PyObject* pybinding__cache_key_compute(PyObject* self, PyObject* args) {
         return NULL;
     }
     if (!PyList_Check(bytes_list) && !PyTuple_Check(bytes_list)) {
-        PyErr_SetString(PyExc_TypeError,
+        PyErr_SetString(PyMorlocInternalError,
             "cache_key_compute: first arg must be a list/tuple of packet bytes");
         return NULL;
     }
     if (!PyList_Check(schema_list) && !PyTuple_Check(schema_list)) {
-        PyErr_SetString(PyExc_TypeError,
-            "cache_key_compute: second arg must be a list/tuple of schema strings");
+        PyErr_SetString(PyMorlocInternalError,
+            "cache_key_compute: second arg must be a list/tuple of schema objects");
         return NULL;
     }
     Py_ssize_t n_args = PySequence_Fast_GET_SIZE(bytes_list);
     if (PySequence_Fast_GET_SIZE(schema_list) != n_args) {
-        PyErr_SetString(PyExc_ValueError,
+        PyErr_SetString(PyMorlocInternalError,
             "cache_key_compute: packet list and schema list must have equal length");
         return NULL;
     }
 
-    // Build parallel arrays of packet pointers + schema cstrings. Hold
-    // Py_buffer views for the lifetime of the call so the byte pointers
-    // stay live; schema cstrings are owned by their PyObjects in
-    // schema_list.
+    // Parallel arrays of packet pointers and schemas.
     Py_buffer* views = (Py_buffer*)calloc((size_t)n_args, sizeof(Py_buffer));
     const uint8_t** packet_ptrs = (const uint8_t**)calloc((size_t)n_args, sizeof(uint8_t*));
-    const char** schema_ptrs = (const char**)calloc((size_t)n_args, sizeof(char*));
+    const Schema** schema_ptrs = (const Schema**)calloc((size_t)n_args, sizeof(Schema*));
     if (!views || !packet_ptrs || !schema_ptrs) {
         free(views); free(packet_ptrs); free(schema_ptrs);
         PyErr_NoMemory();
@@ -2809,15 +3115,15 @@ static PyObject* pybinding__cache_key_compute(PyObject* self, PyObject* args) {
         acquired++;
         packet_ptrs[i] = (const uint8_t*)views[i].buf;
 
-        const char* schema_cstr = PyUnicode_AsUTF8(schema_item);
-        if (!schema_cstr) {
+        Schema* item_schema = NULL;
+        if (!py_schema_arg(schema_item, &item_schema)) {
             for (Py_ssize_t j = 0; j < acquired; j++) {
                 PyBuffer_Release(&views[j]);
             }
             free(views); free(packet_ptrs); free(schema_ptrs);
             return NULL;
         }
-        schema_ptrs[i] = schema_cstr;
+        schema_ptrs[i] = item_schema;
     }
 
     char* errmsg = NULL;
@@ -3180,91 +3486,6 @@ static relptr_t py_export_arrow_to_shm(PyObject* obj, const Schema* schema, char
 }
 
 
-// Parsed schemas by schema string (registry.tsv: schema_cache). Generated
-// pools pass a fixed set of schema strings, so the table stays small.
-typedef struct {
-    char** keys;
-    Schema** schemas;
-    size_t cap;
-    size_t count;
-} schema_cache_t;
-static schema_cache_t schema_cache = {NULL, NULL, 0, 0};
-
-static size_t schema_cache_hash(const char* s){
-    uint64_t h = 1469598103934665603ULL;
-    for (; *s; s++) { h ^= (unsigned char)*s; h *= 1099511628211ULL; }
-    return (size_t)h;
-}
-
-static bool schema_cache_insert(char* key, Schema* schema){
-    size_t i = schema_cache_hash(key) & (schema_cache.cap - 1);
-    while (schema_cache.keys[i] != NULL) {
-        i = (i + 1) & (schema_cache.cap - 1);
-    }
-    schema_cache.keys[i] = key;
-    schema_cache.schemas[i] = schema;
-    schema_cache.count++;
-    return true;
-}
-
-static bool schema_cache_grow(void){
-    size_t old_cap = schema_cache.cap;
-    char** old_keys = schema_cache.keys;
-    Schema** old_schemas = schema_cache.schemas;
-    size_t cap = old_cap ? old_cap * 2 : 64;
-    char** keys = (char**)calloc(cap, sizeof(char*));
-    Schema** schemas = (Schema**)calloc(cap, sizeof(Schema*));
-    if (keys == NULL || schemas == NULL) {
-        free(keys);
-        free(schemas);
-        return false;
-    }
-    schema_cache.keys = keys;
-    schema_cache.schemas = schemas;
-    schema_cache.cap = cap;
-    schema_cache.count = 0;
-    for (size_t i = 0; i < old_cap; i++) {
-        if (old_keys[i] != NULL) {
-            schema_cache_insert(old_keys[i], old_schemas[i]);
-        }
-    }
-    free(old_keys);
-    free(old_schemas);
-    return true;
-}
-
-// The parsed form of `schema_str`, from schema_cache.
-static Schema* cached_schema(const char* schema_str, char** errmsg){
-    *errmsg = NULL;
-    if (schema_cache.cap > 0) {
-        size_t i = schema_cache_hash(schema_str) & (schema_cache.cap - 1);
-        while (schema_cache.keys[i] != NULL) {
-            if (strcmp(schema_cache.keys[i], schema_str) == 0) {
-                return schema_cache.schemas[i];
-            }
-            i = (i + 1) & (schema_cache.cap - 1);
-        }
-    }
-    Schema* schema = parse_schema(schema_str, errmsg);
-    if (*errmsg != NULL) {
-        free_schema(schema);
-        return NULL;
-    }
-    if (schema == NULL) {
-        *errmsg = strdup("a schema string parsed to nothing");
-        return NULL;
-    }
-    char* key = strdup(schema_str);
-    if (key == NULL || ((schema_cache.count + 1) * 2 > schema_cache.cap && !schema_cache_grow())) {
-        free(key);
-        free_schema(schema);
-        *errmsg = strdup("out of memory caching a schema");
-        return NULL;
-    }
-    schema_cache_insert(key, schema);
-    return schema;
-}
-
 // Transforms a value into a message ready for the socket. With the
 // optional third argument true the packet is self-contained -- the value
 // travels inside it rather than as a reference to a shared-memory block
@@ -3278,12 +3499,9 @@ static PyObject* pybinding__put_value(PyObject* self, PyObject* args){ MAYFAIL
     bool tracked = false;
 
     PyObject* obj;
-    const char* schema_str;
     int self_contained = 0;
 
-    PARSE_ARGS_OR_ABORT(args, "Os|p", &obj, &schema_str, &self_contained);
-
-    schema = PyTRY(cached_schema, schema_str);
+    PARSE_ARGS_OR_ABORT(args, "OO&|p", &obj, py_schema_arg, &schema, &self_contained);
 
     // Arrow dispatch: schema marker `T` (MORLOC_TABLE) routes through the
     // Arrow C Data Interface. The legacy `<arrow>` hint has been retired;
@@ -3380,9 +3598,8 @@ static PyObject* pybinding__get_value(PyObject* self, PyObject* args){ MAYFAIL
 
     const char* packet;
     size_t packet_size;
-    const char* schema_str;
 
-    PARSE_ARGS_OR_ABORT(args, "y#s", &packet, &packet_size, &schema_str);
+    PARSE_ARGS_OR_ABORT(args, "y#O&", &packet, &packet_size, py_schema_arg, &schema);
     if (!morloc_packet_fits((const uint8_t*)packet, packet_size)) {
         PyRAISE("a %zu-byte packet is shorter than its header claims", packet_size);
     }
@@ -3390,8 +3607,6 @@ static PyObject* pybinding__get_value(PyObject* self, PyObject* args){ MAYFAIL
     const morloc_packet_header_t* header = (const morloc_packet_header_t*)packet;
     uint8_t source = header->command.data.source;
     uint8_t format = header->command.data.format;
-
-    schema = PyTRY(cached_schema, schema_str);
 
     // Arrow dispatch: a table-typed value is a block. It arrives by
     // reference (an Arrow packet) or in a form the runtime materializes
@@ -3509,12 +3724,7 @@ static PyObject* pybinding__get_value(PyObject* self, PyObject* args){ MAYFAIL
         if (file_is_stream_packet(path)) {
             char* stream_err = NULL;
             PyObject* result = NULL;
-            char* list_schema = schema_to_string(schema);
-            if (list_schema == NULL) {
-                PyINTERNAL_ABORT("stream ingest: schema_to_string returned NULL");
-            }
-            int64_t handle = mlc_open_istream(list_schema, path, &stream_err);
-            free(list_schema);
+            int64_t handle = mlc_open_istream(schema, path, &stream_err);
             if (stream_err) goto stream_error;
             result = PyList_New(0);
             if (!result) goto stream_error;
@@ -3628,16 +3838,6 @@ static PyObject* pybinding__shm_tracker_flush(PyObject* self, PyObject* args) {
 // Debug-trace bindings -- forwarded straight to the Rust runtime in
 // libmorloc.so. The pool's run_job and per-manifold catch blocks call
 // these via the morloc Python module.
-extern void morloc_debug_record_frame(
-    uint32_t midx,
-    const char* name,
-    const char* srcloc,
-    const char* lang,
-    const uint8_t** packets,
-    const char** schemas,
-    size_t n);
-extern char* morloc_debug_drain_frames(void);
-extern void morloc_debug_flush_dispatch(void);
 
 // debug_record_frame(midx, name, srcloc, lang, packets_list, schemas_list) --
 // name, srcloc, and lang are per-manifold string metadata baked into
@@ -3656,14 +3856,14 @@ static PyObject* pybinding__debug_record_frame(PyObject* self, PyObject* args) {
         return NULL;
     }
     if (!PyList_Check(packets_list) || !PyList_Check(schemas_list)) {
-        PyErr_SetString(PyExc_TypeError, "packets and schemas must be lists");
+        PyErr_SetString(PyMorlocInternalError, "debug_record_frame: packets and schemas must be lists");
         return NULL;
     }
     Py_ssize_t n_pkts = PyList_Size(packets_list);
     Py_ssize_t n_sch = PyList_Size(schemas_list);
     if (n_pkts != n_sch) {
-        PyErr_SetString(PyExc_ValueError,
-            "packets and schemas must have the same length");
+        PyErr_SetString(PyMorlocInternalError,
+            "debug_record_frame: packets and schemas must have the same length");
         return NULL;
     }
     if (n_pkts == 0) {
@@ -3672,7 +3872,7 @@ static PyObject* pybinding__debug_record_frame(PyObject* self, PyObject* args) {
         Py_RETURN_NONE;
     }
     const uint8_t** pkt_arr = (const uint8_t**)calloc((size_t)n_pkts, sizeof(uint8_t*));
-    const char** sch_arr = (const char**)calloc((size_t)n_pkts, sizeof(char*));
+    const Schema** sch_arr = (const Schema**)calloc((size_t)n_pkts, sizeof(Schema*));
     if (!pkt_arr || !sch_arr) {
         free(pkt_arr); free(sch_arr);
         PyErr_NoMemory();
@@ -3681,14 +3881,18 @@ static PyObject* pybinding__debug_record_frame(PyObject* self, PyObject* args) {
     for (Py_ssize_t i = 0; i < n_pkts; i++) {
         PyObject* p = PyList_GetItem(packets_list, i);
         PyObject* s = PyList_GetItem(schemas_list, i);
-        if (!PyBytes_Check(p) || !PyUnicode_Check(s)) {
+        Schema* schema = NULL;
+        if (!PyBytes_Check(p)) {
             free(pkt_arr); free(sch_arr);
-            PyErr_SetString(PyExc_TypeError,
-                "packets must be bytes and schemas must be str");
+            PyErr_SetString(PyExc_TypeError, "packets must be bytes");
             return NULL;
         }
+        if (!py_schema_arg(s, &schema)) {
+            free(pkt_arr); free(sch_arr);
+            return NULL;
+        }
+        sch_arr[i] = schema;
         pkt_arr[i] = (const uint8_t*)PyBytes_AsString(p);
-        sch_arr[i] = PyUnicode_AsUTF8(s);
     }
     morloc_debug_record_frame((uint32_t)midx_arg, name_arg, srcloc_arg,
                               lang_arg, pkt_arr, sch_arr, (size_t)n_pkts);
@@ -4113,15 +4317,12 @@ error:
 static PyObject* pybinding__mlc_compare(PyObject* self, PyObject* args) { MAYFAIL
     PyObject* a_obj;
     PyObject* b_obj;
-    const char* schema_str;
     Schema* schema = NULL;
     void* va = NULL;
     void* vb = NULL;
     int order = 0;
 
-    PARSE_ARGS_OR_ABORT(args, "OOs", &a_obj, &b_obj, &schema_str);
-
-    schema = PyTRY(parse_schema, schema_str);
+    PARSE_ARGS_OR_ABORT(args, "OOO&", &a_obj, &b_obj, py_schema_arg, &schema);
 
     va = to_voidstar(schema, a_obj);
     PyTRACE(va == NULL)
@@ -4138,7 +4339,6 @@ static PyObject* pybinding__mlc_compare(PyObject* self, PyObject* args) { MAYFAI
         shfree(vb, &shfree_errmsg);
         free(shfree_errmsg);
     }
-    free_schema(schema);
     return PyLong_FromLong(order);
 
 error:
@@ -4152,20 +4352,16 @@ error:
         shfree(vb, &shfree_errmsg);
         free(shfree_errmsg);
     }
-    free_schema(schema);
     return NULL;
 }
 
 static PyObject* pybinding__mlc_hash(PyObject* self, PyObject* args) { MAYFAIL
     PyObject* obj;
-    const char* schema_str;
     Schema* schema = NULL;
     void* voidstar = NULL;
     char* hex = NULL;
 
-    PARSE_ARGS_OR_ABORT(args, "Os", &obj, &schema_str);
-
-    schema = PyTRY(parse_schema, schema_str);
+    PARSE_ARGS_OR_ABORT(args, "OO&", &obj, py_schema_arg, &schema);
 
     voidstar = to_voidstar(schema, obj);
     PyTRACE(voidstar == NULL)
@@ -4177,7 +4373,6 @@ static PyObject* pybinding__mlc_hash(PyObject* self, PyObject* args) { MAYFAIL
         shfree(voidstar, &shfree_errmsg);
         free(shfree_errmsg);
     }
-    free_schema(schema);
 
     {
         PyObject* retval = PyUnicode_FromString(hex);
@@ -4191,14 +4386,12 @@ error:
         shfree(voidstar, &shfree_errmsg);
         free(shfree_errmsg);
     }
-    free_schema(schema);
     FREE(hex)
     return NULL;
 }
 
 static PyObject* pybinding__mlc_save_voidstar(PyObject* self, PyObject* args) { MAYFAIL
     PyObject* obj;
-    const char* schema_str;
     long long level_ll;
     const char* path;
     Schema* schema = NULL;
@@ -4206,9 +4399,7 @@ static PyObject* pybinding__mlc_save_voidstar(PyObject* self, PyObject* args) { 
 
     // Args: (value, schema, level, path). level is the zstd preset
     // (0 = uncompressed, 1-9 = increasing ratio).
-    PARSE_ARGS_OR_ABORT(args, "OsLs", &obj, &schema_str, &level_ll, &path);
-
-    schema = PyTRY(parse_schema, schema_str);
+    PARSE_ARGS_OR_ABORT(args, "OO&Ls", &obj, py_schema_arg, &schema, &level_ll, &path);
 
     voidstar = to_voidstar(schema, obj);
     PyTRACE(voidstar == NULL)
@@ -4220,7 +4411,6 @@ static PyObject* pybinding__mlc_save_voidstar(PyObject* self, PyObject* args) { 
         shfree(voidstar, &shfree_errmsg);
         free(shfree_errmsg);
     }
-    free_schema(schema);
     Py_RETURN_NONE;
 
 error:
@@ -4229,22 +4419,18 @@ error:
         shfree(voidstar, &shfree_errmsg);
         free(shfree_errmsg);
     }
-    free_schema(schema);
     return NULL;
 }
 
 static PyObject* pybinding__mlc_save_json(PyObject* self, PyObject* args) { MAYFAIL
     PyObject* obj;
-    const char* schema_str;
     long long level_ll;
     const char* path;
     Schema* schema = NULL;
     void* voidstar = NULL;
 
     // Args: (value, schema, level, path). level accepted for ABI uniformity.
-    PARSE_ARGS_OR_ABORT(args, "OsLs", &obj, &schema_str, &level_ll, &path);
-
-    schema = PyTRY(parse_schema, schema_str);
+    PARSE_ARGS_OR_ABORT(args, "OO&Ls", &obj, py_schema_arg, &schema, &level_ll, &path);
 
     voidstar = to_voidstar(schema, obj);
     PyTRACE(voidstar == NULL)
@@ -4256,7 +4442,6 @@ static PyObject* pybinding__mlc_save_json(PyObject* self, PyObject* args) { MAYF
         shfree(voidstar, &shfree_errmsg);
         free(shfree_errmsg);
     }
-    free_schema(schema);
     Py_RETURN_NONE;
 
 error:
@@ -4265,20 +4450,16 @@ error:
         shfree(voidstar, &shfree_errmsg);
         free(shfree_errmsg);
     }
-    free_schema(schema);
     return NULL;
 }
 
 static PyObject* pybinding__mlc_show(PyObject* self, PyObject* args) { MAYFAIL
     PyObject* obj;
-    const char* schema_str;
     Schema* schema = NULL;
     void* voidstar = NULL;
     char* json = NULL;
 
-    PARSE_ARGS_OR_ABORT(args, "Os", &obj, &schema_str);
-
-    schema = PyTRY(parse_schema, schema_str);
+    PARSE_ARGS_OR_ABORT(args, "OO&", &obj, py_schema_arg, &schema);
 
     voidstar = to_voidstar(schema, obj);
     PyTRACE(voidstar == NULL)
@@ -4290,7 +4471,6 @@ static PyObject* pybinding__mlc_show(PyObject* self, PyObject* args) { MAYFAIL
         shfree(voidstar, &shfree_errmsg);
         free(shfree_errmsg);
     }
-    free_schema(schema);
 
     {
         PyObject* retval = PyUnicode_FromString(json);
@@ -4304,7 +4484,6 @@ error:
         shfree(voidstar, &shfree_errmsg);
         free(shfree_errmsg);
     }
-    free_schema(schema);
     FREE(json)
     return NULL;
 }
@@ -4312,9 +4491,10 @@ error:
 // @unpack: decode a morloc packet held as bytes (or as a list of ints), as
 // an argument packet is decoded.
 static PyObject* pybinding__mlc_unpack(PyObject* self, PyObject* args) {
-    const char* schema_str;
+    PyObject* schema_obj;
     PyObject* data;
-    if (!PyArg_ParseTuple(args, "sO", &schema_str, &data)) {
+    Schema* schema = NULL;
+    if (!PyArg_ParseTuple(args, "OO", &schema_obj, &data) || !py_schema_arg(schema_obj, &schema)) {
         return NULL;
     }
     PyObject* packet = PyBytes_FromObject(data);
@@ -4332,7 +4512,7 @@ static PyObject* pybinding__mlc_unpack(PyObject* self, PyObject* args) {
         PyErr_SetString(PyExc_RuntimeError, "@unpack: the bytes are a reference into shared memory, not a value");
         return NULL;
     }
-    PyObject* inner = Py_BuildValue("(Os)", packet, schema_str);
+    PyObject* inner = Py_BuildValue("(OO)", packet, schema_obj);
     Py_DECREF(packet);
     if (inner == NULL) {
         return NULL;
@@ -4343,15 +4523,12 @@ static PyObject* pybinding__mlc_unpack(PyObject* self, PyObject* args) {
 }
 
 static PyObject* pybinding__mlc_read(PyObject* self, PyObject* args) { MAYFAIL
-    const char* schema_str;
     const char* json_str;
     Schema* schema = NULL;
     void* voidstar = NULL;
     char* read_err = NULL;
 
-    PARSE_ARGS_OR_ABORT(args, "ss", &schema_str, &json_str);
-
-    schema = PyTRY(parse_schema, schema_str);
+    PARSE_ARGS_OR_ABORT(args, "O&s", py_schema_arg, &schema, &json_str);
 
     voidstar = mlc_read(json_str, schema, &read_err);
 
@@ -4366,7 +4543,6 @@ static PyObject* pybinding__mlc_read(PyObject* self, PyObject* args) { MAYFAIL
             PyErr_Format(PyExc_RuntimeError, "@read: %s", read_err);
         }
         if (read_err != NULL) free(read_err);
-        free_schema(schema);
         return NULL;
     }
     if (read_err != NULL) { free(read_err); read_err = NULL; }
@@ -4381,7 +4557,6 @@ static PyObject* pybinding__mlc_read(PyObject* self, PyObject* args) { MAYFAIL
             shfree(voidstar, &shfree_errmsg);
             free(shfree_errmsg);
         }
-        free_schema(schema);
         if (obj == NULL) {
             return NULL;
         }
@@ -4394,7 +4569,6 @@ error:
         shfree(voidstar, &shfree_errmsg);
         free(shfree_errmsg);
     }
-    free_schema(schema);
     return NULL;
 }
 
@@ -4404,20 +4578,16 @@ error:
 // packer to build. Elements are checked as the encoder checks them.
 static PyObject* pybinding__mlc_conform(PyObject* self, PyObject* args) { MAYFAIL
     PyObject* obj;
-    const char* schema_str;
     Schema* schema = NULL;
     PyObject* items = NULL;
     PyObject* result = NULL;
     py_walk_t w;
     py_walk_init(&w, NULL);
 
-    PARSE_ARGS_OR_ABORT(args, "Os", &obj, &schema_str);
-
-    schema = PyTRY(parse_schema, schema_str);
+    PARSE_ARGS_OR_ABORT(args, "OO&", &obj, py_schema_arg, &schema);
 
     if (schema->type != MORLOC_ARRAY || schema->hint == NULL
         || strcmp(schema->hint, "numpy.ndarray") != 0) {
-        free_schema(schema);
         Py_INCREF(obj);
         return obj;
     }
@@ -4443,7 +4613,6 @@ static PyObject* pybinding__mlc_conform(PyObject* self, PyObject* args) { MAYFAI
         }
     }
     Py_DECREF(items);
-    free_schema(schema);
     py_walk_free(&w);
     PyArray_CLEARFLAGS((PyArrayObject*)result, NPY_ARRAY_WRITEABLE);
     return result;
@@ -4451,7 +4620,6 @@ static PyObject* pybinding__mlc_conform(PyObject* self, PyObject* args) { MAYFAI
 error:
     Py_XDECREF(items);
     Py_XDECREF(result);
-    free_schema(schema);
     py_walk_free(&w);
     return NULL;
 }
@@ -4466,9 +4634,36 @@ static bool schema_has_view(const Schema* schema, int depth){
     if (schema->hint != NULL && strcmp(schema->hint, "numpy.ndarray") == 0) {
         return true;
     }
-    // An enum's size counts constructors and it has no parameters.
-    if (schema->type == MORLOC_ENUM) {
-        return false;
+    switch (schema->type) {
+        // An enum's size counts constructors and it has no parameters.
+        case MORLOC_ENUM:
+            return false;
+        case MORLOC_NIL:
+        case MORLOC_BOOL:
+        case MORLOC_SINT8:
+        case MORLOC_SINT16:
+        case MORLOC_SINT32:
+        case MORLOC_SINT64:
+        case MORLOC_UINT8:
+        case MORLOC_UINT16:
+        case MORLOC_UINT32:
+        case MORLOC_UINT64:
+        case MORLOC_FLOAT32:
+        case MORLOC_FLOAT64:
+        case MORLOC_STRING:
+        case MORLOC_ARRAY:
+        case MORLOC_TUPLE:
+        case MORLOC_MAP:
+        case MORLOC_OPTIONAL:
+        case MORLOC_INT:
+        case MORLOC_TABLE:
+        case MORLOC_ALPHABET:
+        case MORLOC_RECUR:
+        case MORLOC_IFILE:
+        case MORLOC_OSTREAM:
+        case MORLOC_ISTREAM:
+        case MORLOC_VARIANT:
+            break;
     }
     for (size_t i = 0; i < schema->size; i++) {
         if (schema_has_view(schema->parameters[i], depth - 1)) {
@@ -4519,14 +4714,14 @@ static int32_t py_slice_decode(void* c, const void* data, morloc_space_t space){
 
 // The list stored in the stream file at `path`, read as its whole IFile
 // slice. Returns false, with no exception set, when the file does not open
-// as an IFile of `schema_str`; otherwise true, with `*out` the list or NULL
+// as an IFile of `schema`; otherwise true, with `*out` the list or NULL
 // and an exception set.
-static bool py_load_in_place(const Schema* schema, const char* schema_str, const char* path, PyObject** out){
+static bool py_load_in_place(const Schema* schema, const char* path, PyObject** out){
     *out = NULL;
     char* errmsg = NULL;
     int64_t h;
     Py_BEGIN_ALLOW_THREADS
-    h = mlc_open_ifile(schema_str, path, &errmsg);
+    h = mlc_open_ifile(schema, path, &errmsg);
     Py_END_ALLOW_THREADS
     if (errmsg != NULL || h < 0) {
         free(errmsg);
@@ -4568,19 +4763,16 @@ static bool py_load_in_place(const Schema* schema, const char* schema_str, const
 }
 
 static PyObject* pybinding__mlc_load(PyObject* self, PyObject* args) { MAYFAIL
-    const char* schema_str;
     const char* path;
     Schema* schema = NULL;
     void* voidstar = NULL;
     char* load_err = NULL;
 
-    PARSE_ARGS_OR_ABORT(args, "ss", &schema_str, &path);
-
-    schema = PyTRY(cached_schema, schema_str);
+    PARSE_ARGS_OR_ABORT(args, "O&s", py_schema_arg, &schema, &path);
 
     if (schema->type == MORLOC_ARRAY && schema->hint == NULL && !schema_has_view(schema, 64)) {
         PyObject* loaded = NULL;
-        if (py_load_in_place(schema, schema_str, path, &loaded)) {
+        if (py_load_in_place(schema, path, &loaded)) {
             return loaded;
         }
     }
@@ -4631,12 +4823,12 @@ error:
 
 // -- Stream-handle bindings ----------------------------------------------
 
-// _mlc_open_ifile(schema_str, path) -> handle
+// _mlc_open_ifile(schema, path) -> handle
 static PyObject* pybinding__mlc_open_ifile(PyObject* self, PyObject* args) { MAYFAIL
-    const char* schema_str;
+    Schema* schema = NULL;
     const char* path;
-    PARSE_ARGS_OR_ABORT(args, "ss", &schema_str, &path);
-    int64_t handle = PyTRY(mlc_open_ifile, schema_str, path);
+    PARSE_ARGS_OR_ABORT(args, "O&s", py_schema_arg, &schema, &path);
+    int64_t handle = PyTRY(mlc_open_ifile, schema, path);
     return PyLong_FromLongLong((long long)handle);
 error:
     return NULL;
@@ -4773,12 +4965,11 @@ error:
 }
 
 // @ifile_walk: unified IFile pattern walker. Python signature:
-//   mlc_ifile_walk(schema_str, handle, path, args)
+//   mlc_ifile_walk(schema, handle, path, args)
 // where `args` is a Python list of (None | int) values matching the
 // path's bracket steps. Field steps consume no args; bracket-index
 // consumes 1; bracket-slice consumes 3 (start, stop, step).
 static PyObject* pybinding__mlc_ifile_walk(PyObject* self, PyObject* args) { MAYFAIL
-    const char* schema_str;
     long long handle_ll;
     const char* path;
     PyObject* args_list;
@@ -4786,7 +4977,7 @@ static PyObject* pybinding__mlc_ifile_walk(PyObject* self, PyObject* args) { MAY
     void* voidstar = NULL;
     mlc_ifile_walk_arg* packed = NULL;
 
-    PARSE_ARGS_OR_ABORT(args, "sLsO", &schema_str, &handle_ll, &path, &args_list);
+    PARSE_ARGS_OR_ABORT(args, "O&LsO", py_schema_arg, &schema, &handle_ll, &path, &args_list);
     if (!PyList_Check(args_list)) {
         PyRAISE("mlc_ifile_walk: args must be a list");
     }
@@ -4810,7 +5001,6 @@ static PyObject* pybinding__mlc_ifile_walk(PyObject* self, PyObject* args) { MAY
             }
         }
     }
-    schema = PyTRY(parse_schema, schema_str);
     voidstar = PyTRY(mlc_ifile_walk,
                      (int64_t)handle_ll,
                      path,
@@ -4818,7 +5008,6 @@ static PyObject* pybinding__mlc_ifile_walk(PyObject* self, PyObject* args) { MAY
                      (uint64_t)n);
     free(packed); packed = NULL;
     if (voidstar == NULL) {
-        free_schema(schema);
         Py_RETURN_NONE;
     }
     {
@@ -4830,7 +5019,6 @@ static PyObject* pybinding__mlc_ifile_walk(PyObject* self, PyObject* args) { MAY
             shfree(voidstar, &shfree_errmsg);
             free(shfree_errmsg);
         }
-        free_schema(schema);
         if (obj == NULL) {
             return NULL;
         }
@@ -4843,7 +5031,6 @@ error:
         shfree(voidstar, &shfree_errmsg);
         free(shfree_errmsg);
     }
-    free_schema(schema);
     return NULL;
 }
 
@@ -4856,19 +5043,16 @@ error:
     return NULL;
 }
 
-// _mlc_next(schema_str, handle) -> Python list of materialised elements.
+// _mlc_next(schema, handle) -> Python list of materialised elements.
 // Mirrors _mlc_ifile_walk's shfree-deferred pattern so from_voidstar
 // can produce numpy views that outlive this call.
 static PyObject* pybinding__mlc_next(PyObject* self, PyObject* args) { MAYFAIL
-    const char* schema_str;
     long long handle_ll;
     Schema* schema = NULL;
     void* voidstar = NULL;
-    PARSE_ARGS_OR_ABORT(args, "sL", &schema_str, &handle_ll);
-    schema = PyTRY(parse_schema, schema_str);
+    PARSE_ARGS_OR_ABORT(args, "O&L", py_schema_arg, &schema, &handle_ll);
     PyTRY_NOGIL(voidstar, mlc_next, (int64_t)handle_ll);
     if (voidstar == NULL) {
-        free_schema(schema);
         Py_RETURN_NONE;
     }
     {
@@ -4880,7 +5064,6 @@ static PyObject* pybinding__mlc_next(PyObject* self, PyObject* args) { MAYFAIL
             shfree(voidstar, &shfree_errmsg);
             free(shfree_errmsg);
         }
-        free_schema(schema);
         if (obj == NULL) {
             return NULL;
         }
@@ -4892,23 +5075,19 @@ error:
         shfree(voidstar, &shfree_errmsg);
         free(shfree_errmsg);
     }
-    free_schema(schema);
     return NULL;
 }
 
-// _mlc_stream_layout(schema_str, handle) -> list of (element_offset,
+// _mlc_stream_layout(schema, handle) -> list of (element_offset,
 // element_count, uncompressed_size) tuples. Mirrors _mlc_next's
 // shfree-deferred pattern.
 static PyObject* pybinding__mlc_stream_layout(PyObject* self, PyObject* args) { MAYFAIL
-    const char* schema_str;
     long long handle_ll;
     Schema* schema = NULL;
     void* voidstar = NULL;
-    PARSE_ARGS_OR_ABORT(args, "sL", &schema_str, &handle_ll);
-    schema = PyTRY(parse_schema, schema_str);
+    PARSE_ARGS_OR_ABORT(args, "O&L", py_schema_arg, &schema, &handle_ll);
     voidstar = PyTRY(mlc_stream_layout, (int64_t)handle_ll);
     if (voidstar == NULL) {
-        free_schema(schema);
         Py_RETURN_NONE;
     }
     {
@@ -4920,7 +5099,6 @@ static PyObject* pybinding__mlc_stream_layout(PyObject* self, PyObject* args) { 
             shfree(voidstar, &shfree_errmsg);
             free(shfree_errmsg);
         }
-        free_schema(schema);
         if (obj == NULL) {
             return NULL;
         }
@@ -4932,7 +5110,6 @@ error:
         shfree(voidstar, &shfree_errmsg);
         free(shfree_errmsg);
     }
-    free_schema(schema);
     return NULL;
 }
 
@@ -4945,58 +5122,58 @@ error:
     return NULL;
 }
 
-// _mlc_open_ostream(schema_str, path) -> handle
+// _mlc_open_ostream(schema, path) -> handle
 static PyObject* pybinding__mlc_open_ostream(PyObject* self, PyObject* args) { MAYFAIL
-    const char* schema_str;
+    Schema* schema = NULL;
     const char* path;
-    PARSE_ARGS_OR_ABORT(args, "ss", &schema_str, &path);
-    int64_t h = PyTRY(mlc_open_ostream, schema_str, path);
+    PARSE_ARGS_OR_ABORT(args, "O&s", py_schema_arg, &schema, &path);
+    int64_t h = PyTRY(mlc_open_ostream, schema, path);
     return PyLong_FromLongLong((long long)h);
 error:
     return NULL;
 }
 
-// _mlc_open_istream(schema_str, path) -> handle
+// _mlc_open_istream(schema, path) -> handle
 static PyObject* pybinding__mlc_open_istream(PyObject* self, PyObject* args) { MAYFAIL
-    const char* schema_str;
+    Schema* schema = NULL;
     const char* path;
-    PARSE_ARGS_OR_ABORT(args, "ss", &schema_str, &path);
+    PARSE_ARGS_OR_ABORT(args, "O&s", py_schema_arg, &schema, &path);
     int64_t h = 0;
-    PyTRY_NOGIL(h, mlc_open_istream, schema_str, path);
+    PyTRY_NOGIL(h, mlc_open_istream, schema, path);
     return PyLong_FromLongLong((long long)h);
 error:
     return NULL;
 }
 
-// _mlc_open_stdin/stdout/stderr(schema_str) -> handle
+// _mlc_open_stdin/stdout/stderr(schema) -> handle
 // Nullary intrinsics that bind stdio to a typed stream handle. The
 // nexus is the sole owner of fd 0/1/2; these register a slot in the
 // SHM registry and route @next / @write through the pool-nexus RPC.
 static PyObject* pybinding__mlc_open_stdin(PyObject* self, PyObject* args) { MAYFAIL
-    const char* schema_str;
-    PARSE_ARGS_OR_ABORT(args, "s", &schema_str);
+    Schema* schema = NULL;
+    PARSE_ARGS_OR_ABORT(args, "O&", py_schema_arg, &schema);
     int64_t h = 0;
-    PyTRY_NOGIL(h, mlc_open_stdin, schema_str);
+    PyTRY_NOGIL(h, mlc_open_stdin, schema);
     return PyLong_FromLongLong((long long)h);
 error:
     return NULL;
 }
 
 static PyObject* pybinding__mlc_open_stdout(PyObject* self, PyObject* args) { MAYFAIL
-    const char* schema_str;
-    PARSE_ARGS_OR_ABORT(args, "s", &schema_str);
+    Schema* schema = NULL;
+    PARSE_ARGS_OR_ABORT(args, "O&", py_schema_arg, &schema);
     int64_t h = 0;
-    PyTRY_NOGIL(h, mlc_open_stdout, schema_str);
+    PyTRY_NOGIL(h, mlc_open_stdout, schema);
     return PyLong_FromLongLong((long long)h);
 error:
     return NULL;
 }
 
 static PyObject* pybinding__mlc_open_stderr(PyObject* self, PyObject* args) { MAYFAIL
-    const char* schema_str;
-    PARSE_ARGS_OR_ABORT(args, "s", &schema_str);
+    Schema* schema = NULL;
+    PARSE_ARGS_OR_ABORT(args, "O&", py_schema_arg, &schema);
     int64_t h = 0;
-    PyTRY_NOGIL(h, mlc_open_stderr, schema_str);
+    PyTRY_NOGIL(h, mlc_open_stderr, schema);
     return PyLong_FromLongLong((long long)h);
 error:
     return NULL;
@@ -5084,6 +5261,22 @@ static int py_format_holds(const char* format, Py_ssize_t itemsize, morloc_seria
         case MORLOC_UINT64: return is_unsigned && itemsize == 8;
         case MORLOC_FLOAT32: return c == 'f' && itemsize == 4;
         case MORLOC_FLOAT64: return c == 'd' && itemsize == 8;
+        case MORLOC_NIL:
+        case MORLOC_BOOL:
+        case MORLOC_STRING:
+        case MORLOC_ARRAY:
+        case MORLOC_TUPLE:
+        case MORLOC_MAP:
+        case MORLOC_OPTIONAL:
+        case MORLOC_INT:
+        case MORLOC_TABLE:
+        case MORLOC_ALPHABET:
+        case MORLOC_RECUR:
+        case MORLOC_IFILE:
+        case MORLOC_OSTREAM:
+        case MORLOC_ISTREAM:
+        case MORLOC_ENUM:
+        case MORLOC_VARIANT:
         default: return 0;
     }
 }
@@ -5284,24 +5477,20 @@ error:
     return -1;
 }
 
-// _mlc_write(schema_str, level, value_obj, handle) -> None
+// _mlc_write(schema, level, value_obj, handle) -> None
 // A list batch to an output file is written in place; any other value or
 // stream takes a voidstar copy, which the runtime lays out.
 static PyObject* pybinding__mlc_write(PyObject* self, PyObject* args) { MAYFAIL
-    const char* schema_str;
     long long level_ll;
     PyObject* value_obj;
     long long handle_ll;
     Schema* schema = NULL;
     void* voidstar = NULL;
-    PARSE_ARGS_OR_ABORT(args, "sLOL",
-            &schema_str, &level_ll, &value_obj, &handle_ll);
-    schema = PyTRY(parse_schema, schema_str);
+    PARSE_ARGS_OR_ABORT(args, "O&LOL", py_schema_arg, &schema, &level_ll, &value_obj, &handle_ll);
     if (schema->type == MORLOC_ARRAY && PyList_Check(value_obj)) {
         int placed = py_write_in_place(schema, level_ll, value_obj, (int64_t)handle_ll);
         if (placed < 0) goto error;
         if (placed == 1) {
-            free_schema(schema);
             Py_RETURN_NONE;
         }
     }
@@ -5325,7 +5514,6 @@ static PyObject* pybinding__mlc_write(PyObject* self, PyObject* args) { MAYFAIL
         shfree(voidstar, &shfree_errmsg);
         free(shfree_errmsg);
     }
-    free_schema(schema);
     Py_RETURN_NONE;
 error:
     if (voidstar) {
@@ -5333,16 +5521,15 @@ error:
         shfree(voidstar, &shfree_errmsg);
         free(shfree_errmsg);
     }
-    free_schema(schema);
     return NULL;
 }
 
-// _mlc_append(schema_str, path) -> handle
+// _mlc_append(schema, path) -> handle
 static PyObject* pybinding__mlc_append(PyObject* self, PyObject* args) { MAYFAIL
-    const char* schema_str;
+    Schema* schema = NULL;
     const char* path;
-    PARSE_ARGS_OR_ABORT(args, "ss", &schema_str, &path);
-    int64_t h = PyTRY(mlc_append, schema_str, path);
+    PARSE_ARGS_OR_ABORT(args, "O&s", py_schema_arg, &schema, &path);
+    int64_t h = PyTRY(mlc_append, schema, path);
     return PyLong_FromLongLong((long long)h);
 error:
     return NULL;
@@ -5390,12 +5577,12 @@ error:
     return NULL;
 }
 
-// mlc_open_channel(schema_str) -> handle. A channel is one handle for both
+// mlc_open_channel(schema) -> handle. A channel is one handle for both
 // ends: a streamed @parse argument's producer writes it, its reader reads it.
 static PyObject* pybinding__mlc_open_channel(PyObject* self, PyObject* args) { MAYFAIL
-    const char* schema_str;
-    PARSE_ARGS_OR_ABORT(args, "s", &schema_str);
-    int64_t h = PyTRY(mlc_open_channel, schema_str);
+    Schema* schema = NULL;
+    PARSE_ARGS_OR_ABORT(args, "O&", py_schema_arg, &schema);
+    int64_t h = PyTRY(mlc_open_channel, schema);
     return PyLong_FromLongLong((long long)h);
 error:
     return NULL;
@@ -5517,12 +5704,10 @@ error:
 // (sub-packet) of the stream, in order, each as the list it holds. An empty
 // frame is an empty list; only the end of the stream stops the loop.
 static PyObject* pybinding__mlc_replay(PyObject* self, PyObject* args) { MAYFAIL
-    const char* schema_str;
     long long handle_ll;
     PyObject* fn;
     Schema* schema = NULL;
-    PARSE_ARGS_OR_ABORT(args, "sLO", &schema_str, &handle_ll, &fn);
-    schema = PyTRY(parse_schema, schema_str);
+    PARSE_ARGS_OR_ABORT(args, "O&LO", py_schema_arg, &schema, &handle_ll, &fn);
     while (1) {
         int32_t eof = 0;
         void* voidstar = PyTRY(mlc_next_frame, (int64_t)handle_ll, &eof);
@@ -5543,10 +5728,8 @@ static PyObject* pybinding__mlc_replay(PyObject* self, PyObject* args) { MAYFAIL
         if (r == NULL) goto error;
         Py_DECREF(r);
     }
-    free_schema(schema);
     Py_RETURN_NONE;
 error:
-    if (schema) free_schema(schema);
     return NULL;
 }
 
@@ -5645,6 +5828,14 @@ static int py_exact(const Schema* schema, PyObject* x, int depth) {
         }
         case MORLOC_OPTIONAL:
             return x == Py_None || py_exact(schema->parameters[0], x, depth + 1);
+        case MORLOC_TABLE:
+        case MORLOC_ALPHABET:
+        case MORLOC_RECUR:
+        case MORLOC_IFILE:
+        case MORLOC_OSTREAM:
+        case MORLOC_ISTREAM:
+        case MORLOC_ENUM:
+        case MORLOC_VARIANT:
         default:
             return 0;
     }
@@ -5694,19 +5885,20 @@ static PyObject* py_gather_form(const Schema* schema, PyObject* batch) {
 // to its record, a stream handle to its stream.
 static PyObject* py_gather_put(PyObject* self, PyObject* args) { MAYFAIL
     long long h_ll;
-    const char* schema_str;
+    PyObject* schema_obj;
+    Schema* schema = NULL;
     PyObject* batch;
     PyObject* formed = NULL;
     void* voidstar = NULL;
-    PARSE_ARGS_OR_ABORT(args, "LsO", &h_ll, &schema_str, &batch);
+    PARSE_ARGS_OR_ABORT(args, "LOO", &h_ll, &schema_obj, &batch);
+    if (!py_schema_arg(schema_obj, &schema)) goto error;
     if (h_ll >= 0) {
-        PyObject* wargs = Py_BuildValue("(sLOL)", schema_str, 0LL, batch, h_ll);
+        PyObject* wargs = Py_BuildValue("(OLOL)", schema_obj, 0LL, batch, h_ll);
         if (wargs == NULL) goto error;
         PyObject* written = pybinding__mlc_write(self, wargs);
         Py_DECREF(wargs);
         return written;
     }
-    Schema* schema = PyTRY(cached_schema, schema_str);
     int32_t r = PyTRY(mlc_side_route, (int64_t)h_ll);
     if (r == 1) {
         formed = py_gather_form(schema, batch);
@@ -5740,11 +5932,10 @@ error:
 // children sent added after the native ones, in order.
 static PyObject* pybinding__mlc_gather_take(PyObject* self, PyObject* args) { MAYFAIL
     long long h_ll;
-    const char* schema_str;
+    Schema* schema = NULL;
     PyObject* acc;
     void* reader = NULL;
-    PARSE_ARGS_OR_ABORT(args, "LsO!", &h_ll, &schema_str, &PyList_Type, &acc);
-    Schema* schema = PyTRY(cached_schema, schema_str);
+    PARSE_ARGS_OR_ABORT(args, "LO&O!", &h_ll, py_schema_arg, &schema, &PyList_Type, &acc);
     reader = PyTRY(mlc_side_take, (int64_t)h_ll);
     while (1) {
         int32_t eof = 0;
@@ -5906,11 +6097,7 @@ static PyObject* pybinding__mlc_fold_take(PyObject* self, PyObject* args) { MAYF
         Py_DECREF(out);
         return NULL;
     }
-    if (schema_obj != Py_None) {
-        const char* schema_str = PyUnicode_AsUTF8(schema_obj);
-        if (schema_str == NULL) goto error;
-        schema = PyTRY(cached_schema, schema_str);
-    }
+    if (schema_obj != Py_None && !py_schema_arg(schema_obj, &schema)) goto error;
     while (1) {
         int32_t eof = 0;
         void* voidstar = PyTRY(mlc_side_next, reader, schema, &eof);
@@ -5956,9 +6143,7 @@ static PyObject* pybinding__mlc_side_put(PyObject* self, PyObject* args) { MAYFA
     void* voidstar = NULL;
     PARSE_ARGS_OR_ABORT(args, "LOO", &id_ll, &schema_obj, &value_obj);
     if (schema_obj != Py_None) {
-        const char* schema_str = PyUnicode_AsUTF8(schema_obj);
-        if (schema_str == NULL) goto error;
-        schema = PyTRY(cached_schema, schema_str);
+        if (!py_schema_arg(schema_obj, &schema)) goto error;
         voidstar = to_voidstar(schema, value_obj);
         PyTRACE(voidstar == NULL)
     }
@@ -6009,6 +6194,7 @@ static PyMethodDef Methods[] = {
     {"debug_flush_dispatch", pybinding__debug_flush_dispatch, METH_NOARGS, "Reset per-dispatch debug state (recursion counters etc.)"},
     {"reclaim_stdio_after_dispatch", pybinding__reclaim_stdio_after_dispatch, METH_NOARGS, "Reclaim any stdio claim this dispatch left open"},
     {"foreign_call", pybinding__foreign_call, METH_VARARGS, "Send a call packet to a foreign pool"},
+    {"schema_table", pybinding__schema_table, METH_VARARGS, "Parse a pool's schema table once into schema objects"},
     {"get_value", pybinding__get_value, METH_VARARGS, "Convert a packet to a Python value"},
     {"put_value", pybinding__put_value, METH_VARARGS, "Convert a Python value to a packet"},
     {"is_ping", pybinding__is_ping, METH_VARARGS, "Packet is a ping"},
@@ -6124,6 +6310,16 @@ PyMODINIT_FUNC PyInit_pymorloc(void) {
     Py_INCREF(PyMorlocPipeClosed);
     if (PyModule_AddObject(m, "MorlocPipeClosed", PyMorlocPipeClosed) < 0) {
         Py_DECREF(PyMorlocPipeClosed);
+        Py_DECREF(m);
+        return NULL;
+    }
+    if (PyType_Ready(&PySchemaType) < 0) {
+        Py_DECREF(m);
+        return NULL;
+    }
+    Py_INCREF(&PySchemaType);
+    if (PyModule_AddObject(m, "Schema", (PyObject*)&PySchemaType) < 0) {
+        Py_DECREF(&PySchemaType);
         Py_DECREF(m);
         return NULL;
     }

@@ -3,6 +3,13 @@
 Values that are wrong, dropped or unsupported in some language. Reproduced
 on 0.109.0 unless marked.
 
+- **The R form of a `data` value has no item.** [read, 2026-12-13] Spec gap
+  in sum-types.md and generated-types.md: GEN-11 and GEN-12 give the Python
+  forms, but nothing states how R holds a value of a `data` type with
+  payloads. The binding reads a two-element list whose first element is the
+  constructor's name (`binders/r/rmorloc.c` `variant_tag_of`); what the
+  second element holds, and how sourced R code builds one, is unruled.
+  `morloc stubs` (SRC-10) therefore gives R only the morloc definition.
 - **Native form dropped silently.** [reproduced] Violates NEWT-4.
   `import root-py; newtype Path = Str; type Py => Path = "pathlib.Path";
   source Py from "native.py" ("kind" as pathKind); pathKind :: Path -> Str`
@@ -103,24 +110,6 @@ on 0.109.0 unless marked.
   which compares fields with Python `==` and type. Fix in root-py: compare
   class records field by field like dicts (not done: root-py had another
   session's uncommitted edits on master, 2026-11-15).
-- **Out-of-range list index gives a wrong value in C++ and R.**
-  [reproduced, 2026-10-21] Violates COLL-3 (same result in every language);
-  every COLL-4 candidate excludes a silent wrong value. With a pool-computed
-  list (`ir xs = (.[5] (incR xs)) + 1.0`): R prints `"nan"` for `[1,2,3]`,
-  `"NA"` for a `[Str]`, and `.[-5]` on 3 elements gives the wrong element
-  (R drop-index); an `[Int]` fails "Cannot pack NA or NaN into MORLOC_INT".
-  C++ `.[5]` on 3 elements returns garbage (`1`); `.[-1]` on `[]` is
-  SIGSEGV. Python and the nexus raise "index out of range"; Rust throws.
-  Cause: root-cpp core.hpp:73-78 `morloc_at` has no bound check; root-r
-  R/core.R:224-234 adds `length(xs)` and indexes `xs[i + 1]`. Repro:
-  /work/plans/model-audit-2026-10-21/repro/C/coll/i-r.loc, /work/plans/model-audit-2026-10-21/repro/C/num/get-cpp.loc.
-- **The C++ `Deque` overload of `morloc_at` wraps no negative index and
-  checks no bound.** [read, 2026-11-14] Latent COLL-3 violation. root-cpp
-  core.hpp:591-593 returns `xs[*oi]`, so index -1 reads `xs[-1]`
-  (undefined behaviour), where the vector overload (:73-78) wraps
-  negatives. No program reaches it today: no stdlib module declares
-  `Indexable Deque` (only `Indexable List`, root-cpp main.loc:196-197).
-  Fix it with the vector overload, or delete it.
 - **`size` of a `Str` counts code points in Python and R, bytes in C++ and
   Rust.** [reproduced, 2026-10-21] Violates BASE-5, ruled 2026-11-08: a
   `Str` is text and its length is in characters (bytes belong in
@@ -170,10 +159,23 @@ on 0.109.0 unless marked.
   (scalar): a multi-limb `Int` arriving in R fails "does not fit in R's
   numeric type (max 2^53 ...)"; `[[Int]]_R` is R integer, as the
   single-limb branches (:2076-2081, :2225-2227) say.
-- **`@schema` and `@typeof` evaluate their argument.** [reproduced,
-  2026-10-21] Violates INTR-4. `schemaBoom x = @schema (boom x)` with a
-  raising Python `boom` fails "run failed / boom". features-intrinsics.asc:
-  449-450 says the argument is not evaluated. Repro: /work/plans/model-audit-2026-10-21/repro/E/intr/main.loc.
+- **`@typeof` of a type reached only through inference depends on order.**
+  [reproduced 2026-12-07] Spec gap in INTR-4 ("as written in a signature"
+  says nothing of a type no signature writes). With `type Ints = [Int]`,
+  `xs :: Ints` and `ys :: [Int]`, `@typeof [xs, ys]` is `"[Ints]"` and
+  `@typeof [ys, xs]` is `"[[Int]]"`: unification keeps whichever spelling
+  it met first. Candidate answers: expand every alias in such a type, or
+  keep the alias only where the argument's type is a signature's type
+  unchanged.
+- **`@typeof` of a constrained generic term is refused.** [reproduced
+  2026-12-07] `f x = @typeof map` fails at typecheck: "the use of 'map' at
+  type (c -> b) -> a c -> a b needs Functor (a): nothing fixes f in Functor
+  (a)". Violates INTR-4 (ruling 8: `@typeof` of a generic type is legal).
+  Instance resolution runs on the argument like any term; skipping it for
+  an argument that is never evaluated is not local to the fold (it is in the
+  typechecker's constraint solving). Open design question: the text should
+  probably show the constraint, e.g. `Functor c => (a -> b) -> c a -> c b`.
+  `@schema` of such a term stays refused (not concrete).
 - **INTR-5 says a program that is not installed sees `p` unchanged.**
   [reproduced, 2026-10-23] Pools and (since 2026-10-23) the nexus join a
   literal `@datafile` path with the program's source root, installed or
@@ -242,3 +244,14 @@ on 0.109.0 unless marked.
   (Serial.hs ~1595-1601, `FV (TV "Optional") (CV "optional")`), so a
   meaningless hint is emitted: `<optional>?<mlc_types._local.main.Color>
   e23Red5Green`. Runs today.
+- [reproduced, 2026-12-06] Violates NUM-5. An F32 `@default` that
+  overflows F32 builds: `g :: F32 -> F32` with `@arg --n` and `@default
+  1e100` builds, then every call without `--n` fails "value 1e100 out of
+  range for F32". The nexus default validator (Nexus.hs checkRealLike)
+  checks no float width; NumericLiteral's checkF32Overflow is the rule to
+  share.
+- [speculative, 2026-12-06] NATIVE-9. An R literal of a packed 64-bit type
+  (`newtype Big = UInt` with an R packer, `9007199254740993`) may arrive
+  rounded: Serialize.hs's R literal path reads digits only for a bare
+  I64/U64/UInt form, so a SerialPack falls to the double literal. Needs a
+  golden.

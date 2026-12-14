@@ -1,0 +1,10 @@
+module levels (Level)
+
+--' How loud a sound is
+data Level
+  --' Barely heard
+  = Low
+  --' Ordinary speech
+  | Mid
+  --' Painful
+  | High

@@ -1,15 +1,16 @@
 # expose-tests
 
 End-to-end tests for the `expose:` field in `package.yaml`. For each
-language a fixture module declares files to expose, and a downstream
-consumer references those files through the per-language canonical path
-that the install pipeline sets up under `$MORLOC_HOME`.
+language a fixture module declares files to expose, the install pipeline
+copies them under `$MORLOC_STATE/modules`, and a downstream consumer that
+imports the fixture references them through the per-language canonical
+path, which each build stages in its `<key>-build/expose/` (PKG-23).
 
 ```
-              expose declared in           lands at                     consumer references
-  C++         expose.cpp                   $MORLOC_HOME/include/<m>/    #include "<m>/foo.hpp"
-  Python      expose.py                    $MORLOC_HOME/lib/python/<py_m>/   import <py_m>.pkg.sub.util
-  R           expose.r                     $MORLOC_HOME/lib/R/<m>/      .morloc.source("<m>/util.R")
+              expose declared in   lands at (under $MORLOC_STATE/modules)   consumer references
+  C++         expose.cpp           include/<lib>/<m>/                       #include "<lib>/<m>/foo.hpp"
+  Python      expose.py            python/mlc_lib/<lib>/<py_m>/             import mlc_lib.<lib>.<py_m>.pkg.sub.util
+  R           expose.r             R/<lib>/<m>/                             .morloc.source("<lib>/<m>/util.R")
 ```
 
 For Python, the module name has hyphens replaced with underscores so it

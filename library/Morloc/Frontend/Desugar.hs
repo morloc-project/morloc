@@ -23,11 +23,18 @@ module Morloc.Frontend.Desugar
   , ParseError (..)
   , showParseError
   , processArgDocLines
+  , isStageableType
+  , ctorTerms
+  , posOfExprI
+  , dfail
   ) where
 
 import Morloc.Data.Zip (indexed, indexedFrom, mapIndexed, zipExact, zipPrefix, zipSame)
 import qualified Control.Monad.State.Strict as State
+import qualified Data.List as DL
 import qualified Data.Map.Strict as Map
+import Numeric (showHex)
+import Data.Word (Word8)
 import qualified Morloc.LangRegistry as LR
 import qualified Data.Set as Set
 import Data.Text (Text)
@@ -40,7 +47,7 @@ import Morloc.Frontend.Token hiding (startPos)
 import Morloc.Namespace.Expr
 import Morloc.Namespace.Prim
 import Morloc.Namespace.Type
-import Morloc.Typecheck.Internal (headerLabels, labelsIn, unlabelU)
+import Morloc.Typecheck.Internal (headerLabels, labelsIn, typeUChildren, unlabelU)
 import Morloc.TypeEval (typeUParts)
 import System.FilePath (combine, dropExtension, makeRelative, splitDirectories, takeDirectory)
 
@@ -127,11 +134,6 @@ data DState = DState
   , dsNamespaces :: !(Set.Set Text)
     -- ^ The `as` alias of every namespaced import in THIS module. A
     -- pattern may name a constructor through such an alias.
-  , dsDataCtors :: !(Map.Map Text [(Text, Int)])
-    -- ^ Constructor names, in declaration order, for each `data` type
-    -- declared in THIS module. Exhaustiveness needs the whole set, and
-    -- this is the only place it is available: by the time imports are
-    -- merged the clause structure has already become an IfE cascade.
   , dsErrorNotes :: !(Map.Map Int Text)
     -- ^ A line prefixed to an error raised at a synthesized expression,
     -- saying which directive it was synthesized from.
@@ -307,6 +309,13 @@ captureDeclDocs pos name = do
       <> "Add a `" <> unEVar name <> " :: <type>` line and move the "
       <> "`--' @epilogue` block to that signature's docstring."
     [] -> return ()
+  case takeWhile (/= "epilogue") [k | DocDirective k _ <- map parseDocKV docs] of
+    ks | (k : _) <- [k | k <- ks, k `notElem` ["with", "render"], directiveKnown k] ->
+      dfail pos . T.unpack $
+        "`@" <> k <> "` describes a command's interface and requires an explicit "
+        <> "signature above the definition. Add a `" <> unEVar name
+        <> " :: <type>` line and move the docstring to it."
+    _ -> return ()
   let descLines = docLines vars
   case descLines of
     [] -> return ()
@@ -397,8 +406,14 @@ argDocDirectiveKeys =
   , "arg", "true", "false", "return"
   , "source", "form", "check.<kind>"
   , "list.source", "list.form", "list.check.<kind>"
-  , "with", "render", "parse", "mime", "epilogue"
+  , "with", "render", "parse", "mime", "encoding", "epilogue"
   ]
+
+-- | Whether a docstring key names a directive of an argument or signature.
+directiveKnown :: Text -> Bool
+directiveKnown k = case T.splitOn "." k of
+  (h : _) -> h `elem` ["check", "list", "table"] || h `elem` argDocDirectiveKeys
+  [] -> False
 
 -- | Parse and lightly validate a media type (RFC 6838 `type/subtype`, e.g.
 -- `image/png`). The media type is authoritative metadata -- it drives how a
@@ -753,11 +768,8 @@ withinOneEdit a b = go (T.unpack (T.toLower a)) (T.unpack (T.toLower b))
                         _ -> False)
 
 -- | Parse a single CLI-option directive value into the
--- [`ArgDocVars`] slot, recording an error when the value matched a
--- recognized short-flag shape but used a forbidden character.
--- A completely unrecognized shape (e.g. `@arg foobar`) is silently
--- preserved as `Nothing` -- the user's intent is ambiguous and the
--- existing pipeline treats absence as the default.
+-- [`ArgDocVars`] slot, recording an error when the value is not a flag
+-- spec.
 applyCliOptDirective ::
   Text -> -- directive key, used in error messages
   Text -> -- raw value text
@@ -771,7 +783,10 @@ applyCliOptDirective k v = case parseCliOpt v of
               <> "are reserved for compiler-generated argument identifiers."
          in ([msg], Nothing)
     | otherwise -> ([], Just o)
-  CliOptShapeUnknown -> ([], Nothing)
+  CliOptShapeUnknown ->
+    ( [ "unrecognized flag spec in `@" <> k <> " " <> v <> "`; expected `-x`, "
+        <> "`--long` or `-x/--long`, e.g. `-m`, `--max-count` or `-m/--max-count`" ]
+    , Nothing )
   CliOptShortCharInvalid c ->
     let msg =
           "invalid short option character in `@" <> k <> " " <> v <> "`: "
@@ -779,7 +794,7 @@ applyCliOptDirective k v = case parseCliOpt v of
           <> "Short options must use a single ASCII letter "
           <> "(a-z, A-Z); digits are forbidden because they collide "
           <> "with negative number arguments (e.g. '-5'). Use a "
-          <> "letter, or the long form '--" <> k <> "'."
+          <> "letter, or a long form such as `--count`."
      in ([msg], Nothing)
 
 -- | Parse the docstring lines of one term, argument, or type. An
@@ -810,9 +825,9 @@ processArgDocLines = finalize . foldl step ([], [], defaultValue, Nothing)
         | otherwise -> (errs, ws, d {docLines = docLines d <> [v]})
       DocDirective k v -> case T.splitOn "." k of
         ["name"] -> (errs, ws, d {docName = Just v})
-        ["many"] -> (errs, ws, d {docMany = Just (flagValue v)})
-        ["stdin"] -> (errs, ws, d {docStdin = Just (flagValue v)})
-        ["unroll"] -> (errs, ws, d {docUnroll = Just (flagValue v)})
+        ["many"] -> boolCase errs ws d k v (\b -> d {docMany = Just b})
+        ["stdin"] -> boolCase errs ws d k v (\b -> d {docStdin = Just b})
+        ["unroll"] -> boolCase errs ws d k v (\b -> d {docUnroll = Just b})
         ["default"] -> (errs, ws, d {docDefault = Just v})
         ["metavar"] -> (errs, ws, d {docMetavar = Just v})
         ["arg"] ->
@@ -853,11 +868,20 @@ processArgDocLines = finalize . foldl step ([], [], defaultValue, Nothing)
         ["mime"] -> case parseMediaType v of
           Right mt -> (errs, ws, d {docMime = Just mt})
           Left e   -> (errs <> ["in `@mime " <> v <> "`: " <> e], ws, d)
+        ["encoding"] -> case T.strip v of
+          "base64" -> (errs, ws, d {docEncoding = Just EncodingBase64})
+          _ -> (errs <> ["in `@encoding " <> v <> "`: the one encoding is `base64`"], ws, d)
         ("table" : _ : _) ->
           (errs <> ["`@" <> k <> "`: the `@table.` directives are reserved, and none is defined yet"], ws, d)
         _ ->
           let w = unknownDirectiveWarning argDocDirectiveKeys k
            in (errs, ws <> w, d {docLines = docLines d <> [docDescLine line]})
+
+    boolCase errs ws d k v set = case flagValue v of
+      Just b -> (errs, ws, set b)
+      Nothing ->
+        ( errs <> ["in `@" <> k <> " " <> v <> "`: expected `true` or `false`, or no value for true"]
+        , ws, d )
 
     -- Parse one `with`/`render` directive into a WithSpec, appending it to
     -- docWith (or an error to errs).
@@ -872,13 +896,16 @@ processArgDocLines = finalize . foldl step ([], [], defaultValue, Nothing)
       <> " <flag>=<handler> @stream` (the `@stream` modifier selects per-batch "
       <> "streaming; its absence means whole-list gather)."
 
-parseDocBool :: Text -> Bool
-parseDocBool v = v == "true" || v == "True"
-
 -- | Value of a boolean flag directive. A bare `@many` (no value) is True by
--- presence; `@many` and `@many false` parse their value.
-flagValue :: Text -> Bool
-flagValue v = T.null (T.strip v) || parseDocBool v
+-- presence; any value other than true or false is unreadable.
+flagValue :: Text -> Maybe Bool
+flagValue v = case T.strip v of
+  "" -> Just True
+  "true" -> Just True
+  "True" -> Just True
+  "false" -> Just False
+  "False" -> Just False
+  _ -> Nothing
 
 processModuleDocLines :: [Text] -> ([Text], [Text], [[Text]])
 processModuleDocLines lns = finalize (foldl step ([], Nothing, []) lns)
@@ -1070,6 +1097,7 @@ namTypeDocs declPos locEntries = do
   recDocs <- lookupDocsAt declPos
   recDocVars <- docLinesD declPos recDocs
   rejectDeclDirectivesHere declPos "a record declaration" recDocVars
+  rejectEncodingHere declPos "a record declaration" recDocVars
   fieldDocs <-
     mapM
       (\(loc, k, _) -> do
@@ -1090,6 +1118,7 @@ dataTypeDocs declPos ctors = do
   typeDocs <- lookupDocsAt declPos
   typeVars <- docLinesD declPos typeDocs
   rejectDeclDirectivesHere declPos "a data declaration" typeVars
+  rejectEncodingHere declPos "a data declaration" typeVars
   ctorDocs <-
     mapM
       (\(lead, tok, name, _) -> do
@@ -1133,6 +1162,7 @@ rejectDirectivesOnCtor pos name v =
       , ("with", not (null (docWith v)))
       , ("parse", not (null (docParse v)))
       , ("mime", isJust (docMime v))
+      , ("encoding", isJust (docEncoding v))
       , ("epilogue", not (null (docEpilogues v)))
       ]
 
@@ -1156,6 +1186,15 @@ rejectWithHere pos ctx v = do
 -- `@epilogue`, `@parse`) in a docstring that is not part of one.
 rejectDeclDirectivesHere :: Pos -> Text -> ArgDocVars -> D ()
 rejectDeclDirectivesHere pos ctx v = rejectWithHere pos ctx v >> rejectParseHere pos ctx v
+
+-- | `@encoding` reaches a byte list through a return, a record field or a
+-- type alias (WIRE-13); anywhere else it reaches none.
+rejectEncodingHere :: Pos -> Text -> ArgDocVars -> D ()
+rejectEncodingHere pos ctx v = case docEncoding v of
+  Nothing -> return ()
+  Just _ -> dfail pos . T.unpack $
+    "`@encoding` is not allowed on " <> ctx
+      <> "; it may only appear on a return, a record field or a type alias."
 
 -- | `@parse` describes how one command argument is read at the command line,
 -- so it belongs only in that argument's docstring.
@@ -2254,7 +2293,6 @@ exprToRefutPat (Loc sp (CAppE (Loc _ (CVarE (EV n))) args))
   | not (T.null base) && isUpper (T.head base) = do
       ctor <- qualifiedCtor sp n
       args' <- mapM exprToRefutPat args
-      checkCtorArity sp (ctorBase ctor) (length args')
       return (Loc sp (CRPatCon ctor args'))
   where
     (_, base) = splitQualifier n
@@ -2530,22 +2568,6 @@ buildRefutClauseFrom formals pats bsp body' = do
   clauseBody <- mkLet bsp allBinds body'
   return (cond, clauseBody)
 
--- | Reject a constructor pattern whose field count differs from the
--- declaration. A constructor's arity is fixed by its `data` clause, so a
--- mismatch cannot be a partial application the way it could be for an
--- ordinary term -- there is nothing for the missing fields to become.
-checkCtorArity :: Span -> Text -> Int -> D ()
-checkCtorArity sp name given = do
-  declared <- State.gets dsDataCtors
-  case [ n | (_, arms) <- Map.toList declared, (c, n) <- arms, c == name ] of
-    (expected : _)
-      | expected /= given ->
-          dfail (startPos sp) $
-            "constructor '" ++ T.unpack name ++ "' takes "
-              ++ show expected ++ " argument" ++ (if expected == 1 then "" else "s")
-              ++ " but the pattern gives " ++ show given
-    _ -> return ()
-
 -- | True when a pattern accepts every value of its type, binding only.
 refutPatIrrefutable :: Loc CstRefutPat -> Bool
 refutPatIrrefutable (Loc _ (CRPatVar _))    = True
@@ -2695,11 +2717,15 @@ desugarRefutClauses sp name clauses = do
 -- stops at boundaries where the bang would seal locally (lambda,
 -- nested do, guard branches, type-ascription subject, nested let,
 -- operator sections which desugar to lambdas).
-findHoistableBang :: Loc CstExpr -> Maybe Pos
-findHoistableBang le@(Loc _ e) = go e
+--
+-- With @evaluated@ set, the parts of a guard or match that run
+-- unconditionally are not boundaries: a bang in a guard's first condition or
+-- in a match's scrutinee hoists out of it.
+findHoistableBang :: Bool -> Loc CstExpr -> Maybe Pos
+findHoistableBang evaluated le@(Loc _ e) = go e
   where
     firstBang :: [Loc CstExpr] -> Maybe Pos
-    firstBang = foldr (\x acc -> findHoistableBang x <|> acc) Nothing
+    firstBang = foldr (\x acc -> findHoistableBang evaluated x <|> acc) Nothing
 
     go (CForceE _) = Just (startPos le)
     go (CAppE f args) = firstBang (f : args)
@@ -2707,7 +2733,9 @@ findHoistableBang le@(Loc _ e) = go e
     go (CLstE es) = firstBang es
     go (CNamE rs) = firstBang (map snd rs)
     go (CBopE lhs _ rhs) = firstBang [lhs, rhs]
-    go (CParenE inner) = findHoistableBang inner
+    go (CParenE inner) = findHoistableBang evaluated inner
+    go (CGuardExprE ((c, _) : _) _) | evaluated = findHoistableBang evaluated c
+    go (CMatchE scrutinee _) | evaluated = findHoistableBang evaluated scrutinee
     go (CInterpE _ es _ _) = firstBang es
     -- Boundaries: any bang inside stays local, so it does not hoist out
     go (CLamE _ _) = Nothing
@@ -2726,16 +2754,20 @@ bangSemanticsNote :: String
 bangSemanticsNote =
   " Note: '!' sequences an effect into the enclosing do-block; it does not discharge it."
 
--- Uniform rejection of hoistable '!' at the RHS of any let binding
--- (do-block 'let x = ...' or expression-level 'let x = ... in ...').
--- A bang whose hoist boundary would land above the let makes the surface
--- 'let x = ...' line read as pure while the effect fires above it; the
--- uniform fix is to spell the effect as 'x <- expr' inside a do-block.
--- Bangs sealed by an inner boundary (lambda body, nested do, guard
--- branch, type ascription, nested let) are unaffected.
-rejectHoistableBangInLetRhs :: Loc CstExpr -> D ()
-rejectHoistableBangInLetRhs e =
-  case findHoistableBang e of
+-- Rejection of a hoistable '!' at the RHS of a let binding. A bang whose
+-- hoist would land above the let makes the surface 'let x = ...' read as
+-- pure while the effect fires above it; the fix is to spell the effect as
+-- 'x <- expr' inside a do-block. Bangs sealed by an inner boundary (lambda
+-- body, nested do, guard branch, type ascription, nested let) are
+-- unaffected.
+--
+-- An expression-level let (@exprLet@) refuses every such bang. A do-block
+-- statement let refuses only a bang written directly in its RHS: one in a
+-- guard's first condition or a match's scrutinee binds at the enclosing
+-- statement (EFF-7).
+rejectHoistableBangInLetRhs :: Bool -> Loc CstExpr -> D ()
+rejectHoistableBangInLetRhs exprLet e =
+  case findHoistableBang exprLet e of
     Nothing -> return ()
     Just bangPos ->
       dfail bangPos $
@@ -2755,7 +2787,7 @@ desugarDo _sp [CstDoBare e] = desugarExpr e
 desugarDo sp [CstDoBind _ _] = dfail (startPos sp) "do block cannot end with a bind (<-)"
 desugarDo sp [CstDoLet _ _] = dfail (startPos sp) "do block cannot end with a let binding"
 desugarDo sp (CstDoLet p e : rest) = do
-  rejectHoistableBangInLetRhs e
+  rejectHoistableBangInLetRhs False e
   p' <- exprToIrrefPat p
   e' <- desugarExpr e
   bindings <- desugarIrrefPat p' e'
@@ -2907,7 +2939,7 @@ desugarExpr (Loc sp (CLamE pats body)) = do
   buildLamWithIrrefPats sp pats' body'
 desugarExpr (Loc sp (CLetE bindings body)) = do
   bindings' <- concatMapM (\(p, e) -> do
-    rejectHoistableBangInLetRhs e
+    rejectHoistableBangInLetRhs True e
     p' <- exprToIrrefPat p
     e' <- desugarExpr e
     desugarIrrefPat p' e') bindings
@@ -3185,6 +3217,8 @@ desugarTopLevel (Loc sp (CSigE name sigType)) = do
   mapM_ (rejectWithHere (startPos sp) "an argument-level docstring") argDocs
   rejectParseHere (startPos sp) "a signature preamble" cmdDoc
   rejectParseHere (startPos sp) "a return value" (last argDocs)
+  rejectEncodingHere (startPos sp) "a function's docstring" cmdDoc
+  mapM_ (rejectEncodingHere (startPos sp) "an argument's docstring") (drop 1 (reverse argDocs))
   let t' = quantifyType t
       doc = ArgDocSig cmdDoc (init argDocs) (last argDocs)
       (labels, t'') = extractLabels t'
@@ -3390,42 +3424,6 @@ isVacuousAlias v vs = go
     go (OptionalU t) = go t
     go _ = False
 
--- | Reject a `data` constructor whose name another `data` declaration in
--- this module has already taken.
---
--- Constructor names are globally unique, and that is what lets the
--- typechecker read `Red` and know it means `Color` without an annotation or
--- an ambiguity search. Nothing else enforces it: morloc deliberately allows
--- one term name to have several realizations, so the ordinary
--- duplicate-binding machinery treats two constructors named `A` as two
--- implementations of one term rather than as a clash.
---
--- Duplicates WITHIN one declaration are reported by 'desugarTypeDef' with a
--- message that names the type, so they are collapsed here first and only
--- cross-declaration collisions reach this check.
---
--- The rule is deliberately the strict direction: relaxing it later (scoped
--- or qualified constructors) is easy, and tightening it after code depends
--- on shadowing is not.
-checkCtorUniqueness :: [Loc CstDecl] -> D ()
-checkCtorUniqueness body =
-  case firstRepeatedName (concatMap declCtors body) of
-    Nothing -> return ()
-    Just (name, pos) ->
-      dfail pos $
-        "Constructor '" ++ T.unpack name ++ "' is already declared by another \
-        \`data` type; constructor names must be unique"
-  where
-    declCtors (Loc _ (CTypE (CstDataDef _ ctors _))) =
-      dedupeByName [(name, locPos tok) | (_, tok, name, _) <- ctors]
-    declCtors _ = []
-    dedupeByName = go Set.empty
-      where
-        go _ [] = []
-        go seen (x@(n, _) : xs)
-          | Set.member n seen = go seen xs
-          | otherwise = x : go (Set.insert n seen) xs
-
 -- | The Packable instance of a newtype with a representation: @unpack@
 -- always (NEWT-7) and @pack@ when the declaration derives Packable
 -- (NEWT-8), both representation casts.
@@ -3447,20 +3445,41 @@ derivedPackable sp v vs t withPack = do
 declHead :: TVar -> [Either (TVar, Kind) TypeU] -> TypeU
 declHead v vs = if null vs then VarU v else AppU (VarU v) (map (either (VarU . fst) id) vs)
 
--- | The instances a @deriving@ clause names other than Packable: each
--- method acts on the wire value (DERIV-2).
-derivedWireInstances :: Span -> TVar -> [Either (TVar, Kind) TypeU] -> [(Located, Text)] -> D [ExprI]
-derivedWireInstances sp v vs ders = concat <$> mapM one ders
+-- | The instances a declaration's @deriving@ clause asks for (DERIV-1,
+-- DERIV-2). @nullary@ says the declaration is a `data` whose constructors
+-- take no arguments, the only kind that derives @TotalInto U8@.
+derivedWireInstances :: Span -> Bool -> TVar -> [Either (TVar, Kind) TypeU] -> [(Located, Text, [TypeU])] -> D [ExprI]
+derivedWireInstances sp nullary v vs ders = concat <$> mapM one ders
   where
     -- a class may be written under a namespace (`M.Show`); the instance
     -- keeps the written name, which name resolution checks
-    one (tok, cls) = case derivedClassBase cls of
-      "Packable" -> return []
-      base
+    one (tok, cls, args) = case (derivedClassBase cls, args) of
+      ("TotalInto", [t])
+        | t /= BT.u8U ->
+            dfail (locPos tok) "'TotalInto' is derivable only into U8, written as U8"
+        | not nullary ->
+            dfail (locPos tok) $
+              "'" ++ T.unpack (unTVar v)
+                ++ "' cannot derive 'TotalInto U8': only a data type whose constructors take no arguments can"
+        | otherwise -> instInto cls
+      ("TotalInto", _) ->
+        dfail (locPos tok) "'TotalInto' is derived with one type argument, as 'TotalInto U8'"
+      (_, _ : _) ->
+        dfail (locPos tok) $ "'" ++ T.unpack cls ++ "' is derived without type arguments; only 'TotalInto U8' takes one"
+      ("Packable", []) -> return []
+      (base, [])
         | Just methods <- derivedComparisons base -> inst cls [(m, wire w) | (m, w) <- methods]
-      "Show" -> inst1 cls "show" IntrShow
-      "Hashable" -> inst1 cls "hash" IntrHash
+      ("Show", []) -> inst1 cls "show" IntrShow
+      ("Hashable", []) -> inst1 cls "hash" IntrHash
       _ -> notDerivable tok cls
+
+    instInto cls = do
+      p <- freshIrrefLamParam sp
+      x <- freshExprSpan sp (VarE defaultValue p)
+      lam <- freshExprSpan sp (IntrinsicE IntrWireByte [x]) >>= mkLam sp [p]
+      ass <- freshExprSpan sp (AssE (EV "into") lam [])
+      i <- freshExprSpan sp (IstE Derived (ClassName cls) [] [quantifyType (declHead v vs), BT.u8U] [ass])
+      return [i]
 
     -- each use of a parameter is a node of its own
     wire (WireCall intr swap) x y = do
@@ -3498,10 +3517,10 @@ derivedClassBase = snd . T.breakOnEnd "."
 -- | Whether a newtype's @deriving@ clause asks for @pack@. Packable is
 -- derivable only when the representation determines every parameter
 -- (NEWT-8): each occurs in it outside Nat arithmetic and type functions.
-newtypeDerives :: TVar -> [Either (TVar, Kind) TypeU] -> TypeU -> [(Located, Text)] -> D Bool
+newtypeDerives :: TVar -> [Either (TVar, Kind) TypeU] -> TypeU -> [(Located, Text, [TypeU])] -> D Bool
 newtypeDerives v vs t ders = or <$> mapM one ders
   where
-    one (tok, cls) | derivedClassBase cls == "Packable" =
+    one (tok, cls, []) | derivedClassBase cls == "Packable" =
           case [p | Left (p, _) <- vs, not (Set.member p (determinedVars t))] of
             [] -> return True
             ps ->
@@ -3586,11 +3605,12 @@ desugarTypeDef sp (CstNewtype (v, vs) t ders) = do
   docs <- lookupDocsAt (startPos sp)
   docVars <- if null docs then return defaultValue else docLinesD (startPos sp) docs
   rejectDeclDirectivesHere (startPos sp) "a newtype declaration" docVars
+  rejectEncodingHere (startPos sp) "a newtype declaration" docVars
   checkHeaderLabels (startPos sp) v vs t
   e <- freshExprSpan sp (TypE (ExprTypeE Nothing v vs t (ArgDocAlias docVars) TypedefNewtype))
   withPack <- newtypeDerives v vs (unlabelU t) ders
   derived <- derivedPackable sp v vs (unlabelU t) withPack
-  wire <- derivedWireInstances sp v vs ders
+  wire <- derivedWireInstances sp False v vs ders
   return (e : derived <> wire)
 desugarTypeDef sp (CstTypeAliasForward (v, vs)) = do
   -- A bare @type Foo@ (no RHS) is a built-in primitive declaration:
@@ -3602,81 +3622,35 @@ desugarTypeDef sp (CstTypeAliasForward (v, vs)) = do
   docs <- lookupDocsAt (startPos sp)
   docVars <- if null docs then return defaultValue else docLinesD (startPos sp) docs
   rejectDeclDirectivesHere (startPos sp) "a primitive type declaration" docVars
+  rejectEncodingHere (startPos sp) "a primitive type declaration" docVars
   e <- freshExprSpan sp (TypE (ExprTypeE Nothing v vs t (ArgDocAlias docVars) TypedefPrimitive))
   return [e]
-desugarTypeDef sp (CstDataDef (v, vs) ctors ders) = do
-  mapM_ (\(tok, _) -> dfail (locPos tok) "only a newtype may derive Packable") [d | d@(_, c) <- ders, derivedClassBase c == "Packable"]
-  wire <- derivedWireInstances sp v vs ders
-  -- A `data` declaration: a closed set of named alternatives.
-  --
-  -- The ordinal IS the wire tag, so declaration order is part of the type's
-  -- wire contract: appending a constructor keeps existing values
-  -- byte-identical, reordering does not.
-  case firstRepeatedName [ (name, locPos tok) | (_, tok, name, _) <- ctors ] of
-    Just (name, pos) ->
-      dfail pos $
-        "Constructor '" ++ T.unpack name ++ "' is declared twice in type '"
-          ++ T.unpack (unTVar v) ++ "'"
+desugarTypeDef sp (CstDataDef (v, vs) ctors ders) =
+  desugarData sp v vs ctors ders (DataCtors [(name, args) | (_, _, name, args) <- ctors])
+-- A declaration that includes other types is expanded once every type it
+-- may name is loaded (Morloc.Frontend.Composition); its constructor terms
+-- are made there.
+desugarTypeDef sp (CstDataCompose (v, vs) entries ders) = do
+  mapM_ (\tok -> dfail (locPos tok) "only a newtype may derive Packable") [tok | (tok, c, _) <- ders, derivedClassBase c == "Packable"]
+  wire <- derivedWireInstances sp True v vs ders
+  doc <- dataTypeDocs (startPos sp) [(l, t, n, []) | DataMember l t n _ <- entries]
+  let part (DataMember _ _ n (Left b)) = PartSymbol n b
+      part (DataMember _ _ n (Right args)) = PartCtor n args
+      part (DataInclude _ t hidden) = PartInclude t hidden []
+  typeDecl <- freshExprSpan sp (TypE (ExprTypeE Nothing v vs (encodeParts (map part entries)) doc TypedefEnum))
+  return (typeDecl : wire)
+-- An alphabet's constructors are ordered by their symbols (SUM-8).
+desugarTypeDef sp (CstAlphabetDef v syms ders) = do
+  case firstRepeatedName [(T.pack (symbolLiteral b), locPos tok) | (_, tok, _, b) <- syms] of
+    Just (sym, pos) ->
+      dfail pos $ "Symbol " ++ T.unpack sym ++ " is declared twice in alphabet '" ++ T.unpack (unTVar v) ++ "'"
     Nothing -> return ()
-  -- The command line matches a constructor without regard to case, so two
-  -- constructors that differ only in case could not be told apart there.
-  -- Nobody writes that shape on purpose; rejecting it is what lets the
-  -- matching be total.
-  case firstRepeatedName [ (T.toLower name, locPos tok) | (_, tok, name, _) <- ctors ] of
-    Just (_, pos) ->
-      dfail pos $
-        "Type '" ++ T.unpack (unTVar v) ++ "' has two constructors that differ"
-          ++ " only in case; a constructor is matched without regard to case on"
-          ++ " the command line, so they could not be told apart"
-    Nothing -> return ()
-  -- The tag is one byte in both wire forms.
-  when (length ctors > 256) $
-    dfail (startPos sp) $
-      "Type '" ++ T.unpack (unTVar v) ++ "' has " ++ show (length ctors)
-        ++ " constructors; the limit is 256, so that a tag fits in one byte"
-  doc <- dataTypeDocs (startPos sp) ctors
-  -- The constructor table lives in the scope body: each entry is its name
-  -- followed by its argument types. Reduction stops at the nominal
-  -- boundary, so this is carried rather than expanded, and both the
-  -- typechecker and codegen read it back.
-  let entries = [ (name, args) | (_, _, name, args) <- ctors ]
-      body = LitU (LList [ LitU (LList (LitU (LStr n) : args)) | (n, args) <- entries ])
-      -- The result type a constructor builds: the type applied to its own
-      -- parameters, so `Some :: a -> Opt a` rather than `a -> Opt`.
-      resultT = case vs of
-        [] -> VarU v
-        _ -> AppU (VarU v) (map (either (VarU . fst) id) vs)
-  State.modify $ \st ->
-    st { dsDataCtors = Map.insert (unTVar v) [(n, length as) | (n, as) <- entries] (dsDataCtors st) }
-  typeDecl <- freshExprSpan sp (TypE (ExprTypeE Nothing v vs body doc TypedefEnum))
-  -- Each constructor becomes an ordinary top-level term. Making them real
-  -- bindings is what gives uniqueness its teeth: a name already bound
-  -- collides through the existing duplicate-binding check.
-  ctorDecls <- concatMapM (mkCtor sp v resultT) (indexed entries)
-  return (typeDecl : ctorDecls <> wire)
-  where
-    -- A constructor that takes arguments is a FUNCTION into its type, so it
-    -- is bound to a lambda that builds the value; one that takes none is
-    -- bound to the value itself.
-    mkCtor :: Span -> TVar -> TypeU -> (Int, (Text, [TypeU])) -> D [ExprI]
-    mkCtor sp' tv resultT (ordinal, (name, argTs)) = do
-      let sigT = if null argTs then resultT else FunU argTs resultT
-          et = EType (quantifyType sigT) Set.empty
-                 (ArgDocSig defaultValue (map (const defaultValue) argTs) defaultValue)
-                 Map.empty
-      sig <- freshExprSpan sp' (SigE (Signature (EV name) Nothing et))
-      params <- mapM (const (freshIrrefLamParam sp')) argTs
-      argRefs <- mapM (\p -> freshExprSpan sp' (VarE defaultValue p)) params
-      built <- freshExprSpan sp' (ConE tv name ordinal argRefs)
-      body <- if null params
-                then return built
-                else freshExprSpan sp' (LamE params built)
-      ass <- freshExprSpan sp' (AssE (EV name) body [])
-      return [sig, ass]
-
+  let sorted = DL.sortOn (\(_, _, _, b) -> b) syms
+  desugarData sp v [] [(l, t, n, []) | (l, t, n, _) <- sorted] ders
+    (DataAlphabet [(n, b) | (_, _, n, b) <- sorted])
 desugarTypeDef sp (CstNamTypeWhere nt (v, vs) locEntries ders) = do
-  mapM_ (\(tok, _) -> dfail (locPos tok) "only a newtype may derive Packable") [d | d@(_, c) <- ders, derivedClassBase c == "Packable"]
-  wire <- derivedWireInstances sp v vs ders
+  mapM_ (\tok -> dfail (locPos tok) "only a newtype may derive Packable") [tok | (tok, c, _) <- ders, derivedClassBase c == "Packable"]
+  wire <- derivedWireInstances sp False v vs ders
   -- A record / object / table declaration. These types are always
   -- nominal and own their per-language form; they behave structurally
   -- like newtypes (no typeclass inheritance, opaque to reduction). The
@@ -3698,6 +3672,8 @@ desugarTypeDef sp (CstNamTypeLegacy maybeLangTok nt (v, vs) (conName, isTerminal
   -- terminate at the native form, so we keep TypedefAlias there).
   (lang, conName') <- case maybeLangTok of
     Nothing -> return (Nothing, conName)
+    Just tok | any (\(_, k, _) -> k == Key "..") locEntries ->
+      dfail (locPos tok) "a language form of a record lists its fields; it cannot include another record"
     Just tok -> do
       l <- parseLang tok
       -- An object's string names its class; `struct` is the one string
@@ -3730,6 +3706,91 @@ desugarTypeDef sp (CstNamTypeLegacy maybeLangTok nt (v, vs) (conName, isTerminal
 -- Class/instance desugaring
 --------------------------------------------------------------------
 
+-- | A symbol as a character literal would write it.
+symbolLiteral :: Word8 -> String
+symbolLiteral b
+  | b >= 0x21 && b <= 0x7e && b /= 0x27 && b /= 0x5c = ['\'', toEnum (fromIntegral b), '\'']
+  | otherwise = "'\\x" ++ (if b < 16 then "0" else "") ++ showHex b "'"
+
+desugarData
+  :: Span
+  -> TVar
+  -> [Either (TVar, Kind) TypeU]
+  -> [(Located, Located, Text, [TypeU])]
+  -> [(Located, Text, [TypeU])]
+  -> DataBody
+  -> D [ExprI]
+desugarData sp v vs ctors ders dataDecl = do
+  mapM_ (\tok -> dfail (locPos tok) "only a newtype may derive Packable") [tok | (tok, c, _) <- ders, derivedClassBase c == "Packable"]
+  wire <- derivedWireInstances sp (all (\(_, _, _, fs) -> null fs) ctors) v vs ders
+  -- A `data` declaration: a closed set of named alternatives.
+  --
+  -- An ordinary type's wire tag is the ordinal, so its declaration order is
+  -- part of the wire contract; an alphabet's tag is the symbol, and its
+  -- constructors arrive here in byte order (SUM-8).
+  case firstRepeatedName [ (name, locPos tok) | (_, tok, name, _) <- ctors ] of
+    Just (name, pos) ->
+      dfail pos $
+        "Constructor '" ++ T.unpack name ++ "' is declared twice in type '"
+          ++ T.unpack (unTVar v) ++ "'"
+    Nothing -> return ()
+  -- The command line matches a constructor without regard to case, so two
+  -- constructors that differ only in case could not be told apart there.
+  -- Nobody writes that shape on purpose; rejecting it is what lets the
+  -- matching be total.
+  case firstRepeatedName [ (T.toLower name, locPos tok) | (_, tok, name, _) <- ctors ] of
+    Just (_, pos) ->
+      dfail pos $
+        "Type '" ++ T.unpack (unTVar v) ++ "' has two constructors that differ"
+          ++ " only in case; a constructor is matched without regard to case on"
+          ++ " the command line, so they could not be told apart"
+    Nothing -> return ()
+  -- The tag is one byte in both wire forms.
+  when (length ctors > 256) $
+    dfail (startPos sp) $
+      "Type '" ++ T.unpack (unTVar v) ++ "' has " ++ show (length ctors)
+        ++ " constructors; the limit is 256, so that a tag fits in one byte"
+  doc <- dataTypeDocs (startPos sp) ctors
+  -- The constructor table lives in the scope body, in the form 'dataBody'
+  -- reads back. Reduction stops at the nominal boundary, so this is
+  -- carried rather than expanded.
+  let entries = [ (name, args) | (_, _, name, args) <- ctors ]
+      body = case dataDecl of
+        DataCtors cs -> LitU (LList [ LitU (LList (LitU (LStr n) : args)) | (n, args) <- cs ])
+        DataAlphabet ss -> LitU (LSet [ LitU (LList [LitU (LNat (fromIntegral b)), LitU (LStr n)]) | (n, b) <- ss ])
+      -- The result type a constructor builds: the type applied to its own
+      -- parameters, so `Some :: a -> Opt a` rather than `a -> Opt`.
+      resultT = case vs of
+        [] -> VarU v
+        _ -> AppU (VarU v) (map (either (VarU . fst) id) vs)
+  typeDecl <- freshExprSpan sp (TypE (ExprTypeE Nothing v vs body doc TypedefEnum))
+  -- Each constructor becomes an ordinary top-level term, keyed by its type
+  -- so that types may share a constructor name (SUM-2).
+  ctorDecls <- concatMapM (ctorTerms sp v v resultT) (indexed entries)
+  return (typeDecl : ctorDecls <> wire)
+
+-- | The signature and binding of a constructor: its term is keyed by the
+-- type's written name, and it builds a value of the type as resolved. A
+-- constructor that takes arguments is a FUNCTION into its type, so it is
+-- bound to a lambda that builds the value; one that takes none is bound to
+-- the value itself.
+ctorTerms :: Span -> TVar -> TVar -> TypeU -> (Int, (Text, [TypeU])) -> D [ExprI]
+ctorTerms sp' written tv resultT (ordinal, (name, argTs)) = do
+      let sigT = if null argTs then resultT else FunU argTs resultT
+          et = EType (quantifyType sigT) Set.empty
+                 (ArgDocSig defaultValue (map (const defaultValue) argTs) defaultValue)
+                 Map.empty
+      sig <- freshExprSpan sp' (SigE (Signature (ctorTermName written name) Nothing et))
+      params <- mapM (const (freshIrrefLamParam sp')) argTs
+      argRefs <- mapM (\p -> freshExprSpan sp' (VarE defaultValue p)) params
+      built <- freshExprSpan sp' (ConE tv name ordinal argRefs)
+      body <- if null params
+                then return built
+                else freshExprSpan sp' (LamE params built)
+      ass <- freshExprSpan sp' (AssE (ctorTermName written name) body [])
+      return [sig, ass]
+
+
 desugarClassHead :: CstClassHead -> D ([Constraint], ClassName, [TVar])
 desugarClassHead (CCHSimple t) = do
   (cn, vs) <- extractClassDef t
@@ -3748,6 +3809,8 @@ desugarSigItem (CstSigItem pos name sigType) = do
   cmdDoc <- docLinesD pos docs
   (cs, argDocs, t) <- desugarSigType pos sigType
   mapM_ (rejectDeclDirectivesHere pos "a class method signature") argDocs
+  rejectEncodingHere pos "a class method signature" cmdDoc
+  mapM_ (rejectEncodingHere pos "a class method signature") argDocs
   let wrappedT = quantifyType t
       (labels, wrappedT') = extractLabels wrappedT
       doc = ArgDocSig cmdDoc (init argDocs) (last argDocs)
@@ -3798,9 +3861,7 @@ desugarModuleBody body = do
     { dsNamespaces = Set.fromList
         [ unEVar ns | Loc _ (CImpE (Import _ _ _ (Just ns))) <- body ]
     }
-  bodyExprs <- concatMapM desugarTopLevel body
-  checkCtorUniqueness body
-  return bodyExprs
+  concatMapM desugarTopLevel body
 
 {- | Desugar a list of CST nodes into ExprI nodes.
 Handles implicit main wrapping for bare declarations.
@@ -3828,14 +3889,14 @@ desugarProgram isImplicitMain cstNodes = do
 
 -- | Synthesize `--' @with` terminal-action commands for one module, given
 -- every term signature visible to it.
-injectTerminalActionsWithSigs :: Map.Map EVar TypeU -> ExprI -> D ExprI
-injectTerminalActionsWithSigs visibleSigs (ExprI i (ModE mv body)) = do
+injectTerminalActionsWithSigs :: Scope -> Map.Map EVar TypeU -> ExprI -> D ExprI
+injectTerminalActionsWithSigs scope visibleSigs (ExprI i (ModE mv body)) = do
   rejectReservedMlcpPrefix body
   validateStreamCommands visibleSigs body
   recordStreamElems visibleSigs body
-  body' <- expandWithBindings visibleSigs body >>= expandParseEntries visibleSigs
+  body' <- expandWithBindings scope visibleSigs body >>= expandParseEntries scope visibleSigs
   return (ExprI i (ModE mv body'))
-injectTerminalActionsWithSigs _ e = return e
+injectTerminalActionsWithSigs _ _ e = return e
 
 -- | The stdout-source rules (STRM-4, STRM-7, STRM-8), checked on the
 -- user's own code before any synthesis, with every visible signature.
@@ -4025,8 +4086,8 @@ recordStreamElems visibleSigs body = do
   State.modify $ \st ->
     st { dsStreamElems = Map.union found (dsStreamElems st) }
 
-expandWithBindings :: Map.Map EVar TypeU -> [ExprI] -> D [ExprI]
-expandWithBindings visibleSigs body =
+expandWithBindings :: Scope -> Map.Map EVar TypeU -> [ExprI] -> D [ExprI]
+expandWithBindings scope visibleSigs body =
   case collectWithSpecs body of
     [] -> return body
     specs -> do
@@ -4040,7 +4101,7 @@ expandWithBindings visibleSigs body =
       -- name -> its AssE node, so the synthesis can inspect/rewrite the
       -- parent body (needed for @collect streaming commands)
       let assMap = Map.fromList [ (n, e) | e@(ExprI _ (AssE n _ _)) <- body ]
-      synthesized <- concat <$> mapM (emitFor assMap visibleSigs) specs
+      synthesized <- concat <$> mapM (emitFor scope assMap visibleSigs) specs
       let mangleds = [ n | ExprI _ (AssE n _ _) <- synthesized ]
           made = Set.fromList mangleds
       mapM_ recordCompanions
@@ -4118,8 +4179,8 @@ collectWithSpecs = foldr pick []
         _ -> rest
     pick _ rest = rest
 
-emitFor :: Map.Map EVar ExprI -> Map.Map EVar TypeU -> (ExprI, EVar, [WithSpec]) -> D [ExprI]
-emitFor assMap sigMap (sigExprI, parentName, specs) = do
+emitFor :: Scope -> Map.Map EVar ExprI -> Map.Map EVar TypeU -> (ExprI, EVar, [WithSpec]) -> D [ExprI]
+emitFor scope assMap sigMap (sigExprI, parentName, specs) = do
   sp <- posOfExprI sigExprI
   pt <- maybe (dfail (startPos sp) "internal: a `@with` parent has no visible signature") return
           (Map.lookup parentName sigMap)
@@ -4144,7 +4205,7 @@ emitFor assMap sigMap (sigExprI, parentName, specs) = do
     _ -> do
       directs <- mapM (synthWithBinding sp parentName arity isEff) specs
       let valueT = valueTypeOf pt
-      if isStageableType valueT
+      if isStageableType scope valueT
         then do
           mapM_ (\w -> recordPlan w (Replayed KindValue)) specs
           replays <- mapM (synthValueReplay sp parentName pt valueT) specs
@@ -4172,19 +4233,34 @@ valueTypeOf = peel . snd . uncurryU . peel
     peel t = t
 
 -- | Whether a value can be staged to a file and read back by another
--- process: no functions, suspensions or handles anywhere in it.
-isStageableType :: TypeU -> Bool
-isStageableType t = case t of
-  FunU _ _ -> False
-  EffectU _ _ -> False
-  ForallU _ b -> isStageableType b
-  AppU (VarU v) ts -> v `notElem` handleVars && all isStageableType ts
-  AppU f ts -> isStageableType f && all isStageableType ts
-  VarU v -> v `notElem` handleVars
-  NamU _ _ ps rs -> all isStageableType ps && all (isStageableType . snd) rs
-  _ -> True
+-- process: no functions, suspensions or handles anywhere in it, including
+-- inside the types it names.
+isStageableType :: Scope -> TypeU -> Bool
+isStageableType scope = not . anyPartOf scope unstageable
   where
-    handleVars = [BT.ifileVar, BT.istreamVar, BT.ostreamVar, BT.collectVar]
+    unstageable t = case t of
+      FunU _ _ -> True
+      EffectU _ _ -> True
+      VarU v -> v `elem` [BT.ifileVar, BT.istreamVar, BT.ostreamVar, BT.collectVar]
+      _ -> False
+
+-- | Whether a part of a type satisfies a test, looking through the
+-- definitions the scope holds for every type name it reaches (aliases,
+-- newtypes, records). A name's arguments and its definition are both
+-- searched, so the answer does not depend on substitution.
+anyPartOf :: Scope -> (TypeU -> Bool) -> TypeU -> Bool
+anyPartOf scope p t0 = go Set.empty [t0]
+  where
+    go _ [] = False
+    go seen (t : rest)
+      | p t = True
+      | otherwise = case t of
+          VarU v
+            | Set.member v seen -> go seen rest
+            | otherwise -> go (Set.insert v seen)
+                ([b | (_, b, _, _, _) <- Map.findWithDefault [] v scope] <> rest)
+          AppU h ts -> go seen (h : ts <> rest)
+          _ -> go seen (typeUChildren t <> rest)
 
 -- | True iff every @collect of a streaming definition is in tail position
 -- of the body and every way the body can end is one of them, so each run
@@ -4549,8 +4625,9 @@ isConcreteType = go
     go (VarU (TV name)) = not (isTypeVariableName name)
     go (ForallU _ _) = False
     go ExistU {} = False
-    go (NatVarU _) = False
-    go (IntVarU _) = False
+    go (KVarU _) = False
+    go (ListVarU _) = False
+    go (SetVarU _) = False
     go (AppU f args) = go f && all go args
     go (FunU args ret) = all go args && go ret
     go (NamU _ _ ts es) = all go ts && all (go . snd) es
@@ -4558,7 +4635,13 @@ isConcreteType = go
     go (OptionalU inner) = go inner
     go (OpU _ args) = all go args
     go (LabeledU _ inner) = go inner
-    go _ = True
+    go (LitU (LRec fs)) = all (go . snd) fs
+    go (LitU (LList es)) = all go es
+    go (LitU (LSet es)) = all go es
+    go (LitU _) = True
+    go (VoidU _) = True
+    go ListVoidU = True
+    go SetVoidU = True
 
 -- | Deep-copy an expression with fresh ids (each synthesized command is
 -- typechecked independently of the parent), rewriting every @collect node's
@@ -4929,8 +5012,8 @@ data ParseArgKind
   | ParseStream Bool TypeU  -- ^ @IStream a@ (False) or @IFile [a]@ (True):
                             --   handler @Str -> ([a] -> <IO> ()) -> <IO> ()@
 
-expandParseEntries :: Map.Map EVar TypeU -> [ExprI] -> D [ExprI]
-expandParseEntries visibleSigs body =
+expandParseEntries :: Scope -> Map.Map EVar TypeU -> [ExprI] -> D [ExprI]
+expandParseEntries scope visibleSigs body =
   case [ (e, name, cmdDoc, argDocs) | e@(ExprI _ (SigE (Signature name _ et))) <- body
                                     , ArgDocSig cmdDoc argDocs _ <- [edocs et]
                                     , any (not . null . docParse) argDocs ] of
@@ -4972,7 +5055,7 @@ expandParseEntries visibleSigs body =
         [] -> return ()
       -- A streamed argument's channel is released when the command
       -- returns, so no stream may leave in its result.
-      when (any (== Just True) [isStreamed <$> k | k <- kinds] && mentionsIStream result) $
+      when (any (== Just True) [isStreamed <$> k | k <- kinds] && anyPartOf scope (== VarU BT.istreamVar) result) $
         dfail pos . T.unpack $
           "`" <> unEVar name <> "` reads a stream with `@parse` and returns a stream;"
           <> " a parsed stream cannot leave the command. Save it to a file with"
@@ -5014,14 +5097,6 @@ expandParseEntries visibleSigs body =
     isStagedFile (ParseStream True _) = True
     isStagedFile _ = False
 
-    mentionsIStream (AppU (VarU v) ts) = v == BT.istreamVar || any mentionsIStream ts
-    mentionsIStream (AppU t ts) = any mentionsIStream (t : ts)
-    mentionsIStream (FunU ts t) = any mentionsIStream (t : ts)
-    mentionsIStream (NamU _ _ ts rs) = any mentionsIStream (ts ++ map snd rs)
-    mentionsIStream (EffectU _ t) = mentionsIStream t
-    mentionsIStream (OptionalU t) = mentionsIStream t
-    mentionsIStream (ForallU _ t) = mentionsIStream t
-    mentionsIStream _ = False
 
 -- | Classify one argument of a `@parse` command. Nothing for an argument
 -- without formats.

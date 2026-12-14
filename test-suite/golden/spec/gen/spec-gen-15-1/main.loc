@@ -1,0 +1,20 @@
+-- Spec GEN-15: a Rust alphabet is a one-byte enum whose discriminants are
+-- its symbols, so a sequence is its bytes and checked bytes are a sequence.
+module main (gcCount, fromText)
+
+import root-rust
+
+source Rust from "lib.rs" ("gc_count", "from_text")
+
+data DNA = A 'A' | C 'C' | G 'G' | T 'T'
+
+--' Count G and C through the bytes of a sequence
+gc_count :: [DNA] -> I64
+--' Read text as a sequence, or -1 and the position of a bad byte
+from_text :: Str -> ([DNA], I64)
+
+gcCount :: [DNA] -> I64
+gcCount xs = gc_count xs
+
+fromText :: Str -> ([DNA], I64)
+fromText s = from_text s

@@ -1,31 +1,52 @@
 # Schema grammar
 
-The schema alphabet is written by the Haskell emitter (Serial.hs) and parsed
-by the Rust runtime (morloc-runtime-types schema.rs); the round trip is
-checked by morloc-runtime-types/tests/schema_corpus.rs.
+The schema alphabet is written by the Haskell emitter (Serial.hs,
+SchemaText.hs) and parsed by the Rust runtime (morloc-runtime-types
+schema.rs), which writes no schema text of its own. Canonical text is
+checked by the compiler's unit tests (SchemaHintTests.hs) over the shared
+corpus schema-canonical.tsv; the runtime's canonical_tests and
+tests/schema_corpus.rs check that each corpus text parses to the type of
+its canonical text.
 
-- [speculative] `type Rose = [Rose]` as an argument gets schema
-  `a&4Rose<list>aa^4Rose`, one list level more at each end of the cycle than
-  `&4Rose<list>a^4Rose`. Same layout for pure lists, and it ran correctly.
-- [read, 2026-11-16] Back-references are bound two ways. The parser
-  (schema.rs width patching, null_check index_recur) and the compatibility
-  check (FMT-11) bind `^name` to the nearest declaration of that name
-  enclosing it; the Rust value walk (rustmorloc lib.rs RECUR_ENV,
-  resolve_recur) binds it to the nearest one on the walk's dynamic stack,
-  which differs when a name is shadowed after the walk jumps back through
-  another back-reference (`&1Xm21f?&1Lm21g?&1Xm11h?^1L1r?^1X1si4`: at
-  f.g.h.r the walk reads the inner X, 8 bytes, where the parser patched the
-  outer X, 16 bytes). Not reproduced through the compiler: its schemas do
-  not shadow a name across a back-reference today. But a file or stdin
-  header carrying such a schema passes parsing and the schema check, and
-  the walk then reads with wrong offsets and strides, possibly out of
-  bounds: an unsound path reachable from outside input. Other language
-  walkers (C, Python, R) not yet checked for the same binding.
-- [read, 2026-11-16] A node declared twice (`&1A&1Bm11x?^1B`) keeps only
-  the outer name: the declaration arm overwrites the inner arm's name, so
-  in the parsed Schema every `^1B` names no enclosing declaration. It
-  parsed because the back-reference was checked against the names seen
-  while parsing. schema_to_string then renders `&1Am11x?^1B`, which does
-  not parse, so canonicalize_schema_str and a handle's canonical storage
-  can produce an unparseable string. Whether the compiler emits a doubly
-  declared node is unknown.
+- [read, 2026-12-06] A list element that refers back to a declaration
+  above the list (the kids of `&11m24kidsa^111vj` hold `^11`) has no
+  schema on its own: its back-reference is unbound. parse_schema moves
+  every list or optional declaration whose element refers to it into the
+  element, so a root
+  list's element is always closed; a reader that takes the element of a
+  list nested in a record has only the full walk to resolve against. No
+  reader is known to do that [speculative].
+- **Transport packet builders accept a null schema.** [read, 2026-12-07]
+  The file writers (@save, `-f voidstar`, cache persist) refuse a null
+  schema through packet_ffi `root_text`, but the transport builders
+  (`build_schema_metadata`, packet_ffi.rs ~177, and its callers) write no
+  schema entry for one. Whether any caller legitimately passes null is
+  unchecked; FMT-12 says nothing about a packet without a schema.
+- [speculative, 2026-12-06] The compiler has no size cap on a type's
+  schema: alias doubling (`T(n+1) = (Tn, Tn)`) makes the text exponential
+  in source size, and `schemaGraph` allocates per tree node before any
+  check runs, so such a program can exhaust memory at `morloc make`.
+  FMT-13 limits depth, not length. Not reproduced.
+
+## Plans (recorded, not scheduled)
+
+- **A schema graph with resolved back-references.** The runtime holds a
+  parsed schema as a tree in which a list or optional declaration is moved
+  into its element at parse (`close_declared_containers`), so that every
+  element is a walk root; this is why the nested-list element above has no
+  schema on its own, and why a closed tree is up to about twice as deep as
+  its text. Plan: hold a schema as an index-based graph whose
+  back-references are resolved to their targets at parse; any node is then
+  a walk root and nothing is unrolled. Languages read it through accessors.
+  The Rust `Schema` is owned, cloned data used across four binders, so
+  this is a refactor of every walker.
+- **A read-only parsed schema table built at `morloc make`.** Every pool
+  parses its compiled schema table at first use, and the nexus parses the
+  manifest's. Plan: write the parsed table once at build time as a file
+  every process of the program maps read-only, instead of parsing per
+  process or sharing it through shared memory.
+- **Hints out of type identity.** A `<hint>` is part of a schema node's
+  label, so the hinted graph of one type can be larger than its hint-free
+  graph, and a pool's table carries a (hinted, hint-free) pair per entry
+  (FMT-12). Plan: a schema is its shape alone, and each pool keeps a
+  per-pool table of native forms keyed by shape node.

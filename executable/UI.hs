@@ -17,6 +17,7 @@ module UI
   , InstallCommand (..)
   , TypecheckCommand (..)
   , TypesCommand (..)
+  , StubsCommand (..)
   , DumpCommand (..)
   , ListCommand (..)
   , ListKind (..)
@@ -64,6 +65,7 @@ data CliCommand
   | CmdVersions VersionsCommand
   | CmdLibrary LibraryCommand
   | CmdTypes TypesCommand
+  | CmdStubs StubsCommand
 
 cliParser :: Parser CliCommand
 cliParser =
@@ -83,6 +85,7 @@ cliParser =
         <> versionsSubcommand
         <> librarySubcommand
         <> typesSubcommand
+        <> stubsSubcommand
     )
 
 data MakeCommand = MakeCommand
@@ -107,6 +110,7 @@ data MakeCommand = MakeCommand
   , makeDebugTrace :: Bool
   , makeLangParams :: [String]
   , makeOffline :: Bool
+  , makeWorkspace :: Maybe String
   , makeSlurm :: Bool
   , makeScript :: String
   }
@@ -135,6 +139,7 @@ makeCommandParser =
     <*> optDebugTrace
     <*> optLangParams
     <*> optOffline
+    <*> optWorkspace
     <*> optMakeSlurm
     <*> optScript
 
@@ -368,6 +373,7 @@ data TypecheckCommand = TypecheckCommand
   , typecheckExpression :: Bool
   , typecheckVerbose :: Int
   , typecheckRealize :: Bool
+  , typecheckWorkspace :: Maybe String
   , typecheckScript :: String
   }
 
@@ -381,6 +387,7 @@ makeTypecheckParser =
     <*> optExpression
     <*> optVerbose
     <*> optRealize
+    <*> optWorkspace
     <*> optScript
 
 typecheckSubcommand :: Mod CommandFields CliCommand
@@ -400,6 +407,7 @@ data TypesCommand = TypesCommand
   , typesVerbose :: Int
   , typesOut :: String
   , typesLang :: Maybe String
+  , typesWorkspace :: Maybe String
   , typesScript :: String
   }
 
@@ -411,6 +419,7 @@ makeTypesParser =
     <*> optVerbose
     <*> strOption (long "out" <> short 'o' <> metavar "DIR" <> help "The directory to write the generated types under, one subdirectory per language")
     <*> optional (strOption (long "lang" <> metavar "LANG" <> help "Write only this language's types (cpp, rust or py)"))
+    <*> optWorkspace
     <*> optScript
 
 typesSubcommand :: Mod CommandFields CliCommand
@@ -419,11 +428,44 @@ typesSubcommand =
     "types"
     (info (CmdTypes <$> makeTypesParser) (progDesc "Write a program's generated type definitions for use outside morloc"))
 
+-- | @stubs@ writes the source files a program lacks (SRC-10).
+data StubsCommand = StubsCommand
+  { stubsConfig :: String
+  , stubsVanilla :: Bool
+  , stubsVerbose :: Int
+  , stubsOut :: Maybe String
+  , stubsLang :: Maybe String
+  , stubsDryRun :: Bool
+  , stubsPrint :: Maybe String
+  , stubsWorkspace :: Maybe String
+  , stubsScript :: String
+  }
+
+makeStubsParser :: Parser StubsCommand
+makeStubsParser =
+  StubsCommand
+    <$> optConfig
+    <*> optVanilla
+    <*> optVerbose
+    <*> optional (strOption (long "out" <> short 'o' <> metavar "DIR" <> help "Write the stubs under DIR, at their paths relative to the program's root"))
+    <*> optional (strOption (long "lang" <> metavar "LANG" <> help "Write only this language's stubs (cpp, rust, py or r)"))
+    <*> switch (long "dry-run" <> help "List the files that would be written and write nothing")
+    <*> optional (strOption (long "print" <> metavar "PATH" <> help "Print the declarations expected of the source file PATH, whether or not it exists, and write nothing"))
+    <*> optWorkspace
+    <*> optScript
+
+stubsSubcommand :: Mod CommandFields CliCommand
+stubsSubcommand =
+  command
+    "stubs"
+    (info (CmdStubs <$> makeStubsParser) (progDesc "Write stub files for the source files a program lacks"))
+
 data DumpCommand = DumpCommand
   { dumpConfig :: String
   , dumpVanilla :: Bool
   , dumpVerbose :: Int
   , dumpExpression :: Bool
+  , dumpWorkspace :: Maybe String
   , dumpScript :: String
   }
 
@@ -434,6 +476,7 @@ makeDumpParser =
     <*> optVanilla
     <*> optVerbose
     <*> optExpression
+    <*> optWorkspace
     <*> optScript
 
 data ListKind = ListModules | ListPrograms
@@ -681,6 +724,13 @@ optMakeSlurm =
     ( long "slurm"
         <> help "Dispatch remote-labeled calls as SLURM jobs in this build, whatever 'morloc init' set"
     )
+
+optWorkspace :: Parser (Maybe String)
+optWorkspace =
+  optional . strOption $
+    long "workspace"
+      <> metavar "FILE|off"
+      <> help "The workspace file whose members are read from their working trees, or off for none (default: $MORLOC_WORKSPACE, else the nearest morloc-workspace.yaml above the entry file)"
 
 optOffline :: Parser Bool
 optOffline =

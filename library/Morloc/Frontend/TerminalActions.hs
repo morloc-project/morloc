@@ -16,6 +16,7 @@ aliases are expanded in the scope of the module that declared them.
 -}
 module Morloc.Frontend.TerminalActions
   ( synthesizeTerminalActions
+  , runAfterLoad
   ) where
 
 import qualified Control.Monad.State.Strict as State
@@ -39,6 +40,7 @@ synthesizeTerminalActions ::
   DAG MVar [AliasedSymbol] ExprI -> MorlocMonad (DAG MVar [AliasedSymbol] ExprI)
 synthesizeTerminalActions dag = do
   visible <- visibleSigs dag
+  scope <- MM.getGeneralScope
   srcMap0 <- MM.gets stateSourceMap
   idx0 <- MM.gets stateCounter
   let ds0 = mkDState idx0 srcMap0
@@ -51,14 +53,16 @@ synthesizeTerminalActions dag = do
           , Desugar.dsCompanions = Map.empty
           , Desugar.dsParseSlots = Map.empty
           })
-        let sigs = Map.findWithDefault Map.empty m visible
-        node' <- Desugar.injectTerminalActionsWithSigs sigs node
+        let raw = Map.findWithDefault Map.empty m visible
+            sigs = Map.map (expandTransparentAliases scope . etype) raw
+        node' <- Desugar.injectTerminalActionsWithSigs scope sigs node
                    >>= Desugar.expandCollectE
         made <- State.gets (\st -> ModuleCommands
           { mcCompanions = Desugar.dsCompanions st
           , mcReplayPlans = Desugar.dsReplayPlans st
           , mcStreamElems = Desugar.dsStreamElems st
           , mcParseSlots = Desugar.dsParseSlots st
+          , mcActionSigs = actionSigs raw
           })
         return ((m, (node', edges)), (m, made))
   case State.runStateT (mapM finalizeModule (Map.toList dag)) ds0 of
@@ -82,15 +86,44 @@ synthesizeTerminalActions dag = do
         ws -> MM.tell ws
       return (Map.fromList (map fst results))
 
--- | For each module, the term signatures visible to it: its own, shadowing
--- those its imports export, under the names it imports them by, with each
--- type's transparent aliases expanded.
-visibleSigs :: DAG MVar [AliasedSymbol] ExprI -> MorlocMonad (Map.Map MVar (Map.Map EVar TypeU))
+-- | Run desugaring code once the program is loaded, drawing indices from
+-- the compiler's counter.
+runAfterLoad :: Desugar.D a -> MorlocMonad a
+runAfterLoad act = do
+  srcMap0 <- MM.gets stateSourceMap
+  idx0 <- MM.gets stateCounter
+  case State.runStateT act (mkDState idx0 srcMap0) of
+    Left err -> do
+      srcText <- MM.gets stateSourceText
+      let file = posFile (Desugar.pePos err)
+          err' = case Map.lookup file srcText of
+            Just txt | null (Desugar.peSourceLines err) -> err {Desugar.peSourceLines = T.lines txt}
+            _ -> err
+      MM.throwRejectedSource (posSrcLoc (Desugar.pePos err')) . pretty $ Desugar.showParseError file err'
+    Right (x, dsFinal) -> do
+      MM.setCounter (Desugar.dsExpIndex dsFinal)
+      MM.modify' (\st -> st {stateSourceMap = Desugar.dsSourceMap dsFinal})
+      return x
+
+-- | Each action's handler and its signature as written, by the command
+-- and the action's long flag.
+actionSigs :: Map.Map EVar EType -> Map.Map (EVar, T.Text) (EVar, EType)
+actionSigs sigs = Map.fromList
+  [ ((parent, wsLong w), h)
+  | (parent, et) <- Map.toList sigs
+  , ArgDocSig cmdDoc _ _ <- [edocs et]
+  , w <- docWith cmdDoc
+  , Just h <- [(,) (wsTerm w) <$> Map.lookup (wsTerm w) sigs]
+  ]
+
+-- | For each module, the term signatures visible to it, as written: its
+-- own, shadowing those its imports export, under the names it imports them
+-- by.
+visibleSigs :: DAG MVar [AliasedSymbol] ExprI -> MorlocMonad (Map.Map MVar (Map.Map EVar EType))
 visibleSigs dag = do
-  scope <- MM.getGeneralScope
   let resolve _ node children =
         let local = Map.fromList
-              [ (v, expandTransparentAliases scope (etype et))
+              [ (v, et)
               | (v, _, et) <- AST.findSignatures node ]
             imported = Map.fromList
               [ (alias, t)
@@ -127,7 +160,6 @@ mkDState idx srcMap = Desugar.DState
   , Desugar.dsModuleDoc = []
   , Desugar.dsModuleEpilogues = []
   , Desugar.dsNamespaces = Set.empty
-  , Desugar.dsDataCtors = Map.empty
   , Desugar.dsStreamElems = Map.empty
   , Desugar.dsMatchSites = Map.empty
   , Desugar.dsReplayPlans = Map.empty

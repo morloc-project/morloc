@@ -30,12 +30,17 @@ import Data.Text (Text)
 import qualified Morloc.BaseTypes as MBT
 import Morloc.CodeGenerator.Namespace
 import qualified Morloc.Data.GMap as GMap
+import Morloc.Data.Doc (pretty, render, squotes, (<+>))
 import Morloc.Data.Json (jsonArr, jsonInt, jsonObj, jsonStr)
 import qualified Morloc.Data.Text as MT
 import qualified Morloc.Monad as MM
 import qualified Morloc.TypeEval as TE
-import Morloc.Typecheck.Internal (natPositions, typeUToNatExpr, unqualify)
+import Morloc.Typecheck.Internal (apply, emptyGamma, natPositions, typeUChildren, typeUToNatExpr, unqualify)
 import qualified Morloc.Typecheck.NatSolver as NS
+
+-- | Why no constraint can be written: a state the earlier passes rule out,
+-- or a program whose dimensions cannot be checked.
+data Problem = Bug Text | Refuse Text
 
 -- | One step from a value toward the value a binding reads.
 data Step = Each | Field Int | Some
@@ -64,39 +69,59 @@ dimConstraints i = do
   name <- MM.metaName i
   inferred <- MM.gets (Map.lookup i . stateExportTypes)
   -- An export without a signature is held to the type inferred for it.
-  let ets = case GMap.lookup i sgmap of
-        GMapJust (Monomorphic (TermTypes (Just et) _ _)) -> [(etype et, enatLabels et)]
-        GMapJust (Polymorphic _ _ et) -> [(etype et, enatLabels et)]
-        _ -> [(t, Map.empty) | Just t <- [inferred]]
-  return $ concatMap (contract scope headers (maybe "" unEVar name)) ets
+  et <- case GMap.lookup i sgmap of
+    GMapJust (Monomorphic (TermTypes (Just et) _ _)) -> return (etype et, enatLabels et)
+    GMapJust (Polymorphic _ _ et) -> return (etype et, enatLabels et)
+    _ -> case inferred of
+      Just t -> return (t, Map.empty)
+      Nothing -> MM.throwCompilerBug $
+        "command" <+> pretty (maybe "" unEVar name) <+> "has neither a signature nor an inferred type"
+  case contract scope headers (maybe "" unEVar name) et of
+    Right cs -> return cs
+    Left (Bug e) -> MM.throwCompilerBug (pretty e)
+    Left (Refuse e) -> MM.throwSourcedError i ("In" <+> squotes (pretty (maybe "" unEVar name)) <> ":" <+> pretty e)
 
-contract :: Scope -> Headers -> Text -> (TypeU, Map.Map TVar Int) -> [Text]
-contract scope headers name (et, labels)
-  | null conds && null eqs && null multiples && null roots && not (any shared vars) = []
-  | otherwise =
-      [ jsonObj
-          [ ("type", jsonStr "dims")
-          , ( "value"
-            , jsonObj
-                [ ("vars", jsonArr [jsonStr (display v) | v <- allVars])
-                , ("bind", jsonArr (map bindJson binds))
-                , ("conds", jsonArr (map rootJson roots <> map condJson conds <> map eqJson eqs <> map multipleJson multiples))
-                , ("name", jsonStr name)
-                ]
-            )
-          ]
-      ]
+contract :: Scope -> Headers -> Text -> (TypeU, Map.Map TVar Int) -> Either Problem [Text]
+contract scope headers name (et, labels) = do
+  binds <- concat <$> mapM bindsOf (indexed args)
+  either (Left . Bug) return (contractOver name t labels binds)
   where
     t = snd (unqualify et)
     args = fst (uncurryU t)
     labelArgs = Map.fromList [(k, v) | (v, k) <- Map.toList labels]
-    binds =
-      concat
-        [ case Map.lookup k labelArgs of
-            Just v | intLabel a -> [Binding v k [] True Nothing Nothing]
-            _ -> lengths scope headers k [] a
-        | (k, a) <- indexed args
+    bindsOf (k, a) = case Map.lookup k labelArgs of
+      Just v | intLabel a -> return [Binding v k [] True Nothing Nothing]
+      _ -> lengths scope headers k [] a
+    -- A label of an integer argument binds a Nat or an Int; any other
+    -- binds a value no Nat position holds.
+    intLabel = integral Set.empty
+    integral seen a = case a of
+      VarU v | v `elem` [MBT.int, MBT.i8, MBT.i16, MBT.i32, MBT.i64, MBT.uint, MBT.u8, MBT.u16, MBT.u32, MBT.u64] -> True
+      _ -> case TE.evaluateStep scope a of
+        Just a' | a' /= a, Set.notMember a' seen -> integral (Set.insert a' seen) a'
+        _ -> False
+
+-- | The @dims@ constraint over the bindings of a command's arguments.
+contractOver :: Text -> TypeU -> Map.Map TVar Int -> [Binding] -> Either Text [Text]
+contractOver name t labels binds
+  | null conds && null eqs && null multiples && null roots && not (any shared vars) = return []
+  | otherwise = do
+      bindJs <- mapM bindJson binds
+      condJs <- sequence (map rootJson roots <> map condJson conds <> map eqJson eqs <> map multipleJson multiples)
+      return
+        [ jsonObj
+            [ ("type", jsonStr "dims")
+            , ( "value"
+              , jsonObj
+                  [ ("vars", jsonArr [jsonStr (display v) | v <- allVars])
+                  , ("bind", jsonArr bindJs)
+                  , ("conds", jsonArr condJs)
+                  , ("name", jsonStr name)
+                  ]
+              )
+            ]
         ]
+  where
     vars = List.nub (map bindVar binds)
     -- A length or header that is an expression with a variable no slot
     -- binds gives that expression a value, so it stands for the expression
@@ -189,7 +214,9 @@ contract scope headers name (et, labels)
         , maybe True (not . NS.isGround) eq
         , Map.notMember v labels
         ]
-    index v = maybe 0 id (List.elemIndex v allVars)
+    index v = case List.elemIndex v allVars of
+      Just j -> Right j
+      Nothing -> Left ("the dimension constraint of `" <> name <> "` refers to `" <> display v <> "`, which no argument binds")
     shared v = length [() | b <- binds, bindVar b == v] > 1
     bound e = all (`elem` allVars) (NS.freeNatVars e)
     -- Each Nat position whose variables the input binds and which is not
@@ -205,16 +232,20 @@ contract scope headers name (et, labels)
         , not (NS.nonNegativeEverywhere e)
         ]
         <> headerNats
-        <> map snd solved
+        <> map snd solvedThrough
+    -- Each solution in the input's own variables, through the solutions
+    -- taken before it.
+    solvedThrough = [(v, sub x) | (v, x) <- solved]
     divisors e = case e of
       NS.NatDiv a b -> NS.NatSub b (NS.NatLit 1) : divisors a <> divisors b
       NS.NatAdd a b -> divisors a <> divisors b
       NS.NatSub a b -> divisors a <> divisors b
       NS.NatMul a b -> divisors a <> divisors b
       _ -> []
-    bindJson b =
-      jsonObj $
-        [ ("var", jsonInt (index (bindVar b)))
+    bindJson b = do
+      j <- index (bindVar b)
+      return . jsonObj $
+        [ ("var", jsonInt j)
         , ("arg", jsonInt (bindArg b))
         , ("path", jsonArr (map (jsonStr . stepText) (bindPath b)))
         , ("of", jsonStr (if bindValue b then "value" else "length"))
@@ -222,48 +253,48 @@ contract scope headers name (et, labels)
           <> [ ("header", jsonObj [("desc", jsonStr d), ("depth", jsonInt n)])
              | Just (d, n) <- [bindHeader b]
              ]
-    eqJson (v, e) =
-      jsonObj
-        [ ("len", jsonInt (index v))
-        , ("expr", jsonArr (map jsonStr (postfix e)))
+    eqJson (v, e) = do
+      j <- index v
+      ex <- postfix e
+      return $ jsonObj
+        [ ("len", jsonInt j)
+        , ("expr", jsonArr (map jsonStr ex))
         , ("text", jsonStr (natText e))
         ]
-    rootJson (w, v, e) =
-      jsonObj
-        [ ("len", jsonInt (index w))
-        , ("root", jsonInt (index v))
-        , ("expr", jsonArr (map jsonStr (postfix (subExcept (Just (NS.NatVar w)) e))))
+    rootJson (w, v, e) = do
+      jw <- index w
+      jv <- index v
+      ex <- postfix (subExcept (Just (NS.NatVar w)) e)
+      return $ jsonObj
+        [ ("len", jsonInt jw)
+        , ("root", jsonInt jv)
+        , ("expr", jsonArr (map jsonStr ex))
         , ("text", jsonStr (natText e))
         ]
-    multipleJson (w, c, e) =
-      jsonObj
-        [ ("len", jsonInt (index w))
+    multipleJson (w, c, e) = do
+      jw <- index w
+      return $ jsonObj
+        [ ("len", jsonInt jw)
         , ("multiple", jsonInt (fromIntegral c))
         , ("expr", jsonArr [])
         , ("text", jsonStr (natText e))
         ]
-    condJson e =
-      jsonObj
-        [ ("expr", jsonArr (map jsonStr (postfix e)))
-        , ("text", jsonStr (maybe (natText e) display (lookup e [(x, v) | (v, x) <- solved])))
+    condJson e = do
+      ex <- postfix e
+      return $ jsonObj
+        [ ("expr", jsonArr (map jsonStr ex))
+        , ("text", jsonStr (maybe (natText e) display (lookup e [(x, v) | (v, x) <- solvedThrough])))
         ]
+    postfix :: NS.NatExpr -> Either Text [Text]
     postfix e = case e of
-      NS.NatLit n -> [MT.show' n]
-      NS.NatVar v -> ["v" <> MT.show' (index v)]
-      NS.IntVar v -> ["v" <> MT.show' (index v)]
-      NS.NatAdd a b -> postfix a <> postfix b <> ["+"]
-      NS.NatSub a b -> postfix a <> postfix b <> ["-"]
-      NS.NatMul a b -> postfix a <> postfix b <> ["*"]
-      NS.NatDiv a b -> postfix a <> postfix b <> ["/"]
-    -- A label of an integer argument binds a Nat or an Int; any other
-    -- binds a value no Nat position holds.
-    intLabel = integral (8 :: Int)
-    integral 0 _ = False
-    integral fuel a = case a of
-      VarU v | v `elem` [MBT.int, MBT.i8, MBT.i16, MBT.i32, MBT.i64, MBT.uint, MBT.u8, MBT.u16, MBT.u32, MBT.u64] -> True
-      _ -> case TE.evaluateStep scope a of
-        Just a' | a' /= a -> integral (fuel - 1) a'
-        _ -> False
+      NS.NatLit n -> return [MT.show' n]
+      NS.NatVar v -> (\j -> ["v" <> MT.show' j]) <$> index v
+      NS.IntVar v -> (\j -> ["v" <> MT.show' j]) <$> index v
+      NS.NatAdd x y -> op "+" x y
+      NS.NatSub x y -> op "-" x y
+      NS.NatMul x y -> op "*" x y
+      NS.NatDiv x y -> op "/" x y
+    op o x y = (\px py -> px <> py <> [o]) <$> postfix x <*> postfix y
 
 -- | A variable as the signature writes it. One that stands for an
 -- expression is named for it.
@@ -352,45 +383,157 @@ type Headers = Map.Map TVar [(TVar, [Int])]
 -- | The Vector lengths and header values a value of a type binds, by path
 -- from the value. A literal length is left to the decoders; a literal
 -- header value is not, since no decoder reads it.
-lengths :: Scope -> Headers -> Int -> [Step] -> TypeU -> [Binding]
-lengths scope headers = go (8 :: Int)
+lengths :: Scope -> Headers -> Int -> [Step] -> TypeU -> Either Problem [Binding]
+lengths scope headers = go (Set.empty, Set.empty, Set.empty)
   where
-    go 0 _ _ _ = []
-    go fuel k path t = case t of
+    -- The first set holds the recursive type names being unfolded on the
+    -- way to this type; the second, the abstract instances already walked;
+    -- the third, the arguments whose need for a check is being decided.
+    go st k path t = case t of
       AppU (VarU v) [n, a]
-        | v == MBT.vector ->
-            lengthOf k path n
-              <> go fuel k (path <> [Each]) a
+        | v == MBT.vector -> (<>) <$> lengthOf k path n <*> go st k (path <> [Each]) a
       AppU (VarU v) [a]
-        | v == MBT.list -> go fuel k (path <> [Each]) a
+        | v == MBT.list -> go st k (path <> [Each]) a
       AppU (VarU v) ts
-        | v == MBT.tuple (length ts) -> concat [go fuel k (path <> [Field j]) x | (j, x) <- indexed ts]
+        | v == MBT.tuple (length ts) -> concat <$> sequence [go st k (path <> [Field j]) x | (j, x) <- indexed ts]
       AppU (VarU v) [n, _]
         | MBT.isTableVar v -> rowsOf k path n
-      NamU _ _ _ rs -> concat [go fuel k (path <> [Field j]) x | (j, (_, x)) <- indexed rs]
-      OptionalU a -> go fuel k (path <> [Some]) a
-      _ -> case representation scope headers t of
-        Just (hs, body) -> concatMap (header k path) hs <> go (fuel - 1) k path body
-        Nothing -> case TE.evaluateStep scope t of
-          Just t' | t' /= t -> go (fuel - 1) k path t'
-          _ -> []
+      NamU _ _ _ rs -> concat <$> sequence [go st k (path <> [Field j]) x | (j, (_, x)) <- indexed rs]
+      OptionalU a -> go st k (path <> [Some]) a
+      _ -> case [v | Just v <- [TE.headName t], recursive v] of
+        [v] | Set.member v (names st) -> reenter st v k path t
+        named -> unfold (withNames (Set.union (names st) (Set.fromList named)) st) k path t
+    unfold st k path t = case representation scope headers t of
+      Just (hs, body) -> (<>) <$> (concat <$> mapM (header k path) hs) <*> go st k path body
+      Nothing -> case TE.evaluateStep scope t of
+        Just t' | t' /= t -> go st k path t'
+        _ -> return []
+    -- A recursive type met again inside itself repeats at every depth, where
+    -- no binding path reaches, so it is accepted only if nothing below this
+    -- depth binds anything: then whatever it holds the decoders check. Each
+    -- argument is replaced by a stand-in of its kind that holds a check
+    -- exactly when the argument does, and the instance is walked as any
+    -- other type.
+    reenter st v k path t = do
+      inst <- abstract st v t
+      if Set.member inst (walked st)
+        then return []
+        else case unfold (withWalked (Set.insert inst (walked st)) st) k path inst of
+          Right [] -> return []
+          Right _ -> refuse t
+          Left (Refuse _) -> refuse t
+          Left e -> Left e
+    abstract st v t = case (t, Map.findWithDefault [] v scope) of
+      (AppU h args, (ps, _, _, _, _) : _)
+        | Just kinds <- mapM paramKind ps
+        , Just pairs <- zipExact kinds args ->
+            AppU h <$> mapM (uncurry (standIn st v)) pairs
+      (VarU _, _) -> return t
+      _ -> refuse t
+    paramKind p = case p of
+      Left (_, kind) -> Just kind
+      Right _ -> Nothing
+    standIn st v kind x = case kind of
+      KindType
+        | headParam v -> if reaches dimensioned [x] then refuse x else return x
+        | otherwise -> (\c -> if c then AppU (VarU MBT.vector) [NatVarU checked, VarU MBT.int] else VarU MBT.int) <$> holds st kind x
+      KindNat -> (\c -> if c then NatVarU checked else NatLitU 0) <$> holds st kind x
+      KindInt -> (\c -> if c then IntVarU checked else NatLitU 0) <$> holds st kind x
+      _ -> if reaches dimensioned [x] || hasSize x then refuse x else return x
+    checked = TV "#checked"
+    -- Whether a value of the type, or a Nat position holding the argument,
+    -- needs a binding.
+    --
+    -- An argument met again while its own need is being decided adds
+    -- nothing: whatever a check below it needs, the first visit reaches
+    -- by a shorter path.
+    holds st kind x = case kind of
+      KindType
+        | Set.member x (deciding st) -> return False
+        | otherwise -> needs (go (Set.empty, Set.empty, Set.insert x (deciding st)) 0 [] x)
+      _ -> needs (lengthOf 0 [] x)
+    needs r = case r of
+      Right [] -> return False
+      Right _ -> return True
+      Left (Refuse _) -> return True
+      Left e -> Left e
+    names (a, _, _) = a
+    walked (_, b, _) = b
+    deciding (_, _, c) = c
+    withNames a (_, b, c) = (a, b, c)
+    withWalked b (a, _, c) = (a, b, c)
+    -- Whether a definition of the name applies one of its Type parameters
+    -- to arguments, which a stand-in cannot.
+    headParam v = or
+      [ applied [p | Left (p, _) <- ps] body
+      | (ps, body, _, _, _) <- Map.findWithDefault [] v scope
+      ]
+    applied params x = case x of
+      AppU (VarU p) ts -> p `elem` params || any (applied params) ts
+      AppU h ts -> any (applied params) (h : ts)
+      _ -> any (applied params) (typeUChildren x)
+    refuse t = Left . Refuse $
+      "the dimensions of " <> render (pretty t) <> " cannot be checked: the type is"
+        <> " recursive, so a length or header value inside it lies at no fixed depth"
+    dimensioned w = w == MBT.vector || Map.member w headers || MBT.isTableVar w
+    -- Whether a type name's definition reaches the name again.
+    recursive v = reaches (== v) (bodiesOf v)
+    -- Whether a definition reached from these types names a type the test
+    -- picks out.
+    reaches p xs0 = reach Set.empty xs0
+      where
+        reach _ [] = False
+        reach vis (x : xs) = case x of
+          VarU w
+            | p w -> True
+            | Set.member w vis -> reach vis xs
+            | otherwise -> reach (Set.insert w vis) (bodiesOf w <> xs)
+          AppU h ts -> reach vis (h : ts <> xs)
+          _ -> reach vis (typeUChildren x <> xs)
+    bodiesOf w = [b | (_, b, _, _, _) <- Map.findWithDefault [] w scope]
     header k path (desc, fields, n) =
       let at = path <> map Field fields
           h = Just (desc, length fields)
        in case n of
-            NatVarU v -> [Binding v k at True Nothing h]
-            IntVarU v -> [Binding v k at True Nothing h]
-            _ -> case typeUToNatExpr n of
-              Just e -> [Binding (synthetic k at e) k at True (Just e) h]
-              Nothing -> []
+            NatVarU v -> return [Binding v k at True Nothing h]
+            IntVarU v -> return [Binding v k at True Nothing h]
+            VoidU _ -> return []
+            _ -> do
+              e <- natExpr ("the " <> desc) n
+              return [Binding (synthetic k at e) k at True (Just e) h]
     -- No decoder reads a table's row count, so a literal one is checked
     -- here too.
-    rowsOf k path n = case typeUToNatExpr n of
-      Just e | NS.isGround e -> [Binding (synthetic k path e) k path False (Just e) Nothing]
-      _ -> lengthOf k path n
+    -- A Nat position with its aliases and ground sizes reduced. A literal
+    -- length that only reduction reveals is checked here too, since the
+    -- decoders read the type as written.
+    reduced n = unlabel (apply emptyGamma (either (const n) id (TE.evaluateType scope n)))
+    unlabel x = case x of
+      LabeledU _ y -> unlabel y
+      OpU op ys -> OpU op (map unlabel ys)
+      _ -> x
+    natExpr what n = case typeUToNatExpr (reduced n) of
+      Just e -> return e
+      Nothing
+        | hasSize (reduced n) -> Left . Refuse $
+            what <> " is " <> render (pretty n) <> ", which counts the fields of a row"
+              <> " that is not known until the command runs; its run-time check cannot read it"
+        | otherwise -> Left . Bug $ what <> " holds " <> render (pretty n) <> ", which is not a Nat expression"
+    hasSize x = case x of
+      SizeU _ -> True
+      _ -> any hasSize (typeUChildren x)
+    rowsOf k path n = case n of
+      NatVarU _ -> lengthOf k path n
+      IntVarU _ -> lengthOf k path n
+      VoidU _ -> return []
+      _ -> do
+        e <- natExpr "a row count" n
+        return [Binding (synthetic k path e) k path False (Just e) Nothing]
     lengthOf k path n = case n of
-      NatVarU v -> [Binding v k path False Nothing Nothing]
-      IntVarU v -> [Binding v k path False Nothing Nothing]
-      _ -> case typeUToNatExpr n of
-        Just e | not (NS.isGround e) -> [Binding (synthetic k path e) k path False (Just e) Nothing]
-        _ -> []
+      NatVarU v -> return [Binding v k path False Nothing Nothing]
+      IntVarU v -> return [Binding v k path False Nothing Nothing]
+      VoidU _ -> return []
+      _ -> do
+        e <- natExpr "a length" n
+        return $ if NS.isGround e && reduced n == n
+          then []
+          else [Binding (synthetic k path e) k path False (Just e) Nothing]

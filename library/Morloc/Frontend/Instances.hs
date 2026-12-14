@@ -44,6 +44,8 @@ module Morloc.Frontend.Instances
   , superClosure
   , sameConstraint
   , resolveArg
+  , argMethodLacking
+  , isGroundType
   , resolvePackable
   , packableWireForm
   , packableClass
@@ -84,7 +86,7 @@ import Morloc.Namespace.Expr
 import Morloc.Namespace.Prim
 import Morloc.Namespace.State (Gamma)
 import Morloc.Namespace.Type
-import Morloc.Typecheck.Internal (Applicable (..), instanceArgHead, instantiateAll, natPositionExpr, renameWithMap, subtype, traverseTypeUChildren)
+import Morloc.Typecheck.Internal (Applicable (..), headTVar, instanceArgHead, instantiateAll, natPositionExpr, renameWithMap, subtype, traverseTypeUChildren, unqualify)
 import qualified Morloc.Typecheck.NatSolver as NS
 import qualified Morloc.TypeEval as TE
 
@@ -113,6 +115,9 @@ data ResolveError
     -- are unknown: the others may match once they are instantiated.
     Overlapping Constraint (Maybe InstanceKey) [InstanceKey]
   | NotAClass Constraint
+  | -- | A class the compiler calls a method of, at a value it brackets or
+    -- maps, that declares no such method, or one with too few inputs.
+    ClassLacksMethod ClassName EVar
   deriving (Show, Eq, Ord)
 
 data MissingMethod
@@ -382,7 +387,7 @@ resolveClosed policy scope env closure = go []
               others = [x | x <- instanceDecls env (ikClass (idKey d)), idKey x /= idKey d]
               unifies x =
                 let (vs, hs) = ikHead (idKey x)
-                 in length hs == length useFlex && isJust (unifyU (vs <> openNames) (tuple hs) (tuple useFlex))
+                 in length hs == length useFlex && mayUnify (vs <> openNames) (tuple hs) (tuple useFlex)
            in and [generalizes True (selectionPattern fundeps (idKey x)) selected | x <- others, unifies x]
 
     -- The other instances that could match the use at some value of the
@@ -411,7 +416,7 @@ resolveClosed policy scope env closure = go []
         unifiesAt t =
           let useFlex = map (nominal recordNames . flexExist) (untuple t)
               flex = vs <> concatMap openVars useFlex <> Set.toList (policySkolems policy)
-           in length hs == length useFlex && isJust (unifyU flex (tuple hs) (tuple useFlex))
+           in length hs == length useFlex && mayUnify flex (tuple hs) (tuple useFlex)
 
     -- A type and each reduction of its aliases, as selection walks them.
     aliasLinks t0 = walk (Map.size scope + depth t0 + 1) t0
@@ -435,18 +440,51 @@ rigidNatVoid t = case t of
   NatVoidU -> NatVarU (TV "#erased")
   _ -> mapChildrenU rigidNatVoid t
 
--- | The class constraint a method makes of a value at the given input.
-argConstraint :: Scope -> Gamma -> InstanceEnv -> ArgMethod -> TypeU -> Maybe Constraint
-argConstraint scope g0 env (ArgMethod cls method pos) arg = do
-  ci <- Map.lookup cls (ieClasses env)
-  et <- Map.lookup method (ciMethods ci)
-  let (g1, t1, rw) = renameWithMap g0 (etype et)
-      (g2, inst, body) = instantiateAll g1 t1
-  input <- case body of
-    FunU ins _ -> listToMaybe (drop pos ins)
-    _ -> Nothing
-  g3 <- either (const Nothing) Just (subtype scope input (nominal (declaredRecordNames scope) arg) g2)
-  return (Constraint cls [apply g3 (inst (rw (VarU v))) | v <- ciVars ci])
+-- | Whether the method's class is declared with an instance at the value's
+-- head, and lacks the method or its input.
+argMethodLacking :: Scope -> InstanceEnv -> ArgMethod -> TypeU -> Bool
+argMethodLacking scope env (ArgMethod cls method pos) arg = case Map.lookup cls (ieClasses env) of
+  Nothing -> False
+  Just ci -> headed && case Map.lookup method (ciMethods ci) of
+    Nothing -> True
+    Just et -> case snd (unqualify (either (const (etype et)) id (TE.evaluateType scope (etype et)))) of
+      FunU ins _ -> length ins <= pos
+      _ -> False
+  where
+    headed =
+      not (hasOpenVars arg)
+        && or
+          [ (isJust (headTVar arg) && headTVar h == headTVar arg) || unifies vs h (unlabel arg)
+          | d <- instanceDecls env cls
+          , let (vs, hs) = ikHead (idKey d)
+          , h <- hs
+          ]
+    unifies vs a b = case unifyDecide vs a b of
+      Unified _ -> True
+      _ -> False
+    unlabel (LabeledU _ x) = unlabel x
+    unlabel x = x
+
+-- | The class constraint a method makes of a value at the given input:
+-- Nothing where no class of that name is declared or the value does not fit
+-- the input, an error where the class has an instance at the value's head
+-- but lacks the method or its input.
+argConstraint :: Scope -> Gamma -> InstanceEnv -> ArgMethod -> TypeU -> Either ResolveError (Maybe Constraint)
+argConstraint scope g0 env am@(ArgMethod cls method pos) arg
+  | argMethodLacking scope env am arg = Left (ClassLacksMethod cls method)
+  | otherwise = Right $ do
+      ci <- Map.lookup cls (ieClasses env)
+      et <- Map.lookup method (ciMethods ci)
+      let mtype = case snd (unqualify (etype et)) of
+            FunU _ _ -> etype et
+            _ -> either (const (etype et)) id (TE.evaluateType scope (etype et))
+          (g1, t1, rw) = renameWithMap g0 mtype
+          (g2, inst, body) = instantiateAll g1 t1
+      input <- case body of
+        FunU ins _ -> listToMaybe (drop pos ins)
+        _ -> Nothing
+      g3 <- either (const Nothing) Just (subtype scope input (nominal (declaredRecordNames scope) arg) g2)
+      return (Constraint cls [apply g3 (inst (rw (VarU v))) | v <- ciVars ci])
 
 -- | The instance serving a value the compiler itself calls a method on, with
 -- no use site for it to be a use of: the first class that has an instance at
@@ -460,11 +498,16 @@ resolveArg scope g0 env methods arg = case methods of
   where
     links _ rest [] = resolveArg scope g0 env rest arg
     links m rest (t : ts) = case argConstraint scope g0 env m t of
-      Nothing -> links m rest ts
-      Just c -> case resolve usePolicy scope env [] c of
-        Right ev -> Right (Just ev)
-        Left (NoInstance _ _) -> links m rest ts
-        Left e -> Left e
+      Left e@(ClassLacksMethod _ _) -> case resolveArg scope g0 env rest arg of
+        Right Nothing -> Left e
+        other -> other
+      Left e -> Left e
+      Right mc -> case mc of
+        Nothing -> links m rest ts
+        Just c -> case resolve usePolicy scope env [] c of
+          Right ev -> Right (Just ev)
+          Left (NoInstance _ _) -> links m rest ts
+          Left e -> Left e
 
 packableClass :: ClassName
 packableClass = ClassName "Packable"
@@ -490,15 +533,19 @@ fixedForms t = case fixOpenVars (Constraint packableClass [t]) of
     pairs a b = concat (zipPrefixWith pairs (childrenU a) (childrenU b))
     zipPrefixWith g xs ys = [g x y | (x, y) <- zipPrefix xs ys]
 
--- | The form a type packs to, by its own head's instance (CLS-20).
-packableWireForm :: Scope -> InstanceEnv -> TypeU -> Maybe TypeU
+-- | The form a type packs to, by its own head's instance (CLS-20). An error
+-- when several instances match and none is selected; otherwise Nothing when
+-- no instance gives it.
+packableWireForm :: Scope -> InstanceEnv -> TypeU -> Either ResolveError (Maybe TypeU)
 packableWireForm scope env t = case resolvePackable scope env t of
   Right (EvInstance key@(InstanceKey _ (vs, w : _)) tys _, fixed)
     | Just inst <- zipExact vs tys
     , Just h <- keyPackedHead key
     , extractKey h == extractKey t ->
-        Just (substituteAll fixed (substituteAll (Map.fromList inst) w))
-  _ -> Nothing
+        Right (Just (substituteAll fixed (substituteAll (Map.fromList inst) w)))
+  Left e@(Ambiguous _ _) -> Left e
+  Left e@(Overlapping {}) -> Left e
+  _ -> Right Nothing
 
 -- | The type a Packable instance packs, quantified over its variables.
 keyPackedHead :: InstanceKey -> Maybe TypeU
@@ -593,6 +640,11 @@ agree flex a b = case unifyU (flex <> map fst held) a' b' of
          in NS.solveNatFixing fixed ex ey /= Left NS.Contradiction
       _ -> x == NatVoidU || y == NatVoidU
 
+-- | Whether two types may have a common instance: they unify, or the
+-- unifier cannot tell that they do not.
+mayUnify :: [TVar] -> TypeU -> TypeU -> Bool
+mayUnify flex a b = unifyDecide flex a b /= Apart
+
 -- | The head positions that select, quantified, for specificity.
 selectionPattern :: [Int] -> InstanceKey -> TypeU
 selectionPattern fundeps (InstanceKey _ (vs, hs)) =
@@ -660,6 +712,11 @@ openVars t = here <> concatMap openVars (childrenU t)
       VarU v | generated v -> [v]
       _ -> []
 
+-- | Whether a type holds no variable: neither one nothing fixed nor a
+-- signature's.
+isGroundType :: TypeU -> Bool
+isGroundType t = not (hasOpenVars t) && not (any (isTypeVariableName . unTVar . fst) (varForms t))
+
 -- | Whether a type holds a Type variable nothing fixed.
 hasOpenVars :: TypeU -> Bool
 hasOpenVars = not . null . openVars
@@ -709,7 +766,7 @@ couldMatch scope env (Constraint cls args0)
     fuel = Map.size scope + depth (tuple args0) + 1
     unifies t d =
       let (vs, hs) = ikHead (idKey d)
-       in isJust (unifyU (vs <> open) (tuple hs) t)
+       in mayUnify (vs <> open) (tuple hs) t
     walk n t
       | any (unifies t) decls = True
       | n <= 0 = False
@@ -816,6 +873,9 @@ explainResolveError pc e = case e of
       <+> hsep (punctuate "," (map (pc . keyConstraint) ks))
       <+> "may match once they are known. Add the constraint to the signature"
   NotAClass c -> pc c <+> "is not a class constraint"
+  ClassLacksMethod cls m ->
+    "the class" <+> pretty cls <+> "here declares no method" <+> squotes (pretty m)
+      <+> "taking this value, which the compiler calls on it; a class of this name must declare it"
 
 -- | An existential carrying part of a tuple or record: it is not one type a
 -- variable can stand for.

@@ -47,6 +47,9 @@ ground = RecGround
 tailv :: Text -> RecSeg
 tailv = RecTail . TV
 
+less :: Text -> [Text] -> RecSeg
+less v = RecLess (TV v)
+
 recSolverTests :: TestTree
 recSolverTests =
   testGroup
@@ -78,9 +81,9 @@ recSolverTests =
         , testCase "l + {f} + r keeps the variable on each side" $
             segsOf (RecUnion (var "l") (RecUnion (row [("f", tInt)]) (var "r")))
               @?= Right [tailv "l", ground [("f", tInt)], tailv "r"]
-        , testCase "(r - f) + {f} is setCol's schema, variable first" $
+        , testCase "(r - f) + {f} keeps f removed from r" $
             segsOf (RecUnion (RecDiff (var "r") ["f"]) (row [("f", tStr)]))
-              @?= Right [tailv "r", ground [("f", tStr)]]
+              @?= Right [less "r" ["f"], ground [("f", tStr)]]
         , testCase "adjacent ground runs are merged into one segment" $
             segsOf (RecUnion (row [("a", tStr)]) (row [("b", tInt)]))
               @?= Right [ground [("a", tStr), ("b", tInt)]]
@@ -138,6 +141,14 @@ recSolverTests =
             assertContradiction
               (subsOf (RecUnion (row [("b", tInt)]) (var "r"))
                         (row [("a", tStr), ("b", tInt)]))
+        , testCase "a variable linked twice links both partners" $
+            let side a b = RecUnion (var a) (RecUnion (row [("g", tInt)]) (var b))
+                look subs v = Map.findWithDefault (var v) (TV v) subs
+             in case subsOf (side "l" "r") (side "x" "x") of
+                  Right subs ->
+                    assertBool ("l and r are not linked: " <> show subs)
+                      (look subs "l" == look subs "r" && look subs "x" == look subs "l")
+                  Left e -> assertFailure (show e)
         , testCase "two adjacent row variables defer" $
             subsOf (RecUnion (var "r1") (var "r2"))
                      (row [("a", tStr), ("b", tInt)])
@@ -197,6 +208,29 @@ recSolverTests =
               @?= Right [ground [("c", tReal), ("a", tStr)]]
         , testCase "dropping every field leaves no segment" $
             segsOf (RecDiff (row [("a", tStr)]) ["a"]) @?= Right []
+        , testCase "a key dropped from a row variable is kept as removed" $
+            segsOf (RecDiff (var "r") ["k"]) @?= Right [less "r" ["k"]]
+        , testCase "keys dropped twice from a variable are merged" $
+            segsOf (RecDiff (RecDiff (var "r") ["k"]) ["a", "k"]) @?= Right [less "r" ["a", "k"]]
+        , testCase "a key dropped beside two variables defers: either may hold it" $
+            segsOf (RecDiff (RecUnion (var "l") (var "r")) ["k"]) @?= Left RecDeferred
+        , testCase "r - [k] solves against itself" $
+            subsOf (RecDiff (var "r") ["k"]) (RecDiff (var "r") ["k"]) @?= Right Map.empty
+        , testCase "(r - [f]) + {f} solves against itself" $
+            subsOf (RecUnion (RecDiff (var "r") ["f"]) (row [("f", tStr)]))
+                   (RecUnion (RecDiff (var "r") ["f"]) (row [("f", tStr)]))
+              @?= Right Map.empty
+        , testCase "r - [k] against a known row holding k is a contradiction" $
+            assertContradiction (subsOf (RecDiff (var "r") ["k"]) (row [("k", tInt)]))
+        , testCase "(r - [f]) + {f} against {a, f} defers: r may be {a} or {a, f}" $
+            subsOf (RecUnion (RecDiff (var "r") ["f"]) (row [("f", tStr)]))
+                   (row [("a", tInt), ("f", tStr)])
+              @?= Left RecDeferred
+        , testCase "r - [k] does not solve against r" $
+            subsOf (RecDiff (var "r") ["k"]) (var "r") @?= Left RecDeferred
+        , testCase "a key found in the ground block is dropped there, beside a variable" $
+            segsOf (RecDiff (RecUnion (row [("k", tInt)]) (var "r")) ["k"])
+              @?= Right [tailv "r"]
         ]
     , testGroup
         "intersection keeps the order of the left operand"

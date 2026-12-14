@@ -1,0 +1,28 @@
+"Happy 30th birthday Weena"
+[1,2]
+root-word: names bday
+root-word: names argument 1
+root-word: names Int
+root-word: names ggg
+nested: names .[1][1][1]
+nested: names "x"
+nested: names [(Int, [Real])]
+nested: names ^^^
+nested-word: names .[1][1][1]
+nested-word: names abc
+unclosed: names ^
+file: names rec.json
+file: names line 3
+file: names .ages[1]
+file: names "x"
+stdin: names stdin
+stdin: names line 3
+stdin: names .ages[1]
+missing-field: names ages
+array-form: names .[2][0][1]
+array-form: names tags
+enum: names Red
+enum: names Purple
+option: names --age
+option: names 1.5
+option: names Int

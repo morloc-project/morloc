@@ -1,0 +1,18 @@
+-- The --debug frames of g and f record the same list [1,2,3] as their
+-- argument, stored as one content-addressed file.
+module main (f)
+
+import root-py
+import root-cpp
+
+source Cpp from "lib.hpp" ("boom")
+source Py from "lib.py" ("idpy")
+
+boom :: ([Int], Int) -> Int
+idpy :: [Int] -> [Int]
+
+g :: [Int] -> Int
+g xs = boom (xs, 1)
+
+f :: [Int] -> Int
+f xs = g (idpy xs)

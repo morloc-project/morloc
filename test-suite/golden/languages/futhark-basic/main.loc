@@ -1,4 +1,4 @@
-module main (mmSum, vScaledSum)
+module futhark-basic (mmSum, vScaledSum)
 
 import root
 import root-cpp

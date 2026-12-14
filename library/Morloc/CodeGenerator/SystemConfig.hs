@@ -13,8 +13,7 @@ compiling @libmorloc.so@, building the static nexus binary, and running
 per-language @init.sh@ scripts to compile language extensions.
 -}
 module Morloc.CodeGenerator.SystemConfig
-  ( configure
-  , configureAll
+  ( configureAll
   , withInitLock
   , pathIsWithin
   , Incoherence (..)
@@ -84,9 +83,6 @@ import Control.Applicative ((<|>))
 import System.Timeout (timeout)
 import Morloc.Data.PoolHash (hashText)
 import Morloc.Data.Json (jsonArr, jsonBool, jsonInt, jsonObj, jsonStr)
-
-configure :: [AnnoS (Indexed Type) One (Indexed Lang)] -> MorlocMonad ()
-configure _ = return ()
 
 configureAll :: Bool -> OverwriteProtocol -> Bool -> Bool -> Config -> IO Bool
 configureAll verbose force slurmSupport sanitize config = do

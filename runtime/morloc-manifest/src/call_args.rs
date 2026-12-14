@@ -31,17 +31,14 @@ pub enum CallArg {
 /// positional that may be read from stdin is required there (IFACE-3).
 pub fn required_off_cli(arg: &Arg) -> bool {
     match arg {
-        Arg::Positional { schema, stdin, .. } => *stdin || !schema_is_optional(schema.as_deref()),
+        Arg::Positional { stdin, .. } => *stdin || !schema_is_optional(arg.schema_root().map(|r| r.tree())),
         Arg::Alt { required, .. } => *required,
         Arg::Optional { .. } | Arg::Flag { .. } | Arg::Group { .. } => false,
     }
 }
 
-pub fn schema_is_optional(schema: Option<&str>) -> bool {
-    use morloc_runtime_types::schema::{parse_schema, SerialType};
-    schema
-        .and_then(|s| parse_schema(s).ok())
-        .is_some_and(|p| p.serial_type == SerialType::Optional)
+pub fn schema_is_optional(schema: Option<&morloc_runtime_types::schema::Schema>) -> bool {
+    schema.is_some_and(|p| p.serial_type == morloc_runtime_types::schema::SerialType::Optional)
 }
 
 /// The value of a flag left out: its declared default, false when none.
@@ -205,25 +202,20 @@ fn omitted(arg: &Arg) -> Result<CallArg, String> {
             unshaped(if flag_default(default_val.as_deref()) { "true" } else { "false" })
         }
         Arg::Optional { default_val: Some(d), .. } => {
-            let schema = arg.schema_str().unwrap_or("");
-            let is_float = morloc_runtime_types::schema::parse_schema(schema)
-                .is_ok_and(|s| cli_value::is_float_scalar(&s));
+            let is_float = cli_value::is_float_scalar(arg.root()?.tree());
             let raw = if is_float {
                 cli_value::maybe_float_special_to_json(d).unwrap_or_else(|| d.clone())
             } else {
                 d.clone()
             };
-            let shape = ArgShape::from_arg(arg);
-            let text = cli_value::shape_argv(raw, shape.as_ref())
-                .map_err(|e| format!("the default of '{}': {}", arg.key(), e))?;
-            let shape = shape.as_ref().and_then(|sh| {
+            let shape = ArgShape::from_arg(arg).as_ref().and_then(|sh| {
                 cli_value::shaped_dispatch_codes(sh).map(|(source, form)| Shape {
                     source,
                     form,
                     list_config: cli_value::build_list_config_json(sh),
                 })
             });
-            CallArg::Value { text, shape, supplied: false }
+            CallArg::Value { text: raw, shape, supplied: false }
         }
         Arg::Alt { default_val: Some(d), .. } => unshaped(d),
         _ => unshaped("null"),
@@ -244,8 +236,9 @@ fn bool_text(key: &str, v: &RawValue) -> Result<String, String> {
 /// Where the first NUL inside a string of the call's arguments is, as
 /// `args[i]` and a path into the value. A supplied argument is JSON and must
 /// scan; a default may be a bare word, which cannot hold a NUL, and is
-/// skipped when it does not scan, as on the command line.
-pub fn first_null(args: &[CallArg]) -> Result<Option<String>, String> {
+/// skipped when it does not scan, as on the command line. An argument of
+/// `cmd` that may hold a NUL symbol is skipped (`holds_nul_symbol`).
+pub fn first_null(cmd: &Command, args: &[CallArg]) -> Result<Option<String>, String> {
     use morloc_runtime_types::null_check::first_null_in_json_text;
     let scan = |text: &str, strict: bool| match first_null_in_json_text(text) {
         Ok(p) => Ok(p),
@@ -253,6 +246,11 @@ pub fn first_null(args: &[CallArg]) -> Result<Option<String>, String> {
         Err(e) => Err(e),
     };
     for (i, arg) in args.iter().enumerate() {
+        if cmd.args.get(i).and_then(|a| a.schema_root()).is_some_and(|r| {
+            morloc_runtime_types::null_check::holds_nul_symbol(r.tree())
+        }) {
+            continue;
+        }
         let found = match arg {
             CallArg::Value { text, supplied, .. } => scan(text, *supplied)?,
             CallArg::Group { bundle, fields, defaults } => {
@@ -387,17 +385,26 @@ mod tests {
 
     #[test]
     fn a_nul_is_found_in_what_was_given_and_a_bare_default_is_skipped() {
+        let none = cmd("");
         let given = vec![value("\"a\\u0000\"", true)];
-        assert!(first_null(&given).unwrap().unwrap().starts_with("args[0]"));
-        assert_eq!(first_null(&[value("plain words", false)]), Ok(None));
-        assert!(first_null(&[value("plain words", true)]).is_err());
+        assert!(first_null(&none, &given).unwrap().unwrap().starts_with("args[0]"));
+        assert_eq!(first_null(&none, &[value("plain words", false)]), Ok(None));
+        assert!(first_null(&none, &[value("plain words", true)]).is_err());
         let group = CallArg::Group { bundle: None, fields: vec![Some("\"\\u0000\"".into())], defaults: vec![None] };
-        assert!(first_null(&[value("1", true), group]).unwrap().unwrap().starts_with("args[1]"));
+        assert!(first_null(&none, &[value("1", true), group]).unwrap().unwrap().starts_with("args[1]"));
     }
 
     #[test]
-    fn a_default_the_program_cannot_read_is_not_the_callers_fault() {
-        let c = cmd(r#"{"kind":"opt","key":"dna","schema":"au1","long":"dna","default":"\\q","source":"inline","form":"bytes"}"#);
+    fn a_nul_symbol_of_an_alphabet_is_not_a_nul_in_a_string() {
+        let c = cmd(r#"{"kind":"pos","key":"_1","schema":"aA2%00a"},{"kind":"pos","key":"_2","schema":"s"}"#);
+        let alpha = value("\"\\u0000a\"", true);
+        assert_eq!(first_null(&c, &[alpha.clone(), value("\"b\"", true)]), Ok(None));
+        assert!(first_null(&c, &[alpha, value("\"\\u0000\"", true)]).unwrap().unwrap().starts_with("args[1]"));
+    }
+
+    #[test]
+    fn a_schema_that_does_not_parse_fails_the_default_not_the_caller() {
+        let c = cmd(r#"{"kind":"opt","key":"dna","schema":"zz","long":"dna","default":"1"}"#);
         assert!(matches!(resolve(&c, None), Err(ResolveError::Default(_))));
     }
 }

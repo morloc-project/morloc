@@ -24,6 +24,7 @@ import qualified Data.Text as MT
 import Test.Tasty (TestTree, localOption, mkTimeout, testGroup)
 import Test.Tasty.HUnit
 import Types.Common
+import Spec.Common (rejectSaying)
 
 unitTypeTests :: TestTree
 unitTypeTests =
@@ -31,7 +32,84 @@ unitTypeTests =
     testGroup
       "Typechecker unit tests"
       -- instantiating a data type's parameters
-      [ -- programs that reach a positional pairing with lists of different
+      [ -- a user class named for one a bracket calls must declare the method;
+        -- the refusal must name the missing method, which is what these check
+        rejectSaying "a user class named Indexable without the method a bracket step calls"
+          "'__access_index__' of the class Indexable"
+          [r|
+        module main (run)
+        newtype Bag a = List a
+        class Indexable f where
+          getIt :: Int -> f a -> a
+        instance Indexable Bag
+        run :: Bag Int -> Int
+        run xs = .[0] xs
+        |]
+      , rejectSaying "a user class named Functor without the map a bracket chain calls"
+          "declares no method 'map'"
+          [r|
+        module main (run)
+        record R where
+          x :: Int
+        class Functor f where
+          fmap :: (a -> b) -> f a -> f b
+        instance Functor List
+        run :: [R] -> [Int]
+        run xs = .[:].x xs
+        |]
+      , rejectSaying "a user class named IndexLike at an optional head without its method"
+          "declares no method '__to_index__'"
+          [r|
+        module main (run)
+        class Sliceable f where
+          __get_slice__ :: ?I64 -> ?I64 -> ?I64 -> f a -> f a
+        class IndexLike a where
+          other :: a -> Int
+        instance Sliceable List
+        instance IndexLike (?I64)
+        run :: I64 -> [Int] -> [Int]
+        run i xs = .[i:] xs
+        |]
+      , -- a class context holds only class constraints
+        rejectSaying "a class context holding a Subset is refused"
+          "only class constraints"
+          [r|
+        module main (f)
+        record P where
+          y :: Int
+        class (Subset (ListToSet ['x]) (Keys a)) => HasX a where
+          getX :: a -> Int
+        instance HasX P where
+          getX p = 1
+        f :: P -> Int
+        f p = getX p
+        |]
+      , expectPass "a later bracket class serves where an earlier one lacks its method"
+          [r|
+        module main (f)
+        newtype Bag a = List a
+        class PatternAccessible f where
+          other :: f a -> Int
+        class Indexable f where
+          __access_index__ :: ?I64 -> f a -> a
+        instance PatternAccessible Bag
+        instance Indexable Bag
+        f :: Bag Int -> Int
+        f x = .[0] x
+        |]
+      , expectPass "a user Functor whose map is typed through an alias"
+          [r|
+        module main (run)
+        record R where
+          x :: Int
+        type Mapper f a b = (a -> b) -> f a -> f b
+        class Functor f where
+          map :: Mapper f a b
+        instance Functor List
+        run :: [R] -> [Int]
+        run xs = .[:].x xs
+        |]
+      , -- programs that reach a positional pairing with lists of different
         -- lengths are refused as the user's error
         expectError "a definition with more parameters than its @with signature"
           "module main (streamNums)\nsumFile :: IFile [Int] -> <IO> Int\nproduce :: ([Int] -> <IO> ()) -> <IO> ()\n--' Stream numbers\n--' @with -m/--summary=sumFile\nstreamNums :: Int -> <IO> (Collect Int)\nstreamNums x y = @collect produce\n"
@@ -867,6 +945,22 @@ unitValuecheckTests =
     testGroup
       "Valuechecker unit tests"
       [ valuecheckFail
+          "conflicting implementations used in a let binding fail"
+          [r|
+         module foo (x)
+           bar = 1
+           bar = 2
+           x = let y = bar in y
+      |]
+      , valuecheckFail
+          "conflicting implementations bound but unused in a let fail"
+          [r|
+         module foo (x)
+           bar = 1
+           bar = 2
+           x = let y = bar in 3
+      |]
+      , valuecheckFail
           "unequal primitives fail"
           -- primitives
           [r|
@@ -1593,6 +1687,13 @@ complexityRegressionTests =
             "long non-tuple composition chain stays linear"
             (deepIdComposition 200)
             int
+      , -- Each use of a shared constructor name is settled in one walk of
+        -- the definition per pass, not one walk per use.
+        localOption (mkTimeout 3000000) $
+          assertGeneralType
+            "many uses of a shared constructor name stay linear"
+            (sharedCtorList 4000)
+            (lst (VarU (TV "LX")))
       , -- The companion positive case: a long chain that *does* destructure
         -- tuples still typechecks promptly, confirming the gate admits the
         -- scan when destructuring receivers are present.
@@ -2108,6 +2209,38 @@ typedefKindVarTests =
         \two :: Table n (u + w) -> Table n (u + v) -> Table n w -> Table n v -> Int\n\
         \top :: Table m {a = Int} -> Table m {c = Int} -> Table m {} -> Int\n\
         \top x y z = two x y z z\n"
+    , exprTestBad "a key dropped from a row variable is not forgotten" $
+        "module main (dropB)\n\
+        \type Table (n :: Nat) (r :: Rec)\n\
+        \dropCols :: l@[Str] -> Table n r -> Table n (r - l)\n\
+        \dropB :: Table n r -> Table n r\n\
+        \dropB t = dropCols [\"b\"] t\n"
+    , expectPass "a key dropped from a known row is removed" $
+        "module main (dropB)\n\
+        \type Table (n :: Nat) (r :: Rec)\n\
+        \dropCols :: l@[Str] -> Table n r -> Table n (r - l)\n\
+        \dropB :: Table n {a = Int, b = Str} -> Table n {a = Int}\n\
+        \dropB t = dropCols [\"b\"] t\n"
+    , expectPass "a literal key dropped from a signature's row passes through a wrapper" $
+        "module main (dropW)\n\
+        \type Table (n :: Nat) (r :: Rec)\n\
+        \dropCols :: l@[Str] -> Table n r -> Table n (r - l)\n\
+        \dropW :: Table n r -> Table n (r - ['b])\n\
+        \dropW t = dropCols [\"b\"] t\n"
+    , testCase "a disjointness with a Str variable element is not discharged" $
+        case MTI.reduceConstraint (CDisjoint (SetLitU [StrVarU (TV "f")]) (SetLitU [StrLitU "x"])) of
+          Right (Just _) -> return ()
+          r -> assertFailure ("expected the constraint to stay, got " <> show r)
+    , testCase "a disjointness sharing a literal beside a variable is refused" $
+        case MTI.reduceConstraint
+              (CDisjoint (SetLitU [StrLitU "x", StrVarU (TV "f")]) (SetLitU [StrLitU "x", StrVarU (TV "f")])) of
+          Left _ -> return ()
+          r -> assertFailure ("expected a contradiction, got " <> show r)
+    , testCase "a subset of an intersection with a Str variable is not decided" $
+        case MTI.reduceConstraint
+              (CSubset (SetInterU (SetLitU [StrVarU (TV "f")]) (SetLitU [StrLitU "x"])) (SetLitU [])) of
+          Right (Just _) -> return ()
+          r -> assertFailure ("expected the constraint to stay, got " <> show r)
     , testCase "recheckDeferred rejects an unclassifiable pair" $
         let bad = FunU [] (VarU (TV "a"))
             g0 = (listToGamma []) { gammaDeferred = [(bad, bad)] }

@@ -1,0 +1,21 @@
+-- DIM-3: a variable solved from an expression that names a variable solved
+-- before it is checked through that earlier solution; and a recursive type
+-- whose recursive occurrence has only literal lengths keeps its other
+-- lengths checked.
+module main (chain, top)
+
+import root-py
+import vector-py
+
+record Tree (n :: Nat) where
+  v :: Vector n Int
+  kids :: [Tree 2]
+record Py => Tree n = dict
+
+source Py from "src.py" ("chain", "top")
+
+--' Pad by the difference of two lengths
+chain :: Vector (a + 1) Int -> Vector (a + b) Int -> Vector (b + 2) Int
+
+--' The top vector of a tree
+top :: Tree n -> Vector n Int

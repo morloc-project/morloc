@@ -1,0 +1,24 @@
+module main (inData, inRecord)
+
+import root-py
+import map-py
+
+data Box a = Full a | Empty
+
+record Holder a = Holder { held :: a }
+
+source Py from "helper.py" ("box_size", "holder_size")
+
+--' Size of a boxed map
+box_size :: Box (Map Str Int) -> Int
+
+--' Size of a held map
+holder_size :: Holder (Map Str Int) -> Int
+
+--' Count the entries of a boxed map
+inData :: Box (Map Str Int) -> Int
+inData b = box_size b
+
+--' Count the entries of a held map
+inRecord :: Holder (Map Str Int) -> Int
+inRecord h = holder_size h

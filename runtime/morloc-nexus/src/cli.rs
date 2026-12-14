@@ -547,6 +547,9 @@ pub enum OutputForm {
     /// only valid where the return type is a Table. TSV is already
     /// recognised on stdin, so this makes the two directions symmetric.
     Tsv,
+    /// A Str, a fixed-width integer list (little-endian) or an alphabet
+    /// sequence as its bytes, with nothing added (CLI-5).
+    Raw,
 }
 
 impl OutputForm {
@@ -560,6 +563,7 @@ impl OutputForm {
             OutputForm::Parquet => OutputFormat::Parquet,
             OutputForm::Csv => OutputFormat::Csv,
             OutputForm::Tsv => OutputFormat::Tsv,
+            OutputForm::Raw => OutputFormat::RawValue,
         }
     }
 }

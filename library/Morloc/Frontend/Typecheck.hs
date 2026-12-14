@@ -15,13 +15,12 @@ Implements bidirectional type inference over the 'AnnoS' trees produced by
 aliases. Concrete (language-specific) types are checked later after language
 segregation in the code generator.
 -}
-module Morloc.Frontend.Typecheck (typecheck, typecheckRoot, isPattern, typecheckRootAt, validate, Checked, checkSigned, inferScheme, defaultedExport, checkedAt, chosenLengthsApplied, useConstraint, resolveTypes, evaluateAnnoSTypes, peakSExpr) where
+module Morloc.Frontend.Typecheck (typecheck, typecheckRoot, isPattern, typecheckRootAt, validate, Checked, checkSigned, checkedTree, inferScheme, defaultedExport, checkedAt, chosenLengthsApplied, useConstraint, resolveTypes, evaluateAnnoSTypes, peakSExpr) where
 
 import Data.Foldable (toList)
-import Morloc.Data.Zip (indexed, zipExact, zipPrefix, zipSame, zipWithSame)
+import Morloc.Data.Zip (indexed, zipExact, zipPrefix, zipSame, zipSameNE, zipWithSame)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import qualified Data.List as List
-import qualified Data.List.NonEmpty as NE
 import Data.Text (Text)
 import qualified Data.Text as MT
 import qualified Morloc.BaseTypes as BT
@@ -193,10 +192,10 @@ constrainedVars g =
 everyType :: TypeU -> [TypeU]
 everyType t = t : concatMap everyType (typeUChildren t)
 
--- | The Str, Rec and List variables of a type, as 'renameWithMap' collects
--- them. A Set variable is not renamed per signature, so it is not one.
+-- | The Str, Rec, List and Set variables of a type, as 'renameWithMap'
+-- collects them.
 rigidSlotVars :: TypeU -> Set.Set TVar
-rigidSlotVars t = Set.fromList (collectStrVarNames t <> collectRecVarNames t <> collectListVarNames t)
+rigidSlotVars t = Set.fromList (collectStrVarNames t <> collectRecVarNames t <> collectListVarNames t <> collectSetVarNames t)
 
 typecheck ::
   [AnnoS Int ManyPoly Int] ->
@@ -250,9 +249,10 @@ typecheckWith expected e0 = do
   chosenLengthsApplied e0
   -- An exported command's own lambda is applied once per call (DIM-10).
   let g0 = emptyGamma {gammaDefinitionLambda = ownLambda e0}
-  (g1raw, rootT, e1) <- case expected of
+  (g1inferred, rootT, e1inferred) <- case expected of
     Nothing -> synthG g0 e0
     Just t -> checkG g0 e0 t
+  (g1raw, e1) <- resolveCtorsStrict (annoSIndex e0) g1inferred e1inferred
   finishRoot g1raw rootT e1
 
 -- | What follows inference of a tree: literal defaults, instance
@@ -773,6 +773,7 @@ resolveInstances mode g (AnnoS gi@(Idx _ gt) ci e0) = do
     f _ _ g0 (CoerceS c e) = recur g0 e |>> second (CoerceS c)
     f _ _ g0 (LabelS k e) = recur g0 e |>> second (LabelS k)
     f _ _ _ (ShapeS {}) = MM.throwCompilerBug "a shape reached instance resolution inside its node"
+    f _ _ _ (ChoiceS _ v _) = MM.throwCompilerBug $ "the constructor choice" <+> squotes (pretty v) <+> "reached instance resolution unsettled"
     f _ _ g0 (IfS c t e) = do
       (g1, c') <- recur g0 c
       (g2, t') <- recur g1 t
@@ -782,6 +783,7 @@ resolveInstances mode g (AnnoS gi@(Idx _ gt) ci e0) = do
     -- the instance selected is the standard one over a plain list, or none
     -- implements it.
     f scope env g0 (IntrinsicS IntrMap [funcE, listE, use@(AnnoS (Idx _ useT) _ (VarS _ (PolymorphicExpr cls method t0 _)))]) = do
+      mapReceiver scope env g0 listE
       (g1, funcE') <- recur g0 funcE
       (g2, listE') <- recur g1 listE
       c <- useConstraint scope g2 env cls method (etype t0) (apply g2 useT)
@@ -800,9 +802,23 @@ resolveInstances mode g (AnnoS gi@(Idx _ gt) ci e0) = do
       (g2, listE') <- recur g1 listE
       (g3, use') <- recur g2 use
       return (g3, AppS use' [funcE', listE'])
+    f scope env g0 (IntrinsicS IntrMap [funcE, listE]) = do
+      mapReceiver scope env g0 listE
+      (g1, es') <- statefulMapM recur g0 [funcE, listE]
+      return (g1, IntrinsicS IntrMap es')
     f _ _ g0 (IntrinsicS intr es) = do
       (g1, es') <- statefulMapM recur g0 es
       return (g1, IntrinsicS intr es')
+
+    -- A bracket chain's map whose receiver has an instance of a class
+    -- named Functor that declares no @map@ for it.
+    mapReceiver :: Scope -> InstanceEnv -> Gamma -> AnnoS (Indexed TypeU) ManyPoly Int -> MorlocMonad ()
+    mapReceiver scope env g0 (AnnoS (Idx _ lt) _ _) =
+      case FI.resolveArg scope g0 env [functorMapMethod] (apply g0 lt) of
+        Left e@(FI.ClassLacksMethod _ _) ->
+          throwTypeError ci $
+            "The bracket chain maps over" <+> prettyTypeU (apply g0 lt) <> ":" <+> FI.explainResolveError prettyConstraint e
+        _ -> return ()
 
     -- CLS-2: what serves a pattern's receiver and casts its bracket bounds.
     -- What nothing has determined by the strict pass is an error (POLY-6).
@@ -980,9 +996,13 @@ checkBracketReceiver scope i what methods rcv = do
   env <- MM.gets stateInstances
   let heads = concatMap (FI.instanceReceiverHeads env) methods
   when (classifyBracketReceiver scope heads rcv == ReceiverNone) $
-    throwTypeError i $
-      "A bracket step needs a receiver with" <+> what <+> "instance, but"
-        <+> prettyTypeU rcv <+> "has none"
+    throwTypeError i $ case [m | m <- methods, any (FI.argMethodLacking scope env m) (TE.aliasChain scope rcv)] of
+      ArgMethod cls m _ : _ ->
+        "A bracket step on" <+> prettyTypeU rcv <+> "calls" <+> squotes (pretty m) <+> "of the class" <+> pretty cls
+          <> ", but the class" <+> pretty cls <+> "in scope declares no such method taking the receiver"
+      [] ->
+        "A bracket step needs a receiver with" <+> what <+> "instance, but"
+          <+> prettyTypeU rcv <+> "has none"
 
 -- | PAT-5, SIG-10: a bracket step on a receiver whose type is already known
 -- in full is checked where it is written, before its shape is unified, so
@@ -1088,8 +1108,18 @@ checkG g (AnnoS i j e) t = do
   (g', t', e') <- case annotation of
     Nothing -> checkE' j g e t
     (Just annType) -> do
-      gAnn <- subtype' j annType t g
-      checkE' j gAnn e t
+      scope <- MM.getGeneralScope
+      case subtype scope annType t g of
+        Right gAnn -> checkE' j gAnn e t
+        -- an annotated value where its optional is expected (SUB-4)
+        Left _ | Just (coercions, gC) <- tryCoerce scope annType t g -> do
+          (g1, tA, e1) <- checkE' j gC e annType
+          idx <- MM.getCounterWithPos j
+          AnnoS (Idx _ tC) _ eC <- wrapAnnoCoercions j tA coercions (AnnoS (Idx idx tA) j e1)
+          return (g1, apply g1 tC, eC)
+        Left _ -> do
+          gAnn <- subtype' j annType t g
+          checkE' j gAnn e t
   let annotatedBody = AnnoS (Idx i t') j e'
   -- EFF-10
   case annotation of
@@ -1117,6 +1147,163 @@ synthG g (AnnoS gi ci e) = do
     Just annType -> checkEffectCoverage ci (apply g' annType) annotatedBody
     Nothing -> return ()
   return (g', t, annotatedBody)
+
+-- | SUM-6, MOD-20: a pattern naming a shared constructor matches only a
+-- subject of one of the types the name, as written, denotes.
+checkTagOf :: Int -> Gamma -> [TVar] -> TypeU -> Text -> MorlocMonad ()
+checkTagOf i g heads subjectT n = do
+  scope <- MM.getGeneralScope
+  case resultHead scope (apply g subjectT) of
+    Just h | h `notElem` heads ->
+      MM.throwSourcedError i $
+        squotes (pretty n) <+> "as written here is a constructor of" <+> hsep (punctuate "," (map (squotes . pretty) heads))
+          <> ", not of" <+> squotes (pretty h)
+    _ -> return ()
+  _ <- checkCtorBelongs i g subjectT n
+  return ()
+
+-- | Whether the type a pattern's subject has is known, so its constructor
+-- table can be read.
+subjectKnown :: Scope -> Gamma -> TypeU -> Bool
+subjectKnown scope g t = case TE.unWhnf (TE.whnf scope (apply g t)) of
+  ExistU {} -> False
+  _ -> True
+
+-- | The name of the type a constructor builds, or of the type a use of one
+-- needs: the head of the result of a function type.
+resultHead :: Scope -> TypeU -> Maybe TVar
+resultHead scope t = case TE.unWhnf (TE.whnf scope (snd (uncurryU t))) of
+  VarU v -> Just v
+  AppU (VarU v) _ -> Just v
+  _ -> Nothing
+
+-- | SUM-2, SUM-6: settle the uses of shared constructor names whose type
+-- is now known: choose the candidate a reference needs, and check a
+-- pattern against its subject's type. A chosen reference is linked to its
+-- term, at the use and where it was written, so a later collection of the
+-- tree sees an ordinary use. Repeats while a choice settles another; with
+-- @strict@, a use left open is an error.
+annoSIndex :: AnnoS g f c -> c
+annoSIndex (AnnoS _ c _) = c
+
+-- | Settle every constructor choice of a tree, or report the first one
+-- left open. A choice that inference leaves open may still be fixed by a
+-- deferred equation, so those are settled before the choice is reported.
+resolveCtorsStrict :: Int -> Gamma -> AnnoS (Indexed TypeU) ManyPoly Int -> MorlocMonad (Gamma, AnnoS (Indexed TypeU) ManyPoly Int)
+resolveCtorsStrict site g0 e0 = do
+  (g1, e1) <- resolveCtors False site g0 e0
+  if null (gammaPendingCtors g1)
+    then return (g1, e1)
+    else do
+      scope <- MM.getGeneralScope
+      resolveCtors True site (either (const g1) id (settleDeferred scope g1)) e1
+
+resolveCtors :: Bool -> Int -> Gamma -> AnnoS (Indexed TypeU) ManyPoly Int -> MorlocMonad (Gamma, AnnoS (Indexed TypeU) ManyPoly Int)
+resolveCtors strict site g0 e0
+  | null (gammaPendingCtors g0) = return (g0, e0)
+  | otherwise = do
+      scope <- MM.getGeneralScope
+      let pending = reverse (gammaPendingCtors g0)
+          choices = Map.fromList [(ci, (v, gi, cs)) | AnnoS (Idx gi _) ci (ChoiceS _ v cs) <- annoNodes e0]
+      (g1, chosen, open) <- foldM (step scope choices) (g0 {gammaPendingCtors = []}, Map.empty, []) pending
+      let g2 = g1 {gammaPendingCtors = open <> gammaPendingCtors g1}
+          e1 = if Map.null chosen then e0 else replaceChoices chosen e0
+      if length open < length pending
+        then resolveCtors strict site g2 e1
+        else if strict
+          then case reverse open of
+            (p : _) -> openError scope e1 p
+            [] -> return (g2, e1)
+          else return (g2, e1)
+  where
+    step scope choices (g, e, open) p = case p of
+      PendingChoice j a -> case resultHead scope (unOptional (apply g a)) of
+        Nothing -> return (g, e, maybe open (const (p : open)) (Map.lookup j choices))
+        Just h -> case Map.lookup j choices of
+         -- a use in a body no longer in the tree (an instance body a
+         -- method use dropped) is checked where that body is used again
+         Nothing -> return (g, e, open)
+         Just (v, gi, cands) ->
+          case [c | c@(_, Just et, _) <- cands, resultHead scope (etype et) == Just h] of
+            [(k, et, impls)] -> do
+              let ref = AnnoS gi j (VarS v (MonomorphicExpr et impls))
+              use <- case (apply g a, fmap (peelForallU . etype) et) of
+                -- a constructor applied where its optional is expected:
+                -- the application is the body of a lambda, which takes the
+                -- coercion into the optional (SUB-4)
+                (FunU xs (OptionalU _), Just (FunU cxs cr))
+                  | not (isOptionalU cr)
+                  , length xs == length cxs -> do
+                      vs <- forM xs $ \_ -> MM.getCounter >>= \n -> return (EV ("mlcc_eta`" <> MT.pack (show n)))
+                      bnds <- forM vs $ \x -> MM.getCounterWithPos j >>= \n -> return (AnnoS n j (BndS x))
+                      appI <- MM.getCounterWithPos j
+                      lamI <- MM.getCounterWithPos j
+                      return (AnnoS lamI j (LamS vs (AnnoS appI j (AppS ref bnds))))
+                _ -> return ref
+              (g', _, chosen) <- checkG g use (apply g a)
+              origin <- MM.gets (maybe j fst . Map.lookup j . stateCtorChoices)
+              MM.modify' $ \ms -> case stateSignatures ms of
+                GMap idmap sigmap -> ms {stateSignatures = GMap (Map.insert origin k (Map.insert j k idmap)) sigmap}
+              return (g', Map.insert j chosen e, open)
+            [] ->
+              MM.throwSourcedError j $
+                squotes (pretty v) <+> "is not a constructor of" <+> squotes (pretty h)
+                  <> "; it is a constructor of" <+> candidateTypes scope cands
+            _ ->
+              MM.throwSourcedError j $
+                squotes (pretty v) <+> "is a constructor of more than one type named" <+> squotes (pretty h)
+                  <> ", which cannot be told apart"
+      PendingTag j heads t n
+        | subjectKnown scope g t -> checkTagOf j g heads t n >> return (g, e, open)
+        | otherwise -> return (g, e, p : open)
+      PendingField j t n idx b
+        | subjectKnown scope g t -> do
+            fs <- checkCtorBelongs j g t n
+            case drop idx fs of
+              (f : _) -> subtype' j (apply g f) (apply g b) g >>= \g' -> return (g', e, open)
+              [] -> MM.throwSourcedError j $ "constructor" <+> squotes (pretty n) <+> "has no field" <+> pretty (show idx)
+        | otherwise -> return (g, e, p : open)
+
+    -- a value of the type is a value of its optional (SUB-4)
+    unOptional (OptionalU x) = x
+    unOptional (FunU xs r) = FunU xs (unOptional r)
+    unOptional x = x
+
+    choiceAt :: Int -> AnnoS (Indexed TypeU) ManyPoly Int -> MorlocMonad (Maybe (EVar, Int, [(Int, Maybe EType, [AnnoS Int ManyPoly Int])]))
+    choiceAt j e = return $ case [(v, gi, cs) | AnnoS (Idx gi _) ci (ChoiceS _ v cs) <- annoNodes e, ci == j] of
+      (x : _) -> Just x
+      [] -> Nothing
+
+    exampleType scope cands = case [h | (_, Just et, _) <- cands, Just h <- [resultHead scope (etype et)]] of
+      (h : _) -> pretty h
+      [] -> "T"
+
+    candidateTypes scope cands =
+      hsep (punctuate "," [squotes (pretty h) | (_, Just et, _) <- cands, Just h <- [resultHead scope (etype et)]])
+
+    openError :: Scope -> AnnoS (Indexed TypeU) ManyPoly Int -> PendingCtor -> MorlocMonad a
+    openError scope e p = case p of
+      PendingChoice j _ -> choiceAt j e >>= \found -> case found of
+       Nothing -> MM.throwCompilerBugAt j "an open constructor choice left its tree"
+       Just (v, _, cands) ->
+        MM.throwSourcedError j $
+          "The type of this use of" <+> squotes (pretty v) <+> "is not known, and" <+> squotes (pretty v)
+            <+> "is a constructor of" <+> candidateTypes scope cands
+            <> ": give the type, e.g." <+> parens (pretty v <+> "::" <+> exampleType scope cands)
+      PendingTag j _ _ n -> unknownSubject j n
+      PendingField j _ n _ _ -> unknownSubject j n
+    unknownSubject :: Int -> Text -> MorlocMonad a
+    unknownSubject j n =
+      MM.throwSourcedError j $
+        "The type of the value the pattern" <+> squotes (pretty n)
+          <+> "matches is not known, and more than one type has a constructor of that name: give the value a type"
+
+-- | The tree with each constructor choice replaced by the use chosen for it.
+replaceChoices :: Map.Map Int (AnnoS g ManyPoly Int) -> AnnoS g ManyPoly Int -> AnnoS g ManyPoly Int
+replaceChoices chosen = go
+  where
+    go (AnnoS _ ci (ChoiceS {})) | Just c <- Map.lookup ci chosen = c
+    go (AnnoS gi ci e) = AnnoS gi ci (MM.runIdentity (mapExprSM (pure . go) e))
 
 -- | The field types of a constructor of the scrutinee's `data` type, with
 -- its parameters instantiated. Rejecting a constructor of another type
@@ -1209,10 +1396,7 @@ synthE _ g0 (PatS fgidx fcidx ev (PatGet s bracketArgs@(_ : _) rcvArg)) = do
       (gSel, datType) <- selectorType gReady s
       gUnified <- subtype' fgidx datType expectedInner gSel
       rejectListSelectorTarget fgidx s (apply gUnified datType)
-      let retType = case selectorGetter datType s of
-            []  -> error "Illegal empty selection"
-            [t] -> t
-            ts  -> BT.tupleU ts
+      retType <- selectionType fgidx datType s
       (gArgChecked, bracketArgsChecked) <- typecheckBracketArgs gUnified bracketArgs bracketArgTypes
       let resolvedRetType = apply gArgChecked retType
           rcvFunInputType = if isIFile then rcvResolved else apply gArgChecked expectedInner
@@ -1239,10 +1423,7 @@ synthE _ g0 (PatS fgidx fcidx ev (PatGet s [] e0)) = do
   case (headTVar rcvResolved, rcvResolved) of
     (Just v, AppU _ (innerType : _)) | v == BT.ifileVar -> do
       (g1, structType) <- selectorType gsyn s
-      retType <- return $ case selectorGetter structType s of
-        [] -> error "Illegal empty selection"
-        [t] -> t
-        ts -> BT.tupleU ts
+      retType <- selectionType fgidx structType s
       g2 <- subtype' fgidx structType innerType g1
       rejectListSelectorTarget fgidx s (apply g2 innerType)
       let ft = FunU [rcvResolved] (apply g2 retType)
@@ -1250,10 +1431,7 @@ synthE _ g0 (PatS fgidx fcidx ev (PatGet s [] e0)) = do
     _ -> do
       rejectListSelectorTarget fgidx s rcvResolved
       (g1, datType) <- selectorType gsyn s
-      retType <- return $ case selectorGetter datType s of
-        [] -> error "Illegal empty selection"
-        [t] -> t
-        ts -> BT.tupleU ts
+      retType <- selectionType fgidx datType s
       let ft = FunU [datType] retType
       (g2, _, e') <- checkG g1 e0 datType
       rejectListSelectorTarget fgidx s (apply g2 datType)
@@ -1276,7 +1454,7 @@ synthE i g0 (PatS fgidx fcidx ev (PatSet s e0 es0)) = do
          (g', _, e') <- checkG g e (apply g slotT)
          return (g', e'))
       g3
-      (NE.zip es0 slots)
+      (zipSameNE es0 slots)
   let setTypes = map (apply g4) slotVars
       receiverType = apply g4 datType
       -- Built from the receiver, not the selector's structural type, to
@@ -1600,7 +1778,12 @@ synthE i g0 (VarS v (PolymorphicExpr cls clsName t0 rs0)) = do
       -- constrain each implementation (the List instance's `[]`).
       implAnn <- MM.gets (Map.lookup implGi . stateAnnotations)
       MM.modify' (\s -> s { stateAnnotations = Map.delete implGi (stateAnnotations s) })
-      (g11raw, _, e') <- checkG g10 e t
+      (g11checked, _, e'checked) <- checkG g10 e t
+      -- only the uses this body added are in its tree
+      let outer = gammaPendingCtors g10
+          added = take (length (gammaPendingCtors g11checked) - length outer) (gammaPendingCtors g11checked)
+      (g11own, e') <- resolveCtors False implGi g11checked {gammaPendingCtors = added} e'checked
+      let g11raw = g11own {gammaPendingCtors = gammaPendingCtors g11own <> outer}
       case implAnn of
         Just ann' -> MM.modify' (\s -> s { stateAnnotations = Map.insert implGi ann' (stateAnnotations s) })
         Nothing -> return ()
@@ -1615,7 +1798,8 @@ synthE i g0 (VarS v (PolymorphicExpr cls clsName t0 rs0)) = do
 
       (g12, es', settledRest) <- checkImplementations g11 t es
 
-      return (g12, applyGen g12 e' : es', settled && settledRest)
+      let ctorsSettled = length (gammaPendingCtors g11raw) <= length (gammaPendingCtors g10)
+      return (g12, applyGen g12 e' : es', settled && settledRest && ctorsSettled)
 
 -- The existential is subtyped against the type the enclosing VarS knows.
 synthE _ g (ExeS exe) = do
@@ -1702,6 +1886,11 @@ synthE _ g (LabelS k e) = do
 synthE _ g (ShapeS w sh r) = do
   (g1, t1, r1) <- synthG g r
   return (g1, t1, ShapeS w sh r1)
+-- SUM-2: a shared constructor name is typed as an unknown until the type
+-- its use needs is known ('resolveCtors').
+synthE i g (ChoiceS w v cs) = do
+  let (g1, a) = newvar "ctor_" g
+  return (g1 {gammaPendingCtors = PendingChoice i a : gammaPendingCtors g1}, a, ChoiceS w v cs)
 synthE i g (EvalS e) = do
   (g1, t1, e1) <- synthG g e
   (g1', t1') <- forcedView g1 t1
@@ -1783,17 +1972,36 @@ synthE i g (IntrinsicS intr args)
         (g2, _, nameE') <- synthG g1 nameE
         return (g2, BT.boolU, IntrinsicS intr [subjectE', nameE'])
       -- the constructor the pattern names builds the scrutinee's type
+      -- SUM-6: a shared name does not fix the subject's type; it is
+      -- checked against it once known
+      TagTestOf subjectE nameE n (AnnoS _ _ (ChoiceS _ _ cands)) -> do
+        (g1, subjectT, subjectE') <- synthG g subjectE
+        scope <- MM.getGeneralScope
+        let heads = [h | (_, Just et, _) <- cands, Just h <- [resultHead scope (etype et)]]
+        g2 <- if subjectKnown scope g1 subjectT
+          then checkTagOf i g1 heads subjectT n >> return g1
+          else return g1 {gammaPendingCtors = PendingTag i heads subjectT n : gammaPendingCtors g1}
+        (g3, _, nameE') <- synthG g2 nameE
+        return (g3, BT.boolU, IntrinsicS intr [subjectE', nameE'])
       TagTestOf subjectE nameE n refE -> do
         (g1, subjectT, subjectE') <- synthG g subjectE
         (g2, ctorT, _) <- synthG g1 refE
         let (_, resultT) = uncurryU (apply g2 ctorT)
+        scope <- MM.getGeneralScope
+        when (subjectKnown scope g2 subjectT) $
+          checkTagOf i g2 (maybe [] (: []) (resultHead scope resultT)) subjectT n
         g3 <- subtype' i resultT (apply g2 subjectT) g2
         _ <- checkCtorBelongs i g3 subjectT n
         (g4, _, nameE') <- synthG g3 nameE
         return (g4, BT.boolU, IntrinsicS intr [subjectE', nameE'])
       CtorField subjectE nameE n idxE idx -> do
-        (g1, subjectT, subjectE') <- synthG g subjectE
-        fieldTs <- checkCtorBelongs i g1 subjectT n
+        (g0, subjectT, subjectE') <- synthG g subjectE
+        scope <- MM.getGeneralScope
+        (g1, fieldTs) <- if subjectKnown scope g0 subjectT
+          then (,) g0 <$> checkCtorBelongs i g0 subjectT n
+          else
+            let (gx, b) = newvar "ctor_field_" g0
+             in return (gx {gammaPendingCtors = PendingField i subjectT n idx b : gammaPendingCtors gx}, replicate idx b <> [b])
         (g2, _, nameE') <- synthG g1 nameE
         (g3, _, idxE') <- synthG g2 idxE
         case drop idx fieldTs of
@@ -1811,6 +2019,9 @@ synthE i g (IntrinsicS intr args)
         (g2, _, subjectE') <- checkG g1 subjectE (BT.listU a)
         (g3, _, idxE') <- synthG g2 idxE
         return (g3, apply g3 a, IntrinsicS intr [subjectE', idxE'])
+      WireByte subjectE -> do
+        (g1, _, subjectE') <- synthG g subjectE
+        return (g1, BT.u8U, IntrinsicS intr [subjectE'])
 -- IntrWrite: @Int -> OStream a -> [a] -> <IO> Try Str ()@. The handle is
 -- checked before the list, so that in @write 0 (o :: OStream UInt64) [1]@
 -- the literal can be a UInt64 rather than synthesize Int.
@@ -2042,6 +2253,7 @@ intrinsicType IntrSave = Just (EffectU ioEffectSet (BT.tryU BT.strU BT.unitU))
 intrinsicType IntrSaveJ = Just (EffectU ioEffectSet (BT.tryU BT.strU BT.unitU))
 intrinsicType IntrLoad = Nothing
 intrinsicType IntrHash = Just (BT.strU)
+intrinsicType IntrWireByte = Just BT.u8U
 intrinsicType IntrEq = Nothing
 intrinsicType IntrLe = Nothing
 intrinsicType IntrVersion = Just (BT.strU)
@@ -2113,6 +2325,15 @@ synthArgs g (a:as) = do
   (g2, ts, as') <- synthArgs g1 as
   return (g2, t1:ts, a':as')
 
+-- | The type a selector reads from the structure 'selectorType' built for it:
+-- one selected type, or the tuple of several.
+selectionType :: Int -> TypeU -> Selector -> MorlocMonad TypeU
+selectionType i t s = case selectorGetter t s of
+  Left e -> MM.throwCompilerBugAt i e
+  Right [] -> MM.throwCompilerBugAt i "a selector selected nothing"
+  Right [x] -> return x
+  Right xs -> return (BT.tupleU xs)
+
 -- | Check intrinsic argument count and types
 checkIntrinsicArgs ::
   Int -> Gamma -> Intrinsic -> [TypeU] -> MorlocMonad Gamma
@@ -2130,6 +2351,7 @@ checkIntrinsicArgs i g intr argTypes = do
         (IntrSaveJ, [pathT, _]) -> subtype' i pathT BT.strU g
         (IntrLoad, [pathT]) -> subtype' i pathT BT.strU g
         (IntrHash, [_]) -> return g
+        (IntrWireByte, [_]) -> return g
         (IntrSchema, [_]) -> return g
         (IntrTypeof, [_]) -> return g
         (IntrShow, [_]) -> return g
@@ -2162,7 +2384,12 @@ checkIntrinsicArgs i g intr argTypes = do
         (IntrVersion, []) -> return g
         (IntrCompiled, []) -> return g
         (IntrLang, []) -> return g
-        _ -> return g
+        (IntrTell, []) -> return g
+        (IntrTmpfile, []) -> return g
+        (IntrStdin, []) -> return g
+        (IntrStdout, []) -> return g
+        (IntrStderr, []) -> return g
+        _ -> MM.throwCompilerBugAt i $ "@" <> pretty (intrinsicName intr) <+> "reached the generic intrinsic rule with no argument check"
 
 -- | Synthesize an element of a list or tuple literal. A numeric literal is
 -- checked against a fresh variable instead, so a later element or argument
@@ -2552,7 +2779,17 @@ checkE i g1 e1@(LstS _) b = do
                || isListExpr elemT || isSetExpr elemT)
         _ -> False
       tier1Ok = isListShape bWire && bWire /= bApplied
-  tier2 <- if tier1Ok then return Nothing else (\env -> FI.packableWireForm scope env bApplied) <$> MM.gets stateInstances
+  tier2 <-
+    if tier1Ok
+      then return Nothing
+      else do
+        env <- MM.gets stateInstances
+        case FI.packableWireForm scope env bApplied of
+          Right w -> return w
+          Left e
+            | FI.isGroundType bApplied ->
+                throwTypeError i $ "A list literal at" <+> pretty bApplied <> ":" <+> FI.explainResolveError prettyConstraint e
+            | otherwise -> return Nothing
   let effectiveWire = if tier1Ok
         then Just bWire
         else case tier2 of
@@ -2768,7 +3005,7 @@ checkE i g0 e@(PatS fgidx fcidx ev (PatSet s e0 es0)) t = do
                  (g'', _, e'') <- checkG g e' (apply g slotT)
                  return (g'', e''))
               g4
-              (NE.zip es0 slots)
+              (zipSameNE es0 slots)
           let setTypes = map (apply g5) slotVars
               receiverType = apply g5 datType
               resultType =
@@ -3732,6 +3969,7 @@ peakSExpr (EvalS _) = "EvalS"
 peakSExpr (CoerceS _ _) = "CoerceS"
 peakSExpr (LabelS _ _) = "LabelS"
 peakSExpr (ShapeS _ sh _) = "ShapeS" <+> viaShow sh
+peakSExpr (ChoiceS _ v _) = "ChoiceS" <+> pretty v
 peakSExpr (IfS _ _ _) = "IfS"
 peakSExpr (IntrinsicS intr _) = "@" <> pretty (intrinsicName intr)
 
@@ -3747,8 +3985,12 @@ peakSExpr (IntrinsicS intr _) = "@" <> pretty (intrinsicName intr)
 -- definitions' own bodies, with references to other signed top-level terms
 -- typed by their signatures ('Treeify'). The results are discarded: this
 -- only rejects programs.
-validate :: [AnnoS Int ManyPoly Int] -> MorlocMonad ()
-validate = mapM_ (void . checkSigned)
+validate :: [AnnoS Int ManyPoly Int] -> MorlocMonad [AnnoS (Indexed TypeU) ManyPoly Int]
+validate = mapM (fmap checkedTree . checkSigned)
+
+-- | A checked definition's tree, its types solved.
+checkedTree :: Checked -> AnnoS (Indexed TypeU) ManyPoly Int
+checkedTree (Checked g _ e) = applyGen g e
 
 -- | A definition checked against its signature: the gamma once its body's
 -- constraints are solved, its type, and its typed tree.
@@ -3834,6 +4076,7 @@ signaturePairs a b =
     <> pairs StrVarU StrVarU (nub (collectStrVarNames a)) (nub (collectStrVarNames b))
     <> pairs RecVarU RecVarU (nub (collectRecVarNames a)) (nub (collectRecVarNames b))
     <> pairs ListVarU ListVarU (nub (collectListVarNames a)) (nub (collectListVarNames b))
+    <> pairs SetVarU SetVarU (nub (collectSetVarNames a)) (nub (collectSetVarNames b))
     <> pairs row row (nub (collectEffVarNames a)) (nub (collectEffVarNames b))
   where
     row v = EffectU (EffectVar v) BT.unitU
@@ -3895,7 +4138,8 @@ isOptionalU _ = False
 checkSigned :: AnnoS Int ManyPoly Int -> MorlocMonad Checked
 checkSigned e0@(AnnoS i _ _) = do
       let g0 = emptyGamma {gammaRigid = Just Set.empty}
-      (g1unsettled, rootT, e1) <- synthG g0 e0
+      (g1inferred, rootT, e1inferred) <- synthG g0 e0
+      (g1unsettled, e1) <- resolveCtorsStrict i g1inferred e1inferred
       scope <- MM.getGeneralScope
       g1 <- case settleDeferred scope g1unsettled of
         Left (site, err) -> MM.throwSourcedError (fromMaybe i site) err
@@ -4060,7 +4304,8 @@ inferScheme e0 = do
   scope <- MM.getGeneralScope
   env <- MM.gets stateInstances
   let g0 = emptyGamma {gammaRigid = Just Set.empty, gammaAssumedConstraints = Just [], gammaDefinitionLambda = ownLambda e0}
-  (g1s, t0, e1) <- synthG g0 e0
+  (g1inferred, t0, e1inferred) <- synthG g0 e0
+  (g1s, e1) <- resolveCtorsStrict (annoSIndex e0) g1inferred e1inferred
   checkShapes g1s e1
   let g1u = foldl (\g (AnnoS (Idx _ t) _ _, sh) -> imposeShape g t sh) g1s [(r, sh) | AnnoS _ _ (ShapeS _ sh r) <- annoNodes e1]
   case settleDeferred scope g1u of

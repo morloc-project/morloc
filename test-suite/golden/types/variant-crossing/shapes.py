@@ -1,6 +1,6 @@
 # A payload-bearing `data` value is an instance of its constructor's
 # generated class (GEN-12), matched by class pattern.
-from mlc_types._local.main import Shape
+from mlc_types.local.main import Shape
 
 
 def area(s):

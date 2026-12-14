@@ -304,18 +304,13 @@ pub(super) fn channel_slot(handle: i64) -> Result<Option<(&'static RegistrySlot,
     Ok(Some((slot, gen_claim)))
 }
 
-/// Open a channel carrying values of the list schema `schema_str` (`[a]`).
-/// The one handle serves as both the producer's OStream and the readers'
-/// IStream.
-pub fn shared_open_channel(schema_str: &str) -> Result<i64, MorlocError> {
-    let parsed_schema = parse_schema(schema_str).map_err(|e| MorlocError::Schema(format!(
-        "channel open: unparseable schema '{}': {}", schema_str, e,
-    )))?;
-    reject_non_list_stream_schema(&parsed_schema, "channel open", "<channel>")?;
+// FMT-12
+pub fn shared_open_channel(root: &Arc<SchemaRoot>) -> Result<i64, MorlocError> {
+    reject_non_list_stream_schema(root.tree(), "channel open", "<channel>")?;
 
     let (slot_idx, _, guard) = allocate_slot_cas()?;
     let (new_gen, ()) = publish_new(&guard, |pending| {
-        let schema_rel = pending.hold(shm_copy_bytes(schema_str.as_bytes())?);
+        let schema_rel = pending.hold(shm_copy_bytes(root.text().as_bytes())?);
         let buf_bytes = read_write_buffer_bytes_env();
         let buf_abs = crate::shm::shmalloc(first_write_buffer(buf_bytes))?;
         let buf_rel = pending.hold(crate::shm::abs2rel(buf_abs)?);
@@ -323,7 +318,7 @@ pub fn shared_open_channel(schema_str: &str) -> Result<i64, MorlocError> {
         let block_rel = pending.hold(crate::shm::abs2rel(block_abs)?);
         Ok((SlotInit {
             kind: MLC_KIND_CHANNEL,
-            schema: (pending.own(schema_rel), schema_str.len() as u32),
+            schema: (pending.own(schema_rel), root.text().len() as u32),
             entries: (pending.own(block_rel), 0),
             buffer: (pending.own(buf_rel), buf_bytes as u64),
             ..Default::default()
@@ -331,13 +326,14 @@ pub fn shared_open_channel(schema_str: &str) -> Result<i64, MorlocError> {
     })?;
     drop(guard);
     let handle = pack_handle(new_gen, slot_idx);
-    install_process_local_slot(handle, channel_local(new_gen, &parsed_schema));
+    install_process_local_slot(handle, channel_local(new_gen, root.clone()));
     Ok(handle)
 }
 
 /// A channel's process-local state: its schemas; no file.
-pub(super) fn channel_local(generation: u64, value_schema: &Schema) -> ProcessLocalSlot {
-    ProcessLocalSlot::new(generation, value_schema.clone(), value_schema.parameters[0].clone(), 0)
+pub(super) fn channel_local(generation: u64, root: Arc<SchemaRoot>) -> ProcessLocalSlot {
+    let elem = root.tree().parameters[0].clone();
+    ProcessLocalSlot::new(generation, root, elem, 0)
 }
 
 /// Before a `@write` to a channel: wait, outside the slot lock, until the

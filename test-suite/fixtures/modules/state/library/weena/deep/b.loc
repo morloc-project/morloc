@@ -1,0 +1,4 @@
+module b (bv)
+
+bv :: Int
+bv = 1

@@ -1,0 +1,13 @@
+-- A build refuses what it cannot stage (PKG-23): a package read from its
+-- working tree that declares a setup script (here), two packages that
+-- provide one shared library (two/), and two that expose one R package
+-- name (rtwo/).
+module user (go)
+
+import golden/withsetup
+
+type Py => Int = "int"
+
+--' Return the number
+go :: Int -> Int
+go x = x

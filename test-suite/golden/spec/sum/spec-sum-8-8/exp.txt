@@ -1,0 +1,17 @@
+"CTAATGT"
+[84,71,67,65]
+false
+true
+false
+true
+"GATC"
+"GCA"
+vec GC refused
+comp GAUC refused
+7b226e616d65223a2272222c226261736573223a225c75303030305c225c5c61c3bf227d0a
+odd array refused
+odd b refused
+null
+"CAT"
+"ACGT"
+44

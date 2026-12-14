@@ -1,0 +1,15 @@
+-- A recursive alias whose body is a packed type cannot cross into a pool:
+-- the packer would run at the top level only. The build is refused with a
+-- message naming the type and the packed type it recurs through.
+module main (idT)
+
+import root-py
+import map-py (Map)
+
+source Py from "impl.py" ("ident" as identPy)
+identPy :: a -> a
+
+type T = Map Str [T]
+
+idT :: T -> T
+idT x = identPy x

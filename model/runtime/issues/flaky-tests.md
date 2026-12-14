@@ -1,5 +1,22 @@
 # Flaky tests
 
+- **A Nat decision property failed once.** [reproduced once, 2026-12-08]
+  Possibly violates DIM-7. NatDecideTests.hs `prop_int_holds_sound`
+  ("with Int variables, a holds verdict is satisfied") failed in one
+  `test-suite/run unit` run; its counterexample and seed were not kept.
+  Five reruns and one run of 20000 cases passed. Either the decision
+  procedure answers holds for an unsatisfied constraint on rare inputs, or
+  the property's generator or evaluator is wrong there. Next step: run it
+  with a large `--quickcheck-tests` and varying `--quickcheck-replay`
+  seeds until it fails, and keep the shrunk counterexample.
+- **A closed pipe reader's fd is reused by another test.** [reproduced once,
+  2026-12-08; read] packet_ffi.rs `a_closed_reader_is_reported_without_an_error_message`
+  closes the pipe's read end and expects the next write to report
+  `PACKET_TO_FD_PIPE_CLOSED`. In the parallel `cargo test` run another
+  thread can be given the same fd number in between, so the write
+  succeeds (assert at packet_ffi.rs:2123). Five isolated runs passed. The
+  test needs a check that does not depend on fd numbers staying free, or
+  serialization with the fd-opening tests.
 - **Sweeper test spawn fails.** [reproduced once, 1 in ~7 runs] Spec gap:
   no item covers spawning a process group. `cargo test --workspace` on
   2026-10-10 failed
@@ -42,6 +59,14 @@
   foo 2`) sleeps forever with its pools alive and idle. The same deletion
   hits any morloc program the user runs during the suite. Scope the
   cleanup and the counts to the test's own run (its pids or workDir).
+  Seen again 2026-12-11 [read, timing]: a bare `stack build` runs both
+  test suites (stack.yaml `test: true`); its integration SHM group ran
+  while a `test-suite/run haskell` golden run reached
+  types/vector-comprehensive, whose nexus failed in shinit with "cannot
+  record shared-memory object ... at '/tmp/morloc.XXXXXX/...shm': No such
+  file or directory". The nexus's own startup sweep (process.rs
+  cleanup_stale_shm, DAEMON-13) removes a run dir only when its owner
+  record names a dead process, and reading found no other deleter.
 - **A nexus whose run directory is deleted waits forever.** [observed
   once, under the deletion above] The nexus sat in `hrtimer_nanosleep`
   for 55 minutes while its Python pools polled. Which wait it was is not
@@ -110,6 +135,10 @@
   Complexity group timed out (1 s and 10 s budgets, and the deep
   singly-used-parameter chain at k=4000, then at 20 s). Each passes alone.
   Same cause as the entry above: a wall-clock bound measures load.
+  Again 2026-12-13 in a plain `test-suite/run unit`: "long non-tuple
+  composition chain stays linear" (1 s) and "many uses of a shared
+  constructor name stay linear" (3 s) timed out; alone they take 0.9 s and
+  2.7 s, so even unloaded they sit at 90% of their budgets.
 - **A panic in a bare-forked test child is not caught.** [read
   2026-11-29] These children run test code with no `catch_unwind`:
   stream_bench.rs `in_child`, par_pool.rs ~966, ~1143, ~1344 and
@@ -124,3 +153,8 @@
   2026-11-28] `custody::set_stdio_sink` is first-set-wins (custody.rs:625);
   eight write-behind stdout tests install `recording_sink` (stream/write_behind_tests.rs), so any other stdio test sees the recording sink or the
   test-socket path depending on test order. No failure known.
+- [observed once, 2026-12-07] `test-suite/run unit` run right after
+  `test-suite/run setup` (chained in one command) reported "failed: unit";
+  its output was not kept, and four later runs passed. Cause unknown. Keep
+  the output if it recurs.
+

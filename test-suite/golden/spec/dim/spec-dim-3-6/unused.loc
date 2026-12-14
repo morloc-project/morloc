@@ -1,0 +1,14 @@
+-- A recursive type whose Nat parameter reaches no length or header holds
+-- nothing to check, so it builds.
+module unused (f)
+
+import root-py
+
+record Tree (n :: Nat) where
+  label :: Str
+  kids :: [Tree n]
+record Py => Tree n = dict
+
+source Py from "src.py" ("kids" as f)
+
+f :: Tree n -> Int

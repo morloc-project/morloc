@@ -242,8 +242,8 @@ readIfPresentBytes path = do
 -- Where the system has no @timeout@ (macOS ships none), @shims@ goes on PATH
 -- so the tests that bound a run with it still run it.
 --
--- Every build checks its ownership decisions (@MORLOC_TEST_CHECK_OWNERSHIP=1@)
--- unless the caller set the variable.
+-- Every C++ pool checks its pure cheapness tests against the types it renders
+-- (@MORLOC_TEST_CPP_CHEAP_CHECK=1@) unless the caller set the variable.
 --
 -- Returns make's stderr. It is collected outside the test directory because
 -- most recipes begin with @rm -f *.err@.
@@ -251,9 +251,9 @@ runQuietly :: FilePath -> [String] -> IO BS.ByteString
 runQuietly shims args = do
   env <- getEnvironment
   hasTimeout <- maybe False (const True) <$> findExecutable "timeout"
-  let env0 = case lookup (Env.varName Env.testCheckOwnership) env of
+  let env0 = case lookup (Env.varName Env.testCppCheapCheck) env of
         Just _ -> env
-        Nothing -> (Env.varName Env.testCheckOwnership, "1") : env
+        Nothing -> (Env.varName Env.testCppCheapCheck, "1") : env
       env' = case lookup langParamsVar env0 of
         Just _ -> env0
         Nothing -> (langParamsVar, "rust:lto=off;cpp:flags=-ffp-contract=off") : env0

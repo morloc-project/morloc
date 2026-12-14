@@ -37,6 +37,8 @@ data KeyType
   | KNom NomKey
   | KAnon NamType [(Key, KeyType)]
   -- ^ an anonymous record, compared structurally
+  | KBack Int
+  -- ^ the recursive type n structural binders above, inside its own key
   deriving (Show, Eq, Ord)
 
 data KeyArg = KTy KeyType | KKind KeyKind

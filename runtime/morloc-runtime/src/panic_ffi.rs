@@ -133,7 +133,7 @@ mod tests {
             let cs = unsafe { crate::ffi::parse_schema(c"i4".as_ptr(), &mut err) };
             assert!(!cs.is_null());
             unsafe { (*cs).serial_type = 9999 };
-            let caught = morloc_runtime_types::panic::catch(|| unsafe { crate::ffi::schema_to_string(cs) });
+            let caught = morloc_runtime_types::panic::catch(|| unsafe { crate::ffi::free_schema(cs) });
             if caught.is_err() {
                 unsafe { libc::_exit(CHILD_OK) };
             }

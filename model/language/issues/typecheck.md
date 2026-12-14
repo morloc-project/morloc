@@ -77,13 +77,6 @@ literal and record gaps. Reproduced on 0.109.0 unless marked.
   `subtypeEffRows` open <: open with distinct tails (Typecheck/Internal.hs)
   requires the left labels to be a subset of the right labels, where the
   surplus could be taken by the right tail. Not reproduced.
-- **A tree skipped as generic for a variable no representation needs.**
-  [speculative] Morloc.hs skips any tree whose type `containsUnk`; a call
-  into one reports POLY-6 only when `Infer.needed` finds a variable. A
-  helper whose only undetermined variable is one POLY-6 exempts (a phantom
-  `data` argument, an erased dimension) would still be skipped, and its
-  caller would get the unlocated "Cannot resolve recursive call". Such a
-  tree should be generated, not skipped.
 - **A pure branch fixes the row of an unsigned function's callback.**
   [reproduced] Violates EFF-8. `pick3 b f ? b = do () : f 1` with no
   signature, used as `pick3 True pyLog` (`pyLog :: Int -> <IO> ()`), fails
@@ -200,20 +193,18 @@ literal and record gaps. Reproduced on 0.109.0 unless marked.
   its body: "Numeric literal cannot have type Vector 3 Real". The signature
   admits a type its body does not. Bound up with the literal ruling (PLAN
   item 4 of /work/plans/typecheck-once).
-- **A Set variable in a signature is never instantiated.** [reproduced,
-  2026-11-07, installed 0.112.0] Violates POLY-1. With `type Tags (s :: Set)`,
-  `size :: Tags s -> Int` and `mkA :: Int -> Tags (Keys {a = Int})`, the
-  definition `f :: Int -> Int; f k = size (mkA k)` fails "expected: Tags s,
-  inferred: Tags {"a"} ... Type mismatch fall through". Typecheck/Internal.hs
-  `renameWithMap` freshens Nat, Str, Rec, List and effect variables per use
-  but not Set variables (there is no Set collector), and the subtype rules do
-  not take the signature's `s` for a Set expression.
 - **A type mismatch can print two variables as one.** [reproduced,
   2026-11-07] Spec gap in diagnostics.md. `both :: Tag u -> Tag u -> Int; q ::
   Tag s -> Tag t -> Int; q a b = both a b` reports "expected: Tag a, inferred:
   Tag a ... a <: a": each side's variables are renamed for display on their
   own, so `s` and `t` both print as `a`, and the message cannot show which
-  variables collided.
+  variables collided. [reproduced, 2026-12-04] Kind variables too: a row
+  difference `r@r1 - l@l5` against `r@r1 - l@l2` printed as
+  "(a - l) <: (a - l)". [reproduced, 2026-12-04] One variable can also print under two
+  names: with `need :: Box r -> Int` (`r :: Rec`), `g k = need k` reports
+  "expected: Box a" and then "Cannot compare types Int and Box r", since
+  the expected line is renamed for display and the other keeps the
+  source name.
 
 - **A definition whose tree cannot be collected is left ungeneralized
   silently.** [read, 2026-11-08, c3a7b3bb3] library/Morloc/Frontend/Generalize.hs
@@ -221,8 +212,16 @@ literal and record gaps. Reproduced on 0.109.0 unless marked.
   only prints it under `-v` ("not generalized ... could not be collected")
   and goes on. The user's error is lost, and the definition is expanded at
   each use, where the failure shows up later in a less specific form, or
-  never if the definition is unused. Also, the doc comment "The unsigned
-  top-level terms a definition's tree expands." appears twice (~156-158).
+  never if the definition is unused. [read, 2026-12-04] Against SIG-10:
+  an unused definition whose scheme cannot be stated (Generalize.hs
+  `attempt`; a used one is checked at its uses) has only its patterns
+  judged; a type error of its root check is dropped, because some are
+  settled at uses
+  (`h a b c d = same (uni a b) (uni c d)` over rows is refused as a root
+  but checks at each use). Telling an error genuine for every
+  instantiation from one a use settles needs a rule. Until then, a
+  definition used only by such an unused definition has its patterns
+  checked by neither. Left as is 2026-12-06: no failing program known.
 - **A NUM-10 default that conflicts is dropped silently.** [read,
   2026-11-08, c3a7b3bb3] library/Morloc/Frontend/Typecheck.hs ~161:
   `defaultNumeric`'s `solveTo` discards a `Left` from `solveExist` and keeps
@@ -259,21 +258,36 @@ literal and record gaps. Reproduced on 0.109.0 unless marked.
   constraint of an unsigned definition (`h x = map (\y -> y) x` prints `h
   :: a b -> a b`, no Functor; `k x = 1` prints `k :: b -> a`, no Numeric).
   Generalize.hs non-generalized path.
-- [read, 2026-11-30] Violates SUM-6. Desugar.hs checkCtorArity (~2257,
-  ~2537-2547) strips the qualifier and compares against the first
-  same-named constructor among the file's `data` declarations (in
-  alphabetical order of type name), so with `import shapes as S` and a
-  local `data Light = Circle | Square`, the pattern `(S.Circle r)` is
-  rejected with "constructor 'Circle' takes 0 arguments"; with two modules
-  in one file one module's constructor can be checked against the other's.
-  Small fix: skip qualified names and names more than one type declares.
 - [read, 2026-11-30] Typecheck.hs IfS (~1665-1680) tries subtype in both
   directions and then coercion in both directions, so which type an `if`
   gets depends on the order of the attempts.
-- [reproduced by review, 2026-12-01] Violates PAT-3. A clause list whose
-  patterns the checker cannot see into compiles without the exhaustiveness
-  check: PatternCheck.checkSite returns no error when a pattern converts to
-  `Unknown` (an open row, a type it cannot see into, a site whose receiver
-  is not found). `g | {base = A} = 1 | {base = C} = 2` with
-  `run x = g {base = G, count = x}` builds, and `run 1` fails at run time
-  with "no clause matched the argument".
+- [read, 2026-12-04] Violates PAT-3. A clause list whose patterns the
+  checker cannot see into compiles without the exhaustiveness check:
+  PatternCheck.checkSite returns no error when a pattern converts to
+  `Unknown` (a receiver row still open after checking, or a receiver type
+  with no constructor table), leaving the match to its run-time throw.
+  A record literal argument (a closed record-key existential) is checked.
+- [read, 2026-12-04] Spec gap (no item covers row difference; the
+  nearest is kinds.md). A row difference whose keys are a variable
+  (`r - l` with `l@[Str]`) is not read by the RecSolver; subtype takes two
+  such differences equal when their operands are (Typecheck/Internal.hs,
+  the same-operator rule in the Rec dispatch), which may refuse rows that
+  are equal for other reasons. No item says when two row differences with
+  variable keys are equal.
+- [read, 2026-12-04] Spec gap in patterns.md: no item says that a
+  constructor pattern gives the constructor exactly its declared number of
+  fields. PatternCheck refuses a wrong arity where the receiver's type has
+  a constructor table; the tests are the unnumbered arity cases in
+  test-suite/unit/Spec/Patterns.hs.
+- [reproduced, 2026-12-04] Spec gap (kinds.md says nothing on `Keys`
+  over a Type-kinded variable). `needX :: (Subset (ListToSet ['x]) (Keys
+  a)) => a -> Int` used at `{x = Int}`, `{y = Int}` or a record `P` is
+  refused with "Unsolved constraint(s) on "f"; add to its signature:
+  Subset (ListToSet ['x]) (Keys {x=Int})": a ground constraint is neither
+  discharged nor refused, and the advice is wrong. The constraint reaches
+  dischargeConstraints with `Keys` still `AppU (VarU "Keys") [..]`, so
+  Restructure.hs rewriteCrossKindBuiltins never turned it into `KeysU`
+  here; and if it did, `asRec` would make the constraint's `a` a row
+  variable distinct from the signature's Type-kinded `a`. Open question:
+  is `Keys a` with `a` of kind Type an error, or the keys of the record
+  `a` is solved to? Deferred 2026-12-06 to a reconsideration of kinds.

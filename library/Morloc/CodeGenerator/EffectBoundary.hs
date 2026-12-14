@@ -73,7 +73,7 @@ import qualified Morloc.LangRegistry as LR
 import qualified Morloc.Language as ML
 import qualified Morloc.Frontend.Instances as FI
 import Morloc.CodeGenerator.Infer (requireDetermined)
-import Morloc.Typecheck.Internal (emptyGamma, functorMapMethod, prettyConstraint, unqualify)
+import Morloc.Typecheck.Internal (emptyGamma, expandTransparentAliases, functorMapMethod, prettyConstraint, unqualify)
 import Morloc.CodeGenerator.Serial (PackerInstance (..), findPackerInstances, selectPackerInstance)
 
 -- | The calling convention imposed by the surrounding boundary.
@@ -170,6 +170,23 @@ polyOuterType (PolyLoop _ _ body) = loopBaseType body
     loopBaseType leaf = polyOuterType leaf
 polyOuterType _                                       = Nothing
 
+-- | A type whose outer layer is a suspension only once a name is expanded.
+-- The boundary tests read the written outer layer ('hasOuterEffect').
+namesSuspension :: Scope -> Type -> Bool
+namesSuspension scope t = case t of
+  VarT _ -> expandsToEffect
+  AppT (VarT _) _ -> expandsToEffect
+  _ -> False
+  where
+    expandsToEffect = hasOuterEffect (typeOf (TE.unWhnf (TE.whnf scope (type2typeu t))))
+
+throwAliasedSuspension :: Int -> Type -> MorlocMonad a
+throwAliasedSuspension m t =
+  MM.throwCompilerBug $
+    "EffectBoundary at manifold m" <> pretty m
+      <> ": the type" <+> pretty t
+      <+> "names a suspension through an alias, which the boundary tests do not see"
+
 -- | Does the outer layer of the type declare an effect?
 hasOuterEffect :: Type -> Bool
 hasOuterEffect (EffectT _ _) = True
@@ -190,10 +207,84 @@ checkEffectBoundaries (PolyHead _ midx _ body) = walk midx ExportRoot body
 
 walk :: Int -> BoundaryContext -> PolyExpr -> MorlocMonad ()
 walk m ctx e = do
-  case polyOuterType e of
-    Just t | mismatch ctx t -> throwBoundaryBug m ctx t e
-    _ -> return ()
+  when (boundaryExpectsPlain ctx) $ do
+    scope <- MM.gets stateGeneralTypedefs
+    case polyOuterType e of
+      Just t
+        | namesSuspension scope t -> throwAliasedSuspension m t
+        | mismatch ctx t -> throwBoundaryBug m ctx t e
+        | otherwise -> return ()
+      Nothing -> case untypedType e of
+        Just (Just t) | mismatch ctx t -> throwBoundaryBug m ctx t e
+        Just _ -> return ()
+        Nothing ->
+          MM.throwCompilerBug $
+            "EffectBoundary cannot type the value at manifold m" <> pretty m
+              <> ", boundary" <+> viaShow ctx <> ":" <+> pretty e
   descend m ctx e
+
+-- | The type of a node 'polyOuterType' does not type, where it decides
+-- the boundary: @Just Nothing@ for a plain value, or for a node whose
+-- leaves the walk judges at the same boundary (a conditional's arms, a
+-- loop's base leaves); @Nothing@ when the shape is not known.
+untypedType :: PolyExpr -> Maybe (Maybe Type)
+untypedType e = case polyOuterType e of
+  Just t -> Just (Just t)
+  Nothing -> case e of
+    -- a passthrough variable is a packet the pool relays without reading
+    PolyBndVar (A _) _ -> plain
+    PolyManifold _ _ f _ body
+      | isLambdaForm f -> plain
+      | otherwise -> untypedType body
+    PolyReturn body -> untypedType body
+    PolyLet _ _ body -> untypedType body
+    PolyCacheBody _ _ _ body -> untypedType body
+    PolyDebugWrap _ _ body -> untypedType body
+    PolyApp f xs -> applied f (length xs)
+    PolyIf {} -> plain
+    PolyLoop {} -> plain
+    PolyLoopContinue _ -> plain
+    PolyList {} -> plain
+    PolyTuple {} -> plain
+    PolyRecord {} -> plain
+    PolyLog {} -> plain
+    PolyReal {} -> plain
+    PolyInt {} -> plain
+    PolyStr {} -> plain
+    PolyEnum {} -> plain
+    PolyVariant {} -> plain
+    _ -> Nothing
+  where
+    plain = Just Nothing
+
+    -- a head given @n@ arguments
+    applied f n = case polyOuterType f of
+      Just t -> result t n
+      Nothing -> case f of
+        PolyApp g ys -> applied g (length ys + n)
+        PolyReturn g -> applied g n
+        PolyLet _ _ body -> applied body n
+        PolyCacheBody _ _ _ body -> applied body n
+        PolyDebugWrap _ _ body -> applied body n
+        PolyIf _ a b -> case (applied a n, applied b n) of
+          (Just x, Just y) | x == y -> Just x
+          _ -> Nothing
+        PolyManifold _ _ form _ body
+          | isLambdaForm form ->
+              let k = length (manifoldBound form)
+               in case compare n k of
+                    LT -> plain
+                    EQ -> untypedType body
+                    GT -> applied body (n - k)
+          | otherwise -> applied body n
+        _ -> Nothing
+
+    -- the value of a function of type @t@ given @n@ arguments
+    result (FunT ins out) n
+      | n < length ins = plain
+      | n == length ins = Just (Just out)
+      | otherwise = result out (n - length ins)
+    result _ _ = Nothing
 
 -- | The two sides of a remote call must agree on the value the wire
 -- carries: the callee's entry point runs one layer of its result and the
@@ -204,13 +295,21 @@ walk m ctx e = do
 -- plain-value rule of the other boundaries.
 walkCallee :: Int -> Type -> PolyExpr -> MorlocMonad ()
 walkCallee m iface body = do
-  case polyOuterType body of
-    Just t | hasOuterEffect t /= hasOuterEffect iface ->
+  scope <- MM.gets stateGeneralTypedefs
+  case filter (namesSuspension scope) (iface : [t | Just (Just t) <- [untypedType body]]) of
+    (t : _) -> throwAliasedSuspension m t
+    [] -> return ()
+  case untypedType body of
+    Nothing ->
+      MM.throwCompilerBug $
+        "EffectBoundary cannot type the callee's return at manifold m" <> pretty m
+          <> ":" <+> pretty body
+    Just t | maybe False hasOuterEffect t /= hasOuterEffect iface ->
       MM.throwCompilerBug $
         "EffectBoundary invariant violated at manifold m"
           <> pretty m <> ":\n"
           <> "  boundary : " <> viaShow ForeignCalleeReturn <> "\n"
-          <> "  callee   : " <> pretty t <> "\n"
+          <> "  callee   : " <> maybe "a plain value" pretty t <> "\n"
           <> "  caller   : " <> pretty iface <> "\n"
           <> "  expected : the callee's return and the caller's interface type to\n"
           <> "             agree on whether the wire carries a suspension.\n"
@@ -323,15 +422,38 @@ rewrite lang m (PolyApp fn xs) = do
 rewrite lang m (PolyPat g@(Idx gi ft) app) = do
   app' <- mapM (rewrite lang m) app
   case (ft, app') of
-    (FunT (recT : rest) r, PatGet sel [] x) -> do
-      scope <- MM.getGeneralScope
-      hostRecs <- hostRecords lang gi [recT]
-      let hv = HostView scope Set.empty hostRecs Set.empty Nothing
-          fieldT = if null rest then r else FunT rest r
+    (FunT (recT : rest) r, PatGet sel [] x) | singlePath sel -> do
+      (hv, _) <- hostViewOf recT
+      let fieldT = if null rest then r else FunT rest r
       if readsHostRecord hv sel recT && needsAdapt hv Nothing fieldT
         then adapt Inbound lang gi hv Nothing fieldT (PolyPat (Idx gi (FunT [recT] (hostType hv Nothing fieldT))) (PatGet sel [] x))
         else return (PolyPat g app')
+    (FunT args _, PatGet sel bs _) | recT : _ <- drop (length bs) args -> do
+      refuseHostLeaves recT sel "This group or bracket getter may read functions"
+        "read each function field with its own getter (`.f r`)"
+      return (PolyPat g app')
+    (FunT (recT : _) _, PatSet sel _ _) -> do
+      refuseHostLeaves recT sel "This setter may write functions" "build a new record literal instead"
+      return (PolyPat g app')
     _ -> return (PolyPat g app')
+  where
+    singlePath (SelectorKey (_, rest) []) = singlePath rest
+    singlePath (SelectorIdx (_, rest) []) = singlePath rest
+    singlePath SelectorEnd = True
+    singlePath _ = False
+    hostViewOf recT = do
+      scope <- MM.getGeneralScope
+      hostRecs <- hostRecords lang gi [recT]
+      return (HostView scope Set.empty hostRecs Set.empty Nothing, hostRecs)
+    refuseHostLeaves :: Type -> Selector -> MDoc -> MDoc -> MorlocMonad ()
+    refuseHostLeaves recT sel what advice = do
+      (hv, hostRecs) <- hostViewOf recT
+      let adapted (throughHost, leafT) = throughHost && maybe True (needsAdapt hv Nothing) leafT
+      when (not (Set.null hostRecs) && any adapted (hostLeaves hv sel recT)) $
+        MM.throwSourcedError gi $
+          what <+> "of a record that this" <+> pretty (ML.langName lang)
+            <+> "pool holds in its own calling convention, which is not supported;"
+            <+> advice
 rewrite _ _ (PolyManifold l m' f k e) = do
   e' <- rewrite l m' e
   return $ PolyManifold l m' f k e'
@@ -671,7 +793,9 @@ adaptCallbackParams lang m hv ds (PolyManifold l mi (ManifoldPart ctx bnd) k bod
             Map.insert i (Idx m hostT) (Map.insert i' (Idx m t) (stateArgTypes st))}
           let bs' = [if j == i then Arg j (Just hostT) else a | a@(Arg j _) <- bs]
           return (bs', PolyLet i' adapted (substBndVar i i' t b))
-    adaptOne acc _ = return acc
+      | otherwise = return (bs, b)
+    adaptOne _ (_, Arg i Nothing) =
+      MM.throwCompilerBugAt m $ "parameter" <+> pretty i <+> "of a callback has no type, so whether it needs adapting is unknown"
 adaptCallbackParams _ _ _ _ e = return e
 
 -- | Which way a value crosses between morloc and a host. A host has no
@@ -927,7 +1051,7 @@ adapt dir lang g hv@(HostView scope _ _ _ _) d t0 e
                     let dk = declField hv k d
                     x' <- adapt dir lang g (withinRecord name hv) dk ft x
                     return (k, (Idx i (hostType (withinRecord name hv) dk ft), x'))
-                  Nothing -> return (k, (Idx i ty, x))
+                  Nothing -> MM.throwCompilerBugAt g $ "field" <+> pretty k <+> "of a record literal is not in its type" <+> pretty name
               | (k, (Idx i ty, x)) <- rs ]
             return $ PolyRecord o v ps rs'
       PolyCoerce c@CoerceToOptional (Idx i ty) x
@@ -1026,6 +1150,8 @@ rebuildIn dir lang g hv@(HostView scope _ _ _ _) d t0 e = do
     t = expandT scope t0
 
     -- The @map@ of the instance the container's type selects, in this pool.
+    -- Without one the container is rebuilt through its Packable wire form,
+    -- or refused.
     functorMapSource = do
       requireDetermined g t
       env <- MM.gets stateInstances
@@ -1035,6 +1161,7 @@ rebuildIn dir lang g hv@(HostView scope _ _ _ _) d t0 e = do
           [src] -> return (Just src)
           _ -> MM.throwSourcedError g $ "The instance selected for" <+> pretty t <+> "has several" <+> pretty lang <+> "sources of 'map'"
         Right Nothing -> return Nothing
+        Left (FI.ClassLacksMethod _ _) -> return Nothing
         Left e -> MM.throwSourcedError g $ "Cannot map over" <+> pretty t <> ":" <+> FI.explainResolveError prettyConstraint e
 
     elemHere da a = case dir of
@@ -1158,8 +1285,8 @@ intrinsicCallback lang m intr margT resT f = do
 -- dynamic language holds morloc values.
 hostRecords :: Lang -> Int -> [Type] -> MorlocMonad (Set.Set TVar)
 hostRecords lang g ts = do
-  reg <- MM.gets stateLangRegistry
-  if not (LR.registryIsCompiled reg (ML.langName lang))
+  compiled <- MM.registeredLang LR.registryIsCompiled lang
+  if not compiled
     then return Set.empty
     else do
       scope <- MM.getGeneralScope
@@ -1182,11 +1309,12 @@ refuseCrossing lang g t why = MM.throwSourcedError g $
     <+> pretty lang <+> "function: it holds a function whose result is an effect,"
     <+> "and" <+> why <> "."
 
--- | How a type is known on the path from an outer type to it: as written,
--- and by name if it is a record. A type that recurs through an alias
--- (@type Pat = [Pat]@) or a record meets one of its keys again below itself.
+-- | How a type is known on the path from an outer type to it: with its
+-- transparent aliases expanded, and by name if it is a record. A type that
+-- recurs through an alias (@type Pat = [Pat]@, or @type R a = (a, [R (Id
+-- a)])@, ALIAS-1) or a record meets one of its keys again below itself.
 typeKeys :: Scope -> Type -> [Type]
-typeKeys scope t = t : case expandT scope t of
+typeKeys scope t = typeOf (expandTransparentAliases scope (type2typeu t)) : case expandT scope t of
   NamT _ v _ _ -> [VarT v]
   _ -> []
 
@@ -1215,6 +1343,24 @@ readsHostRecord hv@(HostView scope _ hostRecs _ _) sel t = case (sel, expandT sc
     Set.member v hostRecs || maybe False (readsHostRecord hv rest) (lookup (Key k) rs)
   (SelectorIdx (i, rest) [], AppT _ (tyArgs -> ts)) | i < length ts -> readsHostRecord hv rest (ts !! i)
   _ -> False
+
+-- | Each leaf a selector reaches: whether its path reads a field of a record
+-- whose value is the host's, and the leaf's type, Nothing where the walk
+-- cannot follow the type.
+hostLeaves :: HostView -> Selector -> Type -> [(Bool, Maybe Type)]
+hostLeaves (HostView scope _ hostRecs _ _) = go False
+  where
+    go through sel t = let unknown = [(through, Nothing)] in case (sel, expandT scope t) of
+      (SelectorEnd, _) -> [(through, Just t)]
+      (SelectorKey x xs, NamT _ v _ rs) ->
+        concat
+          [ maybe unknown (go (through || Set.member v hostRecs) s) (lookup (Key k) rs)
+          | (k, s) <- x : xs ]
+      (SelectorIdx x xs, AppT _ (tyArgs -> ts)) ->
+        concat [if i < length ts then go through s (ts !! i) else unknown | (i, s) <- x : xs]
+      (SelectorBracketIndex s, AppT _ (tyArgs -> ts@(_ : _))) -> go through s (last ts)
+      (SelectorBracketSlice, _) -> [(through, Just t)]
+      _ -> unknown
 
 -- | 'ForeignCallerReceive' Suspend. A remote call whose result is a
 -- suspension is itself the suspension on the caller's side: the callee's
@@ -1318,23 +1464,7 @@ insertExportBoundaries isCommand cidx t (PolyHead lang midx args body) =
 
     go ids (PolyBndVar (C (Idx ci (EffectT effs inner))) i)
       | i `elem` ids = wrapSuspends ci (EffectT effs inner) i
-    go ids (PolyManifold l m f k e) = PolyManifold l m f k (go ids e)
-    go ids (PolyLet i e1 e2) = PolyLet i (go ids e1) (go ids e2)
-    go ids (PolyReturn e) = PolyReturn (go ids e)
-    go ids (PolyApp e es) = PolyApp (go ids e) (map (go ids) es)
-    go ids (PolyPat g app) = PolyPat g (fmap (go ids) app)
-    go ids (PolyCacheBody lbl cm cargs e) = PolyCacheBody lbl cm cargs (go ids e)
-    go ids (PolyEval ti e) = PolyEval ti (go ids e)
-    go ids (PolyDoBlock ti e) = PolyDoBlock ti (go ids e)
-    go ids (PolyCoerce c ti e) = PolyCoerce c ti (go ids e)
-    go ids (PolyIntrinsic ti intr es) = PolyIntrinsic ti intr (map (go ids) es)
-    go ids (PolyList v ti es) = PolyList v ti (map (go ids) es)
-    go ids (PolyTuple v es) = PolyTuple v (map (fmap (go ids)) es)
-    go ids (PolyRecord o v ps rs) = PolyRecord o v ps (map (fmap (fmap (go ids))) rs)
-    go ids (PolyIf c t' e) = PolyIf (go ids c) (go ids t') (go ids e)
-    go ids (PolyRemoteInterface l ti is rf e) =
-      PolyRemoteInterface l ti is rf (go ids e)
-    go _ e = e
+    go ids e = mapPolySubExprs (go ids) e
 
     -- Peel 'EffectT' layers, wrapping each in 'PolyDoBlock'; the
     -- innermost 'BndVar' carries the fully-unwrapped type.

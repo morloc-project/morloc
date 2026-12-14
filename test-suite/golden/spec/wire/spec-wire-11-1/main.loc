@@ -1,0 +1,30 @@
+-- Spec WIRE-11: JSON is read back from its schema alone. A byte list a
+-- writer or a person spelled in base64 is read by `@load` and by an
+-- argument file, inside a record, and what `@savej` writes reads back.
+module main (loadBlob, saveLoadBlob, echoBlob)
+
+import root-py
+
+record Blob where
+  name :: Str
+  bytes :: [U8]
+
+mkBlob :: Str -> [U8] -> Blob
+mkBlob n b = {name = n, bytes = b}
+
+--' Read a blob from a JSON file
+loadBlob :: Str -> <IO> Blob
+loadBlob path = do
+  Ok b <- @load path :: <IO> (Try Str (Blob))
+  b
+
+--' Save a blob as JSON and read it back
+saveLoadBlob :: Str -> <IO> Blob
+saveLoadBlob path = do
+  @savej path (mkBlob "s" [104, 105])
+  Ok b <- @load path :: <IO> (Try Str (Blob))
+  b
+
+--' Return a blob unchanged
+echoBlob :: Blob -> Blob
+echoBlob b = b

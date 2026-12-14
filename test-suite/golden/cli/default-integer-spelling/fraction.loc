@@ -1,0 +1,16 @@
+module fraction (f)
+
+type Py => I64 = "int"
+
+source Py from "lib.py" ("ident")
+
+ident :: a -> a
+
+--' Echo an integer
+f ::
+  --' The number
+  --' @arg --n
+  --' @default 2.0
+  I64 ->
+  I64
+f x = ident x

@@ -1,0 +1,7 @@
+module pkg.demo (run)
+
+import .helpers (h)
+import weena/pkg (value)
+
+run :: Int
+run = value

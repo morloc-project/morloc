@@ -1,0 +1,4 @@
+module util (one)
+
+one :: Int
+one = 1

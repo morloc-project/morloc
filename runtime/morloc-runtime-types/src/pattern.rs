@@ -528,7 +528,7 @@ fn walk_step(schema: &Schema, step: &LinearStep) -> Result<Schema, WalkError> {
                     }),
                 }
             }
-            other @ (SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Array | SerialType::Tuple | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum) => Err(WalkError::ExpectedRecord { got: other }),
+            other @ (SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Array | SerialType::Tuple | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum | SerialType::Alphabet) => Err(WalkError::ExpectedRecord { got: other }),
         },
         LinearStep::TupleIdx(i) => match schema.serial_type {
             SerialType::Tuple => {
@@ -541,7 +541,7 @@ fn walk_step(schema: &Schema, step: &LinearStep) -> Result<Schema, WalkError> {
                     })
                 }
             }
-            other @ (SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Array | SerialType::Map | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum) => Err(WalkError::ExpectedTuple { got: other }),
+            other @ (SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Array | SerialType::Map | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum | SerialType::Alphabet) => Err(WalkError::ExpectedTuple { got: other }),
         },
         LinearStep::BracketIndex { .. } => match schema.serial_type {
             SerialType::Array => {
@@ -554,11 +554,14 @@ fn walk_step(schema: &Schema, step: &LinearStep) -> Result<Schema, WalkError> {
                     Ok(reroot_under(schema, &schema.parameters[0]))
                 }
             }
-            other @ (SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum) => Err(WalkError::ExpectedIndexable { got: other }),
+            other @ (SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum | SerialType::Alphabet) => Err(WalkError::ExpectedIndexable { got: other }),
         },
         LinearStep::BracketSlice { .. } => match schema.serial_type {
+            SerialType::Array if schema.array_dim().is_some() && !schema.parameters.is_empty() => {
+                Ok(array_of(reroot_under(schema, &schema.parameters[0])))
+            }
             SerialType::Array => Ok(schema.clone()),
-            other @ (SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum) => Err(WalkError::ExpectedSliceable { got: other }),
+            other @ (SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum | SerialType::Alphabet) => Err(WalkError::ExpectedSliceable { got: other }),
         },
     }
 }
@@ -892,6 +895,7 @@ mod tests {
             parameters: vec![elem],
             keys: vec![],
             name: None,
+            storage: None,
         }
     }
 
@@ -912,6 +916,15 @@ mod tests {
         let r = check_pattern_against_schema(&p, &s).unwrap();
         // Slice preserves the receiver type.
         assert_eq!(r.serial_type, SerialType::Array);
+    }
+
+    #[test]
+    fn a_slice_of_a_fixed_length_array_has_no_fixed_length() {
+        use crate::schema::{parse_schema, schemas_equivalent};
+        for (input, want) in [("a:10i4", "ai4"), ("ai4", "ai4"), ("a:3a:2u1", "aa:2u1"), ("&1Aat2i4^1A", "&1Aat2i4^1A")] {
+            let r = check_pattern_against_schema(&parse_pattern(".[0:3]").unwrap(), &parse_schema(input).unwrap()).unwrap();
+            assert!(schemas_equivalent(&r, &parse_schema(want).unwrap()), "{input}: {r:?}");
+        }
     }
 
     #[test]
@@ -960,18 +973,18 @@ mod tests {
     #[test]
     fn group_result_has_the_fmt6_layout() {
         let cases = [
-            ("at2i4s", ".[0:2].(.0;.1)"),
-            ("at2i4s", ".[0:2].(.1;.0)"),
-            ("at2u1i4", ".[0].(.0;.1)"),
-            ("at2f8i1", ".[0:2].(.1;.0)"),
-            ("am24names3agei4", ".[0:10].(.name;.age)"),
+            ("at2i4s", ".[0:2].(.0;.1)", "t2i4s"),
+            ("at2i4s", ".[0:2].(.1;.0)", "t2si4"),
+            ("at2u1i4", ".[0].(.0;.1)", "t2u1i4"),
+            ("at2f8i1", ".[0:2].(.1;.0)", "t2i1f8"),
+            ("am24names3agei4", ".[0:10].(.name;.age)", "t2si4"),
         ];
-        for (schema, pattern) in cases {
+        for (schema, pattern, expected) in cases {
             let input = crate::schema::parse_schema(schema).unwrap();
             let r = check_pattern_against_schema(&parse_pattern(pattern).unwrap(), &input).unwrap();
             let tuple = if r.serial_type == SerialType::Array { &r.parameters[0] } else { &r };
-            let canonical =
-                crate::schema::parse_schema(&crate::schema::schema_to_string(tuple)).unwrap();
+            let canonical = crate::schema::parse_schema(expected).unwrap();
+            assert!(crate::schema::schemas_equivalent(tuple, &canonical), "{schema} {pattern}");
             assert_eq!(
                 (tuple.width, &tuple.offsets),
                 (canonical.width, &canonical.offsets),
@@ -989,7 +1002,7 @@ mod tests {
         for (schema, pattern, expected) in cases {
             let input = crate::schema::parse_schema(schema).unwrap();
             let r = check_pattern_against_schema(&parse_pattern(pattern).unwrap(), &input).unwrap();
-            assert_eq!(crate::schema::schema_to_string(&r), expected, "{schema} {pattern}");
+            assert!(crate::schema::schemas_equivalent(&r, &crate::schema::parse_schema(expected).unwrap()), "{schema} {pattern}");
         }
     }
 

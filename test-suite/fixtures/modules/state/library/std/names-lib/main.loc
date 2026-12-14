@@ -1,0 +1,5 @@
+module names-lib (mk, getx)
+record P where
+  x :: Int
+mk :: Int -> P
+getx :: P -> Int

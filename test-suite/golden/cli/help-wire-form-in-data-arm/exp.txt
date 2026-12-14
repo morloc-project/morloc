@@ -1,0 +1,17 @@
+Return: Int
+
+Data Types:
+  Box a
+    Full a
+    Empty
+
+Wire Forms:
+  Map key val = [(key, val)]
+Return: Int
+
+Record Schemas:
+  Holder a
+    held :: a
+
+Wire Forms:
+  Map key val = [(key, val)]

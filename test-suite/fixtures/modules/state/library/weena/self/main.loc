@@ -1,0 +1,4 @@
+module self (selfValue)
+
+selfValue :: Int
+selfValue = 1

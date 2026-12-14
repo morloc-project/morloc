@@ -1,0 +1,32 @@
+-- Spec CLI-23: a rejected JSON argument names the command, the argument,
+-- its type, the path to the bad value, what was expected and what was found.
+module main (bday, pts, rec, color, age)
+
+import root-py
+
+data Color = Red | Green | Blue
+
+record P where
+  name :: Str
+  ages :: [Int]
+  tags :: [(Str, Bool)]
+
+bday :: Int -> Str -> Str
+bday n name = "Happy #{@show n}th birthday #{name}"
+
+pts :: [(Int, [Real])] -> Int
+pts xs = 1
+
+rec :: P -> [Int]
+rec p = .ages p
+
+color :: Color -> Color
+color c = c
+
+age ::
+  --' the age
+  --' @arg --age
+  --' @default 1
+  Int ->
+  Int
+age n = n

@@ -1,0 +1,14 @@
+schemaPy "j"
+typeofPy "Int"
+schemaCpp "j"
+typeofCpp "Int"
+letCpp "j"
+wherePy "j"
+letNexus "j"
+whereNexus "Int"
+letTypeofCpp "Int"
+bothPy failed
+ioPy failed
+lamPy "t2jt3sjaau1"
+schemaR "j"
+typeofR "Int"

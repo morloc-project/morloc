@@ -160,6 +160,9 @@ typedef enum {
     MORLOC_IFILE    = 21, // Random-access stream-file handle (read-only).
     MORLOC_OSTREAM  = 22, // Sequential stream-file writer handle.
     MORLOC_ISTREAM  = 23, // Sequential stream-file reader handle.
+    MORLOC_ALPHABET = 24, // A `data` type whose constructors are spelled by
+                          // byte (FMT-14). One byte: the symbol itself. The
+                          // symbol set is a 256-bit bitmap in Schema.offsets.
     MORLOC_ENUM     = 25, // A `data` type whose constructors take no
                           // arguments. One byte: the constructor's 0-based
                           // position in the declaration IS the wire tag.
@@ -231,6 +234,12 @@ typedef struct Schema {
     bool fixed_width;       // no pointer anywhere below: a value is its own bytes
     void* converted;        // the runtime's own forms of this schema; opaque
 } Schema;
+
+// FMT-14: whether byte `b` is a symbol of the alphabet `s`, whose offsets
+// hold the 256-bit symbol set as four 64-bit words.
+static inline bool morloc_alphabet_has(const Schema* s, uint8_t b) {
+    return ((uint64_t)s->offsets[b >> 6] >> (b & 63)) & 1;
+}
 
 // Variable-length array in voidstar representation.
 typedef struct Array {
@@ -818,9 +827,11 @@ typedef struct {
 
 struct manifest_arg_s {
     manifest_arg_kind_t kind;
-    // Per-arg serialization schema. NULL for flags, and for group
-    // entries (the group's own schema covers them).
-    char* schema;
+    // The root a value of this arg is read and written with ("b" for a
+    // flag, including a flag entry of a group), built once at load. NULL
+    // only for an option entry of a group, which has no schema of its own
+    // (the group's schema covers it).
+    Schema* schema;
     char* type_desc;         // user-facing type name; NULL for flags
     char* metavar;
     bool quoted;
@@ -841,7 +852,7 @@ struct manifest_arg_s {
 };
 
 typedef struct {
-    char* schema;
+    Schema* schema;          // root of the return value, built once at load
     char* type_desc;
     char** desc;
     size_t n_desc;
@@ -851,6 +862,9 @@ typedef struct {
     // Media type (RFC 6838, e.g. "image/png") from a `@mime` return
     // type; NULL when untyped.
     char* mime;
+    // The writer schema (WIRE-13) of the value; NULL when no `@encoding`
+    // reaches it.
+    char* writer_schema;
 } manifest_return_t;
 
 typedef struct {
@@ -1350,9 +1364,18 @@ relptr_t abs2rel(absptr_t ptr, ERRMSG);
 // Section 12: Function declarations -- Schema
 // ========================================================================
 
+// A root that writes `schema` byte for byte; text holding language hints is
+// refused (FMT-12).
 Schema* parse_schema(const char* schema, ERRMSG);
-char* schema_to_string(const Schema* schema);
 void free_schema(Schema* schema);
+// Parse a pool's compiled schema table: n roots, or NULL with errmsg set.
+// A root reads its tree from concrete[i] and writes general[i]. general[i]
+// is NULL when it equals concrete[i]; a NULL general means every one does.
+Schema* const* mlc_parse_schema_table(const char* const* concrete, const char* const* general, size_t n, ERRMSG);
+// Free a table mlc_parse_schema_table returned, with its n roots.
+void mlc_free_schema_table(Schema* const* table, size_t n);
+// The text a root writes; NULL for a part.
+const char* mlc_schema_text(const Schema* schema);
 // Narrow a double to the nearest float: 0 on success, -1 when a finite value
 // lies beyond the float range (a plain C conversion is then undefined).
 int morloc_f32_from_f64(double v, float* out);
@@ -1435,11 +1458,14 @@ void* read_voidstar_binary(const uint8_t* blob, size_t blob_size, const Schema* 
 // Returns: 0 = ok, 1 = error (see errmsg), 2 = downstream pipe closed
 // (BrokenPipe on write). On 2, errmsg is NOT set; caller should exit with
 // 141 (128 + SIGPIPE) to match conventional CLI behavior.
-int32_t print_voidstar(const void* voidstar, const Schema* schema, bool keep_null, ERRMSG);
-int32_t pretty_print_voidstar(const void* voidstar, const Schema* schema, bool keep_null, ERRMSG);
+// `writer` is a writer schema (WIRE-13) of `schema`, or NULL for the
+// default forms.
+int32_t print_voidstar(const void* voidstar, const Schema* schema, const char* writer, bool keep_null, ERRMSG);
+int32_t pretty_print_voidstar(const void* voidstar, const Schema* schema, const char* writer, bool keep_null, ERRMSG);
 int32_t print_arrow_as_json(const void* data, ERRMSG);
 int32_t print_arrow_as_table(const void* data, ERRMSG);
 char* voidstar_to_json_string(const void* voidstar, const Schema* schema, ERRMSG);
+char* voidstar_to_written_json(const void* voidstar, const Schema* schema, const char* writer, ERRMSG);
 
 // ========================================================================
 // Section 16: Function declarations -- Daemon / socket communication
@@ -1607,13 +1633,13 @@ void morloc_cache_record_store(void);
 // argument's content (resolved through the schema so SHM-backed packets
 // hash their actual values, NEVER raw relptr bits). The seed chain
 // mixes in pool_hash (read once from _MORLOC_POOL_HASH) so source edits
-// invalidate cache entries. Each `arg_schemas[i]` must be a non-null,
-// well-formed schema string for `arg_packets[i]`; on any null or
-// unparseable schema the function returns 0 and sets *errmsg.
+// invalidate cache entries. Each `arg_schemas[i]` is the non-null schema
+// of `arg_packets[i]`; on a null schema the function returns 0 and sets
+// *errmsg.
 uint64_t morloc_cache_key_compute(
     uint32_t midx,
     const uint8_t* const* arg_packets,
-    const char* const* arg_schemas,
+    const Schema* const* arg_schemas,
     size_t n_args,
     ERRMSG
 );
@@ -1628,19 +1654,34 @@ uint8_t* morloc_cache_lookup(uint64_t key, const char* label, size_t* size_out, 
 
 // Store the value carried by a packet under <label>/<key>.packet,
 // materializing the packet to a self-contained form before writing so SHM-backed (PACKET_SOURCE_RPTR) and file-backed
-// (PACKET_SOURCE_FILE) payloads survive across processes. `schema_str`
-// must describe the packet payload; on schema-parse or
-// materialization failure the store fails and *errmsg is set. Atomic
-// write. Returns true on success. Does NOT call
-// morloc_cache_record_store().
+// (PACKET_SOURCE_FILE) payloads survive across processes. `schema` is
+// the root describing the packet payload, whose text the entry carries
+// (a part is a defect that ends the process); on materialization failure
+// the store fails and *errmsg is set. Atomic write. Returns true on
+// success. Does NOT call morloc_cache_record_store().
 bool morloc_cache_store(
     uint64_t key,
     const char* label,
     const uint8_t* data,
     size_t size,
-    const char* schema_str,
+    const Schema* schema,
     ERRMSG
 );
+
+// Debug trace (`morloc make --debug`). A manifold's catch block records its
+// args: `packets[i]` with the root `schemas[i]` of its type (a null or a
+// part is recorded as a failed serialize). Never throws.
+void morloc_debug_record_frame(
+    uint32_t midx,
+    const char* name,
+    const char* srcloc,
+    const char* lang,
+    const uint8_t* const* packets,
+    const Schema* const* schemas,
+    size_t n
+);
+char* morloc_debug_drain_frames(void);
+void morloc_debug_flush_dispatch(void);
 
 // ========================================================================
 // Section 21: Function declarations -- CLI / argument parsing
@@ -1650,6 +1691,9 @@ argument_t* initialize_positional(char* value);
 argument_t* initialize_unrolled(size_t size, char* default_value, char** fields, char** default_fields);
 void free_argument_t(argument_t* arg);
 uint8_t* parse_cli_data_argument(uint8_t* dest, const argument_t* arg, const Schema* schema, ERRMSG);
+// One command-line token read as an argument of `schema` would be, as
+// JSON text the caller frees.
+char* cli_token_to_json(const char* token, const Schema* schema, ERRMSG);
 // Variadic-list assembly entry point (matches `--' @many` in the
 // nexus manifest). Parses N CLI argument_t's into a single packet
 // wrapping a morloc list whose element schema is the list schema's
@@ -1694,9 +1738,10 @@ int mlc_compare(const void* a, const void* b, const Schema* schema, ERRMSG);
 void* mlc_read(const char* json_str, const Schema* schema, ERRMSG);
 
 // -- Stream-handle intrinsics ---------------------------------------------
-// Open `path` as an IFile whose file must store `schema_str`. Returns the
-// handle, or -1 with errmsg set.
-int64_t mlc_open_ifile(const char* schema_str, const char* path, ERRMSG);
+// Open `path` as an IFile whose file must store `schema`. Returns the
+// handle, or -1 with errmsg set. Every schema a stream open takes is a
+// root, a compiled table entry, whose text a writer writes.
+int64_t mlc_open_ifile(const Schema* schema, const char* path, ERRMSG);
 // The status a pool exits with on a defect or an error nothing handled (PANIC-1).
 #define MORLOC_PANIC_EXIT_STATUS 70
 // A pool's defect exit calls this first: when `msg` says shared memory was
@@ -1756,11 +1801,10 @@ int64_t mlc_handle_path_len(int64_t handle, ERRMSG);
 // On the read side, `space` is where the field's path lives.
 int32_t mlc_write_handle_voidstar(int64_t handle, void* dest,
                                   void** cursor, ERRMSG);
-// `storage` (`storage_len` bytes) is the schema the handle's file must
-// store: the key of the handle's schema.
+// `handle_node` is the node of the argument's schema that types the
+// handle; what its file must store is read from it.
 int64_t mlc_read_handle_voidstar(const void* arr, morloc_space_t space,
-                                 uint8_t kind, const char* storage,
-                                 size_t storage_len, ERRMSG);
+                                 uint8_t kind, const Schema* handle_node, ERRMSG);
 
 // Batched IFile-array helpers. Each acquires the stream registry mutex
 // once and walks N handles, instead of N short critical sections through
@@ -1830,9 +1874,8 @@ void* mlc_stream_layout(int64_t handle, ERRMSG);
 
 // OStream: forward-only file writers.
 //
-// `mlc_open_ostream(schema_str, path)` is the typed-open path for
-// `@open path :: <IO> (OStream T)`. The codegen has the element schema
-// string for T in hand at compile time. The runtime creates the file
+// `mlc_open_ostream(schema, path)` is the typed-open path for
+// `@open path :: <IO> (OStream T)`; `schema` is the root of `[T]`. The runtime creates the file
 // (O_CREAT|O_EXCL), flock'-acquires it, writes the stream header with
 // the schema metadata block, and returns a fresh OSTREAM slot handle.
 //
@@ -1843,7 +1886,7 @@ void* mlc_stream_layout(int64_t handle, ERRMSG);
 // = uncompressed); the first @write fixes the level for the file's
 // lifetime, subsequent writes must match.
 //
-// `mlc_append(schema_str, path)` opens an existing OStream file for
+// `mlc_append(schema, path)` opens an existing OStream file for
 // append: forward-scans to find the last complete sub-packet, truncates
 // any partial trailing bytes, re-opens with append semantics, and
 // returns a fresh OSTREAM handle whose cursor sits at the resume offset.
@@ -1853,24 +1896,24 @@ void* mlc_stream_layout(int64_t handle, ERRMSG);
 // `mlc_concat(paths, n_paths, dest)` concatenates a sequence of stream
 // files via sendfile, exploiting the stream-packet concat invariant.
 // The dest file is created with a merged final footer.
-int64_t mlc_open_ostream(const char* schema_str, const char* path, ERRMSG);
-// `mlc_open_istream(schema_str, path)` is the typed-open path for
+int64_t mlc_open_ostream(const Schema* schema, const char* path, ERRMSG);
+// `mlc_open_istream(schema, path)` is the typed-open path for
 // `@open path :: <IO> (IStream T)`. Like the OStream entry the codegen
 // threads the element schema for T. A real file reads its schema off
 // disk; the `/dev/stdin` sentinel routes to the nexus stdin RPC channel,
 // declaring the schema so the nexus guards the incoming stream, and
 // rejecting an IFile open of stdin (a pipe is not seekable).
-int64_t mlc_open_istream(const char* schema_str, const char* path, ERRMSG);
-int64_t mlc_open_channel(const char* schema_str, ERRMSG);
+int64_t mlc_open_istream(const Schema* schema, const char* path, ERRMSG);
+int64_t mlc_open_channel(const Schema* schema, ERRMSG);
 bool mlc_settle(int64_t handle, ERRMSG);
 bool mlc_spawn(const char* socket_path, uint32_t mid, const uint8_t* const* args, size_t nargs, int64_t handle, ERRMSG);
 // @stdin / @stdout / @stderr intrinsics -- open implied. The nexus is the
 // sole owner of fd 0/1/2; these register slots that route mlc_next /
 // mlc_write through the pool-nexus RPC socket. At most one open per
 // stdio kind per nexus (enforced by CAS in the shared registry).
-int64_t mlc_open_stdin (const char* schema_str, ERRMSG);
-int64_t mlc_open_stdout(const char* schema_str, ERRMSG);
-int64_t mlc_open_stderr(const char* schema_str, ERRMSG);
+int64_t mlc_open_stdin (const Schema* schema, ERRMSG);
+int64_t mlc_open_stdout(const Schema* schema, ERRMSG);
+int64_t mlc_open_stderr(const Schema* schema, ERRMSG);
 // Reclaim any stdio singleton claim this pool dispatch left open (e.g. an
 // exception unwound past @close). Each pool language calls this after a
 // dispatch returns so a leaked claim does not wedge the next open. Cheap
@@ -1922,7 +1965,7 @@ int32_t mlc_write_place_pieces(const mlc_piece_t* pieces, uint64_t k, uint32_t f
                                const uint8_t** end, int64_t* bad_piece, int64_t* bad, ERRMSG);
 void mlc_write_abort(void);
 bool mlc_write_open(void);
-int64_t mlc_append(const char* schema_str, const char* path, ERRMSG);
+int64_t mlc_append(const Schema* schema, const char* path, ERRMSG);
 int32_t mlc_concat(const char* const* paths, size_t n_paths,
                    const char* dest, ERRMSG);
 // `mlc_flush(handle)` forces any elements buffered for an OStream to

@@ -27,6 +27,9 @@ import IrrefutablePatternLexerTests (irrefutablePatternLexerTests)
 import LangSupportTests (langSupportTests)
 import MorlocDepsTests (morlocDepsTests)
 import PackageTests (packageTests)
+import InstalledProgramTests (installedProgramTests)
+import FetchedCommitTests (fetchedCommitTests)
+import DefaultRangeTests (defaultRangeTests)
 import NativeDepsTests (nativeDepsTests)
 import PatternChainTests (patternChainTests)
 import ArgsBoundTests (argsBoundTests)
@@ -35,6 +38,7 @@ import LangRegistryCostTests (langRegistryCostTests)
 import PropertyTests (propertyTests)
 import UsefulnessTests (usefulnessTests)
 import RecSolverTests (recSolverTests)
+import ListSolverTests (listSolverTests)
 import NatDecideTests (natDecideTests)
 import RefutablePatternTests (refutablePatternTests)
 import LockFileTests (lockFileTests)
@@ -51,6 +55,14 @@ import SystemConfigTests (systemConfigTests)
 import Types
 import LastReadTests (lastReadTests)
 import OwnershipCheckTests (ownershipCheckTests)
+import LetBindTests (letBindTests)
+import FormsTests (formsTests)
+import ReadOwnTests (readOwnTests)
+import KeptCopiesTests (keptCopiesTests)
+import PartCopiesTests (partCopiesTests)
+import KnownConsTests (knownConsTests)
+import SinksTests (sinksTests)
+import ProjectionTests (projectionTests)
 import VersionConstraintTests (versionConstraintTests)
 
 unitTests :: [TestTree]
@@ -59,8 +71,17 @@ unitTests =
   , instanceResolveTests
   , unitTypeTests
   , lastReadTests
+  , projectionTests
   , ownershipCheckTests
+  , letBindTests
+  , formsTests
+  , readOwnTests
+  , keptCopiesTests
+  , partCopiesTests
+  , knownConsTests
+  , sinksTests
   , recSolverTests
+  , listSolverTests
   , abiTests
   , buildParamsTests
   , envSpecTests
@@ -121,6 +142,7 @@ unitTests =
   , withDocstringTests
   , parseDocstringTests
   , removedDirectiveTests
+  , stageableTypeTests
   , epilogueDocstringTests
   , streamIntrinsicTests
   , patternSelectorTests
@@ -151,6 +173,9 @@ unitTests =
   , rustPoolBuildTests
   , lockFileTests
   , packageTests
+  , installedProgramTests
+  , fetchedCommitTests
+  , defaultRangeTests
   , nativeDepsTests
   , effectBoundaryTests
   , schemaHintTests

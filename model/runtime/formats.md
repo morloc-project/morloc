@@ -60,7 +60,7 @@ numeric array data 64-byte aligned.
 
 ### FMT-7 Schema counts and name lengths are base-64, low digit first
 Status: implemented
-Checked by: test_parse_long_record_key, test_parse_long_recursive_name, test_enum_at_the_count_boundary, test_malformed_count_is_rejected, test_render_wide_schema_roundtrips
+Checked by: test_parse_long_record_key, test_parse_long_recursive_name, test_enum_at_the_count_boundary, test_malformed_count_is_rejected, a_wide_tuple_parses
 Digits 0-9a-zA-Z+/; >= 64 written `=` <low digit> <rest>. Name lengths are
 BYTES.
 
@@ -73,7 +73,7 @@ index, final marker, status (0 closed, 1 paused, 2 failed, 3 repaired by
 
 ### FMT-9 A stream handle's schema names what its file stores
 Status: draft
-Tests: every_printed_schema_parses_and_reprints, golden spec-strm-1-1
+Tests: golden spec-strm-1-1
 `F`, `O` or `I`, then a count (FMT-7) and that many bytes: the canonical,
 closed schema of the file's contents, `a` for `IFile a` and `[a]` for
 `IStream a` and `OStream a`. Every point that makes a handle from a path or
@@ -135,6 +135,85 @@ is text by its own invariant: a sourced function that breaks it (with
 `from_utf8_unchecked`) is undefined behaviour in Rust, outside morloc's
 checks. JSON output of a body that is not text fails without naming it as
 read from outside.
+
+### FMT-12 A type has one canonical schema text
+Status: deviation
+
+A schema means the infinite tree it unfolds to. Two schema texts are one
+type exactly when their unfoldings are equal; binder names and where a
+cycle is cut do not count. The canonical text of a type depends only on
+that tree:
+
+- Minimal: the text is printed from the smallest equivalent graph (nodes
+  merged when their labels, keys and ordered children are equal, `<hint>`
+  prefixes included). Printing walks it depth first from the root; a node
+  already open on the current path is written as a back-reference `^`, and
+  a node is declared with `&` exactly where some back-reference names it.
+  Nothing is unrolled; a node not on a cycle is written in full wherever it
+  occurs.
+- Binders are numbered: the n-th distinct node declared, counting in the
+  order the walk first declares them from 1, is named by the decimal digits
+  of n (`&11a^11`). A node declared again in a sibling subtree keeps its
+  number.
+- A closure's argument and result schemas are each canonical on their own.
+- The hint-free canonical text of a type is the canonical text of its
+  tree with every `<hint>` dropped.
+- A `<hint>` names the native type a pool reads the node as. Deviation:
+  a C++ hint of a templated form keeps its unfilled template
+  (compiler/issues/codegen-limits.md).
+
+Only the compiler writes schema text, with one exception below, and it
+writes only canonical text, for every schema a program uses (a stream's element `a` and its stored
+`[a]` both). The runtime parses schema text once, where it enters: a
+pool's compiled table at first use, or a file or packet header when read.
+Everywhere else it passes the parsed schema. A pool's table gives each
+schema as a pair, its hinted text for the pool and its hint-free text, and
+the parsed schema keeps the hint-free text. The runtime writes only text it
+was given, byte for byte: that hint-free text, or the header of a file it
+read; it never composes, rewrites or canonicalizes a schema, with one
+exception: a `morloc-nexus view --pattern` packet of a part of the input's
+type (an element, a field, a group) is written by the nexus with the
+runtime's one canonical writer, which is held to the compiler's corpus
+(`schema-canonical.tsv`) by test. A pattern result that means the input's
+type (a slice of a list) is written with the input's text. A schema a
+user gives on the command line (`--schema`) must mean the input's type, and
+the output keeps the input's header. Every comparison of two schemas (FMT-9,
+STRM-1, NOM-7) compares the parsed schemas by the types they mean, never
+their text. A value's hash (`@hash`, INTR-8, and a cache key) is
+computed from the type its schema means, so it is the same under every
+text of that type. Where a reader takes data, an array with no fixed length
+matches one of any length. Everything a file holds means the type its
+header names, so a writer that adds to a file (an append, a
+concatenation) takes only data whose type is the header's, array lengths
+included. A value appended to a file whose header means the value's type
+keeps the file's header.
+
+A command's writer schema (WIRE-13) is the one other text the runtime
+parses: the hint-free canonical text of what the command writes, with a
+`<base64>` hint on each byte list a JSON writer writes as base64. The
+manifest reader refuses one that means another type than the value's
+schema or that holds any other hint. It is read only by JSON writers and
+the output's JSON Schema, which honor its hints and no other schema's, and
+it is never compared, written or used to read data.
+
+### FMT-13 A schema nests at most 128 levels
+Status: implemented
+Checked by: a_text_deeper_than_a_parse_reads_is_refused, test_nesting_depth_is_capped, every_refused_corpus_text_is_refused, every_walker_survives_the_deepest_closed_tree, golden:schema-depth-limit
+
+Depth is counted as the parser counts it: each node, binder, hint and a
+handle's stored schema adds a level. The compiler refuses, at the source of
+the type, any type whose canonical text, or the canonical text of any part
+of it rendered alone, is deeper. The runtime refuses deeper input text when
+it parses it. There is no limit on a schema's length.
+
+### FMT-14 An alphabet's schema text lists its symbols in ascending byte order
+Status: implemented
+Checked by: an_alphabet_schema_holds_its_symbols, an_alphabet_schema_is_canonical_or_refused, an_alphabet_array_has_the_layout_of_a_byte_array, an_alphabet_keeps_its_symbols_across_the_c_schema, an_alphabet_is_written_as_its_sorted_symbols
+
+An alphabet is `A<count><symbols>`, 1 to 256 symbols, strictly ascending,
+each of `[0-9A-Za-z]` written as itself and every other byte as `%` and two
+uppercase hex digits; any other spelling is refused. A value is its
+symbol's byte, and a list of them has the layout of a byte list.
 
 ### FMT-11 A data packet in format 1 is refused, naming MessagePack
 Status: implemented

@@ -1,0 +1,5 @@
+name: proj
+local-deps:
+  py:
+    mylib:
+      path: vendor/mylib

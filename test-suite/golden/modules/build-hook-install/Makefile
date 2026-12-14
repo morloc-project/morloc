@@ -10,10 +10,14 @@ all:
 	echo "--- make --install ---" >> obs.txt
 	$(HOOK) morloc make --install -f hookprog.loc 2>> build.err
 	$(MHOME)/bin/hookprog add 3 4 >> obs.txt 2>> obs.err
+	echo "--- make --install main.loc ---" >> obs.txt
+	cd pkg && $(HOOK) morloc make --install -f main.loc 2>> ../build.err
+	$(MHOME)/bin/hookpkg sub 9 4 >> obs.txt 2>> obs.err
 	echo "--- hook.log ---" >> obs.txt
 	cat hook.log >> obs.txt
 
 clean:
 	rm -f hookprog hook.log *.err
 	morloc uninstall hookprog
+	morloc uninstall hookpkg
 	rm -rf *-build *build.tmp* prefix

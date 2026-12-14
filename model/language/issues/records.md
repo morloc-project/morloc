@@ -18,6 +18,17 @@
   gains a rule rejecting inline record types at the signature, and the
   manual's pattern chapter and existing programs using them must change.
 
+- **A record named `Rec` with a Python class kind is an internal error.**
+  [reproduced, 2026-12-13, 0.116.0] Violates GEN-11 or GEN-5 (whichever
+  rules the name). `import root-py; record Rec where name :: Str; record
+  Py => Rec = dataclass; source Py from "r.py" ("f"); f :: Rec -> Rec`
+  fails `morloc typecheck` with "Compiler bug at
+  library/Morloc/Frontend/Restructure.hs:1424: these records of a class
+  kind have no recorded home or class prefix: Rec". The same record with
+  another name builds, and without the `dataclass` line it builds and runs.
+  `Rec` is also the name of a builtin kind (Namespace/Prim.hs,
+  Frontend/TypeNames.hs). Either the name is refused with a located
+  error, or it works.
 - **Closure fields of a templated Rust record share one wire schema across
   instantiations.** [read] Rust.hs `generateRustStructs` harvests each
   record's crossing closure fields keyed by (general record name, field), so
@@ -134,6 +145,16 @@
   Rust.hs rustTypeFiles writes `use crate::*;` atop every type file (and
   private modules), so a sourced crate-root item outranks a prelude name
   the file uses unqualified (`Vec`, `String`, `Option`). Not reproduced.
+- **A Rust `data` type kept in the pool is declared at the crate root.**
+  [reproduced, 2026-12-05] GEN-10. A record kept in the pool goes to
+  `crate::mlc_pool`, but a `data` type kept there (its arm holds a
+  user-mapped type) is declared at the crate root under its bare name
+  (Rust.hs `declareOrKeep`, else branch), so sources can name it and a
+  user type of the same name collides. Repro: /work/tests sumtypes
+  05-music-algebra/core main-rust.loc: `Control` (an arm holds the mapped
+  `Q`) is `pub enum Control` at the pool's src/main.rs, absent from
+  `morloc types`, and impl.rs names it bare. spec-gen-10-1 covers records
+  only.
 - **A Rust record named like a prelude type is kept in the pool.** [read,
   2026-11-18] Gap in GEN-10. Rust.hs planRustPublic `nameOk` keeps a
   record named `String` or `Vec` (and every record holding it) out of the
@@ -148,3 +169,23 @@
   no Debug or PartialEq.** [read, 2026-11-20] Their arms and handles are
   shared nodes, which would need hand-written impls comparing through the
   node; GEN-8's derive rule leaves them at Clone.
+- [reproduced, 2026-12-04] Against GEN-9. A record with a stream field
+  and no C++ form is refused in a C++ pool: `record R where s :: IStream
+  Int; n :: Int`, returned by `pass path = do { Ok r <- @open path :: <IO>
+  (Try Str (IStream Int)); {s = r, n = sumC [1, 2]} }` with a C++ `sumC`,
+  says "the generated C++ type for R cannot serve one of its uses: its
+  field `s` is `uint64_t` (`uint64_t`) there but `uint64_t` (`(uint64_t
+  int)`) in the definition". GenDefs.checkUse compares the definition's
+  `IStream Int` with the use read back from the serial form, where the
+  handle has lost its element type. With `record Cpp => R = "R"` the
+  program builds. The Rust check (Rust.hs, same disagreements) is
+  presumably alike; not run.
+- **Packages whose types refer to each other.** [speculative, 2026-12-05]
+  Gap in GEN-5/GEN-6. With one file per package, two packages whose
+  modules import each other's (`a` imports `b`, `b.sub` imports `a.sub`)
+  get C++ headers that include each other and Python packages that import
+  each other; under `#pragma once` the second header sees the first's types
+  undeclared. The module DAG has no cycle, so nothing refuses it. Open:
+  refuse such a program (GEN-5), or order the definitions across the
+  files. Not reproduced: it needs two installed packages that import each
+  other.

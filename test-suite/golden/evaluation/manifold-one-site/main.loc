@@ -1,0 +1,97 @@
+-- A local function used at several places in one function: each use is
+-- its own manifold, so its lets and parameters are bound once in the
+-- segment. Each function captures a vector the caller built, so a use
+-- that took it would leave the next use an empty vector.
+module main
+  ( twiceCpp, twiceRust
+  , letBodyCpp, letBodyRust
+  , hofCpp, hofRust
+  , whereCpp, whereRust
+  , armsCpp, armsRust
+  , armTwiceCpp, armTwiceRust
+  )
+
+import root-rust
+import root-cpp
+
+mkRust :: U64 -> [U8]
+lenRust :: [U8] -> U64
+addRust :: U64 -> U64 -> U64
+source Rust from "h.rs" ("mk" as mkRust, "len" as lenRust, "add" as addRust)
+
+mkCpp :: U64 -> [U8]
+lenCpp :: [U8] -> U64
+addCpp :: U64 -> U64 -> U64
+source Cpp from "h.hpp" ("mk" as mkCpp, "len" as lenCpp, "add" as addCpp)
+
+twiceCpp :: U64 -> U64
+twiceCpp n =
+  let v = mkCpp n
+      g = \x -> addCpp x (lenCpp v)
+  in addCpp (g 1) (g 2)
+
+twiceRust :: U64 -> U64
+twiceRust n =
+  let v = mkRust n
+      g = \x -> addRust x (lenRust v)
+  in addRust (g 1) (g 2)
+
+letBodyCpp :: U64 -> U64
+letBodyCpp n =
+  let v = mkCpp n
+      g = \x -> (let w = mkCpp x in addCpp (lenCpp w) (lenCpp v))
+  in addCpp (g 1) (g 2)
+
+letBodyRust :: U64 -> U64
+letBodyRust n =
+  let v = mkRust n
+      g = \x -> (let w = mkRust x in addRust (lenRust w) (lenRust v))
+  in addRust (g 1) (g 2)
+
+hofCpp :: U64 -> ([U64], [U64])
+hofCpp n =
+  let v = mkCpp n
+      g = \k -> addCpp k (lenCpp v)
+  in (map g [1, 2], map g [3, 4])
+
+hofRust :: U64 -> ([U64], [U64])
+hofRust n =
+  let v = mkRust n
+      g = \k -> addRust k (lenRust v)
+  in (map g [1, 2], map g [3, 4])
+
+whereCpp :: U64 -> U64
+whereCpp n = addCpp (h 1) (h 2)
+  where
+    v = mkCpp n
+    h z = addCpp z (lenCpp v)
+
+whereRust :: U64 -> U64
+whereRust n = addRust (h 1) (h 2)
+  where
+    v = mkRust n
+    h z = addRust z (lenRust v)
+
+armsCpp :: U64 -> U64
+armsCpp n =
+  let v = mkCpp n
+      g = \x -> addCpp x (lenCpp v)
+  in ? n > 3 = g 1 : g 2
+
+armsRust :: U64 -> U64
+armsRust n =
+  let v = mkRust n
+      g = \x -> addRust x (lenRust v)
+  in ? n > 3 = g 1 : g 2
+
+armTwiceCpp :: U64 -> U64
+armTwiceCpp n =
+  let v = mkCpp n
+      g = \x -> addCpp x (lenCpp v)
+  in ? n > 3 = addCpp (g 1) (g 2) : addCpp (g 3) (g 4)
+
+armTwiceRust :: U64 -> U64
+armTwiceRust n =
+  let v = mkRust n
+      g = \x -> addRust x (lenRust v)
+  in ? n > 3 = addRust (g 1) (g 2) : addRust (g 3) (g 4)

@@ -1,0 +1,6 @@
+module main (e)
+
+import weena/wfam-py (impl)
+
+e :: Int
+e = impl

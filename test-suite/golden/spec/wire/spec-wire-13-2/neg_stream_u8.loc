@@ -1,0 +1,11 @@
+--' A build error: `@encoding` on a stream of bytes
+module main (f)
+import root-py
+--' Stream bytes
+f ::
+  --' The bytes
+  --' @encoding base64
+  <IO> (Collect U8)
+f = @stdout (\o -> do
+  @write 0 o [1, 2]
+  @flush o)

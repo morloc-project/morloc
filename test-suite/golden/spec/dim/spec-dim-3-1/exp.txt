@@ -1,25 +1,35 @@
 --- json, wrong length ---
-Error: failed to parse argument #0: Array length mismatch: expected 2, got 3
+Error: len2: argument 1 is not a valid Vector 2 Int
+  expected a list of exactly 2 items, got a list of 3 items
 --- json file, wrong length ---
-Error: failed to parse argument #0: file: Array length mismatch: expected 2, got 3
+Error: len2: argument 1 is not a valid Vector 2 Int
+  in file: expected a list of exactly 2 items, got a list of 3 items
 --- voidstar, wrong length ---
-Error: failed to parse argument #0: file: @load: schema mismatch reading 'three.vs': file has schema `a:3j`, requested `a:2j`
+Error: failed to parse argument 1: file: @load: schema mismatch reading 'three.vs': file has schema `a:3j`, requested `a:2j`
 --- voidstar list, wrong length ---
-Error: failed to parse argument #0: file: Array length mismatch: expected 2, got 3
+Error: failed to parse argument 1: file: Array length mismatch: expected 2, got 3
 --- json file list, wrong length ---
-Error: failed to parse argument #0: file: Array length mismatch: expected 2, got 3
+Error: len2: argument 1 is not a valid Vector 2 Int
+  in file: expected a list of exactly 2 items, got a list of 3 items
 --- json file, nested in a list ---
-Error: failed to parse argument #0: file: Array length mismatch: expected 2, got 3
+Error: rows2: argument 1 is not a valid [Vector 2 Int]
+  in file: expected a list of exactly 2 items, got a list of 3 items
+    [[1,2],[1,2,3]]
+           ^
 --- voidstar, nested in a list ---
-Error: failed to parse argument #0: file: Array length mismatch: expected 2, got 3
+Error: failed to parse argument 1: file: Array length mismatch: expected 2, got 3
 --- json file, in a tuple ---
-Error: failed to parse argument #0: file: Array length mismatch: expected 2, got 3
+Error: pair2: argument 1 is not a valid (Vector 2 Int, Int)
+  in file: expected a list of exactly 2 items, got a list of 3 items
+    [[1,2,3],4]
+     ^
 --- voidstar, in a record ---
-Error: failed to parse argument #0: file: Array length mismatch: expected 2, got 3
+Error: failed to parse argument 1: file: Array length mismatch: expected 2, got 3
 --- json file, in an optional ---
-Error: failed to parse argument #0: file: Array length mismatch: expected 2, got 3
+Error: opt2: argument 1 is not a valid ?(Vector 2 Int)
+  in file: expected a list of exactly 2 items, got a list of 3 items
 --- voidstar, large, last row wrong ---
-Error: failed to parse argument #0: Array length mismatch: expected 2, got 3
+Error: failed to parse argument 1: Array length mismatch: expected 2, got 3
 --- json file, right length ---
 2
 --- voidstar, right length ---

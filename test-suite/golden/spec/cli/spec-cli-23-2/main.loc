@@ -1,0 +1,59 @@
+-- CLI-23: a JSON argument error names the option, field, value or line it came from.
+module main (opts, many, lst, area, bundle)
+
+import root-py
+
+--' Settings
+--' @unroll
+record Opts where
+  --' Sizes
+  --' @arg --size
+  --' @many
+  --' @default [7]
+  size :: [Int]
+  --' A count
+  --' @arg --count
+  --' @default 1
+  count :: Int
+
+opts :: Opts -> Int
+opts o = .count o
+
+--' Bundle form
+--' @unroll
+--' @arg --opts
+record B where
+  --' First
+  --' @arg --aa
+  --' @default 1
+  aa :: Int
+  --' Second
+  --' @arg --bb
+  --' @default [1]
+  bb :: [Int]
+
+bundle :: B -> Int
+bundle b = .aa b
+
+many ::
+  --' Numbers
+  --' @arg --n
+  --' @many
+  --' @default []
+  [Int] ->
+  [Int]
+many xs = xs
+
+lst ::
+  --' @form list
+  [Int] ->
+  [Int]
+lst xs = xs
+
+data Shape = Circle Real | Rect Real Real | Dot
+
+area ::
+  --' @unroll
+  Shape ->
+  Int
+area s = 1

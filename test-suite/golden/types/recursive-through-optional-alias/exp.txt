@@ -1,0 +1,4 @@
+pure exit: 1
+Mutual recursion between type definitions is not supported
+sourced exit: 1
+Mutual recursion between type definitions is not supported

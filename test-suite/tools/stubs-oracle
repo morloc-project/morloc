@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# Corpus oracle for `morloc stubs` (SRC-10): for each golden program that
+# sources local C++, Rust, Python or R files, delete those files, write their
+# stubs, and require that the program still builds. A golden whose own build
+# fails is not counted.
+#
+#   stubs-oracle [-j N] [-p REGEX] [-k]
+#
+# -p limits the goldens to directory names matching REGEX; -k keeps the
+# scratch directory. Prints one line per failure and a summary; exits 1 on
+# any failure.
+set -u
+
+TS="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+JOBS=4
+PATTERN=.
+KEEP=0
+while getopts "j:p:k" opt; do
+    case "$opt" in
+        j) JOBS="$OPTARG" ;;
+        p) PATTERN="$OPTARG" ;;
+        k) KEEP=1 ;;
+        *) exit 2 ;;
+    esac
+done
+
+SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/stubs-oracle.XXXXXX")"
+[[ $KEEP == 1 ]] || trap 'rm -rf "$SCRATCH"' EXIT
+
+one() {
+    local dir="$1" scratch="$2"
+    local name; name="$(basename "$dir")"
+    local mk="$dir/Makefile"
+    [[ -f "$mk" ]] || return 0
+    local loc
+    loc="$(grep -oE 'morloc make( -[^ ]+( [^- ][^ ]*)?)* [^ ]+\.loc' "$mk" | head -n 1 | grep -oE '[^ ]+\.loc$')"
+    [[ -n "$loc" && -f "$dir/$loc" ]] || return 0
+    local srcs
+    srcs="$(grep -hoE 'source +(Cpp|Rust|Py|R) +from +"[^"]+\.(hpp|h|rs|py|R)"' "$dir/$loc" 2>/dev/null |
+        grep -oE '"[^"]+"' | tr -d '"' | sort -u)"
+    local present=()
+    local s
+    for s in $srcs; do
+        case "$s" in /* | ../*) continue ;; esac
+        [[ -f "$dir/$s" ]] && present+=("$s")
+    done
+    [[ ${#present[@]} -gt 0 ]] || return 0
+    local mapped n f
+    mapped="$(grep -hoE '=> *[^=]*= *"[^"]+"' "$dir"/*.loc 2>/dev/null | grep -oE '"[^"]+"$' | tr -d '"' |
+        sed -E 's/<.*//; s/.*:://' | grep -E '^[A-Za-z_][A-Za-z0-9_]*$' | sort -u)"
+    for n in $mapped; do
+        for f in "${present[@]}"; do
+            if grep -qE "(struct|class|enum|type|using|typedef|union)[[:space:]]+$n\b|^$n[[:space:]]*<-|^}[[:space:]]*$n[[:space:]]*;" "$dir/$f"; then
+                echo "uncounted $name (defines user-mapped type $n)"
+                return 0
+            fi
+        done
+    done
+    local w="$scratch/$name"
+    cp -r "$dir" "$w"
+    (cd "$w" && rm -rf obs.txt *.err *-build *build.tmp* && rm -f "${present[@]}")
+    if ! (cd "$w" && morloc stubs "$loc" >stubs.out 2>stubs.err); then
+        if orig_builds "$dir" "$scratch/$name.orig" "$loc"; then
+            echo "FAIL $name (morloc stubs failed: $w)"
+        else
+            echo "uncounted $name"
+        fi
+        return 0
+    fi
+    local refusal
+    for f in "${present[@]}"; do
+        refusal="$(grep -E "^note: (\./)?$f[: ].*; no stub$" "$w/stubs.err" | grep -v 'not used by this program' | head -n 1)"
+        if [[ -n "$refusal" ]]; then
+            echo "uncounted $name (refused: ${refusal#note: })"
+            [[ $KEEP == 1 ]] || rm -rf "$w"
+            return 0
+        fi
+    done
+    if (cd "$w" && morloc make -o oracle-prog "$loc" >make.out 2>make.err); then
+        echo "ok $name"
+        [[ $KEEP == 1 ]] || rm -rf "$w"
+        return 0
+    fi
+    if orig_builds "$dir" "$scratch/$name.orig" "$loc"; then
+        echo "FAIL $name ($w)"
+    else
+        echo "uncounted $name"
+    fi
+}
+
+orig_builds() {
+    local dir="$1" o="$2" loc="$3" rc
+    cp -r "$dir" "$o"
+    (cd "$o" && rm -rf *-build *build.tmp* && morloc make -o oracle-prog "$loc" >/dev/null 2>&1)
+    rc=$?
+    rm -rf "$o"
+    return $rc
+}
+export -f one orig_builds
+export KEEP
+
+find "$TS/golden" -mindepth 2 -maxdepth 3 -name Makefile | sed 's|/Makefile$||' |
+    grep -E "$PATTERN" | grep -v '/spec-src-10-' | sort |
+    xargs -P "$JOBS" -I{} bash -c 'one "$1" "$2"' _ {} "$SCRATCH" > "$SCRATCH/results"
+
+grep '^FAIL' "$SCRATCH/results"
+ok=$(grep -c '^ok' "$SCRATCH/results")
+fail=$(grep -c '^FAIL' "$SCRATCH/results")
+unc=$(grep -c '^uncounted' "$SCRATCH/results")
+grep '^uncounted .*(' "$SCRATCH/results"
+echo "stubs-oracle: $ok built, $fail failed, $unc uncounted"
+[[ $fail == 0 ]]

@@ -1,0 +1,62 @@
+--' A record setter on a loop-carried record copies nothing in Rust
+--'
+--' `Chain` counts every link its Clone copies and the carried record holds
+--' a one-link chain, so each copy of the record is one count. Each export
+--' prints 1000 times the final chain's length plus its `k`, then the
+--' copies.
+module main (setLoop, setLoopFn, setLoopRead)
+
+import root-rust
+
+data Chain = End | Link Int Chain
+data Rust => Chain = "Chain"
+
+record Holder where
+  c :: Chain
+  k :: Int
+record Rust => Holder = "Holder"
+
+source Rust from "chain.rs"
+  ( "clones", "mk_chain" as mkChain, "chain_len" as chainLen )
+
+clones :: Int -> (Int, Int)
+mkChain :: Int -> Chain
+chainLen :: Chain -> Int
+
+--' Print the final chain length and k, then the copies
+result :: Holder -> (Int, Int)
+result h = clones (1000 * chainLen (.c h) + .k h)
+
+--' Set the key of a carried record in each step
+setL :: Holder -> Int -> Holder
+setL h j
+  ? j == 0 = h
+  : setL (.(.k = j) h) (j - 1)
+
+--' The setter written in the loop step
+setLoop :: Int -> (Int, Int)
+setLoop n = result (setL {c = mkChain 1, k = 0} n)
+
+--' Set the key of a record
+setK :: Int -> Holder -> Holder
+setK j h = .(.k = j) h
+
+--' Set the key through a function in each step
+setLF :: Holder -> Int -> Holder
+setLF h j
+  ? j == 0 = h
+  : setLF (setK j h) (j - 1)
+
+--' The setter in a function the step calls
+setLoopFn :: Int -> (Int, Int)
+setLoopFn n = result (setLF {c = mkChain 1, k = 0} n)
+
+--' Set the key from the record being set in each step
+setLR :: Holder -> Int -> Holder
+setLR h j
+  ? j == 0 = h
+  : setLR (.(.k = .k h + chainLen (.c h)) h) (j - 1)
+
+--' The new value read from the record being set
+setLoopRead :: Int -> (Int, Int)
+setLoopRead n = result (setLR {c = mkChain 1, k = 0} n)

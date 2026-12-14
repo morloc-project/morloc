@@ -1,0 +1,36 @@
+2
+[1,2]
+unrolled: names opts
+unrolled: names --count
+unrolled: names Int
+unrolled: names y
+unrolled-many: names --size
+unrolled-many: names [Int]
+unrolled-many: names value 2
+unrolled-many: names x
+bundle: names bundle
+bundle: names .bb[1]
+bundle: names "q"
+bundle-field: names --bb
+bundle-field: names .[1]
+bundle-field: names "q"
+many: names --n
+many: names value 2
+many: names z
+list-file: names line 3
+list-file: names lines.txt
+list-file: names x
+list-stdin: names line 3
+list-stdin: names stdin
+list-inline: names .[1]
+list-inline: names x
+list-scalar: names lst
+list-scalar: names argument 1
+list-scalar: names 3
+sum-flag: names area
+sum-flag: names --circle
+sum-flag: names Real
+sum-flag: names x
+sum-flag-second: names --rect
+sum-flag-second: names value 2
+sum-flag-second: names y

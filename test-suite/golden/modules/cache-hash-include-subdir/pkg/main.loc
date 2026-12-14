@@ -1,0 +1,6 @@
+module hipkg (total)
+
+import root-py
+
+total :: [Real] -> Real
+total = fold (+) 0.0

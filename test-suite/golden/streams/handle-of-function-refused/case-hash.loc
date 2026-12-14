@@ -1,0 +1,13 @@
+-- @hash of a Python value that is a file of functions: HOST-9 refuses a
+-- function made by host code being written out, before any handle storage
+-- is formed (STRM-10 is the backstop).
+module main (f)
+
+import root
+import root-py
+
+source Py from "h.py" ("open_fns" as openFns)
+openFns :: Str -> IFile (Int -> Int)
+
+f :: Str -> Str
+f p = idpy (@hash (openFns p))

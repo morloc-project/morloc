@@ -1,0 +1,257 @@
+#!/usr/bin/env -S python3 -I
+"""Snapshot and compare the C++ and Rust pool sources the goldens generate.
+
+    pool-sources emit OUT [-j N] [-p REGEX] [--keep WORK]
+    pool-sources diff A B [--show]
+
+emit runs every `morloc make` line of each golden whose program may have a
+C++ or Rust pool, and the file setup lines (rm, mkdir, cp, ...) before them,
+with MORLOC_TEST_EMIT_ONLY=1 (sources are written, nothing is compiled) and
+MORLOC_TEST_CPP_CHEAP_CHECK=1 unless set, in a scratch copy of the golden, and copies the generated sources to OUT/<golden>/. Goldens that produce no such sources (expected
+build failures, programs without those pools, setups this tool does not
+run) are listed in OUT/_skipped.tsv, not treated as errors. The scratch
+directory's path is replaced by @GOLDEN@ in the copied files, and the Rust
+crate name, a hash of the build directory, by pool_@BUILDDIR@, and the
+build time a program embeds (@compiled) by @BUILDTIME@.
+
+diff ignores the pool crates' entries in a Cargo.lock, which lists every
+pool built in the shared cargo target directory.
+
+diff lists the goldens whose sources differ between two such trees and
+exits 1 if any do.
+
+Run it under memguard: it starts N compilers at once.
+"""
+
+import argparse
+import concurrent.futures as cf
+import difflib
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+GOLDEN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "golden")
+LANG_RE = re.compile(rb"cpp|rust|\brs\b", re.IGNORECASE)
+POOL_LANGS = ("cpp", "rust")
+SOURCE_EXT = (".cpp", ".hpp", ".h", ".rs", ".toml", ".lock")
+IGNORE = shutil.ignore_patterns("*-build", "*.tmp.*", "pools", "target", "__pycache__", "*.err", "obs.txt")
+LINE_TIMEOUT = 600
+SETUP_COMMANDS = {"rm", "mkdir", "cp", "ln", "mv", "touch", ":", "echo", "printf"}
+CRATE_RE = re.compile(rb"pool_[0-9a-f]{16}")
+POOL_PACKAGE_RE = re.compile(rb'name = "pool_[0-9a-f@A-Z_]+"')
+BUILD_TIME_RE = re.compile(rb'"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"')
+
+
+def discover():
+    tests = []
+    for dirpath, dirnames, filenames in os.walk(GOLDEN):
+        dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+        if dirpath == GOLDEN:
+            continue
+        if {"Makefile", "exp.txt", "SKIP"} & set(filenames):
+            tests.append(dirpath)
+            dirnames[:] = []
+    return sorted(tests, key=os.path.basename)
+
+
+def may_have_pool(test):
+    for dirpath, _, filenames in os.walk(test):
+        for f in filenames:
+            if f.endswith(".loc") or f == "Makefile":
+                with open(os.path.join(dirpath, f), "rb") as h:
+                    if LANG_RE.search(h.read()):
+                        return True
+    return False
+
+
+def logical_lines(text):
+    out, cur = [], ""
+    for line in text.splitlines():
+        if line.endswith("\\"):
+            cur += line[:-1] + " "
+        else:
+            out.append(cur + line)
+            cur = ""
+    if cur:
+        out.append(cur)
+    return out
+
+
+def setup_line(line):
+    words = line.split()
+    return bool(words) and words[0] in SETUP_COMMANDS
+
+
+def pool_files(root):
+    found = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d != "target" and ".tmp." not in d)
+        parts = os.path.relpath(dirpath, root).split(os.sep)
+        if "pools" not in parts:
+            continue
+        below = parts[parts.index("pools") + 1:]
+        lang = below[1] if below[:1] == ["types"] and len(below) > 1 else (below[0] if below else "")
+        if not lang.startswith(POOL_LANGS):
+            continue
+        for f in sorted(filenames):
+            if f.endswith(SOURCE_EXT):
+                found.append(os.path.join(dirpath, f))
+    return found
+
+
+def emit_one(test, out, work, env):
+    name = os.path.basename(test)
+    dest = os.path.join(out, name)
+    shutil.rmtree(dest, ignore_errors=True)
+    if os.path.exists(os.path.join(test, "SKIP")):
+        return name, "skip", "SKIP file"
+    if not os.path.exists(os.path.join(test, "Makefile")):
+        return name, "skip", "no Makefile"
+    if not may_have_pool(test):
+        return name, "none", "no cpp or rust in its sources"
+    src = os.path.join(work, name)
+    shutil.rmtree(src, ignore_errors=True)
+    shutil.copytree(test, src, ignore=IGNORE, symlinks=True)
+    dry = subprocess.run(["make", "-n"], cwd=src, env=env, capture_output=True, text=True)
+    if dry.returncode != 0:
+        return name, "skip", "make -n failed: " + dry.stderr.strip().splitlines()[-1:][0] if dry.stderr.strip() else "make -n failed"
+    recipe = logical_lines(dry.stdout)
+    makes = [i for i, l in enumerate(recipe) if "morloc make" in l]
+    if not makes:
+        return name, "skip", "no morloc make line"
+    lines = [l for i, l in enumerate(recipe) if i in makes or i < makes[-1] and setup_line(l)]
+    notes = []
+    for i, line in enumerate(lines):
+        try:
+            r = subprocess.run(["bash", "-c", line], cwd=src, env=env, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=LINE_TIMEOUT)
+            if r.returncode != 0:
+                notes.append("line %d exit %d" % (i + 1, r.returncode))
+        except subprocess.TimeoutExpired:
+            notes.append("line %d timed out" % (i + 1))
+    files = pool_files(src)
+    if not files:
+        built = any("manifest.json" in fs for _, _, fs in os.walk(src))
+        why = "; ".join(notes)
+        if built and not notes:
+            return name, "none", "its program has no C++ or Rust pool"
+        return name, "skip", ("built no program" if not built else "no C++/Rust pool sources") + (" (" + why + ")" if why else "")
+    marker = src.encode()
+    for f in files:
+        to = os.path.join(dest, os.path.relpath(f, src))
+        os.makedirs(os.path.dirname(to), exist_ok=True)
+        with open(f, "rb") as h:
+            data = BUILD_TIME_RE.sub(b'"@BUILDTIME@"', h.read().replace(marker, b"@GOLDEN@"))
+        if f.endswith("Cargo.toml"):
+            data = CRATE_RE.sub(b"pool_@BUILDDIR@", data)
+        with open(to, "wb") as h:
+            h.write(data)
+    return name, "ok", "%d files" % len(files) + ("; " + "; ".join(notes) if notes else "")
+
+
+def emit(args):
+    out = os.path.abspath(args.out)
+    os.makedirs(out, exist_ok=True)
+    work = os.path.abspath(args.keep) if args.keep else tempfile.mkdtemp(prefix="pool-sources-")
+    os.makedirs(work, exist_ok=True)
+    env = dict(os.environ)
+    env["MORLOC_TEST_EMIT_ONLY"] = "1"
+    env.setdefault("MORLOC_TEST_CPP_CHEAP_CHECK", "1")
+    env.setdefault("MORLOC_LANG_PARAMS", "rust:lto=off;cpp:flags=-ffp-contract=off")
+    pat = re.compile(args.p) if args.p else None
+    tests = [t for t in discover() if not pat or pat.search(os.path.relpath(t, GOLDEN))]
+    start = time.time()
+    results = []
+    with cf.ThreadPoolExecutor(max_workers=args.j) as pool:
+        futures = {pool.submit(emit_one, t, out, work, env): t for t in tests}
+        for fut in cf.as_completed(futures):
+            name, status, note = fut.result()
+            results.append((name, status, note))
+            if status == "ok" and not args.keep:
+                shutil.rmtree(os.path.join(work, name), ignore_errors=True)
+    if not args.keep:
+        shutil.rmtree(work, ignore_errors=True)
+    results.sort()
+    with open(os.path.join(out, "_index.tsv"), "w") as h:
+        for r in results:
+            if r[1] == "ok":
+                h.write("\t".join(r) + "\n")
+    with open(os.path.join(out, "_skipped.tsv"), "w") as h:
+        for r in results:
+            if r[1] == "skip":
+                h.write("\t".join(r) + "\n")
+    count = {s: sum(1 for r in results if r[1] == s) for s in ("ok", "skip", "none")}
+    for r in results:
+        if r[1] == "skip":
+            print("skipped %s: %s" % (r[0], r[2]))
+    print("%d goldens: %d with C++/Rust pool sources, %d skipped, %d without a C++ or Rust pool; %.0f s"
+          % (len(results), count["ok"], count["skip"], count["none"], time.time() - start))
+    return 0
+
+
+def tree(root):
+    files = {}
+    for dirpath, _, filenames in os.walk(root):
+        for f in filenames:
+            p = os.path.join(dirpath, f)
+            rel = os.path.relpath(p, root)
+            if os.sep in rel:
+                files[rel] = p
+    return files
+
+
+def drop_pool_packages(lock):
+    """A Cargo.lock without the entries of pool crates: the lock is shared by
+    every pool built in the shared target directory, so it lists whatever
+    pools were built before."""
+    blocks = lock.split(b"[[package]]")
+    return b"[[package]]".join(blk for blk in blocks if not POOL_PACKAGE_RE.search(blk))
+
+
+def diff(args):
+    a, b = tree(args.a), tree(args.b)
+    differ = {}
+    for rel in sorted(set(a) | set(b)):
+        golden = rel.split(os.sep)[0]
+        if rel not in a or rel not in b:
+            differ.setdefault(golden, []).append(rel + (" only in B" if rel not in a else " only in A"))
+            continue
+        with open(a[rel], "rb") as ha, open(b[rel], "rb") as hb:
+            da, db = ha.read(), hb.read()
+        if rel.endswith("Cargo.lock"):
+            da, db = drop_pool_packages(da), drop_pool_packages(db)
+        if da != db:
+            differ.setdefault(golden, []).append(rel)
+            if args.show:
+                sys.stdout.writelines(difflib.unified_diff(
+                    da.decode(errors="replace").splitlines(True), db.decode(errors="replace").splitlines(True),
+                    "A/" + rel, "B/" + rel))
+    for golden, rels in differ.items():
+        print("%s: %s" % (golden, ", ".join(r.split(os.sep, 1)[1] if os.sep in r else r for r in rels)))
+    print("%d goldens differ of %d" % (len(differ), len({r.split(os.sep)[0] for r in set(a) | set(b)})))
+    return 1 if differ else 0
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    e = sub.add_parser("emit")
+    e.add_argument("out")
+    e.add_argument("-j", type=int, default=4)
+    e.add_argument("-p", help="regex over the golden's path below test-suite/golden")
+    e.add_argument("--keep", metavar="WORK", help="build in WORK and keep it")
+    d = sub.add_parser("diff")
+    d.add_argument("a")
+    d.add_argument("b")
+    d.add_argument("--show", action="store_true", help="print a unified diff of each differing file")
+    d.add_argument("-j", type=int, help=argparse.SUPPRESS)
+    args = ap.parse_args()
+    return emit(args) if args.cmd == "emit" else diff(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

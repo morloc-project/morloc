@@ -403,6 +403,14 @@ fn main() {
         }
     }
 
+    // Canonicalize once; reused below to resolve relative pool exec paths
+    // and the build directory's staged libraries.
+    let abs_manifest = std::fs::canonicalize(&manifest_path).ok();
+    let manifest_dir = abs_manifest
+        .as_ref()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+
     // Propagate nexus + manifest absolute paths to pools. SLURM remote
     // dispatch (libmorloc.so::remote_call) needs _MORLOC_NEXUS_PATH to
     // wrap a sbatch invocation of `<nexus> --call-packet ...`. Both
@@ -428,20 +436,17 @@ fn main() {
                 .map(|v| std::env::split_paths(&v).collect())
                 .unwrap_or_default();
             // libmorloc + morloc-shipped libs live under the nexus's own prefix.
-            // A user-installed C++ library lives under the environment's shared
-            // module prefix, <state>/modules/lib. Natively state == the nexus
-            // prefix (so prefix/modules/lib is correct); in a container the state
-            // dir is mounted separately and MORLOC_STATE names it, so add that
-            // too. This runtime search path is what makes a user .so LOAD;
-            // resolving it from the running environment (rather than a baked
-            // rpath) keeps the pool relocatable.
+            // The shared libraries the program's packages provide are staged in
+            // the build directory's expose/lib (PKG-23). This runtime search path
+            // is what makes such a .so LOAD; resolving it from the build
+            // directory (rather than a baked rpath) keeps the pool relocatable.
             let mut dirs: Vec<std::path::PathBuf> = vec![
                 prefix.join("lib"),
                 prefix.join("share/morloc/lib"),
-                prefix.join("modules/lib"),
             ];
-            if let Some(state) = morloc_runtime_types::env::STATE.get() {
-                dirs.push(std::path::PathBuf::from(state).join("modules/lib"));
+            let staged = manifest_dir.join("expose").join("lib");
+            if staged.is_dir() {
+                dirs.push(staged);
             }
             for dir in dirs {
                 if !entries.contains(&dir) {
@@ -461,8 +466,6 @@ fn main() {
         #[cfg(target_os = "macos")]
         crate::process::set_startup_env("OBJC_DISABLE_INITIALIZE_FORK_SAFETY", "YES");
     }
-    // Canonicalize once; reused below to resolve relative pool exec paths.
-    let abs_manifest = std::fs::canonicalize(&manifest_path).ok();
     match &abs_manifest {
         Some(p) => crate::process::set_startup_env(morloc_runtime_types::env::MANIFEST_PATH.name, p),
         None => crate::process::set_startup_env(morloc_runtime_types::env::MANIFEST_PATH.name, &manifest_path),
@@ -529,10 +532,6 @@ fn main() {
     // caller's CWD; source imports in pools resolve via __file__-relative
     // paths (Python sys.path) or script-relative paths (R .morloc.source).
     {
-        let manifest_dir = abs_manifest
-            .as_ref()
-            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-            .unwrap_or_else(|| std::path::PathBuf::from("."));
         for pool in manifest.pools.iter_mut() {
             if let Some(last) = pool.exec.last_mut() {
                 if std::path::Path::new(last).is_relative() {
@@ -692,8 +691,9 @@ fn main() {
             if let Some(t) = term.filter(|t| t.render) {
                 set_render_output(&mut config, t.kind);
             } else {
-                apply_value_form(&mut config, &manifest.commands[idx], format_explicit);
+                apply_value_form(&mut config, &manifest.commands[idx], &manifest.commands[idx], format_explicit);
             }
+            apply_stream_writer(&manifest.commands[idx]);
             // FMT-10: the last input of this hidden command, which is not a
             // user interface, is the output the stage saved, read as the
             // program's own when it lies where a stage saves it; the
@@ -763,7 +763,7 @@ fn main() {
                             process::clean_exit(1);
                         });
                         use std::os::unix::io::IntoRawFd;
-                        (file.into_raw_fd(), Some(stream.schema.clone()))
+                        (file.into_raw_fd(), Some(crate::dispatch::manifest_root("the stream schema", stream.root()).clone()))
                     }
                     None => (-1, None),
                 };
@@ -771,7 +771,8 @@ fn main() {
             }
             let (idx, values) =
                 parse_arg::redirect(&manifest, parsed.parent_index, parsed.values);
-            apply_value_form(&mut config, &manifest.commands[idx], format_explicit);
+            apply_value_form(&mut config, &manifest.commands[idx], parent, format_explicit);
+            apply_stream_writer(&manifest.commands[idx]);
             dispatch::dispatch_command_parsed(
                 values,
                 &config,
@@ -795,8 +796,9 @@ fn main() {
         let (cmd_index, values) = parse_arg::redirect(&manifest, parsed.cmd_index, parsed.values);
         let cmd = &manifest.commands[cmd_index];
         if !parsed.render {
-            apply_value_form(&mut config, cmd, format_explicit);
+            apply_value_form(&mut config, cmd, &manifest.commands[parsed.parent_index], format_explicit);
         }
+        apply_stream_writer(cmd);
         dispatch::dispatch_command_parsed(
             values,
             &config,
@@ -840,9 +842,34 @@ fn set_render_output(config: &mut dispatch::NexusConfig, kind: manifest::ActionK
 
 /// A value whose type carries `@mime` is written as its bytes, as on every
 /// other interface, unless `-f` or `-p` asks for another form.
-fn apply_value_form(config: &mut dispatch::NexusConfig, cmd: &manifest::Command, format_explicit: bool) {
+/// `parent` is the command the user named, which `cmd` may be an action of.
+fn apply_value_form(
+    config: &mut dispatch::NexusConfig,
+    cmd: &manifest::Command,
+    parent: &manifest::Command,
+    format_explicit: bool,
+) {
     if !format_explicit && !config.print_flag && cmd.ret.mime.is_some() {
         set_render_output(config, manifest::ActionKind::Value);
+    }
+    if format_explicit && config.output_format == dispatch::OutputFormat::RawValue && stage::stdout_on() {
+        let streams = cmd.stream.is_some()
+            || (std::ptr::eq(cmd, parent) && parent.terminals.iter().any(|t| t.kind.of_streaming_command()));
+        let streamed = streams.then(|| cmd.stream.as_ref().map_or("a stream", |s| s.type_desc.as_str()));
+        let root = dispatch::manifest_root("the return schema", cmd.ret.root());
+        if let Some(why) = dispatch::raw_form_refusal(root.tree(), &cmd.ret.type_desc, streamed) {
+            eprintln!("Error: {}", why);
+            process::clean_exit(1);
+        }
+    }
+}
+
+/// A stream's batches are written with its writer schema (WIRE-13),
+/// whatever form the command's value takes.
+fn apply_stream_writer(cmd: &manifest::Command) {
+    if let Err(e) = stdio_server::set_stream_writer(cmd.stream.as_ref().and_then(|s| s.writer_schema.as_deref())) {
+        eprintln!("Error: {}", e);
+        process::clean_exit(1);
     }
 }
 

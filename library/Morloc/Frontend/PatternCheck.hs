@@ -22,6 +22,7 @@ module Morloc.Frontend.PatternCheck
   ) where
 
 import Morloc.Data.Zip (indexed, zipExact, zipSame, zipWithSame)
+import qualified Data.List as List
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import qualified Data.Text as DT
@@ -46,28 +47,35 @@ data Head
 -- | Why a pattern was not converted: a type the check cannot see into,
 -- which leaves the match to its run-time throw (a receiver whose type is
 -- still unknown in a typed tree is never given a value there), a tuple
--- pattern of the wrong width, or a record field the value lacks.
+-- pattern of the wrong width, a record field the value lacks, a constructor
+-- given the wrong number of fields, or a constructor of another type.
 data Problem
   = Unknown
   | TupleWidth Int Int
   | MissingKey Key
+  | CtorArity DT.Text Int Int
+  | ForeignCtor DT.Text
 
 -- | PAT-1, PAT-3, PAT-8: each match, at every type it is used at.
-checkPatterns :: [AnnoS (Indexed TypeU) Many Int] -> MorlocMonad ()
-checkPatterns trees = do
+checkPatterns :: [AnnoS (Indexed TypeU) Many Int] -> [AnnoS (Indexed TypeU) ManyPoly Int] -> MorlocMonad ()
+checkPatterns trees validated = do
   sites <- MM.gets stateMatchSites
   scope <- MM.getGeneralScope
-  let found = Set.toList (Set.fromList (concatMap (foldAnnoS (receivers sites)) trees))
+  let arities = ctorArities scope
+  let found = Set.toList . Set.fromList $
+        concatMap (foldAnnoS (receivers sites)) trees
+          <> concatMap (foldAnnoS (receivers sites)) validated
   foldM_
       (\done (k, ts) -> case Map.lookup k sites of
           Just site -> do
-            warnable <- checkSite scope ts site
+            warnable <- checkSite scope arities ts site
             unless (Set.member k done) (mapM_ (`MM.warnAt` unreachable) warnable)
             return (Set.insert k done)
           Nothing -> return done)
       Set.empty
       found
   where
+    receivers :: Foldable f => Map.Map DT.Text MatchSite -> AnnoS (Indexed TypeU) f Int -> [(DT.Text, [TypeU])]
     receivers sites (AnnoS (Idx _ t) _ e) = case e of
       LetS v (AnnoS (Idx _ t1) _ _) _
         | Map.member (base v) sites -> [(base v, [t1])]
@@ -92,11 +100,11 @@ checkPatterns trees = do
 
 -- | Check one match at one receiver type, returning its unreachable
 -- clauses.
-checkSite :: Scope -> [TypeU] -> MatchSite -> MorlocMonad [Int]
-checkSite scope ts (MatchSite i rows total) = case mapM (traverse (zipExact ts)) rows of
+checkSite :: Scope -> Map.Map DT.Text [Int] -> [TypeU] -> MatchSite -> MorlocMonad [Int]
+checkSite scope arities ts (MatchSite i rows total) = case mapM (traverse (zipExact ts)) rows of
   Nothing -> return []
   Just paired -> do
-      let converted = [(ri, [(pi', toPat scope t p) | (t, (pi', p)) <- tps]) | (ri, tps) <- paired]
+      let converted = [(ri, [(pi', checkPat scope arities t p) | (t, (pi', p)) <- tps]) | (ri, tps) <- paired]
       sequence_ [problem pi' q | (_, cols) <- converted, (pi', Left q) <- cols]
       case mapM (\(ri, cols) -> (,) ri <$> combine (map snd cols)) converted of
         Left _ -> return []
@@ -115,6 +123,13 @@ checkSite scope ts (MatchSite i rows total) = case mapM (traverse (zipExact ts))
     problem :: Int -> Problem -> MorlocMonad ()
     problem at (TupleWidth given wanted) = tupleWidthError at given (pretty wanted)
     problem at (MissingKey k) = missingKeyError at k
+    problem at (CtorArity c given wanted) =
+      MM.throwSourcedError at $
+        "This pattern gives the constructor" <+> squotes (pretty c) <+> pretty given
+          <+> "fields, but it has" <+> pretty wanted
+    problem at (ForeignCtor c) =
+      MM.throwSourcedError at $
+        "The constructor" <+> squotes (pretty c) <+> "is not a constructor of the type of the value it matches"
     problem _ Unknown = return ()
 
 -- | PAT-1: a tuple pattern of this width on a tuple of another.
@@ -169,6 +184,32 @@ rowFields (RecExtendU k t rest) = Just $ case rowFields rest of
   Nothing -> ([(Key k, t)], False)
 rowFields _ = Nothing
 
+-- | 'toPat' for a clause's whole pattern. A pattern whose type is not seen
+-- into is still held to what its constructors declare, by name, where
+-- every constructor of that name has the same number of fields.
+checkPat :: Scope -> Map.Map DT.Text [Int] -> TypeU -> SitePat -> Either Problem (U.Pat Head)
+checkPat scope arities t p = case toPat scope t p of
+  Left Unknown -> blind p >> Left Unknown
+  r -> r
+  where
+    blind q = case q of
+      SitePatCon c ps -> do
+        case Map.lookup c arities of
+          Just [n] | n /= length ps -> Left (CtorArity c (length ps) n)
+          _ -> Right ()
+        mapM_ blind ps
+      SitePatTuple ps -> mapM_ blind ps
+      SitePatList ps -> mapM_ blind ps
+      SitePatRecord kps -> mapM_ (blind . snd) kps
+      _ -> Right ()
+
+-- | The field counts the `data` constructors of each name declare.
+ctorArities :: Scope -> Map.Map DT.Text [Int]
+ctorArities scope =
+  Map.map List.nub $
+    Map.fromListWith (<>)
+      [(c, [length fs]) | v <- Map.keys scope, Just (_, cs) <- [dataDeclOfName scope v], (c, fs) <- cs]
+
 toPat' :: Scope -> TypeU -> SitePat -> Either Problem (U.Pat Head)
 toPat' scope t p = case p of
   SitePatWild -> Right U.Wild
@@ -181,17 +222,20 @@ toPat' scope t p = case p of
             else Left (TupleWidth (length ps) (length fs))
     _ -> Left Unknown
   SitePatCon c ps -> case TE.dataCtorsAt scope (TE.whnf scope t) of
-    Just cs
-      | Just fs <- lookup c cs, length fs == length ps ->
-          U.Con (HCon c [(n, length xs) | (n, xs) <- cs]) <$> combine (zipWithSame (toPat scope) fs ps)
-    _ -> Left Unknown
-  SitePatRecord kps -> case rowFields shape of
+    Just cs -> case lookup c cs of
+      Just fs
+        | length fs == length ps ->
+            U.Con (HCon c [(n, length xs) | (n, xs) <- cs]) <$> combine (zipWithSame (toPat scope) fs ps)
+        | otherwise -> Left (CtorArity c (length ps) (length fs))
+      Nothing -> Left (ForeignCtor c)
+    Nothing -> Left Unknown
+  SitePatRecord kps -> case receiverFields shape of
     Just (fs, closed) -> case [k | (k, _) <- kps, k `notElem` map fst fs] of
       (k : _) | closed -> Left (MissingKey k)
       [] | closed ->
         U.Con (HRecord (map fst fs))
           <$> combine [maybe (Right U.Wild) (toPat scope ft) (lookup k kps) | (k, ft) <- fs]
-      _ -> Left Unknown
+      _ -> combine [toPat scope ft kp | (k, kp) <- kps, Just ft <- [lookup k fs]] >> Left Unknown
     Nothing -> Left Unknown
   SitePatList ps -> case shape of
     AppU (VarU v) [a]
@@ -199,6 +243,8 @@ toPat' scope t p = case p of
     _ -> Left Unknown
   where
     shape = TE.unWhnf (TE.whnf scope t)
+    receiverFields (ExistU _ _ (fs@(_ : _), c)) = Just (fs, c == Closed)
+    receiverFields x = rowFields x
 
 -- | All converted, or the problem that matters most: a definite one before
 -- an unknown type.

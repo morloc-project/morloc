@@ -105,11 +105,24 @@ solveChunks ca cb
       let (ca'', cb'') = stripSuffix ca' cb'
       case (ca'', cb'') of
         ([], []) -> Right Map.empty
-        ([Var v], rest) -> Right (Map.singleton v (chunksToListExpr rest))
-        (rest, [Var v]) -> Right (Map.singleton v (chunksToListExpr rest))
+        ([Var v], rest) -> solveVar v rest
+        (rest, [Var v]) -> solveVar v rest
         ([], _) -> Left (ListContradiction "List length mismatch (RHS longer)")
         (_, []) -> Left (ListContradiction "List length mismatch (LHS longer)")
         _ -> Left ListDeferred
+
+-- | Solve a variable against a chunk sequence that differs from it. If the
+-- sequence holds the variable, it also holds other chunks: any element among
+-- them makes the equation unsatisfiable, and other variables leave it to be
+-- decided once they are known.
+solveVar :: TVar -> [ListChunk] -> Either ListError (Map TVar ListExpr)
+solveVar v rest
+  | Var v `notElem` rest = Right (Map.singleton v (chunksToListExpr rest))
+  | any isLit rest = Left (ListContradiction "A list variable would contain itself")
+  | otherwise = Left ListDeferred
+  where
+    isLit (Lit _) = True
+    isLit (Var _) = False
 
 -- | Strip element-by-element matching ground prefixes from two chunk lists.
 stripPrefix :: [ListChunk] -> [ListChunk] -> ([ListChunk], [ListChunk])

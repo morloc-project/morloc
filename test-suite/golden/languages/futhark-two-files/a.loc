@@ -1,0 +1,4 @@
+module a (runA)
+import root
+source Futhark from "x.fut" ("go" as runA)
+runA :: F32 -> F32

@@ -51,3 +51,15 @@ Measured: pending
 
 The control for XL-3. A slope here far above the language's own cost of
 building a list would mean an in-pool composition is being serialized.
+
+### XL-5 An alphabet sequence crosses at a byte vector's cost
+Intent: proposed
+Bench: alphabet-crossing
+Model: t(n) = c + b*n for `[DNA]` and for `[U8]` of n elements, built in one of Rust and C++ and counted in the other. `<dir>.ratio` = b(DNA) / b(U8)
+Measured: rs->cpp.ratio = 1.14 x, cpp->rs.ratio = 1.24 x (2026-12-08)
+Limit: rs->cpp.ratio <= 1.3 x, cpp->rs.ratio <= 1.3 x
+
+Both languages hold an alphabet in one byte, so a sequence has `[U8]`'s
+layout (FMT-14); the crossing adds one membership pass over the bytes
+(WIRE-15) to the copy. Before the bulk paths, read and write went element
+by element: 2.7 x and 2.3 x at n = 1e8.

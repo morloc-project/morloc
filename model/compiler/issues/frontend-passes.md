@@ -31,7 +31,7 @@ but not started, so these boundaries have no items.
   `@with`/`@render`/`@parse`/`@collect` code; TerminalActions.hs runs them
   during Restructure on a desugar state whose constructor, kind, language,
   namespace and doc tables are empty (~110-137), so shared helpers that
-  read them (checkCtorArity, recordForm, checkQualifier) see nothing. The
+  read them (recordForm, checkQualifier) see nothing. The
   parser and desugar states are near-identical records whose conversions
   drop fields (Parser.y ~1527-1563).
 - **readProgram parses by retrying.** [read, 2026-11-30] Parser.y
@@ -54,10 +54,16 @@ but not started, so these boundaries have no items.
 - **Smaller items.** [read, 2026-11-30] A repeated docstring directive
   (`@default` twice) silently replaces the earlier one (Desugar.hs
   ~810-818). freshIdSpan records `Just ""` as the path of a synthesized
-  position while posSrcLoc maps an empty path to Nothing. Valuecheck toE
-  drops a let's binding (~56), so REAL-5 compares less; its substituteExpr
-  is not capture-avoiding (~489, no path found). collectRoot uses -1 as a
+  position while posSrcLoc maps an empty path to Nothing. Valuecheck's
+  substituteExpr is not capture-avoiding (~489, no path found). collectRoot uses -1 as a
   "no term" sentinel (Treeify.hs ~554). `error` on reachable-if-broken
   paths: Treeify.hs ~910, Valuecheck.hs ~472. Monad.hs getDocStrings
   (~662) is dead and partial. The FromJSON DepSource message lists `pkg`,
   which parseDepSource rejects (State.hs ~700).
+- [reproduced, 2026-12-07] Building a nexus-only command that is a chain
+  of n independent lets (`let a1 = [x] in ... let an = [x] in @typeof x`)
+  takes 5.5 s at n=1000 and 46 s at n=2000; n=4000 passes 120 s. About
+  cubic. `morloc typecheck` takes 0.6 s at n=2000, so the cost is in a
+  pass after the frontend's typecheck (shareBindings, realization or
+  codegen; not narrowed). No performance item covers a let chain; TYCK-2
+  and CHAIN-1/2 are its nearest relatives (model/performance).

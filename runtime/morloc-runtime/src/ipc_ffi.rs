@@ -2436,8 +2436,7 @@ mod reply_tests {
 
     unsafe fn rptr_packet(abs: AbsPtr) -> (*mut u8, *mut CSchema) {
         let rel = crate::shm::abs2rel(abs).expect("relptr");
-        let schema = crate::schema::Schema::primitive(crate::schema::SerialType::Uint8);
-        let cs = CSchema::from_rust(&schema);
+        let cs = CSchema::from_root(&crate::test_support::root("u1"));
         let packet = crate::packet_ffi::make_standard_data_packet(rel, cs);
         assert!(!packet.is_null(), "expected an RPTR packet");
         (packet, cs)

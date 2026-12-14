@@ -21,6 +21,7 @@ wrappers, and an independent 'Index' monad for local re-indexing passes.
 module Morloc.Monad
   ( MorlocReturn
   , runMorlocMonad
+  , builtinLangRegistry
   , runMorlocStack
   , writeMorlocReturn
   , printWarnings
@@ -32,6 +33,8 @@ module Morloc.Monad
   , logFile
   , logFileWith
   , readLang
+  , registeredLang
+  , requireSourceFile
 
     -- * re-exports
   , module Control.Monad.Trans
@@ -78,6 +81,7 @@ module Morloc.Monad
   , throwUnificationError
   , throwCompilerBug
   , throwCompilerBugAt
+  , compilerBugMsg
 
     -- * naming helpers
   , getModuleName
@@ -93,6 +97,8 @@ module Morloc.Monad
   , getIndex
   , setIndex
   , registerSchemaIndex
+  , recordSchemaFault
+  , getSchemaFault
   , getSchemaTable
   ) where
 
@@ -105,11 +111,15 @@ import Control.Monad.Trans
 import Control.Monad.Writer
 import qualified Control.Monad.Trans.Writer.CPS as SW
 import Data.Ord (comparing)
+import Morloc.CodeGenerator.SchemaText (WireSchema, wsConcrete, wsGeneral)
 import Data.Text (Text)
 import Morloc.Data.Doc
 import qualified Morloc.Data.GMap as GMap
 import qualified Morloc.Data.Map as Map
+import qualified Data.Set as Set
 import qualified Morloc.Data.Text as MT
+import Data.Time.Clock (getCurrentTime)
+import Data.Time.Format (defaultTimeLocale, formatTime)
 import qualified Morloc.DataFiles as DF
 import qualified Morloc.LangRegistry as LR
 import qualified Morloc.Language as ML
@@ -126,18 +136,23 @@ import qualified System.Process as SP
 runMorlocMonad ::
   Maybe Path -> Int -> Config -> BuildConfig -> MorlocMonad a -> IO (MorlocReturn a)
 runMorlocMonad outfile v config buildConfig ev = do
-  let langFiles = [(n, DF.embededFileText f) | (n, f) <- DF.langRegistryFiles]
-      languagesText = DF.embededFileText DF.languagesYaml
-      registry = case LR.buildDefaultRegistry langFiles languagesText of
-        Right r -> r
-        Left err -> error $ "Failed to build language registry: " ++ err
-      state0 = emptyState outfile v
+  registry <- either (\err -> ioError (userError ("Failed to build language registry: " ++ err))) return builtinLangRegistry
+  started <- getCurrentTime
+  let state0 = emptyState outfile v
       state1 =
         state0
           { stateBuildConfig = buildConfig
           , stateLangRegistry = registry
+          , stateCompiledAt = Just (MT.pack (formatTime defaultTimeLocale "%Y-%m-%dT%H:%M:%SZ" started))
           }
   runMorlocStack config state1 ev
+
+-- | The registry of the languages built into the compiler.
+builtinLangRegistry :: Either String LR.LangRegistry
+builtinLangRegistry =
+  LR.buildDefaultRegistry
+    [(n, DF.embededFileText f) | (n, f) <- DF.langRegistryFiles]
+    (DF.embededFileText DF.languagesYaml)
 
 -- | Run a 'MorlocMonad' action from a given config and state
 runMorlocStack :: Config -> MorlocState -> MorlocMonad a -> IO (MorlocReturn a)
@@ -336,7 +351,7 @@ splitNames s@(c : cs)
     -- ('Morloc.Typecheck.Internal.renameWithMap')
     suffixes str = case str of
       ('@' : tag : more)
-        | tag `elem` ("qnsrle" :: String)
+        | tag `elem` ("qnsrlxe" :: String)
         , (ds@(_ : _), more'') <- span isDigitChar more ->
             let (next, rest) = suffixes more'' in ('@' : tag : ds <> next, rest)
       _ -> ([], str)
@@ -623,6 +638,41 @@ readLang langStr = do
     Just (name, entry) -> return (ML.makeLang name (LR.lreExtension entry))
     Nothing -> throwRejected $ "Unknown language" <> squotes (pretty langStr)
 
+-- | A property of a language the program uses, from the registry. Every such
+-- language was registered when its name was resolved.
+registeredLang :: HasCallStack => (LR.LangRegistry -> Text -> Maybe a) -> Lang -> MorlocMonad a
+registeredLang f lang = do
+  reg <- gets stateLangRegistry
+  case f reg (ML.langName lang) of
+    Just x -> return x
+    Nothing -> throwCompilerBug $ "language" <+> squotes (pretty (ML.langName lang)) <+> "is not registered"
+
+-- | A source file must exist when the program is built, rather than fail
+-- when its pool loads it. The error is placed at the first `source`
+-- statement naming the file.
+requireSourceFile :: Path -> MorlocMonad ()
+requireSourceFile p = do
+  exists <- liftIO (MS.doesFileExist p)
+  isDir <- liftIO (MS.doesDirectoryExist p)
+  site <- gets (Map.lookup p . stateSourceSites)
+  stubs <- gets stateStubs
+  let msg
+        | isDir = "Source path is a directory, not a file:" <+> pretty p
+        | otherwise = "Source file not found:" <+> pretty p
+  forced <- case stubs of
+    Just st | exists && stubForceAll st -> do
+      cp <- liftIO (MS.canonicalizePath p)
+      trees <- gets (map wtRoot . Map.elems . stateWorkingSet)
+      treeRoots <- liftIO (mapM MS.canonicalizePath trees)
+      return (any (\d -> MS.addTrailingPathSeparator d `isPrefixOf` cp) (stubRoots st <> treeRoots))
+    Just st | exists, Just target <- stubForce st -> (== target) <$> liftIO (MS.canonicalizePath p)
+    _ -> return False
+  case stubs of
+    Just st
+      | (not exists || forced) && not isDir ->
+          modify (\s -> s {stateStubs = Just st {stubMissing = Set.insert (MS.normalise p) (stubMissing st)}})
+    _ -> unless exists $ maybe (throwRejected msg) (`throwSourcedError` msg) site
+
 {- | Return sources for constructing an object. These are used by `NamE NamObject`
 expressions. Sources here includes some that are not linked to signatures, such
 as language-specific imports of object constructors. So this supersets the
@@ -684,14 +734,15 @@ getConcreteScope lang0 = do
 getGeneralScope :: MorlocMonad Scope
 getGeneralScope = gets stateGeneralTypedefs
 
-{- | Get the module name from state, falling back to "nexus" if unset.
-This is the canonical name for pool subdirectories and manifest references.
+{- | The program's name: its root module's name, without the library a
+package's module key starts with (MOD-23), so @golden/use@ is @use@; "nexus"
+when unset. It names pool subdirectories and manifest references.
 -}
 getModuleName :: MorlocMonad String
 getModuleName = do
   st <- get
   return $ case stateModuleName st of
-    Just (MV n) -> MT.unpack n
+    Just (MV n) -> MT.unpack (snd (MT.breakOnEnd "/" n))
     Nothing -> "nexus"
 
 {- | Get the output file name: the -o value if given, else the module name.
@@ -718,16 +769,17 @@ getProgramKey = do
 
 data IndexState = IndexState
   { index :: !Int
-  , indexSchemas :: !(Map.Map Text Int)  -- schema string -> ID
+  , indexSchemas :: !(Map.Map Text (Int, Text))  -- hinted text -> (ID, hint-free text)
+  , indexFaults :: ![MorlocError]  -- schemas that could not be built, latest first
   }
 type Index a = StateT IndexState Identity a
 
 runIndex :: Int -> Index a -> a
-runIndex i x = evalState x (IndexState i Map.empty)
+runIndex i x = evalState x (IndexState i Map.empty [])
 
 -- | Run from index @i@, returning the next unused index.
 runIndexFrom :: Int -> Index a -> (a, Int)
-runIndexFrom i x = let (a, st) = runState x (IndexState i Map.empty) in (a, index st)
+runIndexFrom i x = let (a, st) = runState x (IndexState i Map.empty []) in (a, index st)
 
 newIndex :: Index Int
 newIndex = do
@@ -745,17 +797,26 @@ setIndex i = do
   put $! s {index = i}
   return ()
 
-registerSchemaIndex :: Text -> Index Int
-registerSchemaIndex schema = do
+registerSchemaIndex :: WireSchema -> Index Int
+registerSchemaIndex ws = do
   s <- get
-  case Map.lookup schema (indexSchemas s) of
-    Just sid -> return sid
+  case Map.lookup (wsConcrete ws) (indexSchemas s) of
+    Just (sid, _) -> return sid
     Nothing -> do
       let sid = Map.size (indexSchemas s)
-      put $! s {indexSchemas = Map.insert schema sid (indexSchemas s)}
+      put $! s {indexSchemas = Map.insert (wsConcrete ws) (sid, wsGeneral ws) (indexSchemas s)}
       return sid
 
-getSchemaTable :: Index [Text]
+recordSchemaFault :: MorlocError -> Index ()
+recordSchemaFault e = modify (\s -> s {indexFaults = e : indexFaults s})
+
+-- | The schema table, each entry its hinted text and, where it differs,
+-- its hint-free text.
+getSchemaTable :: Index [(Text, Maybe Text)]
 getSchemaTable = do
   m <- gets indexSchemas
-  return $ map fst $ sortBy (comparing snd) $ Map.toList m
+  return [(c, if g == c then Nothing else Just g) | (c, (_, g)) <- sortBy (comparing (fst . snd)) (Map.toList m)]
+
+-- | The first schema fault recorded, if any.
+getSchemaFault :: Index (Maybe MorlocError)
+getSchemaFault = gets (listToMaybe . reverse . indexFaults)

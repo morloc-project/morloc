@@ -46,7 +46,7 @@ impl StreamFieldKind {
             SerialType::IFile => Some(StreamFieldKind::IFile),
             SerialType::OStream => Some(StreamFieldKind::OStream),
             SerialType::IStream => Some(StreamFieldKind::IStream),
-            SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::Variant | SerialType::Enum => None,
+            SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::Variant | SerialType::Enum | SerialType::Alphabet => None,
         }
     }
 }
@@ -172,7 +172,7 @@ pub fn collect_stream_fields(
                 }
                 // Nil / Bool / integer / float / String / Int / Table:
                 // no stream-handle content.
-                SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::Enum => {}
+                SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::Enum | SerialType::Alphabet => {}
             }
         }
     }
@@ -205,7 +205,7 @@ pub fn schema_contains_kind(schema: &Schema, target: StreamFieldKind) -> bool {
             .unwrap_or(false),
         // A back-reference names a declaration on the path above, whose
         // body is inspected where it appears.
-        SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Enum => false,
+        SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Enum | SerialType::Alphabet => false,
     }
 }
 
@@ -227,7 +227,7 @@ fn contains_stream_handles(schema: &Schema) -> bool {
         // Assume yes; the outer walker will resolve the back-ref
         // properly. False-positives here just cost an extra descent.
         SerialType::Recur => true,
-        SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Int | SerialType::Table | SerialType::Enum => false,
+        SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Int | SerialType::Table | SerialType::Enum | SerialType::Alphabet => false,
     }
 }
 
@@ -653,10 +653,9 @@ mod tests {
     #[test]
     fn a_reference_packet_is_rewritten_from_the_value_it_names() {
         let _shm = crate::init_test_shm();
-        let schema = parse_schema("F2aj").unwrap();
         let block = crate::shm::shcalloc(1, sh::STREAM_HANDLE_FIELD_SIZE).unwrap();
         unsafe { sh::write_field(block, sh::TAG_HANDLE, 0x7777_0001) };
-        let cs = crate::cschema::CSchema::from_rust(&schema);
+        let cs = crate::cschema::CSchema::from_root(&crate::test_support::root("F2aj"));
         let rel = crate::shm::abs2rel(block).unwrap();
         let packet = unsafe { crate::packet_ffi::make_standard_data_packet(rel, cs) };
         let got = (!packet.is_null()).then(|| {
@@ -681,14 +680,12 @@ mod tests {
         let _shm = crate::own_test_registry();
         let dir = crate::test_support::TempDir::new("rewrite_test");
         let path = dir.join("values.idx");
-        let elem = morloc_runtime_types::schema::schema_to_string(&parse_schema("aj").unwrap());
-        let out = crate::stream::open_ostream_with_schema(path.to_str().unwrap(), &elem).unwrap();
+        let out = crate::stream::open_ostream_with_schema(path.to_str().unwrap(), &crate::test_support::root("aj")).unwrap();
         crate::stream::close_handle(out).unwrap();
         let handle = crate::stream::open_ifile(path.to_str().unwrap()).unwrap();
-        let schema = parse_schema("F2aj").unwrap();
         let block = crate::shm::shcalloc(1, sh::STREAM_HANDLE_FIELD_SIZE).unwrap();
         unsafe { sh::write_field(block, sh::TAG_HANDLE, handle as u64) };
-        let cs = crate::cschema::CSchema::from_rust(&schema);
+        let cs = crate::cschema::CSchema::from_root(&crate::test_support::root("F2aj"));
         let packet = unsafe { crate::packet_ffi::make_standard_data_packet(crate::shm::abs2rel(block).unwrap(), cs) };
         let got = (!packet.is_null()).then(|| {
             let len = unsafe { crate::packet_ffi::morloc_packet_size(packet, std::ptr::null_mut()) };

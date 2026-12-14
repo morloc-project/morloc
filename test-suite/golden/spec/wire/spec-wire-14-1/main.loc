@@ -1,0 +1,139 @@
+-- Spec WIRE-14: an alphabet sequence crosses as its symbols, a value as its
+-- symbol, through every language that holds alphabets.
+module main (taggedR, seqCpp, vecCpp, oneCpp, maybeCpp, recCpp, oddCpp, litCpp, complCpp, litR, complR, litPy, complPy, seqR, vecR, oneR, maybeR, recR, oddR, countR, seqPy, vecPy, onePy, maybePy, recPy, oddPy, bigPy, countPy, bytesPy)
+
+import root-py
+import root-r
+import root-cpp
+import root-rust
+import vector-rust
+
+source R from "lib.R" ("count_a_r")
+source Py from "lib.py" ("count_a", "as_bytes")
+
+data DNA = A 'A' | C 'C' | G 'G' | T 'T'
+
+data Odd = Nul '\0' | Quote '"' | Slash '\\' | Low 'a' | Top '\xff'
+
+data Big = B0 '0' | B1 '1' | B2 '2' | B3 '3' | B4 '4' | B5 '5' | B6 '6' | B7 '7'
+         | B8 '8' | B9 '9' | Ba 'a' | Bb 'b' | Bc 'c' | Bd 'd' | Be 'e' | Bf 'f'
+         | Bg 'g' | Bh 'h'
+
+record Tagged where
+  label :: Str
+  odd :: [Odd]
+
+record Read where
+  name :: Str
+  bases :: [DNA]
+
+seqCpp :: [DNA] -> [DNA]
+seqCpp xs = idrust (idcpp (idrust xs))
+
+vecCpp :: Vector 4 DNA -> Vector 4 DNA
+vecCpp xs = idrust (idcpp xs)
+
+oneCpp :: DNA -> DNA
+oneCpp x = idrust (idcpp x)
+
+maybeCpp :: ?DNA -> ?DNA
+maybeCpp x = idrust (idcpp x)
+
+recCpp :: Read -> Read
+recCpp r = idrust (idcpp r)
+
+oddCpp ::
+  --' @source file
+  [Odd] ->
+  [Odd]
+oddCpp xs = idrust (idcpp xs)
+
+litCpp :: Int -> Int
+litCpp x = idcpp (x + length (idcpp [A, C, G]))
+
+complCpp :: [DNA] -> [DNA]
+complCpp xs = idrust (idcpp (map compl (idcpp xs)))
+
+
+count_a_r :: [DNA] -> Int
+
+seqR :: [DNA] -> [DNA]
+seqR xs = idrust (idr (idrust xs))
+
+vecR :: Vector 4 DNA -> Vector 4 DNA
+vecR xs = idrust (idr xs)
+
+oneR :: DNA -> DNA
+oneR x = idrust (idr x)
+
+maybeR :: ?DNA -> ?DNA
+maybeR x = idrust (idr x)
+
+recR :: Read -> Read
+recR r = idrust (idr r)
+
+oddR ::
+  --' @source file
+  [Odd] ->
+  [Odd]
+oddR xs = idrust (idr xs)
+
+countR :: [DNA] -> Int
+countR xs = count_a_r (idrust xs)
+
+
+count_a :: [DNA] -> Int
+as_bytes :: [DNA] -> [DNA]
+
+seqPy :: [DNA] -> [DNA]
+seqPy xs = idrust (idpy (idrust xs))
+
+vecPy :: Vector 4 DNA -> Vector 4 DNA
+vecPy xs = idrust (idpy xs)
+
+onePy :: DNA -> DNA
+onePy x = idrust (idpy x)
+
+maybePy :: ?DNA -> ?DNA
+maybePy x = idrust (idpy x)
+
+recPy :: Read -> Read
+recPy r = idrust (idpy r)
+
+oddPy ::
+  --' @source file
+  [Odd] ->
+  [Odd]
+oddPy xs = idrust (idpy xs)
+
+bigPy :: [Big] -> [Big]
+bigPy xs = idrust (idpy (idrust xs))
+
+countPy :: [DNA] -> Int
+countPy xs = count_a (idrust xs)
+
+bytesPy :: [DNA] -> [DNA]
+bytesPy xs = idrust (as_bytes xs)
+
+
+
+compl :: DNA -> DNA
+compl | A = T
+      | T = A
+      | C = G
+      | G = C
+
+litR :: Int -> Int
+litR x = idr (x + length (idr [A, C, G]))
+
+complR :: [DNA] -> [DNA]
+complR xs = idrust (idr (map compl (idr xs)))
+
+litPy :: Int -> Int
+litPy x = idpy (x + length (idpy [A, C, G]))
+
+complPy :: [DNA] -> [DNA]
+complPy xs = idrust (idpy (map compl (idpy xs)))
+
+taggedR :: Tagged -> Tagged
+taggedR t = idr t

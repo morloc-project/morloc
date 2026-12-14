@@ -1,0 +1,35 @@
+-- Spec test for COLL-4.
+--' A bracket index outside a computed list, in one language
+--'
+--' past       an index past the end
+--' before     a negative index before the start
+--' emptyLast  the last element of an empty list
+--' caught     an index past the end under @try is an Err
+--' inRange    in-range indices, from each end
+module main (past, before, emptyLast, caught, inRange)
+
+import root-cpp
+
+--' Three numbers after n, computed in the pool
+three :: Int -> [Int]
+three n = map (\x -> x + 1) [n, n + 1, n + 2]
+
+--' The element at index 5 of three numbers
+past :: Int -> Int
+past n = .[5] (three n)
+
+--' The element at index -5 of three numbers
+before :: Int -> Int
+before n = .[-5] (three n)
+
+--' The last element of an empty computed list
+emptyLast :: Int -> Int
+emptyLast n = .[-1] (filter (\x -> x > n) (three 0))
+
+--' An index past the end, caught: -1 for a failure
+caught :: Int -> Int
+caught n = match (@try (.[5] (three n))) | (Ok x) = x | (Err _) = 0 - 1
+
+--' The first and last elements of three numbers
+inRange :: Int -> Int
+inRange n = .[0] (three n) + .[-1] (three n)

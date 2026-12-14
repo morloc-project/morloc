@@ -1,0 +1,8 @@
+-- A label over an alias that grows at every step is refused, and the build
+-- ends.
+module main (f)
+import root-py
+import vector-py
+type G a = G (a, a)
+source Py from "src.py" ("f")
+f :: k@(G Int) -> Vector k Int -> Int

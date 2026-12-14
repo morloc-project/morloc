@@ -1,0 +1,52 @@
+--' R folds whose accumulator holds a function morloc made
+--'
+--' Each slot starts from its own copy of init (FOLD-6). The init here is a
+--' C++ closure reflected into R, or an R partial application; the copy must
+--' keep it callable, so the step and the handler can apply it.
+
+module main (cppInit, rInit)
+
+import root-cpp
+import root-r
+
+source Cpp from "impl.hpp" ("add" as addC, "ident" as identC)
+source R from "impl.R"
+  ( "produce" as produceR, "add" as addR, "step" as stepR
+  , "merge" as mergeR, "show_at" as showAtR )
+
+--' Add two integers in C++
+addC :: Int -> Int -> Int
+--' Return an integer unchanged, in C++
+identC :: Int -> Int
+--' Add two integers in R
+addR :: Int -> Int -> Int
+--' Put 1, 2 and 3 in one batch
+produceR :: ([I64] -> <IO> ()) -> <IO> ()
+--' Add a batch's sum to the count
+stepR :: (Int -> Int, Int) -> [I64] -> (Int -> Int, Int)
+--' Add two counts, keeping the first function
+mergeR :: (Int -> Int, Int) -> (Int -> Int, Int) -> (Int -> Int, Int)
+--' The function applied to the count
+showAtR :: (Int -> Int, Int) -> Str
+
+--' A closure made in C++, 10 more than its argument, and a count of 0
+cppTen :: (Int -> Int, Int)
+cppTen = (mkAdd 10, 0)
+
+--' A closure built in C++ that adds k
+mkAdd :: Int -> Int -> Int
+mkAdd k = let q = identC k in \y -> addC q y
+
+--' An R partial, 20 more than its argument, and a count of 0
+rTwenty :: (Int -> Int, Int)
+rTwenty = (addR 20, 0)
+
+--' Fold from a C++ closure
+--' @render --n=showAtR @fold=stepR @init=cppTen @combine=mergeR
+cppInit :: <IO> (Collect I64)
+cppInit = @collect produceR
+
+--' Fold from an R partial
+--' @render --n=showAtR @fold=stepR @init=rTwenty @combine=mergeR
+rInit :: <IO> (Collect I64)
+rInit = @collect produceR

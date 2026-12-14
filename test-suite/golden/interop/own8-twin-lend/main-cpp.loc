@@ -1,0 +1,106 @@
+-- OWN-7, OWN-8, OWN-10: functions that return their argument, or a part of
+-- it, lent or owned, called in each form: by reference when the result is
+-- read in place, by value (the argument moved) when it is kept, and through
+-- a closure. Every result must read a live payload (pay.hpp aborts on a read
+-- of a moved or destroyed one). main-rs.loc is the same program in Rust,
+-- whose by-value forms return owned.
+--
+--   condTwin   a conditional's part of an argument, read after
+--   loopTwin   a loop's carried slot lent from a moved argument
+--   loopAgain  the same function's by-value form from a second segment
+--   strTwin    a heap string lent from a moved argument
+--   papTwin    a partially applied lending function, applied in place
+--   condMove   the conditional's argument at its last read, the result read
+--              in place
+--   loopMove   the loop's argument at its last read, the result read in place
+--   strMove    the heap string at its last read, the result read in place
+--   keepMove   the argument at its last read, the result kept: the by-value
+--              form, which returns it owned
+--   condKeep   the same through the conditional
+--   papMap     a partially applied lending function, its argument moved into
+--              the closure, applied by a higher-order function
+--   unread     a let lent from a call, never read: the argument's last read
+--              is the call, which still takes the by-reference form
+--   condUnread the same through the conditional
+module main (condTwin, loopTwin, loopAgain, strTwin, papTwin, condMove, loopMove, strMove, keepMove, condKeep, papMap, unread, condUnread)
+
+import root
+import root-cpp
+
+newtype Pay = Int
+type Cpp => Pay = "Pay"
+
+instance Packable Int Pay where
+  source Cpp from "pay.hpp" ("pay_pack" as pack, "pay_unpack" as unpack)
+
+source Cpp from "pay.hpp" ("mkp", "keyp", "census", "slen")
+
+mkp :: Int -> Pay
+keyp :: Pay -> Int
+census :: Int -> (Int, Int)
+slen :: Str -> Int
+
+record H where
+  q :: Pay
+  z :: Int
+
+hold :: Pay -> H
+hold v = {q = v, z = 1}
+
+data Bx = Bx Pay Int | NoBox
+
+boxPay :: Bx -> Pay
+boxPay b = match b
+  | (Bx q _) = q
+  | NoBox = mkp 0
+
+cbox :: Int -> Bx -> Pay
+cbox j x = ? j > 0 = boxPay x : mkp 0
+
+whole :: Int -> Pay -> Pay
+whole j x = ? j > 1 = whole (j - 2) x : ? j > 0 = x : mkp 0
+
+sget :: Int -> Str -> Str
+sget j s = ? j > 1 = sget (j - 2) s : ? j > 0 = s : "none"
+
+pick2 :: Int -> Pay -> Pay -> Pay
+pick2 j a b = ? j > 1 = pick2 (j - 2) a b : ? j > 0 = a : mkp (keyp b)
+
+condTwin :: Int -> (Int, Int)
+condTwin n = census (let x = Bx (mkp n) 1 in let r = cbox 1 x in keyp r + 1)
+
+loopTwin :: Int -> (Int, Int)
+loopTwin n = census (let x = mkp n in let r = whole 3 x in keyp r + 1)
+
+loopAgain :: Int -> (Int, Int)
+loopAgain n = census (let x = mkp (n + 1) in let r = whole 1 x in keyp r + 2)
+
+strTwin :: Int -> Int
+strTwin n = let s = "a string long enough to live on the heap" in let r = sget 3 s in slen r + n
+
+papTwin :: Int -> (Int, Int)
+papTwin n = census (let x = mkp n in let f = pick2 1 x in let r = f (mkp 2) in keyp r + 1)
+
+condMove :: Int -> (Int, Int)
+condMove n = census (let x = Bx (mkp n) 1 in keyp (cbox 1 x) + 1)
+
+loopMove :: Int -> (Int, Int)
+loopMove n = census (let x = mkp n in keyp (whole 3 x) + 1)
+
+strMove :: Int -> Int
+strMove n = let s = "a string long enough to live on the heap" in slen (sget 3 s) + n
+
+keepMove :: Int -> (Int, Int)
+keepMove n = census (let x = mkp n in let h = hold (whole 3 x) in keyp (.q h) + 1)
+
+condKeep :: Int -> (Int, Int)
+condKeep n = census (let x = Bx (mkp n) 1 in let h = hold (cbox 1 x) in keyp (.q h) + 1)
+
+papMap :: Int -> (Int, Int)
+papMap n = census (let x = mkp n in sum (map keyp (map (pick2 1 x) [mkp 2, mkp 3])))
+
+unread :: Int -> (Int, Int)
+unread n = census (let x = mkp n in let r = whole 1 x in n)
+
+condUnread :: Int -> (Int, Int)
+condUnread n = census (let x = Bx (mkp n) 1 in let r = cbox 1 x in n)

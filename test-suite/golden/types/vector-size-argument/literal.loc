@@ -1,0 +1,16 @@
+-- A column count of a row written out is a literal length, checked when the
+-- command is called.
+module literal (count, countAlias)
+
+import root-py
+import vector-py
+
+type Row = {a = Int, b = Real}
+
+source Py from "src.py" ("count", "count" as countAlias)
+
+--' Count weights, one per column of a literal row
+count :: Vector (Size {a = Int, b = Real}) Real -> Int
+
+--' Count weights, one per column of a row alias
+countAlias :: Vector (Size Row) Real -> Int

@@ -39,7 +39,7 @@ import Morloc.Frontend.Namespace
 import qualified Morloc.Monad as MM
 import qualified Morloc.Frontend.Instances as FI
 import Morloc.Frontend.Instances (MethodTerm (..))
-import Morloc.Typecheck.Internal (collectEffLabels, instanceArgHead, patternAccessibleMethod, structuralMethods)
+import Morloc.Typecheck.Internal (collectEffLabels, collectEffVarNames, instanceArgHead, patternAccessibleMethod, structuralMethods)
 import qualified Morloc.DataFiles as DF
 import qualified Morloc.Config as MC
 import Control.Monad.IO.Class (liftIO)
@@ -76,15 +76,11 @@ data Namer = Namer
 -- | Drop each source the program's own modules shadow (SRC-9): a term the
 -- program sources in a language has no imported source in it. Every reader
 -- of a term's sources sees the result. The program's own modules are those
--- of the root module's package, or, for a script, the root module and its
--- local submodules.
+-- of the root module's package (PKG-1).
 shadowImportedSources :: MVar -> MorlocMonad ()
 shadowImportedSources root = do
   packages <- MM.gets stateModulePackages
-  let package m = Map.lookup m packages
-      own m = case package root of
-        Just p -> package m == Just p
-        Nothing -> m == root || MT.isPrefixOf "." (unMVar m)
+  let own m = Map.lookup m packages == Map.lookup root packages
       unshadowed srcs =
         let ownLangs = Set.fromList [srcLang src | (m, Idx _ src) <- srcs, own m]
          in [x | x@(m, Idx _ src) <- srcs, own m || Set.notMember (srcLang src) ownLangs]
@@ -159,13 +155,23 @@ treeify d
 
             -- find all term exports (ungrouped + grouped)
             let allSymbols = Set.unions (symbols : [exportGroupMembers g | g <- groups])
-                exports = [(i, v) | (i, TermSymbol v) <- Set.toList allSymbols]
-                exportedNames = Set.fromList [v | (_, v) <- exports]
+                exports = [(i, ctorUserName v) | (i, TermSymbol v) <- Set.toList allSymbols]
+            -- a command names one term (SUM-2)
+            case [ (i, n, ts)
+                 | (n, its@((i, _) : _ : _)) <- Map.toList (Map.fromListWith (flip (<>)) [(ctorUserName v, [(i, v)]) | (i, TermSymbol v) <- Set.toList allSymbols, isCtorTermName v])
+                 , let ts = [MT.drop 1 (snd (MT.breakOn "%" (unEVar v))) | (_, v) <- its]
+                 ] of
+              (i, n, ts) : _ ->
+                MM.throwSourcedError i $
+                  squotes (pretty n) <+> "is a constructor of" <+> hsep (punctuate "," (map (squotes . pretty) ts))
+                    <> "; a command names one term, so a constructor name that several types share is not exported as a command"
+              [] -> return ()
+            let exportedNames = Set.fromList [v | (_, v) <- exports]
 
             -- Root the companions of every command the root exports. A
             -- companion already among the root's exports (a command the
             -- root defines itself) is rooted there.
-            (companions, replayPlans, streamElems, parseSlots) <- rootCompanions d k exports
+            (companions, replayPlans, streamElems, parseSlots, companionOf, actionSigs) <- rootCompanions d k exports
             let companionExports =
                   [ e | e@(_, m) <- companions, not (Set.member m exportedNames) ]
                 exports' = exports ++ companionExports
@@ -194,6 +200,8 @@ treeify d
                     , stateReplayPlans = replayPlans
                     , stateParseSlots = parseSlots
                     , stateStreamElems = Map.union streamElems (stateStreamElems s)
+                    , stateCompanionOf = Map.union companionOf (stateCompanionOf s)
+                    , stateActionSigs = Map.union actionSigs (stateActionSigs s)
                     }
               )
 
@@ -238,19 +246,23 @@ rootCompanions ::
     , Map.Map EVar ReplayPlan
     , Map.Map EVar TypeU
     , Map.Map EVar [Int]
+    , Map.Map EVar (EVar, CompanionRole)
+    , Map.Map (EVar, MT.Text) (EVar, EType)
     )
 rootCompanions d root exports = do
   made <- MM.gets stateModuleCommands
   found <- mapM (forExport made) exports
   return
-    ( concat [cs | (cs, _, _, _) <- found]
-    , Map.unions [ps | (_, ps, _, _) <- found]
-    , Map.unions [ss | (_, _, ss, _) <- found]
-    , Map.unions [ws | (_, _, _, ws) <- found]
+    ( concat [cs | (cs, _, _, _, _, _) <- found]
+    , Map.unions [ps | (_, ps, _, _, _, _) <- found]
+    , Map.unions [ss | (_, _, ss, _, _, _) <- found]
+    , Map.unions [ws | (_, _, _, ws, _, _) <- found]
+    , Map.unions [os | (_, _, _, _, os, _) <- found]
+    , Map.unions [as | (_, _, _, _, _, as) <- found]
     )
   where
     forExport made (_, v) = case definitionOf root v of
-      Nothing -> return ([], Map.empty, Map.empty, Map.empty)
+      Nothing -> return ([], Map.empty, Map.empty, Map.empty, Map.empty, Map.empty)
       Just (m, orig) -> do
         let mc = Map.lookup m made
             roles = maybe [] (Map.findWithDefault [] orig . mcCompanions) mc
@@ -258,7 +270,12 @@ rootCompanions d root exports = do
             streams = maybe Map.empty mcStreamElems mc
             exported = Map.fromList [(n, i) | (i, n) <- moduleExportTerms m]
         cs <- mapM (rootOne m orig v exported) roles
-        let renamed = (orig, v) : [(companionName orig r, companionName v r) | r <- roles]
+        -- A parse entry streams what the command or action it parses for
+        -- streams.
+        let streamOf (RoleParse Nothing) = orig
+            streamOf (RoleParse (Just long)) = companionName orig (RoleAction long)
+            streamOf r = companionName orig r
+            renamed = (orig, v) : [(streamOf r, companionName v r) | r <- roles]
         return
           ( cs
           , Map.fromList
@@ -269,6 +286,12 @@ rootCompanions d root exports = do
           , Map.fromList
               [ (new, t) | (old, new) <- renamed, Just t <- [Map.lookup old streams] ]
           , maybe Map.empty (Map.singleton v) (Map.lookup orig . mcParseSlots =<< mc)
+          , Map.fromList [(companionName v r, (v, r)) | r <- roles]
+          , Map.fromList
+              [ ((v, long), et)
+              | ((parent, long), et) <- maybe [] (Map.toList . mcActionSigs) mc
+              , parent == orig
+              ]
           )
 
     rootOne :: MVar -> EVar -> EVar -> Map.Map EVar Int -> CompanionRole -> MorlocMonad (Int, EVar)
@@ -321,7 +344,7 @@ checkSources cache = go
       rules <- case Map.lookup lang known of
         Just r -> return r
         Nothing -> do
-          r <- (>>= declaredSourceRules) <$> languageDescriptorText lang
+          r <- (>>= \(descPath, t) -> either (\e -> Left (descPath <> ": " <> e)) Right (declaredSourceRules t)) <$> languageDescriptorText lang
           liftIO (modifyIORef' cache (Map.insert lang r))
           return r
       SrcE <$> checkSource i rules src
@@ -364,16 +387,16 @@ checkSource i rules src = do
 
 -- | A language's lang.yaml: the embedded one, else a plugin's under the
 -- morloc home, as the code generator finds it.
-languageDescriptorText :: MT.Text -> MorlocMonad (Either String MT.Text)
+languageDescriptorText :: MT.Text -> MorlocMonad (Either String (String, MT.Text))
 languageDescriptorText lang =
   case lookup (MT.unpack lang) [(n, DF.embededFileText ef) | (n, ef) <- DF.langRegistryFiles] of
-    Just t -> return (Right t)
+    Just t -> return (Right ("the embedded lang.yaml of " <> MT.unpack lang, t))
     Nothing -> do
       home <- MM.asks MC.configHome
       let path = home </> "lang" </> MT.unpack lang </> "lang.yaml"
       found <- liftIO (doesFileExist path)
       if found
-        then Right . TE.decodeUtf8 <$> liftIO (BS.readFile path)
+        then Right . (,) path . TE.decodeUtf8 <$> liftIO (BS.readFile path)
         else return (Left ("no language descriptor at " <> path))
 
 -- | Two signature-level effect checks, run after 'MFL.link' has
@@ -389,18 +412,21 @@ languageDescriptorText lang =
 --     result row. This holds for all functions, sourced or defined --
 --     a sourced handler may discharge an *escapable* effect, but no
 --     function (not even a sourced one) may silently consume an
---     inescapable one. Effect variables always propagate (they appear
---     in the result), so they satisfy the rule automatically.
+--     inescapable one. An effect variable may stand for an inescapable
+--     effect, so one in a parameter row must also be in the result row.
 checkDeclaredEffects :: DAG MVar [AliasedSymbol] ExprI -> MorlocMonad ()
 checkDeclaredEffects d = do
   declared <- MM.gets stateEffects
   mapM_ (AST.checkExprI (checkNode declared)) (DAG.nodes d)
+  -- expression annotations were removed from the tree by
+  -- 'linkAndRemoveAnnotations' and are held by the index they annotate
+  anns <- MM.gets stateAnnotations
+  mapM_ (\(i, t) -> checkTypes declared i [t] []) (Map.toList anns)
   where
     checkNode :: Map.Map EffectLabel Bool -> ExprI -> MorlocMonad ()
-    checkNode declared (ExprI i e) = do
+    checkNode declared (ExprI i e) =
       let tys = case e of
             SigE (Signature _ _ et) -> [etype et]
-            AnnE _ t -> [t]
             TypE (ExprTypeE _ _ _ t _ _) -> [t]
             ClsE (Typeclass _ _ _ sigs) -> [etype et | Signature _ _ et <- sigs]
             _ -> []
@@ -409,7 +435,11 @@ checkDeclaredEffects d = do
           heads = case e of
             IstE _ _ _ ts _ -> ts
             _ -> []
-          used = Set.unions (map collectEffLabels (tys <> heads))
+       in checkTypes declared i tys heads
+
+    checkTypes :: Map.Map EffectLabel Bool -> Int -> [TypeU] -> [TypeU] -> MorlocMonad ()
+    checkTypes declared i tys heads = do
+      let used = Set.unions (map collectEffLabels (tys <> heads))
           undeclared = Set.filter (\l -> not (Map.member l declared)) used
       case Set.toList undeclared of
         (lbl0 : rest) ->
@@ -427,24 +457,35 @@ checkDeclaredEffects d = do
                   <+> pretty lbl0 <> "`) and import it."
         [] -> do
           let leaked = Set.unions (map (inescapableLeak declared) tys)
-          if Set.null leaked
-            then return ()
-            else MM.throwSourcedError i (leakMessage leaked)
+              leakedVars = Set.unions (map effectVarLeak tys)
+          unless (Set.null leaked) $ MM.throwSourcedError i (leakMessage leaked)
+          unless (Set.null leakedVars) $ MM.throwSourcedError i (varLeakMessage leakedVars)
 
 -- | The inescapable effect labels in a function type's parameters that its
 -- result does not carry.
 inescapableLeak :: Map.Map EffectLabel Bool -> TypeU -> Set.Set EffectLabel
 inescapableLeak declared ty =
-  let (params, ret) = uncurryFun ty
+  let (params, ret) = uncurryFunU ty
       paramLabels = Set.unions (map collectEffLabels params)
       inescapable = Set.filter (\l -> Map.lookup l declared == Just False) paramLabels
    in Set.difference inescapable (collectEffLabels ret)
-  where
-    -- Peel quantifiers and uncurry to (all parameters, final result).
-    uncurryFun (ForallU _ t) = uncurryFun t
-    uncurryFun (FunU ps r) =
-      let (ps', r') = uncurryFun r in (ps ++ ps', r')
-    uncurryFun t = ([], t)
+
+-- | The effect variables in a function type's parameters that its result
+-- does not carry. A variable may be instantiated to an inescapable effect,
+-- so it is held to the rule of an inescapable label (EFF-13).
+effectVarLeak :: TypeU -> Set.Set TVar
+effectVarLeak ty =
+  let (params, ret) = uncurryFunU ty
+   in Set.difference
+        (Set.fromList (concatMap collectEffVarNames params))
+        (Set.fromList (collectEffVarNames ret))
+
+-- | Peel quantifiers and uncurry to (all parameters, final result).
+uncurryFunU :: TypeU -> ([TypeU], TypeU)
+uncurryFunU (ForallU _ t) = uncurryFunU t
+uncurryFunU (FunU ps r) =
+  let (ps', r') = uncurryFunU r in (ps ++ ps', r')
+uncurryFunU t = ([], t)
 
 -- | The diagnostic for inescapable effects an argument performs that the
 -- result does not carry (EFF-13).
@@ -457,6 +498,18 @@ leakMessage leaked =
     <+> "An inescapable effect performed via an argument must"
     <+> "propagate to the result (only a sourced handler may"
     <+> "discharge an escapable effect)."
+
+-- | The diagnostic for effect variables an argument performs that the
+-- result does not carry (EFF-13).
+varLeakMessage :: Set.Set TVar -> MDoc
+varLeakMessage vs =
+  "Effect variable"
+    <> (if Set.size vs > 1 then "s" else "")
+    <+> hcat (punctuate ", " (map (squotes . pretty) (Set.toList vs)))
+    <+> (if Set.size vs > 1 then "appear" else "appears")
+    <+> "in an argument but not in the result row."
+    <+> "The variable may stand for an inescapable effect, which an"
+    <+> "argument may not perform without the result carrying it."
 
 -- | An instance's methods at the instance's types follow the rule
 -- 'checkDeclaredEffects' holds signatures to: a class method whose argument
@@ -712,64 +765,77 @@ collectExprS namer0 (ExprI gi0 e0) = f namer0 e0
         "collectExprS VarE"
           <> "\n  gi:" <+> pretty gi0
           <> "\n  v:" <+> pretty v
-      sigs@(GMap idmap _) <- MM.gets stateSignatures
-      let termId = Map.lookup gi0 idmap
-      case (termId, GMap.lookup gi0 sigs) of
-        -- Shallow collection: a class method is left as its instances'
-        -- types. For specialization it is elaborated at the use's type; a
-        -- use of a method inside its own expansion is not a back-edge, since
-        -- it may resolve to another instance. Validation checks a method use as an
-        -- obligation and never reads its instances' bodies (they are
-        -- checked where the use is elaborated), so it never expands one.
-        (Just k, GMapJust (Polymorphic cls clsName t))
-          | Nothing <- Map.lookup v (namerMap namer)
-          , isNothing (namerShallowOnly namer) || k /= namerShallow namer || Map.member k (namerExpanding namer)
-          , Set.notMember k (namerInline namer) || Map.member k (namerExpanding namer) -> do
-              env <- MM.gets stateInstances
-              return (namer, VarS v (PolymorphicExpr cls clsName t [(mtKey x, mtType x, []) | x <- FI.methodTerms env cls clsName]))
-        -- A reference to a term that is being expanded is a recursive
-        -- back-edge. It is recognized by the term's identity, not its name:
-        -- two unrelated terms may share a name.
-        (Just k, _)
-          | Just token <- Map.lookup k (namerExpanding namer)
-          , Nothing <- Map.lookup v (namerMap namer) -> do
-              MM.sayVVV $ "collectExprS: recursive call to" <+> pretty v
-              return (namer {namerRecursive = Set.insert k (namerRecursive namer)}, CallS token)
-        -- Checking a definition against its signature: another signed
-        -- top-level term is referenced by its signature, not expanded (it is
-        -- checked against its signature on its own).
-        (Just k, GMapJust (Monomorphic t))
-          | namerShallow namer /= k
-          , maybe True (Set.member k) (namerShallowOnly namer)
-          , Just _ <- termGeneral t
-          , not (MT.isInfixOf "`" (unEVar v)) ->
-              return (namer, VarS v (MonomorphicExpr (termGeneral t) []))
-        -- A monomorphic term will have a type if it is linked to any source
-        -- since sources require signatures. But if it associated only with a
-        -- declaration, then it will have no type.
-        (Just k, GMapJust (Monomorphic t)) -> do
-          MM.sayVVV $ "  monomorphic term" <+> pretty v <> ":" <+> maybe "?" pretty (termGeneral t)
-          (namer', es) <- expanding k namer (\n -> implsToAnnoS gi0 n (map snd (termConcrete t)) (termDecl t))
-          v' <- nameIfRecursive namer' k
-          return (namer', VarS v' (MonomorphicExpr (termGeneral t) es))
-        -- A polymorphic term should always have a type.
-        (Just k, GMapJust (Polymorphic cls clsName t)) -> do
-          env <- MM.gets stateInstances
-          let ts = FI.methodTerms env cls clsName
-              typed n' x = second ((,,) (mtKey x) (mtType x)) <$> implsToAnnoS gi0 n' (map snd (mtSources x)) (map snd (mtBodies x))
-          MM.sayVVV $ "  polymorphic term" <+> pretty v <> ":" <+> list (map (pretty . mtType) ts)
-          (namer', ess) <- expanding k namer (\n -> statefulMapM typed n ts)
-          v' <- nameIfRecursive namer' k
-          return (namer', VarS v' (PolymorphicExpr cls clsName t ess))
-        -- Terms not associated with TermTypes objects must be lambda-bound or let-bound
-        -- These terms will be renamed for uniqueness
-        _ -> do
-          MM.sayVVV $ "bound term" <+> pretty v
-          case Map.lookup v (namerMap namer) of
-            (Just (v', LambdaBound)) -> return (namer, BndS v')
-            (Just (v', LetBound)) -> return (namer, LetBndS v')
-            Nothing -> MM.throwSourcedError gi0 $ "Undefined term in namer map:" <+> pretty v
+      sigs@(GMap idmap sigmap) <- MM.gets stateSignatures
+      choices <- MM.gets stateCtorChoices
+      -- A name several types give a constructor (SUM-2) is left as its
+      -- candidates until typing chooses one; once chosen, the use is linked.
+      case (Map.lookup gi0 idmap, Map.lookup gi0 choices) of
+        (Nothing, Just (_, ks)) -> do
+          (namer', cands) <- statefulMapM (\n k -> candidate n k (Map.lookup k sigmap)) namer ks
+          return (namer', ChoiceS PreTyped v cands)
+        (termId, _) -> byTerm namer termId (GMap.lookup gi0 sigs)
       where
+        candidate n k (Just t@(Monomorphic _)) =
+          byTerm n (Just k) (GMapJust t) >>= \r -> case r of
+            (n', VarS _ (MonomorphicExpr et es)) -> return (n', (k, et, es))
+            _ -> MM.throwCompilerBugAt gi0 $ "the constructor term" <+> pretty k <+> "of" <+> squotes (pretty v) <+> "did not collect as a term"
+        candidate _ k _ = MM.throwCompilerBugAt gi0 $ "the constructor term" <+> pretty k <+> "of" <+> squotes (pretty v) <+> "is not a monomorphic term"
+
+        byTerm nm termId entry = case (termId, entry) of
+            -- Shallow collection: a class method is left as its instances'
+            -- types. For specialization it is elaborated at the use's type; a
+            -- use of a method inside its own expansion is not a back-edge, since
+            -- it may resolve to another instance. Validation checks a method use as an
+            -- obligation and never reads its instances' bodies (they are
+            -- checked where the use is elaborated), so it never expands one.
+            (Just k, GMapJust (Polymorphic cls clsName t))
+              | Nothing <- Map.lookup v (namerMap nm)
+              , isNothing (namerShallowOnly nm) || k /= namerShallow nm || Map.member k (namerExpanding nm)
+              , Set.notMember k (namerInline nm) || Map.member k (namerExpanding nm) -> do
+                  env <- MM.gets stateInstances
+                  return (nm, VarS v (PolymorphicExpr cls clsName t [(mtKey x, mtType x, []) | x <- FI.methodTerms env cls clsName]))
+            -- A reference to a term that is being expanded is a recursive
+            -- back-edge. It is recognized by the term's identity, not its name:
+            -- two unrelated terms may share a name.
+            (Just k, _)
+              | Just token <- Map.lookup k (namerExpanding nm)
+              , Nothing <- Map.lookup v (namerMap nm) -> do
+                  MM.sayVVV $ "collectExprS: recursive call to" <+> pretty v
+                  return (nm {namerRecursive = Set.insert k (namerRecursive nm)}, CallS token)
+            -- Checking a definition against its signature: another signed
+            -- top-level term is referenced by its signature, not expanded (it is
+            -- checked against its signature on its own).
+            (Just k, GMapJust (Monomorphic t))
+              | namerShallow nm /= k
+              , maybe True (Set.member k) (namerShallowOnly nm)
+              , Just _ <- termGeneral t
+              , not (MT.isInfixOf "`" (unEVar v)) ->
+                  return (nm, VarS v (MonomorphicExpr (termGeneral t) []))
+            -- A monomorphic term will have a type if it is linked to any source
+            -- since sources require signatures. But if it associated only with a
+            -- declaration, then it will have no type.
+            (Just k, GMapJust (Monomorphic t)) -> do
+              MM.sayVVV $ "  monomorphic term" <+> pretty v <> ":" <+> maybe "?" pretty (termGeneral t)
+              (nm', es) <- expanding k nm (\n -> implsToAnnoS gi0 n (map snd (termConcrete t)) (termDecl t))
+              v' <- nameIfRecursive nm' k
+              return (nm', VarS v' (MonomorphicExpr (termGeneral t) es))
+            -- A polymorphic term should always have a type.
+            (Just k, GMapJust (Polymorphic cls clsName t)) -> do
+              env <- MM.gets stateInstances
+              let ts = FI.methodTerms env cls clsName
+                  typed n' x = second ((,,) (mtKey x) (mtType x)) <$> implsToAnnoS gi0 n' (map snd (mtSources x)) (map snd (mtBodies x))
+              MM.sayVVV $ "  polymorphic term" <+> pretty v <> ":" <+> list (map (pretty . mtType) ts)
+              (nm', ess) <- expanding k nm (\n -> statefulMapM typed n ts)
+              v' <- nameIfRecursive nm' k
+              return (nm', VarS v' (PolymorphicExpr cls clsName t ess))
+            -- Terms not associated with TermTypes objects must be lambda-bound or let-bound
+            -- These terms will be renamed for uniqueness
+            _ -> do
+              MM.sayVVV $ "bound term" <+> pretty v
+              case Map.lookup v (namerMap nm) of
+                (Just (v', LambdaBound)) -> return (nm, BndS v')
+                (Just (v', LetBound)) -> return (nm, LetBndS v')
+                Nothing -> MM.throwSourcedError gi0 $ "Undefined term in nm map:" <+> pretty v
         -- Expand term k's alternatives with k marked as in progress, so a
         -- reference back to it becomes a 'CallS'. On return, k's own mark
         -- in 'namerRecursive' is kept only long enough to name its 'VarS'.

@@ -110,3 +110,23 @@ timing (from the 2026-11-12 audit of the output-path work).
   files.** [read 2026-11-28] source_rules.rs walks rs/c/h/hpp/cpp/R/r/py/hs
   only, so a golden Makefile or script can name a retired or undeclared
   MORLOC_ variable unnoticed (ENV-2, ENV-11).
+- **A golden whose clean target removes obs.txt reports a pass as a
+  failure.** [reproduced 2026-12-07] GoldenMakefileTests.hs
+  `makeManifoldFile` runs `make clean` when obs.txt matches, and only then
+  does `goldenVsFile` read obs.txt, so a `clean` that deletes it fails the
+  test with "obs.txt: does not exist" and leaves no make.err or build
+  tree to explain it. Reproduce by adding `obs.txt` to the clean target of
+  any passing golden. The harness could compare before cleaning, or refuse
+  a clean that removes obs.txt.
+- **A debug-trace dump that fails is invisible.** [reproduced 2026-12-07]
+  Generic.hs `genericDebugWrap` wraps the catch-time dump in
+  `except Exception: pass` (R: `tryCatch(..., error = function(e) NULL)`),
+  so a binding that refuses the dump's arguments records no frames and
+  says nothing; only the frame counts in golden debug-trace-recursive
+  showed it (a Python pool passing schema objects to a binding that took
+  text). Spec gap: no item says what a failed dump reports.
+- [read, 2026-12-07] The registry scanner (source_rules.rs ~1289) still
+  hides every later global after a column-0 line that opens a scope closed
+  by `};` (a multi-line `concept X = requires(T t) {`), and reports a
+  column-0 `* text;` block-comment line as a global.
+

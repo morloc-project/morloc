@@ -1,0 +1,30 @@
+-- A closure whose result is a `data` type holding a closure that takes the
+-- type itself, passed as a value into Rust (built in C++) and into C++
+-- (built in Rust), then applied. The closure's result form contains a
+-- closure whose argument refers back to the enclosing type.
+module main (runR, runC)
+
+import root-cpp
+import root-rust
+
+data Node = Node [Node] (Node -> Int)
+
+source Rust from "own.rs" ("call" as callR, "size" as sizeR, "ident" as idR)
+source Cpp from "own.hpp" ("call" as callC, "size" as sizeC, "ident" as idC)
+
+callR :: (Int -> Node) -> Int -> Int
+sizeR :: Int -> Node -> Int
+idR :: a -> a
+callC :: (Int -> Node) -> Int -> Node
+sizeC :: Int -> Node -> Int
+idC :: a -> a
+
+apply :: Node -> Int
+apply n = match n
+  | (Node _ g) = g n
+
+runR :: Int -> Int
+runR k = callR (idC (\j -> Node [] (sizeC j))) k
+
+runC :: Int -> Int
+runC k = apply (idR (callC (idR (\j -> Node [] (sizeR j))) k))

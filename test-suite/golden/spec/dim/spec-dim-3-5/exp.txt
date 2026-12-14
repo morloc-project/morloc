@@ -1,0 +1,12 @@
+[3,5]
+Error: dimension mismatch in 'roll': n - w + 1 >= 0 does not hold, with w = 5 (the value of argument #0), n = 3 (the length of argument #1)
+[3,5]
+Error: dimension mismatch in 'rollv': n - w + 1 >= 0 does not hold, with w = 5 (the value of argument #0), n = 3 (the length of argument #1)
+OK
+OK
+OK
+OK
+[3,5]
+Error: dimension mismatch in 'roll': n - w + 1 >= 0 does not hold, with w = 5 (the value of argument #0), n = 3 (the length of argument #1)
+[3,5]
+Error: dimension mismatch in 'rollw': n - w + 1 >= 0 does not hold, with w = 5 (the value of argument #0), n = 3 (the length of argument #1)

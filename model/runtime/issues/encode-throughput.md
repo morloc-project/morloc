@@ -165,3 +165,7 @@ C++ consumer, against a plain Rust reader.
   non-`Clone` one it clones only the reference and walks the borrow, which
   shows the copy is not needed. Seen in golden stream-packed-element's Rust
   sink (`pools/rust/src/main.rs`).
+- [read, 2026-12-07] A stdin stream's `@next` builds a C mirror of the
+  slot's schema root per batch (stream/stdio_rpc.rs stdio_decode_packet,
+  `CSchema::from_root`), because the packet reader takes a `CSchema`. No
+  parse, but one allocation per node per batch. FMT-12.

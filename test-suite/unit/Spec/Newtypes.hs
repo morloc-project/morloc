@@ -301,6 +301,31 @@ newtTests =
         instance Packable Int Color
         f :: Color -> Int
         |]
+    , rejectSaying
+        "spec-newt-9-8"
+        "applied to its parameters"
+        [r|
+        module main (f)
+        class Packable a b where
+          pack :: a -> b
+          unpack :: b -> a
+        newtype Foo = Int
+        instance Packable Str ?Foo
+        f :: Int -> Int
+        f x = x
+        |]
+    , rejectSaying
+        "spec-newt-9-9"
+        "not a function"
+        [r|
+        module main (f)
+        class Packable a b where
+          pack :: a -> b
+          unpack :: b -> a
+        instance Packable Str (Int -> Int)
+        f :: Int -> Int
+        f x = x
+        |]
     , accept
         "spec-newt-7-7"
         [r|

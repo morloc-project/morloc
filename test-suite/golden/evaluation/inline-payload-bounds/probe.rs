@@ -1,5 +1,5 @@
 pub fn probe(size: i64, data: i64) -> String {
-    let schema = rustmorloc::parse_schema("au1").unwrap();
+    let schema = rustmorloc::ParsedSchema::parse("au1").unwrap();
     let value: Vec<u8> = vec![1, 2, 3];
     unsafe {
         let made = rustmorloc::put_value(&value, &schema);

@@ -5,10 +5,6 @@ measurements on 2026-11-13 (load 0.6-2.1 unless noted; scratch programs
 under the session scratchpad agent-call/, agent-stream/, agent-chan/).
 None is scheduled.
 
-- **Python finds its schema by hashing the string on every call.** [read,
-  2026-11-21] pymorloc.c `cached_schema` hashes and compares the whole
-  schema string per put and get; keying by the table's string object, as R
-  keys by its interned string, would make it a pointer compare.
 - **Mid-size inline values cost more than sending them by reference.**
   [measured] Per call, inline minus MORLOC_INLINE_BYTES=0: 1 KiB -1.1 to
   +0.9 us, 4 KiB +3 to +5, 16 KiB +7, 64 KiB +52 to +62 (about 20 us of

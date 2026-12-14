@@ -98,3 +98,77 @@ wherever the enum sits (alone, in a list, record, optional or nested
 list). Unlike a `Bool` byte (WIRE-8), such a tag has no value in any
 language: R drops it, and a Rust or C++ enum with it is undefined. Only
 values that hold an enum pay for the check.
+
+### WIRE-11 JSON reads back without the writer's directives
+Intent: ruled 2026-12-07
+Tests: spec-wire-11-1
+Code: conforms 2026-12-08
+
+Given the schema, a morloc program reads JSON written by any morloc
+program without knowledge of the other program's docstring directives.
+Where a type has more than one JSON form, every reader accepts every form
+at every position the type occurs; a directive chooses only what a writer
+writes, and `@savej` and every writer in a pool write the default form. A
+table's JSON is read against its declared columns (TAB). `@render` output
+is not morloc data: it is a rewrite of a value into another form, and
+nothing reads it back.
+
+### WIRE-12 A byte list is an integer list or a base64 string in JSON
+Intent: ruled 2026-12-07
+Tests: spec-wire-12-1
+Code: conforms 2026-12-08
+
+At a `[U8]` or `Vector n U8` (wire `au1`, `a:<n>u1`), a JSON reader accepts
+a list of integers 0 to 255, or an RFC 4648 base64 string in the standard
+or the URL-safe alphabet, padded or not. Whitespace, characters of both
+alphabets in one string, incomplete or excess padding, and nonzero unused
+bits are errors. JSON escapes are decoded before the base64, and a
+`Vector n U8` must decode to n bytes. The default writer writes the
+integer list. Base64 is written in the standard alphabet with padding, and
+binary table cells are written so.
+
+### WIRE-13 `@encoding base64` makes JSON writers write a byte list as base64
+Intent: ruled 2026-12-07
+Tests: spec-wire-13-1, spec-wire-13-2
+Code: conforms 2026-12-08
+
+`@encoding base64` makes every JSON writer of a command, on every
+interface, write a byte list as a base64 string (WIRE-12) where it reaches:
+the value of a return whose docstring or type alias (DOC-3) carries it,
+through an optional or an effect; each element of a stream whose return
+carries it; and a record field whose docstring or type alias carries it,
+wherever the record occurs in what a command writes, at every depth. A byte
+list it does not reach, including an element of a list returned under it,
+is written as the integer list. The JSON Schema of the command's output
+says which form each byte list takes. It is a build error where it reaches
+a value that is not a byte list, when written in an argument's or a
+function's docstring, on a constructor or on any declaration but a type
+alias, and with a value other than `base64`; an argument whose alias
+carries it ignores it. A command whose argument is read by `@parse` writes
+as it does without one. An action (`@with`) writes as its handler's return
+says, on a fresh run, on a saved output and with `@parse`. It never changes
+reading. It is independent of `@mime` (IFACE-19): `@mime` decides whether a
+value is delivered as bytes, and `@encoding` decides the JSON form of a
+byte list whenever one is written as JSON.
+
+### WIRE-14 An alphabet sequence is one JSON string
+Intent: ruled 2026-12-07
+Tests: spec-wire-14-1
+Code: conforms 2026-12-09
+
+At a list of an alphabet type, JSON is one string, the byte b written as
+the character U+00b; a single value is a one-character string. A reader
+refuses a character above U+00FF, one that is not a symbol, a constructor
+name, a JSON array, and a string of the wrong length for a `Vector n`.
+`-f raw` writes a sequence as its bytes.
+
+### WIRE-15 An alphabet byte from outside the program is a symbol
+Intent: ruled 2026-12-07
+Tests: spec-wire-15-1
+Code: conforms 2026-12-08
+
+A byte read at an alphabet from outside the program (JSON, argv, a file, a
+packet, an IFile read), or written from a native form that can hold a
+non-member, is refused unless it is a symbol, with an error naming the
+byte. A value one pool writes in shared memory for another is not checked
+again.

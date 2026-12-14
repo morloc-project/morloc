@@ -12,6 +12,10 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <langinfo.h>
+
+// Every switch over a serial type names each kind, so a new kind cannot
+// fall into a default written before it existed.
+#pragma GCC diagnostic error "-Wswitch-enum"
 #include <strings.h>
 #include <stdarg.h>
 #include <limits.h>
@@ -346,38 +350,112 @@ static void __attribute__((noinline, noreturn)) morloc_internal_abort_impl(
 // pattern in pymorloc.c and pool.cpp.
 
 #define SHM_TRACKER_INIT_CAP 16
-// Parsed schemas, keyed by the schema table's interned string, which is
-// preserved so its address is never reused; each lives until the process
-// ends.
-typedef struct { SEXP key; Schema* schema; } r_schema_t;
-static r_schema_t* r_schemas = NULL;
-static size_t r_schemas_len = 0;
-static size_t r_schemas_cap = 0;
+// The tag of a schema object: an external pointer to a root of a parsed
+// schema table, protecting its table entry, list(concrete, general or NULL).
+static SEXP r_schema_tag = NULL;
 
-static Schema* r_schema(SEXP schema_str_r) {
-    MAYFAIL
-    SEXP key = STRING_ELT(schema_str_r, 0);
-    for (size_t i = 0; i < r_schemas_len; i++) {
-        if (r_schemas[i].key == key) return r_schemas[i].schema;
+SEXP morloc_schema_table(SEXP entries_r);
+
+// The parsed schema of a schema object; anything else is binding misuse. A
+// copy R made by serializing has lost its address and is parsed again from
+// its entry.
+static Schema* r_schema(SEXP schema_r, const char* fn) {
+    if (TYPEOF(schema_r) != EXTPTRSXP || R_ExternalPtrTag(schema_r) != r_schema_tag) {
+        MORLOC_INTERNAL_ABORT("%s: a schema must be an entry of the pool's schema table, not %s",
+                              fn, type2char(TYPEOF(schema_r)));
     }
-    char* schema_str = strdup(CHAR(key));
-    Schema* schema = R_TRY_WITH(free(schema_str), parse_schema, schema_str);
-    free(schema_str);
-    if (r_schemas_len == r_schemas_cap) {
-        size_t cap = r_schemas_cap ? r_schemas_cap * 2 : 16;
-        r_schema_t* grown = (r_schema_t*)realloc(r_schemas, cap * sizeof(r_schema_t));
-        if (grown == NULL) {
-            free_schema(schema);
-            MORLOC_INTERNAL_ABORT("out of memory caching a schema");
+    if (R_ExternalPtrAddr(schema_r) == NULL) {
+        SEXP entries = PROTECT(allocVector(VECSXP, 1));
+        SET_VECTOR_ELT(entries, 0, R_ExternalPtrProtected(schema_r));
+        SEXP table = morloc_schema_table(entries);
+        R_SetExternalPtrAddr(schema_r, R_ExternalPtrAddr(VECTOR_ELT(table, 0)));
+        UNPROTECT(1);
+    }
+    return (Schema*)R_ExternalPtrAddr(schema_r);
+}
+
+// The text a schema object writes.
+static const char* r_schema_text(SEXP schema_r, const char* fn) {
+    const char* text = mlc_schema_text(r_schema(schema_r, fn));
+    if (text == NULL) {
+        MORLOC_INTERNAL_ABORT("%s: a schema object has no text", fn);
+    }
+    return text;
+}
+
+// The tables morloc_schema_table has parsed, each with a copy of its
+// entries.
+typedef struct { SEXP entries; SEXP table; } r_schema_table_t;
+static r_schema_table_t* r_schema_tables = NULL;
+static size_t r_schema_tables_len = 0;
+
+static bool r_schema_entry_ok(SEXP entry) {
+    if (TYPEOF(entry) != VECSXP || XLENGTH(entry) != 2) return false;
+    SEXP c = VECTOR_ELT(entry, 0);
+    SEXP g = VECTOR_ELT(entry, 1);
+    bool c_ok = TYPEOF(c) == STRSXP && XLENGTH(c) == 1 && STRING_ELT(c, 0) != NA_STRING;
+    bool g_ok = g == R_NilValue || (TYPEOF(g) == STRSXP && XLENGTH(g) == 1 && STRING_ELT(g, 0) != NA_STRING);
+    return c_ok && g_ok;
+}
+
+// morloc_schema_table(list(list(concrete, general or NULL), ...)): the
+// pool's schema table, parsed once into schema objects. The same entries
+// give the same objects.
+SEXP morloc_schema_table(SEXP entries_r) {
+    if (TYPEOF(entries_r) != VECSXP) {
+        MORLOC_INTERNAL_ABORT("morloc_schema_table: a schema table must be a list, not %s",
+                              type2char(TYPEOF(entries_r)));
+    }
+    R_xlen_t n = XLENGTH(entries_r);
+    for (R_xlen_t i = 0; i < n; i++) {
+        if (!r_schema_entry_ok(VECTOR_ELT(entries_r, i))) {
+            MORLOC_INTERNAL_ABORT("morloc_schema_table: entry %lld is not a list of a string and a string or NULL",
+                                  (long long)i);
         }
-        r_schemas = grown;
-        r_schemas_cap = cap;
     }
+    for (size_t k = 0; k < r_schema_tables_len; k++) {
+        if (R_compute_identical(entries_r, r_schema_tables[k].entries, 16)) {
+            return r_schema_tables[k].table;
+        }
+    }
+    const char** concrete = (const char**)R_alloc(n ? (size_t)n : 1, sizeof(char*));
+    const char** general = (const char**)R_alloc(n ? (size_t)n : 1, sizeof(char*));
+    for (R_xlen_t i = 0; i < n; i++) {
+        SEXP entry = VECTOR_ELT(entries_r, i);
+        SEXP g = VECTOR_ELT(entry, 1);
+        concrete[i] = r_str_utf8(STRING_ELT(VECTOR_ELT(entry, 0), 0), NULL, false);
+        general[i] = g == R_NilValue ? NULL : r_str_utf8(STRING_ELT(g, 0), NULL, false);
+    }
+    SEXP key = PROTECT(duplicate(entries_r));
+    SEXP table = PROTECT(allocVector(VECSXP, n));
+    for (R_xlen_t i = 0; i < n; i++) {
+        SET_VECTOR_ELT(table, i, R_MakeExternalPtr(NULL, r_schema_tag, VECTOR_ELT(key, i)));
+    }
+    r_schema_table_t* grown = (r_schema_table_t*)realloc(r_schema_tables, (r_schema_tables_len + 1) * sizeof(r_schema_table_t));
+    if (grown == NULL) {
+        MORLOC_INTERNAL_ABORT("morloc_schema_table: out of memory");
+    }
+    r_schema_tables = grown;
     R_PreserveObject(key);
-    r_schemas[r_schemas_len].key = key;
-    r_schemas[r_schemas_len].schema = schema;
-    r_schemas_len++;
-    return schema;
+    R_PreserveObject(table);
+    char* errmsg = NULL;
+    Schema* const* roots = mlc_parse_schema_table(concrete, general, (size_t)n, &errmsg);
+    if (errmsg != NULL) {
+        MORLOC_INTERNAL_ABORT("morloc_schema_table: %s", errmsg);
+    }
+    for (R_xlen_t i = 0; i < n; i++) {
+        R_SetExternalPtrAddr(VECTOR_ELT(table, i), roots[i]);
+    }
+    r_schema_tables[r_schema_tables_len].entries = key;
+    r_schema_tables[r_schema_tables_len].table = table;
+    r_schema_tables_len++;
+    UNPROTECT(2);
+    return table;
+}
+
+// The text a schema object writes.
+SEXP morloc_schema_text(SEXP schema_r) {
+    return mkString(r_schema_text(schema_r, __func__));
 }
 
 typedef struct {
@@ -1093,6 +1171,7 @@ static void r_size_step(r_walk_t* w, const Schema* schema, SEXP obj, size_t idx)
         case MORLOC_FLOAT32:
         case MORLOC_FLOAT64:
         case MORLOC_ENUM:
+        case MORLOC_ALPHABET:
             w->total += (ssize_t)schema->width;
             return;
         case MORLOC_INT:
@@ -1119,6 +1198,8 @@ static void r_size_step(r_walk_t* w, const Schema* schema, SEXP obj, size_t idx)
             return;
         }
 
+        case MORLOC_TABLE:
+        case MORLOC_RECUR:
         default:
             MORLOC_ERROR("Unhandled schema type %d in get_size_inner", (int)schema->type);
             break;
@@ -1406,6 +1487,21 @@ static int r_write_atomic(const Schema* es, char* start, SEXP obj, size_t n) {
         case MORLOC_INT:     R_ATOMIC_LOOP(r_store_bigint)
         case MORLOC_FLOAT32: R_ATOMIC_LOOP(r_store_float)
         case MORLOC_FLOAT64: R_ATOMIC_LOOP(r_store_double)
+        case MORLOC_NIL:
+        case MORLOC_BOOL:
+        case MORLOC_STRING:
+        case MORLOC_ARRAY:
+        case MORLOC_TUPLE:
+        case MORLOC_MAP:
+        case MORLOC_OPTIONAL:
+        case MORLOC_TABLE:
+        case MORLOC_ALPHABET:
+        case MORLOC_RECUR:
+        case MORLOC_IFILE:
+        case MORLOC_OSTREAM:
+        case MORLOC_ISTREAM:
+        case MORLOC_ENUM:
+        case MORLOC_VARIANT:
         default:
             return 0;
     }
@@ -1512,6 +1608,18 @@ static void r_write_step(r_walk_t* w, const Schema* schema, void* dest, SEXP obj
             *(uint8_t*)dest = (uint8_t)tag;
             break;
         }
+        // An alphabet value is a raw(1) holding its symbol (FMT-14); any
+        // other byte is refused (WIRE-15).
+        case MORLOC_ALPHABET:
+            if (TYPEOF(obj) != RAWSXP || LENGTH(obj) != 1) {
+                MORLOC_ERROR("Expected a raw value of length 1 for an alphabet value, but got %s of length %d",
+                             type2char(TYPEOF(obj)), (int)Rf_length(obj));
+            }
+            if (!morloc_alphabet_has(schema, RAW(obj)[0])) {
+                MORLOC_ERROR("byte %u is not a symbol of its alphabet", (unsigned)RAW(obj)[0]);
+            }
+            *(uint8_t*)dest = RAW(obj)[0];
+            break;
         case MORLOC_UINT16:
             HANDLE_UINT_TYPE(uint16_t, UINT16_MAX);
             break;
@@ -1618,6 +1726,13 @@ static void r_write_step(r_walk_t* w, const Schema* schema, void* dest, SEXP obj
                 r_write_child(w, elem, start + idx * elem->width, VECTOR_ELT(obj, idx));
                 break;
             }
+            // An alphabet sequence is a raw vector of its symbols (FMT-14),
+            // or a list of raw(1) values.
+            if (r_resolve(schema->parameters[0])->type == MORLOC_ALPHABET
+                && TYPEOF(obj) != RAWSXP && TYPEOF(obj) != VECSXP && TYPEOF(obj) != NILSXP) {
+                MORLOC_ERROR("Expected a raw vector for an alphabet sequence, but got %s",
+                             type2char(TYPEOF(obj)));
+            }
             array->size = (size_t)length(obj);
             if(array->size == 0){
                 array->data = r_empty_rel(w);
@@ -1717,6 +1832,13 @@ static void r_write_step(r_walk_t* w, const Schema* schema, void* dest, SEXP obj
                             if ((size_t)RAW(obj)[i] >= element_schema->size) {
                                 MORLOC_ERROR("enum tag %d is out of range; the type has %zu constructors",
                                              (int)RAW(obj)[i], element_schema->size);
+                            }
+                        }
+                    } else if (element_schema->type == MORLOC_ALPHABET) {
+                        for (size_t i = 0; i < array->size; i++) {
+                            if (!morloc_alphabet_has(element_schema, RAW(obj)[i])) {
+                                MORLOC_ERROR("element %zu has byte value %u, which is not a symbol of its alphabet",
+                                             i, (unsigned)RAW(obj)[i]);
                             }
                         }
                     } else if (element_schema->type != MORLOC_UINT8) {
@@ -1894,6 +2016,8 @@ static void r_write_step(r_walk_t* w, const Schema* schema, void* dest, SEXP obj
             }
             break;
 
+        case MORLOC_TABLE:
+        case MORLOC_RECUR:
         default:
             MORLOC_ERROR("Unhandled schema type %d in to_voidstar_inner", (int)schema->type);
             break;
@@ -2004,10 +2128,22 @@ static r_array_form_t r_array_form(const Schema* array_schema, const Schema* ele
         case MORLOC_SINT64:
         case MORLOC_UINT64:  return RF_INT64;
         case MORLOC_UINT8:   return RF_RAW;
+        case MORLOC_ALPHABET: return RF_RAW;
         case MORLOC_ENUM:
             return (array_schema->hint != NULL && strcmp(array_schema->hint, "vector") == 0)
                 ? RF_RAW : RF_FACTOR;
         case MORLOC_STRING:  return RF_CHARACTER;
+        case MORLOC_NIL:
+        case MORLOC_ARRAY:
+        case MORLOC_TUPLE:
+        case MORLOC_MAP:
+        case MORLOC_OPTIONAL:
+        case MORLOC_TABLE:
+        case MORLOC_RECUR:
+        case MORLOC_IFILE:
+        case MORLOC_OSTREAM:
+        case MORLOC_ISTREAM:
+        case MORLOC_VARIANT:
         default:             return RF_LIST;
     }
 }
@@ -2069,6 +2205,16 @@ static SEXP r_atomic_from_bytes(r_array_form_t form, const Schema* element_schem
             obj = PROTECT(allocVector(RAWSXP, n));
             if (n > 0) memcpy(RAW(obj), start, n);
             break;
+        case MORLOC_ALPHABET:
+            for (size_t i = 0; i < n; i++) {
+                if (!morloc_alphabet_has(element_schema, ((const uint8_t*)start)[i])) {
+                    MORLOC_ERROR("byte %u at index %zu is not a symbol of its alphabet",
+                                 (unsigned)((const uint8_t*)start)[i], i);
+                }
+            }
+            obj = PROTECT(allocVector(RAWSXP, n));
+            if (n > 0) memcpy(RAW(obj), start, n);
+            break;
         // A factor's storage is 1-based codes; the raw form holds the tags
         // and names the constructors in a levels attribute.
         case MORLOC_ENUM:
@@ -2118,6 +2264,18 @@ static SEXP r_atomic_from_bytes(r_array_form_t form, const Schema* element_schem
             }
             break;
         }
+        case MORLOC_NIL:
+        case MORLOC_STRING:
+        case MORLOC_ARRAY:
+        case MORLOC_TUPLE:
+        case MORLOC_MAP:
+        case MORLOC_OPTIONAL:
+        case MORLOC_TABLE:
+        case MORLOC_RECUR:
+        case MORLOC_IFILE:
+        case MORLOC_OSTREAM:
+        case MORLOC_ISTREAM:
+        case MORLOC_VARIANT:
         default:
             MORLOC_INTERNAL_ABORT("r_atomic_from_bytes: no atomic form for this element type");
     }
@@ -2214,6 +2372,12 @@ static void r_read_step(r_walk_t* w, const Schema* schema, const void* data, siz
             attach_factor_levels(obj, schema);
             UNPROTECT(1);
             break;
+        case MORLOC_ALPHABET:
+            if (!morloc_alphabet_has(schema, *(const uint8_t*)data)) {
+                MORLOC_ERROR("byte %u is not a symbol of its alphabet", (unsigned)*(const uint8_t*)data);
+            }
+            obj = ScalarRaw(*(const uint8_t*)data);
+            break;
         case MORLOC_UINT16:
             obj = ScalarInteger((int)(*(uint16_t*)data));
             break;
@@ -2271,10 +2435,7 @@ static void r_read_step(r_walk_t* w, const Schema* schema, const void* data, siz
             uint8_t kind = (schema->type == MORLOC_IFILE)   ? MLC_KIND_IFILE
                          : (schema->type == MORLOC_OSTREAM) ? MLC_KIND_OSTREAM
                          :                                    MLC_KIND_ISTREAM;
-            const char* storage = schema->keys ? schema->keys[0] : NULL;
-            int64_t handle = R_TRY(mlc_read_handle_voidstar,
-                                   data, space, kind,
-                                   storage, storage ? strlen(storage) : 0);
+            int64_t handle = R_TRY(mlc_read_handle_voidstar, data, space, kind, schema);
             obj = make_integer64_scalar(handle);
             break;
         }
@@ -2427,6 +2588,8 @@ static void r_read_step(r_walk_t* w, const Schema* schema, const void* data, siz
             r_read_child(w, schema->parameters[0], inner_abs, slot_kind, parent, slot);
             return;
         }
+        case MORLOC_TABLE:
+        case MORLOC_RECUR:
         default:
             MORLOC_ERROR("Unsupported schema type %d in from_voidstar", (int)schema->type);
     }
@@ -2486,15 +2649,12 @@ SEXP morloc_set_line_buffered(void) {
 // referencing a shared-memory block, for a value that must outlive this
 // dispatch's blocks, such as a closure's captured value applied back
 // later from another pool.
-SEXP morloc_put_value(SEXP obj_r, SEXP schema_str_r, SEXP self_contained_r) { MAYFAIL
-    if (TYPEOF(schema_str_r) != STRSXP || LENGTH(schema_str_r) != 1) {
-        MORLOC_INTERNAL_ABORT("schema must be a single string");
-    }
+SEXP morloc_put_value(SEXP obj_r, SEXP schema_r, SEXP self_contained_r) { MAYFAIL
     bool self_contained = (TYPEOF(self_contained_r) == LGLSXP && LENGTH(self_contained_r) == 1)
                         ? (LOGICAL(self_contained_r)[0] == TRUE)
                         : false;
 
-    Schema* schema = r_schema(schema_str_r);
+    Schema* schema = r_schema(schema_r, __func__);
 
     // Arrow dispatch: schema marker `T` (MORLOC_TABLE) routes through the
     // Arrow C Data Interface. The legacy `<arrow>` hint has been retired;
@@ -2672,13 +2832,10 @@ SEXP morloc_mlc_tell(void) { MAYFAIL
 typedef int (*morloc_save_fn)(const void*, const Schema*, int64_t,
                               const char*, char**);
 
-static SEXP morloc_mlc_save_dispatch(SEXP obj_r, SEXP schema_str_r,
+static SEXP morloc_mlc_save_dispatch(SEXP obj_r, SEXP schema_r,
                                      SEXP level_r, SEXP path_r,
                                      morloc_save_fn save_fn,
                                      const char* fn_name) { MAYFAIL
-    if (TYPEOF(schema_str_r) != STRSXP || LENGTH(schema_str_r) != 1) {
-        MORLOC_ERROR("%s: schema must be a single string", fn_name);
-    }
     if (!(TYPEOF(level_r) == INTSXP || TYPEOF(level_r) == REALSXP)
         || LENGTH(level_r) != 1) {
         MORLOC_ERROR("%s: level must be a single integer 0-9", fn_name);
@@ -2689,7 +2846,7 @@ static SEXP morloc_mlc_save_dispatch(SEXP obj_r, SEXP schema_str_r,
     int64_t level = i64_from_sexp(level_r);
     const char* path = CHAR(STRING_ELT(path_r, 0));
 
-    Schema* schema = r_schema(schema_str_r);
+    Schema* schema = r_schema(schema_r, fn_name);
 
     void* voidstar = to_voidstar(obj_r, schema, NULL);
     if (!voidstar) {
@@ -2710,26 +2867,23 @@ static SEXP morloc_mlc_save_dispatch(SEXP obj_r, SEXP schema_str_r,
 
 // @save :: voidstar binary file format. `level` is the zstd preset
 // (0 = uncompressed, 1-9 = increasing ratio).
-SEXP morloc_mlc_save_voidstar(SEXP obj_r, SEXP schema_str_r,
+SEXP morloc_mlc_save_voidstar(SEXP obj_r, SEXP schema_r,
                               SEXP level_r, SEXP path_r) {
-    return morloc_mlc_save_dispatch(obj_r, schema_str_r, level_r, path_r,
+    return morloc_mlc_save_dispatch(obj_r, schema_r, level_r, path_r,
                                     mlc_save_voidstar, "mlc_save_voidstar");
 }
 
 // @savej :: JSON file format. `level` is currently ignored.
-SEXP morloc_mlc_save_json(SEXP obj_r, SEXP schema_str_r,
+SEXP morloc_mlc_save_json(SEXP obj_r, SEXP schema_r,
                          SEXP level_r, SEXP path_r) {
-    return morloc_mlc_save_dispatch(obj_r, schema_str_r, level_r, path_r,
+    return morloc_mlc_save_dispatch(obj_r, schema_r, level_r, path_r,
                                     mlc_save_json, "mlc_save_json");
 }
 
 // @hash :: content-addressed digest of a value. Returns a hex string.
 // Mirrors pymorloc.c's pybinding__mlc_hash / pool.cpp's _mlc_hash.
-SEXP morloc_mlc_hash(SEXP obj_r, SEXP schema_str_r) { MAYFAIL
-    if (TYPEOF(schema_str_r) != STRSXP || LENGTH(schema_str_r) != 1) {
-        MORLOC_INTERNAL_ABORT("mlc_hash: schema must be a single string");
-    }
-    Schema* schema = r_schema(schema_str_r);
+SEXP morloc_mlc_hash(SEXP obj_r, SEXP schema_r) { MAYFAIL
+    Schema* schema = r_schema(schema_r, __func__);
 
     void* voidstar = to_voidstar(obj_r, schema, NULL);
     if (!voidstar) {
@@ -2753,11 +2907,8 @@ SEXP morloc_mlc_hash(SEXP obj_r, SEXP schema_str_r) { MAYFAIL
 }
 
 // @eq / @le :: order two values of one schema: -1, 0 or 1.
-SEXP morloc_mlc_compare(SEXP a_r, SEXP b_r, SEXP schema_str_r) { MAYFAIL
-    if (TYPEOF(schema_str_r) != STRSXP || LENGTH(schema_str_r) != 1) {
-        MORLOC_INTERNAL_ABORT("mlc_compare: schema must be a single string");
-    }
-    Schema* schema = r_schema(schema_str_r);
+SEXP morloc_mlc_compare(SEXP a_r, SEXP b_r, SEXP schema_r) { MAYFAIL
+    Schema* schema = r_schema(schema_r, __func__);
 
     void* va = to_voidstar(a_r, schema, NULL);
     if (!va) {
@@ -2788,16 +2939,13 @@ SEXP morloc_mlc_compare(SEXP a_r, SEXP b_r, SEXP schema_str_r) { MAYFAIL
 
 // @load :: Str -> <IO, Err> a. Missing file / decode failure raises
 // via MORLOC_ERROR (an R error condition catchable by morloc_mlc_catch).
-SEXP morloc_mlc_load(SEXP schema_str_r, SEXP path_r) { MAYFAIL
-    if (TYPEOF(schema_str_r) != STRSXP || LENGTH(schema_str_r) != 1) {
-        MORLOC_INTERNAL_ABORT("mlc_load: schema must be a single string");
-    }
+SEXP morloc_mlc_load(SEXP schema_r, SEXP path_r) { MAYFAIL
     if (TYPEOF(path_r) != STRSXP || LENGTH(path_r) != 1) {
         error("mlc_load: path must be a single string");
     }
     const char* path = CHAR(STRING_ELT(path_r, 0));
 
-    Schema* schema = r_schema(schema_str_r);
+    Schema* schema = r_schema(schema_r, __func__);
 
     void* voidstar = R_TRY(mlc_load, path, schema);
     if (voidstar == NULL) {
@@ -2815,16 +2963,13 @@ SEXP morloc_mlc_load(SEXP schema_str_r, SEXP path_r) { MAYFAIL
 
 // @read :: Str -> <Err> a. Parse failure raises via MORLOC_ERROR
 // (an R error condition catchable by morloc_mlc_catch).
-SEXP morloc_mlc_read(SEXP schema_str_r, SEXP json_str_r) { MAYFAIL
-    if (TYPEOF(schema_str_r) != STRSXP || LENGTH(schema_str_r) != 1) {
-        MORLOC_INTERNAL_ABORT("mlc_read: schema must be a single string");
-    }
+SEXP morloc_mlc_read(SEXP schema_r, SEXP json_str_r) { MAYFAIL
     if (TYPEOF(json_str_r) != STRSXP || LENGTH(json_str_r) != 1) {
         error("mlc_read: json must be a single string");
     }
     const char* json_str = r_str_utf8(STRING_ELT(json_str_r, 0), NULL, false);
 
-    Schema* schema = r_schema(schema_str_r);
+    Schema* schema = r_schema(schema_r, __func__);
 
     char* errmsg = NULL;
     void* voidstar = mlc_read(json_str, schema, &errmsg);
@@ -2875,11 +3020,8 @@ static SEXP r_literal_elt(SEXP x, size_t i) {
 // its schema (NATIVE-9). A list literal is written element by element with
 // the encoder's checks and filled by the decoder's own construction; an I64
 // or U64 scalar becomes integer64. Anything else already has its form.
-SEXP morloc_mlc_conform(SEXP obj_r, SEXP schema_str_r) { MAYFAIL
-    if (TYPEOF(schema_str_r) != STRSXP || LENGTH(schema_str_r) != 1) {
-        MORLOC_INTERNAL_ABORT("mlc_conform: schema must be a single string");
-    }
-    const Schema* schema = r_schema(schema_str_r);
+SEXP morloc_mlc_conform(SEXP obj_r, SEXP schema_r) { MAYFAIL
+    const Schema* schema = r_schema(schema_r, __func__);
     r_walk_t w;
     if (schema->type == MORLOC_SINT64 || schema->type == MORLOC_UINT64) {
         int64_t v = 0;
@@ -2978,15 +3120,12 @@ static inline void r_optint_to_pair(SEXP x, uint8_t* has_out, int64_t* val_out) 
 }
 
 // Unified IFile pattern walker. R signature:
-//   morloc_mlc_ifile_walk(schema_str, handle, path, args_list)
+//   morloc_mlc_ifile_walk(schema, handle, path, args_list)
 // where `args_list` is an R list of (NULL | integer | numeric), one per
 // bracket runtime arg in DFS order (field steps consume no args;
 // bracket-index consumes 1; bracket-slice consumes 3).
-SEXP morloc_mlc_ifile_walk(SEXP schema_str_r, SEXP handle_r,
+SEXP morloc_mlc_ifile_walk(SEXP schema_r, SEXP handle_r,
                            SEXP path_r, SEXP args_r) { MAYFAIL
-    if (TYPEOF(schema_str_r) != STRSXP || LENGTH(schema_str_r) != 1) {
-        MORLOC_INTERNAL_ABORT("mlc_ifile_walk: schema must be a single string");
-    }
     if ((TYPEOF(handle_r) != INTSXP && TYPEOF(handle_r) != REALSXP) || LENGTH(handle_r) != 1) {
         error("mlc_ifile_walk: handle must be a single number");
     }
@@ -3009,7 +3148,7 @@ SEXP morloc_mlc_ifile_walk(SEXP schema_str_r, SEXP handle_r,
         }
     }
 
-    Schema* schema = r_schema(schema_str_r);
+    Schema* schema = r_schema(schema_r, __func__);
 
     void* voidstar = R_TRY_WITH(free(packed),
                                 mlc_ifile_walk,
@@ -3048,15 +3187,12 @@ SEXP morloc_mlc_ifile_length(SEXP handle_r) { MAYFAIL
 // @next: materialise the IStream's current sub-packet into R-side
 // `[a]`, advancing the cursor. Mirrors mlc_ifile_walk's shfree-deferred
 // pattern so from_voidstar can produce zero-copy views.
-SEXP morloc_mlc_next(SEXP schema_str_r, SEXP handle_r) { MAYFAIL
-    if (TYPEOF(schema_str_r) != STRSXP || LENGTH(schema_str_r) != 1) {
-        MORLOC_INTERNAL_ABORT("mlc_next: schema must be a single string");
-    }
+SEXP morloc_mlc_next(SEXP schema_r, SEXP handle_r) { MAYFAIL
     if ((TYPEOF(handle_r) != INTSXP && TYPEOF(handle_r) != REALSXP) || LENGTH(handle_r) != 1) {
         error("mlc_next: handle must be a single number");
     }
     int64_t handle = i64_from_sexp(handle_r);
-    Schema* schema = r_schema(schema_str_r);
+    Schema* schema = r_schema(schema_r, __func__);
     void* voidstar = R_TRY(mlc_next, handle);
     if (voidstar == NULL) {
         return R_NilValue;
@@ -3072,10 +3208,7 @@ SEXP morloc_mlc_next(SEXP schema_str_r, SEXP handle_r) { MAYFAIL
 
 // Read the next frame (sub-packet) of a file-backed IStream as an R list;
 // NULL at the end of the stream. An empty frame is an empty list.
-SEXP morloc_mlc_next_frame(SEXP schema_str_r, SEXP handle_r) { MAYFAIL
-    if (TYPEOF(schema_str_r) != STRSXP || LENGTH(schema_str_r) != 1) {
-        MORLOC_INTERNAL_ABORT("mlc_next_frame: schema must be a single string");
-    }
+SEXP morloc_mlc_next_frame(SEXP schema_r, SEXP handle_r) { MAYFAIL
     if ((TYPEOF(handle_r) != INTSXP && TYPEOF(handle_r) != REALSXP) || LENGTH(handle_r) != 1) {
         error("mlc_next_frame: handle must be a single number");
     }
@@ -3085,7 +3218,7 @@ SEXP morloc_mlc_next_frame(SEXP schema_str_r, SEXP handle_r) { MAYFAIL
     if (eof) {
         return R_NilValue;
     }
-    Schema* schema = r_schema(schema_str_r);
+    Schema* schema = r_schema(schema_r, __func__);
     SEXP result = from_voidstar(voidstar, schema, morloc_shm_space());
     {
         char* shfree_errmsg = NULL;
@@ -3095,15 +3228,12 @@ SEXP morloc_mlc_next_frame(SEXP schema_str_r, SEXP handle_r) { MAYFAIL
     return result;
 }
 
-SEXP morloc_mlc_stream_layout(SEXP schema_str_r, SEXP handle_r) { MAYFAIL
-    if (TYPEOF(schema_str_r) != STRSXP || LENGTH(schema_str_r) != 1) {
-        MORLOC_INTERNAL_ABORT("mlc_stream_layout: schema must be a single string");
-    }
+SEXP morloc_mlc_stream_layout(SEXP schema_r, SEXP handle_r) { MAYFAIL
     if ((TYPEOF(handle_r) != INTSXP && TYPEOF(handle_r) != REALSXP) || LENGTH(handle_r) != 1) {
         error("mlc_stream_layout: handle must be a single number");
     }
     int64_t handle = i64_from_sexp(handle_r);
-    Schema* schema = r_schema(schema_str_r);
+    Schema* schema = r_schema(schema_r, __func__);
     void* voidstar = R_TRY(mlc_stream_layout, handle);
     if (voidstar == NULL) {
         return R_NilValue;
@@ -3131,72 +3261,54 @@ SEXP morloc_mlc_stream(SEXP ifile_handle_r) { MAYFAIL
 }
 
 // @open path :: <IO> (OStream T) -- typed open binding.
-SEXP morloc_mlc_open_ostream(SEXP schema_str_r, SEXP path_r) { MAYFAIL
-    if (TYPEOF(schema_str_r) != STRSXP || LENGTH(schema_str_r) != 1) {
-        MORLOC_INTERNAL_ABORT("mlc_open_ostream: schema must be a single string");
-    }
+SEXP morloc_mlc_open_ostream(SEXP schema_r, SEXP path_r) { MAYFAIL
     if (TYPEOF(path_r) != STRSXP || LENGTH(path_r) != 1) {
         error("mlc_open_ostream: path must be a single string");
     }
-    const char* schema_str = CHAR(STRING_ELT(schema_str_r, 0));
+    Schema* schema = r_schema(schema_r, __func__);
     const char* path = CHAR(STRING_ELT(path_r, 0));
-    int64_t h = R_TRY(mlc_open_ostream, schema_str, path);
+    int64_t h = R_TRY(mlc_open_ostream, schema, path);
     return make_integer64_scalar(h);
 }
 
-SEXP morloc_mlc_open_ifile(SEXP schema_str_r, SEXP path_r) { MAYFAIL
-    if (TYPEOF(schema_str_r) != STRSXP || LENGTH(schema_str_r) != 1) {
-        MORLOC_INTERNAL_ABORT("mlc_open_ifile: schema must be a single string");
-    }
+SEXP morloc_mlc_open_ifile(SEXP schema_r, SEXP path_r) { MAYFAIL
     if (TYPEOF(path_r) != STRSXP || LENGTH(path_r) != 1) {
         error("mlc_open_ifile: path must be a single string");
     }
-    const char* schema_str = CHAR(STRING_ELT(schema_str_r, 0));
+    Schema* schema = r_schema(schema_r, __func__);
     const char* path = CHAR(STRING_ELT(path_r, 0));
-    int64_t h = R_TRY(mlc_open_ifile, schema_str, path);
+    int64_t h = R_TRY(mlc_open_ifile, schema, path);
     return make_integer64_scalar(h);
 }
 
-SEXP morloc_mlc_open_istream(SEXP schema_str_r, SEXP path_r) { MAYFAIL
-    if (TYPEOF(schema_str_r) != STRSXP || LENGTH(schema_str_r) != 1) {
-        MORLOC_INTERNAL_ABORT("mlc_open_istream: schema must be a single string");
-    }
+SEXP morloc_mlc_open_istream(SEXP schema_r, SEXP path_r) { MAYFAIL
     if (TYPEOF(path_r) != STRSXP || LENGTH(path_r) != 1) {
         error("mlc_open_istream: path must be a single string");
     }
-    const char* schema_str = CHAR(STRING_ELT(schema_str_r, 0));
+    Schema* schema = r_schema(schema_r, __func__);
     const char* path = CHAR(STRING_ELT(path_r, 0));
-    int64_t h = R_TRY(mlc_open_istream, schema_str, path);
+    int64_t h = R_TRY(mlc_open_istream, schema, path);
     return make_integer64_scalar(h);
 }
 
 // @stdin / @stdout / @stderr :: <IO> Handle T -- nullary intrinsics.
 // Nexus owns fd 0/1/2; the runtime routes @next / @write through the
 // pool-nexus RPC socket.
-SEXP morloc_mlc_open_stdin(SEXP schema_str_r) { MAYFAIL
-    if (TYPEOF(schema_str_r) != STRSXP || LENGTH(schema_str_r) != 1) {
-        MORLOC_INTERNAL_ABORT("mlc_open_stdin: schema must be a single string");
-    }
-    const char* schema_str = CHAR(STRING_ELT(schema_str_r, 0));
-    int64_t h = R_TRY(mlc_open_stdin, schema_str);
+SEXP morloc_mlc_open_stdin(SEXP schema_r) { MAYFAIL
+    Schema* schema = r_schema(schema_r, __func__);
+    int64_t h = R_TRY(mlc_open_stdin, schema);
     return make_integer64_scalar(h);
 }
 
-SEXP morloc_mlc_open_stdout(SEXP schema_str_r) { MAYFAIL
-    if (TYPEOF(schema_str_r) != STRSXP || LENGTH(schema_str_r) != 1) {
-        MORLOC_INTERNAL_ABORT("mlc_open_stdout: schema must be a single string");
-    }
-    const char* schema_str = CHAR(STRING_ELT(schema_str_r, 0));
-    int64_t h = R_TRY(mlc_open_stdout, schema_str);
+SEXP morloc_mlc_open_stdout(SEXP schema_r) { MAYFAIL
+    Schema* schema = r_schema(schema_r, __func__);
+    int64_t h = R_TRY(mlc_open_stdout, schema);
     return make_integer64_scalar(h);
 }
 
-SEXP morloc_mlc_open_stderr(SEXP schema_str_r) { MAYFAIL
-    if (TYPEOF(schema_str_r) != STRSXP || LENGTH(schema_str_r) != 1) {
-        MORLOC_INTERNAL_ABORT("mlc_open_stderr: schema must be a single string");
-    }
-    const char* schema_str = CHAR(STRING_ELT(schema_str_r, 0));
-    int64_t h = R_TRY(mlc_open_stderr, schema_str);
+SEXP morloc_mlc_open_stderr(SEXP schema_r) { MAYFAIL
+    Schema* schema = r_schema(schema_r, __func__);
+    int64_t h = R_TRY(mlc_open_stderr, schema);
     return make_integer64_scalar(h);
 }
 
@@ -3394,10 +3506,7 @@ static void r_write_cleanup(void* data, Rboolean jump) {
 }
 
 // @write: serialise value to voidstar, emit one sub-packet.
-SEXP morloc_mlc_write(SEXP schema_str_r, SEXP level_r, SEXP value_r, SEXP handle_r) { MAYFAIL
-    if (TYPEOF(schema_str_r) != STRSXP || LENGTH(schema_str_r) != 1) {
-        MORLOC_INTERNAL_ABORT("mlc_write: schema must be a single string");
-    }
+SEXP morloc_mlc_write(SEXP schema_r, SEXP level_r, SEXP value_r, SEXP handle_r) { MAYFAIL
     if ((TYPEOF(level_r) != INTSXP && TYPEOF(level_r) != REALSXP)
         || LENGTH(level_r) != 1) {
         error("mlc_write: level must be a single number");
@@ -3408,7 +3517,7 @@ SEXP morloc_mlc_write(SEXP schema_str_r, SEXP level_r, SEXP value_r, SEXP handle
     }
     int64_t handle = i64_from_sexp(handle_r);
     int64_t level = i64_from_sexp(level_r);
-    Schema* schema = r_schema(schema_str_r);
+    Schema* schema = r_schema(schema_r, __func__);
     r_write_t wr = { schema, value_r, level, handle, NULL, 0 };
     SEXP cont = PROTECT(R_MakeUnwindCont());
     R_UnwindProtect(r_write_body, &wr, r_write_cleanup, &wr, cont);
@@ -3496,13 +3605,13 @@ SEXP morloc_mlc_fold_drop(SEXP h_r) {
 }
 
 // A NULL schema (no wire form) fails the fold (SIDE-10).
-SEXP morloc_mlc_side_put(SEXP id_r, SEXP schema_str_r, SEXP value_r) { MAYFAIL
+SEXP morloc_mlc_side_put(SEXP id_r, SEXP schema_r, SEXP value_r) { MAYFAIL
     int64_t id = i64_from_sexp(id_r);
-    if (TYPEOF(schema_str_r) != STRSXP || LENGTH(schema_str_r) != 1) {
+    if (schema_r == R_NilValue) {
         R_TRY(mlc_side_put, id, NULL, NULL);
         return R_NilValue;
     }
-    Schema* schema = r_schema(schema_str_r);
+    Schema* schema = r_schema(schema_r, __func__);
     void* voidstar = to_voidstar(value_r, schema, NULL);
     R_TRY_WITH(
         { char* err = NULL; shfree(voidstar, &err); free(err); },
@@ -3530,7 +3639,7 @@ static void side_reader_r_free(SEXP p) {
 
 // list(values, reader): the fold's stored values and the reader over its
 // side batches. With a NULL schema, a batch in the file fails the take.
-SEXP morloc_mlc_fold_take(SEXP h_r, SEXP schema_str_r) { MAYFAIL
+SEXP morloc_mlc_fold_take(SEXP h_r, SEXP schema_r) { MAYFAIL
     int64_t h = i64_from_sexp(h_r);
     void** values = NULL;
     size_t n = 0;
@@ -3544,8 +3653,8 @@ SEXP morloc_mlc_fold_take(SEXP h_r, SEXP schema_str_r) { MAYFAIL
         morloc_error_take("", errmsg);
     }
     Schema* schema = NULL;
-    if (TYPEOF(schema_str_r) == STRSXP && LENGTH(schema_str_r) == 1) {
-        schema = r_schema(schema_str_r);
+    if (schema_r != R_NilValue) {
+        schema = r_schema(schema_r, __func__);
     }
     side_reader_r* r = (side_reader_r*)calloc(1, sizeof(side_reader_r));
     if (r == NULL) {
@@ -3582,16 +3691,13 @@ SEXP morloc_mlc_side_next(SEXP p) { MAYFAIL
     return out;
 }
 
-SEXP morloc_mlc_append(SEXP schema_str_r, SEXP path_r) { MAYFAIL
-    if (TYPEOF(schema_str_r) != STRSXP || LENGTH(schema_str_r) != 1) {
-        MORLOC_INTERNAL_ABORT("mlc_append: schema must be a single string");
-    }
+SEXP morloc_mlc_append(SEXP schema_r, SEXP path_r) { MAYFAIL
     if (TYPEOF(path_r) != STRSXP || LENGTH(path_r) != 1) {
         error("mlc_append: path must be a single string");
     }
-    const char* schema_str = CHAR(STRING_ELT(schema_str_r, 0));
+    Schema* schema = r_schema(schema_r, __func__);
     const char* path = CHAR(STRING_ELT(path_r, 0));
-    int64_t h = R_TRY(mlc_append, schema_str, path);
+    int64_t h = R_TRY(mlc_append, schema, path);
     return make_integer64_scalar(h);
 }
 
@@ -3627,11 +3733,8 @@ SEXP morloc_mlc_flush(SEXP handle_r) { MAYFAIL
 
 // mlc_open_channel(schema) -> handle. A channel is one handle for both ends:
 // a streamed @parse argument's producer writes it, its reader reads it.
-SEXP morloc_mlc_open_channel(SEXP schema_str_r) { MAYFAIL
-    if (TYPEOF(schema_str_r) != STRSXP || LENGTH(schema_str_r) != 1) {
-        MORLOC_INTERNAL_ABORT("mlc_open_channel: schema must be a single string");
-    }
-    int64_t h = R_TRY(mlc_open_channel, CHAR(STRING_ELT(schema_str_r, 0)));
+SEXP morloc_mlc_open_channel(SEXP schema_r) { MAYFAIL
+    int64_t h = R_TRY(mlc_open_channel, r_schema(schema_r, __func__));
     return make_integer64_scalar(h);
 }
 
@@ -3682,12 +3785,9 @@ SEXP morloc_mlc_spawn(SEXP socket_path_r, SEXP mid_r, SEXP args_r, SEXP handle_r
 }
 
 // mlc_show: serialize a value to a JSON string
-SEXP morloc_mlc_show(SEXP obj_r, SEXP schema_str_r) { MAYFAIL
-    if (TYPEOF(schema_str_r) != STRSXP || LENGTH(schema_str_r) != 1) {
-        MORLOC_INTERNAL_ABORT("schema must be a single string");
-    }
+SEXP morloc_mlc_show(SEXP obj_r, SEXP schema_r) { MAYFAIL
 
-    Schema* schema = r_schema(schema_str_r);
+    Schema* schema = r_schema(schema_r, __func__);
 
     void* voidstar = to_voidstar(obj_r, schema, NULL);
     if (!voidstar) {
@@ -3727,12 +3827,9 @@ static void r_end_value_read(void* p) {
     reading_runtime_value = 0;
 }
 
-SEXP morloc_get_value(SEXP packet_r, SEXP schema_str_r, SEXP check_nul_r) { MAYFAIL
+SEXP morloc_get_value(SEXP packet_r, SEXP schema_r, SEXP check_nul_r) { MAYFAIL
     if (TYPEOF(packet_r) != RAWSXP) {
         MORLOC_ERROR("packet must be a raw vector");
-    }
-    if (TYPEOF(schema_str_r) != STRSXP || LENGTH(schema_str_r) != 1) {
-        MORLOC_INTERNAL_ABORT("schema must be a single string");
     }
     bool check_nul = (TYPEOF(check_nul_r) == LGLSXP && LENGTH(check_nul_r) == 1)
                    ? (LOGICAL(check_nul_r)[0] == TRUE)
@@ -3749,7 +3846,7 @@ SEXP morloc_get_value(SEXP packet_r, SEXP schema_str_r, SEXP check_nul_r) { MAYF
     uint8_t source = header->command.data.source;
     uint8_t format = header->command.data.format;
 
-    Schema* schema = r_schema(schema_str_r);
+    Schema* schema = r_schema(schema_r, __func__);
 
     // Arrow dispatch: a table-typed value is a block. It arrives by
     // reference (an Arrow packet) or in a form the runtime materializes
@@ -3866,12 +3963,7 @@ SEXP morloc_get_value(SEXP packet_r, SEXP schema_str_r, SEXP check_nul_r) { MAYF
         path[payload_len] = '\0';
         if (file_is_stream_packet(path)) {
             char* open_err = NULL;
-            char* list_schema = schema_to_string(schema);
-            if (list_schema == NULL) {
-                MORLOC_INTERNAL_ABORT("stream ingest: schema_to_string returned NULL");
-            }
-            int64_t handle = mlc_open_istream(list_schema, path, &open_err);
-            free(list_schema);
+            int64_t handle = mlc_open_istream(r_schema(schema_r, __func__), path, &open_err);
             if (open_err) {
                 char msg[512];
                 snprintf(msg, sizeof(msg), "stream ingest: %s", open_err);
@@ -4313,25 +4405,6 @@ static void mlc_trace(const char* fmt, ...) {
 // {{{ serving a call
 
 
-// Drain the morloc debug-trace (if --debug was compiled in and any
-// frames were recorded). Returns a heap C string the caller must
-// free, or NULL when no trace is present.
-extern char* morloc_debug_drain_frames(void);
-
-// Reset per-dispatch debug-trace state (called at the start of every
-// run_job iteration so frames/dump counters don't leak between calls).
-extern void morloc_debug_flush_dispatch(void);
-
-// Record one frame to the per-thread debug-trace stack. Used by the
-// codegen-emitted try/catch wraps in pool.R.
-extern void morloc_debug_record_frame(
-    uint32_t midx,
-    const char* name,
-    const char* srcloc,
-    const char* lang,
-    const uint8_t** packets,
-    const char** schemas,
-    size_t n);
 
 // Normalize R's rendered error buffer into a bare message.
 //
@@ -4641,7 +4714,7 @@ SEXP morloc_fork_pool_run_r(SEXP socket_path_r, SEXP tmpdir_r, SEXP shm_basename
 // Compute a cache key. Inputs:
 //   midx_r:     integer manifold id
 //   packets_r:  list of raw vectors (one packet per arg)
-//   schemas_r:  character vector of schema strings (one per arg, same length)
+//   schemas_r:  list of schema objects (one per arg, same length)
 // Returns a length-1 numeric (the 64-bit key cast to double; bit-exact up to
 // 2^53, fine for our xxh64 keys round-tripping back into other cache calls).
 SEXP morloc_cache_key_compute_r(SEXP midx_r, SEXP packets_r, SEXP schemas_r) {
@@ -4651,8 +4724,8 @@ SEXP morloc_cache_key_compute_r(SEXP midx_r, SEXP packets_r, SEXP schemas_r) {
     if (TYPEOF(packets_r) != VECSXP) {
         MORLOC_INTERNAL_ABORT("cache_key_compute: packets must be a list of raw vectors");
     }
-    if (TYPEOF(schemas_r) != STRSXP) {
-        MORLOC_INTERNAL_ABORT("cache_key_compute: schemas must be a character vector");
+    if (TYPEOF(schemas_r) != VECSXP) {
+        MORLOC_INTERNAL_ABORT("cache_key_compute: schemas must be a list of schema objects");
     }
     R_xlen_t n_args = XLENGTH(packets_r);
     if (XLENGTH(schemas_r) != n_args) {
@@ -4660,7 +4733,7 @@ SEXP morloc_cache_key_compute_r(SEXP midx_r, SEXP packets_r, SEXP schemas_r) {
     }
 
     const uint8_t** packet_ptrs = (const uint8_t**)R_alloc(n_args, sizeof(uint8_t*));
-    const char** schema_ptrs = (const char**)R_alloc(n_args, sizeof(char*));
+    const Schema** schema_ptrs = (const Schema**)R_alloc(n_args, sizeof(Schema*));
     for (R_xlen_t i = 0; i < n_args; i++) {
         SEXP p = VECTOR_ELT(packets_r, i);
         if (TYPEOF(p) != RAWSXP) {
@@ -4668,11 +4741,7 @@ SEXP morloc_cache_key_compute_r(SEXP midx_r, SEXP packets_r, SEXP schemas_r) {
                 (long long)i);
         }
         packet_ptrs[i] = (const uint8_t*)RAW(p);
-        SEXP s = STRING_ELT(schemas_r, i);
-        if (s == NA_STRING) {
-            MORLOC_ERROR("cache_key_compute: schema %lld is NA", (long long)i);
-        }
-        schema_ptrs[i] = CHAR(s);
+        schema_ptrs[i] = r_schema(VECTOR_ELT(schemas_r, i), "cache_key_compute");
     }
 
     char* errmsg = NULL;
@@ -4694,7 +4763,7 @@ SEXP morloc_cache_key_compute_r(SEXP midx_r, SEXP packets_r, SEXP schemas_r) {
 
 // debug_record_frame(midx, packets_list, schemas_list)
 // packets_list: list of raw vectors (serialized packets, one per arg).
-// schemas_list: character vector (schema strings).
+// schemas_list: list of schema objects.
 // Appends one frame to the per-thread debug-trace stack.
 SEXP morloc_debug_flush_dispatch_r(void) {
     morloc_debug_flush_dispatch();
@@ -4718,8 +4787,8 @@ SEXP morloc_debug_record_frame_r(SEXP midx_r, SEXP name_r, SEXP srcloc_r,
     if (TYPEOF(packets_r) != VECSXP) {
         MORLOC_INTERNAL_ABORT("debug_record_frame: packets must be a list of raw vectors");
     }
-    if (TYPEOF(schemas_r) != STRSXP) {
-        MORLOC_INTERNAL_ABORT("debug_record_frame: schemas must be a character vector");
+    if (TYPEOF(schemas_r) != VECSXP) {
+        MORLOC_INTERNAL_ABORT("debug_record_frame: schemas must be a list of schema objects");
     }
     R_xlen_t n_args = XLENGTH(packets_r);
     if (XLENGTH(schemas_r) != n_args) {
@@ -4739,18 +4808,14 @@ SEXP morloc_debug_record_frame_r(SEXP midx_r, SEXP name_r, SEXP srcloc_r,
         return R_NilValue;
     }
     const uint8_t** packet_ptrs = (const uint8_t**)R_alloc(n_args, sizeof(uint8_t*));
-    const char** schema_ptrs = (const char**)R_alloc(n_args, sizeof(char*));
+    const Schema** schema_ptrs = (const Schema**)R_alloc(n_args, sizeof(Schema*));
     for (R_xlen_t i = 0; i < n_args; i++) {
         SEXP p = VECTOR_ELT(packets_r, i);
         if (TYPEOF(p) != RAWSXP) {
             MORLOC_ERROR("debug_record_frame: packet %lld must be raw", (long long)i);
         }
         packet_ptrs[i] = (const uint8_t*)RAW(p);
-        SEXP s = STRING_ELT(schemas_r, i);
-        if (s == NA_STRING) {
-            MORLOC_ERROR("debug_record_frame: schema %lld is NA", (long long)i);
-        }
-        schema_ptrs[i] = CHAR(s);
+        schema_ptrs[i] = r_schema(VECTOR_ELT(schemas_r, i), "debug_record_frame");
     }
     morloc_debug_record_frame((uint32_t)INTEGER(midx_r)[0], name_c, srcloc_c,
         lang_c, packet_ptrs, schema_ptrs, (size_t)n_args);
@@ -4790,11 +4855,8 @@ SEXP morloc_cache_store_r(SEXP key_r, SEXP label_r, SEXP packet_r, SEXP schema_r
     if (TYPEOF(packet_r) != RAWSXP) {
         MORLOC_ERROR("cache_store: packet must be a raw vector");
     }
-    if (TYPEOF(schema_r) != STRSXP || LENGTH(schema_r) != 1) {
-        MORLOC_INTERNAL_ABORT("cache_store: schema must be a single string");
-    }
     const char* label = CHAR(STRING_ELT(label_r, 0));
-    const char* schema = CHAR(STRING_ELT(schema_r, 0));
+    const Schema* schema = r_schema(schema_r, "cache_store");
     char* errmsg = NULL;
     bool ok = morloc_cache_store(
         key, label,
@@ -4854,8 +4916,11 @@ void R_init_rmorloc(DllInfo *info) { _r_init_impl(info); }
 static void _r_init_impl(DllInfo *info) {
     morloc_require_build(MORLOC_BINDING_BUILD_ID);
     morloc_install_panic_hook(NULL);
+    r_schema_tag = install("morloc_schema");
     R_CallMethodDef callMethods[] = {
         {"morloc_built_r_version", (DL_FUNC) &morloc_built_r_version, 0},
+        {"morloc_schema_table", (DL_FUNC) &morloc_schema_table, 1},
+        {"morloc_schema_text", (DL_FUNC) &morloc_schema_text, 1},
         {"morloc_foreign_call", (DL_FUNC) &morloc_foreign_call, 3},
         {"morloc_get_value", (DL_FUNC) &morloc_get_value, 3},
         {"morloc_put_value", (DL_FUNC) &morloc_put_value, 3},

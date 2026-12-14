@@ -685,6 +685,13 @@ fn run_child_with(mut cmd: std::process::Command, stderr: std::process::Stdio) -
 
 /// The exit code of `test` rerun as a child with `env` set, or -1 if a
 /// signal ended it. Its stderr goes to /dev/null.
+/// As `rerun`, with the child's output.
+pub(crate) fn rerun_output(test: &str, env: &[(&str, &str)]) -> std::process::Output {
+    let mut cmd = child_command(test);
+    cmd.envs(env.iter().copied());
+    run_child_with(cmd, std::process::Stdio::piped())
+}
+
 pub(crate) fn rerun(test: &str, env: &[(&str, &str)]) -> i32 {
     let mut cmd = child_command(test);
     cmd.envs(env.iter().copied());
@@ -703,7 +710,7 @@ pub(crate) fn write_json_batch(h: i64, list: &crate::schema::Schema, json: &str,
 pub(crate) fn write_stream<S: AsRef<str>>(path: &Path, list: &str, level: u8, batches: &[S]) {
     let schema = crate::schema::parse_schema(list).unwrap();
     let level = crate::compression::CompressionLevel::from_u8(level).unwrap();
-    let w = crate::stream::open_ostream_with_schema(path.to_str().unwrap(), list).unwrap();
+    let w = crate::stream::open_ostream_with_schema(path.to_str().unwrap(), &crate::test_support::root(list)).unwrap();
     for b in batches {
         write_json_batch(w, &schema, b.as_ref(), level);
         crate::stream::shared_flush_buffer(w).unwrap();
@@ -771,3 +778,9 @@ mod tests {
         assert!(!path.exists());
     }
 }
+
+/// A schema root parsed from `text`, as a header or a pool's table gives one.
+pub(crate) fn root(text: &str) -> std::sync::Arc<morloc_runtime_types::schema::SchemaRoot> {
+    morloc_runtime_types::schema::SchemaRoot::parse(text).unwrap_or_else(|e| panic!("{text:?}: {e}"))
+}
+

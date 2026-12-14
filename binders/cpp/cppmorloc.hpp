@@ -28,6 +28,11 @@
 #include "morloc.h"
 #include "mlc_rec.hpp"
 
+// Every switch over a serial type names each kind, so a new kind cannot
+// fall into a default written before it existed.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic error "-Wswitch-enum"
+
 extern "C" const char* mlc_frame_enter(const char* frame);
 extern "C" void mlc_frame_leave(const char* prev);
 extern "C" const char* mlc_current_frame(size_t* len);
@@ -434,7 +439,6 @@ static inline void* resolve_array_cpp(relptr_t relptr, size_t n, size_t width, m
     return p;
 }
 bool shfree_cpp(absptr_t ptr);
-Schema* parse_schema_cpp(const char* schema_ptr);
 void* shmalloc_cpp(size_t size);
 
 
@@ -724,6 +728,13 @@ void mlc_leaf_write(void* dest, W& w, const Schema* schema, const T& data) {
                 throw std::runtime_error("an enum tag names no constructor of its type");
             }
             *((uint8_t*)dest) = static_cast<uint8_t>(tag);
+        } else if (schema->type == MORLOC_ALPHABET) {
+            // WIRE-15: an alphabet value is its symbol (FMT-14).
+            long long sym = static_cast<long long>(static_cast<std::underlying_type_t<T>>(data));
+            if (!(sym >= 0 && sym <= 255 && morloc_alphabet_has(schema, static_cast<uint8_t>(sym)))) {
+                throw std::runtime_error("a value is not a symbol of its alphabet");
+            }
+            *((uint8_t*)dest) = static_cast<uint8_t>(sym);
         } else {
             mlc_leaf_write(dest, w, schema, static_cast<std::underlying_type_t<T>>(data));
         }
@@ -781,7 +792,7 @@ void mlc_leaf_write(void* dest, W& w, const Schema* schema, const T& data) {
                 *(uint8_t*)dest = static_cast<uint8_t>(data);
                 break;
             case MORLOC_NIL: case MORLOC_STRING: case MORLOC_ARRAY: case MORLOC_TUPLE:
-            case MORLOC_MAP: case MORLOC_OPTIONAL: case MORLOC_TABLE: case MORLOC_RECUR:
+            case MORLOC_MAP: case MORLOC_OPTIONAL: case MORLOC_TABLE: case MORLOC_RECUR: case MORLOC_ALPHABET:
             case MORLOC_VARIANT:
                 throw std::runtime_error("cannot write a number where the schema holds a non-numeric type");
         }
@@ -826,6 +837,10 @@ T mlc_leaf_read(const Schema* schema, const void* data, morloc_space_t space) {
             }
             return static_cast<T>(tag);
         }
+        if (schema->type == MORLOC_ALPHABET) {
+            // WIRE-15
+            return static_cast<T>(*(const uint8_t*)data);
+        }
         return static_cast<T>(mlc_leaf_read<std::underlying_type_t<T>>(schema, data, space));
     } else {
         switch(schema->type) {
@@ -836,9 +851,7 @@ T mlc_leaf_read(const Schema* schema, const void* data, morloc_space_t space) {
                 uint8_t kind = (schema->type == MORLOC_IFILE)   ? MLC_KIND_IFILE
                              : (schema->type == MORLOC_OSTREAM) ? MLC_KIND_OSTREAM
                              :                                    MLC_KIND_ISTREAM;
-                const char* storage = schema->keys ? schema->keys[0] : NULL;
-                int64_t handle = mlc_read_handle_voidstar(
-                    data, space, kind, storage, storage ? strlen(storage) : 0, &err);
+                int64_t handle = mlc_read_handle_voidstar(data, space, kind, schema, &err);
                 if (err || handle < 0) {
                     if (err == NULL) mlc_runtime_defect("mlc_read_handle_voidstar failed without a reason");
                     std::string msg(err);
@@ -900,7 +913,7 @@ T mlc_leaf_read(const Schema* schema, const void* data, morloc_space_t space) {
             case MORLOC_BOOL: return static_cast<T>(*(const uint8_t*)data == 1);
             case MORLOC_ENUM: return static_cast<T>(*(const uint8_t*)data);
             case MORLOC_NIL: case MORLOC_STRING: case MORLOC_ARRAY: case MORLOC_TUPLE:
-            case MORLOC_MAP: case MORLOC_OPTIONAL: case MORLOC_TABLE: case MORLOC_RECUR:
+            case MORLOC_MAP: case MORLOC_OPTIONAL: case MORLOC_TABLE: case MORLOC_RECUR: case MORLOC_ALPHABET:
             case MORLOC_VARIANT:
                 break;
         }
@@ -939,6 +952,42 @@ inline uint64_t mlc_bits_to_bytes(uint64_t bits) {
     const uint64_t lo7 = 0x7f7f7f7f7f7f7f7full;
     uint64_t y = ((bits & 0xff) * 0x0101010101010101ull) & 0x8040201008040201ull;
     return ((((y & lo7) + lo7) | y) >> 7) & 0x0101010101010101ull;
+}
+
+template<typename T, bool = std::is_enum_v<T>>
+struct mlc_is_unsigned_byte_enum : std::false_type {};
+template<typename T>
+struct mlc_is_unsigned_byte_enum<T, true>
+    : std::bool_constant<sizeof(T) == 1 && std::is_unsigned_v<std::underlying_type_t<T>>> {};
+
+// Whether the bytes of a run of `n` one-byte `data` values may cross in
+// one copy: true when every one is a tag of the enum or a symbol of the
+// alphabet `elem` (WIRE-15), an exception naming the first that is not.
+// False for any other element and for a short run, which the per-element
+// path handles.
+inline bool mlc_check_byte_run(const Schema* elem, const uint8_t* bytes, size_t n) {
+    if (n < 64) return false;
+    uint8_t ok[256];
+    if (elem->type == MORLOC_ALPHABET) {
+        for (int b = 0; b < 256; b++) ok[b] = morloc_alphabet_has(elem, (uint8_t)b) ? 1 : 0;
+    } else if (elem->type == MORLOC_ENUM) {
+        for (int b = 0; b < 256; b++) ok[b] = (size_t)b < elem->size ? 1 : 0;
+    } else {
+        return false;
+    }
+    uint8_t all = 1;
+    for (size_t i = 0; i < n; i++) all &= ok[bytes[i]];
+    if (!all) {
+        for (size_t i = 0; i < n; i++) {
+            if (!ok[bytes[i]]) {
+                throw std::runtime_error(std::string(elem->type == MORLOC_ALPHABET
+                    ? "a value is not a symbol of its alphabet"
+                    : "an enum tag names no constructor of its type")
+                    + " (element " + std::to_string(i) + ", byte " + std::to_string(bytes[i]) + ")");
+            }
+        }
+    }
+    return true;
 }
 
 // Read `n` leaves of `elem` at stride `elem->width` into `out` (already of
@@ -1006,9 +1055,19 @@ bool mlc_read_leaf_run(const Schema* elem, const char* start, size_t n, std::vec
                     out[i] = fits ? static_cast<ElemT>(val) : mlc_leaf_read<ElemT>(elem, slot, space);
                 }
                 return true;
+            case MORLOC_NIL: case MORLOC_BOOL: case MORLOC_STRING: case MORLOC_ARRAY:
+            case MORLOC_TUPLE: case MORLOC_MAP: case MORLOC_OPTIONAL: case MORLOC_TABLE:
+            case MORLOC_RECUR: case MORLOC_ALPHABET: case MORLOC_IFILE: case MORLOC_OSTREAM: case MORLOC_ISTREAM:
+            case MORLOC_ENUM: case MORLOC_VARIANT:
             default:
                 return false;
         }
+    } else if constexpr (mlc_is_unsigned_byte_enum<ElemT>::value) {
+        if (width != 1) return false;
+        // WIRE-15
+        if (elem->type != MORLOC_ALPHABET && !mlc_check_byte_run(elem, (const uint8_t*)start, n)) return false;
+        if (n > 0) std::memcpy(out.data(), start, n);
+        return true;
     } else {
         return false;
     }
@@ -1068,9 +1127,17 @@ bool mlc_write_leaf_run(const Schema* elem, char* start, const std::vector<ElemT
                     std::memcpy(start + i * width, fields, sizeof fields);
                 }
                 return true;
+            case MORLOC_NIL: case MORLOC_BOOL: case MORLOC_FLOAT32: case MORLOC_STRING:
+            case MORLOC_ARRAY: case MORLOC_TUPLE: case MORLOC_MAP: case MORLOC_OPTIONAL:
+            case MORLOC_TABLE: case MORLOC_RECUR: case MORLOC_ALPHABET: case MORLOC_IFILE: case MORLOC_OSTREAM:
+            case MORLOC_ISTREAM: case MORLOC_ENUM: case MORLOC_VARIANT:
             default:
                 return false;
         }
+    } else if constexpr (mlc_is_unsigned_byte_enum<ElemT>::value) {
+        if (width != 1 || !mlc_check_byte_run(elem, (const uint8_t*)(all.data() + from), n)) return false;
+        if (n > 0) std::memcpy(start, all.data() + from, n);
+        return true;
     } else {
         return false;
     }
@@ -1943,5 +2010,7 @@ struct MlcNode {
         }
     }
 };
+
+#pragma GCC diagnostic pop
 
 #endif

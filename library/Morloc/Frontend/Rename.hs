@@ -44,7 +44,7 @@ renameLocals e = expr Map.empty e
 -- | The name as the user wrote it, without the suffix any rename or generated
 -- name appends (everything from the first backtick).
 displayName :: EVar -> EVar
-displayName (EV v) = EV (T.takeWhile (/= '`') v)
+displayName (EV v) = ctorUserName (EV (T.takeWhile (/= '`') v))
 
 -- | A fresh local name for @v@.
 fresh :: EVar -> MorlocMonad EVar

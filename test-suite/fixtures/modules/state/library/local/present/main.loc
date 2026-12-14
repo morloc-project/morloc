@@ -1,0 +1,4 @@
+module present (localValue)
+
+localValue :: Int
+localValue = 1

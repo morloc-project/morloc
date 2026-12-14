@@ -1,0 +1,10 @@
+module two (go)
+
+import golden/dupa
+import golden/dupb
+
+type Py => Int = "int"
+
+--' Return the number
+go :: Int -> Int
+go x = x

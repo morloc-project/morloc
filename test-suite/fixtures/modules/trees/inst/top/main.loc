@@ -1,0 +1,6 @@
+-- An installed build reads only its own package from its working tree
+-- (PKG-22): weena/fam comes from the installed copy, which exports Twice;
+-- the member tree beside it does not.
+module top ()
+
+import weena/fam (Twice)

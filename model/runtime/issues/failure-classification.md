@@ -23,8 +23,8 @@ reference is not (PANIC-14).
   run?
 - **Other C++ runtime failures still throw `std::runtime_error`.** [read,
   2026-10-21] A relptr that does not resolve with a reason
-  (cppmorloc.hpp:383, :397), `parse_schema_cpp`, `shmalloc_cpp` and
-  `frame_init`'s `bad_alloc` throw catchable exceptions. A pool that runs
+  (cppmorloc.hpp:383, :397), `shmalloc_cpp` and `frame_init`'s
+  `bad_alloc` throw catchable exceptions. A pool that runs
   out of shared memory ends (SHM-17); a `bad_alloc` from the C++ heap
   is still catchable.
 - **Requests queued at daemon shutdown are closed unanswered.** [read,

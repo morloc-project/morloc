@@ -25,6 +25,7 @@ module Morloc.Env
   , langParams
   , binLink
   , binLinkDir
+  , workspace
   , managedEnv
   , immutable
   , buildHook
@@ -43,9 +44,12 @@ module Morloc.Env
   , exposeCppDir
   , exposePyDir
   , exposeRDir
+  , exposeLibDir
   , testShadowElaborate
-  , testCheckOwnership
   , testMoves
+  , testEmitOnly
+  , testCppCheapCheck
+  , testCppFormProbe
   , testSelect
   , testShard
   , testGoldenSnapshot
@@ -65,13 +69,14 @@ data Kind = KBool | KPath | KText | KEnum | KInt
 data Var = Var {varName :: String, varKind :: Kind}
   deriving (Eq, Show)
 
-home, state, runtimeDir, langParams, binLink, binLinkDir :: Var
+home, state, runtimeDir, langParams, binLink, binLinkDir, workspace :: Var
 home = Var "MORLOC_HOME" KPath
 state = Var "MORLOC_STATE" KPath
 runtimeDir = Var "MORLOC_RUNTIME_DIR" KPath
 langParams = Var "MORLOC_LANG_PARAMS" KText
 binLink = Var "MORLOC_BIN_LINK" KBool
 binLinkDir = Var "MORLOC_BIN_LINK_DIR" KPath
+workspace = Var "MORLOC_WORKSPACE" KPath
 
 managedEnv, immutable, buildHook, bin, strictConda, initIncremental, initVerbose, envContract, progName, poolHash :: Var
 managedEnv = Var "_MORLOC_ENV" KText
@@ -85,7 +90,7 @@ envContract = Var "_MORLOC_ENV_CONTRACT" KInt
 progName = Var "_MORLOC_PROG_NAME" KText
 poolHash = Var "_MORLOC_POOL_HASH" KText
 
-moduleName, moduleLibrary, moduleVersion, moduleDir, planeDir, exposeCppDir, exposePyDir, exposeRDir :: Var
+moduleName, moduleLibrary, moduleVersion, moduleDir, planeDir, exposeCppDir, exposePyDir, exposeRDir, exposeLibDir :: Var
 moduleName = Var "MORLOC_MODULE_NAME" KText
 moduleLibrary = Var "MORLOC_MODULE_LIBRARY" KText
 moduleVersion = Var "MORLOC_MODULE_VERSION" KText
@@ -94,11 +99,14 @@ planeDir = Var "MORLOC_PLANE_DIR" KPath
 exposeCppDir = Var "MORLOC_EXPOSE_CPP_DIR" KPath
 exposePyDir = Var "MORLOC_EXPOSE_PY_DIR" KPath
 exposeRDir = Var "MORLOC_EXPOSE_R_DIR" KPath
+exposeLibDir = Var "MORLOC_EXPOSE_LIB_DIR" KPath
 
-testShadowElaborate, testCheckOwnership, testMoves, testSelect, testShard, testGoldenSnapshot, testWriteSchemaCorpus :: Var
+testShadowElaborate, testMoves, testEmitOnly, testCppCheapCheck, testCppFormProbe, testSelect, testShard, testGoldenSnapshot, testWriteSchemaCorpus :: Var
 testShadowElaborate = Var "MORLOC_TEST_SHADOW_ELABORATE" KBool
-testCheckOwnership = Var "MORLOC_TEST_CHECK_OWNERSHIP" KBool
 testMoves = Var "MORLOC_TEST_MOVES" KBool
+testEmitOnly = Var "MORLOC_TEST_EMIT_ONLY" KBool
+testCppCheapCheck = Var "MORLOC_TEST_CPP_CHEAP_CHECK" KBool
+testCppFormProbe = Var "MORLOC_TEST_CPP_FORM_PROBE" KBool
 testSelect = Var "MORLOC_TEST_SELECT" KEnum
 testShard = Var "MORLOC_TEST_SHARD" KText
 testGoldenSnapshot = Var "MORLOC_TEST_GOLDEN_SNAPSHOT" KPath
@@ -106,10 +114,10 @@ testWriteSchemaCorpus = Var "MORLOC_TEST_WRITE_SCHEMA_CORPUS" KBool
 
 allVars :: [Var]
 allVars =
-  [ home, state, runtimeDir, langParams, binLink, binLinkDir
+  [ home, state, runtimeDir, langParams, binLink, binLinkDir, workspace
   , managedEnv, immutable, buildHook, bin, strictConda, initIncremental, initVerbose, envContract, progName, poolHash
-  , moduleName, moduleLibrary, moduleVersion, moduleDir, planeDir, exposeCppDir, exposePyDir, exposeRDir
-  , testShadowElaborate, testCheckOwnership, testMoves, testSelect, testShard, testGoldenSnapshot
+  , moduleName, moduleLibrary, moduleVersion, moduleDir, planeDir, exposeCppDir, exposePyDir, exposeRDir, exposeLibDir
+  , testShadowElaborate, testMoves, testEmitOnly, testCppCheapCheck, testCppFormProbe, testSelect, testShard, testGoldenSnapshot
   , testWriteSchemaCorpus
   ]
 
@@ -155,7 +163,8 @@ retired =
   , ("MORLOC_RUN_DIR", "Use _MORLOC_RUN_DIR")
   , ("MORLOC_RUN_PARENT_PID", "Use _MORLOC_RUN_PARENT_PID")
   , ("MORLOC_PROG_NAME", "Use _MORLOC_PROG_NAME")
-  , ("MORLOC_CHECK_OWNERSHIP", "Use MORLOC_TEST_CHECK_OWNERSHIP")
+  , ("MORLOC_CHECK_OWNERSHIP", "Removed, with no replacement")
+  , ("MORLOC_TEST_CHECK_OWNERSHIP", "Removed, with no replacement")
   , ("MORLOC_NO_MOVES", "Use MORLOC_TEST_MOVES=off")
   , ("MORLOC_FORBID_SELF_CALL", "Use MORLOC_TEST_SELF_CALL=off")
   , ("MORLOC_ARROW_NO_BORROW", "Use MORLOC_TEST_ARROW_BORROW=off")

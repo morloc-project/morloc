@@ -115,29 +115,12 @@ pub(super) fn stdio_next_via_rpc(handle: i64, stdio_kind: u8)
 pub(super) fn stdio_decode_packet(handle: i64, packet_abs: crate::shm::AbsPtr)
     -> Result<crate::shm::AbsPtr, MorlocError>
 {
-    // The slot's schema is the full value schema `[a]` -- streams are
-    // list-shaped -- so the reader materializes `[a]` directly.
-    let value_schema_str = shared_handle_schema_str(handle)?;
-    let c_schema = std::ffi::CString::new(value_schema_str.as_bytes())
-        .map_err(|_| MorlocError::Other(
-            "@next: schema string contains NUL".into(),
-        ))?;
-    use crate::ffi::parse_schema;
+    let root = with_process_local_slot(handle, |local, _| Ok(local.root.clone()))?;
+    let schema = morloc_runtime_types::cschema::CSchema::from_root(&root);
     use crate::ffi::free_schema;
     use crate::packet_ffi::get_morloc_data_packet_value_from;
     unsafe {
         let mut err: *mut std::os::raw::c_char = std::ptr::null_mut();
-        let schema = parse_schema(c_schema.as_ptr(), &mut err);
-        if schema.is_null() {
-            let msg = if !err.is_null() {
-                let m = std::ffi::CStr::from_ptr(err).to_string_lossy().into_owned();
-                libc::free(err as *mut std::ffi::c_void);
-                m
-            } else {
-                "@next: parse_schema failed".to_string()
-            };
-            return Err(MorlocError::Other(msg));
-        }
         let voidstar = get_morloc_data_packet_value_from(
             packet_abs as *const u8, schema, &mut err, Some(crate::origin::Origin::Outside),
         );

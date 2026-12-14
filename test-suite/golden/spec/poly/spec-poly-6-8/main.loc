@@ -1,0 +1,16 @@
+-- Spec POLY-6: a variable no native representation needs is not an error.
+-- The recursive helper `countT` is used at `[Tag a]` with `a` never
+-- determined; it is built, and its recursive call resolves to it.
+module main (f)
+
+import root-py
+
+data Tag a = A | B
+
+countT :: [Tag a] -> Int
+countT xs
+  ? length xs == 0 = 0
+  : 1 + countT (.[1:] xs)
+
+f :: Int -> Int
+f x = countT [A, B]

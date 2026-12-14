@@ -33,7 +33,12 @@ flat STREAM .[3:7] -d > redir jsonl sum: 220
 flat DATA .[3:7] -f packet file kind: data-packet
 flat DATA .[3:7] -f packet jsonl sum: 220
 flat DATA .[2] -d file kind: data-packet
+schema="j"
 flat DATA .[2] -d roundtrip json: 30
+flat STREAM .[3:7] -s exit: 2
+flat STREAM .[3:7] -p exit: 2
+schema="ai4"
+fixed DATA .[0:2] -d roundtrip json: [1,2]
 flat DATA .[3:7] -d -z file kind: data-packet
 flat DATA .[3:7] -d -z roundtrip jsonl sum: 220
 records DATA .[0:2] -d file kind: data-packet

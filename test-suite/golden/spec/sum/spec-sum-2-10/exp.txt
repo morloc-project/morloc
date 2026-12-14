@@ -1,0 +1,24 @@
+--- comp ---
+"A"
+"G"
+--- flipCpp ---
+"F"
+"T"
+--- flagR ---
+"on"
+"off"
+--- dotPy ---
+"Dot"
+--- crossRust ---
+["Dot",{"Cross":[7]}]
+--- both ---
+"TG"
+--- qualified ---
+"T"
+--- firstOf ---
+3
+0
+--- tagged ---
+["T","4"]
+--- Cross ---
+{"Cross":[5]}

@@ -1,4 +1,4 @@
-use crate::mlc::types::_local::main::{Expr, Expr_Lit, Pair, Seq, Term};
+use crate::mlc::types::local::main::{Expr, Expr_Lit, Pair, Seq, Term};
 
 pub fn deep_len(n: i64) -> i64 {
   let mut t = Seq::Nil;

@@ -1,0 +1,8 @@
+-- A package-less entry whose header gives no name is the module main, even
+-- beside an unrelated main.loc.
+module (f)
+
+import root-py
+
+f :: Int -> Int
+f x = x + 1

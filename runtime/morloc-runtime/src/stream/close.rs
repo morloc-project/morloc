@@ -106,6 +106,11 @@ pub(crate) fn release_ended_if_rung() {
     }
 }
 
+fn handle_is_current(handle: i64) -> bool {
+    let (gen, idx) = unpack_handle(handle);
+    slot_ref(idx).is_some_and(|slot| current_gen(slot) == gen)
+}
+
 // SLOT-9: never waits: a running pass is left alone. Returns false if a pass
 // was running.
 pub(crate) fn drop_ended_slots() -> bool {
@@ -115,7 +120,10 @@ pub(crate) fn drop_ended_slots() -> bool {
         let Some(map) = guard.as_mut() else { return true };
         let handles: Vec<i64> = map
             .iter()
-            .filter_map(|(h, slots)| slots.idle.iter().any(|l| has_ended(*h, l)).then_some(*h))
+            .filter_map(|(h, slots)| {
+                let gone = slots.idle.is_empty() && slots.root.is_some() && !handle_is_current(*h);
+                (gone || slots.idle.iter().any(|l| has_ended(*h, l))).then_some(*h)
+            })
             .collect();
         handles.into_iter().filter_map(|h| map.remove(&h)).flat_map(|s| s.idle).collect()
     };

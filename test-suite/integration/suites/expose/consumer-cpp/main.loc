@@ -4,7 +4,7 @@ module main (result)
 -- in the import graph; it has no source declarations of its own, so the
 -- legacy "directory of sourced file lands on -I" mechanism does not
 -- fire. The only way `src.hpp`'s `#include "morloc-test-expose-cpp/...`
--- resolves is via the expose'd copy under $MORLOC_HOME/include/.
+-- resolves is via the exposed file staged in the build's expose/include/.
 import exposetest/morloc-test-expose-cpp
 import root-cpp
 

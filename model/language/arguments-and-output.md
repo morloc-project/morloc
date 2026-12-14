@@ -23,14 +23,20 @@ Code: deviates (issues/programs.md)
 each take one value, and the `@list.` forms do the same per element. No field
 takes an OR chain, and `auto` cannot be written. A combination the wire type
 does not allow is a build error at the docstring line that wrote it.
+`@form bytes` and `@form bytes-only` read a file's bytes; with
+`@source inline` they are a build error, since a byte list on the command
+line is JSON (WIRE-12).
 
 ### CLI-3 At most one argument per command reads standard input
 Intent: proposed
+Tests: spec-cli-3-1
 Code: deviates (issues/programs.md)
 
-A second `-` in one run is a run-time error. An `@stdin` argument is a `Str`,
-the last positional, and at most one per command; anything else is a build
-error.
+A second `-` in one run is a run-time error. An `@stdin` argument is a `Str`
+or an alphabet sequence, the last positional, and at most one per command;
+anything else is a build error. Its token names a file, and `-` or no token
+names stdin: a `Str` is that path, and an alphabet sequence is the file's
+symbols (CLI-22), never the token's.
 
 ### CLI-4 What `@default` is written in
 Intent: open
@@ -40,6 +46,10 @@ The directive reference says `@default <json>`, but an unrolled `data`
 argument takes a bare constructor (`@default dot`). Either (a) a default is
 always the JSON of the value; or (b) a default is written as the argv token
 the argument would accept.
+
+Ruled 2026-12-05 under either reading: an integer in a default is written
+in plain integer form, as in source (LIT-2); `1e2` and `2.0` at an integer
+type are build errors (test default-integer-spelling).
 
 ## Tables
 
@@ -152,16 +162,80 @@ A `Table` is read by the pool that holds it, so only its header is checked
 before the command runs; a cell error reaches the caller through the pool's
 failure (the deviation).
 
+### CLI-23 A JSON argument error names where it is
+Intent: proposed
+Tests: spec-cli-23-1, spec-cli-23-2
+Code: conforms 2026-12-12
+
+A rejected JSON argument is reported before the command runs, and the
+report names the command, the argument (a positional by its 1-based
+position among positionals, an option by its flag) and the argument's
+declared type. It names what was expected and the text found there. When
+the text is the user's, written verbatim on the command line, in a file or
+on stdin, it also names the path to the offending value from the
+argument's root, in jq syntax, and shows that text with the value marked;
+a file or stdin adds the line and column. Text the program generated from
+the user's input is never shown as theirs: the report names the input it
+came from, or omits the path. An internal failure while reading an
+argument is not reported as a fault in the argument.
+
+### CLI-21 A byte list is one item
+Intent: ruled 2026-12-07
+Tests: spec-cli-21-1
+Code: conforms 2026-12-08
+
+A `[U8]` or `Vector n U8` is one item, like a `Str`. `@form list` and
+`@many` take a list of them, `[[U8]]`, and on a byte list itself are build
+errors. Every `@form list` line is a JSON value. `-f jsonl` writes a value
+as `@form list` reads it: one line per element of a list, and a byte list
+on one line. Which lines are written depends on the value's type alone: a
+stream's value is the list of its elements, so a stream of `U8` is one
+line whether it is written as it runs, viewed from a file or from stdin,
+or sliced by a pattern.
+
 ## Output
+
+### CLI-22 A token at an alphabet position is its symbols
+Intent: ruled 2026-12-09
+Tests: spec-cli-22-1
+Code: conforms 2026-12-09
+
+An argument of `@source` auto whose value, or `@many` element, is an
+alphabet value or sequence (through one optional) is a symbol position.
+Its argv token is read as text, each code point becoming one byte; it is
+never a path or stdin, unless it selects one of the argument's `@parse`
+formats (after `morloc:` it is again symbols). An option's value may begin
+with `-`; a positional token spelled only by the command's short flags is
+those flags, and needs a `--` before it. At an optional, `null` is null
+unless the optional holds a sequence whose alphabet has all of `n`, `u` and
+`l`. A symbol position takes no `@form`, its default is JSON, and `@many`
+on an alphabet sequence itself is refused, as on a byte list (CLI-21); the
+compiler and the nexus both refuse these.
+
+A file an argument reads (`@source file` at an alphabet value or sequence,
+`@stdin` or `@form bytes` at a sequence) holds the raw symbols, one trailing newline
+dropped unless a newline is a symbol; a packet is read as a packet. A file
+read by any other means (`@load`, a file packet) is read as its format
+says. A `@form list` line at an alphabet element is text like a token: the
+symbols, a trailing carriage return dropped unless it is a symbol, or a
+JSON string when `"` is not a symbol; such lines are read only inline.
 
 ### CLI-5 A command writes its result to stdout in the `-f` form
 Intent: proposed
+Tests: spec-cli-5-1
 Code: deviates (../runtime/issues/nexus-cli.md)
 
 A `-f` form the result type cannot produce is an error, never an
 approximation. In JSON, a top-level `()` or `Null` prints nothing unless
 `--keep-null` is given; binary forms always write the value, and a `null`
-inside a value is always written.
+inside a value is always written. `-f raw` writes a value as its bytes with
+nothing added: a `Str` as its UTF-8 bytes, a list or `Vector n` of
+fixed-width integers (`I8` to `U64`) as its elements' bytes back to back,
+little-endian, and an alphabet sequence as its symbols (WIRE-14); an
+absent optional writes nothing. It is an error at any other result type
+and on a command that streams. Byte order is little-endian on every
+platform morloc builds for; FMT-6 does not yet fix it
+(../runtime/issues/value-encoding.md).
 
 ## Output actions
 
@@ -193,14 +267,15 @@ At most one action per command is `@default`; a second is a build error.
 
 ### CLI-8 A `@render` action writes its handler's bytes verbatim
 Intent: proposed
-Tests: spec-cli-8-1
+Tests: spec-cli-8-1, spec-cli-8-2
 Code: deviates model/runtime/issues/cli-directives.md (return type unchecked)
 
-The handler returns `Str`, `[Str]`, `Vector U8` or `[Vector U8]`, and its
+The handler returns `Str`, `Vector U8` or an alphabet sequence, or a list of
+one of these, and its
 bytes are written without quoting or escaping; a list's bytes are its
 elements' bytes in order, with nothing between them. Under `@stream` the
 handler applies to each batch and each result's bytes are written in batch
-order, with nothing between batches, so a handler of any of the four return
+order, with nothing between batches, so a handler of any of these return
 types streams. Any other return type is a build error at the directive.
 
 ### CLI-9 `-f` on a run whose stdout is a `@render` action

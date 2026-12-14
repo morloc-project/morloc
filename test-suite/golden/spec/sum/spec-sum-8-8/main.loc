@@ -1,0 +1,57 @@
+-- Spec SUM-8: an alphabet's constructors are its symbols, ordered by byte;
+-- a value is stored as its symbol (FMT-14) and written in JSON as a string
+-- of symbols (WIRE-14), through the nexus and a Rust pool.
+module main (comp, codes, lt, ltRust, pick, vec, odd, maybe, viaAlias, inc)
+
+import root-rust
+import root-py
+import vector-rust
+
+data DNA = T 'T' | A 'A' | G 'G' | C 'C'
+  deriving (TotalInto U8)
+
+data Odd = Nul '\0' | Quote '"' | Slash '\\' | Low 'a' | Top '\xff'
+
+record Reads where
+  name :: Str
+  bases :: [Odd]
+
+compl :: DNA -> DNA
+compl | A = T
+      | T = A
+      | C = G
+      | G = C
+
+comp :: [DNA] -> [DNA]
+comp xs = idrust (map compl (idrust xs))
+
+codes :: [DNA] -> [U8]
+codes xs = map into (idrust xs)
+
+lt :: DNA -> DNA -> Bool
+lt x y = x < y
+
+ltRust :: DNA -> DNA -> Bool
+ltRust x y = idrust x < idrust y
+
+pick :: [DNA]
+pick = [G, A, T, C]
+
+vec :: Vector 3 DNA -> Vector 3 DNA
+vec xs = idrust xs
+
+odd :: Reads -> Reads
+odd r = idrust r
+
+maybe :: ?[DNA] -> ?[DNA]
+maybe x = idrust x
+
+-- an alias of an alphabet is the alphabet
+type Nuc = DNA
+
+viaAlias :: [Nuc] -> [Nuc]
+viaAlias xs = idrust xs
+
+-- alphabet values built and consumed inside a Python pool
+inc :: Int -> Int
+inc x = idpy (x + length (idpy [A, C, G]))

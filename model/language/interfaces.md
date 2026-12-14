@@ -325,12 +325,28 @@ application's token; a probe that reveals nothing costs nothing to open.
 
 ### IFACE-19 A `@mime` value is its bytes on every command interface
 Intent: ruled 2026-10-12
-Tests: spec-iface-19-1
+Tests: spec-iface-19-1, spec-iface-19-2
 Code: conforms 2026-10-12
 
 A value whose type carries `@mime` is delivered as its bytes with that
 media type on every command interface, the CLI included: a `@mime` `Str` is its
-text, unquoted, and a `@mime` byte vector its bytes. This holds for a
+text, unquoted, a `@mime` byte vector its bytes, and a `@mime` alphabet
+sequence its symbols' bytes (WIRE-14); a list of these is their bytes in
+order. This holds for a
 command's own value and for an action's output, on stdout or in a file.
-On the CLI, `-f` or `-p` names another form instead.
+On the CLI, `-f` or `-p` names another form instead. `@encoding`
+(WIRE-13) is independent of it: a byte vector carrying both is its bytes by
+default and a base64 string when written as JSON.
 
+
+### IFACE-25 An advertised input schema takes what the reader takes
+Intent: ruled 2026-12-07
+Tests: spec-iface-25-1
+Code: conforms 2026-12-08
+
+The JSON Schema `--json-help` and MCP give for an argument admits every
+JSON form the spec gives its type, such as both forms of a byte list
+(WIRE-12). As far as JSON Schema can say it, the schema refuses what the
+reader refuses: a sized integer carries its bounds and a `Vector n` its
+length, in either byte-list form. A result's schema admits the form the
+writer writes, a base64 string where `@encoding` reaches (WIRE-13).

@@ -11,6 +11,16 @@ Generated `data` arms are shared nodes in both languages (a generated Rust
 arm type over `Arc`, C++ `shared_ptr`), so a copy of a `data` value is O(1); lists, strings, tuples,
 records and user-mapped types copy deeply.
 
+- **A Rust match bound by a let in an exported function is not grouped.**
+  [reproduced, 2026-12-11] OWN-5. With take-group-rust's `Tree`, `build`
+  and `score`, `swapNone n = census (let t = build n Leaf in let r =
+  (match t | (Node (Node _ a) b) = Node (Node Leaf b) a | _ = Leaf) in
+  score r)` prints `[12,2]`: both kept fields are cloned, where the same
+  match as the body of a function of its own (`score (swapPlain n)`)
+  prints `[12,0]`. Not grouped at 58b08a59d either (its emitted swapNone
+  is identical). Cause, read: the reader `score r` is copied into each arm
+  (OWN-10), so the run lies in the exported serial manifold's own body,
+  and fieldTakeGroups (TakeGroups.hs) rewrites only native manifolds.
 - **A function returns a copy of what it was lent where OWN-8 does not
   apply.** [read, 2026-11-22] OWN-8 removes the copies of a callee whose
   body is a tail loop or a conditional returning lent parameters or parts
@@ -50,18 +60,9 @@ records and user-mapped types copy deeply.
   Fix shape: every weave site is a spine root and every let form weave
   emits is a spine node (not a fallback spine for unreached lets, which
   would hide grammar gaps; assert in a test that every let is visited).
-  Cost: marking walks each body twice per segment, once to mark and once
-  in `lastBuilds` to collect builds, which returns the same captures; one
-  pass returning both would do. `heldReads` is recomputed per nested
+  Cost: `heldReads` is recomputed per nested
   root and `stepReads` walks the owned list per step (quadratic in a
   spine's lets); not measured against g++/rustc time.
-- **A C++ optional read with `require` at its last read is copied.**
-  [reproduced 2026-11-22, golden cpp-copy-shapes entryOpt: 1] `keyp
-  (require x)` on an owned optional at its last read binds
-  `Pay n = morloc_require(std::as_const(x))`: the optional is lent, so
-  the value it lends is copied into the owned let. Moving the optional at
-  its last read (root-cpp's `require` takes a temporary by value and moves
-  its content out) would copy nothing.
 - **A gather sink copies its batch into the suspension it returns.**
   [reproduced, stage 6 prototype] A C++ closure takes its parameters by
   reference (OWN-7), so the sink of a whole-list gather copies the batch
@@ -71,11 +72,34 @@ records and user-mapped types copy deeply.
   capture held in shared storage, would remove one or both.
 - **Some captures copy a dead owned value.** [reproduced] A C++ closure that
   may cross a pool (a `MorlocClosure`, pap or staged form) copies its
-  captures, since its reify thunk or stage call names them again, and a
-  `[=]` do-block thunk copies. A setter on a loop-carried record copies
-  every unchanged field each iteration, as the carried local is not among
-  the lets a setter may take (`setLoop (.(.k = j) r) (j - 1)` emits
-  `{n4.xs, n5}`: 100 copies over 100 steps, 2026-10-19).
+  captures, since its reify thunk or stage call names them again.
+- **A C++ `[=]` do-block thunk copies an owned value dead after it.**
+  [read, 2026-12-12] Reads inside a do block are never last reads (OWN-3),
+  so a thunk copies every non-cheap value it reads, even an owned one that
+  nothing reads after the block: `let v = mkL n in keep (do keyL v)`
+  deep-copies v (Cpp.hs `cppDoBlock`, CaptureCopy). Moving it in at the
+  build, as a closure capture does, would remove the copy.
+- **A closure built for every element of a list copies its payload each
+  time.** [reproduced, 2026-12-12] In golden do-capture-census-cpp and
+  -rust loopBuilt, `map (\i -> applyR (\k -> g k + i) 1) [1, 2, 3]` with
+  `g` a closure over a payload makes 3 payload copies in both languages,
+  one per element, where the closure could be shared (a Rust `Arc`, a C++
+  reference while the inner closure runs in the frame). The value is
+  correct: no build takes `g`, since a later element reads it (OWN-3).
+- **A C++ do block copies a borrowed value it captures.** [reproduced,
+  2026-12-12] A closure that holds its captures moves a local at its last
+  read (OWN-3), but a parameter the manifold borrows is copied into it,
+  even where the block is bound by a let and only run in the frame, so a
+  reference would do (OWN-3 allows a `do` block to refer to what it reads).
+  A C++ `std::function` copy is deep; a Rust closure is an `Arc`. Golden
+  do-capture-census-cpp once 1 and own-char-matchers-cpp doParam 2 (the
+  other copy there is a borrowed function passed to a by-value
+  `std::function` parameter); Rust 0. Fix shape: a by-reference capture
+  where the let's every read runs the block in the frame, no read of a
+  captured local moves while the let lives, and the block reaches no
+  sourced call, store or return; it needs an escape test over the IR and a
+  matching rule in the ownership check. doLambda's 1 is not this: its
+  function is read by a by-value parameter between the block's runs.
 - **Closure and wire paths copy what they only serialize.** [read] Rust:
   a staged closure that can cross copies each argument before its stage
   point twice per application, into the level's shared holder and into
@@ -139,3 +163,68 @@ time (an associated const) so `Option<T>` fields lend.
   forms are emitted for every such manifold; mosm's pool.cpp grows from
   343 KB to 426 KB (48 forms). Cost, not copies; a demand signal (a source
   marked as taking its argument) would prune them and needs a ruling.
+- **An element of a dying list matched by a list pattern is copied, never
+  taken.** [reproduced 2026-12-12, C++] In `match (mkList n) | [a, b] =
+  keyV a + keyL b | _ = 0`, with `mkList` a source returning a list and
+  `keyV` taking its argument by value, the list is read nowhere after, yet
+  the pattern binds `a` as `const std::vector<int>&` into the list and
+  `keyV` gets `std::as_const` of it: 1 copy (census, own-char-matchers
+  probe), where 0 would do (OWN-5). A let-bound list literal of the same
+  shape folds (OWN-11) and copies nothing. Rust unprobed.
+- **A root given to a sourced call while a part of it is borrowed is copied
+  whole.** [reproduced 2026-12-12, goldens own-char-matchers-cpp dRec 1,
+  dList 2, dTuple 1, dListParam 2, and copy-census-part-cpp/-rust partGive
+  2] OWN-6's part copy (PartCopies.hs) copies a borrowed part so that its
+  root moves only where the root's read would otherwise copy it whole: an
+  element of a value built, a by-value manifold argument, a held capture,
+  a setter's receiver. A whole argument of a sourced call is a give, and
+  CPP-1 and RUST-5 let the callee take it by reference, so a part copy
+  there could add a copy where none was made; the root is copied at the
+  give instead (in C++ only where the callee takes `T`). Also left, cost
+  only: two overlapping parts of one root, and a root kept inside a
+  conditional that stays after the part's let, in one arm or in both
+  (`let xs = .b p in (? c = keepAny p : keepAny p + 1) + keyL xs`): the
+  rule reads only the let's body outside every conditional's arm. Where
+  the lowering sinks the let into each arm (copy-census-part condBoth)
+  each arm's let is copied on its own; a let that stays outside would
+  need the moves of both arms intersected. A demand signal on a source (it takes its argument) would let the
+  give count; see the entry on sourced-sink forms above.
+- **A Rust manifold parameter given whole to a sourced call has no
+  by-value form.** [reproduced 2026-12-12, golden call-order-census-rust
+  labeled and three, 1 copy each; the C++ twin has 0] OWN-7 (the
+  2026-11-23 amendment gives such a parameter a second form in C++ only;
+  the spec says nothing for Rust). Rust's `OwnCaps` sets
+  `ocGivesToSources = False`, so in `a@keyL ys + b@keyV ys` the call
+  ordering binds `m_a(ys)` ahead and leaves `ys`'s last read at `m_b`,
+  but `m_b` takes `&Chain` and `key_v(c: Chain)` clones it. A Rust second
+  form would give the parameter to the source by value (RUST-5).
+- **Call ordering binds a keeping call written first ahead of the reading
+  call.** [reproduced 2026-12-12, goldens call-order-census-cpp and -rust
+  keeperFirst, 1 copy each; optimal is 0, so a fix lowers the expected
+  count] OWN-2 has a keeping part run after the parts that read the same
+  local. In `b@keyV ys + a@keyL ys`, CallOrder.hs binds the reading calls
+  it hoists in written order, so `m_b(ys)` is bound first and copies `ys`
+  for the `m_a(ys)` read that follows. The count equals the count with no
+  ordering pass at all. A fix would bind the reader ahead of the keeper,
+  which EVAL-2 allows when both calls are pure. The pass does not reorder
+  calls, so it cannot make this change today.
+- **A call's last read that is a plain local or a sourced call is never
+  ordered.** [reproduced 2026-12-12, goldens call-order-census-cpp and
+  -rust plainLast and plainLastCall, 1 copy each; optimal is 0, so a fix
+  lowers the expected count] CallOrder.hs hoists a reading manifold call
+  only when a later manifold call reads the same local. In `plusKey
+  (a@keyL ys) ys` the last read is the local itself. C++ prints
+  `plusKey(m_a(ys), as_const(ys))` and copies `ys` into the by-value
+  parameter (OWN-2). In `add2 (a@keyL ys) (keyV ys)`, an earlier stage
+  binds the sourced `keyV ys` to a let ahead of the call, so the keeping
+  read runs first and copies. A fix would treat a plain local, or a
+  sourced call that keeps it, as the last read, and bind the reading
+  manifold calls ahead of it.
+- **A bracket getter's let copies the element before its uses copy it
+  again.** [reproduced 2026-12-10, C++ and Rust alike, golden
+  own-char-matchers-cpp/-rust getLet, getParam] `let y = .[1] xs in two (y,
+  y)` makes 2 copies: `morloc_at` returns the element by value, then one
+  tuple slot copies `y` and the other moves it (OWN-2). A borrow of the
+  element would still leave 2; a take of it from a dying list, 1. `placeOf` and the alias roots
+  (Projection.hs, `stepHasNoBounds`) reject a selector with a bracket:
+  its index is a bracket bound.

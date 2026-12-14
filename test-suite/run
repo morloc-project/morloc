@@ -53,6 +53,7 @@ rust|cargo test over runtime and the Rust binding|libmorloc (setup)|5-8 min|shar
 model|spec format and test citations (model/check.sh)|python3|seconds|in unit
 tla|TLA+ models (model/runtime/tla/check.sh)|java 11+|10 min|
 lint|portability lint of shell and make files|python3|seconds|shard 1
+pool-sources|C++/Rust pool sources of the goldens, unbuilt: -- emit OUT (-p selects goldens), or -- diff A B|setup, python3|minutes|
 typecheck-bench|typecheck stress programs under a time limit (perf typechecking --check)|setup|1 min|shard 1
 concurrency|bidirectional callbacks between pools|setup|1 min|shard 1
 daemon|nexus daemon, router, HTTP/TCP/socket, SHM leaks|setup|1-2 min|shard 1
@@ -63,6 +64,7 @@ recursion-depth|recursion depth in every pool language|setup|1 min|shard 1 (Linu
 stress|zombies, SHM and temp leaks under repeated runs|setup|minutes|
 mcp|the nexus MCP server, all groups|setup, python3|minutes|
 errors|deliberately broken programs fail cleanly|setup|2 min|
+stubs-oracle|every golden builds from morloc stubs in place of its local sources (SRC-10)|setup|8 min|
 manager|mim serving path|mim, docker or podman|minutes|
 perf|performance model benchmarks (model/performance)|setup, quiet machine|1 hour|
 quick|model lint unit|||
@@ -198,6 +200,10 @@ suite() {
         model) bash model/check.sh ;;
         tla) bash model/runtime/tla/check.sh ${EXTRA[@]+"${EXTRA[@]}"} ;;
         lint) python3 "$TS/tools/portability-lint.py" ;;
+        pool-sources)
+            local emit_pat=()
+            [[ -n "$PATTERN" && "${EXTRA[0]:-}" == emit ]] && emit_pat=(-p "$PATTERN")
+            "$TS/tools/pool-sources" ${EXTRA[@]+"${EXTRA[@]}"} ${JOBS:+-j "$JOBS"} ${emit_pat[@]+"${emit_pat[@]}"} ;;
         typecheck-bench) runtime_env python3 "$ROOT/model/performance/benchmarks/perf.py" typechecking --check ;;
         concurrency) runtime_env "$SUITES/concurrency/run-tests.sh" ${EXTRA[@]+"${EXTRA[@]}"} ;;
         daemon) runtime_env "$SUITES/daemon/run-tests.sh" ${EXTRA[@]+"${EXTRA[@]}"} ;;
@@ -213,6 +219,7 @@ suite() {
         stress) "$SUITES/stress/run-all.sh" ${EXTRA[@]+"${EXTRA[@]}"} ;;
         mcp) "$SUITES/mcp/run-tests.sh" ${EXTRA[@]+"${EXTRA[@]}"} ;;
         errors) "$SUITES/errors/run-tests.sh" ${EXTRA[@]+"${EXTRA[@]}"} ;;
+        stubs-oracle) "$TS/tools/stubs-oracle" ${JOBS:+-j "$JOBS"} ${EXTRA[@]+"${EXTRA[@]}"} ;;
         manager) "$SUITES/manager/run-tests.sh" ${EXTRA[@]+"${EXTRA[@]}"} ;;
         perf) bash model/performance/benchmarks/run.sh ${EXTRA[@]+"${EXTRA[@]}"} ;;
         *) return 127 ;;

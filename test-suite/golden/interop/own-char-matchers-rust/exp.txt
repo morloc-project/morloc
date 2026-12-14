@@ -1,0 +1,48 @@
+--- listFresh ---
+[7,0]
+--- holdParam ---
+[37,3]
+--- holdFresh ---
+[34,0]
+--- holdPair ---
+[3645,0]
+--- getLet ---
+[44,2]
+--- getParam ---
+[44,2]
+--- getParamOnce ---
+[5,1]
+--- nestParam ---
+[30405,3]
+--- nestTwice ---
+[69,4]
+--- nestFresh ---
+[30405,3]
+--- nestFreshTwice ---
+[69,4]
+--- nestInner ---
+[39,3]
+--- doLocal ---
+[13,1]
+--- doParam ---
+[17,0]
+--- doLambda ---
+[13,0]
+--- dRec ---
+[301,0]
+--- dList ---
+[301,0]
+--- dRes ---
+[301,0]
+--- dParamRes ---
+[301,0]
+--- dHold ---
+[301,0]
+--- dNest ---
+[301,0]
+--- dBracket ---
+[401,1]
+--- dTuple ---
+[301,0]
+--- dListParam ---
+[301,0]

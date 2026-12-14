@@ -2,7 +2,7 @@
 -- NOT include language-specific `<hint>` prefixes. Hints are pool-side
 -- compile-time state for native-type dispatch (numpy / std::vector /
 -- list) and have no place on the wire. If hints leak back into
--- schema_to_string, cross-language save/load pairs stop matching at
+-- written schema text, cross-language save/load pairs stop matching at
 -- the schema check and the wire format becomes gratuitously
 -- language-specific.
 --

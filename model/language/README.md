@@ -63,6 +63,7 @@ split later.
 | [collections.md](collections.md) | COLL | lists, tuples and maps: construction, access, slicing |
 | [records.md](records.md) | REC | record declarations, literals, field access and update |
 | [sum-types.md](sum-types.md) | SUM | `data` declarations, constructors, recursive and parameterized data |
+| [composition.md](composition.md) | COMP | building `data` types and records from others: `..T`, `hiding` |
 | [optionals.md](optionals.md) | OPT | `?T`: missing values, idempotence, native null |
 | [dimensions.md](dimensions.md) | DIM | Nat-indexed types (vectors, tensors), dimension arithmetic, runtime checks |
 | [tables.md](tables.md) | TAB | `Table` types: schemas, column operations, nesting |

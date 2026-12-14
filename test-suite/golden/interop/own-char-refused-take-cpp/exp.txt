@@ -1,0 +1,40 @@
+--- recRead ---
+[6,0]
+--- recOnce ---
+[6,0]
+--- recTwice ---
+[33,1]
+--- recRoot ---
+[3006,1]
+--- tagRead ---
+[6,0]
+--- tagOnce ---
+[6,0]
+--- tagTwice ---
+[33,1]
+--- tagRoot ---
+[6,0]
+--- condRead ---
+[6,0]
+--- condOnce ---
+[6,1]
+--- condTwice ---
+[33,1]
+--- condRoot ---
+[9,1]
+--- sharedRead ---
+[6,0]
+--- sharedOnce ---
+[6,1]
+--- sharedTwice ---
+[33,2]
+--- sharedRoot ---
+[9,1]
+--- listRead ---
+[10,0]
+--- listOnce ---
+[7,1]
+--- listTwice ---
+[37,2]
+--- listRoot ---
+[9,1]

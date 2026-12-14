@@ -1,0 +1,4 @@
+module fam-py (twice)
+
+twice :: Int -> Int
+twice x = x

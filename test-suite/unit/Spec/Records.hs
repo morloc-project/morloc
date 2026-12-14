@@ -14,7 +14,38 @@ recTests :: TestTree
 recTests =
   testGroup
     "REC"
-    [ rejectNaming
+    [ rejectSaying
+        "a field of a function is refused"
+        "has no fields; '.a' needs a record"
+        [r|
+        module main (f)
+        f :: (Int -> Int) -> Int
+        f x = (\r -> .a r) x
+        |]
+    , rejectSaying
+        "a field of an optional is refused"
+        "has no fields; '.a' needs a record"
+        [r|
+        module main (f)
+        f :: ?Int -> Int
+        f x = (\r -> .a r) x
+        |]
+    , reject
+        "a field of a primitive is refused"
+        [r|
+        module main (f)
+        f :: Int -> Int
+        f x = (\r -> .a r) x
+        |]
+    , accept
+        "a field of a record reached through an alias is accepted"
+        [r|
+        module main (f)
+        type Pt = {a = Int}
+        f :: Pt -> Int
+        f x = (\r -> .a r) x
+        |]
+    , rejectNaming
         "spec-rec-5-2"
         ["y"]
         []

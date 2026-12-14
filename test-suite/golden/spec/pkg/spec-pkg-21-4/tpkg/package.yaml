@@ -1,0 +1,8 @@
+name: tpkg
+library: golden
+test-deps:
+  morloc-deps:
+    - name: mock
+      library: bob
+      git-hash: 0123456789abcdef0123456789abcdef01234567
+      source: github:bob/mock

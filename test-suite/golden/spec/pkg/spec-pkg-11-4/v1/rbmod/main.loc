@@ -1,0 +1,7 @@
+-- A failed reinstall puts back everything the replaced module had (PKG-11):
+-- its exposed files and what its setup script built, here a header and a
+-- library. A reinstall that succeeds leaves nothing set aside.
+module rbmod (hello)
+
+hello :: Int
+hello = 1

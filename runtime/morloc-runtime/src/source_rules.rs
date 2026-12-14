@@ -538,6 +538,11 @@ impl<'ast> Visit<'ast> for Scan<'_, 'ast> {
             }
         });
     }
+    fn visit_item_enum(&mut self, en: &'ast syn::ItemEnum) {
+        let parts = en.variants.iter().flat_map(|v| v.fields.iter()).map(|f| f.ty.to_token_stream().to_string());
+        self.out.type_parts.entry(en.ident.to_string()).or_default().extend(parts);
+        syn::visit::visit_item_enum(self, en);
+    }
     fn visit_macro(&mut self, m: &'ast syn::Macro) {
         self.note_macro_tokens(&m.tokens.to_string());
     }
@@ -749,7 +754,8 @@ fn scan_c_text(text: &str) -> Vec<(String, String, Kind)> {
     for line in text.lines() {
         let at_col0 = !line.starts_with(char::is_whitespace);
         let trimmed = line.trim();
-        if at_col0 && line.contains('(') && !trimmed.ends_with(';') && !trimmed.starts_with('#') {
+        let comment = trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*');
+        if at_col0 && line.contains('(') && !trimmed.ends_with(';') && !trimmed.starts_with('#') && !comment {
             if let Some(name) = last_ident(line.split('(').next().unwrap()) {
                 scope = name;
             }
@@ -774,7 +780,7 @@ fn scan_c_text(text: &str) -> Vec<(String, String, Kind)> {
             && !starts(&[
                 "#", "//", "/*", "}", "using ", "typedef ", "extern ", "template ", "template<", "const ", "constexpr ",
                 "inline const ", "inline constexpr ",
-                "namespace ", "friend ", "return ",
+                "namespace ", "friend ", "return ", "concept ",
             ]);
         let head = trimmed.split(['=', ';', '[', '{']).next().unwrap();
         let name = match head.find('(') {
@@ -820,6 +826,12 @@ struct stat tagged_global;
 enum class opaque_enum : int;
 class derived_decl;
 static const int fork_hook_ = register_hook(nullptr, [] { plain_count++; });
+// a comment at column 0 that mentions a call (like this)
+int after_comment = 0;
+/* a block comment (with parentheses) */
+int after_block_comment = 0;
+template <class T>
+concept a_concept = requires(T t) { t.f(); };
 int a_function(int x) {
     static int local_count = 0;
     int not_global = 1;
@@ -830,6 +842,8 @@ int a_function(int x) {
     let mut found: Vec<(String, String)> = scan_c_text(fixture).into_iter().map(|(s, n, _)| (s, n)).collect();
     found.sort();
     let mut want: Vec<(String, String)> = [
+        ("-", "after_block_comment"),
+        ("-", "after_comment"),
         ("-", "braced_"),
         ("-", "inline_global"),
         ("-", "plain_count"),
@@ -1112,9 +1126,43 @@ fn every_raw_read_is_reviewed_against_its_framing() {
     }
 }
 
+/// The `#[test]` functions of every crate's integration tests (`tests/`).
+fn integration_test_names() -> HashSet<String> {
+    let mut names = HashSet::new();
+    for krate in CRATES {
+        let dir = crate_dir(krate).join("tests");
+        if !dir.is_dir() {
+            continue;
+        }
+        for f in walk(&dir, &["rs"], &[]) {
+            let text = std::fs::read_to_string(&f).unwrap();
+            let file = syn::parse_file(&text).unwrap_or_else(|e| panic!("{}: {e}", f.display()));
+            collect_tests(&file.items, &mut names);
+        }
+    }
+    names
+}
+
+fn collect_tests(items: &[syn::Item], names: &mut HashSet<String>) {
+    for item in items {
+        match item {
+            syn::Item::Fn(func) if func.attrs.iter().any(|a| a.path().is_ident("test")) => {
+                names.insert(func.sig.ident.to_string());
+            }
+            syn::Item::Mod(m) => {
+                if let Some((_, inner)) = &m.content {
+                    collect_tests(inner, names);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 #[test]
 fn model_items_are_checked() {
     let scan = scan_rust();
+    let integration = integration_test_names();
     let items = model_items();
     let golden_tests = golden_test_names(&repo_root().join("test-suite/golden"));
     let mut problems = Vec::new();
@@ -1135,7 +1183,7 @@ fn model_items_are_checked() {
                     } else if let Some(cfg) = check.strip_prefix("tla:") {
                         model_dir().join("tla").join(format!("{cfg}.cfg")).exists()
                     } else {
-                        scan.fn_names.contains(check)
+                        scan.fn_names.contains(check) || integration.contains(check)
                     };
                     if !exists {
                         problems.push(format!("{} ({at}) names {check}, which does not exist", item.id));
@@ -1411,6 +1459,42 @@ fn no_runtime_value_waits_for_another_thread_to_initialise_it() {
         waiting.is_empty(),
         "FORK-9: a fork while another thread initialises these leaves the child waiting forever; \
          use morloc_runtime_types::publish_once::PublishOnce (INIT-3):\n{}",
+        waiting.join("\n")
+    );
+}
+
+/// The manifest's values are shared with the daemon's threads behind raw
+/// pointers, which the static scan does not follow, so no type of the
+/// manifest crate may hold a cell that waits for its builder.
+#[test]
+fn no_manifest_type_waits_for_another_thread_to_initialise_it() {
+    const WAITING: [&str; 6] = ["OnceLock", "Once", "LazyLock", "OnceCell", "LazyCell", "Lazy"];
+    struct Fields(Vec<String>);
+    impl<'ast> syn::visit::Visit<'ast> for Fields {
+        fn visit_field(&mut self, f: &'ast syn::Field) {
+            self.0.push(f.ty.to_token_stream().to_string());
+            syn::visit::visit_field(self, f);
+        }
+        fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
+            if !has_test_attr(&m.attrs) {
+                syn::visit::visit_item_mod(self, m);
+            }
+        }
+    }
+    let mut waiting = Vec::new();
+    for path in walk(&crate_dir("morloc-manifest").join("src"), &["rs"], &[]) {
+        let file = syn::parse_file(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let mut fields = Fields(Vec::new());
+        syn::visit::Visit::visit_file(&mut fields, &file);
+        for ty in fields.0 {
+            if idents(&ty).iter().any(|w| WAITING.contains(w)) {
+                waiting.push(format!("{}: {ty}", path.display()));
+            }
+        }
+    }
+    assert!(
+        waiting.is_empty(),
+        "FORK-9: use morloc_runtime_types::publish_once::PublishOnce (INIT-3):\n{}",
         waiting.join("\n")
     );
 }

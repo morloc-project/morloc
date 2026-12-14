@@ -1,0 +1,12 @@
+small _1 {"type":"integer","minimum":0,"maximum":255}
+small _2 {"type":"integer","minimum":-32768,"maximum":32767}
+small return {"type":"integer","minimum":0,"maximum":255}
+fixed _1 {"type":"array","items":{"type":"integer"},"minItems":3,"maxItems":3}
+fixed return {"type":"array","items":{"type":"integer"},"minItems":3,"maxItems":3}
+bytes _1 {"anyOf":[{"type":"array","items":{"type":"integer","minimum":0,"maximum":255}},{"type":"string","contentEncoding":"base64","pattern":"^(?:(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/][AQgw](?:==)?|[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=?)?|(?:[A-Za-z0-9_-]{4})*(?:[A-Za-z0-9_-][AQgw](?:==)?|[A-Za-z0-9_-]{2}[AEIMQUYcgkosw048]=?)?)$"}]}
+bytes return {"type":"array","items":{"type":"integer","minimum":0,"maximum":255}}
+fixedBytes _1 {"anyOf":[{"type":"array","items":{"type":"integer","minimum":0,"maximum":255},"minItems":4,"maxItems":4},{"type":"string","contentEncoding":"base64","pattern":"^(?:(?:[A-Za-z0-9+/]{4}){1}[A-Za-z0-9+/][AQgw](?:==)?|(?:[A-Za-z0-9_-]{4}){1}[A-Za-z0-9_-][AQgw](?:==)?)$"}]}
+fixedBytes return {"type":"array","items":{"type":"integer","minimum":0,"maximum":255},"minItems":4,"maxItems":4}
+bytes pattern and reader agree on 86 of 86
+fixedBytes pattern and reader agree on 86 of 86
+{"_1":{"anyOf":[{"type":"array","items":{"type":"integer","minimum":0,"maximum":255}},{"type":"string","contentEncoding":"base64","pattern":"^(?:(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/][AQgw](?:==)?|[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=?)?|(?:[A-Za-z0-9_-]{4})*(?:[A-Za-z0-9_-][AQgw](?:==)?|[A-Za-z0-9_-]{2}[AEIMQUYcgkosw048]=?)?)$"}]}}

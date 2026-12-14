@@ -1,0 +1,4 @@
+module main (e)
+
+e :: Int
+e = 1

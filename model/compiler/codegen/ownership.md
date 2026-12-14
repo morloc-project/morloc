@@ -31,7 +31,7 @@ out of scope.
 
 ### OWN-2 A move happens only at a last read
 Intent: ruled 2026-10-17
-Tests: spec-own-2-1, spec-own-2-2, spec-own-2-3, spec-own-2-4, spec-own-2-5, spec-own-2-6, spec-own-2-7, spec-own-2-8, spec-own-2-9, spec-own-2-10, spec-own-2-11, spec-own-2-12, spec-own-2-13, spec-own-2-14, spec-own-2-15, spec-own-2-16, spec-own-2-17, spec-own-2-18, spec-own-2-19
+Tests: spec-own-2-1, spec-own-2-2, spec-own-2-3, spec-own-2-4, spec-own-2-5, spec-own-2-6, spec-own-2-7, spec-own-2-8, spec-own-2-9, spec-own-2-10, spec-own-2-11, spec-own-2-12, spec-own-2-13, spec-own-2-14, spec-own-2-15, spec-own-2-16, spec-own-2-17, spec-own-2-18, spec-own-2-19, spec-own-2-20, spec-own-2-21
 Code: conforms 2026-10-18
 
 A read may move a value it owns only if no later read on its path reads
@@ -56,9 +56,21 @@ into the value counts as reading it, so no reference is read after the
 value moves. Parts that call into another language, or that force a
 suspension, are not reordered. Amended 2026-11-21 (tentative).
 
+A single local is such a part too (amended 2026-12-11, tentative): a
+value one step keeps more than once, each time where a copy of it is
+held (an element of a value the step builds, or an argument a manifold
+takes by value in every form), and that nothing reads after the step,
+may have all but one of those reads copied ahead of the step, each copy
+bound to a let of its own. The step's remaining read is then its last
+and moves it, so the step makes one copy fewer. Where one of the reads
+gives the value to a callee that may take it (CPP-1, RUST-5), that read
+is the one left. No copy is made ahead of a step that reads the value in
+any other way, through a local that refers into it, inside a closure,
+loop or `do` block (OWN-3), or that a loop or `do` block repeats.
+
 ### OWN-3 A read that may run more than once never moves
 Intent: ruled 2026-10-18
-Tests: spec-own-3-1, spec-own-3-2, spec-own-3-3, spec-own-3-4, spec-own-3-5
+Tests: spec-own-3-1, spec-own-3-2, spec-own-3-3, spec-own-3-4, spec-own-3-5, spec-own-3-6
 Code: conforms 2026-11-09
 
 A read inside a lambda, a nested loop, a separate manifold or a `do` block
@@ -90,7 +102,7 @@ branch may still read it.
 
 ### OWN-5 Projecting from a moved value moves the field
 Intent: ruled 2026-10-17
-Tests: spec-own-5-1, spec-own-5-2, spec-own-5-3, spec-own-5-4
+Tests: spec-own-5-1, spec-own-5-2, spec-own-5-3, spec-own-5-4, spec-own-5-5
 Code: conforms 2026-10-17
 
 When a constructor field, a record field or a tuple field is read from a
@@ -98,7 +110,8 @@ value at that value's last read, the field is moved out instead of copied,
 and the rest of the value is released. So is a part read from a part moved out this
 way, and in Rust a list element read from a list at its last read; in C++
 a constructor field of such an element is taken from its arm in place,
-and another field of the value a field was taken from may still be read. This holds for a native type with its own
+and another field of the value a field was taken from may still be read
+(a part holding the taken field, or held in it, is not another field). This holds for a native type with its own
 destructor, as EVAL-7 allows: the value's own destructor does not run, and
 each field is released as its own value. A Rust struct mapped to a record
 therefore holds exactly the record's fields; a program whose struct holds
@@ -108,8 +121,8 @@ for all but one of those reads.
 
 ### OWN-6 A loop that only walks what it was lent borrows it
 Intent: ruled 2026-10-17
-Tests: spec-own-6-1, spec-own-6-2, spec-own-6-3, spec-own-6-4, spec-own-6-5, spec-own-6-6, spec-own-6-7, spec-own-6-8, spec-own-6-9, spec-own-6-10, spec-own-6-11, spec-own-6-12, spec-own-6-13, spec-own-6-14, spec-own-6-15, spec-own-6-16, spec-own-6-17, spec-own-6-18, spec-own-6-19
-Code: conforms 2026-10-17
+Tests: spec-own-6-1, spec-own-6-2, spec-own-6-3, spec-own-6-4, spec-own-6-5, spec-own-6-6, spec-own-6-7, spec-own-6-8, spec-own-6-9, spec-own-6-10, spec-own-6-11, spec-own-6-12, spec-own-6-13, spec-own-6-14, spec-own-6-15, spec-own-6-16, spec-own-6-17, spec-own-6-18, spec-own-6-19, spec-own-6-20
+Code: conforms 2026-12-12
 
 A value a tail loop carries is a borrow, not a copy, when it starts from a
 value the loop's manifold borrows and every iteration replaces it with that
@@ -124,10 +137,36 @@ value is kept. Walking a borrowed structure then
 copies none of it, however deep it is. A carried value that some iteration
 replaces with a value it builds is owned, and starts from a copy.
 
+A let bound to a part of a local the frame holds is a copy instead
+(amended 2026-12-11, tentative) where the borrow is what keeps a later
+read that copies the whole local from being its last: the part is copied
+at the let, and that read moves the local (OWN-2). Such a read is an
+element of a value built, an argument a manifold takes by value in every
+form, a capture of a closure that holds its captures, or a setter's
+receiver or new value; a whole argument of a sourced call is not, since
+the callee may take it by reference (CPP-1, RUST-5). Each such read is
+decided on its own. The lets copied for it are every let that refers into
+the local directly and is read, itself or through a local that refers
+into it, in the read's step or after it. This is done only where the read
+lies on each such let's body outside every conditional's arm; where every
+other local read there that refers into the local does so only through
+one of those lets; where the read would be the local's last were those
+lets copies; where no value on the path from the local to a part, the
+local included, is one whose copy shares what it holds (a `data` value,
+an optional, a back-reference, a function value or a self-referential
+record); where the parts are disjoint (no one's keys, a field of a field
+counted as two keys, are a prefix of another's); and where the parts'
+copies allocate less than the local's would, which parts holding between
+them every field of the local that allocates do not (a list's own storage
+is in no part). Otherwise each of those lets stays a borrow, so the local
+is copied as before and no read makes more copies. A let a lent result or
+a conditional's value may lend from or lend a part of (OWN-8, OWN-10)
+stays a borrow.
+
 ### OWN-7 A function that keeps an argument takes it from its caller
 Intent: ruled 2026-11-21
 Why: amended from one form, where a parameter kept on one branch stayed a reference
-Tests: spec-own-7-1, spec-own-7-2, spec-own-7-3, spec-own-7-4, spec-own-7-5
+Tests: spec-own-7-1, spec-own-7-2, spec-own-7-3, spec-own-7-4, spec-own-7-5, spec-own-7-6, spec-own-7-7
 Code: conforms 2026-11-23
 
 A fully applied manifold takes a parameter by value instead of by
@@ -150,8 +189,8 @@ nothing copies nothing, and a copy happens only where the caller still
 needs its value. In C++ the forms are overloads of one name, `const T&` and
 `T&&`, so the call's arguments select the form; the second moves each such
 parameter into a local when it starts, so what it does not keep is
-released when it returns. A scalar or function-valued parameter has one
-form. A field of a C++ `data` arm is taken only from a value the manifold
+released when it returns. A parameter whose copy costs nothing (in C++ a
+scalar or the unit) or that is function-valued has one form. A field of a C++ `data` arm is taken only from a value the manifold
 the take is in owns, and only as CPP-6 allows. A closure's first form takes
 its parameters by reference, since its signature is shared by every caller;
 the step of a fold that captures nothing is the exception, taking its
@@ -171,6 +210,16 @@ a position at which every call passes a parameter its caller takes by
 reference in every form (a captured value, or one it neither keeps nor
 gives on) is not one of the form's. The analyses of OWN-5, OWN-8 and OWN-10
 see only the second forms of the paragraphs above.
+
+In C++ (amended 2026-12-11, tentative), g++ selects a call's form by
+overload resolution, and the form the compiler records for the call
+predicts that choice: a call recorded by value may take the by-value form,
+and a call recorded by reference takes the by-reference form. The
+prediction records an argument as not movable only where it is certainly
+an lvalue, so it errs only toward by value; where it errs, the moves it
+keeps are casts that the by-reference overload binds as references, and
+nothing more is copied. `MORLOC_TEST_CPP_FORM_PROBE` checks each call
+recorded by reference against g++'s choice.
 
 ### OWN-8 A function that returns what it was lent returns it lent
 Intent: open
@@ -203,7 +252,8 @@ function takes or may take by value), captured or bound by another let.
 Such a let is a read of every local it may be lent from wherever it is
 read (OWN-2), so no such local moves while the let is read, a part of the
 let is a reference, not a take (OWN-5), and no part of such a local is
-taken in the manifold the let is in. Any other call takes the result
+taken in the manifold the let is in. The call takes the by-reference form
+(OWN-7), even when the let is never read. Any other call takes the result
 owned, copying a lent result only, as the by-reference form copied it
 before. MORLOC_TEST_MOVES=off builds without this form.
 
@@ -249,33 +299,42 @@ same language as the let and the conditional:
   the value, runs before that let (OWN-2).
 EVAL-3 holds: each copy of the reader runs on its own path.
 
-### OWN-11 A constructor built only to be matched is never built
+### OWN-11 A constructor or list literal built only to be matched is never built
 Intent: proposed
-Tests: spec-own-11-1
-Code: conforms 2026-11-22
+Tests: spec-own-11-1, spec-own-11-2
+Code: conforms 2026-12-12
 
-A constructor literal that a match reads gives no value two owners. The
-pool tree is rewritten before code generation, in the language of the
-literal, the match and the helper:
+A constructor or list literal that a match reads gives no value two
+owners. The pool tree is rewritten before code generation, in the language
+of the literal, the match and the helper:
 - a tag test or field read of a constructor literal, or of a let bound to
   one (directly or through another let naming it), is the answer it must
   give, and a conditional on a known answer is the arm it chooses. The
   fields of a let-bound literal that are not variables or scalar literals
-  are bound to lets of their own where the literal was (EVAL-1, EVAL-3), so
-  each is computed once and a field nothing reads is computed as it was
-  when the literal was built (EVAL-5 is open); the literal's let goes once
-  nothing reads it. A guard of the chosen arm
-  runs; a nested pattern the literal does not settle keeps its tag test;
-  a match on a let read otherwise has only its tag tests answered;
-- a call of a self-recursive helper that passes such a literal at a
+  are bound to lets of their own where the literal was (EVAL-1, EVAL-3),
+  so each is computed once and a field nothing reads is still computed
+  where the literal was (EVAL-5 is open for this case), unlike a list
+  element below; the literal's let goes once nothing reads it. A guard of
+  the chosen arm runs; a nested pattern the literal does not settle keeps
+  its tag test; a match on a let read otherwise has only its tag tests
+  answered;
+- a list literal is read the same way (ruled 2026-12-11): a length test of
+  one, or of a let bound to one, is its answer, and a constant-index read
+  within its length is that element. Its elements that are not variables
+  or scalar literals are bound to lets as a constructor's fields are, but
+  an element nothing reads is dropped unevaluated, a failure in it
+  included (EVAL-5, note of 2026-12-11). An index past its end is not
+  rewritten, so it fails as it did; a let read otherwise has only its
+  length tests answered;
+- a call of a self-recursive helper that passes a constructor literal at a
   parameter the helper tag-tests calls a copy of the helper taking the
   literal's fields in that parameter's place, with the literal reduced in
   its body as above: one step, since the copy calls the helper. The copy
   keeps the helper's name and definition in a failure's trace (DIAG-5),
   and is not made where it would still hold the literal. No copy is made
   for a labeled call, a helper holding a label, a staged helper, a
-  mutually recursive one, a call in the helper itself, or a helper of
-  more than 64 nodes, and at most 16 per helper.
+  mutually recursive one, a call in the helper itself, or a helper of more
+  than 64 nodes, and at most 16 per helper.
 Effects are untouched: a suspension is not split and a forced effect is
 never moved.
 
@@ -290,8 +349,8 @@ it only where the local is named after the let, in the same step, or in a
 body that may run again; elsewhere it owns it, as a move there copies
 nothing. The arms may lend from more than one local. Nothing in the
 conditional keeps such a local or a part of one, no let in it takes a
-payload (OWN-5), and the let's type is not one a copy of costs nothing (a
-C++ scalar, CPP-1), a function or an optional. An arm lends a part only
+payload (OWN-5) whose copy costs something, and the let's type is not one a copy of costs nothing (in
+C++ a scalar, CPP-1, or the unit), a function or an optional. An arm lends a part only
 where the member binds it as a reference into the local, in C++ through
 `mlc::place`; any other arm is owned. Besides the reads OWN-8 lists, the
 let may be the argument an OWN-8 manifold may lend its result from, when
@@ -301,6 +360,18 @@ the manifold the let is in no part of one is taken (OWN-5), as for an
 OWN-8 let, and in Rust a part of one is bound by reference. A let that
 binds such a conditional only to return it is that conditional.
 MORLOC_TEST_MOVES=off builds without this form.
+
+### OWN-12 A segment's root borrows what it is given
+Intent: proposed
+Tests: spec-own-12-1
+Code: conforms 2026-12-10
+
+The root of a segment, the manifold its dispatcher calls, holds each native
+parameter as the dispatcher lends it, as a first form holds a parameter it
+takes by reference (OWN-7): the dispatcher owns the value and releases it
+after the root returns, so no read in the root moves it, and a sink that
+keeps it copies it. A value the root deserializes itself is its own, and
+OWN-2 moves it as any local.
 
 ## Copies these items leave
 

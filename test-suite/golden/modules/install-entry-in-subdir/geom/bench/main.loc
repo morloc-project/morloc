@@ -1,0 +1,9 @@
+-- `morloc make --install` of an entry file below its package's root
+-- installs the package's root, where the program's sources are, with the
+-- entry at its position in it (MOD-23).
+module (bench)
+
+import local/geom (twice)
+
+bench :: Int -> Int
+bench x = twice x

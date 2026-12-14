@@ -1,4 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE ScopedTypeVariables #-}
 
 {- |
 Module      : Subcommands
@@ -57,6 +58,8 @@ import qualified Morloc.Frontend.API as F
 import Morloc.Module (OverwriteProtocol (..), findMainLocFile)
 import qualified Morloc.Module as Mod
 import qualified Morloc.Monad as MM
+import qualified Morloc.CodeGenerator.Stubs as Stubs
+import qualified Morloc.Language as ML
 import qualified Morloc.System as MS
 import Morloc.Namespace.Expr
 import Morloc.Namespace.Prim
@@ -64,7 +67,7 @@ import Morloc.Namespace.State
 import Morloc.Namespace.Type
 import qualified Morloc.ProgramBuilder.Build as Build
 import qualified Morloc.ProgramBuilder.Install as Install
-import Morloc.ProgramBuilder.Paths (installedManifestPath, buildDirName)
+import Morloc.ProgramBuilder.Paths (installedManifestPath, installedProgramDir, buildDirName)
 import Morloc.Typecheck.Internal (prettySignature, prettyTypeU)
 import System.Directory
   ( createDirectoryIfMissing
@@ -116,6 +119,7 @@ runMorloc args = do
     (CmdVersions g) -> cmdVersions g
     (CmdLibrary g) -> cmdLibrary g config buildConfig
     (CmdTypes g) -> cmdTypes g config buildConfig
+    (CmdStubs g) -> cmdStubs g config buildConfig
   case runPassed of
     True -> exitSuccess
     False -> exitFailure
@@ -137,6 +141,7 @@ getConfig (CmdEnvspec g) = getConfig' (envspecConfig g) (envspecVanilla g)
 getConfig (CmdVersions _) = getConfig' "" False
 getConfig (CmdLibrary _) = getConfig' "" False
 getConfig (CmdTypes g) = getConfig' (typesConfig g) (typesVanilla g)
+getConfig (CmdStubs g) = getConfig' (stubsConfig g) (stubsVanilla g)
 
 getConfig' :: String -> Bool -> IO Config.Config
 getConfig' _ True = Config.loadMorlocConfig Nothing
@@ -159,6 +164,7 @@ getVerbosity (CmdEnvspec _) = 0
 getVerbosity (CmdVersions _) = 0
 getVerbosity (CmdLibrary _) = 0
 getVerbosity (CmdTypes g) = typesVerbose g
+getVerbosity (CmdStubs g) = stubsVerbose g
 
 readScript :: Bool -> String -> IO (Maybe Path, Code)
 readScript True code = return (Nothing, Code (MT.pack code))
@@ -222,8 +228,10 @@ buildInstalledModules args verbosity conf buildConfig installed = do
       mainFile <- findMainLocFile moduleDir name
       case mainFile of
         Nothing -> do
-          putStrLn $ "Warning: no main.loc found for '" <> name <> "', skipping build"
-          return True
+          hPutStrLn stderr $
+            "error: cannot build '" <> name <> "': its installed directory " <> moduleDir
+              <> " holds no entry file (main.loc or " <> name <> ".loc); reinstall it with --force"
+          return False
         Just locFile -> do
           origDir <- getCurrentDirectory
           configArgs <- case installConfig args of
@@ -290,6 +298,7 @@ data MakeOptions = MakeOptions
   , moBuildParentDir :: Maybe Path
   , moOffline :: Bool
   , moRebuild :: Maybe RebuildRecipe
+  , moWorkspace :: Maybe String
   }
 
 -- | Safe defaults for paths that re-enter the make pipeline without the full
@@ -310,6 +319,7 @@ defaultMakeOptions =
     , moBuildParentDir = Nothing
     , moOffline = False
     , moRebuild = Nothing
+    , moWorkspace = Nothing
     }
 
 -- | Resolve build parameters by layering, lowest to highest: the build
@@ -349,6 +359,7 @@ applyMakeOptions mopts s =
     -- applyMakeOptions runs only on build paths (make / make --install /
     -- install --build); auto-install defaults on there unless --offline.
     , stateAutoInstall = not (moOffline mopts)
+    , stateWorkspaceChoice = Mod.parseWorkspaceChoice . Just <$> moWorkspace mopts
     }
 
 -- | Compile a morloc program and optionally install it.
@@ -365,16 +376,6 @@ makeAndInstall path outfile code extraIncludes verbosity config buildConfig forc
   if passed
     then do
       let (_, finalState) = result
-          -- Merge include fields from all loaded packages.
-          -- Nothing = include everything (default mode).
-          -- Just [...] = strict allowlist mode.
-          pkgIncludes = map packageInclude (statePackageMeta finalState)
-          mergedIncludes
-            | not (null extraIncludes) =
-                -- CLI --include flags force strict mode
-                Just (concatMap (fromMaybe []) pkgIncludes ++ extraIncludes)
-            | all (== Nothing) pkgIncludes = Nothing
-            | otherwise = Just (concatMap (fromMaybe []) pkgIncludes)
           allSources = concat (GMap.elems (stateSources finalState))
           directSourcePaths = [ p | Source{srcPath = Just p} <- allSources ]
       -- The install ROOT (exe/<key>): its basename is the program name, and
@@ -384,14 +385,24 @@ makeAndInstall path outfile code extraIncludes verbosity config buildConfig forc
           putStrLn "Error: install directory was not set during compilation"
           return False
         Just installDir -> do
+          -- The program's root: its package's root when the entry lies in a
+          -- package (MOD-23), else the entry's directory.
           let installName = takeFileName installDir
-              packageRoot = case fmap takeDirectory path of
-                Just ""  -> "."
-                Just d   -> d
-                Nothing  -> "."
+              packageRoot = case stateProjectRoot finalState of
+                Just d | not (null d) -> d
+                _ -> "."
           -- Atomic install: clean up installDir on any failure so the user
           -- is not left with partial state requiring --force on retry.
           installResult <- try (do
+            -- Only the program's own package.yaml names what of its root is
+            -- mirrored; an imported package's patterns name its own files.
+            -- Nothing = include everything; Just [...] = strict allowlist,
+            -- which CLI --include flags force.
+            ownInclude <- ownPackageInclude packageRoot
+            let mergedIncludes
+                  | not (null extraIncludes) = Just (fromMaybe [] ownInclude ++ extraIncludes)
+                  | otherwise = ownInclude
+            Install.validateSourcesInRoot packageRoot directSourcePaths
             -- Only validate coverage in strict mode (explicit include patterns)
             case mergedIncludes of
               Just pats -> do
@@ -411,6 +422,15 @@ makeAndInstall path outfile code extraIncludes verbosity config buildConfig forc
               hPutStrLn stderr $ show e
               return False
     else return False
+
+-- | The @include@ list of the package.yaml in a program's root, if any.
+ownPackageInclude :: FilePath -> IO (Maybe [T.Text])
+ownPackageInclude root = do
+  let f = root </> "package.yaml"
+  exists <- doesFileExist f
+  if not exists
+    then return Nothing
+    else Mod.readPackageYamlIO f >>= either (ioError . userError . MT.unpack . render) (return . packageInclude)
 
 -- | build a Morloc program, generating the nexus and pool files
 cmdMake :: MakeCommand -> Int -> Config.Config -> BuildConfig -> IO Bool
@@ -479,6 +499,7 @@ cmdMakeWith args verbosity config buildConfig path code progKey = do
               , moBuildParentDir = makeBuildDir args
               , moOffline = makeOffline args
               , moRebuild = recipe
+              , moWorkspace = makeWorkspace args
               }
       if makeInstall args
         then
@@ -569,18 +590,16 @@ cmdEval args verbosity config buildConfig = do
         else
           if isSave
             then do
+              -- An expression has no package of its own, so no package's
+              -- include patterns apply to what is mirrored.
               let (_, finalState) = result
-                  pkgIncludes = map packageInclude (statePackageMeta finalState)
-                  mergedIncludes
-                    | all (== Nothing) pkgIncludes = Nothing
-                    | otherwise = Just (concatMap (fromMaybe []) pkgIncludes)
               case stateBuildRoot finalState of
                 Nothing -> do
                   putStrLn "Error: install directory was not set during compilation"
                   return False
                 Just installDir -> do
                   evalInstallResult <- try (do
-                    Install.installProgram (Config.configHome config) installDir saveName tmpDir mergedIncludes True
+                    Install.installProgram (Config.configHome config) installDir saveName tmpDir Nothing True
                     writeEvalMeta (Config.fdbDir config) saveName rawExpr
                     ) :: IO (Either SomeException ())
                   case evalInstallResult of
@@ -633,16 +652,9 @@ writeEvalMeta fdbDir name expr = do
   now <- getCurrentTime
   let metaPath = fdbDir </> name ++ ".eval-meta"
       timestamp = formatTime defaultTimeLocale "%Y-%m-%dT%H:%M:%SZ" now
-      json = "{\"expression\":" ++ jsonEscape expr ++ ",\"timestamp\":\"" ++ timestamp ++ "\"}"
+      json = jsonObj [("expression", jsonStr (T.pack expr)), ("timestamp", jsonStr (T.pack timestamp))]
   createDirectoryIfMissing True fdbDir
-  writeFile metaPath json
-  where
-    jsonEscape s = "\"" ++ concatMap escChar s ++ "\""
-    escChar '"' = "\\\""
-    escChar '\\' = "\\\\"
-    escChar '\n' = "\\n"
-    escChar '\t' = "\\t"
-    escChar c = [c]
+  BS.writeFile metaPath (TE.encodeUtf8 json)
 
 -- | Preprocess eval input: replace top-level semicolons with newlines.
 -- Semicolons inside explicit brace blocks (depth > 0) are preserved.
@@ -688,6 +700,7 @@ cmdTypecheck args _ config buildConfig = do
               -- tree; a typecheck never builds, so the tree is discarded
               -- whether or not the check passed.
               ( do
+                  chooseWorkspace (typecheckWorkspace args)
                   MM.modify (\st -> st {statePlacement = Just []})
                   pools <- Build.withStagingCleanup (M.typecheck path code >>= (generatePools . snd))
                   Build.discardStagingDir
@@ -704,11 +717,15 @@ cmdTypecheck args _ config buildConfig = do
               verbosity
               config
               buildConfig
-              (M.typecheckFrontend path code)
+              (chooseWorkspace (typecheckWorkspace args) >> M.typecheckFrontend path code)
               >>= reportWarnings
               |>> writeFrontendTypecheckOutput verbosity
           putDoc (result <> "\n")
           return passed
+
+-- | The workspace a --workspace value chooses (PKG-20).
+chooseWorkspace :: Maybe String -> MorlocMonad ()
+chooseWorkspace w = MM.modify (\st -> st {stateWorkspaceChoice = Mod.parseWorkspaceChoice . Just <$> w})
 
 reportWarnings :: ((a, [MT.Text]), MorlocState) -> IO ((a, [MT.Text]), MorlocState)
 reportWarnings r@((_, msgs), _) = MM.printWarnings msgs >> return r
@@ -752,7 +769,7 @@ cmdDump :: DumpCommand -> Int -> Config.Config -> BuildConfig -> IO Bool
 cmdDump args _ config buildConfig = do
   (path, code) <- readScript (dumpExpression args) (dumpScript args)
   let verbosity = dumpVerbose args
-  ((x, msgs), st) <- MM.runMorlocMonad Nothing verbosity config buildConfig (F.parse path code)
+  ((x, msgs), st) <- MM.runMorlocMonad Nothing verbosity config buildConfig (chooseWorkspace (dumpWorkspace args) >> F.parse path code)
   MM.printWarnings msgs
   case x of
     (Left e) -> do
@@ -801,11 +818,99 @@ cmdLangSupport _ =
 -- | Write a program's generated type definitions under a directory, one
 -- subdirectory per language, for programs outside morloc (GEN-13). The Rust
 -- subdirectory is a crate of its own.
+-- | Write a stub for each source file the program's build would require and
+-- that does not exist (SRC-10). A file is never overwritten, and only files
+-- under the program's directory or a workspace working tree are written.
+cmdStubs :: StubsCommand -> Config.Config -> BuildConfig -> IO Bool
+cmdStubs args config buildConfig = do
+  (path, code) <- readScript False (stubsScript args)
+  printTarget <- traverse MS.canonicalizePath (stubsPrint args)
+  progRoot <- MS.canonicalizePath (maybe "." MS.takeDirectory path)
+  r@((result, _), st) <-
+    MM.runMorlocMonad Nothing (stubsVerbose args) config buildConfig $ do
+      chooseWorkspace (stubsWorkspace args)
+      MM.modify (\s -> s {stateStubs = Just defaultValue {stubForce = printTarget, stubForceAll = isJust (stubsOut args), stubRoots = [progRoot]}})
+      _ <- M.emitPoolScripts translator path code
+      unusedMissingSources
+  case (result, stateStubs st) of
+    (Right unused, Just stubs) -> do
+      progDir <- MS.canonicalizePath (maybe "." MS.takeDirectory path)
+      let langOk f = maybe True (== MT.unpack (ML.langName (stubLang f))) (stubsLang args)
+          files = [(p, f) | (p, f) <- Map.toList (stubFiles stubs), langOk f]
+      absFiles <- mapM (\(p, f) -> (\a -> (a, f)) <$> MS.canonicalizePath p) files
+      ok <- case printTarget of
+        Just target -> case lookup target absFiles of
+          Just f -> TIO.putStr (stubText f) >> return True
+          Nothing -> do
+            hPutStrLn stderr $ "Error: '" <> maybe "" id (stubsPrint args) <> "' is not a source file of this program in a language morloc writes stubs for"
+            return False
+        Nothing -> writeStubFiles args progDir (stateWorkspace st) (map wtRoot (Map.elems (stateWorkingSet st))) absFiles
+      when (printTarget == Nothing) $ do
+        mapM_ (\n -> TIO.hPutStrLn stderr ("note: " <> n)) (stubNotes stubs)
+        mapM_ (\n -> TIO.hPutStrLn stderr ("note: " <> n)) unused
+        let written = Set.fromList (Map.keys (stubFiles stubs))
+        let unstubbed = [p | p <- Set.toList (stubMissing stubs), Set.notMember p written]
+        mapM_
+          (\p -> hPutStrLn stderr ("note: " <> p <> ": missing, but no source in it has a signature, or its language has no stubs; no stub"))
+          unstubbed
+        when (null files && null unstubbed && null unused) $
+          hPutStrLn stderr "No stubs to write: every source file this program's build uses exists."
+      (&&) ok <$> MM.writeMorlocReturn r
+    _ -> MM.writeMorlocReturn r
+
+-- | The missing source files of the program that its build does not use,
+-- which get no stub.
+unusedMissingSources :: MorlocMonad [MT.Text]
+unusedMissingSources = do
+  sigs <- Stubs.sourceSignatures
+  recorded <- maybe Set.empty stubMissing <$> MM.gets stateStubs
+  let paths = Set.toList . Set.fromList $
+        [ p
+        | s <- sigs
+        , let src = Stubs.ssSource s
+        , Just p <- [MS.normalise <$> srcPath src]
+        , not (null (MS.takeExtension p))
+        , Set.notMember p recorded
+        ]
+  missing <- filterM (fmap not . liftIO . MS.doesPathExist) paths
+  return [MT.pack p <> ": missing, but not used by this program; no stub" | p <- missing]
+
+-- | Write the stubs, or list them under --dry-run, never over a file.
+writeStubFiles :: StubsCommand -> FilePath -> Maybe FilePath -> [FilePath] -> [(FilePath, StubFile)] -> IO Bool
+writeStubFiles args progDir workspace trees files = do
+  let root = maybe progDir id workspace
+      under dir p = MS.makeRelative dir p /= p || dir == p
+      writable p = any (`under` p) (progDir : trees)
+      dest p = case stubsOut args of
+        Nothing -> Right p
+        Just out
+          | under root p -> Right (out MS.</> MS.makeRelative root p)
+          | otherwise -> Left ("lies outside the program's root " <> root)
+      planned = [(p, f, if writable p then dest p else Left "lies outside the program's directory and its workspace") | (p, f) <- files]
+      counts = Map.fromListWith (+) [(d, 1 :: Int) | (_, _, Right d) <- planned]
+  results <- forM planned $ \(p, f, d) -> case d of
+    Left why -> hPutStrLn stderr ("skipped " <> p <> ": " <> why) >> return False
+    Right d'
+      | Map.findWithDefault 0 d' counts > 1 -> hPutStrLn stderr ("skipped " <> p <> ": another stub would be written to " <> d') >> return False
+      | otherwise -> do
+          exists <- MS.doesPathExist d'
+          if exists
+            then hPutStrLn stderr ("skipped " <> d' <> ": the file exists") >> return True
+            else
+              if stubsDryRun args
+                then putStrLn ("would write " <> d') >> return True
+                else do
+                  MS.createDirectoryIfMissing True (MS.takeDirectory d')
+                  TIO.writeFile d' (stubText f)
+                  putStrLn ("wrote " <> d')
+                  return True
+  return (and results)
+
 cmdTypes :: TypesCommand -> Config.Config -> BuildConfig -> IO Bool
 cmdTypes args config buildConfig = do
   (path, code) <- readScript False (typesScript args)
   r@((result, _), _) <-
-    MM.runMorlocMonad Nothing (typesVerbose args) config buildConfig (M.emitPoolScripts translator path code)
+    MM.runMorlocMonad Nothing (typesVerbose args) config buildConfig (chooseWorkspace (typesWorkspace args) >> M.emitPoolScripts translator path code)
   case result of
     Left _ -> MM.writeMorlocReturn r
     Right pools -> do
@@ -1166,22 +1271,29 @@ extractTypeSignatures path = do
 
 loadModuleManifests :: FilePath -> IO [ModuleManifest]
 loadModuleManifests fdbDir = do
-  result <- try (listDirectory fdbDir) :: IO (Either SomeException [FilePath])
-  case result of
-    Left _ -> return []
+  (ms, bad) <- readModuleManifests fdbDir
+  forM_ bad $ \(f, e) -> hPutStrLn stderr $ "warning: cannot read " <> f <> " (" <> e <> "); the modules it records are not listed"
+  return ms
+
+-- | The fdb module records that decode, and the paths that cannot be read
+-- (a record, or the fdb directory itself), with why. A missing fdb
+-- directory holds no records.
+readModuleManifests :: FilePath -> IO ([ModuleManifest], [(FilePath, String)])
+readModuleManifests fdbDir = do
+  exists <- doesDirectoryExist fdbDir
+  listed <- if exists then try (listDirectory fdbDir) else return (Right [])
+  case listed of
+    Left (e :: SomeException) -> return ([], [(fdbDir, show e)])
     Right entries -> do
-      let moduleFiles = filter (".module" `isSuffixOf`) entries
-      catMaybes
-        <$> mapM
-          ( \f -> do
-              r <- try (BL.readFile (fdbDir </> f)) :: IO (Either SomeException BL.ByteString)
-              case r of
-                Left _ -> return Nothing
-                Right bs -> case JSON.eitherDecode bs of
-                  Right m -> return (Just m)
-                  Left _ -> return Nothing
-          )
-          moduleFiles
+      results <- mapM readRecord (sort (filter (".module" `isSuffixOf`) entries))
+      return ([m | Right m <- results], [b | Left b <- results])
+  where
+    readRecord f = do
+      let path = fdbDir </> f
+      r <- try (BL.readFile path) :: IO (Either SomeException BL.ByteString)
+      return $ case r of
+        Left e -> Left (path, show e)
+        Right bs -> either (Left . (,) path) Right (JSON.eitherDecode bs)
 
 -- | After a forced install, rebuild every installed program whose sourced
 -- files no longer hold what it was built from, since such a program refuses
@@ -1190,8 +1302,14 @@ loadModuleManifests fdbDir = do
 rebuildStalePrograms :: Bool -> FilePath -> IO Bool
 rebuildStalePrograms listOnly exeDir = do
   stale <- findStalePrograms exeDir
-  and <$> mapM rebuildOne stale
+  and <$> mapM (either unreadable rebuildOne) stale
   where
+    unreadable what = do
+      hPutStrLn stderr $
+        "warning: cannot read " <> what
+          <> ", so it cannot be checked for changed sources; rebuild it with `morloc make --install --force`"
+      return True
+
     rebuildOne (name, changed, recipe) = do
       let what = "Installed program '" <> name <> "' sources files that changed (" <> intercalate ", " changed <> ")"
       case (listOnly, recipe) of
@@ -1225,24 +1343,31 @@ rebuildStalePrograms listOnly exeDir = do
           return False
 
 -- | Installed programs, by name, whose recorded sourced files are missing or
--- changed, with those files and the recipe that repeats their build.
-findStalePrograms :: FilePath -> IO [(String, [FilePath], Maybe RebuildRecipe)]
+-- changed, with those files and the recipe that repeats their build; and,
+-- as Left, what cannot be read (a manifest, or the exe directory), with why.
+findStalePrograms :: FilePath -> IO [Either String (String, [FilePath], Maybe RebuildRecipe)]
 findStalePrograms exeDir = do
-  result <- try (listDirectory exeDir) :: IO (Either SomeException [FilePath])
-  catMaybes <$> mapM check (sort (either (const []) id result))
+  exists <- doesDirectoryExist exeDir
+  listed <- if exists then try (listDirectory exeDir) else return (Right [])
+  case listed of
+    Left (e :: SomeException) -> return [Left ("the installed program directory " <> exeDir <> " (" <> show e <> ")")]
+    Right names -> catMaybes <$> mapM check (sort names)
   where
     check name = do
       let manifestPath = installedManifestPath (exeDir </> name)
       exists <- doesFileExist manifestPath
-      parsed <- if exists then JSON.decode <$> BL.readFile manifestPath else return Nothing
-      case parsed of
-        Nothing -> return Nothing
-        Just v -> do
-          changed <- filterM isChanged (fromMaybe [] (JSONT.parseMaybe manifestSources v))
-          return $
-            if null changed
-              then Nothing
-              else Just (name, map fst changed, JSONT.parseMaybe manifestRebuild v)
+      if not exists
+        then return Nothing
+        else do
+          bytes <- try (BL.readFile manifestPath) :: IO (Either SomeException BL.ByteString)
+          case either (Left . show) Right bytes >>= JSON.eitherDecode >>= JSONT.parseEither (\v -> (,) v <$> manifestSources v) of
+            Left e -> return (Just (Left ("the manifest of installed program '" <> name <> "' (" <> manifestPath <> ": " <> e <> ")")))
+            Right (v, sources) -> do
+              changed <- filterM isChanged sources
+              return $
+                if null changed
+                  then Nothing
+                  else Just (Right (name, map fst changed, JSONT.parseMaybe manifestRebuild v))
 
     isChanged (path, hash) = do
       exists <- doesFileExist path
@@ -1370,7 +1495,7 @@ uninstallOne config fdbDir _ binDir exeDir dryRun skipDepCheck kind name = do
   let moduleDir = maybe "" (Mod.moduleInstallDir config) mayMid
   -- A program is identified by its exe/<name>/ build directory (which
   -- holds manifest.json), not an fdb entry.
-  exeDirPath <- findExeDir exeDir name
+  exeDirPath <- installedProgramDir exeDir name
   let hasProgram = maybe False (const True) exeDirPath
 
   let removeModule = (hasModule || hasModuleDir) && kind /= Just ListPrograms
@@ -1429,37 +1554,13 @@ uninstallOne config fdbDir _ binDir exeDir dryRun skipDepCheck kind name = do
 
       return (removeModule || removeProgram)
 
--- | Find the exe directory for a program
-findExeDir :: FilePath -> String -> IO (Maybe FilePath)
-findExeDir exeDir name = do
-  exists <- doesDirectoryExist exeDir
-  if not exists
-    then return Nothing
-    else do
-      entries <- listDirectory exeDir
-      -- Look for name or name-<hash>
-      let matches = filter (\e -> e == name || (name ++ "-") `isPrefixOf'` e) entries
-      case matches of
-        (m : _) -> return (Just (exeDir </> m))
-        [] -> return Nothing
-  where
-    isPrefixOf' prefix str = take (length prefix) str == prefix
-
 -- | Check if any other modules depend on the one being uninstalled
 checkReverseDeps :: FilePath -> String -> IO ()
 checkReverseDeps fdbDir name = do
-  result <- try (listDirectory fdbDir) :: IO (Either SomeException [FilePath])
-  case result of
-    Left _ -> return ()
-    Right entries -> do
-      let moduleFiles = filter (".module" `isSuffixOf`) entries
-          nameT = T.pack name
-      forM_ moduleFiles $ \f -> do
-        r <- try (BL.readFile (fdbDir </> f)) :: IO (Either SomeException BL.ByteString)
-        case r of
-          Left _ -> return ()
-          Right bs -> case JSON.eitherDecode bs :: Either String ModuleManifest of
-            Right m
-              | nameT `elem` mmMorlocDeps m && mmName m /= nameT ->
-                  putStrLn $ "Warning: module '" <> T.unpack (mmName m) <> "' depends on '" <> name <> "'"
-            _ -> return ()
+  (ms, bad) <- readModuleManifests fdbDir
+  let nameT = T.pack name
+  forM_ ms $ \m ->
+    when (nameT `elem` mmMorlocDeps m && mmName m /= nameT) $
+      putStrLn $ "Warning: module '" <> T.unpack (mmName m) <> "' depends on '" <> name <> "'"
+  forM_ bad $ \(f, e) ->
+    hPutStrLn stderr $ "warning: cannot read " <> f <> " (" <> e <> "); cannot tell whether what it records depends on '" <> name <> "'"

@@ -6,6 +6,7 @@ module ArgsBoundTests (argsBoundTests) where
 
 import Morloc.CodeGenerator.Grammars.Common (serialManifoldArgsBound)
 import Morloc.CodeGenerator.Namespace
+import Morloc.CodeGenerator.LetSyntax
 import Morloc.Language (makeLang)
 import Morloc.Namespace.Prim
 import Test.Tasty (TestTree, testGroup)
@@ -24,7 +25,7 @@ argsBoundTests =
     , testCase "a serial let's right-hand side still sees the argument" $
         rhsTag (SerialLetS 1 (LetVarS t 1) (ReturnS (LetVarS t 1))) @?= Just True
     , testCase "a native let of the argument's index does not hide it" $
-        returned (NativeLetS 1 (IntN (FV (TV "Int") (CV "int")) 0) (ReturnS (LetVarS t 1))) @?= Just (True, 1)
+        returned (nativeLetS 1 (IntN (FV (TV "Int") (CV "int")) 0) (ReturnS (LetVarS t 1))) @?= Just (True, 1)
     , testCase "a nested manifold is tagged by its own arguments" $
         returned (ReturnS (ManS (manifold [2] (ReturnS (LetVarS t 1))))) @?= Just (False, 1)
     ]

@@ -22,6 +22,7 @@ module main
   , streamStrs, returnStrs
   , streamPairs, returnPairs
   , streamEmpty, returnEmpty
+  , streamBytes, returnBytes
   )
 
 import root-py
@@ -63,3 +64,14 @@ streamEmpty = @stdout (\o -> do ())
 
 returnEmpty :: [Int]
 returnEmpty = []
+
+-- A stream of bytes is one byte list (CLI-21), so under -f jsonl it is one
+-- line, as the returned byte list is.
+streamBytes :: <IO> (Collect U8)
+streamBytes = @stdout (\o -> do
+  @write 0 o [104, 105]
+  @flush o
+  @write 0 o [33])
+
+returnBytes :: [U8]
+returnBytes = [104, 105, 33]

@@ -1,0 +1,21 @@
+-- A command argument of type <Lz> Int arrives as a plain value and is
+-- wrapped as a suspension wherever it is referenced, including under a
+-- data constructor and in a tuple.
+module main (viaCtor, viaTup)
+
+import root-py
+
+escapable effect Lz
+
+source Py from "lib.py" ("run_b" as runB, "run_t" as runT)
+
+data SBox = B (<Lz> Int) | E
+
+runB :: SBox -> Int
+runT :: (<Lz> Int, Int) -> Int
+
+viaCtor :: <Lz> Int -> Int
+viaCtor m = runB (B m)
+
+viaTup :: <Lz> Int -> Int
+viaTup m = runT (m, 1)

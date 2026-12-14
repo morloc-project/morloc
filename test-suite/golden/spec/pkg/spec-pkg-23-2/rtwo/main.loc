@@ -1,0 +1,10 @@
+module rtwo (go)
+
+import golden/rdup
+import other/rdup
+
+type Py => Int = "int"
+
+--' Return the number
+go :: Int -> Int
+go x = x

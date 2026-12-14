@@ -17,7 +17,8 @@ use std::ffi::{c_char, c_void, CString};
 use std::ptr;
 
 use morloc_runtime_types::cschema::CSchema;
-use morloc_runtime_types::schema::{parse_schema, Schema};
+use morloc_runtime_types::schema::SchemaRoot;
+use std::sync::Arc;
 
 use crate::process::take_c_errmsg;
 
@@ -53,20 +54,11 @@ impl Drop for LoadedPacket {
     }
 }
 
-/// Resolve a schema string (parse via `parse_schema`) and load the
-/// file at `path` into a typed morloc packet using the same FFI chain
-/// `run` uses. Returns the owned packet on success, or a stringified
-/// error message on failure.
-pub fn load_with_schema(path: &str, schema_str: &str) -> Result<LoadedPacket, String> {
-    let schema = parse_schema(schema_str)
-        .map_err(|e| format!("failed to parse schema '{}': {}", schema_str, e))?;
-    load_with_parsed_schema(path, schema)
-}
-
-/// Same as [`load_with_schema`], but accepts an already-parsed schema
-/// (avoids the round-trip when the caller already has one in hand).
-pub fn load_with_parsed_schema(path: &str, schema: Schema) -> Result<LoadedPacket, String> {
-    let c_schema = CSchema::from_rust(&schema);
+/// Load the file at `path` into a typed morloc packet of schema `root`
+/// using the same FFI chain `run` uses. Returns the owned packet on
+/// success, or a stringified error message on failure.
+pub fn load_with_root(path: &str, root: &Arc<SchemaRoot>) -> Result<LoadedPacket, String> {
+    let c_schema = CSchema::from_root(root);
     let path_c = CString::new(path)
         .map_err(|_| format!("path contains an interior NUL byte: '{}'", path))?;
 

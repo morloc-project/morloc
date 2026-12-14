@@ -36,6 +36,7 @@ module Morloc.CodeGenerator.Grammars.Translator.Imperative
 
     -- * Lowering: serialize/deserialize expansion
   , expandSerialize
+  , schemaIdOf
   , expandDeserialize
   , containsClosure
   , nativeToWire
@@ -57,23 +58,35 @@ module Morloc.CodeGenerator.Grammars.Translator.Imperative
 
     -- * Full lowering config
   , LowerConfig (..)
+  , ThunkCapture (..)
   , FoldFn (..)
   , infixOperator
   , LoopResult (..)
+  , LoopLocal (..)
   , ArgSite (..)
   , IOwnership (..)
   , FieldRead (..)
 
     -- * Ownership of a projected value
-  , consumableProjectionLets
+  , ProjectionTakes (..)
+  , projectionTakes
+  , ptFinalTakes
   , armIndex
   , markLastReads
   , markLastReadsWith
   , markLastReadsSeeded
-  , lastBuilds
+  , MarkEnv (..)
+  , markEnv
+  , argReadsOf
+  , namesOf
+  , stepReads
   , markLastReadsInBody
   , markLastReadsInNative
   , namedIn
+  , moveWalk
+  , TakenPart (..)
+  , takenPartOf
+  , refersInto
   , loopBorrowLocals
   , loopBorrowLocalsExcept
   , ownedPartLets
@@ -87,15 +100,26 @@ module Morloc.CodeGenerator.Grammars.Translator.Imperative
   , varIndex
   , consumedParams
   , nativeManifoldsUnder
+  , contextTransfers
+  , zipModes
+  , argBaseRead
   , RNode (..)
   , rnodeChildren
+  , heldBlocks
   , namesIn
   , rnodeLet
+  , freshIndexAfter
   , rnodeNames
   , rnodeBinds
   , aliasChain
+  , readCounts
   , isLastRead
-  , isBorrowableProjection
+  , takenSubject
+  , projectionRead
+  , serialReadOf
+  , serialReturnsLocal
+  , nativeReturnsLocal
+  , readTransfer
   , borrowableRoot
   , nativeArgTypeF
 
@@ -117,9 +141,7 @@ import Data.Foldable (toList)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Text (Text)
 import Data.Tuple (swap)
-import Data.Char (isAlpha, isAlphaNum)
 import qualified Data.Text as T
-import Data.Word (Word8)
 import qualified Morloc.BaseTypes as BT
 import Morloc.CodeGenerator.Grammars.Common
   ( Chain (..)
@@ -135,19 +157,25 @@ import Morloc.CodeGenerator.Grammars.Common
   , extractRemoteDispatch
   , helperNamer
   , isForeignCalleeForm
-  , manNamer
   , mergePoolDocs
+  , setPoolExpr
+  , clearDerived
   , nvarNamer
   , provideClosure
-  , serialClosuresOf
+  , hasClosure
   , StageEntry (..)
   , svarNamer
   )
 import Morloc.CodeGenerator.LogTemplate (RenderedTemplate (..))
 import Morloc.CodeGenerator.Namespace
-import Morloc.CodeGenerator.Serial (isSerializable, serialAstHasString, serialAstToSchema, serialAstToNativeType)
+import Morloc.CodeGenerator.LetSyntax
+import Morloc.CodeGenerator.Projection
+import Morloc.CodeGenerator.RNode
+import Morloc.CodeGenerator.SegmentShape (Segment, segmentBody)
+import Morloc.CodeGenerator.Serial (closeClosures, isSerializable, serialAstHasString, serialAstToNativeType, wireSchemaOf)
 import Morloc.Data.Doc
-import Morloc.Monad (IndexState)
+import Morloc.Monad (IndexState, compilerBugMsg)
+import GHC.Stack (HasCallStack, callStack)
 
 -- Statements
 data IStmt
@@ -384,7 +412,9 @@ data IProgram = IProgram
   , ipManifolds :: [Text]
   , ipLocalDispatch :: [DispatchEntry]
   , ipRemoteDispatch :: [DispatchEntry]
-  , ipSchemaTable :: [Text]  -- ordered list of schema strings; index = schema ID
+  , ipSchemaTable :: [(Text, Maybe Text)]
+    -- ^ Each schema's hinted text and, where it differs, its hint-free
+    -- text; index = schema ID.
   , ipLogTemplates :: Map.Map Int RenderedTemplate
     -- ^ Per-labeled-midx pre-rendered log templates. See 'LogTemplate'.
   , ipClosureTable :: Map.Map Int ([Text], [Text], Text)
@@ -414,7 +444,7 @@ buildProgram ::
   [MDoc] ->  -- deferred user includes (py/r); empty for cpp/rust
   [MDoc] ->
   [SerialManifold] ->
-  [Text] ->
+  [(Text, Maybe Text)] ->
   Map.Map Int ([Text], [Text], Text) ->
   IProgram
 buildProgram labels templates sources includes manifolds es schemas closureTable =
@@ -456,7 +486,7 @@ buildProgramM ::
   [MDoc] ->  -- deferred user includes (empty for cpp/rust)
   [SerialManifold] ->
   (SerialManifold -> m MDoc) ->
-  m [Text] ->
+  m [(Text, Maybe Text)] ->
   Map.Map Int ([Text], [Text], Text) ->
   m IProgram
 buildProgramM labels templates sources includes es translateSeg getSchemas closureTable = do
@@ -549,6 +579,9 @@ data LowerConfig m = LowerConfig
   -- 'Owned'). Computed from the original IR so a use site can adapt it; monadic
   -- because a bound variable's ownership depends on the enclosing manifold's
   -- parameter conventions (tracked in member state).
+  , lcLendable :: NativeExpr -> Bool
+  -- ^ Whether a part, as this projection reads it, may be lent rather than
+  -- copied (OWN-6)
   , lcArgManifoldOwnership :: NativeManifold -> m IOwnership
   -- ^ The ownership of the value produced by a manifold used as an argument (a
   -- 'NativeArgManifold'). Always 'Owned' -- a manifold call materializes an owned
@@ -569,11 +602,6 @@ data LowerConfig m = LowerConfig
   -- value serialized, shown, hashed or saved). Default is identity; Rust
   -- dereferences a borrowed reference, so the sink reborrows the value rather
   -- than referencing the reference.
-  , lcWithCallerScope :: forall a. m a -> m a
-  -- ^ Run an action as if in the enclosing (caller) manifold's scope, so
-  -- 'lcOwnership' of a manifold-call argument (named by index-aliasing after the
-  -- caller's variables) reflects the caller rather than the callee being
-  -- rendered. Default is identity (only Rust distinguishes ownership).
   , lcVariantLit :: MDoc -> Text -> Int -> [MDoc] -> MDoc
   -- ^ Build a payload-bearing `data` value: the type's native spelling at
   -- this occurrence, the arm's name, its 0-based tag, and the rendered
@@ -586,10 +614,9 @@ data LowerConfig m = LowerConfig
   -- Each backend constructs one its own way -- a Rust or C++ enum arm takes
   -- its fields positionally, a Python dataclass is called by name, an R S3
   -- value is a classed list -- so there is no shared spelling to default to.
-  , lcEnumLit :: MDoc -> [Text] -> Text -> Int -> MDoc
+  , lcEnumLit :: MDoc -> EnumArms -> Text -> Int -> MDoc
   -- ^ Render a `data` constructor as a value in this language: the enum's
-  -- rendered type, every constructor in declaration order, the
-  -- constructor's own name, and its 0-based tag.
+  -- rendered type, its arms, the constructor's own name, and its wire tag.
   --
   -- All four are needed because the backends disagree about what an enum
   -- value IS. C++ and Rust name it (@DNA::A@). Python receives the tag as a
@@ -617,10 +644,14 @@ data LowerConfig m = LowerConfig
   -- Only ever emitted under a passing tag test, and unreachable from
   -- surface syntax -- a getter aimed at a `data` type is rejected, because
   -- which fields exist depends on the constructor.
-  , lcEnumTagTest :: MDoc -> [Text] -> Text -> Int -> MDoc -> MDoc
+  , lcEnumWireByte :: MDoc -> EnumArms -> MDoc -> MDoc
+  -- ^ The wire byte of an argument-free constructor's value
+  -- ('IntrWireByte'), as the language's U8: the enum's rendered type, its
+  -- arms, and the subject.
+  , lcEnumTagTest :: MDoc -> EnumArms -> Text -> Int -> MDoc -> MDoc
   -- ^ Test whether an argument-free constructor's value carries a given
-  -- tag ('IntrTagTest'): the enum's rendered type, every constructor
-  -- in declaration order, the constructor under test, its 0-based tag, and
+  -- tag ('IntrTagTest'): the enum's rendered type, its arms, the
+  -- constructor under test, its wire tag (an alphabet's symbol byte), and
   -- the subject.
   --
   -- Sibling of 'lcVariantTagTest', and takes the same arguments for the
@@ -686,47 +717,38 @@ data LowerConfig m = LowerConfig
   -- selector and the receiver. 'Nothing' renders it with 'lcEvalPattern'.
   , lcListConstructor :: TypeF -> FVar -> [ArgF] -> [MDoc] -> m MDoc
   -- ^ Build a list literal of the given type from rendered elements, each
-  -- kept ('lcKeepElem'). R needs FVar to choose c() vs list(). The arguments
+  -- kept ('lcMoveRead'). R needs FVar to choose c() vs list(). The arguments
   -- are the full applied list, kind arguments included.
   , lcTupleConstructor :: [MDoc] -> MDoc
   -- ^ Build a tuple literal from rendered elements.
   , lcRecordConstructor :: TypeF -> NamType -> FVar -> [ArgF] -> [(Key, MDoc)] -> m PoolDocs
   -- ^ Build a record literal. C++ needs type lookup + counter for temp var.
-  , lcKeepContextArg :: Int -> Int -> Int -> TypeF -> MDoc -> m MDoc
-  -- ^ Adapt context argument @j@, local @i@ of the given type, of a fully
-  -- applied call of native manifold @m@ (OWN-3, OWN-7).
-  , lcKeepCallArg :: Int -> Int -> NativeExpr -> MDoc -> m MDoc
-  -- ^ Adapt argument @j@ of a call of native manifold @m@, given its
-  -- original (OWN-7).
-  , lcTwinCall :: Int -> [IOwnership] -> m (Maybe MDoc)
-  -- ^ The name of manifold @m@'s by-value form, for a call whose arguments
-  -- have these ownerships, when the call uses it (OWN-7); Nothing calls the
-  -- manifold by its own name.
-  , lcLentCall :: Int -> Maybe MDoc -> MDoc -> m MDoc
-  -- ^ The value of a call of manifold @m@, given its by-value form's name
-  -- when the call uses it and the call: a member whose by-reference form
-  -- may return a lent result takes it owned here (OWN-8).
-  , lcBuildOwnership :: Int -> Int -> IOwnership -> m IOwnership
-  -- ^ The ownership of local @i@ as a context argument of a fully applied
-  -- call of manifold @m@, given its ownership as a read that is not its
-  -- last; a member may know the call is its last read (OWN-3).
-  , lcKeepSourcedArg :: NativeExpr -> MDoc -> m (Maybe MDoc)
-  -- ^ An argument of a sourced call, moved at its last read of an owned
-  -- value (OWN-2); Nothing where it is not.
+  , lcMoveRead :: Transfer -> MDoc -> Maybe MDoc
+  -- ^ A read rendered as given, where a sink keeps it: the moved read when
+  -- its decision moves it (OWN-2, OWN-3, OWN-7); Nothing where the member
+  -- renders it as it is.
+  , lcTwinCall :: Int -> [CallArg] -> m (Maybe MDoc)
+  -- ^ The name of manifold @m@'s by-value form, for a call with these
+  -- arguments, when the call uses it (OWN-7); Nothing calls the manifold by
+  -- its own name.
+  , lcFormProbe :: Int -> [CallArg] -> m ([MDoc] -> MDoc -> MDoc)
+  -- ^ A call of manifold @m@ with these arguments, given its printed
+  -- arguments and its text, as a test mode checks its form (OWN-7); the
+  -- text unchanged outside one.
+  , lcCallResult :: Int -> FormTag -> m ResultMode
+  -- ^ How form @tag@ of manifold @m@ returns its result (OWN-8)
+  , lcOwnLent :: MDoc -> MDoc
+  -- ^ A value lent or owned (OWN-8, OWN-10) read as an owned value
+  , lcContextOwnership :: TypeM -> Transfer -> IOwnership
+  -- ^ How a native context argument of a fully applied call is held, given
+  -- the decision the IR carries for it (OWN-3).
   , lcMoveWhereAccepted :: [MDoc] -> MDoc -> MDoc -> MDoc
   -- ^ A sourced call given the moved arguments where the callee accepts
   -- them, and the call with every argument as it is otherwise: the locals
   -- that move, the call with them moved, the call without.
-  , lcKeepClosureArg :: NativeExpr -> MDoc -> m (Maybe MDoc)
-  -- ^ An argument of a function value's call, moved at its last read of an
-  -- owned value (OWN-2); Nothing where it is not.
-  , lcKeepSlot :: [Int] -> NativeExpr -> MDoc -> m MDoc
-  -- ^ Adapt the value a native loop ends with, given the loop's carried
-  -- locals and the value's original (OWN-2).
-  , lcKeepElem :: NativeExpr -> MDoc -> m MDoc
-  -- ^ Adapt a tuple, record or constructor element, the value an optional
-  -- coercion wraps, or the value a let's right-hand side ends in, given its
-  -- original (OWN-2).
+  , lcKeepSlot :: Slots -> NativeExpr -> MDoc -> m MDoc
+  -- ^ Adapt the value a native loop ends with, given the loop's 'Slots'
+  -- and the value's original (OWN-2).
   , lcStoreField :: TypeF -> MDoc -> m MDoc
   -- ^ Adapt a value to its stored representation inside an aggregate (given the
   -- element/field type). Applied to record fields AND list/tuple elements.
@@ -763,11 +785,10 @@ data LowerConfig m = LowerConfig
   -- lcDebugWrap closes over its own manifold @(name, srcloc)@ lookup
   -- (from 'makeManifoldDebugInfoLookup') and bakes the strings into the
   -- codegen'd call so the runtime can render them next to @mid=@.
-  , lcMakeLet :: (Int -> MDoc) -> Int -> Maybe TypeF -> Maybe NativeExpr -> PoolDocs -> PoolDocs -> m PoolDocs
+  , lcMakeLet :: (Int -> MDoc) -> Int -> Maybe TypeF -> Maybe (NativeExpr, Bind) -> PoolDocs -> PoolDocs -> m PoolDocs
   -- ^ Let binding assembly at the PoolDocs level. A native let of the IR
-  -- passes its right-hand side, from which a member decides how the local
-  -- binds it ('Morloc.CodeGenerator.Ownership.letMode'); a serial or helper
-  -- let passes nothing.
+  -- passes its right-hand side and how the local binds it; a serial or
+  -- helper let passes nothing.
   , lcReleaseStmt :: Text -> MDoc
   -- ^ Produce a statement finishing with a let-bound packet variable:
   -- releasing the shared memory it owns, and, for a member that manages
@@ -783,10 +804,10 @@ data LowerConfig m = LowerConfig
   -- it can be applied later or passed on. Only the shared memory is given
   -- back; the buffer stays.
   , lcReturn :: MDoc -> MDoc
-  , lcFrameReturn :: Int -> TypeM -> Bool -> MDoc -> m (Maybe MDoc)
+  , lcFrameReturn :: Int -> Maybe Modes -> TypeM -> Bool -> MDoc -> m (Maybe MDoc)
   -- ^ For a manifold that records its call on the frame stack (STATE-5):
   -- its return statement, which pops the call once the result is computed
-  -- (EMIT-3), given its mid, return type, whether the returned expression
+  -- (EMIT-3), given its mid, its modes (a native manifold's), return type, whether the returned expression
   -- names a local the function owns, and the expression. Nothing for a
   -- manifold that records nothing, which returns with 'lcReturn'.
   , -- | A copy of an argument packet the manifold returns as its result.
@@ -794,16 +815,17 @@ data LowerConfig m = LowerConfig
     -- result is sent, so a language that frees packets by hand must return
     -- a copy holding its own reference; a collected language returns it.
     lcDupPacket :: MDoc -> MDoc
-  , lcLoopBorrow :: Int -> NativeExpr -> m (Maybe MDoc)
-  -- ^ A native loop's local that holds a borrow ('loopBorrowLocals'): the
-  -- local, and the expression it is bound to, started from or replaced by,
-  -- rendered as a borrow. 'Nothing' when the local holds a value.
-  , lcLoopLetRhs :: Int -> NativeExpr -> PoolDocs -> m PoolDocs
+  , lcLoopBorrow :: Int -> LoopLocal -> NativeExpr -> m (Maybe MDoc)
+  -- ^ A local that holds a borrow ('loopBorrowLocals'): the local, what
+  -- kind of local it is, and the expression it is bound to, started from
+  -- or replaced by, rendered as a borrow.
+  -- 'Nothing' when the local holds a value.
+  , lcLoopLetRhs :: Slots -> Int -> Bind -> NativeExpr -> PoolDocs -> m PoolDocs
   -- ^ The right-hand side of a native let in a loop body, given the let's
-  -- index and original expression. A loop let is emitted by the member's
+  -- index, binding and original expression. A loop let is emitted by the member's
   -- loop walker rather than 'lcMakeLet', so a member that binds some lets by
-  -- taking their value (see 'consumableProjectionLets') applies it here.
-  , lcLetRhs :: Int -> NativeExpr -> PoolDocs -> m PoolDocs
+  -- taking their value (see 'projectionTakes') applies it here.
+  , lcLetRhs :: Int -> Bind -> NativeExpr -> PoolDocs -> m PoolDocs
   -- ^ As 'lcLoopLetRhs', for a native let outside a loop: a member may
   -- rewrite the lowered right-hand side here, before 'lcMakeLet' binds it.
   , lcOwnPacketDecl :: MDoc -> MDoc -> Maybe (MDoc, MDoc)
@@ -826,9 +848,11 @@ data LowerConfig m = LowerConfig
   , lcLentArm :: NativeExpr -> NativeExpr -> PoolDocs -> PoolDocs -> m PoolDocs
   -- ^ An arm of such a conditional, given the conditional, the arm, its
   -- docs, and its docs adapted to an owned value
-  , lcLentReturn :: Int -> MDoc -> m MDoc
-  -- ^ The value manifold @m@ returns: a conditional's value lent or owned
-  -- as it is, where the manifold returns its result lent or owned (OWN-8)
+  , lcLentReturn :: Int -> Maybe Modes -> Maybe MDoc -> MDoc -> m MDoc
+  -- ^ The value manifold @m@, of the given modes, returns, given its body's
+  -- value lent or owned if it has one and the body's expression: a
+  -- conditional's value lent or owned as it is, where the manifold returns
+  -- its result lent or owned (OWN-8)
   -- ^ A chain of guards of the conditional's type as one flat block
   -- (EMIT-5): each test after the first runs, with its statements, only if
   -- no earlier one held. Gives the result's expression and the block.
@@ -841,7 +865,7 @@ data LowerConfig m = LowerConfig
   -- first run, and each rung's statements and run. The flag is declared
   -- with the first run's value; each rung runs while the flag leaves the
   -- chain undecided and assigns its run to the flag.
-  , lcMakeLoop :: LoopResult -> [(Int, Maybe PoolDocs)] -> LoopBody LowN LowS PoolDocs -> m PoolDocs
+  , lcMakeLoop :: LoopResult -> Slots -> [(Int, Maybe PoolDocs)] -> LoopBody LowN LowS PoolDocs -> m PoolDocs
   -- ^ Tail-loop assembly. Args: what a base leaf yields; each loop-carried
   -- native local id, with the value it starts from when the loop declares
   -- it; and the body, each guard, let and continue value lowered with its
@@ -859,7 +883,7 @@ data LowerConfig m = LowerConfig
   -- of the body and its result -> (hoisted lines, function expression). Used
   -- where a runtime helper calls back with a value that must be finished
   -- first (a @replay frame of a packed element).
-  , lcMakeDoBlock :: TypeF -> [MDoc] -> MDoc -> m ([MDoc], MDoc)
+  , lcMakeDoBlock :: ThunkCapture -> TypeF -> [MDoc] -> MDoc -> m ([MDoc], MDoc)
   -- ^ type -> prior statements -> return expression -> (hoisted lines,
   -- suspended-thunk expression). Monadic so a language whose thunk form
   -- cannot hold statements (e.g. a Python lambda) can mint a fresh name
@@ -868,8 +892,9 @@ data LowerConfig m = LowerConfig
   -- name it; a typed language declares the Ok callback's parameter with it,
   -- so the body's result converts at the call rather than inside the arm's
   -- initializer.
-  , lcMakeTry :: MDoc -> Maybe MDoc -> (MDoc -> MDoc) -> (MDoc -> MDoc) -> MDoc
-  -- ^ @try body@: the body as a no-arg thunk, a builder wrapping a value
+  , lcMakeTry :: Maybe (TypeF, [MDoc], MDoc) -> MDoc -> Maybe MDoc -> (MDoc -> MDoc) -> (MDoc -> MDoc) -> MDoc
+  -- ^ @try body@: the type, statements and result of the body where it is
+  -- a do-block written inline, the body as a no-arg thunk, a builder wrapping a value
   -- expression in the result's @Ok@ arm, and one wrapping a message
   -- expression in its @Err@ arm.
   --
@@ -879,7 +904,9 @@ data LowerConfig m = LowerConfig
   -- differs between a mapped and a generated representation. Each backend
   -- calls its own @mlc_try@ helper, which owns the language's notion of
   -- which failures are catchable.
-  , lcSerialize :: MDoc -> SerialAST -> m PoolDocs
+  , lcSerialize :: Maybe NativeExpr -> MDoc -> SerialAST -> m PoolDocs
+  -- ^ Serialize a value, given the expression it is the value of where it
+  -- has one
   , lcDeserialize :: TypeF -> MDoc -> SerialAST -> m (MDoc, [MDoc])
   , lcReifyClosure :: MDoc -> SerialAST -> m MDoc
   -- ^ Reify a defunctionalized closure value into its wire form: given the
@@ -912,6 +939,7 @@ data LowerConfig m = LowerConfig
   , -- manifold lowering fields
     lcMakeFunction ::
       Int ->
+      Maybe Modes ->
       MDoc ->
       [Arg TypeM] ->
       TypeM ->
@@ -920,7 +948,8 @@ data LowerConfig m = LowerConfig
       Maybe HeadManifoldForm ->
       Bool ->
       m (Maybe MDoc)
-  -- ^ mid, name, all args, return (body) type, priorLines, body, headForm,
+  -- ^ mid, the form's modes (a native manifold's; Nothing for a serial
+  -- one), name, all args, return (body) type, priorLines, body, headForm,
   -- and whether the function is a closure (code outside morloc may call it)
   -- Returns Nothing if dedup'd (C++), Just funcDef otherwise. The mid
   -- is threaded so the per-manifold error-wrap can look up user name
@@ -935,8 +964,8 @@ data LowerConfig m = LowerConfig
   -- closure that adapts each argument to the manifold's parameter convention
   -- (deref a Copy scalar, forward a reference) since a bare @unsafe fn@ does
   -- not implement @Fn@.
-  , lcMakeLambda :: Int -> MDoc -> TypeM -> MDoc -> [Arg TypeM] -> [Arg TypeM] -> m MDoc
-  -- ^ closureSig, name, contextArgs, boundArgs - partial application
+  , lcMakeLambda :: Int -> MDoc -> TypeM -> MDoc -> [(Arg TypeM, Transfer)] -> [Arg TypeM] -> m MDoc
+  -- ^ closureSig, name, contextArgs with their decisions, boundArgs - partial application
   -- expression. @closureSig@ is the language's rendering of the closure's own
   -- callable signature (from 'lcClosureSig'); languages that do not need it
   -- (Python, R) ignore it.
@@ -944,13 +973,23 @@ data LowerConfig m = LowerConfig
   -- ^ Render a closure manifold's callable signature (e.g. C++ @int(int)@ for a
   -- @ManifoldPart@ that takes an int and returns an int). Empty for languages
   -- whose closures need no static signature.
-  , lcRegisterSchema :: Text -> m Int
-  -- ^ Register a schema string and return its unique ID (index into schema table)
+  , lcRegisterSchema :: WireSchema -> m Int
+  -- ^ Register a schema and return its unique ID (index into schema table)
+  , lcSchemaFault :: MorlocError -> m ()
+  -- ^ Record why a schema could not be built; the caller of the lowering
+  -- raises it when the lowering ends.
   , lcTableImportFn :: Maybe Text
   -- ^ A runtime helper that converts a received Arrow record batch into the
   -- language type a module maps @Table@ to, given that type's name. Nothing
   -- for languages with a single table type.
   }
+
+-- | The schema table ID of a tree's wire schema. A tree with none is
+-- recorded as a fault for the lowering's caller to raise.
+schemaIdOf :: (Monad m) => LowerConfig m -> SerialAST -> m Int
+schemaIdOf cfg s = case wireSchemaOf s of
+  Right ws -> lcRegisterSchema cfg ws
+  Left e -> lcSchemaFault cfg e >> return 0
 
 -- | True if a closure appears anywhere inside the AST. An aggregate is
 -- @isSerializable@ even when it holds a closure field (a closure reports
@@ -959,7 +998,7 @@ data LowerConfig m = LowerConfig
 -- aggregate as an opaque leaf -- otherwise the nested closure field is never
 -- routed through 'lcReifyClosure'/'lcReflectClosure'.
 containsClosure :: SerialAST -> Bool
-containsClosure = not . null . serialClosuresOf
+containsClosure = hasClosure
 
 -- | A node that serializes as an opaque leaf: serializable AND not
 -- diverted for in-place nested-closure handling by this backend.
@@ -974,16 +1013,16 @@ expandSerialize :: (Monad m) => LowerConfig m -> MDoc -> SerialAST -> m (IExpr, 
 -- let the generic tuple codec serialize that tuple.
 expandSerialize cfg v0 s0@(SerialClosure _ _) = do
   reified <- lcReifyClosure cfg v0 s0
-  schemaId <- lcRegisterSchema cfg (render $ serialAstToSchema s0)
+  schemaId <- schemaIdOf cfg s0
   return (ISerCall schemaId (IRawExpr (render reified)), [])
 expandSerialize cfg v0 s0 = do
   (stmts, vExpr) <- nativeToWire cfg v0 s0
-  schemaId <- lcRegisterSchema cfg (render $ serialAstToSchema s0)
+  schemaId <- schemaIdOf cfg s0
   return (ISerCall schemaId vExpr, stmts)
 
 -- | A native value as its wire form: closures reified, packers unpacked.
 nativeToWire :: (Monad m) => LowerConfig m -> MDoc -> SerialAST -> m ([IStmt], IExpr)
-nativeToWire cfg = go
+nativeToWire cfg v0 = go v0 . closeClosures
   where
     go v s
       | isOpaqueLeaf cfg s = return ([], IRawExpr (render v))
@@ -1008,7 +1047,7 @@ nativeToWire cfg = go
         unpacker = lcUnpackerName cfg (val (typePackerReverse p))
         arg = if lcBorrowPackArg cfg (typePackerPacked p) then "&(" <> v <> ")" else v
         call = lcForkChecked cfg False (unpacker <> parens arg)
-    construct v lst@(SerialList _ _ s) = do
+    construct v lst@(SerialList _ _ _ s) = do
       idx <- lcNewIndex cfg
       resultType <- lcSerialAstType cfg lst
       let v' = render $ (helperVar cfg) idx
@@ -1016,14 +1055,14 @@ nativeToWire cfg = go
           (coll, elemOf) = lcWireListIter cfg v (pretty iterVar)
       (before, x) <- go elemOf s
       return ([IMapList v' resultType iterVar (IRawExpr (render coll)) before x], IVar v')
-    construct v tup@(SerialTuple _ ss) = do
+    construct v tup@(SerialTuple _ _ ss) = do
       results <- mapIndexedM (\i s -> go (lcTupleAccessor cfg i v) s) ss
       let (befores, exprs) = unzip results
       idx <- lcNewIndex cfg
       typeM <- lcSerialAstType cfg tup
       let v' = render $ (helperVar cfg) idx
       return (concat befores ++ [IAssign v' typeM (ITupleLit exprs)], IVar v')
-    construct v obj@(SerialObject namType fv _ rs) = do
+    construct v obj@(SerialObject _ namType fv _ rs) = do
       results <- mapM (\(key, s) -> lcRecordAccessor cfg namType fv v (pretty key) >>= (`go` s)) rs
       let (befores, exprs) = unzip results
       idx <- lcNewIndex cfg
@@ -1054,7 +1093,7 @@ nativeToWire cfg = go
         )
     -- A `data` value whose node does not convert its own arms is rebuilt
     -- arm by arm.
-    construct v var@(SerialVariant (FV _ cv) _ _ arms@(_ : _)) = do
+    construct v var@(SerialVariant _ (FV _ cv) _ _ arms@(_ : _)) = do
       ty <- nominalTypeDoc cfg (serialAstToNativeType var) cv
       resultType <- lcSerialAstType cfg var
       byVariantArm cfg resultType ty v arms $ \n i ss -> do
@@ -1067,7 +1106,7 @@ nativeToWire cfg = go
 -- @Table@ to some other library type and the language has a converter,
 -- wrap the deserialized value in it, naming the mapped type.
 tableImport :: LowerConfig m -> SerialAST -> IExpr -> IExpr
-tableImport cfg (SerialObject NamTable (FV _ (CV cv)) _ _) e
+tableImport cfg (SerialObject _ NamTable (FV _ (CV cv)) _ _) e
   | Just fn <- lcTableImportFn cfg
   , not (T.null cv) =
       ICall fn Nothing [[e, IRawExpr (render (dquotes (pretty cv)))]]
@@ -1084,7 +1123,7 @@ expandDeserialize cfg v0 s0@(SerialClosure _ _) = do
   return (IRawExpr (render reflected), [])
 expandDeserialize cfg v0 s0
   | isOpaqueLeaf cfg s0 = do
-      schemaId <- lcRegisterSchema cfg (render $ serialAstToSchema s0)
+      schemaId <- schemaIdOf cfg s0
       desType <- lcDeserialAstType cfg s0
       let call = IDesCall schemaId desType (serialAstHasString s0) (IRawExpr (render v0))
       return (tableImport cfg s0 call, [])
@@ -1092,14 +1131,14 @@ expandDeserialize cfg v0 s0
       idx <- lcNewIndex cfg
       rawType <- lcRawDeserialAstType cfg s0
       let rawvar = render $ (helperVar cfg) idx
-      schemaId <- lcRegisterSchema cfg (render $ serialAstToSchema s0)
+      schemaId <- schemaIdOf cfg s0
       (x, befores) <- wireToNative cfg ((helperVar cfg) idx) s0
       return (x, IAssign rawvar rawType (IDesCall schemaId rawType (serialAstHasString s0) (IRawExpr (render v0))) : befores)
 
 -- | A parsed wire value as its native form: closures reflected, packers
 -- applied.
 wireToNative :: (Monad m) => LowerConfig m -> MDoc -> SerialAST -> m (IExpr, [IStmt])
-wireToNative cfg = check
+wireToNative cfg v0 = check v0 . closeClosures
   where
     check v s
       | isOpaqueLeaf cfg s = return (IRawExpr (render v), [])
@@ -1120,20 +1159,20 @@ wireToNative cfg = check
                  then IRawExpr (render ("&(" <> lcPrintExpr cfg x <> ")"))
                  else x
       return (IRawExpr (render (lcForkChecked cfg False (lcPrintExpr cfg (IPack packer x')))), before)
-    construct v lst@(SerialList _ _ s) = do
+    construct v lst@(SerialList _ _ _ s) = do
       idx <- lcNewIndex cfg
       resultType <- lcDeserialAstType cfg lst
       let v' = render $ (helperVar cfg) idx
           iterVar = render $ pretty (lcLocalPrefix cfg) <> "i" <> pretty idx
       (x, before) <- check (pretty (lcLocalPrefix cfg) <> "i" <> pretty idx) s
       return (IVar v', [IMapList v' resultType iterVar (IRawExpr (render v)) before x])
-    construct v tup@(SerialTuple _ ss) = do
+    construct v tup@(SerialTuple _ _ ss) = do
       results <- mapIndexedM (\i s -> check (lcTupleAccessor cfg i v) s) ss
       let (exprs, befores) = unzip results
       typeM <- lcDeserialAstType cfg tup
       v' <- (render . (helperVar cfg)) <$> lcNewIndex cfg
       return (IVar v', concat befores ++ [IAssign v' typeM (ITupleLit exprs)])
-    construct v obj@(SerialObject namType fv _ rs) = do
+    construct v obj@(SerialObject _ namType fv _ rs) = do
       let accessor = lcDeserialRecordAccessor cfg
       results <- mapIndexedM (\i (k, s) -> check (accessor i k v) s) rs
       let (exprs, befores) = unzip results
@@ -1156,7 +1195,7 @@ wireToNative cfg = check
         )
     -- A `data` value whose node does not convert its own arms is rebuilt
     -- arm by arm.
-    construct v var@(SerialVariant (FV _ cv) _ _ arms@(_ : _)) = do
+    construct v var@(SerialVariant _ (FV _ cv) _ _ arms@(_ : _)) = do
       ty <- nominalTypeDoc cfg (serialAstToNativeType var) cv
       resultType <- lcDeserialAstType cfg var
       swap <$> byVariantArm cfg resultType ty v arms (\n i ss -> do
@@ -1201,6 +1240,10 @@ byVariantArm cfg resultType ty v arms rebuild = chain (indexed arms)
 -- serial entry) or a native value of the given type (a loop's native entry).
 data LoopResult = LoopResultSerial | LoopResultNative TypeF
 
+-- | A native let with its binding, a carried slot of a native loop with
+-- the loop's slot modes and slots, or a carried slot of a serial loop.
+data LoopLocal = LoopLetLocal Bind | LoopSlotLocal Slots [Int] | LoopSerialSlot
+
 -- | Lower a serial expression to PoolDocs via the IR.
 lowerSerialExpr ::
   (Monad m) =>
@@ -1230,12 +1273,12 @@ lowerSerialExprRaw cfg _ (CacheBodyS_ _ resSa lbl mid args body) =
 lowerSerialExprRaw cfg _ (DebugWrapS_ _ mid args body) =
   lcDebugWrap cfg mid args (lowDocs body)
 lowerSerialExprRaw cfg (ReturnS (BndVarS _ _)) (ReturnS_ (Low _ x)) =
-  return $ x {poolExpr = lcDupPacket cfg (poolExpr x), poolReturnFlag = True}
+  return $ ((setPoolExpr (lcDupPacket cfg (poolExpr x)) x) {poolReturnFlag = True})
 lowerSerialExprRaw _ _ (ReturnS_ (Low _ x)) = return $ x {poolReturnFlag = True}
 lowerSerialExprRaw cfg _ (LoopS_ _ ids body) = do
-  body' <- adaptLoopBodyOwned cfg (return . lowDocs) (runIdentity . foldSerialExprM serialVarsOf) body
-  lcMakeLoop cfg LoopResultSerial [(i, Nothing) | i <- ids] body'
-lowerSerialExprRaw cfg _ (SerialLetS_ i (Low rhsE e1) (Low _ e2)) = case rhsE of
+  body' <- adaptLoopBodyOwned cfg LoopSerialSlot (return . lowDocs) (runIdentity . foldSerialExprM serialVarsOf) body
+  lcMakeLoop cfg LoopResultSerial SlotsUnset [(i, Nothing) | i <- ids] body'
+lowerSerialExprRaw cfg _ (SerialLetS_ i (Low rhsE e1) (Low bodyS e2)) = case rhsE of
   -- The let RHS is a SerializeS, so the bound variable owns a put_value
   -- tracker entry. Wrap the body to bind its result to a temp helper var,
   -- emit a release call against the let-bound variable, and expose the
@@ -1244,7 +1287,7 @@ lowerSerialExprRaw cfg _ (SerialLetS_ i (Low rhsE e1) (Low _ e2)) = case rhsE of
   -- carrying it to the outer dispatch boundary.
   SerializeS _ _ -> do
     letResult <- lcMakeLet cfg (svar cfg) i Nothing Nothing e1 e2
-    if bodyIsBoundVar cfg i e2
+    if serialReadOf i bodyS
       then return letResult
       else do
         tmpIdx <- lcNewIndex cfg
@@ -1256,76 +1299,69 @@ lowerSerialExprRaw cfg _ (SerialLetS_ i (Low rhsE e1) (Low _ e2)) = case rhsE of
                 }
         lcMakeLet cfg (helperVar cfg) tmpIdx Nothing Nothing letResult releaseBody
   _ -> lcMakeLet cfg (svar cfg) i Nothing Nothing e1 e2
-lowerSerialExprRaw _ _ (NativeLetS_ i (Low (ManN (NativeManifold _ _ form _)) e1) (Low bodyE e2))
+lowerSerialExprRaw _ _ (NativeLetS_ i _ (Low (ManN (NativeManifold _ _ form _)) e1) (Low bodyE e2))
   | isClosureForm form
   , not (usesIndex i (RS bodyE))
   , not (Set.member i (runIdentity (foldSerialExprM serialVarsOf bodyE))) = return (dropClosureLet e1 e2)
--- As for a native let ('NativeLetN_'): the bound local is owned, so its RHS
--- is an owned sink.
-lowerSerialExprRaw cfg _ (NativeLetS_ i (Low rhsE e1) (Low _ e2)) = do
-  e1' <- loopBorrowOr cfg i rhsE e1 (adaptOwnedElem cfg rhsE e1 >>= keepRhs cfg rhsE >>= lcLetRhs cfg i rhsE)
-  lcMakeLet cfg (nvar cfg) i (Just (typeFof rhsE)) (Just rhsE) e1' e2
+-- As for a native let ('NativeLetN_'): the bound local is owned, unless it
+-- is lent, so its RHS is an owned sink.
+lowerSerialExprRaw cfg _ (NativeLetS_ i bd (Low rhsE e1) (Low _ e2)) = do
+  e1' <-
+    if lentBind bd
+      then return e1
+      else loopBorrowOr cfg i (LoopLetLocal bd) rhsE e1 (adaptOwnedElem cfg rhsE e1 >>= keepRhs cfg rhsE >>= lcLetRhs cfg i bd rhsE)
+  lcMakeLet cfg (nvar cfg) i (Just (typeFof rhsE)) (Just (rhsE, bd)) e1' e2
 lowerSerialExprRaw cfg _ (LetVarS_ _ i) = return $ defaultValue {poolExpr = (svar cfg) i}
 lowerSerialExprRaw cfg _ (BndVarS_ _ i) = return $ defaultValue {poolExpr = (svar cfg) i}
 lowerSerialExprRaw cfg _ (SerializeS_ s (Low origE e)) = do
   -- A leaf is serialized by reading it through 'put_value''s '&T', and a
-  -- packed value by an unpacker that borrows it, so a borrowed Rust value
-  -- (e.g. a '&Vec' parameter) is reborrowed rather than referenced ('&&Vec'
-  -- is not 'ToVoidstar') or cloned. Any other aggregate may hand its parts to
-  -- code that takes them by value, so it is owned first. Both are no-ops
-  -- where the adapters are identity (C++/py/r).
+  -- packed value by an unpacker that borrows it, and a closure by reifying
+  -- its origin through a reference, so a borrowed Rust value (e.g. a '&Vec'
+  -- parameter) is reborrowed rather than referenced ('&&Vec' is not
+  -- 'ToVoidstar') or cloned. Any other aggregate may hand its parts to code
+  -- that takes them by value, so it is owned first. Both are no-ops where the
+  -- adapters are identity (C++/py/r).
   e' <- if readsInPlace s
     then adaptReadElem cfg origE e
     else adaptOwnedElem cfg origE e
-  se <- lcSerialize cfg (poolExpr e') s
-  return $ e' {poolExpr = poolExpr se, poolPriorLines = poolPriorLines e' <> poolPriorLines se}
+  se <- lcSerialize cfg (Just origE) (poolExpr e') s
+  return $ ((setPoolExpr (poolExpr se) e') {poolPriorLines = poolPriorLines e' <> poolPriorLines se})
   where
     readsInPlace s'@(SerialPack _ (p, _)) =
       isOpaqueLeaf cfg s' || lcBorrowPackArg cfg (typePackerPacked p)
+    readsInPlace (SerialClosure _ _) = True
     readsInPlace s' = isOpaqueLeaf cfg s'
-
--- | True when a native expression lowers to a reference into a live variable:
--- a bracket-free, single-path field/index projection (@.field@ / @.N@ chains)
--- ultimately rooted at a bound variable. Binding such a RHS by const-reference
--- (in a statically typed member that does no last-use moves) avoids copying the
--- projected sub-value out of its container; the reference stays valid because
--- the root variable is single-assignment and never moved.
---
--- Bracket steps (@.[i]@ / slices) build new values (they call @morloc_at@ /
--- @morloc_slice@, which return by value), so a selector containing one is
--- excluded. Multi-sibling selectors materialise a fresh tuple, so only a
--- single-leaf selector qualifies. A receiver that is a call result (a
--- temporary) is excluded -- a reference into it would dangle.
---
--- Reading one field out of a matched @data@ value (@IntrCtorField@) is the
--- same shape and qualifies on the same terms: the field lives in a block the
--- subject owns, the read materialises nothing, and the subject outlives the
--- alias. It is by far the most common projection in a program that handles
--- failure, since every fallible operation yields a @Try@ whose payload is
--- reached this way.
---
--- NOTE for zero-copy Vector work: when the root variable is a zero-copy view
--- into incoming-packet SHM, the const& alias holds a reference into that SHM.
--- Safe today because the packet's SHM is released only at the dispatch
--- boundary, after the manifold body (put_value-tracked serialize-lets pass
--- @borrowSafe = False@). If a future path frees a value's backing SHM mid-body,
--- revisit whether that value's fields may be borrowed.
-isBorrowableProjection :: NativeExpr -> Bool
-isBorrowableProjection (PatN _ (PatGet sel [] (NativeArgExpr arg))) =
-  length (ungroup sel) == 1
-    && borrowableRoot arg
-isBorrowableProjection (IntrinsicN _ IntrCtorField _ (arg : _)) = borrowableRoot arg
-isBorrowableProjection _ = False
 
 -- | A projection root that a reference may point into: a variable, or another
 -- projection of one.
 borrowableRoot :: NativeExpr -> Bool
-borrowableRoot (LetVarN _ _ _) = True
-borrowableRoot (BndVarN _ _ _) = True
-borrowableRoot e = isBorrowableProjection e
+borrowableRoot e = isJust (varIndex e) || maybe False (all (notAnElem . fst) . plPath) (placeOf e)
+  where
+    notAnElem PElem {} = False
+    notAnElem _ = True
 
--- | The let indices whose constructor-payload projection may TAKE the payload
--- out of its subject rather than copy it or alias it.
+-- | The takes of a segment's projection lets, before the plan has
+-- decided which lets read in place (OWN-5, OWN-8, OWN-10).
+data ProjectionTakes = ProjectionTakes
+  { ptTakes :: Set.Set Int
+  -- ^ the takes that own the part they take
+  , ptCheap :: Set.Set Int
+  -- ^ the cheap fields of an arm another value may share, each a take only
+  -- where it releases the arm
+  , ptReleases :: Set.Set Int -> Map.Map Int (Set.Set Int) -> Set.Set Int
+  -- ^ the takes that release their arm (CPP-6), given the takes that are
+  -- not takes after all and the lets read in place, each with the locals
+  -- it may be lent from
+  }
+
+-- | The takes of a plan: the owning takes still taken, and the cheap takes
+-- that release.
+ptFinalTakes :: ProjectionTakes -> Set.Set Int -> Set.Set Int
+ptFinalTakes pt rs = Set.unions [ptTakes pt, Set.intersection (ptCheap pt) rs]
+
+-- | The takes of a segment's projection lets: the let indices whose
+-- constructor-payload projection may TAKE the payload out of its subject
+-- rather than copy it or alias it.
 --
 -- Taking a payload is not, in general, an operation on a frame-local. A
 -- generated @data@ value holds its constructor's fields behind a shared
@@ -1334,8 +1370,9 @@ borrowableRoot e = isBorrowableProjection e
 -- name's uses therefore proves nothing. This pass fires only where uniqueness
 -- is a fact about how the subject was BUILT:
 --
---   * the subject is a frame-local let, never a parameter -- see the
---     invariant on 'borrowableRoot';
+--   * the subject is a let of the projection's own manifold, never a
+--     parameter, nor a local of an enclosing manifold a closure names by
+--     the same index -- see the invariant on 'borrowableRoot';
 --   * the subject's own right-hand side constructs a fresh value: a @\@try@
 --     result or a constructor literal, each of which allocates its payload on
 --     the spot and hands back the only reference to it;
@@ -1362,96 +1399,102 @@ borrowableRoot e = isBorrowableProjection e
 -- subject or a let that refers into or copies it. In a loop body the subject
 -- is bound in that body or is a carried slot. A member renders the take as a
 -- move, which leaves a subject it does not own unchanged.
--- A let index names one binding within a manifold, not within a pool: two
--- manifolds routinely bind the same index to different values. So each
--- top-level manifold -- with every manifold nested in it -- is scanned as one
--- body, and a decision is keyed by that manifold's id as well as the let's
--- index; the translator asks with the id of the manifold it is lowering. A
--- scan merges the uses of any index two of its nested manifolds share, which
--- can only make a candidate look more used than it is -- costing a copy,
--- never permitting a take.
---
--- A let index that two projections in one scan share is never a candidate:
--- the decision is keyed by the index, so it would also reach the projection
--- the conditions were not checked for.
-consumableProjectionLets :: Bool -> Bool -> (Int -> Set.Set Int) -> [SerialManifold] -> (Set.Set (Int, Int), Set.Set (Int, Int))
-consumableProjectionLets tagAfterMove sharedTakes byValue sms = (fresh <> parts, releases)
+-- The segment is scanned as one body, its nested manifolds included; a
+-- 'Segment' binds each let index once.
+projectionTakes :: Bool -> (TakeShape -> Bool) -> (TypeF -> Bool) -> (Int -> Set.Set Int) -> (Int -> Bool) -> Segment -> ProjectionTakes
+projectionTakes tagAfterMove canTake cheap byValue lends seg = ProjectionTakes (fresh <> owningParts) (cheapParts `Set.difference` fresh) releases
   where
+  sm@(SerialManifold _ _ _ _ body) = segmentBody seg
+  scan = scanSM sm
+  defs = Map.toList (csDefs scan)
+  owners = letOwners sm
+  -- the subject is a let of the projection's own manifold, built fresh
+  isFresh subj letIdx =
+    maybe False buildsFreshValue (Map.lookup subj (csDefs scan))
+      && Map.lookup subj owners == Map.lookup letIdx owners
   fresh = Set.fromList
-    [ (root, letIdx)
-    | sm@(SerialManifold root _ _ _ body) <- sms
-    , let scan = scanSM sm
-          projected = Map.fromListWith (+) [(l, 1 :: Int) | (l, _) <- csProjections scan]
-    , (letIdx, subjIdx) <- csProjections scan
-    , Map.lookup letIdx projected == Just 1
-    , maybe False buildsFreshValue (Map.lookup subjIdx (csDefs scan))
+    [ letIdx
+    | (letIdx, subjIdx) <- csProjections scan
+    , isFresh subjIdx letIdx
     , Map.findWithDefault 0 subjIdx (csUses scan) == 1
-    , isJust (moveWalk tagAfterMove (const Set.empty) (Set.singleton subjIdx) Nothing subjIdx letIdx False (RS body))
+    , isJust (moveWalk tagAfterMove (const Set.empty) lends (Set.singleton subjIdx) Nothing subjIdx letIdx False (RS body))
     ]
+  order = Map.fromList [(b, i) | (i, b) <- indexed (bound (RS body))]
   candidates =
-      [ (root, letIdx, field, walkReleased, siblings)
-      | sm@(SerialManifold root _ _ _ body) <- sms
-      , let scan = scanSM sm
-            projected = Map.fromListWith (+) [(l, 1 :: Int) | (l, _) <- csGetters scan]
-            defs = csAllDefs scan
-      , (letIdx, subjIdx) <- csGetters scan
-      , Map.lookup letIdx projected == Just 1
-      , let field = fieldOf =<< lookup letIdx defs
-            key = keyOf =<< lookup letIdx defs
+      [ (letIdx, subjIdx, field, siblings, owning)
+      | (letIdx, subjIdx, shape) <- csGetters scan
+      , let field = case shape of
+              TakeCtor _ _ f -> Just f
+              TakeElemCtor _ _ f -> Just f
+              _ -> Nothing
+            key = case shape of
+              TakeField k -> Just k
+              _ -> Nothing
             -- the lets reading another field of the same arm, or, where a
             -- member's take leaves the other fields readable, of the same
             -- tuple or record (OWN-5)
             siblings =
               [i | (i, rhs) <- defs, i /= letIdx, Just f <- [rootField subjIdx rhs], Just f /= field]
-                <> [i | tagAfterMove, Just _ <- [key], (i, rhs) <- defs, Just g <- [keyOf rhs], Just g /= key, (varIndex =<< getterSubjectOf rhs) == Just subjIdx]
-            part = maybe (GetterPart <$> key) (Just . CtorPart) field
+                <> [i | tagAfterMove, Just k <- [key], (i, rhs) <- defs, Just (g, j) <- [getterOfVar rhs], not (pathsOverlap [PField g] [PField k]), j == subjIdx]
+            part = takenPartOf shape
             names others = refersInto [d | d@(i, _) <- defs, i /= letIdx, i `notElem` others] subjIdx
-            walk others = isJust (moveWalk False byValue (names others) (if null others then Nothing else part) subjIdx letIdx False (RS body))
-            -- after a release nothing may read the arm, another field included
-            walkReleased others = isJust (moveWalk False byValue (names others) Nothing subjIdx letIdx False (RS body))
-      , sharedTakes || field == Nothing
+            walk others = isJust (moveWalk False byValue lends (names others) (if null others then Nothing else part) subjIdx letIdx False (RS body))
+            owning = field == Nothing || isFresh subjIdx letIdx || keptIn byValue letIdx (RS body)
+      , canTake shape
       , walk siblings
-      -- a field read from an arm another value may share is taken only
-      -- where it is kept: a take of a shared arm copies, a borrow does not
-      , field == Nothing || isFresh subjIdx scan || keptIn byValue letIdx (RS body)
+      -- OWN-5
+      , owning || maybe False (cheap . typeFof) (Map.lookup letIdx (csDefs scan))
       ]
-  parts = Set.fromList [(root, letIdx) | (root, letIdx, _, _, _) <- candidates]
-  -- a take after which nothing names the value, but the other fields taken
-  -- out of it, may release its arm
-  releases =
+  parts = Set.fromList [letIdx | (letIdx, _, _, _, _) <- candidates]
+  owningParts = Set.fromList [letIdx | (letIdx, _, _, _, True) <- candidates]
+  -- OWN-5
+  cheapParts = Set.fromList [letIdx | (letIdx, _, _, _, False) <- candidates]
+  isCheap i = maybe False (cheap . typeFof) (Map.lookup i (csDefs scan))
+  -- OWN-5, OWN-10, CPP-6: the field takes that release their arm, given
+  -- the dropped takes and the lets read in place with their lending locals.
+  releases dropped inPlace =
     Set.fromList
-      [ (root, letIdx)
-      | (root, letIdx, Just _, walk, siblings) <- candidates
-      , let taken = [i | i <- siblings, Set.member (root, i) parts]
-            order = Map.findWithDefault Map.empty root orders
+      [ letIdx
+      | (letIdx, subjIdx, Just _, siblings, _) <- candidates
+      , Set.notMember letIdx dropped
+      , let taken = [i | i <- siblings, Set.member i parts, Set.notMember i dropped || isCheap i]
             at i = Map.findWithDefault (-1) i order
-      , walk taken
+            into = refersInto [d | d@(i, _) <- defs, i /= letIdx, i `notElem` taken] subjIdx
+            names = lentInto letIdx into
+      , isJust (moveWalk False byValue lends names Nothing subjIdx letIdx False (RS body))
       , all (\i -> at i < at letIdx) taken
       ]
-  -- each manifold's lets in the order they are bound
-  orders = Map.fromList [(root, Map.fromList (zip (bound (RS body)) [0 :: Int ..])) | SerialManifold root _ _ _ body <- sms]
+    where
+      lentInto k s =
+        let s' = s <> Set.unions [refersInto defs y | (y, from) <- Map.toList inPlace, not (Set.null (Set.intersection from s)), Map.lookup y owners == Map.lookup k owners]
+         in if Set.size s' == Set.size s then s else lentInto k s'
   bound n = maybe [] (\(i, _, _) -> [i]) (rnodeLet n) <> concatMap bound (rnodeChildren n)
-  isFresh subj scan = maybe False buildsFreshValue (Map.lookup subj (csDefs scan))
-  fieldOf (IntrinsicN _ IntrCtorField _ (_ : _ : IntN _ i : _)) = Just (fromIntegral i)
-  fieldOf _ = Nothing
   -- the field of the subject's arm a projection, however nested, reads
-  rootField subj (IntrinsicN _ IntrCtorField _ (v : _ : IntN _ i : _))
-    | varIndex v == Just subj = Just (fromIntegral i)
-    | otherwise = rootField subj v
-  rootField _ _ = Nothing
-  keyOf rhs = fst <$> getterKey rhs
-  getterSubjectOf rhs = snd <$> getterKey rhs
+  rootField subj rhs = case placeOf rhs of
+    Just p | plRoot p == subj -> rootCtorField p
+    _ -> Nothing
+
+-- | The one field a getter of a single field of a variable reads, and the
+-- variable.
+getterOfVar :: NativeExpr -> Maybe ([Either Int Text], Int)
+getterOfVar e = case placeOf e of
+  Just (Place j _ _ ((PField k, _) :| [])) -> Just (k, j)
+  _ -> Nothing
 
 -- | The part of its subject a projection let takes (OWN-5): a constructor
 -- field of an arm, or one field of a tuple or record.
 data TakenPart = CtorPart Int | GetterPart [Either Int Text]
-  deriving (Eq)
+  deriving (Eq, Show)
 
--- | The one field a getter of a single field reads, and its subject.
-getterKey :: NativeExpr -> Maybe ([Either Int Text], NativeExpr)
-getterKey (PatN _ (PatGet sel [] (NativeArgExpr v)))
-  | not (selectorHasBracket sel), [k] <- ungroup sel = Just (k, v)
-getterKey _ = Nothing
+-- | The part of its subject a take of a shape takes, where it leaves the
+-- rest of the subject readable. A list element, or a field of one, is a
+-- take of the whole list, as the ownership check keys it.
+takenPartOf :: TakeShape -> Maybe TakenPart
+takenPartOf shape = case shape of
+  TakeField k -> Just (GetterPart k)
+  TakeCtor _ _ f -> Just (CtorPart (fromIntegral f))
+  TakeElem _ -> Nothing
+  TakeElemCtor {} -> Nothing
 
 -- | Whether local @i@ is read somewhere under a node where its value is
 -- kept: an element of a value being built, a loop's start or next value, a
@@ -1497,110 +1540,34 @@ refersInto :: [(Int, NativeExpr)] -> Int -> Set.Set Int
 refersInto defs = grow . Set.singleton
   where
     grow s =
-      let s' = s <> Set.fromList [i | (i, rhs) <- defs, Just j <- [base rhs], Set.member j s]
+      let s' = s <> Set.fromList [i | (i, rhs) <- defs, Just j <- [aliasRootOf rhs], Set.member j s]
        in if Set.size s' == Set.size s then s else grow s'
-    base e = case e of
-      LetVarN _ j _ -> Just j
-      BndVarN _ j _ -> Just j
-      IntrinsicN _ IntrCtorField _ (x : _) -> base x
-      IntrinsicN _ IntrListElem _ (x : _) -> base x
-      PatN _ (PatGet _ [] (NativeArgExpr x)) -> base x
-      NativeLetN _ _ x -> base x
-      _ -> Nothing
 
--- | Every native local named under an expression, the context arguments of
--- the manifolds under it included.
+-- | Every native local named or called under an expression, the context
+-- arguments of the manifolds under it included.
 namesIn :: NativeExpr -> Set.Set Int
-namesIn = go . RN
+namesIn = namedIn . RN
+
+-- | One more than every variable index under a node.
+freshIndexAfter :: RNode -> Int
+freshIndexAfter n0 = 1 + maximum (0 : concatMap here (nodes n0))
   where
-    go n = here n <> foldMap go (rnodeChildren n)
-    here n = case n of
-      RN (LetVarN _ j _) -> Set.singleton j
-      RN (BndVarN _ j _) -> Set.singleton j
-      RNM (NativeManifold _ _ form _) -> Set.fromList [j | Arg j _ <- manifoldContext form]
-      RSM (SerialManifold _ _ form _ _) -> Set.fromList [j | Arg j _ <- manifoldContext form]
-      _ -> Set.empty
-
--- | A node of the IR, for walks that cross between its kinds.
-data RNode
-  = RS SerialExpr
-  | RN NativeExpr
-  | RSM SerialManifold
-  | RNM NativeManifold
-  | RLS (LoopBody NativeExpr SerialExpr SerialExpr)
-  | RLN (LoopBody NativeExpr SerialExpr NativeExpr)
-
--- | A node's children, in the order the generated code evaluates them.
-rnodeChildren :: RNode -> [RNode]
-rnodeChildren (RSM (SerialManifold _ _ _ _ e)) = [RS e]
-rnodeChildren (RNM (NativeManifold _ _ _ e)) = [RN e]
-rnodeChildren (RS e) = case e of
-  ManS sm -> [RSM sm]
-  AppPoolS _ _ args -> map serialArg args
-  AppRecS _ _ es -> map RS es
-  AppForeignRecS _ _ _ es -> map RS es
-  CacheBodyS _ _ _ _ _ x -> [RS x]
-  DebugWrapS _ _ _ x -> [RS x]
-  ReturnS x -> [RS x]
-  SerialLetS _ a b -> [RS a, RS b]
-  NativeLetS _ a b -> [RN a, RS b]
-  LetVarS _ _ -> []
-  BndVarS _ _ -> []
-  SerializeS _ x -> [RN x]
-  LoopS _ _ body -> [RLS body]
-  where
-    serialArg (SerialArgManifold sm) = RSM sm
-    serialArg (SerialArgExpr x) = RS x
-rnodeChildren (RN e) = case e of
-  ManN nm -> [RNM nm]
-  AppExeN _ _ args -> map nativeArg args
-  PatN _ app -> map nativeArg (toList app)
-  ReturnN x -> [RN x]
-  SerialLetN _ a b -> [RS a, RN b]
-  NativeLetN _ a b -> [RN a, RN b]
-  LetVarN _ _ _ -> []
-  BndVarN _ _ _ -> []
-  DeserializeN _ _ x -> [RS x]
-  ExeN _ _ -> []
-  ListN _ _ xs -> map RN xs
-  TupleN _ xs -> map RN xs
-  RecordN _ _ _ kvs -> map (RN . snd) kvs
-  LogN _ _ -> []
-  RealN _ _ -> []
-  IntN _ _ -> []
-  StrN _ _ -> []
-  EnumN _ _ _ -> []
-  VariantN _ _ _ xs -> map RN xs
-  NullN _ -> []
-  DoBlockN _ x -> [RN x]
-  EvalN _ x -> [RN x]
-  CoerceN _ _ x -> [RN x]
-  IfN _ c t f -> [RN c, RN t, RN f]
-  IntrinsicN _ _ _ xs -> map RN xs
-  MapOptionalN _ _ _ x -> [RN x]
-  WireToNativeN _ _ _ _ xs -> map RN xs
-  NativeToWireN _ _ x -> [RN x]
-  LoopN _ starts body -> map (RN . snd) starts <> [RLN body]
-  where
-    nativeArg (NativeArgManifold nm) = RNM nm
-    nativeArg (NativeArgExpr x) = RN x
-rnodeChildren (RLS b) = loopChildren RS RLS b
-rnodeChildren (RLN b) = loopChildren RN RLN b
-
-loopChildren :: (b -> RNode) -> (LoopBody NativeExpr SerialExpr b -> RNode) -> LoopBody NativeExpr SerialExpr b -> [RNode]
-loopChildren _ wrap (LoopIf c t f) = [RN c, wrap t, wrap f]
-loopChildren _ wrap (LoopNLet _ a b) = [RN a, wrap b]
-loopChildren _ wrap (LoopSLet _ a b) = [RS a, wrap b]
-loopChildren base _ (LoopBase x) = [base x]
-loopChildren _ _ (LoopContinue xs) = map (RN . snd) xs
-
--- | The native variable a let binds, its right-hand side and its body.
-rnodeLet :: RNode -> Maybe (Int, RNode, RNode)
-rnodeLet (RN (NativeLetN i a b)) = Just (i, RN a, RN b)
-rnodeLet (RS (NativeLetS i a b)) = Just (i, RN a, RS b)
-rnodeLet (RLS (LoopNLet i a b)) = Just (i, RN a, RLS b)
-rnodeLet (RLN (LoopNLet i a b)) = Just (i, RN a, RLN b)
-rnodeLet _ = Nothing
+    nodes n = n : concatMap nodes (rnodeChildren n)
+    here n = maybe [] (\(i, _, _) -> [i]) (rnodeLet n) <> case n of
+      RN (LetVarON _ i _ _) -> [i]
+      RN (BndVarON _ i _ _) -> [i]
+      RN (SerialLetN i _ _) -> [i]
+      RN (LoopNS _ _ starts _) -> map fst starts
+      RS (SerialLetS i _ _) -> [i]
+      RS (LetVarS _ i) -> [i]
+      RS (BndVarS _ i) -> [i]
+      RS (LoopS _ ids _) -> ids
+      RLS (LoopSLet i _ _) -> [i]
+      RLN (LoopSLet i _ _) -> [i]
+      RNM (NativeManifoldM _ _ _ f _) -> formIds f
+      RSM (SerialManifold _ _ f _ _) -> formIds f
+      _ -> []
+    formIds f = [i | Arg i _ <- manifoldContext f] <> [i | Arg i _ <- manifoldBound f]
 
 -- | Whether a node names native variable @i@: a reference, or a manifold that
 -- captures it.
@@ -1609,9 +1576,15 @@ rnodeNames i n = here n || any (rnodeNames i) (rnodeChildren n)
   where
     here (RN (LetVarN _ j _)) = i == j
     here (RN (BndVarN _ j _)) = i == j
+    here (RUse j) = i == j
+    here (RN (AppExeN _ exe _)) = calls exe
+    here (RN (ExeN _ exe)) = calls exe
     here (RSM (SerialManifold _ _ form _ _)) = any (\(Arg j _) -> j == i) (manifoldContext form)
     here (RNM (NativeManifold _ _ form _)) = any (\(Arg j _) -> j == i) (manifoldContext form)
     here _ = False
+    calls (LocalCallP j) = j == i
+    calls (PapplyP j) = j == i
+    calls _ = False
 
 -- | Whether a let binding native variable @i@ lies under a node.
 rnodeBinds :: Int -> RNode -> Bool
@@ -1620,41 +1593,84 @@ rnodeBinds i n = maybe False (\(j, _, _) -> i == j) (rnodeLet n) || any (rnodeBi
 -- | Walk a node in evaluation order, knowing whether subject @subj@ has been
 -- moved by projection let @k@: the state after it, or Nothing when the
 -- subject is named after the move, or moved from inside a closure that did
--- not bind it. With @tagAfterMove@, a tag test may read the subject after
--- the move; with @field@ (the part let @k@ takes), so may a projection of
--- another of its arm's fields, or a getter of another field.
-moveWalk :: Bool -> (Int -> Set.Set Int) -> Set.Set Int -> Maybe TakenPart -> Int -> Int -> Bool -> RNode -> Maybe Bool
-moveWalk tagAfterMove byValue names field subj k moved n = case n of
-  RN (IntrinsicN _ IntrCtorField _ (v : _ : IntN _ i : _))
-    | Just (CtorPart f) <- field, fromIntegral i /= f, varIndex v == Just subj -> Just moved
+-- not bind it. A nested manifold called on the spot whose result cannot
+-- hold what it reads (owned data, not lent: @lends m@ or its modes say
+-- whether manifold @m@ may lend its result; OWN-8) reads its context
+-- arguments where it is called (OWN-3); any other names what it captures.
+-- With @tagAfterMove@, a tag test may read the subject after the move; with
+-- @field@ (the part let @k@ takes), so may a projection of another of its
+-- arm's fields, or a getter of another field.
+moveWalk :: Bool -> (Int -> Set.Set Int) -> (Int -> Bool) -> Set.Set Int -> Maybe TakenPart -> Int -> Int -> Bool -> RNode -> Maybe Bool
+moveWalk tagAfterMove byValue lends names field subj k moved n = case n of
   RN e
-    | Just (GetterPart g) <- field, Just (g', v) <- getterKey e, g' /= g, varIndex v == Just subj -> Just moved
+    | Just (CtorPart f) <- field
+    , Just (Place j _ _ ((PCtor _ i, _) :| [])) <- placeOf e
+    , fromIntegral i /= f
+    , j == subj ->
+        Just moved
+  RN e
+    | Just (GetterPart g) <- field, Just (g', j) <- getterOfVar e, not (pathsOverlap [PField g'] [PField g]), j == subj -> Just moved
   RN (IntrinsicN _ IntrTagTest _ (LetVarN _ j _ : rest))
-    | tagAfterMove && j == subj -> foldM (moveWalk tagAfterMove byValue names field subj k) moved (map RN rest)
+    | tagAfterMove && j == subj -> foldM walk moved (map RN rest)
   RN (LetVarN _ j _) | Set.member j names -> if moved then Nothing else Just moved
   RN (BndVarN _ j _) | Set.member j names -> if moved then Nothing else Just moved
+  RUse j | Set.member j names -> if moved then Nothing else Just moved
+  RN (AppExeN _ exe _) | calls exe -> foldM walk moved (rnodeChildren n) >>= \m -> if m then Nothing else Just m
+  RN (ExeN _ exe) | calls exe -> if moved then Nothing else Just moved
   RN (IfN _ c t f) -> branch (RN c) (RN t) (RN f)
   RLS (LoopIf c t f) -> branch (RN c) (RLS t) (RLS f)
   RLN (LoopIf c t f) -> branch (RN c) (RLN t) (RLN f)
   RN (DoBlockN _ _) -> closure
+  RNM nm@(NativeManifoldM m _ md (ManifoldFull ctx) _)
+    | not (rnodeBinds k n)
+    , not (lends m)
+    , ownedResult md
+    , not (holdsCode (typeFof nm)) ->
+        foldM walk moved [RUse i | Arg i _ <- ctx]
   RNM _ -> closure
   RSM _ -> closure
   _ -> case rnodeLet n of
     Just (i, rhs, body)
-      | i == k -> moveWalk tagAfterMove byValue names field subj k moved rhs >> moveWalk tagAfterMove byValue names field subj k True body
-      | i == subj -> moveWalk tagAfterMove byValue names field subj k moved rhs >> moveWalk tagAfterMove byValue names field subj k False body
-      | otherwise -> moveWalk tagAfterMove byValue names field subj k moved rhs >>= \m -> moveWalk tagAfterMove byValue names field subj k m body
-    Nothing -> foldM (moveWalk tagAfterMove byValue names field subj k) moved (rnodeChildren n)
+      | i == k -> walk moved rhs >> walk True body
+      | i == subj -> walk moved rhs >> walk False body
+      | otherwise -> walk moved rhs >>= \m -> walk m body
+    Nothing -> foldM walk moved (rnodeChildren n)
   where
+    walk = moveWalk tagAfterMove byValue lends names field subj k
+    calls exe = case exe of
+      LocalCallP j -> Set.member j names
+      PapplyP j -> Set.member j names
+      _ -> False
+    ownedResult md = case md of
+      Modes _ _ ResultOwned _ -> True
+      Modes _ _ (ResultLent _) _ -> False
+      ModesUnset -> True
     branch c t f = do
-      m <- moveWalk tagAfterMove byValue names field subj k moved c
-      mt <- moveWalk tagAfterMove byValue names field subj k m t
-      mf <- moveWalk tagAfterMove byValue names field subj k m f
+      m <- walk moved c
+      mt <- walk m t
+      mf <- walk m f
       return (mt || mf)
     closure
-      | rnodeBinds k n = if introduces byValue subj n then foldM (moveWalk tagAfterMove byValue names field subj k) moved (rnodeChildren n) else Nothing
+      | rnodeBinds k n = if introduces byValue subj n then foldM walk moved (rnodeChildren n) else Nothing
       | any (`rnodeNames` n) (Set.toList names) = Nothing
       | otherwise = Just moved
+
+-- | Whether a value of a type may hold a function or a suspension, either
+-- of which may capture what built it. An unknown type, or a reference to a
+-- type that does not enclose it, may.
+holdsCode :: TypeF -> Bool
+holdsCode = go Set.empty
+  where
+    go seen t = case t of
+      FunF _ _ -> True
+      UnkF _ -> True
+      VarF _ -> False
+      AppF h as -> go seen h || any (go seen) (tyArgs as)
+      NamF _ v ps fs -> let seen' = Set.insert v seen in any (go seen') (tyArgs ps <> map snd fs)
+      RecF v as -> Set.notMember v seen || any (go seen) (tyArgs as)
+      EnumF _ as _ -> any (go seen) (tyArgs as)
+      VariantF v as arms -> let seen' = Set.insert v seen in any (go seen') (tyArgs as <> concatMap snd arms)
+      OptionalF x -> go seen x
 
 -- | Whether a node gives native variable @i@ a value of its own each time it
 -- runs: a let under it, a loop's carried slot, or a parameter a native
@@ -1671,73 +1687,52 @@ introduces byValue i n = rnodeBinds i n || here n || any (introduces byValue i) 
 -- | Mark the last reads of the values a native loop owns, carried or bound
 -- in the iteration (OWN-2, OWN-3, OWN-4).
 markLastReads :: (MFunctor a) => a -> a
-markLastReads = markLastReadsWith Map.empty Set.empty
+markLastReads = markLastReadsWith Map.empty
 
 -- | 'markLastReads' where a local may refer into another value: @aliases@
--- maps such a local to the value it refers into (OWN-2), and no read of a
--- value in @held@ is marked.
-markLastReadsWith :: (MFunctor a) => Map.Map Int Int -> Set.Set Int -> a -> a
-markLastReadsWith aliases held = markLastReadsSeeded (fmap pure aliases) held (const [])
+-- maps such a local to the value it refers into (OWN-2).
+markLastReadsWith :: (MFunctor a) => Map.Map Int Int -> a -> a
+markLastReadsWith aliases = markLastReadsSeeded (fmap pure aliases) (const [])
 
 -- | 'markLastReadsWith' where native manifold @m@ also owns the parameters
 -- @params m@ (OWN-7).
-markLastReadsSeeded :: (MFunctor a) => Map.Map Int [Int] -> Set.Set Int -> (Int -> [Int]) -> a -> a
-markLastReadsSeeded aliases held params =
+markLastReadsSeeded :: (MFunctor a) => Map.Map Int [Int] -> (Int -> [Int]) -> a -> a
+markLastReadsSeeded aliases params =
   mmap (defaultValue {mapSerialExpr = onS, mapNativeExpr = onN, mapSerialManifold = onSM, mapNativeManifold = onNM})
   where
-    mk = markers aliases held params
-    onS e@(LoopS t ids b) = maybe e (LoopS t ids . fst) (mkLoopS mk ids b)
+    mk = markers aliases params
+    onS (LoopS t ids b) = LoopS t ids (mkLoopS mk ids b)
     onS e = e
-    onN e@(LoopN t starts b) = maybe e (LoopN t starts . fst) (mkLoopN mk (map fst starts) b)
-    onN (DoBlockN t b) = DoBlockN t (fst (mkBlock mk b))
+    onN (LoopNS t sl starts b) = LoopNS t sl starts (mkLoopN mk (map fst starts) b)
+    onN (DoBlockN t b) = DoBlockN t (mkBlock mk b)
     onN e = e
-    onSM (SerialManifold m l f h e) = SerialManifold m l f h (fst (mkSerial mk e))
-    onNM (NativeManifold m l f e) = NativeManifold m l f (fst (mkNative mk m e))
+    onSM (SerialManifold m l f h e) = SerialManifold m l f h (mkSerial mk e)
+    onNM (NativeManifoldM m l md f e) = NativeManifoldM m l md f (mkNative mk m e)
 
--- | How one body is marked, for 'markLastReadsSeeded' and 'lastBuilds' alike.
+-- | How one body is marked, for 'markLastReadsSeeded'.
 data Markers = Markers
-  { mkNative :: Int -> NativeExpr -> (NativeExpr, [(Int, Int)])
-  , mkSerial :: SerialExpr -> (SerialExpr, [(Int, Int)])
-  , mkLoopN :: [Int] -> LoopBody NativeExpr SerialExpr NativeExpr -> Maybe (LoopBody NativeExpr SerialExpr NativeExpr, [(Int, Int)])
-  , mkLoopS :: [Int] -> LoopBody NativeExpr SerialExpr SerialExpr -> Maybe (LoopBody NativeExpr SerialExpr SerialExpr, [(Int, Int)])
-  , mkBlock :: NativeExpr -> (NativeExpr, [(Int, Int)])
+  { mkNative :: Int -> NativeExpr -> NativeExpr
+  , mkSerial :: SerialExpr -> SerialExpr
+  , mkLoopN :: [Int] -> LoopBody NativeExpr SerialExpr NativeExpr -> LoopBody NativeExpr SerialExpr NativeExpr
+  , mkLoopS :: [Int] -> LoopBody NativeExpr SerialExpr SerialExpr -> LoopBody NativeExpr SerialExpr SerialExpr
+  , mkBlock :: NativeExpr -> NativeExpr
   -- ^ a @do@ block's body (OWN-3)
   }
 
-markers :: Map.Map Int [Int] -> Set.Set Int -> (Int -> [Int]) -> Markers
-markers aliases held params =
+markers :: Map.Map Int [Int] -> (Int -> [Int]) -> Markers
+markers aliases params =
   Markers
     { mkNative = \m e ->
         let en = env (RN e)
-            (e', (_, caps)) = markSpineN en (filter (`Set.notMember` meHeld en) (params m)) [] e
-         in (e', caps)
-    , mkSerial = \e -> let (e', (_, caps)) = markSpineS (env (RS e)) [] e in (e', caps)
-    , mkLoopN = \ids b -> Just (markLoopBody (env (RLN b)) RN ids b)
-    , mkLoopS = \ids b -> Just (markLoopBody (env (RLS b)) RS ids b)
-    , mkBlock = \e -> let (e', (_, caps)) = markSpineN (env (RN e)) [] [] e in (e', caps)
+         in fst (markSpineN en (filter (`Set.notMember` meHeld en) (params m)) [] e)
+    , mkSerial = \e -> fst (markSpineS (env (RS e)) [] e)
+    , mkLoopN = \ids b -> markLoopBody (env (RLN b)) RN ids b
+    , mkLoopS = \ids b -> markLoopBody (env (RLS b)) RS ids b
+    , mkBlock = \e -> fst (markSpineN (env (RN e)) [] [] e)
     }
   where
     names = namesOf aliases
-    env n = let e = markEnv names aliases n in e {meHeld = meHeld e <> held}
-
--- | The (manifold, value) pairs under some segments whose building is the
--- value's last read at every place the manifold is built (OWN-3), marked as
--- 'markLastReadsSeeded' marks them.
-lastBuilds :: Map.Map Int [Int] -> Set.Set Int -> (Int -> [Int]) -> [SerialManifold] -> Set.Set (Int, Int)
-lastBuilds aliases held params sms =
-  Set.fromList [mv | (mv, k) <- Map.toList found, Just k == Map.lookup (fst mv) sites]
-  where
-    mk = markers aliases held params
-    found = Map.fromListWith (+) [(mv, 1 :: Int) | sm <- sms, mv <- concatMap bodyBuilds (nodes (RSM sm))]
-    sites = Map.fromListWith (+) [(m, 1 :: Int) | sm <- sms, RNM (NativeManifold m _ _ _) <- nodes (RSM sm)]
-    nodes n = n : concatMap nodes (rnodeChildren n)
-    bodyBuilds n = case n of
-      RNM (NativeManifold m _ _ e) -> snd (mkNative mk m e)
-      RSM (SerialManifold _ _ _ _ e) -> snd (mkSerial mk e)
-      RN (LoopN _ starts b) -> maybe [] snd (mkLoopN mk (map fst starts) b)
-      RS (LoopS _ ids b) -> maybe [] snd (mkLoopS mk ids b)
-      RN (DoBlockN _ b) -> snd (mkBlock mk b)
-      _ -> []
+    env = markEnv names aliases
 
 -- | What marking a body needs: the locals whose reads are reads of a value,
 -- and the values a @do@ block bound by a let reads, which none of their
@@ -1750,9 +1745,24 @@ data MarkEnv = MarkEnv
 markEnv :: (Int -> [Int]) -> Map.Map Int [Int] -> RNode -> MarkEnv
 markEnv names aliases n = MarkEnv names (Set.fromList [t | j <- Set.toList (heldReads n), t <- j : aliasChain aliases j])
 
--- | The variables read in the @do@ blocks a let binds under a node, a block
--- the let's value holds through a conditional's arm, a nested let or a
--- container included.
+-- | What the @do@ blocks under a let's value read, by @names@: a block the
+-- value may hold through any expression around it, such as a call that
+-- may keep what it is given (OWN-3). A block in a manifold of its own is
+-- left out.
+heldBlocks :: (RNode -> Set.Set Int) -> NativeExpr -> Set.Set Int
+heldBlocks names = go . RN
+  where
+    go n = case n of
+      RN (DoBlockN _ x) -> names (RN x)
+      -- OWN-3
+      RN (EvalN {}) -> Set.empty
+      RN (IntrinsicN _ IntrTry _ _) -> Set.empty
+      RNM _ -> Set.empty
+      RSM _ -> Set.empty
+      _ -> foldMap go (rnodeChildren n)
+
+-- | The variables read in the @do@ blocks a let binds under a node
+-- ('heldBlocks').
 heldReads :: RNode -> Set.Set Int
 heldReads n = here n <> Set.unions (map heldReads (rnodeChildren n))
   where
@@ -1762,16 +1772,7 @@ heldReads n = here n <> Set.unions (map heldReads (rnodeChildren n))
       RLN (LoopNLet _ rhs _) -> blocks rhs
       RLS (LoopNLet _ rhs _) -> blocks rhs
       _ -> Set.empty
-    blocks e = case e of
-      DoBlockN _ x -> namedIn (RN x)
-      IfN _ _ a b -> blocks a <> blocks b
-      NativeLetN _ _ b -> blocks b
-      TupleN _ xs -> foldMap blocks xs
-      RecordN _ _ _ kvs -> foldMap (blocks . snd) kvs
-      VariantN _ _ _ xs -> foldMap blocks xs
-      ListN _ _ xs -> foldMap blocks xs
-      CoerceN _ _ x -> blocks x
-      _ -> Set.empty
+    blocks = heldBlocks namedIn
 
 -- | Every native variable named under a node, the context arguments of the
 -- manifolds under it included.
@@ -1781,8 +1782,11 @@ namedIn n = here n <> Set.unions (map namedIn (rnodeChildren n))
     here m = case m of
       RN (LetVarN _ j _) -> Set.singleton j
       RN (BndVarN _ j _) -> Set.singleton j
+      RUse j -> Set.singleton j
       RN (AppExeN _ (LocalCallP j) _) -> Set.singleton j
       RN (AppExeN _ (PapplyP j) _) -> Set.singleton j
+      RN (ExeN _ (LocalCallP j)) -> Set.singleton j
+      RN (ExeN _ (PapplyP j)) -> Set.singleton j
       RNM (NativeManifold _ _ f _) -> Set.fromList [i | Arg i _ <- manifoldContext f]
       RSM (SerialManifold _ _ f _ _) -> Set.fromList [i | Arg i _ <- manifoldContext f]
       _ -> Set.empty
@@ -1796,9 +1800,8 @@ markLastReadsInNative :: NativeExpr -> NativeExpr
 markLastReadsInNative e = fst (markSpineN (markEnv (namesOf Map.empty) Map.empty (RN e)) [] [] e)
 
 -- | What marking a body found besides its marks: the reads of owned values
--- it makes, and the (manifold, value) pairs whose building is the value's
--- last read (OWN-3).
-type Found = (Map.Map Int Int, [(Int, Int)])
+-- it makes.
+type Found = Map.Map Int Int
 
 -- | A let binding @i@ to a right-hand side, over a body the continuation
 -- marks: @i@ is owned in the body unless a @do@ block holds it. The
@@ -1806,10 +1809,10 @@ type Found = (Map.Map Int Int, [(Int, Int)])
 markLet :: MarkEnv -> [Int] -> Int -> (Map.Map Int Int -> (x, Found)) -> ([Int] -> (b, Found)) -> ((x, b), Found)
 markLet env owned i rhs body =
   let owned' = if Set.member i (meHeld env) then owned else i : owned
-      (body', (after, cb)) = body owned'
+      (body', after) = body owned'
       rest = Map.delete i after
-      (rhs', (here, cr)) = rhs rest
-   in ((rhs', body'), (Map.unionWith (+) here rest, cr <> cb))
+      (rhs', here) = rhs rest
+   in ((rhs', body'), Map.unionWith (+) here rest)
 
 -- | Mark the last reads of the native lets of a body along its spine of
 -- lets and conditionals, every right-hand side a spine of its own: a step is
@@ -1818,38 +1821,50 @@ markLet env owned i rhs body =
 -- pairs the marked body with what it found.
 markSpineN :: MarkEnv -> [Int] -> [Map.Map Int Int] -> NativeExpr -> (NativeExpr, Found)
 markSpineN env owned later e = case e of
-  NativeLetN i rhs body ->
+  NativeLetBN i bd rhs body ->
     let ((rhs', body'), r) = markLet env owned i (\rest -> markSpineN env owned (rest : later) rhs) (\o -> markSpineN env o later body)
-     in (NativeLetN i rhs' body', r)
-  IfN t c a b ->
-    let (a', (ma, ca)) = markSpineN env owned later a
-        (b', (mb, cb)) = markSpineN env owned later b
+     in (NativeLetBN i bd rhs' body', r)
+  SerialLetN i rhs body ->
+    let (body', after) = markSpineN env owned later body
+        here = stepReads env owned (RS rhs)
+     in (SerialLetN i (markStep here (after : later) rhs) body', Map.unionWith (+) here after)
+  IfNC t cm c a b ->
+    let (a', ma) = markSpineN env owned later a
+        (b', mb) = markSpineN env owned later b
         arms = Map.unionWith max ma mb
-        (c', (here, cc)) = markSpineN env owned (arms : later) c
-     in (IfN t c' a' b', (Map.unionWith (+) here arms, cc <> ca <> cb))
+        (c', here) = markSpineN env owned (arms : later) c
+     in (IfNC t cm c' a' b', Map.unionWith (+) here arms)
   _ ->
     let here = stepReads env owned (RN e)
-        (e', ce) = markStep here later e
-     in (e', (here, ce))
+     in (markStep here later e, here)
 
 markSpineS :: MarkEnv -> [Int] -> SerialExpr -> (SerialExpr, Found)
 markSpineS env owned e = case e of
-  NativeLetS i rhs body ->
+  NativeLetBS i bd rhs body ->
     let ((rhs', body'), r) = markLet env owned i (\rest -> markSpineN env owned [rest] rhs) (\o -> markSpineS env o body)
-     in (NativeLetS i rhs' body', r)
+     in (NativeLetBS i bd rhs' body', r)
   SerialLetS i rhs body ->
-    let (body', (after, cb)) = markSpineS env owned body
+    let (body', after) = markSpineS env owned body
         here = stepReads env owned (RS rhs)
-        (rhs', cr) = markStep here [after] rhs
-     in (SerialLetS i rhs' body', (Map.unionWith (+) here after, cr <> cb))
+     in (SerialLetS i (markStep here [after] rhs) body', Map.unionWith (+) here after)
   ReturnS x -> let (x', r) = markSpineS env owned x in (ReturnS x', r)
   SerializeS ast x -> let (x', r) = markSpineN env owned [] x in (SerializeS ast x', r)
-  DebugWrapS t m args x -> let (x', r) = markSpineS env owned x in (DebugWrapS t m args x', r)
-  CacheBodyS t ast lbl m args x -> let (x', r) = markSpineS env owned x in (CacheBodyS t ast lbl m args x', r)
+  DebugWrapS t m args x ->
+    let argReads = argReadsOf env owned args
+        (x', bodyReads) = markSpineS env (filter (`Map.notMember` argReads) owned) x
+     in (DebugWrapS t m args x', Map.unionWith (+) bodyReads argReads)
+  CacheBodyS t ast lbl m args x ->
+    let (x', bodyReads) = markSpineS env owned x
+     in (CacheBodyS t ast lbl m args x', Map.unionWith (+) bodyReads (argReadsOf env owned args))
   _ ->
     let here = stepReads env owned (RS e)
-        (e', ce) = markStep here [] e
-     in (e', (here, ce))
+     in (markStep here [] e, here)
+
+-- | The owned values the arguments of a cache or debug wrap read.
+argReadsOf :: MarkEnv -> [Int] -> [(Arg a, b)] -> Map.Map Int Int
+argReadsOf env owned args = Map.fromList [(v, 1) | v <- owned, any (`elem` argIds) (meNames env v)]
+  where
+    argIds = [i | (Arg i _, _) <- args]
 
 -- | Reads of owned values in one step, a read through an alias counting for
 -- every value its chain passes through.
@@ -1859,27 +1874,13 @@ stepReads env owned n = Map.fromList [(v, k) | v <- owned, let k = sum [Map.find
     counts = readCounts n
 
 -- | Mark, in a step, the reads of the values it reads once and nothing reads
--- after it, and find the manifolds the step builds whose building is such a
--- read.
-markStep :: (LastReadIn a) => Map.Map Int Int -> [Map.Map Int Int] -> a -> (a, [(Int, Int)])
-markStep here later x =
-  let vs = lastReadsOf here later
-   in (foldr lastReadIn x vs, [(m, v) | (m, ctx) <- builtIn (asNode x), v <- ctx, v `elem` vs])
+-- after it, the building of a manifold that reads one included (OWN-3).
+markStep :: (LastReadIn a) => Map.Map Int Int -> [Map.Map Int Int] -> a -> a
+markStep here later x = foldr lastReadIn x (lastReadsOf here later)
 
 -- | The values a step reads once and nothing reads after it.
 lastReadsOf :: Map.Map Int Int -> [Map.Map Int Int] -> [Int]
 lastReadsOf here later = [v | (v, 1) <- Map.toList here, all (Map.notMember v) later]
-
--- | The native manifolds a step builds, with the locals each reads to be
--- built: none inside a body that may run more than once.
-builtIn :: RNode -> [(Int, [Int])]
-builtIn n = case n of
-  RNM (NativeManifold m _ f _) -> [(m, [i | Arg i _ <- manifoldContext f])]
-  RSM _ -> []
-  RN (DoBlockN _ _) -> []
-  RN (LoopN _ starts _) -> concatMap (builtIn . RN . snd) starts
-  RS (LoopS {}) -> []
-  _ -> concatMap builtIn (rnodeChildren n)
 
 -- | The locals whose reads are reads of a value: the value and every local
 -- whose chain of aliases passes through it. Built once per alias map.
@@ -1905,45 +1906,41 @@ markLoopBody ::
   (b -> RNode) ->
   [Int] ->
   LoopBody NativeExpr SerialExpr b ->
-  (LoopBody NativeExpr SerialExpr b, [(Int, Int)])
-markLoopBody env baseNode carried b0 = let (b', (_, caps)) = go (filter (`Set.notMember` meHeld env) carried) b0 in (b', caps)
+  LoopBody NativeExpr SerialExpr b
+markLoopBody env baseNode carried b0 = fst (go (filter (`Set.notMember` meHeld env) carried) b0)
   where
     go owned (LoopBase x) =
       let here = stepReads env owned (baseNode x)
-          (x', cx) = markStep here [] x
-       in (LoopBase x', (here, cx))
+       in (LoopBase (markStep here [] x), here)
     go owned (LoopContinue xs) =
       let total = Map.unionsWith (+) (map (stepReads env owned . RN . snd) xs)
-          marked = [((i, x'), c) | (i, x) <- xs, let (x', c) = markStep total [] x]
-       in (LoopContinue (map fst marked), (total, concatMap snd marked))
-    go owned (LoopNLet i x b) =
+       in (LoopContinue [(i, markStep total [] x) | (i, x) <- xs], total)
+    go owned (LoopNLetB i bd x b) =
       let ((x', b'), r) = markLet env owned i (\rest -> markSpineN env owned [rest] x) (\o -> go o b)
-       in (LoopNLet i x' b', r)
+       in (LoopNLetB i bd x' b', r)
     go owned (LoopSLet i x b) =
-      let (b', (after, cb)) = go owned b
+      let (b', after) = go owned b
           here = stepReads env owned (RS x)
-          (x', cx) = markStep here [after] x
-       in (LoopSLet i x' b', (Map.unionWith (+) here after, cx <> cb))
+       in (LoopSLet i (markStep here [after] x) b', Map.unionWith (+) here after)
     -- A guard moves nothing it is given (OWN-4), only the lets it binds.
     go owned (LoopIf g t e) =
-      let (t', (mt, ct)) = go owned t
-          (e', (me, ce)) = go owned e
-          (g', (_, cg)) = markSpineN env [] [] g
-       in (LoopIf g' t' e', (Map.unionWith (+) (stepReads env owned (RN g)) (Map.unionWith max mt me), cg <> ct <> ce))
+      let (t', mt) = go owned t
+          (e', me) = go owned e
+          (g', _) = markSpineN env [] [] g
+       in (LoopIf g' t' e', Map.unionWith (+) (stepReads env owned (RN g)) (Map.unionWith max mt me))
 
--- | How many times native variable @v@ is read under a node, where a read
+-- | How many times each native variable is read under a node, where a read
 -- that may run more than once counts as two.
-readCount :: Int -> RNode -> Int
-readCount v n = Map.findWithDefault 0 v (readCounts n)
-
--- | 'readCount' for every native variable read under a node.
 readCounts :: RNode -> Map.Map Int Int
 readCounts n = case n of
   RN (LetVarN _ j _) -> Map.singleton j 1
   RN (BndVarN _ j _) -> Map.singleton j 1
-  -- calling a local function reads it (OWN-2)
+  RUse j -> Map.singleton j 1
+  -- calling or naming a local function reads it (OWN-2)
   RN (AppExeN _ (LocalCallP j) _) -> Map.unionsWith (+) (Map.singleton j 1 : map readCounts (rnodeChildren n))
   RN (AppExeN _ (PapplyP j) _) -> Map.unionsWith (+) (Map.singleton j 1 : map readCounts (rnodeChildren n))
+  RN (ExeN _ (LocalCallP j)) -> Map.singleton j 1
+  RN (ExeN _ (PapplyP j)) -> Map.singleton j 1
   RN (IfN _ c a b) -> Map.unionWith (+) (readCounts (RN c)) (Map.unionWith max (readCounts (RN a)) (readCounts (RN b)))
   RN (DoBlockN _ _) -> repeated n
   RN (LoopN _ starts body) -> Map.unionsWith (+) (repeated (RLN body) : [readCounts (RN x) | (_, x) <- starts])
@@ -1968,15 +1965,12 @@ readCounts n = case n of
 -- closures, manifolds and nested loops alone.
 class LastReadIn a where
   lastReadIn :: Int -> a -> a
-  asNode :: a -> RNode
 
 instance LastReadIn NativeExpr where
   lastReadIn v = mgatedMap lastReadGate (lastReadMap v)
-  asNode = RN
 
 instance LastReadIn SerialExpr where
   lastReadIn v = mgatedMap lastReadGate (lastReadMap v)
-  asNode = RS
 
 lastReadGate :: GateMap
 lastReadGate =
@@ -1992,29 +1986,63 @@ lastReadGate =
     }
 
 lastReadMap :: Int -> ManifoldMap
-lastReadMap v = defaultValue {mapNativeExpr = mark}
+lastReadMap v = defaultValue {mapNativeExpr = mark, mapNativeManifold = build}
   where
-    mark (LetVarN t j _) | j == v = LetVarN t j LastRead
-    mark (BndVarN t j _) | j == v = BndVarN t j LastRead
+    mark (LetVarON t j _ o) | j == v = LetVarON t j LastRead o
+    mark (BndVarON t j _ o) | j == v = BndVarON t j LastRead o
     mark e = e
+    -- building a manifold reads its context arguments (OWN-3)
+    build nm@(NativeManifoldM m l (Modes tag ps r _) form e) =
+      NativeManifoldM m l (Modes tag ps r [if j == v then (LastRead, o) else (k, o) | (Arg j _, (k, o)) <- zipModes nm]) form e
+    build nm = nm
 
--- | Whether a projection's subject is a value the frame owns and reads for
--- the last time: an owned local at its last read, or a field taken out of
--- one, which is a temporary nothing else reads (OWN-5); likewise a list
--- element.
-takenSubject :: (Monad m) => LowerConfig m -> NativeExpr -> m Bool
-takenSubject cfg e
-  | isLastRead e = (== Owned) <$> lcOwnership cfg e
-  | IntrinsicN _ IntrCtorField _ (s : _) <- e = takenSubject cfg s
-  | IntrinsicN _ IntrListElem _ (s : _) <- e = takenSubject cfg s
-  | otherwise = return False
+-- | The context arguments of a native manifold in the order of 'typeMofRs',
+-- each with its mark and transfer; none for a manifold with no modes.
+zipModes :: (HasCallStack) => NativeManifold -> [(Arg TypeM, (VarRead, Transfer))]
+zipModes (NativeManifoldM m _ md form _) = case md of
+  ModesUnset -> []
+  Modes _ _ _ cs
+    | length cs == length args -> zipSame args cs
+    | otherwise -> error (T.unpack (render (compilerBugMsg callStack ("manifold m" <> pretty m <+> "has" <+> pretty (length cs) <+> "context entries for" <+> pretty (length args) <+> "context arguments"))))
+  where
+    args = typeMofRs (manifoldContext form)
+
+-- | Whether a projection's subject is taken (OWN-5): a local whose read
+-- moves it, or a constructor field or list element taken out of one, a
+-- temporary nothing else reads.
+takenSubject :: NativeExpr -> Bool
+takenSubject e
+  | (b, steps) <- projectionSteps e
+  , all ctorOrElem steps
+  , Just (_, TMove, _) <- argBaseRead b =
+      True
+  | otherwise = False
+  where
+    ctorOrElem st = case stepKind st of
+      StepGet {} -> False
+      _ -> True
+
+-- | How a constructor field or list element is read, decided at its root
+-- read: taken where its subject is taken (OWN-5); lent where the part may
+-- be lent and lies in a local or in a lent part (OWN-6); else copied.
+projectionRead :: (NativeExpr -> Bool) -> NativeExpr -> FieldRead
+projectionRead lendable e = case e of
+  IntrinsicN _ IntrCtorField _ (subj : _) -> pick subj True
+  IntrinsicN _ IntrListElem _ (subj : _) ->
+    pick subj (isJust (varIndex subj) || projectionRead lendable subj == FieldBorrow)
+  _ -> FieldCopy
+  where
+    pick subj inPlace
+      | takenSubject subj = FieldTake
+      | inPlace, lendable e, borrowableRoot subj = FieldBorrow
+      | otherwise = FieldCopy
 
 -- | Whether a node reads local @i@, calls it, or hands it to a manifold it
--- builds; 'serialVarsOf' covers the context lists of remote calls and
--- wrapped bodies.
+-- builds, a pool call's context and a wrap's arguments included.
 usesIndex :: Int -> RNode -> Bool
 usesIndex i n = here n || any (usesIndex i) (rnodeChildren n)
   where
+    here (RUse j) = j == i
     here (RN (LetVarN _ j _)) = j == i
     here (RN (BndVarN _ j _)) = j == i
     here (RS (LetVarS _ j)) = j == i
@@ -2139,12 +2167,12 @@ ownedPartLets mayBorrow lendElems g root = base <> siblings
 paramReads :: (Int -> [Int]) -> SerialManifold -> SerialManifold
 paramReads seeds = mmap (defaultValue {mapNativeManifold = onNM})
   where
-    onNM (NativeManifold m l f e) = case seeds m of
-      [] -> NativeManifold m l f e
-      ps -> NativeManifold m l f (asParams (Set.fromList ps) e)
+    onNM nm@(NativeManifoldM m l md f e) = case seeds m of
+      [] -> nm
+      ps -> NativeManifoldM m l md f (asParams (Set.fromList ps) e)
     asParams ps = mgatedMap gate (defaultValue {mapNativeExpr = rd})
       where
-        rd (LetVarN t i r) | Set.member i ps = BndVarN t i r
+        rd (LetVarON t i r o) | Set.member i ps = BndVarON t i r o
         rd x = x
     gate = defaultValue {gateNativeManifold = const False, gateSerialManifold = const False}
 
@@ -2253,11 +2281,13 @@ borrowPartOf mayBorrow = go
   where
     go env e
       | not (mayBorrow e) = Nothing
+      | Just (st, s) <- outerStep e = case stepKind st of
+          StepCtor n k -> (\p -> BorrowCtorField (typeFof s) p n k) <$> go env s
+          StepElem k -> (`BorrowElem` k) <$> go env s
+          StepGet {}
+            | Just (path, j) <- getterOfVar e, env j -> Just (BorrowField j path)
+          _ -> Nothing
       | otherwise = case e of
-          IntrinsicN _ IntrCtorField _ [s, StrN _ n, IntN _ k] -> (\p -> BorrowCtorField (typeFof s) p n k) <$> go env s
-          IntrinsicN _ IntrListElem _ [s, IntN _ k] -> (`BorrowElem` k) <$> go env s
-          PatN _ (PatGet sel [] (NativeArgExpr s))
-            | [path] <- ungroup sel -> (`BorrowField` path) <$> var env s
           IfN _ c a b
             | Just t <- test env c -> BorrowIf t <$> go env a <*> go env b
           NativeLetN i rhs body -> BorrowLet i <$> go env rhs <*> go (\j -> j == i || env j) body
@@ -2274,38 +2304,30 @@ borrowPartOf mayBorrow = go
     isEnum EnumF {} = True
     isEnum _ = False
 
--- | What 'consumableProjectionLets' gathers in one pass: every native let's
--- right-hand side, every payload projection paired with the index it reads
--- from, and the uses of each index that could observe a payload.
+-- | What 'projectionTakes' gathers in one pass over a 'Segment':
+-- every native let's right-hand side, every payload projection paired with
+-- the index it reads from, and the uses of each index that could observe a
+-- payload. 'csDefs' is keyed by bare index, which names one let of a
+-- 'Segment' ('Morloc.CodeGenerator.SegmentShape').
 data ConsumeScan = ConsumeScan
   { csDefs :: Map.Map Int NativeExpr
   , csProjections :: [(Int, Int)]
   , csUses :: Map.Map Int Int
-  , csGetters :: [(Int, Int)]
-  -- ^ getter lets of a tuple or record field, with the index read
-  , csAllDefs :: [(Int, NativeExpr)]
-  -- ^ every native let, colliding indices included
+  , csGetters :: [(Int, Int, TakeShape)]
+  -- ^ the lets that may take a part of a variable, with the variable and
+  -- the take's shape
   }
 
 instance Semigroup ConsumeScan where
   a <> b =
     ConsumeScan
-      -- Two bindings on one index cannot both be described, and whichever was
-      -- kept would describe the other. Drop both: an index with no definition
-      -- is never a candidate.
-      (dropColliding (csDefs a) (csDefs b))
+      (Map.union (csDefs a) (csDefs b))
       (csProjections a <> csProjections b)
       (Map.unionWith (+) (csUses a) (csUses b))
       (csGetters a <> csGetters b)
-      (csAllDefs a <> csAllDefs b)
 
 instance Monoid ConsumeScan where
-  mempty = ConsumeScan mempty mempty mempty mempty mempty
-
--- | The union of two definition maps with every key they share removed.
-dropColliding :: Map.Map Int NativeExpr -> Map.Map Int NativeExpr -> Map.Map Int NativeExpr
-dropColliding a b =
-  Map.union (Map.difference a b) (Map.difference b a)
+  mempty = ConsumeScan mempty mempty mempty mempty
 
 -- | A right-hand side that allocates its own payload and yields the only
 -- reference to it.
@@ -2318,53 +2340,39 @@ buildsFreshValue (NativeLetN _ _ body) = buildsFreshValue body
 buildsFreshValue (SerialLetN _ _ body) = buildsFreshValue body
 buildsFreshValue _ = False
 
+-- | The manifold, serial or native, whose own body binds each native let.
+letOwners :: SerialManifold -> Map.Map Int (Either Int Int)
+letOwners sm@(SerialManifold r _ _ _ _) = Map.fromList (go (Left r) (RSM sm))
+  where
+    go m n = [(i, m) | Just (i, _, _) <- [rnodeLet n]] <> concatMap (\c -> go (owner m c) c) (rnodeChildren n)
+    owner m c = case c of
+      RSM (SerialManifold k _ _ _ _) -> Left k
+      RNM (NativeManifoldM k _ _ _ _) -> Right k
+      _ -> m
+
 -- | A payload projection whose subject is named directly, as @(this let, the
 -- index it reads)@. A projection through another projection is not a
 -- candidate: its subject is an alias, and an alias says nothing about who
 -- else holds the payload.
 projectionOf :: Int -> NativeExpr -> [(Int, Int)]
-projectionOf letIdx (IntrinsicN _ IntrCtorField _ (LetVarN _ subjIdx _ : _)) =
-  [(letIdx, subjIdx)]
-projectionOf _ _ = []
+projectionOf letIdx e = case placeOf e of
+  Just p | Just (TakeCtor RootLet _ _) <- takeShapeOf p -> [(letIdx, plRoot p)]
+  _ -> []
 
 scanUse :: Int -> ConsumeScan
 scanUse i = mempty {csUses = Map.singleton i 1}
 
 scanDef :: Int -> NativeExpr -> ConsumeScan
-scanDef i rhs = mempty {csDefs = Map.singleton i rhs, csAllDefs = [(i, rhs)]}
+scanDef i rhs = mempty {csDefs = Map.singleton i rhs}
 
 scanLet :: Int -> NativeExpr -> ConsumeScan
 scanLet i rhs = scanDef i rhs <> mempty {csProjections = projectionOf i rhs, csGetters = getterOf i rhs}
 
--- | A getter of one tuple or record field of a variable, or an element of a
--- list variable, as @(this let, the variable)@. Tuples, records and lists
--- hold their parts by value, so a part of a value the frame owns is unique
--- to it.
-getterOf :: Int -> NativeExpr -> [(Int, Int)]
-getterOf letIdx (PatN _ (PatGet sel [] (NativeArgExpr v)))
-  | not (selectorHasBracket sel)
-  , [_] <- ungroup sel
-  , Just subjIdx <- varIndexOf v =
-      [(letIdx, subjIdx)]
-  where
-    varIndexOf (LetVarN _ j _) = Just j
-    varIndexOf (BndVarN _ j _) = Just j
-    varIndexOf _ = Nothing
-getterOf letIdx (IntrinsicN _ IntrListElem _ (v : _))
-  | Just subjIdx <- varIndexOf v = [(letIdx, subjIdx)]
-  where
-    varIndexOf (LetVarN _ j _) = Just j
-    varIndexOf (BndVarN _ j _) = Just j
-    varIndexOf _ = Nothing
-getterOf letIdx (IntrinsicN _ IntrCtorField _ (IntrinsicN _ IntrListElem _ (v : _) : _))
-  | Just subjIdx <- varIndex v = [(letIdx, subjIdx)]
-getterOf letIdx (IntrinsicN _ IntrCtorField _ (v : _))
-  | Just subjIdx <- varIndexOf v = [(letIdx, subjIdx)]
-  where
-    varIndexOf (LetVarN _ j _) = Just j
-    varIndexOf (BndVarN _ j _) = Just j
-    varIndexOf _ = Nothing
-getterOf _ _ = []
+-- | A part of a variable a let may take ('takeShapeOf'), as @(this let,
+-- the variable, the shape)@. Tuples, records and lists hold their parts by
+-- value, so a part of a value the frame owns is unique to it.
+getterOf :: Int -> NativeExpr -> [(Int, Int, TakeShape)]
+getterOf letIdx e = [(letIdx, plRoot p, shape) | Just p <- [placeOf e], Just shape <- [takeShapeOf p]]
 
 scanSM :: SerialManifold -> ConsumeScan
 scanSM (SerialManifold _ _ form _ e) = scanContext form <> scanSE e
@@ -2379,11 +2387,11 @@ scanContext form = mconcat [scanUse i | Arg i _ <- manifoldContext form]
 
 scanSE :: SerialExpr -> ConsumeScan
 scanSE (ManS sm) = scanSM sm
-scanSE (AppPoolS _ _ args) = mconcat (map scanSA args)
+scanSE (AppPoolS _ (PoolCall _ _ _ ctx) args) = mconcat (map scanSA args) <> mconcat [scanUse i | Arg i _ <- ctx]
 scanSE (AppRecS _ _ es) = mconcat (map scanSE es)
 scanSE (AppForeignRecS _ _ _ es) = mconcat (map scanSE es)
-scanSE (CacheBodyS _ _ _ _ _ e) = scanSE e
-scanSE (DebugWrapS _ _ _ e) = scanSE e
+scanSE (CacheBodyS _ _ _ _ args e) = mconcat [scanUse i | (Arg i _, _) <- args] <> scanSE e
+scanSE (DebugWrapS _ _ args e) = scanSE e <> mconcat [scanUse i | (Arg i _, _) <- args]
 scanSE (ReturnS e) = scanSE e
 scanSE (SerialLetS _ e1 e2) = scanSE e1 <> scanSE e2
 scanSE (NativeLetS i rhs body) = scanLet i rhs <> scanNE rhs <> scanSE body
@@ -2420,7 +2428,7 @@ scanLoop slots scanB lbody =
       local subj = Map.member subj (csDefs inner)
    in inner
         { csProjections = [p | p@(_, subj) <- csProjections inner, local subj]
-        , csGetters = [p | p@(_, subj) <- csGetters inner, local subj || subj `elem` slots]
+        , csGetters = [p | p@(_, subj, _) <- csGetters inner, local subj || subj `elem` slots]
         }
   where
     go (LoopIf e t f) = scanNE e <> eitherArm (go t) (go f)
@@ -2473,11 +2481,10 @@ scanNE (NativeToWireN _ _ e) = scanNE e
 eitherArm :: ConsumeScan -> ConsumeScan -> ConsumeScan
 eitherArm a b =
   ConsumeScan
-    (dropColliding (csDefs a) (csDefs b))
+    (Map.union (csDefs a) (csDefs b))
     (csProjections a <> csProjections b)
     (Map.unionWith max (csUses a) (csUses b))
     (csGetters a <> csGetters b)
-    (csAllDefs a <> csAllDefs b)
 
 scanArm :: NativeExpr -> ConsumeScan
 scanArm e
@@ -2503,13 +2510,20 @@ nativeArgOwnership :: LowerConfig m -> NativeArg -> m IOwnership
 nativeArgOwnership cfg (NativeArgExpr e) = lcOwnership cfg e
 nativeArgOwnership cfg (NativeArgManifold nm) = lcArgManifoldOwnership cfg nm
 
+-- | What a do-block thunk captures: copies of the values it reads, or
+-- references to them, for a thunk called before the frame that built it
+-- returns.
+data ThunkCapture = CaptureCopy | CaptureRef
+  deriving (Eq, Show)
+
 -- | Assemble a thunk from its already-adapted body.
 lowerDoBlock :: (Monad m) => LowerConfig m -> TypeF -> PoolDocs -> m PoolDocs
 lowerDoBlock cfg t x = do
-  (hoisted, effectExpr) <- lcMakeDoBlock cfg t (poolPriorLines x) (poolExpr x)
+  (hoisted, effectExpr) <- lcMakeDoBlock cfg CaptureCopy t (poolPriorLines x) (poolExpr x)
   return
     defaultValue
       { poolExpr = effectExpr
+      , poolThunk = Just (t, poolPriorLines x, poolExpr x)
       , poolCompleteManifolds = poolCompleteManifolds x
       , poolPriorLines = hoisted
       , poolPriorExprs = poolPriorExprs x
@@ -2520,7 +2534,7 @@ lowerDoBlock cfg t x = do
 adaptOwnedElem :: (Monad m) => LowerConfig m -> NativeExpr -> PoolDocs -> m PoolDocs
 adaptOwnedElem cfg origE pd = do
   own <- lcOwnership cfg origE
-  return pd {poolExpr = lcOwnArg cfg own (typeFof origE) (poolExpr pd)}
+  return (setPoolExpr (lcOwnArg cfg own (typeFof origE) (poolExpr pd)) pd)
 
 -- | The batch type of a fold step @b -> [a] -> b@.
 stepBatchType :: (Monad m) => LowerConfig m -> NativeExpr -> m (Maybe IType)
@@ -2532,10 +2546,10 @@ stepBatchType cfg stepE = case typeFof stepE of
 adaptReadElem :: (Monad m) => LowerConfig m -> NativeExpr -> PoolDocs -> m PoolDocs
 adaptReadElem cfg origE pd = do
   own <- lcOwnership cfg origE
-  return pd {poolExpr = lcReadArg cfg own (poolExpr pd)}
+  return (setPoolExpr (lcReadArg cfg own (poolExpr pd)) pd)
 
 -- | Adapt each element of a container to the owned value its slot stores,
--- given its original: owned, kept ('lcKeepElem') when @keep@, and stored
+-- given its original: owned, kept ('lcMoveRead') when @keep@, and stored
 -- ('lcStoreField'; Rust boxes a function value into its @Arc<dyn Fn>@).
 ownedElems :: (Monad m) => LowerConfig m -> Bool -> [LowN] -> m [PoolDocs]
 ownedElems cfg keep = mapM own
@@ -2543,14 +2557,14 @@ ownedElems cfg keep = mapM own
     own (Low e d) = do
       d' <- adaptOwnedElem cfg e d >>= if keep then keepOne cfg e else return
       v <- lcStoreField cfg (typeFof e) (poolExpr d')
-      return d' {poolExpr = v}
+      return (setPoolExpr (v) d')
 
 -- | Render a loop local's expression as the borrow the local holds, or
 -- otherwise as the value the fallback makes.
-loopBorrowOr :: (Monad m) => LowerConfig m -> Int -> NativeExpr -> PoolDocs -> m PoolDocs -> m PoolDocs
-loopBorrowOr cfg i oe d fallback = do
-  borrowed <- lcLoopBorrow cfg i oe
-  maybe fallback (\x -> return d {poolExpr = x, poolPriorLines = []}) borrowed
+loopBorrowOr :: (Monad m) => LowerConfig m -> Int -> LoopLocal -> NativeExpr -> PoolDocs -> m PoolDocs -> m PoolDocs
+loopBorrowOr cfg i local oe d fallback = do
+  borrowed <- lcLoopBorrow cfg i local oe
+  maybe fallback (\x -> return ((setPoolExpr (x) d) {poolPriorLines = []})) borrowed
 
 -- | Own-adapt a loop body's owned sinks. A 'LoopContinue' argument feeds a loop-carried reassignment
 -- and an intermediate 'LoopNLet' RHS feeds a fresh local -- both owned sinks, so
@@ -2560,22 +2574,30 @@ loopBorrowOr cfg i oe d fallback = do
 adaptLoopBodyOwned ::
   (Monad m) =>
   LowerConfig m ->
+  -- how a continue's slots are held
+  LoopLocal ->
   (Low b -> m PoolDocs) ->
   -- the serial variables a base leaf reads
   (b -> Set.Set Int) ->
   LoopBody LowN LowS (Low b) ->
   m (LoopBody LowN LowS PoolDocs)
-adaptLoopBodyOwned cfg adaptBase baseVars body = go body
+adaptLoopBodyOwned cfg slot adaptBase baseVars body = go body
   where
+    loopSlots = case slot of
+      LoopSlotLocal s _ -> s
+      _ -> SlotsUnset
     go (LoopIf c t e) = LoopIf c <$> go t <*> go e
-    go (LoopNLet i (Low orhs rhs) b) = do
-      rhs' <- loopBorrowOr cfg i orhs rhs (adaptOwnedElem cfg orhs rhs >>= keepRhs cfg orhs >>= lcLoopLetRhs cfg i orhs)
-      LoopNLet i (Low orhs rhs') <$> go b
+    go (LoopNLetB i bd (Low orhs rhs) b) = do
+      rhs' <-
+        if lentBind bd
+          then return rhs
+          else loopBorrowOr cfg i (LoopLetLocal bd) orhs rhs (adaptOwnedElem cfg orhs rhs >>= keepRhs cfg orhs >>= lcLoopLetRhs cfg loopSlots i bd orhs)
+      LoopNLetB i bd (Low orhs rhs') <$> go b
     go (LoopSLet i rhs@(Low orhs _) b) = do
       rhs' <- ownLoopPacket i rhs
       LoopSLet i (Low orhs rhs') <$> go b
     go (LoopContinue xs) =
-      LoopContinue <$> mapM (\(i, Low oe d) -> (,) i . Low oe <$> loopBorrowOr cfg i oe d (adaptOwnedElem cfg oe d)) xs
+      LoopContinue <$> mapM (\(i, Low oe d) -> (,) i . Low oe <$> loopBorrowOr cfg i slot oe d (adaptOwnedElem cfg oe d)) xs
     go (LoopBase d) = LoopBase <$> adaptBase d
 
     -- A packet a serial let makes each iteration is released when the
@@ -2587,7 +2609,7 @@ adaptLoopBodyOwned cfg adaptBase baseVars body = go body
           ownerIdx <- lcNewIndex cfg
           case lcOwnPacketDecl cfg ((helperVar cfg) ownerIdx) (poolExpr rhs) of
             Just (decl, ptr) ->
-              return rhs {poolPriorLines = poolPriorLines rhs <> [decl], poolExpr = ptr}
+              return (clearDerived rhs) {poolPriorLines = poolPriorLines rhs <> [decl], poolExpr = ptr}
             Nothing -> return rhs
       | otherwise = return rhs
 
@@ -2612,7 +2634,7 @@ serialVarsOf =
   FoldManifoldM
     { opSerialManifoldM = \m@(SerialManifold_ _ _ form _ _) ->
         return (Set.fromList (abilist const const form) <> foldlSM Set.union Set.empty m)
-    , opNativeManifoldM = \m@(NativeManifold_ _ _ form _) ->
+    , opNativeManifoldM = \m@(NativeManifold_ _ _ _ form _) ->
         return (Set.fromList (abilist const const form) <> foldlNM Set.union Set.empty m)
     , opSerialExprM = \e -> return $ case e of
         LetVarS_ _ i -> Set.singleton i
@@ -2643,7 +2665,14 @@ helperVar cfg = helperNamer (lcLocalPrefix cfg)
 argName :: (HasTypeM t) => LowerConfig m -> Arg t -> MDoc
 argName cfg = argNamer (lcLocalPrefix cfg)
 
--- | Adapt a let's right-hand side through 'lcKeepElem', given its original:
+-- | Whether a let is bound to a value lent or owned (OWN-8, OWN-10), which
+-- it holds as it is lent, so an owned sink's adaptation does not apply.
+lentBind :: Bind -> Bool
+lentBind bd = case bd of
+  Bind (LetLent {}) -> True
+  _ -> False
+
+-- | Adapt a let's right-hand side through 'lcMoveRead', given its original:
 -- the value a chain of lets ends in is kept.
 keepRhs :: (Monad m) => LowerConfig m -> NativeExpr -> PoolDocs -> m PoolDocs
 keepRhs cfg rhsE = keepOne cfg (valueOf rhsE)
@@ -2651,9 +2680,28 @@ keepRhs cfg rhsE = keepOne cfg (valueOf rhsE)
     valueOf (NativeLetN _ _ b) = valueOf b
     valueOf e = e
 
--- | Adapt one kept value through 'lcKeepElem', given its original.
+-- | Adapt one kept value through 'lcMoveRead', given its original.
 keepOne :: (Monad m) => LowerConfig m -> NativeExpr -> PoolDocs -> m PoolDocs
-keepOne cfg e pd = (\v -> pd {poolExpr = v}) <$> lcKeepElem cfg e (poolExpr pd)
+keepOne cfg e pd = return (maybe pd (`setPoolExpr` pd) (movedRead cfg e (poolExpr pd)))
+
+-- | The moved form of a read @e@ rendered as @x@, where its decision moves
+-- it; Nothing for any other expression.
+movedRead :: LowerConfig m -> NativeExpr -> MDoc -> Maybe MDoc
+movedRead cfg e x = readTransfer e >>= \o -> lcMoveRead cfg o x
+
+-- | The decision a read carries ('argBaseRead'); nothing for any other
+-- expression.
+readTransfer :: NativeExpr -> Maybe Transfer
+readTransfer e = (\(_, o, _) -> o) <$> argBaseRead e
+
+-- | The read a call argument is, which 'movedRead' moves: its type, its
+-- transfer, and the read with that transfer replaced. Nothing for any other
+-- expression, including a read under a let, return or cast.
+argBaseRead :: NativeExpr -> Maybe (TypeF, Transfer, Transfer -> NativeExpr)
+argBaseRead e = case e of
+  LetVarON t i r o -> Just (t, o, LetVarON t i r)
+  BndVarON t i r o -> Just (t, o, BndVarON t i r)
+  _ -> Nothing
 
 -- | A lowered node with the node it was lowered from, so a parent reads
 -- each child's original from the child itself.
@@ -2694,7 +2742,7 @@ capturedPackets :: FoldManifoldM Identity (Set.Set Int) (Set.Set Int) (Set.Set I
 capturedPackets =
   FoldManifoldM
     { opSerialManifoldM = \m@(SerialManifold_ _ _ form _ _) -> return (held form <> foldlSM Set.union Set.empty m)
-    , opNativeManifoldM = \m@(NativeManifold_ _ _ form _) -> return (held form <> foldlNM Set.union Set.empty m)
+    , opNativeManifoldM = \m@(NativeManifold_ _ _ _ form _) -> return (held form <> foldlNM Set.union Set.empty m)
     , opSerialExprM = return . foldlSE Set.union Set.empty
     , opNativeExprM = return . foldlNE Set.union Set.empty
     , opSerialArgM = return . foldlSA Set.union Set.empty
@@ -2721,17 +2769,23 @@ isCallResult _ = False
 -- is handed to the call as an owned argument; a packet bound to a variable
 -- is released by its binding.
 ownFreshArg :: LowerConfig m -> LowS -> PoolDocs
-ownFreshArg cfg (Low (SerializeS _ _) d) = d {poolExpr = lcOwnedArg cfg (poolExpr d)}
+ownFreshArg cfg (Low (SerializeS _ _) d) = (setPoolExpr (lcOwnedArg cfg (poolExpr d)) d)
 ownFreshArg _ (Low _ d) = d
 
--- | Does a let's body evaluate to exactly the variable the let bound?
---
--- When it does, the packet the binding owns IS the result being handed
--- back, so releasing it here would free what the caller is about to read.
--- Ownership passes outward instead, and the dispatch boundary releases it
--- with everything else it holds.
-bodyIsBoundVar :: LowerConfig m -> Int -> PoolDocs -> Bool
-bodyIsBoundVar cfg i body = render (poolExpr body) == render ((svar cfg) i)
+-- | Whether a serial expression's value is serial local @i@, past returns
+-- and the bodies of lets that pass their body's value on (a let of a
+-- serialized value binds its body's value to a local of its own). When it
+-- is, the packet the binding owns is the result handed back, so releasing
+-- it here would free what the caller is about to read: ownership passes
+-- outward, and the dispatch boundary releases it.
+serialReadOf :: Int -> SerialExpr -> Bool
+serialReadOf i e = case e of
+  LetVarS _ j -> j == i
+  ReturnS x -> serialReadOf i x
+  SerialLetS _ (SerializeS _ _) _ -> False
+  SerialLetS _ _ b -> serialReadOf i b
+  NativeLetBS _ _ _ b -> serialReadOf i b
+  _ -> False
 
 -- | A constructor's 0-based tag within an arm list.
 armTagOf :: T.Text -> [(T.Text, [TypeF])] -> Maybe Int
@@ -2779,7 +2833,7 @@ bindCallArgs cfg xs
           return
             la
               { laDocs =
-                  x
+                  (clearDerived x)
                     { poolExpr = pretty v
                     , poolPriorLines = poolPriorLines x <> [lcPrintStmt cfg (IAssign v Nothing (IRawExpr (render (poolExpr x))))]
                     }
@@ -2856,18 +2910,19 @@ guardChain ::
   (Monad m) =>
   LowerConfig m -> NativeExpr -> NativeExpr -> NativeExpr -> NativeExpr -> PoolDocs -> PoolDocs -> PoolDocs -> m PoolDocs
 guardChain cfg origExpr condE thenE elseE condDocs thenDocs elseDocs = do
-  let first = (poolExpr condDocs, thenE, thenDocs)
+  let firstRung = (poolExpr condDocs, thenE, thenDocs)
   -- a chain extends only one whose arms take the same form (OWN-10)
-  sameForm <- (==) <$> lcLentIf cfg origExpr <*> lcLentIf cfg (chainValue elseE)
+  lent <- lcLentIf cfg origExpr
+  sameForm <- (== lent) <$> lcLentIf cfg (chainValue elseE)
   case currentChain elseDocs of
     Just cd
       | sameForm
       , GuardChain g <- cdChain cd -> do
           let (c, e, t) = guardsFirst g
-              chain = Guards first ((cdPre cd, c, e, t) Seq.<| guardsRungs g) (guardsElse g)
+              chain = Guards firstRung ((cdPre cd, c, e, t) Seq.<| guardsRungs g) (guardsElse g)
           (e', ladder) <- lcMakeIfLadder cfg origExpr chain
           let parts = [condDocs, thenDocs, elseDocs]
-          return . attach chain (cdNames cd) $
+          return . attach chain (cdNames cd) . lentValue cfg lent $
             defaultValue
               { poolExpr = e'
               , poolPriorLines = poolPriorLines condDocs <> [ladder]
@@ -2876,9 +2931,9 @@ guardChain cfg origExpr condE thenE elseE condDocs thenDocs elseDocs = do
               , poolReturnFlag = any poolReturnFlag parts
               }
     current -> do
-      docs <- lcMakeIf cfg origExpr condDocs thenDocs elseDocs
+      docs <- lentValue cfg lent <$> lcMakeIf cfg origExpr condDocs thenDocs elseDocs
       let elseNames = maybe (namesIn elseE) cdNames current
-      return (attach (Guards first Seq.empty (elseE, elseDocs)) elseNames docs)
+      return (attach (Guards firstRung Seq.empty (elseE, elseDocs)) elseNames docs)
   where
     attach chain rungNames docs =
       docs
@@ -3000,11 +3055,12 @@ namesArg (NativeArgExpr e) = namesValue e
     namesValue LetVarN {} = True
     namesValue BndVarN {} = True
     namesValue (CoerceN (CoerceNewtype _ _) _ x) = namesValue x
-    namesValue (IntrinsicN _ IntrCtorField _ (x : _)) = namesValue x
-    namesValue (IntrinsicN _ IntrListElem _ (x : _)) = namesValue x
-    namesValue (PatN _ (PatGet sel [] (NativeArgExpr x))) =
-      length (ungroup sel) == 1 && namesValue x
-    namesValue _ = False
+    namesValue x = case outerStep x of
+      Just (st, s) -> case stepKind st of
+        StepGet sel [] -> length (ungroup sel) == 1 && namesValue s
+        StepGet {} -> False
+        _ -> namesValue s
+      Nothing -> False
 namesArg _ = False
 
 -- | Pass each argument of a call that names a value through 'lcConstArg';
@@ -3014,7 +3070,7 @@ constArgs cfg operands = map (constArg cfg operands)
 
 constArg :: LowerConfig m -> Maybe [TypeM] -> LowArg -> LowArg
 constArg cfg operands la@(LowArg a t d)
-  | namesArg a = la {laDocs = d {poolExpr = lcConstArg cfg operands t (poolExpr d)}}
+  | namesArg a = la {laDocs = (setPoolExpr (lcConstArg cfg operands t (poolExpr d)) d)}
   | otherwise = la
 
 -- | FORK-17: a call of user code, wrapped for the fork check.
@@ -3080,7 +3136,7 @@ lowerNativeExprRaw cfg _ (AppExeN_ resT (SrcCallP _ src) es1) = do
   return $ forkChecked cfg (isUnitF resT) (lcSourcedResult cfg src (length es) resT) call (map laDocs es)
   where
     -- The local an argument names, and its moved form, where it moves.
-    keepable (LowArg (NativeArgExpr e) _ d) = fmap ((,) (poolExpr d)) <$> lcKeepSourcedArg cfg e (poolExpr d)
+    keepable (LowArg (NativeArgExpr e) _ d) = return ((,) (poolExpr d) <$> movedRead cfg e (poolExpr d))
     keepable _ = return Nothing
 lowerNativeExprRaw cfg _ (PatN_ t xs) = do
   app <- case xs of
@@ -3105,7 +3161,8 @@ lowerNativeExprRaw cfg _ (PatN_ t xs) = do
       , poolPriorLines = concatMap poolPriorLines es
       , poolPriorExprs = concatMap poolPriorExprs es
       , poolReturnFlag = any poolReturnFlag es
-      , poolBorrowedLocal = Nothing
+      , poolLent = Nothing
+      , poolThunk = Nothing
       , poolChain = Nothing
       }
   where
@@ -3121,9 +3178,8 @@ lowerNativeExprRaw cfg _ (AppExeN_ resT (LocalCallP idx) xs0) = do
   return $ forkChecked cfg (isUnitF resT) id applied (map laDocs xs)
   where
     keepOrConst la@(LowArg (NativeArgExpr e) _ d) = do
-      kept <- lcKeepClosureArg cfg e (poolExpr d)
-      return $ case kept of
-        Just v -> la {laDocs = d {poolExpr = v}}
+      return $ case movedRead cfg e (poolExpr d) of
+        Just v -> la {laDocs = (setPoolExpr (v) d)}
         Nothing -> constArg cfg Nothing la
     keepOrConst la = return (constArg cfg Nothing la)
 -- A partial application of a closure: the pool's runtime runs its stage
@@ -3136,25 +3192,27 @@ lowerNativeExprRaw cfg _ (AppExeN_ t (PapplyP idx) xs0) = do
   call <- lcPapply cfg t argTypes ((nvar cfg) idx) es
   return $ forkChecked cfg False id call (map laDocs xs)
 lowerNativeExprRaw cfg _ (AppExeN_ _ (RecCallP mid _) xs0) = do
-  xs1 <- bindCallArgs cfg xs0
-  xs <- sequence [keepArg j la | (j, la) <- indexed xs1]
+  xs <- map keepArg <$> bindCallArgs cfg xs0
   owns <- argOwnerships cfg xs
-  twin <- lcTwinCall cfg mid owns
+  twin <- lcTwinCall cfg mid [CallExpr (laOrig la) | la <- xs]
+  probe <- lcFormProbe cfg mid [CallExpr (laOrig la) | la <- xs]
   let name = fromMaybe (lcManifoldName cfg mid) twin
       site = maybe ManifoldArg (const TwinArg) twin mid
-  let merged = mergePoolDocs (\es -> name <> tupled [lcSourcedArg cfg (site j) own t e | (j, (own, t, e)) <- indexed (zip3Same owns (map laType xs) es)]) (map laDocs xs)
-  v <- lcLentCall cfg mid twin (poolExpr merged)
-  return merged {poolExpr = v}
+      call es = let as = [lcSourcedArg cfg (site j) own t e | (j, (own, t, e)) <- indexed (zip3Same owns (map laType xs) es)] in probe as (name <> tupled as)
+  let merged = mergePoolDocs call (map laDocs xs)
+  lent <- isLent <$> lcCallResult cfg mid (maybe FormRef (const FormByValue) twin)
+  return (lentValue cfg lent merged)
   where
-    keepArg j la@(LowArg (NativeArgExpr e) _ d) = (\v -> la {laDocs = d {poolExpr = v}}) <$> lcKeepCallArg cfg mid j e (poolExpr d)
-    keepArg _ la = return la
+    keepArg la@(LowArg (NativeArgExpr e) _ d) = la {laDocs = maybe d (`setPoolExpr` d) (movedRead cfg e (poolExpr d))}
+    keepArg la = la
 lowerNativeExprRaw _ _ (ManN_ call) = return call
 -- The manifold return is an owned sink: adapt the returned value to an owned
 -- value (Rust clones a borrowed/place value; other members are unchanged) so a
--- `&T`/place value does not reach the owned return slot.
+-- `&T`/place value does not reach the owned return slot. The adaptation is of
+-- the owned read; a value lent or owned keeps its lent rendering (OWN-8).
 lowerNativeExprRaw cfg _ (ReturnN_ (Low innerE x)) = do
   x' <- adaptOwnedElem cfg innerE x
-  return $ x' {poolReturnFlag = True}
+  return $ x' {poolReturnFlag = True, poolLent = poolLent x}
 lowerNativeExprRaw cfg _ (SerialLetN_ i (Low (SerializeS _ _) x1) (Low body x2)) = do
   -- Same shape as the SerialLetS-with-SerializeS case in lowerSerialExpr:
   -- the let-bound variable owns a put_value tracker entry, so wrap the
@@ -3163,20 +3221,18 @@ lowerNativeExprRaw cfg _ (SerialLetN_ i (Low (SerializeS _ _) x1) (Low body x2))
   -- returning) manifolds whose put_value let-bindings live in NativeExpr
   -- via SerialLetN -- e.g., the m1417-style wrapper around a foreign call.
   -- The body is a NativeExpr, so the temp's declared type must match it
-  -- (rather than falling back to the serial type used for SerialLetS).
+  -- (rather than falling back to the serial type used for SerialLetS). A
+  -- native value is never the serial local, so the release always follows.
   letResult <- lcMakeLet cfg (svar cfg) i Nothing Nothing x1 x2
-  if bodyIsBoundVar cfg i x2
-    then return letResult
-    else do
-      tmpIdx <- lcNewIndex cfg
-      let bodyT = typeFof body
-          releaseLine = releaseStmtFor cfg i body (render ((svar cfg) i))
-          releaseBody =
-            defaultValue
-              { poolExpr = (helperVar cfg) tmpIdx
-              , poolPriorLines = [releaseLine]
-              }
-      lcMakeLet cfg (helperVar cfg) tmpIdx (Just bodyT) Nothing letResult releaseBody
+  tmpIdx <- lcNewIndex cfg
+  let bodyT = typeFof body
+      releaseLine = releaseStmtFor cfg i body (render ((svar cfg) i))
+      releaseBody =
+        defaultValue
+          { poolExpr = (helperVar cfg) tmpIdx
+          , poolPriorLines = [releaseLine]
+          }
+  lcMakeLet cfg (helperVar cfg) tmpIdx (Just bodyT) Nothing letResult releaseBody
 lowerNativeExprRaw cfg _ (SerialLetN_ i (Low rhs x1) (Low body x2))
   | isCallResult rhs = do
   -- The let RHS is a call into another pool, so the bound variable owns
@@ -3201,23 +3257,31 @@ lowerNativeExprRaw cfg _ (SerialLetN_ i (Low _ x1) (Low _ x2)) = lcMakeLet cfg (
 -- A native let binds an owned local, so its RHS is an owned sink: adapt the
 -- bound value (Rust clones a borrowed/place RHS -- e.g. a getter through a
 -- borrowed receiver -- to match the owned binding type; other members unchanged).
-lowerNativeExprRaw _ _ (NativeLetN_ i (Low (ManN (NativeManifold _ _ form _)) x1) (Low bodyE x2))
+lowerNativeExprRaw _ _ (NativeLetN_ i _ (Low (ManN (NativeManifold _ _ form _)) x1) (Low bodyE x2))
   | isClosureForm form
   , not (usesIndex i (RN bodyE))
   , not (Set.member i (runIdentity (foldNativeExprM serialVarsOf bodyE))) = return (dropClosureLet x1 x2)
-lowerNativeExprRaw cfg _ (NativeLetN_ i (Low rhsE x1) (Low bodyE x2)) = do
+lowerNativeExprRaw cfg _ (NativeLetN_ i bd (Low rhsE x1) (Low bodyE x2)) = do
   -- a let that binds a conditional whose value is lent or owned only to
   -- return it is that conditional (OWN-10)
   lentRhs <- case (rhsE, bodyE) of
     (IfN {}, LetVarN _ j _) | j == i -> lcLentIf cfg rhsE
     (IfN {}, ReturnN (LetVarN _ j _)) | j == i -> lcLentIf cfg rhsE
     _ -> return False
+  case (bd, rhsE) of
+    (Bind (LetLent LentCond _), IfN {}) -> do
+      l <- lcLentIf cfg rhsE
+      if l then return () else error (T.unpack (render (compilerBugMsg callStack ("OWN-10: let n" <> pretty i <+> "is bound lent or owned but its conditional is not"))))
+    _ -> return ()
   let isReturn = case bodyE of
         ReturnN _ -> True
         _ -> False
   if lentRhs then return (x1 {poolReturnFlag = poolReturnFlag x1 || isReturn}) else do
-    x1' <- loopBorrowOr cfg i rhsE x1 (adaptOwnedElem cfg rhsE x1 >>= keepRhs cfg rhsE >>= lcLetRhs cfg i rhsE)
-    r <- lcMakeLet cfg (nvar cfg) i (Just (typeFof rhsE)) (Just rhsE) x1' x2
+    x1' <-
+      if lentBind bd
+        then return x1
+        else loopBorrowOr cfg i (LoopLetLocal bd) rhsE x1 (adaptOwnedElem cfg rhsE x1 >>= keepRhs cfg rhsE >>= lcLetRhs cfg i bd rhsE)
+    r <- lcMakeLet cfg (nvar cfg) i (Just (typeFof rhsE)) (Just (rhsE, bd)) x1' x2
     return $ case bodyE of
       -- A let that binds a chain of guards only to return it is that chain.
       LetVarN _ j _
@@ -3226,12 +3290,12 @@ lowerNativeExprRaw cfg _ (NativeLetN_ i (Low rhsE x1) (Low bodyE x2)) = do
         , GuardChain _ <- cdChain cd ->
             r {poolChain = Just cd {cdExpr = render (poolExpr r), cdLineCount = length (poolPriorLines r)}}
       _ -> keepChain i rhsE x2 r
-lowerNativeExprRaw cfg _ (LetVarN_ _ i _) = return $ defaultValue {poolExpr = (nvar cfg) i}
-lowerNativeExprRaw cfg _ (BndVarN_ _ i _) = return $ defaultValue {poolExpr = (nvar cfg) i}
+lowerNativeExprRaw cfg _ (LetVarN_ _ i _ _) = return $ defaultValue {poolExpr = (nvar cfg) i}
+lowerNativeExprRaw cfg _ (BndVarN_ _ i _ _) = return $ defaultValue {poolExpr = (nvar cfg) i}
 lowerNativeExprRaw cfg _ (DeserializeN_ t s (Low _ x)) = do
   (deserialized, assignments) <- lcDeserialize cfg t (poolExpr x) s
   return $
-    x
+    (clearDerived x)
       { poolExpr = deserialized
       , poolPriorLines = poolPriorLines x <> assignments
       }
@@ -3275,10 +3339,10 @@ lowerNativeExprRaw cfg _ (IntN_ (FV _ cv) v) = return $ defaultValue {poolExpr =
 lowerNativeExprRaw cfg _ (StrN_ (FV _ cv) v) =
   let hint = if cv == CV "" then Nothing else Just (unCVar cv)
   in return $ defaultValue {poolExpr = lcPrintExpr cfg (IStrLit hint v)}
-lowerNativeExprRaw cfg _ (EnumN_ t n i)
+lowerNativeExprRaw cfg _ (EnumN_ t n _)
   | EnumF (FV _ cv) _ names <- t = do
       ty <- nominalTypeDoc cfg t cv
-      return $ defaultValue {poolExpr = lcEnumLit cfg ty names n i}
+      return $ defaultValue {poolExpr = lcEnumLit cfg ty names n (enumArmTag n names)}
   | otherwise = error $ "constructor literal carries a non-enum type: " <> show (pretty t)
 -- A constructor's fields are stored positions exactly as a tuple's are: an
 -- argument a borrowed variable supplies is cloned into its slot, so one
@@ -3311,7 +3375,7 @@ lowerNativeExprRaw cfg _ (NullN_ t) = do
 lowerNativeExprRaw cfg _ (DoBlockN_ t (Low innerE x)) =
   adaptOwnedElem cfg innerE x >>= lowerDoBlock cfg t
 -- Running a suspension is applying a closure to no arguments.
-lowerNativeExprRaw cfg _ (EvalN_ _ (Low _ x)) = return $ x {poolExpr = lcApplyClosure cfg (poolExpr x) []}
+lowerNativeExprRaw cfg _ (EvalN_ _ (Low _ x)) = return $ (setPoolExpr (lcApplyClosure cfg (poolExpr x) []) x)
 -- CoerceToOptional widens a value to an optional. Most languages treat a T as a
 -- valid ?T (identity); Rust must wrap the value in Some(..) (see lcCoerceOptional).
 -- The wrapped value must be OWNED first: `Some(&T)` is an `Option<&T>`, not the
@@ -3322,13 +3386,13 @@ lowerNativeExprRaw cfg _ (CoerceN_ CoerceToOptional _ (Low innerE x)) = do
   -- closure into `Arc<dyn Fn>` so the payload matches the boxed
   -- `Option<Arc<dyn Fn>>` element type), mirroring list/tuple/record.
   boxed <- lcStoreField cfg (typeFof innerE) (poolExpr x')
-  return $ x' {poolExpr = lcCoerceOptional cfg boxed}
+  return $ (setPoolExpr (lcCoerceOptional cfg boxed) x')
 -- Casts are removed when native expressions are built (Serialize); one that
 -- reached here would be its argument.
 lowerNativeExprRaw _ _ (CoerceN_ (CoerceNewtype _ _) _ (Low _ x)) = return x
 -- The two arms feed the conditional's owned result sink, so adapt each to an
 -- owned value (like every other owned sink); the condition is not a sink.
-lowerNativeExprRaw cfg origExpr (IfN_ _ (Low condE condDocs) (Low thenE thenDocs) (Low elseE elseDocs)) = do
+lowerNativeExprRaw cfg origExpr (IfN_ _ _ (Low condE condDocs) (Low thenE thenDocs) (Low elseE elseDocs)) = do
   -- An arm's value is the conditional's value, kept on that arm's path (OWN-2).
   lent <- lcLentIf cfg origExpr
   thenDocs' <- arm lent thenE thenDocs
@@ -3337,17 +3401,17 @@ lowerNativeExprRaw cfg origExpr (IfN_ _ (Low condE condDocs) (Low thenE thenDocs
     Just docs -> docs
     Nothing -> guardChain cfg origExpr condE thenE elseE condDocs thenDocs' elseDocs'
   where
-    keepArm e d = (\x -> d {poolExpr = x}) <$> lcKeepElem cfg e (poolExpr d)
+    keepArm e d = keepOne cfg e d
     arm lent e d = do
       owned <- adaptOwnedElem cfg e d >>= keepArm e
       if lent then lcLentArm cfg origExpr e d owned else return owned
-lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrHash (Just schema) [Low dataE dataDocs]) = do
+lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrHash (SlotSchema schema) [Low dataE dataDocs]) = do
   sid <- lcRegisterSchema cfg schema
   -- The hashed value is only read, through a 'ToVoidstar' (&T) sink; see
   -- 'lcReadArg'.
   dataDocs' <- adaptReadElem cfg dataE dataDocs
-  return $ dataDocs' {poolExpr = lcPrintExpr cfg (IIntrinsicHash sid (IRawExpr (render (poolExpr dataDocs'))))}
-lowerNativeExprRaw cfg _ (IntrinsicN_ _ intr (Just schema) [Low aE aDocs, Low bE bDocs])
+  return $ (setPoolExpr (lcPrintExpr cfg (IIntrinsicHash sid (IRawExpr (render (poolExpr dataDocs'))))) dataDocs')
+lowerNativeExprRaw cfg _ (IntrinsicN_ _ intr (SlotSchema schema) [Low aE aDocs, Low bE bDocs])
   | intr `elem` [IntrEq, IntrLe] = do
       sid <- lcRegisterSchema cfg schema
       -- both values are only read, as @hash's is
@@ -3358,7 +3422,7 @@ lowerNativeExprRaw cfg _ (IntrinsicN_ _ intr (Just schema) [Low aE aDocs, Low bE
 -- @save takes source args in (level, path, value) order; path-first
 -- (after the level) mirrors @savej. The runtime ABI is unchanged:
 -- IIntrinsicSave keeps (level, data, path).
-lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrSave (Just schema) [Low _ levelDocs, Low _ pathDocs, Low dataE dataDocs]) = do
+lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrSave (SlotSchema schema) [Low _ levelDocs, Low _ pathDocs, Low dataE dataDocs]) = do
   sid <- lcRegisterSchema cfg schema
   -- The saved value is only read, through a 'ToVoidstar' (&T) sink (see
   -- @hash above). level and path are scalar/Str, not value sinks.
@@ -3374,7 +3438,7 @@ lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrSave (Just schema) [Low _ levelDocs,
 -- The runtime ABI is unchanged: IIntrinsicSave keeps (level, data, path).
 -- JSON is not a packet format; codegen always passes a zero level
 -- expression so the printed call shape is uniform with @save.
-lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrSaveJ (Just schema) [Low _ pathDocs, Low dataE dataDocs]) = do
+lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrSaveJ (SlotSchema schema) [Low _ pathDocs, Low dataE dataDocs]) = do
   sid <- lcRegisterSchema cfg schema
   dataDocs' <- adaptReadElem cfg dataE dataDocs
   let fmt = SaveJson
@@ -3383,7 +3447,7 @@ lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrSaveJ (Just schema) [Low _ pathDocs,
                    (IRawExpr (render (poolExpr dataDocs')))
                    (IRawExpr (render (poolExpr pathDocs)))
    in return $ mergePoolDocs (const $ lcPrintExpr cfg saveExpr) [pathDocs, dataDocs']
-lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ IntrLoad (Just schema) [Low _ pathDocs]) = do
+lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ IntrLoad (SlotSchema schema) [Low _ pathDocs]) = do
   sid <- lcRegisterSchema cfg schema
   -- Post effect-migration, @load returns bare `T` (no OptionalF wrap).
   -- The pool-side shim `_mlc_load<T>` requires an explicit template
@@ -3391,35 +3455,26 @@ lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ IntrLoad (Just schema) [Low _ pat
   -- deduction from the surrounding context is unreliable, so pass the
   -- resolved type unconditionally.
   innerType <- lcTypeOf cfg (typeFof origExpr)
-  return $ pathDocs {poolExpr = lcPrintExpr cfg (IIntrinsicLoad sid innerType (IRawExpr (render (poolExpr pathDocs))))}
-lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrShow (Just schema) [Low dataE dataDocs]) = do
+  return $ (setPoolExpr (lcPrintExpr cfg (IIntrinsicLoad sid innerType (IRawExpr (render (poolExpr pathDocs))))) pathDocs)
+lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrShow (SlotSchema schema) [Low dataE dataDocs]) = do
   sid <- lcRegisterSchema cfg schema
   -- The shown value is only read, through a 'ToVoidstar' (&T) sink (see @hash
   -- above).
   dataDocs' <- adaptReadElem cfg dataE dataDocs
-  return $ dataDocs' {poolExpr = lcPrintExpr cfg (IIntrinsicShow sid (IRawExpr (render (poolExpr dataDocs'))))}
-lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ IntrRead (Just schema) [Low _ strDocs]) = do
+  return $ (setPoolExpr (lcPrintExpr cfg (IIntrinsicShow sid (IRawExpr (render (poolExpr dataDocs'))))) dataDocs')
+lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ IntrRead (SlotSchema schema) [Low _ strDocs]) = do
   sid <- lcRegisterSchema cfg schema
   -- Same rationale as IntrLoad above: @read returns bare `T` now,
   -- pass the resolved type so `_mlc_read<T>` gets its template arg.
   innerType <- lcTypeOf cfg (typeFof origExpr)
-  return $ strDocs {poolExpr = lcPrintExpr cfg (IIntrinsicRead sid innerType (IRawExpr (render (poolExpr strDocs))))}
-lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrConform (Just schema) [Low _ dataDocs]) = do
+  return $ (setPoolExpr (lcPrintExpr cfg (IIntrinsicRead sid innerType (IRawExpr (render (poolExpr strDocs))))) strDocs)
+lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrConform (SlotSchema schema) [Low _ dataDocs]) = do
   sid <- lcRegisterSchema cfg schema
-  return $ dataDocs {poolExpr = lcPrintExpr cfg (IIntrinsicConform sid (IRawExpr (render (poolExpr dataDocs))))}
-lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ IntrUnpack (Just schema) [Low _ bytesDocs]) = do
+  return $ (setPoolExpr (lcPrintExpr cfg (IIntrinsicConform sid (IRawExpr (render (poolExpr dataDocs))))) dataDocs)
+lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ IntrUnpack (SlotSchema schema) [Low _ bytesDocs]) = do
   sid <- lcRegisterSchema cfg schema
   innerType <- lcTypeOf cfg (typeFof origExpr)
-  return $ bytesDocs {poolExpr = lcPrintExpr cfg (IIntrinsicUnpack sid innerType (IRawExpr (render (poolExpr bytesDocs))))}
--- @schema and @typeof erase their argument: the result is a compile-time
--- constant string (the schema or user-facing type name), already resolved
--- into the Intrinsic node's schema slot by Serialize.hs. Emit it as a
--- string literal and discard the data expression; the type of the
--- argument is all that matters.
-lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrSchema (Just s) [Low _ dataDocs]) =
-  return $ dataDocs {poolExpr = lcPrintExpr cfg (IStrLit Nothing s)}
-lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrTypeof (Just s) [Low _ dataDocs]) =
-  return $ dataDocs {poolExpr = lcPrintExpr cfg (IStrLit Nothing s)}
+  return $ (setPoolExpr (lcPrintExpr cfg (IIntrinsicUnpack sid innerType (IRawExpr (render (poolExpr bytesDocs))))) bytesDocs)
 -- @open: every handle kind opens with the schema its file stores, which
 -- the runtime checks the file against (an OStream writes it instead).
 lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ IntrOpen maySchema [Low _ pathDocs]) = do
@@ -3430,10 +3485,10 @@ lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ IntrOpen maySchema [Low _ pathDoc
       rawPath = IRawExpr (render (poolExpr pathDocs))
       openTyped mkExpr what = do
         schemaText <- case maySchema of
-          Just s  -> return s
-          Nothing -> error ("@open :: " ++ what ++ " a -- schema not synthesized (Serialize.hs bug)")
+          SlotSchema s -> return s
+          _ -> error ("@open :: " ++ what ++ " a -- schema not synthesized (Serialize.hs bug)")
         sid <- lcRegisterSchema cfg schemaText
-        return pathDocs { poolExpr = lcPrintExpr cfg (mkExpr sid rawPath) }
+        return (clearDerived pathDocs) { poolExpr = lcPrintExpr cfg (mkExpr sid rawPath) }
   case headVar of
     Just v | v == BT.ostreamVar -> openTyped IIntrinsicOpenOStream "OStream"
     Just v | v == BT.istreamVar -> openTyped IIntrinsicOpenIStream "IStream"
@@ -3446,9 +3501,9 @@ lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ IntrOpen maySchema [Low _ pathDoc
 -- file; a handle arg closes the stream/file handle.
 lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrClose maySchema [Low _ handleDocs]) =
   let raw = IRawExpr (render (poolExpr handleDocs))
-      node | maySchema == Just BT.closeTmpUnlinkMarker = IIntrinsicUnlinkTemp raw
+      node | maySchema == SlotCloseTmp = IIntrinsicUnlinkTemp raw
            | otherwise                                 = IIntrinsicClose raw
-  in return $ handleDocs { poolExpr = lcPrintExpr cfg node }
+  in return $ (clearDerived handleDocs) { poolExpr = lcPrintExpr cfg node }
 -- A constructor-pattern tag test. No schema and no runtime call: the whole
 -- operation is a comparison in the target language. The arm arrives as a
 -- literal name, so the subject's own type decides how to ask -- an enum
@@ -3466,7 +3521,7 @@ lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrTagTest _ [Low subjectE subjectDocs,
     t@(EnumF (FV _ cv) _ names) -> do
       ty <- nominalTypeDoc cfg t cv
       return $ mergePoolDocs
-        (const (lcEnumTagTest cfg ty names n (armIndex n names)
+        (const (lcEnumTagTest cfg ty names n (enumArmTag n names)
                   (poolExpr subjectDocs)))
         [subjectDocs]
     t -> error $ "tag test on a type that is not a `data`: " <> show (pretty t)
@@ -3476,12 +3531,7 @@ lowerNativeExprRaw cfg origE (IntrinsicN_ _ IntrCtorField _ [Low subjectE subjec
   case typeFof subjectE of
     t@(VariantF (FV _ cv) _ arms) -> do
       ty <- nominalTypeDoc cfg t cv
-      taken <- takenSubject cfg subjectE
-      self <- lcOwnership cfg origE
-      let how
-            | taken = FieldTake
-            | self == BorrowedRef = FieldBorrow
-            | otherwise = FieldCopy
+      let how = projectionRead (lcLendable cfg) origE
       return $ mergePoolDocs
         (const (lcCtorField cfg how ty n (armIndex n (map fst arms)) (fromIntegral i) (poolExpr subjectDocs)))
         [subjectDocs]
@@ -3492,34 +3542,28 @@ lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrListLenTest _ [Low _ subjectDocs, Lo
   return $ mergePoolDocs
     (const (lcListLenTest cfg (poolExpr subjectDocs) (fromIntegral n)))
     [subjectDocs]
-lowerNativeExprRaw cfg origE (IntrinsicN_ _ IntrListElem _ [Low subjectE subjectDocs, Low (IntN _ i) _]) = do
-  taken <- takenSubject cfg subjectE
-  self <- lcOwnership cfg origE
-  let how
-        | taken = FieldTake
-        | self == BorrowedRef = FieldBorrow
-        | otherwise = FieldCopy
+lowerNativeExprRaw cfg origE (IntrinsicN_ _ IntrListElem _ [Low _ subjectDocs, Low (IntN _ i) _]) =
   return $ mergePoolDocs
-    (const (lcListElem cfg how (poolExpr subjectDocs) (fromIntegral i)))
+    (const (lcListElem cfg (projectionRead (lcLendable cfg) origE) (poolExpr subjectDocs) (fromIntegral i)))
     [subjectDocs]
 lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrFSchema _ [Low _ pathDocs]) =
-  return $ pathDocs
+  return $ (clearDerived pathDocs)
     { poolExpr = lcPrintExpr cfg
         (IIntrinsicFSchema (IRawExpr (render (poolExpr pathDocs))))
     }
 -- @flen: handle -> Int element count. No schema needed; the runtime
 -- returns a raw integer.
 lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrFLength _ [Low _ handleDocs]) =
-  return $ handleDocs
+  return $ (clearDerived handleDocs)
     { poolExpr = lcPrintExpr cfg
         (IIntrinsicFLength (IRawExpr (render (poolExpr handleDocs))))
     }
 -- @next: IStream handle -> <IO> [a]. The wrapper deserialises the
 -- materialised voidstar payload into a typed list of the result.
-lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ IntrNext (Just schema) [Low _ handleDocs]) = do
+lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ IntrNext (SlotSchema schema) [Low _ handleDocs]) = do
   sid <- lcRegisterSchema cfg schema
   resultType <- lcTypeOf cfg (typeFof origExpr)
-  return $ handleDocs
+  return $ (clearDerived handleDocs)
     { poolExpr = lcPrintExpr cfg
         (IIntrinsicNext sid resultType
           (IRawExpr (render (poolExpr handleDocs))))
@@ -3527,10 +3571,10 @@ lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ IntrNext (Just schema) [Low _ han
 -- @streamLayout: IFile handle -> <IO> [(U64,U64,U64)]. The wrapper
 -- deserialises the materialised voidstar layout into a typed list of
 -- triples.
-lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ IntrStreamLayout (Just schema) [Low _ handleDocs]) = do
+lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ IntrStreamLayout (SlotSchema schema) [Low _ handleDocs]) = do
   sid <- lcRegisterSchema cfg schema
   resultType <- lcTypeOf cfg (typeFof origExpr)
-  return $ handleDocs
+  return $ (clearDerived handleDocs)
     { poolExpr = lcPrintExpr cfg
         (IIntrinsicStreamLayout sid resultType
           (IRawExpr (render (poolExpr handleDocs))))
@@ -3538,7 +3582,7 @@ lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ IntrStreamLayout (Just schema) [L
 -- @stream: derive an IStream handle from an IFile. The runtime opens
 -- a fresh slot bound to the same path.
 lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrStream _ [Low _ handleDocs]) =
-  return $ handleDocs
+  return $ (clearDerived handleDocs)
     { poolExpr = lcPrintExpr cfg
         (IIntrinsicStream (IRawExpr (render (poolExpr handleDocs))))
     }
@@ -3547,7 +3591,7 @@ lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrStream _ [Low _ handleDocs]) =
 -- (level, value, handle) to match the C ABI `mlc_write(level, handle,
 -- voidstar)` and the pool's `_mlc_write(schema, level, value, handle)`
 -- helper.
-lowerNativeExprRaw cfg _ (IntrinsicN_ _ intr (Just schema)
+lowerNativeExprRaw cfg _ (IntrinsicN_ _ intr (SlotSchema schema)
                                   [Low _ levelDocs, Low _ handleDocs, Low valueE valueDocs])
   | isWrite intr = do
   sid <- lcRegisterSchema cfg schema
@@ -3556,7 +3600,7 @@ lowerNativeExprRaw cfg _ (IntrinsicN_ _ intr (Just schema)
   valueDocs' <- adaptReadElem cfg valueE valueDocs
   let allDocs = [levelDocs, handleDocs, valueDocs']
       raw d = IRawExpr (render (poolExpr d))
-  return $ handleDocs
+  return $ (clearDerived handleDocs)
     { poolExpr = lcPrintExpr cfg
         (IIntrinsicWrite (intr == IntrSinkWrite) sid (raw levelDocs) (raw valueDocs') (raw handleDocs))
     , poolPriorExprs = concatMap poolPriorExprs allDocs
@@ -3565,9 +3609,9 @@ lowerNativeExprRaw cfg _ (IntrinsicN_ _ intr (Just schema)
     }
 -- @append: open an existing stream file for append, returning a fresh
 -- OStream handle.
-lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrAppend (Just schema) [Low _ pathDocs]) = do
+lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrAppend (SlotSchema schema) [Low _ pathDocs]) = do
   sid <- lcRegisterSchema cfg schema
-  return $ pathDocs
+  return $ (clearDerived pathDocs)
     { poolExpr = lcPrintExpr cfg
         (IIntrinsicAppend sid (IRawExpr (render (poolExpr pathDocs))))
     }
@@ -3575,17 +3619,17 @@ lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrAppend (Just schema) [Low _ pathDocs
 lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrConcat _ [Low _ pathsDocs, Low _ destDocs]) =
   let allDocs = [pathsDocs, destDocs]
       raw d = IRawExpr (render (poolExpr d))
-   in return $ pathsDocs
+   in return $ (clearDerived pathsDocs)
         { poolExpr = lcPrintExpr cfg
             (IIntrinsicConcat (raw pathsDocs) (raw destDocs))
         , poolPriorExprs = concatMap poolPriorExprs allDocs
         , poolPriorLines = concatMap poolPriorLines allDocs
         , poolCompleteManifolds = concatMap poolCompleteManifolds allDocs
         }
-lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrChannel (Just schema) []) = do
+lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrChannel (SlotSchema schema) []) = do
   sid <- lcRegisterSchema cfg schema
   return $ defaultValue {poolExpr = lcPrintExpr cfg (IIntrinsicChannel sid)}
-lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrSpawn (Just schema) [Low _ handleDocs, Low _ fnDocs]) = do
+lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrSpawn (SlotSchema schema) [Low _ handleDocs, Low _ fnDocs]) = do
   sid <- lcRegisterSchema cfg schema
   let raw d = IRawExpr (render (poolExpr d))
   return $ mergePoolDocs (const $ lcPrintExpr cfg (IIntrinsicSpawn sid (raw handleDocs) (raw fnDocs))) [handleDocs, fnDocs]
@@ -3606,10 +3650,10 @@ lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ IntrMapOptional _ [Low _ fnDocs, 
       merged = mergePoolDocs (const (pretty v')) [fnDocs, optDocs]
   return $ merged {poolPriorLines = poolPriorLines merged ++ [lcPrintStmt cfg ifStmt]}
 lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrSettle _ [Low _ handleDocs]) =
-  return $ handleDocs {poolExpr = lcPrintExpr cfg (IIntrinsicSettle (IRawExpr (render (poolExpr handleDocs))))}
+  return $ (setPoolExpr (lcPrintExpr cfg (IIntrinsicSettle (IRawExpr (render (poolExpr handleDocs))))) handleDocs)
 -- @flush: force any buffered elements out as a sub-packet.
 lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrFlush _ [Low _ handleDocs]) =
-  return $ handleDocs
+  return $ (clearDerived handleDocs)
     { poolExpr = lcPrintExpr cfg
         (IIntrinsicFlush (IRawExpr (render (poolExpr handleDocs))))
     }
@@ -3619,13 +3663,13 @@ lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrTell _ []) =
 -- @tmpfile: nullary; create + register a temp file, return its path.
 lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrTmpfile _ []) =
   return $ defaultValue { poolExpr = lcPrintExpr cfg IIntrinsicTmpfile }
-lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ intr (Just schema) [Low _ fnDocs])
+lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ intr (SlotSchema schema) [Low _ fnDocs])
   | intr `elem` [IntrGather, IntrGatherNative] = do
       sid <- lcRegisterSchema cfg schema
       listType <- lcTypeOf cfg (typeFof origExpr)
       let call = IIntrinsicGather (intr == IntrGatherNative) sid listType (IRawExpr (render (poolExpr fnDocs)))
-      return $ fnDocs {poolExpr = lcPrintExpr cfg call}
-lowerNativeExprRaw cfg _ (IntrinsicN_ _ intr (Just schema) [Low _ handleDocs, Low valueE valueDocs])
+      return $ (setPoolExpr (lcPrintExpr cfg call) fnDocs)
+lowerNativeExprRaw cfg _ (IntrinsicN_ _ intr (SlotSchema schema) [Low _ handleDocs, Low valueE valueDocs])
   | intr `elem` [IntrGatherPut, IntrGatherPutNative] = do
       sid <- lcRegisterSchema cfg schema
       let native = intr == IntrGatherPutNative
@@ -3637,7 +3681,7 @@ lowerNativeExprRaw cfg _ (IntrinsicN_ _ intr (Just schema) [Low _ handleDocs, Lo
       return $ mergePoolDocs (const $ lcPrintExpr cfg putExpr) [handleDocs, valueDocs']
 lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ intr mschema [Low iniE iniDocs, Low stepE stepDocs, Low combE combDocs, Low _ fnDocs])
   | intr `elem` [IntrFold, IntrFoldFile] = do
-      msid <- traverse (lcRegisterSchema cfg) mschema
+      msid <- traverse (lcRegisterSchema cfg) (slotSchema mschema)
       accType <- lcTypeOf cfg (typeFof origExpr)
       batchType <- stepBatchType cfg stepE
       iniDocs' <- adaptReadElem cfg iniE iniDocs
@@ -3647,7 +3691,7 @@ lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ intr mschema [Low iniE iniDocs, L
           call = IIntrinsicFold (intr == IntrFoldFile) msid accType batchType (raw iniDocs') step comb (raw fnDocs)
       return $ mergePoolDocs (const $ lcPrintExpr cfg call) [iniDocs', stepDocs, combDocs, fnDocs]
 lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrFoldPut mschema [Low stepE stepDocs, Low _ handleDocs, Low batchE batchDocs]) = do
-  msid <- traverse (lcRegisterSchema cfg) mschema
+  msid <- traverse (lcRegisterSchema cfg) (slotSchema mschema)
   accType <- case typeFof stepE of
     FunF [b, _] _ -> lcTypeOf cfg b
     _ -> return Nothing
@@ -3657,7 +3701,7 @@ lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrFoldPut mschema [Low stepE stepDocs,
       step = IRawExpr (render (lcFoldStep cfg (foldFn cfg stepE) (poolExpr stepDocs)))
       putExpr = IIntrinsicFoldPut msid accType batchType step (raw handleDocs) (raw batchDocs')
   return $ mergePoolDocs (const $ lcPrintExpr cfg putExpr) [stepDocs, handleDocs, batchDocs']
-lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrReplay (Just schema)
+lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrReplay (SlotSchema schema)
                                   [Low handleE handleDocs, Low _ fnDocs]) = do
   sid <- lcRegisterSchema cfg schema
   elemType <- case typeFof handleE of
@@ -3668,7 +3712,7 @@ lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrReplay (Just schema)
   return $ mergePoolDocs (const $ lcPrintExpr cfg replayExpr) [handleDocs, fnDocs]
 lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ intr _ [Low _ msgDocs]) | isThrowIntrinsic intr = do
   resultType <- lcTypeOf cfg (typeFof origExpr)
-  return $ msgDocs
+  return $ (clearDerived msgDocs)
     { poolExpr = lcPrintExpr cfg
         (IIntrinsicThrow resultType (IRawExpr (render (poolExpr msgDocs))))
     }
@@ -3677,7 +3721,7 @@ lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ intr _ [Low _ msgDocs]) | isThrow
 -- name). The Ok and Err arms are built here rather than in the runtime
 -- helper because a `Try` may be mapped to a native type or left for the
 -- compiler to generate, and only 'lcVariantLit' knows which.
-lowerNativeExprRaw cfg _ (IntrinsicN_ t IntrTry _ [Low _ bodyDocs])
+lowerNativeExprRaw cfg _ (IntrinsicN_ t IntrTry _ [Low bodyE bodyDocs])
   | tryT@(VariantF (FV _ cv) _ arms) <- t
   , Just okTag <- armTagOf BT.tryOkCtor arms
   , Just errTag <- armTagOf BT.tryErrCtor arms = do
@@ -3685,8 +3729,11 @@ lowerNativeExprRaw cfg _ (IntrinsicN_ t IntrTry _ [Low _ bodyDocs])
       okT <- case lookup BT.tryOkCtor arms of
         Just [payloadT] -> fmap renderIType <$> lcTypeOf cfg payloadT
         _ -> return Nothing
-      return $ bodyDocs
-        { poolExpr = lcMakeTry cfg (poolExpr bodyDocs) okT
+      let inline = case bodyE of
+            DoBlockN {} -> poolThunk bodyDocs
+            _ -> Nothing
+      return $ (clearDerived bodyDocs)
+        { poolExpr = lcMakeTry cfg inline (poolExpr bodyDocs) okT
             (\v -> lcVariantLit cfg ty BT.tryOkCtor okTag [v])
             (\m -> lcVariantLit cfg ty BT.tryErrCtor errTag [m])
         }
@@ -3695,15 +3742,15 @@ lowerNativeExprRaw cfg _ (IntrinsicN_ t IntrTry _ [Low _ bodyDocs])
 -- @stdin / @stdout / @stderr: nullary intrinsics. The runtime enforces
 -- singleton opens per stdio kind; codegen just emits the call with the
 -- element schema.
-lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrStdin (Just schema) []) = do
+lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrStdin (SlotSchema schema) []) = do
   sid <- lcRegisterSchema cfg schema
   return $ defaultValue
     { poolExpr = lcPrintExpr cfg (IIntrinsicStdin sid) }
-lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrStdout (Just schema) []) = do
+lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrStdout (SlotSchema schema) []) = do
   sid <- lcRegisterSchema cfg schema
   return $ defaultValue
     { poolExpr = lcPrintExpr cfg (IIntrinsicStdout sid) }
-lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrStderr (Just schema) []) = do
+lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrStderr (SlotSchema schema) []) = do
   sid <- lcRegisterSchema cfg schema
   return $ defaultValue
     { poolExpr = lcPrintExpr cfg (IIntrinsicStderr sid) }
@@ -3714,13 +3761,13 @@ lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrStderr (Just schema) []) = do
 -- The schema slot from Serialize.hs carries the result type's
 -- schema so the wrapper can convert the returned voidstar via
 -- from_voidstar<T>.
-lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ IntrIFileWalk (Just schema) (Low _ pathDocs : Low _ handleDocs : runtimeLows)) = do
+lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ IntrIFileWalk (SlotSchema schema) (Low _ pathDocs : Low _ handleDocs : runtimeLows)) = do
   sid <- lcRegisterSchema cfg schema
   resultType <- lcTypeOf cfg (typeFof origExpr)
   let runtimeDocs = map lowDocs runtimeLows
       allDocs = pathDocs : handleDocs : runtimeDocs
       raw d = IRawExpr (render (poolExpr d))
-  return $ handleDocs
+  return $ (clearDerived handleDocs)
     { poolExpr = lcPrintExpr cfg
         (IIntrinsicIFileWalk sid resultType
           (raw pathDocs)
@@ -3730,6 +3777,12 @@ lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ IntrIFileWalk (Just schema) (Low 
     , poolPriorLines = concatMap poolPriorLines allDocs
     , poolCompleteManifolds = concatMap poolCompleteManifolds allDocs
     }
+lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrWireByte _ [Low subjectE subjectDocs]) =
+  case typeFof subjectE of
+    t@(EnumF (FV _ cv) _ names) -> do
+      ty <- nominalTypeDoc cfg t cv
+      return $ mergePoolDocs (const (lcEnumWireByte cfg ty names (poolExpr subjectDocs))) [subjectDocs]
+    t -> error $ "wire byte of a type that is not an enumeration: " <> show (pretty t)
 lowerNativeExprRaw _ _ (IntrinsicN_ _ intr _ _) =
   error $ "Runtime intrinsic @" <> show intr <> " reached code generation without schema"
 -- Lift a source function through an Optional. Mirrors how
@@ -3741,12 +3794,12 @@ lowerNativeExprRaw _ _ (IntrinsicN_ _ intr _ _) =
 -- A native tail loop: its locals start from their initializers (owned
 -- copies of the manifold's read-only parameters) and a base leaf is the
 -- loop's native value, an owned sink like any returned value.
-lowerNativeExprRaw cfg _ (LoopN_ t starts body) = do
-  starts' <- mapM (\(i, Low oe d) -> (,) i . Just <$> loopBorrowOr cfg i oe d (adaptOwnedElem cfg oe d >>= keepOne cfg oe)) starts
-  let ids = map fst starts
-      keepBase (Low ob d) = adaptOwnedElem cfg ob d >>= \d' -> (\v -> d' {poolExpr = v}) <$> lcKeepSlot cfg ids ob (poolExpr d')
-  body' <- adaptLoopBodyOwned cfg keepBase (runIdentity . foldNativeExprM serialVarsOf) body
-  lcMakeLoop cfg (LoopResultNative t) starts' body'
+lowerNativeExprRaw cfg _ (LoopN_ t slots starts body) = do
+  let slot = LoopSlotLocal slots (map fst starts)
+  starts' <- mapM (\(i, Low oe d) -> (,) i . Just <$> loopBorrowOr cfg i slot oe d (adaptOwnedElem cfg oe d >>= keepOne cfg oe)) starts
+  let keepBase (Low ob d) = adaptOwnedElem cfg ob d >>= \d' -> (\v -> (setPoolExpr (v) d')) <$> lcKeepSlot cfg slots ob (poolExpr d')
+  body' <- adaptLoopBodyOwned cfg slot keepBase (runIdentity . foldNativeExprM serialVarsOf) body
+  lcMakeLoop cfg (LoopResultNative t) slots starts' body'
 lowerNativeExprRaw cfg origExpr (MapOptionalN_ _ wireTf src (Low _ innerDocs)) = do
   idx <- lcNewIndex cfg
   -- Result type: optional<userT>. origExpr's TypeF is the outer
@@ -3769,7 +3822,7 @@ lowerNativeExprRaw cfg origExpr (MapOptionalN_ _ wireTf src (Low _ innerDocs)) =
 lowerNativeExprRaw cfg _ (WireToNativeN_ _ s IntrReplay schema [Low _ handleDocs, Low fnE fnDocs]) = do
   sid <- lcRegisterSchema cfg schema
   rawElem <- case s of
-    SerialList _ _ se -> lcRawDeserialAstType cfg se
+    SerialList _ _ _ se -> lcRawDeserialAstType cfg se
     _ -> error "morloc bug: a @replay frame is not a list"
   rawList <- lcRawDeserialAstType cfg s
   idx <- lcNewIndex cfg
@@ -3836,7 +3889,7 @@ lowerSerialManifold ::
   SerialManifold_ LowS ->
   m PoolDocs
 lowerSerialManifold cfg (SerialManifold _ _ _ _ body) (SerialManifold_ m _ form headForm e) =
-  lowerManifold cfg m form (Just headForm) (typeMof body) (lowDocs e)
+  lowerManifold cfg m Nothing form (Just headForm) (typeMof body) (serialReturnsLocal body) (lowDocs e)
 
 {- | Lower a native manifold to PoolDocs.
 Replaces translateManifold from Common.hs for native manifolds.
@@ -3847,8 +3900,43 @@ lowerNativeManifold ::
   NativeManifold ->
   NativeManifold_ LowN ->
   m PoolDocs
-lowerNativeManifold cfg (NativeManifold _ _ _ body) (NativeManifold_ m _ form e) =
-  lowerManifold cfg m form Nothing (typeMof body) (lowDocs e)
+lowerNativeManifold cfg (NativeManifoldM _ _ _ _ body) (NativeManifold_ m _ md form e) =
+  lowerManifold cfg m (Just md) form Nothing (typeMof body) (nativeReturnsLocal body) (lowDocs e)
+
+-- | Whether a serial body's value is a local of its own, past returns and
+-- lets: a serial let's local, or the local a let of a serialized value
+-- binds its body's value to.
+serialReturnsLocal :: SerialExpr -> Bool
+serialReturnsLocal e = case e of
+  LetVarS _ _ -> True
+  ReturnS x -> serialReturnsLocal x
+  LoopS {} -> True
+  CacheBodyS {} -> True
+  SerialLetS _ (SerializeS _ _) _ -> True
+  SerialLetS _ _ b -> serialReturnsLocal b
+  NativeLetBS _ _ _ b -> serialReturnsLocal b
+  _ -> False
+
+-- | Whether a native body's value is a local of its own held by value,
+-- past returns and lets: a let bound neither by reference (OWN-6) nor to a
+-- value lent or owned (OWN-8, OWN-10), or the local a let of a serialized
+-- value or of a call's result binds its body's value to.
+nativeReturnsLocal :: NativeExpr -> Bool
+nativeReturnsLocal = go Map.empty
+  where
+    go binds e = case e of
+      LetVarON _ j _ _ -> maybe False ownsValue (Map.lookup j binds)
+      ReturnN x -> go binds x
+      NativeLetBN j bd _ b -> go (Map.insert j bd binds) b
+      SerialLetN _ (SerializeS _ _) _ -> True
+      SerialLetN _ rhs b
+        | isCallResult rhs -> True
+        | otherwise -> go binds b
+      _ -> False
+    ownsValue bd = case bd of
+      Bind LetBorrow -> False
+      Bind (LetLent {}) -> False
+      _ -> True
 
 -- | The manifold's def takes every argument of its form and returns its
 -- body's value, whose type is the given 'TypeM' (a closure type when the
@@ -3858,22 +3946,17 @@ lowerManifold ::
   (Monad m, HasTypeM t) =>
   LowerConfig m ->
   Int ->
+  Maybe Modes ->
   ManifoldForm (Or TypeS TypeF) t ->
   Maybe HeadManifoldForm ->
   TypeM ->
+  Bool ->
   PoolDocs ->
   m PoolDocs
-lowerManifold cfg m form headForm bodyType bodyPool = do
-  let PoolDocs completeManifolds bodyExpr priorLines priorExprs retFlag borrowed _ = bodyPool
-      returned = render bodyExpr
-      -- A parameter or a local bound by reference is copied when returned;
-      -- any other name is a local the function owns.
-      ownedByName =
-        isIdentifierText returned
-          && returned `notElem` map (render . (argName cfg)) (typeMofForm form)
-          && borrowed /= Just returned
-  returnedExpr <- lcLentReturn cfg m bodyExpr
-  framed <- lcFrameReturn cfg m bodyType ownedByName returnedExpr
+lowerManifold cfg m md form headForm bodyType returnsLocal bodyPool = do
+  let PoolDocs completeManifolds bodyExpr priorLines priorExprs retFlag _ _ _ = bodyPool
+  returnedExpr <- lcLentReturn cfg m md (poolLent bodyPool) bodyExpr
+  framed <- lcFrameReturn cfg m md bodyType returnsLocal returnedExpr
   -- Apply the return at the manifold boundary if a nested ReturnS_/ReturnN_
   -- set the return flag. Deferring it to here lets intermediate handlers
   -- (notably the serialize-let-wrap that rebinds the body expression to a
@@ -3886,55 +3969,72 @@ lowerManifold cfg m form headForm bodyType bodyPool = do
         (False, Just _) -> error $ "EMIT-3: manifold " <> show m <> " records its call but its body has no return"
       args = typeMofForm form
       mname = lcManifoldName cfg m
-  maybeNewManifold <- lcMakeFunction cfg m mname args bodyType priorLines body headForm (isClosureForm form)
-  call <- case form of
+  maybeNewManifold <- lcMakeFunction cfg m md mname args bodyType priorLines body headForm (isClosureForm form)
+  (callLent, call) <- case form of
         (ManifoldPass _) -> do
           -- An unapplied manifold's callable signature is its whole type:
           -- every parameter is still to come.
           let sigType = Function [t | Arg _ t <- args] bodyType
           sig <- lcClosureSig cfg sigType
-          lcMakePass cfg m sig sigType mname args
+          (,) False <$> lcMakePass cfg m sig sigType mname args
         -- Wrap each manifold-call argument through lcSourcedArg (identity for
         -- most languages; the Rust member adapts each native arg to the callee's
         -- convention by ownership, so an already-borrowed arg passes as `&T` and
         -- an owned one is borrowed to `&T` -- never a double reference).
         (ManifoldFull rs) -> do
-          -- The call arguments are named by index-aliasing after the CALLER's
-          -- variables, so their ownership is read in the caller's scope. A
-          -- non-Native (serialized) argument is an owned deserialized value.
-          lcWithCallerScope cfg $ do
-            callArgs <-
-              mapIndexedM
-                ( \j a@(Arg i t) -> do
-                    own <- case t of
-                      Native tf -> lcOwnership cfg (BndVarN tf i KeptRead) >>= lcBuildOwnership cfg m i
-                      _ -> return Owned
-                    x <- case t of
-                      Native tf -> lcKeepContextArg cfg m j i tf ((argName cfg) a)
-                      _ -> return ((argName cfg) a)
-                    return (own, t, x)
-                )
-                (typeMofRs rs)
-            twin <- lcTwinCall cfg m [own | (own, _, _) <- callArgs]
-            let site = maybe ManifoldArg (const TwinArg) twin m
-            lcLentCall cfg m twin (fromMaybe mname twin <> tupled [lcSourcedArg cfg (site j) own t x | (j, (own, t, x)) <- indexed callArgs])
+          -- A non-Native (serialized) argument is an owned deserialized value.
+          let callArgs =
+                [ case t of
+                    Native _ -> (lcContextOwnership cfg t o, t, fromMaybe ((argName cfg) a) (lcMoveRead cfg o ((argName cfg) a)))
+                    _ -> (Owned, t, (argName cfg) a)
+                | (a@(Arg _ t), o) <- contextTransfers md (typeMofRs rs)
+                ]
+          twin <- lcTwinCall cfg m [CallContext t o | (Arg _ t, o) <- contextTransfers md (typeMofRs rs)]
+          probe <- lcFormProbe cfg m [CallContext t o | (Arg _ t, o) <- contextTransfers md (typeMofRs rs)]
+          let site = maybe ManifoldArg (const TwinArg) twin m
+              as = [lcSourcedArg cfg (site j) own t x | (j, (own, t, x)) <- indexed callArgs]
+          lent <- isLent <$> lcCallResult cfg m (maybe FormRef (const FormByValue) twin)
+          return (lent, probe as (fromMaybe mname twin <> tupled as))
         (ManifoldPart rs vs) -> do
           -- The closure's callable signature is result(bound...) -- only the
           -- REMAINING parameters, never the captured context args. Build it
           -- from the bound args and the body's type.
           let sigType = Function [typeMof t | Arg _ t <- vs] bodyType
           sig <- lcClosureSig cfg sigType
-          lcMakeLambda cfg m sig sigType mname (typeMofRs rs) [Arg i (typeMof t) | Arg i t <- vs]
-  return $
+          (,) False <$> lcMakeLambda cfg m sig sigType mname (contextTransfers md (typeMofRs rs)) [Arg i (typeMof t) | Arg i t <- vs]
+  return . lentValue cfg callLent $
     PoolDocs
       { poolCompleteManifolds = completeManifolds <> maybeToList maybeNewManifold
       , poolExpr = call
       , poolPriorLines = []
       , poolPriorExprs = priorExprs
       , poolReturnFlag = False
-      , poolBorrowedLocal = Nothing
+      , poolLent = Nothing
+      , poolThunk = Nothing
       , poolChain = Nothing
       }
+
+-- | A value lent or owned (OWN-8, OWN-10) is read owned, and kept as it is
+-- for a read that holds it so.
+lentValue :: LowerConfig m -> Bool -> PoolDocs -> PoolDocs
+lentValue cfg lent d
+  | lent = ((setPoolExpr (lcOwnLent cfg (poolExpr d)) d) {poolLent = Just (poolExpr d)})
+  | otherwise = d
+
+isLent :: ResultMode -> Bool
+isLent ResultLent {} = True
+isLent ResultOwned = False
+
+-- | Each context argument of a manifold with its decision: a native
+-- manifold's own, or unset where its pool decides none; a segment's root
+-- keeps each (OWN-12).
+contextTransfers :: HasCallStack => Maybe Modes -> [Arg TypeM] -> [(Arg TypeM, Transfer)]
+contextTransfers md args = case md of
+  Just (Modes _ _ _ os)
+    | length os == length args -> zipSame args (map snd os)
+    | otherwise -> error (T.unpack (render (compilerBugMsg callStack ("a native manifold has" <+> pretty (length os) <+> "context decisions for" <+> pretty (length args) <+> "context arguments" <> "; unreachable after validateDecided"))))
+  Just ModesUnset -> [(a, TUnset) | a <- args]
+  Nothing -> [(a, TKeep) | a <- args]
 
 -- | Bundle all six fold callbacks into a single FoldWithManifoldM record.
 defaultFoldRules ::
@@ -3977,8 +4077,15 @@ defaultDeserialize cfg v s = do
 
 type IndexM = CMS.StateT IndexState Identity
 
--- | A constructor's position in its type's declaration order, which is its
--- wire tag.
+-- | An argument-free constructor's wire tag: its position, or an
+-- alphabet's symbol. A miss is a compiler bug, as for 'armIndex'.
+enumArmTag :: Text -> EnumArms -> Int
+enumArmTag n arms = case enumTagOf arms n of
+  Just i -> i
+  Nothing -> error ("compiler bug: no tag for constructor " <> show n)
+
+-- | A constructor's position in its type's declaration order, which is a
+-- payload-bearing type's wire tag.
 --
 -- The typechecker resolved this name against the type's own table before
 -- codegen ran, so a miss is a compiler bug. Saying so beats returning a
@@ -3988,8 +4095,3 @@ armIndex :: Text -> [Text] -> Int
 armIndex n names = case elemIndex n names of
   Just i -> i
   Nothing -> error ("compiler bug: no tag for constructor " <> show n)
-
-isIdentifierText :: Text -> Bool
-isIdentifierText t = case T.uncons t of
-  Just (c, rest) -> (isAlpha c || c == '_') && T.all (\x -> isAlphaNum x || x == '_') rest
-  Nothing -> False

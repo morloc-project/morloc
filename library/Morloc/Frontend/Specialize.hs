@@ -229,14 +229,15 @@ data Target = Definition | Method
 refTerm :: Spec -> Typed -> MorlocMonad (Maybe (Int, Target))
 -- The concrete index names the reference: an implementation's root keeps
 -- the index of the use it was expanded at as its general index.
-refTerm spec (AnnoS _ ci (VarS _ (Many _ []))) = do
+refTerm spec (AnnoS _ ci (VarS v (Many _ []))) = do
   k <- termOf ci
   GMap _ sigmap <- MM.gets stateSignatures
-  return $ case k of
+  case k of
+    Nothing -> MM.throwCompilerBugAt ci $ "the reference" <+> squotes (pretty v) <+> "has no implementation and names no term"
     Just k'
-      | Map.member k' (specDefs spec) -> Just (k', Definition)
-      | Just (Polymorphic {}) <- Map.lookup k' sigmap -> Just (k', Method)
-    _ -> Nothing
+      | Map.member k' (specDefs spec) -> return (Just (k', Definition))
+      | Just (Polymorphic {}) <- Map.lookup k' sigmap -> return (Just (k', Method))
+      | otherwise -> return Nothing
 refTerm _ _ = return Nothing
 
 -- | A type a definition can be elaborated at on its own: no unsolved
@@ -303,7 +304,7 @@ generatedVars t = case t of
 -- does not share a key holding one.
 --
 -- 'Morloc.Typecheck.Internal.renameWithMap' tags a generated variable by
--- kind: @\@q@ for Type, @\@n@, @\@s@, @\@r@, @\@l@, @\@e@ for the others.
+-- kind: @\@q@ for Type, @\@n@, @\@s@, @\@r@, @\@l@, @\@x@, @\@e@ for the others.
 generatedTypeVars :: TypeU -> [TVar]
 generatedTypeVars t = [v | v@(TV n) <- generatedVars t, "@q" `T.isInfixOf` n]
 
@@ -407,17 +408,23 @@ instantiated spec atKeyCheck (k, only, inline) t tree = do
       if holdsExistential e then atKeyCheck tree else fresh e
   where
     say msg = liftIO (hPutStrLn stderr ("SHADOW term " <> show k <> " " <> msg))
-    holdsExistential e = not (null [() | AnnoS (Idx _ ty) _ _ <- annoNodes e, ExistU {} <- universe ty])
+
+-- | Whether a checked tree still holds an unsolved type somewhere.
+holdsExistential :: Typed -> Bool
+holdsExistential e = not (null [() | AnnoS (Idx _ ty) _ _ <- annoNodes e, ExistU {} <- universe ty])
+  where
     universe ty = ty : concatMap universe (typeUChildren ty)
 
 -- | A method use at a key: the instance the key selects, and its
 -- implementations, each body checked once against the method's type at the
 -- instance and instantiated at the key, so no other instance's body is
--- checked. A derived comparison, a representation cast, or a body its check
--- refuses is checked at the key instead, with every candidate.
+-- checked. A derived comparison or a representation cast is checked at the
+-- key instead, with every candidate; an implementation left unsolved at the
+-- key is checked at the key with the selected instance's implementations
+-- only. A body its check refuses is refused (CLS-16).
 instantiatedMethod :: Spec -> Set.Set Int -> TypeU -> AnnoS Int ManyPoly Int -> MorlocMonad Typed
 instantiatedMethod spec only t tree = case tree of
-  AnnoS gi ci (VarS v (PolymorphicExpr cls m t0 _)) -> do
+  AnnoS gi ci (VarS v (PolymorphicExpr cls m t0 rss)) -> do
     scope <- MM.getGeneralScope
     env <- MM.gets stateInstances
     mk <- termOf ci
@@ -430,19 +437,20 @@ instantiatedMethod spec only t tree = case tree of
             , Just k <- mk
             , Right (primary, _) <- FI.methodSources FI.defaultPolicy env ev m
             , Just mt <- listToMaybe [FI.mtType x | x <- FI.methodTerms env cls m, FI.mtKey x == primary] ->
-                Just (ev, k, mt, [i | i@(ImplSource {}) <- impls] <> [i | i@(ImplBody {}) <- impls])
+                Just (ev, k, mt, primary, [i | i@(ImplSource {}) <- impls] <> [i | i@(ImplBody {}) <- impls])
           _ -> Nothing
     case selected of
       Nothing -> typecheckRootAt t tree
-      Just (ev, k, mt, impls) -> do
-        alts <- (Just <$> mapM (implAt gi v k mt) impls) `catchError` \err -> case err of
-          Rejected _ _ -> return Nothing
-          _ -> throwError err
-        case alts of
-          Nothing -> do
-            when (specShadow spec) $ liftIO (hPutStrLn stderr ("SHADOW method " <> T.unpack (unEVar m) <> " body refused at " <> T.unpack (render (pretty t))))
-            typecheckRootAt t tree
-          Just as -> do
+      Just (ev, k, mt, primary, impls) -> do
+        atT <- mapM (implAt gi v k mt) impls
+        if any holdsExistential atT
+          then do
+            r <- typecheckRootAt t (AnnoS gi ci (VarS v (PolymorphicExpr cls m t0 [x | x@(key, _, _) <- rss, key == primary])))
+            case r of
+              AnnoS _ _ (VarS _ (Many [ev'] (_ : _))) | ev' == ev -> return r
+              _ -> MM.throwCompilerBugAt gi $ "specialize: checking" <+> pretty v <+> "at the key selected another instance"
+          else do
+            as <- mapM (\e -> instantiate e >>= oneImpl gi) atT
             let out = AnnoS (Idx gi t) ci (VarS v (Many [ev] [(evidenceInstance ev, a) | a <- as]))
             when (specShadow spec) $ do
               atKey <- (Right <$> typecheckRootAt t tree) `catchError` (return . Left)
@@ -452,6 +460,10 @@ instantiatedMethod spec only t tree = case tree of
             return out
   _ -> typecheckRootAt t tree
   where
+    oneImpl :: Int -> Typed -> MorlocMonad Typed
+    oneImpl gi e = case e of
+      AnnoS _ _ (VarS _ (Many _ [(_, alt)])) -> return (atUse gi alt)
+      _ -> MM.throwCompilerBug "specialize: a checked instance implementation is not one implementation"
     isCastImpl ImplCast {} = True
     isCastImpl _ = False
     -- a source is checked against the method's type at the instance, as a
@@ -473,10 +485,7 @@ instantiatedMethod spec only t tree = case tree of
           c <- collectIt >>= checkSigned
           liftIO (modifyIORef' (specBodies spec) (Map.insert memoKey c))
           return c
-      e <- checkedAt t checked >>= instantiate
-      case e of
-        AnnoS _ _ (VarS _ (Many _ [(_, alt)])) -> return (atUse gi alt)
-        _ -> MM.throwCompilerBug "specialize: a checked instance implementation is not one implementation"
+      checkedAt t checked
 
 -- | The first node at which two elaborations of one tree differ, in shape or
 -- in type, walking both in order (generated nodes take fresh indices in each).
@@ -727,6 +736,10 @@ instantiate e0 = do
         LetBndS v -> return (LetBndS (Map.findWithDefault v v names))
         IntS i x -> (\i' -> IntS i' x) <$> freshIdx i
         RealS i x -> (\i' -> RealS i' x) <$> freshIdx i
+        PatS (Idx pg pt) pc ev app -> do
+          pg' <- freshIdx pg
+          pc' <- freshIdx pc
+          PatS (Idx pg' pt) pc' ev <$> traverse (go names) app
         _ -> mapExprSM (go names) e
       freshIdx i = do
         m <- liftIO (readIORef seen)

@@ -1,0 +1,9 @@
+module main (f)
+
+import .shapes as S
+
+data Light = Circle | Square
+
+f :: S.Shape -> Real
+f | (S.Circle r) = r
+  | S.Dot = 0.0

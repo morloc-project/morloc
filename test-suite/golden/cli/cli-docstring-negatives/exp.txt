@@ -26,12 +26,13 @@ neg_29_fold_with_stream.loc 1
 neg_30_fold_without_collect.loc 1
 neg_31_fold_spaced_equals.loc 1
 neg_32_fold_duplicate.loc 1
+neg_33_bytes_source_inline.loc 1
 pos_01_defaults.loc 0
 pos_02_source_file_str.loc 0
-pos_04_bytes_inline.loc 0
 pos_05_bytes_default.loc 0
 pos_06_bytes_only_floats.loc 0
 pos_07_bytes_int32.loc 0
 pos_08_tuple_list_source.loc 0
 pos_09_record_list_source.loc 0
 pos_10_one_default_action.loc 0
+pos_11_bytes_source_file.loc 0

@@ -1,6 +1,12 @@
 --- correct 2x3 ---
 [[2,3],[1,2,3,4,5,6]]
 --- wrong inner dim (2x4 instead of 2x3) ---
-Error: failed to parse argument #0: Array length mismatch: expected 6, got 8
+Error: idMatrix: argument 1 is not a valid Matrix 2 3 I32
+  at .[1]: expected a list of exactly 6 items, got a list of 8 items
+    [[2,4],[1,2,3,4,5,6,7,8]]
+           ^
 --- wrong outer dim (3x3 instead of 2x3) ---
-Error: failed to parse argument #0: Array length mismatch: expected 6, got 9
+Error: idMatrix: argument 1 is not a valid Matrix 2 3 I32
+  at .[1]: expected a list of exactly 6 items, got a list of 9 items
+    [[3,3],[1,2,3,4,5,6,7,8,9]]
+           ^

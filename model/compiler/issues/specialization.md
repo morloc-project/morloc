@@ -4,15 +4,15 @@
   [read, 2026-11-02] A generic export is checked with its references left
   as signatures and is not realized (SIG-5), so the checks that run over
   realized or spliced trees never see a helper or instance that only
-  generic exports use: `checkPatterns` and `checkRecursion`
+  generic exports use: `checkRecursion`
   (library/Morloc.hs `typecheckFrontend`), REAL-5's comparison of
   alternatives (two `instance Foo Int` with bodies 5 and 6, used only by
   `f :: Foo a => a; f = bar`, is accepted), and the label, auto-require
   and docstring checks of the realization passes, which no longer run on
   the generic export itself either. A library of generic functions, such
   as root-py, gets these errors at its first concrete use, not when it is
-  typechecked or installed. Spec gap: PAT-1 and REAL-5 check at the types
-  a term is used at, and say nothing of a term no concrete term uses.
+  typechecked or installed. Spec gap: REAL-5 checks at the types
+  a term is used at, and says nothing of a term no concrete term uses.
   Running these checks over the validated definitions would cover it.
 - **Every use of a method copies its whole elaboration.** [reproduced,
   2026-11-02] Methods are never shared (Specialize.hs `splice`, `closed`
@@ -43,8 +43,7 @@
   body checked once against its signature, except where its collection
   expands a method in place (non-empty `inline`), where the instantiated tree
   keeps an unsolved type, where the key is not solved, and, for a method, at a
-  derived comparison, a representation cast, or an implementation its check
-  refuses. There the body is checked at the key as before, so a body that
+  derived comparison or a representation cast. There the body is checked at the key as before, so a body that
   holds at its signature but not under inference at the key (OPT-7's
   `nullish`, a literal defaulted to Real under a Numeric wanted) is refused
   there. Never a wrong result: the old rule only refuses. In the sweep corpus

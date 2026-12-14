@@ -2,7 +2,6 @@
 //! pure parsers, and pure constructors.
 
 use crate::error::MorlocError;
-use crate::schema::Schema;
 
 pub const PACKET_MAGIC: u32 = 0x0707_f86d;
 pub const THIS_PLAIN: u16 = 0;
@@ -766,15 +765,14 @@ pub fn make_local_call_packet(midx: u32, arg_packets: &[Vec<u8>]) -> Vec<u8> {
 /// block carrying the list schema `[a]`. Sub-packets follow it, then
 /// optionally a FOOTER packet and the EOF tail.
 ///
-/// `schema` must be an Array schema.
-pub fn make_stream_header_block(schema: &Schema) -> Vec<u8> {
+/// `root` must be an Array schema; its text is written byte for byte (FMT-12).
+pub fn make_stream_header_block(root: &crate::schema::SchemaRoot) -> Result<Vec<u8>, MorlocError> {
     debug_assert!(
-        schema.serial_type == crate::schema::SerialType::Array,
+        root.tree().serial_type == crate::schema::SerialType::Array,
         "make_stream_header_block: non-Array schema {:?} (compiler bug)",
-        schema.serial_type,
+        root.tree().serial_type,
     );
-    let schema_str = crate::schema::schema_to_string(schema);
-    let schema_bytes = schema_str.as_bytes();
+    let schema_bytes = root.text().as_bytes();
     let schema_len = schema_bytes.len() + 1; // null terminator
 
     let meta_header_size = std::mem::size_of::<MetadataHeader>();
@@ -799,7 +797,7 @@ pub fn make_stream_header_block(schema: &Schema) -> Vec<u8> {
     out[schema_data_start..schema_data_start + schema_bytes.len()]
         .copy_from_slice(schema_bytes);
 
-    out
+    Ok(out)
 }
 
 /// A FOOTER packet holding `blocks` as unpadded metadata entries.
@@ -1884,15 +1882,13 @@ mod tests {
     /// The list-shaped value schema `[a]` a stream header must carry (see
     /// make_stream_header_block); tests pass the bare element `a`. The `a`
     /// prefix is the Array schema-string form.
-    fn list_schema(elem: &Schema) -> Schema {
-        crate::schema::parse_schema(&format!(
-            "a{}", crate::schema::schema_to_string(elem)
-        )).unwrap()
+    fn list_schema(elem: &str) -> std::sync::Arc<crate::schema::SchemaRoot> {
+        crate::schema::SchemaRoot::parse(&format!("a{elem}")).unwrap()
     }
 
     /// Helper: build a complete stream file = header + sub-packets + footer + tail.
-    fn build_stream_file(schema: &Schema, schema_str: &str, n: u32) -> Vec<u8> {
-        let mut file = make_stream_header_block(&list_schema(schema));
+    fn build_stream_file(schema_str: &str, n: u32) -> Vec<u8> {
+        let mut file = make_stream_header_block(&list_schema(schema_str)).unwrap();
         for sp in build_subpackets(schema_str, n) {
             file.extend_from_slice(&sp);
         }
@@ -1920,8 +1916,7 @@ mod tests {
     // SLOT-28
     #[test]
     fn repair_keeps_every_complete_sub_packet_and_marks_the_footer_repaired() {
-        let schema = crate::schema::parse_schema("i8").unwrap();
-        let mut whole = make_stream_header_block(&list_schema(&schema));
+        let mut whole = make_stream_header_block(&list_schema("i8")).unwrap();
         for n in [2u64, 0, 1] {
             whole.extend_from_slice(&build_uncompressed_subpacket(n, n as usize * 8));
         }
@@ -1984,8 +1979,7 @@ mod tests {
 
     #[test]
     fn stream_file_roundtrip_with_footer() {
-        let schema = crate::schema::parse_schema("u4").unwrap();
-        let file = build_stream_file(&schema, "u4", 5);
+        let file = build_stream_file("u4", 5);
 
         let tail_off = file.len() - STREAM_TAIL_SIZE;
         let tail: &[u8; STREAM_TAIL_SIZE] = file[tail_off..].try_into().unwrap();
@@ -2007,7 +2001,7 @@ mod tests {
             .unwrap();
         // The header carries the list-shaped value schema `[u4]`, not the
         // bare element `u4`.
-        assert_eq!(recovered_schema, crate::schema::schema_to_string(&list_schema(&schema)));
+        assert_eq!(recovered_schema, list_schema("u4").text());
 
         let ranges = enumerate_subpackets(&file);
         assert_eq!(ranges.len(), 5);
@@ -2023,8 +2017,7 @@ mod tests {
     #[test]
     fn stream_file_roundtrip_without_footer() {
         // No footer and no EOF tail.
-        let schema = crate::schema::parse_schema("u4").unwrap();
-        let mut file = make_stream_header_block(&list_schema(&schema));
+        let mut file = make_stream_header_block(&list_schema("u4")).unwrap();
         for sp in build_subpackets("u4", 3) {
             file.extend_from_slice(&sp);
         }
@@ -2043,14 +2036,12 @@ mod tests {
         // (sub-packets) can be concatenated under one of the headers
         // into a single valid stream containing all sub-packets in
         // order.
-        let schema = crate::schema::parse_schema("u4").unwrap();
-
-        let mut a = make_stream_header_block(&list_schema(&schema));
+        let mut a = make_stream_header_block(&list_schema("u4")).unwrap();
         for sp in build_subpackets("u4", 3) {
             a.extend_from_slice(&sp);
         }
 
-        let mut b = make_stream_header_block(&list_schema(&schema));
+        let mut b = make_stream_header_block(&list_schema("u4")).unwrap();
         for v in &[10u32, 11] {
             let pkt = make_mesg_data_packet(&v.to_le_bytes(), "u4");
             b.extend_from_slice(&pkt);

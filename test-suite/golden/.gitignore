@@ -12,6 +12,7 @@ log
 *.err
 main
 nexus
+nexus-*
 where-lexical-scope/shadow
 *.pkt
 *-build/

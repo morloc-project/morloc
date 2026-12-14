@@ -1,0 +1,19 @@
+-- An export whose argument or result type names a data type or record
+-- that holds a function has no wire form and is refused, as one that
+-- holds the function directly is.
+module main (mk)
+
+import root-py
+
+source Py from "lib.py" ("inc")
+
+inc :: Int -> Int
+
+data Holder = Fn (Int -> Int) Int | Nil
+
+record HR where
+  fn :: Int -> Int
+  n :: Int
+
+mk :: Int -> Holder
+mk x = Fn inc x

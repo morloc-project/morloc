@@ -39,6 +39,7 @@ from different hosts compares the hosts; each run's header names its CPU.
 | startup | START-1..3 |
 | xl-calls | XL-1, XL-2 |
 | xl-payload | XL-3, XL-4 |
+| alphabet-crossing | XL-5 |
 | encoding | ENC-1..3 |
 | pure-args | ENC-4 |
 | stream-write-r | ENC-5 |

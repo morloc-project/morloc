@@ -274,7 +274,6 @@ pub fn rollback_to(cp: ArenaCheckpoint) {
     }
 }
 
-#[cfg(test)]
 pub fn is_active() -> bool {
     with_arena(|slot| slot.is_some()).unwrap_or(false)
 }

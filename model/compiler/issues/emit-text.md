@@ -4,15 +4,14 @@ Backends decide things by reading back the code they rendered. Spec gap
 against codegen/emit.md: no item says lowering decisions are made before
 rendering.
 
-- **Rendered text read back as data.** [read, 2026-11-30] Common.hs
-  manifoldIdOf (~1472) parses `m<N>` back into an id, and Cpp.hs uses it
-  (~2191, ~2196, ~2205) although lcMakePass is passed the id
-  (Imperative.hs ~3896) and C++ ignores it (id-from-name itself is known,
-  runtime/issues/binder-names.md). `render x == render (nvarNamer ...)` at
-  Cpp.hs ~1238, ~1415, ~1425, ~1470 and Imperative.hs ~2734; Cpp.hs
-  isCallExpr (~2422) decides "a call" from a trailing `)`; Rust.hs
-  rustLendParam (~3495) splits on `": &"`; the ownership wrappers are
-  stripped from rendered text (codegen-ownership.md). The imperative IR
+- **Rendered text read back as data.** [read, 2026-12-10] Imperative.hs
+  currentChain/keepChain compare rendered text (codegen-limits.md). Rust.hs
+  thinSinkNames/thinClosures key closures by their rendered manifold name
+  (`render (RP.rustManifoldName i)`). Cpp.hs cppUnitCall (whether a unit
+  value comes from a call that may return void) restates what the C++
+  printer does: IntrClose supplies its own unit, and an EvalN of a
+  DeserializeN is applied in its own block; a printer change there
+  silently changes the answer. The imperative IR
   has a raw-text escape (IRawExpr, 68 uses in Imperative.hs) and the main
   lowering path carries a document (PoolDocs.poolExpr), so the typed IR
   covers only intrinsics and serialization; no precedence is known, which

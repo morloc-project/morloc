@@ -1,0 +1,34 @@
+-- Spec CLI-8: a `@render` handler may return an alphabet sequence or a list
+-- of them, written as their bytes; under `@stream` each batch's bytes are
+-- written in batch order.
+module main (dna, batches)
+
+import root-py
+import root-cpp
+
+data DNA = A 'A' | C 'C' | G 'G' | T 'T'
+
+--' The bases, twice
+twice :: [DNA] -> [[DNA]]
+twice xs = [xs, xs]
+
+--' The bases unchanged
+same :: [DNA] -> [DNA]
+same xs = xs
+
+--' Bases
+--' @render -s/--same=same
+--' @render -t/--twice=twice
+dna :: [DNA] -> [DNA]
+dna xs = xs
+
+--' Send two batches of bases to a sink
+produce :: ([DNA] -> <IO> ()) -> <IO> ()
+produce sink = do
+  _ <- sink (idcpp [G, A])
+  sink (idcpp [T])
+
+--' Stream batches of bases
+--' @render -s/--same=same @stream @default
+batches :: <IO> (Collect DNA)
+batches = @collect produce

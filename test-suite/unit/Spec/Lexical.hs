@@ -6,7 +6,13 @@ module Spec.Lexical
   ( lexTests
   ) where
 
+import qualified Data.Text as T
+import Data.List (isInfixOf)
+import Data.Word (Word8)
+import Morloc.Frontend.Lexer (lexMorlocUnlaid)
+import Morloc.Frontend.Token (Located (..), Token (..))
 import Test.Tasty (TestTree, testGroup)
+import Test.Tasty.HUnit (assertBool, assertFailure, testCase, (@?=))
 import Text.RawString.QQ
 import Spec.Common
 
@@ -268,8 +274,9 @@ lexTests =
         g :: (Int, (Int, Int)) -> (Int, Int)
         g t = .(.0, .1.1) t
         |]
-    , accept
+    , rejectSaying
         "spec-lex-7-6"
+        "names a submodule of the package 'main'"
         [r|
         module main.sub (f)
         f :: Int -> Int
@@ -283,4 +290,56 @@ lexTests =
         f :: [Int] -> Int
         f xs = [1, 2].0
         |]
+    , charLiteralTests
     ]
+
+-- | The tokens of a source fragment, or the lexer's refusal.
+tokensOf :: String -> Either String [Token]
+tokensOf src = case lexMorlocUnlaid "t.loc" (T.pack src) of
+  Left e -> Left (show e)
+  Right (ts, _, _) -> Right (map locToken ts)
+
+-- | The character literals a fragment lexes to.
+charsOf :: String -> Either String [Word8]
+charsOf src = (\ts -> [b | TokChar b <- ts]) <$> tokensOf src
+
+charLiteralTests :: TestTree
+charLiteralTests =
+  testGroup
+    "LIT-7"
+    [ testCase "spec-lit-7-1" $
+        mapM_
+          (\(src, b) -> charsOf src @?= Right [b])
+          [ ("'A'", 65), ("'\\x41'", 65), ("'\\xff'", 255), ("'\\0'", 0), ("'\\''", 39)
+          , ("'\\\\'", 92), ("'\\n'", 10), ("'\\r'", 13), ("'\\t'", 9), ("'\233'", 233), ("'\"'", 34)
+          ]
+    , testCase "spec-lit-7-2" $ do
+        mapM_
+          (\src -> either (const (return ())) (\ts -> assertFailure (src <> " lexed as " <> show ts)) (tokensOf src))
+          ["'\20013'", "'AB'", "''", "'\\x4'", "'\\q'", "'\n'", "'a'b", "'12'", "c = '\\x41"]
+        mapM_
+          (\(src, why) -> case tokensOf src of
+              Left e -> assertBool (src <> ": " <> e) (why `isInfixOf` e)
+              Right ts -> assertFailure (src <> " lexed as " <> show ts))
+          [ ("'\\q'", "escape is one of")
+          , ("'\\x4'", "escape is one of")
+          , ("'\\x41B'", "holds one character")
+          , ("'\\nA'", "holds one character")
+          , ("c = '\\x41", "missing its closing quote")
+          , ("'AB'", "holds one character")
+          ]
+    , testCase "spec-lit-7-3" $ do
+        filter isTick <$> tokensOf "['z]" @?= Right [TokTickName "z"]
+        any isStr <$> tokensOf "s = '''x'''" @?= Right True
+        tokensOf "x' = 'A'" @?= Right [TokLowerName "x'", TokEquals, TokChar 65, TokEOF]
+        charsOf "f 'a' 'b'" @?= Right [97, 98]
+    , testCase "spec-lex-2-1" $
+        mapM_
+          (\src -> either (const (return ())) (\ts -> assertFailure (src <> " lexed as " <> show ts)) (tokensOf src))
+          ["['a'b]", "['ab']"]
+    ]
+  where
+    isTick TokTickName{} = True
+    isTick _ = False
+    isStr TokString{} = True
+    isStr _ = False

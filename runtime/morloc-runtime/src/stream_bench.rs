@@ -56,7 +56,7 @@ fn stream_bench_flush() {
         (0..REPS)
             .map(|r| {
                 let p = dir.join(format!("flush{r}.idx"));
-                let h = open_ostream_with_schema(p.to_str().unwrap(), "ai4").unwrap();
+                let h = open_ostream_with_schema(p.to_str().unwrap(), &crate::test_support::root("ai4")).unwrap();
                 let n = 3000;
                 let t = Instant::now();
                 for _ in 0..n {
@@ -84,7 +84,7 @@ fn stream_bench_small() {
                 let t = Instant::now();
                 for i in 0..n {
                     let p = dir.join(format!("s{r}-{i}.idx"));
-                    let h = open_ostream_with_schema(p.to_str().unwrap(), "ai4").unwrap();
+                    let h = open_ostream_with_schema(p.to_str().unwrap(), &crate::test_support::root("ai4")).unwrap();
                     write_subpacket(h, lvl, v).unwrap();
                     close_handle(h).unwrap();
                 }
@@ -105,7 +105,7 @@ fn bulk(dir: &std::path::Path, level: u8) -> Vec<f64> {
         .map(|r| {
             let p = dir.join(format!("bulk{r}.idx"));
             let t = Instant::now();
-            let h = open_ostream_with_schema(p.to_str().unwrap(), "ai4").unwrap();
+            let h = open_ostream_with_schema(p.to_str().unwrap(), &crate::test_support::root("ai4")).unwrap();
             for _ in 0..writes {
                 write_subpacket(h, lvl, v).unwrap();
             }
@@ -139,7 +139,7 @@ fn stream_bench_channel() {
         const N: usize = 2000;
         (0..REPS)
             .map(|_| {
-                let h = shared_open_channel("ai4").unwrap();
+                let h = shared_open_channel(&crate::test_support::root("ai4")).unwrap();
                 let t = Instant::now();
                 let producer = std::thread::spawn(move || {
                     let v = ints("[1]");
@@ -176,7 +176,7 @@ fn stream_bench_channel_paced() {
         const PACE: std::time::Duration = std::time::Duration::from_micros(200);
         (0..REPS)
             .map(|_| {
-                let h = shared_open_channel("ai4").unwrap();
+                let h = shared_open_channel(&crate::test_support::root("ai4")).unwrap();
                 let t = Instant::now();
                 let producer = std::thread::spawn(move || {
                     let v = ints("[1]");
@@ -210,7 +210,7 @@ fn ifile_reads(threads: usize) -> Vec<f64> {
     let dir = crate::test_support::TempDir::new("stream_bench_ifile");
     let path = dir.join("reads.idx");
     let p = path.to_str().unwrap().to_string();
-    let h = open_ostream_with_schema(&p, "ai4").unwrap();
+    let h = open_ostream_with_schema(&p, &crate::test_support::root("ai4")).unwrap();
     let batch = format!("[{}]", (0..65536).map(|i| i.to_string()).collect::<Vec<_>>().join(","));
     let v = ints(&batch);
     for _ in 0..32 {
@@ -274,7 +274,7 @@ fn stream_bench_many_open() {
         let hs: Vec<i64> = (0..n)
             .map(|i| {
                 let p = dir.join(format!("m{n}-{i}.idx"));
-                let h = open_ostream_with_schema(p.to_str().unwrap(), "ai4").unwrap();
+                let h = open_ostream_with_schema(p.to_str().unwrap(), &crate::test_support::root("ai4")).unwrap();
                 write_subpacket(h, lvl, v).unwrap();
                 h
             })
@@ -314,7 +314,7 @@ fn stream_bench_string_elements() {
     let v = crate::json::read_json_with_schema(&json, &list).unwrap();
     for rep in 0..3 {
         let p = dir.join(format!("s{rep}.idx"));
-        let h = open_ostream_with_schema(p.to_str().unwrap(), list_s).unwrap();
+        let h = open_ostream_with_schema(p.to_str().unwrap(), &crate::test_support::root(list_s)).unwrap();
         let t = Instant::now();
         write_subpacket(h, lvl, v).unwrap();
         shared_flush_buffer(h).unwrap();

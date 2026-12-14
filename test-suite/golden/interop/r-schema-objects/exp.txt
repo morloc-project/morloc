@@ -1,0 +1,16 @@
+7
+7
+table entries are schema objects: TRUE
+closure tuple schema is a table entry: TRUE
+closure codecs: 2, all table entries: TRUE
+text of a root: i4 m11ai4
+one table per content: TRUE
+round trip: 7
+record round trip: 7
+copied: i4 7
+copied table texts equal: TRUE
+copied closure codecs: 2 TRUE
+unserialized: 7
+text schema refused: 1
+text table entry refused: 1
+pair of two types refused: 1

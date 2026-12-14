@@ -53,7 +53,7 @@ output actions each configure that one output.
 
 ### STRM-7 `Collect a` is the output a streaming command writes
 Intent: ruled 2026-11-15
-Tests: spec-strm-7-1, spec-strm-7-2, spec-strm-7-3, spec-strm-7-4, spec-strm-7-5, spec-strm-7-6, spec-strm-7-7, spec-strm-7-8, spec-strm-7-9, spec-strm-7-10, spec-strm-7-11
+Tests: spec-strm-7-1, spec-strm-7-2, spec-strm-7-3, spec-strm-7-4, spec-strm-7-5, spec-strm-7-6, spec-strm-7-7, spec-strm-7-8, spec-strm-7-9, spec-strm-7-10, spec-strm-7-11, spec-strm-7-12
 Code: conforms 2026-11-18
 
 `@collect :: (([a] -> <IO,e> ()) -> <IO,e> ()) -> <IO,e> (Collect a)`.
@@ -126,3 +126,14 @@ These are the user's obligation; nothing checks them, and a fold that
 breaks one may answer differently with the thread split. A step may
 mutate its accumulator: every slot starts from its own copy of init
 (FOLD-6).
+
+### STRM-10 A file or stream holds data, never a function or suspension
+Intent: ruled 2026-12-07
+Tests: spec-strm-10-2
+Code: conforms 2026-12-07
+
+A handle type (`IFile a`, `IStream a`, `OStream a`) whose element holds a
+function or a suspension is refused where the type is formed: in a pool, in
+a command the nexus evaluates, and in `@schema`. A closure names a manifold
+of one build and means nothing in a file. See INTR-2 for what a reading
+intrinsic yields.

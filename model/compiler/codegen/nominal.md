@@ -76,15 +76,19 @@ A reference to the same declaration at another key is that other key's
 type. It is expanded, and cut where its own key is on the path.
 
 ### NOM-7 A declared instance is declared once on a path in schema text
-Intent: ruled 2026-11-17
+Intent: ruled 2026-12-06
 Tests: spec-nom-7-1
-Code: conforms 2026-11-17
+Code: conforms 2026-12-06
 
-In the wire schema of a type, an instance of a declared type is declared
-at its outermost occurrence on each path, and every later occurrence of
-the same key under it is a back-reference to that declaration, whatever
-spelling reached it. A back-reference names a declaration that encloses
-it. Schema text is not stable across compiler versions: the runtime
-compares the text when it reopens, loads, appends to or concatenates a
-stored file, so a file written by an older build whose schema text
-differs is refused, not read.
+In the wire schema of a type, recursion is written in FMT-12's canonical
+text: a cycle is declared by a numbered binder where the walk first enters
+it, and every later occurrence on the path is a back-reference to that
+binder, whatever declared type or spelling reached it. A back-reference
+names a declaration that encloses it. The runtime compares the types
+schemas mean when it reopens, loads, appends to or concatenates a stored
+file. A header with hints, which only an older build writes, is refused,
+not read. The runtime's comparison is checked by its Rust tests
+two_texts_of_one_type_are_compatible,
+texts_of_different_types_are_not_compatible,
+compatible_rejects_genuinely_different_types and
+compatible_treats_array_length_zero_as_wildcard.

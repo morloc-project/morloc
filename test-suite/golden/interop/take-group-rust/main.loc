@@ -1,0 +1,162 @@
+-- Rust take groups (OWN-5): a run of field lets of one arm of a local the
+-- manifold owns, each field kept in the result, is one take. Each command
+-- prints a score and the payload copies made, counted as Clone calls on a
+-- payload.
+--
+-- nestedFirst: the run starts with a nested field read, `(Node (Node _ a) b)`.
+-- nestedLater: the nested read follows a plain one, `(RNode b (RNode a _))`.
+-- nestedManifold: the run is in a lambda, a manifold nested in another.
+-- readAfter: the subject is read after the run, so the run is not grouped
+-- and each kept field is copied.
+-- capturedBefore: a closure built before the run captures the subject and
+-- is called after it, so the run is not grouped and each kept field is
+-- copied.
+-- aliasCaptured: as capturedBefore, through `let s = t`.
+-- borrowedFieldCaptured: the closure captures a field let of the subject
+-- that is not in the run; the run is not grouped.
+-- doBlockAliasHeld: a do block reads such a field let and is forced after
+-- the run; the run is not grouped.
+-- fullBefore: a function called on the spot reads the subject before the
+-- run; the run is grouped.
+--
+-- The nested read gets a let of its own, taken in the group, and the kept
+-- field read through it is taken from it: no grouped command copies.
+
+--' Group the field takes of one Rust subject
+module main
+  ( nestedFirst
+  , nestedLater
+  , nestedManifold
+  , readAfter
+  , capturedBefore
+  , aliasCaptured
+  , borrowedFieldCaptured
+  , doBlockAliasHeld
+  , fullBefore
+  )
+
+import root
+import root-rust
+
+source Rust from "own-char.rs" ("mk_l" as mkL, "key_l" as keyL, "census")
+
+data Chain = End | Link Int Chain
+data Rust => Chain = "Chain"
+
+data Tree = Leaf | Node Tree Chain
+
+data Rev = RLeaf | RNode Chain Rev
+
+mkL :: Int -> Chain
+keyL :: Chain -> Int
+census :: Int -> (Int, Int)
+
+build :: Int -> Tree -> Tree
+build k acc = ? k == 0 = acc : build (k - 1) (Node acc (mkL k))
+
+score :: Tree -> Int
+score t = match t | (Node (Node _ a) b) = 10 * keyL a + keyL b | _ = 0
+
+swap :: Int -> Tree
+swap n = let t = build n Leaf in match t | (Node (Node _ a) b) = Node (Node Leaf b) a | _ = Leaf
+
+--' Score a swapped tree whose run starts with a nested read
+nestedFirst :: Int -> (Int, Int)
+nestedFirst n = census (sum (map (\k -> score (swap k)) [n, 1]))
+
+buildR :: Int -> Rev -> Rev
+buildR k acc = ? k == 0 = acc : buildR (k - 1) (RNode (mkL k) acc)
+
+scoreR :: Rev -> Int
+scoreR t = match t | (RNode a (RNode b _)) = 10 * keyL a + keyL b | _ = 0
+
+swapR :: Int -> Rev
+swapR n = let t = buildR n RLeaf in match t | (RNode b (RNode a _)) = RNode a (RNode b RLeaf) | _ = RLeaf
+
+--' Score a swapped tree whose nested read follows a plain one
+nestedLater :: Int -> (Int, Int)
+nestedLater n = census (scoreR (swapR n))
+
+--' Score trees swapped inside a lambda
+nestedManifold :: Int -> (Int, Int)
+nestedManifold n =
+  census
+    ( sum
+        ( map
+            (\k -> score (match (build k Leaf) | (Node (Node _ a) b) = Node (Node Leaf b) a | _ = Leaf))
+            [n, 1]
+        )
+    )
+
+keepAll :: Int -> Tree
+keepAll n = let t = build n Leaf in match t | (Node (Node _ a) b) = Node (Node t b) a | _ = Leaf
+
+--' Score a swap that keeps its subject too
+readAfter :: Int -> (Int, Int)
+readAfter n = census (score (keepAll n))
+
+keepCaptured :: Int -> Tree
+keepCaptured n =
+  let t = build n Leaf in
+    let f = (\k -> k + score t) in
+      let u = sum (map f [1]) in
+        match t | (Node (Node _ a) b) = Node (Node (build (u + sum (map f [2])) Leaf) b) a | _ = Leaf
+
+--' Score a swap whose subject a closure captured before it
+capturedBefore :: Int -> (Int, Int)
+capturedBefore n = census (score (keepCaptured n))
+
+keepAlias :: Int -> Tree
+keepAlias n =
+  let t = build n Leaf in
+    let s = t in
+      let f = (\k -> k + score s) in
+        let u = sum (map f [1]) in
+          match t | (Node (Node _ a) b) = Node (Node (build (u + sum (map f [2])) Leaf) b) a | _ = Leaf
+
+--' Score a swap whose subject's alias a closure captured
+aliasCaptured :: Int -> (Int, Int)
+aliasCaptured n = census (score (keepAlias n))
+
+keepFieldCaptured :: Int -> Tree
+keepFieldCaptured n =
+  let t = build n Leaf in
+    match t
+      | (Node _ c) =
+          let f = (\k -> k + keyL c) in
+            let u = sum (map f [1]) in
+              (match t | (Node (Node _ a) b) = Node (Node (build (u + sum (map f [2])) Leaf) b) a | _ = Leaf)
+      | _ = Leaf
+
+--' Score a swap whose subject's field a closure captured
+borrowedFieldCaptured :: Int -> (Int, Int)
+borrowedFieldCaptured n = census (score (keepFieldCaptured n))
+
+keepDoHeld :: Int -> (Tree, <IO> Int)
+keepDoHeld n =
+  let t = build n Leaf in
+    match t
+      | (Node _ c) =
+          let d = (do keyL c) in
+            (match t | (Node (Node _ a) b) = (Node (Node Leaf b) a, d) | _ = (Leaf, d))
+      | _ = (Leaf, (do 0))
+
+forceHeld :: [(Tree, <IO> Int)] -> <IO> (Int, Int)
+forceHeld ps = match ps
+  | [p] = (do v <- .1 p
+              census (score (.0 p) + v - v))
+  | _ = (do census 0)
+
+--' Score a swap whose subject's field a do block read
+doBlockAliasHeld :: Int -> <IO> (Int, Int)
+doBlockAliasHeld n = forceHeld (map keepDoHeld [n])
+
+keepFull :: Int -> Tree
+keepFull n =
+  let t = build n Leaf in
+    let u = score t in
+      ? u < 0 = Leaf : (match t | (Node (Node _ a) b) = Node (Node (build u Leaf) b) a | _ = Leaf)
+
+--' Score a swap whose subject a call read before it
+fullBefore :: Int -> (Int, Int)
+fullBefore n = census (score (keepFull n))

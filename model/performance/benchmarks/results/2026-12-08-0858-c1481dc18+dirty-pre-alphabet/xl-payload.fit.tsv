@@ -1,0 +1,134 @@
+# xl-payload 2026-12-08 08:58 load=4.95 load_max=5.34 morloc=0.116.0 commit=c1481dc18+dirty cpu=AMD Ryzen 5 7535U with Radeon Graphics cores=12
+item	param	value	unit	note
+XL-4	reals:py->py.c	61.1082	ms	r2=0.9990
+XL-4	reals:py->py.b	53.2986	ns	r2=0.9990 per element
+XL-3	reals:py->cpp.c	64.0008	ms	r2=0.9990
+XL-3	reals:py->cpp.b	73.2323	ns	r2=0.9990 per element
+XL-3	reals:py->r.c	275.389	ms	r2=0.9986
+XL-3	reals:py->r.b	72.2928	ns	r2=0.9986 per element
+XL-3	reals:py->rs.c	60.791	ms	r2=0.9985
+XL-3	reals:py->rs.b	76.2193	ns	r2=0.9985 per element
+XL-3	reals:cpp->py.c	62.0804	ms	r2=0.9999
+XL-3	reals:cpp->py.b	52.0713	ns	r2=0.9999 per element
+XL-4	reals:cpp->cpp.c	18.76	ms	r2=0.9966
+XL-4	reals:cpp->cpp.b	5.46932	ns	r2=0.9966 per element
+XL-3	reals:cpp->r.c	265.374	ms	r2=0.9961
+XL-3	reals:cpp->r.b	19.0904	ns	r2=0.9961 per element
+XL-3	reals:cpp->rs.c	18.3218	ms	r2=0.9973
+XL-3	reals:cpp->rs.b	20.3273	ns	r2=0.9973 per element
+XL-3	reals:r->py.c	273.869	ms	r2=0.9971
+XL-3	reals:r->py.b	58.2249	ns	r2=0.9971 per element
+XL-3	reals:r->cpp.c	268.154	ms	r2=0.9920
+XL-3	reals:r->cpp.b	23.9006	ns	r2=0.9920 per element
+XL-4	reals:r->r.c	268.937	ms	r2=0.9993
+XL-4	reals:r->r.b	11.9089	ns	r2=0.9993 per element
+XL-3	reals:r->rs.c	265.583	ms	r2=0.9922
+XL-3	reals:r->rs.b	20.3291	ns	r2=0.9922 per element
+XL-3	reals:rs->py.c	63.9843	ms	r2=0.9997
+XL-3	reals:rs->py.b	51.2593	ns	r2=0.9997 per element
+XL-3	reals:rs->cpp.c	19.909	ms	r2=0.9948
+XL-3	reals:rs->cpp.b	18.3025	ns	r2=0.9948 per element
+XL-3	reals:rs->r.c	263.914	ms	r2=0.9973
+XL-3	reals:rs->r.b	18.9743	ns	r2=0.9973 per element
+XL-4	reals:rs->rs.c	18.6474	ms	r2=0.9984
+XL-4	reals:rs->rs.b	4.65468	ns	r2=0.9984 per element
+XL-3	reals:py->cpp.cross	19.9337	ns	per element, crossed slope less producer's in-pool slope
+XL-3	reals:py->r.cross	18.9942	ns	per element, crossed slope less producer's in-pool slope
+XL-3	reals:py->rs.cross	22.9207	ns	per element, crossed slope less producer's in-pool slope
+XL-3	reals:cpp->py.cross	46.602	ns	per element, crossed slope less producer's in-pool slope
+XL-3	reals:cpp->r.cross	13.621	ns	per element, crossed slope less producer's in-pool slope
+XL-3	reals:cpp->rs.cross	14.858	ns	per element, crossed slope less producer's in-pool slope
+XL-3	reals:r->py.cross	46.316	ns	per element, crossed slope less producer's in-pool slope
+XL-3	reals:r->cpp.cross	11.9917	ns	per element, crossed slope less producer's in-pool slope
+XL-3	reals:r->rs.cross	8.42022	ns	per element, crossed slope less producer's in-pool slope
+XL-3	reals:rs->py.cross	46.6046	ns	per element, crossed slope less producer's in-pool slope
+XL-3	reals:rs->cpp.cross	13.6478	ns	per element, crossed slope less producer's in-pool slope
+XL-3	reals:rs->r.cross	14.3196	ns	per element, crossed slope less producer's in-pool slope
+XL-4	str:py->py.c	62.269	ms	r2=0.9977
+XL-4	str:py->py.b	0.569943	ns	r2=0.9977 per byte
+XL-3	str:py->cpp.c	66.3571	ms	r2=0.9966
+XL-3	str:py->cpp.b	1.98042	ns	r2=0.9966 per byte
+XL-3	str:py->r.c	256.308	ms	r2=0.9858
+XL-3	str:py->r.b	4.38794	ns	r2=0.9858 per byte
+XL-3	str:py->rs.c	64.3531	ms	r2=0.9984
+XL-3	str:py->rs.b	2.12193	ns	r2=0.9984 per byte
+XL-3	str:cpp->py.c	63.5966	ms	r2=0.9996
+XL-3	str:cpp->py.b	2.20053	ns	r2=0.9996 per byte
+XL-4	str:cpp->cpp.c	18.2182	ms	r2=0.9927
+XL-4	str:cpp->cpp.b	0.575877	ns	r2=0.9927 per byte
+XL-3	str:cpp->r.c	250.603	ms	r2=0.9801
+XL-3	str:cpp->r.b	4.47657	ns	r2=0.9801 per byte
+XL-3	str:cpp->rs.c	22.0511	ms	r2=0.9988
+XL-3	str:cpp->rs.b	2.31232	ns	r2=0.9988 per byte
+XL-3	str:r->py.c	259.992	ms	r2=0.9949
+XL-3	str:r->py.b	7.51487	ns	r2=0.9949 per byte
+XL-3	str:r->cpp.c	255.689	ms	r2=0.9969
+XL-3	str:r->cpp.b	7.0732	ns	r2=0.9969 per byte
+XL-4	str:r->r.c	253.223	ms	r2=0.9830
+XL-4	str:r->r.b	5.33726	ns	r2=0.9830 per byte
+XL-3	str:r->rs.c	251.05	ms	r2=0.9940
+XL-3	str:r->rs.b	7.47003	ns	r2=0.9940 per byte
+XL-3	str:rs->py.c	62.1229	ms	r2=0.9991
+XL-3	str:rs->py.b	2.21729	ns	r2=0.9991 per byte
+XL-3	str:rs->cpp.c	20.9701	ms	r2=0.9994
+XL-3	str:rs->cpp.b	2.23346	ns	r2=0.9994 per byte
+XL-3	str:rs->r.c	246.195	ms	r2=0.9819
+XL-3	str:rs->r.b	4.51216	ns	r2=0.9819 per byte
+XL-4	str:rs->rs.c	18.4836	ms	r2=0.9987
+XL-4	str:rs->rs.b	0.601612	ns	r2=0.9987 per byte
+XL-3	str:py->cpp.cross	1.41047	ns	per byte, crossed slope less producer's in-pool slope
+XL-3	str:py->r.cross	3.818	ns	per byte, crossed slope less producer's in-pool slope
+XL-3	str:py->rs.cross	1.55199	ns	per byte, crossed slope less producer's in-pool slope
+XL-3	str:cpp->py.cross	1.62466	ns	per byte, crossed slope less producer's in-pool slope
+XL-3	str:cpp->r.cross	3.90069	ns	per byte, crossed slope less producer's in-pool slope
+XL-3	str:cpp->rs.cross	1.73644	ns	per byte, crossed slope less producer's in-pool slope
+XL-3	str:r->py.cross	2.17761	ns	per byte, crossed slope less producer's in-pool slope
+XL-3	str:r->cpp.cross	1.73594	ns	per byte, crossed slope less producer's in-pool slope
+XL-3	str:r->rs.cross	2.13277	ns	per byte, crossed slope less producer's in-pool slope
+XL-3	str:rs->py.cross	1.61568	ns	per byte, crossed slope less producer's in-pool slope
+XL-3	str:rs->cpp.cross	1.63185	ns	per byte, crossed slope less producer's in-pool slope
+XL-3	str:rs->r.cross	3.91055	ns	per byte, crossed slope less producer's in-pool slope
+XL-4	strs:py->py.c	61.112	ms	r2=0.9140
+XL-4	strs:py->py.b	4.41521	ns	r2=0.9140 per element
+XL-3	strs:py->cpp.c	61.6024	ms	r2=0.9987
+XL-3	strs:py->cpp.b	136.389	ns	r2=0.9987 per element
+XL-3	strs:py->r.c	275.632	ms	r2=0.9973
+XL-3	strs:py->r.b	195.344	ns	r2=0.9973 per element
+XL-3	strs:py->rs.c	62.8868	ms	r2=1.0000
+XL-3	strs:py->rs.b	168.752	ns	r2=1.0000 per element
+XL-3	strs:cpp->py.c	62.0746	ms	r2=0.9998
+XL-3	strs:cpp->py.b	132.91	ns	r2=0.9998 per element
+XL-4	strs:cpp->cpp.c	19.0276	ms	r2=0.9879
+XL-4	strs:cpp->cpp.b	22.039	ns	r2=0.9879 per element
+XL-3	strs:cpp->r.c	262.18	ms	r2=0.9988
+XL-3	strs:cpp->r.b	172.549	ns	r2=0.9988 per element
+XL-3	strs:cpp->rs.c	20.7921	ms	r2=0.9998
+XL-3	strs:cpp->rs.b	131.491	ns	r2=0.9998 per element
+XL-3	strs:r->py.c	270.608	ms	r2=0.9881
+XL-3	strs:r->py.b	134.867	ns	r2=0.9881 per element
+XL-3	strs:r->cpp.c	263.466	ms	r2=0.9909
+XL-3	strs:r->cpp.b	106.531	ns	r2=0.9909 per element
+XL-4	strs:r->r.c	267.852	ms	r2=0.6988
+XL-4	strs:r->r.b	5.75809	ns	r2=0.6988 per element
+XL-3	strs:r->rs.c	263.887	ms	r2=0.9965
+XL-3	strs:r->rs.b	146.015	ns	r2=0.9965 per element
+XL-3	strs:rs->py.c	62.286	ms	r2=0.9999
+XL-3	strs:rs->py.b	157.861	ns	r2=0.9999 per element
+XL-3	strs:rs->cpp.c	19.7368	ms	r2=0.9992
+XL-3	strs:rs->cpp.b	125.106	ns	r2=0.9992 per element
+XL-3	strs:rs->r.c	264.031	ms	r2=0.9996
+XL-3	strs:rs->r.b	198.594	ns	r2=0.9996 per element
+XL-4	strs:rs->rs.c	18.9693	ms	r2=0.9983
+XL-4	strs:rs->rs.b	53.3805	ns	r2=0.9983 per element
+XL-3	strs:py->cpp.cross	131.973	ns	per element, crossed slope less producer's in-pool slope
+XL-3	strs:py->r.cross	190.929	ns	per element, crossed slope less producer's in-pool slope
+XL-3	strs:py->rs.cross	164.337	ns	per element, crossed slope less producer's in-pool slope
+XL-3	strs:cpp->py.cross	110.871	ns	per element, crossed slope less producer's in-pool slope
+XL-3	strs:cpp->r.cross	150.51	ns	per element, crossed slope less producer's in-pool slope
+XL-3	strs:cpp->rs.cross	109.452	ns	per element, crossed slope less producer's in-pool slope
+XL-3	strs:r->py.cross	129.109	ns	per element, crossed slope less producer's in-pool slope
+XL-3	strs:r->cpp.cross	100.773	ns	per element, crossed slope less producer's in-pool slope
+XL-3	strs:r->rs.cross	140.256	ns	per element, crossed slope less producer's in-pool slope
+XL-3	strs:rs->py.cross	104.48	ns	per element, crossed slope less producer's in-pool slope
+XL-3	strs:rs->cpp.cross	71.7252	ns	per element, crossed slope less producer's in-pool slope
+XL-3	strs:rs->r.cross	145.213	ns	per element, crossed slope less producer's in-pool slope

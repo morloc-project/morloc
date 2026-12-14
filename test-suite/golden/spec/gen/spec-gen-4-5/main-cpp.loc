@@ -1,0 +1,11 @@
+-- GEN-4: a sourced file names the types of package local/geo by the
+-- package, whichever of its modules declares them.
+module main-cpp (score)
+
+import root-cpp
+import .lib.a (Pt)
+import .lib.b (Color)
+
+source Cpp from "f.hpp" ("score")
+
+score :: Pt -> Int

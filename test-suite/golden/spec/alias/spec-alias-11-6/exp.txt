@@ -1,12 +1,16 @@
 [4,4,4]
 3
-Error: failed to parse argument #0: Array length mismatch: expected 3, got 2
+Error: len3: argument 1 is not a valid Vector 3 Int
+  expected a list of exactly 3 items, got a list of 2 items
 exit 1
 4
-Error: failed to parse argument #0: Array length mismatch: expected 4, got 3
+Error: len4: argument 1 is not a valid Vector (3 + 1) Int
+  expected a list of exactly 4 items, got a list of 3 items
 exit 1
-Error: failed to parse argument #0: Array length mismatch: expected 3, got 2
+Error: lenE: argument 1 is not a valid Vector 3 Int
+  expected a list of exactly 3 items, got a list of 2 items
 exit 1
-Error: failed to parse argument #0: Array length mismatch: expected 3, got 2
+Error: sum3: argument 1 is not a valid Vector 3 Int
+  expected a list of exactly 3 items, got a list of 2 items
 exit 1
 ['Vector (3 + 1) Int', 'Vector 3 Int', 'Vector 3 Int']

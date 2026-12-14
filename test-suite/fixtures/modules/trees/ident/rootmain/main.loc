@@ -1,0 +1,4 @@
+module main (run)
+
+run :: Int
+run = 1

@@ -1,0 +1,10 @@
+module bases (DNA, Expr, Result)
+
+import root
+
+data DNA = T 'T' | A 'A' | G 'G' | C 'C'
+  deriving (TotalInto U8)
+
+data Expr = Lit Int | Add Expr Expr
+
+data Result e a = Ok a | Err e

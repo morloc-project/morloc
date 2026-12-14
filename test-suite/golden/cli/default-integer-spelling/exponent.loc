@@ -1,0 +1,16 @@
+module exponent (f)
+
+type Py => Int = "int"
+
+source Py from "lib.py" ("ident")
+
+ident :: a -> a
+
+--' Echo an integer
+f ::
+  --' The number
+  --' @arg --n
+  --' @default 1e2
+  Int ->
+  Int
+f x = ident x

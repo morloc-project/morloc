@@ -7,11 +7,9 @@ and installing a clone of it at that commit give the same result.
   tree.** [read, 2026-11-13] library/Morloc/Module.hs:2054
   `installLocalGitRepoIO` with `LatestDefaultBranch` runs
   `copyAllFiltered` on the source, so uncommitted and untracked files are
-  installed and the recorded state names no commit.
-- **installed_hash records the requested hash, not the fetched commit.**
-  [read, 2026-11-13] library/Morloc/Module.hs:1635 `installedSelfHash` is
-  the snapshot or pin entry; an unpinned install records null, and nothing
-  reads `git rev-parse HEAD` of the clone.
+  installed, and the record names the snapshot or pin hash although no
+  commit was fetched (Module.hs `recordedHash`); recording nothing instead
+  would make every later install reinstall it. Left as is 2026-12-06.
 - **The two install filters differ.** [read, 2026-11-13]
   library/Morloc/ProgramBuilder/Install.hs: `copyAllFiltered` (local
   sources) drops morloc build directories, `cleanIgnoredFiles` (after a
@@ -31,23 +29,15 @@ and installing a clone of it at that commit give the same result.
   files without a lock, so a `morloc make` running during a forced
   reinstall may read part of the old or new tree. A shared lock taken by
   the frontend for the parse would close it.
-- **A setup script's effects survive a failed install.** [gap, 2026-11-19]
-  PKG-11. Rollback restores the module tree, exposures and record, but not
-  what a `setup` script did (pip installs, built libraries).
-- **A file's lack of a header is decided by a text scan.** [read,
-  2026-11-19] MOD-1. `keyFileModules` (Frontend/API.hs) treats a lone
-  `module main` as anonymous only when no line starts with `module`, so a
-  file that parses header-less but has such a line in a comment block is
-  read as named `main`.
+- **A setup script's effects outside the module survive a failed
+  install.** [gap, 2026-12-05] PKG-11. Rollback restores the module tree,
+  its record and its exposure directories, with the headers and libraries
+  a `setup` script built there, but not what the script changed elsewhere
+  (a pip install into the environment).
 - **C++ library headers are searched at a path the plane never has.**
   [read, 2026-11-15] CodeGenerator/Pools/CAbi/Members/Cpp.hs
   `getHeaderPaths` tries `<state>/src/<base>/<base>`; installed modules
   live at `<state>/src/morloc/plane/<library>/<name>`.
-- **Misspelled package.yaml keys are ignored.** [read, 2026-11-15] PKG-1.
-  The PackageMeta parser (Namespace/State.hs) ignores unknown keys, so
-  `libary: weena` installs as if no library were given and fails with
-  "gives no library" rather than naming the typo; `name` is not validated
-  where it is read.
 - **Imports and module headers are read by a second, text-based scanner.**
   [read, 2026-11-30] Module.hs stripLocComments (~1763-1775) enters comment
   mode on a line starting with `{-` without checking for `-}` on the same
@@ -55,7 +45,8 @@ and installing a clone of it at that commit give the same result.
   does, Lexer.hs ~259-262). A file whose first line is `{- my library -}`
   loses every following line until the next `-}`: validateModuleNameMatches
   (~1453) then refuses the install ("no named morloc module found") and
-  extractMorlocDeps (~1729) misses its imports. Module-name-to-path
+  extractMorlocDeps (~1729) misses its imports; it also drops, without a
+  word, an import name that does not parse as a module key (~1744). Module-name-to-path
   resolution is also written five times (findLocalModuleAt ~674,
   systemModulePaths ~693, bareLocalMatch ~724, extractMorlocDeps.localFile
   ~1751, findMainLocFile ~1652); they agree today.

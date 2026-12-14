@@ -1,0 +1,31 @@
+-- COMP-4: a record that includes another keeps each included field's
+-- docstring and directives, so one broad option record is narrowed per
+-- command: `QuickOpts` drops a field, and `BatchOpts` replaces one by
+-- hiding it and declaring its own.
+
+module main (quick, batch)
+
+import root-py
+import .opts (AlignOpts)
+
+--' Settings for quick alignment
+--' @unroll
+record QuickOpts where
+  ..AlignOpts hiding (gapOpen)
+
+--' Settings for batch alignment
+--' @unroll
+record BatchOpts where
+  ..AlignOpts hiding (threads)
+  --' Number of worker threads
+  --' @arg --threads
+  --' @default 32
+  threads :: Int
+
+--' Align reads quickly
+quick :: QuickOpts -> Str -> Str
+quick o r = r <> " " <> .format o <> " " <> show (.threads o)
+
+--' Align reads in batch
+batch :: BatchOpts -> Str -> Str
+batch o r = r <> " " <> .format o <> " " <> show (.threads o) <> " " <> show (.gapOpen o)

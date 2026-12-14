@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE DeriveTraversable #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE PatternSynonyms #-}
@@ -117,6 +118,7 @@ module Morloc.Namespace.Type
   , mkEffectU
   , mkEffectT
   , prettyEffectSet
+  , prettyTypeWith
 
     -- * Docstring related types
   , CliOpt (..)
@@ -147,6 +149,7 @@ module Morloc.Namespace.Type
   , isInternalTerminalName
   , ArgDoc (..)
   , ArgDocVars (..)
+  , JsonEncoding (..)
   , inheritArgDocVars
   , ExprTypeE (..)
 
@@ -172,6 +175,8 @@ module Morloc.Namespace.Type
   , isSubtypeOf
   , alphaEq
   , unifyU
+  , Unification (..)
+  , unifyDecide
   , applySubstU
   , wireFormsAgree
   , equivalent
@@ -191,7 +196,22 @@ module Morloc.Namespace.Type
   , paramPairs
   , instantiateParams
   , dataBodyCtors
+  , DataBody (..)
+  , dataBody
+  , DataPart (..)
+  , encodeParts
+  , decodeParts
+  , encodeFieldInclusion
+  , decodeFieldInclusion
+  , dataSymbolsOfName
+  , EnumArms (..)
+  , armNames
+  , armTags
+  , enumTagOf
+  , armsOfBody
   ) where
+
+import Data.Word (Word8)
 
 import Morloc.Data.Zip (indexed, zipExact, zipSame)
 import qualified Data.List as DL
@@ -231,9 +251,13 @@ emptyEffectSet = EffectSet Set.empty
 ioEffectSet :: EffectSet
 ioEffectSet = EffectSet (Set.singleton "IO")
 
--- | Subset on resolved labels; an unsolved EffectVar is a subset of everything.
+-- | Subset of two closed rows. A row with an unsolved EffectVar is never
+-- known to be a subset.
 effectSubsetOf :: EffectSet -> EffectSet -> Bool
-effectSubsetOf e1 e2 = Set.isSubsetOf (resolveEffectSet e1) (resolveEffectSet e2)
+effectSubsetOf e1 e2 =
+  not (effectSetHasVar e1)
+    && not (effectSetHasVar e2)
+    && Set.isSubsetOf (resolveEffectSet e1) (resolveEffectSet e2)
 
 -- | Does an effect set mention any unsolved EffectVar? Subtyping rules
 -- that would otherwise reject a non-subset relation may need to defer
@@ -368,14 +392,121 @@ instantiateParams pairs t =
       named = foldl (\acc (p, _, h) -> substituteTVar p (tvar h) acc) t held
    in foldl (\acc (_, a, h) -> substituteTVar h a acc) named held
 
--- | Decode a `data` declaration's body: a list of constructors, each a list
--- of its name followed by its argument types.
-dataBodyCtors :: TypeU -> Maybe [(Text, [TypeU])]
-dataBodyCtors (LitU (LList xs)) = mapM oneCtor xs
+-- | A `data` declaration's body: constructors with their argument types,
+-- or an alphabet's constructors with their symbols in byte order (SUM-8).
+data DataBody
+  = DataCtors [(Text, [TypeU])]
+  | DataAlphabet [(Text, Word8)]
+  deriving (Show, Eq)
+
+-- | Decode a `data` declaration's body. An ordinary body is a list of
+-- constructors, each a list of its name followed by its argument types; an
+-- alphabet's is a set of its symbols, each a list of its byte and its
+-- constructor's name.
+dataBody :: TypeU -> Maybe DataBody
+dataBody (LitU (LList xs)) = DataCtors <$> mapM oneCtor xs
   where
     oneCtor (LitU (LList (LitU (LStr n) : args))) = Just (n, args)
     oneCtor _ = Nothing
-dataBodyCtors _ = Nothing
+dataBody (LitU (LSet xs)) = DataAlphabet . DL.sortOn snd <$> mapM oneSym xs
+  where
+    oneSym (LitU (LList [LitU (LNat b), LitU (LStr n)])) | b >= 0 && b <= 255 = Just (n, fromIntegral b)
+    oneSym _ = Nothing
+dataBody _ = Nothing
+
+-- | One entry of a `data` declaration that includes other types (COMP-1),
+-- before the inclusions are expanded: a constructor with its argument
+-- types, an alphabet's constructor with its symbol, or an inclusion of a
+-- type applied to its arguments, with the names it hides and, once imports
+-- are resolved, the names of the constructors it brings.
+data DataPart
+  = PartCtor Text [TypeU]
+  | PartSymbol Text Word8
+  | PartInclude TypeU [Text] [Text]
+  deriving (Show, Eq)
+
+-- | The body of a `data` declaration whose inclusions are not yet expanded.
+-- Its head is not a type name, so name resolution rewrites only the types
+-- inside it, and 'dataBody' reads it as no body.
+encodeParts :: [DataPart] -> TypeU
+encodeParts ps = AppU (VarU (TV "..")) [LitU (LList (map part ps))]
+  where
+    strs = LitU . LList . map (LitU . LStr)
+    part (PartCtor n args) = LitU (LList (LitU (LStr n) : args))
+    part (PartSymbol n b) = LitU (LList [LitU (LNat (fromIntegral b)), LitU (LStr n)])
+    part (PartInclude t hidden names) = LitU (LList [VarU (TV ".."), t, strs hidden, strs names])
+
+decodeParts :: TypeU -> Maybe [DataPart]
+decodeParts (AppU (VarU (TV "..")) [LitU (LList xs)]) = mapM part xs
+  where
+    str (LitU (LStr n)) = Just n
+    str _ = Nothing
+    strs (LitU (LList ns)) = mapM str ns
+    strs _ = Nothing
+    part (LitU (LList [VarU (TV ".."), t, hidden, names])) = PartInclude t <$> strs hidden <*> strs names
+    part (LitU (LList [LitU (LNat b), LitU (LStr n)])) | b >= 0 && b <= 255 = Just (PartSymbol n (fromIntegral b))
+    part (LitU (LList (LitU (LStr n) : args))) = Just (PartCtor n args)
+    part _ = Nothing
+decodeParts _ = Nothing
+
+-- | A record field entry that stands for the fields of another record
+-- (COMP-1), before it is expanded: the included type applied to its
+-- arguments, and the fields it hides. Its key is `..`.
+encodeFieldInclusion :: TypeU -> [Text] -> TypeU
+encodeFieldInclusion t hidden = AppU (VarU (TV "..")) [t, LitU (LList (map (LitU . LStr) hidden))]
+
+decodeFieldInclusion :: TypeU -> Maybe (TypeU, [Text])
+decodeFieldInclusion (AppU (VarU (TV "..")) [t, LitU (LList hs)]) = (,) t <$> mapM str hs
+  where
+    str (LitU (LStr n)) = Just n
+    str _ = Nothing
+decodeFieldInclusion _ = Nothing
+
+-- | A body's constructors as the type system sees them: an alphabet's take
+-- no arguments.
+dataBodyCtors :: TypeU -> Maybe [(Text, [TypeU])]
+dataBodyCtors t = dataBody t >>= \case
+  DataCtors cs -> Just cs
+  DataAlphabet ss -> Just [(n, []) | (n, _) <- ss]
+
+-- | An alphabet's constructors and symbols, or Nothing if the name is not
+-- an alphabet.
+dataSymbolsOfName :: Scope -> TVar -> Maybe [(Text, Word8)]
+dataSymbolsOfName scope v = do
+  entries <- Map.lookup v scope
+  listToMaybe
+    [ ss
+    | (_, body, _, _, TypedefEnum) <- entries
+    , Just (DataAlphabet ss) <- [dataBody body]
+    ]
+
+-- | The arms of a type whose constructors take no arguments, each with its
+-- wire tag: a plain enumeration's tag is its position, an alphabet's its
+-- symbol (FMT-14).
+data EnumArms
+  = EnumTags [Text]
+  | EnumSymbols [(Text, Word8)]
+  deriving (Show, Ord, Eq)
+
+armNames :: EnumArms -> [Text]
+armNames (EnumTags ns) = ns
+armNames (EnumSymbols ss) = map fst ss
+
+-- | Each arm's name with its wire tag, in tag order: declaration order, or
+-- an alphabet's byte order.
+armTags :: EnumArms -> [(Text, Int)]
+armTags (EnumTags ns) = [(n, i) | (i, n) <- indexed ns]
+armTags (EnumSymbols ss) = [(n, fromIntegral b) | (n, b) <- ss]
+
+enumTagOf :: EnumArms -> Text -> Maybe Int
+enumTagOf arms n = lookup n (armTags arms)
+
+-- | The arms of a body whose constructors take no arguments.
+armsOfBody :: DataBody -> Maybe EnumArms
+armsOfBody (DataCtors cs)
+  | all (null . snd) cs = Just (EnumTags (map fst cs))
+  | otherwise = Nothing
+armsOfBody (DataAlphabet ss) = Just (EnumSymbols ss)
 
 -- | Flavors of named (keyed) types
 data NamType
@@ -907,10 +1038,16 @@ data ArgDocVars = ArgDocVars
   , docWith :: [WithSpec]
   , docParse :: [ParseSpec]
   , docMime :: Maybe Text
+  , docEncoding :: Maybe JsonEncoding
+    -- ^ `@encoding`: the JSON form writers give a byte list (WIRE-13)
   , docEpilogues :: [[Text]]
     -- ^ `@epilogue` blocks: verbatim lines printed at the foot of the
     -- command's help, after its argument and return blocks
   }
+  deriving (Show, Ord, Eq)
+
+-- | A JSON form a writer may give a value in place of its default one.
+data JsonEncoding = EncodingBase64
   deriving (Show, Ord, Eq)
 
 -- | Docstring variables with each one unset in the first taken from the
@@ -938,6 +1075,7 @@ inheritArgDocVars r1 r2 =
     , docWith = if null (docWith r1) then docWith r2 else docWith r1
     , docParse = docParse r1
     , docMime = docMime r1 <|> docMime r2
+    , docEncoding = docEncoding r1 <|> docEncoding r2
     , docEpilogues = if null (docEpilogues r1) then docEpilogues r2 else docEpilogues r1
     }
 
@@ -1006,6 +1144,7 @@ instance Defaultable ArgDocVars where
       , docWith = []
       , docParse = []
       , docMime = Nothing
+      , docEncoding = Nothing
       , docEpilogues = []
       }
 
@@ -1394,6 +1533,9 @@ varForms = go
     go ListVoidU = []
     go SetVoidU = []
     go (VoidU _) = []
+    go (LitU (LRec fs)) = concatMap (go . snd) fs
+    go (LitU (LList es)) = concatMap go es
+    go (LitU (LSet es)) = concatMap go es
     go (LitU _) = []
     go (OpU _ ts) = concatMap go ts
     go (FunU ts t) = concatMap go (t : ts)
@@ -1428,7 +1570,8 @@ renameApartU avoid vs t1 t2 =
 --
 -- A flexible variable may take any value; anything else matches only itself.
 -- The substitution is kept idempotent, so applying it is a fold of
--- 'substituteTVar'.
+-- 'substituteTVar'. Nothing both when the types have no common instance and
+-- when 'unifyDecide' cannot tell.
 unifyU :: [TVar] -> TypeU -> TypeU -> Maybe [(TVar, TypeU)]
 unifyU flex = go []
   where
@@ -1442,6 +1585,11 @@ unifyU flex = go []
       (ListVoidU, ListVoidU) -> Just sub
       (SetVoidU, SetVoidU) -> Just sub
       (VoidU k1, VoidU k2) | k1 == k2 -> Just sub
+      (LitU (LRec fs1), LitU (LRec fs2)) | map fst fs1 == map fst fs2 -> goAll sub (map snd fs1) (map snd fs2)
+      (LitU (LList es1), LitU (LList es2)) -> goAll sub es1 es2
+      (LitU (LSet es1), LitU (LSet es2))
+        | null (concatMap varForms (es1 <> es2)) ->
+            if DL.sort (DL.nub es1) == DL.sort (DL.nub es2) then Just sub else Nothing
       (LitU l1, LitU l2) | l1 == l2 -> Just sub
       (OpU o1 as1, OpU o2 as2) | o1 == o2 -> goAll sub as1 as2
       (FunU as1 r1, FunU as2 r2) -> goAll sub (r1 : as1) (r2 : as2)
@@ -1475,26 +1623,132 @@ unifyU flex = go []
 
     -- Composed eagerly so the substitution stays idempotent. Binding a
     -- variable to a term containing it would make an infinite type.
-    bind sub v t
+    bind sub v t0
       | Just v' <- flexVar t, v' == v = Just sub
       | v `elem` map fst (varForms t) = Nothing
       | otherwise = Just ((v, t) : [(u, substituteTVar v t s) | (u, s) <- sub])
+      where
+        t = applySubstU sub t0
+
+-- | The outcome of unifying two types: a most general unifier; no common
+-- instance, shown by a clash of constructors; or a pair of forms the
+-- syntactic unifier cannot decide (Nat arithmetic, existentials, binders,
+-- records whose fields are in another order).
+data Unification = Unified [(TVar, TypeU)] | Apart | Undecided
+  deriving (Show, Eq)
+
+unifyDecide :: [TVar] -> TypeU -> TypeU -> Unification
+unifyDecide flex = go []
+  where
+    go sub x y = case (unlabel (resolve sub x), unlabel (resolve sub y)) of
+      (a, b) | Just v <- flexVar a -> bind sub v b
+             | Just v <- flexVar b -> bind sub v a
+      (a, b) | a == b -> Unified sub
+      (OpU o1 as1, OpU o2 as2) | o1 == o2 -> case goAll sub as1 as2 of
+        Apart -> Undecided
+        r -> r
+      (OpU _ _, _) -> Undecided
+      (_, OpU _ _) -> Undecided
+      (ExistU _ _ _, _) -> Undecided
+      (_, ExistU _ _ _) -> Undecided
+      (ForallU _ _, _) -> Undecided
+      (_, ForallU _ _) -> Undecided
+      (EffectU e1 u1, EffectU e2 u2)
+        | e1 == e2 -> go sub u1 u2
+        | EffectSet _ <- e1, EffectSet _ <- e2 -> Apart
+        | otherwise -> Undecided
+      (FunU as1 r1, FunU as2 r2) -> goAll sub (r1 : as1) (r2 : as2)
+      (AppU f1 as1, AppU f2 as2) -> goAll sub (f1 : as1) (f2 : as2)
+      (OptionalU u1, OptionalU u2) -> go sub u1 u2
+      (LitU (LRec fs1), LitU (LRec fs2))
+        | map fst fs1 == map fst fs2 -> goAll sub (map snd fs1) (map snd fs2)
+        | DL.sort (map fst fs1) == DL.sort (map fst fs2) -> Undecided
+        | otherwise -> Apart
+      (LitU (LList es1), LitU (LList es2)) -> goAll sub es1 es2
+      (LitU (LSet es1), LitU (LSet es2))
+        | null (concatMap varForms (es1 <> es2)) ->
+            if DL.sort (DL.nub es1) == DL.sort (DL.nub es2) then Unified sub else Apart
+        | otherwise -> Undecided
+      (NamU o1 n1 ps1 rs1, NamU o2 n2 ps2 rs2)
+        | o1 /= o2 || n1 /= n2 -> Apart
+        | map fst rs1 == map fst rs2 -> goAll sub (ps1 <> map snd rs1) (ps2 <> map snd rs2)
+        | otherwise -> Undecided
+      _ -> Apart
+
+    -- A clash in any component is decisive; otherwise one undecided
+    -- component leaves the whole undecided.
+    goAll sub (x : xs) (y : ys) = case go sub x y of
+      Unified s -> goAll s xs ys
+      Apart -> Apart
+      Undecided -> case goAll sub xs ys of
+        Apart -> Apart
+        _ -> Undecided
+    goAll sub [] [] = Unified sub
+    goAll _ _ _ = Undecided
+
+    unlabel (LabeledU _ t) = unlabel t
+    unlabel t = t
+
+    flexVar t = case t of
+      (VarU v) | v `elem` flex -> Just v
+      (KVarU (v, _)) | v `elem` flex -> Just v
+      (ListVarU v) | v `elem` flex -> Just v
+      (SetVarU v) | v `elem` flex -> Just v
+      _ -> Nothing
+
+    resolve sub t = case flexVar t of
+      (Just v) -> maybe t (resolve sub) (lookup v sub)
+      Nothing -> t
+
+    -- Composed eagerly so the substitution stays idempotent. Binding a
+    -- variable to a term containing it would make an infinite type.
+    bind sub v t0
+      | Just v' <- flexVar t, v' == v = Unified sub
+      | occursOutsideOps t = Apart
+      | v `elem` map fst (varForms t) = Undecided
+      | otherwise = Unified ((v, t) : [(u, substituteTVar v t s) | (u, s) <- sub])
+      where
+        -- An occurrence under an operator, as in @n@ against @n + 0@, may
+        -- still be equal; one reached through constructors alone is not.
+        occursOutsideOps x = case unlabel x of
+          OpU _ _ -> False
+          ExistU _ _ _ -> False
+          ForallU _ _ -> False
+          x' | Just w <- flexVar x' -> w == v
+          FunU as r -> any occursOutsideOps (r : as)
+          AppU f as -> any occursOutsideOps (f : as)
+          OptionalU u -> occursOutsideOps u
+          EffectU _ u -> occursOutsideOps u
+          NamU _ _ ps rs -> any occursOutsideOps (ps <> map snd rs)
+          LitU (LRec fs) -> any (occursOutsideOps . snd) fs
+          LitU (LList es) -> any occursOutsideOps es
+          LitU (LSet es) -> any occursOutsideOps es
+          _ -> False
+        t = applySubstU sub t0
 
 applySubstU :: [(TVar, TypeU)] -> TypeU -> TypeU
 applySubstU sub t = foldl (\acc (v, r) -> substituteTVar v r acc) t sub
 
--- | Do two @(head, wire)@ pairs agree wherever their heads meet?
+-- | Do two @(head, wire)@ pairs agree wherever their heads meet? Nothing
+-- when it cannot be decided whether they meet.
 --
 -- Heads with no common instance describe disjoint sets of use sites and say
 -- nothing about each other. Where they do meet, the form a value of that type
--- serializes to must be the same under both.
-wireFormsAgree :: ([TVar], TypeU, TypeU) -> ([TVar], TypeU, TypeU) -> Bool
+-- serializes to must be the same under both. A kind variable of a head is
+-- as free as its type variables, though no quantifier binds it.
+wireFormsAgree :: ([TVar], TypeU, TypeU) -> ([TVar], TypeU, TypeU) -> Maybe Bool
 wireFormsAgree (vs1, h1, w1) (vs2, h2, w2) =
-  let avoid = vs1 <> map fst (varForms h1) <> map fst (varForms w1)
-      (vs2', h2', w2') = renameApartU avoid vs2 h2 w2
-   in case unifyU (vs1 <> vs2') h1 h2' of
-        Nothing -> True
-        (Just sub) -> alphaEq (applySubstU sub w1) (applySubstU sub w2')
+  let free1 = withKinded vs1 h1 w1
+      avoid = free1 <> map fst (varForms h1) <> map fst (varForms w1)
+      (vs2', h2', w2') = renameApartU avoid (withKinded vs2 h2 w2) h2 w2
+   in case unifyDecide (free1 <> vs2') h1 h2' of
+        Apart -> Just True
+        Undecided -> Nothing
+        Unified sub -> Just (alphaEq (applySubstU sub w1) (applySubstU sub w2'))
+  where
+    withKinded vs h w = vs <> Set.toList (Set.fromList [v | (v, f) <- varForms h <> varForms w, kinded f, v `notElem` vs])
+    kinded VarPlain = False
+    kinded _ = True
 
 -- | Equality up to a consistent renaming of bound variables. Adjacent
 -- universals commute, so the bijection is built from the structure of the
@@ -1926,7 +2180,12 @@ instance Pretty KTerm where
     StrConcatT x y -> "(" <> pretty x <+> "+" <+> pretty y <> ")"
 
 instance Pretty Type where
-  pretty t0 = f True t0
+  pretty = prettyTypeWith False
+
+-- | 'pretty', with an anonymous record written as its fields when @fields@
+-- holds (it otherwise renders as its placeholder name).
+prettyTypeWith :: Bool -> Type -> Doc ann
+prettyTypeWith fields t0 = f True t0
     where
       f _ (UnkT v) = pretty v
       f _ (VarT v) = pretty v
@@ -1940,6 +2199,9 @@ instance Pretty Type where
       f True (EffectT effs t) =
         "<" <> hcat (punctuate "," (map pretty (Set.toList effs))) <> ">" <+> layer t
       f _ (OptionalT t) = "?" <> f False t
+      f _ (NamT _ n _ rs)
+        | fields && (n == TV "Record" || n == anonRecordVar) =
+            "{" <> hcat (punctuate ", " [pretty k <+> "::" <+> f True t | (k, t) <- rs]) <> "}"
       -- A named type without parameters is a single token and never needs
       -- parentheses, whatever position it sits in.
       f _ (NamT _ n [] _) = pretty n

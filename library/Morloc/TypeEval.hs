@@ -43,11 +43,12 @@ module Morloc.TypeEval
   , dataCtorsOf
   , dataParams
   , dataIsEnum
-  , enumCtors
+  , enumArms
+  , ctorTag
   ) where
 
 import Morloc.Data.Zip (indexed, zipExact, zipSame)
-import Data.Either (isLeft)
+import qualified Data.List as DL
 import qualified Data.Set as Set
 import Morloc.Data.Doc
 import qualified Morloc.Data.Map as Map
@@ -736,20 +737,15 @@ mergeAliases tsMain (Just a@(ts1, t1, _, isTerminal1, kind1)) (Just b@(ts2, t2, 
       return (Just a)
   -- handle specialization
   | not nonspecialized = return $ selectSpecialization a b
-  -- Two fully-generic terminal alias bodies for the same nominal
-  -- type, with different concrete forms. This happens when distinct
-  -- modules each declare their own per-language override for the
-  -- newtype (e.g. table-py maps @Vector@ to a Python @list@ for
-  -- table operations, while vector-py maps it to @numpy.ndarray@).
-  -- The bodies are NOT subtype-comparable here -- they are concrete
-  -- forms in disjoint spaces -- so a per-language conflict is a
-  -- user's choice between competing definitions, not a type error.
-  -- Keep the first definition; the order is determined by import
-  -- order at scope-build time.
+  -- Two generic terminal alias bodies for one type that differ are two
+  -- forms in one language, which Restructure.checkConflictingForms refuses.
   | nonspecialized
   , isTerminal1 && isTerminal2
   , kind1 == TypedefAlias && kind2 == TypedefAlias =
-      return (Just a)
+      MM.throwCompilerBug $
+        "conflicting terminal forms reached alias merging:"
+          <> "\n  t1:" <+> pretty t1
+          <> "\n  t2:" <+> pretty t2
   | otherwise =
       MM.throwRejected $
         "Cannot merge conflicting type aliases:"
@@ -1136,7 +1132,21 @@ dataCtors scope t = (\(_, _, cs) -> cs) <$> dataHead scope t
 dataIsEnum :: Scope -> Whnf -> Bool
 dataIsEnum scope t = maybe False (all (null . snd)) (dataCtors scope t)
 
--- | The constructor names of the `data` type at the head, in declaration
--- order. A constructor's position here is its wire tag.
-enumCtors :: Scope -> Whnf -> Maybe [MT.Text]
-enumCtors scope t = map fst <$> dataCtors scope t
+-- | The wire tag of a constructor of the `data` type at the head: its
+-- position in declaration order, or an alphabet's symbol.
+ctorTag :: Scope -> Whnf -> MT.Text -> Maybe Int
+ctorTag scope t n = case enumArms scope t of
+  Just arms -> enumTagOf arms n
+  Nothing -> dataCtors scope t >>= DL.elemIndex n . map fst
+
+-- | The arms, with their wire tags, of the `data` type at the head when its
+-- constructors take no arguments.
+enumArms :: Scope -> Whnf -> Maybe EnumArms
+enumArms scope t = do
+  (v, _, _) <- dataHead scope t
+  entries <- Map.lookup v scope
+  listToMaybe
+    [ arms
+    | (_, body, _, _, TypedefEnum) <- entries
+    , Just arms <- [dataBody body >>= armsOfBody]
+    ]

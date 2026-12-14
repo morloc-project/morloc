@@ -43,8 +43,6 @@ import Morloc.CodeGenerator.IFile
   , bracketSliceSteps
   )
 import Morloc.CodeGenerator.Infer
-import Morloc.CodeGenerator.LanguageDescriptor (ldAllowStringNull, loadLangDescriptorFromText)
-import qualified Morloc.DataFiles as DF
 import qualified Morloc.Language as ML
 import Morloc.CodeGenerator.Namespace
 import Morloc.Data.Doc
@@ -54,7 +52,7 @@ import qualified Morloc.Monad as MM
 import qualified Morloc.TypeEval as TE
 import qualified Morloc.Frontend.Instances as FI
 import Morloc.Typecheck.Internal (emptyGamma, functorMapMethod, getterMethods, indexMethods, prettyConstraint, sliceMethods, unqualify)
-import Morloc.CodeGenerator.Serial (containsEffectT, containsFunT, findCoveringPacker, makeSerialAST)
+import Morloc.CodeGenerator.Serial (containsEffectTIn, containsFunTIn, findCoveringPacker, makeSerialAST)
 import GHC.Stack (HasCallStack, withFrozenCallStack)
 
 mkIdx :: AnnoS g One (Indexed c, d) -> Type -> Indexed Type
@@ -157,8 +155,8 @@ bndVarId _ = Nothing
 -- | Pass a fold's step and combine as the sourced function itself, instead
 -- of the closure that only forwards to it, when it is one in the fold's own
 -- language and the closure adapts nothing (COPY-7).
-bareFoldSteps :: PolyHead -> PolyHead
-bareFoldSteps (PolyHead lang m args body) = PolyHead lang m args (go lang body)
+bareFoldSteps :: Scope -> PolyHead -> PolyHead
+bareFoldSteps scope (PolyHead lang m args body) = PolyHead lang m args (go lang body)
   where
     go l e = case e of
       PolyManifold l' mid f k b -> PolyManifold l' mid f k (go l' b)
@@ -171,7 +169,7 @@ bareFoldSteps (PolyHead lang m args body) = PolyHead lang m args (go lang body)
       PolyManifold l' _ (ManifoldPass bound) Transparent
         (PolyReturn (PolyApp exe@(PolyExe (Idx _ (FunT ins out)) (SrcCallP _ src)) xs))
           | l' == l
-          , not (any (\t -> containsFunT t || containsEffectT t) (out : ins))
+          , not (any (\t -> containsFunTIn scope t || containsEffectTIn scope t) (out : ins))
           , srcLang src == l
           , not (srcOperator src)
           , null (srcRsize src)
@@ -252,8 +250,7 @@ addNativeRecEntries phs = do
     allHeld :: Lang -> [Arg None] -> MorlocMonad Bool
     allHeld lang as = do
       argTypes <- MM.gets stateArgTypes
-      reg <- MM.gets stateLangRegistry
-      let compiled = LR.registryIsCompiled reg (langName lang)
+      compiled <- MM.registeredLang LR.registryIsCompiled lang
       and <$> mapM
         (\(Arg i _) -> case Map.lookup i argTypes of
             Just (Idx ti ty) -> canHoldType compiled lang ti ty
@@ -477,30 +474,7 @@ cacheWrapExpr (PolyManifold l m form k inner) = do
     Just lbl ->
       PolyManifold l m form k (PolyCacheBody lbl m argsList inner')
     Nothing -> PolyManifold l m form k inner'
-cacheWrapExpr (PolyApp f args) =
-  PolyApp <$> cacheWrapExpr f <*> mapM cacheWrapExpr args
-cacheWrapExpr (PolyPat g app) = PolyPat g <$> mapM cacheWrapExpr app
-cacheWrapExpr (PolyCacheBody lbl m args body) =
-  PolyCacheBody lbl m args <$> cacheWrapExpr body
-cacheWrapExpr (PolyLet i e1 e2) =
-  PolyLet i <$> cacheWrapExpr e1 <*> cacheWrapExpr e2
-cacheWrapExpr (PolyReturn x) = PolyReturn <$> cacheWrapExpr x
-cacheWrapExpr (PolyIf c t' e) =
-  PolyIf <$> cacheWrapExpr c <*> cacheWrapExpr t' <*> cacheWrapExpr e
-cacheWrapExpr (PolyDoBlock ti x) = PolyDoBlock ti <$> cacheWrapExpr x
-cacheWrapExpr (PolyEval ti x) = PolyEval ti <$> cacheWrapExpr x
-cacheWrapExpr (PolyCoerce c ti x) = PolyCoerce c ti <$> cacheWrapExpr x
-cacheWrapExpr (PolyList v ts xs) = PolyList v ts <$> mapM cacheWrapExpr xs
-cacheWrapExpr (PolyTuple v xs) =
-  PolyTuple v <$> mapM (\(t, x) -> (,) t <$> cacheWrapExpr x) xs
-cacheWrapExpr (PolyRecord o v ps rs) =
-  PolyRecord o v ps <$>
-    mapM (\(k, (t, x)) -> (,) k . (,) t <$> cacheWrapExpr x) rs
-cacheWrapExpr (PolyIntrinsic ti intr xs) =
-  PolyIntrinsic ti intr <$> mapM cacheWrapExpr xs
-cacheWrapExpr (PolyRemoteInterface l ti is rf inner) =
-  PolyRemoteInterface l ti is rf <$> cacheWrapExpr inner
-cacheWrapExpr leaf = return leaf
+cacheWrapExpr e = mapPolySubExprsM cacheWrapExpr e
 
 -- | Walk a 'PolyHead' and wrap every 'PolyManifold' body in a
 -- 'PolyDebugWrap'. Gated entirely on 'stateDebugTrace' so a build
@@ -525,7 +499,8 @@ addDebugWraps (PolyHead lang midx args body) = do
       -- that basis, the calling pool would have no wrap to catch the
       -- foreign-call exception. Args the typemap can't resolve are
       -- silently dropped in 'lowerDebugWrap' (best-effort by design).
-      let body'' = if hasDebugWrapAt midx body' || returnsFunction body'
+      scope <- MM.gets stateGeneralTypedefs
+      let body'' = if hasDebugWrapAt midx body' || returnsFunction scope body'
                     then body'
                     else PolyDebugWrap midx args body'
       return $ PolyHead lang midx args body''
@@ -535,73 +510,33 @@ addDebugWraps (PolyHead lang midx args body) = do
 -- an enclosing 'PolyManifold' of the same midx.
 hasDebugWrapAt :: Int -> PolyExpr -> Bool
 hasDebugWrapAt m (PolyDebugWrap m' _ _) | m == m' = True
-hasDebugWrapAt m (PolyDebugWrap _ _ inner) = hasDebugWrapAt m inner
-hasDebugWrapAt m (PolyManifold _ _ _ _ inner) = hasDebugWrapAt m inner
-hasDebugWrapAt m (PolyCacheBody _ _ _ inner) = hasDebugWrapAt m inner
-hasDebugWrapAt m (PolyReturn e) = hasDebugWrapAt m e
-hasDebugWrapAt m (PolyLet _ e1 e2) = hasDebugWrapAt m e1 || hasDebugWrapAt m e2
-hasDebugWrapAt m (PolyApp h xs) = hasDebugWrapAt m h || any (hasDebugWrapAt m) xs
-hasDebugWrapAt m (PolyPat _ app) = any (hasDebugWrapAt m) app
-hasDebugWrapAt m (PolyDoBlock _ e) = hasDebugWrapAt m e
-hasDebugWrapAt m (PolyEval _ e) = hasDebugWrapAt m e
-hasDebugWrapAt m (PolyCoerce _ _ e) = hasDebugWrapAt m e
-hasDebugWrapAt m (PolyIf a b c) = hasDebugWrapAt m a || hasDebugWrapAt m b || hasDebugWrapAt m c
--- Kept symmetric with 'debugWrapExpr', which recurses into each of these.
-hasDebugWrapAt m (PolyList _ _ xs) = any (hasDebugWrapAt m) xs
-hasDebugWrapAt m (PolyTuple _ xs) = any (hasDebugWrapAt m . snd) xs
-hasDebugWrapAt m (PolyRecord _ _ _ rs) = any (hasDebugWrapAt m . snd . snd) rs
-hasDebugWrapAt m (PolyIntrinsic _ _ xs) = any (hasDebugWrapAt m) xs
-hasDebugWrapAt m (PolyRemoteInterface _ _ _ _ inner) = hasDebugWrapAt m inner
-hasDebugWrapAt _ _ = False
+hasDebugWrapAt m e = any (hasDebugWrapAt m) (polySubExprs e)
 
 -- | A wrap passes its body's value through the wire form, which a function
 -- made by host code does not have (HOST-9), so a body returning a function
 -- is left unwrapped; tracing is best-effort.
-returnsFunction :: PolyExpr -> Bool
-returnsFunction e = case polyOuterType e of
+returnsFunction :: Scope -> PolyExpr -> Bool
+returnsFunction scope e = case polyOuterType e of
   Just t -> holds t
   Nothing -> False
   where
     holds FunT {} = True
     holds (EffectT _ t) = holds t
-    holds t = containsFunT t
+    holds t = containsFunTIn scope t
 
 debugWrapExpr :: PolyExpr -> MorlocMonad PolyExpr
-debugWrapExpr (PolyManifold l m form k inner)
-  | returnsFunction inner = PolyManifold l m form k <$> debugWrapExpr inner
 debugWrapExpr (PolyManifold l m form k inner) = do
-  inner' <- debugWrapExpr inner
-  case sourcedCallee inner of
-    Just v -> MM.modify' (\s -> s {stateDebugCallee = Map.insert m v (stateDebugCallee s)})
-    Nothing -> return ()
-  let argsList = collectArgs form
-  return $ PolyManifold l m form k (PolyDebugWrap m argsList inner')
-debugWrapExpr (PolyApp head' args') =
-  PolyApp <$> debugWrapExpr head' <*> mapM debugWrapExpr args'
-debugWrapExpr (PolyPat g app) = PolyPat g <$> mapM debugWrapExpr app
-debugWrapExpr (PolyCacheBody lbl m args' body) =
-  PolyCacheBody lbl m args' <$> debugWrapExpr body
-debugWrapExpr (PolyDebugWrap m args' body) =
-  PolyDebugWrap m args' <$> debugWrapExpr body
-debugWrapExpr (PolyLet i e1 e2) =
-  PolyLet i <$> debugWrapExpr e1 <*> debugWrapExpr e2
-debugWrapExpr (PolyReturn x) = PolyReturn <$> debugWrapExpr x
-debugWrapExpr (PolyIf c t' e) =
-  PolyIf <$> debugWrapExpr c <*> debugWrapExpr t' <*> debugWrapExpr e
-debugWrapExpr (PolyDoBlock ti x) = PolyDoBlock ti <$> debugWrapExpr x
-debugWrapExpr (PolyEval ti x) = PolyEval ti <$> debugWrapExpr x
-debugWrapExpr (PolyCoerce c ti x) = PolyCoerce c ti <$> debugWrapExpr x
-debugWrapExpr (PolyList v ts xs) = PolyList v ts <$> mapM debugWrapExpr xs
-debugWrapExpr (PolyTuple v xs) =
-  PolyTuple v <$> mapM (\(t, x) -> (,) t <$> debugWrapExpr x) xs
-debugWrapExpr (PolyRecord o v ps rs) =
-  PolyRecord o v ps <$>
-    mapM (\(k, (t, x)) -> (,) k . (,) t <$> debugWrapExpr x) rs
-debugWrapExpr (PolyIntrinsic ti intr xs) =
-  PolyIntrinsic ti intr <$> mapM debugWrapExpr xs
-debugWrapExpr (PolyRemoteInterface l ti is rf inner) =
-  PolyRemoteInterface l ti is rf <$> debugWrapExpr inner
-debugWrapExpr leaf = return leaf
+  scope <- MM.gets stateGeneralTypedefs
+  if returnsFunction scope inner
+    then PolyManifold l m form k <$> debugWrapExpr inner
+    else do
+      inner' <- debugWrapExpr inner
+      case sourcedCallee inner of
+        Just v -> MM.modify' (\s -> s {stateDebugCallee = Map.insert m v (stateDebugCallee s)})
+        Nothing -> return ()
+      let argsList = collectArgs form
+      return $ PolyManifold l m form k (PolyDebugWrap m argsList inner')
+debugWrapExpr e = mapPolySubExprsM debugWrapExpr e
 
 -- | The user-written sourced function a manifold body ends in a call of,
 -- looking through the returns, bindings and wrappers around that call.
@@ -1203,27 +1138,29 @@ maybePackableWrap midx lang nativeT wireT = do
 -- its decoder's rule in serialization. A value holding a function has no
 -- schema to decode it by.
 packLiteral :: Int -> Lang -> Type -> Type -> Indexed Source -> PolyExpr -> MorlocMonad PolyExpr
-packLiteral midx lang wireT userT src inner
-  | containsFunT userT || not wireIsList = return packed
-  | langName' == "py" = do
-      form <- inferConcreteType lang (Idx midx userT)
-      gscope <- MM.getGeneralScope
-      return $
-        if T.takeWhile (/= '<') (renderConcreteForm gscope form) == "numpy.ndarray"
-          then PolyIntrinsic (Idx midx userT) IntrConform [inner]
-          else packed
-  -- An R value whose serial form is no Packable is decoded at its own type
-  -- and not packed when received, so its literal is the list at that type,
-  -- which serialization builds by the decoder's rule.
-  | langName' == "r"
-  , PolyList (Idx c _) _ xs <- inner
-  , AppT (VarT userTV) userArgs <- userT = do
-      ast <- inferConcreteType lang (Idx midx userT) >>= makeSerialAST midx lang
-      return $ case ast of
-        SerialPack {} -> packed
-        _ -> PolyList (Idx c userTV) (map (Idx c) userArgs) xs
-  | otherwise = return packed
+packLiteral midx lang wireT userT src inner = do
+  scope <- MM.getGeneralScope
+  byLang scope (containsFunTIn scope userT)
   where
+    byLang gscope holdsFun
+      | holdsFun || not wireIsList = return packed
+      | langName' == "py" = do
+          form <- inferConcreteType lang (Idx midx userT)
+          return $
+            if T.takeWhile (/= '<') (renderConcreteForm gscope form) == "numpy.ndarray"
+              then PolyIntrinsic (Idx midx userT) IntrConform [inner]
+              else packed
+      -- An R value whose serial form is no Packable is decoded at its own type
+      -- and not packed when received, so its literal is the list at that type,
+      -- which serialization builds by the decoder's rule.
+      | langName' == "r"
+      , PolyList (Idx c _) _ xs <- inner
+      , AppT (VarT userTV) userArgs <- userT = do
+          ast <- inferConcreteType lang (Idx midx userT) >>= makeSerialAST midx lang
+          return $ case ast of
+            SerialPack {} -> packed
+            _ -> PolyList (Idx c userTV) (map (Idx c) userArgs) xs
+      | otherwise = return packed
     langName' = ML.langName lang
     wireIsList = case wireT of
       AppT (VarT v) _ -> v == BT.list
@@ -1290,37 +1227,25 @@ dispatchListLit midx cidx lang userT userTV userArgs xs' = do
 -- check lives here rather than in the pool printer, which is pure and can only
 -- abort with a call stack naming the compiler instead of the program.
 --
--- The scan runs before the descriptor is consulted so that a program with no
--- NUL-bearing literal -- which is nearly all of them -- pays one 'T.any' per
--- literal and never reads a descriptor.
+-- The scan runs before the language registry is consulted, so a literal with
+-- no NUL costs one 'T.any'.
 checkStringNul :: Int -> Lang -> Text -> MorlocMonad ()
 checkStringNul idx lang s
   | not (T.any (== '\0') s) = return ()
-  | langAllowsStringNul lang = return ()
-  | otherwise =
-      MM.throwSourcedError idx $
-        "This string literal contains a NUL byte, which the"
-        <+> pretty (ML.langName lang)
-        <+> "pool cannot represent in its native string type."
-        <+> "Move the literal to a language that can (Python, C++, or the"
-        <+> "nexus itself), or remove the NUL byte."
-        <+> "See the allow_string_null field in the language's lang.yaml."
-
--- | Whether a language's native string type admits an embedded NUL, read from
--- the embedded lang.yaml registry. A language with no descriptor, or one whose
--- descriptor does not parse, is treated as permissive -- the same default the
--- descriptor itself carries, so an unreadable descriptor cannot turn into a
--- spurious rejection of the user's program.
-langAllowsStringNul :: Lang -> Bool
-langAllowsStringNul lang =
-  case lookup (T.unpack (ML.langName lang)) embeddedRegistry of
-    Just yamlText -> case loadLangDescriptorFromText yamlText of
-      Right desc -> ldAllowStringNull desc
-      Left _ -> True
-    Nothing -> True
-  where
-    embeddedRegistry =
-      [(n, DF.embededFileText ef) | (n, ef) <- DF.langRegistryFiles]
+  | otherwise = do
+      reg <- MM.gets stateLangRegistry
+      case LR.registryAllowStringNull reg (ML.langName lang) of
+        Nothing -> MM.throwCompilerBugAt idx $ "language" <+> squotes (pretty (ML.langName lang)) <+> "is not registered"
+        Just True -> return ()
+        Just False ->
+          MM.throwSourcedError idx $
+            "This string literal contains a NUL byte, which the"
+            <+> pretty (ML.langName lang)
+            <+> "pool cannot represent in its native string type."
+            <+> "Move the literal to a language that can ("
+            <> hsep (punctuate "," (map pretty (LR.registryNulLanguages reg) <> ["or the nexus itself"]))
+            <> "), or remove the NUL byte."
+            <+> "See the allow_string_null field in the language's lang.yaml."
 
 dispatchPrimLit ::
   Int ->                  -- midx
@@ -1805,7 +1730,9 @@ expressPolyExpr _ parentLang pc (AnnoS (Idx midx userT@(VarT v)) (Idx cidx lang,
 expressPolyExpr _ parentLang pc (AnnoS (Idx midx userT@(AppT (VarT _) _)) (Idx cidx lang, args) (LstS xs)) = do
   scopeW <- MM.getGeneralScope
   envW <- MM.gets stateInstances
-  let mayWire = FI.packableWireForm scopeW envW (type2typeu userT)
+  mayWire <- case FI.packableWireForm scopeW envW (type2typeu userT) of
+    Right w -> return w
+    Left e -> MM.throwSourcedError midx $ "A list literal at" <+> pretty userT <> ":" <+> FI.explainResolveError prettyConstraint e
   case mayWire of
     Just wireTU
       | AppT (VarT wireV) wireArgs <- typeOf wireTU
@@ -1961,6 +1888,9 @@ expressPolyExpr _ parentLang pc (AnnoS (Idx midx t) (Idx cidx lang, args) (Intri
       listExpr <- expressPolyExprWrap lang (mkIdx listE listT) listE
       return $ PolyApp (PolyExe (Idx midx (FunT [funcT, listT] t)) (builtSrcCall mapSrc)) [funcExpr, listExpr]
   expressContainer pc (Idx midx parentLang) (Idx cidx lang) args e
+-- INTR-4: @lang is the language of the pool its literal lands in.
+expressPolyExpr fr parentLang pc (AnnoS g (Idx cidx _, args) (IntrinsicS IntrLang [])) =
+  expressPolyExpr fr parentLang pc (AnnoS g (Idx cidx parentLang, args) (StrS (langName parentLang)))
 expressPolyExpr _ parentLang pc (AnnoS (Idx midx t) (Idx cidx lang, args) (IntrinsicS intr xs)) = do
   xs' <- mapM (\x@(AnnoS (Idx xi xt) _ _) -> expressPolyExprWrap lang (Idx xi xt) x) xs
   let e = PolyIntrinsic (Idx cidx t) intr xs'

@@ -1,0 +1,4 @@
+module plain (one)
+
+one :: Int
+one = 1

@@ -11,7 +11,7 @@
 -- and the test fails on either compiler when the arm is built from a value
 -- of the wrong type.
 
-module main (readBack, readTwice)
+module try-payload-conversion-cpp (readBack, readTwice)
 
 import root-cpp
 

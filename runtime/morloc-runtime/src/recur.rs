@@ -119,7 +119,7 @@ impl<'r> Resolver<'r> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::schema::{parse_schema, schema_to_string};
+    use crate::schema::{parse_schema, schemas_equivalent};
 
     #[test]
     fn resolver_binds_a_back_reference_to_the_nearest_declaration() {
@@ -175,14 +175,13 @@ mod tests {
     fn a_field_that_refers_back_is_rerooted_under_its_record() {
         let node = parse_schema(CHAIN).unwrap();
         let next = &node.parameters[1];
-        assert!(refers_to(next, "Node"));
-        assert!(!refers_to(&node.parameters[0], "Node"));
+        let name = node.name.clone().unwrap();
+        assert!(refers_to(next, &name));
+        assert!(!refers_to(&node.parameters[0], &name));
         let rooted = reroot_under(&node, next);
         // The reference is now a declaration the field's own schema
-        // contains, so the string parses on its own and round-trips.
-        let s = schema_to_string(&rooted);
-        assert_eq!(s, "?&4Nodem25labels4next?^4Node");
-        let reparsed = parse_schema(&s).unwrap();
-        assert_eq!(schema_to_string(&reparsed), s);
+        // contains, so the field means the type it does alone.
+        assert!(Resolver::new(&rooted).resolve(&rooted.parameters[0].parameters[1].parameters[0]).is_ok());
+        assert!(schemas_equivalent(&rooted, &parse_schema("&11?m25labels4next^11").unwrap()));
     }
 }

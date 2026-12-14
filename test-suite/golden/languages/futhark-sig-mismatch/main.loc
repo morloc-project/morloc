@@ -1,4 +1,4 @@
-module main (result)
+module futhark-sig-mismatch (result)
 
 import root
 import root-cpp

@@ -490,6 +490,7 @@ unsafe fn int_value(ptr: *const u8, s: &Schema, resolve: Resolve) -> Result<i128
         | SerialType::IFile
         | SerialType::OStream
         | SerialType::IStream
+        | SerialType::Alphabet
         | SerialType::Variant
         | SerialType::Enum => {
             return Err(DimsError::Internal("internal error: a label in a dims constraint is not an integer".into()))

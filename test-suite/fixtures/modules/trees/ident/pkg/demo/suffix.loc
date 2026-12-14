@@ -1,0 +1,6 @@
+module suffix (run)
+
+import .helpers (h)
+
+run :: Int
+run = h

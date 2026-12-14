@@ -1,0 +1,9 @@
+module lib.a (Pt)
+
+import root
+
+record Pt where
+  x :: Int
+  y :: Int
+
+record Py => Pt = dataclass

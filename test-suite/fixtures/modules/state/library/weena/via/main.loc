@@ -1,0 +1,6 @@
+module via (viaTwice)
+
+import weena/fam-py (twice)
+
+viaTwice :: Int -> Int
+viaTwice x = twice x

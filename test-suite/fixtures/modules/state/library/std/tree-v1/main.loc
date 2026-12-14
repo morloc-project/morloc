@@ -1,0 +1,2 @@
+module tree-v1 (Tree)
+data Tree = Leaf | Node Tree Tree

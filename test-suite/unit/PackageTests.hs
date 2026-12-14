@@ -13,17 +13,19 @@ module PackageTests
   ) where
 
 import Control.Exception (SomeException, finally, try)
-import Control.Monad (forM_)
+import Control.Monad (forM_, void)
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as T
 import qualified Morloc.Data.Text as MT
 import qualified Morloc
 import qualified Morloc.Module as Mod
 import Morloc.Frontend.TypeNames (homePath)
+import qualified Morloc.ProgramBuilder.Install as Install
+import qualified Morloc.Data.PoolHash as PoolHash
 import Morloc.Namespace.Prim (MVar (..))
 import qualified Morloc.Monad as MM
-import Morloc.Namespace.Prim (Defaultable (..))
-import Morloc.Namespace.State (Config (..), MorlocError (..), MorlocMonad, MorlocState (..))
+import Morloc.Namespace.Prim (Defaultable (..), MDoc)
+import Morloc.Namespace.State (Config (..), MorlocError (..), MorlocMonad, MorlocState (..), PackageMeta)
 import qualified System.Directory as SD
 import System.Environment (setEnv)
 import System.FilePath ((</>))
@@ -31,6 +33,7 @@ import Data.IORef (IORef, atomicModifyIORef', newIORef)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import System.IO.Unsafe (unsafePerformIO)
 import System.Process (callProcess)
+import System.Timeout (timeout)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit
 
@@ -38,7 +41,7 @@ import Test.Tasty.HUnit
 -- URL. Only these URLs are redirected, so no other fetch is affected; every
 -- test sets the same values, so tests may run in parallel.
 fixtureRepos :: [(String, String)]
-fixtureRepos = [("1org", "x"), ("Casey", "high"), ("casey", "low"), ("debris", "m"), ("forker", "piece"), ("loner", "lone"), ("mallory", "convert"), ("morloc-bio", "oldbio"), ("morloclib", "oldstd"), ("nosrc", "lib1"), ("owner", "thing"), ("partial", "dep"), ("partial", "top"), ("realone", "piece"), ("renamer", "repo-name"), ("sameowner", "dep"), ("sameowner", "top"), ("snapped", "x"), ("user", "app"), ("user2", "app2"), ("user3", "app3"), ("weena", "bits"), ("weena", "bobs")]
+fixtureRepos = [("1org", "x"), ("local", "x"), ("Casey", "high"), ("casey", "low"), ("debris", "m"), ("forker", "piece"), ("loner", "lone"), ("mallory", "convert"), ("morloc-bio", "oldbio"), ("morloclib", "newstd"), ("nosrc", "lib1"), ("owner", "thing"), ("partial", "dep"), ("partial", "top"), ("realone", "piece"), ("renamer", "repo-name"), ("sameowner", "dep"), ("sameowner", "top"), ("snapped", "x"), ("user", "app"), ("user2", "app2"), ("user3", "app3"), ("weena", "bits"), ("weena", "bobs")]
 
 fixtureRoot :: IO FilePath
 fixtureRoot = do
@@ -162,7 +165,14 @@ packageTests =
         tmp <- SD.getTemporaryDirectory
         dir <- createTempDirectory tmp "morloc-pkg"
         writePackage dir ["name: nolib"] (modLoc "nolib")
-        install cfg (MT.pack dir) >>= rejected "gives no library"
+        install cfg (MT.pack dir) >>= accepted
+        installedAt cfg "local/nolib"
+    , testCase "spec-pkg-1-5" . withState $ \cfg -> do
+        tmp <- SD.getTemporaryDirectory
+        dir <- createTempDirectory tmp "morloc-pkg"
+        writePackage dir ["name: explicit", "library: local"] (modLoc "explicit")
+        install cfg (MT.pack dir) >>= accepted
+        installedAt cfg "local/explicit"
     , testCase "spec-pkg-1-2" . withState $ \cfg -> do
         tmp <- SD.getTemporaryDirectory
         dir <- createTempDirectory tmp "morloc-pkg"
@@ -170,9 +180,9 @@ packageTests =
         install cfg (MT.pack dir) >>= accepted
         installedAt cfg "weena/withlib"
     , testCase "spec-pkg-1-3" . withState $ \cfg -> do
-        remoteRepo "morloclib" "oldstd" ["name: oldstd"] (modLoc "oldstd")
-        install cfg "github:morloclib/oldstd" >>= accepted
-        installedAt cfg "std/oldstd"
+        remoteRepo "morloclib" "newstd" ["name: newstd", "library: std"] (modLoc "newstd")
+        install cfg "github:morloclib/newstd" >>= accepted
+        installedAt cfg "std/newstd"
     , testCase "spec-pkg-2-1" . withState $ \cfg -> do
         tmp <- SD.getTemporaryDirectory
         dir <- createTempDirectory tmp "morloc-pkg"
@@ -222,6 +232,19 @@ packageTests =
         writeFile (configState cfg </> "origins.yaml") "std: \"github:mallory\"\n"
         r <- run cfg Mod.loadOrigins
         assertBool "an origins file naming std is refused" (either (const True) (const False) r)
+    , testCase "spec-pkg-5-7" . withState $ \cfg -> do
+        r <- run cfg (Mod.addOrigin "local" (Mod.Origin Mod.RemoteGithub "someone"))
+        assertBool "the library local is given no origin" (either (const True) (const False) r)
+        writeFile (configState cfg </> "origins.yaml") "local: \"github:someone\"\n"
+        r' <- run cfg Mod.loadOrigins
+        assertBool "an origins file naming local is refused" (either (const True) (const False) r')
+    , testCase "spec-pkg-5-8" . withState $ \cfg -> do
+        remoteRepo "local" "x" ["name: x", "library: local"] (modLoc "x")
+        install cfg "github:local/x" >>= rejected "local"
+        present <- SD.doesDirectoryExist (configLibrary cfg </> "local")
+        assertBool "nothing is installed" (not present)
+        origins <- run cfg Mod.loadOrigins
+        assertBool "no origin is recorded for local" (either (const False) (Map.notMember "local") origins)
     , testCase "spec-pkg-5-5" . withState $ \cfg -> do
         remoteRepo "casey" "low" ["name: low", "library: casey"] (modLoc "low")
         install cfg "github:casey/low" >>= accepted
@@ -247,8 +270,7 @@ packageTests =
         installedAt cfg "weena/sibs"
     , testCase "spec-pkg-1-4" . withState $ \cfg -> do
         remoteRepo "morloc-bio" "oldbio" ["name: oldbio"] (modLoc "oldbio")
-        install cfg "github:morloc-bio/oldbio" >>= accepted
-        installedAt cfg "bio/oldbio"
+        install cfg "github:morloc-bio/oldbio" >>= rejected "local"
     , testCase "spec-pkg-7-3" . withState $ \cfg -> do
         remoteRepo "snapped" "x" ["name: x", "library: snapped"] (modLoc "x")
         hash <- headHash "snapped" "x"
@@ -283,6 +305,35 @@ packageTests =
         remoteRepo "nosrc" "lib1" ["name: lib1", "library: nosrc"] (modLoc "lib1")
         remoteRepo "user3" "app3" ["name: app3", "library: user3"] "module app3 (y)\n\nimport nosrc/lib1 (x)\n\ny :: Int\ny = x\n"
         install cfg "github:user3/app3" >>= rejected "morloc library add nosrc"
+    , testCase "spec-pkg-6-4" $ do
+        tmp <- SD.getTemporaryDirectory
+        dir <- createTempDirectory tmp "morloc-pkg-deps"
+        flip finally (SD.removeDirectoryRecursive dir) $ do
+          let yaml lib = unlines ["name: app", "library: weena", "morloc-deps:", "  - name: lone", "    library: " <> lib, "    git-hash: \"abc\""]
+          writeFile (dir </> "package.yaml") (yaml "loner")
+          ok <- Mod.readPackageYamlIO (dir </> "package.yaml") :: IO (Either MDoc PackageMeta)
+          assertBool "an entry of another library is read" (either (const False) (const True) ok)
+          writeFile (dir </> "package.yaml") (yaml "local")
+          bad <- Mod.readPackageYamlIO (dir </> "package.yaml") :: IO (Either MDoc PackageMeta)
+          assertBool "an entry naming local is refused" (either (const True) (const False) bad)
+    , testCase "spec-pkg-7-4" $
+        assertBool "a snapshot line may not name local" (isLeftJust (Mod.parseSnapshotLine "local/x 3ce5 github:local/x"))
+    , testCase "spec-pkg-8-2" . withState $ \cfg -> do
+        tmp <- SD.getTemporaryDirectory
+        base <- createTempDirectory tmp "morloc-pkg"
+        top <- createTempDirectory tmp "morloc-pkg"
+        writePackage base ["name: base"] (modLoc "base")
+        writePackage top ["name: top", "library: weena"] "module top (y)\n\nimport local/base (x)\n\ny :: Int\ny = x\n"
+        flip finally (mapM_ SD.removeDirectoryRecursive [base, top]) $ do
+          install cfg (MT.pack base) >>= accepted
+          ((r, warns), _) <-
+            MM.runMorlocMonad Nothing 0 cfg defaultValue
+              (Mod.installModule Mod.DoNotOverwrite Mod.HttpsProtocol Nothing Map.empty (MT.pack top))
+          either (\e -> assertFailure ("install failed: " <> show e)) return r
+          installedAt cfg "weena/top"
+          assertEqual "warnings" [] warns
+          assertBool "an import of local needs no source" (not (Mod.importNeedsSource Map.empty "local/base"))
+          assertBool "an import of an unshipped library does" (Mod.importNeedsSource Map.empty "weena/bits")
     , testCase "spec-pkg-7-1" $
         Mod.parseSnapshotLine "weena/bits 3ce5 github:weena/bits"
           @?= Just (Right ("weena/bits", "3ce5", Just "github:weena/bits"))
@@ -298,19 +349,14 @@ packageTests =
         deps <- Mod.extractMorlocDeps (dir </> "main.loc")
         SD.removeDirectoryRecursive dir
         deps @?= ["root", "weena/bits", "bio/convert"]
-    , testCase "spec-gen-4-1" $ do
-        homePath (Just "root-py") (MV "root-py") @?= ["root_py"]
-        homePath (Just "root-py") (MV "root-py.lib.x") @?= ["root_py", "lib", "x"]
-        homePath (Just "root-py") (MV ".lib.x") @?= ["root_py", "lib", "x"]
+    , testCase "spec-gen-4-1" $
+        homePath "root-py" @?= ["std", "root_py"]
     , testCase "spec-gen-4-2" $ do
-        homePath (Just "bio/convert") (MV "bio/convert") @?= ["_lib", "bio", "convert"]
-        homePath (Just "bio/convert") (MV ".lib.x") @?= ["_lib", "bio", "convert", "lib", "x"]
-        homePath (Just "bio/convert") (MV "bio/convert.lib.x") @?= ["_lib", "bio", "convert", "lib", "x"]
-        homePath (Just "weena/convert") (MV "weena/convert") @?= ["_lib", "weena", "convert"]
-    , testCase "spec-gen-4-4" $
-        homePath (Just "weena/foo") (MV "foo") @?= ["_lib", "weena", "foo"]
+        homePath "bio/convert" @?= ["bio", "convert"]
+        homePath "weena/convert" @?= ["weena", "convert"]
+        homePath "my-lab/geo-util" @?= ["my_lab", "geo_util"]
     , testCase "spec-gen-4-3" $
-        homePath Nothing (MV ".lib.x") @?= ["_local", "lib", "x"]
+        homePath "local/x" @?= ["local", "x"]
     , testCase "spec-plane-1-1" . withState $ \cfg -> do
         SD.createDirectoryIfMissing True (configLibrary cfg </> "root")
         refused cfg "older morloc"
@@ -370,7 +416,7 @@ packageTests =
            r <- installChecked cfg (MT.pack dir)
            rejected (dir </> "package.yaml") r
            either (\e -> assertBool ("a Haskell error escaped: " <> e) (not (any (`T.isInfixOf` T.pack e) ["CallStack", "Exception"]))) return r
-           meta <- run cfg (Mod.loadModuleMetadata True (dir </> "main.loc"))
+           meta <- run cfg (void (Mod.loadPackageMetadata True dir))
            either (\e -> assertBool ("make names the file: " <> show e) (T.pack (dir </> "package.yaml") `T.isInfixOf` T.pack (show e))) (const (assertFailure "make accepted a bad package.yaml")) meta
     , testCase "spec-pkg-11-2" . withState $ \cfg -> do
         remoteRepo "debris" "m" ["name: m", "library: debris"] (modLoc "m")
@@ -379,6 +425,168 @@ packageTests =
         install cfg "github:debris/m" >>= accepted
         recorded <- SD.doesFileExist (configState cfg </> "fdb" </> "debris.m.module")
         assertBool "a directory without a record is reinstalled" recorded
+    , testCase "package.yaml keys outside the schema are refused" . withState $ \cfg -> do
+        tmp <- SD.getTemporaryDirectory
+        forM_
+          [ (["morloc_version: \">=99.0.0\""], "morloc_version")
+          , (["libary: other"], "libary")
+          , (["py-deps:", "  numpy:", "    version: \"1\"", "    source: conda", "    hsh: abc"], "hsh")
+          , (["rust-deps:", "  serde:", "    verison: \"1\""], "verison")
+          , (["morloc-deps:", "  - name: lone", "    library: loner", "    git-hash: \"abc\"", "    hsh: abc"], "hsh")
+          , (["expose:", "  rust: [x.rs]"], "rust")
+          , (["local-deps:", "  py:", "    mylib:", "      path: vendor/mylib", "      editble: true"], "editble")
+          ] $ \(extra, key) -> do
+            dir <- createTempDirectory tmp "morloc-pkg"
+            flip finally (SD.removeDirectoryRecursive dir) $ do
+              writePackage dir (["name: keyed", "library: weena"] <> extra) (modLoc "keyed")
+              r <- install cfg (MT.pack dir)
+              rejected key r
+              rejected (dir </> "package.yaml") r
+    , testCase "an include pattern that names nothing is refused" $ do
+        tmp <- SD.getTemporaryDirectory
+        root <- createTempDirectory tmp "morloc-include"
+        flip finally (SD.removeDirectoryRecursive root) $ do
+          SD.createDirectoryIfMissing True (root </> "src")
+          SD.createDirectoryIfMissing True (root </> "dst")
+          writeFile (root </> "src" </> "lib.py") "x = 1\n"
+          forM_ ["dta.txt", "nodir/", "*.csv"] $ \pat -> do
+            r <- try (Install.copyIncludePattern pat (root </> "src") (root </> "dst"))
+            case r of
+              Left (e :: SomeException) -> assertBool ("names the pattern: " <> show e) (T.pack pat `T.isInfixOf` T.pack (show e))
+              Right () -> assertFailure ("accepted " <> pat)
+          Install.copyIncludePattern "lib.py" (root </> "src") (root </> "dst")
+    , testCase "a sourced file outside the package root is refused at install" $ do
+        tmp <- SD.getTemporaryDirectory
+        root <- createTempDirectory tmp "morloc-include"
+        flip finally (SD.removeDirectoryRecursive root) $ do
+          r <- try (Install.validateSourcesInRoot (root </> "pkg") [root </> "pkg" </> ".." </> "shared" </> "lib.py", "/usr/share/x.py", root </> "pkg" </> "lib.py"])
+          case r of
+            Left (e :: SomeException) -> assertBool ("names the file: " <> show e) ("shared/lib.py" `T.isInfixOf` T.pack (show e))
+            Right () -> assertFailure "accepted a source outside the package root"
+    , testCase "a sourced directory follows only links inside it and skips build trees" $ do
+        tmp <- SD.getTemporaryDirectory
+        root <- createTempDirectory tmp "morloc-srchash"
+        flip finally (SD.removeDirectoryRecursive root) $ do
+          SD.createDirectoryIfMissing True (root </> "real" </> "inner")
+          SD.createDirectoryIfMissing True (root </> "real" </> "prog-build")
+          SD.createDirectoryIfMissing True (root </> "real" </> "docker-build")
+          SD.createDirectoryIfMissing True (root </> "outside")
+          writeFile (root </> "real" </> "inner" </> "a.py") "x = 1\n"
+          writeFile (root </> "real" </> "prog-build" </> "manifest.json") "{}\n"
+          writeFile (root </> "real" </> "prog-build" </> ".morloc-build") ""
+          writeFile (root </> "real" </> "docker-build" </> "b.py") "y = 1\n"
+          writeFile (root </> "real" </> "gen.build.tmpl") "z\n"
+          SD.createDirectoryLink (root </> "real") (root </> "pkg")
+          SD.createDirectoryLink (root </> "real" </> "inner") (root </> "real" </> "alias")
+          SD.createDirectoryLink (root </> "real") (root </> "real" </> "inner" </> "loop")
+          hs <- PoolHash.computeSourceHashes [root </> "pkg"]
+          case hs of
+            Right xs -> do
+              let names = map (reverse . takeWhile (/= '/') . reverse . fst) xs
+              assertBool ("a.py under the links is hashed: " <> show xs) ("a.py" `elem` names)
+              assertBool ("the build tree is skipped: " <> show xs) ("manifest.json" `notElem` names)
+              assertBool ("an unmarked *-build directory is hashed: " <> show xs) ("b.py" `elem` names)
+              assertBool ("a file named like a staging dir is hashed: " <> show xs) ("gen.build.tmpl" `elem` names)
+              assertEqual ("a directory reached by several links is hashed once: " <> show xs) 1 (length (filter (== "a.py") names))
+            Left e -> assertFailure ("refused " <> e)
+          SD.createDirectoryLink (root </> "outside") (root </> "real" </> "ext")
+          out <- PoolHash.computeSourceHashes [root </> "pkg"]
+          case out of
+            Left e -> assertBool ("names the link and target: " <> e) (T.pack (root </> "outside") `T.isInfixOf` T.pack e && "ext" `T.isInfixOf` T.pack e)
+            Right xs -> assertFailure ("followed a link out of the sourced directory: " <> show xs)
+          missing <- PoolHash.computeSourceHashes [root </> "gone.py"]
+          either (\e -> assertBool e (T.pack (root </> "gone.py") `T.isInfixOf` T.pack e)) (const (assertFailure "a missing source was accepted")) missing
+    , testCase "a sourced file that leaves the package root through an inner .. is refused" $ do
+        r <- try (Install.validateSourcesInRoot "prog" ["prog/sub/../../shared/x.py"])
+        case r of
+          Left (e :: SomeException) -> assertBool ("names the file: " <> show e) ("shared/x.py" `T.isInfixOf` T.pack (show e))
+          Right () -> assertFailure "accepted a source outside the package root"
+        Install.validateSourcesInRoot "prog" ["prog/sub/../x.py", "prog/./a/b.py", "/usr/share/x.py"]
+        up <- try (Install.validateSourcesInRoot "../prog" ["../prog/../outside/x.py"])
+        case up of
+          Left (e :: SomeException) -> assertBool ("names the file: " <> show e) ("outside/x.py" `T.isInfixOf` T.pack (show e))
+          Right () -> assertFailure "accepted a source outside a package root written with .."
+        Install.validateSourcesInRoot "../prog" ["../prog/sub/x.py"]
+    , testCase "the install mirror walks each directory once and refuses special files" $ do
+        tmp <- SD.getTemporaryDirectory
+        root <- createTempDirectory tmp "morloc-mirror"
+        flip finally (SD.removeDirectoryRecursive root) $ do
+          let src = root </> "src"
+              dst = root </> "dst"
+          SD.createDirectoryIfMissing True (src </> "sub" </> "old-build")
+          writeFile (src </> "a.py") "x = 1\n"
+          writeFile (src </> "sub" </> "b.py") "y = 1\n"
+          writeFile (src </> "sub" </> "old-build" </> ".morloc-build") ""
+          writeFile (src </> "sub" </> "old-build" </> "stale.py") ""
+          SD.createDirectoryLink "." (src </> "l1")
+          SD.createDirectoryLink "." (src </> "l2")
+          SD.createDirectoryLink "self" (src </> "self")
+          r <- timeout 20000000 (Install.copyAllFiltered src dst)
+          case r of
+            Nothing -> assertFailure "mirroring a tree with links to . did not finish"
+            Just () -> do
+              files <- Install.listDirectoryRecursive dst
+              map (drop (length dst + 1)) files @?= ["a.py", "sub/b.py"]
+          callProcess "mkfifo" [src </> "pipe"]
+          f <- timeout 20000000 (try (Install.copyAllFiltered src (root </> "dst2")))
+          case f of
+            Just (Left (e :: SomeException)) -> assertBool ("names the FIFO: " <> show e) ("pipe" `T.isInfixOf` T.pack (show e))
+            _ -> assertFailure "mirrored a FIFO"
+          g <- timeout 20000000 (try (Install.copyIncludePattern "pipe" src (root </> "dst3")))
+          case g of
+            Just (Left (e :: SomeException)) -> assertBool ("names the FIFO: " <> show e) ("pipe" `T.isInfixOf` T.pack (show e))
+            _ -> assertFailure "copied a FIFO named by an include pattern"
+    , testCase "a ladder of links in a sourced directory walks each directory once" $ do
+        tmp <- SD.getTemporaryDirectory
+        root <- createTempDirectory tmp "morloc-srcladder"
+        flip finally (SD.removeDirectoryRecursive root) $ do
+          let n = 40 :: Int
+              d i = root </> ("d" <> show i)
+          forM_ [1 .. n] $ \i -> do
+            SD.createDirectoryIfMissing True (d i)
+            writeFile (d i </> "f.py") (show i)
+          forM_ [1 .. n] $ \i -> forM_ [i + 1, i + 2] $ \j ->
+            if j <= n then SD.createDirectoryLink (d j) (d i </> ("to" <> show j)) else return ()
+          r <- timeout 20000000 (PoolHash.computeSourceHashes [root])
+          case r of
+            Nothing -> assertFailure "hashing a link ladder did not finish"
+            Just (Left e) -> assertFailure ("refused " <> e)
+            Just (Right xs) -> length xs @?= n
+    , testCase "a sourced directory hashes only regular files and links inside it" $ do
+        tmp <- SD.getTemporaryDirectory
+        root <- createTempDirectory tmp "morloc-srcspecial"
+        flip finally (SD.removeDirectoryRecursive root) $ do
+          let src = root </> "src"
+          SD.createDirectoryIfMissing True src
+          writeFile (src </> "a.py") "x = 1\n"
+          writeFile (root </> "secret") "s\n"
+          SD.createFileLink (src </> "a.py") (src </> "b.py")
+          inside <- PoolHash.computeSourceHashes [src]
+          either (\e -> assertFailure ("refused a link inside: " <> e)) (\xs -> length xs @?= 2) inside
+          SD.createFileLink (root </> "secret") (src </> "leak")
+          out <- PoolHash.computeSourceHashes [src]
+          case out of
+            Left e -> assertBool ("names the link and target: " <> e) ("leak" `T.isInfixOf` T.pack e && T.pack (root </> "secret") `T.isInfixOf` T.pack e)
+            Right xs -> assertFailure ("followed a file link out of the sourced directory: " <> show xs)
+          SD.removeFile (src </> "leak")
+          SD.createFileLink "/dev/zero" (src </> "zero")
+          dev <- timeout 20000000 (PoolHash.computeSourceHashes [src])
+          case dev of
+            Just (Left e) -> assertBool ("names the link: " <> e) ("zero" `T.isInfixOf` T.pack e)
+            _ -> assertFailure "hashed a link to a device"
+          SD.removeFile (src </> "zero")
+          callProcess "mkfifo" [src </> "pipe"]
+          fifo <- timeout 20000000 (PoolHash.computeSourceHashes [src])
+          case fifo of
+            Just (Left e) -> assertBool ("names the FIFO: " <> e) ("pipe" `T.isInfixOf` T.pack e)
+            _ -> assertFailure "read a FIFO in a sourced directory"
+          top <- timeout 20000000 (PoolHash.computeSourceHashes [src </> "pipe"])
+          case top of
+            Just (Left e) -> assertBool ("names the FIFO: " <> e) ("pipe" `T.isInfixOf` T.pack e)
+            _ -> assertFailure "read a sourced FIFO"
+          SD.createFileLink (root </> "secret") (root </> "named.py")
+          named <- PoolHash.computeSourceHashes [root </> "named.py"]
+          either (\e -> assertFailure ("refused a sourced link: " <> e)) (\xs -> length xs @?= 1) named
     , testCase "a local install by branch installs a branch not checked out" . withState $ \cfg -> do
         tmp <- SD.getTemporaryDirectory
         dir <- createTempDirectory tmp "morloc-pkg"

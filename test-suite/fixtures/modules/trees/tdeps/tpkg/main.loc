@@ -1,0 +1,4 @@
+module tpkg (t)
+
+t :: Int
+t = 1

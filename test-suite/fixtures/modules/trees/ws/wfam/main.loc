@@ -1,0 +1,4 @@
+module wfam (base)
+
+base :: Int
+base = 1

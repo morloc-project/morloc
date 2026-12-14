@@ -29,7 +29,7 @@ import qualified Morloc.Monad as MM
 import Morloc.Namespace.Expr
 import Morloc.Namespace.Prim
 import Morloc.Namespace.State
-import Morloc.Namespace.Type
+import Morloc.Namespace.Type hiding (Unification (..))
 
 -- | Determine if a type term is generic
 isGeneric :: Text -> Bool
@@ -61,14 +61,22 @@ copyState oldIdx newIdx = do
       , stateGeneratedClasses = stateGeneratedClasses s
       , stateGeneratedData = stateGeneratedData s
       , stateModulePackages = stateModulePackages s
+      , stateWorkingSet = stateWorkingSet s
+      , stateProgramPackage = stateProgramPackage s
+      , stateProgramVersion = stateProgramVersion s
+      , stateWorkspace = stateWorkspace s
+      , stateWorkspaceChoice = stateWorkspaceChoice s
       , stateExportTypes = stateExportTypes s
       , stateSources = updateGMap (stateSources s)
       , stateAnnotations = updateMap (stateAnnotations s)
       , stateOutfile = stateOutfile s
       , stateExports = updateList (stateExports s)
       , stateName = updateMap (stateName s)
+      , stateCtorChoices = updateMap (stateCtorChoices s)
       , stateTermDocs = stateTermDocs s
       , stateStreamElems = stateStreamElems s
+      , stateCompanionOf = stateCompanionOf s
+      , stateActionSigs = stateActionSigs s
       , stateModuleCommands = stateModuleCommands s
       , stateParseSlots = stateParseSlots s
       , stateReplayPlans = stateReplayPlans s
@@ -80,22 +88,26 @@ copyState oldIdx newIdx = do
       , stateHashIncludePaths = stateHashIncludePaths s
       , stateSourceMap = updateMap (stateSourceMap s)
       , stateSourceText = stateSourceText s
+      , stateSourceSites = stateSourceSites s
       , stateBuildConfig = stateBuildConfig s
       , stateLangParams = stateLangParams s
       , stateModuleName = stateModuleName s
       , stateInstall = stateInstall s
       , stateInstallForce = stateInstallForce s
       , stateInstallDir = stateInstallDir s
+      , stateCompiledAt = stateCompiledAt s
       , stateBuildRoot = stateBuildRoot s
       , stateStagingDir = stateStagingDir s
       , stateProgramKey = stateProgramKey s
       , stateWrapperSpecs = stateWrapperSpecs s
+      , stateStubs = stateStubs s
       , stateRebuild = stateRebuild s
       , stateBuildParentDir = stateBuildParentDir s
       , stateEffects = stateEffects s
       , stateLangRegistry = stateLangRegistry s
       , stateExportGroups = stateExportGroups s
       , stateManifoldLang = stateManifoldLang s
+      , stateWireChecked = stateWireChecked s
       , stateNativeRecEntries = stateNativeRecEntries s
       , stateRecursionTargets = stateRecursionTargets s
       , stateWhereOwner = stateWhereOwner s

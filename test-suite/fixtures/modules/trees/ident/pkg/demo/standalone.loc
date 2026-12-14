@@ -1,0 +1,6 @@
+module my-demo (run)
+
+import .helpers (dh)
+
+run :: Int
+run = dh

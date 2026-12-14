@@ -1,0 +1,16 @@
+-- A newtype of a recursive record with a Python form of its own, passed
+-- through a Python pool and through an export with no pool call.
+module main (viaPy, pure)
+
+import root
+import root-py
+
+record Tree = Tree { v :: Int, kids :: [Tree] }
+newtype T2 = Tree
+type Py => T2 = "dict"
+
+viaPy :: T2 -> T2
+viaPy x = idpy x
+
+pure :: T2 -> T2
+pure x = x

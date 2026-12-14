@@ -1,0 +1,40 @@
+--- py past ---
+failed
+--- py before ---
+failed
+--- py emptyLast ---
+failed
+--- py caught ---
+-1
+--- py inRange ---
+10
+--- cpp past ---
+failed
+--- cpp before ---
+failed
+--- cpp emptyLast ---
+failed
+--- cpp caught ---
+-1
+--- cpp inRange ---
+10
+--- rust past ---
+failed
+--- rust before ---
+failed
+--- rust emptyLast ---
+failed
+--- rust caught ---
+-1
+--- rust inRange ---
+10
+--- r past ---
+failed
+--- r before ---
+failed
+--- r emptyLast ---
+failed
+--- r caught ---
+-1
+--- r inRange ---
+10

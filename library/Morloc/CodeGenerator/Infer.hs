@@ -18,7 +18,9 @@ module Morloc.CodeGenerator.Infer
   , inferConcreteTypeUniversal
   , inferConcreteTypeU
   , inferConcreteVar
+  , inferGeneralType
   , undeterminedError
+  , needed
   , rejectUndetermined
   , requireDetermined
   , recordUndeterminedSites
@@ -58,6 +60,7 @@ import qualified Morloc.Monad as MM
 import qualified Morloc.LangRegistry as LR
 import qualified Morloc.Language as ML
 import qualified Morloc.TypeEval as T
+import qualified Morloc.BaseTypes as BT
 import Morloc.Typecheck.Internal (expandTransparentAliases, typeUChildren, typeUToNatExpr)
 import qualified Morloc.Typecheck.NatSolver as NS
 import Numeric (showHex)
@@ -100,11 +103,11 @@ inferConcreteType lang (Idx i t0) = do
   -- Recursion THROUGH a container (`data Rose = Rose [Rose]`) arrives this
   -- way -- the field's head is the container, not the `data` type.
   case dataHeadOf gscope0 generalType of
-    Just key@(v, args) | Set.member key anc -> backEdge lang i cscope0 v args
+    Just key@(v, args) | Set.member (variantKey gscope0 key) anc -> backEdge lang i cscope0 v args
     _ -> do
       concreteType <- inferConcreteTypeU lang (Idx i generalType)
       (_, gscope) <- getScope lang
-      inferConcreteTypeStructural lang i gscope generalType concreteType
+      placeAt i (inferConcreteTypeStructural lang i gscope generalType concreteType)
 
 -- | POLY-6: a variable nothing determined has no native form. The arguments
 -- of a `data` type are exempt here: one its fields use is checked when the
@@ -166,11 +169,18 @@ needed gscope = go Set.empty
   where
     go seen t = case t of
       ForallU v (VarU v') | v == v' -> [v]
-      _ | Just key@(name, args) <- dataHeadOf gscope t ->
-            if Set.member key seen || Set.size seen >= 64
+      _ | Just (name, args) <- dataHeadOf gscope t
+        , let key = variantKey gscope (name, args) ->
+            if Set.member key seen
               then []
-              else concatMap (go (Set.insert key seen)) (fields name args)
+              else if Set.size seen >= 64
+                then unknowns t
+                else concatMap (go (Set.insert key seen)) (fields name args)
       _ -> concatMap (go seen) (typeChildren gscope t)
+    -- Past the bound every undetermined variable counts as needed.
+    unknowns t = case t of
+      ForallU v (VarU v') | v == v' -> [v]
+      _ -> concatMap unknowns (typeUChildren t)
     fields name args =
       [ instantiateParams (zipSame params args) f
       | Just (params, cs) <- [dataDeclOfName gscope name]
@@ -260,7 +270,7 @@ inferConcreteTypeStructural' lang i gscope g c = case (g, c) of
   _ | Just (vG, tsG) <- dataHeadOf gscope g
     , Just vC <- concreteHeadName c -> do
         anc0 <- CMS.gets stateVariantAncestors
-        if Set.member (vG, tsG) anc0
+        if Set.member (variantKey gscope (vG, tsG)) anc0
           then backEdgeHere vG tsG
           else inferVariantArms lang i gscope vG vC tsG
   _ -> inferConcreteTypeStructuralRest lang i gscope g c
@@ -273,6 +283,11 @@ inferConcreteTypeStructural' lang i gscope g c = case (g, c) of
     concreteHeadName (AppU (VarU (TV n)) _) = Just n
     concreteHeadName (VarU (TV n)) = Just n
     concreteHeadName _ = Nothing
+
+-- | The arms of a `data` type whose constructors take no arguments, named
+-- in declaration order: an alphabet's carry their symbols.
+enumArmsOf :: Scope -> TVar -> [MT.Text] -> EnumArms
+enumArmsOf scope v names = maybe (EnumTags names) EnumSymbols (dataSymbolsOfName scope v)
 
 -- | Expand a `data` type's arms to the target language, with the type
 -- pushed onto the ancestor set for the duration.
@@ -302,7 +317,7 @@ inferVariantArms lang i gscope vG vC targs = do
   -- argument is @?X@) ends at a back-edge rather than expanding forever.
   ps <- withVariantAncestor (vG, targs) (resolveArgs lang i (vG, targs))
   if all (null . snd) arms
-    then return $ EnumF (FV vG (CV vC)) ps (map fst arms)
+    then return $ EnumF (FV vG (CV vC)) ps (enumArmsOf gscope vG (map fst arms))
     else do
         cscope <- fst <$> getScope lang
         anc <- CMS.gets stateVariantAncestors
@@ -324,7 +339,7 @@ inferVariantArms lang i gscope vG vC targs = do
             -- one being resolved, and cutting it would say the value
             -- contains itself.
             resolveField t = case dataHeadOf gscope t of
-              Just key@(v, args) | Set.member key anc || key == (vG, targs) ->
+              Just key@(v, args) | Set.member (variantKey gscope key) anc || variantKey gscope key == variantKey gscope (vG, targs) ->
                 backEdge lang i cscope v args
               _ -> inferConcreteType lang (Idx i (typeOf t))
         -- Guarding on the instantiation rather than the name is what lets
@@ -695,8 +710,16 @@ inferConcreteTypeWeave lang i gscope generalType concreteType = do
 inferConcreteTypeUniversal :: Lang -> Int -> Type -> MorlocMonad TypeF
 inferConcreteTypeUniversal lang i t@(type2typeu -> generalType) = do
   gscopeUni <- CMS.gets stateGeneralTypedefs
-  concreteType <- inferConcreteTypeUUniversal lang generalType
-  inferConcreteTypeUniversalStructural lang i gscopeUni t generalType concreteType
+  placeAt i $ do
+    concreteType <- inferConcreteTypeUUniversal lang generalType
+    inferConcreteTypeUniversalStructural lang i gscopeUni t generalType concreteType
+
+-- | Report a rejection that has no position at the given term.
+placeAt :: Int -> MorlocMonad a -> MorlocMonad a
+placeAt i act =
+  act `MM.catchError` \e -> case e of
+    Rejected Unplaced m -> MM.throwSourcedError i m
+    _ -> MM.throwError e
 
 -- | Structural walk over (general, concrete) in universal scope. Mirrors
 -- 'inferConcreteTypeStructural' but recurses via 'inferConcreteTypeUniversal'
@@ -814,10 +837,10 @@ inheritedForm cscope gscope g = case g of
 hostConvention :: Lang -> MorlocMonad TypeF -> MorlocMonad TypeF
 hostConvention lang built = do
   t <- built
-  reg <- CMS.gets stateLangRegistry
+  compiled <- MM.registeredLang LR.registryIsCompiled lang
   return $! case t of
     NamF o v ps rs
-      | LR.registryIsCompiled reg (ML.langName lang) ->
+      | compiled ->
           NamF o v ps [(k, eager f) | (k, f) <- rs]
     _ -> t
   where
@@ -930,7 +953,9 @@ stateKnot erased = do
 
 -- | Run an action with a `data` instantiation among the ancestors.
 withVariantAncestor :: (TVar, [TypeU]) -> MorlocMonad a -> MorlocMonad a
-withVariantAncestor key = withModified stateVariantAncestors (\v st -> st {stateVariantAncestors = v}) (Set.insert key)
+withVariantAncestor key act = do
+  gscope <- MM.getGeneralScope
+  withModified stateVariantAncestors (\v st -> st {stateVariantAncestors = v}) (Set.insert (variantKey gscope key)) act
 
 -- | Run an action with a field of compiler state changed; the field is as
 -- it was afterwards, whether the action returns or throws.
@@ -1025,7 +1050,7 @@ weave gscope erased = w
     w _ (VarU v1) (VarU (TV v2)) = return $ case T.dataHead gscope (T.whnf gscope (VarU v1)) of
       Just (n, _, ctors)
         -- Every constructor argument-free: the one-byte form.
-        | all (null . snd) ctors -> EnumF (FV n (CV v2)) [] (map fst ctors)
+        | all (null . snd) ctors -> EnumF (FV n (CV v2)) [] (enumArmsOf gscope n (map fst ctors))
         -- Otherwise a tagged pointer. The arms are NOT expanded here: a
         -- field's concrete form is a per-language question and this walk
         -- has only the general scope, so weaving a field against itself
@@ -1220,6 +1245,50 @@ namesRecord g v = case Map.lookup v g of
   Just ((_, NamU {}, _, _, _) : _) -> True
   _ -> False
 
+-- | A general type in the form the nexus wire target walks: names carry no
+-- language's form. A `data` instantiation at the root is given its arms, as
+-- 'inferConcreteType' gives a pool's; every type below the root is left as
+-- written, for the walk to expand where it reaches it. A ground row in a row
+-- slot is a row ('argWith'), its aliases expanded.
+inferGeneralType :: Int -> Type -> MorlocMonad TypeF
+inferGeneralType i t0 = do
+  scope <- MM.getGeneralScope
+  let u0 = type2typeu t0
+  case dataHeadOf scope u0 of
+    Just (v, args)
+      | Just (params, ctors) <- dataDeclOfName scope v
+      , length params == length args -> do
+          let inst = instantiateParams (zipSame params args)
+          ps <- argsAt (shallowAt True scope) scope v args
+          if all (null . snd) ctors
+            then return (EnumF (named v) ps (enumArmsOf scope v (map fst ctors)))
+            else VariantF (named v) ps <$> mapM (\(n, fs) -> (,) n <$> mapM (shallow scope . inst) fs) ctors
+    _ -> shallow scope u0
+  where
+    named v = FV v (CV "")
+    argsAt f scope v ts =
+      sequenceA
+        [ argWith sl f (if rowSlot then expandTransparentAliases scope a else a)
+        | (sl@(_, rowSlot), a) <- zipSame (argKinds scope v (length ts)) ts
+        ]
+    shallow = shallowAt False
+    -- A data type's argument its arms do not use may stay undetermined
+    -- (POLY-6); an arm that uses it meets the variable in its fields.
+    shallowAt lenient scope u = case u of
+      VarU v -> return (VarF (named v))
+      ForallU v (VarU v')
+        | v == v' -> if lenient then return erasedType else undeterminedError i [v]
+      AppU (VarU v) ts -> AppF (VarF (named v)) <$> argsAt (shallowAt lenient scope) scope v ts
+      FunU as r -> FunF <$> mapM (shallowAt lenient scope) as <*> shallowAt lenient scope r
+      EffectU _ x -> FunF [] <$> shallowAt lenient scope x
+      OptionalU x -> OptionalF <$> shallowAt lenient scope x
+      LabeledU _ x -> shallowAt lenient scope x
+      NamU o v ps rs ->
+        NamF o (named (if v == BT.record then anonRecordVar else v))
+          <$> argsAt (shallowAt lenient scope) scope v ps
+          <*> mapM (\(k, x) -> (,) k <$> shallowAt lenient scope x) rs
+      _ -> MM.throwSourcedError i ("The type" <+> pretty u <+> "has no wire form")
+
 inferConcreteVar :: Lang -> Indexed TVar -> MorlocMonad FVar
 inferConcreteVar lang t0@(Idx i v) = do
   MM.sayVVV $ "inferConcreteVar" <+> pretty lang <+> pretty t0
@@ -1309,6 +1378,12 @@ bodyNameOf _ = Nothing
 -- so the arguments are part of the identity.
 dataHeadOf :: Scope -> TypeU -> Maybe (TVar, [TypeU])
 dataHeadOf gscope t = (\(v, ts, _) -> (v, ts)) <$> T.dataHead gscope (T.whnf gscope t)
+
+-- | A `data` instantiation as the ancestors know it: its arguments with
+-- their transparent aliases expanded, so @T (Id a)@ is the @T a@ it means
+-- (ALIAS-1, SUM-7).
+variantKey :: Scope -> (TVar, [TypeU]) -> (TVar, [TypeU])
+variantKey gscope (v, ts) = (v, map (expandTransparentAliases gscope) ts)
 
 -- | A type's per-language name: its mapping when it declares one, its own
 -- name when the pool generates the type.

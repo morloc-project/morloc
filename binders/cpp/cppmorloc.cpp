@@ -548,16 +548,6 @@ bool shfree_cpp(absptr_t ptr){
     return success;
 }
 
-Schema* parse_schema_cpp(const char* schema_ptr){
-    char* errmsg = NULL;
-    Schema* schema = parse_schema(schema_ptr, &errmsg);
-    if(errmsg != NULL){
-        std::string msg(errmsg); free(errmsg);
-        throw std::runtime_error(msg);
-    }
-    return schema;
-}
-
 void* shmalloc_cpp(size_t size){
     char* errmsg = NULL;
     void* new_ptr = shmalloc(size, &errmsg);

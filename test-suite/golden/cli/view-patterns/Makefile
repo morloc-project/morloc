@@ -124,14 +124,22 @@ all:
 	printf 'flat DATA .[3:7] -f packet jsonl sum: ' >> obs.txt
 	$(NEXUS) view flat_slice_fpkt.packet -f jsonl | awk '{s+=$$1} END {print s}' >> obs.txt 2>> obs.err
 
-	# Scalar-shape pattern result (`.[2]` on flat list yields Int, not
-	# [Int]) -- confirms the packet emitter handles non-list result
-	# schemas too.
 	$(NEXUS) view flat.packet --pattern '.[2]' -d -o flat_scalar.packet 2>> obs.err
 	printf 'flat DATA .[2] -d file kind: ' >> obs.txt
 	$(NEXUS) file -FD flat_scalar.packet >> obs.txt 2>> obs.err
+	$(NEXUS) file -F flat_scalar.packet | grep -oE 'schema="[^"]*"' >> obs.txt
 	printf 'flat DATA .[2] -d roundtrip json: ' >> obs.txt
 	$(NEXUS) view flat_scalar.packet >> obs.txt 2>> obs.err
+	printf 'flat STREAM .[3:7] -s exit: ' >> obs.txt
+	$(NEXUS) view flat.stream --pattern '.[3:7]' -s -o flat_bad.stream 2>> obs.err; printf '%s\n' "$$?" >> obs.txt
+	printf 'flat STREAM .[3:7] -p exit: ' >> obs.txt
+	$(NEXUS) view flat.stream --pattern '.[3:7]' -p -o flat_bad.stream 2>> obs.err; printf '%s\n' "$$?" >> obs.txt
+	echo '[1,2,3,4]' > fixed.json
+	$(NEXUS) view fixed.json --schema a:4i4 -f packet -o fixed.packet 2>> obs.err
+	$(NEXUS) view fixed.packet --pattern '.[0:2]' -d -o fixed_slice.packet 2>> obs.err
+	$(NEXUS) file -F fixed_slice.packet | grep -oE 'schema="[^"]*"' >> obs.txt
+	printf 'fixed DATA .[0:2] -d roundtrip json: ' >> obs.txt
+	$(NEXUS) view fixed_slice.packet >> obs.txt 2>> obs.err
 
 	# Compressed data-packet emission (`-z 3`).
 	$(NEXUS) view flat.packet --pattern '.[3:7]' -d -z 3 -o flat_slice_z.packet 2>> obs.err
@@ -153,4 +161,5 @@ clean:
 	rm -f flat.packet records.packet nested.packet flat.stream records.stream
 	rm -f flat_slice.packet flat_stream_slice.packet flat_stream_slice_redir.packet
 	rm -f flat_slice_fpkt.packet flat_scalar.packet flat_slice_z.packet records_slice.packet
+	rm -f fixed.json fixed.packet fixed_slice.packet flat_bad.stream
 	rm -rf *-build *build.tmp*

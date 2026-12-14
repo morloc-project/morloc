@@ -65,7 +65,7 @@ import qualified Data.Text as T
 import Text.Printf (printf)
 import Morloc.CodeGenerator.Grammars.Common (DispatchEntry (..))
 import Morloc.CodeGenerator.Grammars.Translator.Imperative
-import Morloc.CodeGenerator.Namespace (Intrinsic (..), MDoc, RealLit (..), Key (..), SaveFormat (..))
+import Morloc.CodeGenerator.Namespace (EnumArms (..), armTags, Intrinsic (..), MDoc, RealLit (..), Key (..), SaveFormat (..))
 import Morloc.Data.Doc
 import Morloc.DataFiles as DF
 
@@ -231,7 +231,8 @@ printExpr (IIntrinsicIFileWalk sid mt pathExpr h runtimeArgs) =
 -- A Rust value is decoded into its declared type, so a literal already has
 -- the decoder's form.
 printExpr (IIntrinsicConform _ e) = printExpr e
-printExpr _ = error "RustPrinter: this intrinsic/expression is unsupported in Rust v1"
+printExpr (IForeignCall _ _ _) = error "morloc bug: a Rust foreign call reached printExpr; it is built as IRawExpr"
+printExpr (IRemoteCall _ _ _ _) = error "morloc bug: a Rust remote call reached printExpr; it is built as IRawExpr"
 
 -- | The serializer a manifold's result goes through; 'rustReply' recognizes it.
 putValueFn :: MDoc
@@ -470,21 +471,18 @@ printProgram serialization signatures _extra prog =
     ]
   where
     schemas = ipSchemaTable prog
+    rustStr t = dquotes (pretty (rustEscape t))
     schemaSection =
       vsep
-        [ "static __MORLOC_SCHEMA_STRS: &[&str] = &["
-        , indent 4 $ vsep [dquotes (pretty (rustEscape s)) <> "," | s <- schemas]
+        [ "static __MORLOC_SCHEMA_ENTRIES: &[::rustmorloc::SchemaEntry] = &["
+        , indent 4 $ vsep ["(" <> rustStr c <> ", " <> maybe "None" (\t -> "Some(" <> rustStr t <> ")") g <> ")," | (c, g) <- schemas]
         , "];"
-        , "static __MORLOC_SCHEMA_TABLE: ::std::sync::OnceLock<Vec<::rustmorloc::Schema>> = ::std::sync::OnceLock::new();"
+        , "static __MORLOC_SCHEMA_TABLE: ::std::sync::OnceLock<::rustmorloc::SchemaTable> = ::std::sync::OnceLock::new();"
         , "fn __morloc_init_schemas() {"
-        , indent 4 $ vsep
-            [ "let table: Vec<::rustmorloc::Schema> = __MORLOC_SCHEMA_STRS.iter()"
-            , indent 4 ".map(|s| ::rustmorloc::parse_schema(s).expect(\"morloc: invalid embedded schema\")).collect();"
-            , "let _ = __MORLOC_SCHEMA_TABLE.set(table);"
-            ]
+        , indent 4 "let _ = __MORLOC_SCHEMA_TABLE.set(::rustmorloc::schema_table(__MORLOC_SCHEMA_ENTRIES));"
         , "}"
         , "#[inline]"
-        , "fn __morloc_schema(id: usize) -> &'static ::rustmorloc::Schema {"
+        , "fn __morloc_schema(id: usize) -> &'static ::rustmorloc::CSchema {"
         , indent 4 "__MORLOC_SCHEMA_TABLE.get().and_then(|t| t.get(id)).unwrap_or_else(|| ::rustmorloc::morloc_infra_abort(\"a manifold asked for a schema the pool does not have\"))"
         , "}"
         ]
@@ -556,20 +554,41 @@ rustRecordValue handle name fields
 -- | Emit the definition of a pool-owned @data@ type.
 --
 -- @repr(u8)@ with explicit discriminants is what makes the wire tag and the
--- native value the same byte: the constructor's declaration ordinal IS its
--- tag, so no translation table is needed on either side.
+-- native value the same byte, so no translation table is needed on either
+-- side.
 --
 -- @PartialOrd@/@Ord@ derive over the variant order, which is the same
--- declaration order every other backend compares in. Without them a
+-- declaration order every other backend compares in (an alphabet's is its
+-- byte order). Without them a
 -- comparison that compiles when the realizer puts it in a Python pool
 -- fails to compile when it puts it in a Rust one.
-printRustEnum :: MDoc -> [T.Text] -> MDoc
-printRustEnum name ctors =
+printRustEnum :: MDoc -> EnumArms -> MDoc
+printRustEnum name arms =
   vsep
     [ "#[repr(u8)]"
     , "#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]"
     , "pub enum" <+> name <+> "{"
-    , indent 4 (vsep [pretty c <+> "=" <+> pretty i <> "," | (i, c) <- indexed ctors])
+    , indent 4 (vsep [pretty c <+> "=" <+> pretty i <> "," | (c, i) <- armTags arms])
+    , "}"
+    , "impl" <+> name <+> "{"
+    , indent 4 $ vsep
+        [ "/// A sequence of values as the bytes it is stored as, without a copy."
+        , "pub fn as_bytes(xs: &[Self]) -> &[u8] {"
+        , indent 4 "unsafe { ::core::slice::from_raw_parts(xs.as_ptr() as *const u8, xs.len()) }"
+        , "}"
+        , "/// Bytes as a sequence of values, without a copy; Err gives the"
+        , "/// position of the first byte that is no value's."
+        , "pub fn from_bytes(bs: &[u8]) -> Result<&[Self], usize> {"
+        , indent 4 $ vsep
+            [ "match bs.iter().position(|b| !matches!(*b," <+> hsep (punctuate " |" [pretty i | (_, i) <- armTags arms]) <> ")) {"
+            , indent 4 $ vsep
+                [ "Some(i) => Err(i),"
+                , "None => Ok(unsafe { ::core::slice::from_raw_parts(bs.as_ptr() as *const Self, bs.len()) }),"
+                ]
+            , "}"
+            ]
+        , "}"
+        ]
     , "}"
     ]
 
@@ -952,9 +971,14 @@ printVariantImpls params name armRef arms3 = vsep [toImpl, "", fromImpl]
 -- The value is one byte and fixed-width, so @shm_size@ is the schema width
 -- and @write@ is a single store -- no cursor advance, because there is no
 -- out-of-line payload.
-printEnumImpls :: MDoc -> [T.Text] -> MDoc
-printEnumImpls name ctors = vsep [toImpl, "", fromImpl]
+printEnumImpls :: MDoc -> EnumArms -> MDoc
+printEnumImpls name arms = vsep [toImpl, "", fromImpl]
   where
+    -- Pairs each wire tag with the type's discriminant for it. They are
+    -- equal for a generated enum, but a user-mapped one may number its
+    -- variants otherwise, and the bulk path is taken only where they agree.
+    tagTable =
+      "&[" <> hcat (punctuate ", " [tupled [pretty i, "Self::" <> pretty c <+> "as u8"] | (c, i) <- armTags arms]) <> "]"
     toImpl =
       vsep
         [ "impl ::rustmorloc::ToVoidstar for" <+> name <+> "{"
@@ -966,6 +990,9 @@ printEnumImpls name ctors = vsep [toImpl, "", fromImpl]
             , "unsafe fn write(&self, dest: *mut u8, _cursor: &mut *mut u8, _schema: &::rustmorloc::Schema) {"
             , indent 4 "*dest = *self as u8;"
             , "}"
+            , "unsafe fn write_array(xs: &[Self], elem: &::rustmorloc::Schema, dst: *mut u8) -> bool {"
+            , indent 4 ("::rustmorloc::byte_enum_write_array(xs, elem, dst," <+> tagTable <> ")")
+            , "}"
             ]
         , "}"
         ]
@@ -974,11 +1001,14 @@ printEnumImpls name ctors = vsep [toImpl, "", fromImpl]
         [ "impl ::rustmorloc::FromVoidstar for" <+> name <+> "{"
         , indent 4 $ vsep
             [ "const IS_LEAF: bool = true;"
+            , "unsafe fn read_array(elem: &::rustmorloc::Schema, src: *const u8, n: usize) -> Option<Vec<Self>> {"
+            , indent 4 ("::rustmorloc::byte_enum_read_array(elem, src, n," <+> tagTable <> ")")
+            , "}"
             , "unsafe fn read(_schema: &::rustmorloc::Schema, data: *const u8, _space: ::rustmorloc::MorlocSpace) -> Self {"
             , indent 4 $ vsep
                 [ "match *data {"
                 , indent 4 $ vsep
-                    ( [pretty i <+> "=>" <+> "Self::" <> pretty c <> "," | (i, c) <- indexed ctors]
+                    ( [pretty i <+> "=>" <+> "Self::" <> pretty c <> "," | (c, i) <- armTags arms]
                         ++ [ -- The runtime range-checks every tag at the wire
                              -- boundary, so reaching this arm means the value
                              -- and its schema disagree: a bug, not bad input.

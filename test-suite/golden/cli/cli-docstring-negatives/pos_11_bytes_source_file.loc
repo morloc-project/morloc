@@ -1,0 +1,12 @@
+module main (foo)
+
+import root
+
+-- CLI-2: `@form bytes` with `@source file` reads the file's bytes. Twin of
+-- neg_33_bytes_source_inline.
+foo ::
+  --' @source file
+  --' @form bytes
+  [U8] ->
+  Int
+foo x = 0

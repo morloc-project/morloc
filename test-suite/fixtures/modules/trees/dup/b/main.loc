@@ -1,0 +1,4 @@
+module dup (d)
+
+d :: Int
+d = 2

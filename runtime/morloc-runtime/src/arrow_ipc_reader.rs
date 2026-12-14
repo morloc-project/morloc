@@ -685,7 +685,7 @@ fn declared_field(key: &str, p: &Schema) -> Result<Field, MorlocError> {
         SerialType::Float32 => DataType::Float32,
         SerialType::Float64 => DataType::Float64,
         SerialType::String => DataType::Utf8,
-        other @ (SerialType::Nil | SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum) => {
+        other @ (SerialType::Nil | SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum | SerialType::Alphabet) => {
             return Err(MorlocError::Other(format!(
                 "Unsupported column type for '{}': {:?}",
                 key, other
@@ -859,7 +859,7 @@ impl ColumnBuilder {
             CellType::F32 => ColumnBuilder::F32(Float32Builder::new()),
             CellType::F64 => ColumnBuilder::F64(Float64Builder::new()),
             CellType::Str => ColumnBuilder::Str(StringBuilder::new()),
-            CellType::Int | CellType::Enum(_) => return None,
+            CellType::Int | CellType::Enum(_) | CellType::Alphabet(_) => return None,
         })
     }
 
@@ -1127,6 +1127,12 @@ fn columnar_cell(col: &arrow_array::ArrayRef, i: usize, ct: &ColType) -> Result<
                 return Err("the cell holds a NUL byte".into());
             }
             Ok(Value::Str(s.into()))
+        }
+        CellType::Alphabet(table) => {
+            let s = columnar_str(col, i).ok_or_else(mismatch)?;
+            crate::delimited::symbol_cell(&s, table)
+                .map(Value::Symbol)
+                .ok_or_else(|| format!("\"{}\" is not {}", s, ct.name()))
         }
         CellType::Enum(keys) => {
             let s = columnar_str(col, i).ok_or_else(mismatch)?;

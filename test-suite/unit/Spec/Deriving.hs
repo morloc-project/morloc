@@ -15,6 +15,104 @@ derivTests =
   testGroup
     "DERIV"
     [ accept
+        "spec-deriv-1-4"
+        [r|
+        module main (f)
+        class TotalInto a b where
+          into :: a -> b
+        data D = DA | DB | DC deriving (TotalInto U8)
+        f :: D -> U8
+        f x = into x
+        |]
+    , rejectSaying
+        "spec-deriv-1-5"
+        "only a data type whose constructors take no arguments"
+        [r|
+        module main (f)
+        class TotalInto a b where
+          into :: a -> b
+        record R deriving (TotalInto U8) where
+          a :: Int
+        f :: R -> U8
+        f x = into x
+        |]
+    , rejectSaying
+        "spec-deriv-1-6"
+        "only a data type whose constructors take no arguments"
+        [r|
+        module main (f)
+        class TotalInto a b where
+          into :: a -> b
+        newtype N = Int deriving (TotalInto U8)
+        f :: N -> U8
+        f x = into x
+        |]
+    , rejectSaying
+        "spec-deriv-1-7"
+        "only a data type whose constructors take no arguments"
+        [r|
+        module main (f)
+        class TotalInto a b where
+          into :: a -> b
+        data D = DA Int | DB deriving (TotalInto U8)
+        f :: D -> U8
+        f x = into x
+        |]
+    , rejectSaying
+        "spec-deriv-1-8"
+        "derivable only into U8"
+        [r|
+        module main (f)
+        class TotalInto a b where
+          into :: a -> b
+        data D = DA | DB deriving (TotalInto I8)
+        f :: D -> I8
+        f x = into x
+        |]
+    , rejectSaying
+        "spec-deriv-1-9"
+        "only 'TotalInto U8' takes one"
+        [r|
+        module main (f)
+        class TotalInto a b where
+          into :: a -> b
+        class Show a where
+          show :: a -> Str
+        data D = DA | DB deriving (Show U8)
+        f :: D -> Str
+        f x = show x
+        |]
+    , accept
+        "spec-deriv-1-11"
+        [r|
+        module main (f)
+        class TotalInto a b where
+          into :: a -> b
+        data D = DA | DB deriving TotalInto U8
+        f :: D -> U8
+        f x = into x
+        |]
+    , rejectSaying
+        "spec-deriv-1-12"
+        "one type argument"
+        [r|
+        module main (f)
+        class TotalInto a b where
+          into :: a -> b
+        data D = DA | DB deriving (TotalInto U8 U16)
+        f :: D -> U8
+        f x = into x
+        |]
+    , rejectSaying
+        "spec-deriv-1-10"
+        "needs the class TotalInto"
+        [r|
+        module main (f)
+        data D = DA | DB deriving (TotalInto U8)
+        f :: D -> D
+        f x = x
+        |]
+    , accept
         "spec-deriv-6-1"
         [r|
         module main (f)

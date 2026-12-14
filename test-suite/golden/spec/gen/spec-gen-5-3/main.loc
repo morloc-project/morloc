@@ -1,5 +1,5 @@
--- GEN-5: two modules whose generated types would share one module path
--- (`geo-util` and `geo_util`, both `_local.geo_util`) are refused.
+-- GEN-5: two modules of one package that declare generated types of one
+-- name (`geo-util.Pt` and `geo_util.Pt`, both `local.main.Pt`) are refused.
 module main (fa, fb)
 import .geo-util (fa)
 import .geo_util (fb)

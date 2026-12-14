@@ -32,4 +32,15 @@ teqTests =
         f :: Two -> (Int, Str)
         f x = x
         |]
+    , reject
+        "spec-teq-6-1"
+        [r|
+        module main (f)
+        record A where
+          x :: Int
+        record B where
+          x :: Int
+        f :: A -> B
+        f a = a
+        |]
     ]

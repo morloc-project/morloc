@@ -1,0 +1,7 @@
+module main (foo)
+
+type Cpp => Int = "int"
+
+source Cpp from "no-such-file.hpp" ("foo")
+
+foo :: Int -> Int

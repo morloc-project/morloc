@@ -1,0 +1,6 @@
+module pkg (value)
+
+import .helpers (h)
+
+value :: Int
+value = h

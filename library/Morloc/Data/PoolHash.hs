@@ -37,9 +37,7 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import Data.Word (Word64)
 import Control.Monad (filterM)
-import Data.List (sort)
-import System.Directory (doesDirectoryExist, doesFileExist, listDirectory, makeAbsolute, pathIsSymbolicLink)
-import System.FilePath ((</>))
+import System.Directory (doesDirectoryExist, doesFileExist, makeAbsolute)
 import System.Directory.Tree (AnchoredDirTree ((:/)), DirTree (Dir, File))
 import Text.Printf (printf)
 
@@ -48,6 +46,7 @@ import qualified Data.Digest.XXHash.FFI as XXH
 import qualified Morloc.Language as ML
 import Morloc.Namespace.Prim (Code (..), Lang)
 import Morloc.Namespace.State (Script (..))
+import Morloc.ProgramBuilder.SourceTree (filesUnder)
 
 -- | Hash one pool's emitted source, then chain in the contents of every
 -- declared @hash-include@ file (in the order given -- callers are
@@ -93,14 +92,17 @@ poolHashHex = T.pack . printf "%016x"
 -- flags) invalidate the cache even when the emitted pool source is unchanged,
 -- so a pool built one way never serves results cached from a build built
 -- another way.
-computePoolHashes :: T.Text -> [FilePath] -> (Lang -> [FilePath]) -> [Script] -> IO (Map Lang Word64)
+computePoolHashes :: T.Text -> [FilePath] -> (Lang -> [FilePath]) -> [Script] -> IO (Either String (Map Lang Word64))
 computePoolHashes salt includes sourcedFiles pools =
-  Map.fromList <$> mapM go pools
+  fmap Map.fromList . sequence <$> mapM go pools
   where
     go p = do
-      sourced <- concat <$> mapM filesUnder (sourcedFiles (scriptLang p))
-      h <- poolHash (salt <> extractSource p) (sourced <> includes)
-      return (scriptLang p, h)
+      sourced <- fmap concat . sequence <$> mapM filesUnder (sourcedFiles (scriptLang p))
+      case sourced of
+        Left e -> return (Left e)
+        Right fs -> do
+          h <- poolHash (salt <> extractSource p) (fs <> includes)
+          return (Right (scriptLang p, h))
 
     -- A 'Script' may emit a directory tree with files at any depth.
     -- Concatenating every 'Code' text in traversal order makes the
@@ -113,26 +115,17 @@ computePoolHashes salt includes sourcedFiles pools =
         walk _ = []
 
 -- | The absolute path and content hash of each of the given sourced files
--- that exists (SRC-8).
-computeSourceHashes :: [FilePath] -> IO [(FilePath, Word64)]
+-- (SRC-8), or why one cannot be hashed.
+computeSourceHashes :: [FilePath] -> IO (Either String [(FilePath, Word64)])
 computeSourceHashes paths = do
-  files <- concat <$> mapM filesUnder paths
-  mapM (\f -> (,) <$> makeAbsolute f <*> foldFilesFrom 0 [f]) files
-
--- | A file, or every file under a directory in a fixed order. A link to a
--- directory is not followed, so a link cycle cannot loop.
-filesUnder :: FilePath -> IO [FilePath]
-filesUnder path = do
-  isDir <- doesDirectoryExist path
-  if not isDir
-    then filterM doesFileExist [path]
-    else do
-      isLink <- pathIsSymbolicLink path
-      if isLink
-        then return []
-        else do
-          entries <- sort <$> listDirectory path
-          concat <$> mapM (filesUnder . (path </>)) entries
+  missing <- filterM (\p -> not <$> ((||) <$> doesFileExist p <*> doesDirectoryExist p)) paths
+  case missing of
+    p : _ -> return (Left ("the sourced path " <> p <> " names no file or directory"))
+    [] -> do
+      files <- fmap concat . sequence <$> mapM filesUnder paths
+      case files of
+        Left e -> return (Left e)
+        Right fs -> Right <$> mapM (\f -> (,) <$> makeAbsolute f <*> foldFilesFrom 0 [f]) fs
 
 -- | Replace the @<_MORLOC_POOL_HASH:lang>@ placeholders that
 -- 'Morloc.CodeGenerator.Nexus.buildManifest' wrote into the manifest's

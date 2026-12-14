@@ -138,6 +138,7 @@ import Data.Text (Text)
 import GHC.Generics (Generic)
 import Morloc.Data.Doc
 import Morloc.Data.Zip (zipExact)
+import Morloc.LangRegistry (onlyKeys)
 import Morloc.Namespace.Prim
 import Morloc.Namespace.Type
 
@@ -489,8 +490,8 @@ data Intrinsic
   | IntrVersion   -- ^ @version :: Str               -- compiler version
   | IntrCompiled  -- ^ @compiled :: Str              -- compile timestamp
   | IntrLang      -- ^ @lang    :: Str               -- current pool language
-  | IntrSchema    -- ^ @schema  :: a -> Str          -- schema string
-  | IntrTypeof    -- ^ @typeof  :: a -> Str          -- concrete type name
+  | IntrSchema    -- ^ @schema  :: a -> Str          -- hint-free schema of the general type (INTR-4)
+  | IntrTypeof    -- ^ @typeof  :: a -> Str          -- general type as written (INTR-4)
   | IntrShow      -- ^ @show   :: a -> Str           -- serialize to JSON string
   | IntrRead      -- ^ @read   :: Str -> Try Str a   -- deserialize from JSON string; pure, so it composes in `map`
   | IntrDatafile  -- ^ @datafile :: Str -> Str       -- resolve installed data file path
@@ -515,6 +516,10 @@ data Intrinsic
                   -- host adapter ('Morloc.CodeGenerator.EffectBoundary'),
                   -- which rebuilds an optional holding a function value in
                   -- the convention of the side it crosses to. NOT user-facing.
+  | IntrWireByte  -- ^ internal @D -> U8@ for a nullary `data` D: the byte a
+                  -- value is stored as on the wire, its constructor's 0-based
+                  -- index. Emitted only in derived @TotalInto D U8@ bodies
+                  -- (DERIV-2). NOT user-facing.
   | IntrNewtypeUnwrap -- ^ implicit @N vs -> T@ representation cast, emitted
                   -- only in derived @unpack@ bodies (NEWT-7). NOT user-facing;
                   -- the typechecker replaces it with a 'CoerceNewtype'.
@@ -758,6 +763,7 @@ intrinsicSig IntrFSchema = IntrSig "fschema" (Just 1) True True
 intrinsicSig IntrMap = IntrSig "map" (Just 2) False False
 intrinsicSig IntrMapOptional = IntrSig "mapoptional" (Just 2) False False
 intrinsicSig IntrTagTest = IntrSig "tagtest" (Just 2) False False
+intrinsicSig IntrWireByte = IntrSig "wirebyte" (Just 1) False False
 intrinsicSig IntrNewtypeUnwrap = IntrSig "unwrap" (Just 1) False False
 intrinsicSig IntrNewtypeWrap = IntrSig "wrap" (Just 1) False False
 intrinsicSig IntrCtorField = IntrSig "ctorfield" (Just 3) False False
@@ -829,6 +835,7 @@ data InternalApp e
   | CtorField e e Text e Int
   | ListLenTest e e Int
   | ListElem e e
+  | WireByte e
 
 -- | What an intrinsic application is, as an internal intrinsic.
 data InternalView e
@@ -852,6 +859,9 @@ viewInternal intr args = case intr of
     _ -> Malformed
   IntrListElem -> case args of
     [s, k@(AnnoS _ _ (IntS _ i))] | i >= 0 -> Internal (ListElem s k)
+    _ -> Malformed
+  IntrWireByte -> case args of
+    [s] -> Internal (WireByte s)
     _ -> Malformed
   _ -> NotInternal
 
@@ -1183,6 +1193,11 @@ data ExprS g f c
   -- the node's value is that value. Written by Treeify from 'IntrShape';
   -- typed, then erased: only a pretyped tree can hold one.
   | ShapeS !(PreTyped f) PatShape (AnnoS g f c)
+  -- | A use of a constructor name several types share (SUM-2), with each
+  -- candidate's term index, signature and implementations. Written by
+  -- Treeify; replaced by the chosen candidate when typing settles the
+  -- use's type, so only a pretyped tree can hold one.
+  | ChoiceS !(PreTyped f) EVar [(Int, Maybe EType, [AnnoS Int ManyPoly Int])]
 
 -- | The shape a destructuring pattern demands of its value: anything, or the
 -- form of the (sub)pattern at this index.
@@ -1308,7 +1323,8 @@ instance Defaultable ManifoldConfig where
 -- derivation would require @labeled-groups@ even when the user only
 -- declares, say, @prologue@ and @epilogue@.
 instance FromJSON ModuleConfig where
-  parseJSON = Aeson.withObject "ModuleConfig" $ \o ->
+  parseJSON = Aeson.withObject "ModuleConfig" $ \o -> do
+    onlyKeys "the module config" ["default-group", "labeled-groups", "log-template", "benchmark-template", "prologue", "epilogue", "hash-include"] o
     ModuleConfig
       <$> o .:? "default-group"
       <*> o .:? "labeled-groups" .!= Map.empty
@@ -1319,29 +1335,36 @@ instance FromJSON ModuleConfig where
       <*> o .:? "hash-include"
 
 instance FromJSON ManifoldConfig where
-  parseJSON =
-    Aeson.genericParseJSON $
-      defaultOptions {fieldLabelModifier = stripPrefixAndKebabCase "manifoldConfig"}
+  parseJSON = Aeson.withObject "group" $ \o -> do
+    onlyKeys "a group" ["cache", "benchmark", "remote", "log", "label", "log-template"] o
+    ManifoldConfig
+      <$> o .:? "cache"
+      <*> o .:? "benchmark"
+      <*> o .:? "remote"
+      <*> o .:? "log"
+      <*> o .:? "label"
+      <*> o .:? "log-template"
+      <*> pure Nothing
 
 instance FromJSON LogTemplate where
   parseJSON =
     Aeson.genericParseJSON $
-      defaultOptions {fieldLabelModifier = stripPrefixAndKebabCase "logTemplate"}
+      defaultOptions {fieldLabelModifier = stripPrefixAndKebabCase "logTemplate", rejectUnknownFields = True}
 
 instance FromJSON BenchTemplate where
   parseJSON =
     Aeson.genericParseJSON $
-      defaultOptions {fieldLabelModifier = stripPrefixAndKebabCase "benchTemplate"}
+      defaultOptions {fieldLabelModifier = stripPrefixAndKebabCase "benchTemplate", rejectUnknownFields = True}
 
 instance FromJSON EpilogueTemplate where
   parseJSON =
     Aeson.genericParseJSON $
-      defaultOptions {fieldLabelModifier = stripPrefixAndKebabCase "epilogue"}
+      defaultOptions {fieldLabelModifier = stripPrefixAndKebabCase "epilogue", rejectUnknownFields = True}
 
 instance FromJSON RemoteResources where
   parseJSON =
     Aeson.genericParseJSON $
-      defaultOptions {fieldLabelModifier = stripPrefixAndKebabCase "remoteResources"}
+      defaultOptions {fieldLabelModifier = stripPrefixAndKebabCase "remoteResources", rejectUnknownFields = True}
 
 instance FromJSON BuildConfig where
   parseJSON =
@@ -1386,6 +1409,7 @@ mapExprSM f (PatS g c ev app) = do
   PatS g' c' ev <$> traverse f app
 mapExprSM f (LamS vs x) = LamS vs <$> f x
 mapExprSM f (ShapeS w sh r) = ShapeS w sh <$> f r
+mapExprSM _ (ChoiceS w v cs) = return (ChoiceS w v cs)
 mapExprSM f (LstS xs) = LstS <$> mapM f xs
 mapExprSM f (TupS xs) = TupS <$> mapM f xs
 mapExprSM f (NamS rs) = NamS <$> mapM (secondM f) rs
@@ -1452,6 +1476,7 @@ mapExprSC f = mapExprS (\(AnnoS gi ci e) -> AnnoS gi (f ci) (mapExprSC f e))
 foldExprS :: (Foldable f, Monoid m) => (AnnoS g f c -> m) -> ExprS g f c -> m
 foldExprS f (VarS _ xs)       = foldMap f xs
 foldExprS f (ShapeS _ _ r)    = f r
+foldExprS _ (ChoiceS {})      = mempty
 foldExprS f (AppS x xs)       = f x <> foldMap f xs
 foldExprS f (PatS _ _ _ app)  = foldMap f app
 foldExprS f (LamS _ x)        = f x
@@ -1664,6 +1689,7 @@ instance (Foldable f) => Pretty (ExprS a f b) where
   pretty (AppS e es) = "(AppS" <+> list (map pretty (e : es)) <> ")"
   pretty (PatS _ _ _ app) = "(PatS" <+> pretty (patAppPattern app) <+> list (map pretty (toList app)) <> ")"
   pretty (ShapeS _ _ r) = "(ShapeS" <+> pretty r <> ")"
+  pretty (ChoiceS _ v cs) = "(ChoiceS" <+> pretty v <+> list [pretty k | (k, _, _) <- cs] <> ")"
   pretty (VarS v res) = "(VarS" <+> pretty v <+> "=" <+> list (map pretty (toList res)) <> ")"
   pretty (LamS vs e) = "(LamS" <+> list (map pretty vs) <+> "->" <+> pretty e <> ")"
   pretty (LstS es) = "(LstS" <+> list (map pretty es) <> ")"

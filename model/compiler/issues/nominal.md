@@ -35,13 +35,6 @@ Plan: /work/plans/nominal-types/PLAN.md, phase A stages P1-P4.
   from patternSetter's `NamF` branch, so it cannot fire. Not reproduced:
   a probe would be a record update (`{label = ...}`) on a field reached
   through a recursive record's back-reference, in Python or R.
-- **unweaveTypeF drops the arguments of `data` types.** [read,
-  2026-11-16] Serial.hs `unweaveTypeF` maps `EnumF` and `VariantF` to a
-  bare `VarU` of the name, discarding their arguments. The off-path `RecF`
-  unfold and the `data` storage re-inference (Serial.hs makeSerialAST')
-  therefore re-infer `Choice Int` as `Choice`. So does Packable instance
-  matching (resolveP), so an instance whose head is `Choice Int` is tested
-  against `Choice` and may be missed or wrongly chosen. Not reproduced.
 - **The `data` non-termination bound counts every instantiation on the
   path.** [read, 2026-11-16] Infer.hs inferVariantArms refuses at 64
   ancestors (`Set.size anc >= 64`), counting distinct `data`
@@ -98,3 +91,16 @@ Plan: /work/plans/nominal-types/PLAN.md, phase A stages P1-P4.
   `operator==(const T&, const T&)` in a sourced header makes `==`
   ambiguous, so such a program stops building. Question: is that the
   intended error, and should morloc report it in its own words?
+- **A newtype over a recursive list with its own C++ form fails to
+  cross.** [reproduced, 2026-12-06] Deviates from NOM-6 (it covers declared
+  types only; nothing says how a newtype over a recursive body names its
+  back-reference). With `newtype N = [N]`, `type Cpp => N = "NV"` (`struct
+  NV : std::vector<NV>` with a converting constructor), `type Py => N =
+  "list"` and `relay x = idA (idC (idA (idC x)))`, `relay '[[],[[]]]'`
+  fails "no marshaller for a value of this C++ type (schema type 14)"; the
+  pool schemas are `&1N<std::vector<$1>>a^1N` and `&1N<list>a^1N`, so the
+  hint is the list's form, not NV. The baseline compiler fails the same
+  way, and so does a build where setSerialHead also renames the
+  references of a renamed list binder. setSerialHead renames the
+  references a renamed record or `data` node binds; a renamed list or
+  tuple binder keeps them as they are.

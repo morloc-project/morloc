@@ -108,6 +108,68 @@ poly1Tests =
           q :: Table m r -> Int
           q t = getB t
         |]
+    , accept
+        "a Set variable is instantiated at each use"
+        [r|
+        module main (f)
+          type Tags (s :: Set)
+          size :: Tags s -> Int
+          mkA :: Int -> Tags (Keys {a = Int})
+          f :: Int -> Int
+          f k = size (mkA k)
+        |]
+    , rejectShowing
+        "a diagnostic over a Set variable names it as the program does"
+        ["Tags s"]
+        ["@"]
+        [r|
+        module main (g)
+          type Tags (s :: Set)
+          need :: Tags s -> Int
+          g :: Int -> Int
+          g k = need k
+        |]
+    , rejectShowing
+        "a diagnostic over a List variable names it as the program does"
+        ["Lst l"]
+        ["@"]
+        [r|
+        module main (g)
+          type Lst (l :: List)
+          need :: Lst l -> Int
+          g :: Int -> Int
+          g k = need k
+        |]
+    , rejectSaying
+        "a Set variable of the signature is not fixed by the body"
+        "which the body must accept at every value"
+        [r|
+        module main (g)
+          type Tags (s :: Set)
+          mkA :: Int -> Tags (Keys {a = Int})
+          g :: Int -> Tags s
+          g k = mkA k
+        |]
+    , rejectSaying
+        "two Set variables of the signature are not linked by the body"
+        "which the body must accept at every value"
+        [r|
+        module main (g)
+          type Tags (s :: Set)
+          both :: Tags q -> Tags q -> Int
+          g :: Tags s -> Tags t -> Int
+          g a b = both a b
+        |]
+    , rejectSaying
+        "two row variables of the signature are not linked through a variable used twice"
+        "which the body must accept at every value"
+        [r|
+        module main (f)
+          type Box (r :: Rec)
+          need :: Box (r + {g = Int} + r) -> Int
+          f :: Box (a + {g = Int} + b) -> Int
+          f x = need x
+        |]
     , rejectSaying
         "spec-poly-1-8"
         "needs"

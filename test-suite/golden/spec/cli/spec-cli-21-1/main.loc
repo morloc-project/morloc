@@ -1,0 +1,26 @@
+-- Spec CLI-21: a byte list is one item. `-f jsonl` writes a top-level one
+-- on one line, and `@form list` reads one JSON byte list per line of a
+-- `[[U8]]`, in either JSON form; a raw line is not a byte list. A stream
+-- of `U8` is a byte list too, so it is one line however it is printed:
+-- as it runs, viewed from a file, from stdin, or sliced by a pattern.
+module main (bytes, byteLists, streamBytes)
+
+import root-py
+
+--' Return a byte list
+bytes :: [U8] -> [U8]
+bytes x = x
+
+--' Return byte lists read one per line
+byteLists ::
+  --' A file with one byte list per line
+  --' @form list
+  [[U8]] -> [[U8]]
+byteLists x = x
+
+--' Stream bytes to stdout in two batches
+streamBytes :: <IO> (Collect U8)
+streamBytes = @stdout (\o -> do
+  @write 0 o [104, 105]
+  @flush o
+  @write 0 o [33])

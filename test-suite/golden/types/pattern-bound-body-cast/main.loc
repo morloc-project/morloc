@@ -1,0 +1,19 @@
+-- A bracket bound whose cast is written only in morloc, which no pool can
+-- call, is refused at the step, naming the body.
+module main (run)
+import root
+
+type Py => I64 = "int"
+type Py => (List a) = "list" a
+type Py => (Optional a) = "Optional" a
+
+newtype Bag a = List a
+
+instance Sliceable Bag where
+  source Py from "h.py" ("h_slice" as __get_slice__)
+
+instance IndexLike (?I64) where
+  __to_index__ x = x
+
+run :: I64 -> Bag I64 -> Bag I64
+run i xs = .[i:] xs

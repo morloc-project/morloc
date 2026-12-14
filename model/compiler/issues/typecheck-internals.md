@@ -66,3 +66,13 @@ marked read; each is a missing invariant.
   exists because the type evaluator leaves a stuck term where it should
   fail. viaUnfold decides error nesting by testing whether the rendered
   message starts with "Cannot compare the types" (~1772).
+- **A record key is not carried onto an existential solution.**
+  [read, 2026-12-04] subtype's componentsAgainst and
+  propagateExistGRecords (Typecheck/Internal.hs, `fieldAt` giving
+  FieldDeferred) accept a key against a solution that is itself an
+  existential without copying the key onto it, so a `.field` obligation
+  can be lost if that existential is later solved by a path that does not
+  consult the accumulated keys. The same holds for a key that an open row
+  solution (`{a = Int} + r`, a row union) does not list: it is not checked
+  against the row's variables. No program is known to solve a record-key
+  existential to a row (a row never classifies a value). Not reproduced.

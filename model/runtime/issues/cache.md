@@ -50,3 +50,11 @@ There is no cache spec yet; these are gaps until one is written.
 - [read] Dead hit/miss counters with a false comment (cache.rs:209-253);
   `start.json` described in run.rs:20-21, never written (golden
   `workdir-basics` skipped).
+- [read, 2026-12-07] Gap: no spec item governs how a cached value's
+  content file (`<cache_base>/data/<hash>.dat`) is named. The code names it
+  by the value's hash (INTR-8) seeded into a hash of the root's hint-free
+  text (cache.rs `morloc_cache_store`), so values of two types that hash
+  alike keep separate files (test
+  equal_hashes_of_two_types_keep_their_own_cache_entries); nothing says
+  that is required, or whether one type's text spelled two ways may share
+  a file.

@@ -3,7 +3,7 @@ def in_opt(s):
 
 
 def in_tag(s):
-    from mlc_types._local.main import Tag
+    from mlc_types.local.main import Tag
     return Tag.Named(s + chr(0) + s)
 
 
@@ -19,5 +19,5 @@ def clean_opt(s):
 
 
 def clean_tag(s):
-    from mlc_types._local.main import Tag
+    from mlc_types.local.main import Tag
     return Tag.Named(s + s)

@@ -26,4 +26,4 @@ Column 'x' has Arrow type 'g' but is declared as Int
 "last:u:['lovelace']; first:u:['ada']"
 --- narrowed ---
 "x:C:[255]"
-Error: failed to parse argument #0: Value 300 in column 'x' row 0 does not fit the declared Uint8
+Error: failed to parse argument 1: Value 300 in column 'x' row 0 does not fit the declared Uint8

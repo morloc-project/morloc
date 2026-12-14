@@ -1,4 +1,4 @@
-use crate::mlc::types::_local::main::{Chain, Holder, Tree};
+use crate::mlc::types::local::main::{Chain, Holder, Tree};
 
 pub fn sum_chain(c: &Chain) -> i64 { c.val + c.next.as_ref().map_or(0, |n| sum_chain(n)) }
 
@@ -10,7 +10,7 @@ pub fn holder_sum(h: &Holder) -> i64 {
 
 pub fn deep_build(n: i64) -> i64 {
   let mut t: Option<Chain> = None;
-  for _ in 0..n { t = Some(Chain::new(crate::mlc::types::_local::main::ChainFields { val: 1, next: t })); }
+  for _ in 0..n { t = Some(Chain::new(crate::mlc::types::local::main::ChainFields { val: 1, next: t })); }
   let mut len = 0;
   let mut p = &t;
   while let Some(c) = p { len += 1; p = &c.next; }

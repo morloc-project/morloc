@@ -1,0 +1,11 @@
+-- GEN-4: the same sourced file builds when the types move between the
+-- package's modules.
+module main-moved (score)
+
+import root-cpp
+import .lib2.a (Color)
+import .lib2.b (Pt)
+
+source Cpp from "f.hpp" ("score")
+
+score :: Pt -> Int

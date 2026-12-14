@@ -1,0 +1,6 @@
+name: inclib
+library: golden
+version: 0.1.0
+include:
+  - main.loc
+  - helper.py

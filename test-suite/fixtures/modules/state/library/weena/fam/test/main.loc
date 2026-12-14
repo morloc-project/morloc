@@ -1,0 +1,4 @@
+module fam.test (check)
+
+check :: Int -> Int
+check x = x

@@ -1,4 +1,4 @@
-use crate::mlc::types::_local::main::G2;
+use crate::mlc::types::local::main::G2;
 #[derive(Clone)]
 pub struct UT<A> { pub x: A, pub y: G2<A> }
 pub fn packTenths(x: i64) -> f64 { x as f64 / 10.0 }

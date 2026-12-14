@@ -1,0 +1,12 @@
+# alphabet-crossing 2026-12-08 23:26 load=2.99 load_max=2.99 morloc=0.116.0 commit=81b430bc5+dirty cpu=AMD Ryzen 5 7535U with Radeon Graphics cores=12
+item	param	value	unit	note
+XL-5	u8:rs->cpp.c	35	ms	r2=0.9854
+XL-5	u8:rs->cpp.b	1.81909	ns	r2=0.9854 per element
+XL-5	dna:rs->cpp.c	36.0542	ms	r2=0.9880
+XL-5	dna:rs->cpp.b	2.06503	ns	r2=0.9880 per element
+XL-5	rs->cpp.ratio	1.1352	x	per-element slope of [DNA] over [U8]
+XL-5	u8:cpp->rs.c	36.7955	ms	r2=0.9775
+XL-5	u8:cpp->rs.b	1.83149	ns	r2=0.9775 per element
+XL-5	dna:cpp->rs.c	35.8619	ms	r2=0.9846
+XL-5	dna:cpp->rs.b	2.26196	ns	r2=0.9846 per element
+XL-5	cpp->rs.ratio	1.23504	x	per-element slope of [DNA] over [U8]

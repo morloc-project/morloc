@@ -200,3 +200,36 @@
   `class ... where` is a parse error. With no defaults there are no
   alternative defaults (CLS-9), no class-level typing (CLS-10) and nothing
   that reaches every instance (CLS-11).
+- [reproduced, 2026-12-04] CLS-5 is silent on whether a class context may
+  hold Member, Subset or Disjoint. The code refuses them at the class,
+  provisionally until a ruling (Link.hs findDefs; unit test "a class
+  context holding a Subset is refused" in Types/Typecheck.hs): nothing checked them per instance and
+  nothing assumed them in method bodies, and over a Type-kinded class
+  variable they cannot be decided today (`Keys a`; issues/typecheck.md, the
+  unsolved ground `Subset` entry). Ruling needed: refuse them (then CLS-5
+  says so), or check them per instance once ground record constraints
+  are decided. Deferred 2026-12-06 to a reconsideration of kinds; the refusal stays.
+- [read, 2026-12-04] CLS-5. A Member, Subset or Disjoint in an instance
+  context (`instance (Subset ...) => HasX (R a)`) may never be checked:
+  `resolve` takes `idContext` as givens (Link.hs checkSuperclasses,
+  Instances.hs resolve), and no check of a primitive in it at instance
+  selection was found. Probe needed.
+- [read, 2026-12-04] Restructure.hs augmentImplicitConstraints does not
+  recurse into a class declaration, so a class method whose type uses
+  record restriction or extension may lack the implicit Subset/Disjoint
+  constraints a top-level signature gets. Probe needed.
+- [read, 2026-12-04] CLS-16 (message only). Frontend/Instances.hs `agree`
+  (dependentsAgree) uses `unifyU`, whose Nothing also means undecided
+  (Namespace/Type.hs unifyDecide). Its False refuses the use (Disagrees),
+  so this is sound, but a fundep argument the unifier cannot compare (Nat
+  arithmetic, an existential) is reported as "fixes the rest otherwise"
+  rather than as undecided.
+- [read, 2026-12-04] NEWT-9 is unclear for a Packable head naming a
+  transparent alias. Restructure.hs checkPackableRepresentations returns
+  without a check when the head's scope entries hold no newtype, so `type
+  Foo = Int; instance Packable Str Foo` is accepted unchecked. NEWT-9 asks
+  for `newtype N vs = T` and exempts built-in wire primitives; the alias is
+  transparent, so the instance may be read as `Packable Str Int` (a
+  primitive: exempt?) or as one whose head is not a newtype (refuse?), and
+  an alias of a newtype (`type D v = Map Str v`) may be read as that
+  newtype. Ruling needed before the check is added. Left as is 2026-12-06: no failing program known.

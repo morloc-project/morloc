@@ -423,7 +423,7 @@ mod reply_tests {
     #[test]
     fn a_replys_reference_is_released_with_its_guard() {
         let _shm = crate::init_test_shm();
-        let cs = crate::cschema::CSchema::from_rust(&morloc_runtime_types::schema::parse_schema("i8").unwrap());
+        let cs = crate::cschema::CSchema::from_root(&crate::test_support::root("i8"));
         let block = crate::shm::shmalloc(8).unwrap();
         unsafe { crate::shm::shincref(block) }.unwrap();
         let packet = unsafe { crate::packet_ffi::make_standard_data_packet(crate::shm::abs2rel(block).unwrap(), cs) };

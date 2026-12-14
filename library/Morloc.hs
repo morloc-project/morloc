@@ -26,7 +26,7 @@ import Morloc.Namespace.Prim
 import Morloc.Namespace.State
 import Morloc.Namespace.Type
 
-import Morloc.Data.Doc (pretty, render, (<+>), squotes)
+import Morloc.Data.Doc (hsep, pretty, punctuate, render, squotes, vsep, (<+>))
 import Morloc.Frontend.Typecheck (isPattern)
 import Morloc.Typecheck.Internal (mapTypeUChildren, prettyTypeU)
 import qualified Morloc.BaseTypes as BT
@@ -36,6 +36,7 @@ import qualified Morloc.Data.Text as MT
 import qualified Morloc.Build.Params as BP
 import qualified Data.Set as Set
 
+import Morloc.CodeGenerator.Constant (foldConstants)
 import Morloc.CodeGenerator.Docstrings (processDocstrings)
 import Morloc.CodeGenerator.EffectBoundary (checkEffectBoundaries, insertEffectBoundaries)
 import Morloc.CodeGenerator.Emit (TranslateFn, checkManifoldIds, emit, pool)
@@ -72,6 +73,7 @@ import qualified Morloc.Version
 import qualified Morloc.Monad as MM
 import Control.Monad.Except (catchError, throwError)
 import Morloc.ProgramBuilder.Build (buildProgram, discardStagingDir, withStagingCleanup)
+import Morloc.ProgramBuilder.Expose (stageExposures)
 
 -- | Typecheck an installed module's entry file, giving each exported name
 -- with its type. The state is left as it was. A rejection comes back with
@@ -112,11 +114,11 @@ typecheckFrontend path code = do
   -- CLS-20: a type's Packable instances agree on its wire form, so the
   -- instance a use selects may fix the wire type.
   checkPackerCoherence
-  checks <- generalize treeified
+  (checks, inferredTrees) <- generalize treeified
   -- Collecting copies index-keyed state (labels, annotations); the trees are
-  -- discarded, so the state is restored.
+  -- only read by the pattern check, so the state is restored.
   beforeValidation <- MM.get
-  contractTrees (validationInferred checks) (validationModules checks) >>= F.validate
+  validated <- contractTrees (validationInferred checks) (validationModules checks) >>= F.validate
   MM.put beforeValidation
   es <- specialize checks exports
   specNames <- MM.gets stateSpecNames
@@ -125,7 +127,7 @@ typecheckFrontend path code = do
   owners <- MM.gets stateWhereOwner
   sites <- MM.gets stateDefinitionSite
   mapM_ (F.checkRecursion specNames (`Map.lookup` idmap) owners sites) (es <> specTrees)
-  checkPatterns (es <> specTrees)
+  checkPatterns (es <> specTrees) (validated <> inferredTrees)
   MM.modify' (\s -> s {stateExportTypes = Map.fromList [(i, t) | AnnoS (Idx i t) _ _ <- es]})
   return es
 
@@ -155,6 +157,7 @@ typecheck path code =
     >>= mapM autoRequire
     -- check for value contradictions between implementations
     >>= mapM F.valuecheck
+    >>= mapM foldConstants
     -- evaluate each named value once, where its uses need it
     >>= mapM shareBindings
     >>= realityCheck
@@ -260,7 +263,8 @@ lowerPools rASTs = do
     >>= mapM (\ph -> do
                  ph' <- insertEffectBoundaries ph
                  checkEffectBoundaries ph'
-                 lowerSuspensions (bareFoldSteps (etaReduceForwarders ph')))
+                 scope <- MM.gets stateGeneralTypedefs
+                 lowerSuspensions (bareFoldSteps scope (etaReduceForwarders ph')))
     >>= mapM segment |>> concat
     -- every variable a generated manifold refers to is bound in it
     >>= mapM checkScopes
@@ -325,10 +329,25 @@ resolveEnvPrefix =
   MM.liftIO SC.managedPrefix
     >>= either (MM.throwFailed . pretty) (\p -> MM.modify' (\s -> s {stateEnvPrefix = p}))
 
+-- | Name the working trees a build read packages from (PKG-19), other than
+-- the program's own package: the members of its workspace it used, and the
+-- package that holds an entry that is a program of its own.
+reportWorkingTrees :: MorlocMonad ()
+reportWorkingTrees = do
+  program <- MM.gets stateProgramPackage
+  workspace <- MM.gets stateWorkspace
+  shown <- filter ((/= program) . fst) <$> Nexus.usedWorkingTrees
+  unless (null shown) $ do
+    MM.say $
+      maybe mempty (\w -> "workspace" <+> pretty w <> ": ") workspace
+        <> "from working trees:" <+> hsep (punctuate "," (map (pretty . fst) shown))
+    MM.sayV $ vsep [pretty k <+> pretty (wtRoot t) | (k, t) <- shown]
+
 -- | Typecheck, realize and emit the nexus and every pool.
 emitProgram :: TranslateFn -> Maybe Path -> Code -> MorlocMonad (Script, Script, [WrapperFile], [Script])
 emitProgram translateFn path code =
   resolveEnvPrefix >> typecheck path code
+    >>= (\x -> reportWorkingTrees >> stageExposures >> return x)
     -- Evaluate applied lambdas. gASTs run in the pure nexus evaluator, which
     -- cannot hold a native closure, so let-bound lambdas are always inlined
     -- there; rASTs become pools, where a multiply-used lambda is kept as a
@@ -352,7 +371,9 @@ emitProgram translateFn path code =
         -- generic tree here is recorded too, so that a use of it can be
         -- reported as undetermined.
         exportIds <- Set.fromList <$> MM.gets stateExports
-        let isConcreteExport (AnnoS (Idx _ t) _ _, _) = not (containsUnk t)
+        gscope <- MM.getGeneralScope
+        -- A variable no native form needs (POLY-6) leaves a tree concrete.
+        let isConcreteExport (AnnoS (Idx _ t) _ _, _) = not (containsUnk t) || null (Infer.needed gscope (type2typeu t))
             (concreteGASTs, genericGASTs) = partition isConcreteExport gASTs
             (concreteRASTs, genericRASTs) = partition isConcreteExport rASTs
             generic =
@@ -414,7 +435,7 @@ buildEmitted nexus envspec wrappers pools = do
         sources <- MM.gets (concat . GMap.elems . stateSources)
         let sourcedFiles lang = Set.toAscList (Set.fromList [p | s <- sources, srcLang s == lang, Just p <- [srcPath s]])
             salt = buildSalt <> "|morloc:" <> T.pack Morloc.Version.versionStr
-        poolHashes <- MM.liftIO $ PoolHash.computePoolHashes salt hashIncludes sourcedFiles pools
+        poolHashes <- MM.liftIO (PoolHash.computePoolHashes salt hashIncludes sourcedFiles pools) >>= either (MM.throwRejected . ("Cannot hash the sourced files:" <+>) . pretty) return
         let nexusPatched = PoolHash.patchManifestPoolHashes poolHashes nexus
         -- The envspec Script carries no make commands; it is written to the
         -- build dir alongside manifest.json and the pool sources.
@@ -425,8 +446,9 @@ buildEmitted nexus envspec wrappers pools = do
 -- typeclasses, instances, or source foreign code. The check is fully
 -- recursive so a forbidden construct cannot hide inside a nested
 -- let/where/do block (the only grammatical path is a forced
--- expression). It walks only the root DAG node -- the user-written code
--- -- so imported modules (separate nodes) are never inspected.
+-- expression). It walks only the root DAG node -- the user-written code,
+-- which the parser holds to one module -- so imported modules (separate
+-- nodes) are never inspected.
 --
 -- In sandbox mode ('stateEvalSandbox' = Just), two further gates apply
 -- to the untrusted expression: no directly-written IO intrinsic (Gate 1)
@@ -437,9 +459,8 @@ checkEvalRestrictions :: DAG MVar Import ExprI -> MorlocMonad ()
 checkEvalRestrictions dag = do
   sandbox <- MM.gets stateEvalSandbox
   case DAG.roots dag of
-    [] -> return ()
-    (root : _) -> case Map.lookup root dag of
-      Nothing -> return ()
+    [root] -> case Map.lookup root dag of
+      Nothing -> MM.throwCompilerBug $ "eval DAG root" <+> squotes (pretty root) <+> "has no node"
       Just (ExprI _ (ModE _ body), edges) -> do
         mapM_ (AST.checkExprI (checkExpr sandbox)) body
         -- Gate 2: match on the resolved target MVar (the DAG child key),
@@ -448,7 +469,8 @@ checkEvalRestrictions dag = do
         -- facade may re-export terms drawn from non-listed modules. Inert
         -- (Maybe is Foldable) when not sandboxed.
         mapM_ (\allowed -> mapM_ (checkImport allowed) edges) sandbox
-      Just _ -> return ()
+      Just (ExprI i _, _) -> MM.throwCompilerBugAt i $ "eval DAG root" <+> squotes (pretty root) <+> "is not a module"
+    roots -> MM.throwCompilerBug $ "an eval DAG has one root, this one has" <+> pretty (length roots)
   where
     checkExpr :: Maybe (Set.Set MVar) -> ExprI -> MorlocMonad ()
     checkExpr _ (ExprI i (SrcE _)) =

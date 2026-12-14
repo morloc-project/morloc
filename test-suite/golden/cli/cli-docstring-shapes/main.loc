@@ -5,7 +5,6 @@ module main
   , bytes_default
   , bytes_hybrid
   , bytes_only
-  , bytes_inline
   , bytes_int32
   , bytes_float64
   , bytes_bool
@@ -78,13 +77,6 @@ bytes_only ::
   --' @form bytes-only
   [U8] -> Int
 bytes_only xs = py_size xs
-
---' [U8] inline + form: bytes: ASCII chars become bytes; count.
-bytes_inline ::
-  --' @source inline
-  --' @form bytes
-  [U8] -> Int
-bytes_inline xs = py_size xs
 
 --' [I32] form: bytes: file has packed 32-bit ints; count elements.
 bytes_int32 ::
@@ -169,11 +161,8 @@ record RecOpts where
   --' @default []
   ys :: [Int]
 
-  --' ASCII bytes shortcut on `[U8]`: `--dna GATTACA` becomes
-  --' `[71,65,84,84,65,67,65]` before the value reaches the pool.
+  --' Bytes as JSON: an integer list or a base64 string
   --' @arg --dna
-  --' @source inline
-  --' @form bytes
   --' @default []
   dna :: [U8]
 

@@ -1,0 +1,13 @@
+--' A build error: `@encoding` on an action handler return that is not bytes
+module main (bytes)
+import root-py
+source Py from "same.py" ("same" as bytes, "same" as h)
+--' Length
+h ::
+  [U8] ->
+  --' The length
+  --' @encoding base64
+  Str
+--' Return bytes
+--' @with --x=h
+bytes :: [U8] -> [U8]

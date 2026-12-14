@@ -31,6 +31,8 @@ module Morloc.BaseTypes
   , u64
   , bool
   , str
+  , primTVar
+  , primOfTVar
   , tuple
   , list
   , vector
@@ -52,7 +54,6 @@ module Morloc.BaseTypes
   , isTryHead
   , doDiscardPrefix
   , doGuardPrefix
-  , closeTmpUnlinkMarker
   , isIFileHead
   , mlcKindIFile
   , mlcKindIStream
@@ -90,7 +91,7 @@ module Morloc.BaseTypes
 
 import Data.Word (Word8)
 import Morloc.Data.Text (Text, pretty)
-import Morloc.CodeGenerator.Namespace (TypeF (..), TArg (..), FVar (..), CVar (..))
+import Morloc.CodeGenerator.Namespace (TypeF (..), TArg (..), FVar (..), CVar (..), Prim (..))
 import Morloc.Namespace.Prim (ClassName (..), TVar (..))
 import Morloc.Namespace.Type (Type (..), TypeU (..), emptyEffectSet)
 import Prelude hiding (log)
@@ -152,12 +153,28 @@ bool = TV "Bool"
 str :: TVar
 str = TV "Str"
 
--- | Sentinel stored in an @close@ intrinsic's schema slot when its argument is
--- a @Str@ path rather than a stream handle. Codegen sees this marker and emits
--- the registered-temp-file unlink (mlc_unlink_tmp) instead of a handle close.
--- Not a real schema; only ever compared, never parsed.
-closeTmpUnlinkMarker :: Text
-closeTmpUnlinkMarker = "@close-unlink-tmp"
+-- | The general type a primitive is.
+primTVar :: Prim -> TVar
+primTVar p = case p of
+  PBool -> bool
+  PStr -> str
+  PReal -> real
+  PF32 -> f32
+  PF64 -> f64
+  PInt -> int
+  PI8 -> i8
+  PI16 -> i16
+  PI32 -> i32
+  PI64 -> i64
+  PUInt -> uint
+  PU8 -> u8
+  PU16 -> u16
+  PU32 -> u32
+  PU64 -> u64
+
+-- | The primitive a general type name denotes, if any.
+primOfTVar :: TVar -> Maybe Prim
+primOfTVar v = lookup v [(primTVar p, p) | p <- [minBound .. maxBound]]
 
 list :: TVar
 list = TV "List"
@@ -285,8 +302,7 @@ mlcKindOStream = 2
 --   * @IFile a@   -> @a@       (single value)
 --   * @IStream a@ -> @[a]@     (list-shaped)
 --   * @OStream a@ -> @[a]@     (list-shaped)
---   * anything else -> @a@     (identity fallback; unreachable at
---                              typechecked call sites)
+--   * anything else -> Nothing (not a handle)
 --
 -- This is the single source of truth for the "streams are list-shaped"
 -- invariant. Every codegen path that emits an on-wire schema for a
@@ -295,22 +311,22 @@ mlcKindOStream = 2
 --
 -- The runtime enforces the same invariant on the read side
 -- (@reject_non_list_stream_schema@ in @morloc-runtime/stream/open.rs@).
-handleStorageType :: TVar -> Type -> Type
+handleStorageType :: TVar -> Type -> Maybe Type
 handleStorageType v a
-  | v == ostreamVar || v == istreamVar = AppT (VarT list) [TyA a]
-  | v == ifileVar                      = a
-  | otherwise                          = a
+  | v == ostreamVar || v == istreamVar = Just (AppT (VarT list) [TyA a])
+  | v == ifileVar                      = Just a
+  | otherwise                          = Nothing
 
 -- | 'TypeF' twin of 'handleStorageType'. Same rule, different type
 -- representation. The 'CVar' slot on the synthesised list 'FVar' is
 -- empty because the pool-side @makeSerialAST@ will resolve the
 -- concrete language binding via the alias chain.
-handleStorageTypeF :: TVar -> TypeF -> TypeF
+handleStorageTypeF :: TVar -> TypeF -> Maybe TypeF
 handleStorageTypeF v a
   | v == ostreamVar || v == istreamVar =
-      AppF (VarF (FV list (CV ""))) [TyA a]
-  | v == ifileVar = a
-  | otherwise     = a
+      Just (AppF (VarF (FV list (CV ""))) [TyA a])
+  | v == ifileVar = Just a
+  | otherwise     = Nothing
 
 -- | Names for the PatternAccessible typeclass and its canonical string
 -- newtype. Instances of 'PatternAccessible w' provide

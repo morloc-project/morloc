@@ -1,0 +1,7 @@
+-- A header with no name is the module at the file's position (MOD-23).
+module (run)
+
+import .util (one)
+
+run :: Int
+run = one

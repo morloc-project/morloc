@@ -1,0 +1,12 @@
+--- cpp setLoop ---
+[1001,0]
+--- cpp setLoopFn ---
+[1001,0]
+--- cpp setLoopRead ---
+[1100,0]
+--- rust setLoop ---
+[1001,0]
+--- rust setLoopFn ---
+[1001,0]
+--- rust setLoopRead ---
+[1100,0]

@@ -1,0 +1,42 @@
+--- cpp unitRead ---
+0
+--- cpp intRead ---
+3000
+--- cpp unitLet ---
+0
+--- cpp intLet ---
+3000
+--- cpp unitEnd ---
+0
+--- cpp intEnd ---
+3000
+--- cpp intTwice ---
+1006000
+--- cpp intHeld ---
+1006000
+--- cpp intList ---
+2006000
+--- cpp intShared ---
+2006000
+--- rust unitRead ---
+0
+--- rust intRead ---
+3000
+--- rust unitLet ---
+0
+--- rust intLet ---
+3000
+--- rust unitEnd ---
+0
+--- rust intEnd ---
+3000
+--- rust intTwice ---
+2006000
+--- rust intHeld ---
+2006000
+--- rust intList ---
+2006000
+--- rust intShared ---
+2006000
+--- cpp release takes ---
+9

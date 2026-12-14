@@ -1,0 +1,28 @@
+-- INTR-4: @schema of a newtype with a Packable instance is the
+-- schema of its packed form (CLS-20), in a pool and in the nexus, and is
+-- the schema the pool writes into a file of it.
+module main (schemaPy, schemaNexus, saveFoo, fileSchema)
+
+import root
+import root-py
+
+newtype Foo = [Int]
+type Py => Foo = "dict"
+
+instance Packable [Int] Foo where
+  source Py from "foo.py" ("pack_foo" as pack, "unpack_foo" as unpack)
+
+source Py from "foo.py" ("mk")
+mk :: Int -> Foo
+
+schemaPy :: Int -> Str
+schemaPy x = idpy (@schema (mk x))
+
+schemaNexus :: Int -> Str
+schemaNexus x = @schema (mk x)
+
+saveFoo :: Int -> <IO> (Try Str ())
+saveFoo x = @save 0 "foo.dat" (mk x)
+
+fileSchema :: <IO> (Try Str Str)
+fileSchema = @fschema "foo.dat"

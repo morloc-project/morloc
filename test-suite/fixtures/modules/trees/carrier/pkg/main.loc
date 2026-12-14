@@ -1,0 +1,4 @@
+module cpkg (c)
+
+c :: Int
+c = 1

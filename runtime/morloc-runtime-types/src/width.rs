@@ -104,7 +104,7 @@ pub unsafe fn write_int_slot(kind: SerialType, dest: *mut u8, v: i128) -> Option
         | SerialType::String | SerialType::Array | SerialType::Tuple | SerialType::Map
         | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur
         | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant
-        | SerialType::Enum => return None,
+        | SerialType::Enum | SerialType::Alphabet => return None,
     })
 }
 
@@ -124,6 +124,11 @@ pub fn enum_tag_error(tag: impl std::fmt::Display, keys: &[String]) -> MorlocErr
         keys.len(),
         keys.join(", ")
     ))
+}
+
+/// A byte that is not a symbol of its alphabet (WIRE-15).
+pub fn alphabet_symbol_error(b: u8) -> MorlocError {
+    MorlocError::Serialization(format!("byte 0x{b:02X} is not a symbol of its alphabet"))
 }
 
 /// The `f32` nearest to `v`, or an error when a finite `v` lies beyond the

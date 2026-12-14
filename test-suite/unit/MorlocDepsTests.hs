@@ -10,11 +10,13 @@ module MorlocDepsTests
 
 import Control.Exception (SomeException, try)
 import qualified Data.ByteString as BS
+import Data.List (isInfixOf)
 import qualified Data.Map.Strict as Map
 import qualified Data.Yaml as Yaml
 import qualified Morloc.Monad as MM
 import qualified System.Directory as SD
-import System.FilePath ((</>))
+import System.FilePath (takeDirectory, (</>))
+import Control.Monad (void)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit
 
@@ -24,7 +26,7 @@ import Morloc.Module
   , addPin
   , caseClash
   , hashEq
-  , loadModuleMetadata
+  , loadPackageMetadata
   , loadSnapshot
   , parseSnapshotLine
   , reconcileOverwrite
@@ -194,7 +196,7 @@ snapshotLineTests =
     isLeftJust _ = False
 
 -- ---------------------------------------------------------------------------
--- morloc-version gate integration (loadModuleMetadata, the make-time path)
+-- morloc-version gate integration (loadPackageMetadata, the make-time path)
 -- ---------------------------------------------------------------------------
 
 -- | Write a minimal module fixture (package.yaml + a placeholder main.loc) into
@@ -209,12 +211,12 @@ writeModuleFixture sub extra = do
   writeFile (dir </> "main.loc") "module gatemod ()\n"
   return (dir </> "main.loc")
 
--- | loadModuleMetadata reports the gate failure via `ioError`, which escapes the
+-- | loadPackageMetadata reports the gate failure via `ioError`, which escapes the
 -- MorlocMonad runner as an IO exception (not a Left); accept either an exception
 -- or a MorlocError Left as "rejected".
 loadRejects :: FilePath -> IO Bool
 loadRejects mainLoc = do
-  outcome <- try (runMM (loadModuleMetadata True mainLoc))
+  outcome <- try (runMM (void (loadPackageMetadata True (takeDirectory mainLoc))))
   return $ case (outcome :: Either SomeException (Either MorlocError ())) of
     Left _ -> True             -- ioError path
     Right (Left _) -> True     -- throwError path
@@ -223,7 +225,7 @@ loadRejects mainLoc = do
 moduleVersionGateTests :: TestTree
 moduleVersionGateTests =
   testGroup
-    "morloc-version gate (loadModuleMetadata integration)"
+    "morloc-version gate (loadPackageMetadata integration)"
     [ testCase "rejects a module whose morloc-version excludes the compiler" $ do
         mainLoc <- writeModuleFixture "reject" "morloc-version: \">=99.0\"\n"
         rejected <- loadRejects mainLoc
@@ -282,29 +284,15 @@ packageYamlParserTests =
           Right pm ->
             packageMorlocDependencies pm
               @?= [MorlocDep "root" "std" Nothing "1a2b3c4d5e6f7890abcdef1234567890abcdef12"]
-    , testCase "morloc-deps is read when the removed key is also present" $ do
-        let yamlText =
-              "name: foo\n\
-              \morloc-deps:\n\
-              \  - name: root\n\
-              \    git-hash: aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111\n\
-              \morloc-dependencies:\n\
-              \  - name: table\n\
-              \    git-hash: bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222\n"
-        case parsePackageYaml yamlText of
-          Left e -> assertFailure (show e)
-          Right pm ->
-            packageMorlocDependencies pm
-              @?= [MorlocDep "root" "std" Nothing "aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111"]
-    , testCase "the removed morloc-dependencies key is not read" $ do
+    , testCase "the removed morloc-dependencies key is refused" $ do
         let yamlText =
               "name: foo\n\
               \morloc-dependencies:\n\
               \  - name: root\n\
               \    git-hash: 1a2b3c4d5e6f7890abcdef1234567890abcdef12\n"
         case parsePackageYaml yamlText of
-          Left e -> assertFailure (show e)
-          Right pm -> packageMorlocDependencies pm @?= []
+          Left e -> assertBool ("names the key: " <> show e) ("morloc-dependencies" `isInfixOf` show e)
+          Right pm -> assertFailure ("accepted: " <> show (packageMorlocDependencies pm))
     , testCase "missing git-hash field is rejected" $ do
         let yamlText =
               "name: foo\n\

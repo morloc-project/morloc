@@ -1,0 +1,46 @@
+"aGk="
+"aGk="
+""
+"//79/A=="
+"aGk="
+"AQI="
+"AQI="
+"aGk="
+"AQIDBA=="
+{"packed":"AQID","plain":[1,2,3]}
+{"packed":"AQID","plain":[1,2,3]}
+{"label":"Bwg=","kids":[{"label":"Bw==","kids":[]}]}
+[[1],[2]]
+["aGk=","","AQID"]
+"aGk="
+""
+"AQID"
+["aGk=","AQ=="]
+3
+"aGk="
+"AQI="
+{"o":"AQI=","p":"Aw=="}
+{"o":null,"p":"Aw=="}
+[1,2]
+"AQI="
+[1,2]
+"AQI="
+"CQgH"
+pyBytes {"type":"string","contentEncoding":"base64"}
+cppBytes {"type":"string","contentEncoding":"base64"}
+maybeBytes {"type":["string","null"],"contentEncoding":"base64"}
+aliasBytes {"type":"string","contentEncoding":"base64"}
+effBytes {"type":"string","contentEncoding":"base64"}
+parsedBytes {"type":"string","contentEncoding":"base64"}
+fixedBytes {"type":"string","contentEncoding":"base64"}
+blob {"type":"object","properties":{"packed":{"type":"string","contentEncoding":"base64"},"plain":{"type":"array","items":{"type":"integer","minimum":0,"maximum":255}}},"required":["packed","plain"],"additionalProperties":false}
+cppBlob {"type":"object","properties":{"packed":{"type":"string","contentEncoding":"base64"},"plain":{"type":"array","items":{"type":"integer","minimum":0,"maximum":255}}},"required":["packed","plain"],"additionalProperties":false}
+tree {"type":"object","properties":{"label":{"type":"string","contentEncoding":"base64"},"kids":{"type":"array","items":{"$ref":"#r1_1"}}},"required":["label","kids"],"additionalProperties":false,"$anchor":"r1_1"}
+withBytes {"type":"array","items":{"type":"integer","minimum":0,"maximum":255}}
+listBytes {"type":"array","items":{"type":"array","items":{"type":"integer","minimum":0,"maximum":255}}}
+maybeAlias {"type":["string","null"],"contentEncoding":"base64"}
+optField {"type":"object","properties":{"o":{"type":["string","null"],"contentEncoding":"base64"},"p":{"type":"string","contentEncoding":"base64"}},"required":["p"],"additionalProperties":false}
+appliedBytes {"type":"string","contentEncoding":"base64"}
+streamBytes {"type":"array","items":{"type":"string","contentEncoding":"base64"}}
+streamParsed {"type":"array","items":{"type":"string","contentEncoding":"base64"}}
+{"packed":{"type":"string","contentEncoding":"base64"},"plain":{"type":"array","items":{"type":"integer","minimum":0,"maximum":255}}}

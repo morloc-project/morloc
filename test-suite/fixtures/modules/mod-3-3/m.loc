@@ -1,0 +1,3 @@
+module m (Tree)
+import tree-v1 (Leaf)
+data Tree = Node

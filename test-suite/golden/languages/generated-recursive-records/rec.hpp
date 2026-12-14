@@ -1,6 +1,6 @@
 #pragma once
-#include "mlc/types/_local/main.hpp"
-using namespace mlc::types::_local::main;
+#include "mlc/types/local/main.hpp"
+using namespace mlc::types::local::main;
 
 int sumChain(const Chain& c) { return c->val + (c->next ? sumChain(*c->next) : 0); }
 

@@ -1,1 +1,3 @@
 Source file not found: ./no-such-file.py
+cpp.loc:5:1: error:
+Source file not found: ./no-such-file.hpp

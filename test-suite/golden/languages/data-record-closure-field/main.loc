@@ -1,0 +1,54 @@
+-- A `data` type whose arm holds a record with a closure field taking the
+-- `data` type, crossing Rust, C++ and Python as a value, and as the result
+-- of a closure passed into Rust and C++; the record also crosses on its
+-- own. The record's marshalling reads the closure field's signature, which
+-- refers back to the `data` type, and is one whichever way it is reached.
+module main (runR, runC, runP, callInR, callInC, applyInR, bareR)
+
+import root-cpp
+import root-py
+import root-rust
+
+data Node = Node [Node] R
+record R = R { f :: Node -> Int }
+
+source Rust from "own.rs" ("size" as sizeR, "ident" as idR, "call" as callR, "apply" as applyR)
+source Cpp from "own.hpp" ("size" as sizeC, "ident" as idC, "call" as callC)
+source Py from "own.py" ("ident" as idA)
+
+sizeR :: Int -> Node -> Int
+idR :: a -> a
+sizeC :: Int -> Node -> Int
+idC :: a -> a
+idA :: a -> a
+callR :: (Int -> Node) -> Int -> Node
+applyR :: (Int -> Node) -> Int -> Int
+callC :: (Int -> Node) -> Int -> Node
+
+apply :: Node -> Int
+apply n = match n
+  | (Node _ r) = (.f r) n
+
+runR :: Int -> Int
+runR k = apply (idC (idR (idC (Node [Node [] {f = sizeR 0}] {f = sizeR k}))))
+
+runC :: Int -> Int
+runC k = apply (idR (idC (idR (Node [] {f = sizeC k}))))
+
+runP :: Int -> Int
+runP k = apply (idR (idA (idC (Node [] {f = sizeC k}))))
+
+callInR :: Int -> Int
+callInR k = apply (idC (callR (idC (\j -> Node [] {f = sizeC j})) k))
+
+callInC :: Int -> Int
+callInC k = apply (idR (callC (idR (\j -> Node [] {f = sizeR j})) k))
+
+applyInR :: Int -> Int
+applyInR k = applyR (idC (\j -> Node [] {f = sizeC j})) k
+
+bareR :: Int -> Int
+bareR k = (.f (idR (idC (idR (asR {f = sizeC k}))))) (Node [] {f = sizeR 0})
+
+asR :: R -> R
+asR r = r

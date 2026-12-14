@@ -19,13 +19,14 @@ module Morloc.CodeGenerator.Serialize
   ) where
 
 import Data.Foldable (toList)
-import Morloc.Data.Zip (zip3Same, zipExact, zipPrefix, zipSame, zipWithSameM)
+import Morloc.Data.Zip (zip3Same, zipExact, zipPrefix, zipSame)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Morloc.BaseTypes as BT
 import Morloc.CodeGenerator.ValueArgs (argKinds)
 import Morloc.CodeGenerator.Infer
 import Morloc.CodeGenerator.Namespace
+import Morloc.CodeGenerator.LetSyntax
 import qualified Morloc.CodeGenerator.Serial as Serial
 import qualified Morloc.Config as MC
 import Morloc.Data.Doc
@@ -143,7 +144,9 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
     -- from its home pool and is carried on as that packet; it is called
     -- where it can be.
     holds :: Int -> Type -> MorlocMonad Bool
-    holds ti ty = canHoldType (LR.registryIsCompiled reg (langName lang)) lang ti ty
+    holds ti ty = do
+      compiled <- MM.registeredLang LR.registryIsCompiled lang
+      canHoldType compiled lang ti ty
 
     contextArg ::
       Int ->
@@ -230,7 +233,7 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
         Serialized -> SerialLetS i <$> serialExpr m1 e1' <*> serialExpr m e2
         Unserialized -> do
           ne1 <- nativeExpr m1 e1'
-          NativeLetS i ne1 <$> serialExpr m e2
+          nativeLetS i ne1 <$> serialExpr m e2
     serialExpr _ (MonoLetVar t i) = do
       t' <- inferHeld t
       return $ LetVarS (Just t') i
@@ -303,7 +306,7 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
                 Serialized -> LoopSLet i <$> serialExpr m1 e1' <*> go e2
                 Unserialized -> do
                   ne1 <- nativeExpr m1 e1'
-                  LoopNLet i ne1 <$> go e2
+                  loopNLet i ne1 <$> go e2
         -- Any other leaf is a base case.
         go e = LoopBase <$> base e
 
@@ -339,7 +342,7 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
     ownManifold :: Int -> ManifoldForm (Or TypeS TypeF) TypeF -> MonoExpr -> MorlocMonad NativeExpr
     ownManifold m form' e = do
       ne <- nativeExpr m e
-      return . ManN $ NativeManifold m lang form' ne
+      return . ManN $ nativeManifold m lang form' ne
 
     nativeIfWith :: Int -> MonoExpr -> MonoExpr -> MonoExpr -> MorlocMonad NativeExpr
     nativeIfWith m cond thenE elseE = do
@@ -364,7 +367,7 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
       let ifType = case (thenNe, elseNe) of
             (NullN _, _) -> typeFof elseNe
             _ -> typeFof thenNe
-      return $ IfN ifType condNe thenNe elseNe
+      return $ ifN ifType condNe thenNe elseNe
 
     -- CPP-9: under --unsafe-skip-enum-check and outside --debug, a C++
     -- cascade that tests an enum variable against every constructor of its
@@ -385,7 +388,7 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
 
     -- The subject's type and the constructors tested, of a cascade of tag
     -- tests of one variable that ends in IntrNoMatch.
-    tagChain e0 = go Nothing [] e0
+    tagChain = go Nothing []
       where
         go subj acc (IfN _ (IntrinsicN _ IntrTagTest _ [s, StrN _ n]) _ rest)
           | Just j <- varOf s, maybe True ((== j) . fst) subj =
@@ -396,11 +399,11 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
         varOf (BndVarN _ j _) = Just (True, j)
         varOf _ = Nothing
 
-    typeCtors (EnumF _ _ cs) = cs
+    typeCtors (EnumF _ _ cs) = armNames cs
     typeCtors _ = []
 
     dropLastTest (IfN _ _ t (IntrinsicN _ IntrNoMatch _ _)) = t
-    dropLastTest (IfN ty c t rest) = IfN ty c t (dropLastTest rest)
+    dropLastTest (IfNC ty cm c t rest) = IfNC ty cm c t (dropLastTest rest)
     dropLastTest e = e
 
     nativeExpr ::
@@ -468,8 +471,8 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
       fresh <- mapM (const MM.getCounter) ids
       let rename b (i, i') = renameSlot i i' (trimap (renameNE i i') (renameSE i i') (renameNE i i') b)
           body1 = foldl rename body0 (zipSame ids fresh)
-          starts = [(i', BndVarN tf i KeptRead) | (i, i', tf) <- zip3Same ids fresh carried]
-      return (LoopN t' starts body1)
+          starts = [(i', bndVarN tf i KeptRead) | (i, i', tf) <- zip3Same ids fresh carried]
+      return (loopN t' starts body1)
     nativeExpr _ (MonoLoopContinue {}) = error "morloc bug: MonoLoopContinue in native position"
     nativeExpr m (MonoLet i e1 e2) =
       let (m1, e1') = unwrapLetDef m e1
@@ -480,8 +483,8 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
             Unserialized -> do
               ne1 <- nativeExpr m1 e1'
               ne2 <- nativeExpr m e2
-              return $ NativeLetN i ne1 ne2
-    nativeExpr _ (MonoLetVar t i) = LetVarN <$> inferType t <*> pure i <*> pure KeptRead
+              return $ nativeLetN i ne1 ne2
+    nativeExpr _ (MonoLetVar t i) = letVarN <$> inferType t <*> pure i <*> pure KeptRead
     nativeExpr m (MonoReturn e) = ReturnN <$> nativeExpr m e
     -- Recursive call. The Express-time 'crossLang' mark was decided relative to
     -- the recursion's TEXTUAL parent pool, but segmentation can relocate a
@@ -573,9 +576,9 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
     nativeExpr _ (MonoBndVar (A _) _) = error "MonoBndVar must have a type if used in native context"
     nativeExpr _ (MonoBndVar (B _) i) =
       case Map.lookup i typemap of
-        (Just (Right t)) -> BndVarN <$> inferType t <*> pure i <*> pure KeptRead
+        (Just (Right t)) -> bndVarN <$> inferType t <*> pure i <*> pure KeptRead
         _ -> error "No type found"
-    nativeExpr _ (MonoBndVar (C t) i) = BndVarN <$> inferType t <*> pure i <*> pure KeptRead
+    nativeExpr _ (MonoBndVar (C t) i) = bndVarN <$> inferType t <*> pure i <*> pure KeptRead
     -- Resolve the head FVar via the FULL applied type so that
     -- parametrised typedefs (e.g. R's @type Vector n Bool = "logical"@
     -- vs @type Vector n a = "list"@) pick the rule that matches the
@@ -596,9 +599,9 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
         then return lit
         else do
           ast <- Serial.makeSerialAST m lang fullTf
-          return $ case ast of
-            SerialList _ _ e | scalarElement e -> builtLiteral ast fullTf lit
-            _ -> lit
+          case ast of
+            SerialList _ _ _ e | scalarElement e -> builtLiteral m ast fullTf lit
+            _ -> return lit
     nativeExpr m (MonoTuple v rs) =
       TupleN
         <$> inferVar v
@@ -625,8 +628,9 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
           -- reads the digits
           let digits = StrN <$> inferVar (Idx vIdx BT.str) <*> pure (T.pack (show x))
           case ast of
-            SerialInt64 _ -> builtLiteral ast tf <$> digits
-            SerialUInt64 _ -> builtLiteral ast tf <$> digits
+            SerialPrim _ PI64 -> digits >>= builtLiteral m ast tf
+            SerialPrim _ PU64 -> digits >>= builtLiteral m ast tf
+            SerialPrim _ PUInt -> digits >>= builtLiteral m ast tf
             _ -> IntN <$> inferVar v <*> pure x
     nativeExpr _ (MonoStr v x) = StrN <$> inferVar v <*> pure x
     -- The complete type comes from the declaration, not from the arm being
@@ -670,10 +674,11 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
       ast <- Serial.makeSerialAST m lang tf
       sch <- Serial.schemaOfHeld m lang ast
       entries <- MM.gets stateNativeRecEntries
+      native <- holdsNatively ast
       let staysHere = maybe False (not . handleCrosses entries) (gatherHandles f)
       return $ case () of
-        _ | Serial.isSerializable ast && holdsNatively sch && staysHere -> IntrinsicN tf IntrGatherNative (Just sch) [f']
-          | Serial.isSerializable ast -> IntrinsicN tf IntrGather (Just sch) [f']
+        _ | Serial.isSerializable ast && native && staysHere -> IntrinsicN tf IntrGatherNative (SlotSchema sch) [f']
+          | Serial.isSerializable ast -> IntrinsicN tf IntrGather (SlotSchema sch) [f']
           | otherwise -> WireToNativeN tf ast IntrGather sch [f']
     nativeExpr m (MonoIntrinsic t@(Idx tidx _) IntrGatherPut [h, v]) = do
       tf <- inferType t
@@ -683,15 +688,16 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
       Serial.checkWriteDataType tidx IntrGatherPut (Serial.containsFunF vtf) (pretty (renderTypeFName vtf))
       ast <- Serial.makeSerialAST m lang vtf
       sch <- Serial.schemaOfHeld m lang ast
-      if Serial.isSerializable ast && holdsNatively sch
-        then return $ IntrinsicN tf IntrGatherPutNative (Just sch) [h', v']
+      native <- holdsNatively ast
+      if Serial.isSerializable ast && native
+        then return $ IntrinsicN tf IntrGatherPutNative (SlotSchema sch) [h', v']
         else do
           wire <- packDataArg m v'
           case wire of
             [w] -> do
               wast <- Serial.makeSerialAST m lang (typeFof w)
               wsch <- Serial.schemaOfHeld m lang wast
-              return $ IntrinsicN tf IntrGatherPut (Just wsch) [h', w]
+              return $ IntrinsicN tf IntrGatherPut (SlotSchema wsch) [h', w]
             _ -> MM.throwCompilerBugAt tidx "@gatherput: the batch did not pack to one value"
     -- FOLD-9: a fold in a forking pool whose handle crosses pools steps its
     -- batches from a temp-file stream; every other fold holds its slots here.
@@ -704,14 +710,15 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
       msch <- batchSchema m ltf
       entries <- MM.gets stateNativeRecEntries
       let crosses = maybe True (handleCrosses entries) (gatherHandles f)
-      if LR.registryForkWorkers reg (langName lang) && crosses
+      forks <- MM.registeredLang LR.registryForkWorkers lang
+      if forks && crosses
         then case msch of
-          Just sch -> return $ IntrinsicN tf IntrFoldFile (Just sch) es
+          Just sch -> return $ IntrinsicN tf IntrFoldFile (SlotSchema sch) es
           Nothing ->
             MM.throwSourcedError tidx $
               "A" <+> pretty (langName lang) <+> "fold fed from another pool keeps its batches in a file,"
                 <+> "but its batch type" <+> squotes (pretty (renderTypeFName ltf)) <+> "has no wire form here."
-        else return $ IntrinsicN tf IntrFold msch es
+        else return $ IntrinsicN tf IntrFold (maybe NoSlot SlotSchema msch) es
     -- SIDE-10: a batch with no wire form here carries no schema.
     nativeExpr m (MonoIntrinsic t@(Idx tidx _) IntrFoldPut [s', h, c]) = do
       tf <- inferType t
@@ -721,7 +728,7 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
           let ctf = typeFof c'
           Serial.checkWriteDataType tidx IntrFoldPut (Serial.containsFunF ctf) (pretty (renderTypeFName ctf))
           msch <- batchSchema m ctf
-          return $ IntrinsicN tf IntrFoldPut msch es
+          return $ IntrinsicN tf IntrFoldPut (maybe NoSlot SlotSchema msch) es
         _ -> MM.throwCompilerBugAt tidx "@foldput expects 3 args"
     -- Runtime intrinsics (save/load, streams, @try, ...). The C functions
     -- are eager; an intrinsic declared with a suspension result reaches
@@ -738,6 +745,8 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
           when (intr `elem` [IntrLoad, IntrRead, IntrUnpack, IntrNext, IntrOpen, IntrStdin]) $
             Serial.checkReadDataType tidx intr gt
           tf <- inferType t
+          when (intr `elem` [IntrLoad, IntrRead, IntrUnpack, IntrNext, IntrOpen, IntrStdin]) $
+            Serial.makeSerialAST m lang tf >>= Serial.checkReadDataAST tidx intr (pretty gt)
           esBase <- mapM (nativeExpr m) es
           let writeCheck d =
                 let dtf = typeFof d
@@ -779,8 +788,8 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
               return $ if Serial.isSerializable ast then Nothing else Just ast
             _ -> return mAst
           packed <- case (mAst', msch) of
-                (Just ast, Just sch) -> return $ WireToNativeN payloadTf ast intr sch es''
-                (Just _, Nothing) | intr == IntrReplay -> MM.throwCompilerBug $
+                (Just ast, SlotSchema sch) -> return $ WireToNativeN payloadTf ast intr sch es''
+                (Just _, _) | intr == IntrReplay -> MM.throwCompilerBug $
                   "@" <> pretty (intrinsicName intr) <+> "needs a packer but has no schema"
                 _ -> return $ IntrinsicN (if intr == IntrTry then innerTf else payloadTf) intr msch es''
           -- Reuse @try rather than a bespoke wrap: converting a raised
@@ -790,7 +799,7 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
           -- packer that raises is caught like any other failure.
           let wrapped
                 | isFallible =
-                    IntrinsicN innerTf IntrTry Nothing [thunkifyForTry packed]
+                    IntrinsicN innerTf IntrTry NoSlot [thunkifyForTry packed]
                 | otherwise = packed
           return wrapped
     nativeExpr m (MonoIntrinsic t@(Idx tidx _) intr es) = do
@@ -805,35 +814,22 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
       msch <- intrinsicSchema m intr tf es''
       mAst <- resultSerialAst m intr tf
       return $ case (mAst, msch) of
-        (Just ast, Just sch) -> WireToNativeN tf ast intr sch es''
+        (Just ast, SlotSchema sch) -> WireToNativeN tf ast intr sch es''
         _ -> IntrinsicN tf intr msch es''
 
     -- An R literal takes the form the R decoder gives its type (NATIVE-9):
     -- the runtime builder decides it from the schema, as the decoder does.
-    -- A list of scalars and an I64/U64 scalar go through it; R's own literal
+    -- A list of scalars and an I64/U64/UInt scalar go through it; R's own literal
     -- syntax already gives the decoder's form for other scalars and for
     -- lists of compound values (an R list), which spec-native-9-2 checks.
-    builtLiteral :: SerialAST -> TypeF -> NativeExpr -> NativeExpr
-    builtLiteral ast tf lit =
-      IntrinsicN tf IntrConform (Just (render (Serial.serialAstToSchema ast))) [lit]
+    builtLiteral :: Int -> SerialAST -> TypeF -> NativeExpr -> MorlocMonad NativeExpr
+    builtLiteral m ast tf lit = do
+      ws <- either MM.throwError return (Serial.wireSchema m ast)
+      return (IntrinsicN tf IntrConform (SlotSchema ws) [lit])
 
     scalarElement :: SerialAST -> Bool
     scalarElement e = case e of
-      SerialReal _ -> True
-      SerialFloat32 _ -> True
-      SerialFloat64 _ -> True
-      SerialInt _ -> True
-      SerialInt8 _ -> True
-      SerialInt16 _ -> True
-      SerialInt32 _ -> True
-      SerialInt64 _ -> True
-      SerialUInt _ -> True
-      SerialUInt8 _ -> True
-      SerialUInt16 _ -> True
-      SerialUInt32 _ -> True
-      SerialUInt64 _ -> True
-      SerialBool _ -> True
-      SerialString _ -> True
+      SerialPrim {} -> True
       SerialEnum {} -> True
       _ -> False
 
@@ -956,13 +952,17 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
     -- C++ and Rust hold a gather's batches by their static types; Python
     -- in a plain list, each batch given @load's form as it is put (NATIVE-9),
     -- so not a list whose own form is hinted (a numpy array).
-    holdsNatively :: Text -> Bool
-    holdsNatively sch = case langName lang of
-      "py" -> any (`T.isPrefixOf` sch) ["a", "<list>a"]
-      l -> l `elem` ["cpp", "rust"]
+    holdsNatively :: SerialAST -> MorlocMonad Bool
+    holdsNatively ast = case langName lang of
+      "py" -> do
+        form <- either MM.throwError return (Serial.schemaRootForm ast)
+        return $ case form of
+          (h, True) -> h `elem` ["", "<list>"]
+          _ -> False
+      l -> return (l `elem` ["cpp", "rust"])
 
     -- The schema of a batch with a wire form; Nothing for one without.
-    batchSchema :: Int -> TypeF -> MorlocMonad (Maybe Text)
+    batchSchema :: Int -> TypeF -> MorlocMonad (Maybe WireSchema)
     batchSchema m btf = do
       ast <- Serial.makeSerialAST m lang btf
       if Serial.isSerializable ast
@@ -970,44 +970,42 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
         else return Nothing
 
     -- Compute the schema string for runtime intrinsics
-    intrinsicSchema :: Int -> Intrinsic -> TypeF -> [NativeExpr] -> MorlocMonad (Maybe Text)
+    intrinsicSchema :: Int -> Intrinsic -> TypeF -> [NativeExpr] -> MorlocMonad IntrSlot
     -- @save's data is the third positional arg (after the level and path).
     intrinsicSchema m IntrSave _ (_levelArg : _pathArg : dataArg : _) = do
       ast <- Serial.makeSerialAST m lang (typeFof dataArg)
-      Just <$> Serial.schemaOfHeld m lang ast
+      SlotSchema <$> Serial.schemaOfHeld m lang ast
     -- @savej's data is the second positional arg (after the path).
     intrinsicSchema m intr _ (_pathArg : dataArg : _)
       | intr == IntrSaveJ = do
           ast <- Serial.makeSerialAST m lang (typeFof dataArg)
-          Just <$> Serial.schemaOfHeld m lang ast
+          SlotSchema <$> Serial.schemaOfHeld m lang ast
     intrinsicSchema m intr _ (dataArg:_)
-      | intr `elem` [IntrHash, IntrShow, IntrSchema, IntrEq, IntrLe] = do
+      | intr `elem` [IntrHash, IntrShow, IntrEq, IntrLe] = do
           ast <- Serial.makeSerialAST m lang (typeFof dataArg)
-          Just <$> Serial.schemaOfHeld m lang ast
-    intrinsicSchema _ IntrTypeof _ (dataArg:_) =
-      -- @typeof yields the user-facing type name as a compile-time constant
-      -- string. The string is stored in the Intrinsic node's schema slot and
-      -- emitted as a literal by the translator; the argument is erased.
-      return . Just $ renderTypeFName (typeFof dataArg)
+          SlotSchema <$> Serial.schemaOfHeld m lang ast
+    intrinsicSchema m intr _ _
+      | intr `elem` [IntrSchema, IntrTypeof, IntrVersion, IntrCompiled, IntrLang] =
+          MM.throwCompilerBugAt m (pretty (intrinsicName intr) <+> "reached a pool; it is a string literal by now")
     intrinsicSchema m IntrLoad tf _ = do
       -- For @load, the result type is Try Str a; the schema is for a.
       let dataType = stripTryF tf
       ast <- Serial.makeSerialAST m lang dataType
-      Just <$> Serial.schemaOfHeld m lang ast
+      SlotSchema <$> Serial.schemaOfHeld m lang ast
     intrinsicSchema m IntrRead tf _ = do
       -- For @read, the result type is Try Str a; the schema is for a.
       let dataType = stripTryF tf
       ast <- Serial.makeSerialAST m lang dataType
-      Just <$> Serial.schemaOfHeld m lang ast
+      SlotSchema <$> Serial.schemaOfHeld m lang ast
     -- @unpack's result is the decoded value itself, which may be any type,
     -- a user Try included, so nothing is stripped.
     intrinsicSchema m IntrUnpack tf _ = do
       ast <- Serial.makeSerialAST m lang tf
-      Just <$> Serial.schemaOfHeld m lang ast
+      SlotSchema <$> Serial.schemaOfHeld m lang ast
     -- @conform gives a literal the form the decoder gives this type.
     intrinsicSchema m IntrConform tf _ = do
       ast <- Serial.makeSerialAST m lang tf
-      Just <$> Serial.schemaOfHeld m lang ast
+      SlotSchema <$> Serial.schemaOfHeld m lang ast
     intrinsicSchema m IntrIFileWalk tf _ = do
       -- The schema describes the result type the walker materializes
       -- (the per-language wrapper deserializes the voidstar via
@@ -1016,68 +1014,69 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
       -- Either way, the result type carries the right shape.
       let dataType = stripTryF tf
       ast <- Serial.makeSerialAST m lang dataType
-      Just <$> Serial.schemaOfHeld m lang ast
+      SlotSchema <$> Serial.schemaOfHeld m lang ast
     intrinsicSchema m IntrNext tf _ = do
       -- @next yields the sub-packet as `[a]`; the list type is serialised so
       -- the per-language from_voidstar call materialises it correctly.
       let dataType = stripTryF tf
       ast <- Serial.makeSerialAST m lang dataType
-      Just <$> Serial.schemaOfHeld m lang ast
+      SlotSchema <$> Serial.schemaOfHeld m lang ast
     -- @replay reads the stream a sub-packet at a time, each as the list its
     -- storage schema describes.
     intrinsicSchema m IntrReplay _ (handleArg : _)
       | Just (v, a) <- unwrapHandleHead (typeFof handleArg) =
-          Just <$> renderStorageSchema m v a
+          SlotSchema <$> renderStorageSchema m v a
     -- @channel carries the storage schema of the stream it returns.
     intrinsicSchema m IntrChannel tf _
       | Just (v, a) <- unwrapHandleHead (stripTryF tf) =
-          Just <$> renderStorageSchema m v a
+          SlotSchema <$> renderStorageSchema m v a
     -- @spawn hands its producer the channel as that producer's OStream
     -- argument, encoded with the schema the producer decodes it by.
     intrinsicSchema m IntrSpawn _ [_, fnArg]
       | FunF [ostreamT] _ <- typeFof fnArg = do
           ast <- Serial.makeSerialAST m lang ostreamT
-          Just <$> Serial.schemaOfHeld m lang ast
+          SlotSchema <$> Serial.schemaOfHeld m lang ast
     intrinsicSchema m IntrStreamLayout tf _ = do
       -- @streamLayout yields `[(U64,U64,U64)]`; the list-of-triple type is
       -- serialised so the per-language from_voidstar call materialises it
       -- (an ordinary composite, as for @next).
       let dataType = stripTryF tf
       ast <- Serial.makeSerialAST m lang dataType
-      Just <$> Serial.schemaOfHeld m lang ast
+      SlotSchema <$> Serial.schemaOfHeld m lang ast
     -- @write's data arg (at index 2, after level Int and handle) carries `[a]`;
     -- schema describes that list type so to_voidstar produces the right
     -- voidstar layout for the runtime's flatten_to_buffer.
     intrinsicSchema m intr _ (_levelArg : _handleArg : dataArg : _)
       | isWrite intr = do
           ast <- Serial.makeSerialAST m lang (typeFof dataArg)
-          Just <$> Serial.schemaOfHeld m lang ast
+          SlotSchema <$> Serial.schemaOfHeld m lang ast
     -- @open names what the file stores: an OStream writes it into the
     -- header, and an IFile or IStream checks the file against it.
     intrinsicSchema m IntrOpen tf _ = case unwrapHandleHead tf of
-      Just (v, a) -> Just <$> renderStorageSchema m v a
-      Nothing -> return Nothing
+      Just (v, a) -> SlotSchema <$> renderStorageSchema m v a
+      Nothing -> return NoSlot
     intrinsicSchema m IntrAppend tf _ = case unwrapHandleHead tf of
-      Just (v, a) -> Just <$> renderStorageSchema m v a
-      Nothing     -> return Nothing
+      Just (v, a) -> SlotSchema <$> renderStorageSchema m v a
+      Nothing     -> return NoSlot
     intrinsicSchema m intr tf _
       | intr `elem` [IntrStdin, IntrStdout, IntrStderr] =
           case unwrapHandleHead tf of
-            Just (v, a) -> Just <$> renderStorageSchema m v a
-            Nothing     -> return Nothing
+            Just (v, a) -> SlotSchema <$> renderStorageSchema m v a
+            Nothing     -> return NoSlot
     -- @close on a Str path (not a handle) is a registered-temp-file unlink.
     -- Mark it so the translator emits mlc_unlink_tmp; handle closes carry no
     -- schema and fall through to the generic close.
     intrinsicSchema _ IntrClose _ (argNE : _)
-      | isStrHead (typeFof argNE) = return (Just BT.closeTmpUnlinkMarker)
+      | isStrHead (typeFof argNE) = return SlotCloseTmp
       where
         isStrHead (VarF (FV v _)) = v == BT.str
         isStrHead _ = False
-    intrinsicSchema _ _ _ _ = return Nothing
+    intrinsicSchema _ _ _ _ = return NoSlot
 
-    renderStorageSchema :: Int -> TVar -> TypeF -> MorlocMonad Text
+    renderStorageSchema :: Int -> TVar -> TypeF -> MorlocMonad WireSchema
     renderStorageSchema m v a = do
-      ast <- Serial.makeSerialAST m lang (BT.handleStorageTypeF v a)
+      stored <- maybe (MM.throwCompilerBugAt m ("not a handle type:" <+> pretty v)) return (BT.handleStorageTypeF v a)
+      ast <- Serial.makeSerialAST m lang stored
       Serial.schemaOfHeld m lang ast
 
     -- The payload of a Try's Ok arm, or the type unchanged when it is not
@@ -1366,14 +1365,14 @@ instance IsSerializable SerialExpr where
     DebugWrapS t m args (SerialLetS i se inner)
   serialLet i se body = SerialLetS i se body
   nativeLet i ne (CacheBodyS t resSa lbl m args inner) =
-    CacheBodyS t resSa lbl m args (NativeLetS i ne inner)
+    CacheBodyS t resSa lbl m args (nativeLetS i ne inner)
   nativeLet i ne (DebugWrapS t m args inner) =
-    DebugWrapS t m args (NativeLetS i ne inner)
-  nativeLet i ne body = NativeLetS i ne body
+    DebugWrapS t m args (nativeLetS i ne inner)
+  nativeLet i ne body = nativeLetS i ne body
 
 instance IsSerializable NativeExpr where
   serialLet = SerialLetN
-  nativeLet = NativeLetN
+  nativeLet = nativeLetN
 
 type D a = (Map.Map Int Request, a)
 
@@ -1450,7 +1449,7 @@ wireSerial lang sm0@(SerialManifold m0 _ _ _ _) = foldSerialManifoldM fm sm0 |>>
         isFunF _ = False
 
     wireNativeManifold :: NativeManifold_ (D NativeExpr) -> MorlocMonad (D NativeManifold)
-    wireNativeManifold (NativeManifold_ m _ form (req, e)) = do
+    wireNativeManifold (NativeManifold_ m _ _ form (req, e)) = do
       -- A closure captures values, never packets: a capture is part of the
       -- closure's wire form (reified with it, handed back to its body by the
       -- home pool's dispatch), and only a native value has one. A recursion's
@@ -1462,7 +1461,7 @@ wireSerial lang sm0@(SerialManifold m0 _ _ _ _) = foldSerialManifoldM fm sm0 |>>
           form' = afirst (specialize req) form0
           req' = Map.map fst (manifoldToMap form')
       e' <- letWrap m form' req e
-      return (req', NativeManifold m lang form' e')
+      return (req', nativeManifold m lang form' e')
       where
         nativeCapture (LR _ t) = R t
         nativeCapture (L (SerialS t)) = R t
@@ -1485,28 +1484,28 @@ wireSerial lang sm0@(SerialManifold m0 _ _ _ _) = foldSerialManifoldM fm sm0 |>>
       let req' = Map.unionWith (<>) req1 req2
       e' <- case Map.lookup i req2 of
         (Just NativeContent) -> case typeSof se1 of
-          (SerialS tf) -> NativeLetS i <$> naturalizeN "a" m0 lang tf se1 <*> pure se2
-          (FunctionS _ (SerialS tf)) -> NativeLetS i <$> naturalizeN "a" m0 lang tf se1 <*> pure se2
+          (SerialS tf) -> nativeLetS i <$> naturalizeN "a" m0 lang tf se1 <*> pure se2
+          (FunctionS _ (SerialS tf)) -> nativeLetS i <$> naturalizeN "a" m0 lang tf se1 <*> pure se2
           _ -> error "Unuseable let definition"
         (Just NativeAndSerialContent) -> case typeSof se1 of
           (SerialS tf) -> do
             ne1 <- naturalizeN "a" m0 lang tf (LetVarS (Just tf) i)
-            return $ SerialLetS i se1 (NativeLetS i ne1 se2)
+            return $ SerialLetS i se1 (nativeLetS i ne1 se2)
           (FunctionS _ (SerialS tf)) -> do
             ne1 <- naturalizeN "a" m0 lang tf (LetVarS (Just tf) i)
-            return $ SerialLetS i se1 (NativeLetS i ne1 se2)
+            return $ SerialLetS i se1 (nativeLetS i ne1 se2)
           _ -> error "Unuseable let definition"
         _ -> return $ SerialLetS i se1 se2
       return (req', e')
-    wireSerialExpr (NativeLetS_ i (req1, ne1) (req2, se2)) = do
+    wireSerialExpr (NativeLetS_ i _ (req1, ne1) (req2, se2)) = do
       let req' = Map.unionWith (<>) req1 req2
       e' <- case Map.lookup i req2 of
         (Just SerialContent) -> SerialLetS i <$> serializeS "b" m0 (typeFof ne1) ne1 <*> pure se2
         (Just NativeAndSerialContent) -> do
           let tf = typeFof ne1
-          sv <- serializeS "b" m0 tf (LetVarN tf i KeptRead)
-          return $ NativeLetS i ne1 (SerialLetS i sv se2)
-        _ -> return $ NativeLetS i ne1 se2
+          sv <- serializeS "b" m0 tf (letVarN tf i KeptRead)
+          return $ nativeLetS i ne1 (SerialLetS i sv se2)
+        _ -> return $ nativeLetS i ne1 se2
       return (req', e')
     -- Native-loop reconciliation. The default 'monoidSerialExpr' rebuilds a
     -- 'LoopS' body verbatim, skipping the serial<->native wiring the other cases
@@ -1561,7 +1560,7 @@ wireSerial lang sm0@(SerialManifold m0 _ _ _ _) = foldSerialManifoldM fm sm0 |>>
         foldlM
           ( \b i ->
               let tf = carriedTM Map.! i
-               in (\se -> LoopSLet i se b) <$> serializeS "loop-reserialize" m0 tf (BndVarN tf i KeptRead)
+               in (\se -> LoopSLet i se b) <$> serializeS "loop-reserialize" m0 tf (bndVarN tf i KeptRead)
           )
           body'
           serialUsed
@@ -1603,18 +1602,18 @@ wireSerial lang sm0@(SerialManifold m0 _ _ _ _) = foldSerialManifoldM fm sm0 |>>
             (Just SerialContent) | not (isFunF (typeFof ne)) ->
               (\se -> LoopSLet i se b') <$> serializeS "loop-nat-to-ser" m0 (typeFof ne) ne
             (Just NativeAndSerialContent) | not (isFunF (typeFof ne)) -> do
-              sv <- serializeS "loop-nat-to-ser" m0 (typeFof ne) (LetVarN (typeFof ne) i KeptRead)
-              return (LoopNLet i ne (LoopSLet i sv b'))
-            _ -> return (LoopNLet i ne b')
+              sv <- serializeS "loop-nat-to-ser" m0 (typeFof ne) (letVarN (typeFof ne) i KeptRead)
+              return (loopNLet i ne (LoopSLet i sv b'))
+            _ -> return (loopNLet i ne b')
           return (Map.unionWith (<>) rn rb, leaf)
         wireLoopBody (LoopSLet i (rs, se) b) = do
           (rb, b') <- wireLoopBody b
           leaf <- case (Map.lookup i rb, serialInner (typeSof se)) of
             (Just NativeContent, Just tf) ->
-              (\ne1 -> LoopNLet i ne1 b') <$> naturalizeN "loop-nat" m0 lang tf se
+              (\ne1 -> loopNLet i ne1 b') <$> naturalizeN "loop-nat" m0 lang tf se
             (Just NativeAndSerialContent, Just tf) -> do
               ne1 <- naturalizeN "loop-nat" m0 lang tf (LetVarS (Just tf) i)
-              return (LoopSLet i se (LoopNLet i ne1 b'))
+              return (LoopSLet i se (loopNLet i ne1 b'))
             _ -> return (LoopSLet i se b')
           return (Map.unionWith (<>) rs rb, leaf)
         wireLoopBody (LoopBase (rb, x)) = return (rb, LoopBase x)
@@ -1624,8 +1623,8 @@ wireSerial lang sm0@(SerialManifold m0 _ _ _ _) = foldSerialManifoldM fm sm0 |>>
     wireNativeExpr ::
       NativeExpr_ (D NativeManifold) (D SerialExpr) (D NativeExpr) (D SerialArg) (D NativeArg) ->
       MorlocMonad (D NativeExpr)
-    wireNativeExpr (LetVarN_ t i r) = return (Map.singleton i NativeContent, LetVarN t i r)
-    wireNativeExpr (BndVarN_ t i r) = return (Map.singleton i NativeContent, BndVarN t i r)
+    wireNativeExpr (LetVarN_ t i r o) = return (Map.singleton i NativeContent, LetVarON t i r o)
+    wireNativeExpr (BndVarN_ t i r o) = return (Map.singleton i NativeContent, BndVarON t i r o)
     -- A function value applied through its index is a native use of that
     -- variable: a closure that arrived as a packet (a parameter of function
     -- type, reflected from another pool) must be deserialized before the
@@ -1638,38 +1637,38 @@ wireSerial lang sm0@(SerialManifold m0 _ _ _ _) = foldSerialManifoldM fm sm0 |>>
       let req' = Map.unionWith (<>) req1 req2
       e' <- case Map.lookup i req2 of
         (Just NativeContent) -> case typeSof se1 of
-          (SerialS tf) -> NativeLetN i <$> naturalizeN "a" m0 lang tf se1 <*> pure ne2
-          (FunctionS _ (SerialS tf)) -> NativeLetN i <$> naturalizeN "a" m0 lang tf se1 <*> pure ne2
+          (SerialS tf) -> nativeLetN i <$> naturalizeN "a" m0 lang tf se1 <*> pure ne2
+          (FunctionS _ (SerialS tf)) -> nativeLetN i <$> naturalizeN "a" m0 lang tf se1 <*> pure ne2
           _ -> error "Unuseable let definition"
         (Just NativeAndSerialContent) -> case typeSof se1 of
           (SerialS tf) -> do
             ne1 <- naturalizeN "a" m0 lang tf (LetVarS (Just tf) i)
-            return $ SerialLetN i se1 (NativeLetN i ne1 ne2)
+            return $ SerialLetN i se1 (nativeLetN i ne1 ne2)
           (FunctionS _ (SerialS tf)) -> do
             ne1 <- naturalizeN "a" m0 lang tf (LetVarS (Just tf) i)
-            return $ SerialLetN i se1 (NativeLetN i ne1 ne2)
+            return $ SerialLetN i se1 (nativeLetN i ne1 ne2)
           _ -> error "Unuseable let definition"
         _ -> return $ SerialLetN i se1 ne2
       return (req', e')
-    wireNativeExpr (NativeLetN_ i (req1, ne1) (req2, ne2)) = do
+    wireNativeExpr (NativeLetN_ i _ (req1, ne1) (req2, ne2)) = do
       let req' = Map.unionWith (<>) req1 req2
       e' <- case Map.lookup i req2 of
         (Just SerialContent) -> SerialLetN i <$> serializeS "b" m0 (typeFof ne1) ne1 <*> pure ne2
         (Just NativeAndSerialContent) -> do
           let tf = typeFof ne1
-          sv <- serializeS "b" m0 tf (LetVarN tf i KeptRead)
-          return $ NativeLetN i ne1 (SerialLetN i sv ne2)
-        _ -> return $ NativeLetN i ne1 ne2
+          sv <- serializeS "b" m0 tf (letVarN tf i KeptRead)
+          return $ nativeLetN i ne1 (SerialLetN i sv ne2)
+        _ -> return $ nativeLetN i ne1 ne2
       return (req', e')
     -- A native loop's carried locals are bound by the loop itself, so they
     -- leave the request map here; what the loop asks of the enclosing scope
     -- is what its initializers read.
-    wireNativeExpr (LoopN_ t starts body) = do
+    wireNativeExpr (LoopN_ t _ starts body) = do
       let fresh = map fst starts
       (mergedReq, body') <- wireLoop body
       let initReq = Map.unionsWith (<>) (map (fst . snd) starts)
           req' = Map.unionWith (<>) initReq (foldr Map.delete mergedReq fresh)
-      return (req', LoopN t (map (second snd) starts) body')
+      return (req', loopN t (map (second snd) starts) body')
     wireNativeExpr e = monoidNativeExpr defs e
 
     specialize :: Map.Map Int Request -> Int -> Or TypeS TypeF -> Or TypeS TypeF
@@ -1698,8 +1697,8 @@ wireSerial lang sm0@(SerialManifold m0 _ _ _ _) = foldSerialManifoldM fm sm0 |>>
 
         wrapAsNeeded :: (IsSerializable e) => e -> (Int, Request) -> MorlocMonad e
         wrapAsNeeded e (i, req) = case (req, Map.lookup i formMap) of
-          (SerialContent, Just (NativeContent, Just t)) -> serialLet i <$> serializeS "wan 1" m t (BndVarN t i KeptRead) <*> pure e
-          (NativeAndSerialContent, Just (NativeContent, Just t)) -> serialLet i <$> serializeS "wan 2" m t (BndVarN t i KeptRead) <*> pure e
+          (SerialContent, Just (NativeContent, Just t)) -> serialLet i <$> serializeS "wan 1" m t (bndVarN t i KeptRead) <*> pure e
+          (NativeAndSerialContent, Just (NativeContent, Just t)) -> serialLet i <$> serializeS "wan 2" m t (bndVarN t i KeptRead) <*> pure e
           (NativeContent, Just (SerialContent, Just t)) -> nativeLet i <$> naturalizeN "wan 3" m lang t (BndVarS (Just t) i) <*> pure e
           (NativeAndSerialContent, Just (SerialContent, Just t)) -> nativeLet i <$> naturalizeN "wan 4" m lang t (BndVarS (Just t) i) <*> pure e
           _ -> return e
@@ -1795,7 +1794,19 @@ refuseHostFunction m e = case e of
   MapOptionalN _ _ _ x -> refuseHostFunction m x
   IntrinsicN _ _ _ xs -> mapM_ (refuseHostFunction m) xs
   NativeToWireN _ _ x -> refuseHostFunction m x
-  _ -> return ()
+  ManN {} -> return ()
+  LoopN {} -> return ()
+  AppExeN {} -> return ()
+  PatN {} -> return ()
+  DeserializeN {} -> return ()
+  WireToNativeN {} -> return ()
+  ExeN {} -> return ()
+  LogN {} -> return ()
+  RealN {} -> return ()
+  IntN {} -> return ()
+  StrN {} -> return ()
+  EnumN {} -> return ()
+  NullN {} -> return ()
 
 refuseHostVar :: Int -> Int -> MorlocMonad ()
 refuseHostVar m i = do

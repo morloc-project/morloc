@@ -80,7 +80,7 @@ data GlueEntry e = GlueEntry
 data HostGlue = HostGlue
   { hgCode :: MDoc
   , hgHeader :: Path
-  , hgBindings :: [(EVar, SrcName)] -- ^ srcAlias -> generated glue function name
+  , hgBindings :: [(Source, SrcName)] -- ^ guest source -> generated glue function name
   }
 
 -- | The host-to-guest interface, parameterized by the guest's parsed-entry type

@@ -1,0 +1,20 @@
+-- A list literal at a newtype whose Packable instances overlap with neither
+-- more specific is refused, naming the ambiguity.
+module main (mapSize)
+
+import root-py
+
+newtype MyMap a b = [(a, b)]
+type Py => (MyMap a b) = "dict" a b
+
+instance Packable (List (Tuple2 Str b)) (MyMap Str b) where
+  source Py from "main.py" ("pack_mymap" as pack, "unpack_mymap" as unpack)
+
+instance Packable (List (Tuple2 a Int)) (MyMap a Int) where
+  source Py from "main.py" ("pack_mymap" as pack, "unpack_mymap" as unpack)
+
+source Py from "main.py" ("size_map" as sizeMap)
+sizeMap :: MyMap Str Int -> Int
+
+mapSize :: Int
+mapSize = sizeMap [("a", 1), ("b", 2), ("c", 3)]

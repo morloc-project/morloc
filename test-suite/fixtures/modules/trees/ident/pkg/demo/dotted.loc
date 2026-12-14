@@ -1,0 +1,4 @@
+module other.thing (run)
+
+run :: Int
+run = 1

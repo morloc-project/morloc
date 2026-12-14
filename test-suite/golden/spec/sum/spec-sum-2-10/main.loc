@@ -1,0 +1,67 @@
+-- SUM-2, SUM-6: constructor names shared by several types, across modules
+-- and through every pool language.
+--
+-- `T` is a constructor of three types: two imported from one module, one
+-- from another (also reachable under a namespace). `Dot` is shared by two
+-- local types, one of whose constructors carries a field. Each use takes
+-- its type from its definition's signature or from unification, and each
+-- value crosses a pool built for its own type.
+
+module main (comp, flipCpp, flagR, dotPy, crossRust, both, qualified, firstOf, tagged, Cross)
+
+import root-py
+import root-cpp
+import root-r
+import root-rust
+import .types (DNA, Boolean)
+import .flags (Flag)
+import .flags as Fl
+
+data Shape = Circle Real | Dot
+data Mark = Dot | Cross Int
+
+source Py from "ident.py" ("ident" as pyId)
+source Cpp from "ident.hpp" ("ident" as cppId)
+source R from "ident.R" ("ident" as rId)
+source Rust from "ident.rs" ("ident" as rustId)
+
+pyId :: a -> a
+cppId :: a -> a
+rId :: a -> a
+rustId :: a -> a
+
+comp :: DNA -> DNA
+comp | A = pyId T
+     | T = pyId A
+     | C = pyId G
+     | G = pyId C
+
+flipCpp :: Boolean -> Boolean
+flipCpp | T = cppId F
+        | F = cppId T
+
+flagR :: Flag -> Str
+flagR x = rId (match x | T = "on" | Off = "off")
+
+dotPy :: Shape
+dotPy = pyId Dot
+
+crossRust :: Int -> [Mark]
+crossRust n = rustId [Dot, Cross n]
+
+-- the first element fixes nothing; the second fixes the list's type
+both :: DNA -> [DNA]
+both x = [T, x]
+
+qualified :: Flag
+qualified = Fl.T
+
+firstOf :: [Mark] -> Int
+firstOf | [Dot, _] = 0
+        | [(Cross n), _] = n
+        | _ = 0 - 1
+
+-- an annotated shared name beside a class method, whose instances are
+-- checked while the name is still open
+tagged :: Int -> (DNA, Str)
+tagged n = ((T :: DNA), show n)

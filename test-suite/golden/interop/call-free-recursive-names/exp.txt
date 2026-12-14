@@ -1,0 +1,15 @@
+alias &11m21vj4kidsa^11
+newtyped &11m21vj4kidsa^11
+aliasOfAlias &11a^11
+aliasOfApplied &11t2j?^11
+nested &11m23val&12m23valj3sub?^123sub?^11
+overMap &11at2sa^11
+overWrap &11a^11
+{"v":1,"kids":[{"v":2,"kids":[]}]}
+{"v":1,"kids":[{"v":2,"kids":[]}]}
+[[],[[]]]
+[1,[2,null]]
+{"val":{"val":1,"sub":{"val":2,"sub":null}},"sub":null}
+ill-typed exit: 1
+[["a",[[["b",[]]]]]]
+[[[[]]]]

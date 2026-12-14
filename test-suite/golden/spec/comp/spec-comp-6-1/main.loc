@@ -1,0 +1,66 @@
+-- COMP-6, COMP-7, COMP-8: types that include others, across modules and
+-- through every pool language.
+--
+-- An included alphabet constructor keeps its symbol, so the bytes of
+-- `DNAX` are those of `DNA`; an ordinary constructor's tag is its position
+-- in the expanded declaration, so `Extreme`, written first, is 0. The
+-- included `Add` of `ExprX` takes `ExprX`, and `Result3` passes its
+-- parameters to `Result`.
+
+module main (dnaPy, codes, levelCpp, levelTags, purineR, exprRust, resultPy, sumExpr)
+
+import root-py
+import root-cpp
+import root-r
+import root-rust
+import .bases (DNA, Expr, Result)
+
+data DNAX = ..DNA | N 'N'
+  deriving (TotalInto U8)
+
+data Purine = ..DNA hiding (C, T)
+
+data Level = Low | Mid | High
+
+data LevelX = Extreme | ..Level
+  deriving (TotalInto U8)
+
+data ExprX = ..Expr | Neg ExprX
+
+data Result3 e a = ..Result e a | Pending
+
+source Py from "ident.py" ("ident" as pyId)
+source Cpp from "ident.hpp" ("ident" as cppId)
+source R from "ident.R" ("ident" as rId)
+source Rust from "ident.rs" ("ident" as rustId)
+
+pyId :: a -> a
+cppId :: a -> a
+rId :: a -> a
+rustId :: a -> a
+
+dnaPy :: [DNAX] -> [DNAX]
+dnaPy xs = pyId xs
+
+codes :: [DNAX] -> [U8]
+codes xs = map into (cppId xs)
+
+levelCpp :: [LevelX] -> [LevelX]
+levelCpp xs = cppId xs
+
+levelTags :: [LevelX] -> [U8]
+levelTags xs = map into (rustId xs)
+
+purineR :: [Purine] -> [Purine]
+purineR xs = rId xs
+
+exprRust :: Int -> ExprX
+exprRust n = rustId (Add (Neg (Lit n)) (Lit 2))
+
+resultPy :: Int -> [Result3 Str Int]
+resultPy n = pyId [Ok n, Err "no", Pending]
+
+sumExpr :: ExprX -> Int
+sumExpr | (Lit n) = n
+        | (Add a b) = sumExpr a + sumExpr b
+        | (Neg a) = 0 - sumExpr a

@@ -13,17 +13,18 @@ Language.makeExecutableName's compiled list, Pool.memberFor). [read,
   the filesystem fallbacks in Treeify and Generic); if so, one loader in
   runMorlocMonad must build the registry from embedded and plugin files,
   fail on a malformed file, and every consumer must read only it.
-  Today `extendRegistry` (LangRegistry.hs:99) has no caller, so a plugin's
-  `preamble`, `run_command`, `is_compiled`, `allow_string_null`, `host`
-  and `aliases` fall back to defaults (a plugin pool runs as
-  `<langname> <pool>`; `allow_string_null: false` gets no NUL check at the
-  literal stage or the boundary); a malformed plugin lang.yaml is skipped
-  silently (API.hs `scanLangDir`), so the user sees "unknown language";
+  [read, 2026-12-05] A plugin's lang.yaml is now registered when its name
+  is resolved (Frontend/API.hs buildLangMap'), a malformed one is refused
+  naming the file, an unknown lang.yaml key is refused, a name or alias
+  that a built-in or another plugin already claims is refused naming both
+  lang.yaml files, and a registry lookup of an unregistered name is a
+  compiler bug. What remains:
   plugins hit "Unsupported language" in Serial.hs on passthrough types;
   descriptors are found by directory name in Treeify and Generic but by the
-  yaml `name:` in discovery, so the two can disagree. No spec item, docs or
-  test covers plugins.
-- **Dead registry functions.** Unused: registryMakeExecutablePoolName, registryMakeSourcePoolName,
+  yaml `name:` in discovery, so the two can disagree; `poolOf` (~209) makes
+  a guest whose `host:` is not registered its own pool. No spec item or
+  docs cover plugins; only unit tests of their discovery do. Left as is 2026-12-06.
+- **Dead registry functions.** Unused: registryMakeSourcePoolName,
   registryMakeExtension, registrySerialType, Monad.readLang.
 - [read, 2026-11-30] More language-name sites: 47 `case` on a language in
   17 files and about 70 literal language names in 22 files outside
@@ -31,7 +32,7 @@ Language.makeExecutableName's compiled list, Pool.memberFor). [read,
   (~471), Express.hs (~1208, ~1218, and ~1316, which re-parses lang.yaml on
   every call), SystemConfig.hs (~632-660) and Pool.memberFor (equality with
   cppLang/rustLang). LowerConfig has 88 fields, many of them decision hooks
-  (lcLentIf, lcKeepCallArg, lcTwinCall, lcBuildOwnership) rather than
+  (lcLentIf, lcTwinCall) rather than
   spellings. "Pass by value" scalars differ: Cpp.hs isScalarCppType (~184)
   vs Rust.hs rustIsCopy/copyScalars (~515, ~536), which omits usize, isize,
   char, i128 and u128, so a by-value Rust parameter of those types gets a

@@ -1,0 +1,144 @@
+-- Copies made when a let projects a part of a value, by where the part comes
+-- from and how it is used afterwards: one export per source and use below.
+-- Each export prints its value and the payload copies made in the run,
+-- counted as Clone calls on a payload; own-char-refused-take-cpp
+-- holds the same shapes.
+--
+-- Sources: rec  a record field of a let bound to a call
+--          tag  a @try payload after a tag test on it
+--          cond a data arm of a let built by a conditional
+--          shared a data arm of a parameter
+--          list a list element while another element is read
+-- Uses:    Read the part only read, Once kept once, Twice kept twice,
+--          Root kept once and the root read after
+--
+-- Helper functions are called through map so that they stay manifolds with
+-- a bound parameter rather than being inlined at a literal.
+module main
+  ( recRead, recOnce, recTwice, recRoot
+  , tagRead, tagOnce, tagTwice, tagRoot
+  , condRead, condOnce, condTwice, condRoot
+  , sharedRead, sharedOnce, sharedTwice, sharedRoot
+  , listRead, listOnce, listTwice, listRoot
+  )
+
+import root
+import root-rust
+
+source Rust from "own-char.rs"
+  ( "mk_l" as mkL, "key_l" as keyL, "key_v" as keyV, "mk_pair" as mkPair
+  , "key_p" as keyP, "two", "census", "apply_f" as applyF, "add2", "keep_any" as keepAny )
+
+data Chain = End | Link Int Chain
+data Rust => Chain = "Chain"
+
+record Pair where
+  a :: Int
+  b :: Chain
+record Rust => Pair = "Pair"
+
+mkL :: Int -> Chain
+keyL :: Chain -> Int
+keyV :: Chain -> Int
+mkPair :: Int -> Pair
+keyP :: Pair -> Int
+two :: (Chain, Chain) -> Int
+census :: Int -> (Int, Int)
+applyF :: (Int -> Int) -> Int -> Int
+add2 :: Chain -> Int -> Int
+keepAny :: a -> Int
+
+data Res = Bad Str | Good Chain
+
+res :: Int -> Res
+res k = ? k > 0 = Good (mkL k) : Bad "none"
+
+recRead :: Int -> (Int, Int)
+recRead n = census (let p = mkPair n in let xs = .b p in keyL xs + keyL xs)
+
+recOnce :: Int -> (Int, Int)
+recOnce n = census (let p = mkPair n in let xs = .b p in keyV xs + keyL xs)
+
+recTwice :: Int -> (Int, Int)
+recTwice n = census (let p = mkPair n in let xs = .b p in two (xs, xs))
+
+recRoot :: Int -> (Int, Int)
+recRoot n = census (let p = mkPair n in let xs = .b p in keyV xs + keyP p)
+
+tagRead :: Int -> (Int, Int)
+tagRead n = census (match (@try (mkL n)) | (Ok v) = keyL v + keyL v | (Err _) = 0)
+
+tagOnce :: Int -> (Int, Int)
+tagOnce n = census (match (@try (mkL n)) | (Ok v) = keyV v + keyL v | (Err _) = 0)
+
+tagTwice :: Int -> (Int, Int)
+tagTwice n = census (match (@try (mkL n)) | (Ok v) = two (v, v) | (Err _) = 0)
+
+tagRoot :: Int -> (Int, Int)
+tagRoot n = census (
+  let t = @try (mkL n)
+  in (match t | (Ok v) = keyV v | (Err _) = 0) + (match t | (Ok w) = keyL w | (Err _) = 0))
+
+condRead :: Int -> (Int, Int)
+condRead n = census (let r = res n in match r | (Good v) = keyL v + keyL v | (Bad _) = 0)
+
+condOnce :: Int -> (Int, Int)
+condOnce n = census (let r = res n in match r | (Good v) = keyV v + keyL v | (Bad _) = 0)
+
+condTwice :: Int -> (Int, Int)
+condTwice n = census (let r = res n in match r | (Good v) = two (v, v) | (Bad _) = 0)
+
+condRoot :: Int -> (Int, Int)
+condRoot n = census (
+  let r = res n
+  in match r
+     | (Good v) = keyV v + (match r | (Good w) = keyL w + keyL w | (Bad _) = 0)
+     | (Bad _) = 0)
+
+sRead :: Res -> Int
+sRead r = match r | (Good v) = keyL v + keyL v | (Bad _) = 0
+
+sOnce :: Res -> Int
+sOnce r = match r | (Good v) = keyV v + keyL v | (Bad _) = 0
+
+sTwice :: Res -> Int
+sTwice r = match r | (Good v) = two (v, v) | (Bad _) = 0
+
+sRoot :: Res -> Int
+sRoot r = match r | (Good v) = keyV v + sRead r | (Bad _) = 0
+
+sharedRead :: Int -> (Int, Int)
+sharedRead n = census (sum (map sRead [res n, res 0]))
+
+sharedOnce :: Int -> (Int, Int)
+sharedOnce n = census (sum (map sOnce [res n, res 0]))
+
+sharedTwice :: Int -> (Int, Int)
+sharedTwice n = census (sum (map sTwice [res n, res 0]))
+
+sharedRoot :: Int -> (Int, Int)
+sharedRoot n = census (sum (map sRoot [res n, res 0]))
+
+lRead :: [Chain] -> Int
+lRead xss = match xss | [a, b] = keyL a + keyL a + keyL b | _ = 0
+
+lOnce :: [Chain] -> Int
+lOnce xss = match xss | [a, b] = keyV a + keyL b | _ = 0
+
+lTwice :: [Chain] -> Int
+lTwice xss = match xss | [a, b] = two (a, a) + keyL b | _ = 0
+
+lRoot :: [Chain] -> Int
+lRoot xss = match xss | [a, b] = keyV a + keyL b + length xss | _ = 0
+
+listRead :: Int -> (Int, Int)
+listRead n = census (sum (map lRead [[mkL n, mkL (n + 1)], []]))
+
+listOnce :: Int -> (Int, Int)
+listOnce n = census (sum (map lOnce [[mkL n, mkL (n + 1)], []]))
+
+listTwice :: Int -> (Int, Int)
+listTwice n = census (sum (map lTwice [[mkL n, mkL (n + 1)], []]))
+
+listRoot :: Int -> (Int, Int)
+listRoot n = census (sum (map lRoot [[mkL n, mkL (n + 1)], []]))

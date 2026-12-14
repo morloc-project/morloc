@@ -21,12 +21,15 @@ module Morloc.ProgramBuilder.Paths
   ( buildDirSuffix
   , buildDirName
   , buildMarker
+  , isMorlocBuildDir
   , installedManifestPath
+  , installedProgramDir
   , resolveDatafileAgainstRoot
   ) where
 
 import Data.Text (Text)
 import qualified Data.Text as T
+import System.Directory (doesDirectoryExist, doesFileExist)
 import System.FilePath (takeFileName, (</>))
 
 -- | Suffix appended to a program key to name its build directory.
@@ -43,12 +46,27 @@ buildDirName key = key <> buildDirSuffix
 buildMarker :: FilePath
 buildMarker = ".morloc-build"
 
+-- | True for a morloc build directory: one holding the 'buildMarker'. A
+-- staging directory gets the marker when it is created.
+isMorlocBuildDir :: FilePath -> IO Bool
+isMorlocBuildDir dir = doesFileExist (dir </> buildMarker)
+
 -- | Given a program's root directory @exe/<name>@, the path to its
 -- @manifest.json@ inside the nested @<name>-build/@ tree. Used by every
 -- discovery site so they agree with build-time formation.
 installedManifestPath :: FilePath -> FilePath
 installedManifestPath progDir =
   progDir </> buildDirName (takeFileName progDir) </> "manifest.json"
+
+-- | The root directory @exe/<name>@ of the installed program @name@, if
+-- there is one. A name that is not a single path component names no program.
+installedProgramDir :: FilePath -> String -> IO (Maybe FilePath)
+installedProgramDir exeDir name
+  | name `elem` ["", ".", ".."] || takeFileName name /= name = return Nothing
+  | otherwise = do
+      let dir = exeDir </> name
+      exists <- doesDirectoryExist dir
+      return (if exists then Just dir else Nothing)
 
 -- | Resolve a @datafile relative path against the source ROOT (where data is
 -- mirrored beside sources). Shared by the nexus- and pool-side codegen so both

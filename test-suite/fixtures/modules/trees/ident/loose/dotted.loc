@@ -1,0 +1,4 @@
+module alnqc.test (run)
+
+run :: Int
+run = 1

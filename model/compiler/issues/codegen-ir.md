@@ -72,3 +72,14 @@ assume has no items.
   (~340-353). HostProvenance's join keeps the left conflict, so it is not
   commutative, and settle (~732-741) recomputes from scratch each round
   rather than joining, bounded only by a 100-round exit.
+- **Tree walks that collect nodes with nested `concatMap` copy list cells
+  up to once per ancestor.** [measured 2026-12-12] Compile time, no spec
+  item. `n : concatMap go (rnodeChildren n)` (and `here <> concatMap ...`)
+  copies a child's list at each level where it is not the last child. A pre-scan written
+  as `any p (universe (RSM sm))` over spec-emit-4-3's 12 C++ segments
+  (40488 nodes) allocated 4.7 GB more than no scan and cost about 5% of
+  its emit time; a direct recursion (`p n || any go (rnodeChildren n)`)
+  allocated nothing measurable. About 35 walks use the form, among them
+  `freshIndexAfter` (Imperative.hs ~1555), the local `universe`s in
+  Ownership.hs, Forms.hs, ReadOwn.hs and PartCopies.hs, `nativeLets`,
+  `nativeManifoldsUnder` and the LetBind walks. Not measured one by one.

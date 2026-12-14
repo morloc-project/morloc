@@ -1,0 +1,4 @@
+module fam-py (stale)
+
+stale :: Int
+stale = 0

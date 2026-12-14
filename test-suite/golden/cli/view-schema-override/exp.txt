@@ -1,0 +1,25 @@
+data.packet -d -o out.d --schema as: exit 1 does not mean the type
+data.packet -d -o out.d --schema aj: exit 0
+data.packet -d -o out.d --schema a<int>j: exit 1 language hints
+data.packet -d -o out.d --schema a:3j: exit 1 does not mean the type
+data.packet -s -o out.s --schema as: exit 1 does not mean the type
+data.packet -s -o out.s --schema aj: exit 0
+data.packet -s -o out.s --schema a<int>j: exit 1 language hints
+data.packet -s -o out.s --schema a:3j: exit 1 does not mean the type
+data.packet -f json --schema as: exit 1 does not mean the type
+data.packet -f json --schema aj: exit 0
+data.packet -f json --schema a<int>j: exit 1 language hints
+data.packet -f json --schema a:3j: exit 1 does not mean the type
+stream.packet -d -o out.d --force --schema as: exit 1 does not mean the type
+stream.packet -d -o out.d --force --schema aj: exit 0
+stream.packet -d -o out.d --force --schema a<int>j: exit 1 language hints
+stream.packet -d -o out.d --force --schema a:3j: exit 1 does not mean the type
+stream.packet -s -o out.s --schema as: exit 1 does not mean the type
+stream.packet -s -o out.s --schema aj: exit 0
+stream.packet -s -o out.s --schema a<int>j: exit 1 language hints
+stream.packet -s -o out.s --schema a:3j: exit 1 does not mean the type
+stream.packet -f json --schema as: exit 1 does not mean the type
+stream.packet -f json --schema aj: exit 0
+stream.packet -f json --schema a<int>j: exit 1 language hints
+stream.packet -f json --schema a:3j: exit 1 does not mean the type
+data -> data keeps the input: yes

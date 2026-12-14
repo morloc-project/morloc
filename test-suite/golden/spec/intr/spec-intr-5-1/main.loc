@@ -1,0 +1,35 @@
+-- INTR-5: @version and @compiled each have one value across a program,
+-- in every pool and in the nexus.
+module main
+  ( versionPy, versionCpp, versionR, versionNexus
+  , compiledPy, compiledCpp, compiledR, compiledNexus
+  )
+
+import root
+import root-py
+import root-cpp
+import root-r
+
+versionPy :: Str
+versionPy = idpy @version
+
+versionCpp :: Str
+versionCpp = idcpp @version
+
+versionR :: Str
+versionR = idr @version
+
+versionNexus :: Str
+versionNexus = @version
+
+compiledPy :: Str
+compiledPy = idpy @compiled
+
+compiledCpp :: Str
+compiledCpp = idcpp @compiled
+
+compiledR :: Str
+compiledR = idr @compiled
+
+compiledNexus :: Str
+compiledNexus = @compiled

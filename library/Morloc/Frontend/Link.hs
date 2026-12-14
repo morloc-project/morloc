@@ -17,6 +17,7 @@ module Morloc.Frontend.Link (link, checkRsize) where
 
 import Data.Char (isAlphaNum, isUpper)
 import Data.List (partition)
+import qualified Data.List as List
 import Morloc.Data.Zip (indexed, zipSame)
 import Data.Set (Set)
 import qualified Data.Set as Set
@@ -125,6 +126,15 @@ synth ::
 synth k0 e0 edges = do
   let methods = localClassMethods e0
   inheritedState <- mapM (realiasLinkState k0) edges >>= mergeLinkStates k0 (localSignatureNames e0 <> methods)
+  -- SUM-2: a type declared here and an imported type of the same name may
+  -- not share a constructor name
+  case [v | v <- Set.toList (localSignatureNames e0), isCtorTermName v, Map.member v (linkTerms inheritedState)] of
+    v : _ ->
+      throwInheritanceError k0 $
+        "The constructor" <+> squotes (pretty (ctorUserName v))
+          <+> "is declared here by a type of the same name as an imported type that also has it"
+          <> "; types of one name whose constructors share a name cannot both be in scope"
+    [] -> return ()
   checkOneSignature inheritedState e0
   finalState <- addLocalState k0 methods e0 inheritedState
   _ <- linkLocalTerms k0 finalState e0
@@ -266,6 +276,13 @@ mergeLinkStates m0 shadowed imps = do
     mergeTerms _ [(_, _, i)] = return i
     mergeTerms v ((m1, importMod1, i) : (_, importMod2, j) : xs)
       | i == j = mergeTerms v ((m1, importMod1, j) : xs)
+      -- same-named types whose constructors share a name (SUM-2)
+      | isCtorTermName v =
+          throwInheritanceError m0 $
+            "The constructor" <+> squotes (pretty (ctorUserName v))
+              <+> "of two different types named" <+> squotes (pretty (DT.drop 1 (DT.dropWhile (/= '%') (unEVar v))))
+              <+> "is in scope, from modules" <+> squotes (pretty importMod1) <+> "and" <+> squotes (pretty importMod2)
+              <> "; types of one name whose constructors share a name cannot both be in scope"
       -- the module declares its own term of this name (SIG-7)
       | Set.member v shadowed = return i
       | otherwise =
@@ -339,6 +356,13 @@ addLocalState m0 localMethods e0 s0 = do
       sigsIdx <- mapM (\sig -> (,) <$> MM.getCounter <*> pure sig) sigs
       -- add these new typeclass methods to stateSignatures as polymorphic entries
       let sigmap' = foldr (\(i, Signature v _ t) m -> Map.insert i (Polymorphic cls v t) m) sigmap sigsIdx
+
+      case [c | c <- constraints, not (isClassConstraint c)] of
+        c : _ ->
+          MM.throwSourcedError clsIndex $
+            "The context of the class" <+> squotes (pretty cls) <+> "holds" <+> prettyConstraint c
+              <> ", but a class context may hold only class constraints"
+        [] -> return ()
 
       methods <- MM.gets (ieMethods . stateInstances)
       sequence_
@@ -429,6 +453,14 @@ toCondensedState s = Map.union terms classes
 linkLocalTerms :: MVar -> LinkState -> ExprI -> MorlocMonad ()
 linkLocalTerms m0 s0 e0 = linkLocal Set.empty s0 (toCondensedState s0) e0
   where
+    -- The constructor terms in scope by the name they are written as
+    -- (SUM-2). A local name never starts upper-case, so no scope inside the
+    -- module shadows one.
+    ctorsByName :: Map EVar [Int]
+    ctorsByName =
+      Map.map List.nub $
+        Map.fromListWith (flip (<>)) [(ctorUserName v, [k]) | (v, k) <- Map.toList (linkTerms s0), isCtorTermName v]
+
     -- link a definition's body @e@ and its where block @es@ in the scope the
     -- where block opens, recording @ownerIdx@ as the owner of each where-bound
     -- term
@@ -453,7 +485,16 @@ linkLocalTerms m0 s0 e0 = linkLocal Set.empty s0 (toCondensedState s0) e0
     linkLocal ::
       Set EVar -> LinkState -> Map EVar (Int, Maybe (Typeclass Signature)) -> ExprI -> MorlocMonad ()
     linkLocal _ _ cs (ExprI i (SrcE src)) = do
-      case Map.lookup (srcAlias src) cs of
+      let byCtor = case Map.lookup (srcAlias src) ctorsByName of
+            Just [k] -> Just (k, Nothing)
+            _ -> Nothing
+      case Map.findWithDefault [] (srcAlias src) ctorsByName of
+        (_ : _ : _) | Map.notMember (srcAlias src) cs ->
+          MM.throwSourcedError i $
+            "Source term" <+> squotes (pretty (srcAlias src))
+              <+> "names a constructor of more than one type, so it is not known which one it implements"
+        _ -> return ()
+      case maybe byCtor Just (Map.lookup (srcAlias src) cs) of
         -- A source with no associated type signature may be a constructor.
         -- If it is a term, then it must have a signature if it is to be used, but
         -- its use will raise a dedicated error later. So we let it pass for now.
@@ -538,6 +579,7 @@ linkLocalTerms m0 s0 e0 = linkLocal Set.empty s0 (toCondensedState s0) e0
               c' | Just ms <- derivedComparisons c' -> map (EV . fst) ms
               "Show" -> [EV "show"]
               "Hashable" -> [EV "hash"]
+              "TotalInto" -> [EV "into"]
               _ -> []
             isCompilerClass (Just (_, Typeclass _ _ vs sigs, _)) =
               length vs == length ts
@@ -579,6 +621,15 @@ linkLocalTerms m0 s0 e0 = linkLocal Set.empty s0 (toCondensedState s0) e0
       | otherwise = case Map.lookup v cs of
           -- handle both monomorphic terms and polymorphic typeclass terms
           (Just (sigIdx, _)) -> updateSigLinks v termIdx sigIdx
+          Nothing
+            | Just [sigIdx] <- Map.lookup v ctorsByName -> updateSigLinks v termIdx sigIdx
+            | Just ks@(_ : _ : _) <- Map.lookup v ctorsByName ->
+                -- several types have a constructor of this name: the
+                -- typechecker chooses one by the type the use needs (SUM-2)
+                MM.modify' (\ms -> ms
+                  { stateCtorChoices = Map.insert termIdx (termIdx, ks) (stateCtorChoices ms)
+                  , stateName = Map.insert termIdx v (stateName ms)
+                  })
           Nothing -> do
             evalMode <- MM.gets stateEvalMode
             let hint =
@@ -604,7 +655,7 @@ linkLocalTerms m0 s0 e0 = linkLocal Set.empty s0 (toCondensedState s0) e0
        in mapM_ linkExp [(v, termIdx, Map.lookup v cs) | (termIdx, TermSymbol v) <- allSs]
       where
         linkExp :: (EVar, Int, Maybe (Int, a)) -> MorlocMonad ()
-        linkExp (v, termIdx, Just (sigIdx, _)) = updateSigLinks v termIdx sigIdx
+        linkExp (v, termIdx, Just (sigIdx, _)) = updateSigLinks (ctorUserName v) termIdx sigIdx
         -- TODO: give this a good error message - it is a user facing issue
         -- Is raised when an exported term, such as a sourced function, is
         -- exported with no signature in scope.
@@ -821,6 +872,10 @@ substituteInstanceTypes (unzip -> (clsVars, instanceParameters)) clsType = do
     substituteQualifiers (ForallU v t) (r : rs) = substituteQualifiers (substituteTVar v r t) rs
     substituteQualifiers t _ = t
 
+isClassConstraint :: Constraint -> Bool
+isClassConstraint Constraint {} = True
+isClassConstraint _ = False
+
 -- | CLS-5: each instance has, at its own types and given its own context,
 -- an instance of every superclass of its class. Checked on the whole
 -- program, so neither declaration order nor module matters.
@@ -832,7 +887,7 @@ checkSuperclasses = do
     [ checkOne scope env d c
     | ds <- Map.elems (ieByClass env)
     , d <- ds
-    , c@(Constraint _ _) <- superclassObligations env d
+    , c <- superclassObligations env d
     ]
   where
     checkOne scope env d c@(Constraint sc _)
@@ -841,7 +896,7 @@ checkSuperclasses = do
           Right _ -> return ()
           Left (NoInstance _ _) -> at d $ needs d c <> ", and there is none."
           Left e -> at d $ needs d c <> ":" <+> explainResolveError (shown d) e <> "."
-    checkOne _ _ _ _ = return ()
+    checkOne _ _ _ c = MM.throwCompilerBug $ "checkSuperclasses: a class context holds a non-class constraint:" <+> prettyConstraint c
 
     needs d c =
       "The instance" <+> prettyConstraint (keyConstraint (idKey d))

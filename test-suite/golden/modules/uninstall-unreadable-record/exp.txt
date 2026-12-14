@@ -1,0 +1,6 @@
+Warning: module 'golden/deps-b' depends on 'golden/deps-a'
+0
+1
+1
+list of an unreadable fdb exits 0
+1

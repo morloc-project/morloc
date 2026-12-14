@@ -1,4 +1,4 @@
-module main (inputSum, roundTripSum)
+module futhark-matrix-io (inputSum, roundTripSum)
 
 import root-cpp
 import root-py

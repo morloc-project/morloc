@@ -19,11 +19,10 @@ module Morloc.CodeGenerator.Grammars.Translator.Generic
   , manifoldName
   ) where
 
-import Morloc.Data.Zip (zipSame, zipWithSame)
+import Morloc.Data.Zip (zipWithSame)
 import Data.Foldable (toList)
 import Data.Text (Text)
 import qualified Data.Text as T
-import qualified Data.Text.Encoding as TE
 import Morloc.CodeGenerator.Grammars.Common
 import Morloc.CodeGenerator.Grammars.Translator.Imperative
   (
@@ -47,8 +46,10 @@ import Morloc.CodeGenerator.Grammars.Translator.Imperative
   , defaultSerialize
   , nativeToWire
   , wireToNative
+  , schemaIdOf
   )
 import Morloc.CodeGenerator.Grammars.Translator.PseudoCode (pseudocodeSerialManifold)
+import qualified Morloc.CodeGenerator.Stubs as Stubs
 import Morloc.CodeGenerator.Grammars.Translator.PyClasses (DataShape (..), PyClasses (..), pyCtorRef, pythonClasses)
 import Morloc.CodeGenerator.GenDefs (GenDef (..), genDefs)
 import qualified Data.Set as Set
@@ -56,6 +57,7 @@ import Morloc.CodeGenerator.LanguageDescriptor
 import qualified Morloc.CodeGenerator.Serial as Serial
 import Morloc.CodeGenerator.LogTemplate (RenderedTemplate (..), collectRenderedTemplates)
 import Morloc.CodeGenerator.Namespace
+import Morloc.CodeGenerator.LetSyntax
 import qualified Data.Map.Strict as Map
 import qualified Morloc.Build.Params as BP
 import qualified Morloc.Config as MC
@@ -66,14 +68,14 @@ import qualified Morloc.LangRegistry as LR
 import qualified Morloc.Language as ML
 import qualified Morloc.Version as MV
 import qualified Morloc.Data.PoolHash as PH
-import Morloc.Monad (asks, gets, newIndex, runIndex, getSchemaTable, registerSchemaIndex)
+import Morloc.Monad (asks, gets, newIndex, runIndex, getSchemaTable, registerSchemaIndex, recordSchemaFault, getSchemaFault)
 import qualified Morloc.Monad as MM
 import Morloc.Quasi
 import qualified System.Directory as Dir
 import System.FilePath (addTrailingPathSeparator, dropExtension, isAbsolute, normalise, splitDirectories, takeBaseName, takeDirectory)
 import Data.Char (isAsciiLower, isAsciiUpper, isDigit)
-import Data.List (stripPrefix)
 import Numeric (showHex)
+import GHC.Stack (HasCallStack, callStack)
 
 -- | Simple template substitution: replace {{key}} with value
 substituteT :: Text -> [(Text, Text)] -> Text
@@ -105,13 +107,19 @@ translate lang srcs es = do
           , not (null ps)
           ]
   generatedData <- gets stateGeneratedData
+  dataDecls <-
+    sequence
+      [ maybe (MM.throwCompilerBug ("the generated `data` type" <+> pretty v <+> "has no declaration")) (\(_, ctors) -> return (q, v, ctors)) (dataDeclOfName general v)
+      | Just p <- [classPrefix]
+      , (q, v) <- Map.toList generatedData
+      , (p <> ".") `MT.isPrefixOf` q
+      ]
   let datas =
         Map.fromList
-          [ (q, if all (null . snd) ctors then EnumShape (map fst ctors) else VariantShape [(n, length fs) | (n, fs) <- ctors])
-          | Just p <- [classPrefix]
-          , (q, v) <- Map.toList generatedData
-          , (p <> ".") `MT.isPrefixOf` q
-          , Just (_, ctors) <- [dataDeclOfName general v]
+          [ (q, if all (null . snd) ctors
+                  then EnumShape (maybe (EnumTags (map fst ctors)) EnumSymbols (dataSymbolsOfName general v))
+                  else VariantShape [(n, length fs) | (n, fs) <- ctors])
+          | (q, v, ctors) <- dataDecls
           ]
   (declaredDefs, _) <- genDefs lang (Set.fromList [v | (q, (_, v)) <- Map.toList generated, Map.member q langClasses])
   let classOf = Map.fromList [(v, q) | (q, (_, v)) <- Map.toList generated, Map.member q langClasses]
@@ -119,6 +127,8 @@ translate lang srcs es = do
       byClass t = case t of
         NamF o (FV g c) ps rs -> NamF o (FV g (maybe c CV (Map.lookup g classOf))) (map (fmap byClass) ps) [(k, byClass x) | (k, x) <- rs]
         _ -> mapChildren byClass t
+      -- A record the language cannot declare on its own has no definition
+      -- here; a use of it is refused where its type is resolved.
       declared = Map.fromList [(q, [(k, byClass t) | (k, t) <- gdFields gd]) | (q, (_, v)) <- Map.toList generated, Map.member q langClasses, Just gd <- [Map.lookup v declaredDefs]]
   pyClasses <- either (MM.throwRejected . vsep . map pretty) return $
     pythonClasses langClasses parameterized datas (Set.fromList (ldKeywords desc)) declared es
@@ -134,6 +144,21 @@ translate lang srcs es = do
       (translateSource desc)
       (nubOrdOn normalise . mapMaybe srcPath $ srcs)
   let includeDocs = map pretty (pcLoad pyClasses) <> sourceDocs
+      dataOf =
+        Map.fromList
+          [ (v, q)
+          | Just p <- [classPrefix]
+          , (q, v) <- Map.toList generatedData
+          , (p <> ".") `MT.isPrefixOf` q
+          ]
+      publicOf gv = maybe (Map.lookup gv dataOf) Just (Map.lookup gv classOf)
+  Stubs.writeStubs
+    lang
+    Stubs.noNative
+      { Stubs.nvPublic = publicOf
+      , Stubs.nvSpell = Stubs.dynamicSpell lang publicOf
+      , Stubs.nvPyKind = \gv -> Map.lookup gv classOf >>= \q -> classKindName <$> Map.lookup q langClasses
+      }
 
   debugLog (vsep (map pseudocodeSerialManifold es) <> "\n")
 
@@ -154,14 +179,17 @@ translate lang srcs es = do
   debugMode <- gets stateDebugTrace
   closureAsts <- computeClosureSchemas lang es
   let wireAsts = wireCodecAsts (concat [caps <> bnds <> [res] | (caps, bnds, res) <- Map.elems closureAsts] <> programSerialAsts es)
-      (mDocs, schemas) = runIndex 0 $ do
+      (mDocs, (schemas, schemaFault, closureTable)) = runIndex 0 $ do
+        registerClosureSchema desc
         docs <- mapM (translateSegment desc srcNamer debugInfo traceInfo debugMode) es
         convs <- mapM (wireConverter desc (genericLowerConfig desc srcNamer debugInfo traceInfo debugMode)) wireAsts
+        closures <- traverse (renderClosureCodecs desc) closureAsts
         tbl <- getSchemaTable
-        return ((docs, convs), tbl)
+        fault <- getSchemaFault
+        return ((docs, convs), (tbl, fault, closures))
   labels <- collectLogLabels <$> gets stateManifoldConfig
   templates <- collectRenderedTemplates lang
-  let closureTable = Map.map (renderClosureCodecs desc) closureAsts
+  mapM_ MM.throwError schemaFault
   -- Keep the preamble (runtime bootstrap) at module top / parent load, and pass
   -- the user includes separately so interpreted pools can defer them past the
   -- worker fork (macOS fork-safety); see 'ipIncludes'.
@@ -218,11 +246,11 @@ sourceHookCommands lang desc srcs = do
     | path <- paths
     , hook <- ldSourceHooks desc
     , cmd <- case hook of
-        HookRemove pat -> [SysRemoveMatching (T.unpack (fill id path pat))]
-        HookCheck c -> [SysRun (Code (fill shellQuote path c)) | checkOn]
+        HookRemove pat -> [SysRemoveMatching (T.unpack (fillPath id path pat))]
+        HookCheck c -> [SysRun (Code (fillPath shellQuote path c)) | checkOn]
     ]
   where
-    fill q path t =
+    fillPath q path t =
       substituteT
         t
         [ ("path", q (T.pack path))
@@ -296,13 +324,7 @@ debugLog d = do
 
 translateSource :: LangDescriptor -> Path -> MorlocMonad MDoc
 translateSource desc p = do
-  -- Reject early if the file is missing. The path is what the user
-  -- wrote in `from "..."`; it must exist somewhere the build can see.
-  -- Without this, a missing source surfaces as a confusing runtime
-  -- ImportError / module-not-found inside the pool.
-  exists <- liftIO $ Dir.doesFileExist p
-  unless exists . MM.throwRejected $
-    "Source file not found:" <+> pretty p
+  MM.requireSourceFile p
   let p' = MT.stripPrefixIfPresent "./" (MT.pack p)
   if ldQualifiedImports desc
     then do
@@ -430,7 +452,10 @@ genericLowerConfig desc srcNamer debugInfo traceInfo debugMode = cfg
     -- Shared arg-schema list + result-schema doc for the two reflect hooks;
     -- mlc_reflect and mlc_reflect_from_tuple differ only in whether the wire
     -- tuple has already been parsed.
-    reflectSchemas ins out = (codecList desc (map (codecDoc desc) ins), codecDoc desc out)
+    reflectSchemas ins out = do
+      args <- mapM (codecDoc desc) ins
+      res <- codecDoc desc out
+      return (codecList desc args, res)
 
     cfg =
       LowerConfig
@@ -448,11 +473,11 @@ genericLowerConfig desc srcNamer debugInfo traceInfo debugMode = cfg
         , lcSourcedArg = \_ _ _ x -> x
         , lcConstArg = \_ _ x -> x
         , lcOwnership = \_ -> return Owned
+        , lcLendable = const False
         , lcArgManifoldOwnership = \_ -> return Owned
         , lcBindCallArgs = ldLazyArgs desc
         , lcOwnArg = \_ _ x -> x
         , lcReadArg = \_ x -> x
-        , lcWithCallerScope = id
         -- A Python constructor is an attribute of its type's generated
         -- class (GEN-12): a class to call, or the one value of a
         -- constructor with no fields. R builds a list of the constructor's
@@ -461,7 +486,11 @@ genericLowerConfig desc srcNamer debugInfo traceInfo debugMode = cfg
             if ldEnumLitByName desc
               then "list" <> tupled [dquotes (pretty n), "list" <> tupled xs]
               else if null xs then ctorRef ty n else ctorRef ty n <> tupled xs
-        , lcEnumLit = \ty names n i ->
+        , lcEnumLit = \ty arms n i -> case arms of
+          -- An R alphabet value is its symbol's raw byte (NATIVE-8).
+          EnumSymbols _ | ldEnumLitByName desc -> "as.raw" <> parens (pretty i)
+          EnumSymbols _ -> ctorRef ty n
+          EnumTags names ->
             if ldEnumLitByName desc
               -- An R enum value is an ordered factor: its whole level set
               -- plus a code into it. A literal has to be built the same
@@ -492,13 +521,23 @@ genericLowerConfig desc srcNamer debugInfo traceInfo debugMode = cfg
               -- plus one; the wire index is what the compiler carries.
               then subj <> "[[2]][[" <> pretty (i + 1) <> "]]"
               else parens subj <> ".f" <> pretty i
+        -- An R value is found by its label, whatever its levels; a Python
+        -- member's value is its tag, and a uint8 element is its own.
+        , lcEnumWireByte = \_ arms subj -> case arms of
+          _ | not (ldEnumLitByName desc) ->
+                parens ("lambda __mlc_v: int(getattr(__mlc_v, \"value\", __mlc_v))") <> parens subj
+          EnumSymbols _ -> "as.integer" <> parens subj
+          EnumTags names ->
+            parens ("match" <> tupled ["as.character" <> parens subj, "c" <> tupled (map (dquotes . pretty) names)] <+> "- 1L")
         -- An R enum value is a factor, and R matches a factor to a
         -- character by label -- so comparing against the bare name runs the
         -- same test the factor-to-factor form would, without building a
         -- level set to run it against.
-        , lcEnumTagTest = \ty _ n i subj ->
+        , lcEnumTagTest = \ty arms n i subj ->
             if ldEnumLitByName desc
-              then parens (subj <+> "==" <+> dquotes (pretty n))
+              then case arms of
+                EnumSymbols _ -> parens (subj <+> "==" <+> "as.raw" <> parens (pretty i))
+                EnumTags _ -> parens (subj <+> "==" <+> dquotes (pretty n))
               -- A member, or the uint8 an element of a Vector of the
               -- enumeration is read as (NATIVE-7); a member never equals an
               -- int.
@@ -553,16 +592,14 @@ genericLowerConfig desc srcNamer debugInfo traceInfo debugMode = cfg
                 { poolExpr = genericRecordCtor desc cname [(pretty k, v) | (k, v) <- rs]
                 }
         , lcTakeSetter = \_ _ _ _ -> return Nothing
-        , lcKeepContextArg = \_ _ _ _ v -> return v
-        , lcKeepCallArg = \_ _ _ v -> return v
+        , lcMoveRead = \_ _ -> Nothing
         , lcTwinCall = \_ _ -> return Nothing
-        , lcLentCall = \_ _ x -> return x
-        , lcBuildOwnership = \_ _ own -> return own
-        , lcKeepClosureArg = \_ _ -> return Nothing
-        , lcKeepSourcedArg = \_ _ -> return Nothing
+        , lcFormProbe = \_ _ -> return (\_ c -> c)
+        , lcCallResult = \_ _ -> return ResultOwned
+        , lcOwnLent = id
+        , lcContextOwnership = \_ _ -> Owned
         , lcMoveWhereAccepted = \_ _ x -> x
         , lcKeepSlot = \_ _ v -> return v
-        , lcKeepElem = \_ v -> return v
         , lcStoreField = \_ v -> return v
         , lcApplyClosure = \callee args -> callee <> tupled args
         , lcPapply = \_ _ callee args ->
@@ -586,49 +623,49 @@ genericLowerConfig desc srcNamer debugInfo traceInfo debugMode = cfg
         , lcMakeIfLadder = genericMakeIfLadder desc cfg
         , lcLentIf = \_ -> return False
         , lcLentArm = \_ _ _ d -> return d
-        , lcLentReturn = \_ x -> return x
+        , lcLentReturn = \_ _ _ x -> return x
         , lcShortCircuit = \isAnd a b ->
             a <+> pretty (if isAnd then ldAndOp desc else ldOrOp desc) <+> b
         , lcChainLadder = genericChainLadder desc
-        , lcMakeLoop = genericMakeLoop desc cfg
+        , lcMakeLoop = \res _ -> genericMakeLoop desc cfg res
         , lcMakeLet = \namer i _ _ e1 e2 -> return $ genericMakeLet desc namer i e1 e2
         , lcReleaseStmt = \v -> pretty (ldReleasePacketFn desc) <> "(" <> pretty v <> ")"
         -- The packet buffer is the language's to manage, so there is
         -- nothing to hold back.
         , lcReleaseBorrowedStmt = \v -> pretty (ldReleasePacketFn desc) <> "(" <> pretty v <> ")"
         , lcReturn = \e -> pretty $ substituteT (ldReturnTemplate desc) [("expr", render e)]
-        , lcFrameReturn = \_ _ _ _ -> return Nothing
+        , lcFrameReturn = \_ _ _ _ _ -> return Nothing
         , lcDupPacket = id
         , lcOwnedArg = \e -> if T.null (ldOwnedArgFn desc) then e else pretty (ldOwnedArgFn desc) <> "(" <> e <> ")"
-        , lcLoopBorrow = \_ _ -> return Nothing
-        , lcLoopLetRhs = \_ _ d -> return d
-        , lcLetRhs = \_ _ d -> return d
+        , lcLoopBorrow = \_ _ _ -> return Nothing
+        , lcLoopLetRhs = \_ _ _ _ d -> return d
+        , lcLetRhs = \_ _ _ d -> return d
         , lcOwnPacketDecl = \v e ->
             if T.null (ldOwnedArgFn desc)
               then Nothing
               else Just (v <+> pretty (ldAssignOp desc) <+> pretty (ldOwnedArgFn desc) <> "(" <> e <> ")", v)
         , lcMakeCallback = genericMakeCallback desc cfg
-        , lcMakeDoBlock = genericMakeDoBlock desc cfg
+        , lcMakeDoBlock = \_ -> genericMakeDoBlock desc cfg
         , lcMakeTry = genericMakeTry desc
-        , lcSerialize = defaultSerialize cfg
+        , lcSerialize = \_ -> defaultSerialize cfg
         , lcDeserialize = \_ -> defaultDeserialize cfg
         , lcReifyClosure = \v _ ->
             return $ pool desc "mlc_reify" <> tupled [v, dquotes (pretty (ldName desc))]
         , lcReflectClosure = \pkt s ->
             case s of
-              SerialClosure ins out ->
-                let tupleSchema = render (Serial.serialAstToSchema s)
-                    (argListDoc, resDoc) = reflectSchemas ins out
-                 in return $
-                      pool desc "mlc_reflect"
-                        <> tupled [pkt, dquotes (pretty tupleSchema), argListDoc, resDoc]
+              SerialClosure ins out -> do
+                tupleSchema <- schemaRefOf desc s
+                (argListDoc, resDoc) <- reflectSchemas ins out
+                return $
+                  pool desc "mlc_reflect"
+                    <> tupled [pkt, tupleSchema, argListDoc, resDoc]
               _ -> error "lcReflectClosure: expected SerialClosure"
         , lcReflectClosureParsed = \tup s ->
             case s of
-              SerialClosure ins out ->
-                let (argListDoc, resDoc) = reflectSchemas ins out
-                 in return $
-                      pool desc "mlc_reflect_from_tuple" <> tupled [tup, argListDoc, resDoc]
+              SerialClosure ins out -> do
+                (argListDoc, resDoc) <- reflectSchemas ins out
+                return $
+                  pool desc "mlc_reflect_from_tuple" <> tupled [tup, argListDoc, resDoc]
               _ -> error "lcReflectClosureParsed: expected SerialClosure"
         -- A language that supports producing crossing closures (a non-empty
         -- 'ldClosureRegisterEntry', i.e. Python and R) reifies/reflects a closure
@@ -636,7 +673,7 @@ genericLowerConfig desc srcNamer debugInfo traceInfo debugMode = cfg
         -- engine -- its dict/list records are structural, so all shapes divert.
         , lcDivertNestedClosure =
             \s -> not (T.null (ldClosureRegisterEntry desc)) && containsClosure s
-        , lcMakeFunction = \m mname args _ priorLines body headForm _ ->
+        , lcMakeFunction = \m _ mname args _ priorLines body headForm _ ->
             let makeExt (Just HeadManifoldFormRemoteWorker) = "_remote"
                 makeExt _ = ""
                 fullName = render (mname <> makeExt headForm)
@@ -670,7 +707,7 @@ genericLowerConfig desc srcNamer debugInfo traceInfo debugMode = cfg
               substituteT (ldPassTemplate desc)
                 [("fn", render mname), ("mid", T.pack (show m))]
         , lcMakeLambda = \m _sig _ mname contextArgs boundArgs ->
-            let ctxNames = map (argNamer (ldManifoldPrefix desc)) contextArgs
+            let ctxNames = map (argNamer (ldManifoldPrefix desc) . fst) contextArgs
                 bndNames = map (argNamer (ldManifoldPrefix desc)) boundArgs
                 tmpl = ldPartialTemplate desc
                 fnText = render mname
@@ -705,6 +742,7 @@ genericLowerConfig desc srcNamer debugInfo traceInfo debugMode = cfg
                     , ("bind_context", bindContext)
                     ]
         , lcRegisterSchema = registerSchemaIndex
+        , lcSchemaFault = recordSchemaFault
         , lcTableImportFn = ldTableImportFn desc
         }
 
@@ -732,9 +770,9 @@ genericRecordAccessor desc namType (CV constructor) record field
       DotAccess -> record <> "." <> field
       DollarAccess -> record <> "$" <> field
 
--- | Reference an entry of the per-pool 'mlc_schema_table' literal by
+-- | Reference an entry of the pool's schema table, 'mlc_schema_table', by
 -- the schema ID returned from 'lcRegisterSchema'. Adjusts the index
--- for languages whose container literals are 1-based.
+-- for languages whose containers are 1-based.
 genericSchemaRef :: LangDescriptor -> Int -> MDoc
 genericSchemaRef desc sid = case ldIndexStyle desc of
   ZeroBracket -> pool desc "mlc_schema_table" <> "[" <> pretty sid <> "]"
@@ -764,21 +802,16 @@ genericCacheBody desc cfg resSa lbl midx args bodyPool = do
       resultVar = hp <> "cache_result"
       labelLit = dquotes (pretty lbl)
   preparedArgs <- mapM (prepareCacheArg desc cfg) args
-  resSchemaId <- lcRegisterSchema cfg (render $ Serial.serialAstToSchema resSa)
+  resSchemaId <- schemaIdOf cfg resSa
   let resSchemaRef = genericSchemaRef desc resSchemaId
       argRefs = [r | (r, _, _) <- preparedArgs]
       schemaRefs = [s | (_, s, _) <- preparedArgs]
       serializeStmts = concatMap (\(_, _, ss) -> ss) preparedArgs
-      -- Packets are heterogeneous (R: raw vectors must go through
-      -- list()); schemas are a homogeneous character vector (R: c()).
       genericList xs = case ldListStyle desc of
         BracketList -> list xs
         _ -> pretty (ldGenericListFn desc) <> tupled xs
-      atomicList xs = case ldListStyle desc of
-        BracketList -> list xs
-        _ -> pretty (ldAtomicListFn desc) <> tupled xs
       packetList = genericList argRefs
-      schemaList = atomicList schemaRefs
+      schemaList = genericList schemaRefs
       assignLine v rhs = v <+> assign <+> rhs
       midxLit = pretty midx <> pretty (ldIntLiteralSuffix desc)
       keyCompute = assignLine keyVar
@@ -820,7 +853,8 @@ genericCacheBody desc cfg resSa lbl midx args bodyPool = do
     , poolCompleteManifolds = poolCompleteManifolds bodyPool
     , poolPriorExprs = poolPriorExprs bodyPool
     , poolReturnFlag = poolReturnFlag bodyPool
-    , poolBorrowedLocal = Nothing
+    , poolLent = Nothing
+    , poolThunk = Nothing
     }
 
 -- | Debug-trace wrap. Wraps the manifold body in a per-language
@@ -859,11 +893,8 @@ genericDebugWrap desc cfg debugInfo midx args bodyPool = do
       genericList xs = case ldListStyle desc of
         BracketList -> list xs
         _ -> pretty (ldGenericListFn desc) <> tupled xs
-      atomicList xs = case ldListStyle desc of
-        BracketList -> list xs
-        _ -> pretty (ldAtomicListFn desc) <> tupled xs
       packetList = genericList argRefs
-      schemaList = atomicList schemaRefs
+      schemaList = genericList schemaRefs
       recordCall = intr <> "debug_record_frame"
         <> tupled [midxLit, nameLit, srclocLit, langLit, packetList, schemaList]
       catchStmts = catchSerializeStmts ++ [recordCall]
@@ -903,11 +934,12 @@ genericDebugWrap desc cfg debugInfo midx args bodyPool = do
     , poolCompleteManifolds = poolCompleteManifolds bodyPool
     , poolPriorExprs = poolPriorExprs bodyPool
     , poolReturnFlag = poolReturnFlag bodyPool
-    , poolBorrowedLocal = Nothing
+    , poolLent = Nothing
+    , poolThunk = Nothing
     }
 
 -- | For a single cache arg produce: (the packet expression, the
--- schema-string expression, any supporting statements). Native args
+-- reference to its schema table entry, any supporting statements). Native args
 -- are serialized through 'lcSerialize' into a packet; serial args
 -- pass through by name.
 prepareCacheArg ::
@@ -916,12 +948,12 @@ prepareCacheArg ::
   (Arg TypeM, SerialAST) ->
   IndexM (MDoc, MDoc, [MDoc])
 prepareCacheArg desc cfg (a@(Arg _ tm), sa) = do
-  schemaId <- lcRegisterSchema cfg (render $ Serial.serialAstToSchema sa)
+  schemaId <- schemaIdOf cfg sa
   let schemaRef = genericSchemaRef desc schemaId
   case tm of
     Native _ -> do
       -- The packet exists only to key and store the cache entry.
-      pd <- lcSerialize cfg ((argNamer (ldManifoldPrefix desc)) a) sa
+      pd <- lcSerialize cfg Nothing ((argNamer (ldManifoldPrefix desc)) a) sa
       return (lcOwnedArg cfg (poolExpr pd), schemaRef, poolPriorLines pd)
     _ -> return ((argNamer (ldManifoldPrefix desc)) a, schemaRef, [])
 
@@ -973,7 +1005,7 @@ renderIfBlock desc g body = case ldBlockStyle desc of
 
 -- | A chain's ladder (EMIT-4): one flag, and a flat block per rung.
 genericChainLadder :: LangDescriptor -> Bool -> MDoc -> MDoc -> [([MDoc], MDoc)] -> MDoc
-genericChainLadder desc isAnd flag first rungs = vsep ((flag <+> assign <+> first) : map rung rungs)
+genericChainLadder desc isAnd flag firstRung rungs = vsep ((flag <+> assign <+> firstRung) : map rung rungs)
   where
     assign = pretty (ldAssignOp desc)
     undecided = if isAnd then flag else pretty (ldNotOp desc) <+> flag
@@ -1037,7 +1069,8 @@ genericMakeIf desc cfg _ condDocs thenDocs elseDocs = do
       , poolPriorLines = poolPriorLines condDocs <> [ifStmt]
       , poolPriorExprs = poolPriorExprs condDocs <> poolPriorExprs thenDocs <> poolPriorExprs elseDocs
       , poolReturnFlag = poolReturnFlag condDocs || poolReturnFlag thenDocs || poolReturnFlag elseDocs
-      , poolBorrowedLocal = Nothing
+      , poolLent = Nothing
+      , poolThunk = Nothing
       , poolChain = Nothing
       }
 
@@ -1074,7 +1107,8 @@ genericMakeLoop desc cfg _ carried body0 = do
       , poolPriorLines = initLines <> [resultDecl, whileDoc]
       , poolPriorExprs = concatMap poolPriorExprs leaves
       , poolReturnFlag = True
-      , poolBorrowedLocal = Nothing
+      , poolLent = Nothing
+      , poolThunk = Nothing
       , poolChain = Nothing
       }
   where
@@ -1154,8 +1188,8 @@ namedLocalDef desc cfg args stmts expr = do
 -- not accept in an identifier. Expression-shaped on purpose: a statement form would need a
 -- declared result variable, which Python and R cannot spell in an
 -- expression position and C++ would need the result type for.
-genericMakeTry :: LangDescriptor -> MDoc -> Maybe MDoc -> (MDoc -> MDoc) -> (MDoc -> MDoc) -> MDoc
-genericMakeTry desc thunk _ okWrap errWrap =
+genericMakeTry :: LangDescriptor -> Maybe (TypeF, [MDoc], MDoc) -> MDoc -> Maybe MDoc -> (MDoc -> MDoc) -> (MDoc -> MDoc) -> MDoc
+genericMakeTry desc _ thunk _ okWrap errWrap =
   pretty (ldIntrinsicPrefix desc) <> "mlc_try"
     <> tupled [thunk, lam "mlcTryV" (okWrap "mlcTryV"), lam "mlcTryM" (errWrap "mlcTryM")]
   where
@@ -1172,7 +1206,8 @@ genericMakeLet desc namer i p1 p2 =
         , poolPriorLines = rs
         , poolPriorExprs = poolPriorExprs p1 <> poolPriorExprs p2
         , poolReturnFlag = poolReturnFlag p1 || poolReturnFlag p2
-        , poolBorrowedLocal = Nothing
+        , poolLent = Nothing
+        , poolThunk = Nothing
         , poolChain = Nothing
         }
 
@@ -1649,16 +1684,23 @@ printProgram desc prog =
 
     closureSchemaInit
       | T.null (ldClosureRegisterEntry desc) = mempty
-      | otherwise = "mlc_closure_schema" <+> pretty (ldAssignOp desc) <+> dquotes (pretty Serial.closureWireSchema)
+      | otherwise = "mlc_closure_schema" <+> pretty (ldAssignOp desc) <+> genericSchemaRef desc closureSchemaId
 
     schemaTableInit
       | null (ipSchemaTable prog) = mempty
+      | T.null (ldSchemaTableFn desc) =
+          "mlc_schema_table = " <> langList [dquotes (pretty c) | (c, _) <- ipSchemaTable prog]
       | otherwise =
-          let entries = [dquotes (pretty s) | s <- ipSchemaTable prog]
-              listExpr = case ldListStyle desc of
-                BracketList -> list entries
-                _ -> pretty (ldGenericListFn desc) <> tupled entries
-           in "mlc_schema_table = " <> listExpr
+          "mlc_schema_table = " <> pretty (ldSchemaTableFn desc)
+            <> parens (langList [pair [dquotes (pretty c), maybe (pretty (ldNullLiteral desc)) (dquotes . pretty) g] | (c, g) <- ipSchemaTable prog])
+
+    langList entries = case ldListStyle desc of
+      BracketList -> list entries
+      _ -> pretty (ldGenericListFn desc) <> tupled entries
+
+    pair entries = case ldListStyle desc of
+      BracketList -> tupled entries
+      _ -> pretty (ldGenericListFn desc) <> tupled entries
 
     templateDispatch = vsep [localD, remoteD, closureRegistrations]
       where
@@ -1736,7 +1778,7 @@ genericEvalPattern desc t0 _ (PatSet s0 m0 xs0) =
   where
     -- dynamically-typed members copy by value at the runtime level, so an
     -- unchanged leaf needs no explicit clone
-    finalizeSet _ v = v
+    finalizeSet _ _ v = v
 
     makeTuple _ xs = case ldTupleConstructor desc of
       "" -> tupled xs
@@ -1836,9 +1878,7 @@ wireConverterName dir s = pretty ("mlc_wire_" <> dir <> "_" <> PH.hashText (MT.p
 -- | The wire forms whose codecs convert their values: those a closure
 -- captures, takes or returns, at any depth, that hold a packed value.
 wireCodecAsts :: [SerialAST] -> [SerialAST]
-wireCodecAsts roots = nubOrdOn show (filter needsWireConversion (concatMap codecs roots))
-  where
-    codecs s = s : concat [concatMap codecs (out : ins) | SerialClosure ins out <- Serial.serialSubtrees s]
+wireCodecAsts roots = nubOrdOn show (filter needsWireConversion (Serial.wireRoots roots))
 
 -- | Every wire form the program's manifolds serialize or deserialize.
 programSerialAsts :: [SerialManifold] -> [SerialAST]
@@ -1873,19 +1913,40 @@ wireConverter desc cfg s = do
             BraceBlock -> block 4 header (vsep body)
        in if T.null scope then defn else vsep [defn, pretty scope]
 
-codecDoc :: LangDescriptor -> SerialAST -> MDoc
-codecDoc desc s@(SerialClosure ins out) =
-  pool desc "mlc_closure_codec"
-    <> tupled
-      [ dquotes (pretty (render (Serial.serialAstToSchema s)))
-      , codecList desc (map (codecDoc desc) ins)
-      , codecDoc desc out
-      ]
+codecDoc :: LangDescriptor -> SerialAST -> IndexM MDoc
+codecDoc desc s@(SerialClosure ins out) = do
+  sch <- schemaRefOf desc s
+  args <- mapM (codecDoc desc) ins
+  res <- codecDoc desc out
+  return (pool desc "mlc_closure_codec" <> tupled [sch, codecList desc args, res])
 codecDoc desc s
-  | needsWireConversion s =
-      pool desc "mlc_wire_codec"
-        <> tupled [dquotes (pretty (render (Serial.serialAstToSchema s))), wireConverterName "to" s, wireConverterName "from" s]
-  | otherwise = dquotes (pretty (render (Serial.serialAstToSchema s)))
+  | needsWireConversion s = do
+      sch <- schemaRefOf desc s
+      return (pool desc "mlc_wire_codec" <> tupled [sch, wireConverterName "to" s, wireConverterName "from" s])
+  | otherwise = schemaRefOf desc s
+
+-- | The pool's schema table entry of a tree's wire schema.
+schemaRefOf :: LangDescriptor -> SerialAST -> IndexM MDoc
+schemaRefOf desc s =
+  genericSchemaRef desc
+    <$> either (\e -> recordSchemaFault e >> return 0) registerSchemaIndex (Serial.wireSchemaOf s)
+
+-- | The table entry 'mlc_closure_schema' names in a language that produces
+-- crossing closures.
+closureSchemaId :: Int
+closureSchemaId = 0
+
+-- | Register the closure tuple's schema as the table's first entry, in a
+-- language that produces crossing closures.
+registerClosureSchema :: HasCallStack => LangDescriptor -> IndexM ()
+registerClosureSchema desc
+  | T.null (ldClosureRegisterEntry desc) = return ()
+  | otherwise = case Serial.wireSchemaOf Serial.closureTuple of
+      Left e -> recordSchemaFault e
+      Right ws -> do
+        sid <- registerSchemaIndex ws
+        when (sid /= closureSchemaId) $
+          recordSchemaFault (Fault Nothing (MM.compilerBugMsg callStack ("the closure tuple schema is table entry" <+> pretty sid)))
 
 -- | A name the pool runtime defines, as generated code refers to it.
 pool :: LangDescriptor -> Text -> MDoc
@@ -1899,7 +1960,10 @@ codecList desc xs = case ldListStyle desc of
 
 -- | The closure table entry of one manifold, rendered: captured codecs,
 -- bound codecs, result codec.
-renderClosureCodecs :: LangDescriptor -> ([SerialAST], [SerialAST], SerialAST) -> ([Text], [Text], Text)
-renderClosureCodecs desc (caps, bnds, res) =
-  (map (render . codecDoc desc) caps, map (render . codecDoc desc) bnds, render (codecDoc desc res))
+renderClosureCodecs :: LangDescriptor -> ([SerialAST], [SerialAST], SerialAST) -> IndexM ([Text], [Text], Text)
+renderClosureCodecs desc (caps, bnds, res) = do
+  cs <- mapM (fmap render . codecDoc desc) caps
+  bs <- mapM (fmap render . codecDoc desc) bnds
+  r <- render <$> codecDoc desc res
+  return (cs, bs, r)
 

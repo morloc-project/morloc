@@ -1,0 +1,9 @@
+-- A local module belongs to the package that imports it (MOD-6), so
+-- importing it does not read the package's package.yaml again as an
+-- imported module's, which would refuse its local-deps.
+module proj (f)
+
+import .a (g)
+
+f :: Int -> Int
+f x = g x

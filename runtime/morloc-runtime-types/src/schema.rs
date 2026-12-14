@@ -44,6 +44,9 @@ serial_types! {
     IFile = 21,     // Random-access stream-file handle (read-only).
     OStream = 22,   // Sequential stream-file writer handle.
     IStream = 23,   // Sequential stream-file reader handle.
+    Alphabet = 24,  // A `data` type whose constructors are spelled by byte
+                    // symbols (FMT-14). One byte: the symbol itself. The
+                    // symbol set is a 256-bit bitmap in `offsets`.
     Variant = 26,   // A `data` type with at least one constructor that takes
                     // arguments. Sixteen bytes: a tag byte, padding, and a
                     // relative pointer to the payload.
@@ -84,6 +87,23 @@ const SCHEMA_OSTREAM: u8 = b'O';
 const SCHEMA_ISTREAM: u8 = b'I';
 const SCHEMA_ENUM: u8 = b'e';
 const SCHEMA_VARIANT: u8 = b'v';
+const SCHEMA_ALPHABET: u8 = b'A';
+
+/// Words in an alphabet's symbol bitmap.
+pub const ALPHABET_WORDS: usize = 4;
+
+/// The symbols of an alphabet as its 256-bit bitmap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SymbolSet([usize; ALPHABET_WORDS]);
+
+impl SymbolSet {
+    /// Whether `b` is a symbol.
+    #[inline]
+    pub fn has(&self, b: u8) -> bool {
+        (self.0[usize::from(b >> 6)] >> (b & 63)) & 1 == 1
+    }
+}
+const _: () = assert!(usize::BITS == 64, "an alphabet's bitmap is four 64-bit words");
 
 /// Recursive schema definition, mirroring the C Schema struct.
 #[derive(Debug, Clone)]
@@ -104,6 +124,8 @@ pub struct Schema {
     /// The declared name on the outer node of a `&<klen><name>` declaration,
     /// or the referenced name on a `Recur` node; otherwise `None`.
     pub name: Option<String>,
+    /// What the file of an `F`, `O` or `I` handle stores; `None` otherwise.
+    pub storage: Option<std::sync::Arc<SchemaRoot>>,
 }
 
 impl Schema {
@@ -120,6 +142,49 @@ impl Schema {
         } else {
             None
         }
+    }
+
+    /// A list read and written as one item (CLI-21): `-f jsonl` writes it on
+    /// one line, and `@form list` reads one per line, never its elements.
+    pub fn is_byte_list(&self) -> bool {
+        self.serial_type == SerialType::Array
+            && self.parameters.first().is_some_and(|e| e.serial_type == SerialType::Uint8)
+    }
+
+    /// A list of fixed-width integers, `[I8]` to `[U64]`.
+    pub fn is_fixed_int_list(&self) -> bool {
+        self.serial_type == SerialType::Array
+            && self.parameters.first().is_some_and(|e| match e.serial_type {
+                SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64
+                | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 => true,
+                SerialType::Nil | SerialType::Bool | SerialType::Float32 | SerialType::Float64
+                | SerialType::String | SerialType::Array | SerialType::Tuple | SerialType::Map
+                | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur
+                | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant
+                | SerialType::Enum | SerialType::Alphabet => false,
+            })
+    }
+
+    /// A value `-f raw` writes as its bytes (CLI-5): a `Str`, a list of
+    /// fixed-width integers or an alphabet sequence, or an optional of one.
+    pub fn is_raw_value(&self) -> bool {
+        let value = if self.serial_type == SerialType::Optional {
+            match self.parameters.first() {
+                Some(inner) => inner,
+                None => return false,
+            }
+        } else {
+            self
+        };
+        value.serial_type == SerialType::String || value.is_fixed_int_list() || value.is_one_item_sequence()
+    }
+
+    /// A sequence `-f jsonl` writes on one line, as `@form list` reads one
+    /// item (CLI-21): a byte list or an alphabet sequence.
+    pub fn is_one_item_sequence(&self) -> bool {
+        self.is_byte_list()
+            || (self.serial_type == SerialType::Array
+                && self.parameters.first().is_some_and(|e| e.serial_type == SerialType::Alphabet))
     }
 
     /// An array of `n` elements against this schema's fixed length, if any
@@ -152,7 +217,7 @@ impl Schema {
         use crate::shm_types as shm;
         let width = match serial_type {
             SerialType::Nil => 0,
-            SerialType::Bool | SerialType::Sint8 | SerialType::Uint8 | SerialType::Enum => 1,
+            SerialType::Bool | SerialType::Sint8 | SerialType::Uint8 | SerialType::Enum | SerialType::Alphabet => 1,
             SerialType::Sint16 | SerialType::Uint16 => 2,
             SerialType::Sint32 | SerialType::Uint32 | SerialType::Float32 => 4,
             SerialType::Sint64 | SerialType::Uint64 | SerialType::Float64 => 8,
@@ -171,6 +236,7 @@ impl Schema {
             parameters: Vec::new(),
             keys: Vec::new(),
             name: None,
+            storage: None,
         }
     }
 
@@ -195,7 +261,7 @@ impl Schema {
             SerialType::Tuple | SerialType::Map => {
                 self.parameters.iter().all(|p| p.is_fixed_width())
             }
-            SerialType::Enum => true,
+            SerialType::Enum | SerialType::Alphabet => true,
             SerialType::Optional => false,
             SerialType::Recur => false,
             SerialType::String | SerialType::Array | SerialType::Int | SerialType::Table | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant => false,
@@ -209,7 +275,7 @@ impl Schema {
         match self.serial_type {
             SerialType::String => true,
             SerialType::Array => self.parameters.first().map_or(false, |e| e.is_fixed_width()),
-            SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum => false,
+            SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum | SerialType::Alphabet => false,
         }
     }
 
@@ -217,7 +283,7 @@ impl Schema {
     pub fn alignment(&self) -> usize {
         match self.serial_type {
             SerialType::Nil => 1,
-            SerialType::Bool | SerialType::Sint8 | SerialType::Uint8 | SerialType::Enum => 1,
+            SerialType::Bool | SerialType::Sint8 | SerialType::Uint8 | SerialType::Enum | SerialType::Alphabet => 1,
             SerialType::Sint16 | SerialType::Uint16 => 2,
             SerialType::Sint32 | SerialType::Uint32 | SerialType::Float32 => 4,
             SerialType::Sint64 | SerialType::Uint64 | SerialType::Float64 => 8,
@@ -256,7 +322,7 @@ impl Schema {
                 debug_assert!(false, "tail_align: {kind:?} needs its pointee");
                 1
             }
-            (SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::Tuple | SerialType::Map | SerialType::Table | SerialType::Recur | SerialType::Enum, _) => 1,
+            (SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::Tuple | SerialType::Map | SerialType::Table | SerialType::Recur | SerialType::Enum | SerialType::Alphabet, _) => 1,
         }
     }
 
@@ -268,20 +334,24 @@ impl Schema {
 
     /// True if this schema is a primitive numeric type.
     pub fn is_primitive_numeric(&self) -> bool {
-        matches!(
-            self.serial_type,
+        match self.serial_type {
             SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64
-                | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64
-                | SerialType::Float32 | SerialType::Float64
-        )
+            | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64
+            | SerialType::Float32 | SerialType::Float64 => true,
+            SerialType::Nil | SerialType::Bool | SerialType::String | SerialType::Array | SerialType::Tuple
+            | SerialType::Map | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur
+            | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Enum
+            | SerialType::Variant | SerialType::Alphabet => false,
+        }
     }
 
     /// Alignment of an Array's element data buffer: 64 bytes for primitive
-    /// numerics, otherwise the natural alignment.
+    /// numerics and alphabets, which share a byte vector's layout,
+    /// otherwise the natural alignment.
     pub fn array_data_alignment(&self) -> usize {
         const MORLOC_ARRAY_DATA_ALIGN: usize = 64;
         let natural = self.alignment();
-        if self.is_primitive_numeric() {
+        if self.is_primitive_numeric() || self.serial_type == SerialType::Alphabet {
             std::cmp::max(MORLOC_ARRAY_DATA_ALIGN, natural)
         } else {
             natural
@@ -310,29 +380,238 @@ impl Schema {
 /// Example: `m24names1xi4` is a record {name: String, x: Sint32}.
 pub fn parse_schema(input: &str) -> Result<Schema, MorlocError> {
     let bytes = input.as_bytes();
-    let mut declared: Vec<String> = Vec::new();
-    let (schema, consumed) = parse_schema_r(bytes, 0, &mut declared, 0)?;
+    let mut declared = Decls::default();
+    let (mut schema, consumed) = parse_schema_r(bytes, 0, &mut declared, 0)?;
     if consumed != bytes.len() {
         return Err(MorlocError::Schema(format!(
             "trailing characters after schema at position {consumed}"
         )));
     }
+    drop_unreferenced_names(&mut schema);
+    close_declared_containers(&mut schema);
     Ok(schema)
+}
+
+/// A parsed schema and the text a writer writes for it (FMT-12). Only a
+/// root has text; its parts are plain `Schema`s.
+#[derive(Debug)]
+pub struct SchemaRoot {
+    tree: Schema,
+    text: std::ffi::CString,
+}
+
+impl SchemaRoot {
+    /// Text read where it enters, such as a header: the root writes the
+    /// text it was parsed from, so text with hints is refused (FMT-12).
+    pub fn parse(text: &str) -> Result<std::sync::Arc<SchemaRoot>, MorlocError> {
+        let tree = parse_schema(text)?;
+        if has_hints(&tree) {
+            return Err(MorlocError::Schema(format!(
+                "schema text {text:?} has language hints, and no writer writes hints"
+            )));
+        }
+        Ok(std::sync::Arc::new(SchemaRoot { tree, text: c_text(text)? }))
+    }
+
+    /// The schema text of a header read from `source` (e.g. `file 'x'`).
+    /// Only older builds wrote hints into headers; such a header is
+    /// refused by name.
+    pub fn read_header(text: &str, source: &str) -> Result<std::sync::Arc<SchemaRoot>, MorlocError> {
+        let tree = parse_schema(text)
+            .map_err(|e| MorlocError::Schema(format!("{source} has unparseable schema '{text}': {e}")))?;
+        if has_hints(&tree) {
+            return Err(MorlocError::Schema(format!(
+                "{source} has the schema '{text}', which holds language hints: an older build of morloc \
+                 wrote it, and this build does not read it. Regenerate the data from its source."
+            )));
+        }
+        Ok(std::sync::Arc::new(SchemaRoot { tree, text: c_text(text)? }))
+    }
+
+    /// A compiled table entry: the tree is read from `concrete`, whose hints
+    /// the language readers use, and the root writes `general`, the
+    /// hint-free text of the same type (`None` when it is `concrete`).
+    pub fn compiled(concrete: &str, general: Option<&str>) -> Result<std::sync::Arc<SchemaRoot>, MorlocError> {
+        let tree = parse_schema(concrete)?;
+        let text = match general {
+            None => {
+                if has_hints(&tree) {
+                    return Err(MorlocError::Schema(format!(
+                        "the compiled schema {concrete:?} has language hints and no hint-free text"
+                    )));
+                }
+                concrete
+            }
+            Some(g) => {
+                let written = parse_schema(g)?;
+                if has_hints(&written) {
+                    return Err(MorlocError::Schema(format!(
+                        "the hint-free text {g:?} of the compiled schema {concrete:?} has language hints"
+                    )));
+                }
+                if !schemas_equivalent(&tree, &written) {
+                    return Err(MorlocError::Schema(format!(
+                        "the compiled schema {concrete:?} and its hint-free text {g:?} mean different types"
+                    )));
+                }
+                g
+            }
+        };
+        Ok(std::sync::Arc::new(SchemaRoot { tree, text: c_text(text)? }))
+    }
+
+    pub fn tree(&self) -> &Schema {
+        &self.tree
+    }
+
+    pub fn text(&self) -> &str {
+        // SAFETY: `text` was built from a `&str` by `c_text`.
+        unsafe { std::str::from_utf8_unchecked(self.text.to_bytes()) }
+    }
+
+    pub fn c_text(&self) -> &std::ffi::CStr {
+        &self.text
+    }
+}
+
+/// The tree a JSON writer walks to write a value in the forms its
+/// `@encoding` directives chose (WIRE-13): the value's type with a `base64`
+/// hint on each byte list written as base64, and no other hint.
+#[derive(Debug)]
+pub struct WriterSchema {
+    tree: Schema,
+}
+
+impl WriterSchema {
+    /// Read `text` as a writer schema of values of type `of`.
+    pub fn parse(text: &str, of: &Schema) -> Result<WriterSchema, MorlocError> {
+        let tree = parse_schema(text)?;
+        if !writer_hints_only(&tree) {
+            return Err(MorlocError::Schema(format!(
+                "writer schema {text:?} has a hint other than `base64` on a byte list"
+            )));
+        }
+        if !schemas_equivalent(&tree, of) {
+            return Err(MorlocError::Schema(format!(
+                "writer schema {text:?} does not describe the value it is to write"
+            )));
+        }
+        Ok(WriterSchema { tree })
+    }
+
+    pub fn tree(&self) -> &Schema {
+        &self.tree
+    }
+}
+
+fn writer_hints_only(s: &Schema) -> bool {
+    let hint_ok = match s.hint.as_deref() {
+        None => true,
+        Some("base64") => s.is_byte_list(),
+        Some(_) => false,
+    };
+    hint_ok && s.parameters.iter().all(writer_hints_only)
+}
+
+fn has_hints(s: &Schema) -> bool {
+    s.hint.is_some() || s.parameters.iter().any(has_hints)
+}
+
+fn c_text(text: &str) -> Result<std::ffi::CString, MorlocError> {
+    std::ffi::CString::new(text).map_err(|_| MorlocError::Schema(format!("schema text {text:?} holds a NUL byte")))
+}
+
+/// Readers take the element schema of a list or optional on its own, so no
+/// list or optional stays declared with an element that refers back to it:
+/// the declaration moves into the element, the cycle entered one node later
+/// (`&11am11x^11` reads as `a&11m11xa^11`). A cycle of lists and optionals
+/// alone (`&11a^11`) has no other node to move it to and is unrolled once.
+fn close_declared_containers(schema: &mut Schema) {
+    if matches!(schema.serial_type, SerialType::Array | SerialType::Optional) {
+        if let Some(name) = schema.name.clone() {
+            if refers_to(&schema.parameters[0], &name) {
+                if containers_only_cycle(&schema.parameters[0], &name) {
+                    let element = reroot_under(schema, &schema.parameters[0]);
+                    schema.parameters[0] = element;
+                    schema.name = None;
+                    return;
+                }
+                let inner = schema.parameters[0].name.clone().unwrap_or_else(|| format!("{name}e"));
+                let mut wrapper = schema.clone();
+                wrapper.name = None;
+                wrapper.parameters = vec![make_recur_schema(inner.clone())];
+                let mut body = splice(&name, &wrapper, &schema.parameters[0]);
+                body.name = Some(inner.clone());
+                settle_recur_widths(&mut body, &inner);
+                schema.parameters[0] = body;
+                schema.name = None;
+            }
+        }
+    }
+    for p in &mut schema.parameters {
+        close_declared_containers(p);
+    }
+}
+
+/// A declaration nothing refers back to is no declaration.
+fn drop_unreferenced_names(s: &mut Schema) {
+    if s.serial_type != SerialType::Recur {
+        if let Some(n) = s.name.as_deref() {
+            if !s.parameters.iter().any(|p| refers_to(p, n)) {
+                s.name = None;
+            }
+        }
+    }
+    for p in &mut s.parameters {
+        drop_unreferenced_names(p);
+    }
+}
+
+/// True when the path from `s` down through lists and optionals reaches a
+/// back-reference to `name`.
+fn containers_only_cycle(s: &Schema, name: &str) -> bool {
+    match s.serial_type {
+        SerialType::Recur => s.name.as_deref() == Some(name),
+        SerialType::Array | SerialType::Optional => containers_only_cycle(&s.parameters[0], name),
+        SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Tuple | SerialType::Map | SerialType::Int | SerialType::Table | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum | SerialType::Alphabet => false,
+    }
+}
+
+/// Give every back-reference to `name` the declaration's width; enclosing
+/// Tuple/Map widths depend on it, so repeat until the width settles.
+fn settle_recur_widths(body: &mut Schema, name: &str) {
+    for _ in 0..16 {
+        let prev = body.width;
+        patch_recur_widths_in(body, name, prev);
+        recalculate_container_widths(body);
+        if body.width == prev {
+            break;
+        }
+    }
 }
 
 /// Deepest nesting a schema string may have. Every walk over a schema
 /// recurses once per level, so the depth is bounded on the way in.
 pub const MAX_SCHEMA_DEPTH: usize = 128;
 
-/// `declared` holds the names of the enclosing `&` declarations, so a
-/// back-reference can name only an enclosing declaration.
+/// The enclosing `&` declarations, each with the name the parsed schema
+/// gives it: a number unique in the schema, so that a back-reference names
+/// one node however a walk reaches it.
+#[derive(Default)]
+struct Decls {
+    stack: Vec<(String, String)>,
+    next: usize,
+}
+
+/// `declared` holds the enclosing `&` declarations, so a back-reference can
+/// name only an enclosing declaration.
 ///
 /// The container arms are `#[inline(never)]` so that one nesting level
 /// costs this frame plus one arm's frame, not every arm's temporaries.
 fn parse_schema_r(
     bytes: &[u8],
     pos: usize,
-    declared: &mut Vec<String>,
+    declared: &mut Decls,
     depth: usize,
 ) -> Result<(Schema, usize), MorlocError> {
     if pos >= bytes.len() {
@@ -366,6 +645,7 @@ fn parse_schema_r(
         SCHEMA_TUPLE => parse_tuple_arm(bytes, cur, declared, depth),
         SCHEMA_MAP => parse_map_arm(bytes, cur, declared, depth),
         SCHEMA_ENUM => parse_enum_arm(bytes, cur),
+        SCHEMA_ALPHABET => parse_alphabet_arm(bytes, cur),
         SCHEMA_VARIANT => parse_variant_arm(bytes, cur, declared, depth),
         SCHEMA_TABLE => parse_table_arm(bytes, cur, declared, depth),
         _ => Err(MorlocError::Schema(format!(
@@ -385,11 +665,12 @@ fn make_string_schema() -> Schema {
         parameters: vec![Schema::primitive(SerialType::Uint8)],
         keys: Vec::new(),
         name: None,
+        storage: None,
     }
 }
 
 /// A handle's one key is the canonical schema of what its file stores.
-fn make_stream_handle_schema(st: SerialType, storage: String) -> Schema {
+fn make_stream_handle_schema(st: SerialType, storage: std::sync::Arc<SchemaRoot>) -> Schema {
     Schema {
         serial_type: st,
         size: 1,
@@ -397,13 +678,15 @@ fn make_stream_handle_schema(st: SerialType, storage: String) -> Schema {
         offsets: Vec::new(),
         hint: None,
         parameters: vec![Schema::primitive(SerialType::Uint8)],
-        keys: vec![storage],
+        keys: vec![storage.text().to_string()],
         name: None,
+        storage: Some(storage),
     }
 }
 
 /// `F`, `O` or `I`, then the counted schema the handle's file stores. That
-/// schema is closed: it is parsed on its own, with no enclosing declarations.
+/// schema is closed: it is parsed on its own, with no enclosing declarations,
+/// into the root a writer of the file writes (FMT-12).
 #[inline(never)]
 fn parse_stream_handle_arm(
     bytes: &[u8],
@@ -414,23 +697,28 @@ fn parse_stream_handle_arm(
     let (storage, end) = parse_named_key(bytes, cur).map_err(|e| {
         MorlocError::Schema(format!("a stream handle schema must name what its file stores: {e}"))
     })?;
-    let mut declared: Vec<String> = Vec::new();
-    let (parsed, used) = parse_schema_r(storage.as_bytes(), 0, &mut declared, depth + 1)?;
+    let mut declared = Decls::default();
+    let (mut tree, used) = parse_schema_r(storage.as_bytes(), 0, &mut declared, depth + 1)?;
     if used != storage.len() {
         return Err(MorlocError::Schema(format!(
             "trailing characters in stream handle storage schema '{storage}'"
         )));
     }
-    Ok((make_stream_handle_schema(st, schema_to_string(&parsed)), end))
+    drop_unreferenced_names(&mut tree);
+    close_declared_containers(&mut tree);
+    if has_hints(&tree) {
+        return Err(MorlocError::Schema(format!(
+            "stream handle storage schema '{storage}' has language hints, and no writer writes hints"
+        )));
+    }
+    let root = std::sync::Arc::new(SchemaRoot { tree, text: c_text(&storage)? });
+    Ok((make_stream_handle_schema(st, root), end))
 }
 
-/// The canonical schema a handle's file stores, or None for a schema that
-/// is not a handle.
-pub fn handle_storage(schema: &Schema) -> Option<&str> {
-    let is_handle = schema.serial_type == SerialType::IFile
-        || schema.serial_type == SerialType::OStream
-        || schema.serial_type == SerialType::IStream;
-    if is_handle { schema.keys.first().map(String::as_str) } else { None }
+/// The root a handle's file stores, or None for a schema that is not a
+/// handle.
+pub fn handle_storage(schema: &Schema) -> Option<&std::sync::Arc<SchemaRoot>> {
+    schema.storage.as_ref()
 }
 
 /// Hint: `<...>` with nesting support, then the actual type.
@@ -438,7 +726,7 @@ pub fn handle_storage(schema: &Schema) -> Option<&str> {
 fn parse_hint_arm(
     bytes: &[u8],
     cur: usize,
-    declared: &mut Vec<String>,
+    declared: &mut Decls,
     depth: usize,
 ) -> Result<(Schema, usize), MorlocError> {
     let (hint, after_hint) = parse_hint(bytes, cur)?;
@@ -459,33 +747,50 @@ fn parse_hint_arm(
 fn parse_declaration_arm(
     bytes: &[u8],
     cur: usize,
-    declared: &mut Vec<String>,
+    declared: &mut Decls,
     depth: usize,
 ) -> Result<(Schema, usize), MorlocError> {
-    let (name, after_name) = parse_named_key(bytes, cur)?;
-    declared.push(name.clone());
+    let (written, after_name) = parse_named_key(bytes, cur)?;
+    declared.next += 1;
+    let unique = declared.next.to_string();
+    declared.stack.push((written.clone(), unique.clone()));
     let parsed = parse_schema_r(bytes, after_name, declared, depth + 1);
-    declared.pop();
+    declared.stack.pop();
     let (mut body, end) = parsed?;
+    if body.serial_type == SerialType::Recur {
+        return Err(MorlocError::Schema(format!(
+            "declaration '{written}' is only a back-reference"
+        )));
+    }
+    // A node declared twice keeps one name, which its back-references share.
+    let name = match body.name.clone() {
+        Some(inner) => {
+            rename_recur(&mut body, &unique, &inner);
+            inner
+        }
+        None => unique,
+    };
     // A back-reference reachable through tuple/record fields alone would put
     // the value inside itself. Arrays, optionals and variant payloads sit
     // behind a pointer.
     if reaches_inline_recur(&body, &name) {
         return Err(MorlocError::Schema(format!(
-            "declaration '{name}' contains itself inline (a back-reference \
+            "declaration '{written}' contains itself inline (a back-reference \
              reachable through tuple or record fields only)"
         )));
     }
-    // Enclosing Tuple/Map widths depend on the patched Recur widths; repeat
-    // until the declaration's width settles.
-    for _ in 0..16 {
-        let prev = body.width;
-        patch_recur_widths_in(&mut body, &name, prev);
-        recalculate_container_widths(&mut body);
-        if body.width == prev { break; }
-    }
+    settle_recur_widths(&mut body, &name);
     body.name = Some(name);
     Ok((body, end))
+}
+
+fn rename_recur(schema: &mut Schema, from: &str, to: &str) {
+    if schema.serial_type == SerialType::Recur && schema.name.as_deref() == Some(from) {
+        schema.name = Some(to.to_string());
+    }
+    for p in &mut schema.parameters {
+        rename_recur(p, from, to);
+    }
 }
 
 /// Back-reference: `^<klen><name>`, naming an enclosing declaration.
@@ -493,15 +798,15 @@ fn parse_declaration_arm(
 fn parse_back_reference_arm(
     bytes: &[u8],
     cur: usize,
-    declared: &mut Vec<String>,
+    declared: &mut Decls,
 ) -> Result<(Schema, usize), MorlocError> {
     let (name, after_name) = parse_named_key(bytes, cur)?;
-    if !declared.iter().any(|n| *n == name) {
-        return Err(MorlocError::Schema(format!(
+    match declared.stack.iter().rev().find(|(w, _)| *w == name) {
+        Some((_, unique)) => Ok((make_recur_schema(unique.clone()), after_name)),
+        None => Err(MorlocError::Schema(format!(
             "back-reference to undeclared name '{name}'"
-        )));
+        ))),
     }
-    Ok((make_recur_schema(name), after_name))
 }
 
 /// Array: optional dimension constraint (`:N` in decimal), then the child
@@ -510,7 +815,7 @@ fn parse_back_reference_arm(
 fn parse_array_arm(
     bytes: &[u8],
     mut cur: usize,
-    declared: &mut Vec<String>,
+    declared: &mut Decls,
     depth: usize,
 ) -> Result<(Schema, usize), MorlocError> {
     let expected_len = if cur < bytes.len() && bytes[cur] == b':' {
@@ -530,7 +835,7 @@ fn parse_array_arm(
 fn parse_optional_arm(
     bytes: &[u8],
     cur: usize,
-    declared: &mut Vec<String>,
+    declared: &mut Decls,
     depth: usize,
 ) -> Result<(Schema, usize), MorlocError> {
     let (child, end) = parse_schema_r(bytes, cur, declared, depth + 1)?;
@@ -542,7 +847,7 @@ fn parse_optional_arm(
 fn parse_tuple_arm(
     bytes: &[u8],
     cur: usize,
-    declared: &mut Vec<String>,
+    declared: &mut Decls,
     depth: usize,
 ) -> Result<(Schema, usize), MorlocError> {
     if cur >= bytes.len() {
@@ -579,7 +884,7 @@ fn read_prefixed_key(bytes: &[u8], p: usize, what: &str) -> Result<(String, usiz
 fn parse_map_arm(
     bytes: &[u8],
     cur: usize,
-    declared: &mut Vec<String>,
+    declared: &mut Decls,
     depth: usize,
 ) -> Result<(Schema, usize), MorlocError> {
     if cur >= bytes.len() {
@@ -618,6 +923,120 @@ fn parse_enum_arm(bytes: &[u8], cur: usize) -> Result<(Schema, usize), MorlocErr
     Ok((make_enum_schema(keys), p))
 }
 
+/// Alphabet: count, then the symbols in strictly ascending byte order, each
+/// a literal `[0-9A-Za-z]` or `%XX` with uppercase hex for any other byte.
+fn parse_alphabet_arm(bytes: &[u8], cur: usize) -> Result<(Schema, usize), MorlocError> {
+    let (n, mut p) = read_count(bytes, cur)?;
+    if n == 0 || n > 256 {
+        return Err(MorlocError::Schema(format!(
+            "an alphabet has 1 to 256 symbols, not {n}"
+        )));
+    }
+    let mut bits = [0usize; ALPHABET_WORDS];
+    let mut last: Option<u8> = None;
+    for _ in 0..n {
+        let (b, np) = read_alphabet_symbol(bytes, p)?;
+        if last.map_or(false, |l| b <= l) {
+            return Err(MorlocError::Schema(
+                "an alphabet's symbols are written once each, in ascending byte order".into(),
+            ));
+        }
+        bits[(b >> 6) as usize] |= 1usize << (b & 63);
+        last = Some(b);
+        p = np;
+    }
+    Ok((make_alphabet_schema(bits), p))
+}
+
+fn read_alphabet_symbol(bytes: &[u8], p: usize) -> Result<(u8, usize), MorlocError> {
+    let hex = |c: u8| match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'A'..=b'F' => Some(c - b'A' + 10),
+        _ => None,
+    };
+    match bytes.get(p) {
+        Some(&c) if c.is_ascii_alphanumeric() => Ok((c, p + 1)),
+        Some(b'%') => match (bytes.get(p + 1).copied().and_then(hex), bytes.get(p + 2).copied().and_then(hex)) {
+            (Some(h), Some(l)) => {
+                let b = h * 16 + l;
+                if b.is_ascii_alphanumeric() {
+                    Err(MorlocError::Schema(format!(
+                        "the alphabet symbol '{}' is written as itself, not %{:02X}",
+                        b as char, b
+                    )))
+                } else {
+                    Ok((b, p + 3))
+                }
+            }
+            _ => Err(MorlocError::Schema(
+                "an escaped alphabet symbol is % and two uppercase hex digits".into(),
+            )),
+        },
+        _ => Err(MorlocError::Schema("expected an alphabet symbol".into())),
+    }
+}
+
+/// An Alphabet schema over the symbols set in `bits`.
+pub fn make_alphabet_schema(bits: [usize; ALPHABET_WORDS]) -> Schema {
+    Schema {
+        serial_type: SerialType::Alphabet,
+        size: 0,
+        width: 1,
+        offsets: bits.to_vec(),
+        hint: None,
+        parameters: Vec::new(),
+        keys: Vec::new(),
+        name: None,
+        storage: None,
+    }
+}
+
+impl Schema {
+    /// Whether `b` is a symbol of this Alphabet schema.
+    #[inline]
+    pub fn alphabet_has(&self, b: u8) -> bool {
+        self.offsets
+            .get((b >> 6) as usize)
+            .map_or(false, |w| w & (1usize << (b & 63)) != 0)
+    }
+
+    /// The symbols of this Alphabet schema, in ascending order.
+    pub fn alphabet_symbols(&self) -> impl Iterator<Item = u8> + '_ {
+        (0u8..=255).filter(move |b| self.alphabet_has(*b))
+    }
+
+    /// The symbols of this Alphabet schema as schema text writes them
+    /// after the count (FMT-14).
+    pub fn alphabet_spelling(&self) -> String {
+        let mut out = String::new();
+        for b in self.alphabet_symbols() {
+            if b.is_ascii_alphanumeric() {
+                out.push(char::from(b));
+            } else {
+                out.push_str(&format!("%{b:02X}"));
+            }
+        }
+        out
+    }
+
+    /// The symbols of this Alphabet schema as a person reads them:
+    /// printable ASCII as itself, any other byte as `\xHH`.
+    pub fn alphabet_shown(&self) -> Vec<String> {
+        self.alphabet_symbols()
+            .map(|b| if b.is_ascii_graphic() { char::from(b).to_string() } else { format!("\\x{b:02X}") })
+            .collect()
+    }
+
+    /// The symbol set of this Alphabet schema, for testing many bytes.
+    pub fn alphabet_set(&self) -> SymbolSet {
+        let mut words = [0usize; ALPHABET_WORDS];
+        for (w, o) in words.iter_mut().zip(&self.offsets) {
+            *w = *o;
+        }
+        SymbolSet(words)
+    }
+}
+
 /// Variant: count, then N (key_len + name + arity + arity schemas). Each
 /// arm becomes a Tuple of its field schemas, so an argument-free arm is the
 /// empty tuple.
@@ -625,7 +1044,7 @@ fn parse_enum_arm(bytes: &[u8], cur: usize) -> Result<(Schema, usize), MorlocErr
 fn parse_variant_arm(
     bytes: &[u8],
     cur: usize,
-    declared: &mut Vec<String>,
+    declared: &mut Decls,
     depth: usize,
 ) -> Result<(Schema, usize), MorlocError> {
     let (n, mut p) = read_count(bytes, cur)?;
@@ -660,7 +1079,7 @@ fn parse_variant_arm(
 fn parse_table_arm(
     bytes: &[u8],
     mut cur: usize,
-    declared: &mut Vec<String>,
+    declared: &mut Decls,
     depth: usize,
 ) -> Result<(Schema, usize), MorlocError> {
     if cur < bytes.len() && bytes[cur] == b':' {
@@ -779,6 +1198,7 @@ fn decode_base62(c: u8) -> Result<usize, MorlocError> {
     }
 }
 
+#[cfg(test)]
 fn encode_base62(n: usize) -> char {
     match n {
         0..=9 => (b'0' + n as u8) as char,
@@ -839,6 +1259,7 @@ fn read_count(bytes: &[u8], pos: usize) -> Result<(usize, usize), MorlocError> {
 }
 
 /// Write a count or key length, mirroring `read_count`.
+#[cfg(test)]
 fn write_count(buf: &mut String, n: usize) {
     let mut rest = n;
     while rest >= 64 {
@@ -874,6 +1295,7 @@ fn make_array_schema_with_dim(expected_len: Option<usize>, child: Schema) -> Sch
         parameters: vec![child],
         keys: Vec::new(),
         name: None,
+        storage: None,
     }
 }
 
@@ -889,6 +1311,7 @@ fn make_optional_schema(child: Schema) -> Schema {
         parameters: vec![child],
         keys: Vec::new(),
         name: None,
+        storage: None,
     }
 }
 
@@ -904,6 +1327,7 @@ fn make_tuple_schema(params: Vec<Schema>) -> Schema {
         parameters: params,
         keys: Vec::new(),
         name: None,
+        storage: None,
     }
 }
 
@@ -919,6 +1343,7 @@ fn make_map_schema(params: Vec<Schema>, keys: Vec<String>) -> Schema {
         parameters: params,
         keys,
         name: None,
+        storage: None,
     }
 }
 
@@ -934,6 +1359,7 @@ fn make_enum_schema(keys: Vec<String>) -> Schema {
         parameters: Vec::new(),
         keys,
         name: None,
+        storage: None,
     }
 }
 
@@ -949,6 +1375,7 @@ fn make_variant_schema(params: Vec<Schema>, keys: Vec<String>) -> Schema {
         parameters: params,
         keys,
         name: None,
+        storage: None,
     }
 }
 
@@ -962,6 +1389,7 @@ fn make_table_schema(params: Vec<Schema>, keys: Vec<String>) -> Schema {
         parameters: params,
         keys,
         name: None,
+        storage: None,
     }
 }
 
@@ -977,6 +1405,7 @@ fn make_recur_schema(name: String) -> Schema {
         parameters: Vec::new(),
         keys: Vec::new(),
         name: Some(name),
+        storage: None,
     }
 }
 
@@ -990,9 +1419,9 @@ fn reaches_inline_recur(schema: &Schema, name: &str) -> bool {
         SerialType::Tuple | SerialType::Map => schema.parameters.iter().any(|p| match p.serial_type {
             SerialType::Recur => p.name.as_deref() == Some(name),
             _ if p.name.as_deref() == Some(name) => false,
-            SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum => reaches_inline_recur(p, name),
+            SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum | SerialType::Alphabet => reaches_inline_recur(p, name),
         }),
-        SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Array | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum => false,
+        SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Array | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum | SerialType::Alphabet => false,
     }
 }
 
@@ -1008,7 +1437,7 @@ fn patch_recur_widths_in(schema: &mut Schema, name: &str, width: usize) {
                 }
             }
             _ if p.name.as_deref() == Some(name) => {}
-            SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum => patch_recur_widths_in(p, name, width),
+            SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum | SerialType::Alphabet => patch_recur_widths_in(p, name, width),
         }
     }
 }
@@ -1043,182 +1472,91 @@ fn calculate_tuple_layout(params: &[Schema]) -> (usize, Vec<usize>) {
     (width, offsets)
 }
 
-/// Render a schema back to its string representation.
-pub fn schema_to_string(schema: &Schema) -> String {
-    let mut buf = String::new();
-    schema_to_string_inner(schema, &mut buf);
-    buf
+/// Each back-reference in a tree with the declaration enclosing it.
+fn bind_refs(root: &Schema) -> std::collections::HashMap<*const Schema, *const Schema> {
+    fn go<'a>(s: &'a Schema, scope: &mut Vec<&'a Schema>, out: &mut std::collections::HashMap<*const Schema, *const Schema>) {
+        if s.serial_type == SerialType::Recur {
+            if let Some(d) = scope.iter().rev().find(|d| d.name == s.name) {
+                out.insert(s as *const Schema, *d as *const Schema);
+            }
+            return;
+        }
+        if s.name.is_some() {
+            scope.push(s);
+        }
+        for p in &s.parameters {
+            go(p, scope, out);
+        }
+        if s.name.is_some() {
+            scope.pop();
+        }
+    }
+    let mut out = std::collections::HashMap::new();
+    go(root, &mut Vec::new(), &mut out);
+    out
 }
 
-/// Structural compatibility: equality, except that an array with no fixed
-/// length matches one of any length. Hints are ignored.
+/// Two schemas are compatible when the trees they unfold to are equal,
+/// except that an array with no fixed length matches one of any length.
+/// Hints, binder names and where a cycle is cut do not count.
 pub fn schemas_compatible(a: &Schema, b: &Schema) -> bool {
-    if a.serial_type != b.serial_type
-        || a.size != b.size
-        || a.name != b.name
-        || a.parameters.len() != b.parameters.len()
-    {
-        return false;
-    }
-    if let (Some(sa), Some(sb)) = (handle_storage(a), handle_storage(b)) {
-        return schema_strings_compatible(sa, sb);
-    }
-    if a.keys != b.keys {
-        return false;
-    }
-    if a.serial_type == SerialType::Array {
-        if let (Some(la), Some(lb)) = (a.array_dim(), b.array_dim()) {
-            if la != lb {
+    same_unfolding(a, b, false)
+}
+
+/// Two schemas are equivalent when the trees they unfold to are equal,
+/// array lengths included: they describe one type, however each is spelled.
+pub fn schemas_equivalent(a: &Schema, b: &Schema) -> bool {
+    same_unfolding(a, b, true)
+}
+
+fn same_unfolding(a: &Schema, b: &Schema, equal_lengths: bool) -> bool {
+    let (ra, rb) = (bind_refs(a), bind_refs(b));
+    let mut seen = std::collections::HashSet::new();
+    let mut work: Vec<(&Schema, &Schema)> = vec![(a, b)];
+    while let Some((x, y)) = work.pop() {
+        let resolve = |s: &Schema, refs: &std::collections::HashMap<*const Schema, *const Schema>| -> Option<*const Schema> {
+            if s.serial_type == SerialType::Recur {
+                refs.get(&(s as *const Schema)).copied()
+            } else {
+                Some(s as *const Schema)
+            }
+        };
+        let (px, py) = match (resolve(x, &ra), resolve(y, &rb)) {
+            (Some(px), Some(py)) => (px, py),
+            _ => return false,
+        };
+        if !seen.insert((px, py)) {
+            continue;
+        }
+        // SAFETY: both pointers are nodes of the trees borrowed above.
+        let (x, y) = unsafe { (&*px, &*py) };
+        if x.serial_type != y.serial_type || x.size != y.size || x.parameters.len() != y.parameters.len() {
+            return false;
+        }
+        if matches!(x.serial_type, SerialType::IFile | SerialType::OStream | SerialType::IStream) {
+            let (Some(sx), Some(sy)) = (handle_storage(x), handle_storage(y)) else {
+                crate::panic::fatal("a stream handle schema has no storage root")
+            };
+            if !std::sync::Arc::ptr_eq(sx, sy) && !same_unfolding(sx.tree(), sy.tree(), equal_lengths) {
                 return false;
             }
+            continue;
         }
-    } else if a.offsets != b.offsets {
-        return false;
+        if x.keys != y.keys {
+            return false;
+        }
+        if x.serial_type == SerialType::Array {
+            match (x.array_dim(), y.array_dim()) {
+                (Some(lx), Some(ly)) if lx != ly => return false,
+                (Some(_), None) | (None, Some(_)) if equal_lengths => return false,
+                _ => {}
+            }
+        } else if x.offsets != y.offsets {
+            return false;
+        }
+        work.extend(x.parameters.iter().zip(y.parameters.iter()));
     }
-    a.parameters.iter().zip(b.parameters.iter())
-        .all(|(pa, pb)| schemas_compatible(pa, pb))
-}
-
-/// Canonical form of a schema string: parsed and re-rendered, which drops
-/// `<hint>` prefixes. An unparseable string is returned unchanged.
-pub fn canonicalize_schema_str(s: &str) -> String {
-    match parse_schema(s) {
-        Ok(parsed) => schema_to_string(&parsed),
-        Err(_) => s.to_string(),
-    }
-}
-
-/// `schemas_compatible` on two schema strings.
-pub fn schema_strings_compatible(stored: &str, requested: &str) -> bool {
-    if stored == requested {
-        return true;
-    }
-    match (parse_schema(stored), parse_schema(requested)) {
-        (Ok(a), Ok(b)) => schemas_compatible(&a, &b),
-        // Unparseable schemas are compatible only when identical.
-        _ => stored == requested,
-    }
-}
-
-fn schema_to_string_inner(schema: &Schema, buf: &mut String) {
-    // A non-Recur node with a name is a declaration site.
-    if schema.serial_type != SerialType::Recur {
-        if let Some(ref n) = schema.name {
-            buf.push('&');
-            write_count(buf, n.len());
-            buf.push_str(n);
-        }
-    }
-
-    match schema.serial_type {
-        SerialType::Nil => buf.push('z'),
-        SerialType::Bool => buf.push('b'),
-        SerialType::Sint8 => buf.push_str("i1"),
-        SerialType::Sint16 => buf.push_str("i2"),
-        SerialType::Sint32 => buf.push_str("i4"),
-        SerialType::Sint64 => buf.push_str("i8"),
-        SerialType::Uint8 => buf.push_str("u1"),
-        SerialType::Uint16 => buf.push_str("u2"),
-        SerialType::Uint32 => buf.push_str("u4"),
-        SerialType::Uint64 => buf.push_str("u8"),
-        SerialType::Float32 => buf.push_str("f4"),
-        SerialType::Float64 => buf.push_str("f8"),
-        SerialType::String => buf.push('s'),
-        SerialType::IFile | SerialType::OStream | SerialType::IStream => {
-            let code = if schema.serial_type == SerialType::IFile {
-                'F'
-            } else if schema.serial_type == SerialType::OStream {
-                'O'
-            } else {
-                'I'
-            };
-            buf.push(code);
-            let storage = schema.keys.first().map(String::as_str).unwrap_or("");
-            write_count(buf, storage.len());
-            buf.push_str(storage);
-        }
-        SerialType::Array => {
-            buf.push('a');
-            if let Some(expected) = schema.array_dim() {
-                buf.push(':');
-                buf.push_str(&expected.to_string());
-            }
-            schema_to_string_inner(&schema.parameters[0], buf);
-        }
-        SerialType::Tuple => {
-            buf.push('t');
-            write_count(buf, schema.size);
-            for p in &schema.parameters {
-                schema_to_string_inner(p, buf);
-            }
-        }
-        SerialType::Map => {
-            buf.push('m');
-            write_count(buf, schema.size);
-            for (i, p) in schema.parameters.iter().enumerate() {
-                if i < schema.keys.len() {
-                    let key = &schema.keys[i];
-                    write_count(buf, key.len());
-                    buf.push_str(key);
-                }
-                schema_to_string_inner(p, buf);
-            }
-        }
-        SerialType::Variant => {
-            buf.push('v');
-            write_count(buf, schema.size);
-            for (i, arm) in schema.parameters.iter().enumerate() {
-                if i < schema.keys.len() {
-                    let key = &schema.keys[i];
-                    write_count(buf, key.len());
-                    buf.push_str(key);
-                }
-                // The arm is a tuple of its fields; the fields are written
-                // out directly, with the tuple's size standing as the arity.
-                write_count(buf, arm.size);
-                for field in &arm.parameters {
-                    schema_to_string_inner(field, buf);
-                }
-            }
-        }
-        SerialType::Enum => {
-            buf.push('e');
-            write_count(buf, schema.size);
-            for key in &schema.keys {
-                write_count(buf, key.len());
-                buf.push_str(key);
-            }
-        }
-        SerialType::Int => {
-            buf.push('j');
-        }
-        SerialType::Optional => {
-            buf.push('?');
-            schema_to_string_inner(&schema.parameters[0], buf);
-        }
-        SerialType::Table => {
-            buf.push('T');
-            if schema.size > 0 {
-                buf.push(':');
-                write_count(buf, schema.size);
-                for (i, p) in schema.parameters.iter().enumerate() {
-                    if i < schema.keys.len() {
-                        let key = &schema.keys[i];
-                        write_count(buf, key.len());
-                        buf.push_str(key);
-                    }
-                    schema_to_string_inner(p, buf);
-                }
-            }
-        }
-        SerialType::Recur => {
-            buf.push('^');
-            if let Some(ref n) = schema.name {
-                write_count(buf, n.len());
-                buf.push_str(n);
-            }
-        }
-    }
+    true
 }
 
 /// Make a sub-schema self-contained by replacing every back-reference to
@@ -1248,8 +1586,74 @@ pub fn refers_to(s: &Schema, name: &str) -> bool {
         || s.parameters.iter().any(|c| refers_to(c, name))
 }
 
+/// `schemas_compatible` on the parses of two texts.
+#[cfg(test)]
+fn texts_compatible(a: &str, b: &str) -> bool {
+    schemas_compatible(&parse_schema(a).unwrap(), &parse_schema(b).unwrap())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_alphabet_schema_holds_its_symbols() {
+        let s = parse_schema("A4ACGT").unwrap();
+        assert_eq!(s.serial_type, SerialType::Alphabet);
+        assert_eq!((s.size, s.width, s.alignment()), (0, 1, 1));
+        assert_eq!(s.alphabet_symbols().collect::<Vec<u8>>(), b"ACGT".to_vec());
+        assert!(!s.alphabet_has(b'N'));
+        for (text, syms) in [("A2%2DA", vec![b'-', b'A']), ("A1%00", vec![0]), ("A1%FF", vec![255])] {
+            assert_eq!(parse_schema(text).unwrap().alphabet_symbols().collect::<Vec<u8>>(), syms, "{text}");
+        }
+        let all: String = std::iter::once("A=04".to_string())
+            .chain((0u8..=255).map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }))
+            .collect();
+        assert_eq!(parse_schema(&all).unwrap().alphabet_symbols().count(), 256);
+    }
+
+    #[test]
+    fn an_alphabet_schema_is_canonical_or_refused() {
+        for text in ["A2CA", "A2AA", "A1%41", "A1%2d", "A1%4", "A0", "A3AC", "A1-", "A1"] {
+            assert!(parse_schema(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn an_alphabet_array_has_the_layout_of_a_byte_array() {
+        let a = parse_schema("aA4ACGT").unwrap();
+        let b = parse_schema("au1").unwrap();
+        assert_eq!(a.width, b.width);
+        assert_eq!(a.alignment(), b.alignment());
+        assert_eq!(a.parameters[0].array_data_alignment(), b.parameters[0].array_data_alignment());
+        assert_eq!(a.array_data_is_flat(), b.array_data_is_flat());
+    }
+
+    #[test]
+    fn a_writer_schema_is_the_value_type_with_base64_on_byte_lists() {
+        let of = parse_schema("m21x<numpy>au11yau1").unwrap();
+        for t in ["m21x<base64>au11yau1", "m21x<base64>au11y<base64>au1", "m21xau11yau1"] {
+            assert!(WriterSchema::parse(t, &of).is_ok(), "{t}");
+        }
+        let wrong = [
+            "m21x<hex>au11yau1",
+            "m21x<numpy>au11yau1",
+            "m21xa<base64>u11yau1",
+            "m21xau21yau1",
+            "m21x<base64>au11zau1",
+            "m21x<base64>au11yau1u1",
+            "m2<base64>1xau11yau1",
+        ];
+        for t in wrong {
+            assert!(WriterSchema::parse(t, &of).is_err(), "{t}");
+        }
+        let fixed = parse_schema("a:3u1").unwrap();
+        assert!(WriterSchema::parse("<base64>a:3u1", &fixed).is_ok());
+        assert!(WriterSchema::parse("<base64>a:4u1", &fixed).is_err());
+        assert!(WriterSchema::parse("<base64>au1", &fixed).is_err());
+        let nested = parse_schema("?au1").unwrap();
+        assert!(WriterSchema::parse("?<base64>au1", &nested).is_ok());
+        assert!(WriterSchema::parse("<base64>?au1", &nested).is_err());
+    }
+
     #[test]
     fn from_u32_names_every_kind_and_nothing_else() {
         for &k in SerialType::ALL {
@@ -1339,57 +1743,33 @@ mod tests {
     }
 
     #[test]
-    fn canonicalize_drops_hints_and_is_idempotent() {
-        assert_eq!(canonicalize_schema_str("a<dict>m24kinds2idj"), "am24kinds2idj");
-        assert_eq!(canonicalize_schema_str("a<str>s"), "as");
-        assert_eq!(canonicalize_schema_str("<std::vector<$1>>ai4"), "ai4");
-        assert_eq!(canonicalize_schema_str("am24kinds2idj"), "am24kinds2idj");
-        let once = canonicalize_schema_str("a<dict>m21x<int>j1yj");
-        assert_eq!(canonicalize_schema_str(&once), once);
-        // dims survive; they are part of the type, not a hint
-        assert_eq!(canonicalize_schema_str("a:5j"), "a:5j");
-        // unparseable input is handed back untouched for the caller to report
-        assert_eq!(canonicalize_schema_str("not a schema"), "not a schema");
-    }
-
-    #[test]
     fn compatible_ignores_concrete_type_hints() {
-        assert!(schema_strings_compatible("am24kinds2idj", "a<dict>m24kinds2idj"));
-        assert!(schema_strings_compatible("a<dict>m24kinds2idj", "am24kinds2idj"));
+        assert!(texts_compatible("am24kinds2idj", "a<dict>m24kinds2idj"));
+        assert!(texts_compatible("a<dict>m24kinds2idj", "am24kinds2idj"));
         // Hints are not a record-only concern: `type Tag = Str` gets one too.
-        assert!(schema_strings_compatible("as", "a<str>s"));
+        assert!(texts_compatible("as", "a<str>s"));
         // Nested hints (the C++ container forms) parse and are ignored.
-        assert!(schema_strings_compatible("ai4", "<std::vector<$1>>ai4"));
+        assert!(texts_compatible("ai4", "<std::vector<$1>>ai4"));
         // A hint on an inner node, not just the outer one.
-        assert!(schema_strings_compatible("am21xj1yj", "a<dict>m21x<int>j1yj"));
+        assert!(texts_compatible("am21xj1yj", "a<dict>m21x<int>j1yj"));
     }
 
     // Ignoring hints must not make the check vacuous.
     #[test]
     fn compatible_rejects_genuinely_different_types() {
-        assert!(!schema_strings_compatible("am24kinds2idj", "a<dict>m25alphas4betaj"));
-        assert!(!schema_strings_compatible("aj", "as"));
-        assert!(!schema_strings_compatible("aj", "j"));
-        assert!(!schema_strings_compatible("t2js", "t2sj"));
-        assert!(!schema_strings_compatible("t2js", "t3jss"));
+        assert!(!texts_compatible("am24kinds2idj", "a<dict>m25alphas4betaj"));
+        assert!(!texts_compatible("aj", "as"));
+        assert!(!texts_compatible("aj", "j"));
+        assert!(!texts_compatible("t2js", "t2sj"));
+        assert!(!texts_compatible("t2js", "t3jss"));
     }
 
     // An array with no fixed length matches any fixed length.
     #[test]
     fn compatible_treats_array_length_zero_as_wildcard() {
-        assert!(schema_strings_compatible("a:5j", "aj"));
-        assert!(schema_strings_compatible("aj", "a:5j"));
-        assert!(!schema_strings_compatible("a:5j", "a:6j"));
-    }
-
-    #[test]
-    fn test_roundtrip() {
-        let cases = ["z", "b", "i4", "u8", "f8", "s", "ai4", "t2i4s", "?i4"];
-        for case in cases {
-            let schema = parse_schema(case).unwrap();
-            let rendered = schema_to_string(&schema);
-            assert_eq!(rendered, case, "roundtrip failed for '{case}'");
-        }
+        assert!(texts_compatible("a:5j", "aj"));
+        assert!(texts_compatible("aj", "a:5j"));
+        assert!(!texts_compatible("a:5j", "a:6j"));
     }
 
     #[test]
@@ -1398,13 +1778,11 @@ mod tests {
         let schema = parse_schema(input).unwrap();
         assert_eq!(schema.serial_type, SerialType::Map);
         assert_eq!(schema.keys, vec!["name", "info"]);
-        let rendered = schema_to_string(&schema);
-        assert_eq!(rendered, input);
     }
 
     // Recursive schemas: `&<klen><name>` declares, `^<klen><name>` refers
-    // back. The parser does not expand the cycle, so the form round-trips
-    // byte-for-byte.
+    // back. A parsed declaration is named by a number unique in the schema,
+    // and renders as canonical text (FMT-12).
 
     #[test]
     fn test_parse_recursive_tree_list() {
@@ -1413,12 +1791,12 @@ mod tests {
         assert_eq!(s.serial_type, SerialType::Map);
         assert_eq!(s.size, 2);
         assert_eq!(s.keys, vec!["value", "children"]);
-        assert_eq!(s.name.as_deref(), Some("Tree"));
+        assert_eq!(s.name.as_deref(), Some("1"));
         let children_arr = &s.parameters[1];
         assert_eq!(children_arr.serial_type, SerialType::Array);
         let elem = &children_arr.parameters[0];
         assert_eq!(elem.serial_type, SerialType::Recur);
-        assert_eq!(elem.name.as_deref(), Some("Tree"));
+        assert_eq!(elem.name.as_deref(), Some("1"));
     }
 
     #[test]
@@ -1428,20 +1806,12 @@ mod tests {
         let s = parse_schema("&2LLm24headj4tail?^2LL").unwrap();
         assert_eq!(s.serial_type, SerialType::Map);
         assert_eq!(s.keys, vec!["head", "tail"]);
-        assert_eq!(s.name.as_deref(), Some("LL"));
+        assert_eq!(s.name.as_deref(), Some("1"));
         let tail_opt = &s.parameters[1];
         assert_eq!(tail_opt.serial_type, SerialType::Optional);
         let inner = &tail_opt.parameters[0];
         assert_eq!(inner.serial_type, SerialType::Recur);
-        assert_eq!(inner.name.as_deref(), Some("LL"));
-    }
-
-    #[test]
-    fn test_roundtrip_recursive_tree() {
-        let input = "&4Treem25valuej8childrena^4Tree";
-        let schema = parse_schema(input).unwrap();
-        let rendered = schema_to_string(&schema);
-        assert_eq!(rendered, input, "byte-exact round-trip");
+        assert_eq!(inner.name.as_deref(), Some("1"));
     }
 
     //   data Tree = Leaf | Node Tree Tree
@@ -1452,7 +1822,7 @@ mod tests {
         assert_eq!(s.serial_type, SerialType::Variant);
         assert_eq!(s.size, 2);
         assert_eq!(s.keys, vec!["Leaf", "Node"]);
-        assert_eq!(s.name.as_deref(), Some("Tree"));
+        assert_eq!(s.name.as_deref(), Some("1"));
         // Tag plus pointer, independent of what the arms hold.
         assert_eq!(s.width, 16);
         assert_eq!(s.alignment(), 8);
@@ -1467,7 +1837,7 @@ mod tests {
         assert_eq!(node.parameters.len(), 2);
         for field in &node.parameters {
             assert_eq!(field.serial_type, SerialType::Recur);
-            assert_eq!(field.name.as_deref(), Some("Tree"));
+            assert_eq!(field.name.as_deref(), Some("1"));
         }
     }
 
@@ -1483,24 +1853,9 @@ mod tests {
     }
 
     #[test]
-    fn test_roundtrip_recursive_variant() {
-        let input = "&4Treev24Leaf04Node2^4Tree^4Tree";
-        let schema = parse_schema(input).unwrap();
-        assert_eq!(schema_to_string(&schema), input, "byte-exact round-trip");
-    }
-
-    #[test]
     fn test_recursive_variant_without_declaration_is_rejected() {
         let err = parse_schema("v24Leaf04Node2^4Tree^4Tree");
         assert!(err.is_err(), "dangling back-reference must be refused");
-    }
-
-    #[test]
-    fn test_roundtrip_recursive_ll() {
-        let input = "&2LLm24headj4tail?^2LL";
-        let schema = parse_schema(input).unwrap();
-        let rendered = schema_to_string(&schema);
-        assert_eq!(rendered, input, "byte-exact round-trip");
     }
 
     #[test]
@@ -1590,21 +1945,15 @@ mod tests {
         );
         let s = parse_schema(&schema_str)
             .unwrap_or_else(|e| panic!("long recursive name failed to parse: {e:?}"));
-        assert_eq!(s.name.as_deref(), Some(name.as_str()));
+        assert_eq!(s.name.as_deref(), Some("1"));
     }
 
     #[test]
-    fn test_render_wide_schema_roundtrips() {
-        // Rendering must not silently emit a filler byte for a count it
-        // cannot fit in one digit; the result has to parse back.
+    fn a_wide_tuple_parses() {
         for n in [63usize, 64, 256] {
             let schema_str = format!("t{}{}", hs_encode64(n), "i4".repeat(n));
-            let s = parse_schema(&schema_str).unwrap();
-            let rendered = schema_to_string(&s);
-            assert_eq!(rendered, schema_str, "render of a {n}-field tuple");
-            let reparsed = parse_schema(&rendered)
-                .unwrap_or_else(|e| panic!("rendered {n}-field tuple did not reparse: {e:?}"));
-            assert_eq!(reparsed.parameters.len(), n);
+            let s = parse_schema(&schema_str).unwrap_or_else(|e| panic!("{n}-field tuple: {e:?}"));
+            assert_eq!(s.parameters.len(), n);
         }
     }
 
@@ -1683,15 +2032,6 @@ mod tests {
     }
 
     #[test]
-    fn test_variant_roundtrips_through_render() {
-        for schema_str in ["v14Only0", "v36Circle1f84Rect2f8f83Dot0", "v24Leaf04Node2i4i4"] {
-            let parsed = parse_schema(schema_str)
-                .unwrap_or_else(|e| panic!("{schema_str} failed to parse: {e:?}"));
-            assert_eq!(schema_to_string(&parsed), schema_str);
-        }
-    }
-
-    #[test]
     fn test_variant_over_256_arms_is_rejected() {
         let n = 257usize;
         let mut schema_str = format!("v{}", hs_encode64(n));
@@ -1734,16 +2074,6 @@ mod tests {
     }
 
     #[test]
-    fn test_enum_roundtrips_through_render() {
-        for schema_str in ["e1", "e41A1C1G1T", "e21Aa_long_constructor_name"] {
-            let parsed = parse_schema(schema_str);
-            if let Ok(p) = parsed {
-                assert_eq!(schema_to_string(&p), schema_str, "render of {schema_str}");
-            }
-        }
-    }
-
-    #[test]
     fn test_enum_at_the_count_boundary() {
         // 64 constructors needs the escaped count; 256 is the cap.
         for n in [63usize, 64, 256] {
@@ -1757,7 +2087,6 @@ mod tests {
                 .unwrap_or_else(|e| panic!("enum of {n} constructors failed: {e:?}"));
             assert_eq!(s.keys.len(), n);
             assert_eq!(s.width, 1, "width stays one byte at {n} constructors");
-            assert_eq!(schema_to_string(&s), schema_str);
         }
     }
 
@@ -1829,12 +2158,177 @@ mod tests {
         // the inner width (24, a Str plus a pointer), not the outer (16).
         let s = parse_schema("&2T7m21vi44next?&2T7m21vs4next?^2T7").unwrap();
         let inner_decl = &s.parameters[1].parameters[0];
-        assert_eq!(inner_decl.name.as_deref(), Some("T7"));
+        assert_eq!(inner_decl.name.as_deref(), Some("2"));
         assert_eq!(inner_decl.width, 24);
         let inner_recur = &inner_decl.parameters[1].parameters[0];
         assert_eq!(inner_recur.serial_type, SerialType::Recur);
         assert_eq!(inner_recur.width, 24);
         assert_eq!(s.width, 16);
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::*;
+
+    fn declared_names(s: &Schema, out: &mut Vec<String>) {
+        if s.serial_type != SerialType::Recur {
+            if let Some(n) = &s.name {
+                out.push(n.clone());
+            }
+        }
+        for p in &s.parameters {
+            declared_names(p, out);
+        }
+    }
+
+    #[test]
+    fn a_shadowed_name_is_parsed_as_two_names() {
+        // A walk that binds a back-reference on its dynamic stack finds the
+        // declaration the parser bound it to only if no two share a name.
+        let s = parse_schema("&1Xm21f?&1Lm21g?&1Xm11h?^1X1r?^1L1si4").unwrap();
+        let mut names = Vec::new();
+        declared_names(&s, &mut names);
+        let mut unique = names.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(names.len(), 2);
+        assert_eq!(unique.len(), 2, "{names:?}");
+    }
+
+    #[test]
+    fn a_node_declared_twice_keeps_every_back_reference() {
+        let s = parse_schema("&1A&1Bm21x?^1A1y?^1B").unwrap();
+        let name = s.name.clone();
+        for field in &s.parameters {
+            assert_eq!(field.parameters[0].name, name);
+            assert_eq!(field.parameters[0].width, s.width);
+        }
+        assert!(schemas_equivalent(&s, &parse_schema("&11m21x?^111y?^11").unwrap()));
+    }
+
+    #[test]
+    fn a_list_elements_schema_is_closed_on_its_own() {
+        let s = parse_schema("&11am24kids^111vj").unwrap();
+        assert!(s.name.is_none());
+        let elem = &s.parameters[0];
+        assert!(closed(elem));
+        assert!(schemas_equivalent(elem, &parse_schema("&11m24kidsa^111vj").unwrap()));
+    }
+
+    // Every list and optional in the tree, with its path.
+    fn containers<'a>(s: &'a Schema, path: String, out: &mut Vec<(String, &'a Schema)>) {
+        if matches!(s.serial_type, SerialType::Array | SerialType::Optional) {
+            out.push((path.clone(), s));
+        }
+        for (i, p) in s.parameters.iter().enumerate() {
+            containers(p, format!("{path}.{i}"), out);
+        }
+    }
+
+    #[test]
+    fn every_declared_list_has_an_element_closed_on_its_own() {
+        // ([Tree], Int), Forest {trees :: [Tree]}, [[Tree]], ?Tree-like
+        // optionals, and a list of itself, with Tree = {kids :: [Tree], v :: Int}.
+        for text in [
+            "t2&11am24kids^111vji4",
+            "m15trees&11am14kids^11",
+            "a&11am24kids^111vj",
+            "t2&11?m14next^11j",
+            "m11x&11a^11",
+            "a&11a<list>a^11",
+            "&11?a^11",
+            "&11am21x^111y&12am11z^12",
+        ] {
+            let s = parse_schema(text).unwrap();
+            let mut found = Vec::new();
+            containers(&s, String::new(), &mut found);
+            for (path, c) in found {
+                if let Some(name) = c.name.as_deref().filter(|n| refers_to(&c.parameters[0], n)) {
+                    // Only a cycle of lists and optionals keeps a declaration.
+                    assert!(containers_only_cycle(&c.parameters[0], name), "{text} at {path}");
+                    continue;
+                }
+                if c.parameters[0].serial_type == SerialType::Recur {
+                    continue;
+                }
+                assert!(closed(&c.parameters[0]), "{text} at {path}");
+            }
+        }
+    }
+
+    // True when every back-reference in `s` has its declaration inside `s`.
+    fn closed(s: &Schema) -> bool {
+        fn go<'a>(s: &'a Schema, scope: &mut Vec<&'a str>) -> bool {
+            if s.serial_type == SerialType::Recur {
+                return s.name.as_deref().is_some_and(|n| scope.contains(&n));
+            }
+            let declared = s.name.as_deref();
+            if let Some(n) = declared {
+                scope.push(n);
+            }
+            let ok = s.parameters.iter().all(|p| go(p, scope));
+            if declared.is_some() {
+                scope.pop();
+            }
+            ok
+        }
+        go(s, &mut Vec::new())
+    }
+
+    #[test]
+    fn a_text_deeper_than_a_parse_reads_is_refused() {
+        // A binder opens a level: `?`x126 then `&11a^11` puts `^11` at 128.
+        let text = format!("{}&11a^11", "?".repeat(MAX_SCHEMA_DEPTH - 2));
+        parse_schema(&text).unwrap();
+        assert!(parse_schema(&format!("?{text}")).is_err());
+    }
+
+    #[test]
+    fn a_declaration_of_only_a_back_reference_is_refused() {
+        assert!(parse_schema("&1Am11x?&1B^1A").is_err());
+    }
+}
+
+#[cfg(test)]
+mod handle_storage_tests {
+    use super::*;
+
+    fn handle(kind: char, stored: &str) -> String {
+        let mut s = kind.to_string();
+        write_count(&mut s, stored.len());
+        s + stored
+    }
+
+    /// FMT-12: a handle's storage is parsed once, with the handle, into the
+    /// root a writer of its file writes.
+    #[test]
+    fn a_handle_carries_the_root_of_what_its_file_stores() {
+        for (kind, stored) in [('F', "ai4"), ('O', "a:3i4"), ('I', "&11am24kids^111vj"), ('F', "a&4Treem24kidsa^4Tree1vj")] {
+            let text = format!("t2{}s", handle(kind, stored));
+            let s = parse_schema(&text).unwrap();
+            let root = handle_storage(&s.parameters[0]).unwrap_or_else(|| panic!("{text}: no storage"));
+            assert_eq!(root.text(), stored);
+            assert!(schemas_equivalent(root.tree(), &parse_schema(stored).unwrap()), "{text}");
+        }
+        assert!(handle_storage(&parse_schema("ai4").unwrap()).is_none());
+    }
+
+    #[test]
+    fn a_handle_storage_with_hints_is_refused() {
+        let e = parse_schema(&handle('F', "a<int>i4")).unwrap_err().to_string();
+        assert!(e.contains("a<int>i4") && e.contains("hints"), "{e}");
+    }
+
+    /// FMT-12: two handles are one type when their storages mean one type,
+    /// however each is spelled.
+    #[test]
+    fn handles_compare_by_the_meaning_of_their_storage() {
+        let p = |kind, stored| parse_schema(&handle(kind, stored)).unwrap();
+        assert!(schemas_equivalent(&p('F', "a&4Treem24kidsa^4Tree1vj"), &p('F', "&11am24kids^111vj")));
+        assert!(!schemas_compatible(&p('F', "&11am24kids^111vj"), &p('F', "ai4")));
+        assert!(schemas_compatible(&p('F', "a:3i4"), &p('F', "ai4")));
+        assert!(!schemas_equivalent(&p('F', "a:3i4"), &p('F', "ai4")));
     }
 }
 
@@ -1871,4 +2365,155 @@ mod compat_tests {
         assert_eq!(s.parameters[0].width, 1);
     }
 
+}
+
+/// Canonical schema text (FMT-12), against the corpus the compiler's unit
+/// tests also read (test-suite/unit/SchemaHintTests.hs). The runtime renders
+/// without hints, so each text must canonicalize to the third column.
+#[cfg(test)]
+mod canonical_tests {
+    use super::*;
+
+    /// The accepted rows, and the texts of the refused ones.
+    fn corpus_rows() -> (Vec<(String, String, String)>, Vec<String>) {
+        let mut rows = Vec::new();
+        let mut refused = Vec::new();
+        for line in include_str!("../tests/schema-canonical.tsv").lines() {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let cols: Vec<&str> = line.split('\t').collect();
+            assert_eq!(cols.len(), 3, "malformed corpus row {line:?}");
+            if cols[1] == "refuse" || cols[2] == "refuse" {
+                assert_eq!((cols[1], cols[2]), ("refuse", "refuse"), "malformed corpus row {line:?}");
+                refused.push(cols[0].to_string());
+                continue;
+            }
+            let canonical = if cols[1] == "=" { cols[0] } else { cols[1] };
+            let general = if cols[2] == "=" { canonical } else { cols[2] };
+            rows.push((cols[0].to_string(), canonical.to_string(), general.to_string()));
+        }
+        assert!(rows.len() > 40, "corpus has only {} rows", rows.len());
+        assert!(refused.len() > 5, "corpus refuses only {} texts", refused.len());
+        (rows, refused)
+    }
+
+    fn corpus() -> Vec<(String, String, String)> {
+        corpus_rows().0
+    }
+
+    #[test]
+    fn every_refused_corpus_text_is_refused() {
+        for text in corpus_rows().1 {
+            assert!(parse_schema(&text).is_err(), "{text:?} parses");
+        }
+    }
+
+    fn declared_names<'a>(s: &'a Schema, out: &mut Vec<&'a str>) {
+        if s.serial_type != SerialType::Recur {
+            if let Some(n) = s.name.as_deref() {
+                out.push(n);
+            }
+        }
+        for p in &s.parameters {
+            declared_names(p, out);
+        }
+    }
+
+    #[test]
+    fn every_parsed_declaration_has_its_own_name() {
+        let mut texts: Vec<String> = corpus().into_iter().flat_map(|(a, b, c)| [a, b, c]).collect();
+        texts.push("&1Aa?&1Ba^1A".into());
+        texts.push("&1Aa&1Ba?^1A".into());
+        for text in texts {
+            let s = parse_schema(&text).unwrap();
+            let mut names = Vec::new();
+            declared_names(&s, &mut names);
+            let mut unique = names.clone();
+            unique.sort_unstable();
+            unique.dedup();
+            assert_eq!(unique.len(), names.len(), "{text:?} declares {names:?}");
+        }
+    }
+
+    /// A root parsed from text writes that text, so text with hints, which
+    /// no writer may write (FMT-12), is refused; a compiled entry reads
+    /// its hints and writes its hint-free text.
+    #[test]
+    fn a_parse_keeps_its_text() {
+        for (input, canonical, general) in corpus() {
+            for text in [&input, &canonical, &general] {
+                if text.contains('<') {
+                    assert!(SchemaRoot::parse(text).is_err(), "hinted {text:?} parses as a root");
+                } else {
+                    assert_eq!(SchemaRoot::parse(text).unwrap().text(), text.as_str(), "text of {text:?}");
+                }
+            }
+            let root = SchemaRoot::compiled(&canonical, Some(&general)).unwrap();
+            assert_eq!(root.text(), general, "compiled text of {canonical:?}");
+            assert!(schemas_compatible(root.tree(), &parse_schema(&input).unwrap()), "tree of {canonical:?}");
+            assert_eq!(SchemaRoot::compiled(&general, None).unwrap().text(), general);
+        }
+    }
+
+    #[test]
+    fn a_compiled_entry_is_refused_unless_both_texts_mean_one_type() {
+        for (concrete, general) in [
+            ("i4", "i8"),
+            ("<x>ai4", "ai8"),
+            ("m11xi4", "m11yi4"),
+            ("a:3i4", "ai4"),
+            ("ai4", "a:3i4"),
+            ("a:3i4", "a:4i4"),
+            ("F3ai4", "F5a:3i4"),
+        ] {
+            assert!(SchemaRoot::compiled(concrete, Some(general)).is_err(), "{concrete:?} with {general:?}");
+        }
+        for text in corpus_rows().1 {
+            assert!(SchemaRoot::compiled(&text, None).is_err(), "{text:?}");
+            assert!(SchemaRoot::compiled("i4", Some(&text)).is_err(), "general {text:?}");
+        }
+        assert!(SchemaRoot::parse("m11\0i4").is_err(), "a text holding NUL has no C form");
+        for (concrete, general) in [("<x>ai4", None), ("<x>ai4", Some("<x>ai4")), ("ai4", Some("a<int>i4"))] {
+            assert!(SchemaRoot::compiled(concrete, general).is_err(), "{concrete:?} writing hinted {general:?}");
+        }
+    }
+
+    #[test]
+    fn equivalence_is_compatibility_with_equal_array_lengths() {
+        for (input, canonical, general) in corpus() {
+            let (a, g) = (parse_schema(&input).unwrap(), parse_schema(&general).unwrap());
+            assert!(schemas_equivalent(&a, &g) && schemas_equivalent(&g, &a), "{input:?} and {general:?}");
+            assert!(schemas_equivalent(&parse_schema(&canonical).unwrap(), &a), "{canonical:?} and {input:?}");
+        }
+        for (x, y) in [("a:3i4", "ai4"), ("F3ai4", "F5a:3i4"), ("m11xai4", "m11xa:2i4")] {
+            let (a, b) = (parse_schema(x).unwrap(), parse_schema(y).unwrap());
+            assert!(schemas_compatible(&a, &b), "{x:?} and {y:?} are not compatible");
+            assert!(!schemas_equivalent(&a, &b) && !schemas_equivalent(&b, &a), "{x:?} and {y:?} are equivalent");
+        }
+        let (a, b) = (parse_schema("a:3i4").unwrap(), parse_schema("a:4i4").unwrap());
+        assert!(!schemas_compatible(&a, &b) && !schemas_equivalent(&a, &b));
+    }
+
+    #[test]
+    fn two_texts_of_one_type_are_compatible() {
+        for (input, canonical, general) in corpus() {
+            assert!(texts_compatible(&input, &general), "{input:?} and {general:?}");
+            assert!(texts_compatible(&general, &input), "{general:?} and {input:?}");
+            assert!(texts_compatible(&canonical, &input), "{canonical:?} and {input:?}");
+        }
+    }
+
+    #[test]
+    fn texts_of_different_types_are_not_compatible() {
+        let rows = corpus();
+        for (i, (a, _, ga)) in rows.iter().enumerate() {
+            for (b, _, gb) in rows.iter().skip(i + 1) {
+                // An array of no fixed length matches one of any length.
+                if ga != gb && !ga.contains("a:") && !gb.contains("a:") {
+                    assert!(!texts_compatible(a, b), "{a:?} and {b:?}");
+                }
+            }
+        }
+    }
 }

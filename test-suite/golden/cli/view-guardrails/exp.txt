@@ -16,3 +16,5 @@ mutex -s -f json exit: 1
 mutex -s -f json msg: packet-type flag requires
 mutex -p raw json exit: 1
 mutex -p raw json msg: preserve-packet requires
+failed -o exit 1: keep
+failed -o exit 1: keep

@@ -245,7 +245,7 @@ pub fn shallow_array_slots(schema: &Schema) -> Option<Vec<(usize, usize)>> {
             | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16
             | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64
             | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur
-            | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Enum
+            | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Enum | SerialType::Alphabet
             | SerialType::Variant => false,
         }
     }
@@ -610,7 +610,7 @@ impl<'a, 'r> Walker<()> for RebaseWalk<'a, 'r> {
                         self.child(st, &f, 0, &s.parameters[0], inner)?;
                     }
                 }
-                SerialType::Enum => {
+                SerialType::Enum | SerialType::Alphabet => {
                     if let Some(o) = self.dims {
                         check_tag(s, *data, o)?;
                     }
@@ -622,10 +622,11 @@ impl<'a, 'r> Walker<()> for RebaseWalk<'a, 'r> {
     }
 }
 
-/// True when a fixed-width value of `s` holds an enum tag.
+/// True when a fixed-width value of `s` holds an enum tag or an alphabet
+/// symbol, a byte that may name nothing.
 fn holds_enum(s: &Schema) -> bool {
     match s.serial_type {
-        SerialType::Enum => true,
+        SerialType::Enum | SerialType::Alphabet => true,
         SerialType::Tuple | SerialType::Map => s.parameters.iter().any(holds_enum),
         SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32
         | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64
@@ -635,10 +636,11 @@ fn holds_enum(s: &Schema) -> bool {
     }
 }
 
-/// The offset and schema of every enum in a fixed-width value of `s`.
+/// The offset and schema of every enum or alphabet in a fixed-width value
+/// of `s`.
 fn enum_slots<'s>(s: &'s Schema, base: usize, out: &mut Vec<(usize, &'s Schema)>) {
     match s.serial_type {
-        SerialType::Enum => out.push((base, s)),
+        SerialType::Enum | SerialType::Alphabet => out.push((base, s)),
         SerialType::Tuple | SerialType::Map => {
             for (p, off) in s.parameters.iter().zip(&s.offsets) {
                 enum_slots(p, base + off, out);
@@ -652,8 +654,17 @@ fn enum_slots<'s>(s: &'s Schema, base: usize, out: &mut Vec<(usize, &'s Schema)>
     }
 }
 
-/// A tag of the enum `s` that names no constructor fails the check (WIRE-10).
+/// A tag of the enum `s` that names no constructor fails the check
+/// (WIRE-10), as does a byte of the alphabet `s` that is not one of its
+/// symbols (WIRE-15).
 fn check_tag(s: &Schema, tag: u8, o: Origin) -> Result<(), MorlocError> {
+    if s.serial_type == SerialType::Alphabet {
+        return if s.alphabet_has(tag) {
+            Ok(())
+        } else {
+            Err(o.tag_failure(width::alphabet_symbol_error(tag)))
+        };
+    }
     match width::arm_tag(tag, s.size) {
         Some(_) => Ok(()),
         None => Err(o.tag_failure(width::enum_tag_error(tag, &s.keys))),
@@ -671,7 +682,13 @@ unsafe fn check_enum_run(s: &Schema, data: *const u8, n: usize, w: usize, o: Ori
     if let [(0, e)] = slots[..] {
         if w == 1 {
             let bytes = std::slice::from_raw_parts(data, n);
-            return match bytes.iter().find(|&&b| usize::from(b) >= e.size) {
+            let bad = if e.serial_type == SerialType::Alphabet {
+                let set = e.alphabet_set();
+                bytes.iter().find(|&&b| !set.has(b))
+            } else {
+                bytes.iter().find(|&&b| usize::from(b) >= e.size)
+            };
+            return match bad {
                 Some(&tag) => check_tag(e, tag, o),
                 None => Ok(()),
             };
@@ -733,7 +750,7 @@ fn header_elem_width(s: &Schema, checked: bool) -> Option<usize> {
         | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64
         | SerialType::Float32 | SerialType::Float64 | SerialType::Tuple | SerialType::Map | SerialType::Optional
         | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream
-        | SerialType::IStream | SerialType::Enum | SerialType::Variant => None,
+        | SerialType::IStream | SerialType::Enum | SerialType::Alphabet | SerialType::Variant => None,
     }
 }
 
@@ -866,7 +883,7 @@ fn checked_bodies(s: &Schema, base: usize, out: &mut Vec<(usize, usize)>) {
         SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32
         | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64
         | SerialType::Float32 | SerialType::Float64 | SerialType::Optional | SerialType::Int | SerialType::Table
-        | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Enum
+        | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Enum | SerialType::Alphabet
         | SerialType::Variant => {}
     }
 }
@@ -1582,7 +1599,7 @@ impl<'r, 'f, S: Space> Walker<*mut u8> for CopyWalk<'r, 'f, S> {
                         "voidstar::deep_copy: a table cannot be copied into a slot".into(),
                     ));
                 }
-                SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::Recur | SerialType::Enum => {
+                SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::Recur | SerialType::Enum | SerialType::Alphabet => {
                     std::ptr::copy_nonoverlapping(src, dst, schema.width);
                 }
             }
@@ -1929,7 +1946,7 @@ impl<'a, 'r> Walker<usize> for FlattenWalk<'a, 'r> {
                         self.child(st, &f, 0, inner_schema, inner, here)?;
                     }
                 }
-                SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::Table | SerialType::Recur | SerialType::Enum => {} // primitives already copied by parent
+                SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::Table | SerialType::Recur | SerialType::Enum | SerialType::Alphabet => {} // primitives already copied by parent
             }
         }
         Ok(())
@@ -2094,7 +2111,7 @@ impl<'a, 'r> FlatEmit<'a, 'r> {
                 }
                 total
             }
-            SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::Table | SerialType::Recur | SerialType::Enum => 0,
+            SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::Table | SerialType::Recur | SerialType::Enum | SerialType::Alphabet => 0,
         };
         self.pcount.insert(key, n);
         Ok(n)
@@ -2166,7 +2183,7 @@ impl<'a, 'r> FlatEmit<'a, 'r> {
                         self.patch(&s.parameters[i], data.add(fo), buf, off + fo, j)?;
                     }
                 }
-                SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::Table | SerialType::Recur | SerialType::Enum => {}
+                SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::Table | SerialType::Recur | SerialType::Enum | SerialType::Alphabet => {}
             }
         }
         Ok(())
@@ -2330,7 +2347,7 @@ impl<'a, 'r> Walker<usize> for FlatEmit<'a, 'r> {
                         self.child(st, &f, 0, inner_schema, inner, ibase)?;
                     }
                 }
-                SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::Table | SerialType::Recur | SerialType::Enum => {}
+                SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::Table | SerialType::Recur | SerialType::Enum | SerialType::Alphabet => {}
             }
         }
         Ok(())
@@ -2919,7 +2936,7 @@ impl<'r, S: Space> Walker<()> for SpanWalk<'r, S> {
                 | SerialType::Uint64
                 | SerialType::Float32
                 | SerialType::Float64
-                | SerialType::Enum => {}
+                | SerialType::Enum | SerialType::Alphabet => {}
                 SerialType::Int => {
                     let size = slots::int_limbs(data);
                     if size > 1 {
@@ -3161,6 +3178,39 @@ mod header_run_tests {
             shm::shfree(read_binary(&good, &schema).unwrap()).unwrap();
             let e = check_in_place(&bad, &schema, 0, Origin::Outside).expect_err(&schema_str).to_string();
             assert!(e.contains("enum tag 4 is out of range"), "{schema_str}: {e}");
+            assert!(read_binary(&bad, &schema).is_err(), "{schema_str}");
+        }
+    }
+
+    #[test]
+    fn a_landed_byte_outside_its_alphabet_is_refused() {
+        use crate::json::read_json_with_schema;
+        let _shm = crate::init_test_shm();
+        let abc = "A2%F0%F1";
+        let big = format!("\"{}\"", "\u{f1}".repeat(5000));
+        let big_list = format!("[{big},{big}]");
+        // Every symbol is 0xF1; no other byte of these values is.
+        for (schema_str, json) in [
+            (abc.to_string(), "\"\u{f1}\"".to_string()),
+            (format!("a{abc}"), "\"\u{f1}\u{f1}\"".to_string()),
+            (format!("at2i4{abc}"), "[[7,\"\u{f1}\"]]".to_string()),
+            (format!("aa{abc}"), "[\"\u{f1}\",\"\u{f1}\u{f1}\"]".to_string()),
+            (format!("?a{abc}"), "\"\u{f1}\"".to_string()),
+            (format!("t2sa{abc}"), "[\"ab\",\"\u{f1}\"]".to_string()),
+            (format!("a{abc}"), big.clone()),
+            (format!("aa{abc}"), big_list.clone()),
+        ] {
+            let schema = parse_schema(&schema_str).unwrap();
+            let value = read_json_with_schema(&json, &schema).unwrap();
+            let mut good: Vec<u8> = Vec::new();
+            write_flat_to_writer(&mut good, value, &schema).unwrap();
+            shm::shfree(value).unwrap();
+            assert!(good.contains(&0xF1), "{schema_str}");
+            let bad: Vec<u8> = good.iter().map(|&b| if b == 0xF1 { 0xF2 } else { b }).collect();
+            assert!(check_in_place(&good, &schema, 0, Origin::Outside).is_ok(), "{schema_str}");
+            shm::shfree(read_binary(&good, &schema).unwrap()).unwrap();
+            let e = check_in_place(&bad, &schema, 0, Origin::Outside).expect_err(&schema_str).to_string();
+            assert!(e.contains("byte 0xF2 is not a symbol"), "{schema_str}: {e}");
             assert!(read_binary(&bad, &schema).is_err(), "{schema_str}");
         }
     }

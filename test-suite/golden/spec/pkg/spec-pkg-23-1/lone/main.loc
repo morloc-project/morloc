@@ -1,0 +1,12 @@
+-- Includes golden/hdr's header without importing golden/hdr.
+module lone (lone)
+
+type Cpp => Int = "int"
+
+source Cpp from "lone.hpp" ("loneCpp")
+
+loneCpp :: Int -> Int
+
+--' Add the header's value
+lone :: Int -> Int
+lone x = loneCpp x

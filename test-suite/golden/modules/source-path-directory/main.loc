@@ -1,0 +1,9 @@
+-- A source path that names a directory is refused as a directory, in a
+-- language whose sources are imported and in C++, whose are included.
+module main (f)
+
+type Py => Int = "int"
+
+source Py from "pkg" ("f")
+
+f :: Int -> Int

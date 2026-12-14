@@ -20,6 +20,7 @@ module Morloc.Frontend.CST
   , CstExport (..)
   , CstSigType (..)
   , CstTypeDef (..)
+  , DataEntry (..)
   , CstClassHead (..)
   , CstSigItem (..)
   , CstSrcItem (..)
@@ -35,6 +36,7 @@ module Morloc.Frontend.CST
   , spanOf
   ) where
 
+import Data.Word (Word8)
 import Data.Text (Text)
 import Morloc.Frontend.Token (Located (..), Pos (..))
 import Morloc.Namespace.Expr (Associativity (..), Import (..), RealLit (..))
@@ -159,20 +161,36 @@ data CstSigType = CstSigType
 
 data CstTypeDef
   = CstTypeAlias (Maybe Located) (TVar, [Either (TVar, Kind) TypeU]) (TypeU, Bool)
-  | CstNewtype (TVar, [Either (TVar, Kind) TypeU]) TypeU [(Located, Text)]
+  | CstNewtype (TVar, [Either (TVar, Kind) TypeU]) TypeU [(Located, Text, [TypeU])]
   -- ^ the classes of its @deriving@ clause, each with its token
   | CstTypeAliasForward (TVar, [Either (TVar, Kind) TypeU])
-  | CstNamTypeWhere NamType (TVar, [Either (TVar, Kind) TypeU]) [(Located, Key, TypeU)] [(Located, Text)]
+  | CstNamTypeWhere NamType (TVar, [Either (TVar, Kind) TypeU]) [(Located, Key, TypeU)] [(Located, Text, [TypeU])]
   | CstNamTypeLegacy (Maybe Located) NamType (TVar, [Either (TVar, Kind) TypeU]) (Text, Bool, [TypeU]) [(Located, Key, TypeU)]
   -- | A `data` declaration. Each entry is a constructor: its source
   -- position, its name, and its argument types. Stage 1 accepts only
   -- argument-free constructors; the list is carried so that the arity
   -- check reports at the offending constructor rather than the
   -- declaration, and so payload arms need no grammar change later.
-  | CstDataDef (TVar, [Either (TVar, Kind) TypeU]) [(Located, Located, Text, [TypeU])] [(Located, Text)]
+  | CstDataDef (TVar, [Either (TVar, Kind) TypeU]) [(Located, Located, Text, [TypeU])] [(Located, Text, [TypeU])]
   -- ^ Each constructor: the `=` or `|` introducing it (where its docstring
   -- attaches), its own token, its name, and its field types; then the
   -- classes of its @deriving@ clause.
+  | CstDataCompose (TVar, [Either (TVar, Kind) TypeU]) [DataEntry] [(Located, Text, [TypeU])]
+  -- ^ A `data` declaration that includes other types (COMP-1). Whether it
+  -- is an alphabet is known only once its inclusions are expanded.
+  | CstAlphabetDef TVar [(Located, Located, Text, Word8)] [(Located, Text, [TypeU])]
+  -- ^ A `data` declaration whose every constructor is a name and a
+  -- character literal (SUM-8): as 'CstDataDef', each constructor carrying
+  -- its symbol's byte in place of field types.
+  deriving (Show, Eq)
+
+-- | An entry of a `data` declaration: a constructor (the `=` or `|` before
+-- it, its token, its name, and its symbol or field types), or an inclusion
+-- (the `..` token, the included type applied to its arguments, and the
+-- constructor names it hides).
+data DataEntry
+  = DataMember Located Located Text (Either Word8 [TypeU])
+  | DataInclude Located TypeU [Text]
   deriving (Show, Eq)
 
 data CstClassHead

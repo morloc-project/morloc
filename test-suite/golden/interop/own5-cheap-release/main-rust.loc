@@ -1,0 +1,83 @@
+--' A cheap field at a Rust enum arm's last read releases the arm
+--'
+--' The shapes of main-cpp.loc in Rust, beside a payload whose drop is
+--' counted. `live*` report how many payloads are live when called,
+--' `copies` how many were cloned.
+module main (unitRead, intRead, unitLet, intLet, unitEnd, intEnd, intTwice, intHeld, intList, intShared)
+
+import root-rust
+
+record Payload where
+  n :: Int
+record Rust => Payload = "Payload"
+
+source Rust from "live.rs"
+  ( "mk_payload" as mkPayload, "mk_u" as mkU, "live_u" as liveU
+  , "live_i" as liveI, "copies" )
+
+type U = ()
+
+data T = A Payload U | B Int
+data S = C Payload Int | D Int
+
+mkPayload :: Int -> Payload
+mkU :: Int -> U
+liveU :: U -> Int
+liveI :: Int -> Int
+copies :: Int -> Int
+
+--' Build an arm holding a payload and a unit, or a bare Int
+mkT :: Int -> T
+mkT k = ? k > 0 = A (mkPayload k) (mkU k) : B k
+
+--' Build an arm holding a payload and an Int, or a bare Int
+mkS :: Int -> S
+mkS k = ? k > 0 = C (mkPayload k) k : D k
+
+--' Count live payloads at the unit field of a value given
+readU :: T -> Int
+readU t = match t | (A _ u) = liveU u | (B _) = 0
+
+--' Count live payloads at the Int field of a value given
+readI :: S -> Int
+readI s = match s | (C _ i) = liveI i | (D _) = 0
+
+--' A unit field only read, in a function given the value
+unitRead :: Int -> Int
+unitRead n = copies (readU (mkT n))
+
+--' An Int field only read, in a function given the value
+intRead :: Int -> Int
+intRead n = copies (readI (mkS n))
+
+--' A unit field only read, of a let
+unitLet :: Int -> Int
+unitLet n = copies (let t = mkT n in match t | (A _ u) = liveU u | (B _) = 0)
+
+--' An Int field only read, of a let
+intLet :: Int -> Int
+intLet n = copies (let s = mkS n in match s | (C _ i) = liveI i | (D _) = 0)
+
+--' A unit field, the match ending in it
+unitEnd :: Int -> Int
+unitEnd n = copies (liveU (let t = mkT n in match t | (A _ u) = u | (B k) = mkU k))
+
+--' An Int field, the match ending in it
+intEnd :: Int -> Int
+intEnd n = copies (liveI (let s = mkS n in match s | (C _ i) = i | (D _) = 0))
+
+--' An Int field read through a value read twice
+intTwice :: Int -> Int
+intTwice n = copies (let s = mkS n in readI s + readI s)
+
+--' An Int field of a let read again after the match
+intHeld :: Int -> Int
+intHeld n = copies (let s = mkS n in (match s | (C _ i) = liveI i | (D _) = 0) + readI s)
+
+--' An Int field read from two list elements holding one value
+intList :: Int -> Int
+intList n = copies (let s = mkS n in sum (map readI [s, s]))
+
+--' An Int field of a let whose value a list also holds
+intShared :: Int -> Int
+intShared n = copies (let s = mkS n in let xs = [s] in let k = (match s | (C _ i) = liveI i | (D _) = 0) in k + sum (map readI xs))

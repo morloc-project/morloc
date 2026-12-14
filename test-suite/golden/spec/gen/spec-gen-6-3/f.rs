@@ -1,4 +1,4 @@
-use crate::mlc::types::_local::main::{A, B, E, V, T, Wrap, H, N};
+use crate::mlc::types::local::main::{A, B, E, V, T, Wrap, H, N};
 pub fn fh(h: &H) -> i64 { match &h.v { V::Plain => 0, _ => 1 } }
 pub fn fn_(n: &N) -> i64 { n.v }
 pub fn fb(b: &B) -> i64 { b.y }

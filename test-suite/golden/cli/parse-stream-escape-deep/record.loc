@@ -1,0 +1,22 @@
+-- A `@parse` command that reads a stream may not return it, whether the
+-- stream sits in a record field, in a record behind an alias, or in a record literal
+-- type: the stream's channel closes when the command returns.
+module inrecord (pass)
+
+import root-cpp
+
+source Cpp from "p.hpp" ("produceC")
+
+produceC :: Str -> ([Int] -> <IO> ()) -> <IO> ()
+
+record R where
+  s :: IStream Int
+  n :: Int
+record Cpp => R = "R"
+
+--' Pass the stream on
+pass ::
+  --' @parse c=produceC
+  IStream Int ->
+  <IO> R
+pass s = do {s = s, n = 1}

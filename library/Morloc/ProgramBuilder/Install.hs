@@ -8,9 +8,12 @@ License     : Apache-2.0
 Maintainer  : z@morloc.io
 -}
 module Morloc.ProgramBuilder.Install
-  ( installProgram
+  ( listDirectoryRecursive
+  , installProgram
   , validateIncludeScope
   , validateIncludeCoverage
+  , validateSourcesInRoot
+  , copyIncludePattern
   , copyAllFiltered
   , cleanIgnoredFiles
   , resolveIncludePatterns
@@ -24,13 +27,14 @@ import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Morloc.Completion as Completion
-import Morloc.ProgramBuilder.Paths (buildMarker)
+import Morloc.ProgramBuilder.SourceTree (isRegularPath, treeFiles)
 import System.Directory
   ( copyFile
   , createDirectoryIfMissing
   , doesDirectoryExist
   , doesFileExist
   , listDirectory
+  , makeAbsolute
   , removeDirectoryRecursive
   , removeFile
   )
@@ -123,13 +127,7 @@ defaultIgnorePatterns =
 copyAllFiltered :: FilePath -> FilePath -> IO ()
 copyAllFiltered srcRoot dstRoot = do
   userPatterns <- readMorlocIgnore (srcRoot </> ".morlocignore")
-  -- Never mirror a stale morloc build dir sitting in the source tree (e.g. a
-  -- leftover `<key>-build/` from a prior `morloc make`); the install writes
-  -- its own fresh build. A build dir is identified by its marker, so user
-  -- directories merely named `*-build` are unaffected. Fold them into the
-  -- ignore patterns as directory rules, reusing isIgnored's matching.
-  buildDirs <- morlocBuildSubdirs srcRoot
-  let allPatterns = defaultIgnorePatterns ++ userPatterns ++ map (++ "/") buildDirs
+  let allPatterns = defaultIgnorePatterns ++ userPatterns
   files <- listDirectoryRecursive srcRoot
   let relFiles = map (makeRelative srcRoot) files
       kept = filter (not . isIgnored allPatterns) relFiles
@@ -140,13 +138,6 @@ copyAllFiltered srcRoot dstRoot = do
     dstExists <- doesFileExist dst
     unless dstExists $
       copyFile (srcRoot </> rel) dst
-
--- | Top-level subdirectories of @root@ that are morloc build directories
--- (carry the @.morloc-build@ marker); returned as relative names.
-morlocBuildSubdirs :: FilePath -> IO [FilePath]
-morlocBuildSubdirs root = do
-  entries <- listDirectory root
-  filterM (\e -> doesFileExist (root </> e </> buildMarker)) entries
 
 -- | Remove files matching .morlocignore and always-excluded patterns
 -- from an already-populated directory. Used after git clone for module
@@ -232,26 +223,21 @@ matchIgnorePattern pat relPath
 -- Allowlist mode (explicit include patterns)
 -- ======================================================================
 
--- | Recursively copy a directory
-copyDirectoryRecursive :: FilePath -> FilePath -> IO ()
-copyDirectoryRecursive src dst = do
+-- | Copy the files of the directory @src@, walked within @bound@, to @dst@.
+copyDirectoryRecursive :: FilePath -> FilePath -> FilePath -> IO ()
+copyDirectoryRecursive bound src dst = do
   createDirectoryIfMissing True dst
-  entries <- listDirectory src
-  mapM_
-    ( \entry -> do
-        let srcPath = src </> entry
-            dstPath = dst </> entry
-        isDir <- doesDirectoryExist srcPath
-        if isDir
-          then copyDirectoryRecursive srcPath dstPath
-          else copyFile srcPath dstPath
-    )
-    entries
+  files <- either (throwIO . userError) return =<< treeFiles bound src
+  forM_ files $ \f -> do
+    let target = dst </> makeRelative src f
+    createDirectoryIfMissing True (takeDirectory target)
+    copyFile f target
 
 {- | Copy files matching an include pattern, preserving relative paths.
 Trailing "/" means copy a directory recursively.
 "*" in a pattern means glob match.
 Otherwise treated as an exact file/directory path.
+A pattern that matches nothing is refused.
 -}
 copyIncludePattern :: String -> FilePath -> FilePath -> IO ()
 copyIncludePattern pattern srcRoot dstRoot
@@ -260,11 +246,12 @@ copyIncludePattern pattern srcRoot dstRoot
           srcDir = srcRoot </> dirName
       exists <- doesDirectoryExist srcDir
       if exists
-        then copyDirectoryRecursive srcDir (dstRoot </> dirName)
-        else return ()
+        then copyDirectoryRecursive srcRoot srcDir (dstRoot </> dirName)
+        else matchesNothing
   | '*' `elem` pattern = do
       files <- listDirectoryRecursive srcRoot
       let matching = filter (matchGlob pattern . makeRelative srcRoot) files
+      when (null matching) matchesNothing
       mapM_
         ( \f -> do
             let rel = makeRelative srcRoot f
@@ -277,6 +264,9 @@ copyIncludePattern pattern srcRoot dstRoot
       let srcPath = srcRoot </> pattern
       isFile <- doesFileExist srcPath
       isDir <- doesDirectoryExist srcPath
+      regular <- isRegularPath srcPath
+      when (isFile && not regular) $
+        throwIO . userError $ "The include pattern " <> show pattern <> " names " <> srcPath <> ", which is not a regular file"
       if isFile
         then do
           let dst = dstRoot </> pattern
@@ -285,29 +275,22 @@ copyIncludePattern pattern srcRoot dstRoot
         else
           if isDir
             then
-              copyDirectoryRecursive srcPath (dstRoot </> pattern)
+              copyDirectoryRecursive srcRoot srcPath (dstRoot </> pattern)
             else
-              return ()
+              matchesNothing
+  where
+    matchesNothing =
+      throwIO . userError $
+        "The include pattern " <> show pattern <> " matches nothing under " <> srcRoot
 
--- | Recursively list all files in a directory
+-- | Every file under a directory, by the rules of 'treeFiles'; a missing
+-- directory has none.
 listDirectoryRecursive :: FilePath -> IO [FilePath]
 listDirectoryRecursive dir = do
   exists <- doesDirectoryExist dir
   if not exists
     then return []
-    else do
-      entries <- listDirectory dir
-      paths <-
-        mapM
-          ( \entry -> do
-              let path = dir </> entry
-              isDir <- doesDirectoryExist path
-              if isDir
-                then listDirectoryRecursive path
-                else return [path]
-          )
-          entries
-      return (concat paths)
+    else either (throwIO . userError) return =<< treeFiles dir dir
 
 {- | Simple glob pattern matching supporting * (any sequence within a segment)
 and ** (any path segments). Matches against relative paths.
@@ -373,10 +356,8 @@ matches expand to every file beneath them.
 The caller is expected to have already passed the patterns through
 'validateIncludeScope'; this function does not re-validate.
 
-Missing patterns (no matches) are silently ignored -- the caller may
-warn if desired. We don't error here because a glob naturally returns
-zero hits in some workflows, and treating that as a hard failure
-would surprise users.
+A pattern that matches nothing contributes no paths; the caller decides
+whether that is an error ('copyIncludePattern' refuses it).
 -}
 resolveIncludePatterns ::
   -- | project root (directory containing the main YAML / .loc script)
@@ -450,6 +431,36 @@ validateIncludeCoverage packageRoot patterns sourcePaths = do
           <> "\nAdd them to `include` so they are copied into the install:\n"
           <> "  include:\n"
           <> unlines (map (("    - " <>)) missing)
+
+-- | Refuse a sourced file whose path starts in the package root but leaves it
+-- through @..@: the install mirrors only the package root, so the installed
+-- program could not read it. A path that does not start in the root, such as
+-- an installed module's file, is not the package's.
+validateSourcesInRoot ::
+  -- | package root (directory containing the main .loc script / package.yaml)
+  FilePath ->
+  -- | filesystem paths of every directly-sourced file
+  [FilePath] ->
+  IO ()
+validateSourcesInRoot packageRoot sourcePaths = do
+  rawRoot <- components packageRoot
+  let root = collapse rawRoot
+      startsInRoot cs = rawRoot `isPrefixOf` cs || root `isPrefixOf` cs
+      leaves cs = startsInRoot cs && not (root `isPrefixOf` collapse cs)
+  outside <- filterM (fmap leaves . components) sourcePaths
+  case outside of
+    [] -> return ()
+    _ ->
+      throwIO . userError $
+        "These sourced files lie outside the package root " <> packageRoot
+          <> " and would not be installed:\n"
+          <> unlines (map ("  " <>) outside)
+  where
+    components p = splitDirectories <$> makeAbsolute p
+    collapse = foldl step []
+    step acc "." = acc
+    step acc ".." = if length acc > 1 then init acc else acc
+    step acc c = acc ++ [c]
 
 -- | True if any include pattern matches the given relative path.
 isCovered :: [String] -> FilePath -> Bool

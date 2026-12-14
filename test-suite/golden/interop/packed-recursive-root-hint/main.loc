@@ -1,0 +1,25 @@
+-- A packed list of a recursive record at the root, decoded in Python: only
+-- the root list has the packed form's Python type. The lists the records
+-- hold are plain lists, so the schema's hint on the root list must not
+-- reach them through a back-reference.
+module main (shape, shapeHeld)
+
+import root-py
+
+record Tree = Tree { v :: Int, kids :: [Tree] }
+
+newtype Kids = [Tree]
+type Py => Kids = "numpy.ndarray"
+
+instance Packable [Tree] Kids where
+  source Py from "shape.py" ("pack_kids" as pack, "unpack_kids" as unpack)
+
+record Holder = Holder { top :: Kids, rest :: [Tree] }
+
+source Py from "shape.py" ("shape", "shape_held" as shapeHeld)
+
+--' Python types of the root list and of each list below it
+shape :: Kids -> Str
+
+--' The same, for a packed list held in a record beside a plain one
+shapeHeld :: Holder -> Str

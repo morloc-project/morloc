@@ -1,0 +1,7 @@
+7
+3
+2
+a token is a path
+a non-member refused
+only for a `Str` or an alphabet sequence
+never inline

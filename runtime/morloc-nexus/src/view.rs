@@ -17,13 +17,16 @@ use morloc_runtime_types::packet::{PacketHeader, MLC_KIND_IFILE, PKT_HEADER_SIZE
 use morloc_runtime_types::pattern::{
     check_pattern_against_schema, parse_pattern, path_to_walker_input, EncodedArg,
 };
-use morloc_runtime_types::schema::{parse_schema, Schema};
+use morloc_runtime_types::schema::{schemas_equivalent, SchemaRoot};
+
+mod canonical;
+use std::sync::Arc;
 
 use crate::cli::{OutputForm, ViewArgs};
 use crate::dispatch::{print_result_c, NexusConfig};
 use crate::file::{classify_path, Classification, DataArg, DEFAULT_PROBE_BYTES};
-use crate::loader::load_with_parsed_schema;
-use crate::process::{self, redirect_stdout_in_place, take_c_errmsg};
+use crate::loader::load_with_root;
+use crate::process::{self, take_c_errmsg};
 
 use morloc_runtime_types::abi::IFileWalkArg;
 
@@ -126,6 +129,7 @@ fn output_form_is_binary(f: OutputForm) -> bool {
             | OutputForm::Packet
             | OutputForm::Arrow
             | OutputForm::Parquet
+            | OutputForm::Raw
     )
 }
 
@@ -146,6 +150,7 @@ fn output_form_name(f: OutputForm) -> &'static str {
         OutputForm::Parquet => "parquet",
         OutputForm::Csv => "csv",
         OutputForm::Tsv => "tsv",
+        OutputForm::Raw => "raw",
     }
 }
 
@@ -312,14 +317,15 @@ fn stream_stdin_dispatch(
             process::clean_exit(1);
         }
     };
-    let value_schema = match parse_schema(&value_schema_str) {
-        Ok(s) => s,
+    // FMT-12: the header is read once; an output keeps it.
+    let root = match SchemaRoot::read_header(&value_schema_str, "the stdin stream") {
+        Ok(r) => r,
         Err(e) => {
-            eprintln!("Error: stdin stream value schema '{}': {}",
-                     value_schema_str, e);
+            eprintln!("Error: {}", e);
             process::clean_exit(1);
         }
     };
+    let value_schema = root.tree();
     // Enforce list-shape at the reader boundary: streams are only
     // supported for list-shaped data.
     if value_schema.serial_type
@@ -333,9 +339,9 @@ fn stream_stdin_dispatch(
         );
         process::clean_exit(1);
     }
-    let elem_schema = value_schema.parameters[0].clone();
-    let elem_c_schema = CSchema::from_rust(&elem_schema);
-    let value_c_schema = CSchema::from_rust(&value_schema);
+    let value_c_schema = CSchema::from_root(&root);
+    // SAFETY: the value schema is a list, so its mirror has one child.
+    let elem_c_schema: *const CSchema = unsafe { *(*value_c_schema).parameters };
 
     // For -s output, open the destination OStream. `-o FILE` is
     // required; enforced by dispatch_packet_conversion elsewhere but
@@ -360,11 +366,10 @@ fn stream_stdin_dispatch(
                 process::clean_exit(1);
             }
         };
-        let schema_c = std::ffi::CString::new(value_schema_str.clone()).unwrap();
+        let root_c = CSchema::from_root(&root);
         let mut errmsg: *mut c_char = ptr::null_mut();
-        let h = unsafe {
-            mlc_open_ostream(schema_c.as_ptr(), out_c.as_ptr(), &mut errmsg)
-        };
+        let h = unsafe { mlc_open_ostream(root_c, out_c.as_ptr(), &mut errmsg) };
+        unsafe { CSchema::free(root_c) };
         if h < 0 {
             let msg = take_c_errmsg(errmsg)
                 .unwrap_or_else(|| "unknown error".to_string());
@@ -374,6 +379,24 @@ fn stream_stdin_dispatch(
         Some(h)
     } else {
         None
+    };
+
+    // A stream's value is the list of its elements, so a stream of bytes is
+    // one byte list, one JSON-lines item, written as it arrives (CLI-21).
+    let one_item = matches!(selection.form, OutputForm::Jsonl) && value_schema.is_one_item_sequence();
+    let framing = crate::stdio_bridge::Framing::of(value_schema);
+    let mut item_open = false;
+    let mut item_any = false;
+    let emit = |bytes: &[u8]| {
+        use std::io::Write;
+        let mut out = std::io::stdout().lock();
+        if let Err(e) = out.write_all(bytes).and_then(|()| out.flush()) {
+            if e.kind() == std::io::ErrorKind::BrokenPipe {
+                process::exit_broken_pipe();
+            }
+            eprintln!("Error: jsonl emit: {}", e);
+            process::clean_exit(1);
+        }
     };
 
     // Sub-packet loop.
@@ -417,6 +440,13 @@ fn stream_stdin_dispatch(
                 eprintln!("Error: {e}");
                 process::clean_exit(1);
             }
+            if one_item {
+                if !item_open {
+                    emit(framing.open);
+                }
+                emit(framing.close);
+                emit(b"\n");
+            }
             break;
         }
         if !sub_hdr.is_data() {
@@ -446,6 +476,31 @@ fn stream_stdin_dispatch(
             }
         }
 
+        if one_item {
+            let inner = match unsafe { crate::stdio_bridge::subpacket_json_inner(&full, &root, crate::stdio_bridge::Origin::Outside, None) } {
+                Ok(i) => i,
+                Err(e) => {
+                    eprintln!("Error: jsonl emit: {}", e);
+                    process::clean_exit(1);
+                }
+            };
+            let body = inner.inner();
+            let mut out = Vec::with_capacity(body.len() + 1);
+            if !item_open {
+                out.extend_from_slice(framing.open);
+                item_open = true;
+            }
+            if !body.is_empty() {
+                if item_any {
+                    out.extend_from_slice(framing.sep);
+                }
+                out.extend_from_slice(body);
+                item_any = true;
+            }
+            emit(&out);
+            continue;
+        }
+
         // Materialise into an SHM Array<T> voidstar. The guard shfrees
         // on scope exit whether we succeed, hit an emit error before
         // exiting, or fall off the loop iteration.
@@ -470,7 +525,7 @@ fn stream_stdin_dispatch(
         match (selection.form, ostream_handle) {
             (OutputForm::Jsonl, None) => {
                 let rc = unsafe {
-                    print_voidstar_jsonl(sub_vs.ptr(), value_c_schema, &mut errmsg)
+                    print_voidstar_jsonl(sub_vs.ptr(), value_c_schema, std::ptr::null(), &mut errmsg)
                 };
                 if rc != 0 {
                     let msg = take_c_errmsg(errmsg)
@@ -621,8 +676,6 @@ fn drain_stdin_to_temp_with_prefix(
 /// truncation/oversize gate), resolves the schema, loads via the
 /// shared loader, and hands a voidstar to [`print_result_c`].
 pub fn run(args: &ViewArgs) -> ! {
-    redirect_stdout_in_place(args.output_path.as_deref());
-
     let selection = match resolve_output_selection(args) {
         Ok(s) => s,
         Err(e) => {
@@ -630,6 +683,11 @@ pub fn run(args: &ViewArgs) -> ! {
             process::clean_exit(1);
         }
     };
+    // A packet conversion writes its `-o` file itself; every other output
+    // is stdout, staged onto the file (SLOT-40).
+    if selection.packet_mode.is_none() || args.pattern.is_some() {
+        process::redirect_stdout_to(args.output_path.as_deref());
+    }
 
     // `-` reads the input from stdin. If the incoming bytes are a
     // MORLOC_STREAM_PACKET, iterate sub-packets on-the-fly so text-
@@ -730,15 +788,15 @@ pub fn run(args: &ViewArgs) -> ! {
         }
     }
 
-    let schema_str = match resolve_schema_str(args, &cls) {
-        Ok(s) => s,
+    let root = match resolve_schema_root(args, &cls) {
+        Ok(r) => r,
         Err(e) => {
             eprintln!("Error: {}", e);
             process::clean_exit(1);
         }
     };
 
-    let loaded = match load_input_as_voidstar(args, &cls, &schema_str) {
+    let loaded = match load_input_as_voidstar(args, &cls, &root) {
         Ok(l) => l,
         Err(e) => {
             eprintln!("Error: {}", e);
@@ -761,6 +819,7 @@ pub fn run(args: &ViewArgs) -> ! {
     print_result_c(
         loaded.voidstar,
         loaded.c_schema,
+        None,
         packet_slice,
         loaded.is_arrow,
         &config,
@@ -780,11 +839,14 @@ pub fn run(args: &ViewArgs) -> ! {
 ///   4. Open the input as an IFile via `mlc_open`; call
 ///      `mlc_ifile_walk` with the placeholder-form path + encoded
 ///      args; get back a voidstar of the result.
-///   5. Dispatch on output form. Text formats and DATA packet output
-///      go through `print_result_c` with a freshly-built CSchema
-///      matching the pattern's result schema. STREAM packet output
-///      (`-s`) rejects here; converting the pattern's voidstar back
-///      to a stream would need a temp DATA packet round-trip.
+///   5. Dispatch on output form. Text formats go through
+///      `print_result_c` with a freshly-built CSchema matching the
+///      pattern's result schema. DATA packet output carries the input's
+///      schema text when the result means the input's type, and otherwise
+///      the canonical text of the result's type. STREAM packet output
+///      (`-s`, or `-p` of a stream) rejects here; converting the
+///      pattern's voidstar back to a stream would need a temp DATA packet
+///      round-trip.
 fn dispatch_pattern(
     args: &ViewArgs,
     cls: &Classification,
@@ -801,27 +863,17 @@ fn dispatch_pattern(
         }
     };
 
-    // Resolve input schema string.
-    let input_schema_str = match resolve_schema_str(args, cls) {
-        Ok(s) => s,
+    let input_root = match resolve_schema_root(args, cls) {
+        Ok(r) => r,
         Err(e) => {
             eprintln!("Error: {}", e);
             process::clean_exit(1);
         }
     };
-    let input_schema = match parse_schema(&input_schema_str) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!(
-                "Error: failed to parse input schema '{}': {}",
-                input_schema_str, e,
-            );
-            process::clean_exit(1);
-        }
-    };
+    let input_schema = input_root.tree();
 
     // Type-check against the input schema.
-    let result_schema = match check_pattern_against_schema(&path, &input_schema) {
+    let result_schema = match check_pattern_against_schema(&path, input_schema) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("Error: {}", e);
@@ -831,14 +883,40 @@ fn dispatch_pattern(
 
     // Pattern + `-s` would need a voidstar -> stream writer that
     // doesn't exist; the pattern result is a single voidstar and
-    // print_result_c can only emit it as DATA or text.
-    if matches!(selection.packet_mode, Some(PacketMode::Stream)) {
+    // print_result_c can only emit it as DATA or text. `-p` of a stream
+    // input asks for the same.
+    let stream_out = match selection.packet_mode {
+        Some(PacketMode::Stream) => true,
+        Some(PacketMode::Preserve) => matches!(cls, Classification::MorlocStreamPacket { .. }),
+        _ => false,
+    };
+    if stream_out {
         eprintln!(
-            "Error: --pattern with -s is unsupported. Use -d for a \
+            "Error: --pattern with -s (or -p of a stream packet) is unsupported. Use -d for a \
              data-packet result, or omit -s/-d/-p for text output."
         );
         process::clean_exit(2);
     }
+
+    // FMT-12: a result that means the input's type is written with the
+    // input's text; a packet of any other result is written with the
+    // runtime's one canonical writer.
+    let result_root = if schemas_equivalent(&result_schema, input_schema) {
+        Some(input_root.clone())
+    } else if matches!(selection.form, OutputForm::Packet | OutputForm::Voidstar) {
+        let root = canonical::canonical_text(&result_schema)
+            .map_err(|e| morloc_runtime_types::error::MorlocError::Schema(e))
+            .and_then(|text| SchemaRoot::parse(&text));
+        match root {
+            Ok(r) => Some(r),
+            Err(e) => {
+                eprintln!("Error: the --pattern result's schema: {e}");
+                process::clean_exit(1);
+            }
+        }
+    } else {
+        None
+    };
 
     // Non-packet inputs can't be walked by `mlc_ifile_walk`; the
     // walker only accepts a real morloc packet on disk.
@@ -872,7 +950,10 @@ fn dispatch_pattern(
         &args.target,
         &placeholder_path,
         &arg_vec,
-        &result_schema,
+        match &result_root {
+            Some(root) => CSchema::from_root(root),
+            None => CSchema::from_rust(&result_schema),
+        },
     ) {
         Ok(l) => l,
         Err(e) => {
@@ -880,8 +961,6 @@ fn dispatch_pattern(
             process::clean_exit(1);
         }
     };
-
-    redirect_stdout_in_place(args.output_path.as_deref());
 
     let config = NexusConfig {
         output_format: selection.form.to_internal(),
@@ -895,6 +974,7 @@ fn dispatch_pattern(
     print_result_c(
         loaded.voidstar,
         loaded.c_schema,
+        None,
         &[],
         false,
         &config,
@@ -933,8 +1013,9 @@ fn walk_ifile_to_loaded(
     target: &str,
     placeholder_path: &str,
     walker_args: &[IFileWalkArg],
-    result_schema: &Schema,
+    c_schema: *mut CSchema,
 ) -> Result<LoadedInput, String> {
+    let owned = crate::dispatch::CRoot(c_schema);
     let target_c = CString::new(target.to_string())
         .map_err(|_| "target path contains NUL".to_string())?;
     let path_c = CString::new(placeholder_path.to_string())
@@ -961,10 +1042,9 @@ fn walk_ifile_to_loaded(
         let _ = unsafe { mlc_close(handle, &mut errmsg) };
         return Err(format!("pattern walk on '{}' failed: {}", target, msg));
     }
-    let c_schema = CSchema::from_rust(result_schema);
     Ok(LoadedInput {
         voidstar: voidstar as *mut u8,
-        c_schema,
+        c_schema: std::mem::ManuallyDrop::new(owned).0,
         packet_bytes: None,
         is_arrow: false,
     })
@@ -979,23 +1059,18 @@ fn identity_slice_args() -> [IFileWalkArg; 3] {
 fn load_input_as_voidstar(
     args: &ViewArgs,
     cls: &Classification,
-    schema_str: &str,
+    root: &Arc<SchemaRoot>,
 ) -> Result<LoadedInput, String> {
     if matches!(cls, Classification::MorlocStreamPacket { .. }) {
-        let parsed = parse_schema(schema_str).map_err(|e| {
-            format!("failed to parse schema '{}': {}", schema_str, e)
-        })?;
         walk_ifile_to_loaded(
             &args.target,
             ".[:]",
             &identity_slice_args(),
-            &parsed,
+            CSchema::from_root(root),
         )
     } else {
-        let schema = parse_schema(schema_str)
-            .map_err(|e| format!("failed to parse schema '{}': {}", schema_str, e))?;
-        let is_arrow = schema.serial_type == morloc_runtime_types::schema::SerialType::Table;
-        let loaded = load_with_parsed_schema(&args.target, schema)?;
+        let is_arrow = root.tree().serial_type == morloc_runtime_types::schema::SerialType::Table;
+        let loaded = load_with_root(&args.target, root)?;
         let mut errmsg: *mut c_char = ptr::null_mut();
         let voidstar = unsafe {
             get_morloc_data_packet_value(
@@ -1041,6 +1116,12 @@ fn dispatch_packet_conversion(
         }
     };
     let in_path = Path::new(&args.target).to_owned();
+    if args.schema.is_some() {
+        if let Err(e) = resolve_schema_root(args, cls) {
+            eprintln!("Error: {}", e);
+            process::clean_exit(1);
+        }
+    }
 
     // Resolve `-p` (preserve) into a concrete stream/data mode from
     // the input classification.
@@ -1110,7 +1191,6 @@ fn dispatch_packet_conversion(
                 &in_path,
                 &out_path,
                 args.compression_level,
-                args.schema.as_deref(),
             )
             .map(|n| format!("wrote {} sub-packet(s)", n))
         }
@@ -1181,14 +1261,14 @@ fn stream_to_data_via_walker(
     _in_path: &Path,
     out_path: &Path,
 ) -> ! {
-    let schema_str = match resolve_schema_str(args, cls) {
-        Ok(s) => s,
+    let root = match resolve_schema_root(args, cls) {
+        Ok(r) => r,
         Err(e) => {
             eprintln!("Error: {}", e);
             process::clean_exit(1);
         }
     };
-    let loaded = match load_input_as_voidstar(args, cls, &schema_str) {
+    let loaded = match load_input_as_voidstar(args, cls, &root) {
         Ok(l) => l,
         Err(e) => {
             eprintln!("Error: {}", e);
@@ -1255,38 +1335,38 @@ fn classification_kind_name(cls: &Classification) -> &'static str {
     }
 }
 
-/// Resolve the schema string view will use to decode the input. Order:
-///  1. `--schema` flag.
-///  2. Schema embedded in a morloc-packet's metadata, already
-///     extracted by [`classify_path`] in `run`.
-///  3. Error directing the user to `--schema`.
-///
+/// The schema view decodes the input with: a morloc packet's header,
+/// which a `--schema` must mean the type of (FMT-12), else `--schema`.
 /// View does not implement schema-less passthrough -- every conversion
-/// goes through the typed loader so behavior matches `run`. Users who
-/// want a byte-identity copy already have `cp`.
-fn resolve_schema_str(args: &ViewArgs, cls: &Classification) -> Result<String, String> {
-    if let Some(s) = &args.schema {
-        parse_schema(s).map_err(|e| format!("failed to parse --schema '{}': {}", s, e))?;
-        return Ok(s.clone());
+/// goes through the typed loader so behavior matches `run`.
+fn resolve_schema_root(args: &ViewArgs, cls: &Classification) -> Result<Arc<SchemaRoot>, String> {
+    let given = args
+        .schema
+        .as_deref()
+        .map(|s| SchemaRoot::parse(s).map_err(|e| format!("--schema '{}': {}", s, e)))
+        .transpose()?;
+    let header = match cls {
+        Classification::MorlocDataPacket { arg: DataArg { schema: Some(s), .. }, .. }
+        | Classification::MorlocStreamPacket { schema: Some(s), .. } => Some(
+            SchemaRoot::read_header(s, &format!("file '{}'", args.target)).map_err(|e| e.to_string())?,
+        ),
+        _ => None,
+    };
+    match (header, given) {
+        (Some(h), Some(g)) if !morloc_runtime_types::schema::schemas_equivalent(h.tree(), g.tree()) => Err(format!(
+            "--schema '{}' does not mean the type of '{}', whose schema is '{}'",
+            g.text(),
+            args.target,
+            h.text()
+        )),
+        (Some(h), _) => Ok(h),
+        (None, Some(g)) => Ok(g),
+        (None, None) => Err(format!(
+            "no schema available for '{}'. \
+             Inputs without a morloc-packet header need an explicit --schema STRING.",
+            args.target
+        )),
     }
-    if let Classification::MorlocDataPacket {
-        arg: DataArg { schema: Some(s), .. },
-        ..
-    } = cls
-    {
-        return Ok(s.clone());
-    }
-    // Stream packets store the full value schema `[T]` in metadata --
-    // streams are list-shaped so the on-disk schema matches the wire
-    // data type exactly.
-    if let Classification::MorlocStreamPacket { schema: Some(s), .. } = cls {
-        return Ok(s.clone());
-    }
-    Err(format!(
-        "no schema available for '{}'. \
-         Inputs without a morloc-packet header need an explicit --schema STRING.",
-        args.target
-    ))
 }
 
 #[cfg(test)]
@@ -1306,6 +1386,24 @@ mod tests {
             force: false,
             pattern: None,
         }
+    }
+
+    // FMT-12: --schema must mean the header's type, array lengths included.
+    #[test]
+    fn a_schema_override_of_another_length_is_refused_both_ways() {
+        let data = |header: &str| Classification::MorlocDataPacket {
+            arg: crate::file::DataArg {
+                source: 0, format: 0, compression: 0, schema: Some(header.into()), payload_bytes: 0, metadata_bytes: 0,
+            },
+        };
+        let mut args = default_view_args();
+        for (header, given) in [("aai4", "aa:3i4"), ("aa:3i4", "aai4"), ("a:2i4", "a:3i4")] {
+            args.schema = Some(given.into());
+            let got = resolve_schema_root(&args, &data(header));
+            assert!(matches!(&got, Err(m) if m.contains("does not mean the type")), "{header} / {given}: {got:?}");
+        }
+        args.schema = Some("&1Xa:3i4".into());
+        assert_eq!(resolve_schema_root(&args, &data("a:3i4")).map(|r| r.text().to_string()), Ok("a:3i4".into()));
     }
 
     #[test]

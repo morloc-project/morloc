@@ -127,7 +127,7 @@ use Space::{Ambient, Plumbing, Script, Test, User};
 
 /// The contract the user and ambient variables carry (ENV-10); the same
 /// string as `envVersion` in library/Morloc/Version.hs.
-pub const ENV_VERSION: &str = "1.0";
+pub const ENV_VERSION: &str = "1.1";
 
 const KIB: u64 = 1 << 10;
 const MIB: u64 = 1 << 20;
@@ -140,6 +140,7 @@ pub const LANG_PARAMS: Var<Text> = text("MORLOC_LANG_PARAMS", User, "Build param
 pub const NEXUS: Var<Path> = path("MORLOC_NEXUS", User, "", "The morloc-nexus executable the router starts");
 pub const BIN_LINK: Var<Flag> = flag("MORLOC_BIN_LINK", User, true, "Link the morloc executables onto PATH at init");
 pub const BIN_LINK_DIR: Var<Path> = path("MORLOC_BIN_LINK_DIR", User, "~/.local/bin, if it exists", "Directory init links the morloc executables into");
+pub const WORKSPACE: Var<Path> = path("MORLOC_WORKSPACE", User, "the nearest morloc-workspace.yaml", "Workspace file a build reads, or off for none");
 pub const TMPDIR: Var<Path> = path("MORLOC_TMPDIR", User, "$TMPDIR, else /tmp", "Base directory for temporary files");
 pub const KEEP_FILE_PACKETS: Var<Flag> = flag("MORLOC_KEEP_FILE_PACKETS", User, false, "Keep the packet files sent without shared memory");
 pub const LOG_DIR: Var<Path> = path("MORLOC_LOG_DIR", User, "", "Directory each run writes its logs under");
@@ -200,6 +201,7 @@ pub const PLANE_DIR: Var<Path> = path("MORLOC_PLANE_DIR", Script, "", "Directory
 pub const EXPOSE_CPP_DIR: Var<Path> = path("MORLOC_EXPOSE_CPP_DIR", Script, "", "Directory for C++ headers a module exposes");
 pub const EXPOSE_PY_DIR: Var<Path> = path("MORLOC_EXPOSE_PY_DIR", Script, "", "Directory for Python modules a module exposes");
 pub const EXPOSE_R_DIR: Var<Path> = path("MORLOC_EXPOSE_R_DIR", Script, "", "Directory for R files a module exposes");
+pub const EXPOSE_LIB_DIR: Var<Path> = path("MORLOC_EXPOSE_LIB_DIR", Script, "", "Directory for shared libraries a setup script builds");
 
 pub const NEXUS_PATH: Var<Path> = path("_MORLOC_NEXUS_PATH", Plumbing, "", "The nexus that started this pool");
 pub const MANIFEST_PATH: Var<Path> = path("_MORLOC_MANIFEST_PATH", Plumbing, "", "Manifest of the program this pool belongs to");
@@ -229,8 +231,12 @@ pub const PIXI_DIR: Var<Path> = path("_MORLOC_PIXI_DIR", Ambient, "", "Directory
 pub const ENV_CONTRACT: Var<Auto> = auto("_MORLOC_ENV_CONTRACT", Ambient, "", 0, u64::MAX, "The env_version MAJOR the manager speaks");
 
 pub const TEST_CHILD: Var<Text> = text("MORLOC_TEST_CHILD", Test, "The test a re-executed test binary runs as a child");
-pub const TEST_CHECK_OWNERSHIP: Var<Flag> = flag("MORLOC_TEST_CHECK_OWNERSHIP", Test, false, "Generated C++ checks value ownership");
 pub const TEST_MOVES: Var<Flag> = flag("MORLOC_TEST_MOVES", Test, true, "Generated C++ and Rust move values");
+pub const TEST_EMIT_ONLY: Var<Flag> = flag("MORLOC_TEST_EMIT_ONLY", Test, false, "morloc make writes the pool sources and compiles none");
+pub const TEST_CPP_CHEAP_CHECK: Var<Flag> =
+    flag("MORLOC_TEST_CPP_CHEAP_CHECK", Test, false, "C++ pools check the pure cheapness test against rendering");
+pub const TEST_CPP_FORM_PROBE: Var<Flag> =
+    flag("MORLOC_TEST_CPP_FORM_PROBE", Test, false, "C++ pools check each call's form against g++'s choice");
 pub const TEST_SELF_CALL: Var<Flag> = flag("MORLOC_TEST_SELF_CALL", Test, true, "Off makes a pool's call to its own socket fail");
 pub const TEST_ARROW_BORROW: Var<Flag> = flag("MORLOC_TEST_ARROW_BORROW", Test, true, "Tables in shared memory are borrowed, not copied");
 pub const TEST_SHADOW_ELABORATE: Var<Flag> = flag("MORLOC_TEST_SHADOW_ELABORATE", Test, false, "The compiler runs the shadow elaborator");
@@ -296,7 +302,8 @@ pub const RETIRED: &[Var<Retired>] = &[
     retired("MORLOC_RUN_DIR", "Use _MORLOC_RUN_DIR"),
     retired("MORLOC_RUN_PARENT_PID", "Use _MORLOC_RUN_PARENT_PID"),
     retired("MORLOC_PROG_NAME", "Use _MORLOC_PROG_NAME"),
-    retired("MORLOC_CHECK_OWNERSHIP", "Use MORLOC_TEST_CHECK_OWNERSHIP"),
+    retired("MORLOC_CHECK_OWNERSHIP", "Removed, with no replacement"),
+    retired("MORLOC_TEST_CHECK_OWNERSHIP", "Removed, with no replacement"),
     retired("MORLOC_NO_MOVES", "Use MORLOC_TEST_MOVES=off"),
     retired("MORLOC_FORBID_SELF_CALL", "Use MORLOC_TEST_SELF_CALL=off"),
     retired("MORLOC_ARROW_NO_BORROW", "Use MORLOC_TEST_ARROW_BORROW=off"),
@@ -326,7 +333,7 @@ pub const RETIRED: &[Var<Retired>] = &[
 ];
 
 pub const TABLE: &[&dyn Entry] = &[
-    &HOME, &STATE, &RUNTIME_DIR, &LANG_PARAMS, &NEXUS, &BIN_LINK, &BIN_LINK_DIR, &TMPDIR, &KEEP_FILE_PACKETS,
+    &HOME, &STATE, &RUNTIME_DIR, &LANG_PARAMS, &NEXUS, &BIN_LINK, &BIN_LINK_DIR, &WORKSPACE, &TMPDIR, &KEEP_FILE_PACKETS,
     &LOG_DIR, &SUMMARY, &QUIET, &TRACE, &DEBUG_DIR, &DEBUG_CACHE_DEPTH, &DEBUG_CACHE_MAX_BYTES,
     &DEBUG_RECURSION_CAP, &VERIFY_INDEX, &SHM, &SHM_POISON, &SHM_STATS_PATH, &NULL_CHECK, &UTF8_CHECK,
     &EVAL_AUTH, &MCP_TOKEN, &BRIDGE_SOCKET, &INLINE_BYTES, &R_GC_BUDGET_BYTES, &FORK_HEAP_PAD_BYTES,
@@ -334,11 +341,11 @@ pub const TABLE: &[&dyn Entry] = &[
     &CACHE_BASE, &CACHE_COMPRESSION_LEVEL, &REGISTRY_SLOT_COUNT, &FRAME_WORKERS, &WRITE_BEHIND_DEPTH,
     &POOL_IDLE_TIMEOUT_MS, &FILE_MAX_SCAN_SUBPACKETS, &CSV_SNIFF_ROWS, &THREADS,
     &MODULE_NAME, &MODULE_LIBRARY, &MODULE_VERSION, &MODULE_DIR, &PLANE_DIR, &EXPOSE_CPP_DIR, &EXPOSE_PY_DIR,
-    &EXPOSE_R_DIR,
+    &EXPOSE_R_DIR, &EXPOSE_LIB_DIR,
     &NEXUS_PATH, &MANIFEST_PATH, &NEXUS_STDIO_SOCK, &STDOUT, &CODE_CHECKS, &PROGRAM_UTF8_CHECK, &LIFELINE,
     &BUILD_ID, &POOL_HASH, &BENCH_RECORDS, &RUN_DIR, &RUN_PARENT_PID, &PROG_NAME, &INIT_VERBOSE, &ENV,
     &IMMUTABLE, &BUILD_HOOK, &BIN, &STRICT_CONDA, &INIT_INCREMENTAL, &ENV_STORE, &PIXI, &PIXI_DIR, &ENV_CONTRACT,
-    &TEST_CHILD, &TEST_CHECK_OWNERSHIP, &TEST_MOVES, &TEST_SELF_CALL, &TEST_ARROW_BORROW,
+    &TEST_CHILD, &TEST_MOVES, &TEST_EMIT_ONLY, &TEST_CPP_CHEAP_CHECK, &TEST_CPP_FORM_PROBE, &TEST_SELF_CALL, &TEST_ARROW_BORROW,
     &TEST_SHADOW_ELABORATE, &TEST_REQUIRE_NAMESPACES, &TEST_MUTATIONS, &TEST_LAYOUT_PROP_CASES,
     &TEST_LAYOUT_PROP_SEED, &TEST_BENCH_SCALE, &TEST_BENCH_ONLY, &TEST_BENCH_STREAM, &TEST_BENCH_SCHEMA,
     &TEST_BENCH_DEEP, &TEST_BUILD_PROBE, &TEST_SELECT, &TEST_SHARD, &TEST_LEVEL, &TEST_GOLDEN_SNAPSHOT,
@@ -1029,7 +1036,7 @@ mod tests {
         let e = check_contract(os("env"), None).unwrap_err();
         assert!(e.to_string().contains("_MORLOC_ENV_CONTRACT") && e.to_string().contains("upgrade the manager"), "{e}");
         let e = check_contract(os("env"), os("2")).unwrap_err();
-        assert!(e.to_string().contains("env_version 2") && e.to_string().contains("1.0") && e.to_string().contains("upgrade morloc"), "{e}");
+        assert!(e.to_string().contains("env_version 2") && e.to_string().contains(ENV_VERSION) && e.to_string().contains("upgrade morloc"), "{e}");
         let e = check_contract(None, os("0")).unwrap_err();
         assert!(e.to_string().contains("env_version 0") && e.to_string().contains("upgrade the manager"), "{e}");
         assert!(check_contract(None, os("one")).is_err());
@@ -1056,7 +1063,7 @@ mod tests {
         assert_eq!(haskell, ENV_VERSION, "envVersion in Version.hs and ENV_VERSION in env.rs differ");
         assert_eq!(
             (ENV_VERSION, format!("{hash:016x}")),
-            ("1.0", "fb63badd70091734".to_string()),
+            ("1.1", "2847678f48b2c8d2".to_string()),
             "the user or ambient variables changed: bump envVersion in library/Morloc/Version.hs and ENV_VERSION here \
              (MINOR for an addition, MAJOR otherwise), then pin the new pair"
         );

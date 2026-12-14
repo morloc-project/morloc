@@ -1,0 +1,16 @@
+-- Two modules source different Futhark entries under one alias; each
+-- call runs its own entry.
+module main (twice, thrice)
+
+import root
+import root-cpp
+import .a (runA)
+import .b (runB)
+
+--' Double
+twice :: F32 -> F32
+twice x = runA x
+
+--' Triple
+thrice :: F32 -> F32
+thrice x = runB x

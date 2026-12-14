@@ -53,6 +53,10 @@ and an unused value has none. Observable when the value fails. Either (a) an
 unused pure binding is never computed, `let` or `where`; or (b) `let` is
 computed where written and `where` is not.
 
+Note, ruled 2026-12-11: an element of a let-bound list literal whose reads
+are all length tests and constant-index reads (OWN-11) is not computed when
+nothing reads it, a failing one included. The general case stays open.
+
 ### EVAL-6 Where a value used only inside a lambda is computed
 Intent: open
 Code: unaudited

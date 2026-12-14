@@ -15,6 +15,8 @@ pack\/unpack calls into the manifold tree.
 -}
 module Morloc.CodeGenerator.Serial
   ( makeSerialAST
+  , toWire
+  , WireTarget (..)
   , makeWireSerialAST
   , checkTableColumns
   , checkPackerCoherence
@@ -28,7 +30,10 @@ module Morloc.CodeGenerator.Serial
   , generatedObject
   , containsFunT
   , containsEffectT
+  , containsFunTIn
+  , containsEffectTIn
   , checkReadDataType
+  , checkReadDataAST
   , checkWriteDataType
   , checkComparable
   , containsFunF
@@ -38,41 +43,67 @@ module Morloc.CodeGenerator.Serial
   , serialAstSources
   , chooseSerializationCycle
   , isSerializable
-  , prettySerialOne
   , serialAstToType
   , serialAstToNativeType
   , shallowType
-  , serialAstToSchema
-  , rerootUnder
-  , serialOuterName
-  , serialOuterKey
-  , backRefMatches
-  , serialAstToGeneralSchema
+  , WireSchema
+  , wsConcrete
+  , wsGeneral
+  , wireSchema
+  , generalWireOf
+  , generalSchemaText
+  , wireSchemaOf
+  , checkWireSchemas
+  , wireParts
+  , checkWireSchemasOnce
+  , closedLayer
+  , closeClosures
+  , closedSubtrees
+  , typeKey
+  , wireRoots
+  , wireNodes
+  , unboundRefs
+  , canonicalRecIds
   , encode64
   , closureWireSchema
+  , closureTuple
+  , schemaGraph
+  , schemaRootForm
+  , WriterMark (..)
+  , WriterFault (..)
+  , writerSchemaText
+  , recordNames
   , schemaOfHeld
   , WireShape (..)
   , WireScalar (..)
   , wireShape
   , isFixedWidthShape
   , generalTypeToSerialAST
+  , generalAstOf
   ) where
 
-import Morloc.Data.Zip (zipSame)
-import qualified Data.Char as C
+import Morloc.Data.Zip (zipWithSame)
+import Data.Functor.Identity (Identity (..))
+import GHC.Stack (HasCallStack, callStack)
 import qualified Data.Set as Set
-import qualified Data.ByteString as BS
 import qualified Data.Text as DT
-import qualified Data.Text.Encoding as DTE
+import Text.Printf (printf)
+import Data.Word (Word8)
 import qualified Morloc.BaseTypes as BT
 import Morloc.CodeGenerator.Infer
 import Morloc.CodeGenerator.Namespace
+import Morloc.CodeGenerator.SchemaText (SchemaGraph (..), SchemaNode (..), WireFault (..), canonicalSchemaText, encode64, encodeKey, maxSchemaDepth, wireSchemaOfGraphs)
+import Control.Monad.State.Strict (StateT, get, modify, put, runStateT)
+import Control.Monad.Trans.Class (lift)
+import Control.Monad.Except (throwError)
+import qualified Data.IntMap.Strict as IntMap
+import Morloc.CodeGenerator.Nominal (KeyType (..), KeyArg (..), KeyKind (..), NomKey (..))
 import Morloc.Data.Doc
 import qualified Morloc.Data.Map as Map
 import qualified Morloc.Monad as MM
 import qualified Morloc.TypeEval as TE
 import qualified Morloc.Frontend.Instances as FI
-import Morloc.Typecheck.Internal (apply, emptyGamma, prettyConstraint, qualify, substitute, subtype, unqualify)
+import Morloc.Typecheck.Internal (apply, emptyGamma, expandTransparentAliases, kindedChildren, mapTypeUChildren, prettyConstraint, qualify, substitute, subtype, unqualify)
 import Morloc.Frontend.TypeNames (isReservedTypeName)
 
 -- | Classification of how an aliased outer type maps onto the wire form.
@@ -82,7 +113,7 @@ import Morloc.Frontend.TypeNames (isReservedTypeName)
 data AliasShape
   = AliasIsList TypeU      -- ^ body is `List elemT`; element type carried
   | AliasIsTuple [TypeU]   -- ^ body is `Tuple_n a b ...`; field types carried
-  | AliasIsOther TypeU     -- ^ body is some other AppU; route via Packable
+  | AliasIsOther TypeU     -- ^ any other body: the type is its parent on the wire
   | AliasIsNone            -- ^ outer is its own head (no aliasing)
 
 -- | Recurse all the way to a serializable type, parameterized by how a
@@ -111,28 +142,14 @@ serialAstToTypeWith' ::
 serialAstToTypeWith' onPack onClosure = go
   where
     go (SerialPack _ (p, s)) = onPack p (go s)
-    go (SerialList v (Just d) s) = AppF (VarF v) [KiA d, TyA (go s)]
-    go (SerialList v Nothing s) = AppF (VarF v) [TyA (go s)]
-    go (SerialTuple v ss) = AppF (VarF v) (map (TyA . go) ss)
-    go (SerialObject o n ps rs) = NamF o n ps (map (second go) rs)
-    go (SerialRec v ps) = RecF v ps
+    go (SerialList _ v (Just d) s) = AppF (VarF v) [KiA d, TyA (go s)]
+    go (SerialList _ v Nothing s) = AppF (VarF v) [TyA (go s)]
+    go (SerialTuple _ v ss) = AppF (VarF v) (map (TyA . go) ss)
+    go (SerialObject _ o n ps rs) = NamF o n ps (map (second go) rs)
+    go (SerialRef _ v ps) = RecF v ps
     go (SerialEnum v ps ns) = EnumF v ps ns
-    go (SerialVariant v ps _ as) = VariantF v ps [(n, map go fs) | (n, fs) <- as]
-    go (SerialReal x) = VarF x
-    go (SerialFloat32 x) = VarF x
-    go (SerialFloat64 x) = VarF x
-    go (SerialInt x) = VarF x
-    go (SerialInt8 x) = VarF x
-    go (SerialInt16 x) = VarF x
-    go (SerialInt32 x) = VarF x
-    go (SerialInt64 x) = VarF x
-    go (SerialUInt x) = VarF x
-    go (SerialUInt8 x) = VarF x
-    go (SerialUInt16 x) = VarF x
-    go (SerialUInt32 x) = VarF x
-    go (SerialUInt64 x) = VarF x
-    go (SerialBool x) = VarF x
-    go (SerialString x) = VarF x
+    go (SerialVariant _ v ps _ as) = VariantF v ps [(n, map go fs) | (n, fs) <- as]
+    go (SerialPrim x _) = VarF x
     go (SerialIFile x _) = VarF x
     go (SerialOStream x _) = VarF x
     go (SerialIStream x _) = VarF x
@@ -166,14 +183,14 @@ serialAstToType = Unpacked . throughNodes (\ins out -> FunF (map serialAstToNati
 -- (GEN-14). Only C++ and Rust pools have such nodes; 'makeSerialAST'
 -- refuses the form in any other language.
 generatedObject :: SerialAST -> Bool
-generatedObject (SerialObject _ (FV _ (CV "struct")) _ _) = True
+generatedObject (SerialObject _ _ (FV _ (CV "struct")) _ _) = True
 generatedObject _ = False
 
 -- | A node that converts its own fields: a generated record, or a `data`
 -- type in a compiled pool (GEN-14). It is held and unpacked as its native
 -- type.
 convertsItself :: SerialAST -> Bool
-convertsItself (SerialVariant _ _ c _) = c
+convertsItself (SerialVariant _ _ _ c _) = c
 convertsItself s = generatedObject s
 
 throughNodes :: ([SerialAST] -> SerialAST -> TypeF) -> SerialAST -> TypeF
@@ -181,12 +198,12 @@ throughNodes onClosure s
   | convertsItself s = serialAstToNativeType s
   | otherwise = case s of
       SerialPack _ (_, inner) -> throughNodes onClosure inner
-      SerialList v (Just d) x -> AppF (VarF v) [KiA d, TyA (throughNodes onClosure x)]
-      SerialList v Nothing x -> AppF (VarF v) [TyA (throughNodes onClosure x)]
-      SerialTuple v xs -> AppF (VarF v) (map (TyA . throughNodes onClosure) xs)
-      SerialObject o n ps rs -> NamF o n ps (map (second (throughNodes onClosure)) rs)
+      SerialList _ v (Just d) x -> AppF (VarF v) [KiA d, TyA (throughNodes onClosure x)]
+      SerialList _ v Nothing x -> AppF (VarF v) [TyA (throughNodes onClosure x)]
+      SerialTuple _ v xs -> AppF (VarF v) (map (TyA . throughNodes onClosure) xs)
+      SerialObject _ o n ps rs -> NamF o n ps (map (second (throughNodes onClosure)) rs)
       SerialOptional _ x -> OptionalF (throughNodes onClosure x)
-      SerialVariant v ps _ as -> VariantF v ps [(c, map (throughNodes onClosure) fs) | (c, fs) <- as]
+      SerialVariant _ v ps _ as -> VariantF v ps [(c, map (throughNodes onClosure) fs) | (c, fs) <- as]
       SerialClosure ins out -> onClosure ins out
       _ -> serialAstToTypeWith onClosure s
 
@@ -236,6 +253,49 @@ containsEffectT (NamT _ _ ts rs) = any containsEffectT (tyArgs ts) || any (conta
 containsEffectT (OptionalT t) = containsEffectT t
 containsEffectT _ = False
 
+-- | 'containsFunT' seeing through type names: an alias's or record's body
+-- and a `data` type's arms are walked, each name once.
+containsFunTIn :: Scope -> Type -> Bool
+containsFunTIn scope = holdsIn scope True False
+
+-- | 'containsEffectT' seeing through type names.
+containsEffectTIn :: Scope -> Type -> Bool
+containsEffectTIn scope = holdsIn scope False True
+
+-- | A function (with @fun@) or a suspension (with @eff@) anywhere in a
+-- type, its names expanded through the general scope. A type parameter of
+-- a name is walked where it is applied, so a declaration's own parameters
+-- need no substitution.
+holdsIn :: Scope -> Bool -> Bool -> Type -> Bool
+holdsIn scope fun eff = go Set.empty . type2typeu
+  where
+    go seen t = case t of
+      FunU _ _ | fun -> True
+      EffectU _ _ | eff -> True
+      VarU v -> named seen v []
+      AppU (VarU v) xs -> named seen v xs || any (go seen) xs
+      _ -> any (go seen) (kindedChildren t)
+
+    named seen v xs
+      | Set.member v seen = False
+      | otherwise = case Map.lookup v scope of
+          Nothing -> False
+          Just entries -> any (body (Set.insert v seen)) (selected xs entries)
+
+    -- the declarations the arguments select: a generic parameter takes
+    -- any argument, a specialized one only its own; all of them when none
+    -- is selected
+    selected xs entries =
+      case [e | e@(ps, _, _, _, _) <- entries, length ps == length xs, and (zipWithSame fits ps xs)] of
+        [] -> entries
+        es -> es
+    fits (Left _) _ = True
+    fits (Right p) x = p == x
+
+    body seen (_, b, _, _, _) = case dataBodyCtors b of
+      Just ctors -> any (any (go seen) . snd) ctors
+      Nothing -> go seen b
+
 -- | A data-reading intrinsic (@load, @read, @next, @open, @stdin) yields
 -- what a file holds, which is data: a function or a suspension has no
 -- file form. The result type is usually left to inference, which solves it
@@ -257,6 +317,25 @@ checkReadDataType i intr t0
     t = case t0 of
       EffectT _ inner -> inner
       _ -> t0
+
+-- | 'checkReadDataType' on the wire form of the result, where a `data`
+-- type named by the result type shows the arms it holds.
+checkReadDataAST :: Int -> Intrinsic -> MDoc -> SerialAST -> MorlocMonad ()
+checkReadDataAST i intr tdoc ast
+  | or [True | SerialClosure {} <- withHeld ast] =
+      MM.throwSourcedError i $
+        "@" <> pretty (intrinsicName intr) <+> "reads data, but its result type"
+          <+> tdoc <+> "holds a function or suspension."
+          <+> "Annotate the result with a data type, e.g."
+          <+> "`@load path :: <IO> (Try Str Int)`."
+  | otherwise = return ()
+  where
+    -- the element of a stream or file handle is read from the file too
+    withHeld a = a : concatMap withHeld (held a <> serialKids a)
+    held (SerialIFile _ s) = [s]
+    held (SerialIStream _ s) = [s]
+    held (SerialOStream _ s) = [s]
+    held _ = []
 
 -- | The counterpart for a data-writing intrinsic (@save, @savej,
 -- @write): what it writes must be data. A suspension or function is a
@@ -281,19 +360,13 @@ checkComparable i intr tdoc ast = case incomparable ast of
         <> "): the type holds" <+> what <> ". Write an Eq or Ord instance for it instead."
   where
     incomparable s0 = case s0 of
-      SerialPack _ (_, s) -> incomparable s
-      SerialList _ _ s -> incomparable s
-      SerialOptional _ s -> incomparable s
-      SerialTuple _ ss -> firstOf ss
-      SerialObject NamTable _ _ _ -> Just "a table"
-      SerialObject _ _ _ rs -> firstOf (map snd rs)
-      SerialVariant _ _ _ arms -> firstOf (concatMap snd arms)
+      SerialObject _ NamTable _ _ _ -> Just "a table"
       SerialIFile {} -> Just "a file handle"
       SerialOStream {} -> Just "a stream"
       SerialIStream {} -> Just "a stream"
       SerialClosure {} -> Just "a function"
       SerialUnknown _ -> Just "a type the program leaves undetermined"
-      _ -> Nothing
+      _ -> firstOf (serialKids s0)
     firstOf = listToMaybe . mapMaybe incomparable
 
 -- | True when a function appears anywhere in a concrete type. A suspension
@@ -319,156 +392,331 @@ containsFunF _ = False
 -- a bare slot id, which holds no string bytes. A back-reference is excluded
 -- too: the declaration it refers to is walked where it stands.
 serialAstHasString :: SerialAST -> Bool
-serialAstHasString (SerialString _) = True
-serialAstHasString (SerialList _ _ s) = serialAstHasString s
-serialAstHasString (SerialTuple _ ss) = any serialAstHasString ss
-serialAstHasString (SerialObject _ _ _ rs) = any (serialAstHasString . snd) rs
-serialAstHasString (SerialPack _ (_, s)) = serialAstHasString s
-serialAstHasString (SerialOptional _ s) = serialAstHasString s
-serialAstHasString (SerialVariant _ _ _ arms) = any (any serialAstHasString . snd) arms
+serialAstHasString (SerialPrim _ PStr) = True
 serialAstHasString (SerialClosure captured _) = any serialAstHasString captured
-serialAstHasString _ = False
+serialAstHasString s = any serialAstHasString (serialKids s)
 
-encode64 :: Int -> String
-encode64 i
-  | i < 0 = error "Negative size - not in this universe my dear"
-  | i < 10 = [C.chr (C.ord '0' + i)] -- 0-9
-  | i < 36 = [C.chr (C.ord 'a' + i - 10)]
-  | i < 62 = [C.chr (C.ord 'A' + i - 36)]
-  | i == 62 = "+"
-  | i == 63 = "/"
-  | otherwise = "=" <> (encode64 (mod i 64)) <> (encode64 (div i 64))
+-- | The wire schema of a tree (FMT-12), checked against FMT-13. A text too
+-- deep is an error at the source of the type, @i@; a tree with an unbound
+-- back-reference, or a malformed graph, is a compiler bug.
+wireSchema :: HasCallStack => Int -> SerialAST -> Either MorlocError WireSchema
+wireSchema i ast = case wireSchemaE ast of
+  Left (WireTooDeep d) -> Left (Rejected (AtNode i) (tooDeepMsg d))
+  Left (WireBug why) -> Left (Fault (Just (AtNode i)) (MM.compilerBugMsg callStack (pretty why)))
+  Right ws -> Right ws
 
-encode64D :: Int -> MDoc
-encode64D i = pretty (encode64 i)
+-- | The wire schema of a tree 'generalTypeToSerialAST' built, which names
+-- no concrete type, so its two texts are one.
+generalWireOf :: Int -> SerialAST -> MorlocMonad WireSchema
+generalWireOf i ast = do
+  ws <- MM.liftEither (wireSchema i ast)
+  if wsConcrete ws == wsGeneral ws
+    then return ws
+    else MM.throwCompilerBugAt i $
+      "a general type's wire schema carries a concrete-type hint:" <+> pretty (wsConcrete ws)
 
--- | Emit the schema string for a SerialAST.
---
--- Recursive records introduce two new tokens:
---
---   * @&<klen><name>@ -- declare a named schema. Emitted as a prefix on
---     the first SerialObject of a recursive record. The bytes that
---     immediately follow are the schema's body.
---   * @^<klen><name>@ -- back-reference. Emitted in place of a
---     SerialRec; the runtime parser resolves the name to the previously
---     declared Schema.
---
--- Names use the general type variable string (the FVar's TVar), with a
--- @#k@ suffix when the same name is already declared k times on the path
--- above ('pushDecl'). The declaration prefix is only emitted for nodes
--- that are actually back-referenced somewhere below them ('refersTo'), so
--- non-recursive records keep their unprefixed wire form.
-serialAstToSchema :: SerialAST -> MDoc
-serialAstToSchema = serialAstToSchemaWith addHint
+-- | The text of @schema: the hint-free canonical schema of a general type
+-- (INTR-4).
+generalSchemaText :: Int -> Type -> MorlocMonad DT.Text
+generalSchemaText i t = do
+  requireDetermined i t
+  wsGeneral <$> (generalAstOf i t >>= generalWireOf i)
 
--- | The same wire schema with every concrete-type hint omitted.
---
--- A hint (@\<dict\>@, @\<Point\>@) names the container the *pool's*
--- language builds, so it is a property of the implementation rather
--- than of the interface: recompiling the same signature against a
--- different @root-*@ changes it while changing nothing a caller can
--- observe. The dispatch path needs the concrete form -- that is what
--- the pool speaks -- but anything published as the program's data
--- contract needs this one.
-serialAstToGeneralSchema :: SerialAST -> MDoc
-serialAstToGeneralSchema = serialAstToSchemaWith (const "")
+-- | The wire schema of a tree taken from a type whose wire schemas were all
+-- checked when it was built ('makeSerialAST'): any fault is a compiler bug.
+wireSchemaOf :: HasCallStack => SerialAST -> Either MorlocError WireSchema
+wireSchemaOf ast = case wireSchemaE ast of
+  Left (WireTooDeep d) -> Left (Fault Nothing (MM.compilerBugMsg callStack ("an unchecked wire schema reached a render:" <+> tooDeepMsg d)))
+  Left (WireBug why) -> Left (Fault Nothing (MM.compilerBugMsg callStack (pretty why)))
+  Right ws -> Right ws
 
--- | Shared schema emitter. How a concrete-type hint is rendered is the only
--- thing that differs between the concrete and general forms, so it is the
--- only parameter.
-serialAstToSchemaWith :: (FVar -> MDoc) -> SerialAST -> MDoc
-serialAstToSchemaWith renderHint ast = emit [] ast
+tooDeepMsg :: Int -> MDoc
+tooDeepMsg d =
+  "This type's wire schema nests" <+> pretty d <+> "levels deep; the runtime reads at most"
+    <+> pretty maxSchemaDepth <> ", so it cannot be passed between processes, saved or loaded."
+
+wireSchemaE :: SerialAST -> Either WireFault WireSchema
+wireSchemaE ast = do
+  case unboundRefs ast of
+    [] -> return ()
+    (n : _) -> Left (WireBug (render ("a wire schema refers back to" <+> squotes (pretty n) <+> "outside any declaration of it")))
+  hinted <- either (Left . WireBug) Right (schemaGraph (render . addHint) ast)
+  general <- either (Left . WireBug) Right (schemaGraph (const "") ast)
+  wireSchemaOfGraphs hinted general
+
+-- | Refuse a type any of whose wire schemas nests deeper than the runtime
+-- parses (FMT-13): the tree, and every part of it a program can write on
+-- its own -- each closed subtree of it, of every closure signature it
+-- reaches and of every handle's stored form, each distinct tree once.
+checkWireSchemas :: Int -> SerialAST -> MorlocMonad ()
+checkWireSchemas i ast = do
+  _ <- either throwError return (wireSchema i ast)
+  mapM_ (either throwError return . wireSchema i) (Set.toList (wireParts [ast] `Set.difference` Set.fromList [ast, closedLayer ast]))
+
+-- | 'checkWireSchemas', once per type: the tree built for a type is the
+-- same each time it is built.
+checkWireSchemasOnce :: (DT.Text, Either Type TypeF) -> Int -> SerialAST -> MorlocMonad ()
+checkWireSchemasOnce key i ast = do
+  done <- MM.gets (Set.member key . stateWireChecked)
+  unless done $ do
+    checkWireSchemas i ast
+    MM.modify (\s -> s {stateWireChecked = Set.insert key (stateWireChecked s)})
+
+-- | The closed subtrees of some trees, of the closure signatures they
+-- reach and of the stored forms of the handles in them, to a fixed point.
+wireParts :: [SerialAST] -> Set.Set SerialAST
+wireParts = go Set.empty
   where
-    emit :: DeclPath -> SerialAST -> MDoc
-    emit path (SerialPack v (_, s)) = renderHint v <> emit path s
-    emit path node@(SerialList v@(FV name _) dim s) =
-      declare path node name [] $ \p ->
-        renderHint v <> "a" <> encodeDim dim <> emit p s
+    go seen [] = seen
+    go seen (t : ts) =
+      let new = Set.fromList (concatMap (closedSubtrees (const True)) (wireRoots [t])) `Set.difference` seen
+          stored = [x | n <- Set.toList new, Just x <- [storedForm n]]
+       in go (seen <> new) (stored <> ts)
+    storedForm n = case n of
+      SerialIFile _ x -> Just x
+      SerialOStream _ x -> Just x
+      SerialIStream _ x -> Just x
+      _ -> Nothing
+
+-- | Where a return's own `@encoding` reaches (WIRE-13): its value, or the
+-- elements of the list a stream writes, or nowhere.
+data WriterMark = MarkValue | MarkElements | MarkNone
+  deriving (Eq, Show)
+
+-- | Why a writer schema cannot be made.
+data WriterFault
+  = -- | An `@encoding` reaches a value that is not a byte list: the record
+    -- and field it is written on, or Nothing for the return itself.
+    WriterNotBytes (Maybe (TVar, Key))
+  | WriterFault WireFault
+  deriving (Eq, Show)
+
+-- | The names of the records in a tree.
+recordNames :: SerialAST -> [TVar]
+recordNames ast = Set.toList (Set.fromList [v | SerialObject _ k (FV v _) _ _ <- serialSubtrees ast, k /= NamTable])
+
+-- | The text JSON writers read a value's encodings from (WIRE-13): the
+-- general text with a @base64@ hint on each byte list an `@encoding`
+-- reaches, or Nothing when none reaches one. A field's encoding holds
+-- wherever its record occurs. The hint reads back only here, so no
+-- language's type can be taken for it.
+writerSchemaText :: WriterMark -> Map.Map TVar (Set.Set Key) -> SerialAST -> Either WriterFault (Maybe DT.Text)
+writerSchemaText mark fields ast = do
+  marked <- markRoot ast >>= walk
+  if marked == ast
+    then return Nothing
+    else do
+      graph <- either (Left . WriterFault . WireBug) Right (schemaGraph writerHint marked)
+      (t, d) <- either (Left . WriterFault . WireBug) Right (canonicalSchemaText graph)
+      if d > maxSchemaDepth then Left (WriterFault (WireTooDeep d)) else return (Just t)
+  where
+    marker = FV (TV "@encoding base64") (CV "@encoding base64")
+    writerHint v = if v == marker then "<base64>" else ""
+
+    markRoot a = case mark of
+      MarkNone -> Right a
+      MarkValue -> asBytes Nothing a
+      MarkElements -> case a of
+        SerialList r v d e -> SerialList r v d <$> asBytes Nothing e
+        _ -> Left (WriterNotBytes Nothing)
+
+    asBytes at a = case a of
+      SerialOptional v inner -> SerialOptional v <$> asBytes at inner
+      SerialPack v (p, inner) -> (\x -> SerialPack v (p, x)) <$> asBytes at inner
+      SerialList r _ d e | isByte e -> Right (SerialList r marker d e)
+      _ -> Left (WriterNotBytes at)
+
+    isByte e = case e of
+      SerialPrim _ PU8 -> True
+      SerialPack _ (_, inner) -> isByte inner
+      _ -> False
+
+    walk a = case a of
+      SerialObject r k fv@(FV v _) ps rs | k /= NamTable -> do
+        rs' <- mapM (\(key, x) -> walk x >>= \x' -> if Set.member key (Map.findWithDefault Set.empty v fields)
+                                                      then (,) key <$> asBytes (Just (v, key)) x'
+                                                      else Right (key, x')) rs
+        Right (SerialObject r k fv ps rs')
+      SerialList r v d e -> SerialList r v d <$> walk e
+      SerialTuple r v xs -> SerialTuple r v <$> mapM walk xs
+      SerialOptional v x -> SerialOptional v <$> walk x
+      SerialPack v (p, x) -> (\x' -> SerialPack v (p, x')) <$> walk x
+      SerialVariant r v ps own arms -> SerialVariant r v ps own <$> mapM (\(n, xs) -> (,) n <$> mapM walk xs) arms
+      _ -> Right a
+
+-- | The hint the runtime reads a tree's root with (@\<list\>@, or empty),
+-- and whether the root is a list.
+schemaRootForm :: HasCallStack => SerialAST -> Either MorlocError (DT.Text, Bool)
+schemaRootForm ast = case schemaGraph (render . addHint) ast of
+  Left why -> Left (Fault Nothing (MM.compilerBugMsg callStack (pretty why)))
+  Right (SchemaGraph root ns) -> Right $ case IntMap.lookup root ns of
+    Just n -> (nodeHint n, maybe False (DT.isPrefixOf "a") (headMay (nodePieces n)))
+    Nothing -> ("", False)
+
+data SchemaTok = STText DT.Text | STKid Int
+
+data GraphState = GraphState
+  { gsNext :: Int
+  , gsNodes :: IntMap.IntMap SchemaNode
+  , gsCopies :: [(Int, Int, [DT.Text])]
+  }
+
+type GraphM = StateT GraphState (Either DT.Text)
+
+-- | The graph of a closed tree: one node per wire node, a back-reference an
+-- edge to its binder's node. A node is labelled with the hint the runtime
+-- reads it with (FMT-12): a packer's hint reaches only the occurrence it
+-- packs, so a packed occurrence whose hint differs is a node of its own,
+-- with the same children, and a back-reference never carries it. A tree
+-- that is not closed, or holds a node no schema has, is refused.
+schemaGraph :: (FVar -> DT.Text) -> SerialAST -> Either DT.Text SchemaGraph
+schemaGraph hint ast = do
+  (root, st) <- runStateT (edge Map.empty ast) (GraphState 0 IntMap.empty [])
+  let nodes = gsNodes st
+      copy m (c, i, packs) = case IntMap.lookup i nodes of
+        Just n -> Right (IntMap.insert c n {nodeHint = readHint packs n} m)
+        Nothing -> Left "a packed schema node has no target"
+  SchemaGraph root <$> foldM copy nodes (gsCopies st)
+  where
+    -- The runtime applies hints from the innermost out: a record keeps the
+    -- first it is given, anything else takes the outermost.
+    readHint packs n =
+      let applied = filter (not . DT.null) (nodeHint n : reverse packs)
+          isRecord = maybe False (DT.isPrefixOf "m") (headMay (nodePieces n))
+       in case (isRecord, applied) of
+            (_, []) -> ""
+            (True, h : _) -> h
+            (False, hs) -> last hs
+
+    bug :: DT.Text -> GraphM a
+    bug = lift . Left
+
+    edge :: Map.Map RecId Int -> SerialAST -> GraphM Int
+    edge env node = case peel [] node of
+      -- A closure crosses as a tuple, which the runtime reads as any other.
+      (packs, SerialClosure _ _) -> edge env closureTuple >>= packed packs
+      (packs, SerialRef r (FV name _) _) -> case Map.lookup r env of
+        Just i -> packed packs i
+        Nothing -> bug (render ("a wire schema refers back to" <+> squotes (pretty name) <+> "outside any declaration of it"))
+      (packs, inner) -> do
+        i <- fresh
+        let env' = maybe env (\r -> Map.insert r i env) (serialBinder inner)
+        toks <- lift (tokens inner)
+        parts <- concat <$> mapM (part env') toks
+        leaf <- lift (leafDepth inner)
+        let (ps, ks) = fromToks parts
+            own = case inner of
+              SerialObject _ NamTable _ _ _ -> ""
+              _ -> maybe "" hint (nodeVar inner)
+        modify (\st -> st {gsNodes = IntMap.insert i (SchemaNode own ps ks leaf) (gsNodes st)})
+        packed packs i
+
+    peel packs (SerialPack v (_, s)) = peel (packs <> [hint v]) s
+    peel packs s = (packs, s)
+
+    packed [] i = return i
+    packed packs i = do
+      c <- fresh
+      modify (\st -> st {gsCopies = (c, i, packs) : gsCopies st})
+      return c
+
+    fresh = do
+      st <- get
+      put st {gsNext = gsNext st + 1}
+      return (gsNext st)
+
+    part _ (Left t) = return [STText t]
+    part env (Right s) = (\t -> [STKid t]) <$> edge env s
+
+    fromToks = go "" [] []
       where
-        encodeDim (Just (NatLitK n)) = ":" <> pretty n
-        encodeDim _                  = ""  -- no slot or void-valued slot
-    emit path node@(SerialTuple v@(FV name _) ss) =
-      declare path node name [] $ \p ->
-        renderHint v <> "t" <> encode64D (length ss) <> foldl (<>) "" (map (emit p) ss)
-    -- Table primitive (Arrow IPC buffer). Open semantics: declared columns
-    -- are a *lower bound*; the runtime accepts any Arrow buffer whose schema
-    -- contains at least these columns of at least these types.
-    emit _ (SerialObject NamTable _ _ []) = "T"
-    emit path (SerialObject NamTable _ _ rs) =
-      "T:" <> encode64D (length rs) <> foldl (<>) "" (map (keypair path) rs)
-    emit path node@(SerialObject _ v@(FV name _) ps rs) =
-      declare path node name ps $ \p ->
-        renderHint v <> "m" <> encode64D (length rs)
-          <> foldl (<>) "" (map (keypair p) rs)
-    emit path (SerialRec (FV name _) ps) = "^" <> encodeKey (resolveWireName path name ps)
-    -- `e <count> ( <klen><CtorName> )*`, with the type's own name carried
-    -- by the concrete-type hint exactly as a record's is -- `m` does not
-    -- spell out the record name either. Counts and key lengths use the
-    -- same encoding as `t` and `m`, so the escape covers the full
-    -- 256-constructor range.
-    emit _ (SerialEnum v _ ns) =
-      renderHint v <> "e" <> encode64D (length ns)
-        <> foldl (<>) "" (map encodeKey ns)
-    -- `v <count> ( <klen><ArmName> <arity> <schema>*arity )*`. The arity is
-    -- written out rather than implied so a reader can skip an arm without
-    -- understanding its field types.
-    emit path node@(SerialVariant v@(FV name _) ps _ as) =
-      declare path node name ps $ \p ->
-        renderHint v <> "v" <> encode64D (length as)
-          <> foldl (<>) "" [ encodeKey n <> encode64D (length fs)
-                               <> foldl (<>) "" (map (emit p) fs)
-                           | (n, fs) <- as ]
-    emit _ (SerialReal v) = renderHint v <> "f8" -- 64 bit float
-    emit _ (SerialFloat32 v) = renderHint v <> "f4"
-    emit _ (SerialFloat64 v) = renderHint v <> "f8"
-    emit _ (SerialInt v) = renderHint v <> "j"
-    emit _ (SerialInt8 v) = renderHint v <> "i1"
-    emit _ (SerialInt16 v) = renderHint v <> "i2"
-    emit _ (SerialInt32 v) = renderHint v <> "i4"
-    emit _ (SerialInt64 v) = renderHint v <> "i8"
-    emit _ (SerialUInt v) = renderHint v <> "u8"
-    emit _ (SerialUInt8 v) = renderHint v <> "u1"
-    emit _ (SerialUInt16 v) = renderHint v <> "u2"
-    emit _ (SerialUInt32 v) = renderHint v <> "u4"
-    emit _ (SerialUInt64 v) = renderHint v <> "u8"
-    emit _ (SerialBool v) = renderHint v <> "b"
-    emit _ (SerialString v) = renderHint v <> "s"
-    -- A handle names its file's schema as a counted, closed string, so a
-    -- reopen can check the file against it.
-    emit _ (SerialIFile v s) = renderHint v <> "F" <> storageSchema s
-    emit _ (SerialOStream v s) = renderHint v <> "O" <> storageSchema s
-    emit _ (SerialIStream v s) = renderHint v <> "I" <> storageSchema s
-    emit _ (SerialClosure _ _) = pretty closureWireSchema
-    emit _ (SerialNull v) = renderHint v <> "z"
-    emit path (SerialOptional v s) = renderHint v <> "?" <> emit path s
-    emit _ (SerialUnknown v) = renderHint v <> "*"
+        go cur ps ks [] = (reverse (cur : ps), reverse ks)
+        go cur ps ks (STText t : xs) = go (cur <> t) ps ks xs
+        go cur ps ks (STKid k : xs) = go "" (cur : ps) (k : ks) xs
 
-    storageSchema :: SerialAST -> MDoc
-    storageSchema = encodeKey . render . serialAstToGeneralSchema
+    alphabetSymbol b
+      | isAsciiAlphaNum b = DT.singleton (toEnum (fromIntegral b))
+      | otherwise = DT.pack (printf "%%%02X" (fromIntegral b :: Int))
+    isAsciiAlphaNum b = (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x5a) || (b >= 0x61 && b <= 0x7a)
+    count = encode64 . length
 
-    keypair :: DeclPath -> (Key, SerialAST) -> MDoc
-    keypair path (k, s) = encodeKey (unKey k) <> emit path s
+    nodeVar n = case n of
+      SerialList _ v _ _ -> Just v
+      SerialTuple _ v _ -> Just v
+      SerialObject _ _ v _ _ -> Just v
+      SerialEnum v _ _ -> Just v
+      SerialVariant _ v _ _ _ -> Just v
+      SerialPrim v _ -> Just v
+      SerialIFile v _ -> Just v
+      SerialOStream v _ -> Just v
+      SerialIStream v _ -> Just v
+      SerialNull v -> Just v
+      SerialOptional v _ -> Just v
+      SerialUnknown v -> Just v
+      _ -> Nothing
 
-    -- Emit a container node. It goes on the declaration path for its
-    -- subtree, and gets the @&<klen><name>@ prefix iff a back-reference
-    -- below resolves to it; otherwise the wire form is the unprefixed one.
-    declare :: DeclPath -> SerialAST -> TVar -> [ArgF] -> (DeclPath -> MDoc) -> MDoc
-    declare path node name ps body =
-      let path' = pushDecl path name ps
-          wire = declWireName path'
-      in (if refersTo path' wire node then "&" <> encodeKey wire else "") <> body path'
+    leafDepth :: SerialAST -> Either DT.Text Int
+    leafDepth n = case n of
+      SerialIFile _ s -> (+ 1) . snd <$> storage s
+      SerialOStream _ s -> (+ 1) . snd <$> storage s
+      SerialIStream _ s -> (+ 1) . snd <$> storage s
+      _ -> return 0
+
+    tokens :: SerialAST -> Either DT.Text [Either DT.Text SerialAST]
+    tokens node = case node of
+      SerialList _ _ dim s -> return [Left ("a" <> encodeDim dim), Right s]
+      SerialTuple _ _ ss -> return (Left ("t" <> count ss) : map Right ss)
+      -- Table primitive (Arrow IPC buffer). Open semantics: declared columns
+      -- are a *lower bound*; the runtime accepts any Arrow buffer whose schema
+      -- contains at least these columns of at least these types.
+      SerialObject _ NamTable _ _ [] -> return [Left "T"]
+      SerialObject _ NamTable _ _ rs -> return (Left ("T:" <> count rs) : keyed rs)
+      SerialObject _ _ _ _ rs -> return (Left ("m" <> count rs) : keyed rs)
+      -- `e <count> ( <klen><CtorName> )*`, with the type's own name carried
+      -- by the concrete-type hint exactly as a record's is.
+      SerialEnum _ _ (EnumTags cs) -> return [Left ("e" <> count cs <> DT.concat (map encodeKey cs))]
+      -- `A <count> <symbol>*` in byte order (FMT-14).
+      SerialEnum _ _ (EnumSymbols ss) -> return [Left ("A" <> count ss <> DT.concat (map (alphabetSymbol . snd) ss))]
+      -- `v <count> ( <klen><ArmName> <arity> <schema>*arity )*`. The arity is
+      -- written out rather than implied so a reader can skip an arm without
+      -- understanding its field types.
+      SerialVariant _ _ _ _ as ->
+        return $ Left ("v" <> count as)
+          : concat [Left (encodeKey n <> count fs) : map Right fs | (n, fs) <- as]
+      SerialPrim _ p -> return [Left (render (primSchemaCode p))]
+      -- A handle names its file's schema as a counted, closed string, so a
+      -- reopen can check the file against it.
+      SerialIFile _ s -> (\(t, _) -> [Left ("F" <> encodeKey t)]) <$> storage s
+      SerialOStream _ s -> (\(t, _) -> [Left ("O" <> encodeKey t)]) <$> storage s
+      SerialIStream _ s -> (\(t, _) -> [Left ("I" <> encodeKey t)]) <$> storage s
+      SerialNull _ -> return [Left "z"]
+      SerialOptional _ s -> return [Left "?", Right s]
+      SerialUnknown _ -> return [Left "*"]
+      SerialClosure {} -> Left "a closure reached the schema node builder"
+      SerialPack {} -> Left "a packer reached the schema node builder"
+      SerialRef {} -> Left "a reference reached the schema node builder"
+
+    keyed rs = concat [[Left (encodeKey (unKey k)), Right s] | (k, s) <- rs]
+
+    encodeDim (Just (NatLitK n)) = ":" <> DT.pack (show n)
+    encodeDim _ = ""
+
+    -- A handle's stored schema is closed on its own and written hint-free.
+    storage :: SerialAST -> Either DT.Text (DT.Text, Int)
+    storage s = case unboundRefs s of
+      [] -> schemaGraph (const "") s >>= canonicalSchemaText
+      (n : _) -> Left (render ("a handle's stored schema refers back to" <+> squotes (pretty n) <+> "outside any declaration of it"))
 
 -- | A function value crosses as (home language, manifold id, captured
 -- argument packets), whatever its signature.
 closureWireSchema :: DT.Text
-closureWireSchema = render . serialAstToGeneralSchema $
-  SerialTuple v [SerialString v, SerialInt v, SerialList v Nothing (SerialList v Nothing (SerialUInt8 v))]
+closureWireSchema = "t3sjaau1"
+
+closureTuple :: SerialAST
+closureTuple =
+  SerialTuple Nothing v [SerialPrim v PStr, SerialPrim v PInt, SerialList Nothing v Nothing (SerialList Nothing v Nothing (SerialPrim v PU8))]
   where
     v = FV (TV "") (CV "")
-
--- | The length prefix counts UTF-8 bytes: the runtime parser slices bytes.
-encodeKey :: DT.Text -> MDoc
-encodeKey k = (encode64D . BS.length . DTE.encodeUtf8 $ k) <> pretty k
 
 -- | What a value is, as the command line and the manifest see it.
 data WireShape
@@ -476,6 +724,8 @@ data WireShape
   | WStr
   | WIFile
   | WEnum
+  -- | An alphabet value, with its symbols.
+  | WAlphabet [Word8]
   | WList WireShape
   | WTable
   -- | Tuples, records, variants, stream handles and functions.
@@ -489,94 +739,69 @@ data WireScalar = WBool | WBigInt | WNull | WSInt Int | WUInt Int | WFloat Int
 
 wireShape :: SerialAST -> WireShape
 wireShape (SerialPack _ (_, s)) = wireShape s
-wireShape (SerialList _ _ s) = WList (wireShape s)
-wireShape (SerialObject NamTable _ _ _) = WTable
+wireShape (SerialList _ _ _ s) = WList (wireShape s)
+wireShape (SerialObject _ NamTable _ _ _) = WTable
 wireShape (SerialOptional _ s) = WOptional (wireShape s)
-wireShape (SerialEnum {}) = WEnum
-wireShape (SerialString _) = WStr
+wireShape (SerialEnum _ _ (EnumTags _)) = WEnum
+wireShape (SerialEnum _ _ (EnumSymbols ss)) = WAlphabet (map snd ss)
+wireShape (SerialPrim _ p) = primWireShape p
 wireShape (SerialIFile _ _) = WIFile
-wireShape (SerialBool _) = WScalar WBool
-wireShape (SerialInt _) = WScalar WBigInt
 wireShape (SerialNull _) = WScalar WNull
-wireShape (SerialInt8 _) = WScalar (WSInt 1)
-wireShape (SerialInt16 _) = WScalar (WSInt 2)
-wireShape (SerialInt32 _) = WScalar (WSInt 4)
-wireShape (SerialInt64 _) = WScalar (WSInt 8)
-wireShape (SerialUInt _) = WScalar (WUInt 8)
-wireShape (SerialUInt8 _) = WScalar (WUInt 1)
-wireShape (SerialUInt16 _) = WScalar (WUInt 2)
-wireShape (SerialUInt32 _) = WScalar (WUInt 4)
-wireShape (SerialUInt64 _) = WScalar (WUInt 8)
-wireShape (SerialFloat32 _) = WScalar (WFloat 4)
-wireShape (SerialFloat64 _) = WScalar (WFloat 8)
-wireShape (SerialReal _) = WScalar (WFloat 8)
 wireShape _ = WCompound
 
 isFixedWidthShape :: WireShape -> Bool
 isFixedWidthShape (WScalar WBigInt) = False
 isFixedWidthShape (WScalar WNull) = False
 isFixedWidthShape (WScalar _) = True
+isFixedWidthShape (WAlphabet _) = True
 isFixedWidthShape _ = False
 
--- | The container nodes enclosing the node being emitted, innermost
--- first: each entry is a node's type name, the arguments it was
--- instantiated with, and the name it declares on the wire.
-type DeclPath = [(TVar, [ArgF], DT.Text)]
+primWireShape :: Prim -> WireShape
+primWireShape p = case p of
+  PBool -> WScalar WBool
+  PStr -> WStr
+  PReal -> WScalar (WFloat 8)
+  PF32 -> WScalar (WFloat 4)
+  PF64 -> WScalar (WFloat 8)
+  PInt -> WScalar WBigInt
+  PI8 -> WScalar (WSInt 1)
+  PI16 -> WScalar (WSInt 2)
+  PI32 -> WScalar (WSInt 4)
+  PI64 -> WScalar (WSInt 8)
+  PUInt -> WScalar (WUInt 8)
+  PU8 -> WScalar (WUInt 1)
+  PU16 -> WScalar (WUInt 2)
+  PU32 -> WScalar (WUInt 4)
+  PU64 -> WScalar (WUInt 8)
 
--- | Enter a container node. Two instantiations of one type can nest --
--- an @L Int@ inside an @L Str@ -- and a back-reference from inside the
--- inner one may mean the outer one, so each nested same-named node gets
--- its own wire name: the outermost keeps the type name, the next is
--- @name#1@, and so on. The runtime resolves a back-reference to the
--- nearest enclosing declaration with the same wire name, which is then
--- exactly the node meant.
-pushDecl :: DeclPath -> TVar -> [ArgF] -> DeclPath
-pushDecl path name ps =
-  let k = length [() | (n, _, _) <- path, n == name]
-      wire = if k == 0 then unTVar name else unTVar name <> "#" <> DT.pack (show k)
-  in (name, ps, wire) : path
+-- | A primitive's token in the schema text.
+primSchemaCode :: Prim -> MDoc
+primSchemaCode p = case p of
+  PBool -> "b"
+  PStr -> "s"
+  PReal -> "f8"
+  PF32 -> "f4"
+  PF64 -> "f8"
+  PInt -> "j"
+  PI8 -> "i1"
+  PI16 -> "i2"
+  PI32 -> "i4"
+  PI64 -> "i8"
+  PUInt -> "u8"
+  PU8 -> "u1"
+  PU16 -> "u2"
+  PU32 -> "u4"
+  PU64 -> "u8"
 
-declWireName :: DeclPath -> DT.Text
-declWireName ((_, _, wire) : _) = wire
-declWireName [] = ""
-
--- | The wire name a back-reference resolves to: the nearest enclosing
--- node it matches ('backRefMatches'). One that matches none keeps its bare
--- name; 'makeSerialAST' refuses such a schema.
-resolveWireName :: DeclPath -> TVar -> [ArgF] -> DT.Text
-resolveWireName path name ps =
-  case [w | (n, qs, w) <- path, backRefMatches (n, qs) name ps] of
-    (w : _) -> w
-    [] -> unTVar name
-
--- | Whether a back-reference names an enclosing node, given the node's
--- name and arguments: one carrying arguments names the node of its name at
--- those arguments; one carrying none (a reference cut by name, or the
--- self-containing instance of a `data` type) names the nearest node of its
--- name, as does any reference to a node that carries none (a list- or
--- tuple-shaped recursive alias).
-backRefMatches :: (TVar, [ArgF]) -> TVar -> [ArgF] -> Bool
-backRefMatches (n, qs) name ps = n == name && (null ps || null qs || map argFKey qs == map argFKey ps)
-
--- | Whether a back-reference somewhere under @node@ resolves to the wire
--- name @wire@, given that @node@'s own declaration is already the head of
--- @path@. Container children are entered with their declarations pushed,
--- as 'emit' pushes them, so nested declarations shadow exactly as they
--- will on the wire.
-refersTo :: DeclPath -> DT.Text -> SerialAST -> Bool
-refersTo path wire node = any (refersFrom path wire) (serialKids node)
-
-refersFrom :: DeclPath -> DT.Text -> SerialAST -> Bool
-refersFrom path wire n = case n of
-  SerialRec (FV name _) ps -> resolveWireName path name ps == wire
-  SerialList (FV name _) _ _ -> refersTo (pushDecl path name []) wire n
-  SerialTuple (FV name _) _ -> refersTo (pushDecl path name []) wire n
-  SerialObject NamTable _ _ _ -> refersTo path wire n
-  SerialObject _ (FV name _) ps _ -> refersTo (pushDecl path name ps) wire n
-  SerialVariant (FV name _) ps _ _ -> refersTo (pushDecl path name ps) wire n
-  SerialPack _ _ -> refersTo path wire n
-  SerialOptional _ _ -> refersTo path wire n
-  _ -> False
+-- | Whether a back-reference to @r@ is written in the wire form beneath a
+-- node, outside any nested node that binds @r@ again.
+refersTo :: RecId -> SerialAST -> Bool
+refersTo r = any from . serialKids
+  where
+    from n = case n of
+      SerialRef r' _ _ -> r' == r
+      _ | serialBinder n == Just r -> False
+        | otherwise -> any from (serialKids n)
 
 -- | A serial AST and every subtree under it ('serialKids').
 serialSubtrees :: SerialAST -> [SerialAST]
@@ -586,64 +811,134 @@ serialSubtrees a = a : concatMap serialSubtrees (serialKids a)
 serialAstSources :: SerialAST -> [Source]
 serialAstSources s = concat [[val (typePackerForward p), val (typePackerReverse p)] | SerialPack _ (p, _) <- serialSubtrees s]
 
--- | The immediate sub-trees of a node.
+-- | The immediate sub-trees of a node's wire form. A handle's storage form
+-- and a closure's signature are not part of the value's wire form, so they
+-- are not children.
 serialKids :: SerialAST -> [SerialAST]
-serialKids (SerialPack _ (_, s)) = [s]
-serialKids (SerialList _ _ s) = [s]
-serialKids (SerialTuple _ ss) = ss
-serialKids (SerialObject _ _ _ rs) = map snd rs
-serialKids (SerialOptional _ s) = [s]
-serialKids (SerialVariant _ _ _ as) = concatMap snd as
-serialKids _ = []
+serialKids node = case node of
+  SerialClosure {} -> []
+  _ -> serialChildren node
 
--- | Make a sub-tree of a serial AST self-contained, so it can be emitted
--- as a schema of its own.
---
--- A cycle is cut where a type is re-entered, leaving a back-reference to
--- the enclosing declaration. A sub-tree sliced out from under that
--- declaration therefore carries back-references to a name it does not
--- declare, and a schema rendered from it alone would not parse. Replacing
--- each such reference with the enclosing tree itself declares the name
--- inside the sub-tree: the enclosing tree's own back-references to that
--- name then sit under the declaration they need.
-rerootUnder :: SerialAST -> SerialAST -> SerialAST
-rerootUnder parent child = case serialOuterName parent of
-  Nothing -> child
-  Just v -> go v child
+-- | Replace each back-reference that a tree does not bind with its binding
+-- node from the environment, inside closure signatures too.
+closeIn :: Map.Map RecId SerialAST -> SerialAST -> SerialAST
+closeIn env = c []
   where
-    -- A nested declaration of the same name shadows the parent, so the
-    -- references under it are its own and stay.
-    go v n | backRefName n == Just v = parent
-    go v (SerialPack fv (p, s)) = SerialPack fv (p, go v s)
-    go v n@(SerialList fv@(FV v' _) d s)
-      | v' == v = n
-      | otherwise = SerialList fv d (go v s)
-    go v n@(SerialTuple fv@(FV v' _) ss)
-      | v' == v = n
-      | otherwise = SerialTuple fv (map (go v) ss)
-    go v n@(SerialObject nt fv@(FV v' _) ps rs)
-      | v' == v && nt /= NamTable = n
-      | otherwise = SerialObject nt fv ps [(k, go v s) | (k, s) <- rs]
-    go v (SerialOptional fv s) = SerialOptional fv (go v s)
-    go v n@(SerialVariant fv@(FV v' _) ps c as)
-      | v' == v = n
-      | otherwise = SerialVariant fv ps c [(n', map (go v) fs) | (n', fs) <- as]
-    go _ s = s
+    c bound n = case n of
+      SerialRef r _ _ | r `notElem` bound, Just b <- Map.lookup r env -> c bound b
+      _ -> runIdentity (traverseSerial (Identity . c (maybe bound (: bound) (serialBinder n))) n)
 
--- | The name a serial AST's outermost node would declare, if it were the
--- target of a back-reference.
-serialOuterName :: SerialAST -> Maybe TVar
-serialOuterName = fmap fst . serialOuterKey
+-- | Every node of a tree's wire form, with the binders above it. A closure's
+-- signature is not entered, nor is a node 'descend' refuses.
+scopedNodes :: (SerialAST -> Bool) -> SerialAST -> [(Map.Map RecId SerialAST, SerialAST)]
+scopedNodes descend = go Map.empty
+  where
+    go env s = (env, s) : if descend s then concatMap (go env') (serialKids s) else []
+      where
+        env' = maybe env (\r -> Map.insert r s env) (serialBinder s)
 
--- | 'serialOuterName', with the arguments the node declares it at.
-serialOuterKey :: SerialAST -> Maybe (TVar, [ArgF])
-serialOuterKey (SerialPack _ (_, s)) = serialOuterKey s
-serialOuterKey (SerialList (FV v _) _ _) = Just (v, [])
-serialOuterKey (SerialTuple (FV v _) _) = Just (v, [])
-serialOuterKey (SerialObject _ (FV v _) ps _) = Just (v, ps)
-serialOuterKey (SerialOptional (FV v _) _) = Just (v, [])
-serialOuterKey (SerialVariant (FV v _) ps _ _) = Just (v, ps)
-serialOuterKey _ = Nothing
+-- | A node with each child closed under it. The children of a closed node
+-- are closed.
+closedLayer :: SerialAST -> SerialAST
+closedLayer s = case serialBinder s of
+  Nothing -> s
+  Just r -> runIdentity (traverseSerial (Identity . closeIn (Map.singleton r s)) s)
+
+-- | A tree with each closure its wire form reaches closed against the
+-- binders above it, so that each signature is a schema of its own. The
+-- rest of the tree is unchanged.
+closeClosures :: SerialAST -> SerialAST
+closeClosures = go Map.empty
+  where
+    go env s = case s of
+      SerialClosure {} -> closeIn env s
+      _ ->
+        let env' = maybe env (\r -> Map.insert r s env) (serialBinder s)
+        in runIdentity (traverseSerial (Identity . go env') s)
+
+-- | The type a node of a wire form stands for. One type has several trees,
+-- by which member of its cycle a walk entered first, and one key. A declared
+-- type is keyed by its name and arguments. Any other node is keyed by
+-- everything that reaches its schema text: its general and native names,
+-- dimension, primitive, packer, table columns and children. A
+-- back-reference is keyed as its binder, found in the binders above it in
+-- the tree or in 'env'; inside the binder's own key it is 'KBack'. A
+-- back-reference bound nowhere is keyed by the name and arguments it
+-- carries, its binder's key when that binder is a declared type.
+typeKey :: Map.Map RecId SerialAST -> SerialAST -> KeyType
+typeKey = go []
+  where
+    go path env s = case s of
+      SerialRef r (FV v _) ps
+        | Just i <- elemIndex r path -> KBack i
+        | Just b <- Map.lookup r env -> go path env b
+        | otherwise -> nom v ps
+      SerialObject _ NamTable fv _ rs -> node fv [KKind (KRow (fields rs))]
+      SerialObject _ o fv@(FV v _) ps rs
+        | v == anonRecordVar -> node fv [KTy (KAnon o (fields rs))]
+        | otherwise -> nom v ps
+      SerialVariant _ (FV v _) ps _ _ -> nom v ps
+      SerialEnum (FV v _) ps _ -> nom v ps
+      SerialClosure ins out -> KFun (map (go path env) ins) (go path env out)
+      SerialOptional fv x -> node fv [KTy (KOpt (go path env x))]
+      SerialPack fv (p, x) ->
+        node fv [KKind (KStr (DT.pack (show (val (typePackerForward p), val (typePackerReverse p))))), sub x]
+      SerialList _ fv d x -> node fv ([argFKey (KiA k) | Just k <- [d]] <> [sub x])
+      SerialTuple _ fv xs -> node fv (map sub xs)
+      SerialIFile fv x -> node fv [sub x]
+      SerialOStream fv x -> node fv [sub x]
+      SerialIStream fv x -> node fv [sub x]
+      SerialPrim fv p -> node fv [KKind (KStr (DT.pack (show p)))]
+      SerialNull fv -> node fv []
+      SerialUnknown (FV v (CV c)) -> KApp (KUnk v) [KKind (KStr c)]
+      where
+        (path', env') = case serialBinder s of
+          Just r -> (r : path, Map.insert r s env)
+          Nothing -> (path, env)
+        sub x = KTy (go path' env' x)
+        fields rs = [(k, go path' env' x) | (k, x) <- rs]
+
+    nom v ps = KNom (NomKey v (map argFKey ps))
+    node (FV v (CV c)) args = KApp (KVar v) (KKind (KStr c) : args)
+
+-- | The subtrees of a tree's wire form ('serialSubtrees') that 'keep'
+-- accepts, each closed against the binders above it.
+closedSubtrees :: (SerialAST -> Bool) -> SerialAST -> [SerialAST]
+closedSubtrees keep s = [closedLayer (closeIn env x) | (env, x) <- scopedNodes (const True) s, keep x]
+
+-- | Some trees, and the signature forms of every closure their wire forms
+-- reach, closed, to a fixed point: each signature is a schema of its own.
+wireRoots :: HasCallStack => [SerialAST] -> [SerialAST]
+wireRoots = fst . wireWalk (const True) (const False)
+
+-- | The nodes 'keep' accepts in the wire forms of some trees and of every
+-- closure signature they reach ('wireRoots'), each closed against the
+-- binders above it. Nodes below one that 'descend' refuses are not
+-- reached, nor are the signatures of closures there.
+wireNodes :: HasCallStack => (SerialAST -> Bool) -> (SerialAST -> Bool) -> [SerialAST] -> [SerialAST]
+wireNodes descend keep = snd . wireWalk descend keep
+
+wireWalk :: HasCallStack => (SerialAST -> Bool) -> (SerialAST -> Bool) -> [SerialAST] -> ([SerialAST], [SerialAST])
+wireWalk descend keep roots0 = go (1000 :: Int) Set.empty (fresh Set.empty roots0)
+  where
+    -- Each round takes the signatures first found in the round before, so
+    -- the fuel bounds the depth of signature nesting, not the number of
+    -- forms.
+    go _ _ [] = ([], [])
+    go fuel seen gen
+      | fuel <= 0 = error . DT.unpack . render $ MM.compilerBugMsg callStack
+          "the closure signatures of a wire form did not reach a fixed point"
+      | otherwise =
+          let seen' = foldr Set.insert seen gen
+              scoped = [(env, x) | r <- gen, (env, x) <- scopedNodes descend r]
+              nodes = [closeIn env x | (env, x) <- scoped, keep x]
+              sigs = [p | (env, x@(SerialClosure {})) <- scoped, SerialClosure ins out <- [closeIn env x], p <- ins <> [out]]
+              (roots, rest) = go (fuel - 1) seen' (fresh seen' sigs)
+          in (gen <> roots, nodes <> rest)
+    fresh _ [] = []
+    fresh seen (x : xs)
+      | Set.member x seen = fresh seen xs
+      | otherwise = x : fresh (Set.insert x seen) xs
 
 -- | Emit a schema hint for a newtype boundary. For a default primitive
 -- (gv is one of the built-in base types like Int, Real, Str, etc.) the
@@ -676,25 +971,11 @@ isBuiltinBaseType v = v `elem`
 -- aligned with concrete-type bodies.
 shallowType :: SerialAST -> TypeF
 shallowType (SerialPack _ (p, _)) = typePackerPacked p
-shallowType (SerialList v (Just d) s) = AppF (VarF v) [KiA d, TyA (shallowType s)]
-shallowType (SerialList v Nothing s) = AppF (VarF v) [TyA (shallowType s)]
-shallowType (SerialTuple v ss) = AppF (VarF v) $ map (TyA . shallowType) ss
-shallowType (SerialObject o n ps rs) = NamF o n ps (map (second shallowType) rs)
-shallowType (SerialReal x) = VarF x
-shallowType (SerialFloat32 x) = VarF x
-shallowType (SerialFloat64 x) = VarF x
-shallowType (SerialInt x) = VarF x
-shallowType (SerialInt8 x) = VarF x
-shallowType (SerialInt16 x) = VarF x
-shallowType (SerialInt32 x) = VarF x
-shallowType (SerialInt64 x) = VarF x
-shallowType (SerialUInt x) = VarF x
-shallowType (SerialUInt8 x) = VarF x
-shallowType (SerialUInt16 x) = VarF x
-shallowType (SerialUInt32 x) = VarF x
-shallowType (SerialUInt64 x) = VarF x
-shallowType (SerialBool x) = VarF x
-shallowType (SerialString x) = VarF x
+shallowType (SerialList _ v (Just d) s) = AppF (VarF v) [KiA d, TyA (shallowType s)]
+shallowType (SerialList _ v Nothing s) = AppF (VarF v) [TyA (shallowType s)]
+shallowType (SerialTuple _ v ss) = AppF (VarF v) $ map (TyA . shallowType) ss
+shallowType (SerialObject _ o n ps rs) = NamF o n ps (map (second shallowType) rs)
+shallowType (SerialPrim x _) = VarF x
 shallowType (SerialIFile x _) = VarF x
 shallowType (SerialOStream x _) = VarF x
 shallowType (SerialIStream x _) = VarF x
@@ -702,9 +983,9 @@ shallowType (SerialClosure ins out) = FunF (map shallowType ins) (shallowType ou
 shallowType (SerialNull x) = VarF x
 shallowType (SerialOptional _ s) = OptionalF (shallowType s)
 -- A back-reference is a reference to its record at its arguments.
-shallowType (SerialRec v ps) = RecF v ps
+shallowType (SerialRef _ v ps) = RecF v ps
 shallowType (SerialEnum v ps ns) = EnumF v ps ns
-shallowType (SerialVariant v ps _ as) = VariantF v ps [(n, map shallowType fs) | (n, fs) <- as]
+shallowType (SerialVariant _ v ps _ as) = VariantF v ps [(n, map shallowType fs) | (n, fs) <- as]
 shallowType (SerialUnknown v) = UnkF v
 
 -- | One @Packable@ instance: the type it packs, the wire form it packs to,
@@ -770,9 +1051,16 @@ checkPackerCoherence = do
        in (vs, h, w)
 
     checkPair :: PackerInstance -> PackerInstance -> MorlocMonad ()
-    checkPair a b
-      | wireFormsAgree (parts a) (parts b) = return ()
-      | otherwise =
+    checkPair a b = case wireFormsAgree (parts a) (parts b) of
+      Just True -> return ()
+      Nothing ->
+          MM.throwRejected $
+            "Cannot decide whether two Packable instances of"
+              <+> squotes (pretty (extractKey (piHead a))) <+> "cover a common type:"
+              <> "\n" <> indent 2 (pretty (piHead a) <+> "->" <+> pretty (piWire a))
+              <> "\n" <> indent 2 (pretty (piHead b) <+> "->" <+> pretty (piWire b))
+              <> "\nIf they do, they must give it one wire form."
+      Just False ->
           MM.throwRejected $
             "Packable instances disagree on the wire form of"
               <+> squotes (pretty (extractKey (piHead a))) <> ":"
@@ -833,36 +1121,21 @@ findPackerInstances = do
 -- of its own is not simply its wire parent natively, so the serializer built
 -- from the parent carries the newtype's name, for the concrete-type hint to
 -- reach the pool, and the newtype's arguments, for its form to be spelled
--- at them. The back-references inside a renamed record or `data` node that
--- meant it are renamed with it, so they still name their declaration
--- (NOM-6); a back-reference keeps the name of the node it was cut at.
+-- at them. The back-references a renamed record or `data` node binds are
+-- renamed with it, so their native type is the newtype's (NOM-6).
 setSerialHead :: FVar -> [ArgF] -> SerialAST -> SerialAST
 setSerialHead v ps s = case s of
   SerialPack _ x -> SerialPack v x
-  SerialList _ d x -> SerialList v d x
-  SerialTuple _ xs -> SerialTuple v xs
-  SerialObject o (FV g _) qs rs -> renameRefs g qs (SerialObject o v ps rs)
+  SerialList b _ d x -> SerialList b v d x
+  SerialTuple b _ xs -> SerialTuple b v xs
+  SerialObject b o _ _ rs -> renameRefs b (SerialObject b o v ps rs)
   SerialEnum _ _ ns -> SerialEnum v ps ns
-  SerialVariant (FV g _) qs c as -> renameRefs g qs (SerialVariant v ps c as)
-  SerialRec _ _ -> s
-  SerialReal _ -> SerialReal v
-  SerialFloat32 _ -> SerialFloat32 v
-  SerialFloat64 _ -> SerialFloat64 v
-  SerialInt _ -> SerialInt v
-  SerialInt8 _ -> SerialInt8 v
-  SerialInt16 _ -> SerialInt16 v
-  SerialInt32 _ -> SerialInt32 v
-  SerialInt64 _ -> SerialInt64 v
-  SerialUInt _ -> SerialUInt v
-  SerialUInt8 _ -> SerialUInt8 v
-  SerialUInt16 _ -> SerialUInt16 v
-  SerialUInt32 _ -> SerialUInt32 v
-  SerialUInt64 _ -> SerialUInt64 v
-  SerialBool _ -> SerialBool v
-  SerialString _ -> SerialString v
-  SerialIFile _ s -> SerialIFile v s
-  SerialOStream _ s -> SerialOStream v s
-  SerialIStream _ s -> SerialIStream v s
+  SerialVariant b _ _ c as -> renameRefs b (SerialVariant b v ps c as)
+  SerialRef {} -> s
+  SerialPrim _ p -> SerialPrim v p
+  SerialIFile _ x -> SerialIFile v x
+  SerialOStream _ x -> SerialOStream v x
+  SerialIStream _ x -> SerialIStream v x
   SerialNull _ -> SerialNull v
   SerialOptional _ x -> SerialOptional v x
   SerialUnknown _ -> SerialUnknown v
@@ -870,26 +1143,11 @@ setSerialHead v ps s = case s of
   -- independent, so there is no head to rename.
   SerialClosure _ _ -> s
   where
-    -- References to the old head, by its name and arguments or by name
-    -- alone, under the renamed node and outside any nested node that
-    -- redeclares it.
-    renameRefs g qs node = case node of
-      SerialObject o w ws rs -> SerialObject o w ws [(k, go x) | (k, x) <- rs]
-      SerialVariant w ws c as -> SerialVariant w ws c [(n, map go xs) | (n, xs) <- as]
-      _ -> node
-      where
-        keys = map argFKey qs
-        go x = case x of
-          SerialRec (FV g' _) rs | g' == g, null rs || map argFKey rs == keys -> SerialRec v ps
-          SerialObject _ (FV g' _) ws _ | g' == g, map argFKey ws == keys -> x
-          SerialVariant (FV g' _) ws _ _ | g' == g, map argFKey ws == keys -> x
-          SerialObject o w ws rs -> SerialObject o w ws [(k, go y) | (k, y) <- rs]
-          SerialVariant w ws c as -> SerialVariant w ws c [(n, map go ys) | (n, ys) <- as]
-          SerialPack w (p, y) -> SerialPack w (p, go y)
-          SerialList w d y -> SerialList w d (go y)
-          SerialTuple w ys -> SerialTuple w (map go ys)
-          SerialOptional w y -> SerialOptional w (go y)
-          _ -> x
+    renameRefs Nothing node = node
+    renameRefs (Just r) node = rewriteSerial (rename r) node
+    rename r x = case x of
+      SerialRef r' _ _ | r' == r -> SerialRef r v ps
+      _ -> x
 
 -- | A declared column is checked against the block's Arrow type at every
 -- crossing, and only the flat primitives have an Arrow form the runtime
@@ -909,21 +1167,7 @@ checkTableColumns m cols =
 -- primitive, a string, or an optional of one.
 isArrowColumn :: SerialAST -> Bool
 isArrowColumn (SerialOptional _ inner) = isArrowColumn inner
-isArrowColumn (SerialReal _) = True
-isArrowColumn (SerialFloat32 _) = True
-isArrowColumn (SerialFloat64 _) = True
-isArrowColumn (SerialInt _) = True
-isArrowColumn (SerialInt8 _) = True
-isArrowColumn (SerialInt16 _) = True
-isArrowColumn (SerialInt32 _) = True
-isArrowColumn (SerialInt64 _) = True
-isArrowColumn (SerialUInt _) = True
-isArrowColumn (SerialUInt8 _) = True
-isArrowColumn (SerialUInt16 _) = True
-isArrowColumn (SerialUInt32 _) = True
-isArrowColumn (SerialUInt64 _) = True
-isArrowColumn (SerialBool _) = True
-isArrowColumn (SerialString _) = True
+isArrowColumn (SerialPrim _ _) = True
 isArrowColumn _ = False
 
 -- | Nested tables are not supported yet: a table inside a list, tuple,
@@ -934,18 +1178,20 @@ isArrowColumn _ = False
 -- be legal; this check goes when they are implemented.
 -- | A Table, or a type with no wire form, is allowed only as the whole value:
 -- an unknown type at the root is passed through untouched.
-checkNested :: Int -> Lang -> SerialAST -> MorlocMonad ()
-checkNested m lang ast = case concatMap nested (serialKids (unpack ast)) of
+checkNested :: Int -> WireTarget -> SerialAST -> MorlocMonad ()
+checkNested m target ast = case concatMap nested (serialKids (unpack ast)) of
   [] -> return ()
   (Left () : _) -> MM.throwSourcedError m $
     "Tables nested inside other values are not supported yet (support is coming soon):"
       <+> "the value here holds a Table inside a list, tuple, record, optional or constructor."
       <+> "For now a Table can cross between languages only as a whole argument or result."
-  (Right v : _) -> noWireForm m lang v
+  (Right v : _) -> case target of
+    ForPool lang -> noWireForm m lang v
+    ForNexus -> MM.throwCompilerBugAt m ("a nexus wire form passes a value of type" <+> squotes (pretty v) <+> "through")
   where
     unpack (SerialPack _ (_, s)) = unpack s
     unpack s = s
-    nested (SerialObject NamTable _ _ _) = [Left ()]
+    nested (SerialObject _ NamTable _ _ _) = [Left ()]
     nested (SerialUnknown (FV v _)) = [Right v]
     nested s = concatMap nested (serialKids s)
 
@@ -963,10 +1209,8 @@ makeWireSerialAST m lang t = do
 -- Any other packer would run at the top level only, so such a type is
 -- refused rather than marshalled unpacked.
 checkLevelPacking :: Int -> Lang -> SerialAST -> MorlocMonad ()
-checkLevelPacking m lang ast
-  | not (any (isJust . backRefName) (serialSubtrees ast)) = return ()
-  | otherwise =
-  case [v | s <- serialSubtrees ast, not (isPack s), Just v <- [serialOuterName s], any ((== Just v) . backRefName) (serialSubtrees s), any isPack (inCycle s)] of
+checkLevelPacking m lang ast =
+  case [v | s <- serialSubtrees ast, Just r <- [serialBinder s], refersTo r s, any isPack (inCycle s), Just v <- [binderName s]] of
     (v : _) -> MM.throwSourcedError m $
       "The recursive type" <+> squotes (pretty v) <+> "holds a value that needs packing in" <+> pretty lang
         <+> "(a Packable instance) inside its cycle, and a recursive value cannot yet be packed"
@@ -982,10 +1226,71 @@ checkLevelPacking m lang ast
     isPack (SerialPack _ _) = True
     isPack _ = False
 
--- | The declaration a back-reference names.
-backRefName :: SerialAST -> Maybe TVar
-backRefName (SerialRec (FV v _) _) = Just v
-backRefName _ = Nothing
+-- | The general name of a node that can bind a recursive type.
+binderName :: SerialAST -> Maybe TVar
+binderName s = case s of
+  SerialList _ (FV v _) _ _ -> Just v
+  SerialTuple _ (FV v _) _ -> Just v
+  SerialObject _ _ (FV v _) _ _ -> Just v
+  SerialVariant _ (FV v _) _ _ _ -> Just v
+  _ -> Nothing
+
+-- | Make a node the binder of the back-references to @r@ beneath it, the
+-- node built for the type the references were cut at. A node that already
+-- binds keeps its own id, and the references to @r@ take it.
+bindRec :: Int -> MDoc -> RecId -> SerialAST -> MorlocMonad SerialAST
+bindRec i t r ast
+  | r `notElem` refIds ast = return ast
+  | Just r' <- serialBinder ast = return (retarget r' ast)
+  | Just ast' <- withBinder (Just r) ast = return ast'
+  | otherwise = case ast of
+      SerialPack (FV v _) _
+        | null [() | SerialRef q _ _ <- serialSubtrees ast, q == r] -> MM.throwSourcedError i $
+            "The recursive type" <+> squotes t <+> "refers to itself only through a function type inside"
+              <+> squotes (pretty v) <> ", which is converted by a Packable instance here; such a type"
+              <+> "has no wire form yet, so it cannot be passed between processes, saved, loaded or shown."
+      SerialPack (FV v _) _ -> MM.throwSourcedError i $
+        "The recursive type" <+> squotes t <+> "recurs through" <+> squotes (pretty v) <> ", which is converted by a"
+          <+> "Packable instance here; a recursive value cannot yet be packed level by level,"
+          <+> "so it cannot be passed between processes, saved, loaded or shown."
+      _ -> MM.throwCompilerBugAt i ("the recursive type" <+> t <+> "has no node to bind it:" <+> pretty ast)
+  where
+    retarget r' = rewriteSerial $ \x -> case x of
+      SerialRef q v ps | q == r -> SerialRef r' v ps
+      _ -> x
+
+-- | The ids of every back-reference in a tree, closure signatures included.
+refIds :: SerialAST -> [RecId]
+refIds s = case s of
+  SerialRef r _ _ -> [r]
+  _ -> concatMap refIds (serialChildren s)
+
+-- | The names of the back-references that no enclosing node binds.
+unboundRefs :: SerialAST -> [TVar]
+unboundRefs = go []
+  where
+    go bound s = case s of
+      SerialRef r (FV v _) _ | r `notElem` bound -> [v]
+      _ -> concatMap (go (maybe bound (: bound) (serialBinder s))) (serialChildren s)
+
+-- | Number each binder by its height: one more than the highest binder
+-- nested inside it. Heights fall along every path, so each is unique on
+-- it, and a binder's id depends only on its own subtree.
+canonicalRecIds :: SerialAST -> SerialAST
+canonicalRecIds = go Map.empty
+  where
+    go :: Map.Map RecId RecId -> SerialAST -> SerialAST
+    go env s = case s of
+      SerialRef r v ps -> SerialRef (Map.findWithDefault r r env) v ps
+      _ -> case serialBinder s of
+        Just r ->
+          let r' = RecId (1 + maximum (-1 : map height (serialChildren s)))
+              s' = fromMaybe s (withBinder (Just r') s)
+          in runIdentity (traverseSerial (Identity . go (Map.insert r r' env)) s')
+        Nothing -> runIdentity (traverseSerial (Identity . go env) s)
+    height x =
+      let below = maximum (-1 : map height (serialChildren x))
+      in if isJust (serialBinder x) then below + 1 else below
 
 noWireForm :: Int -> Lang -> TVar -> MorlocMonad a
 noWireForm m lang v = MM.throwSourcedError m $
@@ -995,49 +1300,109 @@ noWireForm m lang v = MM.throwSourcedError m $
 
 -- | The schema of a value this pool must read or write itself, which a
 -- passed-through value of unknown type cannot be.
-schemaOfHeld :: Int -> Lang -> SerialAST -> MorlocMonad DT.Text
+schemaOfHeld :: Int -> Lang -> SerialAST -> MorlocMonad WireSchema
 schemaOfHeld m lang ast = case unpack ast of
   SerialUnknown (FV v _) -> noWireForm m lang v
-  _ -> checkLevelPacking m lang ast >> return (render (serialAstToSchema ast))
+  _ -> checkLevelPacking m lang ast >> either throwError return (wireSchema m ast)
   where
     unpack (SerialPack _ (_, s)) = unpack s
     unpack s = s
 
+-- | Who reads a wire form: a pool, which holds values in its language's
+-- native types, or the nexus, which holds only the wire form.
+data WireTarget = ForPool Lang | ForNexus
+
+-- | The serial form of a value a pool holds.
 makeSerialAST :: Int -> Lang -> TypeF -> MorlocMonad SerialAST
-makeSerialAST m lang t0 = do
-  instances <- findPackerInstances
+makeSerialAST m lang = toWire (ForPool lang) m
 
-  (_, gscope) <- getScope lang
-
-  -- The instances this language can serialize with, grouped by the constructor
-  -- they pack.
-  let typepackers =
-        Map.fromListWith
-          (<>)
-          [ (extractKey (piHead pin), [pin])
-          | pin <- instances
-          , Map.member lang (piSources pin)
-          ]
-
-  ast <- makeSerialAST' gscope typepackers Set.empty t0
-  checkNested m lang ast
-  case danglingRefs [] ast of
+-- | The one builder of wire forms (FMT-12). Both targets walk a type alike;
+-- they differ only where a pool holds a native value the nexus does not:
+--
+-- * a pool converts a type through its Packable instance and names each
+--   node by its native form; the nexus lowers the type to its
+--   representation (NEWT-9 makes the two wire forms one);
+-- * a pool passes on a value of a type its language has no form for
+--   (@*@); the nexus has no such type;
+-- * a pool walks a closure's signature, whose native types it calls the
+--   closure with; the nexus never calls one.
+--
+-- A handle's stored form is the nexus target's in both.
+toWire :: WireTarget -> Int -> TypeF -> MorlocMonad SerialAST
+toWire target m t0 = do
+  built <- buildWire target m [] t0
+  case unboundRefs built of
     [] -> return ()
     (n : _) -> MM.throwCompilerBug ("a wire schema refers back to" <+> squotes (pretty n) <+> "outside any declaration of it:" <+> pretty t0)
-  when (langName lang `notElem` ["cpp", "rust"] && any generatedObject (serialSubtrees ast)) $
-    MM.throwCompilerBug ("a" <+> pretty lang <+> "record has the form of a record a compiled pool marshals itself")
+  let ast = canonicalRecIds built
+  checkWireSchemasOnce (targetName, Right t0) m ast
+  checkNested m target ast
+  case target of
+    ForPool lang
+      | langName lang `notElem` ["cpp", "rust"] && any generatedObject (serialSubtrees ast) ->
+          MM.throwCompilerBug ("a" <+> pretty lang <+> "record has the form of a record a compiled pool marshals itself")
+    _ -> return ()
   return ast
+  where
+    targetName = case target of
+      ForPool lang -> langName lang
+      ForNexus -> ""
+
+-- | The wire tree of a type below the given ancestors, its back-references
+-- not yet numbered.
+buildWire :: WireTarget -> Int -> Anc -> TypeF -> MorlocMonad SerialAST
+buildWire target m anc0 t0 = do
+  instances <- findPackerInstances
+
+  gscope <- MM.getGeneralScope
+
+  -- The instances a pool can serialize with, grouped by the constructor
+  -- they pack. The nexus packs nothing.
+  let typepackers = case target of
+        ForNexus -> Map.empty
+        ForPool lang ->
+          Map.fromListWith
+            (<>)
+            [ (extractKey (piHead pin), [pin])
+            | pin <- instances
+            , Map.member lang (piSources pin)
+            ]
+
+  makeSerialAST' gscope typepackers anc0 t0
   where
     -- A compiled pool marshals a `data` value in its own node, which
     -- converts the arms' fields (GEN-14).
-    convertsOwn = langName lang `elem` ["cpp", "rust"]
-    -- A declared type is on the path when an instance with its key is, so
-    -- one instance reached through two spellings is declared once (NOM-6).
-    -- A type that is not declared is matched as written.
-    onPath t anc = case declaredKey t of
-      Just k -> any ((== Just k) . declaredKey) (Set.toList anc)
-      Nothing -> Set.member t anc
-    -- The @Set TypeF@ is the types on the path above this one, and it is
+    convertsOwn = case target of
+      ForPool lang -> langName lang `elem` ["cpp", "rust"]
+      ForNexus -> False
+    -- The target's form of a general type.
+    concreteOf :: TypeU -> MorlocMonad TypeF
+    concreteOf u = case target of
+      ForPool lang -> inferConcreteType lang (Idx m (typeOf u))
+      ForNexus -> inferGeneralType m (typeOf u)
+    concreteVarOf :: TVar -> MorlocMonad FVar
+    concreteVarOf v = case target of
+      ForPool lang -> inferConcreteVar lang (Idx m v)
+      ForNexus -> return (FV v (CV ""))
+    -- The types that declare a form of their own in the target.
+    ownForms :: MorlocMonad Scope
+    ownForms = case target of
+      ForPool lang -> fst <$> getScope lang
+      ForNexus -> return Map.empty
+    -- A packer exists only where some instance does, so only in a pool.
+    poolLang :: MorlocMonad Lang
+    poolLang = case target of
+      ForPool lang -> return lang
+      ForNexus -> MM.throwCompilerBugAt m "a Packable instance reached the nexus wire target"
+    onPath gscope t = cutAt (== cutKey gscope t)
+    -- An applied alias whose built expansion is itself an applied
+    -- transparent alias (@Id (Id Int)@ to @Id Int@) is the same type
+    -- spelled again, not a type nested in it, so nothing is cut at it. It
+    -- stays on the path, so the depth bound counts it.
+    aliasStep gscope u = case u of
+      AppF (VarF _) _ -> isJust (TE.expandHeadOnly gscope (fst (unweaveTypeF u)))
+      _ -> False
+    -- The ancestors are the types on the path above this one, and they are
     -- what a self-reference is recognised against. The whole type is the
     -- key, not its name: two instantiations of one parameterized type are
     -- two types, and cutting the inner one writes a schema that says the
@@ -1045,34 +1410,36 @@ makeSerialAST m lang t0 = do
     makeSerialAST' ::
       Scope ->
       Map.Map TVar [PackerInstance] ->
-      Set.Set TypeF ->
+      Anc ->
       TypeF ->
       MorlocMonad SerialAST
     -- If the type is unknown in this language, then it must be a passthrough
     -- type. So it will only be represented in the serialization form. As a
     -- string, for now.
-    makeSerialAST' _ _ _ (UnkF (FV gv _)) = do
-      registry <- MM.gets stateLangRegistry |>> lrEntries
-      serialType <- case Map.lookup (langName lang) registry of
-        Nothing -> MM.throwSourcedError m "Unsupported language"
-        (Just langRegistry) -> return $ CV (lreSerialType langRegistry)
-      return $ SerialUnknown (FV gv serialType)
+    makeSerialAST' _ _ _ (UnkF (FV gv _)) = case target of
+      ForNexus -> undeterminedError m [gv]
+      ForPool lang -> do
+        registry <- MM.gets stateLangRegistry |>> lrEntries
+        serialType <- case Map.lookup (langName lang) registry of
+          Nothing -> MM.throwSourcedError m "Unsupported language"
+          (Just langRegistry) -> return $ CV (lreSerialType langRegistry)
+        return $ SerialUnknown (FV gv serialType)
     -- The constructor table is the wire form: take the declaration's.
-    makeSerialAST' gscope _ _ (EnumF v@(FV gv _) ps ns) =
-      return . SerialEnum v ps $ case TE.enumCtors gscope (TE.whnf gscope (VarU gv)) of
-        Just declared -> declared
-        Nothing -> ns
+    makeSerialAST' gscope _ _ (EnumF v@(FV gv _) ps ns) = do
+      let arms = case TE.enumArms gscope (TE.whnf gscope (VarU gv)) of
+            Just declared -> declared
+            Nothing -> ns
+      return (SerialEnum v ps arms)
     -- Cycle detection at the VariantF entry, as for NamF. A constructor
     -- field naming the type being lowered is the self-referential back-edge,
     -- and it is representable precisely because the payload sits behind a
     -- pointer: the slot's width does not depend on the arms, so the width
     -- equation has a finite fixed point.
     makeSerialAST' gscope typepackers anc t@(VariantF v ps as)
-      | onPath t anc = return (SerialRec v ps)
-      | otherwise = do
-          anc' <- descend t anc
+      | Just r <- onPath gscope t anc = return (SerialRef r v ps)
+      | otherwise = descendInto m t (cutKey gscope t) anc $ \anc' -> do
           as' <- mapM (\(n, fs) -> (,) n <$> mapM (makeSerialAST' gscope typepackers anc') fs) as
-          return $ SerialVariant v ps convertsOwn as'
+          return $ SerialVariant Nothing v ps convertsOwn as'
     -- A reference of a record or `data` type to an enclosing occurrence of
     -- itself, tied in inference. A self-containing `data` instance's
     -- reference carries no arguments (its own would be infinite) and names
@@ -1080,73 +1447,60 @@ makeSerialAST m lang t0 = do
     -- path (a field type taken out on its own) is the type unfolded: its
     -- type inferred again.
     makeSerialAST' gscope typepackers anc r@(RecF v@(FV gv _) ps)
-      | selfContaining || any ((== declaredKey r) . declaredKey) (Set.toList anc) = return (SerialRec v ps)
+      | [b] <- selfContaining = return (SerialRef b v ps)
+      | Just b <- onPath gscope r anc = return (SerialRef b v ps)
       | null ps && not (null (dataTypeParams gscope gv)) =
           MM.throwSourcedError m $ "Reference to a `data` instantiation that is not being built:" <+> pretty r
       | otherwise = do
-          unfolded <- inferConcreteType lang (Idx m (typeOf (fst (unweaveTypeF r))))
+          unfolded <- concreteOf (fst (unweaveTypeF r))
           makeSerialAST' gscope typepackers anc unfolded
       where
-        selfContaining = null ps && length [() | VariantF (FV g _) _ _ <- Set.toList anc, g == gv] == 1
+        selfContaining = [ancId a | null ps, a@Ancestor {ancType = VariantF (FV g _) _ _} <- anc, g == gv]
     -- Cycle detection: a bare reference to a type currently being lowered is
     -- a guarded self-recursive back-edge of a recursive alias or `data`
     -- type (a record's or a `data` type's arrives tied, as 'RecF'). It carries a name rather
     -- than a type, so it is matched by name against whatever
     -- instantiation is on the path above it.
     makeSerialAST' gscope typepackers anc ft@(VarF v@(FV gv cv))
-      | any ((== Just gv) . typeFHead) (Set.toList anc) = return (SerialRec v [])
+      | Just r <- listToMaybe [ancId a | a <- anc, ancKey a /= CutNever, typeFHead (ancType a) == Just gv] = return (SerialRef r v [])
       | otherwise = dispatchVarF
       where
-        -- Push this type onto the ancestor set for the scope of the body
-        -- recursion. Mirrors the @withAncestor@ in the AppF branch and the
-        -- NamF branch. Required for self-recursive type aliases used
-        -- without args (e.g. @type Pat = [Pat]@): without it the inner
-        -- @Pat@ reference inside the list element type is walked with an
-        -- empty ancestor set, recursed into again, and loops.
-        withAncestorVar :: Set.Set TypeF -> (Set.Set TypeF -> MorlocMonad a) -> MorlocMonad a
-        withAncestorVar anc0 action = descend ft anc0 >>= action
+        -- Push this type onto the ancestors for the body's recursion, and
+        -- bind the references to it on the node built. Required for
+        -- self-recursive type aliases used without args (e.g. @type Pat =
+        -- [Pat]@): without it the inner @Pat@ reference inside the list
+        -- element type is recursed into again, and loops.
+        withAncestorVar :: (Anc -> MorlocMonad SerialAST) -> MorlocMonad SerialAST
+        withAncestorVar = descendInto m ft (cutKey gscope ft) anc
 
         dispatchVarF
-          | BT.isTableU finalType = return $ SerialObject NamTable v [] []
+          | BT.isTableU finalType = return $ SerialObject Nothing NamTable v [] []
           | finalType == BT.unitU = return $ SerialNull v
-          | finalType == BT.boolU = return $ SerialBool v
-          | finalType == BT.strU = return $ SerialString v
-          | finalType == BT.realU = return $ SerialReal v
-          | finalType == BT.f32U = return $ SerialFloat32 v
-          | finalType == BT.f64U = return $ SerialFloat64 v
-          | finalType == BT.intU = return $ SerialInt v
-          | finalType == BT.i8U = return $ SerialInt8 v
-          | finalType == BT.i16U = return $ SerialInt16 v
-          | finalType == BT.i32U = return $ SerialInt32 v
-          | finalType == BT.i64U = return $ SerialInt64 v
-          | finalType == BT.uintU = return $ SerialUInt v
-          | finalType == BT.u8U = return $ SerialUInt8 v
-          | finalType == BT.u16U = return $ SerialUInt16 v
-          | finalType == BT.u32U = return $ SerialUInt32 v
-          | finalType == BT.u64U = return $ SerialUInt64 v
+          | VarU tv <- finalType, Just p <- BT.primOfTVar tv = return $ SerialPrim v p
           -- A `data` type is nominal and closed; its constructor names
           -- come straight from the declaration.
           --
           -- By name: an alias of a `data` type is lowered by the alias
           -- branch below, which keeps the `data` type's name on the binder
           -- its fields refer back to.
-          | Just ctors <- dataCtorsOfName gscope gv
-          , all (null . snd) ctors = return $ SerialEnum v [] (map fst ctors)
+          | Just (_, ctors) <- dataDeclOfName gscope gv
+          , all (null . snd) ctors =
+              makeSerialAST' gscope typepackers anc
+                (EnumF v [] (maybe (EnumTags (map fst ctors)) EnumSymbols (dataSymbolsOfName gscope gv)))
           -- A payload-bearing `data` reached by name. Its arms are absent
           -- from the type because the walk that produced it is pure and
           -- cannot resolve a field's per-language form, so they are built
           -- from the declaration here, where the language is known.
-          | Just ctors <- dataCtorsOfName gscope gv = withAncestorVar anc $ \anc' -> do
+          | Just ctors <- dataCtorsOfName gscope gv = withAncestorVar $ \anc' -> do
               as <- mapM
                 (\(n, fs) -> (,) n <$> mapM
-                   (\fu -> inferConcreteType lang (Idx m (typeOf fu))
-                             >>= makeSerialAST' gscope typepackers anc')
+                   (\fu -> concreteOf fu >>= makeSerialAST' gscope typepackers anc')
                    fs)
                 ctors
               -- Reached by its bare name, so it was applied to nothing.
-              return $ SerialVariant v [] convertsOwn as
+              return $ SerialVariant Nothing v [] convertsOwn as
           | otherwise = do
-              (cscope, _) <- getScope lang
+              cscope <- ownForms
               case aliasShape of
                 -- @type X = [E]@: bare alias whose body is list-shaped.
                 -- The emitted SerialList carries an FVar whose GV is the
@@ -1160,24 +1514,24 @@ makeSerialAST m lang t0 = do
                 -- surface as an "Unexpected array hint" at deserialize
                 -- time. Same rationale applies to the tuple arm below.
                 AliasIsList elemU -> do
-                  FV _ listCv <- inferConcreteVar lang (Idx m BT.list)
-                  elemTf <- inferConcreteType lang (Idx m (typeOf elemU))
-                  elemAST <- withAncestorVar anc (\anc' -> makeSerialAST' gscope typepackers anc' elemTf)
-                  return $ SerialList (FV gv listCv) Nothing elemAST
+                  FV _ listCv <- concreteVarOf BT.list
+                  elemTf <- concreteOf elemU
+                  withAncestorVar $ \anc' ->
+                    SerialList Nothing (FV gv listCv) Nothing <$> makeSerialAST' gscope typepackers anc' elemTf
                 -- @type X = (A, B, ...)@: bare alias whose body is
                 -- tuple-shaped. Hint comes from the n-tuple constructor
                 -- (Tuple2/Tuple3/...), GV stays as the alias name.
                 AliasIsTuple bodyArgs -> do
-                  FV _ tupleCv <- inferConcreteVar lang (Idx m (BT.tuple (length bodyArgs)))
-                  elemTfs <- mapM (inferConcreteType lang . Idx m . typeOf) bodyArgs
-                  elemASTs <- withAncestorVar anc (\anc' -> mapM (makeSerialAST' gscope typepackers anc') elemTfs)
-                  return $ SerialTuple (FV gv tupleCv) elemASTs
+                  FV _ tupleCv <- concreteVarOf (BT.tuple (length bodyArgs))
+                  elemTfs <- mapM concreteOf bodyArgs
+                  withAncestorVar $ \anc' ->
+                    SerialTuple Nothing (FV gv tupleCv) <$> mapM (makeSerialAST' gscope typepackers anc') elemTfs
                 -- @type X = SomePackedT a@: forward through the body's
-                -- expansion under the ancestor scope so any recursive
-                -- references back to @X@ are caught as @SerialRec@.
+                -- expansion under the ancestors so any recursive
+                -- references back to @X@ are cut.
                 AliasIsOther expanded -> do
-                  expandedTf <- inferConcreteType lang (Idx m (typeOf expanded))
-                  ast <- withAncestorVar anc (\anc' -> makeSerialAST' gscope typepackers anc' expandedTf)
+                  expandedTf <- concreteOf expanded
+                  ast <- withAncestorVar (\anc' -> makeSerialAST' gscope typepackers anc' expandedTf)
                   if Map.member gv cscope
                     then return (setSerialHead v [] ast)
                     else return ast
@@ -1193,25 +1547,12 @@ makeSerialAST m lang t0 = do
                         return $ SerialPack v (packer, ast)
                       Nothing ->
                         MM.throwSourcedError m $ "No Packable instance for" <+> squotes (pretty cv) <> "."
-                  Nothing ->
-                    MM.throwSourcedError m $
-                      "Cannot find constructor in VarF" <+> dquotes (pretty v) <+> " finalType=" <> pretty finalType
+                  Nothing -> noWireForm' m gv
 
-        -- Bare alias body shape classifier. Mirrors the AppF branch's
-        -- @aliasShape@ but for a zero-arg @VarF@: we ask gscope for
-        -- the alias body and inspect its outer constructor.
-        -- Walk through newtype bodies as well as transparent aliases.
-        -- A newtype like @newtype Vector (n :: Nat) a = List a@ should
-        -- have its list-shape recognised here so the codegen routes
-        -- through the list dispatch instead of demanding a Packable
-        -- instance. Newtypes whose body is itself a leaf (e.g.
-        -- @newtype Bytes = Str@) still fall through to the
-        -- Packable-lookup path -- the @aliasShape@ matcher only
-        -- recognises @AppU@ shapes (List / Tuple), and a bare @VarU@
-        -- body falls under @AliasIsNone@.
-        -- When the outer type has a registered @Packable@ instance,
-        -- defer to that instance regardless of body shape (see the
-        -- AppF branch's @aliasShape@ for the rationale).
+        -- The wire shape of a bare name's parent (its alias or newtype
+        -- body), as the AppF branch's @aliasShape@ does for an applied
+        -- type. A type with a Packable instance is serialized by it,
+        -- whatever its body.
         aliasShape
           | Map.member gv typepackers = AliasIsNone
           | otherwise = case TE.expandWireParent gscope (VarU gv) of
@@ -1221,15 +1562,12 @@ makeSerialAST m lang t0 = do
                 | let bodyRT = bodyArgs
                 , h == BT.tuple (length bodyRT) -> AliasIsTuple bodyRT
                 | otherwise -> AliasIsOther expanded
-              -- A newtype over a leaf (@newtype Name = Str@) is its parent on
-              -- the wire, so route through the parent's serializer rather than
-              -- demanding a Packable instance. The parameterised branch above
-              -- already does this; without the arm here a zero-parameter
-              -- newtype over a primitive cannot cross a boundary at all.
-              Just expanded@(VarU h)
+              Just (VarU h)
                 | h == gv -> AliasIsNone
-                | otherwise -> AliasIsOther expanded
-              _ -> AliasIsNone
+              -- A name for a record, a function, an optional or a newtype
+              -- over a leaf (@newtype Name = Str@): its parent on the wire.
+              Just expanded -> AliasIsOther expanded
+              Nothing -> AliasIsNone
 
         -- Evaluate type aliases step-by-step, stopping at known serialization
         -- base types. This prevents aliases like Int64 = Int from collapsing
@@ -1253,9 +1591,10 @@ makeSerialAST m lang t0 = do
 
         makeTypePacker :: PackerInstance -> MorlocMonad TypePacker
         makeTypePacker pin = do
+          lang <- poolLang
           (forwardSource, reverseSource) <- packerSources lang m pin
-          packedType <- inferConcreteType lang (Idx m (typeOf (piHead pin)))
-          unpackedType <- inferConcreteType lang (Idx m (typeOf (piWire pin)))
+          packedType <- concreteOf (piHead pin)
+          unpackedType <- concreteOf (piWire pin)
           return $
             TypePacker
               { typePackerPacked = packedType
@@ -1269,10 +1608,15 @@ makeSerialAST m lang t0 = do
     -- The argument and result schemas shape only the native callable on each
     -- side; the wire form itself is signature-independent (a tuple emitted by
     -- 'SerialClosure'). Recurse so the arg/result native types are available.
-    makeSerialAST' gscope typepackers anc (FunF ins out) =
-      SerialClosure
-        <$> mapM (makeSerialAST' gscope typepackers anc) ins
-        <*> makeSerialAST' gscope typepackers anc out
+    --
+    -- The nexus never calls a closure, so it does not walk the signature,
+    -- which may hold a type with no language-independent wire form.
+    makeSerialAST' gscope typepackers anc (FunF ins out) = case target of
+      ForNexus -> return closureLeaf
+      ForPool _ ->
+        SerialClosure
+          <$> mapM (makeSerialAST' gscope typepackers anc) ins
+          <*> makeSerialAST' gscope typepackers anc out
     -- Wire-form construction for an applied type `Foo a b ...`.
     --
     -- Two pieces of information drive dispatch here:
@@ -1292,22 +1636,21 @@ makeSerialAST m lang t0 = do
     -- is already lowering. @T7 (T7 Int)@ is NOT that: it is two types that
     -- share a name, and each gets its own expansion.
     makeSerialAST' gscope typepackers anc ft@(AppF (VarF fv@(FV generalTypeName _)) ts0)
-      | Set.member ft anc = return (SerialRec fv ts0)
+      | Just r <- onPath gscope ft anc = return (SerialRef r fv ts0)
       | otherwise = dispatchAppF
       where
-        -- Add the outer type to the ancestor set for the scope of the body
-        -- recursion. Mirrors the NamF branch. Required for self-recursive
-        -- type aliases (`type Pair a = (a, ?(Pair a))`): without it the
-        -- inner `Pair a` reference is walked with an empty ancestor set,
-        -- re-expanded, and loops.
-        withAncestor :: Set.Set TypeF -> (Set.Set TypeF -> MorlocMonad a) -> MorlocMonad a
-        withAncestor anc0 action = descend ft anc0 >>= action
+        -- Push the outer type onto the ancestors for the body's recursion,
+        -- and bind the references to it on the node built. Required for
+        -- self-recursive type aliases (`type Pair a = (a, ?(Pair a))`):
+        -- without it the inner `Pair a` reference is re-expanded, and loops.
+        withAncestor :: (Anc -> MorlocMonad SerialAST) -> MorlocMonad SerialAST
+        withAncestor = descendInto m ft (cutKey gscope ft) anc
 
-        -- A handle's storage schema comes from the general type, so a pool
-        -- that only passes a handle on needs no native form of its elements.
-        generalStorage = case (typeOf . fst . unweaveTypeF) ft of
-          AppT _ [TyA a] -> handleStorage m Set.empty generalTypeName a
-          t -> MM.throwSourcedError m $ "malformed stream handle type:" <+> pretty t
+        -- A handle's storage schema is the nexus target's, so a pool that
+        -- only passes a handle on needs no native form of its elements.
+        generalStorage = case ts0 of
+          [TyA a] -> handleStorage m (map generalAncestor anc) generalTypeName (generalF a)
+          _ -> MM.throwSourcedError m $ "malformed stream handle type:" <+> pretty ft
 
         dispatchAppF
           -- Typed `Table n r`: a ground row surfaces as a SerialObject
@@ -1319,10 +1662,9 @@ makeSerialAST m lang t0 = do
               [recRs] -> do
                 colASTs <- mapM (\(k, tf) -> (,) k <$> makeSerialAST' gscope typepackers anc tf) recRs
                 checkTableColumns m colASTs
-                return $ SerialObject NamTable fv [] colASTs
+                return $ SerialObject Nothing NamTable fv [] colASTs
               _ ->
-                return $ SerialObject NamTable fv [] []
-          | null runtimeTs = makeSerialAST' gscope typepackers anc (VarF fv)
+                return $ SerialObject Nothing NamTable fv [] []
           -- An applied `data` type that arrived unresolved. A record's field
           -- types come out of the pure weave, which cannot expand a `data`
           -- type's arms (that needs the per-language scope), so a field of
@@ -1331,11 +1673,14 @@ makeSerialAST m lang t0 = do
           -- enum form, which the branches above know how to cut and walk.
           | Just _ <- dataCtorsOfName gscope generalTypeName = do
               let (gt, _) = unweaveTypeF ft
-              resolved <- inferConcreteType lang (Idx m (typeOf gt))
+              resolved <- concreteOf gt
               case resolved of
                 AppF {} -> MM.throwSourcedError m $
                   "Cannot resolve the arms of" <+> squotes (pretty gt)
                 resolvedT -> makeSerialAST' gscope typepackers anc resolvedT
+          -- A type applied only to kind arguments (@R 3@) is expanded at
+          -- them, as any applied type is; one applied to nothing is its name.
+          | null ts0 = makeSerialAST' gscope typepackers anc (VarF fv)
           -- Intercepted here so a handle does not collapse onto its
           -- newtype's bare UInt64.
           | generalTypeName == BT.ifileVar = SerialIFile fv <$> generalStorage
@@ -1348,29 +1693,30 @@ makeSerialAST m lang t0 = do
               -- element. Inner element types are passed through unmodified so
               -- specialized variants (Int32, Float32) keep their schema width.
               AliasIsList elemU -> do
-                elemTf <- inferConcreteType lang (Idx m (typeOf elemU))
-                elemAST <- withAncestor anc (\anc' -> makeSerialAST' gscope typepackers anc' elemTf)
-                return $ applyDimsToList dim (SerialList fv Nothing elemAST)
+                elemTf <- concreteOf elemU
+                withAncestor $ \anc' ->
+                  applyDimsToList dim . SerialList Nothing fv Nothing <$> makeSerialAST' gscope typepackers anc' elemTf
 
               -- Outer alias body is tuple-shaped (`type Pair a b = (a, b)`).
               -- Same pattern as list: outer fv on the SerialTuple, recurse on
               -- each body arg.
               AliasIsTuple bodyArgs -> do
-                elemTfs <- mapM (inferConcreteType lang . Idx m . typeOf) bodyArgs
-                elemASTs <- withAncestor anc (\anc' -> mapM (makeSerialAST' gscope typepackers anc') elemTfs)
-                return $ SerialTuple fv elemASTs
+                elemTfs <- mapM concreteOf bodyArgs
+                withAncestor $ \anc' ->
+                  SerialTuple Nothing fv <$> mapM (makeSerialAST' gscope typepackers anc') elemTfs
 
               -- Outer alias body is something else (`type Foo a = SomePackedT a`).
               -- The user wants serialization to route through SomePackedT's
               -- Packable instance, so we deliberately drop the outer fv: recurse
               -- on the expanded form and let it find the Packable below.
               AliasIsOther expanded -> do
-                expandedTf <- inferConcreteType lang (Idx m (typeOf expanded))
-                ast <- withAncestor anc (\anc' -> makeSerialAST' gscope typepackers anc' expandedTf)
+                expandedTf <- concreteOf expanded
+                let k = if aliasStep gscope expandedTf then CutNever else cutKey gscope ft
+                ast <- descendInto m ft k anc (\anc' -> makeSerialAST' gscope typepackers anc' expandedTf)
                 -- A type with a per-language form of its own keeps that form on
                 -- the head; one without it is its parent natively, and the
                 -- parent's own name is the right one to report.
-                (cscope, _) <- getScope lang
+                cscope <- ownForms
                 ast' <- if Map.member generalTypeName cscope
                           then return (setSerialHead fv ts0 ast)
                           else return ast
@@ -1389,12 +1735,12 @@ makeSerialAST m lang t0 = do
                 | finalVar == Just BT.list -> do
                     serves <- shapeServes BT.list
                     if serves
-                      then applyDimsToList dim . SerialList fv Nothing <$> makeSerialAST' gscope typepackers anc (head runtimeTs)
+                      then applyDimsToList dim . SerialList Nothing fv Nothing <$> makeSerialAST' gscope typepackers anc (head runtimeTs)
                       else packableFallback
                 | finalVar == Just (BT.tuple (length runtimeTs)) -> do
                     serves <- shapeServes (BT.tuple (length runtimeTs))
                     if serves
-                      then SerialTuple fv <$> mapM (makeSerialAST' gscope typepackers anc) runtimeTs
+                      then SerialTuple Nothing fv <$> mapM (makeSerialAST' gscope typepackers anc) runtimeTs
                       else packableFallback
                 | otherwise -> packableFallback
         -- Whether the list or tuple form above can stand in for the type's
@@ -1410,7 +1756,7 @@ makeSerialAST m lang t0 = do
           | not (Map.member generalTypeName typepackers) = return True
           | isReservedTypeName (unTVar generalTypeName) = return True
           | otherwise = do
-              FV _ shapeCv <- inferConcreteVar lang (Idx m shapeHead)
+              FV _ shapeCv <- concreteVarOf shapeHead
               let FV _ ownCv = fv
               return (ownCv == shapeCv)
 
@@ -1434,7 +1780,8 @@ makeSerialAST m lang t0 = do
           | Map.member generalTypeName typepackers = AliasIsNone
           | otherwise = case evaluatedType of
               Just expanded@(AppU (VarU h) bodyArgs)
-                | h == generalTypeName -> AliasIsNone   -- alias reduced to itself
+                | expanded == generalType -> AliasIsNone
+                | h == generalTypeName -> AliasIsOther expanded
                 | h == BT.list
                 , [elemU] <- filter (isNothing . kindOfU) bodyArgs ->
                     AliasIsList elemU
@@ -1455,13 +1802,16 @@ makeSerialAST m lang t0 = do
               -- the field its own record wire form rather than a demand for
               -- a `Packable` instance.
               Just expanded@(NamU {}) -> AliasIsOther expanded
-              _ -> AliasIsNone
+              -- A name for a function or an optional type.
+              Just expanded -> AliasIsOther expanded
+              Nothing -> AliasIsNone
 
         -- Look up a Packable instance for the outer type and emit a
         -- SerialPack, or raise a helpful error if no instance is registered.
         packableFallback = case Map.lookup generalTypeName typepackers of
           (Just ps) -> do
             selected <- selectPackerInstance m (const True) generalType ps
+            lang <- poolLang
             resolved <- maybe (return (Left "no instance head covers it")) (resolvePacker lang m ft) selected
             case resolved of
               Right packer -> do
@@ -1496,7 +1846,7 @@ makeSerialAST m lang t0 = do
           | otherwise = Nothing
 
         applyDimsToList :: Maybe KArgF -> SerialAST -> SerialAST
-        applyDimsToList d@(Just _) (SerialList v _ inner) = SerialList v d inner
+        applyDimsToList d@(Just _) (SerialList b v _ inner) = SerialList b v d inner
         applyDimsToList _ ast = ast
 
         runtimeTs = tyArgs ts0
@@ -1557,15 +1907,10 @@ makeSerialAST m lang t0 = do
         -- wrong serialization width. The downstream inferConcreteType call
         -- will resolve concrete types through both scopes correctly.
         --
-        -- Walk through newtype bodies as well as transparent aliases:
-        -- a newtype like @newtype Vector (n :: Nat) a = List a@ has
-        -- @List a@ as its wire form, and the codegen needs to see the
-        -- list shape (so @AliasIsList@ fires) rather than demanding a
-        -- Packable instance for Vector. Newtypes whose body is a leaf
-        -- (e.g. @newtype Bytes = Str@) still fall through to the
-        -- Packable-lookup path -- the @aliasShape@ matcher only
-        -- recognises @AppU@ list/tuple shapes; a bare @VarU@ body
-        -- lands in @AliasIsNone@ which routes to @packableFallback@.
+        -- Newtype bodies are walked through as well as transparent
+        -- aliases: @newtype Vector (n :: Nat) a = List a@ is list-shaped
+        -- on the wire, and a newtype over a leaf is its parent
+        -- ('AliasIsOther').
         evaluatedType = TE.expandWireParent gscope generalType
 
         finalVar = basevar $ maybe generalType id evaluatedType
@@ -1577,53 +1922,126 @@ makeSerialAST m lang t0 = do
     -- a distinct type even when it shares a name, as the inner @P Int@ of
     -- a @P (P Int)@ does.
     makeSerialAST' gscope typepackers anc t@(NamF o n ps rs)
-      | onPath t anc = return (SerialRec n ps)
-      | otherwise = do
-          anc' <- descend t anc
-          entries <- mapM (traverse (makeSerialAST' gscope typepackers anc')) rs
-          return $ SerialObject o n ps entries
-    makeSerialAST' gscope typepackers anc (OptionalF t) = do
-      inner <- makeSerialAST' gscope typepackers anc t
-      let v = case t of
-                VarF fv -> fv
-                AppF (VarF fv) _ -> fv
-                NamF _ fv _ _ -> fv
-                _ -> FV (TV "Optional") (CV "optional")
-      return $ SerialOptional v inner
+      | Just r <- onPath gscope t anc = return (SerialRef r n ps)
+      | otherwise = descendInto m t (cutKey gscope t) anc $ \anc' ->
+          SerialObject Nothing o n ps <$> mapM (traverse (makeSerialAST' gscope typepackers anc')) rs
+    -- An optional is read as its inner type or null, never as a native
+    -- type of its own, so it carries no hint (FMT-12).
+    makeSerialAST' gscope typepackers anc (OptionalF t) =
+      SerialOptional (FV (TV "Optional") (CV "")) <$> makeSerialAST' gscope typepackers anc t
     makeSerialAST' _ _ _ t = MM.throwSourcedError m $ "makeSerialAST' error on type:" <+> pretty t
 
-    -- Step into a type, with a bound on how deep the walk may go. A type
-    -- whose expansion does not converge -- non-regular recursion, whose
-    -- every ply is a new type -- has no finite wire schema, and the bound
-    -- is what turns that into an error a reader can act on rather than a
-    -- compiler that never returns. It sits far above any real nesting.
-    descend :: TypeF -> Set.Set TypeF -> MorlocMonad (Set.Set TypeF)
-    descend t anc
-      | Set.size anc >= 100 =
-          MM.throwSourcedError m $
-            "Cannot build a wire form for" <+> pretty t <> ":"
-              <+> "its expansion does not terminate."
-      | otherwise = return (Set.insert t anc)
 
--- | The general form of what a handle of head @v@ over @a@ stores. It is
--- printed as a schema of its own, so it may not refer back to a type
--- enclosing the handle: such a type would need its own schema inside itself.
-handleStorage :: Int -> Set.Set Type -> TVar -> Type -> MorlocMonad SerialAST
+-- | The types on the path above the one being lowered, innermost first,
+-- each with its cut key and the id its node binds.
+data Ancestor = Ancestor
+  { ancType :: TypeF
+  , ancKey :: CutKey
+  , ancId :: RecId
+  }
+
+type Anc = [Ancestor]
+
+-- | What a type on the path is recognised by. The whole type is the key,
+-- not its name: two instantiations of one parameterized type are two
+-- types. A declared type is keyed by its name and its general arguments,
+-- however it is reached (NOM-6), and an applied type by its head and
+-- arguments; the arguments are taken with their transparent aliases
+-- expanded, so @P (Id Int)@ is the @P Int@ it means (ALIAS-1). An applied
+-- type is never its own expansion's ancestor. Any other type is matched as
+-- written. A step from an alias to its respelling is cut at by nothing.
+data CutKey
+  = CutDeclared TypeU
+  | CutApplied TypeU
+  | CutOther TypeF
+  | CutNever
+  deriving (Eq)
+
+cutKey :: Scope -> TypeF -> CutKey
+cutKey gscope t = case t of
+  NamF _ (FV v _) ps _ | v /= anonRecordVar -> CutDeclared (applied v ps)
+  RecF (FV v _) ps -> CutDeclared (applied v ps)
+  VariantF (FV v _) ps _ -> CutDeclared (applied v ps)
+  EnumF (FV v _) ps _ -> CutDeclared (applied v ps)
+  AppF (VarF (FV v _)) ps -> CutApplied (applied v ps)
+  _ -> CutOther t
+  where
+    applied v [] = VarU v
+    applied v ps = AppU (VarU v) [nominal (expandTransparentAliases gscope (fst (unweaveArg p))) | p <- ps]
+    nominal u = case mapTypeUChildren nominal u of
+      NamU _ v [] _ | v /= anonRecordVar -> VarU v
+      NamU _ v ps _ | v /= anonRecordVar -> AppU (VarU v) ps
+      u' -> u'
+
+-- | The binder of the nearest ancestor with the key.
+cutAt :: (CutKey -> Bool) -> Anc -> Maybe RecId
+cutAt p anc = listToMaybe [ancId a | a <- anc, p (ancKey a)]
+
+-- | An ancestor as the nexus target sees it: no per-language names.
+generalAncestor :: Ancestor -> Ancestor
+generalAncestor a =
+  a { ancType = generalF (ancType a)
+    , ancKey = case ancKey a of
+        CutOther t -> CutOther (generalF t)
+        k -> k
+    }
+
+-- | Lower a type with it pushed onto the ancestors, and bind the
+-- back-references cut at it on the node built. The id is the ancestor's
+-- depth, unique on every path.
+--
+-- The depth is bounded. A type whose expansion does not converge --
+-- non-regular recursion, whose every ply is a new type -- has no finite
+-- wire schema, and the bound is what turns that into an error a reader
+-- can act on rather than a compiler that never returns. It sits far above
+-- any real nesting.
+descendInto :: Int -> TypeF -> CutKey -> Anc -> (Anc -> MorlocMonad SerialAST) -> MorlocMonad SerialAST
+descendInto i t k anc body
+  | length anc >= 100 =
+      MM.throwSourcedError i $
+        "Cannot build a wire form for" <+> pretty t <> ":"
+          <+> "its expansion does not terminate."
+  | otherwise = do
+      let r = RecId (length anc)
+      body (Ancestor t k r : anc) >>= bindRec i (pretty t) r
+
+-- | The general form of what a handle of head @v@ over @a@ stores, the
+-- nexus target's whichever target holds the handle. It is printed as a
+-- schema of its own, so it may not refer back to a type enclosing the
+-- handle: such a type would need its own schema inside itself. A file or
+-- stream holds data (STRM-10).
+handleStorage :: Int -> Anc -> TVar -> TypeF -> MorlocMonad SerialAST
 handleStorage i anc v a = do
-  s <- generalTypeToSerialAST' i anc (BT.handleStorageType v a)
-  case danglingRefs [] s of
-    [] -> return s
+  stored <- maybe (MM.throwCompilerBugAt i ("not a handle type:" <+> pretty v)) return (BT.handleStorageTypeF v a)
+  s <- buildWire ForNexus i anc stored
+  when (or [True | SerialClosure {} <- serialSubtrees s]) $
+    MM.throwSourcedError i $
+      "A file or stream holds data, never a function or suspension, but the element type of"
+        <+> pretty (AppF (VarF (FV v (CV ""))) [TyA a]) <+> "holds one"
+  case unboundRefs s of
+    [] -> return (canonicalRecIds s)
     (n : _) -> MM.throwSourcedError i $
-      "The element type of" <+> pretty (AppT (VarT v) [TyA a])
+      "The element type of" <+> pretty (AppF (VarF (FV v (CV ""))) [TyA a])
         <+> "refers back to the enclosing type" <+> squotes (pretty n)
         <> "; a stream handle cannot hold the type that holds it"
 
--- | The names of back-references that match no enclosing node
--- ('backRefMatches'): in a schema, a reference to nothing.
-danglingRefs :: [(TVar, [ArgF])] -> SerialAST -> [TVar]
-danglingRefs declared node = case node of
-  SerialRec (FV n _) ps -> [n | not (any (\d -> backRefMatches d n ps) declared)]
-  _ -> concatMap (danglingRefs (maybe declared (: declared) (serialOuterKey node))) (serialKids node)
+-- | A type with no language's names: the form the nexus target reads.
+generalF :: TypeF -> TypeF
+generalF t = case t of
+  UnkF v -> UnkF (gen v)
+  VarF v -> VarF (gen v)
+  FunF as r -> FunF (map generalF as) (generalF r)
+  AppF h as -> AppF (generalF h) (map arg as)
+  NamF o v ps rs -> NamF o (gen v) (map arg ps) [(k, generalF x) | (k, x) <- rs]
+  OptionalF x -> OptionalF (generalF x)
+  RecF v ps -> RecF (gen v) (map arg ps)
+  EnumF v ps ns -> EnumF (gen v) (map arg ps) ns
+  VariantF v ps as -> VariantF (gen v) (map arg ps) [(n, map generalF fs) | (n, fs) <- as]
+  where
+    gen (FV gv _) = FV gv (CV "")
+    arg (TyA x) = TyA (generalF x)
+    arg (KiA (RowK cols)) = KiA (RowK [(k, generalF x) | (k, x) <- cols])
+    arg k = k
 
 -- | The general name at a type's head, when it has one. Used to match the
 -- one occurrence of a recursive type that carries a name rather than a
@@ -1811,13 +2229,14 @@ unweaveTypeF (OptionalF t) =
   let (gt, ct) = unweaveTypeF t
    in (OptionalU gt, OptionalU ct)
 
--- A reference to a record unweaves to the record named at its arguments.
+-- A reference to a record, and a `data` type, unweave to the name at its
+-- arguments.
 unweaveTypeF (RecF (FV gv cv) []) = (VarU gv, VarU (cv2tv cv))
 unweaveTypeF (RecF (FV gv cv) ps) =
   let (gs, cs) = unzip (map unweaveArg ps)
    in (AppU (VarU gv) gs, AppU (VarU (cv2tv cv)) cs)
-unweaveTypeF (EnumF (FV gv cv) _ _) = (VarU gv, VarU (cv2tv cv))
-unweaveTypeF (VariantF (FV gv cv) _ _) = (VarU gv, VarU (cv2tv cv))
+unweaveTypeF (EnumF v ps _) = unweaveTypeF (RecF v ps)
+unweaveTypeF (VariantF v ps _) = unweaveTypeF (RecF v ps)
 
 
 -- | A kind argument has no concrete/general distinction; it is duplicated.
@@ -1843,341 +2262,62 @@ will need to be further reduced.
 isSerializable :: SerialAST -> Bool
 isSerializable s | generatedObject s = True
 isSerializable (SerialPack _ _) = False
-isSerializable (SerialList _ _ x) = isSerializable x
-isSerializable (SerialTuple _ xs) = all isSerializable xs
-isSerializable (SerialObject _ _ _ rs) = all (isSerializable . snd) rs
-isSerializable (SerialReal _) = True
-isSerializable (SerialFloat32 _) = True
-isSerializable (SerialFloat64 _) = True
-isSerializable (SerialInt _) = True
-isSerializable (SerialInt8 _) = True
-isSerializable (SerialInt16 _) = True
-isSerializable (SerialInt32 _) = True
-isSerializable (SerialInt64 _) = True
-isSerializable (SerialUInt _) = True
-isSerializable (SerialUInt8 _) = True
-isSerializable (SerialUInt16 _) = True
-isSerializable (SerialUInt32 _) = True
-isSerializable (SerialUInt64 _) = True
-isSerializable (SerialBool _) = True
-isSerializable (SerialString _) = True
+isSerializable (SerialList _ _ _ x) = isSerializable x
+isSerializable (SerialTuple _ _ xs) = all isSerializable xs
+isSerializable (SerialObject _ _ _ _ rs) = all (isSerializable . snd) rs
+isSerializable (SerialPrim _ _) = True
 isSerializable (SerialIFile _ _) = True
 isSerializable (SerialOStream _ _) = True
 isSerializable (SerialIStream _ _) = True
 isSerializable (SerialClosure _ _) = True
 isSerializable (SerialNull _) = True
 isSerializable (SerialOptional _ x) = isSerializable x
--- A back-reference is serializable iff its referenced object is.
--- We cannot inspect the referenced object structurally from a
--- back-ref, but it is guaranteed by construction to be a
--- SerialObject (which is serializable) -- otherwise no recursion
--- would have been introduced. Return True.
-isSerializable (SerialRec _ _) = True
+-- A back-reference adds nothing: the fields of the object it names are
+-- checked where that object is.
+isSerializable (SerialRef {}) = True
 isSerializable (SerialEnum _ _ _) = True
-isSerializable (SerialVariant _ _ c as) = c || all (all isSerializable . snd) as
-isSerializable (SerialUnknown _) = True -- are you feeling lucky?
+isSerializable (SerialVariant _ _ _ c as) = c || all (all isSerializable . snd) as
+-- A value of a type this language does not know stays in its serial form.
+isSerializable (SerialUnknown _) = True
 
-prettySerialOne :: SerialAST -> MDoc
-prettySerialOne (SerialPack _ _) = "SerialPack"
-prettySerialOne (SerialList v _ x) = "SerialList" <> angles (pretty v) <> parens (prettySerialOne x)
-prettySerialOne (SerialTuple v xs) = "SerialTuple" <> angles (pretty v) <> tupled (map prettySerialOne xs)
-prettySerialOne (SerialObject r _ _ rs) =
-  block 4 ("SerialObject@" <> viaShow r) $
-    vsep (map (\(k, v) -> parens (viaShow k) <> "=" <> prettySerialOne v) rs)
-prettySerialOne (SerialEnum v _ ns) =
-  "SerialEnum" <> angles (pretty v) <> tupled (map pretty ns)
-prettySerialOne (SerialVariant v _ _ as) =
-  "SerialVariant" <> angles (pretty v) <> tupled [pretty n | (n, _) <- as]
-prettySerialOne (SerialReal _) = "SerialReal"
-prettySerialOne (SerialFloat32 _) = "SerialFloat32"
-prettySerialOne (SerialFloat64 _) = "SerialFloat64"
-prettySerialOne (SerialInt _) = "SerialInt"
-prettySerialOne (SerialInt8 _) = "SerialInt8"
-prettySerialOne (SerialInt16 _) = "SerialInt16"
-prettySerialOne (SerialInt32 _) = "SerialInt32"
-prettySerialOne (SerialInt64 _) = "SerialInt64"
-prettySerialOne (SerialUInt _) = "SerialUInt"
-prettySerialOne (SerialUInt8 _) = "SerialUInt8"
-prettySerialOne (SerialUInt16 _) = "SerialUInt16"
-prettySerialOne (SerialUInt32 _) = "SerialUInt32"
-prettySerialOne (SerialUInt64 _) = "SerialUInt64"
-prettySerialOne (SerialBool _) = "SerialBool"
-prettySerialOne (SerialString _) = "SerialString"
-prettySerialOne (SerialIFile _ _) = "SerialIFile"
-prettySerialOne (SerialOStream _ _) = "SerialOStream"
-prettySerialOne (SerialIStream _ _) = "SerialIStream"
-prettySerialOne (SerialClosure _ _) = "SerialClosure"
-prettySerialOne (SerialNull _) = "SerialNull"
-prettySerialOne (SerialOptional _ x) = "SerialOptional" <> parens (prettySerialOne x)
-prettySerialOne (SerialRec v _) = "SerialRec" <> angles (pretty v)
-prettySerialOne (SerialUnknown _) = "SerialUnknown"
-
--- | Build a SerialAST for a general (nexus-side) type. The Set
--- parameter tracks alias names currently being expanded so a
--- recursive alias (e.g. @type Pair a = (a, ?(Pair a))@) emits a
--- @SerialRec@ back-reference instead of recursing into itself
--- forever. Mirrors @stateSerialAncestors@ in @Serial.makeSerialAST'@
--- on the pool side -- the nexus needs the same protection because
--- top-level constant bindings whose RHS is a recursive-type literal
--- route through @annotateGasts@ here rather than through a pool.
+-- | The nexus's wire form of a value of a general type. The nexus
+-- evaluator runs a suspension where it is written, so an expression of type
+-- <E> T produces a T. Only the root is a suspension the evaluator runs; one
+-- nested inside a value is a closure the evaluator cannot hold, and is
+-- refused here, as is a function value.
 generalTypeToSerialAST :: Int -> Type -> MorlocMonad SerialAST
--- The nexus evaluator runs a suspension where it is written, so an
--- expression of type <E> T produces a T. Only the root is a suspension the
--- evaluator runs; one nested inside a value is a closure the evaluator
--- cannot hold, and the walk below refuses it.
-generalTypeToSerialAST i (EffectT _ t) = generalTypeToSerialAST' i Set.empty t
-generalTypeToSerialAST i t = generalTypeToSerialAST' i Set.empty t
+generalTypeToSerialAST i t0 = do
+  let t = case t0 of
+        EffectT _ inner -> inner
+        _ -> t0
+  ast <- generalAstOf i t
+  scope <- MM.getGeneralScope
+  when (containsFunTIn scope t || containsEffectTIn scope t) $
+    MM.throwSourcedError i $
+      "A command evaluated without a language pool cannot hold a function or suspension (here in a value of type"
+        <+> pretty t0 <> "); only a command that calls into a language pool can"
+  return ast
 
--- The ancestor set holds the TYPES on the path above the one being
--- lowered, and a self-reference is recognised against it. A structural
--- occurrence (an applied type, a record) is a back-edge only when the same
--- instantiation is already on the path: the inner @Box Int@ of a
--- @Box (Box Int)@ is a different type from the outer, and cutting it would
--- write a schema that says the value contains itself. A bare name is the
--- one occurrence that carries no arguments -- an alias body's or record's
--- own reference to itself -- so it matches by name.
-generalTypeToSerialAST' :: Int -> Set.Set Type -> Type -> MorlocMonad SerialAST
-generalTypeToSerialAST' i anc (VarT v)
-  | v == BT.real = return $ SerialReal (FV v (CV ""))
-  -- Dispatch f32/f64 to the precision-specific SerialAST constructors,
-  -- not SerialReal. checkRealBounds (and any future bound check) keys off
-  -- this distinction to bound a literal against its target type's range
-  -- (Float32 max ~3.4e38 vs Float64 max ~1.8e308). Collapsing both to
-  -- SerialReal makes Float32 overflow checks silently fall through to
-  -- the Float64 path.
-  | v == BT.f32 = return $ SerialFloat32 (FV v (CV ""))
-  | v == BT.f64 = return $ SerialFloat64 (FV v (CV ""))
-  | v == BT.int = return $ SerialInt (FV v (CV ""))
-  | v == BT.i8 = return $ SerialInt8 (FV v (CV ""))
-  | v == BT.i16 = return $ SerialInt16 (FV v (CV ""))
-  | v == BT.i32 = return $ SerialInt32 (FV v (CV ""))
-  | v == BT.i64 = return $ SerialInt64 (FV v (CV ""))
-  | v == BT.u8 = return $ SerialUInt8 (FV v (CV ""))
-  | v == BT.u16 = return $ SerialUInt16 (FV v (CV ""))
-  | v == BT.u32 = return $ SerialUInt32 (FV v (CV ""))
-  | v == BT.u64 = return $ SerialUInt64 (FV v (CV ""))
-  | v == BT.bool = return $ SerialBool (FV v (CV ""))
-  | v == BT.str = return $ SerialString (FV v (CV ""))
-  | v == BT.unit = return $ SerialNull (FV v (CV ""))
-  -- A kindless table declared without parameters is a terminal type; it
-  -- lowers to the bare @T@ wire token rather than the alias-expansion
-  -- path below, which rejects terminals.
-  | BT.isTableVar v = return $ SerialObject NamTable (FV v (CV "")) [] []
-  | any ((== Just v) . typeHeadT) (Set.toList anc) = return $ SerialRec (FV v (CV "")) []
-  | otherwise = do
-      scope <- MM.gets stateGeneralTypedefs
-      -- A `data` type is a leaf here: its scope body is a constructor-name
-      -- table, not a parent type, so the alias-expansion path below would
-      -- try to serialize the table itself. This is the nexus's pure-morloc
-      -- path, reached whenever a function over an enum has no sourced
-      -- implementation and therefore runs in the nexus rather than a pool.
-      case dataCtorsOfName scope v of
-       Just ctors
-         | all (null . snd) ctors -> return $ SerialEnum (FV v (CV "")) [] (map fst ctors)
-       -- A `data` whose constructors take arguments. Each arm's field types
-       -- are walked with this type pushed onto the ancestor set, so a
-       -- constructor naming its own type becomes a back-reference rather
-       -- than recursing forever -- the same cut the alias path below makes.
-       Just arms -> do
-                   anc' <- descendT i (VarT v) anc
-                   arms' <- mapM
-                     (\(n, ts) -> (,) n <$> mapM (generalTypeToSerialAST' i anc' . typeOf) ts)
-                     arms
-                   return $ SerialVariant (FV v (CV "")) [] False arms'
-       Nothing
-         | Just unfolded <- aliasOfData scope (VarT v) -> generalTypeToSerialAST' i anc unfolded
-       Nothing -> case Map.lookup v scope of
-        (Just [(_, _, _, True, _)]) -> error "Cannot handle terminal types"
-        (Just [([], t', _, False, _)]) -> do
-          -- Same retag-outer rule as in @resolveAliasApp@: the alias's
-          -- body has a different outer constructor (e.g. @List@ for
-          -- @type Pat = [Pat]@), but the @&Pat@/@^Pat@ pair must agree
-          -- on the alias's own name. Retag the outer SerialAST node
-          -- with @v@ after recursing.
-          anc' <- descendT i (VarT v) anc
-          inner <- generalTypeToSerialAST' i anc' (typeOf t')
-          return $ retagOuterName v inner
-        (Just [_]) -> MM.throwSourcedError i $
-          "cannot serialize parameterised pure morloc type:" <+> pretty v
-        Nothing -> MM.throwSourcedError i $
-          "cannot serialize unknown type variable:" <+> pretty v
-        x -> MM.throwSourcedError i $
-          "cannot serialize type" <+> pretty v
-            <+> "-- unexpected scope shape" <+> pretty (show x)
-generalTypeToSerialAST' i anc t0@(AppT (VarT v) [TyA t])
-  | Set.member t0 anc = return $ SerialRec (FV v (CV "")) [keyArgF (TyA t)]
-  | v == BT.list = SerialList (FV v (CV "")) Nothing <$> generalTypeToSerialAST' i anc t
-  | v == BT.ifileVar   = SerialIFile   (FV v (CV "")) <$> handleStorage i anc v t
-  | v == BT.ostreamVar = SerialOStream (FV v (CV "")) <$> handleStorage i anc v t
-  | v == BT.istreamVar = SerialIStream (FV v (CV "")) <$> handleStorage i anc v t
-  | otherwise = appliedTypeToSerialAST i anc t0 v [TyA t]
--- A Vector's literal length annotates the list it lowers to (DIM-8).
-generalTypeToSerialAST' i anc t0@(AppT (VarT v) [n, a])
-  | v == BT.vector, not (Set.member t0 anc) = do
-      ast <- appliedTypeToSerialAST i anc t0 v [n, a]
-      return $ case (kindArgOf (argU n), ast) of
-        (Just k@(NatLitK _), SerialList x _ inner) -> SerialList x (Just k) inner
-        _ -> ast
-generalTypeToSerialAST' i anc t0@(AppT (VarT v) ts)
-  | Set.member t0 anc = return $ SerialRec (FV v (CV "")) (map keyArgF ts)
-  | v == (BT.tuple (length ts)) =
-      SerialTuple (FV v (CV "")) <$> mapM (generalTypeToSerialAST' i anc) (tyArgs ts)
-  -- A Table lowers to a SerialObject NamTable. The encoder emits the
-  -- @T@ wire token (or @T:K<entries>@ when the row is concrete), which
-  -- is itself the dispatch signal for the Arrow-SHM path; no
-  -- concrete-type hint is attached.
-  | BT.isTableVar v = do
-      let cols = case ts of
-            [_, TyA (NamT _ _ _ rs)] -> rs
-            _                  -> []
-      colASTs <- mapM (secondM (generalTypeToSerialAST' i anc)) cols
-      checkTableColumns i colASTs
-      return $ SerialObject NamTable (FV BT.table (CV "")) [] colASTs
-  | otherwise = appliedTypeToSerialAST i anc t0 v ts
-generalTypeToSerialAST' i anc (OptionalT t) = do
-  inner <- generalTypeToSerialAST' i anc t
-  return $ SerialOptional (FV (TV "Optional") (CV "")) inner
-generalTypeToSerialAST' i anc t0@(NamT o v ps rs)
-  | Set.member t0 anc = return $ SerialRec (FV v (CV "")) (map keyArgF ps)
-  | otherwise = do
-      -- Add the record to the ancestor set before recursing into its
-      -- fields: a recursive record (e.g. @record Tree where children ::
-      -- [Tree]@) has a field whose type mentions @Tree@ again, which would
-      -- otherwise expand back into the same NamT and loop. Parameter types
-      -- are already substituted into the field types @rs@ by this point;
-      -- they ride along so a back-reference can name this instantiation
-      -- apart from another of the same record.
-      anc' <- descendT i t0 anc
-      SerialObject o (FV v (CV "")) (map keyArgF ps)
-        <$> mapM (secondM (generalTypeToSerialAST' i anc')) rs
-generalTypeToSerialAST' i _ t@(FunT _ _) = MM.throwSourcedError i $
-  "A command evaluated without a language pool cannot hold a function value (here of type"
-    <+> pretty t <> "); import a language so the command runs in a pool"
-generalTypeToSerialAST' i _ (UnkT v) = undeterminedError i [v]
-generalTypeToSerialAST' i _ t = MM.throwSourcedError i $
-  "cannot serialize type:" <+> pretty t
+-- | The nexus target's wire tree of a general type, a function or
+-- suspension crossing as a closure.
+generalAstOf :: Int -> Type -> MorlocMonad SerialAST
+generalAstOf i t = inferGeneralType i t >>= toWire ForNexus i
 
--- | A general type in the codegen-level form, with no concrete names.
--- Used only to key a serial AST node's instantiation so a back-reference
--- can be matched to the node it cuts against; two occurrences of one
--- type map to equal keys, which is all the matching needs.
--- A kind argument keys as a pool sees it: a length that is not ground
--- carries none (DIM-8), so it changes no wire form.
-keyArgF :: ArgT -> ArgF
-keyArgF (KiA k) = KiA (groundK k)
-keyArgF (TyA t) = TyA (keyTypeF t)
+-- | A name with no general body. One declared by language forms has no
+-- language-independent wire form: no Packable instance can exist for it,
+-- since an instance needs a general representation. Any other is a type
+-- variable.
+noWireForm' :: Int -> TVar -> MorlocMonad a
+noWireForm' i v = do
+  forms <- MM.gets stateConcreteTypedefs
+  MM.throwSourcedError i $
+    if any (Map.member v) (Map.elems forms)
+      then
+        "The type" <+> squotes (pretty v)
+          <+> "has no language-independent wire form: it is declared only by language forms"
+      else "The type variable" <+> squotes (pretty v) <+> "has no wire form here: nothing fixes it to a type"
 
-keyTypeF :: Type -> TypeF
-keyTypeF (UnkT v) = UnkF (FV v (CV ""))
-keyTypeF (VarT v) = VarF (FV v (CV ""))
-keyTypeF (FunT ts t) = FunF (map keyTypeF ts) (keyTypeF t)
-keyTypeF (AppT t ts) = AppF (keyTypeF t) (map keyArgF ts)
-keyTypeF (NamT o v ps rs) = NamF o (FV v (CV "")) (map keyArgF ps) [(k, keyTypeF t) | (k, t) <- rs]
-keyTypeF (EffectT _ t) = keyTypeF t
-keyTypeF (OptionalT t) = OptionalF (keyTypeF t)
-
--- | The general name at a type's head, when it has one.
-typeHeadT :: Type -> Maybe TVar
-typeHeadT (VarT v) = Just v
-typeHeadT (AppT (VarT v) _) = Just v
-typeHeadT (NamT _ v _ _) = Just v
-typeHeadT _ = Nothing
-
--- | Step into a type, with a bound on how deep the walk may go. An
--- expansion that does not converge -- a type whose every ply is a new
--- instantiation -- has no finite wire form, and the bound is what turns
--- that into an error a reader can act on rather than a compiler that
--- allocates until the machine gives out. It sits far above any real
--- nesting.
-descendT :: Int -> Type -> Set.Set Type -> MorlocMonad (Set.Set Type)
-descendT i t anc
-  | Set.size anc >= 100 =
-      MM.throwSourcedError i $
-        "Cannot build a wire form for" <+> pretty t <> ":"
-          <+> "its expansion does not terminate."
-  | otherwise = return (Set.insert t anc)
-
-
--- | An applied type constructor: either a `data` type whose parameters must
--- be instantiated before its arms are walked, or an alias to expand.
---
--- A `data` is a leaf here for the same reason a bare one is in the @VarT@
--- clause: its scope body is a constructor table, not a parent type, so
--- alias expansion would try to serialize the table itself. The difference
--- is that the declaration's parameters must first be substituted with the
--- applied arguments, or an arm mentioning a parameter would serialize the
--- bare variable.
-appliedTypeToSerialAST :: Int -> Set.Set Type -> Type -> TVar -> [ArgT] -> MorlocMonad SerialAST
-appliedTypeToSerialAST i anc t0 v ts = do
-  scope <- MM.gets stateGeneralTypedefs
-  case dataCtorsOfName scope v of
-    Just ctors
-      | all (null . snd) ctors -> return $ SerialEnum (FV v (CV "")) [] (map fst ctors)
-    Just arms -> do
-                let params = maybe [] fst (dataDeclOfName scope v)
-                    -- each argument against its parameter, then the types
-                    inst = instantiateParams [(p, t) | (p, TyA t) <- zipSame params ts]
-                anc' <- descendT i t0 anc
-                arms' <- mapM
-                  (\(n, fts) ->
-                     (,) n <$> mapM (generalTypeToSerialAST' i anc' . inst . typeOf) fts)
-                  arms
-                return $ SerialVariant (FV v (CV "")) (map keyArgF ts) False arms'
-    Nothing -> resolveAliasApp i anc t0 v ts
-
--- The self-recursion cut for an applied alias is made by the caller, which
--- tests the whole applied type against the ancestor set: a @^name@
--- back-reference is emitted for an instantiation already being expanded,
--- and the runtime resolves it against the enclosing @&name@.
-resolveAliasApp :: Int -> Set.Set Type -> Type -> TVar -> [ArgT] -> MorlocMonad SerialAST
-resolveAliasApp i anc t0 v ts = do
-      scope <- MM.gets stateGeneralTypedefs
-      case Map.lookup v scope of
-        _ | Just unfolded <- aliasOfData scope t0 -> generalTypeToSerialAST' i anc unfolded
-        (Just [(params, body, _, False, _)]) -> do
-          -- Substituted before erasure, so that a Nat argument reaches the
-          -- Vector it sizes (DIM-8); the erased body has none left to fill.
-          let resolved = typeOf (instantiateParams [(tv, argU arg) | (tv, arg) <- paramPairs params ts] body)
-          anc' <- descendT i t0 anc
-          inner <- generalTypeToSerialAST' i anc' resolved
-          -- The expanded body's outer constructor is the alias's
-          -- underlying shape (e.g. @Tuple2@ for @type Pair a = (a, ?(Pair a))@).
-          -- We must retag the outer SerialAST node with the alias's own
-          -- name so the @&name@ declaration emitted by the schema encoder
-          -- matches the @^name@ back-references inside (which carry the
-          -- alias's name from the @SerialRec@ created by the cutoff
-          -- above). Without this retag, an outer @SerialTuple Tuple2@
-          -- produces no @&Pair@ on the wire and the @^Pair@ inside
-          -- becomes a dangling back-reference.
-          return $ retagOuterName v inner
-        _ -> MM.throwSourcedError i $
-          "cannot serialize type" <+> pretty (AppT (VarT v) ts)
-            <+> "-- no per-language alias resolution for" <+> pretty v
-            <> ". If" <+> pretty v <+> "is a newtype handle, add"
-            <+> "`newtype" <+> pretty v <+> "<params> = <wire-type>` in stdlib/internal."
-
--- | Replace the outermost FVar's general name with the alias's name.
--- Used after expanding an alias body to keep the alias's identity on
--- the SerialAST's outer node so the @&name@ wire declaration matches
--- the @^name@ back-references produced by @SerialRec@. Preserves the
--- concrete-name slot (empty for nexus-side SerialASTs) and the node's
--- structural shape; primitives and @SerialRec@ pass through unchanged.
-retagOuterName :: TVar -> SerialAST -> SerialAST
-retagOuterName v' s = case s of
-  SerialList     (FV _ cv) d inner -> SerialList     (FV v' cv) d inner
-  SerialTuple    (FV _ cv) xs      -> SerialTuple    (FV v' cv) xs
-  SerialObject o (FV _ cv) ps rs -> SerialObject o (FV v' cv) ps rs
-  SerialOptional (FV _ cv) inner   -> SerialOptional (FV v' cv) inner
-  SerialEnum     (FV _ cv) ps ns   -> SerialEnum     (FV v' cv) ps ns
-  SerialVariant  (FV _ cv) ps c as -> SerialVariant  (FV v' cv) ps c as
-  _ -> s
-
--- | The unfolding of an alias whose head-normal form is a `data` type. The
--- type serializes as the `data` type under the `data` type's own name, the
--- name its constructors' fields use to refer back to it.
-aliasOfData :: Scope -> Type -> Maybe Type
-aliasOfData scope t = case TE.dataHead scope u of
-  Just (n, _, _) | Just n /= typeHeadT t -> Just (typeOf (TE.unWhnf u))
-  _ -> Nothing
-  where
-    u = TE.whnf scope (type2typeu t)
+-- | The nexus's closure node. Its signature is not walked ('toWire'), so
+-- it is a placeholder.
+closureLeaf :: SerialAST
+closureLeaf = SerialClosure [] (SerialNull (FV BT.unit (CV "")))

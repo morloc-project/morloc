@@ -1,0 +1,12 @@
+-- UInt has a wire form on the nexus path when no pool is involved:
+-- a pure export, a constant and a list all take and give UInt.
+module main (idU, k, idUs)
+
+idU :: UInt -> UInt
+idU x = x
+
+k :: UInt
+k = 42
+
+idUs :: [UInt] -> [UInt]
+idUs xs = xs

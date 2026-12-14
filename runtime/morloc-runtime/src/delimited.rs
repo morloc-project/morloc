@@ -357,6 +357,8 @@ pub enum CellType {
     F32,
     F64,
     Enum(Vec<String>),
+    /// A symbol of an alphabet, by membership of each byte.
+    Alphabet(morloc_runtime_types::schema::SymbolSet),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -389,6 +391,7 @@ impl ColType {
             SerialType::Float32 => CellType::F32,
             SerialType::Float64 => CellType::F64,
             SerialType::Enum => CellType::Enum(inner.keys.clone()),
+            SerialType::Alphabet => CellType::Alphabet(inner.alphabet_set()),
             SerialType::Nil | SerialType::Array | SerialType::Tuple | SerialType::Map
             | SerialType::Optional | SerialType::Table | SerialType::Recur
             | SerialType::IFile | SerialType::OStream | SerialType::IStream
@@ -414,6 +417,10 @@ impl ColType {
             CellType::F32 => "F32".to_string(),
             CellType::F64 => "Real".to_string(),
             CellType::Enum(keys) => format!("one of {}", keys.join(", ")),
+            CellType::Alphabet(table) => format!(
+                "a symbol of {}",
+                (0u8..=255).filter(|&b| table.has(b)).map(char::from).collect::<String>().escape_debug()
+            ),
         };
         if self.optional { format!("?{}", base) } else { base }
     }
@@ -432,6 +439,8 @@ pub enum Value<'a> {
     F64(f64),
     F32(f32),
     Enum(usize),
+    /// An alphabet symbol, its byte.
+    Symbol(u8),
 }
 
 /// Read one cell as `ct` (CLI-16). The error names the cell and the
@@ -451,7 +460,7 @@ pub fn parse_cell<'a>(cell: Cell<'a>, ct: &ColType) -> Result<Value<'a>, String>
         Cow::Borrowed(b) => Cow::Borrowed(std::str::from_utf8(b).map_err(|_| "the cell is not valid UTF-8".to_string())?),
         Cow::Owned(b) => Cow::Owned(String::from_utf8(b).map_err(|_| "the cell is not valid UTF-8".to_string())?),
     };
-    let bad = |t: &str| format!("\"{}\" is not {}", shorten(t), ct.name());
+    let bad = |t: &str| format!("{} is not {}", morloc_runtime_types::shown::wrapped(t, '"'), ct.name());
     let t: &str = &text;
     let v = match &ct.ty {
         CellType::Str => {
@@ -481,17 +490,19 @@ pub fn parse_cell<'a>(cell: Cell<'a>, ct: &ColType) -> Result<Value<'a>, String>
         CellType::F64 => Value::F64(float(t).ok_or_else(|| bad(t))?),
         CellType::F32 => Value::F32(float32(t).ok_or_else(|| bad(t))?),
         CellType::Enum(keys) => Value::Enum(keys.iter().position(|k| k == t).ok_or_else(|| bad(t))?),
+        CellType::Alphabet(table) => Value::Symbol(symbol_cell(t, table).ok_or_else(|| bad(t))?),
     };
     Ok(v)
 }
 
-fn shorten(t: &str) -> String {
-    if t.chars().count() <= 40 {
-        return t.to_string();
+/// The byte a cell holding one alphabet symbol spells: one character, at
+/// most U+00FF, that is a symbol.
+pub fn symbol_cell(t: &str, set: &morloc_runtime_types::schema::SymbolSet) -> Option<u8> {
+    let mut cs = t.chars();
+    match (cs.next(), cs.next()) {
+        (Some(c), None) => u8::try_from(u32::from(c)).ok().filter(|&b| set.has(b)),
+        _ => None,
     }
-    let mut s: String = t.chars().take(37).collect();
-    s.push_str("...");
-    s
 }
 
 fn is_digits(s: &[u8]) -> bool {
@@ -596,6 +607,7 @@ pub fn push_json(out: &mut String, v: &Value<'_>, ct: &ColType) {
                 push_json_string(out, &keys[*i]);
             }
         }
+        Value::Symbol(b) => push_json_string(out, &char::from(*b).to_string()),
     }
 }
 
@@ -732,7 +744,7 @@ pub fn rows_from_json(json: &str, row: &Schema, delim: u8) -> Result<Vec<u8>, St
                 continue;
             }
             match &t.ty {
-                CellType::Str | CellType::Enum(_) => {
+                CellType::Str | CellType::Enum(_) | CellType::Alphabet(_) => {
                     let s: String = serde_json::from_str(raw).map_err(|e| format!("field `{}`: {}", k, e))?;
                     push_text_cell(&mut out, s.as_bytes(), delim);
                 }
@@ -905,6 +917,13 @@ mod tests {
         let e = CellType::Enum(names(&["A", "B"]));
         assert_eq!(p("B", e.clone()), Ok(Value::Enum(1)));
         assert!(p("b", e).is_err());
+        let a = CellType::Alphabet(row("A4ACGT").alphabet_set());
+        assert_eq!(p("G", a.clone()), Ok(Value::Symbol(b'G')));
+        for bad in ["N", "GA", "", "\u{100}"] {
+            assert!(p(bad, a.clone()).is_err(), "{bad}");
+        }
+        let latin = CellType::Alphabet(row("A1%E9").alphabet_set());
+        assert_eq!(p("\u{e9}", latin), Ok(Value::Symbol(0xE9)));
         assert_eq!(p(" x ", CellType::Str), Ok(Value::Str(" x ".into())));
     }
 

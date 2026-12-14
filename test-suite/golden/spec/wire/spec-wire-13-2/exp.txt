@@ -1,0 +1,13 @@
+neg_applied_str.loc 1
+neg_arg.loc 1
+neg_ctor.loc 1
+neg_function.loc 1
+neg_handler.loc 1
+neg_hex.loc 1
+neg_list_of_bytes.loc 1
+neg_newtype.loc 1
+neg_str.loc 1
+neg_stream_u8.loc 1
+neg_u16_field.loc 1
+neg_unexported.loc 1
+[1,2]

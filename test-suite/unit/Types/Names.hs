@@ -19,6 +19,7 @@ import Text.RawString.QQ
 import Test.Tasty (TestTree, localOption, mkTimeout, testGroup)
 import Test.Tasty.HUnit
 import Types.Common
+import Spec.Common (acceptFixture)
 
 namespaceErrorTests :: TestTree
 namespaceErrorTests =
@@ -438,24 +439,7 @@ typeIdentityTests =
             f :: Int -> Int
             f n = sum (size n)
         |]
-      , expectPass
-          "two modules may each declare a type of the same name"
-          [r|
-          module lib (mk, getx)
-            record P where
-              x :: Int
-            mk :: Int -> P
-            getx :: P -> Int
-          module main (f, g)
-            import .lib (mk, getx)
-            record P where
-              z :: Str
-            mkq :: Str -> P
-            f :: Int -> Int
-            f n = getx (mk n)
-            g :: Str -> Str
-            g s = .z (mkq s)
-        |]
+      , acceptFixture "two packages may each declare a type of the same name" "names-same-type/main.loc"
       , expectError
           "a local alias of the same name does not stand for an imported one"
           [r|

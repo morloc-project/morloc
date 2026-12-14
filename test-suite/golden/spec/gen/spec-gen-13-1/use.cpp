@@ -1,6 +1,6 @@
 #include <iostream>
-#include "mlc/types/_local/main.hpp"
-using namespace mlc::types::_local::main;
+#include "mlc/types/local/main.hpp"
+using namespace mlc::types::local::main;
 int main() {
   P p{3, "a"};
   Shape s{std::make_shared<const Shape_Rect>(Shape_Rect{2.0, 3.0})};

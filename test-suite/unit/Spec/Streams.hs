@@ -14,7 +14,15 @@ strmTests :: TestTree
 strmTests =
   testGroup
     "STRM"
-    [ accept
+    [ rejectTypecheckSaying
+        "spec-strm-10-2"
+        "holds data"
+        [r|
+        module main (f)
+        f :: IFile (Int -> Int) -> Str
+        f h = @schema h
+        |]
+    , accept
         "spec-strm-4-1"
         [r|
         module main (foo)
@@ -252,6 +260,16 @@ strmTests =
         g :: <IO> Out
         foo :: <IO> Out
         foo = g
+        |]
+    , reject
+        "spec-strm-7-12"
+        [r|
+        module main (foo)
+        effect IO
+        newtype Tagged (s :: Str) a = a
+        p :: ([Tagged s Int] -> <IO> ()) -> <IO> ()
+        foo :: <IO> (Collect (Tagged s Int))
+        foo = @collect p
         |]
     , reject
         "spec-strm-4-14"

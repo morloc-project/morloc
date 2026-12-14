@@ -1,0 +1,111 @@
+-- Stubs for typeclass instances, returned functions, recursive records, enums,
+-- Python class kinds, tuples and optionals build and fail loudly (SRC-10)
+
+module main (doubleAll, doubleAllR, showU, showI, adder, depth, baseName, pyShape, pyRec, pairUp, showA, showB, useR, useC, curried, nsTwice)
+
+import root-cpp
+import root-rust
+import root-py
+
+--' A singly linked chain of values
+record Chain where
+  --' This link's value
+  v :: Int
+  --' The rest of the chain
+  next :: ?Chain
+
+--' A nucleotide
+data Base = A | C | G | T
+
+data Shape = Circle Real | Rect Real Real
+
+record Item where
+  name :: Str
+  size :: Int
+record Py => Item = dataclass
+
+class Describe a where
+  --' Describe a value
+  describe :: a -> Str
+
+instance Describe U64 where
+  source Rust from "cls.rs" ("describe_u64" as describe)
+
+instance Describe Int where
+  source Rust from "cls.rs" ("describe_i64" as describe)
+
+source Cpp from "gen.hpp" ("mapc", "firstOr", "depth", "baseName")
+source Rust from "gen.rs" ("mapr", "add_n" as adder, "pair_up" as pairUp)
+source Py from "shapes.py" ("py_shape" as pyShape, "py_rec" as pyRec)
+
+mapc :: (a -> b) -> [a] -> [b]
+mapr :: (a -> b) -> [a] -> [b]
+--' Pick the first value, or a default
+firstOr :: a -> [a] -> a
+--' Length of a chain
+depth :: Chain -> Int
+baseName :: Base -> Str
+--' A function that adds n
+adder :: Int -> (Int -> Int)
+pairUp :: (Int, ?Str) -> [(Int, ?Str)]
+pyShape :: Shape -> Shape
+pyRec :: Item -> Item
+
+doubleAll :: [Int] -> [Int]
+doubleAll xs = mapc (\x -> x + x) xs
+
+doubleAllR :: [Real] -> [Real]
+doubleAllR xs = mapr (\x -> x * 2.0) xs
+
+showU :: U64 -> Str
+showU x = describe x
+
+showI :: Int -> Str
+showI x = describe x
+
+class Show2 a where
+  show2 :: a -> Str
+
+instance Show2 Int where
+  source Cpp from "s.hpp" ("show_any" as show2)
+
+instance Show2 Real where
+  source Cpp from "s.hpp" ("show_any" as show2)
+
+source Rust from "f.rs" ("make_adder")
+source Cpp from "f.hpp" ("make_adder_c")
+
+make_adder :: Int -> <IO> (Int -> Int)
+make_adder_c :: Int -> <IO> (Int -> Int)
+
+useR :: Int -> <IO> Int
+useR n = do
+  f <- make_adder n
+  f 1
+
+useC :: Int -> <IO> Int
+useC n = do
+  f <- make_adder_c n
+  f 1
+
+showA :: Int -> Str
+showA x = show2 x
+
+showB :: Real -> Str
+showB x = show2 x
+
+source Rust from "f.rs" where
+  --' @name curried_add
+  --' @rsize 1
+  curriedAdd
+
+source Cpp from "f.hpp" ("geo::twice" as twiceNs)
+
+curriedAdd :: Int -> Int -> Int
+twiceNs :: Int -> Int
+
+curried :: Int -> Int
+curried x = curriedAdd x 1
+
+nsTwice :: Int -> Int
+nsTwice x = twiceNs x

@@ -121,3 +121,31 @@
   (`*errmsg = err`, ~871) and many other cache.rs sites (`*errmsg = err`),
   and packet_ffi.rs `return_ping` (`(*errmsg).is_null()`, ~150) dereference
   it unchecked.
+
+- **A `key` pattern on a value that is no record crashes the nexus.**
+  [reproduced, 2026-12-04, installed 0.116.0] Spec gap: no item says
+  what the nexus does with a manifest pattern that does not fit its data.
+  A pool-less program whose manifest applies a `key a` pattern to an
+  `?Int` argument (built from `f :: ?Int -> Int; f x = (\r -> .a r) x`,
+  which the type checker now refuses) exits 139 (SIGSEGV) on `./prog 5`
+  and `./prog null`. No typed program reaches this now; the nexus should
+  still refuse a pattern that does not fit rather than read past it.
+
+
+- **A `Str` argument file ending in a lone CR loses it.** [read 2026-12-07]
+  cli.rs ~2114-2115 strips one trailing `\n`, then one trailing `\r`
+  whether or not a `\n` was stripped, so a file whose content ends in `\r`
+  (no newline) reaches the command one byte short. Only a `\r` directly
+  before a stripped `\n` should go. Spec gap: CLI-1 does not state the
+  trailing-newline rule for raw `Str` file content.
+- **A bare `-` reads stdin even where `-` is a legal value.** [read
+  2026-12-07] cli.rs `classify_arg_source` (~150-158) returns Stdin for
+  `-` or `/dev/stdin` before anything else, for every argument without
+  `@source`, so `./prog echo -` meant as the one-character `Str` "-" reads
+  standard input instead. The terminal guard (parse_arg.rs ~126) stops an
+  interactive hang, but an open non-terminal stdin (ssh without -n, a
+  supervisor, a pipe never closed) blocks forever. Likewise a token naming
+  an existing file is read as that file. User ruling (2026-12-07): stdin
+  must never substitute for `-` where `-` can be a value. Spec gap: CLI-1
+  and CLI-3 do not say when a bare `-` is stdin; needs a ruling on whether
+  bare `-` stays the stdin shorthand outside `@stdin`/`@source file`.

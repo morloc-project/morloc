@@ -1,0 +1,43 @@
+-- Spec WIRE-12: a byte list is read from an integer list or from a base64
+-- string, in either alphabet, padded or not, whichever language takes it;
+-- malformed base64 is refused. The writer writes the integer list.
+module main (pyRev, cppRev, rRev, rustRev, defRev, defByteRev)
+
+import root-py
+import root-cpp
+import root-r
+import root-rust
+
+source Py   from "rev.py"  ("rev" as pyRev, "rev" as defRev, "rev" as defByteRev)
+source Cpp  from "rev.hpp" ("rev" as cppRev)
+source R    from "rev.R"   ("rev_bytes" as rRev)
+source Rust from "rev.rs"  ("rev" as rustRev)
+
+--' Reverse bytes in Python
+pyRev :: [U8] -> [U8]
+
+--' Reverse bytes in C++
+cppRev :: [U8] -> [U8]
+
+--' Reverse bytes in R
+rRev :: [U8] -> [U8]
+
+--' Reverse bytes in Rust
+rustRev :: [U8] -> [U8]
+
+--' Reverse bytes given by an option
+defRev ::
+  --' The bytes
+  --' @arg --bytes
+  --' @default "aGk="
+  [U8] -> [U8]
+
+--' A byte under another name
+newtype Byte = U8 deriving (Packable)
+
+--' Reverse bytes of a newtype given by an option
+defByteRev ::
+  --' The bytes
+  --' @arg --bytes
+  --' @default "AQI="
+  [Byte] -> [Byte]

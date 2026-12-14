@@ -5,7 +5,7 @@
 use clap::{Arg as ClapArg, ArgAction, ArgGroup, ArgMatches, Command as ClapCommand};
 
 use crate::dispatch::{preprocess_cli_value, ArgValue};
-use morloc_runtime_types::schema::{parse_schema, SerialType};
+use morloc_runtime_types::schema::{Schema, SerialType};
 use morloc_manifest::{Arg as ManifestArg, Command as ManifestCommand, Manifest, Return};
 
 /// Leak a string into a `&'static str` for clap's builder API.
@@ -637,11 +637,11 @@ fn build_command_args(
     for (i, marg) in mcmd.args.iter().enumerate() {
         let id: &'static str = leak(&format!("arg{}", i));
         match marg {
-            ManifestArg::Positional { many, stdin, schema, metavar, key, .. } => {
+            ManifestArg::Positional { many, stdin, metavar, key, .. } => {
                 // Hidden here and shown by `render_positional_block`. A
                 // `@stdin` positional may be omitted to read stdin, and a `?T`
                 // one to give null, as `--json-help` and MCP report them.
-                let optional = crate::json_help::schema_is_optional(schema.as_deref());
+                let optional = crate::json_help::schema_is_optional(marg.schema_root().map(|r| r.tree()));
                 let mut a = ClapArg::new(id)
                     .required(!stdin && !optional)
                     .index(pos_idx as usize)
@@ -656,6 +656,9 @@ fn build_command_args(
                 if *many {
                     a = a.num_args(1..).action(ArgAction::Append);
                 }
+                if takes_symbols(marg, value_schema(marg)) {
+                    a = a.allow_hyphen_values(true);
+                }
                 cmd = cmd.arg(a);
                 pos_idx = pos_idx.saturating_add(1);
             }
@@ -668,9 +671,9 @@ fn build_command_args(
                 desc,
                 many,
                 format,
-                schema,
                 ..
             } => {
+                let schema = marg.schema_root().map(|r| r.tree());
                 let mut a = ClapArg::new(id).action(ArgAction::Set);
                 if let Some(l) = long_opt {
                     a = a.long(leak(l));
@@ -684,7 +687,7 @@ fn build_command_args(
                     a = a.value_name(leak(m));
                 }
                 if let Some(d) = default_val {
-                    let ctor_typed = crate::json_help::schema_constructor_line(schema.as_deref()).is_some();
+                    let ctor_typed = crate::json_help::schema_constructor_line(schema).is_some();
                     a = a.default_value(leak(&shown_default(d, ctor_typed)));
                 }
                 if *many {
@@ -692,12 +695,15 @@ fn build_command_args(
                     // (`--xs 1 2 3`).
                     a = a.num_args(1..).action(ArgAction::Append);
                 }
+                if takes_symbols(marg, value_schema(marg)) {
+                    a = a.allow_hyphen_values(true);
+                }
                 let mut help = render_arg_help(
                     desc,
                     type_desc.as_deref(),
                     None,
                     format.as_deref(),
-                    crate::json_help::schema_constructor_line(schema.as_deref()),
+                    crate::json_help::schema_constructor_line(schema),
                 );
                 if let Some(l) = formats_line(marg.parse()) {
                     if !help.is_empty() {
@@ -763,9 +769,9 @@ fn build_command_args(
                 metavar,
                 type_desc,
                 desc,
-                schema,
                 ..
             } => {
+                let schema = marg.schema_root().map(|r| r.tree());
                 if let Some(go) = group_opt {
                     let opt_id: &'static str = leak(&format!("{}_grpopt", id));
                     let mut a = ClapArg::new(opt_id).action(ArgAction::Set);
@@ -793,11 +799,9 @@ fn build_command_args(
                 }
                 for (j, entry) in entries.iter().enumerate() {
                     let eid: &'static str = leak(&format!("{}_entry{}", id, j));
-                    let ctor_line = crate::json_help::group_entry_constructor_line(
-                        schema.as_deref(),
-                        &entry.key,
-                    );
-                    cmd = add_group_entry_arg(cmd, eid, &entry.arg, ctor_line);
+                    let ctor_line = crate::json_help::group_entry_constructor_line(schema, &entry.key);
+                    let field = value_schema(marg).and_then(|g| entry.field(g));
+                    cmd = add_group_entry_arg(cmd, eid, &entry.arg, field, ctor_line);
                 }
             }
             ManifestArg::Alt { arms, required, default_val, type_desc, .. } => {
@@ -820,6 +824,12 @@ fn build_command_args(
                             .action(ArgAction::Set)
                             .num_args(arm.fields.len())
                             .value_names(names);
+                        let symbols = arm.fields.iter().any(|f| {
+                            f.root().and_then(Result::ok).is_some_and(|r| morloc_manifest::cli_value::symbol_alphabet(r.tree()).is_some())
+                        });
+                        if symbols {
+                            a = a.allow_hyphen_values(true);
+                        }
                     }
                     let mut lines: Vec<String> = arm
                         .desc
@@ -898,6 +908,7 @@ fn add_group_entry_arg(
     mut cmd: ClapCommand,
     id: &'static str,
     marg: &ManifestArg,
+    field: Option<&morloc_runtime_types::schema::Schema>,
     ctor_line: Option<String>,
 ) -> ClapCommand {
     match marg {
@@ -929,6 +940,9 @@ fn add_group_entry_arg(
             }
             if *many {
                 a = a.num_args(1..).action(ArgAction::Append);
+            }
+            if takes_symbols(marg, field) {
+                a = a.allow_hyphen_values(true);
             }
             a = a.help(leak(&render_arg_help(
                 desc,
@@ -996,6 +1010,54 @@ fn add_group_entry_arg(
     cmd
 }
 
+/// The schema of `marg`'s value, if it has one.
+fn value_schema(marg: &ManifestArg) -> Option<&morloc_runtime_types::schema::Schema> {
+    marg.schema_root().map(|r| r.tree())
+}
+
+/// The JSON one argv token of `marg`, whose value has the schema `value`,
+/// stands for when it is symbols (CLI-22), or `None`.
+fn symbol_json(tok: &str, marg: &ManifestArg, value: Option<&morloc_runtime_types::schema::Schema>) -> Option<String> {
+    let value = value.filter(|v| !marg.is_many() && marg.reads_symbols(v))?;
+    morloc_manifest::cli_value::symbol_token_json(tok, value)
+}
+
+/// Whether the one token of `marg`, whose value has the schema `value`, is
+/// symbols, which may begin with `-`.
+fn takes_symbols(marg: &ManifestArg, value: Option<&morloc_runtime_types::schema::Schema>) -> bool {
+    value.is_some_and(|v| !marg.is_many() && marg.reads_symbols(v))
+}
+
+/// The JSON list `@many` tokens of `marg`, whose value has the schema
+/// `value`, stand for when each is symbols (CLI-22), or `None`.
+fn many_symbol_json(toks: &[String], marg: &ManifestArg, value: Option<&morloc_runtime_types::schema::Schema>) -> Option<String> {
+    let value = value.filter(|v| marg.is_many() && marg.reads_symbols(v))?;
+    let elem = marg.token_schema(value);
+    let items = toks
+        .iter()
+        .map(|t| morloc_manifest::cli_value::symbol_token_json(t, elem))
+        .collect::<Option<Vec<String>>>()?;
+    Some(format!("[{}]", items.join(",")))
+}
+
+/// The value of `marg`'s manifest default, which at a symbol position is
+/// JSON (checked when the manifest is read).
+fn default_value(def: &str, marg: &ManifestArg) -> ArgValue {
+    if value_schema(marg).is_some_and(|v| marg.reads_symbols(v)) {
+        ArgValue::Json(def.to_string())
+    } else {
+        ArgValue::Value(def.to_string())
+    }
+}
+
+/// The value of a `@many` argument's tokens.
+fn many_value(toks: Vec<String>, marg: &ManifestArg, quoted: bool) -> ArgValue {
+    match many_symbol_json(&toks, marg, value_schema(marg)) {
+        Some(js) if !toks.is_empty() => ArgValue::Json(js),
+        _ => ArgValue::Many { tokens: toks, literal: quoted },
+    }
+}
+
 /// Read one argv token of argument `i`. An argument with `@parse` formats is
 /// first checked for a format prefix or extension; a token that selects a
 /// format is a path its handler reads, so none of the value's shape applies.
@@ -1006,10 +1068,12 @@ fn token_value(
     source: crate::manifest::SourceAtom,
     quoted: bool,
     i: usize,
+    implied_stdin: bool,
 ) -> ArgValue {
     use crate::parse_arg::{select, Selection};
     let label = format!("argument #{}", i);
-    let raw = match marg.parse().map(|p| select(&raw, p)) {
+    let selection = marg.parse().map(|p| select(&raw, p));
+    let raw = match selection {
         Some(Selection::Format { index, path }) => {
             if path.is_empty() {
                 crate::runlog::die_with_error(&format!("{}: no path after the format prefix in '{}'", label, raw));
@@ -1020,6 +1084,11 @@ fn token_value(
         Some(Selection::Morloc(rest)) => rest.to_string(),
         Some(Selection::Unselected) | None => raw,
     };
+    if !implied_stdin {
+        if let Some(js) = symbol_json(&raw, marg, value_schema(marg)) {
+            return ArgValue::Json(js);
+        }
+    }
     crate::parse_arg::note_unparsed_token(&raw);
     ArgValue::Value(preprocess_cli_value(raw, checks, source, quoted, &label))
 }
@@ -1027,15 +1096,20 @@ fn token_value(
 /// The JSON list a `@many` record field's tokens stand for. A string element
 /// is taken as written; any other element must be a JSON value of its type,
 /// since a record field is read as one value and has no per-element source.
-fn many_field_json(tokens: &[String], literal: bool, key: &str) -> String {
-    let items: Vec<String> = tokens.iter().map(|t| {
+fn many_field_json(tokens: &[String], literal: bool, cmd: &str, entry: &morloc_manifest::GroupEntry) -> String {
+    let items: Vec<String> = tokens.iter().enumerate().map(|(i, t)| {
         if literal {
             return crate::dispatch::quoted(t);
         }
         let t = morloc_manifest::cli_value::maybe_float_special_to_json(t).unwrap_or_else(|| t.clone());
         if serde_json::from_str::<serde_json::Value>(&t).is_err() {
+            let flag = entry.arg.long_opt_str().map(|l| format!("--{}", l))
+                .or_else(|| entry.arg.short_opt_char().map(|c| format!("-{}", c)))
+                .unwrap_or_else(|| format!("the {} option", entry.key));
+            let ty = entry.arg.type_desc_str().unwrap_or("list");
             crate::runlog::die_with_error(&format!(
-                "record entry '{}': '{}' is not a value of the element type", key, t));
+                "{}: {} is not a valid {}\n  value {} is not JSON: {}",
+                cmd, flag, ty, i + 1, morloc_runtime_types::shown::quoted(&t)));
         }
         t
     }).collect();
@@ -1056,7 +1130,7 @@ fn extract_values(cmd: &ManifestCommand, matches: &ArgMatches) -> Vec<ArgValue> 
                         .map(|it| it.cloned().collect())
                         .unwrap_or_default();
                     toks.iter().for_each(|t| crate::parse_arg::note_unparsed_token(t));
-                    out.push(ArgValue::Many { tokens: toks, literal: *q });
+                    out.push(many_value(toks, marg, *q));
                 } else if *stdin {
                     // Omitted, it reads stdin, unless stdin is a terminal,
                     // where reading would block.
@@ -1070,13 +1144,14 @@ fn extract_values(cmd: &ManifestCommand, matches: &ArgMatches) -> Vec<ArgValue> 
                                     i
                                 ));
                             }
-                            "/dev/stdin".to_string()
+                            out.push(token_value("/dev/stdin".to_string(), marg, checks, *source, *q, i, true));
+                            continue;
                         }
                     };
-                    out.push(token_value(raw, marg, checks, *source, *q, i));
+                    out.push(token_value(raw, marg, checks, *source, *q, i, false));
                 } else {
                     match matches.get_one::<String>(&id).cloned() {
-                        Some(val) => out.push(token_value(val, marg, checks, *source, *q, i)),
+                        Some(val) => out.push(token_value(val, marg, checks, *source, *q, i, false)),
                         None => out.push(ArgValue::Null),
                     }
                 }
@@ -1101,9 +1176,9 @@ fn extract_values(cmd: &ManifestCommand, matches: &ArgMatches) -> Vec<ArgValue> 
                             .map(|it| it.cloned().collect())
                             .unwrap_or_default();
                         toks.iter().for_each(|t| crate::parse_arg::note_unparsed_token(t));
-                        out.push(ArgValue::Many { tokens: toks, literal: *q });
+                        out.push(many_value(toks, marg, *q));
                     } else if let Some(def) = default_val {
-                        out.push(ArgValue::Value(def.clone()));
+                        out.push(default_value(def, marg));
                     } else {
                         out.push(ArgValue::Null);
                     }
@@ -1112,9 +1187,9 @@ fn extract_values(cmd: &ManifestCommand, matches: &ArgMatches) -> Vec<ArgValue> 
                         .get_one::<String>(&id)
                         .cloned()
                         .expect("CLI source guarantees a value");
-                    out.push(token_value(v, marg, checks, *source, *q, i));
+                    out.push(token_value(v, marg, checks, *source, *q, i, false));
                 } else if let Some(def) = default_val {
-                    out.push(ArgValue::Value(def.clone()));
+                    out.push(default_value(def, marg));
                 } else {
                     out.push(ArgValue::Null);
                 }
@@ -1158,6 +1233,7 @@ fn extract_values(cmd: &ManifestCommand, matches: &ArgMatches) -> Vec<ArgValue> 
                 let mut defaults = Vec::with_capacity(entries.len());
                 for (j, entry) in entries.iter().enumerate() {
                     let eid = format!("{}_entry{}", id, j);
+                    let field = value_schema(marg).and_then(|g| entry.field(g));
                     let entry_val: Option<String> = match &entry.arg {
                         ManifestArg::Flag { long_rev, short_rev, .. } => {
                             let fwd_set = matches.get_flag(&eid);
@@ -1182,12 +1258,15 @@ fn extract_values(cmd: &ManifestCommand, matches: &ArgMatches) -> Vec<ArgValue> 
                                     .map(|it| it.cloned().collect())
                                     .unwrap_or_default();
                                 toks.iter().for_each(|t| crate::parse_arg::note_unparsed_token(t));
-                                Some(many_field_json(&toks, *q, &entry.key))
+                                Some(many_symbol_json(&toks, &entry.arg, field)
+                                    .unwrap_or_else(|| many_field_json(&toks, *q, &cmd.name, entry)))
                             } else if from_cli {
-                                matches.get_one::<String>(&eid).cloned().map(|v|
-                                    preprocess_cli_value(v, checks, *source, *q,
-                                        &format!("record entry '{}'", entry.key))
-                                )
+                                matches.get_one::<String>(&eid).cloned().map(|v| {
+                                    symbol_json(&v, &entry.arg, field).unwrap_or_else(|| {
+                                        preprocess_cli_value(v, checks, *source, *q,
+                                            &format!("record entry '{}'", entry.key))
+                                    })
+                                })
                             } else {
                                 None
                             }
@@ -1217,15 +1296,24 @@ fn extract_values(cmd: &ManifestCommand, matches: &ArgMatches) -> Vec<ArgValue> 
                         }
                     } else if let Some(vals) = matches.get_many::<String>(&aid) {
                         let mut fields_json: Vec<String> = Vec::with_capacity(arm.fields.len());
-                        for (v, f) in vals.zip(arm.fields.iter()) {
-                            let js = match f.schema.as_deref() {
-                                Some(sch) => {
-                                    let tok = arm_field_token(v, sch);
-                                    match crate::dispatch::cli_token_to_json(&tok, sch) {
+                        for (k, (v, f)) in vals.zip(arm.fields.iter()).enumerate() {
+                            let js = match f.root() {
+                                Some(root) => {
+                                    let root = crate::dispatch::manifest_root(&format!("--{}", arm.long), root);
+                                    let tok = arm_field_token(v, root.tree());
+                                    match crate::dispatch::cli_token_to_json(&tok, root) {
                                         Ok(js) => js,
-                                        Err(e) => crate::runlog::die_with_error(&format!(
-                                            "--{}: {}", arm.long, e
-                                        )),
+                                        Err(e) => {
+                                            let which = if arm.fields.len() > 1 {
+                                                format!("value {} of --{}", k + 1, arm.long)
+                                            } else {
+                                                format!("--{}", arm.long)
+                                            };
+                                            let ty = f.type_desc.as_deref().unwrap_or("value");
+                                            crate::runlog::die_with_error(&format!(
+                                                "{}: {} is not a valid {}\n  {}", cmd.name, which, ty, e
+                                            ))
+                                        }
                                     }
                                 }
                                 None => v.clone(),
@@ -1347,21 +1435,23 @@ pub(crate) fn first_desc(desc: &[String]) -> &str {
 /// same type gets before it is parsed: a string field takes the token as
 /// the string itself, the way a `Str` positional is quoted, and a real
 /// field takes `inf`/`nan` spellings.
-fn arm_field_token(tok: &str, schema: &str) -> String {
-    let parsed = parse_schema(schema).ok();
-    if parsed.as_ref().is_some_and(crate::dispatch::is_float_scalar) {
+fn arm_field_token(tok: &str, s: &Schema) -> String {
+    if let Some(js) = morloc_manifest::cli_value::symbol_token_json(tok, s) {
+        return js;
+    }
+    if crate::dispatch::is_float_scalar(s) {
         if let Some(js) = crate::dispatch::maybe_float_special_to_json(tok) {
             return js;
         }
     }
-    let is_str = parsed.map_or(false, |s| match s.serial_type {
+    let is_str = match s.serial_type {
         SerialType::String => true,
         SerialType::Optional => s
             .parameters
             .first()
             .map_or(false, |p| p.serial_type == SerialType::String),
-        SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum => false,
-    });
+        SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum | SerialType::Alphabet => false,
+    };
     if is_str {
         crate::dispatch::quoted(tok)
     } else {
@@ -1485,11 +1575,11 @@ fn render_positional_block(mcmd: &ManifestCommand) -> String {
         let prefix = format!("  {:<width$}  ", labels[i], width = label_width);
         let cont = " ".repeat(prefix.len());
         let (type_desc, desc, format_hint, schema, stdin) = match marg {
-            ManifestArg::Positional { type_desc, desc, format, schema, stdin, .. } => (
+            ManifestArg::Positional { type_desc, desc, format, stdin, .. } => (
                 type_desc.as_deref(),
                 desc.as_slice(),
                 format.as_deref(),
-                schema.as_deref(),
+                marg.schema_root().map(|r| r.tree()),
                 *stdin,
             ),
             _ => unreachable!("filtered to Positional only"),
@@ -1675,42 +1765,43 @@ mod tests {
     #[test]
     fn arg_help_names_a_data_types_constructors() {
         use crate::json_help::{group_entry_constructor_line, schema_constructor_line};
+        let p = |t: &str| morloc_runtime_types::schema::parse_schema(t).unwrap();
 
         let h = render_arg_help(
             &[],
             Some("Color"),
             None,
             None,
-            schema_constructor_line(Some("e33Red5Green4Blue")),
+            schema_constructor_line(Some(&p("e33Red5Green4Blue"))),
         );
         assert_eq!(h, "type: Color\nvalues: Red, Green, Blue");
 
         // Neither an optional nor a list changes which names are legal.
         assert_eq!(
-            schema_constructor_line(Some("ae33Red5Green4Blue")).as_deref(),
+            schema_constructor_line(Some(&p("ae33Red5Green4Blue"))).as_deref(),
             Some("values: Red, Green, Blue")
         );
         assert_eq!(
-            schema_constructor_line(Some("?e33Red5Green4Blue")).as_deref(),
+            schema_constructor_line(Some(&p("?e33Red5Green4Blue"))).as_deref(),
             Some("values: Red, Green, Blue")
         );
 
         assert_eq!(
-            schema_constructor_line(Some("v36Circle1f84Rect2f8f83Dot0")).as_deref(),
+            schema_constructor_line(Some(&p("v36Circle1f84Rect2f8f83Dot0"))).as_deref(),
             Some("constructors: Circle/1, Rect/2, Dot")
         );
 
         assert_eq!(
-            group_entry_constructor_line(Some("m14basee33Red5Green4Blue"), "base").as_deref(),
+            group_entry_constructor_line(Some(&p("m14basee33Red5Green4Blue")), "base").as_deref(),
             Some("values: Red, Green, Blue")
         );
         assert_eq!(
-            group_entry_constructor_line(Some("m14basee33Red5Green4Blue"), "missing"),
+            group_entry_constructor_line(Some(&p("m14basee33Red5Green4Blue")), "missing"),
             None
         );
 
         // A type with no constructor set adds no line.
-        let h = render_arg_help(&[], Some("Int"), None, None, schema_constructor_line(Some("i4")));
+        let h = render_arg_help(&[], Some("Int"), None, None, schema_constructor_line(Some(&p("i4"))));
         assert_eq!(h, "type: Int");
     }
 
@@ -1933,6 +2024,76 @@ mod tests {
             ArgValue::Value(v) => assert_eq!(v, "true"),
             _ => panic!("expected Value"),
         }
+    }
+
+    /// `seq` with an alphabet-sequence positional and an optional
+    /// alphabet-sequence option.
+    fn fixture_symbols() -> Manifest {
+        let json = wrap_manifest(
+            r#"[
+                {
+                    "name": "seq",
+                    "type": "remote",
+                    "mid": 1,
+                    "pool": 0,
+                    "needed_pools": [0],
+                    "desc": [],
+                    "args": [
+                        {"kind": "pos", "key": "_1", "schema": "aA5%2DACGT", "type": "[DNA]", "metavar": "S", "quoted": false, "desc": [], "constraints": [], "metadata": {}, "parse": {"formats": [{"name": "fasta", "exts": [".fa"]}]}},
+                        {"kind": "opt", "key": "o", "schema": "?aA4ACGT", "type": "?[DNA]", "metavar": "O", "quoted": false, "short": "o", "long": "other", "desc": [], "constraints": [], "metadata": {}},
+                        {"kind": "opt", "key": "m", "schema": "a?aA4ACGT", "type": "[?[DNA]]", "metavar": "M", "quoted": false, "long": "many", "many": true, "desc": [], "constraints": [], "metadata": {}},
+                        {"kind": "grp", "key": "g", "schema": "m21saA4ACGT1ni4", "type": "G", "metavar": "G", "desc": [], "group_opt": null,
+                         "entries": [
+                            {"key": "n", "arg": {"kind": "opt", "key": "n", "type": "Int", "metavar": "N", "quoted": false, "long": "n", "default": "0", "desc": [], "constraints": [], "metadata": {}}},
+                            {"key": "s", "arg": {"kind": "opt", "key": "s", "type": "[DNA]", "metavar": "S", "quoted": false, "long": "seq", "default": "\"A\"", "desc": [], "constraints": [], "metadata": {}}}
+                         ], "constraints": [], "metadata": {}}
+                    ],
+                    "return": {"schema": "s", "type": "Str", "desc": [], "constraints": [], "metadata": {}},
+                    "constraints": [],
+                    "metadata": {},
+                    "group": null
+                }
+            ]"#,
+            "[]",
+        );
+        parse_manifest(&json).unwrap()
+    }
+
+    /// CLI-22: a token at a symbol position is the symbols, even when it
+    /// begins with `-` or names a file or stdin; `null` is null at an
+    /// optional whose alphabet lacks one of `n`, `u` and `l`.
+    #[test]
+    fn a_symbol_token_is_its_symbols() {
+        let m = fixture_symbols();
+        let values = |argv: &[&str]| {
+            let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+            parse_run(&m, &argv, "seq", false, None).values
+        };
+        let shown = |v: &ArgValue| match v {
+            ArgValue::Json(s) => s.clone(),
+            ArgValue::Value(s) => format!("value {s}"),
+            ArgValue::Null => "<null>".into(),
+            other => panic!("unexpected {other:?}"),
+        };
+        let v = values(&["-AC", "--other", "-GT"]);
+        assert_eq!((shown(&v[0]), shown(&v[1])), (r#""-AC""#.into(), r#""-GT""#.into()));
+        let v = values(&["-", "-o", "null"]);
+        assert_eq!((shown(&v[0]), shown(&v[1])), (r#""-""#.into(), "null".into()));
+        let v = values(&["/dev/stdin", "--many", "AC", "--many", "null"]);
+        assert_eq!((shown(&v[0]), shown(&v[1])), (r#""/dev/stdin""#.into(), "<null>".into()));
+        assert_eq!(shown(&v[2]), r#"["AC",null]"#);
+        assert!(matches!(&values(&["fasta:x"])[0], ArgValue::Parsed { format: 0, .. }));
+        assert!(matches!(&values(&["x.fa"])[0], ArgValue::Parsed { format: 0, .. }));
+        assert_eq!(shown(&values(&["ACGT"])[0]), r#""ACGT""#);
+        assert_eq!(shown(&values(&["morloc:-ACGT"])[0]), r#""-ACGT""#);
+        let field = |argv: &[&str]| match &values(argv)[3] {
+            ArgValue::Group { fields, .. } => fields[1].clone(),
+            other => panic!("unexpected {other:?}"),
+        };
+        assert_eq!(field(&["A", "--seq", "-GT"]).as_deref(), Some(r#""-GT""#));
+        assert_eq!(field(&["A", "--seq", "null"]).as_deref(), Some(r#""null""#));
+        assert_eq!(field(&["A"]), None);
+        assert!(matches!(&values(&["A", "--n", "7"])[3], ArgValue::Group { fields, .. } if fields[0].as_deref() == Some("7")));
     }
 
     /// One quoted Str positional.

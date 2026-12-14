@@ -30,7 +30,7 @@
 //! consumer needs them; otherwise the new JSON keys are silently
 //! ignored here, which is the correct forward-compatible behavior.
 
-use crate::ffi::c_schema;
+use crate::ffi::c_root;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::ptr;
 
@@ -478,10 +478,11 @@ pub struct ManifestGrpEntry {
 #[repr(C)]
 pub struct ManifestArg {
     pub kind: ManifestArgKind,
-    /// Per-arg morloc serialization schema. NULL for flags. Group
-    /// entries also have NULL here (the group's top-level schema
-    /// covers them).
-    pub schema: *mut c_char,
+    /// The root a value of this arg is read and written with (`b` for a
+    /// flag, including a flag entry of a group), built once at load
+    /// (FMT-12). NULL only for an option entry of a group, which has no
+    /// schema of its own (the group's schema covers it).
+    pub schema: *mut CSchema,
     /// User-facing type name. NULL for flags.
     pub type_desc: *mut c_char,
     pub metavar: *mut c_char,
@@ -510,7 +511,8 @@ pub struct ManifestArg {
 
 #[repr(C)]
 pub struct ManifestReturn {
-    pub schema: *mut c_char,
+    /// The root of the return value, built once at load (FMT-12).
+    pub schema: *mut CSchema,
     pub type_desc: *mut c_char,
     pub desc: *mut *mut c_char,
     pub n_desc: usize,
@@ -521,6 +523,9 @@ pub struct ManifestReturn {
     /// `@mime` return type; null when untyped. Lets the daemon set an HTTP
     /// `Content-Type` and return raw bytes instead of JSON.
     pub mime: *mut c_char,
+    /// The writer schema (WIRE-13) JSON writers write the value with; null
+    /// when no `@encoding` reaches it.
+    pub writer_schema: *mut c_char,
 }
 
 #[repr(C)]
@@ -632,46 +637,6 @@ impl Manifest {
     }
 }
 
-impl ManifestCommand {
-    /// Build a transient NULL-terminated array of schema strings for
-    /// the command's args, in declaration order. The caller owns the
-    /// outer array allocation but NOT the inner C strings (they
-    /// remain owned by the ManifestArg objects). Use
-    /// `libc::free(arr as *mut c_void)` to release the outer array
-    /// when done.
-    ///
-    /// The array has one entry per arg INCLUDING flags. Flags have a
-    /// per-arg `schema` field of NULL on the v2 ManifestArg, but the
-    /// legacy callers (e.g. make_call_packet_from_cli) expect a slot
-    /// per arg position to keep index alignment with the parallel
-    /// args array; we substitute "b" (the boolean schema) for flags
-    /// so dispatch reads the flag value as a Bool, matching v1
-    /// behavior.
-    pub unsafe fn build_arg_schemas_array(&self) -> *mut *mut c_char {
-        let n = self.n_args;
-        let arr = libc::calloc(n + 1, std::mem::size_of::<*mut c_char>()) as *mut *mut c_char;
-        for i in 0..n {
-            let arg = &*self.args.add(i);
-            *arr.add(i) = if arg.kind == ManifestArgKind::Flag || arg.schema.is_null() {
-                // Flag schema fallback: use the static "b" string. This
-                // pointer is NOT freed by the caller (it's a global
-                // string literal), but since the caller only frees the
-                // OUTER array, this is fine. We use a per-call CString
-                // leak so each call has a distinct C-string buffer the
-                // caller doesn't try to free with the per-arg owners.
-                // Cleaner: we just point to the existing per-arg
-                // schema slot if non-null, else fall through. Most
-                // flag args won't be hit by legacy callers anyway.
-                static FLAG_SCHEMA: &[u8] = b"b\0";
-                FLAG_SCHEMA.as_ptr() as *mut c_char
-            } else {
-                arg.schema
-            };
-        }
-        *arr.add(n) = ptr::null_mut();
-        arr
-    }
-}
 
 // -- Helpers ------------------------------------------------------------------
 
@@ -831,7 +796,7 @@ unsafe fn build_app(
     let jargs = je.get("args").and_then(|v| v.as_array());
     let n = jargs.map(|a| a.len()).unwrap_or(0);
 
-    let schema = c_schema(schema_str)?;
+    let schema = c_root(schema_str)?;
 
     let args = libc::calloc(n, std::mem::size_of::<*mut MorlocExpression>()) as *mut *mut MorlocExpression;
     if let Some(jargs) = jargs {
@@ -935,7 +900,7 @@ unsafe fn build_expr(je: &serde_json::Value) -> Result<*mut MorlocExpression, Mo
             let elems = je.get("elements").and_then(|v| v.as_array());
             let n = elems.map(|a| a.len()).unwrap_or(0);
 
-            let schema = c_schema(schema_str)?;
+            let schema = c_root(schema_str)?;
 
             let values = libc::calloc(n, std::mem::size_of::<*mut MorlocExpression>()) as *mut *mut MorlocExpression;
             if let Some(elems) = elems {
@@ -1086,7 +1051,7 @@ unsafe fn build_expr(je: &serde_json::Value) -> Result<*mut MorlocExpression, Mo
 
         "show" | "read" | "hash" | "load" | "eq" | "le" => {
             let schema_str = je.get("schema").and_then(|v| v.as_str()).unwrap_or("");
-            let schema = c_schema(schema_str)?;
+            let schema = c_root(schema_str)?;
             let child = build_expr(je.get("child").unwrap_or(&serde_json::Value::Null))?;
             let expr = libc::calloc(1, std::mem::size_of::<MorlocExpression>()) as *mut MorlocExpression;
             (*expr).etype = match tag {
@@ -1109,7 +1074,7 @@ unsafe fn build_expr(je: &serde_json::Value) -> Result<*mut MorlocExpression, Mo
             // check matches the Unit dest the caller allocates. The
             // value's own schema travels on `value_expr.schema` and is
             // read by the Save handler from there.
-            let schema = c_schema("z")?;
+            let schema = c_root("z")?;
             let fmt_str = match je.get("format").and_then(|v| v.as_str()) {
                 Some(f @ ("voidstar" | "json")) => f,
                 other => {
@@ -1137,7 +1102,7 @@ unsafe fn build_expr(je: &serde_json::Value) -> Result<*mut MorlocExpression, Mo
 
         "map" => {
             let schema_str = je.get("schema").and_then(|v| v.as_str()).unwrap_or("");
-            let schema = c_schema(schema_str)?;
+            let schema = c_root(schema_str)?;
             let func = build_expr(je.get("func").unwrap_or(&serde_json::Value::Null))?;
             let list = build_expr(je.get("list").unwrap_or(&serde_json::Value::Null))?;
             let me = libc::calloc(1, std::mem::size_of::<MorlocMapExpression>()) as *mut MorlocMapExpression;
@@ -1152,7 +1117,7 @@ unsafe fn build_expr(je: &serde_json::Value) -> Result<*mut MorlocExpression, Mo
 
         "tagtest" => {
             let schema_str = je.get("schema").and_then(|v| v.as_str()).unwrap_or("");
-            let schema = c_schema(schema_str)?;
+            let schema = c_root(schema_str)?;
             let subject = build_expr(je.get("subject").unwrap_or(&serde_json::Value::Null))?;
             let tag = je
                 .get("tag_ordinal")
@@ -1171,7 +1136,7 @@ unsafe fn build_expr(je: &serde_json::Value) -> Result<*mut MorlocExpression, Mo
 
         "ctormake" => {
             let schema_str = je.get("schema").and_then(|v| v.as_str()).unwrap_or("");
-            let schema = c_schema(schema_str)?;
+            let schema = c_root(schema_str)?;
             let tag = je.get("tag_ordinal").and_then(|v| v.as_u64()).unwrap_or(0) as u8;
             let jfields = je.get("fields").and_then(|v| v.as_array());
             let n = jfields.map_or(0, |a| a.len());
@@ -1196,7 +1161,7 @@ unsafe fn build_expr(je: &serde_json::Value) -> Result<*mut MorlocExpression, Mo
 
         "ctorfield" => {
             let schema_str = je.get("schema").and_then(|v| v.as_str()).unwrap_or("");
-            let schema = c_schema(schema_str)?;
+            let schema = c_root(schema_str)?;
             let subject = build_expr(je.get("subject").unwrap_or(&serde_json::Value::Null))?;
             let tag = je.get("tag_ordinal").and_then(|v| v.as_u64()).unwrap_or(0) as u8;
             let index = je.get("field_index").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
@@ -1214,7 +1179,7 @@ unsafe fn build_expr(je: &serde_json::Value) -> Result<*mut MorlocExpression, Mo
 
         "listlentest" => {
             let schema_str = je.get("schema").and_then(|v| v.as_str()).unwrap_or("");
-            let schema = c_schema(schema_str)?;
+            let schema = c_root(schema_str)?;
             let subject = build_expr(je.get("subject").unwrap_or(&serde_json::Value::Null))?;
             let length = je
                 .get("length")
@@ -1237,7 +1202,7 @@ unsafe fn build_expr(je: &serde_json::Value) -> Result<*mut MorlocExpression, Mo
             let jstrs = je.get("strings").and_then(|v| v.as_array());
             let n = jstrs.map(|a| a.len()).unwrap_or(0);
 
-            let schema = c_schema(schema_str)?;
+            let schema = c_root(schema_str)?;
 
             // Length-aware literal pieces: each entry preserves interior
             // NULs that c_strdup would have silently dropped.
@@ -1277,7 +1242,7 @@ unsafe fn build_expr(je: &serde_json::Value) -> Result<*mut MorlocExpression, Mo
         // mlc_* function.
         "open" => {
             let schema_str = je.get("schema").and_then(|v| v.as_str()).unwrap_or("");
-            let schema = c_schema(schema_str)?;
+            let schema = c_root(schema_str)?;
             let kind = je.get("kind").and_then(|v| v.as_u64()).unwrap_or(0) as u8;
             let path = build_expr(je.get("path").unwrap_or(&serde_json::Value::Null))?;
             let open = libc::calloc(1, std::mem::size_of::<MorlocOpenExpression>()) as *mut MorlocOpenExpression;
@@ -1293,7 +1258,7 @@ unsafe fn build_expr(je: &serde_json::Value) -> Result<*mut MorlocExpression, Mo
         "close" => {
             // close has no return-typed schema (returns unit); parse a
             // sentinel "z" schema so the schema slot is non-null.
-            let schema = c_schema("z")?;
+            let schema = c_root("z")?;
             let handle = build_expr(je.get("handle").unwrap_or(&serde_json::Value::Null))?;
             let expr = libc::calloc(1, std::mem::size_of::<MorlocExpression>()) as *mut MorlocExpression;
             (*expr).etype = MorlocExpressionType::Close;
@@ -1304,7 +1269,7 @@ unsafe fn build_expr(je: &serde_json::Value) -> Result<*mut MorlocExpression, Mo
 
         "fschema" => {
             let schema_str = je.get("schema").and_then(|v| v.as_str()).unwrap_or("");
-            let schema = c_schema(schema_str)?;
+            let schema = c_root(schema_str)?;
             let path = build_expr(je.get("path").unwrap_or(&serde_json::Value::Null))?;
             let expr = libc::calloc(1, std::mem::size_of::<MorlocExpression>()) as *mut MorlocExpression;
             (*expr).etype = MorlocExpressionType::FSchema;
@@ -1315,7 +1280,7 @@ unsafe fn build_expr(je: &serde_json::Value) -> Result<*mut MorlocExpression, Mo
 
         "flen" => {
             let schema_str = je.get("schema").and_then(|v| v.as_str()).unwrap_or("");
-            let schema = c_schema(schema_str)?;
+            let schema = c_root(schema_str)?;
             let handle = build_expr(je.get("handle").unwrap_or(&serde_json::Value::Null))?;
             let expr = libc::calloc(1, std::mem::size_of::<MorlocExpression>()) as *mut MorlocExpression;
             (*expr).etype = MorlocExpressionType::FLength;
@@ -1326,7 +1291,7 @@ unsafe fn build_expr(je: &serde_json::Value) -> Result<*mut MorlocExpression, Mo
 
         "ifile_walk" => {
             let schema_str = je.get("schema").and_then(|v| v.as_str()).unwrap_or("");
-            let schema = c_schema(schema_str)?;
+            let schema = c_root(schema_str)?;
             let handle = build_expr(je.get("handle").unwrap_or(&serde_json::Value::Null))?;
             let path_str = je.get("path").and_then(|v| v.as_str()).unwrap_or("");
             let c_path = CString::new(path_str).unwrap_or_default();
@@ -1365,7 +1330,7 @@ unsafe fn build_expr(je: &serde_json::Value) -> Result<*mut MorlocExpression, Mo
 
         "next" => {
             let schema_str = je.get("schema").and_then(|v| v.as_str()).unwrap_or("");
-            let schema = c_schema(schema_str)?;
+            let schema = c_root(schema_str)?;
             let handle = build_expr(je.get("handle").unwrap_or(&serde_json::Value::Null))?;
             let expr = libc::calloc(1, std::mem::size_of::<MorlocExpression>()) as *mut MorlocExpression;
             (*expr).etype = MorlocExpressionType::Next;
@@ -1376,7 +1341,7 @@ unsafe fn build_expr(je: &serde_json::Value) -> Result<*mut MorlocExpression, Mo
 
         "streamlayout" => {
             let schema_str = je.get("schema").and_then(|v| v.as_str()).unwrap_or("");
-            let schema = c_schema(schema_str)?;
+            let schema = c_root(schema_str)?;
             let handle = build_expr(je.get("handle").unwrap_or(&serde_json::Value::Null))?;
             let expr = libc::calloc(1, std::mem::size_of::<MorlocExpression>()) as *mut MorlocExpression;
             (*expr).etype = MorlocExpressionType::StreamLayout;
@@ -1387,7 +1352,7 @@ unsafe fn build_expr(je: &serde_json::Value) -> Result<*mut MorlocExpression, Mo
 
         "stream" => {
             let schema_str = je.get("schema").and_then(|v| v.as_str()).unwrap_or("");
-            let schema = c_schema(schema_str)?;
+            let schema = c_root(schema_str)?;
             let handle = build_expr(je.get("handle").unwrap_or(&serde_json::Value::Null))?;
             let expr = libc::calloc(1, std::mem::size_of::<MorlocExpression>()) as *mut MorlocExpression;
             (*expr).etype = MorlocExpressionType::Stream;
@@ -1397,13 +1362,10 @@ unsafe fn build_expr(je: &serde_json::Value) -> Result<*mut MorlocExpression, Mo
         }
 
         "open_ostream" => {
-            // OStream typed-open: schema + path. We keep the schema in
-            // expr.schema (the parsed CSchema) and the path expression in
-            // open_expr. The eval handler dispatches on kind == OSTREAM
-            // to mlc_open_ostream, deriving the schema string from the
-            // parsed schema via schema_to_string.
+            // OStream typed-open: the root it writes in expr.schema, the
+            // path expression in open_expr.
             let schema_str = je.get("schema").and_then(|v| v.as_str()).unwrap_or("");
-            let schema = c_schema(schema_str)?;
+            let schema = c_root(schema_str)?;
             let path = build_expr(je.get("path").unwrap_or(&serde_json::Value::Null))?;
             let oe = libc::calloc(1, std::mem::size_of::<MorlocOpenExpression>()) as *mut MorlocOpenExpression;
             (*oe).kind = 2; // MLC_KIND_OSTREAM
@@ -1424,7 +1386,7 @@ unsafe fn build_expr(je: &serde_json::Value) -> Result<*mut MorlocExpression, Mo
             //
             // The JSON's "schema" field carries the value's type for
             // tooling and is intentionally ignored here.
-            let schema = c_schema("z")?;
+            let schema = c_root("z")?;
             let level = build_expr(je.get("level").unwrap_or(&serde_json::Value::Null))?;
             let value = build_expr(je.get("value").unwrap_or(&serde_json::Value::Null))?;
             let handle = build_expr(je.get("handle").unwrap_or(&serde_json::Value::Null))?;
@@ -1447,7 +1409,7 @@ unsafe fn build_expr(je: &serde_json::Value) -> Result<*mut MorlocExpression, Mo
         "append" => {
             // Mirror of open_ostream: schema in expr.schema, path in open_expr.
             let schema_str = je.get("schema").and_then(|v| v.as_str()).unwrap_or("");
-            let schema = c_schema(schema_str)?;
+            let schema = c_root(schema_str)?;
             let path = build_expr(je.get("path").unwrap_or(&serde_json::Value::Null))?;
             let oe = libc::calloc(1, std::mem::size_of::<MorlocOpenExpression>()) as *mut MorlocOpenExpression;
             (*oe).kind = 2; // MLC_KIND_OSTREAM (append always opens as OSTREAM)
@@ -1466,7 +1428,7 @@ unsafe fn build_expr(je: &serde_json::Value) -> Result<*mut MorlocExpression, Mo
             // must still be non-null because `morloc_eval_r`'s entry reads
             // `(*schema).width` to size the dest buffer. Sentinel "z" (Nil)
             // mirrors the Close handler.
-            let schema = c_schema("z")?;
+            let schema = c_root("z")?;
             let paths = build_expr(je.get("paths").unwrap_or(&serde_json::Value::Null))?;
             let dest = build_expr(je.get("dest").unwrap_or(&serde_json::Value::Null))?;
             let args_vec: Vec<*mut MorlocExpression> = vec![dest];
@@ -1486,7 +1448,7 @@ unsafe fn build_expr(je: &serde_json::Value) -> Result<*mut MorlocExpression, Mo
 
         "stdin" | "stdout" | "stderr" => {
             let schema_str = je.get("schema").and_then(|v| v.as_str()).unwrap_or("");
-            let schema = c_schema(schema_str)?;
+            let schema = c_root(schema_str)?;
             let expr = libc::calloc(1, std::mem::size_of::<MorlocExpression>()) as *mut MorlocExpression;
             (*expr).etype = match tag {
                 "stdin" => MorlocExpressionType::Stdin,
@@ -1500,7 +1462,7 @@ unsafe fn build_expr(je: &serde_json::Value) -> Result<*mut MorlocExpression, Mo
         "flush" => {
             // Mirrors `close` but lowers to MorlocExpressionType::Flush.
             // Returns Unit; sentinel "z" schema slot.
-            let schema = c_schema("z")?;
+            let schema = c_root("z")?;
             let handle = build_expr(je.get("handle").unwrap_or(&serde_json::Value::Null))?;
             let expr = libc::calloc(1, std::mem::size_of::<MorlocExpression>()) as *mut MorlocExpression;
             (*expr).etype = MorlocExpressionType::Flush;
@@ -1510,7 +1472,7 @@ unsafe fn build_expr(je: &serde_json::Value) -> Result<*mut MorlocExpression, Mo
         }
 
         "throw" => {
-            let schema = c_schema("z")?;
+            let schema = c_root("z")?;
             let msg = build_expr(je.get("msg").unwrap_or(&serde_json::Value::Null))?;
             let expr = libc::calloc(1, std::mem::size_of::<MorlocExpression>()) as *mut MorlocExpression;
             (*expr).etype = MorlocExpressionType::Throw;
@@ -1523,7 +1485,7 @@ unsafe fn build_expr(je: &serde_json::Value) -> Result<*mut MorlocExpression, Mo
             let schema_str = je.get("schema").and_then(|v| v.as_str()).ok_or_else(|| {
                 MorlocError::Other("try expression is missing its result schema".into())
             })?;
-            let schema = c_schema(schema_str)?;
+            let schema = c_root(schema_str)?;
             let body = build_expr(je.get("body").unwrap_or(&serde_json::Value::Null))?;
             let expr = libc::calloc(1, std::mem::size_of::<MorlocExpression>()) as *mut MorlocExpression;
             (*expr).etype = MorlocExpressionType::Try;
@@ -1549,7 +1511,7 @@ unsafe fn build_expr(je: &serde_json::Value) -> Result<*mut MorlocExpression, Mo
             // evaluated against its own schema width by its caller, so the
             // value arm would then trip the eval width check.
             let schema_str = je.get("schema").and_then(|v| v.as_str()).unwrap_or("");
-            let sc = c_schema(schema_str)?;
+            let sc = c_root(schema_str)?;
             (*expr).schema = sc;
             (*expr).expr.if_expr = ifx;
             Ok(expr)
@@ -1582,7 +1544,7 @@ unsafe fn build_expr(je: &serde_json::Value) -> Result<*mut MorlocExpression, Mo
             (*expr).etype = MorlocExpressionType::Cond;
             // The node's own schema, as for "if": an arm that throws has a
             // width-0 schema.
-            (*expr).schema = c_schema(schema_str)?;
+            (*expr).schema = c_root(schema_str)?;
             (*expr).expr.cond_expr = cx;
             Ok(expr)
         }
@@ -1611,7 +1573,7 @@ unsafe fn build_expr(je: &serde_json::Value) -> Result<*mut MorlocExpression, Mo
             (*chx).is_and = u8::from(is_and);
             let expr = libc::calloc(1, std::mem::size_of::<MorlocExpression>()) as *mut MorlocExpression;
             (*expr).etype = MorlocExpressionType::Chain;
-            (*expr).schema = c_schema(schema_str)?;
+            (*expr).schema = c_root(schema_str)?;
             (*expr).expr.chain_expr = chx;
             Ok(expr)
         }
@@ -1627,7 +1589,7 @@ unsafe fn build_expr(je: &serde_json::Value) -> Result<*mut MorlocExpression, Mo
             (*lx).body = body;
             let expr = libc::calloc(1, std::mem::size_of::<MorlocExpression>()) as *mut MorlocExpression;
             (*expr).etype = MorlocExpressionType::Lets;
-            (*expr).schema = c_schema(schema_str)?;
+            (*expr).schema = c_root(schema_str)?;
             (*expr).expr.lets_expr = lx;
             Ok(expr)
         }
@@ -1710,11 +1672,15 @@ unsafe fn populate_str_vec(src: &[String]) -> (*mut *mut c_char, usize) {
     (arr, n)
 }
 
-unsafe fn populate_arg(dst: *mut ManifestArg, src: &morloc_manifest::Arg) {
+unsafe fn populate_arg(dst: *mut ManifestArg, src: &morloc_manifest::Arg) -> Result<(), MorlocError> {
     use morloc_manifest::Arg;
+    (*dst).schema = match src {
+        Arg::Flag { .. } => arg_root(src)?,
+        _ if src.schema_str().is_some() => arg_root(src)?,
+        _ => ptr::null_mut(),
+    };
     match src {
         Arg::Positional {
-            schema,
             type_desc,
             metavar,
             quoted,
@@ -1723,7 +1689,6 @@ unsafe fn populate_arg(dst: *mut ManifestArg, src: &morloc_manifest::Arg) {
             ..
         } => {
             (*dst).kind = ManifestArgKind::Pos;
-            (*dst).schema = nullable_strdup(schema.as_deref());
             (*dst).type_desc = nullable_strdup(type_desc.as_deref());
             (*dst).metavar = nullable_strdup(metavar.as_deref());
             (*dst).quoted = *quoted;
@@ -1736,7 +1701,6 @@ unsafe fn populate_arg(dst: *mut ManifestArg, src: &morloc_manifest::Arg) {
             (*dst).metadata_json = c_strdup("{}");
         }
         Arg::Optional {
-            schema,
             type_desc,
             metavar,
             quoted,
@@ -1748,7 +1712,6 @@ unsafe fn populate_arg(dst: *mut ManifestArg, src: &morloc_manifest::Arg) {
             ..
         } => {
             (*dst).kind = ManifestArgKind::Opt;
-            (*dst).schema = nullable_strdup(schema.as_deref());
             (*dst).type_desc = nullable_strdup(type_desc.as_deref());
             (*dst).metavar = nullable_strdup(metavar.as_deref());
             (*dst).quoted = *quoted;
@@ -1796,7 +1759,6 @@ unsafe fn populate_arg(dst: *mut ManifestArg, src: &morloc_manifest::Arg) {
             (*dst).metadata_json = c_strdup("{}");
         }
         Arg::Group {
-            schema,
             type_desc,
             metavar,
             desc,
@@ -1806,7 +1768,6 @@ unsafe fn populate_arg(dst: *mut ManifestArg, src: &morloc_manifest::Arg) {
             ..
         } => {
             (*dst).kind = ManifestArgKind::Grp;
-            (*dst).schema = nullable_strdup(schema.as_deref());
             (*dst).type_desc = nullable_strdup(type_desc.as_deref());
             (*dst).metavar = nullable_strdup(metavar.as_deref());
             let (d, n) = populate_str_vec(desc);
@@ -1832,8 +1793,8 @@ unsafe fn populate_arg(dst: *mut ManifestArg, src: &morloc_manifest::Arg) {
                     ge_dst.key = c_strdup(&ge.key);
                     let sub_arg = libc::calloc(1, std::mem::size_of::<ManifestArg>())
                         as *mut ManifestArg;
-                    populate_arg(sub_arg, &ge.arg);
                     ge_dst.arg = sub_arg;
+                    populate_arg(sub_arg, &ge.arg)?;
                 }
             }
             let (cs, nc) = populate_constraints(constraints);
@@ -1845,14 +1806,12 @@ unsafe fn populate_arg(dst: *mut ManifestArg, src: &morloc_manifest::Arg) {
         // every other caller the argument is one value of its type's wire
         // form, which is what a positional is.
         Arg::Alt {
-            schema,
             type_desc,
             metavar,
             desc,
             ..
         } => {
             (*dst).kind = ManifestArgKind::Pos;
-            (*dst).schema = nullable_strdup(schema.as_deref());
             (*dst).type_desc = nullable_strdup(type_desc.as_deref());
             (*dst).metavar = nullable_strdup(metavar.as_deref());
             (*dst).quoted = false;
@@ -1862,10 +1821,16 @@ unsafe fn populate_arg(dst: *mut ManifestArg, src: &morloc_manifest::Arg) {
             (*dst).metadata_json = c_strdup("{}");
         }
     }
+    Ok(())
 }
 
-unsafe fn populate_return(dst: *mut ManifestReturn, src: &morloc_manifest::Return) {
-    (*dst).schema = c_strdup(&src.schema);
+/// The C mirror of an argument's root (FMT-12).
+unsafe fn arg_root(src: &morloc_manifest::Arg) -> Result<*mut CSchema, MorlocError> {
+    src.root().map(CSchema::from_root).map_err(MorlocError::Schema)
+}
+
+unsafe fn populate_return(dst: *mut ManifestReturn, src: &morloc_manifest::Return) -> Result<(), MorlocError> {
+    (*dst).schema = CSchema::from_root(src.root().map_err(MorlocError::Schema)?);
     (*dst).type_desc = c_strdup(&src.type_desc);
     let (d, n) = populate_str_vec(&src.desc);
     (*dst).desc = d;
@@ -1878,6 +1843,15 @@ unsafe fn populate_return(dst: *mut ManifestReturn, src: &morloc_manifest::Retur
         Some(m) => c_strdup(m),
         None => ptr::null_mut(),
     };
+    (*dst).writer_schema = match &src.writer_schema {
+        Some(w) => {
+            let root = src.root().map_err(MorlocError::Schema)?;
+            crate::schema::WriterSchema::parse(w, root.tree())?;
+            c_strdup(w)
+        }
+        None => ptr::null_mut(),
+    };
+    Ok(())
 }
 
 unsafe fn populate_terminal(dst: *mut ManifestTerminal, src: &morloc_manifest::Terminal) {
@@ -1931,11 +1905,11 @@ unsafe fn populate_command(dst: *mut ManifestCommand, src: &morloc_manifest::Com
             std::mem::size_of::<ManifestArg>(),
         ) as *mut ManifestArg;
         for (i, a) in src.args.iter().enumerate() {
-            populate_arg((*dst).args.add(i), a);
+            populate_arg((*dst).args.add(i), a)?;
         }
     }
 
-    populate_return(&mut (*dst).ret, &src.ret);
+    populate_return(&mut (*dst).ret, &src.ret)?;
 
     let (cs, nc) = populate_constraints(&src.constraints);
     (*dst).constraints = cs;
@@ -2181,7 +2155,7 @@ unsafe fn free_constraints(ptr: *mut ManifestConstraint, n: usize) {
 
 unsafe fn free_arg(arg: &ManifestArg) {
     if !arg.schema.is_null() {
-        libc::free(arg.schema as *mut c_void);
+        CSchema::free(arg.schema);
     }
     if !arg.type_desc.is_null() {
         libc::free(arg.type_desc as *mut c_void);
@@ -2223,7 +2197,7 @@ unsafe fn free_arg(arg: &ManifestArg) {
 
 unsafe fn free_return(ret: &ManifestReturn) {
     if !ret.schema.is_null() {
-        libc::free(ret.schema as *mut c_void);
+        CSchema::free(ret.schema);
     }
     if !ret.type_desc.is_null() {
         libc::free(ret.type_desc as *mut c_void);
@@ -2235,6 +2209,9 @@ unsafe fn free_return(ret: &ManifestReturn) {
     }
     if !ret.mime.is_null() {
         libc::free(ret.mime as *mut c_void);
+    }
+    if !ret.writer_schema.is_null() {
+        libc::free(ret.writer_schema as *mut c_void);
     }
 }
 
@@ -2364,6 +2341,11 @@ pub(crate) unsafe fn free_manifest(manifest: *mut Manifest) {
 // daemon/router code for discovery RPC. The output mirrors the morloc
 // compiler's manifest format closely (no v1 legacy field names).
 
+// A manifest's schemas are roots built at load.
+unsafe fn manifest_root<'a>(cs: *const CSchema) -> &'a std::sync::Arc<morloc_runtime_types::schema::SchemaRoot> {
+    CSchema::root(cs).unwrap_or_else(|e| morloc_runtime_types::panic::fatal(&e.to_string()))
+}
+
 pub(crate) unsafe fn manifest_to_discovery_json(manifest: *const Manifest) -> *mut c_char {
     if manifest.is_null() {
         return ptr::null_mut();
@@ -2441,9 +2423,9 @@ pub(crate) unsafe fn manifest_to_discovery_json(manifest: *const Manifest) -> *m
                 json_write_key(jb, type_key);
                 json_write_string(jb, cmd.ret.type_desc);
             }
-            if !cmd.ret.schema.is_null() {
+            if let Some(root) = (!cmd.ret.schema.is_null()).then(|| manifest_root(cmd.ret.schema)) {
                 json_write_key(jb, schema_key);
-                json_write_string(jb, cmd.ret.schema);
+                json_write_string(jb, root.c_text().as_ptr());
             }
             json_write_obj_end(jb);
         }
@@ -2473,9 +2455,9 @@ pub(crate) unsafe fn manifest_to_discovery_json(manifest: *const Manifest) -> *m
                 json_write_key(jb, type_key);
                 json_write_string(jb, arg.type_desc);
             }
-            if !arg.schema.is_null() {
+            if let Some(root) = (!arg.schema.is_null() && arg.kind != ManifestArgKind::Flag).then(|| manifest_root(arg.schema)) {
                 json_write_key(jb, schema_key);
-                json_write_string(jb, arg.schema);
+                json_write_string(jb, root.c_text().as_ptr());
             }
             if !arg.default_val.is_null() {
                 json_write_key(jb, b"default\0".as_ptr() as *const c_char);
@@ -2599,6 +2581,72 @@ mod literal_tests {
         assert!(lit("i4", Some("twelve")).is_err());
         assert!(lit("f8", None).is_err(), "a missing value became a value");
         assert!(lit("u1", Some("200")).is_ok());
+    }
+
+    // FMT-12: an expression's schema is the hint-free text of a general
+    // type; a hinted one is refused, not written.
+    #[test]
+    fn an_expression_schema_with_hints_is_refused() {
+        let _shm = crate::init_test_shm();
+        let j = serde_json::json!({"tag": "show", "schema": "<Name>s",
+            "child": {"tag": "lit", "schema": "u1", "lit_type": "u1", "value": "1"}});
+        let e = unsafe { build_expr(&j) }.err().expect("a hinted expression schema was read");
+        assert!(e.to_string().contains("<Name>s"), "{e}");
+    }
+}
+
+#[cfg(test)]
+mod root_tests {
+    use super::*;
+
+    fn manifest(args: &str, ret: &str) -> String {
+        format!(
+            r#"{{"name": "main",
+                "build": {{"path": "/tmp/x", "time": 0, "morloc_version": "{}"}},
+                "pools": [{{"lang": "py", "exec": ["python3", "pool.py"], "socket": "sock-py", "metadata": {{}}}}],
+                "commands": [{{"name": "f", "type": "remote", "mid": 1, "pool": 0, "needed_pools": [0],
+                               "args": {args}, "return": {ret}}}],
+                "groups": [], "metadata": {{}}}}"#,
+            env!("CARGO_PKG_VERSION")
+        )
+    }
+
+    // FMT-12
+    #[test]
+    fn a_manifest_gives_each_schema_a_root_writing_its_hint_free_text() {
+        let text = manifest(
+            r#"[{"kind": "pos", "key": "_1", "schema": "a<dict>m21xi41ys", "general_schema": "am21xi41ys"},
+                {"kind": "flag", "key": "v", "long": "v"}]"#,
+            r#"{"schema": "<dict>m21xi41ys", "general_schema": "m21xi41ys"}"#,
+        );
+        let c = CString::new(text).unwrap();
+        let mut err: *mut c_char = ptr::null_mut();
+        unsafe {
+            let m = parse_manifest(c.as_ptr(), &mut err);
+            assert!(!m.is_null() && err.is_null());
+            let cmd = &*(*m).commands;
+            let text_of = |s: *mut CSchema| CSchema::root(s).expect("not a root").text().to_string();
+            assert_eq!(text_of((*cmd.args).schema), "am21xi41ys");
+            assert!(CSchema::tree((*cmd.args).schema).parameters[0].hint.is_some());
+            assert_eq!(text_of((*cmd.args.add(1)).schema), "b");
+            assert_eq!(text_of(cmd.ret.schema), "m21xi41ys");
+            free_manifest(m);
+        }
+    }
+
+    // FMT-12
+    #[test]
+    fn a_manifest_schema_with_hints_and_no_hint_free_text_is_refused() {
+        let text = manifest(r#"[]"#, r#"{"schema": "<dict>m21xi41ys"}"#);
+        let c = CString::new(text).unwrap();
+        let mut err: *mut c_char = ptr::null_mut();
+        unsafe {
+            let m = parse_manifest(c.as_ptr(), &mut err);
+            assert!(m.is_null() && !err.is_null());
+            let msg = CStr::from_ptr(err).to_string_lossy().into_owned();
+            libc::free(err as *mut c_void);
+            assert!(msg.contains("<dict>m21xi41ys") && msg.contains("hints"), "{msg}");
+        }
     }
 }
 

@@ -1,0 +1,44 @@
+-- A `data` type and a record that hold each other, the record through a
+-- closure taking the `data` type, each crossing C++, Rust and Python on
+-- its own. Built from either side the cycle has another tree; the pools
+-- marshal the record once.
+module main (viaA, viaB, viaAP, viaBP)
+
+import root-cpp
+import root-py
+import root-rust
+
+data A = A [B]
+record B = B { f :: A -> Int }
+
+source Rust from "own.rs" ("size" as sizeR, "ident" as idR)
+source Cpp from "own.hpp" ("size" as sizeC, "ident" as idC)
+source Py from "own.py" ("ident" as idA)
+
+sizeR :: Int -> A -> Int
+idR :: a -> a
+sizeC :: Int -> A -> Int
+idC :: a -> a
+idA :: a -> a
+
+asB :: B -> B
+asB b = b
+
+applyA :: A -> Int
+applyA a = match a
+  | (A bs) = sum (map (\b -> (.f b) a) bs)
+
+applyB :: B -> Int
+applyB b = (.f b) (A [])
+
+viaA :: Int -> Int
+viaA k = applyA (idC (idR (idC (A [asB {f = sizeR k}, asB {f = sizeC 0}]))))
+
+viaB :: Int -> Int
+viaB k = applyB (idR (idC (idR (asB {f = sizeC k}))))
+
+viaAP :: Int -> Int
+viaAP k = applyA (idR (idA (idC (A [asB {f = sizeC k}]))))
+
+viaBP :: Int -> Int
+viaBP k = applyB (idR (idA (idC (asB {f = sizeC k}))))

@@ -42,6 +42,9 @@ module Morloc.Namespace.State
 
     -- * Package metadata
   , PackageMeta (..)
+  , WorkingTree (..)
+  , TreeReason (..)
+  , WorkspaceChoice (..)
   , MorlocDep (..)
   , mdepKey
   , defaultCppVersion
@@ -70,6 +73,7 @@ module Morloc.Namespace.State
   , GammaIndex (..)
   , ConstVal (..)
   , NumLitKind (..)
+  , PendingCtor (..)
 
     -- * Data files
   , NexusSource (..)
@@ -80,6 +84,8 @@ module Morloc.Namespace.State
     -- * System
   , SysCommand (..)
   , RebuildRecipe (..)
+  , StubState (..)
+  , StubFile (..)
   , PoolToolchain (..)
   , Script (..)
 
@@ -153,10 +159,10 @@ data WrapperFile = WrapperFile
   }
   deriving (Show, Eq)
 
--- | Where a type is declared (GEN-4): the declaring module as a path of
--- identifier components below the generated-type prefix (@["bio_seq",
--- "align"]@, or @["_local", ...]@ for a module that is not installed), and
--- the name the module declares the type under.
+-- | Where a type is declared (GEN-4): the declaring package as a path below
+-- the generated-type prefix, its library then its name (@["bio",
+-- "convert"]@, @["std", "time"]@, @["local", "main"]@), and the name the
+-- type is declared under.
 data TypeHome = TypeHome
   { typeHomePath :: [Text]
   , typeHomeName :: Text
@@ -189,8 +195,19 @@ data MorlocState = MorlocState
   -- ^ For each declared type, by its program-wide name, the module that
   -- declares it and the name it is declared under (GEN-4).
   , stateModulePackages :: Map.Map MVar Text
-  -- ^ The package each module of a package belongs to (GEN-4); a module of
-  -- no package is absent.
+  -- ^ The package each module belongs to (PKG-1, GEN-4).
+  , stateWorkingSet :: Map.Map Text WorkingTree
+  -- ^ The packages this build reads from their working trees, by key
+  -- (PKG-19).
+  , stateProgramPackage :: Text
+  -- ^ The package the program's own modules belong to (PKG-1).
+  , stateProgramVersion :: Maybe Text
+  -- ^ The version its package.yaml gives the program, if any.
+  , stateWorkspace :: Maybe Path
+  -- ^ The workspace file whose members this build reads (PKG-20).
+  , stateWorkspaceChoice :: Maybe WorkspaceChoice
+  -- ^ The workspace a command line chose; without one, $MORLOC_WORKSPACE
+  -- chooses, else the nearest file above the entry (PKG-20).
   , stateGeneratedClasses :: Map.Map Text (LR.ClassKind, TVar)
   -- ^ Each generated class (GEN-11), by its qualified name, which is also
   -- its record's concrete name: the class kind and the record.
@@ -227,6 +244,12 @@ data MorlocState = MorlocState
   -- ^ For each streaming command, the batch type it writes to standard
   -- output: @[a]@ for its @Collect a@ result (STRM-7), recorded before the
   -- result is erased to @()@.
+  , stateCompanionOf :: Map.Map EVar (EVar, CompanionRole)
+  -- ^ Each companion of a program command, by its name: the command and
+  -- what it does for it.
+  , stateActionSigs :: Map.Map (EVar, Text) (EVar, EType)
+  -- ^ Each action of a program command, by the command and its long flag:
+  -- the handler and its signature as written.
   , stateManifoldConfig :: Map Int ManifoldConfig
   , stateLogTemplate :: Maybe LogTemplate
   -- ^ Program-wide log message template from the main module's YAML
@@ -248,6 +271,8 @@ data MorlocState = MorlocState
   -- Empty (default) when no @hash-include@ is set.
   , stateSourceMap :: Map Int SrcLoc
   , stateSourceText :: Map Path Text
+  , stateSourceSites :: Map Path Int
+  -- ^ The first `source` statement naming each file
   , stateBuildConfig :: BuildConfig
   , stateLangParams :: Map Text (Map Text Text)
   -- ^ Resolved per-language build parameters, keyed lang -> key -> value,
@@ -260,6 +285,8 @@ data MorlocState = MorlocState
   , stateInstallDir :: Maybe Path
   -- ^ The build dir @<root>/<key>-build@ (where manifest.json + pools land),
   -- for both make and install. See 'stateBuildRoot' for the root.
+  , stateCompiledAt :: Maybe Text
+  -- ^ The value of every @compiled in the program: when compilation started.
   , stateBuildRoot :: Maybe Path
   -- ^ The source/install ROOT: the working directory for make, or
   -- @exe/<key>@ (a mirror of the working directory) for install. Sources
@@ -277,6 +304,9 @@ data MorlocState = MorlocState
   -- Set to @--name@ if given, else the source-file basename. @Nothing@ falls
   -- back to the outfile/module name (this is how eval reuses its @--save@ name).
   , stateWrapperSpecs :: Maybe [WrapperSpec]
+  , stateStubs :: Maybe StubState
+  -- ^ Set by @morloc stubs@ (SRC-10): missing source files are recorded
+  -- instead of refused, and each pool adds the stubs it spells
   , stateRebuild :: Maybe RebuildRecipe
     -- ^ How to repeat this build, recorded in an installed program's manifest
     -- so a reinstall that changes its sources can rebuild it
@@ -295,6 +325,9 @@ data MorlocState = MorlocState
   -- ^ Map from group name to (description lines, member export indices)
   , stateManifoldLang :: Map Int Lang
   -- ^ Map from export manifold ID to its pool language
+  , stateWireChecked :: Set.Set (Text, Either Type TypeF)
+  -- ^ The types whose wire schemas passed the FMT-13 check, each with the
+  -- language whose serializers built its tree ("" for a general type).
   , stateNativeRecEntries :: Map Int Int
   -- ^ A recursive manifold that also has a native entry point, mapped to
   -- that entry's ID. The manifold itself is the pool's serial entry: it
@@ -308,6 +341,10 @@ data MorlocState = MorlocState
   -- | The term that owns each where-bound term (both by term identity, the
   -- inner key of 'stateSignatures').
   , stateWhereOwner :: Map Int Int
+  -- | A use of a constructor name several types share (SUM-2): the index
+  -- the use was written at, and the terms it may be. A copy of the use
+  -- keeps the written index, where the choice is also recorded.
+  , stateCtorChoices :: Map Int (Int, [Int])
   -- | The clauses of each pattern match, by the name its receiver is bound
   -- to ('Morloc.Frontend.PatternCheck')
   , stateMatchSites :: Map Text MatchSite
@@ -484,6 +521,9 @@ data ModuleCommands = ModuleCommands
   , mcParseSlots :: Map.Map EVar [Int]
   -- ^ keyed by command: the arguments its parse entry saves (see
   -- 'stateParseSlots')
+  , mcActionSigs :: Map.Map (EVar, Text) (EVar, EType)
+  -- ^ keyed by command and action long flag: the handler and its signature
+  -- as written
   }
   deriving (Show)
 
@@ -879,6 +919,27 @@ mdepKey d
   | mdepLibrary d == "std" = mdepName d
   | otherwise = mdepLibrary d <> "/" <> mdepName d
 
+-- | A package's working tree in one build (PKG-19): its root, and why the
+-- build reads it.
+data WorkingTree = WorkingTree
+  { wtRoot :: !Path
+  , wtReason :: !TreeReason
+  }
+  deriving (Show, Eq)
+
+data TreeReason
+  = TreeHoldsEntry
+  | TreeMemberOf !Path
+  deriving (Show, Eq)
+
+-- | How a build chooses its workspace (PKG-20): the nearest file above the
+-- entry, none, or the file given.
+data WorkspaceChoice
+  = WorkspaceFound
+  | WorkspaceOff
+  | WorkspaceFile !Path
+  deriving (Show, Eq)
+
 data PackageMeta
   = PackageMeta
   { packageName :: !Text
@@ -949,6 +1010,9 @@ data PackageMeta
   , packageCppLibs :: Map Text [Text]
   -- | The executables of each tool-deps entry (PKG-16), checked at build.
   , packageToolBins :: Map Text [Text]
+  -- | Dependencies of the package's test suite, its module @k.test@ and
+  -- those below it (PKG-21).
+  , packageTestDeps :: Maybe PackageMeta
   }
   deriving (Show, Ord, Eq)
 
@@ -1074,6 +1138,9 @@ data Gamma = Gamma
   -- numeric-literal polymorphism in argument positions like
   -- @fold (+) 0 (xs :: Vector n Int8)@.
   , gammaPendingNumLits :: [(Int, TVar, NumLitKind)]
+  -- | What a use of a constructor name several types share (SUM-2) leaves
+  -- until the type it needs is known, newest first.
+  , gammaPendingCtors :: [PendingCtor]
   -- | Reverse index of receiver existentials that carry positional
   -- (tuple) field-slot constraints through a solved structural alias
   -- (a @_pattern_@ getter or @set_slot_@ setter). Populated at the
@@ -1126,6 +1193,16 @@ data ConstVal
 -- from float-like literals (with decimal point, default @Real@). Used by
 -- @gammaPendingNumLits@ so that an unresolved existential gets the
 -- right default at end-of-typecheck.
+-- | A use of a shared constructor name (SUM-2) waiting for its type: a
+-- reference, typed as the existential; a pattern's tag test on a subject
+-- of the type, with the types the name may denote; or a pattern's read of
+-- a field, typed as the last type.
+data PendingCtor
+  = PendingChoice Int TypeU
+  | PendingTag Int [TVar] TypeU Text
+  | PendingField Int TypeU Text Int TypeU
+  deriving (Show)
+
 data NumLitKind
   = IntDefault
   | RealDefault
@@ -1151,6 +1228,34 @@ data RebuildRecipe = RebuildRecipe
   { rebuildCwd :: FilePath
   , rebuildArgs :: [String]
   , rebuildLangParamsEnv :: Maybe String
+  }
+  deriving (Show, Eq)
+
+-- | What @morloc stubs@ gathers while the program is emitted (SRC-10).
+data StubState = StubState
+  { stubMissing :: Set.Set Path
+  -- ^ source files a build would require that do not exist
+  , stubFiles :: Map Path StubFile
+  -- ^ the stub written for each missing file, by its path as sourced
+  , stubNotes :: [Text]
+  -- ^ sources left without a stub, each with the reason
+  , stubForce :: Maybe Path
+  -- ^ a source file, by its canonical path, stubbed even though it exists
+  , stubForceAll :: Bool
+  -- ^ stub every source file the build requires below 'stubRoots' or a
+  -- working tree, whether or not it exists
+  , stubRoots :: [Path]
+  -- ^ canonical directories whose source files may be stubbed
+  }
+  deriving (Show, Eq)
+
+instance Defaultable StubState where
+  defaultValue = StubState Set.empty Map.empty [] Nothing False []
+
+-- | A stub file: its language and its declarations, in order.
+data StubFile = StubFile
+  { stubLang :: Lang
+  , stubText :: Text
   }
   deriving (Show, Eq)
 
@@ -1203,6 +1308,11 @@ instance Defaultable MorlocState where
       , stateGeneratedClasses = Map.empty
       , stateGeneratedData = Map.empty
       , stateModulePackages = Map.empty
+      , stateWorkingSet = Map.empty
+      , stateProgramPackage = "local/main"
+      , stateProgramVersion = Nothing
+      , stateWorkspace = Nothing
+      , stateWorkspaceChoice = Nothing
       , stateExportTypes = Map.empty
       , stateSources = GMap Map.empty Map.empty
       , stateAnnotations = Map.empty
@@ -1211,6 +1321,8 @@ instance Defaultable MorlocState where
       , stateName = Map.empty
       , stateTermDocs = Map.empty
       , stateStreamElems = Map.empty
+      , stateCompanionOf = Map.empty
+      , stateActionSigs = Map.empty
       , stateModuleCommands = Map.empty
       , stateParseSlots = Map.empty
       , stateReplayPlans = Map.empty
@@ -1222,25 +1334,30 @@ instance Defaultable MorlocState where
       , stateHashIncludePaths = []
       , stateSourceMap = Map.empty
       , stateSourceText = Map.empty
+      , stateSourceSites = Map.empty
       , stateBuildConfig = defaultValue
       , stateLangParams = Map.empty
       , stateModuleName = Nothing
       , stateInstall = False
       , stateInstallForce = False
       , stateInstallDir = Nothing
+      , stateCompiledAt = Nothing
       , stateBuildRoot = Nothing
       , stateStagingDir = Nothing
       , stateProgramKey = Nothing
       , stateWrapperSpecs = Nothing
+      , stateStubs = Nothing
       , stateRebuild = Nothing
       , stateBuildParentDir = Nothing
       , stateEffects = Map.empty
       , stateLangRegistry = LR.emptyRegistry
       , stateExportGroups = Map.empty
       , stateManifoldLang = Map.empty
+      , stateWireChecked = Set.empty
       , stateNativeRecEntries = Map.empty
       , stateRecursionTargets = Map.empty
       , stateWhereOwner = Map.empty
+      , stateCtorChoices = Map.empty
       , stateMatchSites = Map.empty
       , stateConstantOrigin = Map.empty
       , stateHoldCache = Map.empty
@@ -1318,6 +1435,7 @@ instance Defaultable PackageMeta where
       , packageDepImports = Map.empty
       , packageCppLibs = Map.empty
       , packageToolBins = Map.empty
+      , packageTestDeps = Nothing
       }
 
 instance Defaultable ExposeSet where
@@ -1326,14 +1444,17 @@ instance Defaultable ExposeSet where
 instance FromJSON Config where
   parseJSON =
     Aeson.withObject "object" $ \o -> do
+      forM_ ["source", "state"] $ \k ->
+        when (AKM.member (AK.fromText k) o) . fail $
+          "config key `" <> T.unpack k <> "` is not read: the module plane and state are under $MORLOC_STATE, else under home"
+      LR.onlyKeys "the config file" ["home", "tmpdir", "build-config", "lang_overrides"] o
       home' <- o .:? "home" .!= "~/.local/share/morloc"
-      source' <- o .:? "source" .!= "~/.local/share/morloc/src/morloc"
-      tmpdir' <- o .:? "tmpdir" .!= "~/.local/share/morloc/tmp"
-      buildConfig' <- o .:? "build-config" .!= "~/.local/share/morloc/build-config.yaml"
+      tmpdir' <- o .:? "tmpdir" .!= (home' <> "/tmp")
+      buildConfig' <- o .:? "build-config" .!= (home' <> "/.build-config.yaml")
       overrides <- o .:? "lang_overrides" .!= Map.empty
       -- configState defaults to home' here; the post-load resolver in
       -- Morloc.Config applies $MORLOC_STATE and re-derives configLibrary from it.
-      return $ Config home' home' source' tmpdir' buildConfig' overrides
+      return $ Config home' home' (home' <> "/src/morloc/plane") tmpdir' buildConfig' overrides
 
 instance FromJSON PackageMeta where
   parseJSON = Aeson.withObject "object" $ \o -> do
@@ -1345,6 +1466,18 @@ instance FromJSON PackageMeta where
           \(its link names under `libs`), a program under tool-deps, and a library the \
           \environment does not provide (a system or setup-built one) in cxx-flags"
       Nothing -> return ()
+    when (AKM.member "morloc-dependencies" o) $
+      fail "package.yaml key `morloc-dependencies` was renamed `morloc-deps`"
+    LR.onlyKeys "package.yaml" packageKeys o
+    forM_ [("py-deps", regKeys), ("r-deps", regKeys), ("rust-deps", rustKeys)] $ \(grp, known) -> do
+      entries <- o .:? AK.fromText grp .!= (Map.empty :: Map Text Aeson.Value)
+      forM_ (Map.toList entries) $ \(name, v) -> case v of
+        Aeson.Object d -> LR.onlyKeys ("the " <> T.unpack grp <> " entry " <> T.unpack name) known d
+        _ -> return ()
+    localEntries <- o .:? "local-deps" .!= (Map.empty :: Map Text (Map Text Aeson.Value))
+    forM_ (concatMap Map.toList (Map.elems localEntries)) $ \(name, v) -> case v of
+      Aeson.Object d -> LR.onlyKeys ("the local-deps entry " <> T.unpack name) ["path", "editable"] d
+      _ -> return ()
     cppEntries <- o .:? "cpp-deps" .!= Map.empty
     toolEntries <- o .:? "tool-deps" .!= Map.empty
     cppLibs <- Map.traverseWithKey (entryList "cpp-deps" cppKeys "libs" validLib) cppEntries
@@ -1379,7 +1512,21 @@ instance FromJSON PackageMeta where
       <*> parseDepImports o
       <*> pure (Map.filter (not . null) cppLibs)
       <*> pure (Map.filter (not . null) toolBins)
+      <*> (o .:? "test-deps" >>= traverse testDeps)
     where
+      packageKeys =
+        [ "name", "library", "version", "homepage", "synopsis", "description", "category", "license"
+        , "author", "maintainer", "github", "bug-reports", "cpp-version", "cxx-flags", "rust-deps"
+        , "py-deps", "r-deps", "cpp-deps", "tool-deps", "local-deps", "lang-versions", "include"
+        , "morloc-version", "morloc-deps", "setup", "expose", "test-deps"
+        ]
+      testDeps v = case v of
+        Aeson.Object d -> do
+          LR.onlyKeys "test-deps" ["morloc-deps", "py-deps", "r-deps", "cpp-deps", "rust-deps", "tool-deps"] d
+          Aeson.parseJSON v
+        _ -> fail "test-deps is a mapping of dependency groups"
+      regKeys = ["version", "source", "channel"]
+      rustKeys = ["version", "source", "channel", "namespace"]
       cppKeys = ["version", "source", "channel", "namespace", "import", "libs"]
       toolKeys = ["version", "source", "channel", "bin"]
       -- The list under `listKey` of one entry (PKG-12, PKG-16), refusing a key
@@ -1444,6 +1591,7 @@ instance FromJSON PackageMeta where
       importList (Aeson.String i) = return [i]
       importList x = Aeson.parseJSON x
       parseMorlocDep = Aeson.withObject "morloc-dependency" $ \od -> do
+        LR.onlyKeys "a morloc-deps entry" ["name", "library", "source", "git-hash"] od
         name <- od Aeson..: "name"
         library <- od Aeson..:? "library"
         source <- od Aeson..:? "source"
@@ -1451,6 +1599,11 @@ instance FromJSON PackageMeta where
         case (library, source) of
           (Nothing, Just _) ->
             fail $ "morloc-deps entry '" <> T.unpack name <> "' gives a source but no library"
+          (Just "local", _) ->
+            fail $
+              "morloc-deps entry '" <> T.unpack name
+                <> "' names the library local, which nothing can fetch; import local/"
+                <> T.unpack name <> " needs no entry"
           _ -> return (MorlocDep name (fromMaybe "std" library) source hash)
       -- A git-hash must be a quoted string. An unquoted, all-numeric hash is
       -- read by YAML as a number; coercing it back to text would silently drop
@@ -1466,7 +1619,8 @@ instance FromJSON PackageMeta where
         mapM parseMorlocDep deps
 
 instance FromJSON ExposeSet where
-  parseJSON = Aeson.withObject "expose" $ \o ->
+  parseJSON = Aeson.withObject "expose" $ \o -> do
+    LR.onlyKeys "expose" ["cpp", "py", "r"] o
     ExposeSet
       <$> o .:? "cpp" .!= []
       <*> o .:? "py"  .!= []

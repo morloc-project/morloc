@@ -1,0 +1,6 @@
+module deep (top)
+
+import .a (av)
+
+top :: Int
+top = av

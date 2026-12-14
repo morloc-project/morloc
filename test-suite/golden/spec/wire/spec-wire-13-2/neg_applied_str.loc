@@ -1,0 +1,9 @@
+--' A build error: `@encoding` through an applied alias reaching a string list
+module main (f)
+import root-py
+source Py from "same.py" ("same" as f)
+--' A list as base64
+--' @encoding base64
+type Bs a = [a]
+--' Return strings
+f :: [Str] -> Bs Str

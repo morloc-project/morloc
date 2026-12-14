@@ -1,0 +1,24 @@
+-- Spec IFACE-25: the input schema MCP and --json-help advertise admits
+-- what the reader takes. A sized integer carries its bounds, a `Vector n`
+-- its length, and a byte list both of its JSON forms (WIRE-12); a result's
+-- schema is the one form the writer writes.
+module main (small, fixed, bytes, fixedBytes)
+
+import root-py
+import vector-py
+
+--' Return a byte-sized integer
+small :: U8 -> I16 -> U8
+small x _ = x
+
+--' Return a fixed-length list
+fixed :: Vector 3 Int -> Vector 3 Int
+fixed x = x
+
+--' Return bytes
+bytes :: [U8] -> [U8]
+bytes x = x
+
+--' Return four bytes
+fixedBytes :: Vector 4 U8 -> Vector 4 U8
+fixedBytes x = x

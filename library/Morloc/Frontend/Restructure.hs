@@ -21,6 +21,7 @@ module Morloc.Frontend.Restructure (restructure) where
 import Morloc.Data.Zip (indexed, zipPrefix, zipSame, zipWithPrefix, zipWithSame)
 import qualified Control.Monad.State.Strict as St
 import qualified Data.Graph as Graph
+import qualified Data.List as List
 import Data.Set (Set)
 import qualified Data.Set as Set
 import Data.Text (Text)
@@ -39,6 +40,7 @@ import qualified Morloc.TypeEval as TE
 import Morloc.Frontend.Rename (renameLocals)
 import Morloc.Frontend.TerminalActions (synthesizeTerminalActions)
 import Morloc.Frontend.TypeNames (isReservedTypeName, resolveTypeNames)
+import Morloc.Frontend.Composition (expandInclusions, includedHead)
 import Morloc.Typecheck.Internal (expandStructuralAliases, expandTransparentAliases, isSubtypeOf2, mapTypeUChildren, unlabelU, headerLabels, structuralAliasHead, structuralAliasesIn, traverseTypeUChildren, typeUChildren, typeUToNatExpr, natPositions, natPositionExpr)
 import qualified Morloc.Typecheck.NatDecide as ND
 import qualified Morloc.Typecheck.NatSolver as NS
@@ -60,6 +62,7 @@ restructure s = do
     >>= handleBinops -- resolve binary operators
     >>= DAG.mapNodeM shortCircuitForms -- `&&` and `||` become conditionals
     >>= resolveTypeNames -- every type name to the declaration it denotes
+    >>= expandInclusions -- `..T` in a `data` declaration (COMP-1)
     >>= checkForSelfRecursion -- bare self-recursion is rejected; guarded forms pass
     >>= checkMutualRecursion -- typedef cycles no `data` cuts are rejected
     >>= inferAliasParamKinds
@@ -189,7 +192,7 @@ expandStructuralTypes :: DAG MVar e ExprI -> MorlocMonad (DAG MVar e ExprI)
 expandStructuralTypes d = do
   scope <- MM.getGeneralScope
   let expandEntry (ps, body, doc, terminal, kind) =
-        (map (fmap (expandStructuralAliases scope)) ps, expandStructuralAliases scope body, doc, terminal, kind)
+        (map (fmap (expandStructuralAliases scope)) ps, expandStructuralAliases scope body, fieldEncodings scope body doc, terminal, kind)
   MM.modify' $ \st -> st
     { stateGeneralTypedefs = Map.map (map expandEntry) (stateGeneralTypedefs st)
     , stateConcreteTypedefs = Map.map (Map.map (map expandEntry)) (stateConcreteTypedefs st)
@@ -253,10 +256,24 @@ expandStructuralTypes d = do
     -- the docstrings of the alias chain at a position, nearest first
     position :: Scope -> TypeU -> ArgDocVars -> ArgDocVars
     -- A media type is checked where it is declared and read from the type
-    -- later; one carried into a signature's docs would read as written there.
+    -- later; one carried into a signature's docs would read as written
+    -- there. An encoding is carried, since the expansion leaves no name to
+    -- read it from.
     position sc t dv = case structuralAliasHead sc t of
       Just _ -> (foldl inheritArgDocVars dv (chainDocs sc (Map.size sc) t)) { docMime = docMime dv }
       Nothing -> dv
+
+    -- WIRE-13: a field's encoding may come from an alias the expansion
+    -- removes, so it is carried onto the field's own docs first.
+    fieldEncodings :: Scope -> TypeU -> ArgDoc -> ArgDoc
+    fieldEncodings sc (NamU _ _ _ entries) (ArgDocRec r fs) =
+      ArgDocRec r [(k, carry (lookup k entries) d) | (k, d) <- fs]
+      where
+        carry (Just t) d
+          | Just _ <- structuralAliasHead sc t =
+              d { docEncoding = docEncoding d <|> listToMaybe (mapMaybe docEncoding (chainDocs sc (Map.size sc) t)) }
+        carry _ d = d
+    fieldEncodings _ _ doc = doc
 
     chainDocs sc n t = case TE.headName t of
       Just v
@@ -500,6 +517,29 @@ checkMutualRecursion d = do
   mapM_ (rejectGrowing defs aliases) sccs
   return d
   where
+    -- Whether following one self-reference, on its own, reaches ever
+    -- larger instances (@T [a] b@ in @T a b@, not @T b a@).
+    growsAlone :: [TVar] -> [TypeU] -> Bool
+    growsAlone ps as0 = go Set.empty (map VarU ps)
+      where
+        go seen xs
+          | Set.member xs seen = False
+          | Set.size seen >= 256 || sum (map typeSize xs) > 256 = True
+          | otherwise = go (Set.insert xs seen) (map (TE.parsubAll (zipSame ps xs)) as0)
+        typeSize t = 1 + sum (map typeSize (typeUChildren t)) :: Int
+
+    -- Unfold the given aliases throughout a type, at most @n@ deep.
+    unfoldWith :: Map TVar ([TVar], TypeU) -> Int -> TypeU -> TypeU
+    unfoldWith _ 0 t = t
+    unfoldWith as n t = case TE.flattenApp t of
+      AppU (VarU h) args
+        | Just (params, b) <- Map.lookup h as
+        , length params == length args ->
+            unfoldWith as (n - 1) (TE.parsubAll (zipSame params (map (unfoldWith as n) args)) b)
+      VarU h
+        | Just ([], b) <- Map.lookup h as -> unfoldWith as (n - 1) b
+      t' -> mapTypeUChildren (unfoldWith as n) t'
+
     -- A cycle of type definitions whose instances keep growing as they are
     -- followed (`Nest [a]` in `record Nest a`) has no finite expansion, and
     -- its values no finite wire form.
@@ -510,12 +550,21 @@ checkMutualRecursion d = do
       MorlocMonad ()
     rejectGrowing defs aliases (Graph.CyclicSCC xs) =
       let general = [(i, v) | (i, Nothing, v, _) <- xs]
-          members = Map.fromList [(v, d) | (i, v) <- general, Just d <- [Map.lookup i defs]]
-       in case [(i, v, t) | (i, v) <- take 1 general, Just t <- [TE.growingInstance members (Map.withoutKeys aliases (Map.keysSet members)) v]] of
-            (i, v, t) : _ ->
-              MM.throwSourcedError i $
-                "The type" <+> squotes (pretty v) <+> "reaches" <+> squotes (pretty t)
-                  <> ", a larger instance at every nesting, so its values have no finite wire form."
+          members = Map.fromList [(v, def) | (i, v) <- general, Just def <- [Map.lookup i defs]]
+          others = Map.withoutKeys aliases (Map.keysSet members)
+       in case [(i, v, t) | (i, v) <- take 1 general, Just t <- [TE.growingInstance members others v]] of
+            (i, v, _) : _ ->
+              MM.throwSourcedError i $ case Map.lookup v members of
+                Just (ps, body)
+                  | (args : _) <- [as | (w, as) <- typeApplications (unfoldWith others 64 body), w == v, length as == length ps, growsAlone ps as] ->
+                      "The type" <+> squotes (pretty v) <+> "refers to itself as"
+                        <+> squotes (pretty (AppU (VarU v) args))
+                        <> ", a larger instance at every nesting, so its values have no finite wire form."
+                        <+> "A recursive type must refer to itself at its own parameters"
+                        <+> parens (hsep (map pretty ps)) <> ", in any order."
+                _ ->
+                  "The type" <+> squotes (pretty v) <+> "reaches a larger instance at every nesting,"
+                    <+> "so its values have no finite wire form."
             [] -> return ()
     rejectGrowing _ _ _ = return ()
 
@@ -586,8 +635,9 @@ resolveImports d0 =
     -- Collect all exported terms from a module (including those imported
     -- without qualification. Then update the ExpE term
     resolveExports :: MVar -> ExprI -> [(MVar, Import, ExprI)] -> MorlocMonad ExprI
-    resolveExports m e children = do
-      let allLocalSymbols = findSymbols e -- Set Symbol
+    resolveExports m e0 children = do
+      let e = inclusionNames e0 children
+          allLocalSymbols = findSymbols e -- Set Symbol
           export = AST.findExport e -- Export
       allImportedSymbols <-
         Set.unions <$> mapM (\(_, imp', expr') -> filterImports m imp' (AST.findExport expr')) children
@@ -596,7 +646,12 @@ resolveImports d0 =
 
       case export of
         ExportAll -> do
-          exports <- mapM (addIndex e) (Set.toList allSymbols) |>> Set.fromList
+          -- a constructor goes with its type, not as a command of its own;
+          -- one imported by name, without its type, goes as a term (MOD-3)
+          let withType = Set.fromList [c | CtorSymbol _ c <- Set.toList allSymbols]
+              ownTerm (TermSymbol c) = not (Set.member c withType)
+              ownTerm _ = True
+          exports <- mapM (addIndex e) (filter ownTerm (Set.toList allSymbols)) |>> Set.fromList
           return $ AST.setExport (ExportMany exports []) e
         (ExportMany ungroupedExports groups) ->
           let allExplicit = Set.unions (ungroupedExports : [exportGroupMembers g | g <- groups])
@@ -619,21 +674,73 @@ resolveImports d0 =
                       <+> "does not export the following terms or types:"
                       <+> list (map pretty (Set.toList missing))
 
+    -- The names of the constructors each inclusion brings (COMP-1), so that
+    -- they follow the including type through exports and imports. An
+    -- imported type's are those its exporter carries with it; a local one's
+    -- are read from its declaration, which may itself include others.
+    -- Anything not found here is reported when the inclusion is expanded.
+    inclusionNames :: ExprI -> [(MVar, Import, ExprI)] -> ExprI
+    inclusionNames (ExprI i (ModE mv es)) children = ExprI i (ModE mv (map fill es))
+      where
+        imported :: Map TVar [Text]
+        imported = Map.fromList
+          [ (alias, [ctorWrittenName c | (_, CtorSymbol t c) <- Set.toList allExps, t == orig])
+          | (_, imp, childX) <- children
+          , ExportMany exps gs <- [AST.findExport childX]
+          , let allExps = Set.unions (exps : [exportGroupMembers g | g <- gs])
+          , Right arrivals <- [importArrivals imp (ExportMany exps gs)]
+          , (AliasedType orig alias, _) <- arrivals
+          ]
+
+        local :: Map TVar [DataPart]
+        local = Map.fromList
+          [ (v, parts)
+          | ExprI _ (TypE (ExprTypeE Nothing v _ body _ TypedefEnum)) <- es
+          , Just parts <- [bodyParts body]
+          ]
+
+        bodyParts body = case decodeParts body of
+          Just ps -> Just ps
+          Nothing -> map (\(n, args) -> PartCtor n args) <$> dataBodyCtors body
+
+        -- a cycle of local inclusions stops at the depth of the module
+        namesOf :: Int -> TVar -> Maybe [Text]
+        namesOf depth v
+          | depth > Map.size local = Nothing
+          | Just parts <- Map.lookup v local = Just (concatMap (partNames depth) parts)
+          | otherwise = Map.lookup v imported
+
+        partNames _ (PartCtor n _) = [n]
+        partNames _ (PartSymbol n _) = [n]
+        partNames depth (PartInclude t hidden _) =
+          filter (`notElem` hidden) (fromMaybe [] (includedHead t >>= namesOf (depth + 1)))
+
+        fill (ExprI j (TypE (ExprTypeE Nothing v ps body doc TypedefEnum)))
+          | Just parts <- decodeParts body =
+              let named (PartInclude t hidden _) = PartInclude t hidden (partNames 0 (PartInclude t hidden []))
+                  named p = p
+               in ExprI j (TypE (ExprTypeE Nothing v ps (encodeParts (map named parts)) doc TypedefEnum))
+        fill x = x
+    inclusionNames x _ = x
+
     -- An UPPER name in an export list parses as a type. Reclassify it as a
     -- class when a class of that name is in scope, or as a term when only a
     -- term of that name is -- which is how a `data` constructor is named
     -- explicitly, since constructors are the one kind of term spelled
     -- uppercase.
     resolveExplicitSymbols :: Set Symbol -> Set (Int, Symbol) -> Set (Int, Symbol)
-    resolveExplicitSymbols ss sis = Set.map f sis
+    resolveExplicitSymbols ss sis = Set.fromList (concatMap f (Set.toList sis))
       where
-        f :: (Int, Symbol) -> (Int, Symbol)
+        f :: (Int, Symbol) -> [(Int, Symbol)]
         f (i, TypeSymbol (TV x))
-          | (ClassSymbol (ClassName x)) `Set.member` ss = (i, ClassSymbol (ClassName x))
+          | (ClassSymbol (ClassName x)) `Set.member` ss = [(i, ClassSymbol (ClassName x))]
           | not (TypeSymbol (TV x) `Set.member` ss)
-          , TermSymbol (EV x) `Set.member` ss = (i, TermSymbol (EV x))
-          | otherwise = (i, TypeSymbol (TV x))
-        f x = x
+          , TermSymbol (EV x) `Set.member` ss = [(i, TermSymbol (EV x))]
+          | not (TypeSymbol (TV x) `Set.member` ss)
+          , ctors@(_ : _) <- [c | TermSymbol c <- Set.toList ss, isCtorTermName c, ctorUserName c == EV x] =
+              [(i, TermSymbol c) | c <- ctors]
+          | otherwise = [(i, TypeSymbol (TV x))]
+        f x = [x]
 
     -- A `data` type carries its constructors: exporting the type exports
     -- the association, which is what an importer turns into the constructor
@@ -703,16 +810,17 @@ resolveImports d0 =
         hidden = map unSymbol (importExclude imp)
         hiddenSet = Set.fromList hidden
         hiddenTypes = Set.fromList [t | (_, TypeSymbol t@(TV n)) <- Set.toList allExps, Set.member n hiddenSet]
-        hiddenCtor t c = Set.member t hiddenTypes || Set.member (ctorBaseName c) hiddenSet
+        hiddenCtor t c = Set.member t hiddenTypes || Set.member (ctorWrittenName c) hiddenSet
         hiddenCtorNames = Set.fromList [ctorBaseName c | (_, CtorSymbol t c) <- Set.toList allExps, hiddenCtor t c]
         exportedNames = Set.fromList (map (exportedName . snd) (Set.toList allExps))
 
-        exportedName (CtorSymbol _ c) = ctorBaseName c
+        exportedName (CtorSymbol _ c) = ctorWrittenName c
+        exportedName (TermSymbol c) = termWrittenName c
         exportedName sym = unSymbol sym
 
         keep (TypeSymbol (TV n)) = not (Set.member n hiddenSet)
         keep (ClassSymbol (ClassName n)) = not (Set.member n hiddenSet)
-        keep (TermSymbol (EV n)) = not (Set.member n hiddenSet || Set.member n hiddenCtorNames)
+        keep (TermSymbol c@(EV n)) = not (Set.member (termWrittenName c) hiddenSet || Set.member n hiddenCtorNames)
         keep (CtorSymbol t c) = not (hiddenCtor t c)
 
         everything :: Symbol -> [(AliasedSymbol, [Symbol])]
@@ -731,14 +839,14 @@ resolveImports d0 =
         -- An UPPER item names a type, else a class, else a constructor.
         selectItem :: AliasedSymbol -> Either Text [(AliasedSymbol, [Symbol])]
         selectItem (AliasedTerm (EV name) alias) = case Map.lookup name termExps of
-          Just orig -> Right [(AliasedTerm orig alias, [TermSymbol alias])]
+          Just origs -> Right [(AliasedTerm orig alias', [TermSymbol alias']) | orig <- origs, let alias' = keyedAs orig alias]
           Nothing -> Left name
         selectItem (AliasedType (TV name) alias) = case Map.lookup name typeExps of
           Just (TypeSymbol t) ->
             Right ((AliasedType (TV name) alias, [TypeSymbol alias]) : [carried alias c | c <- ctorsOf allExps t])
           Just (ClassSymbol cls) -> Right [(AliasedClass cls cls, [ClassSymbol cls])]
           _ -> case Map.lookup name termExps of
-            Just orig -> Right [(AliasedTerm orig (EV (unTVar alias)), [TermSymbol (EV (unTVar alias))])]
+            Just origs -> Right [(AliasedTerm orig alias', [TermSymbol alias']) | orig <- origs, let alias' = keyedAs orig (EV (unTVar alias))]
             Nothing -> Left name
         selectItem (AliasedClass (ClassName name) _) = case Map.lookup name typeExps of
           Just (ClassSymbol cls) -> Right [(AliasedClass cls cls, [ClassSymbol cls])]
@@ -759,11 +867,11 @@ resolveImports d0 =
     -- entry maps the name an importer writes to the spelling the exporter
     -- knows the term by, which differ for a constructor the exporter itself
     -- imported under a namespace.
-    exportMapsOf :: Set (Int, Symbol) -> (Map Text EVar, Map Text Symbol)
+    exportMapsOf :: Set (Int, Symbol) -> (Map Text [EVar], Map Text Symbol)
     exportMapsOf exps =
-      ( Map.fromList $
-          [(ctorBaseName c, c) | (_, CtorSymbol _ c) <- Set.toList exps]
-            ++ [(unEVar c, c) | (_, TermSymbol c) <- Set.toList exps]
+      ( Map.map List.nub . Map.fromListWith (flip (++)) $
+          [(ctorWrittenName c, [c]) | (_, CtorSymbol _ c) <- Set.toList exps]
+            ++ [(termWrittenName c, [c]) | (_, TermSymbol c) <- Set.toList exps]
       , Map.fromList $
           [(unSymbol s, s) | (_, s@(TypeSymbol _)) <- Set.toList exps]
             ++ [(unSymbol s, s) | (_, s@(ClassSymbol _)) <- Set.toList exps]
@@ -779,6 +887,22 @@ resolveImports d0 =
     -- importer's own to add.
     ctorBaseName :: EVar -> Text
     ctorBaseName (EV c) = snd (T.breakOnEnd "." c)
+
+    -- The name a user writes for a constructor in an import list.
+    ctorWrittenName :: EVar -> Text
+    ctorWrittenName = unEVar . ctorUserName . EV . ctorBaseName
+
+    -- The name a user writes for an exported term.
+    termWrittenName :: EVar -> Text
+    termWrittenName c
+      | isCtorTermName c = ctorWrittenName c
+      | otherwise = unEVar c
+
+    -- A constructor imported under another name keeps its type key.
+    keyedAs :: EVar -> EVar -> EVar
+    keyedAs orig@(EV o) (EV a)
+      | isCtorTermName orig = EV (a <> T.dropWhile (/= '%') o)
+      | otherwise = EV a
 
     filterImports ::
       MVar ->
@@ -856,8 +980,16 @@ resolveImports d0 =
     -- so they can follow the type through an export or import list. The
     -- constructor terms themselves come from the signatures and bindings
     -- the declaration desugared into.
-    findSymbols (ExprI _ (TypE (ExprTypeE Nothing v _ body _ TypedefEnum))) =
-      Set.fromList $ TypeSymbol v : [CtorSymbol v (EV c) | Just cs <- [dataBodyCtors body], (c, _) <- cs]
+    findSymbols (ExprI _ (TypE (ExprTypeE Nothing v _ body _ TypedefEnum)))
+      | Just parts <- decodeParts body =
+          Set.fromList $
+            TypeSymbol v : concat [[CtorSymbol v (ctorTermName v c), TermSymbol (ctorTermName v c)] | c <- concatMap partNames parts]
+      | otherwise =
+          Set.fromList $ TypeSymbol v : [CtorSymbol v (ctorTermName v c) | Just cs <- [dataBodyCtors body], (c, _) <- cs]
+      where
+        partNames (PartCtor n _) = [n]
+        partNames (PartSymbol n _) = [n]
+        partNames (PartInclude _ _ ns) = ns
     -- a language form of a type declared elsewhere declares nothing new
     findSymbols (ExprI _ (TypE (ExprTypeE (Just _) (TV v) _ _ _ _))) | T.isInfixOf "." v = Set.empty
     findSymbols (ExprI _ (TypE (ExprTypeE _ v _ _ _ _))) = Set.singleton $ TypeSymbol v
@@ -1168,23 +1300,29 @@ hoistEvals = DAG.mapNodeM hoistNode
     hoistIn (ExprI i (AnnE subject ty)) = do
       subject' <- hoistBoundary subject
       return (ExprI i (AnnE subject' ty), [])
-    -- LetE is a self-boundary. Desugar rejects any hoistable bang in a
-    -- binding RHS (see 'rejectHoistableBangInLetRhs'), so hoists from
-    -- binding RHSs are always empty here -- we still recurse through
-    -- them so a bang inside a nested boundary (lambda body, nested do,
-    -- guard branch, ann subject, nested let) gets rewritten. Body
-    -- hoists become fresh bindings appended after all original ones,
-    -- and the whole let wraps in a DoBlockE so 'collectDoEffects'
-    -- sees the effect firing point.
+    -- Desugar rejects a hoistable bang in the RHS of an expression let the
+    -- user wrote (see 'rejectHoistableBangInLetRhs'), and a do-block let is
+    -- handled by 'hoistDoChain'. A let Desugar builds itself binds a match
+    -- scrutinee or a group subject, whose bang binds at the enclosing
+    -- statement (EFF-7). Such a let has one binding, so its hoists cannot
+    -- read a name the let binds. The body is a self-boundary:
+    -- its hoists become fresh bindings after the original ones, and the
+    -- whole let wraps in a DoBlockE so 'collectDoEffects' sees the effect
+    -- firing point.
     hoistIn (ExprI i (LetE binds body)) = do
-      binds' <- mapM (\(v, e) -> do (e', _) <- hoistIn e; return (v, e')) binds
+      hoisted <- mapM (\(v, e) -> do (e', bs) <- hoistIn e; return ((v, e'), bs)) binds
+      let binds' = map fst hoisted
+      rhsHoists <- case map snd hoisted of
+        [] -> return []
+        (bs : rest) | all null rest -> return bs
+        _ -> MM.throwCompilerBugAt i "a '!' hoists out of a later binding of a let"
       (body', bodyHoists) <- hoistIn body
       let letE = ExprI i (LetE (binds' ++ bodyHoists) body')
       if null bodyHoists
-        then return (letE, [])
+        then return (letE, rhsHoists)
         else do
           blockI <- newIndex i
-          return (ExprI blockI (DoBlockE letE), [])
+          return (ExprI blockI (DoBlockE letE), rhsHoists)
     hoistIn (ExprI i (AppE f args)) = do
       (f', bs_f) <- hoistIn f
       (args', bs_args) <- mapAndCollect hoistIn args
@@ -1228,28 +1366,22 @@ hoistEvals = DAG.mapNodeM hoistNode
     -- CstDoBind/CstDoBare RHS is left in place; only its inner is walked.
     hoistDoChain :: ExprI -> MorlocMonad ExprI
     hoistDoChain (ExprI i (LetE binds rest)) = do
-      (binds', hoists) <- collectBindHoists binds
+      hoisted <- mapM (\(v, rhs) -> do (rhs', bs) <- hoistRhsOfDoBind rhs; return ((v, rhs'), bs)) binds
       rest' <- hoistDoChain rest
-      let letE = ExprI i (LetE binds' rest')
-      foldrM (nestLet i) letE hoists
+      case hoisted of
+        ((_, firstHoists) : later)
+          | all (null . snd) later ->
+              foldrM (nestLet i) (ExprI i (LetE (map fst hoisted) rest')) firstHoists
+        _ ->
+          foldrM
+            (\(k, (bind, bs)) acc -> do
+               letI <- if k == 0 then return i else newIndex i
+               foldrM (nestLet i) (ExprI letI (LetE [bind] acc)) bs)
+            rest'
+            (indexed hoisted)
     hoistDoChain e@(ExprI parent _) = do
       (e', bs) <- hoistIn e
       foldrM (nestLet parent) e' bs
-
-    -- Fold builds accBinds in reverse (final 'reverse') and accHoists in
-    -- reverse-of-reverse so the concat at the end is O(N + total hoists)
-    -- rather than O(N * total hoists) that a left-append accumulator would
-    -- produce.
-    collectBindHoists ::
-      [(EVar, ExprI)] ->
-      MorlocMonad ([(EVar, ExprI)], [(EVar, ExprI)])
-    collectBindHoists bs0 = do
-      (accBinds, revHoistLists) <- foldM step ([], []) bs0
-      return (reverse accBinds, concat (reverse revHoistLists))
-      where
-        step (accBinds, revHoistLists) (v, rhs) = do
-          (rhs', bs) <- hoistRhsOfDoBind rhs
-          return ((v, rhs') : accBinds, bs : revHoistLists)
 
     -- Option A: the RHS of a '<-' bind (or bare non-final do-stmt) is a
     -- boundary. Bangs seal into a nested DoBlockE inside the RHS instead
@@ -1285,10 +1417,14 @@ collectTypes fullDag = do
   packages <- MM.gets stateModulePackages
   checkClassKindPlacement reg packages fullDag
   let declared = Map.unionsWith (Map.unionWith mergeEntries) (map snd found)
-      (concrete0, classes) =
+      (concrete0, classes, unqualified) =
         classForms reg homes . Map.map (completeRecords general) $
           withDefaultKinds reg general declared
-      (concrete, dataClasses, ignored) = dataClassForms reg homes general concrete0
+      (concrete, dataClasses, ignored, unplaced) = dataClassForms reg homes general concrete0
+  unless (null unqualified) . MM.throwCompilerBug $
+    "these records of a class kind have no recorded home or class prefix:" <+> hsep (map pretty unqualified)
+  unless (null unplaced) . MM.throwCompilerBug $
+    "these `data` types have no recorded home, or a newtype cycle reaches them:" <+> hsep (map pretty unplaced)
   mapM_
     ( \(lang, v) ->
         MM.warnAt (-1) $
@@ -1302,6 +1438,13 @@ collectTypes fullDag = do
   checkConflictingForms modules Nothing general
   checkReservedDeclarations general
   mapM_ (\(lang, sc) -> checkConflictingForms modules (Just lang) sc) (Map.toList concrete)
+  -- An alphabet's native form is the generated one, its values its symbols
+  -- (SUM-8): no language may declare one of its own.
+  case [(lang, v) | (lang, sc) <- Map.toList declared, v <- Map.keys sc, isJust (dataSymbolsOfName general v)] of
+    [] -> return ()
+    ((lang, v) : _) -> MM.throwRejected $
+      "the alphabet" <+> squotes (pretty v) <+> "is given a" <+> pretty lang
+        <+> "form of its own; an alphabet takes the generated one (SUM-8)"
   MM.modify' $ \s -> s {stateGeneralTypedefs = general, stateConcreteTypedefs = concrete, stateNewtypeHeaders = headers}
 
 -- | Why a form's list cannot be read (NATIVE-1): every later pass pairs a
@@ -1500,6 +1643,11 @@ checkPackableRepresentations dag gscope =
     stripForall = stripForallU
 
     check :: (Int, TypeU, TypeU) -> MorlocMonad ()
+    check (i, _, n)
+      | functionHead n =
+          MM.throwSourcedError i $
+            "The Packable instance for" <+> squotes (pretty n)
+              <+> "is not allowed: its head must be a newtype, not a function."
     check (i, w, n) =
       let v@(TV name) = extractKey n
           entries = Map.findWithDefault [] v gscope
@@ -1519,18 +1667,33 @@ checkPackableRepresentations dag gscope =
                 "The Packable instance for" <+> squotes (pretty n)
                   <+> "needs" <+> squotes (pretty v) <+> "to have a representation;"
                   <+> "declare it as" <+> squotes ("newtype" <+> pretty v <+> "... = <wire type>") <> "."
-            else case (any isNewtype entries, TE.expandWireParent gscope n) of
-              (True, Just body)
-                | not (sameType (norm body) (norm w)) ->
+            else case [body | e <- entries, isNewtype e, Just body <- [TE.expandWireParent (Map.insert v [e] gscope) n]] of
+              bodies@(body : _)
+                | not (any (\b -> sameType (norm b) (norm w)) bodies) ->
                     MM.throwSourcedError i $
                       "The Packable instance for" <+> squotes (pretty n)
                         <+> "packs from" <+> squotes (pretty w)
                         <> ", but the representation of" <+> squotes (pretty n)
                         <+> "is" <+> squotes (pretty body) <> "."
+              []
+                | any isNewtype entries ->
+                    MM.throwSourcedError i $
+                      "The Packable instance for" <+> squotes (pretty n)
+                        <+> "is not allowed: its head must be the newtype" <+> squotes (pretty v)
+                        <+> "applied to its parameters."
               _ -> return ()
 
     isRecordBody NamU {} = True
     isRecordBody _ = False
+
+    functionHead t = case t of
+      FunU {} -> True
+      AppU h _ -> functionHead h
+      ForallU _ x -> functionHead x
+      EffectU _ x -> functionHead x
+      OptionalU x -> functionHead x
+      LabeledU _ x -> functionHead x
+      _ -> False
 
 -- | A Packable instance gives a language both @pack@ and @unpack@ or
 -- neither (NATIVE-10), where the type has a form of its own in that
@@ -1804,9 +1967,9 @@ dataClassForms ::
   Map TVar TypeHome ->
   Scope ->
   Map Lang Scope ->
-  (Map Lang Scope, Map Text TVar, [(Lang, TVar)])
+  (Map Lang Scope, Map Text TVar, [(Lang, TVar)], [TVar])
 dataClassForms reg homes general scopes =
-  (Map.mapWithKey add scopes, Map.fromList [(q, v) | (lang, _) <- Map.toList scopes, (v, q, _) <- datas lang], ignored)
+  (Map.mapWithKey add scopes, Map.fromList [(q, v) | (lang, _) <- Map.toList scopes, (v, q, _) <- datas lang], ignored, cyclic <> homeless)
   where
     kindsOf lang = maybe LR.noTypeKinds LR.lreTypeKinds (Map.lookup (langName lang) (LR.lrEntries reg))
     classLang lang = not (Map.null (LR.classKindForms (kindsOf lang)))
@@ -1830,18 +1993,26 @@ dataClassForms reg homes general scopes =
     newtypes lang =
       [ (v, q, ps)
       | (v, (ps, body, _, _, TypedefNewtype) : _) <- Map.toList general
-      , Just d <- [dataUnder (0 :: Int) body]
+      , Right (Just d) <- [dataUnder (Set.singleton v) body]
       , (d', q, _) <- datas lang
       , d' == d
       ]
-    dataUnder n t
-      | n > 16 = Nothing
-      | otherwise = case headOf t of
-          Just h -> case Map.findWithDefault [] h general of
-            (_, _, _, _, TypedefEnum) : _ -> Just h
-            (_, body, _, _, k) : _ | k `elem` [TypedefNewtype, TypedefAlias] -> dataUnder (n + 1) body
-            _ -> Nothing
-          Nothing -> Nothing
+    -- Newtype and alias cycles are refused before this pass.
+    cyclic = [v | (v, (_, body, _, _, TypedefNewtype) : _) <- Map.toList general, Left _ <- [dataUnder (Set.singleton v) body]]
+    homeless =
+      [ v
+      | any (\lang -> classLang lang && isJust (LR.tkPrefix (kindsOf lang))) (Map.keys scopes)
+      , (v, (_, _, _, _, TypedefEnum) : _) <- Map.toList general
+      , isNothing (homeOf v)
+      ]
+    dataUnder seen t = case headOf t of
+      Just h
+        | Set.member h seen -> Left h
+        | otherwise -> case Map.findWithDefault [] h general of
+            (_, _, _, _, TypedefEnum) : _ -> Right (Just h)
+            (_, body, _, _, k) : _ | k `elem` [TypedefNewtype, TypedefAlias] -> dataUnder (Set.insert h seen) body
+            _ -> Right Nothing
+      Nothing -> Right Nothing
     headOf t = case t of
       VarU h -> Just h
       AppU (VarU h) _ -> Just h
@@ -1862,16 +2033,24 @@ dataClassForms reg homes general scopes =
 
 
 -- | Give each record of a class kind (GEN-11) its class's qualified name as
--- its form: the language's class prefix, the declaring module's path and
+-- its form: the language's class prefix, the declaring package's path and
 -- the record's name. That name is also the record's schema hint, by which
 -- the runtime finds the class. Returns the classes, by qualified name.
 classForms ::
   LR.LangRegistry ->
   Map TVar TypeHome ->
   Map Lang Scope ->
-  (Map Lang Scope, Map Text (LR.ClassKind, TVar))
-classForms reg homes scopes = (Map.mapWithKey rewrite scopes, classes)
+  (Map Lang Scope, Map Text (LR.ClassKind, TVar), [TVar])
+classForms reg homes scopes = (Map.mapWithKey rewrite scopes, classes, unqualified)
   where
+    unqualified =
+      [ v
+      | (lang, scope) <- Map.toList scopes
+      , (v, entries) <- Map.toList scope
+      , (_, NamU _ (TV f) _ _, _, _, _) <- entries
+      , Map.member f (classOf lang)
+      , isNothing (qualified lang v)
+      ]
     kindsOf lang = maybe LR.noTypeKinds LR.lreTypeKinds (Map.lookup (langName lang) (LR.lrEntries reg))
     classOf = LR.classKindForms . kindsOf
     qualified lang v = do
@@ -1896,14 +2075,14 @@ classForms reg homes scopes = (Map.mapWithKey rewrite scopes, classes)
 -- so only the package declaring the record, or the package's
 -- implementation module for the language (@<package>-py@, M3), may choose
 -- one; a record of another package keeps the form its own package gives
--- it. The modules of no package (a script and its local imports) are one
--- package. A record may have one class kind in a language, whatever its
+-- it. The modules of no package (a script and its local imports) are the
+-- program's package (PKG-1). A record may have one class kind in a language, whatever its
 -- parameters.
 checkClassKindPlacement :: LR.LangRegistry -> Map MVar Text -> DAG MVar [AliasedSymbol] ExprI -> MorlocMonad ()
 checkClassKindPlacement reg packages fullDag = mapM_ check perModule >> mapM_ checkOne (Map.toList formsByRecord)
   where
     perModule = [(m, AST.findTypedefs e) | (m, (e, _)) <- Map.toList fullDag]
-    packageOf m = Map.findWithDefault "." m packages
+    packageOf m = Map.findWithDefault "" m packages
     declaringModule = Map.fromList [(v, m) | (m, (g, _)) <- perModule, v <- Map.keys g]
     classForms' lang = Map.keysSet . LR.classKindForms $
       maybe LR.noTypeKinds LR.lreTypeKinds (Map.lookup (langName lang) (LR.lrEntries reg))
@@ -1936,7 +2115,7 @@ checkClassKindPlacement reg packages fullDag = mapM_ check perModule >> mapM_ ch
         , Set.member f (classForms' lang)
         , Just d <- [Map.lookup v declaringModule]
         , packageOf m /= packageOf d
-        , packageOf d == "." || unMVar m /= packageOf d <> "-" <> langName lang
+        , unMVar m /= packageOf d <> "-" <> langName lang
         ]
 
 -- | Give every record without a form in a language the program uses that
@@ -2142,23 +2321,12 @@ refineKinds dag = do
     collectImplicitConstraints :: TypeU -> [Constraint]
     collectImplicitConstraints = go
       where
-        go (RecExtendU k _ (RecVarU v)) =
-          [CDisjoint (SetLitU [StrLitU k]) (KeysU (RecVarU v))]
+        go (RecExtendU k a (RecVarU v)) =
+          CDisjoint (SetLitU [StrLitU k]) (KeysU (RecVarU v)) : go a
         go (RecRestrictU r l) =
           [CSubset (ListToSetU l) (KeysU r)] ++ go r ++ go l
-        go (FunU ts t) = concatMap go (t : ts)
         go (AppU h ts) = go h ++ concatMap go ts
-        go (NamU _ _ ps rs) = concatMap go ps ++ concatMap (go . snd) rs
-        go (ForallU _ t) = go t
-        go (EffectU _ t) = go t
-        go (OptionalU t) = go t
-        go (RecExtendU _ a b) = go a ++ go b
-        go (RecUnionU a b) = go a ++ go b
-        go (RecDiffU a _) = go a
-        go (RecIntersectU a b) = go a ++ go b
-        go (RecDiffListU a b) = go a ++ go b
-        go (LabeledU _ t) = go t
-        go _ = []
+        go t = concatMap go (typeUChildren t)
 
     refineTypeKinds :: Map TVar [Kind] -> TypeU -> TypeU
     refineTypeKinds km t0 =
@@ -2299,8 +2467,13 @@ refineKinds dag = do
         go (RecUnionU a b) = Map.union (goRec a) (goRec b)
         go (RecDiffU a _) = goRec a
         go (RecIntersectU a b) = Map.union (goRec a) (goRec b)
-        go (LabeledU _ inner) = go inner
-        go _ = Map.empty
+        go (RecDiffListU a b) = Map.union (goRec a) (go b)
+        go (RecRestrictU a b) = Map.union (goRec a) (go b)
+        go (KeysU r) = goRec r
+        go (ProjectFieldU r f) = Map.union (goRec r) (goStr f)
+        go (RecSingletonU k v) = Map.union (goStr k) (go v)
+        go (AppU h args) = Map.unions (go h : map go args)
+        go t = Map.unions (map go (typeUChildren t))
 
         -- A type sitting in a known-kind slot. Variables get promoted to
         -- that kind; operator results inherit kindedness from their
@@ -2567,10 +2740,16 @@ collectSources fullDag = do
   where
     linkSources :: MVar -> ExprI -> MorlocMonad ExprI
     linkSources m e0 = do
-      let objSources = AST.findSources e0
+      let sites = AST.findSources e0
+          objSources = map snd sites
       let indices = AST.getIndices e0
       s <- MM.get
-      MM.put (s {stateSources = GMap.insertManyWith (<>) indices m objSources (stateSources s)})
+      MM.put
+        ( s
+            { stateSources = GMap.insertManyWith (<>) indices m objSources (stateSources s)
+            , stateSourceSites = Map.unionWith min (stateSourceSites s) (Map.fromListWith min [(p, i) | (i, Source {srcPath = Just p}) <- sites])
+            }
+        )
       return e0
 
 -- Rename a variable. For example:
@@ -2761,6 +2940,10 @@ evidentKindWith aliasBody = go Set.empty
     go seen t = case t of
       KVarU (_, k) -> Just k
       VoidU k -> Just k
+      ListVarU _ -> Just (KindList KindStr)
+      ListVoidU -> Just (KindList KindStr)
+      SetVarU _ -> Just (KindSet KindStr)
+      SetVoidU -> Just (KindSet KindStr)
       LitU (LNat _) -> Just KindNat
       LitU (LStr _) -> Just KindStr
       LitU (LRec _) -> Just KindRec
@@ -2780,14 +2963,7 @@ evidentKindWith aliasBody = go Set.empty
         [] -> Nothing
     operatorKind seen op args
       | op `elem` [OpNatAdd, OpNatSub, OpNatMul, OpNatDiv] = arithmeticKindWith (go seen) op args
-      | op == OpStrConcat = Just KindStr
-      | op `elem` rowOps = Just KindRec
-      | op == OpKeys || op == OpListToSet = Just (KindSet KindStr)
-      | op == OpSize = Just KindNat
-      | otherwise = Nothing
-
-rowOps :: [OpTag]
-rowOps = [OpRecExtend, OpRecUnion, OpRecIntersect, OpRecRestrict, OpRecDiffList, OpRecSingleton]
+      | otherwise = Just (opKind op)
 
 -- | `+` and `-` are written alike for numbers, rows, lists and sets; the
 -- operands decide which, as when the operators are classified once kinds

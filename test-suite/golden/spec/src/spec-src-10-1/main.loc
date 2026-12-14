@@ -1,0 +1,70 @@
+-- morloc stubs writes C++, Rust, Python and R stubs that build and fail loudly (SRC-10)
+module main (area, labelOf, scale, twiceC, twiceR, shout, rlen, total, shapeName)
+
+import root-cpp
+import root-rust
+import root-py
+import root-r
+
+--' A labeled point
+record Pt where
+  --' Horizontal position
+  x :: Real
+  --' Vertical position
+  y :: Real
+  --' Display name
+  label :: Str
+
+--' A plane figure
+data Shape
+  --' A circle by its radius
+  = Circle Real
+  --' A rectangle by width and height
+  | Rect Real Real
+
+--' Length in meters
+type Meters = Real
+
+source Cpp from "geo.hpp" ("area", "scale", "mapc")
+source Rust from "geo.rs" ("labelOf", "mapr", "shapeName")
+source Py from "geo.py" ("shout", "total")
+source R from "geo.R" ("rlen")
+
+--' Area of a shape
+--'
+--' Uses pi = 3.14159.
+area :: Shape -> Real
+
+--' The label of a point
+labelOf :: Pt -> Str
+
+--' Scale a point by a factor
+scale ::
+  --' Factor to multiply by
+  Meters ->
+  --' The point to scale
+  Pt ->
+  Pt
+
+--' Apply a function to each element
+mapc :: (a -> b) -> [a] -> [b]
+
+mapr :: (a -> b) -> [a] -> [b]
+
+--' Name of a shape
+shapeName :: Shape -> Str
+
+--' Upper-case a string
+shout :: Str -> Str
+
+--' Sum of the coordinates of points
+total :: [Pt] -> Real
+
+--' Length of a string
+rlen :: Str -> Int
+
+twiceC :: [Int] -> [Int]
+twiceC xs = mapc (\x -> x + x) xs
+
+twiceR :: [Real] -> [Real]
+twiceR xs = mapr (\x -> x * 2.0) xs

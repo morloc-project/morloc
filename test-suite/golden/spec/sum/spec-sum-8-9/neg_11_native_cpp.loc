@@ -1,0 +1,8 @@
+module main (f)
+import root-rust
+
+data DNA = A 'A' | C 'C' | G 'G' | T 'T'
+
+data Cpp => DNA = "char"
+f :: [DNA] -> [DNA]
+f x = idrust x

@@ -1,0 +1,27 @@
+-- Spec IFACE-19: a `@mime` alphabet sequence is its symbols' bytes on the
+-- command line, for a command's own value and an action's output in a
+-- file, unless `-f` names another form; a list of them is their bytes in
+-- order.
+module main (dna, many)
+
+import root-py
+
+data DNA = A 'A' | C 'C' | G 'G' | T 'T'
+
+--' @mime text/plain
+type Seq = [DNA]
+
+--' @mime text/plain
+type Seqs = [[DNA]]
+
+asSeq :: [DNA] -> Seq
+asSeq xs = xs
+
+--' Bases as text
+--' @with -s/--seq=asSeq
+dna :: [DNA] -> Seq
+dna xs = xs
+
+--' Two copies of the bases
+many :: [DNA] -> Seqs
+many xs = [xs, xs]

@@ -30,7 +30,7 @@ begin a clause, so a `|` always continues the innermost list.
 
 ### PAT-3 A clause list is exhaustive
 Intent: proposed
-Tests: spec-pat-3-1, spec-pat-3-2, spec-pat-3-3, spec-pat-3-4, spec-pat-3-5, spec-pat-3-6, spec-pat-3-7, spec-pat-3-8, spec-pat-3-9
+Tests: spec-pat-3-1, spec-pat-3-2, spec-pat-3-3, spec-pat-3-4, spec-pat-3-5, spec-pat-3-6, spec-pat-3-7, spec-pat-3-8, spec-pat-3-9, spec-pat-3-12, spec-pat-3-13, spec-pat-3-14, spec-pat-3-15
 Code: conforms 2026-10-31
 
 Every value of the matched type is matched by some clause: a tuple or record

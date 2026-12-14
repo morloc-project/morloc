@@ -1,0 +1,3 @@
+module flags (Flag)
+
+data Flag = T | Off

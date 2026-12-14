@@ -68,12 +68,6 @@ record field and sent on), and then the pointer dangles. Not reproduced;
 a closure with a packet capture has no dispatch entry, so it cannot be
 reified, which may be what keeps it in the call today.
 
-## The schema conversion cache restarts on every worker [speculative]
-
-CSCHEMA_CACHE is per thread and `parallel` starts fresh threads per call,
-so each worker rebuilds every conversion it needs on every call. Not
-measured.
-
 ## A captured value of an opaque type fails in the front end [reproduced]
 
 `type Shared` with `type Rust => Shared = "Shared"`, then

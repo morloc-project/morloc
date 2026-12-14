@@ -1,0 +1,31 @@
+-- An integer default is written in integer form; a Real default may use
+-- any JSON number form. The other files spell an integer default with an
+-- exponent or a fraction, which the build refuses, because the runtime
+-- reads an integer only in integer form. A key given twice is refused too,
+-- so no value is read from a key that is overwritten.
+module ok (f, g)
+
+type Py => Int = "int"
+type Py => Real = "float"
+
+source Py from "lib.py" ("ident")
+
+ident :: a -> a
+
+--' Echo an integer
+f ::
+  --' The number
+  --' @arg --n
+  --' @default 100
+  Int ->
+  Int
+f x = ident x
+
+--' Echo a real
+g ::
+  --' The number
+  --' @arg --r
+  --' @default 1e2
+  Real ->
+  Real
+g x = ident x

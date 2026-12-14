@@ -1,0 +1,29 @@
+-- A sum-type argument's arm fields are published and read by their
+-- hint-free schema (FMT-12): a field whose type has a C++ form is read
+-- from the command line, and its "wire" names no implementation type.
+
+module main (area)
+
+import root-cpp
+
+type Cpp => Bytes = "std::string"
+newtype Bytes = Str
+
+--' A shape
+data Shape
+  --' a tag
+  = Tag Bytes
+  --' a number
+  | Num Int
+
+source Cpp from "f.hpp" ("tagLen")
+tagLen :: Bytes -> Int
+
+--' Measure a shape
+area ::
+  --' the shape
+  --' @unroll
+  Shape ->
+  Int
+area | (Tag p) = tagLen p
+     | (Num n) = n

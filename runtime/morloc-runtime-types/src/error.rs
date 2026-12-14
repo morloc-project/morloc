@@ -25,6 +25,65 @@ pub enum MorlocError {
     /// check other than of packet bytes, which are `Packet` (PANIC-13).
     #[error("{0}")]
     UserThrow(String),
+    /// A rejected input value, located in the reader's text but not yet
+    /// rendered against it (CLI-23).
+    #[error("{0}")]
+    InputAt(Box<InputAt>),
+    /// A rejected input value, rendered (CLI-23).
+    #[error("{}", .0.summary())]
+    Input(Box<crate::input_report::InputReport>),
+}
+
+/// A rejected input value at a byte offset of the text being read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InputAt {
+    /// Byte offset of the offending token, relative to the text the
+    /// raising code read; each layer adds its own base as the error
+    /// leaves it.
+    pub offset: usize,
+    /// What was expected or what is wrong, e.g. `expected an integer`.
+    pub reason: String,
+    /// Whether the report appends `, got <the token at the offset>`.
+    pub got: bool,
+}
+
+impl std::fmt::Display for InputAt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} (at byte {})", self.reason, self.offset)
+    }
+}
+
+impl MorlocError {
+    /// An input error at `offset` whose reason is followed by the token
+    /// found there.
+    pub fn input_got(offset: usize, reason: impl Into<String>) -> MorlocError {
+        MorlocError::InputAt(Box::new(InputAt { offset, reason: reason.into(), got: true }))
+    }
+
+    /// An input error at `offset` whose reason stands alone.
+    pub fn input_at(offset: usize, reason: impl Into<String>) -> MorlocError {
+        MorlocError::InputAt(Box::new(InputAt { offset, reason: reason.into(), got: false }))
+    }
+
+    /// This error as plain text for a receiver that does not decode input
+    /// reports, such as a pool: a report becomes its summary line.
+    pub fn humanized(self) -> MorlocError {
+        match self {
+            MorlocError::Input(r) => MorlocError::Other(r.summary()),
+            e => e,
+        }
+    }
+
+    /// This error with an unrendered input offset moved by `base`.
+    pub fn rebased(self, base: usize) -> MorlocError {
+        match self {
+            MorlocError::InputAt(mut a) => {
+                a.offset += base;
+                MorlocError::InputAt(a)
+            }
+            e => e,
+        }
+    }
 }
 
 /// A `malloc`ed copy of `s`, which the receiver releases with `free()`.
@@ -47,7 +106,11 @@ pub fn malloc_cstr(s: &CStr) -> *mut c_char {
 /// The caller frees the string with `libc::free`.
 pub unsafe fn set_errmsg(errmsg: *mut *mut c_char, err: &MorlocError) {
     if !errmsg.is_null() {
-        let cleaned: String = err.to_string().chars().map(|c| if c == '\0' { '?' } else { c }).collect();
+        let text = match err {
+            MorlocError::Input(r) => r.encode(),
+            e => e.to_string(),
+        };
+        let cleaned: String = text.chars().map(|c| if c == '\0' { '?' } else { c }).collect();
         let cstr = CString::new(cleaned).expect("NUL bytes were substituted");
         *errmsg = malloc_cstr(&cstr);
     }
@@ -75,5 +138,8 @@ pub unsafe fn take_reason(err: *mut c_char) -> MorlocError {
     }
     let text = CStr::from_ptr(err).to_string_lossy().into_owned();
     libc::free(err as *mut libc::c_void);
-    MorlocError::Other(text)
+    match crate::input_report::InputReport::decode(&text) {
+        Some(r) => MorlocError::Input(Box::new(r)),
+        None => MorlocError::Other(text),
+    }
 }

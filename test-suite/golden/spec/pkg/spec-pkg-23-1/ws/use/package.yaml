@@ -1,0 +1,6 @@
+name: use
+library: golden
+version: 0.1.0
+expose:
+  cpp:
+    - use.hpp

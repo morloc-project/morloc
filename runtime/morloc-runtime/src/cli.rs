@@ -91,7 +91,10 @@ unsafe fn wrap_errmsg_with(err: *mut c_char, ctx: &str) -> MorlocError {
     }
     let inner = CStr::from_ptr(err).to_string_lossy().into_owned();
     libc::free(err as *mut c_void);
-    MorlocError::Other(format!("{}: {}", ctx, inner))
+    match morloc_runtime_types::input_report::InputReport::decode(&inner) {
+        Some(r) => MorlocError::Input(Box::new(r.within(ctx))),
+        None => MorlocError::Other(format!("{}: {}", ctx, inner)),
+    }
 }
 
 /// Wrap a C errmsg with `ctx` and write the result to `errmsg`.
@@ -179,6 +182,27 @@ pub unsafe fn classify_arg_source(arg: *const c_char) -> Result<Classified, Morl
          always a literal, set `@source inline`.",
         arg_str
     )))
+}
+
+/// [`classify_arg_source`] for an argument read as `schema`: a token that
+/// is neither JSON nor an existing file is reported as a value of the
+/// wrong shape (CLI-23).
+unsafe fn classify_for(arg: *const c_char, schema: &crate::schema::Schema) -> Result<Classified, MorlocError> {
+    classify_arg_source(arg).map_err(|e| {
+        let token = CStr::from_ptr(arg).to_string_lossy();
+        if token.trim().is_empty() || arg_looks_like_file_path(&token) || is_json_literal_shape(&token) {
+            return e;
+        }
+        let found = crate::json_locate::found_at(&token, 0).desc;
+        MorlocError::Input(Box::new(morloc_runtime_types::input_report::InputReport {
+            message: format!(
+                "expected {}, written as JSON or as the path of a file, got {} (no file has that name)",
+                crate::json_locate::describe(schema),
+                found
+            ),
+            ..Default::default()
+        }))
+    })
 }
 
 #[repr(C)]
@@ -555,7 +579,9 @@ pub(crate) unsafe fn try_load_stream_packet_file(
         // (FMT-10), since the pool would read the file it names as data
         // from outside.
         SerialType::Array if crate::origin::names_stage_file(path) => {
-            let arr = crate::stream::shared_load_stream_file_as_array(&path_str, Some(&rs))?;
+            let requested = CSchema::converted(schema);
+            let named = || Ok(requested.name());
+            let arr = crate::stream::shared_load_stream_file_as(&path_str, Some((requested.schema(), &named)))?;
             let mut inner_err: *mut c_char = ptr::null_mut();
             let pkt = argument_packet(arr as *mut c_void, schema, &mut inner_err);
             if pkt.is_null() {
@@ -608,7 +634,7 @@ pub(crate) unsafe fn try_load_stream_packet_file(
         // An IFile names its file: the ordinary path loader hands the path
         // on, and the pool opens it for random access.
         SerialType::IFile => Ok(None),
-        other @ (SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::OStream | SerialType::Variant | SerialType::Enum) => {
+        other @ (SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::OStream | SerialType::Variant | SerialType::Enum | SerialType::Alphabet) => {
             let file_schema = crate::stream::read_schema_from_file(&path_str)
                 .unwrap_or_else(|_| "<unknown>".to_string());
             Err(MorlocError::Other(format!(
@@ -1082,7 +1108,7 @@ fn format_field_as_json(field: &str, st: crate::schema::SerialType) -> String {
             // IFile's CLI string view is a file path; escape like a String.
             serde_json::to_string(field).unwrap_or_else(|_| "\"\"".to_string())
         }
-        SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::Variant | SerialType::Enum => field.to_string(),
+        SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::Variant | SerialType::Enum | SerialType::Alphabet => field.to_string(),
     }
 }
 
@@ -1125,7 +1151,7 @@ fn assemble_row_json(
                 .collect();
             Ok(format!("{{{}}}", parts.join(",")))
         }
-        other @ (SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Array | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum) => Err(MorlocError::Other(format!(
+        other @ (SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Array | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum | SerialType::Alphabet) => Err(MorlocError::Other(format!(
             "form: list: a row is a tuple or a record; got {:?}",
             other
         ))),
@@ -1146,7 +1172,7 @@ fn is_float_schema(s: &crate::schema::Schema) -> bool {
     match s.serial_type {
         SerialType::Float32 | SerialType::Float64 => true,
         SerialType::Optional => s.parameters.first().is_some_and(is_float_schema),
-        SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::String | SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum => false,
+        SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::String | SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum | SerialType::Alphabet => false,
     }
 }
 
@@ -1156,11 +1182,20 @@ fn is_float_schema(s: &crate::schema::Schema) -> bool {
 /// JSON value, so that text never crosses into the next element or field.
 fn cell_json(text: &str, s: &crate::schema::Schema) -> Result<String, String> {
     use crate::schema::SerialType;
+    if let Some(alphabet) = morloc_manifest::cli_value::symbol_alphabet(s) {
+        if text.starts_with('"') && !alphabet.alphabet_has(b'"') {
+            single_json_value(text)?;
+            return Ok(text.to_string());
+        }
+        if let Some(js) = morloc_manifest::cli_value::symbol_token_json(text, s) {
+            return Ok(js);
+        }
+    }
     match s.serial_type {
         SerialType::String | SerialType::IFile | SerialType::OStream | SerialType::IStream => {
             Ok(format_field_as_json(text, s.serial_type))
         }
-        SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::Variant | SerialType::Enum => {
+        SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::Variant | SerialType::Enum | SerialType::Alphabet => {
             let t = text.trim();
             if is_float_schema(s) {
                 if let Some(json) = parse_nonfinite(t).and_then(nonfinite_json) {
@@ -1180,6 +1215,19 @@ fn not_one_value(text: &str, s: &crate::schema::Schema) -> String {
         Some(ct) => format!("`{}` is not of type {}", text, ct.name()),
         None => format!("`{}` is not one value", text),
     }
+}
+
+/// A `@form list` line that is not one value of the element type.
+fn list_line_error(line_no: usize, line: &str, elem: &crate::schema::Schema) -> MorlocError {
+    let t = line.trim();
+    let found = crate::json_locate::found_at(t, 0).desc;
+    MorlocError::Input(Box::new(morloc_runtime_types::input_report::InputReport {
+        source: format!("line {} of the list", line_no),
+        path: String::new(),
+        location: String::new(),
+        message: format!("expected {}, got {}", crate::json_locate::describe(elem), found),
+        excerpt: String::new(),
+    }))
 }
 
 /// How the rows of a tuple or record `@form list` are split.
@@ -1278,7 +1326,6 @@ fn inline_list_parts(
     lines: &[&str],
     text: &str,
     elem: &crate::schema::Schema,
-    au1: bool,
     rows: bool,
 ) -> Result<Vec<(usize, String)>, (usize, MorlocError)> {
     let first = lines.iter().position(|l| !l.trim().is_empty());
@@ -1290,14 +1337,7 @@ fn inline_list_parts(
     let mut out = Vec::with_capacity(lines.len());
     if json_lines {
         for (i, line) in lines.iter().enumerate() {
-            let v = if au1 && !line.trim_start().starts_with('[') {
-                let bytes: Vec<String> = line.as_bytes().iter().map(|b| b.to_string()).collect();
-                format!("[{}]", bytes.join(","))
-            } else {
-                cell_json(line, elem).map_err(|_| {
-                    (i + 1, MorlocError::Other(format!("form: list: line {}: {}", i + 1, not_one_value(line, elem))))
-                })?
-            };
+            let v = cell_json(line, elem).map_err(|_| (i + 1, list_line_error(i + 1, line, elem)))?;
             out.push((i + 1, v));
         }
         return Ok(out);
@@ -1440,16 +1480,24 @@ unsafe fn try_list_with_config(
         }
     };
 
-    // Split on '\n'. Tolerate trailing '\r' on each line and drop a
-    // single trailing empty line (the common case of a file ending
-    // with '\n'). Blank lines mid-file are preserved.
+    // A line at a symbol position is its symbols (CLI-22), never a path.
+    let symbols = morloc_manifest::cli_value::symbol_alphabet(&rs.parameters[0]);
+    if symbols.is_some() && list_cfg.source != SourceAtom::Inline {
+        set_errmsg(errmsg, &MorlocError::Other("form: list: a line of symbols is read only inline".into()));
+        return ptr::null_mut();
+    }
+    let keep_cr = symbols.is_some_and(|a| a.alphabet_has(b'\r'));
+
+    // Split on '\n'. Tolerate trailing '\r' on each line, unless it is a
+    // symbol, and drop a single trailing empty line (the common case of a
+    // file ending with '\n'). Blank lines mid-file are preserved.
     let mut split_lines: Vec<&str> = text.split('\n').collect();
     if split_lines.last().map(|s| s.is_empty()).unwrap_or(false) {
         split_lines.pop();
     }
     let lines: Vec<&str> = split_lines
         .iter()
-        .map(|s| s.strip_suffix('\r').unwrap_or(s))
+        .map(|s| if keep_cr { s } else { s.strip_suffix('\r').unwrap_or(s) })
         .collect();
 
     if !list_cfg.checks.is_empty() {
@@ -1470,17 +1518,8 @@ unsafe fn try_list_with_config(
         }
     }
 
-    // When the element type is `au1` (Vec<UInt8>), each line whose bytes
-    // are not JSON-shaped is treated as the raw element bytes: the line
-    // `hello` becomes `[104,101,108,108,111]`. The schema unambiguously
-    // identifies this case; the user doesn't need to write a separate
-    // `@list.form bytes`.
-    let is_au1_element = elem_serial == SerialType::Array
-        && !rs.parameters[0].parameters.is_empty()
-        && rs.parameters[0].parameters[0].serial_type == SerialType::Uint8;
-
     let parts: Vec<(usize, String)> = if list_cfg.source == SourceAtom::Inline {
-        match inline_list_parts(&lines, text, &rs.parameters[0], is_au1_element, rows_allowed) {
+        match inline_list_parts(&lines, text, &rs.parameters[0], rows_allowed) {
             Ok(p) => p,
             Err((line, e)) => {
                 let first = lines.iter().position(|l| !l.trim().is_empty()).map(|i| i + 1);
@@ -1494,7 +1533,7 @@ unsafe fn try_list_with_config(
             }
         }
     } else {
-        let elem_c_schema = CSchema::from_rust(&rs.parameters[0]);
+        let elem_c_schema: *const CSchema = *(*schema).parameters;
         let mut p: Vec<(usize, String)> = Vec::with_capacity(lines.len());
         let mut elem_err: Option<MorlocError> = None;
         for (line_no, line) in lines.iter().enumerate() {
@@ -1558,11 +1597,10 @@ unsafe fn try_list_with_config(
                     libc::free(line_err as *mut c_void);
                     s
                 };
-                elem_err = Some(MorlocError::Other(format!(
-                    "form: list: element {}: {}",
-                    line_no + 1,
-                    m
-                )));
+                elem_err = Some(match morloc_runtime_types::input_report::InputReport::decode(&m) {
+                    Some(r) => MorlocError::Input(Box::new(r.within(&format!("line {} of the list", line_no + 1)))),
+                    None => MorlocError::Other(format!("form: list: element {}: {}", line_no + 1, m)),
+                });
                 break;
             }
             match crate::json::voidstar_to_json_string(
@@ -1580,7 +1618,6 @@ unsafe fn try_list_with_config(
                 }
             }
         }
-        CSchema::free(elem_c_schema);
         if let Some(e) = elem_err {
             set_errmsg(errmsg, &e);
             return ptr::null_mut();
@@ -1622,7 +1659,7 @@ unsafe fn try_list_with_config(
     // Name the first element the loader refuses.
     let whole = CStr::from_ptr(err).to_string_lossy().into_owned();
     libc::free(err as *mut c_void);
-    let located = first_refused_element(&parts, &rs.parameters[0]);
+    let located = first_refused_element(&parts, *(*schema).parameters);
     let e = match located {
         Some((line, msg)) => {
             let e = MorlocError::Other(format!("form: list: line {}: {}", line, msg));
@@ -1642,10 +1679,9 @@ unsafe fn try_list_with_config(
 /// The first element the loader refuses on its own, and its message.
 unsafe fn first_refused_element(
     parts: &[(usize, String)],
-    elem: &crate::schema::Schema,
+    elem_c: *const CSchema,
 ) -> Option<(usize, String)> {
     use crate::json_ffi::read_json_with_schema;
-    let elem_c = CSchema::from_rust(elem);
     let mut found = None;
     for (line, json) in parts {
         let c = match std::ffi::CString::new(json.as_str()) {
@@ -1665,7 +1701,6 @@ unsafe fn first_refused_element(
         found = Some((*line, msg));
         break;
     }
-    CSchema::free(elem_c);
     found
 }
 
@@ -1739,12 +1774,15 @@ fn is_numeric_serial(t: &crate::schema::SerialType) -> bool {
 /// number) eligible for `@form bytes` / `@form bytes-only`.
 fn is_fixed_width_scalar(elem: &crate::schema::SerialType) -> bool {
     use crate::schema::SerialType::*;
-    matches!(elem,
+    match elem {
         Bool
         | Sint8 | Sint16 | Sint32 | Sint64
         | Uint8 | Uint16 | Uint32 | Uint64
         | Float32 | Float64
-    )
+        | Alphabet => true,
+        Nil | String | Array | Tuple | Map | Optional | Int | Table | Recur
+        | IFile | OStream | IStream | Enum | Variant => false,
+    }
 }
 
 fn fixed_width_scalar_name(elem: &crate::schema::SerialType) -> &'static str {
@@ -1754,6 +1792,7 @@ fn fixed_width_scalar_name(elem: &crate::schema::SerialType) -> &'static str {
         Sint8 => "I8",   Sint16 => "I16", Sint32 => "I32", Sint64 => "I64",
         Uint8 => "U8",  Uint16 => "U16",Uint32 => "U32",Uint64 => "U64",
         Float32 => "F32", Float64 => "F64",
+        Alphabet => "alphabet symbol",
         _ => "non-scalar",
     }
 }
@@ -1793,6 +1832,20 @@ unsafe fn try_bytes_only(
         return ptr::null_mut();
     }
     let elem_width = rs.parameters[0].width;
+    let mut data_size = data_size;
+
+    if elem_type == SerialType::Alphabet {
+        let e = &rs.parameters[0];
+        if data_size > 0 && *data.add(data_size - 1) == b'\n' && !e.alphabet_has(b'\n') {
+            data_size -= 1;
+        }
+        let set = e.alphabet_set();
+        if let Some(i) = (0..data_size).find(|&i| !set.has(*data.add(i))) {
+            set_errmsg(errmsg, &morloc_runtime_types::width::alphabet_symbol_error(*data.add(i)));
+            libc::free(data as *mut c_void);
+            return ptr::null_mut();
+        }
+    }
 
     if data_size % elem_width != 0 {
         set_errmsg(errmsg, &MorlocError::Other(format!(
@@ -1819,6 +1872,11 @@ unsafe fn try_bytes_only(
     }
 
     let elem_count = data_size / elem_width;
+    if let Err(e) = rs.check_len(elem_count) {
+        set_errmsg(errmsg, &e);
+        if !data.is_null() { libc::free(data as *mut c_void); }
+        return ptr::null_mut();
+    }
     let header_size = std::mem::size_of::<Array>();
     let total = header_size.saturating_add(data_size);
     let base = match shm::shmalloc(total) {
@@ -1847,6 +1905,43 @@ unsafe fn try_bytes_only(
     }
     if !data.is_null() { libc::free(data as *mut c_void); }
     base as *mut c_void
+}
+
+/// The value a file of raw symbols stands for at a symbol position
+/// (CLI-22): a sequence is its bytes, with one trailing newline dropped
+/// unless a newline is a symbol; a single symbol is one byte; at an
+/// optional, `null` is null unless every one of `n`, `u` and `l` is a
+/// symbol. Takes ownership of `data`.
+unsafe fn load_symbol_file(
+    data: *mut u8,
+    data_size: usize,
+    schema: *const CSchema,
+    errmsg: *mut *mut c_char,
+) -> *mut c_void {
+    use crate::schema::SerialType;
+    let rs = CSchema::tree(schema);
+    if rs.serial_type == SerialType::Array {
+        return try_bytes_only(data, data_size, schema, errmsg);
+    }
+    let bytes: &[u8] = if data_size == 0 { &[] } else { std::slice::from_raw_parts(data, data_size) };
+    let alphabet = morloc_manifest::cli_value::symbol_alphabet(rs).expect("a symbol position");
+    let body = match bytes.split_last() {
+        Some((b'\n', rest)) if !alphabet.alphabet_has(b'\n') => rest,
+        _ => bytes,
+    };
+    let text: String = body.iter().map(|&b| char::from(b)).collect();
+    let json = morloc_manifest::cli_value::symbol_token_json(&text, rs).expect("a symbol position");
+    if !data.is_null() {
+        libc::free(data as *mut c_void);
+    }
+    let json_c = match std::ffi::CString::new(json) {
+        Ok(c) => c,
+        Err(_) => {
+            set_errmsg(errmsg, &MorlocError::Other("a symbol file holds a NUL that its JSON cannot escape".into()));
+            return ptr::null_mut();
+        }
+    };
+    crate::json_ffi::read_json_with_schema(ptr::null_mut(), json_c.as_ptr() as *mut c_char, schema, errmsg) as *mut c_void
 }
 
 /// Hybrid bytes form (`@form bytes`): sniff packet magic; if present,
@@ -1879,7 +1974,7 @@ unsafe fn check_packet_schema_matches(
     use morloc_runtime_types::packet::{
         decode_schema_entry, iter_metadata, METADATA_TYPE_SCHEMA_STRING,
     };
-    use morloc_runtime_types::schema::{schema_strings_compatible, schema_to_string};
+    use morloc_runtime_types::schema::{schemas_compatible, SchemaRoot};
 
     let stored = iter_metadata(meta_bytes)
         .find_map(|(kind, data)| {
@@ -1900,18 +1995,19 @@ unsafe fn check_packet_schema_matches(
         )));
     };
 
-    let requested_rs = CSchema::to_rust(requested_schema);
-    let requested = schema_to_string(&requested_rs);
+    let requested = CSchema::converted(requested_schema);
+    let stored_root = SchemaRoot::read_header(&stored, &if path_hint.is_empty() { "the packet".to_string() } else { format!("file '{path_hint}'") })?;
 
-    if !schema_strings_compatible(&stored, &requested) {
+    // FMT-12, NOM-7
+    if !schemas_compatible(stored_root.tree(), requested.schema()) {
         let path_prefix = if path_hint.is_empty() {
             String::new()
         } else {
             format!(" reading '{}'", path_hint)
         };
         return Err(MorlocError::UserThrow(format!(
-            "@load: schema mismatch{}: file has schema `{}`, requested `{}`",
-            path_prefix, stored, requested,
+            "@load: schema mismatch{}: file has schema `{}`, requested {}",
+            path_prefix, stored, requested.name(),
         )));
     }
     Ok(())
@@ -1957,8 +2053,12 @@ pub(crate) unsafe fn load_packet_file(
     if let Some(h) = peek_packet_header_via_pread(path) {
         if h.is_stream() {
             let path_str = CStr::from_ptr(path).to_string_lossy().into_owned();
-            let requested = (!schema.is_null()).then(|| CSchema::to_rust(schema));
-            return crate::stream::shared_load_stream_file_as_array(&path_str, requested.as_ref())
+            if schema.is_null() {
+                return crate::stream::shared_load_stream_file_as(&path_str, None).map(|p| p as *mut c_void);
+            }
+            let requested = CSchema::converted(schema);
+            let named = || Ok(requested.name());
+            return crate::stream::shared_load_stream_file_as(&path_str, Some((requested.schema(), &named)))
                 .map(|p| p as *mut c_void);
         }
     }
@@ -1999,24 +2099,31 @@ pub(crate) unsafe fn load_morloc_data_file(
     schema: *const CSchema,
     errmsg: *mut *mut c_char,
 ) -> *mut c_void {
-    load_morloc_data_file_from(path, data, data_size, schema, crate::origin::Origin::Outside, errmsg)
+    load_morloc_data_file_from(path, data, data_size, schema, crate::origin::Origin::Outside, false, errmsg)
 }
 
 /// [`load_morloc_data_file`] for bytes of `origin`, which the caller knows
 /// from the descriptor it read them from (FMT-10); `path` only names them.
+/// `argument` says the bytes are a command-line argument's file, which at a
+/// symbol position holds the symbols themselves (CLI-22).
 unsafe fn load_morloc_data_file_from(
     path: *const c_char,
     mut data: *mut u8,
     mut data_size: usize,
     schema: *const CSchema,
     origin: crate::origin::Origin,
+    argument: bool,
     errmsg: *mut *mut c_char,
 ) -> *mut c_void {
     clear_errmsg(errmsg);
 
     use crate::json_ffi::read_json_with_schema;
 
-    if data_size == 0 {
+    let symbols = argument
+        && !schema.is_null()
+        && morloc_manifest::cli_value::symbol_alphabet(CSchema::tree(schema)).is_some();
+
+    if data_size == 0 && !symbols {
         set_errmsg(errmsg, &MorlocError::Other("Cannot parse 0-length data".into()));
         return ptr::null_mut();
     }
@@ -2074,6 +2181,11 @@ unsafe fn load_morloc_data_file_from(
         }
     }
 
+    let packet_bytes = data_size >= 32 && *(data as *const u32) == packet::PACKET_MAGIC;
+    if symbols && !packet_bytes {
+        return load_symbol_file(data, data_size, schema, errmsg);
+    }
+
     // Primitive parsing rule for `Str` (and `?Str`). When the schema
     // reduces to the bare string primitive and the bytes don't start
     // with a JSON-string opening quote, treat the bytes as the literal
@@ -2096,7 +2208,7 @@ unsafe fn load_morloc_data_file_from(
                 .map(|p| matches!(p.serial_type, SerialType::String | SerialType::IFile
                     | SerialType::OStream | SerialType::IStream | SerialType::Enum))
                 .unwrap_or(false),
-            SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::Variant => false,
+            SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::Variant | SerialType::Alphabet => false,
         };
         if bare_str {
             let bytes = std::slice::from_raw_parts(data, data_size);
@@ -2252,7 +2364,7 @@ unsafe fn load_morloc_data_file_from(
             return ptr::null_mut();
         }
         *json_buf.add(data_size) = 0;
-        let result = read_json_with_schema(ptr::null_mut(), json_buf as *mut c_char, schema, &mut err);
+        let result = crate::json_ffi::read_json_user_text(ptr::null_mut(), json_buf as *mut c_char, schema, &mut err);
         if !err.is_null() {
             libc::free(json_buf as *mut c_void);
             *errmsg = err;
@@ -2383,7 +2495,7 @@ unsafe fn load_morloc_data_file_from(
             return ptr::null_mut();
         }
         *json_buf.add(data_size) = 0;
-        let result = read_json_with_schema(ptr::null_mut(), json_buf as *mut c_char, schema, &mut err);
+        let result = crate::json_ffi::read_json_user_text(ptr::null_mut(), json_buf as *mut c_char, schema, &mut err);
         libc::free(json_buf as *mut c_void);
         if err.is_null() && !result.is_null() {
             return result as *mut c_void;
@@ -2391,7 +2503,15 @@ unsafe fn load_morloc_data_file_from(
         let json_reason = if err.is_null() {
             "not a value of the requested type".to_string()
         } else {
-            take_reason(err).to_string()
+            match take_reason(err) {
+                // Text that reads as JSON up to a located fault is JSON
+                // with a mistake, not some other format.
+                r @ MorlocError::Input(_) => {
+                    set_errmsg(errmsg, &r);
+                    return ptr::null_mut();
+                }
+                r => r.to_string(),
+            }
         };
         set_errmsg(errmsg, &MorlocError::Other(format!(
             "{named} is neither a morloc packet nor JSON ({json_reason})"
@@ -2415,11 +2535,11 @@ unsafe fn parse_cli_data_argument_singular(
     // value itself; the classifier would otherwise read it as a file that
     // does not exist.
     let token = CStr::from_ptr(arg).to_string_lossy();
-    let rs = CSchema::to_rust(schema);
-    let classified = if crate::json::is_bare_ctor_token(&rs, &token) {
+    let rs = CSchema::tree(schema);
+    let classified = if crate::json::is_bare_ctor_token(rs, &token) {
         Classified { kind: ArgSource::Inline, effective: arg }
     } else {
-        match classify_arg_source(arg) {
+        match classify_for(arg, rs) {
             Ok(c) => c,
             Err(e) => { set_errmsg(errmsg, &e); return ptr::null_mut(); }
         }
@@ -2453,7 +2573,6 @@ unsafe fn parse_cli_data_argument_classified(
 ) -> *mut u8 {
     clear_errmsg(errmsg);
 
-    use crate::json_ffi::read_json_with_schema;
     use crate::utility::read_binary_fd;
 
     let rs = CSchema::to_rust(schema);
@@ -2515,7 +2634,7 @@ unsafe fn parse_cli_data_argument_classified(
                 Err(e) => { set_errmsg(errmsg, &e); ptr::null_mut() }
             };
         }
-        dest = read_json_with_schema(dest, effective as *mut c_char, schema, &mut err);
+        dest = crate::json_ffi::read_json_user_text(dest, effective as *mut c_char, schema, &mut err);
         if !err.is_null() {
             *errmsg = err;
             return ptr::null_mut();
@@ -2544,7 +2663,7 @@ unsafe fn parse_cli_data_argument_classified(
 
     // Every packet format, decompression included, goes through the one
     // file loader; it takes ownership of `data`.
-    dest = load_morloc_data_file_from(effective, data, data_size, schema, origin, &mut err) as *mut u8;
+    dest = load_morloc_data_file_from(effective, data, data_size, schema, origin, true, &mut err) as *mut u8;
     if !err.is_null() {
         wrap_and_set_errmsg(err, &source_label, errmsg);
         return ptr::null_mut();
@@ -2656,7 +2775,32 @@ unsafe fn load_bundle_partial(
     Ok(out)
 }
 
-/// Read one command-line token as a value of `schema_str` and render it as
+/// Shared memory allocated while it lives is released when it drops: by
+/// its own arena, or by rolling back the thread's arena (SHM-14).
+enum ScratchScope {
+    Own(crate::eval_arena::ArenaGuard),
+    Inside(crate::eval_arena::ArenaCheckpoint),
+}
+
+impl ScratchScope {
+    fn open() -> Result<ScratchScope, MorlocError> {
+        Ok(if crate::eval_arena::is_active() {
+            ScratchScope::Inside(crate::eval_arena::checkpoint())
+        } else {
+            ScratchScope::Own(crate::eval_arena::enter()?)
+        })
+    }
+}
+
+impl Drop for ScratchScope {
+    fn drop(&mut self) {
+        if let ScratchScope::Inside(cp) = self {
+            crate::eval_arena::rollback_to(*cp);
+        }
+    }
+}
+
+/// Read one command-line token as a value of `schema` and render it as
 /// JSON. The token is read the way a single argument of that type is --
 /// through the source classifier, so a file, a bare constructor, a quoted
 /// string and a literal all resolve -- and the value is written back out as
@@ -2664,27 +2808,25 @@ unsafe fn load_bundle_partial(
 /// string and any error message are malloc'd; the caller frees them.
 pub(crate) unsafe fn cli_token_to_json(
     token: *const c_char,
-    schema_str: *const c_char,
+    schema: *const CSchema,
     errmsg: *mut *mut c_char,
 ) -> *mut c_char {
     clear_errmsg(errmsg);
-    if token.is_null() || schema_str.is_null() {
+    if token.is_null() || schema.is_null() {
         set_errmsg(errmsg, &MorlocError::NullPointer);
         return ptr::null_mut();
     }
-    let schema_text = CStr::from_ptr(schema_str).to_string_lossy();
-    let rs = match crate::schema::parse_schema(&schema_text) {
+    let _scope = match ScratchScope::open() {
         Ok(s) => s,
         Err(e) => { set_errmsg(errmsg, &e); return ptr::null_mut(); }
     };
-    let cs = CSchema::from_rust(&rs);
+    let rs = CSchema::tree(schema);
     let scratch = match shm::shcalloc(1, rs.width) {
         Ok(p) => p,
-        Err(e) => { CSchema::free(cs); set_errmsg(errmsg, &e); return ptr::null_mut(); }
+        Err(e) => { set_errmsg(errmsg, &e); return ptr::null_mut(); }
     };
     let mut err: *mut c_char = ptr::null_mut();
-    let loaded = parse_cli_data_argument_singular(scratch, token as *mut c_char, cs, &mut err);
-    CSchema::free(cs);
+    let loaded = parse_cli_data_argument_singular(scratch, token as *mut c_char, schema, &mut err);
     if !err.is_null() {
         *errmsg = err;
         return ptr::null_mut();
@@ -2757,7 +2899,7 @@ unsafe fn parse_cli_data_argument_unrolled(
     use crate::schema::SerialType;
     match rs.serial_type {
         SerialType::Tuple | SerialType::Map => {}
-        SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Array | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum => {
+        SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Array | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum | SerialType::Alphabet => {
             set_errmsg(errmsg, &MorlocError::Other(
                 "Only record and tuple types may be unrolled".into()));
             return ptr::null_mut();
@@ -2995,7 +3137,7 @@ pub(crate) unsafe fn parse_cli_data_argument_list(
         let mut err: *mut c_char = ptr::null_mut();
         let loaded = parse_cli_data_argument_singular(scratch, val, elem_cs, &mut err);
         if !err.is_null() {
-            wrap_and_set_errmsg(err, &format!("element {}", i), errmsg);
+            wrap_and_set_errmsg(err, &format!("value {}", i + 1), errmsg);
             return ptr::null_mut();
         }
         if loaded.is_null() {
@@ -3053,11 +3195,12 @@ unsafe fn read_path_into_libc(path: *const c_char) -> Result<(*mut u8, usize), S
 
 unsafe fn read_argv_bytes(
     arg: *mut c_char,
+    schema: Option<&crate::schema::Schema>,
     errmsg: *mut *mut c_char,
 ) -> Option<(*mut u8, usize, ArgSource)> {
     use crate::utility::read_binary_fd;
 
-    let classified = match classify_arg_source(arg) {
+    let classified = match schema.map_or_else(|| classify_arg_source(arg), |s| classify_for(arg, s)) {
         Ok(c) => c,
         Err(e) => {
             set_errmsg(errmsg, &e);
@@ -3153,7 +3296,7 @@ unsafe fn packet_of(
     crate::intrinsics::wrap_c_call(errmsg, ptr::null_mut(), || {
         let relptr = shm::abs2rel(voidstar as *mut u8)?;
         let rs = crate::packet_ffi::rust_schema(schema);
-        let meta = crate::packet_ffi::schema_text(schema);
+        let meta = crate::packet_ffi::schema_text(schema)?;
         if !schema.is_null() && crate::arrow_ffi::is_arrow_table_schema(&rs) {
             crate::packet_ffi::make_rptr_data_packet_rs(relptr, meta, morloc_runtime_types::packet::PACKET_FORMAT_ARROW)
         } else {
@@ -3237,7 +3380,7 @@ unsafe fn dispatch_shape_core(
         let classified = match source {
             SourceAtom::Inline => Classified { kind: ArgSource::Inline, effective: arg_value },
             SourceAtom::File => Classified { kind: ArgSource::File, effective: arg_value },
-            SourceAtom::Auto => match classify_arg_source(arg_value) {
+            SourceAtom::Auto => match classify_for(arg_value, CSchema::tree(schema)) {
                 Ok(c) => c,
                 Err(e) => { set_errmsg(errmsg, &e); return ptr::null_mut(); }
             },
@@ -3275,7 +3418,7 @@ unsafe fn dispatch_shape_core(
             }
         }
     } else {
-        match read_argv_bytes(arg_value, errmsg) {
+        match read_argv_bytes(arg_value, (!schema.is_null()).then(|| CSchema::tree(schema)), errmsg) {
             Some(b) => b,
             None => return ptr::null_mut(),
         }
@@ -3298,7 +3441,6 @@ unsafe fn dispatch_shape_core(
             *data
         };
         if first_byte == b'[' {
-            use crate::json_ffi::read_json_with_schema;
             // Ensure NUL-termination for the C parser. `read_argv_bytes`
             // returned an exact-length libc allocation without a
             // sentinel; grow by one and write `\0` at the end.
@@ -3320,7 +3462,7 @@ unsafe fn dispatch_shape_core(
             }
             *terminated.add(data_size) = 0;
             let mut json_err: *mut c_char = ptr::null_mut();
-            let voidstar = read_json_with_schema(
+            let voidstar = crate::json_ffi::read_json_user_text(
                 ptr::null_mut(),
                 terminated as *mut c_char,
                 schema,
@@ -3342,18 +3484,25 @@ unsafe fn dispatch_shape_core(
             }
             return voidstar as *mut c_void;
         }
+        let found = if data.is_null() {
+            "nothing".to_string()
+        } else {
+            let t = String::from_utf8_lossy(std::slice::from_raw_parts(data, data_size)).into_owned();
+            crate::json_locate::found_at(t.trim(), 0).desc
+        };
         if !data.is_null() {
             libc::free(data as *mut c_void);
         }
-        set_errmsg(
-            errmsg,
-            &MorlocError::Other(
-                "form: list: inline argv is not a JSON array (must start with `[`). \
-                 Pass a path to a file with one element per line, `-` for stdin, \
-                 or an inline JSON array like '[1,2,3]'."
-                    .into(),
+        set_errmsg(errmsg, &MorlocError::Input(Box::new(morloc_runtime_types::input_report::InputReport {
+            source: String::new(),
+            path: String::new(),
+            location: String::new(),
+            message: format!(
+                "expected a list, written as JSON, as the path of a file with one item per line, or - for stdin; got {}",
+                found
             ),
-        );
+            excerpt: String::new(),
+        })));
         return ptr::null_mut();
     }
 
@@ -3368,10 +3517,23 @@ unsafe fn dispatch_shape_core(
     };
 
     if voidstar.is_null() {
-        if !atom_err.is_null() {
-            *errmsg = atom_err;
-        } else {
+        if atom_err.is_null() {
             set_errmsg(errmsg, &MorlocError::Other("shape dispatch returned null".into()));
+            return ptr::null_mut();
+        }
+        let whole = match source_kind {
+            ArgSource::File => Some(format!("file '{}'", CStr::from_ptr(arg_value).to_string_lossy())),
+            ArgSource::Stdin => Some("stdin".to_string()),
+            ArgSource::Inline => None,
+        };
+        let msg = CStr::from_ptr(atom_err).to_string_lossy().into_owned();
+        match (whole, morloc_runtime_types::input_report::InputReport::decode(&msg)) {
+            (Some(whole), Some(mut r)) if form == FormAtom::List && r.source.ends_with(" of the list") => {
+                libc::free(atom_err as *mut c_void);
+                r.source = format!("{} of {}", r.source.trim_end_matches(" of the list"), whole);
+                set_errmsg(errmsg, &MorlocError::Input(Box::new(r)));
+            }
+            _ => *errmsg = atom_err,
         }
         return ptr::null_mut();
     }
@@ -3681,12 +3843,21 @@ pub(crate) unsafe fn call_arg_packet(
     Ok(packet)
 }
 
-/// The call packet for command `mid` with the given arguments, one wire
-/// schema per argument.
+/// The one-line error for call argument `i` (from 0) that could not be
+/// read: a located report (CLI-23) as its summary, without the excerpt.
+pub(crate) fn call_arg_error(i: usize, msg: &str) -> String {
+    match morloc_runtime_types::input_report::InputReport::decode(msg) {
+        Some(r) => format!("argument {} is not valid: {}", i + 1, r.summary()),
+        None => format!("argument {}: {}", i + 1, msg),
+    }
+}
+
+/// The call packet for command `mid` with the given arguments, one schema
+/// root per argument.
 pub(crate) unsafe fn make_call_packet(
     mid: u32,
     args: &[morloc_manifest::call_args::CallArg],
-    arg_schema_strs: *mut *mut c_char, // NULL-terminated
+    arg_schemas: &[*mut CSchema],
     dims: Option<&morloc_runtime_types::dims::Dims>,
 ) -> Result<*mut u8, morloc_runtime_types::dims::DimsError> {
     use morloc_runtime_types::dims::DimsError;
@@ -3697,20 +3868,16 @@ pub(crate) unsafe fn make_call_packet(
         *err = ptr::null_mut();
         msg
     };
-    let mut schemas: Vec<*mut CSchema> = Vec::with_capacity(args.len());
+    let schemas = arg_schemas;
     let mut packets: Vec<*const u8> = Vec::with_capacity(args.len());
     let result = (|| -> Result<*mut u8, DimsError> {
-        for (i, arg) in args.iter().enumerate() {
-            let s = *arg_schema_strs.add(i);
-            if s.is_null() {
-                return Err(DimsError::Input(format!("argument {} has no schema", i + 1)));
-            }
-            let schema = crate::ffi::parse_schema(s, &mut err);
-            if !err.is_null() {
-                return Err(DimsError::Input(take(&mut err)));
-            }
-            schemas.push(schema);
-            let packet = call_arg_packet(arg, schema).map_err(|e| DimsError::Input(format!("argument {}: {}", i + 1, e)))?;
+        if schemas.len() != args.len() {
+            return Err(DimsError::Internal(format!(
+                "{} arguments and {} schemas", args.len(), schemas.len()
+            )));
+        }
+        for (i, (arg, &schema)) in args.iter().zip(schemas).enumerate() {
+            let packet = call_arg_packet(arg, schema).map_err(|e| DimsError::Input(call_arg_error(i, &e)))?;
             packets.push(packet as *const u8);
         }
         if let Some(d) = dims {
@@ -3719,7 +3886,7 @@ pub(crate) unsafe fn make_call_packet(
                 if i < packets.len() && values[i].is_null() {
                     let v = crate::packet_ffi::get_morloc_data_packet_value(packets[i], schemas[i], &mut err);
                     if !err.is_null() {
-                        return Err(DimsError::Input(format!("argument {}: {}", i + 1, take(&mut err))));
+                        return Err(DimsError::Input(call_arg_error(i, &take(&mut err))));
                     }
                     values[i] = v;
                 }
@@ -3734,7 +3901,6 @@ pub(crate) unsafe fn make_call_packet(
         Ok(call)
     })();
     for p in &packets { libc::free(*p as *mut c_void); }
-    for s in &schemas { CSchema::free(*s); }
     result
 }
 
@@ -3797,12 +3963,41 @@ mod tests {
     /// lies wholly inside it.
     unsafe fn sent_in_one_block(arg: &morloc_manifest::call_args::CallArg, schema: &str) {
         let rs = crate::schema::parse_schema(schema).unwrap();
-        let cs = CSchema::from_rust(&rs);
+        let cs = CSchema::from_root(&crate::test_support::root(schema));
         let packet = call_arg_packet(arg, cs).unwrap();
         let block = crate::packet_ffi::packet_rptr_block(packet).unwrap().expect("a reference packet");
         assert!(crate::voidstar::within_its_block(block, &rs), "{schema}: the value spans several blocks");
         libc::free(packet as *mut c_void);
         CSchema::free(cs);
+    }
+
+    /// SHM-7: reading a command-line token as JSON holds no shared memory
+    /// afterwards, whether it is read or refused, inside an arena or not.
+    #[test]
+    fn a_token_read_as_json_holds_no_shared_memory() {
+        let _shm = crate::own_test_registry();
+        let root = crate::test_support::root("t2asas");
+        let cs = CSchema::from_root(&root);
+        let held = || crate::shm::live_block_stats(&mut [0usize; 40]);
+        let read = |token: &str| unsafe {
+            let token = std::ffi::CString::new(token).unwrap();
+            let mut err: *mut c_char = ptr::null_mut();
+            let out = cli_token_to_json(token.as_ptr(), cs, &mut err);
+            let ok = !out.is_null();
+            libc::free(out as *mut c_void);
+            libc::free(err as *mut c_void);
+            ok
+        };
+        let before = held();
+        assert!(read("[[\"a\",\"bc\"],[\"long enough to be its own block\"]]"));
+        assert!(!read("[[\"a\"],3]"));
+        assert_eq!(held(), before, "outside an arena");
+        let arena = crate::eval_arena::enter().unwrap();
+        let inside = held();
+        assert!(read("[[\"a\",\"bc\"],[\"d\"]]"));
+        assert_eq!(held(), inside, "inside an arena");
+        drop(arena);
+        unsafe { CSchema::free(cs) };
     }
 
     /// SHM-15: an argument already in one block is sent by that block; one
@@ -3812,7 +4007,7 @@ mod tests {
         let _shm = crate::own_test_registry();
         let _arena = crate::eval_arena::enter().unwrap();
         let rs = crate::schema::parse_schema("af8").unwrap();
-        let cs = CSchema::from_rust(&rs);
+        let cs = CSchema::from_root(&crate::test_support::root("af8"));
         let n = 2 * crate::packet::inline_threshold() / 8 + 1;
         let json = format!("[{}]", vec!["1.5"; n].join(","));
         unsafe {
@@ -3895,8 +4090,7 @@ mod tests {
         let header = packet::PacketHeader::data_rptr(packet::PACKET_FORMAT_VOIDSTAR, 8);
         let mut bytes = header.to_bytes().to_vec();
         bytes.extend_from_slice(&0u64.to_le_bytes());
-        let schema = crate::schema::parse_schema("au1").unwrap();
-        let cschema = crate::cschema::CSchema::from_rust(&schema);
+        let cschema = crate::cschema::CSchema::from_root(&crate::test_support::root("au1"));
         let mut err: *mut c_char = ptr::null_mut();
         unsafe {
             let data = libc::malloc(bytes.len()) as *mut u8;
@@ -3913,13 +4107,16 @@ mod tests {
     }
 
     unsafe fn load_bytes(bytes: &[u8], schema: &str) -> Result<*mut c_void, String> {
-        let rs = crate::schema::parse_schema(schema).unwrap();
-        let cs = crate::cschema::CSchema::from_rust(&rs);
+        load_bytes_as(bytes, schema, "x.pkt", false)
+    }
+
+    unsafe fn load_bytes_as(bytes: &[u8], schema: &str, name: &str, argument: bool) -> Result<*mut c_void, String> {
+        let cs = crate::cschema::CSchema::from_root(&crate::test_support::root(schema));
         let data = libc::malloc(bytes.len().max(1)) as *mut u8;
         ptr::copy_nonoverlapping(bytes.as_ptr(), data, bytes.len());
-        let path = std::ffi::CString::new("x.pkt").unwrap();
+        let path = std::ffi::CString::new(name).unwrap();
         let mut err: *mut c_char = ptr::null_mut();
-        let got = load_morloc_data_file(path.as_ptr(), data, bytes.len(), cs, &mut err);
+        let got = load_morloc_data_file_from(path.as_ptr(), data, bytes.len(), cs, crate::origin::Origin::Outside, argument, &mut err);
         crate::cschema::CSchema::free(cs);
         if got.is_null() {
             assert!(!err.is_null());
@@ -3929,6 +4126,128 @@ mod tests {
         } else {
             Ok(got)
         }
+    }
+
+    /// CLI-22: a file at a symbol position holds the symbols themselves,
+    /// one trailing newline dropped unless a newline is a symbol; every
+    /// byte must be a symbol, and `null` is null at an optional unless
+    /// `n`, `u` and `l` are all symbols.
+    #[test]
+    fn a_symbol_file_is_its_raw_symbols() {
+        let _shm = crate::init_test_shm();
+        let read_as = |bytes: &[u8], schema: &str, argument: bool| -> Result<String, String> {
+            let p = unsafe { load_bytes_as(bytes, schema, "x.json", argument) }?;
+            let s = crate::test_support::root(schema);
+            let json = crate::json::voidstar_to_json_string(p as crate::shm::AbsPtr, s.tree()).unwrap();
+            crate::shm::shfree(p as crate::shm::AbsPtr).unwrap();
+            Ok(json)
+        };
+        let read = |bytes: &[u8], schema: &str| read_as(bytes, schema, true);
+        assert_eq!(read_as(b"\"AC\"", "aA5%22ACGT", false).unwrap(), r#""AC""#);
+        let ok = |bytes: &[u8], schema: &str, want: &str| {
+            assert_eq!(read(bytes, schema).unwrap_or_else(|e| panic!("{schema} {bytes:?}: {e}")), want, "{schema} {bytes:?}");
+        };
+        ok(b"GATTACA\n", "aA4ACGT", r#""GATTACA""#);
+        ok(b"GATTACA", "aA4ACGT", r#""GATTACA""#);
+        ok(b"", "aA4ACGT", r#""""#);
+        ok(b"\n", "aA4ACGT", r#""""#);
+        ok(b"A\n", "aA2%0AA", "\"A\\n\"");
+        ok(b"\"AC\"", "aA5%22ACGT", "\"\\\"AC\\\"\"");
+        ok(b"\x00\xff", "aA2%00%FF", "\"\\u0000\u{ff}\"");
+        ok(b"ACG", "a:3A4ACGT", r#""ACG""#);
+        ok(b"G\n", "A4ACGT", r#""G""#);
+        ok(b"null", "?aA4ACGT", "null");
+        ok(b"null\n", "?aA3lnu", r#""null""#);
+        ok(b"CAT", "?aA4ACGT", r#""CAT""#);
+        let packet = unsafe {
+            let schema = crate::schema::parse_schema("aA4ACGT").unwrap();
+            let value = crate::json::read_json_with_schema(r#""GATTACA""#, &schema).unwrap();
+            let mut flat = Vec::new();
+            crate::voidstar::write_flat_to_writer(&mut flat, value, &schema).unwrap();
+            crate::shm::shfree(value).unwrap();
+            let cs = crate::cschema::CSchema::from_root(&crate::test_support::root("aA4ACGT"));
+            let p = crate::packet_ffi::make_data_packet_from_flat(flat.as_ptr(), flat.len(), cs);
+            let mut err: *mut c_char = ptr::null_mut();
+            let n = crate::packet_ffi::morloc_packet_size(p, &mut err);
+            assert!(err.is_null());
+            let bytes = std::slice::from_raw_parts(p, n).to_vec();
+            libc::free(p as *mut c_void);
+            crate::cschema::CSchema::free(cs);
+            bytes
+        };
+        ok(&packet, "aA4ACGT", r#""GATTACA""#);
+        for (bytes, schema) in [
+            (&b"GATN"[..], "aA4ACGT"),
+            (b"A\n\n", "aA4ACGT"),
+            (b"\"AC\"", "aA4ACGT"),
+            (b"AC", "a:3A4ACGT"),
+            (b"GA", "A4ACGT"),
+            (b"", "A4ACGT"),
+        ] {
+            assert!(read(bytes, schema).is_err(), "{schema} {bytes:?} was accepted");
+        }
+    }
+
+    /// CLI-22: a `@form list` line at a symbol position is the symbols,
+    /// or the JSON string `-f jsonl` writes when `"` is no symbol; a
+    /// trailing carriage return is dropped unless it is a symbol.
+    #[test]
+    fn a_symbol_line_is_its_symbols_or_its_json() {
+        let _shm = crate::init_test_shm();
+        let s = |t: &str| crate::schema::parse_schema(t).unwrap();
+        assert_eq!(cell_json("ACGT", &s("aA4ACGT")).unwrap(), r#""ACGT""#);
+        assert_eq!(cell_json(r#""ACGT""#, &s("aA4ACGT")).unwrap(), r#""ACGT""#);
+        let list = |bytes: &[u8], schema: &str, source: SourceAtom| -> Result<String, String> {
+            unsafe {
+                let root = crate::test_support::root(schema);
+                let cs = crate::cschema::CSchema::from_root(&root);
+                let data = libc::malloc(bytes.len().max(1)) as *mut u8;
+                ptr::copy_nonoverlapping(bytes.as_ptr(), data, bytes.len());
+                let cfg = ListConfig { source, ..ListConfig::default() };
+                let mut err: *mut c_char = ptr::null_mut();
+                let got = try_list_with_config(data, bytes.len(), cs, &cfg, &mut err);
+                crate::cschema::CSchema::free(cs);
+                if got.is_null() {
+                    let msg = CStr::from_ptr(err).to_string_lossy().into_owned();
+                    libc::free(err as *mut c_void);
+                    return Err(msg);
+                }
+                let json = crate::json::voidstar_to_json_string(got as crate::shm::AbsPtr, root.tree()).unwrap();
+                crate::shm::shfree(got as crate::shm::AbsPtr).unwrap();
+                Ok(json)
+            }
+        };
+        assert_eq!(list(b"AC\r\nG\n", "aaA4ACGT", SourceAtom::Inline).unwrap(), r#"["AC","G"]"#);
+        assert_eq!(list(b"AC\r\nC\n", "aaA3%0DAC", SourceAtom::Inline).unwrap(), r#"["AC\r","C"]"#);
+        assert!(list(b"AC\n", "aaA4ACGT", SourceAtom::Auto).is_err());
+        assert_eq!(cell_json(r#""A""#, &s("aA3%22AC")).unwrap(), r#""\"A\"""#);
+        assert_eq!(cell_json("null", &s("?aA4ACGT")).unwrap(), "null");
+        assert!(cell_json(r#""AC" x"#, &s("aA4ACGT")).is_err());
+    }
+
+    /// DIM-3: raw bytes read as a fixed-length list have its length.
+    #[test]
+    fn raw_bytes_have_their_lists_length() {
+        let _shm = crate::init_test_shm();
+        let raw = |bytes: &[u8], schema: &str| unsafe {
+            let cs = crate::cschema::CSchema::from_root(&crate::test_support::root(schema));
+            let data = libc::malloc(bytes.len().max(1)) as *mut u8;
+            ptr::copy_nonoverlapping(bytes.as_ptr(), data, bytes.len());
+            let mut err: *mut c_char = ptr::null_mut();
+            let got = try_bytes_only(data, bytes.len(), cs, &mut err);
+            crate::cschema::CSchema::free(cs);
+            if !err.is_null() {
+                libc::free(err as *mut c_void);
+            }
+            if !got.is_null() {
+                crate::shm::shfree(got as crate::shm::AbsPtr).unwrap();
+            }
+            !got.is_null()
+        };
+        assert!(raw(&[1, 2, 3], "a:3u1"));
+        assert!(!raw(&[1, 2], "a:3u1"));
+        assert!(!raw(&[1, 2, 3, 4], "a:3u1"));
+        assert!(raw(&[1, 2], "au1"));
     }
 
     /// A packet file is checked against the type it is read as, so one
@@ -3971,8 +4290,7 @@ mod tests {
             ("s", b"null", "\"null\""),
         ];
         for (schema_str, bytes, expected) in cases {
-            let schema = crate::schema::parse_schema(schema_str).unwrap();
-            let cschema = crate::cschema::CSchema::from_rust(&schema);
+            let cschema = crate::cschema::CSchema::from_root(&crate::test_support::root(schema_str));
             let mut err: *mut c_char = ptr::null_mut();
             unsafe {
                 let data = libc::malloc(bytes.len()) as *mut u8;
@@ -4010,7 +4328,7 @@ mod tests {
                 reset_stdin_claim();
                 let mut err: *mut c_char = ptr::null_mut();
                 let arg = std::ffi::CString::new("-").unwrap();
-                let got = read_argv_bytes(arg.as_ptr() as *mut c_char, &mut err);
+                let got = read_argv_bytes(arg.as_ptr() as *mut c_char, None, &mut err);
                 let read_ok = matches!(got, Some((_, 3, ArgSource::Stdin)));
                 let fd0_open = libc::fcntl(0, libc::F_GETFD) != -1;
                 libc::_exit(if !read_ok { 2 } else if !fd0_open { 1 } else { 0 });
@@ -4123,8 +4441,8 @@ mod c_abi {
     }
 
     #[no_mangle]
-    pub unsafe extern "C" fn cli_token_to_json(token: *const c_char, schema_str: *const c_char, errmsg: *mut *mut c_char) -> *mut c_char {
-        super::cli_token_to_json(token, schema_str, errmsg)
+    pub unsafe extern "C" fn cli_token_to_json(token: *const c_char, schema: *const CSchema, errmsg: *mut *mut c_char) -> *mut c_char {
+        super::cli_token_to_json(token, schema, errmsg)
     }
 
     #[no_mangle]
@@ -4156,7 +4474,7 @@ mod list_form_tests {
     /// `@form list` of inline text under a schema, as JSON or the error.
     unsafe fn read_list(schema: &str, input: &str) -> Result<String, String> {
         let rs = crate::schema::parse_schema(schema).unwrap();
-        let cs = CSchema::from_rust(&rs);
+        let cs = CSchema::from_root(&crate::test_support::root(schema));
         let buf = libc::malloc(input.len().max(1)) as *mut u8;
         std::ptr::copy_nonoverlapping(input.as_ptr(), buf, input.len());
         let mut err: *mut c_char = ptr::null_mut();

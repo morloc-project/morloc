@@ -69,7 +69,7 @@ fn bench_case(case: &str, list_schema_str: &str, value: AbsPtr, n: usize, dir: &
 
     report(case, "write", time(|| {
         let _ = std::fs::remove_file(path);
-        let h = open_ostream_with_schema(path, list_schema_str).unwrap();
+        let h = open_ostream_with_schema(path, &crate::test_support::root(list_schema_str)).unwrap();
         write_subpacket(h, crate::compression::CompressionLevel::NONE, value).unwrap();
         close_handle(h).unwrap();
     }));
@@ -192,7 +192,7 @@ fn layout_bench() {
         let out = out.to_str().unwrap();
         report("stream-file", "write", time(|| {
             let _ = std::fs::remove_file(out);
-            let h = open_ostream_with_schema(out, &schema).unwrap();
+            let h = open_ostream_with_schema(out, &crate::test_support::root(&schema)).unwrap();
             for &p in &frames {
                 write_subpacket(h, crate::compression::CompressionLevel::NONE, p).unwrap();
             }

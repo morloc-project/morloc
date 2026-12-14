@@ -1,0 +1,10 @@
+--' A build error: `@encoding` on a string return
+module main (f)
+import root-py
+source Py from "same.py" ("same" as f)
+--' Return a string
+f ::
+  Str ->
+  --' The string
+  --' @encoding base64
+  Str

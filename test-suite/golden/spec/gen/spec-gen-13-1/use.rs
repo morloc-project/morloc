@@ -1,4 +1,4 @@
-use mlc_types::mlc::types::_local::main::{Chain, ChainFields, Shape, Shape_Rect, P};
+use mlc_types::mlc::types::local::main::{Chain, ChainFields, Shape, Shape_Rect, P};
 fn main() {
     let p = P { x: 3, name: "a".to_string() };
     let s = Shape::Rect(Shape_Rect::new((2.0, 3.0)));

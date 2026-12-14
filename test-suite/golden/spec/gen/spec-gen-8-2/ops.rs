@@ -1,4 +1,4 @@
-use crate::mlc::types::_local::main::{Chain, Ops};
+use crate::mlc::types::local::main::{Chain, Ops};
 
 pub fn bump(x: i64) -> i64 { x + 1 }
 

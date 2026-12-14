@@ -19,6 +19,7 @@ pub mod utf8;
 pub mod net_limits;
 pub mod private_dir;
 pub mod error;
+pub mod input_report;
 pub mod hash;
 pub mod http_query;
 pub mod http_head;
@@ -53,6 +54,7 @@ pub mod width;
 pub mod slots;
 pub mod stage;
 pub mod json_text;
+pub mod shown;
 pub mod slice;
 pub mod eval_status;
 #[cfg(test)]

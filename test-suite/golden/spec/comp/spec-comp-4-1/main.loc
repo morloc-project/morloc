@@ -1,0 +1,19 @@
+-- COMP-4: an included constructor keeps its docstring, in the composed
+-- type's own help, beside the docstrings of its own constructors.
+
+module main (rate)
+
+import root-py
+import .levels (Level)
+
+--' How loud a sound is, past the usual scale
+data LevelX
+  = ..Level hiding (Mid)
+  --' Damaging
+  | Extreme
+
+--' Rate a level
+rate :: LevelX -> Int
+rate | Low = 1
+     | High = 3
+     | Extreme = 4

@@ -388,6 +388,7 @@ listToGamma gs =
     , gammaAssumedConstraints = Nothing
     , gammaUnfolded = Set.empty
     , gammaPendingNumLits = []
+    , gammaPendingCtors = []
     , gammaRigid = Nothing
     , gammaRigidNats = Set.empty
     , gammaRigidSlots = Set.empty
@@ -466,7 +467,7 @@ bool = VarU (TV "Bool")
 unifies :: [MT.Text] -> TypeU -> TypeU -> Bool
 unifies vs a b = maybe False (const True) (unifyU (map TV vs) a b)
 
-wireAgrees :: ([MT.Text], TypeU, TypeU) -> ([MT.Text], TypeU, TypeU) -> Bool
+wireAgrees :: ([MT.Text], TypeU, TypeU) -> ([MT.Text], TypeU, TypeU) -> Maybe Bool
 wireAgrees (vs1, h1, w1) (vs2, h2, w2) =
   wireFormsAgree (map TV vs1, h1, w1) (map TV vs2, h2, w2)
 
@@ -627,6 +628,16 @@ deepIdComposition k =
     <> "id :: a -> a\n"
     <> "(.) :: (b -> c) -> (a -> b) -> a -> c\n"
     <> "r = (" <> MT.intercalate " . " (replicate k "id") <> ") 42\n"
+
+-- | A list of @k@ uses of a constructor name two types share, which takes
+-- its type from the signature.
+sharedCtorList :: Int -> MT.Text
+sharedCtorList k =
+  "module main (r)\n"
+    <> "data L = Low | Mid | High\n"
+    <> "data LX = ..L | Extreme\n"
+    <> "r :: [LX]\n"
+    <> "r = [" <> MT.intercalate ", " (replicate k "Low") <> "]\n"
 
 -- | @map (\\(k, v) -> (k, dbl v)) . ... @ applied to @[(Str, Int)]@, @k@
 -- compositions deep. Exercises a long chain in which every stage

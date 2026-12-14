@@ -4,7 +4,7 @@
 //! Internally they call the Rust implementations and convert between
 //! Rust Result<T,E> and the C ERRMSG convention (char** last arg).
 
-use std::ffi::{c_char, c_void, CStr, CString};
+use std::ffi::{c_char, c_void, CStr};
 use std::ptr;
 
 use crate::error::{clear_errmsg, set_errmsg, MorlocError};
@@ -182,7 +182,14 @@ pub(crate) unsafe fn parse_schema(
         set_errmsg(errmsg, &MorlocError::NullPointer);
         return ptr::null_mut();
     }
-    match c_schema(&CStr::from_ptr(schema_str).to_string_lossy()) {
+    let text = match CStr::from_ptr(schema_str).to_str() {
+        Ok(t) => t,
+        Err(_) => {
+            set_errmsg(errmsg, &MorlocError::Other("schema text is not UTF-8".into()));
+            return ptr::null_mut();
+        }
+    };
+    match c_root(text) {
         Ok(schema) => schema,
         Err(e) => {
             set_errmsg(errmsg, &e);
@@ -191,23 +198,84 @@ pub(crate) unsafe fn parse_schema(
     }
 }
 
-/// A C schema for `text`, owned by the caller.
-pub(crate) fn c_schema(text: &str) -> Result<*mut CSchema, MorlocError> {
-    Ok(CSchema::from_rust(&schema::parse_schema(text)?))
-}
-
-pub(crate) unsafe fn schema_to_string(schema: *const CSchema) -> *mut c_char {
-    if schema.is_null() {
-        return ptr::null_mut();
-    }
-    match CString::new(CSchema::converted(schema).text()) {
-        Ok(cs) => crate::error::malloc_cstr(&cs),
-        Err(_) => ptr::null_mut(),
-    }
+/// The root of `text`, for a schema that is written (FMT-12).
+pub(crate) fn c_root(text: &str) -> Result<*mut CSchema, MorlocError> {
+    Ok(CSchema::from_root(&schema::SchemaRoot::parse(text)?))
 }
 
 pub(crate) unsafe fn free_schema(schema: *mut CSchema) {
     CSchema::free(schema);
+}
+
+/// A pool's compiled schema table: `n` roots, or NULL with `errmsg` set.
+/// `general[i]` is NULL when it is `concrete[i]`; a NULL `general` means
+/// every entry's is.
+pub(crate) unsafe fn mlc_parse_schema_table(
+    concrete: *const *const c_char,
+    general: *const *const c_char,
+    n: usize,
+    errmsg: *mut *mut c_char,
+) -> *const *mut CSchema {
+    clear_errmsg(errmsg);
+    match schema_table_entries(concrete, general, n).and_then(|e| {
+        let pairs: Vec<(&str, Option<&str>)> = e.iter().map(|(c, g)| (*c, *g)).collect();
+        crate::cschema::schema_table(&pairs)
+    }) {
+        Ok(roots) => Box::leak(roots.into_boxed_slice()).as_ptr(),
+        Err(e) => {
+            set_errmsg(errmsg, &e);
+            ptr::null()
+        }
+    }
+}
+
+/// Free a table `mlc_parse_schema_table` returned, with its `n` roots.
+pub(crate) unsafe fn mlc_free_schema_table(table: *const *mut CSchema, n: usize) {
+    if table.is_null() {
+        return;
+    }
+    let roots: Box<[*mut CSchema]> = Box::from_raw(ptr::slice_from_raw_parts_mut(table as *mut *mut CSchema, n));
+    roots.iter().for_each(|cs| CSchema::free(*cs));
+}
+
+unsafe fn schema_table_entries<'a>(
+    concrete: *const *const c_char,
+    general: *const *const c_char,
+    n: usize,
+) -> Result<Vec<(&'a str, Option<&'a str>)>, MorlocError> {
+    if n == 0 {
+        return Ok(Vec::new());
+    }
+    if concrete.is_null() {
+        return Err(MorlocError::NullPointer);
+    }
+    let text = |p: *const c_char, i: usize| -> Result<&'a str, MorlocError> {
+        CStr::from_ptr(p)
+            .to_str()
+            .map_err(|_| MorlocError::Schema(format!("schema table entry {i} is not UTF-8")))
+    };
+    (0..n)
+        .map(|i| {
+            let c = *concrete.add(i);
+            if c.is_null() {
+                return Err(MorlocError::Schema(format!("schema table entry {i} has no text")));
+            }
+            let g = if general.is_null() { ptr::null() } else { *general.add(i) };
+            Ok((text(c, i)?, if g.is_null() { None } else { Some(text(g, i)?) }))
+        })
+        .collect()
+}
+
+/// The text a root writes; NULL for a part or a schema not built from a
+/// root.
+pub(crate) unsafe fn mlc_schema_text(schema: *const CSchema) -> *const c_char {
+    if schema.is_null() {
+        return ptr::null();
+    }
+    match (*schema).converted.get().and_then(|c| c.root()) {
+        Some(root) => root.c_text().as_ptr(),
+        None => ptr::null(),
+    }
 }
 
 /// Narrow `v` to the nearest `f32` at `out`, for the pool marshallers: 0 on
@@ -537,7 +605,7 @@ impl<'a, 'r> crate::walk::Walker<bool> for SizeWalk<'a, 'r> {
                     let own = crate::arrow_shm::block_size(data as *const crate::arrow_shm::ArrowShmHeader)?;
                     self.add(own - slot);
                 }
-                SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::Recur | SerialType::Enum => self.add(s.width - slot),
+                SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::Recur | SerialType::Enum | SerialType::Alphabet => self.add(s.width - slot),
             }
         }
         Ok(())
@@ -661,13 +729,28 @@ mod c_abi {
     }
 
     #[no_mangle]
-    pub unsafe extern "C" fn schema_to_string(schema: *const CSchema) -> *mut c_char {
-        super::schema_to_string(schema)
+    pub unsafe extern "C" fn free_schema(schema: *mut CSchema) {
+        super::free_schema(schema)
     }
 
     #[no_mangle]
-    pub unsafe extern "C" fn free_schema(schema: *mut CSchema) {
-        super::free_schema(schema)
+    pub unsafe extern "C" fn mlc_parse_schema_table(
+        concrete: *const *const c_char,
+        general: *const *const c_char,
+        n: usize,
+        errmsg: *mut *mut c_char,
+    ) -> *const *mut CSchema {
+        super::mlc_parse_schema_table(concrete, general, n, errmsg)
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn mlc_free_schema_table(table: *const *mut CSchema, n: usize) {
+        super::mlc_free_schema_table(table, n)
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn mlc_schema_text(schema: *const CSchema) -> *const c_char {
+        super::mlc_schema_text(schema)
     }
 
     #[no_mangle]
@@ -733,6 +816,112 @@ mod build_id_tests {
                 text.contains("--build-id") && text.contains("-DMORLOC_BINDING_BUILD_ID=0x${BUILD_ID}ULL"),
                 "LIFE-6: {path} must build its binding with the installed build id"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod schema_table_tests {
+    use std::ffi::{CStr, CString};
+    use std::ptr;
+
+    unsafe fn table(entries: &[(&str, Option<&str>)]) -> Result<Vec<*mut crate::cschema::CSchema>, String> {
+        let c: Vec<CString> = entries.iter().map(|(c, _)| CString::new(*c).unwrap()).collect();
+        let g: Vec<Option<CString>> = entries.iter().map(|(_, g)| g.map(|g| CString::new(g).unwrap())).collect();
+        let cp: Vec<*const std::ffi::c_char> = c.iter().map(|s| s.as_ptr()).collect();
+        let gp: Vec<*const std::ffi::c_char> = g.iter().map(|s| s.as_ref().map_or(ptr::null(), |s| s.as_ptr())).collect();
+        let mut err = ptr::null_mut();
+        let t = super::mlc_parse_schema_table(cp.as_ptr(), gp.as_ptr(), entries.len(), &mut err);
+        if t.is_null() {
+            let msg = CStr::from_ptr(err).to_string_lossy().into_owned();
+            libc::free(err as *mut libc::c_void);
+            return Err(msg);
+        }
+        assert!(err.is_null());
+        Ok(std::slice::from_raw_parts(t, entries.len()).to_vec())
+    }
+
+    #[test]
+    fn a_table_root_writes_its_general_text_and_a_part_has_none() {
+        unsafe {
+            let t = table(&[("<x>&4Rose<list>a^4Rose", Some("&11a^11")), ("m11xi4", None)]).unwrap();
+            assert_eq!(CStr::from_ptr(super::mlc_schema_text(t[0])).to_str().unwrap(), "&11a^11");
+            assert_eq!(CStr::from_ptr(super::mlc_schema_text(t[1])).to_str().unwrap(), "m11xi4");
+            assert!(super::mlc_schema_text(*(*t[1]).parameters).is_null(), "a part has text");
+            assert!(super::mlc_schema_text(ptr::null()).is_null());
+            let parsed = crate::cschema::CSchema::from_rust(&crate::schema::parse_schema("i4").unwrap());
+            assert!(super::mlc_schema_text(parsed).is_null(), "a mirror not built from a root has text");
+            crate::cschema::CSchema::free(parsed);
+        }
+    }
+
+    // FMT-12
+    #[test]
+    fn the_c_parse_gives_a_root_that_writes_its_input_and_refuses_hints() {
+        unsafe {
+            let text = CString::new("&1Xam21vj4kids^1X").unwrap();
+            let mut err = ptr::null_mut();
+            let s = super::parse_schema(text.as_ptr(), &mut err);
+            assert!(!s.is_null() && err.is_null());
+            let t = super::mlc_schema_text(s);
+            assert!(!t.is_null(), "the parse is not a root");
+            assert_eq!(CStr::from_ptr(t).to_str().unwrap(), "&1Xam21vj4kids^1X");
+            crate::cschema::CSchema::free(s);
+            let hinted = CString::new("<int>i4").unwrap();
+            let s = super::parse_schema(hinted.as_ptr(), &mut err);
+            assert!(s.is_null() && !err.is_null(), "hinted text parsed");
+            libc::free(err as *mut libc::c_void);
+        }
+    }
+
+    #[test]
+    fn a_null_general_array_means_every_entry_writes_its_concrete_text() {
+        unsafe {
+            let c = [CString::new("m11xi4").unwrap(), CString::new("ai8").unwrap()];
+            let cp: Vec<*const std::ffi::c_char> = c.iter().map(|s| s.as_ptr()).collect();
+            let mut err = ptr::null_mut();
+            let t = super::mlc_parse_schema_table(cp.as_ptr(), ptr::null(), 2, &mut err);
+            assert!(!t.is_null() && err.is_null());
+            assert_eq!(CStr::from_ptr(super::mlc_schema_text(*t)).to_str().unwrap(), "m11xi4");
+            assert_eq!(CStr::from_ptr(super::mlc_schema_text(*t.add(1))).to_str().unwrap(), "ai8");
+        }
+    }
+
+    #[test]
+    fn a_table_no_caller_holds_is_freed() {
+        unsafe {
+            let c = [CString::new("<list>m11ai4").unwrap(), CString::new("ai8").unwrap()];
+            let g = [CString::new("m11ai4").unwrap()];
+            let cp: Vec<*const std::ffi::c_char> = c.iter().map(|s| s.as_ptr()).collect();
+            let gp = [g[0].as_ptr(), ptr::null()];
+            let mut err = ptr::null_mut();
+            let t = super::mlc_parse_schema_table(cp.as_ptr(), gp.as_ptr(), 2, &mut err);
+            assert!(!t.is_null() && err.is_null());
+            super::mlc_free_schema_table(t, 2);
+            let t = super::mlc_parse_schema_table(ptr::null(), ptr::null(), 0, &mut err);
+            assert!(!t.is_null() && err.is_null());
+            super::mlc_free_schema_table(t, 0);
+            super::mlc_free_schema_table(ptr::null(), 3);
+        }
+    }
+
+    #[test]
+    fn a_table_holding_an_alphabet_is_read_for_the_c_bindings() {
+        unsafe {
+            for text in ["A4ACGT", "aA4ACGT", "m11x?aA2AC", "&1Xm21hA1G1ta^1X", "F7aA4ACGT"] {
+                assert!(table(&[("i4", None), (text, None)]).is_ok(), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_table_with_a_bad_entry_is_refused_with_its_index() {
+        unsafe {
+            let e = table(&[("i4", None), ("i4", Some("i8"))]).unwrap_err();
+            assert!(e.contains("entry 1"), "{e}");
+            let e = table(&[("q", None)]).unwrap_err();
+            assert!(e.contains("entry 0"), "{e}");
+            assert!(table(&[]).unwrap().is_empty());
         }
     }
 }

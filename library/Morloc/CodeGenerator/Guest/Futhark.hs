@@ -244,6 +244,14 @@ futharkBuild srcs opts = do
   let backend = fromMaybe "c" (boBackend opts)
       outDir = boOutDir opts
   requireStrictToolchain CGuestToolchain
+  -- Each file compiles to a library that defines the whole Futhark runtime.
+  case Set.toList (Set.fromList (map gsPath srcs)) of
+    files@(_ : _ : _) ->
+      MM.throwRejected . pretty $
+        "Futhark sources from more than one file cannot be linked into one program: "
+          <> T.intercalate ", " (map T.pack files)
+          <> ". Put the Futhark functions in one file."
+    _ -> return ()
   triples <- mapM (buildOne backend outDir) srcs
   let (os, hs, jsons) = unzip3 triples
   pure
@@ -545,7 +553,7 @@ futharkGlue products entries =
     { hgCode = pretty glueText
     , hgHeader = glueHeaderPath
     , hgBindings =
-        [ (srcAlias (ssSource (gleSig ge)), SrcName (glueName (gleEntry ge)))
+        [ (ssSource (gleSig ge), SrcName (glueName (gleEntry ge)))
         | ge <- entries
         ]
     }
@@ -555,7 +563,7 @@ futharkGlue products entries =
       [] -> "mlc_futhark_glue.hpp"
     -- One function per distinct entry: an entry called from several sites (or
     -- imported under several aliases) appears once in 'entries' per site, but
-    -- must be emitted only once. Bindings above still cover every alias.
+    -- must be emitted only once. Bindings above still cover every source.
     glueText = T.intercalate "\n" (preludeText needsTensor products : map renderEntryText (uniqueByName entries))
     -- Only pull in tensor.hpp (which supplies mlc::Tensor) when some entry
     -- actually produces or consumes a rank>=2 array. A scalar/vector-only

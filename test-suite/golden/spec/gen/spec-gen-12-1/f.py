@@ -1,5 +1,5 @@
 import enum
-from mlc_types._local.main import Base, Shape, Rose, Opt
+from mlc_types.local.main import Base, Shape, Rose, Opt
 
 
 def describe(b, s):

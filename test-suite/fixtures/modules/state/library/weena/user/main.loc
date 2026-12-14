@@ -1,0 +1,6 @@
+module user (userValue)
+
+import weena/self (selfValue)
+
+userValue :: Int
+userValue = selfValue

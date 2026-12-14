@@ -1,0 +1,40 @@
+-- DIM-3: a length relation is checked at run time however many aliases
+-- stand between a label or a Vector and the type they name.
+module main (roll, rollv)
+
+import root-py
+import vector-py
+
+type A1 = Int
+type A2 = A1
+type A3 = A2
+type A4 = A3
+type A5 = A4
+type A6 = A5
+type A7 = A6
+type A8 = A7
+type A9 = A8
+type A10 = A9
+type A11 = A10
+type A12 = A11
+
+type V1 n = Vector n Int
+type V2 n = V1 n
+type V3 n = V2 n
+type V4 n = V3 n
+type V5 n = V4 n
+type V6 n = V5 n
+type V7 n = V6 n
+type V8 n = V7 n
+type V9 n = V8 n
+type V10 n = V9 n
+type V11 n = V10 n
+type V12 n = V11 n
+
+source Py from "src.py" ("roll" as roll, "roll" as rollv)
+
+--' Sums over a sliding window
+roll :: w@A12 -> Vector n Int -> Vector (n - w + 1) Int
+
+--' Sums over a sliding window
+rollv :: w@Int -> V12 n -> Vector (n - w + 1) Int

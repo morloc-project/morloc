@@ -1,0 +1,26 @@
+-- An unrolled record whose field refers back to the record and has a
+-- default that is not null: the default is checked against the field's
+-- slice of the record's schema, which must resolve the reference.
+
+module main (depth)
+
+import root-py
+
+--' A linked chain
+--' @unroll true
+record Node where
+  --' This link's label
+  --' @arg -l/--label
+  --' @default null
+  label :: ?Str
+  --' The rest of the chain
+  --' @arg -n/--next
+  --' @default {"label":"b","next":{"label":"c","next":null}}
+  next :: ?Node
+
+--' Count the links
+depth :: Node -> Int
+depth = countPy
+
+source Py from "chain.py" ("count" as countPy)
+countPy :: Node -> Int

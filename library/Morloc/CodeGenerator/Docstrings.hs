@@ -28,6 +28,8 @@ module Morloc.CodeGenerator.Docstrings
   , validateArgShape
   , validateCmdArg
   , resolveNestedTypes
+  , fieldEncodings
+  , returnEncoding
   , shapeName
   , underOptional
   ) where
@@ -40,6 +42,7 @@ import qualified Morloc.BaseTypes as MBT
 import Morloc.CodeGenerator.Namespace
 import Morloc.CodeGenerator.Serial (WireScalar (..), WireShape (..), isFixedWidthShape)
 import Morloc.Data.Doc
+import Data.Word (Word8)
 import qualified Morloc.Data.GMap as GMap
 import qualified Morloc.Data.Text as MT
 import qualified Morloc.Monad as MM
@@ -226,6 +229,7 @@ processArgDoc i (FunT ts t) (ArgDocSig cmddoc argdocs0 retdoc) = do
       , cmdDocArgs = cmdargs
       , cmdDocRet = (t', getReturnDesc retdoc' (docReturn cmddoc))
       , cmdDocRetMime = getReturnMime retdoc'
+      , cmdDocRetEncoding = docEncoding (argDocTop retdoc')
       , cmdDocTerminals = docWith cmddoc
       , cmdDocEpilogues = docEpilogues cmddoc
       }
@@ -241,6 +245,7 @@ processArgDoc i t (ArgDocSig cmddoc [] retdoc) = do
       , cmdDocArgs = []
       , cmdDocRet = (t', getReturnDesc retdoc' (docReturn cmddoc))
       , cmdDocRetMime = getReturnMime retdoc'
+      , cmdDocRetEncoding = docEncoding (argDocTop retdoc')
       , cmdDocTerminals = docWith cmddoc
       , cmdDocEpilogues = docEpilogues cmddoc
       }
@@ -260,6 +265,7 @@ processArgDoc i t (ArgDocAlias r) = do
       , cmdDocArgs = []
       , cmdDocRet = (t', [])
       , cmdDocRetMime = getReturnMime r'
+      , cmdDocRetEncoding = docEncoding (argDocTop r')
       , cmdDocTerminals = []
       , cmdDocEpilogues = docEpilogues r
       }
@@ -281,6 +287,7 @@ processArgDoc i t r = do
           , cmdDocArgs = cmdargs
           , cmdDocRet = (t', [])
           , cmdDocRetMime = Nothing
+          , cmdDocRetEncoding = Nothing
           , cmdDocTerminals = []
           , cmdDocEpilogues = []
           }
@@ -328,6 +335,33 @@ rejectAuthoredMime loc r = case docMime r of
     loc <> "docstring directive '@mime' can only be attached to a type"
       <> " definition, not to a function, argument, or return."
   Nothing -> return ()
+
+-- | The `@encoding` a signature's return carries, written on it or through
+-- its type's aliases.
+returnEncoding :: Int -> EType -> MorlocMonad (Maybe JsonEncoding)
+returnEncoding i et = case edocs et of
+  ArgDocSig _ _ retdoc -> do
+    let rt = case typeOf (etype et) of
+          FunT _ r -> r
+          r -> r
+    (_, d) <- reduceArgDoc i rt (ArgDocAlias retdoc)
+    return (docEncoding (argDocTop d))
+  _ -> return Nothing
+
+-- | The record fields JSON writers give another form (WIRE-13): each field
+-- whose docstring, or whose type's alias chain, carries `@encoding`.
+fieldEncodings :: Int -> TVar -> MorlocMonad [(Key, JsonEncoding)]
+fieldEncodings i v = do
+  scope <- MM.getGeneralScope
+  case Map.lookup v scope of
+    Just [(_, typeOf -> NamT _ _ _ fields, ArgDocRec _ rs, _, TypedefNewtype)] -> do
+      let fieldEncoding (k, t) (_, r) = do
+            (_, d) <- reduceArgDocFrom (Set.singleton v) i t (ArgDocAlias r)
+            return (k, docEncoding (argDocTop d))
+      encs <- zipWithSameM fieldEncoding fields rs
+      return [(k, e) | (k, Just e) <- encs]
+    Just (_ : _ : _) -> MM.throwRejected $ "Multiple definitions for record '" <> pretty (unTVar v) <> "'"
+    _ -> return []
 
 getReturnDesc :: ArgDoc -> Maybe Text -> [Text]
 getReturnDesc _ (Just ret) = [ret]
@@ -414,10 +448,31 @@ reduceArgDocFrom seen i (NamT o v ps (map snd -> ts)) (ArgDocRec arg rs) = do
         return ((k, t'), (k, argDocTop d))
   entries <- zipWithSameM reduceField ts rs
   return (NamT o v ps (map fst entries), ArgDocRec arg (map snd entries))
+-- An alias applied to types inherits as a bare alias does (DOC-3); its
+-- body, with the arguments in place, is reduced for the aliases it names.
+reduceArgDocFrom seen i t@(AppT (VarT v) _) (ArgDocAlias r)
+  | Set.member v seen = return (t, ArgDocAlias r)
+  | otherwise = do
+      scope <- MM.getGeneralScope
+      case (Map.lookup v scope, TE.expandHeadOnly scope (type2typeu t)) of
+        (Just [(_, _, ArgDocAlias parent, _, TypedefAlias)], Just body) -> do
+          case (docMime r, docMime parent) of
+            (Just a, Just b)
+              | a /= b -> MM.throwRejected $
+                  "Conflicting media types for type alias '" <> pretty (unTVar v)
+                    <> "': '" <> pretty a <> "' and '" <> pretty b <> "'"
+            _ -> return ()
+          (_, d) <- reduceArgDocFrom (Set.insert v seen) i (typeOf body) (ArgDocAlias (inheritArgDocVars r parent))
+          return (t, ArgDocAlias (argDocTop d))
+        _ -> return (t, ArgDocAlias r)
 -- An argument that may be omitted is documented as the type it holds.
 reduceArgDocFrom seen i (OptionalT t) arg = do
   (t', arg') <- reduceArgDocFrom seen i t arg
   return (OptionalT t', arg')
+-- An effectful value is documented as the value it gives.
+reduceArgDocFrom seen i (EffectT es t) arg = do
+  (t', arg') <- reduceArgDocFrom seen i t arg
+  return (EffectT es t', arg')
 reduceArgDocFrom _ _ t r = return (t, r)
 
 -- | The variables at the top of any docstring shape.
@@ -589,6 +644,9 @@ resolveGrp loc recType@(NamT _ v _ _) arg argEntries = do
             (Right flag) -> return $ (k, Left flag)
             (Left _) -> MM.throwRejected $
               loc <> ", field " <> pretty (unKey k) <> ": non-optional field found in unrolled record"
+      | not (null (docParse r)) = MM.throwCompilerBug $
+          loc <> ", field " <> pretty (unKey k)
+            <> ": a field of an unrolled record carries `@parse`, which the frontend refuses"
       | otherwise = do
           opt <- resolveOpt (loc <> ", field " <> pretty (unKey k)) t r
           return (k, Right opt)
@@ -765,14 +823,6 @@ resolvePos :: Type -> ArgDocVars -> MorlocMonad ArgPosDocSet
 resolvePos t r = do
   let many = docMany r == Just True
       stdin = docStdin r == Just True
-      -- A stdin positional reads a path (or the stdin sentinel); it is a
-      -- readable file, so imply `@check.path r` when the user gave no explicit
-      -- path check. An explicit user check wins. The Str-shape requirement is
-      -- enforced by the check.path validation.
-      hasPathCheck = any isPathCheck (docChecks r)
-      checks
-        | stdin && not hasPathCheck = docChecks r <> [CheckPath (PathPerm "r")]
-        | otherwise = docChecks r
   -- The @name validity/uniqueness check runs centrally in
   -- `validatePositionalNames` (over the whole arg list), so every positional
   -- construction path is covered, not just this one.
@@ -786,14 +836,12 @@ resolvePos t r = do
       , argPosDocStdin = stdin
       , argPosDocSource = docSource r
       , argPosDocForm = docForm r
-      , argPosDocChecks = checks
+      , argPosDocChecks = docChecks r
       , argPosDocListSource = docListSource r
       , argPosDocListForm = docListForm r
       , argPosDocListChecks = docListChecks r
       , argPosDocParse = docParse r
       }
-  where
-    isPathCheck (CheckPath _) = True
 
 -- Validate that within a function's argument list, at most one
 -- positional carries `@many`, and it is the LAST positional
@@ -1088,9 +1136,6 @@ data ArgShape
   | AsListBytes BytesVariant
       -- ^ Fixed-width-scalar array with `@form bytes`/`bytes-only`/
       --   `packet`. Always file-borne.
-  | AsListInlineBytes InlineBytesVariant
-      -- ^ `[UInt8]` with `@source inline + form: bytes`/`bytes-only`.
-      --   The ASCII byte-sequence shortcut.
   | AsListLines ListPipeline
       -- ^ `@form list` with per-line dispatch.
   | AsTable
@@ -1111,10 +1156,17 @@ shapeName (WScalar (WFloat n)) = "F" <> MT.show' (8 * n)
 shapeName WStr = "Str"
 shapeName WIFile = "IFile"
 shapeName WEnum = "an enum"
+shapeName (WAlphabet _) = "an alphabet symbol"
 shapeName (WList s) = "a list of " <> shapeName s
 shapeName WTable = "Table"
 shapeName WCompound = "a tuple, record or constructor"
 shapeName (WOptional s) = "an optional " <> shapeName s
+
+-- | A list of `U8`, or an alphabet sequence: one item, read whole (CLI-21).
+isByteList :: WireShape -> Bool
+isByteList (WList (WScalar (WUInt 1))) = True
+isByteList (WList (WAlphabet _)) = True
+isByteList _ = False
 
 -- | Optional types take the rules of what they hold.
 underOptional :: WireShape -> WireShape
@@ -1129,6 +1181,8 @@ validateArgShape shape schema many docs
   | otherwise = case underOptional shape of
       WScalar _ -> validateScalarPrim schema docs
       WStr      -> validateStr docs
+      WAlphabet _ -> validateSymbols schema False docs
+      WList (WAlphabet _) -> validateSymbols schema True docs
       WList e   -> validateList schema e docs
       _         -> validateOtherCompound shape schema docs
 
@@ -1138,6 +1192,9 @@ validateMany shape schema docs = do
     then Left $ "`@many` requires a list-typed argument (wire schema"
               <> " starting with `a`); got `" <> schema <> "`."
     else do
+      when' (isByteList (underOptional shape)) $
+        "`@many` reads several items, but a byte list or alphabet sequence (wire schema `" <> schema
+          <> "`) is one item (CLI-21); take a list of them for several."
       let banIf b name = if b then Left (name <> " is not allowed with `@many`.") else Right ()
       banIf (docSource docs /= Nothing)      "`@source`"
       banIf (docForm docs /= Nothing)        "`@form`"
@@ -1146,6 +1203,37 @@ validateMany shape schema docs = do
       banIf (docListForm docs /= Nothing)    "`@list.form`"
       banIf (not (null (docListChecks docs))) "`@list.check.*`"
       Right AsListMany
+
+-- | An alphabet value or sequence (CLI-22). Its token is its symbols; a file
+-- it reads holds the raw symbols. A symbol position takes no `@form` and no
+-- `@check`; a sequence read from a file may take a bytes-family `@form`.
+validateSymbols :: Text -> Bool -> ArgDocVars -> Either Text ArgShape
+validateSymbols schema isSeq docs = do
+  when' (not (null (docChecks docs))) $
+    "`@check.*` does not apply to an alphabet argument (wire schema `" <> schema <> "`)."
+  when' (hasAnyListField docs) $
+    "`@list.*` fields do not apply to an alphabet argument (wire schema `" <> schema <> "`)."
+  case (docSource docs, docForm docs) of
+    (_, Nothing) -> Right (if isSeq then AsListDefault else AsOtherCompound)
+    (Just SourceFile, Just FormBytes) | isSeq -> Right (AsListBytes Bytes)
+    (Just SourceFile, Just FormBytesOnly) | isSeq -> Right (AsListBytes BytesOnly)
+    (Just SourceFile, Just FormPacket) -> Right (AsListBytes Packet)
+    (Just SourceFile, Just _) | not isSeq -> Left $
+      "a single alphabet value is read from a file of its raw symbol by `@source file` alone;"
+        <> " `@form bytes` is for an alphabet sequence (wire schema `" <> schema <> "`)."
+    (_, Just FormList) | isSeq -> Left $
+      "`@form list` reads one item per line, but an alphabet sequence (wire schema `" <> schema
+        <> "`) is one item (CLI-21); take a list of sequences for one sequence per line."
+    (_, Just _) -> Left $
+      "a token of symbols takes no `@form` (CLI-22); a file of raw symbols is read with `@source file`"
+        <> " (wire schema `" <> schema <> "`)."
+
+-- | The symbols of a `@form list` line that is an alphabet value or sequence.
+lineSymbols :: WireShape -> Maybe [Word8]
+lineSymbols s = case underOptional s of
+  WAlphabet syms -> Just syms
+  WList (WAlphabet syms) -> Just syms
+  _ -> Nothing
 
 -- | Non-Str scalars accept no shape modifiers.
 validateScalarPrim :: Text -> ArgDocVars -> Either Text ArgShape
@@ -1186,8 +1274,8 @@ validateStr docs = do
     (_, (_:_:_))                        -> Left
       "multiple `@check.*` fields on one argument are not supported in v1."
 
--- | List arguments: a JSON / file default, a bytes-family form, the
--- ASCII inline shortcut on `[UInt8]`, or `@form list`.
+-- | List arguments: a JSON / file default, a bytes-family form, or
+-- `@form list`.
 validateList :: Text -> WireShape -> ArgDocVars -> Either Text ArgShape
 validateList schema elemS docs = do
   when' (not (null (docChecks docs))) $
@@ -1204,8 +1292,19 @@ validateList schema elemS docs = do
     (Just SourceInline, Just FormList) -> Left
       "`@source inline` is contradictory with `@form list`; splitting a single argv string on newlines is not meaningful. Use `@source file` (or omit `@source`)."
     (_, Just FormTable) -> tableArm docs
-    (_, Just FormList) ->
-      AsListLines <$> validateLinesPipeline elemS docs
+    (_, Just FormList)
+      | isByteList (WList elemS) -> Left $
+          "`@form list` reads one item per line, but a byte list (wire schema `" <> schema
+            <> "`) is one item (CLI-21); take `[[U8]]` for one byte list per line."
+      | Just syms <- lineSymbols elemS -> do
+          when' (10 `elem` syms) $
+            "`@form list` splits on newlines, but the alphabet of `" <> schema
+              <> "` has a newline as a symbol."
+          when' (maybe False (/= SourceInline) (docListSource docs) || docListForm docs /= Nothing
+                   || not (null (docListChecks docs))) $
+            "a line of symbols is read only inline; it takes no `@list.*` directive (CLI-22)."
+          Right (AsListLines LpInlineBare)
+      | otherwise -> AsListLines <$> validateLinesPipeline elemS docs
     (mSrc, Just FormBytes)     -> bytesArm elemS mSrc Bytes docs
     (mSrc, Just FormBytesOnly) -> bytesArm elemS mSrc BytesOnly docs
     (mSrc, Just FormPacket)    -> bytesArm elemS mSrc Packet docs
@@ -1220,10 +1319,8 @@ bytesArm elemS mSrc variant docs = do
   when' (hasAnyListField docs) $
     "`@list.*` fields are only meaningful when `@form list` is set."
   case (mSrc, variant) of
-    (Just SourceInline, Bytes)     ->
-      requireUInt8 elemS *> Right (AsListInlineBytes IbBytes)
-    (Just SourceInline, BytesOnly) ->
-      requireUInt8 elemS *> Right (AsListInlineBytes IbBytesOnly)
+    (Just SourceInline, Bytes)     -> Left inlineBytes
+    (Just SourceInline, BytesOnly) -> Left inlineBytes
     (Just SourceInline, Packet)    -> Left
       "`@source inline` is not compatible with `@form packet`; packets are always file-borne."
     (_, _) ->
@@ -1234,12 +1331,11 @@ bytesArm elemS mSrc variant docs = do
           <> " to be a fixed-width scalar (Bool, sized Int/UInt, sized Float)."
           <> " The elements here are " <> shapeName elemS <> "."
   where
-    requireUInt8 es =
-      if es == WScalar (WUInt 1)
-        then Right ()
-        else Left $
-          "`@source inline + @form " <> showVariant variant <> "` is only"
-          <> " allowed on `[UInt8]`; the elements here are " <> shapeName es <> "."
+    inlineBytes =
+      "`@source inline` with `@form " <> showVariant variant <> "` is not supported:"
+        <> " `@form " <> showVariant variant <> "` reads a file's bytes. Give a byte list"
+        <> " on the command line as a JSON list or a base64 string (WIRE-12), or take"
+        <> " `Str` for text."
 
 showVariant :: BytesVariant -> Text
 showVariant Bytes      = "bytes"
@@ -1268,9 +1364,9 @@ validateLinesPipeline elemS docs =
     (_,                 Just FormPacket,    _)              -> Left
       "`@list.form packet` requires `@list.source file`."
     (_,                 Just FormBytes,     _)              -> Left
-      "`@list.form bytes` requires `@list.source file` (or `@list.source inline` on inner `[UInt8]`)."
+      "`@list.form bytes` requires `@list.source file`."
     (_,                 Just FormBytesOnly, _)              -> Left
-      "`@list.form bytes-only` requires `@list.source file` (or `@list.source inline` on inner `[UInt8]`)."
+      "`@list.form bytes-only` requires `@list.source file`."
     _ -> Left "unsupported `@list.*` combination."
   where
     defaultPipeline _ _ = Right LpInlineBare

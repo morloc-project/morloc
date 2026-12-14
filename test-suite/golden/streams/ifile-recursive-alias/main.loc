@@ -1,0 +1,26 @@
+-- A file of a recursive record named through an alias, written by an
+-- export that calls into Python and reopened by exports with no pool
+-- call. The reopen compares the file's schema with the reader's.
+module main (writeT, readT, readKid)
+
+import root
+import root-py
+
+record Tr = Tr { v :: Int, kids :: [Tr] }
+type T2 = Tr
+
+writeT :: Str -> <IO> ()
+writeT path = do
+  Ok o <- @open path :: <IO> (Try Str (OStream T2))
+  @write 0 o [idpy {v = 1, kids = [{v = 2, kids = []}]}]
+  @close o
+
+readT :: Str -> <IO> Int
+readT path = do
+  Ok f <- @open path :: <IO> (Try Str (IFile [T2]))
+  .[0].v f
+
+readKid :: Str -> <IO> Int
+readKid path = do
+  Ok f <- @open path :: <IO> (Try Str (IFile [T2]))
+  .[0].kids.[0].v f

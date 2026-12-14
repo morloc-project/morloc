@@ -14,6 +14,7 @@ per-language server sockets for IPC during pool execution.
 module Morloc.Config
   ( Config (..)
   , loadMorlocConfig
+  , readConfigFile
   , loadModuleConfig
   , loadDefaultMorlocConfig
   , loadBuildConfig
@@ -120,15 +121,29 @@ loadMorlocConfig' Nothing = do
     loadDefaultMorlocConfig
 loadMorlocConfig' (Just configFile) = do
   configExists <- MS.doesFileExist configFile
-  defaults <- defaultFields
   if configExists
-    then
-      MS.loadYamlConfig
-        (Just [configFile])
-        (YC.useCustomEnv defaults)
-        loadDefaultMorlocConfig
-    else
-      loadMorlocConfig' Nothing
+    then readConfigFile configFile
+    else ioError (userError ("config file " <> configFile <> " does not exist"))
+
+-- | Read a config file, with a leading @~/@ in its paths expanded. A path
+-- starting with @~user@ is refused, since only the current user's home is
+-- known.
+readConfigFile :: Path -> IO Config
+readConfigFile configFile = do
+  defaults <- defaultFields
+  c <- MS.loadYamlConfig (Just [configFile]) (YC.useCustomEnv defaults) loadDefaultMorlocConfig
+  home <- MS.getHomeDirectory
+  let expand p = case p of
+        "~" -> return home
+        '~' : '/' : rest -> return (MS.combine home rest)
+        '~' : _ -> ioError (userError ("config file " <> configFile <> ": cannot expand " <> p <> "; write the path in full"))
+        _ -> return p
+  h <- expand (configHome c)
+  st <- expand (configState c)
+  lib <- expand (configLibrary c)
+  tmp <- expand (configTmpDir c)
+  bc <- expand (configBuildConfig c)
+  return c {configHome = h, configState = st, configLibrary = lib, configTmpDir = tmp, configBuildConfig = bc}
 
 {- | When MORLOC_HOME is set, it is authoritative for the home-rooted layout,
 overriding any @home@ (and its derived paths) baked into a loaded config file.
@@ -162,10 +177,10 @@ loadModuleConfig (Just configFile) = do
       case result of
         Left errMsg ->
           MM.throwRejected $
-            "Failed to parse module config file '"
-              <> pretty configFile
-              <> "': "
-              <> pretty (Y.prettyPrintParseException errMsg)
+            pretty moduleConfigFile <+> "is read as the module config of" <+> pretty configFile
+              <+> "because their names match, and it does not parse as one:"
+              <+> pretty (Y.prettyPrintParseException errMsg)
+              <> "; if it is a data file, rename it"
         Right config -> validateLabels moduleConfigFile config
     else
       return defaultValue

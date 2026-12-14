@@ -15,6 +15,7 @@ idioms (templates, shared_ptr, std::variant).
 -}
 module Morloc.CodeGenerator.Pools.CAbi.Members.CppPrinter
   ( printExpr
+  , cppEscapeString
   , printStmt
   , printStmts
 
@@ -51,10 +52,11 @@ module Morloc.CodeGenerator.Pools.CAbi.Members.CppPrinter
 import Morloc.Data.Zip (indexed, mapIndexed)
 import Data.Text (Text)
 import qualified Data.Text as T
+import Numeric (showOct)
 import qualified Data.Map as Map
 import Morloc.CodeGenerator.Grammars.Common (DispatchEntry (..), manNamer)
 import Morloc.CodeGenerator.Grammars.Translator.Imperative
-import Morloc.CodeGenerator.Namespace (Intrinsic (..), MDoc, RealLit (..), SaveFormat (..))
+import Morloc.CodeGenerator.Namespace (EnumArms (..), armTags, Intrinsic (..), MDoc, RealLit (..), SaveFormat (..))
 import Morloc.Data.Doc
 import Morloc.DataFiles as DF
 import Morloc.Quasi
@@ -369,21 +371,38 @@ printProgram serialization signatures closureWrappers prog =
     ]
   where
     schemas = ipSchemaTable prog
+    cppStr = dquotes . pretty . cppEscapeString
     n = length schemas
     schemaTableDecl
       | n == 0 = "void _init_schemas() {}"
       | otherwise = vsep
-          [ "static Schema* mlc_schema_table[" <> pretty n <> "];"
+          [ "static Schema* const* mlc_schema_table = nullptr;"
           , "void _init_schemas() {"
           , indent 4 $ vsep
-              [ "static const char* _schema_strs[] = {"
-              , indent 4 $ vsep [dquotes (pretty s) <> "," | s <- schemas]
+              [ "static const char* const _schema_concrete[] = {"
+              , indent 4 $ vsep [cppStr c <> "," | (c, _) <- schemas]
               , "};"
-              , "for (int i = 0; i < " <> pretty n <> "; i++)"
-              , indent 4 "mlc_schema_table[i] = parse_schema_cpp(_schema_strs[i]);"
+              , "static const char* const _schema_general[] = {"
+              , indent 4 $ vsep [maybe "nullptr" cppStr g <> "," | (_, g) <- schemas]
+              , "};"
+              , "char* err = NULL;"
+              , "mlc_schema_table = mlc_parse_schema_table(_schema_concrete, _schema_general, " <> pretty n <> ", &err);"
+              , "if (err != NULL) mlc_defect_take(err);"
               ]
           , "}"
           ]
+
+-- | The body of a C++ string literal holding a text: quote and backslash
+-- escaped, control characters as three-digit octal escapes.
+cppEscapeString :: Text -> Text
+cppEscapeString = T.concatMap esc
+  where
+    esc '\\' = "\\\\"
+    esc '"' = "\\\""
+    esc c
+      | fromEnum c < 32 || c == '\DEL' = T.pack ('\\' : pad (showOct (fromEnum c) ""))
+      | otherwise = T.singleton c
+    pad o = replicate (3 - length o) '0' ++ o
 
 printTemplateHeader :: [MDoc] -> MDoc
 printTemplateHeader [] = ""
@@ -453,11 +472,11 @@ memberHeader params = printTemplateHeader params <> line
 -- value and the wire tag the same byte, so a constructor's declaration
 -- ordinal needs no translation. Marshalling comes from the generic
 -- one-byte path; only the declaration is emitted here.
-printCppEnumDecl :: MDoc -> [Text] -> MDoc
-printCppEnumDecl name ctors =
+printCppEnumDecl :: MDoc -> EnumArms -> MDoc
+printCppEnumDecl name arms =
   vsep
     [ "enum class" <+> name <+> ": uint8_t {"
-    , indent 4 (vsep [pretty c <+> "=" <+> pretty i <> "," | (i, c) <- indexed ctors])
+    , indent 4 (vsep [pretty c <+> "=" <+> pretty i <> "," | (c, i) <- armTags arms])
     , "};"
     ]
 

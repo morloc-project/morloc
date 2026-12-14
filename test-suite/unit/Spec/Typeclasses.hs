@@ -163,6 +163,21 @@ cls16Tests =
         g :: Vec n Str -> Str
         g x = sz x
         |]
+    , rejectSaying
+        "spec-cls-16-20"
+        "may match once they are known"
+        [r|
+        module main (g)
+        newtype Vec (n :: Nat) a = List a
+        class Sz a where
+          sz :: a -> Str
+        instance Sz (Vec 3 Int) where
+          sz x = "three"
+        instance Sz (Vec n Int) where
+          sz x = "any"
+        g :: Vec (m + 1) Int -> Str
+        g x = sz x
+        |]
     , accept
         "spec-cls-16-9"
         [r|
@@ -1002,6 +1017,81 @@ cls5ChainTests =
         k :: Bag Int -> Bag Str -> Int
         k x y = add (g x) (g y)
         add :: Int -> Int -> Int
+        |]
+    , reject
+        "spec-cls-20-16"
+        [r|
+        module main (f)
+        class Packable a b where
+          pack :: a -> b
+          unpack :: b -> a
+        type Vector (n :: Nat) a
+        instance Packable [a] (Vector n a) where
+          source Py from "lib.py" ("pack", "unpack")
+        instance Packable (a, Int) (Vector m a) where
+          source Py from "lib2.py" ("pack", "unpack")
+        f :: Bool -> Bool
+        f b = b
+        |]
+    , reject
+        "spec-cls-20-17"
+        [r|
+        module main (f)
+        class Packable a b where
+          pack :: a -> b
+          unpack :: b -> a
+        type Vector (n :: Nat) a
+        instance Packable [a] (Vector n a) where
+          source Py from "lib.py" ("pack", "unpack")
+        instance Packable (a, Int) (Vector n a) where
+          source Py from "lib2.py" ("pack", "unpack")
+        f :: Bool -> Bool
+        f b = b
+        |]
+    , reject
+        "spec-cls-20-18"
+        [r|
+        module main (f)
+        class Packable a b where
+          pack :: a -> b
+          unpack :: b -> a
+        type Vector (n :: Nat) a
+        instance Packable [a] (Vector n a) where
+          source Py from "lib.py" ("pack", "unpack")
+        instance Packable (a, Int) (Vector 3 a) where
+          source Py from "lib2.py" ("pack", "unpack")
+        f :: Bool -> Bool
+        f b = b
+        |]
+    , reject
+        "spec-cls-20-19"
+        [r|
+        module main (f)
+        class Packable a b where
+          pack :: a -> b
+          unpack :: b -> a
+        type Vector (n :: Nat) a
+        instance Packable [a] (Vector (n + 1) a) where
+          source Py from "lib.py" ("pack", "unpack")
+        instance Packable (a, Int) (Vector 3 a) where
+          source Py from "lib2.py" ("pack", "unpack")
+        f :: Bool -> Bool
+        f b = b
+        |]
+    , accept
+        "spec-cls-20-20"
+        [r|
+        module main (f)
+        class Packable a b where
+          pack :: a -> b
+          unpack :: b -> a
+        type Vector (n :: Nat) a
+        instance Packable [a] (Vector 3 a) where
+          source Py from "lib.py" ("pack", "unpack")
+        instance Packable (a, Int) (Vector 4 a) where
+          source Py from "lib2.py" ("pack", "unpack")
+        f :: Bool -> Bool
+        f b = b
         |]
     ]
 

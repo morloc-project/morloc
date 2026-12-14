@@ -1,0 +1,15 @@
+-- One Futhark file sourced under two spellings of its path is built once.
+module main (twice, quad)
+
+import root
+import root-cpp
+import .a (runA)
+import .sub.b (runB)
+
+--' Double
+twice :: F32 -> F32
+twice x = runA x
+
+--' Quadruple
+quad :: F32 -> F32
+quad x = runB x

@@ -13,7 +13,7 @@ extern "C" {
     pub static MORLOC_COMPANION_NAMES: [AtomicPtr<c_char>; MAX_COMPANIONS];
     pub fn abs2rel(ptr: *mut c_void, errmsg: *mut *mut c_char) -> isize;
     pub fn build_manifest_expr(json_str: *const c_char, errmsg: *mut *mut c_char) -> *mut c_void;
-    pub fn cli_token_to_json(token: *const c_char, schema: *const c_char, errmsg: *mut *mut c_char) -> *mut c_char;
+    pub fn cli_token_to_json(token: *const c_char, schema: *const CSchema, errmsg: *mut *mut c_char) -> *mut c_char;
     pub fn daemon_dispatch(
         manifest: *mut c_void,
         request: *mut c_void,
@@ -78,7 +78,7 @@ extern "C" {
         errmsg: *mut *mut c_char,
     ) -> *mut c_void;
     pub fn mlc_open(path: *const c_char, kind: u8, errmsg: *mut *mut c_char) -> i64;
-    pub fn mlc_open_ostream(schema_str: *const c_char, path: *const c_char, errmsg: *mut *mut c_char) -> i64;
+    pub fn mlc_open_ostream(schema: *const CSchema, path: *const c_char, errmsg: *mut *mut c_char) -> i64;
     pub fn mlc_rewrite_packet_for_persistence(
         packet: *const u8,
         packet_len: usize,
@@ -122,7 +122,6 @@ extern "C" {
         in_path: *const c_char,
         out_path: *const c_char,
         compression_level: u8,
-        schema_override: *const c_char,
         out_subpackets: *mut u64,
         errmsg: *mut *mut c_char,
     ) -> i32;
@@ -255,6 +254,7 @@ extern "C" {
     pub fn pretty_print_voidstar(
         voidstar: *const c_void,
         schema: *const CSchema,
+        writer: *const c_char,
         keep_null: bool,
         errmsg: *mut *mut c_char,
     ) -> i32;
@@ -265,10 +265,11 @@ extern "C" {
     pub fn print_voidstar(
         voidstar: *const c_void,
         schema: *const CSchema,
+        writer: *const c_char,
         keep_null: bool,
         errmsg: *mut *mut c_char,
     ) -> i32;
-    pub fn print_voidstar_jsonl(data: *const c_void, schema: *const CSchema, errmsg: *mut *mut c_char) -> i32;
+    pub fn print_voidstar_jsonl(data: *const c_void, schema: *const CSchema, writer: *const c_char, errmsg: *mut *mut c_char) -> i32;
     pub fn print_voidstar_raw(data: *const c_void, schema: *const CSchema, errmsg: *mut *mut c_char) -> i32;
     pub fn print_voidstar_raw_batches(data: *const c_void, schema: *const CSchema, errmsg: *mut *mut c_char) -> i32;
     pub fn read_binary_file(filename: *const c_char, file_size: *mut usize, errmsg: *mut *mut c_char) -> *mut u8;
@@ -297,9 +298,10 @@ extern "C" {
     pub fn shm_set_fallback_dir(dir: *const c_char);
     pub fn shmalloc(size: usize, errmsg: *mut *mut c_char) -> *mut c_void;
     pub fn stream_registry_init(errmsg: *mut *mut c_char) -> usize;
-    pub fn voidstar_to_json_string(
+    pub fn voidstar_to_written_json(
         voidstar: *const c_void,
         schema: *const CSchema,
+        writer: *const c_char,
         errmsg: *mut *mut c_char,
     ) -> *mut c_char;
     pub fn write_arrow_ipc_to_buffer(
@@ -323,7 +325,7 @@ extern "C" {
     ) -> i32;
     pub fn write_rows_csv_to_buffer(
         data: *const c_void,
-        schema: *const c_void,
+        schema: *const CSchema,
         delimiter: u8,
         out_buf: *mut *mut u8,
         out_len: *mut usize,

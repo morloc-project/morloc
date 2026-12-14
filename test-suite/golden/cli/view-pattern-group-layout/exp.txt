@@ -6,5 +6,7 @@ ui.packet .[0].(.1;.0): [1000,1]
 fi.packet .[0:2].(.1;.0): [[7,1.5],[8,2.5]]
 rec.packet .[0:2].(.name;.age): [["Alice",30],["Bob",25]]
 rec.packet .[1].(.age;.name): [25,"Bob"]
+schema="at2i4u1"
 ui-group.packet .[1]: [2000,2]
+ui-one.voidstar: [1000,1]
 nest.packet .[0:2].p.(.b;.a): [["x",1],["y",2]]

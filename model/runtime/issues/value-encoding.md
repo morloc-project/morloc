@@ -1,5 +1,14 @@
 # Schemas, voidstar and codecs
 
+- **`@form table` refuses an alphabet column.** [read 2026-12-08] Gap
+  in CLI-13: a CSV, Arrow or Parquet cell of an alphabet type is refused
+  at build (Nexus.hs `tableFormProblem`), while `@form list` rows accept
+  one.
+- **An `@unroll` arm with a symbol field lets every field take a
+  `-`-led token.** [read 2026-12-08] Gap in CLI-22, which lets only a
+  symbol position's value begin with `-`: the arm's flags are built with
+  `allow_hyphen_values` (nexus phase2.rs), so a non-symbol field of the
+  same arm also takes `-x` as its value rather than refusing it as a flag.
 - **R type map says U64 is numeric; the R codec gives integer64.** [read
   2026-10-16] root-r main.loc `type R => U64 = "numeric"` while rmorloc.c
   decodes U64 as bit64 integer64. Code generated from the map writes a U64
@@ -79,13 +88,6 @@
   same offsets. `test_enum_roundtrips_through_render` skips any case that
   does not parse (`if let Ok`), so its `e1` and
   `e21Aa_long_constructor_name` cases test nothing.
-- **An enum tag read through an IFile is not checked.** [read 2026-11-04]
-  Violates WIRE-10. Uncompressed, aligned IFile sub-packets are served from
-  the mapping (stream/cache.rs `SubpacketSrc::File`); the bracket and slice paths
-  (`ifile_bracket_index_against_slot`, `slice_runs`/`copy_runs`, which
-  call `adjust_records_within` with no check) never reach the landing
-  check, so an IFile `[DNA]` with a tag of 4 reaches the language. A scalar
-  enum argument is also never read from a file (nexus-cli.md).
 - **Safe Rust functions dereference raw pointers.** [read, 2026-11-02]
   json.rs `write_json`, `voidstar_to_json_string`, `print_voidstar_raw` and
   `voidstar_raw_to_bytes` are safe `pub fn`s that dereference an `AbsPtr`
@@ -102,6 +104,60 @@
   Intrinsics that write a value themselves (@write, cells, streams) are not
   checked and keep the run-time failure [read]. The fix is a recursive
   packer per language, generated at the back-reference.
+- [reproduced, 2026-12-06] Spec gap (native-types.md, as above, for
+  closures). A Python value of a recursive type holding a closure inside its
+  cycle fails when Python serializes it: with `data Node = Node [Node]
+  (Node -> Int)` built in Python from partially applied Python functions and
+  passed to Rust, the run fails "Expected tuple or list for MORLOC_TUPLE,
+  but got functools.partial" (pymorloc.c py_size_step): the Python pool
+  writes the recursive value in one walk and does not reify the closure.
+  checkLevelPacking refuses only packers in a cycle. The same type built in
+  Rust and relayed through Python runs (golden
+  rust-recursive-closure-signature). Reproduction (`own.rs` holds a Rust
+  `ident<T: Clone>(x: &T) -> T`, `node.py` holds `def size(k, n): return
+  k + 1` and `def ident(x): return x`; run `./nexus run 3`):
+
+      module main (run)
+      import root-py
+      import root-rust
+      data Node = Node [Node] (Node -> Int)
+      source Py from "node.py" ("size" as sizeA, "ident" as idA)
+      source Rust from "own.rs" ("ident" as idR)
+      sizeA :: Int -> Node -> Int
+      idA :: a -> a
+      idR :: a -> a
+      apply :: Node -> Int
+      apply n = match n
+        | (Node _ g) = g n
+      run :: Int -> Int
+      run k = apply (idA (idR (idA (Node [Node [] (sizeA 0)] (sizeA k)))))
+
+- [reproduced, 2026-12-06] Spec gap (native-types.md, closures). A Python
+  pool that applies a foreign closure whose result is a recursive value
+  holding a closure cannot send that value on: the nested closure comes
+  back without an origin, and writing it fails "cannot reify a callable
+  that morloc did not create (None)". The result codec of a reflected
+  closure is the bare schema string (Generic.hs codecDoc), so the nested
+  closure is not reflected with its signature. The same value relayed
+  through Python as an argument runs. Reproduction (`own.hpp` holds C++
+  templates `size(int k, const N&) { return k + 1; }` and `ident(T x)`,
+  `node.py` holds `def call(f, k): return f(k)`; `./nexus runP 7` should
+  print 8):
+
+      module main (runP)
+      import root-cpp
+      import root-py
+      data Node = Node [Node] (Node -> Int)
+      source Py from "node.py" ("call" as callA)
+      source Cpp from "own.hpp" ("size" as sizeC, "ident" as idC)
+      callA :: (Int -> Node) -> Int -> Node
+      sizeC :: Int -> Node -> Int
+      idC :: a -> a
+      apply :: Node -> Int
+      apply n = match n
+        | (Node _ g) = g n
+      runP :: Int -> Int
+      runP k = apply (idC (callA (idC (\j -> Node [] (sizeC j))) k))
 - [reproduced, 2026-11-05] A newtype whose C++ form differs from its wire
   parent and that has no Packable instance builds, and fails at run time:
   `newtype Handle = Int` with `type Cpp => Handle = "handle_t"`, produced

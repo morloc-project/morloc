@@ -1,0 +1,9 @@
+--' A build error: `@encoding` on a newtype
+module main (f)
+import root-py
+source Py from "same.py" ("same" as f)
+--' Raw bytes
+--' @encoding base64
+newtype Raw = [U8]
+--' Return raw bytes
+f :: [U8] -> [U8]

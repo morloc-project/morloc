@@ -49,64 +49,67 @@ Code: conforms 2026-11-18
 `record Cpp => R = "struct"` / `record Rust => R = "struct"` mean the
 language's default record kind, with a deprecation warning at the line.
 
-### GEN-4 A generated type's name is derived from its declaring module
-Intent: ruled 2026-11-14
-Tests: spec-gen-4-1, spec-gen-4-2, spec-gen-4-3, spec-gen-4-4
-Code: conforms 2026-11-18
+### GEN-4 A generated type's name is derived from its package
+Intent: ruled 2026-12-05
+Tests: spec-gen-4-1, spec-gen-4-2, spec-gen-4-3, spec-gen-4-5
+Code: conforms 2026-12-05
 
-The public name of a generated type `T` declared in module `m1.m2-x` is a
-fixed prefix, then the module's components, then `T`: C++
-`mlc::types::m1::m2_x::T`, Rust `crate::mlc::types::m1::m2_x::T`, Python
-`mlc_types.m1.m2_x.T`. Components split at `.`, and `-` becomes `_`. A
-local submodule of a package (`import .lib.x` inside package `p`) is
-placed under the package's name (`mlc::types::p::lib::x::T`), whether the
-package is being developed or is installed. A module that belongs to no
-package (a script with no `package.yaml`, its local imports) is placed
-under the component `_local`; so is a package that names no library
-(PKG-1). A module of a library `l` other than `std` (`l/m1.m2-x`, PKG-1)
-is placed under the components `_lib` and `l`
-(`mlc::types::_lib::l::m1::m2_x::T`); no name produces a component that
-starts with `_`. No override exists. The name is the same in
-every program that declares `T` in the same module.
+The public name of a generated type `T` declared in any module of package
+`l/p` (PKG-1) is a fixed prefix, then the library, then the package, then
+`T`: C++ `mlc::types::l::p::T`, Rust `crate::mlc::types::l::p::T`, Python
+`mlc_types.l.p.T`, with `-` as `_`. The standard library is `std`
+(`mlc::types::std::p::T`). A package that gives no library is of the
+library `local`. A program whose entry file lies in a package is that
+package, and one in no package is the package `local/m`, `m` its root
+module (PKG-1, MOD-23). Which module of the package declares `T` does not
+change its name. A type the compiler itself declares (`Try`) is placed
+under the component `_builtin`; no library or package name starts with
+`_`. No override exists. The name is the same in every program that
+reaches the package.
 
-Why: 2026-11-15, the `_local` placement was narrowed to modules of no
-package, so that a package's own sourced files name its types the same
-way before and after it is installed.
+Why: 2026-12-05, a sourced file names a type by its package, so a type may
+move between the package's modules; adding or changing `library` renames
+the package and so its types.
 
 ### GEN-5 Colliding or unspellable generated names are compile errors
-Intent: proposed
-Tests: spec-gen-5-1, spec-gen-5-2, spec-gen-5-3
+Intent: ruled 2026-12-05
+Tests: spec-gen-5-1, spec-gen-5-2, spec-gen-5-3, spec-gen-5-4, spec-gen-5-5
 Code: deviates (issues/records.md)
 
 A build fails, naming both declarations, when two generated types get one
-public name in a language. It fails, naming the type and the word, when a
-module component, type name or field name cannot be spelled in a language
-that generates the type (a keyword with no escape there).
+public name in a language, as when two modules of one package declare
+records or `data` types of one name; aliases of one name are not
+generated, so they do not collide. It fails, naming the type and the
+word, when a library, package, type or field name cannot be spelled in a
+language that generates the type (a keyword with no escape there). Each
+language decides what it cannot spell; a name that would hide a namespace
+the generated code names is not among them (GEN-6).
 
 ### GEN-6 The definitions are written to files the pool reads first
-Intent: ruled 2026-11-20
-Tests: spec-gen-6-1, spec-gen-6-2, spec-gen-6-3
+Intent: ruled 2026-12-05
+Tests: spec-gen-6-1, spec-gen-6-2, spec-gen-6-3, spec-gen-6-4, spec-gen-6-5
 Code: deviates (issues/records.md)
 
 A pool in language `L` has every generated type of the program's closure,
-used or not: a sourced file compiled whole may name any type of a module it
-is compiled with. A type the pool does not use is declared only in its
-module's file, and is left out when it cannot be written there on its own
+used or not: a sourced file compiled whole may name any type of a package
+it is compiled with. A type the pool does not use is declared only in its
+package's file, and is left out when it cannot be written there on its own
 (GEN-10), cannot be spelled in `L` (GEN-5), or would take a name another
 type's takes; a sourced file naming it then
 fails in its own compiler. A Python record of the `dict` kind has no class
-to name. For every module `M` and language `L` with such a type, the build
-writes one file under the build directory:
-`pools/types/cpp/mlc/types/<path>.hpp`,
-`pools/types/rust/mlc/types/<path>.rs`, `pools/types/py/mlc_types/<path>/__init__.py`. The pool includes it before any
+to name. For every package `l/p` and language `L` with such a type, the
+build writes one file under the build directory:
+`pools/types/cpp/mlc/types/l/p.hpp`,
+`pools/types/rust/mlc/types/l/p.rs`, `pools/types/py/mlc_types/l/p/__init__.py`. The pool includes it before any
 sourced file, so a sourced file may name the type. A sourced C++ or
 Python file may also import the file itself, by the path above relative
 to `pools/types/<lang>`. In Rust every sourced file is part of the crate
-root, which also offers each generated `data` type by its bare name; a
-sourced file names a type by its path or by that name, and two sourced
-files that both `use` the same name clash. Its contents are a function of
-the program's closure, and it includes or imports only what its
-definitions name. A generated Rust `data` type holds each constructor's fields
+root; a sourced file names a type by its path, and two sourced files that
+both `use` the same name clash. A C++ file writes every namespace it names
+from the global scope (`::std::vector`), so no library or package name
+hides one; C++ written inside a generated namespace must do the same. Its
+contents are a function of the program's closure, and it includes or
+imports only what its definitions name. A generated Rust `data` type holds each constructor's fields
 in a generated arm type, `D_C` for constructor `C` of `D`: an alias of the
 crate's generated node type `crate::mlc::Node<(fields...)>`, a standard
 `Arc` read through `Deref` and built with `D_C::new` or `.into()`. A type
@@ -190,7 +193,7 @@ written against.
 ### GEN-10 A generated type that cannot be written alone stays in the pool
 Intent: ruled 2026-11-15
 Tests: spec-gen-10-1
-Code: conforms 2026-11-16
+Code: deviates (issues/records.md)
 
 A generated type whose field names a type no generated file can import (a
 user-written type from a sourced file, a type with no dependency
@@ -212,7 +215,8 @@ validation. Its fields are read as attributes, and also by subscript
 sent from Python must be an instance of exactly the generated class. Only
 the package declaring a record, or that package's implementation module
 for Python (`<package>-py`), may give it a class kind; the modules of no
-package (a script and its local imports) count as one package. A record
+package (a script and its local imports) are the program's package (PKG-1).
+A record
 has at most one class kind in a language. A user-written Python class
 form (`record Py => R = "Cls"`) is a future feature (ruled 2026-11-18):
 until then such a record is a dict.
@@ -224,7 +228,8 @@ Code: conforms 2026-11-18
 
 A `data` type whose constructors take no arguments is an `enum.Enum`
 subclass named for the type, with one member per constructor, named for it,
-whose value is its tag (its position in the declaration): `Base.A`. Any
+whose value is its tag (its position in the declaration; for an alphabet,
+its symbol's byte): `Base.A`. Any
 other `data` type `D` is a class `D` whose constructors are attributes of
 it: a constructor `C` with fields is a frozen, slotted dataclass `D.C`,
 subclass of `D`, with positional fields `f0 ... fn`; one with no fields is
@@ -284,3 +289,19 @@ written type of that name.
 
 Why: converting in the node copies nothing the field does not need, and
 converting once is what makes the size of a write the size written.
+
+### GEN-15 An alphabet's native form is its symbols
+Intent: proposed
+Tests: spec-gen-15-1
+Code: conforms 2026-12-08
+
+A value of an alphabet (SUM-8) is held as its symbol's byte. In Rust it is
+a `#[repr(u8)]` enum, and in C++ an `enum class D : uint8_t`, each
+constructor's discriminant its symbol. A Rust `D` has `D::as_bytes(&[D]) ->
+&[u8]` and `D::from_bytes(&[u8]) -> Result<&[D], usize>`, the second giving
+the position of the first byte that is not a symbol; neither copies. In Python it is a member of the
+type's `enum.Enum` (GEN-12), a `[D]` a list of members and a `Vector n D`
+a numpy `uint8` array of the symbols. In R it is a `raw` of length one, and
+every list of them a `raw` vector. A value a language writes that is not a
+symbol is refused (WIRE-15); in Python a `bytes`, `bytearray` or numpy array
+of `uint8` may stand for a `[D]`.

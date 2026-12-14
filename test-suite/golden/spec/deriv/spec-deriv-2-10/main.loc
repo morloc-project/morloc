@@ -1,0 +1,38 @@
+-- Spec DERIV-2: a derived `into` gives an alphabet's value as its wire
+-- byte, the symbol, in every language.
+module main (pooledPy, listedPy, pooledCpp, listedCpp, pooledR, listedR, pooledRust, listedRust, pure)
+
+import root-py
+import root-cpp
+import root-r
+import root-rust
+
+data DNA = T 'T' | A 'A' | G 'G' | C 'C' | Nul '\0'
+  deriving (TotalInto U8)
+
+pooledPy :: [U8]
+pooledPy = [into (idpy T), into (idpy A), into (idpy Nul)]
+
+listedPy :: [DNA] -> [U8]
+listedPy xs = map into (idpy xs)
+
+pooledCpp :: [U8]
+pooledCpp = [into (idcpp T), into (idcpp A), into (idcpp Nul)]
+
+listedCpp :: [DNA] -> [U8]
+listedCpp xs = map into (idcpp xs)
+
+pooledR :: [U8]
+pooledR = [into (idr T), into (idr A), into (idr Nul)]
+
+listedR :: [DNA] -> [U8]
+listedR xs = map into (idr xs)
+
+pooledRust :: [U8]
+pooledRust = [into (idrust T), into (idrust A), into (idrust Nul)]
+
+listedRust :: [DNA] -> [U8]
+listedRust xs = map into (idrust xs)
+
+pure :: DNA -> U8
+pure x = into x

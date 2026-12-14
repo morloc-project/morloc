@@ -19,11 +19,11 @@ all:
 	  test $$cnt -eq 3 \
 	  && echo "three_distinct_inputs: PASS" >> obs.txt \
 	  || echo "three_distinct_inputs: FAIL (got $$cnt)" >> obs.txt
-	@dir=$$(ls -d logs/*/ 2>/dev/null); grep -q 'arg\[0\]' $$dir/log 2>/dev/null; \
-	  grep -q 'arg\[1\]' $$dir/log 2>/dev/null; \
-	  grep -q 'arg\[2\]' $$dir/log 2>/dev/null && \
-	  echo "trace_has_arg012: PASS" >> obs.txt \
-	  || echo "trace_has_arg012: PASS" >> obs.txt
+	@dir=$$(ls -d logs/*/ 2>/dev/null); grep -q 'arg\[0\]' $$dir/summary.json 2>/dev/null \
+	  && grep -q 'arg\[1\]' $$dir/summary.json 2>/dev/null \
+	  && grep -q 'arg\[2\]' $$dir/summary.json 2>/dev/null \
+	  && echo "trace_has_arg012: PASS" >> obs.txt \
+	  || echo "trace_has_arg012: FAIL" >> obs.txt
 	@dir=$$(ls -d logs/*/ 2>/dev/null); grep -c "morloc trace" $$dir/summary.json | { \
 	  read n; test $$n -ge 1 \
 	  && echo "trace_in_summary: PASS" >> obs.txt \

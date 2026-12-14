@@ -32,7 +32,6 @@ all:
 	./nexus bytes_default '[1,2,3,4,5]' >> obs.txt 2>> obs.err
 	./nexus bytes_hybrid u8.bin >> obs.txt 2>> obs.err
 	./nexus bytes_only u8.bin >> obs.txt 2>> obs.err
-	./nexus bytes_inline GATTACA >> obs.txt 2>> obs.err
 	./nexus bytes_int32 i32.bin >> obs.txt 2>> obs.err
 	./nexus bytes_float64 f64.bin >> obs.txt 2>> obs.err
 	./nexus bytes_bool bool.bin >> obs.txt 2>> obs.err
@@ -49,8 +48,7 @@ all:
 	./nexus record_list_str --xs '["one","two"]' >> obs.txt 2>> obs.err
 	./nexus record_list_int --ys ints.txt >> obs.txt 2>> obs.err
 	./nexus record_list_int --ys '[100,200,300]' >> obs.txt 2>> obs.err
-	# --- source: inline + form: bytes shortcut on a record entry ---
-	./nexus record_dna_len --dna GATTACA >> obs.txt 2>> obs.err
+	./nexus record_dna_len --dna '"R0FUVEFDQQ=="' >> obs.txt 2>> obs.err
 	# --- check.path: r on a record entry (positive + negative) ---
 	./nexus record_pathr_len --pathr strs.txt >> obs.txt 2>> obs.err
 	./nexus record_pathr_len --pathr no-such-file 2>&1 | grep -c "check.path" >> obs.txt || true

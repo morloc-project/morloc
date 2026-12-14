@@ -1,4 +1,4 @@
-module main (mmSumDoubled)
+module futhark-py-crosspool (mmSumDoubled)
 
 import root
 import root-py

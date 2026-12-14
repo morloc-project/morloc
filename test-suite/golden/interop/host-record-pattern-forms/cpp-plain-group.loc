@@ -1,0 +1,36 @@
+-- A group getter on a record that is not the host's, which holds one the
+-- C++ pool holds in its own convention, reads no host function and builds.
+module main (plainGroup)
+
+import root-cpp
+
+record Ops where
+  get :: Int -> <IO> Int
+
+record Cpp => Ops = "Ops"
+
+source Cpp from "host.hpp"
+  ( "tick" as tick
+  , "h_ops" as hOps
+  , "h_make_ops" as hMakeOps
+  )
+
+tick :: Str -> <IO> Int
+hOps :: Ops -> Int -> <IO> Str
+hMakeOps :: Int -> <IO> Ops
+
+eff :: Str -> Int -> <IO> Int
+eff p i = do
+  n <- tick p
+  n * 100 + i
+
+record P where
+  ops :: Ops
+  k :: Int
+
+record Cpp => P = "P"
+
+plainGroup :: Str -> <IO> Int
+plainGroup p = do
+  o <- hMakeOps 1
+  .1 (.(.ops, .k) ({ops = o, k = 3} :: P))

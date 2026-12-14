@@ -55,6 +55,7 @@ module Morloc.CodeGenerator.Namespace
   , ArgGeneral (..)
   , ManifoldForm (..)
   , HeadManifoldForm (..)
+  , emittedId
   , ManifoldKind (..)
   , manifoldContext
   , manifoldBound
@@ -77,12 +78,38 @@ module Morloc.CodeGenerator.Namespace
   , GateMap (..)
   , ManifoldMap (..)
   , NativeManifold (..)
+  , Modes (..)
+  , FormTag (..)
+  , ParamMode (..)
+  , ResultMode (..)
+  , Slots (..)
+  , CondMode (..)
+  , CondLend (..)
+  , LentLoop (..)
+  , SlotMode (..)
   , SerialManifold (..)
   , SerialArg (..)
   , NativeArg (..)
   , SerialExpr (..)
   , NativeExpr (..)
+  , IntrSlot (..)
+  , typeofText
+  , slotSchema
+  , WireSchema
+  , wsConcrete
+  , wsGeneral
   , VarRead (..)
+  , Transfer (..)
+  , Holding (..)
+  , ArgOwn (..)
+  , CallForm (..)
+  , CallArg (..)
+  , Bind (..)
+  , LetMode (..)
+  , LentFrom (..)
+  , Take (..)
+  , ArmRelease (..)
+  , TakeGroup (..)
   , LoopBody (..)
   , loopBodyBreaks
   , trimap
@@ -105,11 +132,22 @@ module Morloc.CodeGenerator.Namespace
   , foldlNE
   , polySubExprs
   , mapPolySubExprs
+  , mapPolySubExprsM
   , foldlSA
   , foldlNA
 
     -- ** Serialization AST
   , SerialAST (..)
+  , RecId (..)
+  , serialBinder
+  , withBinder
+  , rewriteSerial
+  , Prim (..)
+  , primIntRange
+  , primIsInteger
+  , primIsReal
+  , traverseSerial
+  , serialChildren
   , TypePacker (..)
 
     -- ** Simple fold over expressions
@@ -169,8 +207,10 @@ module Morloc.CodeGenerator.Namespace
   ) where
 
 import Morloc.CodeGenerator.Nominal
+import Morloc.CodeGenerator.SchemaText (WireSchema, wsConcrete, wsGeneral)
 import Data.Foldable (toList)
-import Control.Monad.Identity (runIdentity)
+import Control.Monad.Identity (Identity (..), runIdentity)
+import Data.Functor.Const (Const (..))
 import qualified Data.Char as Char
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -178,8 +218,11 @@ import Morloc.Data.Doc
 import Morloc.Namespace.Expr
 import Morloc.Namespace.Prim
 import Morloc.Namespace.State
-import Morloc.Namespace.Type
+import Morloc.Namespace.Type hiding (Unification (..))
 import Morloc.Namespace.TypeF
+import qualified Data.Map.Strict as Map
+import qualified Data.Set as Set
+import Morloc.Data.Zip (zipPrefix)
 
 -- | The key of an expanded or tied occurrence of a declared type (NOM-1):
 -- its name and the arguments it carries, which are its native ones on both
@@ -260,29 +303,18 @@ data SerialAST
   --   Nothing             -- no Nat slot (plain List a)
   --   Just (NatLitK n)    -- Nat slot with known value (Vector 10 a)
   --   Just NatVoidK       -- Nat slot, value unknown at this site (Vector n a)
-  | SerialList FVar (Maybe KArgF) SerialAST
-  | SerialTuple FVar [SerialAST]
+  --
+  -- A list, tuple, record or `data` node may bind a recursive type: the
+  -- first field is the id its back-references ('SerialRef') carry.
+  | SerialList (Maybe RecId) FVar (Maybe KArgF) SerialAST
+  | SerialTuple (Maybe RecId) FVar [SerialAST]
   | -- | Make a record, table, or object. The parameters indicate
     --   1) NamType - record/table/object
     --   2) FVar - telling the name of the object (e.g., "Person")
     --   3) [ArgF] - the arguments (used as parameters in C++ templates, e.g., map<int, map<int,string>>)
     --   4) [(FVar, SerialAST)] - entries with keys for concrete and general cases
-    SerialObject NamType FVar [ArgF] [(Key, SerialAST)]
-  | SerialReal FVar
-  | SerialFloat32 FVar
-  | SerialFloat64 FVar
-  | SerialInt FVar
-  | SerialInt8 FVar
-  | SerialInt16 FVar
-  | SerialInt32 FVar
-  | SerialInt64 FVar
-  | SerialUInt FVar
-  | SerialUInt8 FVar
-  | SerialUInt16 FVar
-  | SerialUInt32 FVar
-  | SerialUInt64 FVar
-  | SerialBool FVar
-  | SerialString FVar
+    SerialObject (Maybe RecId) NamType FVar [ArgF] [(Key, SerialAST)]
+  | SerialPrim FVar Prim
   -- | Stream handles. The second field is the general (hint-free) form of
   -- what the handle's file stores: `a` for `IFile a`, `[a]` for the
   -- streams. It is printed as a closed schema of its own and is never
@@ -297,35 +329,109 @@ data SerialAST
   | SerialClosure [SerialAST] SerialAST
   | SerialNull FVar
   | SerialOptional FVar SerialAST
-  | -- | Back-reference to an ancestor 'SerialObject' with this FVar in
-    -- the SerialAST tree. Emitted by guarded self-recursive records to
-    -- cut the cycle that would otherwise expand forever during
-    -- 'makeSerialAST''. Downstream wire-schema emission renders it as a
-    -- back-ref token; the runtime resolves it back to the ancestor's
-    -- Schema*.
-    --
-    -- The type arguments identify WHICH instantiation of the name is
-    -- meant when several nest on the path (an @L Int@ inside an @L Str@
-    -- may refer back to either); they are the arguments the ancestor was
-    -- built with, and a bare name carries none.
-    SerialRec FVar [ArgF]
+  | -- | A back-reference: the value of the nearest enclosing node that
+    -- binds this id. The name and arguments spell the reference's native
+    -- type; they play no part in finding the binder.
+    SerialRef RecId FVar [ArgF]
   | -- | A `data` type with argument-free constructors: one byte on the
-    -- wire, tagged by the constructor's position in this list. The names
-    -- travel in the schema so JSON renders the constructor rather than
-    -- the ordinal and the runtime can reject an out-of-range tag.
-    SerialEnum FVar [ArgF] [T.Text]
+    -- wire, each arm's tag. A plain enumeration's names travel in the
+    -- schema so JSON renders the constructor rather than the ordinal and
+    -- the runtime can reject an out-of-range tag; an alphabet's symbols do.
+    SerialEnum FVar [ArgF] EnumArms
   | -- | A `data` type with payload-bearing arms. Sixteen bytes on the
     -- wire -- a tag and a pointer -- with each arm's fields serialized
     -- as the tuple the pointer leads to. The type arguments ride along
     -- as they do on 'SerialObject', so the native type this lowers to
     -- can instantiate a user's template. The flag says the value is
     -- marshalled by its own node, which converts the arms' fields (GEN-14).
-    SerialVariant FVar [ArgF] Bool [(T.Text, [SerialAST])]
+    SerialVariant (Maybe RecId) FVar [ArgF] Bool [(T.Text, [SerialAST])]
   | -- | depending on the language, this may or may not raise an error down the
     -- line, the parameter contains the variable name, which is useful only for
     -- source code comments.
     SerialUnknown FVar
   deriving (Ord, Eq, Show)
+
+-- | The binder of a recursive type in a wire form.
+newtype RecId = RecId Int
+  deriving (Eq, Ord, Show)
+
+-- | The id a node binds, if any.
+serialBinder :: SerialAST -> Maybe RecId
+serialBinder s = case s of
+  SerialList b _ _ _ -> b
+  SerialTuple b _ _ -> b
+  SerialObject b _ _ _ _ -> b
+  SerialVariant b _ _ _ _ -> b
+  _ -> Nothing
+
+-- | The node with its binder set, or Nothing for a node that cannot bind:
+-- only lists, tuples, records and `data` nodes declare on the wire.
+withBinder :: Maybe RecId -> SerialAST -> Maybe SerialAST
+withBinder b s = case s of
+  SerialList _ v d x -> Just (SerialList b v d x)
+  SerialTuple _ v xs -> Just (SerialTuple b v xs)
+  SerialObject _ o v ps rs | o /= NamTable -> Just (SerialObject b o v ps rs)
+  SerialVariant _ v ps c as -> Just (SerialVariant b v ps c as)
+  _ -> Nothing
+
+-- | The primitive leaves of a wire form.
+data Prim
+  = PBool | PStr | PReal | PF32 | PF64
+  | PInt | PI8 | PI16 | PI32 | PI64
+  | PUInt | PU8 | PU16 | PU32 | PU64
+  deriving (Eq, Ord, Show, Enum, Bounded)
+
+-- | The values a bounded integer primitive holds. `UInt` is 64-bit.
+primIntRange :: Prim -> Maybe (Integer, Integer)
+primIntRange p = case p of
+  PI8 -> Just (-128, 127)
+  PI16 -> Just (-32768, 32767)
+  PI32 -> Just (-2147483648, 2147483647)
+  PI64 -> Just (-9223372036854775808, 9223372036854775807)
+  PU8 -> Just (0, 255)
+  PU16 -> Just (0, 65535)
+  PU32 -> Just (0, 4294967295)
+  PU64 -> Just (0, 18446744073709551615)
+  PUInt -> primIntRange PU64
+  _ -> Nothing
+
+-- | Whether a primitive is an integer, of fixed width or not.
+primIsInteger :: Prim -> Bool
+primIsInteger p = p == PInt || primIntRange p /= Nothing
+
+-- | Whether a primitive is a floating-point number.
+primIsReal :: Prim -> Bool
+primIsReal p = p == PReal || p == PF32 || p == PF64
+
+-- | One layer of a wire form: apply an action to each child of a node.
+-- The children are a container's elements, fields and arm fields, a
+-- packed node's form, and a closure's argument and result forms. A stream
+-- handle's storage form is a closed schema of its own, not a child.
+traverseSerial :: Applicative f => (SerialAST -> f SerialAST) -> SerialAST -> f SerialAST
+traverseSerial f s = case s of
+  SerialPack v (p, x) -> (\x' -> SerialPack v (p, x')) <$> f x
+  SerialList b v d x -> SerialList b v d <$> f x
+  SerialTuple b v xs -> SerialTuple b v <$> traverse f xs
+  SerialObject b o v ps rs -> SerialObject b o v ps <$> traverse (traverse f) rs
+  SerialOptional v x -> SerialOptional v <$> f x
+  SerialVariant b v ps c as -> SerialVariant b v ps c <$> traverse (traverse (traverse f)) as
+  SerialClosure ins out -> SerialClosure <$> traverse f ins <*> f out
+  SerialPrim {} -> pure s
+  SerialIFile {} -> pure s
+  SerialOStream {} -> pure s
+  SerialIStream {} -> pure s
+  SerialNull {} -> pure s
+  SerialRef {} -> pure s
+  SerialEnum {} -> pure s
+  SerialUnknown {} -> pure s
+
+-- | The children 'traverseSerial' visits, in order.
+serialChildren :: SerialAST -> [SerialAST]
+serialChildren = getConst . traverseSerial (\x -> Const [x])
+
+-- | Rewrite every node, children first.
+rewriteSerial :: (SerialAST -> SerialAST) -> SerialAST -> SerialAST
+rewriteSerial f = f . runIdentity . traverseSerial (Identity . rewriteSerial f)
 
 
 instance Pretty SerialAST where
@@ -334,38 +440,24 @@ instance Pretty SerialAST where
       "SerialPack"
         <+> pretty v
         <+> braces (vsep [pretty packer, pretty s])
-  pretty (SerialList _ dim ef) = parens $ "SerialList" <+> maybe "-" pretty dim <+> pretty ef
-  pretty (SerialTuple _ efs) = parens $ "SerialTuple" <+> tupled (map pretty efs)
-  pretty (SerialObject o _ vs rs) =
+  pretty (SerialList _ _ dim ef) = parens $ "SerialList" <+> maybe "-" pretty dim <+> pretty ef
+  pretty (SerialTuple _ _ efs) = parens $ "SerialTuple" <+> tupled (map pretty efs)
+  pretty (SerialObject _ o _ vs rs) =
     parens $
       "SerialObject"
         <+> pretty o
         <+> tupled (map pretty vs)
         <+> encloseSep "{" "}" "," [pretty k <+> "=" <+> pretty p | (k, p) <- rs]
-  pretty (SerialReal v) = parens ("SerialReal" <+> pretty v)
-  pretty (SerialFloat32 v) = parens ("SerialFloat32" <+> pretty v)
-  pretty (SerialFloat64 v) = parens ("SerialFloat64" <+> pretty v)
-  pretty (SerialInt v) = parens ("SerialInt" <+> pretty v)
-  pretty (SerialInt8 v) = parens ("SerialInt8" <+> pretty v)
-  pretty (SerialInt16 v) = parens ("SerialInt16" <+> pretty v)
-  pretty (SerialInt32 v) = parens ("SerialInt32" <+> pretty v)
-  pretty (SerialInt64 v) = parens ("SerialInt64" <+> pretty v)
-  pretty (SerialUInt v) = parens ("SerialUInt" <+> pretty v)
-  pretty (SerialUInt8 v) = parens ("SerialUInt8" <+> pretty v)
-  pretty (SerialUInt16 v) = parens ("SerialUInt16" <+> pretty v)
-  pretty (SerialUInt32 v) = parens ("SerialUInt32" <+> pretty v)
-  pretty (SerialUInt64 v) = parens ("SerialUInt64" <+> pretty v)
-  pretty (SerialBool v) = parens ("SerialBool" <+> pretty v)
-  pretty (SerialString v) = parens ("SerialString" <+> pretty v)
+  pretty (SerialPrim v p) = parens ("SerialPrim" <+> viaShow p <+> pretty v)
   pretty (SerialIFile v s) = parens ("SerialIFile" <+> pretty v <+> pretty s)
   pretty (SerialOStream v s) = parens ("SerialOStream" <+> pretty v <+> pretty s)
   pretty (SerialIStream v s) = parens ("SerialIStream" <+> pretty v <+> pretty s)
   pretty (SerialClosure ins out) = parens ("SerialClosure" <+> list (map pretty ins) <+> pretty out)
   pretty (SerialNull v) = parens ("SerialNull" <+> pretty v)
   pretty (SerialOptional v s) = parens ("SerialOptional" <+> pretty v <+> pretty s)
-  pretty (SerialRec v _) = parens ("SerialRec" <+> pretty v)
-  pretty (SerialEnum v _ ns) = parens ("SerialEnum" <+> pretty v <+> list (map pretty ns))
-  pretty (SerialVariant v _ _ as) =
+  pretty (SerialRef (RecId r) v _) = parens ("SerialRef" <+> pretty r <+> pretty v)
+  pretty (SerialEnum v _ ns) = parens ("SerialEnum" <+> pretty v <+> list (map pretty (armNames ns)))
+  pretty (SerialVariant _ v _ _ as) =
     parens ("SerialVariant" <+> pretty v <+> list [pretty n | (n, _) <- as])
   pretty (SerialUnknown v) = parens ("SerialUnknown" <+> pretty v)
 
@@ -562,6 +654,13 @@ data HeadManifoldForm
   | HeadManifoldFormLocalForeign
   deriving (Show, Eq)
 
+-- | A manifold's name in its pool: its id, and whether it is the job-side
+-- entry of a remote call, which is emitted with a suffix beside the local
+-- manifold of the same id.
+emittedId :: Int -> HeadManifoldForm -> (Int, Bool)
+emittedId i HeadManifoldFormRemoteWorker = (i, True)
+emittedId i _ = (i, False)
+
 -- | Whether a manifold's identity must survive downstream optimization
 -- passes. 'Preserved' manifolds carry observability hooks (logging, caching,
 -- remote dispatch, debug traces) and codegen must emit them as real
@@ -747,7 +846,10 @@ data ArgTypes
   | SerialAndNative TypeF
   deriving (Show)
 
-data NativeManifold = NativeManifold Int Lang (ManifoldForm (Or TypeS TypeF) TypeF) NativeExpr
+-- | A native manifold: its index, language, how its form takes each
+-- parameter and returns its result ('ModesUnset' until a C++ or Rust member
+-- sets them; Python and R never do), its form and its body.
+data NativeManifold = NativeManifoldM Int Lang Modes (ManifoldForm (Or TypeS TypeF) TypeF) NativeExpr
   deriving (Show)
 
 data SerialManifold
@@ -793,7 +895,7 @@ data SerialExpr
     -- on the happy path.
   | ReturnS SerialExpr
   | SerialLetS Int SerialExpr SerialExpr
-  | NativeLetS Int NativeExpr SerialExpr
+  | NativeLetBS Int Bind NativeExpr SerialExpr
   | LetVarS (Maybe TypeF) Int
   | BndVarS (Maybe TypeF) Int
   | SerializeS SerialAST NativeExpr
@@ -813,15 +915,189 @@ data SerialExpr
 data VarRead = KeptRead | LastRead
   deriving (Show, Eq, Ord)
 
+-- | The decision at a read of a native local (OWN-2, OWN-3, OWN-7);
+-- 'TUnset' until a C++ or Rust member decides.
+data Transfer = TUnset | TMove | TKeep | TLend
+  deriving (Show, Eq, Ord)
+
+-- | How a local holds its value where it is read (OWN-6, OWN-12), derived
+-- from its 'Bind', 'ParamMode' or 'SlotMode'.
+data Holding = HValue | HRef
+  deriving (Show, Eq, Ord)
+
+-- | An argument's ownership at a call (OWN-7).
+data ArgOwn = AOwned | ANotOwned
+  deriving (Show, Eq, Ord)
+
+-- | Which form of a native manifold a call uses (OWN-7).
+data CallForm = CallRef | CallByValue
+  deriving (Show, Eq, Ord)
+
+-- | An argument of a call of a native manifold: a context argument with
+-- its type and transfer, or an expression argument.
+data CallArg = CallContext TypeM Transfer | CallExpr NativeArg
+
+-- | The binding decision of a native let ('BindUnset' until a C++ or Rust
+-- member sets it).
+data Bind = BindUnset | Bind LetMode
+  deriving (Show, Eq)
+
+-- | How a let binds its right-hand side: a copy, OWN-6 ('LetBorrow'),
+-- OWN-5 ('LetTake'), or OWN-8 and OWN-10 ('LetLent', with the locals it
+-- may be lent from).
+data LetMode = LetCopy | LetBorrow | LetTake Take | LetLent LentFrom (Set.Set Int)
+  deriving (Show, Eq)
+
+data LentFrom = LentCall | LentCond
+  deriving (Show, Eq)
+
+-- | A take (OWN-5) of one field, or of a 'TakeGroup': at its first let, or
+-- at another let of it.
+data Take = TakeOne ArmRelease | TakeFirst TakeGroup | TakeMember
+  deriving (Show, Eq)
+
+-- | Whether a take of a constructor field releases its arm: after it
+-- nothing names the value (CPP-6).
+data ArmRelease = KeepArm | ReleaseArm
+  deriving (Show, Eq)
+
+-- | Field lets taken out of one arm of a `data` value together (OWN-5):
+-- the value, its type, the arm, and each let with the field it binds.
+data TakeGroup = TakeGroup
+  { tgSubject :: Int
+  , tgType :: TypeF
+  , tgArm :: Text
+  , tgMembers :: [(Int, Int)]
+  }
+  deriving (Show, Eq)
+
+-- | The form of a native manifold, the mode of each parameter in order, the
+-- mode of its result (OWN-7, OWN-8), and, at each context argument as the
+-- manifold is built, in the order of 'typeMofRs', whether the build is the
+-- local's last read and the decision there (OWN-3, OWN-7).
+data Modes = ModesUnset | Modes FormTag [ParamMode] ResultMode [(VarRead, Transfer)]
+  deriving (Show, Eq)
+
+-- | A native manifold's by-reference or by-value form (OWN-7).
+data FormTag = FormRef | FormByValue
+  deriving (Show, Eq, Ord)
+
+-- | How a form takes a parameter (OWN-7); 'ParamTakeKept' is a taken one
+-- the plan's @msKeptAlways@ names.
+data ParamMode = ParamBorrow | ParamCopy | ParamTake | ParamTakeKept
+  deriving (Show, Eq)
+
+-- | How a form returns its result (OWN-8); 'ResultLent' names the
+-- parameter positions.
+data ResultMode = ResultOwned | ResultLent [Int]
+  deriving (Show, Eq)
+
+-- | Whether a conditional's value is lent or owned (OWN-8, OWN-10):
+-- 'CondUnset' until a C++ or Rust member's plan sets it.
+data CondMode = CondUnset | CondOwned | CondLent CondLend
+  deriving (Show, Eq)
+
+-- | What the arms of a conditional whose value is lent or owned may lend:
+-- every local an arm may return as a reference, those a manifold's lent
+-- result names, and the sources an arm may lend whole, read where they lie.
+data CondLend = CondLend
+  { cdLeaves :: Set.Set Int
+  , cdResultLeaves :: Set.Set Int
+  , cdPlaces :: Set.Set Int
+  }
+  deriving (Show, Eq)
+
+-- | How each carried slot of a native loop holds its value, in the order of
+-- the loop's starts, and whether the loop is the body of a manifold that
+-- may return its result lent ('SlotsUnset' until a C++ or Rust member sets
+-- them).
+data Slots = SlotsUnset | Slots [SlotMode] (Maybe LentLoop)
+  deriving (Show, Eq)
+
+-- | The manifold whose by-reference form a loop is the body of, returning
+-- its result lent (OWN-8), and the locals of the loop a base leaf may
+-- return lent.
+data LentLoop = LentLoop
+  { llManifold :: Int
+  , llLeaves :: Set.Set Int
+  }
+  deriving (Show, Eq)
+
+-- | How a carried slot holds its value (OWN-6).
+data SlotMode = SlotOwned | SlotBorrowed
+  deriving (Show, Eq)
+
+-- | What an intrinsic node knows at compile time: the wire schema of the
+-- value it reads or writes, the user-facing type name @typeof yields, or
+-- that a @close on a path unlinks a temporary file.
+data IntrSlot
+  = NoSlot
+  | SlotSchema WireSchema
+  | SlotCloseTmp
+  deriving (Show, Eq, Ord)
+
+-- | The text of @typeof: the argument's general type as written (INTR-4),
+-- an anonymous record with its fields, each variable nothing determined
+-- named a, b, ... in the order the text shows it.
+typeofText :: Type -> Text
+typeofText t = render (prettyTypeWith True (rename t))
+  where
+    names = Map.fromList (zipPrefix (nubOrd (shown t)) [TV n | n <- letters])
+    letters = [T.singleton c | c <- ['a' .. 'z']] <> ["t" <> T.pack (show k) | k <- [(1 :: Int) ..]]
+    anon n = n == TV "Record" || n == anonRecordVar
+    -- the variables in the order the printer writes them
+    shown x = case x of
+      UnkT v -> [v]
+      VarT _ -> []
+      FunT ts r -> concatMap shown ts <> shown r
+      AppT f as -> shown f <> concatMap shownArg as
+      NamT _ n ps rs
+        | anon n -> concatMap (shown . snd) rs
+        | otherwise -> concatMap shownArg ps
+      EffectT _ y -> shown y
+      OptionalT y -> shown y
+    shownArg (TyA a) = shown a
+    shownArg (KiA k) = shownK k
+    shownK k = case k of
+      KUnkT v -> [v]
+      NatAddT x y -> shownK x <> shownK y
+      NatMulT x y -> shownK x <> shownK y
+      NatSubT x y -> shownK x <> shownK y
+      NatDivT x y -> shownK x <> shownK y
+      StrConcatT x y -> shownK x <> shownK y
+      _ -> []
+    rename x = case x of
+      UnkT v -> VarT (Map.findWithDefault v v names)
+      VarT _ -> x
+      FunT ts r -> FunT (map rename ts) (rename r)
+      AppT f as -> AppT (rename f) (map renameArg as)
+      NamT o v ps rs -> NamT o v (map renameArg ps) [(k, rename y) | (k, y) <- rs]
+      EffectT e y -> EffectT e (rename y)
+      OptionalT y -> OptionalT (rename y)
+    renameArg (TyA a) = TyA (rename a)
+    renameArg (KiA k) = KiA (renameK k)
+    renameK k = case k of
+      KUnkT v -> KVarT (Map.findWithDefault v v names)
+      NatAddT x y -> NatAddT (renameK x) (renameK y)
+      NatMulT x y -> NatMulT (renameK x) (renameK y)
+      NatSubT x y -> NatSubT (renameK x) (renameK y)
+      NatDivT x y -> NatDivT (renameK x) (renameK y)
+      StrConcatT x y -> StrConcatT (renameK x) (renameK y)
+      _ -> k
+
+slotSchema :: IntrSlot -> Maybe WireSchema
+slotSchema (SlotSchema ws) = Just ws
+slotSchema _ = Nothing
+
 data NativeExpr
   = ManN NativeManifold
   | AppExeN TypeF ExecutableExpressionPool [NativeArg]
   | PatN TypeF (PatApp NativeArg)
   | ReturnN NativeExpr
   | SerialLetN Int SerialExpr NativeExpr
-  | NativeLetN Int NativeExpr NativeExpr
-  | LetVarN TypeF Int VarRead
-  | BndVarN TypeF Int VarRead
+  | NativeLetBN Int Bind NativeExpr NativeExpr
+  | LetVarON TypeF Int VarRead Transfer
+  | BndVarON TypeF Int VarRead Transfer
   | DeserializeN TypeF SerialAST SerialExpr
   | ExeN TypeF ExecutableExpressionPool
   | -- data types
@@ -848,10 +1124,8 @@ data NativeExpr
   | DoBlockN TypeF NativeExpr
   | EvalN TypeF NativeExpr
   | CoerceN Coercion TypeF NativeExpr
-  | IfN TypeF NativeExpr NativeExpr NativeExpr
-  | IntrinsicN TypeF Intrinsic (Maybe Text) [NativeExpr]
-  -- ^ The Maybe Text is the precomputed schema string for the data arg
-  -- (Nothing for compile-time intrinsics that are resolved by Reduce)
+  | IfNC TypeF CondMode NativeExpr NativeExpr NativeExpr
+  | IntrinsicN TypeF Intrinsic IntrSlot [NativeExpr]
   | MapOptionalN TypeF TypeF Source NativeExpr
   -- ^ Lift a source function through an Optional. First TypeF is the
   -- result type (the outer optional in user-facing form). Second TypeF
@@ -861,7 +1135,7 @@ data NativeExpr
   -- that expandSerialize\/expandDeserialize do for SerialPack inside
   -- SerialOptional. Used by Serialize.hs to wrap intrinsic results
   -- (@load) whose user-facing optional type wraps a Packable inner.
-  | WireToNativeN TypeF SerialAST Intrinsic Text [NativeExpr]
+  | WireToNativeN TypeF SerialAST Intrinsic WireSchema [NativeExpr]
   -- ^ A runtime intrinsic that decodes a value (@read, @load, @unpack,
   -- @cellget), called with its schema and arguments, and the decoded value
   -- given its native form as a received argument is: decoded into the form
@@ -872,7 +1146,7 @@ data NativeExpr
   -- as a sent argument is (unpackers at every level), for a runtime
   -- intrinsic that writes it (@show, @save, @cellput, ...). The TypeF is the
   -- wire type.
-  | LoopN TypeF [(Int, NativeExpr)] (LoopBody NativeExpr SerialExpr NativeExpr)
+  | LoopNS TypeF Slots [(Int, NativeExpr)] (LoopBody NativeExpr SerialExpr NativeExpr)
     -- ^ A native tail-loop: the entry of a loop called from its own pool,
     -- taking and returning native values. Fields: result type; each
     -- loop-carried local with the value it starts from (the manifold's
@@ -895,7 +1169,7 @@ data NativeExpr
 data LoopBody ne se b
   = LoopIf ne (LoopBody ne se b) (LoopBody ne se b)
     -- ^ guard (native Bool), then-branch, else-branch
-  | LoopNLet Int ne (LoopBody ne se b)
+  | LoopNLetB Int Bind ne (LoopBody ne se b)
     -- ^ @let n<id> = ne@ scoping over the branch that follows
   | LoopSLet Int se (LoopBody ne se b)
     -- ^ @let s<id> = se@ scoping over the branch that follows
@@ -910,7 +1184,7 @@ data LoopBody ne se b
 -- | Whether every path through a loop body leaves the loop at a base leaf.
 loopBodyBreaks :: LoopBody ne se b -> Bool
 loopBodyBreaks (LoopIf _ a b) = loopBodyBreaks a && loopBodyBreaks b
-loopBodyBreaks (LoopNLet _ _ b) = loopBodyBreaks b
+loopBodyBreaks (LoopNLetB _ _ _ b) = loopBodyBreaks b
 loopBodyBreaks (LoopSLet _ _ b) = loopBodyBreaks b
 loopBodyBreaks (LoopBase _) = True
 loopBodyBreaks (LoopContinue _) = False
@@ -928,7 +1202,7 @@ trimapM ::
 trimapM fne fse fb = go
   where
     go (LoopIf ne t e) = LoopIf <$> fne ne <*> go t <*> go e
-    go (LoopNLet i ne b) = LoopNLet i <$> fne ne <*> go b
+    go (LoopNLetB i bd ne b) = LoopNLetB i bd <$> fne ne <*> go b
     go (LoopSLet i se b) = LoopSLet i <$> fse se <*> go b
     go (LoopBase x) = LoopBase <$> fb x
     go (LoopContinue nes) = LoopContinue <$> mapM (traverse fne) nes
@@ -940,7 +1214,7 @@ trimap fne fse fb = runIdentity . trimapM (pure . fne) (pure . fse) (pure . fb)
 renameSlot :: Int -> Int -> LoopBody ne se b -> LoopBody ne se b
 renameSlot i i' body = case body of
   LoopIf ne t e -> LoopIf ne (renameSlot i i' t) (renameSlot i i' e)
-  LoopNLet j ne b -> LoopNLet j ne (renameSlot i i' b)
+  LoopNLetB j bd ne b -> LoopNLetB j bd ne (renameSlot i i' b)
   LoopSLet j se b -> LoopSLet j se (renameSlot i i' b)
   LoopBase x -> LoopBase x
   LoopContinue xs -> LoopContinue [(if j == i then i' else j, x) | (j, x) <- xs]
@@ -952,7 +1226,7 @@ firstContinue (LoopContinue nes) = Just nes
 firstContinue (LoopIf _ a b) = case firstContinue a of
   (Just x) -> Just x
   Nothing -> firstContinue b
-firstContinue (LoopNLet _ _ b) = firstContinue b
+firstContinue (LoopNLetB _ _ _ b) = firstContinue b
 firstContinue (LoopSLet _ _ b) = firstContinue b
 firstContinue (LoopBase _) = Nothing
 
@@ -960,7 +1234,7 @@ firstContinue (LoopBase _) = Nothing
 -- treats them as one type, e.g. 'foldlSE').
 loopBodyLeaves :: LoopBody a a a -> [a]
 loopBodyLeaves (LoopIf ne t e) = ne : loopBodyLeaves t ++ loopBodyLeaves e
-loopBodyLeaves (LoopNLet _ ne b) = ne : loopBodyLeaves b
+loopBodyLeaves (LoopNLetB _ _ ne b) = ne : loopBodyLeaves b
 loopBodyLeaves (LoopSLet _ se b) = se : loopBodyLeaves b
 loopBodyLeaves (LoopBase se) = [se]
 loopBodyLeaves (LoopContinue nes) = map snd nes
@@ -969,7 +1243,7 @@ foldlSM :: (b -> a -> b) -> b -> SerialManifold_ a -> b
 foldlSM f b (SerialManifold_ _ _ _ _ se) = f b se
 
 foldlNM :: (b -> a -> b) -> b -> NativeManifold_ a -> b
-foldlNM f b (NativeManifold_ _ _ _ ne) = f b ne
+foldlNM f b (NativeManifold_ _ _ _ _ ne) = f b ne
 
 foldlSA :: (b -> a -> b) -> b -> SerialArg_ a a -> b
 foldlSA f b (SerialArgManifold_ sm) = f b sm
@@ -988,7 +1262,7 @@ foldlSE f b (CacheBodyS_ _ _ _ _ _ x) = f b x
 foldlSE f b (DebugWrapS_ _ _ _ x) = f b x
 foldlSE f b (ReturnS_ x) = f b x
 foldlSE f b (SerialLetS_ _ x1 x2) = foldl f b [x1, x2]
-foldlSE f b (NativeLetS_ _ x1 x2) = foldl f b [x1, x2]
+foldlSE f b (NativeLetS_ _ _ x1 x2) = foldl f b [x1, x2]
 foldlSE _ b (LetVarS_ _ _) = b
 foldlSE _ b (BndVarS_ _ _) = b
 foldlSE f b (SerializeS_ _ x) = f b x
@@ -1000,9 +1274,9 @@ foldlNE f b (PatN_ _ app) = foldl f b app
 foldlNE f b (ManN_ x) = f b x
 foldlNE f b (ReturnN_ x) = f b x
 foldlNE f b (SerialLetN_ _ x1 x2) = foldl f b [x1, x2]
-foldlNE f b (NativeLetN_ _ x1 x2) = foldl f b [x1, x2]
-foldlNE _ b (LetVarN_ _ _ _) = b
-foldlNE _ b (BndVarN_ _ _ _) = b
+foldlNE f b (NativeLetN_ _ _ x1 x2) = foldl f b [x1, x2]
+foldlNE _ b (LetVarN_ _ _ _ _) = b
+foldlNE _ b (BndVarN_ _ _ _ _) = b
 foldlNE f b (DeserializeN_ _ _ x) = f b x
 foldlNE _ b (ExeN_ _ _) = b
 foldlNE f b (ListN_ _ _ xs) = foldl f b xs
@@ -1018,63 +1292,53 @@ foldlNE _ b (NullN_ _) = b
 foldlNE f b (DoBlockN_ _ x) = f b x
 foldlNE f b (EvalN_ _ x) = f b x
 foldlNE f b (CoerceN_ _ _ x) = f b x
-foldlNE f b (IfN_ _ c t e) = foldl f b [c, t, e]
+foldlNE f b (IfN_ _ _ c t e) = foldl f b [c, t, e]
 foldlNE f b (IntrinsicN_ _ _ _ xs) = foldl f b xs
 foldlNE f b (MapOptionalN_ _ _ _ x) = f b x
 foldlNE f b (WireToNativeN_ _ _ _ _ xs) = foldl f b xs
 foldlNE f b (NativeToWireN_ _ _ x) = f b x
-foldlNE f b (LoopN_ _ starts body) = foldl f b (map snd starts <> loopBodyLeaves body)
+foldlNE f b (LoopN_ _ _ starts body) = foldl f b (map snd starts <> loopBodyLeaves body)
 
--- | Direct 'PolyExpr' children, for structural traversal. 'PolyExpr' has no
--- fold/'MFunctor' instance (unlike 'SerialExpr'/'NativeExpr'), so this is the
--- one place enumerating every constructor's sub-expressions -- keep it in sync
--- when adding a 'PolyExpr' constructor or a structural walk will silently drop
--- the new node's children.
--- | Apply a function to each immediate subexpression.
+-- | Apply a function to each immediate subexpression. 'PolyExpr' has no
+-- fold or 'MFunctor' instance, so this match and 'polySubExprs' are the
+-- places that enumerate every constructor's sub-expressions; both are
+-- exhaustive, so a new constructor must be added here.
+mapPolySubExprsM :: Applicative m => (PolyExpr -> m PolyExpr) -> PolyExpr -> m PolyExpr
+mapPolySubExprsM f e = case e of
+  PolyManifold l m form k x -> PolyManifold l m form k <$> f x
+  PolyRemoteInterface l t is rf x -> PolyRemoteInterface l t is rf <$> f x
+  PolyLet i a b -> PolyLet i <$> f a <*> f b
+  PolyReturn x -> PolyReturn <$> f x
+  PolyApp h xs -> PolyApp <$> f h <*> traverse f xs
+  PolyPat g app -> PolyPat g <$> traverse f app
+  PolyCacheBody lbl m as x -> PolyCacheBody lbl m as <$> f x
+  PolyDebugWrap m as x -> PolyDebugWrap m as <$> f x
+  PolyList v ts xs -> PolyList v ts <$> traverse f xs
+  PolyTuple v xs -> PolyTuple v <$> traverse (\(t, x) -> (,) t <$> f x) xs
+  PolyRecord o v ps rs -> PolyRecord o v ps <$> traverse (\(k, (t, x)) -> (,) k . (,) t <$> f x) rs
+  PolyDoBlock t x -> PolyDoBlock t <$> f x
+  PolyEval t x -> PolyEval t <$> f x
+  PolyCoerce c t x -> PolyCoerce c t <$> f x
+  PolyIf a b c -> PolyIf <$> f a <*> f b <*> f c
+  PolyLoop t ids x -> PolyLoop t ids <$> f x
+  PolyLoopContinue xs -> PolyLoopContinue <$> traverse f xs
+  PolyIntrinsic t i xs -> PolyIntrinsic t i <$> traverse f xs
+  PolyVariant t n i xs -> PolyVariant t n i <$> traverse f xs
+  PolyBndVar {} -> pure e
+  PolyLetVar {} -> pure e
+  PolyExe {} -> pure e
+  PolyLog {} -> pure e
+  PolyReal {} -> pure e
+  PolyInt {} -> pure e
+  PolyStr {} -> pure e
+  PolyEnum {} -> pure e
+  PolyNull {} -> pure e
+
 mapPolySubExprs :: (PolyExpr -> PolyExpr) -> PolyExpr -> PolyExpr
-mapPolySubExprs f e = case e of
-  PolyManifold l m form k x -> PolyManifold l m form k (f x)
-  PolyRemoteInterface l t is rf x -> PolyRemoteInterface l t is rf (f x)
-  PolyLet i a b -> PolyLet i (f a) (f b)
-  PolyReturn x -> PolyReturn (f x)
-  PolyApp h xs -> PolyApp (f h) (map f xs)
-  PolyPat g app -> PolyPat g (fmap f app)
-  PolyCacheBody lbl m as x -> PolyCacheBody lbl m as (f x)
-  PolyDebugWrap m as x -> PolyDebugWrap m as (f x)
-  PolyList v ts xs -> PolyList v ts (map f xs)
-  PolyTuple v xs -> PolyTuple v [(t, f x) | (t, x) <- xs]
-  PolyRecord o v ps rs -> PolyRecord o v ps [(k, (t, f x)) | (k, (t, x)) <- rs]
-  PolyDoBlock t x -> PolyDoBlock t (f x)
-  PolyEval t x -> PolyEval t (f x)
-  PolyCoerce c t x -> PolyCoerce c t (f x)
-  PolyIf a b c -> PolyIf (f a) (f b) (f c)
-  PolyLoop t ids x -> PolyLoop t ids (f x)
-  PolyLoopContinue xs -> PolyLoopContinue (map f xs)
-  PolyIntrinsic t i xs -> PolyIntrinsic t i (map f xs)
-  PolyVariant t n i xs -> PolyVariant t n i (map f xs)
-  _ -> e
+mapPolySubExprs f = runIdentity . mapPolySubExprsM (Identity . f)
 
 polySubExprs :: PolyExpr -> [PolyExpr]
-polySubExprs (PolyManifold _ _ _ _ e) = [e]
-polySubExprs (PolyRemoteInterface _ _ _ _ e) = [e]
-polySubExprs (PolyLet _ a b) = [a, b]
-polySubExprs (PolyReturn e) = [e]
-polySubExprs (PolyApp h xs) = h : xs
-polySubExprs (PolyPat _ app) = toList app
-polySubExprs (PolyCacheBody _ _ _ e) = [e]
-polySubExprs (PolyDebugWrap _ _ e) = [e]
-polySubExprs (PolyList _ _ xs) = xs
-polySubExprs (PolyTuple _ xs) = map snd xs
-polySubExprs (PolyRecord _ _ _ rs) = map (snd . snd) rs
-polySubExprs (PolyDoBlock _ e) = [e]
-polySubExprs (PolyEval _ e) = [e]
-polySubExprs (PolyCoerce _ _ e) = [e]
-polySubExprs (PolyIf a b c) = [a, b, c]
-polySubExprs (PolyLoop _ _ e) = [e]
-polySubExprs (PolyLoopContinue xs) = xs
-polySubExprs (PolyIntrinsic _ _ xs) = xs
-polySubExprs (PolyVariant _ _ _ xs) = xs
-polySubExprs _ = []
+polySubExprs = getConst . mapPolySubExprsM (\x -> Const [x])
 
 data MonoidFold m a = MonoidFold
   { monoidSerialManifold :: SerialManifold_ (a, SerialExpr) -> m (a, SerialManifold)
@@ -1103,8 +1367,8 @@ makeMonoidFoldDefault mempty' mappend' =
     monoidSerialManifold' (SerialManifold_ m lang form headForm (req, ne)) = do
       return (req, SerialManifold m lang form headForm ne)
 
-    monoidNativeManifold' (NativeManifold_ m lang form (req, ne)) = do
-      return (req, NativeManifold m lang form ne)
+    monoidNativeManifold' (NativeManifold_ m lang md form (req, ne)) = do
+      return (req, NativeManifoldM m lang md form ne)
 
     monoidSerialArg' (SerialArgManifold_ (req, sm)) = return (req, SerialArgManifold sm)
     monoidSerialArg' (SerialArgExpr_ (req, se)) = return (req, SerialArgExpr se)
@@ -1120,7 +1384,7 @@ makeMonoidFoldDefault mempty' mappend' =
     monoidSerialExpr' (DebugWrapS_ t m args (req, body)) = return (req, DebugWrapS t m args body)
     monoidSerialExpr' (ReturnS_ (req, se)) = return (req, ReturnS se)
     monoidSerialExpr' (SerialLetS_ i (req1, se1) (req2, se2)) = return (mappend' req1 req2, SerialLetS i se1 se2)
-    monoidSerialExpr' (NativeLetS_ i (req1, ne) (req2, se)) = return (mappend' req1 req2, NativeLetS i ne se)
+    monoidSerialExpr' (NativeLetS_ i bd (req1, ne) (req2, se)) = return (mappend' req1 req2, NativeLetBS i bd ne se)
     monoidSerialExpr' (LetVarS_ mayT i) = return (mempty', LetVarS mayT i)
     monoidSerialExpr' (BndVarS_ mayT i) = return (mempty', BndVarS mayT i)
     monoidSerialExpr' (SerializeS_ s (req, ne)) = return (req, SerializeS s ne)
@@ -1133,9 +1397,9 @@ makeMonoidFoldDefault mempty' mappend' =
     monoidNativeExpr' (PatN_ t app) = return (foldl mappend' mempty' (fmap fst app), PatN t (fmap snd app))
     monoidNativeExpr' (ReturnN_ (req, ne)) = return (req, ReturnN ne)
     monoidNativeExpr' (SerialLetN_ i (req1, se) (req2, ne)) = return (mappend' req1 req2, SerialLetN i se ne)
-    monoidNativeExpr' (NativeLetN_ i (req1, ne1) (req2, ne2)) = return (mappend' req1 req2, NativeLetN i ne1 ne2)
-    monoidNativeExpr' (LetVarN_ t i r) = return (mempty', LetVarN t i r)
-    monoidNativeExpr' (BndVarN_ t i r) = return (mempty', BndVarN t i r)
+    monoidNativeExpr' (NativeLetN_ i bd (req1, ne1) (req2, ne2)) = return (mappend' req1 req2, NativeLetBN i bd ne1 ne2)
+    monoidNativeExpr' (LetVarN_ t i r o) = return (mempty', LetVarON t i r o)
+    monoidNativeExpr' (BndVarN_ t i r o) = return (mempty', BndVarON t i r o)
     monoidNativeExpr' (DeserializeN_ t s (req, e)) = return (req, DeserializeN t s e)
     monoidNativeExpr' (ExeN_ t exe) = return (mempty', ExeN t exe)
     monoidNativeExpr' (ListN_ v t xs) = return (foldl mappend' mempty' (map fst xs), ListN v t (map snd xs))
@@ -1156,17 +1420,17 @@ makeMonoidFoldDefault mempty' mappend' =
     monoidNativeExpr' (DoBlockN_ t (a, ne)) = return (a, DoBlockN t ne)
     monoidNativeExpr' (EvalN_ t (a, ne)) = return (a, EvalN t ne)
     monoidNativeExpr' (CoerceN_ c t (a, ne)) = return (a, CoerceN c t ne)
-    monoidNativeExpr' (IfN_ t (a1, c) (a2, thenE) (a3, elseE)) =
-      return (foldl mappend' mempty' [a1, a2, a3], IfN t c thenE elseE)
+    monoidNativeExpr' (IfN_ t cm (a1, c) (a2, thenE) (a3, elseE)) =
+      return (foldl mappend' mempty' [a1, a2, a3], IfNC t cm c thenE elseE)
     monoidNativeExpr' (IntrinsicN_ t intr msch (unzip -> (reqs, es))) =
       return (foldl mappend' mempty' reqs, IntrinsicN t intr msch es)
     monoidNativeExpr' (MapOptionalN_ t wt src (a, ne)) = return (a, MapOptionalN t wt src ne)
     monoidNativeExpr' (WireToNativeN_ t s intr sch (unzip -> (reqs, es))) =
       return (foldl mappend' mempty' reqs, WireToNativeN t s intr sch es)
     monoidNativeExpr' (NativeToWireN_ t s (a, ne)) = return (a, NativeToWireN t s ne)
-    monoidNativeExpr' (LoopN_ t starts body) =
+    monoidNativeExpr' (LoopN_ t sl starts body) =
       let reqs = map (fst . snd) starts <> loopBodyLeaves (trimap fst fst fst body)
-       in return (foldl mappend' mempty' reqs, LoopN t (map (second snd) starts) (trimap snd snd snd body))
+       in return (foldl mappend' mempty' reqs, LoopNS t sl (map (second snd) starts) (trimap snd snd snd body))
 
 -- where
 --  * m - monad
@@ -1260,7 +1524,7 @@ instance MayHaveTypeF TypeM where
   mayHaveTypeF (Native t) = Just t
   mayHaveTypeF (Function ts t) = FunF <$> mapM mayHaveTypeF ts <*> mayHaveTypeF t
 
-data NativeManifold_ ne = NativeManifold_ Int Lang (ManifoldForm (Or TypeS TypeF) TypeF) ne
+data NativeManifold_ ne = NativeManifold_ Int Lang Modes (ManifoldForm (Or TypeS TypeF) TypeF) ne
 data SerialManifold_ se
   = SerialManifold_ Int Lang (ManifoldForm (Or TypeS TypeF) TypeS) HeadManifoldForm se
 data SerialArg_ sm se = SerialArgManifold_ sm | SerialArgExpr_ se
@@ -1282,7 +1546,7 @@ data SerialExpr_ sm se ne sr nr
   | DebugWrapS_ TypeF Int [(Arg TypeM, SerialAST)] se
   | ReturnS_ se
   | SerialLetS_ Int se se
-  | NativeLetS_ Int ne se
+  | NativeLetS_ Int Bind ne se
   | LetVarS_ (Maybe TypeF) Int
   | BndVarS_ (Maybe TypeF) Int
   | SerializeS_ SerialAST ne
@@ -1294,9 +1558,9 @@ data NativeExpr_ nm se ne sr nr
   | ManN_ nm
   | ReturnN_ ne
   | SerialLetN_ Int se ne
-  | NativeLetN_ Int ne ne
-  | LetVarN_ TypeF Int VarRead
-  | BndVarN_ TypeF Int VarRead
+  | NativeLetN_ Int Bind ne ne
+  | LetVarN_ TypeF Int VarRead Transfer
+  | BndVarN_ TypeF Int VarRead Transfer
   | DeserializeN_ TypeF SerialAST se
   | ExeN_ TypeF ExecutableExpressionPool
   | -- data types
@@ -1314,12 +1578,12 @@ data NativeExpr_ nm se ne sr nr
   | DoBlockN_ TypeF ne
   | EvalN_ TypeF ne
   | CoerceN_ Coercion TypeF ne
-  | IfN_ TypeF ne ne ne
-  | IntrinsicN_ TypeF Intrinsic (Maybe Text) [ne]
+  | IfN_ TypeF CondMode ne ne ne
+  | IntrinsicN_ TypeF Intrinsic IntrSlot [ne]
   | MapOptionalN_ TypeF TypeF Source ne
-  | WireToNativeN_ TypeF SerialAST Intrinsic Text [ne]
+  | WireToNativeN_ TypeF SerialAST Intrinsic WireSchema [ne]
   | NativeToWireN_ TypeF SerialAST ne
-  | LoopN_ TypeF [(Int, ne)] (LoopBody ne se ne)
+  | LoopN_ TypeF Slots [(Int, ne)] (LoopBody ne se ne)
 
 manifoldFoldToFoldWith :: FoldManifoldM m sm nm se ne sr nr -> FoldWithManifoldM m sm nm se ne sr nr
 manifoldFoldToFoldWith fm =
@@ -1390,9 +1654,9 @@ surroundFoldNativeManifoldM ::
   m nm
 surroundFoldNativeManifoldM sfm fm = surroundNativeManifoldM sfm f
   where
-    f full@(NativeManifold m lang form e) = do
+    f full@(NativeManifoldM m lang md form e) = do
       e' <- surroundFoldNativeExprM sfm fm e
-      opFoldWithNativeManifoldM fm full $ NativeManifold_ m lang form e'
+      opFoldWithNativeManifoldM fm full $ NativeManifold_ m lang md form e'
 
 surroundFoldSerialArgM ::
   (Monad m) =>
@@ -1460,10 +1724,10 @@ surroundFoldSerialExprM sfm fm = surroundSerialExprM sfm f
       sa' <- surroundFoldSerialExprM sfm fm sa
       sb' <- surroundFoldSerialExprM sfm fm sb
       opFoldWithSerialExprM fm full $ SerialLetS_ i sa' sb'
-    f full@(NativeLetS i na sb) = do
+    f full@(NativeLetBS i bd na sb) = do
       sa' <- surroundFoldNativeExprM sfm fm na
       nb' <- surroundFoldSerialExprM sfm fm sb
-      opFoldWithSerialExprM fm full $ NativeLetS_ i sa' nb'
+      opFoldWithSerialExprM fm full $ NativeLetS_ i bd sa' nb'
     f full@(LetVarS t i) = opFoldWithSerialExprM fm full (LetVarS_ t i)
     f full@(BndVarS t i) = opFoldWithSerialExprM fm full (BndVarS_ t i)
     f full@(SerializeS s e) = do
@@ -1494,12 +1758,12 @@ surroundFoldNativeExprM sfm fm = surroundNativeExprM sfm f
       se1' <- surroundFoldSerialExprM sfm fm se1
       ne2' <- surroundFoldNativeExprM sfm fm ne2
       opFoldWithNativeExprM fm full (SerialLetN_ i se1' ne2')
-    f full@(NativeLetN i ne1 ne2) = do
+    f full@(NativeLetBN i bd ne1 ne2) = do
       ne1' <- surroundFoldNativeExprM sfm fm ne1
       ne2' <- surroundFoldNativeExprM sfm fm ne2
-      opFoldWithNativeExprM fm full (NativeLetN_ i ne1' ne2')
-    f full@(LetVarN t i r) = opFoldWithNativeExprM fm full (LetVarN_ t i r)
-    f full@(BndVarN t i r) = opFoldWithNativeExprM fm full (BndVarN_ t i r)
+      opFoldWithNativeExprM fm full (NativeLetN_ i bd ne1' ne2')
+    f full@(LetVarON t i r o) = opFoldWithNativeExprM fm full (LetVarN_ t i r o)
+    f full@(BndVarON t i r o) = opFoldWithNativeExprM fm full (BndVarN_ t i r o)
     f full@(DeserializeN t s se) = do
       se' <- surroundFoldSerialExprM sfm fm se
       opFoldWithNativeExprM fm full (DeserializeN_ t s se')
@@ -1534,11 +1798,11 @@ surroundFoldNativeExprM sfm fm = surroundNativeExprM sfm f
     f full@(CoerceN c t ne) = do
       ne' <- surroundFoldNativeExprM sfm fm ne
       opFoldWithNativeExprM fm full (CoerceN_ c t ne')
-    f full@(IfN t cond thenE elseE) = do
+    f full@(IfNC t cm cond thenE elseE) = do
       cond' <- surroundFoldNativeExprM sfm fm cond
       thenE' <- surroundFoldNativeExprM sfm fm thenE
       elseE' <- surroundFoldNativeExprM sfm fm elseE
-      opFoldWithNativeExprM fm full (IfN_ t cond' thenE' elseE')
+      opFoldWithNativeExprM fm full (IfN_ t cm cond' thenE' elseE')
     f full@(IntrinsicN t intr msch nes) = do
       nes' <- mapM (surroundFoldNativeExprM sfm fm) nes
       opFoldWithNativeExprM fm full (IntrinsicN_ t intr msch nes')
@@ -1551,10 +1815,10 @@ surroundFoldNativeExprM sfm fm = surroundNativeExprM sfm f
     f full@(NativeToWireN t sa ne) = do
       ne' <- surroundFoldNativeExprM sfm fm ne
       opFoldWithNativeExprM fm full (NativeToWireN_ t sa ne')
-    f full@(LoopN t starts body) = do
+    f full@(LoopNS t sl starts body) = do
       starts' <- mapM (\(i, e) -> (,) i <$> surroundFoldNativeExprM sfm fm e) starts
       body' <- trimapM (surroundFoldNativeExprM sfm fm) (surroundFoldSerialExprM sfm fm) (surroundFoldNativeExprM sfm fm) body
-      opFoldWithNativeExprM fm full (LoopN_ t starts' body')
+      opFoldWithNativeExprM fm full (LoopN_ t sl starts' body')
 
 class HasTypeF a where
   typeFof :: a -> TypeF
@@ -1568,9 +1832,9 @@ instance HasTypeF NativeExpr where
   typeFof (PatN t _) = t
   typeFof (ReturnN e) = typeFof e
   typeFof (SerialLetN _ _ e) = typeFof e
-  typeFof (NativeLetN _ _ e) = typeFof e
-  typeFof (LetVarN t _ _) = t
-  typeFof (BndVarN t _ _) = t
+  typeFof (NativeLetBN _ _ _ e) = typeFof e
+  typeFof (LetVarON t _ _ _) = t
+  typeFof (BndVarON t _ _ _) = t
   typeFof (DeserializeN t _ _) = t
   typeFof (ExeN t _) = t
   typeFof (ListN v args _) = AppF (VarF v) args
@@ -1588,12 +1852,12 @@ instance HasTypeF NativeExpr where
   typeFof (DoBlockN t _) = t
   typeFof (EvalN t _) = t
   typeFof (CoerceN _ t _) = t
-  typeFof (IfN t _ _ _) = t
+  typeFof (IfNC t _ _ _ _) = t
   typeFof (IntrinsicN t _ _ _) = t
   typeFof (MapOptionalN t _ _ _) = t
   typeFof (WireToNativeN t _ _ _ _) = t
   typeFof (NativeToWireN t _ _) = t
-  typeFof (LoopN t _ _) = t
+  typeFof (LoopNS t _ _ _) = t
 
 class HasTypeM e where
   typeMof :: e -> TypeM
@@ -1624,7 +1888,7 @@ instance HasTypeS (Maybe TypeF) where
 -- from the form; without this a closure reports its result type and the
 -- serialization machinery mistakes it for a serializable value.
 instance HasTypeF NativeManifold where
-  typeFof (NativeManifold _ _ form ne)
+  typeFof (NativeManifoldM _ _ _ form ne)
     | isClosureForm form = FunF (map val (manifoldBound form)) (typeFof ne)
     | otherwise = typeFof ne
 
@@ -1637,7 +1901,7 @@ instance HasTypeS SerialExpr where
   typeSof (DebugWrapS t _ _ _) = SerialS t
   typeSof (ReturnS e) = typeSof e
   typeSof (SerialLetS _ _ e) = typeSof e
-  typeSof (NativeLetS _ _ e) = typeSof e
+  typeSof (NativeLetBS _ _ _ e) = typeSof e
   typeSof (LetVarS t _) = maybe PassthroughS SerialS t
   typeSof (BndVarS t _) = maybe PassthroughS SerialS t
   typeSof (SerializeS _ e) = SerialS (typeFof e)
@@ -1647,7 +1911,7 @@ instance HasTypeM SerialExpr where
   typeMof = typeMof . typeSof
 
 instance HasTypeM NativeManifold where
-  typeMof (NativeManifold _ _ form e) = typeOfManifold form (typeMof e)
+  typeMof (NativeManifoldM _ _ _ form e) = typeOfManifold form (typeMof e)
 
 instance HasTypeM SerialManifold where
   typeMof (SerialManifold _ _ form _ e) = typeOfManifold form (typeMof e)
@@ -1735,8 +1999,8 @@ class MFunctor a where
   mmap = mgatedMap defaultValue
 
 instance MFunctor NativeManifold where
-  mgatedMap g f nm@(NativeManifold m l form ne)
-    | gateNativeManifold g nm = mapNativeManifold f $ NativeManifold m l form (mgatedMap g f ne)
+  mgatedMap g f nm@(NativeManifoldM m l md form ne)
+    | gateNativeManifold g nm = mapNativeManifold f $ NativeManifoldM m l md form (mgatedMap g f ne)
     | otherwise = mapNativeManifold f nm
 
 instance MFunctor SerialManifold where
@@ -1770,7 +2034,7 @@ instance MFunctor SerialExpr where
         (DebugWrapS t m args body) -> mapSerialExpr f $ DebugWrapS t m args (mgatedMap g f body)
         (ReturnS se) -> mapSerialExpr f $ ReturnS (mgatedMap g f se)
         (SerialLetS i se1 se2) -> mapSerialExpr f $ SerialLetS i (mgatedMap g f se1) (mgatedMap g f se2)
-        (NativeLetS i ne1 se2) -> mapSerialExpr f $ NativeLetS i (mgatedMap g f ne1) (mgatedMap g f se2)
+        (NativeLetBS i bd ne1 se2) -> mapSerialExpr f $ NativeLetBS i bd (mgatedMap g f ne1) (mgatedMap g f se2)
         e@(LetVarS _ _) -> mapSerialExpr f e
         e@(BndVarS _ _) -> mapSerialExpr f e
         (SerializeS s ne) -> mapSerialExpr f $ SerializeS s (mgatedMap g f ne)
@@ -1786,9 +2050,9 @@ instance MFunctor NativeExpr where
         (ManN nm) -> mapNativeExpr f $ ManN (mgatedMap g f nm)
         (ReturnN ne) -> mapNativeExpr f $ ReturnN (mgatedMap g f ne)
         (SerialLetN i se ne) -> mapNativeExpr f $ SerialLetN i (mgatedMap g f se) (mgatedMap g f ne)
-        (NativeLetN i ne1 ne2) -> mapNativeExpr f $ NativeLetN i (mgatedMap g f ne1) (mgatedMap g f ne2)
-        e@(LetVarN _ _ _) -> mapNativeExpr f e
-        e@(BndVarN _ _ _) -> mapNativeExpr f e
+        (NativeLetBN i bd ne1 ne2) -> mapNativeExpr f $ NativeLetBN i bd (mgatedMap g f ne1) (mgatedMap g f ne2)
+        e@LetVarON {} -> mapNativeExpr f e
+        e@BndVarON {} -> mapNativeExpr f e
         (DeserializeN t s se) -> mapNativeExpr f $ DeserializeN t s (mgatedMap g f se)
         e@(ExeN _ _) -> mapNativeExpr f e
         (ListN v t nes) -> mapNativeExpr f $ ListN v t (map (mgatedMap g f) nes)
@@ -1804,12 +2068,12 @@ instance MFunctor NativeExpr where
         (DoBlockN t ne) -> mapNativeExpr f $ DoBlockN t (mgatedMap g f ne)
         (EvalN t ne) -> mapNativeExpr f $ EvalN t (mgatedMap g f ne)
         (CoerceN c t ne) -> mapNativeExpr f $ CoerceN c t (mgatedMap g f ne)
-        (IfN t c thenE elseE) -> mapNativeExpr f $ IfN t (mgatedMap g f c) (mgatedMap g f thenE) (mgatedMap g f elseE)
+        (IfNC t cm c thenE elseE) -> mapNativeExpr f $ IfNC t cm (mgatedMap g f c) (mgatedMap g f thenE) (mgatedMap g f elseE)
         (IntrinsicN t intr msch nes) -> mapNativeExpr f $ IntrinsicN t intr msch (map (mgatedMap g f) nes)
         (MapOptionalN t wt src ne) -> mapNativeExpr f $ MapOptionalN t wt src (mgatedMap g f ne)
         (WireToNativeN t s intr sch nes) -> mapNativeExpr f $ WireToNativeN t s intr sch (map (mgatedMap g f) nes)
         (NativeToWireN t s ne) -> mapNativeExpr f $ NativeToWireN t s (mgatedMap g f ne)
-        (LoopN t starts body) -> mapNativeExpr f $ LoopN t (map (second (mgatedMap g f)) starts) (trimap (mgatedMap g f) (mgatedMap g f) (mgatedMap g f) body)
+        (LoopNS t sl starts body) -> mapNativeExpr f $ LoopNS t sl (map (second (mgatedMap g f)) starts) (trimap (mgatedMap g f) (mgatedMap g f) (mgatedMap g f) body)
     | otherwise = mapNativeExpr f ne0
 
 instance (Pretty a) => Pretty (Arg a) where
@@ -1826,7 +2090,7 @@ instance Pretty TypeF where
   pretty (RecF v []) = "^" <> pretty v
   pretty (RecF v ps) = "^" <> pretty v <> angles (hsep (map pretty ps))
   pretty (EnumF v ps ns) =
-    pretty v <+> hsep (map pretty ps) <+> encloseSep "{" "}" " | " (map pretty ns)
+    pretty v <+> hsep (map pretty ps) <+> encloseSep "{" "}" " | " (map pretty (armNames ns))
   pretty (VariantF v ps as) =
     pretty v <+> hsep (map pretty ps)
       <+> encloseSep "{" "}" " | " [pretty n <+> hsep (map pretty ts) | (n, ts) <- as]
@@ -2018,6 +2282,9 @@ data CmdDocSet = CmdDocSet
     -- from a `@mime`-annotated return type alias; drives how output bytes are
     -- labeled downstream (MCP content blocks, HTTP Content-Type). Nothing when
     -- the return type carries no media type.
+  , cmdDocRetEncoding :: Maybe JsonEncoding
+    -- the JSON form writers give the return value (WIRE-13), from the
+    -- return's docstring or its type's alias chain
   , cmdDocTerminals :: [WithSpec]
     -- terminal-action declarations (`--' @with`) attached to this command.
     -- Empty for internal / synthesized entries and for commands without any

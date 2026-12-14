@@ -1,0 +1,4 @@
+module a (g)
+
+g :: Int -> Int
+g x = x

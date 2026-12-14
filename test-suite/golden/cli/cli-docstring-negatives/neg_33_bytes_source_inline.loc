@@ -1,0 +1,13 @@
+module main (foo)
+
+import root
+
+-- CLI-2: `@form bytes` reads a file's bytes; with `@source inline` it is
+-- a build error, since a byte list on the command line is JSON. Twin:
+-- pos_11_bytes_source_file.
+foo ::
+  --' @source inline
+  --' @form bytes
+  [U8] ->
+  Int
+foo x = 0

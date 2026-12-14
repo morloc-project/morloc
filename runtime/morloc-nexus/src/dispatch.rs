@@ -2,7 +2,8 @@
 //! pool (remote command) or by evaluating its expression in-process (pure
 //! command), and print the result.
 
-use morloc_runtime_types::schema::{Schema, SerialType};
+use morloc_runtime_types::cschema::CSchema;
+use morloc_runtime_types::schema::{Schema, SchemaRoot, SerialType};
 use morloc_runtime_types::packet::PKT_HEADER_SIZE;
 use crate::manifest::{Check, Command, Manifest, SourceAtom};
 pub use morloc_manifest::cli_value::{
@@ -14,8 +15,8 @@ use crate::process::{self, PoolSocket};
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum OutputFormat {
     Json,
-    /// JSON-lines: one line per list element (per row of a table); a
-    /// scalar is one line.
+    /// JSON-lines: one line per list element (per row of a table), and a
+    /// byte list or a scalar on one line (CLI-21).
     Jsonl,
     VoidStar,
     Packet,
@@ -28,8 +29,10 @@ pub enum OutputFormat {
     /// Comma-separated values: a table, or a list of records (CLI-17).
     Csv,
     /// Verbatim bytes: string or byte-vector bodies with no framing or JSON
-    /// quoting.
+    /// quoting, as a `@render` handler or `@mime` value is written.
     Raw,
+    /// `-f raw`: a value `Schema::is_raw_value` admits, as its bytes (CLI-5).
+    RawValue,
 }
 
 #[derive(Debug, Clone)]
@@ -300,6 +303,11 @@ pub fn dispatch_command_parsed(
             || morloc_runtime_types::null_check::env_skip_null_check();
         if !skip && !target_pool.allow_string_null {
             for (i, av) in parsed_args.iter().enumerate() {
+                if cmd.args.get(i).and_then(|a| a.schema_root()).is_some_and(|r| {
+                    morloc_runtime_types::null_check::holds_nul_symbol(r.tree())
+                }) {
+                    continue;
+                }
                 let payload = match av {
                     ArgValue::Value(s) => Some(s.as_str()),
                     ArgValue::Embed { value, .. } | ArgValue::AsParent { value, .. } => match value.as_ref() {
@@ -388,15 +396,6 @@ pub fn preprocess_cli_value(
     if quoted_flag { quoted(&v) } else { v }
 }
 
-/// `morloc_manifest::cli_value::shape_argv` for argument `i`, ending the
-/// run on a malformed token.
-pub fn apply_shape_to_argv(raw: String, shape: Option<&ArgShape>, i: usize) -> String {
-    match morloc_manifest::cli_value::shape_argv(raw, shape) {
-        Ok(text) => text,
-        Err(e) => crate::runlog::die_with_error(&format!("argument #{}: {}", i, e)),
-    }
-}
-
 /// The parsed CLI value of one manifest arg slot.
 #[derive(Debug)]
 pub enum ArgValue {
@@ -426,24 +425,23 @@ pub enum ArgValue {
     Many { tokens: Vec<String>, literal: bool },
 }
 
-
-/// One command-line token, read as an argument of wire schema `schema`
-/// would be, rendered as JSON.
-pub fn cli_token_to_json(token: &str, schema: &str) -> Result<String, String> {
+/// One command-line token, read as an argument of schema `root` would be,
+/// rendered as JSON.
+pub fn cli_token_to_json(token: &str, root: &std::sync::Arc<SchemaRoot>) -> Result<String, String> {
     use crate::sys::cli_token_to_json;
     use libc::free;
     let tok_c = std::ffi::CString::new(token).map_err(|e| e.to_string())?;
-    let sch_c = std::ffi::CString::new(schema).map_err(|e| e.to_string())?;
+    let schema = CRoot::new(root);
     let mut errmsg: *mut std::ffi::c_char = std::ptr::null_mut();
     unsafe {
-        let out = cli_token_to_json(tok_c.as_ptr(), sch_c.as_ptr(), &mut errmsg);
+        let out = cli_token_to_json(tok_c.as_ptr(), schema.0, &mut errmsg);
         if out.is_null() {
             let msg = if errmsg.is_null() {
                 "could not read value".to_string()
             } else {
                 let m = std::ffi::CStr::from_ptr(errmsg).to_string_lossy().into_owned();
                 free(errmsg as *mut std::ffi::c_void);
-                m
+                morloc_runtime_types::input_report::humanize(&m)
             };
             return Err(msg);
         }
@@ -451,6 +449,42 @@ pub fn cli_token_to_json(token: &str, schema: &str) -> Result<String, String> {
         free(out as *mut std::ffi::c_void);
         Ok(js)
     }
+}
+
+/// An owned C schema mirror, freed when dropped.
+pub(crate) struct CRoot(pub *mut CSchema);
+
+impl CRoot {
+    pub(crate) fn new(root: &std::sync::Arc<SchemaRoot>) -> CRoot {
+        CRoot(CSchema::from_root(root))
+    }
+}
+
+impl Drop for CRoot {
+    fn drop(&mut self) {
+        // SAFETY: the mirror is owned by this value and freed only here.
+        unsafe { CSchema::free(self.0) }
+    }
+}
+
+const RAW_VALUE_TYPES: &str = "-f raw writes a Str, a list of fixed-width integers or an alphabet sequence";
+
+/// Why `-f raw` cannot write a result of `schema`, or None when it can
+/// (CLI-5); `streamed`, what the command streams, is refused.
+pub(crate) fn raw_form_refusal(schema: &Schema, type_desc: &str, streamed: Option<&str>) -> Option<String> {
+    if let Some(streamed) = streamed {
+        Some(format!("-f raw writes one value; this command streams `{streamed}`"))
+    } else if schema.is_raw_value() {
+        None
+    } else {
+        Some(format!("{RAW_VALUE_TYPES}, not `{type_desc}`"))
+    }
+}
+
+/// A schema root of the manifest; a schema the manifest cannot give is
+/// fatal, naming `what` (FMT-12).
+pub(crate) fn manifest_root<'a>(what: &str, root: Result<&'a std::sync::Arc<SchemaRoot>, String>) -> &'a std::sync::Arc<SchemaRoot> {
+    root.unwrap_or_else(|e| crate::runlog::die_with_error(&format!("{what}: {e}")))
 }
 
 /// Parse one value with the runtime, shaped when `shaped_dispatch_codes`
@@ -492,7 +526,6 @@ fn run_remote_command(
     manifest: &Manifest,
 ) {
     use morloc_runtime_types::packet;
-    use morloc_runtime_types::schema::parse_schema;
     use std::io::{Read, Write};
     use std::os::unix::net::UnixStream;
 
@@ -500,17 +533,12 @@ fn run_remote_command(
 
     let socket = &sockets[cmd.pool_index];
 
-    let return_schema = match parse_schema(&cmd.ret.schema) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("Error: failed to parse return schema '{}': {}", cmd.ret.schema, e);
-            process::clean_exit(1);
-        }
-    };
+    let return_root = manifest_root("the return schema", cmd.ret.root());
+    let return_schema = return_root.tree();
 
     let mut arg_packets: Vec<(*mut u8, usize)> = Vec::new();
     for (i, (arg_val, arg_def)) in args.iter().zip(cmd.args.iter()).enumerate() {
-        let c_pkt = build_arg_packet(i, arg_val, arg_def, manifest);
+        let c_pkt = build_arg_packet(cmd, i, arg_val, arg_def, manifest);
         let mut errmsg: *mut std::ffi::c_char = std::ptr::null_mut();
         let pkt_size = unsafe { morloc_packet_size(c_pkt, &mut errmsg) };
         if !link_ifile_arg(i, arg_val, arg_def) {
@@ -635,7 +663,7 @@ fn run_remote_command(
         }
     }
 
-    let c_schema = morloc_runtime_types::cschema::CSchema::from_rust(&return_schema);
+    let c_schema = morloc_runtime_types::cschema::CSchema::from_root(return_root);
     let mut errmsg: *mut std::ffi::c_char = std::ptr::null_mut();
     let result_ptr = unsafe {
         get_morloc_data_packet_value(full_packet.as_ptr(), c_schema, &mut errmsg)
@@ -654,7 +682,7 @@ fn run_remote_command(
     // (a reference, or a file a cached result was read back from).
     let is_arrow = return_schema.serial_type == morloc_runtime_types::schema::SerialType::Table;
 
-    print_result_c(result_ptr, c_schema, &full_packet, is_arrow, config);
+    print_result_c(result_ptr, c_schema, cmd.ret.writer_schema.as_deref(), &full_packet, is_arrow, config);
 
     unsafe {
         let mut ferr: *mut std::ffi::c_char = std::ptr::null_mut();
@@ -670,8 +698,9 @@ fn run_remote_command(
 /// as a link to the file (see `stage::link_parent_arg`). Returns whether it
 /// was one.
 fn link_ifile_arg(i: usize, arg_val: &ArgValue, arg_def: &crate::manifest::Arg) -> bool {
-    match (arg_val, arg_def.general_schema_str().filter(|s| is_ifile_schema(s))) {
-        (ArgValue::Value(token), Some(_)) => {
+    let is_ifile = manifest_root(&format!("argument #{}", i), arg_def.root()).tree().serial_type == SerialType::IFile;
+    match arg_val {
+        ArgValue::Value(token) if is_ifile => {
             // A quoted argument holds its path as a JSON string.
             let path = serde_json::from_str::<String>(token).unwrap_or_else(|_| token.clone());
             crate::stage::link_parent_arg(i, &path);
@@ -681,8 +710,8 @@ fn link_ifile_arg(i: usize, arg_val: &ArgValue, arg_def: &crate::manifest::Arg) 
     }
 }
 
-fn is_ifile_schema(schema: &str) -> bool {
-    schema.starts_with('F')
+fn holds_ifile(s: &Schema) -> bool {
+    s.serial_type == SerialType::IFile || s.parameters.iter().any(holds_ifile)
 }
 
 /// Every `IFile` in an argument, wherever its type holds one, must name an
@@ -690,19 +719,13 @@ fn is_ifile_schema(schema: &str) -> bool {
 /// no longer says which argument or path it came from. A value given as raw
 /// JSON is passed as is (IFACE-17).
 fn check_ifile_arg(arg_val: &ArgValue, arg_def: &crate::manifest::Arg) -> Result<(), String> {
-    use morloc_runtime_types::schema::parse_schema;
-    let Some(schema_str) = arg_def.general_schema_str() else {
-        return Ok(());
-    };
-    if !schema_str.contains('F') {
+    let schema = arg_def.root()?.tree();
+    if !holds_ifile(schema) {
         return Ok(());
     }
-    let Ok(schema) = parse_schema(schema_str) else {
-        return Ok(());
-    };
     let mut paths = Vec::new();
     match arg_val {
-        ArgValue::Value(token) => token_ifile_paths(&schema, token, false, &mut paths),
+        ArgValue::Value(token) => token_ifile_paths(schema, token, false, &mut paths),
         ArgValue::Many { tokens, literal } => {
             if let Some(elem) = schema.parameters.first().filter(|_| schema.serial_type == SerialType::Array) {
                 for t in tokens {
@@ -712,7 +735,7 @@ fn check_ifile_arg(arg_val: &ArgValue, arg_def: &crate::manifest::Arg) -> Result
         }
         ArgValue::Group { grp_val, fields, .. } => {
             if let Some(v) = grp_val {
-                token_ifile_paths(&schema, v, false, &mut paths);
+                token_ifile_paths(schema, v, false, &mut paths);
             }
             for (field, token) in schema.parameters.iter().zip(fields) {
                 if let Some(t) = token {
@@ -797,9 +820,78 @@ fn save_parent_packet(arg: usize, pkt: *mut u8) {
 /// Check a command's dimension relations (DIM-3) on its argument
 /// packets, decoding only the arguments the relations read. The decoded
 /// copies are released with the arena they were made in.
+/// How argument `i` of `cmd` is named in an error: its position among the
+/// positionals, from 1 as `-h` numbers them, with its metavar; or its flag.
+pub(crate) fn arg_label(cmd: &Command, i: usize) -> String {
+    use crate::manifest::Arg;
+    let Some(arg) = cmd.args.get(i) else {
+        return format!("argument {}", i + 1);
+    };
+    let shown = |m: Option<&str>| m.map(str::trim).filter(|m| !m.is_empty()).map(String::from);
+    match arg {
+        Arg::Positional { metavar, .. } => {
+            let n = cmd.args[..i].iter().filter(|a| matches!(a, Arg::Positional { .. })).count() + 1;
+            match shown(metavar.as_deref()) {
+                Some(m) => format!("argument {} {}", n, m),
+                None => format!("argument {}", n),
+            }
+        }
+        Arg::Group { group_opt, key, .. } => match group_opt.as_ref().and_then(|g| g.long_opt.as_deref()) {
+            Some(l) => format!("--{}", l),
+            None => format!("the {} options", key),
+        },
+        Arg::Alt { key, .. } => format!("the {} options", key),
+        other => match (other.long_opt_str(), other.short_opt_char()) {
+            (Some(l), _) => format!("--{}", l),
+            (None, Some(c)) => format!("-{}", c),
+            (None, None) => format!("argument '{}'", other.key()),
+        },
+    }
+}
+
+/// The error for argument `i` of `cmd`, which could not be read from what
+/// the user gave: a located report (CLI-23) under a headline naming the
+/// command, the argument and its type, or `msg` as the reader wrote it.
+pub(crate) fn arg_error(cmd: &Command, i: usize, msg: &str) -> String {
+    use morloc_runtime_types::input_report::InputReport;
+    let mut label = arg_label(cmd, i);
+    let Some(mut r) = InputReport::decode(msg) else {
+        return format!("failed to parse {}: {}", label, msg);
+    };
+    let mut ty = cmd.args.get(i).and_then(|a| a.type_desc_str()).map(String::from);
+    // A record read field by field is reported as the field's own option.
+    // A `@many` field's text was joined from separate tokens, so it is not
+    // shown as written.
+    if let Some(crate::manifest::Arg::Group { entries, .. }) = cmd.args.get(i) {
+        for e in entries {
+            let field = format!("field '{}'", e.key);
+            let rest = if r.source == field {
+                Some(String::new())
+            } else {
+                r.source.strip_suffix(&format!(" of {}", field)).map(String::from)
+            };
+            let Some(rest) = rest else { continue };
+            let flag = e.arg.long_opt_str().map(|l| format!("--{}", l))
+                .or_else(|| e.arg.short_opt_char().map(|c| format!("-{}", c)));
+            if let Some(flag) = flag {
+                label = flag;
+                ty = e.arg.type_desc_str().map(String::from);
+                r.source = rest;
+            }
+            if e.arg.is_many() {
+                r.excerpt.clear();
+            }
+            break;
+        }
+    }
+    let head = match ty.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+        Some(t) => format!("{}: {} is not a valid {}", cmd.name, label, t),
+        None => format!("{}: {} is not valid", cmd.name, label),
+    };
+    format!("{}\n{}", head, r.block(2))
+}
+
 fn check_dims_of_packets(cmd: &Command, packets: &[(*mut u8, usize)]) {
-    use morloc_runtime_types::cschema::CSchema;
-    use morloc_runtime_types::schema::{parse_schema, Schema};
     use crate::sys::{get_morloc_data_packet_value, morloc_eval_arena_enter, morloc_eval_arena_exit};
     let d = match crate::dims::of(cmd) {
         Err(e) => crate::runlog::die_with_error(&e),
@@ -812,27 +904,32 @@ fn check_dims_of_packets(cmd: &Command, packets: &[(*mut u8, usize)]) {
         let msg = process::take_c_errmsg(err).unwrap_or_else(|| "unknown error".into());
         crate::runlog::die_with_error(&format!("eval arena could not be opened: {}", msg));
     }
-    let mut schemas: Vec<Option<Schema>> = (0..packets.len()).map(|_| None).collect();
+    let mut schemas: Vec<Option<&Schema>> = (0..packets.len()).map(|_| None).collect();
     let mut ptrs: Vec<*const u8> = vec![std::ptr::null(); packets.len()];
     let mut failure: Option<String> = None;
     for i in d.args() {
         if failure.is_some() || i >= packets.len() || schemas[i].is_some() {
             continue;
         }
-        let schema = match cmd.args.get(i).and_then(|a| a.schema_str()).map(parse_schema) {
-            Some(Ok(s)) => s,
-            _ => {
-                failure = Some(format!("failed to parse arg schema #{}", i));
+        let root = match cmd.args.get(i).map(|a| a.root()) {
+            Some(Ok(r)) => r,
+            Some(Err(e)) => {
+                failure = Some(format!("argument #{}: {}", i, e));
+                continue;
+            }
+            None => {
+                failure = Some(format!("argument #{} is not in the manifest", i));
                 continue;
             }
         };
-        let c_schema = CSchema::from_rust(&schema);
+        let schema = root.tree();
+        let c_schema = CRoot::new(root);
         let mut e: *mut std::ffi::c_char = std::ptr::null_mut();
-        let v = unsafe { get_morloc_data_packet_value(packets[i].0, c_schema, &mut e) };
-        unsafe { CSchema::free(c_schema) };
+        let v = unsafe { get_morloc_data_packet_value(packets[i].0, c_schema.0, &mut e) };
+        drop(c_schema);
         if v.is_null() {
             let msg = process::take_c_errmsg(e).unwrap_or_else(|| "unknown error".into());
-            failure = Some(format!("failed to parse argument #{}: {}", i, msg));
+            failure = Some(arg_error(cmd, i, &msg));
             continue;
         }
         ptrs[i] = v;
@@ -842,7 +939,7 @@ fn check_dims_of_packets(cmd: &Command, packets: &[(*mut u8, usize)]) {
         let vals: Vec<Option<(*const u8, &Schema)>> = schemas
             .iter()
             .zip(ptrs.iter())
-            .map(|(s, p)| s.as_ref().map(|s| (*p, s)))
+            .map(|(s, p)| s.map(|s| (*p, s)))
             .collect();
         // SAFETY: each pointer was decoded against its schema.
         failure = unsafe { crate::dims::check(&d, cmd, &vals) }.err();
@@ -856,12 +953,12 @@ fn check_dims_of_packets(cmd: &Command, packets: &[(*mut u8, usize)]) {
 /// Build argument `i`'s packet from its CLI value, reading the value as
 /// `arg_def` describes. Exits with a diagnostic when the value cannot be read.
 fn build_arg_packet(
+    cmd: &Command,
     i: usize,
     arg_val: &ArgValue,
     arg_def: &crate::manifest::Arg,
     manifest: &Manifest,
 ) -> *mut u8 {
-    use morloc_runtime_types::schema::parse_schema;
     use crate::sys::{
         free_argument_t, initialize_positional, make_data_packet_from_flat, morloc_packet_size,
         parse_cli_data_argument_list,
@@ -870,25 +967,18 @@ fn build_arg_packet(
     // shape, and saved at the parent's position for an action to refer to.
     if let ArgValue::AsParent { value, parent, arg } = arg_val {
         let parent_def = &manifest.commands[*parent].args[*arg];
-        let pkt = build_arg_packet(i, value, parent_def, manifest);
+        let pkt = build_arg_packet(cmd, i, value, parent_def, manifest);
         if !link_ifile_arg(*arg, value, parent_def) {
             save_parent_packet(*arg, pkt);
         }
         return pkt;
     }
     if let Err(msg) = check_ifile_arg(arg_val, arg_def) {
-        crate::runlog::die_with_error(&format!("failed to parse argument #{}: {}", i, msg));
+        crate::runlog::die_with_error(&arg_error(cmd, i, &msg));
     }
-        let schema_str = arg_def.schema_str().unwrap_or("b");
-        let schema = match parse_schema(schema_str) {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("Error: failed to parse arg schema #{}: {}", i, e);
-                process::clean_exit(1);
-            }
-        };
-
-        let c_schema = morloc_runtime_types::cschema::CSchema::from_rust(&schema);
+        let root = manifest_root(&format!("argument #{}", i), arg_def.root());
+        let schema = root.tree();
+        let c_schema = morloc_runtime_types::cschema::CSchema::from_root(root);
         let mut errmsg: *mut std::ffi::c_char = std::ptr::null_mut();
 
         let mut many_override: Option<(Vec<String>, bool)> = None;
@@ -910,14 +1000,14 @@ fn build_arg_packet(
                 // Loaded as the parent command loads it; its packet travels
                 // as a `[U8]` for the entry to decode.
                 let parent_def = &manifest.commands[*parent].args[*arg];
-                let inner = build_arg_packet(i, value, parent_def, manifest);
+                let inner = build_arg_packet(cmd, i, value, parent_def, manifest);
                 if !link_ifile_arg(*arg, value, parent_def) {
                     save_parent_packet(*arg, inner);
                 }
                 let mut size_err: *mut std::ffi::c_char = std::ptr::null_mut();
                 let size = unsafe { morloc_packet_size(inner, &mut size_err) };
                 if let Some(msg) = process::take_c_errmsg(size_err) {
-                    crate::runlog::die_with_error(&format!("failed to parse argument #{}: {}", i, msg));
+                    crate::runlog::die_with_error(&arg_error(cmd, i, &msg));
                 }
                 let flat = morloc_runtime_types::shm_types::flat_byte_array(unsafe { std::slice::from_raw_parts(inner, size) });
                 unsafe { libc::free(inner as *mut std::ffi::c_void) };
@@ -952,16 +1042,8 @@ fn build_arg_packet(
 
                 let grp_val_keep: Option<std::ffi::CString> =
                     grp_val.as_ref().map(|s| std::ffi::CString::new(s.as_str()).unwrap());
-                let fields_keep: Vec<Option<std::ffi::CString>> = fields.iter().enumerate()
-                    .map(|(k, f)| f.as_ref().map(|s| {
-                        let shape_ref = entry_shapes.get(k).and_then(|o| o.as_ref());
-                        let processed = if shape_ref.map(|sh| sh.is_default()).unwrap_or(true) {
-                            s.clone()
-                        } else {
-                            apply_shape_to_argv(s.clone(), shape_ref, i)
-                        };
-                        std::ffi::CString::new(processed).unwrap()
-                    }))
+                let fields_keep: Vec<Option<std::ffi::CString>> = fields.iter()
+                    .map(|f| f.as_ref().map(|s| std::ffi::CString::new(s.as_str()).unwrap()))
                     .collect();
                 let defaults_keep: Vec<Option<std::ffi::CString>> = defaults.iter()
                     .map(|d| d.as_ref().map(|s| std::ffi::CString::new(s.as_str()).unwrap()))
@@ -1030,8 +1112,7 @@ fn build_arg_packet(
                 } else {
                     raw_str
                 };
-                let json_str = apply_shape_to_argv(raw_str, shape.as_ref(), i);
-                let json_c = std::ffi::CString::new(json_str.as_str()).unwrap();
+                let json_c = std::ffi::CString::new(raw_str.as_str()).unwrap();
                 let c_arg = unsafe {
                     initialize_positional(json_c.as_ptr() as *mut std::ffi::c_char)
                 };
@@ -1048,7 +1129,7 @@ fn build_arg_packet(
         if c_pkt.is_null() {
             let msg = process::take_c_errmsg(errmsg)
                 .unwrap_or_else(|| "unknown error".into());
-            crate::runlog::die_with_error(&format!("failed to parse argument #{}: {}", i, msg));
+            crate::runlog::die_with_error(&arg_error(cmd, i, &msg));
         }
 
     c_pkt
@@ -1092,9 +1173,11 @@ fn die_on_top_level_err(
 }
 
 /// Print a result in the configured output format.
+/// `writer` is the writer schema (WIRE-13) JSON output is written with.
 pub(crate) fn print_result_c(
     ptr: *mut u8,
     schema: *const morloc_runtime_types::cschema::CSchema,
+    writer: Option<&str>,
     full_packet: &[u8],
     is_arrow: bool,
     config: &NexusConfig,
@@ -1121,6 +1204,14 @@ pub(crate) fn print_result_c(
     }
 
     let mut errmsg: *mut std::ffi::c_char = std::ptr::null_mut();
+    let writer_c = match writer.map(std::ffi::CString::new).transpose() {
+        Ok(w) => w,
+        Err(_) => {
+            eprintln!("Error: the manifest's writer schema holds a NUL byte");
+            process::clean_exit(1);
+        }
+    };
+    let writer = writer_c.as_ref().map_or(std::ptr::null(), |w| w.as_ptr());
 
     match config.output_format {
         OutputFormat::Json => {
@@ -1145,9 +1236,9 @@ pub(crate) fn print_result_c(
             } else {
                 let rc = unsafe {
                     if config.print_flag {
-                        pretty_print_voidstar(ptr as *const std::ffi::c_void, schema, config.keep_null, &mut errmsg)
+                        pretty_print_voidstar(ptr as *const std::ffi::c_void, schema, writer, config.keep_null, &mut errmsg)
                     } else {
-                        print_voidstar(ptr as *const std::ffi::c_void, schema, config.keep_null, &mut errmsg)
+                        print_voidstar(ptr as *const std::ffi::c_void, schema, writer, config.keep_null, &mut errmsg)
                     }
                 };
                 match rc {
@@ -1280,13 +1371,7 @@ pub(crate) fn print_result_c(
                 return;
             }
             use crate::sys::print_voidstar_jsonl;
-            let rc = unsafe {
-                print_voidstar_jsonl(
-                    ptr as *const std::ffi::c_void,
-                    schema,
-                    &mut errmsg,
-                )
-            };
+            let rc = unsafe { print_voidstar_jsonl(ptr as *const std::ffi::c_void, schema, writer, &mut errmsg) };
             match rc {
                 PRINT_RESULT_OK => {}
                 PRINT_RESULT_PIPE_CLOSED => process::exit_broken_pipe(),
@@ -1298,7 +1383,13 @@ pub(crate) fn print_result_c(
                 }
             }
         }
-        OutputFormat::Raw => {
+        OutputFormat::Raw | OutputFormat::RawValue => {
+            if config.output_format == OutputFormat::RawValue
+                && !unsafe { morloc_runtime_types::cschema::CSchema::to_rust(schema) }.is_raw_value()
+            {
+                eprintln!("Error: {}", RAW_VALUE_TYPES);
+                process::clean_exit(1);
+            }
             if !config.keep_null
                 && unsafe { morloc_runtime_types::is_top_null(schema, ptr) }
             {
@@ -1341,7 +1432,7 @@ pub(crate) fn print_result_c(
             let rc = unsafe {
                 match config.output_format {
                     _ if rows_csv => write_rows_csv_to_buffer(
-                        ptr as *const std::ffi::c_void, schema as *const std::ffi::c_void,
+                        ptr as *const std::ffi::c_void, schema,
                         delimiter, &mut buf, &mut len, &mut err,
                     ),
                     OutputFormat::Arrow => write_arrow_ipc_to_buffer(
@@ -1389,7 +1480,6 @@ fn write_stdout_or_exit(bytes: &[u8], what: &str) {
 }
 
 fn run_pure_command(cmd: &Command, args: &[ArgValue], config: &NexusConfig, manifest: &Manifest) {
-    use morloc_runtime_types::schema::parse_schema;
 
     use crate::sys::{morloc_eval_arena_enter, morloc_eval_arena_exit};
     struct EvalArenaGuard {
@@ -1436,32 +1526,19 @@ fn run_pure_command(cmd: &Command, args: &[ArgValue], config: &NexusConfig, mani
         process::clean_exit(1);
     }
 
-    let return_schema = match parse_schema(&cmd.ret.schema) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("Error: failed to parse return schema '{}': {}", cmd.ret.schema, e);
-            process::clean_exit(1);
-        }
-    };
-    let c_return_schema = morloc_runtime_types::cschema::CSchema::from_rust(&return_schema);
+    let c_return_schema = morloc_runtime_types::cschema::CSchema::from_root(manifest_root("the return schema", cmd.ret.root()));
 
     let mut c_arg_schemas: Vec<*const morloc_runtime_types::cschema::CSchema> = Vec::new();
     let mut c_arg_voidstars: Vec<*mut u8> = Vec::new();
-    let mut arg_schemas: Vec<morloc_runtime_types::schema::Schema> = Vec::new();
+    let mut arg_schemas: Vec<&Schema> = Vec::new();
 
     for (i, (arg_val, arg_def)) in args.iter().zip(cmd.args.iter()).enumerate() {
         if let Err(msg) = check_ifile_arg(arg_val, arg_def) {
-            crate::runlog::die_with_error(&format!("failed to parse argument #{}: {}", i, msg));
+            crate::runlog::die_with_error(&arg_error(cmd, i, &msg));
         }
-        let schema_str = arg_def.schema_str().unwrap_or("b");
-        let schema = match parse_schema(schema_str) {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("Error: failed to parse arg schema #{}: {}", i, e);
-                process::clean_exit(1);
-            }
-        };
-        let c_schema = morloc_runtime_types::cschema::CSchema::from_rust(&schema);
+        let root = manifest_root(&format!("argument #{}", i), arg_def.root());
+        let schema = root.tree();
+        let c_schema = morloc_runtime_types::cschema::CSchema::from_root(root);
 
         let mut many_override: Option<(Vec<String>, bool)> = None;
         if let ArgValue::Many { tokens, literal } = arg_val {
@@ -1487,7 +1564,7 @@ fn run_pure_command(cmd: &Command, args: &[ArgValue], config: &NexusConfig, mani
                     initialize_positional, free_argument_t, parse_cli_data_argument_list,
                 )
             },
-            ArgValue::Group { .. } => build_arg_packet(i, arg_val, arg_def, manifest),
+            ArgValue::Group { .. } => build_arg_packet(cmd, i, arg_val, arg_def, manifest),
             _ => {
                 let (raw_str, shape) = match arg_val {
                     ArgValue::Value(s) => (s.clone(), ArgShape::from_arg(arg_def)),
@@ -1501,8 +1578,7 @@ fn run_pure_command(cmd: &Command, args: &[ArgValue], config: &NexusConfig, mani
                 } else {
                     raw_str
                 };
-                let json_str = apply_shape_to_argv(raw_str, shape.as_ref(), i);
-                let json_c = std::ffi::CString::new(json_str.as_str()).unwrap();
+                let json_c = std::ffi::CString::new(raw_str.as_str()).unwrap();
                 let c_arg = unsafe {
                     initialize_positional(json_c.as_ptr() as *mut std::ffi::c_char)
                 };
@@ -1517,7 +1593,7 @@ fn run_pure_command(cmd: &Command, args: &[ArgValue], config: &NexusConfig, mani
 
         if c_pkt.is_null() {
             let msg = process::take_c_errmsg(errmsg).unwrap_or_else(|| "unknown error".into());
-            crate::runlog::die_with_error(&format!("failed to parse argument #{}: {}", i, msg));
+            crate::runlog::die_with_error(&arg_error(cmd, i, &msg));
         }
 
         if crate::stage::active() {
@@ -1531,8 +1607,7 @@ fn run_pure_command(cmd: &Command, args: &[ArgValue], config: &NexusConfig, mani
         unsafe { libc::free(c_pkt as *mut std::ffi::c_void) };
         if voidstar.is_null() {
             let msg = process::take_c_errmsg(errmsg).unwrap_or_else(|| "unknown error".into());
-            eprintln!("Error: failed to extract argument #{}: {}", i, msg);
-            process::clean_exit(1);
+            crate::runlog::die_with_error(&arg_error(cmd, i, &msg));
         }
 
         c_arg_schemas.push(c_schema);
@@ -1547,7 +1622,7 @@ fn run_pure_command(cmd: &Command, args: &[ArgValue], config: &NexusConfig, mani
             let vals: Vec<Option<(*const u8, &morloc_runtime_types::schema::Schema)>> = c_arg_voidstars
                 .iter()
                 .zip(arg_schemas.iter())
-                .map(|(p, s)| Some((*p as *const u8, s)))
+                .map(|(p, s)| Some((*p as *const u8, *s)))
                 .collect();
             // SAFETY: each voidstar was decoded against its schema.
             if let Err(e) = unsafe { crate::dims::check(&d, cmd, &vals) } {
@@ -1595,7 +1670,7 @@ fn run_pure_command(cmd: &Command, args: &[ArgValue], config: &NexusConfig, mani
     }
 
     die_on_top_level_err(result_ptr, c_return_schema);
-    print_result_c(result_ptr, c_return_schema, &pkt_bytes, false, config);
+    print_result_c(result_ptr, c_return_schema, cmd.ret.writer_schema.as_deref(), &pkt_bytes, false, config);
 
     for cs in &c_arg_schemas {
         unsafe { morloc_runtime_types::cschema::CSchema::free(*cs as *mut morloc_runtime_types::cschema::CSchema) };
@@ -1621,6 +1696,18 @@ pub(crate) fn reply_is_peer_died(packet: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn raw_form_takes_strings_fixed_width_integer_lists_and_alphabet_sequences() {
+        use morloc_runtime_types::schema::parse_schema;
+        for ok in ["au1", "a:3u1", "aA4ACGT", "?au1", "?aA2AC", "s", "?s", "ai1", "au2", "ai4", "a:4u8", "?ai8"] {
+            assert_eq!(super::raw_form_refusal(&parse_schema(ok).unwrap(), "T", None), None, "{ok}");
+        }
+        for bad in ["aau1", "A4ACGT", "u1", "af8", "ab", "aas", "as", "j", "aj"] {
+            assert!(super::raw_form_refusal(&parse_schema(bad).unwrap(), "T", None).is_some(), "{bad}");
+        }
+        assert!(super::raw_form_refusal(&parse_schema("au1").unwrap(), "T", Some("[U8]")).is_some());
+    }
+
     use super::*;
 
     #[test]

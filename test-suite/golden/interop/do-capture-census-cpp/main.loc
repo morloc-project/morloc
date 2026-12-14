@@ -1,0 +1,85 @@
+--' Copies made by do blocks that capture a closure over a payload
+--'
+--' Each export prints its value and the payload copies made in the run,
+--' counted as large allocations mkL did not make. do-capture-census-rust
+--' holds the same shapes. The counts are a baseline: a count that drops is
+--' progress.
+--'
+--' once: a closure given to runOnce at its last read; the block that calls
+--' runOnce takes it (OWN-3). Inside, a block run once copies the borrowed
+--' closure.
+--' escaped: a block over a borrowed closure stored by keep and run after
+--' the function that built it has returned; it holds its own copy, and the
+--' block that calls keepRun takes the closure.
+--' readAfter: a block stored by keep over a closure that a later call
+--' reads; the block holds a copy (OWN-3), and the block that calls keep
+--' takes it.
+--' loopBuilt: a closure over an outer function built for every element of
+--' a list; no build may take the function, since a later element reads it.
+module main (once, escaped, readAfter, loopBuilt)
+
+import root
+import root-cpp
+
+source Cpp from "capture.hpp"
+  ("mkL", "keyL", "applyR", "keep", "runKept", "census")
+
+--' Build a payload of the given key
+mkL :: Int -> [Int]
+--' The key of a payload, read by reference
+keyL :: [Int] -> Int
+--' A function applied to a number, read by reference
+applyR :: (Int -> Int) -> Int -> Int
+--' Store a do block to be run later
+keep :: <IO> Int -> <IO> Int
+--' Run the stored do block and add a number
+runKept :: Int -> <IO> Int
+--' The value and the copies made so far
+census :: Int -> (Int, Int)
+
+--' A function applied to one in a do block, then to two
+runOnce :: (Int -> Int) -> <IO> Int
+runOnce f = do
+  let d = (do f 1)
+  a <- d
+  a + applyR f 2
+
+--' A closure over a payload given to runOnce
+once :: Int -> <IO> (Int, Int)
+once n = do
+  x <- runOnce (\k -> keyL xs + k)
+  census x
+  where
+    xs = mkL n
+
+--' Store a do block applying a function to one, then apply it to two
+keepRun :: (Int -> Int) -> <IO> Int
+keepRun f = do
+  _ <- keep (do f 1)
+  applyR f 2
+
+--' A stored do block run after the function that built it returns
+escaped :: Int -> <IO> (Int, Int)
+escaped n = do
+  x <- keepRun (\k -> keyL xs + k)
+  y <- runKept 0
+  census (x + y)
+  where
+    xs = mkL n
+
+--' A stored do block over a closure read again after it runs
+readAfter :: Int -> <IO> (Int, Int)
+readAfter n = do
+  let g = (\k -> keyL xs + k)
+  _ <- keep (do g 1)
+  y <- runKept 0
+  census (y + applyR g 2)
+  where
+    xs = mkL n
+
+--' A closure over an outer function built for every element of a list
+loopBuilt :: Int -> (Int, Int)
+loopBuilt n = census (sum (map (\i -> applyR (\k -> g k + i) 1) [1, 2, 3]))
+  where
+    xs = mkL n
+    g = \k -> keyL xs + k

@@ -522,6 +522,14 @@ mid t = hasZ t
 outer :: (Subset (ListToSet ['z]) (Keys r)) => TBox r -> TBox r
 outer t = mid t
 |]
+      , expectError "a disjointness naming a label variable is not discharged"
+          [r|
+module main (use)
+type TBox (r :: Rec)
+h :: (Disjoint (ListToSet [f]) (Keys r)) => f@Str -> TBox r -> TBox r
+use :: f@Str -> TBox {x = Int} -> TBox {x = Int}
+use f t = h f t
+|]
       , expectPass "mutual recursion over a list of a type variable"
           [r|
 module main (evenLen)

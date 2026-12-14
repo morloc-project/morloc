@@ -17,12 +17,10 @@ how kind arguments reach a native form.
   forms. They agree on the forms tested (row term, anonymous record, a
   form that drops the row); one slot-aware helper for all three is the
   general fix.
-- [read] Serial.hs `appliedTypeToSerialAST` (data arms, :2118-2120):
-  `zipSame params ts` pairs only the `Left` parameters of a `data`
-  declaration (`dataDeclOfName`, Namespace/Type.hs:344) with all its arguments, so a
-  `data` with a specialized parameter stops with the internal error
-  "morloc bug: paired lists differ in length" (Data/Zip.hs:43); whether a
-  general `data` declaration can carry one is not known. The arms are
-  erased before instantiation, so `data Box (n :: Nat) = Box (Vector n
-  Int)` may lose its dimension on the nexus path (DIM-8), where the alias
-  path substitutes first. Unreproduced.
+- [read, 2026-12-07] Infer.hs `inferGeneralType` (the nexus wire form of
+  a `data` instantiation) pairs only the `Left` parameters of a `data`
+  declaration (`dataDeclOfName`) with its arguments; when the counts
+  differ (a specialized parameter) it leaves the type unexpanded and the
+  walk stops with "Cannot resolve the arms of ...". Whether a general
+  `data` declaration can carry a specialized parameter is not known.
+  Unreproduced.

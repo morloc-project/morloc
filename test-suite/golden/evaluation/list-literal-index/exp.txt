@@ -1,0 +1,56 @@
+--- py tPick 3 ---
+13
+--- py tDrop 3 ---
+4
+--- py tShort 3 ---
+-1
+--- py tReread 3 ---
+6
+--- py tRefail 3 ---
+failed
+--- py tMulti 3 ---
+104
+--- py tOut 3 ---
+failed
+--- cpp tPick 3 ---
+13
+--- cpp tDrop 3 ---
+4
+--- cpp tShort 3 ---
+-1
+--- cpp tReread 3 ---
+6
+--- cpp tRefail 3 ---
+failed
+--- cpp tMulti 3 ---
+104
+--- cpp tOut 3 ---
+failed
+--- rust tPick 3 ---
+13
+--- rust tDrop 3 ---
+4
+--- rust tShort 3 ---
+-1
+--- rust tReread 3 ---
+6
+--- rust tRefail 3 ---
+failed
+--- rust tMulti 3 ---
+104
+--- rust tOut 3 ---
+failed
+--- r tPick 3 ---
+13
+--- r tDrop 3 ---
+4
+--- r tShort 3 ---
+-1
+--- r tReread 3 ---
+6
+--- r tRefail 3 ---
+failed
+--- r tMulti 3 ---
+104
+--- r tOut 3 ---
+failed

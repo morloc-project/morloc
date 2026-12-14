@@ -1,0 +1,15 @@
+-- A length inside a recursive type lies at no fixed depth, so no path
+-- reaches it for the run-time check; the build refuses it.
+module recursive (f)
+
+import root-py
+import vector-py
+
+record Tree (n :: Nat) where
+  v :: Vector n Int
+  kids :: [Tree n]
+record Py => Tree n = dict
+
+source Py from "src.py" ("roll" as f)
+
+f :: Tree n -> Vector n Int

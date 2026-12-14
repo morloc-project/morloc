@@ -1,0 +1,43 @@
+-- A record with a packed field that a C++ or Rust pool meets only in the
+-- result of a closure it calls: a closure field of a record passed in, built
+-- in that pool or in Python.
+module main (inC, inR, fromPyC, fromPyR)
+
+import root-py
+import root-cpp
+import root-rust
+
+newtype Wrapped = Int
+type Cpp => Wrapped = "MyWrapC"
+type Rust => Wrapped = "MyWrap"
+type Py => Wrapped = "int"
+
+instance Packable Int Wrapped where
+  source Cpp from "wrap.hpp" ("pack_wrap" as pack, "unpack_wrap" as unpack)
+  source Rust from "wrap.rs" ("pack_wrap" as pack, "unpack_wrap" as unpack)
+  source Py from "wrap.py" ("pack_wrap" as pack, "unpack_wrap" as unpack)
+
+record R = R { w :: Wrapped }
+record Ops = Ops { f :: Int -> R }
+
+source Cpp from "wrap.hpp" ("use_ops" as useOpsC)
+source Rust from "wrap.rs" ("use_ops" as useOpsR)
+source Py from "wrap.py" ("mk_r" as mkR, "add_wrapped" as addW, "ident" as idPy)
+
+useOpsC :: Ops -> Int -> Int
+useOpsR :: Ops -> Int -> Int
+mkR :: Int -> R
+addW :: Int -> Wrapped -> Int
+idPy :: a -> a
+
+inC :: Int -> Int
+inC a = useOpsC {f = \x -> mkR (addW a (.w (mkR x)))} 10
+
+inR :: Int -> Int
+inR a = useOpsR {f = \x -> mkR (addW a (.w (mkR x)))} 10
+
+fromPyC :: Int -> Int
+fromPyC a = useOpsC (idPy {f = mkR}) a
+
+fromPyR :: Int -> Int
+fromPyR a = useOpsR (idPy {f = mkR}) a
