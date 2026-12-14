@@ -54,6 +54,7 @@ pub mod width;
 pub mod slots;
 pub mod stage;
 pub mod json_text;
+pub mod shown;
 pub mod slice;
 pub mod eval_status;
 #[cfg(test)]

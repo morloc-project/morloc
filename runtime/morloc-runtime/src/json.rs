@@ -14,6 +14,7 @@ use std::io::{self, Write};
 use std::str::FromStr;
 use morloc_runtime_types::width::{self, out_of_range, IntSlot};
 use morloc_runtime_types::json_text::{self, parse_nonfinite, write_json_string};
+use morloc_runtime_types::shown;
 use morloc_runtime_types::slots::{self, INT_SLOT_WIDTH, INT_WORD_OFFSET, VARIANT_PAYLOAD_OFFSET, VARIANT_SLOT_WIDTH};
 
 /// Write handle to a region of shared memory.
@@ -200,7 +201,7 @@ fn syntax_error(text: &str, schema: &Schema, e: &serde_json::Error) -> MorlocErr
         .chars()
         .next()
         .map_or(false, |c| c.is_alphanumeric() || c == '_');
-    if word && e.classify() == serde_json::error::Category::Syntax {
+    if word && e.classify() == serde_json::error::Category::Syntax && serde_reason(e) != "trailing characters" {
         if let Some(node) = json_locate::node_at(text, at, schema) {
             return MorlocError::input_got(at, format!("expected {}", json_locate::describe(node)));
         }
@@ -325,11 +326,11 @@ fn load_record_fields_located(
                     let i = schema.keys.iter().position(|k| *k == key).ok_or_else(|| {
                         MorlocError::input_at(
                             kpos,
-                            format!("'{}' is not a field of this record; its fields are {}", key, schema.keys.join(", ")),
+                            format!("{} is not a field of this record; its fields are {}", shown::quoted(&key), schema.keys.join(", ")),
                         )
                     })?;
                     if out[i].is_some() {
-                        return Err(MorlocError::input_at(kpos, format!("field '{}' is given twice", key)));
+                        return Err(MorlocError::input_at(kpos, format!("field {} is given twice", shown::quoted(&key))));
                     }
                     out[i] = Some(load_field(lx, i)?);
                 }
@@ -771,14 +772,14 @@ fn write_leaf(
 ) -> Result<AbsPtr, MorlocError> {
     match schema.serial_type {
         SerialType::Nil => {
-            if !is_null(text) { return Err(err(&format!("expected null, got {}", truncate_for_msg(text)))); }
+            if !is_null(text) { return Err(err(&format!("expected null, got {}", found(text)))); }
             Ok(alloc(dest, 0)?.as_ptr())
         }
         SerialType::Bool => {
             let t = text.trim();
             let b = match t {
                 "true" => 1u8, "false" => 0u8,
-                _ => return Err(err(&format!("expected bool, got {}", truncate_for_msg(t)))),
+                _ => return Err(err(&format!("expected bool, got {}", found(t)))),
             };
             let w = alloc(dest, 1)?; w.write_val::<u8>(0, b); Ok(w.as_ptr())
         }
@@ -797,13 +798,13 @@ fn write_leaf(
                 return Err(err(&format!(
                     "expected one of {}, got {}",
                     schema.keys.join(", "),
-                    truncate_for_msg(t)
+                    found(t)
                 )));
             };
             let tag = schema.keys.iter().position(|k| *k == name).ok_or_else(|| {
                 err(&format!(
-                    "'{}' is not a constructor of this type; expected one of {}",
-                    name,
+                    "{} is not a constructor of this type; expected one of {}",
+                    shown::quoted(&name),
                     schema.keys.join(", ")
                 ))
             })?;
@@ -815,11 +816,11 @@ fn write_leaf(
         SerialType::Alphabet => {
             let t = text.trim();
             if !(t.len() >= 2 && t.starts_with('"') && t.ends_with('"')) {
-                return Err(err(&format!("expected a one-character string, got {}", truncate_for_msg(t))));
+                return Err(err(&format!("expected a one-character string, got {}", found(t))));
             }
             match decode_symbol_span(t, schema)?[..] {
                 [b] => { let w = alloc(dest, 1)?; w.write_val::<u8>(0, b); Ok(w.as_ptr()) }
-                _ => Err(err(&format!("expected one alphabet symbol, got {}", truncate_for_msg(t)))),
+                _ => Err(err(&format!("expected one alphabet symbol, got {}", found(t)))),
             }
         }
         SerialType::Uint16 => { let w = alloc(dest, 2)?; w.write_val::<u16>(0, parse_int::<u16>(text)?); Ok(w.as_ptr()) }
@@ -1179,7 +1180,7 @@ impl<'a, 'r, 't> Walker<u64> for LoadWalk<'a, 'r, 't> {
                         Some(i) => {
                             let (word, bit) = (i / 64, 1u64 << (i % 64));
                             if self.seen[id][word] & bit != 0 {
-                                return Err(MorlocError::input_at(kpos, format!("field '{}' is given twice", key)));
+                                return Err(MorlocError::input_at(kpos, format!("field {} is given twice", shown::quoted(&key))));
                             }
                             self.seen[id][word] |= bit;
                             let sub = unsafe { slot.add(schema.offsets[i]) };
@@ -2018,23 +2019,19 @@ fn err(msg: &str) -> MorlocError { MorlocError::Serialization(msg.into()) }
 fn missing_field(key: &str, skipped: &[String]) -> String {
     match skipped {
         [] => format!("missing field '{}'", key),
-        [one] => format!("missing field '{}' (the key '{}' is not a field)", key, one),
+        [one] => format!("missing field '{}' (the key {} is not a field)", key, shown::quoted(one)),
         many => format!(
             "missing field '{}' (the keys {} are not fields)",
             key,
-            many.iter().map(|k| format!("'{}'", k)).collect::<Vec<_>>().join(", ")
+            many.iter().map(|k| shown::quoted(k)).collect::<Vec<_>>().join(", ")
         ),
     }
 }
 
 fn is_null(text: &str) -> bool { text.trim() == "null" }
 
-pub(crate) fn truncate_for_msg(s: &str) -> String {
-    let t = s.trim();
-    if t.len() <= 80 { return t.to_string(); }
-    let mut end = 77;
-    while end > 0 && !t.is_char_boundary(end) { end -= 1; }
-    format!("{}...", &t[..end])
+fn found(s: &str) -> String {
+    json_locate::found_at(s.trim(), 0).desc
 }
 
 /// Strip optional surrounding double-quotes and reject a fraction or
@@ -2049,7 +2046,7 @@ fn extract_bigint_digits(text: &str) -> Result<&str, MorlocError> {
     let body = body.trim();
     if body.bytes().any(|b| b == b'.' || b == b'e' || b == b'E') {
         return Err(MorlocError::Serialization(format!(
-            "expected integer for Int, got {}", truncate_for_msg(t)
+            "expected integer for Int, got {}", found(t)
         )));
     }
     Ok(body)
@@ -2068,14 +2065,14 @@ fn parse_int<T: IntSlot>(text: &str) -> Result<T, MorlocError> {
     let kind = if T::LO == 0 { "unsigned integer" } else { "integer" };
     let is_digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     Err(match e.kind() {
-        IntErrorKind::PosOverflow | IntErrorKind::NegOverflow => out_of_range::<T>(&t),
+        IntErrorKind::PosOverflow | IntErrorKind::NegOverflow => out_of_range::<T>(&shown::clipped(t)),
         // A negative is out of range for an unsigned slot, including "-0".
-        _ if T::LO == 0 && t.strip_prefix('-').is_some_and(is_digits) => out_of_range::<T>(&t),
+        _ if T::LO == 0 && t.strip_prefix('-').is_some_and(is_digits) => out_of_range::<T>(&shown::clipped(t)),
         _ if t.bytes().any(|b| b == b'.' || b == b'e' || b == b'E') => MorlocError::Serialization(
-            format!("expected {} for {}, got {}", kind, T::NAME, truncate_for_msg(t)),
+            format!("expected {} for {}, got {}", kind, T::NAME, found(t)),
         ),
         _ => MorlocError::Serialization(
-            format!("invalid {} for {}: {}", kind, T::NAME, truncate_for_msg(t)),
+            format!("expected {} for {}, got {}", kind, T::NAME, found(t)),
         ),
     })
 }
@@ -2104,11 +2101,11 @@ fn parse_float(text: &str, name: &str) -> Result<f64, MorlocError> {
         return Ok(v);
     }
     let v = f64::from_str(unquoted).map_err(|_| MorlocError::Serialization(format!(
-        "expected {}, got {}", name, truncate_for_msg(t)
+        "expected {}, got {}", name, found(t)
     )))?;
     if v.is_infinite() && unquoted.bytes().any(|c| c.is_ascii_digit()) {
         return Err(MorlocError::Serialization(format!(
-            "value {} out of range for {}", truncate_for_msg(t), name
+            "value {} out of range for {}", shown::clipped(t), name
         )));
     }
     Ok(v)
@@ -2122,11 +2119,11 @@ fn parse_f32(text: &str) -> Result<f32, MorlocError> {
         return width::f32_nearest(v);
     }
     let f = f32::from_str(unquoted).map_err(|_| MorlocError::Serialization(format!(
-        "expected F32, got {}", truncate_for_msg(text.trim())
+        "expected F32, got {}", found(text.trim())
     )))?;
     if f.is_infinite() && unquoted.bytes().any(|c| c.is_ascii_digit()) {
         return Err(MorlocError::Serialization(format!(
-            "value {} out of range for F32", truncate_for_msg(text.trim())
+            "value {} out of range for F32", shown::clipped(text.trim())
         )));
     }
     Ok(f)
@@ -2949,7 +2946,7 @@ mod tests {
     #[test]
     fn input_report_names_path_expected_and_found() {
         let r = report("ggg", "j");
-        assert_eq!((r.path.as_str(), r.message.as_str()), ("", "expected an integer, got the bare word ggg"));
+        assert_eq!((r.path.as_str(), r.message.as_str()), ("", "expected an integer, got the bare word 'ggg'"));
         assert_eq!(r.excerpt, "", "a whole-input value is quoted in the message alone");
 
         let t = r#"[[1,[1.0,2]],[2,[3,"x"]]]"#;
@@ -2960,13 +2957,23 @@ mod tests {
         assert_eq!(r.location, "");
 
         let r = report("[[1,[1.0,2]],[2,[3,abc]]]", "at2jaf8");
-        assert_eq!((r.path.as_str(), r.message.as_str()), (".[1][1][1]", "expected a number, got the bare word abc"));
+        assert_eq!((r.path.as_str(), r.message.as_str()), (".[1][1][1]", "expected a number, got the bare word 'abc'"));
 
         let r = report("[1,300]", "au1");
         assert_eq!((r.path.as_str(), r.message.as_str()), (".[1]", "expected an integer from 0 to 255, got the number 300"));
 
         let r = report("3.5", "j");
         assert_eq!(r.message, "expected an integer, got the number 3.5");
+    }
+
+    #[test]
+    fn input_report_text_after_the_value_is_not_a_wrong_value() {
+        let r = report("3 4", "f8");
+        assert_eq!(r.message, "not valid JSON: trailing characters, got the number 4");
+        let r = report("[1] abc", "aj");
+        assert_eq!(r.message, "not valid JSON: trailing characters, got the bare word 'abc'");
+        let r = report("rather warm", "f8");
+        assert_eq!(r.message, "expected a number, got the string 'rather warm'");
     }
 
     #[test]
@@ -3039,7 +3046,7 @@ mod tests {
     #[test]
     fn input_report_enums_bytes_and_tuples() {
         let r = report("Purple", "e33Red5Green4Blue");
-        assert_eq!(r.message, "expected one of Red, Green, Blue, got the bare word Purple");
+        assert_eq!(r.message, "expected one of Red, Green, Blue, got the bare word 'Purple'");
         let r = report(r#"["Red","Purple"]"#, "ae33Red5Green4Blue");
         assert_eq!((r.path.as_str(), r.message.as_str()), (".[1]", "expected one of Red, Green, Blue, got the string \"Purple\""));
 

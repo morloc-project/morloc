@@ -6,6 +6,7 @@ use crate::error::MorlocError;
 use crate::schema::{Schema, SerialType};
 use morloc_runtime_types::error::InputAt;
 use morloc_runtime_types::input_report::InputReport;
+use morloc_runtime_types::shown;
 
 /// Whose text a reader is given.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -249,15 +250,6 @@ fn is_delim(b: u8) -> bool {
     matches!(b, b',' | b']' | b'}' | b'[' | b'{' | b':' | b'"' | b' ' | b'\t' | b'\n' | b'\r')
 }
 
-fn shorten(s: &str) -> String {
-    const MAX: usize = 40;
-    if s.chars().count() <= MAX {
-        return s.to_string();
-    }
-    let cut: String = s.chars().take(MAX - 3).collect();
-    format!("{}...", cut)
-}
-
 /// The members of the container opening at `i`: each element's start for
 /// a list, each key for an object. None when it does not close.
 fn members(s: &[u8], i: usize) -> Option<(usize, Vec<String>)> {
@@ -324,7 +316,9 @@ pub fn found_at(text: &str, offset: usize) -> Found {
     match b {
         b'"' => {
             let end = string_end(s, offset);
-            Found { desc: format!("the string {}", shorten(&text[offset..end])), len: end - offset }
+            let raw = &text[offset + 1..end];
+            let inner = if end > offset + 1 && s[end - 1] == b'"' { &raw[..raw.len() - 1] } else { raw };
+            Found { desc: format!("the string {}", shown::wrapped(inner, '"')), len: end - offset }
         }
         b'[' => {
             let desc = match members(s, offset) {
@@ -339,10 +333,10 @@ pub fn found_at(text: &str, offset: usize) -> Found {
             let desc = match members(s, offset) {
                 Some((_, keys)) if keys.is_empty() => "an empty object".to_string(),
                 Some((_, keys)) => {
-                    let shown: Vec<String> = keys.iter().take(4).map(|k| serde_json::to_string(k).unwrap_or_default()).collect();
+                    let some: Vec<String> = keys.iter().take(4).map(|k| shown::wrapped(k, '"')).collect();
                     let more = if keys.len() > 4 { ", ..." } else { "" };
                     let noun = if keys.len() == 1 { "key" } else { "keys" };
-                    format!("an object with {} {}{}", noun, shown.join(", "), more)
+                    format!("an object with {} {}{}", noun, some.join(", "), more)
                 }
                 None => "an object".to_string(),
             };
@@ -352,16 +346,20 @@ pub fn found_at(text: &str, offset: usize) -> Found {
             let n = token_len(offset).max(1);
             let n = floor_boundary(rest, n.min(rest.len())).max(rest.chars().next().map_or(0, |c| c.len_utf8()));
             let tok = &rest[..n];
+            let whole = rest.trim_end();
+            if text[..offset].trim().is_empty() && whole.len() > tok.len() {
+                return Found { desc: format!("the string {}", shown::quoted(whole)), len: whole.len() };
+            }
             let desc = match tok {
                 "true" | "false" | "null" => tok.to_string(),
                 _ if tok.starts_with(|c: char| c.is_ascii_digit() || c == '-') && tok.parse::<f64>().is_ok() => {
-                    format!("the number {}", shorten(tok))
+                    format!("the number {}", shown::clipped(tok))
                 }
                 _ if tok.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-' || c == '.') => {
-                    format!("the bare word {}", shorten(tok))
+                    format!("the bare word {}", shown::quoted(tok))
                 }
-                _ if tok.chars().count() == 1 => format!("the character {}", tok),
-                _ => format!("the text {}", shorten(tok)),
+                _ if tok.chars().count() == 1 => format!("the character {}", shown::quoted(tok)),
+                _ => format!("the text {}", shown::quoted(tok)),
             };
             Found { desc, len: n }
         }
@@ -395,7 +393,11 @@ pub fn location(text: &str, offset: usize) -> String {
 pub fn excerpt(text: &str, offset: usize, len: usize) -> String {
     let (start, end) = line_bounds(text, offset);
     let offset = offset.min(end.max(start));
-    let line: Vec<char> = text[start..end].chars().map(|c| if c == '\t' { ' ' } else { c }).collect();
+    let line: Vec<char> = text[start..end].chars().map(|c| match c {
+        '\t' => ' ',
+        _ if c.is_control() => '?',
+        _ => c,
+    }).collect();
     let col = text[start..offset].chars().count();
     let tok_end = floor_boundary(text, (offset + len).min(end));
     let mut width = text[offset..tok_end.max(offset)].chars().count().max(1);
@@ -539,7 +541,7 @@ mod tests {
     #[test]
     fn found_describes_each_token() {
         let d = |t: &str, i: usize| found_at(t, i).desc;
-        assert_eq!(d("ggg", 0), "the bare word ggg");
+        assert_eq!(d("ggg", 0), "the bare word 'ggg'");
         assert_eq!(d(r#"[3,"x"]"#, 3), "the string \"x\"");
         assert_eq!(d("3.5", 0), "the number 3.5");
         assert_eq!(d("[1,[2,3],4]", 0), "a list of 3 items");
@@ -547,8 +549,40 @@ mod tests {
         assert_eq!(d(r#"{"a":1,"b":[2]}"#, 0), "an object with keys \"a\", \"b\"");
         assert_eq!(d("null", 0), "null");
         assert_eq!(d("[1,", 3), "the end of the input");
-        assert_eq!(d("'a'", 0), "the text 'a'");
-        assert_eq!(d("]", 0), "the character ]");
+        assert_eq!(d("'a'", 0), "the text \"'a'\"");
+        assert_eq!(d("]", 0), "the character ']'");
+    }
+
+    #[test]
+    fn found_clips_and_escapes_long_or_odd_text() {
+        let d = |t: &str| found_at(t, 0).desc;
+        let long = "a".repeat(200);
+        let clip = "a".repeat(37);
+        assert_eq!(d(&long), format!("the bare word '{clip}...' (200 characters)"));
+        assert_eq!(d(&format!("\"{long}\"")), format!("the string \"{clip}...\" (200 characters)"));
+        assert_eq!(d(&format!("[1,\"{long}\"]")[3..]), format!("the string \"{clip}...\" (200 characters)"));
+        assert_eq!(d(&format!("{{\"{long}\":1}}")), format!("an object with key \"{clip}...\" (200 characters)"));
+        assert_eq!(d(&format!("1{}", "0".repeat(100))), format!("the number 1{}...", "0".repeat(36)));
+        assert_eq!(d("ab\u{7}c"), "the text 'ab\\u{7}c'");
+        assert_eq!(d("ab\u{1b}[31m"), "the string 'ab\\u{1b}[31m'");
+        assert_eq!(found_at("[ab\u{1b}[31m]", 1).desc, "the text 'ab\\u{1b}'");
+        assert_eq!(d("\"a\u{1b}b\""), "the string \"a\\u{1b}b\"");
+    }
+
+    #[test]
+    fn a_root_word_followed_by_more_text_is_shown_whole() {
+        let d = |t: &str, i: usize| found_at(t, i).desc;
+        assert_eq!(d("rather warm", 0), "the string 'rather warm'");
+        assert_eq!(d("  rather warm \n", 2), "the string 'rather warm'");
+        assert_eq!(d("[1,rather warm]", 3), "the bare word 'rather'");
+        assert_eq!(d("rather", 0), "the bare word 'rather'");
+    }
+
+    #[test]
+    fn excerpt_hides_control_characters() {
+        let t = "[1,\u{1b}[31mx,\u{7}]";
+        let i = at(t, "x");
+        assert_eq!(excerpt(t, i, 1), format!("[1,?[31mx,?]\n{}^", " ".repeat(i)));
     }
 
     #[test]

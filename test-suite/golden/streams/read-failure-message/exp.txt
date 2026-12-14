@@ -1,4 +1,4 @@
-"@read: parse failed on 'abc': expected an integer, got the bare word abc"
-"@read: parse failed on 'abc': expected an integer, got the bare word abc"
-"@read: parse failed on 'abc': expected an integer, got the bare word abc"
-"@read: parse failed on 'abc': expected an integer, got the bare word abc"
+"@read: parse failed on 'abc': expected an integer, got the bare word 'abc'"
+"@read: parse failed on 'abc': expected an integer, got the bare word 'abc'"
+"@read: parse failed on 'abc': expected an integer, got the bare word 'abc'"
+"@read: parse failed on 'abc': expected an integer, got the bare word 'abc'"

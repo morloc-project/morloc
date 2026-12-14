@@ -328,9 +328,9 @@ pub(crate) unsafe fn mlc_read(
         let result = read_json_with_schema(ptr::null_mut(), json_copy, schema, &mut err);
         libc::free(json_copy as *mut c_void);
         if result.is_null() {
-            let input = crate::json::truncate_for_msg(&CStr::from_ptr(json_str).to_string_lossy());
+            let input = morloc_runtime_types::shown::quoted(CStr::from_ptr(json_str).to_string_lossy().trim());
             let reason = take_reason(err);
-            return Err(MorlocError::Other(format!("parse failed on '{input}': {reason}")));
+            return Err(MorlocError::Other(format!("parse failed on {input}: {reason}")));
         }
         Ok(result as *mut c_void)
     })

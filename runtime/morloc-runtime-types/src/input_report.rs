@@ -162,8 +162,8 @@ mod tests {
             r.summary(),
             "in file 'rec.json' at .ages[1], line 3, column 15: expected an integer, got the string \"x\""
         );
-        let bare = InputReport { message: "expected an integer, got the bare word ggg".into(), ..Default::default() };
-        assert_eq!(bare.summary(), "expected an integer, got the bare word ggg");
+        let bare = InputReport { message: "expected an integer, got the bare word 'ggg'".into(), ..Default::default() };
+        assert_eq!(bare.summary(), "expected an integer, got the bare word 'ggg'");
     }
 
     #[test]

@@ -1109,7 +1109,7 @@ fn many_field_json(tokens: &[String], literal: bool, cmd: &str, entry: &morloc_m
             let ty = entry.arg.type_desc_str().unwrap_or("list");
             crate::runlog::die_with_error(&format!(
                 "{}: {} is not a valid {}\n  value {} is not JSON: {}",
-                cmd, flag, ty, i + 1, t));
+                cmd, flag, ty, i + 1, morloc_runtime_types::shown::quoted(&t)));
         }
         t
     }).collect();

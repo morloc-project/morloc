@@ -460,7 +460,7 @@ pub fn parse_cell<'a>(cell: Cell<'a>, ct: &ColType) -> Result<Value<'a>, String>
         Cow::Borrowed(b) => Cow::Borrowed(std::str::from_utf8(b).map_err(|_| "the cell is not valid UTF-8".to_string())?),
         Cow::Owned(b) => Cow::Owned(String::from_utf8(b).map_err(|_| "the cell is not valid UTF-8".to_string())?),
     };
-    let bad = |t: &str| format!("\"{}\" is not {}", shorten(t), ct.name());
+    let bad = |t: &str| format!("{} is not {}", morloc_runtime_types::shown::wrapped(t, '"'), ct.name());
     let t: &str = &text;
     let v = match &ct.ty {
         CellType::Str => {
@@ -503,15 +503,6 @@ pub fn symbol_cell(t: &str, set: &morloc_runtime_types::schema::SymbolSet) -> Op
         (Some(c), None) => u8::try_from(u32::from(c)).ok().filter(|&b| set.has(b)),
         _ => None,
     }
-}
-
-fn shorten(t: &str) -> String {
-    if t.chars().count() <= 40 {
-        return t.to_string();
-    }
-    let mut s: String = t.chars().take(37).collect();
-    s.push_str("...");
-    s
 }
 
 fn is_digits(s: &[u8]) -> bool {
