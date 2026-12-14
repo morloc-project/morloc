@@ -1,5 +1,73 @@
-Unreleased
-----------
+0.117.0 [2026-12-13]
+--------------------
+
+Breaking changes
+ * A package is identified by its library and name. A package that names
+   no `library` belongs to the reserved library `local`, and stdlib
+   packages declare `library: std`
+ * Generated types are named after the package that declares them, not
+   its file. Sourced code spells them `mlc::types::<library>::<package>::T`
+   in C++ (header `mlc/types/<library>/<package>.hpp`),
+   `crate::mlc::types::<library>::<package>::T` in Rust and
+   `mlc_types.<library>.<package>` in Python. The bare crate-root names of
+   Rust `data` types are removed
+ * An entry file inside a package is the module of its position, so a
+   suite at `test/main.loc` builds with the package's dependencies; a
+   module header naming anything else is refused. A package holding both
+   `foo.loc` and `foo/main.loc` is refused
+ * A program in no package whose `module` line gives no name is the module
+   `main`, and installs as `main` rather than as a hidden `.<file>`
+   launcher
+ * The runtime environment contract is 1.1 (`MORLOC_WORKSPACE`,
+   `MORLOC_EXPOSE_LIB_DIR`); mim compares only the major version
+ * Unknown keys in `package.yaml`, a module config or `lang.yaml` are
+   errors naming the file and key, so a misspelled version gate no longer
+   disables itself. A missing `--config` file is an error rather than
+   defaults, `~` in config paths is expanded, and `lang.yaml` must state
+   `allow_string_null`
+ * Sourced files that leave the package root through `..`, links leading
+   outside a sourced tree, and FIFOs or devices are refused at build and
+   install. A plugin language whose name or alias collides with another
+   language is refused
+ * An `eval` input may declare only one module
+ * A byte list is one item, like a string: `-f jsonl` prints a returned or
+   streamed `[U8]` as one line, and `@form list` or `@many` on a byte list
+   is a build error. `@source inline @form bytes` is removed, since bytes
+   on the command line are JSON. Arrow binary table cells print as base64
+   rather than hex
+ * An integer CLI default must be written as a plain integer (`1e2` and
+   `2.0` at an integer type are build errors), an unsigned default above
+   the type's range is refused at build, and a malformed directive value
+   is an error rather than falling back to a default
+ * Stream and file headers with language hints, as written by older
+   builds, are refused with an error naming the file. `@append` and
+   `@concat` add only data of exactly the header's type; open-length
+   arrays appended to a file of fixed-length arrays were accepted and
+   broke later loads
+ * `view --schema` must name the input's exact type, and the output keeps
+   the input's header
+ * `@schema`, `@typeof`, `@lang`, `@version` and `@compiled` are string
+   constants fixed at compile time; their argument is never evaluated.
+   `@schema` gives the hint-free canonical text, the same in every
+   language, and is a compile error on a type that is not concrete.
+   `@typeof` keeps aliases and names generic variables `a`, `b`, ... in
+   order. `@lang` is the language of the pool where the value is used.
+   `@compiled` is one stamp per compilation
+ * Hashes and cache keys depend only on the type a value has, not on how
+   its schema is spelled. `@hash` of recursive values changes, and their
+   cache entries miss once
+ * A file or stream whose values hold functions is refused (STRM-10)
+ * A tick name ending in a prime (`'a'`) is now a character literal
+ * Checks that could not decide no longer pass the program. Newly refused:
+   field access on a function, optional or primitive; a constructor
+   pattern of the wrong arity or of another type; instances that may
+   overlap through type-level arithmetic (`Vec 3 Int` and
+   `Vec (m+1) Int`); a callback whose effect row variable may stand for
+   IO, inside a pure function (EFF-13); `!` in a match scrutinee or guard
+   of an expression-level `let`; loading or reading data that holds a
+   function; a Vector length that would need a run-time check inside a
+   recursive type; more than one Futhark source file. Unsigned
+   definitions that are neither generalized nor used are now checked
 
 New features
  * Several `data` types may share a constructor name (`data Boolean = T | F`
@@ -16,11 +84,128 @@ New features
    the native form of every type used. It never overwrites a file; `-o DIR`
    writes every stub under another directory, and `--print PATH` shows the
    declarations expected of one file
+ * Alphabet types: a `data` type whose constructors are each a name and a
+   character literal (`data DNA = A 'A' | C 'C' | G 'G' | T 'T'`). A
+   sequence has the layout of a byte list, crosses between languages in
+   bulk, and reads and writes in JSON as one string (`"GATTACA"`).
+   Membership is checked wherever bytes enter a program. Pools hold an
+   alphabet as an enum valued by its symbol in Python, a raw vector in R
+   and a one-byte enum in C++ and Rust, where generated one-byte enums
+   gain zero-copy `as_bytes` and `from_bytes`
+ * Character literals: `'A'` and the escapes `\xHH \0 \n \r \t \\ \'`
+ * `deriving (TotalInto U8)` on an enumeration gives each value's wire
+   byte: its position, or for an alphabet its symbol
+ * Workspaces: a build reads the package holding its entry file, and the
+   members of the nearest `morloc-workspace.yaml` (or `--workspace`,
+   `MORLOC_WORKSPACE`), from their working trees, so a change to a package
+   and its dependents is tested before either is installed. A package's
+   suite lives at `test/main.loc`, with its dependencies under `test-deps`
+ * A byte list in JSON may be an RFC 4648 base64 string (standard or
+   URL-safe, padded or not) as well as a list of integers, and
+   `@encoding base64` makes a command write its byte lists as base64
+ * `-f raw` writes a result's bytes to stdout: a `Str` as UTF-8, a list of
+   fixed-width integers as little-endian elements, an alphabet sequence as
+   its symbols
+ * `@stdin`, `@mime` and `@render` accept alphabet sequences
+ * The JSON Schemas served by `--json-help` and MCP admit exactly what the
+   reader admits: sized integers carry their bounds, fixed-length lists
+   their length, byte lists their base64 form, recursive types refer back
+   to their declaration, and an optional admits null
 
 Changed
  * A constructor pattern whose name belongs to one type fixes the type of
    the value it matches, so a match over it needs no signature
  * A value annotated with `T` is accepted where `?T` is expected
+ * An input error names the command, argument and type, then what was
+   expected and found, the jq path, the file line and column, and the
+   option, record field, `@many` value or `@form list` line it came from,
+   with a caret under the bad value. Arguments are counted from 1, as in
+   `-h`. Echoed user text is quoted, clipped to 40 characters with its
+   length stated, and escaped, so control characters no longer reach the
+   terminal raw
+ * An out-of-range list index is a failure `@try` catches in every
+   language (with the matching root-cpp and root-r); C++ read past the
+   buffer and R produced an uncatchable missing value
+ * Generated C++ moves values at their last use instead of copying them:
+   function-valued closure captures, a value kept in several places in one
+   step, a whole value kept after a part of it was borrowed, and several
+   call arguments reading one value. A C++ `data` arm is freed when a cheap
+   field is its last read. Rust drops some clones
+ * A match on a let-bound list literal never builds the list, and an
+   element no surviving arm reads is not evaluated
+ * Files a package exposes (headers, Python and R modules, shared
+   libraries) are staged per build, so one installed package can no longer
+   shadow another
+ * Cache keys of records and recursive types cost about a quarter of what
+   they did, and hash, show and compare in Python pools are about twice as
+   fast
+ * A JSON stdout stream still open when a run ends fails the run rather
+   than leaving an unfinished array and exiting 0
+ * `view -o` no longer empties its target when it fails
+ * A failed reinstall restores what the setup script built, and the run
+   log's `{version}` is the program's own
+ * Ownership in generated C++ and Rust is checked on every build, adding
+   up to about 15% to compile time on the largest programs
+
+Fixes
+ * An `eval` input could declare a second module whose `source`
+   statements escaped the sandbox check
+ * The NUL-in-string check was skipped for plugin languages
+ * `morloc uninstall foo` also removed `foo-tools`, and accepted
+   path-escaping names. A module installed from a clone now records the
+   commit actually fetched. An integer `@default` of `1e1000000000`
+   exhausted memory
+ * Call-free exports of recursive type aliases returned wrong values and
+   accepted ill-typed input
+ * A file of a recursive type written by one build or export was refused
+   when another reopened it
+ * `Map Str (Box Int)` failed in Python and C++ pools; a sourced recursive
+   alias through a transparent alias never finished compiling; a recursive
+   helper over a phantom-parameter `data` type crashed code generation;
+   the nexus lost a `data` arm's dimension, accepted nested tables and
+   refused a record recursing through an alias
+ * Assorted recursive-type failures: an `@unroll` default on a recursive
+   type, nested suspensions, recursive closure signatures (a Rust panic),
+   C++ records reached through cycles holding closures, an R pool's
+   spurious "converts differently" error
+ * C++ moved both a field and a field inside it out of one record, leaving
+   one empty; a C++ debug frame dump could serialize a moved-from value; a
+   function stored in a value and called after its last field read could
+   crash
+ * Rust builds were refused when a closure or do block captured a matched
+   value, and a Rust let lent from a call and never read crashed the
+   compiler
+ * An export returning a `data` type or record holding a function shipped
+   internal closure handles
+ * In a do-block `let`, a `!` failed with an undefined generated name or a
+   type error; each binding may now read earlier bindings
+ * A `UInt` export failed on the pure nexus path; an R pool rounded
+   unsigned literals above 2^53
+ * A Packable type inside a `data` arm was missing from a command's
+   wire-form help; a `@with` action on a command with an `@unroll` sum-type
+   argument published no per-arm schemas; `/discover` and a sum field's
+   published wire carried the hinted C++ text
+ * A slice of a fixed-length array kept the input's length, so its packet
+   claimed elements it did not hold
+ * `view` ignored `--schema` on most conversions; a stdout sub-packet's
+   header and a second stdout open of another array length went
+   unchecked; an unparseable stdin schema silently became Nil; `@concat`
+   could join a file renamed over its source
+ * `@form bytes` reads of a fixed-length byte list never checked the
+   length, and strided IFile slices skipped the checks on strings and enum
+   tags
+ * A cached C++ expression with no arguments generated zero-length arrays;
+   a SLURM result whose schema could not be read skipped its check; each
+   command-line token leaked a shared-memory block
+ * A quote, backslash or control character in a C++ hint or record key
+   broke the generated source
+ * A missing source file is reported at its `source` statement in every
+   language, Rust included
+ * An error while desugaring a program was reported as "module main is
+   declared twice"
+ * A rejected command-line argument containing a space was reported as its
+   first word, and text after a complete value (`3 4`) as a wrong value
+   rather than trailing characters
 
 0.116.0 [2026-12-02]
 --------------------
