@@ -1,6 +1,6 @@
 use crate::mlc::types::local::main::DNA;
 
-pub fn gc_count(xs: &Vec<DNA>) -> i64 {
+pub fn gc_count(xs: &[DNA]) -> i64 {
     DNA::as_bytes(xs).iter().filter(|&&b| b == b'G' || b == b'C').count() as i64
 }
 

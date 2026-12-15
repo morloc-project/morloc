@@ -70,6 +70,7 @@ module Morloc.CodeGenerator.Grammars.Translator.Imperative
     -- * Ownership of a projected value
   , ProjectionTakes (..)
   , projectionTakes
+  , getterOfVar
   , ptFinalTakes
   , armIndex
   , markLastReads
@@ -168,6 +169,7 @@ import Morloc.CodeGenerator.Grammars.Common
   )
 import Morloc.CodeGenerator.LogTemplate (RenderedTemplate (..))
 import Morloc.CodeGenerator.Namespace
+import Morloc.CodeGenerator.SchemaText (WireSchema (..))
 import Morloc.CodeGenerator.LetSyntax
 import Morloc.CodeGenerator.Projection
 import Morloc.CodeGenerator.RNode
@@ -238,6 +240,7 @@ data IExpr
   | IIntrinsicCompare Intrinsic Int IExpr IExpr -- @eq or @le, schemaId, two values -> Bool
   | IIntrinsicShow Int IExpr -- schemaId, data -> JSON string
   | IIntrinsicRead Int (Maybe IType) IExpr -- schemaId, returnType, json_string -> typed data (nullable)
+  | IIntrinsicConvert Bool Bool Bool Int Int (Maybe IType) (Maybe (IExpr, IExpr)) IExpr -- check?, bytewise?, owned value?, source schemaId, target schemaId, converted type, the Ok and Err arms of a Try built here, value (INTR-10, INTR-11)
   | IIntrinsicUnpack Int (Maybe IType) IExpr -- schemaId, returnType, packet bytes -> typed data
   | IIntrinsicConform Int IExpr -- schemaId, wire-form literal -> the form the decoder gives the schema
   | IIntrinsicOpenIFile Int IExpr -- schema id of what the file stores, path -> handle
@@ -893,6 +896,10 @@ data LowerConfig m = LowerConfig
   -- so the body's result converts at the call rather than inside the arm's
   -- initializer.
   , lcMakeTry :: Maybe (TypeF, [MDoc], MDoc) -> MDoc -> Maybe MDoc -> (MDoc -> MDoc) -> (MDoc -> MDoc) -> MDoc
+  -- ^ see below
+  , lcTryArms :: Maybe MDoc -> (MDoc -> MDoc) -> (MDoc -> MDoc) -> (MDoc, MDoc)
+  -- ^ the callbacks that build a Try's Ok from a value of the given payload
+  -- type, handing the value on, and its Err from a message
   -- ^ @try body@: the type, statements and result of the body where it is
   -- a do-block written inline, the body as a no-arg thunk, a builder wrapping a value
   -- expression in the result's @Ok@ arm, and one wrapping a message
@@ -1047,7 +1054,7 @@ nativeToWire cfg v0 = go v0 . closeClosures
         unpacker = lcUnpackerName cfg (val (typePackerReverse p))
         arg = if lcBorrowPackArg cfg (typePackerPacked p) then "&(" <> v <> ")" else v
         call = lcForkChecked cfg False (unpacker <> parens arg)
-    construct v lst@(SerialList _ _ _ s) = do
+    construct v lst@(SerialList _ _ _ _ s) = do
       idx <- lcNewIndex cfg
       resultType <- lcSerialAstType cfg lst
       let v' = render $ (helperVar cfg) idx
@@ -1159,7 +1166,7 @@ wireToNative cfg v0 = check v0 . closeClosures
                  then IRawExpr (render ("&(" <> lcPrintExpr cfg x <> ")"))
                  else x
       return (IRawExpr (render (lcForkChecked cfg False (lcPrintExpr cfg (IPack packer x')))), before)
-    construct v lst@(SerialList _ _ _ s) = do
+    construct v lst@(SerialList _ _ _ _ s) = do
       idx <- lcNewIndex cfg
       resultType <- lcDeserialAstType cfg lst
       let v' = render $ (helperVar cfg) idx
@@ -1398,11 +1405,13 @@ ptFinalTakes pt rs = Set.unions [ptTakes pt, Set.intersection (ptCheap pt) rs]
 -- variable, and on the path that runs the getter nothing after it names the
 -- subject or a let that refers into or copies it. In a loop body the subject
 -- is bound in that body or is a carried slot. A member renders the take as a
--- move, which leaves a subject it does not own unchanged.
+-- move, which leaves a subject it does not own unchanged. Where
+-- @fieldsAfterTake@ holds of whether a let binds the subject, its type
+-- and the taken field, a getter of another field may follow the take.
 -- The segment is scanned as one body, its nested manifolds included; a
 -- 'Segment' binds each let index once.
-projectionTakes :: Bool -> (TakeShape -> Bool) -> (TypeF -> Bool) -> (Int -> Set.Set Int) -> (Int -> Bool) -> Segment -> ProjectionTakes
-projectionTakes tagAfterMove canTake cheap byValue lends seg = ProjectionTakes (fresh <> owningParts) (cheapParts `Set.difference` fresh) releases
+projectionTakes :: Bool -> (Bool -> TypeF -> [Either Int Text] -> Bool) -> (TakeShape -> Bool) -> (TypeF -> Bool) -> (Int -> Set.Set Int) -> (Int -> Bool) -> Segment -> ProjectionTakes
+projectionTakes tagAfterMove fieldsAfterTake canTake cheap byValue lends seg = ProjectionTakes (fresh <> owningParts) (cheapParts `Set.difference` fresh) releases
   where
   sm@(SerialManifold _ _ _ _ body) = segmentBody seg
   scan = scanSM sm
@@ -1435,7 +1444,17 @@ projectionTakes tagAfterMove canTake cheap byValue lends seg = ProjectionTakes (
             -- tuple or record (OWN-5)
             siblings =
               [i | (i, rhs) <- defs, i /= letIdx, Just f <- [rootField subjIdx rhs], Just f /= field]
-                <> [i | tagAfterMove, Just k <- [key], (i, rhs) <- defs, Just (g, j) <- [getterOfVar rhs], not (pathsOverlap [PField g] [PField k]), j == subjIdx]
+                <> [ i
+                   | Just k <- [key]
+                   , (i, rhs) <- defs
+                   , Just (g, j) <- [getterOfVar rhs]
+                   , j == subjIdx
+                   , Just pl <- [placeOf rhs]
+                   , not (pathsOverlap [PField g] [PField k])
+                   , let isLet = Map.member subjIdx (csDefs scan) && Map.lookup subjIdx owners == Map.lookup letIdx owners
+                   , fieldsAfterTake isLet (plRootType pl) k
+                   , fieldsAfterTake isLet (plRootType pl) g
+                   ]
             part = takenPartOf shape
             names others = refersInto [d | d@(i, _) <- defs, i /= letIdx, i `notElem` others] subjIdx
             walk others = isJust (moveWalk False byValue lends (names others) (if null others then Nothing else part) subjIdx letIdx False (RS body))
@@ -2332,7 +2351,7 @@ instance Monoid ConsumeScan where
 -- | A right-hand side that allocates its own payload and yields the only
 -- reference to it.
 buildsFreshValue :: NativeExpr -> Bool
-buildsFreshValue (IntrinsicN _ IntrTry _ _) = True
+buildsFreshValue (IntrinsicN _ intr _ _) | intr `elem` [IntrTry, IntrWiden, IntrNarrow] = True
 buildsFreshValue (VariantN _ _ _ _) = True
 -- A loop body keeps a right-hand side's own lets inside it (see the loop
 -- seal in 'invertSerialManifold'); the value is the let's body.
@@ -3462,6 +3481,36 @@ lowerNativeExprRaw cfg _ (IntrinsicN_ _ IntrShow (SlotSchema schema) [Low dataE 
   -- above).
   dataDocs' <- adaptReadElem cfg dataE dataDocs
   return $ (setPoolExpr (lcPrintExpr cfg (IIntrinsicShow sid (IRawExpr (render (poolExpr dataDocs'))))) dataDocs')
+lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ intr (SlotConvert srcSchema dstSchema) [Low dataE dataDocs])
+  | intr `elem` [IntrWiden, IntrNarrow] = do
+      srcId <- lcRegisterSchema cfg srcSchema
+      dstId <- lcRegisterSchema cfg dstSchema
+      -- An owned value the plan moves here, or one nothing else names, is
+      -- handed over, so its buffer can be reused; any other is read in place.
+      own <- lcOwnership cfg dataE
+      let owned = own == Owned && case readTransfer dataE of
+            Just TMove -> True
+            Just _ -> False
+            Nothing -> True
+      dataDocs' <- if owned
+        then adaptOwnedElem cfg dataE dataDocs >>= keepOne cfg dataE
+        else adaptReadElem cfg dataE dataDocs
+      let bytewise = byteRun srcSchema && byteRun dstSchema
+          value = IRawExpr (render (poolExpr dataDocs'))
+          convert outType arms = setPoolExpr (lcPrintExpr cfg (IIntrinsicConvert (intr == IntrNarrow) bytewise owned srcId dstId outType arms value)) dataDocs'
+      case typeFof origExpr of
+        tryT@(VariantF (FV _ cv) _ arms)
+          | intr == IntrNarrow
+          , Just okTag <- armTagOf BT.tryOkCtor arms
+          , Just errTag <- armTagOf BT.tryErrCtor arms
+          , Just [payloadT] <- lookup BT.tryOkCtor arms -> do
+              ty <- nominalTypeDoc cfg tryT cv
+              outType <- lcTypeOf cfg payloadT
+              let (okArm, errArm) = lcTryArms cfg (renderIType <$> outType)
+                    (\v -> lcVariantLit cfg ty BT.tryOkCtor okTag [v])
+                    (\m -> lcVariantLit cfg ty BT.tryErrCtor errTag [m])
+              return (convert outType (Just (IRawExpr (render okArm), IRawExpr (render errArm))))
+        t -> (`convert` Nothing) <$> lcTypeOf cfg t
 lowerNativeExprRaw cfg origExpr (IntrinsicN_ _ IntrRead (SlotSchema schema) [Low _ strDocs]) = do
   sid <- lcRegisterSchema cfg schema
   -- Same rationale as IntrLoad above: @read returns bare `T` now,
@@ -3822,7 +3871,7 @@ lowerNativeExprRaw cfg origExpr (MapOptionalN_ _ wireTf src (Low _ innerDocs)) =
 lowerNativeExprRaw cfg _ (WireToNativeN_ _ s IntrReplay schema [Low _ handleDocs, Low fnE fnDocs]) = do
   sid <- lcRegisterSchema cfg schema
   rawElem <- case s of
-    SerialList _ _ _ se -> lcRawDeserialAstType cfg se
+    SerialList _ _ _ _ se -> lcRawDeserialAstType cfg se
     _ -> error "morloc bug: a @replay frame is not a list"
   rawList <- lcRawDeserialAstType cfg s
   idx <- lcNewIndex cfg
@@ -4095,3 +4144,11 @@ armIndex :: Text -> [Text] -> Int
 armIndex n names = case elemIndex n names of
   Just i -> i
   Nothing -> error ("compiler bug: no tag for constructor " <> show n)
+
+-- | Whether a schema is a run of bytes: a Str, or a list of an alphabet or
+-- of U8, so a conversion between two such is one pass over the bytes.
+byteRun :: WireSchema -> Bool
+byteRun ws = case T.uncons (wsGeneral ws) of
+  Just ('s', rest) -> T.null rest
+  Just ('a', rest) -> rest == "u1" || T.isPrefixOf "A" rest
+  _ -> False

@@ -127,7 +127,7 @@ use Space::{Ambient, Plumbing, Script, Test, User};
 
 /// The contract the user and ambient variables carry (ENV-10); the same
 /// string as `envVersion` in library/Morloc/Version.hs.
-pub const ENV_VERSION: &str = "1.1";
+pub const ENV_VERSION: &str = "1.2";
 
 const KIB: u64 = 1 << 10;
 const MIB: u64 = 1 << 20;
@@ -169,6 +169,8 @@ pub const FORK_HEAP_PAD_BYTES: Var<Bytes> = var(
     "Heap a fork pool worker keeps past its top; 0 turns it off",
 );
 pub const MALLOC_TUNING: Var<Flag> = flag("MORLOC_MALLOC_TUNING", User, true, "Tune glibc malloc in pools");
+pub const HEAP_TRIM_IDLE_MS: Var<Int> =
+    int("MORLOC_HEAP_TRIM_IDLE_MS", User, 1000, 0, u64::MAX, "Quiet time before a pool returns free heap; 0 never");
 pub const WRITE_BUFFER_BYTES: Var<Bytes> = var(
     "MORLOC_WRITE_BUFFER_BYTES",
     User,
@@ -337,7 +339,7 @@ pub const TABLE: &[&dyn Entry] = &[
     &LOG_DIR, &SUMMARY, &QUIET, &TRACE, &DEBUG_DIR, &DEBUG_CACHE_DEPTH, &DEBUG_CACHE_MAX_BYTES,
     &DEBUG_RECURSION_CAP, &VERIFY_INDEX, &SHM, &SHM_POISON, &SHM_STATS_PATH, &NULL_CHECK, &UTF8_CHECK,
     &EVAL_AUTH, &MCP_TOKEN, &BRIDGE_SOCKET, &INLINE_BYTES, &R_GC_BUDGET_BYTES, &FORK_HEAP_PAD_BYTES,
-    &MALLOC_TUNING, &WRITE_BUFFER_BYTES, &IFILE_CACHE_BYTES, &VIEW_MAX_BUFFER_BYTES, &CHANNEL_DEPTH,
+    &MALLOC_TUNING, &HEAP_TRIM_IDLE_MS, &WRITE_BUFFER_BYTES, &IFILE_CACHE_BYTES, &VIEW_MAX_BUFFER_BYTES, &CHANNEL_DEPTH,
     &CACHE_BASE, &CACHE_COMPRESSION_LEVEL, &REGISTRY_SLOT_COUNT, &FRAME_WORKERS, &WRITE_BEHIND_DEPTH,
     &POOL_IDLE_TIMEOUT_MS, &FILE_MAX_SCAN_SUBPACKETS, &CSV_SNIFF_ROWS, &THREADS,
     &MODULE_NAME, &MODULE_LIBRARY, &MODULE_VERSION, &MODULE_DIR, &PLANE_DIR, &EXPOSE_CPP_DIR, &EXPOSE_PY_DIR,
@@ -1063,7 +1065,7 @@ mod tests {
         assert_eq!(haskell, ENV_VERSION, "envVersion in Version.hs and ENV_VERSION in env.rs differ");
         assert_eq!(
             (ENV_VERSION, format!("{hash:016x}")),
-            ("1.1", "2847678f48b2c8d2".to_string()),
+            ("1.2", "f4873414c8edf440".to_string()),
             "the user or ambient variables changed: bump envVersion in library/Morloc/Version.hs and ENV_VERSION here \
              (MINOR for an addition, MAJOR otherwise), then pin the new pair"
         );

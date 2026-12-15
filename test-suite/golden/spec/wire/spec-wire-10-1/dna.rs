@@ -17,6 +17,6 @@ pub fn complement(x: DNA) -> DNA {
     }
 }
 
-pub fn complement_all(xs: &Vec<DNA>) -> Vec<DNA> {
+pub fn complement_all(xs: &[DNA]) -> Vec<DNA> {
     xs.iter().copied().map(complement).collect()
 }

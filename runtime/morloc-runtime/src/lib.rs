@@ -5,6 +5,7 @@ pub use morloc_runtime_types::{cschema, schema};
 pub(crate) mod recur;
 pub(crate) mod walk;
 pub(crate) mod compare;
+pub(crate) mod convert;
 #[cfg(test)]
 pub(crate) mod deep_tests;
 #[cfg(test)]
@@ -75,6 +76,7 @@ pub mod arrow_ffi;
 pub mod arrow_ipc_reader;
 pub(crate) mod delimited;
 pub mod pool_ffi;
+pub(crate) mod heap;
 pub mod par_pool;
 pub mod cpus;
 pub mod fork_pool;

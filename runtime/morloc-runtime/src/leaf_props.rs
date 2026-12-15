@@ -6,7 +6,7 @@ use crate::error::MorlocError;
 use crate::json::read_json_with_schema;
 use crate::shm;
 use crate::shm_types::{AbsPtr, Array};
-use crate::stream::{close_handle, open_ostream_with_schema, write_subpacket};
+use crate::stream::{close_handle, open_ostream_with_schema, write_subpacket, Fault};
 use crate::test_support::{child_test, is_test_child, rerun};
 use morloc_runtime_types::schema::parse_schema;
 
@@ -74,7 +74,7 @@ fn write_pieces(
     value: AbsPtr,
     nowait: bool,
     flags: u32,
-) -> Result<bool, (MorlocError, Option<(usize, Option<(usize, usize)>)>)> {
+) -> Result<bool, (MorlocError, Option<(usize, Option<(usize, Fault)>)>)> {
     use crate::stream::{write_abort, write_begin, write_commit, write_place_pieces, write_wait, Begun};
     if let Begun::Fallback = write_begin(h, level, nowait).map_err(|e| (e, None))? {
         return write_subpacket(h, level, value).map(|()| false).map_err(|e| (e, None));
@@ -124,6 +124,11 @@ fn lengths() -> Vec<usize> {
     v
 }
 
+/// A JSON string of `len` DNA symbols.
+fn dna_of(len: usize, tag: usize) -> String {
+    format!("\"{}\"", (0..len).map(|i| ['A', 'C', 'G', 'T'][(i * 3 + tag) % 4]).collect::<String>())
+}
+
 fn text_of(len: usize, tag: usize) -> String {
     let pieces = ["a", "\u{e9}", "\u{4e2d}", "\u{1F600}", "b", "c"];
     let mut s = String::new();
@@ -153,6 +158,7 @@ fn leaf_batches(schema: &str, long: usize) -> Vec<String> {
             items.push(match schema {
                 "as" => serde_json::to_string(&text_of(n, j + rot)).unwrap(),
                 "aau1" => format!("[{}]", (0..n).map(|i| ((i * 7 + j) % 120).to_string()).collect::<Vec<_>>().join(",")),
+                "aaA4ACGT" => dna_of(n, j),
                 _ => format!("[{}]", (0..n).map(|i| ((i * 13 + j) % 100).to_string()).collect::<Vec<_>>().join(",")),
             });
         }
@@ -165,6 +171,7 @@ fn leaf_batches(schema: &str, long: usize) -> Vec<String> {
     }
     out.push(match schema {
         "as" => format!("[{}, \"z\"]", serde_json::to_string(&text_of(n, 1)).unwrap()),
+        "aaA4ACGT" => format!("[{}, \"A\"]", dna_of(n, 1)),
         _ => format!("[[{}], [1]]", (0..n / 8).map(|i| (i % 90).to_string()).collect::<Vec<_>>().join(",")),
     });
     out.push("[]".into());
@@ -179,7 +186,7 @@ fn leaf_identity(tag: &str) -> Vec<String> {
     let _restore = crate::test_support::WRITE_BUFFER_BYTES.set(4096);
     let dir = crate::test_support::TempDir::new(&format!("leaf_{tag}"));
     let mut failures = Vec::new();
-    for schema in ["as", "aau1", "aai1", "aai2", "aai4", "aai8", "aau2", "aau4", "aau8", "aaf4", "aaf8", "aa:5f8"] {
+    for schema in ["as", "aau1", "aaA4ACGT", "aai1", "aai2", "aai4", "aai8", "aau2", "aau4", "aau8", "aaf4", "aaf8", "aa:5f8"] {
         let list = parse_schema(schema).unwrap();
         let batches = leaf_batches(schema, 300_000);
         for level in [0u8, 3] {
@@ -292,6 +299,7 @@ fn piece_batches(leaf: &str, long: usize) -> Vec<String> {
     let piece = |n: usize, j: usize| match leaf {
         "s" => serde_json::to_string(&text_of(n, j)).unwrap(),
         "au1" => format!("[{}]", (0..n).map(|i| ((i * 7 + j) % 120).to_string()).collect::<Vec<_>>().join(",")),
+        "aA4ACGT" => dna_of(n, j),
         _ => format!("[{}]", (0..n).map(|i| ((i * 13 + j) % 100).to_string()).collect::<Vec<_>>().join(",")),
     };
     let mut out = Vec::new();
@@ -323,10 +331,10 @@ fn pieces_identity(tag: &str) -> Vec<String> {
     let _restore = crate::test_support::WRITE_BUFFER_BYTES.set(4096);
     let dir = crate::test_support::TempDir::new(&format!("leaf_{tag}"));
     let mut failures = Vec::new();
-    for leaf in ["s", "au1", "ai1", "ai2", "ai4", "ai8", "au8", "af4", "af8"] {
+    for leaf in ["s", "au1", "aA4ACGT", "ai1", "ai2", "ai4", "ai8", "au8", "af4", "af8"] {
         let schema = format!("aa{leaf}");
         let list = parse_schema(&schema).unwrap();
-        let batches = piece_batches(leaf, if leaf == "s" || leaf == "au1" { 300_000 } else { 40_000 });
+        let batches = piece_batches(leaf, if leaf == "s" || leaf == "au1" || leaf == "aA4ACGT" { 300_000 } else { 40_000 });
         for level in [0u8, 3] {
             let level = crate::compression::CompressionLevel::from_u8(level).unwrap();
             let write = |name: &str, pieces: bool, nowait: bool| -> Result<Vec<u8>, MorlocError> {
@@ -421,7 +429,7 @@ fn a_list_of_leaves_with_a_leaf_that_is_not_text_aborts_its_batch() {
         match r {
             Err((e, Some((1, Some(bad))))) => {
                 assert!(e.to_string().contains("not valid UTF-8"), "{k}: {e}");
-                assert_eq!(bad, (which, at), "{k}: the bad leaf and byte");
+                assert_eq!(bad, (which, Fault { at, symbol: false }), "{k}: the bad leaf and byte");
             }
             other => panic!("{k}: a list holding a Str that is not text was not refused: {:?}", other.map_err(|(e, b)| (e.to_string(), b))),
         }
@@ -446,7 +454,8 @@ fn a_list_of_leaves_write_refuses_what_is_not_one() {
     let dir = crate::test_support::TempDir::new("leaf_pieces_refusals");
     let level = crate::compression::CompressionLevel::NONE;
     let abcd = b"abcd".as_ptr();
-    let cases: [(&str, u32, &[(*const u8, usize)], &str); 7] = [
+    let cases: [(&str, u32, &[(*const u8, usize)], &str); 8] = [
+        ("aaaA4ACGT", morloc_runtime_types::MLC_PLACE_VALID_TEXT, &[(abcd, 1)], "not text"),
         ("as", 0, &[(abcd, 1)], "not a list of leaves"),
         ("aai4", 0, &[(abcd, 1)], "not a list of leaves"),
         ("aaat2si4", 0, &[(abcd, 1)], "not a list of leaves"),
@@ -571,7 +580,7 @@ fn a_leaf_str_that_is_not_text_aborts_its_batch() {
     };
     let _ = shm::shfree(v);
     assert!(r.is_err(), "a Str that is not text was written");
-    assert_eq!(bad, Some(1));
+    assert_eq!(bad, Some(Fault { at: 1, symbol: false }));
     assert!(!crate::stream::write_open(), "the batch stayed open");
     let v = read_json_with_schema("[\"three\"]", &strs).unwrap();
     write_leaves(h, level, v, false, None).unwrap();
@@ -590,8 +599,9 @@ fn a_leaf_write_refuses_what_is_not_a_leaf_or_not_its_flags() {
     let _shm = crate::own_test_registry();
     let dir = crate::test_support::TempDir::new("leaf_refusals");
     let level = crate::compression::CompressionLevel::NONE;
-    let cases: [(&str, u32, bool, &str); 6] = [
+    let cases: [(&str, u32, bool, &str); 7] = [
         ("at2si4", 0, false, "not a leaf"),
+        ("aaA4ACGT", morloc_runtime_types::MLC_PLACE_VALID_TEXT, false, "not text"),
         ("aab", 0, false, "not a leaf"),
         ("aai4", morloc_runtime_types::MLC_PLACE_VALID_TEXT, false, "not text"),
         ("as", 8, false, "unknown leaf flags"),
@@ -608,5 +618,77 @@ fn a_leaf_write_refuses_what_is_not_a_leaf_or_not_its_flags() {
         assert!(e.contains(want) && e.contains(&schema[1..]), "{schema}: {e}");
         assert!(!crate::stream::write_open(), "{schema}: the batch stayed open");
         close_handle(h).unwrap();
+    }
+}
+
+// SLOT-36, WIRE-15: an alphabet leaf, alone or in a list of leaves, holding
+// a byte that is not a symbol aborts its batch, which is absent, naming the
+// leaf and the byte; the stream takes later batches.
+#[test]
+fn an_alphabet_leaf_holding_a_byte_that_is_not_a_symbol_aborts_its_batch() {
+    use crate::stream::{write_abort, write_begin, write_commit, write_place_bytes, write_place_pieces};
+    let _shm = crate::own_test_registry();
+    let dir = crate::test_support::TempDir::new("leaf_not_symbol");
+    let level = crate::compression::CompressionLevel::NONE;
+    let long: Vec<u8> = (0..400_000).map(|i| b"ACGT"[i % 4]).collect();
+    // The leaf made bad and its offset: short, at the end of a long leaf
+    // that is checked in chunks, and at a chunk's start.
+    for (k, (which, at)) in [(0usize, 2usize), (1, 399_999), (1, 256 << 10)].into_iter().enumerate() {
+        for pieces in [false, true] {
+            let schema = if pieces { "aaaA4ACGT" } else { "aaA4ACGT" };
+            let path = dir.join(format!("s{k}-{pieces}.stream"));
+            let h = open_ostream_with_schema(path.to_str().unwrap(), &crate::test_support::root(schema)).unwrap();
+            let mut leaves = vec![b"GATTACA".to_vec(), long.clone()];
+            leaves[which][at] = b'N';
+            write_begin(h, level, false).unwrap();
+            let r = if pieces {
+                let ps: Vec<(*const u8, usize)> = leaves.iter().map(|l| (l.as_ptr(), l.len())).collect();
+                let mut bad = None;
+                let r = write_place_pieces(&ps, 0, std::ptr::null(), &mut bad);
+                r.map(|_| ()).map_err(|e| (e, bad.map(|(leaf, f)| (leaf, f.at, f.symbol))))
+            } else {
+                let mut bad = None;
+                let mut reached: *const u8 = std::ptr::null();
+                let mut r = Ok(());
+                for l in &leaves {
+                    match write_place_bytes(l.as_ptr(), l.len(), 0, reached, &mut bad) {
+                        Ok(end) => reached = end.unwrap(),
+                        Err(e) => {
+                            r = Err((e, bad.map(|f| (0, f.at, f.symbol))));
+                            break;
+                        }
+                    }
+                }
+                if r.is_ok() {
+                    write_commit(reached).unwrap();
+                }
+                r
+            };
+            match r {
+                Err((e, Some((leaf, off, true)))) => {
+                    assert!(e.to_string().contains("not a symbol"), "{k} {pieces}: {e}");
+                    assert_eq!((off, if pieces { leaf } else { which }), (at, which), "{k} {pieces}: the bad leaf and byte");
+                }
+                Err((e, b)) => panic!("{k} {pieces}: refused as {e} with {b:?}"),
+                Ok(()) => panic!("{k} {pieces}: a byte that is not a symbol was written"),
+            }
+            assert!(!crate::stream::write_open(), "{k} {pieces}: the batch stayed open");
+            write_abort();
+            let good = if pieces { "[[\"AC\"], []]" } else { "[\"AC\", \"\"]" };
+            let v = read_json_with_schema(good, &parse_schema(schema).unwrap()).unwrap();
+            if pieces {
+                write_pieces(h, level, v, false, 0).map_err(|(e, _)| e).unwrap();
+            } else {
+                write_leaves(h, level, v, false, None).unwrap();
+            }
+            let _ = shm::shfree(v);
+            close_handle(h).unwrap();
+            let root = crate::test_support::root(schema);
+            let got = crate::stream::shared_load_stream_file_as_array(path.to_str().unwrap(), Some(&root)).unwrap();
+            let json = crate::json::voidstar_to_json_string(got, &parse_schema(schema).unwrap()).unwrap();
+            let _ = shm::shfree(got);
+            let want = if pieces { "[[\"AC\"],[]]" } else { "[\"AC\",\"\"]" };
+            assert_eq!(json, want, "{k} {pieces}");
+        }
     }
 }

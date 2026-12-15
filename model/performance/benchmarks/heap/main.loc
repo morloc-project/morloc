@@ -1,0 +1,157 @@
+--' How a pool's heap policy serves batch churn, growth and peaks
+module main
+  ( writeBatches
+  , drainRs
+  , drainCpp
+  , drainPy
+  , growRs
+  , growCpp
+  , growPy
+  , churnRs
+  , churnCpp
+  , mixedRs
+  , mixedCpp
+  , peakRs
+  , peakCpp
+  , burstRs
+  , burstCpp
+  )
+
+import root
+import root-rust
+import root-cpp
+import root-py
+
+source Rust from "h.rs"
+  ( "rs_gen" as genRs, "rs_len" as lenRs, "rs_stats" as statsRs
+  , "rs_grow" as growBufRs, "rs_churn" as churnBufRs, "rs_mixed" as mixedBufRs, "rs_peak" as peakBufRs )
+source Cpp from "h.hpp"
+  ( "cpp_len" as lenCpp, "cpp_stats" as statsCpp
+  , "cpp_grow" as growBufCpp, "cpp_churn" as churnBufCpp, "cpp_mixed" as mixedBufCpp, "cpp_peak" as peakBufCpp )
+source Py from "h.py" ("py_len" as lenPy, "py_stats" as statsPy, "py_grow" as growBufPy, "py_pause" as pausePy, "py_show" as showPy, "py_after" as afterPy, "py_bursts" as burstsPy)
+
+genRs :: Int -> [I64]
+lenRs :: [I64] -> Int
+lenCpp :: [I64] -> Int
+lenPy :: [I64] -> Int
+statsRs :: Int -> Str
+statsCpp :: Int -> Str
+statsPy :: Int -> Str
+growBufRs :: Int -> Str
+growBufCpp :: Int -> Str
+growBufPy :: Int -> Str
+churnBufRs :: Int -> Int -> Str
+churnBufCpp :: Int -> Int -> Str
+mixedBufRs :: Int -> Int -> Str
+mixedBufCpp :: Int -> Int -> Str
+burstsPy :: Int -> Int -> Int -> (Int -> Str) -> Str
+peakBufRs :: Int -> Int
+peakBufCpp :: Int -> Int
+pausePy :: Int -> Int -> Int
+showPy :: Str -> Str
+afterPy :: Int -> Int -> (Int -> Str) -> Str
+
+writeLoop :: OStream I64 -> Int -> Int -> <IO> Int
+writeLoop o k b = do
+  ? b == 0 = do
+      0
+  : do
+    @write 0 o (genRs k)
+    writeLoop o k (b - 1)
+
+--' Write b batches of k I64 to a stream file
+writeBatches :: Int -> Int -> Str -> <IO> Int
+writeBatches k b path = do
+  Ok o <- @open path :: <IO> (Try Str (OStream I64))
+  _ <- writeLoop o k b
+  @close o
+  b
+
+countRs :: IStream I64 -> Int -> <IO> Int
+countRs s acc = do
+  Ok xs <- @next s
+  ? lenRs xs == 0 = do
+      acc
+  : do
+    countRs s (acc + lenRs xs)
+
+countCpp :: IStream I64 -> Int -> <IO> Int
+countCpp s acc = do
+  Ok xs <- @next s
+  ? lenCpp xs == 0 = do
+      acc
+  : do
+    countCpp s (acc + lenCpp xs)
+
+countPy :: IStream I64 -> Int -> <IO> Int
+countPy s acc = do
+  Ok xs <- @next s
+  ? lenPy xs == 0 = do
+      acc
+  : do
+    countPy s (acc + lenPy xs)
+
+--' Count a stream's elements in a Rust pool; then the pool's counters
+drainRs :: Str -> <IO> Str
+drainRs path = do
+  Ok s <- @open path :: <IO> (Try Str (IStream I64))
+  n <- countRs s 0
+  statsRs n
+
+--' Count a stream's elements in a C++ pool; then the pool's counters
+drainCpp :: Str -> <IO> Str
+drainCpp path = do
+  Ok s <- @open path :: <IO> (Try Str (IStream I64))
+  n <- countCpp s 0
+  statsCpp n
+
+--' Count a stream's elements in a Python pool; then the pool's counters
+drainPy :: Str -> <IO> Str
+drainPy path = do
+  Ok s <- @open path :: <IO> (Try Str (IStream I64))
+  n <- countPy s 0
+  statsPy n
+
+--' Grow one Rust buffer to n MiB
+growRs :: Int -> Str
+growRs n = growBufRs n
+
+--' Grow one C++ buffer to n MiB
+growCpp :: Int -> Str
+growCpp n = growBufCpp n
+
+--' Grow one Python buffer to n MiB
+growPy :: Int -> Str
+growPy n = growBufPy n
+
+--' Make and drop r Rust buffers of k KiB
+churnRs :: Int -> Int -> Str
+churnRs k r = churnBufRs k r
+
+--' Make and drop r C++ buffers of k KiB
+churnCpp :: Int -> Int -> Str
+churnCpp k r = churnBufCpp k r
+
+--' A Rust peak of n MiB, then, after 1.5 s, the pool's resident memory
+peakRs :: Int -> Str
+peakRs n = afterPy 1500 (peakBufRs n) statsRs
+
+--' A C++ peak of n MiB, then, after 1.5 s, the pool's resident memory
+peakCpp :: Int -> Str
+peakCpp n = afterPy 1500 (peakBufCpp n) statsCpp
+
+--' Make and drop r rounds of 64 Rust buffers of 1 to k KiB
+mixedRs :: Int -> Int -> Str
+mixedRs k r = mixedBufRs k r
+
+--' Make and drop r rounds of 64 C++ buffers of 1 to k KiB
+mixedCpp :: Int -> Int -> Str
+mixedCpp k r = mixedBufCpp k r
+
+--' Eight Rust calls of 16 rounds of mixed buffers, g ms apart
+burstRs :: Int -> Str
+burstRs g = burstsPy 8 g 16 (mixedBufRs 4096)
+
+--' Eight C++ calls of 16 rounds of mixed buffers, g ms apart
+burstCpp :: Int -> Str
+burstCpp g = burstsPy 8 g 16 (mixedBufCpp 4096)

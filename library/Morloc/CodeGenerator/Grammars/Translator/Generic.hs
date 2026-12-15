@@ -647,6 +647,7 @@ genericLowerConfig desc srcNamer debugInfo traceInfo debugMode = cfg
         , lcMakeCallback = genericMakeCallback desc cfg
         , lcMakeDoBlock = \_ -> genericMakeDoBlock desc cfg
         , lcMakeTry = genericMakeTry desc
+        , lcTryArms = genericTryArms desc
         , lcSerialize = \_ -> defaultSerialize cfg
         , lcDeserialize = \_ -> defaultDeserialize cfg
         , lcReifyClosure = \v _ ->
@@ -1190,8 +1191,12 @@ namedLocalDef desc cfg args stmts expr = do
 -- expression position and C++ would need the result type for.
 genericMakeTry :: LangDescriptor -> Maybe (TypeF, [MDoc], MDoc) -> MDoc -> Maybe MDoc -> (MDoc -> MDoc) -> (MDoc -> MDoc) -> MDoc
 genericMakeTry desc _ thunk _ okWrap errWrap =
-  pretty (ldIntrinsicPrefix desc) <> "mlc_try"
-    <> tupled [thunk, lam "mlcTryV" (okWrap "mlcTryV"), lam "mlcTryM" (errWrap "mlcTryM")]
+  pretty (ldIntrinsicPrefix desc) <> "mlc_try" <> tupled [thunk, okArm, errArm]
+  where
+    (okArm, errArm) = genericTryArms desc Nothing okWrap errWrap
+
+genericTryArms :: LangDescriptor -> Maybe MDoc -> (MDoc -> MDoc) -> (MDoc -> MDoc) -> (MDoc, MDoc)
+genericTryArms desc _ okWrap errWrap = (lam "mlcTryV" (okWrap "mlcTryV"), lam "mlcTryM" (errWrap "mlcTryM"))
   where
     lam arg body =
       pretty $ substituteT (ldLambdaTemplate desc)
@@ -1323,6 +1328,10 @@ genericPrintExpr desc = go
     go (IIntrinsicShow sid e) =
       let prefix = ldIntrinsicPrefix desc
        in pretty prefix <> "mlc_show(" <> go e <> ", " <> schemaRef sid <> ")"
+    go (IIntrinsicConvert check _ _ src dst _ _ e) =
+      let prefix = ldIntrinsicPrefix desc
+       in pretty prefix <> "mlc_convert(" <> go e <> ", " <> schemaRef src <> ", " <> schemaRef dst
+            <> ", " <> (if check then "1" else "0") <> ")"
     go (IIntrinsicRead sid _ e) =
       let prefix = ldIntrinsicPrefix desc
        in pretty prefix <> "mlc_read(" <> schemaRef sid <> ", " <> go e <> ")"

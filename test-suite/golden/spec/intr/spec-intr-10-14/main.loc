@@ -1,0 +1,36 @@
+-- @widen of a Try is a widen of its payload and its message: the result is
+-- the same Ok or Err, not a narrowing (INTR-10).
+module main (wRust, wCpp, wPy, wR, wNexus)
+
+import root-rust
+import root-cpp
+import root-py
+import root-r
+
+source Rust from "id.rs" ("rs_id" as idRust)
+source Cpp from "id.hpp" ("cpp_id" as idCpp)
+source Py from "id.py" ("py_id" as idPy)
+source R from "id.R" ("r_id" as idR)
+
+data Dna = A 'A' | C 'C' | G 'G' | T 'T'
+data DnaN = ..Dna | N 'N'
+
+idRust :: a -> a
+idCpp :: a -> a
+idPy :: a -> a
+idR :: a -> a
+
+wRust :: Try Str [Dna] -> Try Str [DnaN]
+wRust t = idRust (@widen (idRust t) :: Try Str [DnaN])
+
+wCpp :: Try Str [Dna] -> Try Str [DnaN]
+wCpp t = idCpp (@widen (idCpp t) :: Try Str [DnaN])
+
+wPy :: Try Str [Dna] -> Try Str [DnaN]
+wPy t = idPy (@widen (idPy t) :: Try Str [DnaN])
+
+wR :: Try Str [Dna] -> Try Str [DnaN]
+wR t = idR (@widen (idR t) :: Try Str [DnaN])
+
+wNexus :: Try Str [Dna] -> Try Str [DnaN]
+wNexus t = @widen t

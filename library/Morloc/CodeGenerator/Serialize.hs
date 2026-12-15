@@ -600,7 +600,7 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
         else do
           ast <- Serial.makeSerialAST m lang fullTf
           case ast of
-            SerialList _ _ _ e | scalarElement e -> builtLiteral m ast fullTf lit
+            SerialList _ _ _ _ e | scalarElement e -> builtLiteral m ast fullTf lit
             _ -> return lit
     nativeExpr m (MonoTuple v rs) =
       TupleN
@@ -741,7 +741,7 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
                      IntrWrite, IntrSinkWrite, IntrAppend, IntrConcat, IntrFlush,
                      IntrStdin, IntrStdout, IntrStderr, IntrThrow, IntrNoMatch,
                      IntrTell, IntrTmpfile,
-                     IntrReplay, IntrTry, IntrChannel, IntrSpawn, IntrSettle] = do
+                     IntrReplay, IntrTry, IntrChannel, IntrSpawn, IntrSettle, IntrNarrow] = do
           when (intr `elem` [IntrLoad, IntrRead, IntrUnpack, IntrNext, IntrOpen, IntrStdin]) $
             Serial.checkReadDataType tidx intr gt
           tf <- inferType t
@@ -773,7 +773,10 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
               -- @try itself already IS the wrap; wrapping it again would
               -- nest a Try inside a Try and hand the lowering a payload
               -- type where it expects the variant.
-              isFallible = intr /= IntrTry && payloadTf /= innerTf
+              -- C++ and Rust build @narrow's Try themselves, so the value it
+              -- converts is read once, outside a suspension, and may move.
+              buildsOwnTry = intr == IntrTry || (intr == IntrNarrow && langName lang `elem` ["cpp", "rust"])
+              isFallible = not buildsOwnTry && payloadTf /= innerTf
           -- @try produces the Try itself, so it keeps the variant type and
           -- takes no result packer: whatever packing its body needed has
           -- already happened inside the body.
@@ -791,7 +794,7 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
                 (Just ast, SlotSchema sch) -> return $ WireToNativeN payloadTf ast intr sch es''
                 (Just _, _) | intr == IntrReplay -> MM.throwCompilerBug $
                   "@" <> pretty (intrinsicName intr) <+> "needs a packer but has no schema"
-                _ -> return $ IntrinsicN (if intr == IntrTry then innerTf else payloadTf) intr msch es''
+                _ -> return $ IntrinsicN (if buildsOwnTry then innerTf else payloadTf) intr msch es''
           -- Reuse @try rather than a bespoke wrap: converting a raised
           -- failure into an Ok/Err value is exactly what it does, and
           -- routing through it keeps one lowering (and one per-language
@@ -980,6 +983,16 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
       | intr == IntrSaveJ = do
           ast <- Serial.makeSerialAST m lang (typeFof dataArg)
           SlotSchema <$> Serial.schemaOfHeld m lang ast
+    -- INTR-10, INTR-11: the value is read as its source type and written
+    -- as its target, which share a layout.
+    intrinsicSchema m intr tf (dataArg:_)
+      | intr `elem` [IntrWiden, IntrNarrow] = do
+          srcAst <- Serial.makeSerialAST m lang (typeFof dataArg)
+          dstAst <- Serial.makeSerialAST m lang (if intr == IntrNarrow then stripTryF tf else tf)
+          unless (Serial.isSerializable srcAst && Serial.isSerializable dstAst) $
+            MM.throwSourcedError m $
+              "@" <> pretty (intrinsicName intr) <+> "of a value whose type holds a type with a packer of its own is not implemented"
+          SlotConvert <$> Serial.schemaOfHeld m lang srcAst <*> Serial.schemaOfHeld m lang dstAst
     intrinsicSchema m intr _ (dataArg:_)
       | intr `elem` [IntrHash, IntrShow, IntrEq, IntrLe] = do
           ast <- Serial.makeSerialAST m lang (typeFof dataArg)

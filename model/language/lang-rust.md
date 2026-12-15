@@ -68,13 +68,14 @@ Why: replaces 2026-10 contract, where every arm held one `Box` of a tuple of
 its fields.
 
 ### RUST-5 A sourced Rust parameter of a concrete type takes the value or a reference to it
-Intent: ruled 2026-11-20
-Tests: spec-rust-5-1
-Code: conforms 2026-11-20
+Intent: ruled 2026-12-14
+Tests: spec-rust-5-1, spec-rust-5-2
+Code: conforms 2026-12-14
 
 A parameter of a sourced Rust function whose morloc type is a concrete
-type that is not `Copy` is written `T`, `&T`, `&str` for a `Str` or `&[A]`
-for a list, never `&mut` or a generic or `impl Trait` type. Morloc passes
+type that is not `Copy` is written `T`, `&T`, `&str` for a `Str`, and for
+a list `Vec<A>` or `&[A]`, never `&Vec<A>`, `&mut`, or a generic or `impl
+Trait` type. Morloc passes
 each argument to match: when the call is the argument's last use it is
 given, so a `T` parameter takes it with no copy; otherwise it is lent, so
 a `T` parameter takes a copy and the others a reference. A copy happens at
@@ -85,3 +86,7 @@ a generic one fails as rustc's "type annotations needed". A type-variable
 parameter, and a function parameter, is a reference as RUST-1 and HOST-8
 say, and so is an argument a closure passes on (a fold's step is called
 with its accumulator lent: issues/call-and-stream-copies.md).
+
+Why: ruled 2026-12-14, narrowing 2026-11-20; a lent list as a slice lets
+a conversion between alphabets (INTR-10) lend the same bytes retyped, with
+no copy, and `&[A]` is the idiomatic form (clippy `ptr_arg`).

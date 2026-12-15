@@ -86,3 +86,15 @@ rather than retrying. `morloc_require_build`'s signature never
 changes. Init writes each binding, header and archive beside its
 destination and renames it onto it, file by file, since the include
 directory also holds module headers.
+
+### LIFE-7 A pool keeps freed heap for reuse, and returns it once quiet
+Status: draft
+
+On glibc, unless `MORLOC_MALLOC_TUNING` is off, every pool sets mmap
+threshold 32 MiB, trim threshold 64 MiB and top pad 64 MiB when it starts,
+a fork-pool worker the same with `MORLOC_FORK_HEAP_PAD_BYTES` for trim and
+pad; and once no call has run in the pool (in a fork pool, in the worker)
+for `MORLOC_HEAP_TRIM_IDLE_MS`, it calls `malloc_trim(0)` once, until a
+call runs again; 0 never trims. glibc's own `MALLOC_*_` variables still
+win. A thread pool trims on the thread that accepts connections, so a call
+arriving during a trim waits for it.

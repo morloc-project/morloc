@@ -1,4 +1,5 @@
 use super::*;
+use morloc_runtime_types::schema::SymbolScan;
 
 // SLOT-36
 #[repr(C)]
@@ -336,6 +337,47 @@ pub(crate) struct LeafShape {
     pub head: usize,
     pub slack: usize,
     pub text: bool,
+    pub symbols: Option<morloc_runtime_types::schema::SymbolSet>,
+}
+
+/// SLOT-36: where a leaf's bytes were refused, and whether as an alphabet's
+/// (WIRE-15) or as text (FMT-10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fault {
+    pub at: usize,
+    pub symbol: bool,
+}
+
+impl LeafShape {
+    fn check(&self, valid_text: bool, scan: Option<SymbolScan>) -> crate::leaf_copy::Check {
+        use crate::leaf_copy::Check;
+        if let Some(set) = self.symbols {
+            Check::Symbols(scan.filter(|s| s.set() == set).unwrap_or_else(|| set.scan()))
+        } else if self.text && (!valid_text || crate::packet::code_checks()) && !morloc_runtime_types::utf8::skip_utf8_check() {
+            Check::Text
+        } else {
+            Check::None
+        }
+    }
+
+    fn refused(&self, at: usize, n: usize, src: *const u8, leaf: Option<usize>) -> (Fault, MorlocError) {
+        let in_leaf = leaf.map_or(String::new(), |j| format!(", in leaf {j}"));
+        if self.symbols.is_some() {
+            // SAFETY: SLOT-36: `at` is within the `n` bytes at `src` the copy read.
+            let b = unsafe { *src.add(at) };
+            let what = format!("byte 0x{b:02X} (element {at} of {n}{in_leaf}) is not a symbol of its alphabet");
+            (Fault { at, symbol: true }, MorlocError::Serialization(what))
+        } else {
+            let what = format!("a Str that is not valid UTF-8 (byte {at} of {n}{in_leaf})");
+            (Fault { at, symbol: false }, MorlocError::Serialization(what))
+        }
+    }
+}
+
+// SLOT-36
+pub(crate) fn leaf_scan(s: &Schema) -> Option<SymbolScan> {
+    let leaf = if s.serial_type == SerialType::Array && pieces_shape(s).is_some() { &s.parameters[0] } else { s };
+    leaf_shape(leaf)?.symbols.map(|set| set.scan())
 }
 
 // SLOT-36
@@ -345,14 +387,16 @@ pub(crate) fn leaf_shape(s: &Schema) -> Option<LeafShape> {
         return None;
     }
     match s.serial_type {
-        SerialType::String => Some(LeafShape { width: w, elem: 1, head: 0, slack: 0, text: true }),
+        SerialType::String => Some(LeafShape { width: w, elem: 1, head: 0, slack: 0, text: true, symbols: None }),
         SerialType::Array => {
             let e = s.parameters.first()?;
-            if !e.is_primitive_numeric() || !s.array_data_is_flat() {
+            let alphabet = e.serial_type == SerialType::Alphabet && e.width == 1;
+            if !(e.is_primitive_numeric() || alphabet) || !s.array_data_is_flat() {
                 return None;
             }
             let a = e.array_data_alignment();
-            Some(LeafShape { width: w, elem: e.width, head: shm_types_crate::align_up(w, a) - w, slack: a - 1, text: false })
+            let symbols = alphabet.then(|| e.alphabet_set());
+            Some(LeafShape { width: w, elem: e.width, head: shm_types_crate::align_up(w, a) - w, slack: a - 1, text: false, symbols })
         }
         SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64
         | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64
@@ -367,12 +411,12 @@ pub fn write_place_bytes(
     n: usize,
     flags: u32,
     reached: *const u8,
-    bad: &mut Option<usize>,
+    bad: &mut Option<Fault>,
 ) -> Result<Option<*const u8>, MorlocError> {
     with_txn(reached, |t| place_bytes(t, src, n, flags, bad))
 }
 
-pub(super) fn place_bytes(t: &mut Txn, src: *const u8, n: usize, flags: u32, bad: &mut Option<usize>) -> Result<*const u8, MorlocError> {
+pub(super) fn place_bytes(t: &mut Txn, src: *const u8, n: usize, flags: u32, bad: &mut Option<Fault>) -> Result<*const u8, MorlocError> {
     let schema = &t.local.elem_schema;
     let named = || t.local.root.text();
     let shape = leaf_shape(schema)
@@ -396,7 +440,7 @@ pub(super) fn place_bytes(t: &mut Txn, src: *const u8, n: usize, flags: u32, bad
     let body = n.checked_mul(shape.elem).ok_or_else(too_big)?;
     let raw = if n == 0 { 0 } else { body.checked_add(shape.slack).ok_or_else(too_big)? };
     let flat_len = raw.checked_add(shape.width).ok_or_else(too_big)?;
-    let check = shape.text && (!valid_text || crate::packet::code_checks()) && !morloc_runtime_types::utf8::skip_utf8_check();
+    let check = shape.check(valid_text, t.local.leaf_scan);
     let (g, local, batch, buf_size) = (&t.guard, &mut t.local, &mut t.batch, t.buf_size);
     let level = batch.level;
     let (base, slot_at, data_at, var) = match place_one(g, local, batch, flat_len, buf_size)? {
@@ -410,8 +454,9 @@ pub(super) fn place_bytes(t: &mut Txn, src: *const u8, n: usize, flags: u32, bad
         std::ptr::write_unaligned(base.add(slot_at) as *mut shm_types_crate::Array, shm_types_crate::Array { size: n, data });
         std::ptr::write_bytes(base.add(data_at), 0, body_at - data_at);
         if let Err(i) = crate::leaf_copy::copy_leaf(base.add(body_at), src, body, check, level == 0) {
-            *bad = Some(i);
-            return Err(MorlocError::Serialization(format!("a Str that is not valid UTF-8 (byte {i} of {n})")));
+            let (fault, e) = shape.refused(i, n, src, None);
+            *bad = Some(fault);
+            return Err(e);
         }
         std::ptr::write_bytes(base.add(body_at + body), 0, data_at + var - body_at - body);
         let end = base.add(data_at + var);
@@ -425,7 +470,7 @@ pub fn write_place_pieces(
     pieces: &[(*const u8, usize)],
     flags: u32,
     reached: *const u8,
-    bad: &mut Option<(usize, usize)>,
+    bad: &mut Option<(usize, Fault)>,
 ) -> Result<Option<*const u8>, MorlocError> {
     with_txn(reached, |t| place_pieces(t, pieces, flags, bad))
 }
@@ -447,7 +492,7 @@ pub(super) fn place_pieces(
     t: &mut Txn,
     pieces: &[(*const u8, usize)],
     flags: u32,
-    bad: &mut Option<(usize, usize)>,
+    bad: &mut Option<(usize, Fault)>,
 ) -> Result<*const u8, MorlocError> {
     let schema = &t.local.elem_schema;
     let named = || t.local.root.text();
@@ -483,7 +528,7 @@ pub(super) fn place_pieces(
         }
     }
     let flat_len = raw.checked_add(shape.width).ok_or_else(too_big)?;
-    let check = shape.text && (!valid_text || crate::packet::code_checks()) && !morloc_runtime_types::utf8::skip_utf8_check();
+    let check = shape.check(valid_text, t.local.leaf_scan);
     let (g, local, batch, buf_size) = (&t.guard, &mut t.local, &mut t.batch, t.buf_size);
     let level = batch.level;
     let (base, slot_at, data_at, var) = match place_one(g, local, batch, flat_len, buf_size)? {
@@ -511,8 +556,9 @@ pub(super) fn place_pieces(
             std::ptr::write_bytes(base.add(at), 0, body_at - at);
             let body = n * shape.elem;
             if let Err(i) = crate::leaf_copy::copy_leaf(base.add(body_at), src, body, check, level == 0) {
-                *bad = Some((j, i));
-                return Err(MorlocError::Serialization(format!("a Str that is not valid UTF-8 (byte {i} of {n}, in leaf {j})")));
+                let (fault, e) = shape.refused(i, n, src, Some(j));
+                *bad = Some((j, fault));
+                return Err(e);
             }
             std::ptr::write_unaligned(h, shm_types_crate::Array { size: n, data: body_at as RelPtr });
             at = body_at + body;

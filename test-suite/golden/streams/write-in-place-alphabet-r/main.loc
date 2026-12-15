@@ -1,0 +1,64 @@
+-- R writes a batch of DNA reads given as raw vectors in place, each read a
+-- leaf whose symbols the runtime checks (SLOT-36, WIRE-15), and the file
+-- agrees byte for byte with the one Python writes from bytes objects,
+-- apart from the writer's pid and times (same.py). The batches cross the
+-- 4096-byte buffer, hold an empty batch, and one read larger than a
+-- sub-packet. A read holding a byte that is not a symbol, in the first
+-- read, past several sub-packets, or near the end of the large read, makes
+-- its batch absent, the error naming R and the byte, and the stream takes
+-- later batches.
+module main (wrReads, wpReads, run, tally)
+
+import root
+import root-r
+import root-py
+
+source R from "reads.R" ("reads_of" as readsR, "count_reads" as countReads)
+source Py from "reads.py" ("reads_of" as readsPy)
+
+data Dna = A 'A' | C 'C' | G 'G' | T 'T'
+
+readsR :: Int -> Int -> Int -> Int -> Int -> Int -> [[Dna]]
+readsPy :: Int -> Int -> Int -> Int -> Int -> Int -> [[Dna]]
+countReads :: Int -> [[Dna]] -> Int
+
+--' Write batches of reads from R
+wrReads :: Int -> Str -> <IO> ()
+wrReads z path = do
+  Ok o <- @open path :: <IO> (Try Str (OStream [Dna]))
+  @write z o (readsR 1 700 0 (-1) 0 65)
+  @write z o (readsR 2 0 0 (-1) 0 65)
+  @write z o (readsR 3 3 300000 (-1) 0 65)
+  @write z o (readsR 4 900 0 (-1) 0 65)
+  @close o
+
+--' Write the same batches of reads from Python
+wpReads :: Int -> Str -> <IO> ()
+wpReads z path = do
+  Ok o <- @open path :: <IO> (Try Str (OStream [Dna]))
+  @write z o (readsPy 1 700 0 (-1) 0 65)
+  @write z o (readsPy 2 0 0 (-1) 0 65)
+  @write z o (readsPy 3 3 300000 (-1) 0 65)
+  @write z o (readsPy 4 900 0 (-1) 0 65)
+  @close o
+
+--' Write five batches of reads from R, three of which fail; report each
+run :: Str -> <IO> [Str]
+run path = do
+  Ok o <- @open path :: <IO> (Try Str (OStream [Dna]))
+  a <- @write 0 o (readsR 1 700 0 (-1) 0 65)
+  b <- @write 0 o (readsR 2 700 0 0 3 78)
+  c <- @write 0 o (readsR 3 700 0 650 30 97)
+  d <- @write 0 o (readsR 4 3 300000 1 299990 0)
+  e <- @write 0 o (readsR 5 30 0 (-1) 0 65)
+  @close o
+  [said a, said b, said c, said d, said e]
+
+said :: Try Str () -> Str
+said r = match r
+  | (Ok _) = "ok"
+  | (Err e) = e
+
+--' Count the reads of each batch in a written file
+tally :: [[Dna]] -> [Int]
+tally xs = [countReads 1 xs, countReads 2 xs, countReads 3 xs, countReads 4 xs, countReads 5 xs, length xs]

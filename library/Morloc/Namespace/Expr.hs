@@ -494,6 +494,8 @@ data Intrinsic
   | IntrTypeof    -- ^ @typeof  :: a -> Str          -- general type as written (INTR-4)
   | IntrShow      -- ^ @show   :: a -> Str           -- serialize to JSON string
   | IntrRead      -- ^ @read   :: Str -> Try Str a   -- deserialize from JSON string; pure, so it composes in `map`
+  | IntrWiden     -- ^ @widen  :: a -> b             -- INTR-10
+  | IntrNarrow    -- ^ @narrow :: a -> Try Str b     -- INTR-11
   | IntrDatafile  -- ^ @datafile :: Str -> Str       -- resolve installed data file path
   | IntrUnpack    -- ^ @unpack :: [U8] -> <IO> a     -- decode a morloc packet held as
                   -- bytes, as the pool decodes an argument. NOT user-facing: the
@@ -755,6 +757,8 @@ intrinsicSig IntrSchema = IntrSig "schema" (Just 1) False True
 intrinsicSig IntrTypeof = IntrSig "typeof" (Just 1) False True
 intrinsicSig IntrShow = IntrSig "show" (Just 1) False True
 intrinsicSig IntrRead = IntrSig "read" (Just 1) False True
+intrinsicSig IntrWiden = IntrSig "widen" (Just 1) False True
+intrinsicSig IntrNarrow = IntrSig "narrow" (Just 1) False True
 intrinsicSig IntrDatafile = IntrSig "datafile" (Just 1) False True
 intrinsicSig IntrUnpack = IntrSig "unpack" (Just 1) True False
 intrinsicSig IntrOpen = IntrSig "open" (Just 1) True True

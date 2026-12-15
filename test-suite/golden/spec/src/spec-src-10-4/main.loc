@@ -1,0 +1,27 @@
+-- Stubs describe an alphabet in each language: the C++ alias and its symbol
+-- constants, the Rust enum's discriminants, the Python members and the R raw
+-- vector, and that a value is one of its symbols (SRC-10, GEN-15)
+
+module main (gcC, gcR, gcP, gcS)
+
+import root-cpp
+import root-rust
+import root-py
+import root-r
+
+--' A nucleotide or a gap
+data Dna = A 'A' | C 'C' | G 'G' | T 'T' | Gap '-'
+
+source Cpp from "a.hpp" ("gc" as gcC)
+source Rust from "a.rs" ("gc" as gcR)
+source Py from "a.py" ("gc" as gcP)
+source R from "a.R" ("gc" as gcS)
+
+--' Count G and C
+gcC :: [Dna] -> Int
+--' Count G and C
+gcR :: [Dna] -> Int
+--' Count G and C
+gcP :: [Dna] -> Int
+--' Count G and C
+gcS :: [Dna] -> Int

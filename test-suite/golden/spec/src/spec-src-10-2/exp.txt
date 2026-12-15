@@ -31,7 +31,8 @@ stub: geo::twice in f.hpp is not implemented
 //   - Never take &mut and never change an argument; a parameter of a type
 //     variable is &A even for a Copy type [RUST-1].
 //   - Return an owned value that borrows from no argument [RUST-2].
-//   - A parameter is T or &T (&str for a Str, &[A] for a list) [RUST-5].
+//   - A parameter is T or &T, &str for a Str, Vec<A> or &[A] for a list,
+//     never &Vec<A> [RUST-5].
 //   - A function argument is any F: Fn(&A..) -> B [HOST-8].
 //   - This file is pasted into the pool crate's root: write no `use` and no
 //     inner attribute, and name each generated type by its full path [GEN-6].
@@ -163,7 +164,8 @@ inline std::string baseName(::mlc::types::local::main::Base base) {
 //   - Never take &mut and never change an argument; a parameter of a type
 //     variable is &A even for a Copy type [RUST-1].
 //   - Return an owned value that borrows from no argument [RUST-2].
-//   - A parameter is T or &T (&str for a Str, &[A] for a list) [RUST-5].
+//   - A parameter is T or &T, &str for a Str, Vec<A> or &[A] for a list,
+//     never &Vec<A> [RUST-5].
 //   - A function argument is any F: Fn(&A..) -> B [HOST-8].
 //   - This file is pasted into the pool crate's root: write no `use` and no
 //     inner attribute, and name each generated type by its full path [GEN-6].
@@ -298,7 +300,8 @@ inline std::string show_any(const A& x0) {
 //   - Never take &mut and never change an argument; a parameter of a type
 //     variable is &A even for a Copy type [RUST-1].
 //   - Return an owned value that borrows from no argument [RUST-2].
-//   - A parameter is T or &T (&str for a Str, &[A] for a list) [RUST-5].
+//   - A parameter is T or &T, &str for a Str, Vec<A> or &[A] for a list,
+//     never &Vec<A> [RUST-5].
 //   - A function argument is any F: Fn(&A..) -> B [HOST-8].
 //   - This file is pasted into the pool crate's root: write no `use` and no
 //     inner attribute, and name each generated type by its full path [GEN-6].

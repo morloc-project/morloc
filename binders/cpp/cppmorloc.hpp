@@ -791,8 +791,19 @@ void mlc_leaf_write(void* dest, W& w, const Schema* schema, const T& data) {
                 }
                 *(uint8_t*)dest = static_cast<uint8_t>(data);
                 break;
+            case MORLOC_ALPHABET:
+                // WIRE-15: an alphabet value is its symbol (FMT-14).
+                if constexpr (std::is_integral_v<T>) {
+                    if (!(data >= 0 && data <= 255 && morloc_alphabet_has(schema, static_cast<uint8_t>(data)))) {
+                        throw std::runtime_error("a value is not a symbol of its alphabet");
+                    }
+                    *(uint8_t*)dest = static_cast<uint8_t>(data);
+                    break;
+                } else {
+                    throw std::runtime_error("cannot write a number where the schema holds a non-numeric type");
+                }
             case MORLOC_NIL: case MORLOC_STRING: case MORLOC_ARRAY: case MORLOC_TUPLE:
-            case MORLOC_MAP: case MORLOC_OPTIONAL: case MORLOC_TABLE: case MORLOC_RECUR: case MORLOC_ALPHABET:
+            case MORLOC_MAP: case MORLOC_OPTIONAL: case MORLOC_TABLE: case MORLOC_RECUR:
             case MORLOC_VARIANT:
                 throw std::runtime_error("cannot write a number where the schema holds a non-numeric type");
         }
@@ -912,8 +923,12 @@ T mlc_leaf_read(const Schema* schema, const void* data, morloc_space_t space) {
             }
             case MORLOC_BOOL: return static_cast<T>(*(const uint8_t*)data == 1);
             case MORLOC_ENUM: return static_cast<T>(*(const uint8_t*)data);
+            // WIRE-15
+            case MORLOC_ALPHABET:
+                if constexpr (std::is_integral_v<T>) return static_cast<T>(*(const uint8_t*)data);
+                break;
             case MORLOC_NIL: case MORLOC_STRING: case MORLOC_ARRAY: case MORLOC_TUPLE:
-            case MORLOC_MAP: case MORLOC_OPTIONAL: case MORLOC_TABLE: case MORLOC_RECUR: case MORLOC_ALPHABET:
+            case MORLOC_MAP: case MORLOC_OPTIONAL: case MORLOC_TABLE: case MORLOC_RECUR:
             case MORLOC_VARIANT:
                 break;
         }
@@ -1055,9 +1070,19 @@ bool mlc_read_leaf_run(const Schema* elem, const char* start, size_t n, std::vec
                     out[i] = fits ? static_cast<ElemT>(val) : mlc_leaf_read<ElemT>(elem, slot, space);
                 }
                 return true;
+            // WIRE-15
+            case MORLOC_ALPHABET:
+                if constexpr (std::is_integral_v<ElemT>) {
+                    if (sizeof(ElemT) == 1 && width == 1) {
+                        if (n > 0) std::memcpy(out.data(), start, n);
+                        return true;
+                    }
+                    return run(uint8_t{});
+                }
+                return false;
             case MORLOC_NIL: case MORLOC_BOOL: case MORLOC_STRING: case MORLOC_ARRAY:
             case MORLOC_TUPLE: case MORLOC_MAP: case MORLOC_OPTIONAL: case MORLOC_TABLE:
-            case MORLOC_RECUR: case MORLOC_ALPHABET: case MORLOC_IFILE: case MORLOC_OSTREAM: case MORLOC_ISTREAM:
+            case MORLOC_RECUR: case MORLOC_IFILE: case MORLOC_OSTREAM: case MORLOC_ISTREAM:
             case MORLOC_ENUM: case MORLOC_VARIANT:
             default:
                 return false;
@@ -1127,9 +1152,17 @@ bool mlc_write_leaf_run(const Schema* elem, char* start, const std::vector<ElemT
                     std::memcpy(start + i * width, fields, sizeof fields);
                 }
                 return true;
+            // WIRE-15: a short run, or a wider number, goes element by element.
+            case MORLOC_ALPHABET:
+                if constexpr (std::is_integral_v<ElemT> && sizeof(ElemT) == 1) {
+                    if (width != 1 || !mlc_check_byte_run(elem, reinterpret_cast<const uint8_t*>(data), n)) return false;
+                    if (n > 0) std::memcpy(start, data, n);
+                    return true;
+                }
+                return false;
             case MORLOC_NIL: case MORLOC_BOOL: case MORLOC_FLOAT32: case MORLOC_STRING:
             case MORLOC_ARRAY: case MORLOC_TUPLE: case MORLOC_MAP: case MORLOC_OPTIONAL:
-            case MORLOC_TABLE: case MORLOC_RECUR: case MORLOC_ALPHABET: case MORLOC_IFILE: case MORLOC_OSTREAM:
+            case MORLOC_TABLE: case MORLOC_RECUR: case MORLOC_IFILE: case MORLOC_OSTREAM:
             case MORLOC_ISTREAM: case MORLOC_ENUM: case MORLOC_VARIANT:
             default:
                 return false;
@@ -1313,6 +1346,39 @@ const Raw& mlc_converted(W& w, const Schema* schema, const void* field, const vo
     return *v;
 }
 
+// The schema nodes that may hold an alphabet below them: a back-reference
+// counts as one.
+struct MlcAlphaSet {
+    std::unordered_map<const Schema*, bool> below;
+
+    explicit MlcAlphaSet(const Schema* root) { index(root); }
+
+    // A node not indexed counts as holding one.
+    bool has(const Schema* s) const {
+        auto it = below.find(s);
+        return it == below.end() || it->second;
+    }
+
+private:
+    bool index(const Schema* s) {
+        if (s == nullptr) return false;
+        bool b = s->type == MORLOC_ALPHABET || s->type == MORLOC_RECUR;
+        for (size_t i = 0; s->parameters != nullptr && i < s->size; i++) b |= index(s->parameters[i]);
+        below[s] = b;
+        return b;
+    }
+};
+
+// Whether every byte of a run lies in the alphabet `alpha`, if it is one.
+inline bool mlc_alphabet_run_fits(const Schema* alpha, const uint8_t* p, size_t n) {
+    if (alpha->type != MORLOC_ALPHABET) return true;
+    bool ok[256];
+    for (int b = 0; b < 256; b++) ok[b] = morloc_alphabet_has(alpha, static_cast<uint8_t>(b));
+    bool all = true;
+    for (size_t i = 0; i < n; i++) all &= ok[p[i]];
+    return all;
+}
+
 struct MlcSizeWalk {
     using Step = void (*)(MlcSizeWalk&, const Schema*, const void*, size_t);
     struct Frame {
@@ -1329,6 +1395,11 @@ struct MlcSizeWalk {
     int64_t total = 0;
     MlcFlatSet flats;   // which nodes a step may visit by direct call
     MlcConverted* converted = nullptr;
+    // INTR-11: when set, the walk checks that each byte landing in an
+    // alphabet is one of its symbols instead of counting; `fits` false may
+    // also mean it could not tell.
+    const MlcAlphaSet* narrowing = nullptr;
+    bool fits = true;
 
     static constexpr bool writes = false;
 
@@ -1353,6 +1424,10 @@ struct MlcSizeWalk {
     // tail is added.
     template<typename T>
     void child(const Schema* schema, const T& v, bool inline_slot) {
+        if (narrowing != nullptr) {
+            narrow_child(schema, v);
+            return;
+        }
         if constexpr (mlc_is_leaf_v<T>) {
             const Schema* s = resolve_recur(schema);
             total += static_cast<int64_t>(mlc_leaf_size(s, v));
@@ -1362,6 +1437,21 @@ struct MlcSizeWalk {
             MlcNode<T>::size_step(*this, schema, v, 0);
         } else {
             stack.push_back(Frame{&thunk<T>, schema, &v, 0, inline_slot, false});
+        }
+    }
+
+    template<typename T>
+    void narrow_child(const Schema* schema, const T& v) {
+        if (!fits || !narrowing->has(schema)) return;
+        if constexpr (std::is_same_v<T, uint8_t>) {
+            const Schema* s = resolve_recur(schema);
+            fits = s->type != MORLOC_ALPHABET || morloc_alphabet_has(s, static_cast<uint8_t>(v));
+        } else if constexpr (mlc_is_leaf_v<T>) {
+            fits = false;
+        } else if (flat(schema)) {
+            MlcNode<T>::size_step(*this, schema, v, 0);
+        } else {
+            stack.push_back(Frame{&thunk<T>, schema, &v, 0, false, false});
         }
     }
 
@@ -1637,6 +1727,19 @@ size_t get_shm_size(const Schema* schema, const T& data, MlcConverted* converted
     return static_cast<size_t>(w.run());
 }
 
+// Whether every byte of `data` that lands in an alphabet of `schema` is one
+// of its symbols, read in place (INTR-11); false may also mean the walk
+// could not tell.
+template<typename T>
+bool mlc_alphabets_fit(const Schema* schema, const T& data) {
+    MlcAlphaSet alphas(schema);
+    MlcSizeWalk w(schema, nullptr);
+    w.narrowing = &alphas;
+    w.child(schema, data, false);
+    w.run();
+    return w.fits;
+}
+
 // Write `data` into the slot at `dest`, appending variable-length parts at
 // the cursor.
 template<typename T>
@@ -1790,6 +1893,19 @@ struct MlcNode {
         if constexpr (is_std_vector<T>::value) {
             using ElemT = typename T::value_type;
             const Schema* elem = resolve_recur(schema->parameters[0]);
+            if (w.narrowing != nullptr) {
+                if constexpr (std::is_same_v<ElemT, uint8_t>) {
+                    if (idx == 0) w.fits = w.fits && mlc_alphabet_run_fits(elem, reinterpret_cast<const uint8_t*>(data.data()), data.size());
+                } else if constexpr (mlc_is_leaf_v<ElemT>) {
+                    if (idx == 0 && w.narrowing->has(elem)) w.fits = false;
+                } else if (w.flat(elem)) {
+                    for (size_t i = 0; i < data.size() && w.fits; ++i) w.child(elem, data[i], false);
+                } else if (idx < data.size() && w.fits) {
+                    if (idx + 1 < data.size()) w.resume(idx + 1);
+                    w.child(elem, data[idx], false);
+                }
+                return;
+            }
             if (idx == 0) {
                 // The header, worst-case cursor alignment for the data
                 // region, and the fixed part of every element. An empty

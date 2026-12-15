@@ -110,7 +110,8 @@ inline std::vector<B> mapc(const F0& x0, const std::vector<A>& x1) {
 //   - Never take &mut and never change an argument; a parameter of a type
 //     variable is &A even for a Copy type [RUST-1].
 //   - Return an owned value that borrows from no argument [RUST-2].
-//   - A parameter is T or &T (&str for a Str, &[A] for a list) [RUST-5].
+//   - A parameter is T or &T, &str for a Str, Vec<A> or &[A] for a list,
+//     never &Vec<A> [RUST-5].
 //   - A function argument is any F: Fn(&A..) -> B [HOST-8].
 //   - This file is pasted into the pool crate's root: write no `use` and no
 //     inner attribute, and name each generated type by its full path [GEN-6].

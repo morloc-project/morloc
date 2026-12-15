@@ -8,7 +8,7 @@ pub fn mkbox(n: i64) -> Vec<i64> {
     (0..n).collect()
 }
 
-pub fn boxlen(b: &Vec<i64>) -> i64 {
+pub fn boxlen(b: &[i64]) -> i64 {
     b.len() as i64
 }
 

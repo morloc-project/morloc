@@ -1132,6 +1132,19 @@ unsafe fn morloc_eval_r(
             take_value(inner_abs, dest, schema)?;
         }
 
+        MorlocExpressionType::Widen | MorlocExpressionType::Narrow => {
+            let child = (*expr).expr.unary_expr;
+            if (*(*child).schema).width != width {
+                return Err(MorlocError::Other("@widen or @narrow between types of different layouts".into()));
+            }
+            morloc_eval_r(child, dest, width, bndvars)?;
+            if (*expr).etype == MorlocExpressionType::Narrow {
+                let src = CSchema::to_rust((*child).schema);
+                let dst = CSchema::to_rust(schema);
+                crate::convert::check_narrow(dest as *const u8, &src, &dst)?;
+            }
+        }
+
         MorlocExpressionType::Hash => {
             let child = (*expr).expr.unary_expr;
             let child_schema = (*child).schema;

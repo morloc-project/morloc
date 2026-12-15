@@ -85,6 +85,7 @@ import Morloc.CodeGenerator.Grammars.Translator.Imperative
   , rnodeBinds
   , ProjectionTakes (..)
   , projectionTakes
+  , getterOfVar
   , ptFinalTakes
   , consumedParams
   , loopBorrowLocalsExcept
@@ -105,6 +106,10 @@ data OwnCaps = OwnCaps
   -- ^ a type whose copy costs nothing
   , ocTagAfterTake :: Bool
   -- ^ whether a tag test may read a value after a field was taken from it
+  , ocFieldsAfterTake :: Bool -> TypeF -> [Either Int MT.Text] -> Bool
+  -- ^ whether, of a tuple or record of this type that a let binds (or a
+  -- parameter), a getter of another field may read it after this field was
+  -- taken (OWN-5)
   , ocLends :: NativeExpr -> Bool
   -- ^ whether a part of a value, as this projection reads it, has a value of
   -- its own type in memory to lend a reference to (OWN-6)
@@ -486,7 +491,7 @@ planPool caps segs =
       settleLets pt (lentParts <> sourceParts) lentLets condLets
       where
         gsms = [segmentBody seg]
-        pt = projectionTakes (ocTagAfterTake caps) (canTake caps) (ocCheap caps) keepsAll (`Map.member` lent) seg
+        pt = projectionTakes (ocTagAfterTake caps) (ocFieldsAfterTake caps) (canTake caps) (ocCheap caps) keepsAll (`Map.member` lent) seg
         takes0 = ptTakes pt <> ptCheap pt
         releases0 = ptReleases pt Set.empty Map.empty
         -- A part of a result read in place is a reference into it, not a take;
@@ -1084,15 +1089,22 @@ borrowPlan caps sp borrowed n =
     { mpBorrowed = refs
     }
   where
-    -- A part lent from a value a take later empties is read before it.
+    -- A part lent from a value a take later empties is read before it;
+    -- a take that moves another field out alone leaves it in place.
     owned = Map.filterWithKey (\i j -> not (any (afterTake i j) takes)) (ownedPartLets (lendable caps) (not (ocTakesElems caps)) borrowed n)
-    takes = [(plRoot p, body) | m <- universe n, Just (i, RN rhs, body) <- [rnodeLet m], Set.member i (sgTakes lets), Just p <- [placeOf rhs], counted (takeShapeOf p)]
+    takes = [(plRoot p, alone p, body) | m <- universe n, Just (i, RN rhs, body) <- [rnodeLet m], Set.member i (sgTakes lets), Just p <- [placeOf rhs], counted (takeShapeOf p)]
+    alone p = case takeShapeOf p of
+      Just (TakeField k) | ocFieldsAfterTake caps True (plRootType p) k -> Just k
+      _ -> Nothing
+    rhsOf = Map.fromList [(i, rhs) | m <- universe n, Just (i, RN rhs, _) <- [rnodeLet m]]
+    overlaps i (Just k) | Just (g, _) <- getterOfVar =<< Map.lookup i rhsOf = pathsOverlap [PField g] [PField k]
+    overlaps _ _ = True
     -- the shapes a member that plans its borrows here may take (OWN-5)
     counted shape = case shape of
       Just TakeField {} -> True
       Just (TakeCtor RootLet _ _) -> True
       _ -> False
-    afterTake i j (j', body) = j == j' && (usesIndex i body || i `elem` boundIn body)
+    afterTake i j (j', shape, body) = j == j' && overlaps i shape && (usesIndex i body || i `elem` boundIn body)
     boundIn m = maybe [] (\(i, _, _) -> [i]) (rnodeLet m) <> concatMap boundIn (rnodeChildren m)
     universe m = m : concatMap universe (rnodeChildren m)
     lentLets = Set.fromList [i | m <- universe n, Just (i, _, _) <- [rnodeLet m], Set.member i lentIds]

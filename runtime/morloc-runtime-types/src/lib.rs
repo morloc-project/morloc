@@ -102,6 +102,10 @@ pub const MLC_PLACE_VALID_TEXT: u32 = 2;
 /// aborted the batch.
 pub const MLC_WRITE_NOT_TEXT: i32 = 5;
 
+/// SLOT-36, WIRE-15: `mlc_write_place_bytes` found a byte of an alphabet
+/// array that is not one of its symbols and aborted the batch.
+pub const MLC_WRITE_NOT_SYMBOL: i32 = 6;
+
 /// The prefix of a pool's socket file name, before its language name.
 pub const POOL_SOCKET_PREFIX: &str = "pipe-";
 

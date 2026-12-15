@@ -384,7 +384,7 @@ A failure that ends the process (SHM-17) is outside this item.
 
 ### SLOT-36 A batch is encoded in place and committed whole
 Status: implemented
-Checked by: an_in_place_batch_writes_the_bytes_the_copy_path_writes, in_place_runs_read_as_zero_and_mix_with_single_rooms, an_in_place_batch_that_fails_is_absent_or_fails_its_stream, a_thread_encoding_in_place_does_no_other_stream_operation, an_arena_rewound_inside_an_in_place_batch_keeps_its_blocks, an_in_place_element_that_ends_outside_its_room_poisons_the_stream, two_threads_writing_in_place_leave_their_batches_whole, an_in_place_batch_does_not_survive_a_fork_or_its_thread, an_arena_ended_inside_an_in_place_batch_discards_its_streams_after, a_run_of_elements_wider_than_a_sub_packet_is_placed_one_by_one, a_batch_left_open_at_the_end_of_its_call_is_aborted, a_leaf_batch_writes_the_bytes_the_copy_path_writes, leaf_rooms_on_poisoned_spares_write_the_bytes_the_copy_path_writes, a_leaf_str_that_is_not_text_aborts_its_batch, a_leaf_write_refuses_what_is_not_a_leaf_or_not_its_flags, a_list_of_leaves_batch_writes_the_bytes_the_copy_path_writes, list_of_leaves_rooms_on_poisoned_spares_write_the_bytes_the_copy_path_writes, a_list_of_leaves_with_a_leaf_that_is_not_text_aborts_its_batch, a_list_of_leaves_write_refuses_what_is_not_one, a_later_stream_on_a_slot_holds_no_byte_of_an_earlier_one
+Checked by: an_in_place_batch_writes_the_bytes_the_copy_path_writes, in_place_runs_read_as_zero_and_mix_with_single_rooms, an_in_place_batch_that_fails_is_absent_or_fails_its_stream, a_thread_encoding_in_place_does_no_other_stream_operation, an_arena_rewound_inside_an_in_place_batch_keeps_its_blocks, an_in_place_element_that_ends_outside_its_room_poisons_the_stream, two_threads_writing_in_place_leave_their_batches_whole, an_in_place_batch_does_not_survive_a_fork_or_its_thread, an_arena_ended_inside_an_in_place_batch_discards_its_streams_after, a_run_of_elements_wider_than_a_sub_packet_is_placed_one_by_one, a_batch_left_open_at_the_end_of_its_call_is_aborted, a_leaf_batch_writes_the_bytes_the_copy_path_writes, leaf_rooms_on_poisoned_spares_write_the_bytes_the_copy_path_writes, a_leaf_str_that_is_not_text_aborts_its_batch, a_leaf_write_refuses_what_is_not_a_leaf_or_not_its_flags, a_list_of_leaves_batch_writes_the_bytes_the_copy_path_writes, list_of_leaves_rooms_on_poisoned_spares_write_the_bytes_the_copy_path_writes, a_list_of_leaves_with_a_leaf_that_is_not_text_aborts_its_batch, a_list_of_leaves_write_refuses_what_is_not_one, a_later_stream_on_a_slot_holds_no_byte_of_an_earlier_one, an_alphabet_leaf_holding_a_byte_that_is_not_a_symbol_aborts_its_batch, a_byte_that_is_not_a_symbol_is_found_at_its_offset_in_any_chunk
 
 A language binding may write a `@write` batch to an output stream (a file,
 or an unstaged standard output or error) by
@@ -395,18 +395,20 @@ tables or hold stream fields are refused at begin and written as SLOT-35
 says, from the binding's value. An element is placed with exactly its
 portable size and is cut into sub-packets as the copy path cuts it, so the
 file's bytes are those the runtime's own encoding writes. A leaf element
-(a `Str`, or an array of fixed-width numbers that the binding holds in its
-wire form) is placed and written whole by the runtime from the binding's
-bytes, with `mlc_write_place_bytes`: its slot, zero up to where its body
-starts, the body (checked as text when it is a `Str`, FMT-10), and zero
-from the body's end to the end of its rounded room. A leaf `Str` that is
-not text aborts the batch before the call returns, and the binding raises
-its own error, naming its language and the byte. A list of such leaves
+(a `Str`, or an array of fixed-width numbers or of an alphabet's symbols
+that the binding holds in its wire form) is placed and written whole by
+the runtime from the binding's bytes, with `mlc_write_place_bytes`: its
+slot, zero up to where its body starts, the body (checked as text when it
+is a `Str`, FMT-10, and as symbols when it is an alphabet's, WIRE-15), and
+zero from the body's end to the end of its rounded room. A leaf `Str` that
+is not text, or an alphabet leaf holding a byte that is not a symbol,
+aborts the batch before the call returns, and the binding raises its own
+error, naming its language and the byte. A list of such leaves
 (a `[Str]`, or a list of such arrays) is placed and written whole the
 same way, with `mlc_write_place_pieces` from each leaf's bytes: its slot,
 zero up to its leaves' headers, the headers, each body with zero before it
 up to its alignment, and zero from the last body to the end of the room.
-A leaf in it that is not text aborts the batch after part of the room was
+A leaf in it that is not text, or not symbols, aborts the batch after part of the room was
 written, and the binding's error names the byte as for one leaf. Any other element's room
 is zeroed when it is placed, so a field the encoder leaves alone reads as
 zero. Every byte of a room is therefore its element's or zero, whatever
@@ -453,7 +455,7 @@ refusals, fork and thread rules are checked by the tests above.
 
 ### SLOT-37 Every binding writes an output file's batches in place
 Status: implemented
-Checked by: an_in_place_batch_writes_the_bytes_the_copy_path_writes, python_waits_for_a_stream_lock_only_without_the_gil, golden:write-in-place, golden:write-in-place-failure-cpp, golden:write-in-place-failure-py, golden:write-in-place-failure-r, golden:write-in-place-wait-py
+Checked by: an_in_place_batch_writes_the_bytes_the_copy_path_writes, python_waits_for_a_stream_lock_only_without_the_gil, golden:write-in-place, golden:write-in-place-cpp, golden:write-in-place-alphabet-r, golden:write-in-place-failure-cpp, golden:write-in-place-failure-py, golden:write-in-place-failure-r, golden:write-in-place-wait-py
 
 The C++, Rust, Python and R bindings write a `@write` batch to an output
 file through SLOT-36's transaction, and with `mlc_write` from their own
@@ -465,13 +467,14 @@ cleanup aborts the transaction when an R error unwinds it. R writes a
 batch given as a list or as a character vector of Str in place, sizing
 each element as it places it; a batch given as an atomic vector, factor
 or integer64 vector takes the copy path. The leaves (SLOT-36) each binding
-hands to the runtime: C++ a `std::string` for a `Str` and a
-`std::vector<T>` whose `T` is exactly the element's wire number, and a
-`std::vector` of either for a list of them; Python a
+hands to the runtime: C++ a `std::string` for a `Str`, a
+`std::vector<T>` whose `T` is exactly the element's wire number, a
+`std::vector<uint8_t>` for a list of an alphabet (GEN-15), and a
+`std::vector` of any of them for a list of them; Python a
 `str` (known text), a `bytes` or `bytearray` for a `Str`, and a
 C-contiguous buffer whose items are the wire numbers; R an element of a
-character vector (after its NA check) and a raw vector for a `Str` or a
-`[U8]`, and a double vector for a `[Real]`. Other elements take the room.
+character vector (after its NA check) and a raw vector for a `Str`, a
+`[U8]` or a list of an alphabet, and a double vector for a `[Real]`. Other elements take the room.
 
 A Python writer takes the slot lock with the GIL released, then sizes,
 places and writes each element of a list; a batch given as bytes or a

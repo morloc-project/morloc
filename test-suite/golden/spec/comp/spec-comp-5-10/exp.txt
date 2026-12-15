@@ -1,0 +1,7 @@
+"ZC"
+"ATU"
+"AC"
+"ZCGT"
+A refused
+true
+{"Circle":[3]}

@@ -46,6 +46,9 @@ pub struct ProcessLocalSlot {
     /// one element).
     pub elem_schema: Schema,
 
+    // SLOT-36
+    pub(crate) leaf_scan: Option<morloc_runtime_types::schema::SymbolScan>,
+
     /// IFile only: copy of the SHM slot's sub-packet entry array.
     /// Resident in process-local memory for fast random access without
     /// going through `rel2abs` per query. Empty for IStream / OStream.
@@ -87,6 +90,7 @@ impl ProcessLocalSlot {
             pages_dropped: 0,
             map_file: None,
             cache: crate::fork_policy::ForkLocal::new(Box::new(StreamCache::new(cache_cap))),
+            leaf_scan: super::txn::leaf_scan(&elem_schema),
             elem_schema,
             subpacket_entries_local: Vec::new(),
             subpacket_elem_cum: None,

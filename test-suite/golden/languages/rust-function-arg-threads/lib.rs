@@ -1,4 +1,4 @@
-pub fn par_map<F>(f: F, xs: &Vec<i64>) -> Vec<i64>
+pub fn par_map<F>(f: F, xs: &[i64]) -> Vec<i64>
 where
     F: Fn(&i64) -> i64 + Sync,
 {
@@ -20,7 +20,7 @@ where
     p()
 }
 
-pub fn par_map_io<F>(f: F, xs: &Vec<i64>) -> Vec<i64>
+pub fn par_map_io<F>(f: F, xs: &[i64]) -> Vec<i64>
 where
     F: Fn(&i64) -> i64 + Sync,
 {

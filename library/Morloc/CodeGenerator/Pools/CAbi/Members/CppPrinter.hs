@@ -29,6 +29,7 @@ module Morloc.CodeGenerator.Pools.CAbi.Members.CppPrinter
   , armName
   , armNameText
   , printCppEnumDecl
+  , alphabetNamespace
   , printCppVariantDecl
   , printCppVariantArms
   , printCppVariantSerializers
@@ -54,6 +55,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import Numeric (showOct)
 import qualified Data.Map as Map
+import qualified Data.Set as Set
 import Morloc.CodeGenerator.Grammars.Common (DispatchEntry (..), manNamer)
 import Morloc.CodeGenerator.Grammars.Translator.Imperative
 import Morloc.CodeGenerator.Namespace (EnumArms (..), armTags, Intrinsic (..), MDoc, RealLit (..), SaveFormat (..))
@@ -158,6 +160,17 @@ printExpr (IIntrinsicReplay _ sid (Just t) h f) =
   [idoc|_mlc_replay<#{renderIType t}>(mlc_schema_table[#{pretty sid}], #{printExpr h}, #{printExpr f})|]
 printExpr (IIntrinsicReplay _ sid Nothing h f) =
   [idoc|_mlc_replay(mlc_schema_table[#{pretty sid}], #{printExpr h}, #{printExpr f})|]
+printExpr (IIntrinsicConvert _ bytewise _ src dst (Just t) arms e) =
+  fn <> "<" <> renderIType t <> ">" <> tupled args
+  where
+    schemas = ["mlc_schema_table[" <> pretty src <> "]", "mlc_schema_table[" <> pretty dst <> "]"]
+    (fn, args) = case arms of
+      Nothing
+        | bytewise -> ("_mlc_widen_bytes", [printExpr e])
+        | otherwise -> ("_mlc_widen", printExpr e : schemas)
+      Just (ok, err) -> (if bytewise then "_mlc_narrow_bytes" else "_mlc_narrow", printExpr e : schemas <> [printExpr ok, printExpr err])
+printExpr (IIntrinsicConvert _ _ _ _ _ Nothing _ _) =
+  error "morloc bug: @widen or @narrow lowered with no C++ result type"
 printExpr (IIntrinsicRead sid (Just t) e) =
   [idoc|_mlc_read<#{renderIType t}>(mlc_schema_table[#{pretty sid}], #{printExpr e})|]
 printExpr (IIntrinsicRead sid Nothing e) =
@@ -472,13 +485,57 @@ memberHeader params = printTemplateHeader params <> line
 -- value and the wire tag the same byte, so a constructor's declaration
 -- ordinal needs no translation. Marshalling comes from the generic
 -- one-byte path; only the declaration is emitted here.
+--
+-- An alphabet is instead an alias of @uint8_t@, with its symbols as
+-- constants in a namespace of their own and a check of a run of bytes
+-- (GEN-15).
 printCppEnumDecl :: MDoc -> EnumArms -> MDoc
+printCppEnumDecl name (EnumSymbols ss) =
+  vsep
+    [ "using" <+> name <+> "= ::std::uint8_t;"
+    , "namespace" <+> pretty (alphabetNamespace (render name)) <+> "{"
+    , indent 4 $ vsep $
+        ["inline constexpr ::std::uint8_t" <+> pretty c <+> "=" <+> pretty b <> ";" | (c, b) <- ss]
+          <> [ "inline ::std::size_t first_bad(const ::std::uint8_t* p, ::std::size_t n) {"
+             , indent 4 $ vsep
+                 [ "for (::std::size_t i = 0; i < n; i++) {"
+                 , indent 4 ("switch (p[i]) {" <+> hsep ["case" <+> pretty b <> ":" | (_, b) <- ss] <+> "continue; default: return i; }")
+                 , "}"
+                 , "return n;"
+                 ]
+             , "}"
+             ]
+    , "}"
+    ]
 printCppEnumDecl name arms =
   vsep
     [ "enum class" <+> name <+> ": uint8_t {"
     , indent 4 (vsep [pretty c <+> "=" <+> pretty i <> "," | (c, i) <- armTags arms])
     , "};"
     ]
+
+-- | The namespace holding an alphabet's symbol constants: its name in lower
+-- case, with a trailing underscore where that is reserved (GEN-15).
+alphabetNamespace :: Text -> Text
+alphabetNamespace n =
+  let l = T.toLower n
+   in if Set.member l cppReserved then l <> "_" else l
+
+-- | C++20 keywords and alternative tokens, and the namespaces the standard
+-- library and the runtime occupy.
+cppReserved :: Set.Set Text
+cppReserved = Set.fromList
+  [ "alignas", "alignof", "and", "and_eq", "asm", "auto", "bitand", "bitor", "bool", "break", "case", "catch"
+  , "char", "char8_t", "char16_t", "char32_t", "class", "compl", "concept", "const", "consteval", "constexpr"
+  , "constinit", "const_cast", "continue", "co_await", "co_return", "co_yield", "decltype", "default", "delete"
+  , "do", "double", "dynamic_cast", "else", "enum", "explicit", "export", "extern", "false", "float", "for"
+  , "friend", "goto", "if", "inline", "int", "long", "mutable", "namespace", "new", "noexcept", "not", "not_eq"
+  , "nullptr", "operator", "or", "or_eq", "private", "protected", "public", "register", "reinterpret_cast"
+  , "requires", "return", "short", "signed", "sizeof", "static", "static_assert", "static_cast", "struct"
+  , "switch", "template", "this", "thread_local", "throw", "true", "try", "typedef", "typeid", "typename"
+  , "union", "unsigned", "using", "virtual", "void", "volatile", "wchar_t", "while", "xor", "xor_eq"
+  , "std", "mlc"
+  ]
 
 -- | A variant's wrapper and its arms' forward declarations; with template
 -- parameters, the wrapper and each arm are templates over them.

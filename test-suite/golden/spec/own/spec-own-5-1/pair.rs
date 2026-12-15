@@ -12,11 +12,11 @@ pub fn mk_pair(n: i64) -> Pair {
     Pair { a: n, b: (0..n).collect() }
 }
 
-pub fn remake(b: &Vec<i64>) -> Pair {
-    Pair { a: 0, b: b.clone() }
+pub fn remake(b: &[i64]) -> Pair {
+    Pair { a: 0, b: b.to_vec() }
 }
 
-pub fn total(b: &Vec<i64>) -> i64 {
+pub fn total(b: &[i64]) -> i64 {
     b.iter().sum()
 }
 

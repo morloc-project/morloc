@@ -438,7 +438,9 @@ unsafe fn serve_one(client_fd: i32, queue: &JobQueue, config: &PoolConfig, kept:
     }
 
     let keep = crate::ipc_ffi::request_asked_keep(client_fd);
+    crate::heap::dispatch_begin();
     let result = pool_dispatch_packet(data, config.local_dispatch, config.remote_dispatch, config.dispatch_ctx);
+    crate::heap::dispatch_end();
     libc::free(data as *mut c_void);
     libc::fflush(ptr::null_mut()); // flush stdout
 
@@ -513,6 +515,7 @@ unsafe fn serve(config: &PoolConfig, socket_path: *const c_char, tmpdir: *const 
 
     let queue = Arc::new(JobQueue::new());
     let retire_after = worker_idle_timeout();
+    let trim_after = crate::heap::trim_after();
 
     let mut handles = vec![spawn_worker(&queue, config, retire_after).expect("failed to spawn pool worker thread")];
     let mut start_failures = 0u32;
@@ -533,7 +536,11 @@ unsafe fn serve(config: &PoolConfig, socket_path: *const c_char, tmpdir: *const 
         let watched = if lifeline >= 0 { &watch[..] } else { &watch[..1] };
         // A worker that failed to start is retried soon; otherwise nothing
         // needs the loop until a connection, the lifeline or SIGTERM.
-        let timeout_us = if start_failures > 0 { 10_000 } else { 1_000_000 };
+        let mut timeout_us = if start_failures > 0 { 10_000 } else { 1_000_000 };
+        // LIFE-7
+        if let Some(wait) = trim_after.and_then(crate::heap::trim_wait) {
+            timeout_us = timeout_us.min(i32::try_from(wait.as_micros()).unwrap_or(i32::MAX).max(1_000));
+        }
         match accept_or_watch((*daemon).server_fd, timeout_us, watched) {
             Ok(Accepted::Client(fd)) => queue.push(fd),
             Ok(Accepted::Watched(0)) => {
@@ -592,6 +599,9 @@ unsafe fn serve(config: &PoolConfig, socket_path: *const c_char, tmpdir: *const 
         // Drop join handles of workers that exited on idle timeout so the Vec
         // does not grow without bound over a long-running, bursty program.
         handles.retain(|h| !h.is_finished());
+        if let Some(quiet) = trim_after {
+            crate::heap::trim_if_quiet(quiet);
+        }
     }
 
     SHUTTING_DOWN.store(true, Ordering::Relaxed);
@@ -631,8 +641,7 @@ unsafe fn serve(config: &PoolConfig, socket_path: *const c_char, tmpdir: *const 
 /// alone.
 #[cfg(target_env = "gnu")]
 pub(crate) unsafe fn tune_allocator(heap: AllocatorTuning) {
-    use morloc_runtime_types::env;
-    if !env::MALLOC_TUNING.get().unwrap_or_else(|e| env::exit_on(e)) {
+    if !crate::heap::tuned() {
         return;
     }
     let set = |env: &str, param: libc::c_int, value: Option<libc::c_int>| {
@@ -668,7 +677,8 @@ pub(crate) fn fork_pool_heap() -> Option<AllocatorTuning> {
     use morloc_runtime_types::env;
     let pad = env::FORK_HEAP_PAD_BYTES.get().unwrap_or_else(|e| env::exit_on(e));
     let pad = libc::c_int::try_from(pad).ok().filter(|&p| p > 0)?;
-    Some(AllocatorTuning { mmap_threshold: None, trim_threshold: pad, top_pad: pad })
+    // LIFE-7: setting the pad fixes the mmap threshold too, so it is set here.
+    Some(AllocatorTuning { mmap_threshold: STREAMING_POOL_HEAP.mmap_threshold, trim_threshold: pad, top_pad: pad })
 }
 
 pub(crate) unsafe fn pool_main(

@@ -4,13 +4,23 @@
 -- (SLOT-36, SLOT-37). The error reaches the caller as a Try. The same holds
 -- for batches of lists of Str (runPieces), which C++ hands to the runtime
 -- leaf by leaf: a bad leaf in the first list, in a list past several
--- sub-packets, or near the end of a leaf larger than a sub-packet.
-module main (run, tally, runPieces, tallyPieces)
+-- sub-packets, or near the end of a leaf larger than a sub-packet. And for
+-- DNA reads, whose bytes the runtime checks as symbols (WIRE-15): alone
+-- (runReads) and in lists (runReadLists).
+module main (run, tally, runPieces, tallyPieces, runReads, tallyReads, runReadLists, tallyReadLists)
 
 import root
 import root-cpp
 
-source Cpp from "batch.hpp" ("batchOf", "countTagged", "piecesOf", "bigOf", "countPieces")
+source Cpp from "batch.hpp"
+  ("batchOf", "countTagged", "piecesOf", "bigOf", "countPieces", "readsOf", "readListsOf", "countReads", "countReadLists")
+
+data Dna = A 'A' | C 'C' | G 'G' | T 'T'
+
+readsOf :: Int -> Int -> Int -> Int -> Int -> [[Dna]]
+readListsOf :: Int -> Int -> Int -> [[[Dna]]]
+countReads :: Int -> [[Dna]] -> Int
+countReadLists :: Int -> [[[Dna]]] -> Int
 
 batchOf :: Int -> Int -> Int -> [Str]
 countTagged :: Int -> [Str] -> Int
@@ -62,3 +72,33 @@ tallyPieces :: [[Str]] -> [Int]
 tallyPieces xss =
   [ countPieces 1 xss, countPieces 2 xss, countPieces 3 xss
   , countPieces 4 xss, countPieces 5 xss, countPieces 6 xss, length xss ]
+
+--' Write five batches of reads, three of which fail; report each
+runReads :: Str -> <IO> [Str]
+runReads path = do
+  Ok o <- @open path :: <IO> (Try Str (OStream [Dna]))
+  a <- @write 0 o (readsOf 1 700 0 (-1) 0)
+  b <- @write 0 o (readsOf 2 700 0 0 3)
+  c <- @write 0 o (readsOf 3 700 0 650 30)
+  d <- @write 0 o (readsOf 4 3 300000 1 299990)
+  e <- @write 0 o (readsOf 5 30 0 (-1) 0)
+  @close o
+  [said a, said b, said c, said d, said e]
+
+--' Count the reads of each batch in a written file
+tallyReads :: [[Dna]] -> [Int]
+tallyReads xs = [countReads 1 xs, countReads 2 xs, countReads 3 xs, countReads 4 xs, countReads 5 xs, length xs]
+
+--' Write three batches of lists of reads, one of which fails; report each
+runReadLists :: Str -> <IO> [Str]
+runReadLists path = do
+  Ok o <- @open path :: <IO> (Try Str (OStream [[Dna]]))
+  a <- @write 0 o (readListsOf 1 400 (-1))
+  b <- @write 0 o (readListsOf 2 400 300)
+  c <- @write 0 o (readListsOf 3 400 (-1))
+  @close o
+  [said a, said b, said c]
+
+--' Count the lists of each batch in a written file
+tallyReadLists :: [[[Dna]]] -> [Int]
+tallyReadLists xss = [countReadLists 1 xss, countReadLists 2 xss, countReadLists 3 xss, length xss]

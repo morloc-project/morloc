@@ -2963,6 +2963,32 @@ SEXP morloc_mlc_load(SEXP schema_r, SEXP path_r) { MAYFAIL
 
 // @read :: Str -> <Err> a. Parse failure raises via MORLOC_ERROR
 // (an R error condition catchable by morloc_mlc_catch).
+// @widen / @narrow: a value read as a type of the same layout (INTR-10,
+// INTR-11); a narrowing first checks each byte that lands in an alphabet.
+SEXP morloc_mlc_convert(SEXP obj_r, SEXP src_r, SEXP dst_r, SEXP check_r) { MAYFAIL
+    Schema* src = r_schema(src_r, __func__);
+    Schema* dst = r_schema(dst_r, __func__);
+
+    void* voidstar = to_voidstar(obj_r, src, NULL);
+    if (!voidstar) {
+        MORLOC_ERROR("mlc_convert: failed to convert R object to voidstar");
+    }
+
+    if (asLogical(check_r) == TRUE) {
+        char* errmsg = NULL;
+        mlc_narrow_check(voidstar, src, dst, &errmsg);
+        if (errmsg != NULL) {
+            char* err = NULL; shfree(voidstar, &err); free(err);
+            morloc_error_take("", errmsg);
+        }
+    }
+
+    shm_tracker_push((absptr_t)voidstar);
+    SEXP obj = from_voidstar(voidstar, dst, morloc_shm_space());
+    shm_tracker_release_one((absptr_t)voidstar);
+    return obj;
+}
+
 SEXP morloc_mlc_read(SEXP schema_r, SEXP json_str_r) { MAYFAIL
     if (TYPEOF(json_str_r) != STRSXP || LENGTH(json_str_r) != 1) {
         error("mlc_read: json must be a single string");
@@ -3333,8 +3359,8 @@ static void r_place_rc(r_place_t* pl, int rc) {
 }
 
 // SLOT-36: place `n` elements at `src` as a leaf the runtime writes whole,
-// checking a Str's bytes as text. A Str that is not text has aborted the
-// batch when this raises.
+// checking a Str's bytes as text and an alphabet's as its symbols. A leaf
+// either check refuses has aborted the batch when this raises.
 static void r_place_leaf(r_place_t* pl, const char* src, size_t n, uint32_t flags, const uint8_t** reached) {
     const uint8_t* end = NULL;
     int64_t bad = -1;
@@ -3345,6 +3371,12 @@ static void r_place_leaf(r_place_t* pl, const char* src, size_t n, uint32_t flag
         pl->open = 0;
         MORLOC_ERROR("R produced a Str that is not valid UTF-8 (byte %lld of %zu)", (long long)bad, n);
     }
+    if (rc == MLC_WRITE_NOT_SYMBOL) {
+        free(err);
+        pl->open = 0;
+        MORLOC_ERROR("R produced a byte 0x%02X that is not a symbol of its alphabet (element %lld of %zu)",
+                     (unsigned)((const uint8_t*)src)[bad], (long long)bad, n);
+    }
     if (err != NULL) {
         pl->open = 0;
         morloc_error_take("", err);
@@ -3354,8 +3386,8 @@ static void r_place_leaf(r_place_t* pl, const char* src, size_t n, uint32_t flag
 }
 
 // The bytes of `x` when it is a leaf of `elem` held in its wire form: a
-// raw vector for a Str or a [U8], a double vector for a [Real]. Returns 0
-// otherwise.
+// raw vector for a Str, a [U8] or a list of an alphabet, a double vector
+// for a [Real]. Returns 0 otherwise.
 static int r_leaf_bytes(const Schema* elem, SEXP x, const char** src, size_t* n) {
     if (elem->type == MORLOC_STRING && TYPEOF(x) == RAWSXP) {
         *src = (const char*)RAW(x);
@@ -3364,7 +3396,7 @@ static int r_leaf_bytes(const Schema* elem, SEXP x, const char** src, size_t* n)
     }
     if (elem->type != MORLOC_ARRAY) return 0;
     const Schema* p = elem->parameters[0];
-    if (p->type == MORLOC_UINT8 && TYPEOF(x) == RAWSXP) {
+    if ((p->type == MORLOC_UINT8 || (p->type == MORLOC_ALPHABET && p->width == 1)) && TYPEOF(x) == RAWSXP) {
         *src = (const char*)RAW(x);
         *n = (size_t)XLENGTH(x);
         return 1;
@@ -4982,6 +5014,7 @@ static void _r_init_impl(DllInfo *info) {
         {"morloc_mlc_compare", (DL_FUNC) &morloc_mlc_compare, 3},
         {"morloc_mlc_load", (DL_FUNC) &morloc_mlc_load, 2},
         {"morloc_mlc_read", (DL_FUNC) &morloc_mlc_read, 2},
+        {"morloc_mlc_convert", (DL_FUNC) &morloc_mlc_convert, 4},
         {"morloc_mlc_conform", (DL_FUNC) &morloc_mlc_conform, 2},
         {NULL, NULL, 0}
     };

@@ -3,11 +3,11 @@ pub fn rt_len(s: &String) -> i64 {
 }
 
 // Throws when handed an empty list, so a @catch has something to catch.
-pub fn rt_nonempty(xs: &Vec<i64>) -> Vec<i64> {
+pub fn rt_nonempty(xs: &[i64]) -> Vec<i64> {
     if xs.is_empty() {
         rustmorloc::morloc_throw("rt_nonempty: empty");
     }
-    xs.clone()
+    xs.to_vec()
 }
 
 // A record of function values, so the frame holding the thunk also holds a

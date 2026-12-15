@@ -30,7 +30,7 @@
 compile_error!("morloc needs panic = \"unwind\" (model/runtime/panic.md PANIC-8)");
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::ffi::{c_char, c_void, CString};
+use std::ffi::{c_char, c_int, c_void, CString};
 pub use morloc_runtime_types::cschema::CSchema;
 use arrow_array::ffi::{from_ffi, to_ffi, FFI_ArrowArray, FFI_ArrowSchema};
 use arrow_array::{Array as _, RecordBatch, StructArray};
@@ -111,6 +111,7 @@ extern "C" {
     // RPC to the nexus) lives behind these symbols in libmorloc, so each Rust
     // shim below is a thin wrapper, mirroring the C++ pool's `_mlc_*` helpers.
     fn mlc_hash(data: *const c_void, schema: *const CSchema, errmsg: *mut *mut c_char) -> *mut c_char;
+    fn mlc_narrow_check(data: *const c_void, src: *const CSchema, dst: *const CSchema, errmsg: *mut *mut c_char) -> c_int;
     fn mlc_compare(a: *const c_void, b: *const c_void, schema: *const CSchema, errmsg: *mut *mut c_char) -> i32;
     fn mlc_save_json(data: *const c_void, schema: *const CSchema, level: i64, path: *const c_char, errmsg: *mut *mut c_char) -> i32;
     fn mlc_save_voidstar(data: *const c_void, schema: *const CSchema, level: i64, path: *const c_char, errmsg: *mut *mut c_char) -> i32;
@@ -4057,6 +4058,158 @@ pub unsafe fn hash<T: ToVoidstar>(value: &T, schema: &CSchema) -> String {
     cstr_take(h)
 }
 
+/// The runtime's check of @narrow over a value as its wire form: the error
+/// naming the first byte that is not a symbol (INTR-11), if there is one.
+unsafe fn narrow_msg<In: ToVoidstar>(value: &In, src: &CSchema, dst: &CSchema) -> Option<String> {
+    with_voidstar(value, src, |vs, cs, err| {
+        if mlc_narrow_check(vs, cs, dst, err) == 0 {
+            return None;
+        }
+        Some(if err.is_null() { "@narrow failed".to_string() } else { cstr_take(std::mem::replace(err, std::ptr::null_mut())) })
+    })
+}
+
+/// @widen of a value of any shape (INTR-10): read through its wire form.
+pub unsafe fn widen<Out: FromVoidstar, In: ToVoidstar>(value: &In, src: &CSchema, dst: &CSchema) -> Out {
+    with_voidstar(value, src, |vs, _, _| {
+        let schema: &Schema = CSchema::tree(dst);
+        let _recur = RecurScope::enter(schema);
+        <Out as FromVoidstar>::read(schema, vs as *const u8, MorlocSpace::SHM)
+    })
+}
+
+/// @narrow of a value of any shape (INTR-11): checked, then read through its
+/// wire form.
+pub unsafe fn narrow<Out: FromVoidstar, In: ToVoidstar, R>(
+    value: &In,
+    src: &CSchema,
+    dst: &CSchema,
+    ok: impl FnOnce(Out) -> R,
+    err: impl FnOnce(String) -> R,
+) -> R {
+    let read = with_voidstar(value, src, |vs, cs, e| {
+        if mlc_narrow_check(vs, cs, dst, e) != 0 {
+            return Err(if e.is_null() { "@narrow failed".to_string() } else { cstr_take(std::mem::replace(e, std::ptr::null_mut())) });
+        }
+        let schema: &Schema = CSchema::tree(dst);
+        let _recur = RecurScope::enter(schema);
+        Ok(<Out as FromVoidstar>::read(schema, vs as *const u8, MorlocSpace::SHM))
+    });
+    match read {
+        Ok(v) => ok(v),
+        Err(msg) => err(msg),
+    }
+}
+
+/// A type whose value is one byte, any symbol of its alphabet (SUM-8).
+///
+/// # Safety
+/// The type is one byte wide, align 1, and every value is a byte the wire
+/// form of its schema accepts.
+pub unsafe trait ByteSym: Copy {}
+unsafe impl ByteSym for u8 {}
+
+/// A run of bytes: a `Str`, or a list of a `ByteSym`.
+pub trait ByteSeq {
+    fn byte_run(&self) -> &[u8];
+    /// # Safety
+    /// Each byte is a value of the element type (for a `String`, the bytes
+    /// are UTF-8).
+    unsafe fn from_byte_run(v: Vec<u8>) -> Self;
+    fn into_byte_run(self) -> Vec<u8>;
+}
+
+impl ByteSeq for String {
+    fn byte_run(&self) -> &[u8] {
+        self.as_bytes()
+    }
+    unsafe fn from_byte_run(v: Vec<u8>) -> Self {
+        String::from_utf8_unchecked(v)
+    }
+    fn into_byte_run(self) -> Vec<u8> {
+        self.into_bytes()
+    }
+}
+
+impl<A: ByteSym> ByteSeq for Vec<A> {
+    fn byte_run(&self) -> &[u8] {
+        // SAFETY: ByteSym is one byte wide, align 1.
+        unsafe { std::slice::from_raw_parts(self.as_ptr() as *const u8, self.len()) }
+    }
+    unsafe fn from_byte_run(v: Vec<u8>) -> Self {
+        let mut v = std::mem::ManuallyDrop::new(v);
+        Vec::from_raw_parts(v.as_mut_ptr() as *mut A, v.len(), v.capacity())
+    }
+    fn into_byte_run(self) -> Vec<u8> {
+        let mut v = std::mem::ManuallyDrop::new(self);
+        // SAFETY: ByteSym is one byte wide, align 1, so the allocation's
+        // layout is that of a Vec<u8> of the same capacity.
+        unsafe { Vec::from_raw_parts(v.as_mut_ptr() as *mut u8, v.len(), v.capacity()) }
+    }
+}
+
+/// Whether every byte is a symbol of the alphabet a list schema holds; true
+/// for any other schema.
+unsafe fn byte_run_fits(bs: &[u8], dst: &CSchema) -> bool {
+    let d: &Schema = CSchema::tree(dst);
+    let elem = if d.serial_type == SerialType::Array { d.parameters.first() } else { None };
+    match elem.filter(|e| e.serial_type == SerialType::Alphabet) {
+        Some(e) => {
+            let mut ok = [false; 256];
+            for b in e.alphabet_symbols() {
+                ok[usize::from(b)] = true;
+            }
+            bs.iter().fold(true, |a, b| a & ok[usize::from(*b)])
+        }
+        None => true,
+    }
+}
+
+/// @widen between runs of bytes (INTR-10) of a value still in use: one copy.
+pub unsafe fn widen_bytes<Out: ByteSeq, In: ByteSeq>(value: &In) -> Out {
+    Out::from_byte_run(value.byte_run().to_vec())
+}
+
+/// @widen between runs of bytes of a value handed over: its buffer becomes
+/// the result's.
+pub unsafe fn widen_bytes_owned<Out: ByteSeq, In: ByteSeq>(value: In) -> Out {
+    Out::from_byte_run(value.into_byte_run())
+}
+
+/// @narrow between runs of bytes (INTR-11) of a value still in use: one check
+/// pass, then one copy.
+pub unsafe fn narrow_bytes<Out: ByteSeq, In: ByteSeq + ToVoidstar, R>(
+    value: &In,
+    src: &CSchema,
+    dst: &CSchema,
+    ok: impl FnOnce(Out) -> R,
+    err: impl FnOnce(String) -> R,
+) -> R {
+    if !byte_run_fits(value.byte_run(), dst) {
+        if let Some(msg) = narrow_msg(value, src, dst) {
+            return err(msg);
+        }
+    }
+    ok(widen_bytes(value))
+}
+
+/// @narrow between runs of bytes of a value handed over: one check pass, and
+/// its buffer becomes the result's.
+pub unsafe fn narrow_bytes_owned<Out: ByteSeq, In: ByteSeq + ToVoidstar, R>(
+    value: In,
+    src: &CSchema,
+    dst: &CSchema,
+    ok: impl FnOnce(Out) -> R,
+    err: impl FnOnce(String) -> R,
+) -> R {
+    if !byte_run_fits(value.byte_run(), dst) {
+        if let Some(msg) = narrow_msg(&value, src, dst) {
+            return err(msg);
+        }
+    }
+    ok(widen_bytes_owned(value))
+}
+
 /// @eq / @le: -1, 0 or 1 as `a` orders before, with or after `b`.
 pub unsafe fn compare<T: ToVoidstar>(a: &T, b: &T, schema: &CSchema) -> i32 {
     with_voidstar(a, schema, |va, cs, _| with_voidstar(b, schema, |vb, _, err| mlc_compare(va, vb, cs, err)))
@@ -4581,7 +4734,7 @@ pub struct Give<'a, T>(pub &'a mut Option<T>);
 /// RUST-5: the conversion a sourced function's parameter type selects.
 #[diagnostic::on_unimplemented(
     message = "RUST-5: a sourced Rust function cannot take `{Self}` for this argument",
-    note = "write the parameter as T or &T, &str for Str, or &[A] for a list; never &mut or a generic"
+    note = "write the parameter as T or &T, &str for Str, or Vec<A> or &[A] for a list (never &Vec<A>); never &mut or a generic"
 )]
 pub trait FromArg<S>: Sized {
     fn from_arg(s: S) -> Self;
@@ -4647,6 +4800,57 @@ impl<'a, A> FromArg<Give<'a, Vec<A>>> for &'a [A] {
     fn from_arg(s: Give<'a, Vec<A>>) -> Self {
         <&Vec<A> as FromArg<Give<'a, Vec<A>>>>::from_arg(s).as_slice()
     }
+}
+
+/// RUST-5: a list argument the caller still needs, lent as a slice.
+pub struct LendList<'a, A>(pub &'a [A]);
+/// RUST-5: a list argument the caller is done with.
+pub struct GiveList<'a, A>(pub &'a mut Option<Vec<A>>);
+
+impl<'a, A> FromArg<LendList<'a, A>> for &'a [A] {
+    #[inline(always)]
+    fn from_arg(s: LendList<'a, A>) -> Self {
+        s.0
+    }
+}
+
+impl<'a, A: Clone> FromArg<LendList<'a, A>> for Vec<A> {
+    #[inline(always)]
+    fn from_arg(s: LendList<'a, A>) -> Self {
+        s.0.to_vec()
+    }
+}
+
+impl<'a, A> FromArg<GiveList<'a, A>> for Vec<A> {
+    #[inline(always)]
+    fn from_arg(s: GiveList<'a, A>) -> Self {
+        match s.0.take() {
+            Some(v) => v,
+            None => morloc_infra_abort("RUST-5: an argument was given twice"),
+        }
+    }
+}
+
+impl<'a, A> FromArg<GiveList<'a, A>> for &'a [A] {
+    #[inline(always)]
+    fn from_arg(s: GiveList<'a, A>) -> Self {
+        match s.0.as_ref() {
+            Some(v) => v.as_slice(),
+            None => morloc_infra_abort("RUST-5: an argument was given twice"),
+        }
+    }
+}
+
+/// RUST-5
+#[inline(always)]
+pub fn lend_list<'a, A, P: FromArg<LendList<'a, A>>>(x: &'a [A]) -> P {
+    P::from_arg(LendList(x))
+}
+
+/// RUST-5
+#[inline(always)]
+pub fn give_list<'a, A, P: FromArg<GiveList<'a, A>>>(x: &'a mut Option<Vec<A>>) -> P {
+    P::from_arg(GiveList(x))
 }
 
 /// RUST-5

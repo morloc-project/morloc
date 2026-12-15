@@ -1,0 +1,13 @@
+[package]
+name = "symbol-scan"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+morloc-runtime-types = { path = "../../../../runtime/morloc-runtime-types" }
+
+[profile.release]
+opt-level = 3
+
+[workspace]

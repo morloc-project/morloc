@@ -34,6 +34,7 @@ module Morloc.CodeGenerator.Pools.CAbi.Members.Cpp
 import qualified Morloc.Env as Env
 import Morloc.Data.Zip (indexed, mapIndexedM, zipExact, zipSame, zipWithSame)
 import Data.Foldable (toList)
+import qualified Data.List as DL
 import Control.Monad.Identity (Identity, runIdentity)
 import qualified Control.Monad.State as CMS
 import qualified Morloc.CodeGenerator.Pools.CAbi.Members.CppPrinter as CP
@@ -151,6 +152,14 @@ cppLentIfArm :: MDoc -> Maybe NativeExpr -> PoolDocs -> [MDoc]
 cppLentIfArm v armE d
   | maybe False isNativeThrow armE = poolPriorLines d <> [poolExpr d <> ";"]
   | otherwise = poolPriorLines d <> [v <> ".emplace(" <> poolExpr d <> ");"]
+
+-- | The Ok and Err callbacks of a Try ('lcTryArms').
+cppTryArms :: Maybe MDoc -> (MDoc -> MDoc) -> (MDoc -> MDoc) -> (MDoc, MDoc)
+cppTryArms okT okWrap errWrap =
+  ( "[](" <> maybe "auto&&" (<> "&&") okT <+> "mlcTryV) { return"
+      <+> okWrap "std::forward<decltype(mlcTryV)>(mlcTryV)" <> "; }"
+  , "[](std::string&& mlcTryM) { return" <+> errWrap "std::move(mlcTryM)" <> "; }"
+  )
 
 -- | A conditional's value or an arm's, wrapped in std::move where @owned@
 -- unless the result is Unit.
@@ -287,7 +296,7 @@ renderTemplatedType name argDocs
 
 -- | The C++ ownership caps given the pool's types (OWN-5, CPP-6).
 cppCapsOf :: CppTypeScope -> OwnCaps
-cppCapsOf sc = OwnCaps {ocCheap = cppCheapType sc, ocTagAfterTake = True, ocLends = const True, ocSharedTakes = True, ocTakesElems = True, ocGivesToSources = True}
+cppCapsOf sc = OwnCaps {ocCheap = cppCheapType sc, ocTagAfterTake = True, ocFieldsAfterTake = \_ _ _ -> True, ocLends = const True, ocSharedTakes = True, ocTakesElems = True, ocGivesToSources = True}
 
 chooseCallSemantics :: TypeM -> CallSemantics
 chooseCallSemantics Passthrough = ConstPtr -- const uint8_t* packet
@@ -1562,14 +1571,17 @@ cppLowerConfig sc (ClosureGen reifyThunks stageTable papplyHeads) =
         let arm = CP.armName ty n
         in ty <> "{mlc::make_arm<" <> arm <> ">"
              <> parens (arm <> encloseSep "{" "}" ", " xs) <> "}"
-    , lcEnumLit = \ty _ n _ -> ty <> "::" <> pretty n
+    , lcEnumLit = \ty arms n i -> case arms of
+        EnumSymbols _ -> "::std::uint8_t{" <> pretty i <> "}"
+        EnumTags _ -> ty <> "::" <> pretty n
     , lcNoArmMatched = Nothing
     , lcVariantTagTest = \_ _ tag subj ->
         parens (parens subj <> ".v.index() ==" <+> pretty tag)
     , lcCtorField = \_ _ _ tag i subj ->
         "mlc::arm(std::get<" <> pretty tag <> ">" <> parens (parens subj <> ".v") <> ")->f" <> pretty i
-    , lcEnumTagTest = \ty _ n _ subj ->
-        parens (subj <+> "==" <+> ty <> "::" <> pretty n)
+    , lcEnumTagTest = \ty arms n i subj -> case arms of
+        EnumSymbols _ -> parens (subj <+> "==" <+> "::std::uint8_t{" <> pretty i <> "}")
+        EnumTags _ -> parens (subj <+> "==" <+> ty <> "::" <> pretty n)
     , lcEnumWireByte = \_ _ subj -> "static_cast<uint8_t>" <> parens subj
     , lcListLenTest = \subj n -> parens (parens subj <> ".size() ==" <+> pretty n)
     -- OWN-5: an element of a list read for the last time is moved out
@@ -1908,12 +1920,9 @@ PROPAGATE_ERROR(errmsg)|]
     -- 'std::move' so the untyped fallback ('auto&&', a forwarding
     -- reference) stays correct on its own terms.
     , lcMakeTry = \inline thunk okT okWrap errWrap ->
-        "_mlc_try" <> tupled
-          [ tryThunk inline thunk
-          , "[](" <> maybe "auto&&" (<> "&&") okT <+> "mlcTryV) { return"
-              <+> okWrap "std::forward<decltype(mlcTryV)>(mlcTryV)" <> "; }"
-          , "[](std::string&& mlcTryM) { return" <+> errWrap "std::move(mlcTryM)" <> "; }"
-          ]
+        let (okArm, errArm) = cppTryArms okT okWrap errWrap
+         in "_mlc_try" <> tupled [tryThunk inline thunk, okArm, errArm]
+    , lcTryArms = cppTryArms
     , lcSerialize = serialize
     , lcDeserialize = \t v s -> do
         typestr <- cppTypeOf t
@@ -2188,7 +2197,7 @@ PROPAGATE_ERROR(errmsg)|]
       ds <- mapM (rawDoc . snd) rs
       return $ "std::tuple" <> encloseSep "<" ">" "," ds
     rawDoc (SerialPack _ (_, s)) = rawDoc s
-    rawDoc (SerialList _ v d e) = do
+    rawDoc (SerialList _ _ v d e) = do
       inner <- rawDoc e
       cppTypeOf (AppF (VarF v) (maybe [] (pure . KiA) d ++ [TyA (rendered inner)]))
     rawDoc (SerialTuple _ v es) = do
@@ -3197,8 +3206,12 @@ generateCppEnums :: [SerialManifold] -> CppTranslator [MDoc]
 generateCppEnums es = do
   -- Keyed by the concrete name, which is what the declaration is called.
   let byName = Map.fromListWith Set.union [(cvText, Set.singleton (gv, ns)) | (FV gv (CV cvText), ns) <- collectCppEnums es]
-  concat <$> mapM merged (Map.toList byName)
+  clash <- alphabetNamespaceClash [nativeTypeName cvText | (cvText, occs) <- Map.toList byName, any (isSymbols . snd) (Set.toList occs)]
+  decls <- concat <$> mapM merged (Map.toList byName)
+  return (if clash then [] else decls)
   where
+    isSymbols (EnumSymbols _) = True
+    isSymbols _ = False
     merged (cvText, occs) = do
       let gvs = nubOrd [gv | (gv, _) <- Set.toList occs]
       unmapped <- filterM (\gv -> not <$> variantIsUserMapped gv cvText) gvs
@@ -3213,6 +3226,21 @@ generateCppEnums es = do
         _ -> failWith $ "the `data` types " <> MT.intercalate ", " (map unTVar gvs) <> " share the C++ name " <> cvText
     failWith :: Text -> CppTranslator [MDoc]
     failWith msg = CMS.modify (\s -> s {translatorErrors = msg : translatorErrors s}) >> return []
+
+-- | GEN-15: alphabets declared in one scope whose constant namespaces would
+-- be one name. Records an error naming them; True if there is one.
+alphabetNamespaceClash :: [Text] -> CppTranslator Bool
+alphabetNamespaceClash names = do
+  let byNs = Map.fromListWith (<>) [(CP.alphabetNamespace n, [n]) | n <- nubOrd names]
+      clashes = [ns | ns@(_ : _ : _) <- Map.elems byNs]
+  mapM_ (\ns -> CMS.modify (\s -> s {translatorErrors = clashMsg ns : translatorErrors s})) clashes
+  return (not (null clashes))
+  where
+    clashMsg ns =
+      "the alphabets " <> MT.intercalate ", " (DL.sort ns)
+        <> " would share the C++ namespace " <> CP.alphabetNamespace (headOr ns) <> " of their symbol constants (GEN-15)"
+    headOr (n : _) = n
+    headOr [] = ""
 
 -- | Every occurrence of a payload-bearing @data@ type in this pool, with
 -- the arguments it was applied to. Occurrences are not merged here: which
@@ -3543,6 +3571,9 @@ planPublicTypes es = do
       depRoots <- CMS.gets translatorDepNamespaces
       let leaf gv = pretty (maybe (unTVar gv) typeHomeName (Map.lookup gv homes))
           enums = [CP.printCppEnumDecl (leaf gv) ns | gv <- gvs, Just ns <- [Map.lookup gv enumCands]]
+      let alphabetLeaves = [render (leaf gv) | gv <- gvs, Just (EnumSymbols _) <- [Map.lookup gv enumCands]]
+          hasAlphabet = not (null alphabetLeaves)
+      _ <- alphabetNamespaceClash alphabetLeaves
       ddefs <- (<> exDatas) <$> CMS.gets translatorDataDefs
       let variantOf gv = case Map.lookup gv varCands of
             Just arms -> Just ([], arms)
@@ -3606,6 +3637,8 @@ planPublicTypes es = do
                 -- available (STATE-8).
                 <> (if null handleGvs then [] else ["#if __has_include(<mlc_rec.hpp>)", "#include <mlc_rec.hpp>", "#endif"])
                 <> ["#include" <+> dquotes (pretty (cppHeaderPath p)) | p <- deps]
+                -- An alphabet is a uint8_t (GEN-15).
+                <> (if hasAlphabet then ["#include <cstddef>", "#include <cstdint>"] else [])
                 <> ["namespace mlc::types::" <> pretty (T.intercalate "::" path) <+> "{"]
                 <> [pretty (rootQualify (Set.fromList ["std", "mlc"] <> Map.keysSet depRoots) (render (vsep decls)))]
                 <> ["}", ""]

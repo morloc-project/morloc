@@ -607,6 +607,7 @@ mod tests {
             MLC_WRITE_WOULD_BLOCK = t::MLC_WRITE_WOULD_BLOCK,
             MLC_PLACE_VALID_TEXT = t::MLC_PLACE_VALID_TEXT,
             MLC_WRITE_NOT_TEXT = t::MLC_WRITE_NOT_TEXT,
+            MLC_WRITE_NOT_SYMBOL = t::MLC_WRITE_NOT_SYMBOL,
         ]
     }
 
@@ -671,6 +672,8 @@ mod tests {
                 Cond => MORLOC_X_COND,
                 Chain => MORLOC_X_CHAIN,
                 Lets => MORLOC_X_LETS,
+                Widen => MORLOC_X_WIDEN,
+                Narrow => MORLOC_X_NARROW,
             ]),
             enum_twin!(MorlocAppExpressionType, "morloc_app_expression_type", [
                 Pattern => APPLY_PATTERN,

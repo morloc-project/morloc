@@ -1,0 +1,6 @@
+"CTAATGT"
+"yyxy"
+true
+3
+7
+would share the C++ namespace dna

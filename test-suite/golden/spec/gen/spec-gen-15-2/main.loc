@@ -1,0 +1,24 @@
+-- Spec GEN-15: every C++ alphabet is uint8_t, with its symbols as
+-- constants in a namespace named for it in lower case beside first_bad, the
+-- position of the first byte that is not a symbol; a keyword takes a
+-- trailing underscore, and two alphabets on one namespace are refused.
+module main (complement, flip, sameType, firstBad)
+
+import root-cpp
+
+source Cpp from "lib.hpp" ("complement_dna" as complement, "flip_new" as flip, "same_type" as sameType, "first_bad_dna" as firstBad)
+
+data Dna = A 'A' | C 'C' | G 'G' | T 'T'
+data New = X 'x' | Y 'y'
+
+--' Complement a sequence through the symbol constants
+complement :: [Dna] -> [Dna]
+
+--' Swap the two symbols of an alphabet named by a C++ keyword
+flip :: [New] -> [New]
+
+--' True if both alphabets are the C++ type uint8_t
+sameType :: Int -> Bool
+
+--' Where the first byte that is not a DNA symbol is
+firstBad :: Str -> Int

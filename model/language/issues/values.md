@@ -66,13 +66,6 @@ on 0.109.0 unless marked.
   C++ mapping" (library/Morloc/CodeGenerator/Pools/CAbi/Members/Cpp.hs,
   leakError), though nothing is recursive. Repro:
   /tmp/claude-1000/-work/b22ec8aa-199c-401c-8f03-0b140cbccdb1/scratchpad/n96/.
-- **A native form for an applied type is not passed to the decoder.**
-  [reproduced, 2026-10-28] Violates NATIVE-1. A schema hint is taken from
-  the head's general mapping, so a form declared for an applied type
-  (`type L => (T X) = "..." X` beside `type L => (T a) = "..." a`) never
-  reaches the decoder. Seen with Python `List U8 = "bytes"`, now refused by
-  NATIVE-7; R's `List U8 = "raw"` works only because rmorloc routes every
-  U8 array to raw.
 - **Table column sum fails in Python.** [reproduced] Violates WIRE-1.
   Census table built with `addCol`; `summarize t = fold (+) 0 (getCol "pop"
   t)` fails for CSV, Parquet, inline JSON and stdin input: "Expected int for

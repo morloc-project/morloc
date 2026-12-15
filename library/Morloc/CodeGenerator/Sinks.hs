@@ -39,7 +39,8 @@ data Sink
   -- (OWN-5), and a parameter a native manifold takes by value (OWN-7)
   | SGive
   -- ^ gives it to a callee that may take it: a whole argument of a sourced
-  -- call that is not an operator, or of a closure call (CPP-1, RUST-5)
+  -- call that is not an operator, or of a closure call (CPP-1, RUST-5), or
+  -- the value @widen or @narrow converts
   | SCapture
   -- ^ captures it into a closure (OWN-3)
   deriving (Eq, Show)
@@ -112,6 +113,7 @@ mapReadsAt caps onRead onBuild = go
       CoerceN c t x -> CoerceN c t (go SKeep x)
       IfNC t cm c a b -> IfNC t cm (go SRead c) (go SKeep a) (go SKeep b)
       IntrinsicN t IntrGatherPutNative sl [h, v] -> IntrinsicN t IntrGatherPutNative sl [go SRead h, go SKeep v]
+      IntrinsicN t intr sl [x] | intr `elem` [IntrWiden, IntrNarrow] -> IntrinsicN t intr sl [go SGive x]
       IntrinsicN t intr sl xs -> IntrinsicN t intr sl (map (go SRead) xs)
       MapOptionalN t w src x -> MapOptionalN t w src (go SRead x)
       WireToNativeN t a intr w xs -> WireToNativeN t a intr w (map (go SRead) xs)

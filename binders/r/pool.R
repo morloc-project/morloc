@@ -129,6 +129,7 @@ morloc_mlc_load                      <- function(...){ .Call("morloc_mlc_load", 
 morloc_mlc_hash                      <- function(...){ .Call("morloc_mlc_hash",                      ...) }
 morloc_mlc_compare                   <- function(...){ .Call("morloc_mlc_compare",                   ...) }
 morloc_mlc_read                      <- function(...){ .Call("morloc_mlc_read",                      ...) }
+morloc_mlc_convert                   <- function(...){ .Call("morloc_mlc_convert",                   ...) }
 morloc_mlc_conform                   <- function(...){ .Call("morloc_mlc_conform",                   ...) }
 morloc_mlc_unpack                    <- function(schema, packet){
   packet <- as.raw(packet)
@@ -219,7 +220,7 @@ mlc_fold <- function(schema, init, step, combine, f) {
   side <- NULL
   while (length(b <- morloc_mlc_side_next(t[[2L]])) == 1L) {
     if (is.null(side)) side <- list(mlc_fold_copy(init))
-    side[[1L]] <- mlc_fork_checked(morloc_mlc_fork_generation(), step(side[[1L]], b[[1L]]))
+    side[1L] <- list(mlc_fork_checked(morloc_mlc_fork_generation(), step(side[[1L]], b[[1L]])))
   }
   values <- c(values, side)
   if (length(values) == 0L) mlc_fold_copy(init) else Reduce(function(a, b) mlc_fork_checked(morloc_mlc_fork_generation(), combine(a, b)), values)

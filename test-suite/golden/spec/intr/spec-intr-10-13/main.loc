@@ -1,0 +1,113 @@
+-- A value converts to a type of the same layout that holds every value it
+-- may hold (INTR-10), in each language and in the nexus, at each shape.
+
+module main
+  ( seqCpp
+  , symCpp
+  , textCpp
+  , bytesCpp
+  , nestCpp
+  , seqPy
+  , symPy
+  , textPy
+  , bytesPy
+  , nestPy
+  , seqR
+  , symR
+  , textR
+  , bytesR
+  , nestR
+  , seqRust
+  , symRust
+  , textRust
+  , bytesRust
+  , nestRust
+  , seqNexus
+  , symNexus
+  , textNexus
+  , bytesNexus
+  , nestNexus
+  )
+
+import root-py
+import root-r
+import root-cpp
+import root-rust
+
+data Dna = A 'A' | C 'C' | G 'G' | T 'T'
+data DnaN = ..Dna | N 'N'
+
+seqCpp :: [Dna] -> [DnaN]
+seqCpp xs = idcpp (@widen (idcpp xs))
+
+symCpp :: Dna -> DnaN
+symCpp x = idcpp (@widen (idcpp x))
+
+textCpp :: [Dna] -> Str
+textCpp xs = idcpp (@widen (idcpp xs))
+
+bytesCpp :: [Dna] -> [U8]
+bytesCpp xs = idcpp (@widen (idcpp xs))
+
+nestCpp :: (Int, [[Dna]], ?Dna) -> (Int, [[DnaN]], ?DnaN)
+nestCpp x = idcpp (@widen (idcpp x))
+
+seqPy :: [Dna] -> [DnaN]
+seqPy xs = idpy (@widen (idpy xs))
+
+symPy :: Dna -> DnaN
+symPy x = idpy (@widen (idpy x))
+
+textPy :: [Dna] -> Str
+textPy xs = idpy (@widen (idpy xs))
+
+bytesPy :: [Dna] -> [U8]
+bytesPy xs = idpy (@widen (idpy xs))
+
+nestPy :: (Int, [[Dna]], ?Dna) -> (Int, [[DnaN]], ?DnaN)
+nestPy x = idpy (@widen (idpy x))
+
+seqR :: [Dna] -> [DnaN]
+seqR xs = idr (@widen (idr xs))
+
+symR :: Dna -> DnaN
+symR x = idr (@widen (idr x))
+
+textR :: [Dna] -> Str
+textR xs = idr (@widen (idr xs))
+
+bytesR :: [Dna] -> [U8]
+bytesR xs = idr (@widen (idr xs))
+
+nestR :: (Int, [[Dna]], ?Dna) -> (Int, [[DnaN]], ?DnaN)
+nestR x = idr (@widen (idr x))
+
+seqRust :: [Dna] -> [DnaN]
+seqRust xs = idrust (@widen (idrust xs))
+
+symRust :: Dna -> DnaN
+symRust x = idrust (@widen (idrust x))
+
+textRust :: [Dna] -> Str
+textRust xs = idrust (@widen (idrust xs))
+
+bytesRust :: [Dna] -> [U8]
+bytesRust xs = idrust (@widen (idrust xs))
+
+nestRust :: (Int, [[Dna]], ?Dna) -> (Int, [[DnaN]], ?DnaN)
+nestRust x = idrust (@widen (idrust x))
+
+seqNexus :: [Dna] -> [DnaN]
+seqNexus xs = @widen xs
+
+symNexus :: Dna -> DnaN
+symNexus x = @widen x
+
+textNexus :: [Dna] -> Str
+textNexus xs = @widen xs
+
+bytesNexus :: [Dna] -> [U8]
+bytesNexus xs = @widen xs
+
+nestNexus :: (Int, [[Dna]], ?Dna) -> (Int, [[DnaN]], ?DnaN)
+nestNexus x = @widen x

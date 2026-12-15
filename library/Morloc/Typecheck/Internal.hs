@@ -115,6 +115,7 @@ module Morloc.Typecheck.Internal
   , normaliseSet
 
     -- * nat label helpers
+  , collectExistVars
   , collectNatVarNames
   , collectStrVarNames
   , collectRecVarNames

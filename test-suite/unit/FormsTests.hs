@@ -341,7 +341,7 @@ callCases =
               , (TV "H", ([], [(Key "k", ty)]))
               , (TV "Node", ([TV "a"], [(Key "val", paramA), (Key "next", OptionalF (RecF nodeV [TyA paramA]))]))
               ]
-        , cgCaps = OwnCaps {ocCheap = const False, ocTagAfterTake = True, ocLends = const True, ocSharedTakes = True, ocTakesElems = True, ocGivesToSources = True}
+        , cgCaps = OwnCaps {ocCheap = const False, ocTagAfterTake = True, ocFieldsAfterTake = \_ _ _ -> True, ocLends = const True, ocSharedTakes = True, ocTakesElems = True, ocGivesToSources = True}
         }
     -- record Node a = Node {val :: a, next :: ?(Node a)}
     nodeV = FV (TV "Node") (CV "struct")

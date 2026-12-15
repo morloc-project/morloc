@@ -29,6 +29,7 @@ import qualified Morloc.Data.Map as Map
 import qualified Data.Set as Set
 import qualified Morloc.Frontend.Instances as FI
 import Morloc.Frontend.Namespace
+import qualified Morloc.Frontend.Convert as Conv
 import Morloc.Frontend.Rename (displayName)
 import Morloc.Frontend.PatternCheck (missingKeyError, receiverShape, rowFields, tupleWidthError)
 import qualified Morloc.Monad as MM
@@ -1256,6 +1257,14 @@ resolveCtors strict site g0 e0
       PendingTag j heads t n
         | subjectKnown scope g t -> checkTagOf j g heads t n >> return (g, e, open)
         | otherwise -> return (g, e, p : open)
+      PendingConvert j intr ta tb
+        | null (collectExistVars (apply g ta)) && null (collectExistVars (apply g tb)) ->
+            case Conv.convDirOf intr of
+              Nothing -> MM.throwCompilerBugAt j "a pending conversion that is not @widen or @narrow"
+              Just dir -> case Conv.convertMismatch scope dir (apply g ta) (apply g tb) of
+                Nothing -> return (g, e, open)
+                Just why -> MM.throwSourcedError j $ "@" <> pretty (intrinsicName intr) <> ":" <+> why
+        | otherwise -> return (g, e, p : open)
       PendingField j t n idx b
         | subjectKnown scope g t -> do
             fs <- checkCtorBelongs j g t n
@@ -1292,6 +1301,10 @@ resolveCtors strict site g0 e0
             <> ": give the type, e.g." <+> parens (pretty v <+> "::" <+> exampleType scope cands)
       PendingTag j _ _ n -> unknownSubject j n
       PendingField j _ n _ _ -> unknownSubject j n
+      PendingConvert j intr _ _ ->
+        MM.throwSourcedError j $
+          "The type" <+> "@" <> pretty (intrinsicName intr) <+> "converts to is not known: give it a type, e.g."
+            <+> parens ("@" <> pretty (intrinsicName intr) <+> "x :: T")
     unknownSubject :: Int -> Text -> MorlocMonad a
     unknownSubject j n =
       MM.throwSourcedError j $
@@ -1931,6 +1944,16 @@ synthE _ g (IntrinsicS IntrMap (funcE : listE : mapUse)) = do
           g7 = g6 {gammaWanteds = [w {wIntrinsic = True} | w <- take added (gammaWanteds g6)] <> drop added (gammaWanteds g6)}
       return (g7, apply g7 resultT, IntrinsicS IntrMap [funcE', listE', use'])
     _ -> return (g5, apply g5 resultT, IntrinsicS IntrMap [funcE', listE'])
+-- IntrWiden / IntrNarrow: the target is fixed by the context, and the pair
+-- is checked once both are known (INTR-10, INTR-11).
+synthE i g (IntrinsicS intr [xE])
+  | Just dir <- Conv.convDirOf intr = do
+      (g1, ta, xE') <- synthG g xE
+      let (g2, tb) = newvar "convert_" g1
+          resultT = case dir of
+            Conv.Widen -> tb
+            Conv.Narrow -> BT.tryU BT.strU tb
+      return (g2 {gammaPendingCtors = PendingConvert i intr ta tb : gammaPendingCtors g2}, resultT, IntrinsicS intr [xE'])
 -- IntrEq / IntrLe: two values of one type, compared on the wire (INTR-7).
 synthE _ g (IntrinsicS intr [aE, bE])
   | intr `elem` [IntrEq, IntrLe] = do
@@ -2263,6 +2286,8 @@ intrinsicType IntrSchema = Just (BT.strU)
 intrinsicType IntrTypeof = Just (BT.strU)
 intrinsicType IntrShow = Just (BT.strU)
 intrinsicType IntrRead = Nothing
+intrinsicType IntrWiden = Nothing
+intrinsicType IntrNarrow = Nothing
 intrinsicType IntrDatafile = Just (BT.strU)
 intrinsicType IntrUnpack = Nothing
 intrinsicType IntrOpen = Nothing

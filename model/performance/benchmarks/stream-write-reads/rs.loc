@@ -1,0 +1,57 @@
+--' Rust @write of batches of reads, as [Dna] and as [U8]
+module main (writeDna, writeU8, genDna, genU8)
+
+import root-rust
+
+source Rust from "b.rs" ("make_batch" as dnaBatch, "make_bytes" as u8Batch, "total" as totalDna, "total" as totalU8)
+
+data Dna = A 'A' | C 'C' | G 'G' | T 'T'
+
+dnaBatch :: I64 -> I64 -> I64 -> [[Dna]]
+u8Batch :: I64 -> I64 -> I64 -> [[U8]]
+totalDna :: [[Dna]] -> I64
+totalU8 :: [[U8]] -> I64
+
+loopDna :: I64 -> I64 -> I64 -> OStream [Dna] -> <IO> ()
+loopDna b n len o = do
+  ? b == 0 = do
+      ()
+  : do
+    @write 0 o (dnaBatch n len b)
+    loopDna (b - 1) n len o
+
+loopU8 :: I64 -> I64 -> I64 -> OStream [U8] -> <IO> ()
+loopU8 b n len o = do
+  ? b == 0 = do
+      ()
+  : do
+    @write 0 o (u8Batch n len b)
+    loopU8 (b - 1) n len o
+
+--' Write b batches of n reads of len symbols as [Dna]
+writeDna :: I64 -> I64 -> I64 -> Str -> <IO> ()
+writeDna b n len path = do
+  Ok o <- @open path :: <IO> (Try Str (OStream [Dna]))
+  loopDna b n len o
+  @close o
+
+--' Write b batches of n reads of len bytes as [U8]
+writeU8 :: I64 -> I64 -> I64 -> Str -> <IO> ()
+writeU8 b n len path = do
+  Ok o <- @open path :: <IO> (Try Str (OStream [U8]))
+  loopU8 b n len o
+  @close o
+
+--' Make the [Dna] batches and count their symbols
+genDna :: I64 -> I64 -> I64 -> I64
+genDna b n len = sumDna b n len 0
+
+--' Make the [U8] batches and count their bytes
+genU8 :: I64 -> I64 -> I64 -> I64
+genU8 b n len = sumU8 b n len 0
+
+sumDna :: I64 -> I64 -> I64 -> I64 -> I64
+sumDna b n len acc = ? b == 0 = acc : sumDna (b - 1) n len (acc + totalDna (dnaBatch n len b))
+
+sumU8 :: I64 -> I64 -> I64 -> I64 -> I64
+sumU8 b n len acc = ? b == 0 = acc : sumU8 (b - 1) n len (acc + totalU8 (u8Batch n len b))

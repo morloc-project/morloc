@@ -4522,6 +4522,47 @@ static PyObject* pybinding__mlc_unpack(PyObject* self, PyObject* args) {
     return result;
 }
 
+// @widen / @narrow: a value read as a type of the same layout (INTR-10,
+// INTR-11); a narrowing first checks each byte that lands in an alphabet.
+static PyObject* pybinding__mlc_convert(PyObject* self, PyObject* args) { MAYFAIL
+    PyObject* obj;
+    Schema* src = NULL;
+    Schema* dst = NULL;
+    int check = 0;
+    void* voidstar = NULL;
+
+    PARSE_ARGS_OR_ABORT(args, "OO&O&i", &obj, py_schema_arg, &src, py_schema_arg, &dst, &check);
+
+    voidstar = to_voidstar(src, obj);
+    PyTRACE(voidstar == NULL)
+
+    if (check) {
+        char* check_err = NULL;
+        mlc_narrow_check(voidstar, src, dst, &check_err);
+        if (check_err != NULL) {
+            PyErr_SetString(PyMorlocException != NULL ? PyMorlocException : PyExc_RuntimeError, check_err);
+            free(check_err);
+            goto error;
+        }
+    }
+
+    {
+        PyObject* out = from_voidstar_owned(dst, voidstar);
+        char* shfree_errmsg = NULL;
+        shfree(voidstar, &shfree_errmsg);
+        free(shfree_errmsg);
+        return out;
+    }
+
+error:
+    if (voidstar) {
+        char* shfree_errmsg = NULL;
+        shfree(voidstar, &shfree_errmsg);
+        free(shfree_errmsg);
+    }
+    return NULL;
+}
+
 static PyObject* pybinding__mlc_read(PyObject* self, PyObject* args) { MAYFAIL
     const char* json_str;
     Schema* schema = NULL;
@@ -6207,6 +6248,7 @@ static PyMethodDef Methods[] = {
     {"make_pipe_closed_packet", pybinding__make_pipe_closed_packet, METH_VARARGS, "Create a fail packet for a closed downstream pipe"},
     {"remote_call", pybinding__remote_call, METH_VARARGS, "Make a call to a remote cluster"},
     {"mlc_hash", pybinding__mlc_hash, METH_VARARGS, "Hash a value using xxhash"},
+    {"mlc_convert", pybinding__mlc_convert, METH_VARARGS, "Read a value as a type of the same layout"},
     {"mlc_compare", pybinding__mlc_compare, METH_VARARGS, "Order two values of one schema"},
     {"mlc_save_voidstar", pybinding__mlc_save_voidstar, METH_VARARGS, "Save a value to file in flat voidstar binary format"},
     {"mlc_save_json", pybinding__mlc_save_json, METH_VARARGS, "Save a value to file in JSON format"},

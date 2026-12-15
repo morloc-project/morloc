@@ -1,0 +1,35 @@
+# symbol-scan 2026-12-15 22:00 load=0.96 load_max=0.96 morloc=0.117.0 commit=164b026c9+dirty cpu=AMD Ryzen 5 7535U with Radeon Graphics cores=12
+item	param	value	unit	note
+ENC-16	ascii.l1.scan	0.01662	ns	per byte
+ENC-16	ascii.l1.bytewise	0.38119	ns	per byte
+ENC-16	l1.memcpy	0.01181	ns	per byte
+ENC-16	ascii.l2.scan	0.01632	ns	per byte
+ENC-16	ascii.l2.bytewise	0.38108	ns	per byte
+ENC-16	l2.memcpy	0.0158	ns	per byte
+ENC-16	ascii.dram.scan	0.04689	ns	per byte
+ENC-16	ascii.dram.bytewise	0.38428	ns	per byte
+ENC-16	dram.memcpy	0.08719	ns	per byte
+ENC-16	ascii.reads20.scan	0.18585	ns	per byte
+ENC-16	ascii.reads20.bytewise	0.39492	ns	per byte
+ENC-16	ascii.reads150.scan	0.0338	ns	per byte
+ENC-16	ascii.reads150.bytewise	0.41175	ns	per byte
+ENC-16	ascii.reads1000.scan	0.01984	ns	per byte
+ENC-16	ascii.reads1000.bytewise	0.38474	ns	per byte
+ENC-16	general.l1.scan	0.02127	ns	per byte
+ENC-16	general.l1.bytewise	0.38011	ns	per byte
+ENC-16	general.l2.scan	0.02082	ns	per byte
+ENC-16	general.l2.bytewise	0.38126	ns	per byte
+ENC-16	general.dram.scan	0.04894	ns	per byte
+ENC-16	general.dram.bytewise	0.38464	ns	per byte
+ENC-16	general.reads20.scan	0.20772	ns	per byte
+ENC-16	general.reads20.bytewise	0.39524	ns	per byte
+ENC-16	general.reads150.scan	0.04073	ns	per byte
+ENC-16	general.reads150.bytewise	0.4114	ns	per byte
+ENC-16	general.reads1000.scan	0.02421	ns	per byte
+ENC-16	general.reads1000.bytewise	0.3837	ns	per byte
+ENC-16	ascii.l1.ratio	1.40728	x	scan over memcpy of the same bytes
+ENC-16	ascii.l2.ratio	1.03291	x	scan over memcpy of the same bytes
+ENC-16	ascii.dram.ratio	0.537791	x	scan over memcpy of the same bytes
+ENC-16	general.l1.ratio	1.80102	x	scan over memcpy of the same bytes
+ENC-16	general.l2.ratio	1.31772	x	scan over memcpy of the same bytes
+ENC-16	general.dram.ratio	0.561303	x	scan over memcpy of the same bytes

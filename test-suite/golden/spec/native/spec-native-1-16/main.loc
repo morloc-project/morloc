@@ -1,0 +1,21 @@
+-- Spec NATIVE-1: a form declared for a specialized `List` reaches the R
+-- reader. `[Col]` takes the "vector" form, so R receives it as raw bytes,
+-- not a factor; `[Int]` and a list of another type, named by an alias,
+-- keep the general form.
+module main (kindCol, kindInt, roundCol, kindShades)
+
+import root-r
+
+data Col = Red | Green | Blue
+data Shade = Light | Dark
+
+type Shades = [Shade]
+
+type R => (List Col) = "vector" Col
+
+source R from "k.R" ("kind" as kindCol, "kind" as kindInt, "same" as roundCol, "kind" as kindShades)
+
+kindCol :: [Col] -> Str
+kindInt :: [Int] -> Str
+roundCol :: [Col] -> [Col]
+kindShades :: Shades -> Str

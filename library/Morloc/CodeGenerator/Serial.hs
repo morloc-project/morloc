@@ -142,8 +142,8 @@ serialAstToTypeWith' ::
 serialAstToTypeWith' onPack onClosure = go
   where
     go (SerialPack _ (p, s)) = onPack p (go s)
-    go (SerialList _ v (Just d) s) = AppF (VarF v) [KiA d, TyA (go s)]
-    go (SerialList _ v Nothing s) = AppF (VarF v) [TyA (go s)]
+    go (SerialList _ _ v (Just d) s) = AppF (VarF v) [KiA d, TyA (go s)]
+    go (SerialList _ _ v Nothing s) = AppF (VarF v) [TyA (go s)]
     go (SerialTuple _ v ss) = AppF (VarF v) (map (TyA . go) ss)
     go (SerialObject _ o n ps rs) = NamF o n ps (map (second go) rs)
     go (SerialRef _ v ps) = RecF v ps
@@ -198,8 +198,8 @@ throughNodes onClosure s
   | convertsItself s = serialAstToNativeType s
   | otherwise = case s of
       SerialPack _ (_, inner) -> throughNodes onClosure inner
-      SerialList _ v (Just d) x -> AppF (VarF v) [KiA d, TyA (throughNodes onClosure x)]
-      SerialList _ v Nothing x -> AppF (VarF v) [TyA (throughNodes onClosure x)]
+      SerialList _ _ v (Just d) x -> AppF (VarF v) [KiA d, TyA (throughNodes onClosure x)]
+      SerialList _ _ v Nothing x -> AppF (VarF v) [TyA (throughNodes onClosure x)]
       SerialTuple _ v xs -> AppF (VarF v) (map (TyA . throughNodes onClosure) xs)
       SerialObject _ o n ps rs -> NamF o n ps (map (second (throughNodes onClosure)) rs)
       SerialOptional _ x -> OptionalF (throughNodes onClosure x)
@@ -440,8 +440,8 @@ wireSchemaE ast = do
   case unboundRefs ast of
     [] -> return ()
     (n : _) -> Left (WireBug (render ("a wire schema refers back to" <+> squotes (pretty n) <+> "outside any declaration of it")))
-  hinted <- either (Left . WireBug) Right (schemaGraph (render . addHint) ast)
-  general <- either (Left . WireBug) Right (schemaGraph (const "") ast)
+  hinted <- either (Left . WireBug) Right (schemaGraph (\k -> render . addHintAs k) ast)
+  general <- either (Left . WireBug) Right (schemaGraph (\_ _ -> "") ast)
   wireSchemaOfGraphs hinted general
 
 -- | Refuse a type any of whose wire schemas nests deeper than the runtime
@@ -506,7 +506,7 @@ writerSchemaText mark fields ast = do
   if marked == ast
     then return Nothing
     else do
-      graph <- either (Left . WriterFault . WireBug) Right (schemaGraph writerHint marked)
+      graph <- either (Left . WriterFault . WireBug) Right (schemaGraph (const writerHint) marked)
       (t, d) <- either (Left . WriterFault . WireBug) Right (canonicalSchemaText graph)
       if d > maxSchemaDepth then Left (WriterFault (WireTooDeep d)) else return (Just t)
   where
@@ -517,13 +517,13 @@ writerSchemaText mark fields ast = do
       MarkNone -> Right a
       MarkValue -> asBytes Nothing a
       MarkElements -> case a of
-        SerialList r v d e -> SerialList r v d <$> asBytes Nothing e
+        SerialList k r v d e -> SerialList k r v d <$> asBytes Nothing e
         _ -> Left (WriterNotBytes Nothing)
 
     asBytes at a = case a of
       SerialOptional v inner -> SerialOptional v <$> asBytes at inner
       SerialPack v (p, inner) -> (\x -> SerialPack v (p, x)) <$> asBytes at inner
-      SerialList r _ d e | isByte e -> Right (SerialList r marker d e)
+      SerialList k r _ d e | isByte e -> Right (SerialList k r marker d e)
       _ -> Left (WriterNotBytes at)
 
     isByte e = case e of
@@ -537,7 +537,7 @@ writerSchemaText mark fields ast = do
                                                       then (,) key <$> asBytes (Just (v, key)) x'
                                                       else Right (key, x')) rs
         Right (SerialObject r k fv ps rs')
-      SerialList r v d e -> SerialList r v d <$> walk e
+      SerialList k r v d e -> SerialList k r v d <$> walk e
       SerialTuple r v xs -> SerialTuple r v <$> mapM walk xs
       SerialOptional v x -> SerialOptional v <$> walk x
       SerialPack v (p, x) -> (\x' -> SerialPack v (p, x')) <$> walk x
@@ -547,7 +547,7 @@ writerSchemaText mark fields ast = do
 -- | The hint the runtime reads a tree's root with (@\<list\>@, or empty),
 -- and whether the root is a list.
 schemaRootForm :: HasCallStack => SerialAST -> Either MorlocError (DT.Text, Bool)
-schemaRootForm ast = case schemaGraph (render . addHint) ast of
+schemaRootForm ast = case schemaGraph (\k -> render . addHintAs k) ast of
   Left why -> Left (Fault Nothing (MM.compilerBugMsg callStack (pretty why)))
   Right (SchemaGraph root ns) -> Right $ case IntMap.lookup root ns of
     Just n -> (nodeHint n, maybe False (DT.isPrefixOf "a") (headMay (nodePieces n)))
@@ -569,7 +569,7 @@ type GraphM = StateT GraphState (Either DT.Text)
 -- packs, so a packed occurrence whose hint differs is a node of its own,
 -- with the same children, and a back-reference never carries it. A tree
 -- that is not closed, or holds a node no schema has, is refused.
-schemaGraph :: (FVar -> DT.Text) -> SerialAST -> Either DT.Text SchemaGraph
+schemaGraph :: (ListForm -> FVar -> DT.Text) -> SerialAST -> Either DT.Text SchemaGraph
 schemaGraph hint ast = do
   (root, st) <- runStateT (edge Map.empty ast) (GraphState 0 IntMap.empty [])
   let nodes = gsNodes st
@@ -607,11 +607,12 @@ schemaGraph hint ast = do
         let (ps, ks) = fromToks parts
             own = case inner of
               SerialObject _ NamTable _ _ _ -> ""
-              _ -> maybe "" hint (nodeVar inner)
+              SerialList k _ v _ _ -> hint k v
+              _ -> maybe "" (hint GeneralForm) (nodeVar inner)
         modify (\st -> st {gsNodes = IntMap.insert i (SchemaNode own ps ks leaf) (gsNodes st)})
         packed packs i
 
-    peel packs (SerialPack v (_, s)) = peel (packs <> [hint v]) s
+    peel packs (SerialPack v (_, s)) = peel (packs <> [hint GeneralForm v]) s
     peel packs s = (packs, s)
 
     packed [] i = return i
@@ -641,7 +642,7 @@ schemaGraph hint ast = do
     count = encode64 . length
 
     nodeVar n = case n of
-      SerialList _ v _ _ -> Just v
+      SerialList _ _ v _ _ -> Just v
       SerialTuple _ v _ -> Just v
       SerialObject _ _ v _ _ -> Just v
       SerialEnum v _ _ -> Just v
@@ -664,7 +665,7 @@ schemaGraph hint ast = do
 
     tokens :: SerialAST -> Either DT.Text [Either DT.Text SerialAST]
     tokens node = case node of
-      SerialList _ _ dim s -> return [Left ("a" <> encodeDim dim), Right s]
+      SerialList _ _ _ dim s -> return [Left ("a" <> encodeDim dim), Right s]
       SerialTuple _ _ ss -> return (Left ("t" <> count ss) : map Right ss)
       -- Table primitive (Arrow IPC buffer). Open semantics: declared columns
       -- are a *lower bound*; the runtime accepts any Arrow buffer whose schema
@@ -704,7 +705,7 @@ schemaGraph hint ast = do
     -- A handle's stored schema is closed on its own and written hint-free.
     storage :: SerialAST -> Either DT.Text (DT.Text, Int)
     storage s = case unboundRefs s of
-      [] -> schemaGraph (const "") s >>= canonicalSchemaText
+      [] -> schemaGraph (\_ _ -> "") s >>= canonicalSchemaText
       (n : _) -> Left (render ("a handle's stored schema refers back to" <+> squotes (pretty n) <+> "outside any declaration of it"))
 
 -- | A function value crosses as (home language, manifold id, captured
@@ -714,7 +715,7 @@ closureWireSchema = "t3sjaau1"
 
 closureTuple :: SerialAST
 closureTuple =
-  SerialTuple Nothing v [SerialPrim v PStr, SerialPrim v PInt, SerialList Nothing v Nothing (SerialList Nothing v Nothing (SerialPrim v PU8))]
+  SerialTuple Nothing v [SerialPrim v PStr, SerialPrim v PInt, SerialList GeneralForm Nothing v Nothing (SerialList GeneralForm Nothing v Nothing (SerialPrim v PU8))]
   where
     v = FV (TV "") (CV "")
 
@@ -739,7 +740,7 @@ data WireScalar = WBool | WBigInt | WNull | WSInt Int | WUInt Int | WFloat Int
 
 wireShape :: SerialAST -> WireShape
 wireShape (SerialPack _ (_, s)) = wireShape s
-wireShape (SerialList _ _ _ s) = WList (wireShape s)
+wireShape (SerialList _ _ _ _ s) = WList (wireShape s)
 wireShape (SerialObject _ NamTable _ _ _) = WTable
 wireShape (SerialOptional _ s) = WOptional (wireShape s)
 wireShape (SerialEnum _ _ (EnumTags _)) = WEnum
@@ -883,7 +884,7 @@ typeKey = go []
       SerialOptional fv x -> node fv [KTy (KOpt (go path env x))]
       SerialPack fv (p, x) ->
         node fv [KKind (KStr (DT.pack (show (val (typePackerForward p), val (typePackerReverse p))))), sub x]
-      SerialList _ fv d x -> node fv ([argFKey (KiA k) | Just k <- [d]] <> [sub x])
+      SerialList _ _ fv d x -> node fv ([argFKey (KiA k) | Just k <- [d]] <> [sub x])
       SerialTuple _ fv xs -> node fv (map sub xs)
       SerialIFile fv x -> node fv [sub x]
       SerialOStream fv x -> node fv [sub x]
@@ -946,10 +947,12 @@ wireWalk descend keep roots0 = go (1000 :: Int) Set.empty (fresh Set.empty roots
 -- `i1`, ...) so no hint is needed; emitting one would clutter the schema
 -- with redundant information. A non-base gv comes from a newtype or
 -- alias-with-custom-form, where the runtime needs the hint to route to
--- the right packer/unpacker.
-addHint :: FVar -> MDoc
-addHint (FV _ (CV "")) = "" -- no hint if no concrete type is defined
-addHint (FV gv (CV v))
+-- the right packer/unpacker. A list whose form is declared for its arguments only names that form,
+-- whatever its head (NATIVE-1).
+addHintAs :: ListForm -> FVar -> MDoc
+addHintAs _ (FV _ (CV "")) = "" -- no hint if no concrete type is defined
+addHintAs OwnForm (FV _ (CV v)) = "<" <> pretty v <> ">"
+addHintAs GeneralForm (FV gv (CV v))
   | isBuiltinBaseType gv = ""
   | otherwise = "<" <> pretty v <> ">"
 
@@ -971,8 +974,8 @@ isBuiltinBaseType v = v `elem`
 -- aligned with concrete-type bodies.
 shallowType :: SerialAST -> TypeF
 shallowType (SerialPack _ (p, _)) = typePackerPacked p
-shallowType (SerialList _ v (Just d) s) = AppF (VarF v) [KiA d, TyA (shallowType s)]
-shallowType (SerialList _ v Nothing s) = AppF (VarF v) [TyA (shallowType s)]
+shallowType (SerialList _ _ v (Just d) s) = AppF (VarF v) [KiA d, TyA (shallowType s)]
+shallowType (SerialList _ _ v Nothing s) = AppF (VarF v) [TyA (shallowType s)]
 shallowType (SerialTuple _ v ss) = AppF (VarF v) $ map (TyA . shallowType) ss
 shallowType (SerialObject _ o n ps rs) = NamF o n ps (map (second shallowType) rs)
 shallowType (SerialPrim x _) = VarF x
@@ -1126,7 +1129,7 @@ findPackerInstances = do
 setSerialHead :: FVar -> [ArgF] -> SerialAST -> SerialAST
 setSerialHead v ps s = case s of
   SerialPack _ x -> SerialPack v x
-  SerialList b _ d x -> SerialList b v d x
+  SerialList k b _ d x -> SerialList k b v d x
   SerialTuple b _ xs -> SerialTuple b v xs
   SerialObject b o _ _ rs -> renameRefs b (SerialObject b o v ps rs)
   SerialEnum _ _ ns -> SerialEnum v ps ns
@@ -1229,7 +1232,7 @@ checkLevelPacking m lang ast =
 -- | The general name of a node that can bind a recursive type.
 binderName :: SerialAST -> Maybe TVar
 binderName s = case s of
-  SerialList _ (FV v _) _ _ -> Just v
+  SerialList _ _ (FV v _) _ _ -> Just v
   SerialTuple _ (FV v _) _ -> Just v
   SerialObject _ _ (FV v _) _ _ -> Just v
   SerialVariant _ (FV v _) _ _ _ -> Just v
@@ -1384,6 +1387,19 @@ buildWire target m anc0 t0 = do
     concreteVarOf v = case target of
       ForPool lang -> inferConcreteVar lang (Idx m v)
       ForNexus -> return (FV v (CV ""))
+    -- A list's form is its own when it is not the one 'List' is declared
+    -- with at every argument.
+    listFormOf :: FVar -> MorlocMonad ListForm
+    listFormOf (FV _ cv) = case target of
+      ForNexus -> return GeneralForm
+      ForPool lang -> do
+        cscope <- MM.getConcreteScope lang
+        let general =
+              [ CV (unTVar (extractKey t))
+              | (ps, t, _, True, _) <- Map.findWithDefault [] BT.list cscope
+              , all isLeft ps
+              ]
+        return (if null general || cv `elem` general then GeneralForm else OwnForm)
     -- The types that declare a form of their own in the target.
     ownForms :: MorlocMonad Scope
     ownForms = case target of
@@ -1517,7 +1533,7 @@ buildWire target m anc0 t0 = do
                   FV _ listCv <- concreteVarOf BT.list
                   elemTf <- concreteOf elemU
                   withAncestorVar $ \anc' ->
-                    SerialList Nothing (FV gv listCv) Nothing <$> makeSerialAST' gscope typepackers anc' elemTf
+                    SerialList GeneralForm Nothing (FV gv listCv) Nothing <$> makeSerialAST' gscope typepackers anc' elemTf
                 -- @type X = (A, B, ...)@: bare alias whose body is
                 -- tuple-shaped. Hint comes from the n-tuple constructor
                 -- (Tuple2/Tuple3/...), GV stays as the alias name.
@@ -1695,7 +1711,7 @@ buildWire target m anc0 t0 = do
               AliasIsList elemU -> do
                 elemTf <- concreteOf elemU
                 withAncestor $ \anc' ->
-                  applyDimsToList dim . SerialList Nothing fv Nothing <$> makeSerialAST' gscope typepackers anc' elemTf
+                  applyDimsToList dim . SerialList GeneralForm Nothing fv Nothing <$> makeSerialAST' gscope typepackers anc' elemTf
 
               -- Outer alias body is tuple-shaped (`type Pair a b = (a, b)`).
               -- Same pattern as list: outer fv on the SerialTuple, recurse on
@@ -1735,7 +1751,9 @@ buildWire target m anc0 t0 = do
                 | finalVar == Just BT.list -> do
                     serves <- shapeServes BT.list
                     if serves
-                      then applyDimsToList dim . SerialList Nothing fv Nothing <$> makeSerialAST' gscope typepackers anc (head runtimeTs)
+                      then do
+                        form <- listFormOf fv
+                        applyDimsToList dim . SerialList form Nothing fv Nothing <$> makeSerialAST' gscope typepackers anc (head runtimeTs)
                       else packableFallback
                 | finalVar == Just (BT.tuple (length runtimeTs)) -> do
                     serves <- shapeServes (BT.tuple (length runtimeTs))
@@ -1846,7 +1864,7 @@ buildWire target m anc0 t0 = do
           | otherwise = Nothing
 
         applyDimsToList :: Maybe KArgF -> SerialAST -> SerialAST
-        applyDimsToList d@(Just _) (SerialList b v _ inner) = SerialList b v d inner
+        applyDimsToList d@(Just _) (SerialList k b v _ inner) = SerialList k b v d inner
         applyDimsToList _ ast = ast
 
         runtimeTs = tyArgs ts0
@@ -2262,7 +2280,7 @@ will need to be further reduced.
 isSerializable :: SerialAST -> Bool
 isSerializable s | generatedObject s = True
 isSerializable (SerialPack _ _) = False
-isSerializable (SerialList _ _ _ x) = isSerializable x
+isSerializable (SerialList _ _ _ _ x) = isSerializable x
 isSerializable (SerialTuple _ _ xs) = all isSerializable xs
 isSerializable (SerialObject _ _ _ _ rs) = all (isSerializable . snd) rs
 isSerializable (SerialPrim _ _) = True

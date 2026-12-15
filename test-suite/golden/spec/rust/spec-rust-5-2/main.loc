@@ -1,0 +1,33 @@
+-- A list parameter of a sourced Rust function is a slice or a vector, never
+-- a reference to a vector (RUST-5); a type-variable parameter is still a
+-- reference at a list instantiation.
+module main (slice, owned, lent, generic, nested)
+
+import root-rust
+
+source Rust from "lib.rs" ("total", "push_one" as pushOne, "first_or" as firstOr, "whole")
+
+total :: [Int] -> Int
+pushOne :: [Int] -> [Int]
+firstOr :: a -> [a] -> a
+whole :: a -> a
+
+--' A slice parameter
+slice :: [Int] -> Int
+slice xs = total xs
+
+--' A vector parameter given the list at its last use
+owned :: [Int] -> [Int]
+owned xs = pushOne xs
+
+--' A vector parameter lent the list, which is used again
+lent :: [Int] -> ([Int], Int)
+lent xs = (pushOne xs, total xs)
+
+--' A slice of a type variable
+generic :: [Str] -> Str
+generic xs = firstOr "none" xs
+
+--' A type variable at a list instantiation
+nested :: [[Int]] -> [[Int]]
+nested x = whole x

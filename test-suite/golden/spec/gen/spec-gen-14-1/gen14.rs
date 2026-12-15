@@ -17,7 +17,7 @@ pub fn badDate(x: i64) -> MlcDate { MlcDate { v: x, bad: true } }
 
 #[derive(Clone)]
 pub struct MlcBag<T> { pub items: Vec<T> }
-pub fn packBag<T: Clone>(xs: &Vec<T>) -> MlcBag<T> { MlcBag { items: xs.clone() } }
+pub fn packBag<T: Clone>(xs: &[T]) -> MlcBag<T> { MlcBag { items: xs.to_vec() } }
 pub fn unpackBag<T: Clone>(b: &MlcBag<T>) -> Vec<T> { b.items.clone() }
-pub fn bagOf<T: Clone>(xs: &Vec<T>) -> MlcBag<T> { MlcBag { items: xs.clone() } }
+pub fn bagOf<T: Clone>(xs: &[T]) -> MlcBag<T> { MlcBag { items: xs.to_vec() } }
 pub fn toI64(x: i64) -> i64 { x }

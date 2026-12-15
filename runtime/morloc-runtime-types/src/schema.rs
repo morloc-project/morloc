@@ -102,6 +102,191 @@ impl SymbolSet {
     pub fn has(&self, b: u8) -> bool {
         (self.0[usize::from(b >> 6)] >> (b & 63)) & 1 == 1
     }
+
+    /// The tables that check many bytes against this set at once.
+    pub fn scan(&self) -> SymbolScan {
+        let mut low = [0u8; 16];
+        let mut high = [0u8; 16];
+        for b in (0u8..=255).filter(|b| self.has(*b)) {
+            let (lo, hi) = (usize::from(b & 15), b >> 4);
+            if hi < 8 {
+                low[lo] |= 1 << hi;
+            } else {
+                high[lo] |= 1 << (hi - 8);
+            }
+        }
+        SymbolScan { set: *self, low, high }
+    }
+}
+
+/// An alphabet's symbols as nibble tables: `low[l]` has bit `h` set when
+/// the byte `h << 4 | l` is a symbol, for `h` below 8, and `high[l]` bit
+/// `h - 8` for the rest. A byte is a symbol when its table row holds the
+/// bit its high nibble picks, so a vector of bytes is checked with three
+/// byte shuffles, or two when every symbol is ASCII and `high` is empty.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SymbolScan {
+    set: SymbolSet,
+    low: [u8; 16],
+    high: [u8; 16],
+}
+
+#[cfg(target_arch = "x86_64")]
+const NIBBLE_BIT: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128];
+
+impl SymbolScan {
+    /// The set these tables check.
+    pub fn set(&self) -> SymbolSet {
+        self.set
+    }
+
+    /// Whether every symbol is below 0x80.
+    pub fn is_ascii(&self) -> bool {
+        self.high == [0; 16]
+    }
+
+    /// The offset of the first byte of `bytes` that is not a symbol.
+    pub fn first_outside(&self, bytes: &[u8]) -> Option<usize> {
+        #[cfg(target_arch = "x86_64")]
+        if bytes.len() >= 16 {
+            if bytes.len() >= 32 && std::arch::is_x86_feature_detected!("avx2") {
+                // SAFETY: the CPU has AVX2.
+                return unsafe { self.first_outside_avx2(bytes) };
+            }
+            if std::arch::is_x86_feature_detected!("ssse3") {
+                // SAFETY: the CPU has SSSE3.
+                return unsafe { self.first_outside_ssse3(bytes) };
+            }
+        }
+        self.first_outside_scalar(bytes)
+    }
+
+    fn first_outside_scalar(&self, bytes: &[u8]) -> Option<usize> {
+        bytes.iter().position(|&b| !self.set.has(b))
+    }
+
+    /// # Safety
+    /// The CPU has SSSE3, and `bytes` holds at least 16 bytes.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "ssse3")]
+    unsafe fn first_outside_ssse3(&self, bytes: &[u8]) -> Option<usize> {
+        if self.is_ascii() {
+            self.first_outside_ssse3_as::<true>(bytes)
+        } else {
+            self.first_outside_ssse3_as::<false>(bytes)
+        }
+    }
+
+    /// # Safety
+    /// As `first_outside_ssse3`.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "ssse3")]
+    unsafe fn first_outside_ssse3_as<const ASCII: bool>(&self, bytes: &[u8]) -> Option<usize> {
+        let n = bytes.len();
+        debug_assert!(n >= 16);
+        let mut at = 0;
+        while at + 16 <= n {
+            let miss = self.misses16::<ASCII>(bytes.as_ptr().add(at));
+            if miss != 0 {
+                return Some(at + miss.trailing_zeros() as usize);
+            }
+            at += 16;
+        }
+        if at < n {
+            let last = n - 16;
+            let miss = self.misses16::<ASCII>(bytes.as_ptr().add(last));
+            if miss != 0 {
+                return Some(last + miss.trailing_zeros() as usize);
+            }
+        }
+        None
+    }
+
+    /// # Safety
+    /// The CPU has AVX2, and `bytes` holds at least 32 bytes.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    unsafe fn first_outside_avx2(&self, bytes: &[u8]) -> Option<usize> {
+        if self.is_ascii() {
+            self.first_outside_avx2_as::<true>(bytes)
+        } else {
+            self.first_outside_avx2_as::<false>(bytes)
+        }
+    }
+
+    /// # Safety
+    /// As `first_outside_avx2`.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    unsafe fn first_outside_avx2_as<const ASCII: bool>(&self, bytes: &[u8]) -> Option<usize> {
+        let n = bytes.len();
+        debug_assert!(n >= 32);
+        let mut at = 0;
+        while at + 32 <= n {
+            let miss = self.misses32::<ASCII>(bytes.as_ptr().add(at));
+            if miss != 0 {
+                return Some(at + miss.trailing_zeros() as usize);
+            }
+            at += 32;
+        }
+        if at < n {
+            let last = n - 32;
+            let miss = self.misses32::<ASCII>(bytes.as_ptr().add(last));
+            if miss != 0 {
+                return Some(last + miss.trailing_zeros() as usize);
+            }
+        }
+        None
+    }
+
+    /// One bit per byte of the 16 at `p` that is not a symbol.
+    ///
+    /// # Safety
+    /// The CPU has SSSE3, and `p` addresses 16 readable bytes.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "ssse3")]
+    #[inline]
+    unsafe fn misses16<const ASCII: bool>(&self, p: *const u8) -> u32 {
+        use std::arch::x86_64::*;
+        let low = _mm_loadu_si128(self.low.as_ptr().cast());
+        let high = _mm_loadu_si128(self.high.as_ptr().cast());
+        let bit = _mm_loadu_si128(NIBBLE_BIT.as_ptr().cast());
+        let v = _mm_loadu_si128(p.cast());
+        let row = if ASCII {
+            _mm_shuffle_epi8(low, v)
+        } else {
+            _mm_or_si128(_mm_shuffle_epi8(low, v), _mm_shuffle_epi8(high, _mm_xor_si128(v, _mm_set1_epi8(i8::MIN))))
+        };
+        let hi = _mm_and_si128(_mm_srli_epi16::<4>(v), _mm_set1_epi8(0x0f));
+        let hit = _mm_and_si128(row, _mm_shuffle_epi8(bit, hi));
+        _mm_movemask_epi8(_mm_cmpeq_epi8(hit, _mm_setzero_si128())) as u32
+    }
+
+    /// One bit per byte of the 32 at `p` that is not a symbol.
+    ///
+    /// # Safety
+    /// The CPU has AVX2, and `p` addresses 32 readable bytes.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    unsafe fn misses32<const ASCII: bool>(&self, p: *const u8) -> u32 {
+        use std::arch::x86_64::*;
+        let low = _mm256_broadcastsi128_si256(_mm_loadu_si128(self.low.as_ptr().cast()));
+        let high = _mm256_broadcastsi128_si256(_mm_loadu_si128(self.high.as_ptr().cast()));
+        let bit = _mm256_broadcastsi128_si256(_mm_loadu_si128(NIBBLE_BIT.as_ptr().cast()));
+        let v = _mm256_loadu_si256(p.cast());
+        let row = if ASCII {
+            _mm256_shuffle_epi8(low, v)
+        } else {
+            _mm256_or_si256(
+                _mm256_shuffle_epi8(low, v),
+                _mm256_shuffle_epi8(high, _mm256_xor_si256(v, _mm256_set1_epi8(i8::MIN))),
+            )
+        };
+        let hi = _mm256_and_si256(_mm256_srli_epi16::<4>(v), _mm256_set1_epi8(0x0f));
+        let hit = _mm256_and_si256(row, _mm256_shuffle_epi8(bit, hi));
+        _mm256_movemask_epi8(_mm256_cmpeq_epi8(hit, _mm256_setzero_si256())) as u32
+    }
 }
 const _: () = assert!(usize::BITS == 64, "an alphabet's bitmap is four 64-bit words");
 
@@ -2515,5 +2700,114 @@ mod canonical_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod symbol_scan_tests {
+    use super::*;
+
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+    }
+
+    fn set_of(bytes: &[u8]) -> SymbolSet {
+        let mut w = [0usize; ALPHABET_WORDS];
+        for &b in bytes {
+            w[usize::from(b >> 6)] |= 1 << (b & 63);
+        }
+        SymbolSet(w)
+    }
+
+    fn sets(r: &mut Rng) -> Vec<Vec<u8>> {
+        let mut out = vec![b"ACGT".to_vec(), b"ACDEFGHIKLMNPQRSTVWY".to_vec(), (0u8..=255).collect(), vec![0, 0x80, 0xff], vec![0x7f, 0x80]];
+        for top in [256, 128] {
+            for _ in 0..40 {
+                let k = 1 + r.below(top - 1);
+                let mut s: Vec<u8> = (0..k).map(|_| r.below(top) as u8).collect();
+                s.sort_unstable();
+                s.dedup();
+                out.push(s);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn an_alphabet_is_ascii_exactly_when_every_symbol_is_below_0x80() {
+        assert!(set_of(b"ACGT").scan().is_ascii());
+        assert!(set_of(&[0, 0x7f]).scan().is_ascii());
+        assert!(!set_of(&[b'A', 0x80]).scan().is_ascii());
+        assert!(!set_of(&[0xff]).scan().is_ascii());
+    }
+
+    fn reference(set: &SymbolSet, bytes: &[u8]) -> Option<usize> {
+        bytes.iter().position(|&b| !set.has(b))
+    }
+
+    fn lengths() -> Vec<usize> {
+        (0..=100).chain([127, 128, 129, 255, 1000, 4099]).collect()
+    }
+
+    fn each_case(mut f: impl FnMut(&SymbolScan, &[u8], Option<usize>)) {
+        let mut r = Rng(0x9e37_79b9_7f4a_7c15);
+        for syms in sets(&mut r) {
+            let set = set_of(&syms);
+            let scan = set.scan();
+            let outside: Vec<u8> = (0u8..=255).filter(|b| !set.has(*b)).collect();
+            for n in lengths() {
+                let mut bytes: Vec<u8> = (0..n).map(|_| syms[r.below(syms.len())]).collect();
+                f(&scan, &bytes, reference(&set, &bytes));
+                if outside.is_empty() || n == 0 {
+                    continue;
+                }
+                let at = [0, n - 1, r.below(n)];
+                for &i in &at {
+                    let keep = bytes[i];
+                    bytes[i] = outside[r.below(outside.len())];
+                    f(&scan, &bytes, reference(&set, &bytes));
+                    bytes[i] = keep;
+                }
+                if n > 1 {
+                    let (i, j) = (r.below(n), r.below(n));
+                    let (ki, kj) = (bytes[i], bytes[j]);
+                    bytes[i] = outside[r.below(outside.len())];
+                    bytes[j] = outside[r.below(outside.len())];
+                    f(&scan, &bytes, reference(&set, &bytes));
+                    bytes[i] = ki;
+                    bytes[j] = kj;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_first_byte_outside_an_alphabet_is_found_whatever_the_set_and_length() {
+        each_case(|scan, bytes, want| assert_eq!(scan.first_outside(bytes), want, "{} bytes", bytes.len()));
+    }
+
+    #[test]
+    fn every_vector_width_finds_the_first_byte_outside_an_alphabet() {
+        each_case(|scan, bytes, want| {
+            assert_eq!(scan.first_outside_scalar(bytes), want);
+            #[cfg(target_arch = "x86_64")]
+            {
+                if bytes.len() >= 16 && std::arch::is_x86_feature_detected!("ssse3") {
+                    assert_eq!(unsafe { scan.first_outside_ssse3(bytes) }, want, "ssse3, {} bytes", bytes.len());
+                }
+                if bytes.len() >= 32 && std::arch::is_x86_feature_detected!("avx2") {
+                    assert_eq!(unsafe { scan.first_outside_avx2(bytes) }, want, "avx2, {} bytes", bytes.len());
+                }
+            }
+        });
     }
 }

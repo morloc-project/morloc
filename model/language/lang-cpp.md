@@ -177,8 +177,8 @@ Intent: ruled 2026-12-01
 Tests: spec-cpp-9-1
 Code: conforms 2026-12-01
 
-A C++ enum (`enum class E : uint8_t`) can hold any byte, and sourced C++ can
-make one that names no constructor. A match over an enum tests every clause,
+A C++ enum (`enum class E : uint8_t`), or an alphabet (`uint8_t`, GEN-15),
+can hold any byte, and sourced C++ can make one that names no constructor. A match over an enum tests every clause,
 so such a value fails with "no clause matched the argument". Under `morloc
 make --unsafe-skip-enum-check`, outside `--debug`, a match whose clauses
 test one enum value against each constructor of its type once takes its last

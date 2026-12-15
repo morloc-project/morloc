@@ -48,16 +48,24 @@ An included constructor or field carries the docstring and directives
 (`@arg`, `@default`, `@unroll`, ...) of its declaration, checked at its
 type in the composed declaration as if written there.
 
-### COMP-5 Two members of one name are an error
-Intent: ruled 2026-12-12
-Tests: spec-comp-5-1, spec-comp-5-2, spec-comp-5-3, spec-comp-5-4, spec-comp-5-5, spec-comp-5-6
-Code: conforms 2026-12-13
+### COMP-5 A later member replaces an earlier one of the same name
+Intent: ruled 2026-12-14
+Tests: spec-comp-5-1, spec-comp-5-2, spec-comp-5-3, spec-comp-5-4, spec-comp-5-5, spec-comp-5-6, spec-comp-5-7, spec-comp-5-8, spec-comp-5-9, spec-comp-5-10
+Code: conforms 2026-12-14
 
-After expansion, two constructors or two fields of one name, two alphabet
-constructors of one symbol, or two fields giving one command-line flag, are
-an error naming both origins, whether they come from inclusions or from
-the declaration itself. `hiding` resolves it. Alphabet and ordinary
+After expansion, of two members of one name of which at least one comes
+from an inclusion, the later replaces the earlier: the declaration means
+what it would with the earlier one hidden (COMP-2), and the later one
+keeps its own type, docstring, directives and place. It is an error naming
+both origins for two members written in the declaration itself to share a
+name, and, after replacement, for two alphabet constructors to share a
+symbol, two constructors' names to differ only in letter case (SUM-2), or
+two fields to give one command-line flag. Alphabet and ordinary
 constructors may not mix (SUM-8).
+
+Why: ruled 2026-12-14, reversing 2026-12-12; unions of overlapping types
+are common, alphabets above all, and refusing each overlap made every
+union a list of hidden members. Replacement goes by name, never by symbol.
 
 ### COMP-6 Tags follow the expanded declaration
 Intent: ruled 2026-12-12
@@ -96,8 +104,9 @@ by SUM-7.
 Intent: open
 Code: unaudited
 
-No intrinsic converts a value of one type to a type composed from it;
-such a conversion is written as a match. An intrinsic is worth adding only
+Between types that differ only at alphabets, `@widen` and `@narrow`
+convert (INTR-10, INTR-11). Otherwise no intrinsic converts a value of one
+type to a type composed from it; such a conversion is written as a match. An intrinsic is worth adding only
 if it is cheaper than the match. On the wire a value of `S` is already a
 value of `..S | ...` when `..S` comes first with no `hiding` (and always
 for an alphabet, whose bytes are its symbols, SUM-8), so a conversion at a
@@ -116,20 +125,17 @@ recursion must tell an absent child from one that fails to narrow, which
 Intent: open
 Code: unaudited
 
-A member is changed today by hiding it and declaring it again, which
-repeats its type, docstring and directives. Candidates: (a) keep only
-hide-and-redeclare; (b) a renaming clause, `..T renaming (old as new)`,
+A member is changed today by declaring it again after the inclusion
+(COMP-5), which repeats its type, docstring and directives. Candidates:
+(a) keep only redeclaring; (b) a renaming clause, `..T renaming (old as new)`,
 keeping the member's type, docstring and directives under the new name.
 
 ### COMP-11 Two inclusions declaring one alphabet symbol
-Intent: open
+Intent: retired 2026-12-14
 Code: unaudited
 
-`data NucAny = ..DNA | ..RNA` is an error (COMP-5) because both declare
-`A 'A'`, `C 'C'` and `G 'G'`, although each pair names one symbol the same
-way. Candidates: (a) keep the error, resolved with `hiding`; (b) merge
-constructors of one name and one symbol, in alphabets only, where the
-merged constructor has one meaning and one byte.
+Settled by COMP-5: a later constructor of the same name replaces the
+earlier one, and two of different names sharing a symbol are an error.
 
 ### COMP-12 Comparison order of a composed type
 Intent: open

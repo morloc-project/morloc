@@ -31,7 +31,7 @@ out of scope.
 
 ### OWN-2 A move happens only at a last read
 Intent: ruled 2026-10-17
-Tests: spec-own-2-1, spec-own-2-2, spec-own-2-3, spec-own-2-4, spec-own-2-5, spec-own-2-6, spec-own-2-7, spec-own-2-8, spec-own-2-9, spec-own-2-10, spec-own-2-11, spec-own-2-12, spec-own-2-13, spec-own-2-14, spec-own-2-15, spec-own-2-16, spec-own-2-17, spec-own-2-18, spec-own-2-19, spec-own-2-20, spec-own-2-21
+Tests: spec-own-2-1, spec-own-2-2, spec-own-2-3, spec-own-2-4, spec-own-2-5, spec-own-2-6, spec-own-2-7, spec-own-2-8, spec-own-2-9, spec-own-2-10, spec-own-2-11, spec-own-2-12, spec-own-2-13, spec-own-2-14, spec-own-2-15, spec-own-2-16, spec-own-2-17, spec-own-2-18, spec-own-2-19, spec-own-2-20, spec-own-2-21, spec-own-2-22
 Code: conforms 2026-10-18
 
 A read may move a value it owns only if no later read on its path reads
@@ -68,6 +68,13 @@ is the one left. No copy is made ahead of a step that reads the value in
 any other way, through a local that refers into it, inside a closure,
 loop or `do` block (OWN-3), or that a loop or `do` block repeats.
 
+`@widen` and `@narrow` (INTR-10, INTR-11) may take the value they convert,
+as such a callee may (amended 2026-12-15, tentative). Taken, a run of bytes
+keeps its buffer wherever the target's native type can hold it: in Rust
+always, in C++ when source and target are one C++ type. `@narrow` builds
+its `Try` itself rather than through `@try`, so the value it converts is
+read outside a suspension.
+
 ### OWN-3 A read that may run more than once never moves
 Intent: ruled 2026-10-18
 Tests: spec-own-3-1, spec-own-3-2, spec-own-3-3, spec-own-3-4, spec-own-3-5, spec-own-3-6
@@ -102,7 +109,7 @@ branch may still read it.
 
 ### OWN-5 Projecting from a moved value moves the field
 Intent: ruled 2026-10-17
-Tests: spec-own-5-1, spec-own-5-2, spec-own-5-3, spec-own-5-4, spec-own-5-5
+Tests: spec-own-5-1, spec-own-5-2, spec-own-5-3, spec-own-5-4, spec-own-5-5, spec-own-5-6
 Code: conforms 2026-10-17
 
 When a constructor field, a record field or a tuple field is read from a
@@ -111,7 +118,9 @@ and the rest of the value is released. So is a part read from a part moved out t
 way, and in Rust a list element read from a list at its last read; in C++
 a constructor field of such an element is taken from its arm in place,
 and another field of the value a field was taken from may still be read
-(a part holding the taken field, or held in it, is not another field). This holds for a native type with its own
+(a part holding the taken field, or held in it, is not another field); in
+Rust, so may another field of a tuple a let holds, one field taken from it
+at a time (amended 2026-12-15, tentative). This holds for a native type with its own
 destructor, as EVAL-7 allows: the value's own destructor does not run, and
 each field is released as its own value. A Rust struct mapped to a record
 therefore holds exactly the record's fields; a program whose struct holds

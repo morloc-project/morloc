@@ -1,0 +1,28 @@
+-- A field of a tuple a let holds is moved out of it when only other fields
+-- are read afterwards (OWN-5): the producer's buffer reaches the consumer.
+-- Each buffer is several MiB, so a copy cannot land on the address just
+-- freed.
+module main (taken, takenFirst, kept)
+
+import root-rust
+
+source Rust from "src.rs" ("rs_pair" as rsPair, "rs_made" as rsMade, "rs_len" as rsLen)
+
+rsPair :: Str -> Int -> (Str, Str)
+rsMade :: Str -> Bool
+rsLen :: Str -> Int
+
+-- the field taken, its sibling read after it
+taken :: Str -> (Bool, Str)
+taken s = (rsMade (.0 p), .1 p) where
+  p = rsPair s 400000
+
+-- the sibling read first, then the field taken
+takenFirst :: Str -> (Str, Bool)
+takenFirst s = (.1 p, rsMade (.0 p)) where
+  p = rsPair s 400000
+
+-- the field read twice: lent to the first reader, moved to the last
+kept :: Str -> (Bool, Int)
+kept s = (rsMade (.0 p), rsLen (.0 p)) where
+  p = rsPair s 400000

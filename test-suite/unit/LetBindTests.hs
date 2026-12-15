@@ -190,7 +190,7 @@ consumeCases =
     ]
   where
     cpp = makeLang "cpp" "cpp"
-    settled cheap sm = settleLets (projectionTakes False (const True) cheap (const Set.empty) (const False) (seg sm)) Set.empty Map.empty Map.empty
+    settled cheap sm = settleLets (projectionTakes False (\_ _ _ -> False) (const True) cheap (const Set.empty) (const False) (seg sm)) Set.empty Map.empty Map.empty
     taken = sgTakes . settled (const False)
     takenCheap = sgTakes . settled (== intT)
     releasedCheap = sgReleases . settled (== intT)
@@ -389,7 +389,7 @@ rustCases =
     partOf m p i =
       nativeManifold m (makeLang "rust" "rs") (ManifoldFull [Arg p (R variantT)])
         (nativeLetN i (IntrinsicN ty IntrCtorField NoSlot [bndVarN variantT p KeptRead, StrN fv "A", IntN fv 1]) (rd i))
-    caps = OwnCaps {ocCheap = const False, ocTagAfterTake = False, ocLends = const True, ocSharedTakes = False, ocTakesElems = False, ocGivesToSources = False}
+    caps = OwnCaps {ocCheap = const False, ocTagAfterTake = False, ocFieldsAfterTake = \_ _ _ -> False, ocLends = const True, ocSharedTakes = False, ocTakesElems = False, ocGivesToSources = False}
 
 -- | Call arguments that read one local bound ahead of the call (EVAL-2).
 orderCases :: TestTree
@@ -507,7 +507,7 @@ orderCases =
             (ReturnS (LetVarS Nothing 0))
         )
     reader12 m = NativeArgManifold (nativeManifold m rust (ManifoldFull [Arg 12 (R ty)]) (rd 12))
-    caps = OwnCaps {ocCheap = const False, ocTagAfterTake = False, ocLends = const True, ocSharedTakes = False, ocTakesElems = False, ocGivesToSources = False}
+    caps = OwnCaps {ocCheap = const False, ocTagAfterTake = False, ocFieldsAfterTake = \_ _ _ -> False, ocLends = const True, ocSharedTakes = False, ocTakesElems = False, ocGivesToSources = False}
     condModes n0 = go (RSM n0)
       where
         go n = case n of
@@ -608,7 +608,7 @@ takeGroupCases =
   where
     model = TakeModel caps (`elem` [variantT, ty])
     consuming sm = ftGroups <$> groupWith model emptyPoolPlan sm
-    caps = OwnCaps {ocCheap = const False, ocTagAfterTake = False, ocLends = const True, ocSharedTakes = False, ocTakesElems = False, ocGivesToSources = False}
+    caps = OwnCaps {ocCheap = const False, ocTagAfterTake = False, ocFieldsAfterTake = \_ _ _ -> False, ocLends = const True, ocSharedTakes = False, ocTakesElems = False, ocGivesToSources = False}
     armField k x = IntrinsicN ty IntrCtorField NoSlot [x, StrN fv "A", IntN fv k]
     fields end = inManifold [(10, armField 1 (rdV 9)), (11, armField 2 (rdV 9)), (12, armField 3 (rdV 9))] end
     nested = inManifold [(11, armField 2 (rdV 9)), (10, armField 1 (IntrinsicN variantT IntrCtorField NoSlot [rdV 9, StrN fv "A", IntN fv 1]))] (rd 0)
@@ -737,7 +737,7 @@ settleCases =
   where
     scope = CppTypeScope Map.empty Map.empty Map.empty Set.empty Set.empty Map.empty Map.empty Map.empty Map.empty Map.empty
     cppCaps = cppMemberCapsOf scope (const True) False
-    ocaps = OwnCaps {ocCheap = const False, ocTagAfterTake = False, ocLends = const True, ocSharedTakes = False, ocTakesElems = False, ocGivesToSources = False}
+    ocaps = OwnCaps {ocCheap = const False, ocTagAfterTake = False, ocFieldsAfterTake = \_ _ _ -> False, ocLends = const True, ocSharedTakes = False, ocTakesElems = False, ocGivesToSources = False}
     rustMember = cppCaps {mcLang = "Rust", mcBind = BindAfterParamReads (TakeModel ocaps (const True)) (bindSegment (rustBindCaps ocaps))}
     rustSeg = native (makeLang "rust" "rs") [(9, tup [IntN fv 1]), (10, IntrinsicN ty IntrCtorField NoSlot [rdV 9, StrN fv "A", IntN fv 1]), (11, field 10)] (rd 11)
     -- a let is a reference where its right-hand side reads a value for the
@@ -803,7 +803,7 @@ releaseCases =
     , testCase "a sibling field still taken lets the take release" $
         sgReleases (planned (condAfter False)) @?= Set.singleton 7
     , testCase "a release derived from the takes that remain names the lets read in place" $ do
-        let pt = projectionTakes True (const True) (== intT) (const Set.empty) (const False) (seg (condAfter False))
+        let pt = projectionTakes True (\_ _ _ -> True) (const True) (== intT) (const Set.empty) (const False) (seg (condAfter False))
             cl = CondLet (Set.singleton 6) ty Set.empty (Set.singleton 6) Set.empty
         ptReleases pt Set.empty Map.empty @?= Set.singleton 7
         ptReleases pt (Set.singleton 6) Map.empty @?= Set.empty
@@ -812,7 +812,7 @@ releaseCases =
         sgReleases (settleLets pt (Set.singleton 6) (Map.singleton 17 (2, Set.singleton 6)) Map.empty) @?= Set.empty
         sgReleases (settleLets pt (Set.singleton 7) Map.empty Map.empty) @?= Set.empty
     , testCase "a cheap take that no longer releases is no take" $ do
-        let pt = projectionTakes True (const True) (== intT) keeps10 (const False) (seg sharedKept)
+        let pt = projectionTakes True (\_ _ _ -> True) (const True) (== intT) keeps10 (const False) (seg sharedKept)
             settled = settleLets pt (Set.singleton 6) Map.empty Map.empty
         (ptTakes pt, ptCheap pt) @?= (Set.singleton 6, Set.singleton 7)
         sgReleases (settleLets pt Set.empty Map.empty Map.empty) @?= Set.singleton 7
@@ -928,7 +928,7 @@ capCases =
         [bdSlot (bindWith (rustBindCaps rcaps) emptyPoolPlan mempty loopSeg) enc 40 | (enc@(InNative _), _) <- enclosedLets loopSeg] @?= [SlotBorrowed]
     ]
   where
-    rcaps = OwnCaps {ocCheap = const False, ocTagAfterTake = False, ocLends = const True, ocSharedTakes = False, ocTakesElems = False, ocGivesToSources = False}
+    rcaps = OwnCaps {ocCheap = const False, ocTagAfterTake = False, ocFieldsAfterTake = \_ _ _ -> False, ocLends = const True, ocSharedTakes = False, ocTakesElems = False, ocGivesToSources = False}
     cppMember = cppMemberCapsOf emptyScope (const True) False
     fnT = Function [Native intT] (Native intT)
     cppMode i = modeOf i (bdBody (bindWith cppBC pp mempty sm))
@@ -985,7 +985,7 @@ borrowTakeCases =
         [modeOf 22 (bdBody (bindWith (rustBindCaps rcaps) lent19 mempty s)) | s <- [lentSeg, lentNested]] @?= [LetBorrow, LetBorrow]
     ]
   where
-    rcaps = OwnCaps {ocCheap = const False, ocTagAfterTake = False, ocLends = const True, ocSharedTakes = False, ocTakesElems = False, ocGivesToSources = False}
+    rcaps = OwnCaps {ocCheap = const False, ocTagAfterTake = False, ocFieldsAfterTake = \_ _ _ -> False, ocLends = const True, ocSharedTakes = False, ocTakesElems = False, ocGivesToSources = False}
     plan ks = takesAt ks emptyPoolPlan
     rustMode pp = modeOf 14 (bdBody (bindWith (rustBindCaps rcaps) pp mempty sm))
     nestedMode pp i = modeOf i (bdBody (bindWith (rustBindCaps rcaps) pp mempty nested))
@@ -1020,7 +1020,7 @@ inPlaceCases =
         inPlace (IntrinsicN ty IntrCtorField NoSlot [CoerceN CoerceToOptional ty (rd 4), StrN fv "Ok", IntN fv 0]) @?= False
     ]
   where
-    rcaps = OwnCaps {ocCheap = const False, ocTagAfterTake = False, ocLends = const True, ocSharedTakes = False, ocTakesElems = False, ocGivesToSources = False}
+    rcaps = OwnCaps {ocCheap = const False, ocTagAfterTake = False, ocFieldsAfterTake = \_ _ _ -> False, ocLends = const True, ocSharedTakes = False, ocTakesElems = False, ocGivesToSources = False}
     inPlace rhs = readsInPlace rcaps (const Set.empty) 4 (RN (nativeLetN 7 rhs (IntrinsicN ty IntrShow NoSlot [rd 7])))
     firstOf s = PatN ty (PatGet (SelectorIdx (0, SelectorEnd) []) [] (NativeArgExpr s))
     bracket s = PatN ty (PatGet (SelectorBracketIndex SelectorEnd) [NativeArgExpr (IntN fv 0)] (NativeArgExpr s))

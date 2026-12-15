@@ -400,6 +400,8 @@ unsafe fn worker(cfg: &ForkPoolConfig, shared: &'static Shared, fds: &Fds) -> ! 
     }
     let lang = if cfg.lang.is_null() { "pool".to_string() } else { CStr::from_ptr(cfg.lang).to_string_lossy().into_owned() };
     let timeout = crate::pool_ffi::worker_idle_timeout();
+    let trim_after = crate::heap::trim_after();
+    let mut untrimmed = false;
     let mut idle_since = Instant::now();
     let mut served_since_idle = false;
     let mut took_held = false;
@@ -459,7 +461,13 @@ unsafe fn worker(cfg: &ForkPoolConfig, shared: &'static Shared, fds: &Fds) -> ! 
         // measured from the first poll that found nothing.
         if served_since_idle {
             served_since_idle = false;
+            untrimmed = true;
             idle_since = Instant::now();
+        }
+        // LIFE-7
+        if untrimmed && trim_after.is_some_and(|quiet| idle_since.elapsed() >= quiet) {
+            untrimmed = false;
+            crate::heap::trim();
         }
         let Some(before_retire) = cfg.before_retire else { continue };
         // NET-9: a retirement that would leave every worker busy is not surplus.

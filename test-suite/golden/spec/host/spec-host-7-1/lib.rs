@@ -10,7 +10,7 @@ pub struct Fns {
     pub tag: i64,
 }
 
-pub fn par_map<A, B, F>(f: F, xs: &Vec<A>) -> Vec<B>
+pub fn par_map<A, B, F>(f: F, xs: &[A]) -> Vec<B>
 where
     A: Sync,
     B: Send,

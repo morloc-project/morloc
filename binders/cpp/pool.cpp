@@ -567,6 +567,97 @@ std::string _mlc_hash(const T& value, Schema* schema) {
     return result;
 }
 
+// The runtime's check of @narrow over a value as its wire form: the error
+// naming the first byte that is not a symbol (INTR-11), if there is one.
+template <typename T>
+std::optional<std::string> _mlc_narrow_wire_msg(const T& value, Schema* src, Schema* dst) {
+    void* voidstar = to_voidstar(src, value);
+    char* errmsg = NULL;
+    int rc = mlc_narrow_check(voidstar, src, dst, &errmsg);
+    shfree_cpp(voidstar);
+    if (rc == 0) return std::nullopt;
+    std::string msg(errmsg != NULL ? errmsg : "@narrow failed");
+    free(errmsg);
+    return msg;
+}
+
+// The bytes of a run of bytes: a Str, or a list of U8 or of an alphabet.
+inline const uint8_t* _mlc_byte_run(const std::string& x) { return reinterpret_cast<const uint8_t*>(x.data()); }
+template <typename E>
+const uint8_t* _mlc_byte_run(const std::vector<E>& x) {
+    static_assert(sizeof(E) == 1, "a run of bytes has one-byte elements");
+    return reinterpret_cast<const uint8_t*>(x.data());
+}
+
+// Whether every byte is a symbol of the alphabet a list schema holds.
+inline bool _mlc_bytes_fit(const uint8_t* p, size_t n, Schema* dst) {
+    return dst->type != MORLOC_ARRAY || mlc_alphabet_run_fits(dst->parameters[0], p, n);
+}
+
+// A run of bytes as the run type Out (@widen): a value handed over of type
+// Out is kept, any other is copied once.
+template <typename Out, typename InRef>
+Out _mlc_widen_bytes(InRef&& value) {
+    using In = std::decay_t<InRef>;
+    if constexpr (std::is_same_v<Out, In>) {
+        return Out(std::forward<InRef>(value));
+    } else {
+        auto first = reinterpret_cast<const typename Out::value_type*>(_mlc_byte_run(value));
+        return Out(first, first + value.size());
+    }
+}
+
+// @narrow between runs of bytes: one check pass, then as @widen.
+template <typename Out, typename InRef, typename Ok, typename Err>
+auto _mlc_narrow_bytes(InRef&& value, Schema* src, Schema* dst, Ok ok, Err err) -> decltype(err(std::string())) {
+    if (!_mlc_bytes_fit(_mlc_byte_run(value), value.size(), dst)) {
+        if (auto msg = _mlc_narrow_wire_msg(value, src, dst)) return err(std::move(*msg));
+    }
+    return ok(_mlc_widen_bytes<Out>(std::forward<InRef>(value)));
+}
+
+// A value as a type of the same layout (@widen): where both are one C++
+// type the value is kept, else it goes through its wire form.
+template <typename Out, typename InRef>
+Out _mlc_widen(InRef&& value, Schema* src, Schema* dst) {
+    using In = std::decay_t<InRef>;
+    if constexpr (std::is_same_v<Out, In>) {
+        return Out(std::forward<InRef>(value));
+    } else {
+        void* voidstar = to_voidstar(src, value);
+        Out* dummy = nullptr;
+        Out result = from_voidstar(dst, voidstar, dummy);
+        shfree_cpp(voidstar);
+        return result;
+    }
+}
+
+// @narrow of a value of any shape: a type the target shares is checked in
+// place, any other through its wire form; a failure is named over the wire.
+template <typename Out, typename InRef, typename Ok, typename Err>
+auto _mlc_narrow(InRef&& value, Schema* src, Schema* dst, Ok ok, Err err) -> decltype(err(std::string())) {
+    using In = std::decay_t<InRef>;
+    if constexpr (std::is_same_v<Out, In>) {
+        if (!mlc_alphabets_fit(dst, value)) {
+            if (auto msg = _mlc_narrow_wire_msg(value, src, dst)) return err(std::move(*msg));
+        }
+        return ok(Out(std::forward<InRef>(value)));
+    } else {
+        void* voidstar = to_voidstar(src, value);
+        char* errmsg = NULL;
+        if (mlc_narrow_check(voidstar, src, dst, &errmsg) != 0) {
+            shfree_cpp(voidstar);
+            std::string msg(errmsg != NULL ? errmsg : "@narrow failed");
+            free(errmsg);
+            return err(std::move(msg));
+        }
+        Out* dummy = nullptr;
+        Out result = from_voidstar(dst, voidstar, dummy);
+        shfree_cpp(voidstar);
+        return ok(std::move(result));
+    }
+}
+
 // Order two values of one schema: -1, 0 or 1 (@eq, @le)
 template <typename T>
 int _mlc_compare(const T& a, const T& b, Schema* schema) {
@@ -1109,8 +1200,9 @@ constexpr bool mlc_leaf_type() {
 }
 
 // Whether a batch element of type E is a leaf the runtime writes whole from
-// its bytes (SLOT-36): a std::string for a Str, or a vector of numbers whose
-// type is exactly the element's wire type.
+// its bytes (SLOT-36): a std::string for a Str, a vector of numbers whose
+// type is exactly the element's wire type, or a vector of uint8_t for an
+// alphabet, whose symbols the runtime checks.
 template <typename E>
 inline bool mlc_leaf_elem(const Schema* elem) {
     if constexpr (std::is_same_v<E, std::string>) {
@@ -1119,6 +1211,7 @@ inline bool mlc_leaf_elem(const Schema* elem) {
         using T = typename E::value_type;
         if constexpr (mlc_wire_type<T>() >= 0) {
             const Schema* p = elem->type == MORLOC_ARRAY ? elem->parameters[0] : nullptr;
+            if (p != nullptr && p->type == MORLOC_ALPHABET) return std::is_same_v<T, uint8_t> && p->width == 1;
             return p != nullptr && static_cast<int>(p->type) == mlc_wire_type<T>() && p->width == sizeof(T);
         } else {
             return false;
@@ -1139,6 +1232,14 @@ inline bool mlc_leaf_list_elem(const Schema* elem) {
         }
     }
     return false;
+}
+
+// WIRE-15: the error for the byte at `at` of an alphabet leaf.
+template <typename L>
+inline std::string mlc_not_symbol(size_t at, const L& leaf) {
+    std::ostringstream oss;
+    oss << "a value is not a symbol of its alphabet (element " << at << ", byte " << static_cast<int>(leaf[at]) << ")";
+    return oss.str();
 }
 
 // Write the batch `xs` in place (SLOT-36), or from a voidstar copy when
@@ -1218,6 +1319,12 @@ inline void _mlc_write_batch(Schema* schema, int64_t level, const std::vector<E>
                     oss << "C++ produced a Str that is not valid UTF-8 (byte " << bad << " of " << x.size() << ")";
                     throw std::runtime_error(oss.str());
                 }
+                if (rc == MLC_WRITE_NOT_SYMBOL) {
+                    // SLOT-36, WIRE-15
+                    free(errmsg);
+                    txn.open = false;
+                    throw std::runtime_error(mlc_not_symbol(static_cast<size_t>(bad), x));
+                }
                 MLC_WRITE_RESULT(rc, errmsg, "mlc_write_place_bytes");
                 reached = end;
             }
@@ -1244,6 +1351,12 @@ inline void _mlc_write_batch(Schema* schema, int64_t level, const std::vector<E>
                         std::ostringstream oss;
                         oss << "C++ produced a Str that is not valid UTF-8 (byte " << bad << " of " << x[static_cast<size_t>(bad_piece)].size() << ")";
                         throw std::runtime_error(oss.str());
+                    }
+                    if (rc == MLC_WRITE_NOT_SYMBOL) {
+                        // SLOT-36, WIRE-15
+                        free(errmsg);
+                        txn.open = false;
+                        throw std::runtime_error(mlc_not_symbol(static_cast<size_t>(bad), x[static_cast<size_t>(bad_piece)]));
                     }
                     MLC_WRITE_RESULT(rc, errmsg, "mlc_write_place_pieces");
                     reached = end;

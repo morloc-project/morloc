@@ -10,7 +10,7 @@ pub fn unpackHalf(x: i32) -> f64 { UNPACKS.fetch_add(1, Ordering::SeqCst); x as 
 
 pub fn mk(k: i64) -> Vec<R> { (0..k).map(|i| R { t: i as f64 / 10.0, h: (3 * i) as i32, n: i }).collect() }
 pub fn unpacks(_: i64) -> i64 { UNPACKS.load(Ordering::SeqCst) }
-pub fn summary(xs: &Vec<R>) -> Vec<i64> {
+pub fn summary(xs: &[R]) -> Vec<i64> {
     let t: i64 = xs.iter().map(|r| (r.t * 10.0).round() as i64).sum();
     let h: i64 = xs.iter().map(|r| r.h as i64).sum();
     let n: i64 = xs.iter().map(|r| r.n).sum();

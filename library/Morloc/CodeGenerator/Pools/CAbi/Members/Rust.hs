@@ -49,7 +49,7 @@ import qualified Data.Text as T
 import qualified Data.ByteString as BS
 import qualified Data.Text.Encoding as TE
 import qualified System.Info as SI
-import Data.Char (isAlphaNum, isDigit)
+import Data.Char (isAlpha, isAlphaNum, isDigit)
 import Morloc.CodeGenerator.Grammars.Common hiding (manNamer)
 import Morloc.CodeGenerator.LogTemplate (RenderedTemplate (..), collectRenderedTemplates)
 import Morloc.CodeGenerator.Grammars.Macro (expandMacro)
@@ -86,6 +86,8 @@ import Morloc.CodeGenerator.Grammars.Translator.Imperative
   , wireToNative
   )
 import Morloc.CodeGenerator.Namespace
+import Morloc.CodeGenerator.Projection (Place (..), PStep (..), RootKind (..), placeOf)
+import Data.List.NonEmpty (NonEmpty (..))
 import qualified Morloc.CodeGenerator.Stubs as Stubs
 import Morloc.CodeGenerator.Infer (declaredDataNames)
 import Morloc.CodeGenerator.Ownership
@@ -105,6 +107,7 @@ import qualified Morloc.CodeGenerator.Pools.CAbi.Members.RustPrinter as RP
 import Morloc.CodeGenerator.Serial (closeClosures, closedSubtrees, typeKey, containsFunF, generatedObject, isSerializable, wireSchemaOf, serialAstToNativeType, serialAstToType, serialSubtrees, shallowType, unpackedAsTypeF, wireSerialAstToType)
 import Morloc.CodeGenerator.EffectBoundary (declaredFun, expandT)
 import Morloc.Data.Doc
+import qualified Morloc.BaseTypes as BT
 import qualified Morloc.Data.Map as Map
 import qualified Morloc.Data.Text as MT
 import qualified Morloc.Language as ML
@@ -152,6 +155,9 @@ data RustState = RustState
   , rsSrcMakers :: Set.Set SrcName
   -- ^ The sourced functions whose declared result, after its effect, is a
   -- function rather than a type variable: the host makes it ('impl Fn').
+  , rsSrcListMask :: Map.Map SrcName [Bool]
+  -- ^ Per sourced function, per parameter position: the declared morloc type
+  -- is a list, so the argument is passed as a slice (RUST-5).
   , rsSrcTypeVarMask :: Map.Map SrcName [(Bool, Bool)]
   -- ^ Per sourced function, per parameter position: @(isBareTypeVar,
   -- isFunctionParam)@ from the declared morloc signature. @isBareTypeVar@: the
@@ -245,6 +251,7 @@ instance Defaultable RustState where
       , rsThinClosures = Set.empty
       , rsSrcMakers = Set.empty
       , rsSrcTypeVarMask = Map.empty
+      , rsSrcListMask = Map.empty
       , rsReifyInfo = Map.empty
       , rsStageTable = Map.empty
       , rsPapplyHeads = Set.empty
@@ -833,14 +840,24 @@ rustTakeGetterWith handles t0 sel0 subj0
       | Just ts <- tupleArgs t
       , all (isIdx . snd) paths
       , all (\j -> j >= 0 && j < length ts) [j | (_, Left j : _) <- paths] = do
-          n <- getCounter
-          let tup = "__morloc_lt" <> pretty n
+          -- a place is taken from field by field, leaving the fields no
+          -- path names in it (rustFieldsAfterTake)
+          (bind, tup) <-
+            if isPlaceDoc v
+              then return ([], v)
+              else do
+                n <- getCounter
+                let t' = "__morloc_lt" <> pretty n
+                return (["let" <+> t' <+> "=" <+> v <> ";"], t')
           subs <- mapM
             (\j -> node (ts !! j) (tup <> "." <> pretty j) [(k, ss) | (k, Left i : ss) <- paths, i == j])
             (Set.toList (Set.fromList [j | (_, Left j : _) <- paths]))
-          return (("let" <+> tup <+> "=" <+> v <> ";") : concatMap fst subs, concatMap snd subs)
+          return (bind <> concatMap fst subs, concatMap snd subs)
     node _ v paths = return ([], [(k, writeSelectorRust v ss) | (k, ss) <- paths])
 
+    isPlaceDoc d = case T.uncons (render d) of
+      Just (c, rest) -> (isAlpha c || c == '_') && T.all (\x -> isAlphaNum x || x == '_' || x == '.') rest
+      Nothing -> False
     heads paths = [h | (_, Right h : _) <- paths]
     isKey (Right _ : _) = True
     isKey _ = False
@@ -1098,6 +1115,10 @@ rustOwn BorrowedPlace tf x
   | rustIsCopy tf = x
   | otherwise = x <> ".clone()"
 
+-- | The Ok and Err callbacks of a Try ('lcTryArms').
+rustTryArms :: Maybe MDoc -> (MDoc -> MDoc) -> (MDoc -> MDoc) -> (MDoc, MDoc)
+rustTryArms _ okWrap errWrap = ("|mlcTryV|" <+> okWrap "mlcTryV", "|mlcTryM|" <+> errWrap "mlcTryM")
+
 -- | RUST-5: an argument of a sourced function, given when it is owned here
 -- and lent otherwise, so the callee's parameter type picks a move, a borrow
 -- or a copy.
@@ -1105,6 +1126,13 @@ rustPass :: IOwnership -> MDoc -> MDoc
 rustPass Owned x = "::rustmorloc::give(&mut ::std::option::Option::Some(" <> x <> "))"
 rustPass BorrowedRef x = "::rustmorloc::lend(" <> x <> ")"
 rustPass BorrowedPlace x = "::rustmorloc::lend(&(" <> x <> "))"
+
+-- | RUST-5: 'rustPass' for a parameter declared as a list, which the callee
+-- takes as a slice or a vector, never as a reference to a vector.
+rustPassList :: IOwnership -> MDoc -> MDoc
+rustPassList Owned x = "::rustmorloc::give_list(&mut ::std::option::Option::Some(" <> x <> "))"
+rustPassList BorrowedRef x = "::rustmorloc::lend_list(" <> x <> ")"
+rustPassList BorrowedPlace x = "::rustmorloc::lend_list(&(" <> x <> "))"
 
 -- | Adapt an expression to a shared reference at a reference sink (a @&T@
 -- parameter or a closure application): an owned value or a borrowed place is
@@ -1393,7 +1421,7 @@ rustRawType (SerialObject _ _ (FV gv _) _ rs) = do
     [d] -> "(" <> d <> ",)"
     _ -> tupled ds
 rustRawType (SerialPack _ (_, s)) = rustRawType s
-rustRawType (SerialList _ v d e) = do
+rustRawType (SerialList _ _ v d e) = do
   inner <- rustRawType e
   rustTypeOf (AppF (VarF v) (maybe [] (pure . KiA) d ++ [TyA (rawTypeF inner)]))
 rustRawType (SerialTuple _ v es) = do
@@ -1447,7 +1475,7 @@ wirePath = openWirePath . closeClosures
 openWirePath :: SerialAST -> Maybe WirePath
 openWirePath ast@(SerialClosure _ _) = Just (AtClosure ast)
 openWirePath (SerialPack _ (p, inner)) = Just (AtPack p (openWirePath inner))
-openWirePath (SerialList _ _ _ inner) = OverList <$> openWirePath inner
+openWirePath (SerialList _ _ _ _ inner) = OverList <$> openWirePath inner
 openWirePath (SerialOptional _ inner) = OverOpt <$> openWirePath inner
 openWirePath (SerialTuple _ _ ss)
   | all isNothing ps = Nothing
@@ -1674,6 +1702,16 @@ buildSrcTypeVarMask = Map.fromList <$> fromSourceSignatures paramMask
       EffectT _ _ -> True
       _ -> False
 
+-- | 'rsSrcListMask'.
+buildSrcListMask :: MorlocMonad (Map.Map SrcName [Bool])
+buildSrcListMask = Map.fromList <$> fromSourceSignatures paramMask
+  where
+    paramMask scope _ t = case declaredFun scope t of
+      FunT ps _ -> map (isList . expandT scope) ps
+      _ -> []
+    isList (AppT (VarT v) [_]) = v == BT.list
+    isList _ = False
+
 -- | 'rsSrcMakers'.
 buildSrcMakers :: MorlocMonad (Set.Set SrcName)
 buildSrcMakers = Set.fromList . map fst . filter snd <$> fromSourceSignatures (\scope _ t -> makes scope (result (declaredFun scope t)))
@@ -1743,6 +1781,7 @@ translate srcs es0 = do
       mergedRustScope = Map.union rustScope generalScope
 
   srcTypeVarMask <- buildSrcTypeVarMask
+  srcListMask <- buildSrcListMask
   srcMakers <- buildSrcMakers
   -- Per closure-manifold wire schemas (captured/bound/result), shared with every
   -- pool member; drives the reify path + home-pool dispatch wrappers for a
@@ -1763,7 +1802,7 @@ translate srcs es0 = do
   depRoots <- depNamespaces "rust"
   let poolAsts = concatMap allSerialASTs es <> intrAsts <> closureSerialASTs closureAsts
       recordObjects = Map.map (nubOrdOn (map (typeKey Map.empty . snd))) (Map.fromListWith (<>) [(g, [rs]) | a <- poolAsts, SerialObject _ _ (FV g _) _ rs <- closedSubtrees generatedObject a])
-  let st0 = defaultValue {rsRecordObjects = recordObjects, rsPoolAsts = poolAsts, rsDepNamespaces = depRoots, rsGenFailures = gfails, rsGenDefs = gdefs, rsExtras = extras, rsDataDefs = ddefs, rsDataNames = declaredDataNames generalScope, rsDataFailures = dfails, rsRecordUses = uses, rsTypeHomes = typeHomes, rsDebugInfo = debugInfo, rsLeaves = if debugMode then Set.empty else leafManifolds es, rsCScope = mergedRustScope, rsSrcTypeVarMask = srcTypeVarMask, rsSrcMakers = srcMakers, rsLogTemplates = logTemplates, rsStageTable = stageTable, rsPool = pool, rsNoMoves = noMoves}
+  let st0 = defaultValue {rsRecordObjects = recordObjects, rsPoolAsts = poolAsts, rsDepNamespaces = depRoots, rsGenFailures = gfails, rsGenDefs = gdefs, rsExtras = extras, rsDataDefs = ddefs, rsDataNames = declaredDataNames generalScope, rsDataFailures = dfails, rsRecordUses = uses, rsTypeHomes = typeHomes, rsDebugInfo = debugInfo, rsLeaves = if debugMode then Set.empty else leafManifolds es, rsCScope = mergedRustScope, rsSrcTypeVarMask = srcTypeVarMask, rsSrcListMask = srcListMask, rsSrcMakers = srcMakers, rsLogTemplates = logTemplates, rsStageTable = stageTable, rsPool = pool, rsNoMoves = noMoves}
       pool = if noMoves then emptyPoolPlan else planPool (rustCaps mergedRustScope) segs
       ((code, typeFiles), stEnd) = CMS.runState (runReaderT (traverse (rustFaulting ([], [], "") . closureSchemaTexts) closureAsts >>= \closureTable -> makeRustCode includeDocs closureAsts closureTable es) emptyOwnEnv) st0
   mapM_ (MM.throwRejected . ("Rust pool:" <+>) . pretty) (rsErrors stEnd)
@@ -2366,10 +2405,11 @@ generateRustVariants closureAsts es = do
     loweringConfig = do
       mask <- CMS.gets rsSrcTypeVarMask
       makers <- CMS.gets rsSrcMakers
+      lists <- CMS.gets rsSrcListMask
       pool <- CMS.gets rsPool
       userArms <- CMS.gets rsUserArms
       cscope <- CMS.gets rsCScope
-      return (rustLowerConfig mask makers pool userArms cscope)
+      return (rustLowerConfig mask lists makers pool userArms cscope)
 
 -- | Whether a type holds a function or suspension.
 holdsFunR :: TypeF -> Bool
@@ -2478,12 +2518,13 @@ recordImpls handle gd name params = do
   objectsOf <- CMS.gets rsRecordObjects
   mask <- CMS.gets rsSrcTypeVarMask
   makers <- CMS.gets rsSrcMakers
+  lists <- CMS.gets rsSrcListMask
   pool <- CMS.gets rsPool
   userArms <- CMS.gets rsUserArms
   cscope <- CMS.gets rsCScope
   homesOf <- CMS.gets rsTypeHomes
   let gv = gdVar gd
-      cfg = rustLowerConfig mask makers pool userArms cscope
+      cfg = rustLowerConfig mask lists makers pool userArms cscope
       objects = Map.findWithDefault [] gv objectsOf
       converts fa = case fa of
         SerialClosure _ _ -> True
@@ -3096,10 +3137,25 @@ rustSurround =
         withManifoldScope (localHoldings "Rust" rustArgIsRef (InNative nm)) Set.empty (recurse nm)
     }
 
+-- | A getter of one field of a tuple a let holds: the let and the field.
+tupleFieldTake :: NativeExpr -> Maybe (Int, Int)
+tupleFieldTake e = case placeOf e of
+  Just (Place j RootLet t ((PField [Left k], _) :| []))
+    | PatN _ (PatGet _ [] _) <- e
+    , rustFieldsAfterTake True t [Left k] -> Just (j, k)
+  _ -> Nothing
+
+-- | A field of a tuple is moved out of its place alone, so the other fields
+-- stay readable ('rustTakeGetterWith'), where a let holds the tuple. A tuple
+-- cannot implement Drop.
+rustFieldsAfterTake :: Bool -> TypeF -> [Either Int Text] -> Bool
+rustFieldsAfterTake True (AppF (VarF (FV (TV gv) _)) _) [Left _] = isTupleName gv
+rustFieldsAfterTake _ _ _ = False
+
 -- | No tag test may follow a take (see the projection-consume golden's
 -- secondMatchRust).
 rustCaps :: Scope -> OwnCaps
-rustCaps cscope = OwnCaps {ocCheap = rustIsCopy, ocTagAfterTake = False, ocLends = lends, ocSharedTakes = False, ocTakesElems = False, ocGivesToSources = False}
+rustCaps cscope = OwnCaps {ocCheap = rustIsCopy, ocTagAfterTake = False, ocFieldsAfterTake = rustFieldsAfterTake, ocLends = lends, ocSharedTakes = False, ocTakesElems = False, ocGivesToSources = False}
   where
     -- RUST-4: an optional field of a user-written enum may sit behind a
     -- pointer, leaving no optional value in memory to lend.
@@ -3120,9 +3176,10 @@ translateSegment m0 = do
   pp <- CMS.gets rsPool
   mask <- CMS.gets rsSrcTypeVarMask
   makers <- CMS.gets rsSrcMakers
+  lists <- CMS.gets rsSrcListMask
   userArms <- CMS.gets rsUserArms
   cscope <- CMS.gets rsCScope
-  let cfg = rustLowerConfig mask makers pp userArms cscope
+  let cfg = rustLowerConfig mask lists makers pp userArms cscope
   mc <- rustMemberCaps m0
   before <- CMS.gets rsLocalSet
   -- A by-value form's calls are rendered by the by-reference form's plan,
@@ -3196,7 +3253,7 @@ rustBindCaps caps =
   where
     takes e = case e of
       IntrinsicN _ IntrCtorField _ [LetVarON (VariantF {}) _ _ _, StrN _ _, IntN _ _] -> True
-      _ -> False
+      _ -> isJust (tupleFieldTake e)
 
 -- | What a Rust manifold may take by value: anything its plan names. Its
 -- by-value form returns its result owned (OWN-8).
@@ -3537,8 +3594,8 @@ makeTheMaker crateName locks = do
 -- closures/partial application, remote calls, caching, and pattern evaluation
 -- raise a clear v1-unsupported error and are unreachable for the pool shapes
 -- v1 supports.
-rustLowerConfig :: Map.Map SrcName [(Bool, Bool)] -> Set.Set SrcName -> PoolPlan -> Map.Map Text [(Text, [RP.UserField])] -> Scope -> LowerConfig RustM
-rustLowerConfig mask makers pool userArms cscope =
+rustLowerConfig :: Map.Map SrcName [(Bool, Bool)] -> Map.Map SrcName [Bool] -> Set.Set SrcName -> PoolPlan -> Map.Map Text [(Text, [RP.UserField])] -> Scope -> LowerConfig RustM
+rustLowerConfig mask lists makers pool userArms cscope =
   let sinks = rustSinkCaps pool
    in LowerConfig
     { lcLocalPrefix = rustLocals
@@ -3582,13 +3639,16 @@ rustLowerConfig mask makers pool userArms cscope =
               SourcedArg src i ->
                 maybe (False, False) (\bs -> if i < length bs then bs !! i else (False, False)) (Map.lookup (srcName src) mask)
               _ -> (False, False)
+            isList = case site of
+              SourcedArg src i -> maybe False (elem i . map fst . filter snd . indexed) (Map.lookup (srcName src) lists)
+              _ -> False
             -- A value parameter: a Copy type is a by-value (owned) sink. A
             -- non-Copy parameter of a sourced function takes the argument as
             -- its type says (RUST-5): given when this is its last use, lent
             -- otherwise. A generated function's is a reference sink.
             byType tf
               | rustIsCopy tf = rustOwn own tf x
-              | SourcedArg _ _ <- site = rustPass own x
+              | SourcedArg _ _ <- site = (if isList then rustPassList else rustPass) own x
               | otherwise = rustRef own x
          in case tm of
               -- A function-typed argument is a function value (a saturated
@@ -3818,14 +3878,12 @@ rustLowerConfig mask makers pool userArms cscope =
     -- The helper hands back a plain Result so the panic-payload downcast
     -- (which decides what is catchable) stays in rustmorloc; the arms are
     -- built here because only the caller knows this Try's representation.
-    , lcMakeTry = \_ thunk _ okWrap errWrap ->
-        "::rustmorloc::mlc_try" <> tupled
-          [ thunk
-          , "|mlcTryV|" <+> okWrap "mlcTryV"
-          , "|mlcTryM|" <+> errWrap "mlcTryM"
-          ]
-    , lcSerialize = \_ -> defaultSerialize (rustLowerConfig mask makers pool userArms cscope)
-    , lcDeserialize = \_ -> defaultDeserialize (rustLowerConfig mask makers pool userArms cscope)
+    , lcMakeTry = \_ thunk okT okWrap errWrap ->
+        let (okArm, errArm) = rustTryArms okT okWrap errWrap
+         in "::rustmorloc::mlc_try" <> tupled [thunk, okArm, errArm]
+    , lcTryArms = rustTryArms
+    , lcSerialize = \_ -> defaultSerialize (rustLowerConfig mask lists makers pool userArms cscope)
+    , lcDeserialize = \_ -> defaultDeserialize (rustLowerConfig mask lists makers pool userArms cscope)
     -- Reify a crossing closure to its wire tuple via the arity-indexed trait
     -- method `reifyN` (`ClosureOrigin` = `(String, i64, Vec<Vec<u8>>)`). This is
     -- uniform across a closure built here and a proxy reflected from another
@@ -3909,6 +3967,9 @@ rustTakeOne _ (IntrinsicN _ IntrCtorField _ [LetVarON t@(VariantF {}) subj _ _, 
         Just fs -> userCtorField FieldTake ty n fs (fromIntegral k) subj'
         Nothing -> rustTakeField ty n (fromIntegral k) subj'
     }
+rustTakeOne _ rhs d
+  | Just (subj, k) <- tupleFieldTake rhs =
+      return (clearDerived d) {poolExpr = (nvarNamer rustLocals) subj <> "." <> pretty k}
 rustTakeOne i rhs _ = error (T.unpack (render (MM.compilerBugMsg callStack ("Rust let n" <> pretty i <+> "takes a value that is not a constructor field of a local:" <+> pretty (show rhs)))))
 
 -- | A loop local 'loopBorrowLocals' found is a reference into what the loop

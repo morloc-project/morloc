@@ -306,6 +306,7 @@ data NexusExpr
   | ReadX Text NexusExpr  -- schema (return type = ?a), child expression
   | HashX Text NexusExpr  -- schema + child -> Str (xxhash hex)
   | CompareX Text Text NexusExpr -- "eq" or "le", schema (Bool), the pair compared
+  | ConvertX Text Text NexusExpr -- "widen" or "narrow", target schema, the value
   | SaveX SaveFormat Text NexusExpr NexusExpr NexusExpr
   -- ^ format + schema + level + value + path -> (). For a voidstar save
   -- the level is a 0-9 zstd-preset expression evaluated at runtime; for
@@ -414,10 +415,10 @@ mediaSerialValid ast
   | WList (WList (WAlphabet _)) <- wireShape ast = True
 mediaSerialValid ast = case unwrapPack ast of
   SerialPrim _ PStr -> True
-  SerialList _ _ _ inner -> case unwrapPack inner of
+  SerialList _ _ _ _ inner -> case unwrapPack inner of
     SerialPrim _ PU8 -> True   -- Vector U8
     SerialPrim _ PStr -> True  -- [Str]
-    SerialList _ _ _ inner2 -> case unwrapPack inner2 of
+    SerialList _ _ _ _ inner2 -> case unwrapPack inner2 of
       SerialPrim _ PU8 -> True -- [Vector U8]
       _ -> False
     _ -> False
@@ -965,6 +966,15 @@ annotateGasts (x0@(AnnoS (Idx i gtype) _ _), docs0) = do
           pairSchema <- type2schema (AppT (VarT (MBT.tuple 2)) [TyA ta, TyA ta])
           pair <- TupX pairSchema <$> mapM toNexusExpr [a, b]
           CompareX (intrinsicName intr) <$> type2schema t <*> pure pair
+    toNexusExpr (AnnoS (Idx ix t) _ (IntrinsicS intr [arg@(AnnoS (Idx _ ta) _ _)]))
+      | intr `elem` [IntrWiden, IntrNarrow] =
+          (if intr == IntrNarrow then withTryResult t else ($ t)) (\target -> do
+            srcAst <- generalTypeToSerialAST ix ta
+            dstAst <- generalTypeToSerialAST ix target
+            unless (Serial.isSerializable srcAst && Serial.isSerializable dstAst) $
+              MM.throwSourcedError ix $
+                "@" <> pretty (intrinsicName intr) <+> "of a value whose type holds a type with a packer of its own is not implemented"
+            ConvertX (intrinsicName intr) <$> type2schema target <*> toNexusExpr arg)
     toNexusExpr (AnnoS (Idx _ t) _ (IntrinsicS IntrHash [arg])) =
       HashX <$> type2schema t <*> toNexusExpr arg
     toNexusExpr (AnnoS (Idx ix t) _ (IntrinsicS IntrSave [levelExpr, path, valExpr])) =
@@ -1636,7 +1646,7 @@ validateArgSpecs i cmdargs asts schemas = do
 tableFormProblem :: SerialAST -> Maybe Text
 tableFormProblem ast = case ast of
   SerialObject _ NamTable _ _ cols -> firstBad False cols
-  SerialList _ _ _ (SerialObject _ o _ _ fields) | o /= NamTable -> firstBad True fields
+  SerialList _ _ _ _ (SerialObject _ o _ _ fields) | o /= NamTable -> firstBad True fields
   SerialList {} ->
     Just "`@form table` reads a list of records; this list's elements are not records"
   _ -> Just "`@form table` reads a `Table` or a list of records"
@@ -1955,7 +1965,7 @@ validateValueAgainstAST spelled loc env0 path ast value
   -- symbols, each character the byte of its code point (WIRE-14).
   (SerialEnum _ _ (EnumSymbols ss), Aeson.String s)
     | [c] <- MT.unpack s, isSymbol ss c -> return ()
-  (SerialList _ _ dim (SerialEnum _ _ (EnumSymbols ss)), Aeson.String s)
+  (SerialList _ _ _ dim (SerialEnum _ _ (EnumSymbols ss)), Aeson.String s)
     | MT.all (isSymbol ss) s
     , case dim of
         Just (NatLitK n) -> n == fromIntegral (MT.length s)
@@ -1971,7 +1981,7 @@ validateValueAgainstAST spelled loc env0 path ast value
           validateValueAgainstAST spelled loc env (JsonIndex j : JsonKey (AesonKey.toText k) : path) subAst v
 
   -- A byte list may also be a base64 string (WIRE-12).
-  (SerialList _ _ dim elemAst, Aeson.String s) | wireByte elemAst ->
+  (SerialList _ _ _ dim elemAst, Aeson.String s) | wireByte elemAst ->
     case base64Length s of
       Left msg -> MM.throwRejected $ formatBlock
         [ loc <> ": default" <> pathAt path <> " is not a base64 string: " <> pretty msg
@@ -1986,7 +1996,7 @@ validateValueAgainstAST spelled loc env0 path ast value
 
   -- Lists: array, with an optional fixed-length constraint. An alphabet
   -- sequence is only ever a string (WIRE-14).
-  (SerialList _ _ dim elemAst, Aeson.Array arr) | not (alphabetElem elemAst) -> do
+  (SerialList _ _ _ dim elemAst, Aeson.Array arr) | not (alphabetElem elemAst) -> do
     case dim of
       Just (NatLitK n) | fromIntegral (V.length arr) /= n ->
         MM.throwRejected $ formatBlock
@@ -2146,17 +2156,17 @@ expectedJsonShape = go
     -- the names rather than the ordinals.
     go (SerialEnum _ _ (EnumTags ns)) = "one of " <> MT.intercalate ", " ns
     go (SerialEnum _ _ (EnumSymbols ss)) = "one symbol of " <> symbolSet ss
-    go (SerialList _ _ _ (SerialEnum _ _ (EnumSymbols ss))) = "a string of the symbols " <> symbolSet ss
+    go (SerialList _ _ _ _ (SerialEnum _ _ (EnumSymbols ss))) = "a string of the symbols " <> symbolSet ss
     go (SerialVariant _ _ _ _ as)      = "one of " <> MT.intercalate ", " (map fst as)
     go (SerialIFile _ _)             = "IFile path (Str)"
     go (SerialOStream _ _)           = "OStream path (Str)"
     go (SerialIStream _ _)           = "IStream path (Str)"
     go (SerialClosure _ _)           = "function value"
     go (SerialOptional _ s)          = go s <> " | null"
-    go (SerialList _ _ Nothing s)    = "[" <> go s <> "]"
-    go (SerialList _ _ (Just (NatLitK n)) s) =
+    go (SerialList _ _ _ Nothing s)    = "[" <> go s <> "]"
+    go (SerialList _ _ _ (Just (NatLitK n)) s) =
       "[" <> go s <> "] of length " <> MT.pack (show n)
-    go (SerialList _ _ _ s)          = "[" <> go s <> "]"
+    go (SerialList _ _ _ _ s)          = "[" <> go s <> "]"
     go (SerialTuple _ _ ss)          =
       "(" <> MT.intercalate ", " (map go ss) <> ")"
     go (SerialObject _ _ _ _ fields) =
@@ -2868,6 +2878,12 @@ exprToJson (ShowX schema child) =
 exprToJson (ReadX schema child) =
   jsonObj
     [ ("tag", jsonStr "read")
+    , ("schema", jsonStr schema)
+    , ("child", exprToJson child)
+    ]
+exprToJson (ConvertX tag schema child) =
+  jsonObj
+    [ ("tag", jsonStr tag)
     , ("schema", jsonStr schema)
     , ("child", exprToJson child)
     ]

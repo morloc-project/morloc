@@ -11,6 +11,8 @@ U8s
 Strs3
 Strs
 U8ss
+Dnas
+Dnass
 Realss
 Bools
 Boolss

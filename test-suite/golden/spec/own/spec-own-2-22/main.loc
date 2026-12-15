@@ -1,0 +1,92 @@
+-- Whether @widen and @narrow keep the buffer of the value they convert:
+-- true where the result's data is the buffer its producer made. A value
+-- read after the conversion is still in use, so it is copied. Each buffer
+-- is several MiB, so a copy cannot land on the address just freed.
+module main
+  ( rsWiden, rsNarrowText, rsNarrowSeq, rsKept, rsLast
+  , rsToBytes, rsFromBytes
+  , cppWiden, cppNarrowText, cppNarrowSeq, cppKept, cppLast
+  , cppToBytes, cppFromBytes, cppPairToBytes, cppPairFromBytes
+  )
+
+import root-rust
+import root-cpp
+
+source Rust from "src.rs"
+  ("rs_text" as rsText, "rs_seq" as rsSeq, "rs_bytes" as rsBytes, "rs_made" as rsMade, "rs_size" as rsSize)
+source Cpp from "src.hpp"
+  ( "cpp_text" as cppText, "cpp_seq" as cppSeq, "cpp_bytes" as cppBytes, "cpp_pair" as cppPair
+  , "cpp_made" as cppMade, "cpp_made_pair" as cppMadePair, "cpp_size" as cppSize )
+
+data Dna = A 'A' | C 'C' | G 'G' | T 'T'
+data DnaN = ..Dna | N 'N'
+
+rsText :: Str -> Int -> Str
+rsSeq :: Str -> Int -> [Dna]
+rsBytes :: Str -> Int -> [U8]
+rsMade :: [a] -> Bool
+rsSize :: [a] -> Int
+cppText :: Str -> Int -> Str
+cppSeq :: Str -> Int -> [Dna]
+cppBytes :: Str -> Int -> [U8]
+cppPair :: Str -> Int -> (Int, [Dna])
+cppMadePair :: (Int, [a]) -> Bool
+cppMade :: [a] -> Bool
+cppSize :: [a] -> Int
+
+rsWiden :: Str -> Bool
+rsWiden s = rsMade (@widen (rsSeq s 400000) :: [DnaN])
+
+rsNarrowText :: Str -> Bool
+rsNarrowText s = match (@narrow (rsText s 400000) :: Try Str [Dna]) | (Ok ys) = rsMade ys | (Err _) = False
+
+rsNarrowSeq :: Str -> Bool
+rsNarrowSeq s = match (@narrow (@widen (rsSeq s 400000) :: [DnaN]) :: Try Str [Dna]) | (Ok ys) = rsMade ys | (Err _) = False
+
+rsKept :: Str -> (Bool, Int)
+rsKept s = (rsMade (@widen xs :: [DnaN]), rsSize xs) where
+  xs = rsSeq s 400000
+
+-- a let read once, by the conversion
+rsLast :: Str -> Bool
+rsLast s = rsMade (@widen xs :: [DnaN]) where
+  xs = rsSeq s 400000
+
+cppWiden :: Str -> Bool
+cppWiden s = cppMade (@widen (cppSeq s 400000) :: [DnaN])
+
+-- a string and a sequence are different C++ types, so the bytes are copied
+cppNarrowText :: Str -> Bool
+cppNarrowText s = match (@narrow (cppText s 400000) :: Try Str [Dna]) | (Ok ys) = cppMade ys | (Err _) = False
+
+cppNarrowSeq :: Str -> Bool
+cppNarrowSeq s = match (@narrow (@widen (cppSeq s 400000) :: [DnaN]) :: Try Str [Dna]) | (Ok ys) = cppMade ys | (Err _) = False
+
+cppKept :: Str -> (Bool, Int)
+cppKept s = (cppMade (@widen xs :: [DnaN]), cppSize xs) where
+  xs = cppSeq s 400000
+
+cppLast :: Str -> Bool
+cppLast s = cppMade (@widen xs :: [DnaN]) where
+  xs = cppSeq s 400000
+
+rsToBytes :: Str -> Bool
+rsToBytes s = rsMade (@widen (rsSeq s 400000) :: [U8])
+
+rsFromBytes :: Str -> Bool
+rsFromBytes s = match (@narrow (rsBytes s 400000) :: Try Str [Dna]) | (Ok ys) = rsMade ys | (Err _) = False
+
+-- an alphabet and U8 are one C++ type, uint8_t
+cppToBytes :: Str -> Bool
+cppToBytes s = cppMade (@widen (cppSeq s 400000) :: [U8])
+
+cppFromBytes :: Str -> Bool
+cppFromBytes s = match (@narrow (cppBytes s 400000) :: Try Str [Dna]) | (Ok ys) = cppMade ys | (Err _) = False
+
+cppPairToBytes :: Str -> Bool
+cppPairToBytes s = cppMadePair (@widen (cppPair s 400000) :: (Int, [U8]))
+
+cppPairFromBytes :: Str -> Bool
+cppPairFromBytes s = match (@narrow (@widen (cppPair s 400000) :: (Int, [U8])) :: Try Str (Int, [Dna]))
+  | (Ok p) = cppMadePair p
+  | (Err _) = False

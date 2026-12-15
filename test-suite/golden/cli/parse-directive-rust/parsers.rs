@@ -23,10 +23,10 @@ pub fn produce<S: Fn(&Vec<i64>)>(path: &String, sink: S) {
     }
 }
 
-pub fn sum_ints(xs: &Vec<i64>) -> i64 {
+pub fn sum_ints(xs: &[i64]) -> i64 {
     xs.iter().sum()
 }
 
-pub fn size(xs: &Vec<i64>) -> i64 {
+pub fn size(xs: &[i64]) -> i64 {
     xs.len() as i64
 }

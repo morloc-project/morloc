@@ -1,0 +1,68 @@
+# stream-write-reads 2026-12-15 20:42 load=0.79 load_max=1.08 morloc=0.117.0 commit=164b026c9+dirty cpu=AMD Ryzen 5 7535U with Radeon Graphics cores=12
+item	param	value	unit	note
+ENC-15	cpp.dna.len20.write.c	54.3113	ms	r2=0.9961
+ENC-15	cpp.dna.len20.write.b	13.9919	ms	r2=0.9961 per batch
+ENC-15	cpp.dna.len20.gen.c	25.7817	ms	r2=0.9998
+ENC-15	cpp.dna.len20.gen.b	3.24223	ms	r2=0.9998 per batch
+ENC-15	cpp.dna.len20.encode	5.12584	ns	write slope over generation slope, per symbol
+ENC-15	cpp.u8.len20.write.c	116.521	ms	r2=0.9975
+ENC-15	cpp.u8.len20.write.b	11.675	ms	r2=0.9975 per batch
+ENC-15	cpp.u8.len20.gen.c	25.9186	ms	r2=0.9999
+ENC-15	cpp.u8.len20.gen.b	3.24315	ms	r2=0.9999 per batch
+ENC-15	cpp.u8.len20.encode	4.02061	ns	write slope over generation slope, per symbol
+ENC-15	cpp.len20.ratio	1.27489	x	[Dna] encode over [U8] encode
+ENC-15	cpp.dna.len150.write.c	74.5035	ms	r2=0.9723
+ENC-15	cpp.dna.len150.write.b	3.62402	ms	r2=0.9723 per batch
+ENC-15	cpp.dna.len150.gen.c	25.0483	ms	r2=0.9990
+ENC-15	cpp.dna.len150.gen.b	1.05647	ms	r2=0.9990 per batch
+ENC-15	cpp.dna.len150.encode	1.2243	ns	write slope over generation slope, per symbol
+ENC-15	cpp.u8.len150.write.c	73.3148	ms	r2=0.9748
+ENC-15	cpp.u8.len150.write.b	3.5236	ms	r2=0.9748 per batch
+ENC-15	cpp.u8.len150.gen.c	25.6372	ms	r2=0.9989
+ENC-15	cpp.u8.len150.gen.b	0.996903	ms	r2=0.9989 per batch
+ENC-15	cpp.u8.len150.encode	1.20482	ns	write slope over generation slope, per symbol
+ENC-15	cpp.len150.ratio	1.01616	x	[Dna] encode over [U8] encode
+ENC-15	cpp.dna.len1000.write.c	63.1717	ms	r2=0.9629
+ENC-15	cpp.dna.len1000.write.b	2.75958	ms	r2=0.9629 per batch
+ENC-15	cpp.dna.len1000.gen.c	25.285	ms	r2=0.9993
+ENC-15	cpp.dna.len1000.gen.b	0.566229	ms	r2=0.9993 per batch
+ENC-15	cpp.dna.len1000.encode	1.04587	ns	write slope over generation slope, per symbol
+ENC-15	cpp.u8.len1000.write.c	66.3037	ms	r2=0.9452
+ENC-15	cpp.u8.len1000.write.b	2.64438	ms	r2=0.9452 per batch
+ENC-15	cpp.u8.len1000.gen.c	25.2404	ms	r2=0.9989
+ENC-15	cpp.u8.len1000.gen.b	0.584281	ms	r2=0.9989 per batch
+ENC-15	cpp.u8.len1000.encode	0.98233	ns	write slope over generation slope, per symbol
+ENC-15	cpp.len1000.ratio	1.06469	x	[Dna] encode over [U8] encode
+ENC-15	rs.dna.len20.write.c	66.0648	ms	r2=0.9978
+ENC-15	rs.dna.len20.write.b	13.4556	ms	r2=0.9978 per batch
+ENC-15	rs.dna.len20.gen.c	25.619	ms	r2=0.9998
+ENC-15	rs.dna.len20.gen.b	2.91418	ms	r2=0.9998 per batch
+ENC-15	rs.dna.len20.encode	5.02654	ns	write slope over generation slope, per symbol
+ENC-15	rs.u8.len20.write.c	117.102	ms	r2=0.9983
+ENC-15	rs.u8.len20.write.b	12.3786	ms	r2=0.9983 per batch
+ENC-15	rs.u8.len20.gen.c	26.1673	ms	r2=0.9997
+ENC-15	rs.u8.len20.gen.b	2.7789	ms	r2=0.9997 per batch
+ENC-15	rs.u8.len20.encode	4.57747	ns	write slope over generation slope, per symbol
+ENC-15	rs.len20.ratio	1.0981	x	[Dna] encode over [U8] encode
+ENC-15	rs.dna.len150.write.c	73.249	ms	r2=0.9712
+ENC-15	rs.dna.len150.write.b	3.33531	ms	r2=0.9712 per batch
+ENC-15	rs.dna.len150.gen.c	24.7074	ms	r2=0.9994
+ENC-15	rs.dna.len150.gen.b	0.993457	ms	r2=0.9994 per batch
+ENC-15	rs.dna.len150.encode	1.11668	ns	write slope over generation slope, per symbol
+ENC-15	rs.u8.len150.write.c	69.05	ms	r2=0.9789
+ENC-15	rs.u8.len150.write.b	3.48638	ms	r2=0.9789 per batch
+ENC-15	rs.u8.len150.gen.c	25.6062	ms	r2=0.9998
+ENC-15	rs.u8.len150.gen.b	0.85556	ms	r2=0.9998 per batch
+ENC-15	rs.u8.len150.encode	1.25447	ns	write slope over generation slope, per symbol
+ENC-15	rs.len150.ratio	0.890161	x	[Dna] encode over [U8] encode
+ENC-15	rs.dna.len1000.write.c	63.428	ms	r2=0.9505
+ENC-15	rs.dna.len1000.write.b	2.49975	ms	r2=0.9505 per batch
+ENC-15	rs.dna.len1000.gen.c	25.9185	ms	r2=0.9991
+ENC-15	rs.dna.len1000.gen.b	0.633467	ms	r2=0.9991 per batch
+ENC-15	rs.dna.len1000.encode	0.889912	ns	write slope over generation slope, per symbol
+ENC-15	rs.u8.len1000.write.c	65.1823	ms	r2=0.9478
+ENC-15	rs.u8.len1000.write.b	2.58614	ms	r2=0.9478 per batch
+ENC-15	rs.u8.len1000.gen.c	25.2311	ms	r2=0.9980
+ENC-15	rs.u8.len1000.gen.b	0.548017	ms	r2=0.9980 per batch
+ENC-15	rs.u8.len1000.encode	0.971853	ns	write slope over generation slope, per symbol
+ENC-15	rs.len1000.ratio	0.915686	x	[Dna] encode over [U8] encode

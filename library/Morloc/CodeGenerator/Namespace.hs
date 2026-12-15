@@ -138,6 +138,7 @@ module Morloc.CodeGenerator.Namespace
 
     -- ** Serialization AST
   , SerialAST (..)
+  , ListForm (..)
   , RecId (..)
   , serialBinder
   , withBinder
@@ -294,6 +295,11 @@ data TypeS
   | FunctionS [TypeM] TypeS -- This is the type of a manifold
   deriving (Show, Eq, Ord)
 
+-- | Whether a list's language form is its type's general one or one
+-- declared for its arguments only.
+data ListForm = GeneralForm | OwnForm
+  deriving (Show, Eq, Ord)
+
 -- | A tree describing how to (de)serialize an object
 data SerialAST
   = -- | use an (un)pack function to simplify an object
@@ -306,7 +312,10 @@ data SerialAST
   --
   -- A list, tuple, record or `data` node may bind a recursive type: the
   -- first field is the id its back-references ('SerialRef') carry.
-  | SerialList (Maybe RecId) FVar (Maybe KArgF) SerialAST
+  --
+  -- A list's 'ListForm' says whether its language form is the one
+  -- declared for these arguments only (NATIVE-1), which the schema names.
+  | SerialList ListForm (Maybe RecId) FVar (Maybe KArgF) SerialAST
   | SerialTuple (Maybe RecId) FVar [SerialAST]
   | -- | Make a record, table, or object. The parameters indicate
     --   1) NamType - record/table/object
@@ -358,7 +367,7 @@ newtype RecId = RecId Int
 -- | The id a node binds, if any.
 serialBinder :: SerialAST -> Maybe RecId
 serialBinder s = case s of
-  SerialList b _ _ _ -> b
+  SerialList _ b _ _ _ -> b
   SerialTuple b _ _ -> b
   SerialObject b _ _ _ _ -> b
   SerialVariant b _ _ _ _ -> b
@@ -368,7 +377,7 @@ serialBinder s = case s of
 -- only lists, tuples, records and `data` nodes declare on the wire.
 withBinder :: Maybe RecId -> SerialAST -> Maybe SerialAST
 withBinder b s = case s of
-  SerialList _ v d x -> Just (SerialList b v d x)
+  SerialList k _ v d x -> Just (SerialList k b v d x)
   SerialTuple _ v xs -> Just (SerialTuple b v xs)
   SerialObject _ o v ps rs | o /= NamTable -> Just (SerialObject b o v ps rs)
   SerialVariant _ v ps c as -> Just (SerialVariant b v ps c as)
@@ -410,7 +419,7 @@ primIsReal p = p == PReal || p == PF32 || p == PF64
 traverseSerial :: Applicative f => (SerialAST -> f SerialAST) -> SerialAST -> f SerialAST
 traverseSerial f s = case s of
   SerialPack v (p, x) -> (\x' -> SerialPack v (p, x')) <$> f x
-  SerialList b v d x -> SerialList b v d <$> f x
+  SerialList k b v d x -> SerialList k b v d <$> f x
   SerialTuple b v xs -> SerialTuple b v <$> traverse f xs
   SerialObject b o v ps rs -> SerialObject b o v ps <$> traverse (traverse f) rs
   SerialOptional v x -> SerialOptional v <$> f x
@@ -440,7 +449,7 @@ instance Pretty SerialAST where
       "SerialPack"
         <+> pretty v
         <+> braces (vsep [pretty packer, pretty s])
-  pretty (SerialList _ _ dim ef) = parens $ "SerialList" <+> maybe "-" pretty dim <+> pretty ef
+  pretty (SerialList _ _ _ dim ef) = parens $ "SerialList" <+> maybe "-" pretty dim <+> pretty ef
   pretty (SerialTuple _ _ efs) = parens $ "SerialTuple" <+> tupled (map pretty efs)
   pretty (SerialObject _ o _ vs rs) =
     parens $
@@ -1033,6 +1042,8 @@ data SlotMode = SlotOwned | SlotBorrowed
 data IntrSlot
   = NoSlot
   | SlotSchema WireSchema
+  | SlotConvert WireSchema WireSchema
+  -- ^ @widen or @narrow: the source's schema, then the target's
   | SlotCloseTmp
   deriving (Show, Eq, Ord)
 

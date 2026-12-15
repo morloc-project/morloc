@@ -9,6 +9,6 @@ pub fn add(a: i64, b: i64) -> i64 {
     a + b
 }
 
-pub fn vsum(xs: &Vec<i64>) -> i64 {
+pub fn vsum(xs: &[i64]) -> i64 {
     xs.iter().sum()
 }

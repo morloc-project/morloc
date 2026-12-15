@@ -63,6 +63,7 @@ import Morloc.Data.Zip (indexed, zipSame)
 import qualified Data.Map as Map
 import qualified Data.Text as T
 import Text.Printf (printf)
+import Data.Maybe (isJust)
 import Morloc.CodeGenerator.Grammars.Common (DispatchEntry (..))
 import Morloc.CodeGenerator.Grammars.Translator.Imperative
 import Morloc.CodeGenerator.Namespace (EnumArms (..), armTags, Intrinsic (..), MDoc, RealLit (..), Key (..), SaveFormat (..))
@@ -133,6 +134,23 @@ printExpr (IRawExpr d) = pretty d
 printExpr (IEval e) = parens (printExpr e) <> "()"
 printExpr (IIntrinsicShow sid e) =
   "::rustmorloc::show(&(" <> printExpr e <> "), " <> schemaRef sid <> ")"
+printExpr (IIntrinsicConvert _ bytewise owned src dst (Just t) arms e) =
+  "::rustmorloc::" <> fn <> suffix <> "::<" <> rustType t <> ", _" <> (if narrowing then ", _>" else ">") <> tupled args
+  where
+    narrowing = isJust arms
+    (suffix, arg)
+      | bytewise && owned = ("_bytes_owned", printExpr e)
+      | bytewise = ("_bytes", refExpr e)
+      | otherwise = ("", refExpr e)
+    fn = if narrowing then "narrow" else "widen" :: MDoc
+    schemas = [schemaRef src, schemaRef dst]
+    args = case arms of
+      Nothing
+        | bytewise -> [arg]
+        | otherwise -> arg : schemas
+      Just (ok, err) -> arg : schemas <> [printExpr ok, printExpr err]
+printExpr (IIntrinsicConvert _ _ _ _ _ Nothing _ _) =
+  error "morloc bug: @widen or @narrow lowered with no Rust result type"
 printExpr (IIntrinsicRead sid (Just t) e) =
   "::rustmorloc::read::<" <> rustType t <> ">(&(" <> printExpr e <> "), " <> schemaRef sid <> ")"
 printExpr (IIntrinsicRead sid Nothing e) =
@@ -591,6 +609,13 @@ printRustEnum name arms =
         ]
     , "}"
     ]
+    <> alphabetImpl
+  where
+    -- An alphabet's value is its symbol's byte (SUM-8), so a run of them
+    -- converts to another run of bytes in one pass (INTR-10, INTR-11).
+    alphabetImpl = case arms of
+      EnumSymbols _ -> line <> "unsafe impl ::rustmorloc::ByteSym for" <+> name <+> "{}"
+      EnumTags _ -> mempty
 
 -- | Emit a Rust @enum@ for a payload-bearing @data@ type, with one
 -- generated arm type per payload-bearing constructor.

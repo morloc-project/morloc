@@ -1201,6 +1201,8 @@ data PendingCtor
   = PendingChoice Int TypeU
   | PendingTag Int [TVar] TypeU Text
   | PendingField Int TypeU Text Int TypeU
+  | PendingConvert Int Intrinsic TypeU TypeU
+  -- ^ a @widen or @narrow from the first type to the second (INTR-10, INTR-11)
   deriving (Show)
 
 data NumLitKind

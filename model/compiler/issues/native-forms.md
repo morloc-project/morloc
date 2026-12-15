@@ -5,6 +5,16 @@ declared parameters work like a function's: the list after the form names
 any of them in any order, `$i` is its i-th type item, a form with no `$i` is
 its text). To be resolved together in the macro-expansion refactor.
 
+- **A head's language form is taken from its first declaration, whatever
+  the arguments.** [read, 2026-12-15] Deviates from NATIVE-1. Infer.hs
+  inferConcreteVar returns the first terminal entry of the concrete scope,
+  so with root-r and `type R => (List Col) = "vector" Col` declared,
+  `inferConcreteVar R List` gives `vector` (traced while fixing the List
+  hint). Serial.hs (AliasIsList) builds a list-shaped alias's node with that
+  form, which would name `vector` on a list of any element. Not reproduced:
+  a plain `type Shades = [Shade]` is expanded before it reaches that path
+  (spec-native-1-16 covers it and passes).
+
 - **A type alias's form must list its parameters in declaration order.**
   [read, 2026-11-17] Deviates from NATIVE-1. Restructure.hs formListProblem
   refuses a list out of the declaration's order, because later passes pair
