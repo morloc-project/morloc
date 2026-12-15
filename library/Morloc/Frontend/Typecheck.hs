@@ -2647,6 +2647,43 @@ arguments :: Int -> MDoc
 arguments 1 = "argument"
 arguments _ = "arguments"
 
+-- | Whether a type, in weak head normal form, can never be a function.
+cannotTakeArguments :: TypeU -> Bool
+cannotTakeArguments t = case t of
+  FunU _ _ -> False
+  ExistU {} -> False
+  ForallU _ _ -> False
+  EffectU _ _ -> False
+  _ -> True
+
+-- | PAT-10: a lambda with more parameters than its type @t@ has arguments
+-- @as@. A clause that wrote a constructor without its fields is named in
+-- preference to the counts.
+surplusParameters :: Int -> Gamma -> [EVar] -> [TypeU] -> TypeU -> MorlocMonad a
+surplusParameters i g vs as t = do
+  scope <- MM.getGeneralScope
+  sites <- MM.gets stateMatchSites
+  let rows = case vs of
+        (EV v : _) -> maybe [] siteRows (Map.lookup (MT.takeWhile (\c -> c /= '@' && c /= '`') v) sites)
+        [] -> []
+      bare =
+        [ (at, c, length fs)
+        | (_, ps) <- rows
+        , (a, (at, SitePatCon c [])) <- zipPrefix as ps
+        , Just cs <- [TE.dataCtorsAt scope (TE.whnf scope (apply g a))]
+        , Just fs <- [lookup c cs]
+        , not (null fs)
+        ]
+  case bare of
+    ((at, c, n) : _) ->
+      MM.throwSourcedError at $
+        "This pattern gives the constructor" <+> squotes (pretty c) <+> "0 fields, but it has" <+> pretty n
+          <> "; a constructor and its fields are one pattern, written in parentheses"
+    [] ->
+      throwTypeError i $
+        "This definition takes" <+> pretty (length vs) <+> arguments (length vs)
+          <> ", but its type accepts" <+> pretty (length as) <> ". The declared type is:" <+> pretty t
+
 checkE ::
   Int ->
   Gamma ->
@@ -2706,6 +2743,9 @@ checkE i g0 (LamS vs body) t@(FunU as b)
   -- as 'subtype' does. Each step consumes at least one parameter, so this
   -- terminates; an eta-expansion here would add parameters and never end.
   | not (null as) = do
+      scope <- MM.getGeneralScope
+      when (cannotTakeArguments (TE.unWhnf (TE.whnf scope (apply g0 b)))) $
+        surplusParameters i g0 vs as t
       let (vsHere, vsRest) = splitAt (length as) vs
           g1 = g0 ++> zipWithSame AnnG vsHere as
       (g2, t2, e2) <- checkG g1 (AnnoS i i (LamS vsRest body)) b
