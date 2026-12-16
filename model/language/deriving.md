@@ -53,7 +53,7 @@ instance.
 
 ### DERIV-5 A type does not both derive and implement a class
 Intent: ruled 2026-10-18
-Tests: spec-deriv-5-1, spec-deriv-5-2
+Tests: spec-deriv-5-1, spec-deriv-5-2, spec-deriv-5-3, spec-deriv-5-4
 Code: conforms 2026-10-18
 
 A deriving clause and a hand-written instance of the same class for the

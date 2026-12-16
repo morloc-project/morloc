@@ -18,7 +18,7 @@ type declarations, and collects type definitions and source mappings into
 -}
 module Morloc.Frontend.Restructure (restructure, resolveOperators) where
 
-import Morloc.Data.Zip (indexed, zipPrefix, zipSame, zipWithPrefix, zipWithSame)
+import Morloc.Data.Zip (indexed, zipExact, zipPrefix, zipSame, zipWithPrefix, zipWithSame)
 import qualified Control.Monad.State.Strict as St
 import qualified Data.Graph as Graph
 import qualified Data.List as List
@@ -1756,8 +1756,9 @@ stripForallU (ForallU _ t) = stripForallU t
 stripForallU t = t
 
 -- | A @deriving@ clause and a hand-written instance of the same class for
--- the same type conflict (DERIV-5). A newtype's automatic @unpack@ is not a
--- clause: an explicit Packable instance beside it is an alternative.
+-- the same type conflict (DERIV-5). Instances are compared on every class
+-- argument, Packable on its newtype alone. A newtype's automatic @unpack@ is
+-- not a clause: an explicit Packable instance beside it is an alternative.
 checkDerivedConflicts :: DAG MVar a ExprI -> Scope -> MorlocMonad ()
 checkDerivedConflicts dag gscope =
   case [ (i, cls, h)
@@ -1765,16 +1766,17 @@ checkDerivedConflicts dag gscope =
        , (_, Derived, cls', h', es) <- instances
        , cls == cls'
        , cls /= ClassName "Packable" || any isPackDef es
-       , isSubtypeOf2 gscope h h' && isSubtypeOf2 gscope h' h
+       , Just ps <- [zipExact h h']
+       , all (\(a, b) -> isSubtypeOf2 gscope a b && isSubtypeOf2 gscope b a) ps
        ] of
     [] -> return ()
     ((i, cls, h) : _) ->
       MM.throwSourcedError i $
-        "The instance" <+> pretty cls <+> parens (pretty h)
+        "The instance" <+> pretty cls <+> hsep (map (parens . pretty) h)
           <+> "is also derived by its type's deriving clause; keep one."
   where
     instances =
-      [ (i, origin, cls, stripForall (last ts), es)
+      [ (i, origin, cls, map stripForall (if cls == ClassName "Packable" then [last ts] else ts), es)
       | (_, (e, _)) <- Map.toList dag
       , ExprI i (IstE origin cls _ ts@(_ : _) es) <- instanceExprs e
       ]
