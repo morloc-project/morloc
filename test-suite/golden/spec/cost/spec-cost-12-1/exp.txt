@@ -1,52 +1,51 @@
-placement:
-  chain [py]
-    pyStep [py]
-    (eval) [cpp] *
-      cppStep [cpp]
-    pyStep [py]
-    (eval) [cpp] *
-      cppStep [cpp]
-    pyStep [py]
-  sharedPure [cpp]
-    pyPure [py] *
-    cppStep [cpp]
-    (eval) [py] *
-      pyStep [py]
-    cppStep [cpp]
-      + [cpp]
-  caught [cpp]
-    cppStep [cpp]
-    (eval) [py] *
-      pyFail [py]
-    cppStep [cpp]
-    - [cpp]
-  rustChain [py]
-    pyStep [py]
-    (eval) [rust] *
-      rustStep [rust]
-    pyStep [py]
-  loop [cpp]
-    (eval) [py] *
-      pyStep [py]
-    cppStep [cpp]
-    == [cpp]
-    call loop [cpp]
-      - [cpp]
-  rustLoop [rust]
-    (eval) [py] *
-      pyStep [py]
-    rustStep [rust]
-    == [rust]
-    call rustLoop [rust]
-      - [rust]
-  rerun [cpp]
-    cppStep [cpp]
-    (eval) [py] *
-      pyStep [py]
-    (eval) [py] *
-      pyStep [py]
-        + [py]
-
+chain            py    :: Int -> <IO> Int -- main.loc:41
+  pyStep         py    f.py py_step
+  eval           cpp   py->cpp :: Int
+    cppStep      cpp   f.hpp cpp_step
+  pyStep         py    f.py py_step
+  eval           cpp   py->cpp :: Int
+    cppStep      cpp   f.hpp cpp_step
+  pyStep         py    f.py py_step
+sharedPure       cpp   :: Int -> <IO> Int -- main.loc:50
+  pyPure         py    f.py py_pure  cpp->py :: Int -> Int
+  cppStep        cpp   f.hpp cpp_step
+  eval           py    cpp->py :: Int
+    pyStep       py    f.py py_step
+  cppStep        cpp   f.hpp cpp_step
+    +            cpp   root-cpp/core.hpp
+caught           cpp   :: Int -> <IO> Int -- main.loc:58
+  cppStep        cpp   f.hpp cpp_step
+  eval           py    cpp->py :: Int
+    pyFail       py    f.py py_fail
+  cppStep        cpp   f.hpp cpp_step
+  -              cpp   root-cpp/core.hpp
+rustChain        py    :: Int -> <IO> Int -- main.loc:67
+  pyStep         py    f.py py_step
+  eval           rust  py->rust :: Int
+    rustStep     rust  f.rs rust_step
+  pyStep         py    f.py py_step
+loop             cpp   :: Int -> Int -> <IO> Int -- main.loc:74
+  eval           py    cpp->py :: Int
+    pyStep       py    f.py py_step
+  cppStep        cpp   f.hpp cpp_step
+  ==             cpp   root-cpp/core.hpp
+  call loop      cpp
+    -            cpp   root-cpp/core.hpp
+rustLoop         rust  :: Int -> Int -> <IO> Int -- main.loc:82
+  eval           py    rust->py :: Int
+    pyStep       py    f.py py_step
+  rustStep       rust  f.rs rust_step
+  ==             rust  root-rust/core.rs
+  call rustLoop  rust
+    -            rust  root-rust/core.rs morloc_sub
+rerun            cpp   :: Int -> <IO> Int -- main.loc:90
+  cppStep        cpp   f.hpp cpp_step
+  eval           py    cpp->py :: Int
+    pyStep       py    f.py py_step
+  eval           py    cpp->py :: Int
+    pyStep       py    f.py py_step
+      +          py    root-py/core.py
+pools py cpp rust; crossings 10
 py 0
 cpp 1
 py 2

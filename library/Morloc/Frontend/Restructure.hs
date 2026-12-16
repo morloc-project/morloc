@@ -16,7 +16,7 @@ parsing), expands hole expressions into lambdas, removes self-referential
 type declarations, and collects type definitions and source mappings into
 'MorlocState'.
 -}
-module Morloc.Frontend.Restructure (restructure) where
+module Morloc.Frontend.Restructure (restructure, resolveOperators) where
 
 import Morloc.Data.Zip (indexed, zipPrefix, zipSame, zipWithPrefix, zipWithSame)
 import qualified Control.Monad.State.Strict as St
@@ -78,6 +78,13 @@ restructure s = do
     >>= hoistEvals -- hoist user '!' markers into do-block binds
     >>= DAG.mapNodeM markConstants
     >>= doM collectSources
+
+-- | The module graph with its imports resolved and its binary operators
+-- grouped by their fixities: what the parser read, as it groups.
+resolveOperators :: DAG MVar Import ExprI -> MorlocMonad (DAG MVar [AliasedSymbol] ExprI)
+resolveOperators s = do
+  MM.setCounter $ maximum (map AST.maxIndex (DAG.nodes s)) + 1
+  resolveImports s >>= handleBinops
 
 -- | Mark each constant a definition computes: a value that reads no
 -- parameter and no other local value -- the right-hand side of a @let@ or of

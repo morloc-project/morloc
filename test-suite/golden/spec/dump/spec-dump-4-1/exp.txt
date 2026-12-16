@@ -1,0 +1,16 @@
+module main
+export (score, countdown, pairUp) -- main.loc:4
+import root-py -- main.loc:6
+import root-cpp -- main.loc:7
+source py from "f.py" "tokenize" -- main.loc:9
+source cpp from "f.hpp" "weigh" -- main.loc:10
+tokenize :: Str -> [Str] -- main.loc:13
+weigh :: Str -> Real -- main.loc:16
+score :: Str -> [Real] -- main.loc:19
+score = (\s -> (map twice (tokenize s))) -- main.loc:20
+  where
+    twice = (\w -> (+ (weigh w) (weigh w))) -- main.loc:21
+countdown :: Int -> [Int] -- main.loc:24
+countdown = (\n -> (if (<= n 0) then [] else (cons n (countdown (- n 1))))) -- main.loc:25
+pairUp :: [a] -> [(a, a)] -- main.loc:30
+pairUp = (\xs -> (zip xs xs)) -- main.loc:31

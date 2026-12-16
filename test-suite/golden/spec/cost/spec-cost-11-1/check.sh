@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the realizer's placement check (`morloc typecheck -v --realize`,
+# Run the realizer's placement check (`morloc dump placement -v`,
 # COST-11) on every golden program and print each one whose built placement
 # costs more than the least the realizer found, or whose check hits a
 # compiler bug or times out. Each test directory is checked in a private
@@ -14,7 +14,7 @@ check() {
   cd "$CHECK_WORK/$name" || return 0
   for loc in main*.loc; do
     [ -e "$loc" ] || continue
-    timeout 120 morloc typecheck -v --realize "$loc" > check.out 2> check.err < /dev/null
+    timeout 120 morloc dump placement -v "$loc" > check.out 2> check.err < /dev/null
     status=$?
     if [ "$status" -eq 124 ]; then
       echo "$name/$loc timed out"

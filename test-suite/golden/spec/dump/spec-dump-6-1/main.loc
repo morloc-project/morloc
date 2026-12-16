@@ -1,0 +1,40 @@
+-- Spec DUMP-6: placement lists each command's calls with their languages,
+-- names the crossing, shows the nexus-evaluated command and the generic
+-- export, and counts the crossings.
+--' Score words, count down, pair a list
+module main (score, countdown, pairUp, pick)
+
+import root-py
+import root-cpp
+
+source Py from "f.py" ("tokenize")
+source Cpp from "f.hpp" ("weigh")
+
+--' Split a sentence into words
+tokenize :: Str -> [Str]
+
+--' Weigh a word
+weigh :: Str -> Real
+
+--' Weigh each word of a sentence twice
+score :: Str -> [Real]
+score s = map twice (tokenize s) where
+  twice w = weigh w + weigh w
+
+--' Count down from n to 1
+countdown :: Int -> [Int]
+countdown n
+  ? n <= 0 = []
+  : cons n (countdown (n - 1))
+
+--' Pair each element with itself
+pairUp :: [a] -> [(a, a)]
+pairUp xs = zip xs xs
+
+--' A record with one field
+record R where
+  x :: Int
+
+--' The x field of each record
+pick :: [R] -> [Int]
+pick xs = .[:].x xs

@@ -1,6 +1,6 @@
 -- A `let` with several bindings, whose bindings alternate between C++ and
 -- Python, builds and runs: each binding is a let node of its own, and the
--- realizer places several of them in each pool (morloc typecheck --realize
+-- realizer places several of them in each pool (morloc dump placement
 -- lists the placement).
 
 --' Many bindings of one let crossing pools

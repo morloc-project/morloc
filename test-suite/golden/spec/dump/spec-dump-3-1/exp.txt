@@ -1,0 +1,41 @@
+countdown :: Int -> [Int] -- main.loc:24
+countdown = (\n -> (if (<= n 0) then [] else (cons n (countdown (- n 1))))) -- main.loc:25
+countdown :: Int -> [Int] -- main.loc:25
+  \n ->
+    if :: [Int]
+      <= :: Int -> Int -> Bool [cpp py]
+        n :: Int
+        0 :: Int
+      list :: [Int]
+      cons :: Int -> [Int] -> [Int] [cpp py]
+        n :: Int
+        call countdown :: Int -> [Int]
+          - :: Int -> Int -> Int [cpp py]
+            n :: Int
+            1 :: Int
+score         cpp  :: Str -> [Real] -- main.loc:20
+  map         cpp  root-cpp/core.hpp morloc_map
+    +         cpp  root-cpp/core.hpp
+      weigh   cpp  f.hpp
+      weigh   cpp  f.hpp
+    tokenize  py   f.py  cpp->py :: Str -> [Str]
+pools cpp py; crossings 1
+pool cpp
+  m# countdown (s#: Serial Int)
+    n# = deserialize(s#)
+    n# = m#(n#)
+    return serialize(n#)
+  m# (n#: Int)
+    n# = <=(n#, 0)
+    n# = if n# then {
+      n# = []
+      n#
+    } else {
+      n# = -(n#, 1)
+      n# = m#(n#)
+      n# = morloc_cons(n#, n#)
+      n#
+    }
+    return n#
+serialize 1, deserialize 1, foreign calls 0
+no term named 'nope'; the terms are score, countdown, pairUp

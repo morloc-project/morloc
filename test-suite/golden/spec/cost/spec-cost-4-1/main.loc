@@ -4,7 +4,7 @@
 -- and C++, and the function it applies exists only in Python. Mapping in
 -- C++ crosses once per element; mapping in Python crosses twice in all, the
 -- list in and the result out. The realizer maps in Python. The placement
--- listing of `morloc typecheck --realize` is the output; the run checks the
+-- listing of `morloc dump placement` is the output; the run checks the
 -- program still computes.
 
 --' Callbacks counted one deeper

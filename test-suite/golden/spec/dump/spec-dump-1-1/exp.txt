@@ -1,0 +1,4 @@
+default stage is placement
+default script is main.loc
+a stage alone is the stage
+morloc dump takes an optional stage (parse, types, placement, pools) and then an optional script

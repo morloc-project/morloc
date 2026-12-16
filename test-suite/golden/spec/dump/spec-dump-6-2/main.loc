@@ -1,0 +1,23 @@
+-- Spec DUMP-6: a helper tree named after a command is shown as a helper:
+-- shown's Python copy of countdown is listed after the commands, and -t
+-- shown reaches it.
+module main (countdown, shown, run)
+
+import root-py
+import root-cpp
+
+source Py from "f.py" ("show_list" as showList, "py_inc" as pyInc)
+
+showList :: [Int] -> Str
+pyInc :: Int -> Int
+
+countdown :: Int -> [Int]
+countdown n
+  ? n <= 0 = []
+  : cons n (countdown (n - 1))
+
+shown :: Int -> Str
+shown n = showList (countdown n)
+
+run :: Int -> Int
+run n = pyInc n

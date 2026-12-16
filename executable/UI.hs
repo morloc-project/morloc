@@ -372,7 +372,6 @@ data TypecheckCommand = TypecheckCommand
   , typecheckRaw :: Bool
   , typecheckExpression :: Bool
   , typecheckVerbose :: Int
-  , typecheckRealize :: Bool
   , typecheckWorkspace :: Maybe String
   , typecheckScript :: String
   }
@@ -386,7 +385,6 @@ makeTypecheckParser =
     <*> optRaw
     <*> optExpression
     <*> optVerbose
-    <*> optRealize
     <*> optWorkspace
     <*> optScript
 
@@ -398,7 +396,28 @@ typecheckSubcommand =
 
 dumpSubcommand :: Mod CommandFields CliCommand
 dumpSubcommand =
-  command "dump" (info (CmdDump <$> makeDumpParser) (progDesc "Dump parsed code"))
+  command
+    "dump"
+    ( info
+        (CmdDump <$> makeDumpParser)
+        ( progDesc "Show a program as the compiler holds it at one stage"
+            <> footerDoc (Just (vcat (map pretty dumpFooter)))
+        )
+    )
+
+dumpFooter :: [String]
+dumpFooter =
+  [ "Stages, in compiler order (default: placement):"
+  , "  parse      the main module as parsed, every application parenthesized"
+  , "  types      each term's typed tree: the type of every call, and the"
+  , "             languages that implement it"
+  , "  placement  each command's calls after inlining, with the language each"
+  , "             runs in and every crossing between languages"
+  , "  pools      each pool's functions, as the generated code names them"
+  , ""
+  , "If the compiler stops before the stage asked for, the last stage it"
+  , "reached is shown, then the error."
+  ]
 
 -- | @types@ writes the generated type definitions of a program (GEN-13).
 data TypesCommand = TypesCommand
@@ -466,7 +485,11 @@ data DumpCommand = DumpCommand
   , dumpVerbose :: Int
   , dumpExpression :: Bool
   , dumpWorkspace :: Maybe String
-  , dumpScript :: String
+  , dumpTermNames :: [String]
+  , dumpLangName :: Maybe String
+  , dumpShowAst :: Bool
+  , dumpPositional :: [String]
+  -- ^ an optional stage, then an optional script
   }
 
 makeDumpParser :: Parser DumpCommand
@@ -477,7 +500,10 @@ makeDumpParser =
     <*> optVerbose
     <*> optExpression
     <*> optWorkspace
-    <*> optScript
+    <*> many (strOption (long "term" <> short 't' <> metavar "NAME" <> help "Show only this term and what it reaches (repeatable)"))
+    <*> optional (strOption (long "lang" <> short 'l' <> metavar "LANG" <> help "Show only this language's pool (pools stage)"))
+    <*> switch (long "ast" <> help "Name the compiler's constructors and node ids")
+    <*> many (argument str (metavar "[STAGE] [SCRIPT]"))
 
 data ListKind = ListModules | ListPrograms
   deriving (Show, Eq)
@@ -645,14 +671,6 @@ optQuiet =
     ( long "quiet"
         <> short 'q'
         <> help "Print minimal output to STDERR"
-    )
-
-optRealize :: Parser Bool
-optRealize =
-  switch
-    ( long "realize"
-        <> short 'r'
-        <> help "Typecheck the composition realizations"
     )
 
 optConfig :: Parser String

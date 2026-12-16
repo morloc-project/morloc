@@ -226,7 +226,7 @@ morlocSubcommands =
   , ("uninstall", "Uninstall a module or program")
   , ("list", "List installed modules and programs")
   , ("typecheck", "Typecheck a morloc program")
-  , ("dump", "Dump parsed code")
+  , ("dump", "Show a program at one compiler stage")
   , ("init", "Initialize morloc environment")
   , ("new", "Create a new morloc package")
   , ("eval", "Evaluate a morloc expression")
@@ -274,17 +274,17 @@ morlocBashCompletion =
   , "        COMPREPLY=($(compgen -f -X '!*.loc' -- \"$cur\") $(compgen -d -- \"$cur\"))"
   , "        return"
   , "      fi"
-  , "      COMPREPLY=($(compgen -W \"--config --vanilla -t --type --raw -e --expression -v -r --realize\" -- \"$cur\"))"
+  , "      COMPREPLY=($(compgen -W \"--config --vanilla -t --type --raw -e --expression -v\" -- \"$cur\"))"
   , "      ;;"
   , "    dump)"
   , "      case \"$prev\" in"
   , "        --config) return ;;"
   , "      esac"
   , "      if [[ \"$cur\" != -* ]]; then"
-  , "        COMPREPLY=($(compgen -f -X '!*.loc' -- \"$cur\") $(compgen -d -- \"$cur\"))"
+  , "        COMPREPLY=($(compgen -W \"parse types placement pools\" -- \"$cur\") $(compgen -f -X '!*.loc' -- \"$cur\") $(compgen -d -- \"$cur\"))"
   , "        return"
   , "      fi"
-  , "      COMPREPLY=($(compgen -W \"--config --vanilla -v -e --expression\" -- \"$cur\"))"
+  , "      COMPREPLY=($(compgen -W \"--config --vanilla -v -e --expression -t --term -l --lang --ast\" -- \"$cur\"))"
   , "      ;;"
   , "    init)"
   , "      case \"$prev\" in"
@@ -481,8 +481,6 @@ morlocZshCompletion =
   , "        '-e[Read as expression]' \\"
   , "        '--expression[Read as expression]' \\"
   , "        '-v[Verbose]' \\"
-  , "        '-r[Typecheck realizations]' \\"
-  , "        '--realize[Typecheck realizations]' \\"
   , "        '*:script:_files -g \"*.loc\"'"
   , "      ;;"
   , "    dump)"
@@ -492,6 +490,12 @@ morlocZshCompletion =
   , "        '-v[Verbose]' \\"
   , "        '-e[Read as expression]' \\"
   , "        '--expression[Read as expression]' \\"
+  , "        '*-t[Show only this term]:term:' \\"
+  , "        '*--term[Show only this term]:term:' \\"
+  , "        '-l[Show only this pool]:lang:' \\"
+  , "        '--lang[Show only this pool]:lang:' \\"
+  , "        '--ast[Show the compiler tree]' \\"
+  , "        '1:stage:(parse types placement pools)' \\"
   , "        '*:script:_files -g \"*.loc\"'"
   , "      ;;"
   , "    init)"

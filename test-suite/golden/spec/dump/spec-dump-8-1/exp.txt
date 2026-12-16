@@ -1,0 +1,7 @@
+pool py
+  m# (s#: Serial Str)
+    n# = deserialize(s#)
+    n# = tokenize(n#)
+    return serialize(n#)
+serialize 1, deserialize 1, foreign calls 0
+the program has no r pool; its pools are cpp py

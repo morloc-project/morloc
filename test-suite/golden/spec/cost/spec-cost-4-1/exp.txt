@@ -1,9 +1,8 @@
-placement:
-  total [cpp]
-    totalOf [cpp]
-      mapEach [py] *
-        step [py]
-        upto [cpp] *
-
+total        cpp  :: Int -> Int -- main.loc:33
+  totalOf    cpp  f.hpp total_of
+    mapEach  py   f.py py_map  cpp->py :: (Int -> Int) -> [Int] -> [Int]
+      step   py   f.py
+      upto   cpp  f.hpp  py->cpp :: Int -> [Int]
+pools cpp py; crossings 2
 20
 OK: built placement costs the least

@@ -20,6 +20,7 @@ module Morloc.CodeGenerator.Realize
   , removeVarS
   , placeNormalized
   , evidenceProblem
+  , treeName
   ) where
 
 import Data.Foldable (toList)
@@ -47,7 +48,7 @@ import qualified Morloc.Frontend.Instances as FI
 import qualified Morloc.TypeEval as TE
 import Morloc.Typecheck.Internal (getterMethods, indexMethods, prettyConstraint, sliceMethods)
 
--- | How the placement listing names a node that has no name of its own.
+-- | How the cost check report names a node that has no name of its own.
 nodeKind :: ExprS g f c -> MT.Text
 nodeKind e = case e of
   AppS {} -> "application"
@@ -119,57 +120,6 @@ instanceLanguages library scope env (Idx _ ft) pev app = case (ft, app, patRecei
     langsOf ev m = case FI.methodImpls FI.usePolicy env ev m of
       Right impls -> Right (unique [srcLang src | ImplSource _ (Idx _ src) <- impls])
       Left e -> Left (PatMethodMissing e)
-
--- | One line per named call of a realized tree, its arguments and body
--- indented beneath it, with the language its implementation runs in. @*@
--- marks a node in another language than the line above it: a crossing. An
--- unnamed node is listed only when it crosses, by its kind.
-placementLines :: Maybe EVar -> AnnoS (Indexed Type) One (Indexed Lang) -> [MT.Text]
-placementLines (Just root) t@(AnnoS _ (Idx _ l) _) = listedAt 0 Nothing l (unEVar (displayName root)) : placementLinesAt 1 (Just l) t
-placementLines Nothing t = placementLinesAt 0 Nothing t
-
--- | A listing line: a name and its language, marked when it crosses.
-listedAt :: Int -> Maybe Lang -> Lang -> MT.Text -> MT.Text
-listedAt depth parent l x =
-  MT.replicate depth "  " <> x <> " [" <> render (pretty l) <> "]"
-    <> (if maybe False (/= l) parent then " *" else "")
-
-placementLinesAt :: Int -> Maybe Lang -> AnnoS (Indexed Type) One (Indexed Lang) -> [MT.Text]
-placementLinesAt = go
-  where
-    go :: Int -> Maybe Lang -> AnnoS (Indexed Type) One (Indexed Lang) -> [MT.Text]
-    go depth parent (AnnoS _ (Idx _ appLang) e) = case e of
-      -- a named call is listed in the language its implementation runs in
-      AppS f@(AnnoS _ (Idx _ headLang) _) xs | Just v <- callName f ->
-        listed headLang (name v) : concatMap (go (depth + 1) (Just headLang)) (definition f <> xs)
-      VarS v (One body) -> entry (name v) : below (definition' body)
-      ExeS (SrcCall (Idx _ src)) -> [entry (name (srcAlias src))]
-      CallS v -> [entry ("call " <> name v)]
-      LetBndS v | moved -> [entry (name v)]
-      BndS v | moved -> [entry (name v)]
-      _ | moved -> entry ("(" <> nodeKind e <> ")") : below (children e)
-      _ -> concatMap (go depth (Just lang)) (children e)
-      where
-        lang = appLang
-        moved = maybe False (/= lang) parent
-        listed = listedAt depth parent
-        entry = listed lang
-        below = concatMap (go (depth + 1) (Just lang))
-        name = unEVar . displayName
-
-    children = foldExprS (: [])
-
-    callName :: AnnoS g One c -> Maybe EVar
-    callName (AnnoS _ _ (VarS v _)) = Just v
-    callName (AnnoS _ _ (ExeS (SrcCall (Idx _ src)))) = Just (srcAlias src)
-    callName (AnnoS _ _ (CallS v)) = Just (EV ("call " <> unEVar (displayName v)))
-    callName _ = Nothing
-
-    definition (AnnoS _ _ (VarS _ (One body))) = definition' body
-    definition _ = []
-
-    definition' (AnnoS _ _ (ExeS _)) = []
-    definition' body = [body]
 
 realityCheck ::
   -- | one AST forest for each command exported from main
@@ -742,11 +692,11 @@ realizeWithRegistry registry tables pins seedLangs s00 = do
         ss' -> return (AnnoS g (Idx j ss') e)
 
     -- COST-11: the placement collapse built costs what the scorer found
-    -- least. When the placement listing is wanted with verbosity, the tree is
-    -- scored again with every node cut to its chosen language and
+    -- least. When the check is wanted ('stateCostCheck') with verbosity, the
+    -- tree is scored again with every node cut to its chosen language and
     -- implementation, and a difference is listed with the placement.
     checkPlacement copies s0' scored ctx e = do
-      wanted <- MM.gets statePlacement
+      wanted <- MM.gets stateCostCheck
       verbosity <- MM.gets stateVerbosity
       case (pinCheck pins, wanted) of
         (Just label, Just prior) | verbosity > 0 -> do
@@ -763,7 +713,7 @@ realizeWithRegistry registry tables pins seedLangs s00 = do
               site = label <> maybe "" (\l -> " used from " <> render (pretty l)) ctx
           when (optimum /= built) $
             MM.modify' $ \st ->
-              st { statePlacement = Just (prior <> ["cost check failed for " <> site
+              st { stateCostCheck = Just (prior <> ["cost check failed for " <> site
                      <> ": built " <> renderScore built <> ", least " <> renderScore optimum
                      <> offenders kept scored <> origins kept scored rescored]) }
         _ -> return ()
@@ -1902,17 +1852,7 @@ placeNormalized trees0 = do
           , l /= lh
           ]
         return placed
-  final <- mapM place trees
-  checks <- MM.gets statePlacement
-  case checks of
-    Just cs -> do
-      names <- MM.gets stateName
-      recs <- MM.gets stateRecursionTargets
-      let listed t@(AnnoS (Idx i _) _ _) = placementLines (treeName names recs i) t
-          listing = concatMap listed final <> cs
-      sum (map MT.length listing) `seq` MM.modify' (\st -> st {statePlacement = Just listing})
-    Nothing -> return ()
-  return final
+  mapM place trees
 
 -- | A sourced call that must run in the language of a function made by host
 -- code it is given may take its term's source in that language instead of

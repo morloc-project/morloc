@@ -30,19 +30,17 @@ import qualified Data.Map as Map
 import qualified Data.Set as Set
 import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
-import Morloc (generatePools)
 import qualified Morloc.DataFiles as DF
 import Morloc.LangSupport (parseRequirements, renderLangSupport)
 import qualified Morloc as M
 import Morloc.Build.Params (LangParams)
 import qualified Morloc.Build.Params as BP
 import Morloc.CodeGenerator.Emit (TranslateFn)
-import Morloc.CodeGenerator.Grammars.Translator.PseudoCode (pseudocodeSerialManifold)
+import qualified Morloc.Dump as D
 import Morloc.CodeGenerator.Pools.Pool (Member (..))
 import Morloc.CodeGenerator.Pools.CAbi.Pool (memberFor)
 import Morloc.CodeGenerator.Pools.CAbi.Members.Rust (rustStandaloneLib)
 import Morloc.CodeGenerator.Grammars.Common (poolPrivateNoteName, typesDependenciesName)
-import Morloc.CodeGenerator.Namespace (SerialManifold (..))
 import qualified Morloc.CodeGenerator.EnvSpec as ES
 import qualified Morloc.CodeGenerator.SystemConfig as MSC
 import qualified Morloc.LangRegistry as LR
@@ -65,7 +63,6 @@ import Morloc.Namespace.Expr
 import Morloc.Namespace.Prim
 import Morloc.Namespace.State
 import Morloc.Namespace.Type
-import qualified Morloc.ProgramBuilder.Build as Build
 import qualified Morloc.ProgramBuilder.Install as Install
 import Morloc.ProgramBuilder.Paths (installedManifestPath, installedProgramDir, buildDirName)
 import Morloc.Typecheck.Internal (prettySignature, prettyTypeU)
@@ -687,41 +684,18 @@ cmdTypecheck args _ config buildConfig = do
       (Right x) -> do
         print x
         return True
-    else
-      if typecheckRealize args
-        then do
-          (passed, result) <-
-            MM.runMorlocMonad
-              Nothing
-              verbosity
-              config
-              buildConfig
-              -- Realization lowers guest sources into the build's staging
-              -- tree; a typecheck never builds, so the tree is discarded
-              -- whether or not the check passed.
-              ( do
-                  chooseWorkspace (typecheckWorkspace args)
-                  MM.modify (\st -> st {statePlacement = Just []})
-                  pools <- Build.withStagingCleanup (M.typecheck path code >>= (generatePools . snd))
-                  Build.discardStagingDir
-                  return pools
-              )
-              >>= reportWarnings
-              |>> writeTypecheckOutput verbosity
-          putDoc (result <> "\n")
-          return passed
-        else do
-          (passed, result) <-
-            MM.runMorlocMonad
-              Nothing
-              verbosity
-              config
-              buildConfig
-              (chooseWorkspace (typecheckWorkspace args) >> M.typecheckFrontend path code)
-              >>= reportWarnings
-              |>> writeFrontendTypecheckOutput verbosity
-          putDoc (result <> "\n")
-          return passed
+    else do
+      (passed, result) <-
+        MM.runMorlocMonad
+          Nothing
+          verbosity
+          config
+          buildConfig
+          (chooseWorkspace (typecheckWorkspace args) >> M.typecheckFrontend path code)
+          >>= reportWarnings
+          |>> writeFrontendTypecheckOutput verbosity
+      putDoc (result <> "\n")
+      return passed
 
 -- | The workspace a --workspace value chooses (PKG-20).
 chooseWorkspace :: Maybe String -> MorlocMonad ()
@@ -753,31 +727,46 @@ writeFrontendTypes st (AnnoS (Idx i t) _ _) =
 
     signatureDoc et = prettySignature (Set.toList (econs et)) (enatLabels et) (etype et)
 
-writeTypecheckOutput ::
-  Int -> ((Either MorlocError [(Lang, [SerialManifold])], [MT.Text]), MorlocState) -> (Bool, MDoc)
-writeTypecheckOutput _ ((Left e, _), st) = (False, MM.makeMorlocError st e)
-writeTypecheckOutput _ ((Right pools, _), st) =
-  (True, vsep $ writePlacement (fromMaybe [] (statePlacement st)) : map (uncurry writePool) pools)
-
-writePlacement :: [MT.Text] -> MDoc
-writePlacement ls = vsep ("placement:" : map (("  " <>) . pretty) ls) <> "\n"
-
-writePool :: Lang -> [SerialManifold] -> MDoc
-writePool lang manifolds = pretty lang <+> "pool:" <> "\n" <> vsep (map pseudocodeSerialManifold manifolds) <> "\n"
-
 cmdDump :: DumpCommand -> Int -> Config.Config -> BuildConfig -> IO Bool
-cmdDump args _ config buildConfig = do
-  (path, code) <- readScript (dumpExpression args) (dumpScript args)
-  let verbosity = dumpVerbose args
-  ((x, msgs), st) <- MM.runMorlocMonad Nothing verbosity config buildConfig (chooseWorkspace (dumpWorkspace args) >> F.parse path code)
-  MM.printWarnings msgs
-  case x of
-    (Left e) -> do
-      putDoc $ MM.makeMorlocError st e
-      return False
-    (Right e) -> do
-      putDoc $ prettyDAG e
-      return True
+cmdDump args _ config buildConfig =
+  case dumpTarget (dumpPositional args) of
+    Left msg -> hPutStrLn stderr msg >> return False
+    Right (stage, script) -> do
+      (path, code) <- readScript (dumpExpression args) script
+      let dumpOpts =
+            D.DumpOpts
+              { D.dumpStage = stage
+              , D.dumpTerms = map MT.pack (dumpTermNames args)
+              , D.dumpLang = MT.pack <$> dumpLangName args
+              , D.dumpAst = dumpShowAst args
+              }
+      ((x, msgs), st) <-
+        MM.runMorlocMonad Nothing (dumpVerbose args) config buildConfig $
+          chooseWorkspace (dumpWorkspace args) >> D.dump translator dumpOpts path code
+      MM.printWarnings msgs
+      let failed e = MT.hPutStrLn stderr (render (MM.makeMorlocError st e)) >> return False
+      case x of
+        Left e -> failed e
+        Right r -> do
+          let out = render (D.resultDoc r)
+          unless (MT.null out) (MT.putStrLn out)
+          case D.resultFailure r of
+            Nothing -> return True
+            Just e -> do
+              unless (MT.null out) . hPutStrLn stderr $
+                "dump: the compiler stopped before " <> stageText stage
+                  <> "; the last stage reached, " <> stageText (D.resultStage r) <> ", is shown"
+              failed e
+  where
+    stageText = MT.unpack . render . D.stageName
+
+-- | DUMP-1: an optional stage, then an optional script.
+dumpTarget :: [String] -> Either String (D.DumpStage, String)
+dumpTarget ps = case ps of
+  [] -> Right (D.StagePlacement, "main.loc")
+  [a] -> Right (maybe (D.StagePlacement, a) (\stage -> (stage, "main.loc")) (D.readStage a))
+  [a, b] | Just stage <- D.readStage a -> Right (stage, b)
+  _ -> Left ("morloc dump takes an optional stage (" <> intercalate ", " (map fst D.stageNames) <> ") and then an optional script")
 
 cmdInit :: InitCommand -> Config.Config -> IO Bool
 cmdInit ic config
@@ -1061,12 +1050,6 @@ cmdNew args = do
       writeFile pkgFile (Mod.newPackageYaml name)
       hPutStrLn stderr $ "Created package.yaml for '" ++ name ++ "'"
       return True
-
-prettyDAG :: DAG MVar e ExprI -> MDoc
-prettyDAG m0 = vsep (map prettyEntry (Map.toList m0))
-  where
-    prettyEntry :: (MVar, (ExprI, [(MVar, e)])) -> MDoc
-    prettyEntry (k, (n, _)) = block 4 (pretty k) (vsep [pretty n])
 
 -- ======================================================================
 -- List command

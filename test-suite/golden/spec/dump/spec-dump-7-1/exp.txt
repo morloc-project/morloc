@@ -1,0 +1,34 @@
+pool cpp
+  m# score (s#: Serial Str)
+    n# = morloc_map(\n# -> m#(n#), m#(s#))
+    return serialize(n#)
+  m# (n#: Str)
+    n# = weigh(n#)
+    n# = weigh(n#)
+    n# = +(n#, n#)
+    return n#
+  m# (s#: Serial Str)
+    s# = call py m#(s#)
+    return deserialize(s#)
+  m# countdown (s#: Serial Int)
+    n# = deserialize(s#)
+    n# = m#(n#)
+    return serialize(n#)
+  m# (n#: Int)
+    n# = <=(n#, 0)
+    n# = if n# then {
+      n# = []
+      n#
+    } else {
+      n# = -(n#, 1)
+      n# = m#(n#)
+      n# = morloc_cons(n#, n#)
+      n#
+    }
+    return n#
+pool py
+  m# (s#: Serial Str)
+    n# = deserialize(s#)
+    n# = tokenize(n#)
+    return serialize(n#)
+serialize 3, deserialize 3, foreign calls 1

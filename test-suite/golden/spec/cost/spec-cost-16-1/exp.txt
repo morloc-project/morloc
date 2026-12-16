@@ -1,9 +1,8 @@
-placement:
-  doubled [cpp]
-    twice [cpp]
-  shown [py]
-    showInt [py]
-      twice [py]
-
+doubled    cpp  :: Int -> Int -- main.loc:24
+  twice    cpp  f.hpp
+shown      py   :: Int -> Str -- main.loc:28
+  showInt  py   f.py show_int
+    twice  py   f.py
+pools cpp py; crossings 0
 6
 "6"

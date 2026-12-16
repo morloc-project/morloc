@@ -92,10 +92,10 @@ preference, then size).
 - **The realizer's placements are checked only against themselves.**
   [read, 2026-10-25] COST-11. No test enumerates the placements of a small
   tree to confirm the DP finds the least; no test compares the crossings
-  the placement listing shows with those code generation emits (the
+  `dump placement` shows with those code generation emits (the
   PolyRemoteInterface calls after lowering); there are no unit tests that
   pin a placement directly (PlacementTests.hs was planned). The consistency
-  check of `typecheck -v --realize` runs over every golden program
+  check of `dump placement -v` runs over every golden program
   (spec-cost-11-1).
 - **A surviving map intrinsic resolves its instance again at code generation.**
   [read, 2026-11-07] Express (`IntrinsicS IntrMap`) and EffectBoundary

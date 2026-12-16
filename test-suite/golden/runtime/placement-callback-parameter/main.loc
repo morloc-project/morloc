@@ -8,7 +8,7 @@
 -- argument is a literal and its result goes to Python: `k 3` stays in C++
 -- and only its result crosses, and when the host reaches the lambda
 -- through a parameter of a morloc function. Only the placement listing of
--- `morloc typecheck --realize` is checked.
+-- `morloc dump placement` is checked.
 
 --' A call on a callback parameter stays with the callback
 module main (run, runLiteral, runThroughParameter)

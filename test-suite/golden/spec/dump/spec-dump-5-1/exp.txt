@@ -1,0 +1,30 @@
+score :: Str -> [Real] -- main.loc:21
+  \s ->
+    map :: (Str -> Real) -> [Str] -> [Real] [cpp py]
+      twice :: Str -> Real [morloc]
+        \w ->
+          + :: Real -> Real -> Real [cpp py]
+            weigh :: Str -> Real [cpp]
+              w :: Str
+            weigh :: Str -> Real [cpp]
+              w :: Str
+      tokenize :: Str -> [Str] [py]
+        s :: Str
+countdown :: Int -> [Int] -- main.loc:26
+  \n ->
+    if :: [Int]
+      <= :: Int -> Int -> Bool [cpp py]
+        n :: Int
+        0 :: Int
+      list :: [Int]
+      cons :: Int -> [Int] -> [Int] [cpp py]
+        n :: Int
+        call countdown :: Int -> [Int]
+          - :: Int -> Int -> Int [cpp py]
+            n :: Int
+            1 :: Int
+pairUp :: [a] -> [(a, a)] -- main.loc:32
+  \xs ->
+    zip :: [a] -> [a] -> [(a, a)] [morloc]
+      xs :: [a]
+      xs :: [a]

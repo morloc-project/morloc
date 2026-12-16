@@ -1,8 +1,7 @@
-placement:
-  pick [cpp]
-    consume [cpp]
-      pyA [py] *
-      cppB [cpp]
-      cppC [cpp]
-
+pick       cpp  :: Int -> Int -- main.loc:32
+  consume  cpp  f.hpp
+    pyA    py   f.py py_a  cpp->py :: Int -> Int
+    cppB   cpp  f.hpp cpp_b
+    cppC   cpp  f.hpp cpp_c
+pools cpp py; crossings 1
 36

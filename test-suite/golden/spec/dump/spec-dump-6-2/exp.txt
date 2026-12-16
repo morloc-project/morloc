@@ -1,0 +1,25 @@
+countdown           cpp  :: Int -> [Int] -- main.loc:15
+  <=                cpp  root-cpp/core.hpp
+  cons              cpp  root-cpp/core.hpp morloc_cons
+    call countdown  cpp
+      -             cpp  root-cpp/core.hpp
+shown               py   :: Int -> Str -- main.loc:20
+  showList          py   f.py show_list
+    call countdown  py
+run                 py   :: Int -> Int -- main.loc:23
+  pyInc             py   f.py py_inc
+countdown           py   :: Int -> [Int] -- main.loc:15
+  <=                py   root-py/core.py
+  cons              py   root-py/core.py morloc_cons
+    call countdown  py
+      -             py   root-py/core.py
+pools cpp py; crossings 0
+shown               py  :: Int -> Str -- main.loc:20
+  showList          py  f.py show_list
+    call countdown  py
+countdown           py  :: Int -> [Int] -- main.loc:15
+  <=                py  root-py/core.py
+  cons              py  root-py/core.py morloc_cons
+    call countdown  py
+      -             py  root-py/core.py
+pools py; crossings 0

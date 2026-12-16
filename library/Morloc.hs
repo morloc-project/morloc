@@ -17,7 +17,12 @@ module Morloc
   , emitPoolScripts
   , typecheck
   , typecheckFrontend
+  , typecheckParsed
   , typecheckModule
+  , realizeTyped
+  , emitRealized
+  , Emitted (..)
+  , resolveEnvPrefix
   , generatePools
   ) where
 
@@ -102,8 +107,11 @@ typecheckFrontend ::
   Maybe Path ->
   Code ->
   MorlocMonad [AnnoS (Indexed TypeU) Many Int]
-typecheckFrontend path code = do
-  dag <- F.parse path code
+typecheckFrontend path code = F.parse path code >>= typecheckParsed
+
+-- | Check the general types of a parsed module graph
+typecheckParsed :: DAG MVar Import ExprI -> MorlocMonad [AnnoS (Indexed TypeU) Many Int]
+typecheckParsed dag = do
   evalMode <- MM.gets stateEvalMode
   if evalMode then checkEvalRestrictions dag else return ()
   case DAG.roots dag of
@@ -139,9 +147,17 @@ typecheck ::
     ( [AnnoS (Indexed Type) One ()]
     , [AnnoS (Indexed Type) One (Indexed Lang)]
     )
-typecheck path code =
-  typecheckFrontend path code
-    >>= skipGenericExports
+typecheck path code = typecheckFrontend path code >>= realizeTyped
+
+-- | Resolve the implementations of typechecked trees
+realizeTyped ::
+  [AnnoS (Indexed TypeU) Many Int] ->
+  MorlocMonad
+    ( [AnnoS (Indexed Type) One ()]
+    , [AnnoS (Indexed Type) One (Indexed Lang)]
+    )
+realizeTyped es =
+  skipGenericExports es
     -- the shared specializations the exports call are trees of their own
     >>= (\es -> MM.gets stateSpecs >>= \(Specs specs) -> return (es <> specs))
     -- a streaming command's `Collect a` is unit from here on (STRM-7)
@@ -219,13 +235,9 @@ recordSkippedGeneric ts = do
   entries <- catMaybes <$> mapM (\(i, t) -> fmap (\v -> (v, (i, t))) <$> MM.metaName i) ts
   MM.modify' (\st -> st {stateSkippedGeneric = Map.union (stateSkippedGeneric st) (Map.fromListWith (\_ old -> old) entries)})
 
--- | Do everything except language specific code generation.
---
--- Runs 'poolLambdas' first, matching the pool path in 'writeProgram':
--- the 'express' pipeline assumes lambdas have been reduced/lifted, so skipping
--- it lets a lambda reach 'expressPolyApp' as an un-handled head ("unexpected
--- LamS"). A multiply-used lambda is kept as a shared native closure (rASTs
--- become pools, not the pure nexus evaluator).
+-- | Lower realized pool trees to manifolds without the nexus, for tests of
+-- the pool path. Runs 'poolLambdas' first, as 'emitRealized' does: the
+-- 'express' pipeline assumes lambdas have been reduced or lifted.
 generatePools :: [AnnoS (Indexed Type) One (Indexed Lang)] -> MorlocMonad [(Lang, [SerialManifold])]
 generatePools rASTs = poolLambdas rASTs >>= specializeStaticArgs >>= placeNormalized >>= lowerPools
 
@@ -235,9 +247,8 @@ generatePools rASTs = poolLambdas rASTs >>= specializeStaticArgs >>= placeNormal
 poolLambdas :: [AnnoS (Indexed Type) One (Indexed Lang)] -> MorlocMonad [AnnoS (Indexed Type) One (Indexed Lang)]
 poolLambdas ts = mapM reducePoolLambdas ts >>= unfoldKnownCalls >>= mapM finishPoolLambdas
 
--- | Lower realized pool trees to per-language serial manifolds. This is the
--- whole path from parameterization to pool assembly, shared by 'writeProgram'
--- and 'generatePools' so what @morloc dump@ shows is what gets built.
+-- | Lower realized pool trees to per-language serial manifolds: the whole
+-- path from parameterization to pool assembly.
 lowerPools :: [AnnoS (Indexed Type) One (Indexed Lang)] -> MorlocMonad [(Lang, [SerialManifold])]
 lowerPools rASTs = do
   paramRASTs <- mapM parameterize rASTs
@@ -311,14 +322,14 @@ writeProgram translateFn path code =
   -- program builder runs, so a failure anywhere in between must discard that
   -- tree or an aborted build leaves a .tmp.<pid> directory beside the program.
   withStagingCleanup $ do
-    (nexus, envspec, wrappers, pools) <- emitProgram translateFn path code
-    buildEmitted nexus envspec wrappers pools
+    e <- emitProgram translateFn path code
+    buildEmitted (emittedNexus e) (emittedEnvspec e) (emittedWrappers e) (emittedPools e)
 
 -- | The pool scripts of a program, generated but not built: what
 -- @morloc types@ takes the generated type files from (GEN-13).
 emitPoolScripts :: TranslateFn -> Maybe Path -> Code -> MorlocMonad [Script]
 emitPoolScripts translateFn path code = withStagingCleanup $ do
-  (_, _, _, pools) <- emitProgram translateFn path code
+  pools <- emittedPools <$> emitProgram translateFn path code
   discardStagingDir
   return pools
 
@@ -343,10 +354,30 @@ reportWorkingTrees = do
         <> "from working trees:" <+> hsep (punctuate "," (map (pretty . fst) shown))
     MM.sayV $ vsep [pretty k <+> pretty (wtRoot t) | (k, t) <- shown]
 
+-- | What emission made: the nexus, its environment spec and wrappers, the
+-- pool scripts, and the trees they were made from, the nexus-evaluated
+-- trees and the placed pool trees.
+data Emitted = Emitted
+  { emittedNexus :: Script
+  , emittedEnvspec :: Script
+  , emittedWrappers :: [WrapperFile]
+  , emittedPools :: [Script]
+  , emittedNexusTrees :: [AnnoS (Indexed Type) One ()]
+  , emittedPoolTrees :: [AnnoS (Indexed Type) One (Indexed Lang)]
+  }
+
 -- | Typecheck, realize and emit the nexus and every pool.
-emitProgram :: TranslateFn -> Maybe Path -> Code -> MorlocMonad (Script, Script, [WrapperFile], [Script])
-emitProgram translateFn path code =
-  resolveEnvPrefix >> typecheck path code
+emitProgram :: TranslateFn -> Maybe Path -> Code -> MorlocMonad Emitted
+emitProgram translateFn path code = resolveEnvPrefix >> typecheck path code >>= emitRealized translateFn
+
+-- | Emit the nexus and every pool from realized trees. The environment
+-- prefix must already be resolved.
+emitRealized ::
+  TranslateFn ->
+  ([AnnoS (Indexed Type) One ()], [AnnoS (Indexed Type) One (Indexed Lang)]) ->
+  MorlocMonad Emitted
+emitRealized translateFn realized =
+  return realized
     >>= (\x -> reportWorkingTrees >> stageExposures >> return x)
     -- Evaluate applied lambdas. gASTs run in the pure nexus evaluator, which
     -- cannot hold a native closure, so let-bound lambdas are always inlined
@@ -395,7 +426,15 @@ emitProgram translateFn path code =
         pools <-
           lowerPools (map fst concreteRASTs)
             >>= mapM (uncurry (emit translateFn))
-        return (nexus, envspec, wrappers, pools)
+        return
+          Emitted
+            { emittedNexus = nexus
+            , emittedEnvspec = envspec
+            , emittedWrappers = wrappers
+            , emittedPools = pools
+            , emittedNexusTrees = map fst concreteGASTs
+            , emittedPoolTrees = map fst concreteRASTs
+            }
 
 -- | Hash the emitted pools into the manifest, then write and build them.
 buildEmitted :: Script -> Script -> [WrapperFile] -> [Script] -> MorlocMonad ()
