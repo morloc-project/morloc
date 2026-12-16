@@ -225,6 +225,10 @@ data MorlocState = MorlocState
   , stateTermDocs :: Map.Map EVar [Text]
   -- ^ Declaration-level docstrings keyed by term name. Takes precedence over
   -- signature docstrings for the command-level description.
+  , stateDeclDocs :: Map Int [Text]
+  -- ^ The prose of each class, instance and effect docstring, by node.
+  , stateMethodLines :: Map Int [(EVar, Int)]
+  -- ^ The line of each method signature of a class, by the class's node.
   , stateErrorNotes :: Map Int MDoc
   -- ^ A line prefixed to an error raised at the indexed expression: for a
   -- synthesized expression, the directive it was synthesized from.
@@ -1322,6 +1326,8 @@ instance Defaultable MorlocState where
       , stateExports = []
       , stateName = Map.empty
       , stateTermDocs = Map.empty
+      , stateDeclDocs = Map.empty
+      , stateMethodLines = Map.empty
       , stateStreamElems = Map.empty
       , stateCompanionOf = Map.empty
       , stateActionSigs = Map.empty

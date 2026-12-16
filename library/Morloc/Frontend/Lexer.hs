@@ -283,7 +283,9 @@ lexOne st@(LexState input pos toks _) = case input of
     let (line, rest') = span (/= '\n') rest
         txt = T.pack line
         len = 3 + length line
-     in Right
+     in if '\t' `elem` line
+          then Left (LexError (advanceCol pos (3 + length (takeWhile (/= '\t') line))) "a docstring may not hold a tab; use spaces")
+          else Right
           st
             { lsInput = rest'
             , lsPos = advanceCol pos len

@@ -249,6 +249,8 @@ parse f (Code code) = do
         MM.modify' (\st -> st
           { stateSourceMap = psSourceMap s <> stateSourceMap st
           , stateTermDocs = psTermDocs s <> stateTermDocs st
+          , stateDeclDocs = psDeclDocs s <> stateDeclDocs st
+          , stateMethodLines = psMethodLines s <> stateMethodLines st
           , stateStreamElems = psStreamElems s <> stateStreamElems st
           , stateMatchSites = psMatchSites s <> stateMatchSites st
           })

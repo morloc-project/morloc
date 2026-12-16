@@ -509,25 +509,43 @@ data ListKind = ListModules | ListPrograms
   deriving (Show, Eq)
 
 data ListCommand = ListCommand
-  { listPattern :: Maybe String
+  { listNames :: [String]
   , listConfig :: String
   , listVanilla :: Bool
   , listVerbose :: Int
-  , listKind :: Maybe ListKind
+  , listJson :: Bool
   }
 
 makeListParser :: Parser ListCommand
 makeListParser =
   ListCommand
-    <$> optListPattern
+    <$> optListNames
     <*> optConfig
     <*> optVanilla
-    <*> optVerbose
-    <*> optListKind
+    <*> optListVerbose
+    <*> switch (long "json" <> help "Write the selected entries as JSON, with everything known of each")
 
 listSubcommand :: Mod CommandFields CliCommand
 listSubcommand =
-  command "list" (info (CmdList <$> makeListParser) (progDesc "List installed modules and programs"))
+  command "list" (info (CmdList <$> makeListParser) (progDesc "List what installed modules and programs offer, one entry per line" <> footerDoc (Just listFooter)))
+
+listFooter :: Doc
+listFooter =
+  vcat . map pretty $
+    [ "Each line is MODULE, KIND, NAME and DECLARATION, separated by tabs; -v adds"
+    , "the first line of the entry's docstring. A module's lines are what a module"
+    , "importing it sees. KIND is one of module, term, class, method, instance,"
+    , "fixity, type, constructor, effect, source, native, program or command."
+    , ""
+    , "Examples:"
+    , "  morloc list root                          everything root offers"
+    , "  morloc list | awk -F'\\t' '$3 == \"fold\"'  every module offering fold"
+    , "  morloc list | awk -F'\\t' '$2 == \"instance\" && $4 ~ / Int$/'"
+    , "                                            the instances of Int"
+    , "  morloc list | awk -F'\\t' '$2 == \"source\"' | cut -f1,3"
+    , "                                            which modules implement what"
+    , "  morloc list root sort                     all of sort: docs, code, implementations"
+    ] ++ ([] :: [String])
 
 data UninstallCommand = UninstallCommand
   { uninstallNames :: [String]
@@ -896,18 +914,15 @@ optType =
         <> help "Parse a typestring instead of an expression"
     )
 
-optListKind :: Parser (Maybe ListKind)
-optListKind =
-  flag' (Just ListModules) (long "modules" <> help "List only modules")
-    <|> flag' (Just ListPrograms) (long "programs" <> help "List only programs")
-    <|> pure Nothing
+optListNames :: Parser [String]
+optListNames =
+  (\n t -> maybe [] (\x -> x : maybe [] pure t) n)
+    <$> optional (strArgument (metavar "NAME" <> help "Only the installed module or program named NAME"))
+    <*> optional (strArgument (metavar "TERM" <> help "Everything known of the entry of NAME named TERM"))
 
-optListPattern :: Parser (Maybe String)
-optListPattern =
-  optional . strArgument $
-    ( metavar "PATTERN"
-        <> help "Filter by subsequence match on name"
-    )
+optListVerbose :: Parser Int
+optListVerbose =
+  length <$> many (flag' () (short 'v' <> long "verbose" <> help "Add a fifth field: the first line of the entry's docstring"))
 
 optUninstallNamesOrNone :: Parser [String]
 optUninstallNamesOrNone =

@@ -1,0 +1,26 @@
+--- list golden/shapes area ---
+area :: Shape -> Real
+  kind      term
+  module    golden/shapes
+  declared  golden/shapes  STATE/src/morloc/plane/golden/shapes/main.loc:16
+
+  --' The area of a shape
+  --'
+  --' @arg --shape
+  area :: Shape -> Real
+
+  implementations
+    golden/shapes-py  py  "shape_area"  STATE/src/morloc/plane/golden/shapes-py/shapes.py
+--- list golden/shapes measure ---
+class Measure a: measure :: a -> Real
+  kind      method
+  module    golden/shapes
+  declared  golden/shapes  STATE/src/morloc/plane/golden/shapes/main.loc:11
+
+  measure :: a -> Real
+
+  implementations
+    golden/shapes-py  py  instance Measure Shape  "shape_measure"  STATE/src/morloc/plane/golden/shapes-py/shapes.py
+--- list golden/shapes nope ---
+exit 1
+0

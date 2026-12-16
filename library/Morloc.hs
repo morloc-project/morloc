@@ -31,7 +31,7 @@ import Morloc.Namespace.Prim
 import Morloc.Namespace.State
 import Morloc.Namespace.Type
 
-import Morloc.Data.Doc (hsep, pretty, punctuate, render, squotes, vsep, (<+>))
+import Morloc.Data.Doc (hsep, pretty, punctuate, squotes, vsep, (<+>))
 import Morloc.Frontend.Typecheck (isPattern)
 import Morloc.Typecheck.Internal (mapTypeUChildren, prettyTypeU)
 import qualified Morloc.BaseTypes as BT
@@ -80,10 +80,10 @@ import Control.Monad.Except (catchError, throwError)
 import Morloc.ProgramBuilder.Build (buildProgram, discardStagingDir, withStagingCleanup)
 import Morloc.ProgramBuilder.Expose (stageExposures)
 
--- | Typecheck an installed module's entry file, giving each exported name
--- with its type. The state is left as it was. A rejection comes back with
--- its location already rendered, since the state that locates it is gone.
-typecheckModule :: Path -> MorlocMonad [(T.Text, T.Text)]
+-- | Typecheck an installed module's entry file. The state is left as it
+-- was. A rejection comes back with its location already rendered, since the
+-- state that locates it is gone.
+typecheckModule :: Path -> MorlocMonad ()
 typecheckModule mainFile = do
   code <- liftIO $ MT.readFile mainFile
   savedState <- MM.get
@@ -95,12 +95,7 @@ typecheckModule mainFile = do
       | not (MM.isDefect st e) -> MM.throwRejected (MM.makeMorlocError st e)
     Left e@(EnvFailed _) -> throwError e
     Left e -> throwError (Fault Nothing (MM.makeMorlocError st e))
-    Right xs ->
-      return
-        [ (render (pretty v), render (prettyTypeU t))
-        | AnnoS (Idx i t) _ _ <- xs
-        , Just v <- [Map.lookup i (stateName st)]
-        ]
+    Right _ -> return ()
 
 -- | Check the general types only
 typecheckFrontend ::

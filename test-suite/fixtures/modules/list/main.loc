@@ -1,0 +1,37 @@
+--' A small package for listing
+module main (total, Shape, Circle, Pair, Size, outer, bump, simple, signed, Tally, (<.>), Dark)
+
+import .sub (inner as outer, plain as simple, signed, Tally, (<.>), Dark)
+
+infixl 6 (<+>)
+
+effect IO
+
+--' Measures of size
+class Size a where
+  size :: a -> Int
+  (<+>) :: a -> a -> a
+
+--' Sizes of integers
+instance Size Int where
+  size x = x
+  (<+>) x y = x
+
+data Shape = Circle Real | Square Real
+
+record Pair a where
+  first :: a
+  second :: ?Int
+
+source Py from "f.py" ("bump_it" as bump, "dot" as (<.>))
+
+bump :: Int -> <IO> Int
+
+--' Sum the sizes
+--'
+--' A detail line that the summary leaves out.
+total :: Size a => [a] -> Int
+total xs = 0
+
+hidden :: Int
+hidden = 1

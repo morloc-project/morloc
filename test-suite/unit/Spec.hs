@@ -35,6 +35,7 @@ import Spec.Subtyping
 import Spec.BaseTypes
 import Spec.Signatures
 import Spec.Lexical
+import Spec.Listing
 import Spec.Streams
 import Spec.GeneratedTypes
 import Spec.Polymorphism
@@ -81,6 +82,7 @@ specTests =
     , localOption (mkTimeout 2000000) compTests
     , localOption (mkTimeout 2000000) subTests
     , localOption (mkTimeout 2000000) lexTests
+    , localOption (mkTimeout 10000000) listingTests
     , localOption (mkTimeout 2000000) sigTests
     , localOption (mkTimeout 2000000) baseTests
     , localOption (mkTimeout 2000000) ifaceTests

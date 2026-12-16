@@ -23,5 +23,6 @@ it is solved, and a file when it is empty.
 - [effects.md](effects.md): suspension in a record rejected (EFF-2), `do` tail run by expected type (EFF-4), `!` outside a do-block (EFF-7 vs manual), effect rules with no item, malformed foreign `Try` decoded silently; `!` in a match scrutinee loses its bind (EFF-7)
 - [guests.md](guests.md): an unsourced Futhark `bool` entry breaks its file (GUEST-3), unnamed rejections, two Futhark files cannot share a program
 - [evaluation.md](evaluation.md): a source call under a partial application runs once per use (APP-3); no item says how often the work a function does before the function it returns runs (staging)
-- [modules.md](modules.md): an external dotted import resolves its local imports from the wrong root (MOD-6)
+- [modules.md](modules.md): an external dotted import resolves its local imports from the wrong root (MOD-6); a file declaring two unrelated modules builds; a class imported under an alias is accepted and then absent
 - [packages.md](packages.md): program name clashes across libraries (PKG-9), no package server (PKG-10), freezes without library lines (PKG-7), no plane id in the layout file (PLANE-1); a project with local-deps refuses its own submodule import (DIAG-1)
+- [listing.md](listing.md): `morloc list`: a docstring block reaches across a plain comment (DOC-1); a stale `bio` record in this environment

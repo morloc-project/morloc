@@ -1,0 +1,21 @@
+intact: exit 0
+1
+--- list golden/shapes area ---
+exit 1
+0
+1
+--- list ---
+exit 1
+1
+1
+--- list --json ---
+exit 1
+1
+--- list, an unreadable source ---
+exit 1
+1
+1
+--- list, a record that names no module ---
+exit 1
+0
+1

@@ -1,0 +1,20 @@
+-- LIST-2, LIST-12, LIST-15, LIST-16: installed by the spec/list goldens; their
+-- Makefiles share ../list.mk (model/language/listing.md)
+--' Plane shapes
+module shapes (Shape, area, scale, Measure)
+
+--' A plane shape
+data Shape = Circle Real | Square Real
+
+--' Things that can be measured
+class Measure a where
+  measure :: a -> Real
+
+--' The area of a shape
+--'
+--' @arg --shape
+area :: Shape -> Real
+
+--' Grow a shape
+scale :: Real -> Shape -> Shape
+scale k s = s

@@ -123,6 +123,7 @@ other chapters.
 | [arguments-and-output.md](arguments-and-output.md) | CLI | argument shapes, parsing, stdin, `@parse`, `@render`, output rendering |
 | [interfaces.md](interfaces.md) | IFACE | one function, the same call by import, the CLI, the daemon's HTTP and socket APIs, MCP and the serving front end |
 | [diagnostics.md](diagnostics.md) | DIAG | the compiler's error contract: never crash, every rejection located, warnings |
+| [listing.md](listing.md) | LIST | `morloc list`: installed modules and programs as rows, one term's detail, JSON |
 | [dump.md](dump.md) | DUMP | `morloc dump`: a program at one compiler stage, for reading |
 
 Runtime processes, threads, locks and shared memory are `../runtime/`'s.

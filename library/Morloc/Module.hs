@@ -1599,10 +1599,10 @@ localLibrary meta = case packageLibrary meta of
     return l
   Nothing -> return localLibraryName
 
-{- | Typecheck callback: takes a filepath, returns list of (name, type) exports.
+{- | Typecheck callback: checks the module in a file.
 Passed in from the executable layer to avoid circular imports.
 -}
-type TypecheckFn = FilePath -> MorlocMonad [(Text, Text)]
+type TypecheckFn = FilePath -> MorlocMonad ()
 
 installModule ::
   -- | How should overwrites be handled
@@ -2003,12 +2003,12 @@ installRequest overwrite gitprot mayTypecheck userRequests inProgress pinMap dep
             liftIO $ runSetupScript config mid meta targetDir setupPath
 
         -- Typecheck the module (if callback provided)
-        exports <- case mayTypecheck of
-          Nothing -> return []
+        case mayTypecheck of
+          Nothing -> return ()
           Just typecheckFn -> do
             mainFile <- liftIO $ findMainLocFile targetDir (MT.unpack name)
             case mainFile of
-              Nothing -> return []
+              Nothing -> return ()
               Just f ->
                 typecheckFn f `catchError` \e -> case e of
                   Rejected p d ->
@@ -2034,7 +2034,6 @@ installRequest overwrite gitprot mayTypecheck userRequests inProgress pinMap dep
                 mid
                 morlocDepsWithHash
                 installedSelfHash
-                exports
                 targetDir
                 (reqText req0)
                 reason
@@ -2072,13 +2071,12 @@ buildModuleManifest ::
   ModuleId ->
   [(Text, Maybe Text)] ->
   Maybe Text ->
-  [(Text, Text)] ->
   FilePath ->
   Text ->
   InstallReason ->
   Int ->
   Text
-buildModuleManifest meta mid morlocDeps installedSelfHash exports installPath installSource reason installTime =
+buildModuleManifest meta mid morlocDeps installedSelfHash installPath installSource reason installTime =
   jsonObj
     [ ("kind", jsonStr "module")
     , ("name", jsonStr (midName mid))
@@ -2104,13 +2102,6 @@ buildModuleManifest meta mid morlocDeps installedSelfHash exports installPath in
           ]
       )
     , ("installed_hash", maybe jsonNull jsonStr installedSelfHash)
-    ,
-      ( "exports"
-      , jsonArr
-          [ jsonObj [("name", jsonStr n), ("type", jsonStr t)]
-          | (n, t) <- exports
-          ]
-      )
     , ("install_path", jsonStr (MT.pack installPath))
     , ("install_source", jsonStr installSource)
     , ("install_reason", jsonStr (reasonText reason))

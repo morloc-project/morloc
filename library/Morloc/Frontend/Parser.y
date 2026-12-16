@@ -1219,11 +1219,13 @@ data PState = PState
   , psLabelSites :: ![(Text, Pos)] -- labels not yet checked against their signature
   , psMatchSites :: !(Map.Map Text MatchSite)
   , psTypeKinds :: !(Map.Map T.Text LR.TypeKinds) -- each language's generated record kinds, by canonical name
+  , psDeclDocs :: !(Map.Map Int [Text]) -- prose of class, instance and effect docstrings, by node
+  , psMethodLines :: !(Map.Map Int [(EVar, Int)]) -- the line of each method of a class, by node
   }
   deriving (Show)
 
 emptyPState :: PState
-emptyPState = PState 1 Map.empty Nothing defaultValue Map.empty [] Map.empty Nothing Map.empty [] [] [] Map.empty True False [] Map.empty Map.empty
+emptyPState = PState 1 Map.empty Nothing defaultValue Map.empty [] Map.empty Nothing Map.empty [] [] [] Map.empty True False [] Map.empty Map.empty Map.empty Map.empty
 
 type P a = State.StateT PState (Either ParseError) a
 
@@ -1564,6 +1566,8 @@ toDState ps = DState
   , dsProjectRoot = psProjectRoot ps
   , dsOwnModule = psOwnModule ps
   , dsTermDocs = psTermDocs ps
+  , dsDeclDocs = psDeclDocs ps
+  , dsMethodLines = psMethodLines ps
   , dsWarnings = psWarnings ps
   , dsModuleDoc = psModuleDoc ps
   , dsModuleEpilogues = psModuleEpilogues ps
@@ -1581,6 +1585,8 @@ fromDState ps ds = ps
   { psExpIndex = dsExpIndex ds
   , psSourceMap = dsSourceMap ds
   , psTermDocs = dsTermDocs ds
+  , psDeclDocs = dsDeclDocs ds
+  , psMethodLines = dsMethodLines ds
   , psWarnings = dsWarnings ds
   , psModuleDoc = dsModuleDoc ds
   , psModuleEpilogues = dsModuleEpilogues ds
