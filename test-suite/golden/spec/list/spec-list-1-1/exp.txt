@@ -3,10 +3,10 @@ golden/shapes
 golden/shapes-py
 --- fields per line ---
 4
---- fields per line with -v ---
+--- fields per line with -d ---
 5
 --- descriptions ---
-golden/shapes	Plane shapes
+golden/shapes	Shapes for the listing test
 Shape	A plane shape
 Circle	
 Square	

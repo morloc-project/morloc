@@ -1,4 +1,4 @@
---- list golden/shapes ---
+--- list -a golden/shapes ---
 golden/shapes	module	golden/shapes	module golden/shapes 0.2.0
 golden/shapes	type	Shape	data Shape = Circle Real | Square Real
 golden/shapes	constructor	Circle	data Shape: Circle :: Real -> Shape

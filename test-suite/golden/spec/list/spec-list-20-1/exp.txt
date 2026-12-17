@@ -1,0 +1,16 @@
+--- list ---
+golden/shapes module
+golden/shapes-py module
+--- list golden/shapes ---
+data Shape = Circle Real | Square Real
+--- list -a golden/shapes ---
+golden/shapes	module	golden/shapes	module golden/shapes 0.2.0
+--- list golden/shapes:area ---
+area :: Shape -> Real
+  kind      term
+--- list golden/shapes:scale golden/shapes ---
+scale :: Real -> Shape -> Shape
+area :: Shape -> Real
+--- list -a :area ---
+exit 1
+0

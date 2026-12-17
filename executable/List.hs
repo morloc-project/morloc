@@ -27,8 +27,16 @@ import Control.Monad (forM, forM_, unless, when)
 import Data.Aeson ((.=))
 import qualified Data.Aeson as JSON
 import qualified Data.Aeson.Key as JK
+import qualified Data.Aeson.KeyMap as KM
+import Data.Char (isSpace)
+import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
+import qualified Data.Map as Map
+import qualified Data.Set as Set
+import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
+import Data.Time.Format (defaultTimeLocale, formatTime)
+import Morloc.Data.Zip (zipWithSame)
 import qualified Data.ByteString.Lazy as BL
-import Data.List (isSuffixOf, sort, sortOn)
+import Data.List (isSuffixOf, partition, sort, sortOn, tails, transpose)
 import Data.Containers.ListUtils (nubOrd)
 import Data.Maybe (catMaybes, fromMaybe, isJust)
 import qualified Data.Text as T
@@ -53,12 +61,23 @@ data ModuleManifest = ModuleManifest
   , mmVersion :: T.Text
   , mmSynopsis :: T.Text
   , mmMorlocDeps :: [T.Text]
+  , mmLibrary :: T.Text
+  , mmHash :: T.Text
+  , mmReason :: T.Text
+  , mmTime :: Maybe Integer
+  , mmRecord :: JSON.Value
+  -- ^ the whole install record
   }
 
 data ProgramManifest = ProgramManifest
   { pmName :: T.Text
   , pmCommands :: [ProgramCommand]
   , pmGroups :: [T.Text]
+  , pmDesc :: [T.Text]
+  , pmTime :: Maybe Integer
+  -- ^ when it was built, in seconds since the epoch
+  , pmRecord :: JSON.Value
+  -- ^ the whole manifest
   }
 
 data ProgramCommand = ProgramCommand
@@ -105,9 +124,14 @@ instance JSON.FromJSON ModuleManifest where
       Nothing -> fail "the record names no module"
       Just k -> either (const (fail ("the record names no module: " <> show k))) (const (return k)) (Mod.parseModuleKey k)
     ModuleManifest named
-      <$> o JSON..:? "version" JSON..!= ""
-      <*> o JSON..:? "synopsis" JSON..!= ""
+      <$> (fromMaybe "" <$> o JSON..:? "version")
+      <*> (fromMaybe "" <$> o JSON..:? "synopsis")
       <*> (o JSON..:? "morloc_dependencies" JSON..!= [] >>= mapM (JSON.withObject "MorlocDep" (JSON..: "name")))
+      <*> (fromMaybe "" <$> o JSON..:? "library")
+      <*> (fromMaybe "" <$> o JSON..:? "installed_hash")
+      <*> (fromMaybe "" <$> o JSON..:? "install_reason")
+      <*> o JSON..:? "install_time"
+      <*> pure (JSON.Object o)
 
 instance JSON.FromJSON ProgramManifest where
   parseJSON = JSON.withObject "ProgramManifest" $ \o ->
@@ -115,6 +139,9 @@ instance JSON.FromJSON ProgramManifest where
       <$> o JSON..:? "name" JSON..!= ""
       <*> o JSON..:? "commands" JSON..!= []
       <*> (o JSON..:? "groups" JSON..!= [] >>= mapM (JSON.withObject "group" (JSON..: "name")))
+      <*> o JSON..:? "desc" JSON..!= []
+      <*> (o JSON..:? "build" >>= maybe (return Nothing) (JSON.withObject "build" (JSON..:? "time")))
+      <*> pure (JSON.Object o)
 
 instance JSON.FromJSON ProgramCommand where
   parseJSON = JSON.withObject "ProgramCommand" $ \o ->
@@ -202,6 +229,26 @@ data Row = Row
   , rowExtra :: [(T.Text, JSON.Value)]
   }
 
+type Program = (T.Text, Either String ProgramManifest)
+
+-- | What one argument selects (LIST-20).
+data Selection
+  = Pages Bool [ModuleManifest] [Program]
+  -- ^ modules and programs, and whether a glob chose them
+  | Named T.Text (Maybe ([ModuleManifest], [Program])) T.Text
+  -- ^ the argument, what its module part selects (Nothing: the modules
+  -- that declare the name), and the name (LIST-24)
+
+-- | A line of a page, or an entry shown in detail.
+data Out = OutLine T.Text Row | OutDetail Row
+
+data Ctx = Ctx
+  { cxModules :: [ModuleManifest]
+  , cxPrograms :: [Program]
+  , cxOk :: IORef Bool
+  , cxIfaces :: IORef (Map.Map T.Text (Maybe Interface))
+  }
+
 cmdList :: ListCommand -> Config.Config -> IO Bool
 cmdList args config = do
   Mod.checkPlaneLayout config
@@ -211,114 +258,232 @@ cmdList args config = do
       "error: cannot read " <> f <> " (" <> e <> ")"
         <> (if f == Config.fdbDir config then "" else "; reinstall the module it records")
   programs <- readPrograms (Config.exeDir config)
-  let modules = sortOn mmName records
-  case listNames args of
-    [] -> listing (null bad) modules programs
-    [name] -> select modules programs name (\ms ps -> listing (null bad) ms ps)
-    [name, term] -> select modules programs name (\ms ps -> detail (null bad) ms ps (stripParens (T.pack term)))
-    _ -> do
-      hPutStrLn stderr "error: morloc list takes at most a NAME and a TERM"
-      return False
+  okRef <- newIORef (null bad)
+  ifaces <- newIORef Map.empty
+  let cx = Ctx (sortOn mmName records) programs okRef ifaces
+  case map T.pack (listNames args) of
+    [] | listAll args -> table cx (cxModules cx) (cxPrograms cx)
+       | otherwise -> inventory cx
+    names -> do
+      sels <- catMaybes <$> mapM (select cx) names
+      if listAll args
+        then case [w | Named w _ _ <- sels] of
+          (w : _) -> complain cx ("-a lists modules and programs, and '" <> T.unpack w <> "' names an entry")
+          [] -> table cx (nubOn mmName (concat [ms | Pages _ ms _ <- sels])) (nubOn fst (concat [ps | Pages _ _ ps <- sels]))
+        else views cx sels
+  readIORef okRef
   where
-    select records programs name k = do
-      let n = T.pack name
-          ms = [m | m <- records, mmName m == n]
-          ps = [p | p@(pn, _) <- programs, pn == n]
-          others = [mmName m | m <- records, not ("/" `T.isInfixOf` n), ("/" <> n) `T.isSuffixOf` mmName m]
-      unless (null others) . hPutStrLn stderr $
-        "note: other libraries also install a module named " <> name <> ": " <> T.unpack (T.intercalate ", " others)
-      if null ms && null ps
-        then do
-          hPutStrLn stderr $ "error: no installed module or program is named '" <> name <> "'"
-          return False
-        else k ms ps
+    complain cx msg = hPutStrLn stderr ("error: " <> msg) >> writeIORef (cxOk cx) False
+
+    nubOn f = go Set.empty
+      where
+        go _ [] = []
+        go seen (x : xs)
+          | Set.member (f x) seen = go seen xs
+          | otherwise = x : go (Set.insert (f x) seen) xs
+
+    -- LIST-2, LIST-24
+    select cx w = case T.breakOn ":" w of
+      (mp, rest)
+        | not (T.null rest) ->
+            let n = stripParens (T.drop 1 rest)
+             in if T.null mp
+                  then return (Just (Named w Nothing n))
+                  else case pick mp of
+                    ([], []) -> noMatch mp
+                    sel -> return (Just (Named w (Just sel) n))
+      _ -> case pick w of
+        ([], [])
+          | isGlob w -> noMatch w
+          | otherwise -> return (Just (Named w Nothing (stripParens w)))
+        (ms, ps) -> return (Just (Pages (isGlob w) ms ps))
+      where
+        pick p = ([m | m <- cxModules cx, matches p (mmName m)], [x | x@(n, _) <- cxPrograms cx, matches p n])
+        matches p n = if isGlob p then globMatch (T.unpack p) (T.unpack n) else p == n
+        noMatch p = do
+          complain cx $ "no installed module or program " <> (if isGlob p then "matches '" else "is named '") <> T.unpack p <> "'"
+          return Nothing
 
     stripParens t
       | Just inner <- T.stripPrefix "(" t >>= T.stripSuffix ")" = inner
       | otherwise = t
 
-    verbose = listVerbose args > 0
+    -- the interface of a module, read once; a module that cannot be read
+    -- is named once
+    getIface cx m = do
+      memo <- readIORef (cxIfaces cx)
+      case Map.lookup (mmName m) memo of
+        Just r -> return r
+        Nothing -> do
+          r <- interfaceOfModule m
+          r' <- case r of
+            Left e -> complain cx ("cannot read module " <> T.unpack (mmName m) <> ": " <> e) >> return Nothing
+            Right i -> return (Just i)
+          modifyIORef' (cxIfaces cx) (Map.insert (mmName m) r')
+          return r'
 
-    listing ok0 ms ps = do
-      (mrows, mok) <- moduleRows ms
-      (prows, pok) <- programRows ps
-      let rows = mrows <> prows
+    manifest cx (name, r) = case r of
+      Left e -> complain cx ("cannot read the manifest of program " <> T.unpack name <> ": " <> e) >> return Nothing
+      Right pm -> return (Just pm)
+
+    -- LIST-26
+    keep e = listReexports args || entryOrigin e /= "imported"
+
+    desc = listDesc args
+
+    descOf doc = case firstProse doc of
+      d | desc && not (T.null d) -> " -- " <> d
+      _ -> ""
+
+    -- LIST-21
+    inventory cx = do
+      let items =
+            sortOn (\(n, k, _) -> (n, k)) $
+              [(mmName m, 0 :: Int, Left m) | m <- cxModules cx]
+                <> [(n, 1, Right p) | p@(n, _) <- cxPrograms cx]
       if listJson args
         then do
-          (impls, iok) <- if any isTermLike rows then allImplementations (map mmName ms) else return ([], True)
-          BL.putStr (JSON.encode (map (rowJson impls) rows))
-          putStrLn ""
-          return (ok0 && mok && pok && iok)
+          objs <- fmap catMaybes . forM items $ \(_, _, x) -> case x of
+            Left m -> return (Just (withKind "module" (mmRecord m)))
+            Right p -> fmap (withKind "program" . pmRecord) <$> manifest cx p
+          BL.putStr (JSON.encode objs) >> putStrLn ""
         else do
-          mapM_ TIO.putStrLn (nubOrd (map rowLine rows))
-          return (ok0 && mok && pok)
+          rows <- forM items $ \(_, _, x) -> case x of
+            Left m ->
+              return $
+                map word [mmName m, "module", mmVersion m, mmLibrary m, T.take 8 (mmHash m), mmReason m, maybe "" stamp (mmTime m)]
+                  <> [dash (firstProse [mmSynopsis m]) | desc]
+            Right p@(n, _) -> do
+              pm <- manifest cx p
+              return $
+                map word [n, "program", "", "", "", "explicit", maybe "" stamp (pm >>= pmTime)]
+                  <> [dash (maybe "" (firstProse . pmDesc) pm) | desc]
+          mapM_ TIO.putStrLn (align rows)
 
-    isTermLike r = rowKind r `elem` ["term", "method"]
+    withKind k (JSON.Object o) = JSON.Object (KM.insert "kind" (JSON.String k) o)
+    withKind _ v = v
+
+    dash t = if T.null t then "-" else t
+    word = dash . T.map (\c -> if isSpace c then '_' else c) . T.strip
+    stamp t = T.pack (formatTime defaultTimeLocale "%Y-%m-%dT%H:%M:%SZ" (posixSecondsToUTCTime (fromInteger t)))
+
+    -- LIST-1
+    table cx ms ps = do
+      mrows <- concat <$> mapM (moduleRows cx) (sortOn mmName ms)
+      prows <- concat <$> mapM (programRows cx) (sortOn fst ps)
+      let rows = mrows <> prows
+      if listJson args
+        then writeJson cx rows
+        else mapM_ TIO.putStrLn (nubOrd (map rowLine rows))
 
     rowLine r =
       T.intercalate "\t" $
-        map sanitize ([rowModule r, rowKind r, rowName r, rowDecl r] <> [firstProse (rowDoc r) | verbose])
+        map sanitize ([rowModule r, rowKind r, rowName r, rowDecl r] <> [firstProse (rowDoc r) | desc])
 
-    moduleRows ms = do
-      results <- forM ms $ \m -> do
-        r <- interfaceOfModule m
-        case r of
-          Left e -> do
-            hPutStrLn stderr $ "error: cannot list module " <> T.unpack (mmName m) <> ": " <> e
-            return ([moduleRow m Nothing], False)
-          Right iface -> return (moduleRow m (Just iface) : entryRows (mmName m) iface, True)
-      return (concatMap fst results, all snd results)
+    moduleRows cx m = do
+      r <- getIface cx m
+      return (moduleRow m : [entryRowOf (mmName m) e | Just i <- [r], e <- ifaceEntries i, entryRow e, keep e])
 
-    moduleRow m iface =
+    moduleRow m =
       Row
         { rowModule = mmName m
         , rowKind = "module"
         , rowName = mmName m
         , rowDecl = "module " <> mmName m <> (if T.null (mmVersion m) then "" else " " <> mmVersion m)
-        , rowDoc = case maybe [] ifaceDoc iface of
-            [] -> [mmSynopsis m]
-            d -> d
+        , rowDoc = [mmSynopsis m]
         , rowEntry = Nothing
         , rowExtra = [("version", JSON.toJSON (mmVersion m)), ("synopsis", JSON.toJSON (mmSynopsis m))]
         }
 
-    entryRows key iface =
-      [ Row key (entryKind e) (entryName e) (entryDecl e) (entryDoc e) (Just e) []
-      | e <- ifaceEntries iface
-      , entryRow e
-      ]
+    entryRowOf key e = Row key (entryKind e) (entryName e) (entryDecl e) (entryDoc e) (Just e) []
 
-    programRows ps = do
-      results <- forM ps $ \(name, r) -> case r of
-        Left e -> do
-          hPutStrLn stderr $ "error: cannot read the manifest of program " <> T.unpack name <> ": " <> e
-          return ([], False)
-        Right pm ->
-          return
-            ( Row name "program" name ("program " <> name) [] Nothing []
-                : [ Row name "command" (invocationOf c) (commandDecl c) (pcDesc c) Nothing [("group", JSON.toJSON (pcGroup c))]
-                  | c <- helpOrder pm
-                  ]
-            , True
-            )
-      return (concatMap fst results, all snd results)
+    programRows cx p@(name, _) = do
+      r <- manifest cx p
+      return $ case r of
+        Nothing -> []
+        Just pm -> Row name "program" name ("program " <> name) (pmDesc pm) Nothing [] : map (commandRow name) (helpOrder pm)
+
+    commandRow name c = Row name "command" (invocationOf c) (commandDecl c) (pcDesc c) Nothing [("group", JSON.toJSON (pcGroup c))]
 
     commandDecl c = pcName c <> " :: " <> T.intercalate " -> " (pcArgTypes c <> [pcReturnType c])
 
+    -- LIST-20: pages and details, in the order of the arguments
+    views cx sels = do
+      let prefixed = or [g | Pages g _ _ <- sels] || sum [length ms + length ps | Pages _ ms ps <- sels] > 1
+      outs <- concat <$> mapM (selectionOuts cx prefixed) sels
+      if listJson args
+        then writeJson cx [r | o <- outs, let r = outRow o]
+        else do
+          impls <- if any isTermDetail outs then allImplementations cx else return []
+          mapM_ (TIO.putStr . outText impls) (zip [0 :: Int ..] outs)
+
+    outRow (OutLine _ r) = r
+    outRow (OutDetail r) = r
+
+    isTermDetail (OutDetail r) = isTermLike r
+    isTermDetail _ = False
+
+    outText _ (_, OutLine l _) = l <> "\n"
+    outText impls (k, OutDetail r) = detailText impls (k, r)
+
+    selectionOuts cx prefixed sel = case sel of
+      Pages _ ms ps -> (<>) <$> (concat <$> mapM (modulePage cx prefixed) ms) <*> (concat <$> mapM (programPage cx prefixed) ps)
+      Named w Nothing n -> do
+        rows <- fmap concat . forM (cxModules cx) $ \m -> do
+          r <- getIface cx m
+          return
+            [ entryRowOf (mmName m) e
+            | Just i <- [r]
+            , e <- ifaceEntries i
+            , entryRow e
+            , entryName e == n
+            , entryOrigin e == "declared"
+            , entryKind e `notElem` ["source", "native"]
+            ]
+        found cx w (nubOn declKey rows)
+      Named w (Just (ms, ps)) n -> do
+        mrows <- fmap concat . forM ms $ \m -> do
+          r <- getIface cx m
+          return [entryRowOf (mmName m) e | Just i <- [r], e <- ifaceEntries i, entryRow e, entryName e == n]
+        prows <- concat <$> mapM (programRows cx) ps
+        found cx w (mrows <> [r | r <- prows, rowKind r == "command", rowName r == n])
+
+    declKey r = (rowKind r, rowName r, entryFile <$> rowEntry r, entryLine <$> rowEntry r)
+
+    found cx w [] = complain cx ("no installed entry is named by '" <> T.unpack w <> "'") >> return []
+    found _ _ rows = return (map OutDetail rows)
+
+    -- LIST-22
+    modulePage cx prefixed m = do
+      r <- getIface cx m
+      let es = [e | Just i <- [r], e <- ifaceEntries i, entryRow e, keep e, isJust (entryPage e)]
+          (insts, others) = partition ((== "instance") . entryKind) es
+          pre = if prefixed then mmName m <> ": " else ""
+      return
+        ( nubOn (\(OutLine l _) -> l)
+            [OutLine (pre <> sanitize p <> descOf (entryDoc e)) (entryRowOf (mmName m) e) | e <- others <> insts, Just p <- [entryPage e]]
+        )
+
+    -- LIST-23
+    programPage cx prefixed p@(name, _) = do
+      r <- manifest cx p
+      let pre = if prefixed then name <> ": " else ""
+      return [OutLine (pre <> sanitize (commandDecl c) <> descOf (pcDesc c)) (commandRow name c) | Just pm <- [r], c <- helpOrder pm]
+
+    writeJson cx rows = do
+      impls <- if any isTermLike rows then allImplementations cx else return []
+      BL.putStr (JSON.encode (map (rowJson impls) rows))
+      putStrLn ""
+
+    isTermLike r = rowKind r `elem` ["term", "method"]
+
     -- every implementation an installed module's package gives, with the
-    -- module that lists it, and whether every module could be read; a
-    -- module in `reported` has had its error written already
-    allImplementations reported = do
-      (records, _) <- readModuleManifests (Config.fdbDir config)
-      results <- forM (sortOn mmName records) $ \m -> do
-        r <- interfaceOfModule m
-        case r of
-          Right iface -> return ([(mmName m, e) | e <- ifaceEntries iface, entryKind e `elem` ["source", "definition"]], True)
-          Left err -> do
-            unless (mmName m `elem` reported) $
-              hPutStrLn stderr $ "error: cannot read module " <> T.unpack (mmName m) <> ", so its implementations are not shown: " <> err
-            return ([], False)
-      return (concatMap fst results, all snd results)
+    -- module that lists it
+    allImplementations cx = do
+      results <- forM (cxModules cx) $ \m -> do
+        r <- getIface cx m
+        return [(mmName m, e) | Just i <- [r], e <- ifaceEntries i, entryKind e `elem` ["source", "definition"]]
+      return (concat results)
 
     implementationsOf impls e = case entryTarget e of
       Nothing -> []
@@ -341,6 +506,8 @@ cmdList args config = do
       , "file" .= entryFile e
       , "line" .= entryLine e
       , "code" .= entryCode e
+      , "origin" .= entryOrigin e
+      , "page" .= entryPage e
       ]
         <> catMaybes
           [ ("lang" .=) <$> entryLang e
@@ -362,22 +529,6 @@ cmdList args config = do
         , "line" .= entryLine i
         , "code" .= entryCode i
         ]
-
-    detail ok0 ms ps term = do
-      (mrows, mok) <- moduleRows ms
-      (prows, pok) <- programRows ps
-      let found = [r | r <- mrows <> prows, rowName r == term, rowKind r /= "module"]
-      if null found
-        then do
-          hPutStrLn stderr $
-            "error: " <> T.unpack (T.intercalate " or " (map mmName ms <> map fst ps)) <> " has no entry named '" <> T.unpack term <> "'"
-          return False
-        else do
-          (impls, iok) <- if any isTermLike found then allImplementations (map mmName ms) else return ([], True)
-          if listJson args
-            then BL.putStr (JSON.encode (map (rowJson impls) found)) >> putStrLn ""
-            else mapM_ (TIO.putStr . detailText impls) (zip [0 :: Int ..] found)
-          return (ok0 && mok && pok && iok)
 
     detailText impls (k, r) =
       T.unlines $
@@ -461,6 +612,40 @@ cmdList args config = do
     named key iface = iface {ifaceEntries = [e {entryModule = rename (entryModule e)} | e <- ifaceEntries iface]}
       where
         rename n = if n == ifaceRoot iface then key else n
+
+-- | Whether a glob (@*@, @?@, @[...]@) matches the whole of a name.
+globMatch :: String -> String -> Bool
+globMatch [] s = null s
+globMatch ('*' : p) s = any (globMatch p) (tails s)
+globMatch ('?' : p) (_ : s) = globMatch p s
+globMatch ('[' : p) (c : s) = case bracket p of
+  Just (ok, rest) -> ok c && globMatch rest s
+  Nothing -> c == '[' && globMatch p s
+globMatch (x : p) (c : s) = x == c && globMatch p s
+globMatch _ [] = False
+
+-- | A bracket expression after its @[@: what it matches, and the rest of
+-- the glob after its @]@.
+bracket :: String -> Maybe (Char -> Bool, String)
+bracket p0 = go [] body0
+  where
+    (negated, body0) = case p0 of
+      ('!' : r) -> (True, r)
+      ('^' : r) -> (True, r)
+      _ -> (False, p0)
+    go acc (']' : r) | not (null acc) = Just (\c -> negated /= any ($ c) acc, r)
+    go acc (a : '-' : b : r) | b /= ']' = go ((\c -> a <= c && c <= b) : acc) r
+    go acc (a : r) = go ((== a) : acc) r
+    go _ [] = Nothing
+
+isGlob :: T.Text -> Bool
+isGlob = T.any (`elem` ("*?[" :: String))
+
+-- | Rows of fields, each column but the last padded to its widest field.
+align :: [[T.Text]] -> [T.Text]
+align rows = [T.intercalate " " (zipWithSame (\w t -> T.justifyLeft w ' ' t) widths (init r) <> [last r]) | r <- rows, not (null r)]
+  where
+    widths = map (maximum . map T.length) (transpose [init r | r <- rows, not (null r)])
 
 compilerStamp :: IO T.Text
 compilerStamp = do

@@ -1,7 +1,8 @@
 --' A small package for listing
-module main (total, Shape, Circle, Pair, Size, outer, bump, simple, signed, Tally, (<.>), Dark)
+module main (total, Shape, Circle, Pair, Size, outer, bump, simple, signed, Tally, (<.>), Dark, borrowed, shared)
 
 import .sub (inner as outer, plain as simple, signed, Tally, (<.>), Dark)
+import list-dep (borrowed, shared)
 
 infixl 6 (<+>)
 
@@ -11,11 +12,13 @@ effect IO
 class Size a where
   size :: a -> Int
   (<+>) :: a -> a -> a
+  pairSize :: Size b => a -> b -> Int
 
 --' Sizes of integers
 instance Size Int where
   size x = x
   (<+>) x y = x
+  pairSize x y = 0
 
 data Shape = Circle Real | Square Real
 
@@ -23,7 +26,7 @@ record Pair a where
   first :: a
   second :: ?Int
 
-source Py from "f.py" ("bump_it" as bump, "dot" as (<.>))
+source Py from "f.py" ("bump_it" as bump, "dot" as (<.>), "share" as shared)
 
 bump :: Int -> <IO> Int
 

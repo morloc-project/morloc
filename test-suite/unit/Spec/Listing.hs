@@ -46,6 +46,9 @@ entryWhere name rel (kind, n) check =
 declIs :: T.Text -> Interface -> Entry -> Assertion
 declIs d _ e = entryDecl e @?= d
 
+pageIs :: Maybe T.Text -> Interface -> Entry -> Assertion
+pageIs d _ e = entryPage e @?= d
+
 docIs :: [T.Text] -> Interface -> Entry -> Assertion
 docIs d _ e = entryDoc e @?= d
 
@@ -62,6 +65,7 @@ listingTests =
         , ("class", "Size", "class Size a")
         , ("method", "size", "class Size a: size :: a -> Int")
         , ("method", "<+>", "class Size a: (<+>) :: a -> a -> a")
+        , ("method", "pairSize", "class Size a: pairSize :: Size b => a -> b -> Int")
         , ("instance", "Size", "instance Size Int")
         , ("type", "Shape", "data Shape = Circle Real | Square Real")
         , ("constructor", "Circle", "data Shape: Circle :: Real -> Shape")
@@ -69,6 +73,7 @@ listingTests =
         , ("type", "Pair", "record Pair a {first :: a, second :: ?Int}")
         , ("source", "bump", "source py from \"f.py\" (\"bump_it\" as bump)")
         , ("source", "<.>", "source py from \"f.py\" (\"dot\" as (<.>))")
+        , ("source", "shared", "source py from \"f.py\" (\"share\" as shared)")
         , ("term", "bump", "bump :: Int -> <IO> Int")
         , ("term", "total", "total :: Size a => [a] -> Int")
         , ("term", "outer", "outer :: Int")
@@ -81,6 +86,8 @@ listingTests =
         , ("instance", "Tally", "instance Tally Shade")
         , ("constructor", "Dark", "data Shade: Dark :: Shade")
         , ("term", "<.>", "(<.>) :: Int -> Int -> Int")
+        , ("term", "borrowed", "borrowed :: Int")
+        , ("term", "shared", "shared :: Int -> Int")
         ]
     , entryWhere "spec-list-4-1" pkg ("term", "total") (declIs "total :: Size a => [a] -> Int")
     , entryWhere "spec-list-6-1" pkg ("method", "<+>") (declIs "class Size a: (<+>) :: a -> a -> a")
@@ -114,6 +121,33 @@ listingTests =
         entryCode e @?= ["--' Weigh one", "weigh", "  :: a -> Real"]
         assertBool ("line " <> show (entryLine e)) (entryLine e /= Nothing && entryLine e > Just 10)
     , entryWhere "spec-list-11-3" pkg ("constructor", "Dark") (declIs "data Shade: Dark :: Shade")
+    , entryWhere "spec-list-15-5" pkg ("class", "Size") $ \_ e ->
+        entryCode e @?= ["--' Measures of size", "class Size a where", "  size :: a -> Int", "  (<+>) :: a -> a -> a", "  pairSize :: Size b => a -> b -> Int"]
+    , entryWhere "spec-list-15-6" pkg ("instance", "Size") $ \_ e ->
+        entryCode e @?= ["--' Sizes of integers", "instance Size Int where", "  size x = x", "  (<+>) x y = x", "  pairSize x y = 0"]
+    , entryWhere "spec-list-25-1" pkg ("method", "size") (pageIs (Just "size :: Size a => a -> Int"))
+    , entryWhere "spec-list-25-2" pkg ("method", "pairSize") (pageIs (Just "pairSize :: (Size a, Size b) => a -> b -> Int"))
+    , testCase "spec-list-22-2" $ do
+        i <- fixtureInterface pkg
+        let page k n = [entryPage e | e <- ifaceEntries i, entryRow e, entryKind e == k, entryName e == n]
+        page "term" "total" @?= [Just "total :: Size a => [a] -> Int"]
+        page "class" "Size" @?= [Just "class Size a"]
+        page "type" "Pair" @?= [Just "record Pair a {first :: a, second :: ?Int}"]
+        page "instance" "Size" @?= [Just "instance Size Int"]
+        page "constructor" "Circle" @?= [Nothing]
+        page "fixity" "<+>" @?= [Nothing]
+        page "source" "bump" @?= [Nothing]
+        page "effect" "IO" @?= [Nothing]
+    , testCase "spec-list-26-2" $ do
+        i <- fixtureInterface pkg
+        let origin k n = [entryOrigin e | e <- ifaceEntries i, entryRow e, entryKind e == k, entryName e == n]
+        origin "term" "total" @?= ["declared"]
+        origin "instance" "Size" @?= ["declared"]
+        origin "source" "bump" @?= ["declared"]
+        origin "term" "outer" @?= ["declared"]
+        origin "method" "tally" @?= ["declared"]
+        origin "term" "borrowed" @?= ["imported"]
+        origin "term" "shared" @?= ["implemented"]
     , entryWhere "spec-list-18-1" pkg ("source", "bump") $ \_ e -> do
         entryForeign e @?= Just "bump_it"
         assertBool "path is absolute and names f.py" (maybe False (\p -> take 1 p == "/" && "list/f.py" `T.isSuffixOf` T.pack p) (entryPath e))

@@ -1,0 +1,30 @@
+--- list golden/shapes-py ---
+measure :: Measure a => a -> Real
+area :: Shape -> Real
+instance Measure Shape
+--- list -r golden/shapes-py ---
+data Shape = Circle Real | Square Real
+class Measure a
+measure :: Measure a => a -> Real
+area :: Shape -> Real
+scale :: Real -> Shape -> Shape
+instance Measure Shape
+--- list -a golden/shapes-py ---
+module	golden/shapes-py
+source	area
+instance	Measure
+source	measure
+method	measure
+term	area
+--- list -a -r golden/shapes-py ---
+module	golden/shapes-py
+source	area
+instance	Measure
+source	measure
+type	Shape
+constructor	Circle
+constructor	Square
+class	Measure
+method	measure
+term	area
+term	scale

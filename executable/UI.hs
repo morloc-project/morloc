@@ -512,7 +512,9 @@ data ListCommand = ListCommand
   { listNames :: [String]
   , listConfig :: String
   , listVanilla :: Bool
-  , listVerbose :: Int
+  , listAll :: Bool
+  , listReexports :: Bool
+  , listDesc :: Bool
   , listJson :: Bool
   }
 
@@ -522,30 +524,36 @@ makeListParser =
     <$> optListNames
     <*> optConfig
     <*> optVanilla
-    <*> optListVerbose
-    <*> switch (long "json" <> help "Write the selected entries as JSON, with everything known of each")
+    <*> switch (short 'a' <> long "all" <> help "Write every entry as one tab-separated row: MODULE, KIND, NAME, DECLARATION")
+    <*> switch (short 'r' <> long "reexports" <> help "Add the entries a module re-exports from other packages")
+    <*> switch (short 'd' <> long "desc" <> help "Add the first line of each entry's docstring")
+    <*> switch (long "json" <> help "Write the output as JSON, with everything known of each entry")
 
 listSubcommand :: Mod CommandFields CliCommand
 listSubcommand =
-  command "list" (info (CmdList <$> makeListParser) (progDesc "List what installed modules and programs offer, one entry per line" <> footerDoc (Just listFooter)))
+  command "list" (info (CmdList <$> makeListParser) (progDesc "List installed modules and programs, and what each provides" <> footerDoc (Just listFooter)))
 
 listFooter :: Doc
 listFooter =
   vcat . map pretty $
-    [ "Each line is MODULE, KIND, NAME and DECLARATION, separated by tabs; -v adds"
-    , "the first line of the entry's docstring. A module's lines are what a module"
-    , "importing it sees. KIND is one of module, term, class, method, instance,"
-    , "fixity, type, constructor, effect, source, native, program or command."
+    [ "With no argument, one line per installed module and program: NAME, KIND,"
+    , "VERSION, LIBRARY, HASH, explicit or auto, and install TIME (- when unknown)."
+    , "A module's page is one morloc declaration per line, of what its own package"
+    , "declares or implements. With -a, each entry is a row of tab-separated fields:"
+    , "MODULE, KIND, NAME, DECLARATION; KIND is one of module, term, class, method,"
+    , "instance, fixity, type, constructor, effect, source, native, program, command."
     , ""
     , "Examples:"
-    , "  morloc list root                          everything root offers"
-    , "  morloc list | awk -F'\\t' '$3 == \"fold\"'  every module offering fold"
-    , "  morloc list | awk -F'\\t' '$2 == \"instance\" && $4 ~ / Int$/'"
-    , "                                            the instances of Int"
-    , "  morloc list | awk -F'\\t' '$2 == \"source\"' | cut -f1,3"
+    , "  morloc list                               what is installed"
+    , "  morloc list root | grep fold              the signature of fold"
+    , "  morloc list 'root-*'                      what each root implementation provides"
+    , "  morloc list root:fold                     all of fold: docs, code, implementations"
+    , "  morloc list :fold                         fold, wherever it is declared"
+    , "  morloc list -a | awk -F'\\t' '$2 == \"instance\" && $4 ~ / Int$/'"
+    , "                                            every instance for Int"
+    , "  morloc list -a | awk -F'\\t' '$2 == \"source\"' | cut -f1,3"
     , "                                            which modules implement what"
-    , "  morloc list root sort                     all of sort: docs, code, implementations"
-    ] ++ ([] :: [String])
+    ]
 
 data UninstallCommand = UninstallCommand
   { uninstallNames :: [String]
@@ -916,13 +924,12 @@ optType =
 
 optListNames :: Parser [String]
 optListNames =
-  (\n t -> maybe [] (\x -> x : maybe [] pure t) n)
-    <$> optional (strArgument (metavar "NAME" <> help "Only the installed module or program named NAME"))
-    <*> optional (strArgument (metavar "TERM" <> help "Everything known of the entry of NAME named TERM"))
-
-optListVerbose :: Parser Int
-optListVerbose =
-  length <$> many (flag' () (short 'v' <> long "verbose" <> help "Add a fifth field: the first line of the entry's docstring"))
+  many
+    ( strArgument
+        ( metavar "MODULE|MODULE:NAME|:NAME..."
+            <> help "A module or program (a quoted glob selects several), or the entry NAME of one; :NAME looks in every module"
+        )
+    )
 
 optUninstallNamesOrNone :: Parser [String]
 optUninstallNamesOrNone =

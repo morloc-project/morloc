@@ -61,6 +61,11 @@ data Entry = Entry
   , entryForeign :: Maybe T.Text
   , entryRow :: Bool
   -- ^ False for an implementation written in morloc, which has no row
+  , entryOrigin :: T.Text
+  -- ^ "declared" in the module's own package, "implemented" by it without
+  -- being declared there, or "imported" (LIST-26)
+  , entryPage :: Maybe T.Text
+  -- ^ the line a module page shows for it, if any (LIST-22)
   }
   deriving (Show, Eq)
 
@@ -91,6 +96,8 @@ instance JSON.ToJSON Entry where
       , "path" .= entryPath e
       , "foreign" .= entryForeign e
       , "row" .= entryRow e
+      , "origin" .= entryOrigin e
+      , "page" .= entryPage e
       ]
 
 instance JSON.FromJSON Entry where
@@ -109,6 +116,8 @@ instance JSON.FromJSON Entry where
       <*> o .:? "path"
       <*> o .:? "foreign"
       <*> o .: "row"
+      <*> o .: "origin"
+      <*> o .:? "page"
 
 instance JSON.ToJSON Interface where
   toJSON i = JSON.object ["doc" .= ifaceDoc i, "entries" .= ifaceEntries i, "files" .= ifaceFiles i, "root" .= ifaceRoot i]
@@ -172,7 +181,7 @@ interfaceOf st texts canon mainPath dag = case DAG.roots dag of
   (root : _) ->
     Interface
       { ifaceDoc = stateModuleDoc st
-      , ifaceEntries = dedupe (concatMap (moduleEntries root) (ownFirst (order root)))
+      , ifaceEntries = withOrigins (dedupe (concatMap (moduleEntries root) (ownFirst (order root))))
       , ifaceFiles = Set.toList (Set.fromList [p | loc <- Map.elems (stateSourceMap st), Just p <- [srcLocPath loc]])
       , ifaceRoot = unMVar root
       }
@@ -249,6 +258,17 @@ interfaceOf st texts canon mainPath dag = case DAG.roots dag of
       ls <- Map.lookup p texts
       let above = reverse (takeWhile isDocLine (reverse (take (srcLocLine loc - 1) ls)))
       return (above <> take (srcLocEndLine loc - srcLocLine loc + 1) (drop (srcLocLine loc - 1) ls))
+
+    -- the source text of a class or instance: its head, and the lines below
+    -- it indented further, which hold its methods
+    blockCode i = fromMaybe [] $ do
+      loc <- locOf i
+      p <- srcLocPath loc
+      ls <- Map.lookup p texts
+      l <- listToMaybe (drop (srcLocLine loc - 1) ls)
+      let leading = T.length . T.takeWhile (== ' ')
+          body = takeWhile (\t -> T.null (T.strip t) || leading t > leading l) (drop (srcLocEndLine loc) ls)
+      return (codeOf i <> reverse (dropWhile (T.null . T.strip) (reverse body)))
 
     exported :: Set.Set Symbol
     exported = case DAG.roots dag of
@@ -407,6 +427,8 @@ interfaceOf st texts canon mainPath dag = case DAG.roots dag of
         , entryPath = Nothing
         , entryForeign = Nothing
         , entryRow = True
+        , entryOrigin = if inPackage m then "declared" else "imported"
+        , entryPage = if kind `elem` ["term", "class", "type", "instance"] then Just decl else Nothing
         }
 
     declEntries :: MVar -> ExprI -> [Entry]
@@ -450,12 +472,13 @@ interfaceOf st texts canon mainPath dag = case DAG.roots dag of
     declDocs i = Map.findWithDefault [] i (stateDeclDocs st)
 
     classEntries m i c (Typeclass cs _ vs sigs) =
-      (base m i "class" c (oneLine (classHead cs c vs))) {entryDoc = declDocs i}
+      (base m i "class" c (oneLine (classHead cs c vs))) {entryDoc = declDocs i, entryCode = blockCode i}
         : [ (base m i "method" n (oneLine (classHead cs c vs <> ":" <+> opName n <+> "::" <+> signatureDoc et)))
               { entryDoc = argDocLines (edocs et)
               , entryLine = maybe (srcLocLine <$> locOf i) (Just . fst) (methodSite i n)
               , entryCode = maybe [] snd (methodSite i n)
               , entryTarget = (\f -> (f, n)) <$> fileOfIndex i
+              , entryPage = Just (oneLine (opName n <+> "::" <+> methodSignature c vs et))
               }
           | Signature (EV n) _ et <- sigs
           , visible n
@@ -463,7 +486,7 @@ interfaceOf st texts canon mainPath dag = case DAG.roots dag of
 
     instanceEntries m x@(ExprI i (IstE _ (ClassName c0) cs ts0 body))
       | inPackage m || isJust (rootClass m c0) || not (null renamed) =
-          (base m i "instance" c (instanceHead c cs ts)) {entryDoc = declDocs i}
+          (base m i "instance" c (instanceHead c cs ts)) {entryDoc = declDocs i, entryCode = blockCode i}
             : (if inPackage m then concatMap (instanceImpl m x) body else [])
       | otherwise = []
       where
@@ -527,6 +550,32 @@ interfaceOf st texts canon mainPath dag = case DAG.roots dag of
     relPath m p = case fileOf m of
       Just f -> T.pack (makeRelative (takeDirectory f) p)
       Nothing -> T.pack p
+
+-- | A term or method the package implements but another package declares
+-- is the package's own as "implemented" (LIST-26).
+withOrigins :: [Entry] -> [Entry]
+withOrigins es = map mark es
+  where
+    implemented =
+      Set.fromList
+        [ t
+        | e <- es
+        , entryOrigin e == "declared"
+        , entryKind e `elem` ["source", "definition"]
+        , Just t <- [entryTarget e]
+        ]
+    mark e
+      | entryOrigin e == "imported"
+      , entryKind e `elem` ["term", "method"]
+      , maybe False (`Set.member` implemented) (entryTarget e) =
+          e {entryOrigin = "implemented"}
+      | otherwise = e
+
+-- | A method as a term's signature: its class over the class variables is
+-- its first constraint (LIST-25).
+methodSignature :: T.Text -> [TVar] -> EType -> MDoc
+methodSignature c vs et =
+  prettySignature (Constraint (ClassName c) (map VarU vs) : Set.toList (econs et)) (enatLabels et) (etype et)
 
 definedName :: Expr -> Maybe EVar
 definedName (AssE v _ _) = Just v
