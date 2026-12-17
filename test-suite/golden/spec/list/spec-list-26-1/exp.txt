@@ -1,14 +1,12 @@
 --- list golden/shapes-py ---
 measure :: Measure a => a -> Real
 area :: Shape -> Real
-instance Measure Shape
 --- list -r golden/shapes-py ---
 data Shape = Circle Real | Square Real
-class Measure a
 measure :: Measure a => a -> Real
 area :: Shape -> Real
 scale :: Real -> Shape -> Shape
-instance Measure Shape
+record Box
 --- list -a golden/shapes-py ---
 module	golden/shapes-py
 source	area
@@ -28,3 +26,4 @@ class	Measure
 method	measure
 term	area
 term	scale
+type	Box

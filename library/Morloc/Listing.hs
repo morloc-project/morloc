@@ -66,6 +66,9 @@ data Entry = Entry
   -- being declared there, or "imported" (LIST-26)
   , entryPage :: Maybe T.Text
   -- ^ the line a module page shows for it, if any (LIST-22)
+  , entryParts :: [(T.Text, T.Text, T.Text)]
+  -- ^ a record's fields or a data type's constructors: name, type or
+  -- fields, and the first line of its docstring (LIST-15)
   }
   deriving (Show, Eq)
 
@@ -98,6 +101,7 @@ instance JSON.ToJSON Entry where
       , "row" .= entryRow e
       , "origin" .= entryOrigin e
       , "page" .= entryPage e
+      , "parts" .= entryParts e
       ]
 
 instance JSON.FromJSON Entry where
@@ -118,6 +122,7 @@ instance JSON.FromJSON Entry where
       <*> o .: "row"
       <*> o .: "origin"
       <*> o .:? "page"
+      <*> o .:? "parts" JSON..!= []
 
 instance JSON.ToJSON Interface where
   toJSON i = JSON.object ["doc" .= ifaceDoc i, "entries" .= ifaceEntries i, "files" .= ifaceFiles i, "root" .= ifaceRoot i]
@@ -428,7 +433,8 @@ interfaceOf st texts canon mainPath dag = case DAG.roots dag of
         , entryForeign = Nothing
         , entryRow = True
         , entryOrigin = if inPackage m then "declared" else "imported"
-        , entryPage = if kind `elem` ["term", "class", "type", "instance"] then Just decl else Nothing
+        , entryPage = if kind `elem` ["term", "type"] then Just decl else Nothing
+        , entryParts = []
         }
 
     declEntries :: MVar -> ExprI -> [Entry]
@@ -456,7 +462,12 @@ interfaceOf st texts canon mainPath dag = case DAG.roots dag of
           }
 
     typeEntries m i t d@(ExprTypeE _ _ ps body doc kind) =
-      (base m i "type" t (typeDecl t d)) {entryDoc = argDocLines doc}
+      (base m i "type" t (typeDecl t d))
+        { entryDoc = argDocLines doc
+        , entryCode = blockCode i
+        , entryPage = Just (typePage t d)
+        , entryParts = typeParts d
+        }
         : [ (base m i "constructor" c (ctorDecl t ps (c, part))) {entryDoc = ctorDocLines doc c}
           | kind == TypedefEnum
           , (c, part) <- ctorParts body
@@ -660,6 +671,37 @@ argDocLines d = case d of
 ctorDocLines :: ArgDoc -> T.Text -> [T.Text]
 ctorDocLines (ArgDocData _ cs) c = maybe [] docLines (lookup c cs)
 ctorDocLines _ _ = []
+
+-- | A type as a page writes it: a record, object or table by its head
+-- alone, any other type in full (LIST-27).
+typePage :: T.Text -> ExprTypeE -> T.Text
+typePage name d@(ExprTypeE _ _ ps t _ _) = case t of
+  NamU nk _ _ _ -> oneLine (hsep (namKeyword nk : pretty name : map param ps))
+  _ -> typeDecl name d
+  where
+    namKeyword nk = case nk of
+      NamRecord -> "record"
+      NamObject -> "object"
+      NamTable -> "table"
+
+-- | A record's fields, or a data type's constructors, with the first line
+-- of each one's docstring (LIST-15).
+typeParts :: ExprTypeE -> [(T.Text, T.Text, T.Text)]
+typeParts (ExprTypeE _ _ _ t doc kind) = case (t, kind) of
+  (NamU _ _ _ fields, _) -> map field fields
+  (_, TypedefEnum) -> [(n, partFields p, firstProse (ctorDocLines doc n)) | (n, p) <- ctorParts t]
+  _ -> []
+  where
+    fieldDocs = case doc of
+      ArgDocRec _ ds -> ds
+      _ -> []
+    field (k, ft)
+      | unKey k == "..", Just (inc, hidden) <- decodeFieldInclusion ft = (oneLine (".." <> atom inc <> hidingDoc hidden), "", "")
+      | otherwise = (unKey k, oneLine (prettyTypeU ft), maybe "" (firstProse . docLines) (lookup k fieldDocs))
+    partFields p = case p of
+      PartCtor _ args -> oneLine (hsep (map atom args))
+      PartSymbol _ b -> T.pack (show (toEnum (fromIntegral b) :: Char))
+      PartInclude {} -> ""
 
 -- | A type declaration on one line (LIST-8, LIST-9).
 typeDecl :: T.Text -> ExprTypeE -> T.Text

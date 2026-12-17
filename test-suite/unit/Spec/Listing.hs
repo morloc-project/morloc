@@ -131,13 +131,18 @@ listingTests =
         i <- fixtureInterface pkg
         let page k n = [entryPage e | e <- ifaceEntries i, entryRow e, entryKind e == k, entryName e == n]
         page "term" "total" @?= [Just "total :: Size a => [a] -> Int"]
-        page "class" "Size" @?= [Just "class Size a"]
-        page "type" "Pair" @?= [Just "record Pair a {first :: a, second :: ?Int}"]
-        page "instance" "Size" @?= [Just "instance Size Int"]
+        page "class" "Size" @?= [Nothing]
+        page "instance" "Size" @?= [Nothing]
         page "constructor" "Circle" @?= [Nothing]
         page "fixity" "<+>" @?= [Nothing]
         page "source" "bump" @?= [Nothing]
         page "effect" "IO" @?= [Nothing]
+    , entryWhere "spec-list-27-1" pkg ("type", "Pair") (pageIs (Just "record Pair a"))
+    , entryWhere "spec-list-27-2" pkg ("type", "Shape") (pageIs (Just "data Shape = Circle Real | Square Real"))
+    , entryWhere "spec-list-15-7" pkg ("type", "Pair") $ \_ e ->
+        entryParts e @?= [("first", "a", "The first part"), ("second", "?Int", "")]
+    , entryWhere "spec-list-15-8" pkg ("type", "Shape") $ \_ e ->
+        entryParts e @?= [("Circle", "Real", ""), ("Square", "Real", "")]
     , testCase "spec-list-26-2" $ do
         i <- fixtureInterface pkg
         let origin k n = [entryOrigin e | e <- ifaceEntries i, entryRow e, entryKind e == k, entryName e == n]

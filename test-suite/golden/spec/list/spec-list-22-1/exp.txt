@@ -1,21 +1,20 @@
 --- list golden/shapes ---
 data Shape = Circle Real | Square Real
-class Measure a
 measure :: Measure a => a -> Real
 area :: Shape -> Real
 scale :: Real -> Shape -> Shape
+record Box
 --- list -d golden/shapes ---
 data Shape = Circle Real | Square Real -- A plane shape
-class Measure a -- Things that can be measured
 measure :: Measure a => a -> Real
 area :: Shape -> Real -- The area of a shape
 scale :: Real -> Shape -> Shape -- Grow a shape
+record Box -- A box of shapes
 --- list golden/shapes golden/shapes-py ---
 golden/shapes: data Shape = Circle Real | Square Real
-golden/shapes: class Measure a
 golden/shapes: measure :: Measure a => a -> Real
 golden/shapes: area :: Shape -> Real
 golden/shapes: scale :: Real -> Shape -> Shape
+golden/shapes: record Box
 golden/shapes-py: measure :: Measure a => a -> Real
 golden/shapes-py: area :: Shape -> Real
-golden/shapes-py: instance Measure Shape

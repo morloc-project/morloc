@@ -23,7 +23,7 @@ module List
   ) where
 
 import Control.Exception (SomeException, evaluate, try)
-import Control.Monad (forM, forM_, unless, when)
+import Control.Monad (forM, forM_, when)
 import Data.Aeson ((.=))
 import qualified Data.Aeson as JSON
 import qualified Data.Aeson.Key as JK
@@ -239,8 +239,9 @@ data Selection
   -- ^ the argument, what its module part selects (Nothing: the modules
   -- that declare the name), and the name (LIST-24)
 
--- | A line of a page, or an entry shown in detail.
-data Out = OutLine T.Text Row | OutDetail Row
+-- | A line of a page, an entry shown in detail, or the instances among the
+-- entries a name selects, one line each (LIST-15).
+data Out = OutLine T.Text Row | OutDetail Row | OutInstances [Row]
 
 data Ctx = Ctx
   { cxModules :: [ModuleManifest]
@@ -412,19 +413,25 @@ cmdList args config = do
       let prefixed = or [g | Pages g _ _ <- sels] || sum [length ms + length ps | Pages _ ms ps <- sels] > 1
       outs <- concat <$> mapM (selectionOuts cx prefixed) sels
       if listJson args
-        then writeJson cx [r | o <- outs, let r = outRow o]
+        then writeJson cx (concatMap outRows outs)
         else do
           impls <- if any isTermDetail outs then allImplementations cx else return []
           mapM_ (TIO.putStr . outText impls) (zip [0 :: Int ..] outs)
 
-    outRow (OutLine _ r) = r
-    outRow (OutDetail r) = r
+    outRows (OutLine _ r) = [r]
+    outRows (OutDetail r) = [r]
+    outRows (OutInstances rs) = rs
 
     isTermDetail (OutDetail r) = isTermLike r
     isTermDetail _ = False
 
     outText _ (_, OutLine l _) = l <> "\n"
     outText impls (k, OutDetail r) = detailText impls (k, r)
+    outText _ (k, OutInstances rs) =
+      T.unlines $
+        ["" | k > 0]
+          <> ["  instances"]
+          <> ["    " <> rowDecl r <> "  " <> rowModule r <> maybe "" (\e -> "  " <> location e) (rowEntry r) | r <- rs]
 
     selectionOuts cx prefixed sel = case sel of
       Pages _ ms ps -> (<>) <$> (concat <$> mapM (modulePage cx prefixed) ms) <*> (concat <$> mapM (programPage cx prefixed) ps)
@@ -451,17 +458,18 @@ cmdList args config = do
     declKey r = (rowKind r, rowName r, entryFile <$> rowEntry r, entryLine <$> rowEntry r)
 
     found cx w [] = complain cx ("no installed entry is named by '" <> T.unpack w <> "'") >> return []
-    found _ _ rows = return (map OutDetail rows)
+    found _ _ rows =
+      let (insts, others) = partition ((== "instance") . rowKind) rows
+       in return (map OutDetail others <> [OutInstances insts | not (null insts)])
 
     -- LIST-22
     modulePage cx prefixed m = do
       r <- getIface cx m
       let es = [e | Just i <- [r], e <- ifaceEntries i, entryRow e, keep e, isJust (entryPage e)]
-          (insts, others) = partition ((== "instance") . entryKind) es
           pre = if prefixed then mmName m <> ": " else ""
       return
-        ( nubOn (\(OutLine l _) -> l)
-            [OutLine (pre <> sanitize p <> descOf (entryDoc e)) (entryRowOf (mmName m) e) | e <- others <> insts, Just p <- [entryPage e]]
+        ( map (uncurry OutLine) . nubOn fst $
+            [(pre <> sanitize p <> descOf (entryDoc e), entryRowOf (mmName m) e) | e <- es, Just p <- [entryPage e]]
         )
 
     -- LIST-23
@@ -537,6 +545,7 @@ cmdList args config = do
           <> field "kind" (rowKind r)
           <> field "module" (rowModule r)
           <> maybe [] declaredAt (rowEntry r)
+          <> maybe [] partLines (rowEntry r)
           <> (case rowEntry r of
                 Just e | not (null (entryCode e)) -> block (entryCode e)
                 _ -> block (rowDoc r))
@@ -549,6 +558,23 @@ cmdList args config = do
         <> maybe [] (field "lang") (entryLang e)
         <> maybe [] (field "foreign") (entryForeign e)
         <> maybe [] (field "path" . T.pack) (entryPath e)
+
+    partLines e = case entryParts e of
+      [] -> []
+      ps ->
+        ["", "  " <> (if "data " `T.isPrefixOf` entryDecl e then "constructors" else "fields")]
+          <> map (\l -> T.stripEnd ("    " <> l)) (columns [[n, t, d] | (n, t, d) <- ps])
+
+    -- fields separated by two spaces, each column but the last padded,
+    -- and a column empty on every line left out
+    columns rows =
+      let cols = filter (any (not . T.null)) (transpose rows)
+          widths = map (maximum . map T.length) (init' cols)
+          init' xs = if null xs then [] else init xs
+          lines' = transpose cols
+       in [T.intercalate "  " (zipWithSame (\w t -> T.justifyLeft w ' ' t) widths (init' r) <> lastOf r) | r <- lines']
+      where
+        lastOf r = if null r then [] else [last r]
 
     block [] = []
     block ls = "" : map ("  " <>) ls

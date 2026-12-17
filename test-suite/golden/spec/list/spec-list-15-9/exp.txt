@@ -1,0 +1,39 @@
+--- list golden/shapes:Box ---
+record Box {label :: Str, shapes :: [Shape]}
+  kind      type
+  module    golden/shapes
+  declared  golden/shapes  STATE/src/morloc/plane/golden/shapes/main.loc:23
+
+  fields
+    label   Str      Its label
+    shapes  [Shape]
+
+  --' A box of shapes
+  record Box where
+    --' Its label
+    label :: Str
+    shapes :: [Shape]
+--- list golden/shapes:Shape ---
+data Shape = Circle Real | Square Real
+  kind      type
+  module    golden/shapes
+  declared  golden/shapes  STATE/src/morloc/plane/golden/shapes/main.loc:7
+
+  constructors
+    Circle  Real
+    Square  Real
+
+  --' A plane shape
+  data Shape = Circle Real | Square Real
+--- list golden/shapes-py:Measure ---
+class Measure a
+  kind      class
+  module    golden/shapes-py
+  declared  golden/shapes  STATE/src/morloc/plane/golden/shapes/main.loc:10
+
+  --' Things that can be measured
+  class Measure a where
+    measure :: a -> Real
+
+  instances
+    instance Measure Shape  golden/shapes-py  STATE/src/morloc/plane/golden/shapes-py/main.loc:7

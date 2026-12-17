@@ -14,3 +14,4 @@ Measure	Things that can be measured
 measure	
 area	The area of a shape
 scale	Grow a shape
+Box	A box of shapes

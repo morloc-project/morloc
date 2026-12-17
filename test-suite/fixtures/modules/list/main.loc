@@ -23,6 +23,7 @@ instance Size Int where
 data Shape = Circle Real | Square Real
 
 record Pair a where
+  --' The first part
   first :: a
   second :: ?Int
 

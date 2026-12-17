@@ -105,12 +105,12 @@ Intent: ruled 2026-12-17
 Tests: spec-list-22-1, spec-list-22-2
 Code: conforms 2026-12-17
 
-A module's page has one line per entry of the module (LIST-26), each the
-morloc declaration of the entry: a term's signature (LIST-4, LIST-5), a
-method as LIST-25 writes it, a class as LIST-7, a type as LIST-8 and
-LIST-9, an instance as LIST-10. Constructors, fixities, sourced names,
-native mappings and effects have no line. Lines come in declaration order
-(LIST-14), instances last, and a repeated line is written once. With
+A module's page has one line per function and type of the module
+(LIST-26): a term's signature (LIST-4, LIST-5), a method as LIST-25 writes
+it, a type as LIST-27. Classes, instances, constructors, fixities, sourced
+names, native mappings and effects have no line; a class and its
+instances are found by the class's name (LIST-24). Lines come in
+declaration order (LIST-14), and a repeated line is written once. With
 `-d`, a line whose entry has a description ends in ` -- <description>`.
 
 When the command names more than one module or program, or an argument is
@@ -119,6 +119,22 @@ program it belongs to.
 
 Why: 2026-12-17, a page is for recalling a signature: each line reads as
 the code that would declare it, and its first word says what it is.
+Classes and instances are seldom what a reader wants, and an
+implementation module's page was mostly instance lines.
+
+### LIST-27 A type on a page
+Intent: ruled 2026-12-17
+Tests: spec-list-27-1, spec-list-27-2
+Code: conforms 2026-12-17
+
+A `type`, `newtype` or `data` declaration is written in full, as LIST-9
+writes it. A `record`, `object` or `table` is written as its head alone,
+`<record|object|table> <name> [<parameters>]`; its fields are in its
+detail (LIST-15).
+
+Why: 2026-12-17, a record's fields make a page line too wide to read, and
+a rule by kind, not by width, keeps a type's line the same shape as it
+grows.
 
 ### LIST-25 A method on a page is a signature constrained by its class
 Intent: ruled 2026-12-17
@@ -288,7 +304,8 @@ Intent: ruled 2026-12-14
 Tests: spec-list-8-1
 Code: conforms 2026-12-16
 
-The declaration of a `record`, `object` or `table` is
+The declaration of a `record`, `object` or `table` in the table and the
+detail is
 
     <record|object|table> <name> [<parameters>] {<field> :: <type>, ...}
 
@@ -351,7 +368,7 @@ term.
 
 ### LIST-15 The detail of a name
 Intent: ruled 2026-12-17
-Tests: spec-list-15-1, spec-list-15-2, spec-list-15-3, spec-list-15-4, spec-list-15-5, spec-list-15-6
+Tests: spec-list-15-1, spec-list-15-2, spec-list-15-3, spec-list-15-4, spec-list-15-5, spec-list-15-6, spec-list-15-7, spec-list-15-8, spec-list-15-9
 Code: conforms 2026-12-17
 
 For each entry LIST-24 selects, the detail shows: its declaration as the
@@ -361,7 +378,16 @@ above it as written; and, for a term or method, each installed
 implementation: a morloc definition with its file, line and source text,
 or a sourced one with its language, instance head, foreign name and the
 absolute path of its file. Foreign source code is never shown, only its
-path. The detail is for reading; it is not rows.
+path. A `record`, `object` or `table` also shows its fields, and a `data`
+type its constructors, one line each: the field's name and type, or the
+constructor's name and fields, then the first line of its docstring. The
+source text of a class holds its methods. The instances among the selected
+entries are shown after the other entries, one line each: the instance
+head, the module that lists it, and the file and line where it is
+declared. The detail is for reading; it is not rows.
+
+Why: 2026-12-17, a record's fields and a class's instances were moved off
+the page to here; one block per instance buried the class.
 
 ## Output
 
