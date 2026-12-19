@@ -24,6 +24,7 @@ module Morloc.ProgramBuilder.Build
   , discardStagingDir
   , withStagingCleanup
   , swapIn
+  , sweepStaging
   , registrationFile
   , removeFromEnvironment
   , registeredPrograms
@@ -36,11 +37,12 @@ import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BC
 import qualified GHC.Foreign as GF
 import GHC.IO.Encoding (getFileSystemEncoding)
-import Data.List (isInfixOf)
+import Data.List (isInfixOf, isPrefixOf, isSuffixOf)
 import qualified Morloc.Data.GMap as GMap
 import qualified Morloc.Module as Mod
 import qualified Morloc.ProgramBuilder.Install as Install
-import Morloc.ProgramBuilder.Atomic (exchangeDirs, withInheritedFlock)
+import Morloc.ProgramBuilder.Atomic (exchangeDirs, holdLock, lockIsFree, releaseLock, withInheritedFlock)
+import System.Posix.Signals (signalProcess)
 import Control.Monad.Except (catchError, throwError)
 import qualified Data.Map as Map
 import qualified Data.Set as Set
@@ -155,6 +157,9 @@ ensureStagingDir = do
       pid <- liftIO getCurrentPid
       let staging = swapTarget <> ".tmp." <> show pid
       liftIO $ SD.createDirectoryIfMissing True (takeDirectory swapTarget)
+      liftIO $ sweepStaging swapTarget
+      lock <- liftIO $ holdLock (staging <> ".lock")
+      MM.modify' (\s -> s {stateStagingLock = Just lock})
       liftIO $ removeDirIfExists staging
       liftIO $ SD.createDirectoryIfMissing True staging
       liftIO $ MT.writeFile (staging </> buildMarker) ""
@@ -196,7 +201,50 @@ discardStagingDir = do
     Nothing -> return ()
     Just staging -> do
       liftIO $ removeDirIfExists staging
-      MM.modify' (\s -> s {stateStagingDir = Nothing})
+      releaseStaging staging
+
+-- | Forget the staging directory once it is published or removed, and
+-- give up its lock.
+releaseStaging :: Path -> MorlocMonad ()
+releaseStaging staging = do
+  mLock <- MM.gets stateStagingLock
+  liftIO $ mapM_ releaseLock mLock
+  liftIO $ SD.removePathForcibly (staging <> ".lock")
+  MM.modify' (\s -> s {stateStagingDir = Nothing, stateStagingLock = Nothing})
+
+-- | Remove the staging directories beside @swapTarget@ whose builds are
+-- gone: their sibling lock is free, or, for one with no lock, its process
+-- is not running. Only directories carrying the build marker are removed.
+sweepStaging :: FilePath -> IO ()
+sweepStaging swapTarget = do
+  let parent = takeDirectory swapTarget
+      prefix = takeFileName swapTarget <> ".tmp."
+  entries <- SD.listDirectory parent `catchIOError` \_ -> return []
+  forM_ [e | e <- entries, prefix `isPrefixOf` e] $ \e -> do
+    let path = parent </> e
+    (`catchIOError` \_ -> return ()) $
+      if ".lock" `isSuffixOf` e
+        then do
+          let dir = take (length path - length (".lock" :: String)) path
+          orphan <- not <$> SD.doesDirectoryExist dir
+          free <- lockIsFree path
+          when (orphan && free) $ SD.removeFile path
+        else do
+          marked <- SD.doesFileExist (path </> buildMarker)
+          hasLock <- SD.doesFileExist (path <> ".lock")
+          dead <-
+            if hasLock
+              then lockIsFree (path <> ".lock")
+              else case reads (drop (length prefix) e) of
+                [(pid, "")] -> not <$> processRunning pid
+                _ -> return False
+          when (marked && dead) $ do
+            SD.removeDirectoryRecursive path
+            SD.removePathForcibly (path <> ".lock")
+  where
+    processRunning :: Int -> IO Bool
+    processRunning pid = (signalProcess 0 (fromIntegral pid) >> return True) `catchIOError` \e ->
+      return (not (isDoesNotExistError e))
 
 -- | Run an action, discarding the staging directory if it fails.
 withStagingCleanup :: MorlocMonad a -> MorlocMonad a
@@ -252,7 +300,7 @@ buildProgram (manifest, wrappers, pools) = do
       liftIO $ SD.setCurrentDirectory origDir
       when isInstall $ mirrorInstall projectRoot staging
       publish plan staging swapTarget
-      MM.modify' (\s -> s {stateStagingDir = Nothing})
+      releaseStaging staging
     ) `catchError` \e -> do
       liftIO $ SD.setCurrentDirectory origDir
       discardStagingDir
@@ -536,7 +584,11 @@ publish (HookPublish hook lock reason key) staging swapTarget = do
     Right (False, False) -> MM.throwFailed "the environment refused this build (see the output above)."
     Right (False, True) ->
       MM.throwFailed $ "the build of" <+> squotes (pretty key) <+> "is in place, but the environment did not record it (see the output above). Build it again, with --force for an install."
-publish _ staging swapTarget = liftIO (swapIn staging swapTarget)
+publish _ staging swapTarget = do
+  swapped <- liftIO (try (swapIn staging swapTarget))
+  case swapped :: Either IOException () of
+    Right () -> return ()
+    Left e -> MM.throwFailed (pretty (show e))
 
 -- | Mirror an install's package into its staging root, so the swap publishes
 -- the sources with the build.

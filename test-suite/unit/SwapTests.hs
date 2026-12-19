@@ -9,8 +9,8 @@ module SwapTests (swapTests) where
 
 import Control.Exception (SomeException, bracket, try)
 import Foreign.C.Types (CInt (..))
-import Morloc.ProgramBuilder.Atomic (withInheritedFlock)
-import Morloc.ProgramBuilder.Build (swapIn)
+import Morloc.ProgramBuilder.Atomic (holdLock, releaseLock, withInheritedFlock)
+import Morloc.ProgramBuilder.Build (swapIn, sweepStaging)
 import Morloc.ProgramBuilder.Paths (buildMarker)
 import System.Directory
 import System.FilePath ((</>))
@@ -47,6 +47,20 @@ swapTests =
           r <- try (swapIn (dir </> "p-build.tmp.1") (dir </> "p-build")) :: IO (Either SomeException ())
           assertBool "the swap went ahead" (either (const True) (const False) r)
           readFile (dir </> "p-build" </> "which") >>= (@?= "mine")
+    , testCase "a staging tree whose build is gone is swept, a live or foreign one is not" $
+        withScratch "sweep" $ \dir -> do
+          let target = dir </> "p-build"
+          build (target <> ".tmp.1") "dead"
+          writeFile (target <> ".tmp.1.lock") ""
+          build (target <> ".tmp.2") "live"
+          held <- holdLock (target <> ".tmp.2.lock")
+          build (target <> ".tmp.999999999") "legacy"
+          createDirectoryIfMissing True (target <> ".tmp.3")
+          writeFile (target <> ".tmp.4.lock") ""
+          sweepStaging target
+          releaseLock held
+          left <- mapM (doesPathExist . (target <>)) [".tmp.1", ".tmp.1.lock", ".tmp.2", ".tmp.999999999", ".tmp.3", ".tmp.4.lock"]
+          left @?= [False, False, True, False, True, False]
     , testCase "the publish lock is exclusive and released after its action" $
         withScratch "lock" $ \dir -> do
           let lock = dir </> ".solve.lock"

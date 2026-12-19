@@ -11,14 +11,6 @@
   program's record names a build that is gone until the next build. Fix direction: publish
   through a symlink that is renamed over, or have the staging sweep
   restore a `.old.<pid>` tree whose target is missing.
-- **A killed build leaves its staging tree forever.** [reproduced,
-  2026-10-17] Spec gap beside ART-3: nothing says what a failed build may
-  leave behind. `morloc make` stages into `<target>.tmp.<pid>`
-  (`ensureStagingDir`, library/Morloc/ProgramBuilder/Build.hs) and removes
-  it only on an error the build itself catches; a SIGKILL (memguard, a
-  timeout) leaves it, and later builds have other pids, so none removes it.
-  The golden tree holds 8, dated 2026-09-02 to 2026-10-17, two of them
-  from a suite run stopped on 2026-10-17.
 - [read, 2026-11-15] A generated record missing from the pool's record
   map ends the compiler with a Haskell `error`, not a sourced message
   (CodeGenerator/Pools/CAbi/Members/Cpp.hs `Record missing from recmap`,
@@ -165,14 +157,6 @@
   header, archive and library, and pymorloc into
   `opt/.pymorloc-build.<pid>/`, removing them on exit through a trap; a
   SIGKILL skips the trap, and nothing sweeps them later.
-- **A refused rebuild leaves its staging tree.** [reproduced, 2026-10-21]
-  Against ART-2/ART-3. With a plain `q-build/` (no marker) or a symlink
-  `r-build`, `morloc make -o q main.loc` fails "Refusing to overwrite
-  '.../q-build': not a morloc build directory" and leaves
-  `q-build.tmp.<pid>/`. Build.hs:198 `liftIO $ swapIn ...` raises an
-  IOException (`ioError . userError`, :345) that the MorlocMonad
-  `catchError` (:200) does not catch, so `discardStagingDir` never runs;
-  any IO exception in `buildAll` escapes the same way. Repro: /work/plans/model-audit-2026-10-21/repro/I1/p1/.
 - **A failed owner record leaks an unsweepable run directory.** [read,
   2026-10-21] morloc-nexus/src/process.rs make_tmpdir (:1691, the owner
   write at :1715-1717): if writing or renaming `.owner.tmp` fails it

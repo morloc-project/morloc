@@ -1,0 +1,9 @@
+-- A build leaves no staging tree behind: a rebuild refused because its
+-- target is not a morloc build removes its own, and a build sweeps the
+-- staging trees of builds that died before cleaning up.
+module main (add)
+
+import root-py
+
+add :: Int -> Int -> Int
+add x y = x + y

@@ -10,13 +10,16 @@ Maintainer  : z@morloc.io
 module Morloc.ProgramBuilder.Atomic
   ( exchangeDirs
   , withInheritedFlock
+  , holdLock
+  , releaseLock
+  , lockIsFree
   ) where
 
-import Control.Exception (bracket)
+import Control.Exception (bracket, onException)
 import Foreign.C.Error (throwErrnoPathIfMinus1_, throwErrnoIfMinus1Retry_)
 import Foreign.C.String (CString, withCString)
 import Foreign.C.Types (CInt (..))
-import System.Posix.IO (OpenFileFlags (..), OpenMode (ReadWrite), closeFd, defaultFileFlags, openFd)
+import System.Posix.IO (OpenFileFlags (..), OpenMode (ReadOnly, ReadWrite), closeFd, defaultFileFlags, openFd)
 import System.Posix.Types (Fd (..))
 
 foreign import ccall safe "sys/file.h flock"
@@ -57,3 +60,23 @@ withInheritedFlock path action =
     $ \(Fd n) -> do
       throwErrnoIfMinus1Retry_ "flock" (c_flock n 2)
       action (fromIntegral n)
+
+-- | Take an exclusive flock on @path@ (created if absent) and keep it until
+-- 'releaseLock'; programs this process starts do not inherit it.
+holdLock :: FilePath -> IO Int
+holdLock path = do
+  fd@(Fd n) <- openFd path ReadWrite defaultFileFlags {creat = Just 0o644, cloexec = True}
+  throwErrnoIfMinus1Retry_ "flock" (c_flock n 2) `onException` closeFd fd
+  return (fromIntegral n)
+
+releaseLock :: Int -> IO ()
+releaseLock n = closeFd (Fd (fromIntegral n))
+
+-- | Whether no process holds a flock on @path@. The probe's own lock is
+-- released before this returns.
+lockIsFree :: FilePath -> IO Bool
+lockIsFree path =
+  bracket
+    (openFd path ReadOnly defaultFileFlags {cloexec = True})
+    closeFd
+    $ \(Fd n) -> (== 0) <$> c_flock n 6
