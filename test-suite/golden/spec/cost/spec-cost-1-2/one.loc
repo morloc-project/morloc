@@ -1,0 +1,37 @@
+--' Definitions in morloc that tie (COST-1): every body of `bump` makes one
+--' Python call, so none is placed better than another. The one used must
+--' not depend on the order the definitions are written in (two.loc writes
+--' them in another order), and the tie warns, naming `bump`, because the
+--' definitions are the program's own. `scale` ties too, but only inside an
+--' imported package, so it does not warn. `step` has a body that makes
+--' fewer calls, which wins without a warning.
+module main (bump, scaled, step)
+
+import root-py
+import local/tielib (scale)
+
+source Py from "f.py" ("plus_one" as plusOne, "plus_two" as plusTwo, "plus_three" as plusThree)
+
+--' Add one
+plusOne :: Int -> Int
+
+--' Add two
+plusTwo :: Int -> Int
+
+--' Add three
+plusThree :: Int -> Int
+
+--' Bump an integer
+bump :: Int -> Int
+bump x = plusTwo x
+bump x = plusThree x
+bump x = plusOne x
+
+--' Scale an integer
+scaled :: Int -> Int
+scaled x = scale x
+
+--' Add two in one step
+step :: Int -> Int
+step x = plusOne (plusOne x)
+step x = plusTwo x

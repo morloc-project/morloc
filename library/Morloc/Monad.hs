@@ -250,7 +250,7 @@ setDepth i = do
 
 -- | Print a run's warnings to stderr.
 printWarnings :: [MT.Text] -> IO ()
-printWarnings msgs = unless (null msgs) $ MT.hPutStrLn stderr (MT.unlines msgs)
+printWarnings msgs = unless (null msgs) $ MT.hPutStrLn stderr (MT.unlines (nubOrd msgs))
 
 -- | Print a compilation's accumulated messages and, on failure, its error.
 --

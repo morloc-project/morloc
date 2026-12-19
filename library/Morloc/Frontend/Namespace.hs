@@ -91,6 +91,7 @@ copyState oldIdx newIdx = do
       , stateSourceMap = updateMap (stateSourceMap s)
       , stateSourceText = stateSourceText s
       , stateSourceSites = stateSourceSites s
+      , stateOwnFiles = stateOwnFiles s
       , stateBuildConfig = stateBuildConfig s
       , stateLangParams = stateLangParams s
       , stateModuleName = stateModuleName s

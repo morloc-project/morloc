@@ -1,0 +1,17 @@
+--' Two definitions of one term that tie wherever it is used
+module tielib (scale)
+
+import root-py
+
+source Py from "lib.py" ("times_two" as timesTwo, "times_three" as timesThree)
+
+--' Double an integer
+timesTwo :: Int -> Int
+
+--' Triple an integer
+timesThree :: Int -> Int
+
+--' Scale an integer
+scale :: Int -> Int
+scale x = timesTwo x
+scale x = timesThree x

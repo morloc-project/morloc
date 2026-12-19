@@ -1387,14 +1387,20 @@ realizeWithRegistry registry tables pins seedLangs s00 = do
     -- Select one implementation for the given term: the least by COST-1,
     -- ties going to the preferred language (COST-16). A method's
     -- implementations are the selected instance's (CLS-2). Two different
-    -- sources still tied are an error; definitions in morloc that tie are
-    -- interchangeable (REAL-1) and the first is taken.
+    -- sources still tied are an error; other ties are interchangeable
+    -- (REAL-1) and the least by 'implOrderWith' is taken.
     collapseExpr heads _ l1 (VarS v (unMany -> xs), Idx i _) = do
-      let minXs = minsBy (\(AnnoS _ (Idx _ ss) _) -> minimumMay [(cost l1 l2 s, fst (preferred l2)) | (l2, s) <- ss]) xs
+      configs <- MM.gets stateManifoldConfig
+      let implOrder = implOrderWith configs
+          minXs =
+            map snd . List.sortOn fst $
+              [ (implOrder x, x)
+              | x <- minsBy (\(AnnoS _ (Idx _ ss) _) -> minimumMay [(cost l1 l2 s, fst (preferred l2)) | (l2, s) <- ss]) xs
+              ]
       (x, lang) <- case (minXs, List.nubBy sameImplementation (mapMaybe sourceOf minXs)) of
         ([], _) -> MM.throwSourcedError i $ "No implementation found for" <+> squotes (pretty (displayName v))
         (y : _, srcs)
-          | length srcs <= 1 -> handleOne y
+          | length srcs <= 1 -> warnArbitrary configs minXs >> handleOne y
           | otherwise ->
               MM.throwSourcedError i $
                 "Ambiguous implementations of" <+> squotes (pretty (displayName v)) <> ":"
@@ -1403,6 +1409,19 @@ realizeWithRegistry registry tables pins seedLangs s00 = do
                   <+> "by importing fewer modules."
       return (VarS v (One x), Idx i lang)
       where
+        -- A tie between implementations that differ, one of them the
+        -- program's own, makes an arbitrary choice the author can remove.
+        warnArbitrary :: Map Int ManifoldConfig -> [AnnoS (Indexed Type) Many (Indexed [(Lang, Score)])] -> MorlocMonad ()
+        warnArbitrary configs tied = do
+          own <- MM.gets stateOwnFiles
+          srcMap <- MM.gets stateSourceMap
+          let isOwn (AnnoS _ (Idx ci _) _) = maybe False (`Set.member` own) (Map.lookup ci srcMap >>= srcLocPath)
+              distinct = length (List.group (map (implOrderWith configs) tied))
+          when (distinct > 1 && any isOwn tied) . MM.warnAt i $
+            squotes (pretty (displayName v)) <+> "has" <+> pretty distinct
+              <+> "implementations placed equally well (COST-1); one is chosen arbitrarily."
+              <+> "Remove the others, or hide imported ones."
+
         describe :: Source -> MDoc
         describe src = pretty (srcLang src) <+> pretty (srcName src) <+> maybe "" (\pth -> "from" <+> pretty pth) (srcPath src)
 
@@ -1951,6 +1970,53 @@ unrealized (AnnoS g (Idx i _) e) = AnnoS g i $ case e of
   CoerceS co x -> CoerceS co (unrealized x)
   IntrinsicS intr xs -> IntrinsicS intr (map unrealized xs)
   LabelS k x -> LabelS k (unrealized x)
+
+-- | The order in which tied implementations are chosen (COST-1): sources
+-- first, then by 'implKey'.
+implOrderWith :: Map Int ManifoldConfig -> AnnoS g Many c -> (Bool, [MT.Text])
+implOrderWith configs x = (isNothing (sourceOf x), implKey configs x)
+
+-- | An implementation's structure, independent of where it is written:
+-- local names become the position of their binder, a term is its written
+-- name followed by its own implementations, and a source is its language,
+-- name and file, and a label is its configuration. Each node states its
+-- arity, so distinct structures give distinct keys.
+implKey :: Map Int ManifoldConfig -> AnnoS g Many c -> [MT.Text]
+implKey configs = go (0 :: Int, Map.empty)
+  where
+    go env (AnnoS _ _ e) = case e of
+      UniS -> ["unit"]
+      NullS -> ["null"]
+      BndS v -> local env v
+      VarS v (Many _ alts) -> ["var", name v, count alts] <> concat (List.sort (map (go env . snd) alts))
+      AppS f xs -> ["app", count xs] <> go env f <> concatMap (go env) xs
+      PatS _ _ _ app -> ["pat", render (pretty (patAppPattern app)), count (toList app)] <> concatMap (go env) (toList app)
+      LamS vs x -> ["lam", count vs] <> go (bind vs env) x
+      LstS xs -> ["list", count xs] <> concatMap (go env) xs
+      TupS xs -> ["tuple", count xs] <> concatMap (go env) xs
+      NamS rs -> ["record", count rs] <> concat [unKey k : go env x | (k, x) <- rs]
+      RealS _ x -> ["real", MT.show' x]
+      IntS _ x -> ["int", MT.show' x]
+      LogS x -> ["bool", MT.show' x]
+      StrS x -> ["str", x]
+      ConS t n _ xs -> ["con", MT.show' t, n, count xs] <> concatMap (go env) xs
+      ExeS (SrcCall (Idx _ src)) -> ["source", MT.show' (srcLang src), MT.show' (srcName src), MT.show' (srcPath src)]
+      LetS v a b -> "let" : go env a <> go (bind [v] env) b
+      LetBndS v -> local env v
+      CallS v -> ["call", name v]
+      IfS a b c -> "if" : concatMap (go env) [a, b, c]
+      DoBlockS x -> "do" : go env x
+      EvalS x -> "eval" : go env x
+      CoerceS c x -> ["coerce", MT.show' c] <> go env x
+      IntrinsicS intr xs -> ["intrinsic", MT.show' intr, count xs] <> concatMap (go env) xs
+      LabelS k x -> ["label", MT.show' ((\c -> c {manifoldConfigLabelIdx = Nothing}) <$> Map.lookup k configs)] <> go env x
+    name = unEVar . displayName
+    count :: [a] -> MT.Text
+    count = MT.show' . length
+    bind vs (n, m) = (n + length vs, foldr (\(k, v) -> Map.insert v (n + k)) m (indexed vs))
+    local (_, m) v = case Map.lookup v m of
+      Just k -> ["local", MT.show' k]
+      Nothing -> ["free", name v]
 
 removeVarS :: AnnoS g One c -> AnnoS g One c
 removeVarS (AnnoS g1 _ (VarS _ (One (AnnoS _ c2 x)))) = removeVarS (AnnoS g1 c2 x)

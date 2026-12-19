@@ -277,6 +277,8 @@ data MorlocState = MorlocState
   , stateSourceText :: Map Path Text
   , stateSourceSites :: Map Path Int
   -- ^ The first `source` statement naming each file
+  , stateOwnFiles :: Set.Set Path
+  -- ^ The files of the program's own modules (PKG-1)
   , stateBuildConfig :: BuildConfig
   , stateLangParams :: Map Text (Map Text Text)
   -- ^ Resolved per-language build parameters, keyed lang -> key -> value,
@@ -1343,6 +1345,7 @@ instance Defaultable MorlocState where
       , stateSourceMap = Map.empty
       , stateSourceText = Map.empty
       , stateSourceSites = Map.empty
+      , stateOwnFiles = Set.empty
       , stateBuildConfig = defaultValue
       , stateLangParams = Map.empty
       , stateModuleName = Nothing

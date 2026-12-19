@@ -116,7 +116,15 @@ resolveTypeNames d = do
               <+> "would name both" <+> hsep (punctuate " and" (map named ms))
               <> ", which are declared in one package; rename one of them"
     [] -> return ()
-  MM.modify' $ \s -> s {stateTypeHomes = homes, stateModulePackages = packages}
+  srcMap <- MM.gets stateSourceMap
+  let ownFiles =
+        Set.fromList
+          [ path
+          | (m, (ExprI i _, _)) <- Map.toList d
+          , ownModule m
+          , Just path <- [Map.lookup i srcMap >>= srcLocPath]
+          ]
+  MM.modify' $ \s -> s {stateTypeHomes = homes, stateModulePackages = packages, stateOwnFiles = ownFiles}
   result <- DAG.synthesize (resolveModule canonical) rewriteEdge d
   case result of
     Nothing -> MM.throwCompilerBug "the module graph has a cycle after loading"
