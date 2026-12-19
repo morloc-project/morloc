@@ -334,7 +334,6 @@ syncEnvDeps projectRoot = do
       mhook <- liftIO $ Env.lookupPath Env.buildHook
       case mhook of
         Just hook -> do
-          MM.say $ "Provisioning environment dependencies (" <> pretty hook <> " sync)..."
           self <- liftIO getExecutablePath
           result <- liftIO (runHook hook self installed key root)
           case result of
