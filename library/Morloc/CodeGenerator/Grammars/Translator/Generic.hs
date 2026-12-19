@@ -174,8 +174,8 @@ translate lang srcs es = do
   homeDir <- asks MC.configHome
   let preambleDocs = map (substitutePreamble home lib state opt homeDir) preambleTemplates
 
-  debugInfo <- makeManifoldDebugInfoLookup
-  traceInfo <- makeTraceLabelLookup
+  debugInfo <- makeManifoldDebugInfoLookup lang
+  traceInfo <- makeTraceLabelLookup lang
   debugMode <- gets stateDebugTrace
   closureAsts <- computeClosureSchemas lang es
   let wireAsts = wireCodecAsts (concat [caps <> bnds <> [res] | (caps, bnds, res) <- Map.elems closureAsts] <> programSerialAsts es)

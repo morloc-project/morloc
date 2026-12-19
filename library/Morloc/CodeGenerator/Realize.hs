@@ -1389,7 +1389,7 @@ realizeWithRegistry registry tables pins seedLangs s00 = do
     -- implementations are the selected instance's (CLS-2). Two different
     -- sources still tied are an error; other ties are interchangeable
     -- (REAL-1) and the least by 'implOrderWith' is taken.
-    collapseExpr heads _ l1 (VarS v (unMany -> xs), Idx i _) = do
+    collapseExpr heads (Idx gidx _) l1 (VarS v (unMany -> xs), Idx i _) = do
       configs <- MM.gets stateManifoldConfig
       let implOrder = implOrderWith configs
           minXs =
@@ -1428,11 +1428,15 @@ realizeWithRegistry registry tables pins seedLangs s00 = do
         handleOne ::
           AnnoS (Indexed Type) Many (Indexed [(Lang, Score)]) ->
           MorlocMonad (AnnoS (Indexed Type) One (Indexed (Maybe Lang)), Maybe Lang)
-        handleOne x@(AnnoS _ (Idx _ ss) e) = do
+        handleOne x@(AnnoS _ (Idx ci ss) e) = do
           newLang <-
             if isFunctionalData e
               then return l1
               else pickLanguage heads l1 [x] ss
+          declOf <- MM.gets stateDeclOf
+          case (newLang, Map.lookup ci declOf) of
+            (Just l, Just d) -> MM.modify' (\s -> s {stateRealizedDecl = Map.insert (gidx, l) d (stateRealizedDecl s)})
+            _ -> return ()
           -- A term whose expansion refers back to itself is a recursive
           -- head: everything beneath it down to the back-edge follows its
           -- language.

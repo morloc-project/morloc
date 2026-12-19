@@ -1,0 +1,12 @@
+== py
+Error: run failed
+boom
+  at deep [py] (main-py.loc:16:1)
+== cpp
+Error: run failed
+boom
+  at deep [cpp] (main-cpp.loc:16:1)
+== rs
+Error: run failed
+Rust code panicked: boom
+  at deep [rust] (main-rs.loc:16:1)

@@ -92,12 +92,6 @@
   (`stateName`, `stateSourceMap`, `stateNameSource`, `stateDefinitionSite`,
   `stateDebugCallee`) that each minting site updates partially; carrying
   the callee on the manifold node would close it.
-- [reproduced, 2026-12-19] Violates DIAG-5: a term with several
-  definitions in morloc gets a frame label at the last definition linked
-  (`stateDefinitionSite`, Link.hs `linkLocal` AssE overwrites per
-  declaration), not at the one realized. With `f x = g x` written on line
-  13 and `f x = h x` on line 15, where the realizer picks line 13, the
-  pool labels `f` with `:15:1`. Same cause class as the entry above.
 - [read] Violates DIAG-5 under `--debug` in Rust: `lcDebugWrap` is the
   identity (CodeGenerator/Pools/CAbi/Members/Rust.hs, `lcDebugWrap = \_ _
   body -> return body`), so a Rust pool dumps no arguments; its frame

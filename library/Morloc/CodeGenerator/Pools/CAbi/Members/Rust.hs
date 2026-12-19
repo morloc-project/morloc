@@ -1769,8 +1769,8 @@ translate srcs es0 = do
 
   debugMode <- MM.gets stateDebugTrace
   debugInfo <- if debugMode
-    then (\f i -> Just (f i)) <$> makeManifoldDebugInfoLookup
-    else makeTraceLabelLookup
+    then (\f i -> Just (f i)) <$> makeManifoldDebugInfoLookup rustLang
+    else makeTraceLabelLookup rustLang
 
   -- Merge the general typedef scope into the Rust concrete scope so a record
   -- field declared via a general alias resolves through its Rust mapping (as

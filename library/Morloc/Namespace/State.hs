@@ -414,6 +414,11 @@ data MorlocState = MorlocState
   , stateDefinitionSite :: Map Int Int
   -- ^ Signature index of a named term -> index of the declaration that
   -- defines it, whose source position a failure's trace reports (DIAG-5).
+  , stateDeclOf :: Map Int Int
+  -- ^ Index of a definition's body -> index of its declaration.
+  , stateRealizedDecl :: Map (Int, Lang) Int
+  -- ^ A use of a term and the language it is realized in -> the declaration
+  -- of the definition chosen there, which its trace frame names (DIAG-5).
   , stateDebugCallee :: Map Int EVar
   -- ^ Under @--debug@, a manifold that applies a sourced function -> that
   -- function's name, which labels its trace frame. Only the debug trace
@@ -1388,6 +1393,8 @@ instance Defaultable MorlocState where
       , stateArgTypes = Map.empty
       , stateManifoldEffects = Map.empty
       , stateDefinitionSite = Map.empty
+      , stateDeclOf = Map.empty
+      , stateRealizedDecl = Map.empty
       , stateNameSource = Map.empty
       , stateDebugCallee = Map.empty
       , stateProjectRoot = Nothing

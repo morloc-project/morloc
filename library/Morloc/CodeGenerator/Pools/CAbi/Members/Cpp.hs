@@ -831,8 +831,8 @@ translate srcs es = do
   labels <- collectLogLabels <$> MM.gets stateManifoldConfig
   templates <- collectRenderedTemplates cppLang
 
-  debugInfo <- makeManifoldDebugInfoLookup
-  traceInfo <- makeTraceLabelLookup
+  debugInfo <- makeManifoldDebugInfoLookup cppLang
+  traceInfo <- makeTraceLabelLookup cppLang
   debugMode <- MM.gets stateDebugTrace
   closureTable <- computeClosureSchemas cppLang es
   typeHomes <- MM.gets stateTypeHomes

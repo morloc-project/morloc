@@ -1,0 +1,17 @@
+-- Spec DIAG-5: a frame of a term with several definitions names the
+-- definition that runs. The first definition of `deep` makes one call and
+-- the second three, so the first runs (COST-1), though the second is
+-- written, and linked, last.
+module main (deep)
+
+import root-rust
+
+source Rust from "f.rs" ("boom", "inc")
+
+boom :: Int -> Int
+
+inc :: Int -> Int
+
+deep :: Int -> Int
+deep n = boom n
+deep n = boom (inc (inc n))

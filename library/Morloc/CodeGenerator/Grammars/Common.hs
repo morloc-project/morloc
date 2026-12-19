@@ -1681,17 +1681,20 @@ orNativeType (L _) = Nothing
 
 -- | The trace label of a manifold outside @--debug@ (DIAG-5): the name of
 -- the morloc function it is a call of, and the source position of that
--- function's definition. 'Nothing' for a manifold that is not a call of a
--- named function, which a trace does not list.
-makeTraceLabelLookup :: MorlocMonad (Int -> Maybe (Text, Text))
-makeTraceLabelLookup = do
+-- function's definition: the one realized in this pool's language. 'Nothing'
+-- for a manifold that is not a call of a named function, which a trace does
+-- not list.
+makeTraceLabelLookup :: Lang -> MorlocMonad (Int -> Maybe (Text, Text))
+makeTraceLabelLookup lang = do
   nameMap <- MM.gets stateName
   srcMap <- MM.gets stateSourceMap
   GMap idmap _ <- MM.gets stateSignatures
   nameSource <- MM.gets stateNameSource
   defSite <- MM.gets stateDefinitionSite
-  let definition i = case Map.lookup i nameSource of
-        Just j | j /= i -> definition j
+  realized <- MM.gets stateRealizedDecl
+  let definition i = case (Map.lookup (i, lang) realized, Map.lookup i nameSource) of
+        (Just d, _) -> Just d
+        (_, Just j) | j /= i -> definition j
         _ -> Map.lookup i idmap >>= (`Map.lookup` defSite)
       position i = maybe "" id (definition i >>= (`Map.lookup` srcMap) >>= renderSrcLocForDebug)
   return $ \i -> case sanitizeManifoldName . unEVar . displayName <$> Map.lookup i nameMap of
@@ -1703,13 +1706,13 @@ makeTraceLabelLookup = do
 -- exported head (which has no call site) its definition (DIAG-5). Each
 -- translator snapshots it once during 'LowerConfig' setup; an empty string
 -- means the runtime omits that part.
-makeManifoldDebugInfoLookup :: MorlocMonad (Int -> (Text, Text))
-makeManifoldDebugInfoLookup = do
+makeManifoldDebugInfoLookup :: Lang -> MorlocMonad (Int -> (Text, Text))
+makeManifoldDebugInfoLookup lang = do
   nameMap <- MM.gets stateName
   calleeMap <- MM.gets stateDebugCallee
   srcMap <- MM.gets stateSourceMap
   exports <- Set.fromList <$> MM.gets stateExports
-  traceLabel <- makeTraceLabelLookup
+  traceLabel <- makeTraceLabelLookup lang
   let shown = sanitizeManifoldName . unEVar . displayName
       name i = maybe "" shown (Map.lookup i nameMap <|> Map.lookup i calleeMap)
       callSite i = maybe "" id (Map.lookup i srcMap >>= renderSrcLocForDebug)
