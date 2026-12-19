@@ -1149,15 +1149,30 @@ cmdUninstall args config = do
           return moduleNames
     else return (uninstallNames args)
 
-  if null names
+  -- A module another installed module imports stays unless --recursive
+  -- names its dependents for removal too.
+  (manifests, _) <- readModuleManifests fdbDir
+  let dependentsOf n = [T.unpack (mmName m) | m <- manifests, T.pack n `elem` mmMorlocDeps m, T.unpack (mmName m) /= n]
+      grow seen = case [d | n <- seen, d <- dependentsOf n, d `notElem` seen] of
+        [] -> seen
+        more -> grow (seen <> unique more)
+      closure = if uninstallAll args || kind == Just ListPrograms then names else grow names
+      extra = filter (`notElem` names) closure
+  if not (null extra) && not (uninstallRecursive args)
+    then do
+      hPutStrLn stderr $
+        "error: installed modules import what would be uninstalled: " <> intercalate ", " extra
+          <> ". Nothing was uninstalled. Pass --recursive to uninstall them too."
+      return False
+    else if null names
     then do
       if uninstallAll args
         then putStrLn "No modules installed"
         else putStrLn "No module names specified. Use --all to uninstall all modules."
       return True
     else do
-      let skipDepCheck = uninstallAll args
-      results <- mapM (\name -> uninstallOne config fdbDir libDir binDir exeDir dryRun skipDepCheck kind name) names
+      unless (null extra) . hPutStrLn stderr $ "Also uninstalling the modules that import them: " <> intercalate ", " extra
+      results <- mapM (\name -> uninstallOne config fdbDir libDir binDir exeDir dryRun True kind name) (reverse closure)
       let anyRemoved = or (map fst results)
 
       -- Regenerate completions if anything was actually removed

@@ -573,6 +573,7 @@ data UninstallCommand = UninstallCommand
   , uninstallKind :: Maybe ListKind
   , uninstallDryRun :: Bool
   , uninstallAll :: Bool
+  , uninstallRecursive :: Bool
   }
 
 makeUninstallParser :: Parser UninstallCommand
@@ -584,6 +585,7 @@ makeUninstallParser =
     <*> optUninstallKind
     <*> optDryRun
     <*> optUninstallAll
+    <*> switch (long "recursive" <> help "Also uninstall the installed modules that import a named module")
 
 data UnregisterCommand = UnregisterCommand
   { unregisterAll :: Bool
