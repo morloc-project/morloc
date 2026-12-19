@@ -139,7 +139,7 @@ parse f (Code code) = do
           program = case identity of
             PackageEntry k _ _ -> k
             StandaloneEntry k -> k
-      MM.modify' (\st -> st {stateProjectRoot = projectRoot, stateProgramPackage = program})
+      MM.modify' (\st -> st {stateProjectRoot = projectRoot, stateProgramPackage = program, stateEntryFile = f})
       -- The program's package.yaml: its package's, or the one beside an
       -- entry that lies in no package.
       rootMeta <- case projectRoot of

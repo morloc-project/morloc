@@ -51,10 +51,9 @@ import System.FilePath
   )
 import System.IO (hPutStrLn, stderr)
 
--- | Finalize an installed program. The build step has already written
--- @manifest.json@, the pools, and the launcher wrapper(s) into installDir.
--- This function mirrors the package's files from its root into installDir
--- and copies the CLI wrapper to bin/.
+-- | Finalize an installed program. The build has already published
+-- @manifest.json@, the pools, the launcher wrapper(s) and the mirrored
+-- package into installDir; this copies the CLI wrapper to bin/.
 installProgram ::
   -- | configHome (e.g. ~/.local/share/morloc)
   String ->
@@ -62,29 +61,19 @@ installProgram ::
   String ->
   -- | installName
   String ->
-  -- | package root: the entry module's directory, whose contents are mirrored
-  FilePath ->
-  -- | include patterns (Nothing = copy everything, Just [] = copy nothing)
-  Maybe [Text] ->
   -- | force overwrite
   Bool ->
   IO ()
-installProgram configHome installDir installName packageRoot includes force = do
+installProgram configHome installDir installName force = do
   let binDir = configHome </> "bin"
       binPath = binDir </> installName
       installedWrapper = installDir </> installName
 
-  -- Check for existing bin entry (installDir is already populated by build)
   binExists <- doesFileExist binPath
   when (binExists && not force) $
     throwIO . userError $ "'" <> installName <> "' is already installed. Use --force to overwrite."
   when (binExists && force) $
     removeFile binPath
-
-  -- Mirror the package into installDir
-  case includes of
-    Nothing -> copyAllFiltered packageRoot installDir
-    Just pats -> mapM_ (\pat -> copyIncludePattern (T.unpack pat) packageRoot installDir) pats
 
   -- Copy the CLI wrapper from installDir to bin/. When the build emitted no
   -- CLI wrapper named after the install (e.g. --no-cli), there is nothing to

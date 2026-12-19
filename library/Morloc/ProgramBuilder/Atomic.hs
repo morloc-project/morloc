@@ -1,0 +1,59 @@
+{-# LANGUAGE CPP #-}
+
+{- |
+Module      : Morloc.ProgramBuilder.Atomic
+Description : Exchange two directories atomically; take an flock a child may inherit
+Copyright   : (c) Zebulun Arendsee, 2016-2026
+License     : Apache-2.0
+Maintainer  : z@morloc.io
+-}
+module Morloc.ProgramBuilder.Atomic
+  ( exchangeDirs
+  , withInheritedFlock
+  ) where
+
+import Control.Exception (bracket)
+import Foreign.C.Error (throwErrnoPathIfMinus1_, throwErrnoIfMinus1Retry_)
+import Foreign.C.String (CString, withCString)
+import Foreign.C.Types (CInt (..))
+import System.Posix.IO (OpenFileFlags (..), OpenMode (ReadWrite), closeFd, defaultFileFlags, openFd)
+import System.Posix.Types (Fd (..))
+
+foreign import ccall safe "sys/file.h flock"
+  c_flock :: CInt -> CInt -> IO CInt
+
+#if defined(darwin_HOST_OS)
+foreign import ccall unsafe "stdio.h renamex_np"
+  c_renamex_np :: CString -> CString -> CInt -> IO CInt
+
+-- | Swap the directories at two paths in one step, so a reader sees one or
+-- the other, never neither.
+exchangeDirs :: FilePath -> FilePath -> IO ()
+exchangeDirs a b =
+  withCString a $ \ca -> withCString b $ \cb ->
+    throwErrnoPathIfMinus1_ "exchangeDirs" b (c_renamex_np ca cb 2)
+#else
+foreign import ccall unsafe "stdio.h renameat2"
+  c_renameat2 :: CInt -> CString -> CInt -> CString -> CInt -> IO CInt
+
+-- | Swap the directories at two paths in one step, so a reader sees one or
+-- the other, never neither.
+exchangeDirs :: FilePath -> FilePath -> IO ()
+exchangeDirs a b =
+  withCString a $ \ca -> withCString b $ \cb ->
+    throwErrnoPathIfMinus1_ "exchangeDirs" b (c_renameat2 atFdCwd ca atFdCwd cb 2)
+  where
+    atFdCwd = -100
+#endif
+
+-- | Run an action holding an exclusive flock on @path@ (created if absent).
+-- The descriptor is not close-on-exec, so a program the action runs can be
+-- handed it; the action receives its number.
+withInheritedFlock :: FilePath -> (Int -> IO a) -> IO a
+withInheritedFlock path action =
+  bracket
+    (openFd path ReadWrite defaultFileFlags {creat = Just 0o644, cloexec = False})
+    closeFd
+    $ \(Fd n) -> do
+      throwErrnoIfMinus1Retry_ "flock" (c_flock n 2)
+      action (fromIntegral n)

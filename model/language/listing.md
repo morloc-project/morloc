@@ -28,8 +28,9 @@ Code: conforms 2026-12-17
 
 Arguments are handled in the order given and their output is written in
 that order. `-d` adds descriptions in every view (LIST-12), `-r` adds
-re-exported entries to pages and the table (LIST-26), and `--json` writes
-any view as JSON (LIST-16). There are no other output options.
+re-exported entries to pages and the table (LIST-26), `--registered` adds
+registered programs to the inventory (LIST-28), and `--json` writes any
+view as JSON (LIST-16). There are no other output options.
 
 Why: 2026-12-17, the full table runs to tens of thousands of lines and
 about a second; the usual questions are what is installed and what a
@@ -97,6 +98,28 @@ module's source.
 
 Why: 2026-12-17, the default answers what is installed, from which
 library and commit, and when.
+
+### LIST-28 `--registered` adds the registered programs to the inventory
+Intent: ruled 2026-12-19
+Tests: spec-list-28-1
+Code: conforms 2026-12-19
+
+In a managed environment, `--registered` adds one line per program
+registered there (`morloc make --register`, DEP-17 in mim's model) to the
+inventory:
+
+    <name> registered - - - explicit - <source>
+
+The source is the file it was registered from, followed by ` (missing)`
+when that file no longer exists; it stands where the synopsis does, with
+or without `-d`. With `--json` each is an object holding its record's
+fields and `"kind": "registered"`. Outside a managed environment, and
+with arguments or `-a`, `--registered` is refused. Lines are sorted with
+the others by name.
+
+Why: 2026-12-19, registering keeps a program's dependencies in the
+environment without installing it; the user sees, and can unregister,
+what holds the environment's packages.
 
 ## Pages
 

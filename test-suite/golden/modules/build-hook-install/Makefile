@@ -1,5 +1,5 @@
 MHOME := $${MORLOC_HOME:-$$HOME/.local/share/morloc}
-HOOK := env -u _MORLOC_STRICT_CONDA CONDA_PREFIX=$(CURDIR)/prefix _MORLOC_ENV=golden _MORLOC_ENV_CONTRACT=1 _MORLOC_BUILD_HOOK=$(CURDIR)/hook.sh HOOK_LOG=$(CURDIR)/hook.log
+HOOK := env -u _MORLOC_STRICT_CONDA CONDA_PREFIX=$(CURDIR)/prefix _MORLOC_ENV=golden _MORLOC_ENV_CONTRACT=1 _MORLOC_BUILD_HOOK=$(CURDIR)/hook.sh HOOK_LOG=$(CURDIR)/hook.log HOOK_LOCK=$(CURDIR)/hook.lock
 
 all:
 	rm -f obs.txt hook.log
@@ -7,17 +7,38 @@ all:
 	echo "--- make ---" >> obs.txt
 	$(HOOK) morloc make -o hookprog hookprog.loc 2>> build.err
 	./hookprog add 1 2 >> obs.txt 2>> obs.err
+	test -e hookprog-build/.morloc-snapshot.json && echo SNAPSHOT_LEFT >> obs.txt || true
+	echo "--- make, a hook before the protocol ---" >> obs.txt
+	$(HOOK) HOOK_LEGACY=1 morloc make -o hooklegacy hookprog.loc 2>> build.err
+	./hooklegacy add 1 1 >> obs.txt 2>> obs.err
+	echo "--- make --register, refused ---" >> obs.txt
+	$(HOOK) HOOK_LEGACY=1 morloc make --register -o hookold hookprog.loc 2> legacy.err && echo UNEXPECTED_SUCCESS >> obs.txt || (grep -q "Upgrade mim" legacy.err && echo REFUSED) >> obs.txt
+	env -u _MORLOC_ENV -u _MORLOC_BUILD_HOOK morloc make --register -o hookout hookprog.loc 2> outside.err && echo UNEXPECTED_SUCCESS >> obs.txt || (grep -q "is not set" outside.err && echo REFUSED) >> obs.txt
+	echo "--- make --register ---" >> obs.txt
+	$(HOOK) morloc make --register -o hookreg hookprog.loc 2>> build.err
+	./hookreg add 2 2 >> obs.txt 2>> obs.err
+	test -f hookreg-build/.morloc-registration.json && echo proof >> obs.txt
+	echo "--- unregister ---" >> obs.txt
+	$(HOOK) morloc unregister hookreg 2>> build.err && echo unregistered >> obs.txt
+	$(HOOK) morloc unregister --all 2>> build.err && echo unregistered-all >> obs.txt
+	$(HOOK) morloc unregister 2> unreg.err && echo UNEXPECTED_SUCCESS >> obs.txt || (grep -q "or pass --all" unreg.err && echo REFUSED) >> obs.txt
 	echo "--- make --install ---" >> obs.txt
 	$(HOOK) morloc make --install -f hookprog.loc 2>> build.err
 	$(MHOME)/bin/hookprog add 3 4 >> obs.txt 2>> obs.err
+	test -f "$$(sed -n 's|^# morloc-manifest: \(.*\)/hookprog-build/manifest.json$$|\1|p' $(MHOME)/bin/hookprog)/.morloc-registration.json" && echo proof >> obs.txt
 	echo "--- make --install main.loc ---" >> obs.txt
 	cd pkg && $(HOOK) morloc make --install -f main.loc 2>> ../build.err
 	$(MHOME)/bin/hookpkg sub 9 4 >> obs.txt 2>> obs.err
+	echo "--- uninstall ---" >> obs.txt
+	env -u _MORLOC_ENV morloc uninstall hookprog 2> outside-uninstall.err && echo UNEXPECTED_SUCCESS >> obs.txt || (grep -q "inside that environment" outside-uninstall.err && echo REFUSED) >> obs.txt
+	test -e $(MHOME)/bin/hookprog && echo kept >> obs.txt
+	$(HOOK) morloc uninstall hookprog 2>> build.err
+	test -e $(MHOME)/bin/hookprog && echo LEFT >> obs.txt || echo gone >> obs.txt
 	echo "--- hook.log ---" >> obs.txt
 	cat hook.log >> obs.txt
 
 clean:
-	rm -f hookprog hook.log *.err
-	morloc uninstall hookprog
-	morloc uninstall hookpkg
-	rm -rf *-build *build.tmp* prefix
+	$(HOOK) morloc uninstall hookprog
+	$(HOOK) morloc uninstall hookpkg
+	rm -f hookprog hookreg hooklegacy hookold hookout hook.log *.err
+	rm -rf *-build *build.tmp* prefix hook.lock

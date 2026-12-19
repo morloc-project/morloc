@@ -1,8 +1,16 @@
 # Build tooling and stale text
 
-- **Build swap not atomic.** [read] Violates ART-3. `swapIn`
-  (library/Morloc/ProgramBuilder/Build.hs) deletes the old build, then
-  renames staging in; a kill between leaves no build.
+- **A rebuild on a filesystem without directory exchange has a window
+  with no build.** [read] Violates ART-3 there. `swapIn`
+  (library/Morloc/ProgramBuilder/Build.hs) exchanges the staged build with
+  the old one (renameat2 RENAME_EXCHANGE, renamex_np RENAME_SWAP); where
+  that is unsupported (NFS, CIFS, many FUSE filesystems) it renames the old
+  build to `<target>.old.<pid>` and then the new one in, and where even that
+  rename fails (EXDEV, an overlayfs lower layer) it deletes the old build
+  first, so a kill between leaves no build at the target, and a registered
+  program's record names a build that is gone until the next build. Fix direction: publish
+  through a symlink that is renamed over, or have the staging sweep
+  restore a `.old.<pid>` tree whose target is missing.
 - **A killed build leaves its staging tree forever.** [reproduced,
   2026-10-17] Spec gap beside ART-3: nothing says what a failed build may
   leave behind. `morloc make` stages into `<target>.tmp.<pid>`

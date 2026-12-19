@@ -63,6 +63,7 @@ import Morloc.Namespace.Expr
 import Morloc.Namespace.Prim
 import Morloc.Namespace.State
 import Morloc.Namespace.Type
+import qualified Morloc.ProgramBuilder.Build as Build
 import qualified Morloc.ProgramBuilder.Install as Install
 import Morloc.ProgramBuilder.Paths (installedManifestPath, installedProgramDir, buildDirName)
 import Morloc.Typecheck.Internal (prettySignature, prettyTypeU)
@@ -109,6 +110,7 @@ runMorloc args = do
     (CmdInit g) -> cmdInit g config
     (CmdList g) -> cmdList g config
     (CmdUninstall g) -> cmdUninstall g config
+    (CmdUnregister g) -> cmdUnregister g
     (CmdNew g) -> cmdNew g
     (CmdEval g) -> cmdEval g verbose config buildConfig
     (CmdConfig g) -> cmdConfig g config buildConfig
@@ -131,6 +133,7 @@ getConfig (CmdDump g) = getConfig' (dumpConfig g) (dumpVanilla g)
 getConfig (CmdInit g) = getConfig' (initConfig g) (initVanilla g)
 getConfig (CmdList g) = getConfig' (listConfig g) (listVanilla g)
 getConfig (CmdUninstall g) = getConfig' (uninstallConfig g) (uninstallVanilla g)
+getConfig (CmdUnregister _) = getConfig' "" False
 getConfig (CmdEval g) = getConfig' (evalConfig g) (evalVanilla g)
 getConfig (CmdConfig g) = getConfig' (configCmdConfig g) (configCmdVanilla g)
 getConfig (CmdNew _) = getConfig' "" False
@@ -155,6 +158,7 @@ getVerbosity (CmdInit g) = if initQuiet g then 0 else 1
 getVerbosity (CmdList _) = 0
 getVerbosity (CmdEval g) = evalVerbose g
 getVerbosity (CmdUninstall _) = 0
+getVerbosity (CmdUnregister _) = 0
 getVerbosity (CmdNew _) = 0
 getVerbosity (CmdConfig _) = 0
 getVerbosity (CmdLangSupport _) = 0
@@ -276,6 +280,7 @@ buildInstalledModules args verbosity conf buildConfig installed = do
                   { moLangParams = langParams
                   , moProgramKey = Just name
                   , moRebuild = Just recipe
+                  , moReplace = installReplace args
                   }
           makeAndInstall (Just locFile) Nothing (Code code) [] verbosity' config buildConfig' forceOverwrite mopts
 
@@ -297,6 +302,8 @@ data MakeOptions = MakeOptions
   , moOffline :: Bool
   , moRebuild :: Maybe RebuildRecipe
   , moWorkspace :: Maybe String
+  , moRegister :: Bool
+  , moReplace :: Bool
   }
 
 -- | Safe defaults for paths that re-enter the make pipeline without the full
@@ -318,6 +325,8 @@ defaultMakeOptions =
     , moOffline = False
     , moRebuild = Nothing
     , moWorkspace = Nothing
+    , moRegister = False
+    , moReplace = False
     }
 
 -- | Resolve build parameters by layering, lowest to highest: the build
@@ -358,6 +367,8 @@ applyMakeOptions mopts s =
     -- install --build); auto-install defaults on there unless --offline.
     , stateAutoInstall = not (moOffline mopts)
     , stateWorkspaceChoice = Mod.parseWorkspaceChoice . Just <$> moWorkspace mopts
+    , stateRegister = moRegister mopts
+    , stateReplace = moReplace mopts
     }
 
 -- | Compile a morloc program and optionally install it.
@@ -367,68 +378,30 @@ makeAndInstall ::
   Config.Config -> BuildConfig -> Bool -> MakeOptions -> IO Bool
 makeAndInstall path outfile code extraIncludes verbosity config buildConfig force mopts = do
   let action = do
-        MM.modify $ \s -> (applyMakeOptions mopts s) {stateInstall = True, stateInstallForce = force}
+        MM.modify $ \s ->
+          (applyMakeOptions mopts s)
+            {stateInstall = True, stateInstallForce = force, stateInstallIncludes = extraIncludes}
         M.writeProgram translator path code
   result <- MM.runMorlocMonad outfile verbosity config buildConfig action
   passed <- MM.writeMorlocReturn result
   if passed
     then do
       let (_, finalState) = result
-          allSources = concat (GMap.elems (stateSources finalState))
-          directSourcePaths = [ p | Source{srcPath = Just p} <- allSources ]
-      -- The install ROOT (exe/<key>): its basename is the program name, and
-      -- installProgram mirrors sources + registers the launcher from here.
+      -- The install ROOT (exe/<key>), published whole with its mirrored
+      -- package; its basename is the program name.
       case stateBuildRoot finalState of
         Nothing -> do
           putStrLn "Error: install directory was not set during compilation"
           return False
         Just installDir -> do
-          -- The program's root: its package's root when the entry lies in a
-          -- package (MOD-23), else the entry's directory.
-          let installName = takeFileName installDir
-              packageRoot = case stateProjectRoot finalState of
-                Just d | not (null d) -> d
-                _ -> "."
-          -- Atomic install: clean up installDir on any failure so the user
-          -- is not left with partial state requiring --force on retry.
-          installResult <- try (do
-            -- Only the program's own package.yaml names what of its root is
-            -- mirrored; an imported package's patterns name its own files.
-            -- Nothing = include everything; Just [...] = strict allowlist,
-            -- which CLI --include flags force.
-            ownInclude <- ownPackageInclude packageRoot
-            let mergedIncludes
-                  | not (null extraIncludes) = Just (fromMaybe [] ownInclude ++ extraIncludes)
-                  | otherwise = ownInclude
-            Install.validateSourcesInRoot packageRoot directSourcePaths
-            -- Only validate coverage in strict mode (explicit include patterns)
-            case mergedIncludes of
-              Just pats -> do
-                Install.validateIncludeCoverage packageRoot pats directSourcePaths
-              Nothing -> return ()
-            Install.installProgram (Config.configHome config) installDir installName packageRoot mergedIncludes force
-            ) :: IO (Either SomeException ())
-          case installResult of
+          installResult <- try (Install.installProgram (Config.configHome config) installDir (takeFileName installDir) force)
+          case installResult :: Either SomeException () of
             Right () -> return True
             Left e -> do
-              dirExists <- doesDirectoryExist installDir
-              if dirExists
-                then do
-                  removeDirectoryRecursive installDir
-                  hPutStrLn stderr $ "Cleaned up partial install: " <> installDir
-                else return ()
               hPutStrLn stderr $ show e
+              hPutStrLn stderr $ "The program is built at " <> installDir <> " but not on PATH; install it again with --force to finish."
               return False
     else return False
-
--- | The @include@ list of the package.yaml in a program's root, if any.
-ownPackageInclude :: FilePath -> IO (Maybe [T.Text])
-ownPackageInclude root = do
-  let f = root </> "package.yaml"
-  exists <- doesFileExist f
-  if not exists
-    then return Nothing
-    else Mod.readPackageYamlIO f >>= either (ioError . userError . MT.unpack . render) (return . packageInclude)
 
 -- | build a Morloc program, generating the nexus and pool files
 cmdMake :: MakeCommand -> Int -> Config.Config -> BuildConfig -> IO Bool
@@ -498,6 +471,8 @@ cmdMakeWith args verbosity config buildConfig path code progKey = do
               , moOffline = makeOffline args
               , moRebuild = recipe
               , moWorkspace = makeWorkspace args
+              , moRegister = makeRegister args
+              , moReplace = makeReplace args
               }
       if makeInstall args
         then
@@ -597,18 +572,12 @@ cmdEval args verbosity config buildConfig = do
                   return False
                 Just installDir -> do
                   evalInstallResult <- try (do
-                    Install.installProgram (Config.configHome config) installDir saveName tmpDir Nothing True
+                    Install.installProgram (Config.configHome config) installDir saveName True
                     writeEvalMeta (Config.fdbDir config) saveName rawExpr
                     ) :: IO (Either SomeException ())
                   case evalInstallResult of
                     Right () -> return True
                     Left e -> do
-                      dirExists <- doesDirectoryExist installDir
-                      if dirExists
-                        then do
-                          removeDirectoryRecursive installDir
-                          hPutStrLn stderr $ "Cleaned up partial install: " <> installDir
-                        else return ()
                       hPutStrLn stderr $ show e
                       return False
             else do
@@ -1188,18 +1157,28 @@ cmdUninstall args config = do
       return True
     else do
       let skipDepCheck = uninstallAll args
-      allPassed <- mapM (\name -> uninstallOne config fdbDir libDir binDir exeDir dryRun skipDepCheck kind name) names
-      let anyRemoved = or allPassed
+      results <- mapM (\name -> uninstallOne config fdbDir libDir binDir exeDir dryRun skipDepCheck kind name) names
+      let anyRemoved = or (map fst results)
 
       -- Regenerate completions if anything was actually removed
       if anyRemoved && not dryRun
         then Completion.regenerateCompletions False (Config.exeDir config) (Config.configHome config </> "completions")
         else return ()
 
-      return True
+      return (all snd results)
 
+-- | DEP-18: take registered programs out of the managed environment.
+cmdUnregister :: UnregisterCommand -> IO Bool
+cmdUnregister args = case (unregisterAll args, unregisterNames args) of
+  (True, []) -> Build.removeFromEnvironment ["--all-registered"] []
+  (False, names@(_ : _)) -> Build.removeFromEnvironment ["--registered"] names
+  (True, _) -> hPutStrLn stderr "error: --all unregisters every program; give no names with it" >> return False
+  (False, []) -> hPutStrLn stderr "error: name the programs to unregister, or pass --all" >> return False
+
+-- | Uninstall one name: whether anything was removed, and whether nothing
+-- that should have been removed was refused.
 uninstallOne ::
-  Config.Config -> FilePath -> FilePath -> FilePath -> FilePath -> Bool -> Bool -> Maybe ListKind -> String -> IO Bool
+  Config.Config -> FilePath -> FilePath -> FilePath -> FilePath -> Bool -> Bool -> Maybe ListKind -> String -> IO (Bool, Bool)
 uninstallOne config fdbDir _ binDir exeDir dryRun skipDepCheck kind name = do
   let mayMid = either (const Nothing) (Just . fst) (Mod.parseModuleKey (T.pack name))
       moduleManifest = maybe (fdbDir </> name ++ ".module") (\m -> fdbDir </> Mod.moduleStem m ++ ".module") mayMid
@@ -1218,7 +1197,7 @@ uninstallOne config fdbDir _ binDir exeDir dryRun skipDepCheck kind name = do
   if not removeModule && not removeProgram
     then do
       putStrLn $ "Nothing found for '" <> name <> "'"
-      return False
+      return (False, True)
     else do
       -- Reverse dependency check for modules (skip when uninstalling all)
       if removeModule
@@ -1247,7 +1226,7 @@ uninstallOne config fdbDir _ binDir exeDir dryRun skipDepCheck kind name = do
               hPutStrLn stderr $ "Uninstalled module '" <> name <> "'"
         else return ()
 
-      if removeProgram
+      programLeft <- if removeProgram
         then do
           let binPath = binDir </> name
           binExists <- doesFileExist binPath
@@ -1258,15 +1237,30 @@ uninstallOne config fdbDir _ binDir exeDir dryRun skipDepCheck kind name = do
               case exeDirPath of
                 Just d -> putStrLn $ "  Remove: " <> d
                 Nothing -> return ()
+              return True
             else do
-              if binExists then removeFile binPath else return ()
-              case exeDirPath of
-                Just d -> removeDirectoryRecursive d
-                Nothing -> return ()
-              hPutStrLn stderr $ "Uninstalled program '" <> name <> "'"
-        else return ()
+              -- DEP-18: a program the environment recorded leaves its world
+              -- first; when the environment refuses, nothing is removed.
+              recorded <- maybe (return False) (\d -> doesFileExist (d </> Build.registrationFile)) exeDirPath
+              managed <- maybe False (not . null) <$> Env.lookupText Env.managedEnv
+              left <- case (recorded, managed) of
+                (True, True) -> Build.removeFromEnvironment ["--if-recorded"] [name]
+                (True, False) -> do
+                  hPutStrLn stderr $
+                    "'" <> name <> "' is recorded in a morloc environment's dependencies; uninstall it "
+                      <> "inside that environment (mim shell). Nothing was uninstalled."
+                  return False
+                _ -> return True
+              when left $ do
+                if binExists then removeFile binPath else return ()
+                case exeDirPath of
+                  Just d -> removeDirectoryRecursive d
+                  Nothing -> return ()
+                hPutStrLn stderr $ "Uninstalled program '" <> name <> "'"
+              return left
+        else return True
 
-      return (removeModule || removeProgram)
+      return (removeModule || (removeProgram && programLeft), programLeft)
 
 -- | Check if any other modules depend on the one being uninstalled
 checkReverseDeps :: FilePath -> String -> IO ()

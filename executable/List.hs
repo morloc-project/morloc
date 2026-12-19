@@ -34,7 +34,7 @@ import qualified Data.Map as Map
 import qualified Data.Set as Set
 import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
 import Data.Time.Format (defaultTimeLocale, formatTime)
-import Morloc.Data.Zip (zipWithSame)
+import Morloc.Data.Zip (zipWithPrefix, zipWithSame)
 import qualified Data.ByteString.Lazy as BL
 import Data.List (isSuffixOf, partition, sort, sortOn, tails, transpose)
 import Data.Containers.ListUtils (nubOrd)
@@ -48,6 +48,7 @@ import Morloc.Listing (Entry (..), Interface (..), firstProse, moduleInterface, 
 import Morloc.Module (findMainLocFile)
 import qualified Morloc.Module as Mod
 import qualified Morloc.Monad as MM
+import qualified Morloc.ProgramBuilder.Build as Build
 import Morloc.ProgramBuilder.Paths (installedManifestPath)
 import Morloc.Version (versionStr)
 import System.Directory
@@ -270,8 +271,14 @@ cmdList args config = do
   own <- newIORef Map.empty
   let cx = Ctx (sortOn mmName records) programs okRef ifaces own
   case map T.pack (listNames args) of
+    _ | listRegistered args && (listAll args || not (null (listNames args))) ->
+          complain cx "--registered adds to the inventory, which takes no names and no -a"
     [] | listAll args -> table cx (cxModules cx) (cxPrograms cx)
-       | otherwise -> inventory cx
+       | otherwise -> do
+           registered <- if listRegistered args then Build.registeredPrograms else return (Right [])
+           case registered of
+             Left why -> complain cx why
+             Right rs -> inventory cx rs
     names -> do
       sels <- catMaybes <$> mapM (select cx) names
       if listAll args
@@ -372,29 +379,43 @@ cmdList args config = do
       _ -> ""
 
     -- LIST-21
-    inventory cx = do
+    inventory cx registered = do
       let items =
             sortOn (\(n, k, _) -> (n, k)) $
-              [(mmName m, 0 :: Int, Left m) | m <- cxModules cx]
-                <> [(n, 1, Right p) | p@(n, _) <- cxPrograms cx]
+              [(mmName m, 0 :: Int, Left (Left m)) | m <- cxModules cx]
+                <> [(n, 1, Left (Right p)) | p@(n, _) <- cxPrograms cx]
+                <> [(n, 2, Right r) | r <- registered, let n = textField "name" r]
       if listJson args
         then do
           objs <- fmap catMaybes . forM items $ \(_, _, x) -> case x of
-            Left m -> return (Just (withKind "module" (mmRecord m)))
-            Right p -> fmap (withKind "program" . pmRecord) <$> manifest cx p
+            Left (Left m) -> return (Just (withKind "module" (mmRecord m)))
+            Left (Right p) -> fmap (withKind "program" . pmRecord) <$> manifest cx p
+            Right r -> return (Just (withKind "registered" r))
           BL.putStr (JSON.encode objs) >> putStrLn ""
         else do
           rows <- forM items $ \(_, _, x) -> case x of
-            Left m ->
+            Left (Left m) ->
               return $
                 map word [mmName m, "module", mmVersion m, mmLibrary m, T.take 8 (mmHash m), mmReason m, maybe "" stamp (mmTime m)]
                   <> [dash (firstProse [mmSynopsis m]) | desc]
-            Right p@(n, _) -> do
+            Left (Right p@(n, _)) -> do
               pm <- manifest cx p
               return $
                 map word [n, "program", "", "", "", "explicit", maybe "" stamp (pm >>= pmTime)]
                   <> [dash (maybe "" (firstProse . pmDesc) pm) | desc]
+            Right r -> do
+              -- LIST-28
+              let source = textField "source" r
+              present <- doesFileExist (T.unpack source)
+              return $
+                map word [textField "name" r, "registered", "", "", "", "explicit", ""]
+                  <> [source <> (if present then "" else " (missing)")]
           mapM_ TIO.putStrLn (align rows)
+
+    textField k (JSON.Object o) = case KM.lookup (JK.fromText k) o of
+      Just (JSON.String t) -> t
+      _ -> ""
+    textField _ _ = ""
 
     withKind k (JSON.Object o) = JSON.Object (KM.insert "kind" (JSON.String k) o)
     withKind _ v = v
@@ -740,9 +761,10 @@ bracket p0 = go [] body0
 isGlob :: T.Text -> Bool
 isGlob = T.any (`elem` ("*?[" :: String))
 
--- | Rows of fields, each column but the last padded to its widest field.
+-- | Rows of fields, each field but a row's last padded to its column's
+-- widest. Rows may differ in length: a row ends where its fields do.
 align :: [[T.Text]] -> [T.Text]
-align rows = [T.intercalate " " (zipWithSame (\w t -> T.justifyLeft w ' ' t) widths (init r) <> [last r]) | r <- rows, not (null r)]
+align rows = [T.intercalate " " (zipWithPrefix (\w t -> T.justifyLeft w ' ' t) widths (init r) <> [last r]) | r <- rows, not (null r)]
   where
     widths = map (maximum . map T.length) (transpose [init r | r <- rows, not (null r)])
 

@@ -22,6 +22,7 @@ module UI
   , ListCommand (..)
   , ListKind (..)
   , UninstallCommand (..)
+  , UnregisterCommand (..)
   , NewCommand (..)
   , EvalCommand (..)
   , ConfigCommand (..)
@@ -53,6 +54,7 @@ data CliCommand
   = CmdMake MakeCommand
   | CmdInstall InstallCommand
   | CmdUninstall UninstallCommand
+  | CmdUnregister UnregisterCommand
   | CmdList ListCommand
   | CmdTypecheck TypecheckCommand
   | CmdDump DumpCommand
@@ -73,6 +75,7 @@ cliParser =
     ( makeSubcommand
         <> installSubcommand
         <> uninstallSubcommand
+        <> unregisterSubcommand
         <> listSubcommand
         <> typecheckSubcommand
         <> dumpSubcommand
@@ -99,6 +102,8 @@ data MakeCommand = MakeCommand
   , makeBuildDir :: Maybe String
   , makeName :: Maybe String
   , makeInstall :: Bool
+  , makeRegister :: Bool
+  , makeReplace :: Bool
   , makeForce :: Bool
   , makeInclude :: [String]
   , makeUnsafeSkipNullCheck :: Bool
@@ -128,6 +133,8 @@ makeCommandParser =
     <*> optBuildDir
     <*> optName
     <*> optMakeInstall
+    <*> optMakeRegister
+    <*> optMakeReplace
     <*> optMakeForce
     <*> optMakeInclude
     <*> optUnsafeSkipNullCheck
@@ -323,6 +330,7 @@ data InstallCommand = InstallCommand
   , installVanilla :: Bool
   , installVerbose :: Int
   , installNoRebuild :: Bool
+  , installReplace :: Bool
   , installModuleStrings :: [String]
   }
 
@@ -337,6 +345,7 @@ makeInstallParser =
     <*> optVanilla
     <*> optVerbose
     <*> optNoRebuild
+    <*> optMakeReplace
     <*> optModuleStrings
 
 installSubcommand :: Mod CommandFields CliCommand
@@ -516,6 +525,7 @@ data ListCommand = ListCommand
   , listReexports :: Bool
   , listDesc :: Bool
   , listJson :: Bool
+  , listRegistered :: Bool
   }
 
 makeListParser :: Parser ListCommand
@@ -528,6 +538,7 @@ makeListParser =
     <*> switch (short 'r' <> long "reexports" <> help "Add the entries a module re-exports from other packages")
     <*> switch (short 'd' <> long "desc" <> help "Add the first line of each entry's docstring")
     <*> switch (long "json" <> help "Write the output as JSON, with everything known of each entry")
+    <*> switch (long "registered" <> help "Add the programs registered in this environment to the inventory")
 
 listSubcommand :: Mod CommandFields CliCommand
 listSubcommand =
@@ -573,6 +584,25 @@ makeUninstallParser =
     <*> optUninstallKind
     <*> optDryRun
     <*> optUninstallAll
+
+data UnregisterCommand = UnregisterCommand
+  { unregisterAll :: Bool
+  , unregisterNames :: [String]
+  }
+
+unregisterSubcommand :: Mod CommandFields CliCommand
+unregisterSubcommand =
+  command
+    "unregister"
+    ( info
+        ( CmdUnregister
+            <$> ( UnregisterCommand
+                    <$> switch (long "all" <> help "Unregister every registered program")
+                    <*> many (argument str (metavar "NAME..." <> help "Programs to unregister"))
+                )
+        )
+        (progDesc "Remove registered programs' dependencies from the environment")
+    )
 
 uninstallSubcommand :: Mod CommandFields CliCommand
 uninstallSubcommand =
@@ -781,6 +811,20 @@ optOffline =
   switch
     ( long "offline"
         <> help "Do not auto-download missing module dependencies"
+    )
+
+optMakeRegister :: Parser Bool
+optMakeRegister =
+  switch
+    ( long "register"
+        <> help "Add the program's dependencies to the environment and keep them there"
+    )
+
+optMakeReplace :: Parser Bool
+optMakeReplace =
+  switch
+    ( long "replace"
+        <> help "Let a registration or install take a name another source holds"
     )
 
 optMakeForce :: Parser Bool

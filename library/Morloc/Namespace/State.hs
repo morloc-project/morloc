@@ -288,6 +288,13 @@ data MorlocState = MorlocState
   , stateModuleName :: Maybe MVar
   , stateInstall :: Bool
   , stateInstallForce :: Bool
+  , stateRegister :: Bool
+  -- ^ The build adds its dependencies to the managed environment's world
+  -- (DEP-17); an install implies it
+  , stateReplace :: Bool
+  -- ^ A registration or install may take a name another source holds (DEP-19)
+  , stateInstallIncludes :: [Text]
+  -- ^ @--include@ patterns an install adds to its package's own
   , stateInstallDir :: Maybe Path
   -- ^ The build dir @<root>/<key>-build@ (where manifest.json + pools land),
   -- for both make and install. See 'stateBuildRoot' for the root.
@@ -428,6 +435,8 @@ data MorlocState = MorlocState
   -- the index it took the name from.
   -- ^ Map from export manifold ID to its original return effect labels
   , stateProjectRoot :: Maybe Path
+  , stateEntryFile :: Maybe Path
+  -- ^ The entry module's file as given, Nothing for an expression
   -- ^ Project root directory (directory of the entry-point file)
   , stateEnvSpecLangs :: [Text]
   -- ^ The languages the built program's pools use (from the emitted
@@ -1356,6 +1365,9 @@ instance Defaultable MorlocState where
       , stateModuleName = Nothing
       , stateInstall = False
       , stateInstallForce = False
+      , stateRegister = False
+      , stateReplace = False
+      , stateInstallIncludes = []
       , stateInstallDir = Nothing
       , stateCompiledAt = Nothing
       , stateBuildRoot = Nothing
@@ -1398,6 +1410,7 @@ instance Defaultable MorlocState where
       , stateNameSource = Map.empty
       , stateDebugCallee = Map.empty
       , stateProjectRoot = Nothing
+      , stateEntryFile = Nothing
       , stateEnvSpecLangs = []
       , stateEvalMode = False
       , stateEnvPrefix = Nothing

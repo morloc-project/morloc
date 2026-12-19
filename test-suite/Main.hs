@@ -42,6 +42,7 @@ import ListSolverTests (listSolverTests)
 import NatDecideTests (natDecideTests)
 import RefutablePatternTests (refutablePatternTests)
 import LockFileTests (lockFileTests)
+import SwapTests (swapTests)
 import RustPoolBuildTests (rustPoolBuildTests)
 import SchemaHintTests (schemaHintTests)
 import SizeParseTests (sizeParseTests)
@@ -172,6 +173,7 @@ unitTests =
   , refutablePatternTests
   , rustPoolBuildTests
   , lockFileTests
+  , swapTests
   , packageTests
   , installedProgramTests
   , fetchedCommitTests
