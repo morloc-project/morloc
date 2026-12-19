@@ -281,6 +281,7 @@ buildInstalledModules args verbosity conf buildConfig installed = do
                   , moProgramKey = Just name
                   , moRebuild = Just recipe
                   , moReplace = installReplace args
+                  , moSsh = installUseSSH args == Mod.SshProtocol
                   }
           makeAndInstall (Just locFile) Nothing (Code code) [] verbosity' config buildConfig' forceOverwrite mopts
 
@@ -299,7 +300,7 @@ data MakeOptions = MakeOptions
   , moProgramKey :: Maybe String
   , moWrapperSpecs :: Maybe [WrapperSpec]
   , moBuildParentDir :: Maybe Path
-  , moOffline :: Bool
+  , moSsh :: Bool
   , moRebuild :: Maybe RebuildRecipe
   , moWorkspace :: Maybe String
   , moRegister :: Bool
@@ -322,7 +323,7 @@ defaultMakeOptions =
     , moProgramKey = Nothing
     , moWrapperSpecs = Nothing
     , moBuildParentDir = Nothing
-    , moOffline = False
+    , moSsh = False
     , moRebuild = Nothing
     , moWorkspace = Nothing
     , moRegister = False
@@ -363,9 +364,8 @@ applyMakeOptions mopts s =
     , stateWrapperSpecs = moWrapperSpecs mopts
     , stateBuildParentDir = moBuildParentDir mopts
     , stateRebuild = moRebuild mopts
-    -- applyMakeOptions runs only on build paths (make / make --install /
-    -- install --build); auto-install defaults on there unless --offline.
-    , stateAutoInstall = not (moOffline mopts)
+    , stateAutoInstall = moRegister mopts
+    , stateAutoInstallSsh = moSsh mopts
     , stateWorkspaceChoice = Mod.parseWorkspaceChoice . Just <$> moWorkspace mopts
     , stateRegister = moRegister mopts
     , stateReplace = moReplace mopts
@@ -380,7 +380,7 @@ makeAndInstall path outfile code extraIncludes verbosity config buildConfig forc
   let action = do
         MM.modify $ \s ->
           (applyMakeOptions mopts s)
-            {stateInstall = True, stateInstallForce = force, stateInstallIncludes = extraIncludes}
+            {stateInstall = True, stateInstallForce = force, stateInstallIncludes = extraIncludes, stateAutoInstall = True}
         M.writeProgram translator path code
   result <- MM.runMorlocMonad outfile verbosity config buildConfig action
   passed <- MM.writeMorlocReturn result
@@ -468,7 +468,7 @@ cmdMakeWith args verbosity config buildConfig path code progKey = do
               , moProgramKey = Just progKey
               , moWrapperSpecs = Just wrapperSpecs
               , moBuildParentDir = makeBuildDir args
-              , moOffline = makeOffline args
+              , moSsh = makeSsh args
               , moRebuild = recipe
               , moWorkspace = makeWorkspace args
               , moRegister = makeRegister args

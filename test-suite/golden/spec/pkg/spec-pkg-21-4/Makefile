@@ -6,7 +6,7 @@ all:
 	rm -rf obs.txt *.err state tpkg/test/test tpkg/test/test-build
 	mkdir -p $(STATE)
 	cp $(REAL)/LAYOUT $(STATE)/
-	(cd tpkg/test && $(M) make -o test main.loc) 2> suite.err; echo "make: exit $$?" >> obs.txt
+	(cd tpkg/test && $(M) make --install -o test main.loc) 2> suite.err; echo "make: exit $$?" >> obs.txt
 	grep -q "github:bob/mock@hash:0123456789abcdef0123456789abcdef01234567" suite.err && echo "fetched at the test-deps pin" >> obs.txt || echo "UNEXPECTED: not fetched at the test-deps pin" >> obs.txt
 	grep -q "has no recorded origin" suite.err && echo "UNEXPECTED: refused for want of an origin" >> obs.txt || echo OK >> obs.txt
 	cat suite.err >> build.err

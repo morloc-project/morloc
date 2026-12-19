@@ -7,7 +7,7 @@ all:
 	mkdir -p $(SANDBOX)/home/bin $(SANDBOX)/home/tmp
 	for d in include lib opt runtime lang; do ln -s $(REAL_HOME)/$$d $(SANDBOX)/home/$$d; done
 	ln -s $(REAL_HOME)/bin/morloc-nexus $(SANDBOX)/home/bin/morloc-nexus
-	cd work && $(ENV) morloc make --install --offline ../proj/main.loc 2>> ../build.err || echo "install refused" >> ../obs.txt
+	cd work && $(ENV) morloc make --install ../proj/main.loc 2>> ../build.err || echo "install refused" >> ../obs.txt
 	grep -c "lie outside the package root" build.err >> obs.txt
 	test -e $(SANDBOX)/home/bin/main || echo "no launcher" >> obs.txt
 

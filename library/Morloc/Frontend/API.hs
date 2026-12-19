@@ -59,7 +59,7 @@ parse f (Code code) = do
   langMap <- buildLangMap'
 
   -- Load the env's module-pin snapshot only when auto-install can actually run
-  -- (`morloc make`, not --offline). Read-only commands (typecheck, dump) and
+  -- (a `morloc make` with --register or --install). Read-only commands (typecheck, dump) and
   -- eval never install, so they must neither pay the directory scan nor be
   -- aborted by a conflicting snapshot they will not consult. `morloc install`
   -- loads it separately (Subcommands.cmdInstall).
@@ -201,8 +201,8 @@ parse f (Code code) = do
   where
     -- Resolve an import to a file path. Local (.dot) imports are project
     -- files and are never downloaded. A missing bare/namespaced import is
-    -- auto-downloaded only when stateAutoInstall is set (make, unless
-    -- --offline), we are not in eval mode, its package is not read from a
+    -- auto-downloaded only when stateAutoInstall is set (a make with
+    -- --register or --install), we are not in eval mode, its package is not read from a
     -- working tree, and the importing module's package holds no local
     -- module of that name (MOD-7: findModule then names it rather than
     -- install a registry package in its place).

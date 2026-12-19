@@ -149,6 +149,7 @@ copyState oldIdx newIdx = do
       , stateGuestLinkFlags = stateGuestLinkFlags s
       , stateAllowLocalModules = stateAllowLocalModules s
       , stateAutoInstall = stateAutoInstall s
+      , stateAutoInstallSsh = stateAutoInstallSsh s
       , stateSnapshot = stateSnapshot s
       , stateEvalSandbox = stateEvalSandbox s
       , stateUnsafeSkipNullCheck = stateUnsafeSkipNullCheck s

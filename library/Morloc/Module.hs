@@ -1178,9 +1178,10 @@ findInstalledModule localRoot currentModule importModule = do
             <+> indent 4 (vsep (map pretty systemPaths))
           <> if midLibrary mid == localLibraryName
             then "\n" <> localModuleMissing mid
-            else "\nMaybe try running: morloc install" <+> pretty (moduleKey mid)
+            else "\nInstall it with 'morloc install" <+> pretty (moduleKey mid) <> "', or build with --register or --install, which install what a build is missing."
 
-{- | Install a missing module during `morloc make`. The environment's
+{- | Install a missing module during a `morloc make` that changes the
+environment (`--register`, `--install`). The environment's
 snapshot pin wins (PKG-7), then a pin of the root project (PKG-6), else the
 latest commit from the library's origin. Transitive dependencies are resolved
 by the install itself. Installed modules are typechecked as part of the
@@ -1202,7 +1203,8 @@ autoInstallDep importModule = do
   let pins = Map.fromList [(mdepKey d, (mdepHash d, mdepSource d)) | meta <- metas, d <- packageMorlocDependencies meta]
   req <- either MM.throwRejected return (dependencyRequest snapshot Map.empty pins mid)
   MM.say $ "Auto-installing missing dependency:" <+> pretty (reqText req)
-  installTop DoNotOverwrite HttpsProtocol Nothing Map.empty AutoDependency req
+  ssh <- MM.gets stateAutoInstallSsh
+  installTop DoNotOverwrite (if ssh then SshProtocol else HttpsProtocol) Nothing Map.empty AutoDependency req
 
 -- | A request for a module the snapshot pins to a source, giving no source
 -- of its own, fetches from the snapshot's source (PKG-7).

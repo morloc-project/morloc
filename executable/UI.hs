@@ -114,7 +114,7 @@ data MakeCommand = MakeCommand
   , makeTmpdir :: Maybe String
   , makeDebugTrace :: Bool
   , makeLangParams :: [String]
-  , makeOffline :: Bool
+  , makeSsh :: Bool
   , makeWorkspace :: Maybe String
   , makeSlurm :: Bool
   , makeScript :: String
@@ -145,7 +145,7 @@ makeCommandParser =
     <*> optTmpdir
     <*> optDebugTrace
     <*> optLangParams
-    <*> optOffline
+    <*> optMakeSsh
     <*> optWorkspace
     <*> optMakeSlurm
     <*> optScript
@@ -806,11 +806,11 @@ optWorkspace =
       <> metavar "FILE|off"
       <> help "The workspace file whose members are read from their working trees, or off for none (default: $MORLOC_WORKSPACE, else the nearest morloc-workspace.yaml above the entry file)"
 
-optOffline :: Parser Bool
-optOffline =
+optMakeSsh :: Parser Bool
+optMakeSsh =
   switch
-    ( long "offline"
-        <> help "Do not auto-download missing module dependencies"
+    ( long "ssh"
+        <> help "Fetch modules a --register or --install build installs over SSH"
     )
 
 optMakeRegister :: Parser Bool

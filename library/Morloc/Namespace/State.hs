@@ -457,9 +457,11 @@ data MorlocState = MorlocState
   -- eval mode (the API sandbox boundary) unless --allow-local-modules.
   , stateAutoInstall :: Bool
   -- ^ When True, a missing bare/namespaced module dependency is auto-downloaded
-  -- during import resolution. Enabled only by `morloc make` (and disabled there
-  -- by `--offline`); left False for read-only commands (typecheck, dump) and for
-  -- eval/served mode, so those never trigger network installs.
+  -- during import resolution. Enabled only by a build that changes the
+  -- environment (`--register`, `--install`); a plain build, the read-only
+  -- commands and eval never install.
+  , stateAutoInstallSsh :: Bool
+  -- ^ Auto-installs fetch over SSH rather than HTTPS
   , stateSnapshot :: Map.Map Text (Text, Maybe Text)
   -- ^ The environment's snapshot pins (PKG-7), module key to hash and source.
   -- Consulted authoritatively during module resolution: a snapshot pin
@@ -1418,6 +1420,7 @@ instance Defaultable MorlocState where
       , stateGuestLinkFlags = []
       , stateAllowLocalModules = True
       , stateAutoInstall = False
+      , stateAutoInstallSsh = False
       , stateSnapshot = Map.empty
       , stateEvalSandbox = Nothing
       , stateUnsafeSkipNullCheck = False
