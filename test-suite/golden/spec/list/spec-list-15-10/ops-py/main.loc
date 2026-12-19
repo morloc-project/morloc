@@ -1,0 +1,9 @@
+module ops-py (*)
+
+import golden/ops
+
+instance Combine Str where
+  source Py ("max" as combine)
+
+instance Combine Real where
+  source Py from "ops.py" ("combine_real" as combine)

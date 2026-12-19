@@ -38,7 +38,7 @@ import Morloc.Data.Zip (zipWithSame)
 import qualified Data.ByteString.Lazy as BL
 import Data.List (isSuffixOf, partition, sort, sortOn, tails, transpose)
 import Data.Containers.ListUtils (nubOrd)
-import Data.Maybe (catMaybes, fromMaybe, isJust)
+import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing)
 import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
 import Data.Time.Clock (UTCTime, getCurrentTime)
@@ -241,7 +241,12 @@ data Selection
 
 -- | A line of a page, an entry shown in detail, or the instances among the
 -- entries a name selects, one line each (LIST-15).
-data Out = OutLine T.Text Row | OutDetail Row | OutInstances [Row]
+data Out
+  = OutLine T.Text Row
+  | OutDetail Bool [Row] Row
+  -- ^ whether to name the module that offers it, the fixities shown above
+  -- it, and the entry
+  | OutInstances [Row]
 
 data Ctx = Ctx
   { cxModules :: [ModuleManifest]
@@ -419,19 +424,18 @@ cmdList args config = do
           mapM_ (TIO.putStr . outText impls) (zip [0 :: Int ..] outs)
 
     outRows (OutLine _ r) = [r]
-    outRows (OutDetail r) = [r]
+    outRows (OutDetail _ fs r) = fs <> [r]
     outRows (OutInstances rs) = rs
 
-    isTermDetail (OutDetail r) = isTermLike r
+    isTermDetail (OutDetail _ _ r) = isTermLike r
     isTermDetail _ = False
 
     outText _ (_, OutLine l _) = l <> "\n"
-    outText impls (k, OutDetail r) = detailText impls (k, r)
+    outText impls (k, OutDetail showMod fs r) = detailText impls k showMod fs r
     outText _ (k, OutInstances rs) =
       T.unlines $
         ["" | k > 0]
-          <> ["  instances"]
-          <> ["    " <> rowDecl r <> "  " <> rowModule r <> maybe "" (\e -> "  " <> location e) (rowEntry r) | r <- rs]
+          <> map ("  " <>) (columns [[rowDecl r, maybe "" location (rowEntry r)] | r <- rs])
 
     selectionOuts cx prefixed sel = case sel of
       Pages _ ms ps -> (<>) <$> (concat <$> mapM (modulePage cx prefixed) ms) <*> (concat <$> mapM (programPage cx prefixed) ps)
@@ -447,20 +451,26 @@ cmdList args config = do
             , entryOrigin e == "declared"
             , entryKind e `notElem` ["source", "native"]
             ]
-        found cx w (nubOn declKey rows)
+        found cx True w (nubOn declKey rows)
       Named w (Just (ms, ps)) n -> do
         mrows <- fmap concat . forM ms $ \m -> do
           r <- getIface cx m
           return [entryRowOf (mmName m) e | Just i <- [r], e <- ifaceEntries i, entryRow e, entryName e == n]
         prows <- concat <$> mapM (programRows cx) ps
-        found cx w (mrows <> [r | r <- prows, rowKind r == "command", rowName r == n])
+        found cx (isGlob (fst (T.breakOn ":" w))) w (mrows <> [r | r <- prows, rowKind r == "command", rowName r == n])
 
     declKey r = (rowKind r, rowName r, entryFile <$> rowEntry r, entryLine <$> rowEntry r)
 
-    found cx w [] = complain cx ("no installed entry is named by '" <> T.unpack w <> "'") >> return []
-    found _ _ rows =
+    found cx _ w [] = complain cx ("no installed entry is named by '" <> T.unpack w <> "'") >> return []
+    found _ showMod _ rows =
       let (insts, others) = partition ((== "instance") . rowKind) rows
-       in return (map OutDetail others <> [OutInstances insts | not (null insts)])
+          sameName a b = rowModule a == rowModule b && rowName a == rowName b
+          attached f = rowKind f == "fixity" && any (\r -> isTermLike r && sameName f r) others
+          fixitiesOf r = if isTermLike r then [f | f <- others, attached f, sameName f r] else []
+       in return
+            ( [OutDetail showMod (fixitiesOf r) r | r <- others, not (attached r)]
+                <> [OutInstances insts | not (null insts)]
+            )
 
     -- LIST-22
     modulePage cx prefixed m = do
@@ -538,32 +548,50 @@ cmdList args config = do
         , "code" .= entryCode i
         ]
 
-    detailText impls (k, r) =
-      T.unlines $
+    -- LIST-15
+    detailText impls k showMod fs r =
+      T.unlines . map T.stripEnd $
         ["" | k > 0]
-          <> [rowDecl r]
-          <> field "kind" (rowKind r)
-          <> field "module" (rowModule r)
-          <> maybe [] declaredAt (rowEntry r)
-          <> maybe [] partLines (rowEntry r)
-          <> (case rowEntry r of
-                Just e | not (null (entryCode e)) -> block (entryCode e)
-                _ -> block (rowDoc r))
-          <> maybe [] (implementationLines impls) (rowEntry r)
+          <> map rowDecl fs
+          <> body
+          <> concatMap (dedent . entryCode . snd) inlined
+          <> ["in " <> rowModule r | showMod]
+          <> maybe [] atLine (rowEntry r)
+          <> implementationLines rest
+      where
+        impls' = if isTermLike r then maybe [] (implementationsOf impls) (rowEntry r) else []
+        (inlined, rest) = case (rowEntry r, impls') of
+          (Just e, [x@(_, i)])
+            | entryKind e == "term"
+            , entryLang i == Just "morloc"
+            , isNothing (instanceHeadOf i)
+            , entryFile i == entryFile e ->
+                ([x], [])
+          _ -> ([], impls')
+        body = case rowEntry r of
+          Nothing -> map docLine (rowDoc r) <> [rowDecl r]
+          Just e -> entryBody e
 
-    field k v = ["  " <> T.justifyLeft 10 ' ' k <> v]
+    docLine l = if T.null l then "--'" else "--' " <> l
 
-    declaredAt e =
-      field "declared" (entryModule e <> maybe "" (\f -> "  " <> T.pack f <> maybe "" (\l -> ":" <> T.pack (show l)) (entryLine e)) (entryFile e))
-        <> maybe [] (field "lang") (entryLang e)
-        <> maybe [] (field "foreign") (entryForeign e)
-        <> maybe [] (field "path" . T.pack) (entryPath e)
+    entryBody e
+      | entryKind e == "fixity" = [entryDecl e]
+      | entryKind e == "method" =
+          (fst (T.breakOn ": " (entryDecl e)) <> " where") : map ("  " <>) (orDecl (entryCode e))
+      | not (null (entryParts e)) && not ("data " `T.isPrefixOf` entryDecl e) =
+          takeWhile isDocText (entryCode e)
+            <> [fromMaybe (entryDecl e) (entryPage e)]
+            <> map (\l -> T.stripEnd ("  " <> l)) (columns [[n, t, d] | (n, t, d) <- entryParts e])
+      | otherwise = orDecl (entryCode e)
+      where
+        orDecl [] = [entryDecl e]
+        orDecl ls = ls
 
-    partLines e = case entryParts e of
-      [] -> []
-      ps ->
-        ["", "  " <> (if "data " `T.isPrefixOf` entryDecl e then "constructors" else "fields")]
-          <> map (\l -> T.stripEnd ("    " <> l)) (columns [[n, t, d] | (n, t, d) <- ps])
+    isDocText = T.isPrefixOf "--'" . T.stripStart
+
+    atLine e = case entryFile e of
+      Just _ -> ["at " <> location e]
+      Nothing -> []
 
     -- fields separated by two spaces, each column but the last padded,
     -- and a column empty on every line left out
@@ -572,29 +600,43 @@ cmdList args config = do
           widths = map (maximum . map T.length) (init' cols)
           init' xs = if null xs then [] else init xs
           lines' = transpose cols
-       in [T.intercalate "  " (zipWithSame (\w t -> T.justifyLeft w ' ' t) widths (init' r) <> lastOf r) | r <- lines']
+       in [T.stripEnd (T.intercalate "  " (zipWithSame (\w t -> T.justifyLeft w ' ' t) widths (init' r) <> lastOf r)) | r <- lines']
       where
         lastOf r = if null r then [] else [last r]
 
-    block [] = []
-    block ls = "" : map ("  " <>) ls
+    dedent ls =
+      let indents = [T.length (T.takeWhile (== ' ') l) | l <- ls, not (T.null (T.strip l))]
+          n = if null indents then 0 else minimum indents
+       in map (T.drop n) ls
 
-    implementationLines impls e = case implementationsOf impls e of
-      [] -> []
-      xs -> ["", "  implementations"] <> concatMap implLine xs
+    implementationLines [] = []
+    implementationLines xs =
+      "" : case [h | Just h <- map (instanceHeadOf . snd) xs] of
+        [] -> concatMap (implLine "  ") xs
+        _ ->
+          concat
+            [ ("  " <> h) : concatMap (implLine "    ") [x | x <- xs, instanceHeadOf (snd x) == Just h]
+            | h <- nubOn id [h' | Just h' <- map (instanceHeadOf . snd) xs]
+            ]
+            <> concatMap (implLine "  ") [x | x <- xs, isNothing (instanceHeadOf (snd x))]
+      where
+        langOf i = fromMaybe "" (entryLang i)
+        quoted i = maybe "" (\f -> "\"" <> f <> "\"") (entryForeign i)
+        langW = maximum (map (T.length . langOf . snd) xs)
+        foreignW = maximum (0 : [T.length (quoted i) | (_, i) <- xs, entryLang i /= Just "morloc"])
+        implLine ind (_, i) = case entryLang i of
+          Just "morloc" ->
+            T.stripEnd (ind <> T.justifyLeft langW ' ' "morloc" <> "  " <> location i)
+              : map (\l -> T.stripEnd (ind <> "  " <> l)) (dedent (entryCode i))
+          _ ->
+            [ T.stripEnd $
+                ind <> T.justifyLeft langW ' ' (langOf i) <> "  " <> T.justifyLeft foreignW ' ' (quoted i)
+                  <> maybe "" (\p -> "  " <> T.pack p) (entryPath i)
+            ]
 
-    implLine (key, i) = case entryLang i of
-      Just "morloc" ->
-        ("    " <> key <> "  morloc  " <> location i <> instancePart i) : map ("      " <>) (entryCode i)
-      lang ->
-        [ "    " <> key <> "  " <> fromMaybe "" lang <> "  " <> instancePart i
-            <> maybe "" (\f -> "\"" <> f <> "\"") (entryForeign i)
-            <> maybe "" (\p -> "  " <> T.pack p) (entryPath i)
-        ]
-
-    instancePart i = case T.breakOn ": " (entryDecl i) of
-      (h, rest) | "instance " `T.isPrefixOf` h && not (T.null rest) -> h <> "  "
-      _ -> ""
+    instanceHeadOf i = case T.breakOn ": " (entryDecl i) of
+      (h, rest) | "instance " `T.isPrefixOf` h && not (T.null rest) -> Just h
+      _ -> Nothing
 
     location i = maybe "" (\f -> T.pack f <> maybe "" (\l -> ":" <> T.pack (show l)) (entryLine i)) (entryFile i)
 

@@ -1,21 +1,22 @@
 --- list :area ---
+--' The area of a shape
+--'
+--' @arg --shape
 area :: Shape -> Real
-  kind      term
-  module    golden/shapes
-  declared  golden/shapes  STATE/src/morloc/plane/golden/shapes/main.loc:16
+in golden/shapes
+at STATE/src/morloc/plane/golden/shapes/main.loc:16
 
-  --' The area of a shape
-  --'
-  --' @arg --shape
-  area :: Shape -> Real
-
-  implementations
-    golden/shapes-py  py  "shape_area"  STATE/src/morloc/plane/golden/shapes-py/shapes.py
+  py  "shape_area"  STATE/src/morloc/plane/golden/shapes-py/shapes.py
 --- list area ---
 same
 --- list golden/shapes-py:area ---
-source py from "shapes.py" ("shape_area" as area)
+source Py from "shapes.py" ("shape_area" as area)
+at STATE/src/morloc/plane/golden/shapes-py/main.loc:5
+--' The area of a shape
+--'
+--' @arg --shape
 area :: Shape -> Real
+at STATE/src/morloc/plane/golden/shapes/main.loc:16
 --- list 'golden/*:scale' ---
 2
 --- list :nope ---

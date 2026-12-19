@@ -7,7 +7,7 @@ data Shape = Circle Real | Square Real
 golden/shapes	module	golden/shapes	module golden/shapes 0.2.0
 --- list golden/shapes:area ---
 area :: Shape -> Real
-  kind      term
+at STATE/src/morloc/plane/golden/shapes/main.loc:16
 --- list golden/shapes:scale golden/shapes ---
 scale :: Real -> Shape -> Shape
 area :: Shape -> Real

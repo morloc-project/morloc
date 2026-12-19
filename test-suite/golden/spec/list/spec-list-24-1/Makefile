@@ -6,7 +6,7 @@ all: setup
 	echo "--- list area ---" >> obs.txt
 	$(M) list area > bare.out 2>> build.err; $(M) list :area > colon.out 2>> build.err; cmp -s bare.out colon.out && echo same >> obs.txt
 	echo "--- list golden/shapes-py:area ---" >> obs.txt
-	$(M) list golden/shapes-py:area 2>> build.err | awk '/^[^ ]/' >> obs.txt
+	$(M) list golden/shapes-py:area 2>> build.err | sed 's|$(STATE)|STATE|g' | awk '/^[^ ]/' >> obs.txt
 	echo "--- list 'golden/*:scale' ---" >> obs.txt
 	$(M) list 'golden/*:scale' 2>> build.err | grep -c '^scale ::' >> obs.txt
 	echo "--- list :nope ---" >> obs.txt

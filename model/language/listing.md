@@ -367,27 +367,52 @@ term.
 ## Detail
 
 ### LIST-15 The detail of a name
-Intent: ruled 2026-12-17
-Tests: spec-list-15-1, spec-list-15-2, spec-list-15-3, spec-list-15-4, spec-list-15-5, spec-list-15-6, spec-list-15-7, spec-list-15-8, spec-list-15-9
-Code: conforms 2026-12-17
+Intent: ruled 2026-12-19
+Tests: spec-list-15-1, spec-list-15-2, spec-list-15-3, spec-list-15-4, spec-list-15-5, spec-list-15-6, spec-list-15-7, spec-list-15-8, spec-list-15-9, spec-list-15-10
+Code: conforms 2026-12-19
 
-For each entry LIST-24 selects, the detail shows: its declaration as the
-table has it; its kind; the module and the file and line where it is
-declared; the morloc source text of its declaration, with the docstring
-above it as written; and, for a term or method, each installed
-implementation: a morloc definition with its file, line and source text,
-or a sourced one with its language, instance head, foreign name and the
-absolute path of its file. Foreign source code is never shown, only its
-path. A `record`, `object` or `table` also shows its fields, and a `data`
-type its constructors, one line each: the field's name and type, or the
-constructor's name and fields, then the first line of its docstring. The
-source text of a class holds its methods. The instances among the selected
-entries are shown after the other entries, one line each: the instance
-head, the module that lists it, and the file and line where it is
-declared. The detail is for reading; it is not rows.
+The detail shows each entry LIST-24 selects as its morloc source text,
+once, then where it is declared, then what implements it. Nothing the
+source text says is repeated: there is no kind line and no separate
+declaration line.
 
-Why: 2026-12-17, a record's fields and a class's instances were moved off
-the page to here; one block per instance buried the class.
+An entry's block is, in order:
+
+1. Its source text as written, with the docstring above it. A term or
+   method is preceded by the fixity of the same name in the same module,
+   as `infix[lr] <precedence> (<op>)`, and that fixity is not shown
+   again on its own. A method is shown inside its class head,
+   `class <head> where`, with its own lines indented below it. A
+   `record`, `object` or `table` shows its docstring, its head
+   (`record <Name>`) and its fields, one line each: name, type, and the
+   first line of the field's docstring, in aligned columns. A program
+   command, which has no source text, shows its docstring as `--'` lines
+   above its declaration.
+2. For a term with exactly one implementation, written in morloc in the
+   file that declares the term: that definition's source text.
+3. `in <module>`, the module that offers the entry, when the argument did
+   not name exactly one module (an empty module part, or a glob).
+4. `at <file>:<line>`, the absolute path of the file that declares it.
+5. For a term or method, every other implementation, after a blank line,
+   in aligned columns. A sourced one is its language, its foreign name in
+   double quotes and the absolute path of its file (empty for a builtin);
+   one written in morloc is `morloc` and its file and line, with its source
+   text indented below. A method's implementations are grouped under each
+   instance head (`instance <Class> <type>`), in the order the heads are
+   first met. Foreign source code is never shown, only its path.
+
+Every line but the source text, the definition and `in`/`at` is indented.
+The instances among the selected entries follow the other entries, after a
+blank line, one line each: the instance head and the file and line where
+it is declared. No line names a module that the path beside it already
+shows. Blocks are separated by a blank line. The detail is for reading; it
+is not rows.
+
+Why: 2026-12-19, the detail stated a name's module up to five times, its
+declaration twice and an operator's fixity as a second block, and showed a
+record's fields three times; the source text already carries all of it.
+2026-12-17, a record's fields and a class's instances were moved off the
+page to here; one block per instance buried the class.
 
 ## Output
 
