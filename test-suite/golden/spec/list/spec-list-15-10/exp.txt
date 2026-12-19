@@ -3,12 +3,12 @@ infixr 5 (<+)
 --' Keep the list
 (<+) :: [a] -> a -> [a]
 (<+) xs x = xs
-at STATE/src/morloc/plane/golden/ops/main.loc:9
+  at STATE/src/morloc/plane/golden/ops/main.loc:9
 --- list golden/ops:combine ---
 class Combine a where
   --' Combine two values
   combine :: a -> a -> a
-at STATE/src/morloc/plane/golden/ops/main.loc:15
+  at STATE/src/morloc/plane/golden/ops/main.loc:15
 
   instance Combine Real
     morloc  STATE/src/morloc/plane/golden/ops/main.loc:18
@@ -20,8 +20,8 @@ at STATE/src/morloc/plane/golden/ops/main.loc:15
 class Combine a where
   --' Combine two values
   combine :: a -> a -> a
-in golden/ops
-at STATE/src/morloc/plane/golden/ops/main.loc:15
+  in golden/ops
+  at STATE/src/morloc/plane/golden/ops/main.loc:15
 
   instance Combine Real
     morloc  STATE/src/morloc/plane/golden/ops/main.loc:18
@@ -34,6 +34,6 @@ at STATE/src/morloc/plane/golden/ops/main.loc:15
 class Combine a where
   --' Combine two values
   combine :: a -> a -> a
-at STATE/src/morloc/plane/golden/ops/main.loc:13
+  at STATE/src/morloc/plane/golden/ops/main.loc:13
 
   instance Combine Real  STATE/src/morloc/plane/golden/ops/main.loc:17

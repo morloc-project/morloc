@@ -401,7 +401,8 @@ An entry's block is, in order:
    instance head (`instance <Class> <type>`), in the order the heads are
    first met. Foreign source code is never shown, only its path.
 
-Every line but the source text, the definition and `in`/`at` is indented.
+Every line but the source text and the definition is indented, `in` and
+`at` by two spaces.
 The instances among the selected entries follow the other entries, after a
 blank line, one line each: the instance head and the file and line where
 it is declared. No line names a module that the path beside it already

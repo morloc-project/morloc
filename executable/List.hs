@@ -253,6 +253,7 @@ data Ctx = Ctx
   , cxPrograms :: [Program]
   , cxOk :: IORef Bool
   , cxIfaces :: IORef (Map.Map T.Text (Maybe Interface))
+  , cxOwn :: IORef (Map.Map T.Text (Maybe Interface))
   }
 
 cmdList :: ListCommand -> Config.Config -> IO Bool
@@ -266,7 +267,8 @@ cmdList args config = do
   programs <- readPrograms (Config.exeDir config)
   okRef <- newIORef (null bad)
   ifaces <- newIORef Map.empty
-  let cx = Ctx (sortOn mmName records) programs okRef ifaces
+  own <- newIORef Map.empty
+  let cx = Ctx (sortOn mmName records) programs okRef ifaces own
   case map T.pack (listNames args) of
     [] | listAll args -> table cx (cxModules cx) (cxPrograms cx)
        | otherwise -> inventory cx
@@ -328,6 +330,34 @@ cmdList args config = do
           modifyIORef' (cxIfaces cx) (Map.insert (mmName m) r')
           return r'
 
+    -- a module's entries without those it imports, read from their own
+    -- small cache file; the full interface is read only when that file is
+    -- missing or stale
+    getOwn cx m = do
+      memo <- readIORef (cxOwn cx)
+      case Map.lookup (mmName m) memo of
+        Just r -> return r
+        Nothing -> do
+          r <- ownOf cx m
+          modifyIORef' (cxOwn cx) (Map.insert (mmName m) r)
+          return r
+
+    ownOf cx m = case Mod.parseModuleKey (mmName m) of
+      Left _ -> fmap ownEntries <$> getIface cx m
+      Right (mid, _) -> do
+        compiler <- compilerStamp
+        let ownPath = ownCacheDir </> Mod.moduleStem mid <> ".json"
+        cached <- readCache ownPath compiler
+        case cached of
+          Just (_, i) -> return (Just (named (mmName m) i))
+          Nothing -> do
+            full <- readCache (cacheDir </> Mod.moduleStem mid <> ".json") compiler
+            case full of
+              Just (stamps, i) -> do
+                writeCacheFile ownPath compiler stamps (ownEntries i)
+                return (Just (named (mmName m) (ownEntries i)))
+              Nothing -> fmap ownEntries <$> getIface cx m
+
     manifest cx (name, r) = case r of
       Left e -> complain cx ("cannot read the manifest of program " <> T.unpack name <> ": " <> e) >> return Nothing
       Right pm -> return (Just pm)
@@ -387,7 +417,7 @@ cmdList args config = do
         map sanitize ([rowModule r, rowKind r, rowName r, rowDecl r] <> [firstProse (rowDoc r) | desc])
 
     moduleRows cx m = do
-      r <- getIface cx m
+      r <- (if listReexports args then getIface else getOwn) cx m
       return (moduleRow m : [entryRowOf (mmName m) e | Just i <- [r], e <- ifaceEntries i, entryRow e, keep e])
 
     moduleRow m =
@@ -441,7 +471,7 @@ cmdList args config = do
       Pages _ ms ps -> (<>) <$> (concat <$> mapM (modulePage cx prefixed) ms) <*> (concat <$> mapM (programPage cx prefixed) ps)
       Named w Nothing n -> do
         rows <- fmap concat . forM (cxModules cx) $ \m -> do
-          r <- getIface cx m
+          r <- getOwn cx m
           return
             [ entryRowOf (mmName m) e
             | Just i <- [r]
@@ -499,7 +529,7 @@ cmdList args config = do
     -- module that lists it
     allImplementations cx = do
       results <- forM (cxModules cx) $ \m -> do
-        r <- getIface cx m
+        r <- getOwn cx m
         return [(mmName m, e) | Just i <- [r], e <- ifaceEntries i, entryKind e `elem` ["source", "definition"]]
       return (concat results)
 
@@ -555,7 +585,7 @@ cmdList args config = do
           <> map rowDecl fs
           <> body
           <> concatMap (dedent . entryCode . snd) inlined
-          <> ["in " <> rowModule r | showMod]
+          <> ["  in " <> rowModule r | showMod]
           <> maybe [] atLine (rowEntry r)
           <> implementationLines rest
       where
@@ -590,7 +620,7 @@ cmdList args config = do
     isDocText = T.isPrefixOf "--'" . T.stripStart
 
     atLine e = case entryFile e of
-      Just _ -> ["at " <> location e]
+      Just _ -> ["  at " <> location e]
       Nothing -> []
 
     -- fields separated by two spaces, each column but the last padded,
@@ -652,7 +682,7 @@ cmdList args config = do
         compiler <- compilerStamp
         cached <- readCache cachePath compiler
         case cached of
-          Just iface -> return (Right (named (mmName m) iface))
+          Just (_, iface) -> return (Right (named (mmName m) iface))
           Nothing -> do
             t0 <- getCurrentTime
             either (Left . show) id <$> (try (fresh m mid dir cachePath t0 compiler) :: IO (Either SomeException (Either String Interface)))
@@ -670,10 +700,11 @@ cmdList args config = do
             Left e -> return (Left (T.unpack (render (MM.makeMorlocError st e))))
             Right iface -> do
               _ <- evaluate (BL.length (JSON.encode iface))
-              writeCache cachePath (Config.fdbDir config) t0 compiler iface
+              writeCache cachePath (ownCacheDir </> Mod.moduleStem mid <> ".json") (Config.fdbDir config) t0 compiler iface
               return (Right (named (mmName m) iface))
 
     cacheDir = takeDirectory (Config.fdbDir config) </> "list-cache"
+    ownCacheDir = cacheDir </> "own"
 
     -- the module's own entries are declared in it under the name it is
     -- installed as, not the name it has while being read
@@ -726,33 +757,46 @@ fileStamp p = do
   r <- try ((,) <$> getModificationTime p <*> getFileSize p) :: IO (Either SomeException (UTCTime, Integer))
   return $ either (const Nothing) (\(t, s) -> Just (p, T.pack (show t <> " " <> show s))) r
 
-readCache :: FilePath -> T.Text -> IO (Maybe Interface)
+-- | A module's entries without the ones it imports (LIST-26), which are
+-- most of an interface and are needed only for a page or table with -r.
+ownEntries :: Interface -> Interface
+ownEntries i = i {ifaceEntries = [e | e <- ifaceEntries i, entryOrigin e /= "imported"]}
+
+-- | A cached interface and the file stamps it was kept with, if every
+-- stamp still holds.
+readCache :: FilePath -> T.Text -> IO (Maybe ([(FilePath, T.Text)], Interface))
 readCache path compiler = do
   r <- try (BL.readFile path) :: IO (Either SomeException BL.ByteString)
   case either (const Nothing) (either (const Nothing) Just . JSON.eitherDecode) r of
     Just (CacheFile c stamps iface) | c == compiler -> do
       now <- mapM (fileStamp . fst) stamps
-      return $ if map Just stamps == now && not (null stamps) then Just iface else Nothing
+      return $ if map Just stamps == now && not (null stamps) then Just (stamps, iface) else Nothing
     _ -> return Nothing
 
 -- | Keep an interface parsed from files read no earlier than @t0@, stamped
 -- with those files and the record directory, whose entries decide how
 -- imports resolve. A file changed since @t0@ may have changed under the
 -- parse, so nothing is kept then.
-writeCache :: FilePath -> FilePath -> UTCTime -> T.Text -> Interface -> IO ()
-writeCache path fdb t0 compiler iface = do
+-- Its own entries alone are kept at @ownPath@ with the same stamps.
+writeCache :: FilePath -> FilePath -> FilePath -> UTCTime -> T.Text -> Interface -> IO ()
+writeCache path ownPath fdb t0 compiler iface = do
   stamps <- mapM fileStamp (fdb : ifaceFiles iface)
   times <- mapM (\f -> try (getModificationTime f) :: IO (Either SomeException UTCTime)) (fdb : ifaceFiles iface)
   when (all isJust stamps && all (either (const False) (< t0)) times) $ do
-    r <- try $ do
-      createDirectoryIfMissing True (takeDirectory path)
-      (tmp, h) <- openTempFile (takeDirectory path) "list.tmp"
-      BL.hPut h (JSON.encode (CacheFile compiler (catMaybes stamps) iface))
-      hClose h
-      renameFile tmp path
-    case r of
-      Left (_ :: SomeException) -> return ()
-      Right () -> return ()
+    writeCacheFile path compiler (catMaybes stamps) iface
+    writeCacheFile ownPath compiler (catMaybes stamps) (ownEntries iface)
+
+writeCacheFile :: FilePath -> T.Text -> [(FilePath, T.Text)] -> Interface -> IO ()
+writeCacheFile path compiler stamps iface = do
+  r <- try $ do
+    createDirectoryIfMissing True (takeDirectory path)
+    (tmp, h) <- openTempFile (takeDirectory path) "list.tmp"
+    BL.hPut h (JSON.encode (CacheFile compiler stamps iface))
+    hClose h
+    renameFile tmp path
+  case r of
+    Left (_ :: SomeException) -> return ()
+    Right () -> return ()
 
 data CacheFile = CacheFile T.Text [(FilePath, T.Text)] Interface
 

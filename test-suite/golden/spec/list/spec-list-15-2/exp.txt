@@ -3,13 +3,13 @@
 --'
 --' @arg --shape
 area :: Shape -> Real
-at STATE/src/morloc/plane/golden/shapes/main.loc:16
+  at STATE/src/morloc/plane/golden/shapes/main.loc:16
 
   py  "shape_area"  STATE/src/morloc/plane/golden/shapes-py/shapes.py
 --- list golden/shapes:measure ---
 class Measure a where
   measure :: a -> Real
-at STATE/src/morloc/plane/golden/shapes/main.loc:11
+  at STATE/src/morloc/plane/golden/shapes/main.loc:11
 
   instance Measure Shape
     py  "shape_measure"  STATE/src/morloc/plane/golden/shapes-py/shapes.py

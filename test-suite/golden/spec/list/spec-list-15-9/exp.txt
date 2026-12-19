@@ -3,15 +3,15 @@
 record Box
   label   Str      Its label
   shapes  [Shape]
-at STATE/src/morloc/plane/golden/shapes/main.loc:23
+  at STATE/src/morloc/plane/golden/shapes/main.loc:23
 --- list golden/shapes:Shape ---
 --' A plane shape
 data Shape = Circle Real | Square Real
-at STATE/src/morloc/plane/golden/shapes/main.loc:7
+  at STATE/src/morloc/plane/golden/shapes/main.loc:7
 --- list golden/shapes-py:Measure ---
 --' Things that can be measured
 class Measure a where
   measure :: a -> Real
-at STATE/src/morloc/plane/golden/shapes/main.loc:10
+  at STATE/src/morloc/plane/golden/shapes/main.loc:10
 
   instance Measure Shape  STATE/src/morloc/plane/golden/shapes-py/main.loc:7

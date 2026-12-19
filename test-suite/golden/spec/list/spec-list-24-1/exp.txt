@@ -3,20 +3,20 @@
 --'
 --' @arg --shape
 area :: Shape -> Real
-in golden/shapes
-at STATE/src/morloc/plane/golden/shapes/main.loc:16
+  in golden/shapes
+  at STATE/src/morloc/plane/golden/shapes/main.loc:16
 
   py  "shape_area"  STATE/src/morloc/plane/golden/shapes-py/shapes.py
 --- list area ---
 same
 --- list golden/shapes-py:area ---
 source Py from "shapes.py" ("shape_area" as area)
-at STATE/src/morloc/plane/golden/shapes-py/main.loc:5
+  at STATE/src/morloc/plane/golden/shapes-py/main.loc:5
 --' The area of a shape
 --'
 --' @arg --shape
 area :: Shape -> Real
-at STATE/src/morloc/plane/golden/shapes/main.loc:16
+  at STATE/src/morloc/plane/golden/shapes/main.loc:16
 --- list 'golden/*:scale' ---
 2
 --- list :nope ---
