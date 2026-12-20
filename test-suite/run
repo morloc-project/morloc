@@ -43,7 +43,7 @@ fi
 # name|what it runs|needs|cost|ci
 # A table rather than an associative array: macOS ships bash 3.2.
 CATALOG='
-setup|stack install, then morloc init -f from this tree|stack, cargo|5-15 min|
+setup|stack install, then morloc init -f from this tree; in a managed environment, register test-suite/fixtures/environment|stack, cargo|5-15 min|
 unit|Haskell unit tests (morloc-test, units only)|stack|2-5 min|shard 1
 golden|golden programs (morloc-test, goldens only); golden/GROUP narrows|setup|30-60 min|every shard
 spec|every spec-* unit and golden test, and model/check.sh|setup|15 min|
@@ -156,12 +156,28 @@ in_session() {
     fi
 }
 
+# In a managed environment, register the program that declares every pool
+# language and the packages the goldens import, so the environment holds
+# them. Its build goes to a temporary directory; the record stays.
+register_environment() {
+    if [ -z "${_MORLOC_ENV:-}" ]; then
+        return 0
+    fi
+    local out rc
+    out=$(mktemp -d) || return 1
+    (cd "$out" && morloc make --register -o morloc-test-suite "$ROOT/test-suite/fixtures/environment/main.loc")
+    rc=$?
+    rm -rf "$out"
+    return $rc
+}
+
 suite() {
     local name="$1"
     case "$name" in
         setup)
             stack install ${STACK[@]+"${STACK[@]}"} --no-run-tests &&
-                MORLOC_RUNTIME_DIR="$ROOT/runtime" morloc init -f ;;
+                MORLOC_RUNTIME_DIR="$ROOT/runtime" morloc init -f &&
+                register_environment ;;
         unit) morloc_test unit "" ;;
         golden) morloc_test golden "" ;;
         golden/*)

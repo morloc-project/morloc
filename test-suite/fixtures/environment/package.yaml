@@ -1,0 +1,10 @@
+name: main
+version: 0.0.0
+py-deps:
+  pyarrow: { version: "*", source: conda }
+cpp-deps:
+  nlohmann_json:
+    version: "*"
+    source: conda
+    namespace: nlohmann
+    import: nlohmann/json.hpp
