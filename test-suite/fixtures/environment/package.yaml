@@ -8,3 +8,5 @@ cpp-deps:
     source: conda
     namespace: nlohmann
     import: nlohmann/json.hpp
+r-deps:
+  arrow: "*"
