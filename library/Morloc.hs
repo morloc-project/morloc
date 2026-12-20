@@ -77,7 +77,7 @@ import qualified Morloc.Data.GMap as GMap
 import qualified Morloc.Version
 import qualified Morloc.Monad as MM
 import Control.Monad.Except (catchError, throwError)
-import Morloc.ProgramBuilder.Build (buildProgram, discardStagingDir, withStagingCleanup)
+import Morloc.ProgramBuilder.Build (buildProgram, discardStagingDir, withEnvLock, withStagingCleanup)
 import Morloc.ProgramBuilder.Expose (stageExposures)
 
 -- | Typecheck an installed module's entry file. The state is left as it
@@ -312,11 +312,15 @@ writeProgram ::
   -- | source code text
   Code ->
   MorlocMonad ()
-writeProgram translateFn path code =
-  -- Guest lowering lands artifacts in the build's staging tree before the
-  -- program builder runs, so a failure anywhere in between must discard that
-  -- tree or an aborted build leaves a .tmp.<pid> directory beside the program.
-  withStagingCleanup $ do
+writeProgram translateFn path code = do
+  changesWorld <- MM.gets (\s -> (stateInstall s || stateRegister s) && not (stateEvalMode s))
+  -- DEP-17: a build that installs or registers holds the environment's lock
+  -- from before the modules it installs until it is published or undone.
+  (if changesWorld then withEnvLock else id) $
+    -- Guest lowering lands artifacts in the build's staging tree before the
+    -- program builder runs, so a failure anywhere in between must discard that
+    -- tree or an aborted build leaves a .tmp.<pid> directory beside the program.
+    withStagingCleanup $ do
     e <- emitProgram translateFn path code
     buildEmitted (emittedNexus e) (emittedEnvspec e) (emittedWrappers e) (emittedPools e)
 

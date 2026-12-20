@@ -58,15 +58,10 @@ model/issues/LIST.md), checked against the code 2026-11-04 [read].
 - **envspec `modules` is first-wins, the resolver closer-wins.**
   `dedupFst` in EnvSpec.hs:196 (defined :261) versus `addPin`
   (Module.hs:393).
-- **A registration made with `-o DIR/NAME` is named by the path.**
-  [reproduced 2026-12-20] `morloc make --register -o /abs/dir/prog
-  main.loc` in a managed environment records the registration under the
-  name `/abs/dir/prog` (store file `%2Fabs%2Fdir%2Fprog.json`), since the
-  `-o` value is the program key (DEP-19 keys a record by the program's
-  name); `morloc unregister /abs/dir/prog` removes it. The launcher of
-  the same build looks for its manifest at `/abs/dir//abs/dir/prog-build/
-  manifest.json` and cannot run. Same root as the `-o` entry in
-  build-and-text.md.
+- **A build made with `-o DIR/NAME` cannot launch.** [reproduced
+  2026-12-20] The launcher of `morloc make -o /abs/dir/prog main.loc`
+  looks for its manifest at `/abs/dir//abs/dir/prog-build/manifest.json`.
+  Same root as the `-o` entry in build-and-text.md.
 - **`install` writes wrappers and completions under `$MORLOC_HOME`.**
   Install.hs:70 (`bin`) and :108 (`completions`), and the uninstall side
   (Subcommands.hs:1290, :1319), use `configHome`, not the state root.

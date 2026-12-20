@@ -1,10 +1,12 @@
 -- The environment build hook (_MORLOC_BUILD_HOOK, run when _MORLOC_ENV is set)
 -- must fire for every build that compiles pools. A plain `morloc make` checks
--- and then verifies; `--register` and `--install` prepare, then publish under
--- the hook's lock with the registration inside the published build; a hook
--- with no `hook` subcommand gets the older `sync`. The name the hook records
--- is the program's, so an installed program built from pkg/main.loc is
--- recorded as hookpkg, the name of its launcher and its exe/ directory.
+-- and then verifies; `--register` and `--install` take the hook's lock, prepare,
+-- then publish with the registration inside the published build, and a build
+-- refused before it is published asks the hook to undo its prepare. A hook
+-- older than the protocol is refused. The name the hook records is the
+-- module's, whatever `-o` says. Installing a library prepares and publishes
+-- its requirements with its install record as proof; uninstalling it asks
+-- the hook first, and a refusal keeps the module.
 module hookprog (add)
 
 import root-py

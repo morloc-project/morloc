@@ -2,6 +2,7 @@ MHOME := $${MORLOC_HOME:-$$HOME/.local/share/morloc}
 HOOK := env -u _MORLOC_STRICT_CONDA CONDA_PREFIX=$(CURDIR)/prefix _MORLOC_ENV=golden _MORLOC_ENV_CONTRACT=1 _MORLOC_BUILD_HOOK=$(CURDIR)/hook.sh HOOK_LOG=$(CURDIR)/hook.log HOOK_LOCK=$(CURDIR)/hook.lock
 
 all:
+	-$(HOOK) morloc uninstall local/hooklib > /dev/null 2>&1
 	rm -f obs.txt hook.log
 	mkdir -p prefix
 	echo "--- make ---" >> obs.txt
@@ -19,8 +20,12 @@ all:
 	$(HOOK) morloc make --register -o hookreg hookprog.loc 2>> build.err
 	./hookreg add 2 2 >> obs.txt 2>> obs.err
 	test -f hookreg-build/.morloc-registration.json && echo proof >> obs.txt
+	echo "--- make --register, refused at publish, leaves nothing ---" >> obs.txt
+	$(HOOK) HOOK_FAIL=publish-check morloc make --register -o hookfail hookprog.loc 2> fail.err && echo UNEXPECTED_SUCCESS >> obs.txt || (grep -q "refused by the fake hook" fail.err && echo REFUSED) >> obs.txt
+	test -e hookfail && echo FAIL_BUILT >> obs.txt || true
+	ls -d hookfail* 2>/dev/null | sed 's/^/LEFT: /' >> obs.txt || true
 	echo "--- unregister ---" >> obs.txt
-	$(HOOK) morloc unregister hookreg 2>> build.err && echo unregistered >> obs.txt
+	$(HOOK) morloc unregister hookprog 2>> build.err && echo unregistered >> obs.txt
 	$(HOOK) morloc unregister --all 2>> build.err && echo unregistered-all >> obs.txt
 	$(HOOK) morloc unregister 2> unreg.err && echo UNEXPECTED_SUCCESS >> obs.txt || (grep -q "or pass --all" unreg.err && echo REFUSED) >> obs.txt
 	echo "--- make --install ---" >> obs.txt
@@ -35,11 +40,17 @@ all:
 	test -e $(MHOME)/bin/hookprog && echo kept >> obs.txt
 	$(HOOK) morloc uninstall hookprog 2>> build.err
 	test -e $(MHOME)/bin/hookprog && echo LEFT >> obs.txt || echo gone >> obs.txt
+	echo "--- install a library ---" >> obs.txt
+	$(HOOK) morloc install --no-typecheck ./lib/hooklib 2>> build.err && echo installed >> obs.txt
+	env -u _MORLOC_ENV morloc uninstall local/hooklib 2> lib-outside.err && echo UNEXPECTED_SUCCESS >> obs.txt || (grep -q "inside that environment" lib-outside.err && echo REFUSED) >> obs.txt
+	$(HOOK) HOOK_FAIL=remove morloc uninstall local/hooklib 2> lib-uninstall.err && echo UNEXPECTED_SUCCESS >> obs.txt || (grep -q "kept module" lib-uninstall.err && echo REFUSED) >> obs.txt
+	$(HOOK) morloc uninstall local/hooklib 2>> build.err && echo uninstalled >> obs.txt
 	echo "--- hook.log ---" >> obs.txt
 	cat hook.log >> obs.txt
 
 clean:
 	$(HOOK) morloc uninstall hookprog
 	$(HOOK) morloc uninstall hookpkg
-	rm -f hookprog hookreg hooklegacy hookold hookout hook.log *.err
+	$(HOOK) morloc uninstall local/hooklib
+	rm -f hookprog hookreg hooklegacy hookold hookout hookfail hook.log *.err
 	rm -rf *-build *build.tmp* prefix hook.lock

@@ -23,6 +23,7 @@ module Morloc.Module
   , localLibraryName
   , importNeedsSource
   , findLocalModuleAt
+  , registrationMark
   , findBareModuleMaybe
   , discoverWorkingSet
   , WorkingSet (..)
@@ -48,6 +49,7 @@ module Morloc.Module
   , InstallReason (..)
   , TypecheckFn
   , installModule
+  , LibrarySpecFn
   , installStringModule
   , parseInstallString
   , InstallRequest (..)
@@ -130,6 +132,8 @@ import Morloc.Data.Doc
 import Morloc.Data.Json
 import qualified Morloc.Data.Text as MT
 import qualified Morloc.Monad as MM
+import qualified Morloc.CodeGenerator.EnvSpec as ES
+import Morloc.ProgramBuilder.Hook (Hook, findHook, heldEnvLock, hookLocked, isManaged, runLocked, writeLangSupport)
 import Morloc.Namespace.Prim
 import Morloc.Namespace.State
 import qualified Morloc.ProgramBuilder.Install as Install
@@ -1187,8 +1191,8 @@ latest commit from the library's origin. Transitive dependencies are resolved
 by the install itself. Installed modules are typechecked as part of the
 build, so no typecheck callback is passed.
 -}
-autoInstallDep :: MVar -> MorlocMonad ()
-autoInstallDep importModule = do
+autoInstallDep :: Maybe LibrarySpecFn -> MVar -> MorlocMonad ()
+autoInstallDep specFn importModule = do
   mid <- case parseModuleKey (unMVar importModule) of
     Left e -> MM.throwRejected e
     Right (m, _) -> return m
@@ -1204,7 +1208,7 @@ autoInstallDep importModule = do
   req <- either MM.throwRejected return (dependencyRequest snapshot Map.empty pins mid)
   MM.say $ "Auto-installing missing dependency:" <+> pretty (reqText req)
   ssh <- MM.gets stateAutoInstallSsh
-  installTop DoNotOverwrite (if ssh then SshProtocol else HttpsProtocol) Nothing Map.empty AutoDependency req
+  installTop DoNotOverwrite (if ssh then SshProtocol else HttpsProtocol) Nothing specFn Map.empty AutoDependency req
 
 -- | A request for a module the snapshot pins to a source, giving no source
 -- of its own, fetches from the snapshot's source (PKG-7).
@@ -1606,6 +1610,12 @@ Passed in from the executable layer to avoid circular imports.
 -}
 type TypecheckFn = FilePath -> MorlocMonad ()
 
+{- | The environment requirements of an installed module and the modules it
+imports, given its main file (DEP-14). Passed in from the frontend, which
+reads modules.
+-}
+type LibrarySpecFn = FilePath -> MorlocMonad ES.EnvSpec
+
 installModule ::
   -- | How should overwrites be handled
   OverwriteProtocol ->
@@ -1613,15 +1623,17 @@ installModule ::
   GitProtocol ->
   -- | Optional typecheck callback (Nothing = skip typecheck)
   Maybe TypecheckFn ->
+  -- | Reads a module's requirements, for a managed environment's world
+  Maybe LibrarySpecFn ->
   -- | Requests given together on the command line, by module key
   Map.Map Text InstallRequest ->
   -- | Installation string, such as "github:weena/math@version:0.1.0"
   Text ->
   MorlocMonad ()
-installModule overwrite gitprot mayTypecheck userRequests modstr =
+installModule overwrite gitprot mayTypecheck specFn userRequests modstr =
   case parseInstallString modstr of
     Left e -> MM.throwRejected $ "Failed to install module:" <+> pretty e
-    Right req -> installTop overwrite gitprot mayTypecheck userRequests ExplicitInstall req
+    Right req -> installTop overwrite gitprot mayTypecheck specFn userRequests ExplicitInstall req
 
 -- | One install and the dependencies it pulls in, under the environment's
 -- install lock. The layout is checked and the origins read once; the
@@ -1630,16 +1642,17 @@ installTop ::
   OverwriteProtocol ->
   GitProtocol ->
   Maybe TypecheckFn ->
+  Maybe LibrarySpecFn ->
   Map.Map Text InstallRequest ->
   InstallReason ->
   InstallRequest ->
   MorlocMonad ()
-installTop overwrite gitprot mayTypecheck userRequests reason req = do
+installTop overwrite gitprot mayTypecheck specFn userRequests reason req = do
   config <- MM.ask
   withInstallLock config $ do
     liftIO $ initPlaneLayout config
     origins <- loadOrigins
-    recorded <- installRequest overwrite gitprot mayTypecheck userRequests Set.empty Map.empty 0 reason origins req
+    recorded <- installRequest overwrite gitprot mayTypecheck specFn userRequests Set.empty Map.empty 0 reason origins req
     mapM_ (uncurry writeOrigin) (Map.toList recorded)
 
 -- | Whether a module is installed: its fdb record is the commit point, and
@@ -1677,6 +1690,7 @@ installRequest ::
   OverwriteProtocol ->
   GitProtocol ->
   Maybe TypecheckFn ->
+  Maybe LibrarySpecFn ->
   -- | Requests given together on the command line, by module key
   Map.Map Text InstallRequest ->
   -- | Modules currently being installed (cycle detection)
@@ -1689,7 +1703,7 @@ installRequest ::
   Map.Map Text Origin ->
   InstallRequest ->
   MorlocMonad (Map.Map Text Origin)
-installRequest overwrite gitprot mayTypecheck userRequests inProgress pinMap depth reason origins req0 = do
+installRequest overwrite gitprot mayTypecheck specFn userRequests inProgress pinMap depth reason origins req0 = do
   config <- MM.ask
   snapshot0 <- MM.gets stateSnapshot
   req <- either MM.throwRejected return (snapshotRoute snapshot0 req0)
@@ -1894,6 +1908,7 @@ installRequest overwrite gitprot mayTypecheck userRequests inProgress pinMap dep
       liftIO $ renameDirectory tmpDir targetDir `onException` runCleanup tmpDir
 
       let rollback = liftIO $ do
+            removePathForcibly (hookWorkDir targetDir)
             removePathForcibly targetDir
             restored <- doesDirectoryExist oldDir
             if restored
@@ -1905,7 +1920,7 @@ installRequest overwrite gitprot mayTypecheck userRequests inProgress pinMap dep
                   renameFile (recordPath ++ ".tmp") recordPath
               else wipeExposed config mid
 
-      depRecorded <- withRollback rollback $ do
+      (depRecorded, hooked) <- withRollback rollback $ do
         -- Fold this package's morloc-deps into the resolver state.
         -- Closer-wins: pins declared by this package (at depth `depth`) are
         -- shadowed by any already-present pin at a smaller depth, supersede
@@ -1966,6 +1981,7 @@ installRequest overwrite gitprot mayTypecheck userRequests inProgress pinMap dep
                     DoNotOverwrite
                     gitprot
                     mayTypecheck
+                    specFn
                     userRequests
                     inProgress'
                     pinMap'
@@ -1977,6 +1993,11 @@ installRequest overwrite gitprot mayTypecheck userRequests inProgress pinMap dep
           )
           Map.empty
           morlocDeps
+
+        -- DEP-17: in a managed environment the module's requirements join
+        -- the world before its setup script runs, and the record below is
+        -- the proof that publishes them.
+        library <- prepareLibrary specFn mid targetDir
 
         -- Copy `expose`d files to per-language well-known dirs, namespaced
         -- by library and module. Runs before the setup script so the script
@@ -2040,13 +2061,62 @@ installRequest overwrite gitprot mayTypecheck userRequests inProgress pinMap dep
                 (reqText req0)
                 reason
                 installTime
-        liftIO $ do
-          TIO.writeFile (recordPath ++ ".tmp") manifestJson
-          renameFile (recordPath ++ ".tmp") recordPath
-        return recorded
+        liftIO $ TIO.writeFile (recordPath ++ ".tmp") manifestJson
+        forM_ library $ \(hook, work) -> do
+          proof <- liftIO $ (</> MS.takeFileName recordPath) <$> canonicalizePath fdbDir
+          _ <- hookLocked hook "publish-check" ["--registration", work </> "registration.json", "--proof", proof, "--proof-bytes", recordPath ++ ".tmp"]
+          -- DEP-18: marks the module as one the environment records.
+          liftIO $ copyFile (work </> "registration.json") (targetDir </> registrationMark)
+          liftIO $ removePathForcibly work
+        liftIO $ renameFile (recordPath ++ ".tmp") recordPath
+        return (recorded, fst <$> library)
       liftIO $ removePathForcibly oldDir >> dropAsideExposed config mid
+      forM_ hooked $ \hook -> do
+        fd <- heldEnvLock
+        committed <- liftIO (runLocked hook fd "publish-commit" ["--reason", "library", "--name", MT.unpack key] False)
+        case committed of
+          Right (ExitSuccess, _) -> return ()
+          _ -> moduleInstallError $ "module" <+> squotes (pretty key) <+> "is installed, but recording it in the environment failed (see the output above)"
       MM.say $ "Installed module" <+> squotes (pretty key)
       return (Map.union register depRecorded)
+
+-- | Beside an installed module the environment records, its registration.
+registrationMark :: FilePath
+registrationMark = ".morloc-registration.json"
+
+-- | Where a library install keeps what it hands the build hook.
+hookWorkDir :: FilePath -> FilePath
+hookWorkDir targetDir = targetDir ++ ".hook"
+
+{- | DEP-17: in a managed environment, add an installed module's
+requirements to the world under the lock this build holds, replacing its
+earlier record. Returns the hook and the directory holding the
+registration document; Nothing outside a managed environment.
+-}
+prepareLibrary :: Maybe LibrarySpecFn -> ModuleId -> FilePath -> MorlocMonad (Maybe (Hook, FilePath))
+prepareLibrary specFn mid targetDir = do
+  managed <- liftIO isManaged
+  mainFile <- liftIO $ findMainLocFile targetDir (MT.unpack (midName mid))
+  case (managed, mainFile) of
+    (True, Just f) -> do
+      fn <- maybe (MM.throwCompilerBug "a module was installed into a managed environment without a way to read its requirements") return specFn
+      spec <- fn f
+      hook <- findHook
+      let work = hookWorkDir targetDir
+      source <- liftIO $ do
+        removePathForcibly work
+        createDirectoryIfMissing True work
+        TIO.writeFile (work </> "envspec.json") (ES.renderEnvSpec spec)
+        canonicalizePath targetDir
+      writeLangSupport (work </> "lang-support.json")
+      _ <-
+        hookLocked hook "prepare"
+          [ "--name", MT.unpack (moduleKey mid), "--source", source, "--reason", "library"
+          , "--spec", work </> "envspec.json", "--root", source, "--lang-support", work </> "lang-support.json"
+          , "--out", work </> "registration.json", "--replace"
+          ]
+      return (Just (hook, work))
+    _ -> return Nothing
 
 -- | Find the main .loc file in a module directory
 findMainLocFile :: FilePath -> String -> IO (Maybe FilePath)

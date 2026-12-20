@@ -11,6 +11,7 @@ module Morloc.ProgramBuilder.Atomic
   ( exchangeDirs
   , withInheritedFlock
   , holdLock
+  , holdCurrentLock
   , releaseLock
   , lockIsFree
   ) where
@@ -19,6 +20,7 @@ import Control.Exception (bracket, onException)
 import Foreign.C.Error (throwErrnoPathIfMinus1_, throwErrnoIfMinus1Retry_)
 import Foreign.C.String (CString, withCString)
 import Foreign.C.Types (CInt (..))
+import System.Posix.Files (deviceID, fileID, getFdStatus, getFileStatus)
 import System.Posix.IO (OpenFileFlags (..), OpenMode (ReadOnly, ReadWrite), closeFd, defaultFileFlags, openFd)
 import System.Posix.Types (Fd (..))
 
@@ -68,6 +70,17 @@ holdLock path = do
   fd@(Fd n) <- openFd path ReadWrite defaultFileFlags {creat = Just 0o644, cloexec = True}
   throwErrnoIfMinus1Retry_ "flock" (c_flock n 2) `onException` closeFd fd
   return (fromIntegral n)
+
+-- | 'holdLock' on the file at @path@ once the lock is had: a file replaced
+-- while this process waited is let go and the new one locked instead.
+holdCurrentLock :: FilePath -> IO Int
+holdCurrentLock path = do
+  n <- holdLock path
+  held <- getFdStatus (Fd (fromIntegral n))
+  now <- getFileStatus path
+  if deviceID held == deviceID now && fileID held == fileID now
+    then return n
+    else releaseLock n >> holdCurrentLock path
 
 releaseLock :: Int -> IO ()
 releaseLock n = closeFd (Fd (fromIntegral n))

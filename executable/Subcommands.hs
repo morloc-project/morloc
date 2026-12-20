@@ -178,7 +178,7 @@ readScript _ filename = do
 cmdInstall :: InstallCommand -> Int -> Config.Config -> BuildConfig -> IO Bool
 cmdInstall args verbosity conf buildConfig = do
   dirsRef <- newIORef []
-  let cmdInstall' = do
+  let cmdInstall' = Build.withEnvLock $ do
         -- Load the env's module-pin snapshot so explicit installs honor it
         -- (and enforce env coherence) exactly as build-time auto-install does.
         snapshot <- Mod.loadSnapshot
@@ -195,6 +195,7 @@ cmdInstall args verbosity conf buildConfig = do
                 (installForce args)
                 (installUseSSH args)
                 mayTypecheck
+                (Just F.librarySpec)
                 userRequests
                 modstr
           )
@@ -1181,6 +1182,17 @@ cmdUninstall args config = do
 
       return (all snd results)
 
+-- | The name a build's registration (its proof) records, if it has one.
+registrationNameAt :: FilePath -> IO (Maybe String)
+registrationNameAt dir = do
+  let f = dir </> Build.registrationFile
+  present <- doesFileExist f
+  if not present
+    then return Nothing
+    else do
+      doc <- JSON.decodeStrict <$> BS.readFile f
+      return (T.unpack <$> (doc >>= JSONT.parseMaybe (JSON.withObject "registration" (JSON..: "name"))))
+
 -- | DEP-18: take registered programs out of the managed environment.
 cmdUnregister :: UnregisterCommand -> IO Bool
 cmdUnregister args = case (unregisterAll args, unregisterNames args) of
@@ -1213,7 +1225,7 @@ uninstallOne config fdbDir _ binDir exeDir dryRun kind name = do
       putStrLn $ "Nothing found for '" <> name <> "'"
       return (False, True)
     else do
-      if removeModule
+      moduleLeft <- if removeModule
         then do
           if dryRun
             then do
@@ -1224,19 +1236,38 @@ uninstallOne config fdbDir _ binDir exeDir dryRun kind name = do
               if hasModule
                 then putStrLn $ "  Remove: " <> moduleManifest
                 else return ()
+              return True
             else do
-              if hasModuleDir
+              -- DEP-18: a module leaves the managed environment's world
+              -- first; when the environment refuses, nothing is removed.
+              managed <- maybe False (not . null) <$> Env.lookupText Env.managedEnv
+              recordedModule <- doesFileExist (moduleDir </> Mod.registrationMark)
+              left <-
+                if managed
+                  then Build.removeFromEnvironment ["--library"] [maybe name (T.unpack . Mod.moduleKey) mayMid]
+                  else return (not recordedModule)
+              if not left
                 then do
-                  removeDirectoryRecursive moduleDir
-                  rest <- listDirectory (takeDirectory moduleDir)
-                  if null rest then MS.removeDirectory (takeDirectory moduleDir) else return ()
-                else return ()
-              if hasModule then removeFile moduleManifest else return ()
-              -- Symmetric with install: wipe per-language exposed copies so
-              -- headers / Python pkgs / R scripts don't outlive the module.
-              forM_ mayMid (Mod.wipeExposed config)
-              hPutStrLn stderr $ "Uninstalled module '" <> name <> "'"
-        else return ()
+                  hPutStrLn stderr $
+                    if managed
+                      then "The environment kept module '" <> name <> "' (see the output above); nothing was uninstalled."
+                      else "'" <> name <> "' is recorded in a morloc environment's dependencies; uninstall it "
+                        <> "inside that environment (mim shell). Nothing was uninstalled."
+                  return False
+                else do
+                  if hasModuleDir
+                    then do
+                      removeDirectoryRecursive moduleDir
+                      rest <- listDirectory (takeDirectory moduleDir)
+                      if null rest then MS.removeDirectory (takeDirectory moduleDir) else return ()
+                    else return ()
+                  if hasModule then removeFile moduleManifest else return ()
+                  -- Symmetric with install: wipe per-language exposed copies so
+                  -- headers / Python pkgs / R scripts don't outlive the module.
+                  forM_ mayMid (Mod.wipeExposed config)
+                  hPutStrLn stderr $ "Uninstalled module '" <> name <> "'"
+                  return True
+        else return True
 
       programLeft <- if removeProgram
         then do
@@ -1255,8 +1286,18 @@ uninstallOne config fdbDir _ binDir exeDir dryRun kind name = do
               -- first; when the environment refuses, nothing is removed.
               recorded <- maybe (return False) (\d -> doesFileExist (d </> Build.registrationFile)) exeDirPath
               managed <- maybe False (not . null) <$> Env.lookupText Env.managedEnv
+              -- DEP-19: the record is named by the registration it was proved by.
+              recordName <- case exeDirPath of
+                Just d | recorded -> fromMaybe name <$> registrationNameAt d
+                _ -> return name
+              -- Another installed program proved by a registration of the
+              -- same name holds the record now.
+              siblings <- doesDirectoryExist exeDir >>= \e -> if e then listDirectory exeDir else return []
+              others <- filterM (\d -> (\n -> d /= name && n == Just recordName) <$> registrationNameAt (exeDir </> d)) siblings
               left <- case (recorded, managed) of
-                (True, True) -> Build.removeFromEnvironment ["--if-recorded"] [name]
+                _ | not moduleLeft -> return False
+                (True, True) | not (null others) -> return True
+                (True, True) -> Build.removeFromEnvironment ["--if-recorded"] [recordName]
                 (True, False) -> do
                   hPutStrLn stderr $
                     "'" <> name <> "' is recorded in a morloc environment's dependencies; uninstall it "
@@ -1272,5 +1313,5 @@ uninstallOne config fdbDir _ binDir exeDir dryRun kind name = do
               return left
         else return True
 
-      return (removeModule || (removeProgram && programLeft), programLeft)
+      return ((removeModule && moduleLeft) || (removeProgram && programLeft), programLeft && moduleLeft)
 

@@ -28,6 +28,7 @@ module Morloc.ProgramBuilder.Build
   , registrationFile
   , removeFromEnvironment
   , registeredPrograms
+  , withEnvLock
   ) where
 
 import qualified Morloc.Env as Env
@@ -42,7 +43,8 @@ import Data.List (isInfixOf, isPrefixOf, isSuffixOf)
 import qualified Morloc.Data.GMap as GMap
 import qualified Morloc.Module as Mod
 import qualified Morloc.ProgramBuilder.Install as Install
-import Morloc.ProgramBuilder.Atomic (exchangeDirs, holdLock, lockIsFree, releaseLock, withInheritedFlock)
+import Morloc.ProgramBuilder.Atomic (exchangeDirs, holdLock, lockIsFree, releaseLock)
+import Morloc.ProgramBuilder.Hook
 import System.Posix.Signals (signalProcess)
 import Control.Monad.Except (catchError, throwError)
 import qualified Data.Map as Map
@@ -356,20 +358,13 @@ checkToolBins = do
         | (name, b) <- ws
         ]
 
--- | The build hook (@_MORLOC_BUILD_HOOK@) and this compiler's path, which the
--- hook's reverse @morloc lang-support@ call runs (as @_MORLOC_BIN@).
-data Hook = Hook FilePath FilePath
-
 -- | What the build owes the hook once its pools are compiled (IFC-12).
 data HookPlan
   = HookNone
   | HookVerify Hook String FilePath
   -- ^ an unregistered build: the program name and the snapshot to recheck
-  | HookPublish Hook FilePath String String
-  -- ^ a registering build: the lock file, the reason and the name
-
-hookProtocol :: String
-hookProtocol = "3"
+  | HookPublish Hook String String
+  -- ^ a build that installs or registers: the reason and the name
 
 -- | The registration document a registering build publishes as its proof
 -- (IFC-12), at the root of what the swap publishes.
@@ -381,39 +376,37 @@ langSupportFile :: FilePath
 langSupportFile = ".morloc-lang-support.json"
 
 -- | Check a managed environment's world for a program's declared
--- dependencies before its pools are compiled, or add them to it for a
--- registering build (DEP-15, DEP-17). Runs only when BUILDING (not eval)
--- INSIDE a managed environment (@_MORLOC_ENV@ set) a program that declares
--- dependencies or has a pool; every other case is a no-op. CWD is the
--- staging build dir, so the freshly written @envspec.json@ is at a relative
--- path; @projectRoot@ is the absolute directory local dependencies resolve
--- against, and @source@ the canonical entry file the registration names.
+-- dependencies before its pools are compiled, or add them to it for a build
+-- that installs or registers (DEP-15, DEP-17). Runs only when BUILDING (not
+-- eval) INSIDE a managed environment (@_MORLOC_ENV@ set) a program that
+-- declares dependencies or has a pool; every other case is a no-op. CWD is
+-- the staging build dir, so the freshly written @envspec.json@ is at a
+-- relative path; @projectRoot@ is the absolute directory local dependencies
+-- resolve against, and @source@ the canonical entry file the registration
+-- names. A record is named after the module (DEP-19).
 syncEnvDeps :: FilePath -> FilePath -> String -> MorlocMonad HookPlan
 syncEnvDeps projectRoot staging source = do
   metas <- MM.gets statePackageMeta
   mKey <- MM.gets stateProgramKey
-  key <- bdKey <$> resolveBuildDirs
+  name <- MM.getModuleName
   isEval <- MM.gets stateEvalMode
   isInstall <- MM.gets stateInstall
   register <- MM.gets stateRegister
   replace <- MM.gets stateReplace
   usesLangs <- MM.gets stateEnvSpecLangs
-  mEnv <- liftIO $ Env.lookupText Env.managedEnv
-  let managed = maybe False (not . null) mEnv
-      needsSync = any packageHasDeps metas || not (null usesLangs)
+  managed <- liftIO isManaged
+  let needsSync = any packageHasDeps metas || not (null usesLangs)
   when (register && not managed && not isEval) . MM.throwRejected $
     "--register adds a program's dependencies to a managed environment, and"
       <+> envName Env.managedEnv <+> "is not set. Build it inside a morloc environment (mim shell)."
   case mKey of
     Just _ | managed && needsSync && not isEval -> do
       hook <- findHook
-      table <- either (\e -> MM.throwFailed ("cannot build the language-support table:" <+> pretty e)) return embeddedLangSupport
-      liftIO $ BS.writeFile (staging </> langSupportFile) (TE.encodeUtf8 (renderLangSupport table))
-      let common = ["--name", key, "--source", source, "--spec", "envspec.json", "--root", projectRoot, "--lang-support", staging </> langSupportFile]
+      writeLangSupport (staging </> langSupportFile)
+      let common = ["--name", name, "--spec", "envspec.json", "--root", projectRoot, "--lang-support", staging </> langSupportFile]
           prepare reason = do
-            out <- hookVerb hook "prepare" (common ++ ["--reason", reason, "--out", staging </> registrationFile] ++ ["--replace" | replace])
-            lock <- liftIO (decodePath (lastLine out))
-            return (HookPublish hook lock reason key)
+            _ <- hookLocked hook "prepare" (common ++ ["--source", source, "--reason", reason, "--out", staging </> registrationFile] ++ ["--replace" | replace])
+            return (HookPublish hook reason name)
           snapshot = staging </> ".morloc-snapshot.json"
       plan <-
         if isInstall
@@ -424,8 +417,7 @@ syncEnvDeps projectRoot staging source = do
               else do
                 answer <- hookVerb hook "check" (common ++ ["--snapshot-out", snapshot])
                 case BC.unpack (lastLine answer) of
-                  "register" -> prepare "register"
-                  "build" -> return (HookVerify hook key snapshot)
+                  "build" -> return (HookVerify hook name snapshot)
                   other -> MM.throwFailed $ "the build hook answered" <+> squotes (pretty other) <> ", which this compiler does not know."
       liftIO $ SD.removeFile (staging </> langSupportFile)
       return plan
@@ -439,120 +431,6 @@ syncEnvDeps projectRoot staging source = do
         || not (Map.null (packageToolDeps pm))
         || not (Map.null (packageLocalDeps pm))
 
-
--- | The build hook. A managed environment without one cannot check or add a
--- program's dependencies, so the build stops.
-findHook :: MorlocMonad Hook
-findHook = do
-  mhook <- liftIO $ Env.lookupPath Env.buildHook
-  self <- liftIO getExecutablePath
-  case mhook of
-    Just hook -> return (Hook hook self)
-    Nothing ->
-      MM.throwFailed . vsep $
-        [ envName Env.managedEnv <+> "is set, but" <+> envName Env.buildHook <+> "names no build hook, so this"
-        , "program's dependencies cannot be checked against the environment. Re-provision the"
-        , "environment (e.g. 'mim update --env <env>')."
-        ]
-
--- | Whether the hook predates the protocol: it has no @hook@ subcommand.
-isLegacyHook :: Hook -> IO Bool
-isLegacyHook (Hook hook self) = do
-  baseEnv <- getEnvironment
-  r <- try (readCreateProcessWithExitCode ((proc hook ["hook", "--protocol", hookProtocol]) {env = Just (withBin self baseEnv)}) "")
-  return $ case r :: Either IOException (ExitCode, String, String) of
-    Right (ExitFailure 2, _, err) -> "unrecognized subcommand 'hook'" `isInfixOf` err
-    _ -> False
-
-upgradeMim :: String
-upgradeMim = "This environment's build hook predates protocol " <> hookProtocol <> ". Upgrade mim."
-
--- | Run one verb of the hook protocol; its output (one line, or nothing)
--- is returned, and a failure stops the build after the hook said why.
-hookVerb :: Hook -> String -> [String] -> MorlocMonad BS.ByteString
-hookVerb hook verb args = do
-  result <- liftIO (runHookProcess hook (["hook", verb, "--protocol", hookProtocol] ++ args) True)
-  case result of
-    Left e -> MM.throwFailed $ "could not run the build hook: " <> pretty (show e)
-    Right (ExitSuccess, out) -> return out
-    Right (ExitFailure _, _) -> do
-      legacy <- liftIO (isLegacyHook hook)
-      MM.throwFailed $
-        if legacy
-          then pretty (upgradeMim :: String)
-          else "the environment refused this build (see the output above)."
-
--- | Run the hook with the terminal as its stderr, so it and the pixi it
--- spawns stream progress live; stdout is captured when asked.
-runHookProcess :: Hook -> [String] -> Bool -> IO (Either IOException (ExitCode, BS.ByteString))
-runHookProcess (Hook hook self) args capture = try $ do
-  baseEnv <- getEnvironment
-  let spec = (proc hook args) {env = Just (withBin self baseEnv), std_out = if capture then CreatePipe else Inherit}
-  (_, mout, _, ph) <- createProcess spec
-  out <- maybe (return BS.empty) BS.hGetContents mout
-  code <- waitForProcess ph
-  return (code, out)
-
--- | The hook's answer is its last line; programs it runs may print first.
-lastLine :: BS.ByteString -> BS.ByteString
-lastLine out = case filter (not . BC.all (`elem` (" \r" :: String))) (BC.lines out) of
-  [] -> BS.empty
-  ls -> BC.dropWhileEnd (`elem` (" \r" :: String)) (last ls)
-
--- | A path the hook printed, read as the filesystem names it.
-decodePath :: BS.ByteString -> IO FilePath
-decodePath bytes = do
-  enc <- getFileSystemEncoding
-  BS.useAsCStringLen bytes (GF.peekCStringLen enc)
-
-withBin :: FilePath -> [(String, String)] -> [(String, String)]
-withBin self baseEnv = (Env.varName Env.bin, self) : filter ((/= Env.varName Env.bin) . fst) baseEnv
-
--- | A build hook that speaks the protocol, or why there is none.
-protocolHook :: IO (Either String Hook)
-protocolHook = do
-  managed <- maybe False (not . null) <$> Env.lookupText Env.managedEnv
-  mhook <- Env.lookupPath Env.buildHook
-  self <- getExecutablePath
-  case mhook of
-    _ | not managed -> return (Left (Env.varName Env.managedEnv <> " is not set: this is not a morloc environment."))
-    Nothing -> return (Left (Env.varName Env.buildHook <> " names no build hook, so the environment cannot be read or changed."))
-    Just path -> do
-      let hook = Hook path self
-      legacy <- isLegacyHook hook
-      return $
-        if legacy
-          then Left upgradeMim
-          else Right hook
-
--- | DEP-18: take programs out of the managed environment's world through
--- the build hook's remove verb, given its flags and names. The hook says
--- why when it refuses, and so does this when there is no hook to ask;
--- False means nothing was removed.
-removeFromEnvironment :: [String] -> [String] -> IO Bool
-removeFromEnvironment flags names = do
-  found <- protocolHook
-  case found of
-    Left why -> hPutStrLn stderr why >> return False
-    Right hook -> do
-      r <- runHookProcess hook (["hook", "remove", "--protocol", hookProtocol] ++ flags ++ names) False
-      return (either (const False) ((== ExitSuccess) . fst) r)
-
--- | The records of the programs registered in the managed environment
--- (IFC-12), as the hook writes them.
-registeredPrograms :: IO (Either String [JSON.Value])
-registeredPrograms = do
-  found <- protocolHook
-  case found of
-    Left why -> return (Left why)
-    Right hook -> do
-      r <- runHookProcess hook ["hook", "registered", "--protocol", hookProtocol] True
-      return $ case r of
-        Right (ExitSuccess, out) ->
-          maybe (Left "the build hook's list of registered programs is not JSON") Right (JSON.decodeStrict out)
-        Right (ExitFailure _, _) -> Left "the environment could not list its registered programs (see the output above)."
-        Left e -> Left ("could not run the build hook: " <> show e)
-
 -- | DEP-15: an unregistered build whose environment changed while it
 -- compiled may not match it.
 verifyBuild :: HookPlan -> MorlocMonad ()
@@ -561,30 +439,25 @@ verifyBuild (HookVerify hook key snapshot) = do
   liftIO $ SD.removePathForcibly snapshot
 verifyBuild _ = return ()
 
--- | Swap the staged build into place. A registering build is published under
--- the environment's lock (DEP-17): the hook checks it, the swap publishes it
--- with its registration as proof, and the hook records it.
+-- | Swap the staged build into place. A build that installs or registers is
+-- published under the environment's lock (DEP-17): the hook checks it, the
+-- swap publishes it with its registration as proof, and the hook records
+-- it. A failure leaves the undo to the holder of the lock.
 publish :: HookPlan -> FilePath -> FilePath -> MorlocMonad ()
-publish (HookPublish hook lock reason key) staging swapTarget = do
+publish (HookPublish hook reason name) staging swapTarget = do
   parent <- liftIO $ SD.canonicalizePath (takeDirectory swapTarget)
   let proof = parent </> takeFileName swapTarget </> registrationFile
-  result <- liftIO . try . withInheritedFlock lock $ \fd -> do
-    let lockArgs = ["--lock-fd", show fd]
-    checked <- runHookProcess hook (["hook", "publish-check", "--protocol", hookProtocol] ++ lockArgs
-      ++ ["--registration", staging </> registrationFile, "--proof", proof]) False
-    case checked of
-      Right (ExitSuccess, _) -> do
-        swapIn staging swapTarget
-        committed <- runHookProcess hook (["hook", "publish-commit", "--protocol", hookProtocol] ++ lockArgs
-          ++ ["--reason", reason, "--name", key]) False
-        return (either (const False) ((== ExitSuccess) . fst) committed, True)
-      _ -> return (False, False)
-  case result :: Either IOException (Bool, Bool) of
-    Left e -> MM.throwFailed $ "could not publish the build of" <+> squotes (pretty key) <> ":" <+> pretty (show e)
-    Right (True, _) -> return ()
-    Right (False, False) -> MM.throwFailed "the environment refused this build (see the output above)."
-    Right (False, True) ->
-      MM.throwFailed $ "the build of" <+> squotes (pretty key) <+> "is in place, but the environment did not record it (see the output above). Build it again, with --force for an install."
+  _ <- hookLocked hook "publish-check" ["--registration", staging </> registrationFile, "--proof", proof]
+  swapped <- liftIO (try (swapIn staging swapTarget))
+  case swapped :: Either IOException () of
+    Left e -> MM.throwFailed (pretty (show e))
+    Right () -> return ()
+  fd <- heldEnvLock
+  committed <- liftIO (runLocked hook fd "publish-commit" ["--reason", reason, "--name", name] False)
+  case committed of
+    Right (ExitSuccess, _) -> return ()
+    _ ->
+      MM.throwFailed $ "the build of" <+> squotes (pretty name) <+> "is in place, but recording it in the environment failed (see the output above)."
 publish _ staging swapTarget = do
   swapped <- liftIO (try (swapIn staging swapTarget))
   case swapped :: Either IOException () of

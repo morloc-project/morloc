@@ -8,6 +8,8 @@ REFUSED
 --- make --register ---
 4
 proof
+--- make --register, refused at publish, leaves nothing ---
+REFUSED
 --- unregister ---
 unregistered
 unregistered-all
@@ -21,25 +23,51 @@ proof
 REFUSED
 kept
 gone
+--- install a library ---
+installed
+REFUSED
+REFUSED
+uninstalled
 --- hook.log ---
-hook check --protocol 3 --name hookprog --source <src> --spec envspec.json --root <dir> --lang-support <ls> --snapshot-out <snap>
-hook verify --protocol 3 --name hookprog --snapshot <snap>
-hook check --protocol 3 --name hooklegacy --source <src> --spec envspec.json --root <dir> --lang-support <ls> --snapshot-out <snap>
-hook --protocol 3
-hook prepare --protocol 3 --name hookold --source <src> --spec envspec.json --root <dir> --lang-support <ls> --reason register --out <out>
-hook --protocol 3
-hook prepare --protocol 3 --name hookreg --source <src> --spec envspec.json --root <dir> --lang-support <ls> --reason register --out <out>
-hook publish-check --protocol 3 --lock-fd <fd> --registration <reg> --proof <proof>
-hook publish-commit --protocol 3 --lock-fd <fd> --reason register --name hookreg
-hook --protocol 3
-hook remove --protocol 3 --registered hookreg
-hook --protocol 3
-hook remove --protocol 3 --all-registered
-hook prepare --protocol 3 --name hookprog --source <src> --spec envspec.json --root <dir> --lang-support <ls> --reason install --out <out>
-hook publish-check --protocol 3 --lock-fd <fd> --registration <reg> --proof <proof>
-hook publish-commit --protocol 3 --lock-fd <fd> --reason install --name hookprog
-hook prepare --protocol 3 --name hookpkg --source <src> --spec envspec.json --root <dir> --lang-support <ls> --reason install --out <out>
-hook publish-check --protocol 3 --lock-fd <fd> --registration <reg> --proof <proof>
-hook publish-commit --protocol 3 --lock-fd <fd> --reason install --name hookpkg
-hook --protocol 3
-hook remove --protocol 3 --if-recorded hookprog
+hook check --protocol 4 --name hookprog --spec envspec.json --root <dir> --lang-support <ls> --snapshot-out <snap>
+hook verify --protocol 4 --name hookprog --snapshot <snap>
+hook check --protocol 4 --name hookprog --spec envspec.json --root <dir> --lang-support <ls> --snapshot-out <snap>
+hook --protocol 4
+hook lock-file --protocol 4
+hook --protocol 4
+hook lock-file --protocol 4
+hook prepare --protocol 4 --lock-fd <fd> --name hookprog --spec envspec.json --root <dir> --lang-support <ls> --source <src> --reason register --out <out>
+"languages":[{"lang":"py"}]
+hook publish-check --protocol 4 --lock-fd <fd> --registration <reg> --proof <proof>
+hook publish-commit --protocol 4 --lock-fd <fd> --reason register --name hookprog
+hook lock-file --protocol 4
+hook prepare --protocol 4 --lock-fd <fd> --name hookprog --spec envspec.json --root <dir> --lang-support <ls> --source <src> --reason register --out <out>
+"languages":[{"lang":"py"}]
+hook publish-check --protocol 4 --lock-fd <fd> --registration <reg> --proof <proof>
+hook --protocol 4
+hook abort --protocol 4 --lock-fd <fd>
+hook --protocol 4
+hook remove --protocol 4 --registered hookprog
+hook --protocol 4
+hook remove --protocol 4 --all-registered
+hook lock-file --protocol 4
+hook prepare --protocol 4 --lock-fd <fd> --name hookprog --spec envspec.json --root <dir> --lang-support <ls> --source <src> --reason install --out <out>
+"languages":[{"lang":"py"}]
+hook publish-check --protocol 4 --lock-fd <fd> --registration <reg> --proof <proof>
+hook publish-commit --protocol 4 --lock-fd <fd> --reason install --name hookprog
+hook lock-file --protocol 4
+hook prepare --protocol 4 --lock-fd <fd> --name hookpkg --spec envspec.json --root <dir> --lang-support <ls> --source <src> --reason install --out <out>
+"languages":[{"lang":"py"}]
+hook publish-check --protocol 4 --lock-fd <fd> --registration <reg> --proof <proof>
+hook publish-commit --protocol 4 --lock-fd <fd> --reason install --name hookpkg
+hook --protocol 4
+hook remove --protocol 4 --if-recorded hookprog
+hook lock-file --protocol 4
+hook prepare --protocol 4 --lock-fd <fd> --name local/hooklib --source <src> --reason library --spec <spec> --root <dir> --lang-support <ls> --out <out> --replace
+"languages":[{"lang":"py"}]
+hook publish-check --protocol 4 --lock-fd <fd> --registration <reg> --proof <proof> --proof-bytes <bytes>
+hook publish-commit --protocol 4 --lock-fd <fd> --reason library --name local/hooklib
+hook --protocol 4
+hook remove --protocol 4 --library local/hooklib
+hook --protocol 4
+hook remove --protocol 4 --library local/hooklib

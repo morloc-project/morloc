@@ -85,7 +85,7 @@ run cfg action = do
 -- | Install, as `morloc install` would, swallowing IO exceptions as failures.
 install :: Config -> T.Text -> IO (Either String ())
 install cfg modstr = do
-  r <- try (run cfg (Mod.installModule Mod.DoNotOverwrite Mod.HttpsProtocol Nothing Map.empty modstr))
+  r <- try (run cfg (Mod.installModule Mod.DoNotOverwrite Mod.HttpsProtocol Nothing Nothing Map.empty modstr))
   return $ case r of
     Left (e :: SomeException) -> Left (show e)
     Right (Left e) -> Left (show e)
@@ -95,7 +95,7 @@ install cfg modstr = do
 -- failure; an IO exception propagates and fails the test.
 installChecked :: Config -> T.Text -> IO (Either String ())
 installChecked cfg modstr = do
-  r <- run cfg (Mod.installModule Mod.DoNotOverwrite Mod.HttpsProtocol (Just Morloc.typecheckModule) Map.empty modstr)
+  r <- run cfg (Mod.installModule Mod.DoNotOverwrite Mod.HttpsProtocol (Just Morloc.typecheckModule) Nothing Map.empty modstr)
   case r of
     Left e@(Rejected _ _) -> return (Left (show e))
     Left e -> assertFailure ("expected a rejection, got: " <> show e)
@@ -279,7 +279,7 @@ packageTests =
         r <- try (run cfg (do
           snap <- Mod.loadSnapshot
           MM.modify (\st -> st {stateSnapshot = snap})
-          Mod.installModule Mod.DoNotOverwrite Mod.HttpsProtocol Nothing Map.empty "snapped/x"))
+          Mod.installModule Mod.DoNotOverwrite Mod.HttpsProtocol Nothing Nothing Map.empty "snapped/x"))
         case r of
           Left (e :: SomeException) -> assertFailure (show e)
           Right (Left e) -> assertFailure (show e)
@@ -328,7 +328,7 @@ packageTests =
           install cfg (MT.pack base) >>= accepted
           ((r, warns), _) <-
             MM.runMorlocMonad Nothing 0 cfg defaultValue
-              (Mod.installModule Mod.DoNotOverwrite Mod.HttpsProtocol Nothing Map.empty (MT.pack top))
+              (Mod.installModule Mod.DoNotOverwrite Mod.HttpsProtocol Nothing Nothing Map.empty (MT.pack top))
           either (\e -> assertFailure ("install failed: " <> show e)) return r
           installedAt cfg "weena/top"
           assertEqual "warnings" [] warns
@@ -389,7 +389,7 @@ packageTests =
         flip finally (SD.removeDirectoryRecursive dir) $ do
           ((r, warns), _) <-
             MM.runMorlocMonad Nothing 0 cfg defaultValue
-              (Mod.installModule Mod.DoNotOverwrite Mod.HttpsProtocol (Just Morloc.typecheckModule) Map.empty (MT.pack dir))
+              (Mod.installModule Mod.DoNotOverwrite Mod.HttpsProtocol (Just Morloc.typecheckModule) Nothing Map.empty (MT.pack dir))
           either (\e -> assertFailure ("install failed: " <> show e)) return r
           assertEqual "warnings" [] warns
     , testCase "spec-pkg-11-3" . withState $ \cfg -> do

@@ -306,6 +306,10 @@ data MorlocState = MorlocState
   -- live here and a pool resolves them at @../../..@. For install this is
   -- the atomically-swapped, marker-owned unit; @stateInstallDir@ nests
   -- inside it. @buildDir = root </> (key <> "-build")@.
+  , stateEnvLock :: Maybe Int
+  -- ^ The descriptor holding the managed environment's lock, held by a
+  -- build that installs or registers from before its first change to the
+  -- world until its last (DEP-17)
   , stateStagingLock :: Maybe Int
   -- ^ The descriptor holding the staging directory's sibling lock, which
   -- marks the staging directory as in use (see 'sweepStaging')
@@ -1378,6 +1382,7 @@ instance Defaultable MorlocState where
       , stateBuildRoot = Nothing
       , stateStagingDir = Nothing
       , stateStagingLock = Nothing
+      , stateEnvLock = Nothing
       , stateProgramKey = Nothing
       , stateWrapperSpecs = Nothing
       , stateStubs = Nothing

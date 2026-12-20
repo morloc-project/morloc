@@ -8,7 +8,7 @@
 -- MORLOC_TEST_SELECT=unit or =golden runs only that part (default: both).
 import qualified Morloc.Env as Env
 import qualified System.Directory as SD
-import System.Environment (lookupEnv)
+import System.Environment (lookupEnv, unsetEnv)
 import Test.Tasty
 
 import AbiTests (abiTests)
@@ -190,6 +190,9 @@ unitTests =
 
 main :: IO ()
 main = do
+  -- Tests run outside any managed environment, as in CI: a test that needs
+  -- one sets its own environment variables and build hook.
+  mapM_ (unsetEnv . Env.varName) [Env.managedEnv, Env.buildHook]
   wd <- SD.getCurrentDirectory >>= SD.makeAbsolute
   shard <- lookupShard
   select <- lookupEnv (Env.varName Env.testSelect)

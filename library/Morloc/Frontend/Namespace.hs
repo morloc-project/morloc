@@ -105,6 +105,7 @@ copyState oldIdx newIdx = do
       , stateBuildRoot = stateBuildRoot s
       , stateStagingDir = stateStagingDir s
       , stateStagingLock = stateStagingLock s
+      , stateEnvLock = stateEnvLock s
       , stateProgramKey = stateProgramKey s
       , stateWrapperSpecs = stateWrapperSpecs s
       , stateStubs = stateStubs s

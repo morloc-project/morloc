@@ -14,6 +14,7 @@ top-level compiler driver ('Morloc').
 -}
 module Morloc.Frontend.API
   ( parse
+  , librarySpec
   , buildLangMap'
   , Parser.readType
   , Typecheck.typecheck
@@ -39,6 +40,10 @@ import Morloc.Frontend.Token (Located (..), Token (TokModule), posSrcLoc)
 import qualified Morloc.Frontend.Typecheck as Typecheck
 import qualified Morloc.Frontend.Valuecheck as Valuecheck
 import qualified Morloc.LangRegistry as LR
+import Control.Monad.Except (catchError, throwError)
+import qualified Morloc.CodeGenerator.EnvSpec as ES
+import Morloc.Frontend.AST (findSources)
+import qualified Morloc.Version
 import qualified Morloc.Module as Mod
 import qualified Morloc.Monad as MM
 import qualified Morloc.ProgramBuilder.Install as Install
@@ -48,6 +53,48 @@ import System.Directory (canonicalizePath, doesDirectoryExist, doesFileExist, li
 {- | Parse a morloc source file and all its imports into a module DAG.
 Recursively discovers and parses imported modules.
 -}
+{- | DEP-14: the environment requirements of an installed library's own
+package: the pool languages of what its modules source, through its local
+imports, and its package.yaml's declared dependencies. A package it imports
+holds its own record once installed, so no import outside the package is
+read, and nothing is installed.
+-}
+librarySpec :: Path -> MorlocMonad ES.EnvSpec
+librarySpec mainFile = do
+  let root = MS.takeDirectory mainFile
+  langMap <- buildLangMap'
+  reg <- MM.gets stateLangRegistry
+  -- An installed package's local-deps have no meaning (PKG-18); its
+  -- morloc-version was judged by the install.
+  hasYaml <- liftIO $ doesFileExist (root </> "package.yaml")
+  meta <-
+    if hasYaml
+      then liftIO (Mod.readPackageYamlIO (root </> "package.yaml")) >>= either MM.throwRejected (\m -> return m {packageLocalDeps = Map.empty})
+      else return defaultValue
+  let readFile' seen [] = return (seen, [])
+      readFile' seen (f : rest)
+        | f `elem` seen = readFile' seen rest
+        | otherwise = do
+            code <- liftIO $ MT.readFile f
+            moduleConfig <- Config.loadModuleConfig (Just f)
+            let ps =
+                  emptyPState
+                    { psModuleConfig = moduleConfig
+                    , psLangMap = langMap
+                    , psTypeKinds = Map.map LR.lreTypeKinds (LR.lrEntries reg)
+                    , psProjectRoot = Just root
+                    }
+            case Parser.readProgram Nothing (Just f) code ps mempty of
+              Left (pos, e) -> MM.throwRejectedSource (posSrcLoc pos) (pretty e)
+              Right (dag, _) -> do
+                let locals = unique [i | (_, es) <- Map.elems dag, (i, _) <- es, Mod.isLocalImport i, Map.notMember i dag]
+                files <- mapM (Mod.findLocalModuleAt (MV (T.pack f)) root) locals
+                (seen', exprs) <- readFile' (f : seen) (files ++ rest)
+                return (seen', map fst (Map.elems dag) ++ exprs)
+  (_, exprs) <- readFile' [] [mainFile]
+  let langs = unique [LR.poolOf reg (srcLang src) | e <- exprs, (_, src) <- findSources e]
+  either (MM.throwRejected . pretty) return (ES.buildEnvSpec Morloc.Version.versionStr langs [meta])
+
 parse ::
   -- | path to the current module (if we are reading from a file)
   Maybe Path ->
@@ -221,7 +268,7 @@ parse f (Code code) = do
               -- a package read from its working tree is never installed (PKG-19)
               tree <- Mod.workingTreeFor <$> MM.gets stateWorkingSet <*> pure importedModule
               when (autoInstall && not evalMode && isNothing local && isNothing tree) $
-                Mod.autoInstallDep importedModule
+                Mod.autoInstallDep (Just librarySpec) importedModule
               Mod.findModule localRoot mainModule importedModule
 
     -- descend recursively into imports
