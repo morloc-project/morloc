@@ -1151,13 +1151,16 @@ cmdUninstall args config = do
 
   -- A module another installed module imports stays unless --recursive
   -- names its dependents for removal too.
-  (manifests, _) <- readModuleManifests fdbDir
+  (manifests, unreadable) <- readModuleManifests fdbDir
   let dependentsOf n = [T.unpack (mmName m) | m <- manifests, T.pack n `elem` mmMorlocDeps m, T.unpack (mmName m) /= n]
       grow seen = case [d | n <- seen, d <- dependentsOf n, d `notElem` seen] of
         [] -> seen
         more -> grow (seen <> unique more)
-      closure = if uninstallAll args || kind == Just ListPrograms then names else grow names
+      checked = not (uninstallAll args || kind == Just ListPrograms)
+      closure = if checked then grow names else names
       extra = filter (`notElem` names) closure
+  when checked . forM_ unreadable $ \(f, e) -> forM_ names $ \n ->
+    hPutStrLn stderr $ "warning: cannot read " <> f <> " (" <> e <> "); cannot tell whether what it records depends on '" <> n <> "'"
   if not (null extra) && not (uninstallRecursive args)
     then do
       hPutStrLn stderr $
@@ -1172,7 +1175,7 @@ cmdUninstall args config = do
       return True
     else do
       unless (null extra) . hPutStrLn stderr $ "Also uninstalling the modules that import them: " <> intercalate ", " extra
-      results <- mapM (\name -> uninstallOne config fdbDir libDir binDir exeDir dryRun True kind name) (reverse closure)
+      results <- mapM (\name -> uninstallOne config fdbDir libDir binDir exeDir dryRun kind name) (reverse closure)
       let anyRemoved = or (map fst results)
 
       -- Regenerate completions if anything was actually removed
@@ -1193,8 +1196,8 @@ cmdUnregister args = case (unregisterAll args, unregisterNames args) of
 -- | Uninstall one name: whether anything was removed, and whether nothing
 -- that should have been removed was refused.
 uninstallOne ::
-  Config.Config -> FilePath -> FilePath -> FilePath -> FilePath -> Bool -> Bool -> Maybe ListKind -> String -> IO (Bool, Bool)
-uninstallOne config fdbDir _ binDir exeDir dryRun skipDepCheck kind name = do
+  Config.Config -> FilePath -> FilePath -> FilePath -> FilePath -> Bool -> Maybe ListKind -> String -> IO (Bool, Bool)
+uninstallOne config fdbDir _ binDir exeDir dryRun kind name = do
   let mayMid = either (const Nothing) (Just . fst) (Mod.parseModuleKey (T.pack name))
       moduleManifest = maybe (fdbDir </> name ++ ".module") (\m -> fdbDir </> Mod.moduleStem m ++ ".module") mayMid
 
@@ -1214,10 +1217,8 @@ uninstallOne config fdbDir _ binDir exeDir dryRun skipDepCheck kind name = do
       putStrLn $ "Nothing found for '" <> name <> "'"
       return (False, True)
     else do
-      -- Reverse dependency check for modules (skip when uninstalling all)
       if removeModule
         then do
-          if not skipDepCheck then checkReverseDeps fdbDir name else return ()
           if dryRun
             then do
               putStrLn $ "Would uninstall module '" <> name <> "'"
@@ -1277,13 +1278,3 @@ uninstallOne config fdbDir _ binDir exeDir dryRun skipDepCheck kind name = do
 
       return (removeModule || (removeProgram && programLeft), programLeft)
 
--- | Check if any other modules depend on the one being uninstalled
-checkReverseDeps :: FilePath -> String -> IO ()
-checkReverseDeps fdbDir name = do
-  (ms, bad) <- readModuleManifests fdbDir
-  let nameT = T.pack name
-  forM_ ms $ \m ->
-    when (nameT `elem` mmMorlocDeps m && mmName m /= nameT) $
-      putStrLn $ "Warning: module '" <> T.unpack (mmName m) <> "' depends on '" <> name <> "'"
-  forM_ bad $ \(f, e) ->
-    hPutStrLn stderr $ "warning: cannot read " <> f <> " (" <> e <> "); cannot tell whether what it records depends on '" <> name <> "'"

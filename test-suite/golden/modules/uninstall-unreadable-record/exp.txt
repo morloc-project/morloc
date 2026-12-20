@@ -1,4 +1,4 @@
-Warning: module 'golden/deps-b' depends on 'golden/deps-a'
+REFUSED
 0
 1
 1
