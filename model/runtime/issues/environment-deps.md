@@ -1,13 +1,5 @@
 # Declared environment dependencies
 
-- **A sandboxed build still provisions the managed environment.** [read]
-  `morloc make` runs the build hook (`runSync` in
-  library/Morloc/ProgramBuilder/Build.hs, from `_MORLOC_BUILD_HOOK`, e.g.
-  /opt/morloc-runtime/mim sync) whenever `_MORLOC_ENV` is set and the
-  program uses a language, even when MORLOC_HOME and MORLOC_STATE point at a
-  scratch home. The hook syncs the environment's real dependency world, so
-  a build in a sandbox home is not isolated from dependency provisioning.
-
 - **A pin or snapshot cannot name a module outside the core org.** [read]
   Gap: no spec item says where a pinned module is fetched from. A pin is a
   bare `name git-hash` (package.yaml `morloc-deps`, `parseMorlocDep` in

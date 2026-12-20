@@ -1,9 +1,9 @@
 --- make ---
 3
---- make, a hook before the protocol ---
-2
---- make --register, refused ---
+--- a hook before the protocol, refused ---
 REFUSED
+REFUSED
+--- make --register, refused outside ---
 REFUSED
 --- make --register ---
 4
@@ -22,12 +22,11 @@ REFUSED
 kept
 gone
 --- hook.log ---
-hook --protocol 2
 hook check --protocol 2 --name hookprog --source <src> --spec envspec.json --root <dir> --snapshot-out <snap>
 hook verify --protocol 2 --name hookprog --snapshot <snap>
+hook check --protocol 2 --name hooklegacy --source <src> --spec envspec.json --root <dir> --snapshot-out <snap>
 hook --protocol 2
-sync --name hooklegacy --spec envspec.json --root <dir>
-hook --protocol 2
+hook prepare --protocol 2 --name hookold --source <src> --spec envspec.json --root <dir> --reason register --out <out>
 hook --protocol 2
 hook prepare --protocol 2 --name hookreg --source <src> --spec envspec.json --root <dir> --reason register --out <out>
 hook publish-check --protocol 2 --lock-fd <fd> --registration <reg> --proof <proof>
@@ -36,11 +35,9 @@ hook --protocol 2
 hook remove --protocol 2 --registered hookreg
 hook --protocol 2
 hook remove --protocol 2 --all-registered
-hook --protocol 2
 hook prepare --protocol 2 --name hookprog --source <src> --spec envspec.json --root <dir> --reason install --out <out>
 hook publish-check --protocol 2 --lock-fd <fd> --registration <reg> --proof <proof>
 hook publish-commit --protocol 2 --lock-fd <fd> --reason install --name hookprog
-hook --protocol 2
 hook prepare --protocol 2 --name hookpkg --source <src> --spec envspec.json --root <dir> --reason install --out <out>
 hook publish-check --protocol 2 --lock-fd <fd> --registration <reg> --proof <proof>
 hook publish-commit --protocol 2 --lock-fd <fd> --reason install --name hookpkg

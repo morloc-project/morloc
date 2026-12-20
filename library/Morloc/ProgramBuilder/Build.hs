@@ -401,30 +401,23 @@ syncEnvDeps projectRoot staging source = do
   case mKey of
     Just _ | managed && needsSync && not isEval -> do
       hook <- findHook
-      legacy <- liftIO (isLegacyHook hook)
-      when (legacy && register && not isInstall) . MM.throwRejected $
-        "--register needs a build hook that speaks protocol" <+> pretty hookProtocol
-          <> ", and this environment's hook predates it. Upgrade mim."
-      if legacy
-        then runSync hook isInstall key >> return HookNone
-        else do
-          let common = ["--name", key, "--source", source, "--spec", "envspec.json", "--root", projectRoot]
-              prepare reason = do
-                out <- hookVerb hook "prepare" (common ++ ["--reason", reason, "--out", staging </> registrationFile] ++ ["--replace" | replace])
-                lock <- liftIO (decodePath (lastLine out))
-                return (HookPublish hook lock reason key)
-              snapshot = staging </> ".morloc-snapshot.json"
-          if isInstall
-            then prepare "install"
-            else
-              if register
-                then prepare "register"
-                else do
-                  answer <- hookVerb hook "check" (common ++ ["--snapshot-out", snapshot])
-                  case BC.unpack (lastLine answer) of
-                    "register" -> prepare "register"
-                    "build" -> return (HookVerify hook key snapshot)
-                    other -> MM.throwFailed $ "the build hook answered" <+> squotes (pretty other) <> ", which this compiler does not know."
+      let common = ["--name", key, "--source", source, "--spec", "envspec.json", "--root", projectRoot]
+          prepare reason = do
+            out <- hookVerb hook "prepare" (common ++ ["--reason", reason, "--out", staging </> registrationFile] ++ ["--replace" | replace])
+            lock <- liftIO (decodePath (lastLine out))
+            return (HookPublish hook lock reason key)
+          snapshot = staging </> ".morloc-snapshot.json"
+      if isInstall
+        then prepare "install"
+        else
+          if register
+            then prepare "register"
+            else do
+              answer <- hookVerb hook "check" (common ++ ["--snapshot-out", snapshot])
+              case BC.unpack (lastLine answer) of
+                "register" -> prepare "register"
+                "build" -> return (HookVerify hook key snapshot)
+                other -> MM.throwFailed $ "the build hook answered" <+> squotes (pretty other) <> ", which this compiler does not know."
     _ -> return HookNone
   where
     packageHasDeps pm =
@@ -435,17 +428,6 @@ syncEnvDeps projectRoot staging source = do
         || not (Map.null (packageToolDeps pm))
         || not (Map.null (packageLocalDeps pm))
 
-
-    -- A hook that predates the protocol runs the build's provisioning in one
-    -- call; it is recorded as before.
-    runSync :: Hook -> Bool -> String -> MorlocMonad ()
-    runSync hook installed key = do
-      let args = ["sync", "--name", key, "--spec", "envspec.json", "--root", projectRoot] ++ ["--installed" | installed]
-      result <- liftIO (runHookProcess hook args False)
-      case result of
-        Left e -> MM.throwFailed $ "could not run the build hook: " <> pretty (show e)
-        Right (ExitSuccess, _) -> return ()
-        Right (ExitFailure _, _) -> MM.throwFailed "environment dependency provisioning failed (see the output above)."
 
 -- | The build hook. A managed environment without one cannot check or add a
 -- program's dependencies, so the build stops.
@@ -471,6 +453,9 @@ isLegacyHook (Hook hook self) = do
     Right (ExitFailure 2, _, err) -> "unrecognized subcommand 'hook'" `isInfixOf` err
     _ -> False
 
+upgradeMim :: String
+upgradeMim = "This environment's build hook predates protocol " <> hookProtocol <> ". Upgrade mim."
+
 -- | Run one verb of the hook protocol; its output (one line, or nothing)
 -- is returned, and a failure stops the build after the hook said why.
 hookVerb :: Hook -> String -> [String] -> MorlocMonad BS.ByteString
@@ -479,7 +464,12 @@ hookVerb hook verb args = do
   case result of
     Left e -> MM.throwFailed $ "could not run the build hook: " <> pretty (show e)
     Right (ExitSuccess, out) -> return out
-    Right (ExitFailure _, _) -> MM.throwFailed "the environment refused this build (see the output above)."
+    Right (ExitFailure _, _) -> do
+      legacy <- liftIO (isLegacyHook hook)
+      MM.throwFailed $
+        if legacy
+          then pretty (upgradeMim :: String)
+          else "the environment refused this build (see the output above)."
 
 -- | Run the hook with the terminal as its stderr, so it and the pixi it
 -- spawns stream progress live; stdout is captured when asked.
@@ -521,7 +511,7 @@ protocolHook = do
       legacy <- isLegacyHook hook
       return $
         if legacy
-          then Left ("This environment's build hook predates protocol " <> hookProtocol <> ". Upgrade mim.")
+          then Left upgradeMim
           else Right hook
 
 -- | DEP-18: take programs out of the managed environment's world through

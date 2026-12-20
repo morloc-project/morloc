@@ -8,11 +8,11 @@ all:
 	$(HOOK) morloc make -o hookprog hookprog.loc 2>> build.err
 	./hookprog add 1 2 >> obs.txt 2>> obs.err
 	test -e hookprog-build/.morloc-snapshot.json && echo SNAPSHOT_LEFT >> obs.txt || true
-	echo "--- make, a hook before the protocol ---" >> obs.txt
-	$(HOOK) HOOK_LEGACY=1 morloc make -o hooklegacy hookprog.loc 2>> build.err
-	./hooklegacy add 1 1 >> obs.txt 2>> obs.err
-	echo "--- make --register, refused ---" >> obs.txt
+	echo "--- a hook before the protocol, refused ---" >> obs.txt
+	$(HOOK) HOOK_LEGACY=1 morloc make -o hooklegacy hookprog.loc 2> legacy.err && echo UNEXPECTED_SUCCESS >> obs.txt || (grep -q "Upgrade mim" legacy.err && echo REFUSED) >> obs.txt
+	test -e hooklegacy && echo LEGACY_BUILT >> obs.txt || true
 	$(HOOK) HOOK_LEGACY=1 morloc make --register -o hookold hookprog.loc 2> legacy.err && echo UNEXPECTED_SUCCESS >> obs.txt || (grep -q "Upgrade mim" legacy.err && echo REFUSED) >> obs.txt
+	echo "--- make --register, refused outside ---" >> obs.txt
 	env -u _MORLOC_ENV -u _MORLOC_BUILD_HOOK morloc make --register -o hookout hookprog.loc 2> outside.err && echo UNEXPECTED_SUCCESS >> obs.txt || (grep -q "is not set" outside.err && echo REFUSED) >> obs.txt
 	echo "--- make --register ---" >> obs.txt
 	$(HOOK) morloc make --register -o hookreg hookprog.loc 2>> build.err
