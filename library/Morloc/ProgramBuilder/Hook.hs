@@ -69,7 +69,7 @@ import System.Process
 data Hook = Hook FilePath FilePath
 
 hookProtocol :: String
-hookProtocol = "4"
+hookProtocol = "2"
 
 -- | Whether this process runs in a managed environment.
 isManaged :: IO Bool
