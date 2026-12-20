@@ -31,7 +31,7 @@ import qualified Data.Set as Set
 import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
 import qualified Morloc.DataFiles as DF
-import Morloc.LangSupport (parseRequirements, renderLangSupport)
+import Morloc.LangSupport (embeddedLangSupport, parseRequirements, renderLangSupport)
 import qualified Morloc as M
 import Morloc.Build.Params (LangParams)
 import qualified Morloc.Build.Params as BP
@@ -762,17 +762,13 @@ cmdInit ic config
 -- package injection, bare-@new@ defaults) and the CI matrix.
 cmdLangSupport :: LangSupportCommand -> IO Bool
 cmdLangSupport _ =
-  case parseRequirements langReqs installScripts coreReq of
+  case embeddedLangSupport of
     Left err -> do
       hPutStrLn stderr ("Failed to build the language-support table: " <> err)
       return False
     Right table -> do
       TIO.putStrLn (renderLangSupport table)
       return True
-  where
-    coreReq = DF.embededFileText DF.requirementsCore
-    langReqs = [(name, DF.embededFileText ef) | (name, ef) <- DF.requirementsFiles]
-    installScripts = [(name, DF.embededFileText ef) | (name, ef) <- DF.installScriptFiles]
 
 -- | Write a program's generated type definitions under a directory, one
 -- subdirectory per language, for programs outside morloc (GEN-13). The Rust

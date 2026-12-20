@@ -35,6 +35,7 @@ module Morloc.LangSupport
   , Phase (..)
   , parseRequirements
   , renderLangSupport
+  , embeddedLangSupport
   ) where
 
 import Control.Monad (forM)
@@ -48,6 +49,7 @@ import qualified Data.Text.Encoding as TE
 import qualified Data.Yaml as Y
 import Morloc.Data.Json
 import qualified Morloc.Data.Text as MT
+import qualified Morloc.DataFiles as DF
 import qualified Morloc.Version
 
 -- | When a required package is needed: at build time only (droppable from serve
@@ -201,3 +203,12 @@ renderLangSupport ls =
     phaseStr Build = "build"
     phaseStr Runtime = "runtime"
     phaseStr Both = "both"
+
+-- | The language-support table of the requirements embedded in this
+-- compiler.
+embeddedLangSupport :: Either String LangSupport
+embeddedLangSupport = parseRequirements langReqs installScripts coreReq
+  where
+    coreReq = DF.embededFileText DF.requirementsCore
+    langReqs = [(name, DF.embededFileText ef) | (name, ef) <- DF.requirementsFiles]
+    installScripts = [(name, DF.embededFileText ef) | (name, ef) <- DF.installScriptFiles]

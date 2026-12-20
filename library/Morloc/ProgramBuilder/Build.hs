@@ -35,6 +35,7 @@ import Control.Exception (IOException, SomeException, try)
 import qualified Data.Aeson as JSON
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BC
+import qualified Data.Text.Encoding as TE
 import qualified GHC.Foreign as GF
 import GHC.IO.Encoding (getFileSystemEncoding)
 import Data.List (isInfixOf, isPrefixOf, isSuffixOf)
@@ -57,6 +58,7 @@ import Morloc.Namespace.Prim
 import Morloc.Namespace.State
 import Morloc.Namespace.Expr (BuildConfig (..), Source (..))
 import Morloc.ProgramBuilder.Install (matchGlob)
+import Morloc.LangSupport (embeddedLangSupport, renderLangSupport)
 import Morloc.ProgramBuilder.Paths (buildDirName, buildMarker)
 import qualified Morloc.System as MS
 import qualified System.Directory as SD
@@ -367,12 +369,16 @@ data HookPlan
   -- ^ a registering build: the lock file, the reason and the name
 
 hookProtocol :: String
-hookProtocol = "2"
+hookProtocol = "3"
 
 -- | The registration document a registering build publishes as its proof
 -- (IFC-12), at the root of what the swap publishes.
 registrationFile :: FilePath
 registrationFile = ".morloc-registration.json"
+
+-- | IFC-7: the language-support table handed to the hook.
+langSupportFile :: FilePath
+langSupportFile = ".morloc-lang-support.json"
 
 -- | Check a managed environment's world for a program's declared
 -- dependencies before its pools are compiled, or add them to it for a
@@ -401,23 +407,28 @@ syncEnvDeps projectRoot staging source = do
   case mKey of
     Just _ | managed && needsSync && not isEval -> do
       hook <- findHook
-      let common = ["--name", key, "--source", source, "--spec", "envspec.json", "--root", projectRoot]
+      table <- either (\e -> MM.throwFailed ("cannot build the language-support table:" <+> pretty e)) return embeddedLangSupport
+      liftIO $ BS.writeFile (staging </> langSupportFile) (TE.encodeUtf8 (renderLangSupport table))
+      let common = ["--name", key, "--source", source, "--spec", "envspec.json", "--root", projectRoot, "--lang-support", staging </> langSupportFile]
           prepare reason = do
             out <- hookVerb hook "prepare" (common ++ ["--reason", reason, "--out", staging </> registrationFile] ++ ["--replace" | replace])
             lock <- liftIO (decodePath (lastLine out))
             return (HookPublish hook lock reason key)
           snapshot = staging </> ".morloc-snapshot.json"
-      if isInstall
-        then prepare "install"
-        else
-          if register
-            then prepare "register"
-            else do
-              answer <- hookVerb hook "check" (common ++ ["--snapshot-out", snapshot])
-              case BC.unpack (lastLine answer) of
-                "register" -> prepare "register"
-                "build" -> return (HookVerify hook key snapshot)
-                other -> MM.throwFailed $ "the build hook answered" <+> squotes (pretty other) <> ", which this compiler does not know."
+      plan <-
+        if isInstall
+          then prepare "install"
+          else
+            if register
+              then prepare "register"
+              else do
+                answer <- hookVerb hook "check" (common ++ ["--snapshot-out", snapshot])
+                case BC.unpack (lastLine answer) of
+                  "register" -> prepare "register"
+                  "build" -> return (HookVerify hook key snapshot)
+                  other -> MM.throwFailed $ "the build hook answered" <+> squotes (pretty other) <> ", which this compiler does not know."
+      liftIO $ SD.removeFile (staging </> langSupportFile)
+      return plan
     _ -> return HookNone
   where
     packageHasDeps pm =

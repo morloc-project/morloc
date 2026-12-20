@@ -8,6 +8,7 @@ all:
 	$(HOOK) morloc make -o hookprog hookprog.loc 2>> build.err
 	./hookprog add 1 2 >> obs.txt 2>> obs.err
 	test -e hookprog-build/.morloc-snapshot.json && echo SNAPSHOT_LEFT >> obs.txt || true
+	test -e hookprog-build/.morloc-lang-support.json && echo LANG_SUPPORT_LEFT >> obs.txt || true
 	echo "--- a hook before the protocol, refused ---" >> obs.txt
 	$(HOOK) HOOK_LEGACY=1 morloc make -o hooklegacy hookprog.loc 2> legacy.err && echo UNEXPECTED_SUCCESS >> obs.txt || (grep -q "Upgrade mim" legacy.err && echo REFUSED) >> obs.txt
 	test -e hooklegacy && echo LEGACY_BUILT >> obs.txt || true
