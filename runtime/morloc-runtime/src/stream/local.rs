@@ -152,18 +152,18 @@ pub(crate) struct HandleSlots {
     pub(super) idle: Vec<ProcessLocalSlot>,
     pub(super) cache_bytes: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pub(super) root: Option<Arc<SchemaRoot>>,
-    pub(super) checked: Vec<(Arc<SchemaRoot>, bool)>,
+    pub(super) checked: Vec<(Arc<SchemaRoot>, bool, bool)>,
 }
 
 // FMT-12
-pub(super) fn handle_matches(handle: i64, requested: &Arc<SchemaRoot>) -> Result<(bool, Arc<SchemaRoot>), MorlocError> {
+pub(super) fn handle_matches(handle: i64, requested: &Arc<SchemaRoot>, read: bool) -> Result<(bool, Arc<SchemaRoot>), MorlocError> {
     let known = {
         let guard = PROCESS_LOCAL_SLOTS.lock();
         match guard.as_ref().and_then(|m| m.get(&handle)) {
             None => None,
             Some(slots) => {
                 let stored = slots.root.clone().or_else(|| slots.idle.first().map(|l| l.root.clone()));
-                if let (Some(stored), Some((_, ok))) = (&stored, slots.checked.iter().find(|(r, _)| Arc::ptr_eq(r, requested))) {
+                if let (Some(stored), Some((_, _, ok))) = (&stored, slots.checked.iter().find(|(r, k, _)| *k == read && Arc::ptr_eq(r, requested))) {
                     return Ok((*ok, stored.clone()));
                 }
                 stored
@@ -174,12 +174,14 @@ pub(super) fn handle_matches(handle: i64, requested: &Arc<SchemaRoot>) -> Result
         Some(root) => root,
         None => slot_root(handle, shared_handle_schema_str(handle)?.as_bytes())?,
     };
-    let ok = Arc::ptr_eq(&stored, requested) || schemas_compatible(stored.tree(), requested.tree());
+    // FMT-9: a read handle widens; a written one stays exact.
+    let ok = Arc::ptr_eq(&stored, requested)
+        || if read { reads_as(stored.tree(), requested.tree()).is_ok() } else { schemas_compatible(stored.tree(), requested.tree()) };
     let mut guard = PROCESS_LOCAL_SLOTS.lock();
     let slots = guard.get_or_insert_with(std::collections::HashMap::new).entry(handle).or_default();
     slots.root.get_or_insert_with(|| stored.clone());
     if slots.checked.len() < 8 {
-        slots.checked.push((requested.clone(), ok));
+        slots.checked.push((requested.clone(), read, ok));
     }
     Ok((ok, stored))
 }

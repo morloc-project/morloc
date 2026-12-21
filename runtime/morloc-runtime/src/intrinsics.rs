@@ -1824,6 +1824,61 @@ mod tests {
         }
     }
 
+    // FMT-12: a saved alphabet list loads at a byte list and at text by
+    // every load path, and its symbols are checked there as stored.
+    #[test]
+    fn a_saved_alphabet_list_loads_widened_and_checked() {
+        let _shm = crate::init_test_shm();
+        let dna = schema_of(c"aA4ACGT");
+        let text = schema_of(c"s");
+        let bytes = schema_of(c"au1");
+        let bytes_rs = crate::schema::parse_schema("au1").unwrap();
+        let mut rng = crate::test_support::Rng(0x2545_f491_4f6c_dd1d);
+        for (n, level) in [(7usize, 0i64), (7, 3), (3_000_000, 0), (6_000_000, 3)] {
+            let good: String = (0..n).map(|_| b"ACGT"[(rng.next() % 4) as usize] as char).collect();
+            let mut bad = good.clone().into_bytes();
+            bad[n / 2] = b'X';
+            let bad = String::from_utf8(bad).unwrap();
+            for (seq, valid) in [(good, true), (bad, false)] {
+                let json = CString::new(format!("\"{seq}\"")).unwrap();
+                let mut err: *mut c_char = ptr::null_mut();
+                let value = unsafe { mlc_read(json.as_ptr(), text, &mut err) };
+                assert!(!value.is_null());
+                let path = std::env::temp_dir()
+                    .join(format!("morloc-widen-{}-{n}-{level}-{valid}.bin", std::process::id()));
+                let cpath = CString::new(path.to_str().unwrap()).unwrap();
+                let rc = unsafe { mlc_save_voidstar(value, dna, level, cpath.as_ptr(), &mut err) };
+                assert_eq!(rc, 0, "{:?}", unsafe { reason(err) });
+                if n > 7 {
+                    let size = std::fs::metadata(&path).unwrap().len();
+                    assert!(size >= 1 << 20, "n={n} level={level}: {size} bytes, below the fast path");
+                }
+                let want_bytes = crate::json::voidstar_to_json_string(value as crate::shm::AbsPtr, &bytes_rs).unwrap();
+                for (schema, want) in [(text, json.to_str().unwrap().to_owned()), (bytes, want_bytes)] {
+                    let mut err: *mut c_char = ptr::null_mut();
+                    let got = unsafe { mlc_load(cpath.as_ptr(), schema, &mut err) };
+                    let why = unsafe { reason(err) };
+                    if valid {
+                        assert!(!got.is_null(), "n={n} level={level}: {why:?}");
+                        let rs = unsafe { CSchema::to_rust(schema) };
+                        let seen = crate::json::voidstar_to_json_string(got as crate::shm::AbsPtr, &rs).unwrap();
+                        assert!(seen == want, "n={n} level={level}: the loaded value differs");
+                        let _ = crate::shm::shfree(got as *mut u8);
+                    } else {
+                        assert!(got.is_null() && why.is_some(), "n={n} level={level}: a corrupt Dna list loaded");
+                    }
+                }
+                let _ = std::fs::remove_file(&path);
+                let _ = crate::shm::shfree(value as *mut u8);
+            }
+        }
+        unsafe {
+            crate::ffi::free_schema(dna);
+            crate::ffi::free_schema(text);
+            crate::ffi::free_schema(bytes);
+        }
+    }
+
     #[test]
     fn loading_malformed_json_keeps_the_json_reason() {
         let _shm = crate::init_test_shm();

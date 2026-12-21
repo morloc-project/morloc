@@ -77,7 +77,9 @@ Tests: golden spec-strm-1-1
 `F`, `O` or `I`, then a count (FMT-7) and that many bytes: the canonical,
 closed schema of the file's contents, `a` for `IFile a` and `[a]` for
 `IStream a` and `OStream a`. Every point that makes a handle from a path or
-a slot compares it with what the file or slot holds (STRM-1). A type that
+a slot compares it with what the file or slot holds (STRM-1): a read handle
+takes a stored type that widens to its own (WIRE-16), a write handle only
+its own. A type that
 holds itself through a handle has no closed form and is refused at build.
 
 ### FMT-10 A Str is valid UTF-8 on the wire, and no output form drops one
@@ -182,7 +184,10 @@ STRM-1, NOM-7) compares the parsed schemas by the types they mean, never
 their text. A value's hash (`@hash`, INTR-8, and a cache key) is
 computed from the type its schema means, so it is the same under every
 text of that type. Where a reader takes data, an array with no fixed length
-matches one of any length. Everything a file holds means the type its
+matches one of any length, and a stored leaf may widen as WIRE-16 says. A
+read that widens decodes under the landing schema: the read type with each
+widened leaf replaced by the stored one, so lengths are checked as read and
+symbols and text as stored. Everything a file holds means the type its
 header names, so a writer that adds to a file (an append, a
 concatenation) takes only data whose type is the header's, array lengths
 included. A value appended to a file whose header means the value's type

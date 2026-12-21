@@ -5,7 +5,7 @@ Error: len2: argument 1 is not a valid Vector 2 Int
 Error: len2: argument 1 is not a valid Vector 2 Int
   in file: expected a list of exactly 2 items, got a list of 3 items
 --- voidstar, wrong length ---
-Error: failed to parse argument 1: file: @load: schema mismatch reading 'three.vs': file has schema `a:3j`, requested `a:2j`
+Error: failed to parse argument 1: file: @load: schema mismatch reading 'three.vs': file has schema `a:3j`, requested `a:2j`: at .: stored vector of 3 int cannot be read as vector of 2 int
 --- voidstar list, wrong length ---
 Error: failed to parse argument 1: file: Array length mismatch: expected 2, got 3
 --- json file list, wrong length ---

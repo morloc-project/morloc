@@ -172,3 +172,26 @@ packet, an IFile read), or written from a native form that can hold a
 non-member, is refused unless it is a symbol, with an error naming the
 byte. A value one pool writes in shared memory for another is not checked
 again.
+
+### WIRE-16 Stored alphabet and Str data reads as a byte list or text
+Intent: ruled 2026-12-20
+Tests: spec-wire-16-1
+Code: conforms 2026-12-21
+
+Where a program reads morloc data that carries a schema (a packet or stream
+file given as an argument, `@load`, `@open` of an `IFile` or `IStream`, a
+handle passed between pools, a stream on stdin), the stored type may differ
+from the type read at leaf pairs (stored, read), each one of: an alphabet
+and `U8`; a list of an alphabet whose symbols are all below 0x80 and `Str`;
+`Str` and a list of `U8` with no fixed length. Elsewhere the two are one
+type, as FMT-12 compares them. No other pair widens: not one alphabet to
+another, an enum to `U8`, a byte list to `Str`, nor a `Str` to a `Vector n
+U8`. The bytes are checked as stored: each byte of an alphabet is a symbol
+(WIRE-15) and a `Str` is UTF-8 (FMT-10), whatever type reads it. A pairing
+that needs two different leaves at one position of a recursive type is
+refused. A handle is a reference, so a handle a command returns still names
+the stored file. Writing is exact: an `@append`, a concatenation and an
+`OStream` handle take only the file's own type (FMT-12), and a command
+writes its value under its own declared type. JSON and argv text read
+under the type read (WIRE-12), so a byte list there is base64 or integers,
+never alphabet text.

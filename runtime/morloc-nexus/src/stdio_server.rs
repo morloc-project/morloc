@@ -617,13 +617,11 @@ fn check_incoming_schema(meta: &[u8], expected: &Arc<SchemaRoot>, what: &str) ->
         format!("{}: header carries no SCHEMA_STRING metadata", what)
     })?;
     let incoming = SchemaRoot::read_header(&incoming, &format!("the {what}")).map_err(|e| e.to_string())?;
-    if !morloc_runtime_types::schema::schemas_compatible(incoming.tree(), expected.tree()) {
-        return Err(format!(
-            "{}-schema mismatch: opener declared `{}`, incoming carries `{}`",
-            what, expected.text(), incoming.text(),
-        ));
-    }
-    Ok(())
+    // WIRE-16
+    morloc_runtime_types::schema::reads_as(incoming.tree(), expected.tree()).map(|_| ()).map_err(|m| format!(
+        "{}-schema mismatch: opener declared `{}`, incoming carries `{}`: {m}",
+        what, expected.text(), incoming.text(),
+    ))
 }
 
 /// Write one sub-packet of a stdout or stderr stream.

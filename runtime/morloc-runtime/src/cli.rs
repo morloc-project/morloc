@@ -741,10 +741,13 @@ pub(crate) unsafe fn try_load_voidstar_packet_via_mmap(
         }
     }
     let path_str = CStr::from_ptr(path).to_string_lossy();
-    if let Err(e) = check_packet_schema_matches(&meta, schema, &path_str) {
-        libc::close(fd);
-        return Err(e);
-    }
+    let decode = match check_packet_schema_matches(&meta, schema, &path_str) {
+        Ok(widened) => widened.unwrap_or_else(|| CSchema::to_rust(schema)),
+        Err(e) => {
+            libc::close(fd);
+            return Err(e);
+        }
+    };
     let mut full = Vec::with_capacity(packet::PKT_HEADER_SIZE + metadata_size);
     full.extend_from_slice(&header_bytes);
     full.extend_from_slice(&meta);
@@ -761,7 +764,7 @@ pub(crate) unsafe fn try_load_voidstar_packet_via_mmap(
     libc::close(fd);
     read?;
     let origin = crate::origin::of_stat(&sb);
-    Ok(Some(landing.relocate(&CSchema::to_rust(schema), vol_idx_hint, origin)?))
+    Ok(Some(landing.relocate(&decode, vol_idx_hint, origin)?))
 }
 
 /// Read exactly `len` bytes of `fd` at `offset` into `dst`.
@@ -881,10 +884,13 @@ pub(crate) unsafe fn try_load_compressed_voidstar_via_shm(
     full_header_and_meta.extend_from_slice(&metadata_bytes);
 
     let path_str = CStr::from_ptr(path).to_string_lossy();
-    if let Err(e) = check_packet_schema_matches(&metadata_bytes, schema, &path_str) {
-        libc::close(fd);
-        return Err(e);
-    }
+    let decode = match check_packet_schema_matches(&metadata_bytes, schema, &path_str) {
+        Ok(widened) => widened.unwrap_or_else(|| CSchema::to_rust(schema)),
+        Err(e) => {
+            libc::close(fd);
+            return Err(e);
+        }
+    };
 
     let vol_idx_hint: u16 = packet::read_vol_index_from_meta(&full_header_and_meta)
         .ok()
@@ -951,7 +957,7 @@ pub(crate) unsafe fn try_load_compressed_voidstar_via_shm(
 
     let t_relptr = std::time::Instant::now();
     let origin = crate::origin::of_stat(&sb);
-    let dest = landing.relocate(&CSchema::to_rust(schema), vol_idx_hint, origin)?;
+    let dest = landing.relocate(&decode, vol_idx_hint, origin)?;
     crate::morloc_trace!("[fastpath] relocation took {:.2?}", t_relptr.elapsed());
     crate::morloc_trace!("[fastpath] total ingest: {:.2?}", t0.elapsed());
 
@@ -1005,7 +1011,8 @@ unsafe fn try_decompress_voidstar_bytes_to_shm(
 
     let compressed = std::slice::from_raw_parts(data.add(payload_offset), payload_size);
     let full_meta = std::slice::from_raw_parts(data, payload_offset);
-    check_packet_schema_matches(&full_meta[packet::PKT_HEADER_SIZE..], schema, path_hint)?;
+    let decode = check_packet_schema_matches(&full_meta[packet::PKT_HEADER_SIZE..], schema, path_hint)?
+        .unwrap_or_else(|| CSchema::to_rust(schema));
     let hint = packet::read_vol_index_from_meta(full_meta)
         .ok()
         .flatten()
@@ -1015,7 +1022,7 @@ unsafe fn try_decompress_voidstar_bytes_to_shm(
         Ok(Some(f)) if !f.is_empty() => f,
         _ => return Ok(None),
     };
-    let landed = crate::voidstar::land_compressed_frames(&frames, compressed, &CSchema::to_rust(schema), hint, origin)?;
+    let landed = crate::voidstar::land_compressed_frames(&frames, compressed, &decode, hint, origin)?;
     Ok(Some(landed as *mut c_void))
 }
 
@@ -1038,21 +1045,24 @@ pub(crate) unsafe fn read_voidstar_binary_with_hint(
     vol_idx_hint: u16,
     errmsg: *mut *mut c_char,
 ) -> *mut c_void {
-    read_voidstar_binary_from(blob, blob_size, schema, vol_idx_hint, crate::origin::Origin::Outside, errmsg)
+    read_voidstar_binary_under(
+        blob, blob_size, &CSchema::to_rust(schema), vol_idx_hint, crate::origin::Origin::Outside, errmsg,
+    )
 }
 
-/// [`read_voidstar_binary_with_hint`] for a payload of `origin`.
-unsafe fn read_voidstar_binary_from(
+/// [`read_voidstar_binary_with_hint`] for a payload of `origin`, decoded
+/// under `schema`.
+unsafe fn read_voidstar_binary_under(
     blob: *const u8,
     blob_size: usize,
-    schema: *const CSchema,
+    schema: &crate::schema::Schema,
     vol_idx_hint: u16,
     origin: crate::origin::Origin,
     errmsg: *mut *mut c_char,
 ) -> *mut c_void {
     clear_errmsg(errmsg);
     let blob = std::slice::from_raw_parts(blob, blob_size);
-    match crate::voidstar::read_binary_with_hint(blob, &CSchema::to_rust(schema), vol_idx_hint, origin) {
+    match crate::voidstar::read_binary_with_hint(blob, schema, vol_idx_hint, origin) {
         Ok(base) => base as *mut c_void,
         Err(e) => {
             set_errmsg(errmsg, &e);
@@ -1964,17 +1974,18 @@ unsafe fn try_bytes_hybrid(
     try_bytes_only(data, data_size, schema, errmsg)
 }
 
-/// The packet's stored schema, compared structurally with the one it is
-/// read as. A packet with no stored schema is refused.
+/// The packet's stored schema, checked against the one it is read as. A
+/// packet with no stored schema is refused. `Some` is the landing schema to
+/// decode under when a stored leaf widens.
 unsafe fn check_packet_schema_matches(
     meta_bytes: &[u8],
     requested_schema: *const CSchema,
     path_hint: &str,
-) -> Result<(), MorlocError> {
+) -> Result<Option<crate::schema::Schema>, MorlocError> {
     use morloc_runtime_types::packet::{
         decode_schema_entry, iter_metadata, METADATA_TYPE_SCHEMA_STRING,
     };
-    use morloc_runtime_types::schema::{schemas_compatible, SchemaRoot};
+    use morloc_runtime_types::schema::{reads_as, SchemaRoot};
 
     let stored = iter_metadata(meta_bytes)
         .find_map(|(kind, data)| {
@@ -1986,7 +1997,7 @@ unsafe fn check_packet_schema_matches(
         });
 
     if requested_schema.is_null() {
-        return Ok(());
+        return Ok(None);
     }
     let Some(stored) = stored else {
         return Err(MorlocError::Packet(format!(
@@ -1998,19 +2009,18 @@ unsafe fn check_packet_schema_matches(
     let requested = CSchema::converted(requested_schema);
     let stored_root = SchemaRoot::read_header(&stored, &if path_hint.is_empty() { "the packet".to_string() } else { format!("file '{path_hint}'") })?;
 
-    // FMT-12, NOM-7
-    if !schemas_compatible(stored_root.tree(), requested.schema()) {
+    // FMT-12, NOM-7, WIRE-16
+    reads_as(stored_root.tree(), requested.schema()).map_err(|m| {
         let path_prefix = if path_hint.is_empty() {
             String::new()
         } else {
             format!(" reading '{}'", path_hint)
         };
-        return Err(MorlocError::UserThrow(format!(
-            "@load: schema mismatch{}: file has schema `{}`, requested {}",
+        MorlocError::UserThrow(format!(
+            "@load: schema mismatch{}: file has schema `{}`, requested {}: {m}",
             path_prefix, stored, requested.name(),
-        )));
-    }
-    Ok(())
+        ))
+    })
 }
 
 /// Resolve the (already SHM-allocated) Arrow JSON read into a raw abs pointer
@@ -2417,11 +2427,14 @@ unsafe fn load_morloc_data_file_from(
                 }
                 let length = length as usize;
                 let meta_slice = std::slice::from_raw_parts(data.add(packet::PKT_HEADER_SIZE), offset);
-                if let Err(e) = check_packet_schema_matches(meta_slice, schema, &path_str) {
-                    libc::free(data as *mut c_void);
-                    set_errmsg(errmsg, &e);
-                    return ptr::null_mut();
-                }
+                let decode = match check_packet_schema_matches(meta_slice, schema, &path_str) {
+                    Ok(widened) => widened.unwrap_or_else(|| CSchema::to_rust(schema)),
+                    Err(e) => {
+                        libc::free(data as *mut c_void);
+                        set_errmsg(errmsg, &e);
+                        return ptr::null_mut();
+                    }
+                };
                 let payload = data.add(packet::PKT_HEADER_SIZE + offset);
                 let format = { header.command.data.format };
 
@@ -2429,8 +2442,8 @@ unsafe fn load_morloc_data_file_from(
                     let packet_slice = std::slice::from_raw_parts(data, data_size);
                     let hint = packet::read_vol_index_from_meta(packet_slice)
                         .ok().flatten().unwrap_or(0);
-                    let result = read_voidstar_binary_from(
-                        payload, length, schema, hint, origin, &mut err,
+                    let result = read_voidstar_binary_under(
+                        payload, length, &decode, hint, origin, &mut err,
                     );
                     libc::free(data as *mut c_void);
                     if !err.is_null() { *errmsg = err; return ptr::null_mut(); }

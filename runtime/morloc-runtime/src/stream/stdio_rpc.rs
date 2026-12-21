@@ -115,8 +115,13 @@ pub(super) fn stdio_next_via_rpc(handle: i64, stdio_kind: u8)
 pub(super) fn stdio_decode_packet(handle: i64, packet_abs: crate::shm::AbsPtr)
     -> Result<crate::shm::AbsPtr, MorlocError>
 {
+    use morloc_runtime_types::cschema::CSchema;
     let root = with_process_local_slot(handle, |local, _| Ok(local.root.clone()))?;
-    let schema = morloc_runtime_types::cschema::CSchema::from_root(&root);
+    // FMT-12: decoded under the landing, so the stored leaves are checked.
+    let schema = match unsafe { stdin_landing(packet_abs as *const u8, &root)? } {
+        Some(landing) => CSchema::from_rust(&landing),
+        None => CSchema::from_root(&root),
+    };
     use crate::ffi::free_schema;
     use crate::packet_ffi::get_morloc_data_packet_value_from;
     unsafe {
@@ -137,4 +142,20 @@ pub(super) fn stdio_decode_packet(handle: i64, packet_abs: crate::shm::AbsPtr)
         }
         Ok(voidstar as crate::shm::AbsPtr)
     }
+}
+
+// WIRE-16, FMT-12
+unsafe fn stdin_landing(packet: *const u8, opened: &Arc<SchemaRoot>) -> Result<Option<Schema>, MorlocError> {
+    use morloc_runtime_types::packet::{decode_schema_entry, iter_metadata, PacketHeader, METADATA_TYPE_SCHEMA_STRING};
+    let header = PacketHeader::from_bytes(&*(packet as *const [u8; PKT_HEADER_SIZE]))?;
+    let meta = std::slice::from_raw_parts(packet.add(PKT_HEADER_SIZE), { header.offset } as usize);
+    let text = iter_metadata(meta)
+        .find(|(kind, _)| *kind == METADATA_TYPE_SCHEMA_STRING)
+        .map(|(_, data)| decode_schema_entry(data))
+        .ok_or_else(|| MorlocError::Other("@next: a stdin sub-packet carries no schema".into()))?;
+    let stored = SchemaRoot::read_header(&text, "a stdin sub-packet")?;
+    reads_as(stored.tree(), opened.tree()).map_err(|m| MorlocError::Other(format!(
+        "@next: a stdin sub-packet of schema `{}` cannot be read as `{}`: {m}",
+        stored.text(), opened.text(),
+    )))
 }

@@ -1,0 +1,43 @@
+sumPy dna.vs: 501
+sumCpp dna.vs: 501
+sumR dna.vs: 501
+sumRust dna.vs: 501
+idBytes dna.vs: [71,65,84,84,65,67,65]
+sumPy text.vs: 501
+idBytes text.vs: [71,65,84,84,65,67,65]
+namedPy named.vs: 501
+vec7 dna.vs: 501
+sumPy hi.vs: 320
+sumPy dna.stream: 501
+loadPy dna.vs: 501
+loadRust dna.stream: 501
+loadTextPy dna.vs: 7
+loadTextCpp dna.vs: 7
+loadTextR dna.vs: 7
+loadTextRust dna.vs: 7
+loadTextPy dna.stream: 7
+ifilePy dna.stream: 501
+ifileCpp dna.stream: 501
+ifileR dna.stream: 501
+ifileRust dna.stream: 501
+istreamPy dna.stream: 501
+argIFile dna.stream: 501
+pipeDna | stdinRust: 501
+sumPy out.vs: 501
+loadDna dna.vs: "ok"
+loadDna out.vs: "refused"
+mkBase base.vs: ["BA","BC"]
+loadTextPy hi.vs: -1
+sumPy base.vs: refused
+vec3 dna.vs: refused
+vec7 text.vs: refused
+loadDna text.vs: "refused"
+appendDna dna.stream: "opened"
+appendBytes dna.stream: "refused"
+concatFiles dna.stream dna2.stream cat.stream: "ok"
+concatFiles dna.stream bytes.stream mix.stream: "refused"
+sumPy bad.stream: refused
+loadTextPy bad.stream: -1
+ifilePy bad.stream: refused
+istreamPy bad.stream: refused
+bad.stream | stdinRust: refused

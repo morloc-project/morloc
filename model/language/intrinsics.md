@@ -122,7 +122,7 @@ result holds the same bytes in the same places. B is fixed as SUM-2 fixes
 a constructor's type; a use where it is not, where A and B are not so
 related, or where either holds a function, suspension, stream, file
 handle or table, is a compile-time error naming both types and the first
-place they differ.
+place they differ. Stored data widens at a read by WIRE-16's own table.
 
 ### INTR-11 `@narrow` converts to a type, failing on a byte it does not hold
 Intent: ruled 2026-12-14

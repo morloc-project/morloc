@@ -716,11 +716,9 @@ pub fn check_ifile_path(path: &str, root: &SchemaRoot) -> Result<(), MorlocError
     let stored = read_schema_from_file(path)
         .and_then(|t| SchemaRoot::read_header(&t, &format!("file '{path}'")))
         .map_err(|e| MorlocError::UserThrow(format!("@open IFile '{path}': {e}")))?;
-    if schemas_compatible(stored.tree(), root.tree()) {
-        return Ok(());
-    }
-    Err(MorlocError::Other(format!(
-        "@open IFile: schema mismatch on '{path}': file has '{}', open requested '{}'",
+    // WIRE-16
+    reads_as(stored.tree(), root.tree()).map(|_| ()).map_err(|m| MorlocError::Other(format!(
+        "@open IFile: schema mismatch on '{path}': file has '{}', open requested '{}': {m}",
         stored.text(), root.text()
     )))
 }
@@ -739,14 +737,17 @@ pub(super) fn check_stored_schema(handle: i64, what: &str, path: &str, requested
             return Err(e);
         }
     };
-    if schemas_compatible(stored.tree(), requested.tree()) {
-        return Ok(handle);
+    // WIRE-16
+    match reads_as(stored.tree(), requested.tree()) {
+        Ok(_) => Ok(handle),
+        Err(m) => {
+            let _ = close_handle(handle);
+            Err(MorlocError::Other(format!(
+                "@open {what}: schema mismatch on '{path}': file has '{}', open requested '{}': {m}",
+                stored.text(), requested.text()
+            )))
+        }
     }
-    let _ = close_handle(handle);
-    Err(MorlocError::Other(format!(
-        "@open {what}: schema mismatch on '{path}': file has '{}', open requested '{}'",
-        stored.text(), requested.text()
-    )))
 }
 
 // FMT-9, FMT-12
@@ -760,7 +761,8 @@ pub fn check_handle_type(handle: i64, kind: u8, requested: &Arc<SchemaRoot>) -> 
             handle_kind_name(slot_kind), handle_kind_name(kind),
         )));
     }
-    let (ok, stored) = super::local::handle_matches(handle, requested)?;
+    let read = kind == MLC_KIND_IFILE || kind == MLC_KIND_ISTREAM;
+    let (ok, stored) = super::local::handle_matches(handle, requested, read)?;
     if ok {
         Ok(())
     } else {
