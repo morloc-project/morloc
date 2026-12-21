@@ -1744,6 +1744,199 @@ fn same_unfolding(a: &Schema, b: &Schema, equal_lengths: bool) -> bool {
     true
 }
 
+/// Where and why a stored schema cannot be read as a requested one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mismatch {
+    /// The path from the root to the first pair that differs, `.` for the root.
+    pub at: String,
+    pub stored: String,
+    pub requested: String,
+    pub why: Option<String>,
+}
+
+impl Mismatch {
+    fn new(at: &str, stored: &Schema, requested: &Schema, why: Option<String>) -> Self {
+        Mismatch {
+            at: if at.is_empty() { ".".to_string() } else { at.to_string() },
+            stored: describe_node(stored),
+            requested: describe_node(requested),
+            why,
+        }
+    }
+}
+
+impl std::fmt::Display for Mismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "at {}: stored {} cannot be read as {}", self.at, self.stored, self.requested)?;
+        if let Some(why) = &self.why {
+            write!(f, " ({why})")?;
+        }
+        Ok(())
+    }
+}
+
+fn describe_node(s: &Schema) -> String {
+    match s.serial_type {
+        SerialType::Alphabet => format!("alphabet {{{}}}", s.alphabet_shown().join(",")),
+        SerialType::Uint8 => "U8".into(),
+        SerialType::String => "Str".into(),
+        SerialType::Array => match (s.parameters.first(), s.array_dim()) {
+            (Some(e), Some(n)) => format!("vector of {n} {}", describe_node(e)),
+            (Some(e), None) => format!("list of {}", describe_node(e)),
+            (None, _) => "list".into(),
+        },
+        SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32
+        | SerialType::Sint64 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32
+        | SerialType::Float64 | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Int
+        | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream
+        | SerialType::Variant | SerialType::Enum => format!("{:?}", s.serial_type).to_lowercase(),
+    }
+}
+
+fn is_byte_array(s: &Schema) -> bool {
+    s.serial_type == SerialType::Array && s.parameters.first().is_some_and(|e| e.serial_type == SerialType::Uint8)
+}
+
+/// WIRE-16: whether the stored leaf `x` widens to the requested `y`, or
+/// why it cannot when the pair is one of the widening shapes.
+fn widens(x: &Schema, y: &Schema, at: &str) -> Result<bool, Mismatch> {
+    match (x.serial_type, y.serial_type) {
+        (SerialType::Alphabet, SerialType::Uint8) => Ok(true),
+        (SerialType::Array, SerialType::String) => match x.parameters.first() {
+            Some(e) if e.serial_type == SerialType::Alphabet => match e.alphabet_symbols().find(|b| *b >= 0x80) {
+                None => Ok(true),
+                Some(b) => Err(Mismatch::new(at, x, y, Some(format!("symbol 0x{b:02X} is not ASCII")))),
+            },
+            _ => Ok(false),
+        },
+        (SerialType::String, SerialType::Array) if is_byte_array(y) => match y.array_dim() {
+            None => Ok(true),
+            Some(_) => Err(Mismatch::new(at, x, y, Some("a Str has no fixed length".into()))),
+        },
+        _ => Ok(false),
+    }
+}
+
+/// What `stored` is decoded as to be read at `requested` (WIRE-16).
+/// `Ok(None)`: they are compatible as they are (`schemas_compatible`).
+/// `Ok(Some(landing))`: some stored leaf widens; `landing` is `requested`
+/// with each widened leaf replaced by the stored one, so decoding under it
+/// checks lengths as `requested` asks, and symbols and text as `stored` holds.
+/// An `IFile` or `IStream` storage reads as its storage does; an `OStream`
+/// storage must be compatible.
+pub fn reads_as(stored: &Schema, requested: &Schema) -> Result<Option<Schema>, Mismatch> {
+    use std::collections::{hash_map::Entry, HashMap, HashSet};
+    type Refs = HashMap<*const Schema, *const Schema>;
+    let (rs, rr) = (bind_refs(stored), bind_refs(requested));
+    let resolve = |s: &Schema, refs: &Refs| -> Option<*const Schema> {
+        if s.serial_type == SerialType::Recur {
+            refs.get(&(s as *const Schema)).copied()
+        } else {
+            Some(s as *const Schema)
+        }
+    };
+    let mut seen = HashSet::new();
+    let mut leaves: HashMap<*const Schema, Option<*const Schema>> = HashMap::new();
+    let mut work: Vec<(&Schema, &Schema, String)> = vec![(stored, requested, String::new())];
+    while let Some((x, y, at)) = work.pop() {
+        let (px, py) = match (resolve(x, &rs), resolve(y, &rr)) {
+            (Some(px), Some(py)) => (px, py),
+            _ => return Err(Mismatch::new(&at, x, y, Some("a back-reference has no declaration".into()))),
+        };
+        if !seen.insert((px, py)) {
+            continue;
+        }
+        // SAFETY: both pointers are nodes of the trees borrowed above.
+        let (x, y) = unsafe { (&*px, &*py) };
+        if matches!(y.serial_type, SerialType::Uint8 | SerialType::String) || is_byte_array(y) {
+            let landing = if widens(x, y, &at)? { Some(px) } else { None };
+            match leaves.entry(py) {
+                Entry::Vacant(v) => {
+                    v.insert(landing);
+                }
+                Entry::Occupied(o) => {
+                    let same = match (*o.get(), landing) {
+                        (None, None) => true,
+                        // SAFETY: both are nodes of the stored tree borrowed above.
+                        (Some(a), Some(b)) => schemas_equivalent(unsafe { &*a }, unsafe { &*b }),
+                        _ => false,
+                    };
+                    if !same {
+                        return Err(Mismatch::new(&at, x, y, Some("the stored type puts different leaves at one recursive position".into())));
+                    }
+                }
+            }
+            if landing.is_some() {
+                continue;
+            }
+        }
+        if x.serial_type != y.serial_type || x.size != y.size || x.parameters.len() != y.parameters.len() {
+            return Err(Mismatch::new(&at, x, y, None));
+        }
+        if matches!(x.serial_type, SerialType::IFile | SerialType::OStream | SerialType::IStream) {
+            let (Some(sx), Some(sy)) = (handle_storage(x), handle_storage(y)) else {
+                crate::panic::fatal("a stream handle schema has no storage root")
+            };
+            if std::sync::Arc::ptr_eq(sx, sy) {
+                continue;
+            }
+            if x.serial_type == SerialType::OStream {
+                if !schemas_compatible(sx.tree(), sy.tree()) {
+                    return Err(Mismatch::new(&at, x, y, Some("an output stream's storage must match".into())));
+                }
+            } else if let Err(m) = reads_as(sx.tree(), sy.tree()) {
+                return Err(Mismatch { at: format!("{}<storage>{}", if at.is_empty() { "." } else { &at }, m.at.trim_start_matches('.')), ..m });
+            }
+            continue;
+        }
+        if x.keys != y.keys {
+            return Err(Mismatch::new(&at, x, y, Some("the names differ".into())));
+        }
+        if x.serial_type == SerialType::Array {
+            if let (Some(lx), Some(ly)) = (x.array_dim(), y.array_dim()) {
+                if lx != ly {
+                    return Err(Mismatch::new(&at, x, y, None));
+                }
+            }
+        } else if x.offsets != y.offsets {
+            return Err(Mismatch::new(&at, x, y, None));
+        }
+        for (i, (cx, cy)) in x.parameters.iter().zip(y.parameters.iter()).enumerate() {
+            let step = match (y.keys.get(i), y.serial_type) {
+                (Some(k), _) => format!(".{k}"),
+                (None, SerialType::Array) => "[]".to_string(),
+                (None, SerialType::Optional) => "?".to_string(),
+                (None, _) => format!(".{i}"),
+            };
+            work.push((cx, cy, format!("{at}{step}")));
+        }
+    }
+    if leaves.values().all(Option::is_none) {
+        return Ok(None);
+    }
+    fn land(s: &Schema, leaves: &HashMap<*const Schema, Option<*const Schema>>) -> Schema {
+        if let Some(Some(st)) = leaves.get(&(s as *const Schema)) {
+            // SAFETY: the stored tree outlives this call of `reads_as`.
+            let mut out = unsafe { (**st).clone() };
+            out.name = None;
+            out.hint = s.hint.clone();
+            return out;
+        }
+        Schema {
+            serial_type: s.serial_type,
+            size: s.size,
+            width: s.width,
+            offsets: s.offsets.clone(),
+            hint: s.hint.clone(),
+            parameters: s.parameters.iter().map(|p| land(p, leaves)).collect(),
+            keys: s.keys.clone(),
+            name: s.name.clone(),
+            storage: s.storage.clone(),
+        }
+    }
+    Ok(Some(land(requested, &leaves)))
+}
+
 /// Make a sub-schema self-contained by replacing every back-reference to
 /// `parent`'s declaration with `parent` itself. A field schema handed to a
 /// reader on its own has no enclosing declaration to resolve against; with
@@ -2809,5 +3002,110 @@ mod symbol_scan_tests {
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod reads_as_tests {
+    use super::*;
+
+    fn p(text: &str) -> Schema {
+        parse_schema(text).unwrap_or_else(|e| panic!("{text}: {e}"))
+    }
+
+    fn landing(stored: &str, requested: &str) -> Result<Option<Schema>, Mismatch> {
+        reads_as(&p(stored), &p(requested))
+    }
+
+    fn handle(kind: char, stored: &str) -> String {
+        let mut s = kind.to_string();
+        write_count(&mut s, stored.len());
+        s + stored
+    }
+
+    /// WIRE-16: each widening pair lands on the requested shape with the
+    /// stored leaf.
+    #[test]
+    fn a_stored_alphabet_or_str_lands_on_the_stored_leaf() {
+        let cases = [
+            ("A4ACGT", "u1", "A4ACGT"),
+            ("aA4ACGT", "au1", "aA4ACGT"),
+            ("a:5A4ACGT", "a:5u1", "a:5A4ACGT"),
+            ("a:5A4ACGT", "au1", "aA4ACGT"),
+            ("aA4ACGT", "a:5u1", "a:5A4ACGT"),
+            ("aA4ACGT", "s", "aA4ACGT"),
+            ("a:5A4ACGT", "s", "a:5A4ACGT"),
+            ("s", "au1", "s"),
+            ("m25basesaA4ACGT1nj", "m25basesau11nj", "m25basesaA4ACGT1nj"),
+            ("?aA4ACGT", "?au1", "?aA4ACGT"),
+            ("t2A4ACGTs", "t2u1au1", "t2A4ACGTs"),
+            ("v21X1aA4ACGT1Y0", "v21X1s1Y0", "v21X1aA4ACGT1Y0"),
+            ("&11m21xA4ACGT4next?^11", "&11m21xu14next?^11", "&11m21xA4ACGT4next?^11"),
+            ("&11m21xA4ACGT4next?m21xA4ACGT4next?^11", "&11m21xu14next?^11", "&11m21xA4ACGT4next?^11"),
+        ];
+        for (stored, requested, want) in cases {
+            let got = landing(stored, requested).unwrap_or_else(|m| panic!("{stored} at {requested}: {m}"));
+            let got = got.unwrap_or_else(|| panic!("{stored} at {requested}: no landing"));
+            assert!(schemas_equivalent(&got, &p(want)), "{stored} at {requested}: {got:?}");
+            assert_eq!(got.width, p(requested).width, "{stored} at {requested}");
+        }
+    }
+
+    #[test]
+    fn compatible_schemas_need_no_landing() {
+        for (stored, requested) in [("ai4", "ai4"), ("a:3i4", "ai4"), ("ai4", "a:3i4"), ("au1", "au1"), ("s", "s"), ("aA4ACGT", "aA4ACGT")] {
+            assert!(matches!(landing(stored, requested), Ok(None)), "{stored} at {requested}");
+        }
+    }
+
+    #[test]
+    fn only_the_widening_pairs_are_read_across_types() {
+        for (stored, requested) in [
+            ("e41A1C1G1T", "u1"),
+            ("i1", "u1"),
+            ("u1", "i1"),
+            ("au1", "s"),
+            ("u1", "A4ACGT"),
+            ("au1", "aA4ACGT"),
+            ("s", "aA4ACGT"),
+            ("A4ACGT", "s"),
+            ("A4ACGT", "A5ACGNT"),
+            ("A5ACGNT", "A4ACGT"),
+            ("s", "a:3u1"),
+            ("aA2A%C3", "s"),
+            ("a:4A4ACGT", "a:5u1"),
+            ("aA4ACGT", "au2"),
+            ("m25basesaA4ACGT1nj", "m25seqsau11nj"),
+        ] {
+            assert!(landing(stored, requested).is_err(), "{stored} at {requested}");
+        }
+    }
+
+    #[test]
+    fn one_requested_leaf_cannot_land_on_two_stored_leaves() {
+        let m = landing("&11m21xA4ACGT4next?m21xu14next?^11", "&11m21xu14next?^11").unwrap_err();
+        assert!(m.why.as_ref().is_some_and(|w| w.contains("recursive")), "{m}");
+        assert!(landing("&11m21xu14next?m21xA4ACGT4next?^11", "&11m21xu14next?^11").is_err());
+    }
+
+    #[test]
+    fn a_mismatch_names_its_path() {
+        assert_eq!(landing("m15basesaA2A%C3", "m15basess").unwrap_err().at, ".bases");
+        assert_eq!(landing("?t2u1aA2A%C3", "?t2u1s").unwrap_err().at, "?.1");
+        assert_eq!(landing("e41A1C1G1T", "u1").unwrap_err().at, ".");
+        assert_eq!(landing("aA4ACGT", "ai4").unwrap_err().at, "[]");
+    }
+
+    /// WIRE-16: a read handle's storage reads as storage does; an output
+    /// stream's storage stays compatible.
+    #[test]
+    fn handle_storage_widens_only_for_reading() {
+        let h = |kind, stored| handle(kind, stored);
+        assert!(matches!(landing(&h('F', "aA4ACGT"), &h('F', "au1")), Ok(None)));
+        assert!(matches!(landing(&h('I', "aA4ACGT"), &h('I', "s")), Ok(None)));
+        assert!(matches!(landing(&h('O', "a:3i4"), &h('O', "ai4")), Ok(None)));
+        assert!(landing(&h('O', "aA4ACGT"), &h('O', "au1")).is_err());
+        assert!(landing(&h('F', "aA4ACGT"), &h('F', "ai4")).is_err());
+        assert!(landing(&h('F', "au1"), &h('F', "aA4ACGT")).is_err());
     }
 }
