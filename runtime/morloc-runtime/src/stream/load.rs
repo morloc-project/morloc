@@ -275,9 +275,9 @@ pub type Requested<'a> = (&'a Schema, &'a dyn Fn() -> Result<String, MorlocError
 pub(super) fn check_stream_schema(handle: i64, path: &str, requested: Option<Requested<'_>>) -> Result<(), MorlocError> {
     let Some((tree, named)) = requested else { return Ok(()) };
     let stored = local_root(handle)?;
-    // FMT-12, STRM-1, WIRE-16
+    // FMT-9, FMT-12, STRM-1
     match reads_as(stored.tree(), tree) {
-        Ok(_) => Ok(()),
+        Ok(landing) => super::local::land_handle(handle, &stored, tree, landing),
         Err(m) => Err(MorlocError::UserThrow(format!(
             "@load: schema mismatch reading '{path}': file has schema `{}`, requested `{}`: {m}",
             stored.text(),

@@ -737,9 +737,11 @@ pub(super) fn check_stored_schema(handle: i64, what: &str, path: &str, requested
             return Err(e);
         }
     };
-    // WIRE-16
-    match reads_as(stored.tree(), requested.tree()) {
-        Ok(_) => Ok(handle),
+    // FMT-9
+    match reads_as(stored.tree(), requested.tree()).map_err(|m| m.to_string())
+        .and_then(|l| super::local::land_handle(handle, &stored, requested.tree(), l).map_err(|e| e.to_string()))
+    {
+        Ok(()) => Ok(handle),
         Err(m) => {
             let _ = close_handle(handle);
             Err(MorlocError::Other(format!(

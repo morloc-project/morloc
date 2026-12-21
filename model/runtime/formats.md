@@ -79,7 +79,10 @@ closed schema of the file's contents, `a` for `IFile a` and `[a]` for
 `IStream a` and `OStream a`. Every point that makes a handle from a path or
 a slot compares it with what the file or slot holds (STRM-1): a read handle
 takes a stored type that widens to its own (WIRE-16), a write handle only
-its own. A type that
+its own. A process decodes a read handle's elements under the type it
+reads the handle at, with the stored leaves (FMT-12), so a fixed length is
+checked on each element read (DIM-3). A process that has read a handle at
+one type refuses to read it at a type with other fixed lengths. A type that
 holds itself through a handle has no closed form and is refused at build.
 
 ### FMT-10 A Str is valid UTF-8 on the wire, and no output form drops one

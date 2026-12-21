@@ -121,7 +121,7 @@ pub(crate) fn drop_ended_slots() -> bool {
         let handles: Vec<i64> = map
             .iter()
             .filter_map(|(h, slots)| {
-                let gone = slots.idle.is_empty() && slots.root.is_some() && !handle_is_current(*h);
+                let gone = slots.idle.is_empty() && (slots.root.is_some() || slots.landing.is_some()) && !handle_is_current(*h);
                 (gone || slots.idle.iter().any(|l| has_ended(*h, l))).then_some(*h)
             })
             .collect();

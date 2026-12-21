@@ -15,15 +15,6 @@
   peak at 202 MiB, and `.[1].header` in a Python pool at 252 MiB: the
   nexus `IntrMap` arm has no fusion, and neither path looks through a
   `.[i]` result.
-- **Stream reads do not check a requested fixed length.** [read,
-  2026-12-21] Violates DIM-3 ("every decoder of input checks it"). Stream
-  `@load` (`stream/load.rs:303`), IFile element reads (`stream/ifile.rs`) and
-  `@next` (`stream/read.rs:84, 246`) decode under the file's stored element
-  schema; `schemas_compatible` lets an unfixed stored length match a fixed
-  requested one, so a `[[Real]]` stream read at `[Vector 3 Real]` is never
-  checked for inner length 3 on those paths. Packet `@load` decodes under
-  the requested schema and does check. Fix: decode under the requested
-  shape with the stored leaves (`reads_as` in `schema.rs`).
 - **`@open` of a missing file does not name it.** [reproduced, 2026-10-15]
   `@open p :: <IO> (Try Str (IStream a))` on a path that does not exist
   returns `Err "cannot open '<p>': No such file or directory (os error
