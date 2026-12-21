@@ -110,13 +110,14 @@ a located type error.
 
 ### INTR-10 `@widen` converts to a type that holds every value of the source
 Intent: ruled 2026-12-14
-Tests: spec-intr-10-1, spec-intr-10-2, spec-intr-10-3, spec-intr-10-4, spec-intr-10-5, spec-intr-10-6, spec-intr-10-7, spec-intr-10-8, spec-intr-10-9, spec-intr-10-10, spec-intr-10-11, spec-intr-10-12, spec-intr-10-13, spec-intr-10-14
+Tests: spec-intr-10-1, spec-intr-10-2, spec-intr-10-3, spec-intr-10-4, spec-intr-10-5, spec-intr-10-6, spec-intr-10-7, spec-intr-10-8, spec-intr-10-9, spec-intr-10-10, spec-intr-10-11, spec-intr-10-12, spec-intr-10-13, spec-intr-10-14, spec-intr-10-15, spec-intr-10-16, spec-intr-10-17
 Code: deviates (issues/intrinsics.md)
 
 `@widen x :: B`, with `x :: A`, holds when A and B, after aliases expand,
 are one type except at leaf pairs (a, b), each one of: a an alphabet and b
 an alphabet holding every symbol of a; a an alphabet and b `U8`; a a list
-of an alphabet whose symbols are all below 0x80 and b `Str`. Elsewhere the
+of an alphabet whose symbols are all below 0x80 and b `Str`; a `Str` and b
+a list of `U8`, holding the string's UTF-8 bytes. Elsewhere the
 two have one head and arity and their arguments pair up the same way. The
 result holds the same bytes in the same places. B is fixed as SUM-2 fixes
 a constructor's type; a use where it is not, where A and B are not so
@@ -126,11 +127,12 @@ place they differ. Stored data widens at a read by WIRE-16's own table.
 
 ### INTR-11 `@narrow` converts to a type, failing on a byte it does not hold
 Intent: ruled 2026-12-14
-Tests: spec-intr-11-1, spec-intr-11-2, spec-intr-11-3, spec-intr-11-4, spec-intr-11-5, spec-intr-11-6, spec-intr-11-7, spec-intr-11-8, spec-intr-11-9, spec-intr-11-10, spec-intr-11-11, spec-intr-11-12
+Tests: spec-intr-11-1, spec-intr-11-2, spec-intr-11-3, spec-intr-11-4, spec-intr-11-5, spec-intr-11-6, spec-intr-11-7, spec-intr-11-8, spec-intr-11-9, spec-intr-11-10, spec-intr-11-11, spec-intr-11-12, spec-intr-11-13, spec-intr-11-14
 Code: deviates (issues/intrinsics.md)
 
 `@narrow x :: Try Str B`, with `x :: A`, holds when A and B are related as
-in INTR-10 with each leaf pair taken in either direction, a pair of
+in INTR-10 with each leaf pair taken in either direction, but a list of
+`U8` never to `Str`, a pair of
 alphabets needing only a symbol in common, and with these leaf pairs
 added: a `U8` and b an alphabet; a `Str` and b a list of an alphabet,
 whose bytes are the string's UTF-8 bytes. It is `Ok` of the value holding

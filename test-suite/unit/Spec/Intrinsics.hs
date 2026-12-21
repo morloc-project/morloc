@@ -304,6 +304,26 @@ intrTests =
         f xs = @show (@widen xs :: [DnaX])
         |]
     , accept
+        "spec-intr-10-15"
+        [r|
+        module main (f, g)
+        record Named a where
+          name :: Str
+          body :: a
+        f :: Str -> [U8]
+        f s = @widen s
+        g :: Named Str -> Named [U8]
+        g x = @widen x
+        |]
+    , rejectSaying
+        "spec-intr-10-16"
+        "differ in more"
+        [r|
+        module main (f)
+        f :: [U8] -> Str
+        f xs = @widen xs
+        |]
+    , accept
         "spec-intr-11-1"
         [r|
         module main (f)
@@ -400,5 +420,13 @@ intrTests =
         data DnaX = ..Dna | N 'N'
         f :: Str -> Str
         f s = @show (@narrow s)
+        |]
+    , rejectSaying
+        "spec-intr-11-14"
+        "differ in more"
+        [r|
+        module main (f)
+        f :: [U8] -> Try Str Str
+        f xs = @narrow xs
         |]
     ]

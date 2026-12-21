@@ -75,6 +75,7 @@ convertMismatch scope dir src dst =
               | isVar BT.str a, Just e <- listOf b, Just _ <- alphabet e ->
                   if dir == Narrow then Nothing
                   else differ a0 b0 "a Str may hold a byte that is not a symbol; use @narrow"
+              | isVar BT.str a, Just e <- listOf b, isVar BT.u8 e -> Nothing
             _ -> case (a, b) of
               (OptionalU x, OptionalU y) -> go x y
               (AppU ha xs, AppU hb ys)
