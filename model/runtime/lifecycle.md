@@ -55,7 +55,8 @@ Status: draft
 
 `/tmp/morloc.XXXXXX` (mode 0700), owner record `pid start_time boot_id
 pidns`, written by rename before anything else lands there. Fixed under
-/tmp so a later run's startup sweep finds dead runs.
+/tmp so a later run's startup sweep finds dead runs. A standalone
+executable's is SOLO-4's.
 
 ### LIFE-6 A process runs only on the build of morloc it was made with
 Status: implemented

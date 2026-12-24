@@ -61,6 +61,7 @@ release.
 - `panic.md`: what a panic does in each process (PANIC)
 - `network.md`: remote listeners and local endpoints (NET)
 - `workers.md`: the C++ pool's parallel helper threads (WPOOL)
+- `standalone.md`: a program built by `morloc compile`, run as one process (SOLO)
 - `env.md`: environment variables, their parsing and namespaces (ENV)
 - `env.tsv`: every environment variable, generated from the runtime's table
 - `registry.tsv`: every process-wide mutable value with its fork class
