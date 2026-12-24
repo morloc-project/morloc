@@ -10,7 +10,7 @@ several pools, a pool's process group, its socket or its start (LIFE-1,
 LIFE-2, LIFE-5, LIFE-6, DAEMON) has no subject here.
 
 ### SOLO-1 A run is one process
-Status: draft
+Status: implemented
 
 The nexus calls the Rust code directly: the call packet that a pool would
 receive on its socket is passed to the pool's dispatch in the same process,
@@ -29,8 +29,10 @@ process.
 A command that calls no Rust code is evaluated without a dispatch, as the
 nexus evaluates a pure command.
 
+Checked by: a_call_in_process_replies_with_a_swallowed_conversion_failure, standalone:shared-memory
+
 ### SOLO-2 Volumes have no name in any file system
-Status: draft
+Status: implemented
 
 Volumes and companion segments are anonymous kernel files (`memfd_create`),
 found by name in a table private to the process. Nothing is made in /dev/shm,
@@ -46,8 +48,10 @@ So data larger than memory runs as it does in a run of several processes.
 
 A forked child of user code shares the volumes that existed at the fork.
 
+Checked by: a_standalone_run_names_no_object, a_volume_past_the_share_of_memory_is_an_unlinked_file, standalone:shared-memory
+
 ### SOLO-3 A forked child never makes a volume
-Status: draft
+Status: implemented
 
 A child forked by user code has its own table (SOLO-2), but the count of
 volumes is in shared memory (SHM-12). A volume the child made would be
@@ -57,8 +61,10 @@ volume can hold fails there as running out of shared memory, and counts
 nothing. The same holds for a companion segment and for a large volume
 (SHM-18): the refusal is where every segment is made.
 
+Checked by: a_forked_child_makes_no_volume, standalone:forked-work
+
 ### SOLO-4 The run directory is made in the first directory that can hold it
-Status: draft
+Status: implemented
 
 The run directory (LIFE-4) is made in the first of `MORLOC_TMPDIR`, `TMPDIR`,
 `/tmp` and `/dev/shm` that exists and can be written. A setting that names a
@@ -69,8 +75,10 @@ sweep of dead runs looks in the directory chosen.
 Where /proc is missing, the owner record cannot tell a dead run from a live
 one, and the sweep leaves every run it cannot judge.
 
+Checked by: the_run_directory_goes_to_the_first_base_that_can_hold_it, standalone:bad-tmpdir, standalone:long-tmpdir, standalone:killed
+
 ### SOLO-5 No helper program is started
-Status: draft
+Status: implemented
 
 No shell and no other program is started for the runtime's own purposes: there
 is no group pin (DAEMON-11), no sweeper (DAEMON-13) and no teardown shell. The
@@ -87,8 +95,10 @@ The nexus takes no signal for the end of a child and adopts no orphans, so a
 program that user code starts is waited for by the user code alone. A child of
 the runtime's ends itself, and removes what it made, when its parent dies.
 
+Checked by: a_child_reads_the_line_its_parent_made, standalone:own-children, standalone:child-options, standalone:outputs
+
 ### SOLO-6 A crash in user code ends the program
-Status: draft
+Status: implemented
 
 A panic in user Rust code is the call's failure (PANIC-6), told from a
 runtime panic by PANIC-9. There is no process boundary for anything worse: a
@@ -110,6 +120,8 @@ temporary files beside the outputs (LIFE-8); a file named by `-o`
 keeps what it held. Only a kill that cannot be caught leaves them, the run
 directory to a later run's sweep (SOLO-4). A forked child that crashes or
 exits removes nothing.
+
+Checked by: what_ends_a_pool_ends_a_standalone_run_through_its_exit, standalone:segfault, standalone:overflow, standalone:exit-zero, standalone:exit-three, standalone:out-of-memory, standalone:forked-exit, standalone:interrupted, standalone:crashed-output, standalone:failed-output
 
 ### SOLO-7 The backtrace of a crash starts from the registers of the fault
 Status: draft
@@ -156,23 +168,29 @@ place of sending it to a pool's socket. The run waits for it, or is ended by
 its failure, as a run of several processes is.
 
 ### SOLO-12 A command that runs Rust code needs /proc
-Status: draft
+Status: implemented
 
 PANIC-9 reads the executable's line tables through /proc. Without it a panic of
 user code would count as the runtime's, past `@try`. So where /proc is missing
 a command that calls Rust code is refused before it starts, with an error that
 says so. Help and pure commands run.
 
+Checked by: standalone:no-proc, standalone:no-proc-help
+
 ### SOLO-13 The cache key holds the program's identity
-Status: draft
+Status: implemented
 
 The fingerprint a pool is told at its start (ANN-5) is taken from the manifest
 in the executable. Two programs, or two builds of one, that share a cache
 directory never share an entry.
 
+Checked by: standalone:cached-one, standalone:cached-two, standalone:cached-again
+
 ### SOLO-14 The process is not a pool and not only a nexus
-Status: draft
+Status: implemented
 
 Code that asks which kind of process it runs in gets one of three answers:
 nexus, pool or standalone. What the runtime does for a pool because a pool may
 end alone (SHM-17, PANIC-13, PANIC-14) ends the whole run here, by SOLO-6.
+
+Checked by: what_ends_a_pool_ends_a_standalone_run_through_its_exit

@@ -1680,6 +1680,15 @@ pub(crate) unsafe fn mlc_spawn_watched(
         *errmsg = err;
         return false;
     }
+    // SOLO-11
+    if crate::role::role() == crate::role::Role::Standalone {
+        let ended = move |reply| end_producer(handle, reply, ptr::null_mut());
+        if let Err(e) = crate::pool_ffi::start_call_in_process(packet, ended) {
+            set_errmsg(errmsg, &MorlocError::Ipc(format!("cannot start a thread for the producer: {e}")));
+            return false;
+        }
+        return true;
+    }
     let fd = new_socket(&mut err);
     if fd < 0 {
         libc::free(packet as *mut c_void);
@@ -1732,42 +1741,48 @@ pub(crate) unsafe fn mlc_spawn_watched(
         let mut err: *mut c_char = ptr::null_mut();
         let result = read_packet(fd, Wait::Forever, true, &mut err);
         close_socket(fd);
-        // SHM-8
-        if let Err(e) = crate::packet_ffi::inherit_reply(result) {
-            crate::shm::exit_if_shared_memory_lost(&e.to_string());
-            libc::free(result as *mut c_void);
-            if !err.is_null() {
-                libc::free(err as *mut c_void);
-            }
-            let _ = crate::stream::shared_channel_fail(handle, &e.to_string());
-            return;
-        }
-        if !err.is_null() {
-            libc::free(err as *mut c_void);
-            let _ = crate::stream::shared_channel_fail(
-                handle, "the process parsing this stream stopped before it finished",
-            );
-            return;
-        }
-        let mut perr: *mut c_char = ptr::null_mut();
-        let msg = crate::packet_ffi::get_morloc_data_packet_error_message(result, &mut perr);
-        if !perr.is_null() {
-            libc::free(perr as *mut c_void);
-        }
-        if msg.is_null() {
-            let _ = crate::stream::shared_channel_ended(handle);
-        } else {
-            let text = CStr::from_ptr(msg).to_string_lossy().into_owned();
-            libc::free(msg as *mut c_void);
-            let _ = if crate::packet_ffi::morloc_packet_is_conversion_failure(result) {
-                crate::stream::shared_channel_unconverted(handle, &text)
-            } else {
-                crate::stream::shared_channel_fail(handle, &text)
-            };
-        }
-        crate::packet_ffi::release_received_packet(result);
+        end_producer(handle, result, err);
     });
     true
+}
+
+/// Record on the channel `handle` how its producer ended, from the reply to
+/// its call and the error in receiving it; frees both.
+unsafe fn end_producer(handle: i64, result: *mut u8, err: *mut c_char) {
+    // SHM-8
+    if let Err(e) = crate::packet_ffi::inherit_reply(result) {
+        crate::shm::exit_if_shared_memory_lost(&e.to_string());
+        libc::free(result as *mut c_void);
+        if !err.is_null() {
+            libc::free(err as *mut c_void);
+        }
+        let _ = crate::stream::shared_channel_fail(handle, &e.to_string());
+        return;
+    }
+    if !err.is_null() {
+        libc::free(err as *mut c_void);
+        let _ = crate::stream::shared_channel_fail(
+            handle, "the process parsing this stream stopped before it finished",
+        );
+        return;
+    }
+    let mut perr: *mut c_char = ptr::null_mut();
+    let msg = crate::packet_ffi::get_morloc_data_packet_error_message(result, &mut perr);
+    if !perr.is_null() {
+        libc::free(perr as *mut c_void);
+    }
+    if msg.is_null() {
+        let _ = crate::stream::shared_channel_ended(handle);
+    } else {
+        let text = CStr::from_ptr(msg).to_string_lossy().into_owned();
+        libc::free(msg as *mut c_void);
+        let _ = if crate::packet_ffi::morloc_packet_is_conversion_failure(result) {
+            crate::stream::shared_channel_unconverted(handle, &text)
+        } else {
+            crate::stream::shared_channel_fail(handle, &text)
+        };
+    }
+    crate::packet_ffi::release_received_packet(result);
 }
 
 pub(crate) unsafe fn send_packet_to_foreign_server(

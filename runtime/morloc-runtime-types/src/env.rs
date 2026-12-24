@@ -220,6 +220,8 @@ pub const BENCH_RECORDS: Var<Path> = path("_MORLOC_BENCH_RECORDS", Plumbing, "",
 pub const RUN_DIR: Var<Path> = path("_MORLOC_RUN_DIR", Plumbing, "", "Directory of the run this process belongs to");
 pub const RUN_PARENT_PID: Var<Auto> = auto("_MORLOC_RUN_PARENT_PID", Plumbing, "", 1, i32::MAX as u64, "Process that started the run in _MORLOC_RUN_DIR");
 pub const PROG_NAME: Var<Text> = text("_MORLOC_PROG_NAME", Plumbing, "Name the program was invoked as");
+pub const STANDALONE_CHILD: Var<Text> =
+    text("_MORLOC_STANDALONE_CHILD", Plumbing, "Place of the program in a standalone child's arguments");
 pub const INIT_VERBOSE: Var<Flag> = flag("_MORLOC_INIT_VERBOSE", Ambient, false, "The runtime install script prints what it does");
 pub const ENV: Var<Text> = text("_MORLOC_ENV", Ambient, "Name of the managed environment the compiler runs in");
 pub const IMMUTABLE: Var<Flag> = flag("_MORLOC_IMMUTABLE", Ambient, false, "The managed environment may not be changed");
@@ -346,7 +348,7 @@ pub const TABLE: &[&dyn Entry] = &[
     &MODULE_NAME, &MODULE_LIBRARY, &MODULE_VERSION, &MODULE_DIR, &PLANE_DIR, &EXPOSE_CPP_DIR, &EXPOSE_PY_DIR,
     &EXPOSE_R_DIR, &EXPOSE_LIB_DIR,
     &NEXUS_PATH, &MANIFEST_PATH, &NEXUS_STDIO_SOCK, &STDOUT, &CODE_CHECKS, &PROGRAM_UTF8_CHECK, &LIFELINE,
-    &BUILD_ID, &POOL_HASH, &BENCH_RECORDS, &RUN_DIR, &RUN_PARENT_PID, &PROG_NAME, &INIT_VERBOSE, &ENV,
+    &BUILD_ID, &POOL_HASH, &BENCH_RECORDS, &RUN_DIR, &RUN_PARENT_PID, &PROG_NAME, &STANDALONE_CHILD, &INIT_VERBOSE, &ENV,
     &IMMUTABLE, &BUILD_HOOK, &BIN, &STRICT_CONDA, &INIT_INCREMENTAL, &ENV_STORE, &PIXI, &PIXI_DIR, &ENV_CONTRACT,
     &TEST_CHILD, &TEST_MOVES, &TEST_EMIT_ONLY, &TEST_STANDALONE, &TEST_CPP_CHEAP_CHECK, &TEST_CPP_FORM_PROBE, &TEST_SELF_CALL, &TEST_ARROW_BORROW,
     &TEST_SHADOW_ELABORATE, &TEST_REQUIRE_NAMESPACES, &TEST_MUTATIONS, &TEST_LAYOUT_PROP_CASES,
@@ -720,8 +722,16 @@ pub fn morloc_state() -> Option<PathBuf> {
 
 /// MORLOC_TMPDIR, else TMPDIR, else /tmp (ENV-6).
 pub fn temp_base() -> PathBuf {
-    TMPDIR.get().or_else(|| raw("TMPDIR").map(PathBuf::from)).unwrap_or_else(|| PathBuf::from("/tmp"))
+    temp_setting().map_or_else(|| PathBuf::from("/tmp"), |(_, dir)| dir)
 }
+
+/// The setting that names the base of temporary files, and its value: the
+/// first of MORLOC_TMPDIR and TMPDIR that is set.
+pub fn temp_setting() -> Option<(&'static str, PathBuf)> {
+    TMPDIR.get().map(|d| (TMPDIR.name, d)).or_else(|| raw(USER_TMPDIR).map(|d| (USER_TMPDIR, PathBuf::from(d))))
+}
+
+pub const USER_TMPDIR: &str = "TMPDIR";
 
 /// MORLOC_CACHE_BASE, else $XDG_CACHE_HOME/morloc/cache, else
 /// ~/.cache/morloc/cache (ENV-6).

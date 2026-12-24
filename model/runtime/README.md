@@ -22,8 +22,9 @@ Until then:
   states behavior that has not yet been checked against the code or ruled
   on.
 - `Checked by` lists the tests that fail if the rule is broken: Rust test
-  function names, `golden:<dir>` for a golden test, or `tla:<config>` for a
-  model-checking run in `tla/`. An implemented item must name at least one.
+  function names, `golden:<dir>` for a golden test, `standalone:<case>` for a
+  case of the standalone suite, or `tla:<config>` for a model-checking run in
+  `tla/`. An implemented item must name at least one.
   A deviation or a draft names none.
 
 ## Citing an item from code

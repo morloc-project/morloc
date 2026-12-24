@@ -207,7 +207,11 @@ unsafe fn commit_large(shm: *mut ShmHeader, blk: *mut BlockHeader, size: usize) 
         }
     } else if have < need {
         #[cfg(target_os = "linux")]
-        let failed = parallel_madvise_populate_write(data.add(have), need - have) != 0;
+        // SOLO-2
+        let failed = match room_for(&volume_name(&get_common_basename(), (*shm).volume_index as usize), need - have) {
+            Some(_room) => parallel_madvise_populate_write(data.add(have), need - have) != 0,
+            None => true,
+        };
         #[cfg(not(target_os = "linux"))]
         let failed = true;
         if failed {

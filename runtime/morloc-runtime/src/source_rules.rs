@@ -26,7 +26,7 @@ const PID_READ_SITES: &[&str] = &[
     "morloc-runtime/custody.rs::open",
     "morloc-runtime-types/process.rs::token",
     "morloc-runtime-types/recoverable_lock.rs::ensure_ready",
-    "morloc-nexus/process.rs::make_tmpdir",
+    "morloc-nexus/process.rs::make_run_dir",
     "morloc-nexus/process.rs::make_job_hash",
     "morloc-nexus/runlog.rs::render",
     "morloc-nexus/stdio_server.rs::start",
@@ -1163,6 +1163,8 @@ fn collect_tests(items: &[syn::Item], names: &mut HashSet<String>) {
 fn model_items_are_checked() {
     let scan = scan_rust();
     let integration = integration_test_names();
+    let standalone = model_dir().join("../../test-suite/integration/suites/standalone/run-tests.sh");
+    let standalone = std::fs::read_to_string(standalone).unwrap();
     let items = model_items();
     let golden_tests = golden_test_names(&repo_root().join("test-suite/golden"));
     let mut problems = Vec::new();
@@ -1182,6 +1184,8 @@ fn model_items_are_checked() {
                         golden_tests.contains(dir)
                     } else if let Some(cfg) = check.strip_prefix("tla:") {
                         model_dir().join("tla").join(format!("{cfg}.cfg")).exists()
+                    } else if let Some(case) = check.strip_prefix("standalone:") {
+                        standalone.contains(&format!("check {case} ")) || standalone.contains(&format!("bad \"{case}:"))
                     } else {
                         scan.fn_names.contains(check) || integration.contains(check)
                     };

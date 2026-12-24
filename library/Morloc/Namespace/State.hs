@@ -1311,6 +1311,9 @@ data SysCommand
     -- program from outside the environment (see
     -- "Morloc.CodeGenerator.SystemConfig").
     SysRequireToolchain PoolToolchain
+  | -- | Run commands while holding the lock file at a path, which is made if
+    -- it is missing. Other builds that name the same file wait.
+    SysLocked Path [SysCommand]
   deriving (Show, Ord, Eq)
 
 -- | The builds that run a conda toolchain at @morloc make@ time: a C++ pool, a

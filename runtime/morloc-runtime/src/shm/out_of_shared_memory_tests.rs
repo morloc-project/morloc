@@ -124,9 +124,11 @@ extern "C" fn end_the_run(status: i32) -> ! {
     unsafe { libc::_exit(100 + status) }
 }
 
+extern "C" fn clean() {}
+
 fn as_standalone(then: impl FnOnce()) {
     if is_test_child() {
-        crate::role::set_standalone(end_the_run);
+        crate::role::set_standalone(end_the_run, clean);
         then();
         unsafe { libc::_exit(3) };
     }

@@ -24,6 +24,7 @@ static FRAME_FN: AtomicUsize = AtomicUsize::new(0);
 /// The signal whose handler is running, for the alarm that ends a wedged
 /// handler.
 static PENDING: AtomicUsize = AtomicUsize::new(0);
+static CLEANING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 const FATAL: [c_int; 5] = [libc::SIGSEGV, libc::SIGBUS, libc::SIGILL, libc::SIGFPE, libc::SIGABRT];
 
@@ -63,6 +64,13 @@ pub(crate) unsafe fn morloc_install_crash_handler(lang: *const c_char, current_f
     }
 }
 
+// SOLO-6: a cleanup that hung is not begun again.
+fn clean_up_once() {
+    if !CLEANING.swap(true, Ordering::Relaxed) {
+        crate::role::clean_up();
+    }
+}
+
 /// A handler that has taken too long: end the process with the signal it
 /// was reporting. That signal is masked while its handler runs, so it is
 /// unblocked first; a raise alone would leave it pending behind the
@@ -71,6 +79,16 @@ extern "C" fn wedged(_sig: c_int) {
     // PANIC-1
     morloc_runtime_types::panic::signal_frame(|| {
         let sig = PENDING.load(Ordering::Relaxed) as c_int;
+        // SOLO-6: if this hangs too, the second alarm ends the process.
+        unsafe {
+            libc::signal(libc::SIGALRM, libc::SIG_DFL);
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut set);
+            libc::sigaddset(&mut set, libc::SIGALRM);
+            libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut());
+            libc::alarm(HANDLER_ALARM_SECS);
+        }
+        clean_up_once();
         unsafe {
             libc::signal(sig, libc::SIG_DFL);
             let mut set: libc::sigset_t = std::mem::zeroed();
@@ -146,12 +164,17 @@ extern "C" fn fatal(sig: c_int, _info: *mut libc::siginfo_t, _ctx: *mut c_void) 
         // The signal line first: everything after it may fault.
         let mut line = Line::new();
         line.str("\nmorloc ");
+        let standalone = crate::role::role() == crate::role::Role::Standalone;
         let lang = LANG.load(Ordering::Acquire);
-        if !lang.is_null() {
-            line.bytes(unsafe { CStr::from_ptr(lang) }.to_bytes());
-            line.str(" ");
+        if standalone {
+            line.str("program (pid ");
+        } else {
+            if !lang.is_null() {
+                line.bytes(unsafe { CStr::from_ptr(lang) }.to_bytes());
+                line.str(" ");
+            }
+            line.str("pool (pid ");
         }
-        line.str("pool (pid ");
         line.num(unsafe { libc::getpid() } as u64);
         line.str("): fatal signal ");
         line.num(sig as u64);
@@ -186,6 +209,8 @@ extern "C" fn fatal(sig: c_int, _info: *mut libc::siginfo_t, _ctx: *mut c_void) 
         let n = unsafe { libc::backtrace(frames.as_mut_ptr(), frames.len() as c_int) };
         unsafe { libc::backtrace_symbols_fd(frames.as_ptr(), n, 2) };
 
+        // SOLO-6
+        clean_up_once();
         if sig == libc::SIGABRT && morloc_runtime_types::panic::unwinding() {
             morloc_runtime_types::panic::exit_nested_in_signal_frame();
         }

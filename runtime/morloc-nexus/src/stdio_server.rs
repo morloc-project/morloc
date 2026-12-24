@@ -198,6 +198,24 @@ pub(crate) fn format_name(f: OutputFormat) -> &'static str {
     }
 }
 
+/// `dir`, or a shorter name for it when a socket in it could not be bound:
+/// a socket's path has a limit of about 100 bytes, and an embedded program's
+/// run directory goes where the user says. The short name is this process's,
+/// and its forked children's.
+fn reachable_dir(dir: &str, longest_name: usize) -> String {
+    // SAFETY: an all-zero socket address is a valid one.
+    let limit = unsafe { std::mem::zeroed::<libc::sockaddr_un>() }.sun_path.len();
+    if !crate::program::is_embedded() || dir.len() + 1 + longest_name < limit {
+        return dir.to_string();
+    }
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::io::IntoRawFd;
+    match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY).open(dir) {
+        Ok(d) if std::path::Path::new("/proc/self/fd").exists() => format!("/proc/self/fd/{}", d.into_raw_fd()),
+        _ => dir.to_string(),
+    }
+}
+
 /// Start the stdio server. Binds a Unix socket in `$TMPDIR`, exports
 /// its path via `_MORLOC_NEXUS_STDIO_SOCK`, spawns an accept-loop
 /// thread. Idempotent: subsequent calls no-op. SIGPIPE is set to
@@ -220,7 +238,8 @@ pub fn start(tmpdir: &str, output_format: OutputFormat, daemon: bool) {
         unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN); }
 
         let pid = std::process::id();
-        let path = format!("{}/morloc-nexus-stdio-{}.sock", tmpdir, pid);
+        let name = format!("morloc-nexus-stdio-{pid}.sock");
+        let path = format!("{}/{name}", reachable_dir(tmpdir, name.len()));
         // Best-effort cleanup of a stale socket from a prior run at
         // the same PID (unlikely but cheap).
         let _ = std::fs::remove_file(&path);

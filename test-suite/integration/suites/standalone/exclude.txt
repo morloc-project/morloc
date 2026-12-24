@@ -1,0 +1,6 @@
+# Goldens the standalone suite leaves out, each with the reason.
+interop/call-free-recursive-names: reads the manifest in the build directory
+languages/rust-closure-unboxing: reads the generated pool source
+spec/gen/spec-gen-7-1: reads the generated types crate
+spec/app/spec-app-3-1: one template built in four languages
+spec/eval/spec-eval-4-4: one template built in four languages

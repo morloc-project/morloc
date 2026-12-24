@@ -106,13 +106,24 @@ pub fn run(
     let stage_dir = make_stage_dir().unwrap_or_else(|e| die(e));
     crate::sigrm::register(&stage_dir).unwrap_or_else(|e| die(e));
 
-    let exe = std::env::current_exe()
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|e| die(format!("cannot locate the nexus executable: {}", e)));
-    let manifest_path = morloc_runtime_types::env::MANIFEST_PATH
-        .get()
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|| die("the manifest path is not known".into()));
+    let (exe, manifest_path) = match crate::program::embedded_target() {
+        // SOLO-5
+        Some(target) => {
+            if std::fs::symlink_metadata(SELF_EXE).is_err() {
+                die("a command with several outputs starts this program again, which needs /proc".into());
+            }
+            (SELF_EXE.to_string(), target.to_string())
+        }
+        None => (
+            std::env::current_exe()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|e| die(format!("cannot locate the nexus executable: {}", e))),
+            morloc_runtime_types::env::MANIFEST_PATH
+                .get()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| die("the manifest path is not known".into())),
+        ),
+    };
 
     // 1. The stage: the original command line, run once.
     let tee = parsed.stdout_terminal.is_none() && !parsed.no_stdout;
@@ -357,12 +368,20 @@ fn make_stage_dir() -> Result<String, String> {
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
+/// This process's own executable, whatever became of its path.
+pub(crate) const SELF_EXE: &str = "/proc/self/exe";
+
 /// Run one child nexus and return its exit status (128 + signal when it
 /// was killed). `stdout` replaces its standard output; the stage keeps the
 /// run's stdin and logging, a replay child reads nothing and runs quietly.
 fn run_child(exe: &str, argv: &[String], stdout: Option<std::fs::File>, stage: bool) -> i32 {
     let mut cmd = std::process::Command::new(exe);
-    cmd.args(argv);
+    let (line, place) = crate::program::child_line(argv);
+    cmd.args(line);
+    if let Some((k, v)) = place {
+        use std::os::unix::process::CommandExt;
+        cmd.env(k, v).arg0(&crate::program::args()[0]);
+    }
     if let Some(f) = stdout {
         cmd.stdout(f);
     }

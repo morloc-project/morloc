@@ -234,6 +234,10 @@ fn spawn_masked(f: impl FnOnce() + Send + 'static) {
 /// SIGTERM, waits `grace`, then sends SIGKILL; it ignores the SIGTERM it
 /// sends, so the escalation happens even after this process has exited.
 pub fn teardown(nexus: &Adopted, grace: Duration) {
+    // SOLO-5
+    if crate::role::role() == crate::role::Role::Standalone {
+        crate::role::end_process(128 + libc::SIGTERM);
+    }
     let nexus_pgid = nexus.nexus_pgid;
     // SAFETY: getpgrp and getpid cannot fail.
     let group = unsafe { libc::getpgrp() };

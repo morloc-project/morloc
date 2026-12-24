@@ -245,6 +245,24 @@ pub fn shopen_diag(
 pub(crate) fn open_segment(name: &str) -> Result<Result<(OwnedFd, usize), ShopenMiss>, MorlocError> {
     let name_cstr = std::ffi::CString::new(name)
         .map_err(|_| MorlocError::Shm(format!("segment name '{}' contains NUL", name)))?;
+    // SOLO-2
+    if are_private() {
+        return match open_private(name) {
+            Ok(fd) => {
+                let size = fd_size(&fd, name)?;
+                Ok(Ok((fd, size)))
+            }
+            Err(e) => {
+                let (basename, volume_index) = split_volume_name(name);
+                Ok(Err(ShopenMiss::FileMissing {
+                    basename: basename.to_string(),
+                    volume_index,
+                    fallback_dir: String::new(),
+                    shm_errno: e.raw_os_error().unwrap_or(0),
+                }))
+            }
+        };
+    }
     // SAFETY: name_cstr is a valid null-terminated CString.
     let fd = unsafe { libc::shm_open(name_cstr.as_ptr(), libc::O_RDWR, 0o666) };
     let shm_errno = if fd == -1 { unsafe { crate::utility::errno_val() } } else { 0 };
@@ -518,6 +536,10 @@ fn remove_program_volumes(basename: &str, fallback: &str) {
     let stem = basename.trim_start_matches('/');
     if stem.is_empty() {
         return;
+    }
+    // SOLO-2
+    if are_private() {
+        return forget_private_volumes(stem);
     }
     let is_volume = |file: &str| morloc_runtime_types::shm_names::is_volume_of(stem, file);
     if fallback.is_empty() {

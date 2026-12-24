@@ -101,6 +101,7 @@ morloc-runtime/cli.rs::-::SPOOLED	reset
 morloc-runtime/crash.rs::-::LANG	startup		
 morloc-runtime/crash.rs::-::FRAME_FN	startup		
 morloc-runtime/crash.rs::-::PENDING	counter		
+morloc-runtime/crash.rs::-::CLEANING	counter		
 morloc-runtime/daemon_ffi/endpoint.rs::-::ENDPOINTS	startup		
 morloc-runtime/daemon_ffi/endpoint.rs::-::SHUTDOWN_REQUESTED	counter		
 morloc-runtime/daemon_ffi/endpoint.rs::-::SHUTDOWN_ESCALATED	counter		
@@ -436,3 +437,9 @@ morloc-nexus/cli.rs::inherited::TAKEN	lazy
 morloc-runtime/test_support.rs::new::SEQ	test-only		
 morloc-runtime/test_support.rs::a_knob_guard_restores_what_it_replaced::K	test-only		
 morloc-runtime/test_support.rs::-::Armed.0	test-only		
+morloc-runtime/role.rs::-::RUN_CLEAN	startup		
+morloc-runtime/shm/private.rs::-::PRIVATE	held	20	
+morloc-runtime/pool_ffi.rs::-::IN_PROCESS	startup		
+morloc-nexus/program.rs::-::CHILD	exec-only		
+morloc-runtime/shm/private.rs::-::TEST_SHARE	test-only		
+morloc-runtime/shm/private.rs::memory_share::SHARE	lazy		

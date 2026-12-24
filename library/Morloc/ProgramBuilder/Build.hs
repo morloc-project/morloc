@@ -70,7 +70,8 @@ import System.Exit (ExitCode (..))
 import System.FilePath (takeDirectory, takeFileName)
 import Foreign.C.Error (Errno (..), eINVAL, eNOSYS, eNOTSUP, eOPNOTSUPP, eXDEV)
 import GHC.IO.Exception (IOException (ioe_errno))
-import System.IO (hPutStrLn, stderr)
+import GHC.IO.Handle.Lock (LockMode (ExclusiveLock), hLock)
+import System.IO (hClose, hPutStrLn, stderr)
 import System.IO.Error (catchIOError, ioeGetFileName, isDoesNotExistError)
 import System.Process
   ( CreateProcess (env, std_out)
@@ -641,6 +642,14 @@ runSysCommand (SysRun (Code cmd)) = MM.runCommand "runSysCommand" cmd
 runSysCommand (SysRemoveMatching pattern) = removeMatching pattern
 runSysCommand (SysMergeCargoLock base envLock pool) = liftIO $ CL.mergeLockFiles base envLock pool
 runSysCommand (SysRequireToolchain kind) = requireStrictToolchain kind
+runSysCommand (SysLocked file cmds) = do
+  h <- liftIO $ do
+    SD.createDirectoryIfMissing True (takeDirectory file)
+    h <- MS.openLockFile file
+    hLock h ExclusiveLock
+    return h
+  mapM_ runSysCommand cmds `catchError` \e -> liftIO (hClose h) >> throwError e
+  liftIO $ hClose h
 
 removeMatching :: Path -> MorlocMonad ()
 removeMatching pattern = do

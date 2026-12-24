@@ -3637,7 +3637,19 @@ makeTheMaker kind crateName locks = do
       -- Runs only after a successful build, so a failed resolution never
       -- writes anything into the environment lock.
       mergeCmd = SysMergeCargoLock (rlBase locks) (rlEnv locks) poolLock
-  return [SysRequireToolchain RustPoolToolchain, buildCmd, mergeCmd, copyCmd]
+      -- An executable of its own holds the whole runtime, over 100 MB with its
+      -- line tables, so its crate's outputs leave the shared directory. The
+      -- lock keeps another build of the same crate from finding them half gone.
+      release = targetDir </> "release"
+      crate = T.unpack crateName
+      outputs = hsep
+        [ squotes (pretty (release </> dir)) <> "/" <> pretty (crate <> suffix)
+        | (dir, suffix) <- [("", "*"), ("build", "*"), ("deps", "*"), (".fingerprint", "*")]
+        ]
+      takeCmd = SysRun . Code . render $ [idoc|mv '#{binPath}' '#{outRel}' && rm -rf #{outputs}|]
+  return $ case kind of
+    PoolCrate -> [SysRequireToolchain RustPoolToolchain, buildCmd, mergeCmd, copyCmd]
+    _ -> [SysRequireToolchain RustPoolToolchain, SysLocked (targetDir </> ".morloc.lock") [buildCmd, mergeCmd, takeCmd]]
 
 -- | The lowering configuration. The core fields are real; the fields for
 -- closures/partial application, remote calls, caching, and pattern evaluation

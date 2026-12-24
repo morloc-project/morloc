@@ -1,0 +1,223 @@
+#!/usr/bin/env bash
+# Programs that are pure Rust or pure morloc, built as standalone executables
+# (model/runtime/standalone.md, SOLO) on this system's C library.
+#
+#   cases    what only such a program does: exits, crashes, forks, its own
+#            children, where its files go, two programs sharing a cache
+#   goldens  every golden that names no other language, its program replaced
+#            by the standalone executable, compared with its expected output
+#
+#   run-tests.sh [-j N] [cases|goldens|GOLDEN_PATH]...     default: both
+
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+TS="$(cd "$HERE/../../.." && pwd)"
+JOBS=4
+what=()
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -j) JOBS="$2"; shift 2 ;;
+        *) what+=("$1"); shift ;;
+    esac
+done
+[[ ${#what[@]} -eq 0 ]] && what=(cases goldens)
+
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/mlc-standalone.XXXXXX")"
+trap 'rm -rf "$WORK"' EXIT
+export WORK TS HERE
+export MORLOC_REAL="$(command -v morloc)"
+
+build() { # build SOURCE_DIR OUT
+    (cd "$1" && MORLOC_TEST_STANDALONE="$2" "$MORLOC_REAL" make -X rust:lto=off -o main main.loc) \
+        > "$2.log" 2>&1 && [[ -x "$2" ]] || { echo "build failed: $1"; cat "$2.log"; return 1; }
+}
+
+pass=0
+fail=0
+ok() { pass=$((pass + 1)); }
+bad() { fail=$((fail + 1)); echo "FAIL $1"; [[ -n "${2:-}" ]] && sed 's/^/    /' <<< "$2" | head -20; }
+
+# check NAME STATUS PATTERN COMMAND...: the exit status, and a line of the
+# output that PATTERN matches. Nothing of the run may be left behind.
+check() {
+    local name="$1" status="$2" pattern="$3" out rc tmp="$WORK/tmp.$1"
+    shift 3
+    mkdir -p "$tmp"
+    out="$(TMPDIR="$tmp" timeout 60 "$@" 2>&1)"
+    rc=$?
+    if [[ $rc -ne $status ]]; then bad "$name: status $rc, not $status" "$out"
+    elif ! grep -qE "$pattern" <<< "$out"; then bad "$name: no line matches $pattern" "$out"
+    elif [[ -n "$(ls -A "$tmp")" ]]; then bad "$name: left files" "$(ls -A "$tmp")"
+    else ok
+    fi
+}
+
+run_cases() {
+    cp -r "$HERE/cases" "$WORK/cases"
+    cp -r "$WORK/cases/cached" "$WORK/cases/cached2"
+    sed 's/ADDED/1/' "$HERE/cases/cached/answer.rs" > "$WORK/cases/cached/answer.rs"
+    sed 's/ADDED/2/' "$HERE/cases/cached/answer.rs" > "$WORK/cases/cached2/answer.rs"
+    build "$WORK/cases/user" "$WORK/prog" & local a=$!
+    build "$WORK/cases/cached" "$WORK/one" & local b=$!
+    build "$WORK/cases/cached2" "$WORK/two" & local c=$!
+    local built=0
+    for job in $a $b $c; do wait $job || built=1; done
+    [[ $built -eq 0 ]] || { bad "building the cases"; return; }
+    local p="$WORK/prog"
+    # Nothing beside the executable serves it.
+    rm -rf "$WORK/cases"
+    cd "$WORK"
+
+    check own-children 0 '^"hi"$' "$p" runsAProgram hi
+    check empty-environment 0 '^\[0,1,2\]$' env -i TMPDIR="$WORK/tmp.empty-environment" "$p" sizes 3
+    check caught-panic 0 '^7$' "$p" caught 1
+    check panic 1 'Rust code panicked: as asked' "$p" panics 1
+    check exit-zero 1 'ended the process by calling exit' "$p" leaves 0
+    check exit-three 1 'ended the process by calling exit' "$p" leaves 3
+    check forked-exit 0 '^5$' "$p" forkedExit 5
+    check forked-work 0 '^0$' "$p" forksAndGrows 1000000
+    check segfault 139 'fatal signal 11 \(SIGSEGV\) while executing segfault' "$p" segfault 8
+    check overflow 139 'fatal signal 11 \(SIGSEGV\) while executing overflow' "$p" overflow 0
+    check shared-memory 0 '^3000000 2999999$' bash -c '"$0" sizes 3000000 | tr -d "[]\n" | tr , "\n" |
+        awk "{n++; last = \$1} END {print n, last}"' "$p"
+    # No file, a volume included, may pass 4 MB.
+    check out-of-memory 1 'shared memory error: Failed to allocate' \
+        bash -c 'trap "" XFSZ; ulimit -f 4096; exec "$0" sizes 3000000' "$p"
+
+    # SOLO-12
+    if unshare -rm true 2> /dev/null; then
+        local hide='mount -t tmpfs none /proc; exec "$0" "$@"'
+        check no-proc 1 'needs /proc' unshare -rm bash -c "$hide" "$p" sizes 3
+        check no-proc-help 0 '^Usage:' unshare -rm bash -c "$hide" "$p" -h
+    else
+        echo "SKIP no-proc: this system lets no user hide /proc"
+    fi
+    check outputs 0 '^3$' "$p" several 3 --lines="$WORK/lines" --count
+    [[ "$(cat "$WORK/lines")" == $'0\n1\n2' ]] && ok || bad "outputs: the file" "$(cat "$WORK/lines")"
+    check child-options 2 'not options of this program' "$p" --mlc-internal x @ sizes 3
+    check call-packet 2 'not options of this program' "$p" --call-packet x @
+    check mcp-config 2 'not options of this program' "$p" --mcp-config
+    check mcp-tools 2 'not options of this program' "$p" --mcp-tools @
+    check json-help 0 '"sizes"' "$p" --json-help
+    check bad-tmpdir 1 "MORLOC_TMPDIR is '/nonexistent'" env MORLOC_TMPDIR=/nonexistent "$p" sizes 3
+
+    # A long base: a socket's path has a limit of about 100 bytes.
+    local long="$WORK/$(printf 'x%.0s' $(seq 100))"
+    mkdir "$long"
+    check long-tmpdir 0 '^3$' env TMPDIR="$long" "$p" several 3 --count --lines="$WORK/lines2"
+    [[ -z "$(ls -A "$long")" ]] && ok || bad "long-tmpdir: left files"
+
+    # A failed run leaves the file -o names as it was.
+    echo kept > "$WORK/kept"
+    check failed-output 1 'calling exit' "$p" -o "$WORK/kept" @ leaves 0
+    check crashed-output 139 'SIGSEGV' "$p" -o "$WORK/kept" @ segfault 8
+    [[ "$(cat "$WORK/kept")" == kept && -z "$(ls -A "$WORK" | grep '^\.kept')" ]] && ok || bad "failed-output: the file changed"
+
+    # An interrupted run removes what it made, and its signal is its status.
+    mkdir "$WORK/tmp.interrupted"
+    TMPDIR="$WORK/tmp.interrupted" "$p" nap 30000 & local pid=$!
+    for _ in $(seq 100); do [[ -n "$(ls -A "$WORK/tmp.interrupted")" ]] && break; sleep 0.05; done
+    sleep 0.3
+    kill -TERM $pid
+    wait $pid
+    local rc=$?
+    [[ $rc -eq 143 && -z "$(ls -A "$WORK/tmp.interrupted")" ]] && ok || bad "interrupted: status $rc, left $(ls -A "$WORK/tmp.interrupted")"
+
+    # Killed, it leaves its directory to the next run's sweep.
+    mkdir "$WORK/tmp.killed"
+    TMPDIR="$WORK/tmp.killed" "$p" nap 30000 & pid=$!
+    for _ in $(seq 100); do [[ -n "$(ls -A "$WORK/tmp.killed")" ]] && break; sleep 0.05; done
+    sleep 0.3
+    kill -KILL $pid
+    wait $pid 2>/dev/null
+    [[ -n "$(ls -A "$WORK/tmp.killed")" ]] && ok || bad "killed: nothing was there to sweep"
+    check killed 0 '^\[0\]$' "$p" sizes 1
+
+    # SOLO-13
+    export MORLOC_CACHE_BASE="$WORK/cache"
+    check cached-one 0 '^11$' "$WORK/one" answer 10
+    check cached-two 0 '^12$' "$WORK/two" answer 10
+    check cached-again 0 '^11$' "$WORK/one" answer 10
+    unset MORLOC_CACHE_BASE
+}
+
+# Goldens that name no language but Rust and build a program, less those the
+# golden harness skips and those in exclude.txt.
+candidates() {
+    local m d g
+    find "$TS/golden" -name Makefile | sort | while read -r m; do
+        d="$(dirname "$m")"
+        g="${d#"$TS/golden/"}"
+        [[ -e "$d/SKIP" ]] && continue
+        grep -q "^$g:" "$HERE/exclude.txt" && continue
+        grep -q 'morloc make' "$m" || continue
+        grep -rqE --include='*.loc' --include='*.loc.in' \
+            '^import +[a-zA-Z0-9.-]*-(py|cpp|r|c|futhark|jl)\b|[Ss]ource +(Py|Cpp|R|C|Futhark|Julia)\b' "$d" && continue
+        echo "$g"
+    done
+}
+
+# The Rust part of a golden that builds one program per language: its Makefile
+# to the end of that part, and that part of what it expects.
+rust_part() {
+    awk '/^all:/ {inall = 1}
+         /^clean:/ {inall = 0; past = 0}
+         inall && /echo "---/ {past = 1}
+         /nexus-(py|cpp|r)([^a-z]|$)/ {next}
+         !past' "$1/Makefile" > "$1/Makefile.new" && mv "$1/Makefile.new" "$1/Makefile"
+    awk '/^--- / {on = ($2 == "nexus-rust")} on' "$1/exp.txt" > "$1/exp.new" && mv "$1/exp.new" "$1/exp.txt"
+    [[ -s "$1/exp.txt" ]] || echo "no Rust part" > "$1/exp.txt"
+}
+export -f rust_part
+
+one_golden() {
+    local g="$1" d="$WORK/test-suite/golden/$1"
+    mkdir -p "$(dirname "$d")"
+    cp -r "$TS/golden/$g" "$d"
+    # A result that model/runtime/standalone.md gives and a run of several
+    # processes does not.
+    local other="$HERE/expected/${g##*/}.txt"
+    [[ -e "$other" ]] && cp "$other" "$d/exp.txt"
+    case "$g" in interop/multi-output-*) rust_part "$d" ;; esac
+    cd "$d"
+    local began=$SECONDS
+    export STANDALONE_BUILT="$d/.built"
+    PATH="$HERE/shim:$PATH" timeout 280 make --quiet > .make.log 2>&1 < /dev/null
+    if [[ ! -s "$STANDALONE_BUILT" ]]; then
+        echo "SKIP $g"
+    elif diff exp.txt obs.txt > .diff 2>&1; then
+        echo "PASS $g"
+    else
+        printf 'FAIL %s\n%s\n' "$g" "$({ cat .diff; tail -n 5 ./*.err; } 2>&1 | head -40 | cut -c1-300 | sed 's/^/    /')"
+    fi
+    echo "$((SECONDS - began))s $g" >> "$WORK/times"
+    rm -rf "$d"
+}
+export -f one_golden
+
+run_goldens() {
+    mkdir -p "$WORK/test-suite/golden"
+    ln -sfn "$TS/integration" "$TS/fixtures" "$TS/tools" "$WORK/test-suite/"
+    local out
+    out="$(printf '%s\n' "$@" | xargs -P "$JOBS" -I{} bash -c 'one_golden "$1"' _ {})"
+    grep -vE '^(PASS|SKIP) ' <<< "$out"
+    pass=$((pass + $(grep -c '^PASS ' <<< "$out")))
+    fail=$((fail + $(grep -c '^FAIL ' <<< "$out")))
+    echo "slowest: $(sort -rn "$WORK/times" | head -5 | tr '\n' ' ')"
+    echo "goldens: $(grep -c '^PASS ' <<< "$out") matched, $(grep -c '^SKIP ' <<< "$out") build no standalone executable"
+}
+
+for w in ${what[@]+"${what[@]}"}; do
+    case "$w" in
+        cases) (run_cases; echo "$pass $fail" > "$WORK/counts"); read -r p f < "$WORK/counts"; pass=$((pass + p)) fail=$((fail + f)) ;;
+        goldens)
+            gs="$(candidates)"
+            before=$pass
+            run_goldens $gs interop/multi-output-value interop/multi-output-stream
+            # A selection that stopped selecting would pass silently.
+            [[ $((pass - before)) -ge 60 ]] || bad "only $((pass - before)) goldens ran standalone" ;;
+        *) run_goldens "$w" ;;
+    esac
+done
+echo "standalone: $pass passed, $fail failed"
+[[ $fail -eq 0 ]]

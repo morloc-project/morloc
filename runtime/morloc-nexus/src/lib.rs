@@ -120,6 +120,11 @@ fn take_environment() {
     crate::process::set_startup_env(env::BUILD_ID.name, format!("{loaded:016x}"));
 }
 
+fn refuse_embedded(options: &str) -> ! {
+    eprintln!("Error: {options} are not options of this program");
+    std::process::exit(2)
+}
+
 /// Run the nexus: the program and mode its command line names, or the one
 /// embedded in this executable.
 pub fn nexus_main() {
@@ -169,6 +174,9 @@ pub fn nexus_main() {
             process::panic_exit()
         }
         unsafe { morloc_install_panic_hook(Some(libmorloc_panic_exit)) };
+    }
+    if program::is_embedded() {
+        process::become_standalone();
     }
 
     // `morloc-nexus sweep-run <target> <nexus pid> <nexus start>`: started
@@ -246,6 +254,10 @@ pub fn nexus_main() {
         let want_mcp = rargs.common.mcp_tools || leading == Some("--mcp-tools");
         let want_config = rargs.common.mcp_config || leading == Some("--mcp-config");
         if want_json || want_mcp || want_config {
+            // ALONE-9
+            if program::is_embedded() && !want_json {
+                refuse_embedded("--mcp-tools and --mcp-config");
+            }
             match invocation.manifest.as_ref() {
                 Some(m) => {
                     if want_json {
@@ -301,6 +313,11 @@ pub fn nexus_main() {
             cfg.debug_cache_depth = invocation.capability_values.debug_cache_depth;
             cfg.debug_cache_max = invocation.capability_values.debug_cache_max;
             cfg.debug_recursion_cap = invocation.capability_values.debug_recursion_cap;
+            // SOLO-5
+            let child = !program::is_child() && !matches!(cfg.child, dispatch::ChildMode::None);
+            if program::is_embedded() && (child || rargs.call_packet.is_some() || rargs.socket_base.is_some()) {
+                refuse_embedded("--mlc-stage, --mlc-internal, --call-packet and --socket-base");
+            }
             config = cfg;
             manifest_path = invocation.manifest_path.clone();
             user_zone = invocation.user_zone;
@@ -568,8 +585,12 @@ pub fn nexus_main() {
         }
     }
 
-    // Validate pool executables exist
-    if let Err(e) = process::validate_pools(&manifest.pools) {
+    if program::is_embedded() {
+        // SOLO-13
+        if let Some(pool) = manifest.pools.first() {
+            crate::process::set_startup_env(morloc_runtime_types::env::POOL_HASH.name, &pool.pool_hash);
+        }
+    } else if let Err(e) = process::validate_pools(&manifest.pools) {
         eprintln!("Error: {}", e);
         std::process::exit(1);
     }
@@ -596,8 +617,11 @@ pub fn nexus_main() {
     stdio_server::start(&tmpdir, config.output_format, config.daemon_flag);
     watch_lifeline();
 
-    // Become subreaper for orphaned grandchildren
-    process::set_child_subreaper();
+    // Become subreaper for orphaned grandchildren (SOLO-5: not when the
+    // children are the program's own)
+    if !program::is_embedded() {
+        process::set_child_subreaper();
+    }
 
     // Install signal handlers
     process::install_signal_handlers();

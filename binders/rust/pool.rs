@@ -107,6 +107,7 @@ fn main() {
 fn main() {
     extern crate morloc_runtime as _;
     extern "C" fn start() -> *const ::std::os::raw::c_void {
+        ::rustmorloc::install_crash_handler();
         ::rustmorloc::install_fork_count();
         ::std::boxed::Box::into_raw(::std::boxed::Box::new(__morloc_pool_config())) as *const ::std::os::raw::c_void
     }

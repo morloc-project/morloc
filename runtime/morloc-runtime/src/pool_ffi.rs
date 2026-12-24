@@ -505,6 +505,53 @@ pub(crate) unsafe fn call_in_process(packet: *const u8, config: &PoolConfig) -> 
     reply
 }
 
+// SOLO-1: the program's Rust code, once started.
+static IN_PROCESS: std::sync::atomic::AtomicPtr<PoolConfig> = std::sync::atomic::AtomicPtr::new(ptr::null_mut());
+
+// SOLO-1: what `pool_main` does before a pool serves, for the pool in this
+// process.
+pub(crate) unsafe fn start_in_process(config: *const PoolConfig) -> Result<(), crate::error::MorlocError> {
+    tune_allocator(STREAMING_POOL_HEAP);
+    // WPOOL-8
+    crate::par_pool::record_user_mask();
+    crate::utility::raise_nofile_limit();
+    crate::ipc_ffi::count_conversion_failures()
+        .map_err(|e| crate::error::MorlocError::Ipc(format!("cannot map its shared word: {e}")))?;
+    IN_PROCESS.store(config as *mut PoolConfig, Ordering::Release);
+    Ok(())
+}
+
+struct Packet(*mut u8);
+// SAFETY: SOLO-1: a packet has one owner, who passes it on whole.
+unsafe impl Send for Packet {}
+
+// SOLO-1, SOLO-11: run the call `packet` on a thread of its own, which frees
+// it, and give the reply to `then` on that thread.
+pub(crate) unsafe fn start_call_in_process<R: Send + 'static>(
+    packet: *mut u8,
+    then: impl FnOnce(*mut u8) -> R + Send + 'static,
+) -> std::io::Result<std::thread::JoinHandle<R>> {
+    let config = IN_PROCESS.load(Ordering::Acquire);
+    if config.is_null() {
+        libc::free(packet as *mut c_void);
+        return Err(std::io::Error::other("the program's Rust code was not started"));
+    }
+    let (packet, config) = (Packet(packet), Packet(config as *mut u8));
+    let raw = packet.0;
+    let started = std::thread::Builder::new().stack_size(worker_stack_size()).spawn(move || {
+        let (packet, config) = ({ packet }, { config });
+        let _altstack = AltStack::install();
+        let reply = call_in_process(packet.0, &*(config.0 as *const PoolConfig));
+        libc::free(packet.0 as *mut c_void);
+        libc::fflush(ptr::null_mut());
+        then(reply)
+    });
+    if started.is_err() {
+        libc::free(raw as *mut c_void);
+    }
+    started
+}
+
 // NET-8: wait for the next request on a kept connection, or its close. False
 // when the caller's process is gone (NET-5) or the pool is shutting down.
 unsafe fn wait_next_request(fd: i32, peer: Option<&crate::ipc_ffi::Peer>) -> bool {
@@ -909,8 +956,28 @@ mod c_abi {
         super::pool_main(argc, argv, config)
     }
 
+    /// Start the Rust code of a program that is one process. `config` lives as
+    /// long as the process.
     #[no_mangle]
-    pub unsafe extern "C" fn morloc_call_in_process(packet: *const u8, config: *const PoolConfig) -> *mut u8 {
-        super::call_in_process(packet, &*config)
+    pub unsafe extern "C" fn morloc_start_in_process(config: *const PoolConfig, errmsg: *mut *mut c_char) -> bool {
+        crate::error::clear_errmsg(errmsg);
+        super::start_in_process(config).map_err(|e| crate::error::set_errmsg(errmsg, &e)).is_ok()
+    }
+
+    /// Run the call `packet`, which this frees, and return its reply.
+    #[no_mangle]
+    pub unsafe extern "C" fn morloc_call_in_process(packet: *mut u8, errmsg: *mut *mut c_char) -> *mut u8 {
+        crate::error::clear_errmsg(errmsg);
+        match super::start_call_in_process(packet, super::Packet) {
+            Ok(call) => match call.join() {
+                Ok(reply) => reply.0,
+                Err(_) => morloc_runtime_types::panic::fatal("a call's thread ended without a reply"),
+            },
+            Err(e) => {
+                let why = format!("cannot start a thread for the call: {e}");
+                crate::error::set_errmsg(errmsg, &crate::error::MorlocError::Ipc(why));
+                ptr::null_mut()
+            }
+        }
     }
 }

@@ -290,7 +290,12 @@ pub fn dispatch_command_parsed(
     publish_stdout_level(config);
 
     if !cmd.is_pure() {
-        if let Err(e) = process::start_daemons(sockets, &cmd.needed_pools) {
+        let started = if crate::program::is_embedded() {
+            process::start_embedded_pool()
+        } else {
+            process::start_daemons(sockets, &cmd.needed_pools)
+        };
+        if let Err(e) = started {
             process::exit_after_start_failure(&e);
         }
     }
@@ -518,55 +523,13 @@ unsafe fn dispatch_one_arg(
 
 // -- Command execution ------------------------------------------------------
 
-fn run_remote_command(
-    cmd: &Command,
-    args: &[ArgValue],
-    sockets: &[PoolSocket],
-    config: &NexusConfig,
-    manifest: &Manifest,
-) {
+/// Send the call `c_call`, which this frees, to the pool at `socket`, and
+/// read its reply.
+fn call_pool(c_call: *mut u8, call_size: usize, socket: &PoolSocket, cmd: &Command) -> Vec<u8> {
     use morloc_runtime_types::packet;
     use std::io::{Read, Write};
     use std::os::unix::net::UnixStream;
 
-    use crate::sys::{get_morloc_data_packet_value, make_morloc_local_call_packet, morloc_packet_size, shfree};
-
-    let socket = &sockets[cmd.pool_index];
-
-    let return_root = manifest_root("the return schema", cmd.ret.root());
-    let return_schema = return_root.tree();
-
-    let mut arg_packets: Vec<(*mut u8, usize)> = Vec::new();
-    for (i, (arg_val, arg_def)) in args.iter().zip(cmd.args.iter()).enumerate() {
-        let c_pkt = build_arg_packet(cmd, i, arg_val, arg_def, manifest);
-        let mut errmsg: *mut std::ffi::c_char = std::ptr::null_mut();
-        let pkt_size = unsafe { morloc_packet_size(c_pkt, &mut errmsg) };
-        if !link_ifile_arg(i, arg_val, arg_def) {
-            crate::stage::save_arg(&cmd.name, i, c_pkt, pkt_size);
-        }
-        arg_packets.push((c_pkt, pkt_size));
-    }
-
-    check_dims_of_packets(cmd, &arg_packets);
-
-    let arg_ptrs: Vec<*const u8> = arg_packets.iter().map(|(p, _)| *p as *const u8).collect();
-    let mut errmsg_call: *mut std::ffi::c_char = std::ptr::null_mut();
-    let c_call = unsafe {
-        make_morloc_local_call_packet(cmd.mid, arg_ptrs.as_ptr(), arg_packets.len(), &mut errmsg_call)
-    };
-    for (p, _) in &arg_packets {
-        unsafe { libc::free(*p as *mut std::ffi::c_void) };
-    }
-    arg_packets.clear();
-    if c_call.is_null() {
-        eprintln!("Error: failed to create call packet");
-        process::clean_exit(1);
-    }
-
-    let call_size = unsafe {
-        let mut e: *mut std::ffi::c_char = std::ptr::null_mut();
-        morloc_packet_size(c_call, &mut e)
-    };
     let call_slice: &[u8] = unsafe { std::slice::from_raw_parts(c_call, call_size) };
 
     let mut stream = match UnixStream::connect(&socket.socket_path) {
@@ -629,6 +592,76 @@ fn run_remote_command(
             );
         }
     }
+    full_packet
+}
+
+/// SOLO-1: make the call `c_call`, which this frees, in this process.
+fn call_embedded(c_call: *mut u8) -> Vec<u8> {
+    use crate::sys::{morloc_call_in_process, morloc_packet_size};
+    let mut err: *mut std::ffi::c_char = std::ptr::null_mut();
+    let reply = unsafe { morloc_call_in_process(c_call, &mut err) };
+    let size = if reply.is_null() { 0 } else { unsafe { morloc_packet_size(reply, &mut err) } };
+    if let Some(why) = process::take_c_errmsg(err) {
+        eprintln!("Error: {why}");
+        process::clean_exit(1);
+    }
+    let packet = unsafe { std::slice::from_raw_parts(reply, size) }.to_vec();
+    unsafe { libc::free(reply as *mut std::ffi::c_void) };
+    packet
+}
+
+fn run_remote_command(
+    cmd: &Command,
+    args: &[ArgValue],
+    sockets: &[PoolSocket],
+    config: &NexusConfig,
+    manifest: &Manifest,
+) {
+    use morloc_runtime_types::packet;
+
+    use crate::sys::{get_morloc_data_packet_value, make_morloc_local_call_packet, morloc_packet_size, shfree};
+
+    let socket = &sockets[cmd.pool_index];
+
+    let return_root = manifest_root("the return schema", cmd.ret.root());
+    let return_schema = return_root.tree();
+
+    let mut arg_packets: Vec<(*mut u8, usize)> = Vec::new();
+    for (i, (arg_val, arg_def)) in args.iter().zip(cmd.args.iter()).enumerate() {
+        let c_pkt = build_arg_packet(cmd, i, arg_val, arg_def, manifest);
+        let mut errmsg: *mut std::ffi::c_char = std::ptr::null_mut();
+        let pkt_size = unsafe { morloc_packet_size(c_pkt, &mut errmsg) };
+        if !link_ifile_arg(i, arg_val, arg_def) {
+            crate::stage::save_arg(&cmd.name, i, c_pkt, pkt_size);
+        }
+        arg_packets.push((c_pkt, pkt_size));
+    }
+
+    check_dims_of_packets(cmd, &arg_packets);
+
+    let arg_ptrs: Vec<*const u8> = arg_packets.iter().map(|(p, _)| *p as *const u8).collect();
+    let mut errmsg_call: *mut std::ffi::c_char = std::ptr::null_mut();
+    let c_call = unsafe {
+        make_morloc_local_call_packet(cmd.mid, arg_ptrs.as_ptr(), arg_packets.len(), &mut errmsg_call)
+    };
+    for (p, _) in &arg_packets {
+        unsafe { libc::free(*p as *mut std::ffi::c_void) };
+    }
+    arg_packets.clear();
+    if c_call.is_null() {
+        eprintln!("Error: failed to create call packet");
+        process::clean_exit(1);
+    }
+
+    let call_size = unsafe {
+        let mut e: *mut std::ffi::c_char = std::ptr::null_mut();
+        morloc_packet_size(c_call, &mut e)
+    };
+    let full_packet = if crate::program::is_embedded() {
+        call_embedded(c_call)
+    } else {
+        call_pool(c_call, call_size, socket, cmd)
+    };
     // A shared-memory result's donated reference is this process's now (SHM-8).
     use crate::sys::mlc_inherit_reply;
     let mut inherit_err: *mut std::ffi::c_char = std::ptr::null_mut();

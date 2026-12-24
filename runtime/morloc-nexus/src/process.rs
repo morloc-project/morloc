@@ -505,6 +505,65 @@ pub fn panic_exit() -> ! {
     unsafe { libc::_exit(morloc_runtime_types::panic::PANIC_EXIT_STATUS) };
 }
 
+// SOLO-6, SOLO-14
+extern "C" fn end_run(status: i32) -> ! {
+    clean_after_crash();
+    unsafe { libc::_exit(status) }
+}
+
+// SOLO-6
+extern "C" fn clean_after_crash() {
+    CLEANING_UP.store(true, Ordering::SeqCst);
+    STOPPING.store(true, Ordering::SeqCst);
+    stop_everything();
+}
+
+// SOLO-14
+pub fn become_standalone() {
+    morloc_runtime_types::fd::fill_standard_descriptors();
+    unsafe { crate::sys::morloc_set_standalone(end_run, clean_after_crash) };
+}
+
+// SOLO-1, SOLO-12
+pub fn start_embedded_pool() -> Result<(), String> {
+    let start = crate::program::embedded_pool().ok_or("the program holds no Rust code")?;
+    if std::fs::symlink_metadata(crate::orchestrate::SELF_EXE).is_err() {
+        return Err("this command runs Rust code, which needs /proc, and it is not mounted".into());
+    }
+    let mut err: *mut std::ffi::c_char = std::ptr::null_mut();
+    if !unsafe { crate::sys::morloc_start_in_process(start(), &mut err) } {
+        return Err(take_c_errmsg(err).unwrap_or_else(|| "the program's Rust code did not start".into()));
+    }
+    if unsafe { libc::atexit(user_exit) } != 0 {
+        return Err("cannot watch for an exit made by the program's code".into());
+    }
+    Ok(())
+}
+
+const EXIT_GRACE: Duration = Duration::from_secs(5);
+
+// SOLO-6: only the program's own code calls exit once its Rust code started.
+extern "C" fn user_exit() {
+    morloc_runtime_types::panic::outside_scope(|| {
+        // PANIC-1
+        if unsafe { morloc_fork_generation() } != NEXUS_GENERATION.load(Ordering::SeqCst) {
+            return;
+        }
+        if CLEANING_UP.load(Ordering::SeqCst) {
+            park_until_exit();
+        }
+        let why = "the program's own code ended the process by calling exit, so the command gave no result";
+        eprintln!("Error: {why}");
+        // SOLO-6: the exiting thread's own thread-locals are already gone.
+        let _ = std::thread::Builder::new().spawn(move || {
+            crate::runlog::record_error(why);
+            exit_leaving_threads(1)
+        });
+        std::thread::sleep(EXIT_GRACE);
+        end_run(1)
+    })
+}
+
 static NEXUS_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
 
 use crate::sys::morloc_fork_generation;
@@ -660,12 +719,14 @@ pub fn install_signal_handlers() {
         // thread may already hold. A non-positive pid records nothing.
         morloc_note_child_exit(-1, 0);
 
-        // SIGCHLD
-        let mut sa: libc::sigaction = std::mem::zeroed();
-        sa.sa_sigaction = sigchld_handler as *const () as usize;
-        libc::sigemptyset(&mut sa.sa_mask);
-        sa.sa_flags = libc::SA_RESTART | libc::SA_NOCLDSTOP;
-        libc::sigaction(libc::SIGCHLD, &sa, std::ptr::null_mut());
+        // SOLO-5
+        if !crate::program::is_embedded() {
+            let mut sa: libc::sigaction = std::mem::zeroed();
+            sa.sa_sigaction = sigchld_handler as *const () as usize;
+            libc::sigemptyset(&mut sa.sa_mask);
+            sa.sa_flags = libc::SA_RESTART | libc::SA_NOCLDSTOP;
+            libc::sigaction(libc::SIGCHLD, &sa, std::ptr::null_mut());
+        }
 
         // SIGTERM, SIGINT and SIGHUP
         let mut sa_exit: libc::sigaction = std::mem::zeroed();
@@ -681,6 +742,12 @@ pub fn install_signal_handlers() {
         libc::sigaction(libc::SIGHUP, std::ptr::null(), &mut hup);
         if hup.sa_sigaction != libc::SIG_IGN {
             libc::sigaction(libc::SIGHUP, &sa_exit, std::ptr::null_mut());
+        }
+
+        // SOLO-6: the runtime's handler, which reports the thread's stack.
+        if crate::program::is_embedded() {
+            crate::sys::morloc_install_crash_handler(std::ptr::null(), None);
+            return;
         }
 
         // Fatal program-error signals: end the run, then re-raise for the
@@ -744,7 +811,7 @@ pub fn init_shm() -> (String, String) {
         std::path::Path::new(&tmpdir).join("benchmark.records"),
     );
 
-    cleanup_stale_shm();
+    cleanup_stale_shm(Path::new(&tmpdir).parent().unwrap_or(Path::new("/tmp")));
 
     let job_hash = make_job_hash(42);
     let shm_basename = morloc_runtime_types::shm_names::basename(std::process::id(), job_hash);
@@ -787,7 +854,10 @@ pub fn init_shm() -> (String, String) {
             clean_exit(1);
         }
     }
-    record_shm_basename(&shm_basename);
+    // SOLO-2: no named object to sweep.
+    if !crate::program::is_embedded() {
+        record_shm_basename(&shm_basename);
+    }
     (tmpdir, shm_basename)
 }
 
@@ -894,6 +964,9 @@ pub(crate) fn claim_teardown() {
 }
 
 fn teardown(exit_code: i32, unmap: bool) -> ! {
+    // SOLO-6: threads of the program's code may be running, and no exit
+    // handler of its libraries runs in a pool either.
+    let unmap = unmap && !crate::program::is_embedded();
     claim_teardown();
     let exit_code = if BROKEN_PIPE.load(Ordering::SeqCst) { 141 } else { exit_code };
     EXIT_CODE.store(exit_code, Ordering::SeqCst);
@@ -971,7 +1044,10 @@ fn teardown(exit_code: i32, unmap: bool) -> ! {
         libc::sigprocmask(libc::SIG_BLOCK, &block_chld, std::ptr::null_mut());
     }
 
-    stop_pools();
+    // SOLO-5: the children left are the program's own.
+    if !crate::program::is_embedded() {
+        stop_pools();
+    }
     crate::stop_frontend_children();
 
     // SLOT-13: a stream nobody finished keeps its temporary footer.
@@ -1589,6 +1665,10 @@ pub fn wait_for_pool_exit(pool_index: usize, limit: Duration) {
 /// `dying` when a pool ended the call without a reply: it closed the
 /// connection on its way out, so its exit is waited for, briefly.
 pub fn report_dead_pools(dying: bool) {
+    // SOLO-5
+    if crate::program::is_embedded() {
+        return;
+    }
     // Drain any child exits the SIGCHLD handler has not yet processed, so a
     // pool that died microseconds before the caller observed EOF is still
     // reported (avoids a report/reap race).
@@ -1659,7 +1739,43 @@ pub fn validate_pools(pools: &[Pool]) -> Result<(), String> {
 
 /// Create a temporary directory for this nexus session.
 pub fn make_tmpdir() -> Result<String, String> {
-    let template = CString::new("/tmp/morloc.XXXXXX").unwrap();
+    if !crate::program::is_embedded() {
+        return make_run_dir(Path::new("/tmp"));
+    }
+    let (dir, base) = make_first_run_dir(morloc_runtime_types::env::temp_setting(), &["/tmp", "/dev/shm"])?;
+    // SOLO-4: every other temporary file goes there too.
+    if let Some(base) = base.filter(|b| b != Path::new("/tmp")) {
+        set_startup_env(morloc_runtime_types::env::USER_TMPDIR, base);
+    }
+    Ok(dir)
+}
+
+// SOLO-4: the run directory, and its base when no setting named one.
+fn make_first_run_dir(
+    set: Option<(&'static str, std::path::PathBuf)>,
+    usual: &[&str],
+) -> Result<(String, Option<std::path::PathBuf>), String> {
+    if let Some((name, dir)) = set {
+        return std::path::absolute(&dir)
+            .map_err(|e| e.to_string())
+            .and_then(|d| make_run_dir(&d))
+            .map(|made| (made, None))
+            .map_err(|e| format!("{name} is '{}', which cannot hold temporary files: {e}", dir.display()));
+    }
+    let mut tried = Vec::new();
+    for base in usual {
+        match make_run_dir(Path::new(base)) {
+            Ok(made) => return Ok((made, Some(base.into()))),
+            Err(e) => tried.push(format!("{base}: {e}")),
+        }
+    }
+    let setting = morloc_runtime_types::env::TMPDIR.name;
+    Err(format!("no directory for temporary files ({}); set {setting} to one", tried.join("; ")))
+}
+
+fn make_run_dir(base: &Path) -> Result<String, String> {
+    use std::os::unix::ffi::OsStrExt;
+    let template = CString::new(base.join("morloc.XXXXXX").as_os_str().as_bytes()).map_err(|e| e.to_string())?;
     let mut buf = template.into_bytes_with_nul();
     let ptr = buf.as_mut_ptr() as *mut libc::c_char;
     let result = unsafe { libc::mkdtemp(ptr) };
@@ -1684,7 +1800,10 @@ pub fn make_tmpdir() -> Result<String, String> {
     let path = std::path::Path::new(&dir);
     std::fs::write(path.join(".owner.tmp"), record)
         .and_then(|_| std::fs::rename(path.join(".owner.tmp"), path.join(OWNER_FILE)))
-        .map_err(|e| format!("Failed to record the owner of {}: {}", dir, e))?;
+        .map_err(|e| {
+            let _ = std::fs::remove_dir_all(path);
+            format!("Failed to record the owner of {}: {}", dir, e)
+        })?;
     Ok(dir)
 }
 
@@ -1705,7 +1824,7 @@ pub fn make_job_hash(seed: u64) -> u64 {
 /// The run directory of a nexus that died without cleaning up still holds
 /// what the run made: a marker for each shared-memory object (see the
 /// runtime's `shm::marker_path`) and its file-backed volumes. Remove every
-/// such directory under /tmp whose owner is gone, with the objects its
+/// such directory in `base` whose owner is gone, with the objects its
 /// markers name. Called once at nexus startup.
 ///
 /// A directory is only removed when its `.owner` record proves the owner
@@ -1713,12 +1832,12 @@ pub fn make_job_hash(seed: u64) -> u64 {
 /// process that no longer runs. A directory without a record, of another
 /// user, or recorded in another PID namespace (a container sharing /tmp)
 /// is left alone.
-pub fn cleanup_stale_shm() {
+pub fn cleanup_stale_shm(base: &Path) {
     use std::os::unix::fs::MetadataExt;
     let boot = proc_info::boot_id();
     let ns = proc_info::pid_namespace();
     let euid = unsafe { libc::geteuid() };
-    let Ok(entries) = std::fs::read_dir("/tmp") else { return };
+    let Ok(entries) = std::fs::read_dir(base) else { return };
     for entry in entries.flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
@@ -2081,7 +2200,7 @@ mod tests {
         let gone = fake_run(&format!("{dead} 0 {boot} {ns}"), "aaaaaaa2", &[]);
         let rebooted = fake_run(&format!("{me} {} other-boot {ns}", proc_info::start_time(me)), "aaaaaaa3", &[]);
         let foreign = fake_run(&format!("{dead} 0 {boot} other-ns"), "aaaaaaa4", &[]);
-        cleanup_stale_shm();
+        cleanup_stale_shm(Path::new("/tmp"));
         let kept = |(dir, name): &(std::path::PathBuf, CString)| dir.exists() && object_exists(name);
         let removed = |(dir, name): &(std::path::PathBuf, CString)| !dir.exists() && !object_exists(name);
         let (live_ok, gone_ok, reboot_ok, foreign_ok) = (kept(&live), removed(&gone), removed(&rebooted), kept(&foreign));
@@ -2138,7 +2257,7 @@ mod tests {
         let pgid = start_group("exec sleep 30");
         let (dir, name) = dead_run("aaaaaab1", &[pgid]);
         let swept_while_running = sweep_dead_run(&dir);
-        cleanup_stale_shm();
+        cleanup_stale_shm(Path::new("/tmp"));
         let kept = dir.exists() && object_exists(&name);
         unsafe {
             libc::kill(-pgid, libc::SIGKILL);
@@ -2214,5 +2333,23 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(50));
         };
         assert!(status.success(), "{status}");
+    }
+
+    // SOLO-4
+    #[test]
+    fn the_run_directory_goes_to_the_first_base_that_can_hold_it() {
+        let good = std::env::temp_dir().join(format!("mlc-solo4-{}", std::process::id()));
+        std::fs::create_dir_all(&good).unwrap();
+        let g = good.to_str().unwrap().to_string();
+        let (dir, base) = make_first_run_dir(None, &["/nonexistent/a", &g]).unwrap();
+        assert!(dir.starts_with(&g) && Path::new(&dir).join(OWNER_FILE).exists());
+        assert_eq!(base.as_deref(), Some(good.as_path()));
+        let (dir, base) = make_first_run_dir(Some(("TMPDIR", good.clone())), &["/nonexistent/a"]).unwrap();
+        assert!(dir.starts_with(&g) && base.is_none());
+        let e = make_first_run_dir(Some(("TMPDIR", "/nonexistent/b".into())), &[&g]).unwrap_err();
+        assert!(e.contains("TMPDIR is '/nonexistent/b'"), "{e}");
+        let e = make_first_run_dir(None, &["/nonexistent/a", "/nonexistent/b"]).unwrap_err();
+        assert!(e.contains("/nonexistent/a") && e.contains("/nonexistent/b"), "{e}");
+        std::fs::remove_dir_all(&good).unwrap();
     }
 }

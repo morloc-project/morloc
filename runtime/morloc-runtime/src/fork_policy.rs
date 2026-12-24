@@ -243,6 +243,7 @@ struct ForkHeld {
     _command: HeldGuard<'static, Option<String>>,
     _error: HeldGuard<'static, Option<String>>,
     _sides: HeldGuard<'static, Option<crate::fork_side::Sides>>,
+    _private: HeldGuard<'static, crate::shm::PrivateSegments>,
 }
 
 struct ForkHeldSlot(std::cell::UnsafeCell<Option<ForkHeld>>);
@@ -320,6 +321,7 @@ fn prepare_fork_body() {
         _command: crate::run::RUN_COMMAND.lock(),
         _error: crate::run::RUN_ERROR.lock(),
         _sides: crate::fork_side::REGISTRY.lock(),
+        _private: crate::shm::PRIVATE.lock(),
     };
     let mut held = held;
     // FORK-15: the child's views read blocks its lease holds references on.
