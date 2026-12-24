@@ -661,6 +661,189 @@ dimTests =
           where
             t = mkJob k
         |]
+    , reject
+        "spec-dim-10-41"
+        [r|
+        module main (h)
+        newtype Vector (n :: Nat) a = List a
+        roll :: w@Int -> Vector n Int -> Vector (n - w + 1) Int
+        h :: Vector 9 Int -> Vector 6 Int
+        h v = let r = roll in r 3 v
+        |]
+    , reject
+        "spec-dim-10-42"
+        [r|
+        module main (h)
+        newtype Vector (n :: Nat) a = List a
+        roll :: w@Int -> Vector n Int -> Vector (n - w + 1) Int
+        h :: Vector 9 Int -> Vector 6 Int
+        h v = (\r -> r 3 v) roll
+        |]
+    , reject
+        "spec-dim-10-43"
+        [r|
+        module main (h)
+        newtype Vector (n :: Nat) a = List a
+        roll :: w@Int -> Vector n Int -> Vector (n - w + 1) Int
+        app :: (a -> b -> c) -> a -> b -> c
+        h :: Vector 9 Int -> Vector 6 Int
+        h v = app roll 3 v
+        |]
+    , reject
+        "spec-dim-10-44"
+        [r|
+        module main (h)
+        newtype Vector (n :: Nat) a = List a
+        roll :: w@Int -> Vector n Int -> Vector (n - w + 1) Int
+        dot :: Vector k Int -> Vector k Int -> Int
+        h :: Vector 9 Int -> Int
+        h v = let r = roll in dot (r 3 v) (r 4 v)
+        |]
+    , reject
+        "spec-dim-10-45"
+        [r|
+        module main (h)
+        newtype Vector (n :: Nat) a = List a
+        roll :: w@Int -> Vector n Int -> Vector (n - w + 1) Int
+        dot :: Vector k Int -> Vector k Int -> Int
+        zeros :: n@Int -> Vector n Int
+        map :: (a -> b) -> [a] -> [b]
+        pick :: [a] -> a
+        h :: [Int] -> Int
+        h ns = let xs = map zeros ns in dot (pick xs) (pick xs)
+        |]
+    , reject
+        "spec-dim-10-46"
+        [r|
+        module main (h)
+        newtype Vector (n :: Nat) a = List a
+        roll :: w@Int -> Vector n Int -> Vector (n - w + 1) Int
+        q = roll
+        r = q
+        h :: Vector 9 Int -> Vector 6 Int
+        h v = r 3 v
+        |]
+    , accept
+        "spec-dim-10-47"
+        [r|
+        module main (h)
+        newtype Vector (n :: Nat) a = List a
+        roll :: w@Int -> Vector n Int -> Vector (n - w + 1) Int
+        q = roll
+        r = q
+        h :: Vector 9 Int -> Vector 7 Int
+        h v = r 3 v
+        |]
+    , reject
+        "spec-dim-10-48"
+        [r|
+        module main (h)
+        newtype Vector (n :: Nat) a = List a
+        roll :: w@Int -> Vector n Int -> Vector (n - w + 1) Int
+        dot :: Vector k Int -> Vector k Int -> Int
+        r = roll
+        h :: Vector 9 Int -> Int
+        h v = dot (r 3 v) (r 4 v)
+        |]
+    , reject
+        "spec-dim-10-49"
+        [r|
+        module main (h)
+        newtype Vector (n :: Nat) a = List a
+        roll :: w@Int -> Vector n Int -> Vector (n - w + 1) Int
+        flipped :: Vector n Int -> w@Int -> Vector (n - w + 1) Int
+        h :: Vector 9 Int -> Vector 6 Int
+        h v = (flipped v) 3
+        |]
+    , reject
+        "spec-dim-10-50"
+        [r|
+        module main (h)
+        newtype Vector (n :: Nat) a = List a
+        roll :: w@Int -> Vector n Int -> Vector (n - w + 1) Int
+        class Win a where
+          win :: w@Int -> Vector n a -> Vector (n - w + 1) a
+        instance Win Int where
+          win = roll
+        h :: Vector 9 Int -> Vector 6 Int
+        h v = win 3 v
+        |]
+    , accept
+        "spec-dim-10-51"
+        [r|
+        module main (h)
+        newtype Vector (n :: Nat) a = List a
+        roll :: w@Int -> Vector n Int -> Vector (n - w + 1) Int
+        class Win a where
+          win :: w@Int -> Vector n a -> Vector (n - w + 1) a
+        instance Win Int where
+          win = roll
+        h :: Vector 9 Int -> Vector 7 Int
+        h v = win 3 v
+        |]
+    , reject
+        "spec-dim-10-52"
+        [r|
+        module main (h)
+        newtype Vector (n :: Nat) a = List a
+        roll :: w@Int -> Vector n Int -> Vector (n - w + 1) Int
+        h :: Int -> Vector 9 Int -> Vector 6 Int
+        h = roll
+        |]
+    , reject
+        "spec-dim-10-53"
+        [r|
+        module main (h)
+        newtype Vector (n :: Nat) a = List a
+        roll :: w@Int -> Vector n Int -> Vector (n - w + 1) Int
+        two :: a@Int -> b@Int -> Vector (a - b) Int
+        h :: b@Int -> a@Int -> Vector (a - b) Int
+        h = two
+        |]
+    , accept
+        "spec-dim-10-54"
+        [r|
+        module main (h)
+        newtype Vector (n :: Nat) a = List a
+        roll :: w@Int -> Vector n Int -> Vector (n - w + 1) Int
+        two :: a@Int -> b@Int -> Vector (a - b) Int
+        h :: b@Int -> Vector (9 - b) Int
+        h = two 9
+        |]
+    , accept
+        "spec-dim-10-55"
+        [r|
+        module main (h)
+        newtype Vector (n :: Nat) a = List a
+        roll :: w@Int -> Vector n Int -> Vector (n - w + 1) Int
+        rep :: k@Int -> [a] -> [a]
+        map :: (a -> b) -> [a] -> [b]
+        h :: [Int] -> [[Int] -> [Int]]
+        h ns = map rep ns
+        |]
+    , accept
+        "spec-dim-10-56"
+        [r|
+        module main (h)
+        newtype Vector (n :: Nat) a = List a
+        roll :: w@Int -> Vector n Int -> Vector (n - w + 1) Int
+        class Win a where
+          win :: w@Int -> Vector n a -> Vector (n - w + 1) a
+        instance Win Int
+        h :: Vector 9 Int -> Vector 7 Int
+        h v = win 3 v
+        |]
+    , reject
+        "spec-dim-10-57"
+        [r|
+        module main (h)
+        newtype Vector (n :: Nat) a = List a
+        roll :: w@Int -> Vector n Int -> Vector (n - w + 1) Int
+        roll2 :: w@Int -> Vector n Int -> Vector (n - w + 2) Int
+        cond :: Bool
+        h = do
+          ? cond = roll : roll2
+        |]
     ]
 
 dim7Tests :: TestTree

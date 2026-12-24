@@ -47,7 +47,7 @@ import Morloc.CodeGenerator.Value (isValue)
 import Morloc.Frontend.Rename (displayName, fresh)
 
 import Morloc.Frontend.Treeify (Validation (..), collectRoot, instanceBodySites, instanceBodyTree, recName)
-import Morloc.Frontend.Typecheck (Checked, checkSigned, checkedAt, chosenLengthsApplied, defaultedExport, typecheckRoot, typecheckRootAt, useConstraint)
+import Morloc.Frontend.Typecheck (Checked, checkSigned, checkedAt, defaultedExport, typecheckRoot, typecheckRootAt, useConstraint)
 import qualified Morloc.Frontend.Instances as FI
 import Morloc.Typecheck.Internal (emptyGamma, typeUChildren)
 import Control.Monad.Except (catchError, throwError)
@@ -379,7 +379,6 @@ elaborate spec target use key@(k, t) = do
 -- also checked at the key, and each difference is reported.
 instantiated :: Spec -> (AnnoS Int ManyPoly Int -> MorlocMonad Typed) -> (Int, Set.Set Int, Set.Set Int) -> TypeU -> AnnoS Int ManyPoly Int -> MorlocMonad Typed
 instantiated spec atKeyCheck (k, only, inline) t tree = do
-  chosenLengthsApplied tree
   let memoKey = (k, case tree of AnnoS gi _ _ -> gi, only, inline)
   memo <- liftIO (readIORef (specChecked spec))
   (checked, reused) <- case Map.lookup memoKey memo of

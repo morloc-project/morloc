@@ -1204,6 +1204,10 @@ data Gamma = Gamma
   -- | The parameters of the definitions being checked as contracts that a
   -- label binds to an Int, with that Int (POLY-3).
   , gammaLabelVars :: Map.Map EVar TVar
+  -- | The references standing at the head of a call or the root of a
+  -- definition around this point, by node, each with the values its label
+  -- arguments are known to have there.
+  , gammaLabelArgs :: Map.Map Int [Maybe TypeU]
   -- | The label variables of calls whose label argument has no value
   -- known before run time (DIM-3): never solved by an equation, and every
   -- condition over one must hold for each of its values.

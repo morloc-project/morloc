@@ -250,7 +250,7 @@ typecheckWith :: Maybe TypeU -> AnnoS Int ManyPoly Int -> MorlocMonad (AnnoS (In
 typecheckWith expected e0 = do
   chosenLengthsApplied e0
   -- An exported command's own lambda is applied once per call (DIM-10).
-  let g0 = emptyGamma {gammaDefinitionLambda = ownLambda e0}
+  let g0 = labelRoot e0 (emptyGamma {gammaDefinitionLambda = ownLambda e0})
   (g1inferred, rootT, e1inferred) <- case expected of
     Nothing -> synthG g0 e0
     Just t -> checkG g0 e0 t
@@ -1540,10 +1540,9 @@ synthE _ g (AppS f []) = do
 
 --   -->E
 synthE i g0 (AppS f xs0) = do
-  (g1, funType0, funExpr0) <- leaveLambda g0 <$$> synthG (appliedDefinition f (length xs0) g0) f
+  (g1, funType0, funExpr0) <- leaveLambda g0 <$$> synthG (labelHead f xs0 (appliedDefinition f (length xs0) g0)) f
   overApplied i f xs0 (apply g1 funType0) (synthE i g0) $ do
-    -- Literal arguments solve the variables their labels bind (m@Int).
-    let g1' = observeResultNats f funType0 (resolveNatLabels f funType0 xs0 g1)
+    let g1' = observeResultNats f funType0 g1
     etaExpandSynthE i g1' funType0 funExpr0 f xs0
 
 
@@ -1600,7 +1599,7 @@ synthE si g0 (VarS v (MonomorphicExpr (Just t0) []))
   | Just _ <- gammaAssumedConstraints g0 = do
       let (g1, t0') = renameEType g0 t0
           (g2, t2) = instantiateObligations si g1 (etype t0') (Set.toList (econs t0'))
-      return (g2, t2, VarS v (MonomorphicExpr (Just t0) []))
+      return (bindLabels si t0 t2 g2, t2, VarS v (MonomorphicExpr (Just t0) []))
 -- A signature's variables are its own, quantified over it alone, even where
 -- an enclosing signature writes the same name (POLY-4).
 synthE vi g0 (VarS v (MonomorphicExpr (Just t0) xs0)) = do
@@ -1663,9 +1662,10 @@ synthE vi g0 (VarS v (MonomorphicExpr (Just t0) xs0)) = do
             , gammaLabelVars = Map.union labelVars (gammaLabelVars g1)
             }
         | otherwise = g1Base {gammaLabelVars = Map.union labelVars (gammaLabelVars g1)}
-      g1' = (g1Cs ++> [AnnG v t1]) {gammaScoped = inScope, gammaDefinitionLambda = v <$ ownLambdaArity xs0}
+      g1' = labelBodies t0 t1 xs0 $
+        (g1Cs ++> [AnnG v t1]) {gammaScoped = inScope, gammaDefinitionLambda = v <$ ownLambdaArity xs0}
   (g2scoped, t2, xs1) <- foldCheck g1' xs0 t1
-  let g2 = g2scoped {gammaScoped = gammaScoped g0, gammaDefinitionLambda = gammaDefinitionLambda g0}
+  let g2 = g2scoped {gammaScoped = gammaScoped g0, gammaDefinitionLambda = gammaDefinitionLambda g0, gammaLabelArgs = gammaLabelArgs g0}
   -- EFF-10: catches forces such as `f = !rint`, which subtyping cannot
   -- see since EvalS strips the effect. Reported at the body's index ci.
   mapM_ (\x@(AnnoS _ ci _) -> checkEffectCoverage ci (apply g2 t1) x) xs1
@@ -1688,7 +1688,7 @@ synthE vi g0 (VarS v (MonomorphicExpr (Just t0) xs0)) = do
                 , tu
                 )
         | otherwise = (g2, t2)
-  return (g3, tUse, xs2)
+  return (if isUseAt vi g0 then bindLabels vi t0 tUse g3 else g3, tUse, xs2)
 synthE _ g (VarS v (MonomorphicExpr Nothing (x : xs))) = do
   let (g0', freshT) = newvar (unEVar v <> "_rec") g
       g0'' = g0' ++> [AnnG v freshT]
@@ -1749,11 +1749,11 @@ synthE mi g0 (VarS v (PolymorphicExpr cls clsName t0 rs0))
           cvars = maybe [] snd (Map.lookup clsName methods)
           obligation = Constraint cls [rw (VarU cv) | cv <- cvars]
           (g2, t2) = instantiateObligations mi g1 t1 [obligation]
-      return (g2, t2, VarS v (PolymorphicExpr cls clsName t0 [(k, et, []) | (k, et, _) <- rs0]))
+      return (bindLabels mi t0 t2 g2, t2, VarS v (PolymorphicExpr cls clsName t0 [(k, et, []) | (k, et, _) <- rs0]))
 synthE i g0 (VarS v (PolymorphicExpr cls clsName t0 rs0)) = do
   (g1, rsChecked) <- checkInstances g0 (etype t0) rs0
   let (g2, t1) = rename g1 (etype t0)
-  return (g2, t1, VarS v (PolymorphicExpr cls clsName t0 rsChecked))
+  return (if isUseAt i g0 then bindLabels i t0 t1 g2 else g2, t1, VarS v (PolymorphicExpr cls clsName t0 rsChecked))
   where
     -- Each instance is checked independently; the context is trimmed
     -- between instances to keep it from growing quadratically, unless a body
@@ -1772,7 +1772,8 @@ synthE i g0 (VarS v (PolymorphicExpr cls clsName t0 rs0)) = do
       -- The ExistG entries made so far must survive the trim:
       -- connectInstance solves through them.
       let slotAfterSubtype = gammaSlot g13
-      (g14, es', settled) <- checkImplementations g13 genType' es
+      (g14labelled, es', settled) <- checkImplementations (labelBodies t0 genType' es g13) genType' es
+      let g14 = g14labelled {gammaLabelArgs = gammaLabelArgs g13}
 
       let gNext = if settled then gammaTrimAfter slotAfterSubtype g14 else g14
 
@@ -2977,9 +2978,9 @@ checkE i g0 e@(AppS _ _) t@(OptionalU _) = checkEFallback i g0 e t
 -- return (@r - f@, @m * n@) has nothing safe to pin; it and every other
 -- case take the synth-and-subtype path.
 checkE i g0 (AppS f xs) t = do
-  (g1, funType0, funExpr0) <- leaveLambda g0 <$$> synthG (appliedDefinition f (length xs) g0) f
+  (g1, funType0, funExpr0) <- leaveLambda g0 <$$> synthG (labelHead f xs (appliedDefinition f (length xs) g0)) f
   overApplied i f xs (apply g1 funType0) (\e -> checkE i g0 e t) $ do
-    let g1' = observeResultNats f funType0 (resolveNatLabels f funType0 xs g1)
+    let g1' = observeResultNats f funType0 g1
         (g2, funType1) = stripForallU g1' (normalizeType funType0)
         -- Finish from the head already synthesized: synthesizing it again
         -- would compound once per level of nesting. A nullary application
@@ -3665,81 +3666,100 @@ tryEvalStrList g e = case tryEvalConst g e of
 tryExtractStrListPre :: Gamma -> AnnoS Int ManyPoly Int -> Maybe [Text]
 tryExtractStrListPre g (AnnoS _ _ e) = tryEvalStrList g e
 
--- | Each label of a signature with the argument it binds, where given.
-labelArguments :: EType -> [a] -> [(TVar, a)]
-labelArguments et args = [(v, a) | (v, idx) <- Map.toList (enatLabels et), a <- take 1 (drop idx args)]
-
 -- | The labels that bind a Str or a list of Str rather than an Int.
 strLabelVars :: TypeU -> Set.Set TVar
 strLabelVars t = Set.fromList (collectStrVarNames t <> collectListVarNames t)
 
--- | Solve labeled kind parameters (@m\@Int@, @f\@Str@, @l:[Str]@) from
--- constant arguments, so that the return type, and type operators such as
--- @r - l@ in it, reduce.
-resolveNatLabels ::
-  AnnoS Int ManyPoly Int ->  -- the function expression (pre-synthesis)
-  TypeU ->                    -- the synthesized (renamed) function type
-  [AnnoS Int ManyPoly Int] -> -- the arguments
-  Gamma -> Gamma
-resolveNatLabels (AnnoS _ _ (VarS _ (MonomorphicExpr (Just et) _))) funType args g
-  | not (Map.null labels) =
-    let -- Nat and Int variables: each original name to its renamed one
-        origNvs = nub (collectNatVarNames (etype et))
-        renamedNvs = nub (collectNatVarNames funType)
-        natRenMap = Map.fromList (zipSame origNvs renamedNvs)
-        natSolutions = Map.fromList
-          [ (renamedVar, n)
-          | (origVar, arg) <- labelArguments et args
-          , Just renamedVar <- [Map.lookup origVar natRenMap]
-          , Just n <- [labelValue arg]
-          ]
-        origSvs = nub (collectStrVarNames (etype et))
-        renamedSvs = nub (collectStrVarNames funType)
-        strRenMap = Map.fromList (zipSame origSvs renamedSvs)
-        strSolutions = Map.fromList
-          [ (renamedVar, StrLitU s)
-          | (origVar, arg) <- labelArguments et args
-          , Just renamedVar <- [Map.lookup origVar strRenMap]
-          , Just s <- [tryExtractStrPre g arg]
-          ]
-        origLvs = nub (collectListVarNames (etype et))
-        renamedLvs = nub (collectListVarNames funType)
-        listRenMap = Map.fromList (zipSame origLvs renamedLvs)
-        listSolutions = Map.fromList
-          [ (renamedVar, ListLitU (map StrLitU ss))
-          | (origVar, arg) <- labelArguments et args
-          , Just renamedVar <- [Map.lookup origVar listRenMap]
-          , Just ss <- [tryExtractStrListPre g arg]
-          ]
-        keyed k = Map.mapKeys (\v -> (v, k))
-        combined = Map.unions
-          [ Map.fromList [((v, natKind v), t) | (v, t) <- Map.toList natSolutions]
-          , keyed KindStr strSolutions
-          , keyed (KindList KindStr) listSolutions
-          ]
-        -- A label given no value before run time stands for every value.
-        observed = Set.fromList
-          [ renamedVar
-          | (origVar, arg) <- labelArguments et args
-          , Set.notMember origVar (strLabelVars (etype et))
-          , Just renamedVar <- [Map.lookup origVar natRenMap]
-          , Nothing <- [labelValue arg]
-          ]
-    in g { gammaKindSubs = Map.union combined (gammaKindSubs g)
-         , gammaObserved = Set.union observed (gammaObserved g)
-         }
+-- | The value a label takes from its argument, where it is known before run
+-- time (DIM-10): a literal, or a parameter that the enclosing signature's
+-- label binds to an Int.
+labelValue :: Gamma -> AnnoS Int ManyPoly Int -> Maybe TypeU
+labelValue g a@(AnnoS _ _ e)
+  | Just n <- tryExtractIntPre g a = Just (NatLitU n)
+  | Just s <- tryExtractStrPre g a = Just (StrLitU s)
+  | Just ss <- tryExtractStrListPre g a = Just (ListLitU (map StrLitU ss))
+  | BndS x <- e = IntVarU <$> Map.lookup x (gammaLabelVars g)
+  | otherwise = Nothing
+
+-- | The references an expression stands for, each with the label values of
+-- the arguments it is given, when the expression is given these.
+headReferences :: Gamma -> [Maybe TypeU] -> AnnoS Int ManyPoly Int -> [(Int, [Maybe TypeU])]
+headReferences g given (AnnoS _ i e) = case e of
+  VarS _ (MonomorphicExpr Nothing bodies@(_ : _)) -> concatMap (headReferences g given) bodies
+  VarS _ _ -> [(i, given)]
+  AppS f xs -> headReferences g (map (labelValue g) xs <> given) f
+  LamS vs x -> headReferences g (drop (length vs) given) x
+  LetS _ _ x -> headReferences g given x
+  IfS _ x y -> headReferences g given x <> headReferences g given y
+  LabelS _ x -> headReferences g given x
+  CoerceS _ x -> headReferences g given x
+  DoBlockS x -> headReferences g [] x
+  EvalS x -> headReferences g [] x
+  _ -> []
+
+-- | Give the references at a call's head the call's arguments, ahead of any
+-- the context gives the whole call.
+labelHead :: AnnoS Int ManyPoly Int -> [AnnoS Int ManyPoly Int] -> Gamma -> Gamma
+labelHead f xs g = g {gammaLabelArgs = Map.union (Map.fromList (map outer (headReferences g values f))) (gammaLabelArgs g)}
   where
-    labels = enatLabels et
-    intLabels = Set.fromList [w | IntVarU w <- universeT funType]
-    natKind v = if Set.member v intLabels then KindInt else KindNat
-    universeT t = t : concatMap universeT (typeUChildren t)
-    -- A literal, or a parameter that the enclosing signature's label binds
-    -- to an Int.
-    labelValue a@(AnnoS _ _ e) = case (tryExtractIntPre g a, e) of
-      (Just n, _) -> Just (NatLitU n)
-      (_, BndS x) -> IntVarU <$> Map.lookup x (gammaLabelVars g)
-      _ -> Nothing
-resolveNatLabels _ _ _ g = g
+    values = map (labelValue g) xs
+    outer (i, given) = (i, given <> drop (length given) (Map.findWithDefault [] i (gammaLabelArgs g)))
+
+-- | An unsigned definition checked on its own is given no arguments.
+labelRoot :: AnnoS Int ManyPoly Int -> Gamma -> Gamma
+labelRoot e@(AnnoS _ _ (VarS _ (MonomorphicExpr Nothing _))) g =
+  g {gammaLabelArgs = Map.fromList (headReferences g [] e)}
+labelRoot _ g = g
+
+-- | Give the references at the root of a definition's bodies the labels of
+-- its signature (the second type is the signature as renamed here), so that
+-- @h = roll@ passes on the labels of @h@.
+labelBodies :: EType -> TypeU -> [AnnoS Int ManyPoly Int] -> Gamma -> Gamma
+labelBodies et renamed bodies g =
+  g {gammaLabelArgs = Map.union (Map.fromList (concatMap (headReferences g given) bodies)) (gammaLabelArgs g)}
+  where
+    byIndex = Map.fromList [(idx, form v) | (_, idx, form, v) <- labelsOf et renamed]
+    given = [Map.lookup idx byIndex | idx <- [0 .. maximum (-1 : Map.keys byIndex)]]
+
+-- | The labels of a signature that its type also uses: each with its
+-- argument's position and, in a renaming of the type, its variable.
+labelsOf :: EType -> TypeU -> [(Kind, Int, TVar -> TypeU, TVar)]
+labelsOf et renamed =
+  [ (kind, idx, form, v)
+  | (kind, form, names) <-
+      [ (KindNat, IntVarU, collectNatVarNames)
+      , (KindStr, StrVarU, collectStrVarNames)
+      , (KindList KindStr, ListVarU, collectListVarNames)
+      ]
+  , (v0, v) <- zipSame (nub (names (etype et))) (nub (names renamed))
+  , Just idx <- [Map.lookup v0 (enatLabels et)]
+  ]
+
+-- | Whether a reference is a use of what it names: the root of the tree being
+-- checked is not, unless a call or an unsigned definition around it gave its
+-- arguments.
+isUseAt :: Int -> Gamma -> Bool
+isUseAt i g = isJust (gammaAssumedConstraints g) || Map.member i (gammaLabelArgs g)
+
+-- | At a use of a labelled function (@m\@Int@, @f\@Str@, @l\@[Str]@), solve
+-- each label whose argument has a value before run time, so that the return
+-- type, and type operators such as @r - l@ in it, reduce. Any other Int
+-- label stands for every value (DIM-10).
+bindLabels :: Int -> EType -> TypeU -> Gamma -> Gamma
+bindLabels i et useType g = foldl bind g (labelsOf et useType)
+  where
+    given = Map.findWithDefault [] i (gammaLabelArgs g)
+    ints = Set.fromList [w | IntVarU w <- everyType useType]
+    solve' k v t g' = g' {gammaKindSubs = Map.insert (v, k) t (gammaKindSubs g')}
+    bind g' (kind, idx, _, v) = case (kind, join (listToMaybe (drop idx given))) of
+      (KindNat, Just t) | isInt t -> solve' (if Set.member v ints then KindInt else KindNat) v t g'
+      (KindNat, _) -> g' {gammaObserved = Set.insert v (gammaObserved g')}
+      (KindStr, Just t) | isStr t -> solve' kind v t g'
+      (KindList _, Just t) | isList t -> solve' kind v t g'
+      _ -> g'
+    isInt t = case t of NatLitU _ -> True; IntVarU _ -> True; _ -> False
+    isStr t = case t of StrLitU _ -> True; StrVarU _ -> True; _ -> False
+    isList t = case t of ListLitU _ -> True; ListVarU _ -> True; _ -> False
 
 -- | The Nats of a type, each with whether it stands outward (DIM-10): a
 -- function's arguments take the opposite of its position.
@@ -3777,7 +3797,8 @@ observeRecursive g t =
 -- | A function that chooses a length (DIM-10) chooses it again at each
 -- application, so one type can stand for its result only where it is
 -- applied to all its arguments: named alone or partially applied, it would
--- give every later application one length. A signed, method or exported
+-- give every later application one length. So would a labelled function
+-- named without its labelled arguments. A signed, method or exported
 -- definition is applied once per call at the root of its body (through
 -- `let` bodies and `if` branches), so a reference there is exempt; an
 -- unsigned definition's body takes the arguments its reference gives.
@@ -3826,6 +3847,12 @@ chosenLengthsApplied (AnnoS _ _ root) = void (foldM (walk rootEnv Nothing) Set.e
             squotes (pretty (displayName v)) <+> "chooses the length" <+> squotes (pretty l)
               <+> "at each application (DIM-10), so it must be applied to all"
               <+> pretty (length args) <+> "of its arguments here"
+      | Just et <- signatureOf def
+      , (idx : _) <- [k | (_, k, _, _) <- labelsOf et (etype et), k >= n] =
+          throwTypeError at $
+            "the type of" <+> squotes (pretty (displayName v)) <+> "depends on the value of its argument"
+              <+> pretty (idx + 1) <> ", which each application may choose again (DIM-10), so it must be given that argument here;"
+              <+> "call it directly, or name it in a definition with a signature that labels the argument"
     applied _ _ _ _ = return ()
 
 -- | Apply to the context of a synthesis result.
@@ -3859,7 +3886,7 @@ ownLambdaArity bodies = case [length vs | AnnoS _ _ (LamS vs _) <- bodies] of
 -- | Leaving a lambda restores the mark it entered with, for the next of a
 -- definition's bodies.
 leaveLambda :: Gamma -> Gamma -> Gamma
-leaveLambda before after = after {gammaDefinitionLambda = gammaDefinitionLambda before}
+leaveLambda before after = after {gammaDefinitionLambda = gammaDefinitionLambda before, gammaLabelArgs = gammaLabelArgs before}
 
 -- | A length observed in a lambda's body is one value per evaluation of the
 -- body (DIM-10): it may not reach a type outside the lambda, the variables
@@ -4101,6 +4128,7 @@ isOptionalU _ = False
 -- | Check one definition against its signature ('validate').
 checkSigned :: AnnoS Int ManyPoly Int -> MorlocMonad Checked
 checkSigned e0@(AnnoS i _ _) = do
+      chosenLengthsApplied e0
       let g0 = emptyGamma {gammaRigid = Just Set.empty}
       (g1inferred, rootT, e1inferred) <- synthG g0 e0
       (g1unsettled, e1) <- resolveCtorsStrict i g1inferred e1inferred

@@ -394,6 +394,7 @@ listToGamma gs =
     , gammaRigidSlots = Set.empty
     , gammaRigidDomain = []
     , gammaLabelVars = Map.empty
+    , gammaLabelArgs = Map.empty
     , gammaObserved = Set.empty
     , gammaDefinitionLambda = Nothing
     , gammaScoped = Map.empty

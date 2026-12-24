@@ -590,7 +590,7 @@ natKindPromotionTests =
       makeVec :: n@Int -> T1 n Real
       x = makeVec 5
         |]
-        -- Without :: Nat, n is VarU not NatVarU, so resolveNatLabels cannot
+        -- Without :: Nat, n is VarU not NatVarU, so bindLabels cannot
         -- find nat vars to solve. The type stays generic (existential).
         (AppU (VarU (TV "T1")) [ExistU (TV "a") ([], Open) ([], Open), VarU (TV "Real")])
 

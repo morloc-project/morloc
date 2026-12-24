@@ -46,7 +46,7 @@
   mk k : mk 0` (and its recursive form `... : g 0`) is refused, as each
   branch chooses its own length and the body has one.
 - [read, 2026-11-05] DIM-10: a recursive call's label arguments are never
-  read (Frontend/Typecheck.hs resolveNatLabels matches only VarS), so its
+  read (Frontend/Typecheck.hs observeRecursive), so its
   labelled lengths are observed even for a literal argument: `g k = ... g
   0` with `g :: k@Int -> V k` cannot use that its call returns `V 0`.
   Incomplete, not unsound.
@@ -68,22 +68,25 @@
   can be solved back, a field name cannot be recovered from a field type.
   Candidate: carry literal label arguments in the specialization key.
   Reproduction: /work/plans/error-clusters/repro/str-label-wrapper.
-- [read, 2026-10-31] Gap in DIM-10: a `f@Str` or `l@[Str]` label whose
-  argument is not a literal leaves its variable to the Str and Rec solvers
-  (`getCol name t`), which may solve it; only Int labels are observed.
-- **A labelled call through a let or lambda alias escapes the dimension
-  check.** [reproduced, 2026-12-24, 0.117.0, UNSOUND] Violates DIM-2 and
-  DIM-10. With `roll :: w@Int -> Vector n Int -> Vector (n - w + 1) Int` and
-  `len3 :: Vector 3 Int -> Int` sourced from Python, `r3 :: Vector 9 Int ->
-  Int`, `r3 src = let r = roll in len3 (r 3 src)` builds and gives `len3` 7
-  elements; declared `Vector 9 Int -> Vector 6 Int`, `r 3 src` returns 7. A
-  lambda alias does the same. `roll 3 src` is refused, as it should be.
+- [reproduced, 2026-12-24, UNSOUND] Gap in DIM-10 and POLY-3: a `f@Str` or
+  `l@[Str]` label whose argument is not a literal is left free, so an
+  equation may solve it to the wrong name; only Int labels are observed.
+  With `import table`, `h :: f@Str -> g@Str -> Table n (l + Singleton f a +
+  r) -> Table n (l + Singleton g a + r)`, `h f g t = renameCol g f t`
+  typechecks with the names swapped.
+  Point-free `h = renameCol` binds its labels and refuses a swap; labelValue
+  (Typecheck.hs) reads a parameter only for Int labels (gammaLabelVars).
+- [read, 2026-12-24] Spec gap in DIM-10: a function whose type uses a label
+  must be given that label's argument wherever it is named, as one that
+  chooses a length must be given all of its arguments (chosenLengthsApplied).
+  The item states only the second. The root of a definition with a signature
+  is exempt from both (`h = roll`). Needs a ruling on the wording.
 - [read, 2026-10-31] DIM-10 rejects a call whose label argument is a
   computed expression even when it is arithmetic over literals and labels
-  (`roll (w + 1) src`), and a label call through a lambda or let-bound
-  alias (`let r = roll in r 3 src`): label values are read only from a
-  direct call of a monomorphic sourced or declared function
-  (Frontend/Typecheck.hs resolveNatLabels).
+  (`roll (w + 1) src`): labelValue (Frontend/Typecheck.hs) reads only a
+  literal or a label parameter. It also rejects a valid call through a let or
+  lambda alias (`let r = roll in r 3 src`), whose one type would serve every
+  call. Incomplete, not unsound.
 - [read] Gap in DIM-3: a command's dimension relations are checked only on
   its arguments at entry. A value a pool reads from a file (`@open`, a load
   function) is not checked.
