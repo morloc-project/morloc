@@ -87,6 +87,8 @@ module Morloc.Namespace.State
   , StubState (..)
   , StubFile (..)
   , PoolToolchain (..)
+  , Standalone (..)
+  , Libc (..)
   , Script (..)
 
     -- * Language registry
@@ -336,9 +338,9 @@ data MorlocState = MorlocState
   , stateBuildParentDir :: Maybe Path
   -- ^ Parent directory for the @<key>-build@ folder (@--build-dir@).
   -- @Nothing@ = current working directory.
-  , stateStandalone :: Maybe Path
-  -- ^ Build one executable that holds the whole run (SOLO-1), written to this
-  -- absolute path, instead of a build directory and launchers.
+  , stateStandalone :: Maybe Standalone
+  -- ^ Build one executable that holds the whole run (SOLO-1), instead of a
+  -- build directory and launchers.
   , stateEffects :: Map.Map EffectLabel Bool
   -- ^ Declared effects: label -> isEscapable (True = escapable). The
   -- compiler hardcodes none; all entries come from `effect` /
@@ -1297,8 +1299,25 @@ data StubFile = StubFile
   }
   deriving (Show, Eq)
 
+data Standalone = Standalone
+  { standaloneOut :: Path
+  -- ^ the executable's absolute path
+  , standaloneLibc :: Libc
+  }
+  deriving (Show, Eq)
+
+data Libc
+  = -- | this system's, linked dynamically
+    SystemLibc
+  | -- | musl, linked into a static executable
+    MuslLibc
+  deriving (Show, Eq)
+
 data SysCommand
   = SysRun Code
+  | -- | A command run with the tools that build for musl
+    -- ("Morloc.ProgramBuilder.Musl").
+    SysRunMusl Code
   | -- | Delete every file matching a path whose last component may hold @*@
     -- wildcards (a language's @remove@ build hook, see SRC-7).
     SysRemoveMatching Path
@@ -1311,6 +1330,8 @@ data SysCommand
     -- program from outside the environment (see
     -- "Morloc.CodeGenerator.SystemConfig").
     SysRequireToolchain PoolToolchain
+  | -- | Refuse to go on without tools that build for musl (ALONE-14).
+    SysRequireMusl
   | -- | Run commands while holding the lock file at a path, which is made if
     -- it is missing. Other builds that name the same file wait.
     SysLocked Path [SysCommand]

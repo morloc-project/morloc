@@ -736,6 +736,7 @@ pub(crate) unsafe fn tune_allocator(heap: AllocatorTuning) {
 pub(crate) unsafe fn tune_allocator(_heap: AllocatorTuning) {}
 
 #[derive(Clone, Copy)]
+#[cfg_attr(not(target_env = "gnu"), allow(dead_code))]
 pub(crate) struct AllocatorTuning {
     pub mmap_threshold: Option<libc::c_int>,
     pub trim_threshold: libc::c_int,

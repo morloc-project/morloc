@@ -49,6 +49,7 @@ module Morloc.Env
   , testMoves
   , testEmitOnly
   , testStandalone
+  , testStandaloneMusl
   , testCppCheapCheck
   , testCppFormProbe
   , testSelect
@@ -102,11 +103,12 @@ exposePyDir = Var "MORLOC_EXPOSE_PY_DIR" KPath
 exposeRDir = Var "MORLOC_EXPOSE_R_DIR" KPath
 exposeLibDir = Var "MORLOC_EXPOSE_LIB_DIR" KPath
 
-testShadowElaborate, testMoves, testEmitOnly, testStandalone, testCppCheapCheck, testCppFormProbe, testSelect, testShard, testGoldenSnapshot, testWriteSchemaCorpus :: Var
+testShadowElaborate, testMoves, testEmitOnly, testStandalone, testStandaloneMusl, testCppCheapCheck, testCppFormProbe, testSelect, testShard, testGoldenSnapshot, testWriteSchemaCorpus :: Var
 testShadowElaborate = Var "MORLOC_TEST_SHADOW_ELABORATE" KBool
 testMoves = Var "MORLOC_TEST_MOVES" KBool
 testEmitOnly = Var "MORLOC_TEST_EMIT_ONLY" KBool
 testStandalone = Var "MORLOC_TEST_STANDALONE" KPath
+testStandaloneMusl = Var "MORLOC_TEST_STANDALONE_MUSL" KBool
 testCppCheapCheck = Var "MORLOC_TEST_CPP_CHEAP_CHECK" KBool
 testCppFormProbe = Var "MORLOC_TEST_CPP_FORM_PROBE" KBool
 testSelect = Var "MORLOC_TEST_SELECT" KEnum
@@ -119,7 +121,7 @@ allVars =
   [ home, state, runtimeDir, langParams, binLink, binLinkDir, workspace
   , managedEnv, immutable, buildHook, bin, strictConda, initIncremental, initVerbose, envContract, progName, poolHash
   , moduleName, moduleLibrary, moduleVersion, moduleDir, planeDir, exposeCppDir, exposePyDir, exposeRDir, exposeLibDir
-  , testShadowElaborate, testMoves, testEmitOnly, testStandalone, testCppCheapCheck, testCppFormProbe, testSelect, testShard, testGoldenSnapshot
+  , testShadowElaborate, testMoves, testEmitOnly, testStandalone, testStandaloneMusl, testCppCheapCheck, testCppFormProbe, testSelect, testShard, testGoldenSnapshot
   , testWriteSchemaCorpus
   ]
 

@@ -12,7 +12,7 @@ path = "src/lib.rs"
 [features]
 # Linked into one executable with the runtime crate (SOLO-9), so the shared
 # libmorloc is not linked.
-standalone = []
+standalone = ["dep:mimalloc"]
 
 [[bin]]
 name = "morloc-nexus"
@@ -41,3 +41,5 @@ strsim = "0.11"
 # blocks). Same version already resolved in the workspace lockfile, so no new
 # transitive version.
 base64 = "0.22"
+# SOLO-8
+mimalloc = { version = "0.1.52", optional = true, default-features = false }

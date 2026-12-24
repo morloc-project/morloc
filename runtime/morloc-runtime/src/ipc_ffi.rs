@@ -116,7 +116,7 @@ fn os_reason(errno: i32) -> String {
 pub(crate) unsafe fn send_parts(fd: i32, parts: &mut [libc::iovec]) -> Result<(), SendFail> {
     let stall_dur = send_stall_limit();
     let stall = libc::timespec {
-        tv_sec: stall_dur.as_secs() as libc::time_t,
+        tv_sec: stall_dur.as_secs() as _,
         tv_nsec: stall_dur.subsec_nanos() as libc::c_long,
     };
     // Wall-clock deadline for a zero-progress stall, started when a send

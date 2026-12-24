@@ -33,6 +33,7 @@ import System.FilePath ((</>))
 import Morloc.Build.Params (LangParams, parseLangParamList)
 import Morloc.CodeGenerator.Pools.CAbi.Members.Rust (CrateKind (..), RustProfile (..), makeCargoDocs, resolveRustProfile)
 import Morloc.Data.Doc (render)
+import Morloc.ProgramBuilder.Musl (CCompiler (..), MuslTools (..), chooseCompiler, muslEnvironment, stdInstallCommand, underMusl)
 import Morloc.ProgramBuilder.Standalone (checkOneRuntime)
 
 rustParams :: [(Text, Text)] -> LangParams
@@ -108,6 +109,22 @@ standaloneCrateTests =
         case checkOneRuntime (lock [("morloc-runtime-types", "1"), ("morloc-runtime-types", "2")]) of
           Left msg -> assertHas "morloc-runtime-types" msg
           Right () -> assertFailure "accepted two copies"
+    , testCase "the C compiler named for the target wins, then a musl gcc, then zig" $ do
+        let has names = \n -> return (if n `elem` names then Just ("/b/" <> n) else Nothing)
+        chooseCompiler (Just "mycc") (has ["musl-gcc"]) >>= (@?= Just (Direct "mycc"))
+        chooseCompiler Nothing (has ["zig", "musl-gcc"]) >>= (@?= Just (Direct "/b/musl-gcc"))
+        chooseCompiler (Just "") (has ["zig"]) >>= (@?= Just (Zig "/b/zig"))
+        chooseCompiler Nothing (has ["gcc", "cc"]) >>= (@?= Nothing)
+    , testCase "a Rust that rustup manages is told to use rustup" $ do
+        stdInstallCommand "/u/.rustup/toolchains/stable-x86_64" "1.90.0" @?= "rustup target add x86_64-unknown-linux-musl"
+        assertHas "rust-std-1.90.0-x86_64-unknown-linux-musl.tar.xz | tar -xJ -C '/a b'" (T.pack (stdInstallCommand "/a b" "1.90.0"))
+    , testCase "flags for the machine's own C library do not reach the target" $ do
+        let tools = MuslTools "/it's/cc" Nothing
+        assertBool "CFLAGS stays" ("CFLAGS" `elem` snd (muslEnvironment tools))
+        let cmd = underMusl tools "X=1 cargo build"
+        assertHas "env -u CFLAGS " cmd
+        assertHas "CC_x86_64_unknown_linux_musl='/it'\\''s/cc'" cmd
+        assertHas " X=1 cargo build" cmd
     ]
   where
     docs k =

@@ -120,6 +120,7 @@ import qualified Morloc.Monad as MM
 import qualified Morloc.System as MS
 import qualified Morloc.CodeGenerator.Platform as P
 import qualified Morloc.CodeGenerator.SystemConfig as SC
+import qualified Morloc.ProgramBuilder.Musl as Musl
 import Morloc.RustBinding (rustBindingDir)
 import qualified Morloc.Version as MV
 import Morloc.Quasi
@@ -3606,6 +3607,7 @@ makeTheMaker kind crateName locks = do
         "building a Rust pool requires `cargo` on PATH (install Rust: https://rustup.rs)"
   home <- MM.asks configHome
   state <- MM.asks configState
+  musl <- MM.gets (maybe False ((== MuslLibc) . standaloneLibc) . stateStandalone)
   let poolSubdir = ML.poolDirKey rustLang
       outRel = pretty $ "pools" </> poolSubdir </> ML.makeExecutablePoolName rustLang
       manifestPath = pretty $ "pools" </> poolSubdir </> "Cargo.toml"
@@ -3615,8 +3617,9 @@ makeTheMaker kind crateName locks = do
       -- A standalone crate has its own: it compiles the same crates with
       -- other features, and its binary has the pool's name.
       targetDir = state </> "cache" </> (if kind == PoolCrate then "rust-build" else "rust-standalone")
+      release = targetDir </> (if musl then Musl.muslTarget </> "release" else "release")
       targetD = pretty targetDir
-      binPath = pretty $ targetDir </> "release" </> T.unpack crateName
+      binPath = pretty $ release </> T.unpack crateName
       homeD = pretty home
       -- Paths are single-quoted: they are interpolated into a shell string and
       -- $MORLOC_HOME (hence targetDir/binPath) may contain spaces.
@@ -3626,9 +3629,10 @@ makeTheMaker kind crateName locks = do
       -- offline: a crate's features can need a dependency the lock has no
       -- table for, which only an online resolution can add. A user without
       -- a network sets CARGO_NET_OFFLINE.
+      forMusl = if musl then " --target " <> pretty Musl.muslTarget else "" :: MDoc
       buildCmd =
-        SysRun . Code . render $
-          [idoc|MORLOC_HOME='#{homeD}' RUSTC_BOOTSTRAP=1 cargo build --release --manifest-path '#{manifestPath}' --target-dir '#{targetD}'|]
+        (if musl then SysRunMusl else SysRun) . Code . render $
+          [idoc|MORLOC_HOME='#{homeD}' RUSTC_BOOTSTRAP=1 cargo build --release --manifest-path '#{manifestPath}' --target-dir '#{targetD}'#{forMusl}|]
       copyCmd =
         SysRun . Code . render $
           if SI.os == "darwin"
@@ -3640,7 +3644,6 @@ makeTheMaker kind crateName locks = do
       -- An executable of its own holds the whole runtime, over 100 MB with its
       -- line tables, so its crate's outputs leave the shared directory. The
       -- lock keeps another build of the same crate from finding them half gone.
-      release = targetDir </> "release"
       crate = T.unpack crateName
       outputs = hsep
         [ squotes (pretty (release </> dir)) <> "/" <> pretty (crate <> suffix)
@@ -3650,6 +3653,7 @@ makeTheMaker kind crateName locks = do
   return $ case kind of
     PoolCrate -> [SysRequireToolchain RustPoolToolchain, buildCmd, mergeCmd, copyCmd]
     _ -> [SysRequireToolchain RustPoolToolchain, SysLocked (targetDir </> ".morloc.lock") [buildCmd, mergeCmd, takeCmd]]
+      <> [SysRequireMusl | musl]
 
 -- | The lowering configuration. The core fields are real; the fields for
 -- closures/partial application, remote calls, caching, and pattern evaluation

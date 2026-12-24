@@ -1,7 +1,11 @@
 fn main() {
     let target = std::env::var("TARGET").unwrap_or_default();
-    println!("cargo:rustc-link-lib=pthread");
-    if target.contains("linux") {
+    // musl's libc holds both.
+    let musl = target.contains("musl");
+    if !musl {
+        println!("cargo:rustc-link-lib=pthread");
+    }
+    if target.contains("linux") && !musl {
         println!("cargo:rustc-link-lib=rt");
     }
     if target.contains("apple") || target.contains("darwin") {

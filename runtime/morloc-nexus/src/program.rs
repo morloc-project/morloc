@@ -2,6 +2,11 @@
 
 use std::sync::OnceLock;
 
+// SOLO-8
+#[cfg(feature = "standalone")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 /// Prepares the program's Rust code and returns its `PoolConfig`.
 pub type StartPool = extern "C" fn() -> *const std::ffi::c_void;
 

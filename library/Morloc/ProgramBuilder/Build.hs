@@ -63,6 +63,7 @@ import Morloc.ProgramBuilder.Install (matchGlob)
 import Morloc.LangSupport (embeddedLangSupport, renderLangSupport)
 import Morloc.ProgramBuilder.Paths (buildDirName, buildMarker)
 import Morloc.ProgramBuilder.Standalone (publishStandalone, standaloneScripts)
+import qualified Morloc.ProgramBuilder.Musl as Musl
 import qualified Morloc.System as MS
 import qualified System.Directory as SD
 import System.Environment (getEnvironment, getExecutablePath)
@@ -312,7 +313,7 @@ buildProgram (manifest, wrappers, poolScripts) = do
       plan <- buildAll emitOnly projectRoot staging source (manifest : pools)
       liftIO $ SD.setCurrentDirectory origDir
       case standalone of
-        Just out -> publishStandalone dst out >> discardStagingDir
+        Just s -> publishStandalone dst (standaloneOut s) >> discardStagingDir
         Nothing -> do
           when isInstall $ mirrorInstall projectRoot staging
           publish plan staging swapTarget
@@ -343,6 +344,7 @@ buildProgram (manifest, wrappers, poolScripts) = do
       requireInstalledRuntime (Set.toList (Set.fromList (map scriptLang ss)))
       checkToolBins
       mapM_ requireStrictToolchain (Set.toList (Set.fromList [k | s <- ss, SysRequireToolchain k <- scriptMake s]))
+      when (or [True | s <- ss, SysRequireMusl <- scriptMake s]) requireMusl
       mapM_ runMakes ss
       verifyBuild plan
       return plan
@@ -587,6 +589,7 @@ runMakes :: Script -> MorlocMonad ()
 runMakes s = mapM_ runSysCommand [c | c <- scriptMake s, not (isToolchainCheck c)]
   where
     isToolchainCheck (SysRequireToolchain _) = True
+    isToolchainCheck SysRequireMusl = True
     isToolchainCheck _ = False
 
 -- | Turn a directory-tree write failure into an actionable message.
@@ -637,11 +640,24 @@ requireStrictToolchain :: PoolToolchain -> MorlocMonad ()
 requireStrictToolchain kind =
   liftIO (strictToolchainError kind) >>= maybe (return ()) (MM.throwFailed . pretty)
 
+muslTools :: MorlocMonad Musl.MuslTools
+muslTools = do
+  state <- MM.asks configState
+  liftIO (Musl.findMuslTools (state </> "cache" </> "musl-tools")) >>= either (MM.throwFailed . pretty) return
+
+-- | ALONE-14
+requireMusl :: MorlocMonad ()
+requireMusl = muslTools >>= liftIO . Musl.probeMuslTools >>= maybe (return ()) (MM.throwFailed . pretty)
+
 runSysCommand :: SysCommand -> MorlocMonad ()
 runSysCommand (SysRun (Code cmd)) = MM.runCommand "runSysCommand" cmd
 runSysCommand (SysRemoveMatching pattern) = removeMatching pattern
 runSysCommand (SysMergeCargoLock base envLock pool) = liftIO $ CL.mergeLockFiles base envLock pool
 runSysCommand (SysRequireToolchain kind) = requireStrictToolchain kind
+runSysCommand SysRequireMusl = requireMusl
+runSysCommand (SysRunMusl (Code cmd)) = do
+  tools <- muslTools
+  MM.runCommand "runSysCommand" (Musl.underMusl tools cmd)
 runSysCommand (SysLocked file cmds) = do
   h <- liftIO $ do
     SD.createDirectoryIfMissing True (takeDirectory file)

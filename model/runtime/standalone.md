@@ -124,14 +124,17 @@ exits removes nothing.
 Checked by: what_ends_a_pool_ends_a_standalone_run_through_its_exit, standalone:segfault, standalone:overflow, standalone:exit-zero, standalone:exit-three, standalone:out-of-memory, standalone:forked-exit, standalone:interrupted, standalone:crashed-output, standalone:failed-output
 
 ### SOLO-7 The backtrace of a crash starts from the registers of the fault
-Status: draft
+Status: implemented
 
 The C library has no backtrace function, and an unwind started in the handler
 stops at the signal frame. The handler starts the unwinder from the registers
-the kernel saved, and allocates nothing.
+the kernel saved, and allocates nothing. Each frame is written as an offset
+into the executable, which `addr2line -e` turns into a source line.
+
+Checked by: standalone:trace
 
 ### SOLO-8 Memory is freed by the allocator that made it
-Status: draft
+Status: implemented
 
 Rust values come from the executable's own allocator (mimalloc), and memory
 from C's `malloc` from the C library's. They are different, so a pointer made
@@ -142,6 +145,8 @@ Why: the C library's allocator holds one lock. Measured 2026-12-23, a parallel
 map making small allocations took 2265 ms with it, 160 ms with mimalloc and
 140 ms in the ordinary build.
 
+Checked by: standalone:shared-memory, standalone:forked-work, standalone:outputs
+
 ### SOLO-9 The process holds one copy of the runtime
 Status: draft
 
@@ -150,7 +155,7 @@ so every process-wide value of STATE exists once. Linking a second copy of the
 runtime, or the shared libmorloc, fails the build.
 
 ### SOLO-10 The line tables ship with the executable
-Status: draft
+Status: implemented
 
 PANIC-9 needs them to tell whose a panic is, and PANIC-12 keeps them wherever
 a Rust pool runs. The executable holds them in itself, compressed.
@@ -160,12 +165,16 @@ raised in the standard library for user code was the call's failure with the
 tables, compressed or not, and ended the run with status 70, past `@try`,
 without them. The file is 129 MB with them, 52 MB compressed, 25 MB without.
 
+Checked by: golden:rust-panic-sites
+
 ### SOLO-11 A spawned call runs on a thread
-Status: draft
+Status: implemented
 
 `@spawn` starts its call on a thread of its own as SOLO-1's calls run, in
 place of sending it to a pool's socket. The run waits for it, or is ended by
 its failure, as a run of several processes is.
+
+Checked by: golden:multi-output-stream
 
 ### SOLO-12 A command that runs Rust code needs /proc
 Status: implemented

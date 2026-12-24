@@ -47,8 +47,11 @@ pub(crate) unsafe fn morloc_install_crash_handler(lang: *const c_char, current_f
     // The first call of backtrace() loads the unwinder and may allocate;
     // done now, while the process is healthy, so the handler's call does
     // not take the malloc lock a corrupted heap may hold.
-    let mut warm = [std::ptr::null_mut::<c_void>(); 4];
-    libc::backtrace(warm.as_mut_ptr(), warm.len() as c_int);
+    #[cfg(not(target_env = "musl"))]
+    {
+        let mut warm = [std::ptr::null_mut::<c_void>(); 4];
+        libc::backtrace(warm.as_mut_ptr(), warm.len() as c_int);
+    }
 
     // SA_ONSTACK: runs on the thread's alternate stack, so a stack
     // overflow is still reported. SA_RESETHAND: the disposition is back
@@ -129,6 +132,14 @@ impl Line {
     fn str(&mut self, s: &str) {
         self.bytes(s.as_bytes());
     }
+    #[cfg(target_env = "musl")]
+    fn hex(&mut self, n: usize) {
+        self.str("0x");
+        let digits = (usize::BITS - n.leading_zeros()).div_ceil(4).max(1);
+        for d in (0..digits).rev() {
+            self.bytes(&[b"0123456789abcdef"[(n >> (4 * d)) & 15]]);
+        }
+    }
     fn num(&mut self, mut v: u64) {
         let mut digits = [0u8; 20];
         let mut i = digits.len();
@@ -148,7 +159,7 @@ impl Line {
     }
 }
 
-extern "C" fn fatal(sig: c_int, _info: *mut libc::siginfo_t, _ctx: *mut c_void) {
+extern "C" fn fatal(sig: c_int, _info: *mut libc::siginfo_t, #[cfg_attr(not(target_env = "musl"), allow(unused))] context: *mut c_void) {
     // PANIC-1
     morloc_runtime_types::panic::signal_frame(|| {
         PENDING.store(sig as usize, Ordering::Relaxed);
@@ -205,9 +216,17 @@ extern "C" fn fatal(sig: c_int, _info: *mut libc::siginfo_t, _ctx: *mut c_void) 
         }
         line.flush();
 
-        let mut frames = [std::ptr::null_mut::<c_void>(); 64];
-        let n = unsafe { libc::backtrace(frames.as_mut_ptr(), frames.len() as c_int) };
-        unsafe { libc::backtrace_symbols_fd(frames.as_ptr(), n, 2) };
+        #[cfg(not(target_env = "musl"))]
+        {
+            let mut frames = [std::ptr::null_mut::<c_void>(); 64];
+            let n = unsafe { libc::backtrace(frames.as_mut_ptr(), frames.len() as c_int) };
+            unsafe { libc::backtrace_symbols_fd(frames.as_ptr(), n, 2) };
+        }
+        #[cfg(target_env = "musl")]
+        // SAFETY: SOLO-7: the context is the kernel's, of this signal.
+        unsafe {
+            fault_trace::write(context as *const libc::ucontext_t, &mut line)
+        };
 
         // SOLO-6
         clean_up_once();
@@ -225,6 +244,62 @@ extern "C" fn fatal(sig: c_int, _info: *mut libc::siginfo_t, _ctx: *mut c_void) 
         // if nothing had happened.
         unsafe { libc::raise(sig) };
     })
+}
+
+// SOLO-7
+#[cfg(target_env = "musl")]
+mod fault_trace {
+    use super::Line;
+
+    /// More than the state of any LLVM unwind cursor.
+    const CURSOR_WORDS: usize = 256;
+    const MOST_FRAMES: usize = 64;
+    const UNW_REG_IP: i32 = -1;
+    /// Where the unwinder's register block, which begins rax, rbx, rcx, rdx,
+    /// rdi, rsi, rbp, rsp, r8 to r15, rip, finds each in the kernel's.
+    #[cfg(target_arch = "x86_64")]
+    const FROM_KERNEL: [i32; 17] = [
+        libc::REG_RAX, libc::REG_RBX, libc::REG_RCX, libc::REG_RDX, libc::REG_RDI, libc::REG_RSI,
+        libc::REG_RBP, libc::REG_RSP, libc::REG_R8, libc::REG_R9, libc::REG_R10, libc::REG_R11,
+        libc::REG_R12, libc::REG_R13, libc::REG_R14, libc::REG_R15, libc::REG_RIP,
+    ];
+
+    extern "C" {
+        static __ehdr_start: u8;
+        fn unw_init_local(cursor: *mut u64, registers: *mut u64) -> i32;
+        fn unw_step(cursor: *mut u64) -> i32;
+        fn unw_get_reg(cursor: *mut u64, register: i32, value: *mut usize) -> i32;
+    }
+
+    /// One line per frame, each the offset in the executable that
+    /// `addr2line -e` takes.
+    pub(super) unsafe fn write(context: *const libc::ucontext_t, line: &mut Line) {
+        if context.is_null() {
+            return;
+        }
+        let start = std::ptr::addr_of!(__ehdr_start) as usize;
+        let mut registers = [0u64; CURSOR_WORDS];
+        for (to, from) in registers.iter_mut().zip(FROM_KERNEL) {
+            *to = (*context).uc_mcontext.gregs[from as usize] as u64;
+        }
+        let mut cursor = [0u64; CURSOR_WORDS];
+        if unw_init_local(cursor.as_mut_ptr(), registers.as_mut_ptr()) != 0 {
+            return;
+        }
+        for _ in 0..MOST_FRAMES {
+            let mut ip = 0usize;
+            if unw_get_reg(cursor.as_mut_ptr(), UNW_REG_IP, &mut ip) != 0 || ip == 0 {
+                return;
+            }
+            line.str("  at +");
+            line.hex(ip.wrapping_sub(start));
+            line.str("\n");
+            line.flush();
+            if unw_step(cursor.as_mut_ptr()) <= 0 {
+                return;
+            }
+        }
+    }
 }
 
 mod c_abi {

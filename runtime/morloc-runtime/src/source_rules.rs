@@ -1690,7 +1690,9 @@ impl<'ast> Visit<'ast> for CAbiRule {
         syn::visit::visit_impl_item_fn(self, f);
     }
     fn visit_foreign_item_fn(&mut self, f: &'ast syn::ForeignItemFn) {
-        if !self.in_test {
+        // SOLO-7: the unwinder is C, and libc declares no part of it.
+        let unwinder = ["unw_init_local", "unw_step", "unw_get_reg"].iter().any(|n| f.sig.ident == n);
+        if !self.in_test && !unwinder {
             self.found.push(format!("{} is declared foreign, so a call to it crosses a C boundary", f.sig.ident));
         }
     }

@@ -7,7 +7,10 @@
 #   goldens  every golden that names no other language, its program replaced
 #            by the standalone executable, compared with its expected output
 #
-#   run-tests.sh [-j N] [cases|goldens|GOLDEN_PATH]...     default: both
+#   run-tests.sh [-j N] [--static] [cases|goldens|GOLDEN_PATH]...     default: both
+#
+# --static builds for musl, as `morloc compile` does; it needs the tools
+# that command asks for.
 
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -17,6 +20,7 @@ what=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
         -j) JOBS="$2"; shift 2 ;;
+        --static) export MORLOC_TEST_STANDALONE_MUSL=1; shift ;;
         *) what+=("$1"); shift ;;
     esac
 done
@@ -77,6 +81,14 @@ run_cases() {
     check forked-exit 0 '^5$' "$p" forkedExit 5
     check forked-work 0 '^0$' "$p" forksAndGrows 1000000
     check segfault 139 'fatal signal 11 \(SIGSEGV\) while executing segfault' "$p" segfault 8
+    if [[ -n "${MORLOC_TEST_STANDALONE_MUSL:-}" ]]; then
+        # SOLO-7: the fault's own frame and its callers.
+        check trace 139 '^  at \+0x' "$p" segfault 8
+        local at
+        at="$(TMPDIR="$WORK" "$p" segfault 8 2>&1 | grep -oE '^  at \+0x[0-9a-f]+' | cut -d+ -f2)"
+        [[ "$(xargs addr2line -fie "$p" <<< "$at")" == *user.rs:*pool_ffi.rs:* ]] && ok || bad "trace: does not lead from the user's code to the runtime"
+        LC_ALL=C grep -q 'ld-linux' <(head -c 4096 "$p") && bad "static: it names a loader" || ok
+    fi
     check overflow 139 'fatal signal 11 \(SIGSEGV\) while executing overflow' "$p" overflow 0
     check shared-memory 0 '^3000000 2999999$' bash -c '"$0" sizes 3000000 | tr -d "[]\n" | tr , "\n" |
         awk "{n++; last = \$1} END {print n, last}"' "$p"
