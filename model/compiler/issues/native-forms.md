@@ -59,3 +59,13 @@ its text). To be resolved together in the macro-expansion refactor.
   copy of projects/mosm, `module v1 (cstatsCommand)` importing
   `.lib.stat (cstatsCommand)` fails; exporting `convertCommand` too, which
   calls `readFasta`, makes it build.
+
+- **A field a user's Rust struct holds behind a pointer cannot be taken
+  out of it.** [reproduced, 2026-12-24] GEN-1, OWN-5. With `record Held
+  where shared :: [Real]` mapped to `pub struct Held { pub shared:
+  Arc<Vec<f64>> }`, `first h = sumRef (.shared h)` takes the field at the
+  last use of `h` into a let typed `Vec<f64>`, and rustc stops with E0308,
+  "expected `Vec<f64>`, found `Arc<Vec<f64>>`". The same with a `Box`. A read
+  that lends the field works (spec-rust-5-1). Either the take converts to the
+  morloc type, as RUST-4 does for enum arms, or records say which field types
+  they accept.

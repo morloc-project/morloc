@@ -372,8 +372,8 @@ MORLOC_TEST_MOVES=off builds without this form.
 
 ### OWN-12 A segment's root borrows what it is given
 Intent: proposed
-Tests: spec-own-12-1
-Code: conforms 2026-12-10
+Tests: spec-own-12-1, spec-own-12-2
+Code: conforms 2026-12-24
 
 The root of a segment, the manifold its dispatcher calls, holds each native
 parameter as the dispatcher lends it, as a first form holds a parameter it
@@ -381,6 +381,16 @@ takes by reference (OWN-7): the dispatcher owns the value and releases it
 after the root returns, so no read in the root moves it, and a sink that
 keeps it copies it. A value the root deserializes itself is its own, and
 OWN-2 moves it as any local.
+
+In Rust, the root does not decode an argument whose every read passes it to
+a sourced function, where it is a `Str` or a list of fixed-width numbers or
+of an alphabet, declared as a list. It holds the block, or reads the packet
+its caller holds, until the argument's last use. A `&str` or `&[A]` parameter
+reads the elements where they lie; a parameter of another form (RUST-5) gets a
+decoded value, made when it is first needed. The argument is checked when
+the root starts, as a decoded one is. One whose elements cannot be read in
+place, because they are misaligned or are not in the form Rust holds them in,
+is decoded then. A forked child forgets the block (FORK-1).
 
 ## Copies these items leave
 

@@ -1028,6 +1028,9 @@ printEnumImpls name arms = vsep [toImpl, "", fromImpl]
             , "unsafe fn read_array(elem: &::rustmorloc::Schema, src: *const u8, n: usize) -> Option<Vec<Self>> {"
             , indent 4 ("::rustmorloc::byte_enum_read_array(elem, src, n," <+> tagTable <> ")")
             , "}"
+            , "unsafe fn viewable(elem: &::rustmorloc::Schema, src: *const u8, n: usize) -> bool {"
+            , indent 4 ("::rustmorloc::byte_enum_viewable::<Self>(elem, src, n," <+> tagTable <> ")")
+            , "}"
             , "unsafe fn read(_schema: &::rustmorloc::Schema, data: *const u8, _space: ::rustmorloc::MorlocSpace) -> Self {"
             , indent 4 $ vsep
                 [ "match *data {"

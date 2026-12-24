@@ -1555,6 +1555,15 @@ pub trait FromVoidstar: Sized {
         let _ = (elem, src, n);
         None
     }
+    /// Whether the `n` elements at `src` are values of `Self` where they lie,
+    /// so that a slice of them is a `&[Self]`.
+    ///
+    /// # Safety
+    /// `src` must point at `n * elem.width` readable bytes, at any alignment.
+    unsafe fn viewable(elem: &Schema, src: *const u8, n: usize) -> bool {
+        let _ = (elem, src, n);
+        false
+    }
     /// A list type, built from pieces by `seq_with_capacity` and
     /// `read_append`.
     const SEQ: bool = false;
@@ -2421,8 +2430,16 @@ pub unsafe fn byte_enum_write_array<T: Copy>(xs: &[T], elem: &Schema, dst: *mut 
 /// # Safety
 /// As for `FromVoidstar::read_array`.
 pub unsafe fn byte_enum_read_array<T: Copy>(elem: &Schema, src: *const u8, n: usize, tags: &[(u8, u8)]) -> Option<Vec<T>> {
+    byte_enum_viewable::<T>(elem, src, n, tags).then(|| copy_array_in::<T>(src, n))
+}
+
+/// `FromVoidstar::viewable` for a fieldless enum.
+///
+/// # Safety
+/// As for `FromVoidstar::viewable`.
+pub unsafe fn byte_enum_viewable<T: Copy>(elem: &Schema, src: *const u8, n: usize, tags: &[(u8, u8)]) -> bool {
     if !byte_enum_crosses_as_bytes::<T>(elem, tags) {
-        return None;
+        return false;
     }
     let mut ok = [0u8; 256];
     for &(t, _) in tags {
@@ -2439,10 +2456,7 @@ pub unsafe fn byte_enum_read_array<T: Copy>(elem: &Schema, src: *const u8, n: us
     for &b in chunks.remainder() {
         acc[0] &= ok[usize::from(b)];
     }
-    if acc.iter().any(|&a| a == 0) {
-        return None;
-    }
-    Some(copy_array_in::<T>(src, n))
+    acc.iter().all(|&a| a != 0)
 }
 
 #[inline]
@@ -2530,6 +2544,9 @@ macro_rules! int_impl {
             #[inline]
             unsafe fn read_array(elem: &Schema, src: *const u8, n: usize) -> Option<Vec<Self>> {
                 is_own_kind::<$t>(elem, SerialType::$kind).then(|| copy_array_in(src, n))
+            }
+            unsafe fn viewable(elem: &Schema, src: *const u8, _n: usize) -> bool {
+                is_own_kind::<$t>(elem, SerialType::$kind) && (src as *const $t).is_aligned()
             }
         }
     };
@@ -2647,6 +2664,9 @@ macro_rules! float_impl {
             #[inline]
             unsafe fn read_array(elem: &Schema, src: *const u8, n: usize) -> Option<Vec<Self>> {
                 is_own_kind::<$t>(elem, SerialType::$kind).then(|| copy_array_in(src, n))
+            }
+            unsafe fn viewable(elem: &Schema, src: *const u8, _n: usize) -> bool {
+                is_own_kind::<$t>(elem, SerialType::$kind) && (src as *const $t).is_aligned()
             }
         }
     };
@@ -3715,6 +3735,26 @@ unsafe fn read_packet<T: FromVoidstar>(packet: *const u8, schema: &CSchema) -> T
         morloc_infra_abort("Arrow packet received for a non-table type");
     }
 
+    let body = open_body(packet, schema_c, schema);
+    // PANIC-14
+    let _built = body.built.then(RuntimeValueRead::enter);
+    <T as FromVoidstar>::read(schema, body.data, body.space)
+}
+
+/// Where the value of a packet lies, and the block that holds it when it is
+/// not in the packet itself.
+struct Body {
+    data: *const u8,
+    space: MorlocSpace,
+    held: Option<ShmGuard>,
+    /// The value was built by another pool, not read from input.
+    built: bool,
+}
+
+/// The body of a data packet of any type but a table.
+unsafe fn open_body(packet: *const u8, schema_c: &CSchema, schema: &Schema) -> Body {
+    let source = *packet.add(PKT_SOURCE_OFF);
+    let format = *packet.add(PKT_FORMAT_OFF);
     let compression = *packet.add(PKT_COMPRESSION_OFF);
     let encryption = *packet.add(PKT_ENCRYPTION_OFF);
     // A payload that is compressed or encrypted cannot be walked where it
@@ -3733,7 +3773,7 @@ unsafe fn read_packet<T: FromVoidstar>(packet: *const u8, schema: &CSchema) -> T
         if length < schema.width {
             morloc_throw(format!("a {length}-byte inline payload cannot hold its {}-byte value", schema.width));
         }
-        return <T as FromVoidstar>::read(schema, payload, MorlocSpace::payload(payload, length));
+        return Body { data: payload, space: MorlocSpace::payload(payload, length), held: None, built: false };
     }
 
     // SHM path (RPTR, or an inline or file packet): resolve via the C ABI, base = null.
@@ -3760,13 +3800,183 @@ unsafe fn read_packet<T: FromVoidstar>(packet: *const u8, schema: &CSchema) -> T
         }
     }
     // The reference taken above, or the block this pool materialized for a
-    // payload that did not arrive by reference, is dropped once the value is
-    // read out: every read copies (a table, read in place, is handled above).
-    // The guard also drops it when the read throws.
-    let _held = ShmGuard::new(voidstar as *mut c_void);
-    // PANIC-14
-    let _built = (source == PKT_SOURCE_RPTR).then(RuntimeValueRead::enter);
-    <T as FromVoidstar>::read(schema, voidstar, MorlocSpace::SHM)
+    // payload that did not arrive by reference, is dropped with the body.
+    Body {
+        data: voidstar,
+        space: MorlocSpace::SHM,
+        held: Some(ShmGuard::new(voidstar as *mut c_void)),
+        built: source == PKT_SOURCE_RPTR,
+    }
+}
+
+/// A type whose value a `Wire` may lend without decoding it.
+pub trait View: FromVoidstar {
+    type Elem;
+    /// The elements of the value at `data`, where they lie, or None when they
+    /// cannot be used there. A value that `read` refuses gives None.
+    ///
+    /// # Safety
+    /// As for `FromVoidstar::read`.
+    unsafe fn view(schema: &Schema, data: *const u8, space: MorlocSpace) -> Option<(*const Self::Elem, usize)>;
+    /// # Safety
+    /// `data` and `n` are what `view` gave, and its body is still held.
+    unsafe fn copied(data: *const Self::Elem, n: usize) -> Self;
+}
+
+impl View for String {
+    type Elem = u8;
+    unsafe fn view(_schema: &Schema, data: *const u8, space: MorlocSpace) -> Option<(*const u8, usize)> {
+        let a = core::ptr::read_unaligned(data as *const Array);
+        if a.size == 0 {
+            return Some((core::ptr::NonNull::dangling().as_ptr(), 0));
+        }
+        let p = resolve(a.data, a.size, space);
+        core::str::from_utf8(core::slice::from_raw_parts(p, a.size)).ok().map(|_| (p, a.size))
+    }
+    unsafe fn copied(data: *const u8, n: usize) -> Self {
+        // SAFETY: `view` checked the bytes.
+        String::from_utf8_unchecked(copy_array_in(data, n))
+    }
+}
+
+impl<A: FromVoidstar> View for Vec<A> {
+    type Elem = A;
+    unsafe fn view(schema: &Schema, data: *const u8, space: MorlocSpace) -> Option<(*const A, usize)> {
+        let a = core::ptr::read_unaligned(data as *const Array);
+        if a.size == 0 {
+            return Some((core::ptr::NonNull::dangling().as_ptr(), 0));
+        }
+        let elem = resolve_recur(&schema.parameters[0]);
+        let start = resolve_array(a.data, a.size, elem.width, space);
+        A::viewable(elem, start, a.size).then_some((start as *const A, a.size))
+    }
+    unsafe fn copied(data: *const A, n: usize) -> Self {
+        copy_array_in(data as *const u8, n)
+    }
+}
+
+/// OWN-12: an argument that only sourced functions take, held where it
+/// arrived until one of them needs a value of its own.
+pub struct Wire<T: View> {
+    view: Option<(*const T::Elem, usize)>,
+    /// Set from the start when there is no view.
+    value: std::sync::OnceLock<T>,
+    held: Option<ShmGuard>,
+    forks: u64,
+}
+
+// SAFETY: the view is of an immutable value that the handle keeps in place.
+unsafe impl<T: View + Send> Send for Wire<T> where T::Elem: Sync {}
+unsafe impl<T: View + Sync + Send> Sync for Wire<T> where T::Elem: Sync {}
+
+impl<T: View> Wire<T> {
+    fn elems(&self) -> Option<&[T::Elem]> {
+        // SAFETY: `view` gave these, and `held` or the packet keeps them.
+        self.view.map(|(p, n)| unsafe { core::slice::from_raw_parts(p, n) })
+    }
+    fn value(&self) -> &T {
+        self.value.get_or_init(|| self.copy())
+    }
+    fn copy(&self) -> T {
+        match self.view {
+            // SAFETY: as for `elems`.
+            Some((p, n)) => unsafe { T::copied(p, n) },
+            None => morloc_infra_abort("OWN-12: an argument has neither a view nor a value"),
+        }
+    }
+    fn owned(mut self) -> T {
+        self.value.take().unwrap_or_else(|| self.copy())
+    }
+}
+
+impl<T: View> Drop for Wire<T> {
+    fn drop(&mut self) {
+        // FORK-1
+        if self.forks != FORK_COUNT.load(std::sync::atomic::Ordering::Relaxed) {
+            if let Some(g) = self.held.take() {
+                g.commit();
+            }
+        }
+    }
+}
+
+/// OWN-12: `get_value` for an argument that only sourced functions take.
+///
+/// # Safety
+/// As for `get_value`; the packet outlives the handle.
+pub unsafe fn wire_value<T: View>(packet: *const u8, schema_c: &CSchema) -> Wire<T> {
+    crossing(|| {
+        let schema: &Schema = CSchema::tree(schema_c);
+        let _recur = RecurScope::enter(schema);
+        let body = open_body(packet, schema_c, schema);
+        // PANIC-14
+        let _built = body.built.then(RuntimeValueRead::enter);
+        let forks = FORK_COUNT.load(std::sync::atomic::Ordering::Relaxed);
+        match T::view(schema, body.data, body.space) {
+            Some(view) => Wire { view: Some(view), value: std::sync::OnceLock::new(), held: body.held, forks },
+            None => Wire { view: None, value: T::read(schema, body.data, body.space).into(), held: None, forks },
+        }
+    })
+}
+
+impl<'a> FromArg<Lend<'a, Wire<String>>> for &'a str {
+    #[inline]
+    fn from_arg(s: Lend<'a, Wire<String>>) -> Self {
+        match s.0.elems() {
+            // SAFETY: `view` checked the bytes.
+            Some(b) => unsafe { core::str::from_utf8_unchecked(b) },
+            None => s.0.value(),
+        }
+    }
+}
+impl<'a> FromArg<Lend<'a, Wire<String>>> for &'a String {
+    fn from_arg(s: Lend<'a, Wire<String>>) -> Self {
+        s.0.value()
+    }
+}
+impl<'a> FromArg<Lend<'a, Wire<String>>> for String {
+    fn from_arg(s: Lend<'a, Wire<String>>) -> Self {
+        s.0.value.get().cloned().unwrap_or_else(|| s.0.copy())
+    }
+}
+impl<A: FromVoidstar> std::ops::Deref for Wire<Vec<A>> {
+    type Target = [A];
+    #[inline]
+    fn deref(&self) -> &[A] {
+        self.elems().unwrap_or_else(|| self.value())
+    }
+}
+
+/// The value given, left where it is.
+fn given<'a, T>(s: Give<'a, T>) -> &'a T {
+    <&T as FromArg<Give<'a, T>>>::from_arg(s)
+}
+impl<'a> FromArg<Give<'a, Wire<String>>> for &'a str {
+    #[inline]
+    fn from_arg(s: Give<'a, Wire<String>>) -> Self {
+        Self::from_arg(Lend(given(s)))
+    }
+}
+impl<'a> FromArg<Give<'a, Wire<String>>> for &'a String {
+    fn from_arg(s: Give<'a, Wire<String>>) -> Self {
+        given(s).value()
+    }
+}
+impl<'a> FromArg<Give<'a, Wire<String>>> for String {
+    fn from_arg(s: Give<'a, Wire<String>>) -> Self {
+        <Wire<String> as FromArg<Give<'a, Wire<String>>>>::from_arg(s).owned()
+    }
+}
+impl<'a, A: FromVoidstar> FromArg<Give<'a, Wire<Vec<A>>>> for &'a [A] {
+    #[inline]
+    fn from_arg(s: Give<'a, Wire<Vec<A>>>) -> Self {
+        given(s)
+    }
+}
+impl<'a, A: FromVoidstar> FromArg<Give<'a, Wire<Vec<A>>>> for Vec<A> {
+    fn from_arg(s: Give<'a, Wire<Vec<A>>>) -> Self {
+        <Wire<Vec<A>> as FromArg<Give<'a, Wire<Vec<A>>>>>::from_arg(s).owned()
+    }
 }
 
 /// Serialize a captured value into a SELF-CONTAINED wire packet: the packet
@@ -4923,6 +5133,27 @@ impl<'a, A> FromArg<GiveList<'a, A>> for &'a [A] {
     }
 }
 
+/// What a list argument is given from: a vector, or the handle of one that is
+/// not decoded.
+pub trait ListArg: Sized + 'static {
+    type Given<'a>;
+    fn given(slot: &mut Option<Self>) -> Self::Given<'_>;
+}
+impl<A: 'static> ListArg for Vec<A> {
+    type Given<'a> = GiveList<'a, A>;
+    #[inline(always)]
+    fn given(slot: &mut Option<Self>) -> GiveList<'_, A> {
+        GiveList(slot)
+    }
+}
+impl<A: FromVoidstar + 'static> ListArg for Wire<Vec<A>> {
+    type Given<'a> = Give<'a, Self>;
+    #[inline(always)]
+    fn given(slot: &mut Option<Self>) -> Give<'_, Self> {
+        Give(slot)
+    }
+}
+
 /// RUST-5
 #[inline(always)]
 pub fn lend_list<'a, A, P: FromArg<LendList<'a, A>>>(x: &'a [A]) -> P {
@@ -4931,8 +5162,8 @@ pub fn lend_list<'a, A, P: FromArg<LendList<'a, A>>>(x: &'a [A]) -> P {
 
 /// RUST-5
 #[inline(always)]
-pub fn give_list<'a, A, P: FromArg<GiveList<'a, A>>>(x: &'a mut Option<Vec<A>>) -> P {
-    P::from_arg(GiveList(x))
+pub fn give_list<'a, L: ListArg, P: FromArg<L::Given<'a>>>(x: &'a mut Option<L>) -> P {
+    P::from_arg(L::given(x))
 }
 
 /// RUST-5
@@ -6075,6 +6306,63 @@ mod runtime_failure_tests {
 mod tests {
     use super::*;
     use morloc_runtime_types::schema::parse_schema;
+
+    fn wire_of<T: View>(schema: &str, bytes: &[u8]) -> Option<(*const T::Elem, usize)> {
+        let schema = parse_schema(schema).expect("parse schema");
+        unsafe { T::view(&schema, bytes.as_ptr(), MorlocSpace::payload(bytes.as_ptr(), bytes.len())) }
+    }
+
+    /// An array header and its data, `pad` bytes past the header.
+    fn array_bytes(n: usize, data: &[u8], pad: usize) -> Vec<u8> {
+        let mut v = n.to_ne_bytes().to_vec();
+        v.extend((16 + pad as i64).to_ne_bytes());
+        v.resize(16 + pad, 0);
+        v.extend(data);
+        v
+    }
+
+    #[test]
+    fn a_view_is_the_wire_bytes_and_only_when_they_are_a_value() {
+        let text = array_bytes(3, b"abc", 0);
+        assert_eq!(wire_of::<String>("s", &text), Some((text[16..].as_ptr(), 3)));
+        assert!(wire_of::<String>("s", &array_bytes(2, &[0xff, 0x61], 0)).is_none());
+        assert_eq!(wire_of::<Vec<u8>>("au1", &text), Some((text[16..].as_ptr(), 3)));
+        // another width, and Int, whose wire form is not an i64
+        assert!(wire_of::<Vec<i64>>("ai4", &array_bytes(2, &[0; 8], 0)).is_none());
+        assert!(wire_of::<Vec<i64>>("aj", &array_bytes(1, &[0; 16], 0)).is_none());
+    }
+
+    #[test]
+    fn a_misaligned_array_has_no_view() {
+        let hits = (0..8).filter(|&pad| wire_of::<Vec<i64>>("ai8", &array_bytes(2, &[0; 16], pad)).is_some());
+        assert_eq!(hits.count(), 1);
+    }
+
+    #[test]
+    fn a_wire_argument_goes_to_every_form_of_parameter() {
+        fn wire<T: View>(view: &[T::Elem]) -> Wire<T> {
+            Wire { view: Some((view.as_ptr(), view.len())), value: std::sync::OnceLock::new(), held: None, forks: FORK_COUNT.load(std::sync::atomic::Ordering::Relaxed) }
+        }
+        fn slice(xs: &[i64]) -> *const i64 { xs.as_ptr() }
+        fn vec(xs: Vec<i64>) -> *const i64 { assert_eq!(xs, [1, 2]); xs.as_ptr() }
+        fn text(s: &str) -> *const u8 { s.as_ptr() }
+        fn string(s: String) -> usize { s.len() }
+        fn string_ref(s: &String) -> *const u8 { s.as_ptr() }
+        let xs = [1i64, 2];
+        let w = wire::<Vec<i64>>(&xs);
+        assert_eq!(slice(lend_list(&w)), xs.as_ptr());
+        assert_ne!(vec(lend_list(&w)), xs.as_ptr());
+        assert_eq!(slice(give_list(&mut Some(w))), xs.as_ptr());
+        assert_ne!(vec(give_list(&mut Some(wire::<Vec<i64>>(&xs)))), xs.as_ptr());
+        let s = b"abc";
+        let w = wire::<String>(s);
+        assert_eq!(text(lend(&w)), s.as_ptr());
+        let decoded = string_ref(lend(&w));
+        assert_eq!(string_ref(lend(&w)), decoded);
+        assert_eq!(string(lend(&w)), 3);
+        let kept: String = give(&mut Some(w));
+        assert_eq!(kept.as_ptr(), decoded);
+    }
 
     /// A u64 above i64::MAX has no inline Int form; it is refused rather
     /// than wrapped negative.

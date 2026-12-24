@@ -62,6 +62,9 @@ import Morloc.CodeGenerator.Grammars.Translator.Imperative
   Low (..)
   , argBaseRead
   , nativeArgTypeF
+  , usesIndex
+  , expandDeserialize
+  , IExpr (..)
   , LowArg (..)
   , LowN
   , LowS
@@ -91,6 +94,7 @@ import Morloc.CodeGenerator.Grammars.Translator.Imperative
   , wireToNative
   )
 import Morloc.CodeGenerator.Namespace
+import Morloc.CodeGenerator.RNode (RNode (..), rnodeChildren, rnodeLet)
 import Morloc.CodeGenerator.Projection (Place (..), PStep (..), RootKind (..), placeOf)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Morloc.CodeGenerator.Stubs as Stubs
@@ -301,10 +305,12 @@ data OwnEnv = OwnEnv
   -- OWN-12)
   , oeParentHoldings :: Holdings
   -- ^ The same for its enclosing manifold, whose locals a closure captures
+  , oeWireLets :: Set.Set Int
+  -- ^ The lets that hold an argument undecoded ('wireLets')
   }
 
 emptyOwnEnv :: OwnEnv
-emptyOwnEnv = OwnEnv Set.empty Map.empty Map.empty
+emptyOwnEnv = OwnEnv Set.empty Map.empty Map.empty Set.empty
 
 type RustM = ReaderT OwnEnv (CMS.StateT RustState Identity)
 
@@ -3148,7 +3154,57 @@ isVarWidthF _ = True
 -- the scope is purely lexical.
 withManifoldScope :: Holdings -> Set.Set Int -> RustM a -> RustM a
 withManifoldScope hs carried =
-  local (\e -> e {oeLoopCarried = carried, oeHoldings = hs, oeParentHoldings = oeHoldings e})
+  local (\e -> e {oeLoopCarried = carried, oeHoldings = hs, oeParentHoldings = oeHoldings e, oeWireLets = Set.empty})
+
+-- | OWN-12: the lets of a serial manifold that decode a parameter only to
+-- pass it to sourced functions, which may read it where it arrived.
+wireLets :: Map.Map SrcName [(Bool, Bool)] -> Map.Map SrcName [Bool] -> SerialManifold -> Set.Set Int
+wireLets mask lists sm@(SerialManifold _ _ _ _ body) = go (RS body) `Set.difference` loopCarriedIdsSM sm
+  where
+    go n = case n of
+      RS (ManS _) -> Set.empty
+      RSM _ -> Set.empty
+      RNM _ -> Set.empty
+      RLS _ -> Set.empty
+      RLN _ -> Set.empty
+      _ -> here n <> Set.unions (map go (rnodeChildren n))
+
+    here n = case rnodeLet n of
+      Just (i, RN (DeserializeN _ ast (BndVarS _ _)), b)
+        | Just isList <- viewed ast, onlyPassed isList i b -> Set.singleton i
+      _ -> Set.empty
+
+    viewed (SerialPrim _ PStr) = Just False
+    viewed (SerialList _ _ _ _ (SerialEnum {})) = Just True
+    viewed (SerialList _ _ _ _ (SerialPrim _ p))
+      | primIsReal p || (primIsInteger p && p `notElem` [PInt, PUInt]) = Just True
+    viewed _ = Nothing
+
+    onlyPassed isList i n = case n of
+      RN (AppExeN _ (SrcCallP _ src) args)
+        | not (srcOperator src)
+        , (firstGroup : _) <- provideClosure src [0 .. length args - 1] ->
+            and
+              [ if readsLocal i a then j `elem` firstGroup && takes isList src j else onlyPassed isList i (argNode a)
+              | (j, a) <- indexed args
+              ]
+      RSM _ -> not (usesIndex i n)
+      RNM _ -> not (usesIndex i n)
+      RUse j -> i /= j
+      RN (LetVarON _ j _ _) -> i /= j
+      RN (BndVarON _ j _ _) -> i /= j
+      _ -> all (onlyPassed isList i) (rnodeChildren n)
+
+    argNode (NativeArgExpr x) = RN x
+    argNode (NativeArgManifold nm) = RNM nm
+
+    readsLocal i (NativeArgExpr (LetVarON _ j _ _)) = i == j
+    readsLocal i (NativeArgExpr (BndVarON _ j _ _)) = i == j
+    readsLocal _ _ = False
+
+    takes isList src j =
+      maybe False (elem (j, (False, False)) . indexed) (Map.lookup (srcName src) mask)
+        && maybe False (elem (j, isList) . indexed) (Map.lookup (srcName src) lists)
 
 -- | Track how each manifold holds its locals as the body is folded, so a
 -- reference (@&T@) is told from an owned value. For a native-loop manifold
@@ -3158,7 +3214,10 @@ rustSurround :: SurroundManifoldM RustM PoolDocs PoolDocs LowS LowN (TypeS, Pool
 rustSurround =
   defaultValue
     { surroundSerialManifoldM = \recurse sm ->
-        withManifoldScope (localHoldings "Rust" rustArgIsRef (InSerial sm)) (loopCarriedIdsSM sm) (recurse sm)
+        withManifoldScope (localHoldings "Rust" rustArgIsRef (InSerial sm)) (loopCarriedIdsSM sm) $ do
+          mask <- CMS.gets rsSrcTypeVarMask
+          lists <- CMS.gets rsSrcListMask
+          local (\e -> e {oeWireLets = wireLets mask lists sm}) (recurse sm)
     , surroundNativeManifoldM = \recurse nm ->
         withManifoldScope (localHoldings "Rust" rustArgIsRef (InNative nm)) Set.empty (recurse nm)
     }
@@ -3884,7 +3943,7 @@ rustLowerConfig mask lists makers pool userArms cscope =
          in return $ defaultValue {poolExpr = call}
     , lcCacheBody = rustCacheBody
     , lcDebugWrap = \_ _ _ body -> return body
-    , lcMakeLet = rustMakeLet
+    , lcMakeLet = rustMakeLet (rustLowerConfig mask lists makers pool userArms cscope)
     , lcReleaseStmt = \v -> "unsafe { ::rustmorloc::release_packet(" <> pretty v <> ", true) };"
     , lcReleaseBorrowedStmt = \v -> "unsafe { ::rustmorloc::release_packet(" <> pretty v <> ", false) };"
     , lcReturn = \e -> "return" <+> rustReply e <> ";"
@@ -4155,8 +4214,9 @@ rustTakeField ty n i subj =
 -- | A native let of the IR that holds a borrow (OWN-6) is typed as a
 -- reference; every other let binds the value its right-hand side was adapted
 -- to upstream.
-rustMakeLet :: (Int -> MDoc) -> Int -> Maybe TypeF -> Maybe (NativeExpr, Bind) -> PoolDocs -> PoolDocs -> RustM PoolDocs
-rustMakeLet namer letIndex mt mrhs p1 p2 = do
+rustMakeLet :: LowerConfig RustM -> (Int -> MDoc) -> Int -> Maybe TypeF -> Maybe (NativeExpr, Bind) -> PoolDocs -> PoolDocs -> RustM PoolDocs
+rustMakeLet cfg namer letIndex mt mrhs p1 p2 = do
+  wire <- rustWireLet cfg letIndex mrhs
   annDoc <- rustLetAnnotation letIndex mt (fmap snd mrhs)
   -- A loop-carried local's entry deserialize let is reassigned each iteration by
   -- the loop's continue, so it must bind mutably.
@@ -4165,6 +4225,7 @@ rustMakeLet namer letIndex mt mrhs p1 p2 = do
   ts <- maybe (return "") rustTypeOf mt
   let letKw = if Set.member letIndex carried then "let mut" else "let"
       letLines
+        | Just value <- wire = ["let" <+> namer letIndex <+> "=" <+> value <> ";"]
         | Just cond <- lentLet = rustLentLet cond (namer letIndex) ts p1
         | otherwise = [letKw <+> namer letIndex <> annDoc <+> "=" <+> poolExpr p1 <> ";"]
       rs = poolPriorLines p1 <> letLines <> poolPriorLines p2
@@ -4179,6 +4240,22 @@ rustMakeLet namer letIndex mt mrhs p1 p2 = do
       , poolThunk = Nothing
       , poolChain = Nothing
       }
+
+-- | OWN-12: the undecoded argument a let of 'wireLets' holds, where its
+-- Rust type has such a form.
+rustWireLet :: LowerConfig RustM -> Int -> Maybe (NativeExpr, Bind) -> RustM (Maybe MDoc)
+rustWireLet cfg i mrhs = do
+  wires <- asks oeWireLets
+  case mrhs of
+    Just (DeserializeN _ ast (BndVarS _ j), _) | Set.member i wires -> do
+      (x, stmts) <- expandDeserialize cfg (svarNamer rustLocals j) ast
+      return $ case (x, stmts) of
+        (IDesCall sid (Just t) _ e, [])
+          | ty <- render (RP.rustType t)
+          , ty == "String" || "Vec<" `T.isPrefixOf` ty ->
+              Just ("::rustmorloc::wire_value::<" <> pretty ty <> ">(" <> RP.printExpr e <> ", " <> RP.schemaRef sid <> ")")
+        _ -> Nothing
+    _ -> return Nothing
 
 -- | The type annotation of let @letIndex@ of type @mt@ (Nothing: a serial
 -- packet), given whether it binds a native right-hand side.

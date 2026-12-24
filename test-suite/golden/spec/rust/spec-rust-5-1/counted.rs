@@ -22,3 +22,9 @@ pub fn view_str(s: &str) -> i64 { s.len() as i64 }
 pub fn view_list(xs: &[i64]) -> i64 { xs.iter().sum() }
 pub fn pack_counted(x: i64) -> Counted { Counted { v: x } }
 pub fn unpack_counted(c: &Counted) -> i64 { c.v }
+
+#[derive(Clone)]
+pub struct Held { pub shared: std::sync::Arc<Vec<f64>>, pub boxed: Box<Vec<f64>> }
+pub fn weigh(h: &Held, xs: &[f64], ys: &[f64]) -> f64 {
+    (h.shared.as_ptr() == xs.as_ptr() && h.boxed.as_ptr() == ys.as_ptr()) as i64 as f64 + xs.iter().chain(ys).sum::<f64>()
+}

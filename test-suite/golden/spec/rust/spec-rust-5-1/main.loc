@@ -3,7 +3,7 @@
 -- this is its last use, lent otherwise, so a by-value parameter copies only
 -- a value the caller still needs. Each export reports a value, then the
 -- clones of a Counted made in the run.
-module main (lastUse, reused, byRef, both, views)
+module main (lastUse, reused, byRef, both, views, pointed)
 
 import root-rust
 
@@ -16,6 +16,7 @@ instance Packable Int Counted where
 source Rust from "counted.rs"
   ( "make", "bump_val" as bumpVal, "bump_ref" as bumpRef, "tally", "tally2"
   , "twice", "view_str" as viewStr, "view_list" as viewList
+  , "weigh"
   )
 
 make :: Int -> Counted
@@ -26,6 +27,12 @@ tally2 :: Counted -> Counted -> [Int]
 twice :: Counted -> Counted -> [Int]
 viewStr :: Str -> Int
 viewList :: [Int] -> Int
+
+record Held where
+  shared :: [Real]
+  boxed :: [Real]
+record Rust => Held = "Held"
+weigh :: Held -> [Real] -> [Real] -> Real
 
 --' A temporary given to a by-value parameter
 lastUse :: Int -> [Int]
@@ -49,3 +56,6 @@ both n = twice c c where
 views :: Str -> [Int] -> Int
 views s xs = viewStr s + viewList xs
 
+--' Lists a user's struct holds behind pointers
+pointed :: Held -> Real
+pointed h = weigh h (.shared h) (.boxed h)
