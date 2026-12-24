@@ -9,10 +9,6 @@ and installing a clone of it at that commit give the same result.
   `copyAllFiltered` on the source, so uncommitted and untracked files are
   installed. The record gives no commit (PKG-24), but the tree still
   differs from a clone's.
-- **A ref on a local directory that is no git clone is ignored.** [read,
-  2026-12-24] PKG-4. Module.hs `installLocalIO` tests for a `.git`
-  directory, so `./x@hash:H` where `.git` is absent, or is a file as in a
-  git worktree, copies the tree and says nothing of the ref.
 - **The two install filters differ.** [read, 2026-11-13]
   library/Morloc/ProgramBuilder/Install.hs: `copyAllFiltered` (local
   sources) drops morloc build directories, `cleanIgnoredFiles` (after a

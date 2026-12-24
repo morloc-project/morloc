@@ -45,12 +45,14 @@ lock, pins, exposed resources) is keyed by library and name.
 
 ### PKG-4 Installing a commit gives one result, whatever the route
 Intent: ruled 2026-11-14
+Tests: spec-pkg-4-1, spec-pkg-4-2
 Code: deviates (../compiler/issues/install.md)
 
 For any commit H of repository R, `morloc install <location>@H` and
 cloning R, checking out H and running `morloc install ./R` give the same
 installed tree, exposed files and module record, except the fields that
-record the source, time and reason of the install.
+record the source, time and reason of the install. A ref on a directory that
+is not the root of a git repository is refused.
 
 ## Origins
 

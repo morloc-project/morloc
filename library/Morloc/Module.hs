@@ -2637,12 +2637,15 @@ installLocalIO targetDir maySelector modulePath = do
     ioError $ userError $
       "Source directory does not exist: " ++ sourceDir
 
-  let gitDir = sourceDir </> ".git"
-  isGitRepo <- doesDirectoryExist gitDir
+  -- a directory in a clone, a file in a worktree or a submodule
+  isGitRepo <- doesPathExist (sourceDir </> ".git")
 
-  if isGitRepo
-    then installLocalGitRepoIO sourceDir targetDir (fromMaybe LatestDefaultBranch maySelector)
-    else Install.copyAllFiltered sourceDir targetDir >> return Nothing
+  case maySelector of
+    Just _ | not isGitRepo ->
+      ioError $ userError $
+        "a ref was given for " ++ sourceDir ++ ", which is not the root of a git repository;"
+          ++ " install the directory without the ref to copy it as it is"
+    _ -> installLocalGitRepoIO sourceDir targetDir (fromMaybe LatestDefaultBranch maySelector)
 
 installLocalGitRepoIO :: FilePath -> FilePath -> GitSnapshotSelector -> IO (Maybe Text)
 installLocalGitRepoIO sourceDir targetDir selector = case selector of
