@@ -15,6 +15,8 @@ mod help;
 mod json_help;
 mod loader;
 mod manifest;
+#[cfg(all(target_arch = "x86_64", target_os = "linux", any(test, all(feature = "standalone", target_env = "musl"))))]
+mod mem;
 pub mod program;
 mod mcp;
 mod phase2;

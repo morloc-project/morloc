@@ -19,6 +19,22 @@ pub fn overflow(n: i64) -> i64 { deeper(n, &mut [0; 4096]) }
 
 pub fn segfault(n: i64) -> i64 { unsafe { std::ptr::read_volatile(std::hint::black_box(n) as *const i64) } }
 
+/// Copies `n` bytes from address 8 with the C library's routine.
+#[inline(never)]
+pub fn copies(n: i64) -> i64 {
+    let mut to = vec![0u8; n as usize];
+    unsafe { std::ptr::copy_nonoverlapping(std::hint::black_box(8usize) as *const u8, to.as_mut_ptr(), n as usize) };
+    std::hint::black_box(&to)[0] as i64
+}
+
+/// The same with the routine for overlapping blocks.
+#[inline(never)]
+pub fn shifts(n: i64) -> i64 {
+    let mut to = vec![0u8; n as usize];
+    unsafe { std::ptr::copy(std::hint::black_box(8usize) as *const u8, to.as_mut_ptr(), n as usize) };
+    std::hint::black_box(&to)[0] as i64
+}
+
 pub fn leaves(status: i64) -> i64 { std::process::exit(status as i32) }
 
 extern "C" {

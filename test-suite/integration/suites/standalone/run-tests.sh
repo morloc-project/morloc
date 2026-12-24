@@ -4,12 +4,13 @@
 #
 #   cases    what only such a program does: exits, crashes, forks, its own
 #            children, where its files go, two programs sharing a cache
+#   lto      with --static, how a program links under other rust:lto settings
 #   refused  programs `morloc compile` turns down, and what it says of each
 #            (model/language/standalone.md, ALONE)
 #   goldens  every golden that names no other language, its program replaced
 #            by the standalone executable, compared with its expected output
 #
-#   run-tests.sh [-j N] [--static] [cases|refused|goldens|GOLDEN_PATH]...     default: all
+#   run-tests.sh [-j N] [--static] [cases|lto|refused|goldens|GOLDEN_PATH]...     default: all
 #
 # --static builds for musl, as `morloc compile` does; it needs the tools
 # that command asks for.
@@ -26,7 +27,7 @@ while [[ $# -gt 0 ]]; do
         *) what+=("$1"); shift ;;
     esac
 done
-[[ ${#what[@]} -eq 0 ]] && what=(cases refused goldens)
+[[ ${#what[@]} -eq 0 ]] && what=(cases lto refused goldens)
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/mlc-standalone.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
@@ -37,13 +38,14 @@ export MORLOC_REAL="$(command -v morloc)"
 unset _MORLOC_ENV _MORLOC_BUILD_HOOK
 REAL_STATE="${MORLOC_STATE:-${MORLOC_HOME:-$HOME/.local/share/morloc}}"
 
-build() { # build SOURCE_DIR OUT
+build() { # build SOURCE_DIR OUT [LTO]
+    local lto="${3:-off}"
     (
         cd "$1" || exit 1
         if [[ -n "${MORLOC_TEST_STANDALONE_MUSL:-}" ]]; then
-            "$MORLOC_REAL" compile -o "$2" -X rust:lto=off main.loc
+            "$MORLOC_REAL" compile -o "$2" -X "rust:lto=$lto" main.loc
         else
-            MORLOC_TEST_STANDALONE="$2" "$MORLOC_REAL" make -o main -X rust:lto=off main.loc
+            MORLOC_TEST_STANDALONE="$2" "$MORLOC_REAL" make -o main -X "rust:lto=$lto" main.loc
         fi
     ) \
         > "$2.log" 2>&1 && [[ -x "$2" ]] || { echo "build failed: $1"; cat "$2.log"; return 1; }
@@ -67,6 +69,31 @@ check() {
     elif [[ -n "$(ls -A "$tmp")" ]]; then bad "$name: left files" "$(ls -A "$tmp")"
     else ok
     fi
+}
+
+# SOLO-7: the fault's own frame and its callers, for a fault in the user's code
+# and for one in a routine it calls.
+traces() { # traces NAME PROGRAM
+    local fn at
+    for fn in segfault copies shifts; do
+        check trace 139 '^  at \+0x' "$2" $fn 100
+        at="$(TMPDIR="$WORK" "$2" $fn 100 2>&1 | grep -oE '^  at \+0x[0-9a-f]+' | cut -d+ -f2)"
+        [[ "$(xargs addr2line -fie "$2" <<< "$at")" == *user.rs:*pool_ffi.rs:* ]] && ok || bad "trace: under $1, $fn does not lead from the user's code to the runtime"
+    done
+}
+
+# SOLO-15: the executable's memory routines are the runtime's, and none of
+# the C library's came with them.
+linked() { # linked NAME PROGRAM
+    local symbols name at
+    symbols="$(nm "$2")"
+    for name in memcpy memmove memcmp bcmp; do
+        at="$(awk -v n="morloc_${name/bcmp/memcmp}" '$3 == n {print $1}' <<< "$symbols")"
+        [[ -n "$at" && "$(awk -v n="$name" '$3 == n {print $1}' <<< "$symbols")" == "$at" ]] && ok || bad "linked: under $1, $name is not the runtime's" "$(grep -w "$name" <<< "$symbols")"
+    done
+    grep -q '__memcpy_fwd' <<< "$symbols" && bad "linked: under $1, holds the C library's memcpy" || ok
+    readelf -lW "$2" | grep -qE 'GNU_STACK .* RW +0' && ok || bad "linked: under $1, its stack is executable" "$(readelf -lW "$2" | grep STACK)"
+    LC_ALL=C grep -q 'ld-linux' <(head -c 4096 "$2") && bad "linked: under $1, names a loader" || ok
 }
 
 # ALONE-10: the executable, /proc and one writable directory are the whole
@@ -147,7 +174,10 @@ run_cases() {
     cp -r "$WORK/cases/cached" "$WORK/cases/cached2"
     sed 's/ADDED/1/' "$HERE/cases/cached/answer.rs" > "$WORK/cases/cached/answer.rs"
     sed 's/ADDED/2/' "$HERE/cases/cached/answer.rs" > "$WORK/cases/cached2/answer.rs"
-    build "$WORK/cases/user" "$WORK/prog" & local a=$!
+    # What `morloc compile` does when told nothing.
+    local lto=off
+    [[ -n "${MORLOC_TEST_STANDALONE_MUSL:-}" ]] && lto=thin
+    build "$WORK/cases/user" "$WORK/prog" $lto & local a=$!
     build "$WORK/cases/cached" "$WORK/one" & local b=$!
     build "$WORK/cases/cached2" "$WORK/two" & local c=$!
     cp -r "$HERE/cases/user" "$WORK/made"
@@ -170,12 +200,8 @@ run_cases() {
     check forked-work 0 '^0$' "$p" forksAndGrows 1000000
     check segfault 139 'fatal signal 11 \(SIGSEGV\) while executing segfault' "$p" segfault 8
     if [[ -n "${MORLOC_TEST_STANDALONE_MUSL:-}" ]]; then
-        # SOLO-7: the fault's own frame and its callers.
-        check trace 139 '^  at \+0x' "$p" segfault 8
-        local at
-        at="$(TMPDIR="$WORK" "$p" segfault 8 2>&1 | grep -oE '^  at \+0x[0-9a-f]+' | cut -d+ -f2)"
-        [[ "$(xargs addr2line -fie "$p" <<< "$at")" == *user.rs:*pool_ffi.rs:* ]] && ok || bad "trace: does not lead from the user's code to the runtime"
-        LC_ALL=C grep -q 'ld-linux' <(head -c 4096 "$p") && bad "static: it names a loader" || ok
+        traces thin "$p"
+        linked thin "$p"
     fi
     check overflow 139 'fatal signal 11 \(SIGSEGV\) while executing overflow' "$p" overflow 0
     check shared-memory 0 '^3000000 2999999$' bash -c '"$0" sizes 3000000 | tr -d "[]\n" | tr , "\n" |
@@ -248,6 +274,22 @@ run_cases() {
     check cached-two 0 '^12$' "$WORK/two" answer 10
     check cached-again 0 '^11$' "$WORK/one" answer 10
     unset MORLOC_CACHE_BASE
+}
+
+# The checks of a link, for the settings that `cases` does not build with.
+run_lto() {
+    [[ -n "${MORLOC_TEST_STANDALONE_MUSL:-}" ]] || { echo "SKIP lto: only --static links the C library in"; return; }
+    local lto
+    for lto in off fat; do
+        cp -r "$HERE/cases/user" "$WORK/user-$lto"
+        build "$WORK/user-$lto" "$WORK/prog-$lto" $lto &
+    done
+    wait
+    for lto in off fat; do
+        [[ -x "$WORK/prog-$lto" ]] || { bad "linked: $lto was not built"; continue; }
+        traces $lto "$WORK/prog-$lto"
+        linked $lto "$WORK/prog-$lto"
+    done
 }
 
 # Helpers that each call the one before twice, above one Python function.
@@ -402,6 +444,7 @@ run_goldens() {
 for w in ${what[@]+"${what[@]}"}; do
     case "$w" in
         cases) (run_cases; echo "$pass $fail" > "$WORK/counts"); read -r p f < "$WORK/counts"; pass=$((pass + p)) fail=$((fail + f)) ;;
+        lto) (pass=0 fail=0; run_lto; echo "$pass $fail" > "$WORK/counts"); read -r p f < "$WORK/counts"; pass=$((pass + p)) fail=$((fail + f)) ;;
         refused) (pass=0 fail=0; run_refused; echo "$pass $fail" > "$WORK/counts"); read -r p f < "$WORK/counts"; pass=$((pass + p)) fail=$((fail + f)) ;;
         goldens)
             gs="$(candidates)"

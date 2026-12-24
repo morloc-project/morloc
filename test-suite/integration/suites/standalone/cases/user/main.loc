@@ -1,5 +1,5 @@
 module main
-  ( runsAProgram, overflow, segfault, leaves, forksAndGrows, forkedExit, sizes, panics, nap, caught, several, streamed, total, rows, table, area, twice )
+  ( runsAProgram, overflow, segfault, copies, shifts, leaves, forksAndGrows, forkedExit, sizes, panics, nap, caught, several, streamed, total, rows, table, area, twice )
 
 import root-rust
 
@@ -7,6 +7,8 @@ source Rust from "user.rs"
   ( "runs_a_program" as runsAProgram
   , "overflow"
   , "segfault"
+  , "copies"
+  , "shifts"
   , "leaves"
   , "forks_and_grows" as forksAndGrows
   , "forked_exit" as forkedExit
@@ -25,6 +27,12 @@ overflow :: Int -> Int
 
 --' Read address zero
 segfault :: Int -> Int
+
+--' Copy bytes from an address nothing is at
+copies :: Int -> Int
+
+--' Move bytes from an address nothing is at
+shifts :: Int -> Int
 
 --' End the process with a status
 leaves :: Int -> Int

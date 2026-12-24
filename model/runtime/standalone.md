@@ -131,6 +131,9 @@ stops at the signal frame. The handler starts the unwinder from the registers
 the kernel saved, and allocates nothing. Each frame is written as an offset
 into the executable, which `addr2line -e` turns into a source line.
 
+A fault in a routine of SOLO-15 leads to its caller too. The C library's other
+routines carry no unwind tables, so a trace that starts in one ends there.
+
 Checked by: standalone:trace
 
 ### SOLO-8 Memory is freed by the allocator that made it
@@ -208,3 +211,33 @@ nexus, pool or standalone. What the runtime does for a pool because a pool may
 end alone (SHM-17, PANIC-13, PANIC-14) ends the whole run here, by SOLO-6.
 
 Checked by: what_ends_a_pool_ends_a_standalone_run_through_its_exit
+
+### SOLO-15 Memory is copied and compared by the runtime's own routines
+Status: implemented
+
+`memcpy`, `memmove`, `memcmp` and `bcmp` are LLVM libc's, compiled for
+baseline x86_64 and linked in place of the C library's under every `rust:lto`
+setting. They are replaced together: the C library's `memmove` jumps into its
+`memcpy`, so with one left the link would hold both. They carry unwind tables.
+`memset` stays the C library's, which is faster from 4 KB up and slower below.
+
+Why: the C library's `memcpy` is slow to start and its `memcmp` reads one byte
+at a time. Measured 2026-12-24 on a Zen 3 laptop: a parallel map making small
+allocations took 1386 ms with the C library's and 1090 ms with these, against
+1069 ms under `make`; comparing 256 equal bytes took 74 ns and 10 ns. The cost
+is in blocks larger than the cache: reading 200 MB as 10 MB byte vectors went
+from 42 ms to 52 ms, against 68 ms under `make`.
+
+Checked by: memcpy_copies_what_a_loop_does_and_touches_nothing_else, memmove_copies_what_a_loop_does_and_touches_nothing_else, memmove_copies_blocks_that_overlap_by_any_amount, large_blocks_are_copied, memcmp_orders_by_the_first_bytes_that_differ, standalone:linked
+
+### SOLO-16 Rust code is built for baseline x86_64
+Status: implemented
+
+Rust code is compiled for the x86_64 baseline, under `make` and `compile`
+alike, so a compiled program runs on any x86_64 processor. A function that gains from newer ones chooses by the processor it runs on, with
+a fallback for the rest, once per buffer and not per element: the check takes
+about 1 ns and the chosen function cannot be inlined. The routines of SOLO-15
+make no such choice: the C library calls them before thread-local storage
+exists.
+
+Checked by: every_vector_width_finds_the_first_byte_outside_an_alphabet
