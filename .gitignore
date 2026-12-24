@@ -3,6 +3,7 @@ tags
 *.hi
 *.o
 .stack-work/
+.stack-work-fast/
 .history
 morloc.cabal
 *.out
