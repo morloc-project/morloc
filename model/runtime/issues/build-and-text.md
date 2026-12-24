@@ -11,11 +11,6 @@
   program's record names a build that is gone until the next build. Fix direction: publish
   through a symlink that is renamed over, or have the staging sweep
   restore a `.old.<pid>` tree whose target is missing.
-- [read, 2026-11-15] A generated record missing from the pool's record
-  map ends the compiler with a Haskell `error`, not a sourced message
-  (CodeGenerator/Pools/CAbi/Members/Cpp.hs `Record missing from recmap`,
-  Rust.hs `record missing from recmap`, and Rust.hs RecF `has no concrete
-  mapping`).
 - [read, 2026-11-15] Dead code: the `IAccess` printers are never reached,
   nothing builds an `IAccess` (Grammars/Translator/Generic.hs:1254-1259,
   CppPrinter.hs:86-88, RustPrinter.hs:99-101). The comment at
@@ -157,11 +152,6 @@
   header, archive and library, and pymorloc into
   `opt/.pymorloc-build.<pid>/`, removing them on exit through a trap; a
   SIGKILL skips the trap, and nothing sweeps them later.
-- **A failed owner record leaks an unsweepable run directory.** [read,
-  2026-10-21] morloc-nexus/src/process.rs make_tmpdir (:1691, the owner
-  write at :1715-1717): if writing or renaming `.owner.tmp` fails it
-  returns Err after mkdtemp, leaving `/tmp/morloc.XXXXXX`; the startup
-  sweep skips directories without `.owner` (process.rs:1769). Remove the directory on that path.
 - **Strings crossing two runtime-type copies.** [read, 2026-10-23]
   rustmorloc statically links its own copy of morloc-runtime-types beside
   the one in libmorloc.so. Strings and CSchema built by one copy and freed by
@@ -186,9 +176,6 @@
   says.** [read 2026-11-04, from mim's list] SystemConfig.hs:181 is
   `force == ForceOverwrite || not runtimeBuilt || not incremental`; the
   comments at :172-179 and :327-330 describe other behaviour.
-- **Dead C++ search paths.** [read 2026-11-04, from mim's list]
-  CodeGenerator/Pools/CAbi/Members/Cpp.hs:2876 and :2890-2891 search
-  `STATE/src/<base>/...`, which nothing writes.
 - **The shared Rust target dir grows without bound: pool outputs.**
   [measured 2026-11-15, again 2026-11-23] Spec gap: model/runtime/artifacts.md
   says nothing about `STATE/cache/rust-build`, its lifetime or its bound.

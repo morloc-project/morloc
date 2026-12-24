@@ -115,7 +115,7 @@ literal would differ (NATIVE-9). Where the type has no form of its own in a
 language, its `unpack` there is free (NEWT-7).
 
 ### NATIVE-11 A native form holds a value exactly or refuses it
-Intent: proposed
+Intent: ruled 2026-12-24
 Tests: spec-native-11-1, spec-native-11-2, spec-native-11-3
 Code: conforms 2026-12-24
 

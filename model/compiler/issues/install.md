@@ -29,10 +29,6 @@ and installing a clone of it at that commit give the same result.
   its record and its exposure directories, with the headers and libraries
   a `setup` script built there, but not what the script changed elsewhere
   (a pip install into the environment).
-- **C++ library headers are searched at a path the plane never has.**
-  [read, 2026-11-15] CodeGenerator/Pools/CAbi/Members/Cpp.hs
-  `getHeaderPaths` tries `<state>/src/<base>/<base>`; installed modules
-  live at `<state>/src/morloc/plane/<library>/<name>`.
 - **Imports and module headers are read by a second, text-based scanner.**
   [read, 2026-11-30] Module.hs stripLocComments (~1763-1775) enters comment
   mode on a line starting with `{-` without checking for `-}` on the same

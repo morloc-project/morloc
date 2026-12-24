@@ -19,11 +19,6 @@ Reproduced on 0.109.0 unless marked.
   argument prints as a plain required positional in `-h` and `-hh`, and
   its help says "format: path to a readable file" (reproduced
   2026-10-31).
-- **`@stdin` on a list.** [reproduced] docs reports/0030: `@form list` with
-  `@stdin` on `[Str]` is refused at build ("`@check.path` requires a `Str`
-  argument; got wire schema `as`"). CLI-3 says an `@stdin` argument is a
-  `Str`; open whether a list form is meant to be allowed. reports/0031 is
-  fixed.
 - **Two `-` tokens for path arguments are not refused.** [read,
   2026-11-25] Violates CLI-3 (a second `-` in one run is a run-time
   error). morloc-nexus dispatch.rs `substitute_stdio_dash` turns a `-`
@@ -91,16 +86,6 @@ Reproduced on 0.109.0 unless marked.
   - Which docstring heads a single-export program's `-h` (it prints the
     module's; cli-zones.asc:95-108 shows the command's).
   - An empty `.loc` builds a program with no commands.
-- **A dotted import of a file that declares several modules fails.**
-  [reproduced, 2026-10-23] MOD-1 allows several modules in a file, but
-  `import .lib` of a lib.loc declaring `helper` and `lib` loads no module
-  named `.lib` (the loader renames a file's module to the import name only
-  when the file declares exactly one). It used to loop forever and is now a
-  load error naming the declared modules. Needs a rule: does `.lib` select
-  the module named `lib` in that file? Related to MOD-5 (open): a file
-  reached under two names is loaded as two modules; importing the entry
-  file is now rejected as a cycle, but no other identity question is
-  settled.
 - **Example programs still use dotless imports of local files.** [read,
   2026-11-01] Violates MOD-7 in a separate repo: usage/examples (e.g.
   demos/fasta, flu-case-study) writes `import x` for a local `x.loc`, which

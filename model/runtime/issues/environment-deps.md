@@ -1,18 +1,5 @@
 # Declared environment dependencies
 
-- **A pin or snapshot cannot name a module outside the core org.** [read]
-  Gap: no spec item says where a pinned module is fetched from. A pin is a
-  bare `name git-hash` (package.yaml `morloc-deps`, `parseMorlocDep` in
-  library/Morloc/Namespace/State.hs; snapshot lines, `parseSnapshotLine` in
-  library/Morloc/Module.hs), and `autoInstallDep` (Module.hs) turns it into
-  `name@hash:<h>`, which installs from the plane's core org (`morloclib`).
-  The biolib modules live in the `morloc-bio` org and are imported by bare
-  name (`import bio`), so a biolib umbrella's pins or a deposited
-  `biolib.txt` snapshot would fetch `morloclib/bio`, which does not exist.
-  They work only when every module is already installed locally. Design
-  open: an owner per pin (`morloc-deps` entry with `github:`/`org:`, a
-  snapshot column), an org per snapshot file, or a per-umbrella default
-  org.
 
 - **`morloc init` and `morloc make` read a compiler variable differently.**
   [read] Gap: no spec item says how a strict environment's toolchain is
@@ -81,12 +68,6 @@ model/issues/LIST.md), checked against the code 2026-11-04 [read].
   libraries is outside PKG-13; mim's strict mode refuses such a compiler.
   Design open: refuse a host compiler in any managed build, or document it.
 
-- **The manual still documents the removed `dependencies` field.** [read,
-  2026-11-19] lang-cpp.asc and ecosystem.asc describe `dependencies` (two
-  different ways); PKG-12 removed it in favour of cpp-deps `libs`, and the
-  manual has no `libs`, tool-deps `bin` or PKG-13/17 behaviour yet. Also
-  arch-eco-modules.asc, lang-parameters.asc, deploy-dependencies.asc:70,
-  interface-install.asc:214.
 
 - **The Python binding build discards the environment's CFLAGS.**
   [read, 2026-11-19] binders/py/init.sh exports

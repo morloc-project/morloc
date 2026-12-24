@@ -178,12 +178,6 @@ Changes here touch locks and ownership: model first.
   the primary's `next_index` through `published_header` and walks to
   `MAX_VOLUME_NUMBER - 1`: 32767 `shm_unlink` calls per owner close. Only
   the `shretire`/atexit path uses the bound.
-- **A volume whose init fails is left mapped and named.** [read
-  2026-11-28] `create_and_register` (shm/volume.rs) returns
-  `init_volume`'s error with `?` without unmapping or unlinking, so
-  `shinit(name, size < 16)` leaves a mapping and an uninitialised
-  /dev/shm object no owner removes, and a later `shinit` reports "not
-  initialised". `grow_large` (shm/large.rs) cleans up the same case.
 - **The fallback dir and basename are truncated silently.** [read
   2026-11-28] `set_cstr` (shm/table.rs) cuts at 127 bytes. A cut inside
   a UTF-8 character makes `get_cstr` return "" (disabling the fallback);

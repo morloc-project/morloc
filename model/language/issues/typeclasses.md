@@ -84,11 +84,6 @@
   A`) lists every method with no implementation, so a use selects it and
   typechecks, and only realization says "No implementation found for
   'sh'", naming no instance. Open: CLS-14.
-- **A field of a Rec alias used as a record type cannot be read.**
-  [reproduced] Violates KIND-2's record-type reading (ALIAS-11). `type R =
-  {x = Int}; f :: R -> Int; f r = .x r` passes the kind check and fails at
-  make "Subtype error: {x=Int} <: a [] [(x, b)]"; the inline `f :: {x =
-  Int} -> Int` and `f :: R -> R; f r = r` work.
 - **A Nat-omitting Packable instance head fails NEWT-9.** [reproduced]
   `newtype Vec (n :: Nat) a = [a]; instance Packable [a] (Vec a)` is
   rejected "The Packable instance for 'Vec a' packs from '[a]', but the

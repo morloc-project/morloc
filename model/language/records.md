@@ -73,7 +73,7 @@ unused parameter and a marker field (`PhantomData`) would be a field the
 record lacks.
 
 ### REC-8 A field of a user-written struct holds its morloc type
-Intent: proposed
+Intent: ruled 2026-12-24
 Tests: spec-rec-8-1, spec-rec-8-2, spec-rec-8-3, spec-rec-8-4, spec-rec-8-5, spec-rec-8-6
 Code: conforms 2026-12-24
 

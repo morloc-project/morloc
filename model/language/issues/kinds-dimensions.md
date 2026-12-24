@@ -53,10 +53,6 @@
 - [read, 2026-11-05] DIM-10: the call side does not assume the callee's
   domain for an observed length (Frontend/Typecheck.hs adds it for the body
   only), so a correct caller of a function choosing `V (n + 1)` may be refused.
-- [reproduced, 2026-11-05] A caller refused under DIM-10 (`apply g3`, `dot
-  (mk 1) v3`) is told "The body does not hold for every value of the Nat and
-  Int variables of its signature (POLY-7)", naming a `?n` variable; the
-  error is about the call, not a signature.
 - [read, 2026-10-31] Gap in DIM-10: a Table's row count is not among the
   lengths a command's input gives (Frontend/Typecheck.hs `runTimeVars`
   matches only Vector), so the main pass of an unsigned export may solve
@@ -75,6 +71,13 @@
 - [read, 2026-10-31] Gap in DIM-10: a `f@Str` or `l@[Str]` label whose
   argument is not a literal leaves its variable to the Str and Rec solvers
   (`getCol name t`), which may solve it; only Int labels are observed.
+- **A labelled call through a let or lambda alias escapes the dimension
+  check.** [reproduced, 2026-12-24, 0.117.0, UNSOUND] Violates DIM-2 and
+  DIM-10. With `roll :: w@Int -> Vector n Int -> Vector (n - w + 1) Int` and
+  `len3 :: Vector 3 Int -> Int` sourced from Python, `r3 :: Vector 9 Int ->
+  Int`, `r3 src = let r = roll in len3 (r 3 src)` builds and gives `len3` 7
+  elements; declared `Vector 9 Int -> Vector 6 Int`, `r 3 src` returns 7. A
+  lambda alias does the same. `roll 3 src` is refused, as it should be.
 - [read, 2026-10-31] DIM-10 rejects a call whose label argument is a
   computed expression even when it is arithmetic over literals and labels
   (`roll (w + 1) src`), and a label call through a lambda or let-bound

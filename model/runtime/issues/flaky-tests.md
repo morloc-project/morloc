@@ -33,13 +33,6 @@
   references held ...") is not kept by the gate's filter, so which of the
   three conditions failed is unknown; a rerun should keep the full test
   output.
-- **The helper ceiling test fails on a loaded machine.** [reproduced
-  2026-11-23, 4 of 4 runs at load average 18 on 12 cores; passed in a
-  workspace run earlier that day] `par_pool::tests::the_helpers_stay_under_the_ceiling`
-  (morloc-runtime/src/par_pool.rs:963) asserts that the pool reaches half
-  of MAX_HELPERS (127) helper threads within one 400-span run; under load it
-  reached 88 to 112. The bound measures how fast the machine starts
-  threads, not the ceiling rule.
 - **A test process aborts on a thread-local destructor.** [reproduced
   2026-11-22 and 2026-11-23, both `cargo test --workspace` runs] Against
   PANIC-1. The morloc-runtime lib run prints `fatal runtime error: thread
