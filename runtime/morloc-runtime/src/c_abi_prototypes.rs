@@ -229,7 +229,7 @@ mod tests {
                         }
                     }
                     let cret = match ret {
-                        None => Some("void".to_string()),
+                        None | Some("!") => Some("void".to_string()),
                         Some(r) => c_type(r, rename),
                     };
                     match (ok, cret) {

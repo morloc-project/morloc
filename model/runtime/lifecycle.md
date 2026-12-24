@@ -56,7 +56,8 @@ Status: draft
 `/tmp/morloc.XXXXXX` (mode 0700), owner record `pid start_time boot_id
 pidns`, written by rename before anything else lands there. Fixed under
 /tmp so a later run's startup sweep finds dead runs. A standalone
-executable's is SOLO-4's.
+executable's is SOLO-4's. It is made after the command line is parsed, so
+help and a refused command line make none.
 
 ### LIFE-6 A process runs only on the build of morloc it was made with
 Status: implemented
@@ -99,3 +100,15 @@ for `MORLOC_HEAP_TRIM_IDLE_MS`, it calls `malloc_trim(0)` once, until a
 call runs again; 0 never trims. glibc's own `MALLOC_*_` variables still
 win. A thread pool trims on the thread that accepts connections, so a call
 arriving during a trim waits for it.
+
+### LIFE-8 A run that is cut short removes what it made
+Status: implemented
+Checked by: golden:run-directory-removed, an_interrupt_during_the_teardown_still_removes_the_run, a_stack_overflow_is_reported_and_removes_the_run, a_panic_in_a_forked_child_leaves_the_parents_run_alone
+
+SIGTERM, SIGINT, SIGHUP, a panic or a fatal signal in the nexus ends the
+pools and removes the volumes, the run directory and the temporary files
+beside the outputs, also while the normal teardown is under way: the teardown
+does not go on. A second interrupt during that ends the process at once. A
+fatal signal, a stack overflow on any thread included, is first reported by
+name. A forked child removes nothing. SIGKILL leaves everything to the sweeps
+(DAEMON-13, LIFE-4).

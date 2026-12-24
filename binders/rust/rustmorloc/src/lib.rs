@@ -120,6 +120,7 @@ extern "C" {
     fn mlc_load(path: *const c_char, schema: *const CSchema, errmsg: *mut *mut c_char) -> *mut c_void;
     fn mlc_open_ifile(schema: *const CSchema, path: *const c_char, errmsg: *mut *mut c_char) -> i64;
     fn morloc_exit_if_shared_memory_lost(msg: *const c_char);
+    fn morloc_end_process(status: i32) -> !;
     fn mlc_close(handle: i64, errmsg: *mut *mut c_char) -> i32;
     fn mlc_unlink_tmp(path: *const c_char, errmsg: *mut *mut c_char) -> i32;
     fn mlc_fschema(path: *const c_char, errmsg: *mut *mut c_char) -> *mut c_char;
@@ -587,7 +588,7 @@ pub fn morloc_infra_abort(msg: impl AsRef<str>) -> ! {
     }
     eprintln!("morloc internal error (Rust pool): {}", msg.as_ref());
     // PANIC-5
-    unsafe { libc::_exit(morloc_runtime_types::panic::PANIC_EXIT_STATUS) }
+    unsafe { morloc_end_process(morloc_runtime_types::panic::PANIC_EXIT_STATUS) }
 }
 
 /// The reason libmorloc gave for a failure. It gives one for every failure

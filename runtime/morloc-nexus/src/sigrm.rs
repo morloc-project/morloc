@@ -76,9 +76,15 @@ pub unsafe fn remove_registered() {
 }
 
 /// Nesting limit for the walk. The run's directories are flat or nearly so;
-/// the limit bounds stack use (one 4 KiB buffer per level).
+/// the limit bounds stack use (one buffer per level).
 #[cfg(target_os = "linux")]
 const MAX_DEPTH: u32 = 8;
+
+/// Eight-byte words read from a directory at once: room for the longest entry
+/// (19 bytes and a 255-byte name), and small, since a crash handler walks on
+/// the few KiB of a thread's signal stack.
+#[cfg(target_os = "linux")]
+const DIRENTS_WORDS: usize = 64;
 
 #[cfg(target_os = "linux")]
 unsafe fn remove_tree(path: *const c_char) {
@@ -103,7 +109,7 @@ unsafe fn remove_at(dirfd: libc::c_int, name: *const c_char, depth: u32) {
     }
     // Removing entries while reading a directory may make getdents skip
     // some, so rescan from the start until a pass finds nothing to remove.
-    let mut buf = [0u64; 512];
+    let mut buf = [0u64; DIRENTS_WORDS];
     for _ in 0..16 {
         if libc::lseek(fd, 0, libc::SEEK_SET) < 0 {
             break;

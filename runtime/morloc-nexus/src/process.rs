@@ -484,11 +484,13 @@ extern "C" fn sigchld_handler(_sig: libc::c_int) {
 /// std API would risk a re-entrant lock or a double-borrow if the main
 /// thread was mid-`println!` at signal time. The run-log epilogue /
 /// `summary.json` are the notable casualties; users who Ctrl-C don't
-/// expect them. A second signal skips even the pool-kill loop.
+/// expect them. A second signal skips even the pool-kill loop. One that
+/// interrupts a normal teardown does all of it: the teardown will not finish.
 extern "C" fn signal_exit_handler(sig: libc::c_int) {
     // PANIC-1
     morloc_runtime_types::panic::signal_frame(|| {
-        if !CLEANING_UP.swap(true, Ordering::SeqCst) {
+        CLEANING_UP.store(true, Ordering::SeqCst);
+        if !STOPPING.swap(true, Ordering::SeqCst) {
             stop_everything();
         }
         unsafe { libc::_exit(128 + sig) };
@@ -498,6 +500,7 @@ extern "C" fn signal_exit_handler(sig: libc::c_int) {
 // PANIC-1
 pub fn panic_exit() -> ! {
     CLEANING_UP.store(true, Ordering::SeqCst);
+    STOPPING.store(true, Ordering::SeqCst);
     stop_everything();
     unsafe { libc::_exit(morloc_runtime_types::panic::PANIC_EXIT_STATUS) };
 }
@@ -547,6 +550,9 @@ pub(crate) fn remove_startup_env(key: impl AsRef<std::ffi::OsStr>) {
     std::env::remove_var(key);
 }
 
+/// Set by the signal, panic or crash that ends the process at once.
+static STOPPING: AtomicBool = AtomicBool::new(false);
+
 // DAEMON-6
 fn stop_everything() {
     // PANIC-1: a forked child before exec owns none of these.
@@ -564,26 +570,39 @@ fn stop_everything() {
     }
 }
 
-/// Crash handler for fatal program-error signals (SIGSEGV / SIGABRT /
-/// SIGBUS / SIGFPE). Unlinks the SHM segments this nexus owns, then
-/// re-raises so the default disposition (core dump / termination)
-/// still fires and the exit status is preserved. Registered with
-/// `SA_RESETHAND`, so the handler runs once and the signal's default
-/// takes over on the re-raise.
-///
-/// Must stay async-signal-safe: it calls only `sweep_shm_segments`
-/// (shm_unlink loop over a fixed buffer, no locks/alloc) and
-/// `raise`. It deliberately does NOT run `clean_exit` or the
-/// pool-kill loop -- those are not async-signal-safe. Orphaned pools
-/// are reaped by the nexus poll's dead-pool sweep on the next run.
+/// Crash handler for fatal program-error signals: reports the signal, ends
+/// the run as an interrupt does, then re-raises so the default disposition
+/// (core dump / termination) still fires and the exit status is preserved.
+/// Registered with `SA_RESETHAND`, so the handler runs once and the signal's
+/// default takes over on the re-raise.
 extern "C" fn crash_cleanup_handler(sig: libc::c_int) {
     // PANIC-1
     morloc_runtime_types::panic::signal_frame(|| {
-        unsafe {
-            sweep_shm_segments();
-            libc::raise(sig);
-        }
+        report_crash(sig);
+        CLEANING_UP.store(true, Ordering::SeqCst);
+        STOPPING.store(true, Ordering::SeqCst);
+        stop_everything();
+        unsafe { libc::raise(sig) };
     })
+}
+
+// PANIC-1: a fixed buffer and one write.
+fn report_crash(sig: libc::c_int) {
+    let name: &[u8] = match sig {
+        libc::SIGSEGV => b" (SIGSEGV)",
+        libc::SIGABRT => b" (SIGABRT)",
+        libc::SIGBUS => b" (SIGBUS)",
+        libc::SIGFPE => b" (SIGFPE)",
+        _ => b"",
+    };
+    let digits = [b'0' + (sig / 10 % 10) as u8, b'0' + (sig % 10) as u8];
+    let mut line = [0u8; 96];
+    let mut len = 0;
+    for part in [b"\nmorloc nexus: fatal signal ".as_slice(), &digits, name, b"\n"] {
+        line[len..len + part.len()].copy_from_slice(part);
+        len += part.len();
+    }
+    unsafe { libc::write(libc::STDERR_FILENO, line.as_ptr() as *const libc::c_void, len) };
 }
 
 /// Sweep every `<basename>-<idx>` segment via `shm_unlink`. Called
@@ -664,15 +683,14 @@ pub fn install_signal_handlers() {
             libc::sigaction(libc::SIGHUP, &sa_exit, std::ptr::null_mut());
         }
 
-        // Fatal program-error signals: unlink SHM segments, then
-        // re-raise for the default disposition. SA_RESETHAND ensures
-        // the re-raise hits the default handler (core dump / kill)
-        // rather than recursing. SIGKILL is intentionally absent --
-        // it cannot be caught.
+        // Fatal program-error signals: end the run, then re-raise for the
+        // default disposition. SA_RESETHAND ensures the re-raise hits the
+        // default handler (core dump / kill) rather than recursing.
+        // SA_ONSTACK: an overflowed stack has no room for the handler.
         let mut sa_crash: libc::sigaction = std::mem::zeroed();
         sa_crash.sa_sigaction = crash_cleanup_handler as *const () as usize;
         libc::sigemptyset(&mut sa_crash.sa_mask);
-        sa_crash.sa_flags = libc::SA_RESETHAND;
+        sa_crash.sa_flags = libc::SA_RESETHAND | libc::SA_ONSTACK;
         libc::sigaction(libc::SIGSEGV, &sa_crash, std::ptr::null_mut());
         libc::sigaction(libc::SIGABRT, &sa_crash, std::ptr::null_mut());
         libc::sigaction(libc::SIGBUS, &sa_crash, std::ptr::null_mut());
@@ -866,13 +884,17 @@ pub fn exit_leaving_threads(exit_code: i32) -> ! {
     teardown(exit_code, false)
 }
 
-fn teardown(exit_code: i32, unmap: bool) -> ! {
-    // Exactly one thread runs the teardown. A second concurrent caller
-    // would repeat the waitpid sweep, the SHM unlink and
-    // morloc_run_finalize, and race the owner on the exit status.
+/// Exactly one thread runs the teardown. A second concurrent caller
+/// would repeat the waitpid sweep, the SHM unlink and
+/// morloc_run_finalize, and race the owner on the exit status.
+pub(crate) fn claim_teardown() {
     if CLEANING_UP.swap(true, Ordering::SeqCst) {
         park_until_exit();
     }
+}
+
+fn teardown(exit_code: i32, unmap: bool) -> ! {
+    claim_teardown();
     let exit_code = if BROKEN_PIPE.load(Ordering::SeqCst) { 141 } else { exit_code };
     EXIT_CODE.store(exit_code, Ordering::SeqCst);
     // DAEMON-10

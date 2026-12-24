@@ -477,6 +477,34 @@ unsafe fn serve_one(client_fd: i32, queue: &JobQueue, config: &PoolConfig, kept:
     if keep { Served::Kept } else { Served::Finishing }
 }
 
+// SOLO-1: a request whose caller is this process: `serve_one` without a socket.
+// The reply is the caller's to free, and any reference it carries is donated
+// (SHM-8).
+pub(crate) unsafe fn call_in_process(packet: *const u8, config: &PoolConfig) -> *mut u8 {
+    use crate::ipc_ffi::{begin_request, end_request, substitute_reply, Caller};
+    use crate::packet_ffi::{donate_packet_reference, make_fail_packet};
+
+    begin_request(Caller::ThisProcess, false);
+    crate::heap::dispatch_begin();
+    let mut reply = pool_dispatch_packet(packet, config.local_dispatch, config.remote_dispatch, config.dispatch_ctx);
+    crate::heap::dispatch_end();
+    if let Some(p) = substitute_reply(Caller::ThisProcess, reply) {
+        libc::free(reply as *mut c_void);
+        reply = p;
+    }
+    let donated = donate_packet_reference(reply);
+    if let Some(f) = config.release_dispatch { f(); }
+    if let Err(e) = donated {
+        libc::free(reply as *mut c_void);
+        let mut errmsg: *mut c_char = ptr::null_mut();
+        crate::error::set_errmsg(&mut errmsg, &e);
+        reply = make_fail_packet(errmsg);
+        libc::free(errmsg as *mut c_void);
+    }
+    end_request();
+    reply
+}
+
 // NET-8: wait for the next request on a kept connection, or its close. False
 // when the caller's process is gone (NET-5) or the pool is shutting down.
 unsafe fn wait_next_request(fd: i32, peer: Option<&crate::ipc_ffi::Peer>) -> bool {
@@ -761,6 +789,51 @@ mod tests {
         assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 1, "the child returned from the dispatch: status {status}");
     }
 
+    // What a dispatch below does: note a failure on its own thread, on a thread
+    // user code started, or none.
+    const HERE: usize = 1;
+    const ON_A_USER_THREAD: usize = 2;
+
+    unsafe extern "C" fn swallows_a_failure(_: u32, _: *mut *const u8, _: usize, ctx: *mut c_void) -> *mut u8 {
+        let note = || crate::ipc_ffi::morloc_note_conversion_failure(b"too big");
+        match ctx as usize {
+            HERE => assert!(note()),
+            ON_A_USER_THREAD => assert!(!std::thread::spawn(note).join().unwrap()),
+            _ => {}
+        }
+        assert_eq!(crate::ipc_ffi::conversion_may_have_failed(), !ctx.is_null());
+        let ping = morloc_runtime_types::packet::PacketHeader::ping().to_bytes();
+        let p = libc::malloc(ping.len()) as *mut u8;
+        ptr::copy_nonoverlapping(ping.as_ptr(), p, ping.len());
+        p
+    }
+
+    // SOLO-1, FMT-15: a failure that user code swallowed is the reply of a
+    // call made in this process, and no other call's.
+    #[test]
+    fn a_call_in_process_replies_with_a_swallowed_conversion_failure() {
+        use crate::packet_ffi::{make_fail_packet, make_morloc_local_call_packet, morloc_packet_is_conversion_failure};
+        let _shm = crate::init_test_shm();
+        crate::ipc_ffi::count_conversion_failures().unwrap();
+        unsafe {
+            let arg = make_fail_packet(c"arg".as_ptr());
+            let call = make_morloc_local_call_packet(0, [arg as *const u8].as_ptr(), 1, &mut ptr::null_mut());
+            for does in [0, HERE, 0, ON_A_USER_THREAD, 0] {
+                let config = PoolConfig {
+                    local_dispatch: swallows_a_failure,
+                    remote_dispatch: swallows_a_failure,
+                    dispatch_ctx: does as *mut c_void,
+                    release_dispatch: None,
+                };
+                let reply = call_in_process(call, &config);
+                assert_eq!(morloc_packet_is_conversion_failure(reply), does != 0, "a dispatch doing {does}");
+                libc::free(reply as *mut c_void);
+            }
+            libc::free(call as *mut c_void);
+            libc::free(arg as *mut c_void);
+        }
+    }
+
     // Every queued job has a free worker counted to take it.
     fn covered(q: &JobQueue) -> bool {
         let st = q.state.lock().unwrap();
@@ -834,5 +907,10 @@ mod c_abi {
     #[no_mangle]
     pub unsafe extern "C" fn pool_main(argc: i32, argv: *mut *mut c_char, config: *mut PoolConfig) -> i32 {
         super::pool_main(argc, argv, config)
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn morloc_call_in_process(packet: *const u8, config: *const PoolConfig) -> *mut u8 {
+        super::call_in_process(packet, &*config)
     }
 }

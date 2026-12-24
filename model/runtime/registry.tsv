@@ -180,7 +180,6 @@ morloc-runtime/ipc_ffi.rs::-::LAST_PEER_DEATH	thread
 morloc-runtime/ipc_ffi.rs::-::CONVERSION_FAILURE	thread		
 morloc-runtime/ipc_ffi.rs::-::CONVERSIONS_QUIET	thread		
 morloc-runtime/ipc_ffi.rs::-::CONVERSION_FAILURES	fork-scoped		
-morloc-runtime/ipc_ffi.rs::-::IS_POOL	startup		
 morloc-runtime/test_support.rs::-::TestArenaLock.state	test-only		
 morloc-runtime/test_support.rs::-::TestArenaLock.turn	test-only		
 morloc-runtime/test_support.rs::ensure_test_arena::INIT	test-only		
@@ -352,6 +351,8 @@ morloc-nexus/process.rs::-::POOL_PINS	exec-only
 morloc-nexus/process.rs::-::EXIT_STATUSES	exec-only		
 morloc-nexus/process.rs::-::POOL_LANGS	exec-only		
 morloc-nexus/process.rs::-::CLEANING_UP	exec-only		
+morloc-nexus/process.rs::-::STOPPING	exec-only		
+morloc-nexus/orchestrate.rs::-::UMASK	startup		
 morloc-nexus/process.rs::-::EXIT_CODE	exec-only		
 morloc-nexus/process.rs::-::BROKEN_PIPE	exec-only		
 morloc-nexus/process.rs::-::PANICKED	exec-only		
@@ -382,6 +383,8 @@ morloc-runtime/fork_policy.rs::a_fork_from_a_thread_local_destructor_completes::
 morloc-runtime/handle_scan.rs::-::BATCH_PATHS	thread		
 morloc-runtime/test_support.rs::-::SHM_TEST_ARENA	test-only		
 morloc-runtime/panic_ffi.rs::-::EXIT	startup		
+morloc-runtime/role.rs::-::ROLE	startup		
+morloc-runtime/role.rs::-::RUN_EXIT	startup		
 morloc-runtime/panic_ffi.rs::-::CLASSIFIER	startup		
 morloc-nexus/sigrm.rs::-::PATHS	exec-only		
 morloc-runtime/stream/tests.rs::the_nexus_connection_works_from_a_thread_local_destructor::LATE	test-only		

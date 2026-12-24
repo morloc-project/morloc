@@ -119,3 +119,53 @@ fn child_pool_runs_out() {
     let _ = out_of_shared_memory(64, MorlocError::Shm("full".into()));
     unsafe { libc::_exit(3) };
 }
+
+extern "C" fn end_the_run(status: i32) -> ! {
+    unsafe { libc::_exit(100 + status) }
+}
+
+fn as_standalone(then: impl FnOnce()) {
+    if is_test_child() {
+        crate::role::set_standalone(end_the_run);
+        then();
+        unsafe { libc::_exit(3) };
+    }
+}
+
+// SOLO-6, SOLO-14: what ends a pool ends the run, through the run's own exit.
+#[test]
+fn what_ends_a_pool_ends_a_standalone_run_through_its_exit() {
+    assert_eq!(rerun(child_test!(child_standalone_runs_out), &[]), 101);
+    assert_eq!(rerun(child_test!(child_standalone_loses_shared_memory), &[]), 101);
+    let fatal = morloc_runtime_types::panic::PANIC_EXIT_STATUS;
+    assert_eq!(rerun(child_test!(child_standalone_meets_a_defect), &[]), 100 + fatal);
+}
+
+#[test]
+#[ignore]
+fn child_standalone_runs_out() {
+    as_standalone(|| {
+        OUT_OF_SPACE.with(|f| f.set(true));
+        let _ = out_of_shared_memory(64, MorlocError::Shm("full".into()));
+    });
+}
+
+#[test]
+#[ignore]
+fn child_standalone_loses_shared_memory() {
+    as_standalone(|| exit_if_shared_memory_lost(morloc_runtime_types::SHARED_MEMORY_LOST));
+}
+
+#[test]
+#[ignore]
+fn child_standalone_meets_a_defect() {
+    as_standalone(|| {
+        extern "C" fn panicked() -> ! {
+            crate::role::end_process(morloc_runtime_types::panic::PANIC_EXIT_STATUS)
+        }
+        crate::panic_ffi::install(Some(panicked));
+        let _ = morloc_runtime_types::panic::catch(|| {
+            crate::origin::Origin::Program.length_failure(MorlocError::Shm("3".into()))
+        });
+    });
+}

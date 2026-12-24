@@ -1,0 +1,11 @@
+[-h] status 0 left 0
+[-hh] status 0 left 0
+[twice -h] status 0 left 0
+[--json-help] status 0 left 0
+[--version] status 2 left 0
+[nosuch] status 2 left 0
+[twice] status 2 left 0
+[twice one] status 1 left 0
+[twice 1] status 0 left 0
+[2,2]
+-rw-------

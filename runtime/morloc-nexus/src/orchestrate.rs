@@ -308,9 +308,7 @@ pub(crate) fn plan_write(target: &FileTarget) -> Result<Write, String> {
                 libc::fchmod(fd, (meta.mode() & 0o7777) as libc::mode_t);
             }
             Existing::Absent | Existing::Other => {
-                let mask = libc::umask(0);
-                libc::umask(mask);
-                libc::fchmod(fd, 0o666 & !mask);
+                libc::fchmod(fd, 0o666 & !startup_umask());
             }
         }
         libc::close(fd);
@@ -319,6 +317,18 @@ pub(crate) fn plan_write(target: &FileTarget) -> Result<Write, String> {
     let temp = String::from_utf8_lossy(&buf).into_owned();
     crate::sigrm::register(&temp)?;
     Ok(Write::Staged { temp, dest })
+}
+
+static UMASK: std::sync::OnceLock<libc::mode_t> = std::sync::OnceLock::new();
+
+/// The process's umask. It can be read only by setting it, so the first call,
+/// which reads it, is made at startup.
+pub(crate) fn startup_umask() -> libc::mode_t {
+    *UMASK.get_or_init(|| unsafe {
+        let mask = libc::umask(0);
+        libc::umask(mask);
+        mask
+    })
 }
 
 /// Open the file an action's child writes to.

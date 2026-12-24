@@ -127,6 +127,7 @@ fn main() {
     // `file`/`view` and the early-exit flags short-circuit before that, so it
     // must be set up front to cover them too.
     unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN); }
+    orchestrate::startup_umask();
 
     // A command-line argument is text (BASE-5); `std::env::args` panics on
     // one that is not, so every argument is checked once, here.
@@ -351,6 +352,25 @@ fn main() {
     // module name (the manifest filename is always "manifest.json", so it
     // cannot serve as the program identity).
     let prog_name = cli::program_display_name(&manifest.name);
+
+    // Route through the manifest-driven parser. `user_zone`
+    // is the command zone from the pre-scan split -- everything
+    // to the right of `@` (or, in multi-export mode, to the
+    // right of the subcommand-name boundary). clap-manifest
+    // applies auto-help and unknown-flag rejection against the
+    // manifest's command surface. Nexus flags placed in the
+    // command zone are rejected here as unknown; users must
+    // place them left of `@` or left of the subcommand.
+    //
+    // LIFE-4: help and a refused command line end the process here, before
+    // the run has a directory to remove.
+    let names_a_command = !config.mcp_flag
+        && !config.daemon_flag
+        && config.packet_path.is_none()
+        && !matches!(config.child, dispatch::ChildMode::Replay { .. });
+    let parsed = names_a_command.then(|| {
+        phase2::parse_run(&manifest, &user_zone, &prog_name, format_explicit, config.output_path.as_deref())
+    });
 
     // Re-read the raw manifest payload string from disk. The
     // structured manifest was already loaded and validated inside
@@ -724,21 +744,7 @@ fn main() {
             process::clean_exit(0);
         }
 
-        // Route through the manifest-driven parser. `user_zone`
-        // is the command zone from the pre-scan split -- everything
-        // to the right of `@` (or, in multi-export mode, to the
-        // right of the subcommand-name boundary). clap-manifest
-        // applies auto-help and unknown-flag rejection against the
-        // manifest's command surface. Nexus flags placed in the
-        // command zone are rejected here as unknown; users must
-        // place them left of `@` or left of the subcommand.
-        let parsed = phase2::parse_run(
-            &manifest,
-            &user_zone,
-            &prog_name,
-            format_explicit,
-            config.output_path.as_deref(),
-        );
+        let parsed = parsed.expect("a command line that names a command is parsed at startup");
 
         // Opened only once the arguments parse, so a rejected command line
         // leaves the file untouched. Call-packet mode writes its own output

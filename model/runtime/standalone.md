@@ -106,7 +106,7 @@ whole run. `@try` does not catch it, as it does not catch a pool's death
 - A defect that ends a pool (PANIC-13, PANIC-14) ends the run with status 70.
 
 Every one of these but the direct `_exit` removes the run directory and the
-temporary files beside the outputs, as an interrupt does; a file named by `-o`
+temporary files beside the outputs (LIFE-8); a file named by `-o`
 keeps what it held. Only a kill that cannot be caught leaves them, the run
 directory to a later run's sweep (SOLO-4). A forked child that crashes or
 exits removes nothing.

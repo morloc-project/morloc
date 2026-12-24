@@ -1,4 +1,5 @@
 use super::*;
+use crate::role::Role;
 
 /// Allocate at least `size` bytes from shared memory and return a pointer
 /// to the start of the data region.
@@ -49,7 +50,7 @@ thread_local! {
 // SHM-17
 pub(super) fn out_of_shared_memory(size: usize, e: MorlocError) -> MorlocError {
     let out_of_space = OUT_OF_SPACE.with(|f| f.replace(false));
-    if !out_of_space || !crate::ipc_ffi::is_pool_process() || size > fallback_capacity() {
+    if !out_of_space || crate::role::role() == Role::Nexus || size > fallback_capacity() {
         return e;
     }
     lose_shared_memory(&format!("{}cannot allocate {size} bytes ({e})", morloc_runtime_types::SHARED_MEMORY_LOST))
@@ -67,18 +68,20 @@ pub(super) fn lost(e: MorlocError) -> MorlocError {
 
 // SHM-17, PANIC-14
 pub(crate) fn exit_if_shared_memory_lost(msg: &str) {
-    if msg.contains(morloc_runtime_types::SHARED_MEMORY_LOST) && crate::ipc_ffi::is_pool_process() {
+    if msg.contains(morloc_runtime_types::SHARED_MEMORY_LOST) && crate::role::role() != Role::Nexus {
         lose_shared_memory(msg);
     }
 }
 
 // SHM-17
 fn lose_shared_memory(why: &str) -> ! {
-    let msg = format!("morloc pool: {why}; every pool ends\n");
-    unsafe {
-        libc::write(2, msg.as_ptr() as *const libc::c_void, msg.len());
-        libc::_exit(morloc_runtime_types::EXIT_SHARED_MEMORY_LOST);
-    }
+    // SOLO-6: no nexus is left to turn a pool's status into the run's.
+    let (msg, status) = match crate::role::role() {
+        Role::Standalone => (format!("Error: {why}\n"), 1),
+        _ => (format!("morloc pool: {why}; every pool ends\n"), morloc_runtime_types::EXIT_SHARED_MEMORY_LOST),
+    };
+    unsafe { libc::write(2, msg.as_ptr() as *const libc::c_void, msg.len()) };
+    crate::role::end_process(status)
 }
 
 // SHM-17: a request no volume could ever hold is not exhaustion.

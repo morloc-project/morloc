@@ -149,30 +149,3 @@
   must never substitute for `-` where `-` can be a value. Spec gap: CLI-1
   and CLI-3 do not say when a bare `-` is stdin; needs a ruling on whether
   bare `-` stays the stdin shorthand outside `@stdin`/`@source file`.
-- **Help and usage errors leave the run directory behind.** [reproduced
-  2026-12-23, 0.117.0] `./prog -h`, `-hh`, `./prog cmd -h` and `./prog
-  --version` (refused, exit 2) each leave `/tmp/morloc.XXXXXX`, holding
-  `.owner`, `temps` and the stdio socket, until a later run's startup sweep.
-  In a container without /proc the owner record is `<pid> 0 ? ?` and the
-  directory was still there after six later runs. main.rs makes the run
-  directory (`init_shm`) before `phase2::parse_run` parses the command, and
-  phase2.rs leaves by `e.exit()` and `std::process::exit(2)` (:151, :153,
-  :253) without `clean_exit`. Fix direction: parse before making the
-  directory, which also makes help cheaper; or leave through `clean_exit`.
-  Spec gap: LIFE-4 does not say when the directory is removed.
-- **An interrupt during a normal exit skips the cleanup.** [read 2026-12-24]
-  `teardown` sets `CLEANING_UP` first (process.rs :873), and
-  `signal_exit_handler` (:488) runs `stop_everything` only when it is the one
-  to set it. So a first SIGTERM or SIGINT while teardown finishes streams or
-  syncs the output file leaves by `_exit` with the pools running, and the run
-  directory and the temporary file beside `-o` in place. Spec gap: DAEMON-6
-  and LIFE-4 do not say what an interrupt during teardown does.
-- **A stack overflow in the nexus is not reported.** [read 2026-12-24] The
-  crash handler (process.rs :672-679) is installed without `SA_ONSTACK`, so on
-  an overflowed stack it cannot run: no message, and the run directory and
-  shared memory are left to the next sweep. Spec gap: STATE-7 speaks of a
-  pool worker's signal stack, not the nexus's.
-- **The umask is 0 for a moment while other threads run.** [read 2026-12-24]
-  `plan_write` (orchestrate.rs :311) reads the umask by setting it to 0 and
-  back, so a file another thread creates in between is open to everyone.
-  `/proc/self/status` gives it without a write; or read it at startup.

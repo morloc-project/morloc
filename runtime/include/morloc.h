@@ -1757,6 +1757,9 @@ int64_t mlc_open_ifile(const Schema* schema, const char* path, ERRMSG);
 // A pool's defect exit calls this first: when `msg` says shared memory was
 // lost, the process ends with status 71 instead (SHM-17, PANIC-14).
 void morloc_exit_if_shared_memory_lost(const char* msg);
+// End this process with `status`, and with it the run when the run is one
+// process (SOLO-14).
+void morloc_end_process(int32_t status);
 // Close any open handle, bumping its registry slot's generation.
 // Returns 0 on success, non-zero on failure.
 int32_t mlc_close(int64_t handle, ERRMSG);

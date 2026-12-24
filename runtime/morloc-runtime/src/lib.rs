@@ -55,6 +55,7 @@ pub mod origin;
 pub mod json_ffi;
 pub mod packet_ffi;
 pub mod ipc_ffi;
+pub(crate) mod role;
 pub(crate) mod http_ffi;
 pub mod slurm_ffi;
 pub(crate) mod slurm_bridge;

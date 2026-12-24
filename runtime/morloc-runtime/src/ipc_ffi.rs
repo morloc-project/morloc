@@ -274,8 +274,8 @@ pub(crate) unsafe fn close_socket(socket_id: i32) {
         }
         let _ = REQUEST.try_with(|r| {
             let mut request = r.get();
-            if request.fd == socket_id {
-                request.fd = -1;
+            if request.caller == Caller::Socket(socket_id) {
+                request.caller = Caller::Nobody;
                 r.set(request);
             }
         });
@@ -872,7 +872,7 @@ pub(crate) unsafe fn read_request(client_fd: i32) -> Result<*mut u8, ReadFailure
     // NET-7: a held descriptor's number repeats, so nothing of the last request carries over.
     REQUEST.with(|r| {
         let mut request = r.get();
-        request.fd = -1;
+        request.caller = Caller::Nobody;
         request.asked = false;
         request.replied_kept = false;
         r.set(request);
@@ -889,8 +889,24 @@ pub(crate) unsafe fn read_request(client_fd: i32) -> Result<*mut u8, ReadFailure
     }
     let request = read.packet;
     let asked = take_keep_bit(request);
+    begin_request(Caller::Socket(client_fd), asked);
+    Ok(request)
+}
+
+/// Who waits for the reply to the request a thread serves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Caller {
+    Nobody,
+    Socket(i32),
+    // SOLO-1
+    ThisProcess,
+}
+
+/// Record the request this thread serves from here on. What fails while it
+/// runs is counted from now.
+pub(crate) fn begin_request(caller: Caller, asked: bool) {
     REQUEST.with(|r| r.set(Request {
-        fd: client_fd,
+        caller,
         generation: crate::fork_policy::generation(),
         failures: Failures::now(),
         asked,
@@ -899,12 +915,15 @@ pub(crate) unsafe fn read_request(client_fd: i32) -> Result<*mut u8, ReadFailure
     LAST_PEER_DEATH.with(|m| m.borrow_mut().take());
     take_conversion_failure();
     morloc_quiet_conversions(false);
-    Ok(request)
+}
+
+pub(crate) fn end_request() {
+    begin_request(Caller::Nobody, false);
 }
 
 #[derive(Clone, Copy)]
 struct Request {
-    fd: i32,
+    caller: Caller,
     generation: u64,
     failures: Failures,
     asked: bool,
@@ -914,14 +933,14 @@ struct Request {
 // NET-7
 pub(crate) fn request_asked_keep(client_fd: i32) -> bool {
     let request = REQUEST.with(|r| r.get());
-    request.fd == client_fd && request.asked
+    request.caller == Caller::Socket(client_fd) && request.asked
 }
 
 // NET-9
 pub(crate) fn take_replied_kept(client_fd: i32) -> bool {
     REQUEST.with(|r| {
         let mut request = r.get();
-        let kept = request.fd == client_fd && request.replied_kept;
+        let kept = request.caller == Caller::Socket(client_fd) && request.replied_kept;
         request.replied_kept = false;
         r.set(request);
         kept
@@ -936,7 +955,7 @@ fn reply_keeps(client_fd: i32) -> bool {
 fn note_replied_kept(client_fd: i32) {
     REQUEST.with(|r| {
         let mut request = r.get();
-        if request.fd == client_fd {
+        if request.caller == Caller::Socket(client_fd) {
             request.replied_kept = true;
             r.set(request);
         }
@@ -946,7 +965,7 @@ fn note_replied_kept(client_fd: i32) {
 thread_local! {
     static REQUEST: std::cell::Cell<Request> = const {
         std::cell::Cell::new(Request {
-            fd: -1,
+            caller: Caller::Nobody,
             generation: 0,
             failures: Failures { peer_deaths: 0, pipe_closes: 0, conversions: 0 },
             asked: false,
@@ -1024,9 +1043,9 @@ pub(crate) fn note_pipe_closed() -> i32 {
 }
 
 // LIFE-5
-fn failure_since_request(client_fd: i32) -> Option<*mut u8> {
+fn failure_since_request(caller: Caller) -> Option<*mut u8> {
     let request = REQUEST.with(|r| r.get());
-    if request.fd != client_fd {
+    if request.caller != caller {
         return None;
     }
     let now = Failures::now();
@@ -1046,7 +1065,7 @@ fn failure_since_request(client_fd: i32) -> Option<*mut u8> {
 // thread that does and hands it the note (WPOOL-3).
 fn notes_reach_the_request() -> bool {
     let request = REQUEST.with(|r| r.get());
-    (request.fd >= 0 && request.generation == crate::fork_policy::generation()) || crate::par_pool::is_helper()
+    (request.caller != Caller::Nobody && request.generation == crate::fork_policy::generation()) || crate::par_pool::is_helper()
 }
 
 // FMT-15: true when the failure is kept for the reply of this thread.
@@ -1073,7 +1092,7 @@ pub(crate) fn take_conversion_failure() -> Option<Vec<u8>> {
 // code started.
 pub(crate) fn conversions_before() -> Option<u64> {
     let request = REQUEST.with(|r| r.get());
-    if request.fd >= 0 { Some(request.failures.conversions) } else { crate::par_pool::helper_conversions() }
+    if request.caller != Caller::Nobody { Some(request.failures.conversions) } else { crate::par_pool::helper_conversions() }
 }
 
 // FMT-15: what to report if a conversion failed in the work this thread does.
@@ -1100,9 +1119,9 @@ pub(crate) fn morloc_quiet_conversions(quiet: bool) -> bool {
 }
 
 // FMT-15
-unsafe fn conversion_failure_since_request(client_fd: i32, packet: *const u8) -> Option<*mut u8> {
+unsafe fn conversion_failure_since_request(caller: Caller, packet: *const u8) -> Option<*mut u8> {
     let request = REQUEST.with(|r| r.get());
-    if request.fd != client_fd {
+    if request.caller != caller {
         return None;
     }
     let noted = conversion_failed()?;
@@ -1118,10 +1137,20 @@ unsafe fn conversion_failure_since_request(client_fd: i32, packet: *const u8) ->
     Some(crate::packet_ffi::make_conversion_failure_packet(&text))
 }
 
+/// The failure to reply with in place of `packet`, when one was noted while
+/// this thread served the request (LIFE-5, FMT-15).
+pub(crate) unsafe fn substitute_reply(caller: Caller, packet: *const u8) -> Option<*mut u8> {
+    let substitute = failure_since_request(caller).or_else(|| conversion_failure_since_request(caller, packet));
+    if substitute.is_some_and(|p| p.is_null()) {
+        morloc_runtime_types::panic::fatal("out of memory building a failure reply");
+    }
+    substitute
+}
+
 // FORK-12
 fn refuse_a_reply_from_a_fork(client_fd: i32) {
     let request = REQUEST.with(|r| r.get());
-    if request.fd == client_fd {
+    if request.caller == Caller::Socket(client_fd) {
         exit_if_forked_since(request.generation);
     }
 }
@@ -1129,7 +1158,7 @@ fn refuse_a_reply_from_a_fork(client_fd: i32) {
 // FORK-12: called as soon as user code returns, on the thread that read the request.
 pub(crate) fn morloc_exit_if_forked() {
     let request = REQUEST.with(|r| r.get());
-    if request.fd >= 0 {
+    if request.caller != Caller::Nobody {
         exit_if_forked_since(request.generation);
     }
 }
@@ -1165,14 +1194,7 @@ pub(crate) unsafe fn mlc_set_self_socket(socket_path: *const c_char) {
     }
     let path = std::path::PathBuf::from(CStr::from_ptr(socket_path).to_string_lossy().into_owned());
     *SELF_SOCKET.lock() = Some(path);
-    IS_POOL.store(true, std::sync::atomic::Ordering::Release);
-}
-
-// SHM-17
-static IS_POOL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-pub(crate) fn is_pool_process() -> bool {
-    IS_POOL.load(std::sync::atomic::Ordering::Acquire)
+    crate::role::set_pool();
 }
 
 fn is_self_socket(socket_path: *const c_char) -> bool {
@@ -1771,11 +1793,8 @@ pub(crate) unsafe fn send_reply_to_foreign_server(
     refuse_a_reply_from_a_fork(client_fd);
     clear_errmsg(errmsg);
     // LIFE-5: the dispatch's own value is released as usual and not sent.
-    let substitute = failure_since_request(client_fd).or_else(|| conversion_failure_since_request(client_fd, packet));
+    let substitute = substitute_reply(Caller::Socket(client_fd), packet);
     if let Some(p) = substitute {
-        if p.is_null() {
-            morloc_runtime_types::panic::fatal("out of memory building a failure reply");
-        }
         // NET-7: the substitute answers the keep request the reply did.
         use morloc_runtime_types::packet::PKT_MODE_OFF;
         std::ptr::copy_nonoverlapping(packet.add(PKT_MODE_OFF), p.add(PKT_MODE_OFF), 2);
@@ -3044,11 +3063,11 @@ mod reuse_tests {
         (&theirs).write_all(&PacketHeader::ping().to_bytes()).unwrap();
         let got = unsafe { read_request(fd) }.ok().unwrap();
         unsafe { libc::free(got as *mut c_void) };
-        assert_eq!(REQUEST.with(|r| r.get().fd), fd);
+        assert_eq!(REQUEST.with(|r| r.get().caller), Caller::Socket(fd));
         (&theirs).write_all(&[0u8; PKT_HEADER_SIZE]).unwrap();
         assert!(unsafe { read_request(fd) }.is_err(), "a header with no magic was read");
-        assert_eq!(REQUEST.with(|r| r.get().fd), -1, "the failed read kept the last request's descriptor");
-        assert!(failure_since_request(fd).is_none());
+        assert_eq!(REQUEST.with(|r| r.get().caller), Caller::Nobody, "the failed read kept the last request's descriptor");
+        assert!(failure_since_request(Caller::Socket(fd)).is_none());
     }
 
     /// The dispatch's own failure says more than the note; a value it made
@@ -3076,18 +3095,18 @@ mod reuse_tests {
             let failed = make_fail_packet(c"too big\n  at f".as_ptr());
             let mut value = PacketHeader::ping().to_bytes();
             request();
-            assert!(conversion_failure_since_request(fd, failed).is_none());
+            assert!(conversion_failure_since_request(Caller::Socket(fd), failed).is_none());
             morloc_note_conversion_failure(b"too big");
-            assert_eq!(text(conversion_failure_since_request(fd, failed).unwrap()), "too big\n  at f");
+            assert_eq!(text(conversion_failure_since_request(Caller::Socket(fd), failed).unwrap()), "too big\n  at f");
             morloc_note_conversion_failure(b"too big");
-            assert_eq!(text(conversion_failure_since_request(fd, value.as_mut_ptr()).unwrap()), "too big");
+            assert_eq!(text(conversion_failure_since_request(Caller::Socket(fd), value.as_mut_ptr()).unwrap()), "too big");
             morloc_note_conversion_failure(b"too big");
             request();
-            assert!(conversion_failure_since_request(fd, value.as_mut_ptr()).is_none());
+            assert!(conversion_failure_since_request(Caller::Socket(fd), value.as_mut_ptr()).is_none());
             assert!(!morloc_quiet_conversions(true));
             assert!(morloc_note_conversion_failure(b"too big"));
             assert!(morloc_quiet_conversions(false));
-            assert!(conversion_failure_since_request(fd, value.as_mut_ptr()).is_none());
+            assert!(conversion_failure_since_request(Caller::Socket(fd), value.as_mut_ptr()).is_none());
             count_conversion_failures().unwrap();
             request();
             assert_eq!(conversion_failed(), None);
@@ -3095,10 +3114,10 @@ mod reuse_tests {
             assert!(!std::thread::spawn(|| morloc_note_conversion_failure(b"too big")).join().unwrap());
             assert!(conversion_failed().is_some());
             std::thread::spawn(|| assert!(conversion_failed().is_none() && conversion_may_have_failed())).join().unwrap();
-            let elsewhere = text(conversion_failure_since_request(fd, value.as_mut_ptr()).unwrap());
+            let elsewhere = text(conversion_failure_since_request(Caller::Socket(fd), value.as_mut_ptr()).unwrap());
             assert_eq!(elsewhere, "a value could not be converted between languages");
             request();
-            assert!(conversion_failure_since_request(fd, value.as_mut_ptr()).is_none());
+            assert!(conversion_failure_since_request(Caller::Socket(fd), value.as_mut_ptr()).is_none());
             let child = libc::fork();
             if child == 0 {
                 libc::_exit(i32::from(morloc_note_conversion_failure(b"too big")));
@@ -3106,7 +3125,7 @@ mod reuse_tests {
             let mut status = 0;
             libc::waitpid(child, &mut status, 0);
             assert_eq!(status, 0);
-            assert!(conversion_failure_since_request(fd, value.as_mut_ptr()).is_some());
+            assert!(conversion_failure_since_request(Caller::Socket(fd), value.as_mut_ptr()).is_some());
             libc::free(failed as *mut c_void);
         }
     }
