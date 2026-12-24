@@ -1,0 +1,8 @@
+^'one' has no morloc or Rust implementation, only py$
+^    main.loc:22:13: needed by the command 'both'$
+^    main.loc:28:10: needed by the command 'left'$
+^'two' has no morloc or Rust implementation, only py, cpp$
+^    main.loc:25:22: needed by the command 'both'$
+^'shown' has no morloc or Rust implementation, only py$
+^    main.loc:32:1: needed by the command 'right'$
+! 'through'|'three'|'fine'

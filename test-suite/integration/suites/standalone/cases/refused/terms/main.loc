@@ -1,0 +1,36 @@
+-- Two terms have no implementation the executable can hold; one of them is
+-- reached by two commands, once through a morloc function, and once through
+-- an output action.
+module main (both, left, right, fine)
+
+import root-py
+import root-rust
+
+source Py from "../code.py" ("one", "shown")
+source Cpp from "../code.hpp" ("two")
+source Py from "../code.py" ("two")
+source Rust from "../code.rs" ("three")
+
+one :: Int -> Int
+two :: Int -> Int
+three :: Int -> Int
+
+--' As text
+shown :: Int -> Str
+
+through :: Int -> Int
+through x = one (x + 1)
+
+both :: Int -> Int
+both x = through x + two x
+
+left :: Int -> Int
+left x = one x
+
+--' An action needs Python
+--' @render --shown=shown
+right :: Int -> Int
+right x = three x
+
+fine :: Int -> Int
+fine x = three x

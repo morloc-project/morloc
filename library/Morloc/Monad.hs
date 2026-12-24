@@ -543,6 +543,13 @@ buildFailureNote cmd msg
         , "the type it names to a function value, a closure or a recursive type, make that"
         , "type thread-safe (Arc and Mutex in place of Rc and RefCell)."
         ]
+  -- SOLO-8: the executable's allocator is morloc's.
+  | "cargo build" `MT.isInfixOf` cmd
+  , "global_allocator" `MT.isInfixOf` MT.pack msg =
+      Just . vsep $
+        [ "A standalone executable sets the process's allocator, so no Rust code in it may"
+        , "set one with #[global_allocator]. rustc's report below names the crate that does."
+        ]
   | otherwise = Nothing
 
 -- | Execute a system call

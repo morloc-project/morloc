@@ -1,0 +1,10 @@
+-- A label that sends a call to a remote job.
+module main (far)
+
+import root-rust
+
+source Rust from "../code.rs" ("three")
+three :: Int -> Int
+
+far :: Int -> Int
+far x = big@three x

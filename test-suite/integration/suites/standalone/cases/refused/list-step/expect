@@ -1,0 +1,2 @@
+^this bracket step calls an instance with no Rust implementation, only py$
+^    main.loc:[0-9]+:12: needed by the command 'second'$

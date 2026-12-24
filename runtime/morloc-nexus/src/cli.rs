@@ -1785,6 +1785,9 @@ fn parse_run_or_daemon(argv: &[String], is_run: bool) -> ParsedInvocation {
                 );
             }
         }
+        if is_run && crate::program::is_embedded() {
+            augmented = standalone_options(augmented, &argv0);
+        }
         *sub = augmented;
     }
 
@@ -1816,6 +1819,20 @@ fn parse_run_or_daemon(argv: &[String], is_run: bool) -> ParsedInvocation {
         user_zone,
         capability_values,
     }
+}
+
+/// The `run` options as a standalone executable shows them (ALONE-9): it is
+/// its own target, and it serves nothing.
+fn standalone_options(cmd: clap::Command, exe: &str) -> clap::Command {
+    let prog = std::path::Path::new(exe)
+        .file_name()
+        .map_or_else(|| exe.to_string(), |n| n.to_string_lossy().into_owned());
+    ["target", "mcp_tools", "mcp_config"]
+        .into_iter()
+        .fold(cmd, |c, id| c.mut_arg(id, |a| a.hide(true)))
+        .about("Options for every command of this program, given before @")
+        .long_about(None)
+        .override_usage(format!("{prog} <nexus_options> @ <command> <command_options>"))
 }
 
 /// Read every capability-gated flag's value out of one subcommand's
@@ -1865,6 +1882,18 @@ mod tests {
     /// argv[0]) so tests don't depend on the environment.
     fn parse(args: &[&str]) -> Result<Nexus, clap::Error> {
         Nexus::try_parse_from(args.iter().copied())
+    }
+
+    #[test]
+    fn standalone_options_name_no_target_and_no_server() {
+        use clap::CommandFactory;
+        let run = Nexus::command().find_subcommand("run").unwrap().clone();
+        let help = standalone_options(run, "/some/where/prog").render_long_help().to_string();
+        assert!(help.contains("Usage: prog <nexus_options> @"), "{help}");
+        assert!(help.contains("--json-help") && help.contains("--output-form"), "{help}");
+        for absent in ["morloc-nexus", "TARGET", "mcp", "MCP", "manifest"] {
+            assert!(!help.contains(absent), "{absent} in: {help}");
+        }
     }
 
     #[test]

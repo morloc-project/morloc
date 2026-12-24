@@ -21,6 +21,7 @@ module Morloc.CodeGenerator.Realize
   , placeNormalized
   , evidenceProblem
   , treeName
+  , instanceLanguages
   ) where
 
 import Data.Foldable (toList)
@@ -493,12 +494,18 @@ realize tables pins s0 = do
   let AnnoS (Idx i0 _) _ _ = s0
       selfCalling = anyCallS (not . (`Set.member` specNames)) s0
       replays = anyIntrinsicS IntrReplay s0
+  standalone <- isJust <$> MM.gets stateStandalone
   langs <-
     if selfCalling || replays
       then do
         scopes <- MM.gets stateConcreteTypedefs
         case unique (map (LR.poolOf registry) (Map.keys scopes)) of
           []
+            | selfCalling && standalone ->
+                MM.throwSourcedError i0 $
+                  "this function calls itself, and a function that calls itself needs a"
+                    <+> "language to run in. Import a Rust module (`import root-rust`) to give"
+                    <+> "the program one."
             | selfCalling ->
                 MM.throwSourcedError i0 $
                   "this function calls itself, and a function that calls itself needs a"

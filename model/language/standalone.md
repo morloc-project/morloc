@@ -12,7 +12,7 @@ one interface, and what it builds can be copied anywhere.
 
 ### ALONE-1 `morloc compile` builds one static executable
 Intent: ruled 2026-12-22
-Code: deviates (not built yet)
+Code: conforms 2026-12-24
 
 `morloc compile prog.loc -o prog` typechecks and builds the program and
 writes one file, a static executable. It writes nothing else that `prog`
@@ -20,7 +20,7 @@ needs. It is a command of its own, not an option of `make`.
 
 ### ALONE-2 The target is x86_64 Linux
 Intent: ruled 2026-12-22
-Code: deviates (not built yet)
+Code: conforms 2026-12-24
 
 `--target x86_64-linux` names the platform the executable runs on, and is the
 default and the only accepted value. Any other value is refused, listing the
@@ -30,7 +30,7 @@ Why: macOS and arm are deferred, not rejected.
 
 ### ALONE-3 The options are those of `make` that apply
 Intent: proposed
-Code: deviates (not built yet)
+Code: conforms 2026-12-24
 
 `compile` takes `-o`, `-X`, `--config`, `-v`, `--workspace` and the
 `--unsafe-skip-*` family with the meaning `make` gives them, and `--target`
@@ -42,7 +42,7 @@ code to the build machine's processor is passed on: the user asked for it.
 
 ### ALONE-4 A program is pure morloc or needs only Rust
 Intent: ruled 2026-12-22
-Code: deviates (not built yet)
+Code: conforms 2026-12-24
 
 `compile` accepts a program in which every command, with everything it
 reaches, can be realized by morloc definitions and Rust implementations
@@ -54,23 +54,26 @@ another language refuses nothing.
 
 ### ALONE-5 Placement chooses among morloc and Rust implementations only
 Intent: proposed
-Code: deviates (not built yet)
+Code: conforms 2026-12-24
 
 The limit of ALONE-4 applies before COST-1 compares placements, as one more
 condition beside COST-15's, not as a check of the placement `make` would
 choose. So a term with a Python and a Rust implementation uses the Rust one,
 wherever `make` would have placed it. REAL-1 permits this. The limit comes
 from the command and cannot be written in a program, so it does not answer
-REAL-4.
+REAL-4. An implementation that ALONE-7 or ALONE-15 refuses is left out the same
+way, so it refuses the program only when no other is left. Implementations
+left out must still agree with the rest (REAL-5).
 
 ### ALONE-6 A refusal names every term that stands in the way
 Intent: proposed
-Code: deviates (not built yet)
+Code: conforms 2026-12-24
 
 A program outside ALONE-4 is refused before anything is built. The error
 names each term that has implementations but none in morloc or Rust, the
 languages it does have, its source location (DIAG-2) and the commands that
-reach it. All such terms are reported together. A term with no implementation
+reach it. All such terms are reported together. A bracket step whose instance
+has no Rust source is reported the same way. A term with no implementation
 in any language is reported as `make` reports it (REAL-3).
 
 A function that calls itself needs a language to run in even when it calls
@@ -80,22 +83,27 @@ another language.
 
 ### ALONE-7 What a standalone executable cannot do is refused at build
 Intent: proposed
-Code: deviates (not built yet)
+Code: conforms 2026-12-24
 
 Also refused before anything is built, each naming its term, module or
 package:
 
 - a label that sends a call to a remote job;
-- a module whose build stages a shared library;
-- a package that declares executables it runs (PKG-16);
-- a Rust crate that sets the process's allocator (SOLO-8 sets it).
+- a package whose setup script built a shared library, or has one and is read
+  from its working tree, where it has not run (PKG-23);
+- a package that declares executables it runs (PKG-16).
+
+A package counts only where a command reaches its code (ALONE-4), the
+conversions of a type the command uses included. A Rust crate
+that sets the process's allocator, which SOLO-8 sets, is found by the Rust
+compiler, so it is refused during the build, with an error that says why.
 
 A sourced function that starts a program its package does not declare cannot
 be seen, and fails when it runs on a machine without that program.
 
 ### ALONE-8 A failed build leaves an existing output file as it was
 Intent: proposed
-Code: deviates (not built yet)
+Code: conforms 2026-12-24
 
 The executable is written beside its destination and renamed onto it once it
 is complete.
@@ -104,7 +112,7 @@ is complete.
 
 ### ALONE-9 It has the command line `make` gives, and no other interface
 Intent: ruled 2026-12-22
-Code: deviates (not built yet)
+Code: conforms 2026-12-24
 
 Every command, option, output form, output action and help tier of the
 program's command line (CLI, CMD) is present, `--json-help` included. The
@@ -157,7 +165,7 @@ ignored.
 
 ### ALONE-14 A missing build tool is refused before anything is built
 Intent: ruled 2026-12-24
-Code: deviates (not built yet)
+Code: conforms 2026-12-24
 
 The build needs the Rust standard library and a C compiler for the target.
 `compile` first builds and links a small static program with them. When that
@@ -166,7 +174,7 @@ fails, the error names what is missing and the command that installs it.
 
 ### ALONE-15 `@datafile` is refused
 Intent: ruled 2026-12-24
-Code: deviates (not built yet)
+Code: conforms 2026-12-24
 
 The path it stands for (INTR-5) is on the building machine. A program in which
 a command reaches `@datafile` is refused, naming the term that uses it.

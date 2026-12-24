@@ -53,6 +53,7 @@ import qualified Morloc.CodeGenerator.Nexus as Nexus
 import qualified Morloc.CodeGenerator.SystemConfig as SC
 import Morloc.CodeGenerator.Parameterize (parameterize)
 import Morloc.CodeGenerator.Guest.Pass (lowerGuests)
+import Morloc.CodeGenerator.RustOnly (restrictToRust)
 import Morloc.CodeGenerator.Realize (placeNormalized, realityCheck)
 import qualified Morloc.CodeGenerator.Infer as Infer
 import Morloc.CodeGenerator.Segment (checkScopes, segment)
@@ -155,6 +156,8 @@ realizeTyped ::
     )
 realizeTyped es =
   skipGenericExports es
+    -- a standalone executable holds morloc and Rust code only (ALONE-5)
+    >>= standaloneOnly
     -- the shared specializations the exports call are trees of their own
     >>= (\es -> MM.gets stateSpecs >>= \(Specs specs) -> return (es <> specs))
     -- a streaming command's `Collect a` is unit from here on (STRM-7)
@@ -176,6 +179,17 @@ realizeTyped es =
     -- evaluate each named value once, where its uses need it
     >>= shareAllBindings
     >>= realityCheck
+
+-- | Limit a program built as a standalone executable to the code one holds.
+-- Alternatives it leaves out must still agree with the others (REAL-5), so
+-- they are compared first.
+standaloneOnly :: [AnnoS (Indexed TypeU) Many Int] -> MorlocMonad [AnnoS (Indexed TypeU) Many Int]
+standaloneOnly es = MM.gets stateStandalone >>= \s -> case s of
+  Nothing -> return es
+  Just _ -> do
+    Specs specs <- MM.gets stateSpecs
+    mapM_ (F.valuecheck . F.resolveTypes) (es <> specs)
+    restrictToRust es
 
 -- | Replace every @Collect a@ with @()@ and @closeCollect with @close, in
 -- the trees and in the export types codegen reads. What a command streams
@@ -381,7 +395,8 @@ emitRealized ::
   MorlocMonad Emitted
 emitRealized translateFn realized =
   return realized
-    >>= (\x -> reportWorkingTrees >> stageExposures >> return x)
+    -- a standalone executable holds no code that reads an exposed file
+    >>= (\x -> reportWorkingTrees >> MM.gets stateStandalone >>= maybe stageExposures (const (return ())) >> return x)
     -- Evaluate applied lambdas. gASTs run in the pure nexus evaluator, which
     -- cannot hold a native closure, so let-bound lambdas are always inlined
     -- there; rASTs become pools, where a multiply-used lambda is kept as a

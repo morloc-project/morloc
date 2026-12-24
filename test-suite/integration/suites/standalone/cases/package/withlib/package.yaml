@@ -1,0 +1,4 @@
+name: withlib
+library: golden
+version: 0.1.0
+setup: setup.sh

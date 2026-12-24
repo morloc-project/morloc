@@ -68,7 +68,8 @@ import qualified Morloc.ProgramBuilder.Install as Install
 import Morloc.ProgramBuilder.Paths (installedManifestPath, installedProgramDir, buildDirName)
 import Morloc.Typecheck.Internal (prettySignature, prettyTypeU)
 import System.Directory
-  ( createDirectoryIfMissing
+  ( canonicalizePath
+  , createDirectoryIfMissing
   , doesDirectoryExist
   , doesFileExist
   , getCurrentDirectory
@@ -104,6 +105,7 @@ runMorloc args = do
   let verbose = getVerbosity args
   runPassed <- case args of
     (CmdMake g) -> cmdMake g verbose config buildConfig
+    (CmdCompile g) -> cmdCompile g verbose config buildConfig
     (CmdInstall g) -> cmdInstall g verbose config buildConfig
     (CmdTypecheck g) -> cmdTypecheck g verbose config buildConfig
     (CmdDump g) -> cmdDump g verbose config buildConfig
@@ -127,6 +129,7 @@ runMorloc args = do
 -- | read the global morloc config file or return a default one
 getConfig :: CliCommand -> IO Config.Config
 getConfig (CmdMake g) = getConfig' (makeConfig g) (makeVanilla g)
+getConfig (CmdCompile g) = getConfig' (compileConfig g) False
 getConfig (CmdInstall g) = getConfig' (installConfig g) (installVanilla g)
 getConfig (CmdTypecheck g) = getConfig' (typecheckConfig g) (typecheckVanilla g)
 getConfig (CmdDump g) = getConfig' (dumpConfig g) (dumpVanilla g)
@@ -151,6 +154,7 @@ getConfig' filename _ = Config.loadMorlocConfig (Just filename)
 
 getVerbosity :: CliCommand -> Int
 getVerbosity (CmdMake g) = makeVerbose g
+getVerbosity (CmdCompile g) = compileVerbose g
 getVerbosity (CmdInstall g) = installVerbose g
 getVerbosity (CmdTypecheck g) = typecheckVerbose g
 getVerbosity (CmdDump g) = dumpVerbose g
@@ -425,6 +429,49 @@ cmdMake args verbosity config buildConfig0 = do
       hPutStrLn stderr "Error: expression builds (-e) require --name or -o to name the program"
       return False
     Just progKey -> cmdMakeWith args verbosity config buildConfig path code progKey
+
+-- | Build a program as one static executable (ALONE-1).
+cmdCompile :: CompileCommand -> Int -> Config.Config -> BuildConfig -> IO Bool
+cmdCompile args verbosity config buildConfig = do
+  (path, code) <- readScript False (compileScript args)
+  let progKey = maybe "main" takeBaseName path
+      name = if null (compileOut args) then progKey else compileOut args
+  out <- makeAbsolute name
+  isDir <- doesDirectoryExist out
+  hasParent <- doesDirectoryExist (takeDirectory out)
+  isScript <- maybe (return False) (\p -> (==) <$> canonicalizePath p <*> canonicalizePath out) path
+  resolved <- resolveLangParams buildConfig (compileLangParams args)
+  let refuse msg = hPutStrLn stderr ("Error: " <> msg) >> return False
+  case resolved of
+    Left err -> hPutStrLn stderr (T.unpack err) >> return False
+    Right _ | isDir -> refuse ("cannot write '" <> name <> "': it is a directory. Name another file with -o")
+    Right _ | isScript -> refuse ("the executable would replace the program's source, '" <> name <> "'. Name another file with -o")
+    Right _ | not hasParent -> refuse ("cannot write '" <> name <> "': its directory does not exist")
+    Right langParams -> do
+      let mopts =
+            MakeOptions
+              { moUnsafeSkipNullCheck = compileUnsafeSkipNullCheck args
+              , moUnsafeSkipUtf8Check = compileUnsafeSkipUtf8Check args
+              , moUnsafeSkipEnumCheck = compileUnsafeSkipEnumCheck args
+              , moInlineSize = Nothing
+              , moNoShm = False
+              , moTmpdir = Nothing
+              , moDebugTrace = False
+              , moLangParams = langParams
+              , moProgramKey = Just (takeFileName out)
+              , moWrapperSpecs = Just []
+              , moBuildParentDir = Just (takeDirectory out)
+              , moSsh = False
+              , moRebuild = Nothing
+              , moWorkspace = compileWorkspace args
+              , moRegister = False
+              , moReplace = False
+              }
+          action = do
+            MM.modify $ \s -> (applyMakeOptions mopts s) {stateInstall = False, stateStandalone = Just (Standalone out MuslLibc)}
+            M.writeProgram translator path code
+      result <- MM.runMorlocMonad (Just (takeFileName out)) verbosity config buildConfig action
+      MM.writeMorlocReturn result
 
 cmdMakeWith :: MakeCommand -> Int -> Config.Config -> BuildConfig -> Maybe Path -> Code -> String -> IO Bool
 cmdMakeWith args verbosity config buildConfig path code progKey = do

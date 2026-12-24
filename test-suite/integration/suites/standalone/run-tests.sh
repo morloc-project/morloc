@@ -4,10 +4,12 @@
 #
 #   cases    what only such a program does: exits, crashes, forks, its own
 #            children, where its files go, two programs sharing a cache
+#   refused  programs `morloc compile` turns down, and what it says of each
+#            (model/language/standalone.md, ALONE)
 #   goldens  every golden that names no other language, its program replaced
 #            by the standalone executable, compared with its expected output
 #
-#   run-tests.sh [-j N] [--static] [cases|goldens|GOLDEN_PATH]...     default: both
+#   run-tests.sh [-j N] [--static] [cases|refused|goldens|GOLDEN_PATH]...     default: all
 #
 # --static builds for musl, as `morloc compile` does; it needs the tools
 # that command asks for.
@@ -24,15 +26,26 @@ while [[ $# -gt 0 ]]; do
         *) what+=("$1"); shift ;;
     esac
 done
-[[ ${#what[@]} -eq 0 ]] && what=(cases goldens)
+[[ ${#what[@]} -eq 0 ]] && what=(cases refused goldens)
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/mlc-standalone.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 export WORK TS HERE
 export MORLOC_REAL="$(command -v morloc)"
+# Outside any managed environment, as the goldens run: a case with a store of
+# its own could not join one.
+unset _MORLOC_ENV _MORLOC_BUILD_HOOK
+REAL_STATE="${MORLOC_STATE:-${MORLOC_HOME:-$HOME/.local/share/morloc}}"
 
 build() { # build SOURCE_DIR OUT
-    (cd "$1" && MORLOC_TEST_STANDALONE="$2" "$MORLOC_REAL" make -X rust:lto=off -o main main.loc) \
+    (
+        cd "$1" || exit 1
+        if [[ -n "${MORLOC_TEST_STANDALONE_MUSL:-}" ]]; then
+            "$MORLOC_REAL" compile -o "$2" -X rust:lto=off main.loc
+        else
+            MORLOC_TEST_STANDALONE="$2" "$MORLOC_REAL" make -o main -X rust:lto=off main.loc
+        fi
+    ) \
         > "$2.log" 2>&1 && [[ -x "$2" ]] || { echo "build failed: $1"; cat "$2.log"; return 1; }
 }
 
@@ -108,6 +121,10 @@ run_cases() {
     [[ "$(cat "$WORK/lines")" == $'0\n1\n2' ]] && ok || bad "outputs: the file" "$(cat "$WORK/lines")"
     check child-options 2 'not options of this program' "$p" --mlc-internal x @ sizes 3
     check call-packet 2 'not options of this program' "$p" --call-packet x @
+    check nexus-help 0 '^Usage: prog <nexus_options> @' "$p" -h @
+    "$p" -h @ | grep -qiE 'mcp|target|morloc-nexus' && bad "nexus-help: offers what the program has not" "$("$p" -h @)" || ok
+    check no-daemon 2 'unexpected argument' "$p" --daemon @
+    check no-eval 2 'no such command' "$p" eval
     check mcp-config 2 'not options of this program' "$p" --mcp-config
     check mcp-tools 2 'not options of this program' "$p" --mcp-tools @
     check json-help 0 '"sizes"' "$p" --json-help
@@ -151,6 +168,89 @@ run_cases() {
     check cached-two 0 '^12$' "$WORK/two" answer 10
     check cached-again 0 '^11$' "$WORK/one" answer 10
     unset MORLOC_CACHE_BASE
+}
+
+# Helpers that each call the one before twice, above one Python function.
+deep_program() {
+    printf 'module main (run)\nimport root-rust\nsource Py from "code.py" ("one")\none :: Int -> Int\n'
+    printf 'f0 :: Int -> Int\nf0 x = one x\n'
+    local i sum
+    for i in $(seq 1 30); do
+        sum="$(printf ' + x * %d' $(seq 1 12))"
+        printf 'f%d :: Int -> Int\nf%d x = f%d (f%d x)%s\n' "$i" "$i" "$((i - 1))" "$((i - 1))" "$sum"
+    done
+    printf 'run :: Int -> Int\nrun x = f30 x\n'
+}
+
+# A refused program says each line of its `expect` file, says nothing that a
+# line there begun with ! matches, writes nothing, and leaves an executable of
+# an earlier build as it was.
+run_refused() {
+    cp -r "$HERE/cases" "$WORK/refusals"
+    local d name out rc before said
+    for d in "$WORK"/refusals/refused/*/; do
+        name="$(basename "$d")"
+        cd "$d"
+        echo earlier > out
+        before="$(ls -A)"
+        out="$(timeout 60 "$MORLOC_REAL" compile -o out main.loc 2>&1)"
+        rc=$?
+        said=1
+        while IFS= read -r line; do
+            case "$line" in
+                "! "*) grep -qE -- "${line#! }" <<< "$out" && { said=0; bad "refused $name: says ${line#! }" "$out"; } ;;
+                *) grep -qE -- "$line" <<< "$out" || { said=0; bad "refused $name: no line matches $line" "$out"; } ;;
+            esac
+        done < expect
+        if [[ $rc -eq 0 ]]; then bad "refused $name: accepted"
+        elif [[ "$(cat out)" != earlier || "$(ls -A)" != "$before" ]]; then bad "refused $name: changed files" "$(ls -A)"
+        elif [[ $said -eq 1 ]]; then ok
+        fi
+    done
+    # A package whose setup built a library is refused where it is used.
+    export MORLOC_STATE="$WORK/refusals/state"
+    mkdir "$MORLOC_STATE"
+    cp "$REAL_STATE/LAYOUT" "$MORLOC_STATE/"
+    cd "$WORK/refusals/package"
+    if "$MORLOC_REAL" library add golden github:golden > "$WORK/package.log" 2>&1 && "$MORLOC_REAL" install ./withlib >> "$WORK/package.log" 2>&1; then
+        check package-library 1 "the package 'golden/withlib' has shared libraries built by its setup script: libthree.so" "$MORLOC_REAL" compile uses/main.loc
+        check package-unused 1 "^'one' has no morloc" "$MORLOC_REAL" compile imports/main.loc
+        # The package itself, from its installed copy and from its own tree.
+        local installed
+        installed="$(find "$MORLOC_STATE" -path '*golden/withlib/main.loc')"
+        cd "$(dirname "$installed")"
+        check package-itself 1 'has shared libraries built by its setup script: libthree.so' "$MORLOC_REAL" compile -o "$WORK/no" main.loc
+        cd "$WORK/refusals/package/withlib"
+        check package-tree 1 'has a setup script' "$MORLOC_REAL" compile -o "$WORK/no" main.loc
+        cd "$WORK/refusals/package"
+        "$MORLOC_REAL" compile imports/main.loc 2>&1 | grep -q withlib && bad "package-unused: names the package" || ok
+    else
+        bad "package: not installed" "$(cat "$WORK/package.log")"
+    fi
+    export MORLOC_STATE="$REAL_STATE"
+    if build "$WORK/refusals/allocator" "$WORK/allocator" > "$WORK/allocator.out"; then bad "allocator: accepted"
+    elif grep -q "sets the process's allocator" "$WORK/allocator.out"; then ok
+    else bad "allocator: another error" "$(cat "$WORK/allocator.out")"
+    fi
+    mkdir "$WORK/refusals/plain"
+    cd "$WORK/refusals/plain"
+    cp ../refused/code.py .
+    deep_program > deep.loc
+    check deep 1 "^'one' has no morloc" "$MORLOC_REAL" compile -o deep deep.loc
+    cp deep.loc tool
+    check output-is-source 1 "would replace the program's source" "$MORLOC_REAL" compile tool
+    cmp -s deep.loc tool && ok || bad "output-is-source: the source changed"
+    cd "$WORK/refusals/chosen/user"
+    check target 1 'accepted platforms are: x86_64-linux' "$MORLOC_REAL" compile --target arm64-darwin main.loc
+    check output-directory 1 'its directory does not exist' "$MORLOC_REAL" compile -o none/out main.loc
+    if build "$WORK/refusals/chosen/user" "$WORK/chosen"; then
+        check chosen 0 '^"rust"$' "$WORK/chosen" which 1
+        check chosen-deep 0 '^"rust"$' "$WORK/chosen" whichDeep 1
+        check chosen-pure 0 '^\[1,2\]$' "$WORK/chosen" pure 1
+    else
+        bad "chosen: not built"
+    fi
+    cd "$WORK"
 }
 
 # Goldens that name no language but Rust and build a program, less those the
@@ -222,6 +322,7 @@ run_goldens() {
 for w in ${what[@]+"${what[@]}"}; do
     case "$w" in
         cases) (run_cases; echo "$pass $fail" > "$WORK/counts"); read -r p f < "$WORK/counts"; pass=$((pass + p)) fail=$((fail + f)) ;;
+        refused) (pass=0 fail=0; run_refused; echo "$pass $fail" > "$WORK/counts"); read -r p f < "$WORK/counts"; pass=$((pass + p)) fail=$((fail + f)) ;;
         goldens)
             gs="$(candidates)"
             before=$pass

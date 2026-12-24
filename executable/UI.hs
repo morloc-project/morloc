@@ -13,6 +13,7 @@ module UI
   ( opts
   , CliCommand (..)
   , MakeCommand (..)
+  , CompileCommand (..)
   , InitCommand (..)
   , InstallCommand (..)
   , TypecheckCommand (..)
@@ -52,6 +53,7 @@ opts =
 
 data CliCommand
   = CmdMake MakeCommand
+  | CmdCompile CompileCommand
   | CmdInstall InstallCommand
   | CmdUninstall UninstallCommand
   | CmdUnregister UnregisterCommand
@@ -73,6 +75,7 @@ cliParser :: Parser CliCommand
 cliParser =
   hsubparser
     ( makeSubcommand
+        <> compileSubcommand
         <> installSubcommand
         <> uninstallSubcommand
         <> unregisterSubcommand
@@ -152,6 +155,66 @@ makeCommandParser =
 
 makeSubcommand :: Mod CommandFields CliCommand
 makeSubcommand = command "make" (info (CmdMake <$> makeCommandParser) (progDesc "Build a morloc script"))
+
+data CompileCommand = CompileCommand
+  { compileConfig :: String
+  , compileVerbose :: Int
+  , compileOut :: String
+  , compileUnsafeSkipNullCheck :: Bool
+  , compileUnsafeSkipUtf8Check :: Bool
+  , compileUnsafeSkipEnumCheck :: Bool
+  , compileLangParams :: [String]
+  , compileWorkspace :: Maybe String
+  , compileScript :: String
+  }
+
+compileCommandParser :: Parser CompileCommand
+compileCommandParser =
+  CompileCommand
+    <$> optConfig
+    <*> optVerbose
+    <*> optCompileOut
+    <*> optUnsafeSkipNullCheck
+    <*> optUnsafeSkipUtf8Check
+    <*> optUnsafeSkipEnumCheck
+    <*> optLangParams
+    <*> optWorkspace
+    <* optTarget
+    <*> optScript
+
+compileSubcommand :: Mod CommandFields CliCommand
+compileSubcommand =
+  command "compile" $
+    info
+      (CmdCompile <$> compileCommandParser)
+      (progDesc "Build a pure morloc or Rust program into one static executable that runs without morloc")
+
+optCompileOut :: Parser String
+optCompileOut =
+  strOption
+    ( long "out"
+        <> short 'o'
+        <> metavar "OUT"
+        <> value ""
+        <> help "The executable to write (default: program name)"
+    )
+
+-- | The platforms 'compile' builds for (ALONE-2). There is one, so the value
+-- is checked and not kept.
+optTarget :: Parser ()
+optTarget =
+  option
+    (eitherReader check)
+    ( long "target"
+        <> metavar "PLATFORM"
+        <> value ()
+        <> help ("The platform the executable runs on: " ++ target ++ ", the default and the only one")
+    )
+  where
+    target = "x86_64-linux"
+    check t
+      | t == target = Right ()
+      | otherwise = Left ("cannot build for '" ++ t ++ "'; the accepted platforms are: " ++ target)
 
 -- | @lang-support@ takes no options; it prints the language-support table as
 -- JSON (the versions and packages morloc's shims build/run against).

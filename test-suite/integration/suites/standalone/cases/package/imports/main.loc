@@ -1,0 +1,10 @@
+module main (run)
+
+import golden/withlib
+
+type Py => Int = "int"
+source Py from "code.py" ("one")
+one :: Int -> Int
+
+run :: Int -> Int
+run x = one x
