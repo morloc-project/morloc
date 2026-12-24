@@ -386,7 +386,13 @@ fn run_child(exe: &str, argv: &[String], stdout: Option<std::fs::File>, stage: b
         cmd.stdout(f);
     }
     if !stage {
-        cmd.stdin(std::process::Stdio::null());
+        match morloc_runtime_types::fd::nothing_to_read() {
+            Ok(fd) => cmd.stdin(fd),
+            Err(e) => {
+                eprintln!("Error: cannot start {}: {}", exe, e);
+                return 1;
+            }
+        };
         use morloc_runtime_types::env;
         cmd.env(env::QUIET.name, "1");
         for v in [env::SUMMARY.name, env::RUN_DIR.name, env::RUN_PARENT_PID.name, env::LOG_DIR.name] {

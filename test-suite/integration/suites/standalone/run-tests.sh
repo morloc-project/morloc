@@ -69,6 +69,77 @@ check() {
     fi
 }
 
+# ALONE-10: the executable, /proc and one writable directory are the whole
+# file system, and one variable is the whole environment.
+in_an_empty_root() {
+    if ! unshare -rm true 2> /dev/null; then
+        echo "SKIP empty root: this system lets no user make one"
+        return
+    fi
+    local root="$WORK/root" run="$WORK/inroot"
+    mkdir -p "$root/proc" "$root/work" "$root/bare/proc"
+    cp "$1" "$root/prog"
+    cp "$1" "$root/bare/prog"
+    cat > "$run" << END
+#!/bin/sh
+exec env -i PATH="$PATH" TMPDIR=/work sh "$HERE/inroot.sh" "$root" /prog "\$@"
+END
+    chmod +x "$run"
+    check empty-root-help 0 '^Usage:' "$run" -h
+    check empty-root-pure 0 '^\[1,2\]$' "$run" twice 1
+    check empty-root 0 '^\[0,1,2\]$' "$run" sizes 3
+    check empty-root-big 0 '2999999\]$' "$run" sizes 3000000
+    check empty-root-caught 0 '^7$' "$run" caught 1
+    check empty-root-segfault 139 'SIGSEGV\) while executing segfault' "$run" segfault 8
+    check empty-root-stream 0 '^\[10,20,30\]$' "$run" streamed /work/stream
+    check empty-root-outputs 0 '^3$' "$run" several 3 --lines=/work/lines --count
+    [[ "$(cat "$root/work/lines")" == $'0\n1\n2' ]] && ok || bad "empty-root-outputs: the file"
+    check empty-root-table 0 '^2,row$' "$run" -f csv @ rows 3
+    check empty-root-parquet 0 '' "$run" -f parquet -o /work/rows.parquet @ table 3
+    [[ "$(head -c 4 "$root/work/rows.parquet")" == PAR1 ]] && ok || bad "empty-root-parquet: the file"
+    check empty-root-stdin 0 '^6$' sh -c 'echo "[1,2,3]" | "$@"' sh "$run" total -
+    check empty-root-closed 0 '^3$' sh -c '"$@" <&-' sh "$run" several 3 --count
+    check empty-root-program 1 'NotFound' "$run" runsAProgram hi
+    rm -f "$root/work/stream" "$root/work/lines" "$root/work/rows.parquet"
+    [[ -z "$(ls -A "$root/work")" ]] && ok || bad "empty-root: left files" "$(ls -A "$root/work")"
+    check empty-root-unwritable 1 'no directory for temporary files.*set MORLOC_TMPDIR' env -i PATH="$PATH" sh "$HERE/inroot.sh" "$root/bare" /prog sizes 3
+}
+
+# ALONE-11: the same output, errors, status and files as the program `make`
+# builds, and each reads the packets of the other.
+as_make_does() {
+    local p="$1" m="$WORK/made/main" args name
+    mkdir "$WORK/same"
+    while read -r args; do
+        name="$(tr -c 'a-zA-Z0-9\n' _ <<< "$args")"
+        # shellcheck disable=SC2086
+        (cd "$WORK/same" && TMPDIR="$WORK" timeout 60 "$p" $args 2>&1 > "$name.p" | sed "s|$p|PROGRAM|" > "$name.p.err"; echo "${PIPESTATUS[0]}" >> "$name.p.err")
+        # shellcheck disable=SC2086
+        (cd "$WORK/same" && TMPDIR="$WORK" timeout 60 "$m" $args 2>&1 > "$name.m" | sed "s|$m|PROGRAM|" > "$name.m.err"; echo "${PIPESTATUS[0]}" >> "$name.m.err")
+        if ! cmp -s "$WORK/same/$name.p" "$WORK/same/$name.m"; then bad "as make: '$args' writes something else"
+        elif ! diff "$WORK/same/$name.p.err" "$WORK/same/$name.m.err" > "$WORK/same/diff"; then bad "as make: '$args' reports something else" "$(cat "$WORK/same/diff")"
+        else ok
+        fi
+    done << 'END'
+sizes 3
+sizes x
+sizes
+panics 1
+caught 1
+rows 3
+twice 1
+-f packet @ sizes 3
+-f voidstar @ rows 3
+-f csv @ rows 3
+-f arrow @ table 3
+-f parquet @ table 3
+-f parquet @ rows 3
+several 3 --count
+END
+    check reads-made 0 '^3$' "$p" total "$WORK/same/_f_packet___sizes_3.m"
+    check made-reads 0 '^3$' "$m" total "$WORK/same/_f_packet___sizes_3.p"
+}
+
 run_cases() {
     cp -r "$HERE/cases" "$WORK/cases"
     cp -r "$WORK/cases/cached" "$WORK/cases/cached2"
@@ -77,8 +148,10 @@ run_cases() {
     build "$WORK/cases/user" "$WORK/prog" & local a=$!
     build "$WORK/cases/cached" "$WORK/one" & local b=$!
     build "$WORK/cases/cached2" "$WORK/two" & local c=$!
+    cp -r "$HERE/cases/user" "$WORK/made"
+    (cd "$WORK/made" && "$MORLOC_REAL" make -X rust:lto=off -o main main.loc) > "$WORK/made.log" 2>&1 & local d=$!
     local built=0
-    for job in $a $b $c; do wait $job || built=1; done
+    for job in $a $b $c $d; do wait $job || built=1; done
     [[ $built -eq 0 ]] || { bad "building the cases"; return; }
     local p="$WORK/prog"
     # Nothing beside the executable serves it.
@@ -108,6 +181,11 @@ run_cases() {
     # No file, a volume included, may pass 4 MB.
     check out-of-memory 1 'shared memory error: Failed to allocate' \
         bash -c 'trap "" XFSZ; ulimit -f 4096; exec "$0" sizes 3000000' "$p"
+
+    # ALONE-13
+    check other-installation 0 '^\[0,1,2\]$' env MORLOC_HOME=/nonexistent MORLOC_STATE=/nonexistent MORLOC_NO_SUCH_VARIABLE=1 "$p" sizes 3
+    [[ -n "${MORLOC_TEST_STANDALONE_MUSL:-}" ]] && in_an_empty_root "$p"
+    as_make_does "$p"
 
     # SOLO-12
     if unshare -rm true 2> /dev/null; then

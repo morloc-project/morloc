@@ -58,3 +58,9 @@ pub fn nap(ms: i64) -> i64 {
 }
 
 pub fn lines(xs: &[i64]) -> String { xs.iter().map(|x| format!("{x}\n")).collect() }
+
+pub fn table(n: i64) -> rustmorloc::arrow_array::RecordBatch {
+    use rustmorloc::arrow_array::{ArrayRef, Int64Array, RecordBatch};
+    let column: ArrayRef = std::sync::Arc::new(Int64Array::from_iter_values(0..n));
+    RecordBatch::try_from_iter([("n", column)]).unwrap()
+}

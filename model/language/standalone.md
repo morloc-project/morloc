@@ -122,7 +122,7 @@ refused like any unknown option.
 
 ### ALONE-10 It runs on a machine that holds nothing else
 Intent: ruled 2026-12-22
-Code: deviates (not built yet)
+Code: conforms 2026-12-24
 
 The executable needs the kernel with /proc mounted, a directory it may write
 temporary files in (SOLO-4), and what the program's own code opens or starts.
@@ -133,7 +133,7 @@ thing that it does need is named in the error (SOLO-12).
 
 ### ALONE-11 It gives the results the program gives under `make`
 Intent: proposed
-Code: deviates (not built yet)
+Code: conforms 2026-12-24
 
 For the same placement, a command writes the same output, the same errors
 naming the same calls (DIAG-3, DIAG-5), and ends with the same status as in
@@ -144,7 +144,7 @@ sourced code itself brings the program down (SOLO-6).
 
 ### ALONE-12 It does not depend on the machine that built it
 Intent: proposed
-Code: deviates (not built yet)
+Code: conforms 2026-12-24
 
 The executable reads no file of the build: its manifest is inside it, and no
 source file, build directory or environment of the building machine is looked
@@ -153,7 +153,7 @@ source names for traces.
 
 ### ALONE-13 Two versions of one program do not interfere
 Intent: proposed
-Code: deviates (not built yet)
+Code: conforms 2026-12-24
 
 An executable carries its own runtime, so it is never refused for the morloc
 version installed beside it (ART-5, LIFE-6 have nothing to compare), and

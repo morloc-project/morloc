@@ -3876,9 +3876,11 @@ generate cs rASTs helperRASTs = do
     return (ev, t)
 
   packerInstances <- Serial.findPackerInstances
-  envPrefix <- MM.gets stateEnvPrefix
-  workspace <- MM.gets stateWorkspace
-  trees <- usedWorkingTrees
+  -- a standalone executable names nothing of the machine that built it (ALONE-12)
+  standalone <- MM.gets (isJust . stateStandalone)
+  envPrefix <- if standalone then return Nothing else MM.gets stateEnvPrefix
+  workspace <- if standalone then return Nothing else MM.gets stateWorkspace
+  trees <- if standalone then return [] else usedWorkingTrees
   recordTypes <- collectRecordTypes
   dataTypes <- collectDataTypes
 

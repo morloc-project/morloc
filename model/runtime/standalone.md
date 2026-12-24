@@ -184,7 +184,12 @@ user code would count as the runtime's, past `@try`. So where /proc is missing
 a command that calls Rust code is refused before it starts, with an error that
 says so. Help and pure commands run.
 
-Checked by: standalone:no-proc, standalone:no-proc-help
+A run needs no /dev. A child or a closed standard descriptor that would get
+/dev/null gets the end of a pipe that nothing writes when there is none, which
+reads as empty and refuses writes as a closed descriptor does. Closed standard
+descriptors are filled before `main`, since Rust's startup would abort on them.
+
+Checked by: standalone:no-proc, standalone:no-proc-help, standalone:empty-root-outputs, standalone:empty-root-closed
 
 ### SOLO-13 The cache key holds the program's identity
 Status: implemented

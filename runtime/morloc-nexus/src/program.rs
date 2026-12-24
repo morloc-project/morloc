@@ -3,6 +3,18 @@
 use std::sync::OnceLock;
 
 // SOLO-8
+/// SOLO-12: before `main`, Rust's startup opens /dev/null for a closed standard
+/// descriptor and aborts where there is none.
+#[cfg(all(feature = "standalone", target_os = "linux"))]
+#[used]
+#[link_section = ".init_array"]
+static FILL_DESCRIPTORS: extern "C" fn() = {
+    extern "C" fn fill() {
+        morloc_runtime_types::fd::fill_standard_descriptors();
+    }
+    fill
+};
+
 #[cfg(feature = "standalone")]
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;

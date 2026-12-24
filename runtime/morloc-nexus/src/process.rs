@@ -587,15 +587,11 @@ fn alone() {
 pub(crate) fn detach_stdin() -> i32 {
     alone();
     let saved = unsafe { libc::fcntl(libc::STDIN_FILENO, libc::F_DUPFD_CLOEXEC, 3) };
-    let null = unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
-    if saved < 0 || null < 0 {
+    let (true, Ok(null)) = (saved >= 0, morloc_runtime_types::fd::nothing_to_read()) else {
         eprintln!("morloc: failed to detach standard input");
         clean_exit(1);
-    }
-    unsafe {
-        libc::dup2(null, libc::STDIN_FILENO);
-        libc::close(null);
-    }
+    };
+    unsafe { libc::dup2(std::os::fd::AsRawFd::as_raw_fd(&null), libc::STDIN_FILENO) };
     saved
 }
 

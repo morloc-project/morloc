@@ -1,5 +1,5 @@
 module main
-  ( runsAProgram, overflow, segfault, leaves, forksAndGrows, forkedExit, sizes, panics, nap, caught, several )
+  ( runsAProgram, overflow, segfault, leaves, forksAndGrows, forkedExit, sizes, panics, nap, caught, several, streamed, total, rows, table, twice )
 
 import root-rust
 
@@ -14,6 +14,7 @@ source Rust from "user.rs"
   , "panics"
   , "nap"
   , "lines"
+  , "table"
   )
 
 --' Run a program and wait for it
@@ -48,6 +49,37 @@ caught n = match (@try (panics n))
   | (Ok x) = x
   | (Err _) = 7
 
+--' Write numbers to a stream file and read them back
+streamed :: Str -> <IO> [Int]
+streamed path = do
+  Ok out <- @open path :: <IO> (Try Str (OStream Int))
+  @write 0 out [10, 20]
+  @write 0 out [30]
+  @close out
+  Ok back <- @open path :: <IO> (Try Str (IStream Int))
+  Ok first <- @next back
+  first
+
+--' The sum of a list
+total :: [Int] -> Int
+total = fold (+) 0
+
+type Table
+type Rust => Table = "rustmorloc::arrow_array::RecordBatch"
+
+--' A table of one column
+table :: Int -> Table
+
+record Row where
+  --' A number
+  n :: Int
+  --' Its name
+  name :: Str
+
+--' A table of a length
+rows :: Int -> [Row]
+rows k = map (\i -> {n = i, name = "row"}) (sizes k)
+
 --' One number per line
 lines :: [Int] -> Str
 
@@ -60,3 +92,7 @@ count = length
 --' @with --count=count
 several :: Int -> [Int]
 several n = sizes n
+
+--' No foreign code
+twice :: Int -> [Int]
+twice x = [x, x + 1]
