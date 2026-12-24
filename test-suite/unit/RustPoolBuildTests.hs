@@ -171,6 +171,10 @@ profileTests =
     , testCase "unknown opt-level is rejected" $ do
         assertLeft (resolveRustProfile (rustParams [("opt-level", "4")]))
         assertLeft (resolveRustProfile (rustParams [("opt-level", "")]))
+    , testCase "a parameter Rust pools do not have is rejected, naming those they have" $
+        case resolveRustProfile (rustParams [("lto", "off"), ("flags", "-Ctarget-cpu=native")]) of
+          Left msg -> mapM_ (\part -> assertBool (T.unpack msg) (part `T.isInfixOf` msg)) ["rust:flags", "rust:lto", "rust:opt-level"]
+          Right _ -> assertFailure "rust:flags was accepted, and would have had no effect"
     , testCase "other languages' parameters are ignored" $
         resolveRustProfile (Map.singleton "cpp" (Map.fromList [("lto", "yes")])) @?= Right (RustProfile "\"thin\"" "2")
     ]

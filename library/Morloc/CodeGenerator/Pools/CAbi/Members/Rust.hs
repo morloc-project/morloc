@@ -3811,9 +3811,12 @@ data RustProfile = RustProfile
 -- LTO over rustmorloc and the Arrow crates, which costs seconds per pool link
 -- and is what a test run turns off. @rust:opt-level@ takes @0@-@3@, @s@ or @z@
 -- and defaults to @2@. Returns 'Left' with a user-facing message on an unknown
--- value.
+-- key or value.
 resolveRustProfile :: BP.LangParams -> Either Text RustProfile
 resolveRustProfile lp = do
+  case [key | (key, _) <- Map.toList (Map.findWithDefault Map.empty "rust" lp), key `notElem` ["lto", "opt-level"]] of
+    key : _ -> Left ("Rust pools have no build parameter 'rust:" <> key <> "'; expected rust:lto or rust:opt-level")
+    [] -> return ()
   lto <- pick "lto" "thin" ltoValues
   opt <- pick "opt-level" "2" optValues
   return (RustProfile lto opt)
