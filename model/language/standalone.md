@@ -139,7 +139,9 @@ naming the same calls (DIAG-3, DIAG-5), and ends with the same status as in
 the program `make` builds. Packets and stream files written by either are
 read by the other. Results may differ only where ALONE-5 chose an
 implementation that disagrees with the one `make` chose (REAL-1), and where
-sourced code itself brings the program down (SOLO-6).
+sourced code itself brings the program down (SOLO-6) or relies on what its
+language leaves undefined: a copy between overlapping blocks with `memcpy` may
+happen to work with one C library and not with the other.
 
 ### ALONE-12 It does not depend on the machine that built it
 Intent: proposed
@@ -166,10 +168,15 @@ ignored.
 Intent: ruled 2026-12-24
 Code: conforms 2026-12-24
 
-The build needs the Rust standard library and a C compiler for the target.
-`compile` first builds and links a small static program with them. When that
-fails, the error names what is missing and the command that installs it.
-`morloc init` installs neither.
+The build needs the Rust standard library for the target, which holds the C
+library, and a compiler for the C code of crates: one named in
+`CC_x86_64_unknown_linux_musl`, a musl gcc, or any gcc, which is given the C
+library's headers that come with morloc and searches no others of the
+building machine. `compile` first builds, links and runs a small static
+program with them. When that fails, the error names what is missing and the
+command that installs it. `morloc init` installs neither.
+
+Checked by: standalone:c-crate, standalone:c-links, standalone:c-other-library, standalone:c-no-compiler
 
 ### ALONE-15 `@datafile` is refused
 Intent: ruled 2026-12-24
@@ -179,3 +186,15 @@ The path it stands for (INTR-5) is on the building machine. A program in which
 a command reaches `@datafile` is refused, naming the term that uses it.
 
 Why: carrying the files in the executable is deferred, not rejected.
+
+### ALONE-16 C++ and load-time choices in a crate are refused
+Intent: ruled 2026-12-24
+Code: conforms 2026-12-24
+
+A crate that holds C++ code is refused, unless the user names a compiler in
+`CXX_x86_64_unknown_linux_musl`: a compiler for the building machine's C
+library would build it to something else without an error. C code whose
+functions are chosen when a program is loaded (`ifunc`, `target_clones`) is
+refused after the link, since nothing in a static executable makes the choice.
+
+Checked by: standalone:c-refused

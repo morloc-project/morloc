@@ -313,7 +313,7 @@ buildProgram (manifest, wrappers, poolScripts) = do
       plan <- buildAll emitOnly projectRoot staging source (manifest : pools)
       liftIO $ SD.setCurrentDirectory origDir
       case standalone of
-        Just s -> publishStandalone dst (standaloneOut s) >> discardStagingDir
+        Just s -> publishStandalone dst s >> discardStagingDir
         Nothing -> do
           when isInstall $ mirrorInstall projectRoot staging
           publish plan staging swapTarget
@@ -642,8 +642,9 @@ requireStrictToolchain kind =
 
 muslTools :: MorlocMonad Musl.MuslTools
 muslTools = do
+  home <- MM.asks configHome
   state <- MM.asks configState
-  liftIO (Musl.findMuslTools (state </> "cache" </> "musl-tools")) >>= either (MM.throwFailed . pretty) return
+  liftIO (Musl.findMuslTools (home </> "runtime" </> "musl") (state </> "cache" </> "musl-tools")) >>= either (MM.throwFailed . pretty) return
 
 -- | ALONE-14
 requireMusl :: MorlocMonad ()

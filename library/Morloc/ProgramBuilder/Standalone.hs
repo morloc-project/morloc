@@ -18,6 +18,7 @@ module Morloc.ProgramBuilder.Standalone
   , checkOneRuntime
   ) where
 
+import qualified Data.ByteString as BS
 import qualified Data.Map as Map
 import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
@@ -36,6 +37,7 @@ import qualified Morloc.Language as ML
 import qualified Morloc.Monad as MM
 import Morloc.Namespace.Prim
 import Morloc.Namespace.State
+import qualified Morloc.ProgramBuilder.Musl as Musl
 import qualified System.Directory as SD
 import System.FilePath (takeDirectory, takeFileName)
 import System.Process (getCurrentPid)
@@ -102,11 +104,17 @@ checkOneRuntime lock =
 
 -- | Put the executable built in the staging directory @dst@ at its
 -- destination in one step (ALONE-8).
-publishStandalone :: FilePath -> FilePath -> MorlocMonad ()
-publishStandalone dst out = do
-  let poolDir = dst </> "pools" </> ML.poolDirKey rustLang
+publishStandalone :: FilePath -> Standalone -> MorlocMonad ()
+publishStandalone dst standalone = do
+  let out = standaloneOut standalone
+      poolDir = dst </> "pools" </> ML.poolDirKey rustLang
   lock <- liftIO $ TIO.readFile (poolDir </> "Cargo.lock")
   either (MM.throwCompilerBug . pretty) return (checkOneRuntime lock)
+  when (standaloneLibc standalone == MuslLibc) $ do
+    chosen <- Musl.loadTimeChoices <$> liftIO (BS.readFile (poolDir </> ML.makeExecutablePoolName rustLang))
+    when (chosen > 0) . MM.throwRejected $
+      "The C code of a crate has" <+> pretty chosen
+        <+> "functions chosen when a program is loaded (ifunc or target_clones), which a static executable cannot do."
   isDir <- liftIO $ SD.doesDirectoryExist out
   when isDir . MM.throwRejected $
     "Cannot write" <+> dquotes (pretty out) <> ": a directory of that name already exists."

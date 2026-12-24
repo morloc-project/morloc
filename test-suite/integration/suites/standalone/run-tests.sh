@@ -5,12 +5,13 @@
 #   cases    what only such a program does: exits, crashes, forks, its own
 #            children, where its files go, two programs sharing a cache
 #   lto      with --static, how a program links under other rust:lto settings
+#   ccompiler  with --static, how the C code of crates is built
 #   refused  programs `morloc compile` turns down, and what it says of each
 #            (model/language/standalone.md, ALONE)
 #   goldens  every golden that names no other language, its program replaced
 #            by the standalone executable, compared with its expected output
 #
-#   run-tests.sh [-j N] [--static] [cases|lto|refused|goldens|GOLDEN_PATH]...     default: all
+#   run-tests.sh [-j N] [--static] [cases|lto|ccompiler|refused|goldens|GOLDEN_PATH]...     default: all
 #
 # --static builds for musl, as `morloc compile` does; it needs the tools
 # that command asks for.
@@ -27,7 +28,7 @@ while [[ $# -gt 0 ]]; do
         *) what+=("$1"); shift ;;
     esac
 done
-[[ ${#what[@]} -eq 0 ]] && what=(cases lto refused goldens)
+[[ ${#what[@]} -eq 0 ]] && what=(cases lto ccompiler refused goldens)
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/mlc-standalone.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
@@ -292,6 +293,53 @@ run_lto() {
     done
 }
 
+# ALONE-14: C code of a crate is built with musl's headers and nothing of this
+# system's, and what cannot be built so is refused.
+run_ccompiler() {
+    [[ -n "${MORLOC_TEST_STANDALONE_MUSL:-}" ]] || { echo "SKIP ccompiler: only --static compiles C for musl"; return; }
+    local kind d="$WORK/ccrate"
+    for kind in plain cpp zlib kernel ifunc; do
+        mkdir -p "$d/$kind"
+        cp -r "$HERE/cases/ccrate/." "$d/$kind"
+        # A crate of its own in the shared build directory.
+        sed -i "s/part/part_$kind/g" "$d/$kind"/{package.yaml,code.rs,part/Cargo.toml}
+        mv "$d/$kind/part" "$d/$kind/part_$kind"
+    done
+    echo 'extern "C" long part_answer(long x) { return x; }' > "$d/cpp/part_cpp/part.cpp"
+    printf '#include <zlib.h>\nlong part_answer(long x) { return x; }\n' > "$d/zlib/part_zlib/part.c"
+    printf '#include <linux/futex.h>\nlong part_answer(long x) { return x; }\n' > "$d/kernel/part_kernel/part.c"
+    cat > "$d/ifunc/part_ifunc/part.c" << 'END'
+static long one(long x) { return x; }
+static long (*pick(void))(long) { return one; }
+long part_answer(long x) __attribute__((ifunc("pick")));
+END
+    for kind in plain cpp zlib kernel ifunc; do build "$d/$kind" "$WORK/cc-$kind" > "$WORK/cc-$kind.out" & done
+    wait
+    [[ -x "$WORK/cc-plain" ]] && check c-crate 0 '^2042$' "$WORK/cc-plain" answer 2 || bad "c-crate: not built" "$(tail -30 "$WORK/cc-plain.out")"
+    local want
+    while read -r kind want; do
+        if [[ -e "$WORK/cc-$kind" ]]; then bad "c-refused: accepted the $kind crate"
+        elif grep -qE "$want" "$WORK/cc-$kind.out"; then ok
+        else bad "c-refused: the $kind crate, for another reason" "$(tail -30 "$WORK/cc-$kind.out")"
+        fi
+    done << 'END'
+cpp morloc compile builds no C\+\+
+zlib zlib\.h: No such file
+kernel linux/futex\.h: No such file
+ifunc functions chosen when a program is loaded
+END
+    # What build scripts do to learn what the C library has: link a program.
+    local cc="$(grep -oE "CC_x86_64_unknown_linux_musl='[^']*'" "$WORK/cc-plain.log" | head -1 | cut -d"'" -f2)"
+    printf '#include <stdio.h>\nint main(void) { puts("linked"); return 0; }\n' > "$WORK/links.c"
+    printf 'int gnu_get_libc_version(void); int main(void) { return gnu_get_libc_version(); }\n' > "$WORK/absent.c"
+    "$cc" "$WORK/links.c" -o "$WORK/links" > "$WORK/links.log" 2>&1 && check c-links 0 '^linked$' "$WORK/links" || bad "c-links: not linked" "$(cat "$WORK/links.log")"
+    "$cc" "$WORK/absent.c" -o "$WORK/absent" > /dev/null 2>&1 && bad "c-links: finds what musl has not" || ok
+    # A compiler for this system's C library, named as one for musl.
+    cd "$d/plain"
+    check c-other-library 1 'the headers of another C library' env CC_x86_64_unknown_linux_musl=gcc "$MORLOC_REAL" compile -o "$WORK/no" main.loc
+    check c-no-compiler 1 'cannot build a static program' env CC_x86_64_unknown_linux_musl=/nonexistent "$MORLOC_REAL" compile -o "$WORK/no" main.loc
+}
+
 # Helpers that each call the one before twice, above one Python function.
 deep_program() {
     printf 'module main (run)\nimport root-rust\nsource Py from "code.py" ("one")\none :: Int -> Int\n'
@@ -445,6 +493,7 @@ for w in ${what[@]+"${what[@]}"}; do
     case "$w" in
         cases) (run_cases; echo "$pass $fail" > "$WORK/counts"); read -r p f < "$WORK/counts"; pass=$((pass + p)) fail=$((fail + f)) ;;
         lto) (pass=0 fail=0; run_lto; echo "$pass $fail" > "$WORK/counts"); read -r p f < "$WORK/counts"; pass=$((pass + p)) fail=$((fail + f)) ;;
+        ccompiler) (pass=0 fail=0; run_ccompiler; echo "$pass $fail" > "$WORK/counts"); read -r p f < "$WORK/counts"; pass=$((pass + p)) fail=$((fail + f)) ;;
         refused) (pass=0 fail=0; run_refused; echo "$pass $fail" > "$WORK/counts"); read -r p f < "$WORK/counts"; pass=$((pass + p)) fail=$((fail + f)) ;;
         goldens)
             gs="$(candidates)"

@@ -17,6 +17,7 @@ module RustPoolBuildTests
   ) where
 
 import Data.Text (Text)
+import qualified Data.ByteString as BS
 import qualified Data.Text as T
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit
@@ -33,7 +34,7 @@ import System.FilePath ((</>))
 import Morloc.Build.Params (LangParams, parseLangParamList)
 import Morloc.CodeGenerator.Pools.CAbi.Members.Rust (CrateKind (..), RustProfile (..), makeCargoDocs, resolveRustProfile)
 import Morloc.Data.Doc (render)
-import Morloc.ProgramBuilder.Musl (CCompiler (..), MuslTools (..), chooseCompiler, muslEnvironment, stdInstallCommand, underMusl)
+import Morloc.ProgramBuilder.Musl (CCompiler (..), MuslTools (..), chooseCompiler, loadTimeChoices, muslEnvironment, stdInstallCommand, underMusl)
 import Morloc.ProgramBuilder.Standalone (checkOneRuntime)
 
 rustParams :: [(Text, Text)] -> LangParams
@@ -109,24 +110,39 @@ standaloneCrateTests =
         case checkOneRuntime (lock [("morloc-runtime-types", "1"), ("morloc-runtime-types", "2")]) of
           Left msg -> assertHas "morloc-runtime-types" msg
           Right () -> assertFailure "accepted two copies"
-    , testCase "the C compiler named for the target wins, then a musl gcc, then zig" $ do
+    , testCase "the C compiler named for the target wins, then a musl gcc, then the environment's gcc" $ do
         let has names = \n -> return (if n `elem` names then Just ("/b/" <> n) else Nothing)
-        chooseCompiler (Just "mycc") (has ["musl-gcc"]) >>= (@?= Just (Direct "mycc"))
-        chooseCompiler Nothing (has ["zig", "musl-gcc"]) >>= (@?= Just (Direct "/b/musl-gcc"))
-        chooseCompiler (Just "") (has ["zig"]) >>= (@?= Just (Zig "/b/zig"))
-        chooseCompiler Nothing (has ["gcc", "cc"]) >>= (@?= Nothing)
+        chooseCompiler (Just "mycc") Nothing (has ["musl-gcc"]) >>= (@?= Just (Direct "mycc"))
+        chooseCompiler Nothing (Just "envcc") (has ["gcc", "envcc", "musl-gcc"]) >>= (@?= Just (Direct "/b/musl-gcc"))
+        chooseCompiler (Just "") (Just "envcc") (has ["gcc", "envcc"]) >>= (@?= Just (Gcc "/b/envcc"))
+        chooseCompiler Nothing (Just "gone") (has ["gcc", "cc"]) >>= (@?= Just (Gcc "/b/gcc"))
+        chooseCompiler Nothing Nothing (has ["zig"]) >>= (@?= Nothing)
+    , testCase "relocations that choose a function at load time are counted" $ do
+        loadTimeChoices (elfWith []) @?= 0
+        loadTimeChoices (elfWith [8, 37, 6, 37]) @?= 2
+        loadTimeChoices "not an executable" @?= 0
     , testCase "a Rust that rustup manages is told to use rustup" $ do
         stdInstallCommand "/u/.rustup/toolchains/stable-x86_64" "1.90.0" @?= "rustup target add x86_64-unknown-linux-musl"
         assertHas "rust-std-1.90.0-x86_64-unknown-linux-musl.tar.xz | tar -xJ -C '/a b'" (T.pack (stdInstallCommand "/a b" "1.90.0"))
     , testCase "flags for the machine's own C library do not reach the target" $ do
-        let tools = MuslTools "/it's/cc" Nothing
+        let tools = MuslTools "/it's/cc" "/no/cxx" Nothing Nothing
         assertBool "CFLAGS stays" ("CFLAGS" `elem` snd (muslEnvironment tools))
+        assertBool "CPATH stays" ("CPATH" `elem` snd (muslEnvironment tools))
+        assertHas "CXX_x86_64_unknown_linux_musl='/no/cxx'" (underMusl tools "")
         let cmd = underMusl tools "X=1 cargo build"
         assertHas "env -u CFLAGS " cmd
         assertHas "CC_x86_64_unknown_linux_musl='/it'\\''s/cc'" cmd
         assertHas " X=1 cargo build" cmd
     ]
   where
+    -- A 64-bit header, an empty section, and one of relocations of these types.
+    elfWith types =
+      let le :: Int -> Int -> [Int]
+          le width n = [n `div` (256 ^ i) `mod` 256 | i <- [0 .. width - 1]]
+          section kind at size = le 4 0 ++ le 4 kind ++ le 8 0 ++ le 8 0 ++ le 8 at ++ le 8 size ++ replicate 24 0
+          header = replicate 0x28 0 ++ le 8 64 ++ replicate 10 0 ++ le 2 64 ++ le 2 2 ++ le 2 0
+       in BS.pack . map fromIntegral $
+            header ++ section 1 0 0 ++ section 4 192 (24 * length types) ++ concat [le 8 0 ++ le 8 t ++ le 8 0 | t <- types]
     docs k =
       let (a, b) = makeCargoDocs k "prog" Map.empty Map.empty "/home" (Just "/env") (RustProfile "\"off\"" "2")
        in (render a, render b)

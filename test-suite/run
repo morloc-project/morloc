@@ -61,7 +61,7 @@ packet-io|packet round trips across volumes and pools|setup|1 min|shard 1
 expose|package.yaml expose: install and consume|setup|1 min|shard 1
 runtime-install|runtime/install.sh into scratch prefixes|cargo|1-3 min|shard 1
 recursion-depth|recursion depth in every pool language|setup|1 min|shard 1 (Linux)
-standalone|Rust and pure goldens built as one executable, and what only such a program does; -- cases, lto, refused, goldens or GROUP/NAME; --static builds for musl|setup|3-5 min|
+standalone|Rust and pure goldens built as one executable, and what only such a program does; -- cases, lto, ccompiler, refused, goldens or GROUP/NAME; --static builds for musl|setup|3-5 min|
 stress|zombies, SHM and temp leaks under repeated runs|setup|minutes|
 mcp|the nexus MCP server, all groups|setup, python3|minutes|
 errors|deliberately broken programs fail cleanly|setup|2 min|
