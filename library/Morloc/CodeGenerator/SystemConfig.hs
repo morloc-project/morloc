@@ -422,7 +422,7 @@ runtimeSource runtimeDir = do
   let script = runtimeDir </> "install.sh"
       header = runtimeDir </> "include" </> "morloc.h"
       crateFile c = runtimeDir </> c </> "Cargo.toml"
-      crates = ["morloc-manifest", "morloc-nexus", "morloc-runtime", "morloc-runtime-types"]
+      crates = ["morloc-manifest", "morloc-nexus", "morloc-runtime", "morloc-runtime-static", "morloc-runtime-types"]
       refuse why = Left ("the runtime source at " <> runtimeDir <> " " <> why)
   hasCargo <- doesFileExist (runtimeDir </> "Cargo.toml")
   hasScript <- doesFileExist script

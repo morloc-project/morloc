@@ -37,6 +37,7 @@ pub(super) fn empty_shm_array() -> Result<AbsPtr, MorlocError> {
 /// fresh SHM blocks), the returned value is self-contained: the
 /// per-sub-packet chunk buffers are freed before returning and nothing in
 /// the result points back into them.
+#[cfg(test)]
 pub fn shared_load_stream_file_as_array(path: &str, requested: Option<&Arc<SchemaRoot>>) -> Result<AbsPtr, MorlocError> {
     let named = |r: &Arc<SchemaRoot>| -> Result<String, MorlocError> { Ok(r.text().to_string()) };
     match requested {

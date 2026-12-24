@@ -425,11 +425,11 @@ runtimeInstallTests =
             Left msg -> assertBool msg ("0.0.1" `isInfixOf` msg && versionStr `isInfixOf` msg)
             Right () -> assertFailure "a nexus of another version agreed"
     , testCase "spec-shim-7-2" $ do
-        let crates = [ "runtime/" <> c <> "/Cargo.toml" | c <- ["morloc-manifest", "morloc-nexus", "morloc-runtime", "morloc-runtime-types"] ]
+        let crates = [ "runtime/" <> c <> "/Cargo.toml" | c <- ["morloc-manifest", "morloc-nexus", "morloc-runtime", "morloc-runtime-static", "morloc-runtime-types"] ]
               ++ ["binders/rust/rustmorloc/Cargo.toml"]
         found <- forM crates $ \f -> (,) f . cargoPackageVersion <$> TIO.readFile f
         [(f, v) | (f, v) <- found, v /= Just (T.pack versionStr)] @?= []
-        let locked = [ ("runtime/Cargo.lock", ["morloc-manifest", "morloc-nexus", "morloc-runtime", "morloc-runtime-types"])
+        let locked = [ ("runtime/Cargo.lock", ["morloc-manifest", "morloc-nexus", "morloc-runtime", "morloc-runtime-static", "morloc-runtime-types"])
                      , ("binders/rust/rustmorloc/Cargo.lock", ["morloc-runtime-types", "rustmorloc"]) ]
         forM_ locked $ \(f, names) -> do
           entries <- lockVersions <$> TIO.readFile f
@@ -480,7 +480,7 @@ runtimeInstallTests =
             , "esac"
             ]
       callProcess "sh" ["-c", "printf '%s' \"$2\" > \"$1\" && chmod +x \"$1\"", "sh", f, body]
-    writeCrates src v = forM_ ["morloc-manifest", "morloc-nexus", "morloc-runtime", "morloc-runtime-types"] $ \c ->
+    writeCrates src v = forM_ ["morloc-manifest", "morloc-nexus", "morloc-runtime", "morloc-runtime-static", "morloc-runtime-types"] $ \c ->
       writeCrate src c v
     writeCrate src c v = do
       createDirectoryIfMissing True (src </> c)

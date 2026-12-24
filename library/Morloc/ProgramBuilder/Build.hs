@@ -62,6 +62,7 @@ import Morloc.Namespace.Expr (BuildConfig (..), Source (..))
 import Morloc.ProgramBuilder.Install (matchGlob)
 import Morloc.LangSupport (embeddedLangSupport, renderLangSupport)
 import Morloc.ProgramBuilder.Paths (buildDirName, buildMarker)
+import Morloc.ProgramBuilder.Standalone (publishStandalone, standaloneScripts)
 import qualified Morloc.System as MS
 import qualified System.Directory as SD
 import System.Environment (getEnvironment, getExecutablePath)
@@ -255,13 +256,14 @@ withStagingCleanup :: MorlocMonad a -> MorlocMonad a
 withStagingCleanup action = action `catchError` \e -> discardStagingDir >> throwError e
 
 buildProgram :: (Script, [WrapperFile], [Script]) -> MorlocMonad ()
-buildProgram (manifest, wrappers, pools) = do
+buildProgram (manifest, wrappers, poolScripts) = do
   isInstall <- MM.gets stateInstall
   force <- MM.gets stateInstallForce
   swapTarget <- swapTargetOf
   origDir <- liftIO SD.getCurrentDirectory
+  standalone <- MM.gets stateStandalone
 
-  forM_ wrappers $ \(WrapperFile path _) -> do
+  unless (isJust standalone) . forM_ wrappers $ \(WrapperFile path _) -> do
     isDir <- liftIO $ SD.doesDirectoryExist path
     when isDir . MM.throwRejected . pretty $
       "Cannot write the launcher '" <> path <> "': a directory of that name already exists. "
@@ -300,11 +302,20 @@ buildProgram (manifest, wrappers, pools) = do
             <> pretty binPath <> ". Use --force to overwrite."
       (staging, dst) <- ensureStagingDir
       liftIO $ SD.setCurrentDirectory dst
+      pools <- case standalone of
+        Just _ -> do
+          let isPool s = scriptBase s == "pool"
+              (ps, others) = partition isPool poolScripts
+          (others ++) <$> standaloneScripts ps
+        Nothing -> return poolScripts
       plan <- buildAll emitOnly projectRoot staging source (manifest : pools)
       liftIO $ SD.setCurrentDirectory origDir
-      when isInstall $ mirrorInstall projectRoot staging
-      publish plan staging swapTarget
-      releaseStaging staging
+      case standalone of
+        Just out -> publishStandalone dst out >> discardStagingDir
+        Nothing -> do
+          when isInstall $ mirrorInstall projectRoot staging
+          publish plan staging swapTarget
+          releaseStaging staging
     ) `catchError` \e -> do
       liftIO $ SD.setCurrentDirectory origDir
       discardStagingDir
@@ -313,7 +324,7 @@ buildProgram (manifest, wrappers, pools) = do
   -- Launcher wrappers land at their absolute targets (the root: CWD for make,
   -- exe/<key> for install) and are made executable. Under
   -- MORLOC_TEST_EMIT_ONLY no pool is compiled and no launcher is written.
-  unless emitOnly . liftIO $ mapM_ writeWrapper wrappers
+  unless (emitOnly || isJust standalone) . liftIO $ mapM_ writeWrapper wrappers
   where
     -- Land every pool's source files on disk BEFORE running any make
     -- commands. If one pool's compile fails, the other pools' sources

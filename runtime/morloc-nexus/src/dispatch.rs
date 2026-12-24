@@ -984,8 +984,7 @@ fn build_arg_packet(
     manifest: &Manifest,
 ) -> *mut u8 {
     use crate::sys::{
-        free_argument_t, initialize_positional, make_data_packet_from_flat, morloc_packet_size,
-        parse_cli_data_argument_list,
+        free_argument_t, initialize_positional, make_data_packet_from_flat, parse_cli_data_argument_list,
     };
     // Read as the parent command's argument, whose definition carries the
     // shape, and saved at the parent's position for an action to refer to.

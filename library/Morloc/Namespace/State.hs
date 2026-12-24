@@ -336,6 +336,9 @@ data MorlocState = MorlocState
   , stateBuildParentDir :: Maybe Path
   -- ^ Parent directory for the @<key>-build@ folder (@--build-dir@).
   -- @Nothing@ = current working directory.
+  , stateStandalone :: Maybe Path
+  -- ^ Build one executable that holds the whole run (SOLO-1), written to this
+  -- absolute path, instead of a build directory and launchers.
   , stateEffects :: Map.Map EffectLabel Bool
   -- ^ Declared effects: label -> isEscapable (True = escapable). The
   -- compiler hardcodes none; all entries come from `effect` /
@@ -1392,6 +1395,7 @@ instance Defaultable MorlocState where
       , stateStubs = Nothing
       , stateRebuild = Nothing
       , stateBuildParentDir = Nothing
+      , stateStandalone = Nothing
       , stateEffects = Map.empty
       , stateLangRegistry = LR.emptyRegistry
       , stateExportGroups = Map.empty

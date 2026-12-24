@@ -111,6 +111,7 @@ copyState oldIdx newIdx = do
       , stateStubs = stateStubs s
       , stateRebuild = stateRebuild s
       , stateBuildParentDir = stateBuildParentDir s
+      , stateStandalone = stateStandalone s
       , stateEffects = stateEffects s
       , stateLangRegistry = stateLangRegistry s
       , stateExportGroups = stateExportGroups s

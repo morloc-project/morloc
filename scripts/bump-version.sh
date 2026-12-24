@@ -47,8 +47,8 @@ echo "  updated morloc.cabal"
 # nexus refuses a manifest from another morloc version (ART-5), init refuses a
 # runtime source of another version (SHIM-7), and a unit test (spec-shim-7-2)
 # checks the files below.
-CRATES="morloc-manifest morloc-nexus morloc-runtime morloc-runtime-types rustmorloc"
-for f in runtime/morloc-{manifest,nexus,runtime,runtime-types}/Cargo.toml binders/rust/rustmorloc/Cargo.toml; do
+CRATES="morloc-manifest morloc-nexus morloc-runtime morloc-runtime-static morloc-runtime-types rustmorloc"
+for f in runtime/morloc-{manifest,nexus,runtime,runtime-static,runtime-types}/Cargo.toml binders/rust/rustmorloc/Cargo.toml; do
   awk -v version="$VERSION" '
     !done && /^version = "/ { print "version = \"" version "\""; done = 1; next }
     { print }

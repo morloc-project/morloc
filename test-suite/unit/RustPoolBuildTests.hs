@@ -31,7 +31,9 @@ import Morloc.Build.CargoLock (mergeCargoLocks, mergeLockFiles)
 import System.Directory (createDirectoryIfMissing, getTemporaryDirectory, removeDirectoryRecursive)
 import System.FilePath ((</>))
 import Morloc.Build.Params (LangParams, parseLangParamList)
-import Morloc.CodeGenerator.Pools.CAbi.Members.Rust (RustProfile (..), resolveRustProfile)
+import Morloc.CodeGenerator.Pools.CAbi.Members.Rust (CrateKind (..), RustProfile (..), makeCargoDocs, resolveRustProfile)
+import Morloc.Data.Doc (render)
+import Morloc.ProgramBuilder.Standalone (checkOneRuntime)
 
 rustParams :: [(Text, Text)] -> LangParams
 rustParams kvs = Map.singleton "rust" (Map.fromList kvs)
@@ -77,7 +79,42 @@ rustPoolBuildTests =
     [ lockMergeTests
     , profileTests
     , envParamListTests
+    , standaloneCrateTests
     ]
+
+standaloneCrateTests :: TestTree
+standaloneCrateTests =
+  testGroup
+    "the crate of a standalone executable"
+    [ testCase "a pool crate links libmorloc and has no copy of the runtime" $ do
+        let (toml, build) = docs PoolCrate
+        assertHas "dylib=morloc" build
+        assertLacks "morloc-runtime-static" toml
+        assertLacks "standalone" (toml <> build)
+    , testCase "a standalone crate holds the runtime and links no libmorloc or build environment" $
+        mapM_
+          ( \k -> do
+              let (toml, build) = docs k
+              mapM_ (`assertHas` toml) ["morloc-runtime-static", "morloc-nexus", "features = [\"standalone\"]"]
+              assertHas "rustc-cfg=morloc_standalone" build
+              mapM_ (`assertLacks` build) ["dylib", "link-search", "/env"]
+          )
+          [StandaloneRust, StandalonePure]
+    , testCase "only a program with Rust code has the binding" $ do
+        assertHas "rustmorloc" (fst (docs StandaloneRust))
+        assertLacks "rustmorloc" (fst (docs StandalonePure))
+    , testCase "a lock with a second copy of a morloc crate is refused" $ do
+        checkOneRuntime (lock [("morloc-runtime-types", "1"), ("syn", "2"), ("syn", "3")]) @?= Right ()
+        case checkOneRuntime (lock [("morloc-runtime-types", "1"), ("morloc-runtime-types", "2")]) of
+          Left msg -> assertHas "morloc-runtime-types" msg
+          Right () -> assertFailure "accepted two copies"
+    ]
+  where
+    docs k =
+      let (a, b) = makeCargoDocs k "prog" Map.empty Map.empty "/home" (Just "/env") (RustProfile "\"off\"" "2")
+       in (render a, render b)
+    assertHas t txt = assertBool (T.unpack (t <> " not in\n" <> txt)) (t `T.isInfixOf` txt)
+    assertLacks t txt = assertBool (T.unpack (t <> " in\n" <> txt)) (not (t `T.isInfixOf` txt))
 
 profileTests :: TestTree
 profileTests =

@@ -329,7 +329,9 @@ rustmorloc/lib.rs::-::REGISTERED	startup
 rustmorloc/lib.rs::-::FoldInit.value	instance		
 rustmorloc/lib.rs::-::COPYING	test-only		
 rustmorloc/lib.rs::-::OVERLAPS	test-only		
-morloc-nexus/main.rs::-::FRONTEND_ROUTER	exec-only		
+morloc-nexus/lib.rs::-::FRONTEND_ROUTER	exec-only		
+morloc-nexus/program.rs::-::EMBEDDED	startup		
+morloc-nexus/program.rs::-::ARGS	startup		
 morloc-nexus/mcp.rs::new_session_id::CTR	exec-only		
 morloc-nexus/mcp.rs::-::CallSlots.free	exec-only		
 morloc-nexus/mcp.rs::-::CallSlots.freed	exec-only		

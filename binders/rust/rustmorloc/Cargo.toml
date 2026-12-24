@@ -7,6 +7,11 @@ description = "Direct voidstar <-> native-Rust marshaller for the morloc Rust po
 [lib]
 crate-type = ["rlib"]
 
+[features]
+# Linked into one executable with the runtime crate (SOLO-9), so the shared
+# libmorloc is not linked.
+standalone = []
+
 [dependencies]
 libc = "0.2"
 # The same relative path in the source tree (binders/rust/rustmorloc) and

@@ -9,12 +9,13 @@
 //   5. __morloc_local_dispatch / __morloc_remote_dispatch
 //
 // The fixed scaffold below owns the C ABI declarations and main(), which
-// fills a __MorlocPoolConfig and hands control to pool_main in libmorloc.so. main()
+// fills a __MorlocPoolConfig and hands control to pool_main in libmorloc.so, or,
+// in a standalone executable, embeds the program and hands control to the nexus. main()
 // mirrors pool_host.cpp: --health probe, panic hook, schema init; pool_main
 // watches the nexus's lifeline.
 // NOTE: the marker string must not appear anywhere above the first real
 // marker (the splicer splits on every occurrence).
-#![allow(dead_code, unused_variables, unused_unsafe, unused_mut, non_snake_case, non_camel_case_types, unused_imports, unused_parens)]
+#![allow(dead_code, unused_variables, unused_unsafe, unused_mut, non_snake_case, non_camel_case_types, unused_imports, unused_parens, unexpected_cfgs)]
 
 // Sourced files are included at the crate root, so this file binds no name a
 // user file might: runtime items are written by path, its traits are in scope
@@ -57,6 +58,24 @@ struct __MorlocPoolConfig {
 // <<<BREAK>>>
 // <<<BREAK>>>
 
+unsafe extern "C" fn __morloc_release_dispatch() {
+    ::rustmorloc::dispatch_flush();
+}
+
+fn __morloc_pool_config() -> __MorlocPoolConfig {
+    // PANIC-9
+    ::rustmorloc::register_pool_files(&[::std::file!(), ::std::concat!(::std::env!("CARGO_MANIFEST_DIR"), "/", ::std::file!())], __MORLOC_USER_FILES, __MORLOC_USER_CALLS);
+    unsafe { __morloc_set_panic_classifier(::std::option::Option::Some(__morloc_classify_panic)) };
+    __morloc_init_schemas();
+    __MorlocPoolConfig {
+        local_dispatch: __morloc_local_dispatch,
+        remote_dispatch: __morloc_remote_dispatch,
+        dispatch_ctx: ::std::ptr::null_mut(),
+        release_dispatch: ::std::option::Option::Some(__morloc_release_dispatch),
+    }
+}
+
+#[cfg(not(morloc_standalone))]
 fn main() {
     let raw: ::std::vec::Vec<::std::string::String> = ::std::env::args().collect();
     if raw.len() == 2 && raw[1] == "--health" {
@@ -68,10 +87,7 @@ fn main() {
     ::rustmorloc::install_crash_handler();
     ::rustmorloc::install_fork_count();
     ::rustmorloc::install_panic_hook();
-    // PANIC-9
-    ::rustmorloc::register_pool_files(&[::std::file!(), ::std::concat!(::std::env!("CARGO_MANIFEST_DIR"), "/", ::std::file!())], __MORLOC_USER_FILES, __MORLOC_USER_CALLS);
-    unsafe { __morloc_set_panic_classifier(::std::option::Option::Some(__morloc_classify_panic)) };
-    __morloc_init_schemas();
+    let mut cfg = __morloc_pool_config();
     // argv is `<socket_path> <tmpdir> <shm_basename>`; record the tmpdir so
     // foreign calls can resolve peer-pool socket paths.
     if raw.len() > 2 {
@@ -82,15 +98,18 @@ fn main() {
         .iter()
         .map(|a| ::std::ffi::CString::new(a.as_str()).unwrap().into_raw())
         .collect();
-    unsafe extern "C" fn release_dispatch() {
-        ::rustmorloc::dispatch_flush();
-    }
-    let mut cfg = __MorlocPoolConfig {
-        local_dispatch: __morloc_local_dispatch,
-        remote_dispatch: __morloc_remote_dispatch,
-        dispatch_ctx: ::std::ptr::null_mut(),
-        release_dispatch: ::std::option::Option::Some(release_dispatch),
-    };
     let rc = unsafe { __morloc_pool_main(argv.len() as ::std::os::raw::c_int, argv.as_mut_ptr(), &mut cfg) };
     ::std::process::exit(rc);
+}
+
+// SOLO-1
+#[cfg(morloc_standalone)]
+fn main() {
+    extern crate morloc_runtime as _;
+    extern "C" fn start() -> *const ::std::os::raw::c_void {
+        ::rustmorloc::install_fork_count();
+        ::std::boxed::Box::into_raw(::std::boxed::Box::new(__morloc_pool_config())) as *const ::std::os::raw::c_void
+    }
+    ::morloc_nexus::program::embed(::std::include_str!("../../../manifest.json"), ::std::option::Option::Some(start));
+    ::morloc_nexus::nexus_main();
 }

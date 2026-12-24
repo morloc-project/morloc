@@ -1,0 +1,40 @@
+[package]
+name = "morloc-runtime-static"
+version = "0.117.0"
+edition = "2021"
+description = "The sources of morloc-runtime as an rlib, for an executable that holds the whole run (model/runtime/standalone.md SOLO-9)"
+# The compiler's version (SHIM-7); scripts/bump-version.sh sets it.
+
+# A crate of its own because an rlib beside a cdylib and a staticlib turns off
+# their link-time optimization. A test holds the dependencies to
+# morloc-runtime's.
+[lib]
+name = "morloc_runtime"
+path = "../morloc-runtime/src/lib.rs"
+crate-type = ["rlib"]
+test = false
+doctest = false
+
+[dependencies]
+morloc-manifest = { path = "../morloc-manifest" }
+morloc-runtime-types = { path = "../morloc-runtime-types" }
+libc = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+indexmap = { workspace = true }
+base64 = "0.22"
+ryu = "1"
+twox-hash = { workspace = true }
+thiserror = { workspace = true }
+arrow-array = { version = "58", features = ["ffi"] }
+arrow-buffer = "58"
+arrow-data = "58"
+arrow-schema = "58"
+arrow-ipc = "58"
+arrow-select = "58"
+parquet = { version = "58", default-features = false, features = ["arrow", "snap", "zstd", "lz4", "brotli", "flate2-zlib-rs"] }
+arrow-csv = "58"
+arrow-cast = "58"
+bytes = "1"
+chrono = "0.4"
+anstream = "1"

@@ -116,7 +116,6 @@ pub fn run(
 
     // 1. The stage: the original command line, run once.
     let tee = parsed.stdout_terminal.is_none() && !parsed.no_stdout;
-    let original: Vec<String> = std::env::args().collect();
     let mut argv: Vec<String> = vec!["run".into(), "--mlc-stage".into(), stage_dir.clone()];
     if !stage_args.is_empty() {
         argv.push("--mlc-stage-args".into());
@@ -125,7 +124,7 @@ pub fn run(
     if tee {
         argv.push("--mlc-stage-tee".into());
     }
-    argv.extend(original.iter().skip(2).cloned());
+    argv.extend(crate::program::args().iter().skip(2).cloned());
     let mut broken_pipe = false;
     match run_child(&exe, &argv, None, true) {
         0 => {}

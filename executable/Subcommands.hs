@@ -482,7 +482,8 @@ cmdMakeWith args verbosity config buildConfig path code progKey = do
             (makeForce args) mopts
         else do
           let action = do
-                MM.modify $ \s -> (applyMakeOptions mopts s) {stateInstall = False}
+                standalone <- liftIO (Env.lookupText Env.testStandalone >>= mapM makeAbsolute)
+                MM.modify $ \s -> (applyMakeOptions mopts s) {stateInstall = False, stateStandalone = standalone}
                 M.writeProgram translator path code
           result <- MM.runMorlocMonad outfile verbosity config buildConfig action
           MM.writeMorlocReturn result

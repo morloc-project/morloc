@@ -818,6 +818,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "morloc-runtime-static"
+version = "0.117.0"
+dependencies = [
+ "anstream",
+ "arrow-array",
+ "arrow-buffer",
+ "arrow-cast",
+ "arrow-csv",
+ "arrow-data",
+ "arrow-ipc",
+ "arrow-schema",
+ "arrow-select",
+ "base64",
+ "bytes",
+ "chrono",
+ "indexmap",
+ "libc",
+ "morloc-manifest",
+ "morloc-runtime-types",
+ "parquet",
+ "ryu",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "twox-hash",
+]
+
+[[package]]
 name = "morloc-runtime-types"
 version = "0.117.0"
 dependencies = [

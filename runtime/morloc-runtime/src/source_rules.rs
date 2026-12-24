@@ -31,7 +31,7 @@ const PID_READ_SITES: &[&str] = &[
     "morloc-nexus/runlog.rs::render",
     "morloc-nexus/stdio_server.rs::start",
     "morloc-nexus/stdio_server.rs::assert_nexus_pid",
-    "morloc-nexus/main.rs::run_call_packet",
+    "morloc-nexus/lib.rs::run_call_packet",
     "morloc-nexus/process.rs::init_shm",
     "morloc-nexus/mcp.rs::new_session_id",
     "morloc-runtime/ipc_ffi.rs::recv",
@@ -1569,7 +1569,7 @@ fn every_process_id_read_is_reviewed() {
 fn every_host_installs_the_panic_hook() {
     let repo = repo_root();
     let hosts = [
-        (vec![crate_dir("morloc-nexus").join("src/main.rs")], "fn main(", "morloc_install_panic_hook(Some("),
+        (vec![crate_dir("morloc-nexus").join("src/lib.rs")], "fn nexus_main(", "morloc_install_panic_hook(Some("),
         (module_files("morloc-runtime", "pool_ffi"), "fn pool_main(", "panic_ffi::install(None)"),
         (vec![repo.join("binders/py/pymorloc.c")], "PyInit_pymorloc(void) {", "morloc_install_panic_hook(NULL)"),
         (vec![repo.join("binders/r/rmorloc.c")], "static void _r_init_impl(DllInfo *info) {", "morloc_install_panic_hook(NULL)"),
@@ -1616,13 +1616,25 @@ fn only_catch_scopes_catch_a_panic() {
     assert!(stray.is_empty(), "PANIC-2: catch_unwind outside a catch scope: {stray:?}{}", moved_note(&gone, &stray));
 }
 
+// SOLO-9
+#[test]
+fn the_static_runtime_crate_has_the_runtime_crates_dependencies() {
+    let deps = |c: &str| {
+        let text = std::fs::read_to_string(rust_root().join(c).join("Cargo.toml")).unwrap();
+        let from = text.split_once("[dependencies]\n").unwrap().1;
+        let table = from.split("\n[").next().unwrap();
+        table.lines().filter(|l| !l.is_empty() && !l.starts_with('#')).map(String::from).collect::<Vec<_>>()
+    };
+    assert_eq!(deps("morloc-runtime"), deps("morloc-runtime-static"));
+}
+
 #[test]
 fn every_crate_refuses_to_build_without_unwinding() {
     let repo = repo_root();
     for path in [
         "runtime/morloc-runtime/src/lib.rs",
         "binders/rust/rustmorloc/src/lib.rs",
-        "runtime/morloc-nexus/src/main.rs",
+        "runtime/morloc-nexus/src/lib.rs",
         "binders/rust/pool.rs",
     ] {
         let text = std::fs::read_to_string(repo.join(path)).unwrap();
@@ -1857,10 +1869,14 @@ fn every_rust_crate_in_the_repository_is_scanned() {
     for top in ["runtime", "binders"] {
         manifests(&repo_root().join(top), &mut found);
     }
+    let shared = crate_dir("morloc-runtime-static");
+    let toml = std::fs::read_to_string(shared.join("Cargo.toml")).unwrap();
+    assert!(toml.contains("path = \"../morloc-runtime/src/lib.rs\""), "its sources are morloc-runtime's");
+    assert_eq!(std::fs::read_dir(&shared).unwrap().count(), 1, "it has no source of its own");
     let unscanned: Vec<String> = found
         .iter()
         .map(|f| f.parent().unwrap().to_path_buf())
-        .filter(|dir| *dir != rust_root() && !CRATES.iter().any(|k| crate_dir(k) == *dir))
+        .filter(|dir| *dir != rust_root() && *dir != shared && !CRATES.iter().any(|k| crate_dir(k) == *dir))
         .map(|dir| dir.display().to_string())
         .collect();
     assert!(unscanned.is_empty(), "crates the source rules do not scan (add them to CRATES): {unscanned:?}");

@@ -8,6 +8,15 @@
 //! `runtime/morloc-manifest/src/lib.rs`.
 
 pub use morloc_manifest::{
-    parse_manifest, read_manifest_payload, Arg, ArgParse, Check, Command,
+    parse_manifest, Arg, ArgParse, Check, Command,
     ActionKind, Manifest, Pool, RunLog, SourceAtom, SourceFile,
 };
+
+/// The manifest text a resolved target names: a file, or the one embedded in
+/// this executable.
+pub fn read_manifest_payload(target: &str) -> Result<String, String> {
+    match crate::program::embedded_manifest(target) {
+        Some(text) => Ok(text.to_string()),
+        None => morloc_manifest::read_manifest_payload(target),
+    }
+}

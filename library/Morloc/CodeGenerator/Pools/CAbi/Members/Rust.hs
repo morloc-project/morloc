@@ -33,6 +33,10 @@ module Morloc.CodeGenerator.Pools.CAbi.Members.Rust
   , RustProfile (..)
   , resolveRustProfile
   , rustStandaloneLib
+  , CrateKind (..)
+  , makeCargoDocs
+  , makeTheMaker
+  , rustCrateLocks
   ) where
 
 import qualified Morloc.Env as Env
@@ -1854,6 +1858,7 @@ translate srcs es0 = do
   installDir <- MM.gets stateInstallDir
   envPrefix <- MM.gets stateEnvPrefix
   profile <- MM.gets stateLangParams >>= either (MM.throwRejected . pretty) return . resolveRustProfile
+  standalone <- MM.gets stateStandalone
   -- The pool crate/bin name is derived from the build LOCATION (unique per
   -- program/build-dir, stable across edits of one program). With a shared cargo
   -- --target-dir (used to cache rustmorloc/deps across builds), this keeps one
@@ -1864,7 +1869,8 @@ translate srcs es0 = do
       (unmarkedSrc, userCalls) = takeUserCallMarks renderedSrc
       poolSrc = unmarkedSrc <> "\n" <> rustUserCalls userCalls <> "\n"
       crateName = "pool_" <> PH.hashText (maybe poolSrc T.pack installDir)
-      (cargoToml, buildRs) = makeCargoDocs crateName deps localCrates home envPrefix profile
+      kind = if isJust standalone then StandaloneRust else PoolCrate
+      (cargoToml, buildRs) = makeCargoDocs kind crateName deps localCrates home envPrefix profile
   -- The pool starts from the environment's lock: the installed Rust
   -- binding's lock (SHIM-6, so every crate rustmorloc uses resolves to the
   -- version it pins) extended by the crates earlier
@@ -1874,9 +1880,8 @@ translate srcs es0 = do
   -- registry is consulted only for a crate the lock does not pin; the pins
   -- cargo adds are merged back after the build where they agree with the
   -- base (Build/CargoLock.hs).
-  locks <- rustLockPaths
-  lockText <- mergeCargoLocks <$> readRustLock (rlBase locks) <*> readLockIfPresent (rlEnv locks)
-  maker <- makeTheMaker crateName locks
+  (locks, lockText) <- rustCrateLocks kind
+  maker <- makeTheMaker kind crateName locks
   let poolSubdir = ML.poolDirKey rustLang
 
   -- The Rust pool is a real Cargo project: `src/main.rs` is the rendered pool
@@ -1920,6 +1925,18 @@ rustLockPaths = do
       , rlEnv = state </> "cache" </> "rust-env.v2.lock"
       }
 
+-- | The locks of a crate of this kind and the text of its first lock.
+rustCrateLocks :: CrateKind -> MorlocMonad (RustLocks, Text)
+rustCrateLocks kind = do
+  locks <- rustLockPaths
+  home <- MM.asks configHome
+  binding <- readRustLock (rlBase locks)
+  base <- case kind of
+    PoolCrate -> return binding
+    -- The nexus and the runtime are pinned by the runtime's own lock.
+    _ -> flip mergeCargoLocks binding <$> readRustLock (home </> "runtime" </> "Cargo.lock")
+  (,) locks . mergeCargoLocks base <$> readLockIfPresent (rlEnv locks)
+
 readRustLock :: FilePath -> MorlocMonad Text
 readRustLock lockPath = do
   exists <- liftIO (MS.doesFileExist lockPath)
@@ -1927,8 +1944,8 @@ readRustLock lockPath = do
     then liftIO (MT.readFile lockPath)
     else
       MM.throwFailed $
-        "missing the Rust binding's lock at " <> squotes (pretty lockPath)
-          <> "; run `morloc init`, which installs the Rust binding (rustmorloc)"
+        "missing the lock at " <> squotes (pretty lockPath)
+          <> "; run `morloc init`, which installs it with the runtime and the Rust binding"
 
 readLockIfPresent :: FilePath -> MorlocMonad Text
 readLockIfPresent lockPath = do
@@ -3465,6 +3482,15 @@ resolveRustProfile lp = do
                 "unknown rust:" <> key <> " value '" <> v <> "'; expected one of "
                   <> T.intercalate ", " (map fst table)
 
+-- | What a generated Rust crate is built as.
+data CrateKind
+  = PoolCrate
+  | -- | the whole run in one executable, with the program's Rust code (SOLO-1)
+    StandaloneRust
+  | -- | the same for a program that has none
+    StandalonePure
+  deriving (Eq, Show)
+
 -- | Render the generated pool crate's @Cargo.toml@ and @build.rs@. rustmorloc
 -- is a path dependency on the copy @morloc init@ installs for this compiler
 -- (SHIM-6); external crates come from the DAG-wide rust-deps union.
@@ -3474,8 +3500,8 @@ resolveRustProfile lp = do
 -- rustmorloc/morloc-runtime (the SHM arena relies on Drop-on-unwind cleanup).
 -- @crateName@ is unique per program (a source hash) so a shared target-dir
 -- never collides one program's pool binary with another's.
-makeCargoDocs :: Text -> Map.Map Text Text -> Map.Map Text FilePath -> FilePath -> Maybe FilePath -> RustProfile -> (MDoc, MDoc)
-makeCargoDocs crateName deps localCrates home envPrefix profile =
+makeCargoDocs :: CrateKind -> Text -> Map.Map Text Text -> Map.Map Text FilePath -> FilePath -> Maybe FilePath -> RustProfile -> (MDoc, MDoc)
+makeCargoDocs kind crateName deps localCrates home envPrefix profile =
   let rustmorlocPath = rustBindingDir home
       libDir = home </> "lib"
       nameLit = dquotes (pretty crateName)
@@ -3501,7 +3527,7 @@ makeCargoDocs crateName deps localCrates home envPrefix profile =
           , [idoc|path = "src/main.rs"|]
           , ""
           , "[dependencies]"
-          , "rustmorloc = { path = " <> dquotes (pretty rustmorlocPath) <> " }"
+          , vsep (morlocCrates rustmorlocPath)
           , vsep depLines
           , vsep localLines
           , ""
@@ -3519,6 +3545,17 @@ makeCargoDocs crateName deps localCrates home envPrefix profile =
           -- PANIC-12: macOS otherwise leaves them in the build cache's object
           -- files; packed, they go to a bundle copied beside the pool.
           ++ [[idoc|split-debuginfo = "packed"|] | SI.os == "darwin"]
+      pathDep name path features =
+        name <> " = { path = " <> dquotes (pretty path) <> (if features then ", features = [\"standalone\"]" else "") <> " }"
+      -- SOLO-9: the nexus, the runtime and the binding as one graph.
+      morlocCrates binding = case kind of
+        PoolCrate -> [pathDep "rustmorloc" binding False]
+        StandaloneRust -> pathDep "rustmorloc" binding True : runtimeCrates
+        StandalonePure -> runtimeCrates
+      runtimeCrates =
+        [ pathDep "morloc-nexus" (home </> "runtime" </> "morloc-nexus") True
+        , pathDep "morloc-runtime-static" (home </> "runtime" </> "morloc-runtime-static") False
+        ]
       -- No runtime rpath to libmorloc: the pool is relocatable and finds it
       -- via LD_LIBRARY_PATH exported by the nexus at launch. link-search is
       -- kept for the build-time link only. A managed build also searches the
@@ -3533,7 +3570,9 @@ makeCargoDocs crateName deps localCrates home envPrefix profile =
       buildRs =
         vsep $
           ["fn main() {"]
-            <> map directive (("cargo:rustc-link-search=native=" <> libDir) : "cargo:rustc-link-lib=dylib=morloc" : envDirectives)
+            <> map directive (case kind of
+                 PoolCrate -> ("cargo:rustc-link-search=native=" <> libDir) : "cargo:rustc-link-lib=dylib=morloc" : envDirectives
+                 _ -> ["cargo:rustc-cfg=morloc_standalone"])
             <> ["}"]
   in (cargoToml, buildRs)
 
@@ -3555,8 +3594,8 @@ rustString s = pretty ("\"" <> concatMap esc s <> "\"")
 -- shared across programs so rustmorloc + deps compile once and cache (cargo's
 -- own lock serialises concurrent builds; the per-program @crateName@ keeps each
 -- program's output binary distinct within that shared dir).
-makeTheMaker :: Text -> RustLocks -> MorlocMonad [SysCommand]
-makeTheMaker crateName locks = do
+makeTheMaker :: CrateKind -> Text -> RustLocks -> MorlocMonad [SysCommand]
+makeTheMaker kind crateName locks = do
   -- cargo is required at make time (a Rust pool is a Cargo project). Fail fast
   -- with a clear message rather than a raw shell "command not found".
   cargoAvail <- liftIO (findExecutable "cargo")
@@ -3573,7 +3612,9 @@ makeTheMaker crateName locks = do
       poolLock = "pools" </> poolSubdir </> "Cargo.lock"
       -- The shared cargo build cache is regenerable STATE, not runtime: it lives
       -- under the state root, never inside the immutable runtime lib/.
-      targetDir = state </> "cache" </> "rust-build"
+      -- A standalone crate has its own: it compiles the same crates with
+      -- other features, and its binary has the pool's name.
+      targetDir = state </> "cache" </> (if kind == PoolCrate then "rust-build" else "rust-standalone")
       targetD = pretty targetDir
       binPath = pretty $ targetDir </> "release" </> T.unpack crateName
       homeD = pretty home
