@@ -96,7 +96,8 @@ A snapshot line is `name hash` for a standard library module and `library/name h
 [host:owner/name]` otherwise; the source is required for a library that
 does not ship with the environment. A snapshot pin outranks a package's
 pin, and an install of a snapshot-pinned module fetches from the
-snapshot's source. A freeze refuses a locally installed module. No line
+snapshot's source, unless PKG-24 keeps a local one. A freeze refuses a
+locally installed module. No line
 may name the library `local`.
 
 ### PKG-8 Imports of a package's dependencies are found in all its files
@@ -336,3 +337,37 @@ Why: 2026-12-05, searching the environment's exposed files let a build
 include a stale installed copy of a package it read from its tree, or a
 package it never imported; putting the trees first instead would still
 let a file removed from a tree resolve to the installed copy.
+
+### PKG-24 A local install records no commit and yields to a pin only by force
+Intent: ruled 2026-12-24
+Tests: spec-pkg-24-1, spec-pkg-24-2, spec-pkg-24-3, spec-pkg-24-4, spec-pkg-24-5, spec-pkg-24-6, spec-pkg-24-7
+Code: conforms 2026-12-24
+
+An install that copies a working tree (`morloc install ./x`, no ref)
+records no commit, for the module or in its dependents' records, whatever
+pins it; a record that names such a source is of a local install even if it
+gives a commit. When an install needs a module that is installed locally
+and a pin names a commit of it:
+
+- a directory of that module given in the same command wins over every
+  pin, and `--force` copies it anew before the modules that import it;
+- else a snapshot's pin leaves the local install in place;
+- else a package's pin refuses the install, or under `--force` replaces the
+  local install with the pinned commit.
+
+Each pin so overridden is warned of once a command.
+
+Why: 2026-12-24, a local copy once recorded the pin as its commit, so a
+later install trusted files that were never at that commit, and a pin
+replaced a local copy without a word. A snapshot pins the whole standard
+library, so refusing there would stop work on any of its modules.
+
+### PKG-25 An install says where each module comes from
+Intent: ruled 2026-12-24
+Tests: spec-pkg-25-1
+Code: conforms 2026-12-24
+
+Before it reads a module's files, an install names their source: a working
+tree by its absolute directory, a commit by its repository, the commit and
+what pins it. It says so when a pinned commit takes the place of a local
+install or of another commit.

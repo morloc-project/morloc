@@ -1,0 +1,4 @@
+module dep (x)
+
+x :: Int
+x = 1

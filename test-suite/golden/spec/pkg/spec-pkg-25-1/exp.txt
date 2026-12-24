@@ -1,0 +1,34 @@
+-- a remote, no pin
+Fetching module 'pinlib/dep' from github.com/pinlib/dep (latest)...
+Installed module 'pinlib/dep'
+Recorded library 'pinlib' from github:pinlib
+-- a directory over a commit
+Copying module 'pinlib/dep' from DIR/dep (working tree)...
+Installed module 'pinlib/dep'
+-- a pin meets the local install
+Copying module 'pinlib/top' from DIR/top (working tree)...
+Module 'pinlib/dep' is a local install from ./dep, but pinlib/top pins commit HASH.
+To keep the local install, name the module's directory in the same install command.
+To replace it with the pinned commit, install with --force.
+-- the directory is named beside it
+Copying module 'pinlib/top' from DIR/top (working tree)...
+warning: using ./dep for 'pinlib/dep', not commit HASH8 pinned by pinlib/top
+Installed module 'pinlib/top'
+Module pinlib/dep is already installed, use --force to reinstall
+-- forced
+Copying module 'pinlib/top' from DIR/top (working tree)...
+Replacing the local install of 'pinlib/dep' (from ./dep) with commit HASH8 pinned by pinlib/top
+Fetching module 'pinlib/dep' from github.com/pinlib/dep at HASH8 (pinned by pinlib/top)...
+Installed module 'pinlib/dep'
+Installed module 'pinlib/top'
+-- forced, with the directory named
+Copying module 'pinlib/top' from DIR/top (working tree)...
+warning: using DIR/dep for 'pinlib/dep', not commit HASH8 pinned by pinlib/top
+Copying module 'pinlib/dep' from DIR/dep (working tree)...
+Installed module 'pinlib/dep'
+Installed module 'pinlib/top'
+Copying module 'pinlib/dep' from DIR/dep (working tree)...
+Installed module 'pinlib/dep'
+-- a commit of a local repository
+Cloning module 'pinlib/dep' from DIR/remote/pinlib/dep at HASH8...
+Installed module 'pinlib/dep'

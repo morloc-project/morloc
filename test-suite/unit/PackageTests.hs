@@ -14,8 +14,11 @@ module PackageTests
 
 import Control.Exception (SomeException, finally, try)
 import Control.Monad (forM_, void)
+import qualified Data.Aeson as Aeson
+import qualified Data.Aeson.KeyMap as KM
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as T
+import Morloc.Data.Doc (pretty)
 import qualified Morloc.Data.Text as MT
 import qualified Morloc
 import qualified Morloc.Module as Mod
@@ -32,7 +35,7 @@ import System.FilePath ((</>))
 import Data.IORef (IORef, atomicModifyIORef', newIORef)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import System.IO.Unsafe (unsafePerformIO)
-import System.Process (callProcess)
+import System.Process (callProcess, readProcess)
 import System.Timeout (timeout)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit
@@ -41,7 +44,7 @@ import Test.Tasty.HUnit
 -- URL. Only these URLs are redirected, so no other fetch is affected; every
 -- test sets the same values, so tests may run in parallel.
 fixtureRepos :: [(String, String)]
-fixtureRepos = [("1org", "x"), ("local", "x"), ("Casey", "high"), ("casey", "low"), ("debris", "m"), ("forker", "piece"), ("loner", "lone"), ("mallory", "convert"), ("morloc-bio", "oldbio"), ("morloclib", "newstd"), ("nosrc", "lib1"), ("owner", "thing"), ("partial", "dep"), ("partial", "top"), ("realone", "piece"), ("renamer", "repo-name"), ("sameowner", "dep"), ("sameowner", "top"), ("snapped", "x"), ("user", "app"), ("user2", "app2"), ("user3", "app3"), ("weena", "bits"), ("weena", "bobs")]
+fixtureRepos = [("1org", "x"), ("local", "x"), ("Casey", "high"), ("casey", "low"), ("debris", "m"), ("forker", "piece"), ("loner", "lone"), ("mallory", "convert"), ("morloc-bio", "oldbio"), ("morloclib", "newstd"), ("nosrc", "lib1"), ("owner", "thing"), ("pin-a", "dep"), ("pin-b", "dep"), ("pin-c", "dep"), ("pin-d", "dep"), ("pin-e", "dep"), ("pin-f", "dep"), ("pin-g", "dep"), ("partial", "dep"), ("partial", "top"), ("realone", "piece"), ("renamer", "repo-name"), ("sameowner", "dep"), ("sameowner", "top"), ("snapped", "x"), ("user", "app"), ("user2", "app2"), ("user3", "app3"), ("weena", "bits"), ("weena", "bobs")]
 
 fixtureRoot :: IO FilePath
 fixtureRoot = do
@@ -156,6 +159,70 @@ createTempDirectory parent prefix = do
   let dir = parent </> (prefix <> "-" <> show (floor (t * 1000000) :: Integer) <> "-" <> show n)
   SD.createDirectory dir
   return dir
+
+-- | The commit a fixture repository holds.
+headHash :: String -> String -> IO String
+headHash owner repo = do
+  root <- fixtureRoot
+  takeWhile (/= '\n') <$> readProcess "git" ["-C", root </> owner </> repo, "rev-parse", "HEAD"] ""
+
+-- | The packages of a pin that meets a local install (PKG-24).
+data PinFixture = PinFixture
+  { pfTree :: FilePath -- ^ a working tree of @<library>/dep@, where @x = 2@
+  , pfTop :: FilePath -- ^ a package that pins @<library>/dep@ to a commit where @x = 1@
+  , pfSnapshot :: Map.Map T.Text (T.Text, Maybe T.Text) -- ^ a snapshot with the same pin
+  , pfHash :: T.Text
+  }
+
+withPin :: String -> (Config -> PinFixture -> IO ()) -> IO ()
+withPin lib k = withState $ \cfg -> do
+  let yaml = ["name: dep", "library: " <> lib]
+      source = "github:" <> lib <> "/dep"
+  remoteRepo lib "dep" yaml (modLoc "dep")
+  hash <- headHash lib "dep"
+  tmp <- SD.getTemporaryDirectory
+  root <- createTempDirectory tmp "morloc-pin"
+  flip finally (SD.removeDirectoryRecursive root) $ do
+    writePackage (root </> "dep") yaml "module dep (x)\n\nx :: Int\nx = 2\n"
+    writePackage
+      (root </> "top")
+      ["name: top", "library: " <> lib, "morloc-deps:", "  - name: dep", "    library: " <> lib, "    source: " <> source, "    git-hash: \"" <> hash <> "\""]
+      ("module top (y)\n\nimport " <> lib <> "/dep (x)\n\ny :: Int\ny = x\n")
+    k cfg PinFixture
+      { pfTree = root </> "dep"
+      , pfTop = root </> "top"
+      , pfSnapshot = Map.singleton (T.pack lib <> "/dep") (T.pack hash, Just (T.pack source))
+      , pfHash = T.pack hash
+      }
+
+-- | One @morloc install@ of several modules, under a snapshot.
+installTogether :: Config -> Mod.OverwriteProtocol -> Map.Map T.Text (T.Text, Maybe T.Text) -> [FilePath] -> IO (Either String ())
+installTogether cfg overwrite snap paths = do
+  let texts = map MT.pack paths
+  r <- try . run cfg $ do
+    MM.modify (\st -> st {stateSnapshot = snap})
+    reqs <- mapM (\t -> do
+      mid <- Mod.installStringModule t
+      req <- either (MM.throwFailed . pretty) return (Mod.parseInstallString t)
+      return (Mod.moduleKey mid, req)) texts
+    mapM_ (Mod.installModule overwrite Mod.HttpsProtocol Nothing Nothing (Map.fromList reqs)) texts
+  return $ case r of
+    Left (e :: SomeException) -> Left (show e)
+    Right (Left e) -> Left (show e)
+    Right (Right ()) -> Right ()
+
+-- | The installed @<library>/dep@: the value of @x@ and the recorded hash.
+installedDep :: Config -> String -> IO (Char, Maybe T.Text)
+installedDep cfg lib = do
+  loc <- readFile (configLibrary cfg </> lib </> "dep" </> "main.loc")
+  record <- Aeson.decodeFileStrict (configState cfg </> "fdb" </> (lib <> ".dep.module"))
+  hash <- case record of
+    Just (Aeson.Object o) -> case KM.lookup "installed_hash" o of
+      Just (Aeson.String h) -> return (Just h)
+      Just Aeson.Null -> return Nothing
+      other -> assertFailure ("installed_hash is " <> show other)
+    _ -> assertFailure "the record does not parse"
+  return (last (filter (`elem` ("12" :: String)) loc), hash)
 
 packageTests :: TestTree
 packageTests =
@@ -425,6 +492,44 @@ packageTests =
         install cfg "github:debris/m" >>= accepted
         recorded <- SD.doesFileExist (configState cfg </> "fdb" </> "debris.m.module")
         assertBool "a directory without a record is reinstalled" recorded
+    , testCase "spec-pkg-24-1" . withPin "pin-a" $ \cfg pf -> do
+        installTogether cfg Mod.DoNotOverwrite (pfSnapshot pf) [pfTree pf] >>= accepted
+        installedDep cfg "pin-a" >>= (@?= ('2', Nothing))
+    , testCase "spec-pkg-24-2" . withPin "pin-b" $ \cfg pf -> do
+        install cfg (MT.pack (pfTree pf)) >>= accepted
+        r <- install cfg (MT.pack (pfTop pf))
+        rejected "pin-b/dep" r
+        rejected (pfTree pf) r
+        rejected "pin-b/top" r
+        rejected "--force" r
+        installedDep cfg "pin-b" >>= (@?= ('2', Nothing))
+    , testCase "spec-pkg-24-3" . withPin "pin-c" $ \cfg pf -> do
+        install cfg (MT.pack (pfTree pf)) >>= accepted
+        installTogether cfg Mod.ForceOverwrite Map.empty [pfTop pf] >>= accepted
+        installedDep cfg "pin-c" >>= (@?= ('1', Just (pfHash pf)))
+    , testCase "spec-pkg-24-4" . withPin "pin-d" $ \cfg pf -> do
+        install cfg (MT.pack (pfTree pf)) >>= accepted
+        forM_ [Mod.DoNotOverwrite, Mod.ForceOverwrite] $ \overwrite -> do
+          installTogether cfg overwrite (pfSnapshot pf) [pfTop pf] >>= accepted
+          installedDep cfg "pin-d" >>= (@?= ('2', Nothing))
+    , testCase "spec-pkg-24-5" . withPin "pin-e" $ \cfg pf ->
+        forM_ [Map.empty, pfSnapshot pf] $ \snap ->
+          forM_ [[pfTop pf, pfTree pf], [pfTree pf, pfTop pf]] $ \paths -> do
+            installTogether cfg Mod.ForceOverwrite snap paths >>= accepted
+            installedDep cfg "pin-e" >>= (@?= ('2', Nothing))
+    , testCase "spec-pkg-24-6" . withPin "pin-f" $ \cfg pf -> do
+        install cfg (MT.pack (pfTree pf)) >>= accepted
+        writeFile (pfTree pf </> "main.loc") "module dep (x)\n\nx :: Int\nx = 1\n"
+        installTogether cfg Mod.ForceOverwrite Map.empty [pfTop pf, pfTree pf] >>= accepted
+        installedDep cfg "pin-f" >>= (@?= ('1', Nothing))
+        top <- readFile (configState cfg </> "fdb" </> "pin-f.top.module")
+        assertBool "a dependent's record gives no commit for a local install" (not (pfHash pf `T.isInfixOf` T.pack top))
+    , testCase "spec-pkg-24-7" . withPin "pin-g" $ \cfg pf -> do
+        install cfg (MT.pack (pfTree pf)) >>= accepted
+        let record = configState cfg </> "fdb" </> "pin-g.dep.module"
+        old <- T.pack <$> readFile record
+        T.length old `seq` writeFile record (T.unpack (T.replace "\"installed_hash\":null" ("\"installed_hash\":\"" <> pfHash pf <> "\"") old))
+        install cfg (MT.pack (pfTop pf)) >>= rejected (pfTree pf)
     , testCase "package.yaml keys outside the schema are refused" . withState $ \cfg -> do
         tmp <- SD.getTemporaryDirectory
         forM_
@@ -608,22 +713,11 @@ packageTests =
   where
     isLeftJust (Just (Left _)) = True
     isLeftJust _ = False
-    headHash owner repo = do
-      root <- fixtureRoot
-      takeWhile (/= '\n') <$> readGit ["-C", root </> owner </> repo, "rev-parse", "HEAD"]
     refused cfg needle = do
       r <- try (Mod.checkPlaneLayout cfg)
       case r of
         Left (e :: SomeException) -> assertBool ("diagnostic lacks " <> needle <> ": " <> show e) (T.pack needle `T.isInfixOf` T.pack (show e))
         Right () -> assertFailure "expected the state to be refused"
-    readGit args = do
-      tmp <- SD.getTemporaryDirectory
-      out <- createTempDirectory tmp "morloc-git-out"
-      callProcess "sh" ["-c", "git " <> unwords (map quote args) <> " > " <> quote (out </> "o")]
-      s <- readFile (out </> "o")
-      length s `seq` SD.removeDirectoryRecursive out
-      return s
-    quote s = "'" <> s <> "'"
     uninstallDir cfg rel = do
       SD.removePathForcibly (configLibrary cfg </> rel)
       forM_ ["module", "lock"] $ \ext ->

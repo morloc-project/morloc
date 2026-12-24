@@ -7,9 +7,12 @@ and installing a clone of it at that commit give the same result.
   tree.** [read, 2026-11-13] library/Morloc/Module.hs:2054
   `installLocalGitRepoIO` with `LatestDefaultBranch` runs
   `copyAllFiltered` on the source, so uncommitted and untracked files are
-  installed, and the record names the snapshot or pin hash although no
-  commit was fetched (Module.hs `recordedHash`); recording nothing instead
-  would make every later install reinstall it. Left as is 2026-12-06.
+  installed. The record gives no commit (PKG-24), but the tree still
+  differs from a clone's.
+- **A ref on a local directory that is no git clone is ignored.** [read,
+  2026-12-24] PKG-4. Module.hs `installLocalIO` tests for a `.git`
+  directory, so `./x@hash:H` where `.git` is absent, or is a file as in a
+  git worktree, copies the tree and says nothing of the ref.
 - **The two install filters differ.** [read, 2026-11-13]
   library/Morloc/ProgramBuilder/Install.hs: `copyAllFiltered` (local
   sources) drops morloc build directories, `cleanIgnoredFiles` (after a

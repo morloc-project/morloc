@@ -29,7 +29,11 @@ import Morloc.Module
   , loadPackageMetadata
   , loadSnapshot
   , parseSnapshotLine
-  , reconcileOverwrite
+  , Pin (..)
+  , PinnedBy (..)
+  , Installed (..)
+  , InstallAction (..)
+  , decideInstall
   )
 import Morloc.Namespace.Prim (Defaultable (..))
 import Morloc.Namespace.State
@@ -382,25 +386,30 @@ resolverTests =
         assertBool "different lengths still fail to match" $
           not (hashEq "abc" "abcdef")
 
-    , testCase "reconcileOverwrite forces reinstall on hash mismatch" $ do
-        reconcileOverwrite DoNotOverwrite (Just "expected") (Just "actual")
-          @?= ForceOverwrite
+    , testCase "decideInstall: a pin that names another commit is refused" $ do
+        let decide = decideInstall DoNotOverwrite DoNotOverwrite False (Just (Pin "abc" BySnapshot))
+        decide (InstalledCommit "def") @?= RefusePin (Pin "abc" BySnapshot)
+        decide (InstalledCommit "ABC") @?= KeepInstalled
+        decide NotInstalled @?= InstallNew
 
-    , testCase "reconcileOverwrite forces reinstall when pin set but no fdb" $ do
-        reconcileOverwrite DoNotOverwrite (Just "expected") Nothing
-          @?= ForceOverwrite
+    , testCase "decideInstall: a package's pin replaces a local install only under --force" $ do
+        let pin = Pin "abc" (ByPackage "a/b")
+            decide force fromTree = decideInstall force DoNotOverwrite fromTree (Just pin) (InstalledTree "./x")
+        decide DoNotOverwrite False @?= RefusePin pin
+        decide ForceOverwrite False @?= ReplaceInstalled
+        decide DoNotOverwrite True @?= KeepTree pin
+        decide ForceOverwrite True @?= KeepTree pin
 
-    , testCase "reconcileOverwrite leaves DoNotOverwrite when hashes agree" $ do
-        reconcileOverwrite DoNotOverwrite (Just "abc") (Just "ABC")
-          @?= DoNotOverwrite
+    , testCase "decideInstall: a snapshot's pin keeps a local install" $ do
+        let pin = Pin "abc" BySnapshot
+            decide force = decideInstall force DoNotOverwrite False (Just pin) (InstalledTree "./x")
+        decide DoNotOverwrite @?= KeepTree pin
+        decide ForceOverwrite @?= KeepTree pin
 
-    , testCase "reconcileOverwrite leaves DoNotOverwrite when no pin and no fdb" $ do
-        reconcileOverwrite DoNotOverwrite Nothing Nothing
-          @?= DoNotOverwrite
-
-    , testCase "reconcileOverwrite preserves explicit ForceOverwrite" $ do
-        reconcileOverwrite ForceOverwrite Nothing Nothing
-          @?= ForceOverwrite
+    , testCase "decideInstall: without a pin only an overwrite replaces" $ do
+        let decide overwrite = map (decideInstall overwrite overwrite False Nothing) [InstalledCommit "abc", InstalledTree "./x"]
+        decide DoNotOverwrite @?= [KeepInstalled, KeepInstalled]
+        decide ForceOverwrite @?= [ReplaceInstalled, ReplaceInstalled]
     ]
 
 -- ---------------------------------------------------------------------------

@@ -53,6 +53,6 @@ fetchedCommitTests =
         recordedHash (Just "aaaa") (Just "bbbbbbbb") @?= Just "bbbbbbbb"
     , testCase "a pin that abbreviates the fetched commit is kept" $
         recordedHash (Just "ABcd") (Just "abcdef12") @?= Just "ABcd"
-    , testCase "a working-tree copy records the pin" $
-        recordedHash (Just "aaaa") Nothing @?= Just "aaaa"
+    , testCase "a working-tree copy records no commit, pinned or not" $
+        recordedHash (Just "aaaa") Nothing @?= Nothing
     ]

@@ -474,6 +474,10 @@ data MorlocState = MorlocState
   -- Consulted authoritatively during module resolution: a snapshot pin
   -- overrides package pins. Loaded lazily on the make/install path; empty
   -- otherwise (read-only commands, no env).
+  , stateInstalledNow :: Set.Set Text
+  -- ^ The keys of the modules this command has installed
+  , stateInstallWarned :: Set.Set (Text, Text)
+  -- ^ The overridden pins this command has warned of, module key and hash
   , stateEvalSandbox :: Maybe (Set.Set MVar)
   -- ^ Nothing = trusted eval (dev CLI): no extra gates. Just mods =
   -- sandboxed eval (served): only these modules may be imported at the
@@ -1431,6 +1435,8 @@ instance Defaultable MorlocState where
       , stateAutoInstall = False
       , stateAutoInstallSsh = False
       , stateSnapshot = Map.empty
+      , stateInstalledNow = Set.empty
+      , stateInstallWarned = Set.empty
       , stateEvalSandbox = Nothing
       , stateUnsafeSkipNullCheck = False
       , stateUnsafeSkipUtf8Check = False
