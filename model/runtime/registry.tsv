@@ -26,6 +26,7 @@ binders/py/pymorloc.c::-::shm_tracker_gen	thread
 binders/py/pymorloc.c::-::PyMorlocException	startup		
 binders/py/pymorloc.c::-::PyMorlocInternalError	startup		
 binders/py/pymorloc.c::-::PyMorlocPipeClosed	startup		
+binders/py/pymorloc.c::-::PyMorlocConversionFailure	startup		
 binders/py/pymorloc.c::-::mlc_failure_message_fn	startup		
 binders/py/pymorloc.c::-::recur_env_stack	thread		
 binders/py/pymorloc.c::-::PySchemaType	startup		
@@ -47,6 +48,7 @@ binders/r/rmorloc.c::-::recur_env_stack	thread
 binders/r/rmorloc.c::-::recur_env_depth	thread		
 binders/r/rmorloc.c::-::recur_env_cap	thread		
 binders/r/rmorloc.c::-::r_pipe_closed	thread		
+binders/r/rmorloc.c::-::r_crossing	thread		
 binders/r/rmorloc.c::-::r_gc_next	thread		
 binders/r/rmorloc.c::-::r_pool_env	startup		
 binders/r/rmorloc.c::-::r_frames	thread		
@@ -175,6 +177,9 @@ morloc-runtime/ipc_ffi.rs::-::PEER_HAD_DATA	test-only
 morloc-runtime/ipc_ffi.rs::-::PEER_DEATHS	counter		
 morloc-runtime/ipc_ffi.rs::-::PIPE_CLOSES	counter		
 morloc-runtime/ipc_ffi.rs::-::LAST_PEER_DEATH	thread		
+morloc-runtime/ipc_ffi.rs::-::CONVERSION_FAILURE	thread		
+morloc-runtime/ipc_ffi.rs::-::CONVERSIONS_QUIET	thread		
+morloc-runtime/ipc_ffi.rs::-::CONVERSION_FAILURES	fork-scoped		
 morloc-runtime/ipc_ffi.rs::-::IS_POOL	startup		
 morloc-runtime/test_support.rs::-::TestArenaLock.state	test-only		
 morloc-runtime/test_support.rs::-::TestArenaLock.turn	test-only		
@@ -212,6 +217,7 @@ morloc-runtime/cpus.rs::-::CPUS_GENERATION	fork-scoped
 morloc-runtime/cpus.rs::-::BACKGROUND_GENERATION	fork-scoped		
 morloc-runtime/cpus.rs::-::CACHE_TESTS	test-only		
 morloc-runtime/par_pool.rs::-::POOL	reset		
+morloc-runtime/par_pool.rs::-::HELPER	thread		
 morloc-runtime/par_pool.rs::-::Shared.work	paired		
 morloc-runtime/par_pool.rs::-::Shared.done	paired		
 morloc-runtime/par_pool.rs::-::WAKE_AFTER_NS	counter		

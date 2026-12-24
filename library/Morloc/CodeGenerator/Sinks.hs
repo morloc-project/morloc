@@ -109,6 +109,7 @@ mapReadsAt caps onRead onBuild = go
       RecordN o v ps kvs -> RecordN o v ps [(k, go SKeep x) | (k, x) <- kvs]
       VariantN t n i xs -> VariantN t n i (map (go SKeep) xs)
       DoBlockN t x -> DoBlockN t (go SKeep x)
+      DebugWrapN t m args x -> DebugWrapN t m args (go SKeep x)
       EvalN t x -> EvalN t (go SRead x)
       CoerceN c t x -> CoerceN c t (go SKeep x)
       IfNC t cm c a b -> IfNC t cm (go SRead c) (go SKeep a) (go SKeep b)

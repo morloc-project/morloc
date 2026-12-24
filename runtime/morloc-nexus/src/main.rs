@@ -1116,6 +1116,36 @@ fn stop_frontend_children() {
     }
 }
 
+/// A failed conversion between languages, which no `@try` catches, is left in a
+/// remote job's output file for the caller. The file holding it is written before
+/// the call runs, so that a full disk cannot hide the failure.
+struct ConversionFailure {
+    output: String,
+    reserved: String,
+}
+
+impl ConversionFailure {
+    fn reserve(output: &str) -> std::io::Result<Self> {
+        use std::io::Write;
+        let reserved = format!("{output}.reserved");
+        let text = "a value could not be converted between languages";
+        let mut f = std::fs::File::create(&reserved)?;
+        f.write_all(&morloc_runtime_types::packet::make_conversion_failure_packet_bytes(text))?;
+        f.sync_all()?;
+        Ok(ConversionFailure { output: output.into(), reserved })
+    }
+
+    fn settle(self, failure: Option<&str>) -> std::io::Result<()> {
+        let Some(text) = failure else { return std::fs::remove_file(&self.reserved) };
+        let named = format!("{}.part", self.output);
+        let packet = morloc_runtime_types::packet::make_conversion_failure_packet_bytes(text);
+        if std::fs::write(&named, packet).and_then(|()| std::fs::rename(&named, &self.output)).is_ok() {
+            return std::fs::remove_file(&self.reserved);
+        }
+        std::fs::rename(&self.reserved, &self.output)
+    }
+}
+
 /// Run a pre-built call packet on a remote worker node (SLURM mode).
 ///
 /// Reads a call packet from file, sends it to the local pool, and
@@ -1222,6 +1252,22 @@ fn run_call_packet(config: &dispatch::NexusConfig, tmpdir: &str) {
         })
     };
 
+    let failure = match (config.output_format, &config.output_path) {
+        (dispatch::OutputFormat::Packet, Some(path)) => match ConversionFailure::reserve(path) {
+            Ok(f) => Some(f),
+            Err(e) => {
+                eprintln!("Error: cannot write beside '{}': {}", path, e);
+                process::clean_exit(1);
+            }
+        },
+        _ => None,
+    };
+    let settle = |text: Option<&str>| {
+        if let Some(Err(e)) = failure.map(|f| f.settle(text)) {
+            eprintln!("Error: cannot settle the output of this call: {}", e);
+        }
+    };
+
     // Send to pool and receive response
     let mut result_packet = unsafe {
         send_and_receive_over_socket(socket_c.as_ptr(), admitted.as_ptr(), &mut errmsg)
@@ -1236,6 +1282,7 @@ fn run_call_packet(config: &dispatch::NexusConfig, tmpdir: &str) {
             "unknown error".into()
         };
         eprintln!("Error: run failed: {}", msg);
+        settle(None);
         process::report_dead_pools(true);
         process::clean_exit(1);
     }
@@ -1249,9 +1296,13 @@ fn run_call_packet(config: &dispatch::NexusConfig, tmpdir: &str) {
         let s = unsafe { std::ffi::CStr::from_ptr(run_err) }.to_string_lossy().into_owned();
         unsafe { libc::free(run_err as *mut c_void) };
         eprintln!("Error: run failed: {}", s);
+        let header = unsafe { std::slice::from_raw_parts(result_packet, morloc_runtime_types::packet::PKT_HEADER_SIZE) };
+        settle(dispatch::reply_is_conversion_failure(header).then_some(s.as_str()));
         process::report_dead_pools(crate::dispatch::reply_is_peer_died(unsafe { std::slice::from_raw_parts(result_packet, morloc_runtime_types::packet::PKT_HEADER_SIZE) }));
         process::clean_exit(1);
     }
+
+    settle(None);
 
     // Cross-nexus return egress: rewrite any TAG_HANDLE stream-handle
     // field in the pool's voidstar return payload to TAG_PATH so the
@@ -1403,4 +1454,32 @@ fn daemon_http_address(host: &str) -> Result<u32, String> {
     host.parse::<std::net::Ipv4Addr>()
         .map(u32::from)
         .map_err(|_| format!("--http-host {host}: the daemon listens on an IPv4 address"))
+}
+
+#[cfg(test)]
+mod conversion_failure_tests {
+    use super::ConversionFailure;
+    use crate::dispatch::reply_is_conversion_failure;
+
+    #[test]
+    fn a_failed_conversion_is_left_for_the_caller_when_its_text_cannot_be_written() {
+        let dir = std::env::temp_dir().join(format!("mlc-unconverted-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let output = dir.join("result.dat").to_string_lossy().into_owned();
+        let files = || std::fs::read_dir(&dir).unwrap().count();
+
+        ConversionFailure::reserve(&output).unwrap().settle(None).unwrap();
+        assert_eq!(files(), 0);
+
+        ConversionFailure::reserve(&output).unwrap().settle(Some("too big")).unwrap();
+        let reply = std::fs::read(&output).unwrap();
+        assert!(reply_is_conversion_failure(&reply) && reply.ends_with(b"too big"));
+        assert_eq!(files(), 1);
+        std::fs::remove_file(&output).unwrap();
+
+        std::fs::create_dir(format!("{output}.part")).unwrap();
+        ConversionFailure::reserve(&output).unwrap().settle(Some("too big")).unwrap();
+        assert!(reply_is_conversion_failure(&std::fs::read(&output).unwrap()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

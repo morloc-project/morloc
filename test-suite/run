@@ -64,6 +64,7 @@ recursion-depth|recursion depth in every pool language|setup|1 min|shard 1 (Linu
 stress|zombies, SHM and temp leaks under repeated runs|setup|minutes|
 mcp|the nexus MCP server, all groups|setup, python3|minutes|
 errors|deliberately broken programs fail cleanly|setup|2 min|
+try-coverage|a failure at every position of a @try argument, each case a command of its own (FAIL-7); -- LANG narrows|setup, python3|20 min|
 stubs-oracle|every golden builds from morloc stubs in place of its local sources (SRC-10)|setup|8 min|
 manager|mim serving path|mim, docker or podman|minutes|
 perf|performance model benchmarks (model/performance)|setup, quiet machine|1 hour|
@@ -232,6 +233,7 @@ suite() {
             else
                 "$SUITES/stress/deep-recursion.sh"
             fi ;;
+        try-coverage) runtime_env python3 "$SUITES/try-coverage/run.py" ${JOBS:+-j "$JOBS"} ${EXTRA[@]+"${EXTRA[@]}"} ;;
         stress) "$SUITES/stress/run-all.sh" ${EXTRA[@]+"${EXTRA[@]}"} ;;
         mcp) "$SUITES/mcp/run-tests.sh" ${EXTRA[@]+"${EXTRA[@]}"} ;;
         errors) "$SUITES/errors/run-tests.sh" ${EXTRA[@]+"${EXTRA[@]}"} ;;

@@ -1,0 +1,62 @@
+--' A failure in an intrinsic's operand is not the intrinsic's `Err`
+module main (loadArg, loadNamed, saveArg, readArg, tried, ownFailure, nativeArg, held)
+
+import root-py
+
+source Py from "lib.py" ("flag", "boom")
+
+flag :: Bool -> Bool
+boom :: Bool -> Str
+
+pathOf :: Bool -> Str
+pathOf b
+  ? flag b = @throw "bad"
+  : "no-such-dir/file"
+
+report :: Try Str a -> Str
+report r = match r
+  | (Ok _) = "ok"
+  | (Err e) = "err"
+
+loadArg :: Bool -> <IO> Str
+loadArg b = do
+  r <- (@load (pathOf b) :: <IO> (Try Str Int))
+  report r
+
+loadNamed :: Bool -> <IO> Str
+loadNamed b = do
+  let p = pathOf b
+  r <- (@load p :: <IO> (Try Str Int))
+  report r
+
+saveArg :: Bool -> <IO> Str
+saveArg b = do
+  r <- @savej (pathOf b) 5
+  report r
+
+readArg :: Bool -> Str
+readArg b = report (@read (pathOf b) :: Try Str Int)
+
+-- the operand's failure is the @try's, the load's own is the inner Err
+tried :: Bool -> <IO> Str
+tried b = do
+  r <- @try (@load (pathOf b) :: <IO> (Try Str Int))
+  match r
+    | (Ok q) = "inner #{report q}"
+    | (Err e) = "caught"
+
+ownFailure :: Bool -> <IO> Str
+ownFailure b = do
+  r <- (@load "no-such-dir/file" :: <IO> (Try Str Int))
+  report r
+
+nativeArg :: Bool -> <IO> Str
+nativeArg b = do
+  r <- (@load (boom b) :: <IO> (Try Str Int))
+  report r
+
+held :: Bool -> <IO> Str
+held b = do
+  let q = (@load (pathOf b) :: <IO> (Try Str Int))
+  r <- q
+  report r

@@ -1,0 +1,7 @@
+nexus parsed n:zero.txt exit 1
+nexus parsed n:seven.txt 7
+nexus rNoMessage -- -2 exit 1
+nexus rNoMessage 7 [5,7]
+nexus rTable table.mpk 3
+nexus-debug rRecorded 0 exit 1
+nexus-debug rRecorded 7 8

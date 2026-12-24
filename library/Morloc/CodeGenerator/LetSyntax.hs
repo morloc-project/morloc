@@ -58,33 +58,33 @@ pattern IfN t c a b <- IfNC t _ c a b
 
 {-# COMPLETE NativeManifold #-}
 
-{-# COMPLETE ManN, AppExeN, PatN, ReturnN, SerialLetN, NativeLetBN, LetVarON, BndVarON, DeserializeN, ExeN, ListN, TupleN, RecordN, LogN, RealN, IntN, StrN, EnumN, VariantN, NullN, DoBlockN, EvalN, CoerceN, IfN, IntrinsicN, MapOptionalN, WireToNativeN, NativeToWireN, LoopN #-}
+{-# COMPLETE ManN, AppExeN, PatN, ReturnN, SerialLetN, NativeLetBN, LetVarON, BndVarON, DeserializeN, ExeN, ListN, TupleN, RecordN, LogN, RealN, IntN, StrN, EnumN, VariantN, NullN, DoBlockN, DebugWrapN, EvalN, CoerceN, IfN, IntrinsicN, MapOptionalN, WireToNativeN, NativeToWireN, LoopN #-}
 
-{-# COMPLETE ManN, AppExeN, PatN, ReturnN, SerialLetN, NativeLetBN, LetVarON, BndVarON, DeserializeN, ExeN, ListN, TupleN, RecordN, LogN, RealN, IntN, StrN, EnumN, VariantN, NullN, DoBlockN, EvalN, CoerceN, IfNC, IntrinsicN, MapOptionalN, WireToNativeN, NativeToWireN, LoopN #-}
+{-# COMPLETE ManN, AppExeN, PatN, ReturnN, SerialLetN, NativeLetBN, LetVarON, BndVarON, DeserializeN, ExeN, ListN, TupleN, RecordN, LogN, RealN, IntN, StrN, EnumN, VariantN, NullN, DoBlockN, DebugWrapN, EvalN, CoerceN, IfNC, IntrinsicN, MapOptionalN, WireToNativeN, NativeToWireN, LoopN #-}
 
-{-# COMPLETE ManN, AppExeN, PatN, ReturnN, SerialLetN, NativeLetBN, LetVarN, BndVarN, DeserializeN, ExeN, ListN, TupleN, RecordN, LogN, RealN, IntN, StrN, EnumN, VariantN, NullN, DoBlockN, EvalN, CoerceN, IfN, IntrinsicN, MapOptionalN, WireToNativeN, NativeToWireN, LoopNS #-}
+{-# COMPLETE ManN, AppExeN, PatN, ReturnN, SerialLetN, NativeLetBN, LetVarN, BndVarN, DeserializeN, ExeN, ListN, TupleN, RecordN, LogN, RealN, IntN, StrN, EnumN, VariantN, NullN, DoBlockN, DebugWrapN, EvalN, CoerceN, IfN, IntrinsicN, MapOptionalN, WireToNativeN, NativeToWireN, LoopNS #-}
 
-{-# COMPLETE ManN, AppExeN, PatN, ReturnN, SerialLetN, NativeLetBN, LetVarN, BndVarN, DeserializeN, ExeN, ListN, TupleN, RecordN, LogN, RealN, IntN, StrN, EnumN, VariantN, NullN, DoBlockN, EvalN, CoerceN, IfNC, IntrinsicN, MapOptionalN, WireToNativeN, NativeToWireN, LoopNS #-}
+{-# COMPLETE ManN, AppExeN, PatN, ReturnN, SerialLetN, NativeLetBN, LetVarN, BndVarN, DeserializeN, ExeN, ListN, TupleN, RecordN, LogN, RealN, IntN, StrN, EnumN, VariantN, NullN, DoBlockN, DebugWrapN, EvalN, CoerceN, IfNC, IntrinsicN, MapOptionalN, WireToNativeN, NativeToWireN, LoopNS #-}
 
-{-# COMPLETE ManN, AppExeN, PatN, ReturnN, SerialLetN, NativeLetBN, LetVarN, BndVarN, DeserializeN, ExeN, ListN, TupleN, RecordN, LogN, RealN, IntN, StrN, EnumN, VariantN, NullN, DoBlockN, EvalN, CoerceN, IfN, IntrinsicN, MapOptionalN, WireToNativeN, NativeToWireN, LoopN #-}
+{-# COMPLETE ManN, AppExeN, PatN, ReturnN, SerialLetN, NativeLetBN, LetVarN, BndVarN, DeserializeN, ExeN, ListN, TupleN, RecordN, LogN, RealN, IntN, StrN, EnumN, VariantN, NullN, DoBlockN, DebugWrapN, EvalN, CoerceN, IfN, IntrinsicN, MapOptionalN, WireToNativeN, NativeToWireN, LoopN #-}
 
-{-# COMPLETE ManN, AppExeN, PatN, ReturnN, SerialLetN, NativeLetBN, LetVarN, BndVarN, DeserializeN, ExeN, ListN, TupleN, RecordN, LogN, RealN, IntN, StrN, EnumN, VariantN, NullN, DoBlockN, EvalN, CoerceN, IfNC, IntrinsicN, MapOptionalN, WireToNativeN, NativeToWireN, LoopN #-}
+{-# COMPLETE ManN, AppExeN, PatN, ReturnN, SerialLetN, NativeLetBN, LetVarN, BndVarN, DeserializeN, ExeN, ListN, TupleN, RecordN, LogN, RealN, IntN, StrN, EnumN, VariantN, NullN, DoBlockN, DebugWrapN, EvalN, CoerceN, IfNC, IntrinsicN, MapOptionalN, WireToNativeN, NativeToWireN, LoopN #-}
 
-{-# COMPLETE ManN, AppExeN, PatN, ReturnN, SerialLetN, NativeLetN, LetVarON, BndVarON, DeserializeN, ExeN, ListN, TupleN, RecordN, LogN, RealN, IntN, StrN, EnumN, VariantN, NullN, DoBlockN, EvalN, CoerceN, IfN, IntrinsicN, MapOptionalN, WireToNativeN, NativeToWireN, LoopNS #-}
+{-# COMPLETE ManN, AppExeN, PatN, ReturnN, SerialLetN, NativeLetN, LetVarON, BndVarON, DeserializeN, ExeN, ListN, TupleN, RecordN, LogN, RealN, IntN, StrN, EnumN, VariantN, NullN, DoBlockN, DebugWrapN, EvalN, CoerceN, IfN, IntrinsicN, MapOptionalN, WireToNativeN, NativeToWireN, LoopNS #-}
 
-{-# COMPLETE ManN, AppExeN, PatN, ReturnN, SerialLetN, NativeLetN, LetVarON, BndVarON, DeserializeN, ExeN, ListN, TupleN, RecordN, LogN, RealN, IntN, StrN, EnumN, VariantN, NullN, DoBlockN, EvalN, CoerceN, IfNC, IntrinsicN, MapOptionalN, WireToNativeN, NativeToWireN, LoopNS #-}
+{-# COMPLETE ManN, AppExeN, PatN, ReturnN, SerialLetN, NativeLetN, LetVarON, BndVarON, DeserializeN, ExeN, ListN, TupleN, RecordN, LogN, RealN, IntN, StrN, EnumN, VariantN, NullN, DoBlockN, DebugWrapN, EvalN, CoerceN, IfNC, IntrinsicN, MapOptionalN, WireToNativeN, NativeToWireN, LoopNS #-}
 
-{-# COMPLETE ManN, AppExeN, PatN, ReturnN, SerialLetN, NativeLetN, LetVarON, BndVarON, DeserializeN, ExeN, ListN, TupleN, RecordN, LogN, RealN, IntN, StrN, EnumN, VariantN, NullN, DoBlockN, EvalN, CoerceN, IfN, IntrinsicN, MapOptionalN, WireToNativeN, NativeToWireN, LoopN #-}
+{-# COMPLETE ManN, AppExeN, PatN, ReturnN, SerialLetN, NativeLetN, LetVarON, BndVarON, DeserializeN, ExeN, ListN, TupleN, RecordN, LogN, RealN, IntN, StrN, EnumN, VariantN, NullN, DoBlockN, DebugWrapN, EvalN, CoerceN, IfN, IntrinsicN, MapOptionalN, WireToNativeN, NativeToWireN, LoopN #-}
 
-{-# COMPLETE ManN, AppExeN, PatN, ReturnN, SerialLetN, NativeLetN, LetVarON, BndVarON, DeserializeN, ExeN, ListN, TupleN, RecordN, LogN, RealN, IntN, StrN, EnumN, VariantN, NullN, DoBlockN, EvalN, CoerceN, IfNC, IntrinsicN, MapOptionalN, WireToNativeN, NativeToWireN, LoopN #-}
+{-# COMPLETE ManN, AppExeN, PatN, ReturnN, SerialLetN, NativeLetN, LetVarON, BndVarON, DeserializeN, ExeN, ListN, TupleN, RecordN, LogN, RealN, IntN, StrN, EnumN, VariantN, NullN, DoBlockN, DebugWrapN, EvalN, CoerceN, IfNC, IntrinsicN, MapOptionalN, WireToNativeN, NativeToWireN, LoopN #-}
 
-{-# COMPLETE ManN, AppExeN, PatN, ReturnN, SerialLetN, NativeLetN, LetVarN, BndVarN, DeserializeN, ExeN, ListN, TupleN, RecordN, LogN, RealN, IntN, StrN, EnumN, VariantN, NullN, DoBlockN, EvalN, CoerceN, IfN, IntrinsicN, MapOptionalN, WireToNativeN, NativeToWireN, LoopNS #-}
+{-# COMPLETE ManN, AppExeN, PatN, ReturnN, SerialLetN, NativeLetN, LetVarN, BndVarN, DeserializeN, ExeN, ListN, TupleN, RecordN, LogN, RealN, IntN, StrN, EnumN, VariantN, NullN, DoBlockN, DebugWrapN, EvalN, CoerceN, IfN, IntrinsicN, MapOptionalN, WireToNativeN, NativeToWireN, LoopNS #-}
 
-{-# COMPLETE ManN, AppExeN, PatN, ReturnN, SerialLetN, NativeLetN, LetVarN, BndVarN, DeserializeN, ExeN, ListN, TupleN, RecordN, LogN, RealN, IntN, StrN, EnumN, VariantN, NullN, DoBlockN, EvalN, CoerceN, IfNC, IntrinsicN, MapOptionalN, WireToNativeN, NativeToWireN, LoopNS #-}
+{-# COMPLETE ManN, AppExeN, PatN, ReturnN, SerialLetN, NativeLetN, LetVarN, BndVarN, DeserializeN, ExeN, ListN, TupleN, RecordN, LogN, RealN, IntN, StrN, EnumN, VariantN, NullN, DoBlockN, DebugWrapN, EvalN, CoerceN, IfNC, IntrinsicN, MapOptionalN, WireToNativeN, NativeToWireN, LoopNS #-}
 
-{-# COMPLETE ManN, AppExeN, PatN, ReturnN, SerialLetN, NativeLetN, LetVarN, BndVarN, DeserializeN, ExeN, ListN, TupleN, RecordN, LogN, RealN, IntN, StrN, EnumN, VariantN, NullN, DoBlockN, EvalN, CoerceN, IfN, IntrinsicN, MapOptionalN, WireToNativeN, NativeToWireN, LoopN #-}
+{-# COMPLETE ManN, AppExeN, PatN, ReturnN, SerialLetN, NativeLetN, LetVarN, BndVarN, DeserializeN, ExeN, ListN, TupleN, RecordN, LogN, RealN, IntN, StrN, EnumN, VariantN, NullN, DoBlockN, DebugWrapN, EvalN, CoerceN, IfN, IntrinsicN, MapOptionalN, WireToNativeN, NativeToWireN, LoopN #-}
 
-{-# COMPLETE ManN, AppExeN, PatN, ReturnN, SerialLetN, NativeLetN, LetVarN, BndVarN, DeserializeN, ExeN, ListN, TupleN, RecordN, LogN, RealN, IntN, StrN, EnumN, VariantN, NullN, DoBlockN, EvalN, CoerceN, IfNC, IntrinsicN, MapOptionalN, WireToNativeN, NativeToWireN, LoopN #-}
+{-# COMPLETE ManN, AppExeN, PatN, ReturnN, SerialLetN, NativeLetN, LetVarN, BndVarN, DeserializeN, ExeN, ListN, TupleN, RecordN, LogN, RealN, IntN, StrN, EnumN, VariantN, NullN, DoBlockN, DebugWrapN, EvalN, CoerceN, IfNC, IntrinsicN, MapOptionalN, WireToNativeN, NativeToWireN, LoopN #-}
 
 {-# COMPLETE ManS, AppPoolS, AppRecS, AppForeignRecS, CacheBodyS, DebugWrapS, ReturnS, SerialLetS, NativeLetS, LetVarS, BndVarS, SerializeS, LoopS #-}
 

@@ -101,6 +101,7 @@ go sc n = case n of
   RS (SerialLetS _ a b) -> andThen (go sc (RS a)) (go sc (RS b))
   RS (CacheBodyS _ _ _ _ args x) -> andThen (step [var sc i AtArg | (Arg i _, _) <- args]) (go sc (RS x))
   RS (DebugWrapS _ _ args x) -> andThen (go sc (RS x)) (step [var sc i AtArg | (Arg i _, _) <- args])
+  RN (DebugWrapN _ _ args x) -> andThen (go sc (RN x)) (step [var sc i AtArg | (Arg i _, _) <- args])
   RN (DoBlockN _ x) -> region sc "it is read in a do block, which may run more than once (OWN-3)" Set.empty (RN x)
   RN (LoopN _ starts body) ->
     andThen

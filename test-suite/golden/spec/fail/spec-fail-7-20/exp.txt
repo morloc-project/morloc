@@ -1,0 +1,12 @@
+fromPy 0 run failed cannot send 
+fromPy 1 "caught" 
+fromPy 5 "ok" 
+fromCpp 0 run failed cannot send 
+fromCpp 1 "caught" 
+fromCpp 5 "ok" 
+fromR 0 run failed cannot send 
+fromR 1 "caught" 
+fromR 5 "ok" 
+fromRust 0 run failed cannot send 
+fromRust 1 "caught" 
+fromRust 5 "ok" 

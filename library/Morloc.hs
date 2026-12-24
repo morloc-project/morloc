@@ -47,7 +47,7 @@ import Morloc.CodeGenerator.EffectBoundary (checkEffectBoundaries, insertEffectB
 import Morloc.CodeGenerator.Emit (TranslateFn, checkManifoldIds, emit, pool)
 import Morloc.CodeGenerator.StaticArgs (specializeStaticArgs)
 import Morloc.CodeGenerator.Express (express, addCacheWraps, addDebugWraps, addLoopWraps, addNativeRecEntries, etaReduceForwarders, bareFoldSteps)
-import Morloc.CodeGenerator.LambdaEval (applyNexusLambdas, finishPoolLambdas, reducePoolLambdas, unfoldKnownCalls)
+import Morloc.CodeGenerator.LambdaEval (applyNexusLambdas, bindHeldOperands, finishPoolLambdas, reducePoolLambdas, unfoldKnownCalls)
 import Morloc.CodeGenerator.Namespace (Arg, PolyHead (..), SerialManifold)
 import qualified Morloc.CodeGenerator.Nexus as Nexus
 import qualified Morloc.CodeGenerator.SystemConfig as SC
@@ -63,13 +63,15 @@ import Morloc.CodeGenerator.Suspension (lowerSuspensions)
 import qualified Morloc.Data.DAG as DAG
 import qualified Morloc.Frontend.API as F
 import Morloc.Frontend.Labels (checkLabels)
+import Morloc.Intrinsics (intrinsicIsIO)
 import Morloc.Frontend.AutoRequire (autoRequire)
 import qualified Morloc.Frontend.AST as AST
 import Morloc.Frontend.Restructure (restructure)
 import Morloc.Frontend.Link (checkRsize)
 import Morloc.Frontend.PatternCheck (checkPatterns)
 import Morloc.Frontend.Treeify (contractTrees, treeify, Validation (..))
-import Morloc.Frontend.Share (shareBindings)
+import Morloc.Frontend.Share (shareAllBindings)
+import Morloc.Frontend.Suspend (suspendBodies)
 import Morloc.Frontend.Generalize (generalize)
 import Morloc.Frontend.Specialize (isGenericExport, specialize)
 import qualified Morloc.Data.PoolHash as PoolHash
@@ -169,8 +171,10 @@ realizeTyped es =
     -- check for value contradictions between implementations
     >>= mapM F.valuecheck
     >>= mapM foldConstants
+    -- a function that returns a suspension computes its body when it is run
+    >>= mapM suspendBodies
     -- evaluate each named value once, where its uses need it
-    >>= mapM shareBindings
+    >>= shareAllBindings
     >>= realityCheck
 
 -- | Replace every @Collect a@ with @()@ and @closeCollect with @close, in
@@ -246,7 +250,7 @@ poolLambdas ts = mapM reducePoolLambdas ts >>= unfoldKnownCalls >>= mapM finishP
 -- path from parameterization to pool assembly.
 lowerPools :: [AnnoS (Indexed Type) One (Indexed Lang)] -> MorlocMonad [(Lang, [SerialManifold])]
 lowerPools rASTs = do
-  paramRASTs <- mapM parameterize rASTs
+  paramRASTs <- mapM (\r -> bindHeldOperands r >>= parameterize) rASTs
   let langMap = Map.fromList
         [(midx, lang) | AnnoS (Idx midx _) (Idx _ lang, _) _ <- paramRASTs]
   MM.modify' (\s -> s { stateManifoldLang = langMap })

@@ -58,6 +58,10 @@
 // Set when a stream write found its reader gone during the current dispatch.
 static int r_pipe_closed = 0;
 
+// FAIL-7: set while a value is converted between languages, and left set by
+// the error of one that failed.
+static int r_crossing = 0;
+
 // SHM-16: the live table bytes above which the next collection runs in
 // this request, 0 for the budget
 static size_t r_gc_next = 0;
@@ -139,7 +143,22 @@ static __thread int reading_runtime_value = 0;
         morloc_error_take("", child_errmsg_); \
     }
 
-#define MORLOC_ERROR(msg, ...) error(msg, ##__VA_ARGS__);
+#define MORLOC_ERROR(msg, ...) raise_error(msg, ##__VA_ARGS__);
+
+// Raises an R error, which is a failed conversion while a value is converted
+// between languages (FAIL-7).
+static void __attribute__((noreturn, format(printf, 1, 2))) raise_error(const char* format, ...) {
+    va_list args, again;
+    va_start(args, format);
+    va_copy(again, args);
+    int n = vsnprintf(NULL, 0, format, args);
+    va_end(args);
+    char* text = R_alloc((size_t)(n < 0 ? 0 : n) + 1, 1);
+    vsnprintf(text, (size_t)(n < 0 ? 0 : n) + 1, format, again);
+    va_end(again);
+    if (r_crossing) morloc_note_conversion_failure(text);
+    error("%s", text);
+}
 
 // Raise an R error from a heap-allocated message the runtime handed back,
 // freeing it first: error() does not return, so the text is copied into
@@ -150,7 +169,7 @@ static void morloc_error_take(const char* prefix, char* heap_msg) {
     char* msg = R_alloc(n, 1);
     snprintf(msg, n, "%s%s", prefix, body);
     free(heap_msg);
-    error("%s", msg);
+    raise_error("%s", msg);
 }
 
 // Whether the native encoding of this process is UTF-8 or ASCII, so that a
@@ -1099,7 +1118,7 @@ static void r_size_step(r_walk_t* w, const Schema* schema, SEXP obj, size_t idx)
                     w->total += (ssize_t)schema->width;
                     SEXP names = getAttrib(obj, R_NamesSymbol);
                     if (names == R_NilValue) {
-                        error("List must have names for MORLOC_MAP");
+                        MORLOC_ERROR("List must have names for MORLOC_MAP");
                     }
                     for (size_t i = 0; i < schema->size; ++i) {
                         int index = -1;
@@ -1118,7 +1137,7 @@ static void r_size_step(r_walk_t* w, const Schema* schema, SEXP obj, size_t idx)
                     }
                     return;
                 } else {
-                    error("Expected a named list for MORLOC_MAP");
+                    MORLOC_ERROR("Expected a named list for MORLOC_MAP");
                 }
             }
 
@@ -2644,12 +2663,48 @@ SEXP morloc_set_line_buffered(void) {
 // }}} stdio
 
 
+// Sets whether a value is being converted between languages; its value is
+// what that was.
+SEXP morloc_set_crossing(SEXP now) {
+    int outer = r_crossing;
+    r_crossing = asLogical(now) == TRUE;
+    return ScalarLogical(outer);
+}
+
+SEXP morloc_is_crossing(void) {
+    return ScalarLogical(r_crossing);
+}
+
+// Records an error raised by source code that converts a value.
+SEXP morloc_conversion_failed(SEXP text) {
+    r_crossing = 1;
+    morloc_note_conversion_failure(translateCharUTF8(STRING_ELT(text, 0)));
+    return R_NilValue;
+}
+
+SEXP morloc_quiet_conversions_r(SEXP quiet) {
+    return ScalarLogical(morloc_quiet_conversions(asLogical(quiet) == TRUE));
+}
+
+// Evaluates a call of R code that converts a value, between languages if
+// r_crossing says so.
+static SEXP eval_conversion(SEXP call, SEXP env) {
+    if (!r_crossing) return eval(call, env);
+    SEXP quoted = PROTECT(lang2(install("quote"), call));
+    SEXP cross = PROTECT(lang3(MORLOC_FIND_IN_FRAME(pool_env(), install(".mlc_eval_cross")), quoted, env));
+    r_crossing = 0;
+    SEXP value = eval(cross, pool_env());
+    r_crossing = 1;
+    UNPROTECT(2);
+    return value;
+}
+
 // put_value
 // With `self_contained_r` true the packet embeds the value rather than
 // referencing a shared-memory block, for a value that must outlive this
 // dispatch's blocks, such as a closure's captured value applied back
 // later from another pool.
-SEXP morloc_put_value(SEXP obj_r, SEXP schema_r, SEXP self_contained_r) { MAYFAIL
+static SEXP pack_value(SEXP obj_r, SEXP schema_r, SEXP self_contained_r) { MAYFAIL
     bool self_contained = (TYPEOF(self_contained_r) == LGLSXP && LENGTH(self_contained_r) == 1)
                         ? (LOGICAL(self_contained_r)[0] == TRUE)
                         : false;
@@ -2679,11 +2734,11 @@ SEXP morloc_put_value(SEXP obj_r, SEXP schema_r, SEXP self_contained_r) { MAYFAI
         // a RecordBatch itself) is exported; the coercion is a no-op on a
         // RecordBatch.
         SEXP coerce_call = PROTECT(lang2(coerce_fn, obj_r));
-        SEXP batch_r = PROTECT(eval(coerce_call, arrow_ns));
+        SEXP batch_r = PROTECT(eval_conversion(coerce_call, arrow_ns));
         SEXP array_ptr_r = PROTECT(R_MakeExternalPtr(&arrow_array, R_NilValue, R_NilValue));
         SEXP schema_ptr_r = PROTECT(R_MakeExternalPtr(&arrow_schema, R_NilValue, R_NilValue));
         SEXP call = PROTECT(lang4(export_fn, batch_r, array_ptr_r, schema_ptr_r));
-        eval(call, arrow_ns);
+        eval_conversion(call, arrow_ns);
         UNPROTECT(8);
 
         // arrow_to_shm_typed consumes the array; the schema is only read.
@@ -2760,6 +2815,29 @@ SEXP morloc_put_value(SEXP obj_r, SEXP schema_r, SEXP self_contained_r) { MAYFAI
     UNPROTECT(1);
     return result;
 }
+
+SEXP morloc_pack_value(SEXP obj_r, SEXP schema_r, SEXP self_contained_r) {
+    return pack_value(obj_r, schema_r, self_contained_r);
+}
+
+// In a process user code forked, the parent is to learn of every failure,
+// those R itself raises included, so the conversion runs under a handler.
+SEXP morloc_put_value(SEXP obj_r, SEXP schema_r, SEXP self_contained_r) {
+    int outer = r_crossing;
+    if (!morloc_serves_request()) {
+        SEXP call = PROTECT(lang4(install("morloc_pack_value"), obj_r, schema_r, self_contained_r));
+        r_crossing = 1;
+        SEXP packet = eval_conversion(call, pool_env());
+        r_crossing = outer;
+        UNPROTECT(1);
+        return packet;
+    }
+    r_crossing = 1;
+    SEXP packet = pack_value(obj_r, schema_r, self_contained_r);
+    r_crossing = outer;
+    return packet;
+}
+
 
 
 // -- Stream-handle bindings -----------------------------------------------
@@ -3859,7 +3937,7 @@ static void r_end_value_read(void* p) {
     reading_runtime_value = 0;
 }
 
-SEXP morloc_get_value(SEXP packet_r, SEXP schema_r, SEXP check_nul_r) { MAYFAIL
+static SEXP read_packet(SEXP packet_r, SEXP schema_r, SEXP check_nul_r) { MAYFAIL
     if (TYPEOF(packet_r) != RAWSXP) {
         MORLOC_ERROR("packet must be a raw vector");
     }
@@ -3943,7 +4021,7 @@ SEXP morloc_get_value(SEXP packet_r, SEXP schema_r, SEXP check_nul_r) { MAYFAIL
         SEXP array_ptr_r = PROTECT(R_MakeExternalPtr(&arrow_array, R_NilValue, R_NilValue));
         SEXP schema_ptr_r = PROTECT(R_MakeExternalPtr(&arrow_schema, R_NilValue, R_NilValue));
         SEXP call = PROTECT(lang3(import_fn, array_ptr_r, schema_ptr_r));
-        SEXP obj_r = PROTECT(eval(call, arrow_ns));
+        SEXP obj_r = PROTECT(eval_conversion(call, arrow_ns));
         UNPROTECT(6);
         if (arrow_schema.release) arrow_schema.release(&arrow_schema);
         if (arrow_array.release) arrow_array.release(&arrow_array);
@@ -4137,6 +4215,44 @@ SEXP morloc_get_value(SEXP packet_r, SEXP schema_r, SEXP check_nul_r) { MAYFAIL
     return obj_r;
 }
 
+SEXP morloc_get_value(SEXP packet_r, SEXP schema_r, SEXP check_nul_r) {
+    int outer = r_crossing;
+    if (!morloc_serves_request()) {
+        SEXP call = PROTECT(lang4(install("morloc_read_packet"), packet_r, schema_r, check_nul_r));
+        r_crossing = 1;
+        SEXP value = eval_conversion(call, pool_env());
+        r_crossing = outer;
+        UNPROTECT(1);
+        return value;
+    }
+    r_crossing = 1;
+    SEXP value = read_packet(packet_r, schema_r, check_nul_r);
+    r_crossing = outer;
+    return value;
+}
+
+// A value of bytes in morloc's binary form that came from no other pool.
+SEXP morloc_read_packet(SEXP packet_r, SEXP schema_r, SEXP check_nul_r) {
+    return read_packet(packet_r, schema_r, check_nul_r);
+}
+
+// Raises the failure a call's reply reports, if it reports one.
+static void raise_failed_reply(uint8_t* reply) {
+    char* check_err = NULL;
+    char* fail_msg = get_morloc_data_packet_error_message(reply, &check_err);
+    if (check_err != NULL) { free(check_err); }
+    if (fail_msg == NULL) return;
+    bool pipe_closed = morloc_packet_is_pipe_closed(reply);
+    bool conversion_failed = morloc_packet_is_conversion_failure(reply);
+    free(reply);
+    if (pipe_closed) {
+        free(fail_msg);
+        raise_pipe_closed();
+    }
+    if (conversion_failed) r_crossing = 1;
+    morloc_error_take("", fail_msg);
+}
+
 
 SEXP morloc_foreign_call(SEXP socket_path_r, SEXP mid_r, SEXP args_r) { MAYFAIL
     // Validate inputs
@@ -4182,51 +4298,23 @@ SEXP morloc_foreign_call(SEXP socket_path_r, SEXP mid_r, SEXP args_r) { MAYFAIL
         packet
     );
 
-    // If the foreign pool returned a fail packet, surface it as an R
-    // error. Without this the raw fail-packet bytes get returned to the
-    // autogen caller which then tries to deserialize them as data,
-    // producing a confusing downstream error or crashing the worker.
-    {
-        char* fail_check_err = NULL;
-        char* fail_msg = get_morloc_data_packet_error_message(
-            (const uint8_t*)result, &fail_check_err);
-        if (fail_check_err != NULL) { free(fail_check_err); }
-        if (fail_msg != NULL) {
-            // Take ownership of fail_msg before longjmping out via error().
-            // Rf_error longjmps to R's condition handler; the copy leaks on
-            // that path (process is unwinding anyway) but the previous fixed
-            // 8KB buffer silently truncated long tracebacks.
-            char* msg_copy = strdup(fail_msg);
-            free(fail_msg);
-            free(packet);
-            bool pipe_closed = morloc_packet_is_pipe_closed((const uint8_t*)result);
-            free(result);
-            if (pipe_closed) {
-                free(msg_copy);
-                raise_pipe_closed();
-            }
-            if (msg_copy == NULL) {
-                error("morloc R foreign_call: OOM copying fail message");
-            }
-            error("%s", msg_copy);
-        }
-    }
+    free(packet);
+    raise_failed_reply(result);
 
     // SHM-3, SHM-8, SHM-13
     {
-        absptr_t res_block = R_TRY_WITH_INFRA({free(packet); free(result);}, mlc_packet_block, result);
+        absptr_t res_block = R_TRY_WITH_INFRA(free(result), mlc_packet_block, result);
         if (res_block) {
             shm_tracker_push(res_block);
         }
     }
 
     // Get result size
-    size_t result_length = R_TRY_WITH({free(packet); free(result);}, morloc_packet_size, result);
+    size_t result_length = R_TRY_WITH(free(result), morloc_packet_size, result);
 
     // Create result raw vector
     SEXP result_r = PROTECT(allocVector(RAWSXP, result_length));
     memcpy(RAW(result_r), result, result_length);
-    free(packet);
     free(result);
 
     // Cleanup
@@ -4380,6 +4468,8 @@ SEXP morloc_remote_call(SEXP midx, SEXP socket_path, SEXP cache_path, SEXP resou
         c_arg_packets,
         nargs
     );
+
+    if (result_packet) raise_failed_reply(result_packet);
 
     // Validate and copy result
     size_t packet_size = R_TRY_WITH({free(result_packet); UNPROTECT(4);}, morloc_packet_size, result_packet);
@@ -4561,11 +4651,16 @@ static void dispatch_manifold_c(int client_fd, const uint8_t* packet,
     // Single crossing into R: evaluate the manifold
     int eval_err = 0;
     r_pipe_closed = 0;
+    r_crossing = 0;
     SEXP result = R_tryEvalSilent(r_call, pool_env(), &eval_err);
     // A process forked by user code during this call exits here (FORK-12).
     morloc_exit_if_forked();
     // SLOT-16: output the call left on stdout is written before its reply.
     mlc_reclaim_stdio_after_dispatch();
+    if (r_crossing) {
+        morloc_note_conversion_failure("a value could not be converted between languages");
+        r_crossing = 0;
+    }
 
     if (eval_err || result == R_NilValue || TYPEOF(result) != RAWSXP) {
         UNPROTECT(nprotect);
@@ -4956,6 +5051,12 @@ static void _r_init_impl(DllInfo *info) {
         {"morloc_foreign_call", (DL_FUNC) &morloc_foreign_call, 3},
         {"morloc_get_value", (DL_FUNC) &morloc_get_value, 3},
         {"morloc_put_value", (DL_FUNC) &morloc_put_value, 3},
+        {"morloc_set_crossing", (DL_FUNC) &morloc_set_crossing, 1},
+        {"morloc_is_crossing", (DL_FUNC) &morloc_is_crossing, 0},
+        {"morloc_conversion_failed", (DL_FUNC) &morloc_conversion_failed, 1},
+        {"morloc_quiet_conversions", (DL_FUNC) &morloc_quiet_conversions_r, 1},
+        {"morloc_pack_value", (DL_FUNC) &morloc_pack_value, 3},
+        {"morloc_read_packet", (DL_FUNC) &morloc_read_packet, 3},
         {"morloc_mlc_show", (DL_FUNC) &morloc_mlc_show, 2},
         {"morloc_mlc_fold_new", (DL_FUNC) &morloc_mlc_fold_new, 1},
         {"morloc_mlc_fold_checkout", (DL_FUNC) &morloc_mlc_fold_checkout, 1},

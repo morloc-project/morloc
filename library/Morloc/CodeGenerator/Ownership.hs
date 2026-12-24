@@ -758,6 +758,7 @@ keptUnder varOf letVar keeps top = case top of
       NativeLetN _ _ b -> ends v b
       IfN _ _ a b -> ends v a <> ends v b
       ReturnN x -> ends v x
+      DebugWrapN _ _ _ x -> ends v x
       CoerceN _ _ x -> ends v x
       _ -> maybe Set.empty Set.singleton (v e)
     vars xs = Set.fromList [p | Just p <- map varOf xs]
@@ -772,6 +773,7 @@ keptOnEveryPath keeps = go
       NativeLetN _ rhs b -> go rhs <> go b
       IfN _ _ a b -> Set.intersection (go a) (go b)
       ReturnN x -> go x
+      DebugWrapN _ _ _ x -> go x
       CoerceN _ _ x -> go x
       _ -> keptSomewhere keeps e `Set.intersection` unconditional e
     -- the variables a node keeps outside any conditional it holds
@@ -954,6 +956,7 @@ readsInPlace caps keeps y body = Set.notMember y kept && all ok (universe body)
       RN (MapOptionalN _ _ _ x) -> not (names x)
       RN (NativeToWireN _ _ x) -> not (names x)
       RN (DoBlockN _ x) -> not (endsIn x)
+      RN (DebugWrapN _ _ _ x) -> not (endsIn x)
       RN (EvalN _ x) -> not (endsIn x)
       _ -> True
     -- a scalar read out of it, or a part of it bound by reference that is
@@ -971,6 +974,7 @@ readsInPlace caps keeps y body = Set.notMember y kept && all ok (universe body)
       NativeLetN _ _ b -> endsIn b
       IfN _ _ a b -> endsIn a || endsIn b
       CoerceN _ _ x -> endsIn x
+      DebugWrapN _ _ _ x -> endsIn x
       _ -> names e
 
 

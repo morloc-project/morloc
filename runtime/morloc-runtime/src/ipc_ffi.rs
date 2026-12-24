@@ -897,6 +897,8 @@ pub(crate) unsafe fn read_request(client_fd: i32) -> Result<*mut u8, ReadFailure
         replied_kept: false,
     }));
     LAST_PEER_DEATH.with(|m| m.borrow_mut().take());
+    take_conversion_failure();
+    morloc_quiet_conversions(false);
     Ok(request)
 }
 
@@ -946,13 +948,45 @@ thread_local! {
         std::cell::Cell::new(Request {
             fd: -1,
             generation: 0,
-            failures: Failures { peer_deaths: 0, pipe_closes: 0 },
+            failures: Failures { peer_deaths: 0, pipe_closes: 0, conversions: 0 },
             asked: false,
             replied_kept: false,
         })
     };
     // LIFE-5
     static LAST_PEER_DEATH: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    // FMT-15
+    static CONVERSION_FAILURE: std::cell::RefCell<Option<Vec<u8>>> = const { std::cell::RefCell::new(None) };
+    static CONVERSIONS_QUIET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+// FMT-15: a word a process shares with those user code forks from it.
+static CONVERSION_FAILURES: std::sync::atomic::AtomicPtr<std::sync::atomic::AtomicU64> =
+    std::sync::atomic::AtomicPtr::new(ptr::null_mut());
+
+fn conversion_failures() -> Option<&'static std::sync::atomic::AtomicU64> {
+    // SAFETY: FMT-15: null or a word mapped for the life of the process.
+    unsafe { CONVERSION_FAILURES.load(std::sync::atomic::Ordering::Acquire).as_ref() }
+}
+
+// FMT-15: called as a process that serves requests starts.
+pub(crate) fn count_conversion_failures() -> std::io::Result<()> {
+    // SAFETY: FMT-15: a new zeroed page, never unmapped.
+    let word = unsafe {
+        libc::mmap(
+            ptr::null_mut(),
+            std::mem::size_of::<std::sync::atomic::AtomicU64>(),
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_SHARED | libc::MAP_ANONYMOUS,
+            -1,
+            0,
+        )
+    };
+    if word == libc::MAP_FAILED {
+        return Err(std::io::Error::last_os_error());
+    }
+    CONVERSION_FAILURES.store(word.cast(), std::sync::atomic::Ordering::Release);
+    Ok(())
 }
 
 // LIFE-5
@@ -963,12 +997,17 @@ static PIPE_CLOSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64:
 struct Failures {
     peer_deaths: u64,
     pipe_closes: u64,
+    conversions: u64,
 }
 
 impl Failures {
     fn now() -> Self {
         use std::sync::atomic::Ordering::SeqCst;
-        Failures { peer_deaths: PEER_DEATHS.load(SeqCst), pipe_closes: PIPE_CLOSES.load(SeqCst) }
+        Failures {
+            peer_deaths: PEER_DEATHS.load(SeqCst),
+            pipe_closes: PIPE_CLOSES.load(SeqCst),
+            conversions: conversion_failures().map_or(0, |n| n.load(SeqCst)),
+        }
     }
 }
 
@@ -1001,6 +1040,82 @@ fn failure_since_request(client_fd: i32) -> Option<*mut u8> {
         return Some(crate::packet_ffi::make_peer_died_packet(&msg));
     }
     None
+}
+
+// FMT-15: whether this thread itself serves the request, or works for the
+// thread that does and hands it the note (WPOOL-3).
+fn notes_reach_the_request() -> bool {
+    let request = REQUEST.with(|r| r.get());
+    (request.fd >= 0 && request.generation == crate::fork_policy::generation()) || crate::par_pool::is_helper()
+}
+
+// FMT-15: true when the failure is kept for the reply of this thread.
+pub(crate) fn morloc_note_conversion_failure(message: &[u8]) -> bool {
+    let reaches = notes_reach_the_request();
+    if CONVERSIONS_QUIET.with(|q| q.get()) {
+        return reaches;
+    }
+    if reaches {
+        CONVERSION_FAILURE.with(|m| {
+            m.borrow_mut().get_or_insert_with(|| message.to_vec());
+        });
+    } else if let Some(n) = conversion_failures() {
+        n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+    reaches
+}
+
+pub(crate) fn take_conversion_failure() -> Option<Vec<u8>> {
+    CONVERSION_FAILURE.with(|m| m.borrow_mut().take())
+}
+
+// FMT-15: the count when the work this thread does began; none on a thread user
+// code started.
+pub(crate) fn conversions_before() -> Option<u64> {
+    let request = REQUEST.with(|r| r.get());
+    if request.fd >= 0 { Some(request.failures.conversions) } else { crate::par_pool::helper_conversions() }
+}
+
+// FMT-15: what to report if a conversion failed in the work this thread does.
+pub(crate) fn conversion_failed() -> Option<Vec<u8>> {
+    CONVERSION_FAILURE.with(|m| m.borrow().clone()).or_else(|| {
+        conversions_before()
+            .is_some_and(|before| Failures::now().conversions != before)
+            .then(|| b"a value could not be converted between languages".to_vec())
+    })
+}
+
+// FMT-15: a thread user code started cannot tell its failures from others.
+pub(crate) fn conversion_may_have_failed() -> bool {
+    conversion_failed().is_some() || (conversions_before().is_none() && Failures::now().conversions != 0)
+}
+
+pub(crate) fn serves_a_request() -> bool {
+    notes_reach_the_request()
+}
+
+// FMT-15: the last value given is the thread's; returns the one before it.
+pub(crate) fn morloc_quiet_conversions(quiet: bool) -> bool {
+    CONVERSIONS_QUIET.with(|q| q.replace(quiet))
+}
+
+// FMT-15
+unsafe fn conversion_failure_since_request(client_fd: i32, packet: *const u8) -> Option<*mut u8> {
+    let request = REQUEST.with(|r| r.get());
+    if request.fd != client_fd {
+        return None;
+    }
+    let noted = conversion_failed()?;
+    take_conversion_failure();
+    let mut err: *mut c_char = ptr::null_mut();
+    let own = crate::packet_ffi::get_morloc_data_packet_error_message(packet, &mut err);
+    if !err.is_null() { libc::free(err as *mut c_void); }
+    let text = if own.is_null() { noted } else {
+        let t = CStr::from_ptr(own).to_bytes().to_vec();
+        libc::free(own as *mut c_void);
+        t
+    };
+    Some(crate::packet_ffi::make_conversion_failure_packet(&text))
 }
 
 // FORK-12
@@ -1434,6 +1549,16 @@ pub(crate) unsafe fn send_and_receive_over_socket(
     if reply_header.is_pipe_closed() {
         note_pipe_closed();
     }
+    // FMT-15
+    if reply_header.is_conversion_failure() {
+        let mut err: *mut c_char = ptr::null_mut();
+        let msg = crate::packet_ffi::get_morloc_data_packet_error_message(result, &mut err);
+        if !err.is_null() { libc::free(err as *mut c_void); }
+        if !msg.is_null() {
+            morloc_note_conversion_failure(CStr::from_ptr(msg).to_bytes());
+            libc::free(msg as *mut c_void);
+        }
+    }
     if reply_header.is_peer_died() {
         let mut err: *mut c_char = ptr::null_mut();
         let msg = crate::packet_ffi::get_morloc_data_packet_error_message(result, &mut err);
@@ -1612,7 +1737,11 @@ pub(crate) unsafe fn mlc_spawn_watched(
         } else {
             let text = CStr::from_ptr(msg).to_string_lossy().into_owned();
             libc::free(msg as *mut c_void);
-            let _ = crate::stream::shared_channel_fail(handle, &text);
+            let _ = if crate::packet_ffi::morloc_packet_is_conversion_failure(result) {
+                crate::stream::shared_channel_unconverted(handle, &text)
+            } else {
+                crate::stream::shared_channel_fail(handle, &text)
+            };
         }
         crate::packet_ffi::release_received_packet(result);
     });
@@ -1642,7 +1771,7 @@ pub(crate) unsafe fn send_reply_to_foreign_server(
     refuse_a_reply_from_a_fork(client_fd);
     clear_errmsg(errmsg);
     // LIFE-5: the dispatch's own value is released as usual and not sent.
-    let substitute = failure_since_request(client_fd);
+    let substitute = failure_since_request(client_fd).or_else(|| conversion_failure_since_request(client_fd, packet));
     if let Some(p) = substitute {
         if p.is_null() {
             morloc_runtime_types::panic::fatal("out of memory building a failure reply");
@@ -2520,6 +2649,21 @@ mod c_abi {
     }
 
     #[no_mangle]
+    pub unsafe extern "C" fn morloc_note_conversion_failure(message: *const c_char) -> bool {
+        super::morloc_note_conversion_failure(if message.is_null() { b"" } else { CStr::from_ptr(message).to_bytes() })
+    }
+
+    #[no_mangle]
+    pub extern "C" fn morloc_serves_request() -> bool {
+        super::serves_a_request()
+    }
+
+    #[no_mangle]
+    pub extern "C" fn morloc_quiet_conversions(quiet: bool) -> bool {
+        super::morloc_quiet_conversions(quiet)
+    }
+
+    #[no_mangle]
     pub extern "C" fn morloc_exit_if_forked() {
         super::morloc_exit_if_forked()
     }
@@ -2905,6 +3049,66 @@ mod reuse_tests {
         assert!(unsafe { read_request(fd) }.is_err(), "a header with no magic was read");
         assert_eq!(REQUEST.with(|r| r.get().fd), -1, "the failed read kept the last request's descriptor");
         assert!(failure_since_request(fd).is_none());
+    }
+
+    /// The dispatch's own failure says more than the note; a value it made
+    /// after user code swallowed the failure is not sent.
+    #[test]
+    fn a_noted_conversion_failure_replaces_the_reply() {
+        use crate::packet_ffi::{get_morloc_data_packet_error_message, make_fail_packet, morloc_packet_is_conversion_failure};
+        let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        use std::os::fd::AsRawFd;
+        let fd = ours.as_raw_fd();
+        let request = || {
+            (&theirs).write_all(&PacketHeader::ping().to_bytes()).unwrap();
+            let got = unsafe { read_request(fd) }.ok().unwrap();
+            unsafe { libc::free(got as *mut c_void) };
+        };
+        let text = |p: *mut u8| unsafe {
+            let msg = get_morloc_data_packet_error_message(p, &mut ptr::null_mut());
+            let t = CStr::from_ptr(msg).to_str().unwrap().to_string();
+            assert!(morloc_packet_is_conversion_failure(p));
+            libc::free(msg as *mut c_void);
+            libc::free(p as *mut c_void);
+            t
+        };
+        unsafe {
+            let failed = make_fail_packet(c"too big\n  at f".as_ptr());
+            let mut value = PacketHeader::ping().to_bytes();
+            request();
+            assert!(conversion_failure_since_request(fd, failed).is_none());
+            morloc_note_conversion_failure(b"too big");
+            assert_eq!(text(conversion_failure_since_request(fd, failed).unwrap()), "too big\n  at f");
+            morloc_note_conversion_failure(b"too big");
+            assert_eq!(text(conversion_failure_since_request(fd, value.as_mut_ptr()).unwrap()), "too big");
+            morloc_note_conversion_failure(b"too big");
+            request();
+            assert!(conversion_failure_since_request(fd, value.as_mut_ptr()).is_none());
+            assert!(!morloc_quiet_conversions(true));
+            assert!(morloc_note_conversion_failure(b"too big"));
+            assert!(morloc_quiet_conversions(false));
+            assert!(conversion_failure_since_request(fd, value.as_mut_ptr()).is_none());
+            count_conversion_failures().unwrap();
+            request();
+            assert_eq!(conversion_failed(), None);
+            assert!(!conversion_may_have_failed());
+            assert!(!std::thread::spawn(|| morloc_note_conversion_failure(b"too big")).join().unwrap());
+            assert!(conversion_failed().is_some());
+            std::thread::spawn(|| assert!(conversion_failed().is_none() && conversion_may_have_failed())).join().unwrap();
+            let elsewhere = text(conversion_failure_since_request(fd, value.as_mut_ptr()).unwrap());
+            assert_eq!(elsewhere, "a value could not be converted between languages");
+            request();
+            assert!(conversion_failure_since_request(fd, value.as_mut_ptr()).is_none());
+            let child = libc::fork();
+            if child == 0 {
+                libc::_exit(i32::from(morloc_note_conversion_failure(b"too big")));
+            }
+            let mut status = 0;
+            libc::waitpid(child, &mut status, 0);
+            assert_eq!(status, 0);
+            assert!(conversion_failure_since_request(fd, value.as_mut_ptr()).is_some());
+            libc::free(failed as *mut c_void);
+        }
     }
 
     #[test]

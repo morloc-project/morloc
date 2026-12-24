@@ -85,3 +85,9 @@ calls are qualified (`__morloc_src_<name>.f`).
   too, and a test that extracts every binder from generated pool text and
   checks it is reserved; a namer-output test alone misses these. Qualifying sourced calls instead fails in R (root-r sources
   base `c`, not in the global environment) and for Rust prelude names.
+- [reproduced 2026-12-23] A `data` type named after a Rust trait of the
+  prelude hides it at the crate root, where sourced library files are
+  included: `data Fn = Fn Int` in a program that imports root-rust and
+  returns a `Fn` does not build (E0404, `expected trait, found enum Fn`, at
+  `F: Fn(&A) -> B` in root-rust's core.rs). GEN-4 does not say that a
+  generated type's name must not hide one the pool's sources use.

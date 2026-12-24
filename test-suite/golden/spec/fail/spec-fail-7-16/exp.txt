@@ -1,0 +1,17 @@
+inPy 0 run failed cannot send 
+inPy 1 -1 
+inPy 5 5 
+inPyBare 0 run failed cannot send 
+inPyBare 1 -1 
+inPyBare 5 5 
+inCpp 0 run failed cannot send 
+inCpp 1 -1 
+inCpp 5 5 
+inR 0 run failed cannot send 
+inR 1 -1 
+inR 5 5 
+inRust 0 run failed cannot send 
+inRust 1 -1 
+inRust 5 5 
+caughtSave 0 "caught"
+caughtSave 5 "ok"

@@ -95,6 +95,8 @@ extern "C" {
     fn make_inline_data_packet(voidstar: *mut c_void, schema: *const CSchema, errmsg: *mut *mut c_char) -> *mut u8;
     fn make_fail_packet(msg: *const c_char) -> *mut u8;
     fn make_pipe_closed_packet(msg: *const c_char) -> *mut u8;
+    fn morloc_packet_is_conversion_failure(packet: *const u8) -> bool;
+    fn morloc_note_conversion_failure(message: *const c_char) -> bool;
     fn morloc_packet_is_pipe_closed(packet: *const u8) -> bool;
     // Cross-pool foreign call primitives (see `foreign_call`).
     fn make_morloc_local_call_packet(midx: u32, arg_packets: *const *const u8,
@@ -546,6 +548,8 @@ pub extern "C" fn panic_is_runtime(file: *const u8, len: usize) -> bool {
 fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     if let Some(MorlocThrow(msg)) = payload.downcast_ref::<MorlocThrow>() {
         msg.clone()
+    } else if let Some(MorlocConversionFailure(msg)) = payload.downcast_ref::<MorlocConversionFailure>() {
+        msg.clone()
     } else if let Some(s) = payload.downcast_ref::<&str>() {
         format!("Rust code panicked: {s}")
     } else if let Some(s) = payload.downcast_ref::<String>() {
@@ -634,6 +638,9 @@ where
             frame_restore(saved);
             std::panic::resume_unwind(payload)
         }
+        Err(payload) if payload.is::<MorlocConversionFailure>() => {
+            conversion_failure(format!("{}{}", panic_message(payload.as_ref()), frame_take(saved)))
+        }
         Err(payload) => {
             // PANIC-6: a runtime panic ended the pool before it reached here.
             unsafe { morloc_panic_caught() };
@@ -641,6 +648,45 @@ where
             err(format!("{}{}", panic_message(payload.as_ref()), trace))
         }
     }
+}
+
+/// A value could not be converted between languages. The run ends: `@try`
+/// does not catch it (FAIL-7).
+pub struct MorlocConversionFailure(pub(crate) String);
+
+#[cold]
+#[inline(never)]
+pub(crate) fn conversion_failure(message: String) -> ! {
+    note_conversion_failure(&message);
+    std::panic::resume_unwind(Box::new(MorlocConversionFailure(message)))
+}
+
+fn note_conversion_failure(message: &str) {
+    let text = CString::new(message.replace('\0', "\\0")).unwrap_or_default();
+    unsafe { morloc_note_conversion_failure(text.as_ptr()) };
+}
+
+/// Runs a conversion of a value between languages (FAIL-7).
+fn crossing<T>(convert: impl FnOnce() -> T) -> T {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(convert)) {
+        Ok(v) => v,
+        Err(payload) if payload.is::<MorlocPipeClosed>() || payload.is::<MorlocConversionFailure>() => {
+            std::panic::resume_unwind(payload)
+        }
+        Err(payload) => {
+            unsafe { morloc_panic_caught() };
+            conversion_failure(panic_message(payload.as_ref()))
+        }
+    }
+}
+
+/// Calls a packer on a value that crosses between languages. The value is
+/// evaluated by the caller: its own failure is not the conversion's.
+pub fn cross<T, R>(pack: impl FnOnce(T) -> R, value: T) -> R {
+    crossing(|| {
+        let _fork = ForkGuard::new();
+        pack(value)
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1156,9 +1202,11 @@ pub fn closure_rethrow(saved: usize, payload: Box<dyn std::any::Any + Send>) -> 
         frame_restore(saved);
         std::panic::resume_unwind(payload)
     }
-    let msg = panic_message(payload.as_ref());
-    let trace = frame_take(saved);
-    std::panic::resume_unwind(Box::new(MorlocThrow(format!("{msg}{trace}"))))
+    let text = format!("{}{}", panic_message(payload.as_ref()), frame_take(saved));
+    if payload.is::<MorlocConversionFailure>() {
+        conversion_failure(text)
+    }
+    std::panic::resume_unwind(Box::new(MorlocThrow(text)))
 }
 
 /// STATE-5: the catch of a named leaf.
@@ -2957,6 +3005,27 @@ impl<T: FromVoidstar> FromVoidstar for Box<T> {
     }
 }
 
+// Transparent on the wire: a wire form may refer into the value it is made
+// from.
+impl<T: ToVoidstar> ToVoidstar for &T {
+    const IS_LEAF: bool = T::IS_LEAF;
+    fn shm_size(&self, schema: &Schema) -> usize {
+        (**self).shm_size(schema)
+    }
+    unsafe fn write(&self, dest: *mut u8, cursor: &mut *mut u8, schema: &Schema) {
+        (**self).write(dest, cursor, schema)
+    }
+    unsafe fn write_leaf(&self, w: &mut WriteWalk, dest: *mut u8, schema: &Schema) {
+        (**self).write_leaf(w, dest, schema)
+    }
+    fn size_step(&self, w: &mut SizeWalk, schema: &Schema, idx: usize) {
+        (**self).size_step(w, schema, idx)
+    }
+    unsafe fn write_step(&self, w: &mut WriteWalk, dest: *mut u8, schema: &Schema, idx: usize) {
+        (**self).write_step(w, dest, schema, idx)
+    }
+}
+
 // Transparent on the wire, exactly as Box: a field of a user-written type may
 // hold its value in an Arc.
 impl<T: ToVoidstar> ToVoidstar for std::sync::Arc<T> {
@@ -3485,6 +3554,10 @@ pub unsafe fn put_reply<T: ToVoidstar>(value: &T, schema: &CSchema) -> *mut u8 {
 /// # Safety
 /// `schema` must describe `value`'s wire type.
 pub unsafe fn put_value_as<T: ToVoidstar>(value: &T, schema: &CSchema, self_contained: bool) -> *mut u8 {
+    crossing(|| pack_value(value, schema, self_contained))
+}
+
+unsafe fn pack_value<T: ToVoidstar>(value: &T, schema: &CSchema, self_contained: bool) -> *mut u8 {
     let schema_c: &CSchema = schema;
     let schema: &Schema = CSchema::tree(schema_c);
     let _recur = RecurScope::enter(schema);
@@ -3496,7 +3569,7 @@ pub unsafe fn put_value_as<T: ToVoidstar>(value: &T, schema: &CSchema, self_cont
                 let packet = if self_contained {
                     let block = rel2abs(relptr, &mut err);
                     if block.is_null() {
-                        return fail_packet_from_c(err, "rel2abs failed in put_value");
+                        throw_from_c(err, "rel2abs failed in put_value");
                     }
                     // The packet carries a copy of the table, so the block
                     // is not needed past this call.
@@ -3507,11 +3580,11 @@ pub unsafe fn put_value_as<T: ToVoidstar>(value: &T, schema: &CSchema, self_cont
                     make_arrow_data_packet(relptr, cs)
                 };
                 if packet.is_null() {
-                    return fail_packet_from_c(err, "table packet construction failed in put_value");
+                    throw_from_c(err, "table packet construction failed in put_value");
                 }
                 packet
             }
-            Err(err) => fail_packet_from_c(err, "arrow_to_shm failed in put_value"),
+            Err(err) => throw_from_c(err, "arrow_to_shm failed in put_value"),
         };
     }
     let mut converted = Converted::default();
@@ -3519,7 +3592,7 @@ pub unsafe fn put_value_as<T: ToVoidstar>(value: &T, schema: &CSchema, self_cont
     let mut err: *mut c_char = std::ptr::null_mut();
     let root = shmalloc(total, &mut err) as *mut u8;
     if root.is_null() {
-        return fail_packet_from_c(err, "shmalloc failed in put_value");
+        throw_from_c(err, "shmalloc failed in put_value");
     }
     let guard = ShmGuard::new(root as *mut c_void);
     let mut cursor = root.add(schema.width);
@@ -3532,7 +3605,7 @@ pub unsafe fn put_value_as<T: ToVoidstar>(value: &T, schema: &CSchema, self_cont
         make_data_packet_auto(root as *mut c_void, relptr, cs, &mut err)
     };
     if packet.is_null() {
-        return fail_packet_from_c(err, "packet construction failed in put_value"); // guard shfree
+        throw_from_c(err, "packet construction failed in put_value"); // guard shfree
     }
     // A packet that references the block keeps it until this dispatch ends;
     // one that carries its data inline no longer needs it, and the guard
@@ -3588,6 +3661,10 @@ pub unsafe fn dup_packet(packet: *const u8) -> *mut u8 {
 /// # Safety
 /// `packet` must be a valid data packet whose schema matches `schema`.
 pub unsafe fn get_value<T: FromVoidstar>(packet: *const u8, schema: &CSchema) -> T {
+    crossing(|| read_packet(packet, schema))
+}
+
+unsafe fn read_packet<T: FromVoidstar>(packet: *const u8, schema: &CSchema) -> T {
     let schema_c: &CSchema = schema;
     let schema: &Schema = CSchema::tree(schema_c);
     let _recur = RecurScope::enter(schema);
@@ -3773,7 +3850,11 @@ unsafe fn finalize_call_result(result: *mut u8) -> *mut u8 {
     discard_err(fail_err);
     if !fail_msg.is_null() {
         let msg = cstr_take(fail_msg);
+        let conversion_failed = morloc_packet_is_conversion_failure(result);
         libc::free(result as *mut c_void);
+        if conversion_failed {
+            conversion_failure(msg);
+        }
         morloc_throw(msg);
     }
 
@@ -3949,7 +4030,7 @@ pub unsafe fn unpack<T: FromVoidstar>(packet: &[u8], schema: &CSchema) -> T {
     if packet[PKT_SOURCE_OFF] == PKT_SOURCE_RPTR {
         morloc_throw("@unpack: the bytes are a reference into shared memory, not a value");
     }
-    get_value::<T>(packet.as_ptr(), schema)
+    read_packet::<T>(packet.as_ptr(), schema)
 }
 
 /// @read: parse JSON text into a typed value; a parse failure is a catchable
@@ -5370,9 +5451,8 @@ unsafe fn cstr_take(err: *mut c_char) -> String {
     s
 }
 
-unsafe fn fail_packet_from_c(err: *mut c_char, fallback: &str) -> *mut u8 {
-    let msg = if err.is_null() { fallback.to_string() } else { cstr_take(err) };
-    fail_packet(&msg)
+unsafe fn throw_from_c(err: *mut c_char, fallback: &str) -> ! {
+    morloc_throw(if err.is_null() { fallback.to_string() } else { cstr_take(err) })
 }
 
 /// Build a C-allocated fail packet (I1). Used by the generated dispatch guard.
@@ -5426,6 +5506,9 @@ where
         Err(payload) => {
             let msg = panic_message(payload.as_ref());
             let full = format!("{}{}", msg, frame_take(saved));
+            if payload.is::<MorlocConversionFailure>() {
+                note_conversion_failure(&full);
+            }
             unsafe { fail_packet(&full) }
         }
     }
@@ -5942,6 +6025,37 @@ mod runtime_failure_tests {
         });
         assert_eq!(REPLY.with(|r| r.replace(std::ptr::null_mut())), outer);
         unsafe { libc::free(packet as *mut c_void) };
+    }
+
+    #[test]
+    fn a_failed_conversion_passes_try_and_closures_and_fails_the_call_with_its_message() {
+        let packet = dispatch_guard(|| -> *mut u8 {
+            mlc_try(
+                || {
+                    match std::panic::catch_unwind(|| cross(|n: i64| -> i64 { if n > 0 { morloc_throw("too big") } else { n } }, 1)) {
+                        Ok(_) => (),
+                        Err(p) => closure_rethrow(frame_depth(), p),
+                    }
+                },
+                |_| std::ptr::null_mut(),
+                |_| std::ptr::null_mut(),
+            )
+        });
+        let mut err: *mut c_char = std::ptr::null_mut();
+        let msg = unsafe { get_morloc_data_packet_error_message(packet, &mut err) };
+        assert!(err.is_null());
+        assert_eq!(unsafe { cstr_take(msg) }, "too big");
+        unsafe { libc::free(packet as *mut c_void) };
+    }
+
+    #[test]
+    fn the_failure_of_a_value_is_not_its_conversions() {
+        let caught = mlc_try(
+            || cross(|n: i64| n, morloc_throw_as::<i64>("made")),
+            |_| String::new(),
+            |e| e,
+        );
+        assert_eq!(caught, "made");
     }
 
     #[test]

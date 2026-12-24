@@ -122,7 +122,6 @@ printExpr (IDesCall sid (Just t) _ e) =
   "::rustmorloc::get_value::<" <> rustType t <> ">(" <> printExpr e <> ", " <> schemaRef sid <> ")"
 printExpr (IDesCall sid Nothing _ e) =
   "::rustmorloc::get_value(" <> printExpr e <> ", " <> schemaRef sid <> ")"
-printExpr (IPack packer e) = pretty packer <> parens (printExpr e)
 printExpr (ICall f Nothing argGroups) =
   pretty f <> hcat (map (tupled . map printExpr) argGroups)
 printExpr (ICall f (Just ts) argGroups) =

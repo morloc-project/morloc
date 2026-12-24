@@ -1,0 +1,77 @@
+--' What an argument does is done where the call is written
+--'
+--' An argument of a partial application, and of a recursive call that returns a
+--' suspension, is computed once, where the application is written, whatever
+--' its type. Its failure is not one a later @try catches. Each output line
+--' ends with the work done, in order.
+module main (held, twice, called, choice, making, choiceTwice)
+
+import root-@MOD@
+
+source @LANG@ from "@FILE@" ("chk", "act", "done", "add", "inc", "dec")
+chk :: Int -> Int
+act :: Int -> Int -> <IO> Int
+done :: Int -> <IO> Int
+add :: Int -> Int -> Int
+inc :: Int -> Int
+dec :: Int -> Int
+
+rep :: Try Str Int -> Str
+rep r = match r
+  | (Ok _) = "ok"
+  | (Err _) = "caught"
+
+--' Partially applied where it is bound
+held :: Int -> <IO> (Str, Str)
+held n = do
+  let g = act (chk n)
+  a <- @try (g 4)
+  b <- @try (g 5)
+  (rep a, rep b)
+
+both :: (Int -> <IO> Int) -> <IO> Int
+both f = do
+  a <- f 1
+  b <- f 2
+  add a b
+
+--' Partially applied as an argument
+twice :: Int -> <IO> Int
+twice n = both (act (chk n))
+
+--' Applied in full in the @try
+called :: Int -> <IO> Str
+called n = do
+  a <- @try (act (chk n) 4)
+  rep a
+
+down :: Int -> (Int -> Int) -> <IO> Int
+down k f
+  ? k <= 0 = done (f 0)
+  : down (k - 1) f
+
+pass :: Int -> <IO> Int -> <IO> Int
+pass k s
+  ? k <= 0 = s
+  : pass (k - 1) s
+
+--' A function chosen by a computation
+choice :: Int -> <IO> Str
+choice n = do
+  let s = down 2 (? chk n > 1 = inc : dec)
+  a <- @try s
+  rep a
+
+--' A suspension made by a computation
+making :: Int -> <IO> Str
+making n = do
+  let s = pass 2 (done (chk n))
+  a <- @try s
+  rep a
+
+choiceTwice :: Int -> <IO> Int
+choiceTwice n = do
+  let s = down 2 (? chk n > 1 = inc : dec)
+  a <- s
+  b <- s
+  add a b

@@ -392,6 +392,10 @@ unsafe fn worker(cfg: &ForkPoolConfig, shared: &'static Shared, fds: &Fds) -> ! 
     let me = libc::getpid();
     WORKER.store(Box::into_raw(Box::new(Worker { shared, wake_w: fds.wake[1] })), Ordering::Release);
     KEEPS.store(born, Ordering::Release);
+    if let Err(e) = crate::ipc_ffi::count_conversion_failures() {
+        eprintln!("morloc pool: cannot map its shared word: {e}");
+        leave(cfg, 1);
+    }
     if let Some(init) = cfg.worker_init {
         let status = init(cfg.ctx);
         if status != 0 {

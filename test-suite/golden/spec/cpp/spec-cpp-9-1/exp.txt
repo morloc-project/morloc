@@ -25,7 +25,7 @@ no clause matched the argument
 unchecked scalar 7
 "A"
 debug scalar 7
-an enum tag names no constructor of its type
+no clause matched the argument
 unchecked called 7
 "A"
 debug called 7
@@ -33,6 +33,6 @@ no clause matched the argument
 unchecked boxed 7
 "A"
 debug boxed 7
-an enum tag names no constructor of its type
+no clause matched the argument
 default tested last clauses: 7
 unchecked tested last clauses: 1

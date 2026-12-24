@@ -6,11 +6,13 @@ Evaluation order, strictness, sharing of named values, and what may be reordered
 
 ### EVAL-1 Pure application is strict
 Intent: proposed
-Code: conforms 2026-10-21
+Tests: spec-eval-1-1
+Code: deviates (issues/evaluation.md)
 
 A pure argument expression is evaluated once, at the application, however
 many times the function uses it. A suspension argument is passed as the
-suspension, not run (see `EFF`).
+suspension, not run (see `EFF`), and a failure in the body of the function
+that makes it belongs to its run (EFF-14).
 
 ### EVAL-2 Pure work may be reordered; only effects are ordered
 Intent: ruled 2026-10-18
@@ -21,7 +23,8 @@ reorder it, including the arguments of one call, to make it faster or to
 let a later read take a value an earlier one only looked at. Only effect
 statements in a `do` block keep their written order, and none is shared,
 duplicated or dropped (see `EFF`). When a pure abort happens, and which of
-two pure aborts is reported, is unspecified.
+two pure aborts is reported, is unspecified, except that no move changes
+which `@try` catches it (EVAL-4).
 
 ## Named values
 
@@ -33,29 +36,45 @@ A `where` or `let` binding, a pure `let` in a `do` block, or a top-level
 constant is computed at most once each time its scope is evaluated, at the
 nearest point every use passes through. A top-level value is computed at
 most once per command at each type it is used at (POLY-8). A value read by
-several languages is computed once and passed to each.
+several languages is computed once and passed to each. One exception: in a
+command that calls no pool, a function chosen by a computation that may fail,
+and read in several `@try` arguments, is computed at each read (FAIL-7).
 
 ### EVAL-4 Placement respects `@try` regions and effect barriers
-Intent: proposed
-Code: conforms 2026-10-21
+Intent: ruled 2026-12-22
+Tests: spec-eval-4-1, spec-eval-4-2, spec-eval-4-3, spec-eval-4-4
+Code: deviates (issues/evaluation.md)
 
-A value read only inside a `@try` argument is computed inside it, so its
-failure is that `@try`'s `Err`. A pure `let` in a `do` block is never
-computed before an effect statement written above it.
+A `let` whose value fails, fails at the `let` (ruled 2026-12-22). There is no value for a later read, so a `@try` that reads the
+name does not catch the failure, whether or not anything stands between the
+two; only a `@try` around the binding's scope does. A name bound to a
+suspension holds it unrun, so a failure of its run is caught by the `@try`
+that runs it (EFF-14). A failing `let` fails also where its only reads are in
+an arm that is not taken (ruled 2026-12-23); work wanted only in an arm is
+written in the arm, or in a `where`. A `let` whose value is a `@try` does its
+work where it is written as well.
 
-### EVAL-5 Whether an unused pure `let` is computed
-Intent: open
-Code: unaudited
+A `where` binding is computed when it is first read, and at most once. Its
+failure is raised at each read, so a `@try` around the read catches it, and an
+arm that is not taken does not raise it (ruled 2026-12-23).
 
-The manual says an unused `where` binding is never computed but an unused
-`let` "still runs where it is written". EVAL-3 places a value at its uses,
-and an unused value has none. Observable when the value fails. Either (a) an
-unused pure binding is never computed, `let` or `where`; or (b) `let` is
-computed where written and `where` is not.
+A pure `let` in a `do` block keeps its place among the effect statements: it
+is never computed before one written above it, nor moved past one written
+below it (ruled 2026-12-22). Work written in a `@try` argument or in an arm
+of a conditional is never moved out of it, so an arm not taken computes
+nothing (amended 2026-12-22, tentative).
+
+### EVAL-5 An unused `let` is computed, an unused `where` is not
+Intent: ruled 2026-12-23
+Tests: spec-eval-5-1
+Code: conforms 2026-12-23
+
+A `let` that nothing reads is computed where it is written, and may fail
+there. A `where` binding that nothing reads is never computed.
 
 Note, ruled 2026-12-11: an element of a let-bound list literal whose reads
 are all length tests and constant-index reads (OWN-11) is not computed when
-nothing reads it, a failing one included. The general case stays open.
+nothing reads it, a failing one included. It is an exception to this item.
 
 ### EVAL-6 Where a value used only inside a lambda is computed
 Intent: open

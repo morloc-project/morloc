@@ -1595,6 +1595,8 @@ fn only_catch_scopes_catch_a_panic() {
         "morloc-runtime/stream/local.rs::with_process_local_slot",
         "rustmorloc/lib.rs::dispatch_guard",
         "rustmorloc/lib.rs::mlc_try",
+        // FMT-15: raised again as a failed conversion.
+        "rustmorloc/lib.rs::crossing",
         // SLOT-25: holds a decoder's throw across the runtime call, then resumes it.
         "rustmorloc/lib.rs::next_decode",
         "rustmorloc/lib.rs::slice_begin",

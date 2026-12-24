@@ -59,6 +59,7 @@ orderCallArgs cheap base sm
     spineN :: NativeExpr -> CMS.State Int NativeExpr
     spineN e = case e of
       NativeLetBN i bd rhs body -> NativeLetBN i bd <$> spineN rhs <*> spineN body
+      DebugWrapN t m as x -> DebugWrapN t m as <$> spineN x
       IfNC t cm c a b -> IfNC t cm c <$> spineN a <*> spineN b
       ReturnN x -> bound ReturnN x
       _ -> bound id e

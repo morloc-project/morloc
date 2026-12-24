@@ -21,3 +21,47 @@
   and arch-compiler-sharing.asc relies on it, but no spec item states it or
   cites those tests. Needs an item (likely under EVAL, next to EVAL-6, which
   asks the related question for a value used only inside a lambda).
+- Spec gap in FAIL-3. [reproduced, 2026-12-22] The message a `@try` catches
+  from a throw inside a recursive helper carries a trace line
+  (`"bad\n  at down [py] (mid=6416, main.loc:79:1)"`), while one from a
+  helper that is not recursive is the bare `"bad"`. FAIL-3 says only that
+  `Err` carries "the failure's message"; nothing says whether the trace is
+  part of it.
+- [reproduced, 2026-12-22] Violates EVAL-1. A source whose declared result is
+  a type variable does its work at once, though the variable stands for a
+  suspension. With `pyAt :: Int -> [a] -> a` and `safe s = @try s`,
+  `safe (pyAt 3 [roll 5])` catches the index error, which belongs before
+  `safe`. Value.hs `makesAtOnce` takes every source call for one that works
+  when the suspension runs; the declared signature that tells them apart is
+  read only in EffectBoundary.hs (`declaredSignature`).
+- [reproduced, 2026-12-22] Violates EVAL-4. A constant inside a definition
+  leaves the conditional arm it is written in when the definition is used
+  twice. With `g b x ? b = (let y = boom 1 in add x y) : x`,
+  `(g b 1, g b 2)` fails for `b` false, though neither arm runs `boom`.
+  Share.hs `placeGroups` binds the copies `markConstants` marks at their
+  nearest common point, whatever arms lie between. Uses in a `@try`, a lambda
+  or a suspension keep the failure and raise it at each use (`readsLate`), in
+  a program that has a `@try`; an arm could do the same, but `Try` need not be
+  in scope, and constants read in arms are common enough to measure first.
+- Optimization, low priority (ruled 2026-12-22): a function that returns a
+  suspension does its pure work again at each run (EFF-14). Keeping it from
+  one run to the next needs a cache in the suspension. The work can be passed
+  as an argument instead.
+- [read, 2026-12-23] Violates EVAL-3. A `where` binding that is a `Table`, may
+  fail and is read only in several `@try` arguments is computed at each
+  (Share.hs, `keepable`): its failure must be raised at each read (FAIL-7), and
+  no value but a variable holds a table, so its outcome cannot be kept.
+  Example: `f n = (rep (@try (rows t 1)), rep (@try (rows t 2))) where t = mk n`.
+  Keeping a function that returns the table computes it once where maker and
+  reader share a pool, but three times, not two, where the table crosses
+  (tried 2026-12-24): the function is made again on the other side. Share.hs runs
+  before languages are placed, so it cannot choose. A `data` field that may
+  hold a table would fix it.
+- [read, 2026-12-23] Violates EVAL-4. A value read natively in several arms
+  that one run may pass is unpacked where it is bound, so a failure to unpack
+  it is raised even if no arm is taken (Serialize.hs `convertsLate`); unpacking
+  in each arm would repeat the work.
+- [read, 2026-12-23] The manual (features-where.asc, "When bindings are
+  evaluated") says a `let` used only inside `@try` is caught there, that one
+  used in a single arm is computed in the arm, and that `let` and `where`
+  differ in exactly one way. EVAL-4 rules otherwise.

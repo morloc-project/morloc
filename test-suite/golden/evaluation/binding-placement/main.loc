@@ -1,5 +1,6 @@
 module main
   ( letGuarded
+  , whereGuarded
   , letInBranch
   , whereInTry
   , letInTry
@@ -13,16 +14,22 @@ import root-py
 effect IO
 
 -- Where a binding is evaluated is fixed by where it is used: a binding read
--- only in one arm of a conditional, or only inside `@try`, is evaluated there,
--- so a failure it raises is observed only on that path. A pure `let` in a
+-- only in one arm of a conditional, or a `where` read only inside `@try`, is
+-- evaluated there, so a failure it raises is observed only on that path. A pure `let` in a
 -- do-block is never evaluated before an effect written above it.
 
 source Py from "helpers.py" ("note")
 note :: Str -> <IO> Unit
 
--- The divisor is zero on the path that does not read `q`.
+-- The divisor is zero on the path that does not read `q`. The let divides where
+-- it is written, and so fails; the where divides where it is read.
 letGuarded :: Int -> Int -> Int
 letGuarded a b = let q = a // b in (? b == 0 = 0 : q)
+
+whereGuarded :: Int -> Int -> Int
+whereGuarded a b = ? b == 0 = 0 : q
+  where
+    q = a // b
 
 letInBranch :: Int -> Int -> Int
 letInBranch a b = 100 + (let q = a // b in (? b == 0 = 0 : q))
@@ -33,6 +40,7 @@ whereInTry a b = match (@try q) | (Ok v) = v | (Err _) = 0 - 1
   where
     q = a // b
 
+-- The division fails at the let, which no `@try` surrounds.
 letInTry :: Int -> Int -> Int
 letInTry a b = let q = a // b in (match (@try q) | (Ok v) = v | (Err _) = 0 - 1)
 

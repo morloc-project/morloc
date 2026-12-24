@@ -9,7 +9,8 @@ Code: conforms 2026-10-21
 A missing file, a full disk, a broken pipe or a decode mismatch is an `Err`
 arm, never an effect label (see `FAIL`). `@read` is fallible and pure.
 `@close`, `@tell`, `@stream`, `@stdout` and `@stderr` have no failure value.
-`@throw` and `@try` are `FAIL`'s.
+`@throw` and `@try` are `FAIL`'s. Both facts are read from the result type an
+intrinsic is declared with (`Morloc.Intrinsics`), never from its type at a use.
 
 ### INTR-2 A data-reading intrinsic yields data
 Intent: proposed

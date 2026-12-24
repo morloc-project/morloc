@@ -30,6 +30,7 @@ the other n - k. Operators apply partially on either side (OP).
 
 ### APP-3 Pure application is eager and runs nothing suspended
 Intent: proposed
+Tests: spec-app-3-1
 Code: conforms 2026-10-21
 
 A pure argument is evaluated once, at the application. Applying a function

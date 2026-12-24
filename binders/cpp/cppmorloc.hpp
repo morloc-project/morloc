@@ -99,6 +99,15 @@ struct fork_guard {
         if (fork_count.load(std::memory_order_relaxed) != at) mlc_exit_forked();
     }
 };
+// FAIL-7: a value could not be converted between languages. It is not a
+// std::exception, so neither `@try` nor code that catches those holds it.
+class conversion_failure {
+public:
+    explicit conversion_failure(std::string msg) : msg_(std::move(msg)) {}
+    const char* what() const noexcept { return msg_.c_str(); }
+private:
+    std::string msg_;
+};
 // STATE-6: a closure's catch: restores `saved` and keeps the labels above it
 // beside the failure being handled.
 void closure_trace_add(size_t saved) noexcept;

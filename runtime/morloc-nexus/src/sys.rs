@@ -211,6 +211,7 @@ extern "C" {
     pub fn morloc_take_noted_child_exit(pid: libc::c_int, since: u64, status: *mut libc::c_int) -> libc::c_int;
     pub fn morloc_thread_count() -> libc::c_long;
     pub fn morloc_top_level_err(voidstar: *const c_void, schema: *const CSchema) -> *mut c_char;
+    pub fn normalize_data_packet_for_output(packet: *const u8, packet_size: usize, compression_level: u8, out_buf: *mut *mut u8, out_size: *mut usize, errmsg: *mut *mut c_char) -> i32;
     pub fn normalize_data_packet_to_fd(
         packet: *const u8,
         packet_size: usize,

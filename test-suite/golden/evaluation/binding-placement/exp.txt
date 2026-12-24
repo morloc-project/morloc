@@ -1,11 +1,13 @@
 --- letGuarded ---
+OK
+--- whereGuarded ---
 0
 --- letInBranch ---
-100
+OK
 --- whereInTry ---
 -1
 --- letInTry ---
--1
+OK
 --- barrierA ---
 8
 --- barrierB ---

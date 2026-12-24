@@ -23,6 +23,10 @@ module Morloc.CodeGenerator.Grammars.Common
   , D (..)
   , renameNE
   , renameSE
+  , renameNEWith
+  , renameSEWith
+  , nativeTrivialVar
+  , serialTrivialVar
   , PoolDocs (..)
   , Chain (..)
   , ChainKind (..)
@@ -444,6 +448,7 @@ readsKeeps = runIdentity . foldNativeExprM ops
             IfN_ _ _ c a b -> c <> held [a, b]
             NativeLetN_ _ _ a b -> (a <> b) {rkVar = rkVar b}
             CoerceN_ _ _ x -> x
+            DebugWrapN_ _ _ _ x -> x
             _ -> foldlNE (<>) mempty node
         , opSerialArgM = \node -> return (foldlSA (<>) mempty node)
         , opNativeArgM = \node -> return $ case node of
@@ -606,6 +611,7 @@ renameNEWith merged old new = go where
   go e@(NullN _) = e
   go (DoBlockN t ne) = DoBlockN t (go ne)
   go (EvalN t ne) = EvalN t (go ne)
+  go (DebugWrapN t m args ne) = DebugWrapN t m [(Arg (ri i) at, sa) | (Arg i at, sa) <- args] (go ne)
   go (CoerceN c t ne) = CoerceN c t (go ne)
   go (IfNC t cm c th el) = IfNC t cm (go c) (go th) (go el)
   go (IntrinsicN t intr msch nes) = IntrinsicN t intr msch (map go nes)
@@ -747,6 +753,7 @@ argsBoundN a e0 = case e0 of
   NullN {} -> e0
   DoBlockN t e -> DoBlockN t (go e)
   EvalN t e -> EvalN t (go e)
+  DebugWrapN t m cargs e -> DebugWrapN t m cargs (go e)
   CoerceN c t e -> CoerceN c t (go e)
   IfNC t cm c x y -> IfNC t cm (go c) (go x) (go y)
   IntrinsicN t intr msch es -> IntrinsicN t intr msch (map go es)
@@ -814,6 +821,7 @@ wrapArgForms = goSM Map.empty
       VariantN t n i es -> VariantN t n i (map (goN env) es)
       DoBlockN t e -> DoBlockN t (goN env e)
       EvalN t e -> EvalN t (goN env e)
+      DebugWrapN t m cargs e -> DebugWrapN t m (mapMaybe (debugArg env) cargs) (goN env e)
       CoerceN c t e -> CoerceN c t (goN env e)
       IfNC t cm c x y -> IfNC t cm (goN env c) (goN env x) (goN env y)
       IntrinsicN t intr msch es -> IntrinsicN t intr msch (map (goN env) es)
@@ -986,6 +994,8 @@ invertSerialManifold next sm0 =
     invertNativeExprM (NullN_ v) = atomize (NullN v) []
     -- keep dependencies inside suspend so thunk body stays lazy
     invertNativeExprM (DoBlockN_ t (D ne lets)) = return $ D (DoBlockN t (weave (D ne lets))) []
+    -- as 'DebugWrapS_': the lets stay inside the try-frame
+    invertNativeExprM (DebugWrapN_ t mid args (D ne lets)) = atomize (DebugWrapN t mid args (weave (D ne lets))) []
     invertNativeExprM (EvalN_ t (D ne lets)) = atomize (EvalN t ne) lets
     -- coercion is transparent: pass through like EvalN
     invertNativeExprM (CoerceN_ c t (D ne lets)) = atomize (CoerceN c t ne) lets
@@ -1497,6 +1507,7 @@ allSerialASTs = runIdentity . surroundFoldSerialManifoldM defaultValue fw
             return $ case folded of
               DeserializeN_ _ s child -> s : child
               WireToNativeN_ _ s _ _ children -> s : concat children
+              DebugWrapN_ _ _ args child -> map snd args <> child
               NativeToWireN_ _ s child -> s : child
               _ -> foldlNE (<>) mempty folded
         }

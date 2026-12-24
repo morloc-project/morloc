@@ -221,7 +221,11 @@ def mlc_encode(value, codec, self_contained=False):
     if _mlc_is_closure_codec(codec):
         return morloc.put_value(mlc_reify(value, MLC_HOME_LANG), codec[1], self_contained)
     if _mlc_is_wire_codec(codec):
-        return morloc.put_value(codec[2](value), codec[1], self_contained)
+        try:
+            value = codec[2](value)
+        except Exception as e:
+            morloc.conversion_failed(e)
+        return morloc.put_value(value, codec[1], self_contained)
     return morloc.put_value(value, codec, self_contained)
 
 
@@ -232,7 +236,11 @@ def mlc_decode(pkt, codec):
     if _mlc_is_closure_codec(codec):
         return mlc_reflect_from_tuple(morloc.get_value(pkt, codec[1]), codec[2], codec[3])
     if _mlc_is_wire_codec(codec):
-        return codec[3](morloc.get_value(pkt, codec[1]))
+        wire = morloc.get_value(pkt, codec[1])
+        try:
+            return codec[3](wire)
+        except Exception as e:
+            morloc.conversion_failed(e)
     return morloc.get_value(pkt, codec)
 
 
@@ -282,7 +290,7 @@ def mlc_reify(f, home_lang):
     # (a zip truncates silently), so the far side would call back with
     # arguments the closure never had.
     if mid not in globals().get("mlc_closure_table", {}):
-        raise RuntimeError(
+        morloc.conversion_failed(
             f"morloc: no closure codecs for manifold {mid}; it was not "
             "registered as a crossing closure")
     cap_codecs, bnd_codecs = mlc_closure_table[mid]
@@ -290,7 +298,7 @@ def mlc_reify(f, home_lang):
     # after its context ('mlc_papply'), so the captured values are the
     # context and a prefix of the bound arguments.
     if not (len(cap_codecs) <= len(captured) <= len(cap_codecs) + len(bnd_codecs)):
-        raise RuntimeError(
+        morloc.conversion_failed(
             f"morloc: manifold {mid} captured {len(captured)} values but "
             f"{len(cap_codecs)} context codecs are registered")
     cap_codecs = (cap_codecs + bnd_codecs)[:len(captured)]
@@ -486,7 +494,7 @@ def _mlc_manifold_id(f):
     if mid is not None:
         return mid
     name = getattr(f, "__name__", None)
-    raise RuntimeError(
+    morloc.conversion_failed(
         "morloc: cannot reify a callable that morloc did not create "
         f"({name!r}); a function value made by host code has no identity "
         "to send across a pool boundary")
@@ -692,7 +700,9 @@ def run_job(client_fd: int) -> None:
                 result = table[mid](*args)
             except morloc.MorlocPipeClosed as e:
                 result = morloc.make_pipe_closed_packet(str(e))
-            except Exception as e:
+            except (Exception, morloc.MorlocConversionFailure) as e:
+                if isinstance(e, morloc.MorlocConversionFailure):
+                    morloc.note_conversion_failure(str(e))
                 result = morloc.make_fail_packet(_with_debug_trace(_mlc_failure_message(e)))
                 e.__traceback__ = None
             # A process forked by user code during this call exits as soon

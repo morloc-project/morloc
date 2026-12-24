@@ -1,0 +1,171 @@
+--' A failure in a function that makes a suspension is a failure of its run
+module main (atCall, inTry, viaLet, viaTwo, coerced, coercedVar, labeled, wrapped, staged, inTuple, literal, partial, passed, once, prefix, both, pureArg, letThenTry)
+
+import root-r
+
+effect Rand
+
+source R from "lib.R" ("roll", "withS", "look")
+
+roll :: Int -> <Rand> Int
+
+pick :: Int -> <Rand> Int
+pick n
+  ? n < 4 = @throw "bad"
+  : roll n
+
+report :: Try Str Int -> Str
+report r = match r
+  | (Ok x) = "ok #{show x}"
+  | (Err e) = "caught"
+
+safe :: <Rand> Int -> <Rand> Str
+safe s = do
+  r <- @try s
+  report r
+
+-- the failure of pick is a failure of the run, which is in safe
+atCall :: Int -> <Rand> Str
+atCall n = safe (pick n)
+
+inTry :: Int -> <Rand> Str
+inTry n = do
+  r <- @try (pick n)
+  report r
+
+prep :: Int -> <Rand> Int
+prep n = let k = check n in roll k
+
+check :: Int -> Int
+check n
+  ? n < 4 = @throw "bad"
+  : n
+
+viaLet :: Int -> <Rand> Str
+viaLet n = safe (prep n)
+
+safe2 :: <Rand> Int -> <Rand> Str
+safe2 s = safe s
+
+viaTwo :: Int -> <Rand> Str
+viaTwo n = safe2 (prep n)
+
+reportOpt :: Try Str ?Int -> Str
+reportOpt r = match r
+  | (Ok _) = "ok"
+  | (Err e) = "caught"
+
+safeOpt :: <Rand> ?Int -> <Rand> Str
+safeOpt s = do
+  r <- @try s
+  reportOpt r
+
+coerced :: Int -> <Rand> Str
+coerced n = safeOpt (pick n)
+
+with :: (Int -> <Rand> Int) -> Int -> <Rand> Str
+with f n = safeOpt (f n)
+
+coercedVar :: Int -> <Rand> Str
+coercedVar n = with pick n
+
+labeled :: Int -> <Rand> Str
+labeled n = safe (t@pick n)
+
+wrap :: <Rand> Int -> <Rand> Int
+wrap s = do
+  x <- s
+  x + 1
+
+wrapped :: Int -> <Rand> Str
+wrapped n = safe (wrap (prep n))
+
+late :: Int -> Int -> <Rand> Int
+late a = \n -> let k = check n in roll (k + a)
+
+staged :: Int -> <Rand> Str
+staged n = safe (late 0 n)
+
+safeFst :: (<Rand> Int, Int) -> <Rand> Str
+safeFst p = do
+  r <- @try (.0 p)
+  report r
+
+inTuple :: Int -> <Rand> Str
+inTuple n = safeFst (prep n, 5)
+
+withS :: <Rand> Int -> Int -> <Rand> Int
+look :: Int -> Int
+
+pickLook :: Int -> <Rand> Int
+pickLook n
+  ? look n < 4 = @throw "bad"
+  : roll n
+
+literal :: Int -> <Rand> Str
+literal n = (\s -> do { r <- @try (s :: <Rand> Int); report r }) (pick n)
+
+runWith :: (Int -> <Rand> Int) -> <Rand> Str
+runWith f = do
+  r <- @try (f 1)
+  report r
+
+partial :: Int -> <Rand> Str
+partial n = runWith (withS (pickLook n))
+
+addS :: <Rand> Int -> Int -> <Rand> Int
+addS s k = do
+  x <- s
+  x + k
+
+two :: (<Rand> Int -> Int -> <Rand> Int) -> Int -> <Rand> [Str]
+two f n = do
+  a <- runWith (f (pick n))
+  b <- runWith (f (wrap (roll n)))
+  [a, b]
+
+passed :: Int -> <Rand> [Str]
+passed n = two addS n
+
+-- `pickLook n` is an action, so each run of it calls `look`
+once :: Int -> <Rand> [Int]
+once n = do
+  let g = withS (pickLook n)
+  a <- g 1
+  b <- g 2
+  [a, b]
+
+lookRoll :: Int -> <Rand> Int
+lookRoll n = let k = look n in roll k
+
+twice :: <Rand> Int -> <Rand> [Int]
+twice s = do
+  a <- s
+  b <- s
+  [a, b]
+
+-- the work before the effect is part of the action, so each run does it
+prefix :: Int -> <Rand> [Int]
+prefix n = twice (lookRoll n)
+
+-- each run fails
+both :: Int -> <Rand> [Str]
+both n = bothOf (pick n)
+
+bothOf :: <Rand> Int -> <Rand> [Str]
+bothOf s = do
+  a <- @try s
+  b <- @try s
+  [report a, report b]
+
+-- a pure argument fails at the application, outside safe
+pureArg :: Int -> <Rand> Str
+pureArg n = safe (roll (check n))
+
+-- the let holds the action unrun
+letThenTry :: Int -> <Rand> Str
+letThenTry n = do
+  let s = pick n
+  x <- roll 1
+  r <- @try s
+  report r

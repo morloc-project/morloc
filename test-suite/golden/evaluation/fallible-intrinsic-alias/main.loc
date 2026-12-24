@@ -1,0 +1,9 @@
+--' A fallible intrinsic at an alias of Try, in a program with no pool
+module main (parsed)
+import root
+
+type Result a = Try Str a
+
+--' Read an integer
+parsed :: Str -> Result Int
+parsed s = @read s

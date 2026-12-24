@@ -22,6 +22,7 @@ module Morloc.CodeGenerator.HostProvenance
   , sameTermSources
   ) where
 
+import Morloc.Intrinsics (intrinsicWrites)
 import Data.Foldable (toList)
 import Data.Traversable (mapAccumL)
 import Morloc.Data.Zip (zip3Indexed, zipPrefix, zipSame, zipWith3Same, zipWithPrefix, zipWithSame)
@@ -544,7 +545,7 @@ analyze cx env dm (AnnoS (Idx gi t) (Idx ci _) e) = case e of
       _ -> do
         is <- mapM (analyze cx env Portable) xs
         let o = joinsO (map (held . iProv) is)
-        if intr `elem` [IntrSave, IntrSaveJ, IntrHash, IntrEq, IntrLe, IntrShow]
+        if not (null (intrinsicWrites intr))
           then sink o "a value an intrinsic writes out" >> done (portable t) (frees is) is
           else done (mark o t) (frees is) is
 

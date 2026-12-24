@@ -98,6 +98,7 @@ reduceNativeExpr (RecordN o fv tps rs) =
   RecordN o fv tps <$> mapM (\(k, ne) -> (,) k <$> reduceNativeExpr ne) rs
 reduceNativeExpr (DoBlockN t ne) = DoBlockN t <$> reduceNativeExpr ne
 reduceNativeExpr (EvalN t ne) = EvalN t <$> reduceNativeExpr ne
+reduceNativeExpr (DebugWrapN t mid args ne) = DebugWrapN t mid args <$> reduceNativeExpr ne
 reduceNativeExpr (CoerceN c t ne) = CoerceN c t <$> reduceNativeExpr ne
 reduceNativeExpr (IfNC t cm c th el) =
   IfNC t cm <$> reduceNativeExpr c <*> reduceNativeExpr th <*> reduceNativeExpr el

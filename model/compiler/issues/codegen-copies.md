@@ -92,9 +92,7 @@ records and user-mapped types copy deeply.
   even where the block is bound by a let and only run in the frame, so a
   reference would do (OWN-3 allows a `do` block to refer to what it reads).
   A C++ `std::function` copy is deep; a Rust closure is an `Arc`. Golden
-  do-capture-census-cpp once 1 and own-char-matchers-cpp doParam 2 (the
-  other copy there is a borrowed function passed to a by-value
-  `std::function` parameter); Rust 0. Fix shape: a by-reference capture
+  do-capture-census-cpp once 1 and own-char-matchers-cpp doParam 1; Rust 0. Fix shape: a by-reference capture
   where the let's every read runs the block in the frame, no read of a
   captured local moves while the let lives, and the block reaches no
   sourced call, store or return; it needs an escape test over the IR and a
@@ -228,3 +226,11 @@ time (an associated const) so `Option<T>` fields lend.
   element would still leave 2; a take of it from a dying list, 1. `placeOf` and the alias roots
   (Projection.hs, `stepHasNoBounds`) reject a selector with a bracket:
   its index is a bracket bound.
+- **A part that keeps one value is not ordered ahead of a part that keeps
+  another.** [reproduced 2026-12-22, C++] OWN-2. In `(wasRead (@read
+  (sizeText xs)), [xs])`, with `wasRead` a match whose arm returns the
+  `Err` message, the list copies `xs`; with the bare `Try` in place of
+  `wasRead` it moves (golden cpp-copy-count, runBeside). `orderedDeps`
+  (Grammars/Common.hs) runs last every part that keeps any local, in the
+  order given, so two such parts are not ordered by whether one reads the
+  local the other keeps.

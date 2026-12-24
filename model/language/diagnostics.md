@@ -29,7 +29,7 @@ the program with status 70, as `PANIC` states.
 
 ### DIAG-5 A failure's trace names the morloc calls it passed through
 Intent: ruled 2026-10-16
-Tests: spec-diag-5-1, spec-diag-5-2, spec-diag-5-3
+Tests: spec-diag-5-1, spec-diag-5-2, spec-diag-5-3, spec-diag-5-4
 Code: deviates #175
 
 The trace of a failure, printed by the program and carried in the message
@@ -46,6 +46,8 @@ or by the sourced function it calls, and placed at its call site, or at its
 definition when it is an exported head. An argument is dumped at most once
 per content; past the dump budget it is listed bare and the trace ends with
 the number not saved.
+
+A program built with `--debug` gives the results the plain build gives.
 
 ### DIAG-4 Whether a misplaced directive is an error
 Intent: open

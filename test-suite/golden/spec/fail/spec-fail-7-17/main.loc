@@ -1,0 +1,53 @@
+--' A caught failure of a call whose arguments a debug build cannot record
+--'
+--' A debug build packs the arguments of a failing call to record them. That is
+--' no conversion between languages, so a failure of it ends nothing. The
+--' source that fails leaves its argument in a state that cannot be packed.
+module main (inPy, inCpp, inR)
+
+import root-py
+import root-cpp
+import root-r
+
+source Py from "lib.py" ("mk" as mkPy, "bad" as badPy)
+source Cpp from "lib.hpp" ("mk" as mkCpp, "bad" as badCpp)
+source R from "lib.R" ("mk" as mkR, "bad" as badR)
+
+newtype P = Int
+type Py => P = "P"
+type Cpp => P = "P"
+type R => P = "environment"
+instance Packable Int P where
+  source Py from "lib.py" ("p_pack" as pack, "p_unpack" as unpack)
+  source Cpp from "lib.hpp" ("p_pack" as pack, "p_unpack" as unpack)
+  source R from "lib.R" ("p_pack" as pack, "p_unpack" as unpack)
+
+mkPy :: Int -> P
+badPy :: P -> Int
+mkCpp :: Int -> P
+badCpp :: P -> Int
+mkR :: Int -> P
+badR :: P -> Int
+
+rep :: Try Str Int -> Str
+rep r = match r
+  | (Ok _) = "ok"
+  | (Err _) = "caught"
+
+viaPy :: P -> Int
+viaPy p = badPy p
+
+viaCpp :: P -> Int
+viaCpp p = badCpp p
+
+viaR :: P -> Int
+viaR p = badR p
+
+inPy :: Int -> Str
+inPy n = rep (@try (viaPy (mkPy n)))
+
+inCpp :: Int -> Str
+inCpp n = rep (@try (viaCpp (mkCpp n)))
+
+inR :: Int -> Str
+inR n = rep (@try (viaR (mkR n)))

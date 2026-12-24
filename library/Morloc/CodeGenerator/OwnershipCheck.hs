@@ -429,6 +429,7 @@ walkN env s e = case e of
   VariantN _ _ _ xs -> parts xs
   IntrinsicN _ _ _ xs -> parts xs
   DoBlockN _ x -> region (walkN env s x)
+  DebugWrapN _ _ args x -> traced env args (walkN env s x)
   EvalN _ x -> walkN env s x
   CoerceN _ _ x -> walkN env s x
   MapOptionalN _ _ _ x -> walkN env s x
@@ -504,6 +505,10 @@ region r =
         , rViol = rViol r <> ["n" <> num v <> " is taken or moved in a body that may run more than once" | v <- Set.toList outside]
         }
 
+-- | A traced body, whose arguments a failure in it records.
+traced :: Env -> [(Arg a, b)] -> Eval -> Eval
+traced env args r = r `andThen` \s -> step (forget (rBound r) s) [\s' -> readVar env s' i | (Arg i _, _) <- args]
+
 walkS :: Env -> St -> SerialExpr -> Eval
 walkS env s e = case e of
   NativeLetBS i bd rhs body -> bindLet_ env s i bd rhs (\env' s' -> walkS env' s' body)
@@ -514,9 +519,7 @@ walkS env s e = case e of
   AppRecS _ _ xs -> step s (map (\x s' -> walkS env s' x) xs)
   AppForeignRecS _ _ _ xs -> step s (map (\x s' -> walkS env s' x) xs)
   CacheBodyS _ _ _ _ args x -> step s [\s' -> readVar env s' i | (Arg i _, _) <- args] `andThen` \s' -> walkS env s' x
-  DebugWrapS _ _ args x ->
-    let r = walkS env s x
-     in r `andThen` \s' -> step (forget (rBound r) s') [\s'' -> readVar env s'' i | (Arg i _, _) <- args]
+  DebugWrapS _ _ args x -> traced env args (walkS env s x)
   ManS sm -> serialFrame env s sm
   LoopS _ ids body -> loop env s ids body (\env' s' b -> walkS env' s' b)
   LetVarS {} -> done s

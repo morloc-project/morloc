@@ -21,6 +21,7 @@ module Morloc.CodeGenerator.Nexus
   , usedWorkingTrees
   ) where
 
+import Morloc.Intrinsics (intrinsicIsFallible)
 import qualified Morloc.Env as Env
 import Data.Foldable (toList)
 import Morloc.Data.Zip (indexed, indexedFrom, zipExact, zipSame)
@@ -683,14 +684,18 @@ annotateGasts (x0@(AnnoS (Idx i gtype) _ _), docs0) = do
     -- arm. This mirrors what the pool lowering does with mlc_try, and for
     -- the same reason: the runtime entry points still signal failure by
     -- raising, and rewriting all of them would be a much larger change.
-    withTryResult :: Type -> (Type -> MorlocMonad NexusExpr) -> MorlocMonad NexusExpr
-    withTryResult t build = case tryInner t of
-      Just inner -> TryX <$> type2schema t <*> build inner
-      Nothing -> build t
+    withTryResult :: Intrinsic -> Type -> (Type -> MorlocMonad NexusExpr) -> MorlocMonad NexusExpr
+    withTryResult intr t build
+      | not (intrinsicIsFallible intr) = build t
+      | otherwise = do
+          scope <- MM.getGeneralScope
+          case tryInner scope t of
+            Just inner -> TryX <$> type2schema t <*> build inner
+            Nothing -> MM.throwCompilerBug $ "@" <> pretty (intrinsicName intr) <+> "can fail but is used at" <+> pretty t
       where
-        tryInner (EffectT _ inner) = tryInner inner
-        tryInner (AppT (VarT v) [_, TyA a]) | v == MBT.tryVar = Just a
-        tryInner _ = Nothing
+        tryInner scope (EffectT _ inner) = tryInner scope inner
+        tryInner _ (AppT (VarT v) [_, TyA a]) | v == MBT.tryVar = Just a
+        tryInner scope x = TE.reduceType scope (type2typeu x) >>= tryInner scope . typeOf
 
     -- PAT-5: the nexus brackets only a value that is a list on the wire.
     -- Another receiver an instance accepts is reached only through that
@@ -959,7 +964,7 @@ annotateGasts (x0@(AnnoS (Idx i gtype) _ _), docs0) = do
       ShowX <$> type2schema t <*> toNexusExpr arg
     toNexusExpr (AnnoS (Idx ix t) _ (IntrinsicS IntrRead [arg])) =
       Serial.checkReadDataType ix IntrRead t >>
-      withTryResult t (\inner -> ReadX <$> type2schema inner <*> toNexusExpr arg)
+      withTryResult IntrRead t (\inner -> ReadX <$> type2schema inner <*> toNexusExpr arg)
     toNexusExpr (AnnoS (Idx ix t) _ (IntrinsicS intr [a@(AnnoS (Idx _ ta) _ _), b]))
       | intr `elem` [IntrEq, IntrLe] = do
           generalTypeToSerialAST ix ta >>= Serial.checkComparable ix intr (pretty ta)
@@ -968,7 +973,7 @@ annotateGasts (x0@(AnnoS (Idx i gtype) _ _), docs0) = do
           CompareX (intrinsicName intr) <$> type2schema t <*> pure pair
     toNexusExpr (AnnoS (Idx ix t) _ (IntrinsicS intr [arg@(AnnoS (Idx _ ta) _ _)]))
       | intr `elem` [IntrWiden, IntrNarrow] =
-          (if intr == IntrNarrow then withTryResult t else ($ t)) (\target -> do
+          withTryResult intr t (\target -> do
             srcAst <- generalTypeToSerialAST ix ta
             dstAst <- generalTypeToSerialAST ix target
             unless (Serial.isSerializable srcAst && Serial.isSerializable dstAst) $
@@ -979,7 +984,7 @@ annotateGasts (x0@(AnnoS (Idx i gtype) _ _), docs0) = do
       HashX <$> type2schema t <*> toNexusExpr arg
     toNexusExpr (AnnoS (Idx ix t) _ (IntrinsicS IntrSave [levelExpr, path, valExpr])) =
       writeCheck ix IntrSave valExpr >>
-      withTryResult t (\inner -> SaveX SaveVoidstar
+      withTryResult IntrSave t (\inner -> SaveX SaveVoidstar
         <$> type2schema inner
         <*> toNexusExpr levelExpr
         <*> toNexusExpr valExpr
@@ -990,21 +995,21 @@ annotateGasts (x0@(AnnoS (Idx i gtype) _ _), docs0) = do
     -- level field from save_expr) has a uniform shape.
     toNexusExpr (AnnoS (Idx ix t) _ (IntrinsicS IntrSaveJ [path, valExpr])) =
       writeCheck ix IntrSaveJ valExpr >>
-      withTryResult t (\inner -> SaveX SaveJson
+      withTryResult IntrSaveJ t (\inner -> SaveX SaveJson
         <$> type2schema inner
         <*> pure (LitX IntX "0")
         <*> toNexusExpr valExpr
         <*> toNexusExpr path)
     toNexusExpr (AnnoS (Idx ix t) _ (IntrinsicS IntrLoad [path])) =
       Serial.checkReadDataType ix IntrLoad t >>
-      withTryResult t (\inner -> LoadX <$> type2schema inner <*> toNexusExpr path)
+      withTryResult IntrLoad t (\inner -> LoadX <$> type2schema inner <*> toNexusExpr path)
     -- @open: an IFile or IStream node carries the handle's schema, whose key
     -- is what the file must store; an OStream node carries what it writes.
     toNexusExpr (AnnoS (Idx iOpen t) _ (IntrinsicS IntrOpen [path])) =
       -- The handle type is inside the Try now, so the kind dispatch reads
       -- the inner type while the node's own result stays the Try.
       Serial.checkReadDataType iOpen IntrOpen t >>
-      withTryResult t (\handleT -> do
+      withTryResult IntrOpen t (\handleT -> do
       let peelHead (AppT h _) = peelHead h
           peelHead ot = ot
           head_ = peelHead handleT
@@ -1027,40 +1032,40 @@ annotateGasts (x0@(AnnoS (Idx i gtype) _ _), docs0) = do
           MM.throwSourcedError iOpen $
             "@open: unsupported handle type" <+> pretty (show t))
     toNexusExpr (AnnoS (Idx _ t) _ (IntrinsicS IntrClose [handle])) =
-      withTryResult t $ \_ -> CloseX <$> toNexusExpr handle
+      withTryResult IntrClose t $ \_ -> CloseX <$> toNexusExpr handle
     toNexusExpr (AnnoS (Idx _ t) _ (IntrinsicS IntrFSchema [path])) =
-      withTryResult t $ \inner -> FSchemaX <$> type2schema inner <*> toNexusExpr path
+      withTryResult IntrFSchema t $ \inner -> FSchemaX <$> type2schema inner <*> toNexusExpr path
     toNexusExpr (AnnoS (Idx _ t) _ (IntrinsicS IntrFLength [handle])) =
-      withTryResult t $ \inner -> FLengthX <$> type2schema inner <*> toNexusExpr handle
+      withTryResult IntrFLength t $ \inner -> FLengthX <$> type2schema inner <*> toNexusExpr handle
     toNexusExpr (AnnoS (Idx ix t) _ (IntrinsicS IntrNext [handle])) =
       Serial.checkReadDataType ix IntrNext t >>
-      withTryResult t (\inner -> NextX <$> type2schema inner <*> toNexusExpr handle)
+      withTryResult IntrNext t (\inner -> NextX <$> type2schema inner <*> toNexusExpr handle)
     toNexusExpr (AnnoS (Idx _ t) _ (IntrinsicS IntrStreamLayout [handle])) =
-      withTryResult t $ \inner -> StreamLayoutX <$> type2schema inner <*> toNexusExpr handle
+      withTryResult IntrStreamLayout t $ \inner -> StreamLayoutX <$> type2schema inner <*> toNexusExpr handle
     toNexusExpr (AnnoS (Idx _ t) _ (IntrinsicS IntrStream [handle])) =
       StreamX <$> type2schema t <*> toNexusExpr handle
     toNexusExpr (AnnoS (Idx ix t) _ (IntrinsicS w [levelE, handleE, valE@(AnnoS (Idx _ valT) _ _)]))
       | isWrite w =
       writeCheck ix w valE >>
-      withTryResult t (\_ -> WriteX
+      withTryResult w t (\_ -> WriteX
         <$> type2schema valT
         <*> toNexusExpr levelE
         <*> toNexusExpr valE
         <*> toNexusExpr handleE)
     toNexusExpr (AnnoS (Idx ix t) _ (IntrinsicS IntrAppend [pathE])) =
-      withTryResult t $ \inner ->
+      withTryResult IntrAppend t $ \inner ->
         AppendX <$> (handleStorageOf ix inner >>= type2schema) <*> toNexusExpr pathE
     toNexusExpr (AnnoS (Idx _ t) _ (IntrinsicS IntrConcat [pathsE, destE])) =
-      withTryResult t $ \_ -> ConcatX <$> toNexusExpr pathsE <*> toNexusExpr destE
+      withTryResult IntrConcat t $ \_ -> ConcatX <$> toNexusExpr pathsE <*> toNexusExpr destE
     toNexusExpr (AnnoS (Idx _ t) _ (IntrinsicS IntrFlush [handle])) =
-      withTryResult t $ \_ -> FlushX <$> toNexusExpr handle
+      withTryResult IntrFlush t $ \_ -> FlushX <$> toNexusExpr handle
     toNexusExpr (AnnoS _ _ (IntrinsicS i [msg])) | isThrowIntrinsic i =
       ThrowX <$> toNexusExpr msg
     toNexusExpr (AnnoS (Idx _ t) _ (IntrinsicS IntrTry [body])) =
       TryX <$> type2schema t <*> toNexusExpr body
     toNexusExpr (AnnoS (Idx ix t) _ (IntrinsicS IntrStdin _)) =
       Serial.checkReadDataType ix IntrStdin t >>
-      withTryResult t (\inner ->
+      withTryResult IntrStdin t (\inner ->
         StdinX <$> (handleStorageOf ix inner >>= type2schema))
     toNexusExpr (AnnoS (Idx ix t) _ (IntrinsicS IntrStdout _)) =
       StdoutX <$> (handleStorageOf ix t >>= type2schema)

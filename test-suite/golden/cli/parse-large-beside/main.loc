@@ -1,0 +1,78 @@
+--' Large values and tables beside a parsed argument
+--'
+--' When one argument is read by its @parse handler, another given in a morloc
+--' format reaches the command whatever its size or form.
+module main (listPy, listR, listCpp, listRust, tablePy, tableR, maker)
+
+import root-py
+import root-r
+import root-cpp
+import root-rust
+import table-py
+import table-r
+
+source Py from "lib.py" ("rd" as rdPy, "both" as bothPy, "rdt" as rdtPy, "rows" as rowsPy, "mk")
+source R from "lib.R" ("rd" as rdR, "both" as bothR, "rdt" as rdtR, "rows" as rowsR)
+source Cpp from "lib.hpp" ("rd" as rdCpp, "both" as bothCpp)
+source Rust from "lib.rs" ("rd" as rdRust, "both" as bothRust)
+
+type T = Table 3 {x = Int}
+
+rdPy :: Str -> <IO> [Int]
+rdR :: Str -> <IO> [Int]
+rdCpp :: Str -> <IO> [Int]
+rdRust :: Str -> <IO> [Int]
+bothPy :: [Int] -> [Int] -> Int
+bothR :: [Int] -> [Int] -> Int
+bothCpp :: [Int] -> [Int] -> Int
+bothRust :: [Int] -> [Int] -> Int
+rdtPy :: Str -> <IO> T
+rdtR :: Str -> <IO> T
+rowsPy :: T -> T -> Int
+rowsR :: T -> T -> Int
+mk :: Int -> T
+
+listPy ::
+  --' @parse t=rdPy
+  [Int] ->
+  --' @parse t=rdPy
+  [Int] -> Int
+listPy a b = bothPy a b
+
+listR ::
+  --' @parse t=rdR
+  [Int] ->
+  --' @parse t=rdR
+  [Int] -> Int
+listR a b = bothR a b
+
+listCpp ::
+  --' @parse t=rdCpp
+  [Int] ->
+  --' @parse t=rdCpp
+  [Int] -> Int
+listCpp a b = bothCpp a b
+
+listRust ::
+  --' @parse t=rdRust
+  [Int] ->
+  --' @parse t=rdRust
+  [Int] -> Int
+listRust a b = bothRust a b
+
+tablePy ::
+  --' @parse t=rdtPy
+  T ->
+  --' @parse t=rdtPy
+  T -> Int
+tablePy a b = rowsPy a b
+
+tableR ::
+  --' @parse t=rdtR
+  T ->
+  --' @parse t=rdtR
+  T -> Int
+tableR a b = rowsR a b
+
+maker :: Int -> T
+maker n = mk n

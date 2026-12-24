@@ -314,6 +314,7 @@ typedef struct __attribute__((packed)) packet_command_call_s {
 #define PACKET_STATUS_FAIL 0x01
 #define PACKET_STATUS_PIPE_CLOSED 0x02
 #define PACKET_STATUS_PEER_DIED 0x03
+#define PACKET_STATUS_CONVERSION_FAILED 0x04
 
 // The reader closed the pipe: mlc_write / mlc_flush / mlc_close return it
 // with no errmsg.
@@ -1422,6 +1423,12 @@ int32_t file_is_stream_packet(const char* path);
 uint8_t* make_fail_packet(const char* failure_message);
 uint8_t* make_pipe_closed_packet(const char* failure_message);
 bool morloc_packet_is_pipe_closed(const uint8_t* packet);
+bool morloc_packet_is_conversion_failure(const uint8_t* packet);
+// Record that a value could not be converted between languages: the call this
+// thread is answering then fails, past every @try (FAIL-7).
+bool morloc_note_conversion_failure(const char* message);
+bool morloc_quiet_conversions(bool quiet);
+bool morloc_serves_request(void);
 char* get_morloc_data_packet_error_message(const uint8_t* data, ERRMSG);
 uint8_t* get_morloc_data_packet_value(const uint8_t* data, const Schema* schema, ERRMSG);
 

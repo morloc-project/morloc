@@ -715,6 +715,10 @@ pub(crate) unsafe fn pool_main(
     let tmpdir = *argv.add(2);
     let shm_basename = *argv.add(3);
     crate::ipc_ffi::mlc_set_self_socket(socket_path);
+    if let Err(e) = crate::ipc_ffi::count_conversion_failures() {
+        eprintln!("morloc pool: cannot map its shared word: {e}");
+        return 1;
+    }
 
     serve(&*config, socket_path, tmpdir, shm_basename)
 }

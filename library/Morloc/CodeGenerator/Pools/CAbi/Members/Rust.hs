@@ -82,6 +82,7 @@ import Morloc.CodeGenerator.Grammars.Translator.Imperative
   , defaultFoldRules
   , defaultSerialize
   , toIType
+  , WireUse (..)
   , nativeToWire
   , wireToNative
   )
@@ -936,8 +937,8 @@ prepareRustCacheArg wrapIdx (j, (a@(Arg i tm), sa)) = do
       -- owner releases it when the manifold's scope ends.
       let argVar = "__morloc_ca_" <> pretty wrapIdx <> "_" <> pretty j
           place = rustReadPlace own ((argNamer rustLocals) a)
-          decl = "let" <+> argVar <> "_own = ::rustmorloc::Packet::new(" <> RP.putValueFn <> "(&("
-                   <> maybe place ($ place) toWire <> "), " <> RP.schemaRef sid <> "));"
+          packed = RP.putValueFn <> "(&(" <> maybe place ($ place) toWire <> "), " <> RP.schemaRef sid <> ")"
+          decl = "let" <+> argVar <> "_own = ::rustmorloc::Packet::new(" <> packed <> ");"
                    <+> "let" <+> argVar <> ": *const u8 =" <+> argVar <> "_own.as_ptr();"
       return (argVar, sid, [decl])
     _ -> return ((argNamer rustLocals) a, sid, [])
@@ -1495,6 +1496,13 @@ pathHasClosure (OverList p) = pathHasClosure p
 pathHasClosure (OverOpt p) = pathHasClosure p
 pathHasClosure (OverTuple ps) = any (maybe False pathHasClosure) ps
 
+rustForkChecked :: MDoc -> MDoc
+rustForkChecked x = "({ let _mlc_fork = ::rustmorloc::ForkGuard::new(); " <> x <> " })"
+
+-- | A call of a packer on a value that crosses between languages (FAIL-7).
+rustCrossingCall :: MDoc -> MDoc -> MDoc
+rustCrossingCall f x = "::rustmorloc::cross(|__morloc_x|" <+> f <> "(__morloc_x), " <> x <> ")"
+
 -- | Rebuild a native value from its wire form: each origin becomes a proxy.
 renderReflect :: WirePath -> RustM (MDoc -> MDoc)
 renderReflect (AtClosure ast) = rustReflectClosureAssembler ast
@@ -1504,7 +1512,7 @@ renderReflect (AtPack p inner) = do
   f <- maybe (return id) renderReflect inner
   let packer = pretty (srcName (val (typePackerForward p)))
       ref v = if rustIsCopy (typePackerUnpacked p) then v else "&" <> parens v
-  return $ \v -> packer <> parens (ref (f v))
+  return $ \v -> rustCrossingCall packer (ref (f v))
 renderReflect (OverList p) = do
   f <- renderReflect p
   return $ \v -> v <> ".into_iter().map(|__morloc_e| " <> f "__morloc_e" <> ").collect::<Vec<_>>()"
@@ -1539,7 +1547,7 @@ renderReify (AtPack p inner) = do
   f <- maybe (return id) renderReify inner
   let unpacker = pretty (srcName (val (typePackerReverse p)))
       ref v = if rustIsCopy (typePackerPacked p) then v else "&" <> parens v
-  return $ \v -> f (unpacker <> parens (ref v))
+  return $ \v -> f (rustCrossingCall unpacker (ref v))
 renderReify (OverList p) = do
   f <- renderReify p
   return $ \v -> v <> ".iter().map(|__morloc_e| " <> f "__morloc_e" <> ").collect::<Vec<_>>()"
@@ -2633,7 +2641,7 @@ recordImpls handle gd name params = do
 conversionHelpers :: LowerConfig RustM -> MDoc -> SerialAST -> RustM (MDoc, MDoc, MDoc)
 conversionHelpers cfg base fa = do
   ty <- rustFieldType (serialAstToNativeType fa)
-  (toStmts, toE) <- nativeToWire cfg "(*mlc_x)" fa
+  (toStmts, toE) <- nativeToWire cfg WireReturned "(*mlc_x)" fa
   (fromE, fromStmts) <- wireToNative cfg "mlc_r" fa
   raw <- rustRawType fa
   let to = base <> "_to"
@@ -3620,7 +3628,9 @@ rustLowerConfig mask lists makers pool userArms cscope =
         FoldSourced -> "|a, b| " <> x <> "(::rustmorloc::give(&mut ::std::option::Option::Some(a)), ::rustmorloc::give(&mut ::std::option::Option::Some(b)))"
         FoldManifold m -> "|a, b| unsafe { " <> m <> "(::rustmorloc::give(&mut ::std::option::Option::Some(a)), ::rustmorloc::give(&mut ::std::option::Option::Some(b))) }"
         FoldValue -> "{ let c = " <> x <> "; move |a, b| ::rustmorloc::Invoke2::invoke(&c, &a, &b) }"
-    , lcForkChecked = \_ x -> "({ let _mlc_fork = ::rustmorloc::ForkGuard::new(); " <> x <> " })"
+    , lcForkChecked = \_ x -> rustForkChecked x
+    , lcPackerCall = \f x -> rustForkChecked (f <> parens x)
+    , lcCrossingCall = rustCrossingCall
     , lcSourcedResult = \src n t x -> case t of
         FunF ins@(_ : _) _
           | n < maybe 0 length (Map.lookup (srcName src) mask) || Set.member (srcName src) makers ->
@@ -3754,6 +3764,7 @@ rustLowerConfig mask lists makers pool userArms cscope =
     -- A non-Copy arg to a pack/unpack function is borrowed to match the packer's
     -- `&T` parameter (a Copy arg is passed by value).
     , lcBorrowPackArg = \t -> not (rustIsCopy t)
+    , lcLendPart = \t -> not (rustIsCopy t)
     -- the list may be borrowed, so its elements are read through a reference
     , lcWireListIter = \v i -> ("(" <> v <> ").iter()", "(*" <> i <> ")")
     , lcRecordAccessor = \_ _ record field -> return (record <> "." <> field)
@@ -3815,7 +3826,7 @@ rustLowerConfig mask lists makers pool userArms cscope =
                      <> resCPU <> ", " <> resGPU <> ", " <> argList <> ")"
          in return $ defaultValue {poolExpr = call}
     , lcCacheBody = rustCacheBody
-    , lcDebugWrap = \_ _ body -> return body
+    , lcDebugWrap = \_ _ _ body -> return body
     , lcMakeLet = rustMakeLet
     , lcReleaseStmt = \v -> "unsafe { ::rustmorloc::release_packet(" <> pretty v <> ", true) };"
     , lcReleaseBorrowedStmt = \v -> "unsafe { ::rustmorloc::release_packet(" <> pretty v <> ", false) };"

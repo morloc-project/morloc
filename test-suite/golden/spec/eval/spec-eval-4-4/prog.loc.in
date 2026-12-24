@@ -1,0 +1,14 @@
+--' A value read in one arm and named, unread, by a call in the other
+module main (arm, armTwice)
+
+import root-@MOD@
+
+source @LANG@ from "@FILE@" ("chk", "add")
+chk :: Int -> Int
+add :: Int -> Int -> Int
+
+arm :: Int -> Int
+arm n = let y = chk n in (? n > 3 = y : add n (match (@try n) | (Ok k) = k | (Err _) = (match y | _ = 2)))
+
+armTwice :: Int -> Int
+armTwice n = let y = chk n in (? n > 3 = add y y : add n (match (@try (chk (n - 1))) | (Ok k) = k | (Err _) = (match y | _ = 2)))

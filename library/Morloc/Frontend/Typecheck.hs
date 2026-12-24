@@ -31,6 +31,7 @@ import qualified Morloc.Frontend.Instances as FI
 import Morloc.Frontend.Namespace
 import qualified Morloc.Frontend.Convert as Conv
 import Morloc.Frontend.Rename (displayName)
+import Morloc.Intrinsics (intrinsicResult, intrinsicResultAt)
 import Morloc.Frontend.PatternCheck (missingKeyError, receiverShape, rowFields, tupleWidthError)
 import qualified Morloc.Monad as MM
 import qualified Morloc.TypeEval as TE
@@ -1789,17 +1790,13 @@ synthE i g0 (VarS v (PolymorphicExpr cls clsName t0 rs0)) = do
     checkImplementations g10 t (e@(AnnoS implGi _ _) : es) = do
       -- An annotation copied from the use site (`mempty :: Str`) must not
       -- constrain each implementation (the List instance's `[]`).
-      implAnn <- MM.gets (Map.lookup implGi . stateAnnotations)
-      MM.modify' (\s -> s { stateAnnotations = Map.delete implGi (stateAnnotations s) })
-      (g11checked, _, e'checked) <- checkG g10 e t
-      -- only the uses this body added are in its tree
-      let outer = gammaPendingCtors g10
-          added = take (length (gammaPendingCtors g11checked) - length outer) (gammaPendingCtors g11checked)
-      (g11own, e') <- resolveCtors False implGi g11checked {gammaPendingCtors = added} e'checked
-      let g11raw = g11own {gammaPendingCtors = gammaPendingCtors g11own <> outer}
-      case implAnn of
-        Just ann' -> MM.modify' (\s -> s { stateAnnotations = Map.insert implGi ann' (stateAnnotations s) })
-        Nothing -> return ()
+      (g11raw, e') <- withoutAnnotation implGi $ do
+        (g11checked, _, e'checked) <- checkG g10 e t
+        -- only the uses this body added are in its tree
+        let outer = gammaPendingCtors g10
+            added = take (length (gammaPendingCtors g11checked) - length outer) (gammaPendingCtors g11checked)
+        (g11own, eOwn) <- resolveCtors False implGi g11checked {gammaPendingCtors = added} e'checked
+        return (g11own {gammaPendingCtors = gammaPendingCtors g11own <> outer}, eOwn)
       -- What the body's own uses fix is solved while its gamma holds them
       -- (CLS-20). The body is resolved again, and its errors reported, at
       -- each use that selects the instance.
@@ -1947,12 +1944,10 @@ synthE _ g (IntrinsicS IntrMap (funcE : listE : mapUse)) = do
 -- IntrWiden / IntrNarrow: the target is fixed by the context, and the pair
 -- is checked once both are known (INTR-10, INTR-11).
 synthE i g (IntrinsicS intr [xE])
-  | Just dir <- Conv.convDirOf intr = do
+  | Just _ <- Conv.convDirOf intr = do
       (g1, ta, xE') <- synthG g xE
       let (g2, tb) = newvar "convert_" g1
-          resultT = case dir of
-            Conv.Widen -> tb
-            Conv.Narrow -> BT.tryU BT.strU tb
+          resultT = intrinsicResultAt intr tb
       return (g2 {gammaPendingCtors = PendingConvert i intr ta tb : gammaPendingCtors g2}, resultT, IntrinsicS intr [xE'])
 -- IntrEq / IntrLe: two values of one type, compared on the wire (INTR-7).
 synthE _ g (IntrinsicS intr [aE, bE])
@@ -2056,7 +2051,7 @@ synthE _ g (IntrinsicS w [levelE, handleE, listE]) | isWrite w = do
   (g3, _, levelE')  <- checkG g2 levelE  BT.intU
   (g4, _, listE')   <- checkG g3 listE   listExpectedT
   return ( g4
-         , EffectU ioEffectSet (BT.tryU BT.strU BT.unitU)
+         , intrinsicResultAt w (apply g4 a)
          , IntrinsicS w [levelE', handleE', listE']
          )
 synthE i _ (IntrinsicS w args) | isWrite w =
@@ -2071,7 +2066,7 @@ synthE _ g (IntrinsicS IntrFold [initE, stepE, combineE, fnE]) = do
   (g4, _, stepE') <- checkG g3 stepE (FunU [apply g3 b, BT.listU (apply g3 a)] (apply g3 b))
   (g5, _, combineE') <- checkG g4 combineE (FunU [apply g4 b, apply g4 b] (apply g4 b))
   (g6, _, fnE') <- checkG g5 fnE (FunU [AppU (VarU BT.cellVar) [apply g5 b]] (EffectU ioEffectSet BT.unitU))
-  return (g6, EffectU ioEffectSet (apply g6 b), IntrinsicS IntrFold [initE', stepE', combineE', fnE'])
+  return (g6, intrinsicResultAt IntrFold (apply g6 b), IntrinsicS IntrFold [initE', stepE', combineE', fnE'])
 synthE i _ (IntrinsicS IntrFold args) =
   MM.throwCompilerBugAt i $ "IntrFold expects 4 args (init, step, combine, function), got " <> pretty (length args)
 -- @foldput :: (b -> [a] -> b) -> Cell b -> [a] -> <IO> ()
@@ -2080,7 +2075,7 @@ synthE _ g (IntrinsicS IntrFoldPut [stepE, handleE, listE]) = do
   let (g2, a) = newvar "foldput_a_" g1
   (g3, _, listE') <- checkG g2 listE (BT.listU a)
   (g4, _, stepE') <- checkG g3 stepE (FunU [apply g3 b, BT.listU (apply g3 a)] (apply g3 b))
-  return (g4, EffectU ioEffectSet BT.unitU, IntrinsicS IntrFoldPut [stepE', handleE', listE'])
+  return (g4, intrinsicResultAt IntrFoldPut BT.unitU, IntrinsicS IntrFoldPut [stepE', handleE', listE'])
 synthE i _ (IntrinsicS IntrFoldPut args) =
   MM.throwCompilerBugAt i $ "IntrFoldPut expects 3 args (step, handle, list), got " <> pretty (length args)
 -- @replay :: IStream a -> ([a] -> <IO> ()) -> <IO> (); each frame is a list.
@@ -2089,7 +2084,7 @@ synthE _ g (IntrinsicS IntrReplay [handleE, fnE]) = do
   (g2, _, handleE') <- checkG g1 handleE (AppU (VarU BT.istreamVar) [a])
   (g3, _, fnE') <- checkG g2 fnE (FunU [BT.listU (apply g2 a)] (EffectU ioEffectSet BT.unitU))
   return ( g3
-         , EffectU ioEffectSet BT.unitU
+         , intrinsicResultAt IntrReplay BT.unitU
          , IntrinsicS IntrReplay [handleE', fnE']
          )
 synthE i _ (IntrinsicS IntrReplay args) =
@@ -2098,7 +2093,7 @@ synthE i _ (IntrinsicS IntrReplay args) =
 -- stream is used.
 synthE _ g (IntrinsicS IntrChannel []) =
   let (g1, a) = newvar "channel_a_" g
-   in return (g1, EffectU ioEffectSet (AppU (VarU BT.istreamVar) [a]), IntrinsicS IntrChannel [])
+   in return (g1, intrinsicResultAt IntrChannel a, IntrinsicS IntrChannel [])
 synthE i _ (IntrinsicS IntrChannel args) =
   MM.throwCompilerBugAt i $ "IntrChannel expects no args, got " <> pretty (length args)
 -- @spawn :: IStream a -> (OStream a -> <IO> ()) -> <IO> ()
@@ -2106,7 +2101,7 @@ synthE _ g (IntrinsicS IntrSpawn [handleE, fnE]) = do
   let (g1, a) = newvar "spawn_a_" g
   (g2, _, handleE') <- checkG g1 handleE (AppU (VarU BT.istreamVar) [a])
   (g3, _, fnE') <- checkG g2 fnE (FunU [AppU (VarU BT.ostreamVar) [apply g2 a]] (EffectU ioEffectSet BT.unitU))
-  return (g3, EffectU ioEffectSet BT.unitU, IntrinsicS IntrSpawn [handleE', fnE'])
+  return (g3, intrinsicResultAt IntrSpawn BT.unitU, IntrinsicS IntrSpawn [handleE', fnE'])
 synthE i _ (IntrinsicS IntrSpawn args) =
   MM.throwCompilerBugAt i $ "IntrSpawn expects 2 args (stream, producer), got " <> pretty (length args)
 -- @gather :: (Cell [a] -> <IO> ()) -> <IO> [a]
@@ -2114,7 +2109,7 @@ synthE _ g (IntrinsicS IntrGather [fnE]) = do
   let (g1, a) = newvar "gather_a_" g
       listT = BT.listU a
   (g2, _, fnE') <- checkG g1 fnE (FunU [AppU (VarU BT.cellVar) [listT]] (EffectU ioEffectSet BT.unitU))
-  return (g2, EffectU ioEffectSet (apply g2 listT), IntrinsicS IntrGather [fnE'])
+  return (g2, intrinsicResultAt IntrGather (apply g2 a), IntrinsicS IntrGather [fnE'])
 synthE i _ (IntrinsicS IntrGather args) =
   MM.throwCompilerBugAt i $ "IntrGather expects 1 arg (function), got " <> pretty (length args)
 -- @gatherput :: Cell [a] -> [a] -> <IO> ()
@@ -2122,14 +2117,14 @@ synthE _ g (IntrinsicS IntrGatherPut [handleE, listE]) = do
   let (g1, a) = newvar "gatherput_a_" g
   (g2, _, handleE') <- checkG g1 handleE (AppU (VarU BT.cellVar) [BT.listU a])
   (g3, _, listE') <- checkG g2 listE (BT.listU (apply g2 a))
-  return (g3, EffectU ioEffectSet BT.unitU, IntrinsicS IntrGatherPut [handleE', listE'])
+  return (g3, intrinsicResultAt IntrGatherPut BT.unitU, IntrinsicS IntrGatherPut [handleE', listE'])
 synthE i _ (IntrinsicS IntrGatherPut args) =
   MM.throwCompilerBugAt i $ "IntrGatherPut expects 2 args (handle, list), got " <> pretty (length args)
 -- @settle :: IStream a -> <IO> ().
 synthE _ g (IntrinsicS IntrSettle [handleE]) = do
   let (g1, a) = newvar "settle_a_" g
   (g2, _, handleE') <- checkG g1 handleE (AppU (VarU BT.istreamVar) [a])
-  return (g2, EffectU ioEffectSet BT.unitU, IntrinsicS IntrSettle [handleE'])
+  return (g2, intrinsicResultAt IntrSettle BT.unitU, IntrinsicS IntrSettle [handleE'])
 synthE i _ (IntrinsicS IntrSettle args) =
   MM.throwCompilerBugAt i $ "IntrSettle expects 1 arg (stream), got " <> pretty (length args)
 -- @try: failures have no common type, so the caught error is always a
@@ -2149,7 +2144,7 @@ synthE _ g (IntrinsicS IntrStream [handleE]) = do
   let (g1, a) = newvar "stream_a_" g
   (g2, _, handleE') <- checkG g1 handleE (AppU (VarU BT.ifileVar) [BT.listU a])
   return ( g2
-         , EffectU ioEffectSet (AppU (VarU BT.istreamVar) [apply g2 a])
+         , intrinsicResultAt IntrStream (apply g2 a)
          , IntrinsicS IntrStream [handleE']
          )
 synthE i _ (IntrinsicS IntrStream args) =
@@ -2160,7 +2155,7 @@ synthE _ g (IntrinsicS IntrNext [handleE]) = do
   let (g1, a) = newvar "next_a_" g
   (g2, _, handleE') <- checkG g1 handleE (AppU (VarU BT.istreamVar) [a])
   return ( g2
-         , EffectU ioEffectSet (BT.tryU BT.strU (BT.listU (apply g2 a)))
+         , intrinsicResultAt IntrNext (apply g2 a)
          , IntrinsicS IntrNext [handleE']
          )
 synthE i _ (IntrinsicS IntrNext args) =
@@ -2171,7 +2166,7 @@ synthE _ g (IntrinsicS IntrCloseCollect [handleE]) = do
   let (g1, a) = newvar "collect_a_" g
   (g2, _, handleE') <- checkG g1 handleE (AppU (VarU BT.ostreamVar) [a])
   return ( g2
-         , EffectU ioEffectSet (AppU (VarU BT.collectVar) [apply g2 a])
+         , intrinsicResultAt IntrCloseCollect (apply g2 a)
          , IntrinsicS IntrCloseCollect [handleE']
          )
 synthE i _ (IntrinsicS IntrDatafile [pathE])
@@ -2181,7 +2176,7 @@ synthE i _ (IntrinsicS IntrDatafile [pathE])
 synthE i g (IntrinsicS intr args) = do
   (g', argTypes, args') <- synthArgs g args
   g'' <- checkIntrinsicArgs i g' intr argTypes
-  case intrinsicTypeG g'' intr argTypes of
+  case intrinsicTypeG g'' intr of
     Just (g''', expectedType) -> return (g''', expectedType, IntrinsicS intr args')
     Nothing -> MM.throwCompilerBugAt i $ pretty (show intr) <+> "reached the generic intrinsic rule"
 
@@ -2216,47 +2211,14 @@ peelForallU :: TypeU -> TypeU
 peelForallU (ForallU _ t) = peelForallU t
 peelForallU t = t
 
--- | Return type of a fully applied intrinsic, threading Gamma for fresh
--- existentials.
-intrinsicTypeG :: Gamma -> Intrinsic -> [TypeU] -> Maybe (Gamma, TypeU)
--- @load :: Str -> <IO> (Try Str a)
-intrinsicTypeG g IntrLoad _ =
-  let (g', loadType) = newvar "load_" g
-  in Just (g', EffectU ioEffectSet (BT.tryU BT.strU loadType))
--- @read :: Str -> Try Str a. A JSON parse touches nothing, so with
--- failure carried in the result it is pure and composes in `map`.
-intrinsicTypeG g IntrRead _ =
-  let (g', readType) = newvar "read_" g
-  in Just (g', BT.tryU BT.strU readType)
--- @open: the return type comes from an ascription
--- (`@open path :: IFile Sequence`).
-intrinsicTypeG g IntrOpen _ =
-  let (g', openType) = newvar "open_" g
-  in Just (g', EffectU ioEffectSet (BT.tryU BT.strU openType))
--- @unpack: the decoded type is resolved by the synthesized ascription.
-intrinsicTypeG g IntrUnpack _ =
-  let (g', unpackType) = newvar "unpack_" g
-  in Just (g', EffectU ioEffectSet unpackType)
-intrinsicTypeG g IntrClose _ = Just (g, EffectU ioEffectSet BT.unitU)
--- @append: the return type comes from an ascription, as for @open.
-intrinsicTypeG g IntrAppend _ =
-  let (g', appendType) = newvar "append_" g
-  in Just (g', EffectU ioEffectSet (BT.tryU BT.strU appendType))
--- @stdin can fail (a second open); @stdout and @stderr cannot.
-intrinsicTypeG g IntrStdin _ =
-  let (g', a) = newvar "stdin_a" g in
-  Just (g', EffectU ioEffectSet (BT.tryU BT.strU (AppU (VarU BT.istreamVar) [a])))
-intrinsicTypeG g IntrStdout _ =
-  let (g', a) = newvar "stdout_a" g in
-  Just (g', EffectU ioEffectSet (AppU (VarU BT.ostreamVar) [a]))
-intrinsicTypeG g IntrStderr _ =
-  let (g', a) = newvar "stderr_a" g in
-  Just (g', EffectU ioEffectSet (AppU (VarU BT.ostreamVar) [a]))
--- @throw :: Str -> a. A bottom, not a tracked effect.
-intrinsicTypeG g i _ | isThrowIntrinsic i =
-  let (g', a) = newvar "throw_" g
-  in Just (g', a)
-intrinsicTypeG g intr _ = (,) g <$> intrinsicType intr
+-- | The declared result of a fully applied intrinsic, with fresh existentials
+-- for its quantified variables.
+intrinsicTypeG :: Gamma -> Intrinsic -> Maybe (Gamma, TypeU)
+intrinsicTypeG g0 intr = open g0 <$> intrinsicResult intr
+  where
+    open g (ForallU v@(TV n) t) =
+      let (g', a) = newvar n g in open g' (substituteTVar v a t)
+    open g t = (g, t)
 
 -- | Check a @Cell b@ handle and return @b@. Called before a fold put's
 -- other arguments are checked, as for IntrWrite.
@@ -2268,76 +2230,6 @@ checkCellHandle g handleE = do
   let (g1, b) = newvar "cell_acc_" g
   (g2, _, handleE') <- checkG g1 handleE (AppU (VarU BT.cellVar) [b])
   return (g2, apply g2 b, handleE')
-
--- | The type of a fully applied intrinsic that needs no fresh variables;
--- Nothing for one typed by its own rule.
-intrinsicType :: Intrinsic -> Maybe TypeU
-intrinsicType IntrSave = Just (EffectU ioEffectSet (BT.tryU BT.strU BT.unitU))
-intrinsicType IntrSaveJ = Just (EffectU ioEffectSet (BT.tryU BT.strU BT.unitU))
-intrinsicType IntrLoad = Nothing
-intrinsicType IntrHash = Just (BT.strU)
-intrinsicType IntrWireByte = Just BT.u8U
-intrinsicType IntrEq = Nothing
-intrinsicType IntrLe = Nothing
-intrinsicType IntrVersion = Just (BT.strU)
-intrinsicType IntrCompiled = Just (BT.strU)
-intrinsicType IntrLang = Just (BT.strU)
-intrinsicType IntrSchema = Just (BT.strU)
-intrinsicType IntrTypeof = Just (BT.strU)
-intrinsicType IntrShow = Just (BT.strU)
-intrinsicType IntrRead = Nothing
-intrinsicType IntrWiden = Nothing
-intrinsicType IntrNarrow = Nothing
-intrinsicType IntrDatafile = Just (BT.strU)
-intrinsicType IntrUnpack = Nothing
-intrinsicType IntrOpen = Nothing
-intrinsicType IntrClose = Nothing
-intrinsicType IntrFSchema = Just (EffectU ioEffectSet (BT.tryU BT.strU BT.strU))
-intrinsicType IntrFLength = Just (EffectU ioEffectSet (BT.tryU BT.strU BT.intU))
-intrinsicType IntrStreamLayout = Just (EffectU ioEffectSet (BT.tryU BT.strU (BT.listU (BT.tupleU [BT.u64U, BT.u64U, BT.u64U]))))
-intrinsicType IntrTell = Just (EffectU ioEffectSet BT.u64U)
-intrinsicType IntrTmpfile = Just (EffectU ioEffectSet (BT.tryU BT.strU BT.strU))
-intrinsicType IntrNext = Nothing
-intrinsicType IntrStream = Nothing
-intrinsicType IntrWrite = Just (EffectU ioEffectSet (BT.tryU BT.strU BT.unitU))
-intrinsicType IntrSinkWrite = Just (EffectU ioEffectSet (BT.tryU BT.strU BT.unitU))
--- One clause each, not a guard over a list: this match is exhaustive on
--- purpose, so that a new Intrinsic constructor fails the build here rather
--- than falling through to a runtime error.
-intrinsicType IntrReplay = Nothing
-intrinsicType IntrChannel = Nothing
-intrinsicType IntrSpawn = Nothing
-intrinsicType IntrSettle = Nothing
-intrinsicType IntrGather = Nothing
-intrinsicType IntrGatherPut = Nothing
-intrinsicType IntrGatherNative = Nothing
-intrinsicType IntrGatherPutNative = Nothing
-intrinsicType IntrFold = Nothing
-intrinsicType IntrFoldFile = Nothing
-intrinsicType IntrFoldPut = Nothing
-intrinsicType IntrAppend = Nothing
-intrinsicType IntrConcat = Just (EffectU ioEffectSet (BT.tryU BT.strU BT.unitU))
-intrinsicType IntrFlush = Just (EffectU ioEffectSet (BT.tryU BT.strU BT.unitU))
-intrinsicType IntrMap = Nothing
-intrinsicType IntrMapOptional = Nothing
-intrinsicType IntrTagTest = Nothing
-intrinsicType IntrNewtypeUnwrap = Nothing
-intrinsicType IntrNewtypeWrap = Nothing
-intrinsicType IntrCtorField = Nothing
-intrinsicType IntrListLenTest = Nothing
-intrinsicType IntrListElem = Nothing
-intrinsicType IntrStdin = Nothing
-intrinsicType IntrStdout = Nothing
-intrinsicType IntrStdoutBracket = Nothing
-intrinsicType IntrCloseCollect = Nothing
-intrinsicType IntrStderr = Nothing
-intrinsicType IntrThrow = Nothing
-intrinsicType IntrNoMatch = Nothing
-intrinsicType IntrTry = Nothing
-intrinsicType IntrCollect = Nothing
-intrinsicType IntrIFileWalk = Nothing
-intrinsicType IntrConform = Nothing
-intrinsicType IntrShape = Nothing
 
 -- | Synthesize types for a list of arguments
 synthArgs ::
@@ -2376,7 +2268,6 @@ checkIntrinsicArgs i g intr argTypes = do
         (IntrSaveJ, [pathT, _]) -> subtype' i pathT BT.strU g
         (IntrLoad, [pathT]) -> subtype' i pathT BT.strU g
         (IntrHash, [_]) -> return g
-        (IntrWireByte, [_]) -> return g
         (IntrSchema, [_]) -> return g
         (IntrTypeof, [_]) -> return g
         (IntrShow, [_]) -> return g
@@ -2392,9 +2283,6 @@ checkIntrinsicArgs i g intr argTypes = do
           let (g'a, a) = newvar "streamlayout_a_" g
               expectedT = AppU (VarU BT.ifileVar) [BT.listU a]
            in subtype' i argT expectedT g'a
-        (IntrNext, _) -> MM.throwCompilerBugAt i "IntrNext is typed in synthE"
-        (IntrReplay, _) -> MM.throwCompilerBugAt i "IntrReplay is typed in synthE"
-        (IntrStream, _) -> MM.throwCompilerBugAt i "IntrStream is typed in synthE"
         (IntrAppend, [pathT]) -> subtype' i pathT BT.strU g
         (IntrConcat, [pathsT, destT]) -> do
           g1 <- subtype' i pathsT (AppU (VarU BT.list) [BT.strU]) g
@@ -3135,7 +3023,9 @@ checkE i g0 e0 t
         FunU ts _
           | length ts > length as -> do
               (g2, e2) <- etaExpandToArity i (length as) g0 e0
-              checkE' i g2 e2 t
+              -- the annotation was met by @t@: inside the lambda the reference
+              -- is applied, at its own type
+              withoutAnnotation i (checkE' i g2 e2 t)
         _ -> reconcileSynth i g1 a1 e1 t
   where
     isBareFunctionRef VarS{} = True
@@ -3143,6 +3033,15 @@ checkE i g0 e0 t
     isBareFunctionRef CallS{} = True
     isBareFunctionRef _ = False
 checkE i g1 e1 b = checkEFallback i g1 e1 b
+
+-- | Check with the annotation of an index set aside.
+withoutAnnotation :: Int -> MorlocMonad a -> MorlocMonad a
+withoutAnnotation i act = do
+  ann <- MM.gets (Map.lookup i . stateAnnotations)
+  MM.modify' (\s -> s { stateAnnotations = Map.delete i (stateAnnotations s) })
+  x <- act
+  mapM_ (\t -> MM.modify' (\s -> s { stateAnnotations = Map.insert i t (stateAnnotations s) })) ann
+  return x
 
 -- | Wrap a function-valued expression in a lambda of the given arity, so a
 -- term that takes more arguments than its context supplies becomes an

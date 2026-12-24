@@ -4,6 +4,8 @@
 #include <atomic>
 #include <cstdlib>
 #include <new>
+#include <string>
+#include <tuple>
 #include <vector>
 
 // A batch is 100000 ints (400 KB); anything this large is a batch or a copy
@@ -42,6 +44,15 @@ inline void recordBatch(const std::vector<int>& extra, const std::vector<int>& x
 
 inline void recordBatches(const std::vector<int>& extra, const std::vector<std::vector<int>>& xss) {
     for (const auto& xs : xss) g_sum += (long)escape(extra).size() * (long)escape(xs).size();
+}
+
+inline std::string sizeText(const std::vector<int>& xs) {
+    return std::to_string(escape(xs).size());
+}
+
+template <class R>
+inline void recordRead(const std::tuple<R, std::vector<std::vector<int>>>& t) {
+    g_sum += (long)escape(std::get<1>(t)[0]).size();
 }
 
 inline int bigAllocs(int) {

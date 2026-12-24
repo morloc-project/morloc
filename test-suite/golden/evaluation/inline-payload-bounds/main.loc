@@ -4,8 +4,9 @@
 -- read past the payload's end. Each language builds a small inline packet
 -- for [1, 2, 3], optionally overwrites the array's length (first argument)
 -- or data offset (second argument; -1 leaves a field alone), and reads it
--- back through its own binding's inline path. The reply is "ok <length>"
--- or "refused".
+-- back through its own binding's inline path. A read that is refused
+-- is a failed conversion, which ends the run even where the probe takes the
+-- error. The C++ probe calls the reader of the runtime, and takes its error.
 
 module main (probePy, probeR, probeCpp, probeRust)
 

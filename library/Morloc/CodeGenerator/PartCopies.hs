@@ -198,6 +198,7 @@ sitesOf pc aliases top = concatMap unit (universe top)
             arms = Map.unionWith max ma mb
             (sc, here) = walkN h sp owned (arms : later) c
          in (sc <> sa <> sb, Map.unionWith (+) here arms)
+      DebugWrapN _ _ args x -> traced args owned (\owned' -> walkN h sp owned' later x)
       _ -> let here = readCounts (RN e) in ([Site here later sp owned (heldReads caps e)], here)
     walkS h sp owned later e = case e of
       NativeLetBS i _ rhs body ->
@@ -211,16 +212,16 @@ sitesOf pc aliases top = concatMap unit (universe top)
          in (Site here (after : later) sp owned (spineReads caps (RS rhs)) : sb, Map.unionWith (+) here after)
       ReturnS x -> walkS h sp owned later x
       SerializeS _ x -> walkN h sp owned later x
-      DebugWrapS _ _ args x ->
-        let argIds = [i | (Arg i _, _) <- args]
-            argReads = Map.fromList [(i, 1) | i <- argIds]
-            owned' = Set.filter (\v -> not (any (`elem` argIds) (names v))) owned
-            (sx, bodyReads) = walkS h sp owned' later x
-         in (sx, Map.unionWith (+) bodyReads argReads)
+      DebugWrapS _ _ args x -> traced args owned (\owned' -> walkS h sp owned' later x)
       CacheBodyS _ _ _ _ args x ->
         let (sx, bodyReads) = walkS h sp owned later x
          in (sx, Map.unionWith (+) bodyReads (Map.fromList [(i, 1) | (Arg i _, _) <- args]))
       _ -> let here = readCounts (RS e) in ([Site here later sp owned []], here)
+    -- a failure in the body records the arguments, so none is taken in it
+    traced args owned walk =
+      let argIds = [i | (Arg i _, _) <- args]
+          (sx, bodyReads) = walk (Set.filter (\v -> not (any (`elem` argIds) (names v))) owned)
+       in (sx, Map.unionWith (+) bodyReads (Map.fromList [(i, 1) | i <- argIds]))
     walkL base h owned b = case b of
       LoopBase x -> ([], readCounts (base x))
       LoopContinue xs -> ([], Map.unionsWith (+) [readCounts (RN x) | (_, x) <- xs])
@@ -306,6 +307,7 @@ spineReads caps n = case n of
       SerialLetN _ rhs b -> spineS rhs <> spineN b
       IfNC _ _ c _ _ -> spineN c
       ReturnN x -> spineN x
+      DebugWrapN _ _ _ x -> spineN x
       _ -> heldReads caps e
     spineS e = case e of
       NativeLetBS _ _ rhs b -> spineN rhs <> spineS b

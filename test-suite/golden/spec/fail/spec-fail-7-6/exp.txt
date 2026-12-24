@@ -1,0 +1,6 @@
+[4,8]
+["ok","caught"]
+["ok","ok"]
+4
+readAfter 0 fails
+note: caught

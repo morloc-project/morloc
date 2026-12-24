@@ -234,6 +234,7 @@ renderFold style names =
       NullN_ _ -> return $ value (pick "NullN" [] "Null")
       DoBlockN_ _ x -> return $ scopedIn "DoBlockN" (\y -> "thunk" <+> y) x
       EvalN_ _ x -> return $ wrap "EvalN" (\y -> "eval" <> parens y) x
+      DebugWrapN_ _ mid _ body -> return $ scopedIn "DebugWrapN" (\x -> "debug" <+> manNamer mid <+> x) body
       CoerceN_ _ _ x -> return $ wrap "CoerceN" (\y -> "coerce" <> parens y) x
       IfN_ _ _ c t f ->
         let branches = [scoped t, scoped f]

@@ -1,0 +1,84 @@
+--' In Rust, a @try catches no failure to send its function an argument
+module main (guarded, looped, sharedArg, tryOutside, stepped, swapped, clones, around)
+import root-py
+import root-rust
+source Py from "lib.py" ("big", "reals")
+source Rust from "lib.rs" ("ident", "total", "raised")
+big :: Int -> I64
+reals :: Int -> [Real]
+ident :: I64 -> I64
+total :: [Real] -> Real
+raised :: [Real] -> [Real]
+
+rep :: Try Str a -> Str
+rep r = match r
+  | (Ok _) = "ok"
+  | (Err _) = "caught"
+
+guard :: I64 -> Str
+guard m = ? ident 1 > 0 = rep (@try (ident m)) : "none"
+
+--' Not a tail loop: the call is an operand
+deep :: I64 -> I64 -> Str
+deep k m = ? ident k < 1 = rep (@try (ident m)) : deep (k - 1) m <> "."
+
+--' The value is made outside the @try, which is in the function called
+guarded :: Int -> Str
+guarded n = guard (big n)
+
+--' A recursion that is not a loop
+looped :: Int -> Str
+looped n = deep 2 (big n)
+
+--' One value given to two calls
+sharedArg :: Int -> (Str, Str)
+sharedArg n = let m = big n in (guard m, deep 1 m)
+
+--' Read in a @try and outside it
+readBoth :: I64 -> [Real] -> Str
+readBoth k v = ? ident k < 1 = rep (@try (total v)) <> show (total v) : readBoth (k - 1) v
+
+--' The caller's @try holds the call and the expression that makes the value
+tryOutside :: Int -> Str
+tryOutside n = rep (@try (readBoth 1 (reals n)))
+
+steps :: I64 -> [Real] -> Str
+steps k v = ? ident k < 1 = rep (@try (total v)) : ? ident k < 2 = steps (k - 1) (raised v) : steps (k - 1) v
+
+--' A loop that replaces the value it was given
+stepped :: Int -> (Str, Str)
+stepped n = (steps 0 (reals n), rep (@try (steps 3 (reals n))))
+
+swaps :: I64 -> [Real] -> [Real] -> Str
+swaps k v w = ? ident k < 1 = rep (@try (total v)) <> rep (@try (total w)) : swaps (k - 1) w v
+
+--' A loop that exchanges two values, of which one failed
+swapped :: Int -> Str
+swapped n = swaps 3 (reals n) (reals 2)
+
+newtype Tally = I64
+type Py => Tally = "int"
+type Rust => Tally = "Tally"
+
+instance Packable I64 Tally where
+  source Py from "lib.py" ("same" as pack, "same" as unpack)
+  source Rust from "lib.rs" ("pack_tally" as pack, "unpack_tally" as unpack)
+
+source Py from "lib.py" ("big" as tally)
+source Rust from "lib.rs" ("clones_seen" as clonesSeen, "bump")
+tally :: Int -> Tally
+clonesSeen :: Tally -> I64
+bump :: Tally -> Tally
+
+cloneSteps :: I64 -> Tally -> I64
+cloneSteps k v = ? ident k < 1 = (match (@try (clonesSeen v)) | (Ok c) = c | (Err _) = 100)
+  : ? ident k < 2 = cloneSteps (k - 1) (bump v)
+  : cloneSteps (k - 1) v
+
+--' Copies of a value a loop holds and replaces, made before it is read
+clones :: Int -> (I64, Str)
+clones n = (cloneSteps 0 (tally n), rep (@try (cloneSteps 3 (tally n))))
+
+--' A @try around each expression that makes a value
+around :: Int -> [Str]
+around n = [rep (@try (guard (big n))), rep (@try (steps 0 (reals n))), rep (@try (steps 3 (reals n)))]

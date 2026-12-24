@@ -598,6 +598,12 @@ pub(crate) unsafe fn make_pipe_closed_packet(
     )
 }
 
+/// A fail packet saying a value could not be converted between languages; a
+/// caller re-raises it rather than handing it to `@try` (FMT-15).
+pub(crate) fn make_conversion_failure_packet(failure_message: &[u8]) -> *mut u8 {
+    make_status_packet(failure_message, morloc_runtime_types::packet::PACKET_STATUS_CONVERSION_FAILED)
+}
+
 /// A fail packet saying a pool the call depended on ended (LIFE-5).
 pub(crate) fn make_peer_died_packet(failure_message: &str) -> *mut u8 {
     make_status_packet(failure_message.as_bytes(), morloc_runtime_types::packet::PACKET_STATUS_PEER_DIED)
@@ -623,6 +629,11 @@ fn make_status_packet(msg: &[u8], status: u8) -> *mut u8 {
 pub(crate) unsafe fn morloc_packet_is_pipe_closed(packet: *const u8) -> bool {
     if packet.is_null() { return false; }
     read_morloc_packet_header(packet).is_ok_and(|h| (*h).is_pipe_closed())
+}
+
+pub(crate) unsafe fn morloc_packet_is_conversion_failure(packet: *const u8) -> bool {
+    if packet.is_null() { return false; }
+    read_morloc_packet_header(packet).is_ok_and(|h| (*h).is_conversion_failure())
 }
 
 pub(crate) unsafe fn get_morloc_data_packet_error_message(
@@ -701,7 +712,7 @@ pub(crate) unsafe fn get_morloc_data_packet_value_from(
     if !packet_error.is_null() {
         let err_str = CStr::from_ptr(packet_error).to_string_lossy().into_owned();
         libc::free(packet_error as *mut c_void);
-        set_errmsg(errmsg, &MorlocError::Packet(format!("\n{}", err_str)));
+        set_errmsg(errmsg, &MorlocError::UserThrow(err_str));
         return ptr::null_mut();
     }
     clear_errmsg(errmsg);
@@ -1911,7 +1922,7 @@ unsafe fn write_data_packet(packet: *const u8, schema: *const CSchema, stdout: l
     if !packet_error.is_null() {
         let err_str = CStr::from_ptr(packet_error).to_string_lossy().into_owned();
         libc::free(packet_error as *mut c_void);
-        return Err(MorlocError::Packet(format!("\n{}", err_str)));
+        return Err(MorlocError::UserThrow(err_str));
     }
     if !err.is_null() {
         libc::free(err as *mut c_void);
@@ -2258,6 +2269,24 @@ mod auto_routing_tests {
     use super::*;
 
     #[test]
+    fn a_conversion_failure_packet_is_a_failure_that_says_so() {
+        let msg = std::ffi::CString::new("too big").unwrap();
+        let p = make_conversion_failure_packet(msg.as_bytes());
+        let f = unsafe { make_fail_packet(msg.as_ptr()) };
+        let mut err: *mut c_char = ptr::null_mut();
+        let text = unsafe { get_morloc_data_packet_error_message(p, &mut err) };
+        assert!(!text.is_null());
+        assert_eq!(unsafe { CStr::from_ptr(text) }.to_str().unwrap(), "too big");
+        assert!(unsafe { morloc_packet_is_conversion_failure(p) });
+        assert!(!unsafe { morloc_packet_is_conversion_failure(f) });
+        unsafe {
+            libc::free(text as *mut c_void);
+            libc::free(p as *mut c_void);
+            libc::free(f as *mut c_void);
+        }
+    }
+
+    #[test]
     fn a_pipe_closed_packet_is_a_failure_that_says_so() {
         let msg = std::ffi::CString::new("closed").unwrap();
         let p = unsafe { make_pipe_closed_packet(msg.as_ptr()) };
@@ -2500,6 +2529,11 @@ mod c_abi {
     #[no_mangle]
     pub unsafe extern "C" fn morloc_packet_is_pipe_closed(packet: *const u8) -> bool {
         super::morloc_packet_is_pipe_closed(packet)
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn morloc_packet_is_conversion_failure(packet: *const u8) -> bool {
+        super::morloc_packet_is_conversion_failure(packet)
     }
 
     #[no_mangle]

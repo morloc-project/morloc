@@ -1,0 +1,10 @@
+letArm 0 false fails
+0
+4
+0
+0
+whereArm 0 true fails
+"caught"
+"ok"
+"unread"
+note: ran

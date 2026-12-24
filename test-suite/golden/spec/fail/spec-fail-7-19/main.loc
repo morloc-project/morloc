@@ -1,0 +1,32 @@
+--' A function given to a large helper whose @try runs it
+module main (throughLarge, throughTwo)
+
+import root-py
+
+source Py from "lib.py" ("chk", "add", "show" as pyShow)
+chk :: Int -> Int
+add :: Int -> Int -> Int
+pyShow :: Int -> Str
+
+rep :: Try Str Int -> Str
+rep r = match r
+  | (Ok v) = pyShow v
+  | (Err e) = e
+
+--' Too large to be copied into each caller
+guarded :: (Int -> Int) -> Int -> Str
+guarded f x = ? add x (add 1 (add 2 (add 3 (add 4 (add 5 (add 6 (add 7 (add 8 0)))))))) < 0
+  = pyShow (add x (add 1 (add 2 (add 3 (add 4 (add 5 (add 6 (add 7 (add 8 0)))))))))
+  : rep (@try (f (add x (add 1 (add 2 (add 3 (add 4 (add 5 0))))))))
+
+--' Too large as well, with no @try of its own
+passes :: (Int -> Int) -> Int -> Str
+passes f x = ? add x (add 1 (add 2 (add 3 (add 4 (add 5 (add 6 (add 7 (add 8 0)))))))) < 0
+  = pyShow (add x (add 1 (add 2 (add 3 (add 4 (add 5 (add 6 (add 7 (add 8 0)))))))))
+  : guarded f (add x (add 1 (add 2 (add 3 (add 4 (add 5 0))))))
+
+throughLarge :: Int -> Str
+throughLarge n = guarded (\y -> let k = chk 0 in add y k) n
+
+throughTwo :: Int -> Str
+throughTwo n = passes (\y -> let k = chk 0 in add y k) n

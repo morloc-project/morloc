@@ -223,6 +223,30 @@ each of `[0-9A-Za-z]` written as itself and every other byte as `%` and two
 uppercase hex digits; any other spelling is refused. A value is its
 symbol's byte, and a list of them has the layout of a byte list.
 
+### FMT-15 A packet of status 4 is a failed conversion between languages
+Status: implemented
+Checked by: a_conversion_failure_packet_is_a_failure_that_says_so, a_noted_conversion_failure_replaces_the_reply, a_producers_failed_conversion_is_noted_by_its_reader, golden:spec-fail-7-9, golden:spec-fail-7-16, golden:spec-fail-7-17, golden:spec-fail-7-18, golden:spec-fail-7-20, golden:spec-fail-7-21, a_failed_conversion_is_left_for_the_caller_when_its_text_cannot_be_written
+
+Its payload is the failure's text. Only a reply has this status, never an
+argument. A pool that reads one raises a failure that no `@try` catches
+(FAIL-7) and replies with the same status. A pool in which a conversion failed
+while it served a request replies with it whatever the request's code did with
+the error. The thread that serves the request notes the failure, and a helper
+thread of the runtime hands its note over (WPOOL-3). On a thread or in a
+process that user code started, no request is known, so the failure is counted
+for the whole pool process, in a word it shares with the processes user code
+forks from it. Another request the same process serves at that time then
+reports the failure too, as for a dead peer (LIFE-5). The arguments that a
+debug build packs to record them are not noted.
+
+A stream producer in which a conversion failed marks its channel, which then
+takes no more batches, and a reader that reaches the mark notes the failure as
+its own; a reader that stopped earlier does not learn of it (SLOT-35). A remote
+job leaves its failed reply where the caller reads the result, in a file made
+before the call runs. A cache stores no value computed while a conversion
+failed; on a thread user code started, which cannot tell its own failures from
+others, it stores none once any conversion has failed in the process.
+
 ### FMT-11 A data packet in format 1 is refused, naming MessagePack
 Status: implemented
 Checked by: a_msgpack_packet_is_refused_by_name

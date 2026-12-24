@@ -28,6 +28,7 @@ module Morloc.CodeGenerator.Suspension
 import Morloc.CodeGenerator.EffectBoundary (polyOuterType)
 import Morloc.CodeGenerator.Express (polyFreeVars)
 import Morloc.CodeGenerator.Namespace
+import Morloc.Intrinsics (performsEffectAt)
 import qualified Data.Set as Set
 import qualified Morloc.Data.Map as Map
 import qualified Morloc.Monad as MM
@@ -40,15 +41,21 @@ lowerSuspensions (PolyHead lang midx args body) =
 -- a new closure manifold belongs to.
 walk :: Lang -> PolyExpr -> MorlocMonad PolyExpr
 walk lang (PolyDoBlock (Idx cidx _) e) = walk lang e >>= suspend lang cidx
--- Forcing an intrinsic declared with a suspension result is the eager
--- intrinsic call itself: the runtime functions behind @save, @load, @try
--- and the rest run when called.
-walk lang (PolyEval _ (PolyIntrinsic (Idx i (EffectT _ t)) intr xs)) =
+-- Forcing a suspended call of an intrinsic is the eager call itself: the
+-- runtime functions behind @save, @load, @try and the rest run when called.
+walk lang (PolyEval _ (PolyIntrinsic (Idx i t0@(EffectT _ t)) intr xs)) | performsEffectAt intr t0 =
   PolyIntrinsic (Idx i t) intr <$> mapM (walk lang) xs
+-- the operands of a held intrinsic are bound by lets around it
+walk lang (PolyEval t (PolyLet i a b)) | endsInIntrinsic b =
+  PolyLet i <$> walk lang a <*> walk lang (PolyEval t b)
+  where
+    endsInIntrinsic (PolyLet _ _ x) = endsInIntrinsic x
+    endsInIntrinsic (PolyIntrinsic (Idx _ t0) intr _) = performsEffectAt intr t0
+    endsInIntrinsic _ = False
 walk lang (PolyEval t e) = PolyEval t <$> walk lang e
--- An intrinsic declared with a suspension result, held rather than forced,
--- is the body of a suspension: a closure that makes the eager call.
-walk lang (PolyIntrinsic (Idx i (EffectT _ t)) intr xs) = do
+-- A suspended call that is held rather than forced is the body of a
+-- suspension: a closure that makes the eager call.
+walk lang (PolyIntrinsic (Idx i t0@(EffectT _ t)) intr xs) | performsEffectAt intr t0 = do
   xs' <- mapM (walk lang) xs
   suspend lang i (PolyIntrinsic (Idx i t) intr xs')
 walk _ (PolyManifold l m form k e) = do
@@ -67,13 +74,24 @@ walk lang (PolyRecord o v ps rs) =
   PolyRecord o v ps <$> mapM (\(k, (t, x)) -> (,) k . (,) t <$> walk lang x) rs
 walk lang (PolyVariant t n i xs) = PolyVariant t n i <$> mapM (walk lang) xs
 -- A coercion applied to a suspension acts on the value it yields, so the
--- result is a suspension that runs the original and coerces its result.
+-- result is a suspension that runs the original and coerces its result. The
+-- original is computed once, here, and not at each run (EVAL-1).
 walk lang (PolyCoerce c (Idx i (EffectT _ t)) e) = do
   e' <- walk lang e
-  let inner = case polyOuterType e' of
-        Just (EffectT _ x) -> x
+  let inner = case mapMaybe polyOuterType [e', e] of
+        (EffectT _ x : _) -> x
         _ -> t
-  suspend lang i (PolyCoerce c (Idx i t) (PolyEval (Idx i inner) e'))
+      coerced x = suspend lang i (PolyCoerce c (Idx i t) (PolyEval (Idx i inner) x))
+  if built e'
+    then coerced e'
+    else do
+      v <- MM.getCounter
+      PolyLet v e' <$> coerced (PolyLetVar (Idx i (EffectT Set.empty inner)) v)
+  where
+    built (PolyManifold _ _ (ManifoldPart _ []) _ _) = True
+    built (PolyLetVar _ _) = True
+    built (PolyBndVar _ _) = True
+    built _ = False
 walk lang (PolyCoerce c t e) = PolyCoerce c t <$> walk lang e
 walk lang (PolyIf c a b) = PolyIf <$> walk lang c <*> walk lang a <*> walk lang b
 walk lang (PolyLoop t ids e) = PolyLoop t ids <$> walk lang e
@@ -107,6 +125,7 @@ moveLabelIntoSuspension lang m body = do
     then return body
     else do
       (closures, inner') <- case suspensionsOf inner of
+        [] | throws inner -> return ([], inner)
         [] -> case polyOuterType inner of
           Just (EffectT _ t) -> do
             m' <- MM.freshManifoldIndex m
@@ -138,12 +157,24 @@ suspensionsOf :: PolyExpr -> [Int]
 suspensionsOf (PolyLet _ _ e2) = suspensionsOf e2
 suspensionsOf (PolyReturn e) = suspensionsOf e
 suspensionsOf (PolyDebugWrap _ _ e) = suspensionsOf e
+suspensionsOf (PolyIf _ a b)
+  | throws a = suspensionsOf b
+  | throws b = suspensionsOf a
 suspensionsOf (PolyIf _ a b) = case (suspensionsOf a, suspensionsOf b) of
   (xs@(_ : _), ys@(_ : _)) -> xs <> ys
   _ -> []
 suspensionsOf (PolyManifold _ m' (ManifoldPart _ []) _ _) = [m']
 suspensionsOf (PolyManifold _ _ (ManifoldFull _) Transparent e) = suspensionsOf e
 suspensionsOf _ = []
+
+-- | Whether a body returns nothing, since it ends in a throw on every path.
+throws :: PolyExpr -> Bool
+throws (PolyLet _ _ e2) = throws e2
+throws (PolyReturn e) = throws e
+throws (PolyDebugWrap _ _ e) = throws e
+throws (PolyIf _ a b) = throws a && throws b
+throws (PolyIntrinsic _ intr _) = isThrowIntrinsic intr
+throws _ = False
 
 -- | Rewrite the closures 'suspensionsOf' finds.
 onSuspension :: (PolyExpr -> PolyExpr) -> PolyExpr -> PolyExpr

@@ -73,6 +73,8 @@ import Morloc.CodeGenerator.Grammars.Translator.Imperative
   , projectionRead
   , expandDeserialize
   , expandSerialize
+  , WireUse (..)
+  , crossing
   , nativeToWire
   , renderIType
   , toIType
@@ -373,7 +375,7 @@ cppTypeScope = do
       }
 
 -- | Whether a value of a type is not worth moving or referencing: its C++
--- spelling is a scalar or the unit, whose copy is free.
+-- spelling is a scalar or the unit, whose copy is free, or such a value held.
 cppCheapType :: CppTypeScope -> TypeF -> Bool
 cppCheapType sc = cppCheapText . fst . cppTypeText sc
 
@@ -1102,7 +1104,7 @@ closureReifyThunk names asts
 cppWireOf :: MDoc -> SerialAST -> CppTranslator ([MDoc], MDoc)
 cppWireOf v ast = do
   sc <- cppTypeScope
-  (stmts, e) <- nativeToWire (cppLowerConfig sc (ClosureGen Map.empty Map.empty Set.empty)) v ast
+  (stmts, e) <- nativeToWire (crossing (cppLowerConfig sc (ClosureGen Map.empty Map.empty Set.empty))) WireReturned v ast
   return (map CP.printStmt stmts, CP.printExpr e)
 
 -- | An expression of the wire value of @v@ handed to @k@, with the
@@ -1120,6 +1122,9 @@ cppToBytes :: MDoc -> SerialAST -> CppTranslator MDoc
 cppToBytes v ast = do
   sid <- cppSchemaId ast
   cppWithWire v ast (\e -> "_mlc_reify_capture(" <> e <> ", mlc_schema_table[" <> pretty sid <> "])")
+
+cppForkChecked :: MDoc -> MDoc
+cppForkChecked x = "[&]() { mlc::fork_guard _mlc_fork; return " <> x <> "; }()"
 
 -- | Serialize a native value by its wire form.
 cppEncode :: MDoc -> SerialAST -> CppTranslator MDoc
@@ -1464,7 +1469,9 @@ cppWalkLoopBody setResult = go
       let mode = boundMode "C++" i bd
       -- A function value keeps its own type; a std::function would allocate.
       typestr <- if isFunctionValue (typeFof r) then return "auto" else cppTypeOf (typeFof r)
-      let decl = if mode == LetBorrow then "const" <+> typestr <> "&" else typestr
+      let decl
+            | mode /= LetBorrow = typestr
+            | otherwise = "const" <+> typestr <> "&"
           letLine
             | LetLent from _ <- mode = cppLentLet from ((nvarNamer cppLocals) i) neDocs
             | render typestr == "mlc::Unit" && isIdentifierExpr (poolExpr neDocs) = [typestr <+> (nvarNamer cppLocals) i <> "{};"]
@@ -1537,7 +1544,10 @@ cppLowerConfig sc (ClosureGen reifyThunks stageTable papplyHeads) =
         FoldSourced -> "[](auto&& a, auto&& b) { return " <> x <> "(std::forward<decltype(a)>(a), std::forward<decltype(b)>(b)); }"
         FoldManifold m -> "[](auto&& a, auto&& b) { return " <> m <> "(std::forward<decltype(a)>(a), std::forward<decltype(b)>(b)); }"
         FoldValue -> x
-    , lcForkChecked = \_ x -> "[&]() { mlc::fork_guard _mlc_fork; return " <> x <> "; }()"
+    , lcForkChecked = \_ x -> cppForkChecked x
+    , lcPackerCall = \f x -> cppForkChecked (f <> parens x)
+    , lcCrossingCall = \f x ->
+        "_mlc_cross([&](auto&& __x) { return" <+> f <> "(std::forward<decltype(__x)>(__x)); }, " <> x <> ")"
     , lcSourcedResult = \_ _ _ x -> x
     , lcSourcedArg = \_ _ _ x -> x
     , lcConstArg = cppConstArg
@@ -1597,6 +1607,7 @@ cppLowerConfig sc (ClosureGen reifyThunks stageTable papplyHeads) =
     , lcPackerName = \src -> pretty (srcName src)
     , lcUnpackerName = \src -> pretty (srcName src)
     , lcBorrowPackArg = \_ -> False
+    , lcLendPart = \_ -> False
     , lcWireListIter = (,)
     , lcRecordAccessor = \_ fv record field -> do
         handles <- CMS.gets translatorHandles
@@ -1708,19 +1719,16 @@ cppLowerConfig sc (ClosureGen reifyThunks stageTable papplyHeads) =
             argList = encloseSep "{" "}" "," args
             setup =
               [idoc|resources_t resources = {#{resMem}, #{resTime}, #{resCPU}, #{resGPU}};
-const uint8_t* args[] = #{argList};
-char* errmsg = NULL;|]
+const uint8_t* args[] = #{argList};|]
             call =
-              [idoc|remote_call(
+              [idoc|_mlc_remote_call(
     #{pretty mid},
     #{dquotes socketFile},
     #{dquotes cacheDir},
     &resources,
     args,
-    #{pretty (length args)},
-    &errmsg
-);
-PROPAGATE_ERROR(errmsg)|]
+    #{pretty (length args)}
+)|]
         return $ defaultValue {poolExpr = call, poolPriorLines = [setup]}
     , lcMakeLet = \namer letIndex mt mrhs e1 e2 -> do
         typestr <- case mt of
@@ -2476,12 +2484,14 @@ cppCacheBody resSa lbl midx args bodyPool = do
 -- @morloc_debug_record_frame@ with the (mid, schema, packet bytes)
 -- tuples before re-throwing. Zero cost on the happy path.
 cppDebugWrap ::
+  Maybe TypeF ->
   Int ->
   [(Arg TypeM, SerialAST)] ->
   PoolDocs ->
   CppTranslator PoolDocs
-cppDebugWrap midx args bodyPool = do
+cppDebugWrap native midx args bodyPool = do
   wrapIdx <- getCounter
+  nativeType <- mapM cppTypeOf native
   debugInfoLookup <- CMS.gets translatorDebugInfo
   let (nameStr, srclocStr) = debugInfoLookup midx
       -- Empty string means "no info attached"; the runtime treats it
@@ -2514,12 +2524,26 @@ cppDebugWrap midx args bodyPool = do
                   encloseSep "{ " " }" ", " (map cppTableEntry argSchemas)
                   <> ";"
              in (packetsVar, schemasVar, [packetsDecl, schemasDecl])
-      tryBody = poolPriorLines bodyPool
-        ++ [ resultVar <+> "=" <+> poolExpr bodyPool <> ";" ]
-      -- Inner try/catch in the catch block: a serialization failure
-      -- during the dump must NOT replace the original exception.
+      -- a native result need have no default value, and a unit body may
+      -- return void
+      (declLines, setLines, result) = case nativeType of
+        Nothing ->
+          ( ["uint8_t*" <+> resultVar <+> "= nullptr;"]
+          , [resultVar <+> "=" <+> poolExpr bodyPool <> ";"]
+          , resultVar
+          )
+        Just t
+          | render t == "mlc::Unit" -> ([], [poolExpr bodyPool <> ";"], "mlc::Unit{}")
+          | otherwise ->
+              ( ["std::optional<" <> t <> ">" <+> resultVar <> ";"]
+              , [ t <+> resultVar <> "v" <+> "=" <+> poolExpr bodyPool <> ";"
+                , resultVar <> ".emplace(std::move(" <> resultVar <> "v));"
+                ]
+              , "std::move(*" <> resultVar <> ")"
+              )
+      tryBody = poolPriorLines bodyPool ++ setLines
       catchBody = vsep
-        [ "try {"
+        [ "_mlc_record_arguments([&]() {"
         , indent 4 $ vsep
             [ vsep argSetupLines
             , vsep argDeclLines
@@ -2531,19 +2555,18 @@ cppDebugWrap midx args bodyPool = do
                 <> ", " <> schemasExpr
                 <> ", " <> pretty n <> ");"
             ]
-        , "} catch (...) {}"
+        , "});"
         , "throw;"
         ]
-      tryStmt = vsep
-        [ "uint8_t*" <+> resultVar <+> "= nullptr;"
-        , "try {"
+      tryStmt = vsep $ declLines ++
+        [ "try {"
         , indent 4 (vsep tryBody)
         , "} catch (...) {"
         , indent 4 catchBody
         , "}"
         ]
   return $ PoolDocs
-    { poolExpr = resultVar
+    { poolExpr = result
     , poolPriorLines = [tryStmt]
     , poolCompleteManifolds = poolCompleteManifolds bodyPool
     , poolPriorExprs = poolPriorExprs bodyPool
@@ -3333,7 +3356,7 @@ generateCppVariants cfg closureAsts es = do
     wireField :: Int -> SerialAST -> CppTranslator (Maybe CP.WireField)
     wireField i ast
       | fieldConverts ast = do
-          (toStmts, toE) <- nativeToWire cfg ("obj.f" <> pretty i) ast
+          (toStmts, toE) <- nativeToWire cfg WireReturned ("obj.f" <> pretty i) ast
           rawT <- maybe (cppTypeOf (unpackedAsTypeF (wireSerialAstToType cppClosureWireLeaf ast))) (return . renderIType)
                     =<< lcRawDeserialAstType cfg ast
           (fromE, fromStmts) <- wireToNative cfg "mlc_r" ast
@@ -3873,7 +3896,7 @@ generateRecords cfg asts = do
     fieldConv rt i fa
       | not (fieldConverts fa) = return Nothing
       | otherwise = do
-          (toStmts, toE) <- nativeToWire cfg "mlc_x" fa
+          (toStmts, toE) <- nativeToWire cfg WireReturned "mlc_x" fa
           (fromE, fromStmts) <- wireToNative cfg "mlc_r" fa
           raw <- maybe (cppTypeOf (unpackedAsTypeF (wireSerialAstToType cppClosureWireLeaf fa))) (return . renderIType)
                    =<< lcRawDeserialAstType cfg fa

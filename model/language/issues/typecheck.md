@@ -106,11 +106,6 @@ literal and record gaps. Reproduced on 0.109.0 unless marked.
   POLY-4, which rules `where` signatures: `let g :: a -> a` fails
   "unexpected '::'".
   Repro: /work/plans/model-audit-2026-10-21/repro/D/poly4d.
-- **EVAL-5's candidates miss what the code does.** [reproduced,
-  2026-10-21] An unused `let` is computed (`let y = boom x in x` fails),
-  an unused `where` is not, and a used `let` is placed at its use, so an
-  untaken branch skips it. That is a third answer, (c), which
-  features-where.asc:126-135 describes. Repro: /work/plans/model-audit-2026-10-21/repro/E/eval.
 - **The `@read` rejection suggests `@load`.** [reproduced, 2026-10-21]
   For a function result type the message proposes "`@load path :: <IO>
   (Try Str Int)`". Repro: /work/plans/model-audit-2026-10-21/repro/E/intr2/c.loc.

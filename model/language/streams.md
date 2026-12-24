@@ -24,7 +24,7 @@ and `Ok []` at the end.
 ### STRM-3 `IFile a` is a file holding one value of type `a`
 Intent: ruled 2026-10-29
 Code: conforms 2026-10-29
-Tests: spec-strm-3-1
+Tests: spec-strm-3-1, spec-strm-3-2
 
 `IStream a` and `OStream a` are parameterized by the element type; `IFile`
 is parameterized by the type of the whole value its file holds. A file

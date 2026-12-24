@@ -1,0 +1,70 @@
+--' A suspension argument's work, in a program with no language pool
+module main (viaLet, viaOperand, nested, viaCoercion, picked)
+
+import root
+
+report :: Try Str Int -> Str
+report r = match r
+  | (Ok x) = "ok"
+  | (Err e) = "caught"
+
+safe :: <IO> Int -> <IO> Str
+safe s = do
+  r <- @try s
+  report r
+
+check :: Bool -> Int
+check b
+  ? b = @throw "bad"
+  : 3
+
+prep :: Bool -> <IO> Int
+prep b = let k = check b in do k
+
+viaLet :: Bool -> <IO> Str
+viaLet b = safe (prep b)
+
+pathOf :: Bool -> Str
+pathOf b
+  ? b = @throw "bad"
+  : "no-such-file"
+
+viaOperand :: Bool -> <IO> Str
+viaOperand b = safeLoad (@load (pathOf b))
+
+safeLoad :: <IO> (Try Str Int) -> <IO> Str
+safeLoad s = do
+  r <- @try s
+  match r
+    | (Ok (Ok _)) = "ok"
+    | (Ok (Err _)) = "no file"
+    | (Err _) = "caught"
+
+try5 :: Bool -> <IO> (Try Str Int)
+try5 b = @try (if5 b)
+
+if5 :: Bool -> <IO> Int
+if5 b
+  ? b = do @throw "bad"
+  : do 5
+
+nested :: Bool -> <IO> Str
+nested b = safeLoad (try5 b)
+
+safeOpt :: <IO> ?Int -> <IO> Str
+safeOpt s = do
+  r <- @try s
+  match r
+    | (Ok _) = "ok"
+    | (Err _) = "caught"
+
+viaCoercion :: Bool -> <IO> Str
+viaCoercion b = safeOpt (prep b)
+
+pick :: Bool -> <IO> Int
+pick b
+  ? b = @throw "bad"
+  : do 5
+
+picked :: Bool -> <IO> Str
+picked b = safe (pick b)

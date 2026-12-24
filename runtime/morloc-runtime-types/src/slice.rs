@@ -39,7 +39,7 @@ impl Slice {
     ) -> Result<Self, MorlocError> {
         let step = i128::from(step.unwrap_or(1));
         if step == 0 {
-            return Err(MorlocError::Other("Bracket slice step cannot be 0".into()));
+            return Err(MorlocError::UserThrow("Bracket slice step cannot be 0".into()));
         }
         let n = i128::from(n);
         // A negative bound counts from the end; the result is clamped to

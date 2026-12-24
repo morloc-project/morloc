@@ -503,6 +503,8 @@ extern "C" const char* mlc_current_frame(size_t* len) {
             std::rethrow_exception(e);
         } catch (const std::exception& x) {
             what = x.what();
+        } catch (const mlc::conversion_failure& x) {
+            what = x.what();
         } catch (...) {
         }
     } else {

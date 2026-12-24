@@ -134,6 +134,7 @@ plainStep e = case e of
   NativeLetBN {} -> False
   SerialLetN {} -> False
   IfNC {} -> False
+  DebugWrapN {} -> False
   _ -> True
 
 -- | A native body along its spine, as 'markSpineN' walks it: @owned@ the
@@ -157,6 +158,10 @@ spineN kc env owned later here e = case e of
     let arms = Map.unionWith max ma mb
     (c', found) <- spineN kc env owned (arms : later) False c
     return (IfNC t cm c' a' b', Map.unionWith (+) found arms)
+  DebugWrapN t m args x -> do
+    let argReads = argReadsOf env owned args
+    (x', bodyReads) <- spineN kc env (filter (`Map.notMember` argReads) owned) later here x
+    return (DebugWrapN t m args x', Map.unionWith (+) bodyReads argReads)
   _
     | here -> do
         (pre, e') <- hoistStep kc env owned later e

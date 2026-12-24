@@ -1,0 +1,36 @@
+--' A failing let fails where it is written, a failing where where it is read
+module main (letArm, letTryArm, letInArm, whereArm, whereTry)
+
+import root-py
+
+source Py from "lib.py" ("chk", "add", "noted")
+chk :: Int -> Int
+noted :: Int -> Int
+add :: Int -> Int -> Int
+
+rep :: Try Str Int -> Str
+rep r = match r
+  | (Ok _) = "ok"
+  | (Err _) = "caught"
+
+--' Read only in an arm that may not be taken
+letArm :: Int -> Bool -> Int
+letArm n b = let y = chk n in (? b = add y 1 : 0)
+
+--' The @try keeps the failure, and its work is done all the same
+letTryArm :: Int -> Bool -> Str
+letTryArm n b = let r = @try (noted n) in (? b = rep r : "unread")
+
+--' Written in the arm
+letInArm :: Int -> Bool -> Int
+letInArm n b = ? b = (let y = chk n in add y 1) : 0
+
+whereArm :: Int -> Bool -> Int
+whereArm n b = ? b = add y 1 : 0
+  where
+    y = chk n
+
+whereTry :: Int -> Str
+whereTry n = rep (@try (add y 1))
+  where
+    y = chk n

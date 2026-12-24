@@ -1,0 +1,49 @@
+throws 0: Error: run failed
+boom ran
+  at throws [cpp] (mid=1, main.loc:49:1)
+throwsUnread 0 false: Error: run failed
+boom ran
+  at throwsUnread [py] (mid=2, main.loc:52:1)
+alsoReturned 0: Error: run failed
+Error (pymorloc.c in pack_value):
+Integer overflow for int64_t
+  at alsoReturned [cpp] (mid=3, main.loc:56:1)
+twoBad 0: Error: run failed
+Error (pymorloc.c in pack_value):
+Integer overflow for int64_t
+  at twoBad [py] (mid=4, main.loc:62:1)
+forwarded 0: Error: run failed
+Error (pymorloc.c in pack_value):
+Integer overflow for int64_t
+  at forwarded [py] (mid=5, main.loc:66:1)
+kept 0: Error: run failed
+Error (pymorloc.c in pack_value):
+Integer overflow for int64_t
+  at kept [py] (mid=6, main.loc:70:1)
+kept 0: Error: run failed
+Error (pymorloc.c in pack_value):
+Integer overflow for int64_t
+  at kept [py] (mid=6, main.loc:70:1)
+keptAgain 0: Error: run failed
+Error (pymorloc.c in pack_value):
+Integer overflow for int64_t
+  at keptAgain [py] (mid=7, main.loc:73:1)
+longMessage 0: Error: run failed
+LONG
+  at repP [cpp]
+  at longMessage [py] (mid=9, main.loc:79:1)
+uncaught 0: Error: run failed
+Error (pymorloc.c in pack_value):
+Integer overflow for int64_t
+  at uncaught [py] (mid=8, main.loc:76:1)
+throws 5: "ok"
+throwsUnread 5 false: 4
+alsoReturned 5: note: 3
+5
+twoBad 5: ["5","ok"]
+forwarded 5: ["5","ok"]
+kept 5: ["5","ok"]
+kept 5: ["5","ok"]
+keptAgain 5: ["ok","ok","ok"]
+longMessage 5: 2
+uncaught 5: 10

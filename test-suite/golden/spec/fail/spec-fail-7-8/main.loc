@@ -1,0 +1,57 @@
+--' A value that the pool of a call cannot take
+--'
+--' No @try catches the failure: it ends the run. An arm that is not taken
+--' does not read the value.
+module main (there, param, twice, arm, afterRead, looped, closed, held, listed)
+
+import root-py
+import root-cpp
+
+escapable effect Rand
+
+source Py from "lib.py" ("big", "pyShow")
+source Cpp from "lib.hpp" ("cppId", "roll", "cadd", "total")
+big :: Int -> Int
+pyShow :: Int -> Str
+cppId :: Int -> Int
+roll :: Int -> <Rand> Int
+cadd :: Int -> Int -> Int
+total :: [Int] -> Int
+
+rep :: Try Str Int -> Str
+rep r = match r
+  | (Ok _) = "ok"
+  | (Err _) = "caught"
+
+there :: Int -> (Str, Str)
+there n = let m = big n in (pyShow m, rep (@try (cppId m)))
+
+--' The value is an argument of the command
+param :: Int -> Str
+param n = rep (@try (cadd n 1))
+
+twice :: Int -> (Str, Str)
+twice n = let m = big n in (rep (@try (cppId m)), rep (@try (cadd m 1)))
+
+arm :: Int -> Bool -> (Str, Int)
+arm n b = let m = big n in (pyShow m, ? b = cppId m : 0)
+
+--' Read in one @try and in an arm of the next
+afterRead :: Int -> Bool -> Str
+afterRead n b = let m = big n in rep (? b = @try (cppId m) : @try (cadd (cppId m) m))
+
+looped :: Int -> Int -> Str
+looped k n = ? k < 1 = rep (@try (cadd n 1)) : looped (k - 1) n
+
+closed :: Int -> [Str]
+closed n = let m = big n in map (\x -> rep (@try (cadd m x))) [1, 2]
+
+held :: Int -> <Rand> Str
+held n = do
+  let m = big n
+  let s = roll m
+  r <- @try s
+  rep r
+
+listed :: Int -> (Str, Str)
+listed n = let xs = [1, big n] in (rep (@try (total xs)), rep (@try (cadd 1 (total xs))))

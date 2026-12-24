@@ -802,6 +802,30 @@ fn check_ifile_path(path: &str) -> Result<(), String> {
     }
 }
 
+/// The bytes of a packet that holds its whole value, taking `pkt`: a pool
+/// refuses bytes that name a value in shared memory (PANIC-14).
+fn self_contained_packet(pkt: *mut u8) -> Result<Vec<u8>, String> {
+    use crate::sys::{morloc_packet_size, normalize_data_packet_for_output};
+    let mut errmsg: *mut std::ffi::c_char = std::ptr::null_mut();
+    let mut out: *mut u8 = std::ptr::null_mut();
+    let mut out_size = 0usize;
+    // SAFETY: `pkt` is a malloc'd packet this function owns, and `out` is
+    // one the call makes, copied before it is freed.
+    unsafe {
+        let size = morloc_packet_size(pkt, &mut errmsg);
+        if errmsg.is_null() {
+            normalize_data_packet_for_output(pkt, size, 0, &mut out, &mut out_size, &mut errmsg);
+        }
+        libc::free(pkt as *mut std::ffi::c_void);
+        if let Some(msg) = process::take_c_errmsg(errmsg) {
+            return Err(msg);
+        }
+        let bytes = std::slice::from_raw_parts(out, out_size).to_vec();
+        libc::free(out as *mut std::ffi::c_void);
+        Ok(bytes)
+    }
+}
+
 /// Save a parent-layout argument packet at the parent's position `arg`
 /// (0-based) in a stage. No-op outside one.
 fn save_parent_packet(arg: usize, pkt: *mut u8) {
@@ -1004,13 +1028,8 @@ fn build_arg_packet(
                 if !link_ifile_arg(*arg, value, parent_def) {
                     save_parent_packet(*arg, inner);
                 }
-                let mut size_err: *mut std::ffi::c_char = std::ptr::null_mut();
-                let size = unsafe { morloc_packet_size(inner, &mut size_err) };
-                if let Some(msg) = process::take_c_errmsg(size_err) {
-                    crate::runlog::die_with_error(&arg_error(cmd, i, &msg));
-                }
-                let flat = morloc_runtime_types::shm_types::flat_byte_array(unsafe { std::slice::from_raw_parts(inner, size) });
-                unsafe { libc::free(inner as *mut std::ffi::c_void) };
+                let bytes = self_contained_packet(inner).unwrap_or_else(|msg| crate::runlog::die_with_error(&arg_error(cmd, i, &msg)));
+                let flat = morloc_runtime_types::shm_types::flat_byte_array(&bytes);
                 unsafe { make_data_packet_from_flat(flat.as_ptr(), flat.len(), c_schema) }
             }
             ArgValue::AsParent { .. } => unreachable!("handled before any schema work"),
@@ -1687,6 +1706,11 @@ pub(crate) fn reply_is_pipe_closed(packet: &[u8]) -> bool {
     let Some(header) = packet.get(..PKT_HEADER_SIZE) else { return false };
     let header: &[u8; PKT_HEADER_SIZE] = header.try_into().expect("32 bytes");
     morloc_runtime_types::packet::PacketHeader::from_bytes(header).map_or(false, |h| h.is_pipe_closed())
+}
+
+pub(crate) fn reply_is_conversion_failure(packet: &[u8]) -> bool {
+    let Some(header) = packet.get(..PKT_HEADER_SIZE).and_then(|h| <&[u8; PKT_HEADER_SIZE]>::try_from(h).ok()) else { return false };
+    morloc_runtime_types::packet::PacketHeader::from_bytes(header).map_or(false, |h| h.is_conversion_failure())
 }
 
 pub(crate) fn reply_is_peer_died(packet: &[u8]) -> bool {

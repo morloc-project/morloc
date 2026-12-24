@@ -1,0 +1,66 @@
+--' Work stays in the `@try` or the conditional arm that holds it
+module main (inTry, inArm, inBoth, afterEffect, letBeforeEffect, letBeforeTry, letInTry)
+
+import root-r
+
+effect Rand
+
+source R from "lib.R" ("boom", "add", "total", "note")
+
+boom :: Int -> Int
+add :: Int -> Int -> Int
+total :: (Int, Int) -> Int
+note :: (Int, Int) -> <Rand> Int
+
+report :: Try Str a -> Str
+report r = match r
+  | (Ok _) = "ok"
+  | (Err e) = "caught"
+
+tried :: Int -> Int -> Try Str Int
+tried y v = @try (add v (boom y))
+
+inTry :: (Int, Int) -> Str
+inTry p = report (tried (.0 p) (total p))
+
+arm :: Int -> Int -> Int
+arm y v
+  ? v > 100 = boom y
+  : v
+
+inArm :: (Int, Int) -> Int
+inArm p = arm (.0 p) (total p)
+
+both :: Int -> Int -> Str
+both y v
+  ? v > 100 = report (@try (boom y))
+  : "not taken"
+
+inBoth :: (Int, Int) -> Str
+inBoth p = both (.0 p) (total p)
+
+-- the effect runs before the failure that follows it
+afterEffect :: (Int, Int) -> <Rand> Int
+afterEffect p = do
+  let y = .0 p
+  v <- note p
+  add v (boom y)
+
+-- the let is written above the effect, so it is not moved into the @try
+letBeforeEffect :: (Int, Int) -> <Rand> Str
+letBeforeEffect p = do
+  let y = boom (.0 p)
+  v <- note p
+  report (@try (add v y))
+
+-- there is no y for the @try to read
+letBeforeTry :: (Int, Int) -> <Rand> Str
+letBeforeTry p = do
+  v <- note p
+  let y = boom (.0 p)
+  report (@try (add v y))
+
+letInTry :: (Int, Int) -> <Rand> Str
+letInTry p = do
+  v <- note p
+  report (@try (let y = boom (.0 p) in add v y))

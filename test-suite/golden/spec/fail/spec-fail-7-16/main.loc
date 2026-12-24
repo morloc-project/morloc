@@ -1,0 +1,62 @@
+--' Source code that takes every error cannot take a failed conversion
+--'
+--' Each function calls its argument and takes whatever it raises. What the
+--' call throws is taken. A value the call cannot be sent ends the run.
+module main (inPy, inPyBare, inCpp, inR, inRust, caughtSave)
+
+import root-py
+import root-cpp
+import root-r
+import root-rust
+
+source Py from "lib.py" ("attempt" as attemptPy, "attempt_all" as attemptBare, "big", "check")
+source Cpp from "lib.hpp" ("attempt" as attemptCpp, "cppId", "big" as bigCpp)
+source R from "lib.R" ("attempt" as attemptR, "big" as bigR)
+source Rust from "lib.rs" ("attempt" as attemptRust, "big" as bigRust)
+
+newtype P = Int
+type Py => P = "P"
+type Cpp => P = "P"
+type R => P = "P"
+type Rust => P = "P"
+instance Packable Int P where
+  source Py from "lib.py" ("p_pack" as pack, "p_unpack" as unpack)
+  source Cpp from "lib.hpp" ("p_pack" as pack, "p_unpack" as unpack)
+  source R from "lib.R" ("p_pack" as pack, "p_unpack" as unpack)
+  source Rust from "lib.rs" ("p_pack" as pack, "p_unpack" as unpack)
+
+attemptPy :: (Int -> Int) -> Int -> Int
+attemptBare :: (Int -> Int) -> Int -> Int
+attemptCpp :: (Int -> Int) -> Int -> Int
+attemptR :: (Int -> Int) -> Int -> Int
+attemptRust :: (Int -> Int) -> Int -> Int
+
+big :: Int -> P
+bigCpp :: Int -> P
+bigR :: Int -> P
+bigRust :: Int -> P
+--' Throws for 1
+check :: P -> Int
+--' Throws for 1
+cppId :: P -> Int
+
+inPy :: Int -> Int
+inPy n = attemptPy (\x -> cppId (big x)) n
+
+inPyBare :: Int -> Int
+inPyBare n = attemptBare (\x -> cppId (big x)) n
+
+inCpp :: Int -> Int
+inCpp n = attemptCpp (\x -> check (bigCpp x)) n
+
+inR :: Int -> Int
+inR n = attemptR (\x -> check (bigR x)) n
+
+inRust :: Int -> Int
+inRust n = attemptRust (\x -> check (bigRust x)) n
+
+--' Writing a value to a file is no conversion between languages
+caughtSave :: Int -> <IO> Str
+caughtSave n = do
+  r <- @save 0 "out.json" (big n)
+  (match r | (Ok _) = "ok" | (Err _) = "caught")

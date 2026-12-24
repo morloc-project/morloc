@@ -81,6 +81,77 @@ public:
     using std::runtime_error::runtime_error;
 };
 
+// MorlocPipeClosed signals that the downstream consumer closed @stdout /
+// @stderr (a broken pipe). It is an <IO> condition, NOT a user-recoverable
+// <Err>: `@try` lets it propagate, and it is not a std::exception, so a
+// sourced `catch (const std::exception&)` does not hold it either
+// (PANIC-13). The pool's top-level dispatch converts it to a distinguished
+// fail packet (the nexus, which owns fd 1 and already saw the EPIPE,
+// decides the exit status).
+class MorlocPipeClosed {
+public:
+    explicit MorlocPipeClosed(std::string msg) : msg_(std::move(msg)) {}
+    const char* what() const noexcept { return msg_.c_str(); }
+private:
+    std::string msg_;
+};
+
+// FAIL-7: on a thread user code started it is an ordinary exception, which a
+// handler there may take; the run ends anyway.
+[[noreturn, gnu::noinline, gnu::cold]] static void _mlc_throw_conversion_failure(std::string text) {
+    if (morloc_note_conversion_failure(text.c_str())) throw mlc::conversion_failure(std::move(text));
+    throw MorlocException(text);
+}
+
+// FAIL-7: called from the catch around a conversion between languages.
+// Whatever failed in it is raised again as the failure no `@try` catches.
+[[noreturn, gnu::noinline, gnu::cold]] static void _mlc_conversion_failed() {
+    std::string text;
+    try {
+        throw;
+    }
+    catch (const MorlocPipeClosed&) { throw; }
+    catch (const mlc::conversion_failure&) { throw; }
+#if defined(__GLIBC__)
+    catch (abi::__forced_unwind&) { throw; }
+#endif
+    catch (const std::exception& e) { text = e.what(); }
+    catch (const char* e) { text = e ? e : "An unknown error occurred"; }
+    catch (const std::string& e) { text = e; }
+    catch (...) { text = "An unknown error occurred"; }
+    text += mlc::closure_labels();
+    _mlc_throw_conversion_failure(std::move(text));
+}
+
+// FAIL-7: a value that has no form in another language.
+[[noreturn, gnu::noinline, gnu::cold]] static void _mlc_refuse_conversion(const char* why) {
+    _mlc_throw_conversion_failure(why);
+}
+
+// Records a failing call's arguments for --debug. One that cannot be packed
+// is left out: its failure is not the call's.
+template <typename F>
+void _mlc_record_arguments(F&& record) {
+    bool quiet = morloc_quiet_conversions(true);
+    try {
+        record();
+    } catch (...) {
+    }
+    morloc_quiet_conversions(quiet);
+}
+
+// Calls a packer on a value that crosses between languages. The value is
+// evaluated by the caller: its own failure is not the conversion's.
+template <typename F, typename T>
+auto _mlc_cross(F&& pack, T&& value) {
+    try {
+        mlc::fork_guard _mlc_fork;
+        return pack(std::forward<T>(value));
+    } catch (...) {
+        _mlc_conversion_failed();
+    }
+}
+
 #define PROPAGATE_ERROR(errmsg) \
     if(errmsg != NULL) { \
       char errmsg_buffer[MAX_ERRMSG_SIZE] = { 0 }; \
@@ -309,7 +380,7 @@ public:
 // dispatch's blocks, such as a closure's captured value applied back later
 // from another pool.
 template <typename T>
-uint8_t* _put_value(const T& value, Schema* schema, bool self_contained = false) {
+uint8_t* _pack_value(const T& value, Schema* schema, bool self_contained) {
     if constexpr (std::is_same_v<T, mlc::ArrowTable>) {
         // Arrow export: move table data into SHM, build packet.
         // const_cast is safe here: the value is always a temporary from
@@ -372,9 +443,19 @@ uint8_t* _put_value(const T& value, Schema* schema, bool self_contained = false)
 }
 
 
+// FAIL-7
+template <typename T>
+uint8_t* _put_value(const T& value, Schema* schema, bool self_contained = false) {
+    try {
+        return _pack_value(value, schema, self_contained);
+    } catch (...) {
+        _mlc_conversion_failed();
+    }
+}
+
 // Use a key to retrieve a value
 template <typename T>
-T _get_value(const uint8_t* packet, Schema* schema){
+T _read_packet(const uint8_t* packet, Schema* schema){
     const morloc_packet_header_t* header = (const morloc_packet_header_t*)packet;
     uint8_t source = header->command.data.source;
     uint8_t format = header->command.data.format;
@@ -551,6 +632,16 @@ T _get_value(const uint8_t* packet, Schema* schema){
     }
 }
 
+// FAIL-7
+template <typename T>
+T _get_value(const uint8_t* packet, Schema* schema) {
+    try {
+        return _read_packet<T>(packet, schema);
+    } catch (...) {
+        _mlc_conversion_failed();
+    }
+}
+
 
 // Hash a value, returning a 16-char hex string
 template <typename T>
@@ -723,22 +814,6 @@ std::string _mlc_show(const T& value, Schema* schema) {
 // (MorlocException is defined near the top of this file, before its first
 // throw site -- see the note there.)
 
-// MorlocPipeClosed signals that the downstream consumer closed @stdout /
-// @stderr (a broken pipe). It is an <IO> condition, NOT a user-recoverable
-// <Err>: `@try` lets it propagate, and it is not a std::exception, so a
-// sourced `catch (const std::exception&)` does not hold it either
-// (PANIC-13). The pool's top-level dispatch converts it to a distinguished
-// fail packet (the nexus, which owns fd 1 and already saw the EPIPE,
-// decides the exit status).
-class MorlocPipeClosed {
-public:
-    explicit MorlocPipeClosed(std::string msg) : msg_(std::move(msg)) {}
-    const char* what() const noexcept { return msg_.c_str(); }
-private:
-    std::string msg_;
-};
-
-
 // Throw the distinguished broken-pipe exception when a stdio C-ABI call
 // returns the reserved pipe-closed code. Shared by @write/@flush/@close.
 static inline void _mlc_throw_if_pipe_closed(int rc) {
@@ -779,7 +854,7 @@ T _mlc_unpack(Schema* schema, const std::vector<uint8_t>& packet) {
     if (((const morloc_packet_header_t*)packet.data())->command.data.source == PACKET_SOURCE_RPTR) {
         throw MorlocException("@unpack: the bytes are a reference into shared memory, not a value");
     }
-    return _get_value<T>(packet.data(), schema);
+    return _read_packet<T>(packet.data(), schema);
 }
 
 // Load a value from file, auto-detecting format.
@@ -872,7 +947,8 @@ T _mlc_throw_as(const std::string& msg) {
 // MorlocPipeClosed is re-thrown ahead of the broad catch: a broken pipe is
 // an <IO> condition, not a user-recoverable error, so it escapes rather than
 // becoming an Err arm. All other exceptions (@throw, foreign helpers that
-// raise) become Err.
+// raise) become Err. A failed conversion between languages escapes too
+// (FAIL-7).
 // The return type is deduced from `err` rather than `ok`: a Unit-returning
 // intrinsic's body is `void`, so `ok(body())` is ill-formed as a deduction
 // context even though the void branch never evaluates it.
@@ -890,6 +966,7 @@ auto _mlc_try(MlcBody&& body, MlcOk&& ok, MlcErr&& err) -> decltype(err(std::str
         }
     }
     catch (const MorlocPipeClosed&) { mlc::frame_restore(saved); throw; }
+    catch (const mlc::conversion_failure&) { mlc::closure_trace_add(saved); throw; }
     MLC_CATCH_FORCED_UNWIND(saved)
     catch (const std::exception& e) {
         std::string trace = mlc::failure_trace(saved);
@@ -1791,6 +1868,45 @@ mlc::Unit _mlc_fold_put_schemaless(S step, uint64_t h, const L& batch) {
     return mlc::Unit{};
 }
 
+// The reply to a call: a failure it reports is thrown, and the block it
+// names is tracked.
+static uint8_t* _mlc_call_result(uint8_t* result) {
+    {
+        char* fail_check_err = NULL;
+        char* fail_msg = get_morloc_data_packet_error_message(
+            (const uint8_t*)result, &fail_check_err);
+        if (fail_check_err != NULL) { free(fail_check_err); }
+        if (fail_msg != NULL) {
+            std::string msg(fail_msg);
+            free(fail_msg);
+            bool pipe_closed = morloc_packet_is_pipe_closed(result);
+            bool conversion_failed = morloc_packet_is_conversion_failure(result);
+            free(result);
+            if (pipe_closed) {
+                throw MorlocPipeClosed(msg);
+            }
+            if (conversion_failed) {
+                _mlc_throw_conversion_failure(std::move(msg));
+            }
+            throw MorlocException(msg);
+        }
+    }
+
+    // SHM-13: the result's block, checked.
+    {
+        char* resolve_err = NULL;
+        absptr_t res_block = mlc_packet_block(result, &resolve_err);
+        if (resolve_err) { free(result); }
+        PROPAGATE_INFRA_ERROR(resolve_err)
+        if (res_block) {
+            // SHM-3, SHM-8
+            _shm_tracker_live().push_back({res_block});
+        }
+    }
+
+    return result;
+}
+
 // Array-based foreign call: send a local-call packet carrying a runtime-sized
 // list of argument packets to the pool listening on `socket_filename`. Used by
 // the variadic `foreign_call` below and by defunctionalized-closure reflection,
@@ -1810,36 +1926,15 @@ uint8_t* foreign_call_v(const char* socket_filename, size_t mid, const uint8_t**
     free(packet);
     PROPAGATE_INFRA_ERROR(errmsg)
 
-    {
-        char* fail_check_err = NULL;
-        char* fail_msg = get_morloc_data_packet_error_message(
-            (const uint8_t*)result, &fail_check_err);
-        if (fail_check_err != NULL) { free(fail_check_err); }
-        if (fail_msg != NULL) {
-            std::string msg(fail_msg);
-            free(fail_msg);
-            bool pipe_closed = morloc_packet_is_pipe_closed(result);
-            free(result);
-            if (pipe_closed) {
-                throw MorlocPipeClosed(msg);
-            }
-            throw MorlocException(msg);
-        }
-    }
+    return _mlc_call_result(result);
+}
 
-    // SHM-13: the result's block, checked.
-    {
-        char* resolve_err = NULL;
-        absptr_t res_block = mlc_packet_block(result, &resolve_err);
-        if (resolve_err) { free(result); }
-        PROPAGATE_INFRA_ERROR(resolve_err)
-        if (res_block) {
-            // SHM-3, SHM-8
-            _shm_tracker_live().push_back({res_block});
-        }
-    }
-
-    return result;
+// A call sent to run as a job of its own.
+uint8_t* _mlc_remote_call(int mid, const char* socket, const char* cache, const resources_t* resources, const uint8_t** args, size_t nargs) {
+    char* errmsg = NULL;
+    uint8_t* result = remote_call(mid, socket, cache, resources, args, nargs, &errmsg);
+    PROPAGATE_ERROR(errmsg)
+    return _mlc_call_result(result);
 }
 
 // Variadic wrapper over foreign_call_v: gather a compile-time NULL-terminated
@@ -1937,7 +2032,7 @@ std::tuple<std::string, int64_t, std::vector<std::vector<uint8_t>>>
 _mlc_reify(const std::function<R(A...)>& f) {
     const auto* clo = f.template target<MorlocClosure<R(A...)>>();
     if (clo == nullptr) {
-        throw MorlocException("cannot reify a non-morloc C++ closure");
+        _mlc_refuse_conversion("cannot reify a non-morloc C++ closure");
     }
     return std::make_tuple(clo->home, clo->mid, clo->reify_captured());
 }
@@ -2005,7 +2100,7 @@ mlc_pap_step(const std::function<mlc_captured_t()>& reify, const std::vector<mlc
     std::vector<mlc_arg_encoder> rest;
     if (!encoders.empty()) rest.assign(encoders.begin() + 1, encoders.end());
     std::function<mlc_captured_t()> reify2 = [reify, x, e]() {
-        if (!e) throw MorlocException("cannot reify a closure whose argument has no wire form");
+        if (!e) _mlc_refuse_conversion("cannot reify a closure whose argument has no wire form");
         mlc_captured_t v = reify();
         v.push_back(e(&x));
         return v;
@@ -2095,7 +2190,7 @@ std::function<R(A...)> mlc_apply1(const std::function<R(A1, A...)>& f, const A1&
 
 // The reify thunk of a closure that never crosses.
 inline mlc_captured_t mlc_unreifiable() {
-    throw MorlocException("cannot reify a non-morloc C++ closure");
+    _mlc_refuse_conversion("cannot reify a non-morloc C++ closure");
 }
 
 
@@ -2205,6 +2300,9 @@ uint8_t* cpp_local_dispatch(uint32_t mid, const uint8_t** args,
         // Broken pipe: a distinguished, non-abort failure. The nexus owns
         // fd 1 and decides the pipeline exit status.
         return make_pipe_closed_packet(e.what());
+    } catch (const mlc::conversion_failure& e) {
+        morloc_note_conversion_failure(e.what());
+        return make_fail_packet_with_trace(e.what(), saved);
     } catch (const std::exception& e) {
         return make_fail_packet_with_trace(e.what(), saved);
     } catch (const char* e) {
@@ -2236,6 +2334,9 @@ uint8_t* cpp_remote_dispatch(uint32_t mid, const uint8_t** args,
         // Broken pipe: a distinguished, non-abort failure. The nexus owns
         // fd 1 and decides the pipeline exit status.
         return make_pipe_closed_packet(e.what());
+    } catch (const mlc::conversion_failure& e) {
+        morloc_note_conversion_failure(e.what());
+        return make_fail_packet_with_trace(e.what(), saved);
     } catch (const std::exception& e) {
         return make_fail_packet_with_trace(e.what(), saved);
     } catch (const char* e) {

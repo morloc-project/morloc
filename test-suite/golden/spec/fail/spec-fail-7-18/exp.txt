@@ -1,0 +1,21 @@
+pyThread 0 exit 1
+pyThread 7 [5,7]
+pyThreadPool 0 exit 1
+pyThreadPool 7 [5,7]
+pyProcess 0 exit 1
+pyProcess 7 [5,7]
+cppThread 0 exit 1
+cppThread 7 [5,7]
+rustThread 0 exit 1
+rustThread 7 [5,7]
+rFork 0 exit 1
+rFork 7 [5,7]
+rRecord 0 exit 1
+rRecord 7 [5,7]
+rArgument 0 "caught"
+rArgument 7 "ok"
+rWarning 7 7
+rWarning 9 0
+cached 0 exit 1
+cached 0 exit 1
+cached 7 7
