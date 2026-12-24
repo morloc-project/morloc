@@ -248,3 +248,8 @@ on 0.109.0 unless marked.
   rounded: Serialize.hs's R literal path reads digits only for a bare
   I64/U64/UInt form, so a SerialPack falls to the double literal. Needs a
   golden.
+- **A Rust enum with a Packable field does not build.** [reproduced,
+  2026-12-24] `data Arm = Leaf | Node ?Counted Int` mapped to a user's enum,
+  with `instance Packable Int Counted` in Rust, fails with E0277 (`Counted:
+  ToVoidstar`), though no `Arm` crosses. The marshalling impl is written for
+  the packed type. Not tried with a non-optional field.

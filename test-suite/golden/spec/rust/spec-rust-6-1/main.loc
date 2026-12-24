@@ -1,0 +1,94 @@
+-- RUST-6: usize is a U64 and isize an I64 in a sourced Rust function's
+-- parameters and result and in a field of a user's struct. A list of them is
+-- lent and given without a copy: `lent` and `given` report 1 when the
+-- function got the caller's own memory.
+module main
+  ( len, same, signed, find, lent, given, kept, chain, each, total, whole, parts
+  , move, built, plain, foldSizes )
+
+import root-rust
+
+record Span where
+  at :: U64
+  off :: I64
+  box :: U64
+record Rust => Span = "Span"
+
+source Rust from "f.rs"
+  ( "count", "same_size" as sameSize, "same_offset" as sameOffset, "position", "is_noted_size" as isNotedSize, "sort_sizes" as sortSizes
+  , "is_noted" as isNoted, "add_sizes" as addSizes, "mk_sizes" as mkSizes, "is_same" as isSame, "span_end" as spanEnd, "plain_sum" as plainSum )
+count :: Str -> U64
+sameSize :: U64 -> U64
+sameOffset :: I64 -> I64
+position :: [U64] -> U64 -> ?U64
+isNotedSize :: [U64] -> U64
+isNoted :: [U64] -> U64
+sortSizes :: [U64] -> [U64]
+mkSizes :: U64 -> [U64]
+isSame :: [U64] -> U64
+addSizes :: U64 -> U64 -> U64
+spanEnd :: Span -> U64
+plainSum :: [U64] -> U64
+
+--' A result
+len :: Str -> U64
+len s = count s
+
+--' A parameter and a result
+same :: U64 -> U64
+same n = sameSize n
+signed :: I64 -> I64
+signed n = sameOffset n
+
+--' An optional result
+find :: [U64] -> U64 -> ?U64
+find xs x = position xs x
+
+--' A list made in Rust, lent as sizes and then as u64s
+lent :: U64 -> (U64, U64)
+lent n = let xs = mkSizes n in (isNotedSize xs, isNoted xs)
+
+--' A list made in Rust and given at its last use
+given :: [U64] -> (U64, [U64])
+given xs = (isSame (mkSizes 3), sortSizes xs)
+
+--' A list given while it is still needed
+kept :: [U64] -> ([U64], [U64])
+kept xs = (sortSizes xs, idrust xs)
+
+--' A result passed on
+chain :: Str -> U64
+chain s = sameSize (count s)
+
+--' A function used as a value
+each :: [Str] -> [U64]
+each ss = map count ss
+
+--' A fold step
+total :: [U64] -> U64
+total xs = fold addSizes 0 xs
+
+--' A record's fields: crossing, read, set, built
+whole :: Span -> Span
+whole s = idrust s
+parts :: Span -> (U64, I64, U64, U64)
+parts s = idrust (.at s, .off s, .box s, spanEnd s)
+move :: Span -> U64 -> Span
+move s x = idrust (.(.at = x, .box = x) s)
+built :: U64 -> Span
+built x = idrust {at = x, off = 0, box = x}
+
+--' A u64 parameter
+plain :: [U64] -> U64
+plain xs = plainSum xs
+
+source Rust from "f.rs" ("produce", "join")
+produce :: U64 -> ([U64] -> <IO> ()) -> <IO> ()
+join :: U64 -> [U64] -> U64
+
+--' A stream folded by a function of usize
+--' @with --n=sameSize @fold=join @init=zero @combine=addSizes
+foldSizes :: U64 -> <IO> (Collect U64)
+foldSizes n = @collect (produce n)
+zero :: U64
+zero = 0

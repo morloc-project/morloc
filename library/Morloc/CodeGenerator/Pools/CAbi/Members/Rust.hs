@@ -40,7 +40,7 @@ module Morloc.CodeGenerator.Pools.CAbi.Members.Rust
   ) where
 
 import qualified Morloc.Env as Env
-import Morloc.Data.Zip (indexed, indexedFrom, mapIndexed, mapIndexedM, zip3Same, zip4Same, zipExact, zipPrefix, zipSame, zipWithSame)
+import Morloc.Data.Zip (zipWith3Same, indexed, indexedFrom, mapIndexed, mapIndexedM, zip3Same, zip4Same, zipExact, zipPrefix, zipSame, zipWithSame)
 import Data.Foldable (toList)
 import Control.Monad.Identity (Identity, runIdentity)
 import Control.Monad.Reader (ReaderT, asks, local, runReaderT)
@@ -53,7 +53,7 @@ import qualified Data.Text as T
 import qualified Data.ByteString as BS
 import qualified Data.Text.Encoding as TE
 import qualified System.Info as SI
-import Data.Char (isAlpha, isAlphaNum, isDigit)
+import Data.Char (isAlpha, isAlphaNum, isDigit, isUpper)
 import Morloc.CodeGenerator.Grammars.Common hiding (manNamer)
 import Morloc.CodeGenerator.LogTemplate (RenderedTemplate (..), collectRenderedTemplates)
 import Morloc.CodeGenerator.Grammars.Macro (expandMacro)
@@ -72,6 +72,7 @@ import Morloc.CodeGenerator.Grammars.Translator.Imperative
   , LoopResult (..)
   , LoopLocal (..)
   , infixOperator
+  , plainSourcedCall
   , ArgSite (..)
   , IOwnership (..)
   , LowerConfig (..)
@@ -165,6 +166,10 @@ data RustState = RustState
   , rsSrcMakers :: Set.Set SrcName
   -- ^ The sourced functions whose declared result, after its effect, is a
   -- function rather than a type variable: the host makes it ('impl Fn').
+  , rsSrcNumMask :: Map.Map SrcName ([Bool], Bool)
+  -- ^ RUST-6: which parameters of a sourced function, and whether its result,
+  -- are declared as a U64 or an I64, or as a list of them (a result also as
+  -- an optional one)
   , rsSrcListMask :: Map.Map SrcName [Bool]
   -- ^ Per sourced function, per parameter position: the declared morloc type
   -- is a list, so the argument is passed as a slice (RUST-5).
@@ -204,6 +209,9 @@ data RustState = RustState
   -- ^ Whether a generated `data` type of the pool has an arm, so the crate
   -- declares its node type (GEN-1).
   , rsUserArms :: Map.Map Text [(Text, [RP.UserField])]
+  , rsUserRecords :: Map.Map Text [(Key, TypeF)]
+  -- ^ the fields of each record whose struct the user wrote, by its
+  -- rendered name
   -- ^ The arms of each user-written `data` type at each occurrence, by its
   -- rendered type: each constructor with morloc's types of its fields.
   , rsDataFailures :: Map.Map TVar Text
@@ -262,6 +270,7 @@ instance Defaultable RustState where
       , rsSrcMakers = Set.empty
       , rsSrcTypeVarMask = Map.empty
       , rsSrcListMask = Map.empty
+      , rsSrcNumMask = Map.empty
       , rsReifyInfo = Map.empty
       , rsStageTable = Map.empty
       , rsPapplyHeads = Set.empty
@@ -274,6 +283,7 @@ instance Defaultable RustState where
       , rsHandles = Set.empty
       , rsNeedsNode = False
       , rsUserArms = Map.empty
+      , rsUserRecords = Map.empty
       , rsGenDefs = Map.empty
       , rsExtras = noExtras
       , rsRecordDerives = Map.empty
@@ -648,27 +658,29 @@ closureParamType _ = return "_"
 -- possibly chained, multi-sibling, or with bracket steps) becomes native field
 -- access + @morloc_at@/@morloc_slice@; string interpolation interweaves
 -- fragments and insertions.
-rustEvalPattern :: TypeF -> PatApp MDoc -> RustM MDoc
+rustEvalPattern :: TypeF -> [TypeF] -> PatApp MDoc -> RustM MDoc
 -- String interpolation: interweave compile-time fragments with the rendered
 -- insertion expressions (each forced to an owned String for a uniform slice).
-rustEvalPattern _ (PatText s xs) =
+rustEvalPattern _ _ (PatText s xs) =
   return $ "::rustmorloc::interweave_strings(&["
     <> hcat (punctuate ", " [dquotes (pretty (RP.rustEscape frag)) | frag <- s : map snd xs])
     <> "], &["
     <> hcat (punctuate ", " [parens x <> ".as_str()" | (x, _) <- xs])
     <> "])"
 -- Field/index getter with NO bracket steps: plain `.field` / `.i` accessor(s).
-rustEvalPattern _ (PatGet sel [] m) =
-  return $ case ungroup sel of
-    [ss] -> writeSelectorRust m ss
-    sss -> tupled (map (writeSelectorRust m) sss)
+rustEvalPattern _ ats (PatGet sel [] m) = do
+  held <- heldFields
+  return $ case map (writeSelectorRust held (receiverType ats) m) (ungroup sel) of
+    [x] -> x
+    xs -> tupled xs
 -- Getter chain containing bracket steps (`.f.[i]`, `.[i:j].0`, ...). Args are
 -- [bracket_bounds..., receiver]; walk the selector, threading the bracket args.
-rustEvalPattern _ (PatGet s bracketArgs receiver) =
-  return $ fst (walkRustSelectorBrackets receiver bracketArgs s)
-rustEvalPattern _ (PatIndex i m) =
+rustEvalPattern _ ats (PatGet s bracketArgs receiver) = do
+  held <- heldFields
+  return $ fst (walkRustSelectorBrackets held (receiverType ats) receiver bracketArgs s)
+rustEvalPattern _ _ (PatIndex i m) =
   return $ "morloc_at" <> tupled [i, "&(" <> m <> ")"]
-rustEvalPattern _ (PatSlice start stop step m) =
+rustEvalPattern _ _ (PatSlice start stop step m) =
   return $ "morloc_slice" <> tupled [start, stop, step, "&(" <> m <> ")"]
 -- Record/tuple SETTER: rebuild the aggregate with one leaf replaced. The shared
 -- 'patternSetter' re-accesses every UNCHANGED field on the receiver; in Rust the
@@ -678,20 +690,25 @@ rustEvalPattern _ (PatSlice start stop step m) =
 -- copy. This is the same per-field copy C++'s aggregate-init makes. The struct
 -- name for a record literal is resolved by running 'rustTypeOf' with the
 -- captured state (mirrors the C++ `evalState` name capture).
-rustEvalPattern t0 (PatSet s0 m0 (toList -> xs0)) = do
+rustEvalPattern t0 _ (PatSet s0 m0 (toList -> xs0)) = do
       st <- CMS.get
       env <- asks id
+      held <- heldFields
       let nameOf recType = CMS.evalState (runReaderT (rustStructCtor recType) env) st
           makeTuple _ xs = tupled xs
           makeRecord recType fields =
             RP.rustRecordValue (isHandleType (rsHandles st) recType) (nameOf recType) [(k, x) | ((k, _), x) <- fields]
           accessTuple _ d i = d <> "." <> pretty i
-          accessRecord _ d k = d <> "." <> RP.rustFieldIdent (Key k)
-          -- An unchanged field is cloned into the owned rebuild; a changed
+          accessRecord t d k = snd (fieldStep held (Just t) d k)
+          -- An unchanged field is cloned into the owned rebuild as it is
+          -- held, so one behind an Arc is shared (REC-8); a changed
           -- field's accessor is reused bare as a receiver (no clone), so a
           -- nested set does not clone the whole enclosing field.
-          finalizeSet _ _ v = v <> ".clone()"
-          spine = patternSetter makeTuple makeRecord accessTuple accessRecord finalizeSet "__morloc_rec" t0 s0 xs0
+          keep _ d at v = case last at of
+            Right k -> d <> "." <> RP.rustFieldIdent (Key k) <> ".clone()"
+            Left _ -> v <> ".clone()"
+          store t k x = maybe x (`RP.userFieldFrom` x) (hfForm held t k)
+          spine = patternSetter makeTuple makeRecord accessTuple accessRecord store keep "__morloc_rec" t0 s0 xs0
       return $ "{ let __morloc_rec = &(" <> m0 <> "); " <> spine <> " }"
 
 -- | A setter on an owned local at its last read (OWN-2) updates it in place,
@@ -706,6 +723,7 @@ rustTakeSetter recv t sel (m : xs)
   , Just pxs <- zipExact paths xs
   , not (any overlaps (indexed paths)) = do
       own <- rustOwnership recv
+      held <- heldFields
       handles <- CMS.gets rsHandles
       -- GEN-1: a handle is set through `Arc::make_mut`; a path through
       -- another handle is rebuilt instead.
@@ -713,7 +731,7 @@ rustTakeSetter recv t sel (m : xs)
           inPlace = not (any (throughHandle handles t) paths)
       return $
         if own == Owned && inPlace
-          then Just ("{ let mut __morloc_rec = " <> m <> "; " <> hsep [writeSelectorRust root p <+> "=" <+> x <> ";" | (p, x) <- pxs] <+> "__morloc_rec }")
+          then Just ("{ let mut __morloc_rec = " <> m <> "; " <> hsep [assignSelectorRust held (Just t) root p x | (p, x) <- pxs] <+> "__morloc_rec }")
           else Nothing
   where
     paths = ungroup sel
@@ -750,21 +768,91 @@ throughHandle handles = go
 -- @morloc_slice(..)@ (slice). Multi-sibling groups emit a Rust tuple. Threads
 -- the bracket runtime args in DFS order; returns the expression and the
 -- unconsumed bracket args. Mirrors 'walkCppSelectorBrackets'.
-walkRustSelectorBrackets :: MDoc -> [MDoc] -> Selector -> (MDoc, [MDoc])
-walkRustSelectorBrackets =
-  walkSelectorBrackets
-    (\rcv k -> rcv <> "." <> RP.rustFieldIdent (Key k))
-    (\rcv i -> rcv <> "." <> pretty i)
-    (\idx rcv -> "morloc_at" <> tupled [idx, "&(" <> rcv <> ")"])
-    (\start stop step rcv -> "morloc_slice" <> tupled [start, stop, step, "&(" <> rcv <> ")"])
-    tupled
+walkRustSelectorBrackets :: HeldFields -> Maybe TypeF -> MDoc -> [MDoc] -> Selector -> (MDoc, [MDoc])
+walkRustSelectorBrackets held t0 rcv0 args sel =
+  let (r, rest) = walk (t0, rcv0) args sel in (snd r, rest)
+  where
+    walk =
+      walkSelectorBrackets
+        (\(t, rcv) k -> fieldStep held t rcv k)
+        (\(t, rcv) i -> (tupleStep t i, rcv <> "." <> pretty i))
+        (\idx (t, rcv) -> (elemType =<< t, "morloc_at" <> tupled [idx, "&(" <> rcv <> ")"]))
+        (\start stop step (t, rcv) -> (t, "morloc_slice" <> tupled [start, stop, step, "&(" <> rcv <> ")"]))
+        (\rs -> (Nothing, tupled (map snd rs)))
+    elemType (AppF _ ts) = case tyArgs ts of
+      [] -> Nothing
+      xs -> Just (last xs)
+    elemType _ = Nothing
+
+-- | The type of a pattern's receiver, its last argument.
+receiverType :: [TypeF] -> Maybe TypeF
+receiverType = foldl (\_ t -> Just t) Nothing
+
+-- | What the reads and writes of a record's fields need to know.
+data HeldFields = HeldFields
+  { hfFields :: TypeF -> Maybe [(Key, TypeF)]
+  -- ^ a record's fields and their types, a reference's from its definition
+  , hfForm :: TypeF -> Text -> Maybe MDoc
+  -- ^ morloc's type of a field, rendered, where the user wrote the struct
+  -- and the field may hold it behind a pointer (REC-8)
+  }
+
+heldFields :: RustM HeldFields
+heldFields = do
+  st <- CMS.get
+  env <- asks id
+  let render' t = CMS.evalState (runReaderT t env) st
+      fieldsOf t = case t of
+        NamF _ _ _ rs -> Just rs
+        RecF _ _ -> Map.lookup (render (render' (rustTypeOf t))) (rsUserRecords st)
+        _ -> Nothing
+      userWritten t = case t of
+        NamF NamRecord (FV _ (CV cv)) _ _ -> cv /= "struct"
+        RecF (FV _ (CV cv)) _ -> cv /= "struct"
+        _ -> False
+      form t k
+        | userWritten t = render' . rustFieldType <$> (lookup (Key k) =<< fieldsOf t)
+        | otherwise = Nothing
+  return HeldFields {hfFields = fieldsOf, hfForm = form}
+
+-- | The type at field @k@ of a record.
+fieldTypeAt :: HeldFields -> Maybe TypeF -> Text -> Maybe TypeF
+fieldTypeAt held t k = lookup (Key k) =<< hfFields held =<< t
+
+-- | The type at position @i@ of a tuple.
+tupleStep :: Maybe TypeF -> Int -> Maybe TypeF
+tupleStep (Just (AppF _ (tyArgs -> ts))) i | i >= 0 && i < length ts = Just (ts !! i)
+tupleStep _ _ = Nothing
+
+-- | The place a field of a record is read at, and its type.
+fieldStep :: HeldFields -> Maybe TypeF -> MDoc -> Text -> (Maybe TypeF, MDoc)
+fieldStep held t d k = (fieldTypeAt held t k, place)
+  where
+    raw = d <> "." <> RP.rustFieldIdent (Key k)
+    place = case (\t' -> hfForm held t' k) =<< t of
+      Just ft -> "(*" <> RP.userFieldView ft ("&" <> raw) <> ")"
+      Nothing -> raw
 
 -- | Walk an (ungrouped) selector, emitting Rust field access: @.i@ for a tuple
--- index, @.field@ for a record key (keyword-escaped to match the struct).
-writeSelectorRust :: MDoc -> [Either Int Text] -> MDoc
-writeSelectorRust d [] = d
-writeSelectorRust d (Right k : rs) = writeSelectorRust (d <> "." <> RP.rustFieldIdent (Key k)) rs
-writeSelectorRust d (Left i : rs) = writeSelectorRust (d <> "." <> pretty i) rs
+-- index, and for a record key its field, read at morloc's type of it.
+writeSelectorRust :: HeldFields -> Maybe TypeF -> MDoc -> [Either Int Text] -> MDoc
+writeSelectorRust _ _ d [] = d
+writeSelectorRust held t d (Right k : rs) = let (t', d') = fieldStep held t d k in writeSelectorRust held t' d' rs
+writeSelectorRust held t d (Left i : rs) = writeSelectorRust held (tupleStep t i) (d <> "." <> pretty i) rs
+
+-- | Set the field a path names in an owned record.
+assignSelectorRust :: HeldFields -> Maybe TypeF -> MDoc -> [Either Int Text] -> MDoc -> MDoc
+assignSelectorRust held = go
+  where
+    go _ d [] x = d <+> "=" <+> x <> ";"
+    go t d (Left i : rs) x = go (tupleStep t i) (d <> "." <> pretty i) rs x
+    go t d (Right k : rs) x =
+      let raw = d <> "." <> RP.rustFieldIdent (Key k)
+       in case (\t' -> hfForm held t' k) =<< t of
+            Nothing -> go (fieldTypeAt held t k) raw rs x
+            Just ft
+              | null rs -> raw <+> "=" <+> RP.userFieldFrom ft x <> ";"
+              | otherwise -> go (fieldTypeAt held t k) ("(*" <> RP.userFieldMut ft ("&mut " <> raw) <> ")") rs x
 
 -- | A getter on an owned receiver (OWN-5): the leaf it names, or a tuple of
 -- its leaves in order. A record is opened through a pattern naming every
@@ -773,12 +861,13 @@ writeSelectorRust d (Left i : rs) = writeSelectorRust (d <> "." <> pretty i) rs
 rustTakeGetter :: TypeF -> Selector -> MDoc -> RustM (Maybe MDoc)
 rustTakeGetter t0 sel0 subj0 = do
   handles <- CMS.gets rsHandles
-  rustTakeGetterWith handles t0 sel0 subj0
+  held <- heldFields
+  rustTakeGetterWith held handles t0 sel0 subj0
 
 -- | 'rustTakeGetter', given the records that are handles, which it never
 -- opens (GEN-1).
-rustTakeGetterWith :: Set.Set TVar -> TypeF -> Selector -> MDoc -> RustM (Maybe MDoc)
-rustTakeGetterWith handles t0 sel0 subj0
+rustTakeGetterWith :: HeldFields -> Set.Set TVar -> TypeF -> Selector -> MDoc -> RustM (Maybe MDoc)
+rustTakeGetterWith held handles t0 sel0 subj0
   -- OWN-5: fields read at the last use of a handle are taken from its node
   -- when no other handle shares it, and copied otherwise.
   | takesFromHandle handles t0 sel0, Just ks <- mapM oneKey (ungroup sel0) =
@@ -817,7 +906,7 @@ rustTakeGetterWith handles t0 sel0 subj0
                 (k : ks) -> (k, ks)
                 [] -> error "rustTakeGetter: no whole leaf"
               copies =
-                [ (k, "__morloc_lc" <> pretty n <> "_" <> pretty k, "(&" <> whole <> ")" <> writeSelectorRust "" ss <> ".clone()")
+                [ (k, "__morloc_lc" <> pretty n <> "_" <> pretty k, writeSelectorRust held (Just t) ("(&" <> whole <> ")") ss <> ".clone()")
                 | (k, ss) <- paths
                 , not (null ss) || k `elem` others
                 ]
@@ -843,7 +932,7 @@ rustTakeGetterWith handles t0 sel0 subj0
                 , "let" <+> tupleOf locals <+> "= unsafe {" <+> tupleOf ["::std::ptr::read(" <> l <> ")" | l <- locals] <+> "};"
                 ]
           subs <- mapM
-            (\(j, (key, ft)) -> node ft (fieldLocal j) [(k, ss) | (k, Right h : ss) <- paths, h == unKey key])
+            (\(j, (key, ft)) -> field t key ft (fieldLocal j) [(k, ss) | (k, Right h : ss) <- paths, h == unKey key])
             [x | x@(_, (key, _)) <- indexed rs, unKey key `elem` heads paths]
           return (open <> concatMap fst subs, concatMap snd subs)
       where
@@ -865,7 +954,28 @@ rustTakeGetterWith handles t0 sel0 subj0
             (\j -> node (ts !! j) (tup <> "." <> pretty j) [(k, ss) | (k, Left i : ss) <- paths, i == j])
             (Set.toList (Set.fromList [j | (_, Left j : _) <- paths]))
           return (bind <> concatMap fst subs, concatMap snd subs)
-    node _ v paths = return ([], [(k, writeSelectorRust v ss) | (k, ss) <- paths])
+    node t v paths = return ([], [(k, writeSelectorRust held (Just t) v ss) | (k, ss) <- paths])
+
+    -- An owned field, which a user-written struct may hold behind a
+    -- pointer: its value is taken when nothing else holds it, and otherwise
+    -- only the parts named are copied.
+    field t (unKey -> key) ft v paths = case hfForm held t key of
+      Nothing -> node ft v paths
+      Just form
+        | [(k, [])] <- paths -> return ([], [(k, RP.userFieldTake form v)])
+        | otherwise -> do
+            n <- getCounter
+            (stmts, leaves) <- node ft ("__morloc_lo" <> pretty n) paths
+            let names = [(k, "__morloc_lp" <> pretty n <> "_" <> pretty k) | (k, _) <- leaves]
+                shared = "(*" <> RP.userFieldView form ("&__morloc_lh" <> pretty n) <> ")"
+                copyOf k = "::rustmorloc::mlc_copy!(" <> writeSelectorRust held (Just ft) shared (fromMaybe [] (lookup k paths)) <> ")"
+            return
+              ( [ "let" <+> tupleOf (map snd names) <+> "= match ::rustmorloc::MlcField::<" <> form <> ">::try_unfield(" <> v <> ") {"
+                    <+> "Ok(__morloc_lo" <> pretty n <> ") => {" <+> hsep stmts <+> tupleOf (map snd leaves) <+> "},"
+                    <+> "Err(__morloc_lh" <> pretty n <> ") =>" <+> tupleOf [copyOf k | (k, _) <- leaves] <+> "};"
+                ]
+              , names
+              )
 
     isPlaceDoc d = case T.uncons (render d) of
       Just (c, rest) -> (isAlpha c || c == '_') && T.all (\x -> isAlphaNum x || x == '_' || x == '.') rest
@@ -1138,6 +1248,105 @@ rustPass :: IOwnership -> MDoc -> MDoc
 rustPass Owned x = "::rustmorloc::give(&mut ::std::option::Option::Some(" <> x <> "))"
 rustPass BorrowedRef x = "::rustmorloc::lend(" <> x <> ")"
 rustPass BorrowedPlace x = "::rustmorloc::lend(&(" <> x <> "))"
+
+-- | Whether a type is a 64-bit integer in Rust (False), or a list of one
+-- (True).
+wide64 :: TypeF -> Maybe Bool
+wide64 t = case t of
+  VarF (FV _ (CV cv)) | cv `elem` ["u64", "i64"] -> Just False
+  AppF _ (tyArgs -> [a]) | wide64 a == Just False -> Just True
+  _ -> Nothing
+
+-- | RUST-6: 'rustPass' for a parameter declared as a list of 64-bit integers.
+rustPassNumbers :: IOwnership -> MDoc -> MDoc
+rustPassNumbers Owned x = "::rustmorloc::give_numbers(&mut ::std::option::Option::Some(" <> x <> "))"
+rustPassNumbers BorrowedRef x = "::rustmorloc::lend_numbers(" <> x <> ")"
+rustPassNumbers BorrowedPlace x = "::rustmorloc::lend_numbers(&(" <> x <> "))"
+
+-- | What a source function returns, as morloc's type of it (RUST-6, RUST-7).
+rustSourcedResult :: Map.Map SrcName ([Bool], Bool) -> Source -> TypeF -> MDoc -> MDoc
+rustSourcedResult nums src t x
+  | maybe False snd (Map.lookup (srcName src) nums), Just t' <- number = "::rustmorloc::returned::<" <> t' <> ", _>" <> parens x
+  | isJust (triedOk t) = "crate::MlcTried::tried" <> parens x
+  | otherwise = x
+  where
+    number = case t of
+      OptionalF u | Just n <- scalar u -> Just ("::std::option::Option<" <> n <> ">")
+      AppF _ (tyArgs -> [u]) | Just n <- scalar u -> Just ("::std::vec::Vec<" <> n <> ">")
+      _ -> scalar t
+    scalar u = case u of
+      VarF (FV _ (CV cv)) | wide64 u == Just False -> Just (pretty cv)
+      _ -> Nothing
+
+-- | A source function called as a fold's step or combine, with the
+-- accumulator given and the second argument held as told (OWN-7, RUST-5).
+rustFoldCall :: Map.Map SrcName ([Bool], Bool) -> MDoc -> Source -> [TypeF] -> TypeF -> (IOwnership, MDoc) -> (IOwnership, MDoc) -> MDoc
+rustFoldCall nums f src ts t a b = rustSourcedResult nums src t (f <> tupled (zipWith3Same pass flags ts [a, b]))
+  where
+    flags = maybe (map (const False) ts) fst (Map.lookup (srcName src) nums)
+    pass isNum tf (own, x)
+      | isNum, Just False <- wide64 tf = "::rustmorloc::pass_number" <> parens (if own == Owned then x else "*" <> x)
+      | isNum, Just True <- wide64 tf = rustPassNumbers own x
+      | otherwise = rustPass own x
+
+-- | The type of the value in a @Try Str a@.
+triedOk :: TypeF -> Maybe TypeF
+triedOk t = case t of
+  VariantF (FV (TV v) _) _ arms
+    | T.takeWhileEnd (/= '.') v == unTVar BT.tryVar
+    , Just [VarF (FV e _)] <- lookup BT.tryErrCtor arms
+    , e == BT.str
+    , Just [a] <- lookup BT.tryOkCtor arms -> Just a
+  _ -> Nothing
+
+-- | RUST-7: how the results of source functions declared @Try Str a@ become
+-- morloc's type, one conversion per type the pool's source calls return.
+generateTried :: [SerialManifold] -> RustM [MDoc]
+generateTried es = do
+  impls <- concat <$> mapM conversions (nubOrd (concatMap (runIdentity . foldWithSerialManifoldM fm) es))
+  return $
+    [ vsep
+        [ "trait MlcTried {"
+        , indent 4 (vsep ["type Out;", "fn tried(self) -> Self::Out;"])
+        , "}"
+        ]
+    | not (null impls)
+    ] <> Map.elems (Map.fromList impls)
+  where
+    fm = defaultValue {opFoldWithNativeExprM = ne, opFoldWithSerialExprM = se}
+    ne full e = return $ foldlNE (<>) (returnedBy full) e
+    se _ e = return $ foldlSE (<>) [] e
+    returnedBy full = [t | t <- [typeFof full, result (typeFof full)], isJust (triedOk t)]
+    result t = case t of
+      FunF _ r -> result r
+      _ -> t
+
+    conversions t = case triedOk t of
+      Nothing -> return []
+      Just a -> do
+        ty <- rustTypeOf t
+        ok <- rustFieldType a
+        let sized = [(if n == "u64" then "usize" else "isize", n) | VarF (FV _ (CV n)) <- [a], wide64 a == Just False] :: [(Text, Text)]
+        return $
+          (render ty, impl ty ty "self")
+            : [ (render held, impl held ty (vsep
+                  [ "match self {"
+                  , indent 4 (vsep
+                      [ "::std::result::Result::Ok(v) => <" <> ty <> ">::Ok((" <> v <> ",).into()),"
+                      , "::std::result::Result::Err(e) => <" <> ty <> ">::Err((e,).into()),"
+                      ])
+                  , "}"
+                  ]))
+              | (form, v) <- (ok, "v") : [(pretty n, "v as " <> pretty to) | (n, to) <- sized]
+              , let held = "::std::result::Result<" <> form <> ", ::std::string::String>"
+              ]
+
+    impl self out body =
+      vsep
+        [ "impl MlcTried for" <+> self <+> "{"
+        , indent 4 (vsep ["type Out =" <+> out <> ";", "#[inline]", "fn tried(self) -> Self::Out {", indent 4 body, "}"])
+        , "}"
+        ]
 
 -- | RUST-5: 'rustPass' for a parameter declared as a list, which the callee
 -- takes as a slice or a vector, never as a reference to a vector.
@@ -1731,6 +1940,22 @@ buildSrcListMask = Map.fromList <$> fromSourceSignatures paramMask
     isList (AppT (VarT v) [_]) = v == BT.list
     isList _ = False
 
+-- | 'rsSrcNumMask'.
+buildSrcNumMask :: MorlocMonad (Map.Map SrcName ([Bool], Bool))
+buildSrcNumMask = Map.fromList <$> fromSourceSignatures masks
+  where
+    masks scope _ t = case declaredFun scope t of
+      FunT ps r -> (map (numbers scope) ps, result scope r)
+      r -> ([], result scope r)
+    result scope r = case expandT scope r of
+      EffectT _ u -> result scope u
+      OptionalT u -> isNumber (expandT scope u)
+      u -> numbers scope u
+    numbers scope t = case expandT scope t of
+      AppT (VarT v) [TyA u] | v == BT.list -> isNumber (expandT scope u)
+      u -> isNumber u
+    isNumber t = t `elem` [VarT (TV "U64"), VarT (TV "I64")]
+
 -- | 'rsSrcMakers'.
 buildSrcMakers :: MorlocMonad (Set.Set SrcName)
 buildSrcMakers = Set.fromList . map fst . filter snd <$> fromSourceSignatures (\scope _ t -> makes scope (result (declaredFun scope t)))
@@ -1801,6 +2026,7 @@ translate srcs es0 = do
 
   srcTypeVarMask <- buildSrcTypeVarMask
   srcListMask <- buildSrcListMask
+  srcNumMask <- buildSrcNumMask
   srcMakers <- buildSrcMakers
   -- Per closure-manifold wire schemas (captured/bound/result), shared with every
   -- pool member; drives the reify path + home-pool dispatch wrappers for a
@@ -1821,7 +2047,7 @@ translate srcs es0 = do
   depRoots <- depNamespaces "rust"
   let poolAsts = concatMap allSerialASTs es <> intrAsts <> closureSerialASTs closureAsts
       recordObjects = Map.map (nubOrdOn (map (typeKey Map.empty . snd))) (Map.fromListWith (<>) [(g, [rs]) | a <- poolAsts, SerialObject _ _ (FV g _) _ rs <- closedSubtrees generatedObject a])
-  let st0 = defaultValue {rsRecordObjects = recordObjects, rsPoolAsts = poolAsts, rsDepNamespaces = depRoots, rsGenFailures = gfails, rsGenDefs = gdefs, rsExtras = extras, rsDataDefs = ddefs, rsDataNames = declaredDataNames generalScope, rsDataFailures = dfails, rsRecordUses = uses, rsTypeHomes = typeHomes, rsDebugInfo = debugInfo, rsLeaves = if debugMode then Set.empty else leafManifolds es, rsCScope = mergedRustScope, rsSrcTypeVarMask = srcTypeVarMask, rsSrcListMask = srcListMask, rsSrcMakers = srcMakers, rsLogTemplates = logTemplates, rsStageTable = stageTable, rsPool = pool, rsNoMoves = noMoves}
+  let st0 = defaultValue {rsRecordObjects = recordObjects, rsPoolAsts = poolAsts, rsDepNamespaces = depRoots, rsGenFailures = gfails, rsGenDefs = gdefs, rsExtras = extras, rsDataDefs = ddefs, rsDataNames = declaredDataNames generalScope, rsDataFailures = dfails, rsRecordUses = uses, rsTypeHomes = typeHomes, rsDebugInfo = debugInfo, rsLeaves = if debugMode then Set.empty else leafManifolds es, rsCScope = mergedRustScope, rsSrcTypeVarMask = srcTypeVarMask, rsSrcListMask = srcListMask, rsSrcNumMask = srcNumMask, rsSrcMakers = srcMakers, rsLogTemplates = logTemplates, rsStageTable = stageTable, rsPool = pool, rsNoMoves = noMoves}
       pool = if noMoves then emptyPoolPlan else planPool (rustCaps mergedRustScope) segs
       ((code, typeFiles), stEnd) = CMS.runState (runReaderT (traverse (rustFaulting ([], [], "") . closureSchemaTexts) closureAsts >>= \closureTable -> makeRustCode includeDocs closureAsts closureTable es) emptyOwnEnv) st0
   mapM_ (MM.throwRejected . ("Rust pool:" <+>) . pretty) (rsErrors stEnd)
@@ -2076,6 +2302,7 @@ makeRustCode includeDocs0 closureAsts closureTable0 es = do
   structDocs <- generateRustStructs closureAsts es
   enumDocs <- generateRustEnums es
   variantDocs <- generateRustVariants closureAsts es
+  triedDocs <- generateTried es
   -- Records' and `data` arms' conversion helpers, once both are planned.
   convHelpers <- CMS.gets rsConvHelpers
   privateDocs <- (convHelpers <>) <$> privateModuleTree
@@ -2104,7 +2331,7 @@ makeRustCode includeDocs0 closureAsts closureTable0 es = do
   program <- buildProgramM Map.empty Map.empty includeDocs [] es translateSegment getRustSchemaTable closureTable
   -- structDocs go in the schema-table section; the closure dispatch wrappers are
   -- free functions spliced into the signatures section.
-  return (RP.printProgram (structDocs <> privateDocs <> enumDocs <> variantDocs) closureWrappers [] program, typeFiles)
+  return (RP.printProgram (structDocs <> privateDocs <> enumDocs <> variantDocs <> triedDocs) closureWrappers [] program, typeFiles)
 
 -- | A closure value's Rust signature: result type + tupled argument types.
 -- Matches the signature seen at a serialize site for the same closure, so a
@@ -2246,6 +2473,45 @@ collectRustRecords poolAsts es =
     seek (FunF ts t) = concatMap seek (t : ts)
     seek (OptionalF t) = seek t
     seek _ = []
+
+-- | The records of a user's own struct that values in these manifolds have,
+-- crossing or not, each at types that name no type variable. A record that is
+-- only the unpacked type of a serial form is no struct's type (GEN-9).
+nativeUserRecords :: [SerialManifold] -> [(FVar, [ArgF], [(Key, TypeF)])]
+nativeUserRecords es =
+  nubOrd
+    [ r
+    | r@(_, _, rs) <- concatMap records (held <> native)
+    , not (Set.member r unpackedOnly)
+    , all (concrete . snd) rs
+    ]
+  where
+    found = concatMap (runIdentity . foldWithSerialManifoldM fm) es
+    held = [t | Left t <- found]
+    forms = [s | Right s <- found]
+    native = map serialAstToNativeType forms
+    unpackedOnly =
+      Set.fromList (concatMap (records . unpackedAsTypeF . serialAstToType) forms)
+        `Set.difference` Set.fromList (concatMap records native)
+
+    fm = defaultValue {opFoldWithNativeExprM = ne, opFoldWithSerialExprM = se}
+    ne _ (DeserializeN_ t s xs) = return $ Left t : Right s : xs
+    ne efull e = return $ foldlNE (<>) [Left (typeFof efull)] e
+    se _ (SerializeS_ s xs) = return $ Right s : xs
+    se _ e = return $ foldlSE (<>) [] e
+
+    records t = [(v, ps, rs) | NamF NamRecord v@(FV _ cv) ps rs <- universe t, cv /= CV "struct"]
+    universe t = t : concatMap universe (children t)
+    children t = case t of
+      AppF h ts -> h : tyArgs ts
+      NamF _ _ ps rs -> tyArgs ps <> map snd rs
+      VariantF _ ps as -> tyArgs ps <> concatMap snd as
+      OptionalF x -> [x]
+      FunF ts r -> r : ts
+      _ -> []
+    concrete t = all named (universe t)
+    named (VarF (FV (TV v) (CV c))) = v /= c || maybe False (isUpper . fst) (T.uncons v)
+    named _ = True
 
 -- | Outer name of a concrete-scope typedef body, when it contributes a name.
 bodyName :: TypeU -> Maybe Text
@@ -2392,8 +2658,9 @@ generateRustVariants closureAsts es = do
               then return (decl name : impls)
               else (<> impls) <$> declareOrKeep gv decl name
 
-    userField (OptionalF x) = (\t -> (t, True)) <$> rustFieldType x
-    userField t = (\t' -> (t', False)) <$> rustFieldType t
+    userField t = (\t' -> (t', isOptional t)) <$> rustFieldType t
+    isOptional (OptionalF _) = True
+    isOptional _ = False
 
     -- An arm whose fields include one that converts crosses as the tuple of
     -- its fields' wire forms. A field reached through closures, packers,
@@ -2438,10 +2705,11 @@ generateRustVariants closureAsts es = do
       mask <- CMS.gets rsSrcTypeVarMask
       makers <- CMS.gets rsSrcMakers
       lists <- CMS.gets rsSrcListMask
+      nums <- CMS.gets rsSrcNumMask
       pool <- CMS.gets rsPool
       userArms <- CMS.gets rsUserArms
       cscope <- CMS.gets rsCScope
-      return (rustLowerConfig mask lists makers pool userArms cscope)
+      return (rustLowerConfig mask lists nums makers pool userArms cscope)
 
 -- | Whether a type holds a function or suspension.
 holdsFunR :: TypeF -> Bool
@@ -2551,12 +2819,13 @@ recordImpls handle gd name params = do
   mask <- CMS.gets rsSrcTypeVarMask
   makers <- CMS.gets rsSrcMakers
   lists <- CMS.gets rsSrcListMask
+  nums <- CMS.gets rsSrcNumMask
   pool <- CMS.gets rsPool
   userArms <- CMS.gets rsUserArms
   cscope <- CMS.gets rsCScope
   homesOf <- CMS.gets rsTypeHomes
   let gv = gdVar gd
-      cfg = rustLowerConfig mask lists makers pool userArms cscope
+      cfg = rustLowerConfig mask lists nums makers pool userArms cscope
       objects = Map.findWithDefault [] gv objectsOf
       converts fa = case fa of
         SerialClosure _ _ -> True
@@ -3024,7 +3293,18 @@ rustReservedWords =
 generateRustStructs :: Map.Map Int ([SerialAST], [SerialAST], SerialAST) -> [SerialManifold] -> RustM [MDoc]
 generateRustStructs closureAsts es = do
   poolAsts <- CMS.gets rsPoolAsts
-  keyed <- concat <$> mapM makeOne (collectRustRecords poolAsts es)
+  let crossed = collectRustRecords poolAsts es
+      nameOf (v, ps, rs) = render <$> rustTypeOf (NamF NamRecord v ps rs)
+  keyed <- concat <$> mapM makeOne crossed
+  crossedNames <- Set.fromList <$> mapM nameOf [r | r@(FV _ cv, _, _) <- crossed, cv /= CV "struct"]
+  checks <- forM (nativeUserRecords es) $ \r@(FV gv _, _, rs) -> do
+    name <- nameOf r
+    if Set.member name crossedNames
+      then return []
+      else do
+        CMS.modify $ \s -> s {rsUserRecords = Map.insert name rs (rsUserRecords s)}
+        fields <- mapM (oneField gv (pretty name)) rs
+        return [(name, checkFields (pretty name) fields)]
   -- A Rust struct gets one impl. Instantiations of a user-mapped record that
   -- render the same struct must agree on its fields (they differ only in
   -- parameters no field uses); otherwise one struct cannot hold both.
@@ -3038,7 +3318,7 @@ generateRustStructs closureAsts es = do
     _ -> rustError $
       "the Rust struct " <> n <> " is the form of a record used at instantiations whose field types differ;"
         <> " map the record to a generic struct that takes the varying parameters"
-  return (firstPerStruct Set.empty keyed)
+  return (firstPerStruct Set.empty keyed <> Map.elems (Map.fromList (concat checks)))
   where
     rustError :: Text -> RustM ()
     rustError msg = CMS.modify (\s -> s {rsErrors = msg : rsErrors s})
@@ -3119,13 +3399,20 @@ generateRustStructs closureAsts es = do
         -- The struct's name at this instantiation: a template the user
         -- wrote takes this occurrence's arguments.
         name <- rustTypeOf (NamF NamRecord v ps rs)
+        CMS.modify $ \s -> s {rsUserRecords = Map.insert (render name) rs (rsUserRecords s)}
         typed <- mapM (\r -> (,) r <$> oneField gv name r) rs
         marshalled <- mapM (\((k, ty), (fld, ty', w)) -> (,) ty . (,,,) fld ty' w <$> fieldMarshal gv k ty) typed
         let fields4 = map snd marshalled
             -- Emit the impl only when EVERY function field has a harvested marshal
             -- (a non-function field imposes no requirement); else struct-only.
             emitImpl = and [not (isFunF ty) || isJust m | (ty, (_, _, _, m)) <- marshalled]
-        return [(Just (name, gv, map snd typed), RP.printRecordImpls RP.StructFieldTypes name [] fields4) | emitImpl]
+        return [(Just (name, gv, map snd typed), if emitImpl then RP.printRecordImpls RP.StructFieldTypes name [] fields4 else checkFields name (map snd typed))]
+
+    -- The fields' types are checked by the marshalling impl; a struct that
+    -- has none is checked alone (REC-8).
+    checkFields :: MDoc -> [(MDoc, MDoc, Bool)] -> MDoc
+    checkFields name fields =
+      "const _: fn(&" <> name <> ") = |r| {" <+> hsep [RP.userFieldHeld ty ("&r." <> fld) <> ";" | (fld, ty, _) <- fields] <+> "};"
 
     -- Render one field's (name, type, is-variable-width). A self-optional
     -- (?self) is boxed so the recursive cycle is Sized.
@@ -3262,9 +3549,10 @@ translateSegment m0 = do
   mask <- CMS.gets rsSrcTypeVarMask
   makers <- CMS.gets rsSrcMakers
   lists <- CMS.gets rsSrcListMask
+  nums <- CMS.gets rsSrcNumMask
   userArms <- CMS.gets rsUserArms
   cscope <- CMS.gets rsCScope
-  let cfg = rustLowerConfig mask lists makers pp userArms cscope
+  let cfg = rustLowerConfig mask lists nums makers pp userArms cscope
   mc <- rustMemberCaps m0
   before <- CMS.gets rsLocalSet
   -- A by-value form's calls are rendered by the by-reference form's plan,
@@ -3718,12 +4006,13 @@ makeTheMaker kind crateName locks = do
 -- closures/partial application, remote calls, caching, and pattern evaluation
 -- raise a clear v1-unsupported error and are unreachable for the pool shapes
 -- v1 supports.
-rustLowerConfig :: Map.Map SrcName [(Bool, Bool)] -> Map.Map SrcName [Bool] -> Set.Set SrcName -> PoolPlan -> Map.Map Text [(Text, [RP.UserField])] -> Scope -> LowerConfig RustM
-rustLowerConfig mask lists makers pool userArms cscope =
+rustLowerConfig :: Map.Map SrcName [(Bool, Bool)] -> Map.Map SrcName [Bool] -> Map.Map SrcName ([Bool], Bool) -> Set.Set SrcName -> PoolPlan -> Map.Map Text [(Text, [RP.UserField])] -> Scope -> LowerConfig RustM
+rustLowerConfig mask lists nums makers pool userArms cscope =
   let sinks = rustSinkCaps pool
    in LowerConfig
     { lcLocalPrefix = rustLocals
     , lcSrcName = \src -> pretty (T.cons userCallMark (unSrcName (srcName src)))
+    , lcSourcedCall = \src _ as -> plainSourcedCall (pretty (T.cons userCallMark (unSrcName (srcName src)))) as
     , lcOperator = rustOperator
     -- A curried host returns a function value, applied with call syntax; the
     -- mark records where the call is (PANIC-16).
@@ -3737,11 +4026,11 @@ rustLowerConfig mask lists makers pool userArms cscope =
     -- value. A sourced function is called with it given; any other function
     -- value borrows it.
     , lcFoldStep = \f x -> case f of
-        FoldSourced -> "|a, b| " <> x <> "(::rustmorloc::give(&mut ::std::option::Option::Some(a)), ::rustmorloc::lend(b))"
+        FoldSourced src ts t -> "|a, b| " <> rustFoldCall nums x src ts t (Owned, "a") (BorrowedRef, "b")
         FoldManifold m -> "|a, b| unsafe { " <> m <> "(::rustmorloc::give(&mut ::std::option::Option::Some(a)), ::rustmorloc::lend(b)) }"
         FoldValue -> "{ let s = " <> x <> "; move |a, b| ::rustmorloc::Invoke2::invoke(&s, &a, b) }"
     , lcFoldCombine = \f x -> case f of
-        FoldSourced -> "|a, b| " <> x <> "(::rustmorloc::give(&mut ::std::option::Option::Some(a)), ::rustmorloc::give(&mut ::std::option::Option::Some(b)))"
+        FoldSourced src ts t -> "|a, b| " <> rustFoldCall nums x src ts t (Owned, "a") (Owned, "b")
         FoldManifold m -> "|a, b| unsafe { " <> m <> "(::rustmorloc::give(&mut ::std::option::Option::Some(a)), ::rustmorloc::give(&mut ::std::option::Option::Some(b))) }"
         FoldValue -> "{ let c = " <> x <> "; move |a, b| ::rustmorloc::Invoke2::invoke(&c, &a, &b) }"
     , lcForkChecked = \_ x -> rustForkChecked x
@@ -3751,7 +4040,7 @@ rustLowerConfig mask lists makers pool userArms cscope =
         FunF ins@(_ : _) _
           | n < maybe 0 length (Map.lookup (srcName src) mask) || Set.member (srcName src) makers ->
               "::rustmorloc::IntoFnValue" <> pretty (length ins) <> "::into_fn_value" <> parens x
-        _ -> x
+        _ -> rustSourcedResult nums src t x
     , lcSourcedArg = \site own tm x ->
         -- Pass each argument to match how the callee's parameter is written,
         -- adapting by the argument's ownership so no unnecessary copy is made.
@@ -3768,11 +4057,16 @@ rustLowerConfig mask lists makers pool userArms cscope =
             isList = case site of
               SourcedArg src i -> maybe False (elem i . map fst . filter snd . indexed) (Map.lookup (srcName src) lists)
               _ -> False
+            isNum = case site of
+              SourcedArg src i -> maybe False (elem i . map fst . filter snd . indexed . fst) (Map.lookup (srcName src) nums)
+              _ -> False
             -- A value parameter: a Copy type is a by-value (owned) sink. A
             -- non-Copy parameter of a sourced function takes the argument as
             -- its type says (RUST-5): given when this is its last use, lent
             -- otherwise. A generated function's is a reference sink.
             byType tf
+              | isNum, Just False <- wide64 tf = "::rustmorloc::pass_number" <> parens (rustOwn own tf x)
+              | isNum, Just True <- wide64 tf = rustPassNumbers own x
               | rustIsCopy tf = rustOwn own tf x
               | SourcedArg _ _ <- site = (if isList then rustPassList else rustPass) own x
               | otherwise = rustRef own x
@@ -3826,7 +4120,7 @@ rustLowerConfig mask lists makers pool userArms cscope =
         let arm = "<" <> ty <> ">::" <> pretty n
         in case userArmFields userArms ty n of
              _ | null xs -> arm
-             Just fs -> arm <> tupled [RP.userFieldFrom f x | (f, x) <- zipSame fs xs]
+             Just fs -> arm <> tupled [RP.userFieldFrom t x | ((t, _), x) <- zipSame fs xs]
              Nothing -> arm <> parens (parens (RP.tupled1 xs) <> ".into()")
     , lcEnumLit = \ty _ n _ -> "<" <> ty <> ">::" <> pretty n
     , lcNoArmMatched = Nothing
@@ -3883,20 +4177,33 @@ rustLowerConfig mask lists makers pool userArms cscope =
     , lcLendPart = \t -> not (rustIsCopy t)
     -- the list may be borrowed, so its elements are read through a reference
     , lcWireListIter = \v i -> ("(" <> v <> ").iter()", "(*" <> i <> ")")
-    , lcRecordAccessor = \_ _ record field -> return (record <> "." <> field)
+    , lcRecordAccessor = \namType fv moved s record field ->
+        let raw = record <> "." <> field
+         in case (namType, fv) of
+              (NamRecord, FV _ (CV cv)) | cv /= "struct" -> do
+                t <- rustFieldType (serialAstToNativeType s)
+                return $ if moved then (RP.userFieldTake t raw, True) else ("(*" <> RP.userFieldView t ("&" <> raw) <> ")", False)
+              _ -> return (raw, True)
+    , lcWireField = \r _ s x -> case r of
+        SerialObject _ NamRecord (FV _ (CV cv)) _ _ | cv /= "struct" -> do
+          t <- rustFieldType (serialAstToNativeType s)
+          return (IRawExpr (render (RP.userFieldFrom t (RP.printExpr x))))
+        _ -> return x
     , lcDeserialRecordAccessor = \i _ v -> v <> "." <> pretty i
     , lcTupleAccessor = \i v -> v <> "." <> pretty i
     , lcNewIndex = getCounter
     , lcPrintExpr = RP.printExpr
     , lcPrintStmt = RP.printStmt
-    , lcEvalPattern = \t _ -> rustEvalPattern t
+    , lcEvalPattern = rustEvalPattern
     , lcTakeGetter = rustTakeGetter
     , lcListConstructor = \_ _ _ es -> return ("vec![" <> hcat (punctuate ", " es) <> "]")
     , lcTupleConstructor = tupled
     , lcRecordConstructor = \recType _ _ _ rs -> do
         name <- rustStructCtor recType
         handles <- CMS.gets rsHandles
-        return $ defaultValue {poolExpr = RP.rustRecordValue (isHandleType handles recType) name rs}
+        held <- heldFields
+        let store (k, x) = (k, maybe x (`RP.userFieldFrom` x) (hfForm held recType (unKey k)))
+        return $ defaultValue {poolExpr = RP.rustRecordValue (isHandleType handles recType) name (map store rs)}
     -- A function value already IS its stored representation, so storing one
     -- is the identity; re-boxing it would cost an allocation and an
     -- indirection on every store, and lose its registry identity (STATE-4).
@@ -3943,7 +4250,7 @@ rustLowerConfig mask lists makers pool userArms cscope =
          in return $ defaultValue {poolExpr = call}
     , lcCacheBody = rustCacheBody
     , lcDebugWrap = \_ _ _ body -> return body
-    , lcMakeLet = rustMakeLet (rustLowerConfig mask lists makers pool userArms cscope)
+    , lcMakeLet = rustMakeLet (rustLowerConfig mask lists nums makers pool userArms cscope)
     , lcReleaseStmt = \v -> "unsafe { ::rustmorloc::release_packet(" <> pretty v <> ", true) };"
     , lcReleaseBorrowedStmt = \v -> "unsafe { ::rustmorloc::release_packet(" <> pretty v <> ", false) };"
     , lcReturn = \e -> "return" <+> rustReply e <> ";"
@@ -4009,8 +4316,8 @@ rustLowerConfig mask lists makers pool userArms cscope =
         let (okArm, errArm) = rustTryArms okT okWrap errWrap
          in "::rustmorloc::mlc_try" <> tupled [thunk, okArm, errArm]
     , lcTryArms = rustTryArms
-    , lcSerialize = \_ -> defaultSerialize (rustLowerConfig mask lists makers pool userArms cscope)
-    , lcDeserialize = \_ -> defaultDeserialize (rustLowerConfig mask lists makers pool userArms cscope)
+    , lcSerialize = \_ -> defaultSerialize (rustLowerConfig mask lists nums makers pool userArms cscope)
+    , lcDeserialize = \_ -> defaultDeserialize (rustLowerConfig mask lists nums makers pool userArms cscope)
     -- Reify a crossing closure to its wire tuple via the arity-indexed trait
     -- method `reifyN` (`ClosureOrigin` = `(String, i64, Vec<Vec<u8>>)`). This is
     -- uniform across a closure built here and a proxy reflected from another
@@ -4126,7 +4433,9 @@ rustLoopBorrow i loopLocal e = do
         return $ case userArmFields userArms ty n of
           Just fs -> userCtorField FieldBorrow ty n fs (fromIntegral k) ("*" <> p')
           Nothing -> rustArmField ty n p' ("&__morloc_lb." <> pretty k)
-      BorrowField j path -> return ("&" <> writeSelectorRust ((nvarNamer rustLocals) j) path)
+      BorrowField t j path -> do
+        held <- heldFields
+        return ("&" <> writeSelectorRust held (Just t) ((nvarNamer rustLocals) j) path)
       BorrowElem p k -> (`rustElemRef` k) <$> renderPart var p
       BorrowIf c a b -> do
         c' <- renderTest var c
@@ -4161,13 +4470,10 @@ userArmFields userArms ty n = Map.lookup (render ty) userArms >>= lookup n
 
 -- | Read field @i@ of arm @n@ of a user-written `data` value (a tuple
 -- variant): borrowed, copied, or taken (OWN-5), each at morloc's type of
--- the field. An optional field held through a pointer has no value of
--- morloc's type to borrow, so its borrow is a copy.
+-- the field.
 userCtorField :: FieldRead -> MDoc -> Text -> [RP.UserField] -> Int -> MDoc -> MDoc
 userCtorField how ty n fs i subj = case how of
-  FieldBorrow -> case field of
-    (_, False) -> parens (arm ("&" <> parens subj) (RP.userFieldRef field "__morloc_lf"))
-    (_, True) -> "&" <> parens (arm ("&" <> parens subj) (RP.userFieldCopy field "__morloc_lf"))
+  FieldBorrow -> parens ("&*" <> parens (arm ("&" <> parens subj) (RP.userFieldView field "__morloc_lf")))
   FieldCopy -> arm ("&" <> parens subj) (RP.userFieldCopy field "__morloc_lf")
   FieldTake ->
     "{ let __morloc_ls = ::std::mem::ManuallyDrop::new(" <> subj <> "); match &*__morloc_ls {"
@@ -4178,7 +4484,7 @@ userCtorField how ty n fs i subj = case how of
       <+> "} }"
   where
     field = case drop i fs of
-      (f : _) -> f
+      (f : _) -> fst f
       [] -> error ("userCtorField: arm " <> T.unpack n <> " has no field " <> show i)
     all_ = ["__morloc_lf" <> pretty j | (j, _) <- indexed fs]
     one = [if j == i then "__morloc_lf" else "_" | (j, _) <- indexed fs]

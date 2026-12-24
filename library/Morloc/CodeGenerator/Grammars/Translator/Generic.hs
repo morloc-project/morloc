@@ -31,6 +31,7 @@ import Morloc.CodeGenerator.Grammars.Translator.Imperative
   , LowS
   , LoopResult (..)
   , infixOperator
+  , plainSourcedCall
   , containsClosure
   , IAccessor (..)
   , IExpr (..)
@@ -474,6 +475,7 @@ genericLowerConfig desc srcNamer debugInfo traceInfo debugMode = cfg
         , lcPackerCall = \f x -> forkCheckedCall (f <> parens x)
         , lcCrossingCall = \f x -> forkCheckedCall (f <> parens x)
         , lcSourcedResult = \_ _ _ x -> x
+        , lcSourcedCall = \src _ as -> plainSourcedCall (lcSrcName cfg src) as
         , lcSourcedArg = \_ _ _ x -> x
         , lcConstArg = \_ _ x -> x
         , lcOwnership = \_ -> return Owned
@@ -568,7 +570,8 @@ genericLowerConfig desc srcNamer debugInfo traceInfo debugMode = cfg
         , lcBorrowPackArg = \_ -> False
         , lcLendPart = \_ -> False
         , lcWireListIter = (,)
-        , lcRecordAccessor = \nt (FV _ c) r k -> return (genericRecordAccessor desc nt c r k)
+        , lcRecordAccessor = \nt (FV _ c) _ _ r k -> return (genericRecordAccessor desc nt c r k, True)
+        , lcWireField = \_ _ _ x -> return x
         , lcDeserialRecordAccessor = \_ k v -> case ldKeyAccess desc of
             "double_bracket" -> v <> "[[" <> dquotes (pretty k) <> "]]"
             _ -> v <> "[" <> dquotes (pretty k) <> "]"
@@ -1842,11 +1845,11 @@ genericEvalPattern desc _ _ (PatGet s bracketArgs receiver) =
   fst (walkGenericSelectorBrackets desc receiver bracketArgs s)
 -- setters
 genericEvalPattern desc t0 _ (PatSet s0 m0 xs0) =
-  patternSetter makeTuple makeRecord accessTuple accessRecord finalizeSet m0 t0 s0 (toList xs0)
+  patternSetter makeTuple makeRecord accessTuple accessRecord (\_ _ v -> v) keep m0 t0 s0 (toList xs0)
   where
     -- dynamically-typed members copy by value at the runtime level, so an
     -- unchanged leaf needs no explicit clone
-    finalizeSet _ _ v = v
+    keep _ _ _ v = v
 
     makeTuple _ xs = case ldTupleConstructor desc of
       "" -> tupled xs

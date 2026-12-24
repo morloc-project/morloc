@@ -49,8 +49,10 @@ module Morloc.CodeGenerator.Pools.CAbi.Members.RustPrinter
   , printRustNodeImpls
   , printUserVariantImpls
   , UserField
-  , userFieldRef
+  , userFieldHeld
+  , userFieldView
   , userFieldFrom
+  , userFieldMut
   , userFieldCopy
   , userFieldTake
   , userArmPattern
@@ -757,36 +759,37 @@ data ArmWire = ArmWire
   , awReflect :: MDoc -> MDoc
   }
 
--- | A field of a user-written enum arm, by morloc's type of it: the type,
--- rendered, and whether it is an optional of that type.
+-- | A field of a user-written enum arm: morloc's type of it, rendered, and
+-- whether that type is an optional.
 type UserField = (MDoc, Bool)
 
--- | The expression giving a user-written arm's field to a walk: the value
--- of morloc's type behind the field, or, for an optional, the field itself
--- once its type is checked (its pointer is transparent on the wire).
-userFieldRef :: UserField -> MDoc -> MDoc
-userFieldRef (t, False) f = "::rustmorloc::MlcField::<" <> t <> ">::field(" <> f <> ")"
-userFieldRef (t, True) f = "::rustmorloc::opt_field::<" <> t <> ", _>(" <> f <> ")"
+-- | A field of a user-written struct or arm as it is held, once its type is
+-- checked against morloc's. A pointer is transparent on the wire, so this
+-- is what a walk takes.
+userFieldHeld :: MDoc -> MDoc -> MDoc
+userFieldHeld t f = "::rustmorloc::held_field::<" <> t <> ", _>(" <> f <> ")"
 
--- | The type a user-written arm's field is read at.
-userFieldReadTy :: UserField -> MDoc
-userFieldReadTy (t, False) = t
-userFieldReadTy (t, True) = "::std::option::Option<" <> t <> ">"
+-- | A field, given by reference, read at morloc's type: a value that
+-- dereferences to it.
+userFieldView :: MDoc -> MDoc -> MDoc
+userFieldView t f = "::rustmorloc::MlcView::<" <> t <> ">::field(" <> f <> ")"
 
--- | A user-written arm's field built from a value of morloc's type.
-userFieldFrom :: UserField -> MDoc -> MDoc
-userFieldFrom (t, False) v = "::rustmorloc::MlcField::<" <> t <> ">::from_field(" <> v <> ")"
-userFieldFrom (t, True) v = "::rustmorloc::MlcOptField::<" <> t <> ">::from_opt(" <> v <> ")"
+-- | A field built from a value of morloc's type.
+userFieldFrom :: MDoc -> MDoc -> MDoc
+userFieldFrom t v = "::rustmorloc::MlcField::<" <> t <> ">::from_field(" <> v <> ")"
 
--- | A copy, of morloc's type, of a user-written arm's field.
-userFieldCopy :: UserField -> MDoc -> MDoc
-userFieldCopy (t, False) f = "::rustmorloc::MlcField::<" <> t <> ">::field(" <> f <> ").clone()"
-userFieldCopy (t, True) f = "::rustmorloc::MlcOptField::<" <> t <> ">::opt(" <> f <> ").cloned()"
+-- | A copy, of morloc's type, of a field given by reference.
+userFieldCopy :: MDoc -> MDoc -> MDoc
+userFieldCopy t f = "::rustmorloc::MlcView::<" <> t <> ">::mlc_copied(" <> f <> ")"
 
--- | A user-written arm's field taken as a value of morloc's type.
-userFieldTake :: UserField -> MDoc -> MDoc
-userFieldTake (t, False) f = "::rustmorloc::MlcField::<" <> t <> ">::unfield(" <> f <> ")"
-userFieldTake (t, True) f = "::rustmorloc::MlcOptField::<" <> t <> ">::unfield_opt(" <> f <> ")"
+-- | An owned field taken as a value of morloc's type; what a shared pointer
+-- holds is copied, or the call fails where it is not Clone.
+userFieldTake :: MDoc -> MDoc -> MDoc
+userFieldTake t f = "::rustmorloc::MlcField::<" <> t <> ">::unfield(" <> f <> ", |__morloc_c| ::rustmorloc::mlc_copy!(*__morloc_c))"
+
+-- | A field, given by mutable reference, as a mutable reference to its value.
+userFieldMut :: MDoc -> MDoc -> MDoc
+userFieldMut t f = "::rustmorloc::MlcFieldMut::<" <> t <> ">::field_mut(" <> f <> ", |__morloc_c| ::rustmorloc::mlc_copy!(*__morloc_c))"
 
 -- | A tuple-variant pattern binding every field of an arm.
 userArmPattern :: MDoc -> T.Text -> [MDoc] -> MDoc
@@ -808,8 +811,8 @@ printUserVariantImpls name arms3 = vsep [toImpl, "", fromImpl]
     -- A closure-bearing arm crosses as a wire tuple, built from its fields
     -- by reference (an optional behind a pointer, by copy).
     copied fs = tupled1 [viewOf f v | (f, v) <- zipSame fs (vars fs)]
-    viewOf f@(_, False) v = userFieldRef f v
-    viewOf f v = userFieldCopy f v
+    viewOf (t, False) v = userFieldView t v
+    viewOf (t, True) v = userFieldCopy t v
     sizeArm i c fs mw = case (fs, mw) of
       ([], _) -> pat c fs <+> "=> w.total += schema.width as isize,"
       (_, Just aw) ->
@@ -817,7 +820,7 @@ printUserVariantImpls name arms3 = vsep [toImpl, "", fromImpl]
           <> pretty i <> "], self as *const Self as usize, " <> pretty i <> ", || { let mlc_t = " <> copied fs <> "; " <> awReify aw "mlc_t" <> " }),"
       _ ->
         pat c fs <+> "=> { let a = w.variant_arm(schema, &schema.parameters[" <> pretty i <> "]);"
-          <+> hsep ["w.child(" <> userFieldRef f v <> ", &a.parameters[" <> pretty j <> "], true);" | (j, (f, v)) <- indexed (zipSame fs (vars fs))]
+          <+> hsep ["w.child(" <> userFieldHeld (fst f) v <> ", &a.parameters[" <> pretty j <> "], true);" | (j, (f, v)) <- indexed (zipSame fs (vars fs))]
           <+> "}"
     writeArm i c fs mw = case (fs, mw) of
       ([], _) -> pat c fs <+> "=> ::rustmorloc::write_variant_nullary(dest, " <> pretty i <> "u8),"
@@ -826,7 +829,7 @@ printUserVariantImpls name arms3 = vsep [toImpl, "", fromImpl]
           <> pretty i <> "], " <> pretty i <> "u8, self as *const Self as usize, " <> pretty i <> ", || { let mlc_t = " <> copied fs <> "; " <> awReify aw "mlc_t" <> " }),"
       _ ->
         pat c fs <+> "=> { let (slot, a) = w.variant_arm(dest, &schema.parameters[" <> pretty i <> "], " <> pretty i <> "u8);"
-          <+> hsep ["w.child(" <> userFieldRef f v <> ", slot.add(a.offsets[" <> pretty j <> "]), &a.parameters[" <> pretty j <> "]);" | (j, (f, v)) <- indexed (zipSame fs (vars fs))]
+          <+> hsep ["w.child(" <> userFieldHeld (fst f) v <> ", slot.add(a.offsets[" <> pretty j <> "]), &a.parameters[" <> pretty j <> "]);" | (j, (f, v)) <- indexed (zipSame fs (vars fs))]
           <+> "}"
     stepArm i fs mw = case (fs, mw) of
       ([], _) -> pretty i <+> "=> {}"
@@ -835,17 +838,17 @@ printUserVariantImpls name arms3 = vsep [toImpl, "", fromImpl]
           <> awType aw <> ">(&schema.parameters[" <> pretty i <> "], p); }"
       _ ->
         pretty i <+> "=> { let p = w.payload_ptr(data, &schema.parameters[" <> pretty i <> "]); let a = ::rustmorloc::resolve_recur(&schema.parameters[" <> pretty i <> "]);"
-          <+> hsep ["w.child_step::<" <> userFieldReadTy f <> ">(&a.parameters[" <> pretty j <> "], p.add(a.offsets[" <> pretty j <> "]));" | (j, f) <- indexed fs]
+          <+> hsep ["w.child_step::<" <> fst f <> ">(&a.parameters[" <> pretty j <> "], p.add(a.offsets[" <> pretty j <> "]));" | (j, f) <- indexed fs]
           <+> "}"
     finishArm i c fs mw = case (fs, mw) of
       ([], _) -> pretty i <+> "=> Self::" <> pretty c <> ","
       (_, Just aw) ->
         pretty i <+> "=> { let p = w.payload_ptr(data, &schema.parameters[" <> pretty i <> "]); let mlc_t = "
           <> awReflect aw ("w.child_read::<" <> awType aw <> ">(&schema.parameters[" <> pretty i <> "], p)")
-          <> "; Self::" <> pretty c <> tupled [userFieldFrom f ("mlc_t." <> pretty j) | (j, f) <- indexed fs] <> " }"
+          <> "; Self::" <> pretty c <> tupled [userFieldFrom (fst f) ("mlc_t." <> pretty j) | (j, f) <- indexed fs] <> " }"
       _ ->
         pretty i <+> "=> { let p = w.payload_ptr(data, &schema.parameters[" <> pretty i <> "]); let a = ::rustmorloc::resolve_recur(&schema.parameters[" <> pretty i <> "]); Self::" <> pretty c
-          <> tupled [userFieldFrom f ("w.child_read::<" <> userFieldReadTy f <> ">(&a.parameters[" <> pretty j <> "], p.add(a.offsets[" <> pretty j <> "]))") | (j, f) <- indexed fs]
+          <> tupled [userFieldFrom (fst f) ("w.child_read::<" <> fst f <> ">(&a.parameters[" <> pretty j <> "], p.add(a.offsets[" <> pretty j <> "]))") | (j, f) <- indexed fs]
           <> " }"
     toImpl =
       vsep
@@ -1070,11 +1073,10 @@ data ClosureMarshal
       { vtTrait :: MDoc
       }
 
--- | Whose field types a record's reader names: a generated struct's are the
--- rendered ones; a user-written struct's are whatever the user declared, so
--- the reader takes each from the struct itself (a user may hold a recursive
--- field in a plain 'Box' or in the runtime's deferred-release box).
+-- | Who wrote a record's struct: morloc, or the user, whose fields may hold
+-- their values behind a pointer (REC-8).
 data RecordFieldTypes = RenderedFieldTypes | StructFieldTypes
+  deriving (Eq)
 
 -- | The trait a field whose conversion depends on its record's arguments
 -- is marshalled through: implemented by the field's type at each instance,
@@ -1191,16 +1193,19 @@ printRecordImplsWhere handle fieldTypes name params wheres fields = vsep [toImpl
     -- Hand a field to the walk: a plain field by reference; a closure field
     -- reifies to its ClosureOrigin wire tuple (which IS ToVoidstar), owned by
     -- the walk since the step's own frame does not outlive the call.
-    sizeField (i, (f, _, _, Nothing)) =
-      "w.child(&self." <> f <> ", " <> fieldSchema i <> ", true);"
+    heldAt t f
+      | fieldTypes == StructFieldTypes = userFieldHeld t ("&self." <> f)
+      | otherwise = "&self." <> f
+    sizeField (i, (f, t, _, Nothing)) =
+      "w.child(" <> heldAt t f <> ", " <> fieldSchema i <> ", true);"
     sizeField (i, (f, _, _, Just (PackMarshal raw to _))) =
       "w.child_converted(" <> converted i f raw to <> ", " <> fieldSchema i <> ", true);"
     sizeField (i, (f, t, _, Just (ViaTrait tr))) =
       "<" <> t <> " as " <> tr <> ">::mlc_size(&self." <> f <> ", w, " <> fieldSchema i <> ");"
     sizeField (i, (f, _, _, Just _)) =
       "w.child_converted(" <> closureKey i f <> ", " <> fieldSchema i <> ", true);"
-    writeField (i, (f, _, _, Nothing)) =
-      "w.child(&self." <> f <> ", " <> fieldSlot i <> ", " <> fieldSchema i <> ");"
+    writeField (i, (f, t, _, Nothing)) =
+      "w.child(" <> heldAt t f <> ", " <> fieldSlot i <> ", " <> fieldSchema i <> ");"
     writeField (i, (f, _, _, Just (PackMarshal raw to _))) =
       "w.child_converted(" <> converted i f raw to <> ", " <> fieldSlot i <> ", " <> fieldSchema i <> ");"
     writeField (i, (f, t, _, Just (ViaTrait tr))) =
@@ -1244,11 +1249,8 @@ printRecordImplsWhere handle fieldTypes name params wheres fields = vsep [toImpl
         ]
     -- A plain field's frame is for its own type; a closure field's is for the
     -- ClosureOrigin wire tuple its slot holds.
-    stepField (i, (f, t, _, Nothing)) = case fieldTypes of
-      RenderedFieldTypes ->
-        "w.child_step::<" <> t <> ">(" <> fieldSchema i <> ", " <> fieldData i <> ");"
-      StructFieldTypes ->
-        "w.child_step_for(" <> fieldSchema i <> ", " <> fieldData i <> ", |x: &Self| &x." <> f <> ");"
+    stepField (i, (_, t, _, Nothing)) =
+      "w.child_step::<" <> t <> ">(" <> fieldSchema i <> ", " <> fieldData i <> ");"
     stepField (i, (_, t, _, Just (ViaTrait tr))) =
       "<" <> t <> " as " <> tr <> ">::mlc_step(w, " <> fieldSchema i <> ", " <> fieldData i <> ");"
     stepField (i, (_, _, _, Just (PackMarshal raw _ _))) =
@@ -1257,11 +1259,9 @@ printRecordImplsWhere handle fieldTypes name params wheres fields = vsep [toImpl
       "w.child_step::<::rustmorloc::ClosureOrigin>(" <> fieldSchema i <> ", " <> fieldData i <> ");"
     -- A plain field reads via the walk directly; a closure field reads its
     -- ClosureOrigin wire tuple off the slot and reflects it into a callable.
-    readField (i, (f, t, _, Nothing)) = case fieldTypes of
-      RenderedFieldTypes ->
-        f <> ": w.child_read::<" <> t <> ">(" <> fieldSchema i <> ", " <> fieldData i <> "),"
-      StructFieldTypes ->
-        f <> ": w.child_read_for(" <> fieldSchema i <> ", " <> fieldData i <> ", |x: &Self| &x." <> f <> "),"
+    readField (i, (f, t, _, Nothing)) =
+      let value = "w.child_read::<" <> t <> ">(" <> fieldSchema i <> ", " <> fieldData i <> ")"
+       in f <> ": " <> (if fieldTypes == StructFieldTypes then userFieldFrom t value else value) <> ","
     readField (i, (f, t, _, Just (ViaTrait tr))) =
       f <> ": <" <> t <> " as " <> tr <> ">::mlc_read(w, " <> fieldSchema i <> ", " <> fieldData i <> "),"
     readField (i, (f, _, _, Just (PackMarshal raw _ from))) =

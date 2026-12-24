@@ -12,8 +12,8 @@ import root-cpp
 source Cpp from "impl.hpp" ("wbProduce", "wbDigest", "wbExpected")
 
 wbProduce :: Int -> Int -> ([Str] -> <IO> ()) -> <IO> ()
-wbDigest :: [Str] -> Int
-wbExpected :: Int -> Int -> Int
+wbDigest :: [Str] -> I64
+wbExpected :: Int -> Int -> I64
 
 --' Write n batches of per strings to standard output
 produce :: Int -> Int -> <IO> (Collect Str)

@@ -14,10 +14,10 @@ all:
 	./nexus sharedTag '{"Shared":[{"Num":[6]},"u"]}' >> obs.txt 2>> obs.err
 	./nexus chainDepth 1000 >> obs.txt 2>> obs.err
 	if timeout 300s morloc make -o refuse-old refuse-old.loc 2> build-refuse-old.err; then echo UNEXPECTED >> obs.txt; \
-	elif grep -q 'user-written Rust enum arm' build-refuse-old.err; then echo 'refused old' >> obs.txt; \
+	elif grep -q 'field of a user-written Rust type' build-refuse-old.err; then echo 'refused old' >> obs.txt; \
 	else echo UNEXPECTED >> obs.txt; fi
 	if timeout 300s morloc make -o refuse-width refuse-width.loc 2> build-refuse-width.err; then echo UNEXPECTED >> obs.txt; \
-	elif grep -q 'user-written Rust enum arm' build-refuse-width.err; then echo 'refused width' >> obs.txt; \
+	elif grep -q 'field of a user-written Rust type' build-refuse-width.err; then echo 'refused width' >> obs.txt; \
 	else echo UNEXPECTED >> obs.txt; fi
 
 clean:

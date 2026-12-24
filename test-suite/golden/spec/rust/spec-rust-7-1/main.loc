@@ -1,0 +1,63 @@
+-- RUST-7: a sourced Rust function whose morloc result is Try Str a may
+-- return Result<T, String>, T being a result of type a. Its value moves:
+-- `moved` reports 1 when the list is still the one the function made.
+module main (parse, orZero, size, words, native, chain, each, moved, check, readIt)
+
+import root-rust
+
+source Rust from "f.rs"
+  ( "parse_int" as parseInt, "parse_size" as parseSize, "split", "own_try" as ownTry
+  , "mk", "is_made" as isMade, "check_it" as checkIt, "read_it" as readFrom )
+parseInt :: Str -> Try Str Int
+parseSize :: Str -> Try Str U64
+split :: Str -> Try Str [Str]
+ownTry :: Str -> Try Str Int
+mk :: Int -> Try Str [Int]
+isMade :: [Int] -> Int
+checkIt :: Int -> Try Str ()
+
+--' The result as it is
+parse :: Str -> Try Str Int
+parse s = parseInt s
+
+--' The result matched
+orZero :: Str -> Int
+orZero s = match (parseInt s)
+  | (Ok n) = n
+  | (Err _) = 0
+
+--' A usize inside
+size :: Str -> Try Str U64
+size s = parseSize s
+
+--' A list inside
+words :: Str -> Try Str [Str]
+words s = split s
+
+--' A function that returns morloc's own type
+native :: Str -> Try Str Int
+native s = ownTry s
+
+--' A result used by another call
+chain :: Str -> [Try Str Int]
+chain s = [parseInt s, ownTry s]
+
+--' A function used as a value
+each :: [Str] -> [Try Str Int]
+each ss = map parseInt ss
+
+--' The value inside, in the memory the function made it in
+moved :: Int -> Int
+moved n = match (mk n)
+  | (Ok xs) = isMade xs
+  | (Err _) = 0
+
+--' Nothing inside
+check :: Int -> Try Str ()
+check n = checkIt n
+
+readFrom :: Str -> <IO> (Try Str Str)
+
+--' An effect whose result may fail
+readIt :: Str -> <IO> (Try Str Str)
+readIt p = readFrom p

@@ -60,12 +60,17 @@ its text). To be resolved together in the macro-expansion refactor.
   `.lib.stat (cstatsCommand)` fails; exporting `convertCommand` too, which
   calls `readFasta`, makes it build.
 
-- **A field a user's Rust struct holds behind a pointer cannot be taken
-  out of it.** [reproduced, 2026-12-24] GEN-1, OWN-5. With `record Held
-  where shared :: [Real]` mapped to `pub struct Held { pub shared:
-  Arc<Vec<f64>> }`, `first h = sumRef (.shared h)` takes the field at the
-  last use of `h` into a let typed `Vec<f64>`, and rustc stops with E0308,
-  "expected `Vec<f64>`, found `Arc<Vec<f64>>`". The same with a `Box`. A read
-  that lends the field works (spec-rust-5-1). Either the take converts to the
-  morloc type, as RUST-4 does for enum arms, or records say which field types
-  they accept.
+- **An optional field behind an Arc is copied deep when only read.**
+  [reproduced, 2026-12-24] Gap in RUST-4 and REC-8. Reading
+  `Option<Arc<Counted>>` from a value still needed clones the `Counted`: the
+  reader wants `&Option<Counted>`, which is not in memory. A parameter written
+  `Option<&T>` could be lent it with no copy.
+- **An overloaded C++ function can still narrow an argument.** [read,
+  2026-12-24] Deviates from NATIVE-11. cppSourcedCall (Cpp.hs) checks an
+  argument where C++ can tell the parameter's type from the call. With
+  `int f(int)` and `int f(const std::string&)` both declared, it may not, and
+  an `I64` then reaches `f(int)` as C++ converts it.
+- **A Rust function returning `Result` with another error type needs a
+  wrapper.** [reproduced, 2026-12-24] Gap in RUST-7. `fn f(x: &str) ->
+  Result<i64, ParseIntError>` for `Str -> Try Str Int` fails with E0277: only
+  `String` is an error. Any `E: Display` could become the message.

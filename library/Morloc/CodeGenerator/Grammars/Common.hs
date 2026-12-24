@@ -293,13 +293,14 @@ patternSetter ::
   (TypeF -> [((Key, TypeF), MDoc)] -> MDoc) -> -- make a record from a type and its fields with their elements
   (TypeF -> MDoc -> Int -> MDoc) -> -- access an element in a tuple
   (TypeF -> MDoc -> Text -> MDoc) -> -- access an element in a record
-  ([Either Int Text] -> TypeF -> MDoc -> MDoc) -> -- finalize an UNCHANGED field's value, given its path from the receiver
+  (TypeF -> Text -> MDoc -> MDoc) -> -- store a CHANGED value in a record's field
+  (TypeF -> MDoc -> [Either Int Text] -> MDoc -> MDoc) -> -- keep an UNCHANGED element, given its aggregate's type and expression, its path from the receiver, and its accessor
   MDoc -> -- initial data variable name
   TypeF -> -- data type
   Selector -> -- selection pattern
   [MDoc] -> -- ordered arguments substituted at set sites
   MDoc -- the returned data structure with a new spine that reuses unchanged fields
-patternSetter makeTuple makeRecord accessTuple accessRecord finalizeSet dat0 t0 s0 args0 =
+patternSetter makeTuple makeRecord accessTuple accessRecord store keep dat0 t0 s0 args0 =
   setter [] dat0 t0 (zipSame (ungroup s0) args0)
   where
     -- A value belongs to the field the author named it at, not to the next
@@ -325,12 +326,12 @@ patternSetter makeTuple makeRecord accessTuple accessRecord finalizeSet dat0 t0 
       [] -> case t1 of
         (AppF _ ts1) ->
           makeTuple t1
-            [ rebuild (at <> [Left i]) (accessTuple t1 dat1 i) t (into (Left i) ps)
+            [ rebuild t1 dat1 (at <> [Left i]) (accessTuple t1 dat1 i) t id (into (Left i) ps)
             | (i, t) <- indexed (tyArgs ts1)
             ]
         (NamF _ _ _ rs1) ->
           makeRecord t1
-            [ (r, rebuild (at <> [Right k]) (accessRecord t1 dat1 k) t (into (Right k) ps))
+            [ (r, rebuild t1 dat1 (at <> [Right k]) (accessRecord t1 dat1 k) t (store t1 k) (into (Right k) ps))
             | r@(Key k, t) <- rs1
             ]
         -- Every path was checked against the receiver's type when the setter
@@ -340,9 +341,8 @@ patternSetter makeTuple makeRecord accessTuple accessRecord finalizeSet dat0 t0 
 
     -- A field nobody wrote to keeps its value; one that was written is rebuilt
     -- from the paths that reach it.
-    rebuild :: [Either Int Text] -> MDoc -> TypeF -> [([Either Int Text], MDoc)] -> MDoc
-    rebuild at dat t [] = finalizeSet at t dat
-    rebuild at dat t ps = setter at dat t ps
+    rebuild t1 dat1 at dat _ _ [] = keep t1 dat1 at dat
+    rebuild _ _ at dat t put ps = put (setter at dat t ps)
 
     into :: Either Int Text -> [([Either Int Text], MDoc)] -> [([Either Int Text], MDoc)]
     into k ps = [(rest, v) | (step : rest, v) <- ps, step == k]

@@ -2283,22 +2283,6 @@ impl ReadWalk {
         }
     }
 
-    /// As `child_step`, with the child's type taken from a field of the
-    /// parent struct rather than spelled out: a user-written struct chooses
-    /// its own field types, and its generated reader follows them.
-    pub fn child_step_for<S, T: FromVoidstar>(&mut self, schema: &Schema, data: *const u8, _field: fn(&S) -> &T) {
-        self.child_step::<T>(schema, data)
-    }
-
-    /// As `child_read`, with the child's type taken from a field of the
-    /// parent struct.
-    ///
-    /// # Safety
-    /// As for `FromVoidstar::read`.
-    pub unsafe fn child_read_for<S, T: FromVoidstar>(&mut self, schema: &Schema, data: *const u8, _field: fn(&S) -> &T) -> T {
-        self.child_read::<T>(schema, data)
-    }
-
     pub fn resume(&mut self, idx: usize) {
         if let ReadFrame::Step { step, schema, data, .. } = self.cur {
             self.stack.push(ReadFrame::Step { step, schema, data, idx, env_pushed: true });
@@ -2538,7 +2522,10 @@ macro_rules! int_impl {
                         }
                         handle as $t
                     }
-                    SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::Variant | SerialType::Enum | SerialType::Alphabet => read_int(schema, data) as $t,
+                    SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::Variant | SerialType::Enum | SerialType::Alphabet => {
+                        let v = read_int(schema, data);
+                        <$t>::try_from(v).unwrap_or_else(|_| does_not_hold(stringify!($t), v))
+                    }
                 }
             }
             #[inline]
@@ -2553,6 +2540,7 @@ macro_rules! int_impl {
 }
 int_impl!(i8, Sint8); int_impl!(i16, Sint16); int_impl!(i32, Sint32); int_impl!(i64, Sint64);
 int_impl!(u8, Uint8); int_impl!(u16, Uint16); int_impl!(u32, Uint32); int_impl!(u64, Uint64);
+int_impl!(usize, Uint64); int_impl!(isize, Sint64);
 
 // Write `v` at the schema's own width, which may be narrower or wider than
 // the Rust integer it came from; a value the slot cannot hold is an error,
@@ -2566,7 +2554,6 @@ unsafe fn write_int(schema: &Schema, dest: *mut u8, v: i128) {
                 morloc_throw(format!("Integer overflow: {e}"))
             }
         }
-        SerialType::Bool if v == 0 || v == 1 => core::ptr::write_unaligned(dest, u8::from(v == 1)),
         SerialType::Enum => match morloc_runtime_types::width::arm_tag(v, schema.size) {
             Some(tag) => core::ptr::write_unaligned(dest, tag),
             None => morloc_throw(format!("{v} is not a valid Enum value")),
@@ -2575,14 +2562,20 @@ unsafe fn write_int(schema: &Schema, dest: *mut u8, v: i128) {
             Some(b) => core::ptr::write_unaligned(dest, b),
             None => morloc_throw(format!("{v} is not a symbol of its alphabet")),
         },
-        SerialType::Bool => morloc_throw(format!("{v} is not a valid Bool value")),
-        other @ (SerialType::Nil | SerialType::Float32 | SerialType::Float64 | SerialType::String
+        other @ (SerialType::Nil | SerialType::Bool | SerialType::Float32 | SerialType::Float64 | SerialType::String
         | SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Optional
         | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::IFile
         | SerialType::OStream | SerialType::IStream | SerialType::Variant) => {
             morloc_throw(format!("cannot write an integer where the schema holds {other:?}"))
         }
     }
+}
+
+// A value the native type cannot hold ends the read (NATIVE-11).
+#[cold]
+#[inline(never)]
+fn does_not_hold(native: &str, v: i128) -> ! {
+    morloc_throw(format!("value {v} out of range for the Rust type `{native}` that holds it"))
 }
 
 // Read an integer at schema width, widening to i128 (the common carrier);
@@ -2598,7 +2591,6 @@ unsafe fn read_int(schema: &Schema, data: *const u8) -> i128 {
         SerialType::Uint16 => core::ptr::read_unaligned(data as *const u16) as i128,
         SerialType::Uint32 => core::ptr::read_unaligned(data as *const u32) as i128,
         SerialType::Uint64 => core::ptr::read_unaligned(data as *const u64) as i128,
-        SerialType::Bool => (core::ptr::read_unaligned(data) == 1) as i128,
         SerialType::Int => {
             let size = core::ptr::read_unaligned(data as *const i64);
             if size > 1 {
@@ -2607,7 +2599,7 @@ unsafe fn read_int(schema: &Schema, data: *const u8) -> i128 {
             if size == 0 { 0 } else { core::ptr::read_unaligned(data.add(INT_WORD_OFFSET) as *const i64) as i128 }
         }
         SerialType::Enum | SerialType::Alphabet => i128::from(core::ptr::read_unaligned::<u8>(data)),
-        SerialType::Nil | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant => {
+        SerialType::Nil | SerialType::Bool | SerialType::Float32 | SerialType::Float64 | SerialType::String | SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant => {
             morloc_throw(format!("cannot read an integer where the schema holds {:?}", schema.serial_type))
         }
     }
@@ -2650,6 +2642,9 @@ macro_rules! float_impl {
             unsafe fn read(schema: &Schema, data: *const u8, _space: MorlocSpace) -> Self {
                 match schema.serial_type {
                     SerialType::Float32 => core::ptr::read_unaligned(data as *const f32) as $t,
+                    SerialType::Float64 if std::mem::size_of::<$t>() < 8 => morloc_throw(
+                        "the Rust type `f32` cannot hold a `Real` without rounding it; give it a type whose form is `F32`".to_string(),
+                    ),
                     SerialType::Float64 => core::ptr::read_unaligned(data as *const f64) as $t,
                     SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16
                     | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16
@@ -2675,13 +2670,22 @@ float_impl!(f32, Float32, |x: f32| x);
 float_impl!(f64, Float64, |x: f64| morloc_runtime_types::width::f32_nearest(x)
     .unwrap_or_else(|e| morloc_throw(e.to_string())));
 
+// No other type has `bool` for a form (NATIVE-11).
+#[inline]
+fn require_bool(schema: &Schema) {
+    if schema.serial_type != SerialType::Bool {
+        morloc_throw(format!("the Rust type `bool` cannot hold a value of schema type {:?}", schema.serial_type));
+    }
+}
+
 impl ToVoidstar for bool {
     const IS_LEAF: bool = true;
     #[inline]
     fn shm_size(&self, schema: &Schema) -> usize { schema.width }
     #[inline]
-    unsafe fn write(&self, dest: *mut u8, _cursor: &mut *mut u8, _schema: &Schema) {
-        core::ptr::write_unaligned(dest, if *self { 1u8 } else { 0u8 });
+    unsafe fn write(&self, dest: *mut u8, _cursor: &mut *mut u8, schema: &Schema) {
+        require_bool(schema);
+        core::ptr::write_unaligned(dest, u8::from(*self));
     }
     #[inline]
     unsafe fn write_array(xs: &[Self], elem: &Schema, dst: *mut u8) -> bool {
@@ -2695,7 +2699,8 @@ impl ToVoidstar for bool {
 impl FromVoidstar for bool {
     const IS_LEAF: bool = true;
     #[inline]
-    unsafe fn read(_schema: &Schema, data: *const u8, _space: MorlocSpace) -> Self {
+    unsafe fn read(schema: &Schema, data: *const u8, _space: MorlocSpace) -> Self {
+        require_bool(schema);
         core::ptr::read_unaligned(data) == 1
     }
     #[inline]
@@ -3081,105 +3086,273 @@ impl<T: FromVoidstar> FromVoidstar for std::sync::Arc<T> {
     }
 }
 
-// ---- Fields of a user-written enum arm --------------------------------------
+// ---- Fields of a user-written struct or enum arm -----------------------------
 //
-// A user-written enum's arm is a tuple variant with one field per morloc
-// field, each holding the field's morloc type T as it is or behind a Box or
-// an Arc. Generated code names T and converts through these traits, so the
-// field type the user wrote is checked against morloc's and the value is
-// always marshalled at T.
+// A field of a user-written struct (REC-8) or enum arm (RUST-4) holds its
+// morloc type T as it is or behind a Box or an Arc, and an optional one may
+// hold its pointer inside the Option. Generated code names T and reaches the
+// field only through these traits, so the type the user wrote is checked
+// against morloc's.
 
 /// A field holding a value of morloc type `T`.
 #[diagnostic::on_unimplemented(
-    message = "a field of a user-written Rust enum arm holds `{Self}`, but morloc's field type is `{T}`",
+    message = "a field of a user-written Rust type holds `{Self}`, but its morloc type is `{T}` in Rust",
     label = "expected `{T}`, `Box<{T}>` or `Arc<{T}>`",
-    note = "an arm is a tuple variant with one field per morloc field (`Add(Box<Expr>, Box<Expr>)`); one box of a tuple (`Add(Box<(Expr, Expr)>)`) is not accepted"
+    note = "declare the field's morloc type to match the Rust one (`U32` for `u32`, `[U32]` for `Vec<u32>`), or change the Rust field",
+    note = "an optional field is an `Option` of the value, or of a `Box` or an `Arc` of it",
+    note = "an enum arm is a tuple variant with one field per morloc field (`Add(Box<Expr>, Box<Expr>)`)"
 )]
 pub trait MlcField<T>: Sized {
-    fn field(&self) -> &T;
+    /// What a pointer in the field holds.
+    type Inner;
     fn from_field(v: T) -> Self;
-    fn unfield(self) -> T
+    /// The value moved out, or the field back when another holder shares it.
+    fn try_unfield(self) -> Result<T, Self>;
+    /// The value moved out, `copy` making what a shared pointer holds.
+    fn unfield(self, copy: impl FnOnce(&Self::Inner) -> Self::Inner) -> T;
+}
+
+/// A field read in place at morloc's type.
+#[diagnostic::on_unimplemented(
+    message = "a field of a user-written Rust type holds `{Self}`, which cannot be read as `{T}`, its morloc type in Rust",
+    note = "the field's type must be its morloc type, alone or in a `Box` or an `Arc`; an optional field that holds a pointer is read as a copy, so what it points to must be `Clone`"
+)]
+pub trait MlcView<T>: MlcField<T> {
+    type Ref<'a>: std::ops::Deref<Target = T>
+    where
+        Self: 'a,
+        T: 'a;
+    fn field(&self) -> Self::Ref<'_>;
+    fn mlc_copied(&self) -> T
     where
         T: Clone;
 }
 
+/// A field changed in place.
+pub trait MlcFieldMut<T>: MlcField<T> {
+    fn field_mut(&mut self, copy: impl FnOnce(&T) -> T) -> &mut T;
+}
+
+/// The field itself, once its type is known to hold `T`: a pointer is
+/// transparent on the wire, so the field is marshalled as it is.
+#[inline(always)]
+pub fn held_field<T, F: MlcField<T>>(f: &F) -> &F {
+    f
+}
+
+macro_rules! view_in_place {
+    () => {
+        type Ref<'a>
+            = &'a T
+        where
+            Self: 'a,
+            T: 'a;
+        #[inline(always)]
+        fn field(&self) -> &T {
+            self
+        }
+        #[inline(always)]
+        fn mlc_copied(&self) -> T
+        where
+            T: Clone,
+        {
+            T::clone(self)
+        }
+    };
+}
+
 impl<T> MlcField<T> for T {
-    fn field(&self) -> &T {
-        self
-    }
+    type Inner = T;
+    #[inline(always)]
     fn from_field(v: T) -> Self {
         v
     }
-    fn unfield(self) -> T
-    where
-        T: Clone,
-    {
+    #[inline(always)]
+    fn try_unfield(self) -> Result<T, Self> {
+        Ok(self)
+    }
+    #[inline(always)]
+    fn unfield(self, _copy: impl FnOnce(&T) -> T) -> T {
+        self
+    }
+}
+impl<T> MlcView<T> for T {
+    view_in_place!();
+}
+impl<T> MlcFieldMut<T> for T {
+    #[inline(always)]
+    fn field_mut(&mut self, _copy: impl FnOnce(&T) -> T) -> &mut T {
         self
     }
 }
 
 impl<T> MlcField<T> for Box<T> {
-    fn field(&self) -> &T {
-        self
-    }
+    type Inner = T;
     fn from_field(v: T) -> Self {
         Box::new(v)
     }
-    fn unfield(self) -> T
-    where
-        T: Clone,
-    {
+    fn try_unfield(self) -> Result<T, Self> {
+        Ok(*self)
+    }
+    fn unfield(self, _copy: impl FnOnce(&T) -> T) -> T {
         *self
+    }
+}
+impl<T> MlcView<T> for Box<T> {
+    view_in_place!();
+}
+impl<T> MlcFieldMut<T> for Box<T> {
+    fn field_mut(&mut self, _copy: impl FnOnce(&T) -> T) -> &mut T {
+        self
     }
 }
 
 impl<T> MlcField<T> for std::sync::Arc<T> {
-    fn field(&self) -> &T {
-        self
-    }
+    type Inner = T;
     fn from_field(v: T) -> Self {
         std::sync::Arc::new(v)
     }
-    fn unfield(self) -> T
-    where
-        T: Clone,
-    {
-        std::sync::Arc::try_unwrap(self).unwrap_or_else(|a| (*a).clone())
+    fn try_unfield(self) -> Result<T, Self> {
+        std::sync::Arc::try_unwrap(self)
+    }
+    fn unfield(self, copy: impl FnOnce(&T) -> T) -> T {
+        std::sync::Arc::try_unwrap(self).unwrap_or_else(|a| copy(&a))
+    }
+}
+impl<T> MlcView<T> for std::sync::Arc<T> {
+    view_in_place!();
+}
+impl<T> MlcFieldMut<T> for std::sync::Arc<T> {
+    fn field_mut(&mut self, copy: impl FnOnce(&T) -> T) -> &mut T {
+        if std::sync::Arc::get_mut(self).is_none() {
+            *self = std::sync::Arc::new(copy(self));
+        }
+        match std::sync::Arc::get_mut(self) {
+            Some(v) => v,
+            None => unreachable!(),
+        }
     }
 }
 
-/// A field holding a value of morloc type `?T`.
-#[diagnostic::on_unimplemented(
-    message = "an optional field of a user-written Rust enum arm holds `{Self}`, but morloc's field type is `?{T}`",
-    label = "expected `Option<{T}>`, `Option<Box<{T}>>` or `Option<Arc<{T}>>`"
-)]
-pub trait MlcOptField<T>: Sized {
-    fn opt(&self) -> Option<&T>;
-    fn from_opt(v: Option<T>) -> Self;
-    fn unfield_opt(self) -> Option<T>
-    where
-        T: Clone;
+/// RUST-6: a pointer-sized field holds the 64-bit integer of its sign.
+macro_rules! sized_field {
+    ($num:ty, $held:ty, $f:ident => $get:expr, $v:ident => $put:expr) => {
+        impl MlcField<$num> for $held {
+            type Inner = $num;
+            #[inline(always)]
+            fn from_field($v: $num) -> Self {
+                $put
+            }
+            #[inline(always)]
+            fn try_unfield(self) -> Result<$num, Self> {
+                Ok(self.mlc_copied())
+            }
+            #[inline(always)]
+            fn unfield(self, _copy: impl FnOnce(&$num) -> $num) -> $num {
+                self.mlc_copied()
+            }
+        }
+        impl MlcView<$num> for $held {
+            type Ref<'a> = FieldCopy<$num>;
+            #[inline(always)]
+            fn field(&self) -> FieldCopy<$num> {
+                FieldCopy(self.mlc_copied())
+            }
+            #[inline(always)]
+            fn mlc_copied(&self) -> $num {
+                let $f = self;
+                $get as $num
+            }
+        }
+    };
+}
+sized_field!(u64, usize, f => *f, v => v as usize);
+sized_field!(u64, Box<usize>, f => **f, v => Box::new(v as usize));
+sized_field!(u64, std::sync::Arc<usize>, f => **f, v => std::sync::Arc::new(v as usize));
+sized_field!(i64, isize, f => *f, v => v as isize);
+sized_field!(i64, Box<isize>, f => **f, v => Box::new(v as isize));
+sized_field!(i64, std::sync::Arc<isize>, f => **f, v => std::sync::Arc::new(v as isize));
+
+/// An optional field that holds a pointer has no `Option<T>` in memory to
+/// lend, so a read of it holds a copy.
+pub struct FieldCopy<T>(T);
+impl<T> std::ops::Deref for FieldCopy<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
 }
 
-impl<T, F: MlcField<T>> MlcOptField<T> for Option<F> {
-    fn opt(&self) -> Option<&T> {
-        self.as_ref().map(F::field)
+macro_rules! view_a_copy {
+    ($t:ty) => {
+        type Ref<'a>
+            = FieldCopy<$t>
+        where
+            Self: 'a,
+            $t: 'a;
+        fn field(&self) -> FieldCopy<$t> {
+            FieldCopy(MlcView::<$t>::mlc_copied(self))
+        }
+    };
+}
+
+impl<T> MlcField<Option<T>> for Option<Box<T>> {
+    type Inner = T;
+    fn from_field(v: Option<T>) -> Self {
+        v.map(Box::new)
     }
-    fn from_opt(v: Option<T>) -> Self {
-        v.map(F::from_field)
+    fn try_unfield(self) -> Result<Option<T>, Self> {
+        Ok(self.map(|b| *b))
     }
-    fn unfield_opt(self) -> Option<T>
-    where
-        T: Clone,
-    {
-        self.map(F::unfield)
+    fn unfield(self, _copy: impl FnOnce(&T) -> T) -> Option<T> {
+        self.map(|b| *b)
+    }
+}
+impl<T: Clone> MlcView<Option<T>> for Option<Box<T>> {
+    view_a_copy!(Option<T>);
+    fn mlc_copied(&self) -> Option<T> {
+        self.as_deref().cloned()
     }
 }
 
-/// The field itself, once its type is known to hold morloc's `?T`: it is
-/// marshalled as it is, its pointer being transparent on the wire.
-pub fn opt_field<T, F: MlcOptField<T>>(f: &F) -> &F {
-    f
+impl<T> MlcField<Option<T>> for Option<std::sync::Arc<T>> {
+    type Inner = T;
+    fn from_field(v: Option<T>) -> Self {
+        v.map(std::sync::Arc::new)
+    }
+    fn try_unfield(self) -> Result<Option<T>, Self> {
+        self.map(std::sync::Arc::try_unwrap).transpose().map_err(Some)
+    }
+    fn unfield(self, copy: impl FnOnce(&T) -> T) -> Option<T> {
+        self.map(|a| a.unfield(copy))
+    }
+}
+impl<T: Clone> MlcView<Option<T>> for Option<std::sync::Arc<T>> {
+    view_a_copy!(Option<T>);
+    fn mlc_copied(&self) -> Option<T> {
+        self.as_deref().cloned()
+    }
+}
+
+// An optional that refers to its own record is boxed in Rust, whatever
+// pointer the user's field holds.
+impl<T> MlcField<Option<Box<T>>> for Option<std::sync::Arc<T>> {
+    type Inner = T;
+    fn from_field(v: Option<Box<T>>) -> Self {
+        v.map(std::sync::Arc::from)
+    }
+    fn try_unfield(self) -> Result<Option<Box<T>>, Self> {
+        self.map(std::sync::Arc::try_unwrap).transpose().map(|v| v.map(Box::new)).map_err(Some)
+    }
+    fn unfield(self, copy: impl FnOnce(&T) -> T) -> Option<Box<T>> {
+        self.map(|a| Box::new(a.unfield(copy)))
+    }
+}
+impl<T: Clone> MlcView<Option<Box<T>>> for Option<std::sync::Arc<T>> {
+    view_a_copy!(Option<Box<T>>);
+    fn mlc_copied(&self) -> Option<Box<T>> {
+        self.as_deref().map(|v| Box::new(v.clone()))
+    }
 }
 
 // ---- Deferred release of recursive nodes ------------------------------------
@@ -5094,6 +5267,174 @@ impl<'a, A> FromArg<Give<'a, Vec<A>>> for &'a [A] {
     }
 }
 
+/// RUST-5: an optional or a path read in place.
+macro_rules! lent_arg {
+    ([$($g:tt)*] $from:ty => $to:ty, $s:ident => $e:expr) => {
+        impl<'a, $($g)*> FromArg<Lend<'a, $from>> for $to {
+            #[inline(always)]
+            fn from_arg(s: Lend<'a, $from>) -> Self {
+                let $s = s.0;
+                $e
+            }
+        }
+        impl<'a, $($g)*> FromArg<Give<'a, $from>> for $to {
+            #[inline(always)]
+            fn from_arg(s: Give<'a, $from>) -> Self {
+                let $s = given(s);
+                $e
+            }
+        }
+    };
+}
+lent_arg!([T] Option<T> => Option<&'a T>, s => s.as_ref());
+lent_arg!([] Option<String> => Option<&'a str>, s => s.as_deref());
+lent_arg!([] Option<String> => Option<&'a std::path::Path>, s => s.as_deref().map(std::path::Path::new));
+lent_arg!([A] Option<Vec<A>> => Option<&'a [A]>, s => s.as_deref());
+lent_arg!([] String => &'a std::path::Path, s => std::path::Path::new(s));
+lent_arg!([] Wire<String> => &'a std::path::Path, s => std::path::Path::new(<&str>::from_arg(Lend(s))));
+
+const _: () = assert!(size_of::<usize>() == size_of::<u64>() && align_of::<usize>() == align_of::<u64>());
+
+/// RUST-6: a 64-bit integer as the parameter type a sourced function gives it.
+#[diagnostic::on_unimplemented(
+    message = "RUST-6: a sourced Rust function cannot take `{Self}` for a `{N}`",
+    note = "a U64 parameter is written u64 or usize, an I64 one i64 or isize, never a reference or a generic"
+)]
+pub trait FromNumber<N>: Sized {
+    fn from_number(n: N) -> Self;
+}
+
+/// RUST-6: what a sourced function returns, as morloc's type `T`.
+#[diagnostic::on_unimplemented(
+    message = "RUST-6: a sourced Rust function cannot return `{Self}` for a `{T}`",
+    note = "a U64 is returned as u64 or usize, an I64 as i64 or isize"
+)]
+pub trait Returned<T> {
+    fn returned(self) -> T;
+}
+
+/// RUST-6: a list of 64-bit integers as a parameter's type.
+#[diagnostic::on_unimplemented(
+    message = "RUST-5: a sourced Rust function cannot take `{Self}` for this argument",
+    note = "write the parameter as Vec<A> or &[A], A being u64 or usize for a U64 and i64 or isize for an I64"
+)]
+pub trait FromNumbers<'a, N>: Sized {
+    fn lent(xs: &'a [N]) -> Self;
+    fn given<L: Numbers<N>>(xs: &'a mut Option<L>) -> Self;
+}
+
+/// A list of numbers a sourced function is given: a vector, or one not decoded.
+pub trait Numbers<N> {
+    fn numbers(&self) -> &[N];
+    fn into_numbers(self) -> Vec<N>;
+}
+impl<N> Numbers<N> for Vec<N> {
+    fn numbers(&self) -> &[N] {
+        self
+    }
+    fn into_numbers(self) -> Vec<N> {
+        self
+    }
+}
+impl<N: FromVoidstar> Numbers<N> for Wire<Vec<N>> {
+    fn numbers(&self) -> &[N] {
+        self
+    }
+    fn into_numbers(self) -> Vec<N> {
+        self.owned()
+    }
+}
+
+macro_rules! number_forms {
+    ($num:ty, $form:ty) => {
+        impl FromNumber<$num> for $form {
+            #[inline(always)]
+            fn from_number(n: $num) -> Self {
+                n as $form
+            }
+        }
+        impl Returned<$num> for $form {
+            #[inline(always)]
+            fn returned(self) -> $num {
+                self as $num
+            }
+        }
+        impl Returned<Option<$num>> for Option<$form> {
+            #[inline(always)]
+            fn returned(self) -> Option<$num> {
+                self.map(|n| n as $num)
+            }
+        }
+        impl Returned<Vec<$num>> for Vec<$form> {
+            #[inline(always)]
+            fn returned(self) -> Vec<$num> {
+                let mut v = std::mem::ManuallyDrop::new(self);
+                // SAFETY: the two types have one size, alignment and set of values.
+                unsafe { Vec::from_raw_parts(v.as_mut_ptr() as *mut $num, v.len(), v.capacity()) }
+            }
+        }
+        impl<'a> FromNumbers<'a, $num> for &'a [$form] {
+            #[inline(always)]
+            fn lent(xs: &'a [$num]) -> Self {
+                // SAFETY: the two types have one size, alignment and set of values.
+                unsafe { std::slice::from_raw_parts(xs.as_ptr() as *const $form, xs.len()) }
+            }
+            #[inline(always)]
+            fn given<L: Numbers<$num>>(xs: &'a mut Option<L>) -> Self {
+                match xs {
+                    Some(v) => Self::lent(v.numbers()),
+                    None => morloc_infra_abort("RUST-5: an argument was given twice"),
+                }
+            }
+        }
+        impl<'a> FromNumbers<'a, $num> for Vec<$form> {
+            #[inline(always)]
+            fn lent(xs: &'a [$num]) -> Self {
+                <&[$form]>::lent(xs).to_vec()
+            }
+            #[inline(always)]
+            fn given<L: Numbers<$num>>(xs: &'a mut Option<L>) -> Self {
+                match xs.take() {
+                    Some(v) => {
+                        let mut v = std::mem::ManuallyDrop::new(v.into_numbers());
+                        // SAFETY: the two types have one size, alignment and set of values.
+                        unsafe { Vec::from_raw_parts(v.as_mut_ptr() as *mut $form, v.len(), v.capacity()) }
+                    }
+                    None => morloc_infra_abort("RUST-5: an argument was given twice"),
+                }
+            }
+        }
+    };
+}
+number_forms!(u64, u64);
+number_forms!(u64, usize);
+number_forms!(i64, i64);
+number_forms!(i64, isize);
+
+/// RUST-6
+#[inline(always)]
+pub fn pass_number<N, P: FromNumber<N>>(n: N) -> P {
+    P::from_number(n)
+}
+
+/// RUST-6
+#[inline(always)]
+pub fn lend_numbers<'a, N, P: FromNumbers<'a, N>>(xs: &'a [N]) -> P {
+    P::lent(xs)
+}
+
+/// RUST-6
+#[inline(always)]
+pub fn give_numbers<'a, N, L: Numbers<N>, P: FromNumbers<'a, N>>(xs: &'a mut Option<L>) -> P {
+    P::given(xs)
+}
+
+/// RUST-6
+#[inline(always)]
+pub fn returned<T, R: Returned<T>>(r: R) -> T {
+    r.returned()
+}
+
 /// RUST-5: a list argument the caller still needs, lent as a slice.
 pub struct LendList<'a, A>(pub &'a [A]);
 /// RUST-5: a list argument the caller is done with.
@@ -6061,35 +6402,50 @@ mod user_field_tests {
     use super::*;
     use std::sync::Arc;
 
-    // Each field form a user-written enum arm may use converts to and from
-    // morloc's type.
+    // Not Clone: plain and Box fields never need it.
+    #[derive(Debug, PartialEq)]
+    struct Once(i64);
+
     #[test]
     fn plain_box_and_arc_fields_hold_morloc_values() {
-        let p: i64 = MlcField::<i64>::from_field(3);
-        let b: Box<i64> = MlcField::<i64>::from_field(4);
-        let a: Arc<i64> = MlcField::<i64>::from_field(5);
-        assert_eq!(*MlcField::<i64>::field(&p) + *MlcField::<i64>::field(&b) + *MlcField::<i64>::field(&a), 12);
-        assert_eq!(MlcField::<i64>::unfield(b), 4);
-        assert_eq!(MlcField::<i64>::unfield(p), 3);
+        let p: Once = MlcField::<Once>::from_field(Once(3));
+        let mut b: Box<Once> = MlcField::<Once>::from_field(Once(4));
+        let a: Arc<Once> = MlcField::<Once>::from_field(Once(5));
+        assert_eq!(MlcView::<Once>::field(&p).0 + MlcView::<Once>::field(&b).0 + MlcView::<Once>::field(&a).0, 12);
+        assert!(std::ptr::eq(MlcView::<Once>::field(&a), &*a));
+        MlcFieldMut::<Once>::field_mut(&mut b, |_| unreachable!()).0 = 6;
+        assert_eq!(MlcField::<Once>::unfield(b, |_| unreachable!()), Once(6));
+        assert_eq!(MlcField::<Once>::unfield(p, |_| unreachable!()), Once(3));
+        assert_eq!(MlcField::<Once>::unfield(a, |_| unreachable!()), Once(5));
     }
 
     #[test]
     fn an_arc_field_is_taken_when_unique_and_copied_when_shared() {
         let a: Arc<String> = MlcField::<String>::from_field("x".to_string());
         let keep = Arc::clone(&a);
-        assert_eq!(MlcField::<String>::unfield(a), "x");
+        let a = MlcField::<String>::try_unfield(a).unwrap_err();
+        assert_eq!(MlcField::<String>::unfield(a, String::clone), "x");
         assert_eq!(Arc::strong_count(&keep), 1);
-        assert_eq!(MlcField::<String>::unfield(keep), "x");
+        let mut other = Arc::clone(&keep);
+        MlcFieldMut::<String>::field_mut(&mut other, String::clone).push('y');
+        assert_eq!((keep.as_str(), other.as_str()), ("x", "xy"));
+        assert_eq!(MlcField::<String>::unfield(keep, |_| unreachable!()), "x");
     }
 
     #[test]
-    fn optional_fields_behind_pointers_hold_optionals() {
-        let b: Option<Box<i64>> = MlcOptField::<i64>::from_opt(Some(7));
-        let a: Option<Arc<i64>> = MlcOptField::<i64>::from_opt(None);
-        assert_eq!(MlcOptField::<i64>::opt(&b), Some(&7));
-        assert_eq!(MlcOptField::<i64>::opt(&a), None);
-        assert_eq!(MlcOptField::<i64>::unfield_opt(b), Some(7));
-        assert!(std::ptr::eq(opt_field::<i64, _>(&a), &a));
+    fn an_optional_field_is_lent_unless_a_pointer_holds_its_value() {
+        let p: Option<Once> = MlcField::<Option<Once>>::from_field(Some(Once(1)));
+        assert!(std::ptr::eq(MlcView::<Option<Once>>::field(&p), &p));
+        let b: Option<Box<i64>> = MlcField::<Option<i64>>::from_field(Some(7));
+        let a: Option<Arc<i64>> = MlcField::<Option<i64>>::from_field(None);
+        assert_eq!(*MlcView::<Option<i64>>::field(&b), Some(7));
+        assert_eq!(MlcView::<Option<i64>>::mlc_copied(&a), None);
+        assert_eq!(MlcField::<Option<i64>>::unfield(b, |_| unreachable!()), Some(7));
+        assert!(std::ptr::eq(held_field::<Option<i64>, _>(&a), &a));
+        let once: Option<Arc<Once>> = MlcField::<Option<Once>>::from_field(Some(Once(2)));
+        assert_eq!(MlcField::<Option<Once>>::unfield(once, |_| unreachable!()), Some(Once(2)));
+        let own: Option<Arc<i64>> = MlcField::<Option<Box<i64>>>::from_field(Some(Box::new(8)));
+        assert_eq!(MlcView::<Option<Box<i64>>>::mlc_copied(&own), Some(Box::new(8)));
     }
 }
 

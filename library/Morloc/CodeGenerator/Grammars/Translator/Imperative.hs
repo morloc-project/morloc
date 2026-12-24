@@ -66,6 +66,7 @@ module Morloc.CodeGenerator.Grammars.Translator.Imperative
   , LoopResult (..)
   , LoopLocal (..)
   , ArgSite (..)
+  , plainSourcedCall
   , IOwnership (..)
   , FieldRead (..)
 
@@ -498,6 +499,10 @@ buildProgramM labels templates sources includes es translateSeg getSchemas closu
   schemas <- getSchemas
   return $ buildProgram labels templates sources includes manifolds es schemas closureTable
 
+-- | A call of a named source function with the arguments as they are.
+plainSourcedCall :: MDoc -> [MDoc] -> MDoc
+plainSourcedCall f as = f <> (if null as then tupled as else tupledNoFold as)
+
 -- | Which kind of call an argument is being passed into. Members that vary
 -- argument passing by call kind (currently only Rust) branch on this; the
 -- others ignore it. Every argument-emission site names its kind, so a new
@@ -571,6 +576,9 @@ data LowerConfig m = LowerConfig
   -- ^ The value a source call given this many arguments returns, of this
   -- type, as morloc holds it. Default is identity; Rust stores a function
   -- the host made ('impl Fn') as a function value (HOST-8).
+  , lcSourcedCall :: Source -> [TypeM] -> [MDoc] -> MDoc
+  -- ^ A source function called with these arguments, already adapted by
+  -- 'lcSourcedArg', given the morloc type of each.
   , lcSourcedArg :: ArgSite -> IOwnership -> TypeM -> MDoc -> MDoc
   -- ^ How to pass one argument at a call, given the call kind ('ArgSite'), the
   -- argument's ownership ('IOwnership'), its 'TypeM', and its rendered
@@ -705,7 +713,12 @@ data LowerConfig m = LowerConfig
   , lcWireListIter :: MDoc -> MDoc -> (MDoc, MDoc)
   -- ^ A native list walked to write its wire form, and its loop variable:
   -- the collection to loop over and how the body names an element.
-  , lcRecordAccessor :: NamType -> FVar -> MDoc -> MDoc -> m MDoc
+  , lcRecordAccessor :: NamType -> FVar -> Bool -> SerialAST -> MDoc -> MDoc -> m (MDoc, Bool)
+  -- ^ A field of a native record on its way to the wire, given whether the
+  -- field is moved out of the record and its wire form, with whether parts of
+  -- what is given may be moved out in turn.
+  , lcWireField :: SerialAST -> Key -> SerialAST -> IExpr -> m IExpr
+  -- ^ A field read from the wire, as the native record given first holds it.
   , lcDeserialRecordAccessor :: Int -> Key -> MDoc -> MDoc
   -- ^ How to access record fields during deserialization.
   -- For Python/R: same as lcRecordAccessor (by key name)
@@ -1120,7 +1133,9 @@ nativeToWire cfg use v0 s0
       let v' = render $ (helperVar cfg) idx
       return (concat befores ++ [IAssign v' typeM (ITupleLit exprs)], IVar v')
     construct how v obj@(SerialObject _ namType fv _ rs) = do
-      results <- mapM (\(key, s) -> lcRecordAccessor cfg namType fv v (pretty key) >>= (\part -> go how part s)) rs
+      results <- mapM (\(key, s) -> do
+        (part, movable) <- lcRecordAccessor cfg namType fv (how == Moved && isOpaqueLeaf cfg s) s v (pretty key)
+        go (if how == Moved && not movable then Copied else how) part s) rs
       let (befores, exprs) = unzip results
       idx <- lcNewIndex cfg
       typeM <- if how == Lent && refers obj then return (Just (ITyTuple (map (const ITyUnknown) rs))) else lcSerialAstType cfg obj
@@ -1239,7 +1254,8 @@ wireToNative cfg v0 = check v0 . closeClosures
       typeM <- lcDeserialAstType cfg obj
       idx <- lcNewIndex cfg
       let v' = render $ (helperVar cfg) idx
-      let lit = IRecordLit namType fv (zipSame (map fst rs) exprs)
+      held <- mapM (\((k, s), e) -> (,) k <$> lcWireField cfg obj k s e) (zipSame rs exprs)
+      let lit = IRecordLit namType fv held
       return
         (IVar v', concat befores ++ [IAssign v' typeM lit])
     construct v opt@(SerialOptional _ innerS) = do
@@ -2207,7 +2223,7 @@ ownedPartLets mayBorrow lendElems g root = base <> siblings
     partRoot p = case p of
       BorrowCtorField _ q _ _ -> rootOf q
       BorrowElem q _ -> rootOf q
-      BorrowField j _ -> Just j
+      BorrowField _ j _ -> Just j
       BorrowLet j q (BorrowVar k) | j == k -> partRoot q
       _ -> Nothing
     rootOf (BorrowVar j) = Just j
@@ -2323,8 +2339,8 @@ data BorrowPart
   = BorrowVar Int
   | BorrowCtorField TypeF BorrowPart Text Integer
   -- ^ the subject's type, the subject, the arm and the field
-  | BorrowField Int [Either Int Text]
-  -- ^ a getter of one path
+  | BorrowField TypeF Int [Either Int Text]
+  -- ^ a getter of one path, with its receiver's type
   | BorrowElem BorrowPart Integer
   -- ^ a list subject and the element's index
   | BorrowIf BorrowTest BorrowPart BorrowPart
@@ -2350,7 +2366,7 @@ borrowPartOf mayBorrow = go
           StepCtor n k -> (\p -> BorrowCtorField (typeFof s) p n k) <$> go env s
           StepElem k -> (`BorrowElem` k) <$> go env s
           StepGet {}
-            | Just (path, j) <- getterOfVar e, env j -> Just (BorrowField j path)
+            | Just (path, j) <- getterOfVar e, env j -> Just (BorrowField (typeFof s) j path)
           _ -> Nothing
       | otherwise = case e of
           IfN _ c a b
@@ -3150,11 +3166,15 @@ forkChecked cfg unit result call = mergePoolDocs (const (result (lcForkChecked c
 -- | What a fold's step or combine is: a sourced function itself, a
 -- generated function that captures nothing (its name), or any other
 -- function value (COPY-7).
-data FoldFn = FoldSourced | FoldManifold MDoc | FoldValue
+data FoldFn
+  = FoldSourced Source [TypeF] TypeF
+  -- ^ with its parameters' types and its result's
+  | FoldManifold MDoc
+  | FoldValue
 
 foldFn :: LowerConfig m -> NativeExpr -> FoldFn
 foldFn cfg e
-  | isSourcedFn e = FoldSourced
+  | ExeN (FunF ts r) (SrcCallP _ src) <- e, isSourcedFn e = FoldSourced src ts r
   | ManN (NativeManifold m _ form _) <- e, capturesNothing form = FoldManifold (lcManifoldName cfg m)
   | otherwise = FoldValue
 
@@ -3198,7 +3218,7 @@ lowerNativeExprRaw cfg _ (AppExeN_ resT (SrcCallP _ src) es1) = do
       handleFunctionArgs exprs =
         case provideClosure src (zipWithSame (\(i, t, own) e -> lcSourcedArg cfg (site i) own t e) (zip3Indexed 0 argTypes owns) exprs) of
           [] -> lcSrcName cfg src
-          (g0 : gs) -> foldl (lcApplySrcGroup cfg) (lcSrcName cfg src <> (if null g0 then tupled g0 else tupledNoFold g0)) gs
+          (g0 : gs) -> foldl (lcApplySrcGroup cfg) (lcSourcedCall cfg src [argTypes !! i | i <- firstGroup] g0) gs
       asIs = map (poolExpr . laDocs) es
       call = case [v | Just (v, _) <- kept] of
         [] -> handleFunctionArgs asIs

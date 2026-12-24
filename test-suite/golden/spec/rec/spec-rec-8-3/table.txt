@@ -1,0 +1,54 @@
+-- REC-8: a field of a user-written C++ struct holds its morloc type, plain
+-- or in a std::shared_ptr<const T>, or for an integer another width, which
+-- refuses what it cannot hold. Any other type is refused at build. The
+-- columns are read by test-suite/tools/native-types.py.
+
+-- the morloc type itself, at the ends of its range
+int8_t | I8 | 0 ; -128 ; 127
+int16_t | I16 | 0 ; -32768 ; 32767
+int32_t | I32 | 0 ; -2147483648 ; 2147483647
+int64_t | I64 | 0 ; -9223372036854775808 ; 9223372036854775807
+uint8_t | U8 | 0 ; 255
+uint16_t | U16 | 0 ; 65535
+uint32_t | U32 | 0 ; 4294967295
+uint64_t | U64 | 0 ; 9223372036854775808 ; 18446744073709551615
+int | Int | 0 ; -2147483648 ; 2147483647
+float | F32 | 0 ; 1.5
+double | Real | 0 ; 0.1 ; 1.5
+bool | Bool | false ; true
+std::string | Str | "ab" ; ""
+std::vector<float> | [F32] | [1.5] ; []
+std::vector<uint8_t> | [U8] | [255,254] ; []
+std::deque<double> | Deque Real | [1.5,2.5] ; []
+std::tuple<int,int> | (Int,Int) | [1,2]
+std::optional<int> | ?Int | 7 ; null
+-- another numeric type that can hold the values, refusing those it cannot
+int64_t | Int | 0 ; -2147483648 ; 2147483647
+int32_t | I64 | 0 ; -2147483648 ; 2147483647 ; -2147483649 ; 2147483648 ; 5000000000
+uint32_t | I64 | 0 ; 4294967295 ; 4294967296 ; -1
+uint8_t | I64 | 0 ; 255 ; 256 ; -1
+uint64_t | I64 | 0 ; 7 ; 9223372036854775807 ; -1 ; -9223372036854775808
+uint64_t | I32 | 0 ; 7 ; 2147483647 ; -1
+int64_t | U64 | 0 ; 9223372036854775807 ; 9223372036854775808 ; 18446744073709551615
+int64_t | U8 | 0 ; 255
+int32_t | U32 | 0 ; 2147483647 ; 2147483648
+double | F32 | 0 ; 1.5
+-- a number of another kind
+! float | Real | 0 ; 0.1
+! int64_t | Real | 0 ; 1.5
+! double | I64 | 0 ; 9007199254740993
+! bool | I64 | 0 ; 1 ; 2
+! bool | Int | 0 ; 1 ; 2
+-- another shape
+std::shared_ptr<const std::vector<double>> | [Real] | [1.5]
+std::shared_ptr<const int64_t> | I64 | 7
+std::shared_ptr<const std::string> | Str | "ab"
+! std::optional<int64_t> | I64 | 7
+! std::optional<std::vector<double>> | [Real] | [1.5]
+! int64_t | ?I64 | 7 ; null
+! std::vector<float> | [Real] | [0.5] ; [0.1]
+! std::vector<int32_t> | [I64] | [0] ; [5000000000]
+! std::deque<double> | [Real] | [1.5]
+! std::tuple<int64_t,int64_t> | [I64] | [1,2]
+! std::vector<int64_t> | (I64,I64) | [1,2]
+! std::tuple<float,int64_t> | (Real,I64) | [0.5,1] ; [0.1,1]

@@ -65,3 +65,8 @@
   evaluated") says a `let` used only inside `@try` is caught there, that one
   used in a single arm is computed in the arm, and that `let` and `where`
   differ in exactly one way. EVAL-4 rules otherwise.
+- **A `where` value read through a setter is computed twice.** [reproduced,
+  2026-12-24, 0.117.0] Violates EVAL-3. `f x = two (.(.n = 5) h) h where h =
+  mk x` calls the sourced `mk` twice, in Python and in Rust; so do two
+  getters given away, `g (eat (.c h)) (eat (.c h))` [read in the Rust pool].
+  `two h h`, and the same bodies with `let`, call it once.

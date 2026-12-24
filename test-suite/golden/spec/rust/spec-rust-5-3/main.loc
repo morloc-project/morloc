@@ -1,0 +1,61 @@
+-- RUST-5: a parameter for a ?T may be an Option<&T>, for a ?Str an
+-- Option<&str>, for a ?[A] an Option<&[A]>, and for a Str a &Path. Each is
+-- lent from the value morloc holds: `counted` reports a value, then the
+-- clones made.
+module main (len, rest, file, item, last, twice, onPath, sum, counted)
+
+import root-rust
+
+newtype Counted = Int
+type Rust => Counted = "Counted"
+
+instance Packable Int Counted where
+  source Rust from "f.rs" ("pack_counted" as pack, "unpack_counted" as unpack)
+
+source Rust from "f.rs"
+  ( "opt_len" as optLen, "opt_string" as optString, "opt_path" as optPath, "opt_own" as optOwn
+  , "has_makefile" as hasMakefile, "opt_sum" as optSum, "mk_opt" as mkOpt, "tally" )
+optLen :: ?Str -> Int
+optString :: ?Str -> Int
+optPath :: ?Str -> Bool
+optOwn :: ?Str -> Int
+hasMakefile :: Str -> Bool
+optSum :: ?[Real] -> Real
+mkOpt :: Int -> ?Counted
+tally :: ?Counted -> [Int]
+
+--' Option<&str>, given at its last use
+len :: (?Str, Int) -> Int
+len p = let s = .0 p in optLen s
+
+--' Option<&String>
+rest :: (?Str, Int) -> Int
+rest p = let s = .0 p in optString s
+
+--' Option<&Path>
+file :: (?Str, Int) -> Bool
+file p = let s = .0 p in optPath s
+
+--' Option<String>
+item :: (?Str, Int) -> Int
+item p = let s = .0 p in optOwn s
+
+--' Lent twice, then given
+last :: (?Str, Int) -> (Int, Int, Int)
+last p = let s = .0 p in (optLen s, optString s, optOwn s)
+
+--' Lent to one function twice
+twice :: (?Str, Int) -> (Int, Int)
+twice p = let s = .0 p in (optLen s, optLen s)
+
+--' &Path
+onPath :: Str -> (Bool, Bool)
+onPath p = (hasMakefile p, hasMakefile p)
+
+--' Option<&[f64]>
+sum :: (?[Real], Int) -> Real
+sum p = optSum (.0 p)
+
+--' No copy of what is lent
+counted :: Int -> ([Int], [Int])
+counted n = let c = mkOpt n in (tally c, tally c)

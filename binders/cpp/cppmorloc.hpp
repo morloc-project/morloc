@@ -584,54 +584,162 @@ inline void guard_scalar_schema(const Schema* schema, const char* fn) {
 // declared morloc type (e.g. `int` returning 200 declared as `Int8`),
 // which would otherwise truncate silently into the wire payload.
 template<typename Wire, typename Src>
-Wire check_range_narrow(const Src& data, const char* name) {
-    if constexpr (std::is_arithmetic_v<Src>) {
-        using SLim = std::numeric_limits<Wire>;
-        if constexpr (std::is_floating_point_v<Src>) {
-            // Narrowing a non-finite float (Inf/NaN) to an integer via
-            // static_cast is UB -- Apple-clang on ARM64 may trap or yield
-            // garbage. Reject it cleanly.
-            if (!std::isfinite(data)) {
-                std::ostringstream oss;
-                oss << "Cannot convert non-finite value to integer type " << name;
-                throw std::overflow_error(oss.str());
-            }
-            // A FINITE but out-of-range float is ALSO UB to static_cast into an
-            // integer, so range-check in floating point BEFORE the narrowing
-            // cast, against exact power-of-two bounds (representable in long
-            // double even where it is 64-bit): the valid signed range is
-            // [-2^(w-1), 2^(w-1)) and unsigned is [0, 2^w).
-            long double d = static_cast<long double>(data);
-            long double hi_excl = std::ldexp(1.0L, std::numeric_limits<Wire>::digits);
-            long double lo = std::is_signed_v<Wire> ? -hi_excl : 0.0L;
-            if (!(d >= lo && d < hi_excl)) {
-                std::ostringstream oss;
-                oss << "Integer overflow: value " << data << " out of range for " << name;
-                throw std::overflow_error(oss.str());
-            }
-        } else if constexpr (std::is_signed_v<Src>) {
-            int64_t v = static_cast<int64_t>(data);
-            int64_t lo = static_cast<int64_t>(SLim::min());
-            int64_t hi = static_cast<int64_t>(SLim::max());
-            if (v < lo || v > hi) {
-                std::ostringstream oss;
-                oss << "Integer overflow: value " << v << " out of range for "
-                    << name << " (range " << lo << " to " << hi << ")";
-                throw std::overflow_error(oss.str());
-            }
-        } else {
-            uint64_t v = static_cast<uint64_t>(data);
-            uint64_t hi = static_cast<uint64_t>(SLim::max());
-            if (v > hi) {
-                std::ostringstream oss;
-                oss << "Integer overflow: value " << v << " out of range for "
-                    << name << " (range 0 to " << hi << ")";
-                throw std::overflow_error(oss.str());
-            }
-        }
-    }
-    return static_cast<Wire>(data);
+[[noreturn, gnu::cold, gnu::noinline]] void mlc_out_of_range(Src v, const char* name) {
+    using Lim = std::numeric_limits<Wire>;
+    std::ostringstream oss;
+    oss << "Integer overflow: value " << +v << " out of range for " << name
+        << " (range " << +Lim::min() << " to " << +Lim::max() << ")";
+    throw std::overflow_error(oss.str());
 }
+
+template<typename Wire, typename Src>
+Wire check_range_narrow(const Src& data, const char* name) {
+    static_assert(std::is_integral_v<Wire> && std::is_integral_v<Src>);
+    // Kept by the conversion there and back, and by its sign.
+    const Wire w = static_cast<Wire>(data);
+    if (static_cast<Src>(w) != data || (w < Wire(0)) != (data < Src(0))) [[unlikely]] {
+        mlc_out_of_range<Wire>(data, name);
+    }
+    return w;
+}
+
+// NATIVE-11: whether a number type holds the values of another's kind: an
+// integer an integer of any width, checked where they meet, and a floating
+// type one no wider than itself.
+template<typename Holder, typename Held>
+inline constexpr bool mlc_same_number_kind =
+    std::is_arithmetic_v<Holder> && std::is_arithmetic_v<Held>
+    && !std::is_same_v<Holder, bool> && !std::is_same_v<Held, bool>
+    && std::is_integral_v<Holder> == std::is_integral_v<Held>
+    && (std::is_integral_v<Holder> || sizeof(Holder) >= sizeof(Held));
+
+[[noreturn]] inline void mlc_not_a_form() {
+    throw std::runtime_error("a number reached a C++ type that cannot hold every value of its kind exactly (NATIVE-11)");
+}
+
+// A number of C++ type T as the wire's W (NATIVE-11). A real leaving as an
+// F32 is rounded to the nearest one.
+template<typename W, typename T>
+W mlc_native_to_wire(const T& v, const char* name) {
+    if constexpr (mlc_same_number_kind<W, T>) {
+        if constexpr (std::is_integral_v<W>) return check_range_narrow<W>(v, name);
+        else return static_cast<W>(v);
+    } else {
+        mlc_not_a_form();
+    }
+}
+
+namespace mlc {
+
+template<typename From>
+[[noreturn, gnu::cold, gnu::noinline]] void mlc_inexact(From v) {
+    std::ostringstream oss;
+    oss << "the number " << +v << " has no exact value in the C++ type it is given to (NATIVE-11)";
+    throw std::overflow_error(oss.str());
+}
+
+// Whether converting an integer to a floating type, or the reverse, keeps it.
+template<typename To, typename From>
+bool kind_change_is_exact(From v) {
+    if constexpr (std::is_floating_point_v<From>) {
+        // 2^digits is the first integer past the range, exact in From.
+        const From end = std::ldexp(From(1), std::numeric_limits<To>::digits);
+        return v < end && v >= (std::is_signed_v<To> ? -end : From(0)) && std::trunc(v) == v;
+    } else {
+        To r = static_cast<To>(v);
+        return r < std::ldexp(To(1), std::numeric_limits<From>::digits) && static_cast<From>(r) == v;
+    }
+}
+
+// A number as another number type, an error when it is not that number. A
+// double becomes the nearest float.
+template<typename To, typename From>
+To num_as(const From& v) {
+    if constexpr (std::is_arithmetic_v<To> && std::is_arithmetic_v<From>
+                  && !std::is_same_v<To, bool> && !std::is_same_v<From, bool>
+                  && std::is_integral_v<To> != std::is_integral_v<From>) {
+        if (!kind_change_is_exact<To>(v)) {
+            mlc_inexact(v);
+        }
+        return static_cast<To>(v);
+    } else
+    if constexpr (std::is_integral_v<To> && std::is_integral_v<From>
+                  && !std::is_same_v<To, bool> && !std::is_same_v<From, bool>
+                  && !std::is_same_v<To, From>) {
+        return check_range_narrow<To>(v, "the native integer type");
+    } else {
+        return static_cast<To>(v);
+    }
+}
+
+// A number argument that converts itself to the type of the parameter.
+template<typename T>
+struct checked_num {
+    const T& v;
+    template<typename U> requires std::is_arithmetic_v<U>
+    operator U() const {
+        static_assert(!std::is_same_v<U, bool> || std::is_same_v<T, bool>,
+            "NATIVE-11: a morloc number is given to a C++ parameter of type bool");
+        static_assert(!std::is_floating_point_v<U> || !std::is_floating_point_v<T> || sizeof(U) >= sizeof(T),
+            "NATIVE-11: a morloc Real is given to a C++ parameter of a narrower floating type; declare it F32 in morloc or double in C++");
+        return num_as<U>(v);
+    }
+};
+template<typename T> checked_num(const T&) -> checked_num<T>;
+
+template<bool Checked, typename T>
+decltype(auto) number_arg(T&& v) {
+    if constexpr (Checked) return checked_num<std::remove_cvref_t<T>>{v};
+    else return static_cast<T&&>(v);
+}
+
+// REC-8: whether a field of type F of a user's struct may hold a value of
+// the C++ type T that its morloc type has.
+template<typename F, typename T>
+inline constexpr bool field_holds_v =
+    std::is_same_v<F, T> || std::is_same_v<F, std::shared_ptr<const T>> || mlc_same_number_kind<F, T>;
+template<typename F, typename T>
+inline constexpr bool field_holds_v<F, std::optional<T>> =
+    std::is_same_v<F, std::optional<T>> || std::is_same_v<F, std::shared_ptr<const T>>;
+
+template<typename F>
+const auto& held_value(const F& f) {
+    if (f == nullptr) throw std::runtime_error("an empty C++ pointer holds no value of a morloc type that is not optional");
+    return *f;
+}
+
+// A field of a user's struct read as T, its morloc type in C++: in place
+// where the struct outlives the read and holds a T, plainly or shared.
+template<typename T, typename F>
+decltype(auto) field_get(F&& f) {
+    using FieldT = std::remove_cvref_t<F>;
+    if constexpr (std::is_same_v<FieldT, std::shared_ptr<const T>>) {
+        if constexpr (std::is_lvalue_reference_v<F>) {
+            return held_value(f);
+        } else {
+            return T(held_value(f));
+        }
+    } else if constexpr (mlc_same_number_kind<FieldT, T> && !std::is_same_v<FieldT, T>) {
+        return num_as<T>(f);
+    } else {
+        return read_field(std::forward<F>(f));
+    }
+}
+
+// The field of type F that holds the T that `make` returns, built in place
+// where they are one type.
+template<typename F, typename T, typename Make>
+F field_set(Make&& make) {
+    if constexpr (std::is_same_v<F, T>) {
+        return make();
+    } else if constexpr (std::is_same_v<F, std::shared_ptr<const T>>) {
+        return mlc::make_arm<T>(make());
+    } else {
+        return num_as<F>(make());
+    }
+}
+
+} // namespace mlc
 
 // ------------------------------------------------------------
 // Leaves
@@ -763,37 +871,40 @@ void mlc_leaf_write(void* dest, W& w, const Schema* schema, const T& data) {
                 }
                 break;
             }
-            case MORLOC_SINT8:   *(int8_t*)dest   = check_range_narrow<int8_t>(data, "I8");    break;
-            case MORLOC_SINT16:  *(int16_t*)dest  = check_range_narrow<int16_t>(data, "I16");  break;
-            case MORLOC_SINT32:  *(int32_t*)dest  = check_range_narrow<int32_t>(data, "I32");  break;
-            case MORLOC_SINT64:  *(int64_t*)dest  = check_range_narrow<int64_t>(data, "I64");  break;
-            case MORLOC_UINT8:   *(uint8_t*)dest  = check_range_narrow<uint8_t>(data, "U8");   break;
-            case MORLOC_UINT16:  *(uint16_t*)dest = check_range_narrow<uint16_t>(data, "U16"); break;
-            case MORLOC_UINT32:  *(uint32_t*)dest = check_range_narrow<uint32_t>(data, "U32"); break;
-            case MORLOC_UINT64:  *(uint64_t*)dest = check_range_narrow<uint64_t>(data, "U64"); break;
+            case MORLOC_SINT8:   *(int8_t*)dest   = mlc_native_to_wire<int8_t>(data, "I8");    break;
+            case MORLOC_SINT16:  *(int16_t*)dest  = mlc_native_to_wire<int16_t>(data, "I16");  break;
+            case MORLOC_SINT32:  *(int32_t*)dest  = mlc_native_to_wire<int32_t>(data, "I32");  break;
+            case MORLOC_SINT64:  *(int64_t*)dest  = mlc_native_to_wire<int64_t>(data, "I64");  break;
+            case MORLOC_UINT8:   *(uint8_t*)dest  = mlc_native_to_wire<uint8_t>(data, "U8");   break;
+            case MORLOC_UINT16:  *(uint16_t*)dest = mlc_native_to_wire<uint16_t>(data, "U16"); break;
+            case MORLOC_UINT32:  *(uint32_t*)dest = mlc_native_to_wire<uint32_t>(data, "U32"); break;
+            case MORLOC_UINT64:  *(uint64_t*)dest = mlc_native_to_wire<uint64_t>(data, "U64"); break;
             case MORLOC_FLOAT32:
                 if constexpr (std::is_same_v<T, float>) {
                     *(float*)dest = data;
+                } else if constexpr (!std::is_floating_point_v<T>) {
+                    mlc_not_a_form();
                 } else if (morloc_f32_from_f64(static_cast<double>(data), (float*)dest) != 0) {
                     throw std::overflow_error("value out of range for F32");
                 }
                 break;
-            case MORLOC_FLOAT64: *(double*)dest   = static_cast<double>(data);   break;
+            case MORLOC_FLOAT64: *(double*)dest   = mlc_native_to_wire<double>(data, "F64"); break;
             case MORLOC_INT: {
                 // Inline BigInt: [size=1, value] -- no allocation, no relptr
                 int64_t* fields = static_cast<int64_t*>(dest);
                 fields[0] = 1;
-                fields[1] = check_range_narrow<int64_t>(data, "Int");
+                fields[1] = mlc_native_to_wire<int64_t>(data, "Int");
                 break;
             }
-            // A bool or an enum tag is one byte, whatever the width of the
-            // number standing in for it, and only its valid values fit.
             case MORLOC_BOOL:
-                if (!(data == 0 || data == 1)) {
-                    throw std::runtime_error("a Bool must be 0 or 1");
+                if constexpr (std::is_same_v<T, bool>) {
+                    *(uint8_t*)dest = data ? 1 : 0;
+                    break;
+                } else {
+                    mlc_not_a_form();
                 }
-                *(uint8_t*)dest = static_cast<uint8_t>(data);
-                break;
+            // An enum tag is one byte, whatever the width of the number
+            // standing in for it, and only its valid values fit.
             case MORLOC_ENUM:
                 if (!(data >= 0 && static_cast<size_t>(data) < schema->size)) {
                     throw std::runtime_error("an enum tag names no constructor of its type");
@@ -820,10 +931,12 @@ void mlc_leaf_write(void* dest, W& w, const Schema* schema, const T& data) {
 }
 
 // A wire number as the native type T: an integral T must hold it exactly
-// (NUM-4), a floating T takes the nearest value.
+// (NUM-4), and a number of another kind has no exact form in T (NATIVE-11).
 template<typename T, typename W>
 T mlc_wire_to_native(W v) {
-    if constexpr (std::is_integral_v<T> && !std::is_same_v<T, bool>) {
+    if constexpr (!mlc_same_number_kind<T, W>) {
+        mlc_not_a_form();
+    } else if constexpr (std::is_integral_v<T>) {
         return check_range_narrow<T>(v, "the native integer type");
     } else {
         return static_cast<T>(v);
@@ -838,6 +951,7 @@ T mlc_leaf_read(const Schema* schema, const void* data, morloc_space_t space) {
         return T{};
     }
     if constexpr (std::is_same_v<T, bool>) {
+        if (schema->type != MORLOC_BOOL) mlc_not_a_form();
         // NOTE: do NOT load as bool: a wire byte outside {0,1} is UB
         return *(const uint8_t*)data == 1;
     } else if constexpr (std::is_same_v<T, std::string>) {
@@ -891,13 +1005,13 @@ T mlc_leaf_read(const Schema* schema, const void* data, morloc_space_t space) {
             case MORLOC_FLOAT32: return mlc_wire_to_native<T>(*(const float*)data);
             case MORLOC_FLOAT64: return mlc_wire_to_native<T>(*(const double*)data);
             case MORLOC_INT: {
+                if constexpr (!mlc_same_number_kind<T, int64_t>) mlc_not_a_form();
                 // Inline BigInt: [size, value_or_relptr]
                 const int64_t* fields = (const int64_t*)data;
                 int64_t size = fields[0];
                 if (size <= 1) {
                     int64_t val = (size == 0) ? 0 : fields[1];
-                    // An integral target must hold the value exactly; a
-                    // floating target takes the nearest representable value.
+                    // NATIVE-11
                     if constexpr (std::is_integral_v<T>) {
                         bool fits;
                         if constexpr (std::is_signed_v<T>) {
@@ -1076,6 +1190,7 @@ bool mlc_read_leaf_run(const Schema* elem, const char* start, size_t n, std::vec
                                         && static_cast<uint64_t>(val) <= static_cast<uint64_t>(std::numeric_limits<ElemT>::max());
                         }
                     }
+                    fits = fits && mlc_same_number_kind<ElemT, int64_t>;
                     out[i] = fits ? static_cast<ElemT>(val) : mlc_leaf_read<ElemT>(elem, slot, space);
                 }
                 return true;
@@ -1135,7 +1250,7 @@ bool mlc_write_leaf_run(const Schema* elem, char* start, const std::vector<ElemT
         auto run = [&](auto wire, const char* name) {
             using W = decltype(wire);
             for (size_t i = 0; i < n; i++) {
-                W v = check_range_narrow<W>(data[i], name);
+                W v = mlc_native_to_wire<W>(data[i], name);
                 std::memcpy(start + i * width, &v, sizeof(W));
             }
             return true;
@@ -1151,13 +1266,13 @@ bool mlc_write_leaf_run(const Schema* elem, char* start, const std::vector<ElemT
             case MORLOC_UINT64:  return run(uint64_t{}, "U64");
             case MORLOC_FLOAT64:
                 for (size_t i = 0; i < n; i++) {
-                    double v = static_cast<double>(data[i]);
+                    double v = mlc_native_to_wire<double>(data[i], "F64");
                     std::memcpy(start + i * width, &v, sizeof v);
                 }
                 return true;
             case MORLOC_INT:
                 for (size_t i = 0; i < n; i++) {
-                    int64_t fields[2] = {1, check_range_narrow<int64_t>(data[i], "Int")};
+                    int64_t fields[2] = {1, mlc_native_to_wire<int64_t>(data[i], "Int")};
                     std::memcpy(start + i * width, fields, sizeof fields);
                 }
                 return true;
@@ -1887,6 +2002,14 @@ void mlc_container_fill(MlcReadWalk&, const Schema*, const void* data, void* out
     *static_cast<T*>(out) = std::move(result);
 }
 
+// The value behind a pointer or an optional whose morloc type is not
+// optional (REC-8).
+template<typename P>
+const auto& mlc_not_optional(const P& p) {
+    if (!p) throw std::runtime_error("an empty C++ pointer or optional holds no value of a morloc type that is not optional");
+    return *p;
+}
+
 template<typename T> struct is_std_unique_ptr : std::false_type {};
 template<typename T, typename D> struct is_std_unique_ptr<std::unique_ptr<T, D>> : std::true_type {};
 
@@ -1969,6 +2092,10 @@ struct MlcNode {
         } else if constexpr (is_std_pair<T>::value) {
             mlc_tuple_size(w, schema, data, std::index_sequence<0, 1>{});
         } else if constexpr (is_std_optional<T>::value || is_std_shared_ptr<T>::value) {
+            if (schema->type != MORLOC_OPTIONAL) {
+                w.child(schema, mlc_not_optional(data), false);
+                return;
+            }
             // The slot is a relptr. Present: the slot, worst-case padding
             // for the inner T, and T's full size.
             if (!data) {
@@ -2040,6 +2167,10 @@ struct MlcNode {
         } else if constexpr (is_std_pair<T>::value) {
             mlc_tuple_write(w, schema, dest, data, std::index_sequence<0, 1>{});
         } else if constexpr (is_std_optional<T>::value || is_std_shared_ptr<T>::value) {
+            if (schema->type != MORLOC_OPTIONAL) {
+                w.child(schema, dest, mlc_not_optional(data));
+                return;
+            }
             // Absent -> RELNULL. Present -> an aligned slot for the inner T at
             // the cursor, its relptr in this slot, then T's body.
             if (!data) {
@@ -2111,6 +2242,11 @@ struct MlcNode {
         } else if constexpr (is_std_pair<T>::value) {
             mlc_tuple_read(w, schema, data, out, std::index_sequence<0, 1>{});
         } else if constexpr (is_std_optional<T>::value) {
+            if (schema->type != MORLOC_OPTIONAL) {
+                out->emplace();
+                w.child(schema, data, &**out);
+                return;
+            }
             relptr_t relptr = *(const relptr_t*)data;
             if (relptr == RELNULL) {
                 out->reset();
@@ -2119,9 +2255,15 @@ struct MlcNode {
                 w.child(schema->parameters[0], resolve_region_cpp(relptr, resolve_recur(schema->parameters[0])->width, w.space), &**out);
             }
         } else if constexpr (is_std_shared_ptr<T>::value) {
-            // shared_ptr<T> is the C++ surface form for `?T` at a recursive
-            // cycle. The wire slot is a single relptr (RELNULL == absent).
+            // An optional held by pointer is one relptr on the wire (RELNULL
+            // == absent); any other shared value is written as it is (REC-8).
             using PointeeT = std::remove_const_t<typename T::element_type>;
+            if (schema->type != MORLOC_OPTIONAL) {
+                auto p = mlc::make_arm<PointeeT>();
+                w.child(schema, data, p.get());
+                *out = std::move(p);
+                return;
+            }
             relptr_t relptr = *(const relptr_t*)data;
             if (relptr == RELNULL) {
                 out->reset();

@@ -32,7 +32,7 @@ module Morloc.CodeGenerator.Pools.CAbi.Members.Cpp
   ) where
 
 import qualified Morloc.Env as Env
-import Morloc.Data.Zip (indexed, mapIndexedM, zipExact, zipSame, zipWithSame)
+import Morloc.Data.Zip (indexed, mapIndexedM, zipExact, zipSame, zipWithSame, zipPrefix)
 import Data.Foldable (toList)
 import qualified Data.List as DL
 import Control.Monad.Identity (Identity, runIdentity)
@@ -62,6 +62,7 @@ import Morloc.CodeGenerator.Grammars.Translator.Imperative
   , IType (..)
   , IOwnership (..)
   , LowerConfig (..)
+  , plainSourcedCall
   , FoldFn (..)
   , buildProgramM
   , defaultFoldRules
@@ -1533,22 +1534,25 @@ cppLowerConfig sc (ClosureGen reifyThunks stageTable papplyHeads) =
   LowerConfig
     { lcLocalPrefix = cppLocals
     , lcSrcName = \src -> pretty (srcName src)
+    , lcSourcedCall = \src ts as -> cppSourcedCall sc (pretty (srcName src)) (map typeMToF ts) as
     , lcOperator = infixOperator
     , lcApplySrcGroup = \f as -> f <+> tupled as
     -- COPY-7
     , lcFoldStep = \f x -> case f of
-        FoldSourced -> "[](auto&& a, const auto& b) { return " <> x <> "(std::forward<decltype(a)>(a), b); }"
+        FoldSourced src ts r -> "[](auto&& a, const auto& b) { return " <> cppFoldCall sc src ts r ["std::forward<decltype(a)>(a)", "b"] <> "; }"
         FoldManifold m -> "[](auto&& a, const auto& b) { return " <> m <> "(std::forward<decltype(a)>(a), b); }"
         FoldValue -> x
     , lcFoldCombine = \f x -> case f of
-        FoldSourced -> "[](auto&& a, auto&& b) { return " <> x <> "(std::forward<decltype(a)>(a), std::forward<decltype(b)>(b)); }"
+        FoldSourced src ts r -> "[](auto&& a, auto&& b) { return " <> cppFoldCall sc src ts r ["std::forward<decltype(a)>(a)", "std::forward<decltype(b)>(b)"] <> "; }"
         FoldManifold m -> "[](auto&& a, auto&& b) { return " <> m <> "(std::forward<decltype(a)>(a), std::forward<decltype(b)>(b)); }"
         FoldValue -> x
     , lcForkChecked = \_ x -> cppForkChecked x
     , lcPackerCall = \f x -> cppForkChecked (f <> parens x)
     , lcCrossingCall = \f x ->
         "_mlc_cross([&](auto&& __x) { return" <+> f <> "(std::forward<decltype(__x)>(__x)); }, " <> x <> ")"
-    , lcSourcedResult = \_ _ _ x -> x
+    -- NATIVE-11: a number a source returns is checked against the type
+    -- morloc holds it in.
+    , lcSourcedResult = \_ _ t x -> cppSourcedResult t x
     , lcSourcedArg = \_ _ _ x -> x
     , lcConstArg = cppConstArg
     , lcOwnership = \_ -> return Owned
@@ -1609,11 +1613,19 @@ cppLowerConfig sc (ClosureGen reifyThunks stageTable papplyHeads) =
     , lcBorrowPackArg = \_ -> False
     , lcLendPart = \_ -> False
     , lcWireListIter = (,)
-    , lcRecordAccessor = \_ fv record field -> do
+    , lcRecordAccessor = \namType fv _ s record field -> do
         handles <- CMS.gets translatorHandles
-        return $ case fv of
-          FV g _ | Map.member g handles -> record <> "->" <> field
-          _ -> recordAccess record field
+        case fv of
+          FV g _ | Map.member g handles -> return (record <> "->" <> field, True)
+          FV _ (CV cv) | namType == NamRecord, cv /= "struct" -> do
+            t <- cppTypeOf (serialAstToNativeType s)
+            return (fieldGet t (recordAccess record field), True)
+          _ -> return (recordAccess record field, True)
+    , lcWireField = \r k s x -> case r of
+        SerialObject _ NamRecord (FV _ (CV cv)) _ _ | cv /= "struct" -> do
+          t <- cppTypeOf (serialAstToNativeType r)
+          return (IRawExpr (render (userFieldSet sc t k (serialAstToNativeType s) (CP.printExpr x))))
+        _ -> return x
     , lcDeserialRecordAccessor = \i _ v -> tupleKey i v
     , lcTupleAccessor = tupleKey
     , lcNewIndex = getCounter
@@ -1668,6 +1680,7 @@ cppLowerConfig sc (ClosureGen reifyThunks stageTable papplyHeads) =
             needsWrap _ = False
             wrapField (k, v) =
               case lookup k fieldTypes of
+                Just ft | userWrittenRecord recType -> userFieldSet sc t k ft v
                 Just ft | needsWrap ft ->
                   "mlc::wrap_field<decltype(" <> t <> "::" <> pretty k <> ")>(" <> v <> ")"
                 _ -> v
@@ -2739,6 +2752,44 @@ typeMToF (Serial t) = t
 typeMToF (Function ins out) = FunF (map typeMToF ins) (typeMToF out)
 typeMToF Passthrough = error "unreachable: a passthrough value is never a native argument"
 
+-- | A number a source function returned, in the type morloc holds it in.
+cppSourcedResult :: TypeF -> MDoc -> MDoc
+cppSourcedResult t x = case t of
+  VarF (FV _ (CV cv)) | cv /= "bool", isScalarCppType (pretty cv) -> "mlc::num_as<" <> pretty cv <> ">" <> parens x
+  _ -> x
+
+-- | A source function called as a fold's step or combine.
+cppFoldCall :: CppTypeScope -> Source -> [TypeF] -> TypeF -> [MDoc] -> MDoc
+cppFoldCall sc src ts r as = cppSourcedResult r (cppSourcedCall sc (pretty (srcName src)) ts as)
+
+-- | A call of a source function whose number arguments are checked against
+-- the parameters they reach (NATIVE-11). C++ converts a number to another
+-- type silently, so where a parameter has a number type of its own, the
+-- argument is given as a value that converts itself. A parameter that takes
+-- the type it is given, as a template's does, gets the number as it is.
+cppSourcedCall :: CppTypeScope -> MDoc -> [TypeF] -> [MDoc] -> MDoc
+cppSourcedCall sc f ts as
+  | not (or numeric) = plainSourcedCall f as
+  | otherwise =
+      "[&]<" <> commas ["class" <+> t | (t, _) <- names] <> ">" <> tupledNoFold [t <> "&&" <+> x | (t, x) <- names]
+        <> " -> decltype(" <> plainSourcedCall f given <> ") { return "
+        <> plainSourcedCall f [passed i isNumber n | (i, (isNumber, n)) <- zipPrefix [0 ..] (zipSame numeric names)] <> "; }" <> tupledNoFold as
+  where
+    numeric = [isScalarCppType t && render t /= "bool" | t <- map (fst . cppTypeText sc) ts]
+    names = [("MlcA" <> pretty i, "mlc_a" <> pretty i) | (i, _) <- zipPrefix [0 :: Int ..] as]
+    given = map forwarded names
+    forwarded (t, x) = "static_cast<" <> t <> "&&>" <> parens x
+    passed :: Int -> Bool -> (MDoc, MDoc) -> MDoc
+    passed i isNumber (t, x)
+      | isNumber = "mlc::number_arg<(requires { " <> asked i "{mlc::checked_num{" "}}" <> "; requires requires { " <> asked i "mlc::checked_num{" "}" <> "; }; })>" <> parens x
+      | otherwise = forwarded (t, x)
+    -- The call with argument i as a converting value. In braces it converts
+    -- only to a type the call names, and bare it is refused where a template
+    -- takes the parameter's type from another argument.
+    asked :: Int -> MDoc -> MDoc -> MDoc
+    asked i l r = plainSourcedCall f [if i == j then l <> x <> r else forwarded (t, x) | (j, (t, x)) <- zipPrefix [0 ..] names]
+    commas = hsep . punctuate ","
+
 -- | A segment lowered with the type scope its pool was planned with.
 translateSegment :: CppTypeScope -> ClosureGen -> SerialManifold -> CppTranslator MDoc
 translateSegment sc closureGen m0 = do
@@ -2933,7 +2984,7 @@ evaluatePattern _ _ _ (PatSlice start stop step m) =
 -- its unchanged fields are moved rather than copied.
 setterOf :: Bool -> CppTranslatorState -> TypeF -> Selector -> MDoc -> [MDoc] -> MDoc
 setterOf dead state0 t0 s0 m0 xs0 =
-  patternSetter makeTuple makeRecord accessTuple accessRecord finalizeSet m0 t0 s0 xs0
+  patternSetter makeTuple makeRecord accessTuple accessRecord store keep m0 t0 s0 xs0
   where
     makeTuple (AppF _ ts) xs =
       let tupleTypes = CMS.evalState (mapM cppTypeOf (tyArgs ts)) state0
@@ -2946,23 +2997,37 @@ setterOf dead state0 t0 s0 m0 xs0 =
     isHandle t = maybe False (`Map.member` handles) (recordNameOf t)
     makeRecord t fields =
       let recT = CMS.evalState (cppTypeOf t) state0
-          store ((Key k, OptionalF _), x) = "mlc::wrap_field<decltype(" <> recT <> "::" <> pretty k <> ")>(" <> x <> ")"
-          store (_, x) = x
+          wrap ((Key k, OptionalF _), x) = "mlc::wrap_field<decltype(" <> recT <> "::" <> pretty k <> ")>(" <> x <> ")"
+          wrap (_, x) = x
        in if isHandle t
             then cppHandleOf recT (map snd fields)
-            else recT <> encloseSep "{" "}" ", " (map store fields)
+            else recT <> encloseSep "{" "}" ", " (map wrap fields)
 
     accessTuple _ m i = "std::get<" <> pretty i <> ">(" <> m <> ")"
-    accessRecord t d k = cppField handles (Just t) d k
+    typeText = fst . cppTypeText (CMS.evalState cppTypeScope state0)
+    fieldTypeOf t k
+      | userWrittenRecord t = lookup (Key k) =<< fieldsOf handles t
+      | otherwise = Nothing
+    accessRecord t d k = maybe id (fieldGet . typeText) (fieldTypeOf t k) (cppField handles (Just t) d k)
+    -- A changed field of a user's struct takes the form the struct holds.
+    store t k x = case fieldTypeOf t k of
+      Just (OptionalF _) -> x
+      Just ft -> fieldSet (typeText t) (pretty k) (typeText ft) x
+      Nothing -> x
     -- An unchanged field is copied into the aggregate init, or moved out of
     -- a receiver nothing reads again (OWN-2).
-    finalizeSet at _ v
+    keep t d at v0
       -- OWN-5: an unchanged field of the receiver's own node is taken from
       -- it whole; a field below it is moved.
       | dead, [Right k] <- at, isHandle t0 =
           "mlc::take_field(" <> m0 <> ".p, [](auto& f) -> auto& { return f." <> pretty k <> "; })"
       | dead = "std::move(" <> v <> ")"
       | otherwise = v
+      where
+        -- as the struct holds it, so a shared field stays shared
+        v = case last at of
+          Right k | userWrittenRecord t -> cppField handles (Just t) d k
+          _ -> v0
 
 -- | A setter whose receiver is a kept let or by-value parameter at its last
 -- read (OWN-2): its unchanged fields are moved out.
@@ -2972,6 +3037,26 @@ cppTakeSetter recv t sel (m : xs) = do
   state <- CMS.get
   return (if kept then Just (setterOf True state t sel m xs) else Nothing)
 cppTakeSetter _ _ _ [] = return Nothing
+
+-- | A field of a struct the user wrote, read as morloc's type of it (REC-8).
+fieldGet :: MDoc -> MDoc -> MDoc
+fieldGet t access = "mlc::field_get<" <> t <> ">(" <> access <> ")"
+
+-- | A value of morloc's type made into the field of a user's struct.
+fieldSet :: MDoc -> MDoc -> MDoc -> MDoc -> MDoc
+fieldSet rec' k t v = "mlc::field_set<decltype(" <> rec' <> "::" <> k <> "), " <> t <> ">([&]() -> " <> t <> " { return " <> v <> "; })"
+
+-- | A field given to the struct a user wrote, of the rendered type.
+userFieldSet :: CppTypeScope -> MDoc -> Key -> TypeF -> MDoc -> MDoc
+userFieldSet sc t k ft v = case ft of
+  OptionalF _ -> "mlc::wrap_field<decltype(" <> t <> "::" <> pretty k <> ")>(" <> v <> ")"
+  _ -> fieldSet t (pretty k) (fst (cppTypeText sc ft)) v
+
+-- | Whether a value of a type is a struct the user wrote for a record.
+userWrittenRecord :: TypeF -> Bool
+userWrittenRecord t = case t of
+  NamF NamRecord (FV _ (CV cv)) _ _ -> cv /= "struct"
+  _ -> False
 
 readField :: MDoc -> MDoc
 readField access = "mlc::read_field(" <> access <> ")"
@@ -2990,10 +3075,11 @@ data CppGetScope = CppGetScope
   , cgDataNames :: Set.Set TVar
   , cgDeclared :: Map.Map TVar ([TVar], [(Key, TypeF)])
   , cgCaps :: OwnCaps
+  , cgType :: TypeF -> MDoc
   }
 
 cppGetScope :: CppTypeScope -> CppGetScope
-cppGetScope sc = CppGetScope (ctsHandles sc) (ctsDataNames sc) (Map.map declared (ctsRecords sc)) (cppCapsOf sc)
+cppGetScope sc = CppGetScope (ctsHandles sc) (ctsDataNames sc) (Map.map declared (ctsRecords sc)) (cppCapsOf sc) (fst . cppTypeText sc)
   where
     declared gd = ([p | (p, KindType) <- gdParams gd], gdFields gd)
 
@@ -3019,7 +3105,10 @@ cppGetField gs wrap (CppGet d t r) k = CppGet doc ft (builds || (r && not handle
       Just (OptionalF _) -> True
       Just _ -> False
       Nothing -> True
-    doc = if viaRead then readField access else access
+    doc = case (t, ft) of
+      (Just rt, Just ft') | userWrittenRecord rt -> fieldGet (cgType gs ft') access
+      _ | viaRead -> readField access
+      _ -> access
     declared = do
       (ps, fs) <- t >>= recordNameOf >>= (`Map.lookup` cgDeclared gs)
       dt <- lookup (Key k) fs
@@ -3195,13 +3284,21 @@ cppValueChecks es = do
           [ valueOf ("decltype(" <> holder <> "::" <> pretty k <> ")") ("field " <> pretty k <> " of " <> pretty name)
           | (Key k, _) <- rs ]
         _ -> return []
+      held <- case t of
+        NamF NamRecord _ _ rs | userWrittenRecord t -> mapM
+          (\(Key k, ft) -> do
+            ft' <- cppTypeOf ft
+            return ("static_assert(mlc::field_holds_v<decltype(" <> ty <> "::" <> pretty k <> "), " <> ft' <> ">, \"REC-8: field "
+              <> pretty k <> " of " <> pretty name <> " does not hold " <> pretty (T.unwords (T.words (render ft'))) <> ", its morloc type in C++\");"))
+          rs
+        _ -> return []
       let movable = case t of
             NamF NamRecord _ _ rs@(_ : _) ->
               [ "static_assert(mlc::builds_from<" <> holder <> ", "
                   <> hsep (punctuate "," ["decltype(" <> holder <> "::" <> pretty k <> ")" | (Key k, _) <- rs])
                   <> ">, \"CPP-4: " <> pretty name <> " is built from moved fields\");" ]
             _ -> []
-      return $ if isScalarCppType ty || T.isInfixOf "\"" name then [] else valueOf ty (pretty name) : fields <> movable
+      return $ if isScalarCppType ty || T.isInfixOf "\"" name then [] else valueOf ty (pretty name) : fields <> held <> movable
 
 -- | Every occurrence of an argument-free @data@ type in this pool.
 collectCppEnums :: [SerialManifold] -> [(FVar, EnumArms)]
