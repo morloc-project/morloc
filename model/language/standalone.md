@@ -35,8 +35,7 @@ Code: conforms 2026-12-24
 `compile` takes `-o`, `-X`, `--config`, `-v`, `--workspace` and the
 `--unsafe-skip-*` family with the meaning `make` gives them, and `--target`
 (ALONE-2). Options about where a program is installed or registered, about
-serving, and about remote jobs are not offered. An `-X` flag that ties the
-code to the build machine's processor is passed on: the user asked for it.
+serving, and about remote jobs are not offered.
 
 ## Accepted programs
 
