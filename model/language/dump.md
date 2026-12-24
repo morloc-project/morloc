@@ -28,15 +28,17 @@ warnings and errors go to standard error.
 
 ### DUMP-2 A failure shows the last stage reached
 Intent: proposed
-Tests: spec-dump-2-1, spec-dump-2-2, spec-dump-2-3
-Code: conforms 2026-12-15
+Tests: spec-dump-2-1, spec-dump-2-2, spec-dump-2-3, spec-dump-2-4
+Code: conforms 2026-12-24
 
 When the compiler stops before the stage asked for, the dump renders the
 last stage it completed, writes a line to standard error that names both
 stages, then the error, and exits with failure. A failure in parsing renders
-nothing. The stage shown never replaces the failure with one of its own:
-if a `-t` name is one that stage does not have, nothing is rendered. When
-nothing is rendered, the line naming the stages is left out.
+nothing, and so does a failure to resolve imports or group operators, since
+`parse` shows the grouped program (DUMP-4). The stage shown never replaces
+the failure with one of its own: if a `-t` name is one that stage does not
+have, nothing is rendered. When nothing is rendered, the line naming the
+stages is left out.
 
 ### DUMP-3 A term selects itself and what it reaches
 Intent: proposed

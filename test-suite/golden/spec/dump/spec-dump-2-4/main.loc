@@ -1,0 +1,15 @@
+-- Spec DUMP-2: operators that cannot be grouped stop the compiler within the
+-- parse stage, so nothing is rendered and the error is reported.
+module main (scale, mix)
+
+import root-py
+
+infixr 6 (<+>)
+(<+>) :: Real -> Real -> Real
+(<+>) x y = x + y
+
+scale :: Real -> Real -> Real -> Real
+scale x y z = x * y + z
+
+mix :: Real -> Real -> Real -> Real
+mix x y z = x - y <+> z

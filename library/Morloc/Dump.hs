@@ -218,13 +218,10 @@ selected opts n = null (dumpTerms opts) || n `elem` dumpTerms opts
 renderParse :: FilePath -> DumpOpts -> DAG MVar Import ExprI -> MorlocMonad MDoc
 renderParse cwd opts dag = do
   saved <- MM.get
-  grouped <- attempt (resolveOperators dag)
+  grouped <- resolveOperators dag
   st <- MM.get
   MM.put saved
-  let roots = case grouped of
-        Right g -> [n | r <- DAG.roots g, Just n <- [DAG.lookupNode r g]]
-        Left _ -> [n | r <- DAG.roots dag, Just n <- [DAG.lookupNode r dag]]
-  case roots of
+  case [n | r <- DAG.roots grouped, Just n <- [DAG.lookupNode r grouped]] of
     (ExprI _ (ModE m es) : _) -> do
       let named = concatMap declNames es
       checkTerms (dumpTerms opts) (unique named)
