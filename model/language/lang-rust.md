@@ -95,7 +95,7 @@ no copy, and `&[A]` is the idiomatic form (clippy `ptr_arg`). Amended
 2026-12-24 with the optional and path forms.
 
 ### RUST-6 `usize` is a `U64` and `isize` an `I64`
-Intent: proposed
+Intent: ruled 2026-12-24
 Tests: spec-rust-6-1
 Code: conforms 2026-12-24
 
@@ -109,7 +109,7 @@ Why: both are 64 bits wide on every platform morloc builds for, so no value
 changes.
 
 ### RUST-7 A sourced Rust function may return `Result` for `Try`
-Intent: proposed
+Intent: ruled 2026-12-24
 Tests: spec-rust-7-1
 Code: conforms 2026-12-24
 
