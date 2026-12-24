@@ -1,5 +1,5 @@
 module main
-  ( runsAProgram, overflow, segfault, leaves, forksAndGrows, forkedExit, sizes, panics, nap, caught, several, streamed, total, rows, table, twice )
+  ( runsAProgram, overflow, segfault, leaves, forksAndGrows, forkedExit, sizes, panics, nap, caught, several, streamed, total, rows, table, area, twice )
 
 import root-rust
 
@@ -43,6 +43,22 @@ panics :: Int -> Int
 
 --' Sleep some milliseconds
 nap :: Int -> Int
+
+--' A shape to measure
+data Shape
+  --' a circle of some radius
+  = Circle Real
+  --' a square of some side
+  | Square Real
+
+--' Measure a shape
+area ::
+  --' the shape
+  --' @unroll
+  Shape ->
+  Real
+area | (Circle r) = 3.0 * r * r
+     | (Square x) = x * x
 
 caught :: Int -> Int
 caught n = match (@try (panics n))

@@ -135,6 +135,8 @@ twice 1
 -f parquet @ table 3
 -f parquet @ rows 3
 several 3 --count
+area --circle 2
+area --circle x
 END
     check reads-made 0 '^3$' "$p" total "$WORK/same/_f_packet___sizes_3.m"
     check made-reads 0 '^3$' "$m" total "$WORK/same/_f_packet___sizes_3.p"

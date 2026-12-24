@@ -775,7 +775,8 @@ pub fn nexus_main() {
             process::clean_exit(0);
         }
 
-        let parsed = parsed.expect("a command line that names a command is parsed at startup");
+        let mut parsed = parsed.expect("a command line that names a command is parsed at startup");
+        parsed.values = phase2::read_arms(parsed.values);
 
         // Opened only once the arguments parse, so a rejected command line
         // leaves the file untouched. Call-packet mode writes its own output

@@ -57,7 +57,8 @@ Status: draft
 pidns`, written by rename before anything else lands there. Fixed under
 /tmp so a later run's startup sweep finds dead runs. A standalone
 executable's is SOLO-4's. It is made after the command line is parsed, so
-help and a refused command line make none.
+help and a refused command line make none. An argument's value is read after
+that, in shared memory; a run refused for one removes the directory.
 
 ### LIFE-6 A process runs only on the build of morloc it was made with
 Status: implemented

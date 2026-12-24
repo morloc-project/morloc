@@ -428,6 +428,19 @@ pub enum ArgValue {
     /// A `@many` argument's tokens, read as one list; `literal` is the
     /// manifest's `quoted` flag: each token is a string as written.
     Many { tokens: Vec<String>, literal: bool },
+    /// The arm of an `@unroll` sum type and its fields' tokens. LIFE-4: they
+    /// are read once the run has its shared memory (`phase2::read_arms`).
+    Arm { ctor: String, fields: Vec<ArmField> },
+}
+
+/// One field's token of a chosen arm.
+#[derive(Debug)]
+pub struct ArmField {
+    pub token: String,
+    /// None: the token is JSON already.
+    pub root: Option<std::sync::Arc<SchemaRoot>>,
+    /// How an error names it: the command and option, and the type.
+    pub label: String,
 }
 
 /// One command-line token, read as an argument of schema `root` would be,
@@ -1068,6 +1081,7 @@ fn build_arg_packet(
             ArgValue::Parsed { .. } => {
                 unreachable!("a parsed argument is rewritten for the parse entry before dispatch")
             }
+            ArgValue::Arm { .. } => unreachable!("an arm is read before dispatch"),
             ArgValue::Many { tokens, literal } => unsafe {
                 let (toks_ref, lit) = match &many_override {
                     Some((rt, lit)) => (rt.as_slice(), *lit),
@@ -1622,7 +1636,7 @@ fn run_pure_command(cmd: &Command, args: &[ArgValue], config: &NexusConfig, mani
                     ArgValue::Null => ("null".to_string(), None),
                     ArgValue::Json(text) => (text.clone(), None),
                     ArgValue::Many { .. } | ArgValue::Group { .. } => unreachable!(),
-                    ArgValue::Parsed { .. } | ArgValue::Embed { .. } | ArgValue::AsParent { .. } => unreachable!(),
+                    ArgValue::Parsed { .. } | ArgValue::Embed { .. } | ArgValue::AsParent { .. } | ArgValue::Arm { .. } => unreachable!(),
                 };
                 let raw_str = if is_float_scalar(&schema) {
                     maybe_float_special_to_json(&raw_str).unwrap_or(raw_str)
