@@ -115,3 +115,20 @@ morloc version (ART-5), so such a runtime would run no program. Every
 runtime crate and the Rust binding carry the compiler's version, in their
 Cargo.toml and in their own entries in the two Cargo.lock files;
 `scripts/bump-version.sh` sets them all.
+
+### SHIM-8 The runtime source init builds is newer than any build of other contents
+Intent: proposed
+Tests: spec-shim-8-1, spec-shim-8-2, spec-shim-8-3, spec-shim-8-4
+Code: conforms 2026-12-25
+
+Cargo takes a crate as built when none of its files is newer than the build,
+and does not look at their contents. A source that was unpacked or copied
+brings times that can be older than a build of other contents, which would
+then be used for it. So init sets the times itself: a file whose contents are
+those last built for this home into this cargo cache keeps the time it had
+then, and any other file gets the current time. The same holds for a
+directory and its list of names. The cache holds the record
+(`morloc-runtime-source`), so both go together. The times are set on init's
+snapshot of the source, which it builds and then keeps as
+`$MORLOC_HOME/runtime`, and on that copy itself when it is the source. A
+`$MORLOC_HOME/runtime` that links to a development tree keeps its own times.

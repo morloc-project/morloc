@@ -48,6 +48,9 @@ import Morloc.CodeGenerator.SystemConfig
   , toolsOutsidePrefix
   )
 import Control.Exception (bracket)
+import Morloc.CodeGenerator.SourceTimes (stampTree)
+import Data.Time.Clock (UTCTime)
+import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
 import Morloc.Abi (abiVersion)
 import Morloc.Version (versionStr)
 import Morloc.RustBinding (rustBindingDir, rustBindingFiles)
@@ -62,10 +65,13 @@ import System.Directory
   , createDirectoryIfMissing
   , createFileLink
   , doesDirectoryExist
+  , getModificationTime
   , getPermissions
   , listDirectory
   , getTemporaryDirectory
+  , removeFile
   , removePathForcibly
+  , setModificationTime
   , setOwnerExecutable
   , setPermissions
   )
@@ -88,7 +94,73 @@ systemConfigTests =
     , toolsOutsidePrefixTests
     , runtimeInstallTests
     , bindingTests
+    , sourceTimesTests
     ]
+
+-- What cargo has built is as new as the files were then, so a changed file
+-- must be newer than every earlier time, whatever time it came with.
+sourceTimesTests :: TestTree
+sourceTimesTests =
+  testGroup
+    "times of the runtime source"
+    [ testCase "spec-shim-8-1" $ withTree $ \stamp tree -> do
+        first <- stamp "home"
+        writeFile (tree </> "a" </> "lib.rs") "new"
+        age tree
+        second <- stamp "home"
+        assertBool "the changed file is newer than all before" (second "a/lib.rs" > maximum (map first paths))
+        assertBool "the unchanged file is as it was" (second "b.rs" == first "b.rs")
+    , testCase "spec-shim-8-2" $ withTree $ \stamp tree -> do
+        first <- stamp "home"
+        age tree
+        second <- stamp "home"
+        map second paths @?= map first paths
+    , testCase "spec-shim-8-3" $ withTree $ \stamp tree -> do
+        first <- stamp "home"
+        writeFile (tree </> "a" </> "lib.rs") "new"
+        second <- stamp "home"
+        writeFile (tree </> "a" </> "lib.rs") "old"
+        age tree
+        third <- stamp "home"
+        assertBool "going back is a change too" (third "a/lib.rs" > second "a/lib.rs" && second "a/lib.rs" > first "a/lib.rs")
+    , testCase "spec-shim-8-4" $ withTree $ \stamp _ -> do
+        first <- stamp "home"
+        other <- stamp "other"
+        back <- stamp "home"
+        assertBool "another home's times are not taken over" (minimum (map other paths) > maximum (map first paths))
+        assertBool "nor are these, after it" (minimum (map back paths) > maximum (map other paths))
+    , testCase "a removed file makes its directory newer" $ withTree $ \stamp tree -> do
+        first <- stamp "home"
+        removeFile (tree </> "a" </> "extra.rs")
+        age tree
+        second <- stamp "home"
+        assertBool "directory" (second "a" > first "a")
+        second "a/lib.rs" @?= first "a/lib.rs"
+    , testCase "a damaged record counts as none" $ withTree $ \stamp tree -> do
+        first <- stamp "home"
+        appendFile (tree <> ".record") "half a li"
+        second <- stamp "home"
+        assertBool "all newer" (minimum (map second paths) > maximum (map first paths))
+    ]
+  where
+    paths = ["a", "a/lib.rs", "b.rs"]
+    age tree = mapM_ (\p -> setModificationTime (tree </> p) (posixSecondsToUTCTime 1000000000)) paths
+    withTree act = do
+     tmp <- getTemporaryDirectory
+     pid <- getProcessID
+     let dir = tmp </> ("morloc-source-times-" <> show pid)
+     bracket (removePathForcibly dir >> return dir) removePathForcibly $ \_ -> do
+      let tree = dir </> "src"
+          stamp owner = do
+            stampTree (tree <> ".record") owner [tree]
+            times <- mapM (\p -> (,) p <$> getModificationTime (tree </> p)) paths
+            return (\p -> maybe (error p) id (lookup p times))
+      createDirectoryIfMissing True (tree </> "a")
+      writeFile (tree </> "a" </> "lib.rs") "old"
+      writeFile (tree </> "a" </> "extra.rs") "x"
+      writeFile (tree </> "b.rs") "b"
+      age tree
+      act (stamp :: String -> IO (FilePath -> UTCTime)) tree
 
 bindingTests :: TestTree
 bindingTests =

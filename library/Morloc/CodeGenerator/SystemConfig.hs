@@ -49,6 +49,7 @@ module Morloc.CodeGenerator.SystemConfig
 import qualified System.Info as SI
 import Morloc.CodeGenerator.Namespace
 import qualified Morloc.CodeGenerator.Platform as P
+import Morloc.CodeGenerator.SourceTimes (stampTree)
 import qualified Morloc.Completion as Completion
 import qualified Morloc.Config as Config
 import qualified Morloc.Env as Env
@@ -923,6 +924,10 @@ provisionRustRuntime verbose config homeDir = do
   flip onException (removePathIfExists snapshot) $ do
     sayInfo verbose $ "Snapshotting the runtime source " <> srcAbs <> " to " <> snapshot
     copyTree verbose srcAbs snapshot
+    -- SHIM-8. The home's own copy is what Rust pools build against, so when
+    -- it is the source it gets the same times.
+    stampTree (Config.rustBuildDir config </> "morloc-runtime-source") homeDir $
+      snapshot : [persistedAbs | srcAbs == persistedAbs, not persistedIsLink]
     installFromSnapshot snapshot
   if replacePersisted
     then do

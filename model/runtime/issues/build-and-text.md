@@ -232,14 +232,6 @@
   header and load B's library, and nothing catches it. Fix options: a runtime target dir per home (one runtime
   compile per home, no cross-home reuse; needs a ruling), or a lock on the
   shared target held across build and copy (model first).
-- **The persisted runtime source keeps its original mtimes.** [read
-  2026-11-26] Init copies the source with a tar pipe (SystemConfig.hs
-  copyTree), which preserves mtimes, and cargo decides a path dependency's
-  freshness by mtime. A persisted morloc-runtime-types whose files are older
-  than the artifacts in the shared rust-build cache (for example a source
-  unpacked with its archive mtimes, or one switched back to an older tree)
-  can leave a Rust pool linking a stale runtime-types build, since the crate
-  version does not change within a development cycle.
 - **A language init skips is a warning even in strict mode.** [read
   2026-11-26] SystemConfig.hs's language loop warns and continues when a
   language's tools are not in the conda prefix, so an init asked to build
