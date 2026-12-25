@@ -102,6 +102,8 @@ pub enum MorlocExpressionType {
     Chain = 38,        // n operands -> Bool: `&&` or `||` over them, each
                        // evaluated only while the chain is undecided (EMIT-5).
     Lets = 39,         // n lets + body -> value: a run of lets (EMIT-5).
+    Widen = 40,        // (value) -> the value read as a type of its layout (INTR-10).
+    Narrow = 41,       // (value) -> the same, once each alphabet byte is checked (INTR-11).
 }
 
 #[repr(C)]
@@ -1049,7 +1051,7 @@ unsafe fn build_expr(je: &serde_json::Value) -> Result<*mut MorlocExpression, Mo
             Ok(result)
         }
 
-        "show" | "read" | "hash" | "load" | "eq" | "le" => {
+        "show" | "read" | "hash" | "load" | "eq" | "le" | "widen" | "narrow" => {
             let schema_str = je.get("schema").and_then(|v| v.as_str()).unwrap_or("");
             let schema = c_root(schema_str)?;
             let child = build_expr(je.get("child").unwrap_or(&serde_json::Value::Null))?;
@@ -1061,6 +1063,8 @@ unsafe fn build_expr(je: &serde_json::Value) -> Result<*mut MorlocExpression, Mo
                 "load" => MorlocExpressionType::Load,
                 "eq" => MorlocExpressionType::Equal,
                 "le" => MorlocExpressionType::LessEq,
+                "widen" => MorlocExpressionType::Widen,
+                "narrow" => MorlocExpressionType::Narrow,
                 _ => unreachable!(),
             };
             (*expr).schema = schema;

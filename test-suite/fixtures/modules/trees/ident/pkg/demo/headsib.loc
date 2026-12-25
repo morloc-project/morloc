@@ -1,0 +1,9 @@
+import .part (p)
+
+f :: Int
+f = p
+
+module part (p)
+
+p :: Int
+p = 1

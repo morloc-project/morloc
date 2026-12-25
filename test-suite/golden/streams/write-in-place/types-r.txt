@@ -8,6 +8,8 @@ Str
 Reals
 I8s
 U8s
+Dnas
+Dnass
 Strs3
 OptStr
 OptReals

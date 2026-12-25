@@ -223,10 +223,8 @@ compTests =
         f :: Point3 -> Point
         f p = p
         |]
-    , rejectNaming
+    , accept
         "spec-comp-5-5"
-        ["x", "Point", "Pixel"]
-        []
         [r|
         record Point where
           x :: Real
@@ -237,8 +235,25 @@ compTests =
         record Clash where
           ..Point
           ..Pixel
-        f :: Int
-        f = 1
+        f :: Clash -> Int
+        f c = .x c
+        g :: Clash -> Real
+        g c = .y c
+        |]
+    , reject
+        "spec-comp-5-9"
+        [r|
+        record Point where
+          x :: Real
+          y :: Real
+        record Pixel where
+          x :: Int
+          w :: Int
+        record Clash where
+          ..Point
+          ..Pixel
+        f :: Clash -> Real
+        f c = .x c
         |]
     , rejectNaming
         "spec-comp-5-6"
@@ -339,24 +354,38 @@ compTests =
         f :: DNAX -> DNAX
         f x = x
         |]
-    , rejectNaming
+    , accept
         "spec-comp-5-1"
-        ["A", "DNA", "RNA"]
-        []
         [r|
         data DNA = A 'A' | C 'C' | G 'G' | T 'T'
         data RNA = A 'A' | C 'C' | G 'G' | U 'U'
-        data Bad = ..DNA | ..RNA
-        f :: Bad
-        f = U
+        data Both = ..DNA | ..RNA
+        f :: [Both]
+        f = [A, T, U]
+        |]
+    , accept
+        "spec-comp-5-2"
+        [r|
+        data DNA = A 'A' | C 'C' | G 'G' | T 'T'
+        data Moved = ..DNA | A 'Z'
+        f :: Moved
+        f = A
+        |]
+    , accept
+        "spec-comp-5-7"
+        [r|
+        data DNA = A 'A' | C 'C' | G 'G' | T 'T'
+        data Own = A 'Z' | ..DNA
+        f :: Own
+        f = A
         |]
     , rejectNaming
-        "spec-comp-5-2"
+        "spec-comp-5-8"
         ["A"]
         []
         [r|
         data DNA = A 'A' | C 'C' | G 'G' | T 'T'
-        data Bad = ..DNA | A 'Z'
+        data Bad = ..DNA | A 'Y' | A 'Z'
         f :: Bad
         f = T
         |]

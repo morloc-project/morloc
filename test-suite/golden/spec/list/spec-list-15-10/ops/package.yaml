@@ -1,0 +1,4 @@
+name: ops
+library: golden
+version: 0.1.0
+synopsis: Operators for the listing test

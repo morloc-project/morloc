@@ -17,11 +17,11 @@ pub fn produce<F: Fn(&Vec<Tally>)>(sink: F) {
     sink(&vec![Tally { v: 3 }]);
 }
 
-pub fn show_all(xs: &Vec<Tally>) -> String {
+pub fn show_all(xs: &[Tally]) -> String {
     let parts: Vec<String> = xs.iter().map(|t| t.v.to_string()).collect();
     format!("rust {}\n", parts.join(" "))
 }
 
-pub fn show_batch(xs: &Vec<Tally>) -> String {
+pub fn show_batch(xs: &[Tally]) -> String {
     format!("rust batch {}\n", xs.len())
 }

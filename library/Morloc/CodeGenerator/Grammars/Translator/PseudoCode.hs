@@ -1,244 +1,320 @@
 {-# LANGUAGE OverloadedStrings #-}
-{-# LANGUAGE ViewPatterns #-}
 
 {- |
 Module      : Morloc.CodeGenerator.Grammars.Translator.PseudoCode
-Description : Pseudocode renderer for diagnostic output of manifold trees
+Description : Pseudocode rendering of pool manifolds, for dumps and debug logs
 Copyright   : (c) Zebulun Arendsee, 2016-2026
 License     : Apache-2.0
 Maintainer  : z@morloc.io
 
-Renders 'SerialManifold' and 'NativeManifold' trees as human-readable
-pseudocode for debugging and diagnostic dumps. Not a real translator --
-produces no executable output.
+Renders 'SerialManifold' trees as readable pseudocode: one function per
+manifold, one statement per line, variables named as the generated code names
+them (DUMP-7). 'PseudoAst' names each IR constructor instead. Produces no
+executable output.
 -}
 module Morloc.CodeGenerator.Grammars.Translator.PseudoCode
-  ( pseudocodeNativeManifold
+  ( PseudoStyle (..)
+  , PoolCounts (..)
   , pseudocodeSerialManifold
-  , pseudocodeSerialArg
-  , pseudocodeNativeArg
-  , pseudocodeSerialExpr
-  , pseudocodeNativeExpr
+  , pseudocodeManifolds
+  , typeFDoc
+  , flatTuple
+  , flatList
+  , flatRecord
   ) where
 
+import Control.Monad.State.Strict (State, modify', runState)
 import Data.Foldable (toList)
-import Morloc.Data.Zip (zipWithSame)
-import qualified Control.Monad.Identity as MI
+import qualified Data.Map as Map
 import Morloc.CodeGenerator.Grammars.Common
 import Morloc.CodeGenerator.Namespace
-import Morloc.CodeGenerator.LetSyntax
 import Morloc.Data.Doc
+import Morloc.Data.Zip (zipWithSame)
+import qualified Morloc.Data.Text as MT
 
-prettyFoldManifold ::
-  (Monad m) => FoldWithManifoldM m PoolDocs PoolDocs PoolDocs PoolDocs PoolDocs PoolDocs
-prettyFoldManifold =
+-- | Readable statements, or the IR constructor behind each one.
+data PseudoStyle = PseudoClean | PseudoAst
+  deriving (Eq, Show)
+
+-- | Data conversions in the rendered manifolds.
+data PoolCounts = PoolCounts
+  { countSerialize :: !Int
+  , countDeserialize :: !Int
+  , countForeignCalls :: !Int
+  }
+  deriving (Eq, Show)
+
+instance Semigroup PoolCounts where
+  PoolCounts a b c <> PoolCounts a' b' c' = PoolCounts (a + a') (b + b') (c + c')
+
+instance Monoid PoolCounts where
+  mempty = PoolCounts 0 0 0
+
+type Render = State PoolCounts
+
+-- | One manifold in the readable style, for debug logs.
+pseudocodeSerialManifold :: SerialManifold -> MDoc
+pseudocodeSerialManifold m = fst (pseudocodeManifolds PseudoClean Map.empty [m])
+
+-- | Render manifolds, each top-level manifold followed by the manifolds
+-- nested in it, with the conversions they hold. A manifold id in @names@ is
+-- written with that name after it.
+pseudocodeManifolds :: PseudoStyle -> Map.Map Int MT.Text -> [SerialManifold] -> (MDoc, PoolCounts)
+pseudocodeManifolds style names ms =
+  let (docs, counts) = runState (mapM (foldWithSerialManifoldM (renderFold style names)) ms) mempty
+   in (vsep (concatMap poolCompleteManifolds docs), counts)
+
+-- | Lists that stay on one line however long it is: a dump is read line
+-- by line, and its layout must not depend on a page width.
+flatTuple, flatList, flatRecord :: [MDoc] -> MDoc
+flatTuple xs = "(" <> hcat (punctuate ", " xs) <> ")"
+flatList xs = "[" <> hcat (punctuate ", " xs) <> "]"
+flatRecord xs = "{" <> hcat (punctuate ", " xs) <> "}"
+
+-- | A general type, as morloc writes it.
+typeFDoc :: TypeF -> MDoc
+typeFDoc = go True
+  where
+    go _ (UnkF (FV v _)) = pretty v
+    go _ (VarF (FV v _)) = pretty v
+    go _ (AppF (VarF (FV (TV "List") _)) [TyA t]) = "[" <> go True t <> "]"
+    go _ (AppF (VarF (FV (TV n) _)) ts)
+      | MT.isPrefixOf "Tuple" n = flatTuple (map arg ts)
+    go _ (OptionalF t) = "?" <> go False t
+    go _ (NamF _ (FV v _) [] _) = pretty v
+    go _ (RecF (FV v _) []) = pretty v
+    go _ (EnumF (FV v _) [] _) = pretty v
+    go _ (VariantF (FV v _) [] _) = pretty v
+    go False t = parens (go True t)
+    go _ (FunF ts t) = hsep (punctuate " ->" (map (go False) ts <> [go True t]))
+    go _ (AppF t ts) = hsep (go False t : map argF ts)
+    go _ (NamF _ (FV v _) ps _) = hsep (pretty v : map argF ps)
+    go _ (RecF (FV v _) ps) = hsep (pretty v : map argF ps)
+    go _ (EnumF (FV v _) ps _) = hsep (pretty v : map argF ps)
+    go _ (VariantF (FV v _) ps _) = hsep (pretty v : map argF ps)
+
+    arg (TyA t) = go True t
+    arg (KiA k) = pretty k
+    argF (TyA t) = go False t
+    argF (KiA k) = pretty k
+
+typeMDoc :: TypeM -> MDoc
+typeMDoc Passthrough = "Passthrough"
+typeMDoc (Serial t) = "Serial" <+> typeFDoc t
+typeMDoc (Native t) = typeFDoc t
+typeMDoc (Function ts t) = parens (hsep (punctuate " ->" (map typeMDoc (ts <> [t]))))
+
+renderFold ::
+  PseudoStyle ->
+  Map.Map Int MT.Text ->
+  FoldWithManifoldM Render PoolDocs PoolDocs PoolDocs PoolDocs PoolDocs PoolDocs
+renderFold style names =
   FoldWithManifoldM
-    { opFoldWithSerialManifoldM = makeSerialManifold
-    , opFoldWithNativeManifoldM = makeNativeManifold
-    , opFoldWithSerialExprM = makeSerialExpr
-    , opFoldWithNativeExprM = makeNativeExpr
-    , opFoldWithSerialArgM = makeSerialArg
-    , opFoldWithNativeArgM = makeNativeArg
+    { opFoldWithSerialManifoldM = \_ (SerialManifold_ m _ form headForm x) ->
+        return $ manifold "SerialManifold" m form (Just headForm) x
+    , opFoldWithNativeManifoldM = \_ (NativeManifold_ m _ _ form x) ->
+        return $ manifold "NativeManifold" m form Nothing x
+    , opFoldWithSerialExprM = const serialExpr
+    , opFoldWithNativeExprM = const nativeExpr
+    , opFoldWithSerialArgM = \_ a -> return $ case a of
+        SerialArgManifold_ x -> x
+        SerialArgExpr_ x -> x
+    , opFoldWithNativeArgM = \_ a -> return $ case a of
+        NativeArgManifold_ x -> x
+        NativeArgExpr_ x -> x
     }
   where
-    makeSerialManifold :: (Monad m) => SerialManifold -> SerialManifold_ PoolDocs -> m PoolDocs
-    makeSerialManifold _ (SerialManifold_ m _ form headForm x) =
-      return $ pseudoManifold (makeFunction "SerialManifold") makeLambda m form (Just headForm) x
+    ast = style == PseudoAst
 
-    makeNativeManifold :: (Monad m) => NativeManifold -> NativeManifold_ PoolDocs -> m PoolDocs
-    makeNativeManifold _ (NativeManifold_ m _ _ form x) =
-      return $ pseudoManifold (makeFunction "NativeManifold") makeLambda m form Nothing x
+    -- the IR constructor wrapping its operands, or the readable form
+    pick :: MDoc -> [MDoc] -> MDoc -> MDoc
+    pick ctor xs clean
+      | not ast = clean
+      | null xs = ctor
+      | otherwise = ctor <> flatTuple xs
 
-    makeSerialExpr ::
-      (Monad m) => SerialExpr -> SerialExpr_ PoolDocs PoolDocs PoolDocs PoolDocs PoolDocs -> m PoolDocs
-    makeSerialExpr _ (ManS_ m) = return m
-    makeSerialExpr _ (AppPoolS_ t (PoolCall mid (Socket _ socketFile) remote _) args) = return $ mergePoolDocs makePoolCall args
-      where
-        makePoolCall xs' = case remote of
-          ForeignCall ->
-            parens (pretty t) <+> "__foreign_call__"
-              <> tupled [dquotes socketFile, dquotes (pretty mid), list xs']
-          (RemoteCall _) -> "REMOTE_CALL"
-    makeSerialExpr _ (AppRecS_ _ mid es) = return $ mergePoolDocs ((<>) (manNamer mid) . tupled) es
-    makeSerialExpr _ (AppForeignRecS_ _ mid (Socket _ socketFile) es) = return $ mergePoolDocs makeForeignRecCall es
-      where
-        makeForeignRecCall xs' =
-          "__foreign_rec_call__" <> tupled [dquotes socketFile, dquotes (pretty mid), list xs']
-    makeSerialExpr _ (CacheBodyS_ _ _ lbl mid _ body) =
-      return $ (setPoolExpr ("__cache<" <> pretty lbl <> ":" <> pretty mid <> ">" <> parens (poolExpr body)) body)
-    makeSerialExpr _ (DebugWrapS_ _ mid _ body) =
-      return $ (setPoolExpr ("__debug<" <> pretty mid <> ">" <> parens (poolExpr body)) body)
-    makeSerialExpr _ (ReturnS_ x) = return $ (setPoolExpr ("ReturnS(" <> poolExpr x <> ")") x)
-    makeSerialExpr _ (SerialLetS_ i e1 e2) = return $ makeLet letNamerS "SerialLetS" i e1 e2
-    makeSerialExpr _ (NativeLetS_ i _ e1 e2) = return $ makeLet letNamerN "NativeLetS" i e1 e2
-    makeSerialExpr _ (LetVarS_ _ i) = return $ defaultValue {poolExpr = letNamerS i}
-    makeSerialExpr _ (BndVarS_ _ i) = return $ defaultValue {poolExpr = bndNamerS i}
-    makeSerialExpr _ (SerializeS_ _ e) = return $ (setPoolExpr ("SerializeS" <> parens (poolExpr e)) e)
-    makeSerialExpr _ (LoopS_ _ ids body) =
-      return $ mergePoolDocs
-        (const ("loop" <> list (map pretty ids) <+> braces (prettyLB body)))
-        (loopBodyLeaves body)
-      where
-        prettyLB (LoopIf g t e) =
-          "if" <+> poolExpr g <+> braces (prettyLB t) <+> "else" <+> braces (prettyLB e)
-        prettyLB (LoopNLet i ne b) = "n" <> pretty i <+> "=" <+> poolExpr ne <> ";" <+> prettyLB b
-        prettyLB (LoopSLet i se b) = "s" <> pretty i <+> "=" <+> poolExpr se <> ";" <+> prettyLB b
-        prettyLB (LoopBase se) = "return" <+> poolExpr se
-        prettyLB (LoopContinue nes) = "__continue__" <> list (map (poolExpr . snd) nes)
+    -- a call's head: the constructor named before it in the tree form
+    tag :: MDoc -> MDoc -> MDoc
+    tag ctor x = if ast then ctor <+> x else x
 
-    makeNativeExpr ::
-      (Monad m) => NativeExpr -> NativeExpr_ PoolDocs PoolDocs PoolDocs PoolDocs PoolDocs -> m PoolDocs
-    makeNativeExpr _ (AppExeN_ _ (SrcCallP _ src) xs) =
-      return $ mergePoolDocs ((<>) (pretty $ srcName src) . tupled) xs
-    makeNativeExpr _ (PatN_ _ app) =
-      return $ mergePoolDocs ((<>) (pretty (patAppPattern app)) . tupled) (toList app)
-    makeNativeExpr _ (AppExeN_ _ (LocalCallP idx) xs) =
-      return $ mergePoolDocs ((<>) (letNamerN idx) . tupled) xs
-    makeNativeExpr _ (AppExeN_ _ (PapplyP idx) xs) =
-      return $ mergePoolDocs ((<>) ("papply" <> letNamerN idx) . tupled) xs
-    makeNativeExpr _ (AppExeN_ _ (RecCallP mid _) xs) =
-      return $ mergePoolDocs ((<>) (manNamer mid) . tupled) xs
-    makeNativeExpr _ (ManN_ call) = return call
-    makeNativeExpr _ (ReturnN_ x) =
-      return $ (setPoolExpr ("ReturnN(" <> poolExpr x <> ")") x)
-    makeNativeExpr _ (SerialLetN_ i x1 x2) = return $ makeLet letNamerS "SerialLetN" i x1 x2
-    makeNativeExpr _ (NativeLetN_ i _ x1 x2) = return $ makeLet letNamerN "NativeLetN" i x1 x2
-    makeNativeExpr _ (LetVarN_ _ i _ _) = return $ defaultValue {poolExpr = letNamerN i}
-    makeNativeExpr _ (BndVarN_ _ i _ _) = return $ defaultValue {poolExpr = bndNamerN i}
-    makeNativeExpr _ (DeserializeN_ _ _ e) = return $ (setPoolExpr ("DeserializeN" <> parens (poolExpr e)) e)
-    makeNativeExpr _ (WireToNativeN_ _ _ intr _ es) =
-      return $ (mergePoolDocs (const "") es) {poolExpr = "WireToNativeN" <> parens (pretty (intrinsicName intr) <> tupled (map poolExpr es))}
-    makeNativeExpr _ (NativeToWireN_ _ _ e) = return $ (setPoolExpr ("NativeToWireN" <> parens (poolExpr e)) e)
-    makeNativeExpr _ (ExeN_ _ (SrcCallP _ src)) = return $ defaultValue {poolExpr = pretty (srcName src)}
-    makeNativeExpr _ (ExeN_ _ (LocalCallP idx)) = return $ defaultValue {poolExpr = letNamerN idx}
-    makeNativeExpr _ (ExeN_ _ (PapplyP idx)) = return $ defaultValue {poolExpr = letNamerN idx}
-    makeNativeExpr _ (ExeN_ _ (RecCallP mid _)) = return $ defaultValue {poolExpr = manNamer mid}
-    makeNativeExpr _ (ListN_ _ _ xs) = return $ mergePoolDocs list xs
-    makeNativeExpr _ (TupleN_ _ xs) = return $ mergePoolDocs tupled xs
-    makeNativeExpr _ (RecordN_ _ _ _ rs) =
-      return $ mergePoolDocs pyDict (map snd rs)
-      where
-        pyDict es' =
-          let entries' = zipWithSame (\k v -> pretty k <> "=" <> v) (map fst rs) es'
-           in "dict" <> tupled entries'
-    makeNativeExpr _ (LogN_ _ v) = return $ defaultValue {poolExpr = if v then "True" else "False"}
-    makeNativeExpr _ (RealN_ _ v) = return $ defaultValue {poolExpr = viaShow v}
-    makeNativeExpr _ (IntN_ _ v) = return $ defaultValue {poolExpr = viaShow v}
-    makeNativeExpr _ (StrN_ _ v) = return $ defaultValue {poolExpr = dquotes $ pretty v}
-    makeNativeExpr _ (EnumN_ _ n _) = return $ defaultValue {poolExpr = pretty n}
-    makeNativeExpr _ (VariantN_ _ n _ xs) =
-      return $ defaultValue {poolExpr = pretty n <> tupled (map poolExpr xs)}
-    makeNativeExpr _ (NullN_ _) = return $ defaultValue {poolExpr = "None"}
-    makeNativeExpr _ _ = return $ defaultValue {poolExpr = "<unhandled>"}
+    value :: MDoc -> PoolDocs
+    value x = defaultValue {poolExpr = x}
 
-    makeSerialArg :: (Monad m) => SerialArg -> SerialArg_ PoolDocs PoolDocs -> m PoolDocs
-    makeSerialArg _ (SerialArgManifold_ x) = return x
-    makeSerialArg _ (SerialArgExpr_ x) = return x
+    wrap :: MDoc -> (MDoc -> MDoc) -> PoolDocs -> PoolDocs
+    wrap ctor clean d = setPoolExpr (pick ctor [poolExpr d] (clean (poolExpr d))) d
 
-    makeNativeArg :: (Monad m) => NativeArg -> NativeArg_ PoolDocs PoolDocs -> m PoolDocs
-    makeNativeArg _ (NativeArgManifold_ x) = return x
-    makeNativeArg _ (NativeArgExpr_ x) = return x
+    -- an expression that runs in its own scope (a branch, a thunk, a loop
+    -- arm): its statements stay inside it
+    scoped :: PoolDocs -> MDoc
+    scoped d = case poolPriorLines d of
+      [] -> poolExpr d
+      ls -> "{" <> nest 2 (hardline <> vsep (ls <> [poolExpr d])) <> hardline <> "}"
 
-    makeFunction :: MDoc -> MDoc -> [Arg TypeM] -> [MDoc] -> MDoc -> Maybe HeadManifoldForm -> MDoc
-    makeFunction manStr mname args priorLines body headForm =
-      block 4 def (vsep $ priorLines <> [body])
-      where
-        makeExt (Just HeadManifoldFormRemoteWorker) = "_remote"
-        makeExt _ = ""
+    -- a construct whose operand runs in its own scope
+    scopedIn :: MDoc -> (MDoc -> MDoc) -> PoolDocs -> PoolDocs
+    scopedIn ctor clean d =
+      d {poolExpr = pick ctor [scoped d] (clean (scoped d)), poolPriorLines = [], poolLent = Nothing, poolThunk = Nothing}
 
-        def =
-          manStr <+> mname
-            <> makeExt headForm
-            <> tupled [argName r <+> ":" <+> pretty t | r@(Arg _ t) <- args]
-            <> ":"
+    call :: MDoc -> [PoolDocs] -> PoolDocs
+    call f = mergePoolDocs ((f <>) . flatTuple)
 
-    makeLambda :: MDoc -> [MDoc] -> [MDoc] -> MDoc
-    makeLambda mname contextArgs boundArgs =
-      let functionCall = mname <> tupled (contextArgs <> boundArgs)
-       in "lambda" <+> tupled boundArgs <> ":" <+> functionCall
+    count :: PoolCounts -> Render ()
+    count c = modify' (<> c)
 
-    makeLet :: (Int -> MDoc) -> MDoc -> Int -> PoolDocs -> PoolDocs -> PoolDocs
-    makeLet letNamer letStr i p1 p2 =
-      let rs = poolPriorLines p1 ++ [letStr <+> letNamer i <+> "=" <+> poolExpr p1] ++ poolPriorLines p2
-       in PoolDocs
+    sVar, nVar :: Int -> MDoc
+    sVar = svarNamer ""
+    nVar = nvarNamer ""
+
+    letLine :: MDoc -> MDoc -> PoolDocs -> PoolDocs -> PoolDocs
+    letLine ctor name p1 p2 =
+      let bind = (if ast then ctor <> " " else "") <> name <+> "=" <+> poolExpr p1
+       in p2
             { poolCompleteManifolds = poolCompleteManifolds p1 <> poolCompleteManifolds p2
-            , poolExpr = poolExpr p2
-            , poolPriorLines = rs
+            , poolPriorLines = poolPriorLines p1 <> [bind] <> poolPriorLines p2
             , poolPriorExprs = poolPriorExprs p1 <> poolPriorExprs p2
-            , poolReturnFlag = poolReturnFlag p1 || poolReturnFlag p2
+            }
+
+    ret :: MDoc -> PoolDocs -> PoolDocs
+    ret ctor d = setPoolExpr (pick ctor [poolExpr d] ("return" <+> poolExpr d)) d
+
+    serialExpr :: SerialExpr_ PoolDocs PoolDocs PoolDocs PoolDocs PoolDocs -> Render PoolDocs
+    serialExpr e = case e of
+      ManS_ m -> return m
+      AppPoolS_ _ (PoolCall mid (Socket lang _) remote _) args -> do
+        count mempty {countForeignCalls = 1}
+        let how = case remote of
+              ForeignCall -> "call"
+              RemoteCall _ -> "remote"
+        return $ call (tag "AppPoolS" (how <+> pretty lang <+> manNamer mid)) args
+      AppRecS_ _ mid es -> return $ call (tag "AppRecS" (manNamer mid)) es
+      AppForeignRecS_ _ mid (Socket lang _) es -> do
+        count mempty {countForeignCalls = 1}
+        return $ call (tag "AppForeignRecS" ("call" <+> pretty lang <+> manNamer mid)) es
+      CacheBodyS_ _ _ lbl mid _ body ->
+        return $ scopedIn "CacheBodyS" (\x -> "cache" <+> pretty lbl <+> manNamer mid <+> x) body
+      DebugWrapS_ _ mid _ body -> return $ scopedIn "DebugWrapS" (\x -> "debug" <+> manNamer mid <+> x) body
+      ReturnS_ x -> return $ ret "ReturnS" x
+      SerialLetS_ i e1 e2 -> return $ letLine "SerialLetS" (sVar i) e1 e2
+      NativeLetS_ i _ e1 e2 -> return $ letLine "NativeLetS" (nVar i) e1 e2
+      LetVarS_ _ i -> return $ value (sVar i)
+      BndVarS_ _ i -> return $ value (sVar i)
+      SerializeS_ _ x -> do
+        count mempty {countSerialize = 1}
+        return $ wrap "SerializeS" (\y -> "serialize" <> parens y) x
+      LoopS_ _ ids body -> return $ loop "LoopS" [sVar i | i <- ids] [] body
+
+    nativeExpr :: NativeExpr_ PoolDocs PoolDocs PoolDocs PoolDocs PoolDocs -> Render PoolDocs
+    nativeExpr e = case e of
+      AppExeN_ _ exe xs -> return $ call (tag "AppExeN" (exeName exe)) xs
+      PatN_ _ app -> return $ call (tag "PatN" (pretty (patAppPattern app))) (toList app)
+      ManN_ m -> return m
+      ReturnN_ x -> return $ ret "ReturnN" x
+      SerialLetN_ i x1 x2 -> return $ letLine "SerialLetN" (sVar i) x1 x2
+      NativeLetN_ i _ x1 x2 -> return $ letLine "NativeLetN" (nVar i) x1 x2
+      LetVarN_ _ i _ _ -> return $ value (nVar i)
+      BndVarN_ _ i _ _ -> return $ value (nVar i)
+      DeserializeN_ _ _ x -> do
+        count mempty {countDeserialize = 1}
+        return $ wrap "DeserializeN" (\y -> "deserialize" <> parens y) x
+      ExeN_ _ exe -> return $ value (tag "ExeN" (exeName exe))
+      ListN_ _ _ xs -> return $ mergePoolDocs (\ds -> pick "ListN" ds (flatList ds)) xs
+      TupleN_ _ xs -> return $ mergePoolDocs (\ds -> pick "TupleN" ds (flatTuple ds)) xs
+      RecordN_ _ _ _ rs ->
+        return $
+          mergePoolDocs
+            (\ds -> let fields = zipWithSame (\k v -> pretty k <+> "=" <+> v) (map fst rs) ds
+                     in pick "RecordN" fields (flatRecord fields))
+            (map snd rs)
+      LogN_ _ v -> return $ value (pick "LogN" [lit] lit) where lit = if v then "True" else "False"
+      RealN_ _ v -> return $ value (pick "RealN" [lit] lit) where lit = pretty (showRealLit v)
+      IntN_ _ v -> return $ value (pick "IntN" [lit] lit) where lit = pretty v
+      StrN_ _ v -> return $ value (pick "StrN" [lit] lit) where lit = dquotes (pretty v)
+      EnumN_ _ n _ -> return $ value (pick "EnumN" [pretty n] (pretty n))
+      VariantN_ _ n _ xs -> return $ mergePoolDocs (\ds -> pick "VariantN" (pretty n : ds) (pretty n <> flatTuple ds)) xs
+      NullN_ _ -> return $ value (pick "NullN" [] "Null")
+      DoBlockN_ _ x -> return $ scopedIn "DoBlockN" (\y -> "thunk" <+> y) x
+      EvalN_ _ x -> return $ wrap "EvalN" (\y -> "eval" <> parens y) x
+      DebugWrapN_ _ mid _ body -> return $ scopedIn "DebugWrapN" (\x -> "debug" <+> manNamer mid <+> x) body
+      CoerceN_ _ _ x -> return $ wrap "CoerceN" (\y -> "coerce" <> parens y) x
+      IfN_ _ _ c t f ->
+        let branches = [scoped t, scoped f]
+         in return $
+              (mergePoolDocs (const "") [c, t, f])
+                { poolExpr = pick "IfN" (poolExpr c : branches) ("if" <+> poolExpr c <+> "then" <+> scoped t <+> "else" <+> scoped f)
+                , poolPriorLines = poolPriorLines c
+                }
+      IntrinsicN_ _ intr _ xs ->
+        return $ call (tag "IntrinsicN" ("@" <> pretty (intrinsicName intr))) xs
+      MapOptionalN_ _ _ src x ->
+        return $ wrap "MapOptionalN" (\y -> "mapOptional" <> flatTuple [pretty (srcName src), y]) x
+      WireToNativeN_ _ _ intr _ xs ->
+        return $ call (tag "WireToNativeN" ("wireToNative @" <> pretty (intrinsicName intr))) xs
+      NativeToWireN_ _ _ x -> return $ wrap "NativeToWireN" (\y -> "nativeToWire" <> parens y) x
+      LoopN_ _ _ initial body ->
+        return $
+          (loop "LoopN" [nVar i | (i, _) <- initial] (map snd initial) body)
+            { poolPriorLines =
+                concatMap (poolPriorLines . snd) initial
+                  <> [nVar i <+> "=" <+> poolExpr d | (i, d) <- initial]
+            }
+
+    exeName :: ExecutableExpressionPool -> MDoc
+    exeName (SrcCallP _ src) = pretty (srcName src)
+    exeName (LocalCallP i) = nVar i
+    exeName (PapplyP i) = "papply" <+> nVar i
+    exeName (RecCallP mid _) = manNamer mid
+
+    loop :: MDoc -> [MDoc] -> [PoolDocs] -> LoopBody PoolDocs PoolDocs PoolDocs -> PoolDocs
+    loop ctor slots initial body =
+      (mergePoolDocs (const "") (initial <> loopBodyLeaves body))
+        { poolExpr = pick ctor slots ("loop" <+> flatList slots) <+> braced (loopDoc body)
+        , poolPriorLines = []
+        }
+
+    braced :: [MDoc] -> MDoc
+    braced ls = "{" <> nest 2 (hardline <> vsep ls) <> hardline <> "}"
+
+    -- each leaf's statements run where the leaf is reached
+    loopDoc :: LoopBody PoolDocs PoolDocs PoolDocs -> [MDoc]
+    loopDoc (LoopIf g t f) =
+      poolPriorLines g <> ["if" <+> poolExpr g <+> "then" <+> braced (loopDoc t) <+> "else" <+> braced (loopDoc f)]
+    loopDoc (LoopNLetB i _ ne b) = poolPriorLines ne <> [nVar i <+> "=" <+> poolExpr ne] <> loopDoc b
+    loopDoc (LoopSLet i se b) = poolPriorLines se <> [sVar i <+> "=" <+> poolExpr se] <> loopDoc b
+    loopDoc (LoopBase se) = poolPriorLines se <> ["break with" <+> poolExpr se]
+    loopDoc (LoopContinue nes) =
+      concatMap (poolPriorLines . snd) nes <> ["continue with" <+> flatList [nVar i <+> "=" <+> poolExpr d | (i, d) <- nes]]
+
+    manifold ::
+      (HasTypeM t) =>
+      MDoc ->
+      Int ->
+      ManifoldForm (Or TypeS TypeF) t ->
+      Maybe HeadManifoldForm ->
+      PoolDocs ->
+      PoolDocs
+    manifold ctor m form headForm body =
+      let args = typeMofForm form
+          remote = if headForm == Just HeadManifoldFormRemoteWorker then "_remote" else ""
+          name = maybe "" (\n -> " " <> pretty n) (Map.lookup m names)
+          header =
+            (if ast then ctor <> " " else "")
+              <> manNamer m <> remote <> name
+              <+> flatTuple [argNamer "" a <> ":" <+> typeMDoc t | a@(Arg _ t) <- args]
+          statements = poolPriorLines body <> [poolExpr body]
+          defined = vsep [header, indent 2 (vsep statements)]
+          useAt = case form of
+            ManifoldPass _ -> manNamer m
+            ManifoldFull rs -> manNamer m <> flatTuple (map (argNamer "") (typeMofRs rs))
+            ManifoldPart rs vs ->
+              let bound = [argNamer "" (Arg i (typeMof t)) | Arg i t <- vs]
+               in "\\" <> hsep bound <+> "->" <+> manNamer m <> flatTuple (map (argNamer "") (typeMofRs rs) <> bound)
+       in PoolDocs
+            { poolCompleteManifolds = defined : poolCompleteManifolds body
+            , poolExpr = useAt
+            , poolPriorLines = []
+            , poolPriorExprs = poolPriorExprs body
+            , poolReturnFlag = False
             , poolLent = Nothing
             , poolThunk = Nothing
             , poolChain = Nothing
             }
-
-    letNamerS :: Int -> MDoc
-    letNamerS i = "letSvar_" <> pretty i
-
-    letNamerN :: Int -> MDoc
-    letNamerN i = "letNvar_" <> pretty i
-
-    bndNamerS :: Int -> MDoc
-    bndNamerS i = "bndSvar" <> pretty i
-
-    bndNamerN :: Int -> MDoc
-    bndNamerN i = "bndNvar" <> pretty i
-
-    argName :: Arg TypeM -> MDoc
-    argName (Arg i (Native _)) = bndNamerN i
-    argName (Arg i _) = bndNamerS i
-
-pseudoManifold ::
-  (HasTypeM t) =>
-  (MDoc -> [Arg TypeM] -> [MDoc] -> MDoc -> Maybe HeadManifoldForm -> MDoc) ->
-  (MDoc -> [MDoc] -> [MDoc] -> MDoc) ->
-  Int ->
-  ManifoldForm (Or TypeS TypeF) t ->
-  Maybe HeadManifoldForm ->
-  PoolDocs ->
-  PoolDocs
-pseudoManifold makeFunc makeLam m form headForm bodyPool =
-  let PoolDocs completeManifolds body priorLines priorExprs _ _ _ _ = bodyPool
-      args = typeMofForm form
-      mname = manNamer m
-      newManifold = makeFunc mname args priorLines body headForm
-      call = case form of
-        (ManifoldPass _) -> mname
-        (ManifoldFull rs) -> mname <> tupled (map (argNamer "") (typeMofRs rs))
-        (ManifoldPart rs vs) ->
-          makeLam
-            mname
-            (map (argNamer "") (typeMofRs rs))
-            [(argNamer "") (Arg i (typeMof t)) | Arg i t <- vs]
-   in PoolDocs
-        { poolCompleteManifolds = newManifold : completeManifolds
-        , poolExpr = call
-        , poolPriorLines = []
-        , poolPriorExprs = priorExprs
-        , poolReturnFlag = False
-        , poolLent = Nothing
-        , poolThunk = Nothing
-        , poolChain = Nothing
-        }
-
-prettyThing :: (p -> MI.Identity PoolDocs) -> p -> Doc ()
-prettyThing f a =
-  let e = MI.runIdentity $ f a
-   in vsep . punctuate line $ poolPriorExprs e <> poolCompleteManifolds e
-
-pseudocodeNativeManifold :: NativeManifold -> MDoc
-pseudocodeNativeManifold = prettyThing (foldWithNativeManifoldM prettyFoldManifold)
-
-pseudocodeSerialManifold :: SerialManifold -> MDoc
-pseudocodeSerialManifold = prettyThing (foldWithSerialManifoldM prettyFoldManifold)
-
-pseudocodeSerialArg :: SerialArg -> MDoc
-pseudocodeSerialArg = prettyThing (foldWithSerialArgM prettyFoldManifold)
-
-pseudocodeNativeArg :: NativeArg -> MDoc
-pseudocodeNativeArg = prettyThing (foldWithNativeArgM prettyFoldManifold)
-
-pseudocodeSerialExpr :: SerialExpr -> MDoc
-pseudocodeSerialExpr = prettyThing (foldWithSerialExprM prettyFoldManifold)
-
-pseudocodeNativeExpr :: NativeExpr -> MDoc
-pseudocodeNativeExpr = prettyThing (foldWithNativeExprM prettyFoldManifold)

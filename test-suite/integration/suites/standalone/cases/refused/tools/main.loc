@@ -1,0 +1,10 @@
+-- A package that runs a program its package.yaml names.
+module main (run)
+
+import root-rust
+
+source Rust from "code.rs" ("three")
+three :: Int -> Int
+
+run :: Int -> Int
+run x = three x

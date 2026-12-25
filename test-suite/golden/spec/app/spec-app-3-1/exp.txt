@@ -1,0 +1,36 @@
+py held 0: run failed chk 
+py held 3: ["ok","ok"] chk act act 
+py twice 3: 9 chk act act 
+py called 0: "caught" chk 
+py choice 0: run failed chk 
+py choice 3: "ok" chk done 
+py making 0: run failed chk 
+py making 3: "ok" chk done 
+py choiceTwice 3: 2 chk done done 
+r held 0: run failed chk 
+r held 3: ["ok","ok"] chk act act 
+r twice 3: 9 chk act act 
+r called 0: "caught" chk 
+r choice 0: run failed chk 
+r choice 3: "ok" chk done 
+r making 0: run failed chk 
+r making 3: "ok" chk done 
+r choiceTwice 3: 2 chk done done 
+cpp held 0: run failed chk 
+cpp held 3: ["ok","ok"] chk act act 
+cpp twice 3: 9 chk act act 
+cpp called 0: "caught" chk 
+cpp choice 0: run failed chk 
+cpp choice 3: "ok" chk done 
+cpp making 0: run failed chk 
+cpp making 3: "ok" chk done 
+cpp choiceTwice 3: 2 chk done done 
+rust held 0: run failed chk 
+rust held 3: ["ok","ok"] chk act act 
+rust twice 3: 9 chk act act 
+rust called 0: "caught" chk 
+rust choice 0: run failed chk 
+rust choice 3: "ok" chk done 
+rust making 0: run failed chk 
+rust making 3: "ok" chk done 
+rust choiceTwice 3: 2 chk done done 

@@ -20,13 +20,17 @@ fn child_ok() -> ! {
 }
 
 fn run_child(name: &str) -> (std::process::Child, UnixStream) {
+    run_child_with(name, Stdio::null())
+}
+
+fn run_child_with(name: &str, stderr: Stdio) -> (std::process::Child, UnixStream) {
     let (ours, theirs) = UnixStream::pair().unwrap();
     let fd = theirs.as_raw_fd();
     let mut cmd = Command::new(std::env::current_exe().unwrap());
     cmd.args([&format!("panic_tests::{name}"), "--exact", "--ignored", "--nocapture", "--test-threads=1"])
         .env(CHILD_ENV, module_path!())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(stderr);
     unsafe {
         cmd.pre_exec(move || {
             if libc::dup2(fd, PEER_FD) < 0 {
@@ -264,4 +268,88 @@ fn child_forks_and_panics_in_the_grandchild() {
     }
     let _ = std::fs::remove_dir_all(&dir);
     child_ok();
+}
+
+/// Register a directory a run would remove, and tell the parent its path.
+fn registered_dir() -> std::path::PathBuf {
+    crate::process::record_nexus_process();
+    let dir = std::env::temp_dir().join(format!("morloc-exit-test-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("inner")).unwrap();
+    std::fs::write(dir.join("inner/file"), b"x").unwrap();
+    crate::sigrm::register(dir.to_str().unwrap()).unwrap();
+    peer().write_all(dir.to_str().unwrap().as_bytes()).unwrap();
+    dir
+}
+
+/// The signal a child scenario ended by or its status, whether its directory
+/// is gone, and what it wrote to stderr.
+fn end_of(name: &str) -> (std::process::ExitStatus, bool, String) {
+    let (mut child, mut peer) = run_child_with(name, Stdio::piped());
+    let dir = String::from_utf8(read_to_end(&mut peer)).unwrap();
+    let text = String::from_utf8_lossy(&read_to_end(&mut child.stderr.take().unwrap())).into_owned();
+    let status = child.wait().unwrap();
+    assert!(!dir.is_empty(), "the scenario did not start: {status} {text}");
+    let gone = !std::path::Path::new(&dir).exists();
+    let _ = std::fs::remove_dir_all(&dir);
+    (status, gone, text)
+}
+
+#[test]
+fn an_interrupt_during_the_teardown_still_removes_the_run() {
+    let (status, gone, _) = end_of("child_is_interrupted_in_its_teardown");
+    assert_eq!(status.code(), Some(128 + libc::SIGTERM));
+    assert!(gone, "the run's directory was left");
+}
+
+#[test]
+#[ignore]
+fn child_is_interrupted_in_its_teardown() {
+    if !is_child() {
+        return;
+    }
+    registered_dir();
+    crate::process::install_signal_handlers();
+    crate::process::claim_teardown();
+    unsafe { libc::raise(libc::SIGTERM) };
+    child_ok();
+}
+
+#[inline(never)]
+fn recurse(n: u64) -> u64 {
+    let block = std::hint::black_box([n; 128]);
+    if n == u64::MAX { 0 } else { recurse(n + 1).wrapping_add(block[(n % 128) as usize]) }
+}
+
+fn overflow_on(on_a_plain_thread: bool) {
+    if !is_child() {
+        return;
+    }
+    registered_dir();
+    crate::process::install_signal_handlers();
+    let end = || { std::hint::black_box(recurse(0)); };
+    if on_a_plain_thread { std::thread::spawn(end).join().unwrap() } else { end() }
+    child_ok();
+}
+
+#[test]
+fn a_stack_overflow_is_reported_and_removes_the_run() {
+    use std::os::unix::process::ExitStatusExt;
+    for name in ["child_overflows_its_stack", "child_overflows_a_plain_threads_stack"] {
+        let (status, gone, text) = end_of(name);
+        assert!(matches!(status.signal(), Some(libc::SIGSEGV | libc::SIGBUS)), "{name}: {status}");
+        assert!(text.contains("fatal signal"), "{name}: {text}");
+        assert!(gone, "{name}: the run's directory was left");
+    }
+}
+
+#[test]
+#[ignore]
+fn child_overflows_its_stack() {
+    overflow_on(false)
+}
+
+#[test]
+#[ignore]
+fn child_overflows_a_plain_threads_stack() {
+    overflow_on(true)
 }

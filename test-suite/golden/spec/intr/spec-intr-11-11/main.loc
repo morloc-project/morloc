@@ -1,0 +1,114 @@
+-- A value narrows to a type of the same layout once every byte that lands
+-- in an alphabet is one of its symbols, else the result is an Err naming
+-- the byte (INTR-11), in each language and in the nexus.
+
+module main
+  ( seqCpp
+  , symCpp
+  , textCpp
+  , bytesCpp
+  , nestCpp
+  , seqPy
+  , symPy
+  , textPy
+  , bytesPy
+  , nestPy
+  , seqR
+  , symR
+  , textR
+  , bytesR
+  , nestR
+  , seqRust
+  , symRust
+  , textRust
+  , bytesRust
+  , nestRust
+  , seqNexus
+  , symNexus
+  , textNexus
+  , bytesNexus
+  , nestNexus
+  )
+
+import root-py
+import root-r
+import root-cpp
+import root-rust
+
+data Dna = A 'A' | C 'C' | G 'G' | T 'T'
+data DnaN = ..Dna | N 'N'
+
+seqCpp :: [DnaN] -> Try Str [Dna]
+seqCpp xs = idcpp (@narrow (idcpp xs))
+
+symCpp :: DnaN -> Try Str Dna
+symCpp x = idcpp (@narrow (idcpp x))
+
+textCpp :: Str -> Try Str [Dna]
+textCpp s = idcpp (@narrow (idcpp s))
+
+bytesCpp :: [U8] -> Try Str [Dna]
+bytesCpp xs = idcpp (@narrow (idcpp xs))
+
+nestCpp :: [[DnaN]] -> Try Str [[Dna]]
+nestCpp x = idcpp (@narrow (idcpp x))
+
+seqPy :: [DnaN] -> Try Str [Dna]
+seqPy xs = idpy (@narrow (idpy xs))
+
+symPy :: DnaN -> Try Str Dna
+symPy x = idpy (@narrow (idpy x))
+
+textPy :: Str -> Try Str [Dna]
+textPy s = idpy (@narrow (idpy s))
+
+bytesPy :: [U8] -> Try Str [Dna]
+bytesPy xs = idpy (@narrow (idpy xs))
+
+nestPy :: [[DnaN]] -> Try Str [[Dna]]
+nestPy x = idpy (@narrow (idpy x))
+
+seqR :: [DnaN] -> Try Str [Dna]
+seqR xs = idr (@narrow (idr xs))
+
+symR :: DnaN -> Try Str Dna
+symR x = idr (@narrow (idr x))
+
+textR :: Str -> Try Str [Dna]
+textR s = idr (@narrow (idr s))
+
+bytesR :: [U8] -> Try Str [Dna]
+bytesR xs = idr (@narrow (idr xs))
+
+nestR :: [[DnaN]] -> Try Str [[Dna]]
+nestR x = idr (@narrow (idr x))
+
+seqRust :: [DnaN] -> Try Str [Dna]
+seqRust xs = idrust (@narrow (idrust xs))
+
+symRust :: DnaN -> Try Str Dna
+symRust x = idrust (@narrow (idrust x))
+
+textRust :: Str -> Try Str [Dna]
+textRust s = idrust (@narrow (idrust s))
+
+bytesRust :: [U8] -> Try Str [Dna]
+bytesRust xs = idrust (@narrow (idrust xs))
+
+nestRust :: [[DnaN]] -> Try Str [[Dna]]
+nestRust x = idrust (@narrow (idrust x))
+
+seqNexus :: [DnaN] -> Try Str [Dna]
+seqNexus xs = @narrow xs
+
+symNexus :: DnaN -> Try Str Dna
+symNexus x = @narrow x
+
+textNexus :: Str -> Try Str [Dna]
+textNexus s = @narrow s
+
+bytesNexus :: [U8] -> Try Str [Dna]
+bytesNexus xs = @narrow xs
+
+nestNexus :: [[DnaN]] -> Try Str [[Dna]]
+nestNexus x = @narrow x

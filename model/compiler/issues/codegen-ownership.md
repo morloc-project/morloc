@@ -167,3 +167,10 @@ Ownership.hs), the tree of borrowPartOf (a field of a conditional
   given to a sourced function) is reordered like pure work. The call-order
   pass (CallOrder.hs) avoids the question by binding every argument with a
   call or effect, up to the last one it binds, to a let in written order.
+
+- **parallel-rust's test does not compile: the ownership check fails.**
+  [reproduced, 2026-12-24, 0.117.0] OWN-1, OWN-2. `morloc make` in
+  lib/stdlib/parallel-rust/test stops with "Compiler bug at
+  .../Members/Rust.hs:1838: Rust pool: ownership check failed", e.g. "n69063
+  is read after a field of n69062 was taken" and "the payload of n69062 is
+  taken after a body that may run later captured it". Cause not looked for.

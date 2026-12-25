@@ -19,6 +19,7 @@ Chapters:
 - `copies.md` (COPY): copy-heavy shapes in generated Rust and C++; time and copies per step
 - `chains.md` (CHAIN): long `&&` and guard chains; build time, depth and per-element run cost
 - `serving.md` (SERVE): a result served over HTTP and MCP against the CLI; per byte and per call
+- `heap.md` (HEAP): a pool's allocator policy; batch reuse, growth, memory held after a peak
 
 ## Items
 

@@ -1,0 +1,122 @@
+module main
+  ( runsAProgram, overflow, segfault, copies, shifts, leaves, forksAndGrows, forkedExit, sizes, panics, nap, caught, several, streamed, total, rows, table, area, twice )
+
+import root-rust
+
+source Rust from "user.rs"
+  ( "runs_a_program" as runsAProgram
+  , "overflow"
+  , "segfault"
+  , "copies"
+  , "shifts"
+  , "leaves"
+  , "forks_and_grows" as forksAndGrows
+  , "forked_exit" as forkedExit
+  , "sizes"
+  , "panics"
+  , "nap"
+  , "lines"
+  , "table"
+  )
+
+--' Run a program and wait for it
+runsAProgram :: Str -> Str
+
+--' Overflow the stack
+overflow :: Int -> Int
+
+--' Read address zero
+segfault :: Int -> Int
+
+--' Copy bytes from an address nothing is at
+copies :: Int -> Int
+
+--' Move bytes from an address nothing is at
+shifts :: Int -> Int
+
+--' End the process with a status
+leaves :: Int -> Int
+
+--' Allocate shared memory in a forked child
+forksAndGrows :: Int -> Int
+
+--' Exit a forked child
+forkedExit :: Int -> Int
+
+--' Make a list of a size
+sizes :: Int -> [Int]
+
+--' Panic
+panics :: Int -> Int
+
+--' Sleep some milliseconds
+nap :: Int -> Int
+
+--' A shape to measure
+data Shape
+  --' a circle of some radius
+  = Circle Real
+  --' a square of some side
+  | Square Real
+
+--' Measure a shape
+area ::
+  --' the shape
+  --' @unroll
+  Shape ->
+  Real
+area | (Circle r) = 3.0 * r * r
+     | (Square x) = x * x
+
+caught :: Int -> Int
+caught n = match (@try (panics n))
+  | (Ok x) = x
+  | (Err _) = 7
+
+--' Write numbers to a stream file and read them back
+streamed :: Str -> <IO> [Int]
+streamed path = do
+  Ok out <- @open path :: <IO> (Try Str (OStream Int))
+  @write 0 out [10, 20]
+  @write 0 out [30]
+  @close out
+  Ok back <- @open path :: <IO> (Try Str (IStream Int))
+  Ok first <- @next back
+  first
+
+--' The sum of a list
+total :: [Int] -> Int
+total = fold (+) 0
+
+type Table
+type Rust => Table = "rustmorloc::arrow_array::RecordBatch"
+
+--' A table of one column
+table :: Int -> Table
+
+record Row where
+  --' A number
+  n :: Int
+  --' Its name
+  name :: Str
+
+--' A table of a length
+rows :: Int -> [Row]
+rows k = map (\i -> {n = i, name = "row"}) (sizes k)
+
+--' One number per line
+lines :: [Int] -> Str
+
+--' How many numbers
+count :: [Int] -> Int
+count = length
+
+--' Several outputs of one run
+--' @render --lines=lines
+--' @with --count=count
+several :: Int -> [Int]
+several n = sizes n
+
+--' No foreign code
+twice :: Int -> [Int]
+twice x = [x, x + 1]

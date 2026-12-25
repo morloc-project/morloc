@@ -1,0 +1,7 @@
+6
+[1,2,3,1]
+[[1,2,3,1],6]
+"a"
+"none"
+[[1],[2,3]]
+RUST-5: a sourced Rust function cannot take `&Vec<i64>`

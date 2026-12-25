@@ -1,0 +1,14 @@
+-- A function that calls itself, with no language to run in.
+module main (depth)
+
+import root
+
+data Chain = End | Link Chain
+
+ends :: Chain -> Bool
+ends c = match c
+  | End = True
+  | (Link rest) = ends rest
+
+depth :: Chain -> Bool
+depth c = ends c

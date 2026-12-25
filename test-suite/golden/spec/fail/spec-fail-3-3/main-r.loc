@@ -1,0 +1,81 @@
+--' Packing a value an intrinsic stores is part of the intrinsic's call
+module main (save, saveMany, saveJson, write, load, operand, tried, mixed, mixedMany, kept)
+
+import root-r
+
+newtype Temp = Int
+type R => Temp = "list"
+
+instance Packable Int Temp where
+  source R from "lib.R" ("from_plain" as pack, "to_plain" as unpack)
+
+source R from "lib.R" ("mk_temp" as mkTemp, "temps", "strict", "degrees", "pair_one" as pairOne, "pairs")
+mkTemp :: Int -> Temp
+temps :: Int -> [Temp]
+strict :: Int -> Temp
+degrees :: Temp -> Int
+
+report :: Try Str a -> Str
+report r = match r
+  | (Ok _) = "ok"
+  | (Err _) = "err"
+
+save :: Str -> Int -> <IO> Str
+save path c = do
+  r <- @save 0 path (mkTemp c)
+  report r
+
+saveMany :: Str -> Int -> <IO> Str
+saveMany path c = do
+  r <- @save 0 path (temps c)
+  report r
+
+saveJson :: Str -> Int -> <IO> Str
+saveJson path c = do
+  r <- @savej path (mkTemp c)
+  report r
+
+write :: Str -> Int -> <IO> Str
+write path c = do
+  Ok h <- @open path :: <IO> (Try Str (OStream Temp))
+  r <- @write 0 h (temps c)
+  @close h
+  report r
+
+load :: Str -> <IO> Int
+load path = do
+  Ok t <- @load path :: <IO> (Try Str Temp)
+  degrees t
+
+-- the function that makes the value is an operand, evaluated before the call
+operand :: Str -> Int -> <IO> Str
+operand path c = do
+  r <- @save 0 path (strict c)
+  report r
+
+tried :: Str -> Int -> <IO> Str
+tried path c = do
+  r <- @try (@save 0 path (mkTemp c))
+  match r
+    | (Ok s) = "ran: #{report s}"
+    | (Err _) = "caught"
+
+pairOne :: Int -> (Str, ?Temp)
+pairs :: Int -> [(Str, Temp)]
+
+mixed :: Str -> Int -> <IO> Str
+mixed path c = do
+  r <- @save 0 path (pairOne c)
+  report r
+
+mixedMany :: Str -> Int -> <IO> Str
+mixedMany path c = do
+  r <- @save 0 path (pairs c)
+  report r
+
+-- the value is read again after it is stored
+kept :: Str -> Int -> <IO> Str
+kept path c = do
+  let t = mkTemp c
+  r <- @save 0 path t
+  "#{report r} #{show (degrees t)}"

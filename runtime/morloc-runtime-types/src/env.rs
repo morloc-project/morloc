@@ -127,7 +127,7 @@ use Space::{Ambient, Plumbing, Script, Test, User};
 
 /// The contract the user and ambient variables carry (ENV-10); the same
 /// string as `envVersion` in library/Morloc/Version.hs.
-pub const ENV_VERSION: &str = "1.1";
+pub const ENV_VERSION: &str = "1.2";
 
 const KIB: u64 = 1 << 10;
 const MIB: u64 = 1 << 20;
@@ -169,6 +169,8 @@ pub const FORK_HEAP_PAD_BYTES: Var<Bytes> = var(
     "Heap a fork pool worker keeps past its top; 0 turns it off",
 );
 pub const MALLOC_TUNING: Var<Flag> = flag("MORLOC_MALLOC_TUNING", User, true, "Tune glibc malloc in pools");
+pub const HEAP_TRIM_IDLE_MS: Var<Int> =
+    int("MORLOC_HEAP_TRIM_IDLE_MS", User, 1000, 0, u64::MAX, "Quiet time before a pool returns free heap; 0 never");
 pub const WRITE_BUFFER_BYTES: Var<Bytes> = var(
     "MORLOC_WRITE_BUFFER_BYTES",
     User,
@@ -218,6 +220,8 @@ pub const BENCH_RECORDS: Var<Path> = path("_MORLOC_BENCH_RECORDS", Plumbing, "",
 pub const RUN_DIR: Var<Path> = path("_MORLOC_RUN_DIR", Plumbing, "", "Directory of the run this process belongs to");
 pub const RUN_PARENT_PID: Var<Auto> = auto("_MORLOC_RUN_PARENT_PID", Plumbing, "", 1, i32::MAX as u64, "Process that started the run in _MORLOC_RUN_DIR");
 pub const PROG_NAME: Var<Text> = text("_MORLOC_PROG_NAME", Plumbing, "Name the program was invoked as");
+pub const STANDALONE_CHILD: Var<Text> =
+    text("_MORLOC_STANDALONE_CHILD", Plumbing, "Place of the program in a standalone child's arguments");
 pub const INIT_VERBOSE: Var<Flag> = flag("_MORLOC_INIT_VERBOSE", Ambient, false, "The runtime install script prints what it does");
 pub const ENV: Var<Text> = text("_MORLOC_ENV", Ambient, "Name of the managed environment the compiler runs in");
 pub const IMMUTABLE: Var<Flag> = flag("_MORLOC_IMMUTABLE", Ambient, false, "The managed environment may not be changed");
@@ -233,6 +237,8 @@ pub const ENV_CONTRACT: Var<Auto> = auto("_MORLOC_ENV_CONTRACT", Ambient, "", 0,
 pub const TEST_CHILD: Var<Text> = text("MORLOC_TEST_CHILD", Test, "The test a re-executed test binary runs as a child");
 pub const TEST_MOVES: Var<Flag> = flag("MORLOC_TEST_MOVES", Test, true, "Generated C++ and Rust move values");
 pub const TEST_EMIT_ONLY: Var<Flag> = flag("MORLOC_TEST_EMIT_ONLY", Test, false, "morloc make writes the pool sources and compiles none");
+pub const TEST_STANDALONE: Var<Path> = path("MORLOC_TEST_STANDALONE", Test, "", "morloc make writes one whole-run executable to this path");
+pub const TEST_STANDALONE_MUSL: Var<Flag> = flag("MORLOC_TEST_STANDALONE_MUSL", Test, false, "That executable is static, built for musl");
 pub const TEST_CPP_CHEAP_CHECK: Var<Flag> =
     flag("MORLOC_TEST_CPP_CHEAP_CHECK", Test, false, "C++ pools check the pure cheapness test against rendering");
 pub const TEST_CPP_FORM_PROBE: Var<Flag> =
@@ -337,15 +343,15 @@ pub const TABLE: &[&dyn Entry] = &[
     &LOG_DIR, &SUMMARY, &QUIET, &TRACE, &DEBUG_DIR, &DEBUG_CACHE_DEPTH, &DEBUG_CACHE_MAX_BYTES,
     &DEBUG_RECURSION_CAP, &VERIFY_INDEX, &SHM, &SHM_POISON, &SHM_STATS_PATH, &NULL_CHECK, &UTF8_CHECK,
     &EVAL_AUTH, &MCP_TOKEN, &BRIDGE_SOCKET, &INLINE_BYTES, &R_GC_BUDGET_BYTES, &FORK_HEAP_PAD_BYTES,
-    &MALLOC_TUNING, &WRITE_BUFFER_BYTES, &IFILE_CACHE_BYTES, &VIEW_MAX_BUFFER_BYTES, &CHANNEL_DEPTH,
+    &MALLOC_TUNING, &HEAP_TRIM_IDLE_MS, &WRITE_BUFFER_BYTES, &IFILE_CACHE_BYTES, &VIEW_MAX_BUFFER_BYTES, &CHANNEL_DEPTH,
     &CACHE_BASE, &CACHE_COMPRESSION_LEVEL, &REGISTRY_SLOT_COUNT, &FRAME_WORKERS, &WRITE_BEHIND_DEPTH,
     &POOL_IDLE_TIMEOUT_MS, &FILE_MAX_SCAN_SUBPACKETS, &CSV_SNIFF_ROWS, &THREADS,
     &MODULE_NAME, &MODULE_LIBRARY, &MODULE_VERSION, &MODULE_DIR, &PLANE_DIR, &EXPOSE_CPP_DIR, &EXPOSE_PY_DIR,
     &EXPOSE_R_DIR, &EXPOSE_LIB_DIR,
     &NEXUS_PATH, &MANIFEST_PATH, &NEXUS_STDIO_SOCK, &STDOUT, &CODE_CHECKS, &PROGRAM_UTF8_CHECK, &LIFELINE,
-    &BUILD_ID, &POOL_HASH, &BENCH_RECORDS, &RUN_DIR, &RUN_PARENT_PID, &PROG_NAME, &INIT_VERBOSE, &ENV,
+    &BUILD_ID, &POOL_HASH, &BENCH_RECORDS, &RUN_DIR, &RUN_PARENT_PID, &PROG_NAME, &STANDALONE_CHILD, &INIT_VERBOSE, &ENV,
     &IMMUTABLE, &BUILD_HOOK, &BIN, &STRICT_CONDA, &INIT_INCREMENTAL, &ENV_STORE, &PIXI, &PIXI_DIR, &ENV_CONTRACT,
-    &TEST_CHILD, &TEST_MOVES, &TEST_EMIT_ONLY, &TEST_CPP_CHEAP_CHECK, &TEST_CPP_FORM_PROBE, &TEST_SELF_CALL, &TEST_ARROW_BORROW,
+    &TEST_CHILD, &TEST_MOVES, &TEST_EMIT_ONLY, &TEST_STANDALONE, &TEST_STANDALONE_MUSL, &TEST_CPP_CHEAP_CHECK, &TEST_CPP_FORM_PROBE, &TEST_SELF_CALL, &TEST_ARROW_BORROW,
     &TEST_SHADOW_ELABORATE, &TEST_REQUIRE_NAMESPACES, &TEST_MUTATIONS, &TEST_LAYOUT_PROP_CASES,
     &TEST_LAYOUT_PROP_SEED, &TEST_BENCH_SCALE, &TEST_BENCH_ONLY, &TEST_BENCH_STREAM, &TEST_BENCH_SCHEMA,
     &TEST_BENCH_DEEP, &TEST_BUILD_PROBE, &TEST_SELECT, &TEST_SHARD, &TEST_LEVEL, &TEST_GOLDEN_SNAPSHOT,
@@ -717,8 +723,16 @@ pub fn morloc_state() -> Option<PathBuf> {
 
 /// MORLOC_TMPDIR, else TMPDIR, else /tmp (ENV-6).
 pub fn temp_base() -> PathBuf {
-    TMPDIR.get().or_else(|| raw("TMPDIR").map(PathBuf::from)).unwrap_or_else(|| PathBuf::from("/tmp"))
+    temp_setting().map_or_else(|| PathBuf::from("/tmp"), |(_, dir)| dir)
 }
+
+/// The setting that names the base of temporary files, and its value: the
+/// first of MORLOC_TMPDIR and TMPDIR that is set.
+pub fn temp_setting() -> Option<(&'static str, PathBuf)> {
+    TMPDIR.get().map(|d| (TMPDIR.name, d)).or_else(|| raw(USER_TMPDIR).map(|d| (USER_TMPDIR, PathBuf::from(d))))
+}
+
+pub const USER_TMPDIR: &str = "TMPDIR";
 
 /// MORLOC_CACHE_BASE, else $XDG_CACHE_HOME/morloc/cache, else
 /// ~/.cache/morloc/cache (ENV-6).
@@ -1063,7 +1077,7 @@ mod tests {
         assert_eq!(haskell, ENV_VERSION, "envVersion in Version.hs and ENV_VERSION in env.rs differ");
         assert_eq!(
             (ENV_VERSION, format!("{hash:016x}")),
-            ("1.1", "2847678f48b2c8d2".to_string()),
+            ("1.2", "f4873414c8edf440".to_string()),
             "the user or ambient variables changed: bump envVersion in library/Morloc/Version.hs and ENV_VERSION here \
              (MINOR for an addition, MAJOR otherwise), then pin the new pair"
         );

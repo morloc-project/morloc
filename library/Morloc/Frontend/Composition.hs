@@ -108,7 +108,7 @@ expandRecord decls stack v = do
               <+> "include one another; an inclusion may not lead back to the record that makes it"
       | hasFieldInclusion (declBody decl) -> do
           let docs = recordDocs decl
-          fs <- concat <$> mapM (entry decl nt docs) rs
+          fs <- replaceLater fieldKey ((== v) . fieldOrigin) . concat <$> mapM (entry decl nt docs) rs
           State.lift (checkFields decl v fs)
           State.modify (Map.insert v fs)
           return fs
@@ -193,6 +193,14 @@ checkFields decl v fs = do
     optNames (CliOptLong l) = ["--" <> l]
     optNames (CliOptBoth c l) = ["-" <> T.singleton c, "--" <> l]
 
+-- | COMP-5: a later member replaces an earlier one of the same name when
+-- either comes from an inclusion, keeping its own place. Two written in the
+-- declaration itself are both kept, for the duplicate check to refuse.
+replaceLater :: Eq k => (a -> k) -> (a -> Bool) -> [a] -> [a]
+replaceLater key own = foldl step []
+  where
+    step acc x = filter (\y -> key y /= key x || (own x && own y)) acc <> [x]
+
 firstDupOn :: Ord k => (a -> k) -> [a] -> Maybe (a, a)
 firstDupOn key = go Map.empty
   where
@@ -235,7 +243,7 @@ expandOne decls stack v = do
             "The data types" <+> names (reverse (v : takeWhile (/= v) stack) <> [v])
               <+> "include one another; an inclusion may not lead back to the type that makes it"
       | Just parts <- decodeParts (declBody decl) -> do
-          ms <- concat <$> mapM (part decl) parts
+          ms <- replaceLater memName ((== v) . memOrigin) . concat <$> mapM (part decl) parts
           State.lift (checkMembers decl v ms)
           State.modify (Map.insert v ms)
           return ms

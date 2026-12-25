@@ -1,0 +1,7 @@
+11
+11
+30
+12
+OK: own tie warned
+OK: imported tie silent
+OK: cheaper body silent

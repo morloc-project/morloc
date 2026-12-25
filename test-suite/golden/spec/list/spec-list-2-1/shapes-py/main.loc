@@ -1,0 +1,8 @@
+module shapes-py (*)
+
+import golden/shapes
+
+source Py from "shapes.py" ("shape_area" as area)
+
+instance Measure Shape where
+  source Py from "shapes.py" ("shape_measure" as measure)

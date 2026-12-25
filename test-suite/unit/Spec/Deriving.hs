@@ -539,4 +539,27 @@ derivTests =
         instance Eq Name
         f :: Name -> Int
         |]
+    , accept
+        "spec-deriv-5-3"
+        [r|
+        module main (f)
+        class TotalInto a b where
+          into :: a -> b
+        data D = DA | DB deriving (TotalInto U8)
+        instance TotalInto Bool U8
+        f :: D -> U8
+        f x = into x
+        |]
+    , rejectSaying
+        "spec-deriv-5-4"
+        "also derived by its type's deriving clause"
+        [r|
+        module main (f)
+        class TotalInto a b where
+          into :: a -> b
+        data D = DA | DB deriving (TotalInto U8)
+        instance TotalInto D U8
+        f :: D -> U8
+        f x = into x
+        |]
     ]

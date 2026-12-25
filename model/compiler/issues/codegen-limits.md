@@ -136,10 +136,6 @@ Generated code that a language's own tools refuse.
   literal; the same text goes through escapeStringLit in Generic.hs
   (~852). Other escapers: escapeCxxStringLit, textEsc', rustEscape,
   rustString (no control characters), jsonEscape.
-- **Rust build paths are not shell-quoted.** [read, 2026-11-30] Rust.hs
-  (~3838-3846) wraps home, target and binary paths in bare single quotes;
-  a path holding `'` breaks or injects into the cargo command. C++ uses
-  shellQuote (Cpp.hs ~1078).
 - **A closure inside a captured aggregate does not cross with its owner.**
   [read, 2026-12-04] Grammars/Common.hs crossingClosures (~1524-1562)
   takes the signatures of bare function-typed captures only (`Just (FunF
@@ -166,3 +162,13 @@ Generated code that a language's own tools refuse.
   `VarF` named `Unit`, so the alias's `NullN_` falls to `INullLit`. A bare
   `()` argument at a `()` parameter builds. C++ is unaffected (`T{}`
   spells both).
+- **clang 23 refuses a moved value beside a number argument.** [reproduced,
+  2026-12-25] For `morloc_fold(f, 0, xs)` with `xs` at its last read, the
+  C++ backend writes `if constexpr (requires { [&]<...>(...) -> ... {...}(...);
+  })` inside a generic lambda (Cpp.hs `lcMoveWhereAccepted` around
+  `cppSourcedCall`). clang 23.1.6 refuses the inner lambda: "non-local lambda
+  expression cannot have a capture-default". g++ 14 accepts it, and so does
+  the compiler of the macOS CI. Repro: build golden spec-cpp-1-1 `ok.loc`
+  with `CXX` set to clang 23. Reduced, clang accepts the same code with `[]`
+  in place of `[&]`; the inner lambda takes all its values as parameters, but
+  a callee that is itself a local needs the capture.

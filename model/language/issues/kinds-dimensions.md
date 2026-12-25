@@ -45,42 +45,59 @@
   Incomplete, not unsound. The same holds for branches: `g k = ? isZero k =
   mk k : mk 0` (and its recursive form `... : g 0`) is refused, as each
   branch chooses its own length and the body has one.
-- [read, 2026-11-05] DIM-10: a recursive call's label arguments are never
-  read (Frontend/Typecheck.hs resolveNatLabels matches only VarS), so its
-  labelled lengths are observed even for a literal argument: `g k = ... g
-  0` with `g :: k@Int -> V k` cannot use that its call returns `V 0`.
-  Incomplete, not unsound.
 - [read, 2026-11-05] DIM-10: the call side does not assume the callee's
   domain for an observed length (Frontend/Typecheck.hs adds it for the body
   only), so a correct caller of a function choosing `V (n + 1)` may be refused.
-- [reproduced, 2026-11-05] A caller refused under DIM-10 (`apply g3`, `dot
-  (mk 1) v3`) is told "The body does not hold for every value of the Nat and
-  Int variables of its signature (POLY-7)", naming a `?n` variable; the
-  error is about the call, not a signature.
 - [read, 2026-10-31] Gap in DIM-10: a Table's row count is not among the
   lengths a command's input gives (Frontend/Typecheck.hs `runTimeVars`
   matches only Vector), so the main pass of an unsigned export may solve
   it rather than hold it for every value.
-- [reproduced, 2026-11-05] Violates POLY-3 (a label binds the argument's
-  value): a signed morloc wrapper whose result depends on a Str label
-  cannot be specialized. `colOf :: f@Str -> Table n r -> Vector n
-  (ProjectField r f); colOf f t = getCol f t`, used as `colOf "qual" t`,
-  fails at the definition: "Cannot compare types {chrom=Str, pos=Int,
-  qual=Real}.f@s4 and Real". The definition is checked at the use's type
-  (Frontend/Specialize.hs elaborate, typecheckRootAt), which has lost
-  that `f` is "qual"; an Int label survives because its length equation
-  can be solved back, a field name cannot be recovered from a field type.
-  Candidate: carry literal label arguments in the specialization key.
-  Reproduction: /work/plans/error-clusters/repro/str-label-wrapper.
-- [read, 2026-10-31] Gap in DIM-10: a `f@Str` or `l@[Str]` label whose
-  argument is not a literal leaves its variable to the Str and Rec solvers
-  (`getCol name t`), which may solve it; only Int labels are observed.
+- [reproduced, 2026-12-25] POLY-3: a signed definition in a `where`, whose
+  name label only a condition of its signature uses, is refused where its
+  body depends on the name: `h :: Member f (Keys r) => f@Str -> Table n r ->
+  Int` with body `size (getCol f t)`, used as `h "x" t`, fails "The type of
+  this term is not determined". At the top level it is accepted
+  (Frontend/Specialize.hs keyOf); a nested one is tied to its use by the
+  variables of its type only (signaturePairs, Frontend/Typecheck.hs).
+  Incomplete, not unsound.
+- [reproduced, 2026-12-25] A name-labelled function partially applied and
+  passed to another function is refused: `ap (getCol "x") t` with `ap :: (a
+  -> b) -> a -> b` fails "Cannot compare types r."x" and Int", since the
+  field type is compared before the argument fixes `r`.
+- [reproduced, 2026-12-25] Mutual recursion over a table is refused as
+  polymorphic recursion where a body reads a column: `f1` and `f2`, each
+  `Member f (Keys r) => f@Str -> Int -> Table n r -> Int`, call each other
+  and `f1` holds `size (getCol f t)`. At `Table 3 r` it is accepted. The
+  body checked at a use's type keeps the row count open (shadow mode shows
+  `Table v@0 r` where checking at the key gives `Table 3 r`), so the inner
+  use has another key. Cause not found; start at checkedAt
+  (Frontend/Typecheck.hs).
+- [reproduced, 2026-12-25] Against TAB-7: no check of a condition over a
+  command's label arguments is placed at its start, so every export whose
+  signature states one is skipped (Morloc.hs skipConditionedExports). `go :: f@Str
+  -> Table 3 ({x=Int, y=Str} + Singleton f Int)` should build and refuse the
+  input `x`. The condition would go in the manifest beside `dims`.
+- [read, 2026-12-25] Gap in DIM-10: a list literal of names (`selectCols [f]
+  t`, `f` a parameter) is read as an unknown list, so a condition that `f`
+  meets is not used for it. Incomplete, not unsound (labelValue,
+  Frontend/Typecheck.hs).
+- [reproduced, 2026-12-25] A label may choose a type inside a body that the
+  use's type does not hold: `w :: f@Str -> Table n r -> Int`, `w f t = len
+  (getCol f t)`. The uses `w "x" t` and `w "y" t` have one specialization key
+  but need `len` at two types. Both are refused ("nothing in the program
+  fixes '{x=Int, y=Str}.f'"). Violates POLY-3; the key must hold the label.
+- [reproduced, 2026-12-25] Rows over an unsolved name are not compared, so
+  valid programs are refused: `rbind (asCol s v) (asCol s w)` ("Cannot compare
+  Rec expressions"), and a class method `colk :: f@Str -> a -> Vector n Int ->
+  Table n (Singleton f Int)` called with its own label ("Singleton a Int <:
+  Singleton a Int") or a literal one ("Singleton "x" Int <: {x=Int}"). typeUToRecExpr (Typecheck/Internal.hs) has no case for
+  RecSingletonU, RecRestrictU or RecDiffListU.
 - [read, 2026-10-31] DIM-10 rejects a call whose label argument is a
   computed expression even when it is arithmetic over literals and labels
-  (`roll (w + 1) src`), and a label call through a lambda or let-bound
-  alias (`let r = roll in r 3 src`): label values are read only from a
-  direct call of a monomorphic sourced or declared function
-  (Frontend/Typecheck.hs resolveNatLabels).
+  (`roll (w + 1) src`): labelValue (Frontend/Typecheck.hs) reads only a
+  literal or a name in scope. It also rejects a valid call through a let or
+  lambda alias (`let r = roll in r 3 src`), whose one type would serve every
+  call. Incomplete, not unsound.
 - [read] Gap in DIM-3: a command's dimension relations are checked only on
   its arguments at entry. A value a pool reads from a file (`@open`, a load
   function) is not checked.

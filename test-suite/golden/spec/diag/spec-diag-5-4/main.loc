@@ -1,0 +1,79 @@
+--' A --debug build gives what the plain build gives
+--'
+--' A value that stays in its pool is never packed, so one that cannot be, or a
+--' function a source returns, is used under --debug as it is without.
+module main (oddPy, oddR, oddCpp, fnPy, fnR, fnCpp, fnRust, unitPy, unitR, unitCpp, failPy, failR, failCpp, kept)
+
+import root-py
+import root-r
+import root-cpp
+import root-rust
+
+source Py from "lib.py" ("odd" as oddP, "size" as sizeP, "mk" as mkP, "tick" as tickP, "chk" as chkP, "inc" as incP)
+source R from "lib.R" ("odd" as oddRr, "size" as sizeR, "mk" as mkR, "tick" as tickR, "chk" as chkR, "inc" as incR)
+source Cpp from "lib.hpp" ("odd" as oddC, "size" as sizeC, "mk" as mkC, "tick" as tickC, "chk" as chkC, "inc" as incC, "add" as addC)
+source Rust from "lib.rs" ("mk" as mkRs)
+
+oddP :: Int -> [Int]
+oddRr :: Int -> [Int]
+oddC :: Int -> [Str]
+sizeP :: [Int] -> Int
+sizeR :: [Int] -> Int
+sizeC :: [Str] -> Int
+mkP :: Int -> a
+mkR :: Int -> a
+mkC :: Int -> a
+mkRs :: Int -> Int -> Int
+tickP :: Int -> <IO> ()
+tickR :: Int -> <IO> ()
+tickC :: Int -> <IO> ()
+chkP :: Int -> Int
+chkR :: Int -> Int
+chkC :: Int -> Int
+incP :: Int -> Int
+incR :: Int -> Int
+incC :: Int -> Int
+addC :: Int -> Int -> Int
+
+oddPy :: Int -> Int
+oddPy n = sizeP (oddP n)
+oddR :: Int -> Int
+oddR n = sizeR (oddRr n)
+oddCpp :: Int -> Int
+oddCpp n = sizeC (oddC n)
+
+fnPy :: Int -> Int
+fnPy n = (mkP n :: Int -> Int) 1
+fnR :: Int -> Int
+fnR n = (mkR n :: Int -> Int) 1
+fnCpp :: Int -> Int
+fnCpp n = (mkC n :: Int -> Int) 1
+fnRust :: Int -> Int
+fnRust n = mkRs n 1
+
+unitPy :: Int -> <IO> Int
+unitPy n = do
+  tickP n
+  tickP (incP n)
+  incP n
+unitR :: Int -> <IO> Int
+unitR n = do
+  tickR n
+  tickR (incR n)
+  incR n
+unitCpp :: Int -> <IO> Int
+unitCpp n = do
+  tickC n
+  tickC (incC n)
+  incC n
+
+failPy :: Int -> Int
+failPy n = incP (chkP (incP n))
+failR :: Int -> Int
+failR n = incR (chkR (incR n))
+failCpp :: Int -> Int
+failCpp n = incC (chkC (incC n))
+
+--' Two results alive at once
+kept :: Int -> Int
+kept n = addC (incC n) (addC (incC (incC n)) (incC n))

@@ -467,7 +467,7 @@ rewrite lang m (PolyDebugWrap m' as e)   = PolyDebugWrap m' as <$> rewrite lang 
 rewrite lang m (PolyDoBlock t e)     = PolyDoBlock t <$> rewrite lang m e
 rewrite lang m (PolyEval t e) = do
   e' <- rewrite lang m e
-  return $ cancelPolyEval t e'
+  return $ cancelPolyEval lang t e'
 rewrite lang m (PolyCoerce c t e)    = PolyCoerce c t <$> rewrite lang m e
 rewrite lang m (PolyIf c t' e) = PolyIf <$> rewrite lang m c <*> rewrite lang m t' <*> rewrite lang m e
 -- Force the loop's base leaves so their <IO> is discharged before the
@@ -1382,14 +1382,27 @@ maybeSuspendRemoteReceive e = e
 -- an outer 'EffectT' (e.g. a 'PolyIf' whose branches are 'PolyDoBlock's,
 -- or a 'PolyManifold' body ending in an unforced thunk), the 'PolyEval'
 -- MUST stay so the surrounding context sees a plain value.
-cancelPolyEval :: Indexed Type -> PolyExpr -> PolyExpr
-cancelPolyEval t e =
-  let inner = case e of
-        PolyDoBlock _ x -> x
-        x               -> x
-   in case polyOuterType inner of
-        Just innerT | not (hasOuterEffect innerT) -> inner
-        _                                         -> PolyEval t e
+cancelPolyEval :: Lang -> Indexed Type -> PolyExpr -> PolyExpr
+cancelPolyEval lang t e = case runBlocks lang e of
+  Just e' -> e'
+  Nothing -> case polyOuterType e of
+    Just t' | not (hasOuterEffect t') -> e
+    _ -> PolyEval t e
+
+-- | The run of an expression that ends, on every path, in a do-block built
+-- in the given pool: each block's body stands in place of the block. A body that
+-- yields a suspension is not cancelled, since the type read off the result
+-- would no longer show the run.
+runBlocks :: Lang -> PolyExpr -> Maybe PolyExpr
+runBlocks _ (PolyDoBlock _ x) = case polyOuterType x of
+  Just t | not (hasOuterEffect t) -> Just x
+  _ -> Nothing
+runBlocks lang (PolyLet i a b) = PolyLet i a <$> runBlocks lang b
+runBlocks lang (PolyReturn e) = PolyReturn <$> runBlocks lang e
+runBlocks lang (PolyIf c a b) = PolyIf c <$> runBlocks lang a <*> runBlocks lang b
+runBlocks lang (PolyManifold l m f@(ManifoldFull _) Transparent e)
+  | l == lang = PolyManifold l m f Transparent <$> runBlocks lang e
+runBlocks _ _ = Nothing
 
 -- | A lambda-shaped manifold form (an unapplied or partially-applied
 -- function value), as opposed to a saturated 'ManifoldFull' call.

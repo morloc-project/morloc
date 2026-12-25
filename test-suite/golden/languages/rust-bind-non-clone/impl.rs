@@ -19,7 +19,7 @@ pub fn produce<F: Fn(&Vec<Tally>)>(sink: F) {
     sink(&vec![Tally { v: 1 }, Tally { v: 2 }]);
 }
 
-pub fn show_all(xs: &Vec<Tally>) -> String {
+pub fn show_all(xs: &[Tally]) -> String {
     let parts: Vec<String> = xs.iter().map(|t| t.v.to_string()).collect();
     format!("rust {}", parts.join(" "))
 }

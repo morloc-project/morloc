@@ -85,6 +85,30 @@ fn a_failure_follows_the_queued_batches_and_settles_as_an_error_once_read() {
     assert!(e.contains("bad line 7"), "{e}");
 }
 
+/// The reader's own request then replies with the producer's status.
+#[test]
+fn a_producers_failed_conversion_is_noted_by_its_reader() {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    let _shm = crate::own_test_registry();
+    let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+    (&theirs).write_all(&crate::packet::PacketHeader::ping().to_bytes()).unwrap();
+    let request = unsafe { crate::ipc_ffi::read_request(ours.as_raw_fd()) }.ok().unwrap();
+    unsafe { libc::free(request.cast()) };
+    for (unconverted, noted) in [(false, None), (true, Some(b"too big".to_vec()))] {
+        let h = shared_open_channel(&crate::test_support::root("as")).unwrap();
+        if unconverted {
+            shared_channel_unconverted(h, "too big").unwrap();
+        } else {
+            shared_channel_fail(h, "too big").unwrap();
+        }
+        assert!(read(h).is_err());
+        assert_eq!(crate::ipc_ffi::take_conversion_failure(), noted);
+        let _ = shared_settle_channel(h);
+        crate::ipc_ffi::take_conversion_failure();
+    }
+}
+
 #[test]
 fn a_failure_nobody_read_is_not_an_error() {
     let _shm = crate::own_test_registry();

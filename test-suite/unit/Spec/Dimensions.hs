@@ -661,6 +661,916 @@ dimTests =
           where
             t = mkJob k
         |]
+    , reject
+        "spec-dim-10-41"
+        [r|
+        module main (h)
+        newtype Vector (n :: Nat) a = List a
+        roll :: w@Int -> Vector n Int -> Vector (n - w + 1) Int
+        h :: Vector 9 Int -> Vector 6 Int
+        h v = let r = roll in r 3 v
+        |]
+    , reject
+        "spec-dim-10-42"
+        [r|
+        module main (h)
+        newtype Vector (n :: Nat) a = List a
+        roll :: w@Int -> Vector n Int -> Vector (n - w + 1) Int
+        h :: Vector 9 Int -> Vector 6 Int
+        h v = (\r -> r 3 v) roll
+        |]
+    , reject
+        "spec-dim-10-43"
+        [r|
+        module main (h)
+        newtype Vector (n :: Nat) a = List a
+        roll :: w@Int -> Vector n Int -> Vector (n - w + 1) Int
+        app :: (a -> b -> c) -> a -> b -> c
+        h :: Vector 9 Int -> Vector 6 Int
+        h v = app roll 3 v
+        |]
+    , reject
+        "spec-dim-10-44"
+        [r|
+        module main (h)
+        newtype Vector (n :: Nat) a = List a
+        roll :: w@Int -> Vector n Int -> Vector (n - w + 1) Int
+        dot :: Vector k Int -> Vector k Int -> Int
+        h :: Vector 9 Int -> Int
+        h v = let r = roll in dot (r 3 v) (r 4 v)
+        |]
+    , reject
+        "spec-dim-10-45"
+        [r|
+        module main (h)
+        newtype Vector (n :: Nat) a = List a
+        roll :: w@Int -> Vector n Int -> Vector (n - w + 1) Int
+        dot :: Vector k Int -> Vector k Int -> Int
+        zeros :: n@Int -> Vector n Int
+        map :: (a -> b) -> [a] -> [b]
+        pick :: [a] -> a
+        h :: [Int] -> Int
+        h ns = let xs = map zeros ns in dot (pick xs) (pick xs)
+        |]
+    , reject
+        "spec-dim-10-46"
+        [r|
+        module main (h)
+        newtype Vector (n :: Nat) a = List a
+        roll :: w@Int -> Vector n Int -> Vector (n - w + 1) Int
+        q = roll
+        r = q
+        h :: Vector 9 Int -> Vector 6 Int
+        h v = r 3 v
+        |]
+    , accept
+        "spec-dim-10-47"
+        [r|
+        module main (h)
+        newtype Vector (n :: Nat) a = List a
+        roll :: w@Int -> Vector n Int -> Vector (n - w + 1) Int
+        q = roll
+        r = q
+        h :: Vector 9 Int -> Vector 7 Int
+        h v = r 3 v
+        |]
+    , reject
+        "spec-dim-10-48"
+        [r|
+        module main (h)
+        newtype Vector (n :: Nat) a = List a
+        roll :: w@Int -> Vector n Int -> Vector (n - w + 1) Int
+        dot :: Vector k Int -> Vector k Int -> Int
+        r = roll
+        h :: Vector 9 Int -> Int
+        h v = dot (r 3 v) (r 4 v)
+        |]
+    , reject
+        "spec-dim-10-49"
+        [r|
+        module main (h)
+        newtype Vector (n :: Nat) a = List a
+        roll :: w@Int -> Vector n Int -> Vector (n - w + 1) Int
+        flipped :: Vector n Int -> w@Int -> Vector (n - w + 1) Int
+        h :: Vector 9 Int -> Vector 6 Int
+        h v = (flipped v) 3
+        |]
+    , reject
+        "spec-dim-10-50"
+        [r|
+        module main (h)
+        newtype Vector (n :: Nat) a = List a
+        roll :: w@Int -> Vector n Int -> Vector (n - w + 1) Int
+        class Win a where
+          win :: w@Int -> Vector n a -> Vector (n - w + 1) a
+        instance Win Int where
+          win = roll
+        h :: Vector 9 Int -> Vector 6 Int
+        h v = win 3 v
+        |]
+    , accept
+        "spec-dim-10-51"
+        [r|
+        module main (h)
+        newtype Vector (n :: Nat) a = List a
+        roll :: w@Int -> Vector n Int -> Vector (n - w + 1) Int
+        class Win a where
+          win :: w@Int -> Vector n a -> Vector (n - w + 1) a
+        instance Win Int where
+          win = roll
+        h :: Vector 9 Int -> Vector 7 Int
+        h v = win 3 v
+        |]
+    , reject
+        "spec-dim-10-52"
+        [r|
+        module main (h)
+        newtype Vector (n :: Nat) a = List a
+        roll :: w@Int -> Vector n Int -> Vector (n - w + 1) Int
+        h :: Int -> Vector 9 Int -> Vector 6 Int
+        h = roll
+        |]
+    , reject
+        "spec-dim-10-53"
+        [r|
+        module main (h)
+        newtype Vector (n :: Nat) a = List a
+        roll :: w@Int -> Vector n Int -> Vector (n - w + 1) Int
+        two :: a@Int -> b@Int -> Vector (a - b) Int
+        h :: b@Int -> a@Int -> Vector (a - b) Int
+        h = two
+        |]
+    , accept
+        "spec-dim-10-54"
+        [r|
+        module main (h)
+        newtype Vector (n :: Nat) a = List a
+        roll :: w@Int -> Vector n Int -> Vector (n - w + 1) Int
+        two :: a@Int -> b@Int -> Vector (a - b) Int
+        h :: b@Int -> Vector (9 - b) Int
+        h = two 9
+        |]
+    , accept
+        "spec-dim-10-55"
+        [r|
+        module main (h)
+        newtype Vector (n :: Nat) a = List a
+        roll :: w@Int -> Vector n Int -> Vector (n - w + 1) Int
+        rep :: k@Int -> [a] -> [a]
+        map :: (a -> b) -> [a] -> [b]
+        h :: [Int] -> [[Int] -> [Int]]
+        h ns = map rep ns
+        |]
+    , accept
+        "spec-dim-10-56"
+        [r|
+        module main (h)
+        newtype Vector (n :: Nat) a = List a
+        roll :: w@Int -> Vector n Int -> Vector (n - w + 1) Int
+        class Win a where
+          win :: w@Int -> Vector n a -> Vector (n - w + 1) a
+        instance Win Int
+        h :: Vector 9 Int -> Vector 7 Int
+        h v = win 3 v
+        |]
+    , reject
+        "spec-dim-10-57"
+        [r|
+        module main (h)
+        newtype Vector (n :: Nat) a = List a
+        roll :: w@Int -> Vector n Int -> Vector (n - w + 1) Int
+        roll2 :: w@Int -> Vector n Int -> Vector (n - w + 2) Int
+        cond :: Bool
+        h = do
+          ? cond = roll : roll2
+        |]
+    , accept
+        "spec-dim-10-58"
+        [r|
+        module main (h)
+        type Tbl (r :: Rec)
+        ren :: f@Str -> g@Str -> Tbl (l + Singleton f a + r) -> Tbl (l + Singleton g a + r)
+        h :: f@Str -> g@Str -> Tbl (l + Singleton f a + r) -> Tbl (l + Singleton g a + r)
+        h f g t = ren f g t
+        |]
+    , reject
+        "spec-dim-10-59"
+        [r|
+        module main (h)
+        type Tbl (r :: Rec)
+        ren :: f@Str -> g@Str -> Tbl (l + Singleton f a + r) -> Tbl (l + Singleton g a + r)
+        h :: f@Str -> g@Str -> Tbl (l + Singleton f a + r) -> Tbl (l + Singleton g a + r)
+        h f g t = ren g f t
+        |]
+    , accept
+        "spec-dim-10-60"
+        [r|
+        module main (h)
+        type Tbl (r :: Rec)
+        get :: f@Str -> Tbl r -> ProjectField r f
+        h :: f@Str -> Str -> Tbl r -> ProjectField r f
+        h f g t = get f t
+        |]
+    , reject
+        "spec-dim-10-61"
+        [r|
+        module main (h)
+        type Tbl (r :: Rec)
+        get :: f@Str -> Tbl r -> ProjectField r f
+        h :: f@Str -> Str -> Tbl r -> ProjectField r f
+        h f g t = get g t
+        |]
+    , reject
+        "spec-dim-10-62"
+        [r|
+        module main (h)
+        type Tbl (r :: Rec)
+        get :: f@Str -> Tbl r -> ProjectField r f
+        h :: f@Str -> g@Str -> Tbl r -> ProjectField r f
+        h f g t = get g t
+        |]
+    , accept
+        "spec-dim-10-63"
+        [r|
+        module main (h)
+        type Tbl (r :: Rec)
+        drop :: l@[Str] -> Tbl r -> Tbl (r - l)
+        h :: l@[Str] -> k@[Str] -> Tbl r -> Tbl (r - l)
+        h l k t = drop l t
+        |]
+    , reject
+        "spec-dim-10-64"
+        [r|
+        module main (h)
+        type Tbl (r :: Rec)
+        drop :: l@[Str] -> Tbl r -> Tbl (r - l)
+        h :: l@[Str] -> k@[Str] -> Tbl r -> Tbl (r - l)
+        h l k t = drop k t
+        |]
+    , reject
+        "spec-dim-10-65"
+        [r|
+        module main (h)
+        type Tbl (r :: Rec)
+        asCol :: f@Str -> Int -> Tbl (Singleton f Int)
+        up :: Str -> Str
+        h :: f@Str -> Tbl (Singleton f Int)
+        h f = asCol (up f) 1
+        |]
+    , accept
+        "spec-dim-10-66"
+        [r|
+        module main (h)
+        type Tbl (r :: Rec)
+        asCol :: f@Str -> Int -> Tbl (Singleton f Int)
+        h :: f@Str -> Str -> Tbl (Singleton f Int)
+        h f s = let g = f in asCol g 1
+        |]
+    , reject
+        "spec-dim-10-67"
+        [r|
+        module main (h)
+        type Tbl (r :: Rec)
+        asCol :: f@Str -> Int -> Tbl (Singleton f Int)
+        h :: f@Str -> Str -> Tbl (Singleton f Int)
+        h f s = let g = s in asCol g 1
+        |]
+    , accept
+        "spec-dim-10-68"
+        [r|
+        module main (h)
+        type Tbl (r :: Rec)
+        asCol :: f@Str -> Int -> Tbl (Singleton f Int)
+        dec :: Int -> Int
+        isZero :: Int -> Bool
+        h :: f@Str -> g@Str -> Int -> Tbl (Singleton f Int)
+        h f g k = ? isZero k = asCol f k : h f g (dec k)
+        |]
+    , reject
+        "spec-dim-10-69"
+        [r|
+        module main (h)
+        type Tbl (r :: Rec)
+        asCol :: f@Str -> Int -> Tbl (Singleton f Int)
+        dec :: Int -> Int
+        isZero :: Int -> Bool
+        h :: f@Str -> g@Str -> Int -> Tbl (Singleton f Int)
+        h f g k = ? isZero k = asCol f k : h g f (dec k)
+        |]
+    , accept
+        "spec-dim-10-70"
+        [r|
+        module main (h)
+        type Tbl (r :: Rec)
+        asCol :: f@Str -> Int -> Tbl (Singleton f Int)
+        dec :: Int -> Int
+        isZero :: Int -> Bool
+        h :: f@Str -> Int -> Tbl (Singleton f Int)
+        h f k = go f k
+          where
+            go c i = ? isZero i = asCol c i : go c (dec i)
+        |]
+    , reject
+        "spec-dim-10-71"
+        [r|
+        module main (h)
+        type Tbl (r :: Rec)
+        asCol :: f@Str -> Int -> Tbl (Singleton f Int)
+        up :: Str -> Str
+        dec :: Int -> Int
+        isZero :: Int -> Bool
+        h :: f@Str -> Int -> Tbl (Singleton f Int)
+        h f k = go f k
+          where
+            go c i = ? isZero i = asCol c i : go (up c) (dec i)
+        |]
+    , accept
+        "spec-dim-10-72"
+        [r|
+        module main (h)
+        type Tbl (r :: Rec)
+        asCol :: f@Str -> Int -> Tbl (Singleton f Int)
+        same :: a -> a -> Int
+        h :: Str -> Str -> Int
+        h a b = same (asCol a 1) (asCol a 2)
+        |]
+    , reject
+        "spec-dim-10-73"
+        [r|
+        module main (h)
+        type Tbl (r :: Rec)
+        asCol :: f@Str -> Int -> Tbl (Singleton f Int)
+        same :: a -> a -> Int
+        h :: Str -> Str -> Int
+        h a b = same (asCol a 1) (asCol b 2)
+        |]
+    , reject
+        "spec-dim-10-74"
+        [r|
+        module main (h)
+        type Tbl (r :: Rec)
+        asCol :: f@Str -> Int -> Tbl (Singleton f Int)
+        same :: a -> a -> Int
+        h :: a@Str -> b@Str -> Int
+        h a b = same (asCol a 1) (asCol b 2)
+        |]
+    , reject
+        "spec-dim-10-75"
+        [r|
+        module main (h)
+        type Tbl (r :: Rec)
+        asCol :: f@Str -> Int -> Tbl (Singleton f Int)
+        same :: a -> a -> Int
+        map :: (a -> b) -> [a] -> [b]
+        pick :: [a] -> a
+        h :: [Str] -> Int
+        h ss = let ts = map (\s -> asCol s 1) ss in same (pick ts) (pick ts)
+        |]
+    , accept
+        "spec-dim-10-76"
+        [r|
+        module main (h)
+        type V (n :: Nat)
+        sq :: k@Int -> V (k * k)
+        dot :: V n -> V n -> Int
+        h :: Int -> Int -> Int
+        h a b = dot (sq a) (sq a)
+        |]
+    , reject
+        "spec-dim-10-77"
+        [r|
+        module main (h)
+        type V (n :: Nat)
+        sq :: k@Int -> V (k * k)
+        dot :: V n -> V n -> Int
+        h :: Int -> Int -> Int
+        h a b = dot (sq a) (sq b)
+        |]
+    , accept
+        "spec-dim-10-78"
+        [r|
+        module main (h)
+        type Tbl (r :: Rec)
+        get :: f@Str -> Tbl r -> ProjectField r f
+        h :: f@Str -> Str -> Tbl r -> ProjectField r f
+        h f s t = g f t
+          where
+            g c u = get c u
+        |]
+    , reject
+        "spec-dim-10-79"
+        [r|
+        module main (h)
+        type Tbl (r :: Rec)
+        get :: f@Str -> Tbl r -> ProjectField r f
+        h :: f@Str -> Str -> Tbl r -> ProjectField r f
+        h f s t = g s t
+          where
+            g c u = get c u
+        |]
+    , reject
+        "spec-dim-10-80"
+        [r|
+        module main (h)
+        type Tbl (r :: Rec)
+        asCol :: f@Str -> Int -> Tbl (Singleton f Int)
+        same :: a -> a -> Int
+        h :: Str -> Str -> Int
+        h a b = same (g a) (g b)
+          where
+            g c = asCol c 1
+        |]
+    , reject
+        "spec-dim-10-81"
+        [r|
+        module main (h)
+        type Tbl (r :: Rec)
+        asCol :: f@Str -> Int -> Tbl (Singleton f Int)
+        same :: a -> a -> Int
+        h :: Int -> Int
+        h k = same (w "x" "y") (asCol "x" k)
+          where
+            w :: f@Str -> Str -> Tbl (Singleton f Int)
+            w f g = asCol g 1
+        |]
+    , accept
+        "spec-dim-10-82"
+        [r|
+        module main (h)
+        type Tbl (r :: Rec)
+        asCol :: f@Str -> Int -> Tbl (Singleton f Int)
+        same :: a -> a -> Int
+        h :: Int -> Int
+        h k = same (w "x" "y") (asCol "x" k)
+          where
+            w :: f@Str -> Str -> Tbl (Singleton f Int)
+            w f g = asCol f 1
+        |]
+    , accept
+        "spec-dim-10-83"
+        [r|
+        module main (h)
+        effect IO
+        type V (n :: Nat)
+        dot :: V n -> V n -> Int
+        mk :: Int -> <IO> V n
+        h :: Int -> <IO> Int
+        h i = do
+          let s = mk i
+          a <- s
+          dot a a
+        |]
+    , reject
+        "spec-dim-10-84"
+        [r|
+        module main (h)
+        effect IO
+        type V (n :: Nat)
+        dot :: V n -> V n -> Int
+        mk :: Int -> <IO> V n
+        h :: Int -> <IO> Int
+        h i = do
+          let s = mk i
+          a <- s
+          b <- s
+          dot a b
+        |]
+    , accept
+        "spec-dim-10-85"
+        [r|
+        module main (h)
+        effect IO
+        type V (n :: Nat)
+        dot :: V n -> V n -> Int
+        sqIO :: k@Int -> <IO> V (k * k)
+        h :: Int -> <IO> Int
+        h i = do
+          let s = sqIO i
+          a <- s
+          b <- s
+          dot a b
+        |]
+    , reject
+        "spec-dim-10-86"
+        [r|
+        module main (h)
+        effect IO
+        type V (n :: Nat)
+        dot :: V n -> V n -> Int
+        mk :: Int -> <IO> V n
+        h :: Int -> <IO> Int
+        h i = do
+          let s = do
+                x <- mk i
+                x
+          a <- s
+          b <- s
+          dot a b
+        |]
+    , reject
+        "spec-dim-10-87"
+        [r|
+        module main (h)
+        effect IO
+        type V (n :: Nat)
+        dot :: V n -> V n -> Int
+        mk :: Int -> <IO> V n
+        h :: Int -> <IO> Int
+        h i = (\s -> do {a <- s; b <- s; dot a b}) (mk i)
+        |]
+    , reject
+        "spec-dim-10-88"
+        [r|
+        module main (h)
+        effect IO
+        type V (n :: Nat)
+        mk :: Int -> <IO> V n
+        twice :: <IO> V n -> <IO> Int
+        h :: Int -> <IO> Int
+        h i = twice (mk i)
+        |]
+    , accept
+        "spec-dim-10-89"
+        [r|
+        module main (h)
+        effect IO
+        type V (n :: Nat)
+        sqIO :: k@Int -> <IO> V (k * k)
+        twice :: <IO> V n -> <IO> Int
+        h :: Int -> <IO> Int
+        h i = twice (sqIO i)
+        |]
+    , accept
+        "spec-dim-10-90"
+        [r|
+        module main (h)
+        effect IO
+        type V (n :: Nat)
+        dot :: V n -> V n -> Int
+        mk :: Int -> <IO> V n
+        retry :: Int -> <IO> a -> <IO> a
+        h :: Int -> <IO> Int
+        h i = do
+          a <- retry 3 (mk i)
+          dot a a
+        |]
+    , reject
+        "spec-dim-10-91"
+        [r|
+        module main (h)
+        effect IO
+        type V (n :: Nat)
+        dot :: V n -> V n -> Int
+        mk :: Int -> <IO> V n
+        both :: <IO> a -> <IO> (a, a)
+        h :: Int -> <IO> Int
+        h i = do
+          p <- both (mk i)
+          dot (.0 p) (.1 p)
+        |]
+    , reject
+        "spec-dim-10-92"
+        [r|
+        module main (h)
+        effect IO
+        type V (n :: Nat)
+        dot :: V n -> V n -> Int
+        mk :: Int -> <IO> V n
+        rep :: Int -> <IO> a -> <IO> [a]
+        pick :: [a] -> a
+        h :: Int -> <IO> Int
+        h i = do
+          p <- rep 2 (mk i)
+          dot (pick p) (pick p)
+        |]
+    , accept
+        "spec-dim-10-93"
+        [r|
+        module main (h)
+        effect IO
+        type V (n :: Nat)
+        dot :: V n -> V n -> Int
+        mk :: Int -> <IO> V n
+        act :: V n -> <IO> V n
+        h :: Int -> <IO> Int
+        h i = do
+          a <- mk i
+          b <- act a
+          dot a b
+        |]
+    , accept
+        "spec-dim-10-94"
+        [r|
+        module main (h)
+        effect IO
+        type V (n :: Nat)
+        mk :: Int -> <IO> V n
+        h :: Int -> <IO> V m
+        h i = mk i
+        |]
+    , accept
+        "spec-dim-10-95"
+        [r|
+        module main (h)
+        effect IO
+        type V (n :: Nat)
+        dot :: V n -> V n -> Int
+        mk :: Int -> <IO> V n
+        h :: Int -> <IO> Int
+        h i = run (mk i)
+          where
+            run s = do
+              a <- s
+              dot a a
+        |]
+    , reject
+        "spec-dim-10-96"
+        [r|
+        module main (h)
+        effect IO
+        type V (n :: Nat)
+        dot :: V n -> V n -> Int
+        mk :: Int -> <IO> V n
+        h :: Int -> <IO> Int
+        h i = run (mk i)
+          where
+            run s = do
+              a <- s
+              b <- s
+              dot a b
+        |]
+    , reject
+        "spec-dim-10-97"
+        [r|
+        module main (h)
+        effect IO
+        type V (n :: Nat)
+        dot :: V n -> V n -> Int
+        mk2 :: Int -> <IO> (<IO> V n)
+        h :: Int -> <IO> Int
+        h i = do
+          t <- mk2 i
+          a <- t
+          b <- t
+          dot a b
+        |]
+    , reject
+        "spec-dim-10-98"
+        [r|
+        module main (h)
+        type Tbl (r :: Rec)
+        asCol :: f@Str -> Int -> Tbl (Singleton f Int)
+        same :: a -> a -> Int
+        h s t = same (asCol s 1) t
+        |]
+    , reject
+        "spec-dim-10-99"
+        [r|
+        module main (h)
+        type V (n :: Nat)
+        dot :: V n -> V n -> Int
+        c :: V n
+        d :: V n
+        h :: Int -> Int
+        h k = dot c d
+        |]
+    , accept
+        "spec-dim-10-100"
+        [r|
+        module main (h)
+        type V (n :: Nat)
+        c :: V n
+        len :: V n -> Int
+        h :: Int -> Int
+        h k = len c
+        |]
+    , reject
+        "spec-dim-10-101"
+        [r|
+        module main (h)
+        effect IO
+        type V (n :: Nat)
+        dot :: V n -> V n -> Int
+        s :: <IO> V n
+        h :: Int -> <IO> Int
+        h i = do
+          a <- s
+          b <- s
+          dot a b
+        |]
+    , accept
+        "spec-dim-10-102"
+        [r|
+        module main (h)
+        effect IO
+        type V (n :: Nat)
+        dot :: V n -> V n -> Int
+        h :: <IO> V n -> <IO> Int
+        h s = do
+          a <- s
+          b <- s
+          dot a b
+        |]
+    , reject
+        "spec-dim-10-103"
+        [r|
+        module main (h)
+        effect IO
+        type V (n :: Nat)
+        mk :: Int -> <IO> V n
+        twice :: <IO> V n -> <IO> Int
+        app :: (a -> b) -> a -> b
+        h :: Int -> <IO> Int
+        h i = app twice (mk i)
+        |]
+    , accept
+        "spec-dim-10-104"
+        [r|
+        module main (h)
+        type Tbl (r :: Rec)
+        asCol :: f@Str -> Int -> Tbl (Singleton f Int)
+        same :: a -> a -> Int
+        h :: Int -> Int
+        h k = same (g "x") (asCol "x" k)
+          where
+            g c = asCol c 1
+        |]
+    , reject
+        "spec-dim-10-105"
+        [r|
+        module main (h)
+        type Tbl (r :: Rec)
+        asCol :: f@Str -> Int -> Tbl (Singleton f Int)
+        same :: a -> a -> Int
+        h :: Int -> Int
+        h k = same (g "y") (asCol "x" k)
+          where
+            g c = asCol c 1
+        |]
+    , accept
+        "spec-dim-10-106"
+        [r|
+        module main (h)
+        type Tbl (r :: Rec)
+        asCol :: f@Str -> Int -> Tbl (Singleton f Int)
+        h :: f@Str -> Tbl (Singleton f Int)
+        h f = (\c -> asCol c 1) f
+        |]
+    , reject
+        "spec-dim-10-107"
+        [r|
+        module main (h)
+        type Tbl (r :: Rec)
+        asCol :: f@Str -> Int -> Tbl (Singleton f Int)
+        h :: f@Str -> Str -> Tbl (Singleton f Int)
+        h f g = (\c -> asCol c 1) g
+        |]
+    , reject
+        "spec-dim-10-108"
+        [r|
+        module main (h)
+        type Tbl (r :: Rec)
+        asCol :: f@Str -> Int -> Tbl (Singleton f Int)
+        same :: a -> a -> Int
+        up :: Str -> Str
+        h :: f@Str -> Int
+        h f = let g = \c -> asCol c 1 in same (g f) (g (up f))
+        |]
+    , accept
+        "spec-dim-10-109"
+        [r|
+        module main (h)
+        type Tbl (r :: Rec)
+        drop :: l@[Str] -> Tbl r -> Tbl (r - l)
+        same :: a -> a -> Int
+        h :: [Str] -> Tbl r -> Int
+        h l t = same (drop l t) (drop l t)
+        |]
+    , reject
+        "spec-dim-10-110"
+        [r|
+        module main (h)
+        type Tbl (r :: Rec)
+        drop :: l@[Str] -> Tbl r -> Tbl (r - l)
+        same :: a -> a -> Int
+        h :: [Str] -> [Str] -> Tbl r -> Int
+        h l k t = same (drop l t) (drop k t)
+        |]
+    , reject
+        "spec-dim-10-111"
+        [r|
+        module main (h)
+        effect IO
+        type Tbl (r :: Rec)
+        asCol :: f@Str -> Int -> Tbl (Singleton f Int)
+        same :: a -> a -> Int
+        name :: Int -> <IO> Str
+        h :: Int -> <IO> Int
+        h i = do
+          a <- name i
+          b <- name i
+          same (asCol a 1) (asCol b 1)
+        |]
+    , accept
+        "spec-dim-10-112"
+        [r|
+        module main (h)
+        effect IO
+        type Tbl (r :: Rec)
+        asCol :: f@Str -> Int -> Tbl (Singleton f Int)
+        same :: a -> a -> Int
+        name :: Int -> <IO> Str
+        h :: Int -> <IO> Int
+        h i = do
+          a <- name i
+          same (asCol a 1) (asCol a 2)
+        |]
+    , reject
+        "spec-dim-10-113"
+        [r|
+        module main (h)
+        type Tbl (r :: Rec)
+        asCol :: f@Str -> Int -> Tbl (Singleton f Int)
+        same :: a -> a -> Int
+        up :: Str -> Str
+        h :: Str -> Int
+        h s = same (asCol n 1) (asCol n 2)
+          where
+            n = up s
+        |]
+    , accept
+        "spec-dim-10-114"
+        [r|
+        module main (h)
+        type Tbl (r :: Rec)
+        asCol :: f@Str -> Int -> Tbl (Singleton f Int)
+        same :: a -> a -> Int
+        up :: Str -> Str
+        h :: Str -> Int
+        h s = same t t
+          where
+            t = asCol (up s) 1
+        |]
+    , reject
+        "spec-dim-10-115"
+        [r|
+        module main (h)
+        type Tbl (r :: Rec)
+        asCol :: f@Str -> Int -> Tbl (Singleton f Int)
+        dec :: Int -> Int
+        isZero :: Int -> Bool
+        h :: f@Str -> g@Str -> Int -> Tbl (Singleton f Int)
+        h f g k = ? isZero k = asCol f k : p g f (dec k)
+        p :: f@Str -> g@Str -> Int -> Tbl (Singleton f Int)
+        p f g k = h f g k
+        |]
+    , reject
+        "spec-dim-10-116"
+        [r|
+        module main (h)
+        type Tbl (r :: Rec)
+        asCol :: f@Str -> Int -> Tbl (Singleton f Int)
+        h :: f@Str -> g@Str -> Tbl (Singleton f Int)
+        h = \f -> \g -> asCol g 1
+        |]
+    , accept
+        "spec-dim-10-117"
+        [r|
+        module main (h)
+        type Tbl (r :: Rec)
+        asCol :: f@Str -> Int -> Tbl (Singleton f Int)
+        h :: f@Str -> g@Str -> Tbl (Singleton f Int)
+        h = \f -> \g -> asCol f 1
+        |]
+    , reject
+        "spec-dim-10-118"
+        [r|
+        module main (h)
+        type Tbl (r :: Rec)
+        asCol :: f@Str -> Int -> Tbl (Singleton f Int)
+        h :: f@Str -> g@Str -> Tbl (Singleton f Int)
+        h f = \g -> asCol g 1
+        |]
+    , reject
+        "spec-dim-10-119"
+        [r|
+        module main (h)
+        type Tbl (r :: Rec)
+        asCol :: f@Str -> Int -> Tbl (Singleton f Int)
+        isZero :: Int -> Bool
+        h :: f@Str -> g@Str -> Int -> Tbl (Singleton f Int)
+        h f g k = ? isZero k = asCol f k : asCol g k
+        |]
+    , reject
+        "spec-dim-10-120"
+        [r|
+        module main (h)
+        type Tbl (r :: Rec)
+        asCol :: f@Str -> Int -> Tbl (Singleton f Int)
+        isZero :: Int -> Bool
+        h :: f@Str -> g@Str -> Int -> Tbl (Singleton f Int)
+        h f g k = let n = (? isZero k = f : g) in asCol n k
+        |]
     ]
 
 dim7Tests :: TestTree

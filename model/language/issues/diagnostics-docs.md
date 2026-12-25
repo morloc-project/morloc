@@ -156,10 +156,3 @@
   ..." with no source location (it no longer calls `error`, since
   8d05dc60c). Reached by the nested-Vector source in values.md
   (`makeN :: Int -> Vector n (Vector 2 Real)` from C++).
-- **A user primitive that crosses languages is refused with an internal
-  message.** [reproduced, 2026-11-25] DIAG-1, NEWT-5. `type Foo` with Py
-  and Cpp forms, `mk :: Int -> Foo` from Python and `un :: Foo -> Int`
-  from C++, `f n = un (mk n)`: the build fails "Cannot find constructor in
-  VarF "Foo"  finalType=Foo" at the call. The refusal is right (NEWT-5);
-  the message should say that `Foo` has no morloc form and cannot cross.
-  The same program with both functions from C++ builds and runs.

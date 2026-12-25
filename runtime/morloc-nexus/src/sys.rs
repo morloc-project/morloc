@@ -142,6 +142,7 @@ extern "C" {
         errmsg: *mut *mut c_char,
     ) -> i64;
     pub fn morloc_build_id() -> u64;
+    pub fn morloc_call_in_process(packet: *mut u8, errmsg: *mut *mut c_char) -> *mut u8;
     pub fn morloc_child_group_leader_exited(pid: libc::c_int);
     pub fn morloc_claim_exit() -> bool;
     pub fn morloc_csv_infer(
@@ -188,6 +189,10 @@ extern "C" {
     pub fn morloc_fork_generation() -> u64;
     pub fn morloc_hostname(buf: *mut c_char, len: usize) -> usize;
     pub fn morloc_install_panic_hook(exit: Option<extern "C" fn() -> !>);
+    pub fn morloc_install_crash_handler(
+        lang: *const c_char,
+        current_frame: Option<unsafe extern "C" fn(*mut usize) -> *const c_char>,
+    );
     pub fn morloc_lifeline_adopt() -> i32;
     pub fn morloc_lifeline_child_env(read_fd: *mut i32) -> *const c_char;
     pub fn morloc_lifeline_guard();
@@ -206,11 +211,14 @@ extern "C" {
     pub fn morloc_run_temp_root(run_dir: *const c_char, user_tmpdir: *const c_char) -> *mut c_char;
     pub fn morloc_shm_user_enter() -> *mut c_void;
     pub fn morloc_shm_user_leave(user: *mut c_void);
+    pub fn morloc_set_standalone(exit: extern "C" fn(i32) -> !, clean: extern "C" fn());
     pub fn morloc_shretire(errmsg: *mut *mut c_char) -> bool;
+    pub fn morloc_start_in_process(config: *const c_void, errmsg: *mut *mut c_char) -> bool;
     pub fn morloc_stop_child_groups();
     pub fn morloc_take_noted_child_exit(pid: libc::c_int, since: u64, status: *mut libc::c_int) -> libc::c_int;
     pub fn morloc_thread_count() -> libc::c_long;
     pub fn morloc_top_level_err(voidstar: *const c_void, schema: *const CSchema) -> *mut c_char;
+    pub fn normalize_data_packet_for_output(packet: *const u8, packet_size: usize, compression_level: u8, out_buf: *mut *mut u8, out_size: *mut usize, errmsg: *mut *mut c_char) -> i32;
     pub fn normalize_data_packet_to_fd(
         packet: *const u8,
         packet_size: usize,

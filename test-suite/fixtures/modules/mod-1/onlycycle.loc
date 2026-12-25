@@ -1,0 +1,13 @@
+module ca (x)
+
+import .cb (y)
+
+x :: Int
+x = y
+
+module cb (y)
+
+import .ca (x)
+
+y :: Int
+y = x

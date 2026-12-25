@@ -1,0 +1,4 @@
+"raw 3"
+"integer 2"
+["Blue","Red","Green"]
+"ordered/factor 2"

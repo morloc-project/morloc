@@ -58,11 +58,34 @@ error, never a bare value; the type error was chosen.
 
 ### EFF-6 Only a bind runs a suspension
 Intent: proposed
-Code: conforms 2026-10-21
+Tests: spec-eff-6-1
+Code: conforms 2026-12-22
 
 `x <- t` and a bare statement `t` in a do-block run `t`. Application,
 binding, projection, passing, returning and crossing a pool run nothing.
 Running a value that is not a suspension is a type error.
+
+### EFF-14 The body of a function that returns a suspension belongs to the run
+Intent: ruled 2026-12-22
+Tests: spec-eff-14-1
+Code: conforms 2026-12-22
+
+Where a function's result is `<E> a`, applying it to all its arguments
+builds the suspension and cannot fail: a failure anywhere in the body is a
+failure of the run. So with `safe s = @try s`, `safe (f x)` and `@try (f x)`
+catch the same failures. The arguments are not part of the body: a pure
+argument that fails, fails at the application (EVAL-1).
+
+Each run does the body's work again, its pure work included. Work to be done
+once is passed as an argument. Whether pure work that depends on no effect of
+the run is kept from one run to the next is unspecified.
+
+The result is a suspension if the function's declared type says so. A result
+declared as a type variable is not one, though the variable stands for a
+suspension at some use; a method's result that is a parameter of its class is
+one where the instance makes it one. The same holds of a lambda, which its own
+type declares. Work a function does between its parameters is part of its
+body, so a partial application does none of it.
 
 ### EFF-7 `!e` is a bind at the nearest enclosing do-block
 Intent: proposed

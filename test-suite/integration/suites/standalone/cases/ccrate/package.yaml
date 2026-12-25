@@ -1,0 +1,6 @@
+name: ccrate
+version: 0.1.0
+local-deps:
+  rust:
+    part:
+      path: part

@@ -1,0 +1,7 @@
+module bad (badTotal)
+
+import root-rust
+
+source Rust from "bad.rs" ("bad_total" as badTotal)
+
+badTotal :: [Int] -> Int

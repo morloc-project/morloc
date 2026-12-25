@@ -1,0 +1,9 @@
+module main (f)
+import .helper (k)
+import .b (g)
+f :: Int -> Int
+f x = k (g x)
+
+module helper (k)
+k :: Int -> Int
+k x = x

@@ -1,0 +1,5 @@
+unusedLet 0 fails
+5
+unusedDoLet 0 fails
+5
+5

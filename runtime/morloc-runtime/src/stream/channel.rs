@@ -21,6 +21,9 @@ struct ChannelBlock {
     seq: AtomicU32,
     // SLOT-21
     waiters: u32,
+    // FMT-15: the failure is a failed conversion.
+    unconverted: u32,
+    reserved: u32,
 }
 
 #[repr(C)]
@@ -123,6 +126,16 @@ impl Channel<'_> {
     }
 
     fn fail_message(&self) -> String {
+        let text = self.fail_text();
+        // SAFETY: SLOT-39
+        if unsafe { (*self.b).unconverted } != 0 {
+            // FMT-15: the reader's request ends as the producer's did.
+            crate::ipc_ffi::morloc_note_conversion_failure(text.as_bytes());
+        }
+        text
+    }
+
+    fn fail_text(&self) -> String {
         // SAFETY: SLOT-39
         unsafe {
             if (*self.b).fail_msg == RELNULL {
@@ -138,6 +151,12 @@ impl Channel<'_> {
     pub(super) fn push(&self, arr: AbsPtr) -> Result<(), MorlocError> {
         let b = self.b;
         let arr = Unqueued(arr);
+        // FMT-15: a reader takes nothing written after a failed conversion.
+        if let Some(text) = crate::ipc_ffi::conversion_failed() {
+            let text = String::from_utf8_lossy(&text);
+            self.fail(&text, true);
+            return Err(MorlocError::Other(text.into_owned()));
+        }
         let node = Unqueued(crate::shm::shmalloc(std::mem::size_of::<ChannelNode>())?);
         // SAFETY: SLOT-4
         let tail = match unsafe { (*b).tail } {
@@ -205,14 +224,21 @@ impl Channel<'_> {
         }
     }
 
-    pub(super) fn fail(&self, msg: &str) {
+    pub(super) fn fail(&self, msg: &str, unconverted: bool) {
         let b = self.b;
         // SAFETY: SLOT-39
         unsafe {
-            if (*b).status != CHANNEL_RUNNING {
+            if (*b).status == CHANNEL_FAILED {
+                (*b).unconverted |= u32::from(unconverted);
+                return;
+            }
+            // FMT-15: a producer may close its channel and then report that a
+            // conversion failed.
+            if (*b).status == CHANNEL_DONE && !unconverted {
                 return;
             }
             (*b).status = CHANNEL_FAILED;
+            (*b).unconverted = u32::from(unconverted);
             if let Ok(rel) = shm_copy_bytes(msg.as_bytes()) {
                 (*b).fail_msg = slot_owns(rel);
                 (*b).fail_len = msg.len() as u64;
@@ -433,9 +459,13 @@ pub(super) fn channel_pop(handle: i64) -> Result<Option<AbsPtr>, MorlocError> {
     }
 }
 
-/// The producer finished: every batch it wrote has been queued.
+/// The producer finished: every batch it wrote has been queued. One that took
+/// a failed conversion did not finish.
 pub(super) fn channel_finish(g: &SlotGuard) -> Result<(), MorlocError> {
-    g.channel()?.finish();
+    match crate::ipc_ffi::conversion_failed() {
+        Some(text) => g.channel()?.fail(&String::from_utf8_lossy(&text), true),
+        None => g.channel()?.finish(),
+    }
     Ok(())
 }
 
@@ -443,6 +473,16 @@ pub(super) fn channel_finish(g: &SlotGuard) -> Result<(), MorlocError> {
 /// batches already queued. No effect on a channel already finished or
 /// released.
 pub fn shared_channel_fail(handle: i64, msg: &str) -> Result<(), MorlocError> {
+    fail_channel(handle, msg, false)
+}
+
+/// The same for a producer that ended in a failed conversion between
+/// languages.
+pub fn shared_channel_unconverted(handle: i64, msg: &str) -> Result<(), MorlocError> {
+    fail_channel(handle, msg, true)
+}
+
+fn fail_channel(handle: i64, msg: &str, unconverted: bool) -> Result<(), MorlocError> {
     let Some((slot, gen_claim)) = channel_slot(handle)? else {
         return Ok(());
     };
@@ -450,11 +490,12 @@ pub fn shared_channel_fail(handle: i64, msg: &str) -> Result<(), MorlocError> {
     if !slot_generation_is(slot, gen_claim) {
         return Ok(());
     }
-    channel_fail_locked(&g, msg)
+    g.channel()?.fail(msg, unconverted);
+    Ok(())
 }
 
 pub(super) fn channel_fail_locked(g: &SlotGuard, msg: &str) -> Result<(), MorlocError> {
-    g.channel()?.fail(msg);
+    g.channel()?.fail(msg, crate::ipc_ffi::conversion_failed().is_some());
     Ok(())
 }
 
@@ -469,7 +510,8 @@ pub fn shared_channel_ended(handle: i64) -> Result<(), MorlocError> {
     if !slot_generation_is(slot, gen_claim) {
         return Ok(());
     }
-    channel_finish(&g)
+    g.channel()?.finish();
+    Ok(())
 }
 
 /// Settle a channel once its readers are done with it, releasing the slot.

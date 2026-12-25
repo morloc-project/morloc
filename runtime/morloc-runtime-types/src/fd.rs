@@ -224,12 +224,28 @@ mod tests {
     }
 }
 
+// SOLO-12: a root without /dev gives the end of a pipe nothing writes.
+pub fn nothing_to_read() -> std::io::Result<std::os::fd::OwnedFd> {
+    if let Ok(null) = std::fs::OpenOptions::new().read(true).write(true).open("/dev/null") {
+        return Ok(null.into());
+    }
+    let (read, _write) = std::io::pipe()?;
+    Ok(read.into())
+}
+
 pub fn fill_standard_descriptors() {
+    use std::os::fd::IntoRawFd;
     for fd in 0..=2 {
         if unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0 {
-            let got = unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_RDWR) };
-            if got >= 0 && got != fd {
-                unsafe { libc::close(got) };
+            let Ok(got) = nothing_to_read() else { continue };
+            let got = got.into_raw_fd();
+            if got != fd {
+                unsafe {
+                    libc::dup2(got, fd);
+                    libc::close(got);
+                }
+            } else {
+                unsafe { libc::fcntl(fd, libc::F_SETFD, 0) };
             }
         }
     }

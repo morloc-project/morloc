@@ -191,3 +191,36 @@ Peak RSS counts the file's mapped pages a slice has touched, and a stride
 k touches k times the pages of a unit slice of the same output, though they
 are clean and reclaimable; so `rssx` is recorded but holds no Limit until
 the bench measures the anonymous memory a slice keeps.
+
+### ENC-15 A batch of reads writes at near the rate of the same bytes as [U8]
+Intent: proposed
+Bench: stream-write-reads
+Model: t(b) = c + s*b for `@write` of b batches of 2 MiB of reads of one length (20, 150, 1000 symbols) to a stream file at level 0, as `[[Dna]]` and as `[[U8]]`, and for making the batches alone; `<lang>.<elem>.len<L>.encode` = s_write - s_gen in ns per symbol, `<lang>.len<L>.ratio` = the Dna encode over the U8 encode, C++ and Rust
+Measured: 2026-12-15-2125-164b026c9+dirty-enc15-simd2 (symbols checked 16 or 32 bytes at a time, tables built once per stream), load 1.0-1.3, encode ns/symbol Dna/U8 and ratio: cpp len20 4.72/3.91 1.21, len150 1.12/1.10 1.01, len1000 0.90/0.91 0.99; rs len20 4.79/4.33 1.11, len150 1.14/1.18 0.97, len1000 0.85/0.93 0.91. Before, 2026-12-15-2042-164b026c9+dirty-enc15 (one byte at a time): cpp len20 5.13/4.02 1.28, len150 1.22/1.21 1.02, len1000 1.05/0.98 1.07
+Goal: cpp.len20.ratio <= 1.25, cpp.len150.ratio <= 1.25, rs.len20.ratio <= 1.25, rs.len150.ratio <= 1.25
+
+A read is copied whole into its room, its symbols checked in the same pass
+(runtime/streams.md SLOT-36, SLOT-37); nothing is walked per symbol. C++
+hands each read to the runtime as a leaf; Rust sizes a `Vec<Dna>` in
+constant time and copies it as bytes, its enum already holding only
+symbols.
+
+### ENC-16 An alphabet's symbols are checked at near the rate of a memcpy
+Intent: proposed
+Bench: symbol-scan
+Model: ns per byte for the symbol check alone, in L1 (16 KiB), in L2 (256 KiB) and from DRAM (256 MiB), and over runs of reads of 20, 150 and 1000 bytes; `<alphabet>.<case>.scan` the check, `.bytewise` a bit test per byte, `<level>.memcpy` a copy of the same bytes, `<alphabet>.<level>.ratio` the scan over the memcpy; `ascii` is ACGT, `general` an alphabet with symbols above 0x7F
+Measured: 2026-12-15-2200-164b026c9+dirty-enc16, load 1.0, ns per byte scan / bytewise / memcpy: ascii l1 0.0166 / 0.381 / 0.0118, l2 0.0163 / 0.381 / 0.0158, dram 0.0469 / 0.384 / 0.0872; general l1 0.0213, l2 0.0208, dram 0.0489; reads of 20, 150, 1000: ascii 0.186, 0.034, 0.020, general 0.208, 0.041, 0.024 (bytewise 0.39-0.41). At 4.6 GHz, about 2.4 cycles per 32-byte word for ascii and 3.1 for general in L1
+Goal: ascii.l2.ratio <= 2, general.l2.ratio <= 2, ascii.dram.ratio <= 1
+
+The check (WIRE-15) classifies bytes with nibble tables, as simdjson
+does: two 16-entry tables indexed by a byte's low nibble give, as a
+bitmask, the high nibbles that make a symbol, one table for bytes below
+0x80 and one for the rest, and a byte is a symbol when its row holds the
+bit its high nibble selects. Byte shuffles do the lookups, so an AVX2 word
+of 32 bytes takes about 11 vector instructions (a load, three shuffles, a
+shift, logic, a compare and a mask move); for an alphabet whose symbols
+are all ASCII the second table is empty, and its shuffle with the xor and
+or that serve it are left out, about 8. SSE (SSSE3) does the same on 16
+bytes, for runs of 16 to 31; a shorter run, and every run on an
+architecture with no vector path (ARM included), is checked a byte at a
+time. The tables are built once per stream, not per element.

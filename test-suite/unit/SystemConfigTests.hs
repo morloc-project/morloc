@@ -43,15 +43,22 @@ import Morloc.CodeGenerator.SystemConfig
   , langMarkerText
   , nexusAgrees
   , pathIsWithin
+  , runHolding
   , runtimeInstallScript
   , runtimeInstalled
   , toolsOutsidePrefix
+  , withRuntimeCache
   )
-import Control.Exception (bracket)
+import Control.Exception (SomeException, bracket, throwIO, try)
+import Morloc.CodeGenerator.SourceTimes (stampTree)
+import Control.Concurrent (forkIO, newEmptyMVar, putMVar, takeMVar, threadDelay)
+import Data.Time.Clock (UTCTime, getCurrentTime)
+import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
 import Morloc.Abi (abiVersion)
+import Morloc.System (spawnDir)
 import Morloc.Version (versionStr)
 import Morloc.RustBinding (rustBindingDir, rustBindingFiles)
-import Control.Monad (forM, forM_)
+import Control.Monad (forM, forM_, (>=>))
 import Data.List (sort)
 import qualified Morloc.DataFiles as DF
 import qualified Data.ByteString as BS
@@ -62,19 +69,23 @@ import System.Directory
   , createDirectoryIfMissing
   , createFileLink
   , doesDirectoryExist
+  , getModificationTime
   , getPermissions
   , listDirectory
   , getTemporaryDirectory
+  , removeFile
   , removePathForcibly
+  , setModificationTime
   , setOwnerExecutable
   , setPermissions
   )
 import Data.List (isInfixOf)
-import System.FilePath (takeDirectory, (</>))
+import System.Environment (getEnv)
+import System.FilePath (takeDirectory, takeFileName, (</>))
 import qualified System.Info as SI
+import System.Exit (ExitCode (..))
 import System.Posix.Process (getProcessID)
 import System.Process (callProcess, readProcessWithExitCode)
-import System.Exit (ExitCode (..))
 import qualified Data.Text.IO as TIO
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit
@@ -88,7 +99,107 @@ systemConfigTests =
     , toolsOutsidePrefixTests
     , runtimeInstallTests
     , bindingTests
+    , sourceTimesTests
+    , spawnDirTests
     ]
+
+spawnDirTests :: TestTree
+spawnDirTests =
+  testGroup
+    "the directory a program is started in"
+    [ testCase "a program given an environment starts in the root" $ do
+        path <- getEnv "PATH"
+        runHolding [] (Just ("/", [("PATH", path)])) False "sh" ["-c", "test \"$(pwd -P)\" = /"]
+    , testCase "the root keeps a name without its trailing slash" $
+        map spawnDir ["/", "//"] @?= ["/.", "/."]
+    , testCase "other directories are unchanged" $
+        map spawnDir ["/a/b", "/a/", "a", "."] @?= ["/a/b", "/a/", "a", "."]
+    ]
+
+-- What cargo has built is as new as the files were then, so a changed file
+-- must be newer than every earlier time, whatever time it came with.
+sourceTimesTests :: TestTree
+sourceTimesTests =
+  testGroup
+    "times of the runtime source"
+    [ testCase "spec-shim-8-1" $ withTree "1" $ \stamp tree -> do
+        first <- stamp "home"
+        writeFile (tree </> "a" </> "lib.rs") "new"
+        age tree
+        second <- stamp "home"
+        assertBool "the changed file is newer than all before" (second "a/lib.rs" > maximum (map first paths))
+        assertBool "the unchanged file is as it was" (second "b.rs" == first "b.rs")
+    , testCase "spec-shim-8-2" $ withTree "2" $ \stamp tree -> do
+        first <- stamp "home"
+        age tree
+        second <- stamp "home"
+        map second paths @?= map first paths
+    , testCase "spec-shim-8-3" $ withTree "3" $ \stamp tree -> do
+        first <- stamp "home"
+        writeFile (tree </> "a" </> "lib.rs") "new"
+        second <- stamp "home"
+        writeFile (tree </> "a" </> "lib.rs") "old"
+        age tree
+        third <- stamp "home"
+        assertBool "going back is a change too" (third "a/lib.rs" > second "a/lib.rs" && second "a/lib.rs" > first "a/lib.rs")
+    , testCase "spec-shim-8-4" $ withTree "4" $ \stamp _ -> do
+        first <- stamp "home"
+        other <- stamp "other"
+        back <- stamp "home"
+        assertBool "another home's times are not taken over" (minimum (map other paths) > maximum (map first paths))
+        assertBool "nor are these, after it" (minimum (map back paths) > maximum (map other paths))
+    , testCase "a removed file makes its directory newer" $ withTree "5" $ \stamp tree -> do
+        first <- stamp "home"
+        removeFile (tree </> "a" </> "extra.rs")
+        age tree
+        second <- stamp "home"
+        assertBool "directory" (second "a" > first "a")
+        second "a/lib.rs" @?= first "a/lib.rs"
+    , testCase "spec-shim-9-1" $ withTree "two-homes" $ \_ tree -> do
+        let cache = tree <> "-cache"
+            homes = ["one", "two", "three"]
+            install home = withRuntimeCache cache home [tree <> "-" <> home] (return ()) $ \_ _ -> do
+              stamped <- getModificationTime (tree <> "-" <> home </> "b.rs")
+              threadDelay 100000
+              ended <- getCurrentTime
+              return (stamped, ended) :: IO (UTCTime, UTCTime)
+        forM_ homes $ \home -> do
+          createDirectoryIfMissing True (tree <> "-" <> home)
+          writeFile (tree <> "-" <> home </> "b.rs") home
+        results <- forM homes $ \home -> do
+          result <- newEmptyMVar
+          _ <- forkIO (try (install home) >>= putMVar result)
+          return result
+        spans <- sort <$> mapM (takeMVar >=> either (\e -> throwIO (e :: SomeException)) return) results
+        assertBool ("one install's times were set while another ran: " <> show spans) $
+          and (zipWith (\(_, ended) (stamped, _) -> ended <= stamped) spans (drop 1 spans))
+        tag <- readFile (cache </> "CACHEDIR.TAG")
+        assertBool "cargo would not take the directory for a cache" ("Signature: 8a477f597d28d172789f06886806bc55" `isInfixOf` tag)
+    , testCase "a damaged record counts as none" $ withTree "6" $ \stamp tree -> do
+        first <- stamp "home"
+        appendFile (tree <> ".record") "half a li"
+        second <- stamp "home"
+        assertBool "all newer" (minimum (map second paths) > maximum (map first paths))
+    ]
+  where
+    paths = ["a", "a/lib.rs", "b.rs"]
+    age tree = mapM_ (\p -> setModificationTime (tree </> p) (posixSecondsToUTCTime 1000000000)) paths
+    withTree tag act = do
+     tmp <- getTemporaryDirectory
+     pid <- getProcessID
+     let dir = tmp </> ("morloc-source-times-" <> show pid <> "-" <> tag)
+     bracket (removePathForcibly dir >> return dir) removePathForcibly $ \_ -> do
+      let tree = dir </> "src"
+          stamp owner = do
+            stampTree (tree <> ".record") owner [tree]
+            times <- mapM (\p -> (,) p <$> getModificationTime (tree </> p)) paths
+            return (\p -> maybe (error p) id (lookup p times))
+      createDirectoryIfMissing True (tree </> "a")
+      writeFile (tree </> "a" </> "lib.rs") "old"
+      writeFile (tree </> "a" </> "extra.rs") "x"
+      writeFile (tree </> "b.rs") "b"
+      age tree
+      act (stamp :: String -> IO (FilePath -> UTCTime)) tree
 
 bindingTests :: TestTree
 bindingTests =
@@ -425,11 +536,11 @@ runtimeInstallTests =
             Left msg -> assertBool msg ("0.0.1" `isInfixOf` msg && versionStr `isInfixOf` msg)
             Right () -> assertFailure "a nexus of another version agreed"
     , testCase "spec-shim-7-2" $ do
-        let crates = [ "runtime/" <> c <> "/Cargo.toml" | c <- ["morloc-manifest", "morloc-nexus", "morloc-runtime", "morloc-runtime-types"] ]
+        let crates = [ "runtime/" <> c <> "/Cargo.toml" | c <- ["morloc-manifest", "morloc-nexus", "morloc-runtime", "morloc-runtime-static", "morloc-runtime-types"] ]
               ++ ["binders/rust/rustmorloc/Cargo.toml"]
         found <- forM crates $ \f -> (,) f . cargoPackageVersion <$> TIO.readFile f
         [(f, v) | (f, v) <- found, v /= Just (T.pack versionStr)] @?= []
-        let locked = [ ("runtime/Cargo.lock", ["morloc-manifest", "morloc-nexus", "morloc-runtime", "morloc-runtime-types"])
+        let locked = [ ("runtime/Cargo.lock", ["morloc-manifest", "morloc-nexus", "morloc-runtime", "morloc-runtime-static", "morloc-runtime-types"])
                      , ("binders/rust/rustmorloc/Cargo.lock", ["morloc-runtime-types", "rustmorloc"]) ]
         forM_ locked $ \(f, names) -> do
           entries <- lockVersions <$> TIO.readFile f
@@ -438,6 +549,13 @@ runtimeInstallTests =
         cargoPackageVersion (T.pack "[package]\nname = \"a\"\nversion = \"1.2.3\"\n[dependencies]\nversion = \"9\"\n") @?= Just (T.pack "1.2.3")
         cargoPackageVersion (T.pack "[dependencies]\nversion = \"9\"\n") @?= Nothing
         cargoPackageVersion (T.pack "[package] # crate\nversion = '1.2.3'  # note\n") @?= Just (T.pack "1.2.3")
+    , testCase "a runtime source whose install.sh records the build id itself is refused" $
+        withHome "oldscript" ["Cargo.toml", "install.sh"] $ \src -> do
+          writeEmbeddedHeader src
+          writeCrates src versionStr
+          writeFile (src </> "install.sh") "mv id morloc.build-id"
+          r <- runtimeInstallScript src
+          either (\msg -> assertBool msg ("install.sh is of an older one" `isInfixOf` msg)) (assertFailure . ("accepted " <>)) r
     , testCase "a runtime source without install.sh is refused, naming the source" $
         withHome "noscript" ["Cargo.toml"] $ \src -> do
           r <- runtimeInstallScript src
@@ -480,7 +598,7 @@ runtimeInstallTests =
             , "esac"
             ]
       callProcess "sh" ["-c", "printf '%s' \"$2\" > \"$1\" && chmod +x \"$1\"", "sh", f, body]
-    writeCrates src v = forM_ ["morloc-manifest", "morloc-nexus", "morloc-runtime", "morloc-runtime-types"] $ \c ->
+    writeCrates src v = forM_ ["morloc-manifest", "morloc-nexus", "morloc-runtime", "morloc-runtime-static", "morloc-runtime-types"] $ \c ->
       writeCrate src c v
     writeCrate src c v = do
       createDirectoryIfMissing True (src </> c)
@@ -510,7 +628,7 @@ runtimeInstallTests =
       let root = tmp </> ("morloc-runtime-install-" <> show pid <> "-" <> tag)
       bracket
         (do removePathForcibly root
-            mapM_ (\f -> createDirectoryIfMissing True (takeDirectory (root </> f)) >> writeFile (root </> f) "") files
+            mapM_ (\f -> createDirectoryIfMissing True (takeDirectory (root </> f)) >> writeFile (root </> f) (if takeFileName f == "install.sh" then "morloc.build-id.new" else "")) files
             return root)
         removePathForcibly
         act

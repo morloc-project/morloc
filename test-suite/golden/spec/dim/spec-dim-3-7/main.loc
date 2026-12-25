@@ -1,0 +1,55 @@
+-- A fixed length is checked where a stream file is read (DIM-3): a stream
+-- of [Int] elements read at Vector 3 Int, through @load, @open of an IFile
+-- and an IStream, a stdin stream, an argument stream file and an argument
+-- IFile handle, is refused when an element has another length and read
+-- when every element has length 3.
+module main (writeRows, loadRows, ifileRows, istreamRows, stdinRows, argRows, argIFile)
+
+import root-py
+import vector-py
+
+source Py from "lib.py" ("size" as sizePy, "relabel" as relabelPy)
+
+sizePy :: [Vector 3 Int] -> Int
+relabelPy :: IFile [Vector 3 Int] -> IFile [Vector 3 Int]
+
+writeRows :: Str -> [[Int]] -> <IO> ()
+writeRows path xs = do
+  Ok o <- @open path :: <IO> (Try Str (OStream [Int]))
+  @write 0 o xs
+  @close o
+
+loadRows :: Str -> <IO> Int
+loadRows p = do
+  r <- @load p :: <IO> (Try Str [Vector 3 Int])
+  match r
+    | (Ok xs) = (do (sizePy xs))
+    | (Err e) = (do (-1))
+
+ifileRows :: Str -> <IO> Int
+ifileRows p = do
+  r <- @open p :: <IO> (Try Str (IFile [Vector 3 Int]))
+  match r
+    | (Ok f) = (do (sizePy (.[0:2] f)))
+    | (Err e) = (do (-1))
+
+istreamRows :: Str -> <IO> Int
+istreamRows p = do
+  r <- @open p :: <IO> (Try Str (IStream (Vector 3 Int)))
+  match r
+    | (Ok s) = (do
+        Ok xs <- @next s
+        sizePy xs)
+    | (Err e) = (do (-1))
+
+stdinRows :: <IO> Int
+stdinRows = do
+  Ok s <- @stdin :: <IO> (Try Str (IStream (Vector 3 Int)))
+  Ok xs <- @next s
+  sizePy xs
+
+argRows :: [Vector 3 Int] -> Int
+argRows xs = sizePy xs
+
+argIFile :: IFile [Vector 3 Int] -> Int
+argIFile f = sizePy (.[0:2] (relabelPy f))

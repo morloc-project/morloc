@@ -1,0 +1,220 @@
+-- A stored alphabet sequence or Str reads as a byte list or Str (WIRE-16),
+-- at every voidstar read site: an argument packet file, an argument stream
+-- file, @load of a packet and of a stream file (the only way to read a file
+-- at Str, since a Str argument is its own text), @open of an IFile and an
+-- IStream, a stdin stream, and a handle passed between pools; in each
+-- language. Only the widening pairs read across types (not a non-ASCII
+-- alphabet at Str, an enum at U8, a Str at a fixed length, or bytes back at
+-- an alphabet). A command's output carries its own declared type, and
+-- @append and @concat still need the file's exact type.
+module main
+  ( mkDna, mkHi, mkBase, mkText, mkNamed, writeDna, writeBytes, pipeDna
+  , idBytes
+  , sumPy, sumCpp, sumR, sumRust
+  , textPy, textCpp, textR, textRust
+  , namedPy, vec7, vec3
+  , loadPy, loadRust, loadTextPy, loadTextCpp, loadTextR, loadTextRust, loadDna
+  , ifilePy, ifileCpp, ifileR, ifileRust
+  , istreamPy, stdinRust, argIFile
+  , appendBytes, appendDna, concatFiles
+  )
+
+import root-py
+import root-cpp
+import root-r
+import root-rust
+import vector-py
+
+data Dna = A 'A' | C 'C' | G 'G' | T 'T'
+
+data Hi = Lo 'A' | Hh '\xff'
+
+data Base = BA | BC
+
+record Named where
+  name :: Str
+  bases :: [Dna]
+
+record NamedBytes where
+  name :: Str
+  bases :: [U8]
+
+source Py from "lib.py" ("bytes_sum" as sumPy, "text_len" as textPy, "bytes_sum" as vsum7, "bytes_sum" as vsum3, "relabel" as relabelPy)
+source Cpp from "lib.hpp" ("bytes_sum" as sumCpp, "text_len" as textCpp)
+source R from "lib.R" ("bytes_sum" as sumR, "text_len" as textR)
+source Rust from "lib.rs" ("bytes_sum" as sumRust, "text_len" as textRust)
+
+sumPy :: [U8] -> Int
+sumCpp :: [U8] -> Int
+sumR :: [U8] -> Int
+sumRust :: [U8] -> Int
+textPy :: Str -> Int
+textCpp :: Str -> Int
+textR :: Str -> Int
+textRust :: Str -> Int
+vsum7 :: Vector 7 U8 -> Int
+vsum3 :: Vector 3 U8 -> Int
+relabelPy :: IFile [U8] -> IFile [U8]
+
+mkDna :: [Dna] -> [Dna]
+mkDna x = x
+
+mkHi :: [Hi] -> [Hi]
+mkHi x = x
+
+mkBase :: [Base] -> [Base]
+mkBase x = x
+
+mkText :: Str -> Str
+mkText x = x
+
+mkNamed :: Named -> Named
+mkNamed x = x
+
+writeDna :: Str -> [Dna] -> <IO> ()
+writeDna path xs = do
+  Ok o <- @open path :: <IO> (Try Str (OStream Dna))
+  @write 0 o xs
+  @close o
+
+writeBytes :: Str -> [U8] -> <IO> ()
+writeBytes path xs = do
+  Ok o <- @open path :: <IO> (Try Str (OStream U8))
+  @write 0 o xs
+  @close o
+
+pipeDna :: [Dna] -> <IO> (Collect Dna)
+pipeDna xs = @stdout (\o -> do
+  @write 0 o xs)
+
+idBytes :: [U8] -> [U8]
+idBytes x = x
+
+namedPy :: NamedBytes -> Int
+namedPy r = sumPy (.bases r)
+
+vec7 :: Vector 7 U8 -> Int
+vec7 v = vsum7 v
+
+vec3 :: Vector 3 U8 -> Int
+vec3 v = vsum3 v
+
+loadPy :: Str -> <IO> Int
+loadPy p = do
+  r <- @load p :: <IO> (Try Str [U8])
+  match r
+    | (Ok xs) = (do (sumPy xs))
+    | (Err e) = (do (-1))
+
+loadRust :: Str -> <IO> Int
+loadRust p = do
+  r <- @load p :: <IO> (Try Str [U8])
+  match r
+    | (Ok xs) = (do (sumRust xs))
+    | (Err e) = (do (-1))
+
+loadTextPy :: Str -> <IO> Int
+loadTextPy p = do
+  r <- @load p :: <IO> (Try Str Str)
+  match r
+    | (Ok s) = (do (textPy s))
+    | (Err e) = (do (-1))
+
+loadTextCpp :: Str -> <IO> Int
+loadTextCpp p = do
+  r <- @load p :: <IO> (Try Str Str)
+  match r
+    | (Ok s) = (do (textCpp s))
+    | (Err e) = (do (-1))
+
+loadTextR :: Str -> <IO> Int
+loadTextR p = do
+  r <- @load p :: <IO> (Try Str Str)
+  match r
+    | (Ok s) = (do (textR s))
+    | (Err e) = (do (-1))
+
+loadTextRust :: Str -> <IO> Int
+loadTextRust p = do
+  r <- @load p :: <IO> (Try Str Str)
+  match r
+    | (Ok s) = (do (textRust s))
+    | (Err e) = (do (-1))
+
+loadDna :: Str -> <IO> Str
+loadDna p = do
+  r <- @load p :: <IO> (Try Str [Dna])
+  match r
+    | (Ok xs) = (do "ok")
+    | (Err e) = (do "refused")
+
+ifilePy :: Str -> <IO> Int
+ifilePy p = do
+  r <- @open p :: <IO> (Try Str (IFile [U8]))
+  match r
+    | (Ok f) = (do (sumPy (.[0:7] f)))
+    | (Err e) = (do (-1))
+
+ifileCpp :: Str -> <IO> Int
+ifileCpp p = do
+  r <- @open p :: <IO> (Try Str (IFile [U8]))
+  match r
+    | (Ok f) = (do (sumCpp (.[0:7] f)))
+    | (Err e) = (do (-1))
+
+ifileR :: Str -> <IO> Int
+ifileR p = do
+  r <- @open p :: <IO> (Try Str (IFile [U8]))
+  match r
+    | (Ok f) = (do (sumR (.[0:7] f)))
+    | (Err e) = (do (-1))
+
+ifileRust :: Str -> <IO> Int
+ifileRust p = do
+  r <- @open p :: <IO> (Try Str (IFile [U8]))
+  match r
+    | (Ok f) = (do (sumRust (.[0:7] f)))
+    | (Err e) = (do (-1))
+
+istreamPy :: Str -> <IO> Int
+istreamPy p = do
+  r <- @open p :: <IO> (Try Str (IStream U8))
+  match r
+    | (Ok s) = (do
+        Ok xs <- @next s
+        sumPy xs)
+    | (Err e) = (do (-1))
+
+stdinRust :: <IO> Int
+stdinRust = do
+  Ok s <- @stdin :: <IO> (Try Str (IStream U8))
+  Ok xs <- @next s
+  sumRust xs
+
+argIFile :: IFile [U8] -> Int
+argIFile f = sumRust (.[0:7] (relabelPy f))
+
+appendBytes :: Str -> <IO> Str
+appendBytes p = do
+  r <- @append p :: <IO> (Try Str (OStream U8))
+  match r
+    | (Ok o) = (do
+        @close o
+        "opened")
+    | (Err e) = (do "refused")
+
+appendDna :: Str -> <IO> Str
+appendDna p = do
+  r <- @append p :: <IO> (Try Str (OStream Dna))
+  match r
+    | (Ok o) = (do
+        @close o
+        "opened")
+    | (Err e) = (do "refused")
+
+concatFiles :: Str -> Str -> Str -> <IO> Str
+concatFiles a b dest = do
+  r <- @concat [a, b] dest
+  match r
+    | (Ok u) = (do "ok")
+    | (Err e) = (do "refused")

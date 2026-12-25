@@ -32,8 +32,9 @@ module Morloc.CodeGenerator.Pools.CAbi.Members.Cpp
   ) where
 
 import qualified Morloc.Env as Env
-import Morloc.Data.Zip (indexed, mapIndexedM, zipExact, zipSame, zipWithSame)
+import Morloc.Data.Zip (indexed, mapIndexedM, zipExact, zipSame, zipWithSame, zipPrefix)
 import Data.Foldable (toList)
+import qualified Data.List as DL
 import Control.Monad.Identity (Identity, runIdentity)
 import qualified Control.Monad.State as CMS
 import qualified Morloc.CodeGenerator.Pools.CAbi.Members.CppPrinter as CP
@@ -61,6 +62,7 @@ import Morloc.CodeGenerator.Grammars.Translator.Imperative
   , IType (..)
   , IOwnership (..)
   , LowerConfig (..)
+  , plainSourcedCall
   , FoldFn (..)
   , buildProgramM
   , defaultFoldRules
@@ -72,6 +74,8 @@ import Morloc.CodeGenerator.Grammars.Translator.Imperative
   , projectionRead
   , expandDeserialize
   , expandSerialize
+  , WireUse (..)
+  , crossing
   , nativeToWire
   , renderIType
   , toIType
@@ -151,6 +155,14 @@ cppLentIfArm :: MDoc -> Maybe NativeExpr -> PoolDocs -> [MDoc]
 cppLentIfArm v armE d
   | maybe False isNativeThrow armE = poolPriorLines d <> [poolExpr d <> ";"]
   | otherwise = poolPriorLines d <> [v <> ".emplace(" <> poolExpr d <> ");"]
+
+-- | The Ok and Err callbacks of a Try ('lcTryArms').
+cppTryArms :: Maybe MDoc -> (MDoc -> MDoc) -> (MDoc -> MDoc) -> (MDoc, MDoc)
+cppTryArms okT okWrap errWrap =
+  ( "[](" <> maybe "auto&&" (<> "&&") okT <+> "mlcTryV) { return"
+      <+> okWrap "std::forward<decltype(mlcTryV)>(mlcTryV)" <> "; }"
+  , "[](std::string&& mlcTryM) { return" <+> errWrap "std::move(mlcTryM)" <> "; }"
+  )
 
 -- | A conditional's value or an arm's, wrapped in std::move where @owned@
 -- unless the result is Unit.
@@ -287,7 +299,7 @@ renderTemplatedType name argDocs
 
 -- | The C++ ownership caps given the pool's types (OWN-5, CPP-6).
 cppCapsOf :: CppTypeScope -> OwnCaps
-cppCapsOf sc = OwnCaps {ocCheap = cppCheapType sc, ocTagAfterTake = True, ocLends = const True, ocSharedTakes = True, ocTakesElems = True, ocGivesToSources = True}
+cppCapsOf sc = OwnCaps {ocCheap = cppCheapType sc, ocTagAfterTake = True, ocFieldsAfterTake = \_ _ _ -> True, ocLends = const True, ocSharedTakes = True, ocTakesElems = True, ocGivesToSources = True}
 
 chooseCallSemantics :: TypeM -> CallSemantics
 chooseCallSemantics Passthrough = ConstPtr -- const uint8_t* packet
@@ -364,7 +376,7 @@ cppTypeScope = do
       }
 
 -- | Whether a value of a type is not worth moving or referencing: its C++
--- spelling is a scalar or the unit, whose copy is free.
+-- spelling is a scalar or the unit, whose copy is free, or such a value held.
 cppCheapType :: CppTypeScope -> TypeF -> Bool
 cppCheapType sc = cppCheapText . fst . cppTypeText sc
 
@@ -822,8 +834,8 @@ translate srcs es = do
   labels <- collectLogLabels <$> MM.gets stateManifoldConfig
   templates <- collectRenderedTemplates cppLang
 
-  debugInfo <- makeManifoldDebugInfoLookup
-  traceInfo <- makeTraceLabelLookup
+  debugInfo <- makeManifoldDebugInfoLookup cppLang
+  traceInfo <- makeTraceLabelLookup cppLang
   debugMode <- MM.gets stateDebugTrace
   closureTable <- computeClosureSchemas cppLang es
   typeHomes <- MM.gets stateTypeHomes
@@ -1093,7 +1105,7 @@ closureReifyThunk names asts
 cppWireOf :: MDoc -> SerialAST -> CppTranslator ([MDoc], MDoc)
 cppWireOf v ast = do
   sc <- cppTypeScope
-  (stmts, e) <- nativeToWire (cppLowerConfig sc (ClosureGen Map.empty Map.empty Set.empty)) v ast
+  (stmts, e) <- nativeToWire (crossing (cppLowerConfig sc (ClosureGen Map.empty Map.empty Set.empty))) WireReturned v ast
   return (map CP.printStmt stmts, CP.printExpr e)
 
 -- | An expression of the wire value of @v@ handed to @k@, with the
@@ -1111,6 +1123,9 @@ cppToBytes :: MDoc -> SerialAST -> CppTranslator MDoc
 cppToBytes v ast = do
   sid <- cppSchemaId ast
   cppWithWire v ast (\e -> "_mlc_reify_capture(" <> e <> ", mlc_schema_table[" <> pretty sid <> "])")
+
+cppForkChecked :: MDoc -> MDoc
+cppForkChecked x = "[&]() { mlc::fork_guard _mlc_fork; return " <> x <> "; }()"
 
 -- | Serialize a native value by its wire form.
 cppEncode :: MDoc -> SerialAST -> CppTranslator MDoc
@@ -1455,7 +1470,9 @@ cppWalkLoopBody setResult = go
       let mode = boundMode "C++" i bd
       -- A function value keeps its own type; a std::function would allocate.
       typestr <- if isFunctionValue (typeFof r) then return "auto" else cppTypeOf (typeFof r)
-      let decl = if mode == LetBorrow then "const" <+> typestr <> "&" else typestr
+      let decl
+            | mode /= LetBorrow = typestr
+            | otherwise = "const" <+> typestr <> "&"
           letLine
             | LetLent from _ <- mode = cppLentLet from ((nvarNamer cppLocals) i) neDocs
             | render typestr == "mlc::Unit" && isIdentifierExpr (poolExpr neDocs) = [typestr <+> (nvarNamer cppLocals) i <> "{};"]
@@ -1517,19 +1534,25 @@ cppLowerConfig sc (ClosureGen reifyThunks stageTable papplyHeads) =
   LowerConfig
     { lcLocalPrefix = cppLocals
     , lcSrcName = \src -> pretty (srcName src)
+    , lcSourcedCall = \src ts as -> cppSourcedCall sc (pretty (srcName src)) (map typeMToF ts) as
     , lcOperator = infixOperator
     , lcApplySrcGroup = \f as -> f <+> tupled as
     -- COPY-7
     , lcFoldStep = \f x -> case f of
-        FoldSourced -> "[](auto&& a, const auto& b) { return " <> x <> "(std::forward<decltype(a)>(a), b); }"
+        FoldSourced src ts r -> "[](auto&& a, const auto& b) { return " <> cppFoldCall sc src ts r ["std::forward<decltype(a)>(a)", "b"] <> "; }"
         FoldManifold m -> "[](auto&& a, const auto& b) { return " <> m <> "(std::forward<decltype(a)>(a), b); }"
         FoldValue -> x
     , lcFoldCombine = \f x -> case f of
-        FoldSourced -> "[](auto&& a, auto&& b) { return " <> x <> "(std::forward<decltype(a)>(a), std::forward<decltype(b)>(b)); }"
+        FoldSourced src ts r -> "[](auto&& a, auto&& b) { return " <> cppFoldCall sc src ts r ["std::forward<decltype(a)>(a)", "std::forward<decltype(b)>(b)"] <> "; }"
         FoldManifold m -> "[](auto&& a, auto&& b) { return " <> m <> "(std::forward<decltype(a)>(a), std::forward<decltype(b)>(b)); }"
         FoldValue -> x
-    , lcForkChecked = \_ x -> "[&]() { mlc::fork_guard _mlc_fork; return " <> x <> "; }()"
-    , lcSourcedResult = \_ _ _ x -> x
+    , lcForkChecked = \_ x -> cppForkChecked x
+    , lcPackerCall = \f x -> cppForkChecked (f <> parens x)
+    , lcCrossingCall = \f x ->
+        "_mlc_cross([&](auto&& __x) { return" <+> f <> "(std::forward<decltype(__x)>(__x)); }, " <> x <> ")"
+    -- NATIVE-11: a number a source returns is checked against the type
+    -- morloc holds it in.
+    , lcSourcedResult = \_ _ t x -> cppSourcedResult t x
     , lcSourcedArg = \_ _ _ x -> x
     , lcConstArg = cppConstArg
     , lcOwnership = \_ -> return Owned
@@ -1562,14 +1585,17 @@ cppLowerConfig sc (ClosureGen reifyThunks stageTable papplyHeads) =
         let arm = CP.armName ty n
         in ty <> "{mlc::make_arm<" <> arm <> ">"
              <> parens (arm <> encloseSep "{" "}" ", " xs) <> "}"
-    , lcEnumLit = \ty _ n _ -> ty <> "::" <> pretty n
+    , lcEnumLit = \ty arms n i -> case arms of
+        EnumSymbols _ -> "::std::uint8_t{" <> pretty i <> "}"
+        EnumTags _ -> ty <> "::" <> pretty n
     , lcNoArmMatched = Nothing
     , lcVariantTagTest = \_ _ tag subj ->
         parens (parens subj <> ".v.index() ==" <+> pretty tag)
     , lcCtorField = \_ _ _ tag i subj ->
         "mlc::arm(std::get<" <> pretty tag <> ">" <> parens (parens subj <> ".v") <> ")->f" <> pretty i
-    , lcEnumTagTest = \ty _ n _ subj ->
-        parens (subj <+> "==" <+> ty <> "::" <> pretty n)
+    , lcEnumTagTest = \ty arms n i subj -> case arms of
+        EnumSymbols _ -> parens (subj <+> "==" <+> "::std::uint8_t{" <> pretty i <> "}")
+        EnumTags _ -> parens (subj <+> "==" <+> ty <> "::" <> pretty n)
     , lcEnumWireByte = \_ _ subj -> "static_cast<uint8_t>" <> parens subj
     , lcListLenTest = \subj n -> parens (parens subj <> ".size() ==" <+> pretty n)
     -- OWN-5: an element of a list read for the last time is moved out
@@ -1585,12 +1611,21 @@ cppLowerConfig sc (ClosureGen reifyThunks stageTable papplyHeads) =
     , lcPackerName = \src -> pretty (srcName src)
     , lcUnpackerName = \src -> pretty (srcName src)
     , lcBorrowPackArg = \_ -> False
+    , lcLendPart = \_ -> False
     , lcWireListIter = (,)
-    , lcRecordAccessor = \_ fv record field -> do
+    , lcRecordAccessor = \namType fv _ s record field -> do
         handles <- CMS.gets translatorHandles
-        return $ case fv of
-          FV g _ | Map.member g handles -> record <> "->" <> field
-          _ -> recordAccess record field
+        case fv of
+          FV g _ | Map.member g handles -> return (record <> "->" <> field, True)
+          FV _ (CV cv) | namType == NamRecord, cv /= "struct" -> do
+            t <- cppTypeOf (serialAstToNativeType s)
+            return (fieldGet t (recordAccess record field), True)
+          _ -> return (recordAccess record field, True)
+    , lcWireField = \r k s x -> case r of
+        SerialObject _ NamRecord (FV _ (CV cv)) _ _ | cv /= "struct" -> do
+          t <- cppTypeOf (serialAstToNativeType r)
+          return (IRawExpr (render (userFieldSet sc t k (serialAstToNativeType s) (CP.printExpr x))))
+        _ -> return x
     , lcDeserialRecordAccessor = \i _ v -> tupleKey i v
     , lcTupleAccessor = tupleKey
     , lcNewIndex = getCounter
@@ -1645,6 +1680,7 @@ cppLowerConfig sc (ClosureGen reifyThunks stageTable papplyHeads) =
             needsWrap _ = False
             wrapField (k, v) =
               case lookup k fieldTypes of
+                Just ft | userWrittenRecord recType -> userFieldSet sc t k ft v
                 Just ft | needsWrap ft ->
                   "mlc::wrap_field<decltype(" <> t <> "::" <> pretty k <> ")>(" <> v <> ")"
                 _ -> v
@@ -1696,19 +1732,16 @@ cppLowerConfig sc (ClosureGen reifyThunks stageTable papplyHeads) =
             argList = encloseSep "{" "}" "," args
             setup =
               [idoc|resources_t resources = {#{resMem}, #{resTime}, #{resCPU}, #{resGPU}};
-const uint8_t* args[] = #{argList};
-char* errmsg = NULL;|]
+const uint8_t* args[] = #{argList};|]
             call =
-              [idoc|remote_call(
+              [idoc|_mlc_remote_call(
     #{pretty mid},
     #{dquotes socketFile},
     #{dquotes cacheDir},
     &resources,
     args,
-    #{pretty (length args)},
-    &errmsg
-);
-PROPAGATE_ERROR(errmsg)|]
+    #{pretty (length args)}
+)|]
         return $ defaultValue {poolExpr = call, poolPriorLines = [setup]}
     , lcMakeLet = \namer letIndex mt mrhs e1 e2 -> do
         typestr <- case mt of
@@ -1908,12 +1941,9 @@ PROPAGATE_ERROR(errmsg)|]
     -- 'std::move' so the untyped fallback ('auto&&', a forwarding
     -- reference) stays correct on its own terms.
     , lcMakeTry = \inline thunk okT okWrap errWrap ->
-        "_mlc_try" <> tupled
-          [ tryThunk inline thunk
-          , "[](" <> maybe "auto&&" (<> "&&") okT <+> "mlcTryV) { return"
-              <+> okWrap "std::forward<decltype(mlcTryV)>(mlcTryV)" <> "; }"
-          , "[](std::string&& mlcTryM) { return" <+> errWrap "std::move(mlcTryM)" <> "; }"
-          ]
+        let (okArm, errArm) = cppTryArms okT okWrap errWrap
+         in "_mlc_try" <> tupled [tryThunk inline thunk, okArm, errArm]
+    , lcTryArms = cppTryArms
     , lcSerialize = serialize
     , lcDeserialize = \t v s -> do
         typestr <- cppTypeOf t
@@ -2188,7 +2218,7 @@ PROPAGATE_ERROR(errmsg)|]
       ds <- mapM (rawDoc . snd) rs
       return $ "std::tuple" <> encloseSep "<" ">" "," ds
     rawDoc (SerialPack _ (_, s)) = rawDoc s
-    rawDoc (SerialList _ v d e) = do
+    rawDoc (SerialList _ _ v d e) = do
       inner <- rawDoc e
       cppTypeOf (AppF (VarF v) (maybe [] (pure . KiA) d ++ [TyA (rendered inner)]))
     rawDoc (SerialTuple _ v es) = do
@@ -2467,12 +2497,14 @@ cppCacheBody resSa lbl midx args bodyPool = do
 -- @morloc_debug_record_frame@ with the (mid, schema, packet bytes)
 -- tuples before re-throwing. Zero cost on the happy path.
 cppDebugWrap ::
+  Maybe TypeF ->
   Int ->
   [(Arg TypeM, SerialAST)] ->
   PoolDocs ->
   CppTranslator PoolDocs
-cppDebugWrap midx args bodyPool = do
+cppDebugWrap native midx args bodyPool = do
   wrapIdx <- getCounter
+  nativeType <- mapM cppTypeOf native
   debugInfoLookup <- CMS.gets translatorDebugInfo
   let (nameStr, srclocStr) = debugInfoLookup midx
       -- Empty string means "no info attached"; the runtime treats it
@@ -2505,12 +2537,26 @@ cppDebugWrap midx args bodyPool = do
                   encloseSep "{ " " }" ", " (map cppTableEntry argSchemas)
                   <> ";"
              in (packetsVar, schemasVar, [packetsDecl, schemasDecl])
-      tryBody = poolPriorLines bodyPool
-        ++ [ resultVar <+> "=" <+> poolExpr bodyPool <> ";" ]
-      -- Inner try/catch in the catch block: a serialization failure
-      -- during the dump must NOT replace the original exception.
+      -- a native result need have no default value, and a unit body may
+      -- return void
+      (declLines, setLines, result) = case nativeType of
+        Nothing ->
+          ( ["uint8_t*" <+> resultVar <+> "= nullptr;"]
+          , [resultVar <+> "=" <+> poolExpr bodyPool <> ";"]
+          , resultVar
+          )
+        Just t
+          | render t == "mlc::Unit" -> ([], [poolExpr bodyPool <> ";"], "mlc::Unit{}")
+          | otherwise ->
+              ( ["std::optional<" <> t <> ">" <+> resultVar <> ";"]
+              , [ t <+> resultVar <> "v" <+> "=" <+> poolExpr bodyPool <> ";"
+                , resultVar <> ".emplace(std::move(" <> resultVar <> "v));"
+                ]
+              , "std::move(*" <> resultVar <> ")"
+              )
+      tryBody = poolPriorLines bodyPool ++ setLines
       catchBody = vsep
-        [ "try {"
+        [ "_mlc_record_arguments([&]() {"
         , indent 4 $ vsep
             [ vsep argSetupLines
             , vsep argDeclLines
@@ -2522,19 +2568,18 @@ cppDebugWrap midx args bodyPool = do
                 <> ", " <> schemasExpr
                 <> ", " <> pretty n <> ");"
             ]
-        , "} catch (...) {}"
+        , "});"
         , "throw;"
         ]
-      tryStmt = vsep
-        [ "uint8_t*" <+> resultVar <+> "= nullptr;"
-        , "try {"
+      tryStmt = vsep $ declLines ++
+        [ "try {"
         , indent 4 (vsep tryBody)
         , "} catch (...) {"
         , indent 4 catchBody
         , "}"
         ]
   return $ PoolDocs
-    { poolExpr = resultVar
+    { poolExpr = result
     , poolPriorLines = [tryStmt]
     , poolCompleteManifolds = poolCompleteManifolds bodyPool
     , poolPriorExprs = poolPriorExprs bodyPool
@@ -2706,6 +2751,44 @@ typeMToF (Native t) = t
 typeMToF (Serial t) = t
 typeMToF (Function ins out) = FunF (map typeMToF ins) (typeMToF out)
 typeMToF Passthrough = error "unreachable: a passthrough value is never a native argument"
+
+-- | A number a source function returned, in the type morloc holds it in.
+cppSourcedResult :: TypeF -> MDoc -> MDoc
+cppSourcedResult t x = case t of
+  VarF (FV _ (CV cv)) | cv /= "bool", isScalarCppType (pretty cv) -> "mlc::num_as<" <> pretty cv <> ">" <> parens x
+  _ -> x
+
+-- | A source function called as a fold's step or combine.
+cppFoldCall :: CppTypeScope -> Source -> [TypeF] -> TypeF -> [MDoc] -> MDoc
+cppFoldCall sc src ts r as = cppSourcedResult r (cppSourcedCall sc (pretty (srcName src)) ts as)
+
+-- | A call of a source function whose number arguments are checked against
+-- the parameters they reach (NATIVE-11). C++ converts a number to another
+-- type silently, so where a parameter has a number type of its own, the
+-- argument is given as a value that converts itself. A parameter that takes
+-- the type it is given, as a template's does, gets the number as it is.
+cppSourcedCall :: CppTypeScope -> MDoc -> [TypeF] -> [MDoc] -> MDoc
+cppSourcedCall sc f ts as
+  | not (or numeric) = plainSourcedCall f as
+  | otherwise =
+      "[&]<" <> commas ["class" <+> t | (t, _) <- names] <> ">" <> tupledNoFold [t <> "&&" <+> x | (t, x) <- names]
+        <> " -> decltype(" <> plainSourcedCall f given <> ") { return "
+        <> plainSourcedCall f [passed i isNumber n | (i, (isNumber, n)) <- zipPrefix [0 ..] (zipSame numeric names)] <> "; }" <> tupledNoFold as
+  where
+    numeric = [isScalarCppType t && render t /= "bool" | t <- map (fst . cppTypeText sc) ts]
+    names = [("MlcA" <> pretty i, "mlc_a" <> pretty i) | (i, _) <- zipPrefix [0 :: Int ..] as]
+    given = map forwarded names
+    forwarded (t, x) = "static_cast<" <> t <> "&&>" <> parens x
+    passed :: Int -> Bool -> (MDoc, MDoc) -> MDoc
+    passed i isNumber (t, x)
+      | isNumber = "mlc::number_arg<(requires { " <> asked i "{mlc::checked_num{" "}}" <> "; requires requires { " <> asked i "mlc::checked_num{" "}" <> "; }; })>" <> parens x
+      | otherwise = forwarded (t, x)
+    -- The call with argument i as a converting value. In braces it converts
+    -- only to a type the call names, and bare it is refused where a template
+    -- takes the parameter's type from another argument.
+    asked :: Int -> MDoc -> MDoc -> MDoc
+    asked i l r = plainSourcedCall f [if i == j then l <> x <> r else forwarded (t, x) | (j, (t, x)) <- zipPrefix [0 ..] names]
+    commas = hsep . punctuate ","
 
 -- | A segment lowered with the type scope its pool was planned with.
 translateSegment :: CppTypeScope -> ClosureGen -> SerialManifold -> CppTranslator MDoc
@@ -2901,7 +2984,7 @@ evaluatePattern _ _ _ (PatSlice start stop step m) =
 -- its unchanged fields are moved rather than copied.
 setterOf :: Bool -> CppTranslatorState -> TypeF -> Selector -> MDoc -> [MDoc] -> MDoc
 setterOf dead state0 t0 s0 m0 xs0 =
-  patternSetter makeTuple makeRecord accessTuple accessRecord finalizeSet m0 t0 s0 xs0
+  patternSetter makeTuple makeRecord accessTuple accessRecord store keep m0 t0 s0 xs0
   where
     makeTuple (AppF _ ts) xs =
       let tupleTypes = CMS.evalState (mapM cppTypeOf (tyArgs ts)) state0
@@ -2914,23 +2997,37 @@ setterOf dead state0 t0 s0 m0 xs0 =
     isHandle t = maybe False (`Map.member` handles) (recordNameOf t)
     makeRecord t fields =
       let recT = CMS.evalState (cppTypeOf t) state0
-          store ((Key k, OptionalF _), x) = "mlc::wrap_field<decltype(" <> recT <> "::" <> pretty k <> ")>(" <> x <> ")"
-          store (_, x) = x
+          wrap ((Key k, OptionalF _), x) = "mlc::wrap_field<decltype(" <> recT <> "::" <> pretty k <> ")>(" <> x <> ")"
+          wrap (_, x) = x
        in if isHandle t
             then cppHandleOf recT (map snd fields)
-            else recT <> encloseSep "{" "}" ", " (map store fields)
+            else recT <> encloseSep "{" "}" ", " (map wrap fields)
 
     accessTuple _ m i = "std::get<" <> pretty i <> ">(" <> m <> ")"
-    accessRecord t d k = cppField handles (Just t) d k
+    typeText = fst . cppTypeText (CMS.evalState cppTypeScope state0)
+    fieldTypeOf t k
+      | userWrittenRecord t = lookup (Key k) =<< fieldsOf handles t
+      | otherwise = Nothing
+    accessRecord t d k = maybe id (fieldGet . typeText) (fieldTypeOf t k) (cppField handles (Just t) d k)
+    -- A changed field of a user's struct takes the form the struct holds.
+    store t k x = case fieldTypeOf t k of
+      Just (OptionalF _) -> x
+      Just ft -> fieldSet (typeText t) (pretty k) (typeText ft) x
+      Nothing -> x
     -- An unchanged field is copied into the aggregate init, or moved out of
     -- a receiver nothing reads again (OWN-2).
-    finalizeSet at _ v
+    keep t d at v0
       -- OWN-5: an unchanged field of the receiver's own node is taken from
       -- it whole; a field below it is moved.
       | dead, [Right k] <- at, isHandle t0 =
           "mlc::take_field(" <> m0 <> ".p, [](auto& f) -> auto& { return f." <> pretty k <> "; })"
       | dead = "std::move(" <> v <> ")"
       | otherwise = v
+      where
+        -- as the struct holds it, so a shared field stays shared
+        v = case last at of
+          Right k | userWrittenRecord t -> cppField handles (Just t) d k
+          _ -> v0
 
 -- | A setter whose receiver is a kept let or by-value parameter at its last
 -- read (OWN-2): its unchanged fields are moved out.
@@ -2940,6 +3037,26 @@ cppTakeSetter recv t sel (m : xs) = do
   state <- CMS.get
   return (if kept then Just (setterOf True state t sel m xs) else Nothing)
 cppTakeSetter _ _ _ [] = return Nothing
+
+-- | A field of a struct the user wrote, read as morloc's type of it (REC-8).
+fieldGet :: MDoc -> MDoc -> MDoc
+fieldGet t access = "mlc::field_get<" <> t <> ">(" <> access <> ")"
+
+-- | A value of morloc's type made into the field of a user's struct.
+fieldSet :: MDoc -> MDoc -> MDoc -> MDoc -> MDoc
+fieldSet rec' k t v = "mlc::field_set<decltype(" <> rec' <> "::" <> k <> "), " <> t <> ">([&]() -> " <> t <> " { return " <> v <> "; })"
+
+-- | A field given to the struct a user wrote, of the rendered type.
+userFieldSet :: CppTypeScope -> MDoc -> Key -> TypeF -> MDoc -> MDoc
+userFieldSet sc t k ft v = case ft of
+  OptionalF _ -> "mlc::wrap_field<decltype(" <> t <> "::" <> pretty k <> ")>(" <> v <> ")"
+  _ -> fieldSet t (pretty k) (fst (cppTypeText sc ft)) v
+
+-- | Whether a value of a type is a struct the user wrote for a record.
+userWrittenRecord :: TypeF -> Bool
+userWrittenRecord t = case t of
+  NamF NamRecord (FV _ (CV cv)) _ _ -> cv /= "struct"
+  _ -> False
 
 readField :: MDoc -> MDoc
 readField access = "mlc::read_field(" <> access <> ")"
@@ -2958,10 +3075,11 @@ data CppGetScope = CppGetScope
   , cgDataNames :: Set.Set TVar
   , cgDeclared :: Map.Map TVar ([TVar], [(Key, TypeF)])
   , cgCaps :: OwnCaps
+  , cgType :: TypeF -> MDoc
   }
 
 cppGetScope :: CppTypeScope -> CppGetScope
-cppGetScope sc = CppGetScope (ctsHandles sc) (ctsDataNames sc) (Map.map declared (ctsRecords sc)) (cppCapsOf sc)
+cppGetScope sc = CppGetScope (ctsHandles sc) (ctsDataNames sc) (Map.map declared (ctsRecords sc)) (cppCapsOf sc) (fst . cppTypeText sc)
   where
     declared gd = ([p | (p, KindType) <- gdParams gd], gdFields gd)
 
@@ -2987,7 +3105,10 @@ cppGetField gs wrap (CppGet d t r) k = CppGet doc ft (builds || (r && not handle
       Just (OptionalF _) -> True
       Just _ -> False
       Nothing -> True
-    doc = if viaRead then readField access else access
+    doc = case (t, ft) of
+      (Just rt, Just ft') | userWrittenRecord rt -> fieldGet (cgType gs ft') access
+      _ | viaRead -> readField access
+      _ -> access
     declared = do
       (ps, fs) <- t >>= recordNameOf >>= (`Map.lookup` cgDeclared gs)
       dt <- lookup (Key k) fs
@@ -3163,13 +3284,21 @@ cppValueChecks es = do
           [ valueOf ("decltype(" <> holder <> "::" <> pretty k <> ")") ("field " <> pretty k <> " of " <> pretty name)
           | (Key k, _) <- rs ]
         _ -> return []
+      held <- case t of
+        NamF NamRecord _ _ rs | userWrittenRecord t -> mapM
+          (\(Key k, ft) -> do
+            ft' <- cppTypeOf ft
+            return ("static_assert(mlc::field_holds_v<decltype(" <> ty <> "::" <> pretty k <> "), " <> ft' <> ">, \"REC-8: field "
+              <> pretty k <> " of " <> pretty name <> " does not hold " <> pretty (T.unwords (T.words (render ft'))) <> ", its morloc type in C++\");"))
+          rs
+        _ -> return []
       let movable = case t of
             NamF NamRecord _ _ rs@(_ : _) ->
               [ "static_assert(mlc::builds_from<" <> holder <> ", "
                   <> hsep (punctuate "," ["decltype(" <> holder <> "::" <> pretty k <> ")" | (Key k, _) <- rs])
                   <> ">, \"CPP-4: " <> pretty name <> " is built from moved fields\");" ]
             _ -> []
-      return $ if isScalarCppType ty || T.isInfixOf "\"" name then [] else valueOf ty (pretty name) : fields <> movable
+      return $ if isScalarCppType ty || T.isInfixOf "\"" name then [] else valueOf ty (pretty name) : fields <> held <> movable
 
 -- | Every occurrence of an argument-free @data@ type in this pool.
 collectCppEnums :: [SerialManifold] -> [(FVar, EnumArms)]
@@ -3197,8 +3326,12 @@ generateCppEnums :: [SerialManifold] -> CppTranslator [MDoc]
 generateCppEnums es = do
   -- Keyed by the concrete name, which is what the declaration is called.
   let byName = Map.fromListWith Set.union [(cvText, Set.singleton (gv, ns)) | (FV gv (CV cvText), ns) <- collectCppEnums es]
-  concat <$> mapM merged (Map.toList byName)
+  clash <- alphabetNamespaceClash [nativeTypeName cvText | (cvText, occs) <- Map.toList byName, any (isSymbols . snd) (Set.toList occs)]
+  decls <- concat <$> mapM merged (Map.toList byName)
+  return (if clash then [] else decls)
   where
+    isSymbols (EnumSymbols _) = True
+    isSymbols _ = False
     merged (cvText, occs) = do
       let gvs = nubOrd [gv | (gv, _) <- Set.toList occs]
       unmapped <- filterM (\gv -> not <$> variantIsUserMapped gv cvText) gvs
@@ -3213,6 +3346,21 @@ generateCppEnums es = do
         _ -> failWith $ "the `data` types " <> MT.intercalate ", " (map unTVar gvs) <> " share the C++ name " <> cvText
     failWith :: Text -> CppTranslator [MDoc]
     failWith msg = CMS.modify (\s -> s {translatorErrors = msg : translatorErrors s}) >> return []
+
+-- | GEN-15: alphabets declared in one scope whose constant namespaces would
+-- be one name. Records an error naming them; True if there is one.
+alphabetNamespaceClash :: [Text] -> CppTranslator Bool
+alphabetNamespaceClash names = do
+  let byNs = Map.fromListWith (<>) [(CP.alphabetNamespace n, [n]) | n <- nubOrd names]
+      clashes = [ns | ns@(_ : _ : _) <- Map.elems byNs]
+  mapM_ (\ns -> CMS.modify (\s -> s {translatorErrors = clashMsg ns : translatorErrors s})) clashes
+  return (not (null clashes))
+  where
+    clashMsg ns =
+      "the alphabets " <> MT.intercalate ", " (DL.sort ns)
+        <> " would share the C++ namespace " <> CP.alphabetNamespace (headOr ns) <> " of their symbol constants (GEN-15)"
+    headOr (n : _) = n
+    headOr [] = ""
 
 -- | Every occurrence of a payload-bearing @data@ type in this pool, with
 -- the arguments it was applied to. Occurrences are not merged here: which
@@ -3305,7 +3453,7 @@ generateCppVariants cfg closureAsts es = do
     wireField :: Int -> SerialAST -> CppTranslator (Maybe CP.WireField)
     wireField i ast
       | fieldConverts ast = do
-          (toStmts, toE) <- nativeToWire cfg ("obj.f" <> pretty i) ast
+          (toStmts, toE) <- nativeToWire cfg WireReturned ("obj.f" <> pretty i) ast
           rawT <- maybe (cppTypeOf (unpackedAsTypeF (wireSerialAstToType cppClosureWireLeaf ast))) (return . renderIType)
                     =<< lcRawDeserialAstType cfg ast
           (fromE, fromStmts) <- wireToNative cfg "mlc_r" ast
@@ -3543,6 +3691,9 @@ planPublicTypes es = do
       depRoots <- CMS.gets translatorDepNamespaces
       let leaf gv = pretty (maybe (unTVar gv) typeHomeName (Map.lookup gv homes))
           enums = [CP.printCppEnumDecl (leaf gv) ns | gv <- gvs, Just ns <- [Map.lookup gv enumCands]]
+      let alphabetLeaves = [render (leaf gv) | gv <- gvs, Just (EnumSymbols _) <- [Map.lookup gv enumCands]]
+          hasAlphabet = not (null alphabetLeaves)
+      _ <- alphabetNamespaceClash alphabetLeaves
       ddefs <- (<> exDatas) <$> CMS.gets translatorDataDefs
       let variantOf gv = case Map.lookup gv varCands of
             Just arms -> Just ([], arms)
@@ -3606,6 +3757,8 @@ planPublicTypes es = do
                 -- available (STATE-8).
                 <> (if null handleGvs then [] else ["#if __has_include(<mlc_rec.hpp>)", "#include <mlc_rec.hpp>", "#endif"])
                 <> ["#include" <+> dquotes (pretty (cppHeaderPath p)) | p <- deps]
+                -- An alphabet is a uint8_t (GEN-15).
+                <> (if hasAlphabet then ["#include <cstddef>", "#include <cstdint>"] else [])
                 <> ["namespace mlc::types::" <> pretty (T.intercalate "::" path) <+> "{"]
                 <> [pretty (rootQualify (Set.fromList ["std", "mlc"] <> Map.keysSet depRoots) (render (vsep decls)))]
                 <> ["}", ""]
@@ -3840,7 +3993,7 @@ generateRecords cfg asts = do
     fieldConv rt i fa
       | not (fieldConverts fa) = return Nothing
       | otherwise = do
-          (toStmts, toE) <- nativeToWire cfg "mlc_x" fa
+          (toStmts, toE) <- nativeToWire cfg WireReturned "mlc_x" fa
           (fromE, fromStmts) <- wireToNative cfg "mlc_r" fa
           raw <- maybe (cppTypeOf (unpackedAsTypeF (wireSerialAstToType cppClosureWireLeaf fa))) (return . renderIType)
                    =<< lcRawDeserialAstType cfg fa

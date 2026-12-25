@@ -21,6 +21,7 @@ module Morloc.CodeGenerator.Nexus
   , usedWorkingTrees
   ) where
 
+import Morloc.Intrinsics (intrinsicIsFallible)
 import qualified Morloc.Env as Env
 import Data.Foldable (toList)
 import Morloc.Data.Zip (indexed, indexedFrom, zipExact, zipSame)
@@ -306,6 +307,7 @@ data NexusExpr
   | ReadX Text NexusExpr  -- schema (return type = ?a), child expression
   | HashX Text NexusExpr  -- schema + child -> Str (xxhash hex)
   | CompareX Text Text NexusExpr -- "eq" or "le", schema (Bool), the pair compared
+  | ConvertX Text Text NexusExpr -- "widen" or "narrow", target schema, the value
   | SaveX SaveFormat Text NexusExpr NexusExpr NexusExpr
   -- ^ format + schema + level + value + path -> (). For a voidstar save
   -- the level is a 0-9 zstd-preset expression evaluated at runtime; for
@@ -414,10 +416,10 @@ mediaSerialValid ast
   | WList (WList (WAlphabet _)) <- wireShape ast = True
 mediaSerialValid ast = case unwrapPack ast of
   SerialPrim _ PStr -> True
-  SerialList _ _ _ inner -> case unwrapPack inner of
+  SerialList _ _ _ _ inner -> case unwrapPack inner of
     SerialPrim _ PU8 -> True   -- Vector U8
     SerialPrim _ PStr -> True  -- [Str]
-    SerialList _ _ _ inner2 -> case unwrapPack inner2 of
+    SerialList _ _ _ _ inner2 -> case unwrapPack inner2 of
       SerialPrim _ PU8 -> True -- [Vector U8]
       _ -> False
     _ -> False
@@ -682,14 +684,18 @@ annotateGasts (x0@(AnnoS (Idx i gtype) _ _), docs0) = do
     -- arm. This mirrors what the pool lowering does with mlc_try, and for
     -- the same reason: the runtime entry points still signal failure by
     -- raising, and rewriting all of them would be a much larger change.
-    withTryResult :: Type -> (Type -> MorlocMonad NexusExpr) -> MorlocMonad NexusExpr
-    withTryResult t build = case tryInner t of
-      Just inner -> TryX <$> type2schema t <*> build inner
-      Nothing -> build t
+    withTryResult :: Intrinsic -> Type -> (Type -> MorlocMonad NexusExpr) -> MorlocMonad NexusExpr
+    withTryResult intr t build
+      | not (intrinsicIsFallible intr) = build t
+      | otherwise = do
+          scope <- MM.getGeneralScope
+          case tryInner scope t of
+            Just inner -> TryX <$> type2schema t <*> build inner
+            Nothing -> MM.throwCompilerBug $ "@" <> pretty (intrinsicName intr) <+> "can fail but is used at" <+> pretty t
       where
-        tryInner (EffectT _ inner) = tryInner inner
-        tryInner (AppT (VarT v) [_, TyA a]) | v == MBT.tryVar = Just a
-        tryInner _ = Nothing
+        tryInner scope (EffectT _ inner) = tryInner scope inner
+        tryInner _ (AppT (VarT v) [_, TyA a]) | v == MBT.tryVar = Just a
+        tryInner scope x = TE.reduceType scope (type2typeu x) >>= tryInner scope . typeOf
 
     -- PAT-5: the nexus brackets only a value that is a list on the wire.
     -- Another receiver an instance accepts is reached only through that
@@ -958,18 +964,27 @@ annotateGasts (x0@(AnnoS (Idx i gtype) _ _), docs0) = do
       ShowX <$> type2schema t <*> toNexusExpr arg
     toNexusExpr (AnnoS (Idx ix t) _ (IntrinsicS IntrRead [arg])) =
       Serial.checkReadDataType ix IntrRead t >>
-      withTryResult t (\inner -> ReadX <$> type2schema inner <*> toNexusExpr arg)
+      withTryResult IntrRead t (\inner -> ReadX <$> type2schema inner <*> toNexusExpr arg)
     toNexusExpr (AnnoS (Idx ix t) _ (IntrinsicS intr [a@(AnnoS (Idx _ ta) _ _), b]))
       | intr `elem` [IntrEq, IntrLe] = do
           generalTypeToSerialAST ix ta >>= Serial.checkComparable ix intr (pretty ta)
           pairSchema <- type2schema (AppT (VarT (MBT.tuple 2)) [TyA ta, TyA ta])
           pair <- TupX pairSchema <$> mapM toNexusExpr [a, b]
           CompareX (intrinsicName intr) <$> type2schema t <*> pure pair
+    toNexusExpr (AnnoS (Idx ix t) _ (IntrinsicS intr [arg@(AnnoS (Idx _ ta) _ _)]))
+      | intr `elem` [IntrWiden, IntrNarrow] =
+          withTryResult intr t (\target -> do
+            srcAst <- generalTypeToSerialAST ix ta
+            dstAst <- generalTypeToSerialAST ix target
+            unless (Serial.isSerializable srcAst && Serial.isSerializable dstAst) $
+              MM.throwSourcedError ix $
+                "@" <> pretty (intrinsicName intr) <+> "of a value whose type holds a type with a packer of its own is not implemented"
+            ConvertX (intrinsicName intr) <$> type2schema target <*> toNexusExpr arg)
     toNexusExpr (AnnoS (Idx _ t) _ (IntrinsicS IntrHash [arg])) =
       HashX <$> type2schema t <*> toNexusExpr arg
     toNexusExpr (AnnoS (Idx ix t) _ (IntrinsicS IntrSave [levelExpr, path, valExpr])) =
       writeCheck ix IntrSave valExpr >>
-      withTryResult t (\inner -> SaveX SaveVoidstar
+      withTryResult IntrSave t (\inner -> SaveX SaveVoidstar
         <$> type2schema inner
         <*> toNexusExpr levelExpr
         <*> toNexusExpr valExpr
@@ -980,21 +995,21 @@ annotateGasts (x0@(AnnoS (Idx i gtype) _ _), docs0) = do
     -- level field from save_expr) has a uniform shape.
     toNexusExpr (AnnoS (Idx ix t) _ (IntrinsicS IntrSaveJ [path, valExpr])) =
       writeCheck ix IntrSaveJ valExpr >>
-      withTryResult t (\inner -> SaveX SaveJson
+      withTryResult IntrSaveJ t (\inner -> SaveX SaveJson
         <$> type2schema inner
         <*> pure (LitX IntX "0")
         <*> toNexusExpr valExpr
         <*> toNexusExpr path)
     toNexusExpr (AnnoS (Idx ix t) _ (IntrinsicS IntrLoad [path])) =
       Serial.checkReadDataType ix IntrLoad t >>
-      withTryResult t (\inner -> LoadX <$> type2schema inner <*> toNexusExpr path)
+      withTryResult IntrLoad t (\inner -> LoadX <$> type2schema inner <*> toNexusExpr path)
     -- @open: an IFile or IStream node carries the handle's schema, whose key
     -- is what the file must store; an OStream node carries what it writes.
     toNexusExpr (AnnoS (Idx iOpen t) _ (IntrinsicS IntrOpen [path])) =
       -- The handle type is inside the Try now, so the kind dispatch reads
       -- the inner type while the node's own result stays the Try.
       Serial.checkReadDataType iOpen IntrOpen t >>
-      withTryResult t (\handleT -> do
+      withTryResult IntrOpen t (\handleT -> do
       let peelHead (AppT h _) = peelHead h
           peelHead ot = ot
           head_ = peelHead handleT
@@ -1017,40 +1032,40 @@ annotateGasts (x0@(AnnoS (Idx i gtype) _ _), docs0) = do
           MM.throwSourcedError iOpen $
             "@open: unsupported handle type" <+> pretty (show t))
     toNexusExpr (AnnoS (Idx _ t) _ (IntrinsicS IntrClose [handle])) =
-      withTryResult t $ \_ -> CloseX <$> toNexusExpr handle
+      withTryResult IntrClose t $ \_ -> CloseX <$> toNexusExpr handle
     toNexusExpr (AnnoS (Idx _ t) _ (IntrinsicS IntrFSchema [path])) =
-      withTryResult t $ \inner -> FSchemaX <$> type2schema inner <*> toNexusExpr path
+      withTryResult IntrFSchema t $ \inner -> FSchemaX <$> type2schema inner <*> toNexusExpr path
     toNexusExpr (AnnoS (Idx _ t) _ (IntrinsicS IntrFLength [handle])) =
-      withTryResult t $ \inner -> FLengthX <$> type2schema inner <*> toNexusExpr handle
+      withTryResult IntrFLength t $ \inner -> FLengthX <$> type2schema inner <*> toNexusExpr handle
     toNexusExpr (AnnoS (Idx ix t) _ (IntrinsicS IntrNext [handle])) =
       Serial.checkReadDataType ix IntrNext t >>
-      withTryResult t (\inner -> NextX <$> type2schema inner <*> toNexusExpr handle)
+      withTryResult IntrNext t (\inner -> NextX <$> type2schema inner <*> toNexusExpr handle)
     toNexusExpr (AnnoS (Idx _ t) _ (IntrinsicS IntrStreamLayout [handle])) =
-      withTryResult t $ \inner -> StreamLayoutX <$> type2schema inner <*> toNexusExpr handle
+      withTryResult IntrStreamLayout t $ \inner -> StreamLayoutX <$> type2schema inner <*> toNexusExpr handle
     toNexusExpr (AnnoS (Idx _ t) _ (IntrinsicS IntrStream [handle])) =
       StreamX <$> type2schema t <*> toNexusExpr handle
     toNexusExpr (AnnoS (Idx ix t) _ (IntrinsicS w [levelE, handleE, valE@(AnnoS (Idx _ valT) _ _)]))
       | isWrite w =
       writeCheck ix w valE >>
-      withTryResult t (\_ -> WriteX
+      withTryResult w t (\_ -> WriteX
         <$> type2schema valT
         <*> toNexusExpr levelE
         <*> toNexusExpr valE
         <*> toNexusExpr handleE)
     toNexusExpr (AnnoS (Idx ix t) _ (IntrinsicS IntrAppend [pathE])) =
-      withTryResult t $ \inner ->
+      withTryResult IntrAppend t $ \inner ->
         AppendX <$> (handleStorageOf ix inner >>= type2schema) <*> toNexusExpr pathE
     toNexusExpr (AnnoS (Idx _ t) _ (IntrinsicS IntrConcat [pathsE, destE])) =
-      withTryResult t $ \_ -> ConcatX <$> toNexusExpr pathsE <*> toNexusExpr destE
+      withTryResult IntrConcat t $ \_ -> ConcatX <$> toNexusExpr pathsE <*> toNexusExpr destE
     toNexusExpr (AnnoS (Idx _ t) _ (IntrinsicS IntrFlush [handle])) =
-      withTryResult t $ \_ -> FlushX <$> toNexusExpr handle
+      withTryResult IntrFlush t $ \_ -> FlushX <$> toNexusExpr handle
     toNexusExpr (AnnoS _ _ (IntrinsicS i [msg])) | isThrowIntrinsic i =
       ThrowX <$> toNexusExpr msg
     toNexusExpr (AnnoS (Idx _ t) _ (IntrinsicS IntrTry [body])) =
       TryX <$> type2schema t <*> toNexusExpr body
     toNexusExpr (AnnoS (Idx ix t) _ (IntrinsicS IntrStdin _)) =
       Serial.checkReadDataType ix IntrStdin t >>
-      withTryResult t (\inner ->
+      withTryResult IntrStdin t (\inner ->
         StdinX <$> (handleStorageOf ix inner >>= type2schema))
     toNexusExpr (AnnoS (Idx ix t) _ (IntrinsicS IntrStdout _)) =
       StdoutX <$> (handleStorageOf ix t >>= type2schema)
@@ -1636,7 +1651,7 @@ validateArgSpecs i cmdargs asts schemas = do
 tableFormProblem :: SerialAST -> Maybe Text
 tableFormProblem ast = case ast of
   SerialObject _ NamTable _ _ cols -> firstBad False cols
-  SerialList _ _ _ (SerialObject _ o _ _ fields) | o /= NamTable -> firstBad True fields
+  SerialList _ _ _ _ (SerialObject _ o _ _ fields) | o /= NamTable -> firstBad True fields
   SerialList {} ->
     Just "`@form table` reads a list of records; this list's elements are not records"
   _ -> Just "`@form table` reads a `Table` or a list of records"
@@ -1955,7 +1970,7 @@ validateValueAgainstAST spelled loc env0 path ast value
   -- symbols, each character the byte of its code point (WIRE-14).
   (SerialEnum _ _ (EnumSymbols ss), Aeson.String s)
     | [c] <- MT.unpack s, isSymbol ss c -> return ()
-  (SerialList _ _ dim (SerialEnum _ _ (EnumSymbols ss)), Aeson.String s)
+  (SerialList _ _ _ dim (SerialEnum _ _ (EnumSymbols ss)), Aeson.String s)
     | MT.all (isSymbol ss) s
     , case dim of
         Just (NatLitK n) -> n == fromIntegral (MT.length s)
@@ -1971,7 +1986,7 @@ validateValueAgainstAST spelled loc env0 path ast value
           validateValueAgainstAST spelled loc env (JsonIndex j : JsonKey (AesonKey.toText k) : path) subAst v
 
   -- A byte list may also be a base64 string (WIRE-12).
-  (SerialList _ _ dim elemAst, Aeson.String s) | wireByte elemAst ->
+  (SerialList _ _ _ dim elemAst, Aeson.String s) | wireByte elemAst ->
     case base64Length s of
       Left msg -> MM.throwRejected $ formatBlock
         [ loc <> ": default" <> pathAt path <> " is not a base64 string: " <> pretty msg
@@ -1986,7 +2001,7 @@ validateValueAgainstAST spelled loc env0 path ast value
 
   -- Lists: array, with an optional fixed-length constraint. An alphabet
   -- sequence is only ever a string (WIRE-14).
-  (SerialList _ _ dim elemAst, Aeson.Array arr) | not (alphabetElem elemAst) -> do
+  (SerialList _ _ _ dim elemAst, Aeson.Array arr) | not (alphabetElem elemAst) -> do
     case dim of
       Just (NatLitK n) | fromIntegral (V.length arr) /= n ->
         MM.throwRejected $ formatBlock
@@ -2146,17 +2161,17 @@ expectedJsonShape = go
     -- the names rather than the ordinals.
     go (SerialEnum _ _ (EnumTags ns)) = "one of " <> MT.intercalate ", " ns
     go (SerialEnum _ _ (EnumSymbols ss)) = "one symbol of " <> symbolSet ss
-    go (SerialList _ _ _ (SerialEnum _ _ (EnumSymbols ss))) = "a string of the symbols " <> symbolSet ss
+    go (SerialList _ _ _ _ (SerialEnum _ _ (EnumSymbols ss))) = "a string of the symbols " <> symbolSet ss
     go (SerialVariant _ _ _ _ as)      = "one of " <> MT.intercalate ", " (map fst as)
     go (SerialIFile _ _)             = "IFile path (Str)"
     go (SerialOStream _ _)           = "OStream path (Str)"
     go (SerialIStream _ _)           = "IStream path (Str)"
     go (SerialClosure _ _)           = "function value"
     go (SerialOptional _ s)          = go s <> " | null"
-    go (SerialList _ _ Nothing s)    = "[" <> go s <> "]"
-    go (SerialList _ _ (Just (NatLitK n)) s) =
+    go (SerialList _ _ _ Nothing s)    = "[" <> go s <> "]"
+    go (SerialList _ _ _ (Just (NatLitK n)) s) =
       "[" <> go s <> "] of length " <> MT.pack (show n)
-    go (SerialList _ _ _ s)          = "[" <> go s <> "]"
+    go (SerialList _ _ _ _ s)          = "[" <> go s <> "]"
     go (SerialTuple _ _ ss)          =
       "(" <> MT.intercalate ", " (map go ss) <> ")"
     go (SerialObject _ _ _ _ fields) =
@@ -2868,6 +2883,12 @@ exprToJson (ShowX schema child) =
 exprToJson (ReadX schema child) =
   jsonObj
     [ ("tag", jsonStr "read")
+    , ("schema", jsonStr schema)
+    , ("child", exprToJson child)
+    ]
+exprToJson (ConvertX tag schema child) =
+  jsonObj
+    [ ("tag", jsonStr tag)
     , ("schema", jsonStr schema)
     , ("child", exprToJson child)
     ]
@@ -3855,9 +3876,11 @@ generate cs rASTs helperRASTs = do
     return (ev, t)
 
   packerInstances <- Serial.findPackerInstances
-  envPrefix <- MM.gets stateEnvPrefix
-  workspace <- MM.gets stateWorkspace
-  trees <- usedWorkingTrees
+  -- a standalone executable names nothing of the machine that built it (ALONE-12)
+  standalone <- MM.gets (isJust . stateStandalone)
+  envPrefix <- if standalone then return Nothing else MM.gets stateEnvPrefix
+  workspace <- if standalone then return Nothing else MM.gets stateWorkspace
+  trees <- if standalone then return [] else usedWorkingTrees
   recordTypes <- collectRecordTypes
   dataTypes <- collectDataTypes
 

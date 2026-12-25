@@ -1,0 +1,18 @@
+--- list -a golden/shapes ---
+golden/shapes	module	golden/shapes	module golden/shapes 0.2.0
+golden/shapes	type	Shape	data Shape = Circle Real | Square Real
+golden/shapes	constructor	Circle	data Shape: Circle :: Real -> Shape
+golden/shapes	constructor	Square	data Shape: Square :: Real -> Shape
+golden/shapes	class	Measure	class Measure a
+golden/shapes	method	measure	class Measure a: measure :: a -> Real
+golden/shapes	term	area	area :: Shape -> Real
+golden/shapes	term	scale	scale :: Real -> Shape -> Shape
+golden/shapes	type	Box	record Box {label :: Str, shapes :: [Shape]}
+--- list golden/shapes-py: sources and instances ---
+golden/shapes-py	source	area	source py from "shapes.py" ("shape_area" as area)
+golden/shapes-py	instance	Measure	instance Measure Shape
+golden/shapes-py	source	measure	instance Measure Shape: source py from "shapes.py" ("shape_measure" as measure)
+--- list golden/nope ---
+exit 1
+0
+1

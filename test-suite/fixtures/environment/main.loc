@@ -1,0 +1,25 @@
+--' Languages and packages the test suite builds against
+--'
+--' Registered in a managed environment by `test-suite/run setup`, so that
+--' the environment holds every pool language and the packages the goldens
+--' import. Its functions exist only to give each language a pool.
+module main (incPy, incR, incCpp, incRust)
+
+import root-py
+import root-r
+import root-cpp
+import root-rust
+
+source Py from "inc.py" ("inc" as incPy)
+source R from "inc.R" ("inc" as incR)
+source Cpp from "inc.hpp" ("inc" as incCpp)
+source Rust from "inc.rs" ("inc" as incRust)
+
+--' Add one, in Python
+incPy :: Int -> Int
+--' Add one, in R
+incR :: Int -> Int
+--' Add one, in C++
+incCpp :: Int -> Int
+--' Add one, in Rust
+incRust :: Int -> Int

@@ -1,0 +1,50 @@
+--' A failed conversion in a remote job, called from each language
+--'
+--' It ends the run as in a call on this machine. Any other failure of the job
+--' is one a @try takes.
+module main (fromPy, fromCpp, fromR, fromRust)
+
+import root-py
+import root-cpp
+import root-r
+import root-rust
+
+source Py from "lib.py" ("mk", "add" as addPy)
+source Cpp from "lib.hpp" ("check", "add" as addCpp)
+source R from "lib.R" ("add" as addR)
+source Rust from "lib.rs" ("add" as addRust)
+
+newtype P = Int
+type Py => P = "P"
+type Cpp => P = "P"
+instance Packable Int P where
+  source Py from "lib.py" ("p_pack" as pack, "p_unpack" as unpack)
+  source Cpp from "lib.hpp" ("p_pack" as pack, "p_unpack" as unpack)
+
+mk :: Int -> P
+--' Throws for 1
+check :: P -> Int
+addPy :: Int -> Int -> Int
+addCpp :: Int -> Int -> Int
+addR :: Int -> Int -> Int
+addRust :: Int -> Int -> Int
+
+rep :: Try Str Int -> Str
+rep r = match r
+  | (Ok _) = "ok"
+  | (Err _) = "caught"
+
+job :: Int -> Int
+job n = check (mk n)
+
+fromPy :: Int -> Str
+fromPy n = rep (@try (addPy (r@job n) 1))
+
+fromCpp :: Int -> Str
+fromCpp n = rep (@try (addCpp (r@job n) 1))
+
+fromR :: Int -> Str
+fromR n = rep (@try (addR (r@job n) 1))
+
+fromRust :: Int -> Str
+fromRust n = rep (@try (addRust (r@job n) 1))

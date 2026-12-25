@@ -129,6 +129,14 @@ as JSON; a `[U64]` packet costs 18. Not located.
 2026-10-15-1223-dc9bc32a+dirty, 1M rows of a six-column CSV (48 MB),
 C++ consumer, against a plain Rust reader.
 
+- **R checks every byte of an alphabet sequence it reads.** [read,
+  2026-12-15] Deviates from WIRE-15, which checks a value once, where it
+  enters the program, and not again when one pool hands it to another.
+  rmorloc.c r_atomic_from_bytes (MORLOC_ALPHABET) tests each byte with
+  morloc_alphabet_has before copying a voidstar array into a raw vector,
+  one byte at a time; a 100 MiB sequence costs a full scalar pass. The
+  values it reads were checked when written or read from outside.
+
 - **Record and tuple lists go through JSON.** [measured; path read] A
   `@form table` list of records is read as CSV -> JSON text -> CString ->
   the JSON loader (cli.rs `try_table_rows`); `@form list` rows go the same
@@ -157,15 +165,13 @@ C++ consumer, against a plain Rust reader.
 - None for 1 and 2: read pairs are still stored as morloc stream files, and
   the benchmarks in lib/biolib/{bio,biotrim,bioseqqc}/bench record the cost
   (bench/history.tsv) so a fix shows up as a measured change.
-- **A Rust write of a packed element clones the borrowed batch first.**
-  [read, 2026-11-20] Performance gap. Taking a native batch apart into its
-  wire form (Imperative.hs NativeToWireN lowering, `adaptOwnedElem`) binds
-  `let h = batch.clone();` before the walk, which consumes its input. For a
-  `Clone` element type that copies the whole batch per write; for a
-  non-`Clone` one it clones only the reference and walks the borrow, which
-  shows the copy is not needed. Seen in golden stream-packed-element's Rust
-  sink (`pools/rust/src/main.rs`).
 - [read, 2026-12-07] A stdin stream's `@next` builds a C mirror of the
   slot's schema root per batch (stream/stdio_rpc.rs stdio_decode_packet,
   `CSchema::from_root`), because the packet reader takes a `CSchema`. No
   parse, but one allocation per node per batch. FMT-12.
+
+- [read, 2026-12-14] Decoding a C++ `std::vector` of an alphabet (or any
+  one-byte enum) writes the bytes twice: `out->resize(array->size)`
+  zero-fills (binders/cpp/cppmorloc.hpp:1958) before
+  `mlc_read_leaf_run` memcpys over it (:1069). About 10 ms per 100 MiB
+  sequence. Against XL-5; a default-initializing read would avoid it.

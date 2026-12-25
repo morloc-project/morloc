@@ -41,7 +41,7 @@ pub fn h_tup(p: &(Fn1, i64)) -> String {
     ok_((p.0)(&p.1))
 }
 
-pub fn h_list(fs: &Vec<Fn1>, n: i64) -> String {
+pub fn h_list(fs: &[Fn1], n: i64) -> String {
     ok_(fs[0](&n) + fs[1](&n))
 }
 

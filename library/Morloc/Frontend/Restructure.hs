@@ -16,9 +16,9 @@ parsing), expands hole expressions into lambdas, removes self-referential
 type declarations, and collects type definitions and source mappings into
 'MorlocState'.
 -}
-module Morloc.Frontend.Restructure (restructure) where
+module Morloc.Frontend.Restructure (restructure, resolveOperators) where
 
-import Morloc.Data.Zip (indexed, zipPrefix, zipSame, zipWithPrefix, zipWithSame)
+import Morloc.Data.Zip (indexed, zipExact, zipPrefix, zipSame, zipWithPrefix, zipWithSame)
 import qualified Control.Monad.State.Strict as St
 import qualified Data.Graph as Graph
 import qualified Data.List as List
@@ -41,7 +41,7 @@ import Morloc.Frontend.Rename (renameLocals)
 import Morloc.Frontend.TerminalActions (synthesizeTerminalActions)
 import Morloc.Frontend.TypeNames (isReservedTypeName, resolveTypeNames)
 import Morloc.Frontend.Composition (expandInclusions, includedHead)
-import Morloc.Typecheck.Internal (expandStructuralAliases, expandTransparentAliases, isSubtypeOf2, mapTypeUChildren, unlabelU, headerLabels, structuralAliasHead, structuralAliasesIn, traverseTypeUChildren, typeUChildren, typeUToNatExpr, natPositions, natPositionExpr)
+import Morloc.Typecheck.Internal (expandStructuralAliases, expandTransparentAliases, isSubtypeOf2, mapTypeUChildren, unlabelU, headerLabels, structuralAliasHead, structuralAliasesIn, traverseTypeUChildren, typeUChildren, typeUToNatExpr, natPositions, natPositionExpr, rowConditions, rowOperatorScope)
 import qualified Morloc.Typecheck.NatDecide as ND
 import qualified Morloc.Typecheck.NatSolver as NS
 
@@ -78,6 +78,13 @@ restructure s = do
     >>= hoistEvals -- hoist user '!' markers into do-block binds
     >>= DAG.mapNodeM markConstants
     >>= doM collectSources
+
+-- | The module graph with its imports resolved and its binary operators
+-- grouped by their fixities: what the parser read, as it groups.
+resolveOperators :: DAG MVar Import ExprI -> MorlocMonad (DAG MVar [AliasedSymbol] ExprI)
+resolveOperators s = do
+  MM.setCounter $ maximum (map AST.maxIndex (DAG.nodes s)) + 1
+  resolveImports s >>= handleBinops
 
 -- | Mark each constant a definition computes: a value that reads no
 -- parameter and no other local value -- the right-hand side of a @let@ or of
@@ -197,14 +204,13 @@ expandStructuralTypes d = do
     { stateGeneralTypedefs = Map.map (map expandEntry) (stateGeneralTypedefs st)
     , stateConcreteTypedefs = Map.map (Map.map (map expandEntry)) (stateConcreteTypedefs st)
     }
-  DAG.mapNodeM (expandModule scope) d
+  DAG.mapNodeM (expandModule scope (rowOperatorScope scope)) d
   where
-    expandModule :: Scope -> ExprI -> MorlocMonad ExprI
-    expandModule sc e = do
+    expandModule :: Scope -> Scope -> ExprI -> MorlocMonad ExprI
+    expandModule sc operators e = do
       e' <- AST.mapTypeInExprI (expandStructuralAliases sc) (writtenAliasDocs sc e)
       checkExpandable sc e'
-      let e'' = flattenSigs (expandClassSigs sc e')
-      return e''
+      return (stateConditions operators (flattenSigs (expandClassSigs sc e')))
 
     -- APP-1: a result that an alias expands to a function belongs to the
     -- signature's own argument list (@Int -> F n@ with @type F n = V n ->
@@ -239,6 +245,19 @@ expandStructuralTypes d = do
     writtenAliasDocs sc (ExprI i (ClsE (Typeclass cs cls vs sigs))) =
       ExprI i (ClsE (Typeclass cs cls vs [Signature v l (sigAliasDocs sc et) | Signature v l et <- sigs]))
     writtenAliasDocs _ e = e
+
+    -- | Give every signature the conditions its rows state (TAB-7), those
+    -- an alias it names holds included.
+    stateConditions :: Scope -> ExprI -> ExprI
+    stateConditions operators (ExprI i e) = ExprI i $ case e of
+      ModE m es -> ModE m (map (stateConditions operators) es)
+      SigE (Signature v l et) -> SigE (Signature v l (conditioned et))
+      ClsE (Typeclass cs cls vs sigs) -> ClsE (Typeclass cs cls vs [Signature v l (conditioned et) | Signature v l et <- sigs])
+      AssE v x es -> AssE v (stateConditions operators x) (map (stateConditions operators) es)
+      IstE o c ctx ts es -> IstE o c ctx ts (map (stateConditions operators) es)
+      _ -> e
+      where
+        conditioned et = et {econs = Set.union (econs et) (Set.fromList (rowConditions operators (etype et)))}
 
     sigAliasDocs :: Scope -> EType -> EType
     sigAliasDocs sc et = case (edocs et, unforall (etype et)) of
@@ -1749,8 +1768,9 @@ stripForallU (ForallU _ t) = stripForallU t
 stripForallU t = t
 
 -- | A @deriving@ clause and a hand-written instance of the same class for
--- the same type conflict (DERIV-5). A newtype's automatic @unpack@ is not a
--- clause: an explicit Packable instance beside it is an alternative.
+-- the same type conflict (DERIV-5). Instances are compared on every class
+-- argument, Packable on its newtype alone. A newtype's automatic @unpack@ is
+-- not a clause: an explicit Packable instance beside it is an alternative.
 checkDerivedConflicts :: DAG MVar a ExprI -> Scope -> MorlocMonad ()
 checkDerivedConflicts dag gscope =
   case [ (i, cls, h)
@@ -1758,16 +1778,17 @@ checkDerivedConflicts dag gscope =
        , (_, Derived, cls', h', es) <- instances
        , cls == cls'
        , cls /= ClassName "Packable" || any isPackDef es
-       , isSubtypeOf2 gscope h h' && isSubtypeOf2 gscope h' h
+       , Just ps <- [zipExact h h']
+       , all (\(a, b) -> isSubtypeOf2 gscope a b && isSubtypeOf2 gscope b a) ps
        ] of
     [] -> return ()
     ((i, cls, h) : _) ->
       MM.throwSourcedError i $
-        "The instance" <+> pretty cls <+> parens (pretty h)
+        "The instance" <+> pretty cls <+> hsep (map (parens . pretty) h)
           <+> "is also derived by its type's deriving clause; keep one."
   where
     instances =
-      [ (i, origin, cls, stripForall (last ts), es)
+      [ (i, origin, cls, map stripForall (if cls == ClassName "Packable" then [last ts] else ts), es)
       | (_, (e, _)) <- Map.toList dag
       , ExprI i (IstE origin cls _ ts@(_ : _) es) <- instanceExprs e
       ]
@@ -2231,9 +2252,8 @@ refineKinds dag = do
     collectAllTypeDefParams _ = []
 
     refineExprKinds :: Map TVar [Kind] -> ExprI -> MorlocMonad ExprI
-    refineExprKinds km expr = do
-      e' <- AST.mapTypeInExprI (refineTypeKinds km) (promoteLabelKindsExpr expr)
-      return (augmentImplicitConstraints e')
+    refineExprKinds km expr =
+      AST.mapTypeInExprI (refineTypeKinds km) (promoteLabelKindsExpr expr)
 
     -- | Pre-pass: for every SigE whose @enatLabels@ binds a parameter to a
     -- typed-position, infer the label's kind from the FunU argument type
@@ -2288,45 +2308,6 @@ refineKinds dag = do
         kindOfLabelInner (VarU (TV "Int")) = Just KindInt
         kindOfLabelInner (AppU (VarU (TV "List")) [_]) = Just (KindList KindStr)
         kindOfLabelInner _ = Nothing
-
-    -- After kind reclassification, walk every signature's TypeU and
-    -- harvest implicit set-theoretic constraints from the structure of
-    -- the type. The constraints are added to the signature's @econs@
-    -- set so they fire through the existing @=>@ machinery.
-    --
-    -- Implicit constraints come from canonical operator forms:
-    --
-    -- - @RecExtendU k _ (RecVarU r)@ - extending a polymorphic Rec by
-    --   a literal key emits @CDisjoint (SetLitU [StrLitU k]) (KeysU r)@.
-    -- - @RecRestrictU r l@ - restricting a Rec to a list of keys emits
-    --   @CSubset (ListToSetU l) (KeysU r)@.
-    --
-    -- Constraints are de-duplicated against the existing @econs@ set so
-    -- explicit @=>@ clauses that match an implicit are not duplicated.
-    augmentImplicitConstraints :: ExprI -> ExprI
-    augmentImplicitConstraints (ExprI i (SigE (Signature v l (EType t cs doc labels)))) =
-      let extras = collectImplicitConstraints t
-          cs' = Set.union cs (Set.fromList extras)
-      in ExprI i (SigE (Signature v l (EType t cs' doc labels)))
-    augmentImplicitConstraints (ExprI i (ModE m es)) =
-      ExprI i (ModE m (map augmentImplicitConstraints es))
-    augmentImplicitConstraints (ExprI i (AssE v e es)) =
-      ExprI i (AssE v (augmentImplicitConstraints e) (map augmentImplicitConstraints es))
-    augmentImplicitConstraints (ExprI i (IstE o c ctx ts es)) =
-      ExprI i (IstE o c ctx ts (map augmentImplicitConstraints es))
-    augmentImplicitConstraints e = e
-
-    -- Walk a TypeU and collect implicit constraints from the recognised
-    -- operator forms. Recurses into every subterm.
-    collectImplicitConstraints :: TypeU -> [Constraint]
-    collectImplicitConstraints = go
-      where
-        go (RecExtendU k a (RecVarU v)) =
-          CDisjoint (SetLitU [StrLitU k]) (KeysU (RecVarU v)) : go a
-        go (RecRestrictU r l) =
-          [CSubset (ListToSetU l) (KeysU r)] ++ go r ++ go l
-        go (AppU h ts) = go h ++ concatMap go ts
-        go t = concatMap go (typeUChildren t)
 
     refineTypeKinds :: Map TVar [Kind] -> TypeU -> TypeU
     refineTypeKinds km t0 =

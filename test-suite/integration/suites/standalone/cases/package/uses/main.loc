@@ -1,0 +1,6 @@
+module main (run)
+
+import golden/withlib
+
+run :: Int -> Int
+run x = three x

@@ -6,6 +6,10 @@ use super::*;
 /// macOS offers no other way to enumerate them. `None` when no fallback
 /// directory is set.
 pub(crate) fn marker_path(name: &str) -> Option<std::ffi::CString> {
+    // SOLO-2
+    if are_private() {
+        return None;
+    }
     let dir = get_fallback_dir()?;
     std::ffi::CString::new(morloc_runtime_types::shm_names::marker_file(&dir, name)).ok()
 }
@@ -14,6 +18,9 @@ pub(crate) fn marker_path(name: &str) -> Option<std::ffi::CString> {
 /// crash between the two leaves a marker naming nothing, which is harmless,
 /// never an object that no listing finds.
 pub(crate) fn unlink_segment(name: &std::ffi::CStr) {
+    if are_private() {
+        return forget_private(&name.to_string_lossy());
+    }
     unsafe { libc::shm_unlink(name.as_ptr()) };
     if let Some(m) = marker_path(&name.to_string_lossy()) {
         unsafe { libc::unlink(m.as_ptr()) };
@@ -61,7 +68,12 @@ pub(super) fn create_segment_with(name: &str, full_size: usize, sparse: bool) ->
     if SEGMENTS_CLOSED.load(Ordering::SeqCst) {
         return Err(segments_closed());
     }
-    let made = make_segment(name, full_size, sparse)?;
+    refuse_in_forked_child(name)?;
+    let made = if are_private() {
+        make_private_segment(name, full_size, sparse)?
+    } else {
+        make_segment(name, full_size, sparse)?
+    };
     if let (Some(seg), true) = (&made, SEGMENTS_CLOSED.load(Ordering::SeqCst)) {
         discard_segment(seg, name);
         return Err(segments_closed());
@@ -78,6 +90,58 @@ pub(super) fn discard_segment(seg: &Segment, name: &str) {
     }
     if seg.label != name {
         let _ = std::fs::remove_file(&seg.label);
+    }
+}
+
+// SOLO-2: `make_segment` for a run that is one process.
+fn make_private_segment(name: &str, full_size: usize, sparse: bool) -> Result<Option<Segment>, MorlocError> {
+    let first = if sparse { page_size().min(full_size) } else { full_size };
+    let why = match room_for(name, first) {
+        None => "the run's share of memory is used".to_string(),
+        Some(_room) => match create_private(name) {
+            Ok(None) => return Ok(None),
+            Err(e) => format!("memfd_create: {e}"),
+            Ok(Some(fd)) => match map_new(&fd, full_size, first) {
+                Ok(ptr) => return Ok(Some(Segment { ptr, len: full_size, label: name.to_string(), object: true })),
+                Err(e) => {
+                    forget_private(name);
+                    e.to_string()
+                }
+            },
+        },
+    };
+    if sparse {
+        return Err(MorlocError::Shm(format!("no memory for a large volume: {why}")));
+    }
+    if open_private(name).is_ok() {
+        return Ok(None);
+    }
+    let Some(seg) = create_file_segment(name, full_size, &why)? else { return Ok(None) };
+    if let Err(e) = adopt_file(name, &seg.label) {
+        discard_segment(&seg, name);
+        return Err(MorlocError::Shm(format!("cannot keep the volume file '{}': {e}", seg.label)));
+    }
+    Ok(Some(Segment { label: name.to_string(), object: true, ..seg }))
+}
+
+// SOLO-2: size and map a new file, with its first `first` bytes committed.
+fn map_new(fd: &OwnedFd, full_size: usize, first: usize) -> std::io::Result<*mut u8> {
+    let size = libc::off_t::try_from(full_size).map_err(|_| std::io::Error::from_raw_os_error(libc::EFBIG))?;
+    // SAFETY: SOLO-2: a new mapping of a descriptor owned by the caller.
+    unsafe {
+        if libc::ftruncate(fd.as_raw_fd(), size) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let prot = libc::PROT_READ | libc::PROT_WRITE;
+        let ptr = libc::mmap(std::ptr::null_mut(), full_size, prot, libc::MAP_SHARED, fd.as_raw_fd(), 0);
+        if ptr == libc::MAP_FAILED {
+            return Err(std::io::Error::last_os_error());
+        }
+        if parallel_reserve_pages(fd.as_raw_fd(), ptr as *mut u8, first) != 0 {
+            libc::munmap(ptr, full_size);
+            return Err(std::io::Error::from_raw_os_error(libc::ENOMEM));
+        }
+        Ok(ptr as *mut u8)
     }
 }
 

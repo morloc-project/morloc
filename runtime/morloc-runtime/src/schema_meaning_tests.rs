@@ -748,3 +748,25 @@ fn child_stores_equal_hashes_of_two_types() {
     assert!(bad.is_empty(), "{}", bad.join("\n"));
     unsafe { libc::_exit(0) };
 }
+
+/// FMT-9: an IFile read at a fixed element length checks each element it
+/// reads, and one process reads a handle at one set of fixed lengths.
+#[test]
+fn an_ifile_read_at_a_fixed_length_checks_it() {
+    let _shm = crate::own_test_registry();
+    let dir = crate::test_support::TempDir::new("ifile_fixed_length");
+    let path = dir.join("rows.idx");
+    let p = path.to_str().unwrap();
+    crate::test_support::write_stream(&path, "aai8", 0, &["[[1,2,3],[4,5]]"]);
+    let fixed = crate::test_support::root("aa:3i8");
+    let h = crate::stream::open_typed(p, morloc_runtime_types::packet::MLC_KIND_IFILE, &fixed).unwrap();
+    let first = crate::stream::ifile_bracket_slice_with_tail(h, Some(0), Some(1), None, &[]).unwrap();
+    let _ = crate::shm::shfree(first);
+    let both = crate::stream::ifile_bracket_slice_with_tail(h, Some(0), Some(2), None, &[]);
+    assert!(both.is_err(), "an element of length 2 was read at length 3");
+    assert!(crate::stream::ifile_bracket_index(h, 1).is_err(), "an indexed element of length 2 was read at length 3");
+    assert!(crate::stream::check_handle_type(h, morloc_runtime_types::packet::MLC_KIND_IFILE, &fixed).is_ok());
+    let other = crate::stream::check_handle_type(h, morloc_runtime_types::packet::MLC_KIND_IFILE, &crate::test_support::root("aai8"));
+    assert!(other.is_err(), "one process read a handle at two fixed lengths");
+    crate::stream::close_handle(h).unwrap();
+}

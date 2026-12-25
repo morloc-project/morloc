@@ -183,4 +183,250 @@ intrTests =
         f :: Int -> Str
         f x = @version x
         |]
+    , accept
+        "spec-intr-10-1"
+        [r|
+        module main (f)
+        data Dna = A 'A' | C 'C' | G 'G' | T 'T'
+        data DnaX = ..Dna | N 'N'
+        f :: [Dna] -> [DnaX]
+        f xs = @widen xs
+        |]
+    , rejectNaming
+        "spec-intr-10-2"
+        ["DnaX", "Dna"]
+        []
+        [r|
+        module main (f)
+        data Dna = A 'A' | C 'C' | G 'G' | T 'T'
+        data DnaX = ..Dna | N 'N'
+        f :: [DnaX] -> [Dna]
+        f xs = @widen xs
+        |]
+    , accept
+        "spec-intr-10-3"
+        [r|
+        module main (f)
+        data Dna = A 'A' | C 'C' | G 'G' | T 'T'
+        data DnaX = ..Dna | N 'N'
+        record Entry a where
+          header :: Str
+          bases :: [a]
+        f :: Entry Dna -> Entry DnaX
+        f e = @widen e
+        |]
+    , accept
+        "spec-intr-10-4"
+        [r|
+        module main (f)
+        data Dna = A 'A' | C 'C' | G 'G' | T 'T'
+        data DnaX = ..Dna | N 'N'
+        f :: [Dna] -> Str
+        f xs = @widen xs
+        |]
+    , rejectSaying
+        "spec-intr-10-5"
+        "above 0x7F"
+        [r|
+        module main (f)
+        data Dna = A 'A' | C 'C' | G 'G' | T 'T'
+        data DnaX = ..Dna | N 'N'
+        data High = Hi '\xFF' | Lo 'a'
+        f :: [High] -> Str
+        f xs = @widen xs
+        |]
+    , accept
+        "spec-intr-10-6"
+        [r|
+        module main (f)
+        data Dna = A 'A' | C 'C' | G 'G' | T 'T'
+        data DnaX = ..Dna | N 'N'
+        f :: Dna -> U8
+        f x = @widen x
+        |]
+    , rejectSaying
+        "spec-intr-10-7"
+        "use @narrow"
+        [r|
+        module main (f)
+        data Dna = A 'A' | C 'C' | G 'G' | T 'T'
+        data DnaX = ..Dna | N 'N'
+        f :: U8 -> Dna
+        f x = @widen x
+        |]
+    , rejectSaying
+        "spec-intr-10-8"
+        "not known"
+        [r|
+        module main (f)
+        data Dna = A 'A' | C 'C' | G 'G' | T 'T'
+        data DnaX = ..Dna | N 'N'
+        f :: [Dna] -> Str
+        f xs = @show (@widen xs)
+        |]
+    , rejectSaying
+        "spec-intr-10-9"
+        "not data"
+        [r|
+        module main (f)
+        data Dna = A 'A' | C 'C' | G 'G' | T 'T'
+        data DnaX = ..Dna | N 'N'
+        f :: (Int -> Int) -> (Int -> Int)
+        f g = @widen g
+        |]
+    , rejectSaying
+        "spec-intr-10-10"
+        "differ in more"
+        [r|
+        module main (f)
+        data Dna = A 'A' | C 'C' | G 'G' | T 'T'
+        data DnaX = ..Dna | N 'N'
+        f :: [Dna] -> (DnaX, DnaX)
+        f xs = @widen xs
+        |]
+    , accept
+        "spec-intr-10-11"
+        [r|
+        module main (f)
+        data Dna = A 'A' | C 'C' | G 'G' | T 'T'
+        data DnaX = ..Dna | N 'N'
+        type Bases = [Dna]
+        f :: Bases -> [DnaX]
+        f xs = @widen xs
+        |]
+    , accept
+        "spec-intr-10-12"
+        [r|
+        module main (f)
+        data Dna = A 'A' | C 'C' | G 'G' | T 'T'
+        data DnaX = ..Dna | N 'N'
+        f :: [Dna] -> Str
+        f xs = @show (@widen xs :: [DnaX])
+        |]
+    , accept
+        "spec-intr-10-15"
+        [r|
+        module main (f, g)
+        record Named a where
+          name :: Str
+          body :: a
+        f :: Str -> [U8]
+        f s = @widen s
+        g :: Named Str -> Named [U8]
+        g x = @widen x
+        |]
+    , rejectSaying
+        "spec-intr-10-16"
+        "differ in more"
+        [r|
+        module main (f)
+        f :: [U8] -> Str
+        f xs = @widen xs
+        |]
+    , accept
+        "spec-intr-11-1"
+        [r|
+        module main (f)
+        data Dna = A 'A' | C 'C' | G 'G' | T 'T'
+        data DnaX = ..Dna | N 'N'
+        f :: [DnaX] -> Try Str [Dna]
+        f xs = @narrow xs
+        |]
+    , accept
+        "spec-intr-11-2"
+        [r|
+        module main (f)
+        data Dna = A 'A' | C 'C' | G 'G' | T 'T'
+        data DnaX = ..Dna | N 'N'
+        f :: Str -> Try Str [Dna]
+        f s = @narrow s
+        |]
+    , accept
+        "spec-intr-11-3"
+        [r|
+        module main (f)
+        data Dna = A 'A' | C 'C' | G 'G' | T 'T'
+        data DnaX = ..Dna | N 'N'
+        f :: [U8] -> Try Str [Dna]
+        f s = @narrow s
+        |]
+    , accept
+        "spec-intr-11-4"
+        [r|
+        module main (f)
+        data Dna = A 'A' | C 'C' | G 'G' | T 'T'
+        data DnaX = ..Dna | N 'N'
+        data DnaG = ..Dna | Gap '-'
+        f :: [DnaG] -> Try Str [DnaX]
+        f xs = @narrow xs
+        |]
+    , rejectNaming
+        "spec-intr-11-5"
+        ["Dna", "Sol"]
+        []
+        [r|
+        module main (f)
+        data Dna = A 'A' | C 'C' | G 'G' | T 'T'
+        data DnaX = ..Dna | N 'N'
+        data Sol = Do 'd' | Re 'r'
+        f :: [Dna] -> Try Str [Sol]
+        f xs = @narrow xs
+        |]
+    , rejectSaying
+        "spec-intr-11-6"
+        "differ in more"
+        [r|
+        module main (f)
+        data Dna = A 'A' | C 'C' | G 'G' | T 'T'
+        data DnaX = ..Dna | N 'N'
+        f :: Str -> Try Str Dna
+        f s = @narrow s
+        |]
+    , accept
+        "spec-intr-11-7"
+        [r|
+        module main (f)
+        data Dna = A 'A' | C 'C' | G 'G' | T 'T'
+        data DnaX = ..Dna | N 'N'
+        f :: (DnaX, Dna) -> Try Str (Dna, DnaX)
+        f p = @narrow p
+        |]
+    , reject
+        "spec-intr-11-8"
+        [r|
+        module main (f)
+        data Dna = A 'A' | C 'C' | G 'G' | T 'T'
+        data DnaX = ..Dna | N 'N'
+        f :: [DnaX] -> [Dna]
+        f xs = @narrow xs
+        |]
+    , rejectSaying
+        "spec-intr-11-10"
+        "above 0x7F"
+        [r|
+        module main (f)
+        data Dna = A 'A' | C 'C' | G 'G' | T 'T'
+        data DnaX = ..Dna | N 'N'
+        data High = Hi '\xFF' | Lo 'a'
+        f :: [High] -> Try Str Str
+        f xs = @narrow xs
+        |]
+    , rejectSaying
+        "spec-intr-11-9"
+        "not known"
+        [r|
+        module main (f)
+        data Dna = A 'A' | C 'C' | G 'G' | T 'T'
+        data DnaX = ..Dna | N 'N'
+        f :: Str -> Str
+        f s = @show (@narrow s)
+        |]
+    , rejectSaying
+        "spec-intr-11-14"
+        "differ in more"
+        [r|
+        module main (f)
+        f :: [U8] -> Try Str Str
+        f xs = @narrow xs
+        |]
     ]

@@ -4,7 +4,7 @@ Per-language type mappings (`type Py => X = ...`, `record Cpp => R`) and their a
 
 ### NATIVE-1 A native form is a template over the type's parameters
 Intent: proposed
-Tests: spec-native-1-1, spec-native-1-2, spec-native-1-3, spec-native-1-4, spec-native-1-5, spec-native-1-6, spec-native-1-7, spec-native-1-8, spec-native-1-9, spec-native-1-10, spec-native-1-11, spec-native-1-12, spec-native-1-13, spec-native-1-14, spec-native-1-15
+Tests: spec-native-1-1, spec-native-1-2, spec-native-1-3, spec-native-1-4, spec-native-1-5, spec-native-1-6, spec-native-1-7, spec-native-1-8, spec-native-1-9, spec-native-1-10, spec-native-1-11, spec-native-1-12, spec-native-1-13, spec-native-1-14, spec-native-1-15, spec-native-1-16
 Code: deviates (../compiler/issues/native-forms.md)
 
 `type L => C x1 ... xn = "s" y1 ... ym` gives `[[C U1 ... Un]]_L` as the
@@ -113,3 +113,23 @@ written in Morloc serves every language. A value that language receives is built
 taken apart by `unpack`, so with only one of them a received value and a
 literal would differ (NATIVE-9). Where the type has no form of its own in a
 language, its `unpack` there is free (NEWT-7).
+
+### NATIVE-11 A native form holds a value exactly or refuses it
+Intent: ruled 2026-12-24
+Tests: spec-native-11-1, spec-native-11-2, spec-native-11-3
+Code: conforms 2026-12-24
+
+A value of morloc type `T` that reaches, or leaves, a native form of `T` in
+C++ or Rust is unchanged, or the program fails with an error. An integer type
+of any width and sign is a form of an integer, and refuses the values outside
+its range and no others. A floating type is a form of a `Real`, `F64` or `F32`
+no wider than itself. No other pair of numeric types is a form of the other: a
+floating type or `bool` for an integer, or an integer for a `Real`, is refused
+whatever the value. One value may change: a number leaving a wider floating
+type as an `F32` becomes the nearest `F32`, and is refused past its range.
+
+A C++ function may take or return a number in another type than the native form
+of its morloc type. An integer is then checked on its way in and out, and a
+number that crosses between an integer and a floating type must be exact. A
+parameter of a narrower floating type than its argument, or a `bool` parameter
+given a number, does not build.

@@ -23,6 +23,7 @@ use morloc_runtime_types::shm_names::{fallback_file, split_volume_name, volume_n
 mod alloc;
 mod large;
 mod populate;
+mod private;
 mod refs;
 mod resolve;
 mod segment;
@@ -32,6 +33,7 @@ mod volume;
 pub use alloc::*;
 pub(crate) use large::*;
 pub(crate) use populate::*;
+pub(crate) use private::*;
 pub use refs::*;
 pub use resolve::*;
 pub use segment::*;

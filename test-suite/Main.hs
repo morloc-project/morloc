@@ -8,7 +8,7 @@
 -- MORLOC_TEST_SELECT=unit or =golden runs only that part (default: both).
 import qualified Morloc.Env as Env
 import qualified System.Directory as SD
-import System.Environment (lookupEnv)
+import System.Environment (lookupEnv, unsetEnv)
 import Test.Tasty
 
 import AbiTests (abiTests)
@@ -42,6 +42,7 @@ import ListSolverTests (listSolverTests)
 import NatDecideTests (natDecideTests)
 import RefutablePatternTests (refutablePatternTests)
 import LockFileTests (lockFileTests)
+import SwapTests (swapTests)
 import RustPoolBuildTests (rustPoolBuildTests)
 import SchemaHintTests (schemaHintTests)
 import SizeParseTests (sizeParseTests)
@@ -60,6 +61,7 @@ import FormsTests (formsTests)
 import ReadOwnTests (readOwnTests)
 import KeptCopiesTests (keptCopiesTests)
 import PartCopiesTests (partCopiesTests)
+import IntrinsicDeclTests (intrinsicDeclTests)
 import KnownConsTests (knownConsTests)
 import SinksTests (sinksTests)
 import ProjectionTests (projectionTests)
@@ -79,6 +81,7 @@ unitTests =
   , keptCopiesTests
   , partCopiesTests
   , knownConsTests
+  , intrinsicDeclTests
   , sinksTests
   , recSolverTests
   , listSolverTests
@@ -172,6 +175,7 @@ unitTests =
   , refutablePatternTests
   , rustPoolBuildTests
   , lockFileTests
+  , swapTests
   , packageTests
   , installedProgramTests
   , fetchedCommitTests
@@ -188,6 +192,9 @@ unitTests =
 
 main :: IO ()
 main = do
+  -- Tests run outside any managed environment, as in CI: a test that needs
+  -- one sets its own environment variables and build hook.
+  mapM_ (unsetEnv . Env.varName) [Env.managedEnv, Env.buildHook]
   wd <- SD.getCurrentDirectory >>= SD.makeAbsolute
   shard <- lookupShard
   select <- lookupEnv (Env.varName Env.testSelect)

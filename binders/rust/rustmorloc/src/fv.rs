@@ -28,7 +28,7 @@ pub type ClosureOrigin = (String, i64, Vec<Vec<u8>>);
 pub fn require_origin(origin: Option<ClosureOrigin>) -> ClosureOrigin {
     match origin {
         Some(o) => o,
-        None => crate::morloc_throw(
+        None => crate::conversion_failure(
             "cannot send a function value that morloc did not create: it has no \
              manifold to call back into. Apply it in the pool that received it, \
              or have the host return the data it would compute."
@@ -404,10 +404,10 @@ mod reify_tests {
     }
 
     #[test]
-    fn sending_a_host_function_throws() {
+    fn sending_a_host_function_is_a_failed_conversion() {
         let r = std::panic::catch_unwind(|| require_origin(None));
         let p = r.expect_err("a function with no origin was sent");
-        let msg = &p.downcast_ref::<crate::MorlocThrow>().expect("not a morloc throw").0;
+        let msg = &p.downcast_ref::<crate::MorlocConversionFailure>().expect("not a failed conversion").0;
         assert!(msg.contains("did not create"));
     }
 }

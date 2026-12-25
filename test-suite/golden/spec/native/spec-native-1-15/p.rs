@@ -8,7 +8,7 @@ pub fn packTenths(x: i64) -> f64 { x as f64 / 10.0 }
 pub fn unpackTenths(x: f64) -> i64 { (x * 10.0 + 0.5) as i64 }
 pub fn readPt(p: &PointT) -> i64 { (p.fst * 100.0 + 0.5) as i64 + (p.snd * 10.0 + 0.5) as i64 }
 pub fn mkPt(n: i64) -> PointT { PointT { fst: n as f64 / 10.0, snd: (n + 1) as f64 / 10.0 } }
-pub fn readPts(ps: &Vec<PointT>) -> i64 { ps.iter().map(readPt).sum() }
+pub fn readPts(ps: &[PointT]) -> i64 { ps.iter().map(readPt).sum() }
 pub fn readOpt(p: &Option<PointT>) -> i64 { match p { Some(q) => readPt(q), None => -1 } }
 pub fn readW(w: &WT<f64>) -> i64 { (w.fst.0 * 1000.0 + 0.5) as i64 + (w.snd.1 * 10.0 + 0.5) as i64 }
 #[derive(Clone)]

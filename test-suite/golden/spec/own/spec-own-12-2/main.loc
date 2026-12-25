@@ -1,0 +1,112 @@
+-- Spec OWN-12: an argument that only sourced functions take is lent where it
+-- arrived. Each sourced function reports what it was passed and how many
+-- large allocations (over 1 MB) this process has made since the last report.
+module main
+  ( lent, owned, twice, reused, branch, text, textBoth, bases, small, viaPy
+  , kept, inner, generic, folded, mixed, narrow
+  )
+
+import root-rust
+import root-py
+
+type Rust => F64 = "f64"
+type Rust => I64 = "i64"
+
+data Base = A 'A' | C 'C' | G 'G' | T 'T'
+
+source Rust from "u.rs"
+  ( "sum_ref" as sumRef, "sum_val" as sumVal, "both", "pick", "text_ref" as textRef
+  , "text_val" as textVal, "text_two" as textTwo, "count_a" as countA
+  , "size_of_any" as sizeOfAny, "ints_ref" as intsRef, "allocs"
+  )
+
+sumRef :: [F64] -> [Real]
+sumVal :: [F64] -> [Real]
+both :: [F64] -> [F64] -> [Real]
+pick :: Real -> [F64] -> [Real]
+textRef :: Str -> [Int]
+textVal :: Str -> [Int]
+textTwo :: Str -> Str -> [Int]
+countA :: [Base] -> [Int]
+sizeOfAny :: a -> Int
+intsRef :: [Int] -> Int
+allocs :: [Real] -> Real
+
+source Py from "u.py" ("floats")
+floats :: Int -> [F64]
+
+--' A slice parameter
+lent :: [F64] -> [Real]
+lent xs = sumRef xs
+
+--' A vector parameter takes its one copy
+owned :: [F64] -> [Real]
+owned xs = sumVal xs
+
+--' One argument to a slice and to a vector
+twice :: [F64] -> [Real]
+twice xs = both xs xs
+
+--' One argument to two calls
+reused :: [F64] -> [Real]
+reused xs = pick (allocs (sumRef xs)) xs
+
+--' A use in each arm
+branch :: Bool -> [F64] -> [Real]
+branch b xs = ? b = sumRef xs : sumVal xs
+
+--' A string slice
+text ::
+  --' Text
+  --' @source file
+  Str -> [Int]
+text s = textRef s
+
+--' A string to a slice and to an owned parameter
+textBoth ::
+  --' Text
+  --' @source file
+  Str -> [Int]
+textBoth s = textTwo s s
+
+--' A list of an alphabet
+bases ::
+  --' Text
+  --' @source file
+  [Base] -> [Int]
+bases xs = countA xs
+
+--' Two arguments, the second at any alignment
+small :: Str -> [F64] -> [Real]
+small s xs = pick (toReal (sizeOfAny s)) xs
+
+--' A list another language made
+viaPy :: Int -> [Real]
+viaPy n = sumRef (floats n)
+
+--' A use that keeps the value beside a call
+kept :: [F64] -> ([Real], [F64])
+kept xs = (sumRef xs, xs)
+
+--' A use inside a function value
+inner :: [F64] -> [Int] -> [[Real]]
+inner xs ns = map (\n -> pick (toReal n) xs) ns
+
+--' A parameter of any type
+generic :: Str -> Int
+generic s = sizeOfAny s
+
+--' Int elements, which are not held as i64
+folded :: [Int] -> Int
+folded xs = intsRef xs
+
+--' A slice argument beside a native test of another
+mixed :: Int -> [F64] -> [Real]
+mixed n xs = ? n > 2 = pick 1.0 xs : pick 2.0 xs
+
+--' An owned string
+narrow ::
+  --' Text
+  --' @source file
+  Str -> [Int]
+narrow s = textVal s

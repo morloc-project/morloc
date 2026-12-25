@@ -54,7 +54,7 @@ all:
 	./nexus recArmR 200    >> obs.txt 2>> obs.err ; echo "exit:$$?" >> obs.txt
 	morloc make -o nx_vf    bug_value_first.loc 2> bug_vf.err    && echo "value-first-cpp-build:ok" >> obs.txt || echo "value-first-cpp-build:FAILED" >> obs.txt
 	morloc make -o nx_nest  bug_nested.loc      2> bug_nest.err  && echo "nested-cpp-build:ok"      >> obs.txt || echo "nested-cpp-build:FAILED"      >> obs.txt
-	morloc typecheck --realize bug_nested.loc > /dev/null 2> bug_realize.err && echo "realize-nested:ok" >> obs.txt || echo "realize-nested:CRASH" >> obs.txt
+	morloc dump placement bug_nested.loc > /dev/null 2> bug_realize.err && echo "realize-nested:ok" >> obs.txt || echo "realize-nested:CRASH" >> obs.txt
 	morloc make -o nx_opt bug_opt_arm.loc      2> bug_opt.err && echo "optional-arm-build:ok" >> obs.txt || echo "optional-arm-build:FAILED" >> obs.txt
 	morloc make -o nx_nva bug_nest_val_arm.loc 2> bug_nva.err && echo "nest-val-arm-build:ok" >> obs.txt || echo "nest-val-arm-build:FAILED" >> obs.txt
 

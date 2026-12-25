@@ -86,7 +86,7 @@ it, and every later occurrence on the path is a back-reference to that
 binder, whatever declared type or spelling reached it. A back-reference
 names a declaration that encloses it. The runtime compares the types
 schemas mean when it reopens, loads, appends to or concatenates a stored
-file. A header with hints, which only an older build writes, is refused,
+file; a reopen or load also takes a stored type that widens (WIRE-16). A header with hints, which only an older build writes, is refused,
 not read. The runtime's comparison is checked by its Rust tests
 two_texts_of_one_type_are_compatible,
 texts_of_different_types_are_not_compatible,

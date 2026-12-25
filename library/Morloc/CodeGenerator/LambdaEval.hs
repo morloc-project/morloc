@@ -19,19 +19,22 @@ module Morloc.CodeGenerator.LambdaEval
   , unfoldKnownCalls
   , foldKnownCons
   , applyNexusLambdas
+  , bindHeldOperands
   , reindexTree
   ) where
 
 import Morloc.Data.Zip (indexed, zip3Same, zipPrefix, zipSame)
 import Morloc.CodeGenerator.Namespace
 import Morloc.Frontend.Namespace (newIndex)
+import Morloc.Intrinsics (intrinsicIsFallible, performsEffectAt)
 import qualified Morloc.Monad as MM
 import qualified Data.Map as Map
 import qualified Data.Set as Set
 import qualified Data.Sequence as Seq
+import Control.Monad (when)
 import Data.Foldable (toList)
 import Morloc.CodeGenerator.Serial (containsFunT)
-import Morloc.CodeGenerator.Value (etaParts, isValue)
+import Morloc.CodeGenerator.Value (etaParts, isSuspension, isValue, isValueOrMaker, looksUp)
 import Morloc.CodeGenerator.EffectBoundary (declaredFun, declaredSignature)
 import qualified Morloc.Data.Text as MT
 import Data.IORef (modifyIORef, newIORef, readIORef, writeIORef)
@@ -134,7 +137,7 @@ applyLambdas ai e = reduceRoot ai e >>= saturateAt True ai
 
 -- | 'applyLambdas' for a tree the nexus evaluates.
 applyNexusLambdas :: AnnoS (Indexed Type) One a -> MorlocMonad (AnnoS (Indexed Type) One a)
-applyNexusLambdas e = expandShortCalls return e >>= applyLambdas True >>= splitLongCalls return
+applyNexusLambdas e = expandShortCalls return e >>= splitLongCalls return >>= applyLambdas True >>= splitLongCalls return >>= bindCallOperands
 
 -- | 'applyLambdas' for a tree that becomes a pool: each function passed to a
 -- source is also given the grouping the source calls it with.
@@ -145,7 +148,7 @@ applyPoolLambdas e = reducePoolLambdas e >>= finishPoolLambdas
 -- case-of-known-constructor ('foldKnownCons'). 'unfoldKnownCalls' runs
 -- between the halves, over every pool tree.
 reducePoolLambdas :: AnnoS (Indexed Type) One (Indexed Lang) -> MorlocMonad (AnnoS (Indexed Type) One (Indexed Lang))
-reducePoolLambdas e = expandShortCalls freshPoolAnno e >>= applyLambdas False >>= foldKnownCons
+reducePoolLambdas e = expandShortCalls freshPoolAnno e >>= splitLongCalls freshPoolAnno >>= applyLambdas False >>= foldKnownCons
 
 -- | The rest of 'applyPoolLambdas', after 'reducePoolLambdas'.
 finishPoolLambdas :: AnnoS (Indexed Type) One (Indexed Lang) -> MorlocMonad (AnnoS (Indexed Type) One (Indexed Lang))
@@ -153,6 +156,73 @@ finishPoolLambdas e =
   keepInPlace e
     >>= splitLongCalls freshPoolAnno
     >>= groupCallbacks
+
+-- | Evaluate the operands of a held intrinsic, and the arguments of a recursive
+-- call that returns a suspension, where the call is written (EVAL-1),
+-- not at each run of it: each that computes something is bound by a let
+-- around it. An intrinsic run on the spot keeps its operands, which
+-- 'Morloc.CodeGenerator.Serialize' evaluates before the call. A pool tree takes
+-- this after its languages are placed, so that the lets do not change where the
+-- call runs.
+bindHeldOperands :: AnnoS (Indexed Type) One (Indexed Lang) -> MorlocMonad (AnnoS (Indexed Type) One (Indexed Lang))
+bindHeldOperands = go
+  where
+    go (AnnoS g c (EvalS (AnnoS gx cx (IntrinsicS intr xs)))) =
+      AnnoS g c . EvalS . AnnoS gx cx . IntrinsicS intr <$> mapM go xs
+    go (AnnoS g c (EvalS (AnnoS gx cx (AppS f@(AnnoS _ _ (CallS _)) xs)))) =
+      AnnoS g c . EvalS . AnnoS gx cx . AppS f <$> mapM go xs
+    go (AnnoS g@(Idx _ t) c (IntrinsicS intr xs)) | performsEffectAt intr t =
+      mapM go xs >>= bindOperands (if intr == IntrTry then heldInPlace else isValue) freshPoolAnno g c (IntrinsicS intr)
+    go (AnnoS g@(Idx _ t) c (AppS f@(AnnoS _ _ (CallS _)) xs)) | isSuspension t =
+      mapM go xs >>= bindOperands isValue freshPoolAnno g c (AppS f)
+    go (AnnoS g c e) = AnnoS g c <$> mapExprSM go e
+
+-- | Evaluate the operands of an intrinsic whose call can fail before the call,
+-- so a failure in one is not the call's own (FAIL-3).
+bindCallOperands :: AnnoS (Indexed Type) One a -> MorlocMonad (AnnoS (Indexed Type) One a)
+bindCallOperands (AnnoS g c e) = do
+  e' <- mapExprSM bindCallOperands e
+  case e' of
+    IntrinsicS intr xs | intrinsicIsFallible intr -> bindOperands heldInPlace return g c (IntrinsicS intr) xs
+    EvalS x -> run x
+    _ -> return (AnnoS g c e')
+  where
+    -- the operands' lets go around the run, so what is run is the call
+    run x = if endsInCall x then return (force x) else return (AnnoS g c (EvalS x))
+    endsInCall (AnnoS _ _ (LetS _ _ b)) = endsInCall b
+    endsInCall (AnnoS _ _ (IntrinsicS intr _)) = intrinsicIsFallible intr
+    endsInCall _ = False
+    force (AnnoS (Idx i _) ci (LetS v a b)) = AnnoS (Idx i (typeOf g)) ci (LetS v a (force b))
+    force x = AnnoS g c (EvalS x)
+    typeOf (Idx _ t) = t
+
+-- | An operand that stays where it is: a value, the body a @\@try@ runs, or on
+-- the nexus, which binds no function, a function.
+heldInPlace :: AnnoS (Indexed Type) One a -> Bool
+heldInPlace x@(AnnoS (Idx _ t) _ _) = isValue x || isFunctionType t || isSuspension t
+
+-- | A call with each operand not kept in place bound by a let
+-- around it, given how to annotate a node made beside another. The outermost
+-- let is the node the call was, so it keeps its index.
+bindOperands ::
+  (AnnoS (Indexed Type) One a -> Bool) -> (a -> MorlocMonad a) -> Indexed Type -> a -> ([AnnoS (Indexed Type) One a] -> ExprS (Indexed Type) One a) -> [AnnoS (Indexed Type) One a] -> MorlocMonad (AnnoS (Indexed Type) One a)
+bindOperands inPlace fresh g0 c0 call xs0 = do
+  (binds, xs) <- unzip <$> mapM operand xs0
+  lets g0 c0 (concat binds) (call xs)
+  where
+    -- an operand is read in the call's language
+    operand x@(AnnoS (Idx i t) _ _)
+      | inPlace x = return ([], x)
+      | otherwise = do
+          v <- freshClosureName (EV "arg")
+          i' <- newIndex i
+          c' <- fresh c0
+          return ([(v, x)], AnnoS (Idx i' t) c' (LetBndS v))
+    lets g c [] e = return (AnnoS g c e)
+    lets g@(Idx i t) c ((v, x) : rest) e = do
+      i' <- newIndex i
+      c' <- fresh c
+      AnnoS g c . LetS v x <$> lets (Idx i' t) c' rest e
 
 freshPoolAnno :: Indexed Lang -> MorlocMonad (Indexed Lang)
 freshPoolAnno (Idx _ l) = (`Idx` l) <$> MM.getCounter
@@ -210,8 +280,11 @@ expandShortCalls fresh e0 = do
 -- @src xs1 xs2@ is @(src xs1) xs2@, the source typed by its declared
 -- groups. Where the rest are exactly the parameters of a lambda around the
 -- call, as 'expandShortCalls' writes one, the lambda is @src xs1@ itself, so
--- the source runs once, where it is applied (APP-3). @fresh@ renews a
--- concrete annotation for the call the split adds.
+-- the source runs once, where it is applied (APP-3). A call that gives the
+-- source all it takes is a call that runs, not a partial application, so its
+-- head is typed by those groups too: 'Morloc.CodeGenerator.Value.isValue'
+-- reads the difference from the type. @fresh@ renews a concrete annotation
+-- for the call the split adds.
 splitLongCalls ::
   (a -> MorlocMonad a) ->
   AnnoS (Indexed Type) One a ->
@@ -220,12 +293,12 @@ splitLongCalls fresh e0 = do
   scope <- MM.getGeneralScope
   let split f xs = case (calledHead f, f) of
         (Just isrc, AnnoS (Idx _ ft) _ _)
-          | length xs >= 2
+          | not (null xs)
           , FunT own out <- declaredFun scope ft
           , length own >= length xs -> do
               k <- sourceArity isrc
               return $ case k of
-                Just n | n > 0, n < length xs ->
+                Just n | n > 0, n <= length xs, n < length own ->
                   Just (n, retype (FunT (take n own) (FunT (drop n own) out)) f, FunT (drop n own) out)
                 _ -> Nothing
         _ -> return Nothing
@@ -246,6 +319,7 @@ splitLongCalls fresh e0 = do
         AppS f xs -> do
           r <- split f xs
           case r of
+            Just (n, f', _) | n == length xs -> return (AnnoS g c (AppS f' xs))
             Just (n, f', innerT) -> do
               let (now, later) = splitAt n xs
               innerG <- newIndex gi
@@ -499,7 +573,7 @@ groupCallbacks = go
 -- bound to a fresh name, returned with its binding.
 bindArg :: Bool -> AnnoS (Indexed Type) One a -> MorlocMonad ([(EVar, AnnoS (Indexed Type) One a)], AnnoS (Indexed Type) One a)
 bindArg ai x@(AnnoS (Idx xi xt) xc _)
-  | isValue x = return ([], x)
+  | isValue x || (ai && isValueOrMaker x) = return ([], x)
   | otherwise = do
       x' <- reduce ai x
       v <- freshClosureName (EV "arg")
@@ -579,8 +653,9 @@ reduce ai n@(AnnoS g@(Idx gIdx _) c (LamS _ _))
   , Just (f@(AnnoS _ _ fe), pre) <- etaParts n
   , isLocalVar fe = do
       (binds, pre') <- unzip <$> mapM (bindArg ai) pre
+      pre'' <- mapM (reduce ai) pre'
       let AnnoS (Idx _ lamT) _ _ = n
-      wrapLets (Idx gIdx lamT) c (concat binds) (AnnoS g c (AppS f pre'))
+      wrapLets (Idx gIdx lamT) c (concat binds) (AnnoS g c (AppS f pre''))
   where
     isLocalVar (BndS _) = True
     isLocalVar (LetBndS _) = True
@@ -654,8 +729,18 @@ reduce ai
     wrapLets i1 tb1 hoisted =<< case () of
       _ | isFunctionType tv, AnnoS (Idx ti _) tc (IntrinsicS intr msg) <- e1n, isThrowIntrinsic intr ->
             retypeThrow intr ti i1t tc msg
+        -- the nexus holds no suspension, so there the work is bound and what
+        -- remains substituted
+        | ai, isSuspension tv, not (isValue e1n) -> do
+            pieces <- splitFunctionArg e1n
+            case pieces of
+              Just (binds, x) -> substituteSplit binds x
+              Nothing
+                | isValueOrMaker e1 -> substituteSplit [] e1n
+                | otherwise -> share normalized v e1n e2
         | isValue e1n && (ai || nrefs <= 1 || isScalarLiteral e1n) ->
             substituteAnnoS v e1n e2 >>= reduce ai . rebuild
+        | ai && isValueOrMaker e1n -> substituteSplit [] e1n
         | isValue e1n -> share normalized v e1n e2
         -- A function built by a computation, on the nexus path. The pure
         -- nexus evaluator holds data only, never a function value, so the
@@ -797,7 +882,7 @@ reduce ai (AnnoS g _ (EvalS (AnnoS _ cInner (DoBlockS e)))) = do
 -- Every other node: recurse structurally.
 reduce ai (AnnoS g c e) = AnnoS g c <$> mapExprSM (reduce ai) e
 
--- | A computed function value, split into the data it must evaluate now (a
+-- | A computed function value or suspension, split into the data it must evaluate now (a
 -- let's right-hand side, a conditional's condition, a container's elements)
 -- and a remainder that computes nothing when substituted: a value, a
 -- conditional choosing among values, or a container of values. 'Nothing'
@@ -817,6 +902,9 @@ splitFunctionArg x@(AnnoS (Idx gi t) c ex)
       TupS xs -> Just <$> bindAll xs (AnnoS (Idx gi t) c . TupS)
       LstS xs -> Just <$> bindAll xs (AnnoS (Idx gi t) c . LstS)
       NamS rs -> Just <$> bindAll (map snd rs) (AnnoS (Idx gi t) c . NamS . zipSame (map fst rs))
+      CoerceS k y -> fmap (fmap (AnnoS (Idx gi t) c . CoerceS k)) <$> splitFunctionArg y
+      -- a suspended call computes its operands now and runs later
+      IntrinsicS intr xs | intr /= IntrTry, performsEffectAt intr t -> Just <$> bindAll xs (AnnoS (Idx gi t) c . IntrinsicS intr)
       _ -> return Nothing
   where
     bindAll xs rebuildWith = do
@@ -972,15 +1060,30 @@ bindLet resolve g c v e1 e2 = case e1 of
         go (AnnoS lg lc (LetS v' x y)) | v == v' = (\x' -> AnnoS lg lc (LetS v' x' y)) <$> go x
         go (AnnoS lg lc e) = AnnoS lg lc <$> mapExprSM go e
 
+-- | Whether evaluating an expression performs an effect.
+performs :: AnnoS g One c -> Bool
+performs (AnnoS _ _ x) = case x of
+  EvalS _ -> True
+  LamS _ _ -> False
+  DoBlockS _ -> False
+  _ -> getAny (foldExprS (Any . performs) x)
+
 -- | The reads of @v@ in an expression, each the largest part that names @v@
 -- and no local the expression binds, bound to lets of their own, with the
 -- expression reading those lets. Nothing if a read of @v@ is the local
--- alone, or sits under a lambda, a suspension or a forced effect.
+-- alone, or sits under a lambda, a suspension, a forced effect, a
+-- conditional's arm or a @try.
 hoistReads :: Set.Set EVar -> EVar -> AnnoS (Indexed Type) One c -> MorlocMonad (Maybe ([(EVar, AnnoS (Indexed Type) One c)], AnnoS (Indexed Type) One c))
 hoistReads outer v e0 = do
   found <- MM.liftIO (newIORef [])
   failed <- MM.liftIO (newIORef False)
-  let names (AnnoS _ _ x) = case x of
+  effected <- MM.liftIO (newIORef False)
+  let sure (AnnoS _ _ x) = case x of
+        BndS _ -> True
+        LetBndS _ -> True
+        PatS _ _ _ app -> not (looksUp app) && all sure app
+        _ -> False
+      names (AnnoS _ _ x) = case x of
         BndS w -> Set.singleton w
         LetBndS w -> Set.singleton w
         _ -> foldExprS names x
@@ -990,7 +1093,7 @@ hoistReads outer v e0 = do
         EvalS _ -> True
         _ -> getAny (foldExprS (Any . opaque) x)
       go bound n@(AnnoS g c x)
-        | countRefs v n == 0 = return n
+        | countRefs v n == 0 = when (performs n) (MM.liftIO (writeIORef effected True)) >> return n
         | otherwise = case x of
             BndS _ -> MM.liftIO (writeIORef failed True) >> return n
             LetBndS _ -> MM.liftIO (writeIORef failed True) >> return n
@@ -1002,12 +1105,24 @@ hoistReads outer v e0 = do
               return (AnnoS g c (LetS w a' b'))
             _
               | Set.null (Set.intersection bound (names n)), not (opaque n) -> do
+                  -- a read that can fail stays after an effect written before
+                  -- it (EVAL-4)
+                  late <- MM.liftIO (readIORef effected)
+                  when (late && not (sure n)) $ MM.liftIO (writeIORef failed True)
                   t <- freshClosureName v
                   let Idx gi ty = g
                   ri <- newIndex gi
                   MM.liftIO (modifyIORef found ((t, n) :))
                   return (AnnoS (Idx ri ty) c (LetBndS t))
-              | otherwise -> AnnoS g c <$> mapExprSM (go bound) x
+            -- a part read in a region that may not run, or whose failure a
+            -- @try catches, stays there (EVAL-4)
+            IfS _ a b | countRefs v a + countRefs v b > 0 -> MM.liftIO (writeIORef failed True) >> return n
+            IntrinsicS IntrTry _ -> MM.liftIO (writeIORef failed True) >> return n
+            EvalS y -> do
+              y' <- go bound y
+              MM.liftIO (writeIORef effected True)
+              return (AnnoS g c (EvalS y'))
+            _ -> AnnoS g c <$> mapExprSM (go bound) x
   e' <- go outer e0
   bad <- MM.liftIO (readIORef failed)
   binds <- MM.liftIO (readIORef found)
@@ -1039,8 +1154,12 @@ keepInPlace e0 = spineTree <$> go Map.empty Map.empty e0
             | otherwise = parts
       e2' <- spineTree <$> go aliases' parts' e2
       let resolve' w = Map.findWithDefault w w aliases'
-      -- a read of a part of what e1 names, after it, runs first (OWN-2, EVAL-2)
-      early <- readFirst v resolve' parts' (Set.fromList (map resolve' named1)) e2'
+      -- a read of a part of what e1 names, after it, runs first (OWN-2,
+      -- EVAL-2), unless e1 performs an effect (EVAL-4)
+      early <-
+        if performs e1
+          then return Nothing
+          else readFirst v resolve' parts' (Set.fromList (map resolve' named1)) e2'
       case early of
         Just (binds, rest) -> do
           inner <- floatLet resolve' g c v r1 rest

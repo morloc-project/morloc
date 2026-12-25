@@ -41,11 +41,6 @@ timing (from the 2026-11-12 audit of the output-path work).
   earlier stream's bytes; a_later_stream_on_a_slot_holds_no_byte_of_an_earlier_one
   checks it for streams of one process on one slot, not for two clients'
   calls through one daemon.
-- **The Rust binding writes no leaf through the runtime.** [read,
-  2026-11-22] SLOT-36/SLOT-37: rustmorloc still writes a `String` or a
-  `Vec` of numbers by its walk over a zeroed room, not with
-  `mlc_write_place_bytes`; correct, but it keeps the zero and copy passes
-  the leaf path removes, and no Rust leaf test exists.
 - **Large node rooms are zeroed with cached stores.** [read, 2026-11-22]
   The non-temporal zero for node rooms of 8 MiB or more (Z2 in
   /work/plans/mosm-perf/01-output-path.md) is not done; it waits for a bench
@@ -87,11 +82,6 @@ timing (from the 2026-11-12 audit of the output-path work).
 - **ForkSide's AFailedStepFailsTheFold also covers gather.**
   ForkSide_failed_put_unmarked.bug (gather) is caught by it; the name
   says fold only. Read.
-- **A re-run child named wrongly passes.** [read 2026-11-28] leaf_props.rs
-  `status_of_child` (:250) runs `leaf_props::<name>` with `--exact` and
-  callers assert exit 0 (:266, :412, :510). If the name stops matching (a
-  rename), libtest runs 0 tests and exits 0. panic_ffi.rs avoids this by
-  exiting the child with `CHILD_OK = 42`.
 - **The manager suite's expose group calls a removed mim command.**
   test-suite/integration/suites/manager/run-tests.sh:141 runs `mim expose
   add/list/eval`; mim now has `view` and no `expose`, so every assertion

@@ -3,7 +3,7 @@
 -- deviates elsewhere: model/compiler/issues/realization.md), not as its
 -- cheapest one. With one Python and two C++ components, a consumer that
 -- exists in both languages runs where the components cost least in total.
--- The placement listing of `morloc typecheck --realize` is the output; the
+-- The placement listing of `morloc dump placement` is the output; the
 -- run checks the program still computes.
 
 --' Container components priced together

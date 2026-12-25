@@ -1,0 +1,18 @@
+{"Ok":[12]}
+12
+{"Ok":[12]}
+{"Ok":[["1","2"]]}
+{"Ok":[12]}
+[{"Ok":[12]},{"Ok":[12]}]
+{"Err":["bad no"]}
+0
+{"Err":["bad no"]}
+{"Err":["none"]}
+{"Err":["no"]}
+[{"Err":["bad no"]},{"Err":["no"]}]
+[{"Ok":[1]},{"Err":["bad no"]}]
+1
+{"Ok":[null]}
+{"Err":["not positive"]}
+{"Err":["cannot read absent"]}
+{"Ok":["hi"]}

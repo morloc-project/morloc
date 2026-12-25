@@ -1,0 +1,18 @@
+-- Spec DUMP-2: when placement fails, the types stage shown in its place does
+-- not replace the failure with its own refusal of a term only placement has.
+
+module main (shown)
+
+import root-py
+
+source Py from "missing.py" ("show_list" as showList)
+
+showList :: [Int] -> Str
+
+down :: Int -> [Int]
+down n
+  ? n <= 0 = []
+  : cons n (down (n - 1))
+
+shown :: Int -> Str
+shown n = showList (down n)

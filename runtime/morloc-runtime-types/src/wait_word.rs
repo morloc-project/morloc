@@ -23,7 +23,7 @@ mod imp {
 
     pub fn wait(word: &AtomicU32, seen: u32, timeout: Duration) {
         let ts = libc::timespec {
-            tv_sec: timeout.as_secs().min(i64::MAX as u64) as libc::time_t,
+            tv_sec: timeout.as_secs().min(i64::MAX as u64) as _,
             tv_nsec: timeout.subsec_nanos() as libc::c_long,
         };
         // SAFETY: SLOT-12: the word is a valid, aligned u32 for the call.

@@ -1,0 +1,4 @@
+-- `morloc uninstall` refuses a module that another installed module imports,
+-- naming the importer; `--recursive` uninstalls the importers too. The
+-- modules come from the listing tests' sandbox (spec/list/list.mk).
+module main ()

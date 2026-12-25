@@ -1,0 +1,38 @@
+-- @narrow of a Str to a byte list always succeeds, holding its bytes (INTR-11),
+-- in each language and in the nexus.
+
+module main (nCpp, nPy, nR, nRust, nNexus)
+import root-py
+import root-r
+import root-cpp
+import root-rust
+
+nCpp :: Str -> [U8]
+nCpp s =
+  match (@narrow (idcpp s) :: Try Str [U8])
+    | (Ok xs) = xs
+    | (Err e) = []
+
+nPy :: Str -> [U8]
+nPy s =
+  match (@narrow (idpy s) :: Try Str [U8])
+    | (Ok xs) = xs
+    | (Err e) = []
+
+nR :: Str -> [U8]
+nR s =
+  match (@narrow (idr s) :: Try Str [U8])
+    | (Ok xs) = xs
+    | (Err e) = []
+
+nRust :: Str -> [U8]
+nRust s =
+  match (@narrow (idrust s) :: Try Str [U8])
+    | (Ok xs) = xs
+    | (Err e) = []
+
+nNexus :: Str -> [U8]
+nNexus s =
+  match (@narrow s :: Try Str [U8])
+    | (Ok xs) = xs
+    | (Err e) = []

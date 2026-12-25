@@ -5,6 +5,29 @@ declared parameters work like a function's: the list after the form names
 any of them in any order, `$i` is its i-th type item, a form with no `$i` is
 its text). To be resolved together in the macro-expansion refactor.
 
+- **A Rust list argument is passed as a Vec whatever its form.**
+  [reproduced, 2026-12-16] Deviates from NATIVE-1. Rust.hs buildSrcListMask
+  (~1706) marks a sourced function's parameter by its morloc type alone
+  (`List a`), so the call site (~3651) emits `rustPassList` (`lend_list` /
+  `give_list`, which take `&[A]` / `Option<Vec<A>>`) instead of the generic
+  `rustPass`, whatever form the parameter has in Rust. With
+  `type Rust => (List Int) = "std::collections::VecDeque<i64>" Int` and
+  `source Rust from "f.rs" ("total")`, `total :: [Int] -> Int`, `f.rs` as
+  `pub fn total(xs: &std::collections::VecDeque<i64>) -> i64`, rustc fails:
+  expected `Vec<_>`, found `VecDeque<i64>` in
+  `total(::rustmorloc::give_list(...))`. Introduced by bedc4ec9f. The list
+  path should apply only when the parameter's Rust form is `Vec<$1>`.
+
+- **A head's language form is taken from its first declaration, whatever
+  the arguments.** [read, 2026-12-15] Deviates from NATIVE-1. Infer.hs
+  inferConcreteVar returns the first terminal entry of the concrete scope,
+  so with root-r and `type R => (List Col) = "vector" Col` declared,
+  `inferConcreteVar R List` gives `vector` (traced while fixing the List
+  hint). Serial.hs (AliasIsList) builds a list-shaped alias's node with that
+  form, which would name `vector` on a list of any element. Not reproduced:
+  a plain `type Shades = [Shade]` is expanded before it reaches that path
+  (spec-native-1-16 covers it and passes).
+
 - **A type alias's form must list its parameters in declaration order.**
   [read, 2026-11-17] Deviates from NATIVE-1. Restructure.hs formListProblem
   refuses a list out of the declaration's order, because later passes pair
@@ -49,3 +72,18 @@ its text). To be resolved together in the macro-expansion refactor.
   copy of projects/mosm, `module v1 (cstatsCommand)` importing
   `.lib.stat (cstatsCommand)` fails; exporting `convertCommand` too, which
   calls `readFasta`, makes it build.
+
+- **An optional field behind an Arc is copied deep when only read.**
+  [reproduced, 2026-12-24] Gap in RUST-4 and REC-8. Reading
+  `Option<Arc<Counted>>` from a value still needed clones the `Counted`: the
+  reader wants `&Option<Counted>`, which is not in memory. A parameter written
+  `Option<&T>` could be lent it with no copy.
+- **An overloaded C++ function can still narrow an argument.** [read,
+  2026-12-24] Deviates from NATIVE-11. cppSourcedCall (Cpp.hs) checks an
+  argument where C++ can tell the parameter's type from the call. With
+  `int f(int)` and `int f(const std::string&)` both declared, it may not, and
+  an `I64` then reaches `f(int)` as C++ converts it.
+- **A Rust function returning `Result` with another error type needs a
+  wrapper.** [reproduced, 2026-12-24] Gap in RUST-7. `fn f(x: &str) ->
+  Result<i64, ParseIntError>` for `Str -> Try Str Int` fails with E0277: only
+  `String` is an error. Any `E: Display` could become the message.

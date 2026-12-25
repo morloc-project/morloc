@@ -198,6 +198,24 @@ pub(crate) fn format_name(f: OutputFormat) -> &'static str {
     }
 }
 
+/// `dir`, or a shorter name for it when a socket in it could not be bound:
+/// a socket's path has a limit of about 100 bytes, and an embedded program's
+/// run directory goes where the user says. The short name is this process's,
+/// and its forked children's.
+fn reachable_dir(dir: &str, longest_name: usize) -> String {
+    // SAFETY: an all-zero socket address is a valid one.
+    let limit = unsafe { std::mem::zeroed::<libc::sockaddr_un>() }.sun_path.len();
+    if !crate::program::is_embedded() || dir.len() + 1 + longest_name < limit {
+        return dir.to_string();
+    }
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::io::IntoRawFd;
+    match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY).open(dir) {
+        Ok(d) if std::path::Path::new("/proc/self/fd").exists() => format!("/proc/self/fd/{}", d.into_raw_fd()),
+        _ => dir.to_string(),
+    }
+}
+
 /// Start the stdio server. Binds a Unix socket in `$TMPDIR`, exports
 /// its path via `_MORLOC_NEXUS_STDIO_SOCK`, spawns an accept-loop
 /// thread. Idempotent: subsequent calls no-op. SIGPIPE is set to
@@ -220,7 +238,8 @@ pub fn start(tmpdir: &str, output_format: OutputFormat, daemon: bool) {
         unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN); }
 
         let pid = std::process::id();
-        let path = format!("{}/morloc-nexus-stdio-{}.sock", tmpdir, pid);
+        let name = format!("morloc-nexus-stdio-{pid}.sock");
+        let path = format!("{}/{name}", reachable_dir(tmpdir, name.len()));
         // Best-effort cleanup of a stale socket from a prior run at
         // the same PID (unlikely but cheap).
         let _ = std::fs::remove_file(&path);
@@ -617,13 +636,11 @@ fn check_incoming_schema(meta: &[u8], expected: &Arc<SchemaRoot>, what: &str) ->
         format!("{}: header carries no SCHEMA_STRING metadata", what)
     })?;
     let incoming = SchemaRoot::read_header(&incoming, &format!("the {what}")).map_err(|e| e.to_string())?;
-    if !morloc_runtime_types::schema::schemas_compatible(incoming.tree(), expected.tree()) {
-        return Err(format!(
-            "{}-schema mismatch: opener declared `{}`, incoming carries `{}`",
-            what, expected.text(), incoming.text(),
-        ));
-    }
-    Ok(())
+    // WIRE-16
+    morloc_runtime_types::schema::reads_as(incoming.tree(), expected.tree()).map(|_| ()).map_err(|m| format!(
+        "{}-schema mismatch: opener declared `{}`, incoming carries `{}`: {m}",
+        what, expected.text(), incoming.text(),
+    ))
 }
 
 /// Write one sub-packet of a stdout or stderr stream.

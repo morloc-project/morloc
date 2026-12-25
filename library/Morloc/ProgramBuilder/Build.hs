@@ -1,3 +1,4 @@
+{-# LANGUAGE RankNTypes #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 {- |
@@ -23,32 +24,76 @@ module Morloc.ProgramBuilder.Build
   , requireStrictToolchain
   , discardStagingDir
   , withStagingCleanup
+  , swapIn
+  , sweepStaging
+  , registrationFile
+  , removeFromEnvironment
+  , registeredPrograms
+  , withEnvLock
   ) where
 
 import qualified Morloc.Env as Env
-import Control.Exception (IOException, try)
-import Control.Monad.Except (catchError, throwError)
+import Control.Exception (IOException, SomeException, finally, try)
+import qualified Data.Aeson as JSON
+import qualified Data.ByteString as BS
+import qualified Data.ByteString.Char8 as BC
+import qualified Data.Text.Encoding as TE
+import qualified GHC.Foreign as GF
+import GHC.IO.Encoding (getFileSystemEncoding)
+import Data.Char (isAlphaNum)
+import Data.List (isInfixOf, isPrefixOf, isSuffixOf)
+import qualified Morloc.Data.GMap as GMap
+import qualified Morloc.Module as Mod
+import qualified Morloc.ProgramBuilder.Install as Install
+import Morloc.ProgramBuilder.Atomic (exchangeDirs, holdLock, lockIsFree, releaseLock, LockMode (..), withPolledFlock)
+import Morloc.ProgramBuilder.Hook
+import System.Posix.Signals (signalProcess)
+import Control.Monad.Except (catchError, mapExceptT, throwError)
+import Control.Monad.Reader (mapReaderT)
+import Control.Monad.Trans.State.Strict (mapStateT)
+import Control.Monad.Trans.Writer.CPS (mapWriterT)
 import qualified Data.Map as Map
 import qualified Data.Set as Set
 import qualified Morloc.Config as MC
 import qualified Morloc.Language as ML
-import Morloc.Data.Doc ((<+>), line, vsep, pretty)
+import Morloc.Data.Doc ((<+>), line, vsep, pretty, render, squotes)
 import qualified Morloc.Data.Text as MT
 import qualified Morloc.Monad as MM
 import qualified Morloc.Build.CargoLock as CL
+import Morloc.Build.CargoOutput (LocalPackage (..), Unit (..), builtUnits, localPackages, localUnits, packageSpec)
 import Morloc.CodeGenerator.SystemConfig (Mismatch (..), installedRuntimeMismatches, strictToolchainError)
 import Morloc.Namespace.Prim
 import Morloc.Namespace.State
-import Morloc.Namespace.Expr (BuildConfig (..))
+import Morloc.Namespace.Expr (BuildConfig (..), Source (..))
 import Morloc.ProgramBuilder.Install (matchGlob)
+import Morloc.LangSupport (embeddedLangSupport, renderLangSupport)
 import Morloc.ProgramBuilder.Paths (buildDirName, buildMarker)
+import Morloc.ProgramBuilder.Standalone (publishStandalone, standaloneScripts)
+import qualified Morloc.ProgramBuilder.Musl as Musl
+import qualified Morloc.ProgramBuilder.RustCache as RC
+import Morloc.RustBinding (rustBindingDir)
+import qualified Morloc.Version as Version
 import qualified Morloc.System as MS
 import qualified System.Directory as SD
 import System.Environment (getEnvironment, getExecutablePath)
 import System.Exit (ExitCode (..))
+import qualified System.Info as SI
 import System.FilePath (takeDirectory, takeFileName)
-import System.IO.Error (ioeGetFileName, isDoesNotExistError)
-import System.Process (CreateProcess (env), callProcess, createProcess, getCurrentPid, proc, waitForProcess)
+import Foreign.C.Error (Errno (..), eINVAL, eNOSYS, eNOTSUP, eOPNOTSUPP, eXDEV)
+import GHC.IO.Exception (IOException (ioe_errno))
+import System.IO (IOMode (ReadMode), hPutStrLn, stderr, withBinaryFile)
+import Text.Printf (printf)
+import System.IO.Error (catchIOError, ioeGetFileName, isDoesNotExistError)
+import System.Process
+  ( CreateProcess (cwd, env, std_out)
+  , StdStream (CreatePipe, Inherit)
+  , callProcess
+  , createProcess
+  , getCurrentPid
+  , proc
+  , readCreateProcessWithExitCode
+  , waitForProcess
+  )
 
 -- | The build layout, resolved once by 'resolveBuildDirs'.
 data BuildDirs = BuildDirs
@@ -129,6 +174,9 @@ ensureStagingDir = do
       pid <- liftIO getCurrentPid
       let staging = swapTarget <> ".tmp." <> show pid
       liftIO $ SD.createDirectoryIfMissing True (takeDirectory swapTarget)
+      liftIO $ sweepStaging swapTarget
+      lock <- liftIO $ holdLock (staging <> ".lock")
+      MM.modify' (\s -> s {stateStagingLock = Just lock})
       liftIO $ removeDirIfExists staging
       liftIO $ SD.createDirectoryIfMissing True staging
       liftIO $ MT.writeFile (staging </> buildMarker) ""
@@ -170,20 +218,64 @@ discardStagingDir = do
     Nothing -> return ()
     Just staging -> do
       liftIO $ removeDirIfExists staging
-      MM.modify' (\s -> s {stateStagingDir = Nothing})
+      releaseStaging staging
+
+-- | Forget the staging directory once it is published or removed, and
+-- give up its lock.
+releaseStaging :: Path -> MorlocMonad ()
+releaseStaging staging = do
+  mLock <- MM.gets stateStagingLock
+  liftIO $ mapM_ releaseLock mLock
+  liftIO $ SD.removePathForcibly (staging <> ".lock")
+  MM.modify' (\s -> s {stateStagingDir = Nothing, stateStagingLock = Nothing})
+
+-- | Remove the staging directories beside @swapTarget@ whose builds are
+-- gone: their sibling lock is free, or, for one with no lock, its process
+-- is not running. Only directories carrying the build marker are removed.
+sweepStaging :: FilePath -> IO ()
+sweepStaging swapTarget = do
+  let parent = takeDirectory swapTarget
+      prefix = takeFileName swapTarget <> ".tmp."
+  entries <- SD.listDirectory parent `catchIOError` \_ -> return []
+  forM_ [e | e <- entries, prefix `isPrefixOf` e] $ \e -> do
+    let path = parent </> e
+    (`catchIOError` \_ -> return ()) $
+      if ".lock" `isSuffixOf` e
+        then do
+          let dir = take (length path - length (".lock" :: String)) path
+          orphan <- not <$> SD.doesDirectoryExist dir
+          free <- lockIsFree path
+          when (orphan && free) $ SD.removeFile path
+        else do
+          marked <- SD.doesFileExist (path </> buildMarker)
+          hasLock <- SD.doesFileExist (path <> ".lock")
+          dead <-
+            if hasLock
+              then lockIsFree (path <> ".lock")
+              else case reads (drop (length prefix) e) of
+                [(pid, "")] -> not <$> processRunning pid
+                _ -> return False
+          when (marked && dead) $ do
+            SD.removeDirectoryRecursive path
+            SD.removePathForcibly (path <> ".lock")
+  where
+    processRunning :: Int -> IO Bool
+    processRunning pid = (signalProcess 0 (fromIntegral pid) >> return True) `catchIOError` \e ->
+      return (not (isDoesNotExistError e))
 
 -- | Run an action, discarding the staging directory if it fails.
 withStagingCleanup :: MorlocMonad a -> MorlocMonad a
 withStagingCleanup action = action `catchError` \e -> discardStagingDir >> throwError e
 
 buildProgram :: (Script, [WrapperFile], [Script]) -> MorlocMonad ()
-buildProgram (manifest, wrappers, pools) = do
+buildProgram (manifest, wrappers, poolScripts) = do
   isInstall <- MM.gets stateInstall
   force <- MM.gets stateInstallForce
   swapTarget <- swapTargetOf
   origDir <- liftIO SD.getCurrentDirectory
+  standalone <- MM.gets stateStandalone
 
-  forM_ wrappers $ \(WrapperFile path _) -> do
+  unless (isJust standalone) . forM_ wrappers $ \(WrapperFile path _) -> do
     isDir <- liftIO $ SD.doesDirectoryExist path
     when isDir . MM.throwRejected . pretty $
       "Cannot write the launcher '" <> path <> "': a directory of that name already exists. "
@@ -195,6 +287,11 @@ buildProgram (manifest, wrappers, pools) = do
   -- name the staging directory instead of the project.
   mProjectRoot <- MM.gets stateProjectRoot
   projectRoot <- liftIO $ SD.makeAbsolute (fromMaybe "." mProjectRoot)
+  mEntry <- MM.gets stateEntryFile
+  isEvalRun <- MM.gets stateEvalMode
+  MM.modify' $ \st -> st
+    { stateRustCacheDir = if isInstall || isEvalRun || null mEntry then Nothing else Just (projectRoot </> ".morloc-rust") }
+  source <- liftIO $ maybe (return "<expression>") SD.canonicalizePath mEntry
 
   emitOnly <- liftIO (Env.lookupFlag Env.testEmitOnly False)
   when (isInstall && emitOnly) . MM.throwRejected $
@@ -211,12 +308,29 @@ buildProgram (manifest, wrappers, pools) = do
           when (not (null contents) && not force) $
             MM.throwFailed $ "Install directory already exists: " <> pretty swapTarget
               <> ". Use --force to overwrite."
+        isEval <- MM.gets stateEvalMode
+        config <- MM.ask
+        let binPath = MC.configHome config </> "bin" </> takeFileName swapTarget
+        binTaken <- liftIO $ SD.doesFileExist binPath
+        when (binTaken && not force && not isEval) $
+          MM.throwFailed $ "'" <> pretty (takeFileName swapTarget) <> "' is already installed at "
+            <> pretty binPath <> ". Use --force to overwrite."
       (staging, dst) <- ensureStagingDir
       liftIO $ SD.setCurrentDirectory dst
-      buildAll emitOnly projectRoot (manifest : pools)
+      pools <- case standalone of
+        Just _ -> do
+          let isPool s = scriptBase s == "pool"
+              (ps, others) = partition isPool poolScripts
+          (others ++) <$> standaloneScripts ps
+        Nothing -> return poolScripts
+      plan <- buildAll emitOnly projectRoot staging source (manifest : pools)
       liftIO $ SD.setCurrentDirectory origDir
-      liftIO $ swapIn staging swapTarget
-      MM.modify' (\s -> s {stateStagingDir = Nothing})
+      case standalone of
+        Just s -> publishStandalone dst s >> discardStagingDir
+        Nothing -> do
+          when isInstall $ mirrorInstall projectRoot staging
+          publish plan staging swapTarget
+          releaseStaging staging
     ) `catchError` \e -> do
       liftIO $ SD.setCurrentDirectory origDir
       discardStagingDir
@@ -225,7 +339,7 @@ buildProgram (manifest, wrappers, pools) = do
   -- Launcher wrappers land at their absolute targets (the root: CWD for make,
   -- exe/<key> for install) and are made executable. Under
   -- MORLOC_TEST_EMIT_ONLY no pool is compiled and no launcher is written.
-  unless emitOnly . liftIO $ mapM_ writeWrapper wrappers
+  unless (emitOnly || isJust standalone) . liftIO $ mapM_ writeWrapper wrappers
   where
     -- Land every pool's source files on disk BEFORE running any make
     -- commands. If one pool's compile fails, the other pools' sources
@@ -235,15 +349,18 @@ buildProgram (manifest, wrappers, pools) = do
     -- declared dependencies (a no-op outside a managed environment), so the
     -- pool compiles find the required headers/libraries/interpreters.
     -- The toolchain checks run once each, before any pool compiles.
-    buildAll emitOnly projectRoot ss = do
+    buildAll emitOnly projectRoot staging source ss = do
       mapM_ writeScript ss
-      unless emitOnly (compileAll projectRoot ss)
-    compileAll projectRoot ss = do
-      syncEnvDeps projectRoot
+      if emitOnly then return HookNone else compileAll projectRoot staging source ss
+    compileAll projectRoot staging source ss = do
+      plan <- syncEnvDeps projectRoot staging source
       requireInstalledRuntime (Set.toList (Set.fromList (map scriptLang ss)))
       checkToolBins
       mapM_ requireStrictToolchain (Set.toList (Set.fromList [k | s <- ss, SysRequireToolchain k <- scriptMake s]))
+      when (or [True | s <- ss, SysRequireMusl <- scriptMake s]) requireMusl
       mapM_ runMakes ss
+      verifyBuild plan
+      return plan
 
 -- | PKG-16: every executable a tool-deps entry names resolves, in the
 -- environment's bin directory when managed and on PATH otherwise.
@@ -268,54 +385,70 @@ checkToolBins = do
         | (name, b) <- ws
         ]
 
--- | Provision a program's declared package dependencies before its pools are
--- compiled, by invoking the environment's build hook: an external program named
--- by @_MORLOC_BUILD_HOOK@,
--- run as @<hook> sync --name <key> --spec envspec.json --root <projectRoot>@.
--- @projectRoot@ is the absolute directory the hook resolves local (filesystem
--- path) dependencies against; the caller resolves it before the build changes
--- directory, since this runs from inside the staging tree. Runs only when BUILDING
--- (not eval -- the manager provisions that) INSIDE a managed environment
--- (@_MORLOC_ENV@ set) a program that declares dependencies or has a pool; every
--- other case is a silent no-op. CWD is the staging build dir, so the freshly
--- written @envspec.json@ is at a relative path.
---
--- An install build (@morloc make --install@, @morloc install --build@) syncs
--- too, with @--installed@ so the hook records the program as part of the
--- environment's installed baseline rather than as a transient scratch build.
--- When the manager drives the install it has already provisioned the module
--- closure, and the hook's cached solve is a near-no-op; when a user runs the
--- install directly inside the environment, this is the only provisioning step.
---
--- The compiler's own path is passed to the hook as @_MORLOC_BIN@ so the hook's
--- reverse @morloc lang-support@ call resolves the exact driving compiler without
--- relying on PATH.
---
--- A solve failure (e.g. an unsatisfiable conflict) aborts the build with the
--- hook's message. A managed environment with no hook set is an ERROR: it
--- provably expects provisioning but has no provisioner, so the build fails now
--- with an actionable message rather than at pool compile on missing deps.
-syncEnvDeps :: FilePath -> MorlocMonad ()
-syncEnvDeps projectRoot = do
+-- | What the build owes the hook once its pools are compiled (IFC-12).
+data HookPlan
+  = HookNone
+  | HookVerify Hook String FilePath
+  -- ^ an unregistered build: the program name and the snapshot to recheck
+  | HookPublish Hook String String
+  -- ^ a build that installs or registers: the reason and the name
+
+-- | The registration document a registering build publishes as its proof
+-- (IFC-12), at the root of what the swap publishes.
+registrationFile :: FilePath
+registrationFile = ".morloc-registration.json"
+
+-- | IFC-7: the language-support table handed to the hook.
+langSupportFile :: FilePath
+langSupportFile = ".morloc-lang-support.json"
+
+-- | Check a managed environment's world for a program's declared
+-- dependencies before its pools are compiled, or add them to it for a build
+-- that installs or registers (DEP-15, DEP-17). Runs only when BUILDING (not
+-- eval) INSIDE a managed environment (@_MORLOC_ENV@ set) a program that
+-- declares dependencies or has a pool; every other case is a no-op. CWD is
+-- the staging build dir, so the freshly written @envspec.json@ is at a
+-- relative path; @projectRoot@ is the absolute directory local dependencies
+-- resolve against, and @source@ the canonical entry file the registration
+-- names. A record is named after the module (DEP-19).
+syncEnvDeps :: FilePath -> FilePath -> String -> MorlocMonad HookPlan
+syncEnvDeps projectRoot staging source = do
   metas <- MM.gets statePackageMeta
   mKey <- MM.gets stateProgramKey
-  key <- bdKey <$> resolveBuildDirs
+  name <- MM.getModuleName
   isEval <- MM.gets stateEvalMode
   isInstall <- MM.gets stateInstall
+  register <- MM.gets stateRegister
+  replace <- MM.gets stateReplace
   usesLangs <- MM.gets stateEnvSpecLangs
-  mEnv <- liftIO $ Env.lookupText Env.managedEnv
-  let declaresDeps = any packageHasDeps metas
-      -- A program that merely USES a language (has a pool) needs that language's
-      -- toolchain/runtime provisioned on demand, even with no declared package
-      -- deps; a program that declares deps needs them regardless. Either makes
-      -- the build's provisioning hook fire. The hook is a near-no-op (its solve
-      -- is cached) when the world is already up to date.
-      needsSync = declaresDeps || not (null usesLangs)
-  case (mEnv, mKey) of
-    (Just envVal, Just _)
-      | not (null envVal) && needsSync && not isEval ->
-          runSync declaresDeps isInstall key projectRoot
-    _ -> return ()
+  managed <- liftIO isManaged
+  let needsSync = any packageHasDeps metas || not (null usesLangs)
+  when (register && not managed && not isEval) . MM.throwRejected $
+    "--register adds a program's dependencies to a managed environment, and"
+      <+> envName Env.managedEnv <+> "is not set. Build it inside a morloc environment (mim shell)."
+  case mKey of
+    Just _ | managed && needsSync && not isEval -> do
+      hook <- findHook
+      writeLangSupport (staging </> langSupportFile)
+      let common = ["--name", name, "--spec", "envspec.json", "--root", projectRoot, "--lang-support", staging </> langSupportFile]
+          prepare reason = do
+            _ <- hookLocked hook "prepare" (common ++ ["--source", source, "--reason", reason, "--out", staging </> registrationFile] ++ ["--replace" | replace])
+            return (HookPublish hook reason name)
+          snapshot = staging </> ".morloc-snapshot.json"
+      plan <-
+        if isInstall
+          then prepare "install"
+          else
+            if register
+              then prepare "register"
+              else do
+                answer <- hookVerb hook "check" (common ++ ["--snapshot-out", snapshot])
+                case BC.unpack (lastLine answer) of
+                  "build" -> return (HookVerify hook name snapshot)
+                  other -> MM.throwFailed $ "the build hook answered" <+> squotes (pretty other) <> ", which this compiler does not know."
+      liftIO $ SD.removeFile (staging </> langSupportFile)
+      return plan
+    _ -> return HookNone
   where
     packageHasDeps pm =
       not (Map.null (packagePyDeps pm))
@@ -325,70 +458,116 @@ syncEnvDeps projectRoot = do
         || not (Map.null (packageToolDeps pm))
         || not (Map.null (packageLocalDeps pm))
 
-    -- @requireHook@ is @declaresDeps@: a program that DECLARES package
-    -- dependencies cannot build without them, so a managed env with no
-    -- provisioner is a hard error. A language-only trigger degrades to a warning
-    -- instead -- the languages may already be provisioned (by `mim new`/init), so
-    -- a missing hook must not brick a build that would otherwise succeed.
-    runSync requireHook installed key root = do
-      mhook <- liftIO $ Env.lookupPath Env.buildHook
-      case mhook of
-        Just hook -> do
-          MM.say $ "Provisioning environment dependencies (" <> pretty hook <> " sync)..."
-          self <- liftIO getExecutablePath
-          result <- liftIO (runHook hook self installed key root)
-          case result of
-            Left e ->
-              MM.throwFailed $ "could not run " <> pretty hook <> ": " <> pretty (show e)
-            Right ExitSuccess -> return ()
-            Right (ExitFailure _) ->
-              MM.throwFailed
-                "environment dependency provisioning failed (see the output above)."
-        _ | requireHook ->
-              MM.throwFailed . vsep $
-                [ "This program declares package dependencies and" <+> envName Env.managedEnv <+> "is set, but"
-                , envName Env.buildHook <+> "names no provisioning program. A managed environment"
-                , "must export" <+> envName Env.buildHook <+> "(the dependency agent, e.g. mim) so"
-                , "'morloc make' can provision declared dependencies before the pools are"
-                , "compiled. Re-provision the environment (e.g. 'mim update --env <env>')."
-                ]
-          | otherwise ->
-              MM.say . vsep $
-                [ "Warning:" <+> envName Env.managedEnv <+> "is set but" <+> envName Env.buildHook <+> "names no provisioning"
-                , "program, so on-demand language provisioning is skipped. If a pool fails"
-                , "to compile on a missing toolchain, re-provision the environment"
-                , "(e.g. 'mim update --env <env>')."
-                ]
+-- | DEP-15: an unregistered build whose environment changed while it
+-- compiled may not match it.
+verifyBuild :: HookPlan -> MorlocMonad ()
+verifyBuild (HookVerify hook key snapshot) = do
+  _ <- hookVerb hook "verify" ["--name", key, "--snapshot", snapshot]
+  liftIO $ SD.removePathForcibly snapshot
+verifyBuild _ = return ()
 
-    -- Inherit the terminal so the hook and the pixi it spawns stream progress
-    -- live; capturing would silence a successful install. _MORLOC_BIN carries THIS
-    -- compiler's path so the hook's reverse `morloc lang-support` call resolves
-    -- the driving compiler without relying on PATH. `try` keeps a spawn failure
-    -- (e.g. a non-executable hook) inside the error monad.
-    runHook :: FilePath -> FilePath -> Bool -> String -> FilePath -> IO (Either IOException ExitCode)
-    runHook hook self installed key root = try $ do
-      baseEnv <- getEnvironment
-      let childEnv = (Env.varName Env.bin, self) : filter ((/= Env.varName Env.bin) . fst) baseEnv
-          -- --root is the project root (the entry module's directory), against
-          -- which local (filesystem-path) dependency paths are resolved.
-          args =
-            ["sync", "--name", key, "--spec", "envspec.json", "--root", root]
-              ++ ["--installed" | installed]
-          spec = (proc hook args) { env = Just childEnv }
-      (_, _, _, ph) <- createProcess spec
-      waitForProcess ph
+-- | Swap the staged build into place. A build that installs or registers is
+-- published under the environment's lock (DEP-17): the hook checks it, the
+-- swap publishes it with its registration as proof, and the hook records
+-- it. A failure leaves the undo to the holder of the lock.
+publish :: HookPlan -> FilePath -> FilePath -> MorlocMonad ()
+publish (HookPublish hook reason name) staging swapTarget = do
+  parent <- liftIO $ SD.canonicalizePath (takeDirectory swapTarget)
+  let proof = parent </> takeFileName swapTarget </> registrationFile
+  _ <- hookLocked hook "publish-check" ["--registration", staging </> registrationFile, "--proof", proof]
+  swapped <- liftIO (try (swapIn staging swapTarget))
+  case swapped :: Either IOException () of
+    Left e -> MM.throwFailed (pretty (show e))
+    Right () -> return ()
+  fd <- heldEnvLock
+  committed <- liftIO (runLocked hook fd "publish-commit" ["--reason", reason, "--name", name] False)
+  case committed of
+    Right (ExitSuccess, _) -> return ()
+    _ ->
+      MM.throwFailed $ "the build of" <+> squotes (pretty name) <+> "is in place, but recording it in the environment failed (see the output above)."
+publish _ staging swapTarget = do
+  swapped <- liftIO (try (swapIn staging swapTarget))
+  case swapped :: Either IOException () of
+    Right () -> return ()
+    Left e -> MM.throwFailed (pretty (show e))
 
+-- | Mirror an install's package into its staging root, so the swap publishes
+-- the sources with the build.
+mirrorInstall :: FilePath -> FilePath -> MorlocMonad ()
+mirrorInstall projectRoot staging = do
+  isEval <- MM.gets stateEvalMode
+  extra <- MM.gets stateInstallIncludes
+  sources <- MM.gets (concat . GMap.elems . stateSources)
+  let paths = [p | Source {srcPath = Just p} <- sources]
+  ships <- liftIO $ SD.doesPathExist (projectRoot </> registrationFile)
+  when ships . MM.throwRejected $
+    "The package at" <+> pretty projectRoot <+> "holds" <+> pretty registrationFile
+      <> ", a name morloc keeps for an installed program's registration. Rename it."
+  result <- liftIO . try $ do
+    own <- if isEval then return Nothing else ownPackageInclude projectRoot
+    let includes
+          | not (null extra) = Just (fromMaybe [] own ++ extra)
+          | otherwise = own
+    unless isEval $ do
+      Install.validateSourcesInRoot projectRoot paths
+      mapM_ (\pats -> Install.validateIncludeCoverage projectRoot pats paths) includes
+    case includes of
+      Nothing -> Install.copyAllFiltered projectRoot staging
+      Just pats -> mapM_ (\pat -> Install.copyIncludePattern (MT.unpack pat) projectRoot staging) pats
+  case result :: Either SomeException () of
+    Left e -> MM.throwFailed (pretty (show e))
+    Right () -> return ()
+
+-- | The @include@ list of the package.yaml in a program's root, if any.
+ownPackageInclude :: FilePath -> IO (Maybe [MT.Text])
+ownPackageInclude root = do
+  let f = root </> "package.yaml"
+  exists <- SD.doesFileExist f
+  if not exists
+    then return Nothing
+    else Mod.readPackageYamlIO f >>= either (ioError . userError . MT.unpack . render) (return . packageInclude)
+
+-- | ART-3: replace @dest@ with @staging@ in one step, so a reader sees the
+-- old build or the new one and a failure leaves the old one. A filesystem
+-- that cannot exchange two directories gets the old one renamed aside
+-- first, and put back if the new one cannot follow; one that cannot rename
+-- it either (an overlayfs lower layer) gets it deleted first. Once the new
+-- build is in place, the old one is removed if it can be.
 swapIn :: FilePath -> FilePath -> IO ()
 swapIn staging dest = do
+  isSym <- SD.pathIsSymbolicLink dest `catchIOError` (\_ -> return False)
   destExists <- SD.doesDirectoryExist dest
-  when destExists $ do
-    ok <- safeToDelete dest
-    if ok
-      then SD.removeDirectoryRecursive dest
-      else ioError . userError $
+  if destExists || isSym
+    then do
+      ok <- safeToDelete dest
+      unless ok . ioError . userError $
         "Refusing to overwrite '" <> dest <> "': not a morloc build directory "
           <> "(missing " <> buildMarker <> " marker) or it is a symbolic link."
-  SD.renameDirectory staging dest
+      exchanged <- try (exchangeDirs staging dest)
+      case exchanged of
+        Right () -> removeOld staging
+        Left e
+          | errnoIn [eINVAL, eNOSYS, eNOTSUP, eOPNOTSUPP, eXDEV] e -> do
+              pid <- getCurrentPid
+              let aside = dest <> ".old." <> show pid
+              moved <- try (SD.renameDirectory dest aside)
+              case moved of
+                Right () -> do
+                  placed <- try (SD.renameDirectory staging dest)
+                  case placed of
+                    Right () -> removeOld aside
+                    Left e2 -> SD.renameDirectory aside dest >> ioError (e2 :: IOException)
+                Left e2
+                  -- An overlayfs directory in a lower layer cannot be renamed.
+                  | errnoIn [eXDEV] e2 -> SD.removeDirectoryRecursive dest >> SD.renameDirectory staging dest
+                  | otherwise -> ioError e2
+          | otherwise -> ioError e
+    else SD.renameDirectory staging dest
+  where
+    errnoIn es e = maybe False ((`elem` es) . Errno) (ioe_errno e)
+    removeOld old =
+      SD.removeDirectoryRecursive old `catchIOError` \e ->
+        hPutStrLn stderr ("Warning: the previous build was replaced but could not be removed from " <> old <> ": " <> show e)
 
 -- | A directory may be deleted on rebuild only if it is a real directory
 -- (not a symlink) and carries the 'buildMarker'.
@@ -423,6 +602,7 @@ runMakes :: Script -> MorlocMonad ()
 runMakes s = mapM_ runSysCommand [c | c <- scriptMake s, not (isToolchainCheck c)]
   where
     isToolchainCheck (SysRequireToolchain _) = True
+    isToolchainCheck SysRequireMusl = True
     isToolchainCheck _ = False
 
 -- | Turn a directory-tree write failure into an actionable message.
@@ -473,11 +653,217 @@ requireStrictToolchain :: PoolToolchain -> MorlocMonad ()
 requireStrictToolchain kind =
   liftIO (strictToolchainError kind) >>= maybe (return ()) (MM.throwFailed . pretty)
 
+muslTools :: MorlocMonad Musl.MuslTools
+muslTools = do
+  home <- MM.asks configHome
+  state <- MM.asks configState
+  liftIO (Musl.findMuslTools (home </> "runtime" </> "musl") (state </> "cache" </> "musl-tools")) >>= either (MM.throwFailed . pretty) return
+
+-- | ALONE-14
+requireMusl :: MorlocMonad ()
+requireMusl = muslTools >>= liftIO . Musl.probeMuslTools >>= maybe (return ()) (MM.throwFailed . pretty)
+
 runSysCommand :: SysCommand -> MorlocMonad ()
 runSysCommand (SysRun (Code cmd)) = MM.runCommand "runSysCommand" cmd
 runSysCommand (SysRemoveMatching pattern) = removeMatching pattern
-runSysCommand (SysMergeCargoLock base envLock pool) = liftIO $ CL.mergeLockFiles base envLock pool
 runSysCommand (SysRequireToolchain kind) = requireStrictToolchain kind
+runSysCommand SysRequireMusl = requireMusl
+runSysCommand (SysOwnCrate crate) = runOwnCrate crate
+
+-- | ART-6 to ART-9. Build a program's crate in the shared cache if nothing of
+-- the project can reach what others take from there, and in a cache of the
+-- project's own otherwise.
+runOwnCrate :: OwnCrate -> MorlocMonad ()
+runOwnCrate crate = do
+  home <- MM.asks configHome
+  state <- MM.asks configState
+  stage <- liftIO SD.getCurrentDirectory
+  project <- MM.gets stateRustCacheDir
+  ownDeps <- MM.gets stateOwnRustDeps
+  let files = [ownDir crate </> f | f <- ["Cargo.toml", "Cargo.lock"]]
+      privately why = do
+        cached <- liftIO $ maybe (return False) (\d -> SD.doesDirectoryExist (d </> ownKind crate)) project
+        (if cached then MM.sayV else MM.say) $
+          "Building this program's Rust crates apart from the shared ones, because" <+> pretty why
+        privateBuild project
+  emitted <- liftIO $ mapM BS.readFile files
+  recorded <- liftIO $ RC.hasRecord state
+  let dirs = stage : maybe [] (pure . takeDirectory) project
+      wait = hPutStrLn stderr ("Waiting for morloc init to finish; it holds " <> RC.sharedLock state)
+      sharing = do
+        choice <- liftIO $ RC.sharedPlace home state dirs
+        case choice of
+          Left why -> return (Just why)
+          Right at -> buildCrate crate (Just at) (RC.sharedTarget state </> ownKind crate) (ownLocks crate)
+  refused <- case () of
+    _ | ownDeps -> return (Just "its package declares Rust crates")
+      | not recorded -> return (Just "`morloc init` has recorded no settings to share them under")
+      | otherwise -> inIO (withPolledFlock Shared wait (RC.sharedLock state) . const) sharing
+  forM_ refused $ \why -> do
+    liftIO $ forM_ (zip files emitted) (uncurry BS.writeFile)
+    privately why
+  where
+    privateBuild project = do
+      home <- MM.asks configHome
+      state <- MM.asks configState
+      usable <- liftIO $ maybe (return False) canHold project
+      stage <- liftIO SD.getCurrentDirectory
+      let dir = case project of
+            Just d | usable -> d
+            _ -> stage </> ".morloc-rust"
+          pins = dir </> "Cargo.lock"
+          own = ownDir crate </> "Cargo.lock"
+          build = do
+            liftIO $ RC.openPrivate state dir (Version.versionStr <> " " <> takeFileName (rustBindingDir home))
+            -- the versions this project's earlier builds settled on
+            known <- liftIO $ SD.doesFileExist pins
+            liftIO . when known $ do
+              CL.mergeLocksInto own (fst (ownLocks crate)) [pins, own]
+            _ <- buildCrate crate Nothing (dir </> ownKind crate) (fst (ownLocks crate), pins)
+            return ()
+      liftIO $ SD.createDirectoryIfMissing True dir
+      inIO (withPolledFlock Exclusive (hPutStrLn stderr ("Waiting for another build of this project; it holds " <> dir </> ".lock")) (dir </> ".lock") . const) build
+      unless usable . liftIO $ SD.removePathForcibly dir
+    canHold d = do
+      r <- try (SD.createDirectoryIfMissing True d >> SD.getPermissions d) :: IO (Either IOException SD.Permissions)
+      return (either (const False) SD.writable r)
+
+-- | Run an action inside an IO bracket.
+inIO :: (forall a. IO a -> IO a) -> MorlocMonad b -> MorlocMonad b
+inIO wrap = mapReaderT (mapExceptT (mapWriterT (mapStateT wrap)))
+
+-- | Build the crate in one cache. Cargo tells crates in a cache apart by
+-- name, not by where they are, so the crate's name is drawn when the build
+-- runs. The emitted files keep the placeholder, since they are hashed into
+-- the program's cache keys. A crate read from a path keeps its name, and a
+-- compiler flag drawn for the build sets it apart instead. With a place, the
+-- cache is the shared one, and the result is why it may not be used, if so.
+buildCrate :: OwnCrate -> Maybe (RC.Place, RC.Bounds) -> FilePath -> (Path, Path) -> MorlocMonad (Maybe String)
+buildCrate crate shared target (baseLock, envLock) = do
+  own <- liftIO $ do
+    random <- withBinaryFile "/dev/urandom" ReadMode (`BS.hGet` 8)
+    return . MT.pack $ "pool_" <> concatMap (printf "%02x") (BS.unpack random)
+  home <- MM.asks configHome
+  tools <- if ownMusl crate then Just <$> muslTools else return Nothing
+  stage <- liftIO SD.getCurrentDirectory
+  inherited <- liftIO getEnvironment
+  ours <- liftIO $ (ownOurs crate <>) <$> mapM SD.canonicalizePath (ownOurs crate)
+  let musl = maybe id Musl.underMusl tools
+      shown args = MT.unwords (["env " <> MT.unwords [MT.pack (k <> "=" <> MS.shellQuote v) | (k, v) <- fst (Musl.muslEnvironment t)] | Just t <- [tools]] <> ("cargo" : map MT.pack args))
+      manifest = ownDir crate </> "Cargo.toml"
+      messagesFile = ownDir crate </> "cargo-messages.json"
+      vars = maybe inherited (RC.placeEnv . fst) shared
+      ownVars = [("MORLOC_HOME", home), ("RUSTC_BOOTSTRAP", "1"), ("CARGO_BUILD_BUILD_DIR", target)]
+      place = (maybe stage (RC.placeDir . fst) shared, ownVars <> [kv | kv@(k, _) <- musl vars, k `notElem` map fst ownVars])
+      cargo args = args <> ["--manifest-path", stage </> manifest] <> (if ownMusl crate then ["--target", Musl.muslTarget] else [])
+      release = target </> (if ownMusl crate then Musl.muslTarget </> "release" else "release")
+      outputs = unique [release, target </> "release"]
+      flags = MT.pack . show $ ownFlags crate <> ["-Cmetadata=" <> MT.unpack own]
+      apart spec = MT.unlines ["", "[profile.release.package.\"" <> spec <> "\"]", "rustflags = " <> flags]
+      isOurs path = any (\dir -> (dir <> "/") `isPrefixOf` path) ours
+      readUnits = builtUnits <$> (BS.readFile messagesFile `catchIOError` const (return ""))
+      -- the units of crates read from a path that are not Morloc's
+      localOf units = [unit | unit@(_, manifestPath, _) <- localUnits units, not (maybe False isOurs manifestPath)]
+      clean = do
+        built <- localOf <$> readUnits
+        SD.removeFile messagesFile `catchIOError` const (return ())
+        let units = [(name, hash) | (name, _, u) <- built, hash <- unitHashes u]
+            -- cargo builds a unit again when a file it made is gone
+            unhashed = [f | (_, _, u) <- built, null (unitHashes u), f <- unitFiles u, any (`isPrefixOf` f) outputs]
+        forM_ unhashed $ \f -> removeEntries (takeDirectory f) (== takeFileName f)
+        forM_ outputs $ \dir -> do
+          forM_ [dir, dir </> "build", dir </> "deps", dir </> ".fingerprint"] $ \sub ->
+            removeEntries sub $ \entry -> MT.unpack own `isPrefixOf` entry || any ((`isInfixOf` entry) . ('-' :) . snd) units
+          forM_ units $ \(name, hash) -> removeEntries (dir </> "build" </> MT.unpack name) (== hash)
+  text <- liftIO $ MT.readFile manifest
+  let renamed = MT.replace (ownPlaceholder crate) own text
+  -- Never forced offline: a crate's features can need a dependency that the
+  -- lock has no table for. A user without a network sets CARGO_NET_OFFLINE.
+  liftIO $ MT.length renamed `seq` MT.writeFile manifest renamed
+  -- In a shared build any such crate is found afterwards, and refused.
+  when (null shared) $ do
+    (out, _) <- cargoOrFail shown place (cargo ["tree"] <> ["--edges", "normal,build", "--prefix", "none", "--format", "{p}"]) Nothing
+    let crates = Set.fromList [packageSpec p | p <- localPackages out, lpName p /= own, not (isOurs (lpPath p))]
+    liftIO . MT.appendFile manifest $ foldMap apart crates
+  inIO (`finally` clean) $ do
+    let args = cargo ["build", "--release"] <> ["--target-dir", target, "--message-format=json-render-diagnostics"]
+    (code, _, err) <- runCargo shown place args (Just messagesFile)
+    case code of
+      ExitFailure _
+        | Just (at, _) <- shared
+        , let withheld = RC.placeWithheld at
+              unlinked = "PATH" `Set.member` withheld && any (`MT.isInfixOf` err) ["linker `", "linking with `"]
+              missing = [v | v <- Set.toList withheld, length v > 2, MT.pack v `elem` wordsOf err] <> ["PATH" | unlinked]
+        , not (("could not compile `" <> own <> "`") `MT.isInfixOf` err) || not (null missing) ->
+            return . Just $ case missing of
+              v : _ -> "they did not build without the caller's " <> v
+              [] -> "they did not build with them"
+        | otherwise -> MM.systemCallError (shown args) "runOwnCrate" (MT.unpack err)
+      ExitSuccess -> do
+        MM.tell [err]
+        units <- liftIO readUnits
+        let local = localOf units
+        unless (own `elem` [name | (name, _, _) <- local]) . MM.throwFailed $
+          "cargo did not report which crates it built for" <+> pretty manifest
+            <> ", so they cannot be checked; run the build again, and report it as a bug in Morloc if this repeats."
+        refused <- case shared of
+          Nothing -> Nothing <$ refuseReused local
+          Just (at, roots) -> liftIO $ audit own isOurs release at roots units local
+        when (null refused) $ do
+          merged <- liftIO (try $
+            if isJust shared
+              then CL.mergeLockFiles baseLock envLock (ownDir crate </> "Cargo.lock")
+              else CL.mergeLocksInto envLock baseLock [ownDir crate </> "Cargo.lock", envLock])
+          case merged of
+            Left e -> MM.throwFailed $ "Cannot update" <+> pretty envLock <> ":" <+> pretty (show (e :: IOException))
+            Right () -> return ()
+          take' (release </> MT.unpack own) (ownOut crate)
+        return refused
+  where
+    wordsOf = MT.split (\c -> not (isAlphaNum c || c == '_'))
+    runCargo shown (dir, vars) args out = do
+      liftIO $ MT.hPutStrLn stderr ("$ " <> shown args)
+      exe <- fromMaybe "cargo" <$> liftIO (SD.findExecutable "cargo")
+      stage <- liftIO SD.getCurrentDirectory
+      let command = case out of
+            Nothing -> proc exe args
+            Just f -> proc "sh" (["-c", "exec \"$@\" > \"$0\"", stage </> f, exe] <> args)
+      (code, o, e) <- liftIO $ readCreateProcessWithExitCode command {cwd = Just (MS.spawnDir dir), env = Just vars} ""
+      return (code, MT.pack o, MT.pack e)
+    cargoOrFail shown place args out = do
+      (code, o, e) <- runCargo shown place args out
+      if code == ExitSuccess then return (o, e) else MM.systemCallError (shown args) "runOwnCrate" (MT.unpack e)
+    refuseReused :: [(MT.Text, Maybe FilePath, Unit)] -> MorlocMonad ()
+    refuseReused local = case [(name, manifestPath) | (name, manifestPath, u) <- local, unitFresh u] of
+      [] -> return ()
+      ((name, manifestPath) : _) -> MM.throwFailed $
+        "cargo took the crate" <+> squotes (pretty name) <> maybe "" ((" at" <+>) . pretty . takeDirectory) manifestPath
+          <+> "from its cache, where it may be another version. It has been removed from there; run the build again."
+          <+> "If this repeats, please report it as a bug in Morloc."
+    audit own isOurs release place roots units local =
+      case [name | (name, _, _) <- local, name /= own] of
+        name : _ -> return (Just ("the crate " <> MT.unpack name <> " is read from a path"))
+        [] -> do
+          let ownIds = [unitPackage u | (_, _, u) <- local]
+              manifests = Map.fromList [(unitPackage u, m) | u <- units, Just m <- [unitManifest u]]
+              shareable =
+                [ (unitPackage u, takeDirectory <$> m, u)
+                | u <- units
+                , unitPackage u `notElem` ownIds
+                , let m = Map.lookup (unitPackage u) manifests
+                , not (maybe False isOurs m)
+                ]
+          RC.ownReports release (MT.unpack own) >>= RC.auditShared roots place shareable
+    take' from to
+      | SI.os == "darwin" = MM.runCommand "runOwnCrate" . MT.pack $
+          "mv " <> q from <> " " <> q to <> " && rm -rf " <> q (to <> ".dSYM") <> " && cp -RL " <> q (from <> ".dSYM") <> " " <> q (to <> ".dSYM")
+      | otherwise = MM.runCommand "runOwnCrate" . MT.pack $ "mv " <> q from <> " " <> q to
+    q = MS.shellQuote
+    removeEntries dir chosen = do
+      entries <- SD.listDirectory dir `catchIOError` const (return [])
+      forM_ (filter chosen entries) $ \entry ->
+        SD.removePathForcibly (dir </> entry) `catchIOError` \e ->
+          hPutStrLn stderr ("warning: could not remove " <> dir </> entry <> ": " <> show e)
 
 removeMatching :: Path -> MorlocMonad ()
 removeMatching pattern = do

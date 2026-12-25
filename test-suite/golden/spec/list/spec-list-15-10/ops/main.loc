@@ -1,0 +1,18 @@
+-- LIST-15: an operator with its fixity and one morloc definition, and a
+-- method implemented in morloc and in Python (model/language/listing.md)
+--' Operators for the listing test
+module ops ((<+), Combine)
+
+infixr 5 (<+)
+
+--' Keep the list
+(<+) :: [a] -> a -> [a]
+(<+) xs x = xs
+
+--' Things that combine
+class Combine a where
+  --' Combine two values
+  combine :: a -> a -> a
+
+instance Combine Real where
+  combine x y = x

@@ -32,10 +32,11 @@
   constructor argument grammar (Parser.y) has no `()` alternative, though
   `()` is a type elsewhere (`f :: () -> Int`). Spec gap: sum-types.md does
   not say whether a constructor argument may be `()`.
-- **A kind annotation on a newtype parameter with `deriving` does not
-  parse.** [reproduced 2026-11-02] `newtype Vec (n :: Nat) a = List a
-  deriving (Packable)` fails "unexpected '='" at the next declaration;
-  without the annotation it parses.
+- **An `instance ... where` with an empty body takes the definitions after
+  it.** [reproduced, 2026-12-24, 0.117.0] Spec gap: no item says whether the
+  body may be empty. `instance Packable [a] (Vec a) where` followed at column
+  1 by `f :: Vec 3 Int -> Int` and `f x = 1` fails with "Module 'main' does
+  not export the following terms or types: [f]". Cause not looked for.
 - [read, 2026-11-30] Gap in LEX-3 (only keywords are reserved). Names the
   compiler generates are spelled with prefixes a user can write, and later
   passes act on the prefix: AutoRequire.hs (~71) auto-requires any let

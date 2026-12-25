@@ -1,3 +1,3 @@
-pub fn rust_join(xs: &Vec<String>) -> String {
+pub fn rust_join(xs: &[String]) -> String {
     xs.join("+")
 }

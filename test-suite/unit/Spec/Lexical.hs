@@ -200,6 +200,14 @@ lexTests =
         f :: Int -> Int
         f x = x
         |]
+    , rejectNaming
+        "spec-doc-8-1"
+        ["tab", "docstring"]
+        []
+        (docTabSource "\t")
+    , accept
+        "spec-doc-8-2"
+        (docTabSource " ")
     , accept
         "spec-doc-1-2"
         [r|
@@ -343,3 +351,8 @@ charLiteralTests =
     isTick _ = False
     isStr TokString{} = True
     isStr _ = False
+
+-- | A program whose docstring holds the given separator between two words.
+docTabSource :: T.Text -> T.Text
+docTabSource sep =
+  "module main (f)\n--' Add" <> sep <> "one\nf :: Int -> Int\nf x = x\n"

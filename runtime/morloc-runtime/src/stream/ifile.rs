@@ -87,8 +87,8 @@ pub(super) fn shared_ifile_general(
                 "IFile has no sub-packets (empty file?)".into(),
             ));
         }
-        let root = local.root.clone();
-        let value_schema = root.tree();
+        let root = local.decode_root();
+        let value_schema = &*root;
         let schema = crate::stream_walk::infer_chain_schema(value_schema, &steps)?;
         let r = if value_schema.serial_type == SerialType::Array {
             let dst = shm::shcalloc(1, schema.width)?;
@@ -262,7 +262,9 @@ pub(super) fn cache_hit(local: &mut ProcessLocalSlot, sub_k: usize) -> Result<Op
 // FMT-10, WIRE-10, WIRE-15
 pub(super) fn require_checked(p: AbsPtr, schema: &Schema, origin: crate::origin::Origin) -> Result<AbsPtr, MorlocError> {
     let Some(origin) = origin.checked() else { return Ok(p) };
-    if ![SerialType::String, SerialType::Enum, SerialType::Alphabet].iter().any(|&k| voidstar::schema_holds(schema, k)) {
+    if !holds_fixed_length(schema)
+        && ![SerialType::String, SerialType::Enum, SerialType::Alphabet].iter().any(|&k| voidstar::schema_holds(schema, k))
+    {
         return Ok(p);
     }
     // SAFETY: FMT-10: `p` is the live SHM block of `schema` just built.
@@ -273,6 +275,10 @@ pub(super) fn require_checked(p: AbsPtr, schema: &Schema, origin: crate::origin:
             Err(e)
         }
     }
+}
+
+fn holds_fixed_length(s: &Schema) -> bool {
+    s.array_dim().is_some() || s.parameters.iter().any(holds_fixed_length)
 }
 
 /// Given an SHM-resident Array, copy element `local_idx` into a fresh

@@ -1,0 +1,6 @@
+triple :: Real -> Real
+double :: Bool -> Real -> Real
+triple :: Real -> Real -- Triple a number
+double :: Bool -> Real -> Real -- Double a number
+app
+golden/shapes

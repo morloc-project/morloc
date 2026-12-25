@@ -1,0 +1,17 @@
+--' A failing read of a part stays after the effects written before it
+module main (order)
+
+import root-py
+
+source Py from "lib.py" ("note", "touch", "add")
+note :: Str -> <IO> ()
+touch :: ([Int], Int) -> <IO> Int
+add :: Int -> Int -> Int
+
+order :: ([Int], Int) -> <IO> Int
+order t = do
+  let p = .0 t
+  k <- touch t
+  note "between"
+  let r = .[2] p
+  add k r

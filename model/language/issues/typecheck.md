@@ -21,11 +21,6 @@ literal and record gaps. Reproduced on 0.109.0 unless marked.
   parameters as `AnnoS i i (LamS rest body)`, reusing the outer lambda's
   index, so an annotation on the outer lambda (`(\x y -> x + y :: Int ->
   Int -> Int)`) would be applied again to the inner one. Not reproduced.
-- **Unreduced Rec expression not equal to itself.** [reproduced] Violates
-  TEQ-4. `newtype Frame (r :: Rec); select, mySelect :: l@[Str] -> Frame r
-  -> Frame (Restrict r l); mySelect l t = select l t` fails "Cannot compare
-  Rec expressions (a # l) <: (a # l)". No function over the Rec operators
-  can have a body.
 - **List-of-string type stays unreduced.** [reproduced] Violates TAB-3.
   `select :: Frame r -> Frame (Restrict r ["x"])` typechecks as
   `Frame (a # ["x"])`; the error comes at a use (`narrow = select` against
@@ -36,11 +31,6 @@ literal and record gaps. Reproduced on 0.109.0 unless marked.
   sortRows [("poop", False)] census` builds; `./sort byPop` fails "Invalid
   sort key column: No match for FieldRef.Name(poop)" and prints the whole
   table in the error.
-- **Constraint violations unlocated.** [reproduced] Violates DIAG-2. One
-  line, no file or line, for each: `Subset: literal set missing 'zip'`
-  (`narrow = select ["name", "zip"]`), `Member: 'q' not in literal set`
-  (`f :: (Member "q" (Keys r)) => Frame r -> Int` at `Frame {x = Int}`),
-  `Disjoint: shared element(s) 'x'`. An overlap through `+` is located.
 - **Rejections located at the export list.** [reproduced] Violates DIAG-2
   (location of the construct): a list or record table column (`t :: Table 2 {xs =
   [Int]}`, accepted by typecheck, refused by make), point at
@@ -57,16 +47,6 @@ literal and record gaps. Reproduced on 0.109.0 unless marked.
   fails "No instance found for Packable::pack / Are you missing a top-level
   type signature?" although one is present; `:: Vector 6 Real` on the list
   passes. Gap: SIG-4 open; the hint is wrong either way.
-- **`@collect (psmap f (@next s))` leaves the element type unsolved.**
-  [reproduced, 0.109.0] With `f :: Str -> Real`, `s :: IStream Str` and
-  `import parallel-cpp`, `morloc make` fails "cannot serialize unknown type
-  variable: b" at the export. `psmap :: (a -> b) -> ... -> ([b] -> <IO> ())
-  -> <IO> ()` fixes `b = Real`, so the sink type is determined. Works when
-  the producer goes through a signature (`scores :: IStream Str -> ([Real]
-  -> <IO> ()) -> <IO> (); scores s = psmap f (@next s)`) or the sink is
-  ascribed in a lambda. The `parallel` module docstring advertises the
-  failing form. Repro: web/morloc-studio/public/assets/home-examples/streams
-  with `@collect (psmap complexity (@next s))` inlined.
 - **Effect rows with two tails, or left labels the right row lacks, are
   solved rather than included.** [read] Violates EFF-8. Two guard branches
   whose rows carry different tails (a rigid `e` in one, an existential from
@@ -97,20 +77,10 @@ literal and record gaps. Reproduced on 0.109.0 unless marked.
   "Module 'main' does not export ... [nope]" (an export of an undefined
   name, worded backwards) carry no location (DIAG-2; /work/plans/model-audit-2026-10-21/repro/A/op/o8.loc,
   /work/plans/model-audit-2026-10-21/repro/A/mod/m2).
-- **Internal names in record and constructor errors.** [reproduced,
-  2026-10-21] `f x = match x | Foo = 1 |
-  (Bar n) = n` with no signature fails "'Foo' is not a constructor of
-  *x`1560@1_x1" (SUM-6 (b) promises a request for a signature). Repro:
-  /work/plans/model-audit-2026-10-21/repro/C/rec/getbad.loc, /work/plans/model-audit-2026-10-21/repro/C/sum/sum6.loc.
 - **`let` signatures do not parse.** [reproduced, 2026-10-21] Gap in
   POLY-4, which rules `where` signatures: `let g :: a -> a` fails
   "unexpected '::'".
   Repro: /work/plans/model-audit-2026-10-21/repro/D/poly4d.
-- **EVAL-5's candidates miss what the code does.** [reproduced,
-  2026-10-21] An unused `let` is computed (`let y = boom x in x` fails),
-  an unused `where` is not, and a used `let` is placed at its use, so an
-  untaken branch skips it. That is a third answer, (c), which
-  features-where.asc:126-135 describes. Repro: /work/plans/model-audit-2026-10-21/repro/E/eval.
 - **The `@read` rejection suggests `@load`.** [reproduced, 2026-10-21]
   For a function result type the message proposes "`@load path :: <IO>
   (Try Str Int)`". Repro: /work/plans/model-audit-2026-10-21/repro/E/intr2/c.loc.
@@ -157,16 +127,6 @@ literal and record gaps. Reproduced on 0.109.0 unless marked.
   type fails "{x=Int} <: {x=Int}" where KIND-2's kind error is due.
   Anonymous records are ruled unsupported (2026-10-07); the defect is the
   diagnostic.
-- **A curried head under `@collect` loses a type.** [reproduced
-  2026-11-02, Python only] `score x = @collect (prod inc x)` fails
-  "cannot serialize unknown type variable: b"; the `\k ->` form builds.
-- [reproduced, 2026-11-06] A getter takes an effectful receiver without
-  checking the field: with `getR :: Int -> <IO> R`, `bad :: Int -> Str;
-  bad x = .zzz (getR x)` typechecks although `R` has no `zzz`, because the
-  suspension solves the selector's open record variable. `bad :: Int -> Int;
-  bad x = .a (getR x)` builds and fails at run time with `'functools.partial'
-  object is not subscriptable`. The same receiver through a bracket or a
-  setter is rejected.
 - [reproduced, 2026-11-06] The plain getter typechecks its receiver twice
   (`synthE` PatGet: `synthG`, then `checkG` on the same expression), so time
   is exponential in nested getters: `bad x = .a (step (.a (step ... x)))`
@@ -177,14 +137,6 @@ literal and record gaps. Reproduced on 0.109.0 unless marked.
   and with a function field `.f (mkr k) 5` is rejected while `(.f (mkr k)) 5`
   runs, against APP-1 (`applyPattern` decides by argument count; only the
   setter syntax should build a setter).
-- **A record applied to a variable does not match a class variable.**
-  [reproduced, 2026-11-07, also on b05f877b5] With `class Other f where other ::
-  f a -> Str`, `record Box a where val :: [a]`, `instance Other Box` and
-  `mkB :: [a] -> Box a`, the definition `k :: [a] -> Str; k xs = other (mkB
-  xs)` fails "Type mismatch: expected: a b, inferred: Box a". The same call at a
-  ground type (`other (mkB [n])` with `n :: Int`) and a `newtype Box a = [a]` in
-  place of the record both work. Spec gap or defect against CLS-2: a record is a
-  type constructor like any other.
 - **A literal at a constrained variable fails inside the body at some
   instances.** [reproduced, 2026-11-07, installed 0.112.0] Violates SIG-1.
   `inc :: Numeric a => a -> a; inc x = x + 1` passes the check against its

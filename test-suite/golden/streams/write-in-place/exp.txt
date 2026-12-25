@@ -22,6 +22,10 @@ I8s 0 cpp same same rust same same py same same cross same
 I8s 3 cpp same same rust same same py same same cross same
 U8s 0 cpp same same rust same same py same same cross same
 U8s 3 cpp same same rust same same py same same cross same
+Dnas 0 cpp same same rust same same py same same cross same
+Dnas 3 cpp same same rust same same py same same cross same
+Dnass 0 cpp same same rust same same py same same cross same
+Dnass 3 cpp same same rust same same py same same cross same
 Strs3 0 cpp same same rust same same py same same cross same
 Strs3 3 cpp same same rust same same py same same cross same
 OptStr 0 cpp same same rust same same py same same cross same
@@ -74,6 +78,10 @@ I8s 0 r-lang same same cross same
 I8s 3 r-lang same same cross same
 U8s 0 r-lang same same cross same
 U8s 3 r-lang same same cross same
+Dnas 0 r-lang same same cross same
+Dnas 3 r-lang same same cross same
+Dnass 0 r-lang same same cross same
+Dnass 3 r-lang same same cross same
 Strs3 0 r-lang same same cross same
 Strs3 3 r-lang same same cross same
 OptStr 0 r-lang same same cross same

@@ -14,5 +14,5 @@ pub fn i2(x: i64) -> i64 { x + 100 }
 pub struct MyW(pub i64);
 pub fn i1(x: i64) -> MyW { MyW(x * 2) }
 pub fn i0(w: &MyW) -> i64 { w.0 + 1 }
-pub fn wsum(ws: &Vec<MyW>) -> i64 { ws.iter().map(|w| w.0).sum() }
-pub fn wback(xs: &Vec<i64>) -> Vec<MyW> { xs.iter().map(|x| MyW(*x)).collect() }
+pub fn wsum(ws: &[MyW]) -> i64 { ws.iter().map(|w| w.0).sum() }
+pub fn wback(xs: &[i64]) -> Vec<MyW> { xs.iter().map(|x| MyW(*x)).collect() }

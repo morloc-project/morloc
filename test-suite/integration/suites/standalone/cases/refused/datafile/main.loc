@@ -1,0 +1,10 @@
+-- A file of the building machine.
+module main (path)
+
+import root
+
+here :: Str
+here = @datafile "main.loc"
+
+path :: Str
+path = here

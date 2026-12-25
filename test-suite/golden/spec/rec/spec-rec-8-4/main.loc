@@ -1,0 +1,126 @@
+-- REC-8: what a use of a field held behind a pointer copies. An Arc field is
+-- shared, never copied, when its record is copied or another field is set;
+-- taking the field copies its value only where the record is still needed. A
+-- type that cannot be cloned is taken out of a Box or a plain field at its
+-- last use. Each export reports a value, then the clones of a Counted made in
+-- the run.
+module main
+  ( takeSole, takeKept, takeTwice, setBeside, setIt, passOn, nested, once
+  , lendOpt, setNested, setNestedOnce, overKids, whole )
+
+import root-rust
+
+newtype Counted = Int
+type Rust => Counted = "Counted"
+newtype Once = Int
+type Rust => Once = "Once"
+
+instance Packable Int Counted where
+  source Rust from "held.rs" ("pack_counted" as pack, "unpack_counted" as unpack)
+
+record Holder where
+  c :: Counted
+  n :: Int
+record Rust => Holder = "Holder"
+
+record Outer where
+  h :: Holder
+  k :: Int
+record Rust => Outer = "Outer"
+
+record Single where
+  boxed :: Once
+  plain :: Once
+record Rust => Single = "Single"
+
+record Perhaps where
+  o :: ?Counted
+  n :: Int
+record Rust => Perhaps = "Perhaps"
+
+record Case where
+  single :: Single
+  k :: Int
+record Rust => Case = "Case"
+
+record Tree where
+  label :: Str
+  kids :: [Tree]
+record Rust => Tree = "Tree"
+
+source Rust from "held.rs"
+  ( "mk_perhaps" as mkPerhaps, "look_opt" as lookOpt, "look_outer" as lookOuter
+  , "mk_case" as mkCase, "spend_case" as spendCase, "mk_tree" as mkTree, "len_str" as lenStr )
+mkPerhaps :: Int -> Perhaps
+lookOpt :: ?Counted -> [Int]
+lookOuter :: Outer -> Outer -> [Int]
+mkCase :: Int -> Case
+spendCase :: Case -> [Int]
+mkTree :: Int -> Tree
+lenStr :: Str -> Int
+
+source Rust from "held.rs"
+  ( "make", "mk_holder" as mkHolder, "mk_outer" as mkOuter, "mk_single" as mkSingle
+  , "eat", "tally", "look", "look_both" as lookBoth, "spend", "tally_both" as tallyBoth )
+make :: Int -> Counted
+mkHolder :: Int -> Holder
+mkOuter :: Int -> Outer
+mkSingle :: Int -> Single
+eat :: Counted -> Counted
+tally :: Counted -> [Int]
+look :: Holder -> [Int]
+lookBoth :: Holder -> Holder -> [Int]
+spend :: Once -> Int
+tallyBoth :: Counted -> Counted -> [Int]
+
+--' A field taken from a record nothing else holds
+takeSole :: Int -> [Int]
+takeSole n = tally (eat (.c (mkHolder n)))
+
+--' A field given away while its record is still needed
+takeKept :: Int -> ([Int], [Int])
+takeKept n = let h = mkHolder n in (tally (eat (.c h)), look h)
+
+--' A field given away twice, each time to a function that owns it
+takeTwice :: Int -> [Int]
+takeTwice n = let h = mkHolder n in tallyBoth (eat (.c h)) (eat (.c h))
+
+--' Another field set, in a record read again after
+setBeside :: Int -> [Int]
+setBeside n = let h = mkHolder n in lookBoth (.(.n = 5) h) h
+
+--' The field itself set
+setIt :: Int -> [Int]
+setIt n = look (.(.c = make 9) (mkHolder n))
+
+--' A record passed on through a tuple
+passOn :: Int -> [Int]
+passOn n = let h = mkHolder n in let t = (h, h) in lookBoth (.0 t) (.1 t)
+
+--' A field of a field held behind a pointer
+nested :: Int -> [Int]
+nested n = tally (eat (.h.c (mkOuter n)))
+
+--' Fields that cannot be cloned
+once :: Int -> (Int, Int)
+once n = (spend (.boxed (mkSingle n)), spend (.plain (mkSingle n)))
+
+--' An optional field lent twice
+lendOpt :: Int -> ([Int], [Int])
+lendOpt n = let p = mkPerhaps n in (lookOpt (.o p), lookOpt (.o p))
+
+--' A field of a field behind a pointer set, in a record read again after
+setNested :: Int -> [Int]
+setNested n = let o = mkOuter n in lookOuter (.(.h.n = 5) o) o
+
+--' A field of a field set in a record that cannot be cloned
+setNestedOnce :: Int -> [Int]
+setNestedOnce n = spendCase (.(.single.plain = .plain (mkSingle 8)) (mkCase n))
+
+--' A field read in each element of a recursive record's list
+overKids :: Int -> [Int]
+overKids n = map (\t -> lenStr (.label t)) (.kids (mkTree n))
+
+--' A packed field behind a pointer, from the wire and back
+whole :: Holder -> Holder
+whole h = idrust h

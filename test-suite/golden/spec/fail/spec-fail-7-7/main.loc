@@ -1,0 +1,46 @@
+--' A value that cannot be sent to another language
+--'
+--' No @try catches the failure: it ends the run. An arm that is not taken
+--' does not send the value.
+module main (tryHere, armHere, both, nested, loopTry, loopArm, loopOut, closed, held)
+import root-py
+import root-cpp
+escapable effect Rand
+type Cpp => I64 = "int64_t"
+source Py from "lib.py" ("big", "pyShow", "add", "froll" as proll)
+source Cpp from "lib.hpp" ("cppId", "roll")
+big :: I64 -> I64
+pyShow :: I64 -> Str
+add :: I64 -> I64 -> I64
+proll :: I64 -> <Rand> I64
+cppId :: I64 -> I64
+roll :: I64 -> <Rand> I64
+rep :: Try Str I64 -> Str
+rep r = match r
+  | (Ok v) = pyShow v
+  | (Err _) = "caught"
+tryHere :: I64 -> (Str, Str)
+tryHere n = let m = big n in (pyShow m, rep (@try (add (cppId m) 1)))
+armHere :: I64 -> Bool -> (Str, I64)
+armHere n b = let m = big n in (pyShow m, ? b = add (cppId m) 1 : add 1 1)
+both :: I64 -> Str
+both n = let m = big n in rep (@try (add (cppId m) (add (cppId (add m 0)) (cppId m))))
+nested :: I64 -> Bool -> Str
+nested n b = let m = big n in rep (? b = Ok (add 1 1) : @try (add (cppId m) 1))
+loopTry :: I64 -> I64 -> Str
+loopTry k m = ? k < 1 = rep (@try (add (cppId (big m)) 1)) : loopTry (k - 1) m
+loopArm :: I64 -> I64 -> I64
+loopArm k m = ? k < 1 = 7 : loopArm (k - 1) (add (cppId m) 1)
+loopOut :: I64 -> Str
+loopOut n = let m = big n in go 3 m
+go :: I64 -> I64 -> Str
+go k m = ? k < 1 = rep (@try (add (cppId m) 1)) : go (k - 1) m
+closed :: I64 -> [Str]
+closed n = let m = big n in map (\x -> rep (@try (add (cppId m) x))) [1, 2]
+held :: I64 -> <Rand> Str
+held n = do
+  let m = big n
+  let s = do {a <- proll 1; b <- roll m; add a b}
+  c <- proll 2
+  r <- @try s
+  rep r

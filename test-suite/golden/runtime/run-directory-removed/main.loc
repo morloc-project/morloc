@@ -1,0 +1,11 @@
+module main (twice, thrice)
+
+import root
+
+--' Give a number two times
+twice :: Int -> (Int, Int)
+twice x = (x, x)
+
+--' Give a number three times
+thrice :: Int -> (Int, Int, Int)
+thrice x = (x, x, x)

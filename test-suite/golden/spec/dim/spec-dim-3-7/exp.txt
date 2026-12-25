@@ -1,0 +1,12 @@
+loadRows good.stream: 2
+ifileRows good.stream: 2
+istreamRows good.stream: 2
+argRows good.stream: 2
+argIFile good.stream: 2
+good.stream | stdinRows: 2
+loadRows bad.stream: -1
+ifileRows bad.stream: refused
+istreamRows bad.stream: refused
+argRows bad.stream: refused
+argIFile bad.stream: refused
+bad.stream | stdinRows: refused

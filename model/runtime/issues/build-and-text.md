@@ -1,21 +1,16 @@
 # Build tooling and stale text
 
-- **Build swap not atomic.** [read] Violates ART-3. `swapIn`
-  (library/Morloc/ProgramBuilder/Build.hs) deletes the old build, then
-  renames staging in; a kill between leaves no build.
-- **A killed build leaves its staging tree forever.** [reproduced,
-  2026-10-17] Spec gap beside ART-3: nothing says what a failed build may
-  leave behind. `morloc make` stages into `<target>.tmp.<pid>`
-  (`ensureStagingDir`, library/Morloc/ProgramBuilder/Build.hs) and removes
-  it only on an error the build itself catches; a SIGKILL (memguard, a
-  timeout) leaves it, and later builds have other pids, so none removes it.
-  The golden tree holds 8, dated 2026-09-02 to 2026-10-17, two of them
-  from a suite run stopped on 2026-10-17.
-- [read, 2026-11-15] A generated record missing from the pool's record
-  map ends the compiler with a Haskell `error`, not a sourced message
-  (CodeGenerator/Pools/CAbi/Members/Cpp.hs `Record missing from recmap`,
-  Rust.hs `record missing from recmap`, and Rust.hs RecF `has no concrete
-  mapping`).
+- **A rebuild on a filesystem without directory exchange has a window
+  with no build.** [read] Violates ART-3 there. `swapIn`
+  (library/Morloc/ProgramBuilder/Build.hs) exchanges the staged build with
+  the old one (renameat2 RENAME_EXCHANGE, renamex_np RENAME_SWAP); where
+  that is unsupported (NFS, CIFS, many FUSE filesystems) it renames the old
+  build to `<target>.old.<pid>` and then the new one in, and where even that
+  rename fails (EXDEV, an overlayfs lower layer) it deletes the old build
+  first, so a kill between leaves no build at the target, and a registered
+  program's record names a build that is gone until the next build. Fix direction: publish
+  through a symlink that is renamed over, or have the staging sweep
+  restore a `.old.<pid>` tree whose target is missing.
 - [read, 2026-11-15] Dead code: the `IAccess` printers are never reached,
   nothing builds an `IAccess` (Grammars/Translator/Generic.hs:1254-1259,
   CppPrinter.hs:86-88, RustPrinter.hs:99-101). The comment at
@@ -62,8 +57,7 @@
   salmon-rust: anyhow ^1.0.104 against the runtime's 1.0.102) is dropped
   when the merge re-bases on the runtime's lock, so each rebuild re-resolves
   it online (violates the intent of DEP-7: versions move only when forced,
-  and stay); and the environment lock keeps a table for every program ever
-  built (each `pool_<hash>` crate and its local path crates). Ruled
+  and stay). Ruled
   2026-10-14: crates join the single solved environment. One lock per
   environment, resolved by cargo over a workspace of the runtime crates and
   every program's rust-deps; every pool builds against it, with no
@@ -128,6 +122,12 @@
   answered from wherever the program runs; R pools have the same
   fallback. `morloc make -o ../out/prog` with _MORLOC_BUILD_HOOK set fails
   "invalid program name": the `-o` value becomes the program key.
+  Reproduced 2026-12-19 (0.117.0) without the hook, inside a mim
+  environment: `morloc make -o /abs/dir/prog main.loc` for a program that
+  triggers "Provisioning environment dependencies" fails "Environment
+  error: invalid program name '/abs/dir/prog': must be non-empty and
+  contain no path separators", while `-o sub/prog` for a program with
+  nothing to provision builds.
   `@datafile` paths resolve against the build root, not the declaring
   module's directory (Reduce.hs).
 - **`cargo clippy` fails on morloc-runtime.** [reproduced 2026-10-15]
@@ -157,19 +157,6 @@
   header, archive and library, and pymorloc into
   `opt/.pymorloc-build.<pid>/`, removing them on exit through a trap; a
   SIGKILL skips the trap, and nothing sweeps them later.
-- **A refused rebuild leaves its staging tree.** [reproduced, 2026-10-21]
-  Against ART-2/ART-3. With a plain `q-build/` (no marker) or a symlink
-  `r-build`, `morloc make -o q main.loc` fails "Refusing to overwrite
-  '.../q-build': not a morloc build directory" and leaves
-  `q-build.tmp.<pid>/`. Build.hs:198 `liftIO $ swapIn ...` raises an
-  IOException (`ioError . userError`, :345) that the MorlocMonad
-  `catchError` (:200) does not catch, so `discardStagingDir` never runs;
-  any IO exception in `buildAll` escapes the same way. Repro: /work/plans/model-audit-2026-10-21/repro/I1/p1/.
-- **A failed owner record leaks an unsweepable run directory.** [read,
-  2026-10-21] morloc-nexus/src/process.rs make_tmpdir (:1691, the owner
-  write at :1715-1717): if writing or renaming `.owner.tmp` fails it
-  returns Err after mkdtemp, leaving `/tmp/morloc.XXXXXX`; the startup
-  sweep skips directories without `.owner` (process.rs:1769). Remove the directory on that path.
 - **Strings crossing two runtime-type copies.** [read, 2026-10-23]
   rustmorloc statically links its own copy of morloc-runtime-types beside
   the one in libmorloc.so. Strings and CSchema built by one copy and freed by
@@ -194,26 +181,22 @@
   says.** [read 2026-11-04, from mim's list] SystemConfig.hs:181 is
   `force == ForceOverwrite || not runtimeBuilt || not incremental`; the
   comments at :172-179 and :327-330 describe other behaviour.
-- **Dead C++ search paths.** [read 2026-11-04, from mim's list]
-  CodeGenerator/Pools/CAbi/Members/Cpp.hs:2876 and :2890-2891 search
-  `STATE/src/<base>/...`, which nothing writes.
-- **The shared Rust target dir grows without bound: pool outputs.**
-  [measured 2026-11-15, again 2026-11-23] Spec gap: model/runtime/artifacts.md
-  says nothing about `STATE/cache/rust-build`, its lifetime or its bound.
-  `makeTheMaker` (CodeGenerator/Pools/CAbi/Members/Rust.hs, target dir
-  ~3830) builds every pool into that one target dir under a crate named
-  `pool_<hash>`, then `cp`s the binary out; nothing ever removes the
-  crate's outputs (`release/pool_X`, `deps/pool_X-*`, `build/pool_X-*`,
-  `.fingerprint/pool_X-*`). Each new build dir (every golden run, every
-  temp dir) adds one crate, median 24 MB, max 352 MB. In the dev env on
-  2026-11-23 the dir was 128 GB: 92 GB of pool binaries in `deps/`
-  (5247, of which 1685 were stale rebuilds of a name, no longer linked
-  from `release/`), 19 GB of `build/pool_*` build-script dirs (4.4 MB
-  each). The top-level `release/pool_*` files are hardlinks into `deps/`,
-  so removing only them frees nothing. `mim clean` (mim ENV-12) removes
-  pool outputs after the fact.
+- **A killed Rust build leaves its crate in the cache.** [read
+  2026-12-25] Gap beside ART-7. A build removes its crate's outputs when it
+  ends, also on Ctrl-C, but any other signal ends `morloc` before that. The
+  leftovers are never used. `mim clean` (mim ENV-12) removes those in the
+  shared caches, and those that older compilers left; those in a project's
+  `.morloc-rust` stay until that cache is emptied or deleted.
+- **Some units of local crates stay in the cargo cache.** [reproduced with
+  cargo 1.100.1, 2026-12-25] Gap beside ART-8; never reused, so only disk is
+  lost. Cargo reports a unit only once it is built, so a local crate that
+  fails to compile leaves its directory at every attempt. With the cache
+  layout of older cargos a `cdylib` is reported without its hash, and its
+  `.fingerprint` directory stays. A registry crate that depends on a crate
+  patched in from a path (`.cargo/config.toml`) is compiled anew at every
+  build, and stays too.
 - **The shared Rust target dir grows without bound: dependency copies.**
-  [measured 2026-11-23] Same spec gap. Libraries took about 22 GB of
+  [measured 2026-11-23] ART-7 gives no bound for them. Libraries took about 22 GB of
   `deps/` (rlib 16.2, rmeta 3.7, proc-macro .so 2.2), with many builds of
   each crate: zerocopy 0.8.47 built 26 times with identical features,
   cf1_rs 36 x ~380 MB, piscem_rs 45, arrow_array 54, morloc_nexus 19.
@@ -230,37 +213,29 @@
     sets and 6 versions (1.0.109, 2.0.117, 3.0.5/6/9/10); same-profile
     zerocopy builds differ only in their zerocopy-derive, which differ
     only in their syn.
-  Superseded builds are never removed, so this part grows too, slower
-  than pool outputs.
+  Superseded builds are never removed.
+- **Abandoned build staging trees are swept only by a rebuild of the same
+  target.** [observed and read, 2026-12-22] Gap beside ART-2. `sweepStaging`
+  (ProgramBuilder/Build.hs) looks only for `<target>.tmp.*`, so the tree of
+  a killed build that is never repeated stays: `STATE/exe/testcpp2.tmp.4096100`
+  (2026-12-11), and three `MORLOC_HOME/tmp/morloc-eval-*/eval-build.tmp.*`,
+  which `mim clean` skips too since it removes only empty eval dirs. Cleanup
+  runs through `catchError`, which an interrupt passes by, and the compiler
+  handles no SIGTERM.
 - **`morloc eval` leaves empty work dirs.** [observed 2026-11-15, cause
   not found] `MORLOC_HOME/tmp` holds 342 empty `morloc-eval-*` dirs dated
   2026-10-01 to now, though Subcommands.hs:557 removes the dir in a
   `bracket`. A SIGKILL (the MCP eval wall-clock kill, memguard) skips a
   bracket; unconfirmed.
-- **Inits of two homes sharing one state relink each other's nexus.**
-  [read 2026-11-26] Gap beside LIFE-6. The cargo target dir
-  (Config.rustBuildDir) belongs to the state, but the nexus build script
-  reads MORLOC_HOME (morloc-nexus/build.rs, rerun-if-env-changed), which
-  install.sh sets per home. Inits of two homes on one state therefore
-  relink target/release/morloc-nexus for each other, and install.sh copies
-  it after cargo has released the target lock, while the init lock
-  (withInitLock) is per home. The same holds for
-  target/release/libmorloc_runtime.a when the two homes build different
-  sources: one init's link reads the archive the other just rebuilt. A
-  truncated nexus or archive fails closed (the exec or the link fails). The
-  unsound case: home A ends with B's libmorloc and nexus, which agree, so
-  LIFE-6 passes, beside A's own header, and A's pools compile against A's
-  header and load B's library, and nothing catches it. Fix options: a runtime target dir per home (one runtime
-  compile per home, no cross-home reuse; needs a ruling), or a lock on the
-  shared target held across build and copy (model first).
-- **The persisted runtime source keeps its original mtimes.** [read
-  2026-11-26] Init copies the source with a tar pipe (SystemConfig.hs
-  copyTree), which preserves mtimes, and cargo decides a path dependency's
-  freshness by mtime. A persisted morloc-runtime-types whose files are older
-  than the artifacts in the shared rust-build cache (for example a source
-  unpacked with its archive mtimes, or one switched back to an older tree)
-  can leave a Rust pool linking a stale runtime-types build, since the crate
-  version does not change within a development cycle.
+- **A user's profile override for a local crate may clash with Morloc's.**
+  [read 2026-12-25] Beside ART-8. Each crate read from a path gets its own
+  `[profile.release.package."<id>"]` table in the generated manifest. A
+  package setting for the same crate from a cargo configuration file, spelled
+  another way (by name), probably ends the build with cargo's error about
+  several overrides that match one package. Not reproduced.
+- **Two homes at one path are taken for one.** [read 2026-12-25] Gap in
+  SHIM-8: two containers whose homes have the same path, on one state
+  (`MORLOC_STATE` set by hand), share one record of the source's times.
 - **A language init skips is a warning even in strict mode.** [read
   2026-11-26] SystemConfig.hs's language loop warns and continues when a
   language's tools are not in the conda prefix, so an init asked to build

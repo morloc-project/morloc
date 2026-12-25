@@ -1,0 +1,73 @@
+--' A suspension held in a value runs when bound, and only then
+module main (field, twice, nested, listed, tried)
+
+import root-cpp
+
+escapable effect Rand
+
+source Cpp from "lib.hpp" ("roll")
+
+roll :: Int -> <Rand> Int
+
+data Job = Job (<Rand> Int) | Idle
+data Wrap = Wrap Job Int
+
+mk :: Int -> Job
+mk n
+  ? n > 3 = Job (roll n)
+  : Idle
+
+runJob :: Job -> <Rand> Int
+runJob j = match j
+  | (Job act) = do
+      x <- act
+      x + 1
+  | Idle = do 0
+
+field :: Int -> <Rand> Int
+field n = runJob (mk n)
+
+twice :: Int -> <Rand> [Int]
+twice n = do
+  let j = mk n
+  a <- runJob j
+  b <- runJob j
+  [a, b]
+
+runWrap :: Wrap -> <Rand> Int
+runWrap w = match w
+  | (Wrap (Job act) k) = do
+      x <- act
+      x + k
+  | (Wrap Idle k) = do k
+
+nested :: Int -> <Rand> Int
+nested n = runWrap (Wrap (mk n) 5)
+
+acts :: Int -> [<Rand> Int]
+acts n
+  ? n > 3 = [roll n, roll (n + 1)]
+  : []
+
+runTwo :: [<Rand> Int] -> <Rand> Int
+runTwo xs = match xs
+  | [a, b] = do
+      x <- a
+      y <- b
+      x + y
+  | _ = do 0
+
+listed :: Int -> <Rand> Int
+listed n = runTwo (acts n)
+
+tryJob :: Job -> <Rand> Str
+tryJob j = match j
+  | (Job act) = do
+      r <- @try act
+      match r
+        | (Ok x) = "ok #{show x}"
+        | (Err e) = "caught"
+  | Idle = do "idle"
+
+tried :: Int -> <Rand> Str
+tried n = tryJob (mk n)

@@ -34,7 +34,7 @@ pub fn produce_forks<F: Fn(&Vec<Tally>)>(sink: F) {
     sink(&vec![Tally { v: 100 }]);
 }
 
-pub fn add_tallies(acc: i64, xs: &Vec<Tally>) -> i64 {
+pub fn add_tallies(acc: i64, xs: &[Tally]) -> i64 {
     acc + xs.iter().map(|t| t.v).sum::<i64>()
 }
 

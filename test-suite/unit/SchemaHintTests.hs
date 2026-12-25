@@ -93,7 +93,7 @@ builderTests = testGroup "wire schema builder"
                   , QC.counterexample "the runtime refuses the hint-free text" (runtimeReads (wsGeneral ws) QC.=== Right ())
                   ]
   , testCase "an unbound reference is a compiler bug at the type's source" $
-      case wireSchema 7 (SerialList Nothing (fv "List") Nothing (SerialRef (RecId 3) (fv "T") [])) of
+      case wireSchema 7 (SerialList GeneralForm Nothing (fv "List") Nothing (SerialRef (RecId 3) (fv "T") [])) of
         Left (Fault (Just (AtNode 7)) _) -> return ()
         other -> assertFailure (show other)
   , testCase "an unbound reference with no source is a compiler bug" $
@@ -101,13 +101,13 @@ builderTests = testGroup "wire schema builder"
         Left (Fault Nothing _) -> return ()
         other -> assertFailure (show other)
   , testCase "the checked parts include each handle's stored form and its parts" $ do
-      let row = SerialObject Nothing NamRecord (fv "Row") [] [(Key "x", SerialList Nothing (fv "List") Nothing (SerialPrim (fv "Int") PInt))]
-          stored = SerialList Nothing (fv "List") Nothing row
+      let row = SerialObject Nothing NamRecord (fv "Row") [] [(Key "x", SerialList GeneralForm Nothing (fv "List") Nothing (SerialPrim (fv "Int") PInt))]
+          stored = SerialList GeneralForm Nothing (fv "List") Nothing row
           parts = wireParts [SerialTuple Nothing (fv "Tuple") [SerialIStream (fv "IStream") stored]]
       assertBool "the stored form is checked" (Set.member stored parts)
       assertBool "a part of the stored form is checked" (Set.member row parts)
   , testCase "a type checked in one language is checked again in another" $ do
-      let deep = iterate (SerialList Nothing (fv "List") Nothing) (SerialPrim (fv "Int") PInt) !! (maxSchemaDepth + 1)
+      let deep = iterate (SerialList GeneralForm Nothing (fv "List") Nothing) (SerialPrim (fv "Int") PInt) !! (maxSchemaDepth + 1)
           shallow = SerialPrim (fv "Int") PInt
           t = VarF (fv "T")
       again <- inMorloc "memo-same" (checkWireSchemasOnce ("py", Right t) 0 shallow >> checkWireSchemasOnce ("py", Right t) 0 deep)
@@ -117,11 +117,11 @@ builderTests = testGroup "wire schema builder"
         Left (Rejected (AtNode 0) _) -> return ()
         _ -> assertFailure "another language's check of the type was skipped"
 
-      case wireSchema 7 (iterate (SerialList Nothing (fv "List") Nothing) (SerialPrim (fv "Int") PInt) !! (maxSchemaDepth + 1)) of
+      case wireSchema 7 (iterate (SerialList GeneralForm Nothing (fv "List") Nothing) (SerialPrim (fv "Int") PInt) !! (maxSchemaDepth + 1)) of
         Left (Rejected (AtNode 7) _) -> return ()
         other -> assertFailure (show other)
   , testCase "a hint too deep is refused, though the hint-free text reads" $
-      case wireSchema 7 (iterate (SerialList Nothing (hinted "Vec" "vec") Nothing) (SerialPrim (fv "Int") PInt) !! maxSchemaDepth) of
+      case wireSchema 7 (iterate (SerialList GeneralForm Nothing (hinted "Vec" "vec") Nothing) (SerialPrim (fv "Int") PInt) !! maxSchemaDepth) of
         Left (Rejected (AtNode 7) _) -> return ()
         other -> assertFailure (show other)
   ]
@@ -147,7 +147,7 @@ genTree scope d = QC.oneof (leaves <> (if d >= 6 then [] else nodes))
     inline b = genTree (within b) (d + 1)
     behind b = genTree (guarded (within b)) (d + 1)
     nodes =
-      [ do b <- binder; SerialList b <$> var "List" <*> pure Nothing <*> behind b
+      [ do b <- binder; SerialList GeneralForm b <$> var "List" <*> pure Nothing <*> behind b
       , do b <- binder; n <- QC.choose (1, 3); SerialTuple b <$> var "Tuple" <*> QC.vectorOf n (inline b)
       , do
           b <- binder
@@ -192,8 +192,12 @@ extractionTests = testGroup "closed extraction"
       differ (table [("a", int)]) (table [("b", str)])
   , testCase "prims of different widths have different keys" $
       differ int (SerialPrim (fv "Int") PI32)
+  , testCase "a list's own form is named in its schema, its general form is not" $
+      let at k = fmap wsConcrete (wireSchemaOf (SerialList k Nothing (FV (TV "List") (CV "vector")) Nothing int))
+       in (either (const Nothing) Just (at OwnForm), either (const Nothing) Just (at GeneralForm))
+            @?= (Just "<vector>aj", Just "aj")
   , testCase "lists with different native forms have different keys" $
-      differ lst' (SerialList Nothing (FV (TV "List") (CV "deque")) Nothing int)
+      differ lst' (SerialList GeneralForm Nothing (FV (TV "List") (CV "deque")) Nothing int)
   , testCase "an anonymous record inside an anonymous record is not a reference to it" $
       let rec' fs = obj Nothing "@REC" fs
           t = rec' [("g", SerialClosure [rec' [("x", int)]] int), ("h", rec' [("y", SerialPrim (fv "Str") PStr)])]
@@ -214,25 +218,25 @@ extractionTests = testGroup "closed extraction"
     r1 = RecId 1
     int = SerialPrim (fv "Int") PInt
     ref r n = SerialRef r (fv n) []
-    lst = SerialList Nothing (fv "List") Nothing
+    lst = SerialList GeneralForm Nothing (fv "List") Nothing
     obj b n fs = SerialObject b NamRecord (fv n) [] [(Key k, x) | (k, x) <- fs]
     node = SerialVariant (Just r0) (fv "Node") [] False [("Node", [lst (ref r0 "Node"), SerialClosure [ref r0 "Node"] int])]
     recInData = SerialVariant (Just r0) (fv "NodeR") [] False [("NodeR", [lst (ref r0 "NodeR"), obj Nothing "R" [("f", SerialClosure [ref r0 "NodeR"] int)]])]
     nested = obj (Just r1) "T" [("a", SerialObject (Just r0) NamRecord (fv "T") [TyA (VarF (fv "Int"))] [(Key "b", ref r1 "T"), (Key "c", ref r0 "T")])]
-    boxed = SerialList (Just r1) (fv "L") Nothing (SerialTuple Nothing (fv "Tuple2") [int, SerialVariant Nothing (fv "Box") [] False [("Box", [ref r1 "L"])]])
+    boxed = SerialList GeneralForm (Just r1) (fv "L") Nothing (SerialTuple Nothing (fv "Tuple2") [int, SerialVariant Nothing (fv "Box") [] False [("Box", [ref r1 "L"])]])
     -- data A = A [B]; record B = B {f :: A -> Int}, built from each side
     rootA = SerialVariant (Just r1) (fv "A") [] False [("A", [lst (obj Nothing "B" [("f", SerialClosure [ref r1 "A"] int)])])]
     rootB = obj (Just r1) "B" [("f", SerialClosure [SerialVariant Nothing (fv "A") [] False [("A", [lst (ref r1 "B")])]] int)]
     str = SerialPrim (fv "Str") PStr
-    lst' = SerialList Nothing (FV (TV "List") (CV "vector")) Nothing int
-    vec n = SerialList Nothing (fv "Vector") (Just (NatLitK n)) int
+    lst' = SerialList GeneralForm Nothing (FV (TV "List") (CV "vector")) Nothing int
+    vec n = SerialList GeneralForm Nothing (fv "Vector") (Just (NatLitK n)) int
     table cs = SerialObject Nothing NamTable (fv "Table") [] [(Key k, x) | (k, x) <- cs]
     differ a b = assertBool (show (typeKey mempty a)) (typeKey mempty a /= typeKey mempty b)
     pair a = SerialTuple (Just r0) (fv "Pair") [a, SerialOptional (fv "Optional") (ref r0 "Pair")]
     -- data Box a = Box a; type L = [(Int, Box R)]; record RL {xs :: L}, built from each side
     boxOf x = SerialVariant Nothing (fv "Box") [TyA (VarF (fv "RL"))] False [("Box", [x])]
-    rootR = obj (Just r1) "RL" [("xs", SerialList Nothing (fv "L") Nothing (SerialTuple Nothing (fv "Tuple2") [int, boxOf (ref r1 "RL")]))]
-    rootL = SerialList (Just r1) (fv "L") Nothing (SerialTuple Nothing (fv "Tuple2") [int, boxOf (obj Nothing "RL" [("xs", ref r1 "L")])])
+    rootR = obj (Just r1) "RL" [("xs", SerialList GeneralForm Nothing (fv "L") Nothing (SerialTuple Nothing (fv "Tuple2") [int, boxOf (ref r1 "RL")]))]
+    rootL = SerialList GeneralForm (Just r1) (fv "L") Nothing (SerialTuple Nothing (fv "Tuple2") [int, boxOf (obj Nothing "RL" [("xs", ref r1 "L")])])
     named x = case x of
       SerialObject _ _ (FV (TV n) _) _ _ | n /= "@REC" -> Just n
       SerialVariant _ (FV (TV n) _) _ _ _ -> Just n
@@ -312,9 +316,9 @@ recursionTests = testGroup "recursive schemas"
       general (obj (Just r0) "T" [("a", obj Nothing "T" [("b", ref r0 "T")])])
         @?= "&11m11am11b^11"
   , testCase "a reference names its binder by number" $
-      general (SerialList (Just r0) (fv "Pat") Nothing (ref r0 "Other")) @?= "&11a^11"
+      general (SerialList GeneralForm (Just r0) (fv "Pat") Nothing (ref r0 "Other")) @?= "&11a^11"
   , testCase "one type built at two depths is one tree" $
-      let inner d = obj (Just (RecId d)) "T" [("k", SerialList Nothing (fv "List") Nothing (ref (RecId d) "T"))]
+      let inner d = obj (Just (RecId d)) "T" [("k", SerialList GeneralForm Nothing (fv "List") Nothing (ref (RecId d) "T"))]
           outer = canonicalRecIds (obj (Just r0) "G" [("t", inner 1), ("g", SerialOptional (fv "?") (ref r0 "G"))])
        in case outer of
             SerialObject _ _ _ _ ((_, t) : _) -> t @?= canonicalRecIds (inner 0)
@@ -345,12 +349,12 @@ general = either (error . show) wsGeneral . wireSchemaOf
 -- | The deepest level the runtime's parse of a tree's text reaches, with
 -- every node read with the given hint.
 textDepth :: T.Text -> SerialAST -> Either T.Text Int
-textDepth h ast = snd <$> (schemaGraph (const h) ast >>= canonicalSchemaText)
+textDepth h ast = snd <$> (schemaGraph (\_ _ -> h) ast >>= canonicalSchemaText)
 
 tree :: T.Text -> SerialAST
 tree name =
   SerialObject (Just (RecId 0)) NamRecord (fv name) []
-    [ (Key "kids", SerialList Nothing (fv "List") Nothing (SerialRef (RecId 0) (fv name) []))
+    [ (Key "kids", SerialList GeneralForm Nothing (fv "List") Nothing (SerialRef (RecId 0) (fv name) []))
     , (Key "v", SerialPrim (fv "Int") PInt) ]
 
 traversalTests :: TestTree
@@ -369,12 +373,12 @@ traversalTests = testGroup "traverseSerial"
     a = SerialPrim (fv "Int") PInt
     b = SerialPrim (fv "Str") PStr
     c = SerialPrim (fv "Bool") PBool
-    stored = SerialList Nothing (fv "List") Nothing a
+    stored = SerialList GeneralForm Nothing (fv "List") Nothing a
     packer = TypePacker (VarF (fv "P")) (VarF (fv "Q")) (Idx 0 src) (Idx 1 src)
     src = Source (SrcName "f") (makeLang "py" "py") Nothing (EV "f") Nothing [] [] False False False
     everyConstructor =
       [ ("pack", SerialPack (fv "P") (packer, a), [a])
-      , ("list", SerialList Nothing (fv "List") Nothing a, [a])
+      , ("list", SerialList GeneralForm Nothing (fv "List") Nothing a, [a])
       , ("tuple", SerialTuple Nothing (fv "Tuple3") [a, b, c], [a, b, c])
       , ("record", SerialObject Nothing NamRecord (fv "R") [] [(Key "x", a), (Key "y", b)], [a, b])
       , ("table", SerialObject Nothing NamTable (fv "Table") [] [(Key "x", a)], [a])
@@ -397,17 +401,17 @@ alpha bs = SerialEnum (fv "Abc") [] (EnumSymbols [(T.pack ("S" <> show b), b) | 
 wireShapeTests :: TestTree
 wireShapeTests = testGroup "wireShape"
   [ testCase "a hinted list of reals" $
-      wireShape (SerialList Nothing (hinted "Vec" "std::vector<$1>") Nothing (SerialPrim (hinted "Q" "units::q<double>") PReal))
+      wireShape (SerialList GeneralForm Nothing (hinted "Vec" "std::vector<$1>") Nothing (SerialPrim (hinted "Q" "units::q<double>") PReal))
         @?= WList (WScalar (WFloat 8))
   , testCase "an optional declared list" $
-      wireShape (SerialOptional (fv "?") (SerialList Nothing (fv "List") (Just (NatLitK 3)) (SerialPrim (fv "Str") PStr)))
+      wireShape (SerialOptional (fv "?") (SerialList GeneralForm Nothing (fv "List") (Just (NatLitK 3)) (SerialPrim (fv "Str") PStr)))
         @?= WOptional (WList WStr)
   , testCase "a recursive record" $
       wireShape (tree "Tree") @?= WCompound
   , testCase "an enum" $
       wireShape (SerialEnum (fv "Ton") [] (EnumTags ["Hell", "Dunkel"])) @?= WEnum
   , testCase "an alphabet and its sequence" $
-      map wireShape [SerialEnum (fv "DNA") [] (EnumSymbols [("A", 65), ("C", 67)]), SerialList Nothing (fv "List") Nothing (SerialEnum (fv "DNA") [] (EnumSymbols [("A", 65)]))]
+      map wireShape [SerialEnum (fv "DNA") [] (EnumSymbols [("A", 65), ("C", 67)]), SerialList GeneralForm Nothing (fv "List") Nothing (SerialEnum (fv "DNA") [] (EnumSymbols [("A", 65)]))]
         @?= [WAlphabet [65, 67], WList (WAlphabet [65])]
   , testCase "an alphabet's schema text" $
       map (either (Left . show) (Right . wsGeneral) . wireSchemaOf . alpha) [[65, 67, 71, 84], [45, 65], [0, 255], [37, 48, 97]]
@@ -453,11 +457,11 @@ handWritten :: [SerialAST]
 handWritten =
   [ tree "Tree"
   , tree "B\228um"
-  , SerialList Nothing (hinted "Map" "std::map<$1,$2>") Nothing
+  , SerialList GeneralForm Nothing (hinted "Map" "std::map<$1,$2>") Nothing
       (SerialTuple Nothing (fv "Tuple2") [SerialPrim (fv "Str") PStr, SerialPrim (fv "Int") PInt])
   , SerialOptional (hinted "Opt" "std::optional<$1>") (SerialPrim (hinted "Q" "units::q<double>") PReal)
-  , SerialList Nothing (fv "List") (Just (NatLitK 0)) (SerialPrim (fv "I8") PI8)
-  , SerialList Nothing (fv "List") (Just NatVoidK) (SerialPrim (fv "U8") PU8)
+  , SerialList GeneralForm Nothing (fv "List") (Just (NatLitK 0)) (SerialPrim (fv "I8") PI8)
+  , SerialList GeneralForm Nothing (fv "List") (Just NatVoidK) (SerialPrim (fv "U8") PU8)
   , SerialEnum (fv "Ton") [] (EnumTags ["Hell", "Mittelgro\223", "\26085\26412"])
   , SerialVariant Nothing (fv "Shape") [] False
       [ ("Circle", [SerialPrim (fv "Real") PReal])
@@ -466,10 +470,10 @@ handWritten =
   , SerialObject Nothing NamTable (fv "Table") [] []
   , SerialObject Nothing NamTable (fv "Table") [] [(Key "gr\252n", SerialPrim (fv "Int") PInt), (Key "b", SerialPrim (fv "Str") PStr)]
   , SerialTuple Nothing (fv "Tuple3")
-      [ SerialIFile (fv "IFile") (SerialList Nothing (fv "List") Nothing (SerialPrim (fv "Real") PReal))
-      , SerialOStream (fv "OStream") (SerialList Nothing (fv "List") Nothing (SerialPrim (fv "Int") PInt))
-      , SerialIStream (fv "IStream") (SerialList Nothing (fv "List") Nothing (tree "Tree")) ]
-  , SerialIFile (fv "IFile") (SerialList Nothing (fv "List") Nothing
+      [ SerialIFile (fv "IFile") (SerialList GeneralForm Nothing (fv "List") Nothing (SerialPrim (fv "Real") PReal))
+      , SerialOStream (fv "OStream") (SerialList GeneralForm Nothing (fv "List") Nothing (SerialPrim (fv "Int") PInt))
+      , SerialIStream (fv "IStream") (SerialList GeneralForm Nothing (fv "List") Nothing (tree "Tree")) ]
+  , SerialIFile (fv "IFile") (SerialList GeneralForm Nothing (fv "List") Nothing
       (SerialIFile (fv "IFile") (SerialObject Nothing NamRecord (fv "Gr\252n") [] [(Key "\26085", SerialPrim (fv "Str") PStr)])))
   , SerialObject Nothing NamRecord (fv "Wide") [] [(Key (T.pack ("k" <> show i)), SerialPrim (fv "Bool") PBool) | i <- [1 .. 70 :: Int]]
   , SerialObject Nothing NamRecord (fv "Long") [] [(Key (T.replicate 100 "\252"), SerialNull (fv "Unit"))]
@@ -506,7 +510,7 @@ gen depth s0 =
     6 -> (SerialPrim (fv "I64") PI64, s1)
     7 -> (SerialNull (fv "Unit"), s1)
     8 -> (SerialPrim (fv "UInt") PUInt, s1)
-    9 | depth <= 0 -> (SerialIFile (fv "IFile") (SerialList Nothing (fv "List") Nothing (SerialPrim (fv "Int") PInt)), s1)
+    9 | depth <= 0 -> (SerialIFile (fv "IFile") (SerialList GeneralForm Nothing (fv "List") Nothing (SerialPrim (fv "Int") PInt)), s1)
       | otherwise -> let (e, s2) = gen (depth - 1) s1 in (SerialIFile (fv "IFile") e, s2)
     10 -> let (n, s2) = pick (length keys) s1 in (SerialEnum (fv "E") [] (EnumTags (take (n + 1) keys)), s2)
     11 -> (SerialPrim (fv "I16") PI16, s1)
@@ -514,7 +518,7 @@ gen depth s0 =
               (d, s3) = pick 3 s2
               (e, s4) = gen (depth - 1) s3
               dim = [Nothing, Just (NatLitK 4), Just NatVoidK] !! d
-          in (SerialList Nothing (hints !! h) dim e, s4)
+          in (SerialList GeneralForm Nothing (hints !! h) dim e, s4)
     13 -> let (n, s2) = pick 4 s1
               (es, s3) = gens (n + 1) s2
           in (SerialTuple Nothing (fv "Tuple") es, s3)
@@ -556,7 +560,7 @@ canonicalTests = testGroup "canonical schema text"
   , testCase "a binder is printed only where a reference names it" $
       general (obj (Just r0) "R" [("x", int)]) @?= "m11xj"
   , testCase "an unrolled cycle prints once" $
-      general (SerialList Nothing (fv "List") Nothing (SerialList (Just r0) (fv "Pat") Nothing (SerialList Nothing (fv "List") Nothing (SerialRef r0 (fv "Pat") []))))
+      general (SerialList GeneralForm Nothing (fv "List") Nothing (SerialList GeneralForm (Just r0) (fv "Pat") Nothing (SerialList GeneralForm Nothing (fv "List") Nothing (SerialRef r0 (fv "Pat") []))))
         @?= "&11a^11"
   , testCase "a closure is the tuple it crosses as, and merges with an equal tuple" $
       general
@@ -569,7 +573,7 @@ canonicalTests = testGroup "canonical schema text"
   , testCase "a schema nested as deep as the runtime reads is accepted" $
       textDepth "" (lists maxSchemaDepth int) @?= Right maxSchemaDepth
   , testCase "a binder opens a level, as the runtime parses it" $
-      textDepth "" (iterate (SerialOptional (fv "Opt")) (SerialList (Just r0) (fv "L") Nothing (SerialRef r0 (fv "L") [])) !! (maxSchemaDepth - 1))
+      textDepth "" (iterate (SerialOptional (fv "Opt")) (SerialList GeneralForm (Just r0) (fv "L") Nothing (SerialRef r0 (fv "L") [])) !! (maxSchemaDepth - 1))
         @?= Right (maxSchemaDepth + 1)
   , testCase "a hint opens a level, as the runtime parses it" $
       textDepth "h" (lists maxSchemaDepth int) @?= Right (2 * maxSchemaDepth + 1)
@@ -577,18 +581,18 @@ canonicalTests = testGroup "canonical schema text"
       concrete (SerialPack (hinted "Map" "dict") (packer, tree' (hinted "Tree" "Tree")))
         @?= "&11<Tree>m24kidsa^111vj"
   , testCase "a packer's hint reaches only the list it packs" $
-      concrete (SerialPack (hinted "Kids" "numpy.ndarray") (packer, SerialList Nothing (fv "List") Nothing (tree' (hinted "Tree" "dict"))))
+      concrete (SerialPack (hinted "Kids" "numpy.ndarray") (packer, SerialList GeneralForm Nothing (fv "List") Nothing (tree' (hinted "Tree" "dict"))))
         @?= "<numpy.ndarray>a&11<dict>m24kidsa^111vj"
   ]
   where
     r0 = RecId 0
     int = SerialPrim (fv "Int") PInt
-    u8s = SerialList Nothing (fv "List") Nothing (SerialList Nothing (fv "List") Nothing (SerialPrim (fv "U8") PU8))
-    lists n x = iterate (SerialList Nothing (fv "List") Nothing) x !! n
+    u8s = SerialList GeneralForm Nothing (fv "List") Nothing (SerialList GeneralForm Nothing (fv "List") Nothing (SerialPrim (fv "U8") PU8))
+    lists n x = iterate (SerialList GeneralForm Nothing (fv "List") Nothing) x !! n
     obj b n fs = SerialObject b NamRecord (fv n) [] [(Key k, x) | (k, x) <- fs]
     tree' v =
       SerialObject (Just r0) NamRecord v []
-        [ (Key "kids", SerialList Nothing (fv "List") Nothing (SerialRef r0 v []))
+        [ (Key "kids", SerialList GeneralForm Nothing (fv "List") Nothing (SerialRef r0 v []))
         , (Key "v", int) ]
     packer = TypePacker (VarF (fv "P")) (VarF (fv "Q")) (Idx 0 src) (Idx 1 src)
     src = Source (SrcName "f") (makeLang "py" "py") Nothing (EV "f") Nothing [] [] False False False

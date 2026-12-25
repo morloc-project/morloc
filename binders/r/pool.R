@@ -121,6 +121,8 @@ morloc_remote_call                   <- function(...){ .Call("morloc_remote_call
 # always pass the flag explicitly.
 morloc_get_value                     <- function(packet, schema, check_nul = TRUE){ .Call("morloc_get_value", packet, schema, check_nul) }
 morloc_put_value                     <- function(value, schema, self_contained = FALSE){ .Call("morloc_put_value", value, schema, self_contained) }
+morloc_pack_value                    <- function(value, schema, self_contained){ .Call("morloc_pack_value", value, schema, self_contained) }
+morloc_read_packet                   <- function(packet, schema, check_nul){ .Call("morloc_read_packet", packet, schema, check_nul) }
 morloc_release_packet_shm            <- function(...){ .Call("morloc_release_packet_shm",            ...) }
 morloc_mlc_show                      <- function(...){ .Call("morloc_mlc_show",                      ...) }
 morloc_mlc_save_voidstar             <- function(...){ .Call("morloc_mlc_save_voidstar",             ...) }
@@ -129,6 +131,7 @@ morloc_mlc_load                      <- function(...){ .Call("morloc_mlc_load", 
 morloc_mlc_hash                      <- function(...){ .Call("morloc_mlc_hash",                      ...) }
 morloc_mlc_compare                   <- function(...){ .Call("morloc_mlc_compare",                   ...) }
 morloc_mlc_read                      <- function(...){ .Call("morloc_mlc_read",                      ...) }
+morloc_mlc_convert                   <- function(...){ .Call("morloc_mlc_convert",                   ...) }
 morloc_mlc_conform                   <- function(...){ .Call("morloc_mlc_conform",                   ...) }
 morloc_mlc_unpack                    <- function(schema, packet){
   packet <- as.raw(packet)
@@ -136,7 +139,7 @@ morloc_mlc_unpack                    <- function(schema, packet){
   if (length(packet) >= 32 && as.integer(packet[14]) == 2L) {
     stop("@unpack: the bytes are a reference into shared memory, not a value")
   }
-  morloc_get_value(packet, schema)
+  morloc_read_packet(packet, schema, TRUE)
 }
 morloc_mlc_open_ifile                <- function(...){ .Call("morloc_mlc_open_ifile",                ...) }
 morloc_mlc_close                     <- function(...){ .Call("morloc_mlc_close",                     ...) }
@@ -219,7 +222,7 @@ mlc_fold <- function(schema, init, step, combine, f) {
   side <- NULL
   while (length(b <- morloc_mlc_side_next(t[[2L]])) == 1L) {
     if (is.null(side)) side <- list(mlc_fold_copy(init))
-    side[[1L]] <- mlc_fork_checked(morloc_mlc_fork_generation(), step(side[[1L]], b[[1L]]))
+    side[1L] <- list(mlc_fork_checked(morloc_mlc_fork_generation(), step(side[[1L]], b[[1L]])))
   }
   values <- c(values, side)
   if (length(values) == 0L) mlc_fold_copy(init) else Reduce(function(a, b) mlc_fork_checked(morloc_mlc_fork_generation(), combine(a, b)), values)
@@ -309,18 +312,49 @@ morloc_mlc_try <- function(body, ok, err) {
     error = function(e) {
       # FORK-17
       morloc_mlc_exit_if_forked_since(g)
-      err(paste0(.mlc_message(e), trace))
+      msg <- paste0(.mlc_message(e), trace)
+      # FAIL-7
+      if (.Call("morloc_is_crossing")) stop(msg, call. = FALSE)
+      err(msg)
     }
   )
 }
 
-# A condition's message. Base's generic, dispatched from the global
+# FAIL-7: runs source code that converts a value between languages. No @try
+# takes an error in it.
+morloc_mlc_cross <- function(convert) {
+  withCallingHandlers(convert(), error = function(e) .Call("morloc_conversion_failed", .mlc_message(e)))
+}
+
+.mlc_eval_cross <- function(call, env) morloc_mlc_cross(function() eval(call, env))
+
+# FAIL-7: a value that has no form in another language.
+.mlc_refuse_conversion <- function(why) {
+  .Call("morloc_conversion_failed", why)
+  stop(why, call. = FALSE)
+}
+
+# Records a failing call's arguments for --debug. One that cannot be packed
+# is left out: its failure is not the call's.
+morloc_mlc_record_arguments <- function(record) {
+  outer <- .Call("morloc_is_crossing")
+  quiet <- .Call("morloc_quiet_conversions", TRUE)
+  on.exit({
+    .Call("morloc_quiet_conversions", quiet)
+    .Call("morloc_set_crossing", outer)
+  })
+  tryCatch(record(), error = function(e) NULL)
+}
+
+# A condition's message, as one string. Base's generic, dispatched from the global
 # environment so a user's own condition classes keep their methods.
 .mlc_message <- function(e) {
-  tryCatch(
+  text <- tryCatch(
     eval(quote(base::conditionMessage(e)), list(e = e), globalenv()),
-    error = function(failed) if (is.character(e$message)) e$message else "an error whose message cannot be read"
+    error = function(failed) unclass(e)$message
   )
+  if (is.character(text) && length(text) > 0L) paste(text, collapse = "\n")
+  else "an error whose message cannot be read"
 }
 
 # A failure's trace (DIAG-5, EMIT-3): each named generated function carries
@@ -418,7 +452,9 @@ mlc_encode <- function(value, codec, self_contained = FALSE) {
   if (mlc_is_closure_codec(codec)) {
     morloc_put_value(mlc_reify(value, MLC_HOME_LANG), codec$tuple_schema, self_contained)
   } else if (inherits(codec, "mlc_wire_codec")) {
-    morloc_put_value(codec$to_wire(value), codec$schema, self_contained)
+    force(value)
+    wire <- morloc_mlc_cross(function() codec$to_wire(value))
+    morloc_put_value(wire, codec$schema, self_contained)
   } else {
     morloc_put_value(value, codec, self_contained)
   }
@@ -430,7 +466,8 @@ mlc_decode <- function(pkt, codec) {
   if (mlc_is_closure_codec(codec)) {
     mlc_reflect_from_tuple(morloc_get_value(pkt, codec$tuple_schema), codec$arg_codecs, codec$res_codec)
   } else if (inherits(codec, "mlc_wire_codec")) {
-    codec$from_wire(morloc_get_value(pkt, codec$schema))
+    wire <- morloc_get_value(pkt, codec$schema)
+    morloc_mlc_cross(function() codec$from_wire(wire))
   } else {
     morloc_get_value(pkt, codec)
   }
@@ -459,7 +496,7 @@ mlc_reify <- function(f, home_lang) {
   if (!is.null(origin)) return(origin)
   mid <- attr(f, "morloc_mid")
   if (is.null(mid)) {
-    stop("morloc: cannot reify a function that morloc did not create; a function value made by host code has no identity to send across a pool boundary", call. = FALSE)
+    .mlc_refuse_conversion("morloc: cannot reify a function that morloc did not create; a function value made by host code has no identity to send across a pool boundary")
   }
   captured <- attr(f, "morloc_captured")
   if (is.null(captured)) captured <- list()
@@ -681,7 +718,7 @@ mlc_start <- function() {
 # every call, @try and partial application runs through are compiled here.
 local(for (name in c(".mlc_entry", "morloc_get_value", "morloc_put_value", "morloc_release_packet_shm",
                      "morloc_foreign_call", "mlc_encode", "mlc_decode", "mlc_is_closure_codec", "mlc_call_released",
-                     "morloc_mlc_try", "mlc_papply", "mlc_pap")) {
+                     "morloc_mlc_try", "morloc_mlc_cross", "mlc_papply", "mlc_pap")) {
   assign(name, compiler::cmpfun(get(name, envir = .__morloc)), envir = .__morloc)
 })
 lockEnvironment(.__morloc, bindings = TRUE)

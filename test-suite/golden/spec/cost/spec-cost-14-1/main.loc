@@ -4,7 +4,7 @@
 -- renders its result in Python. Run in Python, the body would cross into C++
 -- once per level; run in C++, the call crosses twice in all, its argument in
 -- and its result out. The realizer runs the recursion in C++. The placement
--- listing of `morloc typecheck --realize` is the output; the run checks the
+-- listing of `morloc dump placement` is the output; the run checks the
 -- program still computes.
 
 --' Recursion counted one deeper

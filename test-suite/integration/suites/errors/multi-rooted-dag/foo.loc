@@ -1,9 +1,4 @@
--- One file declaring two modules where neither imports the other
--- yields a multi-rooted module DAG. This trips an internal "Compiler
--- bug" path. The diagnostic must report the real Haskell source
--- location and a link to the issue tracker -- it must NOT contain the
--- literal C-preprocessor tokens "(__FILE__:__LINE__)", which never
--- expand inside Haskell string literals.
+-- Two modules of one file, neither importing the other (MOD-1).
 module main (foo)
 foo :: Int
 foo = 42

@@ -1,0 +1,42 @@
+-- FAIL-7 where a kept failure has no plain form, and where a later use
+-- follows an effect: a table read under a lambda and in @try arguments of two
+-- pools, and a value read in a @try, then again after a statement.
+module main (underLambda, twoPools, readAfter)
+
+import root-py
+import root-cpp
+import table-py
+
+source Py from "lib.py" ("mk", "rows", "note", "boom", "add")
+source Cpp from "lib.hpp" ("twice")
+
+mk :: n@Int -> Table n {x = Int}
+rows :: Table n {x = Int} -> Int -> Int
+note :: Str -> <IO> ()
+boom :: Int -> Int
+add :: Int -> Int -> Int
+twice :: Int -> Int
+
+rep :: Try Str Int -> Str
+rep r = match r
+  | (Ok _) = "ok"
+  | (Err _) = "caught"
+
+tbl :: Table 3 {x = Int}
+tbl = mk 3
+
+underLambda :: Int -> [Int]
+underLambda n = map (\i -> rows tbl i) [1, n]
+
+twoPools :: Int -> (Str, Str)
+twoPools n = (rep (@try (rows t 1)), rep (@try (twice (rows t (boom n)))))
+  where
+    t = mk 3
+
+readAfter :: Int -> <IO> Int
+readAfter n = do
+  r <- @try (do add y 1)
+  note (rep r)
+  add y 1
+  where
+    y = boom n

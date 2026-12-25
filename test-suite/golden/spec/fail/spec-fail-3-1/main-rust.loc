@@ -1,0 +1,157 @@
+--' @try covers the work that computes its suspension
+module main
+  ( inlineArg, nativeArg, letArg, whereArg, condArg, fnArg, fnLetDo
+  , held, nested, constant, partialArg, once, atCall, plain
+  , throwAtTry, returned, unitArg, recursive )
+
+import root-rust
+
+effect Rand
+
+source Rust from "lib.rs" ("roll", "neg", "add", "work", "boom", "touch")
+
+roll :: Int -> <Rand> Int
+neg :: Int -> Int
+add :: Int -> Int -> Int
+work :: Int -> Int
+boom :: Int -> Int
+touch :: Int -> <Rand> ()
+
+check :: Int -> Int
+check n
+  ? n < 1 = @throw "bad"
+  : n
+
+report :: Try Str a -> Str
+report r = match r
+  | (Ok _) = "ok"
+  | (Err e) = "caught"
+
+inlineArg :: Int -> <Rand> Str
+inlineArg n = do
+  r <- @try (roll (check n))
+  report r
+
+nativeArg :: Int -> <Rand> Str
+nativeArg n = do
+  r <- @try (roll (boom n))
+  report r
+
+letArg :: Int -> <Rand> Str
+letArg n = do
+  let s = roll (check n)
+  r <- @try s
+  report r
+
+whereArg :: Int -> <Rand> Str
+whereArg n = do
+  r <- @try s
+  report r
+  where
+    s = roll (check n)
+
+choose :: Int -> <Rand> Int
+choose n
+  ? check n > 5 = roll 1
+  : roll 2
+
+condArg :: Int -> <Rand> Str
+condArg n = do
+  r <- @try (choose n)
+  report r
+
+act :: Int -> <Rand> Int
+act n = roll (check n)
+
+fnArg :: Int -> <Rand> Str
+fnArg n = do
+  r <- @try (act n)
+  report r
+
+workThenDo :: Int -> <Rand> Int
+workThenDo n = let k = check n in do
+  a <- roll k
+  roll (add a k)
+
+fnLetDo :: Int -> <Rand> Str
+fnLetDo n = do
+  r <- @try (workThenDo n)
+  report r
+
+held :: Int -> <Rand> Str
+held n = do
+  let t = @try (roll (check n))
+  r <- t
+  report r
+
+-- the inner @try catches, so the outer one sees a success
+nested :: Int -> <Rand> Str
+nested n = do
+  r <- @try (@try (roll (check n)))
+  match r
+    | (Ok q) = "inner #{report q}"
+    | (Err e) = "outer caught"
+
+constant :: Int -> <Rand> Str
+constant n = do
+  r <- @try (roll (check 0))
+  report r
+
+partialArg :: Int -> Str
+partialArg n = report (@try (add (check n)))
+
+-- the work that computes the suspension runs once
+once :: Int -> <Rand> Str
+once n = do
+  r <- @try (roll (work n))
+  report r
+
+safe :: <e> a -> <e> (Try Str a)
+safe x = @try x
+
+-- an argument is evaluated at the application, outside the callee's @try
+atCall :: Int -> <Rand> Str
+atCall n = do
+  r <- safe (roll (check n))
+  report r
+
+plain :: Int -> <Rand> Str
+plain n = do
+  r <- @try (roll n)
+  report r
+
+tryish :: Int -> Try Str Int
+tryish n
+  ? n < 1 = @throw "bad"
+  : Ok n
+
+-- no @try is written, so the throw ends the run
+throwAtTry :: Int -> Str
+throwAtTry n = report (tryish n)
+
+keep :: a -> Try Str a
+keep x = @try x
+
+-- a pure @try of a suspension returns the suspension; nothing runs it
+returned :: Int -> Str
+returned n = report (keep (fails n))
+
+fails :: Int -> <Rand> Int
+fails n = do
+  a <- roll n
+  boom a
+
+unitArg :: Int -> <Rand> Str
+unitArg n = do
+  r <- @try (touch (check n))
+  report r
+
+down :: Int -> Int -> <Rand> Int
+down k n
+  ? k < 1 = roll (check n)
+  : down (k - 1) n
+
+recursive :: Int -> <Rand> Str
+recursive n = do
+  r <- @try (down 3 n)
+  report r

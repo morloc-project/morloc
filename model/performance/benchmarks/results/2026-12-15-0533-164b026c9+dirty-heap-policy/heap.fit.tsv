@@ -1,0 +1,479 @@
+# heap 2026-12-15 05:33 load=0.32 load_max=1.08 morloc=0.117.0 commit=164b026c9+dirty cpu=AMD Ryzen 5 7535U with Radeon Graphics cores=12
+item	param	value	unit	note
+HEAP-1	drain.rs.adaptive.256.ms	75.0471	ms	wall
+HEAP-1	drain.rs.adaptive.256.flt	6522	faults	minor faults
+HEAP-1	drain.rs.adaptive.256.hwm	24.3516	MiB	pool peak resident
+HEAP-1	drain.rs.static.256.ms	75.0179	ms	wall
+HEAP-1	drain.rs.static.256.flt	6523	faults	minor faults
+HEAP-1	drain.rs.static.256.hwm	24.3906	MiB	pool peak resident
+HEAP-1	drain.rs.glibc.256.ms	77.8279	ms	wall
+HEAP-1	drain.rs.glibc.256.flt	8572	faults	minor faults
+HEAP-1	drain.rs.glibc.256.hwm	24.5039	MiB	pool peak resident
+HEAP-1	drain.rs.adaptive.1024.ms	69.7164	ms	wall
+HEAP-1	drain.rs.adaptive.1024.flt	6520	faults	minor faults
+HEAP-1	drain.rs.adaptive.1024.hwm	24.4609	MiB	pool peak resident
+HEAP-1	drain.rs.static.1024.ms	69.0686	ms	wall
+HEAP-1	drain.rs.static.1024.flt	6520	faults	minor faults
+HEAP-1	drain.rs.static.1024.hwm	24.3906	MiB	pool peak resident
+HEAP-1	drain.rs.glibc.1024.ms	75.2792	ms	wall
+HEAP-1	drain.rs.glibc.1024.flt	8574	faults	minor faults
+HEAP-1	drain.rs.glibc.1024.hwm	24.5195	MiB	pool peak resident
+HEAP-1	drain.rs.adaptive.4096.ms	68.9806	ms	wall
+HEAP-1	drain.rs.adaptive.4096.flt	6524	faults	minor faults
+HEAP-1	drain.rs.adaptive.4096.hwm	24.3789	MiB	pool peak resident
+HEAP-1	drain.rs.static.4096.ms	71.8255	ms	wall
+HEAP-1	drain.rs.static.4096.flt	6523	faults	minor faults
+HEAP-1	drain.rs.static.4096.hwm	24.5547	MiB	pool peak resident
+HEAP-1	drain.rs.glibc.4096.ms	71.8626	ms	wall
+HEAP-1	drain.rs.glibc.4096.flt	8571	faults	minor faults
+HEAP-1	drain.rs.glibc.4096.hwm	24.5273	MiB	pool peak resident
+HEAP-1	drain.rs.adaptive.16384.ms	71.4795	ms	wall
+HEAP-1	drain.rs.adaptive.16384.flt	6522	faults	minor faults
+HEAP-1	drain.rs.adaptive.16384.hwm	24.3047	MiB	pool peak resident
+HEAP-1	drain.rs.static.16384.ms	71.567	ms	wall
+HEAP-1	drain.rs.static.16384.flt	6522	faults	minor faults
+HEAP-1	drain.rs.static.16384.hwm	24.3438	MiB	pool peak resident
+HEAP-1	drain.rs.glibc.16384.ms	74.2272	ms	wall
+HEAP-1	drain.rs.glibc.16384.flt	8573	faults	minor faults
+HEAP-1	drain.rs.glibc.16384.hwm	24.4609	MiB	pool peak resident
+HEAP-1	drain.rs.adaptive.65536.ms	73.9946	ms	wall
+HEAP-1	drain.rs.adaptive.65536.flt	6524	faults	minor faults
+HEAP-1	drain.rs.adaptive.65536.hwm	24.4336	MiB	pool peak resident
+HEAP-1	drain.rs.static.65536.ms	76.0448	ms	wall
+HEAP-1	drain.rs.static.65536.flt	6525	faults	minor faults
+HEAP-1	drain.rs.static.65536.hwm	24.3711	MiB	pool peak resident
+HEAP-1	drain.rs.glibc.65536.ms	79.3709	ms	wall
+HEAP-1	drain.rs.glibc.65536.flt	8571	faults	minor faults
+HEAP-1	drain.rs.glibc.65536.hwm	24.4141	MiB	pool peak resident
+HEAP-1	drain.cpp.adaptive.256.ms	73.5531	ms	wall
+HEAP-1	drain.cpp.adaptive.256.flt	6826	faults	minor faults
+HEAP-1	drain.cpp.adaptive.256.hwm	26.2734	MiB	pool peak resident
+HEAP-1	drain.cpp.static.256.ms	73.9908	ms	wall
+HEAP-1	drain.cpp.static.256.flt	6828	faults	minor faults
+HEAP-1	drain.cpp.static.256.hwm	26.3281	MiB	pool peak resident
+HEAP-1	drain.cpp.glibc.256.ms	76.4731	ms	wall
+HEAP-1	drain.cpp.glibc.256.flt	8875	faults	minor faults
+HEAP-1	drain.cpp.glibc.256.hwm	26.332	MiB	pool peak resident
+HEAP-1	drain.cpp.adaptive.1024.ms	68.6606	ms	wall
+HEAP-1	drain.cpp.adaptive.1024.flt	6829	faults	minor faults
+HEAP-1	drain.cpp.adaptive.1024.hwm	26.2969	MiB	pool peak resident
+HEAP-1	drain.cpp.static.1024.ms	70.6474	ms	wall
+HEAP-1	drain.cpp.static.1024.flt	6825	faults	minor faults
+HEAP-1	drain.cpp.static.1024.hwm	26.3203	MiB	pool peak resident
+HEAP-1	drain.cpp.glibc.1024.ms	73.7764	ms	wall
+HEAP-1	drain.cpp.glibc.1024.flt	8876	faults	minor faults
+HEAP-1	drain.cpp.glibc.1024.hwm	26.3672	MiB	pool peak resident
+HEAP-1	drain.cpp.adaptive.4096.ms	70.9158	ms	wall
+HEAP-1	drain.cpp.adaptive.4096.flt	6827	faults	minor faults
+HEAP-1	drain.cpp.adaptive.4096.hwm	26.2969	MiB	pool peak resident
+HEAP-1	drain.cpp.static.4096.ms	73.0261	ms	wall
+HEAP-1	drain.cpp.static.4096.flt	6826	faults	minor faults
+HEAP-1	drain.cpp.static.4096.hwm	26.2617	MiB	pool peak resident
+HEAP-1	drain.cpp.glibc.4096.ms	74.0534	ms	wall
+HEAP-1	drain.cpp.glibc.4096.flt	8876	faults	minor faults
+HEAP-1	drain.cpp.glibc.4096.hwm	26.2109	MiB	pool peak resident
+HEAP-1	drain.cpp.adaptive.16384.ms	72.0814	ms	wall
+HEAP-1	drain.cpp.adaptive.16384.flt	6825	faults	minor faults
+HEAP-1	drain.cpp.adaptive.16384.hwm	26.0898	MiB	pool peak resident
+HEAP-1	drain.cpp.static.16384.ms	71.851	ms	wall
+HEAP-1	drain.cpp.static.16384.flt	6826	faults	minor faults
+HEAP-1	drain.cpp.static.16384.hwm	26.1602	MiB	pool peak resident
+HEAP-1	drain.cpp.glibc.16384.ms	74.1428	ms	wall
+HEAP-1	drain.cpp.glibc.16384.flt	8874	faults	minor faults
+HEAP-1	drain.cpp.glibc.16384.hwm	26.3477	MiB	pool peak resident
+HEAP-1	drain.cpp.adaptive.65536.ms	74.3611	ms	wall
+HEAP-1	drain.cpp.adaptive.65536.flt	6826	faults	minor faults
+HEAP-1	drain.cpp.adaptive.65536.hwm	26.3047	MiB	pool peak resident
+HEAP-1	drain.cpp.static.65536.ms	73.5265	ms	wall
+HEAP-1	drain.cpp.static.65536.flt	6826	faults	minor faults
+HEAP-1	drain.cpp.static.65536.hwm	26.2773	MiB	pool peak resident
+HEAP-1	drain.cpp.glibc.65536.ms	79.0954	ms	wall
+HEAP-1	drain.cpp.glibc.65536.flt	8875	faults	minor faults
+HEAP-1	drain.cpp.glibc.65536.hwm	26.2383	MiB	pool peak resident
+HEAP-1	drain.py.adaptive.256.ms	1077.68	ms	wall
+HEAP-1	drain.py.adaptive.256.flt	205753	faults	minor faults
+HEAP-1	drain.py.adaptive.256.hwm	106.543	MiB	pool peak resident
+HEAP-1	drain.py.static.256.ms	1181.06	ms	wall
+HEAP-1	drain.py.static.256.flt	236490	faults	minor faults
+HEAP-1	drain.py.static.256.hwm	106.348	MiB	pool peak resident
+HEAP-1	drain.py.glibc.256.ms	1148.19	ms	wall
+HEAP-1	drain.py.glibc.256.flt	209940	faults	minor faults
+HEAP-1	drain.py.glibc.256.hwm	106.594	MiB	pool peak resident
+HEAP-1	drain.py.adaptive.1024.ms	1096.24	ms	wall
+HEAP-1	drain.py.adaptive.1024.flt	205850	faults	minor faults
+HEAP-1	drain.py.adaptive.1024.hwm	106.566	MiB	pool peak resident
+HEAP-1	drain.py.static.1024.ms	1196.46	ms	wall
+HEAP-1	drain.py.static.1024.flt	236621	faults	minor faults
+HEAP-1	drain.py.static.1024.hwm	106.809	MiB	pool peak resident
+HEAP-1	drain.py.glibc.1024.ms	1116.94	ms	wall
+HEAP-1	drain.py.glibc.1024.flt	210018	faults	minor faults
+HEAP-1	drain.py.glibc.1024.hwm	106.797	MiB	pool peak resident
+HEAP-1	drain.py.adaptive.4096.ms	1123.36	ms	wall
+HEAP-1	drain.py.adaptive.4096.flt	209722	faults	minor faults
+HEAP-1	drain.py.adaptive.4096.hwm	106.809	MiB	pool peak resident
+HEAP-1	drain.py.static.4096.ms	1199.37	ms	wall
+HEAP-1	drain.py.static.4096.flt	240397	faults	minor faults
+HEAP-1	drain.py.static.4096.hwm	106.734	MiB	pool peak resident
+HEAP-1	drain.py.glibc.4096.ms	1150.6	ms	wall
+HEAP-1	drain.py.glibc.4096.flt	213889	faults	minor faults
+HEAP-1	drain.py.glibc.4096.hwm	106.68	MiB	pool peak resident
+HEAP-1	drain.py.adaptive.16384.ms	1125.44	ms	wall
+HEAP-1	drain.py.adaptive.16384.flt	209661	faults	minor faults
+HEAP-1	drain.py.adaptive.16384.hwm	106.84	MiB	pool peak resident
+HEAP-1	drain.py.static.16384.ms	1205.13	ms	wall
+HEAP-1	drain.py.static.16384.flt	240404	faults	minor faults
+HEAP-1	drain.py.static.16384.hwm	106.898	MiB	pool peak resident
+HEAP-1	drain.py.glibc.16384.ms	1154.54	ms	wall
+HEAP-1	drain.py.glibc.16384.flt	213834	faults	minor faults
+HEAP-1	drain.py.glibc.16384.hwm	106.68	MiB	pool peak resident
+HEAP-1	drain.py.adaptive.65536.ms	1144.74	ms	wall
+HEAP-1	drain.py.adaptive.65536.flt	209662	faults	minor faults
+HEAP-1	drain.py.adaptive.65536.hwm	106.789	MiB	pool peak resident
+HEAP-1	drain.py.static.65536.ms	1204.88	ms	wall
+HEAP-1	drain.py.static.65536.flt	240405	faults	minor faults
+HEAP-1	drain.py.static.65536.hwm	106.691	MiB	pool peak resident
+HEAP-1	drain.py.glibc.65536.ms	1144.57	ms	wall
+HEAP-1	drain.py.glibc.65536.flt	213831	faults	minor faults
+HEAP-1	drain.py.glibc.65536.hwm	106.84	MiB	pool peak resident
+HEAP-2	churn.rs.adaptive.256.ms	9.011	ms	inside the pool
+HEAP-2	churn.rs.adaptive.256.flt	64	faults	minor faults
+HEAP-2	churn.rs.adaptive.256.hwm	7.89453	MiB	pool peak resident
+HEAP-2	churn.rs.static.256.ms	8.733	ms	inside the pool
+HEAP-2	churn.rs.static.256.flt	64	faults	minor faults
+HEAP-2	churn.rs.static.256.hwm	7.94922	MiB	pool peak resident
+HEAP-2	churn.rs.glibc.256.ms	9.098	ms	inside the pool
+HEAP-2	churn.rs.glibc.256.flt	129	faults	minor faults
+HEAP-2	churn.rs.glibc.256.hwm	7.91797	MiB	pool peak resident
+HEAP-2	churn.rs.adaptive.1024.ms	12.074	ms	inside the pool
+HEAP-2	churn.rs.adaptive.1024.flt	256	faults	minor faults
+HEAP-2	churn.rs.adaptive.1024.hwm	8.71484	MiB	pool peak resident
+HEAP-2	churn.rs.static.1024.ms	11.901	ms	inside the pool
+HEAP-2	churn.rs.static.1024.flt	256	faults	minor faults
+HEAP-2	churn.rs.static.1024.hwm	8.66797	MiB	pool peak resident
+HEAP-2	churn.rs.glibc.1024.ms	12.798	ms	inside the pool
+HEAP-2	churn.rs.glibc.1024.flt	513	faults	minor faults
+HEAP-2	churn.rs.glibc.1024.hwm	8.69922	MiB	pool peak resident
+HEAP-2	churn.rs.adaptive.4096.ms	13.827	ms	inside the pool
+HEAP-2	churn.rs.adaptive.4096.flt	1024	faults	minor faults
+HEAP-2	churn.rs.adaptive.4096.hwm	11.6914	MiB	pool peak resident
+HEAP-2	churn.rs.static.4096.ms	13.716	ms	inside the pool
+HEAP-2	churn.rs.static.4096.flt	1024	faults	minor faults
+HEAP-2	churn.rs.static.4096.hwm	11.6797	MiB	pool peak resident
+HEAP-2	churn.rs.glibc.4096.ms	15.553	ms	inside the pool
+HEAP-2	churn.rs.glibc.4096.flt	2049	faults	minor faults
+HEAP-2	churn.rs.glibc.4096.hwm	11.6523	MiB	pool peak resident
+HEAP-2	churn.rs.adaptive.16384.ms	60.181	ms	inside the pool
+HEAP-2	churn.rs.adaptive.16384.flt	4096	faults	minor faults
+HEAP-2	churn.rs.adaptive.16384.hwm	23.6992	MiB	pool peak resident
+HEAP-2	churn.rs.static.16384.ms	62.757	ms	inside the pool
+HEAP-2	churn.rs.static.16384.flt	4096	faults	minor faults
+HEAP-2	churn.rs.static.16384.hwm	23.7266	MiB	pool peak resident
+HEAP-2	churn.rs.glibc.16384.ms	68.743	ms	inside the pool
+HEAP-2	churn.rs.glibc.16384.flt	8193	faults	minor faults
+HEAP-2	churn.rs.glibc.16384.hwm	23.7188	MiB	pool peak resident
+HEAP-2	churn.rs.adaptive.65536.ms	585.209	ms	inside the pool
+HEAP-2	churn.rs.adaptive.65536.flt	262160	faults	minor faults
+HEAP-2	churn.rs.adaptive.65536.hwm	71.4492	MiB	pool peak resident
+HEAP-2	churn.rs.static.65536.ms	586.102	ms	inside the pool
+HEAP-2	churn.rs.static.65536.flt	262160	faults	minor faults
+HEAP-2	churn.rs.static.65536.hwm	71.4844	MiB	pool peak resident
+HEAP-2	churn.rs.glibc.65536.ms	589.161	ms	inside the pool
+HEAP-2	churn.rs.glibc.65536.flt	262160	faults	minor faults
+HEAP-2	churn.rs.glibc.65536.hwm	71.3164	MiB	pool peak resident
+HEAP-2	churn.cpp.adaptive.256.ms	9.413	ms	inside the pool
+HEAP-2	churn.cpp.adaptive.256.flt	64	faults	minor faults
+HEAP-2	churn.cpp.adaptive.256.hwm	9.98047	MiB	pool peak resident
+HEAP-2	churn.cpp.static.256.ms	9.096	ms	inside the pool
+HEAP-2	churn.cpp.static.256.flt	64	faults	minor faults
+HEAP-2	churn.cpp.static.256.hwm	9.98047	MiB	pool peak resident
+HEAP-2	churn.cpp.glibc.256.ms	9.183	ms	inside the pool
+HEAP-2	churn.cpp.glibc.256.flt	129	faults	minor faults
+HEAP-2	churn.cpp.glibc.256.hwm	9.95312	MiB	pool peak resident
+HEAP-2	churn.cpp.adaptive.1024.ms	12.203	ms	inside the pool
+HEAP-2	churn.cpp.adaptive.1024.flt	256	faults	minor faults
+HEAP-2	churn.cpp.adaptive.1024.hwm	10.6836	MiB	pool peak resident
+HEAP-2	churn.cpp.static.1024.ms	12.549	ms	inside the pool
+HEAP-2	churn.cpp.static.1024.flt	256	faults	minor faults
+HEAP-2	churn.cpp.static.1024.hwm	10.7188	MiB	pool peak resident
+HEAP-2	churn.cpp.glibc.1024.ms	12.84	ms	inside the pool
+HEAP-2	churn.cpp.glibc.1024.flt	513	faults	minor faults
+HEAP-2	churn.cpp.glibc.1024.hwm	10.7148	MiB	pool peak resident
+HEAP-2	churn.cpp.adaptive.4096.ms	13.984	ms	inside the pool
+HEAP-2	churn.cpp.adaptive.4096.flt	1024	faults	minor faults
+HEAP-2	churn.cpp.adaptive.4096.hwm	13.7188	MiB	pool peak resident
+HEAP-2	churn.cpp.static.4096.ms	14.306	ms	inside the pool
+HEAP-2	churn.cpp.static.4096.flt	1024	faults	minor faults
+HEAP-2	churn.cpp.static.4096.hwm	13.7266	MiB	pool peak resident
+HEAP-2	churn.cpp.glibc.4096.ms	15.905	ms	inside the pool
+HEAP-2	churn.cpp.glibc.4096.flt	2049	faults	minor faults
+HEAP-2	churn.cpp.glibc.4096.hwm	13.6719	MiB	pool peak resident
+HEAP-2	churn.cpp.adaptive.16384.ms	60.866	ms	inside the pool
+HEAP-2	churn.cpp.adaptive.16384.flt	4096	faults	minor faults
+HEAP-2	churn.cpp.adaptive.16384.hwm	25.6875	MiB	pool peak resident
+HEAP-2	churn.cpp.static.16384.ms	59.377	ms	inside the pool
+HEAP-2	churn.cpp.static.16384.flt	4096	faults	minor faults
+HEAP-2	churn.cpp.static.16384.hwm	25.7148	MiB	pool peak resident
+HEAP-2	churn.cpp.glibc.16384.ms	66.656	ms	inside the pool
+HEAP-2	churn.cpp.glibc.16384.flt	8193	faults	minor faults
+HEAP-2	churn.cpp.glibc.16384.hwm	25.6797	MiB	pool peak resident
+HEAP-2	churn.cpp.adaptive.65536.ms	567.577	ms	inside the pool
+HEAP-2	churn.cpp.adaptive.65536.flt	262160	faults	minor faults
+HEAP-2	churn.cpp.adaptive.65536.hwm	73.5781	MiB	pool peak resident
+HEAP-2	churn.cpp.static.65536.ms	566.369	ms	inside the pool
+HEAP-2	churn.cpp.static.65536.flt	262160	faults	minor faults
+HEAP-2	churn.cpp.static.65536.hwm	73.2969	MiB	pool peak resident
+HEAP-2	churn.cpp.glibc.65536.ms	565.865	ms	inside the pool
+HEAP-2	churn.cpp.glibc.65536.flt	262160	faults	minor faults
+HEAP-2	churn.cpp.glibc.65536.hwm	73.543	MiB	pool peak resident
+HEAP-3	grow.rs.adaptive.8.ms	5.795	ms	inside the pool
+HEAP-3	grow.rs.adaptive.8.flt	2049	faults	minor faults
+HEAP-3	grow.rs.adaptive.8.hwm	15.7109	MiB	pool peak resident
+HEAP-3	grow.rs.static.8.ms	5.561	ms	inside the pool
+HEAP-3	grow.rs.static.8.flt	2049	faults	minor faults
+HEAP-3	grow.rs.static.8.hwm	15.6328	MiB	pool peak resident
+HEAP-3	grow.rs.glibc.8.ms	4.43	ms	inside the pool
+HEAP-3	grow.rs.glibc.8.flt	2066	faults	minor faults
+HEAP-3	grow.rs.glibc.8.hwm	15.4883	MiB	pool peak resident
+HEAP-3	grow.rs.adaptive.32.ms	22.939	ms	inside the pool
+HEAP-3	grow.rs.adaptive.32.flt	8193	faults	minor faults
+HEAP-3	grow.rs.adaptive.32.hwm	39.7305	MiB	pool peak resident
+HEAP-3	grow.rs.static.32.ms	22.853	ms	inside the pool
+HEAP-3	grow.rs.static.32.flt	8193	faults	minor faults
+HEAP-3	grow.rs.static.32.hwm	39.6953	MiB	pool peak resident
+HEAP-3	grow.rs.glibc.32.ms	17.109	ms	inside the pool
+HEAP-3	grow.rs.glibc.32.flt	8210	faults	minor faults
+HEAP-3	grow.rs.glibc.32.hwm	39.4727	MiB	pool peak resident
+HEAP-3	grow.rs.adaptive.128.ms	111.098	ms	inside the pool
+HEAP-3	grow.rs.adaptive.128.flt	40962	faults	minor faults
+HEAP-3	grow.rs.adaptive.128.hwm	167.523	MiB	pool peak resident
+HEAP-3	grow.rs.static.128.ms	110.212	ms	inside the pool
+HEAP-3	grow.rs.static.128.flt	40962	faults	minor faults
+HEAP-3	grow.rs.static.128.hwm	167.328	MiB	pool peak resident
+HEAP-3	grow.rs.glibc.128.ms	74.777	ms	inside the pool
+HEAP-3	grow.rs.glibc.128.flt	32786	faults	minor faults
+HEAP-3	grow.rs.glibc.128.hwm	135.414	MiB	pool peak resident
+HEAP-3	grow.rs.adaptive.512.ms	332.879	ms	inside the pool
+HEAP-3	grow.rs.adaptive.512.flt	139266	faults	minor faults
+HEAP-3	grow.rs.adaptive.512.hwm	551.332	MiB	pool peak resident
+HEAP-3	grow.rs.static.512.ms	338.99	ms	inside the pool
+HEAP-3	grow.rs.static.512.flt	139266	faults	minor faults
+HEAP-3	grow.rs.static.512.hwm	551.375	MiB	pool peak resident
+HEAP-3	grow.rs.glibc.512.ms	311.321	ms	inside the pool
+HEAP-3	grow.rs.glibc.512.flt	131091	faults	minor faults
+HEAP-3	grow.rs.glibc.512.hwm	519.527	MiB	pool peak resident
+HEAP-3	grow.cpp.adaptive.8.ms	8.439	ms	inside the pool
+HEAP-3	grow.cpp.adaptive.8.flt	4097	faults	minor faults
+HEAP-3	grow.cpp.adaptive.8.hwm	25.6953	MiB	pool peak resident
+HEAP-3	grow.cpp.static.8.ms	8.218	ms	inside the pool
+HEAP-3	grow.cpp.static.8.flt	4097	faults	minor faults
+HEAP-3	grow.cpp.static.8.hwm	25.7227	MiB	pool peak resident
+HEAP-3	grow.cpp.glibc.8.ms	8.767	ms	inside the pool
+HEAP-3	grow.cpp.glibc.8.flt	4103	faults	minor faults
+HEAP-3	grow.cpp.glibc.8.hwm	17.5781	MiB	pool peak resident
+HEAP-3	grow.cpp.adaptive.32.ms	32.297	ms	inside the pool
+HEAP-3	grow.cpp.adaptive.32.flt	16386	faults	minor faults
+HEAP-3	grow.cpp.adaptive.32.hwm	73.582	MiB	pool peak resident
+HEAP-3	grow.cpp.static.32.ms	33.314	ms	inside the pool
+HEAP-3	grow.cpp.static.32.flt	16386	faults	minor faults
+HEAP-3	grow.cpp.static.32.hwm	73.3164	MiB	pool peak resident
+HEAP-3	grow.cpp.glibc.32.ms	34.599	ms	inside the pool
+HEAP-3	grow.cpp.glibc.32.flt	16393	faults	minor faults
+HEAP-3	grow.cpp.glibc.32.hwm	41.6602	MiB	pool peak resident
+HEAP-3	grow.cpp.adaptive.128.ms	148.275	ms	inside the pool
+HEAP-3	grow.cpp.adaptive.128.flt	65540	faults	minor faults
+HEAP-3	grow.cpp.adaptive.128.hwm	169.484	MiB	pool peak resident
+HEAP-3	grow.cpp.static.128.ms	148.277	ms	inside the pool
+HEAP-3	grow.cpp.static.128.flt	65540	faults	minor faults
+HEAP-3	grow.cpp.static.128.hwm	169.551	MiB	pool peak resident
+HEAP-3	grow.cpp.glibc.128.ms	147.857	ms	inside the pool
+HEAP-3	grow.cpp.glibc.128.flt	65547	faults	minor faults
+HEAP-3	grow.cpp.glibc.128.hwm	137.504	MiB	pool peak resident
+HEAP-3	grow.cpp.adaptive.512.ms	613.43	ms	inside the pool
+HEAP-3	grow.cpp.adaptive.512.flt	262150	faults	minor faults
+HEAP-3	grow.cpp.adaptive.512.hwm	553.562	MiB	pool peak resident
+HEAP-3	grow.cpp.static.512.ms	623.956	ms	inside the pool
+HEAP-3	grow.cpp.static.512.flt	262150	faults	minor faults
+HEAP-3	grow.cpp.static.512.hwm	553.527	MiB	pool peak resident
+HEAP-3	grow.cpp.glibc.512.ms	634.463	ms	inside the pool
+HEAP-3	grow.cpp.glibc.512.flt	262157	faults	minor faults
+HEAP-3	grow.cpp.glibc.512.hwm	521.367	MiB	pool peak resident
+HEAP-3	grow.py.adaptive.8.ms	3.588	ms	inside the pool
+HEAP-3	grow.py.adaptive.8.flt	2039	faults	minor faults
+HEAP-3	grow.py.adaptive.8.hwm	24.9336	MiB	pool peak resident
+HEAP-3	grow.py.static.8.ms	3.634	ms	inside the pool
+HEAP-3	grow.py.static.8.flt	2039	faults	minor faults
+HEAP-3	grow.py.static.8.hwm	25.0195	MiB	pool peak resident
+HEAP-3	grow.py.glibc.8.ms	4.435	ms	inside the pool
+HEAP-3	grow.py.glibc.8.flt	2090	faults	minor faults
+HEAP-3	grow.py.glibc.8.hwm	24.6641	MiB	pool peak resident
+HEAP-3	grow.py.adaptive.32.ms	33.8	ms	inside the pool
+HEAP-3	grow.py.adaptive.32.flt	15904	faults	minor faults
+HEAP-3	grow.py.adaptive.32.hwm	76.7305	MiB	pool peak resident
+HEAP-3	grow.py.static.32.ms	25.293	ms	inside the pool
+HEAP-3	grow.py.static.32.flt	11989	faults	minor faults
+HEAP-3	grow.py.static.32.hwm	63.1172	MiB	pool peak resident
+HEAP-3	grow.py.glibc.32.ms	18.474	ms	inside the pool
+HEAP-3	grow.py.glibc.32.flt	8233	faults	minor faults
+HEAP-3	grow.py.glibc.32.hwm	48.8906	MiB	pool peak resident
+HEAP-3	grow.py.adaptive.128.ms	91.857	ms	inside the pool
+HEAP-3	grow.py.adaptive.128.flt	40480	faults	minor faults
+HEAP-3	grow.py.adaptive.128.hwm	160.727	MiB	pool peak resident
+HEAP-3	grow.py.static.128.ms	85.415	ms	inside the pool
+HEAP-3	grow.py.static.128.flt	36565	faults	minor faults
+HEAP-3	grow.py.static.128.hwm	159.406	MiB	pool peak resident
+HEAP-3	grow.py.glibc.128.ms	75.352	ms	inside the pool
+HEAP-3	grow.py.glibc.128.flt	32809	faults	minor faults
+HEAP-3	grow.py.glibc.128.hwm	144.773	MiB	pool peak resident
+HEAP-3	grow.py.adaptive.512.ms	320.4	ms	inside the pool
+HEAP-3	grow.py.adaptive.512.flt	138785	faults	minor faults
+HEAP-3	grow.py.adaptive.512.hwm	544.48	MiB	pool peak resident
+HEAP-3	grow.py.static.512.ms	314.42	ms	inside the pool
+HEAP-3	grow.py.static.512.flt	134870	faults	minor faults
+HEAP-3	grow.py.static.512.hwm	543.57	MiB	pool peak resident
+HEAP-3	grow.py.glibc.512.ms	311.97	ms	inside the pool
+HEAP-3	grow.py.glibc.512.flt	131115	faults	minor faults
+HEAP-3	grow.py.glibc.512.hwm	528.707	MiB	pool peak resident
+HEAP-4	peak.rs.adaptive.64.held	9.28125	MiB	resident 1.5 s after the peak
+HEAP-4	peak.rs.static.64.held	72	MiB	resident 1.5 s after the peak
+HEAP-4	peak.rs.glibc.64.held	7.98438	MiB	resident 1.5 s after the peak
+HEAP-4	peak.rs.adaptive.256.held	12.2969	MiB	resident 1.5 s after the peak
+HEAP-4	peak.rs.static.256.held	264.023	MiB	resident 1.5 s after the peak
+HEAP-4	peak.rs.glibc.256.held	7.94922	MiB	resident 1.5 s after the peak
+HEAP-4	peak.rs.adaptive.1024.held	24.4883	MiB	resident 1.5 s after the peak
+HEAP-4	peak.rs.static.1024.held	1032.23	MiB	resident 1.5 s after the peak
+HEAP-4	peak.rs.glibc.1024.held	8.10547	MiB	resident 1.5 s after the peak
+HEAP-4	peak.cpp.adaptive.64.held	11.0742	MiB	resident 1.5 s after the peak
+HEAP-4	peak.cpp.static.64.held	74.0547	MiB	resident 1.5 s after the peak
+HEAP-4	peak.cpp.glibc.64.held	10.0195	MiB	resident 1.5 s after the peak
+HEAP-4	peak.cpp.adaptive.256.held	14.1094	MiB	resident 1.5 s after the peak
+HEAP-4	peak.cpp.static.256.held	266.051	MiB	resident 1.5 s after the peak
+HEAP-4	peak.cpp.glibc.256.held	10.0391	MiB	resident 1.5 s after the peak
+HEAP-4	peak.cpp.adaptive.1024.held	26.1562	MiB	resident 1.5 s after the peak
+HEAP-4	peak.cpp.static.1024.held	1034.18	MiB	resident 1.5 s after the peak
+HEAP-4	peak.cpp.glibc.1024.held	10.0508	MiB	resident 1.5 s after the peak
+HEAP-5	mixed.rs.adaptive.1024.ms	181.053	ms	inside the pool
+HEAP-5	mixed.rs.adaptive.1024.flt	9475	faults	minor faults
+HEAP-5	mixed.rs.adaptive.1024.hwm	44.7305	MiB	pool peak resident
+HEAP-5	mixed.rs.static.1024.ms	188.387	ms	inside the pool
+HEAP-5	mixed.rs.static.1024.flt	9475	faults	minor faults
+HEAP-5	mixed.rs.static.1024.hwm	44.7227	MiB	pool peak resident
+HEAP-5	mixed.rs.glibc.1024.ms	888.102	ms	inside the pool
+HEAP-5	mixed.rs.glibc.1024.flt	410598	faults	minor faults
+HEAP-5	mixed.rs.glibc.1024.hwm	44.4453	MiB	pool peak resident
+HEAP-5	mixed.rs.adaptive.4096.ms	285.747	ms	inside the pool
+HEAP-5	mixed.rs.adaptive.4096.flt	39212	faults	minor faults
+HEAP-5	mixed.rs.adaptive.4096.hwm	160.852	MiB	pool peak resident
+HEAP-5	mixed.rs.static.4096.ms	290.003	ms	inside the pool
+HEAP-5	mixed.rs.static.4096.flt	39212	faults	minor faults
+HEAP-5	mixed.rs.static.4096.hwm	160.836	MiB	pool peak resident
+HEAP-5	mixed.rs.glibc.4096.ms	468.502	ms	inside the pool
+HEAP-5	mixed.rs.glibc.4096.flt	137285	faults	minor faults
+HEAP-5	mixed.rs.glibc.4096.hwm	162.051	MiB	pool peak resident
+HEAP-5	mixed.rs.adaptive.16384.ms	426.836	ms	inside the pool
+HEAP-5	mixed.rs.adaptive.16384.flt	138708	faults	minor faults
+HEAP-5	mixed.rs.adaptive.16384.hwm	549.539	MiB	pool peak resident
+HEAP-5	mixed.rs.static.16384.ms	424.357	ms	inside the pool
+HEAP-5	mixed.rs.static.16384.flt	138708	faults	minor faults
+HEAP-5	mixed.rs.static.16384.hwm	549.547	MiB	pool peak resident
+HEAP-5	mixed.rs.glibc.16384.ms	860.476	ms	inside the pool
+HEAP-5	mixed.rs.glibc.16384.flt	378751	faults	minor faults
+HEAP-5	mixed.rs.glibc.16384.hwm	548.027	MiB	pool peak resident
+HEAP-5	mixed.cpp.adaptive.1024.ms	197.283	ms	inside the pool
+HEAP-5	mixed.cpp.adaptive.1024.flt	9514	faults	minor faults
+HEAP-5	mixed.cpp.adaptive.1024.hwm	46.8594	MiB	pool peak resident
+HEAP-5	mixed.cpp.static.1024.ms	199.07	ms	inside the pool
+HEAP-5	mixed.cpp.static.1024.flt	9514	faults	minor faults
+HEAP-5	mixed.cpp.static.1024.hwm	46.8711	MiB	pool peak resident
+HEAP-5	mixed.cpp.glibc.1024.ms	1081.59	ms	inside the pool
+HEAP-5	mixed.cpp.glibc.1024.flt	520386	faults	minor faults
+HEAP-5	mixed.cpp.glibc.1024.hwm	46.2188	MiB	pool peak resident
+HEAP-5	mixed.cpp.adaptive.4096.ms	291.472	ms	inside the pool
+HEAP-5	mixed.cpp.adaptive.4096.flt	39594	faults	minor faults
+HEAP-5	mixed.cpp.adaptive.4096.hwm	164.387	MiB	pool peak resident
+HEAP-5	mixed.cpp.static.4096.ms	276.113	ms	inside the pool
+HEAP-5	mixed.cpp.static.4096.flt	39594	faults	minor faults
+HEAP-5	mixed.cpp.static.4096.hwm	164.359	MiB	pool peak resident
+HEAP-5	mixed.cpp.glibc.4096.ms	944.092	ms	inside the pool
+HEAP-5	mixed.cpp.glibc.4096.flt	380334	faults	minor faults
+HEAP-5	mixed.cpp.glibc.4096.hwm	162.336	MiB	pool peak resident
+HEAP-5	mixed.cpp.adaptive.16384.ms	412.338	ms	inside the pool
+HEAP-5	mixed.cpp.adaptive.16384.flt	140551	faults	minor faults
+HEAP-5	mixed.cpp.adaptive.16384.hwm	558.766	MiB	pool peak resident
+HEAP-5	mixed.cpp.static.16384.ms	421.731	ms	inside the pool
+HEAP-5	mixed.cpp.static.16384.flt	140551	faults	minor faults
+HEAP-5	mixed.cpp.static.16384.hwm	558.727	MiB	pool peak resident
+HEAP-5	mixed.cpp.glibc.16384.ms	835.767	ms	inside the pool
+HEAP-5	mixed.cpp.glibc.16384.flt	378751	faults	minor faults
+HEAP-5	mixed.cpp.glibc.16384.hwm	550.004	MiB	pool peak resident
+HEAP-6	burst.rs.adaptive.100.ms	231.065	ms	inside the pool
+HEAP-6	burst.rs.adaptive.100.flt	0	faults	minor faults
+HEAP-6	burst.rs.adaptive.100.hwm	161.148	MiB	pool peak resident
+HEAP-6	burst.rs.static.100.ms	227.205	ms	inside the pool
+HEAP-6	burst.rs.static.100.flt	0	faults	minor faults
+HEAP-6	burst.rs.static.100.hwm	161.211	MiB	pool peak resident
+HEAP-6	burst.rs.glibc.100.ms	263.278	ms	inside the pool
+HEAP-6	burst.rs.glibc.100.flt	20104	faults	minor faults
+HEAP-6	burst.rs.glibc.100.hwm	162.438	MiB	pool peak resident
+HEAP-6	burst.rs.adaptive.500.ms	230.282	ms	inside the pool
+HEAP-6	burst.rs.adaptive.500.flt	0	faults	minor faults
+HEAP-6	burst.rs.adaptive.500.hwm	161.074	MiB	pool peak resident
+HEAP-6	burst.rs.static.500.ms	215.315	ms	inside the pool
+HEAP-6	burst.rs.static.500.flt	0	faults	minor faults
+HEAP-6	burst.rs.static.500.hwm	161.191	MiB	pool peak resident
+HEAP-6	burst.rs.glibc.500.ms	266.082	ms	inside the pool
+HEAP-6	burst.rs.glibc.500.flt	20104	faults	minor faults
+HEAP-6	burst.rs.glibc.500.hwm	162.266	MiB	pool peak resident
+HEAP-6	burst.rs.adaptive.1500.ms	271.913	ms	inside the pool
+HEAP-6	burst.rs.adaptive.1500.flt	32740	faults	minor faults
+HEAP-6	burst.rs.adaptive.1500.hwm	161.168	MiB	pool peak resident
+HEAP-6	burst.rs.static.1500.ms	219.38	ms	inside the pool
+HEAP-6	burst.rs.static.1500.flt	0	faults	minor faults
+HEAP-6	burst.rs.static.1500.hwm	161.176	MiB	pool peak resident
+HEAP-6	burst.rs.glibc.1500.ms	269.357	ms	inside the pool
+HEAP-6	burst.rs.glibc.1500.flt	20104	faults	minor faults
+HEAP-6	burst.rs.glibc.1500.hwm	162.195	MiB	pool peak resident
+HEAP-6	burst.rs.adaptive.3000.ms	274.791	ms	inside the pool
+HEAP-6	burst.rs.adaptive.3000.flt	32740	faults	minor faults
+HEAP-6	burst.rs.adaptive.3000.hwm	161.148	MiB	pool peak resident
+HEAP-6	burst.rs.static.3000.ms	214.012	ms	inside the pool
+HEAP-6	burst.rs.static.3000.flt	0	faults	minor faults
+HEAP-6	burst.rs.static.3000.hwm	161.156	MiB	pool peak resident
+HEAP-6	burst.rs.glibc.3000.ms	272.268	ms	inside the pool
+HEAP-6	burst.rs.glibc.3000.flt	20104	faults	minor faults
+HEAP-6	burst.rs.glibc.3000.hwm	162.32	MiB	pool peak resident
+HEAP-6	burst.cpp.adaptive.100.ms	215.226	ms	inside the pool
+HEAP-6	burst.cpp.adaptive.100.flt	0	faults	minor faults
+HEAP-6	burst.cpp.adaptive.100.hwm	164.777	MiB	pool peak resident
+HEAP-6	burst.cpp.static.100.ms	227.997	ms	inside the pool
+HEAP-6	burst.cpp.static.100.flt	0	faults	minor faults
+HEAP-6	burst.cpp.static.100.hwm	164.773	MiB	pool peak resident
+HEAP-6	burst.cpp.glibc.100.ms	289.549	ms	inside the pool
+HEAP-6	burst.cpp.glibc.100.flt	30984	faults	minor faults
+HEAP-6	burst.cpp.glibc.100.hwm	163.602	MiB	pool peak resident
+HEAP-6	burst.cpp.adaptive.500.ms	220.632	ms	inside the pool
+HEAP-6	burst.cpp.adaptive.500.flt	0	faults	minor faults
+HEAP-6	burst.cpp.adaptive.500.hwm	164.766	MiB	pool peak resident
+HEAP-6	burst.cpp.static.500.ms	215.218	ms	inside the pool
+HEAP-6	burst.cpp.static.500.flt	0	faults	minor faults
+HEAP-6	burst.cpp.static.500.hwm	164.75	MiB	pool peak resident
+HEAP-6	burst.cpp.glibc.500.ms	282.775	ms	inside the pool
+HEAP-6	burst.cpp.glibc.500.flt	30984	faults	minor faults
+HEAP-6	burst.cpp.glibc.500.hwm	163.805	MiB	pool peak resident
+HEAP-6	burst.cpp.adaptive.1500.ms	278.935	ms	inside the pool
+HEAP-6	burst.cpp.adaptive.1500.flt	32719	faults	minor faults
+HEAP-6	burst.cpp.adaptive.1500.hwm	164.711	MiB	pool peak resident
+HEAP-6	burst.cpp.static.1500.ms	216.846	ms	inside the pool
+HEAP-6	burst.cpp.static.1500.flt	0	faults	minor faults
+HEAP-6	burst.cpp.static.1500.hwm	164.754	MiB	pool peak resident
+HEAP-6	burst.cpp.glibc.1500.ms	281.504	ms	inside the pool
+HEAP-6	burst.cpp.glibc.1500.flt	30984	faults	minor faults
+HEAP-6	burst.cpp.glibc.1500.hwm	163.719	MiB	pool peak resident
+HEAP-6	burst.cpp.adaptive.3000.ms	273.189	ms	inside the pool
+HEAP-6	burst.cpp.adaptive.3000.flt	32719	faults	minor faults
+HEAP-6	burst.cpp.adaptive.3000.hwm	164.699	MiB	pool peak resident
+HEAP-6	burst.cpp.static.3000.ms	213.125	ms	inside the pool
+HEAP-6	burst.cpp.static.3000.flt	0	faults	minor faults
+HEAP-6	burst.cpp.static.3000.hwm	164.773	MiB	pool peak resident
+HEAP-6	burst.cpp.glibc.3000.ms	287.807	ms	inside the pool
+HEAP-6	burst.cpp.glibc.3000.flt	30984	faults	minor faults
+HEAP-6	burst.cpp.glibc.3000.hwm	163.832	MiB	pool peak resident

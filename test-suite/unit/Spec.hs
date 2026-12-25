@@ -35,9 +35,11 @@ import Spec.Subtyping
 import Spec.BaseTypes
 import Spec.Signatures
 import Spec.Lexical
+import Spec.Listing
 import Spec.Streams
 import Spec.GeneratedTypes
 import Spec.Polymorphism
+import Spec.Tables
 
 specTests :: TestTree
 specTests =
@@ -62,6 +64,7 @@ specTests =
     , cls24Tests
     , localOption (mkTimeout 5000000) cls5ChainTests
     , localOption (mkTimeout 5000000) poly1Tests
+    , tableTests
     , localOption (mkTimeout 5000000) poly7Tests
     , localOption (mkTimeout 5000000) poly8Tests
     , localOption (mkTimeout 5000000) checkOnceTests
@@ -81,6 +84,7 @@ specTests =
     , localOption (mkTimeout 2000000) compTests
     , localOption (mkTimeout 2000000) subTests
     , localOption (mkTimeout 2000000) lexTests
+    , localOption (mkTimeout 10000000) listingTests
     , localOption (mkTimeout 2000000) sigTests
     , localOption (mkTimeout 2000000) baseTests
     , localOption (mkTimeout 2000000) ifaceTests

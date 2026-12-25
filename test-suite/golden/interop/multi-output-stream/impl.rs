@@ -13,12 +13,12 @@ pub fn produce_tail<F: Fn(&Vec<i64>)>(sink: F) {
     sink(&vec![7]);
 }
 
-pub fn join_all(xs: &Vec<i64>) -> String {
+pub fn join_all(xs: &[i64]) -> String {
     let head: Vec<String> = xs.iter().take(8).map(|x| x.to_string()).collect();
     format!("{}: {}\n", xs.len(), head.join(","))
 }
 
-pub fn show_batch(xs: &Vec<i64>) -> String {
+pub fn show_batch(xs: &[i64]) -> String {
     format!("batch of {}\n", xs.len())
 }
 
@@ -26,7 +26,7 @@ pub fn zero() -> (i64, Vec<i64>) {
     (0, vec![])
 }
 
-pub fn add_batch(acc: &(i64, Vec<i64>), xs: &Vec<i64>) -> (i64, Vec<i64>) {
+pub fn add_batch(acc: &(i64, Vec<i64>), xs: &[i64]) -> (i64, Vec<i64>) {
     let mut sizes = acc.1.clone();
     sizes.push(xs.len() as i64);
     (acc.0 + xs.iter().sum::<i64>(), sizes)

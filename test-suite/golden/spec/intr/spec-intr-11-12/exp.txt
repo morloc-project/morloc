@@ -1,0 +1,35 @@
+{"Ok":[8000000]}
+tup in-place=yes
+Error: run failed
+{"Err":["@narrow: byte 0x4E 'N' at .1[7999999] is not a symbol of the alphabet ACGT"]}
+exit 1
+{"Ok":[8000000]}
+rec in-place=yes
+Error: run failed
+{"Err":["@narrow: byte 0x4E 'N' at .seq[7999999] is not a symbol of the alphabet ACGT"]}
+exit 1
+{"Ok":[1]}
+opt in-place=yes
+Error: run failed
+{"Err":["@narrow: byte 0x4E 'N' at [7999999] is not a symbol of the alphabet ACGT"]}
+exit 1
+{"Ok":[2]}
+many in-place=yes
+Error: run failed
+{"Err":["@narrow: byte 0x4E 'N' at [1].1[7999999] is not a symbol of the alphabet ACGT"]}
+exit 1
+{"Ok":[3]}
+arm in-place=yes
+Error: run failed
+{"Err":["@narrow: byte 0x4E 'N' at .0[7999999] is not a symbol of the alphabet ACGT"]}
+exit 1
+{"Ok":[4]}
+pairs in-place=yes
+Error: run failed
+{"Err":["@narrow: byte 0x4E 'N' at [7999999].1 is not a symbol of the alphabet ACGT"]}
+exit 1
+{"Ok":[5]}
+rope in-place=yes
+Error: run failed
+{"Err":["@narrow: byte 0x4E 'N' at .1.0[7999999] is not a symbol of the alphabet ACGT"]}
+exit 1

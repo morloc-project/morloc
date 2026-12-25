@@ -67,9 +67,7 @@ assume has no items.
   HostView docs say "The last field" for three fields (~695-708). The local
   eta clause expresses a call in the parent's language but makes its
   manifold in the callee's (Express.hs ~1628 vs ~1640; differs only for
-  co-located guests). `typecheck --realize` (generatePools, Morloc.hs ~222)
-  lowers generic trees that `make` filters out with containsUnk
-  (~340-353). HostProvenance's join keeps the left conflict, so it is not
+  co-located guests). HostProvenance's join keeps the left conflict, so it is not
   commutative, and settle (~732-741) recomputes from scratch each round
   rather than joining, bounded only by a 100-round exit.
 - **Tree walks that collect nodes with nested `concatMap` copy list cells

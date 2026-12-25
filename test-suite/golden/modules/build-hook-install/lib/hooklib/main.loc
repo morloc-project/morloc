@@ -1,0 +1,7 @@
+module hooklib (inc)
+
+import root-py
+
+source Py from "inc.py" ("inc")
+
+inc :: Int -> Int

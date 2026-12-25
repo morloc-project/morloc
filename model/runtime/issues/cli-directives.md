@@ -19,14 +19,7 @@
   requires Str, [Str], Vector U8, or [Vector U8]"). `@mime` has the check
   (CodeGenerator/Nexus.hs:325 `mediaSerialValid`); terminals (:3388) do not.
 - **@render ignores -f.** [reproduced] Contradicts CLI-5; CLI-9 open.
-- Gap: `morloc-nexus view -o` is a truncating redirect: `view sc.dat -f
-  parquet -o x.parquet` on a non-table fails "requires a Table return type"
-  and leaves an empty `x.parquet` [reproduced, 0.109.0]. Command runs stage
-  `-o` and rename on success (SLOT-40); view writes `-o` itself in some
-  modes and keeps the direct redirect.
 - Gap: model/language/arguments-and-output.md has no rules for @parse.
-- [read] morloc-nexus/src/orchestrate.rs:198 error text omits voidstar and
-  raw.
 - **`--json-help` drops render media types.** [reproduced, 0.109.0] For a
   command with `@render --png=png` where `png :: Molecule -> PNG` and
   `PNG` carries `@mime image/png`, `--json-help` gives each terminal

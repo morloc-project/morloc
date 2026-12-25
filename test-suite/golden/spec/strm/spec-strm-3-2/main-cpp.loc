@@ -1,0 +1,66 @@
+--' An element read from an `IFile` has its type's native form
+module main (put, at, slice, stepped, inArm, putRows, rowAt, rowField, allFields)
+
+import root-cpp
+import map
+import map-cpp
+
+record Row = Row
+  { counts :: Map Str Int
+  , n :: Int
+  }
+
+maps :: [Map Str Int]
+maps = [fromList [("a", 1)], fromList [("a", 2), ("b", 3)], fromList [("a", 4)]]
+
+put :: Str -> <IO> ()
+put p = do
+  Ok o <- @open p :: <IO> (Try Str (OStream (Map Str Int)))
+  @write 0 o maps
+  @close o
+
+at :: Int -> Str -> <IO> ?Int
+at i p = do
+  Ok h <- @open p :: <IO> (Try Str (IFile [Map Str Int]))
+  lookup "a" (.[i] h)
+
+slice :: Str -> <IO> [?Int]
+slice p = do
+  Ok h <- @open p :: <IO> (Try Str (IFile [Map Str Int]))
+  map (lookup "a") (.[1:3] h)
+
+stepped :: Str -> <IO> [?Int]
+stepped p = do
+  Ok h <- @open p :: <IO> (Try Str (IFile [Map Str Int]))
+  map (lookup "a") (.[0:3:2] h)
+
+pickAt :: Int -> IFile [Map Str Int] -> ?Int
+pickAt i h
+  ? i > 2 = Null
+  : lookup "b" (.[i] h)
+
+inArm :: Int -> Str -> <IO> ?Int
+inArm i p = do
+  Ok h <- @open p :: <IO> (Try Str (IFile [Map Str Int]))
+  pickAt i h
+
+putRows :: Str -> <IO> ()
+putRows p = do
+  Ok o <- @open p :: <IO> (Try Str (OStream Row))
+  @write 0 o (map (\m -> {counts = m, n = 7}) maps)
+  @close o
+
+rowAt :: Int -> Str -> <IO> ?Int
+rowAt i p = do
+  Ok h <- @open p :: <IO> (Try Str (IFile [Row]))
+  lookup "a" (.counts (.[i] h))
+
+rowField :: Int -> Str -> <IO> ?Int
+rowField i p = do
+  Ok h <- @open p :: <IO> (Try Str (IFile [Row]))
+  lookup "a" (.[i].counts h)
+
+allFields :: Str -> <IO> [?Int]
+allFields p = do
+  Ok h <- @open p :: <IO> (Try Str (IFile [Row]))
+  map (lookup "a") (.[:].counts h)

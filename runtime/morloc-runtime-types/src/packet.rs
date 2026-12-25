@@ -73,6 +73,9 @@ pub const PACKET_STATUS_FAIL: u8 = 0x01;
 pub const PACKET_STATUS_PIPE_CLOSED: u8 = 0x02;
 /// A failure because a pool the call depended on ended (LIFE-5).
 pub const PACKET_STATUS_PEER_DIED: u8 = 0x03;
+/// A failure to convert a value between languages, which no `@try` catches
+/// (FAIL-7).
+pub const PACKET_STATUS_CONVERSION_FAILED: u8 = 0x04;
 
 pub const PACKET_ENTRYPOINT_LOCAL: u8 = 0x00;
 pub const PACKET_ENTRYPOINT_REMOTE_SFS: u8 = 0x01;
@@ -639,7 +642,12 @@ impl PacketHeader {
         self.is_data() && matches!(
             unsafe { self.command.data.status },
             PACKET_STATUS_FAIL | PACKET_STATUS_PIPE_CLOSED | PACKET_STATUS_PEER_DIED
+                | PACKET_STATUS_CONVERSION_FAILED
         )
+    }
+
+    pub fn is_conversion_failure(&self) -> bool {
+        self.is_data() && unsafe { self.command.data.status } == PACKET_STATUS_CONVERSION_FAILED
     }
 
     pub fn is_peer_died(&self) -> bool {
@@ -1130,6 +1138,13 @@ pub fn make_fail_packet_bytes(error_msg: &str) -> Vec<u8> {
     packet[PKT_HEADER_SIZE..].copy_from_slice(msg_bytes);
 
     packet
+}
+
+/// The same for a failed conversion between languages (FAIL-7).
+pub fn make_conversion_failure_packet_bytes(error_msg: &str) -> Vec<u8> {
+    let mut header = PacketHeader::fail(error_msg.len() as u64);
+    header.command.data.status = PACKET_STATUS_CONVERSION_FAILED;
+    [header.to_bytes().as_slice(), error_msg.as_bytes()].concat()
 }
 
 /// Extract the payload from a data packet (bytes after header + metadata offset).

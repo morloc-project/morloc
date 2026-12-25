@@ -1,0 +1,83 @@
+--' A @try catches no failure to send its function an argument
+module main (guarded, chained, looped, sharedArg, tryOutside, stepped, pyGuarded, pyLooped, around)
+import root-py
+import root-cpp
+source Py from "lib.py" ("big", "reals", "pyId", "pyShow")
+source Cpp from "lib.hpp" ("cppId", "cppText", "total", "raised")
+big :: Int -> I64
+reals :: Int -> [Real]
+total :: [Real] -> Real
+raised :: [Real] -> [Real]
+pyId :: Str -> Str
+pyShow :: I64 -> Str
+cppId :: I64 -> I64
+cppText :: Int -> Str
+
+rep :: Try Str a -> Str
+rep r = match r
+  | (Ok _) = "ok"
+  | (Err _) = "caught"
+
+data Held = Held I64
+unheld :: Held -> I64
+unheld h = match h
+  | (Held k) = k
+
+guard :: I64 -> Str
+guard m = ? cppId 1 > 0 = rep (@try (cppId (unheld (Held m)))) : "none"
+
+outer :: I64 -> I64 -> Str
+outer k m = ? cppId k < 1 = guard m : outer (k - 1) m
+
+--' Not a tail loop: the call is an operand
+deep :: I64 -> I64 -> Str
+deep k m = ? cppId k < 1 = rep (@try (cppId m)) : deep (k - 1) m <> "."
+
+--' The value is made outside the @try, which is in the function called
+guarded :: Int -> (Str, Str)
+guarded n = let m = big n in (pyShow m, guard m)
+
+--' The function only hands the argument on
+chained :: Int -> Str
+chained n = outer 2 (big n)
+
+--' A recursion that is not a loop
+looped :: Int -> Str
+looped n = deep 2 (big n)
+
+--' One value given to two calls
+sharedArg :: Int -> (Str, Str)
+sharedArg n = let m = big n in (guard m, deep 1 m)
+
+--' Read in a @try and outside it
+readBoth :: I64 -> I64 -> Str
+readBoth k m = ? cppId k < 1 = rep (@try (cppId m)) <> show (cppId m) : readBoth (k - 1) m
+
+--' The caller's @try holds the call and the expression that makes the value
+tryOutside :: Int -> Str
+tryOutside n = rep (@try (readBoth 1 (big n)))
+
+steps :: I64 -> [Real] -> Str
+steps k v = ? cppId k < 1 = rep (@try (total v)) : ? cppId k < 2 = steps (k - 1) (raised v) : steps (k - 1) v
+
+--' A loop that replaces the value it was given
+stepped :: Int -> (Str, Str)
+stepped n = (steps 0 (reals n), rep (@try (steps 3 (reals n))))
+
+pyWalk :: Int -> Str -> Str
+pyWalk k m = ? pyId "a" == "b" = "none" : ? k < 1 = rep (@try (pyId m)) : pyWalk (k - 1) m
+
+pyDeep :: Int -> Str -> Str
+pyDeep k m = ? k < 1 = rep (@try (pyId m)) : pyId (pyDeep (k - 1) m)
+
+--' The function runs in Python
+pyGuarded :: Int -> Str
+pyGuarded n = pyDeep 2 (cppText n)
+
+--' A loop in Python
+pyLooped :: Int -> Str
+pyLooped n = pyWalk 2 (cppText n)
+
+--' A @try around each expression that makes a value
+around :: Int -> [Str]
+around n = [rep (@try (guard (big n))), rep (@try (steps 0 (reals n))), rep (@try (steps 3 (reals n)))]

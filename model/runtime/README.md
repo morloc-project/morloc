@@ -22,7 +22,8 @@ Until then:
   states behavior that has not yet been checked against the code or ruled
   on.
 - `Checked by` lists the tests that fail if the rule is broken: Rust test
-  function names, `golden:<dir>` for a golden test, or `tla:<config>` for a
+  function names, `golden:<dir>` for a golden test, `standalone:<case>` or
+  `rust-cache:<case>` for a case of that suite, or `tla:<config>` for a
   model-checking run in `tla/`. An implemented item must name at least one.
   A deviation or a draft names none.
 
@@ -61,6 +62,7 @@ release.
 - `panic.md`: what a panic does in each process (PANIC)
 - `network.md`: remote listeners and local endpoints (NET)
 - `workers.md`: the C++ pool's parallel helper threads (WPOOL)
+- `standalone.md`: a program built by `morloc compile`, run as one process (SOLO)
 - `env.md`: environment variables, their parsing and namespaces (ENV)
 - `env.tsv`: every environment variable, generated from the runtime's table
 - `registry.tsv`: every process-wide mutable value with its fork class

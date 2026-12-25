@@ -120,7 +120,7 @@ term in one language remain ambiguous.
 
 ### SRC-10 `morloc stubs` writes the missing source files of a program
 Intent: proposed
-Tests: spec-src-10-1, spec-src-10-2, spec-src-10-3
+Tests: spec-src-10-1, spec-src-10-2, spec-src-10-3, spec-src-10-4
 Code: conforms 2026-12-13
 
 `morloc stubs FILE.loc` writes, for each source file the program's `morloc

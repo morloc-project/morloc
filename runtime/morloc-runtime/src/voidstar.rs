@@ -671,6 +671,10 @@ fn check_tag(s: &Schema, tag: u8, o: Origin) -> Result<(), MorlocError> {
     }
 }
 
+/// Runs of alphabet bytes from this long are checked with the scan tables;
+/// building them costs more than checking a shorter run byte by byte.
+const SCAN_MIN: usize = 256;
+
 /// Check the enum tags of `n` fixed-width values of `s`, `w` bytes apart,
 /// starting at `data`. A run of bare enums is one scan of its bytes.
 ///
@@ -684,7 +688,11 @@ unsafe fn check_enum_run(s: &Schema, data: *const u8, n: usize, w: usize, o: Ori
             let bytes = std::slice::from_raw_parts(data, n);
             let bad = if e.serial_type == SerialType::Alphabet {
                 let set = e.alphabet_set();
-                bytes.iter().find(|&&b| !set.has(b))
+                if n >= SCAN_MIN {
+                    set.scan().first_outside(bytes).map(|i| &bytes[i])
+                } else {
+                    bytes.iter().find(|&&b| !set.has(b))
+                }
             } else {
                 bytes.iter().find(|&&b| usize::from(b) >= e.size)
             };

@@ -1,0 +1,64 @@
+--' Failed conversions that source code takes, seen from a stream and from R
+--'
+--' The run ends in each case. Reading a table's own bytes converts nothing
+--' between languages, so it changes nothing.
+module main (parsed, rNoMessage, rMake, rTable, rRecorded)
+
+import root-py
+import root-r
+import table-py
+import table-r
+
+source Py from "lib.py" ("produce", "check", "mk" as mkPy, "total")
+source R from "lib.R" ("mk" as mkR, "check" as checkR, "on_fork" as onFork, "both", "boom", "make_table" as makeTable, "read_table" as readTable, "rows")
+
+newtype P = Int
+type Py => P = "P"
+type R => P = "P"
+instance Packable Int P where
+  source Py from "lib.py" ("p_pack" as pack, "p_unpack" as unpack)
+  source R from "lib.R" ("p_pack" as pack, "p_unpack" as unpack)
+
+produce :: (Int -> Int) -> Str -> ([Int] -> <IO> ()) -> <IO> ()
+mkPy :: Int -> P
+mkR :: Int -> P
+check :: P -> Int
+checkR :: P -> Int
+total :: [Int] -> Int
+onFork :: (Int -> Int) -> [Int] -> [Int]
+both :: (P -> Int) -> (P -> Int) -> Int -> Int
+boom :: P -> Int
+makeTable :: n@Int -> Table n {x = Int}
+readTable :: Str -> <IO> (Table 3 {x = Int})
+rows :: Table n {x = Int} -> Int
+
+--' One integer, sent to the reader after a call into R
+one :: Str -> ([Int] -> <IO> ()) -> <IO> ()
+one path sink = produce (\x -> checkR (mkPy x)) path sink
+
+--' The producer goes on after its call fails, and closes its stream
+parsed ::
+  --' @parse n=one
+  IStream Int ->
+  <IO> Int
+parsed s = do
+  Ok xs <- @next s
+  total xs
+
+--' An error without a message, in a process R forked
+rNoMessage :: Int -> [Int]
+rNoMessage n = onFork (\x -> check (mkR x)) [5, n]
+
+--' A table written in morloc's binary form
+rMake :: Int -> Table 3 {x = Int}
+rMake n = makeTable 3
+
+--' The file is read as the table's own bytes, not by the handler
+rTable ::
+  --' @parse t=readTable
+  Table 3 {x = Int} -> Int
+rTable t = rows t
+
+--' Recording the arguments of the first call raises a warning R code takes
+rRecorded :: Int -> Int
+rRecorded n = both (\p -> boom p) (\p -> check p) n

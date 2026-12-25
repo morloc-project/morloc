@@ -33,13 +33,6 @@
   references held ...") is not kept by the gate's filter, so which of the
   three conditions failed is unknown; a rerun should keep the full test
   output.
-- **The helper ceiling test fails on a loaded machine.** [reproduced
-  2026-11-23, 4 of 4 runs at load average 18 on 12 cores; passed in a
-  workspace run earlier that day] `par_pool::tests::the_helpers_stay_under_the_ceiling`
-  (morloc-runtime/src/par_pool.rs:963) asserts that the pool reaches half
-  of MAX_HELPERS (127) helper threads within one 400-span run; under load it
-  reached 88 to 112. The bound measures how fast the machine starts
-  threads, not the ceiling rule.
 - **A test process aborts on a thread-local destructor.** [reproduced
   2026-11-22 and 2026-11-23, both `cargo test --workspace` runs] Against
   PANIC-1. The morloc-runtime lib run prints `fatal runtime error: thread
@@ -68,9 +61,19 @@
   cleanup_stale_shm, DAEMON-13) removes a run dir only when its owner
   record names a dead process, and reading found no other deleter.
 - **A nexus whose run directory is deleted waits forever.** [observed
-  once, under the deletion above] The nexus sat in `hrtimer_nanosleep`
-  for 55 minutes while its Python pools polled. Which wait it was is not
-  known; no item bounds it, and no peer died.
+  twice, under the deletion above] The nexus sat in `hrtimer_nanosleep`
+  for 55 and 22 minutes while its Python pools polled. The second time it
+  woke about 470 times a second, which fits only the 2 ms connect retry in
+  `wait_for_daemon` (process.rs): the pool had bound its socket, the file
+  was deleted before the nexus connected, and the pool lives. LIFE-2 gives
+  that wait no limit, since a pool may load slowly. Fix direction: end it
+  with an error when the socket's directory no longer exists.
+- **Two unit suites at once break each other.** [reproduced, 3 copies in
+  parallel] The Haskell unit tests use fixed paths,
+  `/tmp/morloc-package-tests-remotes` (PackageTests.hs) and
+  `/tmp/morloc-cargolock-concurrent` (RustPoolBuildTests.hs), so a second
+  run deletes the first one's repositories: `spec-pkg-*` fail in `git
+  clone`. Fix direction: a fresh temporary directory for each run.
 - **Block-count tests see another test's frees.** [reproduced, ~1 in 20
   full lib runs] Spec gap: no item says which threads may touch the shared
   test arena outside a guard.
@@ -157,4 +160,3 @@
   `test-suite/run setup` (chained in one command) reported "failed: unit";
   its output was not kept, and four later runs passed. Cause unknown. Keep
   the output if it recurs.
-

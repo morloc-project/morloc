@@ -1,10 +1,9 @@
-placement:
-  doubled [cpp]
-    twice [cpp]
-  quadrupled [py]
-    showInt [py]
-      quad [py]
-
+doubled     cpp  :: Int -> Int -- main.loc:31
+  twice     cpp  f.hpp
+quadrupled  py   :: Int -> Str -- main.loc:35
+  showInt   py   f.py show_int
+    quad    py   f.py
+pools cpp py; crossings 0
 6
 "12"
 OK: tied sources refused

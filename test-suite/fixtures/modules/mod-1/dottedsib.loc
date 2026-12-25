@@ -1,0 +1,11 @@
+module main (f)
+
+import .b (h)
+
+f :: Int
+f = h
+
+module a.b (h)
+
+h :: Int
+h = 1

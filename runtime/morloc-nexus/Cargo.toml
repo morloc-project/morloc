@@ -1,13 +1,23 @@
 [package]
 name = "morloc-nexus"
-version = "0.117.0"
+version = "0.118.0"
 edition = "2021"
 description = "Morloc nexus: CLI dispatcher for multi-language pool orchestration"
 # The compiler's version (SHIM-7); scripts/bump-version.sh sets it.
 
+[lib]
+name = "morloc_nexus"
+path = "src/lib.rs"
+
+[features]
+# Linked into one executable with the runtime crate (SOLO-9), so the shared
+# libmorloc is not linked.
+standalone = ["dep:mimalloc"]
+
 [[bin]]
 name = "morloc-nexus"
 path = "src/main.rs"
+test = false
 
 [dependencies]
 morloc-manifest = { path = "../morloc-manifest" }
@@ -31,3 +41,5 @@ strsim = "0.11"
 # blocks). Same version already resolved in the workspace lockfile, so no new
 # transitive version.
 base64 = "0.22"
+# SOLO-8
+mimalloc = { version = "0.1.52", optional = true, default-features = false }

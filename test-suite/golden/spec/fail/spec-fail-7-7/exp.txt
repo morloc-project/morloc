@@ -1,0 +1,20 @@
+tryHere 0 fails
+["ok",2]
+both 0 fails
+nested 0 false fails
+"ok"
+loopTry 2 0 fails
+7
+loopOut 0 fails
+closed 0 fails
+held 0 fails
+["ok","ok"]
+["ok",2]
+"ok"
+"ok"
+"ok"
+"ok"
+7
+"ok"
+["ok","ok"]
+"ok"

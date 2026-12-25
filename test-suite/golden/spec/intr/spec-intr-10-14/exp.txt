@@ -1,0 +1,20 @@
+{"Ok":["GATTACA"]}
+Error: run failed
+{"Err":["boom"]}
+exit 1
+{"Ok":["GATTACA"]}
+Error: run failed
+{"Err":["boom"]}
+exit 1
+{"Ok":["GATTACA"]}
+Error: run failed
+{"Err":["boom"]}
+exit 1
+{"Ok":["GATTACA"]}
+Error: run failed
+{"Err":["boom"]}
+exit 1
+{"Ok":["GATTACA"]}
+Error: run failed
+{"Err":["boom"]}
+exit 1

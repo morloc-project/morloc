@@ -1,0 +1,16 @@
+guarded 0: Error: run failed
+looped 0: Error: run failed
+sharedArg 0: Error: run failed
+tryOutside 0: Error: run failed
+stepped 0: Error: run failed
+swapped 0: Error: run failed
+clones 0: Error: run failed
+around 0: Error: run failed
+guarded 5: "ok"
+looped 5: "ok.."
+sharedArg 5: ["ok","ok."]
+tryOutside 5: "ok"
+stepped 5: ["ok","ok"]
+swapped 5: "okok"
+clones 5: [0,"ok"]
+around 5: ["ok","ok","ok"]

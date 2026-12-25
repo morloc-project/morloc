@@ -1,6 +1,17 @@
 //! The body copy of a leaf element written in place (SLOT-36): a `Str`'s
-//! bytes checked as UTF-8 (FMT-10) while they are copied, or an array's
-//! fixed-width elements copied as they are.
+//! bytes checked as UTF-8 (FMT-10) while they are copied, an alphabet
+//! array's checked as its symbols (WIRE-15), or an array's fixed-width
+//! elements copied as they are.
+
+use morloc_runtime_types::schema::SymbolScan;
+
+/// What a leaf's bytes are checked as while they are copied.
+#[derive(Clone, Copy)]
+pub(crate) enum Check {
+    None,
+    Text,
+    Symbols(SymbolScan),
+}
 
 /// Bodies below this are checked whole and copied with one memcpy.
 pub(crate) const STREAM_MIN: usize = 256 << 10;
@@ -9,16 +20,16 @@ pub(crate) const STREAM_MIN: usize = 256 << 10;
 /// check reads are still in cache for the copy.
 pub(crate) const CHUNK: usize = 256 << 10;
 
-/// Copy `n` bytes from `src` to `dst`, checking them as UTF-8 first when
-/// `check`. On a byte that is not UTF-8, the offset of the first one; the
-/// bytes before it may have been copied. A large body is copied with
+/// Copy `n` bytes from `src` to `dst`, checking them as `check` says. On a
+/// byte the check refuses, the offset of the first one; the bytes before it
+/// may have been copied. A large body is copied with
 /// streaming stores only when `streaming`: a body this process compresses
 /// next is better left in cache.
 ///
 /// # Safety
 /// `src` addresses `n` readable bytes and `dst` `n` writable ones; the two
 /// do not overlap.
-pub(crate) unsafe fn copy_leaf(dst: *mut u8, src: *const u8, n: usize, check: bool, streaming: bool) -> Result<(), usize> {
+pub(crate) unsafe fn copy_leaf(dst: *mut u8, src: *const u8, n: usize, check: Check, streaming: bool) -> Result<(), usize> {
     copy_leaf_with(dst, src, n, check, CHUNK, if streaming { STREAM_MIN } else { usize::MAX })
 }
 
@@ -31,7 +42,7 @@ pub(crate) unsafe fn copy_leaf_with(
     dst: *mut u8,
     src: *const u8,
     n: usize,
-    check: bool,
+    check: Check,
     chunk: usize,
     stream_min: usize,
 ) -> Result<(), usize> {
@@ -44,10 +55,13 @@ pub(crate) unsafe fn copy_leaf_with(
     );
     let bytes = std::slice::from_raw_parts(src, n);
     if !cfg!(target_arch = "x86_64") || n < stream_min {
-        if check {
-            if let Some(i) = morloc_runtime_types::utf8::first_invalid(bytes) {
-                return Err(i);
-            }
+        let bad = match check {
+            Check::None => None,
+            Check::Text => morloc_runtime_types::utf8::first_invalid(bytes),
+            Check::Symbols(set) => set.first_outside(bytes),
+        };
+        if let Some(i) = bad {
+            return Err(i);
         }
         std::ptr::copy_nonoverlapping(src, dst, n);
         return Ok(());
@@ -57,8 +71,14 @@ pub(crate) unsafe fn copy_leaf_with(
     let mut a = 0;
     while a < n {
         let mut b = (a + chunk).min(n);
-        if check {
-            b = checked_end(&bytes[a..b], b == n).map_err(|i| a + i)? + a;
+        match check {
+            Check::None => {}
+            Check::Text => b = checked_end(&bytes[a..b], b == n).map_err(|i| a + i)? + a,
+            Check::Symbols(set) => {
+                if let Some(i) = set.first_outside(&bytes[a..b]) {
+                    return Err(a + i);
+                }
+            }
         }
         stream_copy(dst.add(a), src.add(a), b - a);
         a = b;
@@ -126,9 +146,13 @@ unsafe fn stream_copy(dst: *mut u8, src: *const u8, n: usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::copy_leaf_with;
+    use super::{copy_leaf_with, Check};
 
     fn copied(src: &[u8], check: bool, chunk: usize, stream_min: usize) -> Result<Vec<u8>, usize> {
+        copied_as(src, if check { Check::Text } else { Check::None }, chunk, stream_min)
+    }
+
+    fn copied_as(src: &[u8], check: Check, chunk: usize, stream_min: usize) -> Result<Vec<u8>, usize> {
         let mut dst = vec![0xEEu8; src.len() + 3];
         unsafe { copy_leaf_with(dst.as_mut_ptr().add(1), src.as_ptr(), src.len(), check, chunk, stream_min) }?;
         assert_eq!(dst[0], 0xEE);
@@ -140,6 +164,31 @@ mod tests {
         match morloc_runtime_types::utf8::first_invalid(src) {
             Some(i) => Err(i),
             None => Ok(src.to_vec()),
+        }
+    }
+
+    // WIRE-15, SLOT-36: the first byte that is not a symbol is found at its
+    // offset, on either side of a vector width and of any chunk boundary;
+    // symbols are copied as they are.
+    #[test]
+    fn a_byte_that_is_not_a_symbol_is_found_at_its_offset_in_any_chunk() {
+        let set = morloc_runtime_types::schema::parse_schema("A4ACGT").unwrap().alphabet_set().scan();
+        for len in [0usize, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 1023, 1024, 1025, 5000] {
+            let good: Vec<u8> = (0..len).map(|i| b"ACGT"[(i * 5) % 4]).collect();
+            for (chunk, stream_min) in [(64, 0), (100, 0), (1 << 18, usize::MAX)] {
+                assert_eq!(copied_as(&good, Check::Symbols(set), chunk, stream_min), Ok(good.clone()), "len {len}");
+                for at in [0, len / 2, len.saturating_sub(1), 15, 16, 31, 32, 64, 1024].into_iter().filter(|&a| a < len) {
+                    for b in [b'N', b'a', 0, 0xFF] {
+                        let mut bad = good.clone();
+                        bad[at] = b;
+                        let mut also = bad.clone();
+                        if at + 1 < len {
+                            also[len - 1] = b'X';
+                        }
+                        assert_eq!(copied_as(&also, Check::Symbols(set), chunk, stream_min), Err(at), "len {len} at {at} byte {b}");
+                    }
+                }
+            }
         }
     }
 

@@ -1,0 +1,64 @@
+-- REC-8: a field of a user-written C++ struct may be a
+-- std::shared_ptr<const T>, optional or not. It is shared, never copied, when
+-- its record is copied or another field is set. Each export reports values,
+-- then whether two records share the field (1) where it compares two.
+module main (lent, took, kept, setBeside, setIt, setNested, build, optional, whole)
+
+import root-cpp
+
+record Held where
+  xs :: [Real]
+  o :: ?[Real]
+  n :: Int
+record Cpp => Held = "Held"
+
+record Outer where
+  h :: Held
+  k :: Int
+record Cpp => Outer = "Outer"
+
+source Cpp from "held.hpp"
+  ("mk_held" as mkHeld, "mk_outer" as mkOuter, "total", "grown", "both", "both_outer" as bothOuter, "opt_total" as optTotal)
+mkHeld :: Int -> Held
+mkOuter :: Int -> Outer
+total :: [Real] -> Real
+grown :: [Real] -> [Real]
+both :: Held -> Held -> [Int]
+bothOuter :: Outer -> Outer -> [Int]
+optTotal :: ?[Real] -> Real
+
+--' A field lent
+lent :: Int -> Real
+lent n = total (.xs (mkHeld n))
+
+--' A field given to a function that owns it
+took :: Int -> [Real]
+took n = grown (.xs (mkHeld n))
+
+--' A field given away while its record is still needed
+kept :: Int -> ([Real], Real)
+kept n = let h = mkHeld n in (grown (.xs h), total (.xs h))
+
+--' Another field set, in a record read again after
+setBeside :: Int -> [Int]
+setBeside n = let h = mkHeld n in both (.(.n = 5) h) h
+
+--' The field itself set
+setIt :: Int -> [Int]
+setIt n = let h = mkHeld n in both (.(.xs = [9.0]) h) h
+
+--' A field of a field behind a pointer set
+setNested :: Int -> [Int]
+setNested n = let o = mkOuter n in bothOuter (.(.h.n = 5) o) o
+
+--' A record built
+build :: Int -> [Int]
+build n = let h = {xs = [1.0, 2.0], o = Null, n = n} in both h h
+
+--' An optional field behind a pointer
+optional :: Int -> Real
+optional n = optTotal (.o (mkHeld n))
+
+--' From the wire and back
+whole :: Held -> Held
+whole h = idcpp h

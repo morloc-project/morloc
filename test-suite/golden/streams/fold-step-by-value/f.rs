@@ -42,7 +42,7 @@ pub fn init_acc() -> Vec<i64> {
     vec![0]
 }
 
-pub fn step(mut acc: Vec<i64>, _xs: &Vec<i64>) -> Vec<i64> {
+pub fn step(mut acc: Vec<i64>, _xs: &[i64]) -> Vec<i64> {
     meet();
     if acc.capacity() < SPARE {
         acc[0] += 1;
@@ -57,15 +57,15 @@ pub fn comb(mut a: Vec<i64>, b: Vec<i64>) -> Vec<i64> {
     a
 }
 
-pub fn step_any<B: Clone>(acc: &B, _xs: &Vec<i64>) -> B {
+pub fn step_any<B: Clone>(acc: &B, _xs: &[i64]) -> B {
     acc.clone()
 }
 
-pub fn fresh(acc: &Vec<i64>) -> i64 {
+pub fn fresh(acc: &[i64]) -> i64 {
     acc[0]
 }
 
-pub fn bump(xs: &Vec<i64>) -> Vec<i64> {
+pub fn bump(xs: &[i64]) -> Vec<i64> {
     xs.iter().map(|x| x + 1).collect()
 }
 

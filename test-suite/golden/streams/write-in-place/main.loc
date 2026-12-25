@@ -18,8 +18,10 @@
 --     from R as lists (asList), which go through runs in place.
 -- The types cover alignment, empty arrays and strings, size slack,
 -- records and data arms with deep fields before fields with tails (Tree,
--- Chain: laid out in field order), Int values needing limbs, and a rose
--- tree 10000 deep. The 4096-byte buffer cuts most batches; a few types
+-- Chain: laid out in field order), Int values needing limbs, a rose
+-- tree 10000 deep, and DNA reads and lists of them (Dnas, Dnass), with a
+-- read larger than a sub-packet: C++ hands both to the runtime as leaves
+-- whose symbols it checks, R a read, and Rust walks them into rooms. The 4096-byte buffer cuts most batches; a few types
 -- are also written with the default buffer.
 module main
   ( wcReal, wrReal, wpReal
@@ -32,6 +34,8 @@ module main
   , wcReals, wrReals, wpReals
   , wcI8s, wrI8s, wpI8s
   , wcU8s, wrU8s, wpU8s
+  , wcDnas, wrDnas, wpDnas
+  , wcDnass, wrDnass, wpDnass
   , wcStrs3, wrStrs3, wpStrs3
   , wcOptStr, wrOptStr, wpOptStr
   , wcOptReals, wrOptReals, wpOptReals
@@ -69,6 +73,8 @@ module main
   , scShape, srShape, spShape
   , scOptReals, srOptReals, spOptReals
   , scU8s, srU8s, spU8s
+  , scDnas, srDnas, spDnas
+  , scDnass, srDnass, spDnass
   , scStr, srStr, spStr
   , wlReal
   , wlI8
@@ -86,6 +92,8 @@ module main
   , wvReals, svReals
   , wvI8s, svI8s
   , wvU8s, svU8s
+  , wvDnas, svDnas
+  , wvDnass, svDnass
   , wvStrs3, svStrs3
   , wvOptStr, svOptStr
   , wvOptReals, svOptReals
@@ -114,6 +122,8 @@ source R from "aslist.R" ("as_list" as asList)
 asList :: [a] -> [a]
 
 data Dir = North | South | East
+
+data Dna = A 'A' | C 'C' | G 'G' | T 'T'
 
 record Pt where
   x :: Real
@@ -1177,3 +1187,83 @@ wlDir z path xss = do
   Ok o <- @open path :: <IO> (Try Str (OStream Dir))
   drainL z o xss
   @close o
+
+wcDnas :: Int -> Str -> [[[Dna]]] -> <IO> ()
+wcDnas z path xss = do
+  Ok o <- @open path :: <IO> (Try Str (OStream [Dna]))
+  drainC z o xss
+  @close o
+
+wrDnas :: Int -> Str -> [[[Dna]]] -> <IO> ()
+wrDnas z path xss = do
+  Ok o <- @open path :: <IO> (Try Str (OStream [Dna]))
+  drainR z o xss
+  @close o
+
+wpDnas :: Int -> Str -> [[[Dna]]] -> <IO> ()
+wpDnas z path xss = do
+  Ok o <- @open path :: <IO> (Try Str (OStream [Dna]))
+  drainP z o xss
+  @close o
+
+scDnas :: Int -> [[[Dna]]] -> <IO> (Collect [Dna])
+scDnas z xss = @stdout (\o -> do
+  drainC z o xss)
+
+srDnas :: Int -> [[[Dna]]] -> <IO> (Collect [Dna])
+srDnas z xss = @stdout (\o -> do
+  drainR z o xss)
+
+spDnas :: Int -> [[[Dna]]] -> <IO> (Collect [Dna])
+spDnas z xss = @stdout (\o -> do
+  drainP z o xss)
+
+wvDnas :: Int -> Str -> [[[Dna]]] -> <IO> ()
+wvDnas z path xss = do
+  Ok o <- @open path :: <IO> (Try Str (OStream [Dna]))
+  drainV z o xss
+  @close o
+
+svDnas :: Int -> [[[Dna]]] -> <IO> (Collect [Dna])
+svDnas z xss = @stdout (\o -> do
+  drainV z o xss)
+
+wcDnass :: Int -> Str -> [[[[Dna]]]] -> <IO> ()
+wcDnass z path xss = do
+  Ok o <- @open path :: <IO> (Try Str (OStream [[Dna]]))
+  drainC z o xss
+  @close o
+
+wrDnass :: Int -> Str -> [[[[Dna]]]] -> <IO> ()
+wrDnass z path xss = do
+  Ok o <- @open path :: <IO> (Try Str (OStream [[Dna]]))
+  drainR z o xss
+  @close o
+
+wpDnass :: Int -> Str -> [[[[Dna]]]] -> <IO> ()
+wpDnass z path xss = do
+  Ok o <- @open path :: <IO> (Try Str (OStream [[Dna]]))
+  drainP z o xss
+  @close o
+
+scDnass :: Int -> [[[[Dna]]]] -> <IO> (Collect [[Dna]])
+scDnass z xss = @stdout (\o -> do
+  drainC z o xss)
+
+srDnass :: Int -> [[[[Dna]]]] -> <IO> (Collect [[Dna]])
+srDnass z xss = @stdout (\o -> do
+  drainR z o xss)
+
+spDnass :: Int -> [[[[Dna]]]] -> <IO> (Collect [[Dna]])
+spDnass z xss = @stdout (\o -> do
+  drainP z o xss)
+
+wvDnass :: Int -> Str -> [[[[Dna]]]] -> <IO> ()
+wvDnass z path xss = do
+  Ok o <- @open path :: <IO> (Try Str (OStream [[Dna]]))
+  drainV z o xss
+  @close o
+
+svDnass :: Int -> [[[[Dna]]]] -> <IO> (Collect [[Dna]])
+svDnass z xss = @stdout (\o -> do
+  drainV z o xss)

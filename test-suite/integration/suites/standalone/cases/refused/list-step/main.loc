@@ -1,0 +1,13 @@
+-- A list's own instance replaced by one in Python: native access to the list
+-- would not do what it does.
+module main (second)
+
+import root
+
+type Py => Int = "int"
+type Py => (List a) = "list" a
+instance Indexable List where
+  source Py from "../code.py" ("first" as __access_index__)
+
+second :: [Int] -> Int
+second m = .[1] m

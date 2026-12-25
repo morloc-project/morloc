@@ -1,8 +1,5 @@
 # Tables and tensors
 
-- [reproduced] Undeclared CSV column typed from the first 100 rows
-  (morloc-runtime/src/arrow_ipc_reader.rs:698); a later mismatch fails the
-  call on valid data.
 - [reproduced] Undeclared JSON column typed from its first value:
   `[{"u":1},{"u":2.5}]` -> "Expected integer" (arrow_ffi.rs
   `discover_json_columns` keeps the first sample).

@@ -1,0 +1,15 @@
+--- list --registered ---
+alpha            registered -     -      - explicit - <dir>/alpha.loc
+golden/shapes    module     0.2.0 golden - explicit TIME
+golden/shapes-py module     0.1.0 golden - explicit TIME
+zeta             registered -     -      - explicit - /nonexistent/zeta.loc (missing)
+--- list --registered -d ---
+alpha            registered -     -      - explicit -                    <dir>/alpha.loc
+golden/shapes    module     0.2.0 golden - explicit TIME Shapes for the listing test
+golden/shapes-py module     0.1.0 golden - explicit TIME -
+zeta             registered -     -      - explicit -                    /nonexistent/zeta.loc (missing)
+--- list --registered --json ---
+[('alpha', 'registered'), ('zeta', 'registered')]
+--- refused ---
+REFUSED
+REFUSED

@@ -1,4 +1,4 @@
-module main (run, runWrite, runParts, runSingle)
+module main (run, runWrite, runParts, runSingle, runBeside)
 
 import root
 import root-cpp
@@ -23,24 +23,29 @@ import root-cpp
 -- as the parallel library's `pullParts` does. The tuple moves out of the
 -- match's arms rather than being copied at each, and the batch moves out of
 -- the tuple (OWN-5), and the `Try`'s payload moves out of its arm, which
--- nothing else holds (CPP-6); two per batch remain: the batch and the
--- suspension copy the sink loop above has.
+-- nothing else holds (CPP-6); the call that reads it runs in place, so one
+-- per batch remains, the batch itself.
 --
 -- `runSingle` puts each batch, at its last use, into a one-element list.
--- Two per batch: the batch, and a copy of `extra` taken by the thunk that
--- runs the effectful `recordBatches` call (codegen-copies.md).
+-- One per batch: `recordBatches` runs in place, so `extra` is only read.
+--
+-- `runBeside` lists each batch beside a pure `@read` whose operand reads the
+-- batch. The operand is computed first, so the list takes the batch: one per
+-- batch.
 --
 -- Large allocations per batch, as the difference between runs of N1 and N2
 -- batches (fixed setup cancels). One is the batch being built; every further
 -- one is a copy.
 
-source Cpp from "count.hpp" ("makeBatch", "recordBatch", "bigAllocs", "makeExtra", "recordBatches")
+source Cpp from "count.hpp" ("makeBatch", "recordBatch", "bigAllocs", "makeExtra", "recordBatches", "sizeText", "recordRead")
 
 makeBatch :: Int -> <IO> [Int]
 recordBatch :: [Int] -> [Int] -> <IO> ()
 makeExtra :: Int -> [Int]
 bigAllocs :: Int -> <IO> Int
 recordBatches :: [Int] -> [[Int]] -> <IO> ()
+sizeText :: [Int] -> Str
+recordRead :: (Try Str Int, [[Int]]) -> <IO> ()
 
 drainT :: ([Int] -> <IO> ()) -> Int -> <IO> ()
 drainT sink n = do
@@ -111,4 +116,19 @@ singleDrain extra n = do
 runSingle :: Int -> Int -> <IO> Int
 runSingle k n = do
   singleDrain (makeExtra k) n
+  bigAllocs n
+
+besideDrain :: Int -> <IO> ()
+besideDrain n = do
+  ? n == 0 = do
+      ()
+  : do
+    xs <- makeBatch n
+    recordRead (@read (sizeText xs), [xs])
+    besideDrain (n - 1)
+
+--' Count allocations of batches listed beside a read
+runBeside :: Int -> Int -> <IO> Int
+runBeside k n = do
+  besideDrain n
   bigAllocs n

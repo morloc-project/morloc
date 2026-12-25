@@ -314,6 +314,7 @@ typedef struct __attribute__((packed)) packet_command_call_s {
 #define PACKET_STATUS_FAIL 0x01
 #define PACKET_STATUS_PIPE_CLOSED 0x02
 #define PACKET_STATUS_PEER_DIED 0x03
+#define PACKET_STATUS_CONVERSION_FAILED 0x04
 
 // The reader closed the pipe: mlc_write / mlc_flush / mlc_close return it
 // with no errmsg.
@@ -576,7 +577,9 @@ typedef enum {
     MORLOC_X_LESS_EQ,       // (a, b) -> Bool: a orders before or with b (@le).
     MORLOC_X_COND,          // n (test, value) arms + else -> value (EMIT-5)
     MORLOC_X_CHAIN,         // n operands -> Bool: && or || over them (EMIT-5)
-    MORLOC_X_LETS           // n lets + body -> value (EMIT-5)
+    MORLOC_X_LETS,          // n lets + body -> value (EMIT-5)
+    MORLOC_X_WIDEN,         // value -> the value at a type of its layout (INTR-10)
+    MORLOC_X_NARROW         // value -> the same, once each alphabet byte is checked (INTR-11)
 } morloc_expression_type;
 
 typedef enum { APPLY_PATTERN, APPLY_LAMBDA, APPLY_FORMAT } morloc_app_expression_type;
@@ -1420,6 +1423,12 @@ int32_t file_is_stream_packet(const char* path);
 uint8_t* make_fail_packet(const char* failure_message);
 uint8_t* make_pipe_closed_packet(const char* failure_message);
 bool morloc_packet_is_pipe_closed(const uint8_t* packet);
+bool morloc_packet_is_conversion_failure(const uint8_t* packet);
+// Record that a value could not be converted between languages: the call this
+// thread is answering then fails, past every @try (FAIL-7).
+bool morloc_note_conversion_failure(const char* message);
+bool morloc_quiet_conversions(bool quiet);
+bool morloc_serves_request(void);
 char* get_morloc_data_packet_error_message(const uint8_t* data, ERRMSG);
 uint8_t* get_morloc_data_packet_value(const uint8_t* data, const Schema* schema, ERRMSG);
 
@@ -1732,6 +1741,7 @@ int mlc_save_json(const void* data, const Schema* schema, int64_t level, const c
 int mlc_save_voidstar(const void* data, const Schema* schema, int64_t level, const char* path, ERRMSG);
 void* mlc_load(const char* path, const Schema* schema, ERRMSG);
 char* mlc_hash(const void* data, const Schema* schema, ERRMSG);
+int mlc_narrow_check(const void* data, const Schema* src, const Schema* dst, ERRMSG);
 char* mlc_show(const void* data, const Schema* schema, ERRMSG);
 // @eq / @le: -1, 0 or 1 as `a` orders before, with or after `b`.
 int mlc_compare(const void* a, const void* b, const Schema* schema, ERRMSG);
@@ -1747,6 +1757,9 @@ int64_t mlc_open_ifile(const Schema* schema, const char* path, ERRMSG);
 // A pool's defect exit calls this first: when `msg` says shared memory was
 // lost, the process ends with status 71 instead (SHM-17, PANIC-14).
 void morloc_exit_if_shared_memory_lost(const char* msg);
+// End this process with `status`, and with it the run when the run is one
+// process (SOLO-14).
+void morloc_end_process(int32_t status);
 // Close any open handle, bumping its registry slot's generation.
 // Returns 0 on success, non-zero on failure.
 int32_t mlc_close(int64_t handle, ERRMSG);
@@ -1944,18 +1957,20 @@ int32_t mlc_write_place(uint64_t size, const uint8_t* reached, mlc_room_t* room,
 int32_t mlc_write_place_run(uint64_t k, const uint8_t* reached, uint8_t** slots, uint64_t* placed, ERRMSG);
 int32_t mlc_write_wait(const uint8_t* reached, ERRMSG);
 int32_t mlc_write_commit(const uint8_t* reached, ERRMSG);
-// SLOT-36, SLOT-37: place one leaf element (a Str, or an array of
-// fixed-width numbers) from the n elements at `src`. `*end` is where the
-// room ends: pass it as `reached`. MLC_PLACE_VALID_TEXT says a Str is known
-// UTF-8. MLC_WRITE_NOT_TEXT, with `*bad` the offset of the first bad byte,
-// means the batch was aborted.
+// SLOT-36, SLOT-37: place one leaf element (a Str, an array of fixed-width
+// numbers, or an array of an alphabet) from the n elements at `src`. `*end`
+// is where the room ends: pass it as `reached`. MLC_PLACE_VALID_TEXT says a
+// Str is known UTF-8. MLC_WRITE_NOT_TEXT (a Str) or MLC_WRITE_NOT_SYMBOL
+// (an alphabet), with `*bad` the offset of the first bad byte, means the
+// batch was aborted.
 #define MLC_PLACE_VALID_TEXT 2
 #define MLC_WRITE_NOT_TEXT 5
+#define MLC_WRITE_NOT_SYMBOL 6
 int32_t mlc_write_place_bytes(const uint8_t* src, uint64_t n, uint32_t flags, const uint8_t* reached,
                               const uint8_t** end, int64_t* bad, ERRMSG);
 // SLOT-36: place one element that is a list of k leaves, each written from
 // its n elements at `data`, as mlc_write_place_bytes writes one leaf. On
-// MLC_WRITE_NOT_TEXT, `*bad_piece` is the leaf and `*bad` the offset of its
+// MLC_WRITE_NOT_TEXT or MLC_WRITE_NOT_SYMBOL, `*bad_piece` is the leaf and `*bad` the offset of its
 // first bad byte, and the batch was aborted.
 typedef struct mlc_piece_s {
     const uint8_t* data;

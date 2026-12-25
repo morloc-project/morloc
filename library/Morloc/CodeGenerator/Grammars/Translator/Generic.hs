@@ -31,6 +31,7 @@ import Morloc.CodeGenerator.Grammars.Translator.Imperative
   , LowS
   , LoopResult (..)
   , infixOperator
+  , plainSourcedCall
   , containsClosure
   , IAccessor (..)
   , IExpr (..)
@@ -44,6 +45,7 @@ import Morloc.CodeGenerator.Grammars.Translator.Imperative
   , defaultDeserialize
   , defaultFoldRules
   , defaultSerialize
+  , WireUse (..)
   , nativeToWire
   , wireToNative
   , schemaIdOf
@@ -73,7 +75,7 @@ import qualified Morloc.Monad as MM
 import Morloc.Quasi
 import qualified System.Directory as Dir
 import System.FilePath (addTrailingPathSeparator, dropExtension, isAbsolute, normalise, splitDirectories, takeBaseName, takeDirectory)
-import Data.Char (isAsciiLower, isAsciiUpper, isDigit)
+import Data.Char (isAlphaNum, isAsciiLower, isAsciiUpper, isDigit)
 import Numeric (showHex)
 import GHC.Stack (HasCallStack, callStack)
 
@@ -174,8 +176,8 @@ translate lang srcs es = do
   homeDir <- asks MC.configHome
   let preambleDocs = map (substitutePreamble home lib state opt homeDir) preambleTemplates
 
-  debugInfo <- makeManifoldDebugInfoLookup
-  traceInfo <- makeTraceLabelLookup
+  debugInfo <- makeManifoldDebugInfoLookup lang
+  traceInfo <- makeTraceLabelLookup lang
   debugMode <- gets stateDebugTrace
   closureAsts <- computeClosureSchemas lang es
   let wireAsts = wireCodecAsts (concat [caps <> bnds <> [res] | (caps, bnds, res) <- Map.elems closureAsts] <> programSerialAsts es)
@@ -457,6 +459,10 @@ genericLowerConfig desc srcNamer debugInfo traceInfo debugMode = cfg
       res <- codecDoc desc out
       return (codecList desc args, res)
 
+    forkCheckedCall x = case T.splitOn "$CALL" (ldForkCheck desc) of
+      [pre, post] -> pretty pre <> x <> pretty post
+      _ -> x -- empty: the descriptor parser refuses any other form
+
     cfg =
       LowerConfig
         { lcLocalPrefix = ldManifoldPrefix desc
@@ -465,11 +471,11 @@ genericLowerConfig desc srcNamer debugInfo traceInfo debugMode = cfg
         , lcApplySrcGroup = \f as -> f <+> tupled as
         , lcFoldStep = \_ x -> x
         , lcFoldCombine = \_ x -> x
-        , lcForkChecked = \_ x ->
-            case T.splitOn "$CALL" (ldForkCheck desc) of
-              [pre, post] -> pretty pre <> x <> pretty post
-              _ -> x -- empty: the descriptor parser refuses any other form
+        , lcForkChecked = \_ x -> forkCheckedCall x
+        , lcPackerCall = \f x -> forkCheckedCall (f <> parens x)
+        , lcCrossingCall = \f x -> forkCheckedCall (f <> parens x)
         , lcSourcedResult = \_ _ _ x -> x
+        , lcSourcedCall = \src _ as -> plainSourcedCall (lcSrcName cfg src) as
         , lcSourcedArg = \_ _ _ x -> x
         , lcConstArg = \_ _ x -> x
         , lcOwnership = \_ -> return Owned
@@ -562,8 +568,10 @@ genericLowerConfig desc srcNamer debugInfo traceInfo debugMode = cfg
         , lcPackerName = srcNamer
         , lcUnpackerName = srcNamer
         , lcBorrowPackArg = \_ -> False
+        , lcLendPart = \_ -> False
         , lcWireListIter = (,)
-        , lcRecordAccessor = \nt (FV _ c) r k -> return (genericRecordAccessor desc nt c r k)
+        , lcRecordAccessor = \nt (FV _ c) _ _ r k -> return (genericRecordAccessor desc nt c r k, True)
+        , lcWireField = \_ _ _ x -> return x
         , lcDeserialRecordAccessor = \_ k v -> case ldKeyAccess desc of
             "double_bracket" -> v <> "[[" <> dquotes (pretty k) <> "]]"
             _ -> v <> "[" <> dquotes (pretty k) <> "]"
@@ -647,8 +655,16 @@ genericLowerConfig desc srcNamer debugInfo traceInfo debugMode = cfg
         , lcMakeCallback = genericMakeCallback desc cfg
         , lcMakeDoBlock = \_ -> genericMakeDoBlock desc cfg
         , lcMakeTry = genericMakeTry desc
-        , lcSerialize = \_ -> defaultSerialize cfg
-        , lcDeserialize = \_ -> defaultDeserialize cfg
+        , lcTryArms = genericTryArms desc
+        , lcSerialize = \_ v s ->
+            if runsPacker s
+              then crossingRegion desc cfg v (\h -> defaultSerialize cfg h s)
+              else defaultSerialize cfg v s
+        , lcDeserialize = \_ v s ->
+            let read' h = (\(e, stmts) -> defaultValue {poolExpr = e, poolPriorLines = stmts}) <$> defaultDeserialize cfg h s
+             in if runsPacker s || importsTable cfg s
+                  then (\d -> (poolExpr d, poolPriorLines d)) <$> crossingRegion desc cfg v read'
+                  else defaultDeserialize cfg v s
         , lcReifyClosure = \v _ ->
             return $ pool desc "mlc_reify" <> tupled [v, dquotes (pretty (ldName desc))]
         , lcReflectClosure = \pkt s ->
@@ -870,17 +886,17 @@ genericDebugWrap ::
   LangDescriptor ->
   LowerConfig IndexM ->
   (Int -> (Text, Text)) ->
+  Maybe TypeF ->
   Int ->
   [(Arg TypeM, SerialAST)] ->
   PoolDocs ->
   IndexM PoolDocs
-genericDebugWrap desc cfg debugInfo midx args bodyPool = do
+genericDebugWrap desc cfg debugInfo _ midx args bodyPool = do
   let intr = pretty (ldIntrinsicPrefix desc)
       assign = pretty (ldAssignOp desc)
       hp = pretty (ldHelperVarPrefix desc)
       resultVar = hp <> "debug_result"
       excVar = hp <> "debug_e"
-      dumpExcVar = hp <> "dump_e"
       midxLit = pretty midx <> pretty (ldIntLiteralSuffix desc)
       (nameStr, srclocStr) = debugInfo midx
       nameLit = dquotes (pretty (escapeStringLit nameStr))
@@ -898,33 +914,33 @@ genericDebugWrap desc cfg debugInfo midx args bodyPool = do
       recordCall = intr <> "debug_record_frame"
         <> tupled [midxLit, nameLit, srclocLit, langLit, packetList, schemaList]
       catchStmts = catchSerializeStmts ++ [recordCall]
-      -- Defensive inner wrap around the dump: a serialization failure
-      -- during the catch must NOT replace the original exception. If
-      -- the inner block throws we silently drop the dump and re-raise
-      -- the original.
+      -- An argument that cannot be packed is left out of the dump: its
+      -- failure neither replaces the original nor ends the run.
+      caught = tupled ["Exception", intr <> "MorlocConversionFailure"]
       catchBlock = case ldBlockStyle desc of
         IndentBlock -> vsep
           -- Python
           [ "try:"
           , indent 4 (vsep (poolPriorLines bodyPool
               ++ [resultVar <+> assign <+> poolExpr bodyPool]))
-          , "except Exception as" <+> excVar <> ":"
+          , "except" <+> caught <+> "as" <+> excVar <> ":"
+          , indent 4 (excVar <> "_quiet" <+> assign <+> intr <> "quiet_conversions(True)")
           , indent 4 "try:"
           , indent 8 (vsep catchStmts)
-          , indent 4 "except Exception:"
+          , indent 4 ("except" <+> caught <> ":")
           , indent 8 "pass"
+          , indent 4 (intr <> "quiet_conversions" <> parens (excVar <> "_quiet"))
           , indent 4 "raise"
           ]
         BraceBlock -> vsep
           -- R: tryCatch returns the body's value; we assign the whole
-          -- thing. The dump is itself wrapped in tryCatch so any
-          -- serialization failure is swallowed before re-raising.
+          -- thing.
           [ resultVar <+> assign <+> "tryCatch({"
           , indent 4 (vsep (poolPriorLines bodyPool ++ [poolExpr bodyPool]))
           , "}, error = function(" <> excVar <> ") {"
-          , indent 4 "tryCatch({"
+          , indent 4 (intr <> "mlc_record_arguments(function() {")
           , indent 8 (vsep catchStmts)
-          , indent 4 "}, error = function(" <> dumpExcVar <> ") NULL)"
+          , indent 4 "})"
           , indent 4 "stop(" <> excVar <> ")"
           , "})"
           ]
@@ -953,9 +969,57 @@ prepareCacheArg desc cfg (a@(Arg _ tm), sa) = do
   case tm of
     Native _ -> do
       -- The packet exists only to key and store the cache entry.
-      pd <- lcSerialize cfg Nothing ((argNamer (ldManifoldPrefix desc)) a) sa
+      -- A failure is raised: the body reads the value, not the packet, so a key
+      -- made of the failure would stand for every value that fails alike.
+      pd <- lcSerialize cfg Nothing (argNamer (ldManifoldPrefix desc) a) sa
       return (lcOwnedArg cfg (poolExpr pd), schemaRef, poolPriorLines pd)
     _ -> return ((argNamer (ldManifoldPrefix desc)) a, schemaRef, [])
+
+-- | Whether converting a value calls a source function. A closure converts
+-- what it captures itself.
+runsPacker :: SerialAST -> Bool
+runsPacker (SerialPack _ _) = True
+runsPacker (SerialClosure _ _) = False
+runsPacker s = any runsPacker (serialChildren s)
+
+-- | Whether a value read from another language is made into a table of a
+-- library other than the runtime's own.
+importsTable :: LowerConfig IndexM -> SerialAST -> Bool
+importsTable cfg s = case s of
+  SerialObject _ NamTable (FV _ (CV cv)) _ _ -> isJust (lcTableImportFn cfg) && not (T.null cv)
+  _ -> False
+
+-- | A conversion of @v@ that calls source code: what that code raises is a
+-- failed conversion (FAIL-7). The value is evaluated first, since its own
+-- failure is not.
+crossingRegion :: LangDescriptor -> LowerConfig IndexM -> MDoc -> (MDoc -> IndexM PoolDocs) -> IndexM PoolDocs
+crossingRegion desc cfg v convert = do
+  (bound, h) <-
+    if T.all (\c -> isAlphaNum c || c == '_' || c == '.') (render v)
+      then return ([], v)
+      else (\n -> ([n <+> assign <+> v], n)) <$> fresh
+  docs <- convert h
+  result <- fresh
+  -- in such a language a name may hold work not yet done
+  let forced = [v | null bound, ldLazyArgs desc]
+      region = case ldBlockStyle desc of
+        IndentBlock ->
+          [ "try:"
+          , indent 4 (vsep (poolPriorLines docs <> [result <+> assign <+> poolExpr docs]))
+          , "except Exception as" <+> excVar <> ":"
+          , indent 4 (intr <> "conversion_failed" <> parens excVar)
+          ]
+        BraceBlock ->
+          [ result <+> assign <+> intr <> "mlc_cross(function() {"
+          , indent 4 (vsep (poolPriorLines docs <> [poolExpr docs]))
+          , "})"
+          ]
+  return $ docs {poolExpr = result, poolPriorLines = bound <> forced <> [vsep region]}
+  where
+    fresh = helperNamer (ldManifoldPrefix desc) <$> lcNewIndex cfg
+    assign = pretty (ldAssignOp desc)
+    intr = pretty (ldIntrinsicPrefix desc)
+    excVar = pretty (ldHelperVarPrefix desc) <> "cross_e"
 
 -- | Remote call with template-driven resource packing
 genericRemoteCall :: LangDescriptor -> MDoc -> Int -> RemoteResources -> [MDoc] -> IndexM PoolDocs
@@ -1091,15 +1155,14 @@ genericMakeLoop ::
   LoopBody LowN LowS PoolDocs ->
   IndexM PoolDocs
 genericMakeLoop desc cfg _ carried body0 = do
-  let body = trimap lowDocs lowDocs id body0
   resultIdx <- lcNewIndex cfg
   let resultVar = (helperNamer (ldManifoldPrefix desc)) resultIdx
-  bodyLines <- walkLB resultVar body
+  bodyLines <- walkLB resultVar body0
   -- A native loop's locals start from their initializers.
   let initLines = concat [poolPriorLines d <> [(nvarNamer (ldManifoldPrefix desc)) i <+> assign <+> poolExpr d] | (i, Just d) <- carried]
       resultDecl = resultVar <+> assign <+> pretty (ldNullLiteral desc)
       whileDoc = renderWhile bodyLines
-      leaves = loopBodyLeaves body <> [d | (_, Just d) <- carried]
+      leaves = loopBodyLeaves (trimap lowDocs lowDocs id body0) <> [d | (_, Just d) <- carried]
   return $
     PoolDocs
       { poolCompleteManifolds = concatMap poolCompleteManifolds leaves
@@ -1120,22 +1183,23 @@ genericMakeLoop desc cfg _ carried body0 = do
         go (LoopBase seDocs) =
           return $ poolPriorLines seDocs <> [resultVar <+> assign <+> poolExpr seDocs, "break"]
         -- A slot whose new value is itself is left alone.
-        go (LoopContinue contDocs) = do
-          let changed = [(i, cd) | (i, cd) <- contDocs, not (sameLocal i cd)]
+        go (LoopContinue conts) = do
+          let contDocs = [(i, lowDocs x) | (i, x) <- conts]
+              changed = [(i, cd) | (i, cd) <- contDocs, not (sameLocal i cd)]
           tmpVars <- map (helperNamer (ldManifoldPrefix desc)) <$> mapM (const (lcNewIndex cfg)) changed
           let priors = concatMap (poolPriorLines . snd) contDocs
               tmpAssigns = zipWithSame (\tv (_, cd) -> tv <+> assign <+> poolExpr cd) tmpVars changed
               reassigns = zipWithSame (\(i, _) tv -> (nvarNamer (ldManifoldPrefix desc)) i <+> assign <+> tv) changed tmpVars
           return $ priors <> tmpAssigns <> reassigns
-        go (LoopNLet i neDocs b) = do
+        go (LoopNLet i (Low _ neDocs) b) = do
           rest <- go b
           return $ poolPriorLines neDocs <> [(nvarNamer (ldManifoldPrefix desc)) i <+> assign <+> poolExpr neDocs] <> rest
-        go (LoopSLet i seDocs b) = do
+        go (LoopSLet i (Low _ seDocs) b) = do
           rest <- go b
           return $ poolPriorLines seDocs <> [(svarNamer (ldManifoldPrefix desc)) i <+> assign <+> poolExpr seDocs] <> rest
         -- Every branch ends the iteration, so the else branch follows the
         -- guarded one rather than nesting in it (EMIT-5).
-        go (LoopIf guardDocs t e) = do
+        go (LoopIf (Low _ guardDocs) t e) = do
           tLines <- go t
           eLines <- go e
           let next = [pretty (ldContinueStmt desc) | not (loopBodyBreaks t)]
@@ -1190,8 +1254,12 @@ namedLocalDef desc cfg args stmts expr = do
 -- expression position and C++ would need the result type for.
 genericMakeTry :: LangDescriptor -> Maybe (TypeF, [MDoc], MDoc) -> MDoc -> Maybe MDoc -> (MDoc -> MDoc) -> (MDoc -> MDoc) -> MDoc
 genericMakeTry desc _ thunk _ okWrap errWrap =
-  pretty (ldIntrinsicPrefix desc) <> "mlc_try"
-    <> tupled [thunk, lam "mlcTryV" (okWrap "mlcTryV"), lam "mlcTryM" (errWrap "mlcTryM")]
+  pretty (ldIntrinsicPrefix desc) <> "mlc_try" <> tupled [thunk, okArm, errArm]
+  where
+    (okArm, errArm) = genericTryArms desc Nothing okWrap errWrap
+
+genericTryArms :: LangDescriptor -> Maybe MDoc -> (MDoc -> MDoc) -> (MDoc -> MDoc) -> (MDoc, MDoc)
+genericTryArms desc _ okWrap errWrap = (lam "mlcTryV" (okWrap "mlcTryV"), lam "mlcTryM" (errWrap "mlcTryM"))
   where
     lam arg body =
       pretty $ substituteT (ldLambdaTemplate desc)
@@ -1280,7 +1348,6 @@ genericPrintExpr desc = go
             | hasStr = ", " <> pretty (ldBoolTrue desc)
             | otherwise = ", " <> pretty (ldBoolFalse desc)
        in pretty (ldDeserializeFn desc) <> "(" <> go e <> ", " <> schemaRef sid <> nulGuard <> ")"
-    go (IPack packer e) = pretty packer <> parens (go e)
     go (ICall f Nothing argGroups) =
       pretty f <> hsep (map (tupled . map go) argGroups)
     go (ICall f (Just _) argGroups) =
@@ -1323,6 +1390,10 @@ genericPrintExpr desc = go
     go (IIntrinsicShow sid e) =
       let prefix = ldIntrinsicPrefix desc
        in pretty prefix <> "mlc_show(" <> go e <> ", " <> schemaRef sid <> ")"
+    go (IIntrinsicConvert check _ _ src dst _ _ e) =
+      let prefix = ldIntrinsicPrefix desc
+       in pretty prefix <> "mlc_convert(" <> go e <> ", " <> schemaRef src <> ", " <> schemaRef dst
+            <> ", " <> (if check then "1" else "0") <> ")"
     go (IIntrinsicRead sid _ e) =
       let prefix = ldIntrinsicPrefix desc
        in pretty prefix <> "mlc_read(" <> schemaRef sid <> ", " <> go e <> ")"
@@ -1774,11 +1845,11 @@ genericEvalPattern desc _ _ (PatGet s bracketArgs receiver) =
   fst (walkGenericSelectorBrackets desc receiver bracketArgs s)
 -- setters
 genericEvalPattern desc t0 _ (PatSet s0 m0 xs0) =
-  patternSetter makeTuple makeRecord accessTuple accessRecord finalizeSet m0 t0 s0 (toList xs0)
+  patternSetter makeTuple makeRecord accessTuple accessRecord (\_ _ v -> v) keep m0 t0 s0 (toList xs0)
   where
     -- dynamically-typed members copy by value at the runtime level, so an
     -- unchanged leaf needs no explicit clone
-    finalizeSet _ _ v = v
+    keep _ _ _ v = v
 
     makeTuple _ xs = case ldTupleConstructor desc of
       "" -> tupled xs
@@ -1900,7 +1971,7 @@ programSerialAsts = concatMap (MM.runIdentity . foldSerialManifoldM fm)
 -- wire form (packers applied, closures reified), the other the reverse.
 wireConverter :: LangDescriptor -> LowerConfig IndexM -> SerialAST -> IndexM MDoc
 wireConverter desc cfg s = do
-  (toStmts, toExpr) <- nativeToWire cfg "v" s
+  (toStmts, toExpr) <- nativeToWire cfg WireReturned "v" s
   (fromExpr, fromStmts) <- wireToNative cfg "w" s
   return (vsep [def (wireConverterName "to" s) "v" toStmts toExpr, def (wireConverterName "from" s) "w" fromStmts fromExpr])
   where

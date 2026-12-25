@@ -1,0 +1,10 @@
+module main (f)
+
+import root-cpp
+
+source Cpp from "lib.hpp" ("clash_id" as f)
+
+data Dna = A 'A' | C 'C'
+data DNA = Lo 'a' | Hi 'c'
+
+f :: [Dna] -> [DNA] -> Int

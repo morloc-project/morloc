@@ -1,0 +1,8 @@
+module list-dep (borrowed, shared)
+
+--' A term another package re-exports
+borrowed :: Int
+borrowed = 1
+
+--' A term another package implements
+shared :: Int -> Int

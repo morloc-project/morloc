@@ -1,0 +1,4 @@
+reads 0 same
+reads 3 same
+["ok","R produced a byte 0x4E that is not a symbol of its alphabet (element 3 of 20)","R produced a byte 0x61 that is not a symbol of its alphabet (element 30 of 36)","R produced a byte 0x00 that is not a symbol of its alphabet (element 299990 of 300041)","ok"]
+[700,0,0,0,30,730]

@@ -1,0 +1,21 @@
+-- A list's instance in Python and a bound's cast in C++: no language has
+-- both, and native access to the list would not do what either does.
+module main (upTo)
+
+import root
+
+type Py => I64 = "int"
+type Cpp => I64 = "int64_t"
+type Py => (List a) = "list" a
+type Cpp => (List a) = "std::vector<$1>" a
+type Py => (Optional a) = "Optional" a
+type Cpp => (Optional a) = "std::optional<$1>" a
+
+instance Sliceable List where
+  source Py from "../code.py" ("one" as __get_slice__)
+
+instance IndexLike (?I64) where
+  source Cpp from "../code.hpp" ("two" as __to_index__)
+
+upTo :: I64 -> [I64] -> [I64]
+upTo i xs = .[i:] xs

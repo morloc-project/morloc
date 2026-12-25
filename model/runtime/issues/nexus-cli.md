@@ -1,5 +1,9 @@
 # Nexus command-line parsing
 
+- **A nested group is flat in source and nested in `view --pattern`.**
+  [reproduced, 2026-12-24, 0.117.0] Violates PAT-9 or PAT-5; needs a ruling
+  on which is right. On `(1,"abc")`, `.(.0,.(.1,.0))` in a program gives
+  `[1,"abc",1]`, while `morloc-nexus view --pattern` gives `[1,["abc",1]]`.
 - **A `view --pattern` group cannot hold a group.** [reproduced, 0.109.0]
   `.(.0;(.1;.0))` does not parse; no item says whether a group may hold a
   group.
@@ -72,22 +76,6 @@
   `estimate_payload_size` bounds a value by its one block's size; a value
   spread over several blocks can exceed it, and a compressed stream then
   fails "frame index exceeds reserved space" (speculative).
-- **`view -o` empties its target before anything can fail.** [reproduced
-  2026-11-02, data loss] `view t.packet -f json -o t.packet` emptied the
-  input, and a failed `view -o` leaves an empty output file [reproduced,
-  0.109.0]. view.rs:686 and :946 call process.rs
-  `redirect_stdout_in_place` (`File::create`, :911). A command's `-o` is
-  staged and renamed on success since 738a8b210 (SLOT-40).
-- **The view pattern checker accepts what the walker refuses.**
-  [reproduced 2026-11-02] `.[i]` and `.[i:j]` on a Str pass pattern.rs and
-  fail in the walker; one function (`infer_chain_schema`) should decide.
-- **Whether an `@open` error names the path depends on the entry point.**
-  [reproduced 2026-11-02] Nexus IFile names it; nexus IStream gives a bare
-  "IO error: No such file or directory".
-- **Numeric MORLOC_* settings ignore or clamp bad values silently.** [read,
-  2026-11-02] WRITE_BEHIND_DEPTH, WRITE_BUFFER_BYTES, IFILE_CACHE_BYTES,
-  CHANNEL_DEPTH, REGISTRY_SLOT_COUNT, FRAME_WORKERS. Warn or refuse needs a
-  ruling (existing code warns elsewhere).
 - **A scalar enum argument given as a packet file is parsed as JSON.**
   [reproduced 2026-11-02] A `DNA` or `?DNA` argument from a `-f packet` file
   fails "JSON parse error: expected value at line 1 column 1", while a
@@ -149,3 +137,22 @@
   must never substitute for `-` where `-` can be a value. Spec gap: CLI-1
   and CLI-3 do not say when a bare `-` is stdin; needs a ruling on whether
   bare `-` stays the stdin shorthand outside `@stdin`/`@source file`.
+- **A bare `-` is refused at a number argument.** [reproduced 2026-12-19,
+  0.117.0] The other side of the entry above: `fib :: Int -> Int`, `echo 5
+  | ./prog fib -` fails "argument 1 is not a valid Int ... got the bare word
+  '-'", and likewise at `Real` and `?Real`, while `echo '[5]' | ./prog total
+  -` reads stdin for a `[Real]`. So `./a f x | ./b g -` composes only when
+  `g`'s argument is compound. The manual (cli-arguments.asc:102, "The token
+  `-` ... reads the argument from standard input") promises it for every
+  argument, and at a number `-` is never a value, so the user ruling above
+  does not forbid it. Spec gap: CLI-1/CLI-3, same ruling.
+- **A stream refuses `-f tsv` only after it has run.** [reproduced
+  2026-12-19, 0.117.0] CLI-5 makes an impossible `-f` form an error; for a
+  `Collect` command it is raised when the producer's first batch is
+  written, after the producer has done its work, and reported as "Error:
+  run failed / Error (pymorloc.c:4882 in pybinding__mlc_close): writing the
+  stream failed: stdio write: streamed stdout output does not support -f
+  tsv; use -f json, -f jsonl, or -f packet". The form and the command are
+  both known before the run; refuse it there, without the binding's
+  internal location. Repro: `table :: Int -> <IO> (Collect (Int, Int))`
+  over `@collect`, `./prog -f tsv table 2` (stdout empty, exit 1).

@@ -1,0 +1,91 @@
+--' An argument that its own packer cannot send, between every two languages
+--'
+--' The failure ends the run, whether the @try is around the call or in the
+--' function called.
+module main (pyR, pyCpp, pyRust, rPy, rCpp, rRust, cppPy, cppR, cppRust, rustPy, rustR, rustCpp)
+import root-py
+import root-r
+import root-cpp
+import root-rust
+newtype P = Int
+type Py => P = "P"
+type R => P = "P"
+type Cpp => P = "P"
+type Rust => P = "P"
+instance Packable Int P where
+  source Py from "lib.py" ("p_pack" as pack, "p_unpack" as unpack)
+  source R from "lib.R" ("p_pack" as pack, "p_unpack" as unpack)
+  source Cpp from "lib.hpp" ("p_pack" as pack, "p_unpack" as unpack)
+  source Rust from "lib.rs" ("p_pack" as pack, "p_unpack" as unpack)
+rep :: Try Str Int -> Str
+rep r = match r
+  | (Ok v) = "ok"
+  | (Err e) = e
+
+source Py from "lib.py" ("mk" as mkPy, "val" as valPy, "add" as addPy)
+mkPy :: Int -> P
+valPy :: P -> Int
+addPy :: Int -> Int -> Int
+
+source R from "lib.R" ("mk" as mkR, "val" as valR, "add" as addR)
+mkR :: Int -> P
+valR :: P -> Int
+addR :: Int -> Int -> Int
+
+source Cpp from "lib.hpp" ("mk" as mkCpp, "val" as valCpp, "add" as addCpp)
+mkCpp :: Int -> P
+valCpp :: P -> Int
+addCpp :: Int -> Int -> Int
+
+source Rust from "lib.rs" ("mk" as mkRust, "val" as valRust, "add" as addRust)
+mkRust :: Int -> P
+valRust :: P -> Int
+addRust :: Int -> Int -> Int
+
+pyR :: Int -> (Str, Int)
+pyR n = let p = mkPy n in (rep (@try (valR p)), inR (n > 9) p)
+
+pyCpp :: Int -> (Str, Int)
+pyCpp n = let p = mkPy n in (rep (@try (valCpp p)), inCpp (n > 9) p)
+
+pyRust :: Int -> (Str, Int)
+pyRust n = let p = mkPy n in (rep (@try (valRust p)), inRust (n > 9) p)
+
+rPy :: Int -> (Str, Int)
+rPy n = let p = mkR n in (rep (@try (valPy p)), inPy (n > 9) p)
+
+rCpp :: Int -> (Str, Int)
+rCpp n = let p = mkR n in (rep (@try (valCpp p)), inCpp (n > 9) p)
+
+rRust :: Int -> (Str, Int)
+rRust n = let p = mkR n in (rep (@try (valRust p)), inRust (n > 9) p)
+
+cppPy :: Int -> (Str, Int)
+cppPy n = let p = mkCpp n in (rep (@try (valPy p)), inPy (n > 9) p)
+
+cppR :: Int -> (Str, Int)
+cppR n = let p = mkCpp n in (rep (@try (valR p)), inR (n > 9) p)
+
+cppRust :: Int -> (Str, Int)
+cppRust n = let p = mkCpp n in (rep (@try (valRust p)), inRust (n > 9) p)
+
+rustPy :: Int -> (Str, Int)
+rustPy n = let p = mkRust n in (rep (@try (valPy p)), inPy (n > 9) p)
+
+rustR :: Int -> (Str, Int)
+rustR n = let p = mkRust n in (rep (@try (valR p)), inR (n > 9) p)
+
+rustCpp :: Int -> (Str, Int)
+rustCpp n = let p = mkRust n in (rep (@try (valCpp p)), inCpp (n > 9) p)
+
+inPy :: Bool -> P -> Int
+inPy b p = ? b = valPy p : addPy 1 1
+
+inR :: Bool -> P -> Int
+inR b p = ? b = valR p : addR 1 1
+
+inCpp :: Bool -> P -> Int
+inCpp b p = ? b = valCpp p : addCpp 1 1
+
+inRust :: Bool -> P -> Int
+inRust b p = ? b = valRust p : addRust 1 1

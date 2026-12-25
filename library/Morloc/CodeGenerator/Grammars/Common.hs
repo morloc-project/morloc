@@ -23,6 +23,10 @@ module Morloc.CodeGenerator.Grammars.Common
   , D (..)
   , renameNE
   , renameSE
+  , renameNEWith
+  , renameSEWith
+  , nativeTrivialVar
+  , serialTrivialVar
   , PoolDocs (..)
   , Chain (..)
   , ChainKind (..)
@@ -289,13 +293,14 @@ patternSetter ::
   (TypeF -> [((Key, TypeF), MDoc)] -> MDoc) -> -- make a record from a type and its fields with their elements
   (TypeF -> MDoc -> Int -> MDoc) -> -- access an element in a tuple
   (TypeF -> MDoc -> Text -> MDoc) -> -- access an element in a record
-  ([Either Int Text] -> TypeF -> MDoc -> MDoc) -> -- finalize an UNCHANGED field's value, given its path from the receiver
+  (TypeF -> Text -> MDoc -> MDoc) -> -- store a CHANGED value in a record's field
+  (TypeF -> MDoc -> [Either Int Text] -> MDoc -> MDoc) -> -- keep an UNCHANGED element, given its aggregate's type and expression, its path from the receiver, and its accessor
   MDoc -> -- initial data variable name
   TypeF -> -- data type
   Selector -> -- selection pattern
   [MDoc] -> -- ordered arguments substituted at set sites
   MDoc -- the returned data structure with a new spine that reuses unchanged fields
-patternSetter makeTuple makeRecord accessTuple accessRecord finalizeSet dat0 t0 s0 args0 =
+patternSetter makeTuple makeRecord accessTuple accessRecord store keep dat0 t0 s0 args0 =
   setter [] dat0 t0 (zipSame (ungroup s0) args0)
   where
     -- A value belongs to the field the author named it at, not to the next
@@ -321,12 +326,12 @@ patternSetter makeTuple makeRecord accessTuple accessRecord finalizeSet dat0 t0 
       [] -> case t1 of
         (AppF _ ts1) ->
           makeTuple t1
-            [ rebuild (at <> [Left i]) (accessTuple t1 dat1 i) t (into (Left i) ps)
+            [ rebuild t1 dat1 (at <> [Left i]) (accessTuple t1 dat1 i) t id (into (Left i) ps)
             | (i, t) <- indexed (tyArgs ts1)
             ]
         (NamF _ _ _ rs1) ->
           makeRecord t1
-            [ (r, rebuild (at <> [Right k]) (accessRecord t1 dat1 k) t (into (Right k) ps))
+            [ (r, rebuild t1 dat1 (at <> [Right k]) (accessRecord t1 dat1 k) t (store t1 k) (into (Right k) ps))
             | r@(Key k, t) <- rs1
             ]
         -- Every path was checked against the receiver's type when the setter
@@ -336,9 +341,8 @@ patternSetter makeTuple makeRecord accessTuple accessRecord finalizeSet dat0 t0 
 
     -- A field nobody wrote to keeps its value; one that was written is rebuilt
     -- from the paths that reach it.
-    rebuild :: [Either Int Text] -> MDoc -> TypeF -> [([Either Int Text], MDoc)] -> MDoc
-    rebuild at dat t [] = finalizeSet at t dat
-    rebuild at dat t ps = setter at dat t ps
+    rebuild t1 dat1 at dat _ _ [] = keep t1 dat1 at dat
+    rebuild _ _ at dat t put ps = put (setter at dat t ps)
 
     into :: Either Int Text -> [([Either Int Text], MDoc)] -> [([Either Int Text], MDoc)]
     into k ps = [(rest, v) | (step : rest, v) <- ps, step == k]
@@ -444,6 +448,7 @@ readsKeeps = runIdentity . foldNativeExprM ops
             IfN_ _ _ c a b -> c <> held [a, b]
             NativeLetN_ _ _ a b -> (a <> b) {rkVar = rkVar b}
             CoerceN_ _ _ x -> x
+            DebugWrapN_ _ _ _ x -> x
             _ -> foldlNE (<>) mempty node
         , opSerialArgM = \node -> return (foldlSA (<>) mempty node)
         , opNativeArgM = \node -> return $ case node of
@@ -606,6 +611,7 @@ renameNEWith merged old new = go where
   go e@(NullN _) = e
   go (DoBlockN t ne) = DoBlockN t (go ne)
   go (EvalN t ne) = EvalN t (go ne)
+  go (DebugWrapN t m args ne) = DebugWrapN t m [(Arg (ri i) at, sa) | (Arg i at, sa) <- args] (go ne)
   go (CoerceN c t ne) = CoerceN c t (go ne)
   go (IfNC t cm c th el) = IfNC t cm (go c) (go th) (go el)
   go (IntrinsicN t intr msch nes) = IntrinsicN t intr msch (map go nes)
@@ -747,6 +753,7 @@ argsBoundN a e0 = case e0 of
   NullN {} -> e0
   DoBlockN t e -> DoBlockN t (go e)
   EvalN t e -> EvalN t (go e)
+  DebugWrapN t m cargs e -> DebugWrapN t m cargs (go e)
   CoerceN c t e -> CoerceN c t (go e)
   IfNC t cm c x y -> IfNC t cm (go c) (go x) (go y)
   IntrinsicN t intr msch es -> IntrinsicN t intr msch (map go es)
@@ -814,6 +821,7 @@ wrapArgForms = goSM Map.empty
       VariantN t n i es -> VariantN t n i (map (goN env) es)
       DoBlockN t e -> DoBlockN t (goN env e)
       EvalN t e -> EvalN t (goN env e)
+      DebugWrapN t m cargs e -> DebugWrapN t m (mapMaybe (debugArg env) cargs) (goN env e)
       CoerceN c t e -> CoerceN c t (goN env e)
       IfNC t cm c x y -> IfNC t cm (goN env c) (goN env x) (goN env y)
       IntrinsicN t intr msch es -> IntrinsicN t intr msch (map (goN env) es)
@@ -986,6 +994,8 @@ invertSerialManifold next sm0 =
     invertNativeExprM (NullN_ v) = atomize (NullN v) []
     -- keep dependencies inside suspend so thunk body stays lazy
     invertNativeExprM (DoBlockN_ t (D ne lets)) = return $ D (DoBlockN t (weave (D ne lets))) []
+    -- as 'DebugWrapS_': the lets stay inside the try-frame
+    invertNativeExprM (DebugWrapN_ t mid args (D ne lets)) = atomize (DebugWrapN t mid args (weave (D ne lets))) []
     invertNativeExprM (EvalN_ t (D ne lets)) = atomize (EvalN t ne) lets
     -- coercion is transparent: pass through like EvalN
     invertNativeExprM (CoerceN_ c t (D ne lets)) = atomize (CoerceN c t ne) lets
@@ -1497,6 +1507,7 @@ allSerialASTs = runIdentity . surroundFoldSerialManifoldM defaultValue fw
             return $ case folded of
               DeserializeN_ _ s child -> s : child
               WireToNativeN_ _ s _ _ children -> s : concat children
+              DebugWrapN_ _ _ args child -> map snd args <> child
               NativeToWireN_ _ s child -> s : child
               _ -> foldlNE (<>) mempty folded
         }
@@ -1681,17 +1692,20 @@ orNativeType (L _) = Nothing
 
 -- | The trace label of a manifold outside @--debug@ (DIAG-5): the name of
 -- the morloc function it is a call of, and the source position of that
--- function's definition. 'Nothing' for a manifold that is not a call of a
--- named function, which a trace does not list.
-makeTraceLabelLookup :: MorlocMonad (Int -> Maybe (Text, Text))
-makeTraceLabelLookup = do
+-- function's definition: the one realized in this pool's language. 'Nothing'
+-- for a manifold that is not a call of a named function, which a trace does
+-- not list.
+makeTraceLabelLookup :: Lang -> MorlocMonad (Int -> Maybe (Text, Text))
+makeTraceLabelLookup lang = do
   nameMap <- MM.gets stateName
   srcMap <- MM.gets stateSourceMap
   GMap idmap _ <- MM.gets stateSignatures
   nameSource <- MM.gets stateNameSource
   defSite <- MM.gets stateDefinitionSite
-  let definition i = case Map.lookup i nameSource of
-        Just j | j /= i -> definition j
+  realized <- MM.gets stateRealizedDecl
+  let definition i = case (Map.lookup (i, lang) realized, Map.lookup i nameSource) of
+        (Just d, _) -> Just d
+        (_, Just j) | j /= i -> definition j
         _ -> Map.lookup i idmap >>= (`Map.lookup` defSite)
       position i = maybe "" id (definition i >>= (`Map.lookup` srcMap) >>= renderSrcLocForDebug)
   return $ \i -> case sanitizeManifoldName . unEVar . displayName <$> Map.lookup i nameMap of
@@ -1703,13 +1717,13 @@ makeTraceLabelLookup = do
 -- exported head (which has no call site) its definition (DIAG-5). Each
 -- translator snapshots it once during 'LowerConfig' setup; an empty string
 -- means the runtime omits that part.
-makeManifoldDebugInfoLookup :: MorlocMonad (Int -> (Text, Text))
-makeManifoldDebugInfoLookup = do
+makeManifoldDebugInfoLookup :: Lang -> MorlocMonad (Int -> (Text, Text))
+makeManifoldDebugInfoLookup lang = do
   nameMap <- MM.gets stateName
   calleeMap <- MM.gets stateDebugCallee
   srcMap <- MM.gets stateSourceMap
   exports <- Set.fromList <$> MM.gets stateExports
-  traceLabel <- makeTraceLabelLookup
+  traceLabel <- makeTraceLabelLookup lang
   let shown = sanitizeManifoldName . unEVar . displayName
       name i = maybe "" shown (Map.lookup i nameMap <|> Map.lookup i calleeMap)
       callSite i = maybe "" id (Map.lookup i srcMap >>= renderSrcLocForDebug)

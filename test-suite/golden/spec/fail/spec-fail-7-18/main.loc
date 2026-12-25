@@ -1,0 +1,96 @@
+--' Failed conversions on threads, in worker processes, and their neighbours
+--'
+--' A conversion that fails on a thread or in a process that source code starts
+--' ends the run, whatever that code does with the error. An error that is no
+--' failed conversion stays one a @try takes.
+module main (pyThread, pyThreadPool, pyProcess, cppThread, rustThread, rFork,
+  rArgument, rWarning, cached, rRecord)
+
+import root-py
+import root-cpp
+import root-r
+import root-rust
+
+source Py from "lib.py" ("on_thread" as onThreadPy, "on_thread_pool" as onThreadPool, "on_process" as onProcess, "check")
+source Cpp from "lib.hpp" ("on_thread" as onThreadCpp, "attempt")
+source R from "lib.R" ("on_fork" as onFork, "with_argument" as withArgument, "with_warning" as withWarning, "rec", "mk" as mkR)
+source Rust from "lib.rs" ("on_thread" as onThreadRust)
+
+newtype P = Int
+type Py => P = "P"
+type Cpp => P = "P"
+type R => P = "P"
+type Rust => P = "P"
+instance Packable Int P where
+  source Py from "lib.py" ("p_pack" as pack, "p_unpack" as unpack)
+  source Cpp from "lib.hpp" ("p_pack" as pack, "p_unpack" as unpack)
+  source R from "lib.R" ("p_pack" as pack, "p_unpack" as unpack)
+  source Rust from "lib.rs" ("p_pack" as pack, "p_unpack" as unpack)
+
+source Cpp from "lib.hpp" ("mk" as mkCpp, "value" as valueCpp)
+source Rust from "lib.rs" ("mk" as mkRust)
+source Py from "lib.py" ("mk" as mkPy, "field")
+
+onThreadPy :: (Int -> Int) -> [Int] -> [Int]
+onThreadPool :: (Int -> Int) -> [Int] -> [Int]
+onProcess :: (Int -> Int) -> [Int] -> [Int]
+onThreadCpp :: (Int -> Int) -> [Int] -> [Int]
+onThreadRust :: (Int -> Int) -> [Int] -> [Int]
+onFork :: (Int -> Int) -> [Int] -> [Int]
+withArgument :: (P -> Int) -> Int -> Int
+withWarning :: (P -> Int) -> Int -> Int
+attempt :: (Int -> Int) -> Int -> Int
+mkPy :: Int -> P
+mkCpp :: Int -> P
+mkRust :: Int -> P
+mkR :: Int -> P
+check :: P -> Int
+valueCpp :: P -> Int
+
+record Rec where
+  n :: Int
+record Py => Rec = "dict"
+record R => Rec = "list"
+rec :: Int -> Rec
+field :: Rec -> Int
+
+rep :: Try Str Int -> Str
+rep r = match r
+  | (Ok _) = "ok"
+  | (Err _) = "caught"
+
+pyThread :: Int -> [Int]
+pyThread n = onThreadPy (\x -> valueCpp (mkPy x)) [5, n]
+
+pyThreadPool :: Int -> [Int]
+pyThreadPool n = onThreadPool (\x -> valueCpp (mkPy x)) [5, n]
+
+pyProcess :: Int -> [Int]
+pyProcess n = onProcess (\x -> valueCpp (mkPy x)) [5, n]
+
+cppThread :: Int -> [Int]
+cppThread n = onThreadCpp (\x -> check (mkCpp x)) [5, n]
+
+rustThread :: Int -> [Int]
+rustThread n = onThreadRust (\x -> check (mkRust x)) [5, n]
+
+rFork :: Int -> [Int]
+rFork n = onFork (\x -> check (mkR x)) [5, n]
+
+--' An argument that fails as it is evaluated, which R does late
+rArgument :: Int -> Str
+rArgument n = rep (@try (withArgument (\p -> check p) n))
+
+--' A warning is no failure
+rWarning :: Int -> Int
+rWarning n = withWarning (\p -> check p) n
+
+work :: Int -> Int
+work n = attempt (\x -> check (mkCpp x)) n
+
+--' What the call returns after a failure is not kept for the next run
+cached :: Int -> Int
+cached n = a@work n
+
+rRecord :: Int -> [Int]
+rRecord n = onFork (\x -> field (rec x)) [5, n]

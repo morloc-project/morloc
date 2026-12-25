@@ -1,0 +1,4 @@
+"ok"
+"ok"
+"caught"
+named 0 fails

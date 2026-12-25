@@ -73,6 +73,7 @@ module Morloc.CodeGenerator.Namespace
   , PolyExpr (..)
   , MonoHead (..)
   , MonoExpr (..)
+  , monoChildren
   , PoolCall (..)
   , MFunctor (..)
   , GateMap (..)
@@ -138,6 +139,7 @@ module Morloc.CodeGenerator.Namespace
 
     -- ** Serialization AST
   , SerialAST (..)
+  , ListForm (..)
   , RecId (..)
   , serialBinder
   , withBinder
@@ -294,6 +296,11 @@ data TypeS
   | FunctionS [TypeM] TypeS -- This is the type of a manifold
   deriving (Show, Eq, Ord)
 
+-- | Whether a list's language form is its type's general one or one
+-- declared for its arguments only.
+data ListForm = GeneralForm | OwnForm
+  deriving (Show, Eq, Ord)
+
 -- | A tree describing how to (de)serialize an object
 data SerialAST
   = -- | use an (un)pack function to simplify an object
@@ -306,7 +313,10 @@ data SerialAST
   --
   -- A list, tuple, record or `data` node may bind a recursive type: the
   -- first field is the id its back-references ('SerialRef') carry.
-  | SerialList (Maybe RecId) FVar (Maybe KArgF) SerialAST
+  --
+  -- A list's 'ListForm' says whether its language form is the one
+  -- declared for these arguments only (NATIVE-1), which the schema names.
+  | SerialList ListForm (Maybe RecId) FVar (Maybe KArgF) SerialAST
   | SerialTuple (Maybe RecId) FVar [SerialAST]
   | -- | Make a record, table, or object. The parameters indicate
     --   1) NamType - record/table/object
@@ -358,7 +368,7 @@ newtype RecId = RecId Int
 -- | The id a node binds, if any.
 serialBinder :: SerialAST -> Maybe RecId
 serialBinder s = case s of
-  SerialList b _ _ _ -> b
+  SerialList _ b _ _ _ -> b
   SerialTuple b _ _ -> b
   SerialObject b _ _ _ _ -> b
   SerialVariant b _ _ _ _ -> b
@@ -368,7 +378,7 @@ serialBinder s = case s of
 -- only lists, tuples, records and `data` nodes declare on the wire.
 withBinder :: Maybe RecId -> SerialAST -> Maybe SerialAST
 withBinder b s = case s of
-  SerialList _ v d x -> Just (SerialList b v d x)
+  SerialList k _ v d x -> Just (SerialList k b v d x)
   SerialTuple _ v xs -> Just (SerialTuple b v xs)
   SerialObject _ o v ps rs | o /= NamTable -> Just (SerialObject b o v ps rs)
   SerialVariant _ v ps c as -> Just (SerialVariant b v ps c as)
@@ -410,7 +420,7 @@ primIsReal p = p == PReal || p == PF32 || p == PF64
 traverseSerial :: Applicative f => (SerialAST -> f SerialAST) -> SerialAST -> f SerialAST
 traverseSerial f s = case s of
   SerialPack v (p, x) -> (\x' -> SerialPack v (p, x')) <$> f x
-  SerialList b v d x -> SerialList b v d <$> f x
+  SerialList k b v d x -> SerialList k b v d <$> f x
   SerialTuple b v xs -> SerialTuple b v <$> traverse f xs
   SerialObject b o v ps rs -> SerialObject b o v ps <$> traverse (traverse f) rs
   SerialOptional v x -> SerialOptional v <$> f x
@@ -440,7 +450,7 @@ instance Pretty SerialAST where
       "SerialPack"
         <+> pretty v
         <+> braces (vsep [pretty packer, pretty s])
-  pretty (SerialList _ _ dim ef) = parens $ "SerialList" <+> maybe "-" pretty dim <+> pretty ef
+  pretty (SerialList _ _ _ dim ef) = parens $ "SerialList" <+> maybe "-" pretty dim <+> pretty ef
   pretty (SerialTuple _ _ efs) = parens $ "SerialTuple" <+> tupled (map pretty efs)
   pretty (SerialObject _ o _ vs rs) =
     parens $
@@ -827,6 +837,28 @@ data MonoExpr
   | MonoLoopContinue [MonoExpr]
   | MonoIntrinsic (Indexed Type) Intrinsic [MonoExpr]
 
+-- | The expressions directly below an expression.
+monoChildren :: MonoExpr -> [MonoExpr]
+monoChildren (MonoManifold _ _ _ x) = [x]
+monoChildren (MonoLet _ a b) = [a, b]
+monoChildren (MonoReturn x) = [x]
+monoChildren (MonoApp f xs) = f : xs
+monoChildren (MonoCacheBody _ _ _ x) = [x]
+monoChildren (MonoDebugWrap _ _ x) = [x]
+monoChildren (MonoPat _ app) = toList app
+monoChildren (MonoRecord _ _ _ rs) = map (snd . snd) rs
+monoChildren (MonoList _ _ xs) = xs
+monoChildren (MonoTuple _ xs) = map snd xs
+monoChildren (MonoVariant _ _ _ xs) = xs
+monoChildren (MonoDoBlock _ x) = [x]
+monoChildren (MonoEval _ x) = [x]
+monoChildren (MonoCoerce _ _ x) = [x]
+monoChildren (MonoIf a b c) = [a, b, c]
+monoChildren (MonoLoop _ _ x) = [x]
+monoChildren (MonoLoopContinue xs) = xs
+monoChildren (MonoIntrinsic _ _ xs) = xs
+monoChildren _ = []
+
 data PoolCall
   = PoolCall
       Int -- foreign manifold id
@@ -1033,6 +1065,8 @@ data SlotMode = SlotOwned | SlotBorrowed
 data IntrSlot
   = NoSlot
   | SlotSchema WireSchema
+  | SlotConvert WireSchema WireSchema
+  -- ^ @widen or @narrow: the source's schema, then the target's
   | SlotCloseTmp
   deriving (Show, Eq, Ord)
 
@@ -1122,6 +1156,9 @@ data NativeExpr
   -- arg list if only the constructor name is kept.
   | NullN TypeF
   | DoBlockN TypeF NativeExpr
+  | DebugWrapN TypeF Int [(Arg TypeM, SerialAST)] NativeExpr
+  -- ^ 'DebugWrapS' around a body whose value stays native: the first field
+  -- is the value's type.
   | EvalN TypeF NativeExpr
   | CoerceN Coercion TypeF NativeExpr
   | IfNC TypeF CondMode NativeExpr NativeExpr NativeExpr
@@ -1290,6 +1327,7 @@ foldlNE _ b (EnumN_ _ _ _) = b
 foldlNE f b (VariantN_ _ _ _ xs) = foldl f b xs
 foldlNE _ b (NullN_ _) = b
 foldlNE f b (DoBlockN_ _ x) = f b x
+foldlNE f b (DebugWrapN_ _ _ _ x) = f b x
 foldlNE f b (EvalN_ _ x) = f b x
 foldlNE f b (CoerceN_ _ _ x) = f b x
 foldlNE f b (IfN_ _ _ c t e) = foldl f b [c, t, e]
@@ -1418,6 +1456,7 @@ makeMonoidFoldDefault mempty' mappend' =
       return (foldl mappend' mempty' (map fst xs), VariantN v n i (map snd xs))
     monoidNativeExpr' (NullN_ v) = return (mempty', NullN v)
     monoidNativeExpr' (DoBlockN_ t (a, ne)) = return (a, DoBlockN t ne)
+    monoidNativeExpr' (DebugWrapN_ t m args (a, ne)) = return (a, DebugWrapN t m args ne)
     monoidNativeExpr' (EvalN_ t (a, ne)) = return (a, EvalN t ne)
     monoidNativeExpr' (CoerceN_ c t (a, ne)) = return (a, CoerceN c t ne)
     monoidNativeExpr' (IfN_ t cm (a1, c) (a2, thenE) (a3, elseE)) =
@@ -1576,6 +1615,7 @@ data NativeExpr_ nm se ne sr nr
   -- See @PolyNull@ / @NullN@ for the rationale: store @TypeF@ not @FVar@.
   | NullN_ TypeF
   | DoBlockN_ TypeF ne
+  | DebugWrapN_ TypeF Int [(Arg TypeM, SerialAST)] ne
   | EvalN_ TypeF ne
   | CoerceN_ Coercion TypeF ne
   | IfN_ TypeF CondMode ne ne ne
@@ -1792,6 +1832,9 @@ surroundFoldNativeExprM sfm fm = surroundNativeExprM sfm f
     f full@(DoBlockN t ne) = do
       ne' <- surroundFoldNativeExprM sfm fm ne
       opFoldWithNativeExprM fm full (DoBlockN_ t ne')
+    f full@(DebugWrapN t m args ne) = do
+      ne' <- surroundFoldNativeExprM sfm fm ne
+      opFoldWithNativeExprM fm full (DebugWrapN_ t m args ne')
     f full@(EvalN t ne) = do
       ne' <- surroundFoldNativeExprM sfm fm ne
       opFoldWithNativeExprM fm full (EvalN_ t ne')
@@ -1850,6 +1893,7 @@ instance HasTypeF NativeExpr where
   typeFof (VariantN t _ _ _) = t
   typeFof (NullN t) = t
   typeFof (DoBlockN t _) = t
+  typeFof (DebugWrapN t _ _ _) = t
   typeFof (EvalN t _) = t
   typeFof (CoerceN _ t _) = t
   typeFof (IfNC t _ _ _ _) = t
@@ -2066,6 +2110,7 @@ instance MFunctor NativeExpr where
         (VariantN t n i xs) -> mapNativeExpr f $ VariantN t n i (map (mgatedMap g f) xs)
         e@(NullN _) -> mapNativeExpr f e
         (DoBlockN t ne) -> mapNativeExpr f $ DoBlockN t (mgatedMap g f ne)
+        (DebugWrapN t m args ne) -> mapNativeExpr f $ DebugWrapN t m args (mgatedMap g f ne)
         (EvalN t ne) -> mapNativeExpr f $ EvalN t (mgatedMap g f ne)
         (CoerceN c t ne) -> mapNativeExpr f $ CoerceN c t (mgatedMap g f ne)
         (IfNC t cm c thenE elseE) -> mapNativeExpr f $ IfNC t cm (mgatedMap g f c) (mgatedMap g f thenE) (mgatedMap g f elseE)

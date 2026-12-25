@@ -525,7 +525,7 @@ linkLocalTerms m0 s0 e0 = linkLocal Set.empty s0 (toCondensedState s0) e0
 
     -- link a new declaration to its type in morloc state and recurse into its
     -- local where block as needed
-    linkLocal bnds c cs (ExprI i (AssE v e es)) = do
+    linkLocal bnds c cs (ExprI i (AssE v e@(ExprI ei _) es)) = do
       updateName i v
       case Map.lookup v cs of
         Nothing -> MM.throwCompilerBugAt i $ "the declaration of" <+> squotes (pretty v) <+> "has no term"
@@ -545,6 +545,7 @@ linkLocalTerms m0 s0 e0 = linkLocal Set.empty s0 (toCondensedState s0) e0
               MM.modify' (\ms -> ms
                 { stateSignatures = GMap idmap' sigmap'
                 , stateDefinitionSite = Map.insert termIdx i (stateDefinitionSite ms)
+                , stateDeclOf = Map.insert ei i (stateDeclOf ms)
                 })
               linkScoped bnds c termIdx e es
             (Just (Polymorphic cls _ _)) ->

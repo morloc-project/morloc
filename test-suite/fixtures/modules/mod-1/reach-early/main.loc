@@ -1,0 +1,5 @@
+module main (f)
+import .a (h)
+import .b (g)
+f :: Int -> Int
+f x = h (g x)

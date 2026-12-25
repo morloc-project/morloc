@@ -1,0 +1,68 @@
+--' A failing call that returns a function, inside a @try
+module main (argument, twoInputs, partial, nested, mapped, returned, once, argumentR, argumentCpp)
+import root-py
+import root-cpp
+import root-r
+source Py from "lib.py" ("mk" as mkPy, "mk2", "add" as addPy, "ap")
+source R from "lib.R" ("mk" as mkR, "add" as addR)
+source Cpp from "lib.hpp" ("mk" as mkCpp, "add" as addCpp)
+mkPy :: Int -> a
+mk2 :: Int -> a
+mkR :: Int -> a
+mkCpp :: Int -> a
+addPy :: Int -> Int -> Int
+addR :: Int -> Int -> Int
+addCpp :: Int -> Int -> Int
+ap :: (Int -> Int) -> Int -> Int
+
+run :: Try Str (Int -> Int) -> [Int]
+run r = match r
+  | (Ok g) = map g [1, 2]
+  | (Err _) = [0]
+
+plus :: (Int -> Int) -> Int -> Int
+plus f x = addPy (f x) 1
+twice :: (Int -> Int -> Int) -> Int -> Int
+twice f x = f x x
+three :: (Int -> Int) -> Int -> Int -> Int
+three f x y = addPy (f x) y
+plusR :: (Int -> Int) -> Int -> Int
+plusR f x = addR (f x) 1
+plusCpp :: (Int -> Int) -> Int -> Int
+plusCpp f x = addCpp (f x) 1
+
+--' An argument of a partial application
+argument :: Int -> [Int]
+argument n = run (@try (plus (mkPy n)))
+
+--' A function of two inputs
+twoInputs :: Int -> [Int]
+twoInputs n = run (@try (twice (mk2 n)))
+
+--' More than one argument given
+partial :: Int -> [Int]
+partial n = run (@try (three (mkPy n) 1))
+
+--' A partial application in another
+nested :: Int -> [Int]
+nested n = run (@try (plus (plus (mkPy n))))
+
+--' An argument of a source
+mapped :: Int -> [Int]
+mapped n = run (@try (ap (mkPy n)))
+
+--' The function itself
+returned :: Int -> [Int]
+returned n = run (@try (mkPy n))
+
+--' The call runs once, however often the function does
+once :: Int -> [Int]
+once n = map (plus (mkPy n)) [1, 2, 3]
+
+--' The call and the function in R
+argumentR :: Int -> [Int]
+argumentR n = run (@try (plusR (mkR n)))
+
+--' The call and the function in C++
+argumentCpp :: Int -> [Int]
+argumentCpp n = run (@try (plusCpp (mkCpp n)))

@@ -433,6 +433,10 @@ pub(crate) unsafe fn morloc_cache_store(
         ));
         return false;
     }
+    // FMT-15: the call this value answers is failed, so no later run may take it.
+    if crate::ipc_ffi::conversion_may_have_failed() {
+        return true;
+    }
 
     let mut err: *mut c_char = ptr::null_mut();
 

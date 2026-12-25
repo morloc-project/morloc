@@ -1,0 +1,31 @@
+-- Spec DUMP-2: a type error stops the compiler after parsing, so the parse
+-- stage is shown, then the error, and the dump fails.
+--' Score words, count down, pair a list
+module main (score, countdown, pairUp)
+
+import root-py
+import root-cpp
+
+source Py from "f.py" ("tokenize")
+source Cpp from "f.hpp" ("weigh")
+
+--' Split a sentence into words
+tokenize :: Str -> [Str]
+
+--' Weigh a word
+weigh :: Str -> Real
+
+--' Weigh each word of a sentence twice
+score :: Str -> [Real]
+score s = map twice (tokenize s) where
+  twice w = weigh w + weigh w
+
+--' Count down from n to 1
+countdown :: Int -> [Int]
+countdown n
+  ? n <= 0 = "none"
+  : cons n (countdown (n - 1))
+
+--' Pair each element with itself
+pairUp :: [a] -> [(a, a)]
+pairUp xs = zip xs xs

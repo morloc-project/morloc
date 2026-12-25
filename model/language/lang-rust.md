@@ -60,21 +60,24 @@ holds its morloc type `T` as `T`, `Box<T>` or `Arc<T>`, and a field of type
 writes every field at its morloc type, so a field holding another type is a
 build error naming both. Releasing a deep value of the enum is the enum's
 own business (STATE-8). Morloc may take fields out of a value it holds alone
-without running the enum's own `Drop`. An optional field is read as a copy,
-never borrowed in place, since a pointer may leave no optional in memory to
-lend: a copy that is deep behind a `Box` and a count behind an `Arc`.
+without running the enum's own `Drop`. An `Option<T>` field that is only read
+is lent in place. An optional field behind a pointer is read as a copy, since
+the pointer leaves no optional in memory to lend.
 
 Why: replaces 2026-10 contract, where every arm held one `Box` of a tuple of
 its fields.
 
 ### RUST-5 A sourced Rust parameter of a concrete type takes the value or a reference to it
-Intent: ruled 2026-11-20
-Tests: spec-rust-5-1
-Code: conforms 2026-11-20
+Intent: ruled 2026-12-14
+Tests: spec-rust-5-1, spec-rust-5-2, spec-rust-5-3
+Code: conforms 2026-12-24
 
 A parameter of a sourced Rust function whose morloc type is a concrete
-type that is not `Copy` is written `T`, `&T`, `&str` for a `Str` or `&[A]`
-for a list, never `&mut` or a generic or `impl Trait` type. Morloc passes
+type that is not `Copy` is written `T`, `&T`, `&str` for a `Str`, and for
+a list `Vec<A>` or `&[A]`, never `&Vec<A>`, `&mut`, or a generic or `impl
+Trait` type. A `Str` may also be a `&Path`, and a `?T` an `Option<&T>`, with
+`Option<&str>` or `Option<&Path>` for a `?Str` and `Option<&[A]>` for a list;
+each is lent from the value morloc holds, with no copy. Morloc passes
 each argument to match: when the call is the argument's last use it is
 given, so a `T` parameter takes it with no copy; otherwise it is lent, so
 a `T` parameter takes a copy and the others a reference. A copy happens at
@@ -85,3 +88,32 @@ a generic one fails as rustc's "type annotations needed". A type-variable
 parameter, and a function parameter, is a reference as RUST-1 and HOST-8
 say, and so is an argument a closure passes on (a fold's step is called
 with its accumulator lent: issues/call-and-stream-copies.md).
+
+Why: ruled 2026-12-14, narrowing 2026-11-20; a lent list as a slice lets
+a conversion between alphabets (INTR-10) lend the same bytes retyped, with
+no copy, and `&[A]` is the idiomatic form (clippy `ptr_arg`). Amended
+2026-12-24 with the optional and path forms.
+
+### RUST-6 `usize` is a `U64` and `isize` an `I64`
+Intent: ruled 2026-12-24
+Tests: spec-rust-6-1
+Code: conforms 2026-12-24
+
+Where a sourced Rust function's signature says `U64`, the function may take or
+return `usize`, and `isize` where it says `I64`. The same holds of a list of
+them (`Vec<usize>` or `&[usize]`, which is the caller's own memory, with no
+copy), of a returned `Option`, and of a field of a user's struct (REC-8). Such
+a parameter names its number type: a function generic over it does not build.
+
+Why: both are 64 bits wide on every platform morloc builds for, so no value
+changes.
+
+### RUST-7 A sourced Rust function may return `Result` for `Try`
+Intent: ruled 2026-12-24
+Tests: spec-rust-7-1
+Code: conforms 2026-12-24
+
+A sourced Rust function whose morloc result is `Try Str a` returns
+`Result<T, String>`, `T` being the Rust type of `a`, or morloc's own `Try`.
+`Ok` and `Err` become the arms of the same name, and the value is moved, never
+copied. A `Result` for any other morloc type does not build.

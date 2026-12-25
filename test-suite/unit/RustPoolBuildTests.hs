@@ -17,6 +17,7 @@ module RustPoolBuildTests
   ) where
 
 import Data.Text (Text)
+import qualified Data.ByteString as BS
 import qualified Data.Text as T
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit
@@ -24,14 +25,23 @@ import Test.Tasty.HUnit
 import qualified Data.Map as Map
 import Control.Concurrent (forkIO)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
-import Control.Exception (SomeException, try)
+import Control.Exception (SomeException, bracket, try)
 import Control.Monad (forM, forM_, replicateM_)
+import qualified Data.Text.Encoding as TE
 import qualified Data.Text.IO as TIO
-import Morloc.Build.CargoLock (mergeCargoLocks, mergeLockFiles)
-import System.Directory (createDirectoryIfMissing, getTemporaryDirectory, removeDirectoryRecursive)
+import Morloc.Build.CargoLock (mergeCargoLocks, mergeLockFiles, mergeLocksInto)
+import Morloc.Build.CargoOutput
+import Data.List (isInfixOf)
+import System.Directory (createDirectoryIfMissing, doesDirectoryExist, getTemporaryDirectory, removeDirectoryRecursive, removePathForcibly)
+import System.Process (getCurrentPid)
 import System.FilePath ((</>))
 import Morloc.Build.Params (LangParams, parseLangParamList)
-import Morloc.CodeGenerator.Pools.CAbi.Members.Rust (RustProfile (..), resolveRustProfile)
+import Morloc.CodeGenerator.Pools.CAbi.Members.Rust (CrateKind (..), RustProfile (..), makeCargoDocs, resolveRustProfile)
+import Morloc.Data.Doc (render)
+import Morloc.ProgramBuilder.RustCache (Bounds (..), Passed (..), Report (..), classify, foreignPaths, parseDepInfo, parseDirectives, privateReason, recordSettings, recordLines, reportedBy, sharedTarget, trusted)
+import Morloc.ProgramBuilder.Musl (CCompiler (..), MuslTools (..), chooseCompiler, loadTimeChoices, muslEnvironment, stdInstallCommand, underMusl)
+import Morloc.ProgramBuilder.SourceTree (treeFiles)
+import Morloc.ProgramBuilder.Standalone (checkOneRuntime)
 
 rustParams :: [(Text, Text)] -> LangParams
 rustParams kvs = Map.singleton "rust" (Map.fromList kvs)
@@ -46,7 +56,10 @@ assertLeft e = case e of
 lock :: [(Text, Text)] -> Text
 lock pkgs = lockHeader <> T.intercalate "\n" [block n v | (n, v) <- pkgs]
   where
-    block n v = T.unlines ["[[package]]", "name = \"" <> n <> "\"", "version = \"" <> v <> "\""]
+    block n v = T.unlines ["[[package]]", "name = \"" <> n <> "\"", "version = \"" <> v <> "\"", registry]
+
+registry :: Text
+registry = "source = \"registry+https://github.com/rust-lang/crates.io-index\""
 
 -- A lock whose packages list their dependencies, as cargo writes them.
 lockDeps :: [(Text, Text, [Text])] -> Text
@@ -54,7 +67,7 @@ lockDeps pkgs = lockHeader <> T.intercalate "\n" [block n v ds | (n, v, ds) <- p
   where
     block n v ds =
       T.unlines $
-        ["[[package]]", "name = \"" <> n <> "\"", "version = \"" <> v <> "\""]
+        ["[[package]]", "name = \"" <> n <> "\"", "version = \"" <> v <> "\"", registry]
           <> (if null ds then [] else ["dependencies = ["] <> [" \"" <> d <> "\"," | d <- ds] <> ["]"])
 
 -- 'lockDeps' with each package's source.
@@ -75,9 +88,77 @@ rustPoolBuildTests =
   testGroup
     "Rust pool build"
     [ lockMergeTests
+    , cargoOutputTests
+    , sharedCacheTests
     , profileTests
     , envParamListTests
+    , standaloneCrateTests
     ]
+
+standaloneCrateTests :: TestTree
+standaloneCrateTests =
+  testGroup
+    "the crate of a standalone executable"
+    [ testCase "a pool crate links libmorloc and has no copy of the runtime" $ do
+        let (toml, build) = docs PoolCrate
+        assertHas "dylib=morloc" build
+        assertLacks "morloc-runtime-static" toml
+        assertLacks "standalone" (toml <> build)
+    , testCase "a standalone crate holds the runtime and links no libmorloc or build environment" $
+        mapM_
+          ( \k -> do
+              let (toml, build) = docs k
+              mapM_ (`assertHas` toml) ["morloc-runtime-static", "morloc-nexus", "features = [\"standalone\"]"]
+              assertHas "rustc-cfg=morloc_standalone" build
+              mapM_ (`assertLacks` build) ["dylib", "link-search", "/env"]
+          )
+          [StandaloneRust, StandalonePure]
+    , testCase "only a program with Rust code has the binding" $ do
+        assertHas "rustmorloc" (fst (docs StandaloneRust))
+        assertLacks "rustmorloc" (fst (docs StandalonePure))
+    , testCase "a lock with a second copy of a morloc crate is refused" $ do
+        checkOneRuntime (lock [("morloc-runtime-types", "1"), ("syn", "2"), ("syn", "3")]) @?= Right ()
+        case checkOneRuntime (lock [("morloc-runtime-types", "1"), ("morloc-runtime-types", "2")]) of
+          Left msg -> assertHas "morloc-runtime-types" msg
+          Right () -> assertFailure "accepted two copies"
+    , testCase "the C compiler named for the target wins, then a musl gcc, then the environment's gcc" $ do
+        let has names = \n -> return (if n `elem` names then Just ("/b/" <> n) else Nothing)
+        chooseCompiler (Just "mycc") Nothing (has ["musl-gcc"]) >>= (@?= Just (Direct "mycc"))
+        chooseCompiler Nothing (Just "envcc") (has ["gcc", "envcc", "musl-gcc"]) >>= (@?= Just (Direct "/b/musl-gcc"))
+        chooseCompiler (Just "") (Just "envcc") (has ["gcc", "envcc"]) >>= (@?= Just (Gcc "/b/envcc"))
+        chooseCompiler Nothing (Just "gone") (has ["gcc", "cc"]) >>= (@?= Just (Gcc "/b/gcc"))
+        chooseCompiler Nothing Nothing (has ["zig"]) >>= (@?= Nothing)
+    , testCase "relocations that choose a function at load time are counted" $ do
+        loadTimeChoices (elfWith []) @?= 0
+        loadTimeChoices (elfWith [8, 37, 6, 37]) @?= 2
+        loadTimeChoices "not an executable" @?= 0
+    , testCase "a Rust that rustup manages is told to use rustup" $ do
+        stdInstallCommand "/u/.rustup/toolchains/stable-x86_64" "1.90.0" @?= "rustup target add x86_64-unknown-linux-musl"
+        assertHas "rust-std-1.90.0-x86_64-unknown-linux-musl.tar.xz | tar -xJ -C '/a b'" (T.pack (stdInstallCommand "/a b" "1.90.0"))
+    , testCase "flags for the machine's own C library do not reach the target" $ do
+        let tools = MuslTools "/it's/cc" "/no/cxx" Nothing Nothing
+        assertBool "CFLAGS stays" ("CFLAGS" `elem` snd (muslEnvironment tools))
+        assertBool "CPATH stays" ("CPATH" `elem` snd (muslEnvironment tools))
+        let vars = underMusl tools [("X", "1"), ("CFLAGS", "-O"), ("CC_x86_64_unknown_linux_musl", "mine")]
+        lookup "X" vars @?= Just "1"
+        lookup "CFLAGS" vars @?= Nothing
+        [v | ("CC_x86_64_unknown_linux_musl", v) <- vars] @?= ["/it's/cc"]
+        lookup "CXX_x86_64_unknown_linux_musl" vars @?= Just "/no/cxx"
+    ]
+  where
+    -- A 64-bit header, an empty section, and one of relocations of these types.
+    elfWith types =
+      let le :: Int -> Int -> [Int]
+          le width n = [n `div` (256 ^ i) `mod` 256 | i <- [0 .. width - 1]]
+          section kind at size = le 4 0 ++ le 4 kind ++ le 8 0 ++ le 8 0 ++ le 8 at ++ le 8 size ++ replicate 24 0
+          header = replicate 0x28 0 ++ le 8 64 ++ replicate 10 0 ++ le 2 64 ++ le 2 2 ++ le 2 0
+       in BS.pack . map fromIntegral $
+            header ++ section 1 0 0 ++ section 4 192 (24 * length types) ++ concat [le 8 0 ++ le 8 t ++ le 8 0 | t <- types]
+    docs k =
+      let (a, b) = makeCargoDocs k "prog" Map.empty Map.empty "/home" (Just "/env") (RustProfile "\"off\"" "2")
+       in (render a, render b)
+    assertHas t txt = assertBool (T.unpack (t <> " not in\n" <> txt)) (t `T.isInfixOf` txt)
+    assertLacks t txt = assertBool (T.unpack (t <> " in\n" <> txt)) (not (t `T.isInfixOf` txt))
 
 profileTests :: TestTree
 profileTests =
@@ -101,6 +182,10 @@ profileTests =
     , testCase "unknown opt-level is rejected" $ do
         assertLeft (resolveRustProfile (rustParams [("opt-level", "4")]))
         assertLeft (resolveRustProfile (rustParams [("opt-level", "")]))
+    , testCase "a parameter Rust pools do not have is rejected, naming those they have" $
+        case resolveRustProfile (rustParams [("lto", "off"), ("flags", "-Ctarget-cpu=native")]) of
+          Left msg -> mapM_ (\part -> assertBool (T.unpack msg) (part `T.isInfixOf` msg)) ["rust:flags", "rust:lto", "rust:opt-level"]
+          Right _ -> assertFailure "rust:flags was accepted, and would have had no effect"
     , testCase "other languages' parameters are ignored" $
         resolveRustProfile (Map.singleton "cpp" (Map.fromList [("lto", "yes")])) @?= Right (RustProfile "\"thin\"" "2")
     ]
@@ -121,6 +206,140 @@ envParamListTests =
         assertLeft (parseLangParamList "rust:lto=off;nonsense")
     ]
 
+cargoOutputTests :: TestTree
+cargoOutputTests =
+  testGroup
+    "cargo's own account of a build"
+    [ testCase "the crates read from a path are found in cargo tree" $
+        localPackages (T.unlines
+          [ "pool v0.0.0 (/w/pools/rust)", "kern v0.1.0 (/my dir/kern)", "mac v0.1.0 (proc-macro) (/w/mac)"
+          , "kern v0.1.0 (/my dir/kern) (*)", "libc v0.2.1", "libc v0.2.1 (*)", "derive v1.0.0 (proc-macro)"
+          , "forked v1.0.0 (https://example.com/forked#abc123)" ])
+          @?= [ LocalPackage "pool" "0.0.0" "/w/pools/rust", LocalPackage "kern" "0.1.0" "/my dir/kern"
+              , LocalPackage "mac" "0.1.0" "/w/mac", LocalPackage "kern" "0.1.0" "/my dir/kern" ]
+    , testCase "a crate is named by its path, or by name when cargo may spell the path otherwise" $
+        map packageSpec [LocalPackage "kern" "0.1.0" "/w/a-b/kern", LocalPackage "kern" "0.1.0" "/my dir/kern"]
+          @?= ["path+file:///w/a-b/kern#kern@0.1.0", "kern"]
+    , testCase "a unit's hash is a directory in one cache layout" $
+        hashesOf (artifact "path+file:///w/kern#0.1.0" ["/c/release/build/kern/0123456789abcdef/out/libkern-0123456789abcdef.rlib"])
+          @?= [["0123456789abcdef"]]
+    , testCase "and ends a file's name in the other" $
+        hashesOf (artifact "path+file:///w/dir#kern@0.1.0" ["/c/release/deps/libkern-0123456789abcdef.rlib", "/c/release/deps/libkern-0123456789abcdef.rmeta"])
+          @?= [["0123456789abcdef"]]
+    , testCase "a library file with no hash is known by its path" $
+        [(unitHashes u, unitFiles u) | u <- builtUnits (artifact "path+file:///w/kern#0.1.0" ["/c/release/deps/libkern.rlib"])]
+          @?= [([], ["/c/release/deps/libkern.rlib"])]
+    , testCase "a build script's output directory counts" $
+        hashesOf "{\"reason\":\"build-script-executed\",\"package_id\":\"kern 0.1.0 (path+file:///w/kern)\",\"out_dir\":\"/c/release/build/kern-0123456789abcdef/out\"}"
+          @?= [["0123456789abcdef"]]
+    , testCase "a line cut short and other messages are passed over" $
+        builtUnits "{\"reason\":\"build-finished\",\"success\":true}\n{\"reason\":\"compiler-art" @?= []
+    , testCase "the units of packages read from a path are told by their ids" $
+        [ name
+        | i <- [ "path+file:///w/kern#0.1.0", "path+file:///w%20x/dir#kern@0.1.0", "kern 0.1.0 (path+file:///w/dir)"
+               , "registry+https://github.com/rust-lang/crates.io-index#reg@0.1.0", "git+file:///w/git#git@0.1.0", "reg 0.1.0 (registry+https://x)" ]
+        , (name, _, _) <- localUnits [Unit i [] [] Nothing False Nothing]
+        ] @?= ["kern", "kern", "kern"]
+    , testCase "the run of a build script is of the package with its id" $
+        [ manifest | (_, manifest, _) <- localUnits [Unit "path+file:///w/a#0.1.0" [] [] Nothing False Nothing, Unit "path+file:///w/a#0.1.0" [] [] Nothing True (Just "/w/a/Cargo.toml")] ]
+          @?= [Just "/w/a/Cargo.toml", Just "/w/a/Cargo.toml"]
+    ]
+  where
+    hashesOf = map unitHashes . builtUnits
+    artifact pkg files = TE.encodeUtf8 $
+      "{\"reason\":\"compiler-artifact\",\"package_id\":\"" <> pkg <> "\",\"filenames\":[" <> T.intercalate "," ["\"" <> f <> "\"" | f <- files] <> "]}"
+
+withScratch :: String -> (FilePath -> IO a) -> IO a
+withScratch name = bracket make removePathForcibly
+  where
+    make = do
+      tmp <- getTemporaryDirectory
+      pid <- getCurrentPid
+      let dir = tmp </> ("morloc-rust-cache-" <> name <> "." <> show pid)
+      createDirectoryIfMissing True dir
+      return dir
+
+sharedCacheTests :: TestTree
+sharedCacheTests =
+  testGroup
+    "what may enter the shared Rust cache"
+    [ testCase "a variable is given, compared or withheld" $
+        map classify ["CARGO_NET_OFFLINE", "PATH", "CFLAGS", "CC_x86_64_unknown_linux_gnu", "CARGO_BUILD_RUSTFLAGS", "RUSTFLAGS", "DAFOO_LIB_DIR", "HOSTNAME"]
+          @?= [PassedOn, PassedOn, Compared, Compared, Compared, Compared, Withheld, Withheld]
+    , testCase "a variable that does not steer a build is not compared" $
+        map classify ["CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_GNU_LINKER", "DEVELOPER_DIR", "SHLVL", "RUST_LOG", "CARGO_ALIAS_B", "HOST", "RUSTUP_DIST_SERVER", "CARGO_TARGET_DIR", "RUSTC", "CARGO_PROFILE_RELEASE_LTO"]
+          @?= [Compared, Compared, PassedOn, Withheld, Withheld, Withheld, PassedOn, Withheld, Compared, Compared]
+    , testCase "a URL is not a path, and a directory's name may have a space" $ do
+        foreignPaths (Bounds ["/env"] []) "registry = \"https://mirror.example/index\"" @?= []
+        foreignPaths (Bounds ["/env", "/a b/state"] []) "-L/a b/state/lib -I/a c" @?= ["/a"]
+    , testCase "paths outside the environment are found in flags and lists" $ do
+        foreignPaths (Bounds ["/env", "/usr"] []) "-O2 -isystem /env/include -L/usr/lib:/env/lib -Wl,-rpath,/env/lib" @?= []
+        foreignPaths (Bounds ["/env"] []) "-I/work/include --sysroot=/s /envy -L./lib /env/../work" @?= ["/work/include", "/s", "/envy", "./lib", "/work"]
+    , testCase "a project within a system directory is not the environment's, nor the reverse" $ do
+        let at = trusted (Bounds ["/usr", "/home/u/.state"] ["/usr/src/app", "/home/u"])
+        map at ["/usr/lib/x", "/usr/src/app/lib", "/home/u/lib", "/home/u/.state/x", "/work"] @?= [True, False, False, True, False]
+    , testCase "a record of settings does not show their values" $
+        assertBool "shown" (not (any (isInfixOf "secret") (recordLines [("CFLAGS", "secret")])))
+    , testCase "a new pin replaces a project's old one" $
+        withScratch "pins" $ \dir -> do
+          let table n v = "[[package]]\nname = \"" <> n <> "\"\nversion = \"" <> v <> "\"\nsource = \"registry+x\"\n\n"
+              put f t = TIO.writeFile (dir </> f) ("version = 4\n\n" <> t)
+          put "base" (table "a" "1.0.0")
+          put "new" (table "b" "2.0.0")
+          put "old" (table "b" "1.0.0" <> table "c" "3.0.0")
+          mergeLocksInto (dir </> "old") (dir </> "base") [dir </> "new", dir </> "old"]
+          merged <- TIO.readFile (dir </> "old")
+          [v | v <- ["1.0.0", "2.0.0", "3.0.0"], T.count v merged == 1] @?= ["1.0.0", "2.0.0", "3.0.0"]
+    , testCase "a build script's report" $ do
+        let r = parseDirectives "cargo:rerun-if-env-changed=A\ncargo::rerun-if-changed=/w/a\ncargo:rustc-link-search=native=/w/lib\ncargo:include=/w/inc\nnoise /x\ncargo:warning=see /w/doc\ncargo:rerun-if-env-changed=TARGET\n"
+        r @?= Report ["A"] ["/w/a", "/w/lib"] ["/w/inc"]
+    , testCase "a crate's dependency file" $
+        parseDepInfo "/t/a.rlib: src/lib.rs /w/a\\ b.txt\n\nsrc/lib.rs:\n/w/a\\ b.txt:\n\n# env-dep:HOME=/h\n# env-dep:OUT_DIR=/t/out\n# env-dep:CARGO_MANIFEST_DIR=/t\n# env-dep:X\n"
+          @?= Report ["HOME", "X"] ["src/lib.rs", "/w/a b.txt"] []
+    , testCase "the report of a build script's program, in either layout of cargo" $
+        withScratch "units" $ \dir -> do
+          let unit f = Unit "u" ["h1"] [f] Nothing False Nothing
+              info = "# env-dep:SEEN=1\n"
+          forM_ ["old", "new", "lib", "none"] $ \d -> createDirectoryIfMissing True (dir </> d)
+          writeFile (dir </> "old/build_script_build-h1.d") info
+          writeFile (dir </> "new/build-script-build.d") info
+          writeFile (dir </> "lib/foo-h1.d") info
+          writeFile (dir </> "lib/foo-h2.d") "# env-dep:OTHER=1\n"
+          forM_ ["old/build-script-build", "new/build-script-build", "lib/libfoo-h1.rlib"] $ \f ->
+            reportedBy (unit (dir </> f)) >>= (@?= Just (Report ["SEEN"] [] []))
+          reportedBy (unit (dir </> "none/libfoo-h1.rlib")) >>= (@?= Nothing)
+    , testCase "a project's own cache is not among its files" $
+        withScratch "tree" $ \dir -> do
+          forM_ ["src", ".morloc-rust/pool"] $ \d -> do
+            createDirectoryIfMissing True (dir </> d)
+            writeFile (dir </> d </> "a.rs") ""
+          treeFiles dir dir >>= (@?= Right [dir </> "src/a.rs"])
+    , testCase "a project's pins win over the environment's, and the binding's over both" $ do
+        let table n v = "[[package]]\nname = \"" <> n <> "\"\nversion = \"" <> v <> "\"\nsource = \"registry+x\"\n\n"
+            merged = mergeCargoLocks (mergeCargoLocks ("version = 4\n\n" <> table "a" "1.0.0") (table "a" "1.0.1" <> table "b" "1.0.2")) (table "b" "1.0.3" <> table "c" "1.0.4")
+        [v | v <- ["1.0.0", "1.0.1", "1.0.2", "1.0.3", "1.0.4"], v `T.isInfixOf` merged] @?= ["1.0.0", "1.0.2", "1.0.4"]
+    , testCase "init empties the shared caches only when its settings changed" $
+        withScratch "state" $ \dir -> do
+          let crate = sharedTarget dir </> "pool/release/build/x"
+              record = sharedTarget dir </> "settings"
+          _ <- recordSettings dir dir
+          createDirectoryIfMissing True crate
+          _ <- recordSettings dir dir
+          doesDirectoryExist crate >>= assertBool "emptied for nothing"
+          appendFile record "(\"CPATH\",\"/old\")\n"
+          _ <- recordSettings dir dir
+          doesDirectoryExist crate >>= assertBool "a crate of other settings stays" . not
+          readFile record >>= assertBool "the record is old" . not . isInfixOf "CPATH\",\"/old"
+    , testCase "a build shares only under the settings init ran with" $ do
+        let record = recordLines [("CC", "gcc"), ("CFLAGS", "-O2")]
+            why = privateReason (Bounds ["/env"] []) record
+        why [("CC", "gcc"), ("CFLAGS", "-O2")] @?= Nothing
+        why [("CC", "gcc"), ("CFLAGS", "-O3")] @?= Just "CFLAGS is not what it was when `morloc init` ran"
+        why [("CC", "gcc")] @?= Just "CFLAGS was set when `morloc init` ran and is not now"
+        privateReason (Bounds ["/env"] []) (recordLines [("CFLAGS", "-I/w")]) [("CFLAGS", "-I/w")]
+          @?= Just "CFLAGS names /w, which is outside the environment"
+    ]
+
 lockMergeTests :: TestTree
 lockMergeTests =
   testGroup
@@ -134,6 +353,12 @@ lockMergeTests =
           @?= lock [("arrow", "58.1.0"), ("ndarray", "0.16.1")]
     , testCase "merging a lock into itself changes nothing" $
         mergeCargoLocks (lock [("a", "1"), ("b", "2")]) (lock [("a", "1"), ("b", "2")]) @?= lock [("a", "1"), ("b", "2")]
+    , testCase "a crate built from a path is not kept, whichever lock it is in" $
+        let path n ds = (n, "0.1.0", "", ds)
+            crates = [("leaf", "1.0.0", "registry+x", []), ("libc", "0.2.1", "registry+x", [])]
+            base = lockSrc [("libc", "0.2.1", "registry+x", []), path "rustmorloc" ["libc"]]
+         in mergeCargoLocks base (lockSrc (crates <> [path "pool_00" ["leaf", "kern"], path "kern" []]))
+              @?= lockSrc (crates <> [path "rustmorloc" ["libc"]])
     , testCase "packages are kept sorted by name" $
         mergeCargoLocks (lock [("m", "1")]) (lock [("z", "1"), ("a", "1")]) @?= lock [("a", "1"), ("m", "1"), ("z", "1")]
     , testCase "two base versions of one crate both survive" $
@@ -169,13 +394,13 @@ lockMergeTests =
     , testCase "a dependency on a source the base does not hold drops its table" $
         mergeCargoLocks
           (lockSrc [("syn", "2.0.1", "registry+https://github.com/rust-lang/crates.io-index", []), ("syn", "3.0.5", "registry+https://github.com/rust-lang/crates.io-index", [])])
-          (lockSrc [("syn", "2.0.1", "git+https://example.com/syn?branch=main#abc123", []), ("a", "1.0.0", "", ["syn 2.0.1 (git+https://example.com/syn?branch=main)"])])
+          (lockSrc [("syn", "2.0.1", "git+https://example.com/syn?branch=main#abc123", []), ("a", "1.0.0", "registry+x", ["syn 2.0.1 (git+https://example.com/syn?branch=main)"])])
           @?= lockSrc [("syn", "2.0.1", "registry+https://github.com/rust-lang/crates.io-index", []), ("syn", "3.0.5", "registry+https://github.com/rust-lang/crates.io-index", [])]
     , testCase "a git dependency names its source without the commit" $
         mergeCargoLocks
           (lockSrc [("syn", "2.0.1", "git+https://example.com/syn?branch=main#abc123", [])])
-          (lockSrc [("syn", "2.0.1", "git+https://example.com/syn?branch=main#abc123", []), ("a", "1.0.0", "", ["syn 2.0.1 (git+https://example.com/syn?branch=main)"])])
-          @?= lockSrc [("a", "1.0.0", "", ["syn 2.0.1 (git+https://example.com/syn?branch=main)"]), ("syn", "2.0.1", "git+https://example.com/syn?branch=main#abc123", [])]
+          (lockSrc [("syn", "2.0.1", "git+https://example.com/syn?branch=main#abc123", []), ("a", "1.0.0", "registry+x", ["syn 2.0.1 (git+https://example.com/syn?branch=main)"])])
+          @?= lockSrc [("a", "1.0.0", "registry+x", ["syn 2.0.1 (git+https://example.com/syn?branch=main)"]), ("syn", "2.0.1", "git+https://example.com/syn?branch=main#abc123", [])]
     , testCase "rebasing on an upgraded base drops what was built against the old one" $
         let env = mergeCargoLocks (lockDeps [("arrow-array", "58.1.0", [])]) (lockDeps [("arrow-array", "58.1.0", []), ("arrow-row", "58.1.0", ["arrow-array"])])
          in mergeCargoLocks (lockDeps [("arrow-array", "58.4.0", [])]) env @?= lockDeps [("arrow-array", "58.4.0", [])]
@@ -202,7 +427,7 @@ lockMergeTests =
          in mergeCargoLocks (lock [("libc", "0.2.1")] <> trailer) (lock [("ndarray", "0.16.1")] <> "\n[[patch.unused]]\nname = \"bar\"\nversion = \"1\"\n")
               @?= lock [("libc", "0.2.1"), ("ndarray", "0.16.1")] <> trailer
     , testCase "a lock with no header takes the base header" $
-        mergeCargoLocks (lock [("libc", "0.2.1")]) "[[package]]\nname = \"ndarray\"\nversion = \"0.16.1\"\n"
+        mergeCargoLocks (lock [("libc", "0.2.1")]) ("[[package]]\nname = \"ndarray\"\nversion = \"0.16.1\"\n" <> registry <> "\n")
           @?= lock [("libc", "0.2.1"), ("ndarray", "0.16.1")]
     ]
 

@@ -28,6 +28,10 @@ struct Job {
     // clock, 0 for not yet, or SEEN_DUE to wake it when the timer sees it;
     // written under the lock.
     seen: AtomicU64,
+    // WPOOL-3: the first failed conversion a helper noted (FMT-15).
+    unconverted: PublishOnce<Vec<u8>>,
+    // FMT-15: the failed conversions counted when the caller's work began.
+    conversions: Option<u64>,
     span: SpanFn,
     end: EndFn,
     ctx: *mut c_void,
@@ -327,7 +331,24 @@ fn work(job: &Job, posted: Option<&AtomicUsize>) {
     }
 }
 
+thread_local! {
+    // FMT-15: the fork generation the helper started in, plus one, or 0 on
+    // another thread; and its job's count of failed conversions.
+    static HELPER: std::cell::Cell<(u64, Option<u64>)> = const { std::cell::Cell::new((0, None)) };
+}
+
+// FMT-15
+pub(crate) fn is_helper() -> bool {
+    HELPER.with(|h| h.get()).0 == generation() + 1
+}
+
+// FMT-15
+pub(crate) fn helper_conversions() -> Option<u64> {
+    HELPER.with(|h| h.get()).1
+}
+
 fn helper_loop() {
+    HELPER.with(|h| h.set((generation() + 1, None)));
     let mut idle_since: Option<Instant> = None;
     let mut kept_closed = false;
     let mut g = lock();
@@ -342,10 +363,14 @@ fn helper_loop() {
             if start {
                 start_helpers(1);
             }
+            HELPER.with(|h| h.set((h.get().0, job.conversions)));
             work(job, Some(&shared.posted));
             // WPOOL-3: before the helper leaves the job.
             // SAFETY: WPOOL-2: the job is alive while this helper is on it.
             unsafe { (job.end)(job.ctx) };
+            if let Some(message) = crate::ipc_ffi::take_conversion_failure() {
+                job.unconverted.get_or_init(|| message);
+            }
             // WPOOL-3: bounds the debug trace a helper keeps.
             crate::debug::morloc_debug_flush_dispatch();
             g = lock();
@@ -578,6 +603,8 @@ pub(crate) unsafe fn run(nspans: usize, workers: usize, span: SpanFn, end: EndFn
             on: AtomicUsize::new(0),
             woken: AtomicBool::new(false),
             seen: AtomicU64::new(0),
+            unconverted: PublishOnce::new(),
+            conversions: crate::ipc_ffi::conversions_before(),
             span,
             end,
             ctx,
@@ -627,6 +654,9 @@ pub(crate) unsafe fn run(nspans: usize, workers: usize, span: SpanFn, end: EndFn
         g = g.wait(&shared.done);
     }
     drop(g);
+    if let Some(message) = job.unconverted.get() {
+        crate::ipc_ffi::morloc_note_conversion_failure(message);
+    }
     libc::c_int::from(job.stop.load(Ordering::Acquire))
 }
 

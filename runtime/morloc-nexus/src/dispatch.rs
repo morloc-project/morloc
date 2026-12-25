@@ -290,7 +290,12 @@ pub fn dispatch_command_parsed(
     publish_stdout_level(config);
 
     if !cmd.is_pure() {
-        if let Err(e) = process::start_daemons(sockets, &cmd.needed_pools) {
+        let started = if crate::program::is_embedded() {
+            process::start_embedded_pool()
+        } else {
+            process::start_daemons(sockets, &cmd.needed_pools)
+        };
+        if let Err(e) = started {
             process::exit_after_start_failure(&e);
         }
     }
@@ -423,6 +428,19 @@ pub enum ArgValue {
     /// A `@many` argument's tokens, read as one list; `literal` is the
     /// manifest's `quoted` flag: each token is a string as written.
     Many { tokens: Vec<String>, literal: bool },
+    /// The arm of an `@unroll` sum type and its fields' tokens. LIFE-4: they
+    /// are read once the run has its shared memory (`phase2::read_arms`).
+    Arm { ctor: String, fields: Vec<ArmField> },
+}
+
+/// One field's token of a chosen arm.
+#[derive(Debug)]
+pub struct ArmField {
+    pub token: String,
+    /// None: the token is JSON already.
+    pub root: Option<std::sync::Arc<SchemaRoot>>,
+    /// How an error names it: the command and option, and the type.
+    pub label: String,
 }
 
 /// One command-line token, read as an argument of schema `root` would be,
@@ -518,55 +536,13 @@ unsafe fn dispatch_one_arg(
 
 // -- Command execution ------------------------------------------------------
 
-fn run_remote_command(
-    cmd: &Command,
-    args: &[ArgValue],
-    sockets: &[PoolSocket],
-    config: &NexusConfig,
-    manifest: &Manifest,
-) {
+/// Send the call `c_call`, which this frees, to the pool at `socket`, and
+/// read its reply.
+fn call_pool(c_call: *mut u8, call_size: usize, socket: &PoolSocket, cmd: &Command) -> Vec<u8> {
     use morloc_runtime_types::packet;
     use std::io::{Read, Write};
     use std::os::unix::net::UnixStream;
 
-    use crate::sys::{get_morloc_data_packet_value, make_morloc_local_call_packet, morloc_packet_size, shfree};
-
-    let socket = &sockets[cmd.pool_index];
-
-    let return_root = manifest_root("the return schema", cmd.ret.root());
-    let return_schema = return_root.tree();
-
-    let mut arg_packets: Vec<(*mut u8, usize)> = Vec::new();
-    for (i, (arg_val, arg_def)) in args.iter().zip(cmd.args.iter()).enumerate() {
-        let c_pkt = build_arg_packet(cmd, i, arg_val, arg_def, manifest);
-        let mut errmsg: *mut std::ffi::c_char = std::ptr::null_mut();
-        let pkt_size = unsafe { morloc_packet_size(c_pkt, &mut errmsg) };
-        if !link_ifile_arg(i, arg_val, arg_def) {
-            crate::stage::save_arg(&cmd.name, i, c_pkt, pkt_size);
-        }
-        arg_packets.push((c_pkt, pkt_size));
-    }
-
-    check_dims_of_packets(cmd, &arg_packets);
-
-    let arg_ptrs: Vec<*const u8> = arg_packets.iter().map(|(p, _)| *p as *const u8).collect();
-    let mut errmsg_call: *mut std::ffi::c_char = std::ptr::null_mut();
-    let c_call = unsafe {
-        make_morloc_local_call_packet(cmd.mid, arg_ptrs.as_ptr(), arg_packets.len(), &mut errmsg_call)
-    };
-    for (p, _) in &arg_packets {
-        unsafe { libc::free(*p as *mut std::ffi::c_void) };
-    }
-    arg_packets.clear();
-    if c_call.is_null() {
-        eprintln!("Error: failed to create call packet");
-        process::clean_exit(1);
-    }
-
-    let call_size = unsafe {
-        let mut e: *mut std::ffi::c_char = std::ptr::null_mut();
-        morloc_packet_size(c_call, &mut e)
-    };
     let call_slice: &[u8] = unsafe { std::slice::from_raw_parts(c_call, call_size) };
 
     let mut stream = match UnixStream::connect(&socket.socket_path) {
@@ -629,6 +605,76 @@ fn run_remote_command(
             );
         }
     }
+    full_packet
+}
+
+/// SOLO-1: make the call `c_call`, which this frees, in this process.
+fn call_embedded(c_call: *mut u8) -> Vec<u8> {
+    use crate::sys::{morloc_call_in_process, morloc_packet_size};
+    let mut err: *mut std::ffi::c_char = std::ptr::null_mut();
+    let reply = unsafe { morloc_call_in_process(c_call, &mut err) };
+    let size = if reply.is_null() { 0 } else { unsafe { morloc_packet_size(reply, &mut err) } };
+    if let Some(why) = process::take_c_errmsg(err) {
+        eprintln!("Error: {why}");
+        process::clean_exit(1);
+    }
+    let packet = unsafe { std::slice::from_raw_parts(reply, size) }.to_vec();
+    unsafe { libc::free(reply as *mut std::ffi::c_void) };
+    packet
+}
+
+fn run_remote_command(
+    cmd: &Command,
+    args: &[ArgValue],
+    sockets: &[PoolSocket],
+    config: &NexusConfig,
+    manifest: &Manifest,
+) {
+    use morloc_runtime_types::packet;
+
+    use crate::sys::{get_morloc_data_packet_value, make_morloc_local_call_packet, morloc_packet_size, shfree};
+
+    let socket = &sockets[cmd.pool_index];
+
+    let return_root = manifest_root("the return schema", cmd.ret.root());
+    let return_schema = return_root.tree();
+
+    let mut arg_packets: Vec<(*mut u8, usize)> = Vec::new();
+    for (i, (arg_val, arg_def)) in args.iter().zip(cmd.args.iter()).enumerate() {
+        let c_pkt = build_arg_packet(cmd, i, arg_val, arg_def, manifest);
+        let mut errmsg: *mut std::ffi::c_char = std::ptr::null_mut();
+        let pkt_size = unsafe { morloc_packet_size(c_pkt, &mut errmsg) };
+        if !link_ifile_arg(i, arg_val, arg_def) {
+            crate::stage::save_arg(&cmd.name, i, c_pkt, pkt_size);
+        }
+        arg_packets.push((c_pkt, pkt_size));
+    }
+
+    check_dims_of_packets(cmd, &arg_packets);
+
+    let arg_ptrs: Vec<*const u8> = arg_packets.iter().map(|(p, _)| *p as *const u8).collect();
+    let mut errmsg_call: *mut std::ffi::c_char = std::ptr::null_mut();
+    let c_call = unsafe {
+        make_morloc_local_call_packet(cmd.mid, arg_ptrs.as_ptr(), arg_packets.len(), &mut errmsg_call)
+    };
+    for (p, _) in &arg_packets {
+        unsafe { libc::free(*p as *mut std::ffi::c_void) };
+    }
+    arg_packets.clear();
+    if c_call.is_null() {
+        eprintln!("Error: failed to create call packet");
+        process::clean_exit(1);
+    }
+
+    let call_size = unsafe {
+        let mut e: *mut std::ffi::c_char = std::ptr::null_mut();
+        morloc_packet_size(c_call, &mut e)
+    };
+    let full_packet = if crate::program::is_embedded() {
+        call_embedded(c_call)
+    } else {
+        call_pool(c_call, call_size, socket, cmd)
+    };
     // A shared-memory result's donated reference is this process's now (SHM-8).
     use crate::sys::mlc_inherit_reply;
     let mut inherit_err: *mut std::ffi::c_char = std::ptr::null_mut();
@@ -802,6 +848,30 @@ fn check_ifile_path(path: &str) -> Result<(), String> {
     }
 }
 
+/// The bytes of a packet that holds its whole value, taking `pkt`: a pool
+/// refuses bytes that name a value in shared memory (PANIC-14).
+fn self_contained_packet(pkt: *mut u8) -> Result<Vec<u8>, String> {
+    use crate::sys::{morloc_packet_size, normalize_data_packet_for_output};
+    let mut errmsg: *mut std::ffi::c_char = std::ptr::null_mut();
+    let mut out: *mut u8 = std::ptr::null_mut();
+    let mut out_size = 0usize;
+    // SAFETY: `pkt` is a malloc'd packet this function owns, and `out` is
+    // one the call makes, copied before it is freed.
+    unsafe {
+        let size = morloc_packet_size(pkt, &mut errmsg);
+        if errmsg.is_null() {
+            normalize_data_packet_for_output(pkt, size, 0, &mut out, &mut out_size, &mut errmsg);
+        }
+        libc::free(pkt as *mut std::ffi::c_void);
+        if let Some(msg) = process::take_c_errmsg(errmsg) {
+            return Err(msg);
+        }
+        let bytes = std::slice::from_raw_parts(out, out_size).to_vec();
+        libc::free(out as *mut std::ffi::c_void);
+        Ok(bytes)
+    }
+}
+
 /// Save a parent-layout argument packet at the parent's position `arg`
 /// (0-based) in a stage. No-op outside one.
 fn save_parent_packet(arg: usize, pkt: *mut u8) {
@@ -960,8 +1030,7 @@ fn build_arg_packet(
     manifest: &Manifest,
 ) -> *mut u8 {
     use crate::sys::{
-        free_argument_t, initialize_positional, make_data_packet_from_flat, morloc_packet_size,
-        parse_cli_data_argument_list,
+        free_argument_t, initialize_positional, make_data_packet_from_flat, parse_cli_data_argument_list,
     };
     // Read as the parent command's argument, whose definition carries the
     // shape, and saved at the parent's position for an action to refer to.
@@ -1004,19 +1073,15 @@ fn build_arg_packet(
                 if !link_ifile_arg(*arg, value, parent_def) {
                     save_parent_packet(*arg, inner);
                 }
-                let mut size_err: *mut std::ffi::c_char = std::ptr::null_mut();
-                let size = unsafe { morloc_packet_size(inner, &mut size_err) };
-                if let Some(msg) = process::take_c_errmsg(size_err) {
-                    crate::runlog::die_with_error(&arg_error(cmd, i, &msg));
-                }
-                let flat = morloc_runtime_types::shm_types::flat_byte_array(unsafe { std::slice::from_raw_parts(inner, size) });
-                unsafe { libc::free(inner as *mut std::ffi::c_void) };
+                let bytes = self_contained_packet(inner).unwrap_or_else(|msg| crate::runlog::die_with_error(&arg_error(cmd, i, &msg)));
+                let flat = morloc_runtime_types::shm_types::flat_byte_array(&bytes);
                 unsafe { make_data_packet_from_flat(flat.as_ptr(), flat.len(), c_schema) }
             }
             ArgValue::AsParent { .. } => unreachable!("handled before any schema work"),
             ArgValue::Parsed { .. } => {
                 unreachable!("a parsed argument is rewritten for the parse entry before dispatch")
             }
+            ArgValue::Arm { .. } => unreachable!("an arm is read before dispatch"),
             ArgValue::Many { tokens, literal } => unsafe {
                 let (toks_ref, lit) = match &many_override {
                     Some((rt, lit)) => (rt.as_slice(), *lit),
@@ -1571,7 +1636,7 @@ fn run_pure_command(cmd: &Command, args: &[ArgValue], config: &NexusConfig, mani
                     ArgValue::Null => ("null".to_string(), None),
                     ArgValue::Json(text) => (text.clone(), None),
                     ArgValue::Many { .. } | ArgValue::Group { .. } => unreachable!(),
-                    ArgValue::Parsed { .. } | ArgValue::Embed { .. } | ArgValue::AsParent { .. } => unreachable!(),
+                    ArgValue::Parsed { .. } | ArgValue::Embed { .. } | ArgValue::AsParent { .. } | ArgValue::Arm { .. } => unreachable!(),
                 };
                 let raw_str = if is_float_scalar(&schema) {
                     maybe_float_special_to_json(&raw_str).unwrap_or(raw_str)
@@ -1687,6 +1752,11 @@ pub(crate) fn reply_is_pipe_closed(packet: &[u8]) -> bool {
     let Some(header) = packet.get(..PKT_HEADER_SIZE) else { return false };
     let header: &[u8; PKT_HEADER_SIZE] = header.try_into().expect("32 bytes");
     morloc_runtime_types::packet::PacketHeader::from_bytes(header).map_or(false, |h| h.is_pipe_closed())
+}
+
+pub(crate) fn reply_is_conversion_failure(packet: &[u8]) -> bool {
+    let Some(header) = packet.get(..PKT_HEADER_SIZE).and_then(|h| <&[u8; PKT_HEADER_SIZE]>::try_from(h).ok()) else { return false };
+    morloc_runtime_types::packet::PacketHeader::from_bytes(header).map_or(false, |h| h.is_conversion_failure())
 }
 
 pub(crate) fn reply_is_peer_died(packet: &[u8]) -> bool {

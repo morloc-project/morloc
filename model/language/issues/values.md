@@ -23,21 +23,10 @@ on 0.109.0 unless marked.
   /tmp/claude-1000/-work/b22ec8aa-199c-401c-8f03-0b140cbccdb1/scratchpad/n10/noinst2.loc.
   NEWT-4 asks which forms a binding can build without an instance; nothing
   records that today.
-- **C++ cannot write a sum type whose arm holds a Packable below the top
-  of a value.** [reproduced, 2026-11-16] Violates NATIVE-9. In C++ `@show`,
-  `@hash` or `@save` of a value holding such a sum type below its top
-  (`[Try Str (Set Int)]`, a record with a `Try Str (Set Int)` field)
-  reaches the runtime in native form and fails "no marshaller for a value
-  of this C++ type (schema type 14)": writer intrinsics leave the value to
-  the variant's own marshaller, which unpacks only its outer type. Repro:
-  `showNested n = @show (wrapList (mk n))` with Python `mk :: Int -> Try
-  Str (Set Int)` and C++ `wrapList :: a -> [a]`. A sum type at the top now
-  crosses (its native and unpacked forms are distinct template instances,
-  `Try<std::string, std::set<int>>` and `Try<std::string,
-  std::vector<int>>`), except a `data` instance holding a function, which
-  is a type of its own named by its arguments, so its native and unpacked
-  forms still share a name and collide ("used with two field types").
-  Python and R take it apart at every level.
+- **A C++ `data` instance holding a function and a Packable collides.**
+  [read, 2026-11-16] NATIVE-9. Such an instance is a type of its own named by
+  its arguments, so its native and unpacked forms share a name ("used with
+  two field types").
 - **An R set of compound elements is not sorted.** [read, 2026-10-29]
   Violates COLL-6. set-r sorts a set of scalars before it is sent, but
   leaves a set of tuples or records in the order it was built, since R has
@@ -59,25 +48,6 @@ on 0.109.0 unless marked.
   type, and such an array is writable where a literal or received one is
   read-only (NATIVE-9 covers only those). Open question: pass such functions
   the target schema, or narrow NATIVE-7 to literals.
-- **A C++ source returning a nested Vector does not build.** [reproduced,
-  2026-10-28] `makeN :: Int -> Vector n (Vector 2 Real)` sourced from C++
-  (`std::vector<std::vector<double>>`), with root-cpp, vector, vector-cpp:
-  `morloc make` stops with "Recursive type alias `Vector` has no concrete
-  C++ mapping" (library/Morloc/CodeGenerator/Pools/CAbi/Members/Cpp.hs,
-  leakError), though nothing is recursive. Repro:
-  /tmp/claude-1000/-work/b22ec8aa-199c-401c-8f03-0b140cbccdb1/scratchpad/n96/.
-- **A native form for an applied type is not passed to the decoder.**
-  [reproduced, 2026-10-28] Violates NATIVE-1. A schema hint is taken from
-  the head's general mapping, so a form declared for an applied type
-  (`type L => (T X) = "..." X` beside `type L => (T a) = "..." a`) never
-  reaches the decoder. Seen with Python `List U8 = "bytes"`, now refused by
-  NATIVE-7; R's `List U8 = "raw"` works only because rmorloc routes every
-  U8 array to raw.
-- **Table column sum fails in Python.** [reproduced] Violates WIRE-1.
-  Census table built with `addCol`; `summarize t = fold (+) 0 (getCol "pop"
-  t)` fails for CSV, Parquet, inline JSON and stdin input: "Expected int for
-  MORLOC_INT, but got numpy.int64" (pymorloc.c:1282-1283, py_size_step: MORLOC_INT requires PyLong_Check). The
-  manual shows `54585374`.
 - **No rule forbids a sourced function mutating its argument.** [read] A
   gap in EVAL-7. In Python a morloc value read twice is one shared object,
   so a sourced `def f(xs): xs.sort(); return len(xs)` changes the value
@@ -238,12 +208,6 @@ on 0.109.0 unless marked.
   run time. Candidate: a `{"k": v}` literal in Python, backticked names in
   R, and a make-time `py_compile` / R `parse()` with a stated policy for a
   missing interpreter.
-- [reproduced, 2026-11-30] An optional of a type that is not a variable,
-  application or named type (`?Color` for an enum, a variant, `??x`, a
-  function) gets the concrete name "optional" in every language
-  (Serial.hs ~1595-1601, `FV (TV "Optional") (CV "optional")`), so a
-  meaningless hint is emitted: `<optional>?<mlc_types._local.main.Color>
-  e23Red5Green`. Runs today.
 - [reproduced, 2026-12-06] Violates NUM-5. An F32 `@default` that
   overflows F32 builds: `g :: F32 -> F32` with `@arg --n` and `@default
   1e100` builds, then every call without `--n` fails "value 1e100 out of
@@ -255,3 +219,8 @@ on 0.109.0 unless marked.
   rounded: Serialize.hs's R literal path reads digits only for a bare
   I64/U64/UInt form, so a SerialPack falls to the double literal. Needs a
   golden.
+- **A Rust enum with a Packable field does not build.** [reproduced,
+  2026-12-24] `data Arm = Leaf | Node ?Counted Int` mapped to a user's enum,
+  with `instance Packable Int Counted` in Rust, fails with E0277 (`Counted:
+  ToVoidstar`), though no `Arm` crosses. The marshalling impl is written for
+  the packed type. Not tried with a non-optional field.

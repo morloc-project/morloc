@@ -1,0 +1,63 @@
+-- NATIVE-11: an integer is checked wherever morloc hands it to C++ code or
+-- takes it back: an argument of a narrower parameter, a returned number, a
+-- number passed between two sourced functions, and a field that is read. A
+-- real leaving a double as an F32 is rounded, and refused when too large.
+module main (back, pass, get, wide, unsigned, whole, rounded, folded)
+
+import root-cpp
+
+record Wide where
+  n :: Int
+record Cpp => Wide = "Wide"
+
+type Cpp => Small = "double"
+newtype Small = F32
+
+source Cpp from "f.hpp"
+  ("id32", "id64", "half", "mk_wide" as mkWide, "id_unsigned" as idUnsigned, "small")
+id32 :: I64 -> I64
+id64 :: I64 -> I64
+half :: I64 -> Int
+mkWide :: I64 -> Wide
+idUnsigned :: I64 -> I64
+small :: Real -> Small
+
+--' A 32 bit parameter and result
+back :: I64 -> I64
+back n = id32 n
+
+--' A 64 bit result given to a 32 bit parameter
+pass :: I64 -> I64
+pass n = id32 (id64 n)
+
+--' A 64 bit field read as Int, a C++ int
+get :: I64 -> Int
+get n = .n (mkWide n)
+
+--' A 64 bit field that crosses whole
+wide :: I64 -> Wide
+wide n = mkWide n
+
+--' A uint64_t parameter and result
+unsigned :: I64 -> I64
+unsigned n = idUnsigned n
+
+--' The wire read into the field
+whole :: Wide -> Wide
+whole w = idcpp w
+
+--' A double leaving as an F32
+rounded :: Real -> Small
+rounded x = small x
+
+source Cpp from "f.hpp" ("produce", "join32", "plus32")
+produce :: I64 -> ([I64] -> <IO> ()) -> <IO> ()
+join32 :: I64 -> [I64] -> I64
+plus32 :: I64 -> I64 -> I64
+
+--' A 32 bit accumulator of a stream's fold given a 64 bit result
+--' @with --by=id64 @fold=join32 @init=start @combine=plus32
+folded :: I64 -> <IO> (Collect I64)
+folded n = @collect (produce n)
+start :: I64
+start = 5000000000

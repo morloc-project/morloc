@@ -1,4 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE PatternSynonyms #-}
 {-# LANGUAGE ViewPatterns #-}
 
 {- |
@@ -16,10 +17,16 @@ The result is the 'SerialManifold' tree consumed by the translators.
 module Morloc.CodeGenerator.Serialize
   ( serialize
   , headsById
+  , Conversion (..)
+  , IsSerializable (..)
+  , placeConversion
+  , placeLoopConversion
+  , readsForm
   ) where
 
 import Data.Foldable (toList)
-import Morloc.Data.Zip (zip3Same, zipExact, zipPrefix, zipSame)
+import Data.IORef (modifyIORef', newIORef, readIORef)
+import Morloc.Data.Zip (indexed, zip3Same, zipExact, zipPrefix, zipSame)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Morloc.BaseTypes as BT
@@ -27,15 +34,17 @@ import Morloc.CodeGenerator.ValueArgs (argKinds)
 import Morloc.CodeGenerator.Infer
 import Morloc.CodeGenerator.Namespace
 import Morloc.CodeGenerator.LetSyntax
+import Morloc.CodeGenerator.RNode (RNode (..), rnodeChildren, rnodeLet)
 import qualified Morloc.CodeGenerator.Serial as Serial
 import qualified Morloc.Config as MC
 import Morloc.Data.Doc
 import qualified Morloc.Data.Map as Map
+import Morloc.Intrinsics (DataOperand (..), DataResult (..), intrinsicIsFallible, intrinsicReads, intrinsicWrites, performsEffect)
 import qualified Morloc.LangRegistry as LR
 import qualified Morloc.Monad as MM
 import qualified Data.Set as Set
 import qualified Control.Monad as CM
-import Morloc.CodeGenerator.Grammars.Common (renameNE, renameSE)
+import Morloc.CodeGenerator.Grammars.Common (nativeTrivialVar, renameNE, renameNEWith, renameSE, renameSEWith, serialTrivialVar)
 
 {- | This step is performed after segmentation, so all terms are in the same
 language. Here we need to determine where inputs are (de)serialized and the
@@ -61,11 +70,17 @@ headsById hs = Map.fromListWith (++) [(m, [h]) | h@(MonoHead _ m _ _ _) <- hs]
 serializeHosted :: LR.LangRegistry -> Map.Map Int [MonoHead] -> MonoHead -> MorlocMonad SerialManifold
 serializeHosted reg heads mh = do
   argTypes <- MM.gets stateArgTypes
-  serializeHosted' reg heads argTypes mh
+  langMap <- MM.gets stateManifoldLang
+  serializeHosted' reg heads argTypes langMap mh
 
 serializeHosted' ::
-  LR.LangRegistry -> Map.Map Int [MonoHead] -> Map.Map Int (Indexed Type) -> MonoHead -> MorlocMonad SerialManifold
-serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
+  LR.LangRegistry ->
+  Map.Map Int [MonoHead] ->
+  Map.Map Int (Indexed Type) ->
+  Map.Map Int Lang ->
+  MonoHead ->
+  MorlocMonad SerialManifold
+serializeHosted' reg heads argTypes langMap (MonoHead lang0 m0 args0 headForm0 e0) = do
   form0 <- ManifoldFull <$> mapM prepareArg args0
 
   se1 <- serialExpr m0 e0
@@ -120,13 +135,27 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
         headName (NamT _ v _ _) = v
         headName _ = TV "passthrough"
 
+    -- A recursion in another pool returns a packet, as any call there does.
+    rhsState :: MonoExpr -> SerializationState
+    rhsState e = case e of
+      MonoApp (MonoExe _ (RecCallP mid _)) _ | recursesAbroad mid -> Serialized
+      MonoLet _ _ x -> rhsState x
+      MonoReturn x -> rhsState x
+      -- its arms are lowered to native values ('nativeIfWith')
+      MonoIf {} -> Unserialized
+      MonoManifold _ form kind x | not (isClosureForm form), kind /= Preserved -> rhsState x
+      _ -> inferState e
+
+    recursesAbroad :: Int -> Bool
+    recursesAbroad mid = maybe False (not . LR.coLocated reg lang) (Map.lookup mid langMap)
+
     -- How a let binds its value: a variable naming a value this pool cannot
     -- hold stays the packet it is.
     letState :: MonoExpr -> MorlocMonad SerializationState
     letState e = case e of
       MonoLetVar t _ -> unlessUnheld t
       MonoBndVar (C t) _ -> unlessUnheld t
-      _ -> return (inferState e)
+      _ -> return (rhsState e)
       where
         unlessUnheld t = maybe Serialized (const (inferState e)) <$> heldSerial t
 
@@ -247,7 +276,7 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
     serialExpr m (MonoCacheBody lbl midx args body) =
       lowerCacheBody Serialized m lbl midx args body
     serialExpr m (MonoDebugWrap midx args body) =
-      lowerDebugWrap Serialized m midx args body
+      lowerDebugWrap m midx args body
     serialExpr _ (MonoBndVar (A _) i) = return $ BndVarS Nothing i
     serialExpr _ (MonoBndVar (B _) i) =
       case Map.lookup i typemap of
@@ -272,7 +301,12 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
     serialExpr _ (MonoExe _ _) = error "Cannot represent MonoExe as a SerialExpr"
     serialExpr _ MonoPoolCall {} = error "MonoPoolCall does not map to a SerialExpr"
     serialExpr _ (MonoApp MonoManifold {} _) = error "Illegal?"
-    serialExpr m e = nativeExpr m e >>= serializeS "serialE e" m
+    serialExpr m e = do
+      ne <- nativeExpr m e
+      case ne of
+        DeserializeN _ _ se@(AppRecS {}) -> return se
+        DeserializeN _ _ se@(AppForeignRecS {}) -> return se
+        _ -> serializeS "serialE e" m ne
 
     -- Walk a loop body -- a decision tree of guards ('MonoIf') and lets over
     -- base and continue leaves -- into a 'LoopBody'. Guards, continue values
@@ -302,7 +336,7 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
                 <> " does not match loop-carried ids " <> show (length ids)
         go (MonoLet i e1 e2) =
           let (m1, e1') = unwrapLetDef m e1
-           in case inferState e1 of
+           in case rhsState e1' of
                 Serialized -> LoopSLet i <$> serialExpr m1 e1' <*> go e2
                 Unserialized -> do
                   ne1 <- nativeExpr m1 e1'
@@ -476,7 +510,7 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
     nativeExpr _ (MonoLoopContinue {}) = error "morloc bug: MonoLoopContinue in native position"
     nativeExpr m (MonoLet i e1 e2) =
       let (m1, e1') = unwrapLetDef m e1
-       in case inferState e1 of
+       in case rhsState e1' of
             Serialized -> do
               ne2 <- nativeExpr m e2
               SerialLetN i <$> serialExpr m1 e1' <*> pure ne2
@@ -501,18 +535,14 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
             FunT its ot -> (its, ot)
             _ -> ([], t0)
       resultType <- inferType (Idx idx outputType)
-      langMap <- MM.gets stateManifoldLang
       entries <- MM.gets stateNativeRecEntries
-      let foreign_ = case Map.lookup mid langMap of
-            Just targetLang -> not (LR.coLocated reg lang targetLang)
-            Nothing -> False
+      let foreign_ = recursesAbroad mid
       case (foreign_, Map.lookup mid entries) of
         -- A call from the target's own pool takes the native entry: the
         -- value stays where it is instead of being written to shared
         -- memory and read back once per level of the recursion.
-        (False, Just mid') -> do
-          args <- mapM (nativeArg m) es
-          return $ AppExeN resultType (RecCallP mid' Nothing) args
+        (False, Just mid') ->
+          AppExeN resultType (RecCallP mid' Nothing) <$> mapM (nativeArg m) es
         _ -> do
           nativeArgs <- mapM (nativeExpr m) es
           serializedArgs <- mapM (serializeS "recArg" m) nativeArgs
@@ -566,11 +596,9 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
       t' <- serialResultType "CacheBody" se
       naturalizeN "MonoCacheBody" m lang t' se
     nativeExpr m (MonoDebugWrap midx args body) = do
-      -- Same reasoning as MonoCacheBody: inside Preserved the bound
-      -- vars are native and must reference n0/n1/...
-      se <- lowerDebugWrap Unserialized m midx args body
-      t' <- serialResultType "DebugWrap" se
-      naturalizeN "MonoDebugWrap" m lang t' se
+      body' <- nativeExpr m body
+      args' <- debugWrapArgs Unserialized m args
+      return $ DebugWrapN (typeFof body') midx args' body'
     nativeExpr _ (MonoApp _ _) = error "Illegal application"
     nativeExpr _ (MonoExe t exe) = ExeN <$> inferType t <*> pure exe
     nativeExpr _ (MonoBndVar (A _) _) = error "MonoBndVar must have a type if used in native context"
@@ -600,7 +628,7 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
         else do
           ast <- Serial.makeSerialAST m lang fullTf
           case ast of
-            SerialList _ _ _ e | scalarElement e -> builtLiteral m ast fullTf lit
+            SerialList _ _ _ _ e | scalarElement e -> builtLiteral m ast fullTf lit
             _ -> return lit
     nativeExpr m (MonoTuple v rs) =
       TupleN
@@ -741,27 +769,37 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
                      IntrWrite, IntrSinkWrite, IntrAppend, IntrConcat, IntrFlush,
                      IntrStdin, IntrStdout, IntrStderr, IntrThrow, IntrNoMatch,
                      IntrTell, IntrTmpfile,
-                     IntrReplay, IntrTry, IntrChannel, IntrSpawn, IntrSettle] = do
-          when (intr `elem` [IntrLoad, IntrRead, IntrUnpack, IntrNext, IntrOpen, IntrStdin]) $
+                     IntrReplay, IntrTry, IntrChannel, IntrSpawn, IntrSettle, IntrNarrow] = do
+          when (intrinsicReads intr /= NoData) $
             Serial.checkReadDataType tidx intr gt
           tf <- inferType t
-          when (intr `elem` [IntrLoad, IntrRead, IntrUnpack, IntrNext, IntrOpen, IntrStdin]) $
+          when (intrinsicReads intr /= NoData) $
             Serial.makeSerialAST m lang tf >>= Serial.checkReadDataAST tidx intr (pretty gt)
           esBase <- mapM (nativeExpr m) es
           let writeCheck d =
                 let dtf = typeFof d
                 in Serial.checkWriteDataType tidx intr (Serial.containsFunF dtf) (pretty (renderTypeFName dtf))
-          case (intr, esBase) of
-            (IntrSave, _ : _ : d : _) -> writeCheck d
-            (IntrSaveJ, _ : d : _) -> writeCheck d
-            (w, _ : _ : d : _) | isWrite w -> writeCheck d
-            _ -> return ()
+          sequence_ [writeCheck d | (k, d) <- indexed esBase, Stored k `elem` intrinsicWrites intr]
           -- @try's body must reach mlc_try as a no-arg callable; see
           -- 'thunkifyForTry' below.
           let es' = case intr of
-                IntrTry -> map thunkifyForTry esBase
+                IntrTry -> map (thunkifyForTry (stripTryF tf)) esBase
                 _       -> esBase
-          es'' <- unpackDataArgIfNeeded m intr es'
+          -- @try itself already IS the wrap; wrapping it again would
+          -- nest a Try inside a Try and hand the lowering a payload
+          -- type where it expects the variant.
+          -- C++ and Rust build @narrow's Try themselves, so the value it
+          -- converts is read once, outside a suspension, and may move.
+          let buildsOwnTry = intr == IntrTry || (intr == IntrNarrow && langName lang `elem` ["cpp", "rust"])
+              isFallible = intrinsicIsFallible intr && not buildsOwnTry
+          -- The operands of a call that gets an implicit @try are evaluated
+          -- before it, so a failure in one is not the call's own; packing one
+          -- is part of the call (FAIL-3).
+          (operandLets, operands) <-
+            if isFallible
+              then first concat . unzip <$> mapM bindOperand es'
+              else return ([], es')
+          es'' <- packDataOperands m intr operands
           msch <- intrinsicSchema m intr tf es''
           let innerTf = tf
               -- A fallible intrinsic's own call still produces the bare
@@ -769,11 +807,9 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
               -- here to the wrap therefore works with the PAYLOAD type --
               -- in particular the result packer, which is keyed on the
               -- user-facing type and would find nothing against a Try.
-              payloadTf = stripTryF innerTf
-              -- @try itself already IS the wrap; wrapping it again would
-              -- nest a Try inside a Try and hand the lowering a payload
-              -- type where it expects the variant.
-              isFallible = intr /= IntrTry && payloadTf /= innerTf
+              payloadTf
+                | intrinsicIsFallible intr = stripTryF innerTf
+                | otherwise = innerTf
           -- @try produces the Try itself, so it keeps the variant type and
           -- takes no result packer: whatever packing its body needed has
           -- already happened inside the body.
@@ -791,7 +827,7 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
                 (Just ast, SlotSchema sch) -> return $ WireToNativeN payloadTf ast intr sch es''
                 (Just _, _) | intr == IntrReplay -> MM.throwCompilerBug $
                   "@" <> pretty (intrinsicName intr) <+> "needs a packer but has no schema"
-                _ -> return $ IntrinsicN (if intr == IntrTry then innerTf else payloadTf) intr msch es''
+                _ -> return $ IntrinsicN (if buildsOwnTry then innerTf else payloadTf) intr msch es''
           -- Reuse @try rather than a bespoke wrap: converting a raised
           -- failure into an Ok/Err value is exactly what it does, and
           -- routing through it keeps one lowering (and one per-language
@@ -799,8 +835,13 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
           -- packer that raises is caught like any other failure.
           let wrapped
                 | isFallible =
-                    IntrinsicN innerTf IntrTry NoSlot [thunkifyForTry packed]
+                    bindAround innerTf operandLets (IntrinsicN innerTf IntrTry NoSlot [thunkifyForTry payloadTf packed])
                 | otherwise = packed
+              -- a block keeps its place among the parts of a step, which
+              -- pure work need not
+              bindAround
+                | performsEffect intr = inBlock
+                | otherwise = \_ binds e -> foldr (uncurry nativeLetN) e binds
           return wrapped
     nativeExpr m (MonoIntrinsic t@(Idx tidx _) intr es) = do
       tf <- inferType t
@@ -810,7 +851,9 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
           ast <- Serial.makeSerialAST m lang (typeFof d)
           Serial.checkComparable tidx intr (pretty (renderTypeFName (typeFof d))) ast
         _ -> return ()
-      es'' <- unpackDataArgIfNeeded m intr es'
+      when (intrinsicIsFallible intr) $
+        MM.throwCompilerBugAt tidx $ "@" <> pretty (intrinsicName intr) <+> "can fail but its call builds no Try"
+      es'' <- packDataOperands m intr es'
       msch <- intrinsicSchema m intr tf es''
       mAst <- resultSerialAst m intr tf
       return $ case (mAst, msch) of
@@ -833,53 +876,55 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
       SerialEnum {} -> True
       _ -> False
 
-    -- For data-bearing runtime intrinsics (@save/@savej/@show/@hash),
-    -- the runtime expects the value in *wire form*. The normal cross-pool
-    -- path inserts the unpacker in expandSerialize's SerialPack arm; we
-    -- mirror that here so intrinsics flow through the same pack/unpack
-    -- machinery as ordinary functions instead of feeding the runtime a
-    -- user-side struct it cannot serialize.
-    -- @try's body reaches mlc_try as a callable of no arguments that it
-    -- runs at most once. A suspension already is one. A pure body is
-    -- wrapped in a 'DoBlockN', a rendering device for an inline lambda
-    -- that the try runs immediately in the same scope; it never escapes
-    -- as a value, so it needs none of a suspension's machinery. This is
-    -- what lets @try catch a foreign function that raises from otherwise
-    -- pure code.
-    thunkifyForTry :: NativeExpr -> NativeExpr
-    thunkifyForTry e@(DoBlockN _ _) = e
-    thunkifyForTry e = case typeFof e of
-      FunF [] _ -> e
-      t         -> DoBlockN t e
+    -- @try's body reaches mlc_try as a callable of no arguments. All the work
+    -- of the body runs inside it (FAIL-3): a body is passed as it stands only
+    -- when it is a suspension already built, a closure or a local. Any other
+    -- is wrapped in a 'DoBlockN', an inline lambda in the same scope, which
+    -- also runs the suspension the body computes, unless the @try's payload is
+    -- itself that suspension.
+    thunkifyForTry :: TypeF -> NativeExpr -> NativeExpr
+    thunkifyForTry payload e = case (e, typeFof e) of
+      (DoBlockN _ _, _) -> e
+      (_, FunF [] t)
+        | layers (typeFof e) > layers payload -> if built e then e else DoBlockN t (EvalN t e)
+      (_, t) -> DoBlockN t e
+      where
+        layers :: TypeF -> Int
+        layers (FunF [] t) = 1 + layers t
+        layers _ = 0
+        built (ManN (NativeManifold _ _ (ManifoldPart _ []) _)) = True
+        built (LetVarN {}) = True
+        built (BndVarN {}) = True
+        built _ = False
 
+    -- An operand as a local, with the let that binds it if it computes
+    -- something.
+    bindOperand :: NativeExpr -> MorlocMonad ([(Int, NativeExpr)], NativeExpr)
+    bindOperand e = case e of
+      LetVarN {} -> return ([], e)
+      BndVarN {} -> return ([], e)
+      LogN {} -> return ([], e)
+      IntN {} -> return ([], e)
+      RealN {} -> return ([], e)
+      StrN {} -> return ([], e)
+      _ -> do
+        i <- MM.getCounter
+        return ([(i, e)], letVarN (typeFof e) i KeptRead)
 
-    unpackDataArgIfNeeded ::
-      Int -> Intrinsic -> [NativeExpr] -> MorlocMonad [NativeExpr]
-    -- @save's args are [level, path, value]; the value is at index 2.
-    -- Apply the unpacker there.
-    unpackDataArgIfNeeded m IntrSave (levelArg : pathArg : dataArg : rest) = do
-      rest' <- packDataArg m dataArg
-      return (levelArg : pathArg : rest' ++ rest)
-    -- @write's args are [level, handle, value]; the value is at index 2.
-    unpackDataArgIfNeeded m intr (levelArg : handleArg : dataArg : rest)
-      | isWrite intr = do
-          rest' <- packDataArg m dataArg
-          return (levelArg : handleArg : rest' ++ rest)
-    -- @savej's args are [path, value]; the value is at index 1.
-    unpackDataArgIfNeeded m intr (pathArg : dataArg : rest)
-      | intr == IntrSaveJ = do
-          rest' <- packDataArg m dataArg
-          return (pathArg : rest' ++ rest)
-    unpackDataArgIfNeeded m intr [aArg, bArg]
-      | intr `elem` [IntrEq, IntrLe] = do
-          aArgs <- packDataArg m aArg
-          bArgs <- packDataArg m bArg
-          return (aArgs ++ bArgs)
-    unpackDataArgIfNeeded m intr (dataArg : rest)
-      | intr `elem` [IntrShow, IntrHash] = do
-          rest' <- packDataArg m dataArg
-          return (rest' ++ rest)
-    unpackDataArgIfNeeded _ _ args = return args
+    -- Lets around an expression in a block run where it stands, so what they
+    -- bind lives no longer than the block.
+    inBlock :: TypeF -> [(Int, NativeExpr)] -> NativeExpr -> NativeExpr
+    inBlock _ [] e = e
+    inBlock t binds e = EvalN t (DoBlockN t (foldr (uncurry nativeLetN) e binds))
+
+    -- The runtime takes the values an intrinsic stores or encodes in wire form,
+    -- so each is packed as an argument that crosses pools is.
+    packDataOperands :: Int -> Intrinsic -> [NativeExpr] -> MorlocMonad [NativeExpr]
+    packDataOperands m intr args = concat <$> mapM pack (indexed args)
+      where
+        pack (k, arg)
+          | any (`elem` intrinsicWrites intr) [Stored k, Encoded k] = packDataArg m arg
+          | otherwise = return [arg]
 
     -- Pack a single data arg through its language's unpacker if it has
     -- a Packable instance. Returns either a single-element list with the
@@ -891,13 +936,13 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
         _ | Serial.isSerializable ast -> return [dataArg]
           | otherwise -> return [NativeToWireN (Serial.unpackedAsTypeF (Serial.serialAstToType ast)) ast dataArg]
 
-    -- @load, @read, @unpack and @next return their value in its wire
-    -- form, as the runtime decodes it. Where a packer builds the native form
+    -- An intrinsic that reads data returns its value in its wire form, as
+    -- the runtime decodes it. Where a packer builds the native form
     -- at any level, the serial AST is returned so the value is finished as a
     -- received argument is.
     resultSerialAst :: Int -> Intrinsic -> TypeF -> MorlocMonad (Maybe SerialAST)
     resultSerialAst m intr resultTf
-      | intr `elem` [IntrLoad, IntrRead, IntrUnpack, IntrNext] = do
+      | intrinsicReads intr == DecodedData = do
           ast <- Serial.makeSerialAST m lang resultTf
           return $ if Serial.isSerializable ast then Nothing else Just ast
       | otherwise = return Nothing
@@ -980,6 +1025,16 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
       | intr == IntrSaveJ = do
           ast <- Serial.makeSerialAST m lang (typeFof dataArg)
           SlotSchema <$> Serial.schemaOfHeld m lang ast
+    -- INTR-10, INTR-11: the value is read as its source type and written
+    -- as its target, which share a layout.
+    intrinsicSchema m intr tf (dataArg:_)
+      | intr `elem` [IntrWiden, IntrNarrow] = do
+          srcAst <- Serial.makeSerialAST m lang (typeFof dataArg)
+          dstAst <- Serial.makeSerialAST m lang (if intr == IntrNarrow then stripTryF tf else tf)
+          unless (Serial.isSerializable srcAst && Serial.isSerializable dstAst) $
+            MM.throwSourcedError m $
+              "@" <> pretty (intrinsicName intr) <+> "of a value whose type holds a type with a packer of its own is not implemented"
+          SlotConvert <$> Serial.schemaOfHeld m lang srcAst <*> Serial.schemaOfHeld m lang dstAst
     intrinsicSchema m intr _ (dataArg:_)
       | intr `elem` [IntrHash, IntrShow, IntrEq, IntrLe] = do
           ast <- Serial.makeSerialAST m lang (typeFof dataArg)
@@ -1166,35 +1221,10 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
     -- throwing -- their omission from the trace is acceptable, and
     -- failing the build would defeat --debug's purpose as a
     -- diagnostic tool.
-    lowerDebugWrap ::
-      SerializationState ->
-      Int ->
-      Int ->
-      [Arg None] ->
-      MonoExpr ->
-      MorlocMonad SerialExpr
-    lowerDebugWrap state m midx args body = do
+    lowerDebugWrap :: Int -> Int -> [Arg None] -> MonoExpr -> MorlocMonad SerialExpr
+    lowerDebugWrap m midx args body = do
       body' <- serialExpr m body
-      -- Debug-trace is best-effort: an arg whose type the typemap
-      -- can't infer (e.g. untyped passthrough into a remote-dispatch
-      -- sub-manifold) is silently dropped rather than crashing the
-      -- build. Same for passthrough/function args, which have no
-      -- wire form to dump.
-      args' <- fmap catMaybes $ mapM (\(Arg i _) ->
-                  case Map.lookup i typemap of
-                    Nothing -> return Nothing
-                    Just _ -> do
-                      arg@(Arg _ tm) <- typeArg state i
-                      case tm of
-                        Native tf -> do
-                          sa <- Serial.makeSerialAST m lang tf
-                          return $ Just (arg, sa)
-                        Serial tf -> do
-                          sa <- Serial.makeSerialAST m lang tf
-                          return $ Just (arg, sa)
-                        Passthrough -> return Nothing
-                        Function _ _ -> return Nothing
-                ) args
+      args' <- debugWrapArgs Serialized m args
       -- The TypeF stored on DebugWrapS is unused at codegen; pick
       -- whichever serial type we can recover from the body. AppPoolS
       -- (a remote-dispatch body) has typeSof = FunctionS _ (SerialS
@@ -1202,6 +1232,23 @@ serializeHosted' reg heads argTypes (MonoHead lang0 m0 args0 headForm0 e0) = do
       -- present.
       t' <- serialResultType "DebugWrap" body'
       return $ DebugWrapS t' midx args' body'
+
+    -- Debug-trace is best-effort: an arg whose type the typemap
+    -- can't infer (e.g. untyped passthrough into a remote-dispatch
+    -- sub-manifold) is silently dropped rather than crashing the
+    -- build. Same for passthrough/function args, which have no
+    -- wire form to dump.
+    debugWrapArgs :: SerializationState -> Int -> [Arg None] -> MorlocMonad [(Arg TypeM, SerialAST)]
+    debugWrapArgs state m args = fmap catMaybes . forM args $ \(Arg i _) ->
+      case Map.lookup i typemap of
+        Nothing -> return Nothing
+        Just _ -> do
+          arg@(Arg _ tm) <- typeArg state i
+          case tm of
+            Native tf -> Just . (,) arg <$> Serial.makeSerialAST m lang tf
+            Serial tf -> Just . (,) arg <$> Serial.makeSerialAST m lang tf
+            Passthrough -> return Nothing
+            Function _ _ -> return Nothing
 
     extractSerial :: TypeS -> Maybe TypeF
     extractSerial (SerialS tf) = Just tf
@@ -1344,10 +1391,17 @@ naturalizeN _ m lang t se =
   DeserializeN t <$> Serial.makeWireSerialAST m lang t <*> pure se
 
 class IsSerializable a where
+  asNode :: a -> RNode
+  -- a let around all of the body, unlike the two below
+  serialAround :: Int -> SerialExpr -> a -> a
+  nativeAround :: Int -> NativeExpr -> a -> a
   serialLet :: Int -> SerialExpr -> a -> a
   nativeLet :: Int -> NativeExpr -> a -> a
 
 instance IsSerializable SerialExpr where
+  asNode = RS
+  serialAround = SerialLetS
+  nativeAround = nativeLetS
   -- When the body is a 'CacheBodyS', push the new let-binding inside
   -- the cache wrap so the wrapped computation (and its dependencies)
   -- runs only on a cache miss. This is critical for 'cache: true':
@@ -1371,13 +1425,46 @@ instance IsSerializable SerialExpr where
   nativeLet i ne body = nativeLetS i ne body
 
 instance IsSerializable NativeExpr where
-  serialLet = SerialLetN
-  nativeLet = nativeLetN
+  asNode = RN
+  serialAround = SerialLetN
+  nativeAround = nativeLetN
+  serialLet i se (DebugWrapN t m args inner) = DebugWrapN t m args (SerialLetN i se inner)
+  serialLet i se body = SerialLetN i se body
+  nativeLet i ne (DebugWrapN t m args inner) = DebugWrapN t m args (nativeLetN i ne inner)
+  nativeLet i ne body = nativeLetN i ne body
 
 type D a = (Map.Map Int Request, a)
 
+-- | Read the variable a let only renames in place of the let's own, so that the
+-- forms its uses need are asked of that variable, which may have them.
+dropAliases :: SerialManifold -> MorlocMonad SerialManifold
+dropAliases sm = snd <$> foldSerialManifoldM fm sm
+  where
+    defs = makeMonoidFoldDefault Set.empty Set.union
+    fm =
+      FoldManifoldM
+        { opSerialManifoldM = monoidSerialManifold defs
+        , opNativeManifoldM = monoidNativeManifold defs
+        , opSerialExprM = serialAlias
+        , opNativeExprM = nativeAlias
+        , opSerialArgM = monoidSerialArg defs
+        , opNativeArgM = monoidNativeArg defs
+        }
+    -- each tree comes with the variables its loops reassign, which an alias
+    -- of one does not follow
+    serialAlias e = case e of
+      NativeLetS_ i _ (_, a) (cs, b) | Just j <- lasting cs =<< nativeTrivialVar a -> return (cs, renameSEWith True i j b)
+      SerialLetS_ i (_, a) (cs, b) | Just j <- lasting cs =<< serialTrivialVar a -> return (cs, renameSEWith True i j b)
+      LoopS_ _ ids _ -> first (Set.union (Set.fromList ids)) <$> monoidSerialExpr defs e
+      _ -> monoidSerialExpr defs e
+    nativeAlias e = case e of
+      NativeLetN_ i _ (_, a) (cs, b) | Just j <- lasting cs =<< nativeTrivialVar a -> return (cs, renameNEWith True i j b)
+      SerialLetN_ i (_, a) (cs, b) | Just j <- lasting cs =<< serialTrivialVar a -> return (cs, renameNEWith True i j b)
+      _ -> monoidNativeExpr defs e
+    lasting cs j = if Set.member j cs then Nothing else Just j
+
 wireSerial :: Lang -> SerialManifold -> MorlocMonad SerialManifold
-wireSerial lang sm0@(SerialManifold m0 _ _ _ _) = foldSerialManifoldM fm sm0 |>> snd
+wireSerial lang sm0@(SerialManifold m0 _ _ _ _) = dropAliases sm0 >>= foldSerialManifoldM fm >>= nameUnpacked . snd
   where
     defs = makeMonoidFoldDefault Map.empty (Map.unionWith (<>))
 
@@ -1396,7 +1483,7 @@ wireSerial lang sm0@(SerialManifold m0 _ _ _ _) = foldSerialManifoldM fm sm0 |>>
       case loopCarriedTypes e of
         Nothing -> do
           let form' = afirst (specialize req) form
-              req' = Map.map fst (manifoldToMap form')
+              req' = keepLate form' req (Map.map fst (manifoldToMap form'))
           e' <- letWrap m form' req e
           return (req', SerialManifold m lang form' headForm e')
         -- A native loop: a carried slot used only serially (a foreign-call
@@ -1459,7 +1546,8 @@ wireSerial lang sm0@(SerialManifold m0 _ _ _ _) = foldSerialManifoldM fm sm0 |>>
       nativeEntry <- elem m . Map.elems <$> MM.gets stateNativeRecEntries
       let form0 = if isClosureForm form || nativeEntry then afirst (const nativeCapture) form else form
           form' = afirst (specialize req) form0
-          req' = Map.map fst (manifoldToMap form')
+          made = Map.map fst (manifoldToMap form')
+          req' = if nativeEntry then made else keepLate form' req made
       e' <- letWrap m form' req e
       return (req', nativeManifold m lang form' e')
       where
@@ -1480,33 +1568,10 @@ wireSerial lang sm0@(SerialManifold m0 _ _ _ _) = foldSerialManifoldM fm sm0 |>>
     wireSerialExpr (AppForeignRecS_ t mid socket args) = do
       let req = Map.unionsWith (<>) (map fst args)
       return (req, AppForeignRecS t mid socket (map snd args))
-    wireSerialExpr (SerialLetS_ i (req1, se1) (req2, se2)) = do
-      let req' = Map.unionWith (<>) req1 req2
-      e' <- case Map.lookup i req2 of
-        (Just NativeContent) -> case typeSof se1 of
-          (SerialS tf) -> nativeLetS i <$> naturalizeN "a" m0 lang tf se1 <*> pure se2
-          (FunctionS _ (SerialS tf)) -> nativeLetS i <$> naturalizeN "a" m0 lang tf se1 <*> pure se2
-          _ -> error "Unuseable let definition"
-        (Just NativeAndSerialContent) -> case typeSof se1 of
-          (SerialS tf) -> do
-            ne1 <- naturalizeN "a" m0 lang tf (LetVarS (Just tf) i)
-            return $ SerialLetS i se1 (nativeLetS i ne1 se2)
-          (FunctionS _ (SerialS tf)) -> do
-            ne1 <- naturalizeN "a" m0 lang tf (LetVarS (Just tf) i)
-            return $ SerialLetS i se1 (nativeLetS i ne1 se2)
-          _ -> error "Unuseable let definition"
-        _ -> return $ SerialLetS i se1 se2
-      return (req', e')
-    wireSerialExpr (NativeLetS_ i _ (req1, ne1) (req2, se2)) = do
-      let req' = Map.unionWith (<>) req1 req2
-      e' <- case Map.lookup i req2 of
-        (Just SerialContent) -> SerialLetS i <$> serializeS "b" m0 (typeFof ne1) ne1 <*> pure se2
-        (Just NativeAndSerialContent) -> do
-          let tf = typeFof ne1
-          sv <- serializeS "b" m0 tf (letVarN tf i KeptRead)
-          return $ nativeLetS i ne1 (SerialLetS i sv se2)
-        _ -> return $ nativeLetS i ne1 se2
-      return (req', e')
+    wireSerialExpr (SerialLetS_ i (req1, se1) (req2, se2)) =
+      (,) (Map.unionWith (<>) req1 req2) <$> bindSerial (asked i req2) i se1 se2
+    wireSerialExpr (NativeLetS_ i _ (req1, ne1) (req2, se2)) =
+      (,) (Map.unionWith (<>) req1 req2) <$> bindNative (asked i req2) i ne1 se2
     -- Native-loop reconciliation. The default 'monoidSerialExpr' rebuilds a
     -- 'LoopS' body verbatim, skipping the serial<->native wiring the other cases
     -- get. Three fixes:
@@ -1524,7 +1589,7 @@ wireSerial lang sm0@(SerialManifold m0 _ _ _ _) = foldSerialManifoldM fm sm0 |>>
     --   (a) force every carried slot 'NativeContent' so 'letWrap' deserializes
     --       each entry packet into that native local.
     wireSerialExpr (LoopS_ t ids body) = do
-      (mergedReq, body') <- wireLoop body
+      (mergedReq, body') <- wireLoop RLS body
       -- (a) force every carried slot 'NativeContent' so 'letWrap' deserializes
       -- each entry packet into the native local the continue reassigns.
       let req' = Map.union (Map.fromList [(i, NativeContent) | i <- ids]) mergedReq
@@ -1545,12 +1610,14 @@ wireSerial lang sm0@(SerialManifold m0 _ _ _ _) = foldSerialManifoldM fm sm0 |>>
     --       value that reassigns the slot.
     -- The caller forces the carried slots native where they are bound.
     wireLoop ::
+      MFunctor b =>
+      (LoopBody NativeExpr SerialExpr b -> RNode) ->
       LoopBody (D NativeExpr) (D SerialExpr) (D b) ->
       MorlocMonad (Map.Map Int Request, LoopBody NativeExpr SerialExpr b)
-    wireLoop body = do
+    wireLoop node body = do
       (mergedReq, body') <- wireLoopBody body
       let carriedTM = maybe Map.empty id (carriedTypes body')
-          serialUsed = [i | i <- Map.keys carriedTM, serialish (Map.lookup i mergedReq)]
+          serialUsed = [(i, r) | i <- Map.keys carriedTM, let r = asksSerial (asked i mergedReq), r /= Never]
       -- (b) Re-serialize each serially-used carried slot from its CURRENT native
       -- value at the top of every iteration, shadowing the stale entry packet: the
       -- foreign call reads its args by index 's<i>' (see the loop-carry lowering
@@ -1558,27 +1625,21 @@ wireSerial lang sm0@(SerialManifold m0 _ _ _ _) = foldSerialManifoldM fm sm0 |>>
       -- refreshed from the reassigned 'nvarNamer' local.
       body'' <-
         foldlM
-          ( \b i ->
+          ( \b (i, r) ->
               let tf = carriedTM Map.! i
-               in (\se -> LoopSLet i se b) <$> serializeS "loop-reserialize" m0 tf (bndVarN tf i KeptRead)
+                  placed se
+                    | r == Late, convertsLate conv (node b) = placeLoopConversion node conv b
+                    | otherwise = LoopSLet i se b
+                    where conv = Conversion i tf (Right se)
+               in placed <$> serializeS "loop-reserialize" m0 tf (bndVarN tf i KeptRead)
           )
           body'
           serialUsed
       return (mergedReq, body'')
       where
-        serialish (Just SerialContent) = True
-        serialish (Just NativeAndSerialContent) = True
-        serialish _ = False
-
         serialInner (SerialS tf) = Just tf
         serialInner (FunctionS _ (SerialS tf)) = Just tf
         serialInner _ = Nothing
-
-        -- Function values have no wire form, so a serially-requested native
-        -- loop-local of function type must stay native (mirrors the guards in
-        -- 'patchCarriedForm' / 'specialize').
-        isFunF (FunF {}) = True
-        isFunF _ = False
 
         -- Wire the loop body bottom-up, returning the merged request map of the
         -- subtree alongside the rewired body (so a 'LoopSLet's downstream request
@@ -1588,7 +1649,7 @@ wireSerial lang sm0@(SerialManifold m0 _ _ _ _) = foldSerialManifoldM fm sm0 |>>
         wireLoopBody (LoopIf (rc, ne) tb eb) = do
           (rt, tb') <- wireLoopBody tb
           (re, eb') <- wireLoopBody eb
-          return (Map.unionsWith (<>) [rc, rt, re], LoopIf ne tb' eb')
+          return (Map.unionsWith (<>) [rc, Map.map later rt, Map.map later re], LoopIf ne tb' eb')
         -- Native->serial reconciliation (mirrors the non-loop 'NativeLetS_', and
         -- the opposite of the 'LoopSLet' naturalize above): a native loop-local
         -- consumed serially downstream -- e.g. a destructured tuple component
@@ -1598,22 +1659,33 @@ wireSerial lang sm0@(SerialManifold m0 _ _ _ _) = foldSerialManifoldM fm sm0 |>>
         -- carried slot ('serialUsed'), because the local does not exist there.
         wireLoopBody (LoopNLet i (rn, ne) b) = do
           (rb, b') <- wireLoopBody b
-          leaf <- case Map.lookup i rb of
-            (Just SerialContent) | not (isFunF (typeFof ne)) ->
-              (\se -> LoopSLet i se b') <$> serializeS "loop-nat-to-ser" m0 (typeFof ne) ne
-            (Just NativeAndSerialContent) | not (isFunF (typeFof ne)) -> do
-              sv <- serializeS "loop-nat-to-ser" m0 (typeFof ne) (letVarN (typeFof ne) i KeptRead)
-              return (loopNLet i ne (LoopSLet i sv b'))
-            _ -> return (loopNLet i ne b')
+          let tf = typeFof ne
+          leaf <- case asked i rb of
+            Request _ Never -> return (loopNLet i ne b')
+            -- a function value has no wire form
+            _ | not (notFunction tf) -> return (loopNLet i ne b')
+            Request Never Now -> (\se -> LoopSLet i se b') <$> serializeS "loop-nat-to-ser" m0 tf ne
+            Request _ r -> do
+              sv <- serializeS "loop-nat-to-ser" m0 tf (letVarN tf i KeptRead)
+              return . loopNLet i ne $
+                if r == Late && convertsLate (Conversion i tf (Right sv)) (node b')
+                  then placeLoopConversion node (Conversion i tf (Right sv)) b'
+                  else LoopSLet i sv b'
           return (Map.unionWith (<>) rn rb, leaf)
         wireLoopBody (LoopSLet i (rs, se) b) = do
           (rb, b') <- wireLoopBody b
-          leaf <- case (Map.lookup i rb, serialInner (typeSof se)) of
-            (Just NativeContent, Just tf) ->
-              (\ne1 -> loopNLet i ne1 b') <$> naturalizeN "loop-nat" m0 lang tf se
-            (Just NativeAndSerialContent, Just tf) -> do
-              ne1 <- naturalizeN "loop-nat" m0 lang tf (LetVarS (Just tf) i)
-              return (LoopSLet i se (loopNLet i ne1 b'))
+          leaf <- case (asked i rb, serialInner (typeSof se)) of
+            (Request n r, Just tf) | n /= Never -> do
+              ast <- Serial.makeWireSerialAST m0 lang tf
+              let ne = DeserializeN tf ast (LetVarS (Just tf) i)
+                  conv = Conversion i tf (Left ne)
+              return $
+                if n == Late && notFunction tf && convertsLate conv (node b')
+                  then LoopSLet i se (placeLoopConversion node conv b')
+                  else
+                    if r == Never
+                      then loopNLet i (DeserializeN tf ast se) b'
+                      else LoopSLet i se (loopNLet i ne b')
             _ -> return (LoopSLet i se b')
           return (Map.unionWith (<>) rs rb, leaf)
         wireLoopBody (LoopBase (rb, x)) = return (rb, LoopBase x)
@@ -1633,43 +1705,36 @@ wireSerial lang sm0@(SerialManifold m0 _ _ _ _) = foldSerialManifoldM fm sm0 |>>
       return (Map.unionsWith (<>) (Map.singleton i NativeContent : reqs), AppExeN t exe es)
     wireNativeExpr (AppExeN_ t exe@(PapplyP i) (unzip -> (reqs, es))) =
       return (Map.unionsWith (<>) (Map.singleton i NativeContent : reqs), AppExeN t exe es)
-    wireNativeExpr (SerialLetN_ i (req1, se1) (req2, ne2)) = do
-      let req' = Map.unionWith (<>) req1 req2
-      e' <- case Map.lookup i req2 of
-        (Just NativeContent) -> case typeSof se1 of
-          (SerialS tf) -> nativeLetN i <$> naturalizeN "a" m0 lang tf se1 <*> pure ne2
-          (FunctionS _ (SerialS tf)) -> nativeLetN i <$> naturalizeN "a" m0 lang tf se1 <*> pure ne2
-          _ -> error "Unuseable let definition"
-        (Just NativeAndSerialContent) -> case typeSof se1 of
-          (SerialS tf) -> do
-            ne1 <- naturalizeN "a" m0 lang tf (LetVarS (Just tf) i)
-            return $ SerialLetN i se1 (nativeLetN i ne1 ne2)
-          (FunctionS _ (SerialS tf)) -> do
-            ne1 <- naturalizeN "a" m0 lang tf (LetVarS (Just tf) i)
-            return $ SerialLetN i se1 (nativeLetN i ne1 ne2)
-          _ -> error "Unuseable let definition"
-        _ -> return $ SerialLetN i se1 ne2
-      return (req', e')
-    wireNativeExpr (NativeLetN_ i _ (req1, ne1) (req2, ne2)) = do
-      let req' = Map.unionWith (<>) req1 req2
-      e' <- case Map.lookup i req2 of
-        (Just SerialContent) -> SerialLetN i <$> serializeS "b" m0 (typeFof ne1) ne1 <*> pure ne2
-        (Just NativeAndSerialContent) -> do
-          let tf = typeFof ne1
-          sv <- serializeS "b" m0 tf (letVarN tf i KeptRead)
-          return $ nativeLetN i ne1 (SerialLetN i sv ne2)
-        _ -> return $ nativeLetN i ne1 ne2
-      return (req', e')
+    wireNativeExpr (SerialLetN_ i (req1, se1) (req2, ne2)) =
+      (,) (Map.unionWith (<>) req1 req2) <$> bindSerial (asked i req2) i se1 ne2
+    wireNativeExpr (NativeLetN_ i _ (req1, ne1) (req2, ne2)) =
+      (,) (Map.unionWith (<>) req1 req2) <$> bindNative (asked i req2) i ne1 ne2
     -- A native loop's carried locals are bound by the loop itself, so they
     -- leave the request map here; what the loop asks of the enclosing scope
     -- is what its initializers read.
     wireNativeExpr (LoopN_ t _ starts body) = do
       let fresh = map fst starts
-      (mergedReq, body') <- wireLoop body
+      (mergedReq, body') <- wireLoop RLN body
       let initReq = Map.unionsWith (<>) (map (fst . snd) starts)
           req' = Map.unionWith (<>) initReq (foldr Map.delete mergedReq fresh)
       return (req', loopN t (map (second snd) starts) body')
+    wireNativeExpr (DoBlockN_ t (req, e)) = return (Map.map later req, DoBlockN t e)
+    wireNativeExpr (IfN_ t cm (rc, c) (ra, a) (rb, b)) =
+      return (Map.unionsWith (<>) [rc, Map.map later ra, Map.map later rb], IfNC t cm c a b)
     wireNativeExpr e = monoidNativeExpr defs e
+
+    asked :: Int -> Map.Map Int Request -> Request
+    asked = Map.findWithDefault (Request Never Never)
+
+    -- What a manifold asks of its scope is late if its body asks it late.
+    -- A closure needs its captures when it is built, whatever its body does.
+    keepLate :: ManifoldForm a b -> Map.Map Int Request -> Map.Map Int Request -> Map.Map Int Request
+    keepLate form inner = Map.mapWithKey $ \i r -> maybe r (meet r) (Map.lookup i inner)
+      where
+        meet (Request n0 s0) (Request n1 s1) =
+          Request (if isClosureForm form then n0 else keep n0 n1) (keep s0 s1)
+        keep Now Late = Late
+        keep a _ = a
 
     specialize :: Map.Map Int Request -> Int -> Or TypeS TypeF -> Or TypeS TypeF
     specialize req i r = case (Map.lookup i req, r) of
@@ -1679,12 +1744,12 @@ wireSerial lang sm0@(SerialManifold m0 _ _ _ _) = foldSerialManifoldM fm sm0 |>>
       -- the closure.
       (_, R t) -> R t
       (Nothing, _) -> L PassthroughS
-      (Just SerialContent, LR t _) -> L t
-      (Just NativeContent, LR _ t) -> R t
+      (Just (Request Never _), LR t _) -> L t
+      (Just (Request _ Never), LR _ t) -> R t
       _ -> r
 
     letWrap ::
-      (IsSerializable e, HasRequest t, MayHaveTypeF t) =>
+      (MFunctor e, IsSerializable e, HasRequest t, MayHaveTypeF t) =>
       Int ->
       ManifoldForm (Or TypeS TypeF) t ->
       Map.Map Int Request ->
@@ -1695,13 +1760,67 @@ wireSerial lang sm0@(SerialManifold m0 _ _ _ _) = foldSerialManifoldM fm sm0 |>>
       where
         formMap = manifoldToMap form0
 
-        wrapAsNeeded :: (IsSerializable e) => e -> (Int, Request) -> MorlocMonad e
-        wrapAsNeeded e (i, req) = case (req, Map.lookup i formMap) of
-          (SerialContent, Just (NativeContent, Just t)) -> serialLet i <$> serializeS "wan 1" m t (bndVarN t i KeptRead) <*> pure e
-          (NativeAndSerialContent, Just (NativeContent, Just t)) -> serialLet i <$> serializeS "wan 2" m t (bndVarN t i KeptRead) <*> pure e
-          (NativeContent, Just (SerialContent, Just t)) -> nativeLet i <$> naturalizeN "wan 3" m lang t (BndVarS (Just t) i) <*> pure e
-          (NativeAndSerialContent, Just (SerialContent, Just t)) -> nativeLet i <$> naturalizeN "wan 4" m lang t (BndVarS (Just t) i) <*> pure e
+        wrapAsNeeded :: (MFunctor e, IsSerializable e) => e -> (Int, Request) -> MorlocMonad e
+        wrapAsNeeded e (i, req) = case Map.lookup i formMap of
+          Just (Request Now Never, Just t)
+            | asksSerial req /= Never -> do
+                sv <- serializeS "wan 1" m t (bndVarN t i KeptRead)
+                let conv = Conversion i t (Right sv)
+                return $
+                  if asksSerial req == Late && convertsLate conv (asNode e)
+                    then placeConversion conv e
+                    else serialLet i sv e
+          Just (Request Never Now, Just t)
+            | asksNative req /= Never -> do
+                ast <- Serial.makeWireSerialAST m lang t
+                let ne = DeserializeN t ast (BndVarS (Just t) i)
+                    conv = Conversion i t (Left ne)
+                return $
+                  if asksNative req == Late && notFunction t && convertsLate conv (asNode e)
+                    then placeConversion conv e
+                    else nativeLet i ne e
           _ -> return e
+
+    notFunction :: TypeF -> Bool
+    notFunction (FunF {}) = False
+    notFunction _ = True
+
+    -- Bind a serial value for a body that asks these forms of it.
+    bindSerial ::
+      (MFunctor e, IsSerializable e) => Request -> Int -> SerialExpr -> e -> MorlocMonad e
+    bindSerial req i se body
+      | asksNative req == Never = return (serialAround i se body)
+      | otherwise = do
+          tf <- case typeSof se of
+            SerialS t -> return t
+            FunctionS _ (SerialS t) -> return t
+            _ -> MM.throwCompilerBug "a let of a packet with no type is read natively"
+          ast <- Serial.makeWireSerialAST m0 lang tf
+          let ne = DeserializeN tf ast (LetVarS (Just tf) i)
+              conv = Conversion i tf (Left ne)
+          return $
+            if asksNative req == Late && notFunction tf && convertsLate conv (asNode body)
+              then serialAround i se (placeConversion conv body)
+              else
+                if asksSerial req == Never
+                  then nativeAround i (DeserializeN tf ast se) body
+                  else serialAround i se (nativeAround i ne body)
+
+    -- Bind a native value for a body that asks these forms of it.
+    bindNative ::
+      (MFunctor e, IsSerializable e) => Request -> Int -> NativeExpr -> e -> MorlocMonad e
+    bindNative req i ne body = case req of
+      Request _ Never -> return (nativeAround i ne body)
+      Request Never Now -> (\sv -> serialAround i sv body) <$> serializeS "b" m0 tf ne
+      _ -> do
+        sv <- serializeS "b" m0 tf (letVarN tf i KeptRead)
+        let conv = Conversion i tf (Right sv)
+        return . nativeAround i ne $
+          if asksSerial req == Late && convertsLate conv (asNode body)
+            then placeConversion conv body
+            else serialAround i sv body
+      where
+        tf = typeFof ne
 
     manifoldToMap ::
       (HasRequest t, MayHaveTypeF t) =>
@@ -1727,8 +1846,18 @@ wireSerial lang sm0@(SerialManifold m0 _ _ _ _) = foldSerialManifoldM fm sm0 |>>
       refuseHostFunction m se
       SerializeS <$> Serial.makeWireSerialAST m lang t <*> pure se
 
-data Request = SerialContent | NativeContent | NativeAndSerialContent
+-- | When a form of a variable is read: never, only where the expression may
+-- not run (in a suspension or an arm of a conditional), or surely.
+data Ask = Never | Late | Now
   deriving (Ord, Eq, Show)
+
+-- | The forms of a variable that an expression reads.
+data Request = Request {asksNative :: Ask, asksSerial :: Ask}
+  deriving (Ord, Eq, Show)
+
+pattern NativeContent, SerialContent :: Request
+pattern NativeContent = Request Now Never
+pattern SerialContent = Request Never Now
 
 class HasRequest a where
   requestOf :: a -> Request
@@ -1758,9 +1887,263 @@ instance HasRequest TypeF where
   requestOf _ = NativeContent
 
 instance Semigroup Request where
-  SerialContent <> SerialContent = SerialContent
-  NativeContent <> NativeContent = NativeContent
-  _ <> _ = NativeAndSerialContent
+  Request a b <> Request c d = Request (max a c) (max b d)
+
+-- | A request made where its expression may not run.
+later :: Request -> Request
+later (Request a b) = Request (min Late a) (min Late b)
+
+-- | A conversion of a variable to its other form, with the type of its value.
+data Conversion = Conversion
+  { convVar :: Int
+  , convType :: TypeF
+  , convTo :: Either NativeExpr SerialExpr
+  }
+
+-- | Convert a variable in each suspension and conditional arm that reads the
+-- form, and nowhere else: a conversion can fail, and is work only its reader
+-- needs (EVAL-4). A loop that reads the form of a variable from outside it
+-- converts once, before the loop.
+placeConversion :: MFunctor a => Conversion -> a -> a
+placeConversion conv = place
+  where
+    i = convVar conv
+
+    place :: MFunctor b => b -> b
+    place = mgatedMap gate step
+
+    gate = defaultValue
+      { gateNativeExpr = not . stops . RN
+      , gateSerialExpr = not . stops . RS
+      , gateNativeManifold = \(NativeManifold _ _ form _) -> entered form
+      , gateSerialManifold = \(SerialManifold _ _ form _ _) -> entered form
+      }
+    stops n = bindsForm conv n || case n of
+      RN DoBlockN {} -> True
+      RN IfN {} -> True
+      RN LoopN {} -> True
+      RS LoopS {} -> True
+      _ -> False
+    -- a closure is given a value, never a packet
+    entered :: ManifoldForm a b -> Bool
+    entered form = isRight (convTo conv) || not (isClosureForm form)
+
+    step = defaultValue
+      { mapNativeExpr = stepN
+      , mapSerialExpr = stepS
+      , mapNativeManifold = \n@(NativeManifoldM m l md form e) -> if entered form then NativeManifoldM m l md (afirst given form) e else n
+      , mapSerialManifold = \n@(SerialManifold m l form h e) -> if entered form then SerialManifold m l (afirst given form) h e else n
+      }
+    -- a manifold is given the form the variable has, and converts it inside
+    given j r
+      | j /= i = r
+      | otherwise = case (convTo conv, r) of
+          (Right _, L (SerialS _)) -> R (convType conv)
+          (Right _, LR _ t) -> R t
+          -- a packet no one reads is not made
+          (Right _, L PassthroughS) -> R (convType conv)
+          (Left _, R t) -> L (SerialS t)
+          (Left _, LR t _) -> L t
+          _ -> r
+
+    bindN = either (nativeLetN i) (SerialLetN i) (convTo conv)
+    bindS = either (nativeLetS i) (SerialLetS i) (convTo conv)
+    stepN e = case e of
+      DoBlockN t b -> DoBlockN t (regionN b)
+      IfNC t cm c a b -> IfNC t cm (place c) (regionN a) (regionN b)
+      LoopNS t sl starts body
+        | readsForm conv True (RLN body) -> bindN e
+        | otherwise -> LoopNS t sl (map (second place) starts) (placeLoopConversion RLN conv body)
+      _ -> e
+    stepS e = case e of
+      LoopS t ids body
+        | readsForm conv True (RLS body) -> bindS e
+        | otherwise -> LoopS t ids (placeLoopConversion RLS conv body)
+      _ -> e
+    regionN b
+      | readsForm conv False (RN b) = bindN b
+      | otherwise = place b
+
+-- | A variable unpacked in several regions is a local of its own in each.
+nameUnpacked :: SerialManifold -> MorlocMonad SerialManifold
+nameUnpacked sm = do
+  seen <- MM.liftIO (newIORef Set.empty)
+  let own :: MFunctor a => (Int -> NativeExpr -> a -> a) -> Int -> NativeExpr -> a -> MorlocMonad a
+      own bind i a b = ownWith (nativeReadsAs i) bind i a b
+
+      ownWith :: (Int -> a -> a) -> (Int -> NativeExpr -> a -> a) -> Int -> NativeExpr -> a -> MorlocMonad a
+      ownWith renamed bind i a b
+        | DeserializeN _ _ x <- a, serialTrivialVar x == Just i = do
+            again <- Set.member i <$> MM.liftIO (readIORef seen)
+            MM.liftIO (modifyIORef' seen (Set.insert i))
+            if again
+              then (\j -> bind j a (renamed j b)) <$> MM.getCounter
+              else return (bind i a b)
+        | otherwise = return (bind i a b)
+
+      loopBody :: MFunctor b => LoopBody NativeExpr SerialExpr b -> MorlocMonad (LoopBody NativeExpr SerialExpr b)
+      loopBody body = case body of
+        LoopIf c a b -> LoopIf c <$> loopBody a <*> loopBody b
+        LoopNLetB i bd a b -> do
+          b' <- loopBody b
+          let inLoop j = trimap (nativeReadsAs i j) (nativeReadsAs i j) (nativeReadsAs i j)
+          ownWith inLoop (\j x y -> LoopNLetB j bd x y) i a b'
+        LoopSLet i a b -> LoopSLet i a <$> loopBody b
+        LoopBase _ -> return body
+        LoopContinue _ -> return body
+
+      defs = makeMonoidFoldDefault () (\_ _ -> ())
+      serialNode e = do
+        (_, e') <- monoidSerialExpr defs e
+        (,) () <$> case e' of
+          NativeLetBS i bd a b -> own (\j -> NativeLetBS j bd) i a b
+          LoopS t ids body -> LoopS t ids <$> loopBody body
+          _ -> return e'
+      nativeNode e = do
+        (_, e') <- monoidNativeExpr defs e
+        (,) () <$> case e' of
+          NativeLetBN i bd a b -> own (\j -> NativeLetBN j bd) i a b
+          LoopNS t sl starts body -> LoopNS t sl starts <$> loopBody body
+          _ -> return e'
+  snd
+    <$> foldSerialManifoldM
+      FoldManifoldM
+        { opSerialManifoldM = monoidSerialManifold defs
+        , opNativeManifoldM = monoidNativeManifold defs
+        , opSerialExprM = serialNode
+        , opNativeExprM = nativeNode
+        , opSerialArgM = monoidSerialArg defs
+        , opNativeArgM = monoidNativeArg defs
+        }
+      sm
+
+-- | Read another local wherever the native form of a variable is read; reads
+-- of its serial form stay.
+nativeReadsAs :: MFunctor a => Int -> Int -> a -> a
+nativeReadsAs i j = mmap defaultValue
+  { mapNativeExpr = inNative
+  , mapSerialExpr = inSerial
+  , mapNativeManifold = \(NativeManifoldM m l md form e) -> NativeManifoldM m l md (inForm form) e
+  , mapSerialManifold = \(SerialManifold m l form h e) -> SerialManifold m l (inForm form) h e
+  }
+  where
+    ri k = if k == i then j else k
+    inNative e = case e of
+      LetVarON t k r o -> LetVarON t (ri k) r o
+      BndVarON t k r o -> BndVarON t (ri k) r o
+      AppExeN t exe xs -> AppExeN t (inExe exe) xs
+      ExeN t exe -> ExeN t (inExe exe)
+      DebugWrapN t m args b -> DebugWrapN t m [(typed a, ast) | (a, ast) <- args] b
+      _ -> e
+    inExe exe = case exe of
+      LocalCallP k -> LocalCallP (ri k)
+      PapplyP k -> PapplyP (ri k)
+      _ -> exe
+    inSerial e = case e of
+      AppPoolS t (PoolCall m sock f ctx) xs -> AppPoolS t (PoolCall m sock f (map typed ctx)) xs
+      CacheBodyS t sa lbl m args b -> CacheBodyS t sa lbl m [(typed a, ast) | (a, ast) <- args] b
+      DebugWrapS t m args b -> DebugWrapS t m [(typed a, ast) | (a, ast) <- args] b
+      _ -> e
+    typed (Arg k t) = Arg (if asksNative (requestOf t) == Now then ri k else k) t
+    inForm :: ManifoldForm (Or TypeS TypeF) c -> ManifoldForm (Or TypeS TypeF) c
+    inForm form = case form of
+      ManifoldFull xs -> ManifoldFull (concatMap byForm xs)
+      ManifoldPart xs ys -> ManifoldPart (concatMap byForm xs) ys
+      ManifoldPass ys -> ManifoldPass ys
+    byForm a@(Arg k t)
+      | k /= i = [a]
+      | otherwise = case t of
+          R x -> [Arg j (R x)]
+          LR x y -> [Arg i (L x), Arg j (R y)]
+          L _ -> [a]
+
+-- | 'placeConversion' for the body of a loop, whose arms are regions too.
+placeLoopConversion ::
+  MFunctor b => (LoopBody NativeExpr SerialExpr b -> RNode) -> Conversion -> LoopBody NativeExpr SerialExpr b -> LoopBody NativeExpr SerialExpr b
+placeLoopConversion node conv = go
+  where
+    place :: MFunctor c => c -> c
+    place = placeConversion conv
+    go body
+      | bindsForm conv (node body) = body
+      | otherwise = case body of
+          LoopIf c a b -> LoopIf (place c) (arm a) (arm b)
+          LoopNLetB j bd x b -> LoopNLetB j bd (place x) (go b)
+          LoopSLet j x b -> LoopSLet j (place x) (go b)
+          LoopBase x -> LoopBase (place x)
+          LoopContinue xs -> LoopContinue (map (second place) xs)
+    arm b
+      | readsForm conv False (node b) = either (loopNLet i) (LoopSLet i) (convTo conv) b
+      | otherwise = go b
+    i = convVar conv
+
+-- | Whether a node binds the form a conversion makes, so that what it holds
+-- reads that one.
+bindsForm :: Conversion -> RNode -> Bool
+bindsForm (Conversion i _ (Right _)) n = case n of
+  RS (SerialLetS j _ _) -> i == j
+  RN (SerialLetN j _ _) -> i == j
+  RLS (LoopSLet j _ _) -> i == j
+  RLN (LoopSLet j _ _) -> i == j
+  _ -> False
+bindsForm (Conversion i _ (Left _)) n = case rnodeLet n of
+  Just (j, _, _) -> i == j
+  _ -> False
+
+-- | Whether a tree reads the form a conversion makes: anywhere, or only where
+-- it surely runs.
+readsForm :: Conversion -> Bool -> RNode -> Bool
+readsForm conv@(Conversion i _ to) anywhere = go
+  where
+    native = isLeft to
+    go n
+      | bindsForm conv n = False
+      | otherwise = readsHere n || any go (children n)
+    readsHere n = case n of
+      RS (LetVarS _ j) -> not native && i == j
+      RS (BndVarS _ j) -> not native && i == j
+      RN (LetVarN _ j _) -> native && i == j
+      RN (BndVarN _ j _) -> native && i == j
+      RN (AppExeN _ (LocalCallP j) _) -> native && i == j
+      RN (AppExeN _ (PapplyP j) _) -> native && i == j
+      RS (AppPoolS _ (PoolCall _ _ _ ctx) _) ->
+        or [(if native then asksNative else asksSerial) (requestOf t) == Now | Arg j t <- ctx, i == j]
+      RNM (NativeManifold _ _ form _) | native, isClosureForm form -> i `elem` [j | Arg j _ <- typeMofForm form]
+      _ -> False
+    children n = case n of
+      RN (DoBlockN _ _) | not anywhere -> []
+      RN (IfN _ c _ _) | not anywhere -> [RN c]
+      RLS (LoopIf c _ _) | not anywhere -> [RN c]
+      RLN (LoopIf c _ _) | not anywhere -> [RN c]
+      RNM (NativeManifold _ _ form _) | native, isClosureForm form -> []
+      _ -> filter (not . isUse) (rnodeChildren n)
+    isUse (RUse _) = True
+    isUse _ = False
+
+-- | The most conversions one run of a tree makes once 'placeConversion' has
+-- placed them, where a suspension that is not the argument of a @try may run
+-- more than once.
+conversionsMade :: Conversion -> RNode -> Int
+conversionsMade conv = go
+  where
+    go n
+      | bindsForm conv n = 0
+      | otherwise = case n of
+          RN (IntrinsicN _ IntrTry _ [DoBlockN _ b]) -> region (RN b)
+          RN (DoBlockN _ b) -> 2 * region (RN b)
+          RN (IfN _ c a b) -> go (RN c) + max (region (RN a)) (region (RN b))
+          RLS (LoopIf c a b) -> go (RN c) + max (region (RLS a)) (region (RLS b))
+          RLN (LoopIf c a b) -> go (RN c) + max (region (RLN a)) (region (RLN b))
+          RN (LoopN _ starts body) -> sum (map (go . RN . snd) starts) + loop (RLN body)
+          RS (LoopS _ _ body) -> loop (RLS body)
+          _ -> sum (map go (rnodeChildren n))
+    region n = if readsForm conv False n then 1 else go n
+    loop n = if readsForm conv True n then 1 else 0
+
+-- | Whether to convert a variable where the form is read, not where the
+-- variable is bound: where that adds no conversion.
+convertsLate :: Conversion -> RNode -> Bool
+convertsLate conv n = conversionsMade conv n <= 1
 
 data SerializationState = Serialized | Unserialized
   deriving (Show, Eq, Ord)
@@ -1791,6 +2174,7 @@ refuseHostFunction m e = case e of
   SerialLetN _ _ x -> refuseHostFunction m x
   ReturnN x -> refuseHostFunction m x
   DoBlockN _ x -> refuseHostFunction m x
+  DebugWrapN _ _ _ x -> refuseHostFunction m x
   MapOptionalN _ _ _ x -> refuseHostFunction m x
   IntrinsicN _ _ _ xs -> mapM_ (refuseHostFunction m) xs
   NativeToWireN _ _ x -> refuseHostFunction m x
@@ -1874,24 +2258,4 @@ carriers params bodies = go
 
 -- | An expression and every expression below it.
 subExprs :: MonoExpr -> [MonoExpr]
-subExprs e = e : concatMap subExprs (kids e)
-  where
-    kids (MonoManifold _ _ _ x) = [x]
-    kids (MonoLet _ a b) = [a, b]
-    kids (MonoReturn x) = [x]
-    kids (MonoApp f xs) = f : xs
-    kids (MonoCacheBody _ _ _ x) = [x]
-    kids (MonoDebugWrap _ _ x) = [x]
-    kids (MonoPat _ app) = toList app
-    kids (MonoRecord _ _ _ rs) = map (snd . snd) rs
-    kids (MonoList _ _ xs) = xs
-    kids (MonoTuple _ xs) = map snd xs
-    kids (MonoVariant _ _ _ xs) = xs
-    kids (MonoDoBlock _ x) = [x]
-    kids (MonoEval _ x) = [x]
-    kids (MonoCoerce _ _ x) = [x]
-    kids (MonoIf a b c) = [a, b, c]
-    kids (MonoLoop _ _ x) = [x]
-    kids (MonoLoopContinue xs) = xs
-    kids (MonoIntrinsic _ _ xs) = xs
-    kids _ = []
+subExprs e = e : concatMap subExprs (monoChildren e)

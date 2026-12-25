@@ -1,26 +1,5 @@
 # Declared environment dependencies
 
-- **A sandboxed build still provisions the managed environment.** [read]
-  `morloc make` runs the build hook (`runSync` in
-  library/Morloc/ProgramBuilder/Build.hs, from `_MORLOC_BUILD_HOOK`, e.g.
-  /opt/morloc-runtime/mim sync) whenever `_MORLOC_ENV` is set and the
-  program uses a language, even when MORLOC_HOME and MORLOC_STATE point at a
-  scratch home. The hook syncs the environment's real dependency world, so
-  a build in a sandbox home is not isolated from dependency provisioning.
-
-- **A pin or snapshot cannot name a module outside the core org.** [read]
-  Gap: no spec item says where a pinned module is fetched from. A pin is a
-  bare `name git-hash` (package.yaml `morloc-deps`, `parseMorlocDep` in
-  library/Morloc/Namespace/State.hs; snapshot lines, `parseSnapshotLine` in
-  library/Morloc/Module.hs), and `autoInstallDep` (Module.hs) turns it into
-  `name@hash:<h>`, which installs from the plane's core org (`morloclib`).
-  The biolib modules live in the `morloc-bio` org and are imported by bare
-  name (`import bio`), so a biolib umbrella's pins or a deposited
-  `biolib.txt` snapshot would fetch `morloclib/bio`, which does not exist.
-  They work only when every module is already installed locally. Design
-  open: an owner per pin (`morloc-deps` entry with `github:`/`org:`, a
-  snapshot column), an org per snapshot file, or a per-umbrella default
-  org.
 
 - **`morloc init` and `morloc make` read a compiler variable differently.**
   [read] Gap: no spec item says how a strict environment's toolchain is
@@ -66,6 +45,10 @@ model/issues/LIST.md), checked against the code 2026-11-04 [read].
 - **envspec `modules` is first-wins, the resolver closer-wins.**
   `dedupFst` in EnvSpec.hs:196 (defined :261) versus `addPin`
   (Module.hs:393).
+- **A build made with `-o DIR/NAME` cannot launch.** [reproduced
+  2026-12-20] The launcher of `morloc make -o /abs/dir/prog main.loc`
+  looks for its manifest at `/abs/dir//abs/dir/prog-build/manifest.json`.
+  Same root as the `-o` entry in build-and-text.md.
 - **`install` writes wrappers and completions under `$MORLOC_HOME`.**
   Install.hs:70 (`bin`) and :108 (`completions`), and the uninstall side
   (Subcommands.hs:1290, :1319), use `configHome`, not the state root.
@@ -85,12 +68,6 @@ model/issues/LIST.md), checked against the code 2026-11-04 [read].
   libraries is outside PKG-13; mim's strict mode refuses such a compiler.
   Design open: refuse a host compiler in any managed build, or document it.
 
-- **The manual still documents the removed `dependencies` field.** [read,
-  2026-11-19] lang-cpp.asc and ecosystem.asc describe `dependencies` (two
-  different ways); PKG-12 removed it in favour of cpp-deps `libs`, and the
-  manual has no `libs`, tool-deps `bin` or PKG-13/17 behaviour yet. Also
-  arch-eco-modules.asc, lang-parameters.asc, deploy-dependencies.asc:70,
-  interface-install.asc:214.
 
 - **The Python binding build discards the environment's CFLAGS.**
   [read, 2026-11-19] binders/py/init.sh exports

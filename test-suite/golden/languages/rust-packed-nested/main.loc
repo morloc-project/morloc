@@ -1,0 +1,38 @@
+-- A packed value whose wire form is a tuple with another packed value in it,
+-- held in a list and in an optional: its parts leave the unpacked tuple,
+-- which lives for one element.
+module main (bare, listed, maybe, nested)
+
+import root
+import root-rust
+
+newtype Bag a = [a]
+type Rust => Bag a = "Bag<$1>" a
+newtype Tagged = (Str, Bag Int)
+type Rust => Tagged = "Tagged"
+
+source Rust from "lib.rs"
+  ("tagged", "many", "perhaps", "groups")
+
+instance Packable [a] (Bag a) where
+  source Rust from "lib.rs" ("bag_pack" as pack, "bag_unpack" as unpack)
+
+instance Packable (Str, Bag Int) Tagged where
+  source Rust from "lib.rs" ("tag_pack" as pack, "tag_unpack" as unpack)
+
+tagged :: Str -> Int -> Tagged
+many :: Int -> [Tagged]
+perhaps :: Int -> ?Tagged
+groups :: Int -> [[Tagged]]
+
+bare :: Int -> Tagged
+bare n = tagged "a" n
+
+listed :: Int -> [Tagged]
+listed n = many n
+
+maybe :: Int -> ?Tagged
+maybe n = perhaps n
+
+nested :: Int -> [[Tagged]]
+nested n = groups n

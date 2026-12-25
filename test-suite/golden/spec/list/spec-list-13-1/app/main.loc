@@ -1,0 +1,25 @@
+-- LIST-13: an installed program is a program row and one command row per
+-- command in the order the program's help lists them, beside the modules
+-- (model/language/listing.md)
+module app
+  ( double
+  , --* group: more
+    --* More arithmetic
+    triple
+  )
+
+type Py => Real = "float"
+type Py => Bool = "bool"
+
+source Py from "app.py" ("double_it" as double, "triple_it" as triple)
+
+--' Double a number
+double ::
+  --' Negate the result
+  --' @true -n/--negate
+  Bool ->
+  Real ->
+  Real
+
+--' Triple a number
+triple :: Real -> Real

@@ -1,0 +1,16 @@
+countdown :: Int -> [Int] -- main.loc:25
+  \n ->
+    if :: [Int]
+      <= :: Int -> Int -> Bool [cpp py]
+        n :: Int
+        0 :: Int
+      list :: [Int]
+      cons :: Int -> [Int] -> [Int] [cpp py]
+        n :: Int
+        call countdown :: Int -> [Int]
+          - :: Int -> Int -> Int [cpp py]
+            n :: Int
+            1 :: Int
+exit:1
+dump: the compiler stopped before pools; the last stage reached, types, is shown
+error reported

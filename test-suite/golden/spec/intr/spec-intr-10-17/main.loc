@@ -1,0 +1,75 @@
+-- A Str converts to a byte list holding its UTF-8 bytes (INTR-10), in each
+-- language and in the nexus, at the top, nested in a tuple, list and
+-- optional, and as a record field.
+
+module main
+  ( bytesCpp
+  , nestCpp
+  , recCpp
+  , bytesPy
+  , nestPy
+  , recPy
+  , bytesR
+  , nestR
+  , recR
+  , bytesRust
+  , nestRust
+  , recRust
+  , bytesNexus
+  , nestNexus
+  , recNexus
+  )
+
+import root-py
+import root-r
+import root-cpp
+import root-rust
+
+record Named a where
+  name :: Str
+  body :: a
+
+bytesCpp :: Str -> [U8]
+bytesCpp s = idcpp (@widen (idcpp s))
+
+nestCpp :: (Int, [Str], ?Str) -> (Int, [[U8]], ?[U8])
+nestCpp x = idcpp (@widen (idcpp x))
+
+recCpp :: Named Str -> Named [U8]
+recCpp x = idcpp (@widen (idcpp x))
+
+bytesPy :: Str -> [U8]
+bytesPy s = idpy (@widen (idpy s))
+
+nestPy :: (Int, [Str], ?Str) -> (Int, [[U8]], ?[U8])
+nestPy x = idpy (@widen (idpy x))
+
+recPy :: Named Str -> Named [U8]
+recPy x = idpy (@widen (idpy x))
+
+bytesR :: Str -> [U8]
+bytesR s = idr (@widen (idr s))
+
+nestR :: (Int, [Str], ?Str) -> (Int, [[U8]], ?[U8])
+nestR x = idr (@widen (idr x))
+
+recR :: Named Str -> Named [U8]
+recR x = idr (@widen (idr x))
+
+bytesRust :: Str -> [U8]
+bytesRust s = idrust (@widen (idrust s))
+
+nestRust :: (Int, [Str], ?Str) -> (Int, [[U8]], ?[U8])
+nestRust x = idrust (@widen (idrust x))
+
+recRust :: Named Str -> Named [U8]
+recRust x = idrust (@widen (idrust x))
+
+bytesNexus :: Str -> [U8]
+bytesNexus s = @widen s
+
+nestNexus :: (Int, [Str], ?Str) -> (Int, [[U8]], ?[U8])
+nestNexus x = @widen x
+
+recNexus :: Named Str -> Named [U8]
+recNexus x = @widen x

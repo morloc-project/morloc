@@ -1,0 +1,62 @@
+-- A C++ value narrowed to a type of the same C++ form is checked in place:
+-- a tuple, record, optional, list, sum type or recursive type holding
+-- alphabet symbols narrows inside its pool without a copy into shared
+-- memory (INTR-11), and a byte that is not a symbol is still found. A
+-- record literal's type converts to the record named with its arguments.
+
+module main (tup, rec, opt, many, arm, pairs, rope)
+
+import root-cpp
+
+data Dna = A 'A' | C 'C' | G 'G' | T 'T'
+data DnaN = ..Dna | N 'N'
+
+record Entry a where
+  name :: Str
+  seq :: [a]
+
+data Frag a = Seq [a] | Gap Int
+
+data Rope a = Join (Rope a) (Rope a) | Leaf [a]
+
+source Cpp from "h.hpp" ("cpp_seq" as seqCpp, "cpp_opt" as optCpp, "cpp_pairs" as pairsCpp, "cpp_size" as sizeCpp)
+
+seqCpp :: Int -> Bool -> [DnaN]
+optCpp :: Int -> Bool -> ?[DnaN]
+pairsCpp :: Int -> Bool -> [(Int, DnaN)]
+sizeCpp :: [Dna] -> Int
+
+tup :: Int -> Bool -> Try Str Int
+tup n b = match (@narrow ("x", seqCpp n b) :: Try Str (Str, [Dna]))
+  | (Ok x) = Ok (sizeCpp (.1 x))
+  | (Err e) = Err e
+
+rec :: Int -> Bool -> Try Str Int
+rec n b = match (@narrow ({name = "x", seq = seqCpp n b} :: Entry DnaN) :: Try Str (Entry Dna))
+  | (Ok x) = Ok (sizeCpp (.seq x))
+  | (Err e) = Err e
+
+opt :: Int -> Bool -> Try Str Int
+opt n b = match (@narrow (optCpp n b) :: Try Str ?[Dna])
+  | (Ok x) = Ok 1
+  | (Err e) = Err e
+
+many :: Int -> Bool -> Try Str Int
+many n b = match (@narrow [("a", seqCpp n False), ("b", seqCpp n b)] :: Try Str [(Str, [Dna])])
+  | (Ok x) = Ok 2
+  | (Err e) = Err e
+
+arm :: Int -> Bool -> Try Str Int
+arm n b = match (@narrow (Seq (seqCpp n b)) :: Try Str (Frag Dna))
+  | (Ok x) = Ok 3
+  | (Err e) = Err e
+
+pairs :: Int -> Bool -> Try Str Int
+pairs n b = match (@narrow (pairsCpp n b) :: Try Str [(Int, Dna)])
+  | (Ok x) = Ok 4
+  | (Err e) = Err e
+
+rope :: Int -> Bool -> Try Str Int
+rope n b = match (@narrow (Join (Join (Leaf (seqCpp n False)) (Leaf (seqCpp 3 False))) (Leaf (seqCpp n b))) :: Try Str (Rope Dna))
+  | (Ok x) = Ok 5
+  | (Err e) = Err e

@@ -106,17 +106,27 @@ pub fn run(
     let stage_dir = make_stage_dir().unwrap_or_else(|e| die(e));
     crate::sigrm::register(&stage_dir).unwrap_or_else(|e| die(e));
 
-    let exe = std::env::current_exe()
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|e| die(format!("cannot locate the nexus executable: {}", e)));
-    let manifest_path = morloc_runtime_types::env::MANIFEST_PATH
-        .get()
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|| die("the manifest path is not known".into()));
+    let (exe, manifest_path) = match crate::program::embedded_target() {
+        // SOLO-5
+        Some(target) => {
+            if std::fs::symlink_metadata(SELF_EXE).is_err() {
+                die("a command with several outputs starts this program again, which needs /proc".into());
+            }
+            (SELF_EXE.to_string(), target.to_string())
+        }
+        None => (
+            std::env::current_exe()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|e| die(format!("cannot locate the nexus executable: {}", e))),
+            morloc_runtime_types::env::MANIFEST_PATH
+                .get()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| die("the manifest path is not known".into())),
+        ),
+    };
 
     // 1. The stage: the original command line, run once.
     let tee = parsed.stdout_terminal.is_none() && !parsed.no_stdout;
-    let original: Vec<String> = std::env::args().collect();
     let mut argv: Vec<String> = vec!["run".into(), "--mlc-stage".into(), stage_dir.clone()];
     if !stage_args.is_empty() {
         argv.push("--mlc-stage-args".into());
@@ -125,7 +135,7 @@ pub fn run(
     if tee {
         argv.push("--mlc-stage-tee".into());
     }
-    argv.extend(original.iter().skip(2).cloned());
+    argv.extend(crate::program::args().iter().skip(2).cloned());
     let mut broken_pipe = false;
     match run_child(&exe, &argv, None, true) {
         0 => {}
@@ -308,9 +318,7 @@ pub(crate) fn plan_write(target: &FileTarget) -> Result<Write, String> {
                 libc::fchmod(fd, (meta.mode() & 0o7777) as libc::mode_t);
             }
             Existing::Absent | Existing::Other => {
-                let mask = libc::umask(0);
-                libc::umask(mask);
-                libc::fchmod(fd, 0o666 & !mask);
+                libc::fchmod(fd, 0o666 & !startup_umask());
             }
         }
         libc::close(fd);
@@ -319,6 +327,18 @@ pub(crate) fn plan_write(target: &FileTarget) -> Result<Write, String> {
     let temp = String::from_utf8_lossy(&buf).into_owned();
     crate::sigrm::register(&temp)?;
     Ok(Write::Staged { temp, dest })
+}
+
+static UMASK: std::sync::OnceLock<libc::mode_t> = std::sync::OnceLock::new();
+
+/// The process's umask. It can be read only by setting it, so the first call,
+/// which reads it, is made at startup.
+pub(crate) fn startup_umask() -> libc::mode_t {
+    *UMASK.get_or_init(|| unsafe {
+        let mask = libc::umask(0);
+        libc::umask(mask);
+        mask
+    })
 }
 
 /// Open the file an action's child writes to.
@@ -348,17 +368,31 @@ fn make_stage_dir() -> Result<String, String> {
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
+/// This process's own executable, whatever became of its path.
+pub(crate) const SELF_EXE: &str = "/proc/self/exe";
+
 /// Run one child nexus and return its exit status (128 + signal when it
 /// was killed). `stdout` replaces its standard output; the stage keeps the
 /// run's stdin and logging, a replay child reads nothing and runs quietly.
 fn run_child(exe: &str, argv: &[String], stdout: Option<std::fs::File>, stage: bool) -> i32 {
     let mut cmd = std::process::Command::new(exe);
-    cmd.args(argv);
+    let (line, place) = crate::program::child_line(argv);
+    cmd.args(line);
+    if let Some((k, v)) = place {
+        use std::os::unix::process::CommandExt;
+        cmd.env(k, v).arg0(&crate::program::args()[0]);
+    }
     if let Some(f) = stdout {
         cmd.stdout(f);
     }
     if !stage {
-        cmd.stdin(std::process::Stdio::null());
+        match morloc_runtime_types::fd::nothing_to_read() {
+            Ok(fd) => cmd.stdin(fd),
+            Err(e) => {
+                eprintln!("Error: cannot start {}: {}", exe, e);
+                return 1;
+            }
+        };
         use morloc_runtime_types::env;
         cmd.env(env::QUIET.name, "1");
         for v in [env::SUMMARY.name, env::RUN_DIR.name, env::RUN_PARENT_PID.name, env::LOG_DIR.name] {

@@ -43,6 +43,8 @@ from different hosts compares the hosts; each run's header names its CPU.
 | encoding | ENC-1..3 |
 | pure-args | ENC-4 |
 | stream-write-r | ENC-5 |
+| stream-write-reads | ENC-15 |
+| symbol-scan | ENC-16 |
 | ifile-slice | ENC-9, ENC-10, ENC-13 |
 | gather | ENC-11 |
 | save-load | ENC-6, ENC-7 |
@@ -57,3 +59,4 @@ from different hosts compares the hosts; each run's header names its CPU.
 | pfilter-move | COPY-9 |
 | chains | CHAIN-1..4 |
 | serve-json | SERVE-1..3 |
+| heap | HEAP-1..6 |

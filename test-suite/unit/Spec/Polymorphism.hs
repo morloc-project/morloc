@@ -865,4 +865,40 @@ poly7Tests =
         f :: w@Int -> Vector n Real -> Int
         f w v = len (roll w v)
         |]
+    , accept
+        "spec-poly-3-1"
+        [r|
+        module main (h)
+        type Tbl (r :: Rec)
+        p :: Disjoint (ListToSet [q]) (Keys r) => q@Str -> Tbl r -> Int
+        h :: Disjoint (ListToSet [f]) (Keys r) => f@Str -> Str -> Tbl r -> Int
+        h f g t = p f t
+        |]
+    , reject
+        "spec-poly-3-2"
+        [r|
+        module main (h)
+        type Tbl (r :: Rec)
+        p :: Disjoint (ListToSet [f]) (Keys r) => f@Str -> Tbl r -> Int
+        h :: Disjoint (ListToSet [f]) (Keys r) => f@Str -> Str -> Tbl r -> Int
+        h f g t = p g t
+        |]
+    , accept
+        "spec-poly-3-3"
+        [r|
+        module main (h)
+        type Tbl (r :: Rec)
+        p :: Disjoint (ListToSet [f]) (Keys r) => f@Str -> Tbl r -> Int
+        h :: Tbl {x=Int} -> Int
+        h t = p "z" t
+        |]
+    , reject
+        "spec-poly-3-4"
+        [r|
+        module main (h)
+        type Tbl (r :: Rec)
+        p :: Disjoint (ListToSet [f]) (Keys r) => f@Str -> Tbl r -> Int
+        h :: Tbl {x=Int} -> Int
+        h t = p "x" t
+        |]
     ]

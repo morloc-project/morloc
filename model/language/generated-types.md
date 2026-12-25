@@ -291,17 +291,31 @@ Why: converting in the node copies nothing the field does not need, and
 converting once is what makes the size of a write the size written.
 
 ### GEN-15 An alphabet's native form is its symbols
-Intent: proposed
-Tests: spec-gen-15-1
-Code: conforms 2026-12-08
+Intent: ruled 2026-12-14
+Tests: spec-gen-15-1, spec-gen-15-2
+Code: conforms 2026-12-14
 
 A value of an alphabet (SUM-8) is held as its symbol's byte. In Rust it is
-a `#[repr(u8)]` enum, and in C++ an `enum class D : uint8_t`, each
-constructor's discriminant its symbol. A Rust `D` has `D::as_bytes(&[D]) ->
-&[u8]` and `D::from_bytes(&[u8]) -> Result<&[D], usize>`, the second giving
-the position of the first byte that is not a symbol; neither copies. In Python it is a member of the
-type's `enum.Enum` (GEN-12), a `[D]` a list of members and a `Vector n D`
-a numpy `uint8` array of the symbols. In R it is a `raw` of length one, and
-every list of them a `raw` vector. A value a language writes that is not a
-symbol is refused (WIRE-15); in Python a `bytes`, `bytearray` or numpy array
-of `uint8` may stand for a `[D]`.
+a `#[repr(u8)]` enum, each constructor's discriminant its symbol. A Rust `D`
+has `D::as_bytes(&[D]) -> &[u8]` and `D::from_bytes(&[u8]) -> Result<&[D],
+usize>`, the second giving the position of the first byte that is not a
+symbol; neither copies. In C++ every alphabet is `uint8_t`: `D` is declared
+`using D = uint8_t;`, and beside it a namespace named for `D` in lower case
+holds a constant per constructor, `d::C`, whose value is its symbol, and
+`d::first_bad(p, n)`, the position of the first of the `n` bytes at `p` that
+is not a symbol, or `n`. A lowercased name that is a C++ keyword takes a
+trailing `_`; two alphabets whose namespaces would coincide in one scope
+are an error naming both. In Python
+it is a member of the type's `enum.Enum` (GEN-12), a `[D]` a list of
+members and a `Vector n D` a numpy `uint8` array of the symbols. In R it is
+a `raw` of length one, and every list of them a `raw` vector. A value a
+language writes that is not a symbol is refused (WIRE-15); in Python a
+`bytes`, `bytearray` or numpy array of `uint8` may stand for a `[D]`.
+
+Why: ruled 2026-12-14, the C++ form amended 2026-12-15; one C++ type for
+every alphabet makes a conversion between alphabets (INTR-10, INTR-11) the
+identity at every shape, where distinct enums would rebuild each container,
+and that type being `uint8_t` makes a conversion between an alphabet and
+`U8` the identity too. Bytes are what C++ code would hold a sequence as;
+the compiler, not the C++ type, keeps an alphabet apart from `U8`.
+

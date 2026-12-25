@@ -1,0 +1,82 @@
+--' Failures to send a value that a call keyed, recursed on or returned
+module main (cached, nativeRec, recResult, nestedLet, twice, mapped, rPacker, oddMessage, loopSends)
+import root-py
+import root-cpp
+import root-r
+source Py from "lib.py" ("big", "digits", "same", "mkP")
+source Cpp from "lib.hpp" ("cppId", "valP", "valQ")
+source R from "lib.R" ("mkQ")
+newtype P = Int
+type Py => P = "P"
+type Cpp => P = "P"
+instance Packable Int P where
+  source Py from "lib.py" ("p_pack" as pack, "p_unpack" as unpack)
+  source Cpp from "lib.hpp" ("p_pack" as pack, "p_unpack" as unpack)
+newtype Q = Int
+type R => Q = "list"
+type Cpp => Q = "P"
+instance Packable Int Q where
+  source R from "lib.R" ("q_pack" as pack, "q_unpack" as unpack)
+  source Cpp from "lib.hpp" ("p_pack" as pack, "p_unpack" as unpack)
+mkQ :: Int -> Q
+valQ :: Q -> Int
+big :: Int -> I64
+digits :: I64 -> Str
+same :: I64 -> I64
+mkP :: Int -> P
+valP :: P -> Int
+cppId :: I64 -> I64
+
+rep :: Try Str a -> Str
+rep r = match r
+  | (Ok _) = "ok"
+  | (Err _) = "caught"
+
+--' A cached call is not answered with another argument's result
+cached :: Int -> Str
+cached n = let m = big n in a@digits m
+
+--' A value that stays in its pool is not sent
+nativeRec :: Int -> Str
+nativeRec n = let m = big n in nested False m
+
+nested :: Bool -> I64 -> Str
+nested b p = ? b = rep (@try (digits p)) : digits (same 1) <> nested True p
+
+climb :: Int -> Int -> I64
+climb k n = ? k < 1 = big n : same (climb (k - 1) n)
+
+--' The result of a recursion fails where it is read
+recResult :: Int -> Str
+recResult n = let m = climb 2 n in rep (@try (cppId m))
+
+--' The result of a recursion called under another let
+nestedLet :: Int -> Str
+nestedLet n = let m = (let j = cppId (same 2) in climbTo j n) in rep (@try (cppId m))
+
+climbTo :: I64 -> Int -> I64
+climbTo k n = ? digits k == "1" = same (climb 1 n) : 0
+
+--' A value sent from two regions is packed once
+twice :: Int -> (Str, Str)
+twice n = let m = big n in (rep (@try (same (cppId m))), rep (@try (digits (cppId m))))
+
+--' The function that reads the argument is mapped
+mapped :: Int -> [Str]
+mapped n = map (\x -> rep (@try (cppId (big x)))) [5, n]
+
+--' A packer that fails runs once
+rPacker :: Int -> Str
+rPacker n = let q = mkQ n in rep (@try (valQ q))
+
+--' The failure's text holds a NUL and a lone surrogate
+oddMessage :: Int -> Str
+oddMessage n = let p = mkP n in rep (@try (valP p))
+
+loopSend :: I64 -> I64 -> I64 -> I64
+loopSend k m acc = ? same k < 1 = acc
+  : (let a = (? same acc < 9 = cppId m : 0) in let b = (? same a > 0 = cppId m : 0) in loopSend (same 0) (same m) b)
+
+--' A value a loop carries is packed once a turn
+loopSends :: Int -> I64
+loopSends n = loopSend 2 (big n) 0

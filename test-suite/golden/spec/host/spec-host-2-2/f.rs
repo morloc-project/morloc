@@ -13,7 +13,7 @@ pub fn make_sub(n: i64) -> impl Fn(&i64, &i64) -> i64 + Send + Sync + 'static {
     move |a: &i64, b: &i64| (a - b) * n
 }
 
-pub fn first2<C>(fs: &Vec<Arc<dyn Fn(&i64, &i64) -> C + Send + Sync>>, x: i64) -> C {
+pub fn first2<C>(fs: &[Arc<dyn Fn(&i64, &i64) -> C + Send + Sync>], x: i64) -> C {
     fs[0](&x, &x)
 }
 

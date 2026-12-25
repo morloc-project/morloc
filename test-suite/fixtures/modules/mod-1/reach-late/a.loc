@@ -1,0 +1,8 @@
+module a (h)
+import .helper (k)
+h :: Int -> Int
+h x = k x
+
+module helper (k)
+k :: Int -> Int
+k x = x

@@ -1,0 +1,67 @@
+-- FAIL-7 in a program that calls no sourced function: a value several @try
+-- arguments read, computed by a conditional that fails.
+module main (constTwice, constOnce, whereTwice, dataTwice, beside, held)
+
+import root
+
+escapable effect Rand
+
+chk :: Int -> Int
+chk n = ? n == 0 = @throw "bad" : n
+
+rep :: Try Str Int -> Str
+rep r = match r
+  | (Ok _) = "ok"
+  | (Err e) = e
+
+one :: Int -> Int
+one _ = 1
+
+same :: Int -> Int
+same n = n
+
+chosen :: Int -> Int
+chosen = ? chk 0 == 1 = one : same
+
+fixed :: Int
+fixed = chk 0
+
+constTwice :: Int -> Int -> (Str, Str)
+constTwice n m = (rep (@try (chosen n)), rep (@try (chosen m)))
+
+constOnce :: Int -> Str
+constOnce n = rep (@try (chosen n))
+
+whereTwice :: Int -> Int -> (Str, Str)
+whereTwice n m = (rep (@try (f m)), rep (@try (f 2)))
+  where
+    f = ? chk n == 1 = one : same
+
+dataTwice :: Int -> (Str, Str)
+dataTwice n = (rep (@try (same fixed)), rep (@try (? n == 1 = fixed : n)))
+
+beside :: Int -> (Int, Str)
+beside n = (? n == 7 = fixed : n, rep (@try fixed))
+
+act :: Int -> <Rand> Int
+act n = do n
+
+underLet :: Int -> <Rand> Int
+underLet = let k = chk 0 in \n -> act (? k == 1 = n : k)
+
+between :: Int -> Int -> <Rand> Int
+between a = \n -> act (? k == 1 = n : k)
+  where
+    k = chk a
+
+safe :: <Rand> Int -> <Rand> Str
+safe s = do
+  r <- @try s
+  rep r
+
+held :: Int -> <Rand> (Str, Str)
+held n = do
+  let p = between n
+  a <- safe (underLet n)
+  b <- safe (p 1)
+  (a, b)

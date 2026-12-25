@@ -20,6 +20,7 @@ wrappers, and an independent 'Index' monad for local re-indexing passes.
 -}
 module Morloc.Monad
   ( MorlocReturn
+  , systemCallError
   , runMorlocMonad
   , builtinLangRegistry
   , runMorlocStack
@@ -250,7 +251,7 @@ setDepth i = do
 
 -- | Print a run's warnings to stderr.
 printWarnings :: [MT.Text] -> IO ()
-printWarnings msgs = unless (null msgs) $ MT.hPutStrLn stderr (MT.unlines msgs)
+printWarnings msgs = unless (null msgs) $ MT.hPutStrLn stderr (MT.unlines (nubOrd msgs))
 
 -- | Print a compilation's accumulated messages and, on failure, its error.
 --
@@ -542,6 +543,13 @@ buildFailureNote cmd msg
         , "value or in a recursive type, must be Send + Sync. If rustc's report below traces"
         , "the type it names to a function value, a closure or a recursive type, make that"
         , "type thread-safe (Arc and Mutex in place of Rc and RefCell)."
+        ]
+  -- SOLO-8: the executable's allocator is morloc's.
+  | "cargo build" `MT.isInfixOf` cmd
+  , "global_allocator" `MT.isInfixOf` MT.pack msg =
+      Just . vsep $
+        [ "A standalone executable sets the process's allocator, so no Rust code in it may"
+        , "set one with #[global_allocator]. rustc's report below names the crate that does."
         ]
   | otherwise = Nothing
 

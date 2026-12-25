@@ -10,7 +10,7 @@ considered: /work/plans/realization-minimal-model.md.
 
 ### COST-1 The realizer minimizes crossings, deepest first
 Intent: proposed
-Tests: spec-cost-1-1
+Tests: spec-cost-1-1, spec-cost-1-2
 Code: deviates (../compiler/issues/realization.md)
 
 Of the placements COST-15 allows, the realizer chooses one that is least by
@@ -34,8 +34,12 @@ differ in preference unless neither language is in the order, and two
 sources of one type still tied after rule 4 are an error at build naming
 both. Either
 way the program removes one from scope by importing fewer modules. Definitions
-in morloc that tie may substitute for each other (REAL-1), and a fixed one
-is used.
+in morloc that tie may substitute for each other (REAL-1). The one used is
+the least in an order that ignores where they are written: a source before
+a definition, then by structure, with local names compared by the position
+of their binders. Reordering definitions or imports never changes it. A tie
+between implementations that differ, one of them in the program's own
+modules (PKG-1), warns at the use, naming the term.
 Starting a pool costs nothing.
 
 ### COST-2 A call costs its language's coefficient times its self time

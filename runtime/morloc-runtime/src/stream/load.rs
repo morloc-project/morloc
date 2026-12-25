@@ -37,6 +37,7 @@ pub(super) fn empty_shm_array() -> Result<AbsPtr, MorlocError> {
 /// fresh SHM blocks), the returned value is self-contained: the
 /// per-sub-packet chunk buffers are freed before returning and nothing in
 /// the result points back into them.
+#[cfg(test)]
 pub fn shared_load_stream_file_as_array(path: &str, requested: Option<&Arc<SchemaRoot>>) -> Result<AbsPtr, MorlocError> {
     let named = |r: &Arc<SchemaRoot>| -> Result<String, MorlocError> { Ok(r.text().to_string()) };
     match requested {
@@ -275,15 +276,14 @@ pub type Requested<'a> = (&'a Schema, &'a dyn Fn() -> Result<String, MorlocError
 pub(super) fn check_stream_schema(handle: i64, path: &str, requested: Option<Requested<'_>>) -> Result<(), MorlocError> {
     let Some((tree, named)) = requested else { return Ok(()) };
     let stored = local_root(handle)?;
-    // FMT-12, STRM-1
-    if schemas_compatible(stored.tree(), tree) {
-        Ok(())
-    } else {
-        Err(MorlocError::UserThrow(format!(
-            "@load: schema mismatch reading '{path}': file has schema `{}`, requested `{}`",
+    // FMT-9, FMT-12, STRM-1
+    match reads_as(stored.tree(), tree) {
+        Ok(landing) => super::local::land_handle(handle, &stored, tree, landing),
+        Err(m) => Err(MorlocError::UserThrow(format!(
+            "@load: schema mismatch reading '{path}': file has schema `{}`, requested `{}`: {m}",
             stored.text(),
             named()?,
-        )))
+        ))),
     }
 }
 

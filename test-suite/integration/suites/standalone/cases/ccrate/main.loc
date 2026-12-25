@@ -1,0 +1,8 @@
+module ccrate (answer)
+
+import root-rust
+
+source Rust from "code.rs" ("answer")
+
+--' A number made in C
+answer :: Int -> Int

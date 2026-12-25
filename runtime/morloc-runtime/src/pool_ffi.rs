@@ -438,7 +438,9 @@ unsafe fn serve_one(client_fd: i32, queue: &JobQueue, config: &PoolConfig, kept:
     }
 
     let keep = crate::ipc_ffi::request_asked_keep(client_fd);
+    crate::heap::dispatch_begin();
     let result = pool_dispatch_packet(data, config.local_dispatch, config.remote_dispatch, config.dispatch_ctx);
+    crate::heap::dispatch_end();
     libc::free(data as *mut c_void);
     libc::fflush(ptr::null_mut()); // flush stdout
 
@@ -473,6 +475,81 @@ unsafe fn serve_one(client_fd: i32, queue: &JobQueue, config: &PoolConfig, kept:
         return if keep { Served::Closed } else { Served::Finishing };
     }
     if keep { Served::Kept } else { Served::Finishing }
+}
+
+// SOLO-1: a request whose caller is this process: `serve_one` without a socket.
+// The reply is the caller's to free, and any reference it carries is donated
+// (SHM-8).
+pub(crate) unsafe fn call_in_process(packet: *const u8, config: &PoolConfig) -> *mut u8 {
+    use crate::ipc_ffi::{begin_request, end_request, substitute_reply, Caller};
+    use crate::packet_ffi::{donate_packet_reference, make_fail_packet};
+
+    begin_request(Caller::ThisProcess, false);
+    crate::heap::dispatch_begin();
+    let mut reply = pool_dispatch_packet(packet, config.local_dispatch, config.remote_dispatch, config.dispatch_ctx);
+    crate::heap::dispatch_end();
+    if let Some(p) = substitute_reply(Caller::ThisProcess, reply) {
+        libc::free(reply as *mut c_void);
+        reply = p;
+    }
+    let donated = donate_packet_reference(reply);
+    if let Some(f) = config.release_dispatch { f(); }
+    if let Err(e) = donated {
+        libc::free(reply as *mut c_void);
+        let mut errmsg: *mut c_char = ptr::null_mut();
+        crate::error::set_errmsg(&mut errmsg, &e);
+        reply = make_fail_packet(errmsg);
+        libc::free(errmsg as *mut c_void);
+    }
+    end_request();
+    reply
+}
+
+// SOLO-1: the program's Rust code, once started.
+static IN_PROCESS: std::sync::atomic::AtomicPtr<PoolConfig> = std::sync::atomic::AtomicPtr::new(ptr::null_mut());
+
+// SOLO-1: what `pool_main` does before a pool serves, for the pool in this
+// process.
+pub(crate) unsafe fn start_in_process(config: *const PoolConfig) -> Result<(), crate::error::MorlocError> {
+    tune_allocator(STREAMING_POOL_HEAP);
+    // WPOOL-8
+    crate::par_pool::record_user_mask();
+    crate::utility::raise_nofile_limit();
+    crate::ipc_ffi::count_conversion_failures()
+        .map_err(|e| crate::error::MorlocError::Ipc(format!("cannot map its shared word: {e}")))?;
+    IN_PROCESS.store(config as *mut PoolConfig, Ordering::Release);
+    Ok(())
+}
+
+struct Packet(*mut u8);
+// SAFETY: SOLO-1: a packet has one owner, who passes it on whole.
+unsafe impl Send for Packet {}
+
+// SOLO-1, SOLO-11: run the call `packet` on a thread of its own, which frees
+// it, and give the reply to `then` on that thread.
+pub(crate) unsafe fn start_call_in_process<R: Send + 'static>(
+    packet: *mut u8,
+    then: impl FnOnce(*mut u8) -> R + Send + 'static,
+) -> std::io::Result<std::thread::JoinHandle<R>> {
+    let config = IN_PROCESS.load(Ordering::Acquire);
+    if config.is_null() {
+        libc::free(packet as *mut c_void);
+        return Err(std::io::Error::other("the program's Rust code was not started"));
+    }
+    let (packet, config) = (Packet(packet), Packet(config as *mut u8));
+    let raw = packet.0;
+    let started = std::thread::Builder::new().stack_size(worker_stack_size()).spawn(move || {
+        let (packet, config) = ({ packet }, { config });
+        let _altstack = AltStack::install();
+        let reply = call_in_process(packet.0, &*(config.0 as *const PoolConfig));
+        libc::free(packet.0 as *mut c_void);
+        libc::fflush(ptr::null_mut());
+        then(reply)
+    });
+    if started.is_err() {
+        libc::free(raw as *mut c_void);
+    }
+    started
 }
 
 // NET-8: wait for the next request on a kept connection, or its close. False
@@ -513,6 +590,7 @@ unsafe fn serve(config: &PoolConfig, socket_path: *const c_char, tmpdir: *const 
 
     let queue = Arc::new(JobQueue::new());
     let retire_after = worker_idle_timeout();
+    let trim_after = crate::heap::trim_after();
 
     let mut handles = vec![spawn_worker(&queue, config, retire_after).expect("failed to spawn pool worker thread")];
     let mut start_failures = 0u32;
@@ -533,7 +611,11 @@ unsafe fn serve(config: &PoolConfig, socket_path: *const c_char, tmpdir: *const 
         let watched = if lifeline >= 0 { &watch[..] } else { &watch[..1] };
         // A worker that failed to start is retried soon; otherwise nothing
         // needs the loop until a connection, the lifeline or SIGTERM.
-        let timeout_us = if start_failures > 0 { 10_000 } else { 1_000_000 };
+        let mut timeout_us = if start_failures > 0 { 10_000 } else { 1_000_000 };
+        // LIFE-7
+        if let Some(wait) = trim_after.and_then(crate::heap::trim_wait) {
+            timeout_us = timeout_us.min(i32::try_from(wait.as_micros()).unwrap_or(i32::MAX).max(1_000));
+        }
         match accept_or_watch((*daemon).server_fd, timeout_us, watched) {
             Ok(Accepted::Client(fd)) => queue.push(fd),
             Ok(Accepted::Watched(0)) => {
@@ -592,6 +674,9 @@ unsafe fn serve(config: &PoolConfig, socket_path: *const c_char, tmpdir: *const 
         // Drop join handles of workers that exited on idle timeout so the Vec
         // does not grow without bound over a long-running, bursty program.
         handles.retain(|h| !h.is_finished());
+        if let Some(quiet) = trim_after {
+            crate::heap::trim_if_quiet(quiet);
+        }
     }
 
     SHUTTING_DOWN.store(true, Ordering::Relaxed);
@@ -631,8 +716,7 @@ unsafe fn serve(config: &PoolConfig, socket_path: *const c_char, tmpdir: *const 
 /// alone.
 #[cfg(target_env = "gnu")]
 pub(crate) unsafe fn tune_allocator(heap: AllocatorTuning) {
-    use morloc_runtime_types::env;
-    if !env::MALLOC_TUNING.get().unwrap_or_else(|e| env::exit_on(e)) {
+    if !crate::heap::tuned() {
         return;
     }
     let set = |env: &str, param: libc::c_int, value: Option<libc::c_int>| {
@@ -652,6 +736,7 @@ pub(crate) unsafe fn tune_allocator(heap: AllocatorTuning) {
 pub(crate) unsafe fn tune_allocator(_heap: AllocatorTuning) {}
 
 #[derive(Clone, Copy)]
+#[cfg_attr(not(target_env = "gnu"), allow(dead_code))]
 pub(crate) struct AllocatorTuning {
     pub mmap_threshold: Option<libc::c_int>,
     pub trim_threshold: libc::c_int,
@@ -668,7 +753,8 @@ pub(crate) fn fork_pool_heap() -> Option<AllocatorTuning> {
     use morloc_runtime_types::env;
     let pad = env::FORK_HEAP_PAD_BYTES.get().unwrap_or_else(|e| env::exit_on(e));
     let pad = libc::c_int::try_from(pad).ok().filter(|&p| p > 0)?;
-    Some(AllocatorTuning { mmap_threshold: None, trim_threshold: pad, top_pad: pad })
+    // LIFE-7: setting the pad fixes the mmap threshold too, so it is set here.
+    Some(AllocatorTuning { mmap_threshold: STREAMING_POOL_HEAP.mmap_threshold, trim_threshold: pad, top_pad: pad })
 }
 
 pub(crate) unsafe fn pool_main(
@@ -705,6 +791,10 @@ pub(crate) unsafe fn pool_main(
     let tmpdir = *argv.add(2);
     let shm_basename = *argv.add(3);
     crate::ipc_ffi::mlc_set_self_socket(socket_path);
+    if let Err(e) = crate::ipc_ffi::count_conversion_failures() {
+        eprintln!("morloc pool: cannot map its shared word: {e}");
+        return 1;
+    }
 
     serve(&*config, socket_path, tmpdir, shm_basename)
 }
@@ -745,6 +835,51 @@ mod tests {
             libc::free(arg as *mut c_void);
         }
         assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 1, "the child returned from the dispatch: status {status}");
+    }
+
+    // What a dispatch below does: note a failure on its own thread, on a thread
+    // user code started, or none.
+    const HERE: usize = 1;
+    const ON_A_USER_THREAD: usize = 2;
+
+    unsafe extern "C" fn swallows_a_failure(_: u32, _: *mut *const u8, _: usize, ctx: *mut c_void) -> *mut u8 {
+        let note = || crate::ipc_ffi::morloc_note_conversion_failure(b"too big");
+        match ctx as usize {
+            HERE => assert!(note()),
+            ON_A_USER_THREAD => assert!(!std::thread::spawn(note).join().unwrap()),
+            _ => {}
+        }
+        assert_eq!(crate::ipc_ffi::conversion_may_have_failed(), !ctx.is_null());
+        let ping = morloc_runtime_types::packet::PacketHeader::ping().to_bytes();
+        let p = libc::malloc(ping.len()) as *mut u8;
+        ptr::copy_nonoverlapping(ping.as_ptr(), p, ping.len());
+        p
+    }
+
+    // SOLO-1, FMT-15: a failure that user code swallowed is the reply of a
+    // call made in this process, and no other call's.
+    #[test]
+    fn a_call_in_process_replies_with_a_swallowed_conversion_failure() {
+        use crate::packet_ffi::{make_fail_packet, make_morloc_local_call_packet, morloc_packet_is_conversion_failure};
+        let _shm = crate::init_test_shm();
+        crate::ipc_ffi::count_conversion_failures().unwrap();
+        unsafe {
+            let arg = make_fail_packet(c"arg".as_ptr());
+            let call = make_morloc_local_call_packet(0, [arg as *const u8].as_ptr(), 1, &mut ptr::null_mut());
+            for does in [0, HERE, 0, ON_A_USER_THREAD, 0] {
+                let config = PoolConfig {
+                    local_dispatch: swallows_a_failure,
+                    remote_dispatch: swallows_a_failure,
+                    dispatch_ctx: does as *mut c_void,
+                    release_dispatch: None,
+                };
+                let reply = call_in_process(call, &config);
+                assert_eq!(morloc_packet_is_conversion_failure(reply), does != 0, "a dispatch doing {does}");
+                libc::free(reply as *mut c_void);
+            }
+            libc::free(call as *mut c_void);
+            libc::free(arg as *mut c_void);
+        }
     }
 
     // Every queued job has a free worker counted to take it.
@@ -820,5 +955,30 @@ mod c_abi {
     #[no_mangle]
     pub unsafe extern "C" fn pool_main(argc: i32, argv: *mut *mut c_char, config: *mut PoolConfig) -> i32 {
         super::pool_main(argc, argv, config)
+    }
+
+    /// Start the Rust code of a program that is one process. `config` lives as
+    /// long as the process.
+    #[no_mangle]
+    pub unsafe extern "C" fn morloc_start_in_process(config: *const PoolConfig, errmsg: *mut *mut c_char) -> bool {
+        crate::error::clear_errmsg(errmsg);
+        super::start_in_process(config).map_err(|e| crate::error::set_errmsg(errmsg, &e)).is_ok()
+    }
+
+    /// Run the call `packet`, which this frees, and return its reply.
+    #[no_mangle]
+    pub unsafe extern "C" fn morloc_call_in_process(packet: *mut u8, errmsg: *mut *mut c_char) -> *mut u8 {
+        crate::error::clear_errmsg(errmsg);
+        match super::start_call_in_process(packet, super::Packet) {
+            Ok(call) => match call.join() {
+                Ok(reply) => reply.0,
+                Err(_) => morloc_runtime_types::panic::fatal("a call's thread ended without a reply"),
+            },
+            Err(e) => {
+                let why = format!("cannot start a thread for the call: {e}");
+                crate::error::set_errmsg(errmsg, &crate::error::MorlocError::Ipc(why));
+                ptr::null_mut()
+            }
+        }
     }
 }

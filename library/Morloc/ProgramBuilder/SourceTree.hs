@@ -20,7 +20,7 @@ import Data.List (isPrefixOf, sort)
 import qualified Data.Set as Set
 import Morloc.ProgramBuilder.Paths (isMorlocBuildDir)
 import System.Directory (canonicalizePath, listDirectory, pathIsSymbolicLink)
-import System.FilePath (addTrailingPathSeparator, (</>))
+import System.FilePath (addTrailingPathSeparator, takeFileName, (</>))
 import System.Posix.Files (FileStatus, getFileStatus, isDirectory, isRegularFile)
 
 data Kind = Regular | Directory | Special
@@ -57,7 +57,7 @@ filesUnder path0 = do
     Just Special -> return (Left (special path0))
 
 -- | Every file under the directory @start@, in a fixed order, as paths
--- beneath @start@. Morloc build directories are skipped, each real directory
+-- beneath @start@. Morloc build directories and Rust caches are skipped, each real directory
 -- is walked once, a link is followed only when its target lies inside
 -- @bound@, and anything that is not a regular file or a directory is refused.
 treeFiles :: FilePath -> FilePath -> IO (Either String [FilePath])
@@ -85,7 +85,7 @@ treeFiles bound start = do
         Just Regular -> return (Right (seen, [p]))
         Just Directory -> do
           built <- isMorlocBuildDir real
-          if built || Set.member real seen
+          if built || takeFileName real == ".morloc-rust" || Set.member real seen
             then return (Right (seen, []))
             else walk root (Set.insert real seen) p
 

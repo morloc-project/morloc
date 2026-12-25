@@ -5,7 +5,8 @@
 -- The types cover alignment relative to the element's origin, empty arrays
 -- and strings, size slack, records and data arms with deep fields before
 -- fields with tails (Tree, Chain: laid out in field order), and a rose
--- tree 10000 deep, and lists of leaves (Strs, U8ss, Realss), which C++
+-- tree 10000 deep, alphabet sequences (Dnas), which C++ hands to the
+-- runtime whole, and lists of leaves (Strs, U8ss, Dnass, Realss), which C++
 -- hands to the runtime leaf by leaf, and lists of Bool, which are not leaves. The 4096-byte buffer cuts most batches.
 module main
   ( wcReal, wpReal
@@ -21,6 +22,8 @@ module main
   , wcStrs3, wpStrs3
   , wcStrs, wpStrs
   , wcU8ss, wpU8ss
+  , wcDnas, wpDnas
+  , wcDnass, wpDnass
   , wcRealss, wpRealss
   , wcBools, wpBools
   , wcBoolss, wpBoolss
@@ -41,6 +44,8 @@ import root-cpp
 import root-py
 
 data Dir = North | South | East
+
+data Dna = A 'A' | C 'C' | G 'G' | T 'T'
 
 record Pt where
   x :: Real
@@ -218,6 +223,30 @@ wcU8ss z path xss = do
 wpU8ss :: Int -> Str -> [[[[U8]]]] -> <IO> ()
 wpU8ss z path xss = do
   Ok o <- @open path :: <IO> (Try Str (OStream [[U8]]))
+  drainP z o xss
+  @close o
+
+wcDnas :: Int -> Str -> [[[Dna]]] -> <IO> ()
+wcDnas z path xss = do
+  Ok o <- @open path :: <IO> (Try Str (OStream [Dna]))
+  drainC z o xss
+  @close o
+
+wpDnas :: Int -> Str -> [[[Dna]]] -> <IO> ()
+wpDnas z path xss = do
+  Ok o <- @open path :: <IO> (Try Str (OStream [Dna]))
+  drainP z o xss
+  @close o
+
+wcDnass :: Int -> Str -> [[[[Dna]]]] -> <IO> ()
+wcDnass z path xss = do
+  Ok o <- @open path :: <IO> (Try Str (OStream [[Dna]]))
+  drainC z o xss
+  @close o
+
+wpDnass :: Int -> Str -> [[[[Dna]]]] -> <IO> ()
+wpDnass z path xss = do
+  Ok o <- @open path :: <IO> (Try Str (OStream [[Dna]]))
   drainP z o xss
   @close o
 

@@ -15,7 +15,7 @@ pub fn use_ops(ops: &Ops, x: i64) -> i64 {
     std::thread::spawn(move || (ops.run)(&x) + (ops.later)()).join().unwrap()
 }
 
-pub fn relay(fs: &Vec<Arc<dyn Fn(&i64) -> i64 + Send + Sync>>) -> Vec<Arc<dyn Fn(&i64) -> i64 + Send + Sync>> {
+pub fn relay(fs: &[Arc<dyn Fn(&i64) -> i64 + Send + Sync>]) -> Vec<Arc<dyn Fn(&i64) -> i64 + Send + Sync>> {
     fs.iter().rev().cloned().collect()
 }
 

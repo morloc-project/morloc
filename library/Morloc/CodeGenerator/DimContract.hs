@@ -20,6 +20,7 @@ or where a label binds it to an argument's value.
 -}
 module Morloc.CodeGenerator.DimContract
   ( dimConstraints
+  , uncoveredCondition
   ) where
 
 import Morloc.Data.Zip (indexed, zipExact)
@@ -35,7 +36,7 @@ import Morloc.Data.Json (jsonArr, jsonInt, jsonObj, jsonStr)
 import qualified Morloc.Data.Text as MT
 import qualified Morloc.Monad as MM
 import qualified Morloc.TypeEval as TE
-import Morloc.Typecheck.Internal (apply, emptyGamma, natPositions, typeUChildren, typeUToNatExpr, unqualify)
+import Morloc.Typecheck.Internal (apply, dischargeConstraints, emptyGamma, explainCondition, natPositions, rowConditions, rowOperatorScope, typeUChildren, typeUToNatExpr, unqualify)
 import qualified Morloc.Typecheck.NatSolver as NS
 
 -- | Why no constraint can be written: a state the earlier passes rule out,
@@ -63,23 +64,45 @@ data Binding = Binding
 -- its signature relates the lengths or label values of its arguments.
 dimConstraints :: Int -> MorlocMonad [Text]
 dimConstraints i = do
-  sgmap <- MM.gets stateSignatures
   scope <- MM.gets stateGeneralTypedefs
   headers <- MM.gets stateNewtypeHeaders
   name <- MM.metaName i
-  inferred <- MM.gets (Map.lookup i . stateExportTypes)
-  -- An export without a signature is held to the type inferred for it.
-  et <- case GMap.lookup i sgmap of
-    GMapJust (Monomorphic (TermTypes (Just et) _ _)) -> return (etype et, enatLabels et)
-    GMapJust (Polymorphic _ _ et) -> return (etype et, enatLabels et)
-    _ -> case inferred of
-      Just t -> return (t, Map.empty)
-      Nothing -> MM.throwCompilerBug $
-        "command" <+> pretty (maybe "" unEVar name) <+> "has neither a signature nor an inferred type"
+  (et, _) <- commandType i
   case contract scope headers (maybe "" unEVar name) et of
     Right cs -> return cs
     Left (Bug e) -> MM.throwCompilerBug (pretty e)
     Left (Refuse e) -> MM.throwSourcedError i ("In" <+> squotes (pretty (maybe "" unEVar name)) <> ":" <+> pretty e)
+
+-- | A condition on names that the signature of the export at @i@ states and
+-- no check at a command's start covers (TAB-7).
+uncoveredCondition :: Int -> MorlocMonad (Maybe MDoc)
+uncoveredCondition i = do
+  scope <- MM.gets stateGeneralTypedefs
+  (_, conditions) <- commandType i
+  case dischargeConstraints scope emptyGamma {gammaConstraints = map ((,) i) conditions} of
+    Left (_, e) -> MM.throwSourcedError i (pretty e)
+    Right cs -> return (explainCondition . snd <$> listToMaybe cs)
+
+-- | The type of an export with its labels, and the conditions on names it
+-- states. An export without a signature is held to the type inferred for it.
+commandType :: Int -> MorlocMonad ((TypeU, Map.Map TVar Int), [Constraint])
+commandType i = do
+  sgmap <- MM.gets stateSignatures
+  scope <- MM.gets stateGeneralTypedefs
+  inferred <- MM.gets (Map.lookup i . stateExportTypes)
+  case GMap.lookup i sgmap of
+    GMapJust (Monomorphic (TermTypes (Just et) _ _)) -> return ((etype et, enatLabels et), stated et)
+    GMapJust (Polymorphic _ _ et) -> return ((etype et, enatLabels et), stated et)
+    _ -> case inferred of
+      Just t -> return ((t, Map.empty), rowConditions (rowOperatorScope scope) t)
+      Nothing -> do
+        name <- MM.metaName i
+        MM.throwCompilerBug $
+          "command" <+> pretty (maybe "" unEVar name) <+> "has neither a signature nor an inferred type"
+
+-- | The conditions on names a signature states.
+stated :: EType -> [Constraint]
+stated et = filter (\c -> case c of Constraint _ _ -> False; _ -> True) (Set.toList (econs et))
 
 contract :: Scope -> Headers -> Text -> (TypeU, Map.Map TVar Int) -> Either Problem [Text]
 contract scope headers name (et, labels) = do

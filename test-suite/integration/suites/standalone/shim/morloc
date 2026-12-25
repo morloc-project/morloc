@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Stands for `morloc` in a golden's Makefile: after a `morloc make -o NAME`, the
+# program is replaced by its standalone executable. A program that is not
+# pure Rust or pure morloc is built as usual. $STANDALONE_BUILT lists those
+# replaced.
+set -uo pipefail
+real="$MORLOC_REAL"
+if [[ "${1:-}" != make ]]; then exec "$real" "$@"; fi
+out=""
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+    [[ "${args[i]}" == -o ]] && out="${args[i + 1]}"
+done
+if [[ -z "$out" ]]; then exec "$real" "$@"; fi
+built="$PWD/.standalone-$out"
+MORLOC_TEST_STANDALONE="$built" "$real" "$@" -X rust:lto=off || exit $?
+if [[ ! -x "$built" ]]; then
+    exit 0
+fi
+rm -f "$out"
+mv "$built" "$out"
+echo "$PWD $out" >> "$STANDALONE_BUILT"
+exit 0

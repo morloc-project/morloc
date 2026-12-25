@@ -1,11 +1,10 @@
-placement:
-  run [cpp]
-    withInc [cpp]
-      pyInc [py] *
-  runLiteral [cpp]
-    withInc [cpp]
-      pyInc [py] *
-  runThroughParameter [cpp]
-    withIncFrom [cpp]
-      pyInc [py] *
-
+run                  cpp  :: Int -> Int -- main.loc:33
+  withInc            cpp  f.hpp with_inc
+    pyInc            py   f.py py_inc  cpp->py :: Int -> Int
+runLiteral           cpp  :: Int -> Int -- main.loc:37
+  withInc            cpp  f.hpp with_inc
+    pyInc            py   f.py py_inc  cpp->py :: Int -> Int
+runThroughParameter  cpp  :: Int -> Int -- main.loc:45
+  withIncFrom        cpp  f.hpp with_inc_from
+    pyInc            py   f.py py_inc  cpp->py :: Int -> Int
+pools cpp py; crossings 3

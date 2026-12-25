@@ -39,7 +39,7 @@ impl Origin {
             Origin::Outside => e,
             Origin::Program => {
                 let msg = format!("internal error: a value the program built {what}: {e}");
-                if crate::ipc_ffi::is_pool_process() {
+                if crate::role::role() != crate::role::Role::Nexus {
                     morloc_runtime_types::panic::fatal(&msg);
                 }
                 MorlocError::Other(msg)

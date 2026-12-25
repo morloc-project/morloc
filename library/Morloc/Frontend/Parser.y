@@ -1211,19 +1211,20 @@ data PState = PState
   , psProjectRoot :: !(Maybe Path) -- project root (directory of entry-point file)
   , psTermDocs    :: !(Map.Map EVar [Text])
   , psWarnings    :: ![Text] -- docstring warnings accumulated during desugar
-  , psModuleDoc   :: ![Text] -- module-level description
-  , psModuleEpilogues :: ![[Text]] -- epilogue blocks
+  , psModuleDocs  :: !(Map.Map Int ([Text], [[Text]])) -- description and epilogues of each module, by node
   , psStreamElems :: !(Map.Map EVar TypeU) -- @collect batch type per command
   , psOwnModule :: !Bool -- the program's own module, not one of an installed package
   , psInRep :: !Bool -- inside a newtype's representation
   , psLabelSites :: ![(Text, Pos)] -- labels not yet checked against their signature
   , psMatchSites :: !(Map.Map Text MatchSite)
   , psTypeKinds :: !(Map.Map T.Text LR.TypeKinds) -- each language's generated record kinds, by canonical name
+  , psDeclDocs :: !(Map.Map Int [Text]) -- prose of class, instance and effect docstrings, by node
+  , psMethodLines :: !(Map.Map Int [(EVar, Int)]) -- the line of each method of a class, by node
   }
   deriving (Show)
 
 emptyPState :: PState
-emptyPState = PState 1 Map.empty Nothing defaultValue Map.empty [] Map.empty Nothing Map.empty [] [] [] Map.empty True False [] Map.empty Map.empty
+emptyPState = PState 1 Map.empty Nothing defaultValue Map.empty [] Map.empty Nothing Map.empty [] Map.empty Map.empty True False [] Map.empty Map.empty Map.empty Map.empty
 
 type P a = State.StateT PState (Either ParseError) a
 
@@ -1564,9 +1565,10 @@ toDState ps = DState
   , dsProjectRoot = psProjectRoot ps
   , dsOwnModule = psOwnModule ps
   , dsTermDocs = psTermDocs ps
+  , dsDeclDocs = psDeclDocs ps
+  , dsMethodLines = psMethodLines ps
   , dsWarnings = psWarnings ps
-  , dsModuleDoc = psModuleDoc ps
-  , dsModuleEpilogues = psModuleEpilogues ps
+  , dsModuleDocs = psModuleDocs ps
   , dsNamespaces = Set.empty
   , dsStreamElems = psStreamElems ps
   , dsMatchSites = psMatchSites ps
@@ -1581,9 +1583,10 @@ fromDState ps ds = ps
   { psExpIndex = dsExpIndex ds
   , psSourceMap = dsSourceMap ds
   , psTermDocs = dsTermDocs ds
+  , psDeclDocs = dsDeclDocs ds
+  , psMethodLines = dsMethodLines ds
   , psWarnings = dsWarnings ds
-  , psModuleDoc = dsModuleDoc ds
-  , psModuleEpilogues = dsModuleEpilogues ds
+  , psModuleDocs = dsModuleDocs ds
   , psStreamElems = dsStreamElems ds
   , psMatchSites = dsMatchSites ds
   }
@@ -1652,7 +1655,7 @@ readProgram _moduleName modulePath sourceCode pstate dag = do
   case parseAndDesugar pstate' tokens of
     Right (result, finalState) -> do
       dag' <- insertModules filename (psSourceMap finalState) dag result
-      return (attachGroupAnnotations tokens groupToks dag', finalState)
+      return (attachGroupAnnotations (psSourceMap finalState) tokens groupToks dag', finalState)
     Left err
       -- An error from desugaring a program that parses as written is its
       -- own; reading the source another way would only hide it.
@@ -1673,14 +1676,14 @@ readProgram _moduleName modulePath sourceCode pstate dag = do
           in case parseAndDesugar pstate'' wrappedTokens of
             Right (result, finalState) -> do
               dag' <- insertModules filename (psSourceMap finalState) dag result
-              return (attachGroupAnnotations wrappedTokens wrappedGroupToks dag', finalState)
+              return (attachGroupAnnotations (psSourceMap finalState) wrappedTokens wrappedGroupToks dag', finalState)
             Left _ ->
               case patchForTrailingExpr wrappedTokens of
                 Just patchedTokens ->
                   case parseAndDesugar pstate'' patchedTokens of
                     Right (result, finalState) -> do
                       dag' <- insertModules filename (psSourceMap finalState) dag result
-                      return (attachGroupAnnotations patchedTokens wrappedGroupToks dag', finalState)
+                      return (attachGroupAnnotations (psSourceMap finalState) patchedTokens wrappedGroupToks dag', finalState)
                     Left _ -> tryExprFallback tokens pstate' dag filename err
                 Nothing -> tryExprFallback tokens pstate' dag filename err
         Left _ -> tryExprFallback tokens pstate' dag filename err
@@ -1753,7 +1756,7 @@ readProgram _moduleName modulePath sourceCode pstate dag = do
     parsesAsIs toks ps = either (const False) (const True) (State.runStateT (parseProgram toks) ps)
 
     withModules srcMap laid groupToks' result =
-      attachGroupAnnotations laid groupToks' <$> insertModules (maybe "<expr>" id modulePath) srcMap dag result
+      attachGroupAnnotations srcMap laid groupToks' <$> insertModules (maybe "<expr>" id modulePath) srcMap dag result
 
 -- | Add the modules of a file to the DAG under their header names (MOD-1). A
 -- name already present, from this file or an earlier one, is a load error
@@ -1822,16 +1825,25 @@ readType typeStr = do
     Right r -> Right r
   return result
 
--- | Post-process the DAG to attach group annotations from --* tokens.
-attachGroupAnnotations :: [Located] -> [Located] -> DAG MVar Import ExprI -> DAG MVar Import ExprI
-attachGroupAnnotations _ [] dag = dag
-attachGroupAnnotations tokens groupToks dag =
-  let groupHeaders = parseGroupHeaders groupToks
-      exportSymPositions = findExportSymbolPositions tokens
-      membership = buildMembership groupHeaders exportSymPositions
-      ghdrMap = Map.fromList [(n, d) | (n, d, _) <- groupHeaders]
-  in Map.map (\(e, es) -> (attachToExpr membership ghdrMap e, es)) dag
+-- | Post-process the DAG of a file to attach group annotations from --*
+-- tokens. A module's groups are those written between its header and the
+-- next.
+attachGroupAnnotations :: Map.Map Int SrcLoc -> [Located] -> [Located] -> DAG MVar Import ExprI -> DAG MVar Import ExprI
+attachGroupAnnotations _ _ [] dag = dag
+attachGroupAnnotations srcMap tokens groupToks dag = Map.map (\(e, es) -> (grouped e, es)) dag
   where
+    at pos = (posLine pos, posCol pos)
+    headers = [at (locPos t) | t <- tokens, locToken t == TokModule]
+    grouped e@(ExprI i _) = case Map.lookup i srcMap of
+      Just loc ->
+        let start = (srcLocLine loc, srcLocCol loc)
+            within t = at (locPos t) >= start && all (at (locPos t) <) (take 1 (filter (> start) headers))
+            groupHeaders = parseGroupHeaders (filter within groupToks)
+            membership = buildMembership groupHeaders (findExportSymbolPositions (filter within tokens))
+            ghdrMap = Map.fromList [(n, d) | (n, d, _) <- groupHeaders]
+         in attachToExpr membership ghdrMap e
+      Nothing -> e
+
     attachToExpr :: Map.Map T.Text T.Text -> Map.Map T.Text [T.Text] -> ExprI -> ExprI
     attachToExpr mem ghdrs (ExprI i (ModE m es)) =
       ExprI i (ModE m (map (attachToExpr mem ghdrs) es))

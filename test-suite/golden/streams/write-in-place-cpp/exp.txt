@@ -25,6 +25,10 @@ Strs 0 same
 Strs 3 same
 U8ss 0 same
 U8ss 3 same
+Dnas 0 same
+Dnas 3 same
+Dnass 0 same
+Dnass 3 same
 Realss 0 same
 Realss 3 same
 Bools 0 same

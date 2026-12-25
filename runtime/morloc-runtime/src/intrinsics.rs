@@ -282,6 +282,23 @@ pub(crate) unsafe fn mlc_hash(
     })
 }
 
+// -- mlc_narrow_check: the check of @narrow --
+
+/// 0 when every byte of `data`, laid out as `src`, that lands in an
+/// alphabet of `dst` is one of its symbols (INTR-11); otherwise -1 with the
+/// first that is not named in `errmsg`.
+pub(crate) unsafe fn mlc_narrow_check(
+    data: *const c_void,
+    src: *const CSchema,
+    dst: *const CSchema,
+    errmsg: *mut *mut c_char,
+) -> libc::c_int {
+    wrap_c_call(errmsg, -1, || {
+        let (rs, rd) = (crate::packet_ffi::rust_schema(src), crate::packet_ffi::rust_schema(dst));
+        crate::convert::check_narrow(data as *const u8, &rs, &rd).map(|()| 0)
+    })
+}
+
 // -- mlc_compare: order two voidstar values --
 
 /// -1, 0 or 1 as `a` orders before, with or after `b` (INTR-7).
@@ -772,6 +789,15 @@ pub(crate) unsafe fn mlc_write_place(size: u64, reached: *const u8, room: *mut c
     }
 }
 
+/// SLOT-36: the code for a leaf whose bytes were refused.
+fn refused_code(f: crate::stream::Fault) -> i32 {
+    if f.symbol {
+        morloc_runtime_types::MLC_WRITE_NOT_SYMBOL
+    } else {
+        morloc_runtime_types::MLC_WRITE_NOT_TEXT
+    }
+}
+
 /// SLOT-36: place and write one leaf element (`mlc_write_place_bytes` in
 /// morloc.h).
 pub(crate) unsafe fn mlc_write_place_bytes(
@@ -796,11 +822,11 @@ pub(crate) unsafe fn mlc_write_place_bytes(
             0
         }
         Err(e) => match first_bad {
-            Some(i) => {
+            Some(f) => {
                 // SAFETY: SLOT-36: the caller passes room for the offset.
-                unsafe { *bad = i as i64 };
+                unsafe { *bad = f.at as i64 };
                 set_errmsg(errmsg, &e);
-                morloc_runtime_types::MLC_WRITE_NOT_TEXT
+                refused_code(f)
             }
             None => write_result(Err(e), errmsg),
         },
@@ -847,14 +873,14 @@ pub(crate) unsafe fn mlc_write_place_pieces(
             0
         }
         Err(e) => match first_bad {
-            Some((j, i)) => {
+            Some((j, f)) => {
                 // SAFETY: SLOT-36: the caller passes room for the two offsets.
                 unsafe {
                     *bad_piece = j as i64;
-                    *bad = i as i64;
+                    *bad = f.at as i64;
                 }
                 set_errmsg(errmsg, &e);
-                morloc_runtime_types::MLC_WRITE_NOT_TEXT
+                refused_code(f)
             }
             None => write_result(Err(e), errmsg),
         },
@@ -1798,6 +1824,61 @@ mod tests {
         }
     }
 
+    // FMT-12: a saved alphabet list loads at a byte list and at text by
+    // every load path, and its symbols are checked there as stored.
+    #[test]
+    fn a_saved_alphabet_list_loads_widened_and_checked() {
+        let _shm = crate::init_test_shm();
+        let dna = schema_of(c"aA4ACGT");
+        let text = schema_of(c"s");
+        let bytes = schema_of(c"au1");
+        let bytes_rs = crate::schema::parse_schema("au1").unwrap();
+        let mut rng = crate::test_support::Rng(0x2545_f491_4f6c_dd1d);
+        for (n, level) in [(7usize, 0i64), (7, 3), (3_000_000, 0), (6_000_000, 3)] {
+            let good: String = (0..n).map(|_| b"ACGT"[(rng.next() % 4) as usize] as char).collect();
+            let mut bad = good.clone().into_bytes();
+            bad[n / 2] = b'X';
+            let bad = String::from_utf8(bad).unwrap();
+            for (seq, valid) in [(good, true), (bad, false)] {
+                let json = CString::new(format!("\"{seq}\"")).unwrap();
+                let mut err: *mut c_char = ptr::null_mut();
+                let value = unsafe { mlc_read(json.as_ptr(), text, &mut err) };
+                assert!(!value.is_null());
+                let path = std::env::temp_dir()
+                    .join(format!("morloc-widen-{}-{n}-{level}-{valid}.bin", std::process::id()));
+                let cpath = CString::new(path.to_str().unwrap()).unwrap();
+                let rc = unsafe { mlc_save_voidstar(value, dna, level, cpath.as_ptr(), &mut err) };
+                assert_eq!(rc, 0, "{:?}", unsafe { reason(err) });
+                if n > 7 {
+                    let size = std::fs::metadata(&path).unwrap().len();
+                    assert!(size >= 1 << 20, "n={n} level={level}: {size} bytes, below the fast path");
+                }
+                let want_bytes = crate::json::voidstar_to_json_string(value as crate::shm::AbsPtr, &bytes_rs).unwrap();
+                for (schema, want) in [(text, json.to_str().unwrap().to_owned()), (bytes, want_bytes)] {
+                    let mut err: *mut c_char = ptr::null_mut();
+                    let got = unsafe { mlc_load(cpath.as_ptr(), schema, &mut err) };
+                    let why = unsafe { reason(err) };
+                    if valid {
+                        assert!(!got.is_null(), "n={n} level={level}: {why:?}");
+                        let rs = unsafe { CSchema::to_rust(schema) };
+                        let seen = crate::json::voidstar_to_json_string(got as crate::shm::AbsPtr, &rs).unwrap();
+                        assert!(seen == want, "n={n} level={level}: the loaded value differs");
+                        let _ = crate::shm::shfree(got as *mut u8);
+                    } else {
+                        assert!(got.is_null() && why.is_some(), "n={n} level={level}: a corrupt Dna list loaded");
+                    }
+                }
+                let _ = std::fs::remove_file(&path);
+                let _ = crate::shm::shfree(value as *mut u8);
+            }
+        }
+        unsafe {
+            crate::ffi::free_schema(dna);
+            crate::ffi::free_schema(text);
+            crate::ffi::free_schema(bytes);
+        }
+    }
+
     #[test]
     fn loading_malformed_json_keeps_the_json_reason() {
         let _shm = crate::init_test_shm();
@@ -1856,6 +1937,11 @@ mod c_abi {
     #[no_mangle]
     pub unsafe extern "C" fn mlc_hash(data: *const c_void, schema: *const CSchema, errmsg: *mut *mut c_char) -> *mut c_char {
         super::mlc_hash(data, schema, errmsg)
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn mlc_narrow_check(data: *const c_void, src: *const CSchema, dst: *const CSchema, errmsg: *mut *mut c_char) -> libc::c_int {
+        super::mlc_narrow_check(data, src, dst, errmsg)
     }
 
     #[no_mangle]

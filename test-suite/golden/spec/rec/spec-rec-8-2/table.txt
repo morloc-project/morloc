@@ -1,0 +1,67 @@
+-- REC-8: a field of a user-written Rust struct holds its morloc type, plain
+-- or in a Box or an Arc (an optional one in an Option of these). Any other
+-- type is refused at build. The columns are read by
+-- test-suite/tools/native-types.py.
+
+-- the morloc type itself, at the ends of its range
+i8 | I8 | 0 ; -128 ; 127
+i16 | I16 | 0 ; -32768 ; 32767
+i32 | I32 | 0 ; -2147483648 ; 2147483647
+i64 | I64 | 0 ; -9223372036854775808 ; 9223372036854775807
+u8 | U8 | 0 ; 255
+u16 | U16 | 0 ; 65535
+u32 | U32 | 0 ; 4294967295
+u64 | U64 | 0 ; 9223372036854775808 ; 18446744073709551615
+i64 | Int | 0 ; -9223372036854775808 ; 9223372036854775807
+f32 | F32 | 0 ; 1.5
+f64 | Real | 0 ; 0.1 ; 1.5
+bool | Bool | false ; true
+String | Str | "ab" ; ""
+Vec<f32> | [F32] | [1.5] ; []
+Vec<u8> | [U8] | [255,254] ; []
+std::collections::VecDeque<f64> | Deque Real | [1.5,2.5] ; []
+(i64, i64) | (Int,Int) | [1,2]
+Option<i64> | ?Int | 7 ; null
+Vec<Option<i64>> | [?Int] | [1,null]
+-- behind a pointer
+Box<i64> | Int | 7
+std::sync::Arc<i64> | Int | 7
+Box<String> | Str | "ab"
+std::sync::Arc<String> | Str | "ab"
+Box<Vec<f64>> | [Real] | [1.5,2.5] ; []
+std::sync::Arc<Vec<f64>> | [Real] | [1.5,2.5] ; []
+std::sync::Arc<(i64, i64)> | (Int,Int) | [1,2]
+Option<Box<i64>> | ?Int | 7 ; null
+Option<std::sync::Arc<Vec<f64>>> | ?[Real] | [1.5] ; null
+-- a number of another width or kind
+! i32 | Int | 0 ; 5000000000
+! u32 | Int | 0 ; 5000000000 ; -1
+! u8 | Int | 0 ; 300
+! i32 | I64 | 0 ; 5000000000
+! i64 | I32 | 0
+! u64 | I64 | 0 ; -1
+! i64 | U64 | 0 ; 18446744073709551615
+! f32 | Real | 0 ; 0.1
+! f64 | F32 | 0
+! i64 | Real | 0 ; 1.5
+! f64 | Int | 0 ; 9007199254740993
+! bool | Int | 0 ; 1 ; 2
+! i64 | Bool | true
+! Box<i32> | Int | 0 ; 5000000000
+! std::sync::Arc<u32> | Int | 0 ; 5000000000
+-- another shape
+! Vec<f32> | [Real] | [0.5] ; [0.1]
+! Vec<i32> | [Int] | [0] ; [5000000000]
+! std::collections::VecDeque<f64> | [Real] | [1.5]
+! Vec<std::sync::Arc<Vec<f64>>> | [[Real]] | [[1.5]]
+! Option<i64> | Int | 7
+! Option<Vec<f64>> | [Real] | [1.5]
+! i64 | ?Int | 7 ; null
+! Option<i32> | ?Int | 0 ; 5000000000
+! Vec<u8> | Str | "ab"
+! String | [U8] | [97] ; [255,254]
+! (i64, i64) | [Int] | [1,2]
+! Vec<i64> | (Int,Int) | [1,2]
+! (i32, i64) | (Int,Int) | [0,1] ; [5000000000,1]
+! std::sync::Arc<str> | Str | "ab"
+! std::sync::Arc<[f64]> | [Real] | [1.5]

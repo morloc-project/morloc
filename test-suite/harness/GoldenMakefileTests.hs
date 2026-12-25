@@ -245,11 +245,14 @@ readIfPresentBytes path = do
 -- Every C++ pool checks its pure cheapness tests against the types it renders
 -- (@MORLOC_TEST_CPP_CHEAP_CHECK=1@) unless the caller set the variable.
 --
+-- Goldens run outside any managed environment, as in CI: a test that needs
+-- one sets its own environment variables and build hook.
+--
 -- Returns make's stderr. It is collected outside the test directory because
 -- most recipes begin with @rm -f *.err@.
 runQuietly :: FilePath -> [String] -> IO BS.ByteString
 runQuietly shims args = do
-  env <- getEnvironment
+  env <- filter ((`notElem` map Env.varName [Env.managedEnv, Env.buildHook]) . fst) <$> getEnvironment
   hasTimeout <- maybe False (const True) <$> findExecutable "timeout"
   let env0 = case lookup (Env.varName Env.testCppCheapCheck) env of
         Just _ -> env

@@ -1,0 +1,11 @@
+module main (f)
+
+f :: Int
+f = 1
+
+module test (t)
+
+import .main (f)
+
+t :: Int
+t = f

@@ -1,0 +1,30 @@
+cached 0: Error: run failed
+cached -90: Error: run failed
+cached 5: "1"
+cached 5: "1"
+nativeRec 0: "1ok"
+recResult 0: Error: run failed
+Integer overflow for int64_t
+nestedLet 0: Error: run failed
+Integer overflow for int64_t
+twice 0: Error: run failed
+Integer overflow for int64_t
+mapped 0: Error: run failed
+Integer overflow for int64_t
+rPacker 0: unpack
+Error: run failed
+cannot send
+oddMessage 0: Error: run failed
+cannot send a\0b?
+nativeRec 5: "1ok"
+recResult 5: "ok"
+nestedLet 5: "ok"
+twice 5: ["ok","ok"]
+mapped 5: ["ok","ok"]
+rPacker 5: unpack
+"ok"
+oddMessage 5: "ok"
+loopSends 5: 5
+packings of twice: 1
+packings of loopSend: 1
+round trips: 0

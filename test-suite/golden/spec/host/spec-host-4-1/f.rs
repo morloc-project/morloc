@@ -1,4 +1,4 @@
-pub fn scale(k: i64, xs: &Vec<i64>) -> Vec<i64> {
+pub fn scale(k: i64, xs: &[i64]) -> Vec<i64> {
     xs.iter().map(|x| k * x).collect()
 }
 

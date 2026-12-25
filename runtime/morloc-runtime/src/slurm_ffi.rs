@@ -435,6 +435,12 @@ unsafe fn submit_and_wait(
         }
     };
     if end_state != "COMPLETED" {
+        // FMT-15: a job writes no other failure it ended with.
+        if let Ok(reply) = std::fs::read(dir.join("result.dat")) {
+            if crate::packet::validate_packet(&reply).is_ok() && crate::packet_ffi::morloc_packet_is_conversion_failure(reply.as_ptr()) {
+                return Ok(reply);
+            }
+        }
         return Err(JobError::Job(MorlocError::Other(format!(
             "SLURM job {} ended {}; its stderr is {}{}",
             job, end_state, stderr, job_stderr_head(&stderr)))));

@@ -39,7 +39,7 @@ pub fn use_record(h: &Holder) -> i64 {
     (h.run)()
 }
 
-pub fn use_list(xs: &Vec<std::sync::Arc<dyn Fn() -> i64 + Send + Sync>>) -> i64 {
+pub fn use_list(xs: &[std::sync::Arc<dyn Fn() -> i64 + Send + Sync>]) -> i64 {
     xs[0]();
     xs[0]();
     xs[0]()

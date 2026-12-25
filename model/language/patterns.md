@@ -48,6 +48,19 @@ Code: conforms 2026-10-31
 A clause every value of which the clauses before it already match is a
 warning at the clause: it can never run.
 
+### PAT-10 A definition takes no more parameters than its type has arguments
+Intent: proposed
+Tests: spec-pat-10-1, spec-pat-10-2, spec-pat-10-3, spec-pat-10-4, spec-pat-10-5
+Code: unaudited
+
+A definition whose parameters, or whose clauses' patterns, outnumber the
+arguments of its type, aliases expanded, where what the type returns after
+them is not a function, is a compile-time error giving both counts and the
+type. Where a clause pattern in one of those argument places is a
+constructor written without the fields it declares, as `Ok` in
+`| Ok ys = ...`, the error names that constructor and its field count
+instead: a constructor and its fields are one pattern, `| (Ok ys) = ...`.
+
 ### PAT-4 Literal patterns on reals
 Intent: open
 Code: unaudited

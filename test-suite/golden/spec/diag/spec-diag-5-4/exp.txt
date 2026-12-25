@@ -1,0 +1,23 @@
+oddPy 9 1 1
+oddR 9 1 1
+oddCpp 9 1 1
+fnPy 5 6 6
+fnR 5 6 6
+fnCpp 5 6 6
+fnRust 5 6 6
+unitPy 1 2 2
+unitR 1 2 2
+unitCpp 1 2 2
+failPy 1 3 3
+failR 1 3 3
+failCpp 1 3 3
+kept 1 7 7
+too big
+  at chkP
+  at failPy
+too big
+  at chkR
+  at failR
+too big
+  at chkC
+  at failCpp

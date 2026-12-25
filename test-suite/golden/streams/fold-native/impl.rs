@@ -13,7 +13,7 @@ pub fn produce_threads<F: Fn(&Vec<i64>) + Sync>(sink: F) {
     });
 }
 
-pub fn add_sum(acc: i64, xs: &Vec<i64>) -> i64 {
+pub fn add_sum(acc: i64, xs: &[i64]) -> i64 {
     acc + xs.iter().sum::<i64>()
 }
 

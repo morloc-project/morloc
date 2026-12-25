@@ -1,0 +1,7 @@
+name: top
+library: pinlib
+morloc-deps:
+  - name: dep
+    library: pinlib
+    source: github:pinlib/dep
+    git-hash: "@HASH@"

@@ -8,3 +8,5 @@
 [6,1]
 == views
 10
+== pointed
+8

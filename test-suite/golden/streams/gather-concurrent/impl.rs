@@ -12,7 +12,7 @@ pub fn produce_threads<F: Fn(&Vec<i64>) + Sync>(nthreads: i64, nbatches: i64, si
     });
 }
 
-pub fn tally(xs: &Vec<i64>) -> String {
+pub fn tally(xs: &[i64]) -> String {
     let sum: i64 = xs.iter().sum();
     let whole = xs.len() % 4 == 0
         && xs.chunks(4).all(|c| c[0] % 4 == 0 && c.iter().enumerate().all(|(k, &x)| x == c[0] + k as i64));

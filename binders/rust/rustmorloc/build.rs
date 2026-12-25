@@ -7,6 +7,10 @@
 mod env;
 
 fn main() {
+    // SOLO-9
+    if std::env::var_os("CARGO_FEATURE_STANDALONE").is_some() {
+        return;
+    }
     let morloc_lib = env::morloc_home().expect("no morloc home: set MORLOC_HOME or HOME").join("lib").display().to_string();
     println!("cargo:rustc-link-search=native={}", morloc_lib);
     println!("cargo:rustc-link-lib=dylib=morloc");

@@ -220,14 +220,6 @@ here touch locks and ownership: model first.
   it is never released.
   morloc_mlc_side_next (rmorloc.c ~3595, the fold side replay) has the
   same shape: an R error in from_voidstar longjmps past its shfree.
-- **R `@next` and `@streamLayout` leak their parsed schema when the runtime
-  call fails.** [read, 2026-11-14] rmorloc.c morloc_mlc_next (3099-3100)
-  and morloc_mlc_stream_layout (3151-3152) parse the schema, then call
-  `R_TRY(mlc_next, ...)` / `R_TRY(mlc_stream_layout, ...)`; `R_TRY`
-  (rmorloc.c:113-117) raises the R error without freeing, so every failed
-  `@next` (end of a bad stdin, a closed handle) leaks one malloc'd Schema.
-  Parsing after the call, or `R_TRY_WITH(free_schema(schema), ...)`, frees
-  it.
 
 - **A second `@stderr` stream in one run loses the first.** [reproduced,
   2026-11-18] Gap: no item says what several stdio opens in one run make

@@ -31,6 +31,7 @@ lock whose tables were resolved against a version it no longer holds.
 module Morloc.Build.CargoLock
   ( mergeCargoLocks
   , mergeLockFiles
+  , mergeLocksInto
   ) where
 
 import Data.List (sortOn)
@@ -54,6 +55,8 @@ data Lock = Lock
 
 -- | Extend @base@ with the package tables of @extra@ whose crate name @base@
 -- lacks and whose dependencies still name the same packages in the result.
+-- A crate built from a path has no source, and is not taken: it is one
+-- program's own, and the lock is every program's.
 -- The header and trailing tables are @base@'s; packages come out sorted by
 -- name then version, as cargo writes them, so merging a lock into itself is
 -- the identity.
@@ -64,7 +67,7 @@ mergeCargoLocks base extra =
     b = parseLock base
     e = lockPackages (parseLock extra)
     known = Set.fromList (map fst (lockPackages b))
-    candidates = [p | p@(name, _) <- e, not (Set.member name known)]
+    candidates = [p | p@(name, ls) <- e, not (Set.member name known), not (T.null (tableField "source" ls))]
     key (name, ls) = (name, tableField "version" ls)
     -- Drop the tables whose dependencies no longer name what they named in
     -- @extra@, until none is dropped: a dropped table strands its dependents.
@@ -120,11 +123,14 @@ tableDependencies ls = case break (T.isPrefixOf "dependencies") (map T.strip ls)
 -- never a torn one; two builds merging at once may lose one's additions,
 -- which costs that crate one more online resolution and nothing else.
 mergeLockFiles :: FilePath -> FilePath -> FilePath -> IO ()
-mergeLockFiles basePath envPath poolPath = do
+mergeLockFiles basePath envPath poolPath = mergeLocksInto envPath basePath [envPath, poolPath]
+
+-- | Write a lock that has the pins of @base@ and, for the crates it lacks,
+-- those of the first of the other locks that has the crate.
+mergeLocksInto :: FilePath -> FilePath -> [FilePath] -> IO ()
+mergeLocksInto envPath basePath others = do
   base <- TIO.readFile basePath
-  env <- readIfPresent envPath
-  pool <- readIfPresent poolPath
-  let merged = mergeCargoLocks (mergeCargoLocks base env) pool
+  merged <- foldl mergeCargoLocks base <$> mapM readIfPresent others
   createDirectoryIfMissing True (takeDirectory envPath)
   (tmp, h) <- openTempFileWithDefaultPermissions (takeDirectory envPath) (takeFileName envPath <> ".tmp")
   (TIO.hPutStr h merged >> hClose h) `onException` (hClose h >> removeFile tmp)

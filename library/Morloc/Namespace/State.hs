@@ -86,7 +86,10 @@ module Morloc.Namespace.State
   , RebuildRecipe (..)
   , StubState (..)
   , StubFile (..)
+  , OwnCrate (..)
   , PoolToolchain (..)
+  , Standalone (..)
+  , Libc (..)
   , Script (..)
 
     -- * Language registry
@@ -225,6 +228,10 @@ data MorlocState = MorlocState
   , stateTermDocs :: Map.Map EVar [Text]
   -- ^ Declaration-level docstrings keyed by term name. Takes precedence over
   -- signature docstrings for the command-level description.
+  , stateDeclDocs :: Map Int [Text]
+  -- ^ The prose of each class, instance and effect docstring, by node.
+  , stateMethodLines :: Map Int [(EVar, Int)]
+  -- ^ The line of each method signature of a class, by the class's node.
   , stateErrorNotes :: Map Int MDoc
   -- ^ A line prefixed to an error raised at the indexed expression: for a
   -- synthesized expression, the directive it was synthesized from.
@@ -273,6 +280,8 @@ data MorlocState = MorlocState
   , stateSourceText :: Map Path Text
   , stateSourceSites :: Map Path Int
   -- ^ The first `source` statement naming each file
+  , stateOwnFiles :: Set.Set Path
+  -- ^ The files of the program's own modules (PKG-1)
   , stateBuildConfig :: BuildConfig
   , stateLangParams :: Map Text (Map Text Text)
   -- ^ Resolved per-language build parameters, keyed lang -> key -> value,
@@ -282,6 +291,13 @@ data MorlocState = MorlocState
   , stateModuleName :: Maybe MVar
   , stateInstall :: Bool
   , stateInstallForce :: Bool
+  , stateRegister :: Bool
+  -- ^ The build adds its dependencies to the managed environment's world
+  -- (DEP-17); an install implies it
+  , stateReplace :: Bool
+  -- ^ A registration or install may take a name another source holds (DEP-19)
+  , stateInstallIncludes :: [Text]
+  -- ^ @--include@ patterns an install adds to its package's own
   , stateInstallDir :: Maybe Path
   -- ^ The build dir @<root>/<key>-build@ (where manifest.json + pools land),
   -- for both make and install. See 'stateBuildRoot' for the root.
@@ -293,6 +309,13 @@ data MorlocState = MorlocState
   -- live here and a pool resolves them at @../../..@. For install this is
   -- the atomically-swapped, marker-owned unit; @stateInstallDir@ nests
   -- inside it. @buildDir = root </> (key <> "-build")@.
+  , stateEnvLock :: Maybe Int
+  -- ^ The descriptor holding the managed environment's lock, held by a
+  -- build that installs or registers from before its first change to the
+  -- world until its last (DEP-17)
+  , stateStagingLock :: Maybe Int
+  -- ^ The descriptor holding the staging directory's sibling lock, which
+  -- marks the staging directory as in use (see 'sweepStaging')
   , stateStagingDir :: Maybe Path
   -- ^ The staging directory a build assembles in before it is swapped into
   -- @stateInstallDir@ (make) or @stateBuildRoot@ (install). Created on first
@@ -316,6 +339,9 @@ data MorlocState = MorlocState
   , stateBuildParentDir :: Maybe Path
   -- ^ Parent directory for the @<key>-build@ folder (@--build-dir@).
   -- @Nothing@ = current working directory.
+  , stateStandalone :: Maybe Standalone
+  -- ^ Build one executable that holds the whole run (SOLO-1), instead of a
+  -- build directory and launchers.
   , stateEffects :: Map.Map EffectLabel Bool
   -- ^ Declared effects: label -> isEscapable (True = escapable). The
   -- compiler hardcodes none; all entries come from `effect` /
@@ -380,10 +406,10 @@ data MorlocState = MorlocState
   , stateSpecs :: Specs
   -- | The names the uses of shared specializations call them by.
   , stateSpecNames :: Set.Set EVar
-  -- | The realizer's placement of each exported tree, one line per named
-  -- call, for `morloc typecheck --realize`; collected only when set to
-  -- @Just@ before realization.
-  , statePlacement :: Maybe [Text]
+  -- | COST-11: when @Just@ before realization and verbosity is above zero,
+  -- the realizer scores each placed tree again and records here every tree
+  -- whose built placement costs more than the least it found.
+  , stateCostCheck :: Maybe [Text]
   -- | The copies of shared specializations the nexus calls by name, by the
   -- index of their root.
   , stateNamedGasts :: Map Int EVar
@@ -408,6 +434,11 @@ data MorlocState = MorlocState
   , stateDefinitionSite :: Map Int Int
   -- ^ Signature index of a named term -> index of the declaration that
   -- defines it, whose source position a failure's trace reports (DIAG-5).
+  , stateDeclOf :: Map Int Int
+  -- ^ Index of a definition's body -> index of its declaration.
+  , stateRealizedDecl :: Map (Int, Lang) Int
+  -- ^ A use of a term and the language it is realized in -> the declaration
+  -- of the definition chosen there, which its trace frame names (DIAG-5).
   , stateDebugCallee :: Map Int EVar
   -- ^ Under @--debug@, a manifold that applies a sourced function -> that
   -- function's name, which labels its trace frame. Only the debug trace
@@ -417,12 +448,18 @@ data MorlocState = MorlocState
   -- the index it took the name from.
   -- ^ Map from export manifold ID to its original return effect labels
   , stateProjectRoot :: Maybe Path
+  , stateEntryFile :: Maybe Path
+  -- ^ The entry module's file as given, Nothing for an expression
   -- ^ Project root directory (directory of the entry-point file)
   , stateEnvSpecLangs :: [Text]
   -- ^ The languages the built program's pools use (from the emitted
   -- envspec.json). Set during nexus generation; read by the build's
   -- environment-provisioning hook so a program that USES a language triggers
   -- on-demand provisioning even when it declares no package dependencies.
+  , stateOwnRustDeps :: Bool
+  -- ^ a package read from a working tree declares Rust crates
+  , stateRustCacheDir :: Maybe Path
+  -- ^ where the program may keep a Rust cache of its own
   , stateEvalMode :: Bool
   -- ^ True when running in eval mode (restricts source/class/instance)
   , stateEnvPrefix :: Maybe FilePath
@@ -437,14 +474,20 @@ data MorlocState = MorlocState
   -- eval mode (the API sandbox boundary) unless --allow-local-modules.
   , stateAutoInstall :: Bool
   -- ^ When True, a missing bare/namespaced module dependency is auto-downloaded
-  -- during import resolution. Enabled only by `morloc make` (and disabled there
-  -- by `--offline`); left False for read-only commands (typecheck, dump) and for
-  -- eval/served mode, so those never trigger network installs.
+  -- during import resolution. Enabled only by a build that changes the
+  -- environment (`--register`, `--install`); a plain build, the read-only
+  -- commands and eval never install.
+  , stateAutoInstallSsh :: Bool
+  -- ^ Auto-installs fetch over SSH rather than HTTPS
   , stateSnapshot :: Map.Map Text (Text, Maybe Text)
   -- ^ The environment's snapshot pins (PKG-7), module key to hash and source.
   -- Consulted authoritatively during module resolution: a snapshot pin
   -- overrides package pins. Loaded lazily on the make/install path; empty
   -- otherwise (read-only commands, no env).
+  , stateInstalledNow :: Set.Set Text
+  -- ^ The keys of the modules this command has installed
+  , stateInstallWarned :: Set.Set (Text, Text)
+  -- ^ The overridden pins this command has warned of, module key and hash
   , stateEvalSandbox :: Maybe (Set.Set MVar)
   -- ^ Nothing = trusted eval (dev CLI): no extra gates. Just mods =
   -- sandboxed eval (served): only these modules may be imported at the
@@ -1096,12 +1139,9 @@ data Gamma = Gamma
   -- universally-quantified effect variables (values are 'EffectSet'
   -- rather than 'TypeU', so cannot share 'gammaKindSubs').
   , gammaEffSubs :: Map TVar EffectSet
-  -- | Generic primitive constraints (Member / Subset / Disjoint) waiting for
-  -- enough information to discharge. Stage 9 of the tables refactor. The
-  -- 'Constraint' values carried here are the same as the ones the
-  -- typeclass mechanism uses; primitive forms have CMember / CSubset /
-  -- CDisjoint constructors.
-  , gammaConstraints :: [Constraint]
+  -- | The conditions on sets of names (Member, Subset, Disjoint) the body's
+  -- uses need (TAB-7), each at the term it arose at.
+  , gammaConstraints :: [(Int, Constraint)]
   -- | The class constraints the body's uses owe, newest first, each at the
   -- term it arose at.
   , gammaWanteds :: [Wanted]
@@ -1109,11 +1149,7 @@ data Gamma = Gamma
   -- variable of that check with the variable of the definition's use.
   , gammaNestedUses :: [(TypeU, TypeU)]
   -- | Constraints declared on the *current* function's signature, taken as
-  -- assumptions during this function's body typecheck. A deferred
-  -- obligation in @gammaConstraints@ that cannot be decided at end-of-
-  -- typecheck is allowed to discharge if it is alpha-equivalent (after
-  -- applying gamma) to one of these assumptions; otherwise it is an
-  -- unsolved-constraint error.
+  -- assumptions during this function's body typecheck.
   --
   -- @Nothing@ means "no signature has been claimed yet"; the next
   -- @VarS (MonomorphicExpr (Just _) _)@ handled by 'synthE' will lock
@@ -1163,13 +1199,36 @@ data Gamma = Gamma
   -- | The Nat positions of those signatures, whose non-negativity their
   -- bodies may assume (KIND-4).
   , gammaRigidDomain :: [(Int, TypeU)]
-  -- | The parameters of the definitions being checked as contracts that a
-  -- label binds to an Int, with that Int (POLY-3).
-  , gammaLabelVars :: Map.Map EVar TVar
-  -- | The label variables of calls whose label argument has no value
-  -- known before run time (DIM-3): never solved by an equation, and every
-  -- condition over one must hold for each of its values.
+  -- | The value of each parameter and @let@ name in scope, as a label
+  -- argument gives it (DIM-10): a literal, the variable a signature's label
+  -- names it by (POLY-3), or a variable of its own, a 'VarU' whatever its
+  -- kind.
+  , gammaLabelVars :: Map.Map EVar TypeU
+  -- | The signatures of the definitions being checked, as renamed for their
+  -- bodies, which a recursive call instantiates.
+  , gammaRecursive :: Map.Map EVar EType
+  -- | The references standing at the head of a call or the root of a
+  -- definition around this point, by node, each with the values its label
+  -- arguments are known to have there.
+  , gammaLabelArgs :: Map.Map Int [Maybe TypeU]
+  -- | The variables of the name labels of each reference's signature, and of
+  -- the definition being checked, by node: each with its argument's position
+  -- and whether the signature's type uses it.
+  , gammaNameLabels :: Map.Map Int [(Int, Bool, TypeU)]
+  -- | The names given to the definition being checked, by position.
+  , gammaGivenNames :: [(Int, TypeU)]
+  -- | The values known only at run time (DIM-10), of every kind: never
+  -- solved by an equation, and every condition over one must hold for each
+  -- of its values.
   , gammaObserved :: Set.Set TVar
+  -- | The observed values that each run of a suspension chooses again.
+  , gammaPerRun :: Set.Set TVar
+  -- | The variables of the signatures used here that stand for one value
+  -- over every run of a suspension argument, each with its use.
+  , gammaPromised :: Map.Map TVar Int
+  -- | Each run of a suspension whose result type was not yet known, with
+  -- that type.
+  , gammaForced :: [(Int, TypeU)]
   -- | The definition whose own lambda comes next: it runs once per call of
   -- the definition, so its type may hold lengths its body observes (DIM-10).
   , gammaDefinitionLambda :: Maybe EVar
@@ -1201,6 +1260,8 @@ data PendingCtor
   = PendingChoice Int TypeU
   | PendingTag Int [TVar] TypeU Text
   | PendingField Int TypeU Text Int TypeU
+  | PendingConvert Int Intrinsic TypeU TypeU
+  -- ^ a @widen or @narrow from the first type to the second (INTR-10, INTR-11)
   deriving (Show)
 
 data NumLitKind
@@ -1259,20 +1320,55 @@ data StubFile = StubFile
   }
   deriving (Show, Eq)
 
+data Standalone = Standalone
+  { standaloneOut :: Path
+  -- ^ the executable's absolute path
+  , standaloneLibc :: Libc
+  }
+  deriving (Show, Eq)
+
+data Libc
+  = -- | this system's, linked dynamically
+    SystemLibc
+  | -- | musl, linked into a static executable
+    MuslLibc
+  deriving (Show, Eq)
+
 data SysCommand
   = SysRun Code
   | -- | Delete every file matching a path whose last component may hold @*@
     -- wildcards (a language's @remove@ build hook, see SRC-7).
     SysRemoveMatching Path
-  | -- | Merge a freshly built Rust pool's Cargo.lock into the environment
-    -- lock: @SysMergeCargoLock base env pool@ rewrites @env@ as @base@ plus
-    -- the crates in @env@ and @pool@ that @base@ lacks (see
-    -- "Morloc.Build.CargoLock").
-    SysMergeCargoLock Path Path Path
   | -- | In strict conda mode, refuse to go on if this build would run a
     -- program from outside the environment (see
     -- "Morloc.CodeGenerator.SystemConfig").
     SysRequireToolchain PoolToolchain
+  | -- | Refuse to go on without tools that build for musl (ALONE-14).
+    SysRequireMusl
+  | -- | Build a Rust pool crate under a name no other build has.
+    SysOwnCrate OwnCrate
+  deriving (Show, Ord, Eq)
+
+-- | The generated crate of a Rust program. Paths are below the build's
+-- staging directory unless they are absolute.
+data OwnCrate = OwnCrate
+  { ownPlaceholder :: Text
+  -- ^ the name in the emitted files, the same for every build of a program;
+  -- the manifest gets the build's own name in its place
+  , ownDir :: Path
+  , ownKind :: Path
+  -- ^ tells apart the caches of crates that build the runtime in other ways
+  , ownMusl :: Bool
+  , ownOut :: Path
+  -- ^ where the executable goes
+  , ownOurs :: [Path]
+  -- ^ directories of Morloc's own crates, which are kept current otherwise
+  , ownFlags :: [String]
+  -- ^ the flags of the manifest's release profile
+  , ownLocks :: (Path, Path)
+  -- ^ the lock whose pins win, and the environment's, which gets the pins
+  -- a shared build adds
+  }
   deriving (Show, Ord, Eq)
 
 -- | The builds that run a conda toolchain at @morloc make@ time: a C++ pool, a
@@ -1320,6 +1416,8 @@ instance Defaultable MorlocState where
       , stateExports = []
       , stateName = Map.empty
       , stateTermDocs = Map.empty
+      , stateDeclDocs = Map.empty
+      , stateMethodLines = Map.empty
       , stateStreamElems = Map.empty
       , stateCompanionOf = Map.empty
       , stateActionSigs = Map.empty
@@ -1335,20 +1433,27 @@ instance Defaultable MorlocState where
       , stateSourceMap = Map.empty
       , stateSourceText = Map.empty
       , stateSourceSites = Map.empty
+      , stateOwnFiles = Set.empty
       , stateBuildConfig = defaultValue
       , stateLangParams = Map.empty
       , stateModuleName = Nothing
       , stateInstall = False
       , stateInstallForce = False
+      , stateRegister = False
+      , stateReplace = False
+      , stateInstallIncludes = []
       , stateInstallDir = Nothing
       , stateCompiledAt = Nothing
       , stateBuildRoot = Nothing
       , stateStagingDir = Nothing
+      , stateStagingLock = Nothing
+      , stateEnvLock = Nothing
       , stateProgramKey = Nothing
       , stateWrapperSpecs = Nothing
       , stateStubs = Nothing
       , stateRebuild = Nothing
       , stateBuildParentDir = Nothing
+      , stateStandalone = Nothing
       , stateEffects = Map.empty
       , stateLangRegistry = LR.emptyRegistry
       , stateExportGroups = Map.empty
@@ -1369,7 +1474,7 @@ instance Defaultable MorlocState where
       , stateRecStages = Map.empty
       , stateSpecs = Specs []
       , stateSpecNames = Set.empty
-      , statePlacement = Nothing
+      , stateCostCheck = Nothing
       , stateNamedGasts = Map.empty
       , stateHostFunctionVars = Set.empty
       , stateHostFunctionArgs = Set.empty
@@ -1377,17 +1482,25 @@ instance Defaultable MorlocState where
       , stateArgTypes = Map.empty
       , stateManifoldEffects = Map.empty
       , stateDefinitionSite = Map.empty
+      , stateDeclOf = Map.empty
+      , stateRealizedDecl = Map.empty
       , stateNameSource = Map.empty
       , stateDebugCallee = Map.empty
       , stateProjectRoot = Nothing
+      , stateEntryFile = Nothing
       , stateEnvSpecLangs = []
+      , stateOwnRustDeps = False
+      , stateRustCacheDir = Nothing
       , stateEvalMode = False
       , stateEnvPrefix = Nothing
       , stateGuestObjects = []
       , stateGuestLinkFlags = []
       , stateAllowLocalModules = True
       , stateAutoInstall = False
+      , stateAutoInstallSsh = False
       , stateSnapshot = Map.empty
+      , stateInstalledNow = Set.empty
+      , stateInstallWarned = Set.empty
       , stateEvalSandbox = Nothing
       , stateUnsafeSkipNullCheck = False
       , stateUnsafeSkipUtf8Check = False

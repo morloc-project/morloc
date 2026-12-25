@@ -16,7 +16,9 @@ for primitive numeric elements. Deferred by the user 2026-10-12.
   numeric_lists_read_from_a_stream_keep_their_natural_alignment).
 - [read] Nothing relies on it: no generated pool or binding assumes more
   than natural alignment, and numpy checks only natural alignment
-  (pymorloc.c `PyArray_ISALIGNED`).
+  (pymorloc.c `PyArray_ISALIGNED`). A Rust pool copies a
+  list argument it could otherwise lend when it is not naturally aligned
+  (OWN-12).
 - [reproduced, 2026-10-17, bd61418a] Natural alignment is not met either,
   and the C++ binding relies on it. Run with
   `cpp:flags=-fsanitize=address,undefined;cpp:flags=-fno-sanitize-recover=all`,

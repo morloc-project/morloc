@@ -1,4 +1,4 @@
-pub fn vsum(xs: &Vec<i64>) -> i64 {
+pub fn vsum(xs: &[i64]) -> i64 {
     xs.iter().sum()
 }
 

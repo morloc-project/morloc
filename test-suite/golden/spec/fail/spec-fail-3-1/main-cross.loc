@@ -1,0 +1,46 @@
+--' @try covers the work that computes a suspension in another language
+module main (tryPyRunCpp, tryCppRunPy, remoteArg)
+
+import root-py
+import root-cpp
+
+effect Rand
+
+source Py from "lib.py" ("roll" as rollPy, "neg" as negPy, "boom" as boomPy)
+source Cpp from "lib.hpp" ("roll" as rollCpp, "neg" as negCpp)
+
+rollPy :: Int -> <Rand> Int
+negPy :: Int -> Int
+boomPy :: Int -> Int
+rollCpp :: Int -> <Rand> Int
+negCpp :: Int -> Int
+
+checkPy :: Int -> Int
+checkPy n
+  ? negPy n > -1 = @throw "bad"
+  : n
+
+checkCpp :: Int -> Int
+checkCpp n
+  ? negCpp n > -1 = @throw "bad"
+  : n
+
+report :: Try Str a -> Str
+report r = match r
+  | (Ok _) = "ok"
+  | (Err e) = "caught"
+
+tryPyRunCpp :: Int -> <Rand> Str
+tryPyRunCpp n = do
+  r <- @try (rollCpp (checkPy n))
+  report r
+
+tryCppRunPy :: Int -> <Rand> Str
+tryCppRunPy n = do
+  r <- @try (rollPy (checkCpp n))
+  report r
+
+remoteArg :: Int -> <Rand> Str
+remoteArg n = do
+  r <- @try (rollCpp (boomPy n))
+  report r

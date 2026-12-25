@@ -60,7 +60,7 @@ returned success for an entry whose fold failed.
 
 ### FOLD-3 Take replays the side records through step, each once
 Status: implemented
-Checked by: a_forked_childs_put_goes_to_the_side_file, a_busy_slot_at_take_fails_the_fold_even_with_side_records, golden:gather-native, golden:fold-native, tla:ForkSide_fold, tla:ForkSide_fold_replay_skipped.bug, tla:ForkSide_fold_replay_over_busy.bug
+Checked by: a_forked_childs_put_goes_to_the_side_file, a_busy_slot_at_take_fails_the_fold_even_with_side_records, golden:gather-native, golden:fold-native, golden:fold-side-r, tla:ForkSide_fold, tla:ForkSide_fold_replay_skipped.bug, tla:ForkSide_fold_replay_over_busy.bug
 
 After the seal, take closes the side stream if the entry is SIDE (SIDE-7)
 and the bracket folds each committed record through `step` into one more

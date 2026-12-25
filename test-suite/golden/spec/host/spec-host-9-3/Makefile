@@ -16,7 +16,7 @@ all:
 	$(call RUN,fiveInPy 1)
 	$(call RUN,chosenAtCall true 1)
 	$(call RUN,chosenAtCall false 1)
-	if morloc typecheck -v --realize main.loc > check.err 2> /dev/null && ! grep -q 'cost check' check.err; then echo "OK: built placement costs the least" >> obs.txt; else echo "UNEXPECTED: built placement does not cost the least found" >> obs.txt; fi
+	if morloc dump placement -v main.loc > check.err 2> /dev/null && ! grep -q 'cost check' check.err; then echo "OK: built placement costs the least" >> obs.txt; else echo "UNEXPECTED: built placement does not cost the least found" >> obs.txt; fi
 	$(call REFUSED,bad-cpp,cannot leave the pool that made it,$(HINT))
 	$(call REFUSED,bad-py,cannot leave the pool that made it,$(HINT))
 	$(call REFUSED,bad-both,cannot leave the pool that made it,$(HINT))

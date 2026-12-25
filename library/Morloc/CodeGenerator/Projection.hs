@@ -179,7 +179,7 @@ placeOf e = case projectionSteps e of
 -- | The parts a let may take out of its subject (OWN-5).
 data TakeShape
   = TakeField [Either Int Text]
-  -- ^ one field of a tuple or record
+  -- ^ one field of a tuple or record, or the whole value of a held variable
   | TakeCtor RootKind Text Integer
   -- ^ a field of an arm of the variable, and the variable's kind
   | TakeElem Integer

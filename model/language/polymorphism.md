@@ -25,7 +25,8 @@ still contains a variable.
 
 ### POLY-3 A variable's kind comes from its declaration or its label
 Intent: proposed
-Code: conforms 2026-10-21
+Tests: spec-poly-3-1, spec-poly-3-2, spec-poly-3-3, spec-poly-3-4, spec-poly-3-5
+Code: deviates (issues/kinds-dimensions.md)
 
 An unannotated type parameter has kind `Type`. `(n :: K)` in a type
 declaration gives kind `K`. In a signature, `x@Int` binds an `Int`, `x@Str`
@@ -35,6 +36,16 @@ whole argument (APP-1): `Int -> (n@Int -> V n)` is `Int -> n@Int -> V n`.
 A signature labels each name once. Elsewhere in a type, on the result, in
 a constraint or under a wrapper (`?n@Int`, `<IO> n@Int`), a label is an
 error, except in a newtype's representation (DIM-9).
+A label names its value throughout the signature, constraints included, and
+belongs to that signature alone: each use renames it with the rest (POLY-1),
+whether it occurs in the type or only in a constraint. What a use knows of
+the value is DIM-10's.
+
+A definition is compiled for the names its use gives, so a wrapper around a
+labelled function may be used as that function is, and uses at two names are
+two definitions even where their types agree. A recursive call may give a
+label another name only where no type in the body depends on the name;
+otherwise it is a type error.
 
 ### POLY-4 Type variables in a local signature
 Intent: ruled 2026-10-30

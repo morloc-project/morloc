@@ -10,8 +10,8 @@ Code: deviates (../runtime/issues/ifile-access.md)
 Tests: spec-strm-1-1
 
 `@open`, `@append`, `@stdin`, `@stdout` and `@stderr` take their element type
-from an inline ascription. Opening a file whose recorded schema differs is an
-`Err` at open time, before any element is read or written.
+from an inline ascription. Opening a file whose recorded schema neither is the element type nor, for
+a read, widens to it (WIRE-16) is an `Err` at open time, before any element is read or written.
 
 ### STRM-2 A closed `OStream` reads back as the elements written, in order
 Intent: proposed
@@ -24,7 +24,7 @@ and `Ok []` at the end.
 ### STRM-3 `IFile a` is a file holding one value of type `a`
 Intent: ruled 2026-10-29
 Code: conforms 2026-10-29
-Tests: spec-strm-3-1
+Tests: spec-strm-3-1, spec-strm-3-2
 
 `IStream a` and `OStream a` are parameterized by the element type; `IFile`
 is parameterized by the type of the whole value its file holds. A file

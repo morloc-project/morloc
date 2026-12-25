@@ -219,6 +219,53 @@ fn cgroup_cpu_limit(mount: &str, self_cgroup: &str) -> usize {
     limit
 }
 
+// SOLO-2: the machine's memory, or the smallest limit of the process's cgroup
+// where that is less.
+pub(crate) fn usable_memory() -> usize {
+    let pages = unsafe { libc::sysconf(libc::_SC_PHYS_PAGES) };
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    let machine = match (usize::try_from(pages), usize::try_from(page)) {
+        (Ok(n), Ok(size)) if n > 0 && size > 0 => n.saturating_mul(size),
+        _ => usize::MAX,
+    };
+    #[cfg(target_os = "linux")]
+    {
+        let limit = cgroup_memory_limit("/sys/fs/cgroup", "/proc/self/cgroup");
+        if limit > 0 {
+            return machine.min(limit);
+        }
+    }
+    machine
+}
+
+#[cfg(target_os = "linux")]
+fn memory_limit_file(path: &str) -> i64 {
+    match read_small_file(path).trim() {
+        "" => -1,
+        // SOLO-2: "max" is no limit, and v1 writes a huge number for none.
+        text => i64::try_from(parse_count(text)).unwrap_or(0),
+    }
+}
+
+// SOLO-2: 0 for none.
+#[cfg(target_os = "linux")]
+fn cgroup_memory_limit(mount: &str, self_cgroup: &str) -> usize {
+    let limits = read_small_file(self_cgroup).split('\n').filter_map(|line| {
+        let mut parts = line.splitn(3, ':');
+        let (id, controllers, rel) = (parts.next()?, parts.next()?, parts.next()?);
+        if id == "0" && controllers.is_empty() {
+            Some(cgroup_walk(mount, rel, |d| memory_limit_file(&format!("{d}/memory.max"))))
+        } else if controllers.split(',').any(|c| c == "memory") {
+            Some(cgroup_walk(&format!("{mount}/memory"), rel, |d| {
+                memory_limit_file(&format!("{d}/memory.limit_in_bytes"))
+            }))
+        } else {
+            None
+        }
+    }).filter(|&k| k > 0).min();
+    limits.unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -265,6 +312,30 @@ mod tests {
         assert_eq!(limit("1:name=systemd:/x/y\n3:cpuacct:/x/y\n"), 0);
         assert_eq!(cgroup_cpu_limit(&root, &format!("{root}/missing")), 0);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    // SOLO-2
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_memory_limit_is_the_smallest_of_the_cgroup_and_its_ancestors() {
+        let root = std::env::temp_dir().join(format!("morloc-memcg-{}", std::process::id()));
+        let root = root.to_str().unwrap().to_string();
+        std::fs::create_dir_all(format!("{root}/a/b")).unwrap();
+        std::fs::create_dir_all(format!("{root}/memory/x")).unwrap();
+        let selff = format!("{root}/self");
+        let limit = |lines: &str| {
+            std::fs::write(&selff, lines).unwrap();
+            cgroup_memory_limit(&root, &selff)
+        };
+        assert_eq!(limit("0::/a/b\n"), 0);
+        std::fs::write(format!("{root}/a/b/memory.max"), "max\n").unwrap();
+        assert_eq!(limit("0::/a/b\n"), 0);
+        std::fs::write(format!("{root}/a/memory.max"), "1048576\n").unwrap();
+        assert_eq!(limit("0::/a/b\n"), 1048576);
+        std::fs::write(format!("{root}/memory/x/memory.limit_in_bytes"), "4096\n").unwrap();
+        assert_eq!(limit("5:memory:/x\n0::/a/b\n"), 4096);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(usable_memory() > 0);
     }
 
     #[test]

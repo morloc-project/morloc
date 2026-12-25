@@ -1,0 +1,100 @@
+{"Ok":["GATTACA"]}
+Error: run failed
+{"Err":["@narrow: byte 0x4E 'N' at [3] is not a symbol of the alphabet ACGT"]}
+exit 1
+{"Ok":["T"]}
+Error: run failed
+{"Err":["@narrow: byte 0x4E 'N' is not a symbol of the alphabet ACGT"]}
+exit 1
+{"Ok":["GAT"]}
+Error: run failed
+{"Err":["@narrow: byte 0x78 'x' at [2] is not a symbol of the alphabet ACGT"]}
+exit 1
+{"Ok":["AC"]}
+Error: run failed
+{"Err":["@narrow: byte 0x00 at [1] is not a symbol of the alphabet ACGT"]}
+exit 1
+{"Ok":[["AC","T"]]}
+Error: run failed
+{"Err":["@narrow: byte 0x4E 'N' at [1][1] is not a symbol of the alphabet ACGT"]}
+exit 1
+{"Ok":["GATTACA"]}
+Error: run failed
+{"Err":["@narrow: byte 0x4E 'N' at [3] is not a symbol of the alphabet ACGT"]}
+exit 1
+{"Ok":["T"]}
+Error: run failed
+{"Err":["@narrow: byte 0x4E 'N' is not a symbol of the alphabet ACGT"]}
+exit 1
+{"Ok":["GAT"]}
+Error: run failed
+{"Err":["@narrow: byte 0x78 'x' at [2] is not a symbol of the alphabet ACGT"]}
+exit 1
+{"Ok":["AC"]}
+Error: run failed
+{"Err":["@narrow: byte 0x00 at [1] is not a symbol of the alphabet ACGT"]}
+exit 1
+{"Ok":[["AC","T"]]}
+Error: run failed
+{"Err":["@narrow: byte 0x4E 'N' at [1][1] is not a symbol of the alphabet ACGT"]}
+exit 1
+{"Ok":["GATTACA"]}
+Error: run failed
+{"Err":["@narrow: byte 0x4E 'N' at [3] is not a symbol of the alphabet ACGT"]}
+exit 1
+{"Ok":["T"]}
+Error: run failed
+{"Err":["@narrow: byte 0x4E 'N' is not a symbol of the alphabet ACGT"]}
+exit 1
+{"Ok":["GAT"]}
+Error: run failed
+{"Err":["@narrow: byte 0x78 'x' at [2] is not a symbol of the alphabet ACGT"]}
+exit 1
+{"Ok":["AC"]}
+Error: run failed
+{"Err":["@narrow: byte 0x00 at [1] is not a symbol of the alphabet ACGT"]}
+exit 1
+{"Ok":[["AC","T"]]}
+Error: run failed
+{"Err":["@narrow: byte 0x4E 'N' at [1][1] is not a symbol of the alphabet ACGT"]}
+exit 1
+{"Ok":["GATTACA"]}
+Error: run failed
+{"Err":["@narrow: byte 0x4E 'N' at [3] is not a symbol of the alphabet ACGT"]}
+exit 1
+{"Ok":["T"]}
+Error: run failed
+{"Err":["@narrow: byte 0x4E 'N' is not a symbol of the alphabet ACGT"]}
+exit 1
+{"Ok":["GAT"]}
+Error: run failed
+{"Err":["@narrow: byte 0x78 'x' at [2] is not a symbol of the alphabet ACGT"]}
+exit 1
+{"Ok":["AC"]}
+Error: run failed
+{"Err":["@narrow: byte 0x00 at [1] is not a symbol of the alphabet ACGT"]}
+exit 1
+{"Ok":[["AC","T"]]}
+Error: run failed
+{"Err":["@narrow: byte 0x4E 'N' at [1][1] is not a symbol of the alphabet ACGT"]}
+exit 1
+{"Ok":["GATTACA"]}
+Error: run failed
+{"Err":["@narrow: byte 0x4E 'N' at [3] is not a symbol of the alphabet ACGT"]}
+exit 1
+{"Ok":["T"]}
+Error: run failed
+{"Err":["@narrow: byte 0x4E 'N' is not a symbol of the alphabet ACGT"]}
+exit 1
+{"Ok":["GAT"]}
+Error: run failed
+{"Err":["@narrow: byte 0x78 'x' at [2] is not a symbol of the alphabet ACGT"]}
+exit 1
+{"Ok":["AC"]}
+Error: run failed
+{"Err":["@narrow: byte 0x00 at [1] is not a symbol of the alphabet ACGT"]}
+exit 1
+{"Ok":[["AC","T"]]}
+Error: run failed
+{"Err":["@narrow: byte 0x4E 'N' at [1][1] is not a symbol of the alphabet ACGT"]}
+exit 1

@@ -1,0 +1,8 @@
+--- list ---
+golden/shapes    module 0.2.0 golden - explicit TIME
+golden/shapes-py module 0.1.0 golden - explicit TIME
+--- list -d ---
+golden/shapes    module 0.2.0 golden - explicit TIME Shapes for the listing test
+golden/shapes-py module 0.1.0 golden - explicit TIME -
+--- fields ---
+7

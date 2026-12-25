@@ -26,12 +26,12 @@ const PID_READ_SITES: &[&str] = &[
     "morloc-runtime/custody.rs::open",
     "morloc-runtime-types/process.rs::token",
     "morloc-runtime-types/recoverable_lock.rs::ensure_ready",
-    "morloc-nexus/process.rs::make_tmpdir",
+    "morloc-nexus/process.rs::make_run_dir",
     "morloc-nexus/process.rs::make_job_hash",
     "morloc-nexus/runlog.rs::render",
     "morloc-nexus/stdio_server.rs::start",
     "morloc-nexus/stdio_server.rs::assert_nexus_pid",
-    "morloc-nexus/main.rs::run_call_packet",
+    "morloc-nexus/lib.rs::run_call_packet",
     "morloc-nexus/process.rs::init_shm",
     "morloc-nexus/mcp.rs::new_session_id",
     "morloc-runtime/ipc_ffi.rs::recv",
@@ -1163,6 +1163,10 @@ fn collect_tests(items: &[syn::Item], names: &mut HashSet<String>) {
 fn model_items_are_checked() {
     let scan = scan_rust();
     let integration = integration_test_names();
+    let standalone = model_dir().join("../../test-suite/integration/suites/standalone/run-tests.sh");
+    let standalone = std::fs::read_to_string(standalone).unwrap();
+    let rust_cache = model_dir().join("../../test-suite/integration/suites/rust-cache/run-tests.sh");
+    let rust_cache = std::fs::read_to_string(rust_cache).unwrap();
     let items = model_items();
     let golden_tests = golden_test_names(&repo_root().join("test-suite/golden"));
     let mut problems = Vec::new();
@@ -1182,6 +1186,10 @@ fn model_items_are_checked() {
                         golden_tests.contains(dir)
                     } else if let Some(cfg) = check.strip_prefix("tla:") {
                         model_dir().join("tla").join(format!("{cfg}.cfg")).exists()
+                    } else if let Some(case) = check.strip_prefix("standalone:") {
+                        standalone.contains(&format!("check {case} ")) || standalone.contains(&format!("bad \"{case}:"))
+                    } else if let Some(case) = check.strip_prefix("rust-cache:") {
+                        rust_cache.contains(&format!("expect {case} "))
                     } else {
                         scan.fn_names.contains(check) || integration.contains(check)
                     };
@@ -1569,7 +1577,7 @@ fn every_process_id_read_is_reviewed() {
 fn every_host_installs_the_panic_hook() {
     let repo = repo_root();
     let hosts = [
-        (vec![crate_dir("morloc-nexus").join("src/main.rs")], "fn main(", "morloc_install_panic_hook(Some("),
+        (vec![crate_dir("morloc-nexus").join("src/lib.rs")], "fn nexus_main(", "morloc_install_panic_hook(Some("),
         (module_files("morloc-runtime", "pool_ffi"), "fn pool_main(", "panic_ffi::install(None)"),
         (vec![repo.join("binders/py/pymorloc.c")], "PyInit_pymorloc(void) {", "morloc_install_panic_hook(NULL)"),
         (vec![repo.join("binders/r/rmorloc.c")], "static void _r_init_impl(DllInfo *info) {", "morloc_install_panic_hook(NULL)"),
@@ -1595,6 +1603,8 @@ fn only_catch_scopes_catch_a_panic() {
         "morloc-runtime/stream/local.rs::with_process_local_slot",
         "rustmorloc/lib.rs::dispatch_guard",
         "rustmorloc/lib.rs::mlc_try",
+        // FMT-15: raised again as a failed conversion.
+        "rustmorloc/lib.rs::crossing",
         // SLOT-25: holds a decoder's throw across the runtime call, then resumes it.
         "rustmorloc/lib.rs::next_decode",
         "rustmorloc/lib.rs::slice_begin",
@@ -1614,13 +1624,25 @@ fn only_catch_scopes_catch_a_panic() {
     assert!(stray.is_empty(), "PANIC-2: catch_unwind outside a catch scope: {stray:?}{}", moved_note(&gone, &stray));
 }
 
+// SOLO-9
+#[test]
+fn the_static_runtime_crate_has_the_runtime_crates_dependencies() {
+    let deps = |c: &str| {
+        let text = std::fs::read_to_string(rust_root().join(c).join("Cargo.toml")).unwrap();
+        let from = text.split_once("[dependencies]\n").unwrap().1;
+        let table = from.split("\n[").next().unwrap();
+        table.lines().filter(|l| !l.is_empty() && !l.starts_with('#')).map(String::from).collect::<Vec<_>>()
+    };
+    assert_eq!(deps("morloc-runtime"), deps("morloc-runtime-static"));
+}
+
 #[test]
 fn every_crate_refuses_to_build_without_unwinding() {
     let repo = repo_root();
     for path in [
         "runtime/morloc-runtime/src/lib.rs",
         "binders/rust/rustmorloc/src/lib.rs",
-        "runtime/morloc-nexus/src/main.rs",
+        "runtime/morloc-nexus/src/lib.rs",
         "binders/rust/pool.rs",
     ] {
         let text = std::fs::read_to_string(repo.join(path)).unwrap();
@@ -1672,7 +1694,9 @@ impl<'ast> Visit<'ast> for CAbiRule {
         syn::visit::visit_impl_item_fn(self, f);
     }
     fn visit_foreign_item_fn(&mut self, f: &'ast syn::ForeignItemFn) {
-        if !self.in_test {
+        // SOLO-7: the unwinder is C, and libc declares no part of it.
+        let unwinder = ["unw_init_local", "unw_step", "unw_get_reg"].iter().any(|n| f.sig.ident == n);
+        if !self.in_test && !unwinder {
             self.found.push(format!("{} is declared foreign, so a call to it crosses a C boundary", f.sig.ident));
         }
     }
@@ -1855,10 +1879,14 @@ fn every_rust_crate_in_the_repository_is_scanned() {
     for top in ["runtime", "binders"] {
         manifests(&repo_root().join(top), &mut found);
     }
+    let shared = crate_dir("morloc-runtime-static");
+    let toml = std::fs::read_to_string(shared.join("Cargo.toml")).unwrap();
+    assert!(toml.contains("path = \"../morloc-runtime/src/lib.rs\""), "its sources are morloc-runtime's");
+    assert_eq!(std::fs::read_dir(&shared).unwrap().count(), 1, "it has no source of its own");
     let unscanned: Vec<String> = found
         .iter()
         .map(|f| f.parent().unwrap().to_path_buf())
-        .filter(|dir| *dir != rust_root() && !CRATES.iter().any(|k| crate_dir(k) == *dir))
+        .filter(|dir| *dir != rust_root() && *dir != shared && !CRATES.iter().any(|k| crate_dir(k) == *dir))
         .map(|dir| dir.display().to_string())
         .collect();
     assert!(unscanned.is_empty(), "crates the source rules do not scan (add them to CRATES): {unscanned:?}");

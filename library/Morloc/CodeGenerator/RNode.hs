@@ -70,6 +70,7 @@ rnodeChildren (RN e) = case e of
   VariantN _ _ _ xs -> map RN xs
   NullN _ -> []
   DoBlockN _ x -> [RN x]
+  DebugWrapN _ _ args x -> RN x : [RUse i | (Arg i _, _) <- args]
   EvalN _ x -> [RN x]
   CoerceN _ _ x -> [RN x]
   IfN _ c t f -> [RN c, RN t, RN f]

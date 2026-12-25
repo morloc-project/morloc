@@ -104,7 +104,7 @@ moduleDir c sub = MS.combine (MS.combine (configState c) "modules") sub
 
 -- | Regenerable rustmorloc/pool cargo build cache, under the state root.
 rustBuildDir :: Config -> Path
-rustBuildDir c = MS.combine (configState c) "cache/rust-build"
+rustBuildDir c = MS.combine (configState c) "cache/rust-base/pool"
 
 -- | Module-pin snapshot directory (state). Holds zero or more snapshot files
 -- (one @name hash@ per line) that pin module git hashes for on-demand install.

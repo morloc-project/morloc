@@ -12,7 +12,7 @@ all:
 	$(call RUN,suspendedHome 1)
 	$(call RUN,aliasHome 1)
 	./nexus relayedAway 1 >> obs.txt 2>> obs.err
-	if morloc typecheck -v --realize main.loc > check.err 2> /dev/null && ! grep -q 'cost check' check.err; then echo "OK: built placement costs the least" >> obs.txt; else echo "UNEXPECTED: built placement does not cost the least found" >> obs.txt; fi
+	if morloc dump placement -v main.loc > check.err 2> /dev/null && ! grep -q 'cost check' check.err; then echo "OK: built placement costs the least" >> obs.txt; else echo "UNEXPECTED: built placement does not cost the least found" >> obs.txt; fi
 	$(call REFUSED,bad-chosen,cannot leave the pool that made it)
 	$(call REFUSED,bad-do,cannot leave the pool that made it)
 	$(call REFUSED,bad-suspended,cannot leave the pool that made it)

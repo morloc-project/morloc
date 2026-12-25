@@ -9,3 +9,5 @@ __pycache__
 nexus-*
 native-cpp
 native-rs
+/symbol-scan/target
+/symbol-scan/Cargo.lock

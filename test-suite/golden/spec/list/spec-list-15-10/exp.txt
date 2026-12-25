@@ -1,0 +1,39 @@
+--- list golden/ops:(<+) ---
+infixr 5 (<+)
+--' Keep the list
+(<+) :: [a] -> a -> [a]
+(<+) xs x = xs
+  at STATE/src/morloc/plane/golden/ops/main.loc:9
+--- list golden/ops:combine ---
+class Combine a where
+  --' Combine two values
+  combine :: a -> a -> a
+  at STATE/src/morloc/plane/golden/ops/main.loc:15
+
+  instance Combine Real
+    morloc  STATE/src/morloc/plane/golden/ops/main.loc:18
+      combine x y = x
+    py      "combine_real"  STATE/src/morloc/plane/golden/ops-py/ops.py
+  instance Combine Str
+    py      "max"
+--- list :combine ---
+class Combine a where
+  --' Combine two values
+  combine :: a -> a -> a
+  in golden/ops
+  at STATE/src/morloc/plane/golden/ops/main.loc:15
+
+  instance Combine Real
+    morloc  STATE/src/morloc/plane/golden/ops/main.loc:18
+      combine x y = x
+    py      "combine_real"  STATE/src/morloc/plane/golden/ops-py/ops.py
+  instance Combine Str
+    py      "max"
+--- list golden/ops:Combine ---
+--' Things that combine
+class Combine a where
+  --' Combine two values
+  combine :: a -> a -> a
+  at STATE/src/morloc/plane/golden/ops/main.loc:13
+
+  instance Combine Real  STATE/src/morloc/plane/golden/ops/main.loc:17

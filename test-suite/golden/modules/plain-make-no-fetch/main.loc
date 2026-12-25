@@ -1,0 +1,5 @@
+-- A plain build installs nothing: a missing module is an error naming the
+-- remedy. A build that changes the environment fetches it.
+module main (f)
+
+import golden/nothere (f)

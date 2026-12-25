@@ -562,6 +562,7 @@ mod tests {
             PACKET_STATUS_FAIL = PACKET_STATUS_FAIL,
             PACKET_STATUS_PIPE_CLOSED = PACKET_STATUS_PIPE_CLOSED,
             PACKET_STATUS_PEER_DIED = PACKET_STATUS_PEER_DIED,
+            PACKET_STATUS_CONVERSION_FAILED = PACKET_STATUS_CONVERSION_FAILED,
             MLC_RESULT_PIPE_CLOSED = t::MLC_RESULT_PIPE_CLOSED,
             MORLOC_INLINE_THRESHOLD = MORLOC_INLINE_THRESHOLD,
             MORLOC_METADATA_TYPE_SCHEMA_STRING = METADATA_TYPE_SCHEMA_STRING,
@@ -607,6 +608,7 @@ mod tests {
             MLC_WRITE_WOULD_BLOCK = t::MLC_WRITE_WOULD_BLOCK,
             MLC_PLACE_VALID_TEXT = t::MLC_PLACE_VALID_TEXT,
             MLC_WRITE_NOT_TEXT = t::MLC_WRITE_NOT_TEXT,
+            MLC_WRITE_NOT_SYMBOL = t::MLC_WRITE_NOT_SYMBOL,
         ]
     }
 
@@ -671,6 +673,8 @@ mod tests {
                 Cond => MORLOC_X_COND,
                 Chain => MORLOC_X_CHAIN,
                 Lets => MORLOC_X_LETS,
+                Widen => MORLOC_X_WIDEN,
+                Narrow => MORLOC_X_NARROW,
             ]),
             enum_twin!(MorlocAppExpressionType, "morloc_app_expression_type", [
                 Pattern => APPLY_PATTERN,

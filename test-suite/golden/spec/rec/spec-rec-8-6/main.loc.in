@@ -1,0 +1,20 @@
+-- REC-8: a struct with a field of another type does not build, though the
+-- struct never crosses and no morloc code reads the field.
+module main (run, spare)
+
+import root-EXT
+
+record Held where
+  x :: Real
+  n :: Int
+record LANG => Held = "Held"
+
+source LANG from "held.EXT" ("mk_held" as mkHeld, "count")
+mkHeld :: Int -> Held
+count :: Held -> Int
+
+run :: Int -> Int
+run n = count (mkHeld n)
+
+spare :: Int
+spare = 0

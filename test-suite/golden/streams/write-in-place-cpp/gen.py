@@ -18,6 +18,7 @@ def string():
     if k < 0.2: return "\u00e9\u4e2d" * r.randint(1, 5)
     if k < 0.25: return "a\u0000b"
     return "x" * r.randint(1, 30)
+def dna(n): return "".join(r.choice("ACGT") for _ in range(n))
 def lst(f, n=8): return [f() for _ in range(r.randint(0, n))]
 def opt(f): return None if r.random() < 0.3 else f()
 def shape():
@@ -45,6 +46,8 @@ gens = {
     "Strs3": lambda: [lst(string, 3) for _ in range(r.randint(0, 3))],
     "Strs": lambda: lst(string, 6),
     "U8ss": lambda: lst(lambda: lst(lambda: r.randint(0, 255), 80), 5),
+    "Dnas": lambda: dna(r.choice([0, 1, 7, 64, 150, 4100])),
+    "Dnass": lambda: [dna(r.choice([0, 3, 150, 5000])) for _ in range(r.randint(0, 4))],
     "Realss": lambda: lst(lambda: lst(real), 4),
     "Bools": lambda: lst(lambda: r.random() < 0.5, 80),
     "Boolss": lambda: lst(lambda: lst(lambda: r.random() < 0.5, 70), 4),
@@ -60,6 +63,10 @@ for name, g in gens.items():
     batches = [[g() for _ in range(n)] for n in SIZES]
     if name in ("Bool", "I8", "Int"):
         batches.append([g() for _ in range(10000)])
+    if name == "Dnas":
+        batches.append([dna(3), dna(300000), dna(2)])
+    if name == "Dnass":
+        batches.append([[dna(3), dna(300000)], [], [dna(1)]])
     text = json.dumps(batches)
     if name == "Rose":
         text = text[:-1] + ", [" + json.dumps(rose(2)) + ", " + deep_rose(10000) + ", " + json.dumps(rose(2)) + "]]"

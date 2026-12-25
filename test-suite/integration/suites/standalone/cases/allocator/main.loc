@@ -1,0 +1,6 @@
+module main (three)
+
+import root-rust
+
+source Rust from "code.rs" ("three")
+three :: Int -> Int

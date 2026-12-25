@@ -1,0 +1,9 @@
+module extra (v)
+
+v :: Int
+v = 1
+
+module spare (s)
+
+s :: Int
+s = 2

@@ -23,7 +23,7 @@ pub fn produce_route<F: Fn(&Vec<i64>)>(sink: F) {
     sink(&vec![1000 + n]);
 }
 
-pub fn show_ints(xs: &Vec<i64>) -> String {
+pub fn show_ints(xs: &[i64]) -> String {
     let mut out = String::from("rust");
     for x in xs {
         out.push_str(&format!(" {}", x));
@@ -32,7 +32,7 @@ pub fn show_ints(xs: &Vec<i64>) -> String {
     out
 }
 
-pub fn add_batch(acc: i64, xs: &Vec<i64>) -> i64 {
+pub fn add_batch(acc: i64, xs: &[i64]) -> i64 {
     acc + xs.len() as i64
 }
 

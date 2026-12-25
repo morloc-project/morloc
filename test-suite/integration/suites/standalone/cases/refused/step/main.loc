@@ -1,0 +1,12 @@
+-- A bracket on a type whose instance is written in Python only.
+module main (second)
+
+import root-py
+
+newtype Pr a = (a, a)
+type Py => (Pr a) = "tuple[$1,$1]" a
+instance Indexable Pr where
+  source Py from "../code.py" ("first" as __access_index__)
+
+second :: Pr Int -> Int
+second m = .[1] m

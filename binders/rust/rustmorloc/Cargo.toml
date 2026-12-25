@@ -1,11 +1,16 @@
 [package]
 name = "rustmorloc"
-version = "0.117.0"
+version = "0.118.0"
 edition = "2021"
 description = "Direct voidstar <-> native-Rust marshaller for the morloc Rust pool member"
 
 [lib]
 crate-type = ["rlib"]
+
+[features]
+# Linked into one executable with the runtime crate (SOLO-9), so the shared
+# libmorloc is not linked.
+standalone = []
 
 [dependencies]
 libc = "0.2"

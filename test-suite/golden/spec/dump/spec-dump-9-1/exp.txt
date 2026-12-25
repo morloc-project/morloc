@@ -1,0 +1,59 @@
+SigE countdown :: Int -> [Int] #
+AssE countdown #
+  LamE n #
+    IfE #
+      AppE #
+        VarE <= #
+        VarE n #
+        IntE 0 #
+      LstE #
+      AppE #
+        VarE cons #
+        VarE n #
+        AppE #
+          VarE countdown #
+          AppE #
+            VarE - #
+            VarE n #
+            IntE 1 #
+VarS countdown [1 alternatives] # :: Int -> [Int]
+  LamS n # :: Int -> [Int]
+    IfS # :: [Int]
+      AppS # :: Bool
+        VarS <= [2 alternatives] # :: Int -> Int -> Bool
+          ExeS cpp <= # :: Int -> Int -> Bool
+          ExeS py <= # :: Int -> Int -> Bool
+        BndS n # :: Int
+        IntS 0 # :: Int
+      LstS # :: [Int]
+      AppS # :: [Int]
+        VarS cons [2 alternatives] # :: Int -> [Int] -> [Int]
+          ExeS cpp morloc_cons # :: Int -> [Int] -> [Int]
+          ExeS py morloc_cons # :: Int -> [Int] -> [Int]
+        BndS n # :: Int
+        AppS # :: [Int]
+          CallS countdown # :: Int -> [Int]
+          AppS # :: Int
+            VarS - [2 alternatives] # :: Int -> Int -> Int
+              ExeS cpp - # :: Int -> Int -> Int
+              ExeS py - # :: Int -> Int -> Int
+            BndS n # :: Int
+            IntS 1 # :: Int
+pool cpp
+  SerialManifold m# countdown (s#: Serial Int)
+    NativeLetS n# = DeserializeN(s#)
+    NativeLetS n# = m#(n#)
+    ReturnS(SerializeS(n#))
+  NativeManifold m# (n#: Int)
+    NativeLetN n# = AppExeN <=(n#, IntN(0))
+    NativeLetN n# = IfN(n#, {
+      NativeLetN n# = ListN
+      n#
+    }, {
+      NativeLetN n# = AppExeN -(n#, IntN(1))
+      NativeLetN n# = AppExeN m#(n#)
+      NativeLetN n# = AppExeN morloc_cons(n#, n#)
+      n#
+    })
+    ReturnN(n#)
+serialize 1, deserialize 1, foreign calls 0

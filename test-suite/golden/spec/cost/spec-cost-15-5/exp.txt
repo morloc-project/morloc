@@ -1,3 +1,2 @@
-placement:
-
+run  nexus  :: [R] -> [Int] -- main.loc:10
 [1,2]

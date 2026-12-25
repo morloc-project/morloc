@@ -5,9 +5,17 @@
 # directly. The Rust guard is tested in rustmorloc (fv.rs).
 import sys
 
+
+class Runtime:
+    @staticmethod
+    def conversion_failed(why):
+        raise RuntimeError(why)
+
+
 src = open(sys.argv[1]).read()
 ns = {"__name__": "pool"}
 exec(compile(src, sys.argv[1], "exec"), ns)
+ns["morloc"] = Runtime
 reify = ns["mlc_reify"]
 
 

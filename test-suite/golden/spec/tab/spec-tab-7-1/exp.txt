@@ -1,0 +1,18 @@
+skipping export 'pick', which is not a command: nothing checks, when a command starts, the condition on names its signature states (TAB-7): the name 'f' must be one of the names "x", "y"
+skipping export 'joined', which is not a command: nothing checks, when a command starts, the condition on names its signature states (TAB-7): the columns of 'r1' and the columns of 'r2' must have no name in common
+skipping export 'countdown', which is not a command: nothing checks, when a command starts, the condition on names its signature states (TAB-7): the name 'f' must be one of the names "x", "y"
+Commands:
+  joinedRows  
+  viaPy       
+  viaR        
+  named       
+
+3
+"y"
+3
+[4,3]
+REFUSED
+REFUSED
+REFUSED
+REFUSED
+This function cannot have an action or a `@parse` argument: its signature states a condition on names, and nothing checks one when a command starts (TAB-7).

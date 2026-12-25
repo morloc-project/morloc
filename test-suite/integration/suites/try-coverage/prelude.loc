@@ -1,0 +1,255 @@
+escapable effect Rand
+source @L from "@F" ("roll", "boom", "add", "total", "sumL")
+source @OL from "@OF" ("boom" as fboom, "valP")
+source @L from "@F" ("mkP")
+newtype P = Int
+type @L => P = "P"
+type @OL => P = "P"
+instance Packable Int P where
+  source @L from "@F" ("p_pack" as pack, "p_unpack" as unpack)
+  source @OL from "@OF" ("p_pack" as pack, "p_unpack" as unpack)
+mkP :: Int -> P
+valP :: P -> Int
+roll :: Int -> <Rand> Int
+boom :: Int -> Int
+fboom :: Int -> Int
+add :: Int -> Int -> Int
+total :: (Int, Int) -> Int
+sumL :: [Int] -> Int
+record R where
+  ra :: Int
+  rb :: Int
+data Box = Box Int
+data Job = Job (<Rand> Int) | Idle
+class Meth a where
+  meth :: a -> Int
+instance Meth Int where
+  meth x = add x 1
+chk :: Int -> Int
+chk n
+  ? n < 1 = @throw "bad"
+  : n
+gate :: Int -> Int -> Int
+gate n k = add n k
+plus2 :: Int -> Int -> Int
+plus2 x y = add x (add y 1)
+d1 :: Int -> Int
+d1 x = d2 (add x 1)
+d2 :: Int -> Int
+d2 x = add x 2
+useR :: R -> Int
+useR r = add (.ra r) (.rb r)
+unbox :: Box -> Int
+unbox b = match b
+  | (Box k) = k
+apply1 :: (a -> b) -> a -> b
+apply1 f x = f x
+viaWhere :: Int -> Int
+viaWhere x = add y y
+  where
+    y = add x 1
+loopT :: Int -> Int -> Int
+loopT k acc
+  ? k < 1 = acc
+  : loopT (k - 1) (add acc 1)
+loopN :: Int -> Int -> Int
+loopN k x
+  ? k < 1 = x
+  : add 1 (loopN (k - 1) x)
+downT :: Int -> Int -> Int
+downT k n
+  ? k < 1 = chk n
+  : downT (k - 1) n
+downN :: Int -> Int -> Int
+downN k n
+  ? k < 1 = chk n
+  : add 1 (downN (k - 1) n)
+wbad :: Int -> Int
+wbad n = add y n
+  where
+    y = chk n
+lbad :: Int -> Int
+lbad n = let y = chk n in add y y
+gconst :: Int -> Int
+gconst n = let y = chk 0 in add y n
+optTag :: ?Int -> Int
+optTag o = ? isNull o = 0 : 1
+idx :: Int -> Int
+idx n = .[9] [n, 2]
+orZero :: Try Str Int -> Int
+orZero r = match r
+  | (Ok v) = v
+  | (Err e) = @throw e
+orElse :: Try Str Int -> Int -> Int
+orElse r d = match r
+  | (Ok v) = add v d
+  | (Err _) = d
+rep :: Try Str Int -> Str
+rep r = match r
+  | (Ok _) = "ok"
+  | (Err _) = "caught"
+join2 :: Str -> Str -> Str
+join2 a b = ? a == b = a : "mixed #{a} #{b}"
+joinL :: [Str] -> Str
+joinL xs = fold join2 (.[0] xs) xs
+act :: Int -> <Rand> Int
+act n
+  ? n < 1 = @throw "bad"
+  : roll n
+actLet :: Int -> <Rand> Int
+actLet n = let k = chk n in roll k
+actWhere :: Int -> <Rand> Int
+actWhere n = roll k
+  where
+    k = chk n
+actRec :: Int -> Int -> <Rand> Int
+actRec k n
+  ? k < 1 = roll (chk n)
+  : actRec (k - 1) n
+applyS :: (Int -> <Rand> Int) -> Int -> <Rand> Int
+applyS f n = f n
+stagedS :: Int -> Int -> <Rand> Int
+stagedS a = \n -> let k = chk n in roll (add k a)
+twiceS :: <Rand> Int -> <Rand> Int
+twiceS s = do
+  a <- s
+  b <- s
+  add a b
+wrapS :: <Rand> Int -> <Rand> Int
+wrapS s = do
+  x <- s
+  add x 1
+firstS :: [<Rand> Int] -> <Rand> Int
+firstS xs = match xs
+  | [s] = s
+  | _ = roll 1
+runJob :: Job -> <Rand> Int
+runJob j = match j
+  | (Job s) = s
+  | Idle = roll 1
+factS :: Int -> <Rand> Int
+factS n = do
+  let k = chk n
+  roll k
+safe :: <Rand> Int -> <Rand> Str
+safe s = do
+  r <- @try s
+  rep r
+safeVia :: <Rand> Int -> <Rand> Str
+safeVia s = safe s
+slz :: Int -> Int
+slz n = sumL (.[0:2:0] [n, 2])
+wbad2 :: Int -> Int
+wbad2 n = add (match (@try y) | (Ok v) = v | (Err _) = 1) y
+  where
+    y = chk n
+topBad :: Int
+topBad = chk 0
+plusTop :: Int -> Int
+plusTop n = add topBad n
+apply2 :: (a -> b -> c) -> a -> b -> c
+apply2 f x y = f x y
+pfreeS :: Int -> <Rand> Int
+pfreeS = act . plus0
+plus0 :: Int -> Int
+plus0 n = add n 0
+stagedW :: Int -> Int -> <Rand> Int
+stagedW a = let k = chk a in \n -> roll (add k n)
+act2 :: Int -> <Rand> Int
+act2 n = act (add n 0)
+genS :: Int -> a -> <Rand> a
+genS n x = ? n < 1 = @throw "bad" : (do x)
+pickG :: Int -> a -> a
+pickG n x = ? n < 1 = @throw "bad" : x
+mutA :: Int -> Int -> <Rand> Int
+mutA k n = ? k < 1 = roll (chk n) : mutB (k - 1) n
+mutB :: Int -> Int -> <Rand> Int
+mutB k n = ? k < 1 = roll (chk n) : mutA (k - 1) n
+suspC :: Int -> <Rand> Int
+suspC n = do
+  x <- badS
+  add x n
+badS :: <Rand> Int
+badS = roll (chk 0)
+tryF :: (Int -> Int) -> Int -> Str
+tryF f x = rep (@try (f x))
+tryS :: (Int -> <Rand> Int) -> Int -> <Rand> Str
+tryS f x = do
+  r <- @try (f x)
+  rep r
+mkAdd :: Int -> Int -> Int
+mkAdd a = let k = chk a in \n -> add k n
+cfun :: Int -> Int
+cfun = mkAdd 0
+cact :: Int -> <Rand> Int
+cact = stagedW 1
+pfchk :: Int -> <Rand> Int
+pfchk = act . chk
+-- a function that a computation chooses
+pickedF :: Int -> Int
+pickedF = ? chk 0 == 1 = d1 : d2
+wherePicked :: Int -> Int
+wherePicked n = f 1
+  where
+    f = ? chk n == 1 = d1 : d2
+pickedS :: Int -> <Rand> Int
+pickedS = ? chk 0 == 1 = act : roll
+givenS :: Int -> <Rand> Int
+givenS = pickG 0 act
+record Acts where
+  first :: Int -> <Rand> Int
+  second :: Int
+runActs :: Acts -> Int -> <Rand> Int
+runActs r n = (.first r) n
+withF :: (Int -> <Rand> Int) -> Int -> <Rand> Str
+withF f n = safe (f n)
+withR :: Acts -> Int -> <Rand> Str
+withR r n = safe ((.first r) n)
+data Held = Held (Int -> <Rand> Int)
+runFn :: Held -> Int -> <Rand> Int
+runFn b n = match b
+  | (Held f) = f n
+type Roll = <Rand> Int
+aliased :: Int -> Roll
+aliased n = ? n < 1 = @throw "bad" : roll n
+class Go a where
+  mkGo :: a -> b -> b
+instance Go Int where
+  mkGo x y = ? x < 1 = @throw "bad" : y
+stagedV :: Int -> Int -> <Rand> Int
+stagedV a = \n -> roll (add k n)
+  where
+    k = chk a
+underLet :: Int -> <Rand> Int
+underLet = let k = chk 0 in \n -> roll (add k n)
+lookedUp :: Int -> <Rand> Int
+lookedUp n = .[9] [roll n, roll 2]
+-- recursive, so a call of one is never replaced by its body
+applyR :: Int -> (Int -> <Rand> Int) -> Int -> <Rand> Int
+applyR k f x = ? k < 1 = f x : applyR (k - 1) f x
+safeR :: Int -> <Rand> Int -> <Rand> Str
+safeR k s = ? k < 1 = safe s : safeR (k - 1) s
+tryR :: Int -> (Int -> <Rand> Int) -> <Rand> Str
+tryR k f = ? k < 1 = (do { r <- @try (f k); rep r }) : tryR (k - 1) f
+tryP :: Int -> (Int -> Int) -> Str
+tryP k f = ? k < 1 = rep (@try (f k)) : tryP (k - 1) f
+-- the second definition is the cheaper one
+unchosen :: Int
+unchosen = add topBad (d1 (d1 (d1 1)))
+unchosen = 5
+beside :: Int -> Str -> Str
+beside n s = ? n < 1000 = s : "big"
+repO :: Try Str ?Int -> Str
+repO r = match r
+  | (Ok _) = "ok"
+  | (Err _) = "caught"
+safeO :: <Rand> ?Int -> <Rand> Str
+safeO s = do
+  r <- @try s
+  repO r
+judge :: Int -> Str -> Str -> Str -> Str -> Str
+judge n name low high got
+  ? got == (? n < 1 = low : high) = ""
+  : " #{name}=#{got}"
+wrongs :: [Str] -> Str
+wrongs xs = fold (\a x -> "#{a}#{x}") "" xs

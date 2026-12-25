@@ -412,6 +412,54 @@ patTests =
           | Dot = 0.0
         |]
     , rejectSaying
+        "spec-pat-10-1"
+        "gives the constructor 'Ok' 0 fields, but it has 1"
+        [r|
+        module main (f)
+        data Res e a = Err e | Ok a
+        f :: Res Str [Int] -> Int
+        f | Ok ys = 1
+          | Err e = 0
+        |]
+    , rejectSaying
+        "spec-pat-10-2"
+        "gives the constructor 'Circle' 0 fields, but it has 1"
+        [r|
+        module main (f)
+        data Shape = Circle Real | Dot
+        f :: Shape -> Real
+        f | Dot q = 0.0
+          | Circle r = r
+        |]
+    , rejectSaying
+        "spec-pat-10-3"
+        "takes 2 arguments, but its type accepts 1"
+        [r|
+        module main (f)
+        f :: Int -> Int
+        f x y = x
+        |]
+    , rejectSaying
+        "spec-pat-10-4"
+        "takes 2 arguments, but its type accepts 1"
+        [r|
+        module main (f)
+        data Shape = Circle Real | Dot
+        f :: Shape -> Real
+        f | (Circle r) q = r
+          | Dot q = 0.0
+        |]
+    , accept
+        "spec-pat-10-5"
+        [r|
+        module main (f, g)
+        type Op = Int -> Int
+        f :: Int -> Op
+        f x y = x
+        g :: Int -> Int -> Int
+        g x = \y -> x
+        |]
+    , rejectSaying
         "a constructor pattern with too few fields inside an open tuple pattern is rejected"
         "fields, but it has"
         [r|

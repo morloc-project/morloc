@@ -1,0 +1,231 @@
+--- py ---
+atCall 1: "caught"
+atCall 5: "ok 105"
+atCall 200: "caught"
+inTry 1: "caught"
+inTry 5: "ok 105"
+inTry 200: "caught"
+viaLet 1: "caught"
+viaLet 5: "ok 105"
+viaLet 200: "caught"
+viaTwo 1: "caught"
+viaTwo 5: "ok 105"
+viaTwo 200: "caught"
+coerced 1: "caught"
+coerced 5: "ok"
+coerced 200: "caught"
+coercedVar 1: "caught"
+coercedVar 5: "ok"
+coercedVar 200: "caught"
+labeled 1: "caught"
+labeled 5: "ok 105"
+labeled 200: "caught"
+wrapped 1: "caught"
+wrapped 5: "ok 106"
+wrapped 200: "caught"
+staged 1: "caught"
+staged 5: "ok 105"
+staged 200: "caught"
+inTuple 1: "caught"
+inTuple 5: "ok 105"
+inTuple 200: "caught"
+literal 1: "caught"
+literal 5: "ok 105"
+literal 200: "caught"
+partial 1: "caught"
+partial 5: "ok 106"
+partial 200: "caught"
+passed 1: ["caught","ok 103"]
+passed 5: ["ok 106","ok 107"]
+passed 200: ["caught","caught"]
+once 1: failed
+once 5: [106,107]
+once 200: failed
+both 1: ["caught","caught"]
+both 5: ["ok 105","ok 105"]
+both 200: ["caught","caught"]
+pureArg 1: failed
+pureArg 5: "ok 105"
+pureArg 200: "caught"
+letThenTry 1: "caught"
+letThenTry 5: "ok 105"
+letThenTry 200: "caught"
+2
+2
+[105,105]
+--- r ---
+atCall 1: "caught"
+atCall 5: "ok 105"
+atCall 200: "caught"
+inTry 1: "caught"
+inTry 5: "ok 105"
+inTry 200: "caught"
+viaLet 1: "caught"
+viaLet 5: "ok 105"
+viaLet 200: "caught"
+viaTwo 1: "caught"
+viaTwo 5: "ok 105"
+viaTwo 200: "caught"
+coerced 1: "caught"
+coerced 5: "ok"
+coerced 200: "caught"
+coercedVar 1: "caught"
+coercedVar 5: "ok"
+coercedVar 200: "caught"
+labeled 1: "caught"
+labeled 5: "ok 105"
+labeled 200: "caught"
+wrapped 1: "caught"
+wrapped 5: "ok 106"
+wrapped 200: "caught"
+staged 1: "caught"
+staged 5: "ok 105"
+staged 200: "caught"
+inTuple 1: "caught"
+inTuple 5: "ok 105"
+inTuple 200: "caught"
+literal 1: "caught"
+literal 5: "ok 105"
+literal 200: "caught"
+partial 1: "caught"
+partial 5: "ok 106"
+partial 200: "caught"
+passed 1: ["caught","ok 103"]
+passed 5: ["ok 106","ok 107"]
+passed 200: ["caught","caught"]
+once 1: failed
+once 5: [106,107]
+once 200: failed
+both 1: ["caught","caught"]
+both 5: ["ok 105","ok 105"]
+both 200: ["caught","caught"]
+pureArg 1: failed
+pureArg 5: "ok 105"
+pureArg 200: "caught"
+letThenTry 1: "caught"
+letThenTry 5: "ok 105"
+letThenTry 200: "caught"
+2
+2
+[105,105]
+--- cpp ---
+atCall 1: "caught"
+atCall 5: "ok 105"
+atCall 200: "caught"
+inTry 1: "caught"
+inTry 5: "ok 105"
+inTry 200: "caught"
+viaLet 1: "caught"
+viaLet 5: "ok 105"
+viaLet 200: "caught"
+viaTwo 1: "caught"
+viaTwo 5: "ok 105"
+viaTwo 200: "caught"
+coerced 1: "caught"
+coerced 5: "ok"
+coerced 200: "caught"
+coercedVar 1: "caught"
+coercedVar 5: "ok"
+coercedVar 200: "caught"
+labeled 1: "caught"
+labeled 5: "ok 105"
+labeled 200: "caught"
+wrapped 1: "caught"
+wrapped 5: "ok 106"
+wrapped 200: "caught"
+staged 1: "caught"
+staged 5: "ok 105"
+staged 200: "caught"
+inTuple 1: "caught"
+inTuple 5: "ok 105"
+inTuple 200: "caught"
+literal 1: "caught"
+literal 5: "ok 105"
+literal 200: "caught"
+partial 1: "caught"
+partial 5: "ok 106"
+partial 200: "caught"
+passed 1: ["caught","ok 103"]
+passed 5: ["ok 106","ok 107"]
+passed 200: ["caught","caught"]
+once 1: failed
+once 5: [106,107]
+once 200: failed
+both 1: ["caught","caught"]
+both 5: ["ok 105","ok 105"]
+both 200: ["caught","caught"]
+pureArg 1: failed
+pureArg 5: "ok 105"
+pureArg 200: "caught"
+letThenTry 1: "caught"
+letThenTry 5: "ok 105"
+letThenTry 200: "caught"
+2
+2
+[105,105]
+--- rust ---
+atCall 1: "caught"
+atCall 5: "ok 105"
+atCall 200: "caught"
+inTry 1: "caught"
+inTry 5: "ok 105"
+inTry 200: "caught"
+viaLet 1: "caught"
+viaLet 5: "ok 105"
+viaLet 200: "caught"
+viaTwo 1: "caught"
+viaTwo 5: "ok 105"
+viaTwo 200: "caught"
+coerced 1: "caught"
+coerced 5: "ok"
+coerced 200: "caught"
+coercedVar 1: "caught"
+coercedVar 5: "ok"
+coercedVar 200: "caught"
+labeled 1: "caught"
+labeled 5: "ok 105"
+labeled 200: "caught"
+wrapped 1: "caught"
+wrapped 5: "ok 106"
+wrapped 200: "caught"
+staged 1: "caught"
+staged 5: "ok 105"
+staged 200: "caught"
+inTuple 1: "caught"
+inTuple 5: "ok 105"
+inTuple 200: "caught"
+literal 1: "caught"
+literal 5: "ok 105"
+literal 200: "caught"
+partial 1: "caught"
+partial 5: "ok 106"
+partial 200: "caught"
+passed 1: ["caught","ok 103"]
+passed 5: ["ok 106","ok 107"]
+passed 200: ["caught","caught"]
+once 1: failed
+once 5: [106,107]
+once 200: failed
+both 1: ["caught","caught"]
+both 5: ["ok 105","ok 105"]
+both 200: ["caught","caught"]
+pureArg 1: failed
+pureArg 5: "ok 105"
+pureArg 200: "caught"
+letThenTry 1: "caught"
+letThenTry 5: "ok 105"
+letThenTry 200: "caught"
+2
+2
+[105,105]
+--- nx ---
+viaLet true: "caught"
+viaLet false: "ok"
+viaOperand true: failed
+viaOperand false: "no file"
+nested true: "no file"
+nested false: "ok"
+viaCoercion true: "caught"
+viaCoercion false: "ok"
+picked true: "caught"
+picked false: "ok"

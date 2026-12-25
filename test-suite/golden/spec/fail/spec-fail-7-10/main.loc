@@ -1,0 +1,87 @@
+--' What a run reports when an argument cannot be sent
+--'
+--' The failure to send it ends the run, whichever function holds a @try. The
+--' evaluation of the argument is the caller's own work.
+module main
+  ( throws, throwsUnread, alsoReturned, twoBad, forwarded
+  , kept, keptAgain, uncaught, longMessage )
+import root-py
+import root-cpp
+import root-r
+source Py from "lib.py" ("big", "boom", "pyShow", "add", "long")
+source Cpp from "lib.hpp" ("cppId", "two", "note", "three")
+source R from "lib.R" ("rAdd")
+newtype P = Int
+type Py => P = "P"
+type Cpp => P = "int"
+type R => P = "integer"
+instance Packable Int P where
+  source Py from "lib.py" ("p_pack" as pack, "p_unpack" as unpack)
+  source Cpp from "lib.hpp" ("p_pack" as pack, "p_unpack" as unpack)
+  source R from "lib.R" ("p_pack" as pack, "p_unpack" as unpack)
+source Cpp from "lib.hpp" ("p_unpack" as cppP)
+big :: Int -> I64
+boom :: Int -> I64
+pyShow :: I64 -> Str
+add :: I64 -> I64 -> I64
+long :: Int -> P
+cppP :: P -> Int
+cppId :: I64 -> I64
+two :: I64 -> I64 -> I64
+note :: I64 -> I64
+three :: I64 -> I64
+rAdd :: I64 -> I64 -> I64
+
+rep :: Try Str I64 -> Str
+rep r = match r
+  | (Ok _) = "ok"
+  | (Err e) = e
+
+--' A C++ function whose @try reads its argument
+safe :: I64 -> Str
+safe x = rep (@try (cppId x))
+
+--' A C++ function that reads its argument in an arm
+sometimes :: Bool -> I64 -> I64
+sometimes b x = ? b = cppId x : three 3
+
+throws :: Int -> Str
+throws n = safe (boom n)
+
+throwsUnread :: Int -> Bool -> I64
+throwsUnread n b = add (sometimes b (boom n)) 1
+
+--' The callee does not run
+alsoReturned :: Int -> I64
+alsoReturned n = let m = add (big n) 0 in seen (sometimes False m) m
+
+seen :: I64 -> I64 -> I64
+seen a b = ? note a > 0 = b : 0
+
+twoBad :: Int -> (Str, Str)
+twoBad n = let {a = big n; b = big (n - 1)} in (pyShow a, rep (@try (two a b)))
+
+--' R passes the argument on to C++ and does not read it
+forwarded :: Int -> (Str, Str)
+forwarded n = let m = big n in (pyShow m, rep (@try (rAdd 1 (cppId m))))
+
+--' A cached call sends its argument to key on it
+kept :: Int -> (Str, Str)
+kept n = let m = big n in (pyShow m, a@safe m)
+
+keptAgain :: Int -> [Str]
+keptAgain n = let {m = big n; k = big 3} in [a@safe m, a@safe k, a@safe m]
+
+uncaught :: Int -> I64
+uncaught n = let m = big n in add (cppId m) (add m 0)
+
+longMessage :: Int -> Int
+longMessage n = strLen (repP (@try (cppP (long n))))
+
+repP :: Try Str Int -> Str
+repP r = match r
+  | (Ok _) = "ok"
+  | (Err e) = e
+
+source Py from "lib.py" ("strLen")
+strLen :: Str -> Int

@@ -15,6 +15,15 @@ nexus
 nexus-*
 where-lexical-scope/shadow
 *.pkt
+*.dat
+diff.tmp
+ncpp
+ncross
+nnexus
+nnx
+npy
+nr
+nrust
 *-build/
 *build.tmp*/
 pool.*

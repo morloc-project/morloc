@@ -1,0 +1,25 @@
+-- What a command does not reach refuses nothing, and a term with a Python
+-- and a Rust implementation uses the Rust one. The workspace member's setup
+-- script, which `make` refuses, is of no concern to these commands.
+module user (which, whichDeep, pure)
+
+import root-py
+import root-rust
+import golden/withsetup
+
+source Py from "code.py" ("which", "unused")
+source Rust from "code.rs" ("which")
+
+unused :: Int -> Int
+
+which :: Int -> Str
+
+deep :: Int -> Str
+deep x = which (unused x)
+deep x = which x
+
+whichDeep :: Int -> Str
+whichDeep x = deep x
+
+pure :: Int -> [Int]
+pure x = [x, x + 1]

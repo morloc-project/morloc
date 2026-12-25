@@ -384,7 +384,7 @@ listToGamma gs =
     , gammaIntVals = Map.empty
     , gammaConstraints = []
     , gammaWanteds = []
-    , gammaNestedUses = []
+    , gammaNestedUses = [], gammaNameLabels = Map.empty, gammaGivenNames = []
     , gammaAssumedConstraints = Nothing
     , gammaUnfolded = Set.empty
     , gammaPendingNumLits = []
@@ -394,7 +394,12 @@ listToGamma gs =
     , gammaRigidSlots = Set.empty
     , gammaRigidDomain = []
     , gammaLabelVars = Map.empty
+    , gammaLabelArgs = Map.empty
+    , gammaRecursive = Map.empty
     , gammaObserved = Set.empty
+    , gammaPerRun = Set.empty
+    , gammaPromised = Map.empty
+    , gammaForced = []
     , gammaDefinitionLambda = Nothing
     , gammaScoped = Map.empty
 

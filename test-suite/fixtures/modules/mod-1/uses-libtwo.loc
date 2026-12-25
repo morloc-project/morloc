@@ -1,0 +1,6 @@
+module main (f)
+
+import .libtwo (v)
+
+f :: Int
+f = v

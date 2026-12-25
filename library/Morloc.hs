@@ -17,7 +17,12 @@ module Morloc
   , emitPoolScripts
   , typecheck
   , typecheckFrontend
+  , typecheckParsed
   , typecheckModule
+  , realizeTyped
+  , emitRealized
+  , Emitted (..)
+  , resolveEnvPrefix
   , generatePools
   ) where
 
@@ -26,7 +31,7 @@ import Morloc.Namespace.Prim
 import Morloc.Namespace.State
 import Morloc.Namespace.Type
 
-import Morloc.Data.Doc (hsep, pretty, punctuate, render, squotes, vsep, (<+>))
+import Morloc.Data.Doc (hsep, pretty, punctuate, squotes, vsep, (<+>))
 import Morloc.Frontend.Typecheck (isPattern)
 import Morloc.Typecheck.Internal (mapTypeUChildren, prettyTypeU)
 import qualified Morloc.BaseTypes as BT
@@ -37,17 +42,19 @@ import qualified Morloc.Build.Params as BP
 import qualified Data.Set as Set
 
 import Morloc.CodeGenerator.Constant (foldConstants)
+import Morloc.CodeGenerator.DimContract (uncoveredCondition)
 import Morloc.CodeGenerator.Docstrings (processDocstrings)
 import Morloc.CodeGenerator.EffectBoundary (checkEffectBoundaries, insertEffectBoundaries)
 import Morloc.CodeGenerator.Emit (TranslateFn, checkManifoldIds, emit, pool)
 import Morloc.CodeGenerator.StaticArgs (specializeStaticArgs)
 import Morloc.CodeGenerator.Express (express, addCacheWraps, addDebugWraps, addLoopWraps, addNativeRecEntries, etaReduceForwarders, bareFoldSteps)
-import Morloc.CodeGenerator.LambdaEval (applyNexusLambdas, finishPoolLambdas, reducePoolLambdas, unfoldKnownCalls)
+import Morloc.CodeGenerator.LambdaEval (applyNexusLambdas, bindHeldOperands, finishPoolLambdas, reducePoolLambdas, unfoldKnownCalls)
 import Morloc.CodeGenerator.Namespace (Arg, PolyHead (..), SerialManifold)
 import qualified Morloc.CodeGenerator.Nexus as Nexus
 import qualified Morloc.CodeGenerator.SystemConfig as SC
 import Morloc.CodeGenerator.Parameterize (parameterize)
 import Morloc.CodeGenerator.Guest.Pass (lowerGuests)
+import Morloc.CodeGenerator.RustOnly (restrictToRust)
 import Morloc.CodeGenerator.Realize (placeNormalized, realityCheck)
 import qualified Morloc.CodeGenerator.Infer as Infer
 import Morloc.CodeGenerator.Segment (checkScopes, segment)
@@ -58,13 +65,15 @@ import Morloc.CodeGenerator.Suspension (lowerSuspensions)
 import qualified Morloc.Data.DAG as DAG
 import qualified Morloc.Frontend.API as F
 import Morloc.Frontend.Labels (checkLabels)
+import Morloc.Intrinsics (intrinsicIsIO)
 import Morloc.Frontend.AutoRequire (autoRequire)
 import qualified Morloc.Frontend.AST as AST
 import Morloc.Frontend.Restructure (restructure)
 import Morloc.Frontend.Link (checkRsize)
 import Morloc.Frontend.PatternCheck (checkPatterns)
 import Morloc.Frontend.Treeify (contractTrees, treeify, Validation (..))
-import Morloc.Frontend.Share (shareBindings)
+import Morloc.Frontend.Share (shareAllBindings)
+import Morloc.Frontend.Suspend (suspendBodies)
 import Morloc.Frontend.Generalize (generalize)
 import Morloc.Frontend.Specialize (isGenericExport, specialize)
 import qualified Morloc.Data.PoolHash as PoolHash
@@ -72,13 +81,13 @@ import qualified Morloc.Data.GMap as GMap
 import qualified Morloc.Version
 import qualified Morloc.Monad as MM
 import Control.Monad.Except (catchError, throwError)
-import Morloc.ProgramBuilder.Build (buildProgram, discardStagingDir, withStagingCleanup)
+import Morloc.ProgramBuilder.Build (buildProgram, discardStagingDir, withEnvLock, withStagingCleanup)
 import Morloc.ProgramBuilder.Expose (stageExposures)
 
--- | Typecheck an installed module's entry file, giving each exported name
--- with its type. The state is left as it was. A rejection comes back with
--- its location already rendered, since the state that locates it is gone.
-typecheckModule :: Path -> MorlocMonad [(T.Text, T.Text)]
+-- | Typecheck an installed module's entry file. The state is left as it
+-- was. A rejection comes back with its location already rendered, since the
+-- state that locates it is gone.
+typecheckModule :: Path -> MorlocMonad ()
 typecheckModule mainFile = do
   code <- liftIO $ MT.readFile mainFile
   savedState <- MM.get
@@ -90,20 +99,18 @@ typecheckModule mainFile = do
       | not (MM.isDefect st e) -> MM.throwRejected (MM.makeMorlocError st e)
     Left e@(EnvFailed _) -> throwError e
     Left e -> throwError (Fault Nothing (MM.makeMorlocError st e))
-    Right xs ->
-      return
-        [ (render (pretty v), render (prettyTypeU t))
-        | AnnoS (Idx i t) _ _ <- xs
-        , Just v <- [Map.lookup i (stateName st)]
-        ]
+    Right _ -> return ()
 
 -- | Check the general types only
 typecheckFrontend ::
   Maybe Path ->
   Code ->
   MorlocMonad [AnnoS (Indexed TypeU) Many Int]
-typecheckFrontend path code = do
-  dag <- F.parse path code
+typecheckFrontend path code = F.parse path code >>= typecheckParsed
+
+-- | Check the general types of a parsed module graph
+typecheckParsed :: DAG MVar Import ExprI -> MorlocMonad [AnnoS (Indexed TypeU) Many Int]
+typecheckParsed dag = do
   evalMode <- MM.gets stateEvalMode
   if evalMode then checkEvalRestrictions dag else return ()
   case DAG.roots dag of
@@ -139,9 +146,19 @@ typecheck ::
     ( [AnnoS (Indexed Type) One ()]
     , [AnnoS (Indexed Type) One (Indexed Lang)]
     )
-typecheck path code =
-  typecheckFrontend path code
-    >>= skipGenericExports
+typecheck path code = typecheckFrontend path code >>= realizeTyped
+
+-- | Resolve the implementations of typechecked trees
+realizeTyped ::
+  [AnnoS (Indexed TypeU) Many Int] ->
+  MorlocMonad
+    ( [AnnoS (Indexed Type) One ()]
+    , [AnnoS (Indexed Type) One (Indexed Lang)]
+    )
+realizeTyped es =
+  skipGenericExports es
+    -- a standalone executable holds morloc and Rust code only (ALONE-5)
+    >>= standaloneOnly
     -- the shared specializations the exports call are trees of their own
     >>= (\es -> MM.gets stateSpecs >>= \(Specs specs) -> return (es <> specs))
     -- a streaming command's `Collect a` is unit from here on (STRM-7)
@@ -158,9 +175,22 @@ typecheck path code =
     -- check for value contradictions between implementations
     >>= mapM F.valuecheck
     >>= mapM foldConstants
+    -- a function that returns a suspension computes its body when it is run
+    >>= mapM suspendBodies
     -- evaluate each named value once, where its uses need it
-    >>= mapM shareBindings
+    >>= shareAllBindings
     >>= realityCheck
+
+-- | Limit a program built as a standalone executable to the code one holds.
+-- Alternatives it leaves out must still agree with the others (REAL-5), so
+-- they are compared first.
+standaloneOnly :: [AnnoS (Indexed TypeU) Many Int] -> MorlocMonad [AnnoS (Indexed TypeU) Many Int]
+standaloneOnly es = MM.gets stateStandalone >>= \s -> case s of
+  Nothing -> return es
+  Just _ -> do
+    Specs specs <- MM.gets stateSpecs
+    mapM_ (F.valuecheck . F.resolveTypes) (es <> specs)
+    restrictToRust es
 
 -- | Replace every @Collect a@ with @()@ and @closeCollect with @close, in
 -- the trees and in the export types codegen reads. What a command streams
@@ -212,6 +242,24 @@ warnSkippedExport i = do
     Just (EV n) -> MM.warnAt i $ "skipping generic export" <+> squotes (pretty n) <> ": its type keeps a type variable, so it is not a command"
     Nothing -> return ()
 
+-- | The exports that are not commands because their signature states a
+-- condition on names that nothing would check (TAB-7). Each is warned about.
+skipConditionedExports :: [Int] -> MorlocMonad (Set.Set Int)
+skipConditionedExports exports = Set.fromList . catMaybes <$> mapM skip exports
+  where
+    skip i = uncoveredCondition i >>= maybe (return Nothing) (\why -> warnConditioned i why >> return (Just i))
+    warnConditioned i why = do
+      name <- MM.metaName i
+      case name of
+        Just (EV n)
+          | isInternalTerminalName n -> MM.throwCompilerBug $ "the synthesized command" <+> pretty n <+> "states a condition:" <+> why
+          | otherwise ->
+              MM.warnAt i $
+                "skipping export" <+> squotes (pretty n)
+                  <> ", which is not a command: nothing checks, when a command starts, the condition on names its signature states (TAB-7):"
+                  <+> why
+        Nothing -> return ()
+
 -- | Record trees left unrealized because their type is generic, keeping the
 -- first entry for a name.
 recordSkippedGeneric :: [(Int, Type)] -> MorlocMonad ()
@@ -219,13 +267,9 @@ recordSkippedGeneric ts = do
   entries <- catMaybes <$> mapM (\(i, t) -> fmap (\v -> (v, (i, t))) <$> MM.metaName i) ts
   MM.modify' (\st -> st {stateSkippedGeneric = Map.union (stateSkippedGeneric st) (Map.fromListWith (\_ old -> old) entries)})
 
--- | Do everything except language specific code generation.
---
--- Runs 'poolLambdas' first, matching the pool path in 'writeProgram':
--- the 'express' pipeline assumes lambdas have been reduced/lifted, so skipping
--- it lets a lambda reach 'expressPolyApp' as an un-handled head ("unexpected
--- LamS"). A multiply-used lambda is kept as a shared native closure (rASTs
--- become pools, not the pure nexus evaluator).
+-- | Lower realized pool trees to manifolds without the nexus, for tests of
+-- the pool path. Runs 'poolLambdas' first, as 'emitRealized' does: the
+-- 'express' pipeline assumes lambdas have been reduced or lifted.
 generatePools :: [AnnoS (Indexed Type) One (Indexed Lang)] -> MorlocMonad [(Lang, [SerialManifold])]
 generatePools rASTs = poolLambdas rASTs >>= specializeStaticArgs >>= placeNormalized >>= lowerPools
 
@@ -235,12 +279,11 @@ generatePools rASTs = poolLambdas rASTs >>= specializeStaticArgs >>= placeNormal
 poolLambdas :: [AnnoS (Indexed Type) One (Indexed Lang)] -> MorlocMonad [AnnoS (Indexed Type) One (Indexed Lang)]
 poolLambdas ts = mapM reducePoolLambdas ts >>= unfoldKnownCalls >>= mapM finishPoolLambdas
 
--- | Lower realized pool trees to per-language serial manifolds. This is the
--- whole path from parameterization to pool assembly, shared by 'writeProgram'
--- and 'generatePools' so what @morloc dump@ shows is what gets built.
+-- | Lower realized pool trees to per-language serial manifolds: the whole
+-- path from parameterization to pool assembly.
 lowerPools :: [AnnoS (Indexed Type) One (Indexed Lang)] -> MorlocMonad [(Lang, [SerialManifold])]
 lowerPools rASTs = do
-  paramRASTs <- mapM parameterize rASTs
+  paramRASTs <- mapM (\r -> bindHeldOperands r >>= parameterize) rASTs
   let langMap = Map.fromList
         [(midx, lang) | AnnoS (Idx midx _) (Idx _ lang, _) _ <- paramRASTs]
   MM.modify' (\s -> s { stateManifoldLang = langMap })
@@ -306,19 +349,23 @@ writeProgram ::
   -- | source code text
   Code ->
   MorlocMonad ()
-writeProgram translateFn path code =
-  -- Guest lowering lands artifacts in the build's staging tree before the
-  -- program builder runs, so a failure anywhere in between must discard that
-  -- tree or an aborted build leaves a .tmp.<pid> directory beside the program.
-  withStagingCleanup $ do
-    (nexus, envspec, wrappers, pools) <- emitProgram translateFn path code
-    buildEmitted nexus envspec wrappers pools
+writeProgram translateFn path code = do
+  changesWorld <- MM.gets (\s -> (stateInstall s || stateRegister s) && not (stateEvalMode s))
+  -- DEP-17: a build that installs or registers holds the environment's lock
+  -- from before the modules it installs until it is published or undone.
+  (if changesWorld then withEnvLock else id) $
+    -- Guest lowering lands artifacts in the build's staging tree before the
+    -- program builder runs, so a failure anywhere in between must discard that
+    -- tree or an aborted build leaves a .tmp.<pid> directory beside the program.
+    withStagingCleanup $ do
+    e <- emitProgram translateFn path code
+    buildEmitted (emittedNexus e) (emittedEnvspec e) (emittedWrappers e) (emittedPools e)
 
 -- | The pool scripts of a program, generated but not built: what
 -- @morloc types@ takes the generated type files from (GEN-13).
 emitPoolScripts :: TranslateFn -> Maybe Path -> Code -> MorlocMonad [Script]
 emitPoolScripts translateFn path code = withStagingCleanup $ do
-  (_, _, _, pools) <- emitProgram translateFn path code
+  pools <- emittedPools <$> emitProgram translateFn path code
   discardStagingDir
   return pools
 
@@ -343,11 +390,32 @@ reportWorkingTrees = do
         <> "from working trees:" <+> hsep (punctuate "," (map (pretty . fst) shown))
     MM.sayV $ vsep [pretty k <+> pretty (wtRoot t) | (k, t) <- shown]
 
+-- | What emission made: the nexus, its environment spec and wrappers, the
+-- pool scripts, and the trees they were made from, the nexus-evaluated
+-- trees and the placed pool trees.
+data Emitted = Emitted
+  { emittedNexus :: Script
+  , emittedEnvspec :: Script
+  , emittedWrappers :: [WrapperFile]
+  , emittedPools :: [Script]
+  , emittedNexusTrees :: [AnnoS (Indexed Type) One ()]
+  , emittedPoolTrees :: [AnnoS (Indexed Type) One (Indexed Lang)]
+  }
+
 -- | Typecheck, realize and emit the nexus and every pool.
-emitProgram :: TranslateFn -> Maybe Path -> Code -> MorlocMonad (Script, Script, [WrapperFile], [Script])
-emitProgram translateFn path code =
-  resolveEnvPrefix >> typecheck path code
-    >>= (\x -> reportWorkingTrees >> stageExposures >> return x)
+emitProgram :: TranslateFn -> Maybe Path -> Code -> MorlocMonad Emitted
+emitProgram translateFn path code = resolveEnvPrefix >> typecheck path code >>= emitRealized translateFn
+
+-- | Emit the nexus and every pool from realized trees. The environment
+-- prefix must already be resolved.
+emitRealized ::
+  TranslateFn ->
+  ([AnnoS (Indexed Type) One ()], [AnnoS (Indexed Type) One (Indexed Lang)]) ->
+  MorlocMonad Emitted
+emitRealized translateFn realized =
+  return realized
+    -- a standalone executable holds no code that reads an exposed file
+    >>= (\x -> reportWorkingTrees >> MM.gets stateStandalone >>= maybe stageExposures (const (return ())) >> return x)
     -- Evaluate applied lambdas. gASTs run in the pure nexus evaluator, which
     -- cannot hold a native closure, so let-bound lambdas are always inlined
     -- there; rASTs become pools, where a multiply-used lambda is kept as a
@@ -388,14 +456,27 @@ emitProgram translateFn path code =
         exports <- MM.gets stateExports
         let exportSet = Set.fromList exports
             isExported (AnnoS (Idx midx _) _ _, _) = Set.member midx exportSet
-            exportedRASTs = filter isExported concreteRASTs
-            helperRASTs = map fst (filter (not . isExported) concreteRASTs)
-        (nexus, envspec, wrappers) <- Nexus.generate concreteGASTs exportedRASTs helperRASTs
+        skipped <- skipConditionedExports
+          ([i | AnnoS (Idx i _) _ _ <- map fst concreteGASTs, Set.member i exportSet]
+            <> [i | AnnoS (Idx i _) _ _ <- map fst concreteRASTs, Set.member i exportSet])
+        -- A skipped export stays in its pool, where another command may call it.
+        let isSkipped (AnnoS (Idx i _) _ _, _) = Set.member i skipped
+            isCommand t = isExported t && not (isSkipped t)
+            (exportedRASTs, helperRASTs) = map fst <$> partition isCommand concreteRASTs
+        (nexus, envspec, wrappers) <- Nexus.generate (filter (not . isSkipped) concreteGASTs) exportedRASTs helperRASTs
         MM.startCounter
         pools <-
           lowerPools (map fst concreteRASTs)
             >>= mapM (uncurry (emit translateFn))
-        return (nexus, envspec, wrappers, pools)
+        return
+          Emitted
+            { emittedNexus = nexus
+            , emittedEnvspec = envspec
+            , emittedWrappers = wrappers
+            , emittedPools = pools
+            , emittedNexusTrees = map fst concreteGASTs
+            , emittedPoolTrees = map fst concreteRASTs
+            }
 
 -- | Hash the emitted pools into the manifest, then write and build them.
 buildEmitted :: Script -> Script -> [WrapperFile] -> [Script] -> MorlocMonad ()

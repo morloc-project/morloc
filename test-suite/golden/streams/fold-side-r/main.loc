@@ -1,0 +1,28 @@
+-- An R fold whose batches come from a forked child is replayed through
+-- step (FOLD-3), and an accumulator that step makes Null stays Null.
+module main (nullAcc, countAcc)
+import root-r
+
+source R from "impl.R"
+  ( "produce_fork" as forkR, "keep_null" as keepNullR, "count_up" as countUpR
+  , "merge" as mergeR, "show_opt" as showOptR )
+
+forkR :: ([I64] -> <IO> ()) -> <IO> ()
+keepNullR :: ?Int -> [I64] -> ?Int
+countUpR :: ?Int -> [I64] -> ?Int
+mergeR :: ?Int -> ?Int -> ?Int
+--' The accumulator, or null
+showOptR :: ?Int -> Str
+
+none :: ?Int
+none = Null
+
+--' A fold whose step always gives Null
+--' @render --n=showOptR @fold=keepNullR @init=none @combine=mergeR
+nullAcc :: <IO> (Collect I64)
+nullAcc = @collect forkR
+
+--' A fold that counts the values put
+--' @render --n=showOptR @fold=countUpR @init=none @combine=mergeR
+countAcc :: <IO> (Collect I64)
+countAcc = @collect forkR

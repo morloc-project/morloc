@@ -46,6 +46,9 @@ pub struct ProcessLocalSlot {
     /// one element).
     pub elem_schema: Schema,
 
+    // SLOT-36
+    pub(crate) leaf_scan: Option<morloc_runtime_types::schema::SymbolScan>,
+
     /// IFile only: copy of the SHM slot's sub-packet entry array.
     /// Resident in process-local memory for fast random access without
     /// going through `rel2abs` per query. Empty for IStream / OStream.
@@ -71,6 +74,9 @@ pub struct ProcessLocalSlot {
 
     // FMT-10
     pub(crate) origin: crate::origin::Origin,
+
+    // FMT-9
+    pub(super) landed: Option<Arc<Schema>>,
 }
 
 pub(super) fn fork_epoch() -> u64 {
@@ -87,13 +93,45 @@ impl ProcessLocalSlot {
             pages_dropped: 0,
             map_file: None,
             cache: crate::fork_policy::ForkLocal::new(Box::new(StreamCache::new(cache_cap))),
+            leaf_scan: super::txn::leaf_scan(&elem_schema),
             elem_schema,
             subpacket_entries_local: Vec::new(),
             subpacket_elem_cum: None,
             is_data_packet: false,
             fork_epoch: fork_epoch(),
             origin: crate::origin::Origin::Outside,
+            landed: None,
         }
+    }
+
+    // FMT-9: the cache was checked under the old element schema.
+    fn land(&mut self, root: Arc<Schema>) {
+        self.release_cache();
+        self.elem_schema = super::open::stream_elem(&root);
+        self.leaf_scan = super::txn::leaf_scan(&self.elem_schema);
+        self.landed = Some(root);
+    }
+
+    pub(super) fn decode_root(&self) -> Arc<Schema> {
+        self.landed.clone().unwrap_or_else(|| Arc::new(self.root.tree().clone()))
+    }
+
+    fn release_cache(&mut self) {
+        if self.cache.is_inherited() {
+            return;
+        }
+        for entry in self.cache.entries.drain(..) {
+            let _ = crate::shm::release(entry.shm_packet);
+        }
+        ahead_join(&mut self.cache);
+        for entry in self.cache.ahead.drain(..) {
+            let _ = crate::shm::release(entry.block);
+        }
+        for (block, _) in self.cache.spare.drain(..) {
+            let _ = crate::shm::release(block);
+        }
+        let held = self.cache.current_bytes;
+        self.cache.uncount(held);
     }
 }
 
@@ -101,20 +139,7 @@ impl Drop for ProcessLocalSlot {
     fn drop(&mut self) {
         // Drop the decompression cache first, releasing the cache's own
         // references (SHM-7). Then unmap the file region.
-        if !self.cache.is_inherited() {
-            for entry in self.cache.entries.drain(..) {
-                let _ = crate::shm::release(entry.shm_packet);
-            }
-            ahead_join(&mut self.cache);
-            for entry in self.cache.ahead.drain(..) {
-                let _ = crate::shm::release(entry.block);
-            }
-            for (block, _) in self.cache.spare.drain(..) {
-                let _ = crate::shm::release(block);
-            }
-            let held = self.cache.current_bytes;
-            self.cache.uncount(held);
-        }
+        self.release_cache();
         if !self.mmap_ptr.is_null() && self.mmap_size > 0 {
             unsafe {
                 libc::munmap(self.mmap_ptr as *mut libc::c_void, self.mmap_size as usize);
@@ -148,18 +173,37 @@ pub(crate) struct HandleSlots {
     pub(super) idle: Vec<ProcessLocalSlot>,
     pub(super) cache_bytes: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pub(super) root: Option<Arc<SchemaRoot>>,
-    pub(super) checked: Vec<(Arc<SchemaRoot>, bool)>,
+    pub(super) checked: Vec<(Arc<SchemaRoot>, bool, bool)>,
+    pub(super) landing: Option<Arc<Schema>>,
+}
+
+// FMT-9: a read handle's elements decode under the type this process reads it at.
+pub(super) fn land_handle(handle: i64, stored: &SchemaRoot, requested: &Schema, landing: Option<Schema>) -> Result<(), MorlocError> {
+    let root = landing.unwrap_or_else(|| requested.clone());
+    let mut guard = PROCESS_LOCAL_SLOTS.lock();
+    let slots = guard.get_or_insert_with(std::collections::HashMap::new).entry(handle).or_default();
+    match &slots.landing {
+        Some(old) if schemas_equivalent(old, &root) => Ok(()),
+        Some(_) => Err(MorlocError::Other(format!(
+            "the handle to '{}' is already read in this process with elements of another fixed length",
+            stored.text(),
+        ))),
+        None => {
+            slots.landing = Some(Arc::new(root));
+            Ok(())
+        }
+    }
 }
 
 // FMT-12
-pub(super) fn handle_matches(handle: i64, requested: &Arc<SchemaRoot>) -> Result<(bool, Arc<SchemaRoot>), MorlocError> {
+pub(super) fn handle_matches(handle: i64, requested: &Arc<SchemaRoot>, read: bool) -> Result<(bool, Arc<SchemaRoot>), MorlocError> {
     let known = {
         let guard = PROCESS_LOCAL_SLOTS.lock();
         match guard.as_ref().and_then(|m| m.get(&handle)) {
             None => None,
             Some(slots) => {
                 let stored = slots.root.clone().or_else(|| slots.idle.first().map(|l| l.root.clone()));
-                if let (Some(stored), Some((_, ok))) = (&stored, slots.checked.iter().find(|(r, _)| Arc::ptr_eq(r, requested))) {
+                if let (Some(stored), Some((_, _, ok))) = (&stored, slots.checked.iter().find(|(r, k, _)| *k == read && Arc::ptr_eq(r, requested))) {
                     return Ok((*ok, stored.clone()));
                 }
                 stored
@@ -170,12 +214,23 @@ pub(super) fn handle_matches(handle: i64, requested: &Arc<SchemaRoot>) -> Result
         Some(root) => root,
         None => slot_root(handle, shared_handle_schema_str(handle)?.as_bytes())?,
     };
-    let ok = Arc::ptr_eq(&stored, requested) || schemas_compatible(stored.tree(), requested.tree());
+    // FMT-9: a read handle widens and lands; a written one stays exact.
+    let ok = if read {
+        match reads_as(stored.tree(), requested.tree()) {
+            Ok(landing) => {
+                land_handle(handle, &stored, requested.tree(), landing)?;
+                true
+            }
+            Err(_) => false,
+        }
+    } else {
+        Arc::ptr_eq(&stored, requested) || schemas_compatible(stored.tree(), requested.tree())
+    };
     let mut guard = PROCESS_LOCAL_SLOTS.lock();
     let slots = guard.get_or_insert_with(std::collections::HashMap::new).entry(handle).or_default();
     slots.root.get_or_insert_with(|| stored.clone());
     if slots.checked.len() < 8 {
-        slots.checked.push((requested.clone(), ok));
+        slots.checked.push((requested.clone(), read, ok));
     }
     Ok((ok, stored))
 }
@@ -213,10 +268,10 @@ impl LocalClaim {
 /// is one.
 pub(super) fn claim_process_local_slot(
     handle: i64,
-) -> (LocalClaim, Option<ProcessLocalSlot>, std::sync::Arc<std::sync::atomic::AtomicU64>) {
+) -> (LocalClaim, Option<ProcessLocalSlot>, std::sync::Arc<std::sync::atomic::AtomicU64>, Option<Arc<Schema>>) {
     let mut guard = PROCESS_LOCAL_SLOTS.lock();
     let slots = guard.get_or_insert_with(std::collections::HashMap::new).entry(handle).or_default();
-    (LocalClaim { handle }, slots.idle.pop(), slots.cache_bytes.clone())
+    (LocalClaim { handle }, slots.idle.pop(), slots.cache_bytes.clone(), slots.landing.clone())
 }
 
 /// Idle slots kept per handle: threads using one handle at once each find
@@ -279,7 +334,7 @@ pub(super) fn enter_local(handle: i64) -> Result<(LocalClaim, ProcessLocalSlot, 
         )));
     }
     // SLOT-16: any process holding the handle writes a stdio stream.
-    let (claim, mut taken, cache_bytes) = claim_process_local_slot(handle);
+    let (claim, mut taken, cache_bytes, landing) = claim_process_local_slot(handle);
 
     // Validate cached_generation; dispose on mismatch. The stream it
     // belonged to has ended.
@@ -310,6 +365,9 @@ pub(super) fn enter_local(handle: i64) -> Result<(LocalClaim, ProcessLocalSlot, 
 
     if local.cache.is_inherited() {
         local.cache = crate::fork_policy::ForkLocal::new(Box::new(StreamCache::new(read_cache_cap_env())));
+    }
+    if let Some(elem) = landing.filter(|l| !local.landed.as_ref().is_some_and(|x| Arc::ptr_eq(x, l))) {
+        local.land(elem);
     }
     // SLOT-23
     if !std::sync::Arc::ptr_eq(&local.cache.handle_bytes, &cache_bytes) {

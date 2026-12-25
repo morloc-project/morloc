@@ -1,0 +1,11 @@
+module main (answer)
+
+import root-rust
+
+source Rust from "answer.rs" ("give")
+
+give :: Int -> Int
+
+--' Compute an answer, cached
+answer :: Int -> Int
+answer x = a@give x

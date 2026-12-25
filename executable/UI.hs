@@ -13,6 +13,7 @@ module UI
   ( opts
   , CliCommand (..)
   , MakeCommand (..)
+  , CompileCommand (..)
   , InitCommand (..)
   , InstallCommand (..)
   , TypecheckCommand (..)
@@ -22,6 +23,7 @@ module UI
   , ListCommand (..)
   , ListKind (..)
   , UninstallCommand (..)
+  , UnregisterCommand (..)
   , NewCommand (..)
   , EvalCommand (..)
   , ConfigCommand (..)
@@ -51,8 +53,10 @@ opts =
 
 data CliCommand
   = CmdMake MakeCommand
+  | CmdCompile CompileCommand
   | CmdInstall InstallCommand
   | CmdUninstall UninstallCommand
+  | CmdUnregister UnregisterCommand
   | CmdList ListCommand
   | CmdTypecheck TypecheckCommand
   | CmdDump DumpCommand
@@ -71,8 +75,10 @@ cliParser :: Parser CliCommand
 cliParser =
   hsubparser
     ( makeSubcommand
+        <> compileSubcommand
         <> installSubcommand
         <> uninstallSubcommand
+        <> unregisterSubcommand
         <> listSubcommand
         <> typecheckSubcommand
         <> dumpSubcommand
@@ -99,6 +105,8 @@ data MakeCommand = MakeCommand
   , makeBuildDir :: Maybe String
   , makeName :: Maybe String
   , makeInstall :: Bool
+  , makeRegister :: Bool
+  , makeReplace :: Bool
   , makeForce :: Bool
   , makeInclude :: [String]
   , makeUnsafeSkipNullCheck :: Bool
@@ -109,7 +117,7 @@ data MakeCommand = MakeCommand
   , makeTmpdir :: Maybe String
   , makeDebugTrace :: Bool
   , makeLangParams :: [String]
-  , makeOffline :: Bool
+  , makeSsh :: Bool
   , makeWorkspace :: Maybe String
   , makeSlurm :: Bool
   , makeScript :: String
@@ -128,6 +136,8 @@ makeCommandParser =
     <*> optBuildDir
     <*> optName
     <*> optMakeInstall
+    <*> optMakeRegister
+    <*> optMakeReplace
     <*> optMakeForce
     <*> optMakeInclude
     <*> optUnsafeSkipNullCheck
@@ -138,13 +148,73 @@ makeCommandParser =
     <*> optTmpdir
     <*> optDebugTrace
     <*> optLangParams
-    <*> optOffline
+    <*> optMakeSsh
     <*> optWorkspace
     <*> optMakeSlurm
     <*> optScript
 
 makeSubcommand :: Mod CommandFields CliCommand
 makeSubcommand = command "make" (info (CmdMake <$> makeCommandParser) (progDesc "Build a morloc script"))
+
+data CompileCommand = CompileCommand
+  { compileConfig :: String
+  , compileVerbose :: Int
+  , compileOut :: String
+  , compileUnsafeSkipNullCheck :: Bool
+  , compileUnsafeSkipUtf8Check :: Bool
+  , compileUnsafeSkipEnumCheck :: Bool
+  , compileLangParams :: [String]
+  , compileWorkspace :: Maybe String
+  , compileScript :: String
+  }
+
+compileCommandParser :: Parser CompileCommand
+compileCommandParser =
+  CompileCommand
+    <$> optConfig
+    <*> optVerbose
+    <*> optCompileOut
+    <*> optUnsafeSkipNullCheck
+    <*> optUnsafeSkipUtf8Check
+    <*> optUnsafeSkipEnumCheck
+    <*> optLangParams
+    <*> optWorkspace
+    <* optTarget
+    <*> optScript
+
+compileSubcommand :: Mod CommandFields CliCommand
+compileSubcommand =
+  command "compile" $
+    info
+      (CmdCompile <$> compileCommandParser)
+      (progDesc "Build a pure morloc or Rust program into one static executable that runs without morloc")
+
+optCompileOut :: Parser String
+optCompileOut =
+  strOption
+    ( long "out"
+        <> short 'o'
+        <> metavar "OUT"
+        <> value ""
+        <> help "The executable to write (default: program name)"
+    )
+
+-- | The platforms 'compile' builds for (ALONE-2). There is one, so the value
+-- is checked and not kept.
+optTarget :: Parser ()
+optTarget =
+  option
+    (eitherReader check)
+    ( long "target"
+        <> metavar "PLATFORM"
+        <> value ()
+        <> help ("The platform the executable runs on: " ++ target ++ ", the default and the only one")
+    )
+  where
+    target = "x86_64-linux"
+    check t
+      | t == target = Right ()
+      | otherwise = Left ("cannot build for '" ++ t ++ "'; the accepted platforms are: " ++ target)
 
 -- | @lang-support@ takes no options; it prints the language-support table as
 -- JSON (the versions and packages morloc's shims build/run against).
@@ -323,6 +393,7 @@ data InstallCommand = InstallCommand
   , installVanilla :: Bool
   , installVerbose :: Int
   , installNoRebuild :: Bool
+  , installReplace :: Bool
   , installModuleStrings :: [String]
   }
 
@@ -337,6 +408,7 @@ makeInstallParser =
     <*> optVanilla
     <*> optVerbose
     <*> optNoRebuild
+    <*> optMakeReplace
     <*> optModuleStrings
 
 installSubcommand :: Mod CommandFields CliCommand
@@ -372,7 +444,6 @@ data TypecheckCommand = TypecheckCommand
   , typecheckRaw :: Bool
   , typecheckExpression :: Bool
   , typecheckVerbose :: Int
-  , typecheckRealize :: Bool
   , typecheckWorkspace :: Maybe String
   , typecheckScript :: String
   }
@@ -386,7 +457,6 @@ makeTypecheckParser =
     <*> optRaw
     <*> optExpression
     <*> optVerbose
-    <*> optRealize
     <*> optWorkspace
     <*> optScript
 
@@ -398,7 +468,28 @@ typecheckSubcommand =
 
 dumpSubcommand :: Mod CommandFields CliCommand
 dumpSubcommand =
-  command "dump" (info (CmdDump <$> makeDumpParser) (progDesc "Dump parsed code"))
+  command
+    "dump"
+    ( info
+        (CmdDump <$> makeDumpParser)
+        ( progDesc "Show a program as the compiler holds it at one stage"
+            <> footerDoc (Just (vcat (map pretty dumpFooter)))
+        )
+    )
+
+dumpFooter :: [String]
+dumpFooter =
+  [ "Stages, in compiler order (default: placement):"
+  , "  parse      the main module as parsed, every application parenthesized"
+  , "  types      each term's typed tree: the type of every call, and the"
+  , "             languages that implement it"
+  , "  placement  each command's calls after inlining, with the language each"
+  , "             runs in and every crossing between languages"
+  , "  pools      each pool's functions, as the generated code names them"
+  , ""
+  , "If the compiler stops before the stage asked for, the last stage it"
+  , "reached is shown, then the error."
+  ]
 
 -- | @types@ writes the generated type definitions of a program (GEN-13).
 data TypesCommand = TypesCommand
@@ -466,7 +557,11 @@ data DumpCommand = DumpCommand
   , dumpVerbose :: Int
   , dumpExpression :: Bool
   , dumpWorkspace :: Maybe String
-  , dumpScript :: String
+  , dumpTermNames :: [String]
+  , dumpLangName :: Maybe String
+  , dumpShowAst :: Bool
+  , dumpPositional :: [String]
+  -- ^ an optional stage, then an optional script
   }
 
 makeDumpParser :: Parser DumpCommand
@@ -477,31 +572,62 @@ makeDumpParser =
     <*> optVerbose
     <*> optExpression
     <*> optWorkspace
-    <*> optScript
+    <*> many (strOption (long "term" <> short 't' <> metavar "NAME" <> help "Show only this term and what it reaches (repeatable)"))
+    <*> optional (strOption (long "lang" <> short 'l' <> metavar "LANG" <> help "Show only this language's pool (pools stage)"))
+    <*> switch (long "ast" <> help "Name the compiler's constructors and node ids")
+    <*> many (argument str (metavar "[STAGE] [SCRIPT]"))
 
 data ListKind = ListModules | ListPrograms
   deriving (Show, Eq)
 
 data ListCommand = ListCommand
-  { listPattern :: Maybe String
+  { listNames :: [String]
   , listConfig :: String
   , listVanilla :: Bool
-  , listVerbose :: Int
-  , listKind :: Maybe ListKind
+  , listAll :: Bool
+  , listReexports :: Bool
+  , listDesc :: Bool
+  , listJson :: Bool
+  , listRegistered :: Bool
   }
 
 makeListParser :: Parser ListCommand
 makeListParser =
   ListCommand
-    <$> optListPattern
+    <$> optListNames
     <*> optConfig
     <*> optVanilla
-    <*> optVerbose
-    <*> optListKind
+    <*> switch (short 'a' <> long "all" <> help "Write every entry as one tab-separated row: MODULE, KIND, NAME, DECLARATION")
+    <*> switch (short 'r' <> long "reexports" <> help "Add the entries a module re-exports from other packages")
+    <*> switch (short 'd' <> long "desc" <> help "Add the first line of each entry's docstring")
+    <*> switch (long "json" <> help "Write the output as JSON, with everything known of each entry")
+    <*> switch (long "registered" <> help "Add the programs registered in this environment to the inventory")
 
 listSubcommand :: Mod CommandFields CliCommand
 listSubcommand =
-  command "list" (info (CmdList <$> makeListParser) (progDesc "List installed modules and programs"))
+  command "list" (info (CmdList <$> makeListParser) (progDesc "List installed modules and programs, and what each provides" <> footerDoc (Just listFooter)))
+
+listFooter :: Doc
+listFooter =
+  vcat . map pretty $
+    [ "With no argument, one line per installed module and program: NAME, KIND,"
+    , "VERSION, LIBRARY, HASH, explicit or auto, and install TIME (- when unknown)."
+    , "A module's page is one morloc declaration per line, of what its own package"
+    , "declares or implements. With -a, each entry is a row of tab-separated fields:"
+    , "MODULE, KIND, NAME, DECLARATION; KIND is one of module, term, class, method,"
+    , "instance, fixity, type, constructor, effect, source, native, program, command."
+    , ""
+    , "Examples:"
+    , "  morloc list                               what is installed"
+    , "  morloc list root | grep fold              the signature of fold"
+    , "  morloc list 'root-*'                      what each root implementation provides"
+    , "  morloc list root:fold                     all of fold: docs, code, implementations"
+    , "  morloc list :fold                         fold, wherever it is declared"
+    , "  morloc list -a | awk -F'\\t' '$2 == \"instance\" && $4 ~ / Int$/'"
+    , "                                            every instance for Int"
+    , "  morloc list -a | awk -F'\\t' '$2 == \"source\"' | cut -f1,3"
+    , "                                            which modules implement what"
+    ]
 
 data UninstallCommand = UninstallCommand
   { uninstallNames :: [String]
@@ -510,6 +636,7 @@ data UninstallCommand = UninstallCommand
   , uninstallKind :: Maybe ListKind
   , uninstallDryRun :: Bool
   , uninstallAll :: Bool
+  , uninstallRecursive :: Bool
   }
 
 makeUninstallParser :: Parser UninstallCommand
@@ -521,6 +648,26 @@ makeUninstallParser =
     <*> optUninstallKind
     <*> optDryRun
     <*> optUninstallAll
+    <*> switch (long "recursive" <> help "Also uninstall the installed modules that import a named module")
+
+data UnregisterCommand = UnregisterCommand
+  { unregisterAll :: Bool
+  , unregisterNames :: [String]
+  }
+
+unregisterSubcommand :: Mod CommandFields CliCommand
+unregisterSubcommand =
+  command
+    "unregister"
+    ( info
+        ( CmdUnregister
+            <$> ( UnregisterCommand
+                    <$> switch (long "all" <> help "Unregister every registered program")
+                    <*> many (argument str (metavar "NAME..." <> help "Programs to unregister"))
+                )
+        )
+        (progDesc "Remove registered programs' dependencies from the environment")
+    )
 
 uninstallSubcommand :: Mod CommandFields CliCommand
 uninstallSubcommand =
@@ -647,14 +794,6 @@ optQuiet =
         <> help "Print minimal output to STDERR"
     )
 
-optRealize :: Parser Bool
-optRealize =
-  switch
-    ( long "realize"
-        <> short 'r'
-        <> help "Typecheck the composition realizations"
-    )
-
 optConfig :: Parser String
 optConfig =
   strOption
@@ -732,11 +871,25 @@ optWorkspace =
       <> metavar "FILE|off"
       <> help "The workspace file whose members are read from their working trees, or off for none (default: $MORLOC_WORKSPACE, else the nearest morloc-workspace.yaml above the entry file)"
 
-optOffline :: Parser Bool
-optOffline =
+optMakeSsh :: Parser Bool
+optMakeSsh =
   switch
-    ( long "offline"
-        <> help "Do not auto-download missing module dependencies"
+    ( long "ssh"
+        <> help "Fetch modules a --register or --install build installs over SSH"
+    )
+
+optMakeRegister :: Parser Bool
+optMakeRegister =
+  switch
+    ( long "register"
+        <> help "Add the program's dependencies to the environment and keep them there"
+    )
+
+optMakeReplace :: Parser Bool
+optMakeReplace =
+  switch
+    ( long "replace"
+        <> help "Let a registration or install take a name another source holds"
     )
 
 optMakeForce :: Parser Bool
@@ -769,7 +922,7 @@ optLangParams =
                     ++ "-X futhark:backend=cuda, -X cpp:flags=-march=native or "
                     ++ "-X rust:lto=off. Repeatable. The value is taken verbatim; "
                     ++ "morloc does not interpret it -- the language's builder does. "
-                    ++ "The reserved key 'flags' accumulates in order as raw compiler "
+                    ++ "cpp:flags accumulates in order as raw compiler "
                     ++ "flags. Overrides the build config and MORLOC_LANG_PARAMS "
                     ++ "(a ;-separated list of the same entries)."
                 )
@@ -878,17 +1031,13 @@ optType =
         <> help "Parse a typestring instead of an expression"
     )
 
-optListKind :: Parser (Maybe ListKind)
-optListKind =
-  flag' (Just ListModules) (long "modules" <> help "List only modules")
-    <|> flag' (Just ListPrograms) (long "programs" <> help "List only programs")
-    <|> pure Nothing
-
-optListPattern :: Parser (Maybe String)
-optListPattern =
-  optional . strArgument $
-    ( metavar "PATTERN"
-        <> help "Filter by subsequence match on name"
+optListNames :: Parser [String]
+optListNames =
+  many
+    ( strArgument
+        ( metavar "MODULE|MODULE:NAME|:NAME..."
+            <> help "A module or program (a quoted glob selects several), or the entry NAME of one; :NAME looks in every module"
+        )
     )
 
 optUninstallNamesOrNone :: Parser [String]

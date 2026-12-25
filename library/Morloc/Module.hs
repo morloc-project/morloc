@@ -23,6 +23,7 @@ module Morloc.Module
   , localLibraryName
   , importNeedsSource
   , findLocalModuleAt
+  , registrationMark
   , findBareModuleMaybe
   , discoverWorkingSet
   , WorkingSet (..)
@@ -48,6 +49,7 @@ module Morloc.Module
   , InstallReason (..)
   , TypecheckFn
   , installModule
+  , LibrarySpecFn
   , installStringModule
   , parseInstallString
   , InstallRequest (..)
@@ -89,8 +91,12 @@ module Morloc.Module
   , PinMap
   , addPin
   , hashEq
-  , reconcileOverwrite
-  , readInstalledHash
+  , Pin (..)
+  , PinnedBy (..)
+  , Installed (..)
+  , InstallAction (..)
+  , decideInstall
+  , readInstalled
   , recordedHash
   , installLocalIO
   , GitSnapshotSelector (..)
@@ -130,6 +136,8 @@ import Morloc.Data.Doc
 import Morloc.Data.Json
 import qualified Morloc.Data.Text as MT
 import qualified Morloc.Monad as MM
+import qualified Morloc.CodeGenerator.EnvSpec as ES
+import Morloc.ProgramBuilder.Hook (Hook, findHook, heldEnvLock, hookLocked, isManaged, runLocked, writeLangSupport)
 import Morloc.Namespace.Prim
 import Morloc.Namespace.State
 import qualified Morloc.ProgramBuilder.Install as Install
@@ -467,34 +475,78 @@ addPin pinMap depth declaredBy depName depHash depFrom =
           -- existing is deeper, we're closer, replace
           return $ Map.insert depName (PinEntry depHash depth declaredBy depFrom) pinMap
 
--- | Read the @installed_hash@ field from a module's fdb manifest.
--- Returns @Nothing@ if the manifest is absent, malformed, or records no
--- hash (an install not made from a git checkout writes @null@).
-readInstalledHash :: FilePath -> Text -> IO (Maybe Text)
-readInstalledHash fdbDir modName = do
-  let manifestPath = fdbDir </> keyStem modName ++ ".module"
-  exists <- doesFileExist manifestPath
-  if not exists
-    then return Nothing
-    else do
-      bs <- BL.readFile manifestPath
-      case Aeson.decode bs :: Maybe Aeson.Value of
-        Just (Aeson.Object obj) ->
-          case KM.lookup "installed_hash" obj of
-            Just (Aeson.String s) -> return (Just s)
-            _ -> return Nothing
-        _ -> return Nothing
+-- | A commit required of a module, and what requires it.
+data Pin = Pin {pinnedHash :: !Text, pinnedBy :: !PinnedBy}
+  deriving (Show, Eq)
 
--- | Decide whether reconciliation forces an overwrite. If the cache
--- contains a different hash than the resolver expects, upgrade
--- @DoNotOverwrite@ to @ForceOverwrite@. Explicit @ForceOverwrite@ stands.
-reconcileOverwrite ::
-  OverwriteProtocol -> Maybe Text -> Maybe Text -> OverwriteProtocol
-reconcileOverwrite ForceOverwrite _ _ = ForceOverwrite
-reconcileOverwrite DoNotOverwrite (Just expected) (Just actual)
-  | not (hashEq expected actual) = ForceOverwrite
-reconcileOverwrite DoNotOverwrite (Just _) Nothing = ForceOverwrite
-reconcileOverwrite ow _ _ = ow
+data PinnedBy
+  = -- | the environment's snapshot (PKG-7)
+    BySnapshot
+  | -- | the package of this key
+    ByPackage !Text
+  deriving (Show, Eq)
+
+-- | What is installed for a module, by its record.
+data Installed
+  = NotInstalled
+  | InstalledCommit !Text
+  | -- | a copy of a working tree, with the text it was asked for by
+    InstalledTree !Text
+  deriving (Show, Eq)
+
+data InstallAction
+  = InstallNew
+  | KeepInstalled
+  | -- | keep a working-tree copy that a pin disagrees with
+    KeepTree !Pin
+  | ReplaceInstalled
+  | RefusePin !Pin
+  deriving (Show, Eq)
+
+-- | What an install does with what is there (PKG-24).
+decideInstall ::
+  -- | whether the command gave @--force@
+  OverwriteProtocol ->
+  -- | whether this module is itself to be overwritten
+  OverwriteProtocol ->
+  -- | whether the request is for a working tree
+  Bool ->
+  Maybe Pin ->
+  Installed ->
+  InstallAction
+decideInstall _ _ _ _ NotInstalled = InstallNew
+decideInstall _ ForceOverwrite _ _ _ = ReplaceInstalled
+decideInstall _ _ _ (Just pin) (InstalledCommit h)
+  | not (hashEq (pinnedHash pin) h) = RefusePin pin
+decideInstall force _ fromTree (Just pin) (InstalledTree _)
+  | fromTree || pinnedBy pin == BySnapshot = KeepTree pin
+  | force == ForceOverwrite = ReplaceInstalled
+  | otherwise = RefusePin pin
+decideInstall _ _ _ _ _ = KeepInstalled
+
+-- | Read what is installed for a module. A record whose module was asked
+-- for by a bare directory is a working-tree copy whatever hash it gives.
+readInstalled :: Config.Config -> ModuleId -> IO Installed
+readInstalled config mid = do
+  there <- isInstalled config mid
+  if not there
+    then return NotInstalled
+    else do
+      record <- Aeson.decode <$> BL.readFile (moduleRecord config mid)
+      return $ case record of
+        Just (Aeson.Object obj) ->
+          let field k = case KM.lookup k obj of
+                Just (Aeson.String x) -> Just x
+                _ -> Nothing
+              source = fromMaybe "an unknown source" (field "install_source")
+           in case field "installed_hash" of
+                Just h | not (namesTree source) -> InstalledCommit h
+                _ -> InstalledTree source
+        _ -> InstalledTree "an unknown source"
+  where
+    namesTree t = case parseInstallString t of
+      Right (InstallRequest _ (FromLocal _) Nothing _) -> True
+      _ -> False
 
 -- | Apply an authoritative pin to a module source: when a hash is resolved (env
 -- snapshot, else a closer-wins package pin) and the install string gave no
@@ -1178,16 +1230,17 @@ findInstalledModule localRoot currentModule importModule = do
             <+> indent 4 (vsep (map pretty systemPaths))
           <> if midLibrary mid == localLibraryName
             then "\n" <> localModuleMissing mid
-            else "\nMaybe try running: morloc install" <+> pretty (moduleKey mid)
+            else "\nInstall it with 'morloc install" <+> pretty (moduleKey mid) <> "', or build with --register or --install, which install what a build is missing."
 
-{- | Install a missing module during `morloc make`. The environment's
+{- | Install a missing module during a `morloc make` that changes the
+environment (`--register`, `--install`). The environment's
 snapshot pin wins (PKG-7), then a pin of the root project (PKG-6), else the
 latest commit from the library's origin. Transitive dependencies are resolved
 by the install itself. Installed modules are typechecked as part of the
 build, so no typecheck callback is passed.
 -}
-autoInstallDep :: MVar -> MorlocMonad ()
-autoInstallDep importModule = do
+autoInstallDep :: Maybe LibrarySpecFn -> MVar -> MorlocMonad ()
+autoInstallDep specFn importModule = do
   mid <- case parseModuleKey (unMVar importModule) of
     Left e -> MM.throwRejected e
     Right (m, _) -> return m
@@ -1202,7 +1255,8 @@ autoInstallDep importModule = do
   let pins = Map.fromList [(mdepKey d, (mdepHash d, mdepSource d)) | meta <- metas, d <- packageMorlocDependencies meta]
   req <- either MM.throwRejected return (dependencyRequest snapshot Map.empty pins mid)
   MM.say $ "Auto-installing missing dependency:" <+> pretty (reqText req)
-  installTop DoNotOverwrite HttpsProtocol Nothing Map.empty AutoDependency req
+  ssh <- MM.gets stateAutoInstallSsh
+  installTop DoNotOverwrite (if ssh then SshProtocol else HttpsProtocol) Nothing specFn Map.empty AutoDependency req
 
 -- | A request for a module the snapshot pins to a source, giving no source
 -- of its own, fetches from the snapshot's source (PKG-7).
@@ -1220,9 +1274,10 @@ snapshotRoute snapshot req = case (reqFrom req, reqId req) of
 pinRequests :: PinMap -> Map.Map Text (Text, Maybe Text)
 pinRequests = Map.map (\p -> (pinHash p, pinFrom p))
 
--- | How a dependency is installed: the snapshot's pin and source win, then a
--- request given on the command line, then a package pin and its source, else
--- the library's origin at its latest commit.
+-- | How a dependency is installed: a directory given on the command line
+-- wins (PKG-24), then the snapshot's pin and source, then any other request
+-- given on the command line, then a package pin and its source, else the
+-- library's origin at its latest commit.
 dependencyRequest ::
   Map.Map Text (Text, Maybe Text) ->
   Map.Map Text InstallRequest ->
@@ -1230,9 +1285,10 @@ dependencyRequest ::
   ModuleId ->
   Either MDoc InstallRequest
 dependencyRequest snapshot userRequests pins mid =
-  case Map.lookup key snapshot of
-    Just (h, src) -> request src (Just h)
-    Nothing -> case Map.lookup key userRequests of
+  case (Map.lookup key snapshot, Map.lookup key userRequests) of
+    (_, Just r@(InstallRequest {reqFrom = FromLocal _})) -> Right r {reqId = Just mid}
+    (Just (h, src), _) -> request src (Just h)
+    (Nothing, userRequest) -> case userRequest of
       Just r -> Right r {reqId = Just mid}
       Nothing -> case Map.lookup key pins of
         Just (h, src) -> request src (Just h)
@@ -1350,8 +1406,12 @@ loadPackageMetadata isRoot dir = do
     Left err -> liftIO . ioError . userError $ MT.unpack err
     Right Nothing -> return ()
     Right (Just warning) -> MM.say (pretty warning)
+  library <- MM.asks configLibrary >>= liftIO . MS.canonicalizePath
+  real <- liftIO $ MS.canonicalizePath dir
+  let declares m = not (Map.null (packageRustDeps m)) || maybe False (not . Map.null) (Map.lookup "rust" (packageLocalDeps m)) || maybe False declares (packageTestDeps m)
+      installed = (library <> "/") `isPrefixOf` real
   state <- MM.get
-  MM.put (appendMeta meta state)
+  MM.put (appendMeta meta state) {stateOwnRustDeps = stateOwnRustDeps state || declares meta && not installed}
   return meta
   where
     appendMeta :: PackageMeta -> MorlocState -> MorlocState
@@ -1599,10 +1659,16 @@ localLibrary meta = case packageLibrary meta of
     return l
   Nothing -> return localLibraryName
 
-{- | Typecheck callback: takes a filepath, returns list of (name, type) exports.
+{- | Typecheck callback: checks the module in a file.
 Passed in from the executable layer to avoid circular imports.
 -}
-type TypecheckFn = FilePath -> MorlocMonad [(Text, Text)]
+type TypecheckFn = FilePath -> MorlocMonad ()
+
+{- | The environment requirements of an installed module and the modules it
+imports, given its main file (DEP-14). Passed in from the frontend, which
+reads modules.
+-}
+type LibrarySpecFn = FilePath -> MorlocMonad ES.EnvSpec
 
 installModule ::
   -- | How should overwrites be handled
@@ -1611,15 +1677,17 @@ installModule ::
   GitProtocol ->
   -- | Optional typecheck callback (Nothing = skip typecheck)
   Maybe TypecheckFn ->
+  -- | Reads a module's requirements, for a managed environment's world
+  Maybe LibrarySpecFn ->
   -- | Requests given together on the command line, by module key
   Map.Map Text InstallRequest ->
   -- | Installation string, such as "github:weena/math@version:0.1.0"
   Text ->
   MorlocMonad ()
-installModule overwrite gitprot mayTypecheck userRequests modstr =
+installModule overwrite gitprot mayTypecheck specFn userRequests modstr =
   case parseInstallString modstr of
     Left e -> MM.throwRejected $ "Failed to install module:" <+> pretty e
-    Right req -> installTop overwrite gitprot mayTypecheck userRequests ExplicitInstall req
+    Right req -> installTop overwrite gitprot mayTypecheck specFn userRequests ExplicitInstall req
 
 -- | One install and the dependencies it pulls in, under the environment's
 -- install lock. The layout is checked and the origins read once; the
@@ -1628,16 +1696,17 @@ installTop ::
   OverwriteProtocol ->
   GitProtocol ->
   Maybe TypecheckFn ->
+  Maybe LibrarySpecFn ->
   Map.Map Text InstallRequest ->
   InstallReason ->
   InstallRequest ->
   MorlocMonad ()
-installTop overwrite gitprot mayTypecheck userRequests reason req = do
+installTop overwrite gitprot mayTypecheck specFn userRequests reason req = do
   config <- MM.ask
   withInstallLock config $ do
     liftIO $ initPlaneLayout config
     origins <- loadOrigins
-    recorded <- installRequest overwrite gitprot mayTypecheck userRequests Set.empty Map.empty 0 reason origins req
+    recorded <- installRequest overwrite overwrite gitprot mayTypecheck specFn userRequests Set.empty Map.empty 0 reason origins req
     mapM_ (uncurry writeOrigin) (Map.toList recorded)
 
 -- | Whether a module is installed: its fdb record is the commit point, and
@@ -1672,9 +1741,13 @@ withRollback rollback action = do
 -- the origins this install records, given the environment's origins with
 -- those already recorded by the enclosing install.
 installRequest ::
+  -- | Whether the command gave @--force@
+  OverwriteProtocol ->
+  -- | Whether this module is itself to be overwritten
   OverwriteProtocol ->
   GitProtocol ->
   Maybe TypecheckFn ->
+  Maybe LibrarySpecFn ->
   -- | Requests given together on the command line, by module key
   Map.Map Text InstallRequest ->
   -- | Modules currently being installed (cycle detection)
@@ -1687,7 +1760,7 @@ installRequest ::
   Map.Map Text Origin ->
   InstallRequest ->
   MorlocMonad (Map.Map Text Origin)
-installRequest overwrite gitprot mayTypecheck userRequests inProgress pinMap depth reason origins req0 = do
+installRequest force overwrite gitprot mayTypecheck specFn userRequests inProgress pinMap depth reason origins req0 = do
   config <- MM.ask
   snapshot0 <- MM.gets stateSnapshot
   req <- either MM.throwRejected return (snapshotRoute snapshot0 req0)
@@ -1716,9 +1789,10 @@ installRequest overwrite gitprot mayTypecheck userRequests inProgress pinMap dep
           snapshot <- MM.gets stateSnapshot
           -- Make the fetch honor the authoritative pin (snapshot, else package
           -- pin) when the request gives no commit.
-          let effHash = case Map.lookup key snapshot of
-                Just (h, _) -> Just h
-                Nothing -> pinHash <$> Map.lookup key pinMap
+          let pin = case Map.lookup key snapshot of
+                Just (h, _) -> Just (Pin h BySnapshot)
+                Nothing -> (\p -> Pin (pinHash p) (ByPackage (pinDeclaredBy p))) <$> Map.lookup key pinMap
+              effHash = pinnedHash <$> pin
               source = either (\p -> ModuleSourceLocal p (reqRef req)) (pinSource effHash . ModuleSourceRemoteGit) from
               -- PKG-5: an explicit install from an unrecorded owner records the
               -- library; its dependencies, which may be in the same library,
@@ -1730,33 +1804,18 @@ installRequest overwrite gitprot mayTypecheck userRequests inProgress pinMap dep
                   , Map.notMember (midLibrary mid) origins ->
                       Map.singleton (midLibrary mid) (Origin host owner)
                 _ -> Map.empty
-          reconcileAndDispatch config source register mid targetDir
+          reconcileAndDispatch config source pin register mid targetDir
   where
-    -- Reads any recorded installed_hash from fdb, compares to the expected
-    -- hash from the resolver state, and upgrades DoNotOverwrite to
-    -- ForceOverwrite when the cache disagrees with the pin.
-    reconcileAndDispatch config source register mid targetDir = do
+    reconcileAndDispatch config source pin register mid targetDir = do
       let key = moduleKey mid
-          fdbDir = Config.fdbDir config
-      installedHash <- liftIO $ readInstalledHash fdbDir key
-      snapshot <- MM.gets stateSnapshot
-      let expectedHash = case Map.lookup key snapshot of
-            Just (h, _) -> Just h
-            Nothing -> pinHash <$> Map.lookup key pinMap
-          coherenceMismatch = case (expectedHash, installedHash) of
-            (Just e, Just a) -> not (hashEq e a)
+          fromTree = case source of
+            ModuleSourceLocal _ Nothing -> True
             _ -> False
-      -- Env-wide coherence: never silently change an installed module's
-      -- hash. A snapshot/pin that disagrees with what is installed is a
-      -- hard error unless an explicit --force (ForceOverwrite) sanctions
-      -- the migration.
-      when (coherenceMismatch && overwrite /= ForceOverwrite) . MM.throwFailed $
-        "Environment coherence violation for module" <+> squotes (pretty key) <> "."
-        <> "\n  installed:" <+> pretty (fromMaybe "?" installedHash)
-        <> "\n  required :" <+> pretty (fromMaybe "?" expectedHash)
-        <> "\nAll programs in an environment must share one hash per module."
-        <> "\nReconcile deliberately with 'morloc install --force"
-          <+> pretty key <> "' or 'mim update'."
+      installed <- liftIO $ readInstalled config mid
+      let action = decideInstall force overwrite fromTree pin installed
+      case action of
+        RefusePin p -> MM.throwFailed (refusal key p installed)
+        _ -> return ()
       -- A library or module whose name differs from an installed one's only
       -- in case shares its directory on a case-insensitive filesystem (the
       -- macOS default), so installing one replaces the other. Refused
@@ -1768,34 +1827,72 @@ installRequest overwrite gitprot mayTypecheck userRequests inProgress pinMap dep
             <+> squotes (pretty other) <> ": their names differ only in case,"
             <+> "which a case-insensitive filesystem does not distinguish"
         [] -> return ()
-      let effectiveOverwrite = reconcileOverwrite overwrite expectedHash installedHash
-      installed <- liftIO $ isInstalled config mid
-      case (installed, effectiveOverwrite) of
-        (True, DoNotOverwrite) -> do
-          case reason of
+      let alreadyInstalled = case reason of
             ExplicitInstall ->
               MM.say $ "Module" <+> pretty key <+> "is already installed, use --force to reinstall"
             AutoDependency ->
               MM.sayVVV $ "Module" <+> pretty key <+> "already installed, skipping"
-          return Map.empty
-        (True, ForceOverwrite) -> do
-          case (expectedHash, installedHash) of
-            (Just e, Just a) | not (hashEq e a) ->
-              MM.say $ "Reinstalling" <+> pretty key
-                    <+> "to reconcile cache (have" <+> pretty a
-                    <> "; pin requires" <+> pretty e <> ")"
-            (Just e, Nothing) ->
-              MM.say $ "Reinstalling" <+> pretty key
-                    <+> "to record pinned hash" <+> pretty e
-            _ -> return ()
-          doInstall config source register mid targetDir True
-        (False, _) -> do
+      case action of
+        InstallNew -> do
           -- the debris of an install that did not finish
           liftIO $ do
             removePathForcibly targetDir
             removePathForcibly (moduleRecord config mid)
             wipeExposed config mid
+          announce key source pin installed
           doInstall config source register mid targetDir False
+        ReplaceInstalled -> do
+          announce key source pin installed
+          doInstall config source register mid targetDir True
+        KeepTree p -> do
+          warnUnpinned key (installedText installed) p
+          alreadyInstalled
+          return Map.empty
+        _ -> alreadyInstalled >> return Map.empty
+
+    -- Say where the module comes from, and what it takes the place of when
+    -- that is not what was there (PKG-25).
+    announce key source pin installed = do
+      here <- case source of
+        ModuleSourceLocal path _ -> pretty <$> liftIO (localSourceDir path)
+        ModuleSourceRemoteGit _ -> return mempty
+      case (source, pin) of
+        (ModuleSourceLocal _ Nothing, Just p) -> warnUnpinned key here p
+        (ModuleSourceRemoteGit r, Just p) | gitReference r == CommitHash (pinnedHash p) ->
+          case installed of
+            InstalledTree _ -> MM.say $
+              "Replacing the local install of" <+> squotes (pretty key) <+> parens ("from" <+> installedText installed)
+                <+> "with" <+> pinText p
+            InstalledCommit h | not (hashEq h (pinnedHash p)) -> MM.say $
+              "Replacing" <+> squotes (pretty key) <+> "at commit" <+> pretty (shortHash h) <+> "with" <+> pinText p
+            _ -> return ()
+        _ -> return ()
+      MM.say $ sourceMessage key here pin source <> "..."
+
+    -- A pin that a working tree overrides is named once a command.
+    warnUnpinned key from p = do
+      warned <- MM.gets stateInstallWarned
+      let mark = (key, MT.toLower (pinnedHash p))
+      unless (Set.member mark warned) $ do
+        MM.modify (\s -> s {stateInstallWarned = Set.insert mark warned})
+        MM.say $ "warning: using" <+> from <+> "for" <+> squotes (pretty key) <> ", not" <+> pinText p
+
+    refusal key p installed = case installed of
+      InstalledTree _ ->
+        "Module" <+> squotes (pretty key) <+> "is a local install from" <+> installedText installed
+          <> ", but" <+> pinnedByText p <+> "pins commit" <+> pretty (pinnedHash p) <> "."
+          <> "\nTo keep the local install, name the module's directory in the same install command."
+          <> "\nTo replace it with the pinned commit, install with --force."
+      _ ->
+        "Environment coherence violation for module" <+> squotes (pretty key) <> "."
+          <> "\n  installed:" <+> (case installed of InstalledCommit h -> pretty h; _ -> "?")
+          <> "\n  required :" <+> pretty (pinnedHash p) <+> parens ("pinned by" <+> pinnedByText p)
+          <> "\nAll programs in an environment must share one hash per module."
+          <> "\nReconcile deliberately with 'morloc install --force"
+            <+> pretty key <> "' or 'mim update'."
+
+    installedText (InstalledTree t) = pretty t
+    installedText _ = "its installed copy"
 
     doInstall :: Config.Config -> ModuleSource -> Map.Map Text Origin -> ModuleId -> FilePath -> Bool -> MorlocMonad (Map.Map Text Origin)
     doInstall config source register mid targetDir replacing = do
@@ -1806,8 +1903,6 @@ installRequest overwrite gitprot mayTypecheck userRequests inProgress pinMap dep
           origins' = Map.union register origins
           recordPath = moduleRecord config mid
           oldDir = targetDir ++ ".old"
-
-      MM.say $ "Fetching module" <+> squotes (pretty key) <> "..."
 
       -- Fetch into a temporary sibling dir, validate it there, and only then
       -- move it into place, so a rejected fetch never touches the installed
@@ -1892,6 +1987,7 @@ installRequest overwrite gitprot mayTypecheck userRequests inProgress pinMap dep
       liftIO $ renameDirectory tmpDir targetDir `onException` runCleanup tmpDir
 
       let rollback = liftIO $ do
+            removePathForcibly (hookWorkDir targetDir)
             removePathForcibly targetDir
             restored <- doesDirectoryExist oldDir
             if restored
@@ -1903,7 +1999,7 @@ installRequest overwrite gitprot mayTypecheck userRequests inProgress pinMap dep
                   renameFile (recordPath ++ ".tmp") recordPath
               else wipeExposed config mid
 
-      depRecorded <- withRollback rollback $ do
+      (depRecorded, hooked) <- withRollback rollback $ do
         -- Fold this package's morloc-deps into the resolver state.
         -- Closer-wins: pins declared by this package (at depth `depth`) are
         -- shadowed by any already-present pin at a smaller depth, supersede
@@ -1960,10 +2056,18 @@ installRequest overwrite gitprot mayTypecheck userRequests inProgress pinMap dep
                     MM.sayV $ "warning: dependency" <+> squotes (pretty dep)
                            <+> "is not pinned in any morloc-deps entry along the install path"
                   MM.sayVVV $ "Auto-installing dependency:" <+> pretty (reqText depReq')
+                  -- A forced install of several directories refreshes each
+                  -- before the modules that import it are checked.
+                  refreshed <- MM.gets (Set.member dep . stateInstalledNow)
+                  let named = case (reqFrom depReq', Map.member dep userRequests) of
+                        (FromLocal _, True) -> True
+                        _ -> False
                   new <- installRequest
-                    DoNotOverwrite
+                    force
+                    (if named && not refreshed then force else DoNotOverwrite)
                     gitprot
                     mayTypecheck
+                    specFn
                     userRequests
                     inProgress'
                     pinMap'
@@ -1975,6 +2079,11 @@ installRequest overwrite gitprot mayTypecheck userRequests inProgress pinMap dep
           )
           Map.empty
           morlocDeps
+
+        -- DEP-17: in a managed environment the module's requirements join
+        -- the world before its setup script runs, and the record below is
+        -- the proof that publishes them.
+        library <- prepareLibrary specFn mid targetDir
 
         -- Copy `expose`d files to per-language well-known dirs, namespaced
         -- by library and module. Runs before the setup script so the script
@@ -2003,12 +2112,12 @@ installRequest overwrite gitprot mayTypecheck userRequests inProgress pinMap dep
             liftIO $ runSetupScript config mid meta targetDir setupPath
 
         -- Typecheck the module (if callback provided)
-        exports <- case mayTypecheck of
-          Nothing -> return []
+        case mayTypecheck of
+          Nothing -> return ()
           Just typecheckFn -> do
             mainFile <- liftIO $ findMainLocFile targetDir (MT.unpack name)
             case mainFile of
-              Nothing -> return []
+              Nothing -> return ()
               Just f ->
                 typecheckFn f `catchError` \e -> case e of
                   Rejected p d ->
@@ -2020,11 +2129,13 @@ installRequest overwrite gitprot mayTypecheck userRequests inProgress pinMap dep
         -- Write the record last: it commits the install.
         liftIO $ createDirectoryIfMissing True fdbDir
         installTime <- liftIO $ floor <$> Time.getPOSIXTime
-        let resolveDepHash dep = case Map.lookup dep snapshot of
-              Just (h, _) -> Just h
-              Nothing -> pinHash <$> Map.lookup dep pinMap'
-            morlocDepsWithHash = [(dep, resolveDepHash dep) | dep <- morlocDeps]
-            installedSelfHash = recordedHash expectedSelfHash fetchedHash
+        morlocDepsWithHash <- forM morlocDeps $ \dep -> do
+          (dmid, _) <- either MM.throwRejected return (parseModuleKey dep)
+          there <- liftIO $ readInstalled config dmid
+          return . (,) dep $ case there of
+            InstalledTree _ -> Nothing
+            _ -> maybe (pinHash <$> Map.lookup dep pinMap') (Just . fst) (Map.lookup dep snapshot)
+        let installedSelfHash = recordedHash expectedSelfHash fetchedHash
             expectedSelfHash = case Map.lookup key snapshot of
               Just (h, _) -> Just h
               Nothing -> pinHash <$> Map.lookup key pinMap
@@ -2034,18 +2145,67 @@ installRequest overwrite gitprot mayTypecheck userRequests inProgress pinMap dep
                 mid
                 morlocDepsWithHash
                 installedSelfHash
-                exports
                 targetDir
                 (reqText req0)
                 reason
                 installTime
-        liftIO $ do
-          TIO.writeFile (recordPath ++ ".tmp") manifestJson
-          renameFile (recordPath ++ ".tmp") recordPath
-        return recorded
+        liftIO $ TIO.writeFile (recordPath ++ ".tmp") manifestJson
+        forM_ library $ \(hook, work) -> do
+          proof <- liftIO $ (</> MS.takeFileName recordPath) <$> canonicalizePath fdbDir
+          _ <- hookLocked hook "publish-check" ["--registration", work </> "registration.json", "--proof", proof, "--proof-bytes", recordPath ++ ".tmp"]
+          -- DEP-18: marks the module as one the environment records.
+          liftIO $ copyFile (work </> "registration.json") (targetDir </> registrationMark)
+          liftIO $ removePathForcibly work
+        liftIO $ renameFile (recordPath ++ ".tmp") recordPath
+        return (recorded, fst <$> library)
       liftIO $ removePathForcibly oldDir >> dropAsideExposed config mid
+      forM_ hooked $ \hook -> do
+        fd <- heldEnvLock
+        committed <- liftIO (runLocked hook fd "publish-commit" ["--reason", "library", "--name", MT.unpack key] False)
+        case committed of
+          Right (ExitSuccess, _) -> return ()
+          _ -> moduleInstallError $ "module" <+> squotes (pretty key) <+> "is installed, but recording it in the environment failed (see the output above)"
+      MM.modify (\s -> s {stateInstalledNow = Set.insert key (stateInstalledNow s)})
       MM.say $ "Installed module" <+> squotes (pretty key)
       return (Map.union register depRecorded)
+
+-- | Beside an installed module the environment records, its registration.
+registrationMark :: FilePath
+registrationMark = ".morloc-registration.json"
+
+-- | Where a library install keeps what it hands the build hook.
+hookWorkDir :: FilePath -> FilePath
+hookWorkDir targetDir = targetDir ++ ".hook"
+
+{- | DEP-17: in a managed environment, add an installed module's
+requirements to the world under the lock this build holds, replacing its
+earlier record. Returns the hook and the directory holding the
+registration document; Nothing outside a managed environment.
+-}
+prepareLibrary :: Maybe LibrarySpecFn -> ModuleId -> FilePath -> MorlocMonad (Maybe (Hook, FilePath))
+prepareLibrary specFn mid targetDir = do
+  managed <- liftIO isManaged
+  mainFile <- liftIO $ findMainLocFile targetDir (MT.unpack (midName mid))
+  case (managed, mainFile) of
+    (True, Just f) -> do
+      fn <- maybe (MM.throwCompilerBug "a module was installed into a managed environment without a way to read its requirements") return specFn
+      spec <- fn f
+      hook <- findHook
+      let work = hookWorkDir targetDir
+      source <- liftIO $ do
+        removePathForcibly work
+        createDirectoryIfMissing True work
+        TIO.writeFile (work </> "envspec.json") (ES.renderEnvSpec spec)
+        canonicalizePath targetDir
+      writeLangSupport (work </> "lang-support.json")
+      _ <-
+        hookLocked hook "prepare"
+          [ "--name", MT.unpack (moduleKey mid), "--source", source, "--reason", "library"
+          , "--spec", work </> "envspec.json", "--root", source, "--lang-support", work </> "lang-support.json"
+          , "--out", work </> "registration.json", "--replace"
+          ]
+      return (Just (hook, work))
+    _ -> return Nothing
 
 -- | Find the main .loc file in a module directory
 findMainLocFile :: FilePath -> String -> IO (Maybe FilePath)
@@ -2072,13 +2232,12 @@ buildModuleManifest ::
   ModuleId ->
   [(Text, Maybe Text)] ->
   Maybe Text ->
-  [(Text, Text)] ->
   FilePath ->
   Text ->
   InstallReason ->
   Int ->
   Text
-buildModuleManifest meta mid morlocDeps installedSelfHash exports installPath installSource reason installTime =
+buildModuleManifest meta mid morlocDeps installedSelfHash installPath installSource reason installTime =
   jsonObj
     [ ("kind", jsonStr "module")
     , ("name", jsonStr (midName mid))
@@ -2104,13 +2263,6 @@ buildModuleManifest meta mid morlocDeps installedSelfHash exports installPath in
           ]
       )
     , ("installed_hash", maybe jsonNull jsonStr installedSelfHash)
-    ,
-      ( "exports"
-      , jsonArr
-          [ jsonObj [("name", jsonStr n), ("type", jsonStr t)]
-          | (n, t) <- exports
-          ]
-      )
     , ("install_path", jsonStr (MT.pack installPath))
     , ("install_source", jsonStr installSource)
     , ("install_reason", jsonStr (reasonText reason))
@@ -2428,12 +2580,46 @@ parseBranch = do
 
 -- | The hash an install records: the commit fetched, written as the pin
 -- when the pin abbreviates it. A copy of a working tree names no commit and
--- records the pin.
+-- records none (PKG-24).
 recordedHash :: Maybe Text -> Maybe Text -> Maybe Text
 recordedHash (Just e) (Just f)
   | not (MT.null e) && MT.toLower e `MT.isPrefixOf` MT.toLower f = Just e
-recordedHash e Nothing = e
 recordedHash _ f = f
+
+shortHash :: Text -> Text
+shortHash = MT.take 8
+
+pinnedByText :: Pin -> MDoc
+pinnedByText p = case pinnedBy p of
+  BySnapshot -> "the environment's snapshot"
+  ByPackage k -> pretty k
+
+pinText :: Pin -> MDoc
+pinText p = "commit" <+> pretty (shortHash (pinnedHash p)) <+> "pinned by" <+> pinnedByText p
+
+-- | What an install is about to do, given the directory of a local source
+-- (PKG-25).
+sourceMessage :: Text -> MDoc -> Maybe Pin -> ModuleSource -> MDoc
+sourceMessage key here pin source = case source of
+  ModuleSourceLocal _ Nothing -> "Copying" <+> what <+> "from" <+> here <+> "(working tree)"
+  ModuleSourceLocal _ (Just ref) -> "Cloning" <+> what <+> "from" <+> here <+> at ref
+  ModuleSourceRemoteGit r ->
+    "Fetching" <+> what <+> "from"
+      <+> pretty (getBaseUrl (gitRemoteSource r)) <> "/" <> pretty (gitUsername r) <> "/" <> pretty (gitReponame r)
+      <+> at (gitReference r)
+  where
+    what = "module" <+> squotes (pretty key)
+    at LatestDefaultBranch = "(latest)"
+    at (LatestOnBranch b) = "at branch" <+> pretty b
+    at (ReleaseTag t) = "at version" <+> pretty t
+    at (CommitHash h) =
+      "at" <+> pretty (shortHash h) <> case pin of
+        Just p | hashEq h (pinnedHash p) -> " " <> parens ("pinned by" <+> pinnedByText p)
+        _ -> mempty
+
+-- | The directory a local install string names.
+localSourceDir :: Text -> IO FilePath
+localSourceDir = MS.makeAbsolute . MS.dropTrailingPathSeparator . MT.unpack
 
 -- | The commit checked out in a clone.
 cloneHead :: FilePath -> IO Text
@@ -2448,19 +2634,22 @@ cloneHead dir = do
 installLocalIO ::
   FilePath -> Maybe GitSnapshotSelector -> Text -> IO (Maybe Text)
 installLocalIO targetDir maySelector modulePath = do
-  sourceDir <- MS.makeAbsolute . MS.dropTrailingPathSeparator . MT.unpack $ modulePath
+  sourceDir <- localSourceDir modulePath
 
   sourceExists <- doesDirectoryExist sourceDir
   unless sourceExists $
     ioError $ userError $
       "Source directory does not exist: " ++ sourceDir
 
-  let gitDir = sourceDir </> ".git"
-  isGitRepo <- doesDirectoryExist gitDir
+  -- a directory in a clone, a file in a worktree or a submodule
+  isGitRepo <- doesPathExist (sourceDir </> ".git")
 
-  if isGitRepo
-    then installLocalGitRepoIO sourceDir targetDir (fromMaybe LatestDefaultBranch maySelector)
-    else Install.copyAllFiltered sourceDir targetDir >> return Nothing
+  case maySelector of
+    Just _ | not isGitRepo ->
+      ioError $ userError $
+        "a ref was given for " ++ sourceDir ++ ", which is not the root of a git repository;"
+          ++ " install the directory without the ref to copy it as it is"
+    _ -> installLocalGitRepoIO sourceDir targetDir (fromMaybe LatestDefaultBranch maySelector)
 
 installLocalGitRepoIO :: FilePath -> FilePath -> GitSnapshotSelector -> IO (Maybe Text)
 installLocalGitRepoIO sourceDir targetDir selector = case selector of

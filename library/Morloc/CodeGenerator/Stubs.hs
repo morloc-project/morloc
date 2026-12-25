@@ -28,6 +28,7 @@ module Morloc.CodeGenerator.Stubs
 import Control.Monad.Except (catchError)
 import Data.Char (isAlpha, isAlphaNum, toUpper)
 import qualified Data.Set as Set
+import Data.Word (Word8)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Morloc.CodeGenerator.Infer (inferConcreteType)
@@ -35,6 +36,7 @@ import Morloc.CodeGenerator.Namespace
 import Morloc.Data.Doc
 import qualified Morloc.Data.Map as Map
 import qualified Morloc.Frontend.Instances as FI
+import qualified Morloc.CodeGenerator.Pools.CAbi.Members.CppPrinter as CP
 import qualified Morloc.Language as ML
 import qualified Morloc.Monad as MM
 import Morloc.Typecheck.Internal (typeUChildren, unqualify)
@@ -144,6 +146,10 @@ dynamicSpell lang public = go
     go t = case t of
       VarF (FV _ (CV c)) -> c
       UnkF (FV _ (CV c)) -> c
+      -- NATIVE-9: an R alphabet and every list of one is raw, a list of
+      -- another argument-free `data` type a factor
+      AppF _ as | not py, [EnumF _ _ arms] <- tyArgs as -> rEnumList arms
+      EnumF _ _ (EnumSymbols _) | not py -> "raw"
       AppF h as -> go h <> open <> T.intercalate ", " (map go (tyArgs as)) <> close
       OptionalF x -> if py then "Optional[" <> go x <> "]" else "NULL or " <> go x
       FunF ps r -> if py then "Callable[[" <> T.intercalate ", " (map go ps) <> "], " <> go r <> "]" else "function"
@@ -151,6 +157,8 @@ dynamicSpell lang public = go
       RecF (FV gv (CV c)) _ -> maybe c short (public gv)
       VariantF (FV gv (CV c)) _ _ -> maybe c short (public gv)
       EnumF (FV gv (CV c)) _ _ -> maybe c short (public gv)
+    rEnumList (EnumSymbols _) = "raw"
+    rEnumList (EnumTags _) = "factor"
     open = if py then "[" else "<"
     close = if py then "]" else ">"
     short q = snd (T.breakOnEnd "." q)
@@ -582,7 +590,7 @@ rules sl usesInt = case sl of
   StubRust ->
     [ ["Never take &mut and never change an argument; a parameter of a type", "variable is &A even for a Copy type [RUST-1]."]
     , ["Return an owned value that borrows from no argument [RUST-2]."]
-    , ["A parameter is T or &T (&str for a Str, &[A] for a list) [RUST-5]."]
+    , ["A parameter is T or &T, &str for a Str, Vec<A> or &[A] for a list,", "never &Vec<A> [RUST-5]."]
     , ["A function argument is any F: Fn(&A..) -> B [HOST-8]."]
     , ["This file is pasted into the pool crate's root: write no `use` and no", "inner attribute, and name each generated type by its full path [GEN-6]."]
     ]
@@ -827,7 +835,10 @@ morlocDefLines scope v = case Map.lookup v scope >>= listToMaybe of
             let ctorDocs = case doc of
                   ArgDocData _ ds -> ds
                   _ -> []
-             in ("  morloc: data " <> params <> " = " <> T.intercalate " | " [T.unwords (c : map (parensIf . pretty) fs) | (c, fs) <- cs])
+                ctorText = case dataBody body of
+                  Just (DataAlphabet ss) -> [c <> " " <> symbolText b | (c, b) <- ss]
+                  _ -> [T.unwords (c : map (parensIf . pretty) fs) | (c, fs) <- cs]
+             in ("  morloc: data " <> params <> " = " <> T.intercalate " | " ctorText)
                   : concat [ ("    " <> c <> ": " <> l) : map ("      " <>) ls | (c, d) <- ctorDocs, (l : ls) <- [docLines d]]
           (_, NamU _ _ _ fs, _) ->
             let fieldDocs = case doc of
@@ -845,6 +856,14 @@ morlocDefLines scope v = case Map.lookup v scope >>= listToMaybe of
   where
     parensIf x = let t = render x in if T.any (== ' ') t then "(" <> t <> ")" else t
 
+-- | An alphabet symbol as a character literal (LIT-7).
+symbolText :: Word8 -> Text
+symbolText b
+  | b >= 0x20 && b < 0x7F && b /= 0x27 && b /= 0x5C = "'" <> T.singleton (toEnum (fromIntegral b)) <> "'"
+  | otherwise = "'\\x" <> T.pack [hexDigit (b `div` 16), hexDigit (b `mod` 16)] <> "'"
+  where
+    hexDigit d = if d < 10 then toEnum (fromIntegral d + 48) else toEnum (fromIntegral d + 55)
+
 -- | A type's native form in the stub's language, and how to read and build
 -- its values, as the language's specification items give them.
 nativeTypeLines :: StubLang -> StubNative -> Scope -> TVar -> Maybe TypeF -> [Text]
@@ -859,6 +878,14 @@ nativeTypeLines sl native scope v node = case node of
     spell = nvSpell native
     public = nvPublic native v
     ctorNames = maybe [] (map fst . snd) (dataDeclOfName scope v)
+    -- an alphabet's constructors with their symbols (SUM-8)
+    symbols = dataSymbolsOfName scope v
+    symText = symbolText
+    onlySymbols = "    a value is one of these symbols; any other byte is refused where it leaves the pool [WIRE-15]"
+    -- the namespace of a C++ alphabet's constants, beside its alias (GEN-15)
+    cppConstNs q =
+      let (pre, leaf) = T.breakOnEnd "::" q
+       in pre <> CP.alphabetNamespace leaf
     mapped t = ["  " <> langLabel sl <> ": " <> spell t <> ", a type the program maps; its definition is yours"]
 
     cpp t = case (t, public) of
@@ -880,10 +907,18 @@ nativeTypeLines sl native scope v node = case node of
              , "    read " <> T.intercalate "; " ["std::get<" <> T.pack (show i) <> ">(x.v)->f0" <> (if length fts > 1 then " .. f" <> T.pack (show (length fts - 1)) else "") <> " for " <> c | (i, (c, fts)) <- zip [(0 :: Int) ..] arms, not (null fts)]
              , "    build " <> q <> "{std::make_shared<" <> q <> "_C>(" <> q <> "_C{...})} for constructor C [CPP-6]"
              ]
-      (EnumF {}, Just q) ->
-        [ "  C++: enum class " <> q <> " : uint8_t { " <> T.intercalate ", " ctorNames <> " };"
-        , "    taken by value; write " <> q <> "::" <> fromMaybe "C" (listToMaybe ctorNames)
-        ]
+      (EnumF {}, Just q) -> case symbols of
+        Just ss ->
+          [ "  C++: " <> q <> ", an alias of uint8_t; a value is its symbol's byte, a [" <> unTVar v <> "] a std::vector of them [GEN-15]"
+          , "    constants in namespace " <> cppConstNs q <> ": " <> T.intercalate ", " [c <> " " <> symText b | (c, b) <- ss]
+          , "    taken by value; test x == " <> cppConstNs q <> "::" <> maybe "C" fst (listToMaybe ss)
+          , "    " <> cppConstNs q <> "::first_bad(p, n) is the position of the first of n bytes that is not a symbol, or n"
+          , onlySymbols
+          ]
+        Nothing ->
+          [ "  C++: enum class " <> q <> " : uint8_t { " <> T.intercalate ", " ctorNames <> " };"
+          , "    taken by value; write " <> q <> "::" <> fromMaybe "C" (listToMaybe ctorNames)
+          ]
       _ -> mapped t
     cppFields fs = T.unwords [spell ft <> " " <> unKey k <> ";" | (k, ft) <- fs]
 
@@ -905,9 +940,15 @@ nativeTypeLines sl native scope v node = case node of
           <> [ "    an arm derefs to its tuple of fields: match x { " <> T.intercalate ", " [q <> "::" <> c <> (if null fts then "" else "(a)") <> " => .." | (c, fts) <- arms] <> " }, then a.0, a.1"
              , "    build " <> q <> "::C(" <> armPath q "C" <> "::new((..))) or (..).into() for constructor C [GEN-6]"
              ]
-      (EnumF {}, Just q) ->
-        [ "  Rust: #[repr(u8)] pub enum " <> q <> " { " <> T.intercalate ", " ctorNames <> " }, Copy"
-        ]
+      (EnumF {}, Just q) -> case symbols of
+        Just ss ->
+          [ "  Rust: #[repr(u8)] pub enum " <> q <> " { " <> T.intercalate ", " [c <> " = b" <> symText b | (c, b) <- ss] <> " }, Copy"
+          , "    " <> q <> "::as_bytes(&[" <> q <> "]) -> &[u8] and " <> q <> "::from_bytes(&[u8]) -> Result<&[" <> q <> "], usize>, neither copies [GEN-15]"
+          , onlySymbols
+          ]
+        Nothing ->
+          [ "  Rust: #[repr(u8)] pub enum " <> q <> " { " <> T.intercalate ", " ctorNames <> " }, Copy"
+          ]
       _ -> mapped t
     armPath q c = q <> "_" <> c
     rustFields fs = T.intercalate ", " ["pub " <> unKey k <> ": " <> spell ft | (k, ft) <- fs]
@@ -926,12 +967,21 @@ nativeTypeLines sl native scope v node = case node of
           , "    a value is an instance of exactly its constructor's class: test isinstance(x, " <> pyName q <> ".C), read x.f0, x.f1"
           ]
         Nothing -> []
-      EnumF {} -> case public of
-        Just q -> ["  Python: enum.Enum " <> q <> ", members " <> T.intercalate ", " [pyName q <> "." <> c | c <- ctorNames] <> " [GEN-12]"]
-        Nothing -> []
+      EnumF {} -> case (public, symbols) of
+        (Just q, Just ss) ->
+          [ "  Python: enum.Enum " <> q <> ", members " <> T.intercalate ", " [pyName q <> "." <> c | (c, _) <- ss] <> ", each valued its symbol's byte [GEN-12]"
+          , "    a [" <> unTVar v <> "] is a list of members; a bytes, bytearray or numpy uint8 array may be returned for one [GEN-15]"
+          , onlySymbols
+          ]
+        (Just q, Nothing) -> ["  Python: enum.Enum " <> q <> ", members " <> T.intercalate ", " [pyName q <> "." <> c | c <- ctorNames] <> " [GEN-12]"]
+        _ -> []
       _ -> []
     pyName q = snd (T.breakOnEnd "." q)
 
     r t = case t of
       NamF _ _ _ fs -> ["  R: a named list, list(" <> T.intercalate ", " [unKey k <> " = ..." | (k, _) <- fs] <> ")"]
+      EnumF {} | Just _ <- symbols ->
+        [ "  R: a raw of length one; a [" <> unTVar v <> "] is a raw vector of the symbols [GEN-15]"
+        , onlySymbols
+        ]
       _ -> []

@@ -64,3 +64,13 @@ Intent: retired 2026-10-26
 Code: unaudited
 
 The realizer reads no directives (cost.md: COST-1).
+
+### DOC-8 A docstring holds no tab
+Intent: ruled 2026-12-14
+Tests: spec-doc-8-1, spec-doc-8-2
+Code: conforms 2026-12-16
+
+A tab character in a `--'` line is a compile error located at the line.
+
+Why: 2026-12-14, a docstring line is printed inside tab-separated rows
+(LIST-1) and in help text, where a tab is always an accident.

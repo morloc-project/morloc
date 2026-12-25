@@ -88,7 +88,7 @@ pub fn away_use_record(h: &Holder) -> i64 {
     (h.run)() + h.tag
 }
 
-pub fn away_use_list(xs: &Vec<std::sync::Arc<dyn Fn() -> i64 + Send + Sync>>) -> i64 {
+pub fn away_use_list(xs: &[std::sync::Arc<dyn Fn() -> i64 + Send + Sync>]) -> i64 {
     xs[0]();
     xs[0]();
     xs[0]()
@@ -111,7 +111,7 @@ pub fn away_use_opt(t: &Option<std::sync::Arc<dyn Fn() -> i64 + Send + Sync>>) -
     }
 }
 
-pub fn away_use_nested(hs: &Vec<Holder>) -> i64 {
+pub fn away_use_nested(hs: &[Holder]) -> i64 {
     (hs[0].run)();
     (hs[0].run)();
     (hs[0].run)()
@@ -145,7 +145,7 @@ pub fn away_use_hof(
     f(&boxed)
 }
 
-pub fn away_use_list_pure(fs: &Vec<std::sync::Arc<dyn Fn(&i64) -> i64 + Send + Sync>>, x: i64) -> i64 {
+pub fn away_use_list_pure(fs: &[std::sync::Arc<dyn Fn(&i64) -> i64 + Send + Sync>], x: i64) -> i64 {
     fs.iter().map(|f| f(&x)).sum()
 }
 
@@ -180,7 +180,7 @@ pub fn away_pass_through(f: impl Fn(&i64) -> i64 + Send + Sync + 'static) -> std
     std::sync::Arc::new(f)
 }
 
-pub fn away_map_away<F: Fn(&i64) -> i64>(f: F, xs: &Vec<i64>) -> Vec<i64> {
+pub fn away_map_away<F: Fn(&i64) -> i64>(f: F, xs: &[i64]) -> Vec<i64> {
     xs.iter().map(|x| f(x)).collect()
 }
 

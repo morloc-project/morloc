@@ -1,0 +1,6 @@
+module top (y)
+
+import pinlib/dep (x)
+
+y :: Int
+y = x

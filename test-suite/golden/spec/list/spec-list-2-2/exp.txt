@@ -1,0 +1,12 @@
+--- list 'golden/shapes*' ---
+golden/shapes: data Shape = Circle Real | Square Real
+golden/shapes: measure :: Measure a => a -> Real
+golden/shapes: area :: Shape -> Real
+golden/shapes: scale :: Real -> Shape -> Shape
+golden/shapes: record Box
+golden/shapes-py: measure :: Measure a => a -> Real
+golden/shapes-py: area :: Shape -> Real
+--- list 'golden/zz*' ---
+exit 1
+0
+1

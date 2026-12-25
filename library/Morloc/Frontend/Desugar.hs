@@ -128,9 +128,10 @@ data DState = DState
   , dsProjectRoot :: !(Maybe Path) -- project root (directory of entry-point file)
   , dsOwnModule :: !Bool -- the program's own module, not one of an installed package
   , dsTermDocs :: !(Map.Map EVar [Text]) -- declaration-level docstrings
+  , dsDeclDocs :: !(Map.Map Int [Text]) -- prose of class, instance and effect docstrings, by node
+  , dsMethodLines :: !(Map.Map Int [(EVar, Int)]) -- the line of each method of a class, by node
   , dsWarnings :: ![Text] -- accumulated docstring warnings, drained by the caller
-  , dsModuleDoc :: ![Text] -- module-level description lines
-  , dsModuleEpilogues :: ![[Text]] -- epilogue blocks for top-level help
+  , dsModuleDocs :: !(Map.Map Int ([Text], [[Text]])) -- description and epilogues of each module, by node
   , dsNamespaces :: !(Set.Set Text)
     -- ^ The `as` alias of every namespaced import in THIS module. A
     -- pattern may name a constructor through such an alias.
@@ -242,10 +243,14 @@ lookupDocsAt pos = do
   docMap <- State.gets dsDocMap
   return (Map.findWithDefault [] pos docMap)
 
--- | The docstring of a class, instance or effect declaration is for readers
--- of the source; nothing prints it.
-readerDocs :: Span -> D ()
-readerDocs sp = void (lookupDocsAt (startPos sp))
+-- | The docstring of a class, instance or effect declaration: its prose,
+-- kept by the declaration's node for `morloc list` (LIST-12).
+readerDocs :: Span -> ExprI -> D ()
+readerDocs sp (ExprI i _) = do
+  docs <- lookupDocsAt (startPos sp)
+  let prose = [l | l <- map T.strip docs, not ("@" `T.isPrefixOf` l)]
+  unless (all T.null prose) $
+    State.modify (\s -> s {dsDeclDocs = Map.insert i prose (dsDeclDocs s)})
 
 -- | The docstring of an item, filed above the item or above one of the
 -- separators before it, with the position to report it at. Two blocks for
@@ -3197,13 +3202,10 @@ desugarTopLevel (Loc sp (CModE maybeName export body)) = do
   docs <- lookupDocsAt (startPos sp)
   let (warns, desc, epis) = processModuleDocLines docs
   dwarn warns
-  State.modify $ \s -> s
-    { dsModuleDoc = desc
-    , dsModuleEpilogues = epis
-    }
   expExprI <- desugarExport sp export
   bodyExprs <- desugarModuleBody body
   modI <- freshIdSpan sp
+  State.modify $ \s -> s {dsModuleDocs = Map.insert modI (desc, epis) (dsModuleDocs s)}
   return [ExprI modI (ModE (MV name) (expExprI : bodyExprs))]
 desugarTopLevel (Loc sp (CImpE imp)) = do
   e <- freshExprSpan sp (ImpE imp)
@@ -3259,19 +3261,20 @@ desugarTopLevel (Loc sp (CRefutAssE name clauses whereDecls)) = do
   return [e]
 desugarTopLevel (Loc sp (CTypE td)) = desugarTypeDef sp td
 desugarTopLevel (Loc sp (CClsE classHead sigs)) = do
-  readerDocs sp
   (cs, cn, vs) <- desugarClassHead classHead
   sigs' <- mapM desugarSigItem sigs
-  e <- freshExprSpan sp (ClsE (Typeclass cs cn vs sigs'))
+  e@(ExprI ci _) <- freshExprSpan sp (ClsE (Typeclass cs cn vs sigs'))
+  readerDocs sp e
+  State.modify (\s -> s {dsMethodLines = Map.insert ci [(v, posLine p) | CstSigItem p v _ <- sigs] (dsMethodLines s)})
   return [e]
 desugarTopLevel (Loc sp (CIstE ctx cn types body)) = do
-  readerDocs sp
   bodyExprs <- concatMapM desugarTopLevel body
   e <- freshExprSpan sp (IstE Declared cn ctx (map quantifyType types) bodyExprs)
+  readerDocs sp e
   return [e]
 desugarTopLevel (Loc sp (CEffE lbl esc)) = do
-  readerDocs sp
   e <- freshExprSpan sp (EffE lbl esc)
+  readerDocs sp e
   return [e]
 desugarTopLevel (Loc sp (CFixE assoc prec ops)) = do
   e <- freshExprSpan sp (FixE (Fixity assoc prec ops))

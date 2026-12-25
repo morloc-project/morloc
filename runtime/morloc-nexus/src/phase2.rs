@@ -4,7 +4,7 @@
 
 use clap::{Arg as ClapArg, ArgAction, ArgGroup, ArgMatches, Command as ClapCommand};
 
-use crate::dispatch::{preprocess_cli_value, ArgValue};
+use crate::dispatch::{preprocess_cli_value, ArgValue, ArmField};
 use morloc_runtime_types::schema::{Schema, SerialType};
 use morloc_manifest::{Arg as ManifestArg, Command as ManifestCommand, Manifest, Return};
 
@@ -1283,53 +1283,34 @@ fn extract_values(cmd: &ManifestCommand, matches: &ArgMatches) -> Vec<ArgValue> 
                 });
             }
             ManifestArg::Alt { arms, default_val, .. } => {
-                // The chosen arm as JSON: the bare name for an argument-free
-                // constructor, else the name keyed to its values, each read
-                // as an argument of its type would be.
-                let mut chosen: Option<String> = None;
+                let mut chosen: Option<ArgValue> = None;
                 for (j, arm) in arms.iter().enumerate() {
                     let aid = format!("{}_arm{}", id, j);
                     if arm.fields.is_empty() {
                         if matches.get_flag(&aid) {
-                            chosen = Some(crate::dispatch::quoted(&arm.ctor));
+                            chosen = Some(ArgValue::Value(crate::dispatch::quoted(&arm.ctor)));
                             break;
                         }
                     } else if let Some(vals) = matches.get_many::<String>(&aid) {
-                        let mut fields_json: Vec<String> = Vec::with_capacity(arm.fields.len());
-                        for (k, (v, f)) in vals.zip(arm.fields.iter()).enumerate() {
-                            let js = match f.root() {
-                                Some(root) => {
-                                    let root = crate::dispatch::manifest_root(&format!("--{}", arm.long), root);
-                                    let tok = arm_field_token(v, root.tree());
-                                    match crate::dispatch::cli_token_to_json(&tok, root) {
-                                        Ok(js) => js,
-                                        Err(e) => {
-                                            let which = if arm.fields.len() > 1 {
-                                                format!("value {} of --{}", k + 1, arm.long)
-                                            } else {
-                                                format!("--{}", arm.long)
-                                            };
-                                            let ty = f.type_desc.as_deref().unwrap_or("value");
-                                            crate::runlog::die_with_error(&format!(
-                                                "{}: {} is not a valid {}\n  {}", cmd.name, which, ty, e
-                                            ))
-                                        }
-                                    }
-                                }
-                                None => v.clone(),
+                        let fields = vals.zip(arm.fields.iter()).enumerate().map(|(k, (v, f))| {
+                            let which = if arm.fields.len() > 1 {
+                                format!("value {} of --{}", k + 1, arm.long)
+                            } else {
+                                format!("--{}", arm.long)
                             };
-                            fields_json.push(js);
-                        }
-                        chosen = Some(format!(
-                            "{{{}:[{}]}}",
-                            crate::dispatch::quoted(&arm.ctor),
-                            fields_json.join(",")
-                        ));
+                            let root = f.root().map(|r| crate::dispatch::manifest_root(&format!("--{}", arm.long), r));
+                            ArmField {
+                                token: root.map_or_else(|| v.clone(), |r| arm_field_token(v, r.tree())),
+                                root: root.cloned(),
+                                label: format!("{}: {} is not a valid {}", cmd.name, which, f.type_desc.as_deref().unwrap_or("value")),
+                            }
+                        }).collect();
+                        chosen = Some(ArgValue::Arm { ctor: arm.ctor.clone(), fields });
                         break;
                     }
                 }
                 match chosen {
-                    Some(js) => out.push(ArgValue::Value(js)),
+                    Some(value) => out.push(value),
                     None => match default_val {
                         Some(d) => out.push(ArgValue::Value(d.clone())),
                         None => out.push(ArgValue::Null),
@@ -1339,6 +1320,23 @@ fn extract_values(cmd: &ManifestCommand, matches: &ArgMatches) -> Vec<ArgValue> 
         }
     }
     out
+}
+
+/// Read the fields of each chosen arm as arguments of their types would be,
+/// giving the arm as JSON: its name keyed to its values.
+pub fn read_arms(values: Vec<ArgValue>) -> Vec<ArgValue> {
+    let read = |f: ArmField| match &f.root {
+        None => f.token,
+        Some(root) => crate::dispatch::cli_token_to_json(&f.token, root)
+            .unwrap_or_else(|e| crate::runlog::die_with_error(&format!("{}\n  {}", f.label, e))),
+    };
+    values.into_iter().map(|v| match v {
+        ArgValue::Arm { ctor, fields } => {
+            let fields: Vec<String> = fields.into_iter().map(read).collect();
+            ArgValue::Value(format!("{{{}:[{}]}}", crate::dispatch::quoted(&ctor), fields.join(",")))
+        }
+        other => other,
+    }).collect()
 }
 
 /// Join the manifest's epilogue blocks into one help footer: lines within a

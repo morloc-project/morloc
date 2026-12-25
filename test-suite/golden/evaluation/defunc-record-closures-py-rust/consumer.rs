@@ -15,7 +15,7 @@ pub fn use_ops(ops: &Ops, x: i64) -> i64 {
     (ops.inc)(&x) + (ops.scale)(&x)
 }
 
-pub fn use_list(fs: &Vec<std::sync::Arc<dyn Fn(&i64) -> i64 + Send + Sync>>, x: i64) -> i64 {
+pub fn use_list(fs: &[std::sync::Arc<dyn Fn(&i64) -> i64 + Send + Sync>], x: i64) -> i64 {
     fs[0](&x) + fs[1](&x)
 }
 
@@ -33,6 +33,6 @@ pub fn use_opt(f: &Option<std::sync::Arc<dyn Fn(&i64) -> i64 + Send + Sync>>, x:
     }
 }
 
-pub fn use_list_of_records(l: &Vec<Ops>, x: i64) -> i64 {
+pub fn use_list_of_records(l: &[Ops], x: i64) -> i64 {
     (l[0].inc)(&x) + (l[1].scale)(&x)
 }

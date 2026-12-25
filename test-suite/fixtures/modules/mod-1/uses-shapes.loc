@@ -1,0 +1,6 @@
+module main (f)
+
+import .shapes (v)
+
+f :: Int
+f = v

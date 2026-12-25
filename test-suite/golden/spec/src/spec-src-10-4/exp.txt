@@ -1,0 +1,38 @@
+a.R
+a.hpp
+a.py
+a.rs
+main.loc
+stub: gc in a.hpp is not implemented
+stub: gc in a.rs is not implemented
+stub: gc in a.py is not implemented
+stub: gc in a.R is not implemented
+=== a.hpp
+// Dna: A nucleotide or a gap
+//   morloc: data Dna = Gap '-' | A 'A' | C 'C' | G 'G' | T 'T'
+//   C++: ::mlc::types::local::main::Dna, an alias of uint8_t; a value is its symbol's byte, a [Dna] a std::vector of them [GEN-15]
+//     constants in namespace ::mlc::types::local::main::dna: Gap '-', A 'A', C 'C', G 'G', T 'T'
+//     taken by value; test x == ::mlc::types::local::main::dna::Gap
+//     ::mlc::types::local::main::dna::first_bad(p, n) is the position of the first of n bytes that is not a symbol, or n
+//     a value is one of these symbols; any other byte is refused where it leaves the pool [WIRE-15]
+=== a.rs
+// Dna: A nucleotide or a gap
+//   morloc: data Dna = Gap '-' | A 'A' | C 'C' | G 'G' | T 'T'
+//   Rust: #[repr(u8)] pub enum crate::mlc::types::local::main::Dna { Gap = b'-', A = b'A', C = b'C', G = b'G', T = b'T' }, Copy
+//     crate::mlc::types::local::main::Dna::as_bytes(&[crate::mlc::types::local::main::Dna]) -> &[u8] and crate::mlc::types::local::main::Dna::from_bytes(&[u8]) -> Result<&[crate::mlc::types::local::main::Dna], usize>, neither copies [GEN-15]
+//     a value is one of these symbols; any other byte is refused where it leaves the pool [WIRE-15]
+
+=== a.py
+# Dna: A nucleotide or a gap
+#   morloc: data Dna = Gap '-' | A 'A' | C 'C' | G 'G' | T 'T'
+#   Python: enum.Enum mlc_types.local.main.Dna, members Dna.Gap, Dna.A, Dna.C, Dna.G, Dna.T, each valued its symbol's byte [GEN-12]
+#     a [Dna] is a list of members; a bytes, bytearray or numpy uint8 array may be returned for one [GEN-15]
+#     a value is one of these symbols; any other byte is refused where it leaves the pool [WIRE-15]
+
+=== a.R
+# Dna: A nucleotide or a gap
+#   morloc: data Dna = Gap '-' | A 'A' | C 'C' | G 'G' | T 'T'
+#   R: a raw of length one; a [Dna] is a raw vector of the symbols [GEN-15]
+#     a value is one of these symbols; any other byte is refused where it leaves the pool [WIRE-15]
+
+# Count G and C

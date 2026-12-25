@@ -65,7 +65,6 @@ module Morloc.Namespace.Expr
   , InternalApp (..)
   , InternalView (..)
   , viewInternal
-  , intrinsicIsIO
   , parseIntrinsic
   , Expr (..)
   , ExprI (..)
@@ -494,6 +493,8 @@ data Intrinsic
   | IntrTypeof    -- ^ @typeof  :: a -> Str          -- general type as written (INTR-4)
   | IntrShow      -- ^ @show   :: a -> Str           -- serialize to JSON string
   | IntrRead      -- ^ @read   :: Str -> Try Str a   -- deserialize from JSON string; pure, so it composes in `map`
+  | IntrWiden     -- ^ @widen  :: a -> b             -- INTR-10
+  | IntrNarrow    -- ^ @narrow :: a -> Try Str b     -- INTR-11
   | IntrDatafile  -- ^ @datafile :: Str -> Str       -- resolve installed data file path
   | IntrUnpack    -- ^ @unpack :: [U8] -> <IO> a     -- decode a morloc packet held as
                   -- bytes, as the pool decodes an argument. NOT user-facing: the
@@ -619,7 +620,7 @@ data Intrinsic
                     -- typechecking.
   | IntrStderr      -- ^ @stderr :: <IO> OStream a@ -- open process stderr
                     -- as an OStream, like the internal stdout open.
-  | IntrThrow       -- ^ @throw :: e -> a@ -- abandon the computation,
+  | IntrThrow       -- ^ @throw :: Str -> a@ -- abandon the computation,
                     -- rendering the payload into the traceback. A bottom
                     -- rather than a tracked effect: it does not return, so
                     -- there is nothing for an effect row to describe. The
@@ -653,7 +654,7 @@ data Intrinsic
   | IntrShape       -- ^ a destructuring pattern's shape on its receiver, as
                     -- Desugar writes it: [skeleton, receiver]. Treeify turns
                     -- it into 'ShapeS'.
-  | IntrTmpfile     -- ^ @tmpfile :: <IO> Str@ -- create a fresh empty file in
+  | IntrTmpfile     -- ^ @tmpfile :: <IO> (Try Str Str)@ -- create a fresh empty file in
                     -- the morloc tmpdir, register it for removal when the pool
                     -- call ends, and return its path. NOT user-facing;
                     -- synthesized by the whole-form `@with`/`@render` handler
@@ -728,81 +729,80 @@ derivedComparisons "Ord" =
     ]
 derivedComparisons _ = Nothing
 
--- | Map intrinsic to its canonical name
--- | Everything known of an intrinsic before typechecking: its name, its
--- arity (none for one whose argument count varies), whether it performs IO (its type carries an @IO@ effect; the eval
--- sandbox forbids the IO ones written directly), and whether a program may
--- write it as @name. One equation per constructor, so a new intrinsic
--- without a row is an incomplete-pattern warning.
+-- | How an intrinsic is written: its name, its arity (none for one whose
+-- argument count varies), and whether a program may write it as @name. One
+-- equation per constructor, so a new intrinsic without a row is an
+-- incomplete-pattern warning. What it means is in "Morloc.Intrinsics".
 data IntrSig = IntrSig
   { sigName :: Text
   , sigArity :: Maybe Int
-  , sigIO :: Bool
   , sigWritten :: Bool
   }
 
 intrinsicSig :: Intrinsic -> IntrSig
-intrinsicSig IntrSave = IntrSig "save" (Just 3) True True
-intrinsicSig IntrSaveJ = IntrSig "savej" (Just 2) True True
-intrinsicSig IntrLoad = IntrSig "load" (Just 1) True True
-intrinsicSig IntrHash = IntrSig "hash" (Just 1) False True
-intrinsicSig IntrEq = IntrSig "eq" (Just 2) False True
-intrinsicSig IntrLe = IntrSig "le" (Just 2) False True
-intrinsicSig IntrVersion = IntrSig "version" (Just 0) False True
-intrinsicSig IntrCompiled = IntrSig "compiled" (Just 0) False True
-intrinsicSig IntrLang = IntrSig "lang" (Just 0) False True
-intrinsicSig IntrSchema = IntrSig "schema" (Just 1) False True
-intrinsicSig IntrTypeof = IntrSig "typeof" (Just 1) False True
-intrinsicSig IntrShow = IntrSig "show" (Just 1) False True
-intrinsicSig IntrRead = IntrSig "read" (Just 1) False True
-intrinsicSig IntrDatafile = IntrSig "datafile" (Just 1) False True
-intrinsicSig IntrUnpack = IntrSig "unpack" (Just 1) True False
-intrinsicSig IntrOpen = IntrSig "open" (Just 1) True True
-intrinsicSig IntrClose = IntrSig "close" (Just 1) True True
-intrinsicSig IntrFSchema = IntrSig "fschema" (Just 1) True True
-intrinsicSig IntrMap = IntrSig "map" (Just 2) False False
-intrinsicSig IntrMapOptional = IntrSig "mapoptional" (Just 2) False False
-intrinsicSig IntrTagTest = IntrSig "tagtest" (Just 2) False False
-intrinsicSig IntrWireByte = IntrSig "wirebyte" (Just 1) False False
-intrinsicSig IntrNewtypeUnwrap = IntrSig "unwrap" (Just 1) False False
-intrinsicSig IntrNewtypeWrap = IntrSig "wrap" (Just 1) False False
-intrinsicSig IntrCtorField = IntrSig "ctorfield" (Just 3) False False
-intrinsicSig IntrListLenTest = IntrSig "listlentest" (Just 2) False False
-intrinsicSig IntrListElem = IntrSig "listelem" (Just 2) False False
-intrinsicSig IntrFLength = IntrSig "flen" (Just 1) True True
-intrinsicSig IntrStreamLayout = IntrSig "streamLayout" (Just 1) True True
-intrinsicSig IntrNext = IntrSig "next" (Just 1) True True
-intrinsicSig IntrStream = IntrSig "stream" (Just 1) True True
-intrinsicSig IntrWrite = IntrSig "write" (Just 3) True True
-intrinsicSig IntrSinkWrite = IntrSig "write" (Just 3) True False
-intrinsicSig IntrAppend = IntrSig "append" (Just 1) True True
-intrinsicSig IntrConcat = IntrSig "concat" (Just 2) True True
-intrinsicSig IntrFlush = IntrSig "flush" (Just 1) True True
-intrinsicSig IntrStdin = IntrSig "stdin" (Just 0) True True
-intrinsicSig IntrStdout = IntrSig "stdout" (Just 0) True False
-intrinsicSig IntrStdoutBracket = IntrSig "stdout" (Just 1) True True
-intrinsicSig IntrCloseCollect = IntrSig "closeCollect" (Just 1) True False
-intrinsicSig IntrNoMatch = IntrSig "nomatch" (Just 1) False False
-intrinsicSig IntrStderr = IntrSig "stderr" (Just 0) True True
-intrinsicSig IntrThrow = IntrSig "throw" (Just 1) False True
-intrinsicSig IntrTry = IntrSig "try" (Just 1) False True
-intrinsicSig IntrTell = IntrSig "tell" (Just 0) True True
-intrinsicSig IntrCollect = IntrSig "collect" (Just 1) True True
-intrinsicSig IntrShape = IntrSig "shape" (Just 2) False False
-intrinsicSig IntrTmpfile = IntrSig "tmpfile" (Just 0) True False
-intrinsicSig IntrReplay = IntrSig "replay" (Just 2) True False
-intrinsicSig IntrChannel = IntrSig "channel" (Just 0) True False
-intrinsicSig IntrSpawn = IntrSig "spawn" (Just 2) True False
-intrinsicSig IntrSettle = IntrSig "settle" (Just 1) True False
-intrinsicSig IntrGather = IntrSig "gather" (Just 1) True False
-intrinsicSig IntrGatherPut = IntrSig "gatherput" (Just 2) True False
-intrinsicSig IntrGatherNative = IntrSig "gathernative" (Just 1) True False
-intrinsicSig IntrGatherPutNative = IntrSig "gatherputnative" (Just 2) True False
-intrinsicSig IntrFold = IntrSig "fold" (Just 4) True False
-intrinsicSig IntrFoldFile = IntrSig "foldfile" (Just 4) True False
-intrinsicSig IntrFoldPut = IntrSig "foldput" (Just 3) True False
-intrinsicSig IntrIFileWalk = IntrSig "ifile_walk" Nothing True False
-intrinsicSig IntrConform = IntrSig "conform" (Just 1) False False
+intrinsicSig IntrSave = IntrSig "save" (Just 3) True
+intrinsicSig IntrSaveJ = IntrSig "savej" (Just 2) True
+intrinsicSig IntrLoad = IntrSig "load" (Just 1) True
+intrinsicSig IntrHash = IntrSig "hash" (Just 1) True
+intrinsicSig IntrEq = IntrSig "eq" (Just 2) True
+intrinsicSig IntrLe = IntrSig "le" (Just 2) True
+intrinsicSig IntrVersion = IntrSig "version" (Just 0) True
+intrinsicSig IntrCompiled = IntrSig "compiled" (Just 0) True
+intrinsicSig IntrLang = IntrSig "lang" (Just 0) True
+intrinsicSig IntrSchema = IntrSig "schema" (Just 1) True
+intrinsicSig IntrTypeof = IntrSig "typeof" (Just 1) True
+intrinsicSig IntrShow = IntrSig "show" (Just 1) True
+intrinsicSig IntrRead = IntrSig "read" (Just 1) True
+intrinsicSig IntrWiden = IntrSig "widen" (Just 1) True
+intrinsicSig IntrNarrow = IntrSig "narrow" (Just 1) True
+intrinsicSig IntrDatafile = IntrSig "datafile" (Just 1) True
+intrinsicSig IntrUnpack = IntrSig "unpack" (Just 1) False
+intrinsicSig IntrOpen = IntrSig "open" (Just 1) True
+intrinsicSig IntrClose = IntrSig "close" (Just 1) True
+intrinsicSig IntrFSchema = IntrSig "fschema" (Just 1) True
+intrinsicSig IntrMap = IntrSig "map" (Just 2) False
+intrinsicSig IntrMapOptional = IntrSig "mapoptional" (Just 2) False
+intrinsicSig IntrTagTest = IntrSig "tagtest" (Just 2) False
+intrinsicSig IntrWireByte = IntrSig "wirebyte" (Just 1) False
+intrinsicSig IntrNewtypeUnwrap = IntrSig "unwrap" (Just 1) False
+intrinsicSig IntrNewtypeWrap = IntrSig "wrap" (Just 1) False
+intrinsicSig IntrCtorField = IntrSig "ctorfield" (Just 3) False
+intrinsicSig IntrListLenTest = IntrSig "listlentest" (Just 2) False
+intrinsicSig IntrListElem = IntrSig "listelem" (Just 2) False
+intrinsicSig IntrFLength = IntrSig "flen" (Just 1) True
+intrinsicSig IntrStreamLayout = IntrSig "streamLayout" (Just 1) True
+intrinsicSig IntrNext = IntrSig "next" (Just 1) True
+intrinsicSig IntrStream = IntrSig "stream" (Just 1) True
+intrinsicSig IntrWrite = IntrSig "write" (Just 3) True
+intrinsicSig IntrSinkWrite = IntrSig "write" (Just 3) False
+intrinsicSig IntrAppend = IntrSig "append" (Just 1) True
+intrinsicSig IntrConcat = IntrSig "concat" (Just 2) True
+intrinsicSig IntrFlush = IntrSig "flush" (Just 1) True
+intrinsicSig IntrStdin = IntrSig "stdin" (Just 0) True
+intrinsicSig IntrStdout = IntrSig "stdout" (Just 0) False
+intrinsicSig IntrStdoutBracket = IntrSig "stdout" (Just 1) True
+intrinsicSig IntrCloseCollect = IntrSig "closeCollect" (Just 1) False
+intrinsicSig IntrNoMatch = IntrSig "nomatch" (Just 1) False
+intrinsicSig IntrStderr = IntrSig "stderr" (Just 0) True
+intrinsicSig IntrThrow = IntrSig "throw" (Just 1) True
+intrinsicSig IntrTry = IntrSig "try" (Just 1) True
+intrinsicSig IntrTell = IntrSig "tell" (Just 0) True
+intrinsicSig IntrCollect = IntrSig "collect" (Just 1) True
+intrinsicSig IntrShape = IntrSig "shape" (Just 2) False
+intrinsicSig IntrTmpfile = IntrSig "tmpfile" (Just 0) False
+intrinsicSig IntrReplay = IntrSig "replay" (Just 2) False
+intrinsicSig IntrChannel = IntrSig "channel" (Just 0) False
+intrinsicSig IntrSpawn = IntrSig "spawn" (Just 2) False
+intrinsicSig IntrSettle = IntrSig "settle" (Just 1) False
+intrinsicSig IntrGather = IntrSig "gather" (Just 1) False
+intrinsicSig IntrGatherPut = IntrSig "gatherput" (Just 2) False
+intrinsicSig IntrGatherNative = IntrSig "gathernative" (Just 1) False
+intrinsicSig IntrGatherPutNative = IntrSig "gatherputnative" (Just 2) False
+intrinsicSig IntrFold = IntrSig "fold" (Just 4) False
+intrinsicSig IntrFoldFile = IntrSig "foldfile" (Just 4) False
+intrinsicSig IntrFoldPut = IntrSig "foldput" (Just 3) False
+intrinsicSig IntrIFileWalk = IntrSig "ifile_walk" Nothing False
+intrinsicSig IntrConform = IntrSig "conform" (Just 1) False
 
 -- | @write and the @write of a @collect sink, which differ only in printing.
 isWrite :: Intrinsic -> Bool
@@ -815,9 +815,6 @@ isThrowIntrinsic i = i == IntrThrow || i == IntrNoMatch
 
 intrinsicName :: Intrinsic -> Text
 intrinsicName = sigName . intrinsicSig
-
-intrinsicIsIO :: Intrinsic -> Bool
-intrinsicIsIO = sigIO . intrinsicSig
 
 intrinsicArity :: Intrinsic -> Maybe Int
 intrinsicArity = sigArity . intrinsicSig
@@ -1127,6 +1124,10 @@ data Evidence
     EvDerived ClassName TypeU
   | -- | A constraint of the signature being checked.
     EvGiven Constraint
+  | -- | The value of each name argument a reference's signature labels, by
+    -- position, with whether the signature's type uses it. Read, and dropped,
+    -- by specialization (POLY-3).
+    EvNames [(Int, Bool, TypeU)]
   deriving (Show, Eq, Ord)
 
 -- | The instance an evidence names, if it names one.

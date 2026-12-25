@@ -1,0 +1,13 @@
+-- A tool dependency that names no executable is one of the build, and
+-- refuses nothing.
+module main (run)
+
+import root-rust
+
+source Rust from "code.rs" ("three")
+source Py from "../code.py" ("one")
+three :: Int -> Int
+one :: Int -> Int
+
+run :: Int -> Int
+run x = three (one x)

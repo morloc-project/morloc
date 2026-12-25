@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -61,5 +62,41 @@ int countPieces(int b, const std::vector<std::vector<std::string>>& xss) {
     for (const auto& xs : xss) {
         if (!xs.empty() && xs[0].compare(0, tag.size(), tag) == 0) n++;
     }
+    return n;
+}
+
+// n reads of batch b, read i of length 10 * b + i % 7 + len; in read `at`,
+// symbol `bad` is 'N'.
+std::vector<std::vector<uint8_t>> readsOf(int b, int n, int len, int at, int bad) {
+    std::vector<std::vector<uint8_t>> xs;
+    for (int i = 0; i < n; i++) {
+        std::vector<uint8_t> x(10 * b + i % 7 + len);
+        for (size_t j = 0; j < x.size(); j++) x[j] = "ACGT"[(i + j) % 4];
+        if (i == at) x[bad] = 'N';
+        xs.push_back(x);
+    }
+    return xs;
+}
+
+// The reads of batch b, a list of reads holding at least one; in list `at`,
+// read 1 holds an 'N' at its end.
+std::vector<std::vector<std::vector<uint8_t>>> readListsOf(int b, int n, int at) {
+    std::vector<std::vector<std::vector<uint8_t>>> xss;
+    for (int i = 0; i < n; i++) xss.push_back(readsOf(b, 3, 0, i == at ? 1 : -1, 10 * b));
+    return xss;
+}
+
+template <typename T>
+int countReads(int b, const std::vector<T>& xs) {
+    int n = 0;
+    for (const auto& x : xs) {
+        if (!x.empty() && x.size() >= static_cast<size_t>(10 * b) && x.size() < static_cast<size_t>(10 * b + 7)) n++;
+    }
+    return n;
+}
+
+int countReadLists(int b, const std::vector<std::vector<std::vector<uint8_t>>>& xss) {
+    int n = 0;
+    for (const auto& xs : xss) n += countReads(b, xs) == 3 ? 1 : 0;
     return n;
 }

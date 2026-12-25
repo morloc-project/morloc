@@ -102,6 +102,191 @@ impl SymbolSet {
     pub fn has(&self, b: u8) -> bool {
         (self.0[usize::from(b >> 6)] >> (b & 63)) & 1 == 1
     }
+
+    /// The tables that check many bytes against this set at once.
+    pub fn scan(&self) -> SymbolScan {
+        let mut low = [0u8; 16];
+        let mut high = [0u8; 16];
+        for b in (0u8..=255).filter(|b| self.has(*b)) {
+            let (lo, hi) = (usize::from(b & 15), b >> 4);
+            if hi < 8 {
+                low[lo] |= 1 << hi;
+            } else {
+                high[lo] |= 1 << (hi - 8);
+            }
+        }
+        SymbolScan { set: *self, low, high }
+    }
+}
+
+/// An alphabet's symbols as nibble tables: `low[l]` has bit `h` set when
+/// the byte `h << 4 | l` is a symbol, for `h` below 8, and `high[l]` bit
+/// `h - 8` for the rest. A byte is a symbol when its table row holds the
+/// bit its high nibble picks, so a vector of bytes is checked with three
+/// byte shuffles, or two when every symbol is ASCII and `high` is empty.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SymbolScan {
+    set: SymbolSet,
+    low: [u8; 16],
+    high: [u8; 16],
+}
+
+#[cfg(target_arch = "x86_64")]
+const NIBBLE_BIT: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128];
+
+impl SymbolScan {
+    /// The set these tables check.
+    pub fn set(&self) -> SymbolSet {
+        self.set
+    }
+
+    /// Whether every symbol is below 0x80.
+    pub fn is_ascii(&self) -> bool {
+        self.high == [0; 16]
+    }
+
+    /// The offset of the first byte of `bytes` that is not a symbol.
+    pub fn first_outside(&self, bytes: &[u8]) -> Option<usize> {
+        #[cfg(target_arch = "x86_64")]
+        if bytes.len() >= 16 {
+            if bytes.len() >= 32 && std::arch::is_x86_feature_detected!("avx2") {
+                // SAFETY: the CPU has AVX2.
+                return unsafe { self.first_outside_avx2(bytes) };
+            }
+            if std::arch::is_x86_feature_detected!("ssse3") {
+                // SAFETY: the CPU has SSSE3.
+                return unsafe { self.first_outside_ssse3(bytes) };
+            }
+        }
+        self.first_outside_scalar(bytes)
+    }
+
+    fn first_outside_scalar(&self, bytes: &[u8]) -> Option<usize> {
+        bytes.iter().position(|&b| !self.set.has(b))
+    }
+
+    /// # Safety
+    /// The CPU has SSSE3, and `bytes` holds at least 16 bytes.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "ssse3")]
+    unsafe fn first_outside_ssse3(&self, bytes: &[u8]) -> Option<usize> {
+        if self.is_ascii() {
+            self.first_outside_ssse3_as::<true>(bytes)
+        } else {
+            self.first_outside_ssse3_as::<false>(bytes)
+        }
+    }
+
+    /// # Safety
+    /// As `first_outside_ssse3`.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "ssse3")]
+    unsafe fn first_outside_ssse3_as<const ASCII: bool>(&self, bytes: &[u8]) -> Option<usize> {
+        let n = bytes.len();
+        debug_assert!(n >= 16);
+        let mut at = 0;
+        while at + 16 <= n {
+            let miss = self.misses16::<ASCII>(bytes.as_ptr().add(at));
+            if miss != 0 {
+                return Some(at + miss.trailing_zeros() as usize);
+            }
+            at += 16;
+        }
+        if at < n {
+            let last = n - 16;
+            let miss = self.misses16::<ASCII>(bytes.as_ptr().add(last));
+            if miss != 0 {
+                return Some(last + miss.trailing_zeros() as usize);
+            }
+        }
+        None
+    }
+
+    /// # Safety
+    /// The CPU has AVX2, and `bytes` holds at least 32 bytes.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    unsafe fn first_outside_avx2(&self, bytes: &[u8]) -> Option<usize> {
+        if self.is_ascii() {
+            self.first_outside_avx2_as::<true>(bytes)
+        } else {
+            self.first_outside_avx2_as::<false>(bytes)
+        }
+    }
+
+    /// # Safety
+    /// As `first_outside_avx2`.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    unsafe fn first_outside_avx2_as<const ASCII: bool>(&self, bytes: &[u8]) -> Option<usize> {
+        let n = bytes.len();
+        debug_assert!(n >= 32);
+        let mut at = 0;
+        while at + 32 <= n {
+            let miss = self.misses32::<ASCII>(bytes.as_ptr().add(at));
+            if miss != 0 {
+                return Some(at + miss.trailing_zeros() as usize);
+            }
+            at += 32;
+        }
+        if at < n {
+            let last = n - 32;
+            let miss = self.misses32::<ASCII>(bytes.as_ptr().add(last));
+            if miss != 0 {
+                return Some(last + miss.trailing_zeros() as usize);
+            }
+        }
+        None
+    }
+
+    /// One bit per byte of the 16 at `p` that is not a symbol.
+    ///
+    /// # Safety
+    /// The CPU has SSSE3, and `p` addresses 16 readable bytes.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "ssse3")]
+    #[inline]
+    unsafe fn misses16<const ASCII: bool>(&self, p: *const u8) -> u32 {
+        use std::arch::x86_64::*;
+        let low = _mm_loadu_si128(self.low.as_ptr().cast());
+        let high = _mm_loadu_si128(self.high.as_ptr().cast());
+        let bit = _mm_loadu_si128(NIBBLE_BIT.as_ptr().cast());
+        let v = _mm_loadu_si128(p.cast());
+        let row = if ASCII {
+            _mm_shuffle_epi8(low, v)
+        } else {
+            _mm_or_si128(_mm_shuffle_epi8(low, v), _mm_shuffle_epi8(high, _mm_xor_si128(v, _mm_set1_epi8(i8::MIN))))
+        };
+        let hi = _mm_and_si128(_mm_srli_epi16::<4>(v), _mm_set1_epi8(0x0f));
+        let hit = _mm_and_si128(row, _mm_shuffle_epi8(bit, hi));
+        _mm_movemask_epi8(_mm_cmpeq_epi8(hit, _mm_setzero_si128())) as u32
+    }
+
+    /// One bit per byte of the 32 at `p` that is not a symbol.
+    ///
+    /// # Safety
+    /// The CPU has AVX2, and `p` addresses 32 readable bytes.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    unsafe fn misses32<const ASCII: bool>(&self, p: *const u8) -> u32 {
+        use std::arch::x86_64::*;
+        let low = _mm256_broadcastsi128_si256(_mm_loadu_si128(self.low.as_ptr().cast()));
+        let high = _mm256_broadcastsi128_si256(_mm_loadu_si128(self.high.as_ptr().cast()));
+        let bit = _mm256_broadcastsi128_si256(_mm_loadu_si128(NIBBLE_BIT.as_ptr().cast()));
+        let v = _mm256_loadu_si256(p.cast());
+        let row = if ASCII {
+            _mm256_shuffle_epi8(low, v)
+        } else {
+            _mm256_or_si256(
+                _mm256_shuffle_epi8(low, v),
+                _mm256_shuffle_epi8(high, _mm256_xor_si256(v, _mm256_set1_epi8(i8::MIN))),
+            )
+        };
+        let hi = _mm256_and_si256(_mm256_srli_epi16::<4>(v), _mm256_set1_epi8(0x0f));
+        let hit = _mm256_and_si256(row, _mm256_shuffle_epi8(bit, hi));
+        _mm256_movemask_epi8(_mm256_cmpeq_epi8(hit, _mm256_setzero_si256())) as u32
+    }
 }
 const _: () = assert!(usize::BITS == 64, "an alphabet's bitmap is four 64-bit words");
 
@@ -1559,6 +1744,199 @@ fn same_unfolding(a: &Schema, b: &Schema, equal_lengths: bool) -> bool {
     true
 }
 
+/// Where and why a stored schema cannot be read as a requested one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mismatch {
+    /// The path from the root to the first pair that differs, `.` for the root.
+    pub at: String,
+    pub stored: String,
+    pub requested: String,
+    pub why: Option<String>,
+}
+
+impl Mismatch {
+    fn new(at: &str, stored: &Schema, requested: &Schema, why: Option<String>) -> Self {
+        Mismatch {
+            at: if at.is_empty() { ".".to_string() } else { at.to_string() },
+            stored: describe_node(stored),
+            requested: describe_node(requested),
+            why,
+        }
+    }
+}
+
+impl std::fmt::Display for Mismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "at {}: stored {} cannot be read as {}", self.at, self.stored, self.requested)?;
+        if let Some(why) = &self.why {
+            write!(f, " ({why})")?;
+        }
+        Ok(())
+    }
+}
+
+fn describe_node(s: &Schema) -> String {
+    match s.serial_type {
+        SerialType::Alphabet => format!("alphabet {{{}}}", s.alphabet_shown().join(",")),
+        SerialType::Uint8 => "U8".into(),
+        SerialType::String => "Str".into(),
+        SerialType::Array => match (s.parameters.first(), s.array_dim()) {
+            (Some(e), Some(n)) => format!("vector of {n} {}", describe_node(e)),
+            (Some(e), None) => format!("list of {}", describe_node(e)),
+            (None, _) => "list".into(),
+        },
+        SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32
+        | SerialType::Sint64 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32
+        | SerialType::Float64 | SerialType::Tuple | SerialType::Map | SerialType::Optional | SerialType::Int
+        | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream
+        | SerialType::Variant | SerialType::Enum => format!("{:?}", s.serial_type).to_lowercase(),
+    }
+}
+
+fn is_byte_array(s: &Schema) -> bool {
+    s.serial_type == SerialType::Array && s.parameters.first().is_some_and(|e| e.serial_type == SerialType::Uint8)
+}
+
+/// WIRE-16: whether the stored leaf `x` widens to the requested `y`, or
+/// why it cannot when the pair is one of the widening shapes.
+fn widens(x: &Schema, y: &Schema, at: &str) -> Result<bool, Mismatch> {
+    match (x.serial_type, y.serial_type) {
+        (SerialType::Alphabet, SerialType::Uint8) => Ok(true),
+        (SerialType::Array, SerialType::String) => match x.parameters.first() {
+            Some(e) if e.serial_type == SerialType::Alphabet => match e.alphabet_symbols().find(|b| *b >= 0x80) {
+                None => Ok(true),
+                Some(b) => Err(Mismatch::new(at, x, y, Some(format!("symbol 0x{b:02X} is not ASCII")))),
+            },
+            _ => Ok(false),
+        },
+        (SerialType::String, SerialType::Array) if is_byte_array(y) => match y.array_dim() {
+            None => Ok(true),
+            Some(_) => Err(Mismatch::new(at, x, y, Some("a Str has no fixed length".into()))),
+        },
+        _ => Ok(false),
+    }
+}
+
+/// What `stored` is decoded as to be read at `requested` (WIRE-16).
+/// `Ok(None)`: they are compatible as they are (`schemas_compatible`).
+/// `Ok(Some(landing))`: some stored leaf widens; `landing` is `requested`
+/// with each widened leaf replaced by the stored one, so decoding under it
+/// checks lengths as `requested` asks, and symbols and text as `stored` holds.
+/// An `IFile` or `IStream` storage reads as its storage does; an `OStream`
+/// storage must be compatible.
+pub fn reads_as(stored: &Schema, requested: &Schema) -> Result<Option<Schema>, Mismatch> {
+    use std::collections::{hash_map::Entry, HashMap, HashSet};
+    type Refs = HashMap<*const Schema, *const Schema>;
+    let (rs, rr) = (bind_refs(stored), bind_refs(requested));
+    let resolve = |s: &Schema, refs: &Refs| -> Option<*const Schema> {
+        if s.serial_type == SerialType::Recur {
+            refs.get(&(s as *const Schema)).copied()
+        } else {
+            Some(s as *const Schema)
+        }
+    };
+    let mut seen = HashSet::new();
+    let mut leaves: HashMap<*const Schema, Option<*const Schema>> = HashMap::new();
+    let mut work: Vec<(&Schema, &Schema, String)> = vec![(stored, requested, String::new())];
+    while let Some((x, y, at)) = work.pop() {
+        let (px, py) = match (resolve(x, &rs), resolve(y, &rr)) {
+            (Some(px), Some(py)) => (px, py),
+            _ => return Err(Mismatch::new(&at, x, y, Some("a back-reference has no declaration".into()))),
+        };
+        if !seen.insert((px, py)) {
+            continue;
+        }
+        // SAFETY: both pointers are nodes of the trees borrowed above.
+        let (x, y) = unsafe { (&*px, &*py) };
+        if matches!(y.serial_type, SerialType::Uint8 | SerialType::String) || is_byte_array(y) {
+            let landing = if widens(x, y, &at)? { Some(px) } else { None };
+            match leaves.entry(py) {
+                Entry::Vacant(v) => {
+                    v.insert(landing);
+                }
+                Entry::Occupied(o) => {
+                    let same = match (*o.get(), landing) {
+                        (None, None) => true,
+                        // SAFETY: both are nodes of the stored tree borrowed above.
+                        (Some(a), Some(b)) => schemas_equivalent(unsafe { &*a }, unsafe { &*b }),
+                        _ => false,
+                    };
+                    if !same {
+                        return Err(Mismatch::new(&at, x, y, Some("the stored type puts different leaves at one recursive position".into())));
+                    }
+                }
+            }
+            if landing.is_some() {
+                continue;
+            }
+        }
+        if x.serial_type != y.serial_type || x.size != y.size || x.parameters.len() != y.parameters.len() {
+            return Err(Mismatch::new(&at, x, y, None));
+        }
+        if matches!(x.serial_type, SerialType::IFile | SerialType::OStream | SerialType::IStream) {
+            let (Some(sx), Some(sy)) = (handle_storage(x), handle_storage(y)) else {
+                crate::panic::fatal("a stream handle schema has no storage root")
+            };
+            if std::sync::Arc::ptr_eq(sx, sy) {
+                continue;
+            }
+            if x.serial_type == SerialType::OStream {
+                if !schemas_compatible(sx.tree(), sy.tree()) {
+                    return Err(Mismatch::new(&at, x, y, Some("an output stream's storage must match".into())));
+                }
+            } else if let Err(m) = reads_as(sx.tree(), sy.tree()) {
+                return Err(Mismatch { at: format!("{}<storage>{}", if at.is_empty() { "." } else { &at }, m.at.trim_start_matches('.')), ..m });
+            }
+            continue;
+        }
+        if x.keys != y.keys {
+            return Err(Mismatch::new(&at, x, y, Some("the names differ".into())));
+        }
+        if x.serial_type == SerialType::Array {
+            if let (Some(lx), Some(ly)) = (x.array_dim(), y.array_dim()) {
+                if lx != ly {
+                    return Err(Mismatch::new(&at, x, y, None));
+                }
+            }
+        } else if x.offsets != y.offsets {
+            return Err(Mismatch::new(&at, x, y, None));
+        }
+        for (i, (cx, cy)) in x.parameters.iter().zip(y.parameters.iter()).enumerate() {
+            let step = match (y.keys.get(i), y.serial_type) {
+                (Some(k), _) => format!(".{k}"),
+                (None, SerialType::Array) => "[]".to_string(),
+                (None, SerialType::Optional) => "?".to_string(),
+                (None, _) => format!(".{i}"),
+            };
+            work.push((cx, cy, format!("{at}{step}")));
+        }
+    }
+    if leaves.values().all(Option::is_none) {
+        return Ok(None);
+    }
+    fn land(s: &Schema, leaves: &HashMap<*const Schema, Option<*const Schema>>) -> Schema {
+        if let Some(Some(st)) = leaves.get(&(s as *const Schema)) {
+            // SAFETY: the stored tree outlives this call of `reads_as`.
+            let mut out = unsafe { (**st).clone() };
+            out.name = None;
+            out.hint = s.hint.clone();
+            return out;
+        }
+        Schema {
+            serial_type: s.serial_type,
+            size: s.size,
+            width: s.width,
+            offsets: s.offsets.clone(),
+            hint: s.hint.clone(),
+            parameters: s.parameters.iter().map(|p| land(p, leaves)).collect(),
+            keys: s.keys.clone(),
+            name: s.name.clone(),
+            storage: s.storage.clone(),
+        }
+    }
+    Ok(Some(land(requested, &leaves)))
+}
+
 /// Make a sub-schema self-contained by replacing every back-reference to
 /// `parent`'s declaration with `parent` itself. A field schema handed to a
 /// reader on its own has no enclosing declaration to resolve against; with
@@ -2515,5 +2893,219 @@ mod canonical_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod symbol_scan_tests {
+    use super::*;
+
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+    }
+
+    fn set_of(bytes: &[u8]) -> SymbolSet {
+        let mut w = [0usize; ALPHABET_WORDS];
+        for &b in bytes {
+            w[usize::from(b >> 6)] |= 1 << (b & 63);
+        }
+        SymbolSet(w)
+    }
+
+    fn sets(r: &mut Rng) -> Vec<Vec<u8>> {
+        let mut out = vec![b"ACGT".to_vec(), b"ACDEFGHIKLMNPQRSTVWY".to_vec(), (0u8..=255).collect(), vec![0, 0x80, 0xff], vec![0x7f, 0x80]];
+        for top in [256, 128] {
+            for _ in 0..40 {
+                let k = 1 + r.below(top - 1);
+                let mut s: Vec<u8> = (0..k).map(|_| r.below(top) as u8).collect();
+                s.sort_unstable();
+                s.dedup();
+                out.push(s);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn an_alphabet_is_ascii_exactly_when_every_symbol_is_below_0x80() {
+        assert!(set_of(b"ACGT").scan().is_ascii());
+        assert!(set_of(&[0, 0x7f]).scan().is_ascii());
+        assert!(!set_of(&[b'A', 0x80]).scan().is_ascii());
+        assert!(!set_of(&[0xff]).scan().is_ascii());
+    }
+
+    fn reference(set: &SymbolSet, bytes: &[u8]) -> Option<usize> {
+        bytes.iter().position(|&b| !set.has(b))
+    }
+
+    fn lengths() -> Vec<usize> {
+        (0..=100).chain([127, 128, 129, 255, 1000, 4099]).collect()
+    }
+
+    fn each_case(mut f: impl FnMut(&SymbolScan, &[u8], Option<usize>)) {
+        let mut r = Rng(0x9e37_79b9_7f4a_7c15);
+        for syms in sets(&mut r) {
+            let set = set_of(&syms);
+            let scan = set.scan();
+            let outside: Vec<u8> = (0u8..=255).filter(|b| !set.has(*b)).collect();
+            for n in lengths() {
+                let mut bytes: Vec<u8> = (0..n).map(|_| syms[r.below(syms.len())]).collect();
+                f(&scan, &bytes, reference(&set, &bytes));
+                if outside.is_empty() || n == 0 {
+                    continue;
+                }
+                let at = [0, n - 1, r.below(n)];
+                for &i in &at {
+                    let keep = bytes[i];
+                    bytes[i] = outside[r.below(outside.len())];
+                    f(&scan, &bytes, reference(&set, &bytes));
+                    bytes[i] = keep;
+                }
+                if n > 1 {
+                    let (i, j) = (r.below(n), r.below(n));
+                    let (ki, kj) = (bytes[i], bytes[j]);
+                    bytes[i] = outside[r.below(outside.len())];
+                    bytes[j] = outside[r.below(outside.len())];
+                    f(&scan, &bytes, reference(&set, &bytes));
+                    bytes[i] = ki;
+                    bytes[j] = kj;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_first_byte_outside_an_alphabet_is_found_whatever_the_set_and_length() {
+        each_case(|scan, bytes, want| assert_eq!(scan.first_outside(bytes), want, "{} bytes", bytes.len()));
+    }
+
+    #[test]
+    fn every_vector_width_finds_the_first_byte_outside_an_alphabet() {
+        each_case(|scan, bytes, want| {
+            assert_eq!(scan.first_outside_scalar(bytes), want);
+            #[cfg(target_arch = "x86_64")]
+            {
+                if bytes.len() >= 16 && std::arch::is_x86_feature_detected!("ssse3") {
+                    assert_eq!(unsafe { scan.first_outside_ssse3(bytes) }, want, "ssse3, {} bytes", bytes.len());
+                }
+                if bytes.len() >= 32 && std::arch::is_x86_feature_detected!("avx2") {
+                    assert_eq!(unsafe { scan.first_outside_avx2(bytes) }, want, "avx2, {} bytes", bytes.len());
+                }
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod reads_as_tests {
+    use super::*;
+
+    fn p(text: &str) -> Schema {
+        parse_schema(text).unwrap_or_else(|e| panic!("{text}: {e}"))
+    }
+
+    fn landing(stored: &str, requested: &str) -> Result<Option<Schema>, Mismatch> {
+        reads_as(&p(stored), &p(requested))
+    }
+
+    fn handle(kind: char, stored: &str) -> String {
+        let mut s = kind.to_string();
+        write_count(&mut s, stored.len());
+        s + stored
+    }
+
+    /// WIRE-16: each widening pair lands on the requested shape with the
+    /// stored leaf.
+    #[test]
+    fn a_stored_alphabet_or_str_lands_on_the_stored_leaf() {
+        let cases = [
+            ("A4ACGT", "u1", "A4ACGT"),
+            ("aA4ACGT", "au1", "aA4ACGT"),
+            ("a:5A4ACGT", "a:5u1", "a:5A4ACGT"),
+            ("a:5A4ACGT", "au1", "aA4ACGT"),
+            ("aA4ACGT", "a:5u1", "a:5A4ACGT"),
+            ("aA4ACGT", "s", "aA4ACGT"),
+            ("a:5A4ACGT", "s", "a:5A4ACGT"),
+            ("s", "au1", "s"),
+            ("m25basesaA4ACGT1nj", "m25basesau11nj", "m25basesaA4ACGT1nj"),
+            ("?aA4ACGT", "?au1", "?aA4ACGT"),
+            ("t2A4ACGTs", "t2u1au1", "t2A4ACGTs"),
+            ("v21X1aA4ACGT1Y0", "v21X1s1Y0", "v21X1aA4ACGT1Y0"),
+            ("&11m21xA4ACGT4next?^11", "&11m21xu14next?^11", "&11m21xA4ACGT4next?^11"),
+            ("&11m21xA4ACGT4next?m21xA4ACGT4next?^11", "&11m21xu14next?^11", "&11m21xA4ACGT4next?^11"),
+        ];
+        for (stored, requested, want) in cases {
+            let got = landing(stored, requested).unwrap_or_else(|m| panic!("{stored} at {requested}: {m}"));
+            let got = got.unwrap_or_else(|| panic!("{stored} at {requested}: no landing"));
+            assert!(schemas_equivalent(&got, &p(want)), "{stored} at {requested}: {got:?}");
+            assert_eq!(got.width, p(requested).width, "{stored} at {requested}");
+        }
+    }
+
+    #[test]
+    fn compatible_schemas_need_no_landing() {
+        for (stored, requested) in [("ai4", "ai4"), ("a:3i4", "ai4"), ("ai4", "a:3i4"), ("au1", "au1"), ("s", "s"), ("aA4ACGT", "aA4ACGT")] {
+            assert!(matches!(landing(stored, requested), Ok(None)), "{stored} at {requested}");
+        }
+    }
+
+    #[test]
+    fn only_the_widening_pairs_are_read_across_types() {
+        for (stored, requested) in [
+            ("e41A1C1G1T", "u1"),
+            ("i1", "u1"),
+            ("u1", "i1"),
+            ("au1", "s"),
+            ("u1", "A4ACGT"),
+            ("au1", "aA4ACGT"),
+            ("s", "aA4ACGT"),
+            ("A4ACGT", "s"),
+            ("A4ACGT", "A5ACGNT"),
+            ("A5ACGNT", "A4ACGT"),
+            ("s", "a:3u1"),
+            ("aA2A%C3", "s"),
+            ("a:4A4ACGT", "a:5u1"),
+            ("aA4ACGT", "au2"),
+            ("m25basesaA4ACGT1nj", "m25seqsau11nj"),
+        ] {
+            assert!(landing(stored, requested).is_err(), "{stored} at {requested}");
+        }
+    }
+
+    #[test]
+    fn one_requested_leaf_cannot_land_on_two_stored_leaves() {
+        let m = landing("&11m21xA4ACGT4next?m21xu14next?^11", "&11m21xu14next?^11").unwrap_err();
+        assert!(m.why.as_ref().is_some_and(|w| w.contains("recursive")), "{m}");
+        assert!(landing("&11m21xu14next?m21xA4ACGT4next?^11", "&11m21xu14next?^11").is_err());
+    }
+
+    #[test]
+    fn a_mismatch_names_its_path() {
+        assert_eq!(landing("m15basesaA2A%C3", "m15basess").unwrap_err().at, ".bases");
+        assert_eq!(landing("?t2u1aA2A%C3", "?t2u1s").unwrap_err().at, "?.1");
+        assert_eq!(landing("e41A1C1G1T", "u1").unwrap_err().at, ".");
+        assert_eq!(landing("aA4ACGT", "ai4").unwrap_err().at, "[]");
+    }
+
+    /// WIRE-16: a read handle's storage reads as storage does; an output
+    /// stream's storage stays compatible.
+    #[test]
+    fn handle_storage_widens_only_for_reading() {
+        let h = |kind, stored| handle(kind, stored);
+        assert!(matches!(landing(&h('F', "aA4ACGT"), &h('F', "au1")), Ok(None)));
+        assert!(matches!(landing(&h('I', "aA4ACGT"), &h('I', "s")), Ok(None)));
+        assert!(matches!(landing(&h('O', "a:3i4"), &h('O', "ai4")), Ok(None)));
+        assert!(landing(&h('O', "aA4ACGT"), &h('O', "au1")).is_err());
+        assert!(landing(&h('F', "aA4ACGT"), &h('F', "ai4")).is_err());
+        assert!(landing(&h('F', "au1"), &h('F', "aA4ACGT")).is_err());
     }
 }

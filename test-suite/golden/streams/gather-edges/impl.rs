@@ -12,12 +12,12 @@ pub fn produce_ten<F: Fn(&Vec<i64>)>(sink: F) {
     sink(&(3..10).collect());
 }
 
-pub fn show_ints(xs: &Vec<i64>) -> String {
+pub fn show_ints(xs: &[i64]) -> String {
     let body: String = xs.iter().map(|x| format!(" {}", x)).collect();
     format!("rust {}:{}\n", xs.len(), body)
 }
 
-pub fn mark_ran(xs: &Vec<i64>) -> String {
+pub fn mark_ran(xs: &[i64]) -> String {
     std::fs::write("handler-ran", format!("{}\n", xs.len())).unwrap();
     "handler ran\n".to_string()
 }

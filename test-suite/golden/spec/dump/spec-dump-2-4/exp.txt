@@ -1,0 +1,9 @@
+stage: parse
+exit:1
+Ambiguous use of - and <+>
+stage: parse --ast
+exit:1
+Ambiguous use of - and <+>
+stage: types
+exit:1
+Ambiguous use of - and <+>

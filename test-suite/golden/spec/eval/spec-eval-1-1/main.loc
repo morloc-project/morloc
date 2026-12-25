@@ -1,0 +1,31 @@
+--' The argument of a recursive call that returns a suspension
+module main (named, inside)
+
+import root-py
+
+escapable effect Rand
+
+source Py from "lib.py" ("chk", "roll")
+chk :: Int -> Int
+roll :: Int -> <Rand> Int
+
+act :: Int -> Int -> <Rand> Int
+act k n = ? k < 1 = roll n : act (k - 1) n
+
+rep :: Try Str Int -> Str
+rep r = match r
+  | (Ok _) = "ok"
+  | (Err _) = "caught"
+
+--' The argument fails at the let, outside the @try
+named :: Int -> <Rand> Str
+named n = do
+  let s = act 3 (chk n)
+  r <- @try s
+  rep r
+
+--' The argument is written in the @try
+inside :: Int -> <Rand> Str
+inside n = do
+  r <- @try (act 3 (chk n))
+  rep r

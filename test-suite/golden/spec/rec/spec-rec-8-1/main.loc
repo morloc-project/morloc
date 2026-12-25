@@ -1,0 +1,205 @@
+-- REC-8: a field of a user-written Rust struct holds its morloc type as it
+-- is, in a Box or in an Arc, and a program means the same with any of them.
+-- The program is built once with every field of `Held` and `Inner` held in
+-- each way (the type P), and every build gives the same output. Each
+-- export uses a field in one way: lent, given, returned, taken with others,
+-- reached through another field, indexed, matched, set, built, read by a
+-- loop or a closure, or sent to another language.
+module main
+  ( whole, getXs, getName, getN, getFlag, getColor, getPair, getOpt, getInner, getRows
+  , lend, giveXs, giveName, giveN, fresh, freshTag, keep, twice, group, groupDeep
+  , groupPart, groupTwice, deep, pairPart, index, slice, indexRow, optSum, sameName, pick
+  , isRed, setXs, setName, setN, setColor, setPair, setOpt, setInner, setRows, setDeep
+  , setTwo, setSelf, setFresh, setKeep, build, rebuild, spin, spinSet, capture
+  , overList, overRows, fromPy, toPy
+  )
+
+import root-py
+import root-rust
+
+data Color = Red | Green
+
+record Inner where
+  ys :: [Int]
+  tag :: Str
+record Rust => Inner = "Inner"
+
+record Held where
+  xs :: [Real]
+  name :: Str
+  n :: Int
+  flag :: Bool
+  color :: Color
+  pair :: (Int, Str)
+  opt :: ?[Real]
+  inner :: Inner
+  rows :: [Inner]
+record Rust => Held = "Held"
+
+source Rust from "held.rs"
+  ( "sum_ref" as sumRef, "sum_val" as sumVal, "len_ref" as lenRef, "len_val" as lenVal
+  , "inc", "weigh", "tag_len" as tagLen, "mk_held" as mkHeld )
+sumRef :: [Real] -> Real
+sumVal :: [Real] -> Real
+lenRef :: Str -> Int
+lenVal :: Str -> Int
+inc :: Int -> Int
+weigh :: Held -> Int
+tagLen :: Inner -> Int
+mkHeld :: Int -> Held
+
+source Py from "held.py" ("py_held" as pyHeld, "py_sum" as pySum)
+pyHeld :: Int -> Held
+pySum :: [Real] -> Real
+
+--' The whole value
+whole :: Held -> Held
+whole h = idrust h
+
+--' Each field returned
+getXs :: Held -> [Real]
+getXs h = idrust (.xs h)
+getName :: Held -> Str
+getName h = idrust (.name h)
+getN :: Held -> Int
+getN h = idrust (.n h)
+getFlag :: Held -> Bool
+getFlag h = idrust (.flag h)
+getColor :: Held -> Color
+getColor h = idrust (.color h)
+getPair :: Held -> (Int, Str)
+getPair h = idrust (.pair h)
+getOpt :: Held -> ?[Real]
+getOpt h = idrust (.opt h)
+getInner :: Held -> Inner
+getInner h = idrust (.inner h)
+getRows :: Held -> [Inner]
+getRows h = idrust (.rows h)
+
+--' A field at its record's last use, for a parameter that borrows or owns
+lend :: Held -> (Real, Int, Int)
+lend h = (sumRef (.xs h), lenRef (.name h), tagLen (.inner h))
+giveXs :: Held -> Real
+giveXs h = sumVal (.xs h)
+giveName :: Held -> Int
+giveName h = lenVal (.name h)
+giveN :: Held -> Int
+giveN h = inc (.n h)
+
+--' A field of a value Rust made, taken at its only use
+fresh :: Int -> Real
+fresh n = sumVal (.xs (mkHeld n))
+freshTag :: Int -> Int
+freshTag n = lenVal (.inner.tag (mkHeld n))
+
+--' A field read while the record is still needed
+keep :: Held -> (Real, Int)
+keep h = (sumVal (.xs h), weigh h)
+twice :: Held -> ([Real], [Real])
+twice h = idrust (.xs h, .xs h)
+
+--' Several fields at once
+group :: Held -> ([Real], Int)
+group h = idrust (.(.xs, .n) h)
+groupDeep :: Held -> (Str, [Real], [Int])
+groupDeep h = idrust (.(.inner.tag, .xs, .inner.ys) h)
+groupPart :: Held -> (Inner, Str)
+groupPart h = idrust (.(.inner, .inner.tag) h)
+groupTwice :: Held -> ([Real], [Real])
+groupTwice h = idrust (.(.xs, .xs) h)
+
+--' A field of a field, an element, a slice
+deep :: Held -> ([Int], Str)
+deep h = idrust (.inner.ys h, .inner.tag h)
+pairPart :: Held -> (Str, Int)
+pairPart h = idrust (.pair.1 h, .pair.0 h)
+index :: Held -> Real
+index h = idrust (.xs.[0] h)
+slice :: Held -> [Real]
+slice h = idrust (.xs.[0:1] h)
+indexRow :: Held -> Str
+indexRow h = idrust (.rows.[0].tag h)
+
+--' An optional field tested and opened
+optSum :: Held -> Real
+optSum h
+  ? isNull (.opt h) = 0.0
+  : sumRef (require (.opt h))
+
+--' A field compared, and one that decides a branch
+sameName :: Held -> Bool
+sameName h = idrust (.name h == "ab")
+pick :: Held -> [Real]
+pick h
+  ? .flag h = idrust (.xs h)
+  : idrust [0.5]
+isRed :: Held -> Bool
+isRed h = match (.color h)
+  | Red = True
+  | Green = False
+
+--' Each field set
+setXs :: Held -> [Real] -> Held
+setXs h v = idrust (.(.xs = v) h)
+setName :: Held -> Str -> Held
+setName h v = idrust (.(.name = v) h)
+setN :: Held -> Int -> Held
+setN h v = idrust (.(.n = v) h)
+setColor :: Held -> Color -> Held
+setColor h v = idrust (.(.color = v) h)
+setPair :: Held -> (Int, Str) -> Held
+setPair h v = idrust (.(.pair = v) h)
+setOpt :: Held -> ?[Real] -> Held
+setOpt h v = idrust (.(.opt = v) h)
+setInner :: Held -> Inner -> Held
+setInner h v = idrust (.(.inner = v) h)
+setRows :: Held -> [Inner] -> Held
+setRows h v = idrust (.(.rows = v) h)
+
+--' A field of a field set, two fields set, a field set from itself
+setDeep :: Held -> Str -> Held
+setDeep h v = idrust (.(.inner.tag = v) h)
+setTwo :: Held -> Str -> Held
+setTwo h v = idrust (.(.name = v, .inner.tag = v) h)
+setSelf :: Held -> Held
+setSelf h = idrust (.(.n = inc (.n h)) h)
+
+--' A field set in a value Rust made, and in a record read again after
+setFresh :: Int -> [Real] -> Held
+setFresh n v = .(.xs = v) (mkHeld n)
+setKeep :: Held -> [Real] -> (Held, Held)
+setKeep h v = idrust (.(.xs = v) h, h)
+
+--' A record built from values, and from another record's fields
+build :: Held
+build = idrust
+  { xs = [1.5], name = "b", n = 4, flag = False, color = Green, pair = (5, "p")
+  , opt = Null, inner = {ys = [6], tag = "t"}, rows = [{ys = [], tag = "r"}] }
+rebuild :: Held -> Inner
+rebuild h = idrust {ys = .inner.ys h, tag = .name h}
+
+--' Fields read by a loop, a closure, and over a list
+loop :: Int -> Int -> Held -> Int
+loop acc k h
+  ? k == 0 = acc
+  : loop (acc + .n h) (k - 1) h
+spin :: Held -> Int
+spin h = loop 0 3 h
+carry :: Int -> Held -> Held
+carry k h
+  ? k == 0 = h
+  : carry (k - 1) (.(.n = inc (.n h)) h)
+spinSet :: Held -> Held
+spinSet h = idrust (carry 3 h)
+capture :: Held -> [Int] -> [Int]
+capture h ks = map (\k -> k + .n h) ks
+overList :: [Held] -> [Str]
+overList hs = map (\h -> .inner.tag h) hs
+overRows :: Held -> [Int]
+overRows h = map tagLen (.rows h)
+
+--' Fields across languages
+fromPy :: Int -> Real
+fromPy k = sumVal (.xs (pyHeld k))
+toPy :: Held -> Real
+toPy h = pySum (.xs (idrust h))

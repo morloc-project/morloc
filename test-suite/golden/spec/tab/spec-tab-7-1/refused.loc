@@ -1,0 +1,11 @@
+module main (pick)
+
+import table-py
+
+size :: Str -> Str
+size x = "s"
+
+--' Pick a column
+--' @render --size=size
+pick :: Member f (Keys {x=Int, y=Str}) => f@Str -> Str
+pick f = f

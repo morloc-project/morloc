@@ -230,6 +230,68 @@ char* get_prior_err(){
 static PyObject* PyMorlocException = NULL;
 static PyObject* PyMorlocInternalError = NULL;
 static PyObject* PyMorlocPipeClosed = NULL;
+static PyObject* PyMorlocConversionFailure = NULL;
+
+// A str as UTF-8 bytes a C string can hold: a lone surrogate becomes "?" and
+// a NUL the two characters "\\0".
+static PyObject* text_bytes(PyObject* text) {
+    PyObject* nul = PyUnicode_FromStringAndSize("\0", 1);
+    PyObject* shown = PyUnicode_FromString("\\0");
+    PyObject* clean = (nul != NULL && shown != NULL) ? PyUnicode_Replace(text, nul, shown, -1) : NULL;
+    PyObject* bytes = clean != NULL ? PyUnicode_AsEncodedString(clean, "utf-8", "replace") : NULL;
+    Py_XDECREF(nul);
+    Py_XDECREF(shown);
+    Py_XDECREF(clean);
+    return bytes;
+}
+
+// FAIL-7: raise the failure to convert a value between languages, whose
+// message is that of `value`. It is no Exception, so neither @try nor an
+// `except Exception` holds it. On a thread or in a process user code started it
+// is an ordinary one, which a worker of theirs passes on; the run ends anyway.
+static void raise_conversion_failure(PyObject* value) {
+    PyObject* text = value != NULL ? PyObject_Str(value) : NULL;
+    if (text == NULL) {
+        PyErr_Clear();
+        text = PyUnicode_FromString("a failure whose message cannot be read");
+        if (text == NULL) return;
+    }
+    PyObject* bytes = text_bytes(text);
+    if (bytes != NULL) {
+        bool serving = morloc_note_conversion_failure(PyBytes_AS_STRING(bytes));
+        PyErr_SetObject(serving ? PyMorlocConversionFailure : PyMorlocException, text);
+        Py_DECREF(bytes);
+    }
+    Py_DECREF(text);
+}
+
+// FAIL-7: the pending exception of a conversion, raised as its failure.
+static void conversion_failed(void) {
+    if (!PyErr_ExceptionMatches(PyExc_Exception)) return;
+    PyObject *type, *value, *trace;
+    PyErr_Fetch(&type, &value, &trace);
+    PyErr_NormalizeException(&type, &value, &trace);
+    raise_conversion_failure(value);
+    Py_XDECREF(type);
+    Py_XDECREF(value);
+    Py_XDECREF(trace);
+}
+
+// Raise the failure a call's reply reports, if it reports one.
+static bool raise_failed_reply(const uint8_t* reply) {
+    char* check_err = NULL;
+    char* msg = get_morloc_data_packet_error_message(reply, &check_err);
+    if (check_err != NULL) { free(check_err); }
+    if (msg == NULL) return false;
+    PyObject* kind = PyMorlocException;
+    if (morloc_packet_is_pipe_closed(reply)) kind = PyMorlocPipeClosed;
+    if (morloc_packet_is_conversion_failure(reply)) {
+        if (morloc_note_conversion_failure(msg)) kind = PyMorlocConversionFailure;
+    }
+    PyErr_Format(kind, "%s", msg);
+    free(msg);
+    return true;
+}
 
 #define PIPE_CLOSED_MESSAGE "@stdout: downstream pipe closed"
 
@@ -3491,7 +3553,7 @@ static relptr_t py_export_arrow_to_shm(PyObject* obj, const Schema* schema, char
 // travels inside it rather than as a reference to a shared-memory block
 // -- for a value that must outlive this dispatch's blocks, such as a
 // closure's captured value applied back later from another pool.
-static PyObject* pybinding__put_value(PyObject* self, PyObject* args){ MAYFAIL
+static PyObject* pack_value(PyObject* self, PyObject* args){ MAYFAIL
     uint8_t* packet = NULL;
     Schema* schema = NULL;
     void* voidstar = NULL;
@@ -3589,9 +3651,14 @@ error:
     return NULL;
 }
 
+static PyObject* pybinding__put_value(PyObject* self, PyObject* args) {
+    PyObject* packet = pack_value(self, args);
+    if (packet == NULL) conversion_failed();
+    return packet;
+}
 
 // Use a key to retrieve a value
-static PyObject* pybinding__get_value(PyObject* self, PyObject* args){ MAYFAIL
+static PyObject* read_packet(PyObject* self, PyObject* args){ MAYFAIL
     uint8_t* voidstar = NULL;
     Schema* schema = NULL;
     PyObject* obj = NULL;
@@ -3820,6 +3887,40 @@ error:
     return NULL;
 }
 
+static PyObject* pybinding__get_value(PyObject* self, PyObject* args) {
+    PyObject* value = read_packet(self, args);
+    if (value == NULL) conversion_failed();
+    return value;
+}
+
+static PyObject* pybinding__conversion_failed(PyObject* self, PyObject* args) { MAYFAIL
+    PyObject* e;
+    PARSE_ARGS_OR_ABORT(args, "O", &e);
+    raise_conversion_failure(e);
+error:
+    return NULL;
+}
+
+static PyObject* pybinding__note_conversion_failure(PyObject* self, PyObject* args) { MAYFAIL
+    PyObject* text;
+    PARSE_ARGS_OR_ABORT(args, "U", &text);
+    {
+        PyObject* bytes = text_bytes(text);
+        if (bytes == NULL) return NULL;
+        morloc_note_conversion_failure(PyBytes_AS_STRING(bytes));
+        Py_DECREF(bytes);
+    }
+    Py_RETURN_NONE;
+error:
+    return NULL;
+}
+
+static PyObject* pybinding__quiet_conversions(PyObject* self, PyObject* args) {
+    int quiet;
+    if (!PyArg_ParseTuple(args, "p", &quiet)) return NULL;
+    return PyBool_FromLong(morloc_quiet_conversions(quiet != 0));
+}
+
 
 // Free tracked SHM allocations from put_value calls.
 // Called at dispatch start to free result SHM from previous dispatch.
@@ -4045,19 +4146,9 @@ static PyObject* pybinding__foreign_call(PyObject* self, PyObject* args) { MAYFA
     // exception. Without this the raw fail-packet bytes get returned to
     // the autogen caller which then tries to deserialize them as data,
     // producing a confusing downstream error or crashing the worker.
-    {
-        char* fail_check_err = NULL;
-        char* fail_msg = get_morloc_data_packet_error_message(
-            (const uint8_t*)result, &fail_check_err);
-        if (fail_check_err != NULL) { free(fail_check_err); }
-        if (fail_msg != NULL) {
-            PyErr_Format(morloc_packet_is_pipe_closed((const uint8_t*)result) ? PyMorlocPipeClosed : PyMorlocException,
-                         "%s", fail_msg);
-            free(fail_msg);
-            free(result);
-            result = NULL;
-            goto error;
-        }
+    if (raise_failed_reply(result)) {
+        free(result);
+        goto error;
     }
 
     // Track the result's shared memory: the reference the callee donated
@@ -4144,7 +4235,10 @@ static PyObject* pybinding__remote_call(PyObject* self, PyObject* args) { MAYFAI
 
     free(arg_packets);
 
+    arg_packets = NULL;
+
     if (result == NULL) Py_RETURN_NONE;
+    if (raise_failed_reply(result)) goto error;
     size_t result_length = PyTRY(morloc_packet_size, result);
     PyObject* py_result = PyBytes_FromStringAndSize((char*)result, result_length);
     free(result);
@@ -4272,12 +4366,16 @@ error:
 
 
 static PyObject* pybinding__make_fail_packet(PyObject* self, PyObject* args) { MAYFAIL
-    const char* packet_errmsg;
+    PyObject* text;
+    PyObject* bytes = NULL;
     uint8_t* packet = NULL;
 
-    PARSE_ARGS_OR_ABORT(args, "s", &packet_errmsg);
+    PARSE_ARGS_OR_ABORT(args, "U", &text);
 
-    packet = make_fail_packet(packet_errmsg);
+    bytes = text_bytes(text);
+    if (bytes == NULL) return NULL;
+    packet = make_fail_packet(PyBytes_AS_STRING(bytes));
+    Py_DECREF(bytes);
 
     size_t packet_size = PyTRY(morloc_packet_size, packet);
 
@@ -4517,9 +4615,50 @@ static PyObject* pybinding__mlc_unpack(PyObject* self, PyObject* args) {
     if (inner == NULL) {
         return NULL;
     }
-    PyObject* result = pybinding__get_value(self, inner);
+    PyObject* result = read_packet(self, inner);
     Py_DECREF(inner);
     return result;
+}
+
+// @widen / @narrow: a value read as a type of the same layout (INTR-10,
+// INTR-11); a narrowing first checks each byte that lands in an alphabet.
+static PyObject* pybinding__mlc_convert(PyObject* self, PyObject* args) { MAYFAIL
+    PyObject* obj;
+    Schema* src = NULL;
+    Schema* dst = NULL;
+    int check = 0;
+    void* voidstar = NULL;
+
+    PARSE_ARGS_OR_ABORT(args, "OO&O&i", &obj, py_schema_arg, &src, py_schema_arg, &dst, &check);
+
+    voidstar = to_voidstar(src, obj);
+    PyTRACE(voidstar == NULL)
+
+    if (check) {
+        char* check_err = NULL;
+        mlc_narrow_check(voidstar, src, dst, &check_err);
+        if (check_err != NULL) {
+            PyErr_SetString(PyMorlocException != NULL ? PyMorlocException : PyExc_RuntimeError, check_err);
+            free(check_err);
+            goto error;
+        }
+    }
+
+    {
+        PyObject* out = from_voidstar_owned(dst, voidstar);
+        char* shfree_errmsg = NULL;
+        shfree(voidstar, &shfree_errmsg);
+        free(shfree_errmsg);
+        return out;
+    }
+
+error:
+    if (voidstar) {
+        char* shfree_errmsg = NULL;
+        shfree(voidstar, &shfree_errmsg);
+        free(shfree_errmsg);
+    }
+    return NULL;
 }
 
 static PyObject* pybinding__mlc_read(PyObject* self, PyObject* args) { MAYFAIL
@@ -6204,9 +6343,13 @@ static PyMethodDef Methods[] = {
     {"is_remote_call", pybinding__is_remote_call, METH_VARARGS, "Packet is a remote call"},
     {"pong", pybinding__pong, METH_VARARGS, "Return a ping"},
     {"make_fail_packet", pybinding__make_fail_packet, METH_VARARGS, "Create a fail packet from an error message"},
+    {"conversion_failed", pybinding__conversion_failed, METH_VARARGS, "Raise an exception as a failed conversion between languages"},
+    {"note_conversion_failure", pybinding__note_conversion_failure, METH_VARARGS, "Record that a conversion failed since the request arrived"},
+    {"quiet_conversions", pybinding__quiet_conversions, METH_VARARGS, "Whether this thread records no failed conversion; returns what it was"},
     {"make_pipe_closed_packet", pybinding__make_pipe_closed_packet, METH_VARARGS, "Create a fail packet for a closed downstream pipe"},
     {"remote_call", pybinding__remote_call, METH_VARARGS, "Make a call to a remote cluster"},
     {"mlc_hash", pybinding__mlc_hash, METH_VARARGS, "Hash a value using xxhash"},
+    {"mlc_convert", pybinding__mlc_convert, METH_VARARGS, "Read a value as a type of the same layout"},
     {"mlc_compare", pybinding__mlc_compare, METH_VARARGS, "Order two values of one schema"},
     {"mlc_save_voidstar", pybinding__mlc_save_voidstar, METH_VARARGS, "Save a value to file in flat voidstar binary format"},
     {"mlc_save_json", pybinding__mlc_save_json, METH_VARARGS, "Save a value to file in JSON format"},
@@ -6310,6 +6453,17 @@ PyMODINIT_FUNC PyInit_pymorloc(void) {
     Py_INCREF(PyMorlocPipeClosed);
     if (PyModule_AddObject(m, "MorlocPipeClosed", PyMorlocPipeClosed) < 0) {
         Py_DECREF(PyMorlocPipeClosed);
+        Py_DECREF(m);
+        return NULL;
+    }
+    PyMorlocConversionFailure = PyErr_NewException("pymorloc.MorlocConversionFailure", PyExc_BaseException, NULL);
+    if (PyMorlocConversionFailure == NULL) {
+        Py_DECREF(m);
+        return NULL;
+    }
+    Py_INCREF(PyMorlocConversionFailure);
+    if (PyModule_AddObject(m, "MorlocConversionFailure", PyMorlocConversionFailure) < 0) {
+        Py_DECREF(PyMorlocConversionFailure);
         Py_DECREF(m);
         return NULL;
     }

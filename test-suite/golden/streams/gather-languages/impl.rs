@@ -30,7 +30,7 @@ pub fn produce_hits<F: Fn(&Vec<Hit>)>(b: i64, sink: F) {
     }
 }
 
-pub fn show_rows(xs: &Vec<Vec<u64>>) -> String {
+pub fn show_rows(xs: &[Vec<u64>]) -> String {
     let body: String = xs
         .iter()
         .map(|r| format!(" {}", r.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(",")))
@@ -38,12 +38,12 @@ pub fn show_rows(xs: &Vec<Vec<u64>>) -> String {
     format!("rows {}:{}\n", xs.len(), body)
 }
 
-pub fn show_strs(xs: &Vec<String>) -> String {
+pub fn show_strs(xs: &[String]) -> String {
     let body: String = xs.iter().map(|s| format!(" [{}]", s)).collect();
     format!("strs {}:{}\n", xs.len(), body)
 }
 
-pub fn show_hits(xs: &Vec<Hit>) -> String {
+pub fn show_hits(xs: &[Hit]) -> String {
     let body: String = xs.iter().map(|h| format!(" {}={}", h.name, h.score)).collect();
     format!("hits {}:{}\n", xs.len(), body)
 }

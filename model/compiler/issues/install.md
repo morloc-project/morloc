@@ -7,18 +7,19 @@ and installing a clone of it at that commit give the same result.
   tree.** [read, 2026-11-13] library/Morloc/Module.hs:2054
   `installLocalGitRepoIO` with `LatestDefaultBranch` runs
   `copyAllFiltered` on the source, so uncommitted and untracked files are
-  installed, and the record names the snapshot or pin hash although no
-  commit was fetched (Module.hs `recordedHash`); recording nothing instead
-  would make every later install reinstall it. Left as is 2026-12-06.
+  installed. The record gives no commit (PKG-24), but the tree still
+  differs from a clone's.
+- **A local install copies files .gitignore names.** [observed 2026-12-22]
+  Gap beside PKG-4. `copyAllFiltered` reads only `.morlocignore`, so
+  `morloc install --build ./mosm` copied 5.2 GB of ignored data into the
+  plane, and the program build mirrored it again into `exe/mosm`; the
+  repository tracks 680 KB. A clone would hold none of it. Open: whether
+  local installs follow .gitignore.
 - **The two install filters differ.** [read, 2026-11-13]
   library/Morloc/ProgramBuilder/Install.hs: `copyAllFiltered` (local
   sources) drops morloc build directories, `cleanIgnoredFiles` (after a
   clone) does not, so a committed `*-build/` directory is installed from a
   remote but not from a local copy.
-- **A dependency installed during `morloc make` is always fetched over
-  HTTPS.** [read, 2026-11-15] library/Morloc/Module.hs:788 `autoInstallDep`
-  passes `HttpsProtocol`, so a private dependency reachable only over ssh
-  fails there although `morloc install --ssh` succeeds.
 - **Pins are passed only down the dependency walk.** [read, 2026-11-15]
   library/Morloc/Module.hs:1577 passes `pinMap'` to each child, so sibling
   subtrees never see each other's pins: two pins of one module to
@@ -34,10 +35,6 @@ and installing a clone of it at that commit give the same result.
   its record and its exposure directories, with the headers and libraries
   a `setup` script built there, but not what the script changed elsewhere
   (a pip install into the environment).
-- **C++ library headers are searched at a path the plane never has.**
-  [read, 2026-11-15] CodeGenerator/Pools/CAbi/Members/Cpp.hs
-  `getHeaderPaths` tries `<state>/src/<base>/<base>`; installed modules
-  live at `<state>/src/morloc/plane/<library>/<name>`.
 - **Imports and module headers are read by a second, text-based scanner.**
   [read, 2026-11-30] Module.hs stripLocComments (~1763-1775) enters comment
   mode on a line starting with `{-` without checking for `-}` on the same
@@ -50,3 +47,21 @@ and installing a clone of it at that commit give the same result.
   resolution is also written five times (findLocalModuleAt ~674,
   systemModulePaths ~693, bareLocalMatch ~724, extractMorlocDeps.localFile
   ~1751, findMainLocFile ~1652); they agree today.
+- **`morloc install --build` always fails in a managed environment.**
+  [reproduced by a review agent and read, 2026-12-22] The module's
+  registration mark (Module.hs `registrationMark`) and a program's
+  registration (Build.hs `registrationFile`) are both
+  `.morloc-registration.json`. The library install writes the mark into the
+  module directory, then `mirrorInstall` takes that directory as the project
+  root and refuses it for holding the reserved name: the module is
+  installed, its program is not. Repro: `_MORLOC_ENV` set with the hook of
+  the golden build-hook-install, `morloc install --build ./hooklib`.
+- **`morloc uninstall --recursive` goes on after the environment keeps a
+  module.** [reproduced by a review agent and read, 2026-12-22]
+  Subcommands.hs `cmdUninstall` maps `uninstallOne` over the closure,
+  dependents first, whatever each returns, so when the hook refuses to
+  release a dependent the module it imports is removed all the same.
+- **`morloc uninstall m.x` removes module `m` without the check for
+  importers.** [reproduced by a review agent and read, 2026-12-22]
+  `dependentsOf` compares the name as typed with the recorded dependencies,
+  while `uninstallOne` drops the submodule part.

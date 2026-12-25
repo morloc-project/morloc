@@ -26,6 +26,7 @@ binders/py/pymorloc.c::-::shm_tracker_gen	thread
 binders/py/pymorloc.c::-::PyMorlocException	startup		
 binders/py/pymorloc.c::-::PyMorlocInternalError	startup		
 binders/py/pymorloc.c::-::PyMorlocPipeClosed	startup		
+binders/py/pymorloc.c::-::PyMorlocConversionFailure	startup		
 binders/py/pymorloc.c::-::mlc_failure_message_fn	startup		
 binders/py/pymorloc.c::-::recur_env_stack	thread		
 binders/py/pymorloc.c::-::PySchemaType	startup		
@@ -47,6 +48,7 @@ binders/r/rmorloc.c::-::recur_env_stack	thread
 binders/r/rmorloc.c::-::recur_env_depth	thread		
 binders/r/rmorloc.c::-::recur_env_cap	thread		
 binders/r/rmorloc.c::-::r_pipe_closed	thread		
+binders/r/rmorloc.c::-::r_crossing	thread		
 binders/r/rmorloc.c::-::r_gc_next	thread		
 binders/r/rmorloc.c::-::r_pool_env	startup		
 binders/r/rmorloc.c::-::r_frames	thread		
@@ -99,6 +101,7 @@ morloc-runtime/cli.rs::-::SPOOLED	reset
 morloc-runtime/crash.rs::-::LANG	startup		
 morloc-runtime/crash.rs::-::FRAME_FN	startup		
 morloc-runtime/crash.rs::-::PENDING	counter		
+morloc-runtime/crash.rs::-::CLEANING	counter		
 morloc-runtime/daemon_ffi/endpoint.rs::-::ENDPOINTS	startup		
 morloc-runtime/daemon_ffi/endpoint.rs::-::SHUTDOWN_REQUESTED	counter		
 morloc-runtime/daemon_ffi/endpoint.rs::-::SHUTDOWN_ESCALATED	counter		
@@ -175,7 +178,9 @@ morloc-runtime/ipc_ffi.rs::-::PEER_HAD_DATA	test-only
 morloc-runtime/ipc_ffi.rs::-::PEER_DEATHS	counter		
 morloc-runtime/ipc_ffi.rs::-::PIPE_CLOSES	counter		
 morloc-runtime/ipc_ffi.rs::-::LAST_PEER_DEATH	thread		
-morloc-runtime/ipc_ffi.rs::-::IS_POOL	startup		
+morloc-runtime/ipc_ffi.rs::-::CONVERSION_FAILURE	thread		
+morloc-runtime/ipc_ffi.rs::-::CONVERSIONS_QUIET	thread		
+morloc-runtime/ipc_ffi.rs::-::CONVERSION_FAILURES	fork-scoped		
 morloc-runtime/test_support.rs::-::TestArenaLock.state	test-only		
 morloc-runtime/test_support.rs::-::TestArenaLock.turn	test-only		
 morloc-runtime/test_support.rs::ensure_test_arena::INIT	test-only		
@@ -198,6 +203,10 @@ morloc-runtime/packet.rs::-::TEST_CONFIG_LOCK	test-only
 morloc-runtime/packet.rs::-::TMPDIR	held	12	
 morloc-runtime/packet.rs::-::CONFIG_LOADED	counter		
 morloc-runtime/packet_ffi.rs::make_file_data_packet_voidstar::SEQ	counter		
+morloc-runtime/heap.rs::-::TUNED	counter		
+morloc-runtime/heap.rs::-::RUNNING	counter		
+morloc-runtime/heap.rs::-::DIRTY	counter		
+morloc-runtime/heap.rs::-::LAST_END_NS	counter		
 morloc-runtime/pool_ffi.rs::-::SHUTTING_DOWN	counter		
 morloc-runtime/pool_ffi.rs::-::WAKE_FD	counter		
 morloc-runtime/pool_ffi.rs::-::JobQueue.state	unreachable		
@@ -208,6 +217,7 @@ morloc-runtime/cpus.rs::-::CPUS_GENERATION	fork-scoped
 morloc-runtime/cpus.rs::-::BACKGROUND_GENERATION	fork-scoped		
 morloc-runtime/cpus.rs::-::CACHE_TESTS	test-only		
 morloc-runtime/par_pool.rs::-::POOL	reset		
+morloc-runtime/par_pool.rs::-::HELPER	thread		
 morloc-runtime/par_pool.rs::-::Shared.work	paired		
 morloc-runtime/par_pool.rs::-::Shared.done	paired		
 morloc-runtime/par_pool.rs::-::WAKE_AFTER_NS	counter		
@@ -320,7 +330,9 @@ rustmorloc/lib.rs::-::REGISTERED	startup
 rustmorloc/lib.rs::-::FoldInit.value	instance		
 rustmorloc/lib.rs::-::COPYING	test-only		
 rustmorloc/lib.rs::-::OVERLAPS	test-only		
-morloc-nexus/main.rs::-::FRONTEND_ROUTER	exec-only		
+morloc-nexus/lib.rs::-::FRONTEND_ROUTER	exec-only		
+morloc-nexus/program.rs::-::EMBEDDED	startup		
+morloc-nexus/program.rs::-::ARGS	startup		
 morloc-nexus/mcp.rs::new_session_id::CTR	exec-only		
 morloc-nexus/mcp.rs::-::CallSlots.free	exec-only		
 morloc-nexus/mcp.rs::-::CallSlots.freed	exec-only		
@@ -342,6 +354,8 @@ morloc-nexus/process.rs::-::POOL_PINS	exec-only
 morloc-nexus/process.rs::-::EXIT_STATUSES	exec-only		
 morloc-nexus/process.rs::-::POOL_LANGS	exec-only		
 morloc-nexus/process.rs::-::CLEANING_UP	exec-only		
+morloc-nexus/process.rs::-::STOPPING	exec-only		
+morloc-nexus/orchestrate.rs::-::UMASK	startup		
 morloc-nexus/process.rs::-::EXIT_CODE	exec-only		
 morloc-nexus/process.rs::-::BROKEN_PIPE	exec-only		
 morloc-nexus/process.rs::-::PANICKED	exec-only		
@@ -372,6 +386,8 @@ morloc-runtime/fork_policy.rs::a_fork_from_a_thread_local_destructor_completes::
 morloc-runtime/handle_scan.rs::-::BATCH_PATHS	thread		
 morloc-runtime/test_support.rs::-::SHM_TEST_ARENA	test-only		
 morloc-runtime/panic_ffi.rs::-::EXIT	startup		
+morloc-runtime/role.rs::-::ROLE	startup		
+morloc-runtime/role.rs::-::RUN_EXIT	startup		
 morloc-runtime/panic_ffi.rs::-::CLASSIFIER	startup		
 morloc-nexus/sigrm.rs::-::PATHS	exec-only		
 morloc-runtime/stream/tests.rs::the_nexus_connection_works_from_a_thread_local_destructor::LATE	test-only		
@@ -417,7 +433,14 @@ morloc-runtime/custody.rs::-::PAUSE_BEFORE_SLEEP	test-only
 morloc-runtime/null_check.rs::-::VISITS	test-only		
 library/Morloc/CodeGenerator/Pools/CAbi/Members/CppPrinter.hs::-::converts	startup		
 library/Morloc/CodeGenerator/Pools/CAbi/Members/CppPrinter.hs::-::index	startup		
+library/Morloc/ProgramBuilder/Musl.hs::-::used	thread		
 morloc-nexus/cli.rs::inherited::TAKEN	lazy		
 morloc-runtime/test_support.rs::new::SEQ	test-only		
 morloc-runtime/test_support.rs::a_knob_guard_restores_what_it_replaced::K	test-only		
 morloc-runtime/test_support.rs::-::Armed.0	test-only		
+morloc-runtime/role.rs::-::RUN_CLEAN	startup		
+morloc-runtime/shm/private.rs::-::PRIVATE	held	20	
+morloc-runtime/pool_ffi.rs::-::IN_PROCESS	startup		
+morloc-nexus/program.rs::-::CHILD	exec-only		
+morloc-runtime/shm/private.rs::-::TEST_SHARE	test-only		
+morloc-runtime/shm/private.rs::memory_share::SHARE	lazy		

@@ -1,0 +1,6 @@
+app	program	app	program app	
+app	command	more triple	triple :: Real -> Real	Triple a number
+app	command	double	double :: Bool -> Real -> Real	Double a number
+golden/shapes
+golden/shapes-py
+app

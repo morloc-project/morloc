@@ -1,0 +1,30 @@
+--' An argument read here and sent to another pool under several names
+module main (pair)
+
+import root-rust
+import root-py
+
+source Rust from "lib.rs" ("add")
+source Py from "lib.py" ("half")
+
+add :: Int -> Int -> Int
+half :: Int -> Int
+
+rep :: Try Str Int -> Str
+rep r = match r
+  | (Ok v) = show v
+  | (Err _) = "failed"
+
+judge :: Int -> Str -> Str
+judge n got
+  ? got == show n = "same"
+  : got
+
+both :: Int -> Str
+both n = rep (@try (add n (half n)))
+
+arm :: Int -> Str
+arm n = rep (@try (? n > 9 = 1 : (half n)))
+
+pair :: Int -> [Str]
+pair n = [judge n (both n), judge n (arm n), judge n (both n)]

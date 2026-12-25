@@ -1,0 +1,16 @@
+-- A type whose conversion is Rust code of a package that runs a program. No
+-- term of the program calls the conversion by name.
+module main (run)
+
+import root-rust
+
+newtype Box = Int
+type Rust => Box = "Boxed"
+instance Packable Int Box where
+  source Rust from "code.rs" ("wrap" as pack, "unwrap" as unpack)
+
+source Rust from "../code.rs" ("same")
+same :: a -> a
+
+run :: Box -> Box
+run x = same x

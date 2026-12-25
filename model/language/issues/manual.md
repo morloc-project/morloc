@@ -35,6 +35,12 @@ Waiting on a ruling:
 - features-effects.asc: `!` outside a do-block and several effect rules are
   documented with no item (effects.md).
 
+- PAT-8 (ruled: a clause that matches nothing new is a warning):
+  features-sum-types.asc ("A constructor set is closed") says a second
+  `Red` clause "is rejected rather than silently dropped" and shows an
+  error; 0.117.0 builds it with the warning "This clause is unreachable"
+  (reproduced 2026-12-19). The text and transcript need updating.
+
 Deferred, needs a new example:
 
 - features-integers.asc factR transcript waits on the R overflow message

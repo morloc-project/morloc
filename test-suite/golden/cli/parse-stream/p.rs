@@ -22,6 +22,6 @@ pub fn done(path: &String) -> bool {
     std::path::Path::new(&format!("{}.done", path)).exists()
 }
 
-pub fn sum_ints(xs: &Vec<i64>) -> i64 {
+pub fn sum_ints(xs: &[i64]) -> i64 {
     xs.iter().sum()
 }

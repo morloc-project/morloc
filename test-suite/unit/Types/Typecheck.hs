@@ -32,7 +32,33 @@ unitTypeTests =
     testGroup
       "Typechecker unit tests"
       -- instantiating a data type's parameters
-      [ -- a user class named for one a bracket calls must declare the method;
+      [ -- an annotation is compared with a function at the function's own arity
+        expectUserError "an annotation with fewer arguments than its function takes"
+          [r|
+        module main (g)
+        add :: Int -> Int -> Int
+        g = (add :: Int -> Int)
+        |]
+      , expectUserError "an applied annotation with fewer arguments than its function takes"
+          [r|
+        module main (g)
+        each :: Str -> ([Int] -> <IO> ()) -> <IO> ()
+        g :: Str -> <IO> [Int]
+        g t = (each :: Str -> <IO> [Int]) t
+        |]
+      , expectPass "an annotation whose arguments are partly named by an alias"
+          [r|
+        module main (g, h)
+        type Fun = Int -> Int
+        add3 :: Int -> Int -> Int -> Int
+        app :: (Int -> Int) -> Int -> Int
+        g :: Int -> Int -> Int -> Int
+        g = (add3 :: Int -> (Int -> Fun))
+        h :: Int -> Int
+        h x = app ((add3 :: Int -> Int -> Fun) 1 2) x
+        |]
+      ,
+        -- a user class named for one a bracket calls must declare the method;
         -- the refusal must name the missing method, which is what these check
         rejectSaying "a user class named Indexable without the method a bracket step calls"
           "'__access_index__' of the class Indexable"

@@ -77,7 +77,12 @@ Tests: golden spec-strm-1-1
 `F`, `O` or `I`, then a count (FMT-7) and that many bytes: the canonical,
 closed schema of the file's contents, `a` for `IFile a` and `[a]` for
 `IStream a` and `OStream a`. Every point that makes a handle from a path or
-a slot compares it with what the file or slot holds (STRM-1). A type that
+a slot compares it with what the file or slot holds (STRM-1): a read handle
+takes a stored type that widens to its own (WIRE-16), a write handle only
+its own. A process decodes a read handle's elements under the type it
+reads the handle at, with the stored leaves (FMT-12), so a fixed length is
+checked on each element read (DIM-3). A process that has read a handle at
+one type refuses to read it at a type with other fixed lengths. A type that
 holds itself through a handle has no closed form and is refused at build.
 
 ### FMT-10 A Str is valid UTF-8 on the wire, and no output form drops one
@@ -182,7 +187,10 @@ STRM-1, NOM-7) compares the parsed schemas by the types they mean, never
 their text. A value's hash (`@hash`, INTR-8, and a cache key) is
 computed from the type its schema means, so it is the same under every
 text of that type. Where a reader takes data, an array with no fixed length
-matches one of any length. Everything a file holds means the type its
+matches one of any length, and a stored leaf may widen as WIRE-16 says. A
+read that widens decodes under the landing schema: the read type with each
+widened leaf replaced by the stored one, so lengths are checked as read and
+symbols and text as stored. Everything a file holds means the type its
 header names, so a writer that adds to a file (an append, a
 concatenation) takes only data whose type is the header's, array lengths
 included. A value appended to a file whose header means the value's type
@@ -214,6 +222,30 @@ An alphabet is `A<count><symbols>`, 1 to 256 symbols, strictly ascending,
 each of `[0-9A-Za-z]` written as itself and every other byte as `%` and two
 uppercase hex digits; any other spelling is refused. A value is its
 symbol's byte, and a list of them has the layout of a byte list.
+
+### FMT-15 A packet of status 4 is a failed conversion between languages
+Status: implemented
+Checked by: a_conversion_failure_packet_is_a_failure_that_says_so, a_noted_conversion_failure_replaces_the_reply, a_producers_failed_conversion_is_noted_by_its_reader, golden:spec-fail-7-9, golden:spec-fail-7-16, golden:spec-fail-7-17, golden:spec-fail-7-18, golden:spec-fail-7-20, golden:spec-fail-7-21, a_failed_conversion_is_left_for_the_caller_when_its_text_cannot_be_written
+
+Its payload is the failure's text. Only a reply has this status, never an
+argument. A pool that reads one raises a failure that no `@try` catches
+(FAIL-7) and replies with the same status. A pool in which a conversion failed
+while it served a request replies with it whatever the request's code did with
+the error. The thread that serves the request notes the failure, and a helper
+thread of the runtime hands its note over (WPOOL-3). On a thread or in a
+process that user code started, no request is known, so the failure is counted
+for the whole pool process, in a word it shares with the processes user code
+forks from it. Another request the same process serves at that time then
+reports the failure too, as for a dead peer (LIFE-5). The arguments that a
+debug build packs to record them are not noted.
+
+A stream producer in which a conversion failed marks its channel, which then
+takes no more batches, and a reader that reaches the mark notes the failure as
+its own; a reader that stopped earlier does not learn of it (SLOT-35). A remote
+job leaves its failed reply where the caller reads the result, in a file made
+before the call runs. A cache stores no value computed while a conversion
+failed; on a thread user code started, which cannot tell its own failures from
+others, it stores none once any conversion has failed in the process.
 
 ### FMT-11 A data packet in format 1 is refused, naming MessagePack
 Status: implemented

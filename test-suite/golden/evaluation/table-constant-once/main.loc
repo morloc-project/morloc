@@ -1,0 +1,24 @@
+--' A table constant read in a lambda, beside a command that uses @try
+module main (underLambda, tried)
+import root-py
+import table-py
+source Py from "lib.py" ("mk", "rows", "check")
+mk :: n@Int -> Table n {x = Int}
+rows :: Table n {x = Int} -> Int -> Int
+check :: Int -> Int
+
+tbl :: Table 3 {x = Int}
+tbl = mk 3
+
+down :: Int -> Int
+down k = ? k < 1 = 0 : down (k - 1)
+
+--' The table is made once
+underLambda :: Int -> [Int]
+underLambda n = map (\i -> rows tbl (i + down i)) [1, n, 3, 4]
+
+--' Another command that catches
+tried :: Int -> Str
+tried n = match @try (check (n + down n))
+  | (Ok _) = "ok"
+  | (Err e) = e

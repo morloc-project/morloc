@@ -414,7 +414,7 @@ unsafe fn apply_getter(
             let elem_width = (*elem_schema).width;
             let arr = &*(value as *const shm::Array);
             let idx_raw = read_optional_int(idx_ptr, idx_schema)?
-                .ok_or_else(|| MorlocError::Other(
+                .ok_or_else(|| MorlocError::UserThrow(
                     "Bracket index cannot be Null".into()
                 ))?;
             let idx = bracket_index(idx_raw, arr.size)?;
@@ -585,7 +585,7 @@ unsafe fn read_int_as_i64(
         SerialType::Uint64 => {
             let u = *(ptr as *const u64);
             return i64::try_from(u).map_err(|_| {
-                MorlocError::Other(format!("Bracket bound: UInt64 {u} does not fit in i64"))
+                MorlocError::UserThrow(format!("Bracket bound: UInt64 {u} does not fit in i64"))
             });
         }
         SerialType::Int => {
@@ -593,7 +593,7 @@ unsafe fn read_int_as_i64(
             return match slots::int_limbs(ptr) {
                 0 => Ok(0),
                 1 => Ok(*(ptr.add(INT_WORD_OFFSET) as *const i64)),
-                _ => Err(MorlocError::Other(
+                _ => Err(MorlocError::UserThrow(
                     "Bracket bound: BigInt with more than 1 limb does not fit in i64".into(),
                 )),
             };
@@ -671,7 +671,7 @@ unsafe fn read_optional_int(
 /// negative.
 fn bracket_index(idx: i64, n: usize) -> Result<usize, MorlocError> {
     slice::resolve_array_index(idx, n)
-        .ok_or_else(|| MorlocError::Other(format!(
+        .ok_or_else(|| MorlocError::UserThrow(format!(
             "Bracket index {} out of bounds for array of size {}", idx, n
         )))
 }
@@ -692,7 +692,7 @@ unsafe fn apply_bracket_index(
     let elem_width = (*elem_schema).width;
     let arr = &*(arr_ptr as *const shm::Array);
     let idx_raw = read_optional_int(idx_ptr, idx_schema)?
-        .ok_or_else(|| MorlocError::Other("Bracket index cannot be Null".into()))?;
+        .ok_or_else(|| MorlocError::UserThrow("Bracket index cannot be Null".into()))?;
     let idx = bracket_index(idx_raw, arr.size)?;
 
     let arr_data = shm::rel2abs(arr.data)?;
@@ -1130,6 +1130,19 @@ unsafe fn morloc_eval_r(
             }
 
             take_value(inner_abs, dest, schema)?;
+        }
+
+        MorlocExpressionType::Widen | MorlocExpressionType::Narrow => {
+            let child = (*expr).expr.unary_expr;
+            if (*(*child).schema).width != width {
+                return Err(MorlocError::Other("@widen or @narrow between types of different layouts".into()));
+            }
+            morloc_eval_r(child, dest, width, bndvars)?;
+            if (*expr).etype == MorlocExpressionType::Narrow {
+                let src = CSchema::to_rust((*child).schema);
+                let dst = CSchema::to_rust(schema);
+                crate::convert::check_narrow(dest as *const u8, &src, &dst)?;
+            }
         }
 
         MorlocExpressionType::Hash => {

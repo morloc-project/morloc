@@ -1,0 +1,18 @@
+score               cpp    :: Str -> [Real] -- main.loc:21
+  map               cpp    root-cpp/core.hpp morloc_map
+    +               cpp    root-cpp/core.hpp
+      weigh         cpp    f.hpp
+      weigh         cpp    f.hpp
+    tokenize        py     f.py  cpp->py :: Str -> [Str]
+countdown           cpp    :: Int -> [Int] -- main.loc:26
+  <=                cpp    root-cpp/core.hpp
+  cons              cpp    root-cpp/core.hpp morloc_cons
+    call countdown  cpp
+      -             cpp    root-cpp/core.hpp
+pairUp :: [a] -> [(a, a)] -- main.loc:32
+  \xs ->
+    zip :: [a] -> [a] -> [(a, a)] [morloc]
+      xs :: [a]
+      xs :: [a]
+pick                nexus  :: [R] -> [Int] -- main.loc:40
+pools cpp py; crossings 1

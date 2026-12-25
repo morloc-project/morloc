@@ -1,0 +1,37 @@
+-- A later member replaces an earlier one of the same name, keeping its own
+-- symbol, type and place (COMP-5).
+module main (moved, both, own, readMoved, shapeOrder, shapeField)
+
+data DNA = A 'A' | C 'C' | G 'G' | T 'T'
+data RNA = A 'A' | C 'C' | G 'G' | U 'U'
+
+data Moved = ..DNA | A 'Z'
+data Both = ..DNA | ..RNA
+data Own = A 'Z' | ..DNA
+
+data Shape = Circle Real | Square Real
+data Shape2 = ..Shape | Circle Int
+
+--' A replaced symbol
+moved :: [Moved]
+moved = [A, C]
+
+--' Two alphabets joined
+both :: [Both]
+both = [A, T, U]
+
+--' An own member replaced by an inclusion
+own :: [Own]
+own = [A, C]
+
+--' A sequence read as the replaced alphabet
+readMoved :: [Moved] -> [Moved]
+readMoved xs = xs
+
+--' The replaced constructor moves to its own place
+shapeOrder :: Bool
+shapeOrder = @le (Square 1.0 :: Shape2) (Circle 1)
+
+--' The replaced constructor keeps its own type
+shapeField :: Shape2
+shapeField = Circle 3

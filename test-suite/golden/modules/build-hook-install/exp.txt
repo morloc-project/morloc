@@ -1,10 +1,73 @@
 --- make ---
 3
+--- a hook before the protocol, refused ---
+REFUSED
+REFUSED
+--- make --register, refused outside ---
+REFUSED
+--- make --register ---
+4
+proof
+--- make --register, refused at publish, leaves nothing ---
+REFUSED
+--- unregister ---
+unregistered
+unregistered-all
+REFUSED
 --- make --install ---
 7
+proof
 --- make --install main.loc ---
 5
+--- uninstall ---
+REFUSED
+kept
+gone
+--- install a library ---
+installed
+REFUSED
+REFUSED
+uninstalled
 --- hook.log ---
-sync --name hookprog --spec envspec.json --root <dir>
-sync --name hookprog --spec envspec.json --root <dir> --installed
-sync --name hookpkg --spec envspec.json --root <dir> --installed
+hook check --protocol 2 --name hookprog --spec envspec.json --root <dir> --lang-support <ls> --snapshot-out <snap>
+hook verify --protocol 2 --name hookprog --snapshot <snap>
+hook check --protocol 2 --name hookprog --spec envspec.json --root <dir> --lang-support <ls> --snapshot-out <snap>
+hook --protocol 2
+hook lock-file --protocol 2
+hook --protocol 2
+hook lock-file --protocol 2
+hook prepare --protocol 2 --lock-fd <fd> --name hookprog --spec envspec.json --root <dir> --lang-support <ls> --source <src> --reason register --out <out>
+"languages":[{"lang":"py"}]
+hook publish-check --protocol 2 --lock-fd <fd> --registration <reg> --proof <proof>
+hook publish-commit --protocol 2 --lock-fd <fd> --reason register --name hookprog
+hook lock-file --protocol 2
+hook prepare --protocol 2 --lock-fd <fd> --name hookprog --spec envspec.json --root <dir> --lang-support <ls> --source <src> --reason register --out <out>
+"languages":[{"lang":"py"}]
+hook publish-check --protocol 2 --lock-fd <fd> --registration <reg> --proof <proof>
+hook --protocol 2
+hook abort --protocol 2 --lock-fd <fd>
+hook --protocol 2
+hook remove --protocol 2 --registered hookprog
+hook --protocol 2
+hook remove --protocol 2 --all-registered
+hook lock-file --protocol 2
+hook prepare --protocol 2 --lock-fd <fd> --name hookprog --spec envspec.json --root <dir> --lang-support <ls> --source <src> --reason install --out <out>
+"languages":[{"lang":"py"}]
+hook publish-check --protocol 2 --lock-fd <fd> --registration <reg> --proof <proof>
+hook publish-commit --protocol 2 --lock-fd <fd> --reason install --name hookprog
+hook lock-file --protocol 2
+hook prepare --protocol 2 --lock-fd <fd> --name hookpkg --spec envspec.json --root <dir> --lang-support <ls> --source <src> --reason install --out <out>
+"languages":[{"lang":"py"}]
+hook publish-check --protocol 2 --lock-fd <fd> --registration <reg> --proof <proof>
+hook publish-commit --protocol 2 --lock-fd <fd> --reason install --name hookpkg
+hook --protocol 2
+hook remove --protocol 2 --if-recorded hookprog
+hook lock-file --protocol 2
+hook prepare --protocol 2 --lock-fd <fd> --name local/hooklib --source <src> --reason library --spec <spec> --root <dir> --lang-support <ls> --out <out> --replace
+"languages":[{"lang":"py"}]
+hook publish-check --protocol 2 --lock-fd <fd> --registration <reg> --proof <proof> --proof-bytes <bytes>
+hook publish-commit --protocol 2 --lock-fd <fd> --reason library --name local/hooklib
+hook --protocol 2
+hook remove --protocol 2 --library local/hooklib
+hook --protocol 2
+hook remove --protocol 2 --library local/hooklib

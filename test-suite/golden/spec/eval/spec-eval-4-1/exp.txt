@@ -1,0 +1,44 @@
+--- py ---
+inTry [1,2]: "caught"
+inTry [1,200]: "caught"
+inArm [1,2]: 3
+inArm [1,200]: failed
+inBoth [1,2]: "not taken"
+inBoth [1,200]: "caught"
+afterEffect: 1
+letBeforeEffect: 0
+letBeforeTry: failed
+letInTry: "caught"
+--- r ---
+inTry [1,2]: "caught"
+inTry [1,200]: "caught"
+inArm [1,2]: 3
+inArm [1,200]: failed
+inBoth [1,2]: "not taken"
+inBoth [1,200]: "caught"
+afterEffect: 1
+letBeforeEffect: 0
+letBeforeTry: failed
+letInTry: "caught"
+--- cpp ---
+inTry [1,2]: "caught"
+inTry [1,200]: "caught"
+inArm [1,2]: 3
+inArm [1,200]: failed
+inBoth [1,2]: "not taken"
+inBoth [1,200]: "caught"
+afterEffect: 1
+letBeforeEffect: 0
+letBeforeTry: failed
+letInTry: "caught"
+--- rust ---
+inTry [1,2]: "caught"
+inTry [1,200]: "caught"
+inArm [1,2]: 3
+inArm [1,200]: failed
+inBoth [1,2]: "not taken"
+inBoth [1,200]: "caught"
+afterEffect: 1
+letBeforeEffect: 0
+letBeforeTry: failed
+letInTry: "caught"
