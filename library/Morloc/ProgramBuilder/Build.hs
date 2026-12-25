@@ -828,7 +828,7 @@ buildCrate crate shared target (baseLock, envLock) = do
       let command = case out of
             Nothing -> proc exe args
             Just f -> proc "sh" (["-c", "exec \"$@\" > \"$0\"", stage </> f, exe] <> args)
-      (code, o, e) <- liftIO $ readCreateProcessWithExitCode command {cwd = Just dir, env = Just vars} ""
+      (code, o, e) <- liftIO $ readCreateProcessWithExitCode command {cwd = Just (MS.spawnDir dir), env = Just vars} ""
       return (code, MT.pack o, MT.pack e)
     cargoOrFail shown place args out = do
       (code, o, e) <- runCargo shown place args out

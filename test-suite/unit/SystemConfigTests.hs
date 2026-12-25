@@ -43,6 +43,7 @@ import Morloc.CodeGenerator.SystemConfig
   , langMarkerText
   , nexusAgrees
   , pathIsWithin
+  , runHolding
   , runtimeInstallScript
   , runtimeInstalled
   , toolsOutsidePrefix
@@ -54,6 +55,7 @@ import Control.Concurrent (forkIO, newEmptyMVar, putMVar, takeMVar, threadDelay)
 import Data.Time.Clock (UTCTime, getCurrentTime)
 import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
 import Morloc.Abi (abiVersion)
+import Morloc.System (spawnDir)
 import Morloc.Version (versionStr)
 import Morloc.RustBinding (rustBindingDir, rustBindingFiles)
 import Control.Monad (forM, forM_, (>=>))
@@ -78,6 +80,7 @@ import System.Directory
   , setPermissions
   )
 import Data.List (isInfixOf)
+import System.Environment (getEnv)
 import System.FilePath (takeDirectory, takeFileName, (</>))
 import qualified System.Info as SI
 import System.Exit (ExitCode (..))
@@ -97,6 +100,20 @@ systemConfigTests =
     , runtimeInstallTests
     , bindingTests
     , sourceTimesTests
+    , spawnDirTests
+    ]
+
+spawnDirTests :: TestTree
+spawnDirTests =
+  testGroup
+    "the directory a program is started in"
+    [ testCase "a program given an environment starts in the root" $ do
+        path <- getEnv "PATH"
+        runHolding [] (Just ("/", [("PATH", path)])) False "sh" ["-c", "test \"$(pwd -P)\" = /"]
+    , testCase "the root keeps a name without its trailing slash" $
+        map spawnDir ["/", "//"] @?= ["/.", "/."]
+    , testCase "other directories are unchanged" $
+        map spawnDir ["/a/b", "/a/", "a", "."] @?= ["/a/b", "/a/", "a", "."]
     ]
 
 -- What cargo has built is as new as the files were then, so a changed file

@@ -131,7 +131,7 @@ runHolding locks place verbose cmd args = do
   exitCode <- withFdCopies locks $ \copies -> do
     let closing = concatMap (\n -> " " <> show n <> ">&-") copies
         script = "\"$@\"" <> closing <> "; exit $?"
-    (_, _, _, ph) <- createProcess (proc "bash" (["--norc", "-c", script, "morloc-init", cmd] ++ args)) {std_out = UseHandle stderr, cwd = fst <$> place, env = snd <$> place}
+    (_, _, _, ph) <- createProcess (proc "bash" (["--norc", "-c", script, "morloc-init", cmd] ++ args)) {std_out = UseHandle stderr, cwd = MS.spawnDir . fst <$> place, env = snd <$> place}
     waitForProcess ph
   case exitCode of
     ExitSuccess -> return ()

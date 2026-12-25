@@ -9,7 +9,8 @@ Re-exports "System.Directory", "System.Directory.Tree", and
 "System.FilePath.Posix" so that other modules can import a single module
 for all filesystem operations. Also provides 'loadYamlConfig' for loading
 YAML configuration with defaults, 'shellQuote' for paths placed in shell
-command lines, and 'openLockFile' for locks held while other programs run.
+command lines, 'openLockFile' for locks held while other programs run, and
+'spawnDir' for the directory a program is started in.
 -}
 module Morloc.System
   ( module System.Directory.Tree
@@ -18,6 +19,7 @@ module Morloc.System
   , loadYamlConfig
   , shellQuote
   , openLockFile
+  , spawnDir
   ) where
 
 import Morloc.Namespace.Prim
@@ -60,3 +62,12 @@ shellQuote p = "'" <> concatMap esc p <> "'"
 openLockFile :: FilePath -> IO Handle
 openLockFile path =
   openFd path ReadWrite defaultFileFlags {creat = Just 0o666, cloexec = True} >>= fdToHandle
+
+-- | A directory in the form to give 'System.Process.cwd'. Where the system
+-- has no @execvpe@ (macOS), the process library drops a trailing slash from
+-- the directory of a program that is also given an environment, which leaves
+-- nothing of the root.
+spawnDir :: FilePath -> FilePath
+spawnDir dir
+  | not (null dir) && all (== '/') dir = "/."
+  | otherwise = dir

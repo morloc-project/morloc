@@ -1111,7 +1111,7 @@ rebuildStalePrograms listOnly exeDir = do
             [kv | kv@(k, _) <- env0, k /= langParamsEnvVar]
               ++ maybe [] (\v -> [(langParamsEnvVar, v)]) (rebuildLangParamsEnv r)
       result <- try (do
-        (_, _, _, ph) <- SP.createProcess (SP.proc exe (rebuildArgs r)) {SP.cwd = Just (rebuildCwd r), SP.env = Just env'}
+        (_, _, _, ph) <- SP.createProcess (SP.proc exe (rebuildArgs r)) {SP.cwd = Just (MS.spawnDir (rebuildCwd r)), SP.env = Just env'}
         SP.waitForProcess ph) :: IO (Either SomeException ExitCode)
       case result of
         Right ExitSuccess -> return True
