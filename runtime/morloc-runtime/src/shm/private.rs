@@ -250,11 +250,14 @@ mod tests {
         });
     }
 
+    // SOLO-2: only a file in memory counts, and only Linux makes one.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_page_made_for_a_growing_segment_is_counted_once() {
         passes(child_test!(child_counts_as_it_grows));
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     #[ignore]
     fn child_counts_as_it_grows() {
