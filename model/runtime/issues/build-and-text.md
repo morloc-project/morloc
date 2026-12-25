@@ -122,6 +122,12 @@
   answered from wherever the program runs; R pools have the same
   fallback. `morloc make -o ../out/prog` with _MORLOC_BUILD_HOOK set fails
   "invalid program name": the `-o` value becomes the program key.
+  Reproduced 2026-12-19 (0.117.0) without the hook, inside a mim
+  environment: `morloc make -o /abs/dir/prog main.loc` for a program that
+  triggers "Provisioning environment dependencies" fails "Environment
+  error: invalid program name '/abs/dir/prog': must be non-empty and
+  contain no path separators", while `-o sub/prog` for a program with
+  nothing to provision builds.
   `@datafile` paths resolve against the build root, not the declaring
   module's directory (Reduce.hs).
 - **`cargo clippy` fails on morloc-runtime.** [reproduced 2026-10-15]
@@ -208,6 +214,14 @@
     zerocopy builds differ only in their zerocopy-derive, which differ
     only in their syn.
   Superseded builds are never removed.
+- **Abandoned build staging trees are swept only by a rebuild of the same
+  target.** [observed and read, 2026-12-22] Gap beside ART-2. `sweepStaging`
+  (ProgramBuilder/Build.hs) looks only for `<target>.tmp.*`, so the tree of
+  a killed build that is never repeated stays: `STATE/exe/testcpp2.tmp.4096100`
+  (2026-12-11), and three `MORLOC_HOME/tmp/morloc-eval-*/eval-build.tmp.*`,
+  which `mim clean` skips too since it removes only empty eval dirs. Cleanup
+  runs through `catchError`, which an interrupt passes by, and the compiler
+  handles no SIGTERM.
 - **`morloc eval` leaves empty work dirs.** [observed 2026-11-15, cause
   not found] `MORLOC_HOME/tmp` holds 342 empty `morloc-eval-*` dirs dated
   2026-10-01 to now, though Subcommands.hs:557 removes the dir in a

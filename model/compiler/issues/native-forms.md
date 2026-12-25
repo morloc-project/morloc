@@ -5,6 +5,19 @@ declared parameters work like a function's: the list after the form names
 any of them in any order, `$i` is its i-th type item, a form with no `$i` is
 its text). To be resolved together in the macro-expansion refactor.
 
+- **A Rust list argument is passed as a Vec whatever its form.**
+  [reproduced, 2026-12-16] Deviates from NATIVE-1. Rust.hs buildSrcListMask
+  (~1706) marks a sourced function's parameter by its morloc type alone
+  (`List a`), so the call site (~3651) emits `rustPassList` (`lend_list` /
+  `give_list`, which take `&[A]` / `Option<Vec<A>>`) instead of the generic
+  `rustPass`, whatever form the parameter has in Rust. With
+  `type Rust => (List Int) = "std::collections::VecDeque<i64>" Int` and
+  `source Rust from "f.rs" ("total")`, `total :: [Int] -> Int`, `f.rs` as
+  `pub fn total(xs: &std::collections::VecDeque<i64>) -> i64`, rustc fails:
+  expected `Vec<_>`, found `VecDeque<i64>` in
+  `total(::rustmorloc::give_list(...))`. Introduced by bedc4ec9f. The list
+  path should apply only when the parameter's Rust form is `Vec<$1>`.
+
 - **A head's language form is taken from its first declaration, whatever
   the arguments.** [read, 2026-12-15] Deviates from NATIVE-1. Infer.hs
   inferConcreteVar returns the first terminal entry of the concrete scope,

@@ -137,3 +137,22 @@
   must never substitute for `-` where `-` can be a value. Spec gap: CLI-1
   and CLI-3 do not say when a bare `-` is stdin; needs a ruling on whether
   bare `-` stays the stdin shorthand outside `@stdin`/`@source file`.
+- **A bare `-` is refused at a number argument.** [reproduced 2026-12-19,
+  0.117.0] The other side of the entry above: `fib :: Int -> Int`, `echo 5
+  | ./prog fib -` fails "argument 1 is not a valid Int ... got the bare word
+  '-'", and likewise at `Real` and `?Real`, while `echo '[5]' | ./prog total
+  -` reads stdin for a `[Real]`. So `./a f x | ./b g -` composes only when
+  `g`'s argument is compound. The manual (cli-arguments.asc:102, "The token
+  `-` ... reads the argument from standard input") promises it for every
+  argument, and at a number `-` is never a value, so the user ruling above
+  does not forbid it. Spec gap: CLI-1/CLI-3, same ruling.
+- **A stream refuses `-f tsv` only after it has run.** [reproduced
+  2026-12-19, 0.117.0] CLI-5 makes an impossible `-f` form an error; for a
+  `Collect` command it is raised when the producer's first batch is
+  written, after the producer has done its work, and reported as "Error:
+  run failed / Error (pymorloc.c:4882 in pybinding__mlc_close): writing the
+  stream failed: stdio write: streamed stdout output does not support -f
+  tsv; use -f json, -f jsonl, or -f packet". The form and the command are
+  both known before the run; refuse it there, without the binding's
+  internal location. Repro: `table :: Int -> <IO> (Collect (Int, Int))`
+  over `@collect`, `./prog -f tsv table 2` (stdout empty, exit 1).

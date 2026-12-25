@@ -69,7 +69,11 @@
   function. So a root-* cannot source `!=`, `<`, `>` or `>=` natively:
   the source would be chosen at every type, and `v < w` on a vector-py
   Vector would run numpy's `<` (reproduced 2026-11-02: a run failure)
-  instead of the vector instance.
+  instead of the vector instance. Reproduced 2026-12-19 (0.117.0): on
+  `data Rank = Two | Jack | Ace deriving (Eq, Ord)`, `ranked = sort`
+  raises in Python ("'<' not supported between instances of 'Rank' and
+  'Rank'") while `fold1 max` works; root-cpp and root-r now sort it
+  correctly.
 - **R orders strings by locale collation, Python and C++ by code point.**
   [reproduced, 2026-11-02] `"B" < "a"` is FALSE in R (under C.UTF-8) and
   True in Python, so a comparison's result depends on which language it is
@@ -194,7 +198,14 @@
   only (Frontend/Parser.y typeclass_decl), so a method definition inside
   `class ... where` is a parse error. With no defaults there are no
   alternative defaults (CLS-9), no class-level typing (CLS-10) and nothing
-  that reaches every instance (CLS-11).
+  that reaches every instance (CLS-11). Consequence [reproduced
+  2026-12-19, 0.117.0]: root's `Monoid` cannot default `mconcat` to
+  `fold (<>) mempty` (as its own comment says it equals), so a user
+  instance giving only `mempty` and `(<>)` fails at any use of `mconcat`
+  ("selects the instance Monoid Tally, which gives no implementation of
+  it"), including inside parallel `pfoldMap` (parallel/main.loc:142), which
+  a user cannot see. Every user Monoid instance must define `mconcat` by
+  hand.
 - [reproduced, 2026-12-04] CLS-5 is silent on whether a class context may
   hold Member, Subset or Disjoint. The code refuses them at the class,
   provisionally until a ruling (Link.hs findDefs; unit test "a class
