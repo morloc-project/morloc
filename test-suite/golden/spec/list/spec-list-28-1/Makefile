@@ -1,6 +1,6 @@
 include ../list.mk
 
-H := _MORLOC_ENV=golden _MORLOC_BUILD_HOOK=$(CURDIR)/hook.sh HOOK_DIR=$(CURDIR)
+H := _MORLOC_ENV=golden _MORLOC_ENV_CONTRACT=1 _MORLOC_BUILD_HOOK=$(CURDIR)/hook.sh HOOK_DIR=$(CURDIR)
 CLEAN := sed -E -e 's/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z/TIME/' -e 's|$(CURDIR)|<dir>|'
 
 all: setup
