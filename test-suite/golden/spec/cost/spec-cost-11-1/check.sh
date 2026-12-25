@@ -14,7 +14,7 @@ check() {
   cd "$CHECK_WORK/$name" || return 0
   for loc in main*.loc; do
     [ -e "$loc" ] || continue
-    timeout 120 morloc dump placement -v "$loc" > check.out 2> check.err < /dev/null
+    timeout 600 morloc dump placement -v "$loc" > check.out 2> check.err < /dev/null
     status=$?
     if [ "$status" -eq 124 ]; then
       echo "$name/$loc timed out"

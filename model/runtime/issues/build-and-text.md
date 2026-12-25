@@ -215,22 +215,13 @@
   2026-10-01 to now, though Subcommands.hs:557 removes the dir in a
   `bracket`. A SIGKILL (the MCP eval wall-clock kill, memguard) skips a
   bracket; unconfirmed.
-- **Inits of two homes sharing one state relink each other's nexus.**
-  [read 2026-11-26] Gap beside LIFE-6. The cargo target dir
-  (Config.rustBuildDir) belongs to the state, but the nexus build script
-  reads MORLOC_HOME (morloc-nexus/build.rs, rerun-if-env-changed), which
-  install.sh sets per home. Inits of two homes on one state therefore
-  relink target/release/morloc-nexus for each other, and install.sh copies
-  it after cargo has released the target lock, while the init lock
-  (withInitLock) is per home. The same holds for
-  target/release/libmorloc_runtime.a when the two homes build different
-  sources: one init's link reads the archive the other just rebuilt. A
-  truncated nexus or archive fails closed (the exec or the link fails). The
-  unsound case: home A ends with B's libmorloc and nexus, which agree, so
-  LIFE-6 passes, beside A's own header, and A's pools compile against A's
-  header and load B's library, and nothing catches it. Fix options: a runtime target dir per home (one runtime
-  compile per home, no cross-home reuse; needs a ruling), or a lock on the
-  shared target held across build and copy (model first).
+- **An install can outlive a killed init and its lock.** [read 2026-12-25]
+  Gap beside SHIM-9. The lock is held by `morloc init`, not by the programs
+  it runs, so that no daemon can keep it. If `morloc` alone is killed,
+  install.sh goes on without the lock, and an init of another home on the
+  same state can then mix with it. SHIM-8 has a like gap for two homes at
+  one path (two containers) on one state: the record takes them for one.
+  Both need `MORLOC_STATE` set by hand for two homes.
 - **A language init skips is a warning even in strict mode.** [read
   2026-11-26] SystemConfig.hs's language loop warns and continues when a
   language's tools are not in the conda prefix, so an init asked to build
