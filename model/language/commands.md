@@ -8,7 +8,8 @@ Code: conforms 2026-10-21
 
 Each term a program's main module exports becomes a subcommand. `--' @name n`
 on its signature names the command `n` instead. The first line of its
-docstring is its summary, and the module's docstring describes the program.
+docstring is its summary, and that module's docstring describes the program,
+never another module's of the file.
 
 ### CMD-2 A generic export is not a command
 Intent: proposed
@@ -21,11 +22,11 @@ same way (TAB-7).
 
 ### CMD-3 `--* group:` lines in an export list group commands
 Intent: proposed
-Code: conforms 2026-10-21
+Code: conforms 2026-12-25
 
 A `--* group: g` line opens group `g`; the following `--*` lines describe it,
 and each export listed after it, until the next group line, is a subcommand
-of `g`.
+of `g`. The lines belong to the module whose export list they are in.
 
 ### CMD-4 Two commands with one name
 Intent: open

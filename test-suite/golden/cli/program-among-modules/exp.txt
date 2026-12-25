@@ -1,0 +1,13 @@
+== first
+Describes the program
+  foo  The first command
+  bar  The second command
+The program's epilogue
+== plain
+  foo  The first command
+  bar  The second command
+== last
+Describes the program
+  math  Mathematical operations
+  foo   
+42

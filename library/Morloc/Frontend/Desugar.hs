@@ -131,8 +131,7 @@ data DState = DState
   , dsDeclDocs :: !(Map.Map Int [Text]) -- prose of class, instance and effect docstrings, by node
   , dsMethodLines :: !(Map.Map Int [(EVar, Int)]) -- the line of each method of a class, by node
   , dsWarnings :: ![Text] -- accumulated docstring warnings, drained by the caller
-  , dsModuleDoc :: ![Text] -- module-level description lines
-  , dsModuleEpilogues :: ![[Text]] -- epilogue blocks for top-level help
+  , dsModuleDocs :: !(Map.Map Int ([Text], [[Text]])) -- description and epilogues of each module, by node
   , dsNamespaces :: !(Set.Set Text)
     -- ^ The `as` alias of every namespaced import in THIS module. A
     -- pattern may name a constructor through such an alias.
@@ -3203,13 +3202,10 @@ desugarTopLevel (Loc sp (CModE maybeName export body)) = do
   docs <- lookupDocsAt (startPos sp)
   let (warns, desc, epis) = processModuleDocLines docs
   dwarn warns
-  State.modify $ \s -> s
-    { dsModuleDoc = desc
-    , dsModuleEpilogues = epis
-    }
   expExprI <- desugarExport sp export
   bodyExprs <- desugarModuleBody body
   modI <- freshIdSpan sp
+  State.modify $ \s -> s {dsModuleDocs = Map.insert modI (desc, epis) (dsModuleDocs s)}
   return [ExprI modI (ModE (MV name) (expExprI : bodyExprs))]
 desugarTopLevel (Loc sp (CImpE imp)) = do
   e <- freshExprSpan sp (ImpE imp)

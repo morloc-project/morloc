@@ -226,11 +226,10 @@ parse f (Code code) = do
         forM_ clash $ \file -> MM.throwRejected $
           "Module" <+> squotes (pretty x) <+> "declared in the entry file has the name of the local module"
             <+> pretty file
-      -- capture module-level docs from the main module before imports overwrite them
-      MM.modify' (\st -> st
-        { stateModuleDoc = psModuleDoc mainState
-        , stateModuleEpilogues = psModuleEpilogues mainState
-        })
+      let (moduleDoc, moduleEpilogues) = fromMaybe ([], []) $ do
+            (ExprI i _, _) <- Map.lookup rootName mainDag0
+            Map.lookup i (psModuleDocs mainState)
+      MM.modify' (\st -> st {stateModuleDoc = moduleDoc, stateModuleEpilogues = moduleEpilogues})
       entryPath <- case f of
         Just path -> Just <$> MM.liftIO (canonicalizePath path)
         Nothing -> return Nothing

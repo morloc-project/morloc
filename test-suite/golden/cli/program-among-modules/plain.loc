@@ -1,0 +1,16 @@
+module main (foo, bar)
+import .helper (h)
+--' The first command
+foo :: Int
+foo = h
+--' The second command
+bar :: Int
+bar = 2
+
+--' Describes another module
+--'
+--' @epilogue
+--' The other epilogue
+module helper (h)
+h :: Int
+h = 42

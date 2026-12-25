@@ -1,0 +1,22 @@
+module helper (
+  --* group: wrong
+  --* Not a group of the program
+  h
+)
+h :: Int
+h = 42
+
+--' Describes the program
+module main (
+  --* group: math
+  --* Mathematical operations
+  h, bar,
+
+  --* group:
+  foo
+)
+import .helper (h)
+foo :: Int
+foo = 1
+bar :: Int
+bar = 2
