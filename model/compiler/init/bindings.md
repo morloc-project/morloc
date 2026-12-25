@@ -132,3 +132,17 @@ directory and its list of names. The cache holds the record
 snapshot of the source, which it builds and then keeps as
 `$MORLOC_HOME/runtime`, and on that copy itself when it is the source. A
 `$MORLOC_HOME/runtime` that links to a development tree keeps its own times.
+
+### SHIM-9 One init at a time builds the runtime in a cargo cache
+Intent: proposed
+Tests: spec-shim-9-1
+Code: conforms 2026-12-25
+
+The cargo cache belongs to the state root and the init lock to the home, so
+two homes that share a state (`MORLOC_STATE` set by hand) can run init at
+once. From setting the source's times (SHIM-8) until the artifacts are
+installed, an init holds a lock in the cache (`.morloc.lock`). Otherwise
+one could install what the other built, or take the other's build for its
+own: libmorloc and the nexus would agree with each other but not with the
+header beside them. Program builds do not take the lock, since no build
+installs what another made (ART-6).

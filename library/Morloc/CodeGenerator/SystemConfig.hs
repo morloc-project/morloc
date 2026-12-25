@@ -15,6 +15,7 @@ per-language @init.sh@ scripts to compile language extensions.
 module Morloc.CodeGenerator.SystemConfig
   ( configureAll
   , withInitLock
+  , withRuntimeCache
   , pathIsWithin
   , Incoherence (..)
   , compilerIncoherence
@@ -109,14 +110,30 @@ configureAll verbose force slurmSupport sanitize config = do
 -- released even if the process is killed, leaving nothing stale to clear by
 -- hand.
 withInitLock :: Bool -> FilePath -> IO a -> IO a
-withInitLock verbose homeDir act = do
-  createDirectoryIfMissing True homeDir
-  bracket (MS.openLockFile (homeDir </> ".init.lock")) hClose $ \h -> do
+withInitLock verbose homeDir = withLockFile verbose (homeDir </> ".init.lock")
+
+withLockFile :: Bool -> FilePath -> IO a -> IO a
+withLockFile verbose path act = do
+  createDirectoryIfMissing True (takeDirectory path)
+  bracket (MS.openLockFile path) hClose $ \h -> do
     held <- hTryLock h ExclusiveLock
     unless held $ do
       sayInfo verbose "Waiting for another morloc init to finish"
       hLock h ExclusiveLock
     act
+
+-- | SHIM-9: build the runtime from a source that is new to the cargo cache
+-- where its contents are (SHIM-8), and install what was built, with no other
+-- init using the cache in between. The record lies in the cache, so that it
+-- always tells of the builds beside it. Cargo marks a cache as one only when
+-- it makes the directory, and refuses to clean one that is not marked.
+withRuntimeCache :: Bool -> FilePath -> FilePath -> [FilePath] -> IO a -> IO a
+withRuntimeCache verbose cache homeDir trees buildAndInstall =
+  withLockFile verbose (cache </> ".morloc.lock") $ do
+    marked <- doesFileExist (cache </> "CACHEDIR.TAG")
+    unless marked $ writeFile (cache </> "CACHEDIR.TAG") "Signature: 8a477f597d28d172789f06886806bc55\n"
+    stampTree (cache </> "morloc-runtime-source") homeDir trees
+    buildAndInstall
 
 -- | The SLURM and sanitize settings an init builds with: an incremental init
 -- (the on-demand language add) keeps what the home records and can only turn
@@ -924,11 +941,11 @@ provisionRustRuntime verbose config homeDir = do
   flip onException (removePathIfExists snapshot) $ do
     sayInfo verbose $ "Snapshotting the runtime source " <> srcAbs <> " to " <> snapshot
     copyTree verbose srcAbs snapshot
-    -- SHIM-8. The home's own copy is what Rust pools build against, so when
-    -- it is the source it gets the same times.
-    stampTree (Config.rustBuildDir config </> "morloc-runtime-source") homeDir $
-      snapshot : [persistedAbs | srcAbs == persistedAbs, not persistedIsLink]
-    installFromSnapshot snapshot
+    -- The home's own copy is what Rust pools build against, so when it is
+    -- the source it gets the same times.
+    withRuntimeCache verbose (Config.rustBuildDir config) homeDir
+      (snapshot : [persistedAbs | srcAbs == persistedAbs, not persistedIsLink])
+      (installFromSnapshot snapshot)
   if replacePersisted
     then do
       sayInfo verbose "Persisting the runtime source to $MORLOC_HOME/runtime"

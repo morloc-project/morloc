@@ -46,10 +46,12 @@ import Morloc.CodeGenerator.SystemConfig
   , runtimeInstallScript
   , runtimeInstalled
   , toolsOutsidePrefix
+  , withRuntimeCache
   )
 import Control.Exception (bracket)
 import Morloc.CodeGenerator.SourceTimes (stampTree)
-import Data.Time.Clock (UTCTime)
+import Control.Concurrent (threadDelay)
+import Data.Time.Clock (UTCTime, getCurrentTime)
 import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
 import Morloc.Abi (abiVersion)
 import Morloc.Version (versionStr)
@@ -78,9 +80,9 @@ import System.Directory
 import Data.List (isInfixOf)
 import System.FilePath (takeDirectory, (</>))
 import qualified System.Info as SI
-import System.Posix.Process (getProcessID)
-import System.Process (callProcess, readProcessWithExitCode)
 import System.Exit (ExitCode (..))
+import System.Posix.Process (ProcessStatus (..), forkProcess, getProcessID, getProcessStatus)
+import System.Process (callProcess, readProcessWithExitCode)
 import qualified Data.Text.IO as TIO
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit
@@ -136,6 +138,26 @@ sourceTimesTests =
         second <- stamp "home"
         assertBool "directory" (second "a" > first "a")
         second "a/lib.rs" @?= first "a/lib.rs"
+    , testCase "spec-shim-9-1" $ withTree "two-homes" $ \_ tree -> do
+        let cache = tree <> "-cache"
+            homes = ["one", "two", "three"]
+            install home = withRuntimeCache False cache home [tree <> "-" <> home] $ do
+              stamped <- getModificationTime (tree <> "-" <> home </> "b.rs")
+              threadDelay 100000
+              ended <- getCurrentTime
+              return (stamped, ended) :: IO (UTCTime, UTCTime)
+        forM_ homes $ \home -> do
+          createDirectoryIfMissing True (tree <> "-" <> home)
+          writeFile (tree <> "-" <> home </> "b.rs") home
+        -- As processes, since a file lock is between processes.
+        pids <- forM homes $ \home -> forkProcess $
+          install home >>= writeFile (tree <> "-" <> home <> ".span") . show
+        forM_ pids $ \pid -> getProcessStatus True False pid >>= (@?= Just (Exited ExitSuccess))
+        spans <- sort <$> forM homes (\home -> (read :: String -> (UTCTime, UTCTime)) <$> readFile (tree <> "-" <> home <> ".span"))
+        assertBool ("one install's times were set while another ran: " <> show spans) $
+          and (zipWith (\(_, ended) (stamped, _) -> ended <= stamped) spans (drop 1 spans))
+        tag <- readFile (cache </> "CACHEDIR.TAG")
+        assertBool "cargo would not take the directory for a cache" ("Signature: 8a477f597d28d172789f06886806bc55" `isInfixOf` tag)
     , testCase "a damaged record counts as none" $ withTree "6" $ \stamp tree -> do
         first <- stamp "home"
         appendFile (tree <> ".record") "half a li"

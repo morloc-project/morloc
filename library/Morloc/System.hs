@@ -55,7 +55,8 @@ shellQuote p = "'" <> concatMap esc p <> "'"
 -- from the moment it exists: programs started while the lock is held, by this
 -- thread or any other, would otherwise inherit it, and one that outlives this
 -- process (a daemon a setup script starts) would hold the lock after it exits,
--- leaving the next waiter blocked for good.
+-- leaving the next waiter blocked for good. Its mode is left to the umask, so
+-- that users who share a directory can share its locks.
 openLockFile :: FilePath -> IO Handle
 openLockFile path =
-  openFd path ReadWrite defaultFileFlags {creat = Just 0o644, cloexec = True} >>= fdToHandle
+  openFd path ReadWrite defaultFileFlags {creat = Just 0o666, cloexec = True} >>= fdToHandle
