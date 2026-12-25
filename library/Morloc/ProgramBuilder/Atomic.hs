@@ -10,18 +10,22 @@ Maintainer  : z@morloc.io
 module Morloc.ProgramBuilder.Atomic
   ( exchangeDirs
   , withInheritedFlock
+  , withPolledFlock
+  , withFdCopies
   , holdLock
   , holdCurrentLock
   , releaseLock
   , lockIsFree
   ) where
 
+import Control.Concurrent (threadDelay)
 import Control.Exception (bracket, onException)
-import Foreign.C.Error (throwErrnoPathIfMinus1_, throwErrnoIfMinus1Retry_)
+import Control.Monad (unless)
+import Foreign.C.Error (eINTR, eWOULDBLOCK, getErrno, throwErrno, throwErrnoPathIfMinus1_, throwErrnoIfMinus1Retry_)
 import Foreign.C.String (CString, withCString)
 import Foreign.C.Types (CInt (..))
 import System.Posix.Files (deviceID, fileID, getFdStatus, getFileStatus)
-import System.Posix.IO (OpenFileFlags (..), OpenMode (ReadOnly, ReadWrite), closeFd, defaultFileFlags, openFd)
+import System.Posix.IO (OpenFileFlags (..), OpenMode (ReadOnly, ReadWrite), closeFd, defaultFileFlags, dup, openFd)
 import System.Posix.Types (Fd (..))
 
 foreign import ccall safe "sys/file.h flock"
@@ -62,6 +66,42 @@ withInheritedFlock path action =
     $ \(Fd n) -> do
       throwErrnoIfMinus1Retry_ "flock" (c_flock n 2)
       action (fromIntegral n)
+
+-- | Run an action holding an exclusive flock on @path@, created if absent
+-- with the mode the umask leaves, so that users who share a directory share
+-- its locks. The first action runs if the lock is not free at once. The
+-- descriptor, whose number the second receives, is close-on-exec. The lock
+-- is tried for rather than waited on in the kernel, so that an interrupt
+-- ends the wait.
+withPolledFlock :: IO () -> FilePath -> (Int -> IO a) -> IO a
+withPolledFlock onWait path action =
+  bracket
+    (openFd path ReadWrite defaultFileFlags {creat = Just 0o666, cloexec = True})
+    closeFd
+    $ \(Fd n) -> do
+      free <- try' n
+      unless free $ onWait >> poll n
+      action (fromIntegral n)
+  where
+    poll n = do
+      threadDelay 100000
+      got <- try' n
+      unless got (poll n)
+    try' n = do
+      r <- c_flock n 6
+      if r == 0
+        then return True
+        else do
+          e <- getErrno
+          if e == eWOULDBLOCK || e == eINTR then return False else throwErrno ("flock " <> path)
+
+-- | Run an action with copies of some descriptors that programs it starts
+-- inherit.
+withFdCopies :: [Int] -> ([Int] -> IO a) -> IO a
+withFdCopies fds action = go fds []
+  where
+    go [] copies = action (reverse copies)
+    go (n : ns) copies = bracket (dup (Fd (fromIntegral n))) closeFd $ \(Fd c) -> go ns (fromIntegral c : copies)
 
 -- | Take an exclusive flock on @path@ (created if absent) and keep it until
 -- 'releaseLock'; programs this process starts do not inherit it.

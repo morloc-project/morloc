@@ -48,15 +48,15 @@ import Morloc.CodeGenerator.SystemConfig
   , toolsOutsidePrefix
   , withRuntimeCache
   )
-import Control.Exception (bracket)
+import Control.Exception (SomeException, bracket, throwIO, try)
 import Morloc.CodeGenerator.SourceTimes (stampTree)
-import Control.Concurrent (threadDelay)
+import Control.Concurrent (forkIO, newEmptyMVar, putMVar, takeMVar, threadDelay)
 import Data.Time.Clock (UTCTime, getCurrentTime)
 import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
 import Morloc.Abi (abiVersion)
 import Morloc.Version (versionStr)
 import Morloc.RustBinding (rustBindingDir, rustBindingFiles)
-import Control.Monad (forM, forM_)
+import Control.Monad (forM, forM_, (>=>))
 import Data.List (sort)
 import qualified Morloc.DataFiles as DF
 import qualified Data.ByteString as BS
@@ -78,10 +78,10 @@ import System.Directory
   , setPermissions
   )
 import Data.List (isInfixOf)
-import System.FilePath (takeDirectory, (</>))
+import System.FilePath (takeDirectory, takeFileName, (</>))
 import qualified System.Info as SI
 import System.Exit (ExitCode (..))
-import System.Posix.Process (ProcessStatus (..), forkProcess, getProcessID, getProcessStatus)
+import System.Posix.Process (getProcessID)
 import System.Process (callProcess, readProcessWithExitCode)
 import qualified Data.Text.IO as TIO
 import Test.Tasty (TestTree, testGroup)
@@ -141,7 +141,7 @@ sourceTimesTests =
     , testCase "spec-shim-9-1" $ withTree "two-homes" $ \_ tree -> do
         let cache = tree <> "-cache"
             homes = ["one", "two", "three"]
-            install home = withRuntimeCache False cache home [tree <> "-" <> home] $ do
+            install home = withRuntimeCache cache home [tree <> "-" <> home] $ \_ -> do
               stamped <- getModificationTime (tree <> "-" <> home </> "b.rs")
               threadDelay 100000
               ended <- getCurrentTime
@@ -149,11 +149,11 @@ sourceTimesTests =
         forM_ homes $ \home -> do
           createDirectoryIfMissing True (tree <> "-" <> home)
           writeFile (tree <> "-" <> home </> "b.rs") home
-        -- As processes, since a file lock is between processes.
-        pids <- forM homes $ \home -> forkProcess $
-          install home >>= writeFile (tree <> "-" <> home <> ".span") . show
-        forM_ pids $ \pid -> getProcessStatus True False pid >>= (@?= Just (Exited ExitSuccess))
-        spans <- sort <$> forM homes (\home -> (read :: String -> (UTCTime, UTCTime)) <$> readFile (tree <> "-" <> home <> ".span"))
+        results <- forM homes $ \home -> do
+          result <- newEmptyMVar
+          _ <- forkIO (try (install home) >>= putMVar result)
+          return result
+        spans <- sort <$> mapM (takeMVar >=> either (\e -> throwIO (e :: SomeException)) return) results
         assertBool ("one install's times were set while another ran: " <> show spans) $
           and (zipWith (\(_, ended) (stamped, _) -> ended <= stamped) spans (drop 1 spans))
         tag <- readFile (cache </> "CACHEDIR.TAG")
@@ -532,6 +532,13 @@ runtimeInstallTests =
         cargoPackageVersion (T.pack "[package]\nname = \"a\"\nversion = \"1.2.3\"\n[dependencies]\nversion = \"9\"\n") @?= Just (T.pack "1.2.3")
         cargoPackageVersion (T.pack "[dependencies]\nversion = \"9\"\n") @?= Nothing
         cargoPackageVersion (T.pack "[package] # crate\nversion = '1.2.3'  # note\n") @?= Just (T.pack "1.2.3")
+    , testCase "a runtime source whose install.sh records the build id itself is refused" $
+        withHome "oldscript" ["Cargo.toml", "install.sh"] $ \src -> do
+          writeEmbeddedHeader src
+          writeCrates src versionStr
+          writeFile (src </> "install.sh") "mv id morloc.build-id"
+          r <- runtimeInstallScript src
+          either (\msg -> assertBool msg ("install.sh is of an older one" `isInfixOf` msg)) (assertFailure . ("accepted " <>)) r
     , testCase "a runtime source without install.sh is refused, naming the source" $
         withHome "noscript" ["Cargo.toml"] $ \src -> do
           r <- runtimeInstallScript src
@@ -604,7 +611,7 @@ runtimeInstallTests =
       let root = tmp </> ("morloc-runtime-install-" <> show pid <> "-" <> tag)
       bracket
         (do removePathForcibly root
-            mapM_ (\f -> createDirectoryIfMissing True (takeDirectory (root </> f)) >> writeFile (root </> f) "") files
+            mapM_ (\f -> createDirectoryIfMissing True (takeDirectory (root </> f)) >> writeFile (root </> f) (if takeFileName f == "install.sh" then "morloc.build-id.new" else "")) files
             return root)
         removePathForcibly
         act

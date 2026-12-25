@@ -215,13 +215,9 @@
   2026-10-01 to now, though Subcommands.hs:557 removes the dir in a
   `bracket`. A SIGKILL (the MCP eval wall-clock kill, memguard) skips a
   bracket; unconfirmed.
-- **An install can outlive a killed init and its lock.** [read 2026-12-25]
-  Gap beside SHIM-9. The lock is held by `morloc init`, not by the programs
-  it runs, so that no daemon can keep it. If `morloc` alone is killed,
-  install.sh goes on without the lock, and an init of another home on the
-  same state can then mix with it. SHIM-8 has a like gap for two homes at
-  one path (two containers) on one state: the record takes them for one.
-  Both need `MORLOC_STATE` set by hand for two homes.
+- **Two homes at one path are taken for one.** [read 2026-12-25] Gap in
+  SHIM-8: two containers whose homes have the same path, on one state
+  (`MORLOC_STATE` set by hand), share one record of the source's times.
 - **A language init skips is a warning even in strict mode.** [read
   2026-11-26] SystemConfig.hs's language loop warns and continues when a
   language's tools are not in the conda prefix, so an init asked to build

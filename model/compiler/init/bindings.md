@@ -146,3 +146,28 @@ one could install what the other built, or take the other's build for its
 own: libmorloc and the nexus would agree with each other but not with the
 header beside them. Program builds do not take the lock, since no build
 installs what another made (ART-6).
+
+### SHIM-10 An init that is killed leaves no usable half
+Intent: ruled 2026-12-25
+Tests: spec-shim-10-1
+Code: conforms 2026-12-25
+
+If only `morloc init` is killed, a script it runs goes on. The script holds
+init's locks (the home's `.init.lock` and that of SHIM-9) until it ends, so
+the next init waits for it, and says which lock it waits for. What the
+script starts and leaves behind, such as a daemon, does not hold them.
+
+The runtime's build id is removed before any part of the runtime is
+replaced, and recorded once the source that Rust pools build against is in
+place too. A language's marker (SHIM-1) is removed before its setup runs.
+Until they are recorded again `morloc make` refuses to build (SHIM-3).
+
+Init runs cargo outside the directory it was called in, so that a project's
+cargo configuration does not reach the runtime. The compilers are still those
+of that directory, as for a program built there: relative tool paths, and the
+toolchain rustup picks for it.
+
+The `runtime-install` integration suite kills an init and checks all of this.
+
+Why: 2026-12-25, a killed init left the new libmorloc beside the old source,
+and `make` built Rust programs from the two without a word.
