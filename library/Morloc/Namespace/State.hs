@@ -1208,6 +1208,12 @@ data Gamma = Gamma
   -- definition around this point, by node, each with the values its label
   -- arguments are known to have there.
   , gammaLabelArgs :: Map.Map Int [Maybe TypeU]
+  -- | The variables of the name labels of each reference's signature, and of
+  -- the definition being checked, by node: each with its argument's position
+  -- and whether the signature's type uses it.
+  , gammaNameLabels :: Map.Map Int [(Int, Bool, TypeU)]
+  -- | The names given to the definition being checked, by position.
+  , gammaGivenNames :: [(Int, TypeU)]
   -- | The values known only at run time (DIM-10), of every kind: never
   -- solved by an equation, and every condition over one must hold for each
   -- of its values.

@@ -539,6 +539,7 @@ checkEvidence root = do
 evidenceProblem :: Maybe ClassName -> [Evidence] -> [Maybe InstanceKey] -> Maybe MDoc
 evidenceProblem sigClass evs tags
   | any givenIn evs = Just "carries a signature's constraint as its evidence"
+  | not (null [() | EvNames _ <- evs]) = Just "carries names as its evidence"
   | otherwise = case unique (maybeToList sigClass <> map ikClass (catMaybes tags)) of
       [] -> Nothing
       [cls] -> case unique [maybe (Left ()) Right (evidenceInstance ev) | ev <- evs, evidenceClass ev == Just cls] of
@@ -552,9 +553,11 @@ evidenceProblem sigClass evs tags
     givenIn (EvGiven _) = True
     givenIn (EvInstance _ _ ctx) = any givenIn ctx
     givenIn (EvDerived _ _) = False
+    givenIn (EvNames _) = False
     evidenceClass (EvInstance k _ _) = Just (ikClass k)
     evidenceClass (EvDerived c _) = Just c
     evidenceClass (EvGiven _) = Nothing
+    evidenceClass (EvNames _) = Nothing
 
 sameImplementation :: Source -> Source -> Bool
 sameImplementation sa sb = srcLang sa == srcLang sb && srcPath sa == srcPath sb && srcName sa == srcName sb

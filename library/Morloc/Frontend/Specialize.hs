@@ -58,7 +58,13 @@ import Morloc.Typecheck.Internal (unqualify)
 
 type Typed = AnnoS (Indexed TypeU) Many Int
 
-type SpecKey = (Int, TypeU)
+-- | A term, the type it is used at, and the names its use gives the arguments
+-- its signature labels, by position: @colOf "x"@ and @colOf "y"@ are two
+-- elaborations even where their types agree.
+type SpecKey = (Int, TypeU, [(Int, TypeU)])
+
+keyTerm :: SpecKey -> Int
+keyTerm (k, _, _) = k
 
 data Spec = Spec
   { specDefs :: Map.Map Int (Int, EVar)
@@ -100,7 +106,18 @@ specialize checks exports = do
   GMap _ sigmap <- MM.gets stateSignatures
   let methods = Set.fromList [k | (k, Polymorphic {}) <- Map.toList sigmap]
   spec <- liftIO (Spec (validationDefs checks) <$> newIORef Map.empty <*> newIORef Map.empty <*> newIORef Set.empty <*> pure shadow <*> pure methods <*> pure (instanceBodySites (validationModules checks)) <*> newIORef Map.empty <*> newIORef Map.empty <*> pure (validationInferred checks))
-  mapM (specializeExport spec) exports
+  es <- mapM (specializeExport spec) exports
+  MM.modify' (\st -> let Specs xs = stateSpecs st in st {stateSpecs = Specs (map dropNames xs)})
+  return (map dropNames es)
+
+-- | A tree without the names its references were given.
+dropNames :: Typed -> Typed
+dropNames (AnnoS g c e) = AnnoS g c $ case MM.runIdentity (mapExprSM (pure . dropNames) e) of
+  VarS v (Many evs xs) -> VarS v (Many [ev | ev <- evs, not (isNames ev)] xs)
+  e' -> e'
+  where
+    isNames (EvNames _) = True
+    isNames _ = False
 
 specializeExport :: Spec -> (Int, EVar) -> MorlocMonad Typed
 specializeExport spec (gi, v) = do
@@ -119,8 +136,8 @@ specializeExport spec (gi, v) = do
         _ -> Nothing
       check only inline tree = case signedAt of
         Just (k0, st)
-          | Set.null inline -> instantiated spec typecheckRoot (k0, only, inline) st tree
-          | Set.member k0 (specInferred spec) -> typecheckRootAt st tree
+          | Set.null inline -> instantiated spec typecheckRoot [] (k0, only, inline) st tree
+          | Set.member k0 (specInferred spec) -> typecheckRootAt [] st tree
         _ -> typecheckRoot tree
   (outcome, typed) <- collectElaborable spec True check (gi, v)
   let spliceRoot = do
@@ -133,8 +150,8 @@ specializeExport spec (gi, v) = do
       (Just k0, AnnoS (Idx gt t) c (VarS name alts))
         | Map.member k0 (specDefs spec) -> do
             backs <- liftIO (newIORef Set.empty)
-            alts' <- mapM (splice spec backs [(k0, canonical (snd (unqualify t)))]) alts
-            back <- Set.member (k0, canonical (snd (unqualify t))) <$> liftIO (readIORef backs)
+            alts' <- mapM (splice spec backs [(k0, canonical (snd (unqualify t)), [])]) alts
+            back <- Set.member (k0, canonical (snd (unqualify t)), []) <$> liftIO (readIORef backs)
             if back
               then do
                 -- named as the splice names a back-edge to it: by the name
@@ -340,7 +357,7 @@ canonical t0 = rename t0
 -- | The term @k@ checked at type @t@, once per key. A definition is
 -- collected at its declaration; a method at @use@, any reference to it.
 elaborate :: Spec -> Target -> (Int, EVar) -> SpecKey -> MorlocMonad Typed
-elaborate spec target use key@(k, t) = do
+elaborate spec target use key@(k, t, names) = do
   memo <- liftIO (readIORef (specMemo spec))
   case Map.lookup key memo of
     Just e -> return e
@@ -355,10 +372,15 @@ elaborate spec target use key@(k, t) = do
       -- instance's implementations, each checked once. A collection with a
       -- method expanded in place is checked at the key: a check against a
       -- signature does not check instance bodies.
-      let check only inline tree = case target of
-            Definition | isElaborable t, Set.null inline -> instantiated spec (typecheckRootAt t) (k, only, inline) t tree
-            Method | isElaborable t, Set.null inline -> instantiatedMethod spec only t tree
-            _ -> typecheckRootAt t tree
+      let check only inline tree
+            | not (all (keepsArgument tree . fst) names) =
+                MM.throwSourcedError (fst root) $
+                  "A recursive use of" <+> squotes (pretty (displayName (snd root)))
+                    <+> "may give another name to an argument its type or body depends on (polymorphic recursion is not supported)"
+            | otherwise = case target of
+                Definition | isElaborable t, Set.null inline -> instantiated spec (typecheckRootAt names t) names (k, only, inline) t tree
+                Method | isElaborable t, Set.null inline -> instantiatedMethod spec only names t tree
+                _ -> typecheckRootAt names t tree
       e <- snd <$> collectElaborable spec False check root
       -- A body may determine a kind-tagged slot that the key it is filed
       -- under leaves open: a length that occurs only in the result is the
@@ -373,12 +395,71 @@ elaborate spec target use key@(k, t) = do
       liftIO (modifyIORef' (specMemo spec) (Map.insert key e))
       return e
 
+-- | The key of a reference: its type and the names it gives that the type of
+-- the signature uses. A name only a condition uses is part of the key where the
+-- body depends on it, unless a recursive use may give another.
+keyOf :: Spec -> Target -> (Int, EVar) -> Int -> TypeU -> [Evidence] -> MorlocMonad SpecKey
+keyOf spec target use k t evs
+  | null hidden = return base
+  | otherwise = do
+      without <- (Right <$> elaborate spec target use base) `catchError` (return . Left)
+      case without of
+        Right e | not (dependsOnNames e) -> return base
+        _ -> do
+          with <- (Right <$> elaborate spec target use full) `catchError` (return . Left)
+          case (without, with) of
+            (_, Right _) -> return full
+            (Left _, Left err) -> throwError err
+            (Right _, Left _) -> return base
+  where
+    given = [(idx, inType, v) | EvNames xs <- evs, (idx, inType, v) <- xs, isLiteral v]
+    hidden = [(idx, v) | (idx, False, v) <- given]
+    base = (k, canonical t, [(idx, v) | (idx, True, v) <- given])
+    full = (k, canonical t, [(idx, v) | (idx, _, v) <- given])
+    isLiteral v = case v of
+      StrLitU _ -> True
+      ListLitU xs -> all isLiteral xs
+      _ -> False
+
+-- | Whether a type or a reference in an elaboration depends on a name label
+-- that only the conditions of its signature use.
+dependsOnNames :: Typed -> Bool
+dependsOnNames (AnnoS _ _ root) = case root of
+  VarS _ (Many evs alts) -> or
+    [ mentions v t
+    | EvNames xs <- evs
+    , (_, False, v) <- xs
+    , (_, alt) <- alts
+    , AnnoS (Idx _ ty) _ x <- annoNodes alt
+    , t <- ty : [a | VarS _ (Many evs' _) <- [x], EvNames ys <- evs', (_, _, a) <- ys]
+    ]
+  _ -> False
+  where
+    mentions v t = v == t || any (mentions v) (typeUChildren t)
+
+-- | Whether every recursive call in a definition passes on the parameter at a
+-- position, so that a copy of the body made for one argument is right for the
+-- calls it makes.
+keepsArgument :: AnnoS Int ManyPoly Int -> Int -> Bool
+keepsArgument (AnnoS _ _ root) idx = case root of
+  VarS v (MonomorphicExpr _ bodies) -> all (keeps v) bodies
+  _ -> True
+  where
+    keeps v body = length [() | AnnoS _ _ (CallS w) <- annoNodes body, w == v] == length (filter (passes v body) (annoNodes body))
+    passes v body (AnnoS _ _ (AppS (AnnoS _ _ (CallS w)) xs))
+      | w == v
+      , AnnoS _ _ (LamS vs _) <- body
+      , p : _ <- drop idx vs
+      , AnnoS _ _ (BndS q) : _ <- drop idx xs =
+          p == q
+    passes _ _ _ = False
+
 -- | A definition's collected tree at a key, from its body checked once
 -- against its signature. A result that keeps an unsolved type cannot be
 -- compiled and is checked at the key instead. In shadow mode the tree is
 -- also checked at the key, and each difference is reported.
-instantiated :: Spec -> (AnnoS Int ManyPoly Int -> MorlocMonad Typed) -> (Int, Set.Set Int, Set.Set Int) -> TypeU -> AnnoS Int ManyPoly Int -> MorlocMonad Typed
-instantiated spec atKeyCheck (k, only, inline) t tree = do
+instantiated :: Spec -> (AnnoS Int ManyPoly Int -> MorlocMonad Typed) -> [(Int, TypeU)] -> (Int, Set.Set Int, Set.Set Int) -> TypeU -> AnnoS Int ManyPoly Int -> MorlocMonad Typed
+instantiated spec atKeyCheck names (k, only, inline) t tree = do
   let memoKey = (k, case tree of AnnoS gi _ _ -> gi, only, inline)
   memo <- liftIO (readIORef (specChecked spec))
   (checked, reused) <- case Map.lookup memoKey memo of
@@ -392,7 +473,7 @@ instantiated spec atKeyCheck (k, only, inline) t tree = do
   let fresh e = if reused then instantiate e else return e
   if specShadow spec
     then do
-      via <- (Right <$> checkedAt t checked) `catchError` (return . Left)
+      via <- (Right <$> checkedAt names t checked) `catchError` (return . Left)
       atKey <- (Right <$> atKeyCheck tree) `catchError` (return . Left)
       case (via, atKey) of
         (Right e, Right a) -> do
@@ -403,7 +484,7 @@ instantiated spec atKeyCheck (k, only, inline) t tree = do
         (Right e, Left err) -> say ("accepted, where checking at the key refuses: " <> take 300 (show err)) >> fresh e
         (Left err, Left _) -> throwError err
     else do
-      e <- checkedAt t checked
+      e <- checkedAt names t checked
       if holdsExistential e then atKeyCheck tree else fresh e
   where
     say msg = liftIO (hPutStrLn stderr ("SHADOW term " <> show k <> " " <> msg))
@@ -421,8 +502,8 @@ holdsExistential e = not (null [() | AnnoS (Idx _ ty) _ _ <- annoNodes e, ExistU
 -- key instead, with every candidate; an implementation left unsolved at the
 -- key is checked at the key with the selected instance's implementations
 -- only. A body its check refuses is refused (CLS-16).
-instantiatedMethod :: Spec -> Set.Set Int -> TypeU -> AnnoS Int ManyPoly Int -> MorlocMonad Typed
-instantiatedMethod spec only t tree = case tree of
+instantiatedMethod :: Spec -> Set.Set Int -> [(Int, TypeU)] -> TypeU -> AnnoS Int ManyPoly Int -> MorlocMonad Typed
+instantiatedMethod spec only names t tree = case tree of
   AnnoS gi ci (VarS v (PolymorphicExpr cls m t0 rss)) -> do
     scope <- MM.getGeneralScope
     env <- MM.gets stateInstances
@@ -439,12 +520,12 @@ instantiatedMethod spec only t tree = case tree of
                 Just (ev, k, mt, primary, [i | i@(ImplSource {}) <- impls] <> [i | i@(ImplBody {}) <- impls])
           _ -> Nothing
     case selected of
-      Nothing -> typecheckRootAt t tree
+      Nothing -> typecheckRootAt names t tree
       Just (ev, k, mt, primary, impls) -> do
         atT <- mapM (implAt gi v k mt) impls
         if any holdsExistential atT
           then do
-            r <- typecheckRootAt t (AnnoS gi ci (VarS v (PolymorphicExpr cls m t0 [x | x@(key, _, _) <- rss, key == primary])))
+            r <- typecheckRootAt names t (AnnoS gi ci (VarS v (PolymorphicExpr cls m t0 [x | x@(key, _, _) <- rss, key == primary])))
             case r of
               AnnoS _ _ (VarS _ (Many [ev'] (_ : _))) | ev' == ev -> return r
               _ -> MM.throwCompilerBugAt gi $ "specialize: checking" <+> pretty v <+> "at the key selected another instance"
@@ -452,12 +533,12 @@ instantiatedMethod spec only t tree = case tree of
             as <- mapM (\e -> instantiate e >>= oneImpl gi) atT
             let out = AnnoS (Idx gi t) ci (VarS v (Many [ev] [(evidenceInstance ev, a) | a <- as]))
             when (specShadow spec) $ do
-              atKey <- (Right <$> typecheckRootAt t tree) `catchError` (return . Left)
+              atKey <- (Right <$> typecheckRootAt names t tree) `catchError` (return . Left)
               case atKey of
                 Right a -> liftIO (reportDifferences (-1, Set.empty, Set.empty) t out a)
                 Left err -> liftIO (hPutStrLn stderr ("SHADOW method " <> T.unpack (unEVar m) <> " accepted, where checking at the key refuses: " <> take 300 (show err)))
             return out
-  _ -> typecheckRootAt t tree
+  _ -> typecheckRootAt names t tree
   where
     oneImpl :: Int -> Typed -> MorlocMonad Typed
     oneImpl gi e = case e of
@@ -484,7 +565,7 @@ instantiatedMethod spec only t tree = case tree of
           c <- collectIt >>= checkSigned
           liftIO (modifyIORef' (specBodies spec) (Map.insert memoKey c))
           return c
-      checkedAt t checked
+      checkedAt names t checked
 
 -- | The first node at which two elaborations of one tree differ, in shape or
 -- in type, walking both in order (generated nodes take fresh indices in each).
@@ -528,74 +609,77 @@ reportDifferences (k, _, _) t a b =
 -- there too. A slot solved to another variable is not narrower: both sides
 -- canonicalise to the same name.
 pinsKey :: SpecKey -> Typed -> Bool
-pinsKey (_, t) (AnnoS (Idx _ t') _ _) = canonical t' /= t
+pinsKey (_, t, _) (AnnoS (Idx _ t') _ _) = canonical t' /= t
 
 -- | Replace each reference by a copy of its elaboration. @stack@ holds the
 -- references being spliced around this point; @backs@ collects the keys a
 -- back-edge was made to.
 splice :: Spec -> IORef (Set.Set SpecKey) -> [SpecKey] -> Typed -> MorlocMonad Typed
-splice spec backs stack n@(AnnoS (Idx gi t) ci e) = refTerm spec n >>= \r -> let key = canonical t in case r of
-  Just (k, target)
-    | (k, key) `elem` stack -> do
-        liftIO (modifyIORef' backs (Set.insert (k, key)))
-        return (AnnoS (Idx gi t) ci (CallS (token stack (k, key))))
-    -- a definition recursing through others at a different type, or a
-    -- method whose instances recurse at ever larger types. A definition met
-    -- again through a method (an instance calling it on a component) is
-    -- admitted at a type not met on this path, as a method is: a recursion
-    -- over finitely many types ends at a back-edge, and the bound stops one
-    -- that does not.
-    | target == Definition && any ((== k) . fst) stack && not (throughMethod k)
-        || length (filter ((== k) . fst) stack) >= methodDepth ->
-        MM.throwSourcedError gi $
-          "Polymorphic recursion is not supported: this use of"
-            <+> squotes (pretty (refName e))
-            <+> "is at a different type than the use it recurses from"
-    | otherwise -> do
-        elab <- elaborate spec target (ci, refName e) (k, key)
-        shared <- Map.lookup (k, key) <$> liftIO (readIORef (specShared spec))
-        case shared of
-          Just tok -> sharedUse tok elab
-          _ -> do
-            copy <- instantiate elab
-            case copy of
-              AnnoS _ _ (VarS name (Many ev alts)) -> do
-                inner <- liftIO (newIORef Set.empty)
-                alts' <- mapM (traverse (splice spec inner ((k, key) : stack))) alts
-                innerBacks <- liftIO (readIORef inner)
-                liftIO (modifyIORef' backs (Set.union (Set.delete (k, key) innerBacks)))
-                let name' = if Set.member (k, key) innerBacks then token ((k, key) : stack) (k, key) else name
-                -- a body with no back-edge is closed: it means the same
-                -- wherever it is used, so whether it is shared is decided once
-                inlined <- Set.member (k, key) <$> liftIO (readIORef (specInlined spec))
-                let closed = target == Definition && Set.null innerBacks
-                share <-
-                  if closed && not inlined
-                    then shareable key t (map snd alts')
-                    else return False
-                if share
-                  then do
-                    tok <- newSpecName name
-                    let (sourced, defined) = List.partition (isSourced . snd) alts'
-                    root <- AnnoS <$> (Idx <$> plainIndex gi <*> pure t) <*> plainIndex ci <*> pure (VarS tok (Many ev defined))
-                    liftIO (modifyIORef' (specShared spec) (Map.insert (k, key) tok))
-                    MM.modify' (\st -> let Specs xs = stateSpecs st in st {stateSpecs = Specs (xs <> [root]), stateSpecNames = Set.insert tok (stateSpecNames st)})
-                    callAt tok name ev sourced
-                  else do
-                    when closed $
-                      liftIO (modifyIORef' (specInlined spec) (Set.insert (k, key)))
-                    -- a copy renamed for its key takes its own self-calls
-                    -- with it, so none binds to a copy at another key
-                    let alts'' = map (fmap (atUse ci . renameSelfCalls name name')) alts'
-                    return (AnnoS (Idx gi t) ci (VarS name' (Many (useEvidence ev) alts'')))
-              _ -> MM.throwCompilerBug "specialize: an elaboration is not a term"
+splice spec backs stack n@(AnnoS (Idx gi t) ci e) = refTerm spec n >>= \r -> case r of
+  Just (k, target) -> keyOf spec target (ci, refName e) k t evidence >>= spliceAt k target
   Nothing -> AnnoS (Idx gi t) ci <$> mapExprSM (splice spec backs stack) e
   where
+    spliceAt :: Int -> Target -> SpecKey -> MorlocMonad Typed
+    spliceAt k target key
+      | key `elem` stack = do
+          liftIO (modifyIORef' backs (Set.insert key))
+          return (AnnoS (Idx gi t) ci (CallS (token stack key)))
+      -- a definition recursing through others at a different type, or a
+      -- method whose instances recurse at ever larger types. A definition met
+      -- again through a method (an instance calling it on a component) is
+      -- admitted at a type not met on this path, as a method is: a recursion
+      -- over finitely many types ends at a back-edge, and the bound stops one
+      -- that does not. One met again at the same type with other names is
+      -- admitted too: the names are among those the program writes.
+      | target == Definition && any (otherType key) stack && not (throughMethod k)
+          || length (filter ((== k) . keyTerm) stack) >= methodDepth =
+          MM.throwSourcedError gi $
+            "Polymorphic recursion is not supported: this use of"
+              <+> squotes (pretty (refName e))
+              <+> "is at a different type than the use it recurses from"
+      | otherwise = do
+          elab <- elaborate spec target (ci, refName e) key
+          shared <- Map.lookup key <$> liftIO (readIORef (specShared spec))
+          case shared of
+            Just tok -> sharedUse tok elab
+            _ -> do
+              copy <- instantiate elab
+              case copy of
+                AnnoS _ _ (VarS name (Many ev alts)) -> do
+                  inner <- liftIO (newIORef Set.empty)
+                  alts' <- mapM (traverse (splice spec inner (key : stack))) alts
+                  innerBacks <- liftIO (readIORef inner)
+                  liftIO (modifyIORef' backs (Set.union (Set.delete key innerBacks)))
+                  let name' = if Set.member key innerBacks then token (key : stack) key else name
+                  -- a body with no back-edge is closed: it means the same
+                  -- wherever it is used, so whether it is shared is decided once
+                  inlined <- Set.member key <$> liftIO (readIORef (specInlined spec))
+                  let closed = target == Definition && Set.null innerBacks
+                  share <-
+                    if closed && not inlined
+                      then shareable (canonical t) t (map snd alts')
+                      else return False
+                  if share
+                    then do
+                      tok <- newSpecName name
+                      let (sourced, defined) = List.partition (isSourced . snd) alts'
+                      root <- AnnoS <$> (Idx <$> plainIndex gi <*> pure t) <*> plainIndex ci <*> pure (VarS tok (Many ev defined))
+                      liftIO (modifyIORef' (specShared spec) (Map.insert key tok))
+                      MM.modify' (\st -> let Specs xs = stateSpecs st in st {stateSpecs = Specs (xs <> [root]), stateSpecNames = Set.insert tok (stateSpecNames st)})
+                      callAt tok name ev sourced
+                    else do
+                      when closed $
+                        liftIO (modifyIORef' (specInlined spec) (Set.insert key))
+                      -- a copy renamed for its key takes its own self-calls
+                      -- with it, so none binds to a copy at another key
+                      let alts'' = map (fmap (atUse ci . renameSelfCalls name name')) alts'
+                      return (AnnoS (Idx gi t) ci (VarS name' (Many (useEvidence ev) alts'')))
+                _ -> MM.throwCompilerBug "specialize: an elaboration is not a term"
     -- one name per key on the stack: the instances of a method can recurse
     -- through each other, each its own function
-    token keys sk@(k, _) =
+    token keys sk@(k, _, _) =
       let base = recName (maybe (refName e) snd (Map.lookup k (specDefs spec))) k
-       in case length (filter ((== k) . fst) (dropWhile (/= sk) keys)) of
+       in case length (filter ((== k) . keyTerm) (dropWhile (/= sk) keys)) of
             c | c > 1 -> EV (unEVar base <> "`" <> T.pack (show c))
             _ -> base
     refName (VarS v _) = v
@@ -606,7 +690,11 @@ splice spec backs stack n@(AnnoS (Idx gi t) ci e) = refTerm spec n >>= \r -> let
       _ -> ev
     methodDepth = 64
     throughMethod k =
-      any ((`Set.member` specMethods spec) . fst) (takeWhile ((/= k) . fst) stack)
+      any ((`Set.member` specMethods spec) . keyTerm) (takeWhile ((/= k) . keyTerm) stack)
+    otherType (k, ty, _) (k', ty', _) = k == k' && ty /= ty'
+    evidence = case e of
+      VarS _ (Many evs _) -> evs
+      _ -> []
     -- a use of a shared specialization: its sourced implementations, each
     -- chosen per use, and a call of the shared one
     sharedUse tok (AnnoS _ _ (VarS name (Many ev alts))) = do

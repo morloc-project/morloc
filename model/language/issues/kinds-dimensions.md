@@ -52,17 +52,26 @@
   lengths a command's input gives (Frontend/Typecheck.hs `runTimeVars`
   matches only Vector), so the main pass of an unsigned export may solve
   it rather than hold it for every value.
-- [reproduced, 2026-11-05] Violates POLY-3 (a label binds the argument's
-  value): a signed morloc wrapper whose result depends on a Str label
-  cannot be specialized. `colOf :: f@Str -> Table n r -> Vector n
-  (ProjectField r f); colOf f t = getCol f t`, used as `colOf "qual" t`,
-  fails at the definition: "Cannot compare types {chrom=Str, pos=Int,
-  qual=Real}.f@s4 and Real". The definition is checked at the use's type
-  (Frontend/Specialize.hs elaborate, typecheckRootAt), which has lost
-  that `f` is "qual"; an Int label survives because its length equation
-  can be solved back, a field name cannot be recovered from a field type.
-  Candidate: carry literal label arguments in the specialization key.
-  Reproduction: /work/plans/error-clusters/repro/str-label-wrapper.
+- [reproduced, 2026-12-25] POLY-3: a signed definition in a `where`, whose
+  name label only a condition of its signature uses, is refused where its
+  body depends on the name: `h :: Member f (Keys r) => f@Str -> Table n r ->
+  Int` with body `size (getCol f t)`, used as `h "x" t`, fails "The type of
+  this term is not determined". At the top level it is accepted
+  (Frontend/Specialize.hs keyOf); a nested one is tied to its use by the
+  variables of its type only (signaturePairs, Frontend/Typecheck.hs).
+  Incomplete, not unsound.
+- [reproduced, 2026-12-25] A name-labelled function partially applied and
+  passed to another function is refused: `ap (getCol "x") t` with `ap :: (a
+  -> b) -> a -> b` fails "Cannot compare types r."x" and Int", since the
+  field type is compared before the argument fixes `r`.
+- [reproduced, 2026-12-25] Mutual recursion over a table is refused as
+  polymorphic recursion where a body reads a column: `f1` and `f2`, each
+  `Member f (Keys r) => f@Str -> Int -> Table n r -> Int`, call each other
+  and `f1` holds `size (getCol f t)`. At `Table 3 r` it is accepted. The
+  body checked at a use's type keeps the row count open (shadow mode shows
+  `Table v@0 r` where checking at the key gives `Table 3 r`), so the inner
+  use has another key. Cause not found; start at checkedAt
+  (Frontend/Typecheck.hs).
 - [reproduced, 2026-12-25] Against TAB-7: no check of a condition over a
   command's label arguments is placed at its start, so every export whose
   signature states one is skipped (Morloc.hs skipConditionedExports). `go :: f@Str

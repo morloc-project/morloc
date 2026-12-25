@@ -25,7 +25,7 @@ still contains a variable.
 
 ### POLY-3 A variable's kind comes from its declaration or its label
 Intent: proposed
-Tests: spec-poly-3-1, spec-poly-3-2, spec-poly-3-3, spec-poly-3-4
+Tests: spec-poly-3-1, spec-poly-3-2, spec-poly-3-3, spec-poly-3-4, spec-poly-3-5
 Code: conforms 2026-10-21
 
 An unannotated type parameter has kind `Type`. `(n :: K)` in a type

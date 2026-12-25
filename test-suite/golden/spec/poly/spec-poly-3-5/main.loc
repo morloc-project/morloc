@@ -1,0 +1,107 @@
+module main
+  ( ints, reals, nested, sameTypeP, sameTypeS, viaLet, pointFree
+  , added, selected, dropped, renamed
+  , onlyCondition, passedOn, otherName, turns, inR
+  )
+
+import root-py
+import root-r
+import vector-py
+import table-py
+import table-r
+
+source Py from "foo.py" ("mk", "mkInts", "size")
+source R from "foo.R" ("rmk")
+type T = Table 3 {x=Int, y=Str, q=Real}
+mk :: T
+mkInts :: Table 3 {p=Int, s=Int}
+rmk :: Table 3 {x=Int, y=Str}
+size :: Vector n a -> Int
+
+colOf :: f@Str -> Table n r -> Vector n (ProjectField r f)
+colOf f t = getCol f t
+
+ints :: Vector 3 Int
+ints = colOf "x" mk
+
+reals :: Vector 3 Real
+reals = colOf "q" mk
+
+colOf2 :: g@Str -> Table n r -> Vector n (ProjectField r g)
+colOf2 g t = colOf g t
+
+nested :: Vector 3 Str
+nested = colOf2 "y" mk
+
+-- Two names at one type are two copies.
+sameTypeP :: Vector 3 Int
+sameTypeP = colOf "p" mkInts
+
+sameTypeS :: Vector 3 Int
+sameTypeS = colOf "s" mkInts
+
+viaLet :: Vector 3 Int
+viaLet = let k = "x" in colOf k mk
+
+colOf3 :: f@Str -> Table n r -> Vector n (ProjectField r f)
+colOf3 = getCol
+
+pointFree :: Vector 3 Int
+pointFree = colOf3 "x" mk
+
+put :: f@Str -> Vector n a -> Table n r -> Table n (r + Singleton f a)
+put f v t = addCol f v t
+
+added :: Table 3 {x=Int, y=Str, q=Real, z=Int}
+added = put "z" (colOf "x" mk) mk
+
+keep :: l@[Str] -> Table n r -> Table n (Restrict r l)
+keep l t = selectCols l t
+
+selected :: Table 3 {q=Real, x=Int}
+selected = keep ["q", "x"] mk
+
+without :: l@[Str] -> Table n r -> Table n (r - l)
+without l t = dropCols l t
+
+dropped :: Table 3 {q=Real}
+dropped = without ["x", "y"] mk
+
+rename :: f@Str -> g@Str -> Table n (l + Singleton f a + r) -> Table n (l + Singleton g a + r)
+rename f g t = renameCol f g t
+
+renamed :: Table 3 {x=Int, z=Str, q=Real}
+renamed = rename "y" "z" mk
+
+-- The type of the signature does not use the name, but the body's types do.
+colSize :: Member f (Keys r) => f@Str -> Table n r -> Int
+colSize f t = size (getCol f t)
+
+onlyCondition :: [Int]
+onlyCondition = [colSize "x" mk, colSize "y" mk]
+
+colAfter :: f@Str -> Int -> Table n r -> Vector n (ProjectField r f)
+colAfter f n t = ? n <= 0 = getCol f t : colAfter f (n - 1) t
+
+passedOn :: Vector 3 Int
+passedOn = colAfter "x" 3 mk
+
+-- A recursion may change a name that no type depends on.
+count :: Member f (Keys {x=Int, y=Str}) => f@Str -> Int -> Int
+count f n = ? n <= 0 = 0 : count "y" (n - 1) + 1
+
+otherName :: Int
+otherName = count "x" 3
+
+-- Each turn of a recursion through another definition has its own name.
+ping :: Member f (Keys {x=Int, y=Str, q=Real}) => f@Str -> Int -> T -> Int
+ping f n t = ? n <= 0 = size (getCol f t) : pong f (n - 1) t
+
+pong :: Member f (Keys {x=Int, y=Str, q=Real}) => f@Str -> Int -> T -> Int
+pong f n t = ? n <= 0 = 100 : ping "y" (n - 1) t
+
+turns :: [Int]
+turns = [ping "x" 2 mk, ping "y" 3 mk]
+
+inR :: Table 3 {x=Int, y=Str, z=Str}
+inR = put "z" (colOf "y" rmk) rmk

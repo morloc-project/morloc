@@ -1,0 +1,15 @@
+module main (a)
+
+import root-py
+import table-py
+
+source Py from "foo.py" ("mk", "size")
+mk :: Table 3 {x=Int, y=Str, q=Real}
+size :: Vector n a -> Int
+
+-- The copy made for "x" cannot serve the call that gives "y".
+colSize :: Member f (Keys {x=Int, y=Str, q=Real}) => f@Str -> Int -> Table 3 {x=Int, y=Str, q=Real} -> Int
+colSize f n t = ? n <= 0 = size (getCol f t) : colSize "y" (n - 1) t
+
+a :: Int
+a = colSize "x" 1 mk

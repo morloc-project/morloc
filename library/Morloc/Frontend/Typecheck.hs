@@ -239,17 +239,18 @@ assertStructuralTypesExpanded = mapAnnoSGM check
 -- | Check one tree on its own: its outermost 'VarS' is the definition being
 -- checked, and nothing outside the tree constrains it.
 typecheckRoot :: AnnoS Int ManyPoly Int -> MorlocMonad (AnnoS (Indexed TypeU) Many Int)
-typecheckRoot = typecheckWith Nothing >=> assertStructuralTypesExpanded
+typecheckRoot = typecheckWith [] Nothing >=> assertStructuralTypesExpanded
 
 -- | Check one tree against a type, as a use of it at that type is checked.
-typecheckRootAt :: TypeU -> AnnoS Int ManyPoly Int -> MorlocMonad (AnnoS (Indexed TypeU) Many Int)
-typecheckRootAt t = typecheckWith (Just t) >=> assertStructuralTypesExpanded
+-- The names are those the use gives its name labels, by position.
+typecheckRootAt :: [(Int, TypeU)] -> TypeU -> AnnoS Int ManyPoly Int -> MorlocMonad (AnnoS (Indexed TypeU) Many Int)
+typecheckRootAt names t = typecheckWith names (Just t) >=> assertStructuralTypesExpanded
 
-typecheckWith :: Maybe TypeU -> AnnoS Int ManyPoly Int -> MorlocMonad (AnnoS (Indexed TypeU) Many Int)
-typecheckWith expected e0 = do
+typecheckWith :: [(Int, TypeU)] -> Maybe TypeU -> AnnoS Int ManyPoly Int -> MorlocMonad (AnnoS (Indexed TypeU) Many Int)
+typecheckWith names expected e0 = do
   chosenLengthsApplied e0
   -- An exported command's own lambda is applied once per call (DIM-10).
-  let g0 = labelRoot e0 (emptyGamma {gammaDefinitionLambda = ownLambda e0})
+  let g0 = labelRoot e0 (emptyGamma {gammaDefinitionLambda = ownLambda e0, gammaGivenNames = names})
   (g1inferred, rootT, e1inferred) <- case expected of
     Nothing -> synthG g0 e0
     Just t -> checkG g0 e0 t
@@ -397,10 +398,20 @@ finishRoot g1raw rootT e1 = run
 
       -- Substitution can leave nested AppU (@AppU (AppU H [n]) [a]@);
       -- codegen reads only the flat shape.
-      let finalE = mapAnnoSG (fmap normalizeType) (applyGen g3 e3)
+      let finalE = attachNames g3 (mapAnnoSG (fmap normalizeType) (applyGen g3 e3))
       _ <- mapAnnoSGM checkFinalType finalE
       rejectInstanceTypedRecords openRecords finalE
       return finalE
+
+-- | Record at each signed term the values of its name labels.
+attachNames :: Gamma -> AnnoS (Indexed TypeU) Many Int -> AnnoS (Indexed TypeU) Many Int
+attachNames g = go
+  where
+    go (AnnoS gi@(Idx i _) ci e) = AnnoS gi ci $ case MM.runIdentity (mapExprSM (pure . go) e) of
+      VarS v (Many evs xs)
+        | Just labels@(_ : _) <- Map.lookup i (gammaNameLabels g) ->
+            VarS v (Many (evs <> [EvNames [(idx, inType, apply g t) | (idx, inType, t) <- labels]]) xs)
+      e' -> e'
 
 -- | TAB-7: every condition on names the terms need holds, or follows from
 -- the signature's own.
@@ -1678,8 +1689,12 @@ synthE vi g0 (VarS v (MonomorphicExpr (Just t0) xs0)) = do
             , gammaRecursive = Map.insert v t0' (gammaRecursive g1)
             }
         | otherwise = g1Base {gammaLabelVars = Map.union labelVars (gammaLabelVars g1)}
+      -- The definition being checked is given the names of its use.
+      g1Named
+        | outermost = giveNames vi (gammaGivenNames g1) (recordNames vi t0' g1Cs)
+        | otherwise = g1Cs
       g1' = labelBodies t0' xs0 $
-        (g1Cs ++> [AnnG v t1]) {gammaScoped = inScope, gammaDefinitionLambda = v <$ ownLambdaArity xs0}
+        (g1Named ++> [AnnG v t1]) {gammaScoped = inScope, gammaDefinitionLambda = v <$ ownLambdaArity xs0}
   (g2scoped, t2, xs1) <- foldCheck g1' xs0 t1
   let g2 = g2scoped {gammaScoped = gammaScoped g0, gammaDefinitionLambda = gammaDefinitionLambda g0, gammaLabelArgs = gammaLabelArgs g0, gammaLabelVars = gammaLabelVars g0, gammaRecursive = gammaRecursive g0}
   -- EFF-10: catches forces such as `f = !rint`, which subtyping cannot
@@ -3833,7 +3848,7 @@ isUseAt i g = isJust (gammaAssumedConstraints g) || Map.member i (gammaLabelArgs
 -- reduce. A value known only at run time is observed (DIM-10), and so is a
 -- label whose argument names none.
 bindLabels :: Int -> EType -> Gamma -> Gamma
-bindLabels i et g0 = foldl bind g0 (labelsOf et)
+bindLabels i et g0 = foldl bind (recordNames i et g0) (labelsOf et)
   where
     given = Map.findWithDefault [] i (gammaLabelArgs g0)
     ints = Set.fromList [w | t <- etype et : concatMap constraintTypes (Set.toList (econs et)), IntVarU w <- everyType t]
@@ -3850,6 +3865,25 @@ bindLabels i et g0 = foldl bind g0 (labelsOf et)
       (KindList _, ListLitU _) -> Just (t, [])
       (KindList _, ListVarU _) -> Just (t, [])
       _ -> (\w -> (labelForm kind w, [w])) <$> valueVar t
+
+-- | Keep the variables of the name labels of the signature at a node.
+recordNames :: Int -> EType -> Gamma -> Gamma
+recordNames i et g = case names of
+  [] -> g
+  _ -> g {gammaNameLabels = Map.insert i names (gammaNameLabels g)}
+  where
+    names = [(idx, (kind, v) `elem` inType, labelForm kind v) | (kind, idx, v) <- labelsOf et, isNameKind kind]
+    inType = valueVars (etype et)
+    isNameKind k = k == KindStr || k == KindList KindStr
+
+-- | Give the definition checked at a node the names its use gives it.
+giveNames :: Int -> [(Int, TypeU)] -> Gamma -> Gamma
+giveNames i names g = foldl give g (Map.findWithDefault [] i (gammaNameLabels g))
+  where
+    give g' (idx, _, form) = case (lookup idx names, form) of
+      (Just t, StrVarU v) -> g' {gammaKindSubs = Map.insert (v, KindStr) t (gammaKindSubs g')}
+      (Just t, ListVarU v) -> g' {gammaKindSubs = Map.insert (v, KindList KindStr) t (gammaKindSubs g')}
+      _ -> g'
 
 observe :: [TVar] -> Gamma -> Gamma
 observe vs g = g {gammaObserved = Set.union (Set.fromList vs) (gammaObserved g)}
@@ -4211,9 +4245,9 @@ data Checked = Checked Gamma TypeU (AnnoS (Indexed TypeU) ManyPoly Int)
 -- tree, so the body is not inferred again. Each nested signed definition in
 -- the tree has one use, whose type its body is connected to, and a recursive
 -- call is at the definition's own type, as when the body is inferred at the
--- type.
-checkedAt :: TypeU -> Checked -> MorlocMonad (AnnoS (Indexed TypeU) Many Int)
-checkedAt key (Checked g0 rootT0 e0) = do
+-- type. The names are those the use gives its name labels, by position.
+checkedAt :: [(Int, TypeU)] -> TypeU -> Checked -> MorlocMonad (AnnoS (Indexed TypeU) Many Int)
+checkedAt names key (Checked g0 rootT0 e0) = do
   scope <- MM.getGeneralScope
   let g1 = apply g0 g0
       -- the signature's variables, and those only its constraints name
@@ -4243,7 +4277,7 @@ checkedAt key (Checked g0 rootT0 e0) = do
         CallS v | Just d <- Map.lookup v scope0 -> [(j, v, d, t)]
         VarS v (MonomorphicExpr (Just _) xs@(_ : _)) -> concatMap (backEdges (Map.insert v t scope0)) xs
         _ -> concatMap (backEdges scope0) (foldExprS (: []) x)
-  g2 <- connect rootIdx (openRigidGamma rigid dependent g1) (rootT, key)
+  g2 <- connect rootIdx (giveNames rootIdx names (openRigidGamma rigid dependent g1)) (rootT, key)
   g3 <- foldM (connect rootIdx) g2 nested
   g4 <-
     foldM
@@ -4410,6 +4444,7 @@ checkSigned e0@(AnnoS i _ _) = do
             EvDerived {} -> [ev]
             EvInstance _ _ ctx -> concatMap derivedIn ctx
             EvGiven _ -> []
+            EvNames _ -> []
           derivedOrd site cls t = derivedAt scope env cls t >>= \d ->
             if d then return () else useError site (Constraint cls [t]) (FI.NoInstance (Constraint cls [t]) [])
       forM_ (solResidual solution) $ \(w@(Wanted site c0 _), residual) ->

@@ -1,0 +1,17 @@
+ints [1,2,3]
+reals [1.5,2.5,3.5]
+nested ["a","b","c"]
+sameTypeP [1,2,3]
+sameTypeS [10,20,30]
+viaLet [1,2,3]
+pointFree [1,2,3]
+added [{"x":1,"y":"a","q":1.5,"z":1},{"x":2,"y":"b","q":2.5,"z":2},{"x":3,"y":"c","q":3.5,"z":3}]
+selected [{"q":1.5,"x":1},{"q":2.5,"x":2},{"q":3.5,"x":3}]
+dropped [{"q":1.5},{"q":2.5},{"q":3.5}]
+renamed [{"x":1,"z":"a","q":1.5},{"x":2,"z":"b","q":2.5},{"x":3,"z":"c","q":3.5}]
+onlyCondition [3,3]
+passedOn [1,2,3]
+otherName 3
+turns [3,100]
+inR [{"x":4,"y":"d","z":"d"},{"x":5,"y":"e","z":"e"},{"x":6,"y":"f","z":"f"}]
+REFUSED

@@ -384,7 +384,7 @@ listToGamma gs =
     , gammaIntVals = Map.empty
     , gammaConstraints = []
     , gammaWanteds = []
-    , gammaNestedUses = []
+    , gammaNestedUses = [], gammaNameLabels = Map.empty, gammaGivenNames = []
     , gammaAssumedConstraints = Nothing
     , gammaUnfolded = Set.empty
     , gammaPendingNumLits = []

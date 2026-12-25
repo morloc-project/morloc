@@ -1124,6 +1124,10 @@ data Evidence
     EvDerived ClassName TypeU
   | -- | A constraint of the signature being checked.
     EvGiven Constraint
+  | -- | The value of each name argument a reference's signature labels, by
+    -- position, with whether the signature's type uses it. Read, and dropped,
+    -- by specialization (POLY-3).
+    EvNames [(Int, Bool, TypeU)]
   deriving (Show, Eq, Ord)
 
 -- | The instance an evidence names, if it names one.
