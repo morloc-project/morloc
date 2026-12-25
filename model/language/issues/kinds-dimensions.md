@@ -45,11 +45,6 @@
   Incomplete, not unsound. The same holds for branches: `g k = ? isZero k =
   mk k : mk 0` (and its recursive form `... : g 0`) is refused, as each
   branch chooses its own length and the body has one.
-- [read, 2026-11-05] DIM-10: a recursive call's label arguments are never
-  read (Frontend/Typecheck.hs observeRecursive), so its
-  labelled lengths are observed even for a literal argument: `g k = ... g
-  0` with `g :: k@Int -> V k` cannot use that its call returns `V 0`.
-  Incomplete, not unsound.
 - [read, 2026-11-05] DIM-10: the call side does not assume the callee's
   domain for an observed length (Frontend/Typecheck.hs adds it for the body
   only), so a correct caller of a function choosing `V (n + 1)` may be refused.
@@ -68,23 +63,32 @@
   can be solved back, a field name cannot be recovered from a field type.
   Candidate: carry literal label arguments in the specialization key.
   Reproduction: /work/plans/error-clusters/repro/str-label-wrapper.
-- [reproduced, 2026-12-24, UNSOUND] Gap in DIM-10 and POLY-3: a `f@Str` or
-  `l@[Str]` label whose argument is not a literal is left free, so an
-  equation may solve it to the wrong name; only Int labels are observed.
-  With `import table`, `h :: f@Str -> g@Str -> Table n (l + Singleton f a +
-  r) -> Table n (l + Singleton g a + r)`, `h f g t = renameCol g f t`
-  typechecks with the names swapped.
-  Point-free `h = renameCol` binds its labels and refuses a swap; labelValue
-  (Typecheck.hs) reads a parameter only for Int labels (gammaLabelVars).
-- [read, 2026-12-24] Spec gap in DIM-10: a function whose type uses a label
-  must be given that label's argument wherever it is named, as one that
-  chooses a length must be given all of its arguments (chosenLengthsApplied).
-  The item states only the second. The root of a definition with a signature
-  is exempt from both (`h = roll`). Needs a ruling on the wording.
+- [reproduced, 2026-12-25, UNSOUND] Gap in DIM-3: a command's row relations
+  over a Str label are not checked at entry (CodeGenerator/DimContract.hs
+  handles only Nats). `go :: f@Str -> Table 3 ({x=Int, y=Str} + Singleton f
+  Int)`, `go f = addCol f v mk`, called with `x`, overwrites column x.
+- [reproduced, 2026-12-25] A label may choose a type inside a body that the
+  use's type does not hold: `w :: f@Str -> Table n r -> Int`, `w f t = len
+  (getCol f t)`. The uses `w "x" t` and `w "y" t` have one specialization key
+  but need `len` at two types. Both are refused ("nothing in the program
+  fixes '{x=Int, y=Str}.f'"). Violates POLY-3; the key must hold the label.
+- [reproduced, 2026-12-25] Rows over an unsolved name are not compared, so
+  valid programs are refused: `rbind (asCol s v) (asCol s w)` ("Cannot compare
+  Rec expressions"), and a class method `colk :: f@Str -> a -> Vector n Int ->
+  Table n (Singleton f Int)` called with its own label ("Singleton a Int <:
+  Singleton a Int") or a literal one ("Singleton "x" Int <: {x=Int}"). typeUToRecExpr (Typecheck/Internal.hs) has no case for
+  RecSingletonU, RecRestrictU or RecDiffListU.
+- [reproduced, 2026-12-25, UNSOUND] Violates TAB-2 and TAB-3 with no
+  equation involved: `+ Singleton f a` and `ProjectField r f` put no
+  Disjoint or Member obligation on the signature (Restructure.hs
+  collectImplicitConstraints covers `{k = a} + r` and `Restrict` only), so
+  `ncols (addCol s v t)` with `s :: Str`, `t :: Table 3 {x=Int, y=Str}` and
+  `ncols :: a -> Int` builds, and overwrites column x when s is "x". The
+  comment on addCol in the stdlib table module says `+` carries it.
 - [read, 2026-10-31] DIM-10 rejects a call whose label argument is a
   computed expression even when it is arithmetic over literals and labels
   (`roll (w + 1) src`): labelValue (Frontend/Typecheck.hs) reads only a
-  literal or a label parameter. It also rejects a valid call through a let or
+  literal or a name in scope. It also rejects a valid call through a let or
   lambda alias (`let r = roll in r 3 src`), whose one type would serve every
   call. Incomplete, not unsound.
 - [read] Gap in DIM-3: a command's dimension relations are checked only on

@@ -49,6 +49,7 @@ module Morloc.Typecheck.Internal
   , rename
   , renameEType
   , renameKindedVars
+  , constraintTypes
   , renameWithMap
   , cleanTypeName
   , prettyTypeU
@@ -174,7 +175,7 @@ emptyGamma =
     , gammaSolved = Map.empty, gammaDeferred = [], gammaDeferredAt = Map.empty, gammaKindSubs = Map.empty
     , gammaEffSubs = Map.empty, gammaConstraints = [], gammaWanteds = [], gammaNestedUses = [], gammaAssumedConstraints = Nothing
     , gammaIntVals = Map.empty, gammaPendingNumLits = [], gammaPendingCtors = [], gammaPositionalReceivers = Set.empty
-    , gammaRigid = Nothing, gammaRigidNats = Set.empty, gammaRigidSlots = Set.empty, gammaRigidDomain = [], gammaLabelVars = Map.empty, gammaLabelArgs = Map.empty, gammaObserved = Set.empty, gammaDefinitionLambda = Nothing, gammaScoped = Map.empty, gammaUnfolded = Set.empty
+    , gammaRigid = Nothing, gammaRigidNats = Set.empty, gammaRigidSlots = Set.empty, gammaRigidDomain = [], gammaLabelVars = Map.empty, gammaRecursive = Map.empty, gammaLabelArgs = Map.empty, gammaObserved = Set.empty, gammaPerRun = Set.empty, gammaPromised = Map.empty, gammaForced = [], gammaDefinitionLambda = Nothing, gammaScoped = Map.empty, gammaUnfolded = Set.empty
     }
 
 -- | The type constructor at the head of a type, if it has one.
@@ -294,6 +295,8 @@ reduceListToSet (ListLitU es) = SetLitU (dedupSorted es)
     normalise t = t
     go [] = []
     go (x:xs) = x : go (filter (/= x) xs)
+-- @[f]@ over one name is written as the list type of it is
+reduceListToSet (AppU (VarU v) [f]) | v == BT.list, isStrExpr f = SetLitU [f]
 reduceListToSet l = ListToSetU l
 
 -- | Reduce @Size c@ when @c@ is ground.
@@ -1041,9 +1044,10 @@ recExprToTypeU (RS.RecUnion a b) = RecUnionU (recExprToTypeU a) (recExprToTypeU 
 recExprToTypeU (RS.RecDiff a ks) = RecDiffU (recExprToTypeU a) ks
 recExprToTypeU (RS.RecIntersect a b) = RecIntersectU (recExprToTypeU a) (recExprToTypeU b)
 
--- | A kind solver's bindings, checked against the Str, Rec and List
--- variables of the signatures whose bodies are being checked, which stand for
--- every value of their kind (POLY-1). The bindings from such a variable are
+-- | A kind solver's bindings, checked against the variables that stand for
+-- every value of their kind: the Str, Rec and List variables of the
+-- signatures whose bodies are being checked (POLY-1), and the values known
+-- only at run time (DIM-10). The bindings from such a variable are
 -- followed through other variables: when they end at a variable, every
 -- variable on the way is bound to it instead; when they end at anything
 -- else, or pass another such variable, the body fixes it, and it is
@@ -1051,7 +1055,7 @@ recExprToTypeU (RS.RecIntersect a b) = RecIntersectU (recExprToTypeU a) (recExpr
 pinSlots :: Gamma -> (e -> Maybe TVar) -> (TVar -> e) -> Map.Map TVar e -> Either TVar (Map.Map TVar e)
 pinSlots g asVar var subs0 = foldM pin subs0 (filter (`Set.member` fixed) (Map.keys subs0))
   where
-    fixed = gammaRigidSlots g
+    fixed = Set.union (gammaRigidSlots g) (gammaObserved g)
     pin subs v = follow (Set.singleton v) [v] v
       where
         follow seen chain w = case Map.lookup w subs of
@@ -1066,10 +1070,27 @@ pinSlots g asVar var subs0 = foldM pin subs0 (filter (`Set.member` fixed) (Map.k
           | otherwise = Right (foldr (\x acc -> if x == v then Map.delete x acc else Map.insert x (var v) acc) subs chain)
 
 -- | The message for a variable 'pinSlots' refuses, by the name the
--- signature gave it.
-fixedSlot :: TVar -> MDoc
-fixedSlot (TV v) =
-  "the body fixes" <+> squotes (pretty (MT.takeWhile (/= '@') v)) <> ", a variable of the signature, which the body must accept at every value"
+-- program gave it.
+fixedSlot :: Gamma -> TVar -> MDoc
+fixedSlot g v
+  | Set.member v (gammaRigidSlots g) =
+      "the body fixes" <+> name <> ", a variable of the signature, which the body must accept at every value"
+  | otherwise =
+      "this needs" <+> name <+> "to equal another name, but it is a value known only at run time (DIM-10)"
+  where
+    name = squotes (pretty (MT.takeWhile (`notElem` ['@', '`']) (unTVar v)))
+
+-- | Whether an equation is between two names known only at run time. Uses of
+-- one where-binding are copies until 'shareWhereLengths' joins their values,
+-- so the equation is decided after that.
+twoObserved :: Gamma -> TypeU -> TypeU -> Bool
+twoObserved g t1 t2 = observed t1 && observed t2
+  where
+    observed t = case t of
+      StrVarU v -> chosen v
+      ListVarU v -> chosen v
+      _ -> False
+    chosen v = Set.member v (gammaObserved g) && Set.notMember v (gammaRigidSlots g)
 
 strVar :: SS.StrExpr -> Maybe TVar
 strVar (SS.StrVar v) = Just v
@@ -1208,6 +1229,8 @@ natDeferred (a, b) = isJust (natPositionExpr a) && isJust (natPositionExpr b)
 recheckDeferred :: Gamma -> Either MDoc [(TypeU, TypeU)]
 recheckDeferred g = foldM check [] (gammaDeferred g)
   where
+    pinned :: (e -> Maybe TVar) -> (TVar -> e) -> Map.Map TVar e -> acc -> Either MDoc acc
+    pinned asVar var subs acc = either (Left . fixedSlot g) (const (Right acc)) (pinSlots g asVar var subs)
     check acc (t1, t2) =
       let t1' = apply g t1
           t2' = apply g t2
@@ -1223,7 +1246,7 @@ recheckDeferred g = foldM check [] (gammaDeferred g)
            _ -> case (typeUToStrExpr t1', typeUToStrExpr t2') of
              (Just se1, Just se2) ->
                case SS.solveStr se1 se2 of
-                 Right _ -> Right acc
+                 Right subs -> pinned strVar SS.StrVar subs acc
                  Left (SS.StrContradiction s1 s2) ->
                    Left $ "Str constraint mismatch (deferred):"
                      <+> dquotes (pretty s1) <+> "vs" <+> dquotes (pretty s2)
@@ -1238,7 +1261,7 @@ recheckDeferred g = foldM check [] (gammaDeferred g)
                    -- constraint only reaches the recheck because it deferred
                    -- there, and this function has no Scope to re-run subtype
                    -- with.
-                   Right _ -> Right acc
+                   Right sol -> pinned recVar RS.RecVar (RS.recSubs sol) acc
                    Left (RS.RecContradiction msg) ->
                      Left $ "Rec constraint mismatch (deferred):" <+> pretty msg
                    Left (RS.RecMalformed msg) ->
@@ -1247,14 +1270,14 @@ recheckDeferred g = foldM check [] (gammaDeferred g)
                _ -> case (typeUToListExpr t1', typeUToListExpr t2') of
                  (Just le1, Just le2) ->
                    case LS.solveList le1 le2 of
-                     Right _ -> Right acc
+                     Right subs -> pinned listVar LS.ListVar subs acc
                      Left (LS.ListContradiction msg) ->
                        Left $ "List constraint mismatch (deferred):" <+> pretty msg
                      Left LS.ListDeferred -> Right ((t1', t2') : acc)
                  _ -> case (typeUToSetExpr t1', typeUToSetExpr t2') of
                    (Just xe1, Just xe2) ->
                      case SetS.solveSet xe1 xe2 of
-                       Right _ -> Right acc
+                       Right subs -> pinned setVar SetS.SetVar subs acc
                        Left (SetS.SetContradiction msg) ->
                          Left $ "Set constraint mismatch (deferred):" <+> pretty msg
                        Left SetS.SetDeferred -> Right ((t1', t2') : acc)
@@ -1644,7 +1667,9 @@ subtype _ t1 t2 g
            (Just se1, Just se2) ->
              case SS.solveStr se1 se2 of
                Right subs0 -> case pinSlots g strVar SS.StrVar subs0 of
-                 Left v -> subtypeError t1 t2 (fixedSlot v)
+                 Left v
+                   | twoObserved g t1' t2' -> return g { gammaDeferred = (t1', t2') : gammaDeferred g }
+                   | otherwise -> subtypeError t1 t2 (fixedSlot g v)
                  Right subs
                    | Map.null subs -> return g
                    | otherwise -> return (applyStrSolutions subs g)
@@ -1668,7 +1693,7 @@ subtype scope t1 t2 g
            (Just re1, Just re2) ->
              case RS.solveRec re1 re2 of
                Right sol -> case pinSlots g recVar RS.RecVar (RS.recSubs sol) of
-                 Left v -> subtypeError t1 t2 (fixedSlot v)
+                 Left v -> subtypeError t1 t2 (fixedSlot g v)
                  -- The solver aligns the rows; the field types it matched
                  -- may still need unifying (one side can be an existential),
                  -- and only subtype can do that.
@@ -1712,7 +1737,9 @@ subtype _ t1 t2 g
            (Just le1, Just le2) ->
              case LS.solveList le1 le2 of
                Right subs0 -> case pinSlots g listVar LS.ListVar subs0 of
-                 Left v -> subtypeError t1 t2 (fixedSlot v)
+                 Left v
+                   | twoObserved g t1' t2' -> return g { gammaDeferred = (t1', t2') : gammaDeferred g }
+                   | otherwise -> subtypeError t1 t2 (fixedSlot g v)
                  Right subs
                    | Map.null subs -> return g
                    | otherwise -> return (applyListSolutions subs g)
@@ -1734,7 +1761,7 @@ subtype _ t1 t2 g
            (Just se1, Just se2) ->
              case SetS.solveSet se1 se2 of
                Right subs0 -> case pinSlots g setVar SetS.SetVar subs0 of
-                 Left v -> subtypeError t1 t2 (fixedSlot v)
+                 Left v -> subtypeError t1 t2 (fixedSlot g v)
                  Right subs
                    | Map.null subs -> return g
                    | otherwise -> return (applySetSolutions subs g)
@@ -2994,9 +3021,14 @@ rename g0 t0 =
 -- substitutions. Used by 'renameEType' to keep a signature's
 -- constraint clauses in sync with the renamed type.
 renameWithMap :: Gamma -> TypeU -> (Gamma, TypeU, TypeU -> TypeU)
-renameWithMap g0 (ForallU v@(TV s) t0) =
+renameWithMap = renameWithMapOver []
+
+-- | 'renameWithMap', with the kind variables of other types freshened too:
+-- those a signature names only in its constraints.
+renameWithMapOver :: [TypeU] -> Gamma -> TypeU -> (Gamma, TypeU, TypeU -> TypeU)
+renameWithMapOver others g0 (ForallU v@(TV s) t0) =
   let (g1, v') = tvarname g0 (s <> "@q")
-      (g2, t1, rw) = renameWithMap g1 t0
+      (g2, t1, rw) = renameWithMapOver others g1 t0
       t2 = substituteTVar v (VarU v') t1
       rw' = substituteTVar v (VarU v') . rw
    in (g2, ForallU v' t2, rw')
@@ -3005,13 +3037,14 @@ renameWithMap g0 (ForallU v@(TV s) t0) =
 -- forall-quantified and need per-instantiation freshening so multiple
 -- uses of a polymorphic function don't accidentally share a
 -- kind-variable name across call sites.
-renameWithMap g0 t0 =
-  let nvs = nub (collectNatVarNames t0)
-      svs = nub (collectStrVarNames t0)
-      rvs = nub (collectRecVarNames t0)
-      lvs = nub (collectListVarNames t0)
-      xvs = nub (collectSetVarNames t0)
-      evs = nub (collectEffVarNames t0)
+renameWithMapOver others g0 t0 =
+  let names collect = nub (concatMap collect (t0 : others))
+      nvs = names collectNatVarNames
+      svs = names collectStrVarNames
+      rvs = names collectRecVarNames
+      lvs = names collectListVarNames
+      xvs = names collectSetVarNames
+      evs = names collectEffVarNames
    in if null nvs && null svs && null rvs && null lvs && null xvs && null evs
       then (g0, t0, id)
       else
@@ -3029,17 +3062,27 @@ renameWithMap g0 t0 =
 -- | Rename a signature's TypeU together with its primitive constraints.
 -- Both share the same fresh-name substitutions so a constraint like
 -- @CDisjoint (KeysU r1) (KeysU r2)@ tracks the same renamed @r1@ and
--- @r2@ that appear in the renamed type.
+-- @r2@ that appear in the renamed type. So do its labels, whether the type
+-- or only a constraint uses them (POLY-3).
 renameEType :: Gamma -> EType -> (Gamma, EType)
 renameEType g0 et =
-  let (g1, t', rw) = renameWithMap g0 (etype et)
+  let (g1, t', rw) = renameWithMapOver (concatMap constraintTypes (Set.toList (econs et))) g0 (etype et)
       cs' = Set.map (renameConstraint rw) (econs et)
-   in (g1, et { etype = t', econs = cs' })
+      renameLabel v = head ([w | StrVarU w <- [rw (StrVarU v)], w /= v] <> [w | ListVarU w <- [rw (ListVarU v)], w /= v] <> [w | NatVarU w <- [rw (NatVarU v)]] <> [v])
+   in (g1, et { etype = t', econs = cs', enatLabels = Map.mapKeys renameLabel (enatLabels et) })
   where
     renameConstraint rw (Constraint cls ts) = Constraint cls (map rw ts)
     renameConstraint rw (CMember a s) = CMember (rw a) (rw s)
     renameConstraint rw (CSubset a b) = CSubset (rw a) (rw b)
     renameConstraint rw (CDisjoint a b) = CDisjoint (rw a) (rw b)
+
+-- | The types a constraint is over.
+constraintTypes :: Constraint -> [TypeU]
+constraintTypes c = case c of
+  Constraint _ ts -> ts
+  CMember a b -> [a, b]
+  CSubset a b -> [a, b]
+  CDisjoint a b -> [a, b]
 
 -- | Rename kind-variable occurrences according to per-kind name maps.
 -- Mirrors the old renameNatVars but additionally renames StrVarU,

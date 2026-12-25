@@ -1203,17 +1203,30 @@ data Gamma = Gamma
   -- | The Nat positions of those signatures, whose non-negativity their
   -- bodies may assume (KIND-4).
   , gammaRigidDomain :: [(Int, TypeU)]
-  -- | The parameters of the definitions being checked as contracts that a
-  -- label binds to an Int, with that Int (POLY-3).
-  , gammaLabelVars :: Map.Map EVar TVar
+  -- | The value of each parameter and @let@ name in scope, as a label
+  -- argument gives it (DIM-10): a literal, the variable a signature's label
+  -- names it by (POLY-3), or a variable of its own, a 'VarU' whatever its
+  -- kind.
+  , gammaLabelVars :: Map.Map EVar TypeU
+  -- | The signatures of the definitions being checked, as renamed for their
+  -- bodies, which a recursive call instantiates.
+  , gammaRecursive :: Map.Map EVar EType
   -- | The references standing at the head of a call or the root of a
   -- definition around this point, by node, each with the values its label
   -- arguments are known to have there.
   , gammaLabelArgs :: Map.Map Int [Maybe TypeU]
-  -- | The label variables of calls whose label argument has no value
-  -- known before run time (DIM-3): never solved by an equation, and every
-  -- condition over one must hold for each of its values.
+  -- | The values known only at run time (DIM-10), of every kind: never
+  -- solved by an equation, and every condition over one must hold for each
+  -- of its values.
   , gammaObserved :: Set.Set TVar
+  -- | The observed values that each run of a suspension chooses again.
+  , gammaPerRun :: Set.Set TVar
+  -- | The variables of the signatures used here that stand for one value
+  -- over every run of a suspension argument, each with its use.
+  , gammaPromised :: Map.Map TVar Int
+  -- | Each run of a suspension whose result type was not yet known, with
+  -- that type.
+  , gammaForced :: [(Int, TypeU)]
   -- | The definition whose own lambda comes next: it runs once per call of
   -- the definition, so its type may hold lengths its body observes (DIM-10).
   , gammaDefinitionLambda :: Maybe EVar

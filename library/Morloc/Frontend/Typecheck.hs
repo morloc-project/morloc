@@ -284,6 +284,7 @@ finishRoot g1raw rootT e1 = run
       g3 <- case settleDeferred scope (apply g2 g2) of
         Left (site, err) -> MM.throwSourcedError (fromMaybe (case e1 of AnnoS (Idx gi _) _ _ -> gi) site) err
         Right g -> shareWhereLengths g e3
+      checkRuns g3
       checkShapes g3 e1
 
       -- Decide the Nat and Int conditions left open now that existentials
@@ -340,16 +341,16 @@ finishRoot g1raw rootT e1 = run
             ]
       -- An input's length is the caller's; equating it with a length a call
       -- chooses cannot be checked when the command starts (DIM-10).
-      let taken = filter (`Set.member` gammaObserved g3) (inwardNats rootType)
+      let taken = filter (`Set.member` gammaObserved g3) (inwardValues rootType)
           isCall (AppS _ _) = True
           isCall PatS {} = True
           isCall _ = False
-          calls = [j | AnnoS (Idx j t) _ x <- annoNodes e3, isCall x, any (`elem` taken) (collectNatVarNames (apply g3 t))]
+          calls = [j | AnnoS (Idx j t) _ x <- annoNodes e3, isCall x, any ((`elem` taken) . snd) (valueVars (apply g3 t))]
       case e3 of
         AnnoS (Idx i _) _ _
           | not (null taken) ->
               throwTypeError (fromMaybe i (listToMaybe calls))
-                "the length of an input of this command is taken to equal a length a call in its body chooses at run time, which the input cannot be checked against (DIM-10); give the command a signature that states the relation"
+                "a length or label value of an input of this command is taken to equal one its body has only at run time, which the input cannot be checked against (DIM-10); give the command a signature that states the relation"
         _ -> return ()
       forM_ (conditionGroups conditions) $ \grp -> do
         let cs = [c | (_, c, _) <- grp]
@@ -1542,13 +1543,13 @@ synthE _ g (AppS f []) = do
 synthE i g0 (AppS f xs0) = do
   (g1, funType0, funExpr0) <- leaveLambda g0 <$$> synthG (labelHead f xs0 (appliedDefinition f (length xs0) g0)) f
   overApplied i f xs0 (apply g1 funType0) (synthE i g0) $ do
-    let g1' = observeResultNats f funType0 g1
+    let g1' = observeResult f funType0 g1
     etaExpandSynthE i g1' funType0 funExpr0 f xs0
 
 
 -- -->I==>
 synthE i g0 (LamS vs x) = do
-  let (g1, paramTypes) = statefulMap (\g' v -> newvar (unEVar v <> "_x") g') (enterLambda g0) vs
+  let (g1, paramTypes) = statefulMap (\g' v -> newvar (unEVar v <> "_x") g') (enterLambda i vs g0) vs
       g2 = g1 ++> zipWithSame AnnG vs paramTypes
 
   (g3, bodyType, bodyExpr) <- synthG g2 x
@@ -1599,7 +1600,9 @@ synthE si g0 (VarS v (MonomorphicExpr (Just t0) []))
   | Just _ <- gammaAssumedConstraints g0 = do
       let (g1, t0') = renameEType g0 t0
           (g2, t2) = instantiateObligations si g1 (etype t0') (Set.toList (econs t0'))
-      return (bindLabels si t0 t2 g2, t2, VarS v (MonomorphicExpr (Just t0) []))
+          -- a value with no parameters is what its one call chooses
+          g3 = if null (fst (uncurryU t2)) then observeChosen t2 (Map.keys (enatLabels t0')) g2 else g2
+      return (promise si t0' (bindLabels si t0' g3), t2, VarS v (MonomorphicExpr (Just t0) []))
 -- A signature's variables are its own, quantified over it alone, even where
 -- an enclosing signature writes the same name (POLY-4).
 synthE vi g0 (VarS v (MonomorphicExpr (Just t0) xs0)) = do
@@ -1611,21 +1614,28 @@ synthE vi g0 (VarS v (MonomorphicExpr (Just t0) xs0)) = do
       t1 = etype t0'
       newCs = Set.toList (econs t0')
       inScope = Map.union (Map.fromList (zipSame (fst (unqualify (etype t0))) (fst (unqualify t1)))) (gammaScoped g0)
-      natRen = Map.fromList (zipSame (List.nub (collectNatVarNames (etype t0))) (List.nub (collectNatVarNames t1)))
-      -- A label whose Nat occurs nowhere else in the type still names one.
-      labels =
-        [ (x, Map.findWithDefault (TV (unTVar lv <> "@" <> unEVar v)) lv natRen, idx)
-        | AnnoS _ _ (LamS vs _) <- xs0
-        , (lv, idx) <- Map.toList (enatLabels t0)
-        , not (Set.member lv (strLabelVars (etype t0)))
-        , x <- take 1 (drop idx vs)
+      parameters = [(x, idx) | AnnoS _ _ (LamS vs _) <- xs0, (idx, x) <- indexed vs]
+      parameterType idx = listToMaybe (drop idx (fst (uncurryU t1)))
+      used = labelsOf t0'
+      -- An Int label that neither the type nor a constraint uses still names
+      -- its value; any other parameter is given a value of its own.
+      unused =
+        [ (idx, TV (unTVar lv <> "@" <> unEVar v))
+        | (lv, idx) <- Map.toList (enatLabels t0')
+        , lv `notElem` [w | (_, _, w) <- used]
+        , Just a <- [parameterType idx]
+        , a /= BT.strU
+        , a /= BT.listU BT.strU
         ]
-      labelVars = Map.fromList [(x, lv) | (x, lv, _) <- labels]
+      labels = Map.fromList ([(idx, IntVarU w) | (idx, w) <- unused] <> [(idx, labelForm kind w) | (kind, idx, w) <- used])
+      labelVars = Map.fromList [(x, t) | (x, idx) <- parameters, Just t <- [Map.lookup idx labels]]
+      intLabels = List.nub [w | IntVarU w <- Map.elems labelVars]
       -- A label on an unsigned type cannot be negative (KIND-4).
       unsignedLabels =
-        [ IntVarU lv
-        | (_, lv, idx) <- labels
-        , VarU a <- take 1 (drop idx (fst (uncurryU t1)))
+        [ t
+        | (_, idx) <- parameters
+        , Just t@(IntVarU _) <- [Map.lookup idx labels]
+        , Just (VarU a) <- [parameterType idx]
         , a `elem` [BT.u8, BT.u16, BT.u32, BT.u64, BT.uint]
         ]
   -- Against a signature, the body may also use the superclasses.
@@ -1635,8 +1645,7 @@ synthE vi g0 (VarS v (MonomorphicExpr (Just t0) xs0)) = do
   let outermost = isNothing (gammaAssumedConstraints g1)
       contract = isJust (gammaRigid g1)
       -- A Nat the function chooses (DIM-10) is not rigid in its body.
-      allLabels = Map.elems labelVars <> [Map.findWithDefault lv lv natRen | lv <- Map.keys (enatLabels t0)]
-      sigNats = List.nub (collectNatVarNames t1 <> Map.elems labelVars) List.\\ outwardNats t1 allLabels
+      sigNats = List.nub (collectNatVarNames t1 <> intLabels) List.\\ outwardValues t1 (intLabels <> Map.keys (enatLabels t0'))
       -- Checking against a signature, at any depth, its effect variables
       -- are rigid and its constraints are given to its body. Both stay in
       -- gamma after the body, over names no other signature uses.
@@ -1660,12 +1669,13 @@ synthE vi g0 (VarS v (MonomorphicExpr (Just t0) xs0)) = do
             , gammaRigidSlots = Set.union (gammaRigidSlots g1) (rigidSlotVars t1)
             , gammaRigidDomain = gammaRigidDomain g1 <> [(vi, p) | p <- natPositions t1 <> unsignedLabels]
             , gammaLabelVars = Map.union labelVars (gammaLabelVars g1)
+            , gammaRecursive = Map.insert v t0' (gammaRecursive g1)
             }
         | otherwise = g1Base {gammaLabelVars = Map.union labelVars (gammaLabelVars g1)}
-      g1' = labelBodies t0 t1 xs0 $
+      g1' = labelBodies t0' xs0 $
         (g1Cs ++> [AnnG v t1]) {gammaScoped = inScope, gammaDefinitionLambda = v <$ ownLambdaArity xs0}
   (g2scoped, t2, xs1) <- foldCheck g1' xs0 t1
-  let g2 = g2scoped {gammaScoped = gammaScoped g0, gammaDefinitionLambda = gammaDefinitionLambda g0, gammaLabelArgs = gammaLabelArgs g0}
+  let g2 = g2scoped {gammaScoped = gammaScoped g0, gammaDefinitionLambda = gammaDefinitionLambda g0, gammaLabelArgs = gammaLabelArgs g0, gammaLabelVars = gammaLabelVars g0, gammaRecursive = gammaRecursive g0}
   -- EFF-10: catches forces such as `f = !rint`, which subtyping cannot
   -- see since EvalS strips the effect. Reported at the body's index ci.
   mapM_ (\x@(AnnoS _ ci _) -> checkEffectCoverage ci (apply g2 t1) x) xs1
@@ -1675,20 +1685,17 @@ synthE vi g0 (VarS v (MonomorphicExpr (Just t0) xs0)) = do
       -- the signature afresh, constraints included (POLY-4).
       -- The variables of the two, each against its own, are recorded, so
       -- that a check finishing at a type can equate them ('checkedAt').
-      (g3, tUse)
+      (g3, use)
         | contract && not outermost =
             let (ga, t0'') = renameEType g2 t0
                 (gb, tu) = instantiateObligations vi ga (etype t0'') (Set.toList (econs t0''))
-                -- a length only the result holds is chosen at each use, so
-                -- the use observes it (DIM-10)
-                chosen = Set.fromList (outwardNats tu (Map.elems (enatLabelsRenamed t0 (etype t0''))))
-             in ( gb { gammaNestedUses = signaturePairs t1 (etype t0'') <> gammaNestedUses gb
-                     , gammaObserved = Set.union chosen (gammaObserved gb)
-                     }
-                , tu
+             in -- a value only the result holds is chosen at each use, so the
+                -- use observes it (DIM-10)
+                ( observeChosen tu (Map.keys (enatLabels t0'')) gb {gammaNestedUses = signaturePairs t1 (etype t0'') <> gammaNestedUses gb}
+                , (t0'', tu)
                 )
-        | otherwise = (g2, t2)
-  return (if isUseAt vi g0 then bindLabels vi t0 tUse g3 else g3, tUse, xs2)
+        | otherwise = (g2, (t0', t2))
+  return (if isUseAt vi g0 then promise vi (fst use) (bindLabels vi (fst use) g3) else g3, snd use, xs2)
 synthE _ g (VarS v (MonomorphicExpr Nothing (x : xs))) = do
   let (g0', freshT) = newvar (unEVar v <> "_rec") g
       g0'' = g0' ++> [AnnG v freshT]
@@ -1713,10 +1720,23 @@ synthE _ g (VarS v (MonomorphicExpr Nothing (x : xs))) = do
       scope <- MM.getGeneralScope
       let at = case x' of AnnoS (Idx gi _) _ _ -> gi
           defT = apply g1 t'
-          enclosing = Set.fromList (concat [collectNatVarNames (apply g1 et) | AnnG w et <- IntMap.elems (gammaContext g), w /= v])
-          renamable = [n | NatVarU n <- List.nub (everyType defT), Set.notMember n (gammaRigidNats g1), Set.notMember n enclosing]
-          (g2, natRen) = statefulMap (\gx n -> second (\n' -> (n, NatVarU n')) (tvarname gx (unTVar n <> "_call"))) g1 renamable
-          defT' = foldr (\(n, n') acc -> substituteTVar n n' acc) defT natRen
+          enclosing = Set.fromList (concat [map snd (valueVars (apply g1 et)) | AnnG w et <- IntMap.elems (gammaContext g), w /= v])
+          held = Set.unions [gammaRigidNats g1, gammaRigidSlots g1, enclosing, valuesInScope g1, passed]
+          renamable = List.nub [n | (_, n) <- valueVars defT, Set.notMember n held]
+          (g1n, renamed) = statefulMap (\gx n -> second ((,) n) (tvarname gx (unTVar n <> "_call"))) g1 renamable
+          g2 = observe [n' | (n, n') <- renamed, Set.member n (gammaObserved g1)] g1n
+          ren = Map.fromList renamed
+          defT' = renameKindedVars ren ren Map.empty ren Map.empty Map.empty defT
+          -- the values of the parameters every recursive call passes on
+          passed =
+            Set.fromList
+              [ n
+              | AnnoS _ _ (LamS vs _) <- [x']
+              , (idx, p) <- indexed vs
+              , (_, n) <- valueVars defT
+              , MT.takeWhile (/= '@') (unTVar n) == unEVar p
+              , passedOn v x' idx p
+              ]
           useT = apply g2 freshT
           payload t = case t of
             FunU ts (EffectU _ r) -> FunU ts r
@@ -1745,15 +1765,17 @@ synthE _ g (VarS v (MonomorphicExpr Nothing [])) = do
 synthE mi g0 (VarS v (PolymorphicExpr cls clsName t0 rs0))
   | Just _ <- gammaRigid g0 = do
       methods <- MM.gets (ieMethods . stateInstances)
-      let (g1, t1, rw) = renameWithMap g0 (etype t0)
-          cvars = maybe [] snd (Map.lookup clsName methods)
-          obligation = Constraint cls [rw (VarU cv) | cv <- cvars]
-          (g2, t2) = instantiateObligations mi g1 t1 [obligation]
-      return (bindLabels mi t0 t2 g2, t2, VarS v (PolymorphicExpr cls clsName t0 [(k, et, []) | (k, et, _) <- rs0]))
+      let cvars = maybe [] snd (Map.lookup clsName methods)
+          (g1, t0') = renameEType g0 t0
+          ren = Map.fromList (zipSame (fst (unqualify (etype t0))) (fst (unqualify (etype t0'))))
+          obligation = Constraint cls [VarU (Map.findWithDefault cv cv ren) | cv <- cvars]
+          (g2, t2) = instantiateObligations mi g1 (etype t0') [obligation]
+      return (promise mi t0' (bindLabels mi t0' g2), t2, VarS v (PolymorphicExpr cls clsName t0 [(k, et, []) | (k, et, _) <- rs0]))
 synthE i g0 (VarS v (PolymorphicExpr cls clsName t0 rs0)) = do
   (g1, rsChecked) <- checkInstances g0 (etype t0) rs0
-  let (g2, t1) = rename g1 (etype t0)
-  return (if isUseAt i g0 then bindLabels i t0 t1 g2 else g2, t1, VarS v (PolymorphicExpr cls clsName t0 rsChecked))
+  let (g2, t0') = renameEType g1 t0
+      t1 = etype t0'
+  return (if isUseAt i g0 then promise i t0' (bindLabels i t0' g2) else g2, t1, VarS v (PolymorphicExpr cls clsName t0 rsChecked))
   where
     -- Each instance is checked independently; the context is trimmed
     -- between instances to keep it from growing quadratically, unless a body
@@ -1772,7 +1794,7 @@ synthE i g0 (VarS v (PolymorphicExpr cls clsName t0 rs0)) = do
       -- The ExistG entries made so far must survive the trim:
       -- connectInstance solves through them.
       let slotAfterSubtype = gammaSlot g13
-      (g14labelled, es', settled) <- checkImplementations (labelBodies t0 genType' es g13) genType' es
+      (g14labelled, es', settled) <- checkImplementations (labelBodies t0 es g13) genType' es
       let g14 = g14labelled {gammaLabelArgs = gammaLabelArgs g13}
 
       let gNext = if settled then gammaTrimAfter slotAfterSubtype g14 else g14
@@ -1826,12 +1848,12 @@ synthE _ g (LetBndS v) = do
     (Just t) -> return (g, t)
     Nothing -> return $ newvar (unEVar v <> "_u") g
   return (g', t', LetBndS v)
-synthE _ g (CallS v) = do
+synthE i g (CallS v) = do
   (g', t') <- case lookupE v g of
     -- Checking against a signature, the body's quantified variables are
     -- rigid under their own names; a recursive call instantiates the
     -- signature afresh, so it must not reuse them.
-    (Just t) | Just _ <- gammaRigid g -> return (observeRecursive g t)
+    (Just t) | Just _ <- gammaRigid g -> return (observeRecursive i v g t)
     (Just t) -> return (g, t)
     Nothing -> return $ newvar (unEVar v <> "_rec") g
   return (g', t', CallS v)
@@ -1842,7 +1864,7 @@ synthE _ g (LetS v e1 e2) = do
       g2' = case tryEvalConst g2 (let AnnoS _ _ e = e1' in e) of
         Just val' -> g2 { gammaIntVals = Map.insert v val' (gammaIntVals g2) }
         Nothing -> g2
-  (g3, t2, e2') <- synthG g2' e2
+  (g3, t2, e2') <- synthG (bindValue v (labelValue g1 e1) g2') e2
   return (g3, t2, LetS v e1' e2')
 synthE i g (IfS cond thenE elseE) = do
   (g1, condType, cond') <- synthG g cond
@@ -1883,11 +1905,13 @@ synthE i g (DoBlockS e) = do
       -- An effectful final expression is forced like any other statement.
       e1' <- wrapFinalEvalS i iT e1
       let collected = collectDoEffects e1'
-      return (g1', EffectU collected iT, DoBlockS e1')
+      g2 <- leaveDo i g g1' iT
+      return (g2, EffectU collected iT, DoBlockS e1')
     bareT -> do
       -- Even with nothing forced, the block is a suspension (<> bareT).
       let collected = collectDoEffects e1
-      return (g1', EffectU collected bareT, DoBlockS e1)
+      g2 <- leaveDo i g g1' bareT
+      return (g2, EffectU collected bareT, DoBlockS e1)
 synthE _ g (CoerceS coercion e) = do
   (g1, t1, e1) <- synthG g e
   return (g1, apply g1 (applyCoercion coercion t1), CoerceS coercion e1)
@@ -1906,14 +1930,16 @@ synthE i g (EvalS e) = do
   (g1, t1, e1) <- synthG g e
   (g1', t1') <- forcedView g1 t1
   case t1' of
-    EffectU _ a -> return (g1', a, EvalS e1)
+    EffectU _ a -> do
+      let (g2, r) = runResult i g1' a
+      return (g2, r, EvalS e1)
     ExistU _ _ _ -> do
-      let (g2, bv) = tvarname g1' "effectInner_"
-          bt = ExistU bv ([], Open) ([], Open)
+      let (g2, bt) = newvar "effectInner_" g1'
           (g2b, ev) = tvarname g2 "effectVar_"
           thunkT = EffectU (EffectVar ev) bt
       g3 <- subtype' i (apply g2b t1') thunkT g2b
-      return (g3, apply g3 bt, EvalS (applyGen g3 e1))
+      let (g4, r) = runResult i g3 bt
+      return (g4, r, EvalS (applyGen g4 e1))
     t -> throwTypeError i $
       "Cannot force a non-effectful value (got type" <+> pretty t <> ")."
       <+> "An effectful type <E> T is required here -- this diagnostic fires at a bare non-final do-block statement, the RHS of a '<-' bind, or the '!' operator."
@@ -2607,7 +2633,7 @@ checkE i g1 (LstS (e : es)) (AppU (VarU v) [t])
       return (g', t', reverse acc ++ xs')
 checkE i g0 (LamS vs body) t@(FunU as b)
   | length vs == length as = do
-      let g1 = enterLambda g0 ++> zipWithSame AnnG vs as
+      let g1 = enterLambda i vs g0 ++> zipWithSame AnnG vs as
       (g2, t2, e2) <- checkG g1 body b
 
       let t3 = apply g2 (FunU as t2)
@@ -2619,7 +2645,7 @@ checkE i g0 (LamS vs body) t@(FunU as b)
   -- function it returns.
   | length vs < length as = do
       let (asHere, asRest) = splitAt (length vs) as
-          g1 = enterLambda g0 ++> zipWithSame AnnG vs asHere
+          g1 = enterLambda i vs g0 ++> zipWithSame AnnG vs asHere
       (g2, t2, e2) <- checkG g1 body (FunU asRest b)
       let t3 = apply g2 (FunU asHere t2)
       noEscapedLengths i g0 g2 t3
@@ -2636,12 +2662,12 @@ checkE i g0 (LamS vs body) t@(FunU as b)
       when (cannotTakeArguments (TE.unWhnf (TE.whnf scope (apply g0 b)))) $
         surplusParameters i g0 vs as t
       let (vsHere, vsRest) = splitAt (length as) vs
-          g1 = g0 ++> zipWithSame AnnG vsHere as
+          g1 = bindParameters i vs g0 ++> zipWithSame AnnG vsHere as
       (g2, t2, e2) <- checkG g1 (AnnoS i i (LamS vsRest body)) b
       let t3 = apply g2 (FunU as t2)
           e3 = applyCon g2 (LamS vsHere e2)
       noEscapedLengths i g0 g2 t3
-      return (g2, t3, e3)
+      return (g2 {gammaLabelVars = gammaLabelVars g0}, t3, e3)
   -- A zero-argument arrow group cannot absorb any parameter, so there is
   -- nothing left to reconcile.
   | otherwise = throwTypeError i $
@@ -2677,7 +2703,8 @@ checkE i g (IfS cond thenE elseE) t = do
 -- 'synthE'. Other do-blocks take the general synth-and-subtype rule.
 checkE i g (DoBlockS e) t@(EffectU _ (EffectU _ _)) = do
   (g1, t1, e1) <- synthG g e
-  (g1', t1') <- forcedView g1 t1
+  (g1own, t1') <- forcedView g1 t1
+  g1' <- leaveDo i g g1own t1'
   scope <- MM.getGeneralScope
   case t1' of
     EffectU _ iT
@@ -2698,15 +2725,16 @@ checkE i g (EvalS e) t = do
   (g1', t1') <- forcedView g1 t1
   case t1' of
     EffectU _ a -> do
-      g2 <- subtype' i a t g1'
+      let (g1r, r) = runResult i g1' a
+      g2 <- subtype' i r t g1r
       return (g2, apply g2 t, EvalS e1)
     ExistU _ _ _ -> do
-      let (g2, bv) = tvarname g1' "effectInner_"
-          bt = ExistU bv ([], Open) ([], Open)
+      let (g2, bt) = newvar "effectInner_" g1'
           (g2b, ev) = tvarname g2 "effectVar_"
           thunkT = EffectU (EffectVar ev) bt
       g3 <- subtype' i (apply g2b t1') thunkT g2b
-      g4 <- subtype' i (apply g3 bt) t g3
+      let (g3r, r) = runResult i g3 bt
+      g4 <- subtype' i r t g3r
       return (g4, apply g4 t, EvalS (applyGen g4 e1))
     t' -> throwTypeError i $
       "Cannot force a non-effectful value (got type" <+> pretty t' <> ")."
@@ -2794,7 +2822,7 @@ checkE _ g (LetS v e1 e2) t = do
       g2' = case tryEvalConst g2 (let AnnoS _ _ e = e1' in e) of
         Just val' -> g2 { gammaIntVals = Map.insert v val' (gammaIntVals g2) }
         Nothing -> g2
-  (g3, t2, e2') <- checkG g2' e2 t
+  (g3, t2, e2') <- checkG (bindValue v (labelValue g1 e1) g2') e2 t
   return (g3, t2, LetS v e1' e2')
 -- A tuple or record literal is never Null, so against @?T@ it is checked
 -- at T and coerced.
@@ -2980,7 +3008,7 @@ checkE i g0 e@(AppS _ _) t@(OptionalU _) = checkEFallback i g0 e t
 checkE i g0 (AppS f xs) t = do
   (g1, funType0, funExpr0) <- leaveLambda g0 <$$> synthG (labelHead f xs (appliedDefinition f (length xs) g0)) f
   overApplied i f xs (apply g1 funType0) (\e -> checkE i g0 e t) $ do
-    let g1' = observeResultNats f funType0 g1
+    let g1' = observeResult f funType0 g1
         (g2, funType1) = stripForallU g1' (normalizeType funType0)
         -- Finish from the head already synthesized: synthesizing it again
         -- would compound once per level of nesting. A nullary application
@@ -3666,29 +3694,57 @@ tryEvalStrList g e = case tryEvalConst g e of
 tryExtractStrListPre :: Gamma -> AnnoS Int ManyPoly Int -> Maybe [Text]
 tryExtractStrListPre g (AnnoS _ _ e) = tryEvalStrList g e
 
--- | The labels that bind a Str or a list of Str rather than an Int.
-strLabelVars :: TypeU -> Set.Set TVar
-strLabelVars t = Set.fromList (collectStrVarNames t <> collectListVarNames t)
-
--- | The value a label takes from its argument, where it is known before run
--- time (DIM-10): a literal, or a parameter that the enclosing signature's
--- label binds to an Int.
+-- | The value a label takes from its argument (DIM-10): a literal, or that of
+-- a parameter or @let@ name.
 labelValue :: Gamma -> AnnoS Int ManyPoly Int -> Maybe TypeU
 labelValue g a@(AnnoS _ _ e)
   | Just n <- tryExtractIntPre g a = Just (NatLitU n)
   | Just s <- tryExtractStrPre g a = Just (StrLitU s)
   | Just ss <- tryExtractStrListPre g a = Just (ListLitU (map StrLitU ss))
-  | BndS x <- e = IntVarU <$> Map.lookup x (gammaLabelVars g)
-  | otherwise = Nothing
+  | otherwise = case e of
+      BndS x -> Map.lookup x (gammaLabelVars g)
+      LetBndS x -> Map.lookup x (gammaLabelVars g)
+      _ -> Nothing
 
--- | The references an expression stands for, each with the label values of
--- the arguments it is given, when the expression is given these.
+-- | Give each parameter of the lambda at an index its value: its argument's,
+-- where the lambda is applied here, or else a variable of its own. One that a
+-- signature labels has its value already.
+bindParameters :: Int -> [EVar] -> Gamma -> Gamma
+bindParameters i vs g0 = foldl bind g0 (zipPrefix vs (given <> repeat Nothing))
+  where
+    given = Map.findWithDefault [] i (gammaLabelArgs g0)
+    bind g (v, value)
+      | Map.member v (gammaLabelVars g) = g
+      | otherwise = bindValue v value g
+
+-- | Give a name its value, a variable of its own where it has no other. The
+-- value is worked out only if a label needs it.
+bindValue :: EVar -> Maybe TypeU -> Gamma -> Gamma
+bindValue v value g =
+  let (g', w) = tvarname g (unEVar v <> "@v")
+   in g' {gammaLabelVars = Map.insert v (fromMaybe (VarU w) value) (gammaLabelVars g')}
+
+-- | The variables that name the values of the names in scope.
+valuesInScope :: Gamma -> Set.Set TVar
+valuesInScope g = Set.fromList (mapMaybe valueVar (Map.elems (gammaLabelVars g)))
+
+valueVar :: TypeU -> Maybe TVar
+valueVar t = case t of
+  VarU w -> Just w
+  IntVarU w -> Just w
+  StrVarU w -> Just w
+  ListVarU w -> Just w
+  _ -> Nothing
+
+-- | The references and lambdas an expression stands for, each with the label
+-- values of the arguments it is given, when the expression is given these.
 headReferences :: Gamma -> [Maybe TypeU] -> AnnoS Int ManyPoly Int -> [(Int, [Maybe TypeU])]
 headReferences g given (AnnoS _ i e) = case e of
-  VarS _ (MonomorphicExpr Nothing bodies@(_ : _)) -> concatMap (headReferences g given) bodies
+  VarS v (MonomorphicExpr Nothing bodies@(_ : _)) -> concatMap (\b -> headReferences g (keptArguments v b given) b) bodies
   VarS _ _ -> [(i, given)]
+  CallS _ -> [(i, given)]
   AppS f xs -> headReferences g (map (labelValue g) xs <> given) f
-  LamS vs x -> headReferences g (drop (length vs) given) x
+  LamS vs x -> (i, given) : headReferences g (drop (length vs) given) x
   LetS _ _ x -> headReferences g given x
   IfS _ x y -> headReferences g given x <> headReferences g given y
   LabelS _ x -> headReferences g given x
@@ -3696,6 +3752,22 @@ headReferences g given (AnnoS _ i e) = case e of
   DoBlockS x -> headReferences g [] x
   EvalS x -> headReferences g [] x
   _ -> []
+
+-- | The argument values an unsigned definition's parameters keep in its
+-- body: not one that a recursive call gives another argument.
+keptArguments :: EVar -> AnnoS g ManyPoly c -> [Maybe a] -> [Maybe a]
+keptArguments v body given = case body of
+  AnnoS _ _ (LamS vs _) -> [if maybe True (passedOn v body idx) (listToMaybe (drop idx vs)) then t else Nothing | (idx, t) <- indexed given]
+  _ -> given
+
+-- | Whether every recursive call of a definition in its body passes on the
+-- parameter at a position.
+passedOn :: EVar -> AnnoS g ManyPoly c -> Int -> EVar -> Bool
+passedOn v body idx p = and [passes (drop idx xs) | AnnoS _ _ (AppS (AnnoS _ _ (CallS w)) xs) <- annoNodes body, w == v]
+  where
+    passes xs = case xs of
+      AnnoS _ _ (BndS q) : _ -> p == q
+      _ -> False
 
 -- | Give the references at a call's head the call's arguments, ahead of any
 -- the context gives the whole call.
@@ -3712,28 +3784,36 @@ labelRoot e@(AnnoS _ _ (VarS _ (MonomorphicExpr Nothing _))) g =
 labelRoot _ g = g
 
 -- | Give the references at the root of a definition's bodies the labels of
--- its signature (the second type is the signature as renamed here), so that
--- @h = roll@ passes on the labels of @h@.
-labelBodies :: EType -> TypeU -> [AnnoS Int ManyPoly Int] -> Gamma -> Gamma
-labelBodies et renamed bodies g =
+-- its signature, as renamed here, so that @h = roll@ passes on the labels of
+-- @h@.
+labelBodies :: EType -> [AnnoS Int ManyPoly Int] -> Gamma -> Gamma
+labelBodies et bodies g =
   g {gammaLabelArgs = Map.union (Map.fromList (concatMap (headReferences g given) bodies)) (gammaLabelArgs g)}
   where
-    byIndex = Map.fromList [(idx, form v) | (_, idx, form, v) <- labelsOf et renamed]
+    byIndex = Map.fromList [(idx, labelForm kind v) | (kind, idx, v) <- labelsOf et]
     given = [Map.lookup idx byIndex | idx <- [0 .. maximum (-1 : Map.keys byIndex)]]
 
--- | The labels of a signature that its type also uses: each with its
--- argument's position and, in a renaming of the type, its variable.
-labelsOf :: EType -> TypeU -> [(Kind, Int, TVar -> TypeU, TVar)]
-labelsOf et renamed =
-  [ (kind, idx, form, v)
-  | (kind, form, names) <-
-      [ (KindNat, IntVarU, collectNatVarNames)
-      , (KindStr, StrVarU, collectStrVarNames)
-      , (KindList KindStr, ListVarU, collectListVarNames)
-      ]
-  , (v0, v) <- zipSame (nub (names (etype et))) (nub (names renamed))
-  , Just idx <- [Map.lookup v0 (enatLabels et)]
-  ]
+-- | The labels of a signature that its type or its constraints use: each
+-- with its kind and its argument's position.
+labelsOf :: EType -> [(Kind, Int, TVar)]
+labelsOf et = [(kind, idx, v) | (v, idx) <- Map.toList (enatLabels et), Just kind <- [Map.lookup v kinds]]
+  where
+    kinds = Map.fromList [(v, kind) | t <- etype et : concatMap constraintTypes (Set.toList (econs et)), (kind, v) <- valueVars t]
+
+-- | The variables of a type that stand for a length or a label's value, each
+-- with its kind.
+valueVars :: TypeU -> [(Kind, TVar)]
+valueVars t =
+  [(KindNat, v) | v <- collectNatVarNames t]
+    <> [(KindStr, v) | v <- collectStrVarNames t]
+    <> [(KindList KindStr, v) | v <- collectListVarNames t]
+
+-- | A label's variable, as a type writes it.
+labelForm :: Kind -> TVar -> TypeU
+labelForm kind = case kind of
+  KindStr -> StrVarU
+  KindList _ -> ListVarU
+  _ -> IntVarU
 
 -- | Whether a reference is a use of what it names: the root of the tree being
 -- checked is not, unless a call or an unsigned definition around it gave its
@@ -3741,58 +3821,190 @@ labelsOf et renamed =
 isUseAt :: Int -> Gamma -> Bool
 isUseAt i g = isJust (gammaAssumedConstraints g) || Map.member i (gammaLabelArgs g)
 
--- | At a use of a labelled function (@m\@Int@, @f\@Str@, @l\@[Str]@), solve
--- each label whose argument has a value before run time, so that the return
--- type, and type operators such as @r - l@ in it, reduce. Any other Int
--- label stands for every value (DIM-10).
-bindLabels :: Int -> EType -> TypeU -> Gamma -> Gamma
-bindLabels i et useType g = foldl bind g (labelsOf et useType)
+-- | At a use of a labelled function (@m\@Int@, @f\@Str@, @l\@[Str]@), whose
+-- signature is given as renamed for it, solve each label to its argument's
+-- value, so that the return type, and type operators such as @r - l@ in it,
+-- reduce. A value known only at run time is observed (DIM-10), and so is a
+-- label whose argument names none.
+bindLabels :: Int -> EType -> Gamma -> Gamma
+bindLabels i et g0 = foldl bind g0 (labelsOf et)
   where
-    given = Map.findWithDefault [] i (gammaLabelArgs g)
-    ints = Set.fromList [w | IntVarU w <- everyType useType]
-    solve' k v t g' = g' {gammaKindSubs = Map.insert (v, k) t (gammaKindSubs g')}
-    bind g' (kind, idx, _, v) = case (kind, join (listToMaybe (drop idx given))) of
-      (KindNat, Just t) | isInt t -> solve' (if Set.member v ints then KindInt else KindNat) v t g'
-      (KindNat, _) -> g' {gammaObserved = Set.insert v (gammaObserved g')}
-      (KindStr, Just t) | isStr t -> solve' kind v t g'
-      (KindList _, Just t) | isList t -> solve' kind v t g'
-      _ -> g'
-    isInt t = case t of NatLitU _ -> True; IntVarU _ -> True; _ -> False
-    isStr t = case t of StrLitU _ -> True; StrVarU _ -> True; _ -> False
-    isList t = case t of ListLitU _ -> True; ListVarU _ -> True; _ -> False
+    given = Map.findWithDefault [] i (gammaLabelArgs g0)
+    ints = Set.fromList [w | t <- etype et : concatMap constraintTypes (Set.toList (econs et)), IntVarU w <- everyType t]
+    bind g (kind, idx, v) = case join (listToMaybe (drop idx given)) >>= valueAs kind of
+      Just (t, seen) ->
+        observe seen g {gammaKindSubs = Map.insert (v, if Set.member v ints then KindInt else kind) t (gammaKindSubs g)}
+      Nothing -> observe [v] g
+    valueAs :: Kind -> TypeU -> Maybe (TypeU, [TVar])
+    valueAs kind t = case (kind, t) of
+      (KindNat, NatLitU _) -> Just (t, [])
+      (KindNat, IntVarU _) -> Just (t, [])
+      (KindStr, StrLitU _) -> Just (t, [])
+      (KindStr, StrVarU _) -> Just (t, [])
+      (KindList _, ListLitU _) -> Just (t, [])
+      (KindList _, ListVarU _) -> Just (t, [])
+      _ -> (\w -> (labelForm kind w, [w])) <$> valueVar t
 
--- | The Nats of a type, each with whether it stands outward (DIM-10): a
--- function's arguments take the opposite of its position.
-natPolarity :: TypeU -> [(Bool, TVar)]
-natPolarity = natsAt True
+observe :: [TVar] -> Gamma -> Gamma
+observe vs g = g {gammaObserved = Set.union (Set.fromList vs) (gammaObserved g)}
+
+-- | The lengths and label values of a type, each with whether it stands
+-- outward (DIM-10): a function's arguments take the opposite of its position.
+valuePolarity :: TypeU -> [(Bool, TVar)]
+valuePolarity = at True
   where
-    natsAt out x = case x of
-      FunU ts r -> concatMap (natsAt (not out)) ts <> natsAt out r
+    at out x = case x of
+      FunU ts r -> concatMap (at (not out)) ts <> at out r
       NatVarU v -> [(out, v)]
       IntVarU v -> [(out, v)]
-      _ -> concatMap (natsAt out) (typeUChildren x)
+      StrVarU v -> [(out, v)]
+      ListVarU v -> [(out, v)]
+      _ -> concatMap (at out) (typeUChildren x)
 
--- | The Nats of a signature the function chooses (DIM-10): those, other
+-- | The values of a signature the function chooses (DIM-10): those, other
 -- than the given label variables, that occur only outward.
-outwardNats :: TypeU -> [TVar] -> [TVar]
-outwardNats t labelled =
-  let occs = natPolarity t
-   in List.nub [v | (True, v) <- occs, (False, v) `notElem` occs, v `notElem` labelled]
+outwardValues :: TypeU -> [TVar] -> [TVar]
+outwardValues t labelled =
+  let occs = valuePolarity t
+      inward = Set.fromList (labelled <> [v | (False, v) <- occs])
+   in List.nub [v | (True, v) <- occs, Set.notMember v inward]
 
--- | The Nats of a type with an inward occurrence: those its caller gives.
-inwardNats :: TypeU -> [TVar]
-inwardNats t = List.nub [v | (False, v) <- natPolarity t]
+-- | The values of a type with an inward occurrence: those its caller gives.
+inwardValues :: TypeU -> [TVar]
+inwardValues t = List.nub [v | (False, v) <- valuePolarity t]
 
--- | A recursive call instantiates its definition's signature afresh. The
--- lengths it chooses are observed there (DIM-10), and so are its labelled
--- ones, since a recursive call's label arguments are not read.
-observeRecursive :: Gamma -> TypeU -> (Gamma, TypeU)
-observeRecursive g t =
-  let (g1, t1) = rename g t
-   in (g1 {gammaObserved = Set.union (Set.fromList (outwardNats t1 [] <> labelled t1)) (gammaObserved g1)}, t1)
+-- | The lengths and label values of a type other than those that only a
+-- suspension inside it yields.
+bareValues :: TypeU -> [TVar]
+bareValues t = case t of
+  EffectU _ _ -> []
+  NatVarU v -> [v]
+  IntVarU v -> [v]
+  StrVarU v -> [v]
+  ListVarU v -> [v]
+  AppU h ts -> concatMap bareValues (h : ts)
+  _ -> concatMap bareValues (typeUChildren t)
+
+-- | At a call, a value the called function chooses is known only at run time
+-- (DIM-10), and one that only a run of the call's result yields is chosen
+-- again by each run.
+observeChosen :: TypeU -> [TVar] -> Gamma -> Gamma
+observeChosen funType labelled g =
+  observe chosen g {gammaPerRun = Set.union (Set.fromList (filter (`notElem` bareValues result) chosen)) (gammaPerRun g)}
   where
-    labelled t1 = [v | IntVarU v <- universe t1]
-    universe x = x : concatMap universe (typeUChildren x)
+    chosen = outwardValues funType labelled
+    result = snd (uncurryU (snd (unqualify funType)))
+
+-- | Running a suspension gives values of its own to what each run chooses
+-- again (DIM-10).
+runResult :: Int -> Gamma -> TypeU -> (Gamma, TypeU)
+runResult i g t0
+  | null again = (if known then g else g {gammaForced = (i, t) : gammaForced g}, t)
+  | otherwise = (observe (Map.elems new) g1, renameKindedVars new new Map.empty new Map.empty Map.empty t)
+  where
+    t = apply g t0
+    known = null [() | ExistU {} <- everyType t] && null (valueVars t)
+    again = List.nub (filter (`Set.member` gammaPerRun g) (bareValues t))
+    (g1, renamed) = statefulMap (\gx v -> second ((,) v) (tvarname gx (MT.takeWhile (/= '@') (unTVar v) <> "@v"))) g again
+    new = Map.fromList renamed
+
+-- | A do-block's own values are chosen again by each run of it.
+leaveDo :: Int -> Gamma -> Gamma -> TypeU -> MorlocMonad Gamma
+leaveDo i before after t
+  | Set.null fresh = return after
+  | otherwise = do
+      confined i after [x | AnnG _ x <- IntMap.elems (gammaContext before)] fresh
+        "a variable around this do-block holds a value that a call in the block chooses at each run (DIM-10); use the value only inside the block"
+      let yielded = Set.intersection fresh (Set.fromList (map snd (valueVars (apply after t))))
+      return after {gammaPerRun = Set.union yielded (gammaPerRun after)}
+  where
+    fresh = ownValues before after
+
+-- | The values observed since a point that no name in scope there has.
+ownValues :: Gamma -> Gamma -> Set.Set TVar
+ownValues before after
+  | Set.null new = new
+  | otherwise = Set.difference new (valuesInScope before)
+  where
+    new = Set.difference (gammaObserved after) (gammaObserved before)
+
+-- | Refuse types that hold one of some values.
+confined :: Int -> Gamma -> [TypeU] -> Set.Set TVar -> MDoc -> MorlocMonad ()
+confined i after ts values msg
+  | any ((`Set.member` values) . snd) (concatMap (valueVars . apply after) ts) = throwTypeError i msg
+  | otherwise = return ()
+
+-- | The variables of a signature that a suspension argument yields, when the
+-- signature makes one stand for one value over every run (DIM-10): any
+-- length or label value, and a type variable the signature also uses where
+-- the results of two runs can meet.
+promise :: Int -> EType -> Gamma -> Gamma
+promise i et g
+  | null runs = g
+  | otherwise = g {gammaPromised = Map.union (Map.fromList [(v, i) | v <- values <> types]) (gammaPromised g)}
+  where
+    body = snd (unqualify (etype et))
+    occs = at True False False body
+    runs = [o | o@(_, False, True, _) <- occs]
+    values = [v | (Left v, False, True, _) <- occs]
+    types =
+      [ v
+      | v <- List.nub [v | (Right v, _, _, _) <- runs]
+      , let elsewhere = [held | (Right w, out, run, held) <- occs, w == v, out || not run]
+      , length elsewhere > 1 || (or elsewhere && or [not held | (Right w, _, _, held) <- runs, w == v])
+      ]
+    -- each variable with whether it stands outward, in a suspension, and
+    -- in a type that can hold many values
+    at :: Bool -> Bool -> Bool -> TypeU -> [(Either TVar TVar, Bool, Bool, Bool)]
+    at out run held t = case t of
+      FunU ts r -> concatMap (at (not out) run held) ts <> at out run held r
+      EffectU _ x -> at out True held x
+      AppU (VarU v) ts
+        | v == BT.tuple (length ts) -> concatMap (at out run held) ts
+        | otherwise -> concatMap (at out run True) ts
+      VarU v@(TV n) | isTypeVariableName n -> [(Right v, out, run, held)]
+      _ | Just v <- slotVar t -> [(Left v, out, run, held)]
+      _ -> concatMap (at out run held) (typeUChildren t)
+    slotVar t = case t of
+      VarU _ -> Nothing
+      _ -> valueVar t <|> (case t of NatVarU v -> Just v; _ -> Nothing)
+
+-- | DIM-10: no value stands for what two runs of a suspension choose.
+checkRuns :: Gamma -> MorlocMonad ()
+checkRuns g
+  | Set.null (gammaPerRun g) = return ()
+  | otherwise = do
+      mapM_
+        ( \(v, i) ->
+            when (any perRun (concatMap (bareValues . apply g) [NatVarU v, IntVarU v, StrVarU v, ListVarU v, ExistU v ([], Open) ([], Open)])) $
+              throwTypeError i
+                "this function takes one length or label value for every run of its suspension argument, but the suspension given chooses another at each run (DIM-10)"
+        )
+        (Map.toList (gammaPromised g))
+      foldM_ apart Set.empty (reverse (gammaForced g))
+  where
+    perRun v = Set.member v (gammaPerRun g)
+    apart seen (i, t)
+      | any (`Set.member` seen) vs =
+          throwTypeError i
+            "this runs a suspension again, and each run chooses its own length or label value (DIM-10); run it once and name the result, or give the function a signature"
+      | otherwise = return (Set.union seen (Set.fromList vs))
+      where
+        vs = filter perRun (bareValues (apply g t))
+
+-- | A recursive call instantiates its definition's signature afresh, as any
+-- use does: the values it chooses are observed there, and it reads its label
+-- arguments (DIM-10).
+observeRecursive :: Int -> EVar -> Gamma -> TypeU -> (Gamma, TypeU)
+observeRecursive i v g t = case Map.lookup v (gammaRecursive g) of
+  Just et ->
+    let (g1, et1) = renameEType g et
+     in (promise i et1 (bindLabels i et1 (observeChosen (etype et1) (Map.keys (enatLabels et1)) g1)), etype et1)
+  Nothing ->
+    let (g1, t1) = rename g t
+     in (observe [w | (_, w) <- valueVars t1, w `notElem` lengths t1] (observeChosen t1 [] g1), t1)
+  where
+    lengths t1 = [w | NatVarU w <- everyType t1]
 
 -- | A function that chooses a length (DIM-10) chooses it again at each
 -- application, so one type can stand for its result only where it is
@@ -3842,13 +4054,13 @@ chosenLengthsApplied (AnnoS _ _ root) = void (foldM (walk rootEnv Nothing) Set.e
       | Just et <- signatureOf def
       , (args, _) <- uncurryU (etype et)
       , n < length args
-      , (l : _) <- outwardNats (etype et) (Map.keys (enatLabels et)) =
+      , (l : _) <- outwardValues (etype et) (Map.keys (enatLabels et)) =
           throwTypeError at $
-            squotes (pretty (displayName v)) <+> "chooses the length" <+> squotes (pretty l)
+            squotes (pretty (displayName v)) <+> "chooses" <+> squotes (pretty l)
               <+> "at each application (DIM-10), so it must be applied to all"
               <+> pretty (length args) <+> "of its arguments here"
       | Just et <- signatureOf def
-      , (idx : _) <- [k | (_, k, _, _) <- labelsOf et (etype et), k >= n] =
+      , (idx : _) <- [k | (_, k, _) <- labelsOf et, k >= n] =
           throwTypeError at $
             "the type of" <+> squotes (pretty (displayName v)) <+> "depends on the value of its argument"
               <+> pretty (idx + 1) <> ", which each application may choose again (DIM-10), so it must be given that argument here;"
@@ -3867,9 +4079,10 @@ appliedDefinition (AnnoS _ _ (VarS v (MonomorphicExpr Nothing bodies))) n g
   | Just k <- ownLambdaArity bodies, k <= n = g {gammaDefinitionLambda = Just v}
 appliedDefinition _ _ g = g
 
--- | Entering a lambda: any lambda in its body is not a definition's own.
-enterLambda :: Gamma -> Gamma
-enterLambda g = g {gammaDefinitionLambda = Nothing}
+-- | Entering a lambda: any lambda in its body is not a definition's own, and
+-- its parameters take their values.
+enterLambda :: Int -> [EVar] -> Gamma -> Gamma
+enterLambda i vs g = bindParameters i vs g {gammaDefinitionLambda = Nothing}
 
 -- | The definition a root is, when its bodies are lambdas.
 ownLambda :: AnnoS g ManyPoly c -> Maybe EVar
@@ -3883,37 +4096,37 @@ ownLambdaArity bodies = case [length vs | AnnoS _ _ (LamS vs _) <- bodies] of
   ns@(_ : _) | length ns == length bodies -> Just (maximum ns)
   _ -> Nothing
 
--- | Leaving a lambda restores the mark it entered with, for the next of a
--- definition's bodies.
+-- | Leaving a lambda restores the mark and the values it entered with, for
+-- the next of a definition's bodies.
 leaveLambda :: Gamma -> Gamma -> Gamma
-leaveLambda before after = after {gammaDefinitionLambda = gammaDefinitionLambda before, gammaLabelArgs = gammaLabelArgs before}
+leaveLambda before after = after {gammaDefinitionLambda = gammaDefinitionLambda before, gammaLabelArgs = gammaLabelArgs before, gammaLabelVars = gammaLabelVars before}
 
--- | A length observed in a lambda's body is one value per evaluation of the
--- body (DIM-10): it may not reach a type outside the lambda, the variables
--- in scope around it, or, unless the lambda runs once per call of its
--- definition ('gammaDefinitionLambda'), the lambda's own type.
+-- | A value observed in a lambda's body, its own parameters' included, is one
+-- per evaluation of the body (DIM-10): it may not reach a type outside the
+-- lambda, the variables in scope around it, or, unless the lambda runs once
+-- per call of its definition ('gammaDefinitionLambda'), the lambda's own
+-- type.
 noEscapedLengths :: Int -> Gamma -> Gamma -> TypeU -> MorlocMonad ()
 noEscapedLengths i before after t
   | Set.null fresh = return ()
-  | any (`Set.member` fresh) (concatMap (collectNatVarNames . apply after) reach) =
-      throwTypeError i
-        "this lambda's type, or a variable around it, holds a length that a call in its body chooses, and the call may choose another at each application of the lambda (DIM-10); use the length only inside the body, or give the function a signature"
-  | otherwise = return ()
+  | otherwise =
+      confined i after reach fresh
+        "this lambda's type, or a variable around it, holds a length or label value that the lambda's body chooses, and may choose again at each application of the lambda (DIM-10); use the value only inside the body, or give the function a signature"
   where
-    fresh = Set.difference (gammaObserved after) (gammaObserved before)
+    fresh = ownValues before after
     own = gammaDefinitionLambda before
     outer = [x | AnnG v x <- IntMap.elems (gammaContext before), Just v /= own]
     reach = if isJust own then outer else t : outer
 
--- | At a call, a Nat the called function chooses is a value known only at
--- run time (DIM-10).
-observeResultNats :: AnnoS Int ManyPoly Int -> TypeU -> Gamma -> Gamma
-observeResultNats (AnnoS _ _ (VarS _ def)) funType g
-  | Just et <- signatureOf def =
-  let renamed = Map.fromList (zipSame (List.nub (collectNatVarNames (etype et))) (List.nub (collectNatVarNames funType)))
-      labelled = [r | v <- Map.keys (enatLabels et), Just r <- [Map.lookup v renamed]]
-   in g {gammaObserved = Set.union (Set.fromList (outwardNats funType labelled)) (gammaObserved g)}
-observeResultNats _ _ g = g
+-- | 'observeChosen' at a call of a signed function, whose instantiated type
+-- is given.
+observeResult :: AnnoS Int ManyPoly Int -> TypeU -> Gamma -> Gamma
+observeResult (AnnoS _ _ (VarS _ def)) funType g
+  | Just et <- signatureOf def = observeChosen funType (mapMaybe (`Map.lookup` renamed et) (Map.keys (enatLabels et))) g
+  where
+    renamed et = Map.fromList (concat [zipSame (names k (etype et)) (names k funType) | k <- [KindNat, KindStr, KindList KindStr]])
+    names k t = List.nub [v | (k', v) <- valueVars t, k' == k]
+observeResult _ _ g = g
 
 -- | The signature a reference is typed by: its own, or its class method's.
 signatureOf :: ManyPoly a -> Maybe EType
@@ -4050,12 +4263,6 @@ checkedAt key (Checked g0 rootT0 e0) = do
   let ofPlain = Set.fromList [gi | AnnoS (Idx gi _) _ (CoerceS CoerceToOptional (AnnoS (Idx _ xt) _ _)) <- annoNodes e1, not (isOptionalU xt)]
   return (collapseOptionals ofPlain out)
 
--- | The labels of a renaming of a signature, by the renamed variable names.
-enatLabelsRenamed :: EType -> TypeU -> Map.Map Int TVar
-enatLabelsRenamed et renamed =
-  let ren = Map.fromList (zipSame (nub (collectNatVarNames (etype et))) (nub (collectNatVarNames renamed)))
-   in Map.fromList [(idx, Map.findWithDefault lv lv ren) | (lv, idx) <- Map.toList (enatLabels et)]
-
 -- | The variables of two renamings of one signature, each with its
 -- counterpart: the quantified ones, the use's an existential, and the kind
 -- variables of each kind.
@@ -4136,19 +4343,24 @@ checkSigned e0@(AnnoS i _ _) = do
       g1 <- case settleDeferred scope g1unsettled of
         Left (site, err) -> MM.throwSourcedError (fromMaybe i site) err
         Right g -> shareWhereLengths g e1
+      checkRuns g1
       -- An equation over a variable of the signature must hold at every
       -- value of it; one still undecided is not shown to (POLY-1). Nat
       -- equations are decided by 'checkRigidNats' (POLY-7).
       case [ p
            | p@(t1, t2) <- gammaDeferred g1
            , not (natDeferred p)
-           , not (Set.null (Set.intersection (gammaRigidSlots g1) (rigidSlotVars (apply g1 t1) <> rigidSlotVars (apply g1 t2))))
+           , apply g1 t1 /= apply g1 t2
+           , not (Set.null (Set.intersection (Set.union (gammaRigidSlots g1) (gammaObserved g1)) (rigidSlotVars (apply g1 t1) <> rigidSlotVars (apply g1 t2))))
            ] of
         p@(t1, t2) : _ ->
           let (d1, d2) = prettyTypeUPair (apply g1 t1) (apply g1 t2)
            in MM.throwSourcedError (Map.findWithDefault i p (gammaDeferredAt g1)) $
-                "The compiler cannot show that this equation holds for every value of the signature's variables:"
-                  <+> d1 <+> "~" <+> d2
+                case recheckDeferred g1 {gammaDeferred = [p]} of
+                  Left err -> err
+                  Right _ ->
+                    "The compiler cannot show that this equation holds for every value of the signature's variables:"
+                      <+> d1 <+> "~" <+> d2
         [] -> return ()
       let rigid = fromMaybe Set.empty (gammaRigid g1)
           givens = fromMaybe [] (gammaAssumedConstraints g1)
@@ -4302,7 +4514,7 @@ inferScheme e0 = do
   let g1u = foldl (\g (AnnoS (Idx _ t) _ _, sh) -> imposeShape g t sh) g1s [(r, sh) | AnnoS _ _ (ShapeS _ sh r) <- annoNodes e1]
   case settleDeferred scope g1u of
     Left _ -> groundCheck g1u e1 >> return (Left "an undecided kind-level equation")
-    Right g1settled -> shareWhereLengths g1settled e1 >>= \g1 -> groundCheck g1 e1 >> do
+    Right g1settled -> shareWhereLengths g1settled e1 >>= \g1 -> groundCheck g1 e1 >> checkRuns g1 >> do
       let t1 = apply g1 t0
           exists = List.nub [(v, not (null ps && null rs)) | ExistU v (ps, _) (rs, _) <- everyType t1]
           openShape = isPattern t1
@@ -4478,12 +4690,12 @@ shareWhereLengths g root = do
         ExistU {} -> False
         VarU v | isTypeVariableName (unTVar v), Set.notMember v observed -> False
         _ -> all dataU (typeUChildren t)
-      -- an observed length is a Nat variable, or a type variable in a
-      -- declared type's Nat position
+      -- an observed value is a variable of its kind, or a type variable in
+      -- a declared type's Nat position
       lengthVar t = case t of
-        NatVarU v | Set.member v observed -> Just v
-        VarU v | Set.member v observed -> Just v
-        KVarU (v, KindNat) | Set.member v observed -> Just v
+        VarU v | Set.member v observed -> Just (KindNat, v)
+        KVarU (v, k) | Set.member v observed -> Just (k, v)
+        ListVarU v | Set.member v observed -> Just (KindList KindStr, v)
         _ -> Nothing
       blank t = case lengthVar t of
         Just _ -> NatVarU (TV "")
@@ -4496,7 +4708,7 @@ shareWhereLengths g root = do
       observed = gammaObserved g
       -- copies of one binding are one expression: their nodes correspond
       -- one to one, and each node's observed lengths in order
-      pairs =
+      pairs' =
         [ (a, b)
         | (c0 : rest) <- Map.elems groups
         , c <- rest
@@ -4507,6 +4719,8 @@ shareWhereLengths g root = do
         , (a, b) <- zipSame (natVars t0) (natVars t)
         , a /= b
         ]
+      kinds = Map.fromList [(v, k) | ((_, a), (k, b)) <- pairs', v <- [a, b]]
+      pairs = [(a, b) | ((_, a), (_, b)) <- pairs']
       -- union-find over the pairs, each class represented by the first
       -- copy's variable met
       rep m v = maybe v (rep m) (Map.lookup v m)
@@ -4514,7 +4728,15 @@ shareWhereLengths g root = do
       merged = Map.keys joined
   return
     g
-      { gammaKindSubs = Map.union (Map.fromList [((v, KindNat), NatVarU (rep joined v)) | v <- merged]) (gammaKindSubs g)
+      { gammaKindSubs =
+          Map.union
+            ( Map.fromList
+                [ ((v, kind), if kind == KindNat then NatVarU w else labelForm kind w)
+                | v <- merged
+                , let (kind, w) = (Map.findWithDefault KindNat v kinds, rep joined v)
+                ]
+            )
+            (gammaKindSubs g)
       , gammaSolved = Map.union (Map.fromList [(v, VarU (rep joined v)) | v <- merged]) (gammaSolved g)
       , gammaObserved = foldr Set.delete observed merged
       }

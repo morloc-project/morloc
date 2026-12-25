@@ -1535,4 +1535,28 @@ suspensionLawTests =
         f :: Int -> Int
         f k = next_int k
           |]
+      , expectError
+          "a suspension parameter of an unsigned helper keeps its result type"
+          [r|
+        module main (go)
+        effect IO
+        mk :: Int -> <IO> Int
+        slen :: Str -> <IO> Int
+        go :: Int -> <IO> Int
+        go i = run (mk i)
+          where
+            run s = do
+              a <- s
+              slen a
+          |]
+      , expectError
+          "a suspension parameter of a lambda keeps its result type"
+          [r|
+        module main (go)
+        effect IO
+        mk :: Int -> <IO> Int
+        slen :: Str -> <IO> Int
+        go :: Int -> <IO> Int
+        go i = (\s -> do {a <- s; slen a}) (mk i)
+          |]
       ]

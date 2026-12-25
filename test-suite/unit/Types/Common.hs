@@ -395,7 +395,11 @@ listToGamma gs =
     , gammaRigidDomain = []
     , gammaLabelVars = Map.empty
     , gammaLabelArgs = Map.empty
+    , gammaRecursive = Map.empty
     , gammaObserved = Set.empty
+    , gammaPerRun = Set.empty
+    , gammaPromised = Map.empty
+    , gammaForced = []
     , gammaDefinitionLambda = Nothing
     , gammaScoped = Map.empty
 
