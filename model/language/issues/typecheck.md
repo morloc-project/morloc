@@ -31,11 +31,6 @@ literal and record gaps. Reproduced on 0.109.0 unless marked.
   sortRows [("poop", False)] census` builds; `./sort byPop` fails "Invalid
   sort key column: No match for FieldRef.Name(poop)" and prints the whole
   table in the error.
-- **Constraint violations unlocated.** [reproduced] Violates DIAG-2. One
-  line, no file or line, for each: `Subset: literal set missing 'zip'`
-  (`narrow = select ["name", "zip"]`), `Member: 'q' not in literal set`
-  (`f :: (Member "q" (Keys r)) => Frame r -> Int` at `Frame {x = Int}`),
-  `Disjoint: shared element(s) 'x'`. An overlap through `+` is located.
 - **Rejections located at the export list.** [reproduced] Violates DIAG-2
   (location of the construct): a list or record table column (`t :: Table 2 {xs =
   [Int]}`, accepted by typecheck, refused by make), point at

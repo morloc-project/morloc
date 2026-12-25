@@ -41,8 +41,7 @@ import qualified Data.IntMap.Strict as IntMap
 import qualified Morloc.Typecheck.NatSolver as NS
 import qualified Morloc.Typecheck.NatDecide as ND
 
--- | True for the set-theoretic constraints that 'dischargeConstraints'
--- resolves. A class-form constraint left in gamma is not reported.
+-- | True for the conditions on names that 'dischargeConstraints' decides.
 isPrimitiveConstraint :: Constraint -> Bool
 isPrimitiveConstraint (Constraint _ _) = False
 isPrimitiveConstraint (CMember _ _) = True
@@ -394,24 +393,7 @@ finishRoot g1raw rootT e1 = run
             , "  Annotate the term with concrete values."
             ]
 
-      -- A contradicted set constraint is an error, and so is an undecided
-      -- one that the signature's assumptions do not subsume. Class-form
-      -- constraints still in gamma are dropped by the filter below.
-      case dischargeConstraints scope g3 of
-        Left err -> MM.throwRejected ("Constraint violation: " <> err)
-        Right g3' ->
-          case filter isPrimitiveConstraint (gammaConstraints g3') of
-            [] -> return ()
-            cs ->
-              let displayed = map (prettyConstraint . apply g3') cs
-                  fnName = case e1 of
-                    AnnoS _ _ (VarS (EV n) _) -> Just n
-                    _ -> Nothing
-                  prefix = case fnName of
-                    Just n -> "Unsolved constraint(s) on " <> dquotes (pretty n) <> "; add to its signature: "
-                    Nothing -> "Unsolved constraint(s); add to the function signature: "
-              in MM.throwRejected $
-                prefix <> hcat (punctuate ", " displayed)
+      checkConditions g3 (case e1 of AnnoS _ _ (VarS v _) -> Just v; _ -> Nothing)
 
       -- Substitution can leave nested AppU (@AppU (AppU H [n]) [a]@);
       -- codegen reads only the flat shape.
@@ -419,6 +401,30 @@ finishRoot g1raw rootT e1 = run
       _ <- mapAnnoSGM checkFinalType finalE
       rejectInstanceTypedRecords openRecords finalE
       return finalE
+
+-- | TAB-7: every condition on names the terms need holds, or follows from
+-- the signature's own.
+checkConditions :: Gamma -> Maybe EVar -> MorlocMonad ()
+checkConditions g definition = do
+  scope <- MM.getGeneralScope
+  case dischargeConstraints scope g of
+    Left (i, err) -> MM.throwSourcedError i ("Constraint violation:" <+> pretty err)
+    Right [] -> return ()
+    Right ((i, _) : _)
+      | maybe False (isInternalTerminalName . unEVar) definition ->
+          MM.throwSourcedError i $
+            "This function cannot have an action or a `@parse` argument: its signature states a condition on names,"
+              <+> "and nothing checks one when a command starts (TAB-7)."
+    Right open@((i, _) : _) ->
+      let here = List.nub [c | (j, c) <- open, j == i]
+       in MM.throwSourcedError i $
+            "This term needs a condition on names that is not known to hold (TAB-7):"
+              <+> hcat (punctuate "; " (map explainCondition here))
+              <> "."
+              <+> "If the names are those of a signature" <> maybe "" (\(EV n) -> ", as of" <+> squotes (pretty n)) definition
+              <> ", state it there:"
+              <+> hcat (punctuate ", " (map writtenCondition here))
+              <> ". A name known only at run time must be replaced by one written in the program."
 
 -- Errors visible only once every kind variable is solved: a part of a
 -- Nat may be negative (KIND-3), so a whole one can come out negative.
@@ -1650,7 +1656,7 @@ synthE vi g0 (VarS v (MonomorphicExpr (Just t0) xs0)) = do
       -- are rigid and its constraints are given to its body. Both stay in
       -- gamma after the body, over names no other signature uses.
       g1Base = g1
-        { gammaConstraints = gammaConstraints g1 ++ filter isPrimitiveConstraint newCs
+        { gammaConstraints = gammaConstraints g1 ++ [(vi, c) | c <- newCs, isPrimitiveConstraint c]
         , gammaWanteds = reverse [Wanted vi c False | c@(Constraint _ _) <- newCs] <> gammaWanteds g1
         , gammaAssumedConstraints = case gammaAssumedConstraints g1 of
             Nothing -> Just given
@@ -4374,6 +4380,7 @@ checkSigned e0@(AnnoS i _ _) = do
                   <+> "of its signature to" <+> prettyEffectSet row'
                   <> "; declare those effects in the signature instead")
         [(v, row) | (v, row) <- Map.toList (gammaEffSubs g1), Set.member v rigid]
+      checkConditions g1 (case e0 of AnnoS _ _ (VarS v _) -> Just v; _ -> Nothing)
       checkRigidNats i g1 [(j, t) | AnnoS (Idx j t) _ _ <- annoNodes e1]
       checkShapes g1 e1
       env <- MM.gets stateInstances
@@ -4573,7 +4580,7 @@ inferScheme e0 = do
         | not stated -> return (Left "a kind-level, effect or annotated variable")
         | not (null (collectEffVarNames t1)) -> return (Left "an effect variable")
         | not (null (gammaDeferred g1)) -> return (Left "an undecided equation")
-        | not (null (gammaConstraints g1)) -> return (Left "a set constraint")
+        | either (const True) (not . null) (dischargeConstraints scope g1) -> return (Left "a set constraint")
         | not (all (\(_, _, k) -> Map.member (litClass k) (ieClasses env)) held) -> return (Left "a literal whose class is not in scope")
         | otherwise -> do
             g2 <- resolvePendingNumLits (Set.fromList gen) g1 rest >>= defaultNumeric (Set.fromList gen)
@@ -4883,8 +4890,7 @@ instantiateObligations :: Int -> Gamma -> TypeU -> [Constraint] -> (Gamma, TypeU
 instantiateObligations site g (ForallU v t) cs =
   instantiateObligations site (g +> v) (substitute v t) (map (substC v) cs)
   where
-    substC w (Constraint c ts) = Constraint c (map (substitute w) ts)
-    substC _ c = c
+    substC w = mapConstraintTypes (substitute w)
 instantiateObligations site g t cs = (owe site (map substC cs) g', t)
   where
     -- a variable only the constraints name is one a dependency determines
@@ -4905,7 +4911,7 @@ instantiateObligations site g t cs = (owe site (map substC cs) g', t)
 owe :: Int -> [Constraint] -> Gamma -> Gamma
 owe site cs g =
   g { gammaWanteds = reverse [Wanted site c False | c@(Constraint _ _) <- cs] <> gammaWanteds g
-    , gammaConstraints = gammaConstraints g ++ [c | c <- cs, isPrimitiveConstraint c]
+    , gammaConstraints = gammaConstraints g ++ [(site, c) | c <- cs, isPrimitiveConstraint c]
     }
 
 -- | The class constraints of a gamma's wanteds.

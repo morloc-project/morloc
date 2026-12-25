@@ -63,10 +63,15 @@
   can be solved back, a field name cannot be recovered from a field type.
   Candidate: carry literal label arguments in the specialization key.
   Reproduction: /work/plans/error-clusters/repro/str-label-wrapper.
-- [reproduced, 2026-12-25, UNSOUND] Gap in DIM-3: a command's row relations
-  over a Str label are not checked at entry (CodeGenerator/DimContract.hs
-  handles only Nats). `go :: f@Str -> Table 3 ({x=Int, y=Str} + Singleton f
-  Int)`, `go f = addCol f v mk`, called with `x`, overwrites column x.
+- [reproduced, 2026-12-25] Against TAB-7: no check of a condition over a
+  command's label arguments is placed at its start, so every export whose
+  signature states one is skipped (Morloc.hs skipConditionedExports). `go :: f@Str
+  -> Table 3 ({x=Int, y=Str} + Singleton f Int)` should build and refuse the
+  input `x`. The condition would go in the manifest beside `dims`.
+- [read, 2026-12-25] Gap in DIM-10: a list literal of names (`selectCols [f]
+  t`, `f` a parameter) is read as an unknown list, so a condition that `f`
+  meets is not used for it. Incomplete, not unsound (labelValue,
+  Frontend/Typecheck.hs).
 - [reproduced, 2026-12-25] A label may choose a type inside a body that the
   use's type does not hold: `w :: f@Str -> Table n r -> Int`, `w f t = len
   (getCol f t)`. The uses `w "x" t` and `w "y" t` have one specialization key
@@ -78,13 +83,6 @@
   Table n (Singleton f Int)` called with its own label ("Singleton a Int <:
   Singleton a Int") or a literal one ("Singleton "x" Int <: {x=Int}"). typeUToRecExpr (Typecheck/Internal.hs) has no case for
   RecSingletonU, RecRestrictU or RecDiffListU.
-- [reproduced, 2026-12-25, UNSOUND] Violates TAB-2 and TAB-3 with no
-  equation involved: `+ Singleton f a` and `ProjectField r f` put no
-  Disjoint or Member obligation on the signature (Restructure.hs
-  collectImplicitConstraints covers `{k = a} + r` and `Restrict` only), so
-  `ncols (addCol s v t)` with `s :: Str`, `t :: Table 3 {x=Int, y=Str}` and
-  `ncols :: a -> Int` builds, and overwrites column x when s is "x". The
-  comment on addCol in the stdlib table module says `+` carries it.
 - [read, 2026-10-31] DIM-10 rejects a call whose label argument is a
   computed expression even when it is arithmetic over literals and labels
   (`roll (w + 1) src`): labelValue (Frontend/Typecheck.hs) reads only a

@@ -1136,12 +1136,9 @@ data Gamma = Gamma
   -- universally-quantified effect variables (values are 'EffectSet'
   -- rather than 'TypeU', so cannot share 'gammaKindSubs').
   , gammaEffSubs :: Map TVar EffectSet
-  -- | Generic primitive constraints (Member / Subset / Disjoint) waiting for
-  -- enough information to discharge. Stage 9 of the tables refactor. The
-  -- 'Constraint' values carried here are the same as the ones the
-  -- typeclass mechanism uses; primitive forms have CMember / CSubset /
-  -- CDisjoint constructors.
-  , gammaConstraints :: [Constraint]
+  -- | The conditions on sets of names (Member, Subset, Disjoint) the body's
+  -- uses need (TAB-7), each at the term it arose at.
+  , gammaConstraints :: [(Int, Constraint)]
   -- | The class constraints the body's uses owe, newest first, each at the
   -- term it arose at.
   , gammaWanteds :: [Wanted]
@@ -1149,11 +1146,7 @@ data Gamma = Gamma
   -- variable of that check with the variable of the definition's use.
   , gammaNestedUses :: [(TypeU, TypeU)]
   -- | Constraints declared on the *current* function's signature, taken as
-  -- assumptions during this function's body typecheck. A deferred
-  -- obligation in @gammaConstraints@ that cannot be decided at end-of-
-  -- typecheck is allowed to discharge if it is alpha-equivalent (after
-  -- applying gamma) to one of these assumptions; otherwise it is an
-  -- unsolved-constraint error.
+  -- assumptions during this function's body typecheck.
   --
   -- @Nothing@ means "no signature has been claimed yet"; the next
   -- @VarS (MonomorphicExpr (Just _) _)@ handled by 'synthE' will lock

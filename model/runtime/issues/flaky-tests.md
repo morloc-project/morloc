@@ -150,4 +150,10 @@
   `test-suite/run setup` (chained in one command) reported "failed: unit";
   its output was not kept, and four later runs passed. Cause unknown. Keep
   the output if it recurs.
-
+- **A forked install in the shared-cache test segfaults.** [reproduced,
+  2026-12-25, 3 failures] Against SHIM-9. SystemConfigTests.hs
+  `spec-shim-9-1` got `Terminated 11 True`, once `Terminated 6 True`, from a child of `forkProcess`
+  (`withRuntimeCache`) when the `spec-` half of the unit suite ran in
+  parallel; it failed once in 8 such runs (`-j5`) of the committed compiler,
+  and 24 runs of the `spec-shim-9` tests alone passed. A fork of the threaded
+  Haskell runtime while other tests run is the likely cause, not confirmed.

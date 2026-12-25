@@ -113,6 +113,11 @@ module Morloc.Typecheck.Internal
     -- * primitive constraint discharge (Stage 9 of the tables refactor)
   , reduceConstraint
   , dischargeConstraints
+  , rowConditions
+  , rowOperatorScope
+  , explainCondition
+  , writtenCondition
+  , mapConstraintTypes
   , normaliseSet
 
     -- * nat label helpers
@@ -142,6 +147,7 @@ module Morloc.Typecheck.Internal
   ) where
 
 import Morloc.Data.Zip (indexed, zipExact, zipPrefix, zipSame)
+import Data.Graph (flattenSCC, stronglyConnComp)
 import qualified Data.List
 import Data.Functor.Const (Const (..))
 import Data.Functor.Identity (Identity (..))
@@ -160,6 +166,7 @@ import Morloc.Namespace.Type
 import qualified Morloc.Typecheck.NatSolver as NS
 import qualified Morloc.Typecheck.StrSolver as SS
 import qualified Morloc.Typecheck.RecSolver as RS
+import qualified Morloc.Typecheck.RowConditions as RC
 import qualified Morloc.Typecheck.ListSolver as LS
 import qualified Morloc.Typecheck.SetSolver as SetS
 import qualified Morloc.TypeEval as TE
@@ -479,87 +486,132 @@ isStrLitE :: TypeU -> Bool
 isStrLitE (StrLitU _) = True
 isStrLitE _ = False
 
--- | Walk gammaConstraints, discharging each obligation against the final
--- substitution. The algorithm has three outcomes per constraint:
---
---   1. @apply g c@ then @reduceConstraint@ returns 'Right Nothing'
---      (fully decided as true): drop it.
---   2. Returns 'Left msg' (contradiction): the whole pass fails with
---      the first contradiction.
---   3. Returns 'Right (Just c')' (still deferred - typically because a
---      row variable, list variable, etc., is not yet ground): the
---      constraint is checked against @gammaAssumedConstraints@. If
---      @c'@ is identical (after applying gamma) to one of the
---      assumptions, the obligation is "subsumed" by what the current
---      function's signature already declared, and we drop it.
---      Otherwise we either keep it for a later pass (if the algorithm
---      is being run mid-typecheck) or report it as an unsolved-
---      constraint error (if we are at end-of-typecheck).
---
--- Constraint propagation algorithm. A function body is allowed to use
--- any constraint that the function's signature has declared. When the
--- body invokes another function whose signature carries an obligation,
--- the obligation is renamed to fresh per-call names and queued. After
--- the body's gamma has solved everything that *can* be solved at this
--- function's level, a leftover obligation is one of two things:
---
---   * Equivalent (after apply) to a declared assumption - meaning the
---     caller has already promised this. We discharge it: the obligation
---     is the caller's promise.
---   * Not equivalent to anything - meaning the body needs more than the
---     signature declares. That is a real error: the user must add the
---     missing constraint to the function's @=>@ clause (or change the
---     body so the constraint is no longer needed).
---
--- This is essentially the same shape as Haskell's "missing class
--- constraint" diagnostic, restricted to morloc's primitive Member /
--- Subset / Disjoint forms. Equivalence is structural after gamma
--- application - two constraints are subsumed when their applied forms
--- are exactly @==@. We do not attempt logical implication (e.g.,
--- @CSubset a b /\ CSubset b c => CSubset a c@); subsumption is the
--- conservative-but-decidable approximation.
-dischargeConstraints :: Scope -> Gamma -> Either MDoc Gamma
-dischargeConstraints scope g = case go (gammaConstraints g) [] of
-  Left msg -> Left (pretty msg)
-  Right kept -> Right (g { gammaConstraints = kept })
+-- | The conditions the row operators of a type state (TAB-7), less those that
+-- hold by construction. The scope is 'rowOperatorScope'.
+rowConditions :: Scope -> TypeU -> [Constraint]
+rowConditions operators = filter (not . RC.holds []) . concatMap here . rowOperators operators
   where
-    -- | An obligation is subsumed by an assumption when the two are
-    -- structurally equal after applying the same gamma to both. The
-    -- assumption already had gamma applied (via @apply g a@), so the
-    -- obligation must be applied symmetrically before comparison.
-    -- @Nothing@ in the assumption slot (top-level had no signature)
-    -- means there are no assumptions to subsume against.
-    assumed :: [Constraint]
-    assumed = case gammaAssumedConstraints g of
-      Just cs -> map (apply g) cs
-      Nothing -> []
+    here t = case t of
+      RecUnionU a b -> [CDisjoint (names a) (names b)]
+      RecExtendU k _ rest | rest /= RecEmptyU -> [CDisjoint (listed [StrLitU k]) (names rest)]
+      ProjectFieldU r f -> [CMember f (names r)]
+      RecRestrictU r l -> [CSubset (ListToSetU l) (names r)]
+      _ -> []
+    -- a row whose names are written out is the set of them
+    names r = maybe (KeysU r) listed (written r)
+    listed = ListToSetU . ListLitU
+    written r = case r of
+      RecEmptyU -> Just []
+      RecExtendU k _ rest -> (StrLitU k :) <$> written rest
+      RecSingletonU f _ -> Just [f]
+      _ -> Nothing
 
-    -- | A constraint @c@ is subsumed iff @c == a@ for some assumption
-    -- @a@. Direct equality is sufficient because both sides have
-    -- already been ground out by gamma application.
-    subsumed :: Constraint -> Bool
-    subsumed c = c `elem` assumed
+-- | The row operators in a type, those in the aliases it names included.
+rowOperators :: Scope -> TypeU -> [TypeU]
+rowOperators operators t =
+  [t | isOperator t] <> held <> concatMap (rowOperators operators) (typeUChildren t)
+  where
+    held = case TE.expandHeadOnly operators t of
+      Just (ListLitU ts) -> ts
+      _ -> []
+    isOperator x = case x of
+      RecUnionU _ _ -> True
+      RecExtendU _ _ rest -> rest /= RecEmptyU
+      ProjectFieldU _ _ -> True
+      RecRestrictU _ _ -> True
+      _ -> False
 
-    -- A constraint can name a type alias -- `Subset {"b"} (Keys Cols)`
-    -- comes from `Restrict Cols ['b]`. The set reducers work on literals,
-    -- so the alias has to be expanded first or the constraint can never
-    -- discharge.
-    expandC c = case c of
-      Constraint n ts -> Constraint n (map expandT ts)
-      CMember a b -> CMember (expandT a) (expandT b)
-      CSubset a b -> CSubset (expandT a) (expandT b)
-      CDisjoint a b -> CDisjoint (expandT a) (expandT b)
-    expandT t = maybe t id (TE.reduceTypeLeaves scope t)
+-- | A scope in which each alias stands for the list of the row operators in
+-- its body, so that a use reads them without expanding the type, whose size
+-- can be exponential in the aliases'.
+rowOperatorScope :: Scope -> Scope
+rowOperatorScope scope = foldl enter Map.empty (concatMap flattenSCC (stronglyConnComp nodes))
+  where
+    nodes = [(v, v, concatMap named [body | (_, body, _, _, TypedefAlias) <- entries]) | (v, entries) <- Map.toList scope]
+    named t = [v | VarU v <- [t]] <> [v | AppU (VarU v) _ <- [t]] <> concatMap named (typeUChildren t)
+    enter done v = case Map.lookup v scope of
+      Just ((ps, body, doc, terminal, TypedefAlias) : _) ->
+        Map.insert v [(ps, ListLitU (rowOperators done body), doc, terminal, TypedefAlias)] done
+      _ -> done
 
-    go [] acc = Right (reverse acc)
-    -- apply, then expand aliases, then apply again: the second pass is
-    -- what lets `Keys` reduce now that its operand is a literal record.
-    go (c:cs) acc = case reduceConstraint (apply g (expandC (apply g c))) of
-      Left msg -> Left msg
-      Right Nothing -> go cs acc
-      Right (Just c')
-        | subsumed c' -> go cs acc
-        | otherwise   -> go cs (c':acc)
+-- | A condition on names in words, its variables by the names the program
+-- gives them.
+explainCondition :: Constraint -> MDoc
+explainCondition c = case c of
+  CMember f s -> one f <+> "must be one of" <+> set s
+  CSubset (SetLitU [e]) s -> explainCondition (CMember e s)
+  CSubset a s -> "each of" <+> set a <+> "must be one of" <+> set s
+  CDisjoint a b -> set a <+> "and" <+> set b <+> "must have no name in common"
+  Constraint _ _ -> prettyConstraint c
+  where
+    set s = case s of
+      SetLitU [e] -> one e
+      SetLitU es -> "the names" <+> hsep (punctuate "," (map one es))
+      ListToSetU l -> "the names in" <+> squotes (nameDoc l)
+      KeysU r -> "the columns of" <+> squotes (nameDoc r)
+      _ -> squotes (nameDoc s)
+    one f = case f of
+      StrLitU k -> dquotes (pretty k)
+      _ -> "the name" <+> squotes (nameDoc f)
+
+-- | A condition on names as a signature writes it.
+writtenCondition :: Constraint -> MDoc
+writtenCondition c = case c of
+  CMember f s -> "Member" <+> nameDoc f <+> set s
+  CSubset a s -> "Subset" <+> set a <+> set s
+  CDisjoint a b -> "Disjoint" <+> set a <+> set b
+  Constraint _ _ -> prettyConstraint c
+  where
+    set s = case s of
+      SetLitU es -> parens ("ListToSet" <+> list (map nameDoc es))
+      ListToSetU l -> parens ("ListToSet" <+> nameDoc l)
+      KeysU r@(RecVarU _) -> parens ("Keys" <+> nameDoc r)
+      KeysU r -> parens ("Keys" <+> parens (nameDoc r))
+      _ -> nameDoc s
+
+-- | A name, row or list by the variable names the program gives.
+nameDoc :: TypeU -> MDoc
+nameDoc t = case t of
+  StrLitU k -> "'" <> pretty k
+  KVarU (v, _) -> written v
+  ListVarU v -> written v
+  SetVarU v -> written v
+  RecUnionU a b -> nameDoc a <+> "+" <+> nameDoc b
+  RecDiffListU a l -> parens (nameDoc a <+> "-" <+> nameDoc l)
+  RecSingletonU f a -> "Singleton" <+> nameDoc f <+> prettyTypeU a
+  ListLitU es -> list (map nameDoc es)
+  AppU (VarU v) [f] | v == BT.list -> list [nameDoc f]
+  VarU v -> written v
+  _ -> prettyTypeU t
+  where
+    written v = pretty (MT.takeWhile (`notElem` ['@', '`']) (unTVar v))
+
+mapConstraintTypes :: (TypeU -> TypeU) -> Constraint -> Constraint
+mapConstraintTypes f c = case c of
+  Constraint cls ts -> Constraint cls (map f ts)
+  CMember a b -> CMember (f a) (f b)
+  CSubset a b -> CSubset (f a) (f b)
+  CDisjoint a b -> CDisjoint (f a) (f b)
+
+-- | Decide the conditions a gamma's terms need (TAB-7), under its solutions.
+-- One that cannot hold is an error at its term; one neither shown to hold
+-- nor following from the signature's own is returned.
+dischargeConstraints :: Scope -> Gamma -> Either (Int, Text) [(Int, Constraint)]
+dischargeConstraints scope g = catMaybes <$> mapM decide (gammaConstraints g)
+  where
+    decide (i, c) = case reduceConstraint c' of
+      Left msg -> Left (i, msg)
+      Right (Just left) | not (RC.holds assumed left) -> Right (Just (i, left))
+      _ -> Right Nothing
+      where
+        c' = expanded c
+
+    assumed = maybe [] (map expanded) (gammaAssumedConstraints g)
+
+    -- A constraint can name a type alias: `Subset {"b"} (Keys Cols)` comes
+    -- from `Restrict Cols ['b]`. It is expanded, and what it holds reduced,
+    -- before the names are compared.
+    expanded = apply g . mapConstraintTypes (expandTransparentAliases scope) . apply g
 
 ----------------------------------------------------------------------
 
@@ -708,7 +760,7 @@ instance Applicable Gamma where
       , gammaSolved = Map.map (apply g1) (gammaSolved g2)
       , gammaKindSubs = Map.map (apply g1) (gammaKindSubs g2)
       , gammaEffSubs = Map.map (applyEff g1) (gammaEffSubs g2)
-      , gammaConstraints = map (apply g1) (gammaConstraints g2)
+      , gammaConstraints = map (second (apply g1)) (gammaConstraints g2)
       , gammaWanteds = [w {wPred = apply g1 (wPred w)} | w <- gammaWanteds g2]
       }
     where
@@ -2651,7 +2703,7 @@ openRigidGamma vs constrained g =
     , gammaExist = Map.union (Map.fromList [(v, slot) | (slot, VarG v) <- IntMap.toList (gammaContext g), Set.member v vs]) (gammaExist g)
     , gammaSolved = Map.map open (gammaSolved g)
     , gammaKindSubs = Map.map open (gammaKindSubs g)
-    , gammaConstraints = map (mapConstraintTypes open) (gammaConstraints g)
+    , gammaConstraints = map (second (mapConstraintTypes open)) (gammaConstraints g)
     , gammaWanteds = [w {wPred = mapConstraintTypes open (wPred w)} | w <- gammaWanteds g]
     , gammaDeferred = [(open a, open b) | (a, b) <- gammaDeferred g]
     , gammaDeferredAt = Map.mapKeys (\(a, b) -> (open a, open b)) (gammaDeferredAt g)
@@ -2673,11 +2725,6 @@ openRigidGamma vs constrained g =
       ExistG v (ps, po) (rs, ro) -> ExistG v (map open ps, po) ([(k, open t) | (k, t) <- rs], ro)
       SolvedG v t -> SolvedG v (open t)
       _ -> e
-    mapConstraintTypes f c = case c of
-      Constraint cls ts -> Constraint cls (map f ts)
-      CMember a b -> CMember (f a) (f b)
-      CSubset a b -> CSubset (f a) (f b)
-      CDisjoint a b -> CDisjoint (f a) (f b)
 
 -- | Find an unsolved ExistG by TVar. O(log N) via gammaExist index.
 -- Returns the slot and entry if found.

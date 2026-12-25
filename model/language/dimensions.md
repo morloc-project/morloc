@@ -150,7 +150,7 @@ input, a sourced function's result), is observed: no equation solves it, and
 every condition over it must hold for each value it may take, given the
 command's own domain, which its input is checked against (DIM-3). A
 condition that does not is a type error at its term, unless a check is
-placed for it (DIM-3). A signature that labels the value and states
+placed for it (DIM-3, TAB-7). A signature that labels the value and states
 the relation moves the check to the command's input:
 `h :: w@Int -> Vector (m + w - 1) Int -> Int` may call `roll w`, and its
 input is checked for `m >= 0`.

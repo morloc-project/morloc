@@ -1,0 +1,34 @@
+module main (joined, joinedRows, named, pick, countdown, viaPy, viaR)
+
+import root-py
+import root-r
+import table-py
+import table-r
+
+source Py from "foo.py" ("mk", "mk2")
+mk :: Table 3 {x=Int, y=Str}
+mk2 :: Table 3 {z=Int}
+
+-- The input could hold two tables that share a column.
+joined :: Table n r1 -> Table n r2 -> Table n (r1 + r2)
+joined a b = cbind a b
+
+joinedRows :: Int
+joinedRows = nrow (joined mk mk2)
+
+-- The same, with no pool.
+pick :: Member f (Keys {x=Int, y=Str}) => f@Str -> Str
+pick f = f
+
+named :: Str
+named = pick "y"
+
+-- A recursion is called by name, so it must be built though it is skipped.
+countdown :: Member f (Keys {x=Int, y=Str}) => f@Str -> Int -> Int
+countdown f n = ? n <= 0 = 0 : countdown f (n - 1) + 1
+
+viaPy :: Int -> Int
+viaPy n = countdown "x" n
+
+viaR :: Int -> [Int]
+viaR n = [countdown "y" n, nrow mk]

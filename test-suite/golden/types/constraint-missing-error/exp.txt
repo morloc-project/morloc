@@ -1,1 +1,6 @@
-Unsolved constraint(s) on "callerOmits"; add to its signature: Subset {"z"} (Keys a)
+main.loc:19:17: error:
+This term needs a condition on names that is not known to hold (TAB-7): "z" must be one of the columns of 'r'. If the names are those of a signature, as of 'callerOmits', state it there: Subset (ListToSet [ 'z ]) (Keys r). A name known only at run time must be replaced by one written in the program.
+   |
+19 | callerOmits t = hasZ t
+   |                 ^
+

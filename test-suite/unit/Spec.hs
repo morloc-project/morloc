@@ -39,6 +39,7 @@ import Spec.Listing
 import Spec.Streams
 import Spec.GeneratedTypes
 import Spec.Polymorphism
+import Spec.Tables
 
 specTests :: TestTree
 specTests =
@@ -63,6 +64,7 @@ specTests =
     , cls24Tests
     , localOption (mkTimeout 5000000) cls5ChainTests
     , localOption (mkTimeout 5000000) poly1Tests
+    , tableTests
     , localOption (mkTimeout 5000000) poly7Tests
     , localOption (mkTimeout 5000000) poly8Tests
     , localOption (mkTimeout 5000000) checkOnceTests

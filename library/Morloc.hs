@@ -42,6 +42,7 @@ import qualified Morloc.Build.Params as BP
 import qualified Data.Set as Set
 
 import Morloc.CodeGenerator.Constant (foldConstants)
+import Morloc.CodeGenerator.DimContract (uncoveredCondition)
 import Morloc.CodeGenerator.Docstrings (processDocstrings)
 import Morloc.CodeGenerator.EffectBoundary (checkEffectBoundaries, insertEffectBoundaries)
 import Morloc.CodeGenerator.Emit (TranslateFn, checkManifoldIds, emit, pool)
@@ -241,6 +242,24 @@ warnSkippedExport i = do
     Just (EV n) -> MM.warnAt i $ "skipping generic export" <+> squotes (pretty n) <> ": its type keeps a type variable, so it is not a command"
     Nothing -> return ()
 
+-- | The exports that are not commands because their signature states a
+-- condition on names that nothing would check (TAB-7). Each is warned about.
+skipConditionedExports :: [Int] -> MorlocMonad (Set.Set Int)
+skipConditionedExports exports = Set.fromList . catMaybes <$> mapM skip exports
+  where
+    skip i = uncoveredCondition i >>= maybe (return Nothing) (\why -> warnConditioned i why >> return (Just i))
+    warnConditioned i why = do
+      name <- MM.metaName i
+      case name of
+        Just (EV n)
+          | isInternalTerminalName n -> MM.throwCompilerBug $ "the synthesized command" <+> pretty n <+> "states a condition:" <+> why
+          | otherwise ->
+              MM.warnAt i $
+                "skipping export" <+> squotes (pretty n)
+                  <> ", which is not a command: nothing checks, when a command starts, the condition on names its signature states (TAB-7):"
+                  <+> why
+        Nothing -> return ()
+
 -- | Record trees left unrealized because their type is generic, keeping the
 -- first entry for a name.
 recordSkippedGeneric :: [(Int, Type)] -> MorlocMonad ()
@@ -437,9 +456,14 @@ emitRealized translateFn realized =
         exports <- MM.gets stateExports
         let exportSet = Set.fromList exports
             isExported (AnnoS (Idx midx _) _ _, _) = Set.member midx exportSet
-            exportedRASTs = filter isExported concreteRASTs
-            helperRASTs = map fst (filter (not . isExported) concreteRASTs)
-        (nexus, envspec, wrappers) <- Nexus.generate concreteGASTs exportedRASTs helperRASTs
+        skipped <- skipConditionedExports
+          ([i | AnnoS (Idx i _) _ _ <- map fst concreteGASTs, Set.member i exportSet]
+            <> [i | AnnoS (Idx i _) _ _ <- map fst concreteRASTs, Set.member i exportSet])
+        -- A skipped export stays in its pool, where another command may call it.
+        let isSkipped (AnnoS (Idx i _) _ _, _) = Set.member i skipped
+            isCommand t = isExported t && not (isSkipped t)
+            (exportedRASTs, helperRASTs) = map fst <$> partition isCommand concreteRASTs
+        (nexus, envspec, wrappers) <- Nexus.generate (filter (not . isSkipped) concreteGASTs) exportedRASTs helperRASTs
         MM.startCounter
         pools <-
           lowerPools (map fst concreteRASTs)
