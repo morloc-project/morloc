@@ -183,6 +183,14 @@
   `STATE/cache/rust-build`; it does not know `STATE/cache/rust-standalone`,
   where `morloc compile` builds, each over 100 MB. The same holds for what
   builds before ART-7 left in either (128 GB in the dev env on 2026-11-23).
+- **Some units of local crates stay in the cargo cache.** [reproduced with
+  cargo 1.100.1, 2026-12-25] Gap beside ART-8; never reused, so only disk is
+  lost. Cargo reports a unit only once it is built, so a local crate that
+  fails to compile leaves its directory at every attempt. With the cache
+  layout of older cargos a `cdylib` is reported without its hash, and its
+  `.fingerprint` directory stays. A registry crate that depends on a crate
+  patched in from a path (`.cargo/config.toml`) is compiled anew at every
+  build, and stays too.
 - **The shared Rust target dir grows without bound: dependency copies.**
   [measured 2026-11-23] ART-7 gives no bound for them. Libraries took about 22 GB of
   `deps/` (rlib 16.2, rmeta 3.7, proc-macro .so 2.2), with many builds of

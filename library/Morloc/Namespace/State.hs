@@ -87,6 +87,7 @@ module Morloc.Namespace.State
   , StubState (..)
   , StubFile (..)
   , OwnCrate (..)
+  , LocalCrates (..)
   , PoolToolchain (..)
   , Standalone (..)
   , Libc (..)
@@ -1350,6 +1351,22 @@ data OwnCrate = OwnCrate
   , ownOutputs :: [Path]
   -- ^ the cache's profile directories, from which the crate is removed
   , ownCommands :: [SysCommand]
+  , ownLocal :: LocalCrates
+  }
+  deriving (Show, Ord, Eq)
+
+-- | How to find the crates of a build that are read from a path, and what
+-- they leave in the cache.
+data LocalCrates = LocalCrates
+  { locTree :: Text
+  -- ^ a command that prints each crate of the build as @cargo tree@ does
+  , locMessages :: Path
+  -- ^ where the build command writes cargo's messages, in JSON
+  , locMusl :: Bool
+  , locOurs :: [Path]
+  -- ^ directories of Morloc's own crates, which are kept current otherwise
+  , locFlags :: [String]
+  -- ^ the flags of the manifest's release profile
   }
   deriving (Show, Ord, Eq)
 

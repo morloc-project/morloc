@@ -58,6 +58,7 @@ import Morloc.Data.Doc ((<+>), line, vsep, pretty, render, squotes)
 import qualified Morloc.Data.Text as MT
 import qualified Morloc.Monad as MM
 import qualified Morloc.Build.CargoLock as CL
+import Morloc.Build.CargoOutput (LocalPackage (..), Unit (..), builtUnits, localPackages, packageSpec, unitOf)
 import Morloc.CodeGenerator.SystemConfig (Mismatch (..), installedRuntimeMismatches, strictToolchainError)
 import Morloc.Namespace.Prim
 import Morloc.Namespace.State
@@ -667,28 +668,57 @@ runSysCommand (SysRunMusl (Code cmd)) = do
   MM.runCommand "runSysCommand" (Musl.underMusl tools cmd)
 runSysCommand (SysOwnCrate crate) = runOwnCrate crate
 
--- | ART-6, ART-7. Cargo tells crates in a shared cache apart by name, not by
--- where they are, so the name is drawn when the build runs. The emitted files
--- keep the placeholder, since they are hashed into the program's cache keys.
+-- | ART-6 to ART-8. Cargo tells crates in a shared cache apart by name, not
+-- by where they are, so the pool crate's name is drawn when the build runs.
+-- The emitted files keep the placeholder, since they are hashed into the
+-- program's cache keys. A crate read from a path keeps its name, and a
+-- compiler flag drawn for the build sets it apart instead.
 runOwnCrate :: OwnCrate -> MorlocMonad ()
 runOwnCrate crate = do
   own <- liftIO $ do
     random <- withBinaryFile "/dev/urandom" ReadMode (`BS.hGet` 8)
     return . MT.pack $ "pool_" <> concatMap (printf "%02x") (BS.unpack random)
-  let rename = MT.replace (ownPlaceholder crate) own
+  let local = ownLocal crate
+      rename = MT.replace (ownPlaceholder crate) own
       renamed (SysRun (Code cmd)) = SysRun (Code (rename cmd))
       renamed (SysRunMusl (Code cmd)) = SysRunMusl (Code (rename cmd))
       renamed cmd = cmd
-      clean = forM_ (ownOutputs crate) $ \dir ->
-        forM_ [dir, dir </> "build", dir </> "deps", dir </> ".fingerprint"] $ \sub -> do
-          names <- SD.listDirectory sub `catchIOError` const (return [])
-          forM_ (filter (MT.unpack own `isPrefixOf`) names) $ \name ->
-            SD.removePathForcibly (sub </> name) `catchIOError` \e ->
-              hPutStrLn stderr ("warning: could not remove " <> sub </> name <> ": " <> show e)
+      flags = MT.pack . show $ locFlags local <> ["-Cmetadata=" <> MT.unpack own]
+      apart spec = MT.unlines ["", "[profile.release.package.\"" <> spec <> "\"]", "rustflags = " <> flags]
+  manifest <- liftIO $ MT.readFile (ownManifest crate)
+  liftIO $ MT.writeFile (ownManifest crate) (rename manifest)
+  tooled <- if locMusl local then Musl.underMusl <$> muslTools else return id
+  listed <- MM.runCommandWith "runOwnCrate" localPackages (tooled (locTree local))
+  ours <- liftIO $ (locOurs local <>) <$> mapM SD.canonicalizePath (locOurs local)
+  let isOurs path = any (\dir -> (dir <> "/") `isPrefixOf` path) ours
+      crates = Set.toList (Set.fromList [p | p <- listed, lpName p /= own, not (isOurs (lpPath p))])
+      readUnits = do
+        messages <- BS.readFile (locMessages local) `catchIOError` const (return "")
+        return [(p, u) | u <- builtUnits messages, p <- crates, unitOf p u]
       -- in IO, so that an interrupt and an I/O error run it too
       cleaningUp = mapReaderT (mapExceptT (mapWriterT (mapStateT (`finally` clean))))
-  liftIO $ MT.readFile (ownManifest crate) >>= MT.writeFile (ownManifest crate) . rename
-  cleaningUp $ mapM_ (runSysCommand . renamed) (ownCommands crate)
+      clean = do
+        units <- (\us -> [(lpName p, hash) | (p, u) <- us, hash <- unitHashes u]) <$> readUnits
+        SD.removeFile (locMessages local) `catchIOError` const (return ())
+        forM_ (ownOutputs crate) $ \dir -> do
+          forM_ [dir, dir </> "build", dir </> "deps", dir </> ".fingerprint"] $ \sub ->
+            removeEntries sub $ \entry -> MT.unpack own `isPrefixOf` entry || any ((`isInfixOf` entry) . ('-' :) . snd) units
+          forM_ units $ \(name, hash) -> removeEntries (dir </> "build" </> MT.unpack name) (== hash)
+  liftIO . MT.appendFile (ownManifest crate) . foldMap apart . Set.fromList $ map packageSpec crates
+  cleaningUp $ do
+    mapM_ (runSysCommand . renamed) (ownCommands crate)
+    reused <- liftIO $ filter (unitFresh . snd) <$> readUnits
+    case reused of
+      [] -> return ()
+      ((p, _) : _) -> MM.throwFailed $
+        "cargo took the crate" <+> squotes (pretty (lpName p)) <+> "at" <+> pretty (lpPath p)
+          <+> "from its cache, where it may be another project's. Please report this as a bug in Morloc."
+  where
+    removeEntries dir chosen = do
+      entries <- SD.listDirectory dir `catchIOError` const (return [])
+      forM_ (filter chosen entries) $ \entry ->
+        SD.removePathForcibly (dir </> entry) `catchIOError` \e ->
+          hPutStrLn stderr ("warning: could not remove " <> dir </> entry <> ": " <> show e)
 
 removeMatching :: Path -> MorlocMonad ()
 removeMatching pattern = do

@@ -297,12 +297,14 @@ run_lto() {
 # system's, and what cannot be built so is refused.
 run_ccompiler() {
     [[ -n "${MORLOC_TEST_STANDALONE_MUSL:-}" ]] || { echo "SKIP ccompiler: only --static compiles C for musl"; return; }
-    local kind d="$WORK/ccrate"
+    local kind f d="$WORK/ccrate"
     for kind in plain cpp zlib kernel ifunc; do
         mkdir -p "$d/$kind"
         cp -r "$HERE/cases/ccrate/." "$d/$kind"
         # A crate of its own in the shared build directory.
-        sed -i "s/part/part_$kind/g" "$d/$kind"/{package.yaml,code.rs,part/Cargo.toml}
+        for f in "$d/$kind"/{package.yaml,code.rs,part/Cargo.toml}; do
+            sed "s/part/part_$kind/g" "$f" > "$f.new" && mv "$f.new" "$f"
+        done
         mv "$d/$kind/part" "$d/$kind/part_$kind"
     done
     echo 'extern "C" long part_answer(long x) { return x; }' > "$d/cpp/part_cpp/part.cpp"

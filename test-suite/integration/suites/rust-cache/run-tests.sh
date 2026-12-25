@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # run-tests.sh -- Rust programs that share one cargo cache get their own code
-# (model/runtime/artifacts.md, ART-6 and ART-7).
+# (model/runtime/artifacts.md, ART-6 to ART-8).
 #
 # Usage: ./run-tests.sh
 # Two projects are built at one path, as in two containers that mount their
@@ -79,6 +79,36 @@ plain() { # plain PROJECT ANSWER
     echo "pub fn answer(x: i64) -> i64 { x + $2 }" > "$WORK/$1/code.rs"
 }
 
+# crate DIR NAME MORE_OF_THE_MANIFEST
+crate() {
+    mkdir -p "$1/src"
+    printf '[package]\nname = "%s"\nversion = "0.1.0"\nedition = "2021"\n%b' "$2" "${3:-}" > "$1/Cargo.toml"
+}
+
+# A project with a local crate that holds its number in four places: its own
+# code, a crate of its own beside it, a macro, and a file its build script
+# reads. All its files are older than any build.
+with_crates() { # with_crates PROJECT N
+    local at="$WORK/$1"
+    mkdir -p "$at"
+    printf 'name: proj\nversion: 0.1.0\nlocal-deps:\n  rust:\n    rc_outer:\n      path: outer\n' > "$at/package.yaml"
+    printf 'module proj (answer)\nsource Rust from "code.rs" ("answer")\ntype Rust => Str = "String"\nanswer :: Int -> Str\ntype Rust => Int = "i64"\n' > "$at/main.loc"
+    echo 'pub fn answer(_x: i64) -> String { rc_outer::answer() }' > "$at/code.rs"
+    crate "$at/outer" rc_outer '[dependencies]\nrc_inner = { path = "../inner" }\nrc_macro = { path = "../macro" }\n'
+    echo "pub fn answer() -> String { format!(\"$2 {} {} {}\", rc_inner::N, rc_macro::n!(), env!(\"RC_N\")) }" > "$at/outer/src/lib.rs"
+    echo 'fn main() { println!("cargo:rerun-if-changed=n.txt"); println!("cargo:rustc-env=RC_N={}", std::fs::read_to_string("n.txt").unwrap().trim()); }' > "$at/outer/build.rs"
+    echo "$2" > "$at/outer/n.txt"
+    crate "$at/inner" rc_inner
+    echo "pub const N: i64 = $2;" > "$at/inner/src/lib.rs"
+    crate "$at/macro" rc_macro '[lib]\nproc-macro = true\n'
+    echo "#[proc_macro] pub fn n(_: proc_macro::TokenStream) -> proc_macro::TokenStream { \"$2\".parse().unwrap() }" > "$at/macro/src/lib.rs"
+    find "$at" -type f -exec touch -t 202001010000 {} +
+}
+
+crates_left() {
+    find "$STATE/cache/rust-build" "$STATE/cache/rust-standalone" -name '*rc_*' ! \( -type d -empty \) 2> /dev/null
+}
+
 pools_left() {
     find "$STATE/cache/rust-build" "$STATE/cache/rust-standalone" -name 'pool_*' -newer "$WORK/start" 2> /dev/null
 }
@@ -116,6 +146,28 @@ if INTERRUPT=1 at fails build_here > /dev/null 2>&1; then
 else
     expect nothing-left "after a build that is interrupted" "" "$(pools_left)"
 fi
+
+for KIND in pool alone; do
+    export KIND
+    # One of the paths is spelled another way in a URL.
+    [[ "$KIND" == pool ]] || AT="$WORK/a t"
+    for n in 1 2; do
+        with_crates "crates-$n" "$n"
+        at "crates-$n" build_here > "$WORK/crates.log" 2>&1 || cat "$WORK/crates.log"
+        expect own-crates "$KIND: project $n at the path has its own crates" "\"$n $n $n $n\"" "$(at "crates-$n" ./prog answer 0 2>&1)"
+    done
+    echo 'pub const N: i64 = 3;' > "$WORK/crates-2/inner/src/lib.rs"
+    touch -t 201901010000 "$WORK/crates-2/inner/src/lib.rs"
+    CARGO_NET_OFFLINE=true at crates-2 build_here > "$WORK/crates.log" 2>&1 || cat "$WORK/crates.log"
+    expect own-crates "$KIND: a crate changed to an older file, without a network" '"2 3 2 2"' "$(at crates-2 ./prog answer 0 2>&1)"
+done
+KIND=pool AT="$WORK/at"
+expect crates-removed "after builds" "" "$(crates_left)"
+FAIL_AFTER_BUILD=1 at crates-1 build_here > /dev/null 2>&1 && fail "failed build" "it succeeded"
+expect crates-removed "after a build that fails" "" "$(crates_left)"
+INTERRUPT=1 at crates-1 build_here > /dev/null 2>&1 && fail "interrupted build" "it succeeded"
+expect crates-removed "after a build that is interrupted" "" "$(crates_left)"
+expect crates-removed "the program does not hold cargo's messages" "" "$(find "$WORK/crates-1" -name 'cargo-messages*')"
 
 pool_hash() { grep -o '"pool_hash": *"[0-9a-f]*"' "$1/prog-build/manifest.json"; }
 before="$(pool_hash "$WORK/a-pool")"

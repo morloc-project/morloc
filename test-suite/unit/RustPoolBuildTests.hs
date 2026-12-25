@@ -27,8 +27,10 @@ import Control.Concurrent (forkIO)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (SomeException, try)
 import Control.Monad (forM, forM_, replicateM_)
+import qualified Data.Text.Encoding as TE
 import qualified Data.Text.IO as TIO
 import Morloc.Build.CargoLock (mergeCargoLocks, mergeLockFiles)
+import Morloc.Build.CargoOutput
 import System.Directory (createDirectoryIfMissing, getTemporaryDirectory, removeDirectoryRecursive)
 import System.FilePath ((</>))
 import Morloc.Build.Params (LangParams, parseLangParamList)
@@ -82,6 +84,7 @@ rustPoolBuildTests =
   testGroup
     "Rust pool build"
     [ lockMergeTests
+    , cargoOutputTests
     , profileTests
     , envParamListTests
     , standaloneCrateTests
@@ -197,6 +200,42 @@ envParamListTests =
     , testCase "a malformed entry rejects the whole list" $
         assertLeft (parseLangParamList "rust:lto=off;nonsense")
     ]
+
+cargoOutputTests :: TestTree
+cargoOutputTests =
+  testGroup
+    "cargo's own account of a build"
+    [ testCase "the crates read from a path are found in cargo tree" $
+        localPackages (T.unlines
+          [ "pool v0.0.0 (/w/pools/rust)", "kern v0.1.0 (/my dir/kern)", "mac v0.1.0 (proc-macro) (/w/mac)"
+          , "kern v0.1.0 (/my dir/kern) (*)", "libc v0.2.1", "libc v0.2.1 (*)", "derive v1.0.0 (proc-macro)"
+          , "forked v1.0.0 (https://example.com/forked#abc123)" ])
+          @?= [ LocalPackage "pool" "0.0.0" "/w/pools/rust", LocalPackage "kern" "0.1.0" "/my dir/kern"
+              , LocalPackage "mac" "0.1.0" "/w/mac", LocalPackage "kern" "0.1.0" "/my dir/kern" ]
+    , testCase "a crate is named by its path, or by name when cargo may spell the path otherwise" $
+        map packageSpec [LocalPackage "kern" "0.1.0" "/w/a-b/kern", LocalPackage "kern" "0.1.0" "/my dir/kern"]
+          @?= ["path+file:///w/a-b/kern#kern@0.1.0", "kern"]
+    , testCase "a unit's hash is a directory in one cache layout" $
+        hashesOf (artifact "path+file:///w/kern#0.1.0" ["/c/release/build/kern/0123456789abcdef/out/libkern-0123456789abcdef.rlib"])
+          @?= [["0123456789abcdef"]]
+    , testCase "and ends a file's name in the other" $
+        hashesOf (artifact "path+file:///w/dir#kern@0.1.0" ["/c/release/deps/libkern-0123456789abcdef.rlib", "/c/release/deps/libkern-0123456789abcdef.rmeta"])
+          @?= [["0123456789abcdef"]]
+    , testCase "a build script's output directory counts" $
+        hashesOf "{\"reason\":\"build-script-executed\",\"package_id\":\"kern 0.1.0 (path+file:///w/kern)\",\"out_dir\":\"/c/release/build/kern-0123456789abcdef/out\"}"
+          @?= [["0123456789abcdef"]]
+    , testCase "a line cut short and other messages are passed over" $
+        builtUnits "{\"reason\":\"build-finished\",\"success\":true}\n{\"reason\":\"compiler-art" @?= []
+    , testCase "a unit belongs to the package of its id, not to another of its name" $
+        [ unitOf (LocalPackage "kern" "0.1.0" "/w/kern") (Unit i [] False)
+        | i <- [ "path+file:///w/kern#0.1.0", "path+file:///w/kern#kern@0.1.0", "kern 0.1.0 (path+file:///w/kern)"
+               , "registry+https://github.com/rust-lang/crates.io-index#kern@0.1.0", "path+file:///v/kern#0.1.0", "path+file:///w/kern#other@0.1.0" ]
+        ] @?= [True, True, True, False, False, False]
+    ]
+  where
+    hashesOf = map unitHashes . builtUnits
+    artifact pkg files = TE.encodeUtf8 $
+      "{\"reason\":\"compiler-artifact\",\"package_id\":\"" <> pkg <> "\",\"filenames\":[" <> T.intercalate "," ["\"" <> f <> "\"" | f <- files] <> "]}"
 
 lockMergeTests :: TestTree
 lockMergeTests =

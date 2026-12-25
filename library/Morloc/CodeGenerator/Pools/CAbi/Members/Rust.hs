@@ -3977,7 +3977,9 @@ makeTheMaker kind crateName locks = do
       forMusl = if musl then " --target " <> pretty Musl.muslTarget else "" :: MDoc
       buildCmd =
         (if musl then SysRunMusl else SysRun) . Code . render $
-          [idoc|MORLOC_HOME='#{homeD}' RUSTC_BOOTSTRAP=1 cargo build --release --manifest-path '#{manifestPath}' --target-dir '#{targetD}'#{forMusl}|]
+          cargo "build --release" <> [idoc| --target-dir '#{targetD}' --message-format=json-render-diagnostics > '#{pretty messages}'|]
+      messages = "pools" </> poolSubdir </> "cargo-messages.json"
+      cargo what = [idoc|MORLOC_HOME='#{homeD}' RUSTC_BOOTSTRAP=1 cargo #{what} --manifest-path '#{manifestPath}'#{forMusl}|] :: MDoc
       takeCmd =
         SysRun . Code . render $
           if SI.os == "darwin"
@@ -3993,6 +3995,13 @@ makeTheMaker kind crateName locks = do
         , ownManifest = "pools" </> poolSubdir </> "Cargo.toml"
         , ownOutputs = nubOrd [release, hostRelease]
         , ownCommands = [buildCmd, mergeCmd, takeCmd]
+        , ownLocal = LocalCrates
+            { locTree = render $ cargo "tree" <> " --edges normal,build --prefix none --format '{p}'"
+            , locMessages = messages
+            , locMusl = musl
+            , locOurs = [home </> "runtime", takeDirectory (rustBindingDir home)]
+            , locFlags = SC.rustPoolRustflags
+            }
         }
     ] <> [SysRequireMusl | musl]
 
