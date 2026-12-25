@@ -125,7 +125,6 @@ import qualified Morloc.Monad as MM
 import qualified Morloc.System as MS
 import qualified Morloc.CodeGenerator.Platform as P
 import qualified Morloc.CodeGenerator.SystemConfig as SC
-import qualified Morloc.ProgramBuilder.Musl as Musl
 import Morloc.RustBinding (rustBindingDir)
 import qualified Morloc.Version as MV
 import Morloc.Quasi
@@ -3861,6 +3860,9 @@ makeCargoDocs kind crateName deps localCrates home envPrefix profile =
         vsep $
           [ [idoc|cargo-features = ["profile-rustflags"]|]
           , ""
+          -- Cargo otherwise looks for a workspace in the directories above.
+          , "[workspace]"
+          , ""
           , "[package]"
           , "name = " <> nameLit
           , [idoc|version = "0.0.0"|]
@@ -3929,15 +3931,7 @@ rustString s = pretty ("\"" <> concatMap esc s <> "\"")
     esc '\n' = "\\n"
     esc c = [c]
 
--- | Build the Rust pool with @cargo build@ (one unified dependency resolution
--- over rustmorloc + any external crates, pinned by the shipped Cargo.lock),
--- merge the pins cargo
--- added into the environment lock, then copy the binary to the
--- @pool-rust.out@ path the manifest/nexus expect. @MORLOC_HOME@ is set on the
--- command so rustmorloc's build.rs locates libmorloc.so. The @--target-dir@ is
--- shared across programs so rustmorloc + deps compile once and cache (cargo's
--- own lock serialises concurrent builds; 'SysOwnCrate' gives the pool crate a
--- name of its own within that shared dir and removes its outputs from it).
+-- | The build of a generated crate, which 'SysOwnCrate' runs.
 makeTheMaker :: CrateKind -> Text -> RustLocks -> MorlocMonad [SysCommand]
 makeTheMaker kind crateName locks = do
   -- cargo is required at make time (a Rust pool is a Cargo project). Fail fast
@@ -3949,59 +3943,19 @@ makeTheMaker kind crateName locks = do
       MM.throwFailed
         "building a Rust pool requires `cargo` on PATH (install Rust: https://rustup.rs)"
   home <- MM.asks configHome
-  state <- MM.asks configState
   musl <- MM.gets (maybe False ((== MuslLibc) . standaloneLibc) . stateStandalone)
   let poolSubdir = ML.poolDirKey rustLang
-      outRel = pretty $ "pools" </> poolSubdir </> ML.makeExecutablePoolName rustLang
-      manifestPath = pretty $ "pools" </> poolSubdir </> "Cargo.toml"
-      poolLock = "pools" </> poolSubdir </> "Cargo.lock"
-      -- The shared cargo build cache is regenerable STATE, not runtime: it lives
-      -- under the state root, never inside the immutable runtime lib/.
-      -- A standalone crate has its own: it compiles the same crates with
-      -- other features, and its binary has the pool's name.
-      targetDir = state </> "cache" </> (if kind == PoolCrate then "rust-build" else "rust-standalone")
-      -- With a target named, cargo keeps what runs during the build apart.
-      hostRelease = targetDir </> "release"
-      release = if musl then targetDir </> Musl.muslTarget </> "release" else hostRelease
-      targetD = pretty targetDir
-      binPath = pretty $ release </> T.unpack crateName
-      homeD = pretty home
-      -- Paths are single-quoted: they are interpolated into a shell string and
-      -- $MORLOC_HOME (hence targetDir/binPath) may contain spaces.
-      -- Cargo keeps every pin of a consistent lock and fetches only what the
-      -- lock lacks or the cache does not hold, so a pool whose crates are all
-      -- pinned and cached needs no network. The build is never forced
-      -- offline: a crate's features can need a dependency the lock has no
-      -- table for, which only an online resolution can add. A user without
-      -- a network sets CARGO_NET_OFFLINE.
-      forMusl = if musl then " --target " <> pretty Musl.muslTarget else "" :: MDoc
-      buildCmd =
-        (if musl then SysRunMusl else SysRun) . Code . render $
-          cargo "build --release" <> [idoc| --target-dir '#{targetD}' --message-format=json-render-diagnostics > '#{pretty messages}'|]
-      messages = "pools" </> poolSubdir </> "cargo-messages.json"
-      cargo what = [idoc|MORLOC_HOME='#{homeD}' RUSTC_BOOTSTRAP=1 cargo #{what} --manifest-path '#{manifestPath}'#{forMusl}|] :: MDoc
-      takeCmd =
-        SysRun . Code . render $
-          if SI.os == "darwin"
-            then [idoc|mv '#{binPath}' '#{outRel}' && rm -rf '#{outRel}.dSYM' && cp -RL '#{binPath}.dSYM' '#{outRel}.dSYM'|]
-            else [idoc|mv '#{binPath}' '#{outRel}'|]
-      -- Runs only after a successful build, so a failed resolution never
-      -- writes anything into the environment lock.
-      mergeCmd = SysMergeCargoLock (rlBase locks) (rlEnv locks) poolLock
   return $
     [ SysRequireToolchain RustPoolToolchain
     , SysOwnCrate OwnCrate
         { ownPlaceholder = crateName
-        , ownManifest = "pools" </> poolSubdir </> "Cargo.toml"
-        , ownOutputs = nubOrd [release, hostRelease]
-        , ownCommands = [buildCmd, mergeCmd, takeCmd]
-        , ownLocal = LocalCrates
-            { locTree = render $ cargo "tree" <> " --edges normal,build --prefix none --format '{p}'"
-            , locMessages = messages
-            , locMusl = musl
-            , locOurs = [home </> "runtime", takeDirectory (rustBindingDir home)]
-            , locFlags = SC.rustPoolRustflags
-            }
+        , ownDir = "pools" </> poolSubdir
+        , ownKind = if kind == PoolCrate then "pool" else "standalone"
+        , ownMusl = musl
+        , ownOut = "pools" </> poolSubdir </> ML.makeExecutablePoolName rustLang
+        , ownOurs = [home </> "runtime", takeDirectory (rustBindingDir home)]
+        , ownFlags = SC.rustPoolRustflags
+        , ownLocks = (rlBase locks, rlEnv locks)
         }
     ] <> [SysRequireMusl | musl]
 

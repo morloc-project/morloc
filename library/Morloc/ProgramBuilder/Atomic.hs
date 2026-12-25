@@ -10,6 +10,7 @@ Maintainer  : z@morloc.io
 module Morloc.ProgramBuilder.Atomic
   ( exchangeDirs
   , withInheritedFlock
+  , LockMode (..)
   , withPolledFlock
   , withFdCopies
   , holdLock
@@ -67,14 +68,16 @@ withInheritedFlock path action =
       throwErrnoIfMinus1Retry_ "flock" (c_flock n 2)
       action (fromIntegral n)
 
--- | Run an action holding an exclusive flock on @path@, created if absent
+data LockMode = Exclusive | Shared
+
+-- | Run an action holding an flock on @path@, created if absent
 -- with the mode the umask leaves, so that users who share a directory share
 -- its locks. The first action runs if the lock is not free at once. The
 -- descriptor, whose number the second receives, is close-on-exec. The lock
 -- is tried for rather than waited on in the kernel, so that an interrupt
 -- ends the wait.
-withPolledFlock :: IO () -> FilePath -> (Int -> IO a) -> IO a
-withPolledFlock onWait path action =
+withPolledFlock :: LockMode -> IO () -> FilePath -> (Int -> IO a) -> IO a
+withPolledFlock mode onWait path action =
   bracket
     (openFd path ReadWrite defaultFileFlags {creat = Just 0o666, cloexec = True})
     closeFd
@@ -88,7 +91,7 @@ withPolledFlock onWait path action =
       got <- try' n
       unless got (poll n)
     try' n = do
-      r <- c_flock n 6
+      r <- c_flock n (case mode of Exclusive -> 6; Shared -> 5)
       if r == 0
         then return True
         else do

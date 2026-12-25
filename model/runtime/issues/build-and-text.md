@@ -178,11 +178,9 @@
 - **A killed Rust build leaves its crate in the cache.** [read
   2026-12-25] Gap beside ART-7. A build removes its crate's outputs when it
   ends, also on Ctrl-C, but any other signal ends `morloc` before that. The
-  leftovers are
-  never used. `mim clean` (mim ENV-12) removes those in
-  `STATE/cache/rust-build`; it does not know `STATE/cache/rust-standalone`,
-  where `morloc compile` builds, each over 100 MB. The same holds for what
-  builds before ART-7 left in either (128 GB in the dev env on 2026-11-23).
+  leftovers are never used. `mim clean` (mim ENV-12) removes those in the
+  shared caches, and those that older compilers left; those in a project's
+  `.morloc-rust` stay until that cache is emptied or deleted.
 - **Some units of local crates stay in the cargo cache.** [reproduced with
   cargo 1.100.1, 2026-12-25] Gap beside ART-8; never reused, so only disk is
   lost. Cargo reports a unit only once it is built, so a local crate that

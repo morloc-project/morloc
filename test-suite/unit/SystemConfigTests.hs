@@ -141,7 +141,7 @@ sourceTimesTests =
     , testCase "spec-shim-9-1" $ withTree "two-homes" $ \_ tree -> do
         let cache = tree <> "-cache"
             homes = ["one", "two", "three"]
-            install home = withRuntimeCache cache home [tree <> "-" <> home] $ \_ -> do
+            install home = withRuntimeCache cache home [tree <> "-" <> home] (return ()) $ \_ _ -> do
               stamped <- getModificationTime (tree <> "-" <> home </> "b.rs")
               threadDelay 100000
               ended <- getCurrentTime

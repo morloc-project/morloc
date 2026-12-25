@@ -1,3 +1,4 @@
+{-# LANGUAGE RankNTypes #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 {- |
@@ -39,11 +40,12 @@ import qualified Data.ByteString.Char8 as BC
 import qualified Data.Text.Encoding as TE
 import qualified GHC.Foreign as GF
 import GHC.IO.Encoding (getFileSystemEncoding)
+import Data.Char (isAlphaNum)
 import Data.List (isInfixOf, isPrefixOf, isSuffixOf)
 import qualified Morloc.Data.GMap as GMap
 import qualified Morloc.Module as Mod
 import qualified Morloc.ProgramBuilder.Install as Install
-import Morloc.ProgramBuilder.Atomic (exchangeDirs, holdLock, lockIsFree, releaseLock)
+import Morloc.ProgramBuilder.Atomic (exchangeDirs, holdLock, lockIsFree, releaseLock, LockMode (..), withPolledFlock)
 import Morloc.ProgramBuilder.Hook
 import System.Posix.Signals (signalProcess)
 import Control.Monad.Except (catchError, mapExceptT, throwError)
@@ -68,10 +70,14 @@ import Morloc.LangSupport (embeddedLangSupport, renderLangSupport)
 import Morloc.ProgramBuilder.Paths (buildDirName, buildMarker)
 import Morloc.ProgramBuilder.Standalone (publishStandalone, standaloneScripts)
 import qualified Morloc.ProgramBuilder.Musl as Musl
+import qualified Morloc.ProgramBuilder.RustCache as RC
+import Morloc.RustBinding (rustBindingDir)
+import qualified Morloc.Version as Version
 import qualified Morloc.System as MS
 import qualified System.Directory as SD
 import System.Environment (getEnvironment, getExecutablePath)
 import System.Exit (ExitCode (..))
+import qualified System.Info as SI
 import System.FilePath (takeDirectory, takeFileName)
 import Foreign.C.Error (Errno (..), eINVAL, eNOSYS, eNOTSUP, eOPNOTSUPP, eXDEV)
 import GHC.IO.Exception (IOException (ioe_errno))
@@ -79,7 +85,7 @@ import System.IO (IOMode (ReadMode), hPutStrLn, stderr, withBinaryFile)
 import Text.Printf (printf)
 import System.IO.Error (catchIOError, ioeGetFileName, isDoesNotExistError)
 import System.Process
-  ( CreateProcess (env, std_out)
+  ( CreateProcess (cwd, env, std_out)
   , StdStream (CreatePipe, Inherit)
   , callProcess
   , createProcess
@@ -282,6 +288,9 @@ buildProgram (manifest, wrappers, poolScripts) = do
   mProjectRoot <- MM.gets stateProjectRoot
   projectRoot <- liftIO $ SD.makeAbsolute (fromMaybe "." mProjectRoot)
   mEntry <- MM.gets stateEntryFile
+  isEvalRun <- MM.gets stateEvalMode
+  MM.modify' $ \st -> st
+    { stateRustCacheDir = if isInstall || isEvalRun || null mEntry then Nothing else Just (projectRoot </> ".morloc-rust") }
   source <- liftIO $ maybe (return "<expression>") SD.canonicalizePath mEntry
 
   emitOnly <- liftIO (Env.lookupFlag Env.testEmitOnly False)
@@ -657,71 +666,199 @@ requireMusl = muslTools >>= liftIO . Musl.probeMuslTools >>= maybe (return ()) (
 runSysCommand :: SysCommand -> MorlocMonad ()
 runSysCommand (SysRun (Code cmd)) = MM.runCommand "runSysCommand" cmd
 runSysCommand (SysRemoveMatching pattern) = removeMatching pattern
-runSysCommand (SysMergeCargoLock base envLock pool) =
-  liftIO (try (CL.mergeLockFiles base envLock pool)) >>= \r -> case r of
-    Left e -> MM.throwFailed $ "Cannot update" <+> pretty envLock <> ":" <+> pretty (show (e :: IOException))
-    Right () -> return ()
 runSysCommand (SysRequireToolchain kind) = requireStrictToolchain kind
 runSysCommand SysRequireMusl = requireMusl
-runSysCommand (SysRunMusl (Code cmd)) = do
-  tools <- muslTools
-  MM.runCommand "runSysCommand" (Musl.underMusl tools cmd)
 runSysCommand (SysOwnCrate crate) = runOwnCrate crate
 
--- | ART-6 to ART-8. Cargo tells crates in a shared cache apart by name, not
--- by where they are, so the pool crate's name is drawn when the build runs.
--- The emitted files keep the placeholder, since they are hashed into the
--- program's cache keys. A crate read from a path keeps its name, and a
--- compiler flag drawn for the build sets it apart instead.
+-- | ART-6 to ART-9. Build a program's crate in the shared cache if nothing of
+-- the project can reach what others take from there, and in a cache of the
+-- project's own otherwise.
 runOwnCrate :: OwnCrate -> MorlocMonad ()
 runOwnCrate crate = do
+  home <- MM.asks configHome
+  state <- MM.asks configState
+  stage <- liftIO SD.getCurrentDirectory
+  project <- MM.gets stateRustCacheDir
+  ownDeps <- MM.gets stateOwnRustDeps
+  let files = [ownDir crate </> f | f <- ["Cargo.toml", "Cargo.lock"]]
+      privately why = do
+        cached <- liftIO $ maybe (return False) (\d -> SD.doesDirectoryExist (d </> ownKind crate)) project
+        (if cached then MM.sayV else MM.say) $
+          "Building this program's Rust crates apart from the shared ones, because" <+> pretty why
+        privateBuild project
+  emitted <- liftIO $ mapM BS.readFile files
+  recorded <- liftIO $ RC.hasRecord state
+  let dirs = stage : maybe [] (pure . takeDirectory) project
+      wait = hPutStrLn stderr ("Waiting for morloc init to finish; it holds " <> RC.sharedLock state)
+      sharing = do
+        choice <- liftIO $ RC.sharedPlace home state dirs
+        case choice of
+          Left why -> return (Just why)
+          Right at -> buildCrate crate (Just at) (RC.sharedTarget state </> ownKind crate) (ownLocks crate)
+  refused <- case () of
+    _ | ownDeps -> return (Just "its package declares Rust crates")
+      | not recorded -> return (Just "`morloc init` has recorded no settings to share them under")
+      | otherwise -> inIO (withPolledFlock Shared wait (RC.sharedLock state) . const) sharing
+  forM_ refused $ \why -> do
+    liftIO $ forM_ (zip files emitted) (uncurry BS.writeFile)
+    privately why
+  where
+    privateBuild project = do
+      home <- MM.asks configHome
+      state <- MM.asks configState
+      usable <- liftIO $ maybe (return False) canHold project
+      stage <- liftIO SD.getCurrentDirectory
+      let dir = case project of
+            Just d | usable -> d
+            _ -> stage </> ".morloc-rust"
+          pins = dir </> "Cargo.lock"
+          own = ownDir crate </> "Cargo.lock"
+          build = do
+            liftIO $ RC.openPrivate state dir (Version.versionStr <> " " <> takeFileName (rustBindingDir home))
+            -- the versions this project's earlier builds settled on
+            known <- liftIO $ SD.doesFileExist pins
+            liftIO . when known $ do
+              CL.mergeLocksInto own (fst (ownLocks crate)) [pins, own]
+            _ <- buildCrate crate Nothing (dir </> ownKind crate) (fst (ownLocks crate), pins)
+            return ()
+      liftIO $ SD.createDirectoryIfMissing True dir
+      inIO (withPolledFlock Exclusive (hPutStrLn stderr ("Waiting for another build of this project; it holds " <> dir </> ".lock")) (dir </> ".lock") . const) build
+      unless usable . liftIO $ SD.removePathForcibly dir
+    canHold d = do
+      r <- try (SD.createDirectoryIfMissing True d >> SD.getPermissions d) :: IO (Either IOException SD.Permissions)
+      return (either (const False) SD.writable r)
+
+-- | Run an action inside an IO bracket.
+inIO :: (forall a. IO a -> IO a) -> MorlocMonad b -> MorlocMonad b
+inIO wrap = mapReaderT (mapExceptT (mapWriterT (mapStateT wrap)))
+
+-- | Build the crate in one cache. Cargo tells crates in a cache apart by
+-- name, not by where they are, so the crate's name is drawn when the build
+-- runs. The emitted files keep the placeholder, since they are hashed into
+-- the program's cache keys. A crate read from a path keeps its name, and a
+-- compiler flag drawn for the build sets it apart instead. With a place, the
+-- cache is the shared one, and the result is why it may not be used, if so.
+buildCrate :: OwnCrate -> Maybe (RC.Place, RC.Bounds) -> FilePath -> (Path, Path) -> MorlocMonad (Maybe String)
+buildCrate crate shared target (baseLock, envLock) = do
   own <- liftIO $ do
     random <- withBinaryFile "/dev/urandom" ReadMode (`BS.hGet` 8)
     return . MT.pack $ "pool_" <> concatMap (printf "%02x") (BS.unpack random)
-  let local = ownLocal crate
-      rename = MT.replace (ownPlaceholder crate) own
-      renamed (SysRun (Code cmd)) = SysRun (Code (rename cmd))
-      renamed (SysRunMusl (Code cmd)) = SysRunMusl (Code (rename cmd))
-      renamed cmd = cmd
-      flags = MT.pack . show $ locFlags local <> ["-Cmetadata=" <> MT.unpack own]
+  home <- MM.asks configHome
+  tools <- if ownMusl crate then Just <$> muslTools else return Nothing
+  stage <- liftIO SD.getCurrentDirectory
+  inherited <- liftIO getEnvironment
+  ours <- liftIO $ (ownOurs crate <>) <$> mapM SD.canonicalizePath (ownOurs crate)
+  let musl = maybe id Musl.underMusl tools
+      shown args = MT.unwords (["env " <> MT.unwords [MT.pack (k <> "=" <> MS.shellQuote v) | (k, v) <- fst (Musl.muslEnvironment t)] | Just t <- [tools]] <> ("cargo" : map MT.pack args))
+      manifest = ownDir crate </> "Cargo.toml"
+      messagesFile = ownDir crate </> "cargo-messages.json"
+      vars = maybe inherited (RC.placeEnv . fst) shared
+      ownVars = [("MORLOC_HOME", home), ("RUSTC_BOOTSTRAP", "1"), ("CARGO_BUILD_BUILD_DIR", target)]
+      place = (maybe stage (RC.placeDir . fst) shared, ownVars <> [kv | kv@(k, _) <- musl vars, k `notElem` map fst ownVars])
+      cargo args = args <> ["--manifest-path", stage </> manifest] <> (if ownMusl crate then ["--target", Musl.muslTarget] else [])
+      release = target </> (if ownMusl crate then Musl.muslTarget </> "release" else "release")
+      outputs = unique [release, target </> "release"]
+      flags = MT.pack . show $ ownFlags crate <> ["-Cmetadata=" <> MT.unpack own]
       apart spec = MT.unlines ["", "[profile.release.package.\"" <> spec <> "\"]", "rustflags = " <> flags]
-  manifest <- liftIO $ MT.readFile (ownManifest crate)
-  liftIO $ MT.writeFile (ownManifest crate) (rename manifest)
-  tooled <- if locMusl local then Musl.underMusl <$> muslTools else return id
-  listed <- MM.runCommandWith "runOwnCrate" localPackages (tooled (locTree local))
-  ours <- liftIO $ (locOurs local <>) <$> mapM SD.canonicalizePath (locOurs local)
-  let isOurs path = any (\dir -> (dir <> "/") `isPrefixOf` path) ours
-      crates = Set.toList (Set.fromList [p | p <- listed, lpName p /= own, not (isOurs (lpPath p))])
-      readUnits = do
-        messages <- BS.readFile (locMessages local) `catchIOError` const (return "")
-        return [unit | unit@(_, manifestPath, _) <- localUnits (builtUnits messages), not (maybe False isOurs manifestPath)]
-      -- in IO, so that an interrupt and an I/O error run it too
-      cleaningUp = mapReaderT (mapExceptT (mapWriterT (mapStateT (`finally` clean))))
+      isOurs path = any (\dir -> (dir <> "/") `isPrefixOf` path) ours
+      readUnits = builtUnits <$> (BS.readFile messagesFile `catchIOError` const (return ""))
+      -- the units of crates read from a path that are not Morloc's
+      localOf units = [unit | unit@(_, manifestPath, _) <- localUnits units, not (maybe False isOurs manifestPath)]
       clean = do
-        built <- readUnits
+        built <- localOf <$> readUnits
+        SD.removeFile messagesFile `catchIOError` const (return ())
         let units = [(name, hash) | (name, _, u) <- built, hash <- unitHashes u]
             -- cargo builds a unit again when a file it made is gone
-            unhashed = [f | (_, _, u) <- built, null (unitHashes u), f <- unitFiles u, any (`isPrefixOf` f) (ownOutputs crate)]
+            unhashed = [f | (_, _, u) <- built, null (unitHashes u), f <- unitFiles u, any (`isPrefixOf` f) outputs]
         forM_ unhashed $ \f -> removeEntries (takeDirectory f) (== takeFileName f)
-        SD.removeFile (locMessages local) `catchIOError` const (return ())
-        forM_ (ownOutputs crate) $ \dir -> do
+        forM_ outputs $ \dir -> do
           forM_ [dir, dir </> "build", dir </> "deps", dir </> ".fingerprint"] $ \sub ->
             removeEntries sub $ \entry -> MT.unpack own `isPrefixOf` entry || any ((`isInfixOf` entry) . ('-' :) . snd) units
           forM_ units $ \(name, hash) -> removeEntries (dir </> "build" </> MT.unpack name) (== hash)
-  liftIO . MT.appendFile (ownManifest crate) . foldMap apart . Set.fromList $ map packageSpec crates
-  cleaningUp $ do
-    mapM_ (runSysCommand . renamed) (ownCommands crate)
-    units <- liftIO readUnits
-    case [(name, manifestPath) | (name, manifestPath, u) <- units, unitFresh u] of
+  text <- liftIO $ MT.readFile manifest
+  let renamed = MT.replace (ownPlaceholder crate) own text
+  -- Never forced offline: a crate's features can need a dependency that the
+  -- lock has no table for. A user without a network sets CARGO_NET_OFFLINE.
+  liftIO $ MT.length renamed `seq` MT.writeFile manifest renamed
+  -- In a shared build any such crate is found afterwards, and refused.
+  when (null shared) $ do
+    (out, _) <- cargoOrFail shown place (cargo ["tree"] <> ["--edges", "normal,build", "--prefix", "none", "--format", "{p}"]) Nothing
+    let crates = Set.fromList [packageSpec p | p <- localPackages out, lpName p /= own, not (isOurs (lpPath p))]
+    liftIO . MT.appendFile manifest $ foldMap apart crates
+  inIO (`finally` clean) $ do
+    let args = cargo ["build", "--release"] <> ["--target-dir", target, "--message-format=json-render-diagnostics"]
+    (code, _, err) <- runCargo shown place args (Just messagesFile)
+    case code of
+      ExitFailure _
+        | Just (at, _) <- shared
+        , let withheld = RC.placeWithheld at
+              unlinked = "PATH" `Set.member` withheld && any (`MT.isInfixOf` err) ["linker `", "linking with `"]
+              missing = [v | v <- Set.toList withheld, length v > 2, MT.pack v `elem` wordsOf err] <> ["PATH" | unlinked]
+        , not (("could not compile `" <> own <> "`") `MT.isInfixOf` err) || not (null missing) ->
+            return . Just $ case missing of
+              v : _ -> "they did not build without the caller's " <> v
+              [] -> "they did not build with them"
+        | otherwise -> MM.systemCallError (shown args) "runOwnCrate" (MT.unpack err)
+      ExitSuccess -> do
+        MM.tell [err]
+        units <- liftIO readUnits
+        let local = localOf units
+        unless (own `elem` [name | (name, _, _) <- local]) . MM.throwFailed $
+          "cargo did not report which crates it built for" <+> pretty manifest
+            <> ", so they cannot be checked; run the build again, and report it as a bug in Morloc if this repeats."
+        refused <- case shared of
+          Nothing -> Nothing <$ refuseReused local
+          Just (at, roots) -> liftIO $ audit own isOurs release at roots units local
+        when (null refused) $ do
+          merged <- liftIO (try $
+            if isJust shared
+              then CL.mergeLockFiles baseLock envLock (ownDir crate </> "Cargo.lock")
+              else CL.mergeLocksInto envLock baseLock [ownDir crate </> "Cargo.lock", envLock])
+          case merged of
+            Left e -> MM.throwFailed $ "Cannot update" <+> pretty envLock <> ":" <+> pretty (show (e :: IOException))
+            Right () -> return ()
+          take' (release </> MT.unpack own) (ownOut crate)
+        return refused
+  where
+    wordsOf = MT.split (\c -> not (isAlphaNum c || c == '_'))
+    runCargo shown (dir, vars) args out = do
+      liftIO $ MT.hPutStrLn stderr ("$ " <> shown args)
+      exe <- fromMaybe "cargo" <$> liftIO (SD.findExecutable "cargo")
+      stage <- liftIO SD.getCurrentDirectory
+      let command = case out of
+            Nothing -> proc exe args
+            Just f -> proc "sh" (["-c", "exec \"$@\" > \"$0\"", stage </> f, exe] <> args)
+      (code, o, e) <- liftIO $ readCreateProcessWithExitCode command {cwd = Just dir, env = Just vars} ""
+      return (code, MT.pack o, MT.pack e)
+    cargoOrFail shown place args out = do
+      (code, o, e) <- runCargo shown place args out
+      if code == ExitSuccess then return (o, e) else MM.systemCallError (shown args) "runOwnCrate" (MT.unpack e)
+    refuseReused :: [(MT.Text, Maybe FilePath, Unit)] -> MorlocMonad ()
+    refuseReused local = case [(name, manifestPath) | (name, manifestPath, u) <- local, unitFresh u] of
       [] -> return ()
       ((name, manifestPath) : _) -> MM.throwFailed $
         "cargo took the crate" <+> squotes (pretty name) <> maybe "" ((" at" <+>) . pretty . takeDirectory) manifestPath
-          <+> "from its cache, where it may be another project's. It has been removed from there; run the build again."
+          <+> "from its cache, where it may be another version. It has been removed from there; run the build again."
           <+> "If this repeats, please report it as a bug in Morloc."
-    unless (own `elem` [name | (name, _, _) <- units]) . MM.throwFailed $
-      "cargo did not report which crates it built for" <+> pretty (ownManifest crate)
-        <> ", so they cannot be checked; run the build again, and report it as a bug in Morloc if this repeats."
-  where
+    audit own isOurs release place roots units local =
+      case [name | (name, _, _) <- local, name /= own] of
+        name : _ -> return (Just ("the crate " <> MT.unpack name <> " is read from a path"))
+        [] -> do
+          let ownIds = [unitPackage u | (_, _, u) <- local]
+              manifests = Map.fromList [(unitPackage u, m) | u <- units, Just m <- [unitManifest u]]
+              shareable =
+                [ (unitPackage u, takeDirectory <$> m, u)
+                | u <- units
+                , unitPackage u `notElem` ownIds
+                , let m = Map.lookup (unitPackage u) manifests
+                , not (maybe False isOurs m)
+                ]
+          RC.ownReports release (MT.unpack own) >>= RC.auditShared roots place shareable
+    take' from to
+      | SI.os == "darwin" = MM.runCommand "runOwnCrate" . MT.pack $
+          "mv " <> q from <> " " <> q to <> " && rm -rf " <> q (to <> ".dSYM") <> " && cp -RL " <> q (from <> ".dSYM") <> " " <> q (to <> ".dSYM")
+      | otherwise = MM.runCommand "runOwnCrate" . MT.pack $ "mv " <> q from <> " " <> q to
+    q = MS.shellQuote
     removeEntries dir chosen = do
       entries <- SD.listDirectory dir `catchIOError` const (return [])
       forM_ (filter chosen entries) $ \entry ->

@@ -136,10 +136,6 @@ Generated code that a language's own tools refuse.
   literal; the same text goes through escapeStringLit in Generic.hs
   (~852). Other escapers: escapeCxxStringLit, textEsc', rustEscape,
   rustString (no control characters), jsonEscape.
-- **Rust build paths are not shell-quoted.** [read, 2026-11-30] Rust.hs
-  (~3838-3846) wraps home, target and binary paths in bare single quotes;
-  a path holding `'` breaks or injects into the cargo command. C++ uses
-  shellQuote (Cpp.hs ~1078).
 - **A closure inside a captured aggregate does not cross with its owner.**
   [read, 2026-12-04] Grammars/Common.hs crossingClosures (~1524-1562)
   takes the signatures of bare function-typed captures only (`Just (FunF

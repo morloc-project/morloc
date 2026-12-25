@@ -87,7 +87,6 @@ module Morloc.Namespace.State
   , StubState (..)
   , StubFile (..)
   , OwnCrate (..)
-  , LocalCrates (..)
   , PoolToolchain (..)
   , Standalone (..)
   , Libc (..)
@@ -457,6 +456,10 @@ data MorlocState = MorlocState
   -- envspec.json). Set during nexus generation; read by the build's
   -- environment-provisioning hook so a program that USES a language triggers
   -- on-demand provisioning even when it declares no package dependencies.
+  , stateOwnRustDeps :: Bool
+  -- ^ a package read from a working tree declares Rust crates
+  , stateRustCacheDir :: Maybe Path
+  -- ^ where the program may keep a Rust cache of its own
   , stateEvalMode :: Bool
   -- ^ True when running in eval mode (restricts source/class/instance)
   , stateEnvPrefix :: Maybe FilePath
@@ -1333,17 +1336,9 @@ data Libc
 
 data SysCommand
   = SysRun Code
-  | -- | A command run with the tools that build for musl
-    -- ("Morloc.ProgramBuilder.Musl").
-    SysRunMusl Code
   | -- | Delete every file matching a path whose last component may hold @*@
     -- wildcards (a language's @remove@ build hook, see SRC-7).
     SysRemoveMatching Path
-  | -- | Merge a freshly built Rust pool's Cargo.lock into the environment
-    -- lock: @SysMergeCargoLock base env pool@ rewrites @env@ as @base@ plus
-    -- the crates in @env@ and @pool@ that @base@ lacks (see
-    -- "Morloc.Build.CargoLock").
-    SysMergeCargoLock Path Path Path
   | -- | In strict conda mode, refuse to go on if this build would run a
     -- program from outside the environment (see
     -- "Morloc.CodeGenerator.SystemConfig").
@@ -1354,31 +1349,25 @@ data SysCommand
     SysOwnCrate OwnCrate
   deriving (Show, Ord, Eq)
 
--- | A crate to be built in a cargo cache that other builds share.
+-- | The generated crate of a Rust program. Paths are below the build's
+-- staging directory unless they are absolute.
 data OwnCrate = OwnCrate
   { ownPlaceholder :: Text
   -- ^ the name in the emitted files, the same for every build of a program;
-  -- the manifest and the commands get the build's own name in its place
-  , ownManifest :: Path
-  , ownOutputs :: [Path]
-  -- ^ the cache's profile directories, from which the crate is removed
-  , ownCommands :: [SysCommand]
-  , ownLocal :: LocalCrates
-  }
-  deriving (Show, Ord, Eq)
-
--- | How to find the crates of a build that are read from a path, and what
--- they leave in the cache.
-data LocalCrates = LocalCrates
-  { locTree :: Text
-  -- ^ a command that prints each crate of the build as @cargo tree@ does
-  , locMessages :: Path
-  -- ^ where the build command writes cargo's messages, in JSON
-  , locMusl :: Bool
-  , locOurs :: [Path]
+  -- the manifest gets the build's own name in its place
+  , ownDir :: Path
+  , ownKind :: Path
+  -- ^ tells apart the caches of crates that build the runtime in other ways
+  , ownMusl :: Bool
+  , ownOut :: Path
+  -- ^ where the executable goes
+  , ownOurs :: [Path]
   -- ^ directories of Morloc's own crates, which are kept current otherwise
-  , locFlags :: [String]
+  , ownFlags :: [String]
   -- ^ the flags of the manifest's release profile
+  , ownLocks :: (Path, Path)
+  -- ^ the lock whose pins win, and the environment's, which gets the pins
+  -- a shared build adds
   }
   deriving (Show, Ord, Eq)
 
@@ -1500,6 +1489,8 @@ instance Defaultable MorlocState where
       , stateProjectRoot = Nothing
       , stateEntryFile = Nothing
       , stateEnvSpecLangs = []
+      , stateOwnRustDeps = False
+      , stateRustCacheDir = Nothing
       , stateEvalMode = False
       , stateEnvPrefix = Nothing
       , stateGuestObjects = []

@@ -108,6 +108,7 @@ defaultIgnorePatterns :: [String]
 defaultIgnorePatterns =
   [ ".git/"
   , ".morlocignore"
+  , ".morloc-rust/"
   ]
 
 -- | Copy all files from srcRoot to dstRoot, excluding files that match

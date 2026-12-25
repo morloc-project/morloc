@@ -177,11 +177,11 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            ~/.local/share/morloc/cache/rust-build
-            !~/.local/share/morloc/cache/rust-build/release/pool_*
-            !~/.local/share/morloc/cache/rust-build/release/deps/pool_*
-            !~/.local/share/morloc/cache/rust-build/release/.fingerprint/pool_*
-            !~/.local/share/morloc/cache/rust-build/release/build/pool_*
+            ~/.local/share/morloc/cache/rust-base
+            !~/.local/share/morloc/cache/rust-base/pool/release/pool_*
+            !~/.local/share/morloc/cache/rust-base/pool/release/deps/pool_*
+            !~/.local/share/morloc/cache/rust-base/pool/release/.fingerprint/pool_*
+            !~/.local/share/morloc/cache/rust-base/pool/release/build/pool_*
           key: rust-build-release-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('runtime/Cargo.lock', 'binders/rust/rustmorloc/Cargo.lock') }}
           restore-keys: rust-build-release-${{ steps.rust.outputs.cachekey }}-
       - name: Increase shared memory

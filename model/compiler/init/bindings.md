@@ -141,11 +141,11 @@ Code: conforms 2026-12-25
 The cargo cache belongs to the state root and the init lock to the home, so
 two homes that share a state (`MORLOC_STATE` set by hand) can run init at
 once. From setting the source's times (SHIM-8) until the artifacts are
-installed, an init holds a lock in the cache (`.morloc.lock`). Otherwise
+installed, an init holds a lock beside the cache (`.lock`). Otherwise
 one could install what the other built, or take the other's build for its
 own: libmorloc and the nexus would agree with each other but not with the
-header beside them. Program builds do not take the lock, since no build
-installs what another made (ART-6).
+header beside them. Program builds that use the cache share the lock, since
+an init may empty it (ART-9).
 
 ### SHIM-10 An init that is killed leaves no usable half
 Intent: ruled 2026-12-25

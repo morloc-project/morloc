@@ -197,7 +197,7 @@ wait_for() {
 }
 
 INIT_LOCK="$HOME3/.init.lock"
-CACHE_LOCK="$STATE3/cache/rust-build/.morloc.lock"
+CACHE_LOCK="$STATE3/cache/rust-base/.lock"
 (init3) > "$WORK/killed.log" 2>&1 &
 first=$!
 if ! wait_for 60 test -e "$WORK/started"; then

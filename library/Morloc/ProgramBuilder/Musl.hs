@@ -351,10 +351,9 @@ muslEnvironment tools =
   where
     concatWithUnit = T.unpack . T.intercalate "\x1f" . map T.pack
 
--- | A shell command run in 'muslEnvironment'.
-underMusl :: MuslTools -> T.Text -> T.Text
-underMusl tools cmd =
-  T.unwords $ ["env"] <> concat [["-u", T.pack v] | v <- gone] <> [T.pack (k <> "=" <> quote v) | (k, v) <- set] <> [cmd]
+-- | An environment changed as 'muslEnvironment' says.
+underMusl :: MuslTools -> [(String, String)] -> [(String, String)]
+underMusl tools vars = set <> [kv | kv@(k, _) <- vars, k `notElem` gone, k `notElem` map fst set]
   where
     (set, gone) = muslEnvironment tools
 

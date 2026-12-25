@@ -20,6 +20,7 @@ wrappers, and an independent 'Index' monad for local re-indexing passes.
 -}
 module Morloc.Monad
   ( MorlocReturn
+  , systemCallError
   , runMorlocMonad
   , builtinLangRegistry
   , runMorlocStack

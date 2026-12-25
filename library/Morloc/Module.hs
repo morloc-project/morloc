@@ -1406,8 +1406,12 @@ loadPackageMetadata isRoot dir = do
     Left err -> liftIO . ioError . userError $ MT.unpack err
     Right Nothing -> return ()
     Right (Just warning) -> MM.say (pretty warning)
+  library <- MM.asks configLibrary >>= liftIO . MS.canonicalizePath
+  real <- liftIO $ MS.canonicalizePath dir
+  let declares m = not (Map.null (packageRustDeps m)) || maybe False (not . Map.null) (Map.lookup "rust" (packageLocalDeps m)) || maybe False declares (packageTestDeps m)
+      installed = (library <> "/") `isPrefixOf` real
   state <- MM.get
-  MM.put (appendMeta meta state)
+  MM.put (appendMeta meta state) {stateOwnRustDeps = stateOwnRustDeps state || declares meta && not installed}
   return meta
   where
     appendMeta :: PackageMeta -> MorlocState -> MorlocState

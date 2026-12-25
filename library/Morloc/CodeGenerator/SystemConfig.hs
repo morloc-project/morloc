@@ -76,7 +76,8 @@ import System.Directory (canonicalizePath, createDirectoryIfMissing, createFileL
 import System.Environment (getEnvironment, lookupEnv, setEnv)
 import System.FilePath (splitSearchPath, takeDirectory, takeFileName)
 import System.IO (IOMode (ReadMode), hIsTerminalDevice, hPutStrLn, stderr, withFile)
-import Morloc.ProgramBuilder.Atomic (withFdCopies, withPolledFlock)
+import Morloc.ProgramBuilder.Atomic (LockMode (..), withFdCopies, withPolledFlock)
+import Morloc.ProgramBuilder.RustCache (Place (..), archiveTools, recordSettings, sharedLock)
 import System.Exit (ExitCode(..))
 import System.Process (CreateProcess(..), StdStream(..), createProcess, proc, readCreateProcessWithExitCode, readProcessWithExitCode, waitForProcess, withCreateProcess)
 import Control.Concurrent (forkIO)
@@ -116,7 +117,7 @@ withInitLock homeDir = withLockFile (homeDir </> ".init.lock")
 withLockFile :: FilePath -> (Int -> IO a) -> IO a
 withLockFile path act = do
   createDirectoryIfMissing True (takeDirectory path)
-  withPolledFlock (sayInfo True ("Waiting for another morloc init to finish; it holds " <> path)) path act
+  withPolledFlock Exclusive (sayInfo True ("Waiting for another morloc init or build to finish; it holds " <> path)) path act
 
 -- | SHIM-10: run a program that holds the given locks until it exits, even
 -- if this process is killed. A shell inherits the locks, waits for the
@@ -130,7 +131,7 @@ runHolding locks place verbose cmd args = do
   exitCode <- withFdCopies locks $ \copies -> do
     let closing = concatMap (\n -> " " <> show n <> ">&-") copies
         script = "\"$@\"" <> closing <> "; exit $?"
-    (_, _, _, ph) <- createProcess (proc "bash" (["-c", script, "morloc-init", cmd] ++ args)) {std_out = UseHandle stderr, cwd = fst <$> place, env = snd <$> place}
+    (_, _, _, ph) <- createProcess (proc "bash" (["--norc", "-c", script, "morloc-init", cmd] ++ args)) {std_out = UseHandle stderr, cwd = fst <$> place, env = snd <$> place}
     waitForProcess ph
   case exitCode of
     ExitSuccess -> return ()
@@ -141,13 +142,15 @@ runHolding locks place verbose cmd args = do
 -- init using the cache in between. The record lies in the cache, so that it
 -- always tells of the builds beside it. Cargo marks a cache as one only when
 -- it makes the directory, and refuses to clean one that is not marked.
-withRuntimeCache :: FilePath -> FilePath -> [FilePath] -> (Int -> IO a) -> IO a
-withRuntimeCache cache homeDir trees buildAndInstall =
-  withLockFile (cache </> ".morloc.lock") $ \lock -> do
+withRuntimeCache :: FilePath -> FilePath -> [FilePath] -> IO p -> (p -> Int -> IO a) -> IO a
+withRuntimeCache cache homeDir trees prepare buildAndInstall =
+  withLockFile (takeDirectory cache </> ".lock") $ \lock -> do
+    prepared <- prepare
+    createDirectoryIfMissing True cache
     marked <- doesFileExist (cache </> "CACHEDIR.TAG")
     unless marked $ writeFile (cache </> "CACHEDIR.TAG") "Signature: 8a477f597d28d172789f06886806bc55\n"
     stampTree (cache </> "morloc-runtime-source") homeDir trees
-    buildAndInstall lock
+    buildAndInstall prepared lock
 
 -- | The SLURM and sanitize settings an init builds with: an incremental init
 -- (the on-demand language add) keeps what the home records and can only turn
@@ -963,7 +966,8 @@ provisionRustRuntime locks verbose config homeDir = do
     -- the source it gets the same times.
     withRuntimeCache (Config.rustBuildDir config) homeDir
       (snapshot : [persistedAbs | srcAbs == persistedAbs, not persistedIsLink])
-      (\cacheLock -> installFromSnapshot (cacheLock : locks) snapshot)
+      (neutralPlace config)
+      (\place cacheLock -> installFromSnapshot place (cacheLock : locks) snapshot)
   if replacePersisted
     then do
       sayInfo verbose "Persisting the runtime source to $MORLOC_HOME/runtime"
@@ -976,15 +980,14 @@ provisionRustRuntime locks verbose config homeDir = do
   renameFile (buildIdFile homeDir <> ".new") (buildIdFile homeDir)
 
   where
-    installFromSnapshot held snapshot = do
+    installFromSnapshot place held snapshot = do
       script <- runtimeInstallScript snapshot >>= either (ioError . userError) return
-      -- Build into a WRITABLE target dir (the shared rust-build cache under
+      -- Build into a WRITABLE target dir (the shared cache under
       -- MORLOC_STATE), NOT the default `<source>/target`: in a container the
       -- Rust source is a read-only image layer, so cargo cannot write a
       -- target beside it.
       sayInfo verbose "Building and installing the runtime (libmorloc, morloc-nexus, morloc.h)"
       paths <- mapM MS.makeAbsolute [script, homeDir, Config.rustBuildDir config]
-      place <- neutralPlace
       runHolding held place verbose "env" ([Env.varName Env.initVerbose <> "=1" | verbose] ++ "bash" : paths)
         `catch` \(e :: IOError) -> ioError . userError $
           "building the runtime from " <> snapshot <> " failed (see the output above): " <> ioeGetErrorString e
@@ -1013,27 +1016,13 @@ installRustBinding verbose rewrite homeDir = do
     renameDirectory staging dir
   return (not done)
 
--- | The directory and environment init runs cargo in. Cargo reads
--- configuration files from its working directory upward, and the runtime is
--- not built by the settings of the project init is called in. The tools are
--- those found from there: relative paths are made absolute, and rustup's
--- choice for that directory, which program builds use too, is passed on.
-neutralPlace :: IO (Maybe (FilePath, [(String, String)]))
-neutralPlace = do
-  vars <- getEnvironment
-  settled <- forM vars $ \(name, value) -> (,) name <$> case name of
-    "PATH" -> DL.intercalate ":" <$> mapM MS.makeAbsolute (MS.splitSearchPath value)
-    _ | name `elem` toolVars && '/' `elem` value -> MS.makeAbsolute value
-    _ -> return value
-  rustup <- findExecutable "rustup"
-  toolchain <- case (rustup, lookup "RUSTUP_TOOLCHAIN" vars) of
-    (Just exe, Nothing) -> do
-      asked <- try (readProcessWithExitCode exe ["show", "active-toolchain"] "") :: IO (Either IOException (ExitCode, String, String))
-      return [("RUSTUP_TOOLCHAIN", t) | Right (ExitSuccess, out, _) <- [asked], t : _ <- [words out]]
-    _ -> return []
-  return (Just ("/", toolchain <> settled))
-  where
-    toolVars = ["CC", "CXX", "AR", "STRIP", "RUSTC", "CARGO_HOME", "RUSTUP_HOME"]
+-- | The directory and environment init runs cargo in: those of the shared
+-- builds that will use what it compiles (ART-9), which are recorded here.
+neutralPlace :: Config -> IO (Maybe (FilePath, [(String, String)]))
+neutralPlace config = do
+  place <- recordSettings (configHome config) (configState config)
+  target <- MS.makeAbsolute (Config.rustBuildDir config)
+  return (Just (placeDir place, ("CARGO_BUILD_BUILD_DIR", target) : placeEnv place))
 
 -- | Build the installed rustmorloc into the shared pool target dir with the
 -- default pool release profile, so that a first Rust pool build finds its
@@ -1044,8 +1033,9 @@ warmRustBinding locks verbose config homeDir = do
   sayInfo verbose "Warming the Rust pool build cache (rustmorloc's dependencies)"
   home <- MS.makeAbsolute homeDir
   target <- MS.makeAbsolute (Config.rustBuildDir config)
-  place <- neutralPlace
-  runHolding locks place verbose "env" $
+  withLockFile (sharedLock (configState config)) $ \cacheLock -> do
+   place <- neutralPlace config
+   runHolding (cacheLock : locks) place verbose "env" $
     [ Env.varName Env.home <> "=" <> home, "RUSTC_BOOTSTRAP=1", "cargo", "-Zprofile-rustflags"
     , "build", "--release", "--locked"
     , "--manifest-path", rustBindingDir home </> "Cargo.toml"
@@ -1211,36 +1201,10 @@ resolveToolName tool = do
   mEnv <- maybe (return Nothing) lookupEnv (toolEnvVar tool)
   return (fromMaybe tool mEnv)
 
--- | Ask the C compiler for the absolute path of a companion tool
--- (e.g. @cc -print-prog-name=ar@). Returns Nothing when the compiler cannot
--- resolve it (it echoes the bare name back, which has no path separator).
-compilerToolPath :: String -> String -> IO (Maybe FilePath)
-compilerToolPath cc tool = do
-  result <- try (readProcessWithExitCode cc ["-print-prog-name=" <> tool] "")
-              :: IO (Either SomeException (ExitCode, String, String))
-  return $ case result of
-    Right (ExitSuccess, out, _) ->
-      let path = reverse (dropWhile (`elem` (" \t\r\n" :: String)) (reverse out))
-      in if '/' `elem` path then Just path else Nothing
-    _ -> Nothing
-
--- | Export $AR and $STRIP for the cargo/cc-rs builds and the shim init scripts
--- when unset, derived from the resolved C compiler. Idempotent: an already-set
--- value (e.g. from a conda activation) is left untouched. conda ships these
--- tools only under a target-prefixed name, so a bare @ar@/@strip@ fallback
--- fails inside a conda env; asking the compiler resolves the prefixed tool.
+-- | Export $AR and $STRIP for the cargo/cc-rs builds and the shim init
+-- scripts when unset, as 'archiveTools' finds them.
 exportArchiveTools :: IO ()
-exportArchiveTools = do
-  cc <- resolveToolName "gcc"
-  mapM_ (ensure cc) [("AR", "ar"), ("STRIP", "strip")]
-  where
-    ensure cc (var, tool) = do
-      existing <- lookupEnv var
-      case existing of
-        Just v | not (null v) -> return ()
-        _ -> do
-          mp <- compilerToolPath cc tool
-          maybe (return ()) (setEnv var) mp
+exportArchiveTools = getEnvironment >>= archiveTools >>= mapM_ (uncurry setEnv)
 
 -- | Native-backend admission control. When strict mode is requested
 -- (@_MORLOC_STRICT_CONDA@, set by the native backend and by the native CI),

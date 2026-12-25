@@ -70,6 +70,8 @@ data Unit = Unit
   , unitHashes :: [String]
   -- ^ what sets the unit apart in the cache; none for some library kinds
   , unitFiles :: [FilePath]
+  , unitOutDir :: Maybe FilePath
+  -- ^ where a build script that ran wrote its files
   , unitFresh :: Bool
   -- ^ taken from the cache
   , unitManifest :: Maybe FilePath
@@ -89,7 +91,7 @@ builtUnits messages = [u | Just u <- map (JSON.decodeStrict >=> JSON.parseMaybe 
       fresh <- m .:? "fresh" .!= False
       manifest <- m .:? "manifest_path"
       let paths = files <> maybe [] pure out
-      return (Unit pkg (Set.toList (Set.fromList (concatMap (concatMap hashes . splitDirectories) paths))) files fresh manifest)
+      return (Unit pkg (Set.toList (Set.fromList (concatMap (concatMap hashes . splitDirectories) paths))) files out fresh manifest)
     hashes part =
       [ h
       | let h = reverse (takeWhile (/= '-') (reverse (takeWhile (/= '.') part)))

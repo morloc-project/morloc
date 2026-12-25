@@ -31,6 +31,7 @@ lock whose tables were resolved against a version it no longer holds.
 module Morloc.Build.CargoLock
   ( mergeCargoLocks
   , mergeLockFiles
+  , mergeLocksInto
   ) where
 
 import Data.List (sortOn)
@@ -122,11 +123,14 @@ tableDependencies ls = case break (T.isPrefixOf "dependencies") (map T.strip ls)
 -- never a torn one; two builds merging at once may lose one's additions,
 -- which costs that crate one more online resolution and nothing else.
 mergeLockFiles :: FilePath -> FilePath -> FilePath -> IO ()
-mergeLockFiles basePath envPath poolPath = do
+mergeLockFiles basePath envPath poolPath = mergeLocksInto envPath basePath [envPath, poolPath]
+
+-- | Write a lock that has the pins of @base@ and, for the crates it lacks,
+-- those of the first of the other locks that has the crate.
+mergeLocksInto :: FilePath -> FilePath -> [FilePath] -> IO ()
+mergeLocksInto envPath basePath others = do
   base <- TIO.readFile basePath
-  env <- readIfPresent envPath
-  pool <- readIfPresent poolPath
-  let merged = mergeCargoLocks (mergeCargoLocks base env) pool
+  merged <- foldl mergeCargoLocks base <$> mapM readIfPresent others
   createDirectoryIfMissing True (takeDirectory envPath)
   (tmp, h) <- openTempFileWithDefaultPermissions (takeDirectory envPath) (takeFileName envPath <> ".tmp")
   (TIO.hPutStr h merged >> hClose h) `onException` (hClose h >> removeFile tmp)
