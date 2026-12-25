@@ -15,7 +15,9 @@ Intent: proposed
 Code: conforms 2026-10-21
 
 An exported term whose type still has a type variable has no command line
-form. The build warns, naming it, and builds the other commands.
+form. The build warns, naming it, and builds the other commands. A term whose
+signature states a condition on names that nothing checks is skipped in the
+same way (TAB-7).
 
 ### CMD-3 `--* group:` lines in an export list group commands
 Intent: proposed
