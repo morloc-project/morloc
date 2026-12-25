@@ -100,6 +100,7 @@ fn affinity_cpus() -> usize {
     0
 }
 
+#[cfg(target_os = "linux")]
 fn parse_count(text: &str) -> u64 {
     let t = text.trim_matches(' ');
     if t.is_empty() || !t.bytes().all(|c| c.is_ascii_digit()) {

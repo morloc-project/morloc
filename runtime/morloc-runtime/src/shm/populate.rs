@@ -1,3 +1,4 @@
+#[cfg(target_os = "linux")]
 use super::*;
 
 /// Cross-platform file pre-allocation, used by the file-backed fallback
