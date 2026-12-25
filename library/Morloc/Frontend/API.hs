@@ -241,7 +241,7 @@ parse f (Code code) = do
             _ -> Map.empty
           walk = Walk entryKeys entryPath (Mod.wsPassedOver found)
       joinTestDeps metas0 [] (Map.keys mainDag)
-      parseImports walk mainDag mainState Map.empty pkgs0 rw0 metas0
+      parseImports walk mainDag mainState Map.empty (siblingsOf (fromMaybe "the program" f) entryKey (Map.keys mainDag)) pkgs0 rw0 metas0
   where
     -- Resolve an import to a file path. Local (.dot) imports are project
     -- files and are never downloaded. A missing bare/namespaced import is
@@ -277,17 +277,19 @@ parse f (Code code) = do
     -- packages' local modules of one name stay distinct. @pkgs@ holds each
     -- module's package and root, absent for the modules of a program that is
     -- no package's; @rw@ holds each renamed import's package root and
-    -- written name; @metas@ holds each loaded package's package.yaml.
+    -- written name; @metas@ holds each loaded package's package.yaml;
+    -- @sibs@ is of 'siblingsOf' each loaded file.
     parseImports ::
       Walk ->
       DAG MVar Import ExprI ->
       PState ->
       Map.Map Path MVar ->
+      Map.Map MVar (Path, [MVar]) ->
       Map.Map MVar (MVar, Path) ->
       Map.Map MVar (Path, MVar) ->
       Map.Map Text PackageMeta ->
       MorlocMonad (DAG MVar Import ExprI)
-    parseImports walk d s m pkgs rw metas = case unimported of
+    parseImports walk d s m sibs pkgs rw metas = case unimported of
       [] -> do
         -- transfer source positions from parser state into MorlocState
         MM.modify' (\st -> st
@@ -310,6 +312,13 @@ parse f (Code code) = do
               <> ", which names an installed module, but the program's own module has that name;"
               <+> "rename the program's module"
           [] -> return ()
+        -- MOD-1: only its own file's modules import a file's module other
+        -- than the root
+        forM_ (MDD.edgelist d) $ \(a, v) -> case Map.lookup v sibs of
+          Just (file, own) | a `notElem` own -> MM.throwRejected $
+            "Module" <+> squotes (pretty a) <+> "imports" <+> squotes (pretty v) <> ", which is declared inside"
+              <+> pretty file <+> "and can be imported only there; move it to a file of its own"
+          _ -> return ()
         -- PKG-22: an install build names each workspace member it reads
         -- from the plane instead of its tree
         let imported = Set.fromList [Mod.moduleKey mid | MV key <- Map.keys d, Right (mid, _) <- [Mod.parseModuleKey key]]
@@ -387,13 +396,17 @@ parse f (Code code) = do
                   Nothing -> (d3, [])
                 pkgs' = maybe pkgs (\v -> foldl (\acc k -> Map.insert k v acc) pkgs keys) pkg
                 rw' = Map.union rw (Map.fromList renamed)
-            parseImports walk d4 s' (Map.insert canonPath importedModule m) pkgs' rw' metas'
+            parseImports walk d4 s' (Map.insert canonPath importedModule m) (Map.union sibs (siblingsOf importPath importedModule keys)) pkgs' rw' metas'
       where
         -- all modules that have already been parsed
         parsed = Map.keysSet d
         -- find all (module to module) edges in the graph where the imported
         -- module has not yet been parsed
         unimported = filter (\(_, importMod) -> not (Set.member importMod parsed)) (MDD.edgelist d)
+
+    -- A file's modules but its root, each with the file and all its modules.
+    siblingsOf :: Path -> MVar -> [MVar] -> Map.Map MVar (Path, [MVar])
+    siblingsOf file root keys = Map.fromList [(k, (file, keys)) | k <- keys, k /= root]
 
     -- PKG-21: a package's test dependencies join a build once it reaches the
     -- package's test suite, before the suite's imports are installed, so

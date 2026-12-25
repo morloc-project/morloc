@@ -1,0 +1,4 @@
+module b (g)
+import .helper (k)
+g :: Int -> Int
+g x = k x

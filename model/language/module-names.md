@@ -6,7 +6,7 @@ Modules, imports, exports, and which declaration a name refers to across modules
 
 ### MOD-1 A file holds one or more modules
 Intent: ruled 2026-12-25
-Tests: spec-mod-1-1, spec-mod-1-2, spec-mod-1-3, spec-mod-1-4, spec-mod-1-5, spec-mod-1-6, spec-mod-1-7, spec-mod-1-8, spec-mod-1-9, spec-mod-1-10, spec-mod-1-11, spec-mod-1-12, spec-mod-1-13, spec-mod-1-14, spec-mod-1-15, spec-mod-1-16, spec-mod-1-17, spec-mod-1-18, spec-mod-1-19, spec-mod-1-20, spec-mod-1-21, spec-mod-1-22, spec-mod-1-23, spec-mod-1-24, spec-mod-1-25
+Tests: spec-mod-1-1, spec-mod-1-2, spec-mod-1-3, spec-mod-1-4, spec-mod-1-5, spec-mod-1-6, spec-mod-1-7, spec-mod-1-8, spec-mod-1-9, spec-mod-1-10, spec-mod-1-11, spec-mod-1-12, spec-mod-1-13, spec-mod-1-14, spec-mod-1-15, spec-mod-1-16, spec-mod-1-17, spec-mod-1-18, spec-mod-1-19, spec-mod-1-20, spec-mod-1-21, spec-mod-1-22, spec-mod-1-23, spec-mod-1-24, spec-mod-1-25, spec-mod-1-26, spec-mod-1-27, spec-mod-1-28
 Code: conforms 2026-12-25
 
 Each `module` keyword starts a new module, which runs until the next
@@ -17,7 +17,7 @@ Exactly one module of a file is imported by no other module of the file:
 the file's root. Every other module is a local module of the file's package
 with a one-part name. Another module of the file imports it as `.foo`
 (inside package `k`, its key is `k.foo`), and the root reaches it through
-such imports. The root is the program when the file is the entry, and is the
+such imports. A module of another file cannot import it. The root is the program when the file is the entry, and is the
 module an import of the file reaches: its name is the import's last
 component, or it is anonymous. The root of a file below the package's top
 directory has a key of two or more parts, so `.foo` is never that root. Any
