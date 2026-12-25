@@ -5,5 +5,7 @@ zzz = 0
 
 module helpers (g)
 
+import .m (zzz)
+
 g :: Int
-g = 2
+g = zzz

@@ -1,0 +1,6 @@
+module main (f)
+
+import .libcycle (v)
+
+f :: Int
+f = v

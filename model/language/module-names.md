@@ -5,17 +5,30 @@ Modules, imports, exports, and which declaration a name refers to across modules
 ## Modules
 
 ### MOD-1 A file holds one or more modules
-Intent: ruled 2026-11-15
-Tests: spec-mod-1-1, spec-mod-1-2, spec-mod-1-3, spec-mod-1-4, spec-mod-1-5, spec-mod-1-6
-Code: conforms 2026-11-18
+Intent: ruled 2026-12-25
+Tests: spec-mod-1-1, spec-mod-1-2, spec-mod-1-3, spec-mod-1-4, spec-mod-1-5, spec-mod-1-6, spec-mod-1-7, spec-mod-1-8, spec-mod-1-9, spec-mod-1-10, spec-mod-1-11, spec-mod-1-12, spec-mod-1-13, spec-mod-1-14, spec-mod-1-15, spec-mod-1-16, spec-mod-1-17, spec-mod-1-18, spec-mod-1-19, spec-mod-1-20, spec-mod-1-21, spec-mod-1-22, spec-mod-1-23, spec-mod-1-24, spec-mod-1-25
+Code: conforms 2026-12-25
 
 Each `module` keyword starts a new module, which runs until the next
-`module` keyword or the end of the file. A module body may be empty. The
-module an import reaches is the one whose name is the import's last
-component, or the file's anonymous module. Every other module in the file
-is a local module of the file's package: another module of the file
-imports it as `.foo` (inside package `k`, its key is `k.foo`). A sibling
-module and a local file of the same name are a load error.
+`module` keyword or the end of the file. A module body may be empty. Code
+before the first header is the module `main`, exporting everything.
+
+Exactly one module of a file is imported by no other module of the file:
+the file's root. Every other module is a local module of the file's package
+with a one-part name. Another module of the file imports it as `.foo`
+(inside package `k`, its key is `k.foo`), and the root reaches it through
+such imports. The root is the program when the file is the entry, and is the
+module an import of the file reaches: its name is the import's last
+component, or it is anonymous. The root of a file below the package's top
+directory has a key of two or more parts, so `.foo` is never that root. Any
+other two modules of a file have different last components, and no module imports a module named `main` of its own file. Any
+other file is a load error that names the modules at fault, whether it is
+the entry or is imported. A sibling module and a local file of the same name
+are a load error.
+
+Why: 2026-12-25, a module that a build left out took its errors and its
+instances with it. A program whose instance module was not imported used the
+derived instance in its place, silently.
 
 ### MOD-2 An export list names exactly what a module exports
 Intent: proposed

@@ -1,0 +1,9 @@
+module libtwo (v)
+
+v :: Int
+v = 1
+
+module spare (s)
+
+s :: Int
+s = nosuchname

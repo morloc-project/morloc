@@ -1,0 +1,6 @@
+module main (g)
+
+import .headfirst (f)
+
+g :: Int
+g = f

@@ -1,0 +1,11 @@
+module shapes (v)
+
+v :: Int
+v = 1
+
+module shapes-eq (w)
+
+import .shapes (v)
+
+w :: Int
+w = v

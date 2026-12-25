@@ -22,6 +22,7 @@ import Morloc.Data.Doc (pretty)
 import qualified Morloc.Data.Text as MT
 import qualified Morloc
 import qualified Morloc.Module as Mod
+import Morloc.Frontend.API (librarySpec)
 import Morloc.Frontend.TypeNames (homePath)
 import qualified Morloc.ProgramBuilder.Install as Install
 import qualified Morloc.Data.PoolHash as PoolHash
@@ -335,6 +336,13 @@ packageTests =
           "module helper (h)\n\nh :: Int\nh = 1\n\nmodule sibs (h)\n\nimport .helper (h)\n"
         install cfg (MT.pack dir) >>= accepted
         installedAt cfg "weena/sibs"
+    , testCase "an environment's record of a package reads the modules of one file" . withState $ \cfg -> do
+        tmp <- SD.getTemporaryDirectory
+        dir <- createTempDirectory tmp "morloc-pkg"
+        writePackage dir ["name: sibs", "library: weena"]
+          "module helper (h)\n\nh :: Int\nh = 1\n\nmodule sibs (h)\n\nimport .helper (h)\n"
+        r <- run cfg (librarySpec (dir </> "main.loc"))
+        either (assertFailure . show) (const (return ())) r
     , testCase "spec-pkg-1-4" . withState $ \cfg -> do
         remoteRepo "morloc-bio" "oldbio" ["name: oldbio"] (modLoc "oldbio")
         install cfg "github:morloc-bio/oldbio" >>= rejected "local"

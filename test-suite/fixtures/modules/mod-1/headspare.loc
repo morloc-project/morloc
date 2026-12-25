@@ -1,0 +1,7 @@
+f :: Int
+f = 1
+
+module spare (s)
+
+s :: Int
+s = nosuchname

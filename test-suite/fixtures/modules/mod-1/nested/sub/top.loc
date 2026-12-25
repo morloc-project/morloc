@@ -1,0 +1,13 @@
+module helper (h)
+
+import .top (x)
+
+h :: Int
+h = x
+
+module top (f)
+
+import .helper (h)
+
+f :: Int
+f = h

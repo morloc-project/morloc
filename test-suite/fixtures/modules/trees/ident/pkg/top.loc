@@ -1,0 +1,4 @@
+module top (x)
+
+x :: Int
+x = 1

@@ -1,0 +1,9 @@
+module (v)
+
+v :: Int
+v = 1
+
+module anonsame (p)
+
+p :: Int
+p = 1

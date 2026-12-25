@@ -1,0 +1,7 @@
+module main (g)
+
+import .sub.top (f)
+import .sub.part (v)
+
+g :: Int
+g = f

@@ -1,0 +1,8 @@
+module main (f)
+
+import .insts
+
+f :: Int
+f = 1
+
+module insts ()

@@ -87,7 +87,9 @@ librarySpec mainFile = do
             case Parser.readProgram Nothing (Just f) code ps mempty of
               Left (pos, e) -> MM.throwRejectedSource (posSrcLoc pos) (pretty e)
               Right (dag, _) -> do
-                let locals = unique [i | (_, es) <- Map.elems dag, (i, _) <- es, Mod.isLocalImport i, Map.notMember i dag]
+                fileRootName <- either MM.throwRejected return (fileRoot (pretty f) (pathPosition root f) code dag)
+                let siblings = [siblingKey Nothing n | n <- Map.keys dag, n /= fileRootName]
+                    locals = unique [i | (_, es) <- Map.elems dag, (i, _) <- es, Mod.isLocalImport i, i `notElem` siblings]
                 files <- mapM (Mod.findLocalModuleAt (MV (T.pack f)) root) locals
                 (seen', exprs) <- readFile' (f : seen) (files ++ rest)
                 return (seen', map fst (Map.elems dag) ++ exprs)
@@ -176,8 +178,13 @@ parse f (Code code) = do
         "An eval input is one expression in one module, but this eval input declares"
           <+> hsep (punctuate "," (map pretty (Map.keys mainDag0)))
       rejectBareSiblingImports mainDag0
-      mainDag1 <- either MM.throwRejected return (keyEntrySiblings mainDag0)
-      identity <- entryIdentity holder f code mainDag1
+      position <- MM.liftIO $ case (holder, f) of
+        (Just (_, root), Just path) -> pathPosition root <$> canonicalizePath path
+        _ -> return ""
+      rootName <- either MM.throwRejected return (fileRoot (maybe "The entry" pretty f) position code mainDag0)
+      let mainDag1 = keyEntrySiblings rootName mainDag0
+          anonymousRoot = "." `T.isPrefixOf` unMVar rootName || startsHeadless code
+      identity <- entryIdentity holder f (if anonymousRoot then Nothing else Just (unMVar rootName))
       -- The program's root is the root of the package whose tree holds the
       -- entry, else the entry's directory (MOD-6).
       let projectRoot = case identity of
@@ -199,13 +206,7 @@ parse f (Code code) = do
       -- local imports those of the package.
       (mainDag, pkgs0, rw0, entryKey) <- case identity of
         PackageEntry k root key -> do
-          -- a header with no name gives the entry the file's local name
-          let anonymous = fmap (\p -> MV ("." <> T.pack (MS.takeBaseName p))) f
-              entryKeys0 = [x | x <- Map.keys mainDag1, not (Mod.isLocalImport x) || Just x == anonymous]
-              rekey x
-                | x `elem` entryKeys0 = key
-                | Mod.isLocalImport x = siblingKey (Just (MV k)) x
-                | otherwise = x
+          let rekey x = if x == rootName then key else siblingKey (Just (MV k)) x
               keyed = Map.fromList [(rekey x, (renameModE (rekey x) e, edges)) | (x, (e, edges)) <- Map.toList mainDag1]
               (renamed, rws) =
                 foldl
@@ -213,17 +214,14 @@ parse f (Code code) = do
                   (keyed, [])
                   (Map.keys keyed)
           forM_ f $ \path -> MM.liftIO (Mod.nestedPackageFile root path) >>= mapM_ (nestedRefusal key path k root)
-          return (renamed, Map.fromList [(x, (MV k, root)) | x <- Map.keys renamed], Map.fromList rws, Just key)
+          return (renamed, Map.fromList [(x, (MV k, root)) | x <- Map.keys renamed], Map.fromList rws, key)
         StandaloneEntry _ -> do
           -- a header with no name, like no header, makes the entry the
           -- module main (MOD-23)
-          let anonymous = fmap (\p -> MV ("." <> T.pack (MS.takeBaseName p))) f
-              imported x = any (elem x . map fst . snd) (Map.elems mainDag1)
-              rekeyed x = Just x == anonymous && Map.notMember (MV "main") mainDag1 && not (imported x)
-              rekey x = if rekeyed x then MV "main" else x
-              entry = if any rekeyed (Map.keys mainDag1) then Just (MV "main") else Nothing
-          return (Map.fromList [(rekey x, (renameModE (rekey x) e, edges)) | (x, (e, edges)) <- Map.toList mainDag1], Map.empty, Map.empty, entry)
-      forM_ [x | x <- Map.keys mainDag, Map.notMember x mainDag0, Just x /= entryKey] $ \x -> do
+          let key = if anonymousRoot then MV "main" else rootName
+              rekey x = if x == rootName then key else x
+          return (Map.fromList [(rekey x, (renameModE (rekey x) e, edges)) | (x, (e, edges)) <- Map.toList mainDag1], Map.empty, Map.empty, key)
+      forM_ (filter (/= entryKey) (Map.keys mainDag)) $ \x -> do
         clash <- Mod.bareLocalMatch projectRoot (MV (lastComponent (unMVar x)))
         forM_ clash $ \file -> MM.throwRejected $
           "Module" <+> squotes (pretty x) <+> "declared in the entry file has the name of the local module"
@@ -464,47 +462,38 @@ parse f (Code code) = do
             , [(qualified v, (root, v)) | v <- locals]
             )
 
-    -- MOD-1, MOD-5: the module the import reaches takes the import's key;
-    -- every other module of the file is a local module of the file's
-    -- package. The reached one is the module named by the import's last
-    -- component, or the file's only module when it has no header of its own.
+    -- MOD-1, MOD-5: the file's root takes the import's key, and every other
+    -- module of the file is a local module of the file's package. The root is
+    -- named by the import's last component, or has no name of its own.
     keyFileModules ::
       Path -> Text -> MVar -> Maybe MVar -> Maybe Path -> DAG MVar Import ExprI -> MorlocMonad [(MVar, (ExprI, [(MVar, Import)]))]
     keyFileModules path source key pkgKey root fileDag = do
       rejectBareSiblingImports fileDag
       let entries = Map.toList fileDag
-          lastPart (MV t) = lastComponent t
           -- the key's module path, e.g. `lib.math` for `.lib.math` or `l/p.lib.math`
           keyPath = T.dropWhile (== '.') (last (T.splitOn "/" (unMVar key)))
+          -- the same below the package's root
+          position = if Mod.isLocalImport key then keyPath else T.drop 1 (T.dropWhile (/= '.') keyPath)
           names n = n == keyPath || ("." <> n) `T.isSuffixOf` keyPath
-          named = [e | e@(MV n, _) <- entries, names n]
-          -- a header-less file is read as `module main`
-          headerless = not (declaresHeader source)
-          anonymous = case entries of
-            [e@(MV n, _)] | T.isPrefixOf "." n || (n == "main" && headerless) -> [e]
-            _ -> []
-      reached <- case named <> anonymous of
-        (e : _) -> return e
-        [] -> MM.throwRejected $
-          "Loading" <+> pretty path <+> "for the import of" <+> pretty key
-            <+> "found no module of that name; it declares"
-            <+> hsep (punctuate "," (map (pretty . fst) entries))
-      let others = filter ((/= fst reached) . fst) entries
-          localName (MV n) = MV ("." <> lastComponent n)
-          step seen = Set.union seen $ Set.fromList
-            [ v | (n, (_, edges)) <- (fst reached, snd reached) : others
-            , n == fst reached || Set.member (localName n) seen
-            , (v, _) <- edges ]
-          closure seen = let seen' = step seen in if seen' == seen then seen else closure seen'
-          used = closure Set.empty
-      siblings <- forM (filter (\(n, _) -> Set.member (localName n) used) others) $ \(n, e) -> do
-        clash <- Mod.bareLocalMatch root (MV (lastPart n))
+      rootName <- either MM.throwRejected return (fileRoot (pretty path) position source fileDag)
+      let anonymous = "." `T.isPrefixOf` unMVar rootName || startsHeadless source
+          others = filter ((/= rootName) . fst) entries
+      unless (anonymous || names (unMVar rootName)) . MM.throwRejected $
+        "Loading" <+> pretty path <+> "for the import of" <+> pretty key <+>
+          case [n | (MV n, _) <- others, names n] of
+            (n : _) -> "reaches" <+> squotes (pretty rootName) <> ", the module of the file that no other imports, not"
+              <+> squotes (pretty n) <> "; move" <+> squotes (pretty rootName) <+> "to a file of its own"
+            [] -> "found no module of that name; it declares"
+              <+> hsep (punctuate "," (map (pretty . fst) entries))
+      reached <- maybe (MM.throwCompilerBug "the root of a file is not one of its modules") return (Map.lookup rootName fileDag)
+      siblings <- forM others $ \(n, e) -> do
+        clash <- Mod.bareLocalMatch root (MV (lastComponent (unMVar n)))
         case clash of
           Just file -> MM.throwRejected $
             "Module" <+> squotes (pretty n) <+> "declared in" <+> pretty path
               <+> "has the name of the local module" <+> pretty file
           Nothing -> return (siblingKey pkgKey n, e)
-      return ((key, snd reached) : siblings)
+      return ((key, reached) : siblings)
 
     insertKeyed ::
       Path -> DAG MVar Import ExprI -> (MVar, (ExprI, [(MVar, Import)])) -> MorlocMonad (DAG MVar Import ExprI)
@@ -573,13 +562,8 @@ data EntryIdentity
 -- one, names that position, as an import of the position would (MOD-5). An
 -- entry in no package's tree is the package @local/<header>@, whose header
 -- is one name: a dotted one names a submodule.
-entryIdentity :: Maybe (Mod.ModuleId, Path) -> Maybe Path -> Text -> DAG MVar Import ExprI -> MorlocMonad EntryIdentity
-entryIdentity holder f source dag = do
-  let named = [n | MV n <- Map.keys dag, not ("." `T.isPrefixOf` n)]
-      headerless = not (declaresHeader source)
-      header = case named of
-        [n] | not headerless -> Just n
-        _ -> Nothing
+entryIdentity :: Maybe (Mod.ModuleId, Path) -> Maybe Path -> Maybe Text -> MorlocMonad EntryIdentity
+entryIdentity holder f header =
   case (holder, f) of
     (Just (mid, root), Just path) -> do
       file <- MM.liftIO (canonicalizePath path)
@@ -618,47 +602,87 @@ entryIdentity holder f source dag = do
   where
     programKey header = Mod.localLibraryName <> "/" <> fromMaybe "main" header
 
--- | Whether a file declares a module header; one without is read as
--- @module main (*)@. A file reaches this only after it parsed, so it lexes.
-declaresHeader :: Text -> Bool
-declaresHeader source = case Lexer.lexMorlocUnlaid "" source of
-  Right (toks, _, _) -> any ((== TokModule) . locToken) toks
-  Left _ -> False
+-- | Whether a file starts with code rather than a module header. That code
+-- is read as @module main (*)@. A file reaches this only after it parsed, so
+-- it lexes.
+startsHeadless :: Text -> Bool
+startsHeadless source = case Lexer.lexMorlocUnlaid "" source of
+  Right (tok : _, _, _) -> locToken tok /= TokModule
+  _ -> True
 
--- | In the entry file, the module no sibling imports is the program; when
--- several are imported by none, the one named @main@ is. Every other module
--- is a local module, imported as @.name@ (MOD-1); one the program does not
--- reach is dropped, as in an imported file.
-keyEntrySiblings :: DAG MVar Import ExprI -> Either MDoc (DAG MVar Import ExprI)
-keyEntrySiblings dag
-  | Map.size dag < 2 = Right dag
-  | otherwise =
-      let entries = Map.toList dag
-          local (MV n) = MV ("." <> lastComponent n)
-          imported = Set.fromList [v | (_, (_, edges)) <- entries, (v, _) <- edges]
-          roots = [n | (n, _) <- entries, not (Set.member (local n) imported)]
-          rootOf = case roots of
-            [r] -> Just r
-            _ | MV "main" `elem` roots -> Just (MV "main")
-            _ -> Nothing
-       in case rootOf of
-            Just rootName ->
-              let rekeyed =
-                    Map.fromList
-                      [ if n == rootName then (n, v) else (local n, (renameModE (local n) e, edges))
-                      | (n, v@(e, edges)) <- entries
-                      ]
-                  reach seen [] = seen
-                  reach seen (k : ks)
-                    | Set.member k seen = reach seen ks
-                    | otherwise = reach (Set.insert k seen) (ks <> maybe [] (map fst . snd) (Map.lookup k rekeyed))
-                  reached = reach Set.empty [rootName]
-               in Right (Map.filterWithKey (\k _ -> Set.member k reached) rekeyed)
-            Nothing ->
-              Left $
-                "The entry file declares several modules that no other module of it imports;"
-                  <+> "name the program's module" <+> squotes "main" <> ", and import the others as"
-                  <+> squotes ".name" <> ":" <+> hsep (punctuate "," (map pretty roots))
+-- | A file's path below its package's root as a module path: @a.b@ for
+-- @a/b.loc@ and @a/b/main.loc@.
+pathPosition :: Path -> Path -> Text
+pathPosition root path =
+  let parts = map T.pack (MS.splitDirectories (MS.dropExtension (MS.makeRelative root path)))
+   in T.intercalate "." (if length parts > 1 && last parts == "main" then init parts else parts)
+
+-- | MOD-1: the one module of a file that no other module of it imports. It
+-- must reach all the others, so that none is left out unread. The file's
+-- position is its module path below the package's root, empty if unknown: at
+-- a position of several parts, the module of that position is not what
+-- @.name@ names.
+fileRoot :: MDoc -> Text -> Text -> DAG MVar Import ExprI -> Either MDoc MVar
+fileRoot file position source dag
+  | [n] <- modules = Right n
+  | (a : b : _) : _ <- sameLast =
+      Left $ file <+> "declares" <+> named a <+> "and" <+> named b <> ", which are both imported as"
+        <+> squotes (pretty (siblingKey Nothing a)) <> "; rename one"
+  | (n : _) <- [n | n <- modules, MV "main" `elem` importsOf n] =
+      Left $ "Module" <+> named n <+> "imports '.main' from its own file" <+> file
+        <> ", but a module named 'main' is the program. Rename 'main', or move" <+> named n <+> "to a file of its own"
+  | otherwise = case [n | n <- modules, n `notElem` concatMap importsOf modules] of
+      [] -> Left $ "The modules of" <+> file <+> "import each other in a cycle, and none is the file's own:" <+> list modules
+      [root]
+        | not (null (unreached root)) ->
+            Left $ file <+> "declares modules that" <+> named root <+> "does not reach:" <+> list (unreached root) <> remedy
+        | (n : _) <- [n | n <- modules, n /= root, T.any (== '.') (T.dropWhile (== '.') (unMVar n))] ->
+            Left $ "Module" <+> named n <+> "of" <+> file
+              <+> "has a dotted name, but a module is imported within its file by a one-part name; rename it"
+      [root] -> Right root
+      roots ->
+        Left $ file <+> "declares several modules that no other module of the file imports:" <+> list roots
+          <> ". A file has one such module, which reaches all the others" <> remedy <> bareHint roots
+  where
+    modules = Map.keys dag
+    edgesOf n = maybe [] (map fst . snd) (Map.lookup n dag)
+    local = filter (not . elsewhere) modules
+    nameless (MV n) = "." `T.isPrefixOf` n
+    elsewhere m@(MV n)
+      | not (T.any (== '.') position) = False
+      | any nameless modules = nameless m
+      | otherwise = n == position || ("." <> n) `T.isSuffixOf` position || ("." <> position) `T.isSuffixOf` n
+    importsOf n = [m | m <- local, m /= n, siblingKey Nothing m `elem` edgesOf n]
+    sameLast =
+      [ ns
+      | ns <- Map.elems (Map.fromListWith (flip (<>)) [(lastComponent (unMVar n), [n]) | n <- local])
+      , length ns > 1
+      ]
+    unreached root = filter (`Set.notMember` reach Set.empty [root]) modules
+    reach seen [] = seen
+    reach seen (n : ns)
+      | Set.member n seen = reach seen ns
+      | otherwise = reach (Set.insert n seen) (importsOf n <> ns)
+    remedy = ". Import a module of the same file with 'import .name', or move it to a file of its own"
+    bareHint roots =
+      mconcat $ take 1
+        [ "." <+> named n <+> "imports" <+> named m <> ", which is the installed module; the module of this file is"
+            <+> squotes (pretty (siblingKey Nothing m))
+        | n <- modules, m <- roots, m /= n, m `elem` edgesOf n
+        ]
+    list = hsep . punctuate "," . map named
+    named n
+      | n == MV "main" && startsHeadless source = "the code before the first header"
+      | nameless n = "the module with no name"
+      | otherwise = squotes (pretty n)
+
+-- | In the entry file, every module but the root is a local module, imported
+-- as @.name@ (MOD-1).
+keyEntrySiblings :: MVar -> DAG MVar Import ExprI -> DAG MVar Import ExprI
+keyEntrySiblings root dag =
+  Map.fromList [(rekey n, (renameModE (rekey n) e, edges)) | (n, (e, edges)) <- Map.toList dag]
+  where
+    rekey n = if n == root then n else siblingKey Nothing n
 
 -- | assume @t@ is a filename and open it, return file name and contents
 openLocalModule :: Path -> MorlocMonad (Maybe Path, Text)

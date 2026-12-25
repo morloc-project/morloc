@@ -1,0 +1,6 @@
+module main (f)
+
+import .anonlib (v)
+
+f :: Int
+f = v

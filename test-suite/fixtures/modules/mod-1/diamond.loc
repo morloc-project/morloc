@@ -1,0 +1,26 @@
+module main (f)
+
+import .left (l)
+import .right (r)
+
+f :: Int
+f = 1
+
+module left (l)
+
+import .shared (s)
+
+l :: Int
+l = s
+
+module right (r)
+
+import .shared (s)
+
+r :: Int
+r = s
+
+module shared (s)
+
+s :: Int
+s = 1
