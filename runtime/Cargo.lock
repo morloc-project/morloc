@@ -780,7 +780,7 @@ dependencies = [
 
 [[package]]
 name = "morloc-manifest"
-version = "0.117.0"
+version = "0.118.0"
 dependencies = [
  "morloc-runtime-types",
  "serde",
@@ -789,7 +789,7 @@ dependencies = [
 
 [[package]]
 name = "morloc-nexus"
-version = "0.117.0"
+version = "0.118.0"
 dependencies = [
  "base64",
  "chrono",
@@ -807,7 +807,7 @@ dependencies = [
 
 [[package]]
 name = "morloc-runtime"
-version = "0.117.0"
+version = "0.118.0"
 dependencies = [
  "anstream",
  "arrow-array",
@@ -838,7 +838,7 @@ dependencies = [
 
 [[package]]
 name = "morloc-runtime-static"
-version = "0.117.0"
+version = "0.118.0"
 dependencies = [
  "anstream",
  "arrow-array",
@@ -866,7 +866,7 @@ dependencies = [
 
 [[package]]
 name = "morloc-runtime-types"
-version = "0.117.0"
+version = "0.118.0"
 dependencies = [
  "libc",
  "memchr",

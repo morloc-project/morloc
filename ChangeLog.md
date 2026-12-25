@@ -1,3 +1,180 @@
+0.118.0 [2026-12-25]
+--------------------
+
+Breaking changes
+ * Upgrade mim first. The runtime environment contract is 1.2
+   (`MORLOC_HEAP_TRIM_IDLE_MS`), and the build hook now speaks a numbered
+   protocol, 2. A mim from before the protocol is refused, with advice to
+   upgrade
+ * In a managed environment a plain `morloc make` only checks that the
+   environment already satisfies the program. It changes nothing and
+   never fetches a missing module; it names the module and the remedies
+   instead. `make --register` and `make --install` add the program's
+   dependencies to the environment, and `--offline` is removed. A library
+   install adds the languages it sources and its declared dependencies to
+   the environment. Modules installed before this release have no such
+   record and must be reinstalled
+ * `morloc list` is rebuilt (see New features). `--modules`, `--programs`
+   and `-v` are removed, and the detail form `morloc list MOD TERM` is now
+   `morloc list MOD:TERM`. Install records no longer carry `exports`
+ * `typecheck -r/--realize` is removed; `morloc dump placement` shows the
+   same decisions
+ * `morloc uninstall` refuses a module that installed modules import and
+   names them; `--recursive` removes them together. A dry run refuses the
+   same way
+ * A file holding several modules has one root, which no other module of
+   the file imports and which reaches all the rest. A module nothing
+   reaches is refused rather than dropped with its errors, an import may
+   not pick a module below the root, and a helper module may be imported
+   only from its own file. Dropping a module silently could swap a
+   program's own instance for a derived one
+ * Native forms: a C++ alphabet is `uint8_t`, and Rust list parameters are
+   slices (`&[A]`) or owned vectors, so sourced code written against the
+   old forms must follow. A user struct field must hold its morloc type's
+   native form, optionally behind a shared or owning pointer; any other
+   shape is refused at build, naming both types. A number its native type
+   cannot hold ends the run, where C++ calls, fields and constructors cut
+   it silently. A generic Rust function sourced at a concrete `U64` or
+   `I64` parameter no longer builds
+ * A label (an argument whose value appears in a type, as a length or a
+   column name) is unknown unless its value is read at the call. String
+   and string-list labels are now treated as integer labels were. Swapped
+   column names, a column returned under another's name, and vectors of
+   the wrong length reached through a local alias, a higher-order
+   function, a class method or an argument-free definition all typechecked
+   and are now refused. Some valid programs are refused too, such as a
+   call through a let or lambda alias: give the function the argument its
+   type depends on. A suspension that chooses its own length can no longer
+   be passed to a function typed `<IO> a -> <IO> [a]`
+ * `r + Singleton f Int` requires that `f` is not already a column, and
+   this now holds for names known only at run time, which could silently
+   overwrite a column. Signatures state their row conditions, uses must
+   meet them, and an undecidable condition is an error. An export with
+   such a condition is skipped with a warning, like a generic one, but
+   still compiled
+ * `@try e` catches exactly the throws and errors of work written in `e`,
+   judged on the source before rewriting; work bound outside fails where
+   it is bound. A value that cannot be converted between languages always
+   ends the run, and user code cannot catch it. The reply packet gains a
+   status for it
+ * An unknown Rust build parameter, such as raw compiler flags, in a build
+   configuration or `MORLOC_LANG_PARAMS` stops the build instead of being
+   ignored
+ * A module installed from a directory records no commit. A package pin
+   that meets such an install stops the install (`--force` replaces it), a
+   snapshot pin warns, and a directory named on the command line outranks
+   every pin. A ref on a directory that is not a repository is refused; a
+   `.git` file, as in a worktree or submodule, now counts as a repository
+ * Rust crates read from a path are compiled at every build and can no
+   longer open files from their build script's output directory at run
+   time; they must embed them
+ * The shared Rust cache moves to `cache/rust-base` and holds only what no
+   project can influence. A project that declares crates or configures
+   cargo or the toolchain builds in its own `.morloc-rust` beside its
+   sources, so its first build is longer. The old `rust-build` and
+   `rust-standalone` caches are no longer read (`mim clean --crates`
+   empties them)
+
+New features
+ * `morloc compile prog.loc -o prog` builds a pure morloc or Rust program
+   into one static x86_64 Linux executable that runs with no morloc
+   installed, even in an empty root. A term with a Rust and a foreign
+   implementation uses the Rust one; a program that needs another
+   language, a remote label, `@datafile` or a package setup script is
+   refused with every term in the way, its places and the commands that
+   need it. The build needs Rust's musl target and a gcc, and says what is
+   missing
+ * `@widen` retypes a value to a type that holds every value it may hold
+   (a larger alphabet, `U8`, `Str` for an ASCII alphabet sequence, `[U8]`
+   for a `Str`) and cannot fail. `@narrow` goes back and returns a `Try`
+   naming the first byte outside the target. Both work inside lists,
+   tuples, records and optionals, cost no copy where the native forms
+   agree, and a wrong direction is a compile error. In alphabet
+   composition a later member of one name replaces an earlier one
+ * Stored data reads at wider types: an alphabet as `U8`, an ASCII
+   alphabet sequence as `Str`, a `Str` as a byte list, in argument files,
+   streams, `@load`, `@open`, handles and piped stdin. Symbols and UTF-8
+   are still checked as the writer stored them, lengths as the reader
+   declares them
+ * `morloc dump [parse|types|placement|pools]` shows the program at one
+   stage of the build's own code path: grouped operators, every node's
+   type, each call's language and crossings, or each pool's functions as
+   the translators receive them. `-t NAME` narrows to a term, `-l LANG` to
+   a pool, `--ast` names compiler constructors. A failed build shows the
+   last stage reached, and `dump parse` reports operator grouping errors
+   rather than printing a misleading tree
+ * `morloc list` is computed from the installed sources and cached. With
+   no argument it lists installed modules and programs (version, library,
+   commit, explicit or dependency, install time); `morloc list MOD` prints
+   the module's functions and types, one declaration per line;
+   `MOD:NAME` shows one name's source text, location and every
+   implementation; `:NAME` finds the module that declares it; a quoted
+   glob selects several modules. `-a` gives one tab-separated table of
+   every entry, `-r` adds re-exports, `-d` docstring first lines, `--json`
+   everything, and `--registered` the environment's programs
+ * `morloc unregister`, `make --register`/`--replace`, `install
+   --replace`, and `make --ssh` (which `install --build` passes through)
+ * Sourced Rust functions that take `&str` or a slice of fixed-width
+   numbers or an alphabet read the argument in place, without decoding.
+   `usize` and `isize` stand for 64-bit integers, `Result<T, String>` for
+   a `Try`, and optional and path parameters are lent, none with a copy
+
+Changed
+ * When equally placed definitions tie, the choice follows their
+   structure, not definition or import order, and a tie between differing
+   implementations, one in the program's own modules, warns at the use
+ * Trace frames name the definition that actually ran, per language
+ * Fixed lengths are checked on stream and IFile reads, as on packet
+   reads. One process reading a handle at two types with different fixed
+   lengths is refused at the second. Schema mismatch errors name the first
+   differing position
+ * A clause pattern that leaves out a constructor's fields (`f | Ok ys`)
+   is an error naming the constructor and its field count
+ * Definitions are specialized by the column names their uses give, so a
+   wrapper around a column accessor compiles
+ * A program's help description and command groups come from its own
+   module, not the last or first module of its file
+ * Builds swap into place atomically, the staging trees of killed builds
+   are swept, and the build hook is no longer announced on every build
+ * `-h` and rejected command lines leave no run directory behind
+ * Pools keep freed heap for reuse and return it once idle, which speeds
+   up streams of many short reads. Alphabet symbols are checked with a
+   SIMD scan on x86-64
+ * `morloc init` rebuilds the runtime whenever its contents change, where
+   an unpacked or pre-edited source could look built; the first init
+   after upgrading rebuilds the runtime crates. Init holds a lock on the
+   shared build cache, its child programs hold its locks until they end,
+   an interrupted init counts as none, a language whose setup fails is
+   recorded as not built, and the wait for another init is announced. It
+   runs cargo outside the calling directory. Lock files take their mode
+   from the umask
+
+Fixes
+ * Any enumeration deriving `TotalInto U8` made every hand-written
+   `TotalInto X U8` (such as root-py's `Bool`) a duplicate instance
+ * An annotation with fewer arguments than its function made the
+   typechecker loop until memory ran out
+ * An argument over 64 KiB, or any table, was refused beside one read by a
+   `@parse` handler
+ * A `--debug` build ended runs that the plain build completes
+ * Running a suspension whose type was not yet known let an integer reach
+   a string parameter
+ * A specialized R list form (`type R => (List Col) = "vector" Col`) was
+   ignored by R's dynamic decoder
+ * A run interrupted while finishing its output left its temporary files
+   and shared memory, and a stack overflow in the dispatcher died
+   silently
+ * Two projects at one path sharing a cargo cache, as containers do, could
+   be handed each other's Rust pool, local crate or C-linking crate with
+   no error
+ * Two installs whose homes share one state could mix their runtimes, and
+   killing `morloc init` left a new runtime library beside the old Rust
+   runtime source
+ * Swapping two import lines could break a program that imported a helper
+   module of another file
+ * Installing a package with several modules in one file into a managed
+   environment looked for a file per module
+
 0.117.0 [2026-12-13]
 --------------------
 
