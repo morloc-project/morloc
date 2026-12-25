@@ -103,19 +103,19 @@ sourceTimesTests :: TestTree
 sourceTimesTests =
   testGroup
     "times of the runtime source"
-    [ testCase "spec-shim-8-1" $ withTree $ \stamp tree -> do
+    [ testCase "spec-shim-8-1" $ withTree "1" $ \stamp tree -> do
         first <- stamp "home"
         writeFile (tree </> "a" </> "lib.rs") "new"
         age tree
         second <- stamp "home"
         assertBool "the changed file is newer than all before" (second "a/lib.rs" > maximum (map first paths))
         assertBool "the unchanged file is as it was" (second "b.rs" == first "b.rs")
-    , testCase "spec-shim-8-2" $ withTree $ \stamp tree -> do
+    , testCase "spec-shim-8-2" $ withTree "2" $ \stamp tree -> do
         first <- stamp "home"
         age tree
         second <- stamp "home"
         map second paths @?= map first paths
-    , testCase "spec-shim-8-3" $ withTree $ \stamp tree -> do
+    , testCase "spec-shim-8-3" $ withTree "3" $ \stamp tree -> do
         first <- stamp "home"
         writeFile (tree </> "a" </> "lib.rs") "new"
         second <- stamp "home"
@@ -123,20 +123,20 @@ sourceTimesTests =
         age tree
         third <- stamp "home"
         assertBool "going back is a change too" (third "a/lib.rs" > second "a/lib.rs" && second "a/lib.rs" > first "a/lib.rs")
-    , testCase "spec-shim-8-4" $ withTree $ \stamp _ -> do
+    , testCase "spec-shim-8-4" $ withTree "4" $ \stamp _ -> do
         first <- stamp "home"
         other <- stamp "other"
         back <- stamp "home"
         assertBool "another home's times are not taken over" (minimum (map other paths) > maximum (map first paths))
         assertBool "nor are these, after it" (minimum (map back paths) > maximum (map other paths))
-    , testCase "a removed file makes its directory newer" $ withTree $ \stamp tree -> do
+    , testCase "a removed file makes its directory newer" $ withTree "5" $ \stamp tree -> do
         first <- stamp "home"
         removeFile (tree </> "a" </> "extra.rs")
         age tree
         second <- stamp "home"
         assertBool "directory" (second "a" > first "a")
         second "a/lib.rs" @?= first "a/lib.rs"
-    , testCase "a damaged record counts as none" $ withTree $ \stamp tree -> do
+    , testCase "a damaged record counts as none" $ withTree "6" $ \stamp tree -> do
         first <- stamp "home"
         appendFile (tree <> ".record") "half a li"
         second <- stamp "home"
@@ -145,10 +145,10 @@ sourceTimesTests =
   where
     paths = ["a", "a/lib.rs", "b.rs"]
     age tree = mapM_ (\p -> setModificationTime (tree </> p) (posixSecondsToUTCTime 1000000000)) paths
-    withTree act = do
+    withTree tag act = do
      tmp <- getTemporaryDirectory
      pid <- getProcessID
-     let dir = tmp </> ("morloc-source-times-" <> show pid)
+     let dir = tmp </> ("morloc-source-times-" <> show pid <> "-" <> tag)
      bracket (removePathForcibly dir >> return dir) removePathForcibly $ \_ -> do
       let tree = dir </> "src"
           stamp owner = do

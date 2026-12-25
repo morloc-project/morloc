@@ -1165,6 +1165,8 @@ fn model_items_are_checked() {
     let integration = integration_test_names();
     let standalone = model_dir().join("../../test-suite/integration/suites/standalone/run-tests.sh");
     let standalone = std::fs::read_to_string(standalone).unwrap();
+    let rust_cache = model_dir().join("../../test-suite/integration/suites/rust-cache/run-tests.sh");
+    let rust_cache = std::fs::read_to_string(rust_cache).unwrap();
     let items = model_items();
     let golden_tests = golden_test_names(&repo_root().join("test-suite/golden"));
     let mut problems = Vec::new();
@@ -1186,6 +1188,8 @@ fn model_items_are_checked() {
                         model_dir().join("tla").join(format!("{cfg}.cfg")).exists()
                     } else if let Some(case) = check.strip_prefix("standalone:") {
                         standalone.contains(&format!("check {case} ")) || standalone.contains(&format!("bad \"{case}:"))
+                    } else if let Some(case) = check.strip_prefix("rust-cache:") {
+                        rust_cache.contains(&format!("expect {case} "))
                     } else {
                         scan.fn_names.contains(check) || integration.contains(check)
                     };

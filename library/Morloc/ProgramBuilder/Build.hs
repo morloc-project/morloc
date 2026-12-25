@@ -32,7 +32,7 @@ module Morloc.ProgramBuilder.Build
   ) where
 
 import qualified Morloc.Env as Env
-import Control.Exception (IOException, SomeException, try)
+import Control.Exception (IOException, SomeException, finally, try)
 import qualified Data.Aeson as JSON
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BC
@@ -46,7 +46,10 @@ import qualified Morloc.ProgramBuilder.Install as Install
 import Morloc.ProgramBuilder.Atomic (exchangeDirs, holdLock, lockIsFree, releaseLock)
 import Morloc.ProgramBuilder.Hook
 import System.Posix.Signals (signalProcess)
-import Control.Monad.Except (catchError, throwError)
+import Control.Monad.Except (catchError, mapExceptT, throwError)
+import Control.Monad.Reader (mapReaderT)
+import Control.Monad.Trans.State.Strict (mapStateT)
+import Control.Monad.Trans.Writer.CPS (mapWriterT)
 import qualified Data.Map as Map
 import qualified Data.Set as Set
 import qualified Morloc.Config as MC
@@ -71,8 +74,8 @@ import System.Exit (ExitCode (..))
 import System.FilePath (takeDirectory, takeFileName)
 import Foreign.C.Error (Errno (..), eINVAL, eNOSYS, eNOTSUP, eOPNOTSUPP, eXDEV)
 import GHC.IO.Exception (IOException (ioe_errno))
-import GHC.IO.Handle.Lock (LockMode (ExclusiveLock), hLock)
-import System.IO (hClose, hPutStrLn, stderr)
+import System.IO (IOMode (ReadMode), hPutStrLn, stderr, withBinaryFile)
+import Text.Printf (printf)
 import System.IO.Error (catchIOError, ioeGetFileName, isDoesNotExistError)
 import System.Process
   ( CreateProcess (env, std_out)
@@ -653,20 +656,39 @@ requireMusl = muslTools >>= liftIO . Musl.probeMuslTools >>= maybe (return ()) (
 runSysCommand :: SysCommand -> MorlocMonad ()
 runSysCommand (SysRun (Code cmd)) = MM.runCommand "runSysCommand" cmd
 runSysCommand (SysRemoveMatching pattern) = removeMatching pattern
-runSysCommand (SysMergeCargoLock base envLock pool) = liftIO $ CL.mergeLockFiles base envLock pool
+runSysCommand (SysMergeCargoLock base envLock pool) =
+  liftIO (try (CL.mergeLockFiles base envLock pool)) >>= \r -> case r of
+    Left e -> MM.throwFailed $ "Cannot update" <+> pretty envLock <> ":" <+> pretty (show (e :: IOException))
+    Right () -> return ()
 runSysCommand (SysRequireToolchain kind) = requireStrictToolchain kind
 runSysCommand SysRequireMusl = requireMusl
 runSysCommand (SysRunMusl (Code cmd)) = do
   tools <- muslTools
   MM.runCommand "runSysCommand" (Musl.underMusl tools cmd)
-runSysCommand (SysLocked file cmds) = do
-  h <- liftIO $ do
-    SD.createDirectoryIfMissing True (takeDirectory file)
-    h <- MS.openLockFile file
-    hLock h ExclusiveLock
-    return h
-  mapM_ runSysCommand cmds `catchError` \e -> liftIO (hClose h) >> throwError e
-  liftIO $ hClose h
+runSysCommand (SysOwnCrate crate) = runOwnCrate crate
+
+-- | ART-6, ART-7. Cargo tells crates in a shared cache apart by name, not by
+-- where they are, so the name is drawn when the build runs. The emitted files
+-- keep the placeholder, since they are hashed into the program's cache keys.
+runOwnCrate :: OwnCrate -> MorlocMonad ()
+runOwnCrate crate = do
+  own <- liftIO $ do
+    random <- withBinaryFile "/dev/urandom" ReadMode (`BS.hGet` 8)
+    return . MT.pack $ "pool_" <> concatMap (printf "%02x") (BS.unpack random)
+  let rename = MT.replace (ownPlaceholder crate) own
+      renamed (SysRun (Code cmd)) = SysRun (Code (rename cmd))
+      renamed (SysRunMusl (Code cmd)) = SysRunMusl (Code (rename cmd))
+      renamed cmd = cmd
+      clean = forM_ (ownOutputs crate) $ \dir ->
+        forM_ [dir, dir </> "build", dir </> "deps", dir </> ".fingerprint"] $ \sub -> do
+          names <- SD.listDirectory sub `catchIOError` const (return [])
+          forM_ (filter (MT.unpack own `isPrefixOf`) names) $ \name ->
+            SD.removePathForcibly (sub </> name) `catchIOError` \e ->
+              hPutStrLn stderr ("warning: could not remove " <> sub </> name <> ": " <> show e)
+      -- in IO, so that an interrupt and an I/O error run it too
+      cleaningUp = mapReaderT (mapExceptT (mapWriterT (mapStateT (`finally` clean))))
+  liftIO $ MT.readFile (ownManifest crate) >>= MT.writeFile (ownManifest crate) . rename
+  cleaningUp $ mapM_ (runSysCommand . renamed) (ownCommands crate)
 
 removeMatching :: Path -> MorlocMonad ()
 removeMatching pattern = do

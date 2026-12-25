@@ -39,3 +39,23 @@ the schema and layout rules, none of which the ABI version covers. Unknown
 keys are ignored. The nexus accepts the morloc-manifest crate's version;
 `morloc-nexus --version` reports the morloc-nexus crate's. Init holds both
 to the compiler's (SHIM-7).
+
+### ART-6 A program holds the Rust pool its own build compiled
+Status: implemented
+Checked by: rust-cache:own-code, rust-cache:same-hash
+
+Builds share the cargo cache under the state root, may run at once, may have
+equal paths (every container mounts its project at `/work`), and may be
+killed at any point. Cargo tells crates in one cache apart by name and judges
+them by file time, so the pool crate's name is random and drawn for each
+build. It enters neither the pool hash, which would change the program's
+cache keys at every build, nor the environment lock.
+
+### ART-7 The shared cargo cache keeps dependencies, not pools
+Status: implemented
+Checked by: rust-cache:nothing-left
+
+A build moves its pool out of the cache and removes the rest of what the pool
+crate left there, whether or not it succeeded. No later build could use it.
+The environment lock holds only crates that have a source to be fetched from,
+so nothing in it belongs to one program.

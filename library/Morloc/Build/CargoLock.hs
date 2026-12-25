@@ -54,6 +54,8 @@ data Lock = Lock
 
 -- | Extend @base@ with the package tables of @extra@ whose crate name @base@
 -- lacks and whose dependencies still name the same packages in the result.
+-- A crate built from a path has no source, and is not taken: it is one
+-- program's own, and the lock is every program's.
 -- The header and trailing tables are @base@'s; packages come out sorted by
 -- name then version, as cargo writes them, so merging a lock into itself is
 -- the identity.
@@ -64,7 +66,7 @@ mergeCargoLocks base extra =
     b = parseLock base
     e = lockPackages (parseLock extra)
     known = Set.fromList (map fst (lockPackages b))
-    candidates = [p | p@(name, _) <- e, not (Set.member name known)]
+    candidates = [p | p@(name, ls) <- e, not (Set.member name known), not (T.null (tableField "source" ls))]
     key (name, ls) = (name, tableField "version" ls)
     -- Drop the tables whose dependencies no longer name what they named in
     -- @extra@, until none is dropped: a dropped table strands its dependents.

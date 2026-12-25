@@ -61,6 +61,7 @@ packet-io|packet round trips across volumes and pools|setup|1 min|shard 1
 expose|package.yaml expose: install and consume|setup|1 min|shard 1
 runtime-install|runtime/install.sh into scratch prefixes|cargo|1-3 min|shard 1
 recursion-depth|recursion depth in every pool language|setup|1 min|shard 1 (Linux)
+rust-cache|Rust programs sharing one cargo cache get their own code|setup, cargo|1 min|shard 1
 standalone|Rust and pure goldens built as one executable, and what only such a program does; -- cases, lto, ccompiler, refused, goldens or GROUP/NAME; --static builds for musl|setup|3-5 min|
 stress|zombies, SHM and temp leaks under repeated runs|setup|minutes|
 mcp|the nexus MCP server, all groups|setup, python3|minutes|
@@ -70,7 +71,7 @@ stubs-oracle|every golden builds from morloc stubs in place of its local sources
 manager|mim serving path|mim, docker or podman|minutes|
 perf|performance model benchmarks (model/performance)|setup, quiet machine|1 hour|
 quick|model lint unit|||
-ci|what CI runs: shard 1 runs rust lint typecheck-bench concurrency daemon packet-io expose runtime-install recursion-depth, then every shard runs haskell|||
+ci|what CI runs: shard 1 runs rust lint typecheck-bench concurrency daemon packet-io expose runtime-install rust-cache recursion-depth, then every shard runs haskell|||
 all|every suite except setup tla perf manager|||
 '
 
@@ -228,6 +229,7 @@ suite() {
         packet-io) runtime_env "$SUITES/packet-io/run-all.sh" ${EXTRA[@]+"${EXTRA[@]}"} ;;
         expose) runtime_env "$SUITES/expose/run-tests.sh" ${EXTRA[@]+"${EXTRA[@]}"} ;;
         runtime-install) "$SUITES/runtime-install/run-tests.sh" ;;
+        rust-cache) runtime_env "$SUITES/rust-cache/run-tests.sh" ;;
         recursion-depth)
             if [[ $CI -eq 1 ]]; then
                 MORLOC_TEST_STRESS_LANGS="${MORLOC_TEST_STRESS_LANGS:-py cpp rust}" "$SUITES/stress/deep-recursion.sh"
@@ -252,12 +254,12 @@ expand() {
         quick) echo model lint unit ;;
         ci)
             if [[ -z "$shard_index" || "$shard_index" == 1 ]]; then
-                echo rust lint typecheck-bench concurrency daemon packet-io expose runtime-install
+                echo rust lint typecheck-bench concurrency daemon packet-io expose runtime-install rust-cache
                 linux && echo recursion-depth
             fi
             echo haskell ;;
         all) echo model lint rust haskell integration typecheck-bench concurrency daemon packet-io \
-                  expose runtime-install recursion-depth standalone stress mcp errors ;;
+                  expose runtime-install rust-cache recursion-depth standalone stress mcp errors ;;
         *) echo "$1" ;;
     esac
 }

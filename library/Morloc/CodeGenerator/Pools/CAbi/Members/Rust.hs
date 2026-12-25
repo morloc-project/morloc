@@ -2092,12 +2092,7 @@ translate srcs es0 = do
   envPrefix <- MM.gets stateEnvPrefix
   profile <- MM.gets stateLangParams >>= either (MM.throwRejected . pretty) return . resolveRustProfile
   standalone <- MM.gets stateStandalone
-  -- The pool crate/bin name is derived from the build LOCATION (unique per
-  -- program/build-dir, stable across edits of one program). With a shared cargo
-  -- --target-dir (used to cache rustmorloc/deps across builds), this keeps one
-  -- `morloc make`'s pool binary from colliding with another's, while repeated
-  -- builds of the same program overwrite in place rather than accumulating a new
-  -- crate per edit. Falls back to a source hash if the build dir is unset.
+  -- A placeholder for the name the crate is built under ('SysOwnCrate').
   let renderedSrc = subVersion (render code)
       (unmarkedSrc, userCalls) = takeUserCallMarks renderedSrc
       poolSrc = unmarkedSrc <> "\n" <> rustUserCalls userCalls <> "\n"
@@ -3849,8 +3844,6 @@ data CrateKind
 -- @$MORLOC_HOME/lib@; libmorloc is found at run time via the nexus-exported
 -- LD_LIBRARY_PATH). The release profile must set @panic = "unwind"@ to match
 -- rustmorloc/morloc-runtime (the SHM arena relies on Drop-on-unwind cleanup).
--- @crateName@ is unique per program (a source hash) so a shared target-dir
--- never collides one program's pool binary with another's.
 makeCargoDocs :: CrateKind -> Text -> Map.Map Text Text -> Map.Map Text FilePath -> FilePath -> Maybe FilePath -> RustProfile -> (MDoc, MDoc)
 makeCargoDocs kind crateName deps localCrates home envPrefix profile =
   let rustmorlocPath = rustBindingDir home
@@ -3943,8 +3936,8 @@ rustString s = pretty ("\"" <> concatMap esc s <> "\"")
 -- @pool-rust.out@ path the manifest/nexus expect. @MORLOC_HOME@ is set on the
 -- command so rustmorloc's build.rs locates libmorloc.so. The @--target-dir@ is
 -- shared across programs so rustmorloc + deps compile once and cache (cargo's
--- own lock serialises concurrent builds; the per-program @crateName@ keeps each
--- program's output binary distinct within that shared dir).
+-- own lock serialises concurrent builds; 'SysOwnCrate' gives the pool crate a
+-- name of its own within that shared dir and removes its outputs from it).
 makeTheMaker :: CrateKind -> Text -> RustLocks -> MorlocMonad [SysCommand]
 makeTheMaker kind crateName locks = do
   -- cargo is required at make time (a Rust pool is a Cargo project). Fail fast
@@ -3967,7 +3960,9 @@ makeTheMaker kind crateName locks = do
       -- A standalone crate has its own: it compiles the same crates with
       -- other features, and its binary has the pool's name.
       targetDir = state </> "cache" </> (if kind == PoolCrate then "rust-build" else "rust-standalone")
-      release = targetDir </> (if musl then Musl.muslTarget </> "release" else "release")
+      -- With a target named, cargo keeps what runs during the build apart.
+      hostRelease = targetDir </> "release"
+      release = if musl then targetDir </> Musl.muslTarget </> "release" else hostRelease
       targetD = pretty targetDir
       binPath = pretty $ release </> T.unpack crateName
       homeD = pretty home
@@ -3983,27 +3978,23 @@ makeTheMaker kind crateName locks = do
       buildCmd =
         (if musl then SysRunMusl else SysRun) . Code . render $
           [idoc|MORLOC_HOME='#{homeD}' RUSTC_BOOTSTRAP=1 cargo build --release --manifest-path '#{manifestPath}' --target-dir '#{targetD}'#{forMusl}|]
-      copyCmd =
+      takeCmd =
         SysRun . Code . render $
           if SI.os == "darwin"
-            then [idoc|cp '#{binPath}' '#{outRel}' && rm -rf '#{outRel}.dSYM' && cp -RL '#{binPath}.dSYM' '#{outRel}.dSYM'|]
-            else [idoc|cp '#{binPath}' '#{outRel}'|]
+            then [idoc|mv '#{binPath}' '#{outRel}' && rm -rf '#{outRel}.dSYM' && cp -RL '#{binPath}.dSYM' '#{outRel}.dSYM'|]
+            else [idoc|mv '#{binPath}' '#{outRel}'|]
       -- Runs only after a successful build, so a failed resolution never
       -- writes anything into the environment lock.
       mergeCmd = SysMergeCargoLock (rlBase locks) (rlEnv locks) poolLock
-      -- An executable of its own holds the whole runtime, over 100 MB with its
-      -- line tables, so its crate's outputs leave the shared directory. The
-      -- lock keeps another build of the same crate from finding them half gone.
-      crate = T.unpack crateName
-      outputs = hsep
-        [ squotes (pretty (release </> dir)) <> "/" <> pretty (crate <> suffix)
-        | (dir, suffix) <- [("", "*"), ("build", "*"), ("deps", "*"), (".fingerprint", "*")]
-        ]
-      takeCmd = SysRun . Code . render $ [idoc|mv '#{binPath}' '#{outRel}' && rm -rf #{outputs}|]
-  return $ case kind of
-    PoolCrate -> [SysRequireToolchain RustPoolToolchain, buildCmd, mergeCmd, copyCmd]
-    _ -> [SysRequireToolchain RustPoolToolchain, SysLocked (targetDir </> ".morloc.lock") [buildCmd, mergeCmd, takeCmd]]
-      <> [SysRequireMusl | musl]
+  return $
+    [ SysRequireToolchain RustPoolToolchain
+    , SysOwnCrate OwnCrate
+        { ownPlaceholder = crateName
+        , ownManifest = "pools" </> poolSubdir </> "Cargo.toml"
+        , ownOutputs = nubOrd [release, hostRelease]
+        , ownCommands = [buildCmd, mergeCmd, takeCmd]
+        }
+    ] <> [SysRequireMusl | musl]
 
 -- | The lowering configuration. The core fields are real; the fields for
 -- closures/partial application, remote calls, caching, and pattern evaluation

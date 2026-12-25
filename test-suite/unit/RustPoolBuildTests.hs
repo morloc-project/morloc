@@ -50,7 +50,10 @@ assertLeft e = case e of
 lock :: [(Text, Text)] -> Text
 lock pkgs = lockHeader <> T.intercalate "\n" [block n v | (n, v) <- pkgs]
   where
-    block n v = T.unlines ["[[package]]", "name = \"" <> n <> "\"", "version = \"" <> v <> "\""]
+    block n v = T.unlines ["[[package]]", "name = \"" <> n <> "\"", "version = \"" <> v <> "\"", registry]
+
+registry :: Text
+registry = "source = \"registry+https://github.com/rust-lang/crates.io-index\""
 
 -- A lock whose packages list their dependencies, as cargo writes them.
 lockDeps :: [(Text, Text, [Text])] -> Text
@@ -58,7 +61,7 @@ lockDeps pkgs = lockHeader <> T.intercalate "\n" [block n v ds | (n, v, ds) <- p
   where
     block n v ds =
       T.unlines $
-        ["[[package]]", "name = \"" <> n <> "\"", "version = \"" <> v <> "\""]
+        ["[[package]]", "name = \"" <> n <> "\"", "version = \"" <> v <> "\"", registry]
           <> (if null ds then [] else ["dependencies = ["] <> [" \"" <> d <> "\"," | d <- ds] <> ["]"])
 
 -- 'lockDeps' with each package's source.
@@ -208,6 +211,12 @@ lockMergeTests =
           @?= lock [("arrow", "58.1.0"), ("ndarray", "0.16.1")]
     , testCase "merging a lock into itself changes nothing" $
         mergeCargoLocks (lock [("a", "1"), ("b", "2")]) (lock [("a", "1"), ("b", "2")]) @?= lock [("a", "1"), ("b", "2")]
+    , testCase "a crate built from a path is not kept, whichever lock it is in" $
+        let path n ds = (n, "0.1.0", "", ds)
+            crates = [("leaf", "1.0.0", "registry+x", []), ("libc", "0.2.1", "registry+x", [])]
+            base = lockSrc [("libc", "0.2.1", "registry+x", []), path "rustmorloc" ["libc"]]
+         in mergeCargoLocks base (lockSrc (crates <> [path "pool_00" ["leaf", "kern"], path "kern" []]))
+              @?= lockSrc (crates <> [path "rustmorloc" ["libc"]])
     , testCase "packages are kept sorted by name" $
         mergeCargoLocks (lock [("m", "1")]) (lock [("z", "1"), ("a", "1")]) @?= lock [("a", "1"), ("m", "1"), ("z", "1")]
     , testCase "two base versions of one crate both survive" $
@@ -243,13 +252,13 @@ lockMergeTests =
     , testCase "a dependency on a source the base does not hold drops its table" $
         mergeCargoLocks
           (lockSrc [("syn", "2.0.1", "registry+https://github.com/rust-lang/crates.io-index", []), ("syn", "3.0.5", "registry+https://github.com/rust-lang/crates.io-index", [])])
-          (lockSrc [("syn", "2.0.1", "git+https://example.com/syn?branch=main#abc123", []), ("a", "1.0.0", "", ["syn 2.0.1 (git+https://example.com/syn?branch=main)"])])
+          (lockSrc [("syn", "2.0.1", "git+https://example.com/syn?branch=main#abc123", []), ("a", "1.0.0", "registry+x", ["syn 2.0.1 (git+https://example.com/syn?branch=main)"])])
           @?= lockSrc [("syn", "2.0.1", "registry+https://github.com/rust-lang/crates.io-index", []), ("syn", "3.0.5", "registry+https://github.com/rust-lang/crates.io-index", [])]
     , testCase "a git dependency names its source without the commit" $
         mergeCargoLocks
           (lockSrc [("syn", "2.0.1", "git+https://example.com/syn?branch=main#abc123", [])])
-          (lockSrc [("syn", "2.0.1", "git+https://example.com/syn?branch=main#abc123", []), ("a", "1.0.0", "", ["syn 2.0.1 (git+https://example.com/syn?branch=main)"])])
-          @?= lockSrc [("a", "1.0.0", "", ["syn 2.0.1 (git+https://example.com/syn?branch=main)"]), ("syn", "2.0.1", "git+https://example.com/syn?branch=main#abc123", [])]
+          (lockSrc [("syn", "2.0.1", "git+https://example.com/syn?branch=main#abc123", []), ("a", "1.0.0", "registry+x", ["syn 2.0.1 (git+https://example.com/syn?branch=main)"])])
+          @?= lockSrc [("a", "1.0.0", "registry+x", ["syn 2.0.1 (git+https://example.com/syn?branch=main)"]), ("syn", "2.0.1", "git+https://example.com/syn?branch=main#abc123", [])]
     , testCase "rebasing on an upgraded base drops what was built against the old one" $
         let env = mergeCargoLocks (lockDeps [("arrow-array", "58.1.0", [])]) (lockDeps [("arrow-array", "58.1.0", []), ("arrow-row", "58.1.0", ["arrow-array"])])
          in mergeCargoLocks (lockDeps [("arrow-array", "58.4.0", [])]) env @?= lockDeps [("arrow-array", "58.4.0", [])]
@@ -276,7 +285,7 @@ lockMergeTests =
          in mergeCargoLocks (lock [("libc", "0.2.1")] <> trailer) (lock [("ndarray", "0.16.1")] <> "\n[[patch.unused]]\nname = \"bar\"\nversion = \"1\"\n")
               @?= lock [("libc", "0.2.1"), ("ndarray", "0.16.1")] <> trailer
     , testCase "a lock with no header takes the base header" $
-        mergeCargoLocks (lock [("libc", "0.2.1")]) "[[package]]\nname = \"ndarray\"\nversion = \"0.16.1\"\n"
+        mergeCargoLocks (lock [("libc", "0.2.1")]) ("[[package]]\nname = \"ndarray\"\nversion = \"0.16.1\"\n" <> registry <> "\n")
           @?= lock [("libc", "0.2.1"), ("ndarray", "0.16.1")]
     ]
 

@@ -86,6 +86,7 @@ module Morloc.Namespace.State
   , RebuildRecipe (..)
   , StubState (..)
   , StubFile (..)
+  , OwnCrate (..)
   , PoolToolchain (..)
   , Standalone (..)
   , Libc (..)
@@ -1336,9 +1337,20 @@ data SysCommand
     SysRequireToolchain PoolToolchain
   | -- | Refuse to go on without tools that build for musl (ALONE-14).
     SysRequireMusl
-  | -- | Run commands while holding the lock file at a path, which is made if
-    -- it is missing. Other builds that name the same file wait.
-    SysLocked Path [SysCommand]
+  | -- | Build a Rust pool crate under a name no other build has.
+    SysOwnCrate OwnCrate
+  deriving (Show, Ord, Eq)
+
+-- | A crate to be built in a cargo cache that other builds share.
+data OwnCrate = OwnCrate
+  { ownPlaceholder :: Text
+  -- ^ the name in the emitted files, the same for every build of a program;
+  -- the manifest and the commands get the build's own name in its place
+  , ownManifest :: Path
+  , ownOutputs :: [Path]
+  -- ^ the cache's profile directories, from which the crate is removed
+  , ownCommands :: [SysCommand]
+  }
   deriving (Show, Ord, Eq)
 
 -- | The builds that run a conda toolchain at @morloc make@ time: a C++ pool, a

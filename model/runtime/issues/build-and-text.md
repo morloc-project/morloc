@@ -57,8 +57,7 @@
   salmon-rust: anyhow ^1.0.104 against the runtime's 1.0.102) is dropped
   when the merge re-bases on the runtime's lock, so each rebuild re-resolves
   it online (violates the intent of DEP-7: versions move only when forced,
-  and stay); and the environment lock keeps a table for every program ever
-  built (each `pool_<hash>` crate and its local path crates). Ruled
+  and stay). Ruled
   2026-10-14: crates join the single solved environment. One lock per
   environment, resolved by cargo over a workspace of the runtime crates and
   every program's rust-deps; every pool builds against it, with no
@@ -176,23 +175,16 @@
   says.** [read 2026-11-04, from mim's list] SystemConfig.hs:181 is
   `force == ForceOverwrite || not runtimeBuilt || not incremental`; the
   comments at :172-179 and :327-330 describe other behaviour.
-- **The shared Rust target dir grows without bound: pool outputs.**
-  [measured 2026-11-15, again 2026-11-23] Spec gap: model/runtime/artifacts.md
-  says nothing about `STATE/cache/rust-build`, its lifetime or its bound.
-  `makeTheMaker` (CodeGenerator/Pools/CAbi/Members/Rust.hs, target dir
-  ~3830) builds every pool into that one target dir under a crate named
-  `pool_<hash>`, then `cp`s the binary out; nothing ever removes the
-  crate's outputs (`release/pool_X`, `deps/pool_X-*`, `build/pool_X-*`,
-  `.fingerprint/pool_X-*`). Each new build dir (every golden run, every
-  temp dir) adds one crate, median 24 MB, max 352 MB. In the dev env on
-  2026-11-23 the dir was 128 GB: 92 GB of pool binaries in `deps/`
-  (5247, of which 1685 were stale rebuilds of a name, no longer linked
-  from `release/`), 19 GB of `build/pool_*` build-script dirs (4.4 MB
-  each). The top-level `release/pool_*` files are hardlinks into `deps/`,
-  so removing only them frees nothing. `mim clean` (mim ENV-12) removes
-  pool outputs after the fact.
+- **A killed Rust build leaves its crate in the cache.** [read
+  2026-12-25] Gap beside ART-7. A build removes its crate's outputs when it
+  ends, also on Ctrl-C, but any other signal ends `morloc` before that. The
+  leftovers are
+  never used. `mim clean` (mim ENV-12) removes those in
+  `STATE/cache/rust-build`; it does not know `STATE/cache/rust-standalone`,
+  where `morloc compile` builds, each over 100 MB. The same holds for what
+  builds before ART-7 left in either (128 GB in the dev env on 2026-11-23).
 - **The shared Rust target dir grows without bound: dependency copies.**
-  [measured 2026-11-23] Same spec gap. Libraries took about 22 GB of
+  [measured 2026-11-23] ART-7 gives no bound for them. Libraries took about 22 GB of
   `deps/` (rlib 16.2, rmeta 3.7, proc-macro .so 2.2), with many builds of
   each crate: zerocopy 0.8.47 built 26 times with identical features,
   cf1_rs 36 x ~380 MB, piscem_rs 45, arrow_array 54, morloc_nexus 19.
@@ -209,8 +201,7 @@
     sets and 6 versions (1.0.109, 2.0.117, 3.0.5/6/9/10); same-profile
     zerocopy builds differ only in their zerocopy-derive, which differ
     only in their syn.
-  Superseded builds are never removed, so this part grows too, slower
-  than pool outputs.
+  Superseded builds are never removed.
 - **`morloc eval` leaves empty work dirs.** [observed 2026-11-15, cause
   not found] `MORLOC_HOME/tmp` holds 342 empty `morloc-eval-*` dirs dated
   2026-10-01 to now, though Subcommands.hs:557 removes the dir in a
