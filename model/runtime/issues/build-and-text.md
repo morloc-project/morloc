@@ -215,6 +215,12 @@
   2026-10-01 to now, though Subcommands.hs:557 removes the dir in a
   `bracket`. A SIGKILL (the MCP eval wall-clock kill, memguard) skips a
   bracket; unconfirmed.
+- **A user's profile override for a local crate may clash with Morloc's.**
+  [read 2026-12-25] Beside ART-8. Each crate read from a path gets its own
+  `[profile.release.package."<id>"]` table in the generated manifest. A
+  package setting for the same crate from a cargo configuration file, spelled
+  another way (by name), probably ends the build with cargo's error about
+  several overrides that match one package. Not reproduced.
 - **Two homes at one path are taken for one.** [read 2026-12-25] Gap in
   SHIM-8: two containers whose homes have the same path, on one state
   (`MORLOC_STATE` set by hand), share one record of the source's times.

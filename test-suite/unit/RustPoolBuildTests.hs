@@ -221,16 +221,23 @@ cargoOutputTests =
     , testCase "and ends a file's name in the other" $
         hashesOf (artifact "path+file:///w/dir#kern@0.1.0" ["/c/release/deps/libkern-0123456789abcdef.rlib", "/c/release/deps/libkern-0123456789abcdef.rmeta"])
           @?= [["0123456789abcdef"]]
+    , testCase "a library file with no hash is known by its path" $
+        [(unitHashes u, unitFiles u) | u <- builtUnits (artifact "path+file:///w/kern#0.1.0" ["/c/release/deps/libkern.rlib"])]
+          @?= [([], ["/c/release/deps/libkern.rlib"])]
     , testCase "a build script's output directory counts" $
         hashesOf "{\"reason\":\"build-script-executed\",\"package_id\":\"kern 0.1.0 (path+file:///w/kern)\",\"out_dir\":\"/c/release/build/kern-0123456789abcdef/out\"}"
           @?= [["0123456789abcdef"]]
     , testCase "a line cut short and other messages are passed over" $
         builtUnits "{\"reason\":\"build-finished\",\"success\":true}\n{\"reason\":\"compiler-art" @?= []
-    , testCase "a unit belongs to the package of its id, not to another of its name" $
-        [ unitOf (LocalPackage "kern" "0.1.0" "/w/kern") (Unit i [] False)
-        | i <- [ "path+file:///w/kern#0.1.0", "path+file:///w/kern#kern@0.1.0", "kern 0.1.0 (path+file:///w/kern)"
-               , "registry+https://github.com/rust-lang/crates.io-index#kern@0.1.0", "path+file:///v/kern#0.1.0", "path+file:///w/kern#other@0.1.0" ]
-        ] @?= [True, True, True, False, False, False]
+    , testCase "the units of packages read from a path are told by their ids" $
+        [ name
+        | i <- [ "path+file:///w/kern#0.1.0", "path+file:///w%20x/dir#kern@0.1.0", "kern 0.1.0 (path+file:///w/dir)"
+               , "registry+https://github.com/rust-lang/crates.io-index#reg@0.1.0", "git+file:///w/git#git@0.1.0", "reg 0.1.0 (registry+https://x)" ]
+        , (name, _, _) <- localUnits [Unit i [] [] False Nothing]
+        ] @?= ["kern", "kern", "kern"]
+    , testCase "the run of a build script is of the package with its id" $
+        [ manifest | (_, manifest, _) <- localUnits [Unit "path+file:///w/a#0.1.0" [] [] False Nothing, Unit "path+file:///w/a#0.1.0" [] [] True (Just "/w/a/Cargo.toml")] ]
+          @?= [Just "/w/a/Cargo.toml", Just "/w/a/Cargo.toml"]
     ]
   where
     hashesOf = map unitHashes . builtUnits

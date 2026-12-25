@@ -58,7 +58,7 @@ import Morloc.Data.Doc ((<+>), line, vsep, pretty, render, squotes)
 import qualified Morloc.Data.Text as MT
 import qualified Morloc.Monad as MM
 import qualified Morloc.Build.CargoLock as CL
-import Morloc.Build.CargoOutput (LocalPackage (..), Unit (..), builtUnits, localPackages, packageSpec, unitOf)
+import Morloc.Build.CargoOutput (LocalPackage (..), Unit (..), builtUnits, localPackages, localUnits, packageSpec)
 import Morloc.CodeGenerator.SystemConfig (Mismatch (..), installedRuntimeMismatches, strictToolchainError)
 import Morloc.Namespace.Prim
 import Morloc.Namespace.State
@@ -694,11 +694,15 @@ runOwnCrate crate = do
       crates = Set.toList (Set.fromList [p | p <- listed, lpName p /= own, not (isOurs (lpPath p))])
       readUnits = do
         messages <- BS.readFile (locMessages local) `catchIOError` const (return "")
-        return [(p, u) | u <- builtUnits messages, p <- crates, unitOf p u]
+        return [unit | unit@(_, manifestPath, _) <- localUnits (builtUnits messages), not (maybe False isOurs manifestPath)]
       -- in IO, so that an interrupt and an I/O error run it too
       cleaningUp = mapReaderT (mapExceptT (mapWriterT (mapStateT (`finally` clean))))
       clean = do
-        units <- (\us -> [(lpName p, hash) | (p, u) <- us, hash <- unitHashes u]) <$> readUnits
+        built <- readUnits
+        let units = [(name, hash) | (name, _, u) <- built, hash <- unitHashes u]
+            -- cargo builds a unit again when a file it made is gone
+            unhashed = [f | (_, _, u) <- built, null (unitHashes u), f <- unitFiles u, any (`isPrefixOf` f) (ownOutputs crate)]
+        forM_ unhashed $ \f -> removeEntries (takeDirectory f) (== takeFileName f)
         SD.removeFile (locMessages local) `catchIOError` const (return ())
         forM_ (ownOutputs crate) $ \dir -> do
           forM_ [dir, dir </> "build", dir </> "deps", dir </> ".fingerprint"] $ \sub ->
@@ -707,12 +711,16 @@ runOwnCrate crate = do
   liftIO . MT.appendFile (ownManifest crate) . foldMap apart . Set.fromList $ map packageSpec crates
   cleaningUp $ do
     mapM_ (runSysCommand . renamed) (ownCommands crate)
-    reused <- liftIO $ filter (unitFresh . snd) <$> readUnits
-    case reused of
+    units <- liftIO readUnits
+    case [(name, manifestPath) | (name, manifestPath, u) <- units, unitFresh u] of
       [] -> return ()
-      ((p, _) : _) -> MM.throwFailed $
-        "cargo took the crate" <+> squotes (pretty (lpName p)) <+> "at" <+> pretty (lpPath p)
-          <+> "from its cache, where it may be another project's. Please report this as a bug in Morloc."
+      ((name, manifestPath) : _) -> MM.throwFailed $
+        "cargo took the crate" <+> squotes (pretty name) <> maybe "" ((" at" <+>) . pretty . takeDirectory) manifestPath
+          <+> "from its cache, where it may be another project's. It has been removed from there; run the build again."
+          <+> "If this repeats, please report it as a bug in Morloc."
+    unless (own `elem` [name | (name, _, _) <- units]) . MM.throwFailed $
+      "cargo did not report which crates it built for" <+> pretty (ownManifest crate)
+        <> ", so they cannot be checked; run the build again, and report it as a bug in Morloc if this repeats."
   where
     removeEntries dir chosen = do
       entries <- SD.listDirectory dir `catchIOError` const (return [])

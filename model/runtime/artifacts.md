@@ -62,7 +62,7 @@ so nothing in it belongs to one program.
 
 ### ART-8 A Rust pool links the local crates as they are when it is built
 Status: implemented
-Checked by: rust-cache:own-crates, rust-cache:crates-removed
+Checked by: rust-cache:own-crates, rust-cache:crates-removed, rust-cache:guard
 
 A crate read from a path (`local-deps`, and the path dependencies of such a
 crate) is to cargo its name, version and path, and is built again only if a
@@ -71,7 +71,9 @@ or older files put in place of newer ones, would pass for the crate built
 before. So every such crate gets a compiler flag drawn for the build, which
 makes it one no other build has, with its build script and macros. It is
 compiled anew at every build. Which crates these are is read from cargo's own
-resolution, not from `package.yaml`. Morloc's own crates are left out: SHIM-6
+resolution, not from `package.yaml`. The messages of the build itself are
+then checked, not that list again: if cargo took any crate read from a path
+from the cache, or did not say what it built, the build fails. Morloc's own crates are left out: SHIM-6
 and SHIM-8 keep those current.
 
 What the build made of these crates is of no use to another and is removed

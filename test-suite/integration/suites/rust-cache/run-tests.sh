@@ -15,7 +15,8 @@ if ! command -v cargo > /dev/null 2>&1; then
 fi
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/morloc-rust-cache.XXXXXX")"
-trap 'rm -rf "$WORK"' EXIT
+# The builds killed below leave their crates in the cache.
+trap '[[ ! -e "$WORK/start" ]] || crates_left -delete; rm -rf "$WORK"' EXIT
 unset _MORLOC_ENV _MORLOC_BUILD_HOOK
 STATE="${MORLOC_STATE:-${MORLOC_HOME:-$HOME/.local/share/morloc}}"
 AT="$WORK/at"
@@ -46,9 +47,18 @@ let_other_build() {
     mv "$WORK/waiting" "$AT"
 }
 let_other_build before
+if [[ -n "${HIDE:-}" && " $* " == *" tree "* ]]; then
+    "$REAL_CARGO" "$@" | grep -v "^$HIDE "
+    exit "${PIPESTATUS[0]}"
+fi
+if [[ -n "${NO_MESSAGES:-}" && -n "$building" ]]; then
+    "$REAL_CARGO" "$@" > /dev/null
+    exit
+fi
 "$REAL_CARGO" "$@" || exit
 let_other_build after
 [[ -z "${INTERRUPT:-}" || -z "$building" ]] || { kill -INT "$(cat "$WORK/pid")"; sleep 1; }
+[[ -z "${KILL_AFTER_BUILD:-}" || -z "$building" ]] || { kill -KILL "$(cat "$WORK/pid")"; sleep 1; }
 [[ -z "${FAIL_AFTER_BUILD:-}" || -z "$building" ]] || exit 1
 EOF_CARGO
 # Build the project in the current directory, with make or as an executable
@@ -106,7 +116,8 @@ with_crates() { # with_crates PROJECT N
 }
 
 crates_left() {
-    find "$STATE/cache/rust-build" "$STATE/cache/rust-standalone" -name '*rc_*' ! \( -type d -empty \) 2> /dev/null
+    find "$STATE/cache/rust-build" "$STATE/cache/rust-standalone" -type f \
+        \( -path '*rc_inner*' -o -path '*rc_outer*' -o -path '*rc_macro*' \) -newer "$WORK/start" "$@" 2> /dev/null
 }
 
 pools_left() {
@@ -168,6 +179,29 @@ expect crates-removed "after a build that fails" "" "$(crates_left)"
 INTERRUPT=1 at crates-1 build_here > /dev/null 2>&1 && fail "interrupted build" "it succeeded"
 expect crates-removed "after a build that is interrupted" "" "$(crates_left)"
 expect crates-removed "the program does not hold cargo's messages" "" "$(find "$WORK/crates-1" -name 'cargo-messages*')"
+
+# A crate missing from the list of local crates gets no flag of its own, so
+# one left in the cache by a killed build passes for the project's.
+for KIND in pool alone; do
+    export KIND
+    { HIDE=rc_inner KILL_AFTER_BUILD=1 at crates-1 build_here; } > /dev/null 2>&1 && fail "killed build" "it succeeded"
+    find "$WORK/crates-2" -type f -exec touch -t 202001010000 {} +
+    if out="$(HIDE=rc_inner at crates-2 build_here 2>&1)"; then
+        fail "guard: $KIND: another project's crate" "the build took it: $(at crates-2 ./prog answer 0 2>&1)"
+    else
+        expect guard "$KIND: the error names the crate" "'rc_inner'" "$(grep -o "'rc_inner'" <<< "$out" | head -1)"
+        expect guard "$KIND: the error says to build again" "again" "$(grep -ow again <<< "$out" | head -1)"
+    fi
+    HIDE=rc_inner at crates-2 build_here > "$WORK/crates.log" 2>&1 || cat "$WORK/crates.log"
+    expect guard "$KIND: the next build has its own crate" '"2 3 2 2"' "$(at crates-2 ./prog answer 0 2>&1)"
+done
+KIND=pool
+expect crates-removed "after builds with a crate not listed" "" "$(crates_left -path "*rc_inner*")"
+if out="$(NO_MESSAGES=1 at a-pool build_here 2>&1)"; then
+    fail "guard: a build whose messages are lost" "it succeeded"
+else
+    expect guard "the error of a build whose messages are lost" "did not report" "$(grep -o "did not report" <<< "$out" | head -1)"
+fi
 
 pool_hash() { grep -o '"pool_hash": *"[0-9a-f]*"' "$1/prog-build/manifest.json"; }
 before="$(pool_hash "$WORK/a-pool")"
