@@ -85,7 +85,7 @@ opened at run time from `OUT_DIR`).
 
 ### ART-9 Programs share compiled crates that no project can change
 Status: implemented
-Checked by: rust-cache:shared, rust-cache:private, sharedCacheTests
+Checked by: rust-cache:shared, rust-cache:private
 
 The crates of the runtime and of installed libraries are compiled once, in
 `cache/rust-base` under the state root, and linked by every program. Cargo
