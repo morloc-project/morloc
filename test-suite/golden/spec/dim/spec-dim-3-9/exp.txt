@@ -1,0 +1,28 @@
+mk 2
+[0,0]
+Error: dimension mismatch in 'rest': the input gives no value of n, and none meets k - n >= 0, with k = -5 (the value of argument #0)
+Error: dimension mismatch in 'rest': k - n >= 0 does not hold, with k = 2 (the value of argument #0), n = 3 (the length of argument #1[0])
+mk 2
+[0,0]
+Error: dimension mismatch in 'maybeRest': the input gives no value of n, and none meets k - n >= 0, with k = -5 (the value of argument #0)
+[]
+[[0],[0]]
+Error: dimension mismatch in 'span': the input gives no value of n, and none meets n - lo >= 0 and hi - n >= 0, with lo = 3 (the value of argument #0), hi = 2 (the value of argument #1)
+[]
+0
+Error: dimension mismatch in 'squares': the length of argument #0[0] is 3, but its type requires n * n for some n, and no n gives 3
+0
+Error: dimension mismatch in 'pad': the input gives no value of n, and none meets 2 * n + 1 = 2 (the length of argument #1)
+Error: dimension mismatch in 'pad': the input gives no value of n, and none meets 2 * n + 1 = 0 (the length of argument #1)
+[]
+[]
+Error: dimension mismatch in 'bins': d - 1 >= 0 does not hold, with d = 0 (the value of argument #0)
+[0]
+Error: dimension mismatch in 'free': the input gives no value of m, and none meets k - m >= 0, with k = -1 (the value of argument #0)
+0
+0
+Error: dimension mismatch in 'factor': the input gives no value of n - 1, and none meets n - 1 >= 0, with n = 0 (from the length of argument #1)
+0
+0
+Error: dimension mismatch in 'chain': the input gives no value of a or b or m, and none meets n + a * b + m = 0 (the length of argument #3), with n = 1 (from n * n)
+In 'f': `n * m - k >= 0` cannot be checked when the input gives no value of m or n (an empty list or an absent optional)

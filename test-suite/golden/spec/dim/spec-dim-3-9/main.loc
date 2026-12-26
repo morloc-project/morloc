@@ -1,0 +1,52 @@
+-- DIM-3: a length under an empty list or an absent optional has no value,
+-- and the input is accepted when some natural would meet every condition
+-- on it, so that the body may assume its signature's domain.
+module main (rest, rolls, span, maybeRest, tails, squares, pad, halves, bins, free, factor, chain)
+
+import root-py
+import vector-py
+
+source Py from "src.py" ("mk", "restOf", "none" as rolls, "span", "restOf" as maybeRestOf, "none1" as tails, "count" as squares, "count" as pad, "none1" as halves, "none" as bins, "some" as free, "count" as factor, "count" as chain)
+
+mk :: k@Int -> Vector k Int
+restOf :: k@Int -> [Vector n Int] -> Vector k Int -> Vector (k - n) Int
+maybeRestOf :: k@Int -> ?(Vector n Int) -> Vector k Int -> Vector (k - n) Int
+
+--' What a length leaves of a count
+rest :: k@Int -> [Vector n Int] -> Vector (k - n) Int
+rest k vs = restOf k vs (mk k)
+
+--' What an optional length leaves of a count
+maybeRest :: k@Int -> ?(Vector n Int) -> Vector (k - n) Int
+maybeRest k v = maybeRestOf k v (mk k)
+
+--' Sums over a sliding window
+rolls :: w@Int -> [Vector n Int] -> [Vector (n - w + 1) Int]
+
+--' Two conditions on one length
+span :: lo@Int -> hi@Int -> [Vector n Int] -> (Vector (n - lo) Int, Vector (hi - n) Int)
+
+--' All but the first
+tails :: [Vector n Int] -> [Vector (n - 1) Int]
+
+--' Vectors of a square length
+squares :: [Vector (n * n) Int] -> Int
+
+--' A length beside the missing one
+pad :: [Vector n Int] -> Vector (2 * n + 1) Int -> Int
+
+--' Halve each
+halves :: [Vector n Int] -> [Vector ((n - 1) / 2) Int]
+
+--' Split each into bins
+bins :: d@Int -> [Vector n Int] -> [Vector ((n + d - 1) / d) Int]
+
+--' A length no argument gives
+free :: k@Int -> Vector (k - m) Int
+
+--' An empty product leaves its other factor open
+factor :: Vector m Int -> Vector (m * n) Int -> ?(Vector (n - 1) Int) -> Int
+
+--' One equation gives a length that another needs
+chain ::
+  [Vector n Int] -> [(Vector a Int, Vector b Int, Vector m Int)] -> Vector (n * n) Int -> Vector (n + a * b + m) Int -> Int

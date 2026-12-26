@@ -106,11 +106,11 @@
   compile time.
 - [read] Gap in DIM-3: a length or header expression whose variables no
   other slot binds is checked when it is `v + c`, `v - c`, `c - v` or
-  `c * v` (solved, CodeGenerator/DimContract.hs `invert`) or any other
-  expression of `+` and `*` in one such variable (searched). One with
-  another `-` or `/` around the variable (`Vector (n * n - 1) Int`), or with
-  two unbound variables (`Vector (2 * n * m) Int` needs an even length), is
-  not checked.
+  `c * v` (solved, CodeGenerator/DimContract.hs `invert`), any other
+  expression of `+` and `*` in one such variable (searched), or linear in
+  those variables (CodeGenerator/DimFit.hs). Another one, such as
+  `Vector (n * n - 1) Int`, or `Vector (2 * n * m) Int`, which needs an even
+  length, is not checked.
 - [read] Cost of the DIM-3 entry check (cost ruled out of scope for now,
   2026-10-30): on a remote command the nexus decodes in full each argument
   a relation reads (runtime/morloc-nexus/src/dispatch.rs
@@ -264,7 +264,10 @@
   DimContract.hs `lengths` has no `data` case: a type it cannot expand
   binds nothing. A Packable carrier such as `Map Str (Vector n Int)`
   probably drops the same way [speculative]. The missing case should be an
-  error, not a silent pass.
+  error, not a silent pass. The input also counts as giving `n` no value, so
+  `f :: k@Int -> Box (Vector n Int) -> [Vector (k - n) Int] -> Int` runs its
+  body at `k = 0` with a boxed length of 3, outside its domain (POLY-7)
+  [reproduced, 2026-12-26].
 - [reproduced, 2026-11-30] Widen the POLY-4/POLY-7 entry above to Type
   variables: `f x = g x where g :: a -> a; g y = "s"` is accepted and `f`
   is typed `Str -> Str`. Frontend/Typecheck.hs (~2471-2473) turns a `where`
@@ -333,14 +336,6 @@
   hold. `(n + d) / 2` and `(n + d - 1) / d` fail alike;
   `n + d` is accepted. The two labels seem to be joined only when solving the
   length equation joins them [read]. Cause not found.
-- [reproduced, 2026-12-26] Violates DIM-3 and KIND-4: a length under a list
-  or optional may have no value at run time, and a condition that names it is
-  then skipped (dims.rs, `Eval::Unbound`), while the body is checked as if it
-  held (`runTimeVars` in Frontend/Typecheck.hs, `gammaRigidDomain`). With
-  `mk :: k@Int -> Vector k Int` and `g` sourced, `f :: k@Int -> [Vector n Int]
-  -> Vector (k - n) Int; f k vs = g k vs (mk k)` runs `mk (-5)` for
-  `f -- -5 '[]'`. Open: what such a condition means with no `n` (refuse the
-  input, or do not let the body assume it).
 - [reproduced, 2026-12-26] Incomplete, POLY-7: `Size` of a written-out row is
   taken as any natural in a signature's domain though its number is known.
   `f :: k@Int -> Vector (k - Size {a = Int, b = Int}) Int; f k = h k (mk k)`

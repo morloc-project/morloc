@@ -29,6 +29,7 @@ import qualified Data.Map as Map
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Morloc.BaseTypes as MBT
+import Morloc.CodeGenerator.DimFit (Relation (..), checkable, increasing, relationVars)
 import Morloc.CodeGenerator.Namespace
 import qualified Morloc.Data.GMap as GMap
 import Morloc.Data.Doc (pretty, render, squotes, (<+>))
@@ -108,7 +109,7 @@ stated et = filter (\c -> case c of Constraint _ _ -> False; _ -> True) (Set.toL
 contract :: Scope -> Headers -> Text -> (TypeU, Map.Map TVar Int) -> Either Problem [Text]
 contract scope headers name (et, labels) = do
   binds <- concat <$> mapM bindsOf (indexed args)
-  either (Left . Bug) return (contractOver scope name t labels binds)
+  contractOver scope name t labels binds
   where
     t = snd (unqualify et)
     args = fst (uncurryU t)
@@ -126,9 +127,15 @@ contract scope headers name (et, labels) = do
         _ -> False
 
 -- | The @dims@ constraint over the bindings of a command's arguments.
-contractOver :: Scope -> Text -> TypeU -> Map.Map TVar Int -> [Binding] -> Either Text [Text]
+contractOver :: Scope -> Text -> TypeU -> Map.Map TVar Int -> [Binding] -> Either Problem [Text]
 contractOver scope name t labels binds
   | null conds && null eqs && null multiples && null roots && not (any shared vars) = return []
+  | (r : _) <- unfit =
+      Left . Refuse $
+        MT.intercalate " and " (List.nub (map relationText r))
+          <> " cannot be checked when the input gives no value of "
+          <> MT.intercalate " or " (List.nub [display v | v <- Set.toList (Set.unions (map relationVars r)), v `notElem` constant, not (unnamed v)])
+          <> " (an empty list or an absent optional)"
   | otherwise = do
       bindJs <- mapM bindJson binds
       condJs <- sequence (map rootJson roots <> map condJson conds <> map eqJson eqs <> map multipleJson multiples)
@@ -186,7 +193,8 @@ contractOver scope name t labels binds
       NS.NatLit c -> c >= 0
       NS.NatVar _ -> True
       _ -> False
-    allVars = vars <> List.nub [v | (_, v, _) <- roots]
+    given = vars <> List.nub [v | (_, v, _) <- roots]
+    allVars = given <> List.nub (concatMap (filter (`notElem` given) . Set.toList . relationVars) loose)
     multiples = [(w, c, e) | (_, w, e, Just (_, Just c)) <- chosen]
     -- `e = x` solved for `v`, its one variable no slot binds, when `e` is
     -- linear in `v`; a division by a number needs `x` a multiple of it.
@@ -219,7 +227,8 @@ contractOver scope name t labels binds
         NS.NatMul a b -> NS.NatMul (subExcept self a) (subExcept self b)
         NS.NatDiv a b -> NS.NatDiv (subExcept self a) (subExcept self b)
         _ -> e
-    eqs =
+    eqs = [(v, e) | EqualTo v e <- held (map (uncurry EqualTo) allEqs)]
+    allEqs =
       List.nub
         [ (v, e')
         | b <- binds
@@ -228,7 +237,6 @@ contractOver scope name t labels binds
         , v `notElem` solving
         , let e' = subExcept (Just (NS.NatVar v)) e
         , e' /= NS.NatVar v
-        , bound e'
         ]
     -- A header value is a Nat, which is never negative (KIND-4).
     headerNats =
@@ -240,24 +248,99 @@ contractOver scope name t labels binds
         ]
     index v = case List.elemIndex v allVars of
       Just j -> Right j
-      Nothing -> Left ("the dimension constraint of `" <> name <> "` refers to `" <> display v <> "`, which no argument binds")
+      Nothing -> Left . Bug $ "the dimension constraint of `" <> name <> "` refers to `" <> display v <> "`, which no argument binds"
     shared v = length [() | b <- binds, bindVar b == v] > 1
-    bound e = all (`elem` allVars) (NS.freeNatVars e)
-    -- Each Nat position whose variables the input binds and which is not
-    -- non-negative for every value, after the conditions of each division
-    -- written in one.
-    conds =
+    -- The relations over what the arguments give, and those of the others
+    -- that can be checked for some value of the variables no slot binds.
+    held rs = [r | r <- rs, bound r || r `elem` loose]
+    bound r = all (`elem` given) (relationVars r)
+    loose =
+      concat
+        [ g
+        | g <- groups [r | r <- map NonNegative allConds <> map (uncurry EqualTo) allEqs, not (bound r)]
+        , not (any signed g)
+        , checkable (Set.difference (Set.unions (map relationVars g)) (Set.fromList given)) g
+        ]
+    signed r = case r of
+      NonNegative e -> any (`notElem` given) (NS.intVars e)
+      EqualTo _ e -> any (`notElem` given) (NS.intVars e)
+      MultipleOf _ _ -> False
+    never = Set.difference (Set.unions (map relationVars loose)) (Set.fromList given)
+    -- Relations grouped so that no two groups share a variable that may
+    -- lack a value.
+    groups [] = []
+    groups (r : rs) = let (g, rest) = grow [r] rs in g : groups rest
+    grow g rs =
+      let names = Set.difference (Set.unions (map relationVars g)) (Set.fromList constant)
+       in case List.partition (not . Set.disjoint names . relationVars) rs of
+            ([], rest) -> (g, rest)
+            (more, rest) -> grow (g <> more) rest
+    constant = [v | v <- vars, null (slotsOf v)]
+    -- What the runtime must decide where a variable lacks a value. That a
+    -- variable is itself a natural always holds there.
+    relations =
+      [EqualTo w (subExcept (Just (NS.NatVar w)) e) | (w, _, e) <- roots]
+        <> [NonNegative e | e <- conds, not (isVar e)]
+        <> map (uncurry EqualTo) eqs
+        <> [MultipleOf w (fromIntegral c) | (w, c, _) <- multiples]
+    isVar e = case e of
+      NS.NatVar _ -> True
+      NS.IntVar _ -> True
+      _ -> False
+    unfit =
+      [ g
+      | g0 <- groups relations
+      , let lacking = [o | o <- optional, not (Set.disjoint o (Set.unions (map relationVars g0)))]
+      , g <- if length lacking > 8 then [g0] else concatMap (undecided g0) (drop 1 (List.subsequences lacking))
+      ]
+    undecided g0 lacking =
+      let absent = unfound (Set.unions lacking)
+          -- A variable whose equation does not depend on it is left open.
+          vacuous = [EqualTo w (subExcept (Just (NS.NatVar w)) e) | (w, v, e) <- roots, Set.singleton v `elem` lacking]
+       in [ g
+          | g <- groups [r | r <- g0, not (Set.disjoint absent (relationVars r)), r `notElem` vacuous]
+          , not (checkable absent g)
+          ]
+    -- The sets of variables that may lack a value, each set at once: those
+    -- read only under lists and optionals, together where they are read
+    -- under the same ones, and each one searched for in an equation that a
+    -- factor 0 can make independent of it. Those that no slot binds always
+    -- lack one, as does one searched for in an equation that is not known.
+    optional =
+      Map.elems (Map.fromListWith Set.union [(ks, Set.singleton v) | v <- vars, ks@(_ : _) <- [slotsOf v]])
+        <> [Set.singleton v | (_, v, e) <- roots, not (increasing v e)]
+    unfound vs = foldl (\acc (w, v, e) -> if any (`Set.member` acc) (w : List.delete v (Set.toList (NS.freeNatVars e))) then Set.insert v acc else acc) (Set.union never vs) roots
+    slotsOf v =
+      let slots = [(bindArg b, reverse (dropWhile (not . mayLack) (reverse (bindPath b)))) | b <- binds, bindVar b == v]
+       in if any (null . snd) slots then [] else List.sort (List.nub [(k, map stepText path) | (k, path) <- slots])
+    mayLack step = case step of
+      Field _ -> False
+      _ -> True
+    -- The variable of a length whose type is an expression has no name in
+    -- the signature.
+    unnamed v = "#" `MT.isPrefixOf` display v
+    relationText r = case r of
+      NonNegative e -> "`" <> natText e <> " >= 0`"
+      EqualTo v e | unnamed v -> "a length of `" <> natText e <> "`"
+      EqualTo v e -> "`" <> natText (NS.NatVar v) <> " = " <> natText e <> "`"
+      MultipleOf v c -> "`" <> natText (NS.NatVar v) <> "` a multiple of " <> MT.show' c
+    -- Each Nat position that is not non-negative for every value, after the
+    -- conditions of each division written in one. A quotient that those
+    -- conditions make a natural needs none of its own.
+    conds = [e | NonNegative e <- held (map NonNegative allConds)] <> headerNats <> map snd solvedThrough
+    allConds =
       List.nub
         [ e
         | p <- natPositionsIn scope t
         , Just e0 <- [typeUToNatExpr p]
-        , e <- map sub ([if b == NS.NatLit 0 then a else NS.NatSub a b | ND.NatGe a b <- ND.sideConditions (ND.NatGe e0 (NS.NatLit 0))] <> [e0])
-        , bound e
+        , let sides = ND.sideConditions (ND.NatGe e0 (NS.NatLit 0))
+        , e <- map sub ([if b == NS.NatLit 0 then a else NS.NatSub a b | ND.NatGe a b <- sides] <> [e0 | null sides || not (follows sides e0)])
         , not (NS.isGround e)
         , not (NS.nonNegativeEverywhere e)
         ]
-        <> headerNats
-        <> map snd solvedThrough
+    follows sides e = case ND.decideAssuming (NS.freeNatVars e) sides [ND.NatGe e (NS.NatLit 0)] of
+      ND.Holds _ -> True
+      _ -> False
     -- Each solution in the input's own variables, through the solutions
     -- taken before it.
     solvedThrough = [(v, sub x) | (v, x) <- solved]
@@ -304,7 +387,7 @@ contractOver scope name t labels binds
         [ ("expr", jsonArr (map jsonStr ex))
         , ("text", jsonStr (maybe (natText e) display (lookup e [(x, v) | (v, x) <- solvedThrough])))
         ]
-    postfix :: NS.NatExpr -> Either Text [Text]
+    postfix :: NS.NatExpr -> Either Problem [Text]
     postfix e = case e of
       NS.NatLit n -> return [MT.show' n]
       NS.NatVar v -> (\j -> ["v" <> MT.show' j]) <$> index v

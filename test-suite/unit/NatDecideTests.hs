@@ -15,12 +15,13 @@ import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
 import qualified Data.Set as Set
 import qualified Data.Text as T
+import Morloc.CodeGenerator.DimFit (Relation (..), checkable)
 import Morloc.Namespace.Prim (TVar (..))
 import Morloc.Typecheck.NatDecide
 import Morloc.Typecheck.NatSolver (NatExpr (..), freeNatVars)
 import Test.Tasty (TestTree, localOption, mkTimeout, testGroup)
 import Test.Tasty.HUnit
-import Test.Tasty.QuickCheck
+import Test.Tasty.QuickCheck hiding (NonNegative)
 
 v :: String -> NatExpr
 v = NatVar . TV . T.pack
@@ -46,6 +47,7 @@ natDecideTests =
     "Nat decision procedure (DIM-7)"
     [ testGroup "examples" examples
     , testGroup "properties" properties
+    , testGroup "conditions on missing lengths (DIM-3)" missingLengths
     ]
 
 examples :: [TestTree]
@@ -179,6 +181,43 @@ quotients =
     holds rs asm cs = case decideAssuming (rigid rs) asm cs of
       Holds _ -> return ()
       d -> assertFailure (show d)
+
+missingLengths :: [TestTree]
+missingLengths =
+  [ yes "one bound" ["n"] [NonNegative (NatSub (v "k") (v "n"))]
+  , yes "two bounds of any size" ["n"] [NonNegative (NatSub (v "k") (NatMul (lit 3) (v "n"))), NonNegative (NatSub (NatMul (lit 2) (v "n")) (v "k"))]
+  , yes "a known factor" ["n"] [NonNegative (NatSub (NatMul (v "k") (v "n")) (lit 3))]
+  , yes "a quotient by a known divisor" ["n"] [EqualTo (tv "l") (NatDiv (v "n") (v "d"))]
+  , yes "two lengths bounded together" ["m", "n"] [NonNegative (NatSub (v "m") (v "n")), NonNegative (NatSub (v "k") (NatAdd (v "m") (v "n")))]
+  , yes "a square that has a known value" ["n"] [EqualTo (tv "l") (NatMul (v "n") (v "n")), NonNegative (NatSub (v "n") (v "k"))]
+  , yes "a square that is itself missing" ["l", "n"] [EqualTo (tv "l") (NatMul (v "n") (v "n"))]
+  , yes "a missing length added to a square" ["m", "n"] [EqualTo (tv "l") (NatAdd (NatMul (v "n") (v "n")) (v "m"))]
+  , yes "a relation that names no missing length" ["n"] [NonNegative (NatSub (NatMul (v "a") (v "b")) (v "k"))]
+  , no "a product of two missing lengths" ["m", "n"] [NonNegative (NatSub (NatMul (v "m") (v "n")) (v "k"))]
+  , testCase "the runtime's cases (missing-lengths.txt)" $ do
+      -- The runtime's tests check that it decides every case marked Y.
+      cases <- lines <$> readFile "runtime/morloc-runtime-types/tests/missing-lengths.txt"
+      assertBool "" (length cases > 300)
+      [c | c <- cases, checkable (rigid ["v3", "v4", "v5"]) (map relation (splitOn ';' (drop 2 c))) /= (take 1 c == "Y")] @?= []
+  , no "a bounded square" ["n"] [NonNegative (NatSub (v "k") (NatMul (v "n") (v "n")))]
+  ]
+  where
+    yes name absent rs = testCase name $ assertBool "" (checkable (rigid absent) rs)
+    splitOn c s = case break (== c) s of
+      (w, _ : rest) -> w : splitOn c rest
+      (w, []) -> [w | not (null w)]
+    relation c = case splitOn '|' c of
+      ["n", _, e] -> NonNegative (postfix [] (words e))
+      ["e", l, e] -> EqualTo (tv ('v' : l)) (postfix [] (words e))
+      ["m", l, k] -> MultipleOf (tv ('v' : l)) (read k)
+      _ -> error c
+    postfix (e : _) [] = e
+    postfix (b : a : es) (o : ws) | Just f <- lookup o [("+", NatAdd), ("-", NatSub), ("*", NatMul), ("/", NatDiv)] = postfix (f a b : es) ws
+    postfix es ("v0" : ws) = postfix (IntVar (tv "v0") : es) ws
+    postfix es (w@('v' : _) : ws) = postfix (v w : es) ws
+    postfix es (w : ws) = postfix (lit (read w) : es) ws
+    postfix [] [] = error "empty"
+    no name absent rs = testCase ("not " <> name) $ assertBool "" (not (checkable (rigid absent) rs))
 
 properties :: [TestTree]
 properties = map (localOption (mkTimeout 60000000))

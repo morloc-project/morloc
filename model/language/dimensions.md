@@ -21,7 +21,7 @@ solved; one on a rigid variable (POLY-7) is decided by DIM-7.
 
 ### DIM-3 A dimension the compiler cannot see is checked at run time
 Intent: ruled 2026-10-30
-Tests: spec-dim-3-1, spec-dim-3-2, spec-dim-3-3, spec-dim-3-4, spec-dim-3-5, spec-dim-3-6, spec-dim-3-7, spec-dim-3-8
+Tests: spec-dim-3-1, spec-dim-3-2, spec-dim-3-3, spec-dim-3-4, spec-dim-3-5, spec-dim-3-6, spec-dim-3-7, spec-dim-3-8, spec-dim-3-9
 Code: deviates (issues/kinds-dimensions.md)
 
 Where a value whose length the compiler cannot see flows into a slot whose
@@ -38,6 +38,18 @@ the slot at run time, at one of two levels:
 
 A check the compiler cannot place is a type error at the term that needs
 it (DIM-7).
+
+A command's input may give a Nat variable no value: its lengths are all under
+empty lists or absent optionals, or no argument holds it. The input is then
+in the signature's domain when some natural values of such variables meet
+every relation on them together, and refused otherwise. So `f :: k@Int ->
+[Vector n Int] -> Vector (k - n) Int` accepts an empty list at `k = 0` and
+refuses it at `k = -1`, and the body may assume the domain (POLY-7). Values
+are solved for exactly where the relations are linear in the missing
+variables, and by search for one variable of an equation of `+` and `*`. A
+command whose lists and optionals can leave relations of another form open
+(`n * m - k` with `n` and `m` missing) is refused when it is built. Ruled
+2026-12-26.
 
 ### DIM-4 Omitted Nat arguments are gradual
 Intent: proposed

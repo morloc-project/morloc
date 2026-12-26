@@ -4,6 +4,7 @@
 
 use crate::schema::{Schema, SerialType};
 use crate::shm_types::{Array, RelPtr, RELNULL};
+use std::collections::BTreeMap;
 
 /// The magic number heading a table's Arrow block, and where in the block
 /// its row count is; the runtime asserts both against its block header.
@@ -219,7 +220,14 @@ impl Dims {
             }
             if let (Some(r), Some((l, loc))) = (c.root, length) {
                 let (l, loc) = (*l, loc.clone());
-                match root_of(&c.expr, r, l, &mut found) {
+                // Without a term that grows with `r`, the expression is one
+                // number, and `r` may be any natural.
+                let root = match growth(&c.expr, r, &found) {
+                    Growth::Grows => root_of(&c.expr, r, l, &mut found),
+                    Growth::Constant(x) if x != l => Root::None,
+                    _ => Root::Unknown,
+                };
+                match root {
                     Root::Found(u) => found[r] = Some((u, format!("from {}", loc))),
                     Root::Unknown => {}
                     Root::None => {
@@ -250,25 +258,13 @@ impl Dims {
                 Eval::Value(x) if length.map_or(x >= 0, |(l, _)| *l == x) => {}
                 Eval::Unbound => {}
                 r => {
-                    let mut used: Vec<usize> = c
-                        .expr
-                        .iter()
-                        .filter_map(|t| t.strip_prefix('v').and_then(|k| k.parse().ok()))
-                        .collect();
-                    used.sort();
-                    used.dedup();
-                    let given: Vec<String> = used
-                        .iter()
-                        .filter_map(|&k| {
-                            found.get(k)?.as_ref().map(|(v, loc)| format!("{} = {} ({})", self.var_name(k), v, loc))
-                        })
-                        .collect();
+                    let used = c.vars();
                     let why = match r {
                         Eval::DivZero => " (it divides by zero)",
                         Eval::Overflow => " (its value is out of range)",
                         _ => "",
                     };
-                    let with = if given.is_empty() { String::new() } else { format!(", with {}", given.join(", ")) };
+                    let with = self.given(&used, &found);
                     return Err(DimsError::Input(match (length, r) {
                         (Some((l, loc)), Eval::Value(_)) if used.is_empty() => format!(
                             "dimension mismatch in '{}': {} is {}, but its type requires {}",
@@ -295,9 +291,418 @@ impl Dims {
                 }
             }
         }
-        Ok(())
+        self.fit(&mut found)
+    }
+
+    /// The values found for the variables `used`, as an error lists them.
+    fn given(&self, used: &[usize], found: &[Option<(i128, String)>]) -> String {
+        let given: Vec<String> = used
+            .iter()
+            .filter_map(|&k| found.get(k)?.as_ref().map(|(v, loc)| format!("{} = {} ({})", self.var_name(k), v, loc)))
+            .collect();
+        if given.is_empty() {
+            String::new()
+        } else {
+            format!(", with {}", given.join(", "))
+        }
+    }
+
+    /// A length under an empty list or an absent optional has no value. The
+    /// conditions that name one hold when some natural values of all such
+    /// lengths meet them together (DIM-3).
+    fn fit(&self, found: &mut Vec<Option<(i128, String)>>) -> Result<(), DimsError> {
+        let mut open: Vec<&Cond> =
+            self.conds.iter().filter(|c| c.vars().iter().chain(&c.len).any(|&k| missing(found, k))).collect();
+        open.retain(|c| !(c.len.is_none() && c.expr.len() == 1 && !c.vars().is_empty()));
+        open.retain(|c| match (c.root, c.len) {
+            // The search for `root` found that this equation holds without it.
+            (Some(r), Some(l)) => missing(found, l) || !matches!(growth(&c.expr, r, found), Growth::Constant(_)),
+            _ => true,
+        });
+        loop {
+            if let Some(i) = (0..open.len()).find(|&i| self.is_free(i, &open, found)) {
+                let least: Vec<_> = found.iter().map(|f| f.clone().or(Some((0, String::new())))).collect();
+                let l = open[i].len.and_then(|l| found[l].as_ref()).map(|(v, _)| *v);
+                match eval(&open[i].expr, &least) {
+                    Eval::Value(x) if l.map_or(true, |l| x <= l) => {
+                        open.remove(i);
+                    }
+                    _ => return Err(self.unfit(&open[i..i + 1], found, false)),
+                }
+            } else if let Some((i, r, l)) =
+                open.iter().enumerate().find_map(|(i, c)| c.root_in(found).map(|(r, l)| (i, r, l)))
+            {
+                match root_of(&open[i].expr, r, l, found) {
+                    Root::Found(u) => found[r] = Some((u, format!("from {}", open[i].text))),
+                    _ => return Err(self.unfit(&open[i..i + 1], found, false)),
+                }
+            } else {
+                break;
+            }
+        }
+        match fits(&open, found) {
+            Fit::Yes => Ok(()),
+            no => {
+                let alone = open.iter().position(|c| matches!(fits(&[*c], found), Fit::No));
+                let shown = alone.map_or(&open[..], |i| &open[i..i + 1]);
+                Err(self.unfit(shown, found, matches!(no, Fit::Unclear)))
+            }
+        }
+    }
+
+    /// Whether equation `i` of `open` only sums and multiplies naturals and
+    /// can then be met whatever the others need: it gives a missing length
+    /// its value, or it shares no missing variable and adds one to the
+    /// rest, so that every value from its least on is met.
+    fn is_free(&self, i: usize, open: &[&Cond], found: &[Option<(i128, String)>]) -> bool {
+        let c = open[i];
+        let alone = |k: usize| !open.iter().enumerate().any(|(j, o)| j != i && o.names(k));
+        let Some(l) = c.len.filter(|_| c.multiple.is_none() && c.never_negative(found)) else {
+            return false;
+        };
+        if missing(found, l) {
+            return !c.vars().contains(&l) && alone(l);
+        }
+        c.addends().iter().any(|&k| missing(found, k)) && c.vars().iter().all(|&k| !missing(found, k) || alone(k))
+    }
+
+    fn unfit(&self, conds: &[&Cond], found: &[Option<(i128, String)>], unclear: bool) -> DimsError {
+        let mut used: Vec<usize> = conds.iter().flat_map(|c| c.vars().into_iter().chain(c.len)).collect();
+        used.sort();
+        used.dedup();
+        let names: Vec<&str> = used.iter().filter(|&&k| missing(found, k)).map(|&k| self.var_name(k)).collect();
+        let texts: Vec<String> = conds
+            .iter()
+            .map(|c| match (c.len, c.multiple) {
+                (None, _) => format!("{} >= 0", c.text),
+                (Some(l), Some(m)) => format!("{} a multiple of {}", self.var_name(l), m),
+                (Some(l), None) => match &found[l] {
+                    Some((v, loc)) => format!("{} = {} ({})", c.text, v, loc),
+                    None if self.var_name(l) == c.text => format!("{} >= 0", c.text),
+                    None => format!("{} = {}", c.text, self.var_name(l)),
+                },
+            })
+            .collect();
+        let mut known: Vec<usize> = conds.iter().flat_map(|c| c.vars()).collect();
+        known.sort();
+        known.dedup();
+        DimsError::Input(format!(
+            "dimension mismatch in '{}': the input gives no value of {}, and {} {}{}",
+            self.name,
+            names.join(" or "),
+            if unclear { "this program cannot tell whether one meets" } else { "none meets" },
+            texts.join(" and "),
+            self.given(&known, found)
+        ))
     }
 }
+
+fn missing(found: &[Option<(i128, String)>], k: usize) -> bool {
+    found.get(k).is_some_and(|f| f.is_none())
+}
+
+impl Cond {
+    /// The variables of the expression, each once.
+    fn vars(&self) -> Vec<usize> {
+        let mut used: Vec<usize> =
+            self.expr.iter().filter_map(|t| t.strip_prefix('v').and_then(|k| k.parse().ok())).collect();
+        used.sort();
+        used.dedup();
+        used
+    }
+
+    /// The variables the expression names once, as a term added to the rest.
+    fn addends(&self) -> Vec<usize> {
+        let mut stack: Vec<Vec<usize>> = Vec::new();
+        for t in &self.expr {
+            if let Some(k) = t.strip_prefix('v').and_then(|k| k.parse().ok()) {
+                stack.push(vec![k]);
+            } else if matches!(t.as_str(), "+" | "-" | "*" | "/") {
+                let (b, a) = (stack.pop().unwrap_or_default(), stack.pop().unwrap_or_default());
+                stack.push(if t == "+" { [a, b].concat() } else { Vec::new() });
+            } else {
+                stack.push(Vec::new());
+            }
+        }
+        let once = |k: &usize| {
+            let name = format!("v{}", k);
+            self.expr.iter().filter(|t| **t == name).count() == 1
+        };
+        stack.pop().unwrap_or_default().into_iter().filter(once).collect()
+    }
+
+    fn names(&self, k: usize) -> bool {
+        self.len == Some(k) || self.vars().contains(&k)
+    }
+
+    /// Whether the expression only adds and multiplies naturals.
+    fn never_negative(&self, found: &[Option<(i128, String)>]) -> bool {
+        !self.expr.iter().any(|t| t.starts_with('-') || t == "/")
+            && self.vars().iter().all(|&k| !matches!(&found[k], Some((v, _)) if *v < 0))
+    }
+
+    /// The one missing variable of an equation that is not linear in it but
+    /// grows with it, and the value the equation must have.
+    fn root_in(&self, found: &[Option<(i128, String)>]) -> Option<(usize, i128)> {
+        let (l, _) = found[self.len?].as_ref()?;
+        let open: Vec<usize> = self.vars().into_iter().filter(|&k| missing(found, k)).collect();
+        match open[..] {
+            [r] if self.multiple.is_none()
+                && matches!(growth(&self.expr, r, found), Growth::Grows)
+                && matches!(linear(&self.expr, found, &mut found.len(), &mut Vec::new()), Err(Fit::Unclear)) =>
+            {
+                Some((r, *l))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// How an expression changes with one variable, the others known.
+enum Growth {
+    Constant(i128),
+    /// It is a natural, at least the variable, and larger at each larger
+    /// value of it.
+    Grows,
+    Other,
+}
+
+fn growth(expr: &[String], r: usize, found: &[Option<(i128, String)>]) -> Growth {
+    use Growth::*;
+    let mut stack = Vec::new();
+    for t in expr {
+        if let Some(k) = t.strip_prefix('v').and_then(|k| k.parse::<usize>().ok()) {
+            stack.push(match found.get(k) {
+                Some(Some((v, _))) => Constant(*v),
+                _ if k == r => Grows,
+                _ => Other,
+            });
+            continue;
+        }
+        if let Ok(n) = t.parse::<i128>() {
+            stack.push(Constant(n));
+            continue;
+        }
+        let (Some(b), Some(a)) = (stack.pop(), stack.pop()) else {
+            return Other;
+        };
+        stack.push(match (t.as_str(), a, b) {
+            ("+", Constant(x), Constant(y)) => x.checked_add(y).map_or(Other, Constant),
+            ("-", Constant(x), Constant(y)) => x.checked_sub(y).map_or(Other, Constant),
+            ("*", Constant(x), Constant(y)) => x.checked_mul(y).map_or(Other, Constant),
+            ("/", Constant(x), Constant(y)) if x >= 0 && y > 0 => Constant(x / y),
+            ("*", Constant(0), Grows) | ("*", Grows, Constant(0)) => Constant(0),
+            ("+", Constant(x), Grows) | ("+", Grows, Constant(x)) if x >= 0 => Grows,
+            ("*", Constant(x), Grows) | ("*", Grows, Constant(x)) if x > 0 => Grows,
+            ("+" | "*", Grows, Grows) => Grows,
+            _ => Other,
+        });
+    }
+    stack.pop().unwrap_or(Other)
+}
+
+enum Fit {
+    Yes,
+    No,
+    /// Outside the forms `fits` decides; the compiler refuses to build a
+    /// command that can meet one.
+    Unclear,
+}
+
+/// A sum `k + c1 * x1 + ...` over missing variables, no `c` zero.
+#[derive(Clone, Default)]
+struct Linear {
+    k: i128,
+    c: BTreeMap<usize, i128>,
+}
+
+impl Linear {
+    fn constant(k: i128) -> Linear {
+        Linear { k, c: BTreeMap::new() }
+    }
+
+    fn var(v: usize) -> Linear {
+        Linear { k: 0, c: BTreeMap::from([(v, 1)]) }
+    }
+
+    /// `a * self + b * other`.
+    fn combine(&self, a: i128, other: &Linear, b: i128) -> Result<Linear, Fit> {
+        let term = |x: i128, y: i128| {
+            x.checked_mul(a).and_then(|x| y.checked_mul(b).and_then(|y| x.checked_add(y))).ok_or(Fit::Unclear)
+        };
+        let mut c = BTreeMap::new();
+        for v in self.c.keys().chain(other.c.keys()) {
+            let x = term(self.c.get(v).copied().unwrap_or(0), other.c.get(v).copied().unwrap_or(0))?;
+            if x != 0 {
+                c.insert(*v, x);
+            }
+        }
+        Ok(Linear { k: term(self.k, other.k)?, c })
+    }
+}
+
+/// An expression as a sum over the missing variables. A quotient `x / d` of
+/// one becomes a variable of its own, numbered from `next`, with rows
+/// (each `>= 0`) that hold it to `d * q <= x < d * q + d` and `x >= 0`.
+fn linear(
+    expr: &[String],
+    found: &[Option<(i128, String)>],
+    next: &mut usize,
+    rows: &mut Vec<Linear>,
+) -> Result<Linear, Fit> {
+    // None is a product of missing variables, which only a factor 0 removes.
+    let mut stack: Vec<Option<Linear>> = Vec::new();
+    for t in expr {
+        if let Some(k) = t.strip_prefix('v').and_then(|k| k.parse::<usize>().ok()) {
+            stack.push(Some(match found.get(k) {
+                Some(Some((v, _))) => Linear::constant(*v),
+                _ => Linear::var(k),
+            }));
+            continue;
+        }
+        if let Ok(n) = t.parse::<i128>() {
+            stack.push(Some(Linear::constant(n)));
+            continue;
+        }
+        let (Some(b), Some(a)) = (stack.pop(), stack.pop()) else {
+            return Err(Fit::Unclear);
+        };
+        let zero = |x: &Option<Linear>| x.as_ref().is_some_and(|x| x.c.is_empty() && x.k == 0);
+        if t == "*" && (zero(&a) || zero(&b)) {
+            stack.push(Some(Linear::default()));
+            continue;
+        }
+        let (Some(a), Some(b)) = (a, b) else {
+            stack.push(None);
+            continue;
+        };
+        stack.push(Some(match t.as_str() {
+            "+" => a.combine(1, &b, 1)?,
+            "-" => a.combine(1, &b, -1)?,
+            "*" if a.c.is_empty() => b.combine(a.k, &Linear::default(), 0)?,
+            "*" if b.c.is_empty() => a.combine(b.k, &Linear::default(), 0)?,
+            "/" if b.c.is_empty() && (b.k <= 0 || a.c.is_empty() && a.k < 0) => return Err(Fit::No),
+            "/" if b.c.is_empty() && a.c.is_empty() => Linear::constant(a.k / b.k),
+            "/" if b.c.is_empty() => {
+                let q = Linear::var(*next);
+                *next += 1;
+                let rest = a.combine(1, &q, -b.k)?;
+                rows.push(Linear::constant(b.k - 1).combine(1, &rest, -1)?);
+                rows.push(rest);
+                rows.push(a);
+                q
+            }
+            _ => {
+                stack.push(None);
+                continue;
+            }
+        }));
+    }
+    stack.pop().flatten().ok_or(Fit::Unclear)
+}
+
+fn fits(conds: &[&Cond], found: &[Option<(i128, String)>]) -> Fit {
+    let mut next = found.len();
+    let mut rows = Vec::new();
+    for c in conds {
+        match row(c, found, &mut next, &mut rows) {
+            Ok(()) => {}
+            Err(f) => return f,
+        }
+    }
+    eliminate(rows).err().unwrap_or(Fit::Yes)
+}
+
+fn row(c: &Cond, found: &[Option<(i128, String)>], next: &mut usize, rows: &mut Vec<Linear>) -> Result<(), Fit> {
+    let Some(l) = c.len else {
+        let e = linear(&c.expr, found, next, rows)?;
+        rows.push(e);
+        return Ok(());
+    };
+    let len = found[l].as_ref().map_or_else(|| Linear::var(l), |(v, _)| Linear::constant(*v));
+    let e = match c.multiple {
+        Some(m) => {
+            *next += 1;
+            Linear::var(*next - 1).combine(m, &Linear::default(), 0)?
+        }
+        None => linear(&c.expr, found, next, rows)?,
+    };
+    rows.push(len.combine(1, &e, -1)?);
+    rows.push(len.combine(-1, &e, 1)?);
+    Ok(())
+}
+
+/// Whether some natural values of the variables make every row `>= 0`. One
+/// variable at a time is removed, each time by a step that keeps the answer
+/// exact over the naturals:
+/// - it appears with no negative coefficient, so its rows hold once it is
+///   large;
+/// - it shares no row with another variable, so its bounds are numbers;
+/// - each pair of a lower bound `a * x >= -l` and an upper bound
+///   `b * x <= u` has `a` or `b` 1, so an integer lies between them exactly
+///   when `b * l + a * u >= 0`.
+///
+/// The first two never make another step impossible. The third can, so each
+/// variable it applies to is tried, up to `CHOICES` variables; the compiler
+/// predicts these steps (DimFit.hs) and tries as many.
+fn eliminate(mut rows: Vec<Linear>) -> Result<(), Fit> {
+    let vars = loop {
+        if rows.iter().any(|r| r.c.is_empty() && r.k < 0) {
+            return Err(Fit::No);
+        }
+        rows.retain(|r| !r.c.is_empty());
+        let mut vars: Vec<usize> = rows.iter().flat_map(|r| r.c.keys().copied()).collect();
+        vars.sort();
+        vars.dedup();
+        if vars.is_empty() {
+            return Ok(());
+        }
+        let Some(x) = vars.iter().copied().find(|x| {
+            let mut with = rows.iter().filter(|r| r.c.contains_key(x));
+            with.clone().all(|r| r.c[x] > 0) || with.all(|r| r.c.len() == 1)
+        }) else {
+            break vars;
+        };
+        let (with, rest): (Vec<Linear>, Vec<Linear>) = rows.into_iter().partition(|r| r.c.contains_key(&x));
+        let (lower, upper): (Vec<Linear>, Vec<Linear>) = with.into_iter().partition(|r| r.c[&x] > 0);
+        if !upper.is_empty() {
+            let least = lower.iter().map(|r| -r.k.div_euclid(r.c[&x])).max().unwrap_or(0).max(0);
+            let most = upper.iter().map(|r| r.k.div_euclid(-r.c[&x])).min().unwrap_or(i128::MAX);
+            if least > most {
+                return Err(Fit::No);
+            }
+        }
+        rows = rest;
+    };
+    let tried = if vars.len() > CHOICES { 1 } else { vars.len() };
+    let mut left = tried;
+    for x in vars {
+        let (with, rest): (Vec<Linear>, Vec<Linear>) = rows.iter().cloned().partition(|r| r.c.contains_key(&x));
+        let (mut lower, upper): (Vec<Linear>, Vec<Linear>) = with.into_iter().partition(|r| r.c[&x] > 0);
+        // `x` is itself a natural.
+        lower.push(Linear::var(x));
+        if !lower.iter().all(|l| upper.iter().all(|u| l.c[&x] == 1 || u.c[&x] == -1)) {
+            continue;
+        }
+        let mut next = rest;
+        for l in &lower {
+            for u in &upper {
+                next.push(l.combine(-u.c[&x], u, l.c[&x])?);
+            }
+        }
+        match eliminate(next) {
+            Err(Fit::Unclear) => {}
+            answer => return answer,
+        }
+        left -= 1;
+        if left == 0 {
+            break;
+        }
+    }
+    Err(Fit::Unclear)
+}
+
+const CHOICES: usize = 6;
 
 enum Root {
     Found(i128),
@@ -547,6 +952,179 @@ mod tests {
         assert!(run(&d, &[(&w as *const i64 as *const u8, &s)]).is_ok());
         let w: i64 = 6;
         assert!(run(&d, &[(&w as *const i64 as *const u8, &s)]).unwrap_err().contains("d >= 0 does not hold"));
+    }
+
+    /// Conditions over `vars`, the last `open` of which have no value.
+    fn fit_of(vars: &[i128], open: usize, conds: &[Cond]) -> Fit {
+        let mut found: Vec<Option<(i128, String)>> = vars.iter().map(|v| Some((*v, String::new()))).collect();
+        found.extend(vec![None; open]);
+        fits(&conds.iter().collect::<Vec<_>>(), &found)
+    }
+
+    fn cond(expr: &str, len: Option<usize>, multiple: Option<i128>) -> Cond {
+        Cond { expr: expr.split_whitespace().map(str::to_string).collect(), text: expr.into(), len, multiple, root: None }
+    }
+
+    #[test]
+    fn a_length_under_an_empty_list_must_fit() {
+        // f :: k@Int -> [Vector n Int] -> Vector (k - n) Int
+        let d = dims(r#"{"vars":["k","n"],"bind":[{"var":0,"arg":0,"path":[],"of":"value"},{"var":1,"arg":1,"path":["*"],"of":"length"}],"conds":[{"expr":["v0","v1","-"],"text":"k - n"}]}"#);
+        let (int, list) = (parse_schema("i8").unwrap(), parse_schema("aai8").unwrap());
+        let (empty, _keep) = array(&[]);
+        let run_at = |k: i64| run(&d, &[(&k as *const i64 as *const u8, &int), (&empty as *const Array as *const u8, &list)]);
+        assert!(run_at(0).is_ok());
+        let e = run_at(-1).unwrap_err();
+        assert!(e.contains("the input gives no value of n, and none meets k - n >= 0, with k = -1"), "{e}");
+    }
+
+    #[test]
+    fn missing_lengths_meet_their_conditions_together() {
+        // n >= 3 and n <= k hold apart at k = 2, but not together.
+        let both = [cond("v1 3 -", None, None), cond("v0 v1 -", None, None)];
+        assert!(matches!(fit_of(&[2], 1, &both), Fit::No));
+        assert!(matches!(fit_of(&[3], 1, &both), Fit::Yes));
+        // 2 * n = k has a natural n when k is even.
+        assert!(matches!(fit_of(&[5], 1, &[cond("2 v1 *", Some(0), None)]), Fit::No));
+        assert!(matches!(fit_of(&[6], 1, &[cond("2 v1 *", Some(0), None)]), Fit::Yes));
+        assert!(matches!(fit_of(&[], 2, &[cond("v0 v1 *", None, None)]), Fit::Unclear));
+    }
+
+    fn answer(known: &[i128], missing: usize, conds: Vec<Cond>) -> Result<(), String> {
+        let vars = (0..known.len() + missing).map(|i| format!("x{i}")).collect();
+        let d = Dims { name: "f".into(), vars, bind: Vec::new(), conds };
+        let mut found: Vec<_> = known.iter().map(|v| Some((*v, String::new()))).collect();
+        found.resize(known.len() + missing, None);
+        d.fit(&mut found).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn a_length_is_searched_for_only_where_the_expression_grows() {
+        // n * n * k + n = 0 and n - 1 >= 0, at k = -1.
+        let conds = || vec![cond("v2 v2 * v0 * v2 +", Some(1), None), cond("v2 1 -", None, None)];
+        let e = answer(&[-1, 0], 1, conds()).unwrap_err();
+        assert!(e.contains("cannot tell"), "{e}");
+        assert!(answer(&[0, 3], 1, conds()).is_ok());
+        assert!(answer(&[1, 6], 1, conds()).is_ok());
+        assert!(answer(&[1, 5], 1, conds()).is_err());
+    }
+
+    #[test]
+    fn an_equation_is_free_once_another_gives_its_length() {
+        // n * n = 0, and n + a * b + m = 0.
+        let conds = vec![cond("v2 v2 *", Some(0), None), cond("v2 v3 v4 * + v5 +", Some(1), None)];
+        assert_eq!(answer(&[0, 0], 4, conds), Ok(()));
+    }
+
+    #[test]
+    fn missing_lengths_are_removed_in_any_order_that_works() {
+        let conds = vec![
+            cond("2 v0 * v1 - v2 -", None, None),
+            cond("2 v0 * v1 + v2 +", None, None),
+            cond("0 v0 - v1 - v2 -", None, None),
+            cond("0 v0 - v1 + v2 +", None, None),
+        ];
+        assert_eq!(answer(&[], 3, conds), Ok(()));
+    }
+
+    /// The relation sets the compiler accepts (Y) are decided for every
+    /// input. The compiler's unit tests read the same file.
+    #[test]
+    fn what_the_compiler_accepts_is_decided() {
+        let read = |c: &str| match c.split('|').collect::<Vec<_>>()[..] {
+            ["n", _, e] => cond(e, None, None),
+            ["e", l, e] => cond(e, l.parse().ok(), None),
+            ["m", l, m] => cond("", l.parse().ok(), m.parse().ok()),
+            _ => panic!("{c}"),
+        };
+        let mut unclear = 0;
+        for line in include_str!("../tests/missing-lengths.txt").lines() {
+            for i in 0..96 {
+                let known = [i % 6 - 2, [0, 1, 2, 5][i as usize / 6 % 4], [0, 1, 3, 4][i as usize / 24]];
+                let conds = line[2..].split_terminator(';').map(read).collect();
+                if answer(&known, 3, conds).is_err_and(|e| e.contains("cannot tell")) {
+                    assert!(line.starts_with('N'), "{known:?} {line}");
+                    unclear += 1;
+                }
+            }
+        }
+        assert!(unclear > 0);
+    }
+
+    /// Every answer over small random conditions is the one a search gives.
+    #[test]
+    fn missing_lengths_agree_with_a_search() {
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut pick = |n: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % n
+        };
+        fn expr(depth: u32, pick: &mut dyn FnMut(u64) -> u64) -> String {
+            if depth == 0 || pick(4) == 0 {
+                return if pick(3) == 0 { pick(5).to_string() } else { format!("v{}", pick(4)) };
+            }
+            match pick(7) {
+                0 => format!("{} {} *", pick(3), expr(depth - 1, pick)),
+                6 => format!("{} {} *", expr(depth - 1, pick), expr(depth - 1, pick)),
+                1 => format!("{} {} /", expr(depth - 1, pick), 1 + pick(3)),
+                2 | 3 => format!("{} {} +", expr(depth - 1, pick), expr(depth - 1, pick)),
+                _ => format!("{} {} -", expr(depth - 1, pick), expr(depth - 1, pick)),
+            }
+        }
+        let mut seen = [0; 3];
+        for _ in 0..3000 {
+            let known = [pick(9) as i128 - 3, pick(9) as i128];
+            let conds: Vec<Cond> = (0..1 + pick(3))
+                .map(|_| {
+                    let e = expr(2, &mut pick);
+                    match pick(4) {
+                        0 => cond(&e, Some(pick(4) as usize), None),
+                        1 => cond("", Some(1 + pick(3) as usize), Some(1 + pick(3) as i128)),
+                        _ => cond(&e, None, None),
+                    }
+                })
+                .collect();
+            let met = |conds: &[Cond], n: i128, m: i128| {
+                let found: Vec<_> = [known[0], known[1], n, m].iter().map(|v| Some((*v, String::new()))).collect();
+                conds.iter().filter(|c| c.names(2) || c.names(3)).all(|c| {
+                    let len = c.len.map(|l| [known[0], known[1], n, m][l]);
+                    if let (Some(l), Some(k)) = (len, c.multiple) {
+                        return l >= 0 && l % k == 0;
+                    }
+                    defined(&c.expr, &found) && matches!(eval(&c.expr, &found), Eval::Value(x) if len.map_or(x >= 0, |l| l == x))
+                })
+            };
+            let within = |conds: &[Cond], top: i128| (0..top).any(|n| (0..top).any(|m| met(conds, n, m)));
+            let some = within(&conds, 40);
+            let show = format!("{:?} {:?}", known, conds.iter().map(|c| (&c.text, c.len, c.multiple)).collect::<Vec<_>>());
+            let d = Dims { name: "f".into(), vars: ["k", "l", "n", "m"].map(String::from).into(), bind: Vec::new(), conds };
+            let mut found: Vec<_> = known.iter().map(|v| Some((*v, String::new()))).chain([None, None]).collect();
+            match d.fit(&mut found) {
+                Ok(()) => {
+                    seen[0] += 1;
+                    assert!(some || within(&d.conds, 400), "{show}");
+                }
+                Err(e) if e.to_string().contains("cannot tell") => seen[2] += 1,
+                Err(e) => {
+                    seen[1] += 1;
+                    assert!(!some, "{show} {e}");
+                }
+            }
+        }
+        assert!(seen[0] > 250 && seen[1] > 250 && seen[2] < 900, "{seen:?}");
+    }
+
+    /// Whether every dividend is a natural and every divisor positive.
+    fn defined(expr: &[String], found: &[Option<(i128, String)>]) -> bool {
+        (0..expr.len()).filter(|&i| expr[i] == "/").all(|i| {
+            let (mut need, mut from) = (1, i - 1);
+            while need > 0 {
+                need += if matches!(expr[from - 1].as_str(), "+" | "-" | "*" | "/") { 1 } else { -1 };
+                from -= 1;
+            }
+            matches!(eval(&expr[from..i - 1], found), Eval::Value(x) if x >= 0)
+        })
     }
 
     #[test]

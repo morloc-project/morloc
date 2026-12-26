@@ -1,0 +1,10 @@
+-- Two missing lengths that multiply: no check can tell whether some values
+-- meet the condition, so the command is refused.
+module product (f)
+
+import root-py
+import vector-py
+
+source Py from "src.py" ("f")
+
+f :: k@Int -> [Vector n Int] -> [Vector m Int] -> Vector (n * m - k) Int
