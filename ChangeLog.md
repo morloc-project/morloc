@@ -1,3 +1,8 @@
+Unreleased
+----------
+
+ - fix valid C++ and Rust programs failing to build with "ownership check failed"
+
 0.118.0 [2026-12-25]
 --------------------
 

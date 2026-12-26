@@ -167,10 +167,13 @@ Ownership.hs), the tree of borrowPartOf (a field of a conditional
   given to a sourced function) is reordered like pure work. The call-order
   pass (CallOrder.hs) avoids the question by binding every argument with a
   call or effect, up to the last one it binds, to a let in written order.
-
-- **parallel-rust's test does not compile: the ownership check fails.**
-  [reproduced, 2026-12-24, 0.117.0] OWN-1, OWN-2. `morloc make` in
-  lib/stdlib/parallel-rust/test stops with "Compiler bug at
-  .../Members/Rust.hs:1838: Rust pool: ownership check failed", e.g. "n69063
-  is read after a field of n69062 was taken" and "the payload of n69062 is
-  taken after a body that may run later captured it". Cause not looked for.
+- **A getter of two fields, compared beside another read of its subject, does
+  not compile in C++.** [reproduced 2026-12-26, 0.118.0] Against OWN-5.
+  `t :: (Str, (Str, Str)) -> Bool`,
+  `t v = idcpp ((==) (.(.1.0,.1.1) v) (.1 v))` stops with "ownership check
+  failed: n6578 is read after a field of n6572 was taken". The tuple the
+  getter builds holds copies, and a field is taken from it, not from `v`.
+  OwnershipCheck.hs `bindLet` treats every copy as sharing its subject's
+  storage, which holds for the arms of a `data` value but not for a `Str`; it
+  needs the type to tell them apart. So does
+  `((==) (.(.0,.1) v) (idcpp ("a", "b")), (==) (.(.1,.2) v) ("b", "c"), v)`.

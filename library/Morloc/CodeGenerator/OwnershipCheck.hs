@@ -27,7 +27,6 @@ module Morloc.CodeGenerator.OwnershipCheck
   ) where
 
 import Data.Foldable (toList)
-import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.Text (Text)
@@ -43,10 +42,11 @@ import Morloc.CodeGenerator.LetSyntax
 import Morloc.CodeGenerator.Projection
 
 -- | The state that flows in evaluation order: roots whose payload was taken,
--- and roots a body that may run later has captured.
+-- and the locals a body that may run later has captured, with the parts of
+-- each it may read.
 data St = St
   { stTaken :: Set.Set Int
-  , stCaptured :: Set.Set Int
+  , stCaptured :: Map.Map Int (Set.Set Part)
   , stMoved :: Set.Set Int
   -- ^ locals moved whole, which only a reference into them still sees
   , stHeld :: Set.Set Int
@@ -58,31 +58,68 @@ data St = St
   }
   deriving (Eq)
 
--- | A field a projection reads of its root: a constructor field of an arm,
--- or the key of a tuple or record getter.
-type Part = Either Int [Either Int Text]
+-- | A part of a root: the keys that lead to it from the root, or from a
+-- local whose value is no one part of the root, such as a getter of two
+-- fields. The root itself is @Part Nothing []@.
+data Part = Part (Maybe Int) [PKey]
+  deriving (Eq, Ord)
 
--- | Whether two parts of one root may share storage.
+wholeRoot :: Part
+wholeRoot = Part Nothing []
+
+within :: Part -> [PKey] -> Part
+within (Part from ks) more = Part from (ks <> more)
+
+-- | Whether two parts of one root may share storage. Only another field of
+-- the same value is apart: two elements of a list may be one, as an index
+-- may count from either end. Parts reached from different values may be one.
 partsOverlap :: Part -> Part -> Bool
-partsOverlap a b = case (a, b) of
-  (Right p, Right q) -> pathsOverlap [PField p] [PField q]
-  _ -> a == b
+partsOverlap (Part from as) (Part from' bs) = from /= from' || keysOverlap as bs
+  where
+    keysOverlap (x : xs) (y : ys) = case (x, y) of
+      _ | x == y -> keysOverlap xs ys
+      (KField _, KField _) -> False
+      (KCtor _ _, KCtor _ _) -> False
+      _ -> True
+    keysOverlap _ _ = True
+
+-- | The part of what its variable holds a take of a place empties: a field
+-- of an arm with all it holds, and a list with all its elements.
+takenKeys :: Place -> [PKey]
+takenKeys = go . placeKeys
+  where
+    go ks = case ks of
+      k@(KField _) : rest -> k : go rest
+      k@(KCtor _ _) : _ -> [k]
+      _ -> []
+
+placeKeys :: Place -> [PKey]
+placeKeys = pathKeys . map fst . toList . plPath
 
 -- | Either of two states, or both.
 joinSt :: St -> St -> St
-joinSt a b = St (stTaken a <> stTaken b) (stCaptured a <> stCaptured b) (stMoved a <> stMoved b) (stHeld a <> stHeld b) (Map.unionWith (<>) (stFields a) (stFields b))
+joinSt a b = St (stTaken a <> stTaken b) (Map.unionWith (<>) (stCaptured a) (stCaptured b)) (stMoved a <> stMoved b) (stHeld a <> stHeld b) (Map.unionWith (<>) (stFields a) (stFields b))
 
--- | A state without the given locals, which are bound again.
+-- | A state without the given locals, which are bound again. A part reached
+-- from one of them may then be any part of its root.
 forget :: Set.Set Int -> St -> St
-forget vs st = St (stTaken st `Set.difference` vs) (stCaptured st `Set.difference` vs) (stMoved st `Set.difference` vs) (stHeld st `Set.difference` vs) (Map.withoutKeys (stFields st) vs)
+forget vs st = St (stTaken st `Set.difference` vs) (parts (stCaptured st)) (stMoved st `Set.difference` vs) (stHeld st `Set.difference` vs) (parts (stFields st))
+  where
+    parts = Map.map (Set.map (unplaced vs)) . (`Map.withoutKeys` vs)
+
+-- | A part once the given locals are bound again.
+unplaced :: Set.Set Int -> Part -> Part
+unplaced vs p = case p of
+  Part (Just i) _ | Set.member i vs -> wholeRoot
+  _ -> p
 
 
 -- | What evaluating a node did: the state once it is done; the values it
--- read through any alias, and through references only; the payloads it
+-- read through any alias, with the parts it read, and through references only; the payloads it
 -- took and the locals it moved; what it bound; and what went wrong.
 data Eval = Eval
   { rSt :: St
-  , rReads :: Set.Set Int
+  , rReads :: Map.Map Int (Set.Set Part)
   , rRefReads :: Set.Set Int
   , rTakes :: Set.Set Int
   , rMoves :: Set.Set Int
@@ -102,7 +139,11 @@ data Env = Env
   -- ^ the lent lets that may refer into more than one local, to the locals
   -- besides the one in 'envAlias' and 'envBorrow' (OWN-10)
   , envField :: Map.Map Int Part
-  -- ^ the locals bound to a field of their root, and which
+  -- ^ the locals in 'envAlias' that hold an exact part of their root, and
+  -- which
+  , envGroup :: Map.Map Int [Part]
+  -- ^ the locals bound to a getter of several fields, none of which holds
+  -- another, and the part each field of the tuple it builds was read from
   , envNested :: Bool
   -- ^ whether the bodies of nested manifolds are checked
   }
@@ -142,17 +183,17 @@ checkForm caps twin sm =
 -- | The violations in a top-level manifold's tree.
 checkManifold :: Bool -> SerialManifold -> [Text]
 checkManifold tagOk (SerialManifold m _ _ _ e) =
-  map (\v -> "manifold " <> num m <> ": " <> v) (rViol (walkS (Env tagOk Map.empty Map.empty Map.empty Map.empty True) start e))
+  map (\v -> "manifold " <> num m <> ": " <> v) (rViol (walkS (Env tagOk Map.empty Map.empty Map.empty Map.empty Map.empty True) start e))
 
 -- | 'checkManifold' over the body of native manifold @m@ alone: a manifold
 -- nested in it is checked as it is built, not its body.
 checkNativeBody :: Bool -> NativeManifold -> [Text]
 checkNativeBody tagOk (NativeManifold m _ _ e) =
-  map (\v -> "manifold " <> num m <> ": " <> v) (rViol (walkN (Env tagOk Map.empty Map.empty Map.empty Map.empty False) start e))
+  map (\v -> "manifold " <> num m <> ": " <> v) (rViol (walkN (Env tagOk Map.empty Map.empty Map.empty Map.empty Map.empty False) start e))
 
 -- | The violations in a native expression evaluated from scratch.
 checkNative :: Bool -> NativeExpr -> [Text]
-checkNative tagOk e = rViol (walkN (Env tagOk Map.empty Map.empty Map.empty Map.empty True) start e)
+checkNative tagOk e = rViol (walkN (Env tagOk Map.empty Map.empty Map.empty Map.empty Map.empty True) start e)
 
 -- | The marks of a top-level manifold that are not at a last read (OWN-2),
 -- by 'Morloc.CodeGenerator.Liveness', where a local in @aliases@ refers into
@@ -207,13 +248,13 @@ staleMarks uses =
        ]
 
 start :: St
-start = St Set.empty Set.empty Set.empty Set.empty Map.empty
+start = St Set.empty Map.empty Set.empty Set.empty Map.empty
 
 num :: Int -> Text
 num = T.pack . show
 
 done :: St -> Eval
-done s = Eval s Set.empty Set.empty Set.empty Set.empty Set.empty []
+done s = Eval s Map.empty Set.empty Set.empty Set.empty Set.empty []
 
 -- | The parts of one step, which run in an unspecified order: each starts
 -- from the same state, and a root one part takes must not be read or taken
@@ -222,7 +263,7 @@ step :: St -> [St -> Eval] -> Eval
 step s parts =
   Eval
     { rSt = foldr (joinSt . rSt) s rs
-    , rReads = Set.unions (map rReads rs)
+    , rReads = Map.unionsWith (<>) (map rReads rs)
     , rRefReads = Set.unions (map rRefReads rs)
     , rTakes = Set.unions (map rTakes rs)
     , rMoves = Set.unions (map rMoves rs)
@@ -238,7 +279,7 @@ step s parts =
     clashes =
       ["the payload of n" <> num v <> " is taken by two parts of one step" | (v, k) <- Map.toList takers, k > 1]
         <> ["n" <> num v <> " is moved by two parts of one step" | (v, k) <- Map.toList movers, k > 1]
-        <> ["n" <> num v <> " is taken and read in one step" | r <- rs, v <- Set.toList (rReads r), others takers rTakes r v]
+        <> ["n" <> num v <> " is taken and read in one step" | r <- rs, v <- Map.keys (rReads r), others takers rTakes r v]
         <> ["n" <> num v <> " is moved and read in one step" | r <- rs, v <- Set.toList (rRefReads r), others movers rMoves r v]
 
 -- | One part after another.
@@ -256,7 +297,7 @@ both :: St -> Eval -> Eval -> Eval
 both st a b =
   Eval
     st
-    (rReads a <> rReads b)
+    (Map.unionWith (<>) (rReads a) (rReads b))
     (rRefReads a <> rRefReads b)
     (rTakes a <> rTakes b)
     (rMoves a <> rMoves b)
@@ -284,10 +325,13 @@ reach env aliases a = go (Set.singleton a) (next a)
       | otherwise = t : go (Set.insert t seen) (next t <> ts)
 
 readVar :: Env -> St -> Int -> Eval
-readVar env s i = (refRead env s i) {rReads = Set.fromList every, rViol = taken <> rViol (refRead env s i)}
+readVar env s i = (refRead env s i) {rReads = Map.fromListWith (<>) [(v, Set.singleton (partRead v)) | v <- every], rViol = taken <> rViol (refRead env s i)}
   where
     chain = i : aliasChain (envAlias env) i
     every = i : reach env (envAlias env) i
+    partRead v
+      | v /= i, Map.lookup i (envAlias env) == Just v = partHeld env i
+      | otherwise = wholeRoot
     taken =
       take 1 $
         ["n" <> num i <> " is read after the payload of n" <> num v <> " was taken" | v <- every, Set.member v (stTaken s)]
@@ -320,6 +364,23 @@ moveVar env s i =
 projectionRoot :: Env -> NativeExpr -> Maybe Int
 projectionRoot env e = rootOf env <$> aliasRootPastLets e
 
+-- | The part of its root a place is.
+partOf :: Env -> Place -> Part
+partOf env p = partAt env (plRoot p) (placeKeys p)
+
+-- | The part of its root the given keys of a local lead to.
+partAt :: Env -> Int -> [PKey] -> Part
+partAt env i ks = case (partHeld env i, ks) of
+  (Part (Just j) [], KField (Left n) : rest)
+    | q : _ <- drop n (Map.findWithDefault [] j (envGroup env)) -> q `within` rest
+  (held, _) -> held `within` ks
+
+-- | The part of its root a local holds: all of it, for a root.
+partHeld :: Env -> Int -> Part
+partHeld env i
+  | Map.member i (envAlias env) = Map.findWithDefault (Part (Just i) []) i (envField env)
+  | otherwise = wholeRoot
+
 -- | A native let: its right-hand side, then its body with the binding in
 -- place. A take records its root as taken. A binding to a projection that
 -- is not a take, whether a reference or a copy, may share storage with its
@@ -327,20 +388,30 @@ projectionRoot env e = rootOf env <$> aliasRootPastLets e
 -- reads of the root. Binding an index rebinds it, so what happened to an
 -- earlier binding of it no longer matters.
 bindLet :: Env -> St -> Int -> Bind -> NativeExpr -> (Env -> St -> (Eval, a)) -> (Eval, a)
-bindLet env s i bd rhs body =
-  let rebound = forget (Set.singleton i) t
-      unaliased = env {envAlias = Map.delete i (envAlias env), envBorrow = Map.delete i (envBorrow env), envAlso = Map.delete i (envAlso env)}
-      (b, x) = case (mode, projectionRoot env rhs) of
+bindLet env0 s i bd rhs body =
+  let env =
+        env0
+          { envField = Map.map (unplaced (Set.singleton i)) (envField env0)
+          , envGroup = maybe (Map.delete i) (Map.insert i) readParts (envGroup env0)
+          }
+      rebound = forget (Set.singleton i) t
+      unaliased = env {envAlias = Map.delete i (envAlias env), envBorrow = Map.delete i (envBorrow env), envAlso = Map.delete i (envAlso env), envField = Map.delete i (envField env)}
+      (b, x) = case (mode, rootHeld) of
         (LetTake tk, Just root) ->
           let fields = Map.findWithDefault Set.empty root (stFields t)
               problems =
-                ["the payload of n" <> num root <> " is taken twice" | Set.member root (stTaken t) || maybe False (\f -> any (partsOverlap f) fields) field]
-                  <> ["the payload of n" <> num root <> " is taken after a body that may run later captured it" | Set.member root (stCaptured t)]
+                ["the payload of n" <> num root <> " is taken twice" | Set.member root (stTaken t) || maybe False (\f -> any (partsOverlap f) fields) taken]
+                  <> ["the payload of n" <> num root <> " is taken after a body that may run later captured it" | any capturedBy (Map.findWithDefault Set.empty root (stCaptured t))]
+              -- a release empties the whole arm (CPP-6)
+              capturedBy c = tk == TakeOne ReleaseArm || maybe True (partsOverlap c) taken
               -- CPP-6
-              after = case field of
-                Just _ | tk == TakeOne ReleaseArm -> rebound {stMoved = Set.insert root (stMoved rebound)}
-                Just f -> rebound {stFields = Map.insertWith (<>) root (Set.singleton f) (stFields rebound)}
-                Nothing -> rebound {stTaken = Set.insert root (stTaken rebound)}
+              after = case (taken, placeOf value) of
+                (Just f, Just p)
+                  | tk == TakeOne ReleaseArm ->
+                      let released = rebound {stMoved = Set.insert (plRoot p) (stMoved rebound)}
+                       in if Map.member (plRoot p) (envBorrow env) then takeField root f released else released
+                  | otherwise -> takeField root f rebound
+                _ -> rebound {stTaken = Set.insert root (stTaken rebound)}
               (b', x') = body unaliased after
            in (b' {rTakes = Set.insert root (rTakes b'), rViol = problems <> rViol b'}, x')
         (LetTake _, Nothing) ->
@@ -354,7 +425,7 @@ bindLet env s i bd rhs body =
           | Just base <- aliasRootPastLets rhs ->
               body (fielded env {envAlias = Map.insert i root (envAlias env), envBorrow = Map.insert i base (envBorrow env)}) rebound
         _ | Just j <- movedIn -> case Map.lookup j (envAlias env) of
-          Just root -> body unaliased {envAlias = Map.insert i root (envAlias env)} rebound
+          Just root -> body unaliased {envAlias = Map.insert i root (envAlias env), envField = Map.insert i (partHeld env j) (envField env)} rebound
           Nothing -> body unaliased rebound
         (_, Just root) -> body (fielded env {envAlias = Map.insert i root (envAlias env), envBorrow = Map.delete i (envBorrow env)}) rebound
         _ -> body unaliased rebound
@@ -363,27 +434,62 @@ bindLet env s i bd rhs body =
     (mode, unset) = case bd of
       Bind m -> (m, [])
       BindUnset -> (LetCopy, ["let n" <> num i <> " has no binding decision"])
-    -- the field of its root the right-hand side reads, through nested
-    -- constructor fields
-    field = case placeOf value of
-      Just p
-        | Just f <- rootCtorField p -> Just (Left (fromIntegral f))
-        | (PField k, _) :| [] <- plPath p -> Just (Right k)
+    -- what the right-hand side refers into: nothing, where a let of its own
+    -- took the value it ends in (OWN-5)
+    rootHeld = case mode of
+      LetTake _ -> projectionRoot env0 rhs
+      _ | endsInTake Map.empty rhs -> Nothing
+      _ -> projectionRoot env0 rhs
+    -- the part of its root the right-hand side reads
+    field = case value of
+      LetVarN _ k _ -> Just (partHeld env0 k)
+      BndVarN _ k _ -> Just (partHeld env0 k)
+      _ -> partOf env0 <$> placeOf value
+    -- the parts a getter of several fields reads, in the order of the tuple
+    -- it builds
+    readParts = case value of
+      PatN _ (PatGet sel [] (NativeArgExpr subj))
+        | not (selectorHasBracket sel)
+        , ks@(_ : _ : _) <- ungroup sel
+        , Just at <- partsIn subj
+        , let ps = map (at . map KField) ks
+        , and [not (partsOverlap p q) | (p : qs) <- tails ps, q <- qs] ->
+            Just ps
       _ -> Nothing
+    partsIn x = case x of
+      LetVarN _ k _ -> Just (partAt env0 k)
+      BndVarN _ k _ -> Just (partAt env0 k)
+      _ -> (\p -> partAt env0 (plRoot p) . (placeKeys p <>)) <$> placeOf x
+    -- the part a take takes, where it is less than the whole root
+    taken = do
+      p <- placeOf value
+      let f = partAt env0 (plRoot p) (takenKeys p)
+      if f == wholeRoot then Nothing else Just f
+    takeField root f st = st {stFields = Map.insertWith (<>) root (Set.singleton f) (stFields st)}
     -- the projection a chain of lets ends in, as 'projectionRoot' reads it
     value = chainValue rhs
     chainValue x = case x of
       NativeLetN j r (LetVarN _ k _) | j == k -> chainValue r
       _ -> x
     fielded e = e {envField = maybe (Map.delete i (envField e)) (\f -> Map.insert i f (envField e)) field}
-    rhsR = walkN env s rhs
-    t = (rSt rhsR) {stHeld = stHeld (rSt rhsR) <> Set.fromList [v | j <- Set.toList (heldBy rhs), v <- j : reach env (envAlias env) j]}
+    rhsR = walkN env0 s rhs
+    t = (rSt rhsR) {stHeld = stHeld (rSt rhsR) <> Set.fromList [v | j <- Set.toList (heldBy rhs), v <- j : reach env0 (envAlias env0) j]}
     -- the local the right-hand side ends in, when it was moved there
     movedIn = case valueOf rhs of
       LetVarN _ j _ | Set.member j (rMoves rhsR) -> Just j
       _ -> Nothing
     valueOf (NativeLetN _ _ v) = valueOf v
     valueOf v = v
+
+-- | Whether the value an expression ends in was taken by one of its own
+-- lets, given those around it.
+endsInTake :: Map.Map Int (Bind, NativeExpr) -> NativeExpr -> Bool
+endsInTake lets e = case e of
+  NativeLetBN j bd rhs body -> endsInTake (Map.insert j (bd, rhs) lets) body
+  LetVarN _ j _ | Just (bd, rhs) <- Map.lookup j lets -> case bd of
+    Bind (LetTake _) -> True
+    _ -> endsInTake (Map.delete j lets) rhs
+  _ -> False
 
 -- | The locals the @do@ blocks a let's value may hold read ('heldBlocks').
 heldBy :: NativeExpr -> Set.Set Int
@@ -406,17 +512,14 @@ walkN env s e = case e of
     walkN env s c `andThen` \s' -> eitherArm (walkN env s' a) (walkN env s' b)
   IntrinsicN _ IntrTagTest _ (LetVarN _ i _ : rest)
     | envTagAfterTake env -> step s ((\s' -> refRead env s' i) : map (\x s' -> walkN env s' x) rest)
-  -- another field of an arm a field was taken from (CPP-6)
+  -- a part apart from every part taken (CPP-6, OWN-5)
   _
-    | Just (Place i _ _ ((PCtor _ f, _) :| [])) <- placeOf e
-    , Just fs <- Map.lookup (rootOf env i) (stFields s)
-    , not (any (partsOverlap (Left (fromIntegral f))) fs) ->
-        refRead env s i
-  -- another field of a tuple or record a field was taken from (OWN-5)
-    | Just (Place i _ _ ((PField k, _) :| [])) <- placeOf e
-    , Just fs <- Map.lookup (rootOf env i) (stFields s)
-    , not (any (partsOverlap (Right k)) fs) ->
-        refRead env s i
+    | Just p <- placeOf e
+    , let root = rootOf env (plRoot p)
+    , Just fs <- Map.lookup root (stFields s)
+    , Set.notMember root (stTaken s)
+    , not (any (partsOverlap (partOf env p)) fs) ->
+        refRead env s (plRoot p)
   PatN _ app -> step s (map (\a s' -> walkArg env s' a) (toList app))
   AppExeN _ exe args
     | Just j <- localCallee exe -> step s (map (\a s' -> walkArg env s' a) args) `andThen` \s' -> readVar env s' j
@@ -483,11 +586,11 @@ frame env s m form moved inner =
         | Set.member i moved = moveVar env s' i
         | otherwise = readVar env s' i
       later = case form of
-        ManifoldFull _ -> Set.empty
-        _ -> rReads ctx `Set.difference` rMoves ctx
+        ManifoldFull _ -> Map.empty
+        _ -> Map.withoutKeys (rReads ctx) (rMoves ctx)
       st = rSt ctx
    in ctx
-        { rSt = st {stCaptured = stCaptured st <> later}
+        { rSt = st {stCaptured = Map.unionWith (<>) (stCaptured st) later}
         , rViol = rViol ctx <> map (("nested manifold " <> num m <> ": ") <>) inner
         }
 
@@ -499,7 +602,7 @@ region r =
   let outside = (rTakes r <> rMoves r) `Set.difference` rBound r
       st = rSt r
    in r
-        { rSt = St (stTaken st `Set.difference` rTakes r) (stCaptured st <> (rReads r `Set.difference` rBound r)) (stMoved st `Set.difference` (rMoves r <> rTakes r)) (stHeld st) (Map.withoutKeys (stFields st) (rTakes r))
+        { rSt = St (stTaken st `Set.difference` rTakes r) (Map.unionWith (<>) (stCaptured st) (Map.withoutKeys (rReads r) (rBound r))) (stMoved st `Set.difference` (rMoves r <> rTakes r)) (stHeld st) (Map.withoutKeys (stFields st) (rTakes r))
         , rTakes = Set.empty
         , rMoves = Set.empty
         , rViol = rViol r <> ["n" <> num v <> " is taken or moved in a body that may run more than once" | v <- Set.toList outside]

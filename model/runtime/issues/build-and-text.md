@@ -259,3 +259,9 @@
   comparing `build.morloc_version`, so a renamed required field or a new
   enum tag gives "Failed to parse manifest JSON: ..." instead of the
   rebuild message its doc comment promises. Read the version first.
+- **A program built with an absolute `-o` does not start.** [reproduced,
+  2026-12-25, 0.118.0] No item says where a build's manifest is found from
+  its executable. `morloc make -o /abs/dir/p main.loc`, run in `/abs/dir` or
+  elsewhere, with or without `--build-dir`, exits 0, and `./p` then fails
+  "Failed to load manifest '/abs/dir//abs/dir/p-build/manifest.json'": the
+  build directory is joined to the working directory though it is absolute.

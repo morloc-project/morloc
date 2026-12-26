@@ -1,0 +1,61 @@
+-- OWN-5: a field taken out of a let that holds a part of a value leaves the
+-- value's other fields to be read, as does a field a suspension read before
+-- another is taken.
+--
+--   merge  a pair inside a pair is taken apart, then the outer pair's first
+--          field is read
+--   walk   an effect reads a list's head before the next step takes its tail
+--   stored a suspension holds the head, and the next step takes the tail
+--' Fields read after another field of the same value is taken
+module main (merge, walk, stored)
+
+import root
+import root-cpp
+
+source Cpp from "ops.hpp" ("fold2", "note")
+
+--' Apply a function to two values
+fold2 :: (a -> a -> a) -> a -> a -> a
+
+--' Read a number in an effect
+note :: Int -> <IO> ()
+
+addPairs :: (Int, Int) -> (Int, Int) -> (Int, Int)
+addPairs a b = (.0 a + .0 b, .1 a + .1 b)
+
+--' Merge two nested pairs
+merge :: Int -> (Int, (Int, Int))
+merge n = fold2 (\x y -> (.0 x + .0 y, addPairs (.1 x) (.1 y))) (n, (n, 2)) (3, (4, n))
+
+-- Writes the numbers from `start` in batches of the given sizes.
+batches :: OStream Int -> Int -> [Int] -> <IO> ()
+batches o start sizes = ? size sizes == 0 = do
+    ()
+  : do
+    let p = uncons sizes
+    let n = .0 p
+    @write 0 o (range start (start + n))
+    @flush o
+    batches o (start + n) (.1 p)
+
+--' Sum the numbers from 0 written to a file in batches
+stored :: Str -> [Int] -> <IO> Int
+stored path sizes = do
+  Ok o <- @open path :: <IO> (Try Str (OStream Int))
+  batches o 0 sizes
+  @close o
+  Ok f <- @open path :: <IO> (Try Str (IFile [Int]))
+  Ok n <- @flen f
+  let xs = .[0:n] f
+  @close f
+  sum xs
+
+--' Sum a list, reading each element in an effect
+walk :: Int -> [Int] -> <IO> Int
+walk acc xs = ? size xs == 0 = do
+    acc
+  : do
+    let p = uncons xs
+    let n = .0 p
+    note n
+    walk (acc + n) (.1 p)

@@ -160,3 +160,11 @@
   `test-suite/run setup` (chained in one command) reported "failed: unit";
   its output was not kept, and four later runs passed. Cause unknown. Keep
   the output if it recurs.
+
+- **"init empties the shared caches only when its settings changed" fails
+  intermittently.** [reproduced once, 2026-12-26, 0.118.0] Failed once in a
+  full unit run beside other suites ("emptied for nothing",
+  RustPoolBuildTests.hs:328), then passed seven times. Likely cause [read]:
+  the test calls `recordSettings` twice and expects one answer, but it reads
+  the process environment (`callerVars`), which PackageTests.hs:60-63 changes
+  with `setEnv` while the tests run in parallel.

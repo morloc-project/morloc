@@ -109,7 +109,7 @@ branch may still read it.
 
 ### OWN-5 Projecting from a moved value moves the field
 Intent: ruled 2026-10-17
-Tests: spec-own-5-1, spec-own-5-2, spec-own-5-3, spec-own-5-4, spec-own-5-5, spec-own-5-6
+Tests: spec-own-5-1, spec-own-5-2, spec-own-5-3, spec-own-5-4, spec-own-5-5, spec-own-5-6, spec-own-5-7
 Code: conforms 2026-10-17
 
 When a constructor field, a record field or a tuple field is read from a
